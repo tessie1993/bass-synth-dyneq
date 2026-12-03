@@ -3,7 +3,8 @@ import { openSheet } from './ui-shell.js';
 import { openDawLibrarySheet, DAW_FACTORY_KITS } from './daw-library.js';
 import { openInstSamplerSheet } from './ui-inst-sampler.js';
 import { openInstDrumKitSheet } from './ui-inst-drumkit.js';
-import { seqSetRollPads } from './ui-seq.js';
+import { seqSetRollPads, seqBindClip } from './ui-seq.js';
+import { openClipEditor } from './ui-clip-editor.js';
 import {
   INST_TYPES,
   INST_LABEL,
@@ -29,7 +30,7 @@ import {
   instApplyKit,
 } from './daw-inst.js';
 import { dawReadJson, dawWriteJson } from './daw-store.js';
-import { DAW_PPQN, dawNotesPcm, dawPeaks, dawReadClipSlot, dawWriteClipSlot } from './daw-core.js';
+import { DAW_PPQN, dawPeaks, dawReadClipSlot } from './daw-core.js';
 
 const ARR_LANE = 96;
 const ARR_RULER = 36;
@@ -352,6 +353,10 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   armBar.appendChild(armTxt);
   mkBtn(armBar, 'DONE', 'arr-disarm', 'Stop placing', () => arm(null));
 
+  const ctxBar = document.createElement('div');
+  ctxBar.className = 'arr-ctx';
+  ctxBar.setAttribute('role', 'toolbar');
+  ctxBar.setAttribute('aria-label', 'Clip and time selection');
   const main = document.createElement('div');
   main.className = 'arr-main';
   const rulerRow = document.createElement('div');
@@ -376,7 +381,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   main.append(rulerRow, scroller);
   const status = document.createElement('div');
   status.className = 'arr-status';
-  root.append(bar1, bar2, bar3, armBar, main, status);
+  root.append(bar1, bar2, bar3, armBar, ctxBar, main, status);
   parent.appendChild(root);
   const say = (t) => (status.textContent = t);
 
@@ -410,6 +415,8 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     }
     P.items = P.items.filter((it) => seen.has(it) || it.pid < 0);
     if (S.sel && !P.items.includes(S.sel)) S.sel = null;
+    S.multi.forEach((x) => !P.items.includes(x) && S.multi.delete(x));
+    paintCtx();
     draw();
   }
   function resync() {
@@ -437,11 +444,28 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     set(5, c.fadeOut);
     set(6, c.reverse ? 1 : 0);
     set(7, c.transpose);
+    set(8, c.detune || 0);
+    if (c.srcStart || c.srcLen) {
+      set(1, c.srcStart || 0);
+      set(2, c.srcLen || 0);
+    }
     set(11, c.mode);
     await set(10, c.warp ? 1 : 0);
     if (c.warp && c.markers && c.markers.length >= 4) {
       await call('session_audio_clip_set_markers', [it.ecl, c.markers.length / 2], { pcm: new Float32Array(c.markers) });
+      if (c.beatEnd > c.beatStart) {
+        set(15, c.beatStart);
+        set(16, c.beatEnd);
+      }
     }
+    const ext = (f, v) => call('session_audio_clip_ext_set', [it.ecl, f, v || 0]);
+    ext(0, c.pan);
+    ext(1, c.fadeInCurve);
+    ext(2, c.fadeOutCurve);
+    ext(3, c.loopStart);
+    ext(4, c.loopLen);
+    ext(5, c.mute ? 1 : 0);
+    if (c.env && c.env.length) await call('session_audio_env_put', [it.ecl, c.env.length / 2], { pcm: new Float32Array(c.env) });
   }
 
   async function readMarkers(it) {
@@ -451,8 +475,13 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   }
 
   async function writeMidi(it) {
-    await call('session_midi_clip_set', [it.ecl, it.clip.length, 0]);
-    await call('session_midi_clip_write_notes', [it.ecl, it.clip.notes.length], { pcm: dawNotesPcm(it.clip.notes) });
+    const c = it.clip;
+    await call('session_midi_clip_set', [it.ecl, c.length, 0]);
+    const pcm = new Float32Array(c.notes.length * 6);
+    c.notes.forEach((n, i) => pcm.set([n.start, n.len, n.pitch, n.vel, n.mute ? 1 : 0, n.chance == null ? 1 : n.chance], i * 6));
+    await call('session_midi_clip_put', [it.ecl, c.notes.length], { pcm });
+    if (c.ctl) await call('session_midi_ctl_put', [it.ecl, c.ctl.length / 3], { pcm: new Float32Array(c.ctl) });
+    if (c.mute != null) await call('session_midi_clip_mute', [it.ecl, c.mute ? 1 : 0]);
   }
 
   // Creates the engine clip and placement of an item.
@@ -490,12 +519,14 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     return it;
   }
 
-  function removeItem(it) {
-    call('session_clip_free', [it.kind === 'midi' ? 0 : 1, it.ecl]);
-    P.items = P.items.filter((x) => x !== it);
-    if (S.sel === it) S.sel = null;
-    resync();
-  }
+  const removeItem = (it) =>
+    act('Delete clip', async () => {
+      await call('session_clip_free', [it.kind === 'midi' ? 0 : 1, it.ecl]);
+      P.items = P.items.filter((x) => x !== it);
+      if (S.sel === it) S.sel = null;
+      S.multi.delete(it);
+      await resync();
+    });
 
   // ---------- tracks ----------
   const isMidi = (t) => !!t && t.kind === 'midi';
@@ -863,7 +894,8 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     kick();
   }
 
-  async function stopRecord() {
+  const stopRecord = () => act('Record take', stopRecordNow);
+  async function stopRecordNow() {
     if (!R.on) return;
     R.on = false;
     recBtn.classList.remove('is-active');
@@ -1414,6 +1446,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       grid.appendChild(b);
       return b;
     };
+    if (it.kind === 'audio') opt('OPEN CLIP EDITOR', 'arr-edit-audio', () => openItemEditor(it));
     opt('SPLIT AT PLAYHEAD', 'arr-split', () => splitItem(it, playTick()));
     opt('DUPLICATE', 'arr-dup', () => duplicateItem(it));
     const loopB = opt(it.looped ? 'LOOP ON' : 'LOOP OFF', 'arr-cliploop' + (it.looped ? ' is-active' : ''), async (b) => {
@@ -1506,10 +1539,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       b.textContent = 'EDIT IN PIANO ROLL';
       b.addEventListener('click', () => {
         h.close();
-        dawWriteClipSlot(engine, c);
-        selectTrack(t);
-        if (goTab) goTab('seq');
-        say('The clip is in the piano roll; use PLACE PIANO ROLL CLIP on the track menu of ' + t.name + ' to put the edit back.');
+        openItemEditor(it);
       });
       ed.appendChild(b);
       box.appendChild(ed);
@@ -1635,33 +1665,465 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   }
 
   // ---------- edits ----------
-  async function trim(it, start, length, offset, looped) {
-    if (length <= 0) return;
-    await call('session_place_trim', [it.pid, start, length, offset, looped ? 1 : 0]);
-    if (it.kind === 'audio') it.clip.natural = false;
-    await resync();
-  }
+  const trim = (it, start, length, offset, looped) =>
+    act('Trim clip', async () => {
+      if (length <= 0) return;
+      await call('session_place_trim', [it.pid, start, length, offset, looped ? 1 : 0]);
+      if (it.kind === 'audio') it.clip.natural = false;
+      await resync();
+    });
 
-  async function move(it, eid, start) {
-    await call('session_place_move', [it.pid, eid, start]);
-    await resync();
-  }
+  const move = (it, eid, start) =>
+    act('Move clip', async () => {
+      await call('session_place_move', [it.pid, eid, start]);
+      await resync();
+    });
 
   const copyClip = (c) => JSON.parse(JSON.stringify(c));
 
-  async function splitItem(it, at) {
-    const d = at - it.start;
-    if (d <= 1 || d >= it.length - 1) {
-      say('Put the playhead inside the clip to split it.');
-      return;
+  const splitItem = (it, at) =>
+    act('Split clip', async () => {
+      const d = at - it.start;
+      if (d <= 1 || d >= it.length - 1) {
+        say('Put the playhead inside the clip to split it.');
+        return null;
+      }
+      const right = { clip: copyClip(it.clip), start: at, length: it.length - d, offset: it.offset + d };
+      await trim(it, it.start, d, it.offset, it.looped);
+      return addItem(it.eid, it.kind, right.clip, right.start, right.length, right.offset, it.looped);
+    });
+
+  const duplicateItem = (it) => act('Duplicate clip', () => addItem(it.eid, it.kind, copyClip(it.clip), it.start + it.length, it.length, it.offset, it.looped));
+
+  // ---------- selection, clipboard and time range ----------
+  const isSel = (it) => S.sel === it || S.multi.has(it);
+  const selItems = () => P.items.filter(isSel);
+  const rowOf = (eid) => P.tracks.findIndex((t) => t.eid === eid);
+  const overlaps = (it, a, b) => it.start < b - 1 && it.start + it.length > a + 1;
+  const rangeEids = (r) => new Set(P.tracks.slice(r.r0, r.r1 + 1).map((t) => t.eid));
+  const allEids = () => new Set(P.tracks.map((t) => t.eid));
+  // Ticks of clip content before it would repeat.
+  const contentTicks = (it) => {
+    const c = it.clip;
+    if (it.kind === 'midi') return c.length;
+    return c.warp && c.origBpm ? c.seconds * (c.origBpm / 60) * DAW_PPQN : (c.seconds * ticksPerSec()) / Math.pow(2, (c.transpose || 0) / 12);
+  };
+
+  function select(it, add) {
+    if (!add) {
+      S.multi.clear();
+      S.sel = it || null;
+    } else if (it) {
+      if (S.sel) S.multi.add(S.sel);
+      if (S.multi.has(it)) {
+        S.multi.delete(it);
+        S.sel = [...S.multi].pop() || null;
+      } else {
+        S.multi.add(it);
+        S.sel = it;
+      }
     }
-    const right = { clip: copyClip(it.clip), start: at, length: it.length - d, offset: it.offset + d };
-    await trim(it, it.start, d, it.offset, it.looped);
-    await addItem(it.eid, it.kind, right.clip, right.start, right.length, right.offset, it.looped);
+    if (it) S.range = null;
+    paintCtx();
+    draw();
   }
 
-  async function duplicateItem(it) {
-    await addItem(it.eid, it.kind, copyClip(it.clip), it.start + it.length, it.length, it.offset, it.looped);
+  function setMode(m) {
+    S.multiMode = m === 'multi' ? !S.multiMode : false;
+    S.rangeMode = m === 'range' ? !S.rangeMode : false;
+    if (!S.multiMode) S.multi.clear();
+    if (!S.rangeMode) S.range = null;
+    say(S.multiMode ? 'Tap clips to add them to the selection, or drag a box over them.' : S.rangeMode ? 'Drag across the lanes to select a stretch of time.' : '');
+    paintCtx();
+    draw();
+  }
+
+  function copyPieces(items, a, b, baseRow) {
+    const base = baseRow ?? Math.min(...items.map((it) => rowOf(it.eid)));
+    return {
+      span: b - a,
+      entries: items.map((it) => {
+        const s = Math.max(it.start, a);
+        const e = Math.min(it.start + it.length, b);
+        return { row: rowOf(it.eid) - base, kind: it.kind, clip: copyClip(it.clip), at: s - a, length: e - s, offset: it.offset + (s - it.start), looped: it.looped };
+      }),
+    };
+  }
+
+  function copySel() {
+    const items = selItems();
+    if (!items.length) return false;
+    const a = Math.min(...items.map((it) => it.start));
+    const b = Math.max(...items.map((it) => it.start + it.length));
+    S.clipboard = copyPieces(items, a, b);
+    say(items.length + (items.length === 1 ? ' clip copied.' : ' clips copied.'));
+    paintCtx();
+    return true;
+  }
+
+  function copyRange(r = S.range) {
+    if (!r) return false;
+    const eids = rangeEids(r);
+    S.clipboard = copyPieces(P.items.filter((it) => eids.has(it.eid) && overlaps(it, r.a, r.b)), r.a, r.b, r.r0);
+    say('Time selection copied.');
+    paintCtx();
+    return true;
+  }
+
+  // Empties [a, b) on the given tracks; clips that cross an edge keep their outer part.
+  async function carve(eids, a, b) {
+    for (const it of P.items.filter((x) => eids.has(x.eid) && overlaps(x, a, b))) {
+      const end = it.start + it.length;
+      const lp = it.looped ? 1 : 0;
+      if (it.start >= a - 1 && end <= b + 1) {
+        await call('session_clip_free', [it.kind === 'midi' ? 0 : 1, it.ecl]);
+        P.items = P.items.filter((x) => x !== it);
+        continue;
+      }
+      if (it.kind === 'audio') it.clip.natural = false;
+      if (it.start < a && end > b) {
+        const clip = copyClip(it.clip);
+        await call('session_place_trim', [it.pid, it.start, a - it.start, it.offset, lp]);
+        await addItem(it.eid, it.kind, clip, b, end - b, it.offset + (b - it.start), it.looped);
+      } else if (it.start < a) await call('session_place_trim', [it.pid, it.start, a - it.start, it.offset, lp]);
+      else await call('session_place_trim', [it.pid, b, end - b, it.offset + (b - it.start), lp]);
+    }
+    await resync();
+  }
+
+  async function cutAt(eids, tick) {
+    for (const it of P.items.filter((x) => eids.has(x.eid) && x.start < tick - 1 && x.start + x.length > tick + 1)) await splitItem(it, tick);
+  }
+
+  async function shiftFrom(eids, from, delta) {
+    for (const it of P.items.filter((x) => eids.has(x.eid) && x.start >= from - 1)) await call('session_place_move', [it.pid, it.eid, Math.max(0, it.start + delta)]);
+    await resync();
+  }
+
+  async function pasteEntries(cb, tick, baseRow) {
+    let n = 0;
+    for (const e of cb.entries) {
+      let t = P.tracks[baseRow + e.row];
+      if (!t || !compatible(e.kind, t)) t = P.tracks.find((x) => compatible(e.kind, x));
+      if (!t) continue;
+      if (await addItem(t.eid, e.kind, copyClip(e.clip), tick + e.at, e.length, e.offset, e.looped)) n++;
+    }
+    return n;
+  }
+
+  const pasteAt = (tick) =>
+    act('Paste', async () => {
+      const cb = S.clipboard;
+      if (!cb || !cb.entries.length) return say('Nothing to paste.');
+      const n = await pasteEntries(cb, Math.max(0, tick), Math.max(0, rowOf(S.selTrack)));
+      S.sel = null;
+      say(n ? n + (n === 1 ? ' clip pasted at the playhead.' : ' clips pasted at the playhead.') : 'No track here can take the copied clips.');
+      paintCtx();
+      draw();
+    });
+
+  const deleteSel = () =>
+    act('Delete clips', async () => {
+      for (const it of selItems()) {
+        await call('session_clip_free', [it.kind === 'midi' ? 0 : 1, it.ecl]);
+        P.items = P.items.filter((x) => x !== it);
+      }
+      select(null);
+      await resync();
+    });
+
+  const splitSel = () =>
+    act('Split clips', async () => {
+      const at = snapT(playTick());
+      const hit = selItems().filter((it) => at > it.start + 1 && at < it.start + it.length - 1);
+      if (!hit.length) return say('Put the playhead inside a selected clip to split it.');
+      for (const it of hit) await splitItem(it, at);
+    });
+
+  const dupSel = () =>
+    act('Duplicate clips', async () => {
+      const items = selItems();
+      if (!items.length) return;
+      const a = Math.min(...items.map((it) => it.start));
+      const b = Math.max(...items.map((it) => it.start + it.length));
+      const base = Math.min(...items.map((it) => rowOf(it.eid)));
+      await pasteEntries(copyPieces(items, a, b), b, base);
+    });
+
+  const muteItems = (items, on) =>
+    act(on ? 'Mute clip' : 'Unmute clip', async () => {
+      for (const it of items) {
+        it.clip.mute = on;
+        if (it.kind === 'audio') await call('session_audio_clip_ext_set', [it.ecl, 5, on ? 1 : 0]);
+        else await call('session_midi_clip_mute', [it.ecl, on ? 1 : 0]);
+      }
+      dirty();
+      paintCtx();
+      draw();
+    });
+
+  const renameItem = (it, name) =>
+    actLocal('Rename clip', () => {
+      it.clip.name = name;
+      draw();
+    });
+
+  const colourItems = (items, color) =>
+    actLocal('Clip colour', () => {
+      items.forEach((it) => {
+        if (color) it.clip.color = color;
+        else delete it.clip.color;
+      });
+      draw();
+    });
+
+  function colourSheet(items) {
+    const sw = document.createElement('div');
+    sw.className = 'arr-swatches arr-clip-swatches';
+    [null, ...ARR_COLORS].forEach((c) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'arr-swatch' + (c ? '' : ' arr-swatch-track');
+      if (c) b.style.background = c;
+      else b.textContent = 'TRACK';
+      b.setAttribute('aria-label', c ? 'Colour ' + c : 'Colour of the track');
+      b.addEventListener('click', () => {
+        h.close();
+        colourItems(items, c);
+      });
+      sw.appendChild(b);
+    });
+    const h = openSheet({ title: 'CLIP COLOUR', content: sw });
+  }
+
+  const rangeOp = (name, fn) =>
+    act(name, async () => {
+      const r = S.range;
+      if (!r || !(r.b > r.a)) return say('Drag a time selection first.');
+      await fn(r, rangeEids(r));
+      paintCtx();
+      draw();
+    });
+  const rangeCut = () =>
+    rangeOp('Cut time selection', async (r, eids) => {
+      copyRange(r);
+      await carve(eids, r.a, r.b);
+    });
+  const rangeDelete = () => rangeOp('Delete time selection', (r, eids) => carve(eids, r.a, r.b));
+  const rangeSplit = () =>
+    rangeOp('Split at selection edges', async (r, eids) => {
+      await cutAt(eids, r.a);
+      await cutAt(eids, r.b);
+    });
+  const rangeInsert = () =>
+    rangeOp('Insert silence', async (r) => {
+      await cutAt(allEids(), r.a);
+      await shiftFrom(allEids(), r.a, r.b - r.a);
+    });
+  const rangeRipple = () =>
+    rangeOp('Delete time', async (r) => {
+      await carve(allEids(), r.a, r.b);
+      await shiftFrom(allEids(), r.b, r.a - r.b);
+      S.range = null;
+    });
+  const rangeDup = () =>
+    rangeOp('Duplicate time', async (r, eids) => {
+      const cb = copyPieces(P.items.filter((it) => eids.has(it.eid) && overlaps(it, r.a, r.b)), r.a, r.b, r.r0);
+      await cutAt(allEids(), r.b);
+      await shiftFrom(allEids(), r.b, r.b - r.a);
+      await pasteEntries(cb, r.b, r.r0);
+      S.range = { ...r, a: r.b, b: r.b + (r.b - r.a) };
+    });
+
+  // One clip from everything in [a, b) on each track: MIDI notes merged, audio rendered by the engine into a new sample.
+  async function consolidate(eids, a, b) {
+    let n = 0;
+    for (const t of P.tracks.filter((x) => eids.has(x.eid))) {
+      if (!P.items.some((it) => it.eid === t.eid && overlaps(it, a, b))) continue;
+      await cutAt(new Set([t.eid]), a);
+      await cutAt(new Set([t.eid]), b);
+      const old = P.items.filter((it) => it.eid === t.eid && overlaps(it, a, b));
+      const pid = (await call('session_consolidate', [t.eid, a, b])).value;
+      if (pid < 0) continue;
+      const pl = await call('session_place_list', [t.eid], { readPcm: 7 });
+      let ecl = -1;
+      for (let i = 0; i < pl.value && pl.pcm; i++) if (pl.pcm[i * 7] === pid) ecl = pl.pcm[i * 7 + 2];
+      for (const it of old) await call('session_clip_free', [it.kind === 'midi' ? 0 : 1, it.ecl]);
+      P.items = P.items.filter((it) => !old.includes(it));
+      const name = (old[0] ? old[0].clip.name : t.name) + ' +';
+      if (t.kind !== 'audio') {
+        const rn = await call('session_midi_clip_read', [ecl], { readPcm: 6 });
+        const notes = [];
+        for (let k = 0; k < rn.value && rn.pcm; k++) notes.push({ start: rn.pcm[k * 6], len: rn.pcm[k * 6 + 1], pitch: rn.pcm[k * 6 + 2], vel: rn.pcm[k * 6 + 3], mute: rn.pcm[k * 6 + 4] >= 0.5, chance: rn.pcm[k * 6 + 5] });
+        P.items.push({ id: P.nextId++, eid: t.eid, kind: 'midi', clip: { name, notes, length: b - a }, start: a, length: b - a, offset: 0, looped: false, pid, ecl });
+      } else {
+        const sid = (await call('session_audio_clip_get', [ecl, 0])).value;
+        const frames = (await call('session_sample_info', [sid, 0])).value;
+        const nch = (await call('session_sample_info', [sid, 1])).value;
+        const rate = (await call('session_sample_info', [sid, 2])).value;
+        const chans = [];
+        for (let c = 0; c < nch && frames > 0; c++) {
+          const d = new Float32Array(frames);
+          for (let off = 0; off < frames; off += 65536) {
+            const r = await call('session_sample_read', [sid, c, off, Math.min(65536, frames - off)], { readPcm: 1 });
+            if (r.pcm) d.set(r.pcm, off);
+          }
+          chans.push(d);
+        }
+        await call('session_clip_free', [1, ecl]);
+        await call('session_sample_free', [sid]);
+        if (!chans.length) continue;
+        const ref = await lib.addSample(name, chans, rate, { tags: ['Consolidated'] });
+        await addItem(t.eid, 'audio', { name, ref, seconds: frames / rate, gain: 1, fadeIn: 0, fadeOut: 0, reverse: false, transpose: 0, warp: false, mode: 0, natural: false }, a, b - a);
+      }
+      n++;
+    }
+    await resync();
+    return n;
+  }
+  const rangeConsolidate = () => rangeOp('Consolidate', async (r, eids) => say((await consolidate(eids, r.a, r.b)) ? 'Consolidated.' : 'Nothing in the selection to consolidate.'));
+
+  function paintCtx() {
+    ctxBar.innerHTML = '';
+    const b = (label, cls, title, fn, on) => {
+      const x = mkBtn(ctxBar, label, 'arr-ctx-btn ' + cls + (on ? ' is-active' : ''), title, fn);
+      if (on != null) x.setAttribute('aria-pressed', String(!!on));
+      return x;
+    };
+    b('SELECT', 'arr-mode-select', 'Select several clips: tap them or drag a box', () => setMode('multi'), S.multiMode);
+    b('RANGE', 'arr-mode-range', 'Select time across the lanes by dragging', () => setMode('range'), S.rangeMode);
+    if (S.clipboard) b('PASTE', 'arr-paste', 'Paste at the playhead', () => pasteAt(snapT(playTick())));
+    const items = selItems();
+    if (S.range) {
+      b('CUT', 'arr-range-cut', 'Cut the time selection', rangeCut);
+      b('COPY', 'arr-range-copy', 'Copy the time selection', () => copyRange());
+      b('DELETE', 'arr-range-delete', 'Empty the time selection', rangeDelete);
+      b('DUP TIME', 'arr-range-dup', 'Repeat the selected time after itself', rangeDup);
+      b('INSERT SILENCE', 'arr-range-insert', 'Push everything from the selection start later by its length', rangeInsert);
+      b('DELETE TIME', 'arr-range-ripple', 'Remove the selected time and close the gap', rangeRipple);
+      b('SPLIT', 'arr-range-split', 'Split the clips at the selection edges', rangeSplit);
+      b('CONSOLIDATE', 'arr-range-consolidate', 'Make one clip per track from the selection', rangeConsolidate);
+      b('LOOP', 'arr-range-loop', 'Loop the selected time', () => setLoop(true, S.range.a, S.range.b));
+    } else if (items.length) {
+      const one = items.length === 1 ? items[0] : null;
+      if (one) b('EDIT', 'arr-ctx-edit', 'Open the clip editor', () => openItemEditor(one));
+      b('SPLIT', 'arr-ctx-split', 'Split at the playhead', splitSel);
+      b('DUP', 'arr-ctx-dup', 'Duplicate', dupSel);
+      b('COPY', 'arr-ctx-copy', 'Copy', copySel);
+      b('CUT', 'arr-ctx-cut', 'Cut', () => copySel() && deleteSel());
+      b('DEL', 'arr-ctx-delete is-danger', 'Delete', deleteSel);
+      const muted = items.every((it) => it.clip.mute);
+      b('MUTE', 'arr-ctx-mute', 'Mute or unmute the clip', () => muteItems(items, !muted), muted);
+      if (one)
+        b('NAME', 'arr-ctx-rename', 'Rename the clip', () => {
+          const nm = (window.prompt('Clip name', one.clip.name) || '').trim();
+          if (nm) renameItem(one, nm);
+        });
+      b('COLOUR', 'arr-ctx-colour', 'Clip colour', () => colourSheet(items));
+      if (one) b('⋯', 'arr-ctx-more', 'More clip settings', () => clipMenu(one));
+    }
+  }
+
+  // ---------- editors ----------
+  const editorCtx = () => ({
+    engine,
+    lib,
+    call,
+    rawCall,
+    act,
+    say,
+    bpm,
+    dirty,
+    draw,
+    resync,
+    trim,
+    trackOf,
+    item: (id) => P.items.find((x) => x.id === id),
+    playTick,
+    isPlaying,
+    seek,
+    togglePlay,
+    snaps: ARR_SNAPS,
+    colors: ARR_COLORS,
+    bpb: () => S.bpb,
+    undo: () => histStep(-1),
+    redo: () => histStep(1),
+    hist: () => ({ undo: H.undo, redo: H.redo, undoName: undoName(), redoName: redoName() }),
+    readMarkers,
+    renameItem,
+    colourItems,
+    muteItems,
+    splitItem,
+    carve: (it, a, b) => carve(new Set([it.eid]), a, b),
+    cutAt: (it, tick) => cutAt(new Set([it.eid]), tick),
+    shiftFrom: (it, from, d) => shiftFrom(new Set([it.eid]), from, d),
+    consolidate: (it, a, b) => consolidate(new Set([it.eid]), a, b),
+    copyRange: (it, a, b) => {
+      S.clipboard = copyPieces(P.items.filter((x) => x.eid === it.eid && overlaps(x, a, b)), a, b, rowOf(it.eid));
+      paintCtx();
+    },
+    paste: (it, tick) => {
+      const cb = S.clipboard;
+      return cb && cb.entries.length ? pasteEntries(cb, tick, rowOf(it.eid)) : 0;
+    },
+    hasClipboard: () => !!(S.clipboard && S.clipboard.entries.length),
+    clipboardSpan: () => (S.clipboard ? S.clipboard.span : 0),
+  });
+
+  function openItemEditor(it) {
+    const t = trackOf(it.eid);
+    if (!t) return null;
+    selectTrack(t, true);
+    if (it.kind === 'audio') return openClipEditor(editorCtx(), it.id);
+    return openMidiEditor(it, t);
+  }
+
+  // The piano roll of the CREATE tab, bound to one arrangement clip.
+  function openMidiEditor(it0, t) {
+    const id = it0.id;
+    const live = () => P.items.find((x) => x.id === id);
+    const push = (name, fn) =>
+      act(name, async () => {
+        const x = live();
+        if (!x) return;
+        fn(x);
+        await writeMidi(x);
+        dirty();
+        draw();
+      });
+    seqBindClip({
+      title: it0.clip.name + ' · ' + t.name,
+      get: () => {
+        const x = live();
+        return x ? { notes: x.clip.notes, length: x.clip.length, ctl: x.clip.ctl || [], looped: x.looped, offset: x.offset, placed: x.length, name: x.clip.name } : null;
+      },
+      setNotes: (notes, name) => push(name || 'Edit notes', (x) => (x.clip.notes = notes)),
+      setCtl: (ctl) => push('Controller lane', (x) => (x.clip.ctl = ctl)),
+      setLength: (ticks) => push('Clip length', (x) => (x.clip.length = Math.max(DAW_PPQN / 4, ticks))),
+      setPlacement: (o) => {
+        const x = live();
+        return x ? trim(x, x.start, Math.max(60, o.placed ?? x.length), Math.max(0, o.offset ?? x.offset), o.looped ?? x.looped) : null;
+      },
+      playTick: () => {
+        const x = live();
+        const p = playTick();
+        if (!x || !isPlaying() || p < x.start || p > x.start + x.length) return -1;
+        const l = p - x.start + x.offset;
+        return x.looped && x.clip.length > 0 ? l % x.clip.length : l;
+      },
+      audition: (pitch, vel = 0.8) => {
+        rawCall('session_inst_note', [t.eid, pitch, vel]);
+        setTimeout(() => rawCall('session_inst_note', [t.eid, pitch, 0]), 160);
+      },
+      notesOp: (op, recs, a = 0, b = 0, c = 0) => rawCall('session_notes_op', [op, recs.length / 7, a, b, c], { pcm: recs, readPcm: 7 }),
+      undo: () => histStep(-1),
+      redo: () => histStep(1),
+      hist: () => ({ undo: H.undo, redo: H.redo, undoName: undoName(), redoName: redoName() }),
+      play: togglePlay,
+      close: () => goTab && goTab('arrange'),
+    });
+    if (goTab) goTab('seq');
+    return null;
   }
 
   async function reverseItem(it) {
@@ -1823,6 +2285,20 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       g.font = '12px sans-serif';
       g.fillText('Tap here: “' + S.armed.name + '” on a new track', 10, y + ARR_DROP / 2 + 4);
     }
+    if (S.range) {
+      const ry = S.range.r0 * ARR_LANE;
+      const rh = (S.range.r1 - S.range.r0 + 1) * ARR_LANE;
+      g.fillStyle = 'rgba(255,211,77,0.16)';
+      g.fillRect(X(S.range.a), ry, X(S.range.b) - X(S.range.a), rh);
+      g.strokeStyle = '#ffd34d';
+      g.strokeRect(Math.round(X(S.range.a)) + 0.5, ry + 0.5, Math.max(1, X(S.range.b) - X(S.range.a) - 1), rh - 1);
+    }
+    if (S.box) {
+      g.fillStyle = 'rgba(238,253,255,0.10)';
+      g.strokeStyle = '#eefdff';
+      g.fillRect(S.box.x0, S.box.y0, S.box.x1 - S.box.x0, S.box.y1 - S.box.y0);
+      g.strokeRect(S.box.x0 + 0.5, S.box.y0 + 0.5, S.box.x1 - S.box.x0, S.box.y1 - S.box.y0);
+    }
     const xp = X(playTick());
     g.strokeStyle = '#eefdff';
     g.beginPath();
@@ -1872,8 +2348,10 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     if (x1 < 0 || x0 > w) return;
     const top = y + 4;
     const h = ARR_LANE - 8;
-    g.globalAlpha = dim ? 0.35 : 1;
-    g.fillStyle = t.color + '40';
+    const col = it.clip.color || t.color;
+    const picked = isSel(it);
+    g.globalAlpha = dim || it.clip.mute ? 0.35 : 1;
+    g.fillStyle = col + '40';
     g.fillRect(x0, top, x1 - x0, h);
     g.save();
     g.beginPath();
@@ -1883,7 +2361,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     if (it.kind === 'audio') {
       const pk = peakCache.get(c.ref);
       if (pk) {
-        g.strokeStyle = t.color;
+        g.strokeStyle = col;
         g.beginPath();
         const mid = top + h / 2 + 6;
         const srcTicks = c.warp && c.origBpm ? c.seconds * (c.origBpm / 60) * DAW_PPQN : c.seconds * ticksPerSec() / Math.pow(2, (c.transpose || 0) / 12);
@@ -1908,10 +2386,11 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       });
       const span = Math.max(12, hi - lo + 1);
       const nh = Math.max(2, (h - 20) / span);
-      g.fillStyle = t.color;
+      g.fillStyle = col;
       const reps = it.looped && c.length > 0 ? Math.ceil((it.length + it.offset) / c.length) : 1;
       for (let k = 0; k < reps; k++) {
         c.notes.forEach((n) => {
+          if (n.mute) return;
           const s = it.start - it.offset + k * c.length + n.start;
           if (s + n.len <= it.start || s >= it.start + it.length) return;
           const nx = X(Math.max(s, it.start));
@@ -1922,12 +2401,12 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     }
     g.fillStyle = '#eefdff';
     g.font = '11px sans-serif';
-    g.fillText((c.warp ? 'W · ' : '') + (it.looped ? '⟲ ' : '') + c.name, Math.max(x0, 0) + 4, top + 12);
+    g.fillText((c.mute ? 'M · ' : '') + (c.warp ? 'W · ' : '') + (it.looped ? '⟲ ' : '') + c.name, Math.max(x0, 0) + 4, top + 12);
     g.restore();
-    g.lineWidth = S.sel === it ? 2 : 1;
-    g.strokeStyle = S.sel === it ? '#eefdff' : t.color;
+    g.lineWidth = picked ? 2 : 1;
+    g.strokeStyle = picked ? '#eefdff' : col;
     g.strokeRect(x0 + 0.5, top + 0.5, Math.max(1, x1 - x0 - 1), h - 1);
-    if (S.sel === it) {
+    if (picked) {
       g.fillStyle = '#eefdff';
       g.fillRect(x0, top + h / 2 - 12, 4, 24);
       g.fillRect(x1 - 4, top + h / 2 - 12, 4, 24);
@@ -1997,15 +2476,20 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     if (pts.size > 2) return;
     const h = hitItem(p.x, p.y);
     gest = { kind: 'press', x0: p.x, y0: p.y, s0: S.scrollX, top0: scroller.scrollTop, hit: h, it: h && h.it, moved: false, at: performance.now() };
-    if (gest.it) {
+    if (gest.it && !S.rangeMode) {
       const g0 = gest;
       pressTimer = setTimeout(() => {
         if (gest === g0 && !g0.moved) {
           g0.kind = 'done';
-          S.sel = g0.it;
-          draw();
           if (navigator.vibrate) navigator.vibrate(10);
-          clipMenu(g0.it);
+          if (S.multiMode) return select(g0.it, true);
+          S.multiMode = true;
+          S.rangeMode = false;
+          S.range = null;
+          S.multi.clear();
+          S.sel = null;
+          select(g0.it, true);
+          say('Tap more clips to add them to the selection.');
         }
       }, 500);
     }
@@ -2028,15 +2512,46 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       draw();
       return;
     }
-    if (gest.kind !== 'press' && gest.kind !== 'drag') return;
+    if (!['press', 'drag', 'range', 'box'].includes(gest.kind)) return;
     const dx = p.x - gest.x0;
     const dy = p.y - gest.y0;
     if (!gest.moved && Math.hypot(dx, dy) < 8) return;
     if (!gest.moved) {
       gest.moved = true;
       clearTimeout(pressTimer);
-      gest.kind = 'drag';
+      gest.kind = S.rangeMode ? 'range' : S.multiMode && !gest.it ? 'box' : 'drag';
       if (gest.it) gest.orig = { eid: gest.it.eid, start: gest.it.start, length: gest.it.length, offset: gest.it.offset };
+      if (gest.kind === 'drag' && gest.it && gest.hit.zone === 'body' && isSel(gest.it) && selItems().length > 1) {
+        gest.group = selItems().map((x) => ({ it: x, eid: x.eid, start: x.start, row: rowOf(x.eid) }));
+      }
+    }
+    const rowAt = (y) => Math.max(0, Math.min(P.tracks.length - 1, Math.floor(y / ARR_LANE)));
+    if (gest.kind === 'range') {
+      const t0 = Math.max(0, snapT(T(gest.x0)));
+      const t1 = Math.max(0, snapT(T(p.x)));
+      S.range = { a: Math.min(t0, t1), b: Math.max(t0, t1), r0: Math.min(rowAt(gest.y0), rowAt(p.y)), r1: Math.max(rowAt(gest.y0), rowAt(p.y)) };
+      S.sel = null;
+      S.multi.clear();
+      draw();
+      return;
+    }
+    if (gest.kind === 'box') {
+      S.box = { x0: gest.x0, y0: gest.y0, x1: p.x, y1: p.y };
+      draw();
+      return;
+    }
+    if (gest.group) {
+      const dt = (dx / S.zoom) * DAW_PPQN;
+      const lead = gest.group.find((m) => m.it === gest.it);
+      const shift = Math.max(-Math.min(...gest.group.map((m) => m.start)), snapT(lead.start + dt) - lead.start);
+      const dRow = rowAt(p.y) - rowAt(gest.y0);
+      const ok = gest.group.every((m) => P.tracks[m.row + dRow] && compatible(m.it.kind, P.tracks[m.row + dRow]));
+      gest.group.forEach((m) => {
+        m.it.start = m.start + shift;
+        if (ok) m.it.eid = P.tracks[m.row + dRow].eid;
+      });
+      draw();
+      return;
     }
     const it = gest.it;
     if (!it) {
@@ -2066,11 +2581,20 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   function commitDrag(g0) {
     const it = g0.it;
     const o = g0.orig;
+    if (g0.group) {
+      act('Move clips', async () => {
+        for (const m of g0.group) await call('session_place_move', [m.it.pid, m.it.eid, m.it.start]);
+        await resync();
+      });
+      return;
+    }
     if (!it || !o) return;
     if (g0.hit.zone === 'body') {
       if (it.eid !== o.eid || it.start !== o.start) move(it, it.eid, it.start);
     } else {
-      trim(it, it.start, it.length, it.offset, it.looped);
+      // Dragging the right edge past the end of the content repeats the clip.
+      const extend = g0.hit.zone === 'right' && it.length > o.length && it.offset + it.length > contentTicks(it) + 1;
+      trim(it, it.start, it.length, it.offset, it.looped || extend);
     }
   }
 
@@ -2091,14 +2615,46 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       commitDrag(g0);
       return;
     }
-    if (g0.kind !== 'press' || e.type === 'pointercancel') return;
-    if (g0.it) {
-      S.sel = g0.it;
-      if (g0.hit.t) selectTrack(g0.hit.t, true);
+    if (g0.kind === 'range') {
+      if (S.range && !(S.range.b > S.range.a)) S.range = null;
+      paintCtx();
       draw();
       return;
     }
+    if (g0.kind === 'box') {
+      const bx = S.box;
+      S.box = null;
+      if (bx) {
+        const [xa, xb] = [Math.min(bx.x0, bx.x1), Math.max(bx.x0, bx.x1)];
+        const [ra, rb] = [Math.floor(Math.min(bx.y0, bx.y1) / ARR_LANE), Math.floor(Math.max(bx.y0, bx.y1) / ARR_LANE)];
+        S.multi.clear();
+        P.items.forEach((it) => {
+          const row = rowOf(it.eid);
+          if (row >= ra && row <= rb && X(it.start) < xb && X(it.start + it.length) > xa) S.multi.add(it);
+        });
+        S.sel = [...S.multi].pop() || null;
+      }
+      paintCtx();
+      draw();
+      return;
+    }
+    if (g0.kind !== 'press' || e.type === 'pointercancel') return;
+    if (S.rangeMode) {
+      S.range = null;
+      paintCtx();
+      draw();
+      return;
+    }
+    if (g0.it) {
+      if (g0.hit.t) selectTrack(g0.hit.t, true);
+      if (S.multiMode) select(g0.it, true);
+      else if (S.sel === g0.it && !S.multi.size) openItemEditor(g0.it);
+      else select(g0.it);
+      return;
+    }
     S.sel = null;
+    S.multi.clear();
+    paintCtx();
     if (S.armed && g0.hit && g0.hit.t) placeArmed(g0.hit.t.eid, Math.max(0, snapT(T(g0.x0))));
     else if (S.armed && !g0.hit && g0.y0 >= P.tracks.length * ARR_LANE) dropNew(Math.max(0, snapT(T(g0.x0))));
     else if (g0.hit && g0.hit.t) selectTrack(g0.hit.t);
@@ -2198,6 +2754,8 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     await call('session_strip_set', [0, 3, 0]);
     P = blankProject();
     S.sel = null;
+    S.multi.clear();
+    S.range = null;
     S.selTrack = 0;
     R.on = false;
     E.select(0);
@@ -2245,6 +2803,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       restoring = false;
       renderHeads();
       await syncFromEngine();
+      await histReset();
     }
   }
 
@@ -2320,8 +2879,9 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   }
 
   renderHeads();
+  paintCtx();
   const ready = dawReadJson(ARR_CURRENT)
-    .then((doc) => (doc ? load(doc) : null))
+    .then((doc) => (doc ? load(doc) : histReset()))
     .catch(() => {})
     .then(() => kick());
 
@@ -2356,6 +2916,23 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     split: splitItem,
     duplicate: duplicateItem,
     remove: removeItem,
+    undo: () => histStep(-1),
+    redo: () => histStep(1),
+    history: () => ({ undo: H.undo, redo: H.redo, undoName: undoName(), redoName: redoName() }),
+    act,
+    select,
+    setMode,
+    openEditor: openItemEditor,
+    copySel,
+    pasteAt,
+    deleteSel,
+    dupSel,
+    splitSel,
+    muteItems,
+    renameItem,
+    colourItems,
+    consolidate,
+    range: { cut: rangeCut, copy: copyRange, del: rangeDelete, dup: rangeDup, insert: rangeInsert, ripple: rangeRipple, split: rangeSplit, consolidate: rangeConsolidate },
     trim,
     move,
     arm,

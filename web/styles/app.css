@@ -3518,3 +3518,8 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .hdr-btn:disabled, .arr-btn:disabled { opacity: 0.35; }
 .hdr-hist-tip, .arr-hist-tip { position: absolute; top: 100%; right: 0; z-index: 60; margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: #0e1418; border: 1px solid #34434d; color: #eefdff; font-size: 11px; font-weight: 600; white-space: nowrap; pointer-events: none; }
 .arr-hist { position: relative; min-width: 44px; font-size: 18px; padding: 0; }
+.arr-ctx { display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; padding: 2px 0; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.arr-ctx::-webkit-scrollbar { display: none; }
+.arr-ctx-btn { flex: 0 0 auto; white-space: nowrap; }
+.arr-ctx-btn.is-danger { border-color: #7a3440; color: #ffb4be; }
+.arr-swatch-track { min-width: 72px; font-size: 11px; font-weight: 700; color: #dfeef5; background: #1c252c; }

@@ -1960,3 +1960,28 @@ pub unsafe extern "C" fn session_notes_op(ptr: *mut WasmHost, op: u32, count: u3
     note_op(&mut notes, op, a, b, c, USER_PCM_MAX / NOTE_OP_FIELDS);
     notes_into(&notes, &mut host.ext_pcm) as u32
 }
+
+/// field 0 frames, 1 channels, 2 sample rate of a pool sample (-1 when it does not exist).
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_info(ptr: *mut WasmHost, id: u32, field: u32) -> f64 {
+    let host = &mut *ptr;
+    let Some(s) = host.engine.session.pool.get(id as i32) else { return -1.0 };
+    match field {
+        0 => s.frames() as f64,
+        1 => if s.stereo { 2.0 } else { 1.0 },
+        _ => s.rate as f64,
+    }
+}
+
+/// Copies up to `len` frames of channel `ch` of a pool sample from frame `offset` into the ext
+/// PCM buffer; returns the frames copied.
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_read(ptr: *mut WasmHost, id: u32, ch: u32, offset: u32, len: u32) -> u32 {
+    let host = &mut *ptr;
+    let Some(s) = host.engine.session.pool.get(id as i32) else { return 0 };
+    let n = (len as usize).min(USER_PCM_MAX).min(s.frames().saturating_sub(offset as usize));
+    for i in 0..n {
+        host.ext_pcm[i] = s.read(ch as usize, (offset as usize + i) as f64);
+    }
+    n as u32
+}
