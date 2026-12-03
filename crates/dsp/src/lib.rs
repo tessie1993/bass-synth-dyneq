@@ -2748,23 +2748,34 @@ mod tests {
 
     #[test]
     fn all_presets_render_clean_finite_audio() {
+        let mut errs = Vec::new();
         for preset in 0..NUM_PRESETS {
             let mut eng = BassSynthEngine::new(48_000.0);
             eng.apply_preset(preset);
+            let attack_blocks = (eng.env_params[0].attack_ms * 0.001 * 48_000.0 / 256.0) as usize;
             eng.note_on(33, 0.95); // A1 (55 Hz bass)
             let mut l = vec![0.0_f32; 256];
             let mut r = vec![0.0_f32; 256];
             let mut peak = 0.0_f32;
-            for _ in 0..40 {
+            let mut finite = true;
+            for _ in 0..40.max(attack_blocks + 20) {
                 eng.process_block(&mut l, &mut r);
                 for (&sl, &sr) in l.iter().zip(r.iter()) {
-                    assert!(sl.is_finite() && sr.is_finite(), "Non-finite output in preset {preset}");
+                    finite &= sl.is_finite() && sr.is_finite();
                     peak = peak.max(sl.abs()).max(sr.abs());
                 }
             }
-            assert!(peak > 0.05, "Preset {preset} produced near-silent audio ({peak})");
-            assert!(peak <= 1.05, "Preset {preset} exceeded safety limiter ({peak})");
+            if !finite {
+                errs.push(format!("Non-finite output in preset {preset}"));
+            }
+            if !(peak > 0.05) {
+                errs.push(format!("Preset {preset} produced near-silent audio ({peak})"));
+            }
+            if !(peak <= 1.05) {
+                errs.push(format!("Preset {preset} exceeded safety limiter ({peak})"));
+            }
         }
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
     }
 
     #[test]
