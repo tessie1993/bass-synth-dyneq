@@ -2563,8 +2563,8 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     async strips() {
       await syncTracks();
       const tr = P.tracks.map((t) => ({ id: t.eid, kind: 'track', name: t.name, color: t.color, armed: !!t.armed, selected: t.eid === S.selTrack, metered: t.eid < 16 }));
-      const rs = X.returns.map((r) => ({ id: r.id, kind: 'return', name: r.name, color: r.color, metered: false }));
-      return tr.concat(rs, X.master ? [{ id: X.master.id, kind: 'master', name: X.master.name, color: X.master.color, metered: false }] : []);
+      const rs = X.returns.map((r) => ({ id: r.id, kind: 'return', name: r.name, color: r.color, metered: true }));
+      return tr.concat(rs, X.master ? [{ id: X.master.id, kind: 'master', name: X.master.name, color: X.master.color, metered: true }] : []);
     },
     get: (id, f) => A.stripGet(id, f),
     set(id, f, v) {
@@ -2602,6 +2602,9 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       const o = 12 + id * 8;
       return st && st.length > o + 3 ? [st[o + 2], st[o + 3]] : [0, 0];
     },
+    busPeaks: (id) => Promise.all([A.busPeak(id, 0), A.busPeak(id, 1)]),
+    loud: (id) => Promise.all([0, 1, 2, 3, 4].map((w) => A.loudRead(id, w))),
+    loudReset: (id) => A.loudReset(id),
     closed: () => renderRows(),
   };
   function openMixer() {

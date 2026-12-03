@@ -118,6 +118,7 @@ function mxStyle() {
 .mx-note{font-size:9px;color:#9fb3bf;min-height:11px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .mx-snap{min-width:40px}
 .mx-snap.has-snap{border-color:#75c240}
+.mx-loud{font-variant-numeric:tabular-nums;font-size:11px;white-space:nowrap}
 `;
   document.head.appendChild(s);
 }
@@ -417,13 +418,47 @@ export function mountMixPage(a) {
     arrPress(b, { tap: () => recallSnap(i), long: () => storeSnap(i) });
     return b;
   });
-  head.append(title, ...snapBtns, narrowBtn, arrBtn('✕', 'arr-btn', 'Close the mix', () => close()));
+  const mxLoud = arrBtn('LUFS', 'arr-btn mx-loud', 'Master loudness: tap to restart the integrated reading', () => {
+    const m = rows.find((r) => r.s.kind === 'master');
+    if (m && M.loudReset) Promise.resolve(M.loudReset(m.s.id)).then(() => M.toast('Loudness reading restarted.'));
+  });
+  head.append(title, ...snapBtns, narrowBtn, mxLoud, arrBtn('✕', 'arr-btn', 'Close the mix', () => close()));
 
   let rows = [];
   let raf = 0;
   let lastT = 0;
   let lastState = null;
   const meters = new Map();
+  const mxBusPk = new Map();
+  const mxBusBusy = new Set();
+  let mxLoudT = 0;
+  let mxLoudBusy = false;
+  const mxLu = (v) => (v <= -199 ? '--' : v.toFixed(1));
+  function mxPollBus(id) {
+    if (!M.busPeaks || mxBusBusy.has(id)) return;
+    mxBusBusy.add(id);
+    Promise.resolve(M.busPeaks(id))
+      .then((p) => {
+        const o = mxBusPk.get(id) || [0, 0];
+        mxBusPk.set(id, [Math.max(o[0], p[0] > 0 ? p[0] : 0), Math.max(o[1], p[1] > 0 ? p[1] : 0)]);
+      })
+      .catch(() => {})
+      .finally(() => mxBusBusy.delete(id));
+  }
+  function mxPollLoud(now) {
+    if (!M.loud || mxLoudBusy || now - mxLoudT < 250) return;
+    const m = rows.find((r) => r.s.kind === 'master');
+    if (!m) return;
+    mxLoudT = now;
+    mxLoudBusy = true;
+    Promise.resolve(M.loud(m.s.id))
+      .then((v) => {
+        if (v[0] <= -999) return;
+        mxLoud.textContent = 'M ' + mxLu(v[0]) + '  S ' + mxLu(v[1]) + '  I ' + mxLu(v[2]) + '  LRA ' + mxLu(v[3]) + '  TP ' + mxLu(v[4]);
+      })
+      .catch(() => {})
+      .finally(() => (mxLoudBusy = false));
+  }
 
   async function build() {
     const list = await M.strips();
@@ -679,10 +714,17 @@ export function mountMixPage(a) {
     rows.forEach((r) => {
       if (!r.s.metered) return;
       const d = meters.get(r.s.id);
-      const pk = fresh ? M.peaks(st, r.s.id) : [0, 0];
+      let pk;
+      if (r.s.kind === 'track') pk = fresh ? M.peaks(st, r.s.id) : [0, 0];
+      else {
+        mxPollBus(r.s.id);
+        pk = mxBusPk.get(r.s.id) || [0, 0];
+        mxBusPk.set(r.s.id, [0, 0]);
+      }
       mxFeedMeter(d, pk, dt);
       r.fm.paint();
     });
+    mxPollLoud(now);
     raf = requestAnimationFrame(frame);
   }
   function placeBottom() {
