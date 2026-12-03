@@ -505,11 +505,7 @@ impl Automation {
         let len = u32::from_le_bytes(doc[n - 8..n - 4].try_into().ok()?) as usize;
         let b = doc.get(n.checked_sub(8 + len)?..n - 8)?;
         let mut i = 0usize;
-        let mut take = |k: usize| -> Option<&[u8]> {
-            let s = b.get(i..i + k)?;
-            i += k;
-            Some(s)
-        };
+        let mut take = |k: usize| take_bytes(b, &mut i, k);
         let ver = take(1)?[0];
         if ver != 1 {
             return None;
@@ -555,6 +551,12 @@ impl Automation {
         }
         Some((arm, lock, next_id, lanes))
     }
+}
+
+fn take_bytes<'a>(b: &'a [u8], i: &mut usize, k: usize) -> Option<&'a [u8]> {
+    let s = b.get(*i..i.checked_add(k)?)?;
+    *i += k;
+    Some(s)
 }
 
 /// Serialises `a` after the rest of a session document.
@@ -851,7 +853,6 @@ impl Session {
     /// The instrument device of a track for automation (track 0 with the main engine = SYNTH).
     fn auto_inst(&self, track: u32) -> InstKind {
         match self.ordinary(track) {
-            Some(t) if t.kind == super::TrackKind::Synth => InstKind::Synth,
             Some(t) if t.is_midi() => t.inst,
             _ => InstKind::None,
         }
@@ -1447,6 +1448,57 @@ impl Session {
         }
         if !tempo_lane {
             self.auto.tempo = None;
+        }
+    }
+
+    // ---- track and time edits ----
+
+    /// Time-range command on `tracks` (ticks): with "locked to clips" on, their lanes follow.
+    pub fn auto_time_edit(&mut self, tracks: &[usize], op: super::tracks::TimeEdit) {
+        use super::tracks::TimeEdit;
+        if !self.auto.lock {
+            return;
+        }
+        let ids: Vec<u32> = self.auto.lanes.iter().filter(|l| tracks.contains(&(l.target.track as usize)) && !l.points.is_empty()).map(|l| l.id).collect();
+        let k = 1.0 / PPQN;
+        for id in ids {
+            self.edit_points(id, |p| match op {
+                TimeEdit::DeleteShift { a, b } => delete_time(p, a * k, b * k),
+                TimeEdit::Clear { a, b } => delete_range(p, a * k, b * k),
+                TimeEdit::Insert { at, len } => insert_time(p, at * k, len * k),
+                TimeEdit::Copy { a, b, to } => {
+                    let c = copy_range(p, a * k, b * k);
+                    paste(p, &c, to * k)
+                }
+            });
+        }
+    }
+
+    /// Track `dst` was made as a copy of `src`: its lanes are copied.
+    pub fn auto_copy_track(&mut self, src: u32, dst: u32) {
+        let copies: Vec<Lane> = self.auto.lanes.iter().filter(|l| l.target.track == src).cloned().collect();
+        for mut l in copies {
+            if self.auto.lanes.len() >= MAX_LANES {
+                break;
+            }
+            l.id = self.auto.next_id;
+            self.auto.next_id = self.auto.next_id.wrapping_add(1).max(1);
+            l.target.track = dst;
+            l.overridden = false;
+            l.last = f32::NAN;
+            l.touch = 0;
+            self.auto.lanes.retain(|x| x.target != l.target);
+            self.auto.lanes.push(l);
+        }
+        self.auto.bump();
+    }
+
+    /// Track `id` was deleted: its lanes go.
+    pub fn auto_track_removed(&mut self, id: u32) {
+        let n = self.auto.lanes.len();
+        self.auto.lanes.retain(|l| l.target.track != id);
+        if n != self.auto.lanes.len() {
+            self.auto.bump();
         }
     }
 
