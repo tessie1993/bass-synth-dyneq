@@ -738,6 +738,128 @@ struct Doc {
     sends: Vec<(Strip, Vec<(u32, f32)>)>,
     midi: Vec<Option<MidiClip>>,
     audio: Vec<Option<AudioClip>>,
+    /// Warp settings of SAMPLER tracks and DRUM KIT pad layers.
+    warp: Vec<WarpDoc>,
+}
+
+/// Warp settings of an instrument target: SAMPLER (pad None) or a DRUM KIT pad layer with its
+/// own on/off, transposition and markers.
+struct WarpDoc {
+    track: usize,
+    pad: Option<(usize, usize)>,
+    clip: AudioClip,
+}
+
+const WARP_TAG: &[u8; 4] = b"WRP1";
+
+fn put_warp_clip_extra(w: &mut W, c: &AudioClip) {
+    w.b(c.warp);
+    w.f32(c.transpose);
+    w.f32(c.detune);
+    w.i32(c.sample);
+    w.u32(c.markers.len() as u32);
+    for m in &c.markers {
+        w.f64(m.sample);
+        w.f64(m.beat);
+    }
+    w.f64(c.beat_start);
+    w.f64(c.beat_end);
+    w.u32(c.transients.len() as u32);
+    for &t in &c.transients {
+        w.f64(t);
+    }
+}
+
+/// Warp section: every audio clip's settings, then SAMPLER and DRUM KIT layer entries.
+fn put_warp(w: &mut W, s: &Session) {
+    let mut p = W(Vec::with_capacity(256));
+    let clips: Vec<(usize, &AudioClip)> = s.audio_clips.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))).collect();
+    p.u32(clips.len() as u32);
+    for (i, c) in clips {
+        p.u32(i as u32);
+        super::warp::put_settings(&mut p.0, c);
+    }
+    let mut entries: Vec<(u32, u8, u8, &AudioClip)> = Vec::new();
+    for (ti, t) in s.tracks.iter().enumerate().filter(|(_, t)| t.used) {
+        if let Some(sm) = t.smp() {
+            entries.push((ti as u32, 255, 255, sm.warp_clip()));
+        }
+        if let Some(k) = t.kit() {
+            for (i, c) in k.warps.iter().enumerate() {
+                if let Some(c) = c.as_deref() {
+                    let (pad, layer) = (i / super::inst_drumkit::MAX_LAYERS, i % super::inst_drumkit::MAX_LAYERS);
+                    entries.push((ti as u32, pad as u8, layer as u8, c));
+                }
+            }
+        }
+    }
+    p.u32(entries.len() as u32);
+    for (ti, pad, layer, c) in entries {
+        p.u32(ti);
+        p.u8(pad);
+        p.u8(layer);
+        super::warp::put_settings(&mut p.0, c);
+        if pad != 255 {
+            put_warp_clip_extra(&mut p, c);
+        }
+    }
+    w.0.extend_from_slice(WARP_TAG);
+    w.u32(p.0.len() as u32);
+    w.0.extend_from_slice(&p.0);
+}
+
+fn get_warp(r: &mut R, audio: &mut [Option<AudioClip>]) -> Option<Vec<WarpDoc>> {
+    if r.b.get(r.i..r.i + 4) != Some(&WARP_TAG[..]) {
+        return None;
+    }
+    r.take(4)?;
+    let len = r.u32()? as usize;
+    let body = r.take(len)?;
+    let mut q = R { b: body, i: 0 };
+    let sl = super::warp::SETTINGS_LEN;
+    for _ in 0..q.count(MAX_CLIPS)? {
+        let i = q.u32()? as usize;
+        let b = q.take(sl)?;
+        if let Some(Some(c)) = audio.get_mut(i) {
+            let mode = c.mode;
+            super::warp::get_settings(b, c);
+            c.mode = if b[0] <= 5 { c.mode } else { mode };
+            c.rebuild_slices();
+        }
+    }
+    let mut out = Vec::new();
+    for _ in 0..q.count(MAX_TRACKS * (1 + super::inst_drumkit::NUM_PADS * super::inst_drumkit::MAX_LAYERS))? {
+        let track = q.u32()? as usize;
+        let (pad, layer) = (q.u8()?, q.u8()?);
+        let mut clip = AudioClip::new(-1);
+        super::warp::get_settings(q.take(sl)?, &mut clip);
+        let pad = if pad == 255 {
+            None
+        } else {
+            clip.warp = q.b()?;
+            clip.transpose = q.f32()?.clamp(-48.0, 48.0);
+            clip.detune = q.f32()?.clamp(-100.0, 100.0);
+            clip.sample = q.i32()?;
+            for _ in 0..q.count(super::clips::MAX_WARP_MARKERS)? {
+                let (sample, beat) = (q.f64()?, q.f64()?);
+                clip.markers.push(WarpMarker { sample, beat });
+            }
+            if clip.markers.windows(2).any(|w| !(w[1].beat > w[0].beat && w[1].sample > w[0].sample)) {
+                clip.markers.clear();
+            }
+            clip.beat_start = q.f64()?;
+            clip.beat_end = q.f64()?;
+            for _ in 0..q.count(super::clips::MAX_SLICES)? {
+                clip.transients.push(q.f64()?);
+            }
+            clip.rebuild_slices();
+            Some((pad as usize, layer as usize))
+        };
+        if track < MAX_TRACKS {
+            out.push(WarpDoc { track, pad, clip });
+        }
+    }
+    Some(out)
 }
 
 /// Sample a document refers to: id, frames, channels, rate, content hash, name.
@@ -895,6 +1017,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
         refs.push(SampleRef { id: r.i32()?, frames: r.u32()?, channels: r.u8()?, rate: r.f32()?, hash: r.u64()?, name: r.str()? });
     }
     get_ext(&mut r, &mut midi, &mut audio);
+    let warp = get_warp(&mut r, &mut audio).unwrap_or_default();
     for t in &tracks {
         for p in &t.placements {
             let ok = match p.clip {
@@ -906,7 +1029,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             }
         }
     }
-    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio }, refs))
+    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp }, refs))
 }
 
 /// One undo step: the document before an edit and the synth patches it held.
@@ -1023,6 +1146,7 @@ impl Session {
             w.u32(0);
         }
         put_ext(&mut w, &self.midi_clips, &self.audio_clips);
+        put_warp(&mut w, self);
         w.0
     }
 
@@ -1049,7 +1173,8 @@ impl Session {
         true
     }
 
-    fn apply(&mut self, d: Doc, patches: Vec<Option<Arc<str>>>) {
+    fn apply(&mut self, mut d: Doc, patches: Vec<Option<Arc<str>>>) {
+        let warp = std::mem::take(&mut d.warp);
         let sr = self.sr;
         self.next_pid = self.next_pid.max(d.next_pid);
         self.loop_on = d.loop_on && d.loop_end > d.loop_start;
@@ -1156,7 +1281,48 @@ impl Session {
             b.strip.mute = strip.mute;
             b.fx.assign(&chain);
         }
+        self.apply_warp(warp);
         self.jump = true;
+    }
+
+    fn apply_warp(&mut self, docs: Vec<WarpDoc>) {
+        let sr = self.sample_rate();
+        let bpm = if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 };
+        for t in self.tracks.iter_mut() {
+            if let Some(k) = t.kit.as_deref_mut() {
+                k.warps.iter_mut().for_each(|w| *w = None);
+            }
+        }
+        for wd in docs {
+            let Some(t) = self.tracks.get_mut(wd.track).filter(|t| t.used) else { continue };
+            match wd.pad {
+                None => {
+                    if let Some(s) = t.smp_mut() {
+                        let c = s.warp_clip_mut();
+                        let mode = c.mode;
+                        c.copy_settings(&wd.clip);
+                        c.mode = mode;
+                        c.detected_bpm = wd.clip.detected_bpm;
+                        c.rebuild_slices();
+                        s.warp_changed(bpm, sr);
+                    }
+                }
+                Some((pad, layer)) => {
+                    if let Some(k) = t.kit_mut() {
+                        if pad < super::inst_drumkit::NUM_PADS && layer < super::inst_drumkit::MAX_LAYERS {
+                            k.warps[pad * super::inst_drumkit::MAX_LAYERS + layer] = Some(Box::new(wd.clip));
+                        }
+                        k.warp_changed(sr);
+                    }
+                }
+            }
+        }
+        let sr2 = sr;
+        for t in self.tracks.iter_mut().filter(|t| t.used && t.kind == TrackKind::Audio) {
+            if t.stretch.is_none() {
+                t.stretch = Some(Box::new(super::stretch::Stretcher::new(sr2)));
+            }
+        }
     }
 
     /// Records the session before an edit for undo; consecutive edits with the same nonzero

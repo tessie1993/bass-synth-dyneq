@@ -430,6 +430,11 @@ impl Session {
         }
     }
 
+    /// Pool sample a target reads.
+    pub fn warp_region_sample(&self, t: Target) -> Option<i32> {
+        self.warp_region(t).map(|r| r.0)
+    }
+
     fn beats_per_bar(&self) -> u32 {
         self.metronome.beats_per_bar.max(1)
     }
@@ -846,6 +851,29 @@ impl Session {
             }
         }
         self.touch();
+    }
+
+    /// Starts the library preview; when its warp is on, the sample follows the project tempo from
+    /// its analysis (or plays as if recorded at the project tempo until analysed).
+    pub fn preview_start(&mut self, sample: i32, gain: f32, bpm: f64) {
+        let bpm = self.project_bpm(bpm);
+        self.preview.start(sample, gain);
+        if self.preview.warp.warp && !self.preview.warp.warp_valid() {
+            let frames = self.pool.get(sample).map_or(0.0, |s| s.frames() as f64);
+            let bpb = self.beats_per_bar();
+            let placed = match self.analysis(sample).cloned() {
+                Some(an) => auto_markers(&mut self.preview.warp, &an, 0.0, frames, bpb, None),
+                None => false,
+            };
+            if !placed {
+                if let Some(s) = self.pool.get(sample) {
+                    self.preview.warp.default_markers(s, bpm);
+                }
+            }
+        }
+        if stretch::is_stretch_mode(self.preview.warp.mode) && self.preview.stretch.is_none() {
+            self.preview.stretch = Some(Box::new(Stretcher::new(self.sample_rate())));
+        }
     }
 
     /// Places sample `sample` on audio track `track` at `start` ticks as a clip warped to the project

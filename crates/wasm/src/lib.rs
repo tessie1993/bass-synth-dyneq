@@ -10,6 +10,7 @@ use bass_synth_dsp::session::input::INST_STATE_LEN;
 use bass_synth_dsp::session::inst_drumkit::{self, DrumKit, Mapping};
 use bass_synth_dsp::session::inst_sampler::InstSampler;
 use bass_synth_dsp::session::pool::SamplePool;
+use bass_synth_dsp::session::warp::Target;
 use bass_synth_dsp::session::{ClipRef, InstKind, Session, TrackKind};
 use bass_synth_dsp::BassSynthEngine;
 
@@ -447,6 +448,7 @@ pub unsafe extern "C" fn session_sample_free(ptr: *mut WasmHost, id: u32) {
         s.preview.stop();
     }
     s.pool.free(id as usize);
+    s.forget_analysis(id as i32);
     s.touch();
 }
 
@@ -1499,12 +1501,120 @@ pub unsafe extern "C" fn session_metronome(ptr: *mut WasmHost, on: u32, gain: f3
 /// Plays a pool sample once at its own rate; a negative id stops the preview.
 #[no_mangle]
 pub unsafe extern "C" fn session_preview(ptr: *mut WasmHost, sample: i32, gain: f32) {
-    let p = &mut (*ptr).engine.session.preview;
+    let bpm = (*ptr).engine.bpm as f64;
+    let s = &mut (*ptr).engine.session;
     if sample < 0 {
-        p.stop();
+        s.preview.stop();
     } else {
-        p.start(sample, if gain.is_finite() { gain.clamp(0.0, 4.0) } else { 1.0 });
+        s.preview_start(sample, if gain.is_finite() { gain.clamp(0.0, 4.0) } else { 1.0 }, bpm);
     }
+}
+
+// ---- warp (audio clips, SAMPLER, DRUM KIT pad layers, library preview, pool samples) ----
+// Target (kind, a, b, c): 0 clip (a = clip id), 1 SAMPLER (a = track), 2 pad layer (a = track,
+// b = pad note, c = layer), 3 library preview, 4 pool sample (a = sample id; analysis only).
+
+/// Sets warp field `field` (0 on, 1 mode 0..5, 2 transpose, 3 detune, 4 BEATS preserve grid in beats
+/// (0 = transients), 5 transient loop 0..2, 6 transient envelope, 7 grain ms, 8 flux, 9 formants,
+/// 10 envelope resolution, 11 quality 0..2). Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn session_warp_set(ptr: *mut WasmHost, kind: u32, a: u32, b: u32, c: u32, field: u32, value: f64) -> u32 {
+    let Some(t) = Target::from_args(kind, a, b, c) else { return 0 };
+    let bpm = (*ptr).engine.bpm as f64;
+    let s = &mut (*ptr).engine.session;
+    if kind != 3 && kind != 4 {
+        s.checkpoint(11, kind * 1_000_000 + a * 4096 + b * 8 + c + field * 100_000_000);
+    }
+    s.warp_set(t, field, value, bpm) as u32
+}
+
+/// Reads warp field `field` (the settable ones plus 12 original tempo, 13 marker count, 14 transient
+/// count, 15 warped beats, 16 analysis progress, 17 read-ahead frames, 18 first downbeat frame).
+#[no_mangle]
+pub unsafe extern "C" fn session_warp_get(ptr: *mut WasmHost, kind: u32, a: u32, b: u32, c: u32, field: u32) -> f64 {
+    let Some(t) = Target::from_args(kind, a, b, c) else { return f64::NAN };
+    let s = &(*ptr).engine.session;
+    s.warp_get(t, field)
+}
+
+/// Warp command: 0 auto-warp (call until it returns 1), 1 x2, 2 :2, 3 as `arg` beats, 4 as `arg` bars,
+/// 5 warp from marker `arg`, 6 from marker `arg` straight at the detected tempo, 7 from marker `arg`
+/// at the project tempo, 8 quantise markers to `arg` beats, 9 reset, 10 detect transients (count).
+#[no_mangle]
+pub unsafe extern "C" fn session_warp_cmd(ptr: *mut WasmHost, kind: u32, a: u32, b: u32, c: u32, cmd: u32, arg: f64) -> f64 {
+    let Some(t) = Target::from_args(kind, a, b, c) else { return 0.0 };
+    let bpm = (*ptr).engine.bpm as f64;
+    let s = &mut (*ptr).engine.session;
+    let progressive = matches!(cmd, 0 | 5 | 6);
+    let analysed = match s.warp_region_sample(t) {
+        Some(id) => s.analysis(id).is_some(),
+        None => false,
+    };
+    if kind != 3 && kind != 4 && (!progressive || analysed) {
+        s.checkpoint(0, 0);
+    }
+    s.warp_cmd(t, cmd, if arg.is_finite() { arg } else { 0.0 }, bpm)
+}
+
+/// Writes the warp markers as (source frame, beat) pairs to the ext PCM buffer; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_warp_markers(ptr: *mut WasmHost, kind: u32, a: u32, b: u32, c: u32) -> u32 {
+    let Some(t) = Target::from_args(kind, a, b, c) else { return 0 };
+    let host = &mut *ptr;
+    let m = host.engine.session.warp_markers(t);
+    let n = m.len().min(USER_PCM_MAX / 2);
+    for (i, (x, beat)) in m.iter().take(n).enumerate() {
+        host.ext_pcm[2 * i] = *x as f32;
+        host.ext_pcm[2 * i + 1] = *beat as f32;
+    }
+    n as u32
+}
+
+/// Replaces the warp markers with `count` (source frame, beat) pairs from the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn session_warp_markers_set(ptr: *mut WasmHost, kind: u32, a: u32, b: u32, c: u32, count: u32) -> u32 {
+    let Some(t) = Target::from_args(kind, a, b, c) else { return 0 };
+    let host = &mut *ptr;
+    if kind != 3 {
+        host.engine.session.checkpoint(0, 0);
+    }
+    let n = (count as usize * 2).min(USER_PCM_MAX);
+    let pairs: Vec<f32> = host.ext_pcm[..n].to_vec();
+    host.engine.session.warp_set_markers(t, &pairs) as u32
+}
+
+/// op 0 moves marker `index` (or appends one at index == count), op 1 removes it. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn session_warp_marker_edit(ptr: *mut WasmHost, kind: u32, a: u32, b: u32, c: u32, op: u32, index: u32, frame: f64, beat: f64) -> u32 {
+    let Some(t) = Target::from_args(kind, a, b, c) else { return 0 };
+    let s = &mut (*ptr).engine.session;
+    if kind != 3 {
+        s.checkpoint(12, kind * 1_000_000 + a * 4096 + index);
+    }
+    s.warp_marker_edit(t, op, index as usize, frame, beat) as u32
+}
+
+/// Writes the target's transients (source frames) to the ext PCM buffer; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_warp_transients(ptr: *mut WasmHost, kind: u32, a: u32, b: u32, c: u32) -> u32 {
+    let Some(t) = Target::from_args(kind, a, b, c) else { return 0 };
+    let host = &mut *ptr;
+    let v = host.engine.session.warp_transients(t);
+    let n = v.len().min(USER_PCM_MAX);
+    for (i, x) in v.iter().take(n).enumerate() {
+        host.ext_pcm[i] = *x as f32;
+    }
+    n as u32
+}
+
+/// Places pool sample `sample` on audio track `track` at `start` ticks: warped to the project tempo
+/// from its analysis when `warp` is 1 (a loop), unwarped otherwise. Returns the placement id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_place_loop(ptr: *mut WasmHost, track: u32, sample: i32, start: f64, warp: u32) -> i32 {
+    let bpm = (*ptr).engine.bpm as f64;
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.place_loop(track as usize, sample, start, bpm, warp != 0)
 }
 
 /// Head: playing, tick, beat, bpm, loop on, loop start, loop end, preview on, preview frame, metronome on,
