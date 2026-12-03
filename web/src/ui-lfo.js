@@ -245,9 +245,15 @@ export function mountLfoPanel(kit) {
     return graphCache[l];
   }
 
+  let committing = false;
   function commitGraph(l, g) {
     graphCache[l] = g;
-    engine.setLfoGraph(l, { on: true, gridX: g.gridX, gridY: g.gridY, points: g.points });
+    committing = true;
+    try {
+      engine.setLfoGraph(l, { on: true, gridX: g.gridX, gridY: g.gridY, points: g.points });
+    } finally {
+      committing = false;
+    }
     if (Math.round(engine.getParam(lfoParam(l, 0))) === 5) engine.setParam(lfoParam(l, 0), 0, false);
     graphCache[l] = g;
     syncShared();
@@ -1366,7 +1372,12 @@ export function mountLfoPanel(kit) {
   engine.on('preset', invalidate);
   engine.on('param', (id) => {
     const lfoShapeId = (id >= 230 && id <= 269) || (id >= 1100 && id <= 1159);
-    if ((lfoShapeId && id % 10 <= 1) || (id >= 1200 && id <= 1359)) {
+    if (id >= 1780 && id <= 1789 && !committing) {
+      graphCache[id - 1780] = null;
+      if (id - 1780 === S.lfo) S.sel = -1;
+      syncShared();
+      drawAll();
+    } else if ((lfoShapeId && id % 10 <= 1) || (id >= 1200 && id <= 1359)) {
       graphCache.fill(null);
       syncShared();
     }
