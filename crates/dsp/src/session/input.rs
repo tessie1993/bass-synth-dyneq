@@ -188,16 +188,16 @@ impl Session {
     }
 
     /// Tracks that hear the input: every armed MIDI track, else the selected track.
-    pub fn input_targets(&self) -> u8 {
-        let mut m = 0u8;
-        for (i, t) in self.tracks.iter().enumerate().take(8) {
+    pub fn input_targets(&self) -> u32 {
+        let mut m = 0u32;
+        for (i, t) in self.tracks.iter().enumerate() {
             if t.used && t.armed && t.is_midi() {
                 m |= 1 << i;
             }
         }
         if m == 0 && self.selected >= 0 {
             let i = self.selected as usize;
-            if i < 8 && self.tracks.get(i).is_some_and(|t| t.used && t.is_midi()) {
+            if self.tracks.get(i).is_some_and(|t| t.used && t.is_midi()) {
                 m = 1 << i;
             }
         }
@@ -232,18 +232,18 @@ impl Session {
 
     /// An input note for one track (a pad grid or keyboard shown for that track).
     pub fn input_note_track(&mut self, track: usize, note: u8, vel: f32) -> bool {
-        if track >= 8 || !self.tracks.get(track).is_some_and(|t| t.used && t.is_midi()) {
+        if track >= MAX_TRACKS || !self.tracks.get(track).is_some_and(|t| t.used && t.is_midi()) {
             return false;
         }
         let note = note & 0x7F;
-        let mask = if vel > 0.0 { 1u8 << track } else { self.input_held[note as usize] & (1u8 << track) };
+        let mask = if vel > 0.0 { 1u32 << track } else { self.input_held[note as usize] & (1u32 << track) };
         self.input_mask(mask, note, vel) > 0
     }
 
-    fn input_mask(&mut self, mask: u8, note: u8, vel: f32) -> usize {
+    fn input_mask(&mut self, mask: u32, note: u8, vel: f32) -> usize {
         let on = vel > 0.0;
         let mut n = 0;
-        for i in 0..MAX_TRACKS.min(8) {
+        for i in 0..MAX_TRACKS {
             if mask & (1 << i) == 0 {
                 continue;
             }
@@ -331,7 +331,7 @@ impl Session {
         let tick = self.current_tick();
         let recording = self.rec.state == REC_ON && self.playing;
         let mut n = 0;
-        for ti in 0..MAX_TRACKS.min(8) {
+        for ti in 0..MAX_TRACKS {
             if mask & (1 << ti) == 0 {
                 continue;
             }
