@@ -62,6 +62,7 @@ body {
   font-size: 13px;
   line-height: 1.35;
   overflow-x: hidden;
+  overflow-x: clip;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -82,6 +83,7 @@ input {
   width: 100%;
   max-width: 100vw;
   overflow-x: hidden;
+  overflow-x: clip;
   background: linear-gradient(180deg, #1b2025 0%, #161a1f 100%);
 }
 
@@ -1595,6 +1597,74 @@ input {
 }
 .s2-import-status.is-error {
   color: #ff6b8b;
+}
+
+@media (max-width: 900px) {
+  .s2-map-bar {
+    padding: 4px 6px;
+    gap: 4px;
+    margin-bottom: 0;
+  }
+  .s2-map-label {
+    display: none;
+  }
+  .s2-map-chips {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 3px;
+    flex: 1 1 100%;
+  }
+  .s2-map-chips .s2-map-chip {
+    min-width: 0;
+    min-height: 28px;
+    padding: 2px 0;
+    font-size: 9px;
+  }
+  .s2-map-hint {
+    font-size: 10px;
+  }
+  .synth-rack:not(.is-mapping) .s2-map-hint {
+    display: none;
+  }
+}
+
+/* Only the source bar sticks; the header scrolls away */
+.app-header {
+  position: static;
+}
+.keyboard-dock {
+  position: static;
+}
+
+.s2-module-label {
+  cursor: pointer;
+  text-decoration: underline dotted rgba(238, 253, 255, 0.35);
+  text-underline-offset: 3px;
+}
+.s2-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-top: 3px;
+}
+.s2-menu-item:disabled {
+  opacity: 0.35;
+}
+.s2-knob-menu-row {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.s2-import-btn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+.kb-tune-grp {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
 }
 
 </style>
@@ -3849,6 +3919,18 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
+const KEYBOARD_SCALES = Object.freeze([
+  { name: 'Chromatic', steps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+  { name: 'Major', steps: [0, 2, 4, 5, 7, 9, 11] },
+  { name: 'Minor', steps: [0, 2, 3, 5, 7, 8, 10] },
+  { name: 'Dorian', steps: [0, 2, 3, 5, 7, 9, 10] },
+  { name: 'Phrygian', steps: [0, 1, 3, 5, 7, 8, 10] },
+  { name: 'Harmonic Minor', steps: [0, 2, 3, 5, 7, 8, 11] },
+  { name: 'Minor Pentatonic', steps: [0, 3, 5, 7, 10] },
+  { name: 'Major Pentatonic', steps: [0, 2, 4, 7, 9] },
+  { name: 'Blues', steps: [0, 3, 5, 6, 7, 10] },
+]);
+
 class BassSynthAudioEngine {
   constructor() {
     this._ready = false;
@@ -4374,25 +4456,66 @@ class BassSynthAudioEngine {
     this._emit('refresh');
   }
 
+  // Keyboard TRANSPOSE / KEY / SCALE: out-of-scale notes conform to the scale
+  setKeyboardTuning(t) {
+    this._kbTuning = { transpose: 0, key: 0, scale: 0, ...(this._kbTuning || {}), ...t };
+    this.allNotesOff();
+    this._noteMap = {};
+  }
+
+  getKeyboardTuning() {
+    return { transpose: 0, key: 0, scale: 0, ...(this._kbTuning || {}) };
+  }
+
+  _mapNote(src) {
+    const t = this.getKeyboardTuning();
+    let n = src + (t.transpose | 0);
+    const sc = KEYBOARD_SCALES[t.scale | 0];
+    if (sc && sc.steps.length < 12) {
+      const rel = (((n - t.key) % 12) + 12) % 12;
+      let best = 0;
+      for (let i = 0; i < sc.steps.length; i++) if (sc.steps[i] <= rel) best = sc.steps[i];
+      n -= rel - best;
+    }
+    return Math.max(0, Math.min(127, n));
+  }
+
+  // Patch text of a freshly created engine (Serum's "Init Preset")
+  getInitPatchText() {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.engine_export_patch !== 'function' || typeof ex.engine_destroy !== 'function') return null;
+    const p = ex.engine_create(this._ctx ? this._ctx.sampleRate : 48000);
+    const len = ex.engine_export_patch(p);
+    const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), len).slice());
+    ex.engine_destroy(p);
+    return text;
+  }
+
   noteOn(midiNote, velocity = 0.85) {
-    const note = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const note = this._mapNote(srcNote);
+    this._noteMap = this._noteMap || {};
+    this._noteMap[srcNote] = note;
     const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.85));
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'noteOn', note, vel });
     } else if (this._shadowExports && this._shadowPtr) {
       this._shadowExports.engine_note_on(this._shadowPtr, note, vel);
     }
-    this._emit('note', { note, on: true, velocity: vel });
+    this._emit('note', { note: srcNote, on: true, velocity: vel });
   }
 
   noteOff(midiNote) {
-    const note = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const map = this._noteMap || {};
+    const note = map[srcNote] != null ? map[srcNote] : srcNote;
+    delete map[srcNote];
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'noteOff', note });
     } else if (this._shadowExports && this._shadowPtr) {
       this._shadowExports.engine_note_off(this._shadowPtr, note);
     }
-    this._emit('note', { note, on: false, velocity: 0 });
+    this._emit('note', { note: srcNote, on: false, velocity: 0 });
   }
 
   allNotesOff() {
@@ -5291,6 +5414,88 @@ function mountSynthUi(container, engine) {
     sourceBadges.push({ src, el });
   }
 
+  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste
+  let oscClipboard = null;
+  function oscInitValues(o) {
+    const vals = [];
+    for (let k = 0; k < 20; k++) {
+      const m = PARAM_META[oscParam(0, k)];
+      vals.push(k === 0 ? engine.getParam(oscParam(o, 0)) : m ? m.default : 0);
+    }
+    return vals;
+  }
+  function oscMods(o) {
+    const mods = [];
+    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+      const dest = Math.round(engine.getParam(matrixParam(s, 1)));
+      if (dest >= oscParam(o, 0) && dest <= oscParam(o, 19)) {
+        const row = [];
+        for (let k = 0; k < 7; k++) row.push(engine.getParam(matrixParam(s, k)));
+        row[1] = dest - oscParam(o, 0);
+        mods.push({ slot: s, row });
+      }
+    }
+    return mods;
+  }
+  function openOscMenu(o, anchor) {
+    closeKnobMenu();
+    const menu = document.createElement('div');
+    menu.className = 's2-knob-menu';
+    const t = document.createElement('div');
+    t.className = 's2-knob-menu-title';
+    t.textContent = ['OSC A', 'OSC B', 'OSC C'][o];
+    menu.appendChild(t);
+    const locked = engine.isLocked(oscParam(o, 1));
+    const item = (label, fn, disabled) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle s2-menu-item';
+      b.textContent = label;
+      b.disabled = !!disabled;
+      b.addEventListener('click', () => {
+        fn();
+        closeKnobMenu();
+      });
+      menu.appendChild(b);
+    };
+    item(locked ? 'Unlock Module' : 'Lock Module', () => {
+      for (let k = 0; k < 20; k++) {
+        if (engine.isLocked(oscParam(o, k)) === locked) engine.toggleLock(oscParam(o, k));
+      }
+    });
+    item('Init Module', () => {
+      engine.pushUndo();
+      const vals = oscInitValues(o);
+      for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), vals[k], false);
+      oscMods(o).forEach((m) => clearSlot(m.slot));
+      syncAll();
+    });
+    const copy = (withMods) => {
+      const vals = [];
+      for (let k = 0; k < 20; k++) vals.push(engine.getParam(oscParam(o, k)));
+      oscClipboard = { vals, mods: withMods ? oscMods(o).map((m) => m.row) : [] };
+    };
+    item('Copy', () => copy(false));
+    item('Copy (w/mods)', () => copy(true));
+    item('Paste', () => {
+      engine.pushUndo();
+      for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), oscClipboard.vals[k], false);
+      oscClipboard.mods.forEach((row) => {
+        const s = findFreeSlot();
+        if (s < 0) return;
+        engine.setParam(matrixParam(s, 0), row[0], false);
+        engine.setParam(matrixParam(s, 1), oscParam(o, 0) + row[1], false);
+        for (let k = 2; k < 7; k++) engine.setParam(matrixParam(s, k), row[k], false);
+      });
+      syncAll();
+    }, !oscClipboard);
+    document.body.appendChild(menu);
+    const r = anchor.getBoundingClientRect();
+    menu.style.left = Math.max(6, Math.min(window.innerWidth - menu.offsetWidth - 6, r.left)) + 'px';
+    menu.style.top = r.bottom + 6 + 'px';
+    knobMenu = menu;
+  }
+
   let knobMenu = null;
   function closeKnobMenu() {
     if (knobMenu) {
@@ -5315,8 +5520,37 @@ function mountSynthUi(container, engine) {
     title.textContent = modDestName(id);
     menu.appendChild(title);
 
+    const canMod = isModDest(id);
+    const meta0 = PARAM_META[id];
+    const ctl = document.createElement('div');
+    ctl.className = 's2-knob-menu-row';
+    const ctlBtn = (text, fn, active) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle' + (active ? ' is-active' : '');
+      b.textContent = text;
+      b.addEventListener('click', fn);
+      ctl.appendChild(b);
+    };
+    ctlBtn('RESET', () => {
+      if (meta0) engine.setParam(id, meta0.default, true);
+      closeKnobMenu();
+    });
+    ctlBtn('TYPE VALUE', () => {
+      const cur = engine.getParam(id);
+      const txt = window.prompt(`${modDestName(id)}${meta0 && meta0.unit ? ' (' + meta0.unit + ')' : ''}`, String(Math.round(cur * 1000) / 1000));
+      const v = txt == null ? NaN : Number(String(txt).replace(',', '.'));
+      if (Number.isFinite(v)) engine.setParam(id, v, true);
+      closeKnobMenu();
+    });
+    ctlBtn(engine.isLocked(id) ? 'LOCKED' : 'LOCK', () => {
+      engine.toggleLock(id);
+      openKnobMenu(id, anchor);
+    }, engine.isLocked(id));
+    menu.appendChild(ctl);
+
     let any = false;
-    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+    for (let s = 0; canMod && s < MOD_SLOT_COUNT; s++) {
       const src = Math.round(engine.getParam(matrixParam(s, 0)));
       if (!src || Math.round(engine.getParam(matrixParam(s, 1))) !== id) continue;
       any = true;
@@ -5390,7 +5624,7 @@ function mountSynthUi(container, engine) {
     });
     acts.appendChild(unlearn);
     menu.appendChild(acts);
-    if (!any) {
+    if (!any && canMod) {
       const none = document.createElement('div');
       none.className = 's2-knob-menu-empty';
       none.textContent = 'No modulation yet. Pick a source:';
@@ -5398,6 +5632,7 @@ function mountSynthUi(container, engine) {
     }
     const chips = document.createElement('div');
     chips.className = 's2-knob-menu-chips';
+    if (!canMod) chips.style.display = 'none';
     for (let oi = 0; oi < MOD_SOURCE_ORDER.length; oi++) {
       const src = MOD_SOURCE_ORDER[oi];
       const c = document.createElement('button');
@@ -5446,15 +5681,13 @@ function mountSynthUi(container, engine) {
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
-      modAssign: isModDest(id)
-        ? {
-            isArmed: () => armedSource > 0,
-            begin: () => engine.pushUndo(),
-            getDepth: () => getMapDepth(armedSource, id),
-            setDepth: (d) => setMapDepth(armedSource, id, d),
-            onLongPress: (anchor) => openKnobMenu(id, anchor),
-          }
-        : null,
+      modAssign: {
+        isArmed: () => armedSource > 0 && isModDest(id),
+        begin: () => engine.pushUndo(),
+        getDepth: () => getMapDepth(armedSource, id),
+        setDepth: (d) => setMapDepth(armedSource, id, d),
+        onLongPress: (anchor) => openKnobMenu(id, anchor),
+      },
       onStart: () => {
         if (!startedUndo) {
           engine.pushUndo();
@@ -5667,6 +5900,14 @@ function mountSynthUi(container, engine) {
     const title = document.createElement('span');
     title.className = 's2-panel-title';
     title.textContent = oscLabels[o];
+    title.classList.add('s2-module-label');
+    title.title = 'Module menu: init, copy, paste, lock';
+    const openModuleMenu = () => openOscMenu(o, title);
+    title.addEventListener('click', openModuleMenu);
+    title.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openModuleMenu();
+    });
     head.appendChild(title);
     head.appendChild(makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel'));
     head.appendChild(makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel'));
@@ -5768,7 +6009,7 @@ function mountSynthUi(container, engine) {
       });
       importBar.appendChild(b);
     };
-    impBtn('LOAD SAMPLE', 'Import an audio file into this oscillator (first 65k samples)', () =>
+    impBtn('SAMPLE', 'Import an audio file into this oscillator (first 65k samples)', () =>
       pickFile((buf, name) =>
         engine.loadUserSampleFile(o, buf).then((info) => {
           engine.pushUndo();
@@ -5781,7 +6022,7 @@ function mountSynthUi(container, engine) {
         })
       )
     );
-    impBtn('AUDIO → WT', 'Slice an audio file into a 16-frame wavetable', () =>
+    impBtn('AUDIO→WT', 'Slice an audio file into a 16-frame wavetable', () =>
       pickFile((buf, name) =>
         engine.loadUserWavetableFile(buf).then(() => {
           engine.pushUndo();
@@ -5793,7 +6034,7 @@ function mountSynthUi(container, engine) {
         })
       )
     );
-    impBtn('FFT EDIT', 'Draw the harmonics of the user wavetable', () => {
+    impBtn('FFT', 'Draw the harmonics of the user wavetable', () => {
       engine.pushUndo();
       engine.setParam(pMode, 0, false);
       engine.setParam(pBank, 8, false);
@@ -11627,7 +11868,71 @@ function mountKeyboardBar(container, engine) {
   kickOctGrp.appendChild(octInc);
   kickOctGrp.appendChild(holdBtn);
   kickOctGrp.appendChild(midiBadge);
+
+  // Serum keyboard settings: TRANSPOSE, KEY, SCALE
+  const tuneGrp = document.createElement('div');
+  tuneGrp.className = 'kb-group kb-tune-grp';
+  const tuneLbl = (text) => {
+    const l = document.createElement('span');
+    l.className = 's2-micro-lbl';
+    l.textContent = text;
+    tuneGrp.appendChild(l);
+  };
+  tuneLbl('TRANSPOSE');
+  const trDec = document.createElement('button');
+  trDec.type = 'button';
+  trDec.className = 's2-step-btn';
+  trDec.textContent = '-';
+  trDec.setAttribute('aria-label', 'Transpose down');
+  const trVal = document.createElement('span');
+  trVal.className = 's2-step-val';
+  const trInc = document.createElement('button');
+  trInc.type = 'button';
+  trInc.className = 's2-step-btn';
+  trInc.textContent = '+';
+  trInc.setAttribute('aria-label', 'Transpose up');
+  const syncTune = () => {
+    const t = engine.getKeyboardTuning();
+    trVal.textContent = (t.transpose > 0 ? '+' : '') + t.transpose;
+  };
+  trDec.addEventListener('click', () => {
+    engine.setKeyboardTuning({ transpose: Math.max(-24, engine.getKeyboardTuning().transpose - 1) });
+    syncTune();
+  });
+  trInc.addEventListener('click', () => {
+    engine.setKeyboardTuning({ transpose: Math.min(24, engine.getKeyboardTuning().transpose + 1) });
+    syncTune();
+  });
+  tuneGrp.appendChild(trDec);
+  tuneGrp.appendChild(trVal);
+  tuneGrp.appendChild(trInc);
+  tuneLbl('KEY');
+  const keySel = document.createElement('select');
+  keySel.className = 's2-select';
+  keySel.setAttribute('aria-label', 'Key');
+  ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'].forEach((n, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = n;
+    keySel.appendChild(o);
+  });
+  keySel.addEventListener('change', () => engine.setKeyboardTuning({ key: Number(keySel.value) }));
+  tuneGrp.appendChild(keySel);
+  tuneLbl('SCALE');
+  const scaleSel = document.createElement('select');
+  scaleSel.className = 's2-select';
+  scaleSel.setAttribute('aria-label', 'Scale');
+  KEYBOARD_SCALES.forEach((sc, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = sc.name;
+    scaleSel.appendChild(o);
+  });
+  scaleSel.addEventListener('change', () => engine.setKeyboardTuning({ scale: Number(scaleSel.value) }));
+  tuneGrp.appendChild(scaleSel);
+  syncTune();
   topStrip.appendChild(kickOctGrp);
+  topStrip.appendChild(tuneGrp);
 
   // ==========================================================
   // MULTI-TOUCH PIANO KEYBOARD (25 KEYS: 2 OCTAVES + C)
@@ -12094,6 +12399,27 @@ function bootstrapBassSynthApp() {
   delPresetBtn.textContent = 'DEL';
   delPresetBtn.title = 'Delete this user preset';
   presetBar.appendChild(delPresetBtn);
+
+  const initPresetBtn = document.createElement('button');
+  initPresetBtn.type = 'button';
+  initPresetBtn.className = 'hdr-btn';
+  initPresetBtn.textContent = 'INIT';
+  initPresetBtn.title = 'Init Preset: reset everything to defaults';
+  initPresetBtn.addEventListener('click', () => {
+    const text = engine.getInitPatchText();
+    if (!text) return;
+    engine.pushUndo();
+    engine.loadPatchText(text);
+    // Serum-style init: one plain wavetable oscillator, no modulation, no effects
+    const zero = [120, 140, 160, 170, 1500, 1440, 1445, 1450, 1455, 1460, 1470, 1480,
+      PARAM_ID.FX_DIST_EN, PARAM_ID.FX_HYPER_EN, PARAM_ID.FX_OTT_EN, PARAM_ID.FX_DELAY_EN, 101, 102];
+    for (let i = 0; i < zero.length; i++) engine.setParam(zero[i], 0, false);
+    for (let id = 800; id <= 1055; id++) engine.setParam(id, 0, false);
+    engine.setParam(100, 1, false);
+    engine.setParam(107, 1, false);
+    if (synthUi) synthUi.syncAll();
+  });
+  presetBar.appendChild(initPresetBtn);
   headerEl.appendChild(presetBar);
 
   // Header Actions (Start Audio / Play Bass, Panic, Main Gain + Stereo Meter, Export/Import JSON)

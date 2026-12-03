@@ -363,6 +363,88 @@ export function mountSynthUi(container, engine) {
     sourceBadges.push({ src, el });
   }
 
+  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste
+  let oscClipboard = null;
+  function oscInitValues(o) {
+    const vals = [];
+    for (let k = 0; k < 20; k++) {
+      const m = PARAM_META[oscParam(0, k)];
+      vals.push(k === 0 ? engine.getParam(oscParam(o, 0)) : m ? m.default : 0);
+    }
+    return vals;
+  }
+  function oscMods(o) {
+    const mods = [];
+    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+      const dest = Math.round(engine.getParam(matrixParam(s, 1)));
+      if (dest >= oscParam(o, 0) && dest <= oscParam(o, 19)) {
+        const row = [];
+        for (let k = 0; k < 7; k++) row.push(engine.getParam(matrixParam(s, k)));
+        row[1] = dest - oscParam(o, 0);
+        mods.push({ slot: s, row });
+      }
+    }
+    return mods;
+  }
+  function openOscMenu(o, anchor) {
+    closeKnobMenu();
+    const menu = document.createElement('div');
+    menu.className = 's2-knob-menu';
+    const t = document.createElement('div');
+    t.className = 's2-knob-menu-title';
+    t.textContent = ['OSC A', 'OSC B', 'OSC C'][o];
+    menu.appendChild(t);
+    const locked = engine.isLocked(oscParam(o, 1));
+    const item = (label, fn, disabled) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle s2-menu-item';
+      b.textContent = label;
+      b.disabled = !!disabled;
+      b.addEventListener('click', () => {
+        fn();
+        closeKnobMenu();
+      });
+      menu.appendChild(b);
+    };
+    item(locked ? 'Unlock Module' : 'Lock Module', () => {
+      for (let k = 0; k < 20; k++) {
+        if (engine.isLocked(oscParam(o, k)) === locked) engine.toggleLock(oscParam(o, k));
+      }
+    });
+    item('Init Module', () => {
+      engine.pushUndo();
+      const vals = oscInitValues(o);
+      for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), vals[k], false);
+      oscMods(o).forEach((m) => clearSlot(m.slot));
+      syncAll();
+    });
+    const copy = (withMods) => {
+      const vals = [];
+      for (let k = 0; k < 20; k++) vals.push(engine.getParam(oscParam(o, k)));
+      oscClipboard = { vals, mods: withMods ? oscMods(o).map((m) => m.row) : [] };
+    };
+    item('Copy', () => copy(false));
+    item('Copy (w/mods)', () => copy(true));
+    item('Paste', () => {
+      engine.pushUndo();
+      for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), oscClipboard.vals[k], false);
+      oscClipboard.mods.forEach((row) => {
+        const s = findFreeSlot();
+        if (s < 0) return;
+        engine.setParam(matrixParam(s, 0), row[0], false);
+        engine.setParam(matrixParam(s, 1), oscParam(o, 0) + row[1], false);
+        for (let k = 2; k < 7; k++) engine.setParam(matrixParam(s, k), row[k], false);
+      });
+      syncAll();
+    }, !oscClipboard);
+    document.body.appendChild(menu);
+    const r = anchor.getBoundingClientRect();
+    menu.style.left = Math.max(6, Math.min(window.innerWidth - menu.offsetWidth - 6, r.left)) + 'px';
+    menu.style.top = r.bottom + 6 + 'px';
+    knobMenu = menu;
+  }
+
   let knobMenu = null;
   function closeKnobMenu() {
     if (knobMenu) {
@@ -387,8 +469,37 @@ export function mountSynthUi(container, engine) {
     title.textContent = modDestName(id);
     menu.appendChild(title);
 
+    const canMod = isModDest(id);
+    const meta0 = PARAM_META[id];
+    const ctl = document.createElement('div');
+    ctl.className = 's2-knob-menu-row';
+    const ctlBtn = (text, fn, active) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle' + (active ? ' is-active' : '');
+      b.textContent = text;
+      b.addEventListener('click', fn);
+      ctl.appendChild(b);
+    };
+    ctlBtn('RESET', () => {
+      if (meta0) engine.setParam(id, meta0.default, true);
+      closeKnobMenu();
+    });
+    ctlBtn('TYPE VALUE', () => {
+      const cur = engine.getParam(id);
+      const txt = window.prompt(`${modDestName(id)}${meta0 && meta0.unit ? ' (' + meta0.unit + ')' : ''}`, String(Math.round(cur * 1000) / 1000));
+      const v = txt == null ? NaN : Number(String(txt).replace(',', '.'));
+      if (Number.isFinite(v)) engine.setParam(id, v, true);
+      closeKnobMenu();
+    });
+    ctlBtn(engine.isLocked(id) ? 'LOCKED' : 'LOCK', () => {
+      engine.toggleLock(id);
+      openKnobMenu(id, anchor);
+    }, engine.isLocked(id));
+    menu.appendChild(ctl);
+
     let any = false;
-    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+    for (let s = 0; canMod && s < MOD_SLOT_COUNT; s++) {
       const src = Math.round(engine.getParam(matrixParam(s, 0)));
       if (!src || Math.round(engine.getParam(matrixParam(s, 1))) !== id) continue;
       any = true;
@@ -462,7 +573,7 @@ export function mountSynthUi(container, engine) {
     });
     acts.appendChild(unlearn);
     menu.appendChild(acts);
-    if (!any) {
+    if (!any && canMod) {
       const none = document.createElement('div');
       none.className = 's2-knob-menu-empty';
       none.textContent = 'No modulation yet. Pick a source:';
@@ -470,6 +581,7 @@ export function mountSynthUi(container, engine) {
     }
     const chips = document.createElement('div');
     chips.className = 's2-knob-menu-chips';
+    if (!canMod) chips.style.display = 'none';
     for (let oi = 0; oi < MOD_SOURCE_ORDER.length; oi++) {
       const src = MOD_SOURCE_ORDER[oi];
       const c = document.createElement('button');
@@ -518,15 +630,13 @@ export function mountSynthUi(container, engine) {
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
-      modAssign: isModDest(id)
-        ? {
-            isArmed: () => armedSource > 0,
-            begin: () => engine.pushUndo(),
-            getDepth: () => getMapDepth(armedSource, id),
-            setDepth: (d) => setMapDepth(armedSource, id, d),
-            onLongPress: (anchor) => openKnobMenu(id, anchor),
-          }
-        : null,
+      modAssign: {
+        isArmed: () => armedSource > 0 && isModDest(id),
+        begin: () => engine.pushUndo(),
+        getDepth: () => getMapDepth(armedSource, id),
+        setDepth: (d) => setMapDepth(armedSource, id, d),
+        onLongPress: (anchor) => openKnobMenu(id, anchor),
+      },
       onStart: () => {
         if (!startedUndo) {
           engine.pushUndo();
@@ -739,6 +849,14 @@ export function mountSynthUi(container, engine) {
     const title = document.createElement('span');
     title.className = 's2-panel-title';
     title.textContent = oscLabels[o];
+    title.classList.add('s2-module-label');
+    title.title = 'Module menu: init, copy, paste, lock';
+    const openModuleMenu = () => openOscMenu(o, title);
+    title.addEventListener('click', openModuleMenu);
+    title.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openModuleMenu();
+    });
     head.appendChild(title);
     head.appendChild(makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel'));
     head.appendChild(makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel'));
@@ -840,7 +958,7 @@ export function mountSynthUi(container, engine) {
       });
       importBar.appendChild(b);
     };
-    impBtn('LOAD SAMPLE', 'Import an audio file into this oscillator (first 65k samples)', () =>
+    impBtn('SAMPLE', 'Import an audio file into this oscillator (first 65k samples)', () =>
       pickFile((buf, name) =>
         engine.loadUserSampleFile(o, buf).then((info) => {
           engine.pushUndo();
@@ -853,7 +971,7 @@ export function mountSynthUi(container, engine) {
         })
       )
     );
-    impBtn('AUDIO → WT', 'Slice an audio file into a 16-frame wavetable', () =>
+    impBtn('AUDIO→WT', 'Slice an audio file into a 16-frame wavetable', () =>
       pickFile((buf, name) =>
         engine.loadUserWavetableFile(buf).then(() => {
           engine.pushUndo();
@@ -865,7 +983,7 @@ export function mountSynthUi(container, engine) {
         })
       )
     );
-    impBtn('FFT EDIT', 'Draw the harmonics of the user wavetable', () => {
+    impBtn('FFT', 'Draw the harmonics of the user wavetable', () => {
       engine.pushUndo();
       engine.setParam(pMode, 0, false);
       engine.setParam(pBank, 8, false);

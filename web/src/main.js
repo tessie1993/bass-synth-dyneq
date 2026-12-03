@@ -141,6 +141,27 @@ function bootstrapBassSynthApp() {
   delPresetBtn.textContent = 'DEL';
   delPresetBtn.title = 'Delete this user preset';
   presetBar.appendChild(delPresetBtn);
+
+  const initPresetBtn = document.createElement('button');
+  initPresetBtn.type = 'button';
+  initPresetBtn.className = 'hdr-btn';
+  initPresetBtn.textContent = 'INIT';
+  initPresetBtn.title = 'Init Preset: reset everything to defaults';
+  initPresetBtn.addEventListener('click', () => {
+    const text = engine.getInitPatchText();
+    if (!text) return;
+    engine.pushUndo();
+    engine.loadPatchText(text);
+    // Serum-style init: one plain wavetable oscillator, no modulation, no effects
+    const zero = [120, 140, 160, 170, 1500, 1440, 1445, 1450, 1455, 1460, 1470, 1480,
+      PARAM_ID.FX_DIST_EN, PARAM_ID.FX_HYPER_EN, PARAM_ID.FX_OTT_EN, PARAM_ID.FX_DELAY_EN, 101, 102];
+    for (let i = 0; i < zero.length; i++) engine.setParam(zero[i], 0, false);
+    for (let id = 800; id <= 1055; id++) engine.setParam(id, 0, false);
+    engine.setParam(100, 1, false);
+    engine.setParam(107, 1, false);
+    if (synthUi) synthUi.syncAll();
+  });
+  presetBar.appendChild(initPresetBtn);
   headerEl.appendChild(presetBar);
 
   // Header Actions (Start Audio / Play Bass, Panic, Main Gain + Stereo Meter, Export/Import JSON)

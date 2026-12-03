@@ -2,6 +2,7 @@
 // 4-Pattern 16-Step Bass Sequencer & Kick Sidechain Control Dock
 
 import { PARAM_ID, BASS_PATTERN_NAMES, createKnob } from './params.js';
+import { KEYBOARD_SCALES } from './audio-engine.js';
 
 export function mountKeyboardBar(container, engine) {
   if (!container) throw new Error('mountKeyboardBar requires a container element');
@@ -219,7 +220,71 @@ export function mountKeyboardBar(container, engine) {
   kickOctGrp.appendChild(octInc);
   kickOctGrp.appendChild(holdBtn);
   kickOctGrp.appendChild(midiBadge);
+
+  // Serum keyboard settings: TRANSPOSE, KEY, SCALE
+  const tuneGrp = document.createElement('div');
+  tuneGrp.className = 'kb-group kb-tune-grp';
+  const tuneLbl = (text) => {
+    const l = document.createElement('span');
+    l.className = 's2-micro-lbl';
+    l.textContent = text;
+    tuneGrp.appendChild(l);
+  };
+  tuneLbl('TRANSPOSE');
+  const trDec = document.createElement('button');
+  trDec.type = 'button';
+  trDec.className = 's2-step-btn';
+  trDec.textContent = '-';
+  trDec.setAttribute('aria-label', 'Transpose down');
+  const trVal = document.createElement('span');
+  trVal.className = 's2-step-val';
+  const trInc = document.createElement('button');
+  trInc.type = 'button';
+  trInc.className = 's2-step-btn';
+  trInc.textContent = '+';
+  trInc.setAttribute('aria-label', 'Transpose up');
+  const syncTune = () => {
+    const t = engine.getKeyboardTuning();
+    trVal.textContent = (t.transpose > 0 ? '+' : '') + t.transpose;
+  };
+  trDec.addEventListener('click', () => {
+    engine.setKeyboardTuning({ transpose: Math.max(-24, engine.getKeyboardTuning().transpose - 1) });
+    syncTune();
+  });
+  trInc.addEventListener('click', () => {
+    engine.setKeyboardTuning({ transpose: Math.min(24, engine.getKeyboardTuning().transpose + 1) });
+    syncTune();
+  });
+  tuneGrp.appendChild(trDec);
+  tuneGrp.appendChild(trVal);
+  tuneGrp.appendChild(trInc);
+  tuneLbl('KEY');
+  const keySel = document.createElement('select');
+  keySel.className = 's2-select';
+  keySel.setAttribute('aria-label', 'Key');
+  ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'].forEach((n, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = n;
+    keySel.appendChild(o);
+  });
+  keySel.addEventListener('change', () => engine.setKeyboardTuning({ key: Number(keySel.value) }));
+  tuneGrp.appendChild(keySel);
+  tuneLbl('SCALE');
+  const scaleSel = document.createElement('select');
+  scaleSel.className = 's2-select';
+  scaleSel.setAttribute('aria-label', 'Scale');
+  KEYBOARD_SCALES.forEach((sc, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = sc.name;
+    scaleSel.appendChild(o);
+  });
+  scaleSel.addEventListener('change', () => engine.setKeyboardTuning({ scale: Number(scaleSel.value) }));
+  tuneGrp.appendChild(scaleSel);
+  syncTune();
   topStrip.appendChild(kickOctGrp);
+  topStrip.appendChild(tuneGrp);
 
   // ==========================================================
   // MULTI-TOUCH PIANO KEYBOARD (25 KEYS: 2 OCTAVES + C)
