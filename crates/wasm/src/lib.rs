@@ -4005,6 +4005,56 @@ pub unsafe extern "C" fn session_simple_voices(ptr: *mut WasmHost, track: u32) -
     s.voice_positions(&mut host.ext_pcm[..64]) as u32
 }
 
+/// Reads a Standard MIDI file (`len` bytes of the document buffer) without changing the song: ext gets
+/// (clip length, first tempo or 0, meter num, meter den) then per note (start, length, pitch, velocity), every
+/// track merged (`which` -1) or file track `which`. Returns the note count, -1 when the bytes are no MIDI file.
+#[no_mangle]
+pub unsafe extern "C" fn session_smf_notes(ptr: *mut WasmHost, len: usize, which: i32) -> i32 {
+    use bass_synth_dsp::session::midifile::read_smf_lenient;
+    let host = &mut *ptr;
+    let n = len.min(host.session_doc.len());
+    let Ok(r) = read_smf_lenient(&host.session_doc[..n]) else { return -1 };
+    let (num, den) = r.smf.meters.first().map_or((4, 4), |m| (m.1, m.2));
+    let parts: Vec<_> = if which >= 0 { r.smf.tracks.get(which as usize).into_iter().collect() } else { r.smf.tracks.iter().collect() };
+    let c = bass_synth_dsp::session::smf::sequence_clip(&parts, num, if den.is_power_of_two() { den } else { 4 });
+    let out = &mut host.ext_pcm[..USER_PCM_MAX];
+    out[0] = c.length as f32;
+    out[1] = r.smf.tempos.first().map_or(0.0, |t| t.1 as f32);
+    out[2] = c.sig_num as f32;
+    out[3] = c.sig_den as f32;
+    let k = c.notes.len().min((USER_PCM_MAX - 4) / 4);
+    for (i, x) in c.notes.iter().take(k).enumerate() {
+        out[4 + i * 4..8 + i * 4].copy_from_slice(&[x.start as f32, x.len as f32, x.pitch as f32, x.vel]);
+    }
+    k as i32
+}
+
+/// Tracks of a Standard MIDI file in the document buffer: ext gets (notes, controllers) per track. Returns the
+/// track count, -1 when the bytes are no MIDI file.
+#[no_mangle]
+pub unsafe extern "C" fn session_smf_info(ptr: *mut WasmHost, len: usize) -> i32 {
+    use bass_synth_dsp::session::midifile::read_smf_lenient;
+    let host = &mut *ptr;
+    let n = len.min(host.session_doc.len());
+    let Ok(r) = read_smf_lenient(&host.session_doc[..n]) else { return -1 };
+    let k = r.smf.tracks.len().min(USER_PCM_MAX / 2);
+    for (i, t) in r.smf.tracks.iter().take(k).enumerate() {
+        host.ext_pcm[i * 2] = t.sequence.notes.len() as f32;
+        host.ext_pcm[i * 2 + 1] = t.sequence.ctrls.len() as f32;
+    }
+    k as i32
+}
+
+/// Name of track `index` of the Standard MIDI file in the document buffer into the text buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn session_smf_track_name(ptr: *mut WasmHost, len: usize, index: u32) -> usize {
+    use bass_synth_dsp::session::midifile::read_smf_lenient;
+    let host = &mut *ptr;
+    let n = len.min(host.session_doc.len());
+    let name = read_smf_lenient(&host.session_doc[..n]).ok().and_then(|r| r.smf.tracks.get(index as usize).map(|t| t.name.clone())).unwrap_or_default();
+    write_text(host, &name)
+}
+
 // ---- SoundCraft ports: editing, take lanes, comping, clip groups, automation modes ----
 
 fn tracks_in(host: &WasmHost, count: u32) -> Vec<usize> {
