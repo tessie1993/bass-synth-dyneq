@@ -45,6 +45,9 @@ import {
   envParam,
   lfoParam,
   lfoExtParam,
+  lfoAuxParam,
+  LFO_DIRECTION_NAMES,
+  LFO_TRIPDOT_NAMES,
   matrixParam,
   freqToNorm,
   normToFreq,
@@ -1814,12 +1817,14 @@ export function mountSynthUi(container, engine) {
     topSelRow.appendChild(makeSelect(lfoParam(l, 0), LFO_MODE_NAMES, 's2-lfo-sel'));
     topSelRow.appendChild(makeSelect(lfoParam(l, 1), LFO_SHAPE_NAMES, 's2-lfo-sel'));
     topSelRow.appendChild(makeSelect(lfoParam(l, 2), LFO_TRIG_NAMES, 's2-lfo-sel'));
+    topSelRow.appendChild(makeSelect(lfoAuxParam(l, 0), LFO_DIRECTION_NAMES, 's2-lfo-sel'));
     pane.appendChild(topSelRow);
 
     const rateRow = document.createElement('div');
     rateRow.className = 's2-lfo-rate-row';
     rateRow.appendChild(makeToggle(lfoParam(l, 4), 'BPM', 'is-cyan'));
     rateRow.appendChild(makeSelect(lfoParam(l, 5), LFO_SYNC_DIV_NAMES, 's2-lfo-sel'));
+    rateRow.appendChild(makeSelect(lfoAuxParam(l, 3), LFO_TRIPDOT_NAMES, 's2-lfo-sel'));
     mountParamKnob(rateRow, lfoParam(l, 3), { label: 'RATE', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoParam(l, 6), { label: 'SMOOTH', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', size: 38, color: '#2ba6e1' });
@@ -1829,7 +1834,11 @@ export function mountSynthUi(container, engine) {
     mountParamKnob(rateRow, lfoExtParam(l, 1), { label: 'SKEW', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoExtParam(l, 2), { label: 'STEPS', size: 38, color: '#2ba6e1' });
     rateRow.appendChild(makeToggle(lfoExtParam(l, 3), 'INV', 'is-cyan'));
+    mountParamKnob(rateRow, lfoAuxParam(l, 2), { label: 'LOOP PT', size: 38, color: '#2ba6e1' });
+    rateRow.appendChild(makeToggle(lfoAuxParam(l, 1), 'MONO', 'is-cyan'));
+    rateRow.appendChild(makeToggle(lfoAuxParam(l, 4), 'HOST', 'is-cyan'));
     for (let k = 0; k < 4; k++) registerSync(lfoExtParam(l, k), () => drawLfoCanvas());
+    for (const k of [0, 2]) registerSync(lfoAuxParam(l, k), () => drawLfoCanvas());
     pane.appendChild(rateRow);
 
     lfoCard.appendChild(pane);
@@ -2372,29 +2381,159 @@ export function mountSynthUi(container, engine) {
   });
   pageRow.appendChild(recCard);
 
+  // --- GLOBAL (Serum-style panes) ---
   const globalCard = document.createElement('section');
   globalCard.className = 's2-panel s2-global-panel';
   globalCard.dataset.section = 'global';
   globalCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">GLOBAL</span></div>';
-  const globalRow = document.createElement('div');
-  globalRow.className = 's2-knob-row s2-global-row';
-  mountParamKnob(globalRow, PARAM_ID.MASTER_GAIN, { label: 'MAIN', size: 48, color: '#2ba6e1' });
-  mountParamKnob(globalRow, PARAM_ID.BPM, { label: 'BPM', size: 48, color: '#2ba6e1' });
-  mountParamKnob(globalRow, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 48, color: '#2ba6e1' });
-  mountParamKnob(globalRow, 287, { label: 'MONO BELOW', size: 48, color: '#2ba6e1' });
-  globalCard.appendChild(globalRow);
-  const globalFlags = document.createElement('div');
-  globalFlags.className = 's2-clip-edit s2-global-flags';
-  globalFlags.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
-  globalFlags.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
-  globalFlags.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS', 'is-cyan'));
-  globalFlags.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES', 'is-cyan'));
-  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_SC, 'KICK SIDECHAIN', 'is-cyan'));
-  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_AUDIBLE, 'KICK AUDIBLE', 'is-cyan'));
-  globalCard.appendChild(globalFlags);
+  const globalGrid = document.createElement('div');
+  globalGrid.className = 's2-gl-grid';
+  const glPane = (title, area) => {
+    const pane = document.createElement('div');
+    pane.className = 's2-gl-pane s2-gl-' + area;
+    const t = document.createElement('div');
+    t.className = 's2-gl-title';
+    t.textContent = title;
+    const body = document.createElement('div');
+    body.className = 's2-gl-body';
+    pane.appendChild(t);
+    pane.appendChild(body);
+    globalGrid.appendChild(pane);
+    return body;
+  };
+  const glPref = (body, id, label) => {
+    const b = makeToggle(id, label, 'is-cyan');
+    b.classList.add('s2-gl-pref');
+    body.appendChild(b);
+  };
+  const glField = (body, label, control) => {
+    const row = document.createElement('div');
+    row.className = 's2-gl-field';
+    const l = document.createElement('span');
+    l.className = 's2-gl-field-lbl';
+    l.textContent = label;
+    row.appendChild(l);
+    row.appendChild(control);
+    body.appendChild(row);
+  };
+
+  const glVoicing = glPane('VOICING', 'voicing');
+  glPref(glVoicing, PARAM_ID.MONO, 'MONO');
+  glPref(glVoicing, PARAM_ID.LEGATO, 'LEGATO');
+  glPref(glVoicing, PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS');
+  mountParamFader(glVoicing, PARAM_ID.GLIDE_MS, { label: 'PORTA', color: '#2ba6e1' });
+
+  // TUNING mirrors the keyboard dock (TRANSPOSE / KEY / SCALE)
+  const glTuning = glPane('TUNING', 'tuning');
+  const glTuneDock = (sel) => {
+    const dock = document.querySelector('.kb-tune-grp');
+    return dock ? dock.querySelector(sel) : null;
+  };
+  const glTrStep = document.createElement('div');
+  glTrStep.className = 's2-stepper';
+  const glTrVal = document.createElement('span');
+  glTrVal.className = 's2-step-val';
+  const glTrBtn = (text, dir) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 's2-step-btn';
+    b.textContent = text;
+    b.setAttribute('aria-label', dir > 0 ? 'Global transpose up' : 'Global transpose down');
+    b.addEventListener('click', () => {
+      const dockBtn = glTuneDock(`[aria-label="Transpose ${dir > 0 ? 'up' : 'down'}"]`);
+      if (dockBtn) dockBtn.click();
+      else {
+        const cur = engine.getKeyboardTuning().transpose;
+        engine.setKeyboardTuning({ transpose: Math.max(-24, Math.min(24, cur + dir)) });
+      }
+      syncGlTune();
+    });
+    return b;
+  };
+  glTrStep.appendChild(glTrBtn('-', -1));
+  glTrStep.appendChild(glTrVal);
+  glTrStep.appendChild(glTrBtn('+', 1));
+  glField(glTuning, 'TRANSPOSE', glTrStep);
+  const glTuneSelect = (name, prop) => {
+    const sel = document.createElement('select');
+    sel.className = 's2-select';
+    sel.setAttribute('aria-label', 'Global ' + name.toLowerCase());
+    sel.addEventListener('change', () => {
+      const dockSel = glTuneDock(`select[aria-label="${name}"]`);
+      if (dockSel) {
+        dockSel.value = sel.value;
+        dockSel.dispatchEvent(new Event('change', { bubbles: true }));
+      } else {
+        engine.setKeyboardTuning({ [prop]: Number(sel.value) });
+      }
+      syncGlTune();
+    });
+    return sel;
+  };
+  const glKeySel = glTuneSelect('Key', 'key');
+  const glScaleSel = glTuneSelect('Scale', 'scale');
+  glField(glTuning, 'KEY', glKeySel);
+  glField(glTuning, 'SCALE', glScaleSel);
+  function syncGlTune() {
+    const t = engine.getKeyboardTuning();
+    glTrVal.textContent = (t.transpose > 0 ? '+' : '') + t.transpose;
+    const pairs = [[glKeySel, 'Key', t.key], [glScaleSel, 'Scale', t.scale]];
+    for (let i = 0; i < pairs.length; i++) {
+      const dockSel = glTuneDock(`select[aria-label="${pairs[i][1]}"]`);
+      if (dockSel && pairs[i][0].options.length !== dockSel.options.length) pairs[i][0].innerHTML = dockSel.innerHTML;
+      pairs[i][0].value = String(pairs[i][2]);
+    }
+  }
+  const glTuneWatch = (e) => {
+    if (e.target && e.target.closest && e.target.closest('.kb-tune-grp, .synth-subtab-btn')) setTimeout(syncGlTune, 0);
+  };
+  document.addEventListener('click', glTuneWatch);
+  document.addEventListener('change', glTuneWatch);
+  setTimeout(syncGlTune, 0);
+
+  const glUnison = glPane('VOICE CONTROL · UNISON', 'unison');
+  for (let o = 0; o < 3; o++) {
+    const row = document.createElement('div');
+    row.className = 's2-gl-uni-row';
+    const head = document.createElement('div');
+    head.className = 's2-mix-head';
+    const led = makeLedButton(oscParam(o, 0), `Enable OSC ${'ABC'[o]}`);
+    head.appendChild(led);
+    head.classList.add('is-clickable');
+    head.addEventListener('click', (e) => {
+      if (e.target !== led) led.click();
+    });
+    const nm = document.createElement('span');
+    nm.textContent = 'OSC ' + 'ABC'[o];
+    head.appendChild(nm);
+    row.appendChild(head);
+    const step = makeStepper(oscParam(o, 7), 1, 8);
+    step.classList.add('s2-unison-counter');
+    step.title = 'Unison voices';
+    row.appendChild(step);
+    const faders = document.createElement('div');
+    faders.className = 's2-gl-uni-faders';
+    mountParamFader(faders, oscParam(o, 8), { label: 'DETUNE', color: '#75c240' });
+    mountParamFader(faders, oscParam(o, 9), { label: 'BLEND', color: '#75c240' });
+    mountParamFader(faders, oscParam(o, 10), { label: 'WIDTH', color: '#75c240' });
+    row.appendChild(faders);
+    glUnison.appendChild(row);
+  }
+
+  const glMaster = glPane('MASTER', 'master');
+  mountParamFader(glMaster, PARAM_ID.MASTER_GAIN, { label: 'MAIN', color: '#2ba6e1' });
+  mountParamFader(glMaster, PARAM_ID.BPM, { label: 'BPM', color: '#2ba6e1' });
+  mountParamFader(glMaster, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', color: '#2ba6e1' });
+  glPref(glMaster, PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES');
+
+  const glSide = glPane('KICK SIDECHAIN', 'side');
+  glPref(glSide, PARAM_ID.KICK_SC, 'KICK SIDECHAIN');
+  glPref(glSide, PARAM_ID.KICK_AUDIBLE, 'KICK AUDIBLE');
+
+  globalCard.appendChild(globalGrid);
   const globalNote = document.createElement('div');
   globalNote.className = 's2-import-status';
-  globalNote.textContent = 'Patch save, init, import and export are under MENU. Transpose, key and scale sit above the keyboard.';
+  globalNote.textContent = 'Patch save, init, import and export are under MENU.';
   globalCard.appendChild(globalNote);
   pageRow.appendChild(globalCard);
   const timelineCard = document.createElement('section');
@@ -2404,53 +2543,277 @@ export function mountSynthUi(container, engine) {
   pageRow.appendChild(timelineCard);
 
   // --- MIXER ---
+  // Horizontal fader bound to a param: drag sideways, double-tap resets, long-press opens the knob menu
+  function mountParamFader(parent, id, opts) {
+    const o = opts || {};
+    const meta = PARAM_META[id] || { name: `P${id}`, min: 0, max: 1, default: 0, unit: '', log: false };
+    const isLog = !!meta.log && meta.min > 0 && meta.max > meta.min;
+    const clamp01 = (t) => Math.max(0, Math.min(1, t));
+    const toNorm = (v) => {
+      const cv = Math.max(meta.min, Math.min(meta.max, v));
+      return isLog ? Math.log(cv / meta.min) / Math.log(meta.max / meta.min) : (cv - meta.min) / (meta.max - meta.min || 1);
+    };
+    const fromNorm = (t) => {
+      const ct = clamp01(t);
+      return isLog ? meta.min * Math.pow(meta.max / meta.min, ct) : meta.min + ct * (meta.max - meta.min);
+    };
+    const bipolar = meta.min < 0 && meta.max > 0;
+    const fmt =
+      o.format ||
+      ((v) => {
+        if (bipolar && !meta.unit) {
+          const n = Math.round(v * 100);
+          return n === 0 ? 'C' : Math.abs(n) + (n < 0 ? 'L' : 'R');
+        }
+        if (meta.unit === '%') return Math.round(v * 100) + '%';
+        if (meta.unit === 'Hz') return v >= 1000 ? (v / 1000).toFixed(2) + 'k' : Math.round(v) + 'Hz';
+        if (meta.unit === 'ms') return Math.round(v) + 'ms';
+        return Math.abs(meta.max - meta.min) >= 10 ? v.toFixed(1) : v.toFixed(2);
+      });
+
+    const el = document.createElement('div');
+    el.className = 'knob-widget s2-hfader';
+    el.dataset.paramId = String(id);
+    el.style.setProperty('--knob-accent', o.color || '#75c240');
+    const canMod = isModDest(id);
+    if (canMod) el.classList.add('is-mod-dest');
+    const label = o.label || meta.name;
+    const lbl = document.createElement('span');
+    lbl.className = 's2-hfader-label';
+    lbl.textContent = label;
+    const track = document.createElement('div');
+    track.className = 's2-hfader-track';
+    track.tabIndex = 0;
+    track.setAttribute('role', 'slider');
+    track.setAttribute('aria-label', meta.name);
+    track.setAttribute('aria-orientation', 'horizontal');
+    track.setAttribute('aria-valuemin', String(meta.min));
+    track.setAttribute('aria-valuemax', String(meta.max));
+    track.title = `${meta.name}: drag, double-tap to reset, hold for menu`;
+    const slot = document.createElement('div');
+    slot.className = 's2-hfader-slot';
+    const fill = document.createElement('div');
+    fill.className = 's2-hfader-fill';
+    const mod = document.createElement('div');
+    mod.className = 's2-hfader-mod';
+    const dot = document.createElement('div');
+    dot.className = 's2-hfader-dot';
+    const thumb = document.createElement('div');
+    thumb.className = 's2-hfader-thumb';
+    const valEl = document.createElement('span');
+    valEl.className = 's2-hfader-val';
+    slot.appendChild(fill);
+    slot.appendChild(mod);
+    slot.appendChild(thumb);
+    slot.appendChild(dot);
+    track.appendChild(slot);
+    track.appendChild(valEl);
+    el.appendChild(lbl);
+    el.appendChild(track);
+    parent.appendChild(el);
+
+    let modDepth = 0;
+    let modLive = null;
+    const render = () => {
+      const v = engine.getParam(id);
+      const t = toNorm(v);
+      const anchor = bipolar ? toNorm(0) : 0;
+      fill.style.left = Math.min(anchor, t) * 100 + '%';
+      fill.style.width = Math.abs(t - anchor) * 100 + '%';
+      thumb.style.setProperty('--t', String(t));
+      valEl.textContent = fmt(v);
+      track.setAttribute('aria-valuenow', String(v));
+      track.setAttribute('aria-valuetext', valEl.textContent);
+      if (Math.abs(modDepth) > 0.002) {
+        const m = clamp01(t + modDepth);
+        mod.style.display = '';
+        mod.style.left = Math.min(t, m) * 100 + '%';
+        mod.style.width = Math.abs(m - t) * 100 + '%';
+        if (modLive !== null && Number.isFinite(modLive)) {
+          dot.style.display = '';
+          dot.style.left = toNorm(modLive) * 100 + '%';
+        } else dot.style.display = 'none';
+      } else {
+        mod.style.display = 'none';
+        dot.style.display = 'none';
+      }
+    };
+
+    let drag = null;
+    let lastTap = 0;
+    let pressTimer = null;
+    const clearPress = () => {
+      if (pressTimer) clearTimeout(pressTimer);
+      pressTimer = null;
+    };
+    const endDrag = () => {
+      clearPress();
+      drag = null;
+      track.classList.remove('is-dragging');
+    };
+    track.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const now = performance.now();
+      const armed = armedSource > 0 && canMod;
+      const dbl = now - lastTap < 300;
+      lastTap = dbl ? 0 : now;
+      if (dbl || (!armed && (e.ctrlKey || e.metaKey || e.altKey))) {
+        e.preventDefault();
+        endDrag();
+        lastTap = 0;
+        engine.pushUndo();
+        if (armed) setMapDepth(armedSource, id, 0);
+        else engine.setParam(id, meta.default, false);
+        render();
+        return;
+      }
+      drag = {
+        pid: e.pointerId,
+        x: e.clientX,
+        w: track.clientWidth || 1,
+        norm: toNorm(engine.getParam(id)),
+        depth: armed ? getMapDepth(armedSource, id) : 0,
+        armed,
+        moved: false,
+      };
+      try {
+        track.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      clearPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (!drag || drag.moved) return;
+        endDrag();
+        lastTap = 0;
+        openKnobMenu(id, track);
+      }, 520);
+    });
+    track.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.pid) return;
+      const dx = e.clientX - drag.x;
+      if (!drag.moved) {
+        if (Math.abs(dx) < 4) return;
+        drag.moved = true;
+        clearPress();
+        engine.pushUndo();
+        track.classList.add('is-dragging');
+      }
+      e.preventDefault();
+      const d = dx / (drag.w * (e.shiftKey ? 5 : 1));
+      if (drag.armed) setMapDepth(armedSource, id, Math.max(-1, Math.min(1, drag.depth + d)));
+      else engine.setParam(id, fromNorm(drag.norm + d), false);
+      render();
+    });
+    track.addEventListener('pointerup', endDrag);
+    track.addEventListener('pointercancel', endDrag);
+    track.addEventListener('contextmenu', (e) => e.preventDefault());
+    track.addEventListener('keydown', (e) => {
+      const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      engine.setParam(id, fromNorm(toNorm(engine.getParam(id)) + dir * (e.shiftKey ? 0.002 : 0.02)), true);
+      render();
+    });
+
+    const inst = {
+      el,
+      setValue: render,
+      setModulation: (depth, live, color) => {
+        modDepth = Number.isFinite(depth) ? depth : 0;
+        modLive = live;
+        if (color) el.style.setProperty('--mod-color', color);
+        render();
+      },
+    };
+    if (!knobRegistry.has(id)) knobRegistry.set(id, []);
+    knobRegistry.get(id).push(inst);
+    registerSync(id, render);
+    render();
+    return inst;
+  }
+
   const mixCard = document.createElement('section');
   mixCard.className = 's2-panel s2-mix-panel';
   mixCard.dataset.section = 'mix';
   mixCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">MIXER</span></div>';
   const mixGrid = document.createElement('div');
   mixGrid.className = 's2-mix-grid';
-  const mixStrip = (name, enableId, color) => {
+  const mixSrcCol = document.createElement('div');
+  mixSrcCol.className = 's2-mix-col s2-mix-col-src';
+  const mixOutCol = document.createElement('div');
+  mixOutCol.className = 's2-mix-col s2-mix-col-out';
+  mixGrid.appendChild(mixSrcCol);
+  mixGrid.appendChild(mixOutCol);
+  // One horizontal channel row: header (click to enable) | faders | routing
+  const mixRow = (col, name, enableId, cls) => {
     const strip = document.createElement('div');
-    strip.className = 's2-mix-strip';
+    strip.className = cls || 's2-mix-strip';
     const head = document.createElement('div');
-    head.className = 's2-fx-mod-head';
-    if (enableId != null) head.appendChild(makeLedButton(enableId, `Enable ${name}`));
+    head.className = 's2-mix-head';
     const lbl = document.createElement('span');
     lbl.textContent = name;
+    if (enableId != null) {
+      const led = makeLedButton(enableId, `Enable ${name}`);
+      head.appendChild(led);
+      head.classList.add('is-clickable');
+      head.addEventListener('click', (e) => {
+        if (e.target !== led) led.click();
+      });
+      const syncOff = () => strip.classList.toggle('is-off', engine.getParam(enableId) < 0.5);
+      registerSync(enableId, syncOff);
+      syncOff();
+    }
     head.appendChild(lbl);
     strip.appendChild(head);
-    const row = document.createElement('div');
-    row.className = 's2-knob-row';
-    strip.appendChild(row);
-    mixGrid.appendChild(strip);
-    return { strip, row, color };
+    const faders = document.createElement('div');
+    faders.className = 's2-mix-faders';
+    strip.appendChild(faders);
+    const tail = document.createElement('div');
+    tail.className = 's2-mix-tail';
+    strip.appendChild(tail);
+    col.appendChild(strip);
+    return { strip, faders, tail };
   };
+  const mixRoute = (id, name) => {
+    const sel = makeSelect(id, OSC_ROUTE_NAMES, 's2-mix-route');
+    sel.setAttribute('aria-label', `${name} routing`);
+    return sel;
+  };
+  {
+    const st = mixRow(mixSrcCol, 'SUB', PARAM_ID.SUB_ENABLED);
+    mountParamFader(st.faders, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', color: '#75c240' });
+    mountParamFader(st.faders, PARAM_ID.SUB_PAN, { label: 'PAN', color: '#2ba6e1' });
+    st.tail.appendChild(makeToggle(PARAM_ID.SUB_DIRECT_OUT, 'DIRECT OUT', 'is-cyan'));
+  }
   for (let o = 0; o < 3; o++) {
-    const st = mixStrip(['OSC A', 'OSC B', 'OSC C'][o], oscParam(o, 0), '#75c240');
-    mountParamKnob(st.row, oscParam(o, 18), { label: 'LEVEL', size: 44, color: st.color });
-    mountParamKnob(st.row, oscParam(o, 17), { label: 'PAN', size: 38, color: '#2ba6e1' });
-    st.strip.appendChild(makeSelect(oscParam(o, 19), OSC_ROUTE_NAMES, 's2-mix-route'));
+    const name = ['OSC A', 'OSC B', 'OSC C'][o];
+    const st = mixRow(mixSrcCol, name, oscParam(o, 0));
+    mountParamFader(st.faders, oscParam(o, 18), { label: 'LEVEL', color: '#75c240' });
+    mountParamFader(st.faders, oscParam(o, 17), { label: 'PAN', color: '#2ba6e1' });
+    st.tail.appendChild(mixRoute(oscParam(o, 19), name));
   }
   {
-    const st = mixStrip('SUB', PARAM_ID.SUB_ENABLED, '#75c240');
-    mountParamKnob(st.row, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', size: 44, color: st.color });
-    mountParamKnob(st.row, PARAM_ID.SUB_PAN, { label: 'PAN', size: 38, color: '#2ba6e1' });
-    st.strip.appendChild(makeToggle(PARAM_ID.SUB_DIRECT_OUT, 'DIRECT OUT', 'is-cyan'));
+    const st = mixRow(mixSrcCol, 'NOISE', PARAM_ID.NOISE_ENABLED);
+    st.faders.classList.add('is-single');
+    mountParamFader(st.faders, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', color: '#75c240' });
+    st.tail.appendChild(mixRoute(PARAM_ID.NOISE_ROUTE, 'NOISE'));
+  }
+  for (let f = 0; f < 2; f++) {
+    const base = 180 + f * 10;
+    const st = mixRow(mixOutCol, `FILTER ${f + 1}`, base);
+    st.strip.classList.add('s2-mix-filter');
+    mountParamFader(st.faders, base + 2, { label: 'CUTOFF', color: '#eab308' });
+    mountParamFader(st.faders, base + 3, { label: 'RES', color: '#eab308' });
+    mountParamFader(st.faders, base + 6, { label: 'MIX', color: '#eab308' });
+    const typeSel = makeSelect(base + 1, FILTER_TYPE_NAMES, 's2-mix-route');
+    typeSel.setAttribute('aria-label', `Filter ${f + 1} type`);
+    st.tail.appendChild(typeSel);
   }
   {
-    const st = mixStrip('NOISE', PARAM_ID.NOISE_ENABLED, '#75c240');
-    mountParamKnob(st.row, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: st.color });
-    st.strip.appendChild(makeSelect(PARAM_ID.NOISE_ROUTE, OSC_ROUTE_NAMES, 's2-mix-route'));
-  }
-  {
-    const st = mixStrip('FILTERS', null, '#eab308');
-    mountParamKnob(st.row, 186, { label: 'F1 MIX', size: 40, color: st.color });
-    mountParamKnob(st.row, 196, { label: 'F2 MIX', size: 40, color: st.color });
-  }
-  {
-    const st = mixStrip('MASTER', null, '#eefdff');
-    mountParamKnob(st.row, PARAM_ID.MASTER_GAIN, { label: 'GAIN', size: 48, color: '#ff6b8b' });
+    const st = mixRow(mixOutCol, 'MAIN', null, 's2-mix-main');
+    st.faders.classList.add('is-single');
+    mountParamFader(st.faders, PARAM_ID.MASTER_GAIN, { label: 'LEVEL', color: '#ff6b8b' });
+    st.tail.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'F1 > F2 SERIES', 'is-cyan'));
   }
   mixCard.appendChild(mixGrid);
   pageRow.appendChild(mixCard);
@@ -2647,14 +3010,25 @@ export function mountSynthUi(container, engine) {
   fxCard.dataset.section = 'fx';
 
   const fxHead = document.createElement('div');
-  fxHead.className = 's2-panel-head';
-  fxHead.innerHTML = '<span class="s2-panel-title">BASS FX RACK &amp; OSCILLOSCOPE</span>';
+  fxHead.className = 's2-fx-side';
+  fxHead.innerHTML = '<span class="s2-panel-title s2-fx-side-title">FX RACK</span>';
+  const fxList = document.createElement('div');
+  fxList.className = 's2-fx-list';
+  fxList.setAttribute('role', 'list');
+  const fxDropLine = document.createElement('div');
+  fxDropLine.className = 's2-fx-drop';
+  fxDropLine.hidden = true;
+  fxList.appendChild(fxDropLine);
+  fxHead.appendChild(fxList);
   const scopeCanvas = document.createElement('canvas');
   scopeCanvas.width = 220;
   scopeCanvas.height = 42;
   scopeCanvas.className = 's2-scope-canvas';
   fxHead.appendChild(scopeCanvas);
-  fxCard.appendChild(fxHead);
+  const fxBody = document.createElement('div');
+  fxBody.className = 's2-fx-body';
+  fxBody.appendChild(fxHead);
+  fxCard.appendChild(fxBody);
 
   const fxGrid = document.createElement('div');
   fxGrid.className = 's2-fx-grid';
@@ -2726,6 +3100,144 @@ export function mountSynthUi(container, engine) {
   fxGrid.appendChild(delBox);
 
   const fxBoxes = new Array(FX_MODULE_NAMES.length).fill(null);
+  const fxListItems = new Array(FX_MODULE_NAMES.length).fill(null);
+  let fxFocusBox = null;
+  let fxFocusItem = null;
+
+  function syncFxStickyTop() {
+    let top = 0;
+    const bars = [document.querySelector('.app-nav'), root.querySelector('.s2-map-bar')];
+    for (let i = 0; i < bars.length; i++) {
+      const el = bars[i];
+      if (!el || !el.offsetParent) continue;
+      const cs = getComputedStyle(el);
+      if (cs.position === 'sticky') top = Math.max(top, (parseFloat(cs.top) || 0) + el.offsetHeight);
+    }
+    fxList.style.setProperty('--fx-sticky-top', `${top}px`);
+  }
+  window.addEventListener('resize', syncFxStickyTop);
+  setTimeout(syncFxStickyTop, 0);
+
+  function focusFx(box, item, scroll) {
+    if (scroll) syncFxStickyTop();
+    if (fxFocusBox) fxFocusBox.classList.remove('is-focus');
+    if (fxFocusItem) fxFocusItem.classList.remove('is-focus');
+    fxFocusBox = box;
+    fxFocusItem = item;
+    box.classList.add('is-focus');
+    item.classList.add('is-focus');
+    if (!scroll) return;
+    const inner = fxGrid.scrollHeight > fxGrid.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(fxGrid).overflowY);
+    if (inner) {
+      const top = box.getBoundingClientRect().top - fxGrid.getBoundingClientRect().top + fxGrid.scrollTop;
+      fxGrid.scrollTo({ top: Math.max(0, top - 4), behavior: 'smooth' });
+    } else {
+      const lr = fxList.getBoundingClientRect();
+      const stuck = getComputedStyle(fxList).position === 'sticky';
+      const off = stuck ? (parseFloat(getComputedStyle(fxList).top) || 0) + lr.height + 6 : 6;
+      const sc = document.scrollingElement || document.documentElement;
+      window.scrollTo({ top: Math.max(0, box.getBoundingClientRect().top + sc.scrollTop - off), behavior: 'smooth' });
+    }
+    if (item.scrollIntoView && fxList.scrollWidth > fxList.clientWidth + 2) {
+      fxList.scrollTo({ left: Math.max(0, item.offsetLeft - (fxList.clientWidth - item.offsetWidth) / 2), behavior: 'smooth' });
+    }
+  }
+
+  function makeFxListItem(box, title, enableId, moduleId) {
+    const item = document.createElement('div');
+    item.className = 's2-fx-li';
+    item.setAttribute('role', 'listitem');
+    const grip = document.createElement('span');
+    grip.className = 's2-fx-grip';
+    if (moduleId != null) {
+      grip.textContent = '\u2261';
+      grip.title = 'Drag to reorder';
+      bindFxDrag(grip, item, moduleId);
+    }
+    item.appendChild(grip);
+    if (enableId != null) item.appendChild(makeLedButton(enableId, `Enable ${title}`));
+    else item.insertAdjacentHTML('beforeend', '<span class="s2-fx-li-noled"></span>');
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.className = 's2-fx-li-name';
+    name.textContent = title;
+    name.setAttribute('aria-label', `Show ${title}`);
+    name.addEventListener('click', () => focusFx(box, item, true));
+    item.appendChild(name);
+    const pos = document.createElement('span');
+    pos.className = 's2-fx-li-pos';
+    item.appendChild(pos);
+    box.addEventListener('pointerdown', () => focusFx(box, item, false));
+    return item;
+  }
+
+  function writeFxOrder(order) {
+    engine.pushUndo();
+    for (let k = 0; k < order.length; k++) engine.setParam(1400 + k, order[k], false);
+    syncFxOrder();
+  }
+
+  function bindFxDrag(grip, item, moduleId) {
+    let drag = null;
+    const slotAt = (e) => {
+      const order = readFxOrder();
+      const vertical = getComputedStyle(fxList).flexDirection === 'column';
+      const p = vertical ? e.clientY : e.clientX;
+      let idx = 0;
+      let edge = 0;
+      for (let i = 0; i < order.length; i++) {
+        const el = fxListItems[order[i]];
+        const r = el.getBoundingClientRect();
+        const a = vertical ? r.top : r.left;
+        const b = vertical ? r.bottom : r.right;
+        if (p > (a + b) / 2) {
+          idx = i + 1;
+          edge = vertical ? el.offsetTop + el.offsetHeight : el.offsetLeft + el.offsetWidth;
+        } else if (i === 0) {
+          edge = vertical ? el.offsetTop : el.offsetLeft;
+        }
+      }
+      return { idx, edge, vertical };
+    };
+    grip.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      drag = { idx: -1 };
+      try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+      item.classList.add('is-dragging');
+    });
+    grip.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const s = slotAt(e);
+      drag.idx = s.idx;
+      fxDropLine.hidden = false;
+      fxDropLine.classList.toggle('is-h', !s.vertical);
+      fxDropLine.style.top = s.vertical ? `${s.edge - 1}px` : '';
+      fxDropLine.style.left = s.vertical ? '' : `${s.edge - 1}px`;
+      const lr = fxList.getBoundingClientRect();
+      if (s.vertical) {
+        if (e.clientY < lr.top + 18) fxList.scrollTop -= 8;
+        else if (e.clientY > lr.bottom - 18) fxList.scrollTop += 8;
+      } else if (e.clientX < lr.left + 28) fxList.scrollLeft -= 10;
+      else if (e.clientX > lr.right - 28) fxList.scrollLeft += 10;
+    });
+    const end = (commit) => {
+      if (!drag) return;
+      const idx = drag.idx;
+      drag = null;
+      item.classList.remove('is-dragging');
+      fxDropLine.hidden = true;
+      if (!commit || idx < 0) return;
+      const order = readFxOrder();
+      const from = order.indexOf(moduleId);
+      const to = idx > from ? idx - 1 : idx;
+      if (from < 0 || to === from) return;
+      order.splice(from, 1);
+      order.splice(to, 0, moduleId);
+      writeFxOrder(order);
+    };
+    grip.addEventListener('pointerup', () => end(true));
+    grip.addEventListener('pointercancel', () => end(false));
+  }
 
   function readFxOrder() {
     const seen = new Set();
@@ -2749,9 +3261,16 @@ export function mountSynthUi(container, engine) {
       fxGrid.appendChild(box);
       const pos = box.querySelector('.s2-fx-pos');
       if (pos) pos.textContent = String(i + 1);
+      const li = fxListItems[order[i]];
+      if (li) {
+        fxList.appendChild(li);
+        li.querySelector('.s2-fx-li-pos').textContent = String(i + 1);
+      }
     }
     fxGrid.appendChild(fxUtilBox);
     fxGrid.appendChild(fxEqBox);
+    fxList.appendChild(fxUtilItem);
+    fxList.appendChild(fxEqItem);
   }
 
   function moveFx(moduleId, dir) {
@@ -2759,15 +3278,14 @@ export function mountSynthUi(container, engine) {
     const i = order.indexOf(moduleId);
     const j = i + dir;
     if (i < 0 || j < 0 || j >= order.length) return;
-    engine.pushUndo();
     order[i] = order[j];
     order[j] = moduleId;
-    for (let k = 0; k < order.length; k++) engine.setParam(1400 + k, order[k], false);
-    syncFxOrder();
+    writeFxOrder(order);
   }
 
-  function decorateFx(box, head, moduleId) {
+  function decorateFx(box, head, moduleId, enableId) {
     fxBoxes[moduleId] = box;
+    fxListItems[moduleId] = makeFxListItem(box, head.querySelector('span').textContent, enableId, moduleId);
     const tools = document.createElement('div');
     tools.className = 's2-fx-tools';
     const pos = document.createElement('span');
@@ -2794,10 +3312,10 @@ export function mountSynthUi(container, engine) {
     head.appendChild(tools);
   }
 
-  decorateFx(distBox, distHead, 0);
-  decorateFx(hypBox, hypHead, 1);
-  decorateFx(ottBox, ottHead, 2);
-  decorateFx(delBox, delHead, 3);
+  decorateFx(distBox, distHead, 0, PARAM_ID.FX_DIST_EN);
+  decorateFx(hypBox, hypHead, 1, PARAM_ID.FX_HYPER_EN);
+  decorateFx(ottBox, ottHead, 2, PARAM_ID.FX_OTT_EN);
+  decorateFx(delBox, delHead, 3, PARAM_ID.FX_DELAY_EN);
 
   // [moduleId, title, ext base, color, [[offset, label], ...]]
   const extFx = [
@@ -2826,7 +3344,7 @@ export function mountSynthUi(container, engine) {
       mountParamKnob(row, 1440 + base + knobs[k][0], { label: knobs[k][1], size: 38, color });
     }
     box.appendChild(row);
-    decorateFx(box, head, moduleId);
+    decorateFx(box, head, moduleId, 1440 + base);
   }
 
   const fxUtilBox = document.createElement('div');
@@ -2860,10 +3378,14 @@ export function mountSynthUi(container, engine) {
   mountParamKnob(fxEqRow, 403, { label: 'IN', size: 38, color: '#eab308' });
   mountParamKnob(fxEqRow, 404, { label: 'OUT', size: 38, color: '#eab308' });
   fxEqBox.appendChild(fxEqRow);
+  const fxUtilItem = makeFxListItem(fxUtilBox, 'SPLITTER CROSSOVER', null, null);
+  const fxEqItem = makeFxListItem(fxEqBox, 'DYNAMIC EQ', 400, null);
+  fxUtilItem.querySelector('.s2-fx-li-pos').textContent = 'X';
+  fxEqItem.querySelector('.s2-fx-li-pos').textContent = 'POST';
   for (let i = 0; i < FX_MODULE_NAMES.length; i++) registerSync(1400 + i, () => syncFxOrder());
   syncFxOrder();
 
-  fxCard.appendChild(fxGrid);
+  fxBody.appendChild(fxGrid);
   lowerRow.appendChild(fxCard);
 
   const drawScope = (telemetry) => {

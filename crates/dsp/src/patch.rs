@@ -5,7 +5,7 @@ use crate::BassSynthEngine;
 pub const PATCH_MAGIC: &str = "BSP2";
 const PATCH_MAGIC_V1: &str = "BSP1";
 
-const PARAM_RANGES: [(u32, u32); 20] = [
+const PARAM_RANGES: [(u32, u32); 21] = [
     (0, 3),
     (5, 7),
     (9, 19),
@@ -26,6 +26,7 @@ const PARAM_RANGES: [(u32, u32); 20] = [
     (1440, 1484),
     (1500, 1506),
     (1600, 1664),
+    (1700, 1779),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {

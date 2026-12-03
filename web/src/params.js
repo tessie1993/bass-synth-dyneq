@@ -565,7 +565,15 @@ export const LFO_SYNC_DIV_NAMES = Object.freeze([
   '1/16',
   '1/16T',
   '1/32',
+  '8 Bars',
+  '1/64',
 ]);
+
+export const LFO_DIRECTION_NAMES = Object.freeze(['Forward', 'Reverse', 'Ping Pong']);
+export const LFO_TRIPDOT_NAMES = Object.freeze(['Straight', 'Triplet', 'Dotted']);
+export function lfoAuxParam(lfoIdx, k) {
+  return 1700 + (lfoIdx | 0) * 8 + (k | 0);
+}
 
 export const DIST_TYPE_NAMES = Object.freeze([
   'Tube',
@@ -919,7 +927,12 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 2, `${lbl} Trig`, 0, 2, 1, 1, '', false, 'enum');
     def(b + 3, `${lbl} Rate`, 0.05, 40, 2.0, 0.05, 'Hz', true, 'float');
     def(b + 4, `${lbl} BPM Sync`, 0, 1, 1, 1, '', false, 'bool');
-    def(b + 5, `${lbl} Sync Div`, 0, 9, 4, 1, '', false, 'enum');
+    def(b + 5, `${lbl} Sync Div`, 0, 11, 4, 1, '', false, 'enum');
+    def(1700 + l * 8, `${lbl} Direction`, 0, 2, 0, 1, '', false, 'enum');
+    def(1701 + l * 8, `${lbl} Mono`, 0, 1, 0, 1, '', false, 'bool');
+    def(1702 + l * 8, `${lbl} Loopback`, 0, 1, 1, 0.005, '%', false, 'float');
+    def(1703 + l * 8, `${lbl} Trip/Dot`, 0, 2, 0, 1, '', false, 'enum');
+    def(1704 + l * 8, `${lbl} Host`, 0, 1, 1, 1, '', false, 'bool');
     def(b + 6, `${lbl} Smooth`, 0, 1, 0.05, 0.005, '%', false, 'float');
     def(b + 7, `${lbl} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
   }
