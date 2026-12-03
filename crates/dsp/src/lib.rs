@@ -14,6 +14,7 @@ pub mod modulation;
 pub mod osc;
 pub mod patch;
 pub mod presets;
+pub mod session;
 pub mod sidechain;
 pub mod spectral;
 pub mod wavetable;
