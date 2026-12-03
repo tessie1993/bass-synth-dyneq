@@ -513,6 +513,8 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
   function build() {
     const t = tool();
     const p = mtParamsOf(t);
+    const keep = body.dataset.tool === t.id ? body.scrollTop : 0;
+    body.dataset.tool = t.id;
     body.textContent = '';
     scopeEl.textContent = mtScopeText(mtScopeOf(st.selection), mtMemory.tab);
     seedBtn.disabled = !t.seed;
@@ -555,6 +557,7 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
       schedule();
     });
     body.appendChild(reset);
+    body.scrollTop = keep;
   }
 
   function schedule() {
@@ -706,11 +709,11 @@ export function grooveAmountControl(ctx) {
 
 // Groove pool sheet; `clip` (MIDI clip id) enables EXTRACT, USE and COMMIT for that clip.
 // `audio`: { clip } (audio clip id) extracts from that clip's onsets instead.
-export function openGroovePool(ctx, { clip = null, audio = null } = {}) {
+export function openGroovePool(ctx, { clip = null, audio = null, expand = -1 } = {}) {
   const api = toolsApiFor(ctx && ctx.engine);
   const box = mtEl('div', 'mt-groove');
   let handle = null;
-  let open = -1;
+  let open = expand;
 
   const render = async () => {
     const [list, cur] = await Promise.all([api.grooveList(), clip != null ? api.clipGroove(clip) : Promise.resolve(-1)]);
@@ -804,9 +807,8 @@ export function openGroovePool(ctx, { clip = null, audio = null } = {}) {
       list.appendChild(mtBtn('mt-listrow', n, async () => {
         const g = await api.grooveAddFactory(i);
         if (g < 0 && ctx && ctx.toast) ctx.toast('Groove pool is full');
-        open = g;
         mtGrooveChanged();
-        openGroovePool(ctx, { clip, audio });
+        openGroovePool(ctx, { clip, audio, expand: g });
       })));
     openSheet({ title: 'FACTORY GROOVES', content: list });
   };
@@ -1129,8 +1131,8 @@ export function midiToolsAction(ctx, { track, clipId, getSelection = null, host 
 function mtSelClipOpts(ctx) {
   const s = ctx && ctx.getSelClip ? ctx.getSelClip() : null;
   if (!s || s.clipId == null || s.clipId < 0) return {};
-  const tr = ctx.tracks ? (ctx.tracks() || []).find((t) => t.index === s.track) : null;
-  const audio = tr && (tr.kind === 'audio' || tr.kind === 2);
+  const tr = ctx.tracks ? (ctx.tracks() || []).find((t) => t.index === s.track || t.eid === s.track) : null;
+  const audio = s.kind === 'audio' || (tr && (tr.kind === 'audio' || tr.kind === 2));
   return audio ? { audio: { clip: s.clipId } } : { clip: s.clipId };
 }
 
