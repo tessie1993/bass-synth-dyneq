@@ -332,23 +332,7 @@ pub fn delete_time(p: &mut Vec<Point>, b0: f64, b1: f64) -> usize {
     removed
 }
 
-/// Removes points inside [b0, b1] within `tol` of the line through their neighbours.
-pub fn thin(p: &mut Vec<Point>, b0: f64, b1: f64, tol: f32) -> usize {
-    let n0 = p.len();
-    let mut i = 1;
-    while i + 1 < p.len() {
-        let (a, q, b) = (p[i - 1], p[i], p[i + 1]);
-        if q.beat >= b0 && q.beat <= b1 && a.curve.abs() < 1e-4 && q.curve.abs() < 1e-4 && b.beat - a.beat > BEAT_EPS {
-            let x = ((q.beat - a.beat) / (b.beat - a.beat)) as f32;
-            if (a.value + (b.value - a.value) * x - q.value).abs() <= tol {
-                p.remove(i);
-                continue;
-            }
-        }
-        i += 1;
-    }
-    n0 - p.len()
-}
+pub use super::auto_ops::thin;
 
 /// Relative points of a shape over `span` beats.
 pub fn shape_points(shape: u32, span: f64, cycles: u32, lo: f32, hi: f32) -> Vec<Point> {
@@ -894,7 +878,7 @@ impl Session {
                         }
                     }
                 }
-                InstKind::None => {}
+                InstKind::PolySynth | InstKind::SimpleSampler | InstKind::None => {}
             }
         }
         if ordinary || self.chain(track as usize).is_some() || track == master_id() {
@@ -1222,6 +1206,9 @@ impl Session {
                     paste(p, &c, b1)
                 }
                 11 => thin(p, b0, b1, a.max(0.0) as f32),
+                12 => super::auto_ops::write_range(p, b0, b1, a as f32),
+                13 => super::auto_ops::glide(p, b0, b1, a as f32),
+                14 => super::auto_ops::trim(p, b0, b1, a as f32),
                 _ => 0,
             });
             n += r.unwrap_or(0) as i32;

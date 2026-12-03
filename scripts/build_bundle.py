@@ -42,6 +42,7 @@ MODULE_ORDER = [
     "ui-inst-drumkit.js",
     "ui-clip-editor.js",
     "daw-auto-api.js",
+    "daw-jobs.js",
     "daw-arr-api.js",
     "daw-roll-api.js",
     "daw-dev-api.js",

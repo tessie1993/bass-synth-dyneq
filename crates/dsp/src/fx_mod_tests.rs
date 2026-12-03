@@ -7,8 +7,8 @@ use std::f32::consts::TAU;
 
 const SR: f32 = 48_000.0;
 const BLOCK: usize = 128;
-/// On switches of the 13 modules (dist, hyper, ott, delay, chorus, flanger, phaser, reverb, comp, eq, shift, filter, util).
-const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054];
+/// On switches of the rack modules (dist, hyper, ott, delay, chorus, flanger, phaser, reverb, comp, eq, shift, filter, util, limiter, gate, de-esser).
+const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054, 3800, 3808, 3816];
 
 fn fx_ids() -> Vec<u32> {
     (270..=287).chain(1400..=1484).chain(2000..=2199).filter(|&id| is_mod_dest(id)).collect()
