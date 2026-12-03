@@ -34,6 +34,22 @@ const markRange = (a, n) => { for (let i = 0; i < n; i++) DECODED.add(a + i); };
 markRange(0, 1); markRange(1, 13); markRange(14, 13); markRange(27, 1); markRange(30, 1); markRange(33, 2);
 markRange(35, 5); markRange(40, 4); markRange(44, 6); markRange(51, 10); markRange(61, 4); markRange(71, 9);
 markRange(154, 10); markRange(180, 32); markRange(212, 9);
+markRange(28, 1); markRange(50, 1); markRange(65, 2); markRange(170, 2);
+// Most common value of each index across saved files (an untouched control).
+const V1_DEFAULTS = [
+  0.7, 0.75, 0.5, 0.5, 0.5, 0.5, 0, 0.5, 0.75, 0, 0.5, 0, 1, 0.5, 0, 0.5, 0.5, 0.5, 0.5, 0, 0.5, 0.75, 0, 0.5,
+  0, 1, 0.5, 0.25, 0.5, 0.5, 0.5, 0, 0, 0.75, 0.5, 0.11, 0, 0.5, 1, 0.215, 1, 1, 0, 0, 0.0112, 0.5, 0.1, 0,
+  0, 1, 0.5, 0.11, 0, 0.5, 1, 0.215, 0.11, 0, 0.5, 1, 0.215, 0.5, 0.5, 0.5, 0.5, 0, 0.5, 0, 0, 0.2512, 0.2512, 0.4995,
+  0.6, 0.666, 0.4995, 0.6, 0.666, 0.4995, 0.666, 0.6, 0.5, 0.2, 0.35, 0.35, 0, 0.25, 0.35, 0.2, 0.333, 0.666, 0.6, 0.6, 0.5, 0.5, 0, 0,
+  1, 0.25, 0, 0, 0.5, 0.5, 0, 1, 0, 0.25, 1, 0.5, 0.5, 1, 0, 0.25, 0.5, 0.5, 0.8, 0.5, 0.5, 0, 0.25, 0.5,
+  0, 1, 0.1, 0.5, 0.3, 0.5, 0.8, 1, 0, 0.625, 0.625, 0, 0.4, 0.5, 0.5, 0.5, 0.75, 0.3, 0.3, 0, 0, 1, 0, 0.5,
+  0, 0, 0, 0.5, 0.4, 0.25, 0.5714, 0, 0.5, 0, 1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1, 0.5417, 0.4583,
+  0, 0, 0, 0.5, 1, 1, 0.5, 0.5, 0.5, 0.5, 0, 0, 0.5, 1, 1, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1,
+  0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1, 0.5, 1, 1, 1, 0, 0,
+  1, 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+const v1Default = (i) => V1_DEFAULTS[i] ?? 0;
 
 // Filter menu order assumed: the plain slopes first, then the dual (multi) types.
 const V1_FILTER_KEYS = [
@@ -99,6 +115,7 @@ const V1_FX_DEFAULTS = {
 // Distortion modes: 13 in the shorter parameter blob, 16 in the longer ones (stored as index / (n - 1)).
 const V1_DIST_MODES = ['kTube', 'kSoftClip', 'kHardClip', 'kDiode1', 'kDiode2', 'kLinFold', 'kSinFold', 'kZeroSquare', 'kDownsample', 'kAsym', 'kRectify', 'kXShaper', 'kXShaperAsym', 'kSineShaper', 'kStompBox', 'kTapeStop'];
 const V1_SHORT_BLOB = 28232;
+const V1_SUB_SHAPES = ['kSine', 'kRoundRect', 'kTriangle', 'kSaw', 'kSquare', 'kPulse'];
 const FACTORY_TABLE_DIRS = /^(Analog|Digital|Spectral|Vowel|Misc)$/i;
 
 function cstr(b, o, max) {
@@ -331,7 +348,13 @@ function buildTree(rd, prm, notes) {
     plainParams: { kParamEnable: prm[P.oscOn + 2], kParamVolume: prm[P.noiseLevel] },
     NoiseOsc3: noisePath ? { relativePathToNoiseSample: noisePath } : {},
   };
-  data.Oscillator4 = { plainParams: { kParamEnable: prm[P.oscOn + 3], kParamVolume: prm[P.subLevel], kParamPan: (prm[P.subPan] - 0.5) * 200 } };
+  data.Oscillator4 = { plainParams: { kParamEnable: prm[P.oscOn + 3], kParamVolume: prm[P.subLevel], kParamPan: (prm[P.subPan] - 0.5) * 200, kParamOctave: Math.round((prm[171] - 0.5) * 8) } };
+  data.Oscillator4.SubOsc4 = { plainParams: { kParamShape: V1_SUB_SHAPES[Math.round(prm[170] * 5)] } };
+  if (prm[170] > 0) notes.approx.push(['Oscillator4.SubOsc4.kParamShape', 'SUB · Shape', 'shape menu order assumed']);
+  notes.ids.push([173, Math.max(0, Math.min(1, prm[28]))]);
+  if (Math.abs(prm[28] - 0.5) > 1e-3) notes.approx.push(['Oscillator3.kParamPitch', 'NOISE · Pitch', 'noise pitch law assumed']);
+  notes.ids.push([188, prm[50]]);
+  notes.ids.push([1803, Math.max(-1, Math.min(1, (prm[66] - 0.5) * 2))]);
   if (Math.abs(prm[P.noisePan] - 0.5) > 1e-3) notes.drop.push(['Oscillator3.kParamPan', 'NOISE · Pan', 'noise pan has no equivalent']);
   for (let s = 0; s < 4; s++) {
     data[`RoutingSlot${s === 2 ? 3 : s === 3 ? 4 : s}`] = { plainParams: { kParamRoutingDest: prm[P.toFilter + s] >= 0.5 ? 'kRoutingDestFilter' : 'kRoutingDestMain' } };
@@ -371,7 +394,8 @@ function buildTree(rd, prm, notes) {
   for (let m = 0; m < 4; m++) {
     data[`Macro${m}`] = { name: cstr(blob, V1.macroNames + 32 * m, 31).trim(), plainParams: { kParamValue: pct(prm[P.macro + m]) } };
   }
-  data.Global0 = { plainParams: { kParamMasterVolume: 0.5 * prm[P.master] / 0.7 } };
+  data.Global0 = { plainParams: { kParamMasterVolume: 0.5 * prm[P.master] / 0.7, kParamPortamentoTime: 10 * Math.pow(prm[65], 3) } };
+  if (prm[65] > 0) notes.approx.push(['Global0.kParamPortamentoTime', 'GLOBAL · Portamento', 'glide knob to time law assumed']);
   const order = [];
   const seen = new Set();
   const dv = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
@@ -426,17 +450,17 @@ function mapV1Matrix(rows, mapped, notes) {
 // rd = readRefLegacyPreset() result; fileName names the preset.
 export function mapRefLegacyPreset(rd, fileName = '') {
   const prm = readParams(rd.blob);
-  const notes = { approx: [], drop: [], pos: [null, null], fxIds: [] };
+  const notes = { approx: [], drop: [], pos: [null, null], fxIds: [], ids: [] };
   const data = buildTree(rd, prm, notes);
   const name = String(fileName || rd.name || 'Imported').replace(/\.[^.]+$/, '').trim().slice(0, 48) || 'Imported';
   const mapped = mapRefPreset(data, { presetName: name });
   notes.pos.forEach((p, o) => { if (p != null) mapped.params.set(V1_OSC_ID(o, 6), p); });
-  for (const [id, v] of notes.fxIds) mapped.params.set(id, v);
+  for (const [id, v] of notes.fxIds.concat(notes.ids)) mapped.params.set(id, v);
   mapV1Matrix(readMatrix(rd.blob, prm), mapped, notes);
   for (let i = 0; i < V1.count; i++) {
     if (DECODED.has(i) || (i >= 81 && i <= 153)) continue;
     const v = prm[i];
-    if (v === 0 || v === 1 || Math.abs(v - 0.5) < 1e-6) continue;
+    if (Math.abs(v - v1Default(i)) < 1e-3) continue;
     notes.drop.push([`Param${i}`, `parameter #${i}`, `value ${Math.round(v * 1000) / 1000} not decoded`]);
   }
   const rep = mapped.report;
