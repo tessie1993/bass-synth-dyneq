@@ -60,9 +60,9 @@ const V1_FILTER_KEYS = [
 ];
 
 // Matrix source ids (assumed from how presets use them) -> ids of the newer format.
-const V1_SOURCES = { 2: 2, 3: 3, 4: 4, 5: 6, 6: 7, 7: 8, 8: 9, 9: 16, 10: 17, 24: 25, 25: 26, 26: 27, 27: 28 };
-const V2_TO_OURS = { 2: 1, 3: 2, 4: 3, 6: 4, 7: 5, 8: 6, 9: 7, 16: 12, 17: 13, 25: 8, 26: 9, 27: 10, 28: 11 };
-const SRC_LABEL = { 2: 'ENV 1', 3: 'ENV 2', 4: 'ENV 3', 5: 'LFO 1', 6: 'LFO 2', 7: 'LFO 3', 8: 'LFO 4', 9: 'velocity', 10: 'note', 24: 'macro 1', 25: 'macro 2', 26: 'macro 3', 27: 'macro 4' };
+const V1_SOURCES = { 1: 1, 2: 2, 3: 3, 4: 4, 5: 6, 6: 7, 7: 8, 8: 9, 9: 16, 10: 17, 24: 25, 25: 26, 26: 27, 27: 28 };
+const V2_TO_OURS = { 1: 25, 2: 1, 3: 2, 4: 3, 6: 4, 7: 5, 8: 6, 9: 7, 16: 12, 17: 13, 25: 8, 26: 9, 27: 10, 28: 11 };
+const SRC_LABEL = { 1: 'mod wheel', 2: 'ENV 1', 3: 'ENV 2', 4: 'ENV 3', 5: 'LFO 1', 6: 'LFO 2', 7: 'LFO 3', 8: 'LFO 4', 9: 'velocity', 10: 'note', 24: 'macro 1', 25: 'macro 2', 26: 'macro 3', 27: 'macro 4' };
 
 const V1_OSC_ID = (o, k) => 100 + 20 * o + k;
 const CUT_SCALE = Math.log2(22050 / 8.1758) / Math.log2(20000 / 20);
@@ -90,6 +90,26 @@ const V1_DESTS = (() => {
   t[P.filter + 5] = [186, 1, 'FILTER mix'];
   for (let l = 0; l < 4; l++) t[P.lfoRate + l] = [233 + 10 * l, 1, `LFO ${l + 1} rate`];
   for (let m = 0; m < 4; m++) t[P.macro + m] = [10 + m, 1, `MACRO ${m + 1}`];
+  [P.oscA, P.oscB].forEach((b, o) => {
+    const n = o ? 'OSC B' : 'OSC A';
+    t[b + OSC_OFS.octave] = [3700 + o, 96 / 128, `${n} octave (as coarse pitch)`];
+    t[b + OSC_OFS.semi] = [3700 + o, 24 / 128, `${n} semitone (as coarse pitch)`];
+  });
+  t[28] = [173, 1, 'NOISE pitch'];
+  t[50] = [188, 1, 'FILTER pan'];
+  P.env.forEach((e, i) => { for (let k = 0; k < 5; k++) t[e + k] = [200 + 10 * i + k, 1, `ENV ${i + 1} ${['attack', 'hold', 'decay', 'sustain', 'release'][k]}`]; });
+  const fxDest = {
+    81: [1459, 'Reverb mix'], 82: [1456, 'Reverb size'], 88: [1472, 'EQ low freq'], 89: [1477, 'EQ high freq'], 92: [1471, 'EQ low gain'], 93: [1476, 'EQ high gain'],
+    96: [273, 'Distortion mix'], 97: [272, 'Distortion drive'], 100: [2072, 'Distortion filter freq'], 98: [2071, 'Distortion filter type'],
+    103: [1449, 'Flanger mix'], 105: [1446, 'Flanger rate'], 106: [1447, 'Flanger depth'], 107: [1448, 'Flanger feedback'],
+    109: [1454, 'Phaser mix'], 111: [1451, 'Phaser rate'], 112: [1452, 'Phaser depth'], 113: [2107, 'Phaser freq'], 114: [1453, 'Phaser feedback'],
+    116: [1443, 'Chorus mix'], 118: [1441, 'Chorus rate'], 119: [2098, 'Chorus delay 1'], 120: [2099, 'Chorus delay 2'], 121: [1442, 'Chorus depth'], 122: [2100, 'Chorus feedback'], 123: [2101, 'Chorus filter'],
+    124: [286, 'Delay mix'], 125: [2094, 'Delay filter freq'], 126: [2095, 'Delay filter width'], 132: [285, 'Delay feedback'],
+    135: [1461, 'Compressor threshold'], 139: [1465, 'Compressor gain'],
+    141: [2132, 'FX filter mix'], 143: [2127, 'FX filter cutoff'], 144: [2128, 'FX filter resonance'], 145: [2129, 'FX filter drive'], 146: [2130, 'FX filter var'],
+    147: [2076, 'Hyper rate'], 148: [278, 'Dimension size'], 149: [277, 'Hyper detune'], 152: [276, 'Hyper mix'], 153: [279, 'Dimension mix'],
+  };
+  for (const [i, [id, label]] of Object.entries(fxDest)) t[i] = [id, 1, `${label} (effect range differs)`];
   return t;
 })();
 
@@ -98,7 +118,7 @@ const V1_FX = { 1: 'FXHyperD', 2: 'FXDistortion', 3: 'FXFlanger', 4: 'FXPhaser',
 // On/off switches 154..163 by rack id.
 const V1_FX_ENABLE_ORDER = [2, 3, 4, 5, 6, 7, 8, 9, 0, 1];
 // Effect parameter blocks: [rack id, first index, count].
-const V1_FX_BLOCKS = [[8, 81, 7], [9, 88, 8], [2, 96, 7], [3, 103, 6], [4, 109, 7], [5, 116, 8], [6, 124, 11], [0, 135, 4], [7, 139, 8], [1, 147, 7]];
+const V1_FX_BLOCKS = [[8, 81, 7], [9, 88, 8], [2, 96, 7], [3, 103, 6], [4, 109, 7], [5, 116, 8], [6, 124, 11], [7, 135, 6], [0, 141, 6], [1, 147, 7]];
 // Values of an untouched module (most common value in saved files).
 const V1_FX_DEFAULTS = {
   81: 0.2, 82: 0.35, 83: 0.35, 84: 0, 85: 0.25, 86: 0.35, 87: 0.2,
@@ -200,6 +220,11 @@ function frameSlice(extra, from, count) {
 }
 
 const pct = (v) => v * 100;
+// Filter menu: 90 entries in the shorter blob, 96 in the longer ones, stored as index / (n - 1).
+const v1FilterKey = (v, short) => {
+  const i = Math.round(v * (short ? 89 : 95));
+  return V1_FILTER_KEYS[i] || `type ${i}`;
+};
 const envSeconds = (v) => 32 * Math.pow(v, 5);
 const db2lin = (db) => Math.pow(10, db / 20);
 const fxRateHz = (v) => 20 * v * v;
@@ -259,14 +284,11 @@ function v1FxModule(id, prm, short) {
       break;
     case 7: {
       const multi = p(140) >= 0.5;
-      out.pp = multi ? { kParamMultiband: 1, kParamWet: pct(p(141)) } : { kParamWet: pct(p(141)) };
-      if (!multi) {
-        out.pp.kParamThresh = db2lin(-60 * p(139));
-        out.pp.kParamMakeup = db2lin(30 * p(142));
-        out.pp.kParamRatio = 1 + 19 * p(143) * p(143);
-      }
-      if (changed(139) || changed(142) || changed(143)) out.approx.push(['Compressor', 'threshold, ratio and gain knob laws assumed']);
-      for (const i of [144, 145, 146]) if (changed(i)) out.unknown.push(i);
+      out.pp = multi ? { kParamMultiband: 1, kParamWet: 100 } : {
+        kParamThresh: Math.max(1e-3, p(135) * p(135)), kParamRatio: Math.min(20, 1 / Math.max(0.05, 1 - p(136))),
+        kParamAttack: 0.1 + 200 * p(137) * p(137), kParamRelease: 5 + 1000 * p(138) * p(138), kParamMakeup: db2lin(30 * p(139)),
+      };
+      if ([135, 136, 137, 138, 139].some(changed)) out.approx.push(['Compressor', multi ? 'multiband: threshold, ratio and gain have no equivalent on our multiband' : 'threshold, ratio, time and gain knob laws assumed']);
       break;
     }
     case 8:
@@ -283,8 +305,8 @@ function v1FxModule(id, prm, short) {
       break;
     }
     case 0:
-      out.pp = { kParamFreq: p(135) };
-      for (const i of [136, 137, 138]) if (changed(i)) out.unknown.push(i);
+      out.pp = { kParamWet: pct(p(141)), kParamType: v1FilterKey(p(142), short), kParamFreq: p(143), kParamReso: pct(p(144)), kParamDrive: pct(p(145)), kParamVar: pct(p(146)) };
+      if (changed(142)) out.approx.push(['Filter type', 'menu order verified only for the first entries']);
       break;
     case 1:
       out.pp = { kParamRate: pct(p(147)), kParamDimESize: pct(p(148)), kParamDetune: pct(p(149)), kParamUnison: Math.round(p(150) * 7), kParamWet: pct(p(152)), kParamDimEWet: pct(p(153)) };
@@ -360,12 +382,11 @@ function buildTree(rd, prm, notes) {
     data[`RoutingSlot${s === 2 ? 3 : s === 3 ? 4 : s}`] = { plainParams: { kParamRoutingDest: prm[P.toFilter + s] >= 0.5 ? 'kRoutingDestFilter' : 'kRoutingDestMain' } };
   }
   const f = P.filter;
-  const typeSteps = Math.abs(prm[f] * 89 - Math.round(prm[f] * 89)) < 0.02 ? 89 : 95;
-  const ti = Math.round(prm[f] * typeSteps);
+  const ti = Math.round(prm[f] * (blob.length === V1_SHORT_BLOB ? 89 : 95));
   data.VoiceFilter0 = {
     plainParams: {
       kParamEnable: prm[P.filterOn],
-      kParamType: V1_FILTER_KEYS[ti] || `type ${ti}`,
+      kParamType: v1FilterKey(prm[f], blob.length === V1_SHORT_BLOB),
       kParamFreq: prm[f + 1],
       kParamReso: pct(prm[f + 2]),
       kParamDrive: pct(prm[f + 3]),

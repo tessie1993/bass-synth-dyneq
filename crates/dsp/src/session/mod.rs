@@ -8,6 +8,8 @@ pub mod store;
 pub mod strip;
 pub mod transport;
 #[cfg(test)]
+mod edit_tests;
+#[cfg(test)]
 mod fx_tests;
 #[cfg(test)]
 mod store_tests;
@@ -36,6 +38,8 @@ const NONE: u32 = u32::MAX;
 /// Extra synth tracks: at most this many besides track 0; asleep after this long without sound.
 pub const MAX_EXTRA_SYNTHS: usize = 3;
 const SYNTH_SLEEP_S: f32 = 6.0;
+/// Crossfade between audio placements and the fade when stop cuts audio.
+pub const XFADE_S: f64 = 0.005;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrackKind {
@@ -204,6 +208,8 @@ pub struct Session {
     pub sends: [SendBus; 2],
     /// Latest post-fader output per track, then the send returns: the sidechain sources 128 + i.
     taps: [[f32; 2]; NUM_TRACK_TAPS],
+    stop_tick: f64,
+    stop_fade: u32,
     undo: Vec<store::Snap>,
     redo: Vec<store::Snap>,
     last_edit: (u32, u32),
@@ -245,6 +251,8 @@ impl Session {
                 SendBus { fx: FxChain::delay_send(sr), strip: Strip::default(), peak: [0.0; 2] },
             ],
             taps: [[0.0; 2]; NUM_TRACK_TAPS],
+            stop_tick: 0.0,
+            stop_fade: 0,
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: (u32::MAX, u32::MAX),
@@ -286,6 +294,7 @@ impl Session {
     pub fn engaged(&self) -> bool {
         self.playing
             || self.pending_release
+            || self.stop_fade > 0
             || self.preview.active()
             || self.metronome.ringing()
             || self.tracks[1..].iter().any(|t| t.used)
@@ -315,6 +324,7 @@ impl Session {
         if !self.playing {
             self.playing = true;
             self.jump = true;
+            self.stop_fade = 0;
         }
     }
 
@@ -322,6 +332,8 @@ impl Session {
         if self.playing {
             self.playing = false;
             self.pending_release = true;
+            self.stop_tick = self.current_tick();
+            self.stop_fade = (XFADE_S * self.sr as f64).max(1.0) as u32;
         }
     }
 
@@ -712,18 +724,41 @@ impl Session {
         }
     }
 
+    /// The newest placement sounding at `a`, crossfaded over `XFADE_S` from the one it follows
+    /// when that one overlaps it or ends where it starts.
     fn render_audio(t: &mut Track, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64) -> (f32, f32) {
-        let mut found = None;
-        for pi in t.candidates(a, a + EPS) {
+        let spt = 60.0 / (bpm * PPQN);
+        let xf = XFADE_S / spt;
+        let mut found: Option<Placement> = None;
+        let mut prev: Option<Placement> = None;
+        for pi in t.candidates(a - xf, a + EPS) {
             let p = t.placements[pi];
             if p.start <= a + EPS && a < p.end() {
+                if let Some(f) = found {
+                    prev = Some(f);
+                }
                 found = Some(p);
+            } else if p.start <= a + EPS && a < p.end() + xf && found.is_none() {
+                prev = Some(p);
             }
         }
         let Some(p) = found else {
             t.play.placement = NONE;
             return (0.0, 0.0);
         };
+        let (l, r) = Self::audio_at(&p, &mut t.play, clips, pool, a, bpm);
+        let Some(q) = prev.filter(|q| q.end() >= p.start - EPS && q.start < p.start) else { return (l, r) };
+        let w = ((a - p.start) / xf).clamp(0.0, 1.0) as f32;
+        if w >= 1.0 {
+            return (l, r);
+        }
+        let mut play = AudioPlay { placement: q.id, anchor_tick: q.start - q.offset, anchor_src: 0.0 };
+        let (ql, qr) = Self::audio_at(&q, &mut play, clips, pool, a, bpm);
+        (l * w + ql * (1.0 - w), r * w + qr * (1.0 - w))
+    }
+
+    fn audio_at(p: &Placement, play: &mut AudioPlay, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64) -> (f32, f32) {
+        let p = *p;
         let ClipRef::Audio(ci) = p.clip else { return (0.0, 0.0) };
         let Some(Some(c)) = clips.get(ci as usize) else { return (0.0, 0.0) };
         let Some(s) = pool.get(c.sample) else { return (0.0, 0.0) };
@@ -746,17 +781,17 @@ impl Session {
             pos = x;
             g = gg;
             tail_s = if looped { f64::INFINITY } else { (blen - beats) * 60.0 / bpm };
-            t.play.placement = p.id;
+            play.placement = p.id;
         } else {
             let (l0, h0) = c.region(s);
             lo = l0;
             hi = h0;
             let speed = s.rate as f64 * c.ratio();
             let src_per_tick = speed * spt;
-            if t.play.placement != p.id {
-                t.play = AudioPlay { placement: p.id, anchor_tick: p.start - p.offset, anchor_src: 0.0 };
+            if play.placement != p.id {
+                *play = AudioPlay { placement: p.id, anchor_tick: p.start - p.offset, anchor_src: 0.0 };
             }
-            let mut rel = t.play.anchor_src + (a - t.play.anchor_tick) * src_per_tick;
+            let mut rel = play.anchor_src + (a - play.anchor_tick) * src_per_tick;
             let r = hi - lo;
             if r <= 0.0 {
                 return (0.0, 0.0);
@@ -772,7 +807,7 @@ impl Session {
         }
         let pos = if c.reverse { lo + hi - 1.0 - pos } else { pos };
         let since = (a - p.start) * spt;
-        let until = ((p.end() - a) * spt).min(tail_s);
+        let until = ((p.end() - a) * spt).min(tail_s).max(0.0);
         if c.fade_in > 0.0 {
             g *= (since / c.fade_in as f64).min(1.0) as f32;
         }
@@ -836,6 +871,15 @@ impl Session {
         }
         for t in tracks.iter_mut() {
             t.dry = [0.0; 2];
+        }
+        if !self.playing && self.stop_fade > 0 {
+            let g = (self.stop_fade as f64 / (XFADE_S * sr as f64).max(1.0)) as f32;
+            for t in tracks.iter_mut().filter(|t| t.used && t.kind == TrackKind::Audio && !t.placements.is_empty()) {
+                let (l, r) = Self::render_audio(t, audio_clips, pool, self.stop_tick, bpm);
+                t.dry = [l * g, r * g];
+            }
+            self.stop_tick += bpm / 60.0 * PPQN / sr as f64;
+            self.stop_fade -= 1;
         }
         if self.playing {
             let tps = bpm / 60.0 * PPQN / sr as f64;
