@@ -939,6 +939,7 @@ impl BassSynthEngine {
             let mut eq_band_freq_st = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_gain_db = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_dyn_db = [0.0_f32; NUM_EQ_BANDS];
+            let mut eq_age = None;
             let mut captured_vis = false;
             let mut vis_age = 0;
 
@@ -1188,12 +1189,13 @@ impl BassSynthEngine {
                     }
                 }
 
-                // Accumulate voice -> global EQ modulations
-                eq_shift_mod += mt.eq_shift_st;
-                for bi in 0..NUM_EQ_BANDS {
-                    eq_band_freq_st[bi] += mt.eq_band_freq_st[bi];
-                    eq_band_gain_db[bi] += mt.eq_band_gain_db[bi];
-                    eq_band_dyn_db[bi] += mt.eq_band_dyn_db[bi];
+                // The EQ is global: it follows the newest voice, like the FX
+                if eq_age.map_or(true, |a| v.age > a) {
+                    eq_age = Some(v.age);
+                    eq_shift_mod = mt.eq_shift_st;
+                    eq_band_freq_st = mt.eq_band_freq_st;
+                    eq_band_gain_db = mt.eq_band_gain_db;
+                    eq_band_dyn_db = mt.eq_band_dyn_db;
                 }
 
                 let base_freq = midi_to_hz(v.current_midi + self.pitch_bend_st + mt.pitch_st);

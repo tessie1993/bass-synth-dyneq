@@ -693,3 +693,122 @@ fn l19_free_ping_pong_voices_share_the_clock_direction() {
     let ys: Vec<f32> = e.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
     assert!(near(ys[0], ys[1], 1e-3), "FREE ignores note timing, so both voices read the same point: {ys:?}");
 }
+
+// --- sources, ranges and scope ---
+
+fn tone_amp(buf: &[f32], hz: f32) -> f32 {
+    let w = std::f32::consts::TAU * hz / SR;
+    let (mut re, mut im) = (0.0_f64, 0.0_f64);
+    for (i, &x) in buf.iter().enumerate() {
+        re += (x * (w * i as f32).cos()) as f64;
+        im += (x * (w * i as f32).sin()) as f64;
+    }
+    (2.0 * (re * re + im * im).sqrt() / buf.len() as f64) as f32
+}
+
+/// OSC A level of two held notes (A3, E4) as a ratio, after `setup`.
+fn two_voice_ratio(setup: impl FnOnce(&mut BassSynthEngine), vel: (f32, f32)) -> f32 {
+    let mut e = rig();
+    e.set_param(2, 0.0);
+    setup(&mut e);
+    e.note_on(57, vel.0);
+    e.note_on(64, vel.1);
+    render(&mut e, 4800);
+    let buf = render(&mut e, 48_000);
+    tone_amp(&buf, 220.0) / tone_amp(&buf, 329.627_56)
+}
+
+#[test]
+fn s01_velocity_is_per_voice_and_the_mod_wheel_is_global() {
+    let velo = two_voice_ratio(
+        |e| {
+            e.set_param(118, 0.0);
+            slot(e, 0, 12.0, 118.0, 1.0, false);
+        },
+        (0.3, 1.0),
+    );
+    assert!(near(velo, 0.3, 0.03), "each voice reads its own velocity: {velo}");
+    let wheel = two_voice_ratio(
+        |e| {
+            e.set_param(118, 0.0);
+            e.set_param(1800, 0.5);
+            slot(e, 0, 25.0, 118.0, 1.0, false);
+        },
+        (0.3, 1.0),
+    );
+    assert!(near(wheel, 1.0, 0.03), "the mod wheel is one value for every voice: {wheel}");
+}
+
+#[test]
+fn s02_unipolar_runs_from_the_knob_and_bipolar_around_it() {
+    let span = |bip: bool| {
+        let lv = levels(
+            |e| {
+                e.set_param(118, 0.5);
+                hz_lfo(e, 0, 9.0, 1.0);
+                slot(e, 0, 4.0, 118.0, 0.4, bip);
+            },
+            1.0,
+        );
+        let s = &lv[4..lv.len() - 4];
+        (s.iter().cloned().fold(9.0_f32, f32::min), s.iter().cloned().fold(0.0_f32, f32::max))
+    };
+    let (lo, hi) = span(false);
+    assert!(near(lo, 0.5, 0.03) && near(hi, 0.9, 0.03), "unipolar {lo}..{hi}");
+    let (lo, hi) = span(true);
+    assert!(near(lo, 0.1, 0.03) && near(hi, 0.9, 0.03), "bipolar {lo}..{hi}");
+}
+
+#[test]
+fn s03_negative_modulation_stops_at_the_knob_minimum() {
+    let l = steady_level(|e| {
+        e.set_param(118, 0.3);
+        e.set_param(10, 1.0);
+        slot(e, 0, 8.0, 118.0, -1.0, false);
+    });
+    assert!(l < 0.01, "{l}");
+}
+
+#[test]
+fn s04_a_global_destination_gets_one_value_however_many_voices_play() {
+    let eff = |notes: &[u8]| {
+        let mut e = rig();
+        e.set_param(2, 0.0);
+        for (id, v) in [(400, 1.0), (500, 1.0), (502, 1000.0), (503, 0.0), (10, 1.0)] {
+            e.set_param(id, v);
+        }
+        slot(&mut e, 0, 8.0, 502.0, 0.05, false);
+        for &n in notes {
+            e.note_on(n, 1.0);
+        }
+        render(&mut e, 4800);
+        e.eq.band_eff_freq_hz[0]
+    };
+    let (one, three) = (eff(&[57]), eff(&[57, 61, 64]));
+    assert!(one > 1010.0, "the slot moves the band: {one}");
+    assert!(near(three / one, 1.0, 1e-3), "three voices must not triple a global modulation: {one} vs {three}");
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: oscillator, noise, sub and filter outputs are not matrix sources"]
+fn s05_oscillator_and_filter_outputs_are_sources() {
+    assert!(modulation::NUM_MOD_SOURCES >= 36 + 7, "OSC A/B/C, NOISE, SUB, FILTER 1/2");
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: poly aftertouch, voice index, voice mod 1/2 and expression X/Y/Z are not sources"]
+fn s06_voice_and_expression_sources_exist() {
+    assert!(modulation::NUM_MOD_SOURCES >= 36 + 7 + 7);
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: CRV is a one-knob power curve; no drawable curve and no RISE/FALL slew on the source"]
+fn s07_curve_editor_has_rise_and_fall_smoothing() {
+    panic!("source curves are not drawable and have no slew");
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: VELO and NOTE are straight lines, not user-drawn graphs"]
+fn s08_velocity_and_note_sources_follow_a_drawn_graph() {
+    panic!("velocity and note graphs are not drawable");
+}
