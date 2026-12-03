@@ -701,6 +701,17 @@ impl LfoState {
         self.sh_ext = true;
     }
 
+    pub fn set_free_sh(&mut self, sh: f32) {
+        self.sh_val = sh;
+        self.sh_ext = true;
+    }
+
+    /// FREE mode: the position the shared clock dictates, including the ping-pong pass.
+    pub fn set_free_position(&mut self, phase: f32, odd_cycle: bool) {
+        self.phase = phase;
+        self.reversing = odd_cycle;
+    }
+
     pub fn effective_rate_hz(p: &LfoParams, bpm: f32) -> f32 {
         if p.bpm_sync {
             (bpm.clamp(40.0, 240.0) / 60.0) / sync_beats(p)

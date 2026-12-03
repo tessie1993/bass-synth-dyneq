@@ -1,0 +1,695 @@
+//! Modulation behaviour checked against the reference synth's manual (matrix, envelopes, LFOs, sources).
+
+use super::*;
+use crate::math::Rng;
+use crate::modulation::{lfo_param_id, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_GRAPH_BLOB_LEN};
+
+const SR: f32 = 48_000.0;
+const WIN: usize = 240;
+
+fn rig() -> BassSynthEngine {
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    for (id, v) in [(400, 0.0), (0, 0.25), (118, 1.0), (107, 1.0)] {
+        e.set_param(id, v);
+    }
+    e
+}
+
+fn slot(e: &mut BassSynthEngine, s: u32, src: f32, dest: f32, amt: f32, bip: bool) {
+    let b = 800 + s * 8;
+    e.set_param(b, src);
+    e.set_param(b + 1, dest);
+    e.set_param(b + 2, amt);
+    e.set_param(b + 3, if bip { 1.0 } else { 0.0 });
+}
+
+fn render(e: &mut BassSynthEngine, samples: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(samples);
+    let (mut l, mut r) = ([0.0_f32; WIN], [0.0_f32; WIN]);
+    while out.len() < samples {
+        let n = (samples - out.len()).min(WIN);
+        e.process_block(&mut l[..n], &mut r[..n]);
+        out.extend_from_slice(&l[..n]);
+    }
+    out
+}
+
+fn peaks(buf: &[f32]) -> Vec<f32> {
+    buf.chunks(WIN).map(|c| c.iter().fold(0.0_f32, |a, &x| a.max(x.abs()))).collect()
+}
+
+/// Peak of OSC A at level 1 on A4: the unit for `levels`.
+fn unit_peak() -> f32 {
+    let mut e = rig();
+    e.note_on(69, 1.0);
+    render(&mut e, 4800);
+    let p = peaks(&render(&mut e, 9600));
+    p.iter().sum::<f32>() / p.len() as f32
+}
+
+/// OSC A level per 5 ms window while A4 is held, after `setup` (OSC A level knob given by the setup).
+fn levels(setup: impl FnOnce(&mut BassSynthEngine), secs: f32) -> Vec<f32> {
+    let unit = unit_peak();
+    let mut e = rig();
+    setup(&mut e);
+    e.note_on(69, 1.0);
+    peaks(&render(&mut e, (secs * SR) as usize)).iter().map(|p| p / unit).collect()
+}
+
+fn at(lv: &[f32], secs: f32) -> f32 {
+    lv[((secs * SR) as usize / WIN).min(lv.len() - 1)]
+}
+
+fn steady_level(setup: impl FnOnce(&mut BassSynthEngine)) -> f32 {
+    let lv = levels(setup, 0.3);
+    lv[20..].iter().sum::<f32>() / (lv.len() - 20) as f32
+}
+
+fn hz_lfo(e: &mut BassSynthEngine, l: usize, shape: f32, hz: f32) {
+    for (k, v) in [(0, 0.0), (1, shape), (2, 1.0), (3, hz), (4, 0.0), (6, 0.0), (7, 0.0), (8, 0.0), (9, 0.0)] {
+        e.set_param(lfo_param_id(l, k), v);
+    }
+}
+
+fn set_graph(e: &mut BassSynthEngine, l: usize, pts: &[(f32, f32, f32)]) {
+    let mut blob = [0.0; LFO_GRAPH_BLOB_LEN];
+    let len = LfoGraph::from_points(pts).write_blob(true, &mut blob);
+    assert!(e.set_lfo_graph_blob(l, &blob[..len]));
+}
+
+fn near(a: f32, b: f32, tol: f32) -> bool {
+    (a - b).abs() <= tol
+}
+
+// --- the level probe itself ---
+
+#[test]
+fn probe_is_linear_in_osc_level() {
+    let half = steady_level(|e| e.set_param(118, 0.5));
+    let full = steady_level(|e| e.set_param(118, 1.0));
+    assert!(near(full, 1.0, 0.02) && near(half, 0.5, 0.02), "{half} {full}");
+}
+
+// --- matrix ---
+
+#[test]
+fn m01_unipolar_lfo_moves_the_knob_from_its_value_up_by_the_amount() {
+    let lv = levels(
+        |e| {
+            e.set_param(118, 0.1);
+            hz_lfo(e, 0, 9.0, 1.0);
+            slot(e, 0, 4.0, 118.0, 0.8, false);
+        },
+        1.0,
+    );
+    for t in [0.25_f32, 0.5, 0.75] {
+        assert!(near(at(&lv, t), 0.1 + 0.8 * t, 0.03), "saw-up at {t}: {}", at(&lv, t));
+    }
+}
+
+#[test]
+fn m02_bipolar_swings_both_ways_around_the_knob() {
+    let lvl = |m: f32| {
+        steady_level(|e| {
+            e.set_param(118, 0.5);
+            e.set_param(10, m);
+            slot(e, 0, 8.0, 118.0, 0.4, true);
+        })
+    };
+    let (lo, mid, hi) = (lvl(0.0), lvl(0.5), lvl(1.0));
+    assert!(near(lo, 0.1, 0.02) && near(mid, 0.5, 0.02) && near(hi, 0.9, 0.02), "{lo} {mid} {hi}");
+}
+
+#[test]
+fn m03_negative_amount_inverts_the_source() {
+    let l = steady_level(|e| {
+        e.set_param(118, 0.8);
+        e.set_param(10, 1.0);
+        slot(e, 0, 8.0, 118.0, -0.5, false);
+    });
+    assert!(near(l, 0.3, 0.02), "{l}");
+}
+
+#[test]
+fn m04_several_sources_on_one_destination_add_up() {
+    let l = steady_level(|e| {
+        e.set_param(118, 0.1);
+        e.set_param(10, 1.0);
+        e.set_param(11, 1.0);
+        slot(e, 0, 8.0, 118.0, 0.3, false);
+        slot(e, 1, 9.0, 118.0, 0.25, false);
+    });
+    assert!(near(l, 0.65, 0.02), "{l}");
+}
+
+#[test]
+#[ignore = "FAIL: OSC level modulation clamps at 1.5 (osc.rs), above the 1.25 knob maximum"]
+fn m05_summed_modulation_stops_at_the_knob_maximum() {
+    let l = steady_level(|e| {
+        e.set_param(118, 1.25);
+        e.set_param(10, 1.0);
+        slot(e, 0, 8.0, 118.0, 1.0, false);
+    });
+    assert!(l <= 1.26, "level must not pass the knob maximum: {l}");
+}
+
+#[test]
+#[ignore = "FAIL: 100% on OSC level / fine / pan moves 1.0 / 100 ct / 1.0, not the full knob range (UI ring matches the engine)"]
+fn m06_full_amount_spans_the_whole_knob_for_level() {
+    let l = steady_level(|e| {
+        e.set_param(118, 0.0);
+        e.set_param(10, 1.0);
+        slot(e, 0, 8.0, 118.0, 1.0, false);
+    });
+    assert!(near(l, 1.25, 0.03), "0 + 100% should reach the 1.25 maximum: {l}");
+}
+
+#[test]
+fn m07_curve_bends_the_source_and_zero_is_linear() {
+    let lvl = |c: f32| {
+        steady_level(|e| {
+            e.set_param(118, 0.0);
+            e.set_param(10, 0.5);
+            slot(e, 0, 8.0, 118.0, 1.0, false);
+            e.set_param(806, c);
+        })
+    };
+    let (neg, lin, pos) = (lvl(-0.5), lvl(0.0), lvl(0.5));
+    assert!(near(lin, 0.5, 0.02), "{lin}");
+    assert!(near(pos, 0.5_f32.powf(0.5), 0.02) && near(neg, 0.5_f32.powf(2.0), 0.02), "{neg} {pos}");
+}
+
+#[test]
+fn m08_aux_source_scales_and_has_its_own_curve() {
+    let lvl = |aux_val: f32, aux_curve: f32, inv: f32| {
+        steady_level(|e| {
+            e.set_param(118, 0.0);
+            e.set_param(10, 1.0);
+            e.set_param(11, aux_val);
+            slot(e, 0, 8.0, 118.0, 0.8, false);
+            e.set_param(805, 9.0);
+            e.set_param(807, inv);
+            e.set_param(2360, aux_curve);
+        })
+    };
+    assert!(near(lvl(0.5, 0.0, 0.0), 0.4, 0.02));
+    assert!(near(lvl(0.5, 0.5, 0.0), 0.8 * 0.5_f32.sqrt(), 0.02));
+    assert!(near(lvl(0.25, 0.0, 1.0), 0.6, 0.02), "INV uses 1 - aux");
+    assert!(lvl(0.0, 0.0, 0.0) < 0.01, "aux at zero silences the modulation");
+}
+
+#[test]
+fn m09_output_scales_the_final_modulation() {
+    let l = steady_level(|e| {
+        e.set_param(118, 0.0);
+        e.set_param(10, 1.0);
+        slot(e, 0, 8.0, 118.0, 0.8, true);
+        e.set_param(1820, 0.5);
+    });
+    assert!(near(l, 0.4, 0.02), "bipolar 0.8 at source max, output 50%: {l}");
+}
+
+#[test]
+fn m10_bypass_and_remove_disable_the_row() {
+    let base = |f: &dyn Fn(&mut BassSynthEngine)| {
+        steady_level(|e| {
+            e.set_param(118, 0.2);
+            e.set_param(10, 1.0);
+            slot(e, 0, 8.0, 118.0, 0.6, false);
+            f(e);
+        })
+    };
+    assert!(near(base(&|_| {}), 0.8, 0.02));
+    assert!(near(base(&|e| e.set_param(804, 1.0)), 0.2, 0.02), "bypass");
+    assert!(near(base(&|e| e.set_param(800, 0.0)), 0.2, 0.02), "source removed");
+}
+
+#[test]
+fn m11_macro_as_destination_feeds_a_slot_that_uses_it_as_aux() {
+    let l = steady_level(|e| {
+        e.set_param(118, 0.0);
+        e.set_param(10, 1.0);
+        e.set_param(11, 0.0);
+        slot(e, 0, 8.0, 118.0, 1.0, false);
+        e.set_param(805, 9.0);
+        e.set_param(1800, 0.5);
+        slot(e, 1, 25.0, 11.0, 1.0, false);
+    });
+    assert!(near(l, 0.5, 0.02), "mod wheel -> macro 2 -> aux of slot 1: {l}");
+}
+
+#[test]
+fn m12_velocity_and_fixed_sources() {
+    let unit = unit_peak();
+    let vel = |v: f32| {
+        let mut e = rig();
+        e.set_param(118, 0.0);
+        slot(&mut e, 0, 12.0, 118.0, 1.0, false);
+        e.note_on(69, v);
+        render(&mut e, 4800);
+        let p = peaks(&render(&mut e, 4800));
+        p.iter().sum::<f32>() / p.len() as f32 / unit
+    };
+    assert!(near(vel(0.5), 0.5, 0.02) && near(vel(1.0), 1.0, 0.02));
+    let fixed = steady_level(|e| {
+        e.set_param(118, 0.0);
+        slot(e, 0, 34.0, 118.0, 0.7, false);
+    });
+    assert!(near(fixed, 0.7, 0.02));
+}
+
+#[test]
+fn m13_note_source_runs_over_the_keyboard() {
+    let mut e = rig();
+    e.set_param(118, 0.0);
+    slot(&mut e, 0, 13.0, 182.0, 1.0, false);
+    let note = |e: &mut BassSynthEngine, n: u8| {
+        e.note_on(n, 1.0);
+        render(e, 480);
+        let v = e.voices.iter().find(|v| v.active && v.note == n).unwrap();
+        ((v.target_midi - 24.0) / 60.0).clamp(0.0, 1.0)
+    };
+    assert_eq!(note(&mut e, 24), 0.0);
+    assert_eq!(note(&mut e, 84), 1.0);
+}
+
+// --- envelopes ---
+
+#[test]
+fn e01_env2_as_source_follows_its_stages() {
+    let lv = levels(
+        |e| {
+            e.set_param(118, 0.0);
+            for (id, v) in [(210, 100.0), (211, 0.0), (212, 200.0), (213, 0.5), (214, 100.0), (216, 0.0)] {
+                e.set_param(id, v);
+            }
+            slot(e, 0, 2.0, 118.0, 1.0, false);
+        },
+        0.6,
+    );
+    assert!(near(at(&lv, 0.05), 0.525, 0.03), "linear attack half way (window peak): {}", at(&lv, 0.05));
+    assert!(near(at(&lv, 0.1), 1.0, 0.04), "peak at the attack time: {}", at(&lv, 0.1));
+    assert!(near(at(&lv, 0.5), 0.5, 0.02), "sustain: {}", at(&lv, 0.5));
+}
+
+#[test]
+fn e02_env1_as_a_source_outputs_the_drawn_level() {
+    let mut e = rig();
+    for (id, v) in [(200, 0.5), (202, 50.0), (203, 0.5)] {
+        e.set_param(id, v);
+    }
+    slot(&mut e, 0, 1.0, 118.0, 1.0, false);
+    e.note_on(69, 1.0);
+    render(&mut e, 14_400);
+    assert!(near(e.env_vis[0], 0.5, 0.01), "ENV 1 telemetry shows the sustain level the editor draws: {}", e.env_vis[0]);
+    let unit = unit_peak();
+    let mut a = rig();
+    for (id, v) in [(200, 0.5), (202, 50.0), (203, 0.5), (118, 1.0)] {
+        a.set_param(id, v);
+    }
+    a.note_on(69, 1.0);
+    render(&mut a, 14_400);
+    let amp = peaks(&render(&mut a, 4800)).iter().sum::<f32>() / 20.0 / unit;
+    let mut b = rig();
+    for (id, v) in [(200, 0.5), (202, 50.0), (203, 0.5), (118, 0.0)] {
+        b.set_param(id, v);
+    }
+    slot(&mut b, 0, 1.0, 118.0, 1.0, false);
+    b.note_on(69, 1.0);
+    render(&mut b, 14_400);
+    let modded = peaks(&render(&mut b, 4800)).iter().sum::<f32>() / 20.0 / unit;
+    assert!(near(modded / amp, 0.5, 0.02), "ENV 1 -> level at sustain 50% must be 50%: {}", modded / amp);
+}
+
+#[test]
+fn e03_release_reaches_zero_in_the_release_time() {
+    let mut e = rig();
+    for (id, v) in [(210, 1.0), (213, 1.0), (214, 200.0)] {
+        e.set_param(id, v);
+    }
+    e.set_param(204, 400.0);
+    slot(&mut e, 0, 2.0, 118.0, 0.0001, false);
+    e.note_on(69, 1.0);
+    render(&mut e, 4800);
+    e.note_off(69);
+    render(&mut e, (0.19 * SR) as usize);
+    let v = e.voices.iter().find(|v| v.active).unwrap();
+    assert!(v.envs[1].value > 0.0 && v.envs[1].value < 0.01, "near zero just before 200 ms: {}", v.envs[1].value);
+    render(&mut e, (0.02 * SR) as usize);
+    let v = e.voices.iter().find(|v| v.active).unwrap();
+    assert_eq!(v.envs[1].value, 0.0);
+}
+
+#[test]
+fn e04_hold_keeps_the_peak() {
+    let mut e = rig();
+    for (id, v) in [(210, 10.0), (211, 100.0), (212, 100.0), (213, 0.0)] {
+        e.set_param(id, v);
+    }
+    slot(&mut e, 0, 2.0, 118.0, 0.0001, false);
+    e.note_on(69, 1.0);
+    render(&mut e, (0.09 * SR) as usize);
+    assert_eq!(e.voices.iter().find(|v| v.active).unwrap().envs[1].value, 1.0);
+    render(&mut e, (0.05 * SR) as usize);
+    assert!(e.voices.iter().find(|v| v.active).unwrap().envs[1].value < 1.0);
+}
+
+// --- LFOs ---
+
+const DT: f32 = 1.0 / 1000.0;
+
+fn tick_n(st: &mut LfoState, p: &LfoParams, n: usize) -> Vec<f32> {
+    let mut rng = Rng::new(9);
+    (0..n).map(|_| st.tick(p, 120.0, DT, 1.0, &mut rng)).collect()
+}
+
+fn plain(shape: u8, hz: f32) -> LfoParams {
+    LfoParams { shape, rate_hz: hz, bpm_sync: false, ..Default::default() }
+}
+
+#[test]
+fn l01_retrig_restarts_at_the_phase_knob() {
+    let p = LfoParams { phase: 0.25, ..plain(9, 1.0) };
+    let mut st = LfoState::default();
+    st.note_on(&p);
+    tick_n(&mut st, &p, 400);
+    st.note_on(&p);
+    let v = tick_n(&mut st, &p, 1)[0];
+    assert!(near(v, 0.25, 0.01), "{v}");
+}
+
+#[test]
+fn l02_bpm_divisions_triplet_and_dotted() {
+    let rate = |div: u8, td: u8| LfoState::effective_rate_hz(&LfoParams { sync_div: div, trip_dot: td, ..Default::default() }, 120.0);
+    assert!(near(rate(2, 0), 0.5, 1e-4), "1 bar at 120 = 0.5 Hz");
+    assert!(near(rate(7, 0), 8.0, 1e-4), "1/16 = 8 Hz");
+    assert!(near(rate(5, 1), 6.0, 1e-4), "1/8T = 6 Hz");
+    assert!(near(rate(4, 2), 4.0 / 3.0, 1e-4), "1/4 dotted");
+}
+
+#[test]
+fn l03_engine_lfo_runs_at_the_synced_rate() {
+    let mut e = rig();
+    for (k, v) in [(0, 0.0), (1, 9.0), (2, 1.0), (4, 1.0), (5, 7.0)] {
+        e.set_param(lfo_param_id(0, k), v);
+    }
+    slot(&mut e, 0, 4.0, 118.0, 0.0001, false);
+    e.note_on(69, 1.0);
+    let mut wraps = 0;
+    let mut last = 0.0;
+    for _ in 0..(SR as usize / 48) {
+        render(&mut e, 48);
+        if e.lfo_vis_x[0] < last {
+            wraps += 1;
+        }
+        last = e.lfo_vis_x[0];
+    }
+    assert!((7..=8).contains(&wraps), "1/16 at 120 BPM for 1 s: {wraps}");
+}
+
+#[test]
+fn l04_delay_holds_then_rise_fades_in() {
+    let p = LfoParams { delay_ms: 200.0, rise_ms: 200.0, ..plain(9, 5.0) };
+    let mut st = LfoState::default();
+    st.note_on(&p);
+    let out = tick_n(&mut st, &p, 700);
+    assert!(out[..195].iter().all(|v| v.abs() < 1e-4), "left-most point of saw-up held during delay");
+    let span = |a: usize, b: usize| out[a..b].iter().cloned().fold(0.0_f32, f32::max);
+    assert!(span(250, 350) < 0.6 && span(250, 350) > 0.15, "rising: {}", span(250, 350));
+    assert!(span(450, 700) > 0.95, "full shape after the rise");
+}
+
+#[test]
+fn l05_smooth_softens_jumps() {
+    let edge = |smooth: f32| {
+        let p = LfoParams { smooth, ..plain(7, 1.0) };
+        let mut st = LfoState::default();
+        st.note_on(&p);
+        let out = tick_n(&mut st, &p, 1000);
+        out[500..].iter().position(|&v| v < 0.1).unwrap_or(500)
+    };
+    assert!(edge(0.0) <= 1);
+    assert!(edge(0.5) > 10, "smoothed edge takes time: {}", edge(0.5));
+}
+
+#[test]
+fn l06_envelope_mode_plays_once_and_loopback_repeats() {
+    let p = LfoParams { trig: LfoTrig::Envelope, ..plain(9, 2.0) };
+    let mut st = LfoState::default();
+    st.note_on(&p);
+    let out = tick_n(&mut st, &p, 1500);
+    assert!(out[600..].iter().all(|v| near(*v, 1.0, 1e-3)));
+    let lp = LfoParams { loopback: 0.5, ..p };
+    let mut st = LfoState::default();
+    st.note_on(&lp);
+    let out = tick_n(&mut st, &lp, 1500);
+    let lo = out[600..].iter().cloned().fold(1.0_f32, f32::min);
+    assert!(near(lo, 0.5, 0.02));
+}
+
+#[test]
+fn l07_free_mode_ignores_note_timing() {
+    let x_after = |gap: usize| {
+        let mut e = rig();
+        hz_lfo(&mut e, 0, 9.0, 1.0);
+        e.set_param(lfo_param_id(0, 2), 0.0);
+        e.set_param(1704, 0.0);
+        slot(&mut e, 0, 4.0, 118.0, 0.0001, false);
+        render(&mut e, gap);
+        e.note_on(69, 1.0);
+        render(&mut e, 480);
+        e.lfo_vis_x[0]
+    };
+    let (a, b) = (x_after(4800), x_after(19_200));
+    assert!(near(b - a, 0.3, 0.02), "FREE keeps running between notes: {a} {b}");
+}
+
+#[test]
+fn l08_mono_lfo_is_shared_and_poly_lfos_are_per_voice() {
+    let phases = |mono: f32| {
+        let mut e = rig();
+        hz_lfo(&mut e, 0, 9.0, 1.0);
+        e.set_param(1701, mono);
+        slot(&mut e, 0, 4.0, 118.0, 0.0001, false);
+        e.note_on(57, 1.0);
+        render(&mut e, 14_400);
+        e.note_on(64, 1.0);
+        render(&mut e, 4800);
+        let v: Vec<f32> = e.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].x_vis).collect();
+        (v[0], v[1])
+    };
+    let (a, b) = phases(1.0);
+    assert!(near(a, b, 1e-6), "MONO: one LFO for all voices: {a} {b}");
+    let (a, b) = phases(0.0);
+    assert!(near((a - b).abs(), 0.3, 0.02), "poly: the older voice is 0.3 cycles ahead: {a} {b}");
+}
+
+#[test]
+fn l09_lfo_rate_is_a_destination() {
+    let wraps = |amt: f32| {
+        let mut e = rig();
+        hz_lfo(&mut e, 0, 9.0, 2.0);
+        e.set_param(1360 + 3, 0.0);
+        e.set_param(10, 1.0);
+        slot(&mut e, 0, 4.0, 118.0, 0.0001, false);
+        slot(&mut e, 1, 8.0, 233.0, amt, false);
+        e.note_on(69, 1.0);
+        let (mut n, mut last) = (0, 0.0);
+        for _ in 0..1000 {
+            render(&mut e, 48);
+            if e.lfo_vis_x[0] < last {
+                n += 1;
+            }
+            last = e.lfo_vis_x[0];
+        }
+        n
+    };
+    assert!((1..=2).contains(&wraps(0.0)));
+    let one_oct = 1.0 / modulation::LFO_RATE_MOD_OCT;
+    assert!((3..=4).contains(&wraps(one_oct)), "+1 octave doubles the rate: {}", wraps(one_oct));
+}
+
+#[test]
+#[ignore = "FAIL: 100% on LFO rate spans 0.05-40 Hz (9.64 oct) while the knob runs 0.05-1000 Hz (14.3 oct)"]
+fn l10_full_amount_on_lfo_rate_spans_the_knob() {
+    let knob_oct = (modulation::LFO_MAX_HZ / 0.05).log2();
+    assert!(near(modulation::LFO_RATE_MOD_OCT, knob_oct, 0.01), "{} vs {knob_oct}", modulation::LFO_RATE_MOD_OCT);
+}
+
+#[test]
+fn l11_sample_and_hold_steps_once_per_cycle() {
+    let p = LfoParams { mode: LfoMode::SampleAndHold, ..plain(0, 4.0) };
+    let mut st = LfoState::default();
+    st.note_on(&p);
+    let out = tick_n(&mut st, &p, 1000);
+    let changes = out.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!((3..=4).contains(&changes), "4 Hz S&H over 1 s: {changes}");
+    assert!(out.iter().all(|v| (0.0..=1.0).contains(v)));
+}
+
+#[test]
+fn l12_chaos_stays_in_range_and_does_not_repeat() {
+    for mode in [LfoMode::ChaosLorenz, LfoMode::ChaosRossler] {
+        let p = LfoParams { mode, ..plain(0, 2.0) };
+        let mut st = LfoState::default();
+        st.note_on(&p);
+        let out = tick_n(&mut st, &p, 8000);
+        assert!(out.iter().all(|v| (0.0..=1.0).contains(v)), "{mode:?}");
+        let diff: f32 = (0..1000).map(|i| (out[3000 + i] - out[6000 + i]).abs()).sum::<f32>() / 1000.0;
+        assert!(diff > 0.02, "{mode:?} must not loop: {diff}");
+    }
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: Path is a fixed Lissajous with one (Y) output; no drawable path, no separate X source"]
+fn l13_path_has_separate_x_and_y_sources() {
+    assert!(modulation::NUM_MOD_SOURCES > 36, "a Path X source would be a new matrix source");
+}
+
+/// The user-reported symptom: the audible modulation must follow the drawn LFO 1 graph.
+fn audio_vs_graph(pts: &[(f32, f32, f32)], cfg: impl Fn(&mut BassSynthEngine)) -> (f32, Vec<f32>, Vec<f32>) {
+    let g = LfoGraph::from_points(pts);
+    let secs = 2.0;
+    let lv = levels(
+        |e| {
+            e.set_param(118, 0.0);
+            hz_lfo(e, 0, 9.0, 1.0);
+            set_graph(e, 0, pts);
+            slot(e, 0, 4.0, 118.0, 1.0, false);
+            cfg(e);
+        },
+        secs,
+    );
+    let expect: Vec<f32> = (0..lv.len()).map(|i| g.eval((((i as f32 + 0.5) * WIN as f32 / SR) % 1.0).clamp(0.0, 1.0))).collect();
+    let mut worst = 0.0_f32;
+    for i in 1..lv.len() - 1 {
+        let local = expect[i - 1].max(expect[i]).max(expect[i + 1]);
+        let jump = (expect[i + 1] - expect[i - 1]).abs() > 0.02;
+        if !jump {
+            worst = worst.max((lv[i] - local).abs());
+        }
+    }
+    (worst, lv, expect)
+}
+
+#[test]
+fn l14_audio_follows_the_drawn_graph_in_every_trigger_and_voice_mode() {
+    let shape = [(0.0, 0.0, 0.0), (0.25, 1.0, 0.5), (0.5, 0.3, 0.0), (0.5, 0.8, 0.0), (0.75, 0.8, 0.0), (1.0, 0.1, -0.4)];
+    let cases: [(&str, Box<dyn Fn(&mut BassSynthEngine)>); 5] = [
+        ("retrig", Box::new(|_| {})),
+        ("free host", Box::new(|e| e.set_param(232, 0.0))),
+        ("mono lfo", Box::new(|e| e.set_param(1701, 1.0))),
+        ("mono voice", Box::new(|e| e.set_param(2, 1.0))),
+        ("bpm 1 bar at 240", Box::new(|e| {
+            e.set_param(1, 240.0);
+            e.set_param(234, 1.0);
+            e.set_param(235, 2.0);
+        })),
+    ];
+    for (name, cfg) in cases.iter() {
+        let (worst, lv, ex) = audio_vs_graph(&shape, cfg);
+        assert!(worst < 0.04, "{name}: audio level departs from the graph by {worst}\n{:?}\n{:?}", &lv[..40], &ex[..40]);
+    }
+}
+
+#[test]
+fn l15_telemetry_dot_tracks_the_played_value() {
+    let mut e = rig();
+    e.set_param(118, 0.0);
+    hz_lfo(&mut e, 0, 9.0, 1.0);
+    set_graph(&mut e, 0, &[(0.0, 0.2, 0.0), (0.5, 0.9, 0.3), (1.0, 0.2, 0.0)]);
+    slot(&mut e, 0, 4.0, 118.0, 1.0, false);
+    e.note_on(69, 1.0);
+    for _ in 0..20 {
+        render(&mut e, 2000);
+        let g = e.lfo_params[0].graph;
+        assert!(near(e.lfo_vis_y[0], g.eval(e.lfo_vis_x[0]), 1e-4));
+    }
+}
+
+#[test]
+fn l16_shape_param_change_is_heard_when_no_graph_is_drawn() {
+    let lvl = |shape: f32| {
+        let lv = levels(
+            |e| {
+                e.set_param(118, 0.0);
+                hz_lfo(e, 0, shape, 1.0);
+                slot(e, 0, 4.0, 118.0, 1.0, false);
+            },
+            1.0,
+        );
+        at(&lv, 0.25)
+    };
+    assert!(near(lvl(9.0), 0.25, 0.03) && near(lvl(8.0), 0.75, 0.03));
+}
+
+#[test]
+fn l17_unrouted_lfo_keeps_its_phase_when_it_gets_routed() {
+    let mut e = rig();
+    hz_lfo(&mut e, 0, 9.0, 1.0);
+    e.note_on(69, 1.0);
+    render(&mut e, 24_000);
+    let before = e.lfo_vis_x[0];
+    slot(&mut e, 0, 4.0, 118.0, 0.5, false);
+    render(&mut e, 48);
+    assert!(near(e.lfo_vis_x[0], before, 0.02), "{before} -> {}", e.lfo_vis_x[0]);
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: the matrix has 32 slots; the manual specifies 64"]
+fn n01_matrix_has_64_slots() {
+    assert_eq!(modulation::NUM_MOD_SLOTS, 64);
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: envelope times are not matrix destinations"]
+fn n02_envelope_times_are_destinations() {
+    assert!(modulation::is_mod_dest(210) && modulation::is_mod_dest(212));
+}
+
+#[test]
+#[ignore = "NOT IMPLEMENTED: only the LFO rate is a destination; rise, delay, smooth and phase are not"]
+fn n03_lfo_shape_controls_are_destinations() {
+    assert!(modulation::is_mod_dest(239) && modulation::is_mod_dest(237));
+}
+
+#[test]
+fn l18_free_lfo_has_no_jump_when_its_rate_modulation_ends() {
+    let mut e = rig();
+    hz_lfo(&mut e, 0, 1.0, 1.0);
+    e.set_param(lfo_param_id(0, 2), 0.0);
+    e.set_param(1704, 0.0);
+    for (id, v) in [(210, 1.0), (212, 300.0), (213, 0.0)] {
+        e.set_param(id, v);
+    }
+    slot(&mut e, 0, 4.0, 118.0, 0.5, false);
+    slot(&mut e, 1, 2.0, 233.0, 0.3, false);
+    e.note_on(69, 1.0);
+    let mut worst = 0.0_f32;
+    let mut last = None;
+    for _ in 0..48_000 / 16 {
+        render(&mut e, 16);
+        let y = e.lfo_vis_y[0];
+        if let Some(p) = last {
+            worst = worst.max((y - p as f32).abs());
+        }
+        last = Some(y);
+    }
+    assert!(worst < 0.05, "a 1 Hz sine moves < 0.01 per 16 samples even at 3 oct up; worst step {worst}");
+}
+
+#[test]
+fn l19_free_ping_pong_voices_share_the_clock_direction() {
+    let mut e = rig();
+    hz_lfo(&mut e, 0, 9.0, 1.0);
+    e.set_param(lfo_param_id(0, 2), 0.0);
+    e.set_param(1700, 2.0);
+    slot(&mut e, 0, 4.0, 118.0, 0.0001, false);
+    e.note_on(57, 1.0);
+    render(&mut e, 72_000);
+    e.note_on(64, 1.0);
+    render(&mut e, 24_000);
+    let ys: Vec<f32> = e.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
+    assert!(near(ys[0], ys[1], 1e-3), "FREE ignores note timing, so both voices read the same point: {ys:?}");
+}
