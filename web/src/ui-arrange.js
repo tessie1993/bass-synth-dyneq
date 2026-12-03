@@ -745,8 +745,9 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     const fz = await A.trackInfo(t.eid, 0);
     await act(fz >= 0 ? 'Unfreeze track' : 'Freeze track', async () => {
       const r = fz >= 0 ? await A.unfreeze(t.eid) : await A.freeze(t.eid, 2);
-      if (r.value < 1) toast('This track cannot be frozen.');
-      t.frozen = fz < 0 && r.value >= 1;
+      const ok = fz >= 0 ? r.value >= 1 : r.value >= 0;
+      if (!ok && !r.cancelled) toast(fz >= 0 ? 'This track cannot be unfrozen.' : 'This track cannot be frozen.');
+      t.frozen = fz < 0 && ok;
       renderRows();
     });
   }
