@@ -58,6 +58,13 @@ const DEV_NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', '
 const devF = (id, label, min, max, def, o = {}) => ({ id, label, min, max, def, int: !!o.names || !!o.int || !!o.sw, ...o });
 const devOnOff = (id, label, def = 0) => devF(id, label, 0, 1, def, { sw: true });
 
+// Lane length and direction fields of a step device: lengths from `len0`, directions from `dir0`.
+function devLanes(len0, dir0, names, def) {
+  return names
+    .map((n, k) => devF(len0 + k, n + ' LEN', 1, 64, def, { int: true, lane: true }))
+    .concat(names.map((n, k) => devF(dir0 + k, n + ' DIR', 0, 3, 0, { names: ['FWD', 'BACK', 'PING-PONG', 'RANDOM'], lane: true })));
+}
+
 // MIDI effect devices: kind id, title, fields (engine field id, label, range, default), `quick` = fields on the card.
 export const DEV_MFX = [
   {
@@ -80,6 +87,7 @@ export const DEV_MFX = [
       devF(14, 'DECAY', 0, 10000, 1000, { unit: 'ms', show: (g) => g(13) >= 0.5 }),
       devF(15, 'TARGET', 0, 127, 0, { int: true, show: (g) => g(13) >= 0.5 }),
       devOnOff(16, 'VEL RETRIG', 1),
+      devF(17, 'DIST MODE', 0, 1, 0, { names: ['SEMITONES', 'SCALE STEPS'] }),
     ],
   },
   {
@@ -143,6 +151,51 @@ export const DEV_MFX = [
       devF(6, 'OUT LOW', 1, 127, 1, { int: true }),
       devF(7, 'RANGE', 0, 127, 127, { int: true }),
       devF(8, 'LOWEST', 0, 127, 0, { int: true }),
+    ],
+  },
+  {
+    kind: 8, key: 'stepseq', name: 'STEP SEQUENCER', steps: true, quick: [0, 1, 3, 4],
+    fields: [
+      devF(0, 'RATE', 0, 10, 7, { names: DEV_RATES }),
+      devF(1, 'MODE', 0, 2, 0, { names: ['KEYS', 'SONG', 'LATCH'] }),
+      devF(2, 'ROOT', 0, 127, 60, { int: true, note: true, show: (g) => Math.round(g(1)) === 1 }),
+      devF(3, 'SWING', 0, 100, 0, { unit: '%' }),
+    ].concat(devLanes(4, 11, ['PITCH', 'VELOCITY', 'LENGTH', 'CHANCE', 'RATCHET', 'SLIDE', 'ON'], 16)),
+  },
+  {
+    kind: 9, key: 'steparp', name: 'STEP ARP', steps: true, quick: [0, 1, 2, 3],
+    fields: [
+      devF(0, 'RATE', 0, 10, 7, { names: DEV_RATES }),
+      devOnOff(1, 'HOLD'),
+      devF(2, 'SWING', 0, 100, 0, { unit: '%' }),
+    ].concat(devLanes(3, 10, ['NOTE', 'OCTAVE', 'VELOCITY', 'LENGTH', 'CHANCE', 'RATCHET', 'ON'], 8)),
+  },
+  {
+    kind: 10, key: 'rhythm', name: 'RHYTHMIC STEPS', steps: true, quick: [0, 1, 3, 2],
+    fields: [
+      devF(0, 'RATE', 0, 10, 7, { names: DEV_RATES }),
+      devF(1, 'MODE', 0, 1, 0, { names: ['SONG', 'KEYS'] }),
+      devF(2, 'SWING', 0, 100, 0, { unit: '%' }),
+      devF(3, 'GATE', 1, 100, 50, { unit: '%' }),
+    ]
+      .concat([36, 38, 42, 46].map((d, v) => devF(4 + v, 'PITCH ' + (v + 1), 0, 127, d, { int: true, note: true })))
+      .concat([0, 1, 2, 3].map((v) => devF(8 + v, 'LEN ' + (v + 1), 1, 64, 16, { int: true }))),
+  },
+  {
+    kind: 11, key: 'bouncy', name: 'BOUNCY NOTES', quick: [1, 3, 7, 10],
+    fields: [
+      devOnOff(0, 'SYNC', 1),
+      devF(1, 'DROP', 0, 10, 3, { names: DEV_RATES, show: (g) => g(0) >= 0.5 }),
+      devF(2, 'TIME', 10, 4000, 500, { unit: 'ms', log: true, show: (g) => g(0) < 0.5 }),
+      devF(3, 'BOUNCE', 10, 99, 70, { unit: '%' }),
+      devF(4, 'FRICTION', 0, 50, 0, { unit: '%' }),
+      devF(5, 'MASS', 0.1, 10, 1, { log: true }),
+      devF(6, 'GRAVITY', 0.1, 4, 1, { log: true }),
+      devF(7, 'BOUNCES', 1, 64, 16, { int: true }),
+      devF(8, 'MIN GAP', 5, 200, 20, { unit: 'ms' }),
+      devF(9, 'GATE', 1, 100, 50, { unit: '%' }),
+      devF(10, 'PITCH STEP', -12, 12, 0, { int: true, unit: 'st' }),
+      devOnOff(11, 'PASS', 1),
     ],
   },
 ];
@@ -213,6 +266,13 @@ export const DEV_AFX = [
 export const DEV_AFX_TITLES = ['DISTORTION', 'HYPER / DIMENSION', 'MULTIBAND COMP', 'DELAY', 'CHORUS', 'FLANGER', 'PHASER', 'REVERB', 'COMPRESSOR', 'EQ', 'FREQ SHIFTER', 'FILTER', 'UTILITY'];
 const DEV_AFX_SLOTS = 13;
 const devOrderId = (i) => (i < 11 ? 1400 + i : 2048 + i - 11);
+// Automation value kind of a parameter: 0 linear, 1 integer, 2 toggle, 3 gain in dB.
+export function devAutoKind(m) {
+  if (m.type === 'bool') return 2;
+  if (m.type === 'int' || m.type === 'enum') return 1;
+  if (m.unit === 'dB' && m.min <= -70) return 3;
+  return 0;
+}
 export const devParamMeta = (id) => PARAM_META[id] || { id, name: 'Param ' + id, min: 0, max: 1, default: 0, unit: '', log: false, type: 'float' };
 
 const DEV_PRESET_FILE = 'device-presets.json';
@@ -225,7 +285,7 @@ export function devApi(ctx) {
   const lib = ctx.lib;
   const call = (fn, args, o) => engine.sessionCall(fn, args, o);
   const E = instEngine(call);
-  if (!_devModels.has(engine)) _devModels.set(engine, { models: new Map(), presets: null, ids: null, names: null });
+  if (!_devModels.has(engine)) _devModels.set(engine, { models: new Map(), presets: null, ids: null, names: null, ranged: new Set() });
   const store = _devModels.get(engine);
   const refresh = () => ctx.refresh && ctx.refresh();
   const say = (m) => ctx.toast && ctx.toast(m);
@@ -507,6 +567,7 @@ export function devApi(ctx) {
       held.set(key, setTimeout(() => {
         held.delete(key);
         call('session_auto_release', [tr, 1, 0, id]);
+        autoRangeParam(tr, 1, id);
       }, 400));
     });
   }
@@ -718,6 +779,17 @@ export function devApi(ctx) {
   // Controls whose setter the engine does not watch report each move (dev/slot/param as the automation targets).
   const autoTouch = (i, dev, slot, param, v) => call('session_auto_touch', [i, dev, slot, param, v]);
   const autoRelease = (i, dev, slot, param) => call('session_auto_release', [i, dev, slot, param]);
+  // SYNTH (dev 1) and AUDIO FX (dev 4) lanes get their range from the UI once they exist.
+  async function autoRange(i, dev, param, min, max, kind) {
+    const lane = (await call('session_auto_lane', [i, dev, 0, param, 0])).value;
+    if (!(lane >= 0) || store.ranged.has(lane)) return;
+    store.ranged.add(lane);
+    await call('session_auto_lane_range', [lane, min, max, kind]);
+  }
+  const autoRangeParam = (i, dev, id) => {
+    const m = devParamMeta(id);
+    return autoRange(i, dev, id, m.min, m.max, devAutoKind(m));
+  };
 
   async function samplerToKit(i) {
     const r = await E.smpToKit(i);
@@ -972,6 +1044,8 @@ export function devApi(ctx) {
     setSynthTarget,
     autoTouch,
     autoRelease,
+    autoRange,
+    autoRangeParam,
     samplerToKit,
     samplerToClip,
     saveKit,
