@@ -38,7 +38,8 @@ function bootstrapBassSynthApp() {
   brandBadge.appendChild(statusPill);
   const buildStamp = document.createElement('span');
   buildStamp.className = 'build-stamp';
-  buildStamp.textContent = `BUILD ${window.__BUILD_ID__ || 'DEV'}`;
+  const shared = typeof SharedArrayBuffer === 'function' && window.crossOriginIsolated;
+  buildStamp.textContent = `BUILD ${window.__BUILD_ID__ || 'DEV'} · ${shared ? 'SHARED MEM' : 'NO SHARED MEM'} · ${navigator.hardwareConcurrency || 1} CORES`;
   brandBadge.appendChild(buildStamp);
   headerEl.appendChild(brandBadge);
 
