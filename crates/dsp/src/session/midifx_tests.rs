@@ -5,7 +5,7 @@ use super::*;
 const SR: f32 = 48_000.0;
 
 fn ctx() -> Ctx {
-    Ctx { sr: SR, bpm: 120.0, playing: false, beat: 0.0 }
+    Ctx { sr: SR, bpm: 120.0, playing: false, beat: 0.0, scale: None }
 }
 
 fn on(n: u8, v: f32) -> NoteEvent {
@@ -314,7 +314,7 @@ fn arp_synced_follows_the_song_grid() {
     let mut times = Vec::new();
     for i in 0..spb {
         b.clear();
-        let cx = Ctx { sr: SR, bpm: 120.0, playing: true, beat: i as f64 / spb as f64 };
+        let cx = Ctx { sr: SR, bpm: 120.0, playing: true, beat: i as f64 / spb as f64, scale: None };
         c.tick(cx, &mut b);
         for e in b.as_slice() {
             if e.on {
@@ -627,7 +627,7 @@ fn ticks_play(c: &mut MidiFxChain, from: usize, n: usize) -> Vec<(usize, NoteEve
     let mut v = Vec::new();
     for i in from..from + n {
         let mut b = Buf::new();
-        c.tick(Ctx { sr: SR, bpm: 120.0, playing: true, beat: i as f64 / 24_000.0 }, &mut b);
+        c.tick(Ctx { sr: SR, bpm: 120.0, playing: true, beat: i as f64 / 24_000.0, scale: None }, &mut b);
         v.extend(b.as_slice().iter().map(|&e| (i, e)));
     }
     v
@@ -923,4 +923,45 @@ fn step_seq_on_track_0_follows_the_song() {
     s.stop();
     all.extend(render_events(&mut s, 2));
     assert!(balanced(&all));
+}
+
+#[test]
+fn scale_shift_moves_in_scale_steps() {
+    let major = SCALES[0];
+    assert_eq!(scale_shift(60, 1, 0, major), 62);
+    assert_eq!(scale_shift(60, 7, 0, major), 72);
+    assert_eq!(scale_shift(64, 1, 0, major), 65);
+    assert_eq!(scale_shift(60, -1, 0, major), 59);
+    assert_eq!(scale_shift(61, 2, 0, major), 64);
+    assert_eq!(scale_shift(60, 3, 0, 0), 63);
+}
+
+#[test]
+fn arp_transposes_in_song_scale_degrees() {
+    let mut c = chain(ARP);
+    c.set_scale(Some((0, SCALES[0])));
+    c.set(0, arp::SYNC, 0.0);
+    c.set(0, arp::TIME, 10.0);
+    c.set(0, arp::STEPS, 2.0);
+    c.set(0, arp::DISTANCE, 2.0);
+    c.set(0, arp::DIST_MODE, 1.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    all.extend(ticks(&mut c, 480 * 3 - 10));
+    assert_eq!(ons(&all), vec![60, 64, 67]);
+    c.set_scale(None);
+    all.extend(ticks(&mut c, 480 * 3));
+    assert_eq!(ons(&all)[3..], [60, 62, 64]);
+    all.extend(feed(&mut c, offe(60)));
+    all.extend(ticks(&mut c, 500));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn session_song_scale_reaches_every_chain() {
+    let mut s = session();
+    s.midifx_add(0, ARP, None);
+    s.midifx_set_song_scale(true, 2, SCALES[1]);
+    assert_eq!(s.tracks[0].mfx.scale(), Some((2, SCALES[1])));
+    s.midifx_set_song_scale(false, 2, SCALES[1]);
+    assert_eq!(s.tracks[0].mfx.scale(), None);
 }
