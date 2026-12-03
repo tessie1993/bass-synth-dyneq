@@ -1914,7 +1914,7 @@ pub unsafe extern "C" fn session_midi_clip_notes(ptr: *mut WasmHost, clip: u32) 
 /// field 0 length ticks, 1 looped, 2 mute, 3 note count, 4 controller point count.
 #[no_mangle]
 pub unsafe extern "C" fn session_midi_clip_get(ptr: *mut WasmHost, clip: u32, field: u32) -> f64 {
-    let Some(Some(c)) = (*ptr).engine.session.midi_clips.get(clip as usize) else { return -1.0 };
+    let Some(Some(c)) = (&(*ptr).engine.session.midi_clips).get(clip as usize) else { return -1.0 };
     match field {
         0 => c.length,
         1 => c.looped as u8 as f64,
