@@ -440,6 +440,8 @@ pub struct Session {
     pub e4: groove::E4,
     /// Arrangement automation lanes.
     pub auto: automation::Automation,
+    /// Pan law, solo modes, VCA groups, snapshots and the meter map.
+    pub console: console::Console,
 }
 
 impl Session {
@@ -502,6 +504,7 @@ impl Session {
             time_board: tracks::TimeBoard::default(),
             e4: groove::E4::new(),
             auto: automation::Automation::new(),
+            console: console::Console::new(),
         }
     }
 
@@ -1273,10 +1276,10 @@ impl Session {
         let since = (a - p.start) * spt;
         let until = ((p.end() - a) * spt).min(tail_s).max(0.0);
         if c.fade_in > 0.0 {
-            g *= AudioClip::fade_shape((since / c.fade_in as f64).min(1.0) as f32, c.fade_in_curve);
+            g *= AudioClip::fade_gain((since / c.fade_in as f64).min(1.0) as f32, c.fade_in_curve, c.fade_in_shape);
         }
         if c.fade_out > 0.0 {
-            g *= AudioClip::fade_shape((until / c.fade_out as f64).min(1.0) as f32, c.fade_out_curve);
+            g *= AudioClip::fade_gain((until / c.fade_out as f64).min(1.0) as f32, c.fade_out_curve, c.fade_out_shape);
         }
         let (l, r) = match stretched {
             Some(v) => v,
@@ -1494,14 +1497,17 @@ impl Session {
         let bpm = if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 };
         let beats = self.pos / PPQN;
         let coef = self.coef;
-        let Self { tracks, sends, taps, capture, master, .. } = self;
+        let Self { tracks, sends, taps, capture, master, console, .. } = self;
         let (mut ml, mut mr) = (0.0_f32, 0.0_f32);
         let mut bus = [[0.0_f32; 2]; 2];
+        let mut listen = [0.0_f32; 2];
         for (ti, t) in tracks.iter_mut().enumerate() {
             if !t.used {
                 continue;
             }
             let (dl, dr) = if ti == 0 { (l0 + t.dry[0], r0 + t.dry[1]) } else { (t.dry[0], t.dry[1]) };
+            let pg = t.strip.pre_step(coef);
+            let (dl, dr) = (dl * pg, dr * pg);
             let (fl, fr) = if t.frozen.is_some() { (dl, dr) } else { t.fx.process(dl, dr, taps, bpm, beats) };
             if let Some((ct, buf)) = capture {
                 if *ct == ti && buf.len() + 2 <= buf.capacity() {
@@ -1521,6 +1527,11 @@ impl Session {
             if ti < TAP_SEND {
                 taps[ti] = [l, r];
             }
+            if let Some(pre) = console.listens(ti) {
+                let (a, b) = if pre { (fl, fr) } else { (l, r) };
+                listen[0] += a;
+                listen[1] += b;
+            }
             t.peak[0] = t.peak[0].max(l.abs());
             t.peak[1] = t.peak[1].max(r.abs());
             ml += l;
@@ -1528,11 +1539,12 @@ impl Session {
         }
         for (k, b) in sends.iter_mut().enumerate() {
             let g = b.strip.step(!b.strip.mute, coef);
+            let pg = b.strip.pre_step(coef);
             if bus[k] == [0.0; 2] && b.fx.idle() {
                 taps[TAP_SEND + k] = [0.0; 2];
                 continue;
             }
-            let (fl, fr) = b.fx.process(bus[k][0], bus[k][1], taps, bpm, beats);
+            let (fl, fr) = b.fx.process(bus[k][0] * pg, bus[k][1] * pg, taps, bpm, beats);
             let (l, r) = (fl * g[0], fr * g[1]);
             taps[TAP_SEND + k] = [l, r];
             b.peak[0] = b.peak[0].max(l.abs());
@@ -1540,7 +1552,11 @@ impl Session {
             ml += l;
             mr += r;
         }
-        master.process(ml, mr, taps, bpm, beats, coef)
+        let out = master.process(ml, mr, taps, bpm, beats, coef);
+        if console.listen {
+            return (listen[0], listen[1]);
+        }
+        out
     }
 
     /// Track 0 level after its strip, for the meters.
