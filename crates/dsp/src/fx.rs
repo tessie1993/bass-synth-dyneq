@@ -216,6 +216,11 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 _ => lin(min, max),
             }
         }
+        2600..=2823 => match crate::sidechain::mod_range(id) {
+            Some((min, max, true)) => log(min, max),
+            Some((min, max, false)) => lin(min, max),
+            None => None,
+        },
         2000..=2199 => {
             let i = (id - 2000) as usize;
             let (min, max, _) = FX2[i];
@@ -768,6 +773,7 @@ pub struct FxRack {
     utl_co: [Cached; 3],
     /// Per bus and module: 0 bypassed .. 1 running, ramped so switching is click-free; < 0 not yet seen.
     fade: [[f32; FX_MODULES]; 3],
+    pub sc: crate::sidechain::RackSc,
 }
 
 impl FxRack {
@@ -841,6 +847,7 @@ impl FxRack {
             utl_side: 0.0,
             utl_co: [Cached::NEW; 3],
             fade: [[-1.0; FX_MODULES]; 3],
+            sc: crate::sidechain::RackSc::new(),
         }
     }
 
@@ -897,6 +904,7 @@ impl FxRack {
         self.utl_hp = [0.0; 2];
         self.utl_side = 0.0;
         self.fade = [[-1.0; FX_MODULES]; 3];
+        self.sc.reset();
     }
 
     /// Module `m` is fully faded out on every bus.
@@ -928,6 +936,14 @@ impl FxRack {
     #[inline(always)]
     pub fn process_sample(&mut self, in_l: f32, in_r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
         let sr = self.sample_rate;
+        if self.sc.tap_mask & crate::sidechain::FX_TAP_MASK != 0 {
+            let t = &mut self.sc.taps;
+            t[crate::sidechain::SRC_FX_MAIN as usize] = [in_l, in_r];
+            for b in 0..2 {
+                let send = p.x2[X2_BUS_SEND + b * 2];
+                t[crate::sidechain::SRC_FX_BUS1 as usize + b] = [in_l * send, in_r * send];
+            }
+        }
         let (mut l, mut r) = self.run_bus(0, in_l, in_r, p, drive_mod);
         for b in 0..2 {
             let send = p.x2[X2_BUS_SEND + b * 2];
@@ -993,7 +1009,7 @@ impl FxRack {
             let level = p.x2[X2_LEVEL + mi];
             let mode = p.split[mi];
             if mode == 0 {
-                (l, r) = self.run_module(m, l, r, p, drive_mod);
+                (l, r) = self.run_module_sc(m, l, r, l, r, p, drive_mod);
                 if level != 0.0 {
                     let g = self.gain(mi, level);
                     l *= g;
@@ -1023,7 +1039,7 @@ impl FxRack {
                     (l - mid, r - mid, mid, mid)
                 }
             };
-            let (wl, wr) = self.run_module(m, al, ar, p, drive_mod);
+            let (wl, wr) = self.run_module_sc(m, al, ar, l, r, p, drive_mod);
             let g = self.gain(mi, level);
             l = wl * g + bl;
             r = wr * g + br;
@@ -1144,6 +1160,13 @@ impl FxRack {
     }
 
     fn fx_ott(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
+        self.ott_core(l, r, p, None)
+    }
+
+    /// Multiband compressor; with a key, each band is also turned down (never up) by the key
+    /// split at the same crossovers, blended in by `mix`.
+    #[inline(always)]
+    fn ott_core(&mut self, l: f32, r: f32, p: &FxParams, key: Option<(crate::sidechain::Key, f32)>) -> (f32, f32) {
         let sr = self.sample_rate;
         let g_lo = self.ott_co[0].get(p.x2[X2_OTT], |f| lp_coeff(f, sr)).min(0.5);
         let g_hi = self.ott_co[1].get(p.x2[X2_OTT + 1], |f| lp_coeff(f, sr)).min(0.5);
@@ -1159,6 +1182,11 @@ impl FxRack {
         let rel = ms_to_coeff(35.0 + p.ott_time * 220.0, sr);
         let targets = [0.22_f32, 0.16_f32, 0.12_f32];
 
+        let duck = match key {
+            Some((k, mix)) => self.ott_key_duck(k, mix, g_lo, g_hi, att, rel, &targets),
+            None => [1.0; 3],
+        };
+
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         for b in 0..3 {
@@ -1168,12 +1196,42 @@ impl FxRack {
             let env = self.ott_env[b].max(0.008);
             let ratio_gain = (targets[b] / env).powf(0.58).clamp(0.25, 3.4);
             self.ott_gain[b] = ratio_gain;
-            let band_gain = ratio_gain * self.gain(FX_SLOTS + 2 + b, p.x2[X2_OTT + 2 + b]);
+            let mut band_gain = ratio_gain * self.gain(FX_SLOTS + 2 + b, p.x2[X2_OTT + 2 + b]);
+            if key.is_some() {
+                band_gain *= duck[b];
+            }
             sum_l += bands_l[b] * band_gain;
             sum_r += bands_r[b] * band_gain;
         }
         let d = p.ott_depth;
         (l * (1.0 - d) + (sum_l * 0.85).tanh() * d, r * (1.0 - d) + (sum_r * 0.85).tanh() * d)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ott_key_duck(&mut self, key: crate::sidechain::Key, mix: f32, g_lo: f32, g_hi: f32, att: f32, rel: f32, targets: &[f32; 3]) -> [f32; 3] {
+        let mags = match key {
+            crate::sidechain::Key::Audio(kl, kr) => {
+                let st = &mut self.sc.mb_key;
+                let mut kb = [[0.0_f32; 3]; 2];
+                for (ch, x) in [kl, kr].into_iter().enumerate() {
+                    st[0][ch] = flush_denormal(st[0][ch] + g_lo * (x - st[0][ch]));
+                    st[1][ch] = flush_denormal(st[1][ch] + g_hi * (x - st[1][ch]));
+                    kb[ch] = [st[0][ch], st[1][ch] - st[0][ch], x - st[1][ch]];
+                }
+                [0, 1, 2].map(|b| kb[0][b].abs().max(kb[1][b].abs()))
+            }
+            crate::sidechain::Key::Level(v) => [v; 3],
+        };
+        let mut duck = [1.0_f32; 3];
+        for b in 0..3 {
+            let e = &mut self.sc.mb_env[b];
+            let c = if mags[b] > *e { att } else { rel };
+            *e = flush_denormal(mags[b] + c * (*e - mags[b]));
+            let d = (targets[b] / e.max(0.008)).powf(0.58).min(1.0);
+            duck[b] = 1.0 - mix * (1.0 - d);
+        }
+        self.sc.mb_duck = duck;
+        duck
     }
 
     fn fx_delay(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1340,10 +1398,16 @@ impl FxRack {
     }
 
     fn fx_comp(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
+        self.comp_core(l, r, p, l.abs().max(r.abs()))
+    }
+
+    /// Compressor whose level detector reads `det` (linear peak).
+    #[inline(always)]
+    fn comp_core(&mut self, l: f32, r: f32, p: &FxParams, det: f32) -> (f32, f32) {
         let sr = self.sample_rate;
         let (thr, ratio, att, rel, makeup) =
             (p.ext[X_CMP + 1], p.ext[X_CMP + 2], p.ext[X_CMP + 3], p.ext[X_CMP + 4], p.ext[X_CMP + 5]);
-        let level_db = 20.0 * l.abs().max(r.abs()).max(1e-5).log10();
+        let level_db = 20.0 * det.max(1e-5).log10();
         let c = if level_db > self.comp_env_db { ms_to_coeff(att, sr) } else { ms_to_coeff(rel, sr) };
         self.comp_env_db = level_db + c * (self.comp_env_db - level_db);
         let over = (self.comp_env_db - thr).max(0.0);
@@ -1956,5 +2020,92 @@ mod tests {
         assert_eq!(other.fx_params.order[11], 11);
         other.set_param(2199, 5.0);
         assert_eq!(other.get_param(2199), 1.0);
+    }
+}
+
+impl FxRack {
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_module_sc(&mut self, m: u8, l: f32, r: f32, pl: f32, pr: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        if self.sc.active & (1 << m) == 0 {
+            return self.run_module(m, l, r, p, drive_mod);
+        }
+        self.run_module_keyed(m, l, r, pl, pr, p, drive_mod)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_module_keyed(&mut self, m: u8, l: f32, r: f32, pl: f32, pr: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        use crate::sidechain::*;
+        let mi = m as usize;
+        let sr = self.sample_rate;
+        let prm = self.sc.module(mi);
+        let mode = prm[F_MODE] as u8;
+        let (beats, bpm) = (self.sc.beats, self.sc.bpm);
+        let (key, level) = if mode == MODE_LOOP {
+            (Key::Level(0.0), 0.0)
+        } else {
+            let raw = self.sc.key(prm[F_SRC] as u8, (l, r), (pl, pr));
+            self.sc.units[mi].shape_key(raw, &prm, sr)
+        };
+        let unit = &mut self.sc.units[mi];
+        let k = unit.tick(&prm, key, level, beats, bpm, sr);
+        unit.det = false;
+        if prm[F_LISTEN] >= 0.5 && mode != MODE_LOOP {
+            if let Key::Audio(kl, kr) = key {
+                unit.gain = 1.0;
+                return (kl, kr);
+            }
+        }
+        let a = prm[F_AMOUNT];
+        if a == 0.0 {
+            unit.gain = 1.0;
+            return self.run_module(m, l, r, p, drive_mod);
+        }
+        let target = prm[F_TARGET] as u8;
+        if target == TARGET_MAIN && mode == MODE_FOLLOW && keys_detector(mi) {
+            unit.det = true;
+            let mix = a.abs();
+            return if m == M_COMP {
+                let own = l.abs().max(r.abs());
+                self.comp_core(l, r, p, own + (level - own) * mix)
+            } else {
+                self.ott_core(l, r, p, Some((key, mix)))
+            };
+        }
+        let g = duck_gain(a, k);
+        unit.gain = g;
+        match target {
+            TARGET_PARAM => {
+                let id = PARAM_TARGET[mi];
+                let Some(spec) = fx_mod_spec(id) else { return self.run_module(m, l, r, p, drive_mod) };
+                let mut q = *p;
+                q.apply_mod(id, &spec, a * k);
+                self.run_module(m, l, r, &q, drive_mod)
+            }
+            TARGET_MAIN if !keys_detector(mi) => {
+                let (ol, or) = self.run_module(m, l, r, p, drive_mod);
+                (l + (ol - l) * g, r + (or - r) * g)
+            }
+            _ => {
+                let (ol, or) = self.run_module(m, l, r, p, drive_mod);
+                (ol * g, or * g)
+            }
+        }
+    }
+
+    /// Sidechain gain reduction (dB, <= 0 ducks) of module `m` for the telemetry.
+    pub fn sc_gain_db(&self, m: usize) -> f32 {
+        let u = &self.sc.units[m];
+        if u.det {
+            if m == M_COMP as usize {
+                -self.comp_gr_db
+            } else {
+                let d = self.sc.mb_duck;
+                20.0 * (d[0] * d[1] * d[2]).max(1e-9).cbrt().log10()
+            }
+        } else {
+            20.0 * u.gain.abs().max(1e-6).log10()
+        }
     }
 }
