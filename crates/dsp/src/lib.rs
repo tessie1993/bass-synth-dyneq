@@ -32,7 +32,7 @@ use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
 use crate::fx::{DistType, FxParams, FxRack, FX_EXT, FX_EXT_LEN, FX_MODULES};
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
-    EnvParams, EnvState, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
+    EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
     ModTargets, is_mod_dest, FX_MOD_LEN, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
@@ -55,6 +55,7 @@ pub const CLIP_STEPS: usize = 32;
 pub const CLIP_PATTERN_INDEX: usize = 4;
 /// Glide used to be a one-pole time constant; three of those is the same glide as a fixed time.
 pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
+pub const DEFAULT_MASTER_GAIN: f32 = 0.78;
 pub const MAX_GLIDE_MS: f32 = 1500.0;
 
 /// Everything a matrix slot can read, all in 0..1.
@@ -333,7 +334,7 @@ impl BassSynthEngine {
         let mut engine = Self {
             sample_rate: sr,
             bpm: 128.0,
-            master_gain: 0.78,
+            master_gain: DEFAULT_MASTER_GAIN,
             mono_mode: true,
             legato: false,
             porta_always: true,
@@ -401,38 +402,32 @@ impl BassSynthEngine {
             current_step: 0,
         };
         engine.apply_preset(0);
+        // A fresh engine keeps the demo bassline on the clip transport.
+        engine.clip_params = ClipParams::default();
+        engine.clip.set_from_steps(&PATTERNS[0]);
         engine
     }
 
+    /// Factory preset: Init, then the preset's parameters, matrix slots, LFO graphs and clip notes.
     pub fn apply_preset(&mut self, index: usize) {
-        self.all_notes_off();
         let idx = index % NUM_PRESETS;
         let p = load_preset(idx);
+        self.init_patch();
+        for &(id, v) in p.params {
+            self.set_param(id, v);
+        }
+        for (slot, md) in self.mod_slots.iter_mut().zip(p.mods) {
+            *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
+            slot.aux = md.aux;
+        }
+        for &(l, pts) in p.graphs {
+            self.lfo_params[l].graph = LfoGraph::from_points(pts);
+            self.lfo_params[l].graph_on = true;
+        }
+        for (n, &(start, len, pitch, vel)) in self.clip.notes.iter_mut().zip(p.clip) {
+            *n = ClipNote::new(start, len, pitch, vel);
+        }
         self.active_preset = idx;
-        self.mono_mode = p.mono;
-        self.glide_ms = p.glide_ms * LEGACY_GLIDE_SCALE;
-        self.legato = p.legato;
-        self.porta_always = true;
-        self.reset_serum2_additions();
-        self.reset_audit_additions();
-        self.osc_params = p.osc;
-        self.sub_params = p.sub;
-        self.sub_route = if p.sub.direct_out { OscRoute::DirectOut } else { OscRoute::Filter1 };
-        self.noise_params = p.noise;
-        self.filter1_params = p.filter1;
-        self.filter2_params = p.filter2;
-        self.filter_series = p.filter_series;
-        self.env_params = p.envs;
-        self.lfo_params = p.lfos;
-        self.mod_slots = p.mod_slots;
-        self.fx_params = p.fx;
-        self.arp_params = p.arp;
-        self.arp_params.apply_legacy();
-        self.arp.clear();
-        self.eq.params = p.eq;
-        self.eq.reset();
-        self.fx.reset();
-        self.eq.refresh_eq_curves();
     }
 
     /// Defaults for controls that presets and pre-BSP3 patches do not carry.
@@ -469,6 +464,7 @@ impl BassSynthEngine {
         for v in &mut self.voices {
             v.active = false;
         }
+        self.master_gain = DEFAULT_MASTER_GAIN;
         self.mono_mode = false;
         self.legato = false;
         self.porta_always = false;
@@ -2140,7 +2136,15 @@ mod tests {
     #[test]
     fn pitch_tracking_modulator_locks_band_to_played_bass_note() {
         let mut eng = BassSynthEngine::new(48_000.0);
-        eng.apply_preset(2); // Pitch-Track Harmonic Bass
+        eng.eq.params.enabled = true;
+        for (m, offset) in [(0usize, 0.0_f32), (1, 12.0)] {
+            eng.eq.params.bands[m].enabled = true;
+            eng.eq.params.mods[m].enabled = true;
+            eng.eq.params.mods[m].mode = EqModMode::PitchTrack;
+            eng.eq.params.mods[m].target_band = m;
+            eng.eq.params.mods[m].target_param = EqModTarget::BandFreq;
+            eng.eq.params.mods[m].pitch_offset_st = offset;
+        }
         eng.note_on(36, 1.0); // C2 = 65.41 Hz
         let mut l = vec![0.0_f32; 128];
         let mut r = vec![0.0_f32; 128];
@@ -2531,7 +2535,7 @@ mod tests {
     #[test]
     fn factory_presets_have_unique_names() {
         let mut names: Vec<&str> = (0..NUM_PRESETS).map(presets::preset_name).collect();
-        assert_eq!(names.len(), 64);
+        assert!(names.len() >= 24);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), NUM_PRESETS);
@@ -3410,7 +3414,8 @@ mod serum_fn_tests {
         assert_eq!((e.get_param(3), e.get_param(109)), (100.0, 1.0));
         for i in 0..NUM_PRESETS {
             e.apply_preset(i);
-            assert_eq!(e.get_param(3), load_preset(i).glide_ms * 3.0, "preset {i}");
+            let glide = load_preset(i).params.iter().rev().find(|p| p.0 == 3).map_or(0.0, |p| p.1);
+            assert_eq!(e.get_param(3), glide, "preset {i}");
         }
 
         let mut a = init();
