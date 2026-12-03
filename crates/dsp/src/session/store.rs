@@ -685,7 +685,7 @@ fn get_ext(r: &mut R, midi: &mut [Option<MidiClip>], audio: &mut [Option<AudioCl
         let k = r.count(super::clips::MAX_CTL_POINTS)?;
         let mut ctl = Vec::with_capacity(k);
         for _ in 0..k {
-            let (tick, lane, val) = (r.f64()?, r.u8()?.min(2), r.f32()?);
+            let (tick, lane, val) = (r.f64()?, r.u8()?, r.f32()?);
             ctl.push(super::clips::CtlPoint { tick: tick.max(0.0), lane, val: val.clamp(-1.0, 1.0) });
         }
         if let Some(Some(c)) = midi.get_mut(i) {
@@ -1346,6 +1346,7 @@ impl Session {
         put_e2(&mut w, self);
         super::groove::write_section(&mut w.0, self);
         put_sci(&mut w, self);
+        self.xfade_put(&mut w.0);
         self.takes_put(&mut w.0);
         self.console_put(&mut w.0);
         // Automation trailer stays last: it is found from the end of the document.
@@ -1373,6 +1374,7 @@ impl Session {
         self.auto_from_doc(doc);
         self.console_from_doc(doc);
         self.takes_from_doc(doc);
+        self.xfade_from_doc(doc);
         self.undo.clear();
         self.redo.clear();
         self.last_edit = (u32::MAX, u32::MAX);
@@ -1614,6 +1616,7 @@ impl Session {
             self.auto_from_doc(&s.doc);
             self.console_from_doc(&s.doc);
             self.takes_from_doc(&s.doc);
+            self.xfade_from_doc(&s.doc);
         }
     }
 
