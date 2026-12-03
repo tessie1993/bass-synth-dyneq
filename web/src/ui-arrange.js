@@ -51,6 +51,11 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     scrollX: 0,
     snap: 960,
     sel: null,
+    multi: new Set(),
+    multiMode: false,
+    rangeMode: false,
+    range: null,
+    clipboard: null,
     armed: null,
     bpb: 4,
     selTrack: 0,
@@ -72,7 +77,174 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     };
   }
 
-  const call = (fn, args, opts) => engine.sessionCall(fn, args, opts);
+  // ---------- project history ----------
+  // The engine keeps the undo steps; every step id has the project state that goes with it here.
+  const rawCall = (fn, args, opts) => engine.sessionCall(fn, args, opts);
+  const HIST_READS = /(_get|_get_markers|_list|_info|_state|_read|_notes|_available|_track_instrument|_hash|_display|_voices|_pads_used|_macro_list|_name|_export|_smp_slices)$|^session_(play|stop|seek|preview|save|undo|redo|undo_group|undo_clear|track_select|input_note|input_note_track|input_all_off|inst_note|synth_note|kit_note|smp_note|sampler_note|record_notes|sample_alloc|sample_write|sample_free|sample_name|sample_hash|doc_samples|doc_sample_name|selected_track|notes_op)$/;
+  const HIST_NAMES = [
+    [/strip_set/, 'Mixer'],
+    [/_fx_/, 'Effect'],
+    [/session_(kit|smp|sampler)_/, 'Instrument'],
+    [/session_synth_/, 'Synth track'],
+    [/session_place/, 'Arrangement'],
+    [/session_audio_/, 'Audio clip'],
+    [/session_midi_/, 'Notes'],
+    [/session_track_/, 'Track'],
+    [/session_record/, 'Recording'],
+  ];
+  const H = { post: new Map(), names: new Map(), prev: new Map(), redoIds: [], cur: 0, maxId: 0, open: false, depth: 0, pending: 0, timer: 0, label: '', undo: 0, redo: 0, busy: false };
+  const snapshot = () => JSON.stringify({ P, selTrack: S.selTrack });
+
+  function call(fn, args, opts) {
+    if (H.busy || restoring || HIST_READS.test(fn)) return rawCall(fn, args, opts);
+    if (!H.open) {
+      H.open = true;
+      rawCall('session_undo_group', [1]);
+    }
+    if (!H.label) H.label = (HIST_NAMES.find((n) => n[0].test(fn)) || [0, 'Edit'])[1];
+    H.pending++;
+    const p = rawCall(fn, args, opts);
+    const done = () => {
+      H.pending--;
+      if (!H.depth) histArm();
+    };
+    p.then(done, done);
+    return p;
+  }
+
+  function histArm() {
+    clearTimeout(H.timer);
+    H.timer = setTimeout(histClose, 160);
+  }
+
+  async function histClose() {
+    clearTimeout(H.timer);
+    if (!H.open) return;
+    if (H.pending > 0 || H.depth > 0) return histArm();
+    H.open = false;
+    const label = H.label;
+    H.label = '';
+    rawCall('session_undo_group', [0]);
+    const id = (await rawCall('session_undo_info', [2])).value;
+    if (id > H.maxId) {
+      H.maxId = id;
+      H.prev.set(id, H.cur);
+      H.names.set(id, label || 'Edit');
+      H.cur = id;
+      H.redoIds.length = 0;
+      for (const k of H.post.keys()) if (k < id - 200) H.post.delete(k);
+    }
+    H.post.set(H.cur, snapshot());
+    await histInfo();
+  }
+
+  async function histFlush() {
+    for (let i = 0; i < 200 && (H.pending > 0 || H.depth > 0); i++) await new Promise((r) => setTimeout(r, 10));
+    if (H.open) await histClose();
+  }
+
+  async function histInfo() {
+    H.undo = (await rawCall('session_undo_info', [0])).value | 0;
+    H.redo = (await rawCall('session_undo_info', [1])).value | 0;
+    paintHist();
+  }
+
+  // One named undo step around `fn`, whatever number of engine edits it makes.
+  async function act(name, fn) {
+    if (H.busy || restoring) return fn();
+    H.depth++;
+    if (H.depth === 1) H.label = name;
+    if (!H.open) {
+      H.open = true;
+      rawCall('session_undo_group', [1]);
+    }
+    try {
+      return await fn();
+    } finally {
+      H.depth--;
+      if (!H.depth) histArm();
+    }
+  }
+  // A step for an edit the engine holds nothing of (names, colours).
+  const actLocal = (name, fn) =>
+    act(name, async () => {
+      fn();
+      await call('session_undo_mark', []);
+      dirty();
+    });
+
+  function restoreSnap(str) {
+    const d = JSON.parse(str);
+    P = d.P;
+    S.sel = null;
+    S.multi.clear();
+    S.range = null;
+    S.selTrack = P.tracks.some((t) => t.eid === d.selTrack) ? d.selTrack : 0;
+    S.bpb = P.metro.bpb;
+    bpbSel.value = String(P.metro.bpb);
+    countSel.value = String(P.rec.countIn);
+    quantSel.value = String(P.rec.quant);
+    loopBtn.classList.toggle('is-active', !!P.loop.on);
+    clickBtn.classList.toggle('is-active', !!P.metro.on);
+    P.items.forEach((it) => it.kind === 'audio' && loadPeaks(it.clip.ref));
+    E.select(S.selTrack);
+    renderHeads();
+    syncRollPads();
+    paintCtx();
+    dirty();
+    window.dispatchEvent(new CustomEvent('arrange-history'));
+  }
+
+  async function histStep(dir) {
+    if (H.busy) return;
+    await histFlush();
+    if (dir < 0 ? !H.undo : !H.redo) return;
+    H.busy = true;
+    try {
+      const k = (await rawCall(dir < 0 ? 'session_undo' : 'session_redo', [])).value;
+      if (!(k >= 0)) return;
+      if (dir < 0) {
+        H.redoIds.push(k);
+        H.cur = H.prev.has(k) ? H.prev.get(k) : 0;
+      } else {
+        H.redoIds.pop();
+        H.cur = k;
+      }
+      const snap = H.post.get(H.cur);
+      if (snap) restoreSnap(snap);
+      else await syncFromEngine();
+      say((dir < 0 ? 'Undo: ' : 'Redo: ') + (H.names.get(k) || 'edit'));
+    } finally {
+      H.busy = false;
+      await histInfo();
+    }
+  }
+
+  async function histReset() {
+    clearTimeout(H.timer);
+    await rawCall('session_undo_group', [0]);
+    await rawCall('session_undo_clear', []);
+    H.post.clear();
+    H.names.clear();
+    H.prev.clear();
+    H.redoIds.length = 0;
+    H.open = false;
+    H.label = '';
+    H.cur = 0;
+    H.post.set(0, snapshot());
+    await histInfo();
+  }
+
+  const undoName = () => (H.undo ? H.names.get(H.cur) || 'edit' : '');
+  const redoName = () => (H.redo && H.redoIds.length ? H.names.get(H.redoIds[H.redoIds.length - 1]) || 'edit' : '');
+  function paintHist() {
+    undoBtn.disabled = !H.undo;
+    redoBtn.disabled = !H.redo;
+    undoBtn.title = H.undo ? 'Undo: ' + undoName() : 'Nothing to undo';
+    redoBtn.title = H.redo ? 'Redo: ' + (redoName() || 'edit') : 'Nothing to redo';
+    root.dataset.undo = String(H.undo);
+    root.dataset.redo = String(H.redo);
+  }
   const E = instEngine(call);
   const bpm = () => Math.max(20, Math.min(999, engine.getParam(1) || 120));
   const ticksPerSec = () => (bpm() / 60) * DAW_PPQN;
@@ -118,6 +290,31 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   const playBtn = mkBtn(bar1, '▶', 'arr-play', 'Play or stop', () => togglePlay());
   const recBtn = mkBtn(bar1, '●', 'arr-rec', 'Record the armed MIDI tracks', () => toggleRecord());
   recBtn.setAttribute('aria-pressed', 'false');
+  const undoBtn = mkBtn(bar1, '↶', 'arr-hist arr-undo', 'Undo the last project edit', () => histStep(-1));
+  const redoBtn = mkBtn(bar1, '↷', 'arr-hist arr-redo', 'Redo the project edit', () => histStep(1));
+  undoBtn.disabled = redoBtn.disabled = true;
+  [undoBtn, redoBtn].forEach((b) => {
+    let t = 0;
+    const tip = document.createElement('span');
+    tip.className = 'arr-hist-tip';
+    tip.hidden = true;
+    b.appendChild(tip);
+    const end = () => {
+      clearTimeout(t);
+      setTimeout(() => (tip.hidden = true), 900);
+    };
+    b.addEventListener('pointerdown', () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        tip.textContent = b.title;
+        tip.hidden = false;
+      }, 450);
+    });
+    b.addEventListener('pointerup', end);
+    b.addEventListener('pointercancel', end);
+    b.addEventListener('pointerleave', end);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+  });
   const timeLbl = document.createElement('span');
   timeLbl.className = 'arr-time';
   bar1.appendChild(timeLbl);
