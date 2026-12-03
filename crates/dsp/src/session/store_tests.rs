@@ -1,4 +1,4 @@
-use super::sampler::{Pad, PAD_BASE_NOTE};
+use super::sampler::PAD_BASE_NOTE;
 use super::store::UNDO_DEPTH;
 use super::*;
 
@@ -15,7 +15,11 @@ fn pool_sample(s: &mut Session) -> i32 {
 fn rich(s: &mut Session) {
     let smp = pool_sample(s);
     let st = s.add_track(TrackKind::Sampler) as usize;
-    s.tracks[st].sampler.pads[0] = Pad { sample: smp, gain: 0.7, ..Default::default() };
+    {
+        let k = s.tracks[st].kit_mut().unwrap();
+        k.assign(36, 0, smp);
+        k.layer_set(36, 0, super::inst_drumkit::lf::GAIN, -3.1);
+    }
     s.chain_mut(st).unwrap().set(1460, 1.0);
     s.chain_mut(st).unwrap().set(2600 + 8 * 16, 1.0);
     s.chain_mut(st).unwrap().set(2600 + 8 * 16 + 1, 130.0);

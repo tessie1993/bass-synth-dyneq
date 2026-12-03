@@ -891,7 +891,7 @@ pub unsafe extern "C" fn session_track_set_instrument(ptr: *mut WasmHost, track:
 /// Instrument of a track: 0..3, 1 for track 0, -1 for audio or unused tracks.
 #[no_mangle]
 pub unsafe extern "C" fn session_track_instrument(ptr: *mut WasmHost, track: u32) -> i32 {
-    let Some(t) = (*ptr).engine.session.tracks.get(track as usize).filter(|t| t.used) else { return -1 };
+    let Some(t) = (&(*ptr).engine.session.tracks).get(track as usize).filter(|t| t.used) else { return -1 };
     match t.kind {
         TrackKind::Audio => -1,
         TrackKind::Synth => 1,
@@ -1028,7 +1028,7 @@ pub unsafe extern "C" fn session_selected_track(ptr: *mut WasmHost) -> i32 {
 // ---- DRUM KIT ----
 
 unsafe fn kit_of<'a>(ptr: *mut WasmHost, track: u32) -> Option<&'a mut DrumKit> {
-    (*ptr).engine.session.tracks.get_mut(track as usize).filter(|t| t.used)?.kit_mut()
+    (&mut (*ptr).engine.session.tracks).get_mut(track as usize).filter(|t| t.used)?.kit_mut()
 }
 
 #[no_mangle]
@@ -1250,7 +1250,7 @@ pub unsafe extern "C" fn session_kit_macro_name(ptr: *mut WasmHost, track: u32, 
 // ---- SAMPLER ----
 
 unsafe fn smp_of<'a>(ptr: *mut WasmHost, track: u32) -> Option<&'a mut InstSampler> {
-    (*ptr).engine.session.tracks.get_mut(track as usize).filter(|t| t.used)?.smp_mut()
+    (&mut (*ptr).engine.session.tracks).get_mut(track as usize).filter(|t| t.used)?.smp_mut()
 }
 
 unsafe fn with_smp<R>(ptr: *mut WasmHost, track: u32, f: impl FnOnce(&mut InstSampler, &SamplePool, f32) -> R) -> Option<R> {

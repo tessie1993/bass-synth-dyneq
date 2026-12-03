@@ -70,6 +70,14 @@ const seqSameNotes = (a, b) => {
   return true;
 };
 
+// Pad names for the key column: { names: Map(pitch -> name), track } while a DRUM KIT track is the target, else null.
+let _seqRollPads = null;
+const _seqRollPadsSubs = new Set();
+export function seqSetRollPads(pads) {
+  _seqRollPads = pads && pads.names ? pads : null;
+  _seqRollPadsSubs.forEach((fn) => fn());
+}
+
 export function mountSeqUi(parent, engine, kit) {
   const syncers = new Map();
   const reg = (id, fn) => {
@@ -811,7 +819,7 @@ export function mountSeqUi(parent, engine, kit) {
 
   // ----- piano roll canvas -----
   const roll = (() => {
-    const KEYS_W = 40;
+    let KEYS_W = 40;
     const RULER_H = 24;
     const VEL_H = 56;
     let baseRowH = 16;
@@ -840,8 +848,10 @@ export function mountSeqUi(parent, engine, kit) {
     );
     const notes = () => cur().notes;
 
-    const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p))).sort((a, b) => b - a);
+    const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p).concat(_seqRollPads ? Array.from(_seqRollPads.names.keys()) : []))).sort((a, b) => b - a);
     const geom = () => {
+      KEYS_W = _seqRollPads ? 88 : 40;
+      canvas.dataset.pads = _seqRollPads ? '1' : '0';
       const r = canvas.getBoundingClientRect();
       const w = r.width || 300;
       const h = r.height || 260;
@@ -945,6 +955,19 @@ export function mountSeqUi(parent, engine, kit) {
         c.fillRect(KEYS_W, y, g.gw, rh);
         c.fillStyle = 'rgba(0,0,0,0.28)';
         c.fillRect(KEYS_W, y + rh - 1, g.gw, 1);
+        const padName = _seqRollPads ? _seqRollPads.names.get(p) : null;
+        if (_seqRollPads) {
+          c.fillStyle = padName ? '#2a4250' : '#1a2229';
+          c.fillRect(0, y, KEYS_W - 1, rh - 1);
+          c.save();
+          c.beginPath();
+          c.rect(0, y, KEYS_W - 2, rh);
+          c.clip();
+          c.fillStyle = padName ? '#eefdff' : '#6f8491';
+          if (padName || p % 12 === 0 || rh >= 18) c.fillText(padName || seqNoteName(p), 3, y + rh / 2 + 0.5);
+          c.restore();
+          continue;
+        }
         c.fillStyle = black ? '#1a2229' : '#c3d5df';
         c.fillRect(0, y, KEYS_W - 1, rh - 1);
         if (p % 12 === 0 || g.rows || rh >= 18) {
@@ -1539,6 +1562,7 @@ export function mountSeqUi(parent, engine, kit) {
         fold = f;
         fit();
       },
+      refit: () => fit(),
       setRowH: (h) => {
         if (rh === baseRowH) rh = h;
         baseRowH = h;
@@ -1553,6 +1577,10 @@ export function mountSeqUi(parent, engine, kit) {
   })();
 
   gridSel.addEventListener('change', () => roll.draw());
+  _seqRollPadsSubs.add(() => {
+    foldBtn.title = _seqRollPads ? 'Show only the pads in use' : 'Show only the notes in use';
+    roll.refit();
+  });
   foldBtn.addEventListener('click', () => {
     const on = !foldBtn.classList.contains('is-active');
     foldBtn.classList.toggle('is-active', on);

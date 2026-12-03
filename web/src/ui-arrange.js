@@ -1,7 +1,33 @@
 // Arrangement page: track lanes, clips and transport drawn from and sent to the engine session.
 import { openSheet } from './ui-shell.js';
 import { openDawLibrarySheet, DAW_FACTORY_KITS } from './daw-library.js';
-import { openSamplerSheet, SMP_PAD_DEFAULT, SMP_KEYED_DEFAULT } from './ui-sampler.js';
+import { openInstSamplerSheet } from './ui-inst-sampler.js';
+import { openInstDrumKitSheet } from './ui-inst-drumkit.js';
+import { seqSetRollPads } from './ui-seq.js';
+import {
+  INST_TYPES,
+  INST_LABEL,
+  INST_ICON,
+  INST_REASON,
+  INST_REC_QUANT,
+  INST_COUNT_IN,
+  INST_PAD,
+  INST_LAYER,
+  INST_SLICE_BASE,
+  instEngine,
+  instNew,
+  instNewSampler,
+  instNewKit,
+  instNewPad,
+  instNewLayer,
+  instFromLegacy,
+  instKitFromLibrary,
+  instUsedPads,
+  instPadName,
+  instNoteName,
+  instApplySampler,
+  instApplyKit,
+} from './daw-inst.js';
 import { dawReadJson, dawWriteJson } from './daw-store.js';
 import { DAW_PPQN, dawNotesPcm, dawPeaks, dawReadClipSlot, dawWriteClipSlot } from './daw-core.js';
 
@@ -15,7 +41,7 @@ const ARR_SNAPS = [
   ['BEAT', 960],
   ['BAR', 3840],
 ];
-const ARR_KIND_ICON = { synth: '∿', sampler: '▦', audio: '≋' };
+const ARR_DROP = 56;
 const ARR_CURRENT = 'project-current.json';
 const ARR_INDEX = 'projects.json';
 
@@ -27,6 +53,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     sel: null,
     armed: null,
     bpb: 4,
+    selTrack: 0,
   };
   let P = blankProject();
   let restoring = false;
@@ -40,11 +67,13 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       items: [],
       loop: { on: false, start: 0, end: 4 * 3840 },
       metro: { on: false, bpb: 4 },
+      rec: { countIn: 1, quant: 0 },
       nextId: 1,
     };
   }
 
   const call = (fn, args, opts) => engine.sessionCall(fn, args, opts);
+  const E = instEngine(call);
   const bpm = () => Math.max(20, Math.min(999, engine.getParam(1) || 120));
   const ticksPerSec = () => (bpm() / 60) * DAW_PPQN;
   const trackOf = (eid) => P.tracks.find((t) => t.eid === eid);
@@ -87,6 +116,8 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   };
   mkBtn(bar1, '⏮', 'arr-rtz', 'Back to start', () => seek(0));
   const playBtn = mkBtn(bar1, '▶', 'arr-play', 'Play or stop', () => togglePlay());
+  const recBtn = mkBtn(bar1, '●', 'arr-rec', 'Record the armed MIDI tracks', () => toggleRecord());
+  recBtn.setAttribute('aria-pressed', 'false');
   const timeLbl = document.createElement('span');
   timeLbl.className = 'arr-time';
   bar1.appendChild(timeLbl);
@@ -104,6 +135,19 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   mkSel(bar2, 'arr-snap', 'Snap', ARR_SNAPS, S.snap, (v) => (S.snap = v));
   mkBtn(bar2, '−', 'arr-zoom-out', 'Zoom out', () => zoomBy(1 / 1.5));
   mkBtn(bar2, '+', 'arr-zoom-in', 'Zoom in', () => zoomBy(1.5));
+  const bar3 = document.createElement('div');
+  bar3.className = 'arr-bar arr-rec-bar';
+  const countSel = mkSel(bar3, 'arr-countin', 'Count-in before recording', INST_COUNT_IN, 1, (v) => {
+    P.rec.countIn = v;
+    E.recordSet(0, v);
+    dirty();
+  });
+  const quantSel = mkSel(bar3, 'arr-recq', 'Record quantise', INST_REC_QUANT.map((q) => [q[0], q[1]]), 0, (v) => {
+    P.rec.quant = v;
+    E.recordSet(1, v);
+    dirty();
+  });
+  mkBtn(bar3, 'MIXER', 'arr-mixer', 'Open the mixer', () => openMixer());
   const armBar = document.createElement('div');
   armBar.className = 'arr-armed';
   armBar.hidden = true;
@@ -135,7 +179,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   main.append(rulerRow, scroller);
   const status = document.createElement('div');
   status.className = 'arr-status';
-  root.append(bar1, bar2, armBar, main, status);
+  root.append(bar1, bar2, bar3, armBar, main, status);
   parent.appendChild(root);
   const say = (t) => (status.textContent = t);
 
@@ -186,21 +230,6 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     call('session_strip_set', [t.eid, 1, t.pan]);
     call('session_strip_set', [t.eid, 2, t.mute ? 1 : 0]);
     call('session_strip_set', [t.eid, 3, t.solo ? 1 : 0]);
-  }
-
-  async function applyPad(t, i) {
-    const p = { ...SMP_PAD_DEFAULT, ...(t.sampler.pads[i] || {}) };
-    const id = p.ref ? await lib.poolId(p.ref).catch(() => -1) : -1;
-    const vals = [id, p.gain, p.pan, p.pitch, p.start, p.end, p.reverse ? 1 : 0, p.choke];
-    vals.forEach((v, f) => call('session_sampler_pad_set', [t.eid, i, f, v]));
-  }
-
-  async function applyKeyed(t) {
-    const k = { ...SMP_KEYED_DEFAULT, ...(t.sampler.keyed || {}) };
-    const id = k.ref ? await lib.poolId(k.ref).catch(() => -1) : -1;
-    const vals = [id, k.root, k.loop ? 1 : 0, k.loopStart, k.loopEnd, k.attack, k.decay, k.sustain, k.release, k.cutoff, k.reso, k.gain, k.pan, k.reverse ? 1 : 0];
-    vals.forEach((v, f) => call('session_sampler_keyed_set', [t.eid, f, v]));
-    call('session_sampler_mode', [t.eid, t.sampler.mode === 'keyed' ? 1 : 0]);
   }
 
   async function applyAudioClip(it) {
@@ -272,12 +301,23 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   }
 
   // ---------- tracks ----------
-  function newSampler() {
-    return { mode: 'pads', pads: Array.from({ length: 16 }, () => null), keyed: { ...SMP_KEYED_DEFAULT } };
-  }
+  const isMidi = (t) => !!t && t.kind === 'midi';
+  const instType = (t) => (t.kind === 'synth' ? 'synth' : t.kind === 'audio' ? 'audio' : (t.inst && t.inst.type) || 'none');
+  const armedTracks = () => P.tracks.filter((t) => isMidi(t) && t.armed);
 
   async function addTrack(kind, opts = {}) {
-    const r = await call('session_track_add', [kind === 'sampler' ? 1 : 2]);
+    let inst = null;
+    if (kind === 'sampler') {
+      kind = 'midi';
+      inst = opts.inst || instFromLegacy(opts.sampler);
+    } else if (kind === 'midi') inst = opts.inst || instNew('none');
+    const audio = kind === 'audio';
+    let r = audio ? await E.addAudioTrack() : await E.addMidiTrack(inst.type);
+    if (!audio && r.value === -2) {
+      say(INST_REASON[-2] + ' The track has no instrument.');
+      inst = instNew('none');
+      r = await E.addMidiTrack('none');
+    }
     if (r.value < 0) {
       say('Eight tracks is the limit.');
       return null;
@@ -286,22 +326,22 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     const t = {
       eid: r.value,
       kind,
-      name: opts.name || (kind === 'sampler' ? 'Sampler ' : 'Audio ') + P.tracks.filter((x) => x.kind === kind).length + 1,
+      name: opts.name || (audio ? 'Audio ' : 'MIDI ') + (P.tracks.filter((x) => x.kind === kind).length + 1),
+      userNamed: !!opts.userNamed,
       color: opts.color || ARR_COLORS.find((c) => !used.has(c)) || ARR_COLORS[r.value % 8],
       gain: opts.gain ?? 1,
       pan: opts.pan ?? 0,
       mute: !!opts.mute,
       solo: !!opts.solo,
+      armed: false,
     };
-    if (kind === 'sampler') t.sampler = opts.sampler || newSampler();
+    if (!audio) {
+      t.inst = inst;
+      t.stash = opts.stash || {};
+    }
     P.tracks.push(t);
     applyStrip(t);
-    if (kind === 'sampler') {
-      if (opts.sampler) {
-        for (let i = 0; i < 16; i++) await applyPad(t, i);
-        await applyKeyed(t);
-      }
-    }
+    if (!audio) await applyInst(t);
     renderHeads();
     dirty();
     return t;
@@ -313,58 +353,261 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     P.items = P.items.filter((it) => it.eid !== t.eid);
     call('session_track_remove', [t.eid]);
     P.tracks = P.tracks.filter((x) => x !== t);
+    if (S.selTrack === t.eid) selectTrack(P.tracks[0]);
     renderHeads();
     resync();
   }
 
-  async function loadKit(t, kit) {
-    const pads = kit.pads || [];
-    const all = await lib.list('sample');
-    for (let i = 0; i < 16; i++) {
-      const src = pads[i];
-      if (!src || !src.ref) {
-        t.sampler.pads[i] = null;
-      } else {
-        const info = all.find((x) => x.ref === src.ref);
-        t.sampler.pads[i] = { ...SMP_PAD_DEFAULT, ...src, name: src.name || (info ? info.name : 'Sample'), choke: src.choke ?? (kit.choke && kit.choke[i]) ?? 0 };
+  function selectTrack(t, quiet) {
+    if (!t) return;
+    S.selTrack = t.eid;
+    E.select(t.eid);
+    heads.querySelectorAll('.arr-head').forEach((h) => h.classList.toggle('is-selected', Number(h.dataset.track) === t.eid));
+    syncRollPads();
+    if (!quiet) draw();
+  }
+
+  // The piano roll shows pad names while the selected track holds a DRUM KIT.
+  function syncRollPads() {
+    const t = trackOf(S.selTrack);
+    if (!t || instType(t) !== 'drumkit') return seqSetRollPads(null);
+    const kit = t.inst.kit;
+    const names = new Map();
+    instUsedPads(kit).forEach((n) => names.set(n, instPadName(kit, n)));
+    seqSetRollPads({ names, track: t.name });
+  }
+
+  // Switches the instrument of a MIDI track; clips stay, the earlier instrument's settings are kept for a switch back.
+  async function setInstrument(t, type, model) {
+    if (!isMidi(t)) return false;
+    const cur = t.inst.type;
+    if (cur === type && !model) return true;
+    if (type !== cur) {
+      const why = await E.available(t.eid, type);
+      if (why > 0) {
+        say(INST_REASON[why] || 'That instrument is not available.');
+        return false;
       }
     }
-    t.sampler.mode = 'pads';
-    t.sampler.kit = kit.name;
-    say('Loading ' + kit.name + '…');
-    await Promise.all(t.sampler.pads.map((p) => (p && p.ref ? lib.poolId(p.ref).catch(() => -1) : null)));
-    for (let i = 0; i < 16; i++) await applyPad(t, i);
-    await call('session_sampler_mode', [t.eid, 0]);
-    say(kit.name + ' loaded on ' + t.name + '.');
+    if (cur === 'sampler') t.stash.sampler = t.inst.sampler;
+    if (cur === 'drumkit') t.stash.kit = t.inst.kit;
+    if (cur === type) await E.setInstrument(t.eid, 'none');
+    const r = await E.setInstrument(t.eid, type);
+    if (r.value < 1) {
+      say(INST_REASON[r.value] || 'The instrument could not be changed.');
+      await E.setInstrument(t.eid, cur);
+      await applyInst(t);
+      return false;
+    }
+    const inst = instNew(type);
+    if (type === 'sampler') inst.sampler = model || t.stash.sampler || inst.sampler;
+    if (type === 'drumkit') inst.kit = model || t.stash.kit || inst.kit;
+    t.inst = inst;
+    await applyInst(t);
     renderHeads();
+    syncRollPads();
+    dirty();
+    return true;
+  }
+
+  async function applyInst(t) {
+    const inst = t.inst;
+    if (!inst) return;
+    if (inst.type === 'sampler') {
+      const smp = inst.sampler.ref ? await lib.loadSample(inst.sampler.ref).catch(() => null) : null;
+      await instApplySampler(E, t.eid, inst.sampler, lib.poolId, smp ? smp.chans[0].length : 0);
+    } else if (inst.type === 'drumkit') await instApplyKit(E, t.eid, inst.kit, lib.poolId);
+  }
+
+  async function loadKit(t, kit) {
+    if (!isMidi(t) || !kit) return;
+    say('Loading ' + kit.name + '…');
+    const names = new Map((await lib.list('sample')).map((x) => [x.ref, x.name]));
+    const model = instKitFromLibrary(kit, names);
+    if (!(await setInstrument(t, 'drumkit', model))) return;
+    say(kit.name + ' loaded on ' + t.name + '.');
+  }
+
+  async function saveKit(t, name) {
+    const kit = t.inst.kit;
+    kit.name = name;
+    const legacy = Array.from({ length: 16 }, (_, i) => {
+      const p = kit.pads[36 + i];
+      const l = p && p.layers[0];
+      return l && l.ref ? { ref: l.ref, name: p.name || l.name, choke: p.choke } : null;
+    });
+    await lib.addKit(name, legacy, { kit: JSON.parse(JSON.stringify(kit)) });
+    say('Kit "' + name + '" saved to the library.');
     dirty();
   }
 
-  const samplerCtx = (t) => ({
+  async function sampleTrack(it) {
+    const s = instNewSampler();
+    const info = await lib.find(it.ref).catch(() => null);
+    s.ref = it.ref;
+    s.name = it.name;
+    if (info && Number.isFinite(info.root) && info.root !== null) s.root = info.root;
+    if (info && info.loop) s.loopOn = 1;
+    const t = await addTrack('midi', { name: it.name, inst: { type: 'sampler', sampler: s } });
+    if (t) selectTrack(t);
+    return t;
+  }
+
+  async function kitTrack(it) {
+    const t = await addTrack('midi', { name: it.name });
+    if (!t) return null;
+    await loadKit(t, it);
+    selectTrack(t);
+    return t;
+  }
+
+  // "Slices to drum kit": the engine builds the kit, the pads are read back into the project.
+  async function slicesToKit(t) {
+    const smp = t.inst.sampler;
+    const frames = smp.ref ? ((await lib.loadSample(smp.ref).catch(() => null)) || { chans: [[]] }).chans[0].length : 0;
+    const kit = instNewKit();
+    kit.name = (smp.name || t.name) + ' slices';
+    const r = await E.smpToKit(t.eid);
+    const used = r.value >= 1 ? await E.padsUsed(t.eid) : [];
+    if (used.length) {
+      for (const note of used) {
+        const pad = instNewPad(note);
+        const L = instNewLayer(smp.ref, smp.name);
+        for (const key of Object.keys(INST_LAYER)) L[key] = await E.layerGet(t.eid, note, 0, key);
+        pad.name = 'Slice ' + (note - INST_SLICE_BASE + 1);
+        pad.layers = [L];
+        kit.pads[note] = pad;
+        E.padName(t.eid, note, pad.name);
+        E.padColor(t.eid, note, pad.color);
+      }
+      t.stash.sampler = smp;
+      t.inst = { type: 'drumkit', kit };
+    } else {
+      const cuts = smp.slices.slice().sort((a, b) => a - b);
+      cuts.forEach((f, i) => {
+        const end = i + 1 < cuts.length ? cuts[i + 1] : smp.end;
+        const pad = instNewPad(INST_SLICE_BASE + i);
+        const L = instNewLayer(smp.ref, smp.name);
+        L.start = f;
+        L.length = f < 1 ? Math.max(0, Math.min(1, (end - f) / (1 - f))) : 1;
+        L.reverse = smp.reverse;
+        pad.name = 'Slice ' + (i + 1);
+        pad.layers = [L];
+        kit.pads[INST_SLICE_BASE + i] = pad;
+      });
+      if (!(await setInstrument(t, 'drumkit', kit))) return;
+    }
+    say(instUsedPads(kit).length + ' slices are now pads of a DRUM KIT' + (frames ? '' : '') + '.');
+    renderHeads();
+    syncRollPads();
+    dirty();
+    openDevice(t);
+  }
+
+  // "Slices to MIDI clip": a clip at the playhead that plays the slices in order at their original timing.
+  async function slicesToClip(t) {
+    const smp = t.inst.sampler;
+    const src = smp.ref ? await lib.loadSample(smp.ref).catch(() => null) : null;
+    if (!src) return;
+    const cuts = smp.slices.slice().sort((a, b) => a - b);
+    const secs = src.chans[0].length / src.rate;
+    const tick = (f) => (smp.warp ? ((f - smp.start) / Math.max(1e-6, smp.end - smp.start)) * smp.warpBeats * DAW_PPQN : (f - smp.start) * secs * ticksPerSec());
+    const notes = cuts.map((f, i) => ({ start: Math.max(0, tick(f)), len: Math.max(30, tick(i + 1 < cuts.length ? cuts[i + 1] : smp.end) - tick(f)), pitch: INST_SLICE_BASE + i, vel: 0.8 }));
+    const at = snapT(playTick());
+    const r = await E.smpToClip(t.eid, at);
+    if (r.value >= 0 && (await adoptPlacements(t, { name: smp.name + ' slices', notes }))) return say('The slices are a MIDI clip on ' + t.name + '.');
+    const bar = DAW_PPQN * 4;
+    const length = Math.max(bar, Math.ceil(notes.reduce((m, n) => Math.max(m, n.start + n.len), 0) / bar) * bar);
+    await addItem(t.eid, 'midi', { name: smp.name + ' slices', notes, length }, at, length);
+    say('The slices are a MIDI clip on ' + t.name + '.');
+  }
+
+  // Engine-made placements (recorded takes, slice clips) become project items. Resolves to the number adopted.
+  async function adoptPlacements(t, fallback) {
+    const r = await call('session_place_list', [t.eid], { readPcm: 7 });
+    if (!(r.value > 0) || !r.pcm) return 0;
+    const known = new Set(P.items.map((it) => it.pid));
+    let n = 0;
+    for (let i = 0; i < r.value; i++) {
+      const d = r.pcm.subarray(i * 7, i * 7 + 7);
+      if (known.has(d[0]) || d[1] !== 0) continue;
+      let notes = null;
+      const rn = await E.midiClipNotes(d[2]);
+      if (rn.value >= 0) {
+        notes = [];
+        for (let k = 0; k < rn.value && rn.pcm; k++) notes.push({ start: rn.pcm[k * 5], len: rn.pcm[k * 5 + 1], pitch: rn.pcm[k * 5 + 2], vel: rn.pcm[k * 5 + 3] });
+      } else if (fallback && fallback.notes) {
+        notes = fallback.notes.map((x) => ({ ...x }));
+      } else continue;
+      const it = { id: P.nextId++, eid: t.eid, kind: 'midi', clip: { name: (fallback && fallback.name) || 'Take ' + P.nextId, notes, length: d[4] }, start: d[3], length: d[4], offset: d[5], looped: d[6] >= 0.5, pid: d[0], ecl: d[2] };
+      P.items.push(it);
+      S.sel = it;
+      n++;
+    }
+    if (n) await resync();
+    return n;
+  }
+
+  const instCtx = (t) => ({
     engine,
     lib,
+    E,
     track: t,
-    setMode(tr, m) {
-      tr.sampler.mode = m;
-      call('session_sampler_mode', [tr.eid, m === 'keyed' ? 1 : 0]);
-      dirty();
+    dirty,
+    say,
+    bpm,
+    rename(tr, name) {
+      tr.name = name;
+      renderHeads();
     },
-    setPad(tr, i, patch) {
-      tr.sampler.pads[i] = { ...SMP_PAD_DEFAULT, ...(tr.sampler.pads[i] || {}), ...patch };
-      dirty();
-      return applyPad(tr, i);
-    },
-    setKeyed(tr, patch) {
-      tr.sampler.keyed = { ...SMP_KEYED_DEFAULT, ...(tr.sampler.keyed || {}), ...patch };
-      dirty();
-      return applyKeyed(tr);
+    reopen: (o) => openDevice(t, o),
+    refresh: () => {
+      renderHeads();
+      syncRollPads();
     },
     loadKit,
-    async saveKit(tr, name) {
-      await lib.addKit(name, tr.sampler.pads.map((p) => (p && p.ref ? { ...p } : null)));
-      say('Kit "' + name + '" saved to the library.');
-    },
+    saveKit,
+    toKit: slicesToKit,
+    toClip: slicesToClip,
   });
+
+  function openDevice(t, o) {
+    selectTrack(t, true);
+    const type = instType(t);
+    if (type === 'sampler') return openInstSamplerSheet(instCtx(t), o);
+    if (type === 'drumkit') return openInstDrumKitSheet(instCtx(t), o);
+    if (isMidi(t)) return instrumentMenu(t);
+    return null;
+  }
+
+  async function instrumentMenu(t) {
+    if (!isMidi(t)) return;
+    const box = document.createElement('div');
+    box.className = 'arr-menu arr-inst-menu';
+    const note = document.createElement('div');
+    note.className = 'arr-menu-note';
+    note.textContent = 'The instrument can change at any time: the clips of the track stay.';
+    box.appendChild(note);
+    const synthWhy = t.inst.type === 'synth' ? 0 : await E.available(t.eid, 'synth');
+    INST_TYPES.forEach((type) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'arr-menu-btn arr-inst-opt' + (t.inst.type === type ? ' is-active' : '');
+      b.dataset.inst = type;
+      const off = type === 'synth' && synthWhy > 0;
+      b.textContent = INST_ICON[type] + '  ' + INST_LABEL[type] + (off ? ' · ' + (INST_REASON[synthWhy] || 'not available') : '');
+      b.disabled = off;
+      b.setAttribute('aria-pressed', String(t.inst.type === type));
+      b.addEventListener('click', async () => {
+        h.close();
+        if (await setInstrument(t, type)) {
+          if (type === 'sampler' || type === 'drumkit') openDevice(t);
+        }
+      });
+      box.appendChild(b);
+    });
+    const h = openSheet({ title: 'INSTRUMENT · ' + t.name, content: box });
+  }
 
   function addTrackMenu() {
     const box = document.createElement('div');
@@ -380,51 +623,267 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       });
       box.appendChild(b);
     };
-    opt('SAMPLER TRACK', 'arr-add-sampler', () => addTrack('sampler'));
-    opt('SAMPLER TRACK WITH KIT…', 'arr-add-kit', () =>
-      openDawLibrarySheet(lib, {
-        tab: 'kit',
-        only: ['kit'],
-        pickLabel: 'LOAD',
-        pick: async (kit) => {
-          const t = await addTrack('sampler', { name: kit.name });
-          if (t) await loadKit(t, kit);
-        },
-      })
-    );
+    opt('MIDI TRACK', 'arr-add-midi', async () => {
+      const t = await addTrack('midi');
+      if (!t) return;
+      selectTrack(t);
+      instrumentMenu(t);
+    });
     opt('AUDIO TRACK', 'arr-add-audio', () => addTrack('audio'));
     const h = openSheet({ title: 'ADD TRACK', content: box });
+  }
+
+  // ---------- recording ----------
+  const R = { on: false, start: 0, pending: new Map(), tick: 0, state: 0, left: 0 };
+
+  function setArm(t, on) {
+    if (!isMidi(t)) return;
+    t.armed = !!on;
+    E.arm(t.eid, t.armed);
+    const b = heads.querySelector(`.arr-head[data-track="${t.eid}"] .arr-arm`);
+    if (b) {
+      b.classList.toggle('is-active', t.armed);
+      b.setAttribute('aria-pressed', String(t.armed));
+    }
+    dirty();
+  }
+
+  async function toggleRecord() {
+    if (R.on) return stopRecord();
+    if (!armedTracks().length) {
+      const t = trackOf(S.selTrack);
+      if (!isMidi(t)) return say('Arm a MIDI track to record: tap ● on its header.');
+      setArm(t, true);
+    }
+    if (engine.ensureRunning) await Promise.resolve(engine.ensureRunning()).catch(() => {});
+    R.on = true;
+    R.pending.clear();
+    R.start = playTick();
+    recBtn.classList.add('is-active');
+    recBtn.setAttribute('aria-pressed', 'true');
+    await E.record(true, P.rec.countIn, P.rec.quant);
+    if (!isPlaying()) engine.setParam(8, 1, false);
+    kick();
+  }
+
+  async function stopRecord() {
+    if (!R.on) return;
+    R.on = false;
+    recBtn.classList.remove('is-active');
+    recBtn.setAttribute('aria-pressed', 'false');
+    await E.record(false, P.rec.countIn, P.rec.quant);
+    const grid = (INST_REC_QUANT.find((q) => q[1] === P.rec.quant) || [0, 0, 0])[2];
+    let n = 0;
+    for (const t of armedTracks()) {
+      const pend = R.pending.get(t.eid);
+      const notes = pend ? pend.map((x) => ({ ...x, start: Math.max(0, (grid ? Math.round(x.start / grid) * grid : x.start) - R.start) })) : null;
+      n += await adoptPlacements(t, notes ? { notes } : null);
+    }
+    R.pending.clear();
+    R.state = 0;
+    say(n ? n + (n === 1 ? ' take recorded.' : ' takes recorded.') : 'Nothing was played, so no clip was made.');
+    draw();
+  }
+
+  // Polls the record state and the notes played so far while recording.
+  let recBusy = false;
+  async function pollRecord() {
+    if (recBusy || !R.on) return;
+    recBusy = true;
+    try {
+      R.state = await E.recordGet(2);
+      R.left = R.state === 1 ? await E.recordGet(3) : 0;
+      if (R.state === 2) {
+        const st = await E.recordGet(4);
+        if (st >= 0) R.start = st;
+        for (const t of armedTracks()) {
+          const r = await E.recordNotes(t.eid);
+          const notes = [];
+          for (let k = 0; k < r.value && r.pcm; k++) notes.push({ start: r.pcm[k * 5], len: Math.max(30, r.pcm[k * 5 + 1]), pitch: r.pcm[k * 5 + 2], vel: r.pcm[k * 5 + 3] });
+          if (r.value >= 0) R.pending.set(t.eid, notes);
+        }
+      } else if (R.state === 0 && R.tick > 20) {
+        recBusy = false;
+        await stopRecord();
+        return;
+      }
+      R.tick++;
+    } finally {
+      recBusy = false;
+    }
+  }
+
+  // The on-screen keyboard plays the armed tracks, else the selected track.
+  const baseNoteOn = engine.noteOn.bind(engine);
+  const baseNoteOff = engine.noteOff.bind(engine);
+  const routedKeys = new Set();
+  const routeInput = () => S.selTrack !== 0 || armedTracks().length > 0;
+  engine.noteOn = (note, vel = 0.85) => {
+    if (!routeInput()) return baseNoteOn(note, vel);
+    routedKeys.add(note | 0);
+    E.inputNote(note | 0, Math.max(0.05, Math.min(1, Number(vel) || 0.85)));
+  };
+  engine.noteOff = (note, vel) => {
+    if (!routedKeys.delete(note | 0)) return baseNoteOff(note, vel);
+    E.inputNote(note | 0, 0);
+  };
+
+  // ---------- mixer ----------
+  function openMixer() {
+    const box = document.createElement('div');
+    box.className = 'arr-menu arr-mixer-sheet';
+    const strip = (host, label, cls, o) => {
+      const row = document.createElement('div');
+      row.className = 'arr-mix-row ' + cls;
+      const nm = document.createElement('span');
+      nm.className = 'arr-mix-name';
+      nm.textContent = label;
+      if (o.color) nm.style.setProperty('--trk', o.color);
+      const tb = (txt, c, on, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'arr-hbtn ' + c + (on ? ' is-active' : '');
+        b.textContent = txt;
+        b.setAttribute('aria-pressed', String(!!on));
+        b.addEventListener('click', () => {
+          const v = !b.classList.contains('is-active');
+          b.classList.toggle('is-active', v);
+          b.setAttribute('aria-pressed', String(v));
+          fn(v);
+        });
+        return b;
+      };
+      const rng = (c, aria, min, max, step, val, fn) => {
+        const r = document.createElement('input');
+        r.type = 'range';
+        r.className = c;
+        r.min = String(min);
+        r.max = String(max);
+        r.step = String(step);
+        r.value = String(val);
+        r.setAttribute('aria-label', label + ' ' + aria);
+        r.addEventListener('input', () => fn(Number(r.value)));
+        r.addEventListener('change', dirty);
+        return r;
+      };
+      row.append(nm);
+      if (o.fold) row.append(o.fold);
+      row.append(tb('M', 'arr-mix-mute', o.mute, o.setMute), tb('S', 'arr-mix-solo', o.solo, o.setSolo), rng('arr-mix-vol', 'volume', o.volMin, o.volMax, o.volStep, o.vol, o.setVol), rng('arr-mix-pan', 'pan', -1, 1, 0.01, o.pan, o.setPan));
+      host.appendChild(row);
+      return row;
+    };
+    P.tracks.forEach((t) => {
+      const kit = instType(t) === 'drumkit' ? t.inst.kit : null;
+      const pads = document.createElement('div');
+      pads.className = 'arr-mix-pads';
+      pads.dataset.track = String(t.eid);
+      pads.hidden = !t.mixOpen;
+      let fold = null;
+      if (kit) {
+        fold = document.createElement('button');
+        fold.type = 'button';
+        fold.className = 'arr-hbtn arr-mix-fold' + (t.mixOpen ? ' is-active' : '');
+        fold.textContent = t.mixOpen ? '▾' : '▸';
+        fold.setAttribute('aria-label', 'Show the pads of ' + t.name);
+        fold.setAttribute('aria-expanded', String(!!t.mixOpen));
+        fold.addEventListener('click', () => {
+          t.mixOpen = !t.mixOpen;
+          pads.hidden = !t.mixOpen;
+          fold.textContent = t.mixOpen ? '▾' : '▸';
+          fold.classList.toggle('is-active', t.mixOpen);
+          fold.setAttribute('aria-expanded', String(t.mixOpen));
+        });
+      }
+      const row = strip(box, INST_ICON[instType(t)] + ' ' + t.name, 'arr-mix-track', {
+        color: t.color,
+        fold,
+        mute: t.mute,
+        solo: t.solo,
+        vol: t.gain,
+        pan: t.pan,
+        volMin: 0,
+        volMax: 2,
+        volStep: 0.01,
+        setMute: (v) => ((t.mute = v), applyStrip(t), renderHeads(), dirty()),
+        setSolo: (v) => ((t.solo = v), applyStrip(t), renderHeads(), dirty()),
+        setVol: (v) => ((t.gain = v), call('session_strip_set', [t.eid, 0, v])),
+        setPan: (v) => ((t.pan = v), call('session_strip_set', [t.eid, 1, v])),
+      });
+      row.dataset.track = String(t.eid);
+      if (kit) {
+        instUsedPads(kit).forEach((note) => {
+          const pad = kit.pads[note];
+          const prow = strip(pads, instNoteName(note) + ' ' + instPadName(kit, note), 'arr-mix-pad', {
+            color: pad.color,
+            mute: pad.mute,
+            solo: pad.solo,
+            vol: pad.volume,
+            pan: pad.pan,
+            volMin: INST_PAD.volume.min,
+            volMax: INST_PAD.volume.max,
+            volStep: 0.5,
+            setMute: (v) => ((pad.mute = v ? 1 : 0), E.padSet(t.eid, note, 'mute', pad.mute), dirty()),
+            setSolo: (v) => ((pad.solo = v ? 1 : 0), E.padSet(t.eid, note, 'solo', pad.solo), dirty()),
+            setVol: (v) => ((pad.volume = v), E.padSet(t.eid, note, 'volume', v)),
+            setPan: (v) => ((pad.pan = v), E.padSet(t.eid, note, 'pan', v)),
+          });
+          prow.dataset.note = String(note);
+        });
+        box.appendChild(pads);
+      }
+    });
+    openSheet({ title: 'MIXER', content: box, onClose: () => renderHeads() });
   }
 
   // ---------- library / placing ----------
   function arm(item) {
     S.armed = item;
     armBar.hidden = !item;
-    armTxt.textContent = item ? `Tap a ${item.type === 'sample' ? 'audio' : 'synth or sampler'} lane to place “${item.name}”` : '';
+    const where = !item ? '' : item.type === 'sample' ? 'an audio lane to place it, or the empty space below the tracks for a new SAMPLER track' : item.type === 'kit' ? 'a MIDI lane to load it there, or the empty space below the tracks for a new DRUM KIT track' : 'a MIDI lane to place it, or the empty space below the tracks for a new MIDI track';
+    armTxt.textContent = item ? `“${item.name}”: tap ${where}` : '';
+    renderHeads();
   }
 
   function openLibrary() {
     openDawLibrarySheet(lib, {
       tab: 'sample',
       pickLabel: 'USE',
-      pick: async (it) => {
-        if (it.type === 'kit') {
-          const t = await addTrack('sampler', { name: it.name });
-          if (t) await loadKit(t, it);
-          return;
-        }
-        arm(it);
-      },
+      pick: (it) => arm(it),
     });
+  }
+
+  // A library item dropped on the empty space below the tracks makes its own track.
+  async function dropNew(tick) {
+    const a = S.armed;
+    if (!a) return;
+    if (a.type === 'sample') {
+      if (await sampleTrack(a)) say('“' + a.name + '” is a SAMPLER on a new MIDI track.');
+    } else if (a.type === 'kit') {
+      await kitTrack(a);
+    } else {
+      const m = await lib.loadMidi(a.ref);
+      if (!m) return say('That clip could not be read.');
+      const t = await addTrack('midi', { name: a.name });
+      if (!t) return;
+      await addItem(t.eid, 'midi', { name: a.name, notes: m.notes, length: m.length }, tick, m.length);
+      selectTrack(t);
+    }
+    arm(null);
   }
 
   async function placeArmed(eid, tick) {
     const a = S.armed;
     const t = trackOf(eid);
     if (!a || !t) return;
+    if (a.type === 'kit') {
+      if (!isMidi(t)) return say('Kits load on MIDI tracks: tap a MIDI lane or the empty space below the tracks.');
+      await loadKit(t, a);
+      arm(null);
+      return;
+    }
     const kind = a.type === 'sample' ? 'audio' : 'midi';
     if (!compatible(kind, t)) {
-      say(kind === 'audio' ? 'Samples go on audio tracks: add one with + TRACK.' : 'MIDI clips go on the synth or a sampler track.');
+      say(kind === 'audio' ? 'Samples go on audio lanes, or on the empty space below the tracks for a SAMPLER.' : 'MIDI clips go on the synth or a MIDI track.');
       return;
     }
     if (kind === 'audio') await placeSample(eid, a.ref, a.name, tick);
@@ -469,6 +928,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
 
   async function togglePlay() {
     if (engine.ensureRunning) await Promise.resolve(engine.ensureRunning()).catch(() => {});
+    if (R.on && isPlaying()) await stopRecord();
     engine.setParam(8, isPlaying() ? 0 : 1, false);
   }
 
@@ -507,17 +967,53 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     heads.innerHTML = '';
     P.tracks.forEach((t) => {
       const row = document.createElement('div');
-      row.className = 'arr-head';
+      row.className = 'arr-head' + (t.eid === S.selTrack ? ' is-selected' : '');
       row.dataset.track = String(t.eid);
+      row.dataset.inst = instType(t);
       row.style.height = ARR_LANE + 'px';
       row.style.setProperty('--trk', t.color);
       const name = document.createElement('button');
       name.type = 'button';
       name.className = 'arr-head-name';
-      name.innerHTML = `<span class="arr-kind">${ARR_KIND_ICON[t.kind]}</span><span class="arr-name-txt"></span><span class="arr-meter"><i></i></span>`;
+      name.innerHTML = `<span class="arr-name-txt"></span><span class="arr-meter"><i></i></span>`;
       name.querySelector('.arr-name-txt').textContent = t.name;
       name.setAttribute('aria-label', t.name + ' track menu');
-      name.addEventListener('click', () => trackMenu(t));
+      name.addEventListener('click', () => {
+        selectTrack(t);
+        trackMenu(t);
+      });
+      const top = document.createElement('div');
+      top.className = 'arr-head-top';
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'arr-inst';
+      chip.dataset.inst = instType(t);
+      chip.textContent = INST_ICON[instType(t)];
+      chip.setAttribute('aria-label', t.kind === 'audio' ? 'Audio track' : 'Instrument ' + INST_LABEL[instType(t)] + ': tap to open, hold to change');
+      let chipTimer = 0;
+      let chipLong = false;
+      chip.addEventListener('pointerdown', () => {
+        chipLong = false;
+        clearTimeout(chipTimer);
+        if (!isMidi(t)) return;
+        chipTimer = setTimeout(() => {
+          chipLong = true;
+          if (navigator.vibrate) navigator.vibrate(10);
+          selectTrack(t);
+          instrumentMenu(t);
+        }, 500);
+      });
+      const chipEnd = () => clearTimeout(chipTimer);
+      chip.addEventListener('pointerup', chipEnd);
+      chip.addEventListener('pointercancel', chipEnd);
+      chip.addEventListener('pointerleave', chipEnd);
+      chip.addEventListener('contextmenu', (e) => e.preventDefault());
+      chip.addEventListener('click', () => {
+        if (chipLong) return;
+        selectTrack(t);
+        if (isMidi(t)) openDevice(t);
+      });
+      top.append(name, chip);
       const btns = document.createElement('div');
       btns.className = 'arr-head-btns';
       const tb = (label, cls, on, fn) => {
@@ -543,6 +1039,11 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
         dirty();
         draw();
       });
+      if (isMidi(t)) {
+        const ab = tb('●', 'arr-arm', t.armed, () => setArm(t, !t.armed));
+        ab.setAttribute('aria-label', 'Arm ' + t.name + ' for recording');
+        ab.setAttribute('aria-pressed', String(!!t.armed));
+      }
       const vol = document.createElement('div');
       vol.className = 'arr-vol';
       vol.setAttribute('role', 'slider');
@@ -585,12 +1086,21 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       vol.addEventListener('pointerup', vEnd);
       vol.addEventListener('pointercancel', vEnd);
       btns.appendChild(vol);
-      row.append(name, btns);
+      row.append(top, btns);
       heads.appendChild(row);
     });
-    canvas.style.height = P.tracks.length * ARR_LANE + 'px';
+    if (S.armed) {
+      const drop = document.createElement('div');
+      drop.className = 'arr-drop-head';
+      drop.style.height = ARR_DROP + 'px';
+      drop.textContent = 'NEW TRACK';
+      heads.appendChild(drop);
+    }
+    canvas.style.height = lanesH() + 'px';
     draw();
   }
+
+  const lanesH = () => P.tracks.length * ARR_LANE + (S.armed ? ARR_DROP : 0);
 
   function trackMenu(t) {
     const box = document.createElement('div');
@@ -602,6 +1112,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     nameIn.setAttribute('aria-label', 'Track name');
     nameIn.addEventListener('change', () => {
       t.name = nameIn.value.trim() || t.name;
+      t.userNamed = true;
       renderHeads();
       dirty();
     });
@@ -658,7 +1169,12 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       });
       box.appendChild(b);
     };
-    if (t.kind === 'sampler') opt('SAMPLER…', 'arr-open-sampler', () => openSamplerSheet(samplerCtx(t)));
+    if (isMidi(t)) {
+      const type = instType(t);
+      if (type === 'sampler' || type === 'drumkit') opt('OPEN ' + INST_LABEL[type], 'arr-open-device', () => openDevice(t));
+      opt('INSTRUMENT: ' + INST_LABEL[type] + ' …', 'arr-open-inst', () => instrumentMenu(t));
+      opt(t.armed ? 'DISARM' : 'ARM FOR RECORDING', 'arr-menu-arm', () => setArm(t, !t.armed));
+    }
     if (t.kind !== 'audio') {
       opt('PLACE PIANO ROLL CLIP AT PLAYHEAD', 'arr-place-slot', () => {
         const c = dawReadClipSlot(engine);
@@ -784,7 +1300,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
         return v.toFixed(2) + ' s';
       });
       box.appendChild(warpPanel(it));
-    } else if (t && t.kind === 'synth') {
+    } else if (t) {
       const ed = document.createElement('div');
       ed.className = 'arr-menu-grid';
       const b = document.createElement('button');
@@ -794,8 +1310,9 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       b.addEventListener('click', () => {
         h.close();
         dawWriteClipSlot(engine, c);
+        selectTrack(t);
         if (goTab) goTab('seq');
-        say('The clip is in the piano roll; use PLACE PIANO ROLL CLIP on the synth track to put the edit back.');
+        say('The clip is in the piano roll; use PLACE PIANO ROLL CLIP on the track menu of ' + t.name + ' to put the edit back.');
       });
       ed.appendChild(b);
       box.appendChild(ed);
@@ -1059,7 +1576,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
 
   function draw() {
     drawRuler();
-    const hCss = Math.max(ARR_LANE, P.tracks.length * ARR_LANE);
+    const hCss = Math.max(ARR_LANE, lanesH());
     const [g, w] = fitCanvas(canvas, hCss);
     if (!g) return;
     g.fillStyle = '#141a20';
@@ -1089,9 +1606,26 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
         g.fillStyle = 'rgba(255,211,77,0.06)';
         g.fillRect(0, y, w, ARR_LANE);
       }
+      if (t.eid === S.selTrack) {
+        g.fillStyle = 'rgba(238,253,255,0.035)';
+        g.fillRect(0, y, w, ARR_LANE);
+      }
       const dim = t.mute || (anySolo && !t.solo);
       P.items.filter((it) => it.eid === t.eid).forEach((it) => drawItem(g, it, t, y, w, dim));
+      if (R.on && t.armed) drawTake(g, t, y, w);
     });
+    if (S.armed) {
+      const y = P.tracks.length * ARR_LANE;
+      g.fillStyle = 'rgba(255,211,77,0.10)';
+      g.fillRect(0, y, w, ARR_DROP);
+      g.setLineDash([6, 4]);
+      g.strokeStyle = '#ffd34d';
+      g.strokeRect(1.5, y + 2.5, w - 3, ARR_DROP - 5);
+      g.setLineDash([]);
+      g.fillStyle = '#ffd34d';
+      g.font = '12px sans-serif';
+      g.fillText('Tap here: “' + S.armed.name + '” on a new track', 10, y + ARR_DROP / 2 + 4);
+    }
     const xp = X(playTick());
     g.strokeStyle = '#eefdff';
     g.beginPath();
@@ -1099,10 +1633,35 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     g.lineTo(Math.round(xp) + 0.5, hCss);
     g.stroke();
     const st = lastState;
-    timeLbl.textContent = fmtTick(playTick()) + (st ? `  ${Math.round(st[3])}` : '');
+    timeLbl.textContent = R.on && R.state === 1 ? 'COUNT ' + Math.max(1, Math.ceil(R.left)) : fmtTick(playTick()) + (st ? `  ${Math.round(st[3])}` : '');
     playBtn.textContent = isPlaying() ? '■' : '▶';
     playBtn.classList.toggle('is-active', isPlaying());
     projName.textContent = P.name;
+  }
+
+  // Notes played so far in the running take.
+  function drawTake(g, t, y, w) {
+    if (R.state !== 2) return;
+    const x0 = X(R.start);
+    const x1 = Math.max(x0 + 2, X(playTick()));
+    if (x1 < 0 || x0 > w) return;
+    const top = y + 4;
+    const h = ARR_LANE - 8;
+    g.fillStyle = 'rgba(224,64,64,0.25)';
+    g.fillRect(x0, top, x1 - x0, h);
+    g.strokeStyle = '#e04040';
+    g.strokeRect(x0 + 0.5, top + 0.5, x1 - x0 - 1, h - 1);
+    const notes = R.pending.get(t.eid) || [];
+    if (!notes.length) return;
+    let lo = 127;
+    let hi = 0;
+    notes.forEach((n) => {
+      lo = Math.min(lo, n.pitch);
+      hi = Math.max(hi, n.pitch);
+    });
+    const nh = Math.max(2, (h - 8) / Math.max(12, hi - lo + 1));
+    g.fillStyle = '#ffb4b4';
+    notes.forEach((n) => g.fillRect(X(n.start), top + 4 + (hi - n.pitch) * nh, Math.max(2, X(n.start + n.len) - X(n.start)), nh - 1));
   }
 
   function fmtTick(t) {
@@ -1338,11 +1897,14 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     if (g0.kind !== 'press' || e.type === 'pointercancel') return;
     if (g0.it) {
       S.sel = g0.it;
+      if (g0.hit.t) selectTrack(g0.hit.t, true);
       draw();
       return;
     }
     S.sel = null;
     if (S.armed && g0.hit && g0.hit.t) placeArmed(g0.hit.t.eid, Math.max(0, snapT(T(g0.x0))));
+    else if (S.armed && !g0.hit && g0.y0 >= P.tracks.length * ARR_LANE) dropNew(Math.max(0, snapT(T(g0.x0))));
+    else if (g0.hit && g0.hit.t) selectTrack(g0.hit.t);
     else draw();
   };
   canvas.addEventListener('pointerup', endPointer);
@@ -1393,8 +1955,9 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       }
     }
     onTempo();
+    if (R.on) pollRecord();
     draw();
-    if (isPlaying() || (st && st[0] >= 0.5)) raf = requestAnimationFrame(frame);
+    if (R.on || isPlaying() || (st && st[0] >= 0.5)) raf = requestAnimationFrame(frame);
   }
   function kick() {
     if (!raf) raf = requestAnimationFrame(frame);
@@ -1416,13 +1979,15 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   // ---------- project ----------
   function serialize() {
     return {
-      v: 1,
+      v: 2,
       id: P.id,
       name: P.name,
       bpm: bpm(),
       loop: { ...P.loop },
       metro: { ...P.metro },
-      tracks: P.tracks.map((t) => ({ eid: t.eid, kind: t.kind, name: t.name, color: t.color, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, sampler: t.sampler })),
+      rec: { ...P.rec },
+      selTrack: S.selTrack,
+      tracks: P.tracks.map((t) => ({ eid: t.eid, kind: t.kind, name: t.name, userNamed: !!t.userNamed, color: t.color, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, armed: !!t.armed, inst: t.inst, stash: t.stash })),
       items: P.items.map((it) => ({ eid: it.eid, kind: it.kind, start: it.start, length: it.length, offset: it.offset, looped: it.looped, clip: it.clip })),
     };
   }
@@ -1436,6 +2001,9 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     await call('session_strip_set', [0, 3, 0]);
     P = blankProject();
     S.sel = null;
+    S.selTrack = 0;
+    R.on = false;
+    E.select(0);
   }
 
   async function load(doc) {
@@ -1453,8 +2021,11 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       }
       for (const t of doc.tracks) {
         if (t.kind === 'synth') continue;
-        const nt = await addTrack(t.kind, t);
-        if (nt) map.set(t.eid, nt.eid);
+        // Projects of the earlier format hold sampler tracks: pads become a DRUM KIT, a keyed sample a SAMPLER.
+        const nt = t.kind === 'sampler' ? await addTrack('midi', { ...t, inst: instFromLegacy(t.sampler) }) : await addTrack(t.kind, t);
+        if (!nt) continue;
+        map.set(t.eid, nt.eid);
+        if (t.armed) setArm(nt, true);
       }
       for (const it of doc.items || []) {
         if (!map.has(it.eid)) continue;
@@ -1467,6 +2038,12 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       S.bpb = P.metro.bpb;
       bpbSel.value = String(P.metro.bpb);
       applyMetro();
+      P.rec = { ...P.rec, ...(doc.rec || {}) };
+      countSel.value = String(P.rec.countIn);
+      quantSel.value = String(P.rec.quant);
+      E.recordSet(0, P.rec.countIn);
+      E.recordSet(1, P.rec.quant);
+      selectTrack(trackOf(map.get(doc.selTrack ?? 0) ?? 0) || P.tracks[0], true);
     } finally {
       restoring = false;
       renderHeads();
@@ -1561,6 +2138,15 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     addAudio,
     addTrack,
     loadKit: (t, kitId) => loadKit(t, typeof kitId === 'string' ? DAW_FACTORY_KITS.find((k) => k.id === kitId) : kitId),
+    setInstrument,
+    selectTrack,
+    setArm,
+    toggleRecord,
+    openDevice,
+    openMixer,
+    slicesToKit,
+    slicesToClip,
+    dropNew,
     placeSample,
     placeArmed,
     saveClipSlot,
