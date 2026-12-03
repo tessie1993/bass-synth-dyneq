@@ -33,6 +33,9 @@ pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
 pub mod peaks;
+pub mod midifile;
+#[cfg(test)]
+mod midifile_tests;
 pub mod onset;
 pub mod smf;
 pub mod tracks;
