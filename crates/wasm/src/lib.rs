@@ -40,6 +40,7 @@ pub struct WasmHost {
     inst_state: Vec<f32>,
     /// Track whose SYNTH the synth editor exports address (0 = the main engine).
     edit_target: usize,
+    sc_peaks: Vec<ScPeaks>,
 }
 
 /// The synth engine the editor exports address: the targeted SYNTH track's engine, else the main engine.
@@ -86,6 +87,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         session_doc: Vec::new(),
         inst_state: vec![0.0; INST_STATE_LEN],
         edit_target: 0,
+        sc_peaks: Vec::new(),
     });
     Box::into_raw(host)
 }
@@ -2986,4 +2988,533 @@ pub unsafe extern "C" fn session_input_ctl(ptr: *mut WasmHost, lane: u32, value:
 pub unsafe extern "C" fn session_midi_in(ptr: *mut WasmHost, status: u32, d1: u32, d2: u32, time_ms: f64) -> u32 {
     let _ = time_ms;
     (*ptr).engine.session.midi_in(status as u8, d1 as u8, d2 as u8) as u32
+}
+
+// ---- Render jobs: bounce and freeze stepped between audio blocks ----
+
+/// Starts a render job: `kind` 0 bounce ([start, end) ticks plus `tail_s`; `track` -1 the master
+/// mix, else that track after its inserts), 1 freeze of `track` 1..7 (`start`, `end` ignored).
+/// Renders on a private copy of the session; returns the job id (> 0) or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_job_start(ptr: *mut WasmHost, kind: u32, track: i32, start: f64, end: f64, tail_s: f64) -> i32 {
+    (*ptr).engine.job_start(kind, track, start, end, tail_s)
+}
+
+/// Renders up to `max_frames` more frames (whole 128-frame blocks); returns progress 0..1 or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_job_step(ptr: *mut WasmHost, id: u32, max_frames: u32) -> f64 {
+    (*ptr).engine.job_step(id, max_frames as usize)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_job_progress(ptr: *mut WasmHost, id: u32) -> f64 {
+    (*ptr).engine.job_progress(id)
+}
+
+/// -1 no such job, 0 rendering, 1 rendered (ready to take).
+#[no_mangle]
+pub unsafe extern "C" fn session_job_state(ptr: *mut WasmHost, id: u32) -> i32 {
+    (*ptr).engine.job_state(id)
+}
+
+/// Drops a job and its render; the session is untouched.
+#[no_mangle]
+pub unsafe extern "C" fn session_job_cancel(ptr: *mut WasmHost, id: u32) -> u32 {
+    (*ptr).engine.job_cancel(id) as u32
+}
+
+/// Commits a rendered job: a bounce becomes a new stereo pool sample, a freeze also freezes its
+/// track (one undo step). Returns the sample id, or -1 (an unfinished job is kept).
+#[no_mangle]
+pub unsafe extern "C" fn session_job_take(ptr: *mut WasmHost, id: u32) -> i32 {
+    let e = &mut (*ptr).engine;
+    if e.job_state(id) == 1 && e.job_kind(id) == bass_synth_dsp::session::jobs::JOB_FREEZE as i32 {
+        e.session.checkpoint(0, 0);
+    }
+    e.job_take(id)
+}
+
+// ---------------------------------------------------------------------------------------------
+// MIDI tools, groove pool, keys and scales, velocity deviation, audio to MIDI
+// ---------------------------------------------------------------------------------------------
+
+fn e4_notes_out(host: &mut WasmHost, notes: &[bass_synth_dsp::session::clips::Note]) -> i32 {
+    use bass_synth_dsp::session::clips::NOTE_REC;
+    use bass_synth_dsp::session::notes::note_rec;
+    let n = notes.len().min(USER_PCM_MAX / NOTE_REC);
+    for (i, x) in notes.iter().take(n).enumerate() {
+        host.ext_pcm[i * NOTE_REC..(i + 1) * NOTE_REC].copy_from_slice(&note_rec(x));
+    }
+    n as i32
+}
+
+#[no_mangle]
+pub extern "C" fn session_mtool_count() -> u32 {
+    bass_synth_dsp::session::miditools::NUM_TOOLS as u32
+}
+
+#[no_mangle]
+pub extern "C" fn session_mtool_param_count(tool: u32) -> u32 {
+    bass_synth_dsp::session::miditools::params(tool as usize).len() as u32
+}
+
+/// which 0 min, 1 max, 2 default, 3 integer (1/0); NaN for bad ids.
+#[no_mangle]
+pub extern "C" fn session_mtool_info(tool: u32, param: u32, which: u32) -> f32 {
+    let Some(p) = bass_synth_dsp::session::miditools::params(tool as usize).get(param as usize) else { return f32::NAN };
+    match which {
+        0 => p.min,
+        1 => p.max,
+        2 => p.def,
+        _ => p.int as u8 as f32,
+    }
+}
+
+/// Tool name (param < 0) or parameter name into the text buffer.
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_name(ptr: *mut WasmHost, tool: u32, param: i32) -> usize {
+    use bass_synth_dsp::session::miditools::{params, TOOL_NAMES};
+    let name = if param < 0 {
+        TOOL_NAMES.get(tool as usize).copied()
+    } else {
+        params(tool as usize).get(param as usize).map(|p| p.name)
+    };
+    match name {
+        Some(n) => write_text(&mut *ptr, n),
+        None => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_set(ptr: *mut WasmHost, tool: u32, param: u32, v: f32) -> u32 {
+    (*ptr).engine.session.e4.tools.set(tool as usize, param as usize, v) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_get(ptr: *mut WasmHost, tool: u32, param: u32) -> f32 {
+    (*ptr).engine.session.e4.tools.get(tool as usize, param as usize).unwrap_or(f32::NAN)
+}
+
+/// Custom curve (values 0..1 in ext) of SHAPE, TIME WARP or VELOCITY SHAPER.
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_curve(ptr: *mut WasmHost, tool: u32, count: u32) -> u32 {
+    let host = &mut *ptr;
+    let n = (count as usize).min(bass_synth_dsp::session::miditools::MAX_CURVE);
+    let v: Vec<f32> = host.ext_pcm[..n].to_vec();
+    host.engine.session.e4.tools.set_curve(tool as usize, &v) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_curve_get(ptr: *mut WasmHost, tool: u32) -> u32 {
+    let host = &mut *ptr;
+    let Some(c) = host.engine.session.e4.tools.curves.get(tool as usize) else { return 0 };
+    let c = c.clone();
+    host.ext_pcm[..c.len()].copy_from_slice(&c);
+    c.len() as u32
+}
+
+/// STACKS custom progression: `count` pairs (degree 1..7, 0 rest; chord type -1 diatonic / 0..16) in ext.
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_steps(ptr: *mut WasmHost, count: u32) -> u32 {
+    let host = &mut *ptr;
+    let n = (count as usize).min(bass_synth_dsp::session::miditools::MAX_STEPS) * 2;
+    let v: Vec<f32> = host.ext_pcm[..n].to_vec();
+    host.engine.session.e4.tools.set_steps(&v) as u32
+}
+
+/// Computes a tool run (ids in ext when count > 0, else the time range [t0, t1), else the whole
+/// clip) without changing the clip; writes the whole resulting note list as 8-float records.
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_preview(ptr: *mut WasmHost, clip: u32, tool: u32, count: u32, t0: f64, t1: f64, seed: u32) -> i32 {
+    let host = &mut *ptr;
+    let sel = ext_ids(host, count);
+    let n = host.engine.session.mtool_preview(clip as usize, tool as usize, &sel, t0, t1, seed);
+    if n < 0 {
+        return -1;
+    }
+    let notes = match &host.engine.session.e4.tools.preview {
+        Some(p) => p.notes.clone(),
+        None => return -1,
+    };
+    e4_notes_out(host, &notes)
+}
+
+/// 0 notes, 1 clip, 2 tool, 3 seed, 4 added, 5 removed, 6 changed, 7 valid, 8 span start, 9 span end.
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_state(ptr: *mut WasmHost, field: u32) -> f64 {
+    (*ptr).engine.session.mtool_state(field)
+}
+
+/// Writes the last preview into its clip (one undo step); ext = ids of new and changed notes.
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_apply(ptr: *mut WasmHost) -> i32 {
+    let host = &mut *ptr;
+    match host.engine.session.mtool_apply() {
+        Some(ids) => ids_out(host, &ids) as i32,
+        None => -1,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_cancel(ptr: *mut WasmHost) -> u32 {
+    (*ptr).engine.session.e4.tools.preview = None;
+    1
+}
+
+/// Preview and apply in one call; ext = the new selection.
+#[no_mangle]
+pub unsafe extern "C" fn session_mtool_run(ptr: *mut WasmHost, clip: u32, tool: u32, count: u32, t0: f64, t1: f64, seed: u32) -> i32 {
+    let host = &mut *ptr;
+    let sel = ext_ids(host, count);
+    match host.engine.session.mtool_run(clip as usize, tool as usize, &sel, t0, t1, seed) {
+        Some(ids) => ids_out(host, &ids) as i32,
+        None => -1,
+    }
+}
+
+/// Velocity deviation per note into ext, in the order of `session_midi_notes`.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_devs(ptr: *mut WasmHost, clip: u32) -> i32 {
+    let host = &mut *ptr;
+    let WasmHost { engine, ext_pcm, .. } = host;
+    let Some(c) = engine.session.mclip(clip as usize) else { return -1 };
+    let n = c.notes.len().min(USER_PCM_MAX);
+    for (o, x) in ext_pcm[..n].iter_mut().zip(&c.notes) {
+        *o = x.dev;
+    }
+    n as i32
+}
+
+/// Sets the velocity deviation (-1..1) of the ids in ext (count 0 = all notes).
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_dev_set(ptr: *mut WasmHost, clip: u32, count: u32, v: f32) -> u32 {
+    let host = &mut *ptr;
+    let sel = ext_ids(host, count);
+    host.engine.session.checkpoint(91, clip);
+    host.engine.session.midi_dev_set(clip as usize, &sel, v) as u32
+}
+
+/// Song key: 0 on, 1 root 0..11, 2 scale type.
+#[no_mangle]
+pub unsafe extern "C" fn session_scale_set(ptr: *mut WasmHost, field: u32, v: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(92, field);
+    s.scale_set(field, v) as u32
+}
+
+/// 0 on, 1 root, 2 type, 3 mask.
+#[no_mangle]
+pub unsafe extern "C" fn session_scale_get(ptr: *mut WasmHost, field: u32) -> f32 {
+    (*ptr).engine.session.scale_get(field)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_scale_name(ptr: *mut WasmHost, scale: u32) -> usize {
+    match bass_synth_dsp::session::groove::SCALE_NAMES.get(scale as usize) {
+        Some(n) => write_text(&mut *ptr, n),
+        None => 0,
+    }
+}
+
+/// Own key of a MIDI clip; root -1 = follow the song.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_scale_set(ptr: *mut WasmHost, clip: u32, root: i32, scale: i32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(93, clip);
+    s.clip_scale_set(clip as usize, root, scale) as u32
+}
+
+/// 0 effective root, 1 effective type, 2 effective mask, 3 follows the song, 4 scale on; -1 no clip.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_scale_get(ptr: *mut WasmHost, clip: u32, field: u32) -> f32 {
+    (*ptr).engine.session.clip_scale_get(clip as usize, field)
+}
+
+#[no_mangle]
+pub extern "C" fn session_groove_factory_count() -> u32 {
+    bass_synth_dsp::session::groove::factory().len() as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_factory_name(ptr: *mut WasmHost, i: u32) -> usize {
+    match bass_synth_dsp::session::groove::factory().get(i as usize) {
+        Some(g) => {
+            let n = g.name.clone();
+            write_text(&mut *ptr, &n)
+        }
+        None => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_add_factory(ptr: *mut WasmHost, i: u32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.groove_add_factory(i as usize)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_count(ptr: *mut WasmHost) -> u32 {
+    (*ptr).engine.session.e4.grooves.len() as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_name(ptr: *mut WasmHost, g: u32) -> usize {
+    let host = &mut *ptr;
+    let Some(n) = host.engine.session.e4.grooves.get(g as usize).map(|x| x.name.clone()) else { return 0 };
+    write_text(host, &n)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_name_set(ptr: *mut WasmHost, g: u32, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let Some(name) = text_in(host, len) else { return 0 };
+    if (g as usize) >= host.engine.session.e4.grooves.len() {
+        return 0;
+    }
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.e4.grooves[g as usize].name = bass_synth_dsp::session::clips::clip_name(&name);
+    1
+}
+
+/// 0 base, 1 quantize, 2 timing, 3 random, 4 velocity (5 slots, 6 clips using it, 7 length: read only).
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_set(ptr: *mut WasmHost, g: u32, field: u32, v: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(90, g.wrapping_mul(16).wrapping_add(field));
+    s.groove_set(g as usize, field, v) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_get(ptr: *mut WasmHost, g: u32, field: u32) -> f32 {
+    (*ptr).engine.session.groove_get(g as usize, field)
+}
+
+/// Timing offset (ticks) and velocity accent per slot into ext; returns the slot count.
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_points(ptr: *mut WasmHost, g: u32) -> u32 {
+    let host = &mut *ptr;
+    let WasmHost { engine, ext_pcm, .. } = host;
+    let Some(gr) = engine.session.e4.grooves.get(g as usize) else { return 0 };
+    let n = gr.slots().min(USER_PCM_MAX / 2);
+    for i in 0..n {
+        ext_pcm[i * 2] = gr.offs[i];
+        ext_pcm[i * 2 + 1] = gr.accents[i];
+    }
+    n as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_remove(ptr: *mut WasmHost, g: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.groove_remove(g as usize) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_extract(ptr: *mut WasmHost, clip: u32, base: u32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.groove_extract_midi(clip as usize, base.min(5) as u8)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_extract_audio(ptr: *mut WasmHost, clip: u32, base: u32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.groove_extract_audio(clip as usize, base.min(5) as u8)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_groove_set(ptr: *mut WasmHost, clip: u32, g: i32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(94, clip);
+    s.clip_groove_set(clip as usize, g) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_groove_get(ptr: *mut WasmHost, clip: u32) -> i32 {
+    (*ptr).engine.session.clip_groove_get(clip as usize)
+}
+
+/// Writes the clip's groove into its notes and clears it; returns the notes changed.
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_commit(ptr: *mut WasmHost, clip: u32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.groove_commit(clip as usize)
+}
+
+/// Global groove amount 0..1.3.
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_amount_set(ptr: *mut WasmHost, v: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(95, 0);
+    s.groove_amount_set(v);
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_groove_amount(ptr: *mut WasmHost) -> f32 {
+    (*ptr).engine.session.e4.amount
+}
+
+/// Starts audio to MIDI on pool sample `sample`, frames [f0, f1) (f1 <= f0: whole), mode 0 drums,
+/// 1 melody, 2 harmony; bpm 0 = session tempo.
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_start(ptr: *mut WasmHost, sample: i32, mode: u32, f0: f64, f1: f64, bpm: f64) -> u32 {
+    (*ptr).engine.session.a2m_start(sample, mode.min(255) as u8, f0, f1, bpm) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_start_clip(ptr: *mut WasmHost, clip: u32, mode: u32) -> u32 {
+    (*ptr).engine.session.a2m_start_clip(clip as usize, mode.min(255) as u8) as u32
+}
+
+/// Analyses up to `budget` frames; progress 0..1, -1 without a job.
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_step(ptr: *mut WasmHost, budget: u32) -> f32 {
+    (*ptr).engine.session.a2m_step(budget.max(1) as usize)
+}
+
+/// 0 state, 1 progress, 2 notes, 3 length ticks, 4 mode.
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_state(ptr: *mut WasmHost, field: u32) -> f64 {
+    (*ptr).engine.session.a2m_state(field)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_notes(ptr: *mut WasmHost) -> i32 {
+    let host = &mut *ptr;
+    let notes = host.engine.session.e4.a2m.result.clone();
+    e4_notes_out(host, &notes)
+}
+
+/// Places the result as a new clip (track -1 = new MIDI track) at `start` ticks (NaN = default);
+/// ext[0] = the track used. One undo step.
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_place(ptr: *mut WasmHost, track: i32, start: f64) -> i32 {
+    let host = &mut *ptr;
+    let (pid, t) = host.engine.session.a2m_place(track, start);
+    host.ext_pcm[0] = t as f32;
+    pid
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_cancel(ptr: *mut WasmHost) -> u32 {
+    (*ptr).engine.session.e4.a2m.cancel();
+    1
+}
+
+// ---- SoundCraft ports ----
+
+struct ScPeaks {
+    id: i32,
+    frames: usize,
+    ch: [bass_synth_dsp::session::peaks::Peaks; 2],
+}
+
+unsafe fn sc_peaks_get(host: &mut WasmHost, id: i32, rebuild: bool) -> Option<usize> {
+    use bass_synth_dsp::session::peaks::Peaks;
+    let s = host.engine.session.pool.get(id)?;
+    let frames = s.frames();
+    let i = host.sc_peaks.iter().position(|p| p.id == id);
+    if let Some(i) = i {
+        if !rebuild && host.sc_peaks[i].frames == frames {
+            return Some(i);
+        }
+    }
+    let ch = [Peaks::build(&s.ch[0]), if s.stereo { Peaks::build(&s.ch[1]) } else { Peaks::default() }];
+    let e = ScPeaks { id, frames, ch };
+    Some(match i {
+        Some(i) => {
+            host.sc_peaks[i] = e;
+            i
+        }
+        None => {
+            if host.sc_peaks.len() >= 64 {
+                host.sc_peaks.remove(0);
+            }
+            host.sc_peaks.push(e);
+            host.sc_peaks.len() - 1
+        }
+    })
+}
+
+/// Builds (or rebuilds after the sample's data changed) the waveform overview of pool sample `id`; 1/0.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_build(ptr: *mut WasmHost, id: i32) -> u32 {
+    sc_peaks_get(&mut *ptr, id, true).is_some() as u32
+}
+
+/// Waveform columns of pool sample `id`, channel `ch` (2 = both channels merged): column c covers
+/// frames [start + c * step, start + (c + 1) * step] (fractional). Writes min, max, rms per column
+/// into ext PCM (0, 0, 0 outside the data); returns the columns written. Builds the overview on first use.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_spans(ptr: *mut WasmHost, id: i32, ch: u32, start: f64, step: f64, cols: u32) -> u32 {
+    let host = &mut *ptr;
+    let Some(i) = sc_peaks_get(host, id, false) else { return 0 };
+    let Some(s) = host.engine.session.pool.get(id) else { return 0 };
+    let n = (cols as usize).min(USER_PCM_MAX / 3);
+    let chans: &[usize] = match (ch, s.stereo) {
+        (2, true) => &[0, 1],
+        (1, true) => &[1],
+        _ => &[0],
+    };
+    for c in 0..n {
+        let (mut lo, mut hi, mut rms, mut any) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32, false);
+        for &k in chans {
+            let p = &host.sc_peaks[i].ch[k];
+            if let Some((a, b)) = p.span(&s.ch[k], start, step, 0.0, c) {
+                lo = lo.min(a);
+                hi = hi.max(b);
+                any = true;
+                rms = rms.max(p.rms_span(&s.ch[k], start, step, 0.0, c).unwrap_or(0.0));
+            }
+        }
+        let o = &mut host.ext_pcm[c * 3..c * 3 + 3];
+        if any {
+            o.copy_from_slice(&[lo, hi, rms]);
+        } else {
+            o.copy_from_slice(&[0.0, 0.0, 0.0]);
+        }
+    }
+    n as u32
+}
+
+/// Exact (min, max) of pool sample `id` channel `ch` over frames [f0, f1): field 0 min, 1 max, 2 rms.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_range(ptr: *mut WasmHost, id: i32, ch: u32, f0: f64, f1: f64, field: u32) -> f32 {
+    let host = &mut *ptr;
+    let Some(i) = sc_peaks_get(host, id, false) else { return 0.0 };
+    let Some(s) = host.engine.session.pool.get(id) else { return 0.0 };
+    let k = if ch == 1 && s.stereo { 1 } else { 0 };
+    let (a, b) = (f0.max(0.0) as usize, f1.max(0.0) as usize);
+    let p = &host.sc_peaks[i].ch[k];
+    match field {
+        0 => p.minmax(&s.ch[k], a, b).0,
+        1 => p.minmax(&s.ch[k], a, b).1,
+        _ => p.rms(&s.ch[k], a, b),
+    }
+}
+
+/// New pool sample holding pool sample `id` converted to `rate` Hz (windowed sinc); returns its id or -1.
+/// Runs the whole conversion in this call (off the audio path use only, e.g. before export).
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_resample(ptr: *mut WasmHost, id: i32, rate: u32) -> i32 {
+    use bass_synth_dsp::session::resample::resample;
+    let pool = &mut (*ptr).engine.session.pool;
+    let Some(s) = pool.get(id) else { return -1 };
+    let from = s.rate.round().max(0.0) as u32;
+    let chans: Vec<&[f32]> = if s.stereo { vec![&s.ch[0], &s.ch[1]] } else { vec![&s.ch[0]] };
+    let out = resample(&chans, from, rate);
+    let frames = out[0].len();
+    let n = pool.alloc(frames, out.len(), rate as f32);
+    if n < 0 {
+        return -1;
+    }
+    for (c, d) in out.iter().enumerate() {
+        pool.write(n as usize, c, 0, d);
+    }
+    n
 }
