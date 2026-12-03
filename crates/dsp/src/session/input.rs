@@ -158,7 +158,7 @@ impl Session {
         let Some(t) = tracks.get_mut(track).filter(|t| t.used && t.is_midi()) else { return false };
         let mut sink = Sink { ev: events, n_ev: n_events, to_synth: false, bpm };
         let e = NoteEvent { on: vel > 0.0, note: note & 0x7F, vel: vel.clamp(0.0, 1.0) };
-        Self::emit(t, &mut sink, pool, e);
+        Self::emit_inst(t, &mut sink, pool, e);
         true
     }
 

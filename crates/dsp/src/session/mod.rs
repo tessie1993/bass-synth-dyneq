@@ -7,6 +7,9 @@ pub mod input;
 pub mod inst_drumkit;
 pub mod inst_ops;
 pub mod inst_sampler;
+pub mod midifx;
+#[cfg(test)]
+mod midifx_tests;
 #[cfg(test)]
 mod input_tests;
 #[cfg(test)]
@@ -183,6 +186,8 @@ pub struct Track {
     sr: f32,
     /// Random state of the per-note chance.
     rng: u32,
+    /// MIDI effects in front of the instrument.
+    pub mfx: midifx::MidiFxChain,
 }
 
 impl Track {
@@ -211,6 +216,7 @@ impl Track {
             play: AudioPlay { placement: NONE, anchor_tick: 0.0, anchor_src: 0.0, beats: clips::BeatsState::default() },
             peak: [0.0; 2],
             rng: 0x2545_F491,
+            mfx: midifx::MidiFxChain::new(),
         }
     }
 
@@ -240,6 +246,8 @@ impl Track {
         self.synth_quiet = 0;
         self.patch = None;
         self.frozen = None;
+        self.mfx.clear();
+        self.mfx.forget();
         if kind == TrackKind::Audio && self.stretch.is_none() {
             self.stretch = Some(Box::new(stretch::Stretcher::new(self.sr)));
         }
@@ -525,6 +533,7 @@ impl Session {
             || self.preview.active()
             || self.metronome.ringing()
             || self.n_input > 0
+            || self.tracks[0].mfx.busy()
             || self.rec.state != input::REC_OFF
             || self.tracks[1..].iter().any(|t| t.used)
             || !self.tracks[0].strip.is_unity()
@@ -678,6 +687,7 @@ impl Session {
             return 1;
         }
         t.inst_panic();
+        t.mfx.forget();
         t.n_active = 0;
         t.synth = None;
         t.patch = None;
@@ -727,6 +737,8 @@ impl Session {
         t.placements.clear();
         t.n_active = 0;
         t.inst_panic();
+        t.mfx.clear();
+        t.mfx.forget();
         t.synth = None;
         t.smp = None;
         t.kit = None;
@@ -918,8 +930,14 @@ impl Session {
 
     // ---- audio path ----
 
-    /// Sends a note event to the track's instrument (track 0: to the main engine's event list).
+    /// Sends a note event through the track's MIDI effects to its instrument.
+    #[inline]
     fn emit(t: &mut Track, sink: &mut Sink, pool: &SamplePool, e: NoteEvent) {
+        Self::emit_fx(t, sink, pool, e);
+    }
+
+    /// Sends a note event to the track's instrument (track 0: to the main engine's event list).
+    fn emit_inst(t: &mut Track, sink: &mut Sink, pool: &SamplePool, e: NoteEvent) {
         if sink.to_synth {
             if *sink.n_ev < MAX_EVENTS {
                 sink.ev[*sink.n_ev] = e;
@@ -1257,6 +1275,7 @@ impl Session {
             }
             self.bpm = bpm;
         }
+        self.midifx_tick();
         if self.rec.state == input::REC_COUNT_IN {
             self.tick_count_in();
         }
@@ -1271,6 +1290,7 @@ impl Session {
             for (ti, t) in tracks.iter_mut().enumerate() {
                 let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 && t.inst == InstKind::Synth, bpm: bpm as f32 };
                 Self::release_all(t, &mut sink, pool, sr);
+                Self::midifx_flush_now(t, &mut sink, pool);
                 t.inst_all_off();
                 t.play.placement = NONE;
             }
