@@ -224,7 +224,7 @@
 .kb-dock-bar { display: none; }
 
 @media (max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
-  :root { --kb-keys-h: 124px; }
+  :root { --kb-keys-h: 96px; }
   .app-shell { padding-bottom: calc(var(--dock-h) + var(--nav-h)); }
   .keyboard-dock {
     position: fixed;
@@ -348,6 +348,18 @@
 /* == KEYBOARD-DOCK end == */
 
 /* == SYNTH-CARDS begin == */
+.card-sentinel { display: none; }
+@media (max-width: 599.98px), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
+  .card-flat.is-collapsed > :not(.card-head-toggle):not(.card-sentinel) { display: none !important; }
+  .card-flat > .card-head-toggle { display: flex; align-items: center; gap: 8px; min-height: 44px; flex-wrap: nowrap; }
+  .card-flat > .card-head-toggle > .s2-panel-title { flex: 0 0 auto; }
+  .card-flat > .card-head-toggle > .card-chevron { margin-left: auto; margin-right: 6px; }
+  .card-flat > .card-head-toggle > .card-summary + .card-chevron { margin-left: 8px; }
+  .card-flat.is-collapsed > .card-head-toggle select { display: none; }
+  .s2-gl-pane > .s2-gl-title.card-head-toggle .card-chevron { margin-left: auto; }
+  .s2-gl-pane > .s2-gl-title.card-head-toggle { display: flex; align-items: center; min-height: 44px; padding: 0 10px; }
+  .s2-panel, .sq-root, .tl-root, .s2-gl-pane { scroll-margin-top: 44px; }
+}
 /* == SYNTH-CARDS end == */
 
 /* == PAGES begin == */

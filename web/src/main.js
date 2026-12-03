@@ -6,7 +6,7 @@ import { BassSynthAudioEngine } from './audio-engine.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
-import { makeCollapsible, cardStore, openSheet, setGroupExclusive } from './ui-shell.js';
+import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
   const headerEl = document.getElementById('app-header');
@@ -638,12 +638,15 @@ function bootstrapBassSynthApp() {
 
       setView(currentView);
       syncHeaderControls();
+      mountCardsWhenPhone(() => decoratePhoneCards(synthPane));
 
       engine.on('preset', () => {
         syncHeaderControls();
+        refreshCardSummaries();
       });
       engine.on('refresh', () => {
         syncHeaderControls();
+        refreshCardSummaries();
       });
       engine.on('status', (st) => {
         syncHeaderStatus(st);
