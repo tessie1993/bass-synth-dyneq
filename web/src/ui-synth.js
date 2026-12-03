@@ -14,6 +14,7 @@ import {
   SUB_SHAPE_NAMES,
   NOISE_TYPE_NAMES,
   FILTER_TYPE_NAMES,
+  STEAL_PRIORITY_NAMES,
   LFO_MODE_NAMES,
   LFO_SHAPE_NAMES,
   LFO_TRIG_NAMES,
@@ -802,7 +803,9 @@ export function mountSynthUi(container, engine) {
   subTitle.className = 's2-panel-title';
   subTitle.textContent = 'SUB';
   subHead.appendChild(subTitle);
-  subHead.appendChild(makeToggle(PARAM_ID.SUB_DIRECT_OUT, 'DIRECT', 'is-cyan'));
+  const subRouteSel = makeSelect(PARAM_ID.SUB_ROUTE, OSC_ROUTE_NAMES, 's2-route-sel');
+  subRouteSel.setAttribute('aria-label', 'Sub routing');
+  subHead.appendChild(subRouteSel);
   subCard.appendChild(subHead);
 
   const subBody = document.createElement('div');
@@ -1433,29 +1436,28 @@ export function mountSynthUi(container, engine) {
       const ratio = hz / Math.max(20, cutoff);
       let respDb = 0;
 
-      if (kind <= 3) {
-        // LP 12 / 24
-        const order = kind === 1 || kind === 3 ? 4 : 2;
-        const lp = 1 / Math.sqrt(1 + Math.pow(ratio, order * 2));
+      const lpOrder = { 0: 2, 1: 4, 2: 2, 3: 4, 20: 1, 21: 3, 22: 1, 23: 3 }[kind];
+      const hpOrder = { 4: 2, 12: 4, 24: 1, 25: 3 }[kind];
+      if (lpOrder) {
+        const lp = 1 / Math.sqrt(1 + Math.pow(ratio, lpOrder * 2));
         const peak = res * 18 * Math.exp(-Math.pow((t - cxNorm) * 18, 2));
         respDb = 20 * Math.log10(Math.max(0.01, lp)) + peak;
-      } else if (kind === 4) {
-        // HP 12
-        const hp = (ratio * ratio) / Math.sqrt(1 + Math.pow(ratio, 4));
+      } else if (hpOrder) {
+        const hp = Math.pow(ratio, hpOrder) / Math.sqrt(1 + Math.pow(ratio, hpOrder * 2));
         const peak = res * 16 * Math.exp(-Math.pow((t - cxNorm) * 18, 2));
         respDb = 20 * Math.log10(Math.max(0.01, hp)) + peak;
       } else if (kind === 5) {
         // BP 12
         const dist = Math.abs(t - cxNorm) * (5 + res * 14);
         respDb = -18 * Math.min(1.6, dist * dist) + res * 8;
-      } else if (kind === 6) {
-        // Notch
+      } else if (kind === 6 || kind === 26) {
+        // Notch 12 / 24
         const dist = Math.abs(t - cxNorm) * (10 + res * 16);
-        respDb = -24 * Math.exp(-dist * dist);
-      } else if (kind === 7) {
-        // Peak
+        respDb = (kind === 26 ? -36 : -24) * Math.exp(-dist * dist);
+      } else if (kind === 7 || kind === 27) {
+        // Peak 12 / 24
         const dist = (t - cxNorm) * (7 + res * 12);
-        respDb = (6 + res * 14) * Math.exp(-dist * dist);
+        respDb = (kind === 27 ? 2 : 1) * (6 + res * 14) * Math.exp(-dist * dist);
       } else if (kind === 8 || kind === 9) {
         // Comb +/-
         const combs = Math.cos(ratio * Math.PI * (kind === 8 ? 2 : 1.5));
@@ -1628,6 +1630,9 @@ export function mountSynthUi(container, engine) {
     mountParamKnob(row, envParam(e, 4), { label: 'REL', size: 42, color: '#2ba6e1' });
     mountParamKnob(row, envParam(e, 5), { label: 'DELAY', size: 42, color: '#2ba6e1' });
     mountParamKnob(row, envParam(e, 6), { label: 'CURVE', size: 42, color: '#2ba6e1' });
+    mountParamKnob(row, PARAM_ID.ENV_STAGE_CURVE_BASE + e * 3, { label: 'A CRV', size: 34, color: '#8bcaf3' });
+    mountParamKnob(row, PARAM_ID.ENV_STAGE_CURVE_BASE + e * 3 + 1, { label: 'D CRV', size: 34, color: '#8bcaf3' });
+    mountParamKnob(row, PARAM_ID.ENV_STAGE_CURVE_BASE + e * 3 + 2, { label: 'R CRV', size: 34, color: '#8bcaf3' });
     row.appendChild(makeToggle(envParam(e, 7), 'LOOP', 'is-cyan'));
     const legInv = makeToggle(PARAM_ID.ENV_LEGATO_INV_BASE + e, 'LEG INV', 'is-cyan');
     legInv.title = 'Legato Inverted: this envelope does the opposite of the LEGATO switch on overlapping notes';
@@ -1664,7 +1669,8 @@ export function mountSynthUi(container, engine) {
     const dly = engine.getParam(envParam(activeEnvIdx, 5));
     const curve = engine.getParam(envParam(activeEnvIdx, 6));
     const looping = engine.getParam(envParam(activeEnvIdx, 7)) >= 0.5;
-    const shapePow = Math.pow(4, -curve);
+    const stageCurve = (k) =>
+      Math.max(-1, Math.min(1, curve + engine.getParam(PARAM_ID.ENV_STAGE_CURVE_BASE + activeEnvIdx * 3 + k)));
 
     const normTime = (ms, maxMs) => Math.sqrt(Math.max(0, ms) / maxMs);
     const segA = 0.04 + normTime(atk, 5000) * 0.25;
@@ -1690,18 +1696,20 @@ export function mountSynthUi(container, engine) {
     ctx.beginPath();
     ctx.moveTo(x0, yBot);
     ctx.lineTo(xDly, yBot);
-    const seg = (xa, xb, ya, yb, rising) => {
+    // Same stage shapes as the engine: a rising power curve, falling stages land exactly on their target
+    const seg = (xa, xb, ya, yb, stage) => {
+      const pw = Math.pow(4, -stageCurve(stage));
       for (let i = 1; i <= 24; i++) {
         const t = i / 24;
-        const n = rising ? Math.pow(t, shapePow) : 1 - Math.pow(Math.exp(-5 * t) * (1 - t) + 0, shapePow);
+        const n = stage === 0 ? Math.pow(t, pw) : 1 - Math.pow(1 - t, 3 * pw);
         ctx.lineTo(xa + (xb - xa) * t, ya + (yb - ya) * n);
       }
     };
-    seg(xDly, xA, yBot, yTop, true);
+    seg(xDly, xA, yBot, yTop, 0);
     ctx.lineTo(xH, yTop);
-    seg(xH, xD, yTop, ySus, false);
+    seg(xH, xD, yTop, ySus, 1);
     ctx.lineTo(xS, ySus);
-    seg(xS, xR, ySus, yBot, false);
+    seg(xS, xR, ySus, yBot, 2);
     if (looping) {
       ctx.save();
       ctx.fillStyle = 'rgba(238, 253, 255, 0.6)';
@@ -2440,6 +2448,12 @@ export function mountSynthUi(container, engine) {
   glPref(glVoicing, PARAM_ID.LEGATO, 'LEGATO');
   glPref(glVoicing, PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS');
   mountParamFader(glVoicing, PARAM_ID.GLIDE_MS, { label: 'PORTA', color: '#2ba6e1' });
+  mountParamFader(glVoicing, PARAM_ID.POLY, { label: 'POLY', color: '#2ba6e1' });
+  mountParamFader(glVoicing, PARAM_ID.VELO_AMP, { label: 'VELO > AMP', color: '#2ba6e1' });
+  glPref(glVoicing, PARAM_ID.LIMIT_SAME_NOTE, 'LIMIT SAME NOTE POLY TO 1');
+  const glStealSel = makeSelect(PARAM_ID.STEAL_PRIORITY, STEAL_PRIORITY_NAMES, 's2-full-sel');
+  glStealSel.setAttribute('aria-label', 'Voice steal priority');
+  glField(glVoicing, 'STEAL PRIORITY', glStealSel);
 
   // TUNING mirrors the keyboard dock (TRANSPOSE / KEY / SCALE)
   const glTuning = glPane('TUNING', 'tuning');
@@ -2797,7 +2811,7 @@ export function mountSynthUi(container, engine) {
     const st = mixRow(mixSrcCol, 'SUB', PARAM_ID.SUB_ENABLED);
     mountParamFader(st.faders, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', color: '#75c240' });
     mountParamFader(st.faders, PARAM_ID.SUB_PAN, { label: 'PAN', color: '#2ba6e1' });
-    st.tail.appendChild(makeToggle(PARAM_ID.SUB_DIRECT_OUT, 'DIRECT OUT', 'is-cyan'));
+    st.tail.appendChild(mixRoute(PARAM_ID.SUB_ROUTE, 'SUB'));
   }
   for (let o = 0; o < 3; o++) {
     const name = ['OSC A', 'OSC B', 'OSC C'][o];

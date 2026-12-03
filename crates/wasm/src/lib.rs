@@ -174,12 +174,20 @@ pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
     host.engine.write_telemetry(&mut host.telemetry);
 }
 
+/// Serum's Init preset.
+#[no_mangle]
+pub unsafe extern "C" fn engine_init_patch(ptr: *mut WasmHost) {
+    let host = &mut *ptr;
+    host.engine.init_patch();
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
 /// MAutoDynamicEq Auto-EQ & Utility actions:
 /// 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES,
 /// 3 = Toggle Analyze Source, 4 = Toggle Analyze Target,
 /// 5 = Swap Source & Target, 6 = Reset Analysis,
 /// 7 = Swap Band Gains, 8 = Invert Band Gains, 9 = Reset EQ Bands,
-/// 10..15 = Load Source Reference Profile (0..4)
+/// 10..14 = Load Source Reference Profile (0..4)
 #[no_mangle]
 pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
     let host = &mut *ptr;

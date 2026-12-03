@@ -99,6 +99,12 @@ export const PARAM_ID = Object.freeze({
   SUB_LEVEL: 163,
   SUB_PAN: 164,
   SUB_DIRECT_OUT: 165,
+  VELO_AMP: 2400,
+  POLY: 2401,
+  LIMIT_SAME_NOTE: 2402,
+  STEAL_PRIORITY: 2403,
+  SUB_ROUTE: 2404,
+  ENV_STAGE_CURVE_BASE: 2410,
 
   // NOISE (170..175)
   NOISE_ENABLED: 170,
@@ -529,7 +535,17 @@ export const FILTER_TYPE_NAMES = Object.freeze([
   'Sample & Hold',
   'Resonator',
   'Scream',
+  'MG Low 6',
+  'MG Low 18',
+  'SVF LP 6',
+  'SVF LP 18',
+  'SVF HP 6',
+  'SVF HP 18',
+  'SVF Notch 24',
+  'SVF Peak 24',
 ]);
+
+export const STEAL_PRIORITY_NAMES = Object.freeze(['Newest', 'Oldest', 'Highest', 'Lowest', 'Velocity']);
 
 export const LFO_MODE_NAMES = Object.freeze([
   'Normal',
@@ -855,6 +871,16 @@ export const PARAM_META = (function buildParamMeta() {
   for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
   for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
   for (let s = 0; s < 32; s++) def(1820 + s, `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
+  def(2400, 'Velocity > Amp', 0, 1, 0, 0.01, '%', false, 'float');
+  def(2401, 'Polyphony', 1, 16, 8, 1, '', false, 'int');
+  def(2402, 'Limit Same Note Poly', 0, 1, 0, 1, '', false, 'bool');
+  def(2403, 'Voice Steal Priority', 0, 4, 0, 1, '', false, 'enum');
+  def(2404, 'Sub Route', 0, 5, 3, 1, '', false, 'enum');
+  for (let e = 0; e < 4; e++) {
+    def(2410 + e * 3, `ENV ${e + 1} Attack Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(2411 + e * 3, `ENV ${e + 1} Decay Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(2412 + e * 3, `ENV ${e + 1} Release Curve`, -1, 1, 0, 0.01, '', false, 'float');
+  }
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
@@ -913,7 +939,7 @@ export const PARAM_META = (function buildParamMeta() {
     const b = 180 + f * 10;
     const lbl = `Filter ${f + 1}`;
     def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${lbl} Type`, 0, 19, 1, 1, '', false, 'enum');
+    def(b + 1, `${lbl} Type`, 0, 27, 1, 1, '', false, 'enum');
     def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
     def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
     def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
