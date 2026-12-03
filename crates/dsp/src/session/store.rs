@@ -545,11 +545,13 @@ fn get_midi(r: &mut R) -> Option<MidiClip> {
         let vel = r.f32()?.clamp(0.0, 1.0);
         let mute = r.b()?;
         if start >= 0.0 && len > 0.0 {
-            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0 });
+            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0, rel: 0.5, id: 0 });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-    Some(MidiClip { notes, length, looped, ..Default::default() })
+    let mut c = MidiClip { notes, length, looped, ..Default::default() };
+    c.assign_ids();
+    Some(c)
 }
 
 fn put_audio(w: &mut W, c: &AudioClip) {
@@ -1219,7 +1221,7 @@ impl Session {
                 InstDoc::Sampler(_) | InstDoc::LegacyKeyed(_) => InstKind::Sampler,
                 InstDoc::Kit(_) => InstKind::DrumKit,
             };
-            if ti > 0 && t.inst != want {
+            if t.inst != want {
                 t.inst_panic();
                 t.n_active = 0;
                 t.synth = None;
