@@ -8,7 +8,7 @@ const PATCH_MAGIC_V3: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 36] = [
+const PARAM_RANGES: [(u32, u32); 37] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -45,6 +45,7 @@ const PARAM_RANGES: [(u32, u32); 36] = [
     (2600, 2823),
     (1852, 1852),
     (3000, 3319),
+    (3500, 3535),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -87,6 +88,7 @@ impl BassSynthEngine {
         self.reset_lfo_graphs();
         self.fx_params.reset_x2();
         self.fx.sc.reset_params();
+        self.arp_params.lane = crate::arp::ArpLane::default();
         for slot in &mut self.mod_slots[32..] {
             *slot = crate::modulation::ModSlot::default();
         }
