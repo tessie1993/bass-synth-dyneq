@@ -744,7 +744,7 @@ impl LfoState {
             }
             LfoMode::ChaosLorenz => {
                 // True Lorenz attractor (sigma=10, rho=28, beta=8/3)
-                let step = (dt * rate * 0.35).clamp(0.0001, 0.012);
+                let step = (dt * rate * 0.35).min(0.012);
                 let sigma = 10.0_f32;
                 let rho = 28.0_f32;
                 let beta = 8.0 / 3.0_f32;
@@ -764,7 +764,7 @@ impl LfoState {
                 self.x_vis.clamp(0.0, 1.0)
             }
             LfoMode::ChaosRossler => {
-                let step = (dt * rate * 2.4).clamp(0.0001, 0.03);
+                let step = (dt * rate * 2.4).min(0.03);
                 if self.cx.abs() + self.cy.abs() < 1.0 {
                     self.cx = 4.0;
                     self.cy = -4.0;
@@ -1227,6 +1227,29 @@ mod lfo_tests {
         st.note_on(&p);
         let first = st.tick(&p, 120.0, DT, 1.0, &mut rng);
         assert!(first > 0.95, "smoothing must not drag the restart from the old value: {first}");
+    }
+
+    #[test]
+    fn chaos_speed_follows_the_rate_at_audio_rate_ticks() {
+        let travel = |mode: LfoMode, rate: f32| {
+            let p = LfoParams { mode, ..hz(0, rate) };
+            let mut st = LfoState::default();
+            let mut rng = Rng::new(5);
+            st.note_on(&p);
+            let dt = 1.0 / 48_000.0;
+            let mut last = st.tick(&p, 120.0, dt, 1.0, &mut rng);
+            let mut path = 0.0;
+            for _ in 0..96_000 {
+                let v = st.tick(&p, 120.0, dt, 1.0, &mut rng);
+                path += (v - last).abs();
+                last = v;
+            }
+            path
+        };
+        for mode in [LfoMode::ChaosLorenz, LfoMode::ChaosRossler] {
+            let (slow, fast) = (travel(mode, 0.25), travel(mode, 2.0));
+            assert!(fast > 3.0 * slow, "{mode:?}: 8x the rate must move much faster: {slow} vs {fast}");
+        }
     }
 
     #[test]
