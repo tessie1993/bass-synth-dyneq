@@ -12,6 +12,7 @@ mod fx_tests;
 mod tests;
 
 use crate::sidechain::NUM_TRACK_TAPS;
+use crate::BassSynthEngine;
 use clips::{AudioClip, MidiClip};
 use fxchain::FxChain;
 use pool::SamplePool;
@@ -29,6 +30,9 @@ pub const MAX_EVENTS: usize = 2 * MAX_ACTIVE + 32;
 const MAX_ACTIVE: usize = 64;
 const EPS: f64 = 1e-6;
 const NONE: u32 = u32::MAX;
+/// Extra synth tracks: at most this many besides track 0; asleep after this long without sound.
+pub const MAX_EXTRA_SYNTHS: usize = 3;
+const SYNTH_SLEEP_S: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrackKind {
@@ -87,6 +91,11 @@ pub struct Track {
     peak: [f32; 2],
     pub fx: FxChain,
     dry: [f32; 2],
+    /// Own synth engine of an extra synth track (voice path and its patch's FX rack).
+    pub synth: Option<Box<BassSynthEngine>>,
+    synth_quiet: u32,
+    /// Cached patch text of `synth`, dropped on every edit.
+    patch: Option<std::sync::Arc<str>>,
 }
 
 impl Track {
@@ -94,6 +103,9 @@ impl Track {
         Self {
             fx: FxChain::new(sr),
             dry: [0.0; 2],
+            synth: None,
+            synth_quiet: 0,
+            patch: None,
             used: false,
             kind: TrackKind::Audio,
             strip: Strip::default(),
@@ -119,6 +131,11 @@ impl Track {
         self.peak = [0.0; 2];
         self.fx.clear();
         self.dry = [0.0; 2];
+        if kind != TrackKind::Synth {
+            self.synth = None;
+        }
+        self.synth_quiet = 0;
+        self.patch = None;
     }
 
     fn sort(&mut self) {
@@ -332,17 +349,44 @@ impl Session {
 
     // ---- tracks ----
 
+    /// Adds a track; a synth track allocates its own engine here (at most `MAX_EXTRA_SYNTHS`).
     pub fn add_track(&mut self, kind: TrackKind) -> i32 {
-        if kind == TrackKind::Synth {
+        if kind == TrackKind::Synth && self.tracks[1..].iter().filter(|t| t.used && t.kind == TrackKind::Synth).count() >= MAX_EXTRA_SYNTHS {
             return -1;
         }
         match self.tracks.iter().position(|t| !t.used) {
             Some(i) => {
-                self.tracks[i].reset(kind);
+                let t = &mut self.tracks[i];
+                t.reset(kind);
+                if kind == TrackKind::Synth && t.synth.is_none() {
+                    let mut e = Box::new(BassSynthEngine::new(self.sr));
+                    e.voice_only = true;
+                    t.synth = Some(e);
+                }
+                if let Some(e) = &mut t.synth {
+                    e.all_notes_off();
+                }
                 i as i32
             }
             None => -1,
         }
+    }
+
+    /// Marks an extra synth track's patch as changed (for save and undo).
+    pub fn synth_edited(&mut self, track: usize) {
+        if let Some(t) = self.tracks.get_mut(track) {
+            t.patch = None;
+        }
+    }
+
+    /// The engine of an extra synth track.
+    pub fn synth_mut(&mut self, track: usize) -> Option<&mut BassSynthEngine> {
+        if track == 0 {
+            return None;
+        }
+        let t = self.tracks.get_mut(track).filter(|t| t.used)?;
+        t.synth_quiet = 0;
+        t.synth.as_deref_mut()
     }
 
     pub fn remove_track(&mut self, id: usize) -> bool {
@@ -354,6 +398,7 @@ impl Session {
         t.placements.clear();
         t.n_active = 0;
         t.sampler.panic();
+        t.synth = None;
         true
     }
 
@@ -536,8 +581,14 @@ impl Session {
 
     // ---- audio path ----
 
-    fn emit(sink: &mut Sink, sampler: &mut Sampler, pool: &SamplePool, sr: f32, e: NoteEvent) {
-        if sink.to_synth {
+    fn emit(sink: &mut Sink, sampler: &mut Sampler, synth: &mut Option<Box<BassSynthEngine>>, pool: &SamplePool, sr: f32, e: NoteEvent) {
+        if let Some(syn) = synth {
+            if e.on {
+                syn.seq_note_on(e.note, e.vel);
+            } else {
+                syn.seq_note_off(e.note, 0.5);
+            }
+        } else if sink.to_synth {
             if *sink.n_ev < MAX_EVENTS {
                 sink.ev[*sink.n_ev] = e;
                 *sink.n_ev += 1;
@@ -552,14 +603,14 @@ impl Session {
     fn release_all(t: &mut Track, sink: &mut Sink, pool: &SamplePool, sr: f32) {
         for i in 0..t.n_active {
             let note = t.active[i].0;
-            Self::emit(sink, &mut t.sampler, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
+            Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
         }
         t.n_active = 0;
     }
 
     fn start_note(t: &mut Track, sink: &mut Sink, pool: &SamplePool, sr: f32, note: u8, vel: f32, end: f64) {
         if let Some(i) = t.active[..t.n_active].iter().position(|a| a.0 == note) {
-            Self::emit(sink, &mut t.sampler, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
+            Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
             t.active[i] = t.active[t.n_active - 1];
             t.n_active -= 1;
         }
@@ -568,7 +619,7 @@ impl Session {
         }
         t.active[t.n_active] = (note, end);
         t.n_active += 1;
-        Self::emit(sink, &mut t.sampler, pool, sr, NoteEvent { on: true, note, vel });
+        Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: true, note, vel });
     }
 
     /// Note-ons for notes starting in [lo, hi), plus offs for held notes ending before hi.
@@ -578,7 +629,7 @@ impl Session {
         while i < t.n_active {
             if t.active[i].1 < hi {
                 let note = t.active[i].0;
-                Self::emit(sink, &mut t.sampler, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
+                Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
                 t.active[i] = t.active[t.n_active - 1];
                 t.n_active -= 1;
             } else {
@@ -837,6 +888,7 @@ impl Session {
         }
         let any_solo = tracks.iter().any(|t| t.used && t.strip.solo);
         let coef = self.coef;
+        let synth_hold = (SYNTH_SLEEP_S * sr) as u32;
         let mut g0 = [1.0, 1.0];
         for (ti, t) in tracks.iter_mut().enumerate() {
             if !t.used {
@@ -849,6 +901,15 @@ impl Session {
             } else if t.kind == TrackKind::Sampler {
                 let (l, r) = t.sampler.render(pool, sr);
                 t.dry = [l, r];
+            } else if let Some(syn) = &mut t.synth {
+                if syn.active_voice_count() > 0 || syn.arp.held_len() > 0 || t.synth_quiet < synth_hold {
+                    syn.bpm = bpm as f32;
+                    let (mut l, mut r) = ([0.0_f32], [0.0_f32]);
+                    syn.process_block(&mut l, &mut r);
+                    t.dry = [l[0], r[0]];
+                    let quiet = l[0].abs() < 1e-6 && r[0].abs() < 1e-6 && syn.active_voice_count() == 0;
+                    t.synth_quiet = if quiet { t.synth_quiet.saturating_add(1) } else { 0 };
+                }
             }
         }
         let (pl, pr) = self.preview.tick(pool, sr);

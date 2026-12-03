@@ -442,6 +442,8 @@ pub struct BassSynthEngine {
     pub active_preset: usize,
     pub current_step: usize,
     pub session: session::Session,
+    /// Voice path only: the output stops before the dynamic EQ and master stage (session synth tracks).
+    pub voice_only: bool,
 }
 
 impl BassSynthEngine {
@@ -538,6 +540,7 @@ impl BassSynthEngine {
             active_preset: 0,
             current_step: 0,
             session: session::Session::new(sr),
+            voice_only: false,
         };
         engine.apply_preset(0);
         // A fresh engine keeps the demo bassline on the clip transport.
@@ -1760,6 +1763,11 @@ impl BassSynthEngine {
                 }
                 None => (pre_eq_l, pre_eq_r),
             };
+            if self.voice_only {
+                out_l[s] = pre_eq_l;
+                out_r[s] = pre_eq_r;
+                continue;
+            }
 
             if self.fx.sc.eq_used {
                 self.sc_eq_keys(pre_eq_l, pre_eq_r, fx_l, fx_r);
@@ -1820,7 +1828,9 @@ impl BassSynthEngine {
         }
 
         // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
-        self.eq.update_curve_telemetry();
+        if !self.voice_only {
+            self.eq.update_curve_telemetry();
+        }
     }
 
     /// Moves a modulated FX button or selector toward base + offset, with hysteresis; returns the
