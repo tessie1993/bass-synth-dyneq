@@ -964,6 +964,7 @@ pub unsafe extern "C" fn session_loop(ptr: *mut WasmHost, on: u32, start: f64, e
 
 #[no_mangle]
 pub unsafe extern "C" fn session_metronome(ptr: *mut WasmHost, on: u32, gain: f32, beats_per_bar: u32) {
+    (*ptr).engine.session.checkpoint(14, 0);
     let m = &mut (*ptr).engine.session.metronome;
     m.on = on != 0;
     if gain.is_finite() {
@@ -1073,6 +1074,32 @@ pub unsafe extern "C" fn session_freeze(ptr: *mut WasmHost, track: u32, tail_s: 
 pub unsafe extern "C" fn session_unfreeze(ptr: *mut WasmHost, track: u32) -> u32 {
     (*ptr).engine.session.checkpoint(0, 0);
     (*ptr).engine.session.unfreeze(track as usize) as u32
+}
+
+/// Per track (0..7) or send return (8, 9): field 0 frozen bounce sample id (-1 none), 1 has its own
+/// synth engine, 2 insert chain has modules, 3 insert chain asleep, 4 synth voices sounding,
+/// 5 send return peak L, 6 send return peak R (8 / 9 only; reading clears them).
+#[no_mangle]
+pub unsafe extern "C" fn session_track_info(ptr: *mut WasmHost, track: u32, field: u32) -> f32 {
+    let s = &mut (*ptr).engine.session;
+    let t = track as usize;
+    if field >= 5 {
+        return s.send_peak(t, field as usize - 5);
+    }
+    let Some(c) = s.chain(t) else { return -1.0 };
+    let (live, idle) = (c.live() as u8 as f32, c.idle() as u8 as f32);
+    match field {
+        2 => return live,
+        3 => return idle,
+        _ => {}
+    }
+    let Some(tr) = s.tracks.get(t) else { return -1.0 };
+    match field {
+        0 => tr.frozen.map_or(-1.0, |f| f.sample as f32),
+        1 => tr.synth.is_some() as u8 as f32,
+        4 => tr.synth.as_ref().map_or(0.0, |e| e.active_voice_count() as f32),
+        _ => -1.0,
+    }
 }
 
 /// Undoes the newest session edit; returns its command id or -1.

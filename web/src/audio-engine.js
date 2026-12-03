@@ -1709,12 +1709,20 @@ export class BassSynthAudioEngine {
   }
 
   // BEGIN session
-  // Pass-through to the engine's session_* exports. Resolves to { value, pcm }; `opts.pcm` is copied into the
-  // ext PCM buffer before the call, `opts.readPcm` floats per returned item are read back after it.
+  // Pass-through to the engine's session_* exports. Resolves to { value, pcm, text, doc }; `opts.pcm` is copied into the
+  // ext PCM buffer before the call, `opts.readPcm` floats per returned item are read back after it. `opts.text` /
+  // `opts.doc` (Uint8Array) fill the text / session document buffer first; `opts.readText` / `opts.readDoc` return
+  // `value` bytes of them after the call.
   sessionCall(fn, args = [], opts = {}) {
     if (typeof fn !== 'string' || fn.indexOf('session_') !== 0) return Promise.resolve({ value: -1, pcm: null });
     const pcm = opts.pcm instanceof Float32Array ? opts.pcm : null;
     const readPcm = opts.readPcm | 0;
+    const io = {
+      text: opts.text instanceof Uint8Array ? opts.text : null,
+      doc: opts.doc instanceof Uint8Array ? opts.doc : null,
+      readText: !!opts.readText,
+      readDoc: !!opts.readDoc,
+    };
     if (this._mode === 'worklet' && this._workletNode) {
       if (!this._sessionPending) {
         this._sessionPending = new Map();
@@ -1723,21 +1731,27 @@ export class BassSynthAudioEngine {
       const rid = ++this._sessionRid;
       return new Promise((resolve) => {
         this._sessionPending.set(rid, resolve);
-        this._workletNode.port.postMessage({ type: 'session', fn, args, pcm, readPcm, rid });
+        this._workletNode.port.postMessage({ type: 'session', fn, args, pcm, readPcm, rid, ...io });
       });
     }
     if (this._mode !== 'script') {
-      (this._sessionLog || (this._sessionLog = [])).push({ fn, args, pcm: pcm ? pcm.slice() : null });
+      (this._sessionLog || (this._sessionLog = [])).push({ fn, args, pcm: pcm ? pcm.slice() : null, text: io.text, doc: io.doc });
     }
-    return Promise.resolve(this._sessionDirect(fn, args, pcm, readPcm));
+    return Promise.resolve(this._sessionDirect(fn, args, pcm, readPcm, io));
   }
 
-  _sessionDirect(fn, args, pcm, readPcm) {
+  _sessionDirect(fn, args, pcm, readPcm, io = {}) {
     const ex = this._shadowExports;
     if (!ex || !this._shadowPtr || typeof ex[fn] !== 'function') return { value: -1, pcm: null };
     if (pcm) {
       const p = ex.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
       this._bindShadowHeap().set(pcm.subarray(0, Math.min(pcm.length, ex.engine_user_pcm_max())), p);
+    }
+    const mem = () => this._bindShadowHeap().buffer;
+    if (io.text) new Uint8Array(mem(), ex.engine_text_ptr(this._shadowPtr), Math.min(io.text.length, ex.engine_text_max())).set(io.text.subarray(0, ex.engine_text_max()));
+    if (io.doc && ex.session_doc_reserve) {
+      const d = ex.session_doc_reserve(this._shadowPtr, io.doc.length);
+      new Uint8Array(mem(), d, io.doc.length).set(io.doc);
     }
     const value = ex[fn](this._shadowPtr, ...args);
     let out = null;
@@ -1745,21 +1759,23 @@ export class BassSynthAudioEngine {
       const p = ex.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
       out = this._bindShadowHeap().slice(p, p + value * readPcm);
     }
-    return { value, pcm: out };
+    const text = io.readText && value > 0 ? new Uint8Array(mem(), ex.engine_text_ptr(this._shadowPtr), value).slice() : null;
+    const doc = io.readDoc && value > 0 && ex.session_doc_ptr ? new Uint8Array(mem(), ex.session_doc_ptr(this._shadowPtr), value).slice() : null;
+    return { value, pcm: out, text, doc };
   }
 
   _sessionResolve(msg) {
     const resolve = this._sessionPending && this._sessionPending.get(msg.rid);
     if (!resolve) return;
     this._sessionPending.delete(msg.rid);
-    resolve({ value: msg.value, pcm: msg.pcm || null });
+    resolve({ value: msg.value, pcm: msg.pcm || null, text: msg.text || null, doc: msg.doc || null });
   }
 
   _sessionReplay() {
     const log = this._sessionLog;
     this._sessionLog = null;
     if (!log || !this._workletNode) return;
-    for (const c of log) this._workletNode.port.postMessage({ type: 'session', fn: c.fn, args: c.args, pcm: c.pcm, readPcm: 0, rid: 0 });
+    for (const c of log) this._workletNode.port.postMessage({ type: 'session', fn: c.fn, args: c.args, pcm: c.pcm, text: c.text || null, doc: c.doc || null, readPcm: 0, rid: 0 });
   }
 
   // Latest session state (see session_state_ptr in the wasm bridge), or null.
