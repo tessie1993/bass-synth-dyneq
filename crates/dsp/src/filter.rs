@@ -741,6 +741,7 @@ impl Chan {
         x
     }
 
+    #[inline(always)]
     fn tick(&mut self, kind: SynthFilterType, x: f32, c: &Coef, fat: f32) -> f32 {
         use SynthFilterType as T;
         let res = c.res;
