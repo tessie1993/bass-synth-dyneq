@@ -37,6 +37,7 @@ MODULE_ORDER = [
     "ui-lfo.js",
     "seq-data.js",
     "ui-seq.js",
+    "ui-preset-sheet.js",
     "filter-presets.js",
     "ui-pages.js",
     "fx-presets.js",
