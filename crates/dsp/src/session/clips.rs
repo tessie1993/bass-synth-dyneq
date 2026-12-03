@@ -261,7 +261,9 @@ impl MidiClip {
         let mut out = [None; 2];
         let i = self.ctl.partition_point(|p| p.tick < a);
         for p in self.ctl[i..].iter().take_while(|p| p.tick < b) {
-            out[p.lane as usize & 1] = Some(p.val);
+            if p.lane < 2 {
+                out[p.lane as usize] = Some(p.val);
+            }
         }
         out
     }
@@ -270,7 +272,9 @@ impl MidiClip {
     pub fn ctl_at(&self, t: f64) -> [Option<f32>; 2] {
         let mut out = [None; 2];
         for p in self.ctl.iter().take_while(|p| p.tick <= t) {
-            out[p.lane as usize & 1] = Some(p.val);
+            if p.lane < 2 {
+                out[p.lane as usize] = Some(p.val);
+            }
         }
         out
     }
