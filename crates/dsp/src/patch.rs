@@ -6,7 +6,7 @@ pub const PATCH_MAGIC: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 28] = [
+const PARAM_RANGES: [(u32, u32); 29] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -33,6 +33,7 @@ const PARAM_RANGES: [(u32, u32); 28] = [
     (1820, 1851),
     (1900, 1924),
     (1929, 1999),
+    (2200, 2235),
     (2400, 2404),
     (2410, 2421),
 ];

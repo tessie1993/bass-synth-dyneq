@@ -116,7 +116,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       [0, 19], [100, 159], [160, 165], [170, 175], [180, 187], [190, 197],
       [200, 229],
       [230, 269],
-      [270, 287], [290, 297], [800, 1055], [1100, 1159], [1200, 1399], [1400, 1410], [1420, 1431], [1440, 1484], [1500, 1506], [1600, 1664], [1700, 1799], [1900, 1999], [1800, 1812], [1820, 1851], [2400, 2404], [2410, 2421], [400, 422], [500, 716], [720, 726], [728, 734], [736, 742], [744, 750]
+      [270, 287], [290, 297], [800, 1055], [1100, 1159], [1200, 1399], [1400, 1410], [1420, 1431], [1440, 1484], [1500, 1506], [1600, 1664], [1700, 1799], [1900, 1999], [1800, 1812], [1820, 1851], [2200, 2235], [2400, 2404], [2410, 2421], [400, 422], [500, 716], [720, 726], [728, 734], [736, 742], [744, 750]
     ];
     for (let r = 0; r < ranges.length; r++) {
       const start = ranges[r][0];
@@ -199,9 +199,12 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         const dstPtr = this.exports.engine_ext_pcm_ptr(this.ptr);
         const heap = this._bindMemory();
         if (pcm && dstPtr && heap && typeof this.exports.engine_load_user_sample === 'function') {
-          const n = Math.min(pcm.length, 65536);
+          const cap = typeof this.exports.engine_user_pcm_max === 'function' ? this.exports.engine_user_pcm_max() : 65536;
+          const n = Math.min(pcm.length, cap);
           heap.set(pcm.subarray(0, n), dstPtr >>> 2);
-          if (msg.kind === 'wavetable') this.exports.engine_load_user_wavetable(this.ptr);
+          if (msg.kind === 'wavetable' && msg.slot > 0 && typeof this.exports.engine_load_user_wavetable_slot === 'function') {
+            this.exports.engine_load_user_wavetable_slot(this.ptr, msg.slot >>> 0);
+          } else if (msg.kind === 'wavetable') this.exports.engine_load_user_wavetable(this.ptr);
           else this.exports.engine_load_user_sample(this.ptr, msg.slot >>> 0, n, msg.cycles);
         }
         break;

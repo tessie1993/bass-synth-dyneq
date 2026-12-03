@@ -9,6 +9,8 @@ pub const WT_MASK: usize = WT_SIZE - 1;
 pub const WT_FRAMES: usize = 16;
 pub const WT_MIPS: usize = 6;
 pub const NUM_WT_BANKS: usize = 8;
+pub const NUM_WT_USER_SLOTS: usize = 4;
+const USER_BANK_NAMES: [&str; NUM_WT_USER_SLOTS] = ["User", "Pack A", "Pack B", "Pack C"];
 
 /// Maximum harmonic allowed in each mipmap level (0 = full bandwidth up to 256 harmonics).
 const MIP_MAX_HARMONICS: [usize; WT_MIPS] = [256, 128, 64, 32, 16, 8];
@@ -241,16 +243,25 @@ impl WavetableLibrary {
             build_digital_brutal(&plan),
         ];
         let mut banks = banks;
-        banks.push(build_basic_shapes(&plan));
-        banks[NUM_WT_BANKS].name = "User";
+        for name in USER_BANK_NAMES {
+            let mut bank = build_basic_shapes(&plan);
+            bank.name = name;
+            banks.push(bank);
+        }
         Self { banks }
     }
 
     /// Replace the user bank from `WT_FRAMES * WT_SIZE` raw samples.
     pub fn set_user(&mut self, data: &[f32]) {
+        self.set_user_slot(0, data);
+    }
+
+    /// Slot 0 is the shared user bank; slots 1.. hold the content-pack table of OSC A/B/C.
+    pub fn set_user_slot(&mut self, slot: usize, data: &[f32]) {
         if data.len() < WT_FRAMES * WT_SIZE {
             return;
         }
+        let slot = slot.min(NUM_WT_USER_SLOTS - 1);
         let plan = WtFftPlan::new();
         let frames: Vec<Vec<f32>> = (0..WT_FRAMES)
             .map(|f| {
@@ -262,7 +273,7 @@ impl WavetableLibrary {
                 fr
             })
             .collect();
-        self.banks[NUM_WT_BANKS] = WavetableBank::from_base_frames("User", &frames, &plan);
+        self.banks[NUM_WT_BANKS + slot] = WavetableBank::from_base_frames(USER_BANK_NAMES[slot], &frames, &plan);
     }
 
     #[inline(always)]
@@ -476,4 +487,40 @@ fn build_digital_brutal(plan: &WtFftPlan) -> WavetableBank {
         (folded * 0.7 + sync_wave * 0.5).tanh()
     });
     WavetableBank::from_base_frames("Digital Brutal", &frames, plan)
+}
+
+#[cfg(test)]
+mod user_slot_tests {
+    use super::*;
+
+    fn probe(bank: &WavetableBank) -> [f32; 2] {
+        [bank.sample(1.0 / 12.0, 0.5, 55.0, 48_000.0), bank.sample(0.25, 0.5, 55.0, 48_000.0)]
+    }
+
+    fn is_third_harmonic(p: [f32; 2]) -> bool {
+        p[0] > 0.3 && (p[0] + p[1]).abs() < 0.05 * p[0]
+    }
+
+    #[test]
+    fn each_oscillator_gets_its_own_content_slot() {
+        let mut lib = WavetableLibrary::new();
+        assert_eq!(lib.banks.len(), NUM_WT_BANKS + NUM_WT_USER_SLOTS);
+        let before: Vec<[f32; 2]> = (0..NUM_WT_USER_SLOTS).map(|s| probe(lib.bank(NUM_WT_BANKS + s))).collect();
+        let table: Vec<f32> = (0..WT_FRAMES * WT_SIZE)
+            .map(|i| 0.1 * (std::f32::consts::TAU * 3.0 * (i % WT_SIZE) as f32 / WT_SIZE as f32).sin())
+            .collect();
+        lib.set_user_slot(2, &table);
+        for s in 0..NUM_WT_USER_SLOTS {
+            let now = probe(lib.bank(NUM_WT_BANKS + s));
+            if s == 2 {
+                assert!(is_third_harmonic(now), "slot 2 holds the new table, got {now:?}");
+            } else {
+                assert_eq!(now, before[s], "slot {s} untouched");
+                assert!(!is_third_harmonic(now));
+            }
+        }
+        assert_eq!(lib.bank(NUM_WT_BANKS + 2).name, "Pack B");
+        lib.set_user(&table);
+        assert!(is_third_harmonic(probe(lib.bank(NUM_WT_BANKS))));
+    }
 }

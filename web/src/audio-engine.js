@@ -802,7 +802,8 @@ export class BassSynthAudioEngine {
       Object.keys(audio).forEach((k) => {
         const e = audio[k];
         new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), e.pcm.length).set(e.pcm);
-        if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
+        if (e.kind === 'wavetable' && e.slot > 0) ex.engine_load_user_wavetable_slot(p, e.slot);
+        else if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
         else ex.engine_load_user_sample(p, e.slot, e.pcm.length, e.cycles);
       });
       const bpm = this.getParam(1) || 120;
@@ -1003,7 +1004,7 @@ export class BassSynthAudioEngine {
   getWavetablePreview(bank, frame) {
     const out = new Float32Array(_AE_WT_PREVIEW_LEN);
     if (!this._shadowExports || !this._shadowPtr) return out;
-    const b = ((Number(bank) | 0) % 8 + 8) % 8;
+    const b = Math.max(0, Math.min(11, Number(bank) | 0));
     const f = Math.max(0, Math.min(15, Number(frame) | 0));
     const ptr = this._shadowExports.engine_wt_preview_ptr(this._shadowPtr, b, f);
     const heap = this._bindShadowHeap();
@@ -1021,7 +1022,8 @@ export class BassSynthAudioEngine {
       const heap = this._bindShadowHeap();
       if (dstPtr && heap) {
         heap.set(entry.pcm, dstPtr >>> 2);
-        if (entry.kind === 'wavetable') ex.engine_load_user_wavetable(this._shadowPtr);
+        if (entry.kind === 'wavetable' && entry.slot > 0) ex.engine_load_user_wavetable_slot(this._shadowPtr, entry.slot);
+        else if (entry.kind === 'wavetable') ex.engine_load_user_wavetable(this._shadowPtr);
         else ex.engine_load_user_sample(this._shadowPtr, entry.slot, entry.pcm.length, entry.cycles);
       }
     }
@@ -1064,7 +1066,7 @@ export class BassSynthAudioEngine {
   // Load an audio file as user sample `slot` (0..3). `rootHz` is the pitch the recording plays at.
   async loadUserSampleFile(slot, arrayBuffer, rootHz = 65.41) {
     const { mono, sampleRate } = await this._decodeMono(arrayBuffer);
-    const max = 65536;
+    const max = this.userPcmMax();
     const stride = mono.length > max ? mono.length / max : 1;
     const n = Math.min(mono.length, max);
     const pcm = new Float32Array(n);
@@ -1081,6 +1083,38 @@ export class BassSynthAudioEngine {
     this._pushUserAudio(entry);
     this._emit('userAudio');
     return { seconds, samples: n };
+  }
+
+  userPcmMax() {
+    const ex = this._shadowExports;
+    return ex && typeof ex.engine_user_pcm_max === 'function' ? ex.engine_user_pcm_max() : 65536;
+  }
+
+  supportsContentSlots() {
+    return !!(this._shadowExports && typeof this._shadowExports.engine_load_user_wavetable_slot === 'function');
+  }
+
+  // Mono PCM at its own sample rate into user sample `slot`; the pitch reference is MIDI 36.
+  setUserSamplePcm(slot, pcm, sampleRate) {
+    const n = Math.min(pcm.length, this.userPcmMax());
+    const data = n === pcm.length ? pcm : pcm.subarray(0, n);
+    const entry = { kind: 'sample', slot: slot | 0, pcm: data, cycles: Math.max(0.01, 65.40639 * (n / sampleRate)) };
+    this._userAudio = this._userAudio || {};
+    this._userAudio['s' + (slot | 0)] = entry;
+    this._pushUserAudio(entry);
+    this._emit('userAudio');
+  }
+
+  // 16 x 1024 samples into the content wavetable slot of oscillator `osc` (bank 9 + osc)
+  setContentWavetable(osc, pcm) {
+    if (!pcm || pcm.length !== 16 * 1024 || !this.supportsContentSlots()) return false;
+    const slot = 1 + Math.max(0, Math.min(2, osc | 0));
+    const entry = { kind: 'wavetable', slot, pcm, cycles: 1 };
+    this._userAudio = this._userAudio || {};
+    this._userAudio['wt' + slot] = entry;
+    this._pushUserAudio(entry);
+    this._emit('userAudio');
+    return true;
   }
 
   getUserSample(slot) {

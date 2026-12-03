@@ -28,6 +28,7 @@ MODULE_ORDER = [
     "worklet-code.js",
     "js-dsp-fallback.js",
     "audio-engine.js",
+    "content-packs.js",
     "ui-timeline.js",
     "lfo-shapes.js",
     "ui-lfo.js",
@@ -138,12 +139,26 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
     PAGES_HTML_PATH.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(DIST_HTML_PATH, PAGES_HTML_PATH)
 
+    link_packs_into_dist()
+
     dist_size = DIST_HTML_PATH.stat().st_size
     mirror_size = PAGES_HTML_PATH.stat().st_size
     print(f"WASM bytes: {len(wasm_bytes)} (base64 chars: {len(wasm_b64)})")
     print(f"Bundled HTML: {DIST_HTML_PATH} ({dist_size} bytes)")
     print(f"GitHub Pages copy: {PAGES_HTML_PATH} ({mirror_size} bytes)")
     return DIST_HTML_PATH
+
+
+def link_packs_into_dist() -> None:
+    """The page fetches ./packs/ relative to itself: docs/packs is the tracked copy, dist/ points at it."""
+    src = PAGES_HTML_PATH.parent / "packs"
+    dst = DIST_HTML_PATH.parent / "packs"
+    if not src.is_dir() or dst.is_symlink() or dst.exists():
+        return
+    try:
+        dst.symlink_to(os.path.relpath(src, dst.parent), target_is_directory=True)
+    except OSError:
+        shutil.copytree(src, dst)
 
 
 def main() -> int:

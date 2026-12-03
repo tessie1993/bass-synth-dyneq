@@ -925,6 +925,9 @@ impl BassSynthEngine {
                 // Evaluate Modulation Matrix: destinations are parameter ids
                 let mut mt = ModTargets::default();
                 let mut osc_p = self.osc_params;
+                for o in &mut osc_p {
+                    o.host_bpm = self.bpm;
+                }
                 let mut sub_p = self.sub_params;
                 let mut noise_p = self.noise_params;
                 let mut f1_p = self.filter1_params;
@@ -1256,6 +1259,10 @@ impl BassSynthEngine {
         self.wt_lib.set_user(data);
     }
 
+    pub fn load_user_wavetable_slot(&mut self, slot: usize, data: &[f32]) {
+        self.wt_lib.set_user_slot(slot, data);
+    }
+
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D Serum 2 canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
         self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
@@ -1310,6 +1317,23 @@ impl BassSynthEngine {
             1806..=1809 => self.env_legato_inv[(id - 1806) as usize] = v >= 0.5,
             1810..=1812 => self.osc_params[(id - 1810) as usize].stack = (v.max(0.0) as u8).min(osc::NUM_STACK_MODES - 1),
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output = v.clamp(0.0, 1.0),
+            2200..=2235 => {
+                let o = &mut self.osc_params[((id - 2200) / 12) as usize];
+                match (id - 2200) % 12 {
+                    0 => o.smp_start = v.clamp(0.0, 1.0),
+                    1 => o.smp_end = v.clamp(0.0, 1.0),
+                    2 => o.smp_loop = osc::SampleLoop::from_u8(v.max(0.0) as u8),
+                    3 => o.smp_loop_start = v.clamp(0.0, 1.0),
+                    4 => o.smp_loop_end = v.clamp(0.0, 1.0),
+                    5 => o.smp_reverse = v >= 0.5,
+                    6 => o.smp_keytrack = v >= 0.5,
+                    7 => o.smp_root = v.round().clamp(0.0, 127.0),
+                    8 => o.smp_tempo_sync = v >= 0.5,
+                    9 => o.smp_bpm = v.clamp(0.0, 400.0),
+                    10 => o.wt_item = v.max(0.0).round() as u32,
+                    _ => o.smp_item = v.max(0.0).round() as u32,
+                }
+            }
             18 => self.legato = v >= 0.5,
             19 => self.porta_always = v >= 0.5,
             4 => self.pitch_bend_st = v.clamp(-24.0, 24.0),
@@ -1695,6 +1719,23 @@ impl BassSynthEngine {
             1806..=1809 => if self.env_legato_inv[(id - 1806) as usize] { 1.0 } else { 0.0 },
             1810..=1812 => self.osc_params[(id - 1810) as usize].stack as f32,
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output,
+            2200..=2235 => {
+                let o = &self.osc_params[((id - 2200) / 12) as usize];
+                match (id - 2200) % 12 {
+                    0 => o.smp_start,
+                    1 => o.smp_end,
+                    2 => o.smp_loop as u8 as f32,
+                    3 => o.smp_loop_start,
+                    4 => o.smp_loop_end,
+                    5 => if o.smp_reverse { 1.0 } else { 0.0 },
+                    6 => if o.smp_keytrack { 1.0 } else { 0.0 },
+                    7 => o.smp_root,
+                    8 => if o.smp_tempo_sync { 1.0 } else { 0.0 },
+                    9 => o.smp_bpm,
+                    10 => o.wt_item as f32,
+                    _ => o.smp_item as f32,
+                }
+            }
             18 => if self.legato { 1.0 } else { 0.0 },
             19 => if self.porta_always { 1.0 } else { 0.0 },
             4 => self.pitch_bend_st,

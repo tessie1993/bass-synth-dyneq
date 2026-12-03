@@ -6,7 +6,7 @@
 //! - Phase-locked Sub Oscillator (Sine/Tri/Saw/Square/Pulse/RoundRect + Direct Out)
 //! - Noise / Attack Transient Oscillator
 
-use crate::math::{semitones_to_ratio, Rng};
+use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
 use crate::wavetable::WavetableLibrary;
 use std::f32::consts::{PI, TAU};
 
@@ -62,6 +62,33 @@ impl OscMode {
         }
     }
 }
+
+/// Sample playback region behaviour (Serum 2 sample loop menu). `Scan` is the original
+/// behaviour where the POS knob sets the start offset and loop start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SampleLoop {
+    Scan = 0,
+    OneShot = 1,
+    Forward = 2,
+    Reverse = 3,
+    PingPong = 4,
+}
+
+impl SampleLoop {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::OneShot,
+            2 => Self::Forward,
+            3 => Self::Reverse,
+            4 => Self::PingPong,
+            _ => Self::Scan,
+        }
+    }
+}
+
+pub const SAMPLE_ROOT_DEFAULT: f32 = 36.0;
+const SAMPLE_MIN_REGION: f64 = 1.0e-4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -154,6 +181,19 @@ pub struct OscParams {
     pub pan: f32,        // -1..+1
     pub level: f32,      // 0..1
     pub route: OscRoute,
+    pub smp_start: f32,      // 0..1
+    pub smp_end: f32,        // 0..1
+    pub smp_loop: SampleLoop,
+    pub smp_loop_start: f32, // 0..1
+    pub smp_loop_end: f32,   // 0..1
+    pub smp_reverse: bool,
+    pub smp_keytrack: bool,
+    pub smp_root: f32,       // MIDI note the sample plays at its recorded pitch
+    pub smp_tempo_sync: bool,
+    pub smp_bpm: f32,        // tempo of the loaded loop, 0 = unknown
+    pub host_bpm: f32,
+    pub wt_item: u32,        // content-pack wavetable id, 0 = none
+    pub smp_item: u32,       // content-pack sample id, 0 = none
 }
 
 impl Default for OscParams {
@@ -180,6 +220,19 @@ impl Default for OscParams {
             pan: 0.0,
             level: 0.8,
             route: OscRoute::Filter1,
+            smp_start: 0.0,
+            smp_end: 1.0,
+            smp_loop: SampleLoop::Scan,
+            smp_loop_start: 0.0,
+            smp_loop_end: 1.0,
+            smp_reverse: false,
+            smp_keytrack: true,
+            smp_root: SAMPLE_ROOT_DEFAULT,
+            smp_tempo_sync: false,
+            smp_bpm: 0.0,
+            host_bpm: 120.0,
+            wt_item: 0,
+            smp_item: 0,
         }
     }
 }
@@ -302,6 +355,18 @@ impl SampleLibrary {
         let frac = p - p.floor();
         buf[i0] + (buf[i1] - buf[i0]) * frac
     }
+
+    /// Non-wrapping read for region playback; `pos_norm` is clamped to the buffer.
+    #[inline(always)]
+    pub fn read_region(&self, bank: usize, pos_norm: f64) -> f32 {
+        let buf = &self.samples[bank % self.samples.len()];
+        let last = buf.len() - 1;
+        let p = (pos_norm.clamp(0.0, 1.0) * buf.len() as f64).min(last as f64);
+        let i0 = p as usize;
+        let i1 = (i0 + 1).min(last);
+        let frac = (p - i0 as f64) as f32;
+        buf[i0] + (buf[i1] - buf[i0]) * frac
+    }
 }
 
 impl Default for SampleLibrary {
@@ -310,10 +375,21 @@ impl Default for SampleLibrary {
     }
 }
 
+/// Ordered playback region (start, end) in normalised sample position.
+#[inline(always)]
+fn sample_region(params: &OscParams) -> (f64, f64) {
+    let start = (params.smp_start as f64).clamp(0.0, 1.0 - SAMPLE_MIN_REGION);
+    let end = (params.smp_end as f64).clamp(start + SAMPLE_MIN_REGION, 1.0);
+    (start, end)
+}
+
 #[derive(Clone)]
 pub struct OscState {
     phases: [f32; MAX_UNISON],
     sample_pos: f32,
+    region_pos: f64,
+    region_dir: f64,
+    region_done: bool,
     grains: [Grain; MAX_GRAINS],
     grain_timer: f32,
     spectral_phase: f32,
@@ -325,6 +401,9 @@ impl OscState {
         Self {
             phases: [0.0; MAX_UNISON],
             sample_pos: 0.0,
+            region_pos: 0.0,
+            region_dir: 1.0,
+            region_done: false,
             grains: [Grain::default(); MAX_GRAINS],
             grain_timer: 0.0,
             spectral_phase: 0.0,
@@ -341,6 +420,10 @@ impl OscState {
             self.spectral_phase = params.phase;
         }
         self.sample_pos = params.wt_pos * 0.5;
+        let (start, end) = sample_region(params);
+        self.region_dir = if params.smp_reverse { -1.0 } else { 1.0 };
+        self.region_pos = if params.smp_reverse { end } else { start };
+        self.region_done = false;
         self.grain_timer = 0.0;
         for g in &mut self.grains {
             g.active = false;
@@ -396,7 +479,7 @@ impl OscState {
                 sample_rate,
             ),
             OscMode::Sample => {
-                self.process_sample_mode(params, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
+                self.process_sample_mode(params, freq, base_freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
             }
             OscMode::Multisample => {
                 let zone = if base_freq < 65.0 {
@@ -410,7 +493,7 @@ impl OscState {
                 };
                 let mut zoned = *params;
                 zoned.bank = zone;
-                self.process_sample_mode(&zoned, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
+                self.process_sample_mode(&zoned, freq, base_freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
             }
             OscMode::Granular => {
                 self.process_granular(params, freq, wt_pos, w1, w2, sample_lib, sample_rate, rng)
@@ -514,6 +597,7 @@ impl OscState {
         &mut self,
         params: &OscParams,
         freq: f32,
+        base_freq: f32,
         wt_pos: f32,
         w1: f32,
         w2: f32,
@@ -521,18 +605,88 @@ impl OscState {
         sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        // Loop start controlled by wt_pos; SampleLibrary embeds 16 fundamental cycles across [0, 1)
-        let rate = freq / (sample_lib.cycles_of(params.bank) * sample_rate);
-        let loop_start = wt_pos * 0.65;
-        let loop_len = (1.0 - loop_start).max(0.15);
-        self.sample_pos += rate * (1.0 + if params.warp1_mode == WarpMode::FmFromOther { mod_osc_val * w1 * 2.0 } else { 0.0 });
-        if self.sample_pos >= 1.0 || self.sample_pos < loop_start {
-            self.sample_pos = loop_start + (self.sample_pos - loop_start).rem_euclid(loop_len);
+        let root_hz = midi_to_hz(params.smp_root);
+        let pitch_hz = if params.smp_keytrack { freq } else { root_hz * freq / base_freq.max(1.0) };
+        let cycles = sample_lib.cycles_of(params.bank) * root_hz / midi_to_hz(SAMPLE_ROOT_DEFAULT);
+        let mut rate = pitch_hz / (cycles * sample_rate);
+        if params.smp_tempo_sync && params.smp_bpm > 1.0 {
+            rate *= params.host_bpm / params.smp_bpm;
         }
-        let mut s = sample_lib.read_interp(params.bank, self.sample_pos);
+        rate *= 1.0 + if params.warp1_mode == WarpMode::FmFromOther { mod_osc_val * w1 * 2.0 } else { 0.0 };
+
+        let mut s = if params.smp_loop == SampleLoop::Scan && !params.smp_reverse {
+            // Loop start controlled by wt_pos
+            let loop_start = wt_pos * 0.65;
+            let loop_len = (1.0 - loop_start).max(0.15);
+            self.sample_pos += rate;
+            if self.sample_pos >= 1.0 || self.sample_pos < loop_start {
+                self.sample_pos = loop_start + (self.sample_pos - loop_start).rem_euclid(loop_len);
+            }
+            sample_lib.read_interp(params.bank, self.sample_pos)
+        } else {
+            self.process_region(params, rate as f64, sample_lib)
+        };
         s = apply_amp_warp(s, params.warp1_mode, w1, mod_osc_val);
         s = apply_amp_warp(s, params.warp2_mode, w2, mod_osc_val);
         (s, s)
+    }
+
+    fn process_region(&mut self, params: &OscParams, rate: f64, sample_lib: &SampleLibrary) -> f32 {
+        if self.region_done {
+            return 0.0;
+        }
+        let (start, end) = sample_region(params);
+        let (ls, le) = match params.smp_loop {
+            SampleLoop::Scan | SampleLoop::OneShot => (start, end),
+            _ => {
+                let ls = (params.smp_loop_start as f64).clamp(start, end - SAMPLE_MIN_REGION);
+                let le = (params.smp_loop_end as f64).clamp(ls + SAMPLE_MIN_REGION, end);
+                (ls, le)
+            }
+        };
+        let len = le - ls;
+        let out = sample_lib.read_region(params.bank, self.region_pos);
+        let mut pos = self.region_pos + rate * self.region_dir;
+        match params.smp_loop {
+            SampleLoop::OneShot => {
+                if pos >= end || pos < start {
+                    self.region_done = true;
+                }
+            }
+            SampleLoop::Scan | SampleLoop::Forward => {
+                if self.region_dir >= 0.0 {
+                    if pos >= le {
+                        pos = ls + (pos - le).rem_euclid(len);
+                    }
+                } else if pos < ls {
+                    pos = le - (ls - pos).rem_euclid(len);
+                }
+            }
+            SampleLoop::Reverse => {
+                // Runs up to the loop end once, then the loop plays backwards.
+                if self.region_dir >= 0.0 {
+                    if pos >= le {
+                        self.region_dir = -1.0;
+                        pos = le - (pos - le).rem_euclid(len);
+                    }
+                } else if pos < ls {
+                    pos = le - (ls - pos).rem_euclid(len);
+                }
+            }
+            SampleLoop::PingPong => {
+                if self.region_dir >= 0.0 {
+                    if pos >= le {
+                        self.region_dir = -1.0;
+                        pos = le - (pos - le).rem_euclid(len);
+                    }
+                } else if pos < ls {
+                    self.region_dir = 1.0;
+                    pos = ls + (ls - pos).rem_euclid(len);
+                }
+            }
+        }
+        self.region_pos = pos;
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -920,5 +1074,204 @@ impl NoiseState {
         };
         let out = self.lp * params.level * env;
         (out, out)
+    }
+}
+
+#[cfg(test)]
+mod sample_region_tests {
+    use super::*;
+
+    const SR: f32 = 48_000.0;
+    const LEN: usize = 4800;
+
+    fn ramp_lib() -> SampleLibrary {
+        let mut lib = SampleLibrary::new();
+        let ramp: Vec<f32> = (0..LEN).map(|i| i as f32 / LEN as f32).collect();
+        // Recorded at 48 kHz, so 0.1 s long
+        lib.set_user(0, &ramp, midi_to_hz(SAMPLE_ROOT_DEFAULT) * (LEN as f32 / SR));
+        lib
+    }
+
+    fn params(mode: SampleLoop) -> OscParams {
+        OscParams {
+            mode: OscMode::Sample,
+            bank: NUM_BUILTIN_SAMPLES,
+            level: 1.0,
+            pan: 0.0,
+            smp_loop: mode,
+            ..Default::default()
+        }
+    }
+
+    fn render(p: &OscParams, midi: f32, n: usize) -> Vec<f32> {
+        let lib = ramp_lib();
+        let wt = WavetableLibrary::new();
+        let mut rng = Rng::new(1);
+        let mut osc = OscState::new();
+        osc.note_on(p, &mut rng, false);
+        (0..n)
+            .map(|_| osc.process_sample(p, midi_to_hz(midi), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng).0)
+            .collect()
+    }
+
+    #[test]
+    fn root_note_plays_at_recorded_speed() {
+        let out = render(&params(SampleLoop::OneShot), 36.0, 2000);
+        let step = out[1500] - out[500];
+        assert!((step - 1000.0 / LEN as f32).abs() < 2.0e-3, "one source sample per output sample, got {step}");
+    }
+
+    #[test]
+    fn one_shot_goes_silent_after_the_end() {
+        let out = render(&params(SampleLoop::OneShot), 36.0, LEN * 2);
+        assert!(out[LEN - 200] > 0.9);
+        assert!(out[LEN + 8..].iter().all(|v| *v == 0.0), "one-shot must not retrigger or loop");
+    }
+
+    #[test]
+    fn one_shot_respects_start_and_end_markers() {
+        let p = OscParams { smp_start: 0.25, smp_end: 0.5, ..params(SampleLoop::OneShot) };
+        let out = render(&p, 36.0, LEN);
+        assert!((out[0] - 0.25).abs() < 0.01);
+        let sounding: Vec<f32> = out.iter().copied().filter(|v| *v != 0.0).collect();
+        assert!((sounding.len() as i32 - (LEN / 4) as i32).abs() < 8, "{}", sounding.len());
+        assert!(sounding.iter().all(|v| *v >= 0.249 && *v <= 0.501));
+    }
+
+    #[test]
+    fn forward_loop_plays_the_onset_then_stays_in_the_loop() {
+        let p = OscParams { smp_loop_start: 0.5, smp_loop_end: 0.75, ..params(SampleLoop::Forward) };
+        let out = render(&p, 36.0, LEN * 4);
+        assert!(out[100] < 0.1, "starts at the start marker");
+        assert!(out[LEN..].iter().all(|v| *v >= 0.499 && *v <= 0.751));
+        assert!(out[LEN..].iter().any(|v| *v > 0.7) && out[LEN..].iter().any(|v| *v < 0.55));
+    }
+
+    #[test]
+    fn ping_pong_alternates_direction() {
+        let p = OscParams { smp_loop_start: 0.5, smp_loop_end: 0.75, ..params(SampleLoop::PingPong) };
+        let out = render(&p, 36.0, LEN * 3);
+        let tail = &out[LEN..];
+        let ups = tail.windows(2).filter(|w| w[1] > w[0]).count();
+        let downs = tail.windows(2).filter(|w| w[1] < w[0]).count();
+        assert!(ups > LEN / 2 && downs > LEN / 2, "ups {ups} downs {downs}");
+        assert!(tail.iter().all(|v| *v >= 0.499 && *v <= 0.751));
+        let max_jump = tail.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0_f32, f32::max);
+        assert!(max_jump < 0.01, "ping-pong has no wrap discontinuity, got {max_jump}");
+    }
+
+    #[test]
+    fn reverse_loop_runs_the_loop_backwards() {
+        let p = OscParams { smp_loop_start: 0.5, smp_loop_end: 0.75, ..params(SampleLoop::Reverse) };
+        let out = render(&p, 36.0, LEN * 3);
+        let tail = &out[LEN..];
+        let downs = tail.windows(2).filter(|w| w[1] < w[0]).count();
+        assert!(downs > tail.len() * 9 / 10);
+    }
+
+    #[test]
+    fn reverse_switch_plays_from_the_end() {
+        let p = OscParams { smp_reverse: true, ..params(SampleLoop::OneShot) };
+        let out = render(&p, 36.0, LEN * 2);
+        assert!(out[10] > 0.95 && out[LEN / 2] < 0.55 && out[LEN / 2] > 0.45);
+        assert!(out[LEN + 8..].iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn key_tracking_can_be_switched_off() {
+        let on = params(SampleLoop::OneShot);
+        let off = OscParams { smp_keytrack: false, ..on };
+        let hi_on = render(&on, 48.0, 1000);
+        let hi_off = render(&off, 48.0, 1000);
+        let lo_off = render(&off, 24.0, 1000);
+        assert!((hi_on[900] - 2.0 * 900.0 / LEN as f32).abs() < 3.0e-3, "octave up doubles the speed");
+        assert!((hi_off[900] - 900.0 / LEN as f32).abs() < 3.0e-3);
+        assert!((hi_off[900] - lo_off[900]).abs() < 1.0e-4, "fixed speed on every key");
+        let tuned = OscParams { semitone: 12, ..off };
+        assert!((render(&tuned, 24.0, 1000)[900] - 2.0 * 900.0 / LEN as f32).abs() < 3.0e-3, "pitch knobs still apply");
+    }
+
+    #[test]
+    fn root_note_retunes_the_sample() {
+        let p = OscParams { smp_root: 48.0, ..params(SampleLoop::OneShot) };
+        let out = render(&p, 48.0, 1000);
+        assert!((out[900] - 900.0 / LEN as f32).abs() < 3.0e-3);
+    }
+
+    #[test]
+    fn tempo_sync_scales_speed_with_host_bpm() {
+        let p = OscParams {
+            smp_keytrack: false,
+            smp_tempo_sync: true,
+            smp_bpm: 120.0,
+            host_bpm: 180.0,
+            ..params(SampleLoop::Forward)
+        };
+        let out = render(&p, 60.0, 1000);
+        assert!((out[900] - 1.5 * 900.0 / LEN as f32).abs() < 3.0e-3);
+    }
+
+    #[test]
+    fn scan_mode_keeps_the_original_looping_behaviour() {
+        let p = OscParams { bank: 0, wt_pos: 0.4, ..params(SampleLoop::Scan) };
+        let lib = SampleLibrary::new();
+        let wt = WavetableLibrary::new();
+        let mut rng = Rng::new(1);
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        let mut pos = p.wt_pos * 0.5;
+        let rate = midi_to_hz(36.0) / (16.0 * SR);
+        for _ in 0..20_000 {
+            let got = osc.process_sample(&p, midi_to_hz(36.0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng).0;
+            pos += rate;
+            let ls = p.wt_pos * 0.65;
+            if pos >= 1.0 || pos < ls {
+                pos = ls + (pos - ls).rem_euclid((1.0 - ls).max(0.15));
+            }
+            let want = lib.read_interp(0, pos) * p.level;
+            assert!((got - want).abs() < 1.0e-4, "{got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn sample_and_content_params_survive_a_patch_round_trip() {
+        let mut a = crate::BassSynthEngine::new(SR);
+        let vals = [0.1, 0.9, 4.0, 0.2, 0.8, 1.0, 0.0, 43.0, 1.0, 140.0, 2017.0, 3012.0];
+        for o in 0..3u32 {
+            for (k, v) in vals.iter().enumerate() {
+                a.set_param(2200 + o * 12 + k as u32, *v + if k == 10 || k == 11 { o as f32 } else { 0.0 });
+            }
+        }
+        let text = a.export_patch();
+        let mut b = crate::BassSynthEngine::new(SR);
+        assert!(b.import_patch(&text));
+        for id in 2200..=2235u32 {
+            assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
+        }
+        assert_eq!(b.get_param(2200 + 12 + 10), 2018.0);
+        assert_eq!(b.osc_params[2].smp_loop, SampleLoop::PingPong);
+        b.apply_preset(0);
+        assert_eq!(b.get_param(2210), 0.0, "a factory preset clears the content reference");
+        assert_eq!(b.get_param(2202), 0.0);
+        assert_eq!(b.get_param(2206), 1.0);
+    }
+
+    #[test]
+    fn patches_without_the_new_ids_keep_the_original_sample_behaviour() {
+        let mut e = crate::BassSynthEngine::new(SR);
+        assert!(e.import_patch("BSP3\n101=1\n102=1\n"));
+        let o = e.osc_params[0];
+        assert_eq!(o.smp_loop, SampleLoop::Scan);
+        assert!(o.smp_keytrack && !o.smp_reverse && o.smp_root == SAMPLE_ROOT_DEFAULT);
+        assert_eq!((o.wt_item, o.smp_item), (0, 0));
+    }
+
+    #[test]
+    fn long_user_samples_are_kept_whole() {
+        let mut lib = SampleLibrary::new();
+        let long = vec![0.25_f32; 200_000];
+        lib.set_user(1, &long, 100.0);
+        assert_eq!(lib.samples[NUM_BUILTIN_SAMPLES + 1].len(), 200_000);
+        assert!((lib.read_region(NUM_BUILTIN_SAMPLES + 1, 0.999_99) - 0.25).abs() < 1e-6);
     }
 }
