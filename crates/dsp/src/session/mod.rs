@@ -11,6 +11,15 @@ pub mod inst_drumkit;
 pub mod inst_ops;
 pub mod inst_sampler;
 pub mod midifx;
+pub mod miditools;
+pub mod groove;
+pub mod audio2midi;
+#[cfg(test)]
+mod miditools_tests;
+#[cfg(test)]
+mod groove_tests;
+#[cfg(test)]
+mod audio2midi_tests;
 #[cfg(test)]
 mod midifx_tests;
 #[cfg(test)]
@@ -22,11 +31,13 @@ mod inst_sampler_tests;
 pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
+pub mod onset;
 pub mod smf;
 pub mod tracks;
 #[cfg(test)]
 mod e2_tests;
 pub mod sampler;
+pub mod silence;
 pub mod store;
 pub mod stretch;
 pub mod tools;
@@ -413,6 +424,8 @@ pub struct Session {
     pub meta: tracks::Meta,
     pub master: tracks::MasterBus,
     pub time_board: tracks::TimeBoard,
+    /// MIDI tools, groove pool, song key, audio to MIDI.
+    pub e4: groove::E4,
     /// Arrangement automation lanes.
     pub auto: automation::Automation,
 }
@@ -475,6 +488,7 @@ impl Session {
             meta: tracks::Meta::new(),
             master: tracks::MasterBus::new(sr),
             time_board: tracks::TimeBoard::default(),
+            e4: groove::E4::new(),
             auto: automation::Automation::new(),
         }
     }
@@ -1009,7 +1023,7 @@ impl Session {
     }
 
     /// Note-ons for notes starting in [lo, hi), plus offs for held notes ending before hi.
-    fn schedule_midi(t: &mut Track, clips: &[Option<MidiClip>], sink: &mut Sink, pool: &SamplePool, sr: f32, lo: f64, hi: f64) {
+    fn schedule_midi(t: &mut Track, clips: &[Option<MidiClip>], e4: &groove::E4, sink: &mut Sink, pool: &SamplePool, sr: f32, lo: f64, hi: f64) {
         let (lo, hi) = (lo - EPS, hi - EPS);
         let mut i = 0;
         while i < t.n_active {
@@ -1035,16 +1049,33 @@ impl Session {
             let (la, lb) = (wa - base, wb - base);
             let looped = (p.looped || c.looped) && c.length > 0.0;
             let pend = p.end();
+            let gr = if c.groove >= 0 { e4.grooves.get(c.groove as usize) } else { None };
+            let reach = gr.map_or(0.0, |g| g.reach(e4.amount));
             c.segments(looped, la, lb, |off, sa, sb, cs, ce| {
-                let mut ni = c.first_at(sa.max(cs - EPS));
-                while ni < c.notes.len() && c.notes[ni].start < sb {
+                let mut ni = c.first_at((sa - reach).max(cs - EPS));
+                while ni < c.notes.len() && c.notes[ni].start < sb + reach {
                     let n = c.notes[ni];
                     ni += 1;
+                    let (st, vf) = match gr {
+                        Some(g) => {
+                            let (sh, vf) = g.apply(n.start, e4.amount, groove::note_rand(n.id, base + off));
+                            let st = (n.start + sh).clamp(cs, (ce - 1.0).max(cs));
+                            if st < sa.max(cs - EPS) || st >= sb {
+                                continue;
+                            }
+                            (st, vf)
+                        }
+                        None => (n.start, 1.0),
+                    };
                     if n.mute || (n.chance < 1.0 && t.chance_roll() >= n.chance) {
                         continue;
                     }
-                    let end = (base + off + n.start + n.len).min(pend).min(base + off + ce);
-                    Self::start_note(t, sink, pool, sr, n.pitch, n.vel, end);
+                    let mut vel = n.vel * vf;
+                    if n.dev != 0.0 {
+                        vel += n.dev * t.chance_roll();
+                    }
+                    let end = (base + off + st + n.len).min(pend).min(base + off + ce);
+                    Self::start_note(t, sink, pool, sr, n.pitch, vel.clamp(0.01, 1.0), end);
                 }
             });
         }
@@ -1293,7 +1324,7 @@ impl Session {
             self.process_input();
         }
         let beats = self.pos / PPQN;
-        let Self { pool, midi_clips, audio_clips, tracks, events, n_events, taps, ctl0, .. } = self;
+        let Self { pool, midi_clips, audio_clips, tracks, events, n_events, taps, ctl0, e4, .. } = self;
         *ctl0 = [None; 2];
         if self.pending_release {
             self.pending_release = false;
@@ -1360,7 +1391,7 @@ impl Session {
                     t.dry = [l, r];
                 } else {
                     let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 && t.inst == InstKind::Synth, bpm: bpm as f32 };
-                    Self::schedule_midi(t, midi_clips, &mut sink, pool, sr, lo, b);
+                    Self::schedule_midi(t, midi_clips, e4, &mut sink, pool, sr, lo, b);
                     let ctl = Self::schedule_ctl(t, midi_clips, ctl_lo, b, chase);
                     if ti == 0 {
                         *ctl0 = [ctl[0].map(|v| v * clips::CLIP_BEND_ST), ctl[1]];

@@ -750,6 +750,7 @@ struct Doc {
     mfx: Vec<(usize, Vec<super::midifx::DevDoc>)>,
     /// Track names, colours, order, returns and master bus (None in older documents).
     e2: Option<E2Doc>,
+    e4: Option<super::groove::E4Doc>,
 }
 
 /// Warp settings of an instrument target: SAMPLER (pad None) or a DRUM KIT pad layer with its
@@ -1039,6 +1040,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     let warp = get_warp(&mut r, &mut audio).unwrap_or_default();
     let mfx = super::midifx::read_section(r.b, &mut r.i).unwrap_or_default();
     let e2 = get_e2(r.b, r.i, &mut midi);
+    let e4 = super::groove::read_section(r.b, r.i, &mut midi);
     for t in &tracks {
         for p in &t.placements {
             let ok = match p.clip {
@@ -1050,7 +1052,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             }
         }
     }
-    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp, mfx, e2 }, refs))
+    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp, mfx, e2, e4 }, refs))
 }
 
 const E2_TAG: &[u8; 4] = b"E2M1";
@@ -1280,6 +1282,7 @@ impl Session {
         put_warp(&mut w, self);
         super::midifx::write_section(&mut w.0, &self.tracks);
         put_e2(&mut w, self);
+        super::groove::write_section(&mut w.0, self);
         // Automation trailer stays last: it is found from the end of the document.
         super::automation::put_tail(&mut w.0, &self.auto);
         w.0
@@ -1313,6 +1316,8 @@ impl Session {
         let warp = std::mem::take(&mut d.warp);
         let mfx = std::mem::take(&mut d.mfx);
         let e2 = d.e2.take();
+        let e4 = d.e4.take();
+        self.e4_loaded(e4);
         let sr = self.sr;
         self.next_pid = self.next_pid.max(d.next_pid);
         self.loop_on = d.loop_on && d.loop_end > d.loop_start;
@@ -1443,6 +1448,7 @@ impl Session {
             }
         }
         self.jump = true;
+        self.push_song_scale();
     }
 
     fn apply_warp(&mut self, docs: Vec<WarpDoc>) {
