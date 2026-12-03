@@ -2,13 +2,19 @@
 
 use super::clips::{AudioClip, MidiClip, Note, WarpMarker, WarpMode};
 use super::fxchain::{empty_params, FxChain};
-use super::sampler::{Keyed, Pad, NUM_PADS};
+use super::inst_drumkit::{
+    kf, lf, lin_to_db, pf, DrumKit, Layer, Mapping, Pad as KitPad, KIT_DEFS, MAX_INSERTS, MAX_LAYERS, MAX_MAPPINGS, MAX_NAME, NUM_MACROS, NUM_PADS as KIT_PADS, NUM_RETURNS,
+};
+use super::inst_sampler::InstSampler;
+use super::sampler::{Keyed, Pad, NUM_PADS, PAD_BASE_NOTE};
 use super::strip::Strip;
-use super::{ClipRef, Placement, Session, TrackKind, MAX_CLIPS, MAX_PLACEMENTS, MAX_TRACKS};
+use super::{ClipRef, InstKind, Placement, Session, TrackKind, MAX_CLIPS, MAX_PLACEMENTS, MAX_TRACKS};
 use crate::sidechain::{SC_DEFS, SC_ID_BASE, SC_LEN};
 use std::sync::Arc;
 
-pub const DOC_MAGIC: &[u8; 4] = b"BSS1";
+/// Current document format; `DOC_MAGIC_V1` documents still load.
+pub const DOC_MAGIC: &[u8; 4] = b"BSS2";
+pub const DOC_MAGIC_V1: &[u8; 4] = b"BSS1";
 pub const UNDO_DEPTH: usize = 64;
 
 const FX_IDS: [(u32, u32); 4] = [(270, 287), (1400, 1431), (1440, 1484), (2000, 2199)];
@@ -123,6 +129,16 @@ fn get_strip(r: &mut R, s: &mut Strip) -> Option<()> {
 }
 
 fn put_chain(w: &mut W, c: &FxChain) {
+    let diffs = chain_diffs(c);
+    w.u32(diffs.len() as u32);
+    for (id, v) in diffs {
+        w.u32(id);
+        w.f32(v);
+    }
+}
+
+/// The params of a chain that differ from an empty chain.
+pub fn chain_diffs(c: &FxChain) -> Vec<(u32, f32)> {
     let empty = empty_params();
     let mut diffs: Vec<(u32, f32)> = Vec::new();
     for &(a, b) in &FX_IDS {
@@ -142,11 +158,7 @@ fn put_chain(w: &mut W, c: &FxChain) {
             }
         }
     }
-    w.u32(diffs.len() as u32);
-    for (id, v) in diffs {
-        w.u32(id);
-        w.f32(v);
-    }
+    diffs
 }
 
 fn get_chain(r: &mut R) -> Option<Vec<(u32, f32)>> {
@@ -158,10 +170,59 @@ fn get_chain(r: &mut R) -> Option<Vec<(u32, f32)>> {
     Some(v)
 }
 
-fn put_sampler(w: &mut W, t: &super::Track) {
-    let s = &t.sampler;
-    w.b(s.keyed_mode);
-    for p in &s.pads {
+/// A minimal document in the previous format: track 0 plus one pads / keyed sampler track.
+#[cfg(test)]
+pub(super) fn legacy_doc(keyed_mode: bool, pads: &[Pad; NUM_PADS], k: &Keyed, clip_notes: &[Note]) -> Vec<u8> {
+    let mut w = W(Vec::new());
+    w.0.extend_from_slice(DOC_MAGIC_V1);
+    w.u32(10);
+    w.b(false);
+    w.f64(0.0);
+    w.f64(0.0);
+    w.b(false);
+    w.f32(1.0);
+    w.u32(4);
+    for ti in 0..MAX_TRACKS {
+        w.b(ti < 2);
+        if ti >= 2 {
+            continue;
+        }
+        w.u8(if ti == 0 { 0 } else { 1 });
+        put_strip(&mut w, &Strip::default());
+        w.u32(0);
+        put_legacy_sampler(&mut w, keyed_mode, pads, k);
+        if ti == 1 {
+            w.u32(1);
+            w.u32(3);
+            w.u8(0);
+            w.u32(0);
+            w.f64(0.0);
+            w.f64(3840.0);
+            w.f64(0.0);
+            w.b(false);
+        } else {
+            w.u32(0);
+        }
+        w.b(false);
+        w.i32(-1);
+        w.f64(0.0);
+    }
+    for _ in 0..2 {
+        put_strip(&mut w, &Strip::default());
+        w.u32(0);
+    }
+    w.u32(1);
+    w.b(true);
+    put_midi(&mut w, &MidiClip { notes: clip_notes.to_vec(), length: 3840.0, looped: false });
+    w.u32(0);
+    w.u32(0);
+    w.0
+}
+
+#[cfg(test)]
+fn put_legacy_sampler(w: &mut W, keyed_mode: bool, pads: &[Pad; NUM_PADS], k: &Keyed) {
+    w.b(keyed_mode);
+    for p in pads {
         w.i32(p.sample);
         for v in [p.gain, p.pan, p.pitch, p.start, p.end] {
             w.f32(v);
@@ -169,7 +230,6 @@ fn put_sampler(w: &mut W, t: &super::Track) {
         w.b(p.reverse);
         w.u8(p.choke);
     }
-    let k = &s.keyed;
     w.i32(k.sample);
     w.f32(k.root);
     w.b(k.loop_on);
@@ -208,6 +268,256 @@ fn get_sampler(r: &mut R) -> Option<(bool, [Pad; NUM_PADS], Keyed)> {
     k.pan = r.f32()?.clamp(-1.0, 1.0);
     k.reverse = r.b()?;
     Some((keyed_mode, pads, k))
+}
+
+/// A DRUM KIT as read from a document, applied to a kit without stopping its voices.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KitDoc {
+    pub pads: Vec<(u8, KitPad)>,
+    pub v: [f32; kf::COUNT],
+    pub returns: [Vec<(u32, f32)>; NUM_RETURNS],
+    pub inserts: Vec<(u8, Vec<(u32, f32)>)>,
+    pub mappings: Vec<Mapping>,
+    pub macro_names: [String; NUM_MACROS],
+}
+
+impl KitDoc {
+    pub fn empty() -> Self {
+        let k = DrumKit::new(48_000.0);
+        Self { pads: Vec::new(), v: k.v, returns: [Vec::new(), Vec::new()], inserts: Vec::new(), mappings: Vec::new(), macro_names: Default::default() }
+    }
+
+    /// Kit pads 36.. from the 16 pads of an older sampler track.
+    fn from_legacy(pads: &[Pad; NUM_PADS]) -> Self {
+        let mut d = Self::empty();
+        for (i, p) in pads.iter().enumerate() {
+            let mut kp = KitPad::default();
+            kp.set(pf::CHOKE, p.choke as f32);
+            if p.sample >= 0 {
+                let mut l = Layer::default();
+                l.set(lf::SAMPLE, p.sample as f32);
+                l.set(lf::GAIN, lin_to_db(p.gain));
+                l.set(lf::PAN, p.pan);
+                l.set(lf::TRANSPOSE, p.pitch);
+                l.set(lf::START, p.start);
+                let len = if p.start < 1.0 { ((p.end - p.start) / (1.0 - p.start)).clamp(0.0, 1.0) } else { 0.0 };
+                l.set(lf::LENGTH, len);
+                l.set(lf::REVERSE, p.reverse as u8 as f32);
+                kp.layers[0] = l;
+                kp.n_layers = 1;
+            }
+            if kp != KitPad::default() {
+                d.pads.push((PAD_BASE_NOTE + i as u8, kp));
+            }
+        }
+        d
+    }
+}
+
+fn put_kit(w: &mut W, k: &DrumKit) {
+    let def = KitPad::default();
+    let used: Vec<usize> = (0..KIT_PADS).filter(|&i| {
+        let p = &k.pads[i];
+        p.v != def.v || p.n_layers != 0 || !p.name.is_empty()
+    }).collect();
+    w.u32(used.len() as u32);
+    for i in used {
+        let p = &k.pads[i];
+        w.u8(i as u8);
+        for v in p.v {
+            w.f32(v);
+        }
+        w.u8(p.n_layers);
+        for l in &p.layers[..p.n_layers as usize] {
+            w.u32(lf::COUNT as u32);
+            for v in l.v {
+                w.f32(v);
+            }
+        }
+        w.str(&p.name);
+    }
+    w.u32(kf::COUNT as u32);
+    for v in k.v {
+        w.f32(v);
+    }
+    for r in &k.returns {
+        put_chain(w, r);
+    }
+    w.u32(k.inserts.len() as u32);
+    for s in &k.inserts {
+        w.u8(s.pad);
+        put_chain(w, &s.fx);
+    }
+    w.u32(k.mappings.len() as u32);
+    for m in &k.mappings {
+        w.u8(m.macro_i);
+        w.u8(m.scope);
+        w.u8(m.pad);
+        w.u8(m.layer);
+        w.u32(m.field);
+        w.f32(m.min);
+        w.f32(m.max);
+    }
+    for n in &k.macro_names {
+        w.str(n);
+    }
+}
+
+fn get_kit(r: &mut R) -> Option<KitDoc> {
+    let mut d = KitDoc::empty();
+    let n = r.count(KIT_PADS)?;
+    for _ in 0..n {
+        let i = r.u8()?;
+        if i as usize >= KIT_PADS {
+            return None;
+        }
+        let mut p = KitPad::default();
+        for f in 0..pf::COUNT {
+            let v = r.f32()?;
+            p.set(f as u32, v);
+        }
+        let nl = r.u8()?;
+        if nl as usize > MAX_LAYERS {
+            return None;
+        }
+        for li in 0..nl as usize {
+            let nf = r.count(256)?;
+            let mut l = Layer::default();
+            for f in 0..nf {
+                let v = r.f32()?;
+                if f < lf::COUNT {
+                    l.set(f as u32, v);
+                }
+            }
+            p.layers[li] = l;
+        }
+        p.n_layers = nl;
+        p.name = r.str()?.chars().take(MAX_NAME).collect();
+        d.pads.push((i, p));
+    }
+    let nf = r.count(256)?;
+    for f in 0..nf {
+        let v = r.f32()?;
+        if let Some(def) = KIT_DEFS.get(f) {
+            d.v[f] = v.clamp(def.0, def.1);
+        }
+    }
+    for k in 0..NUM_RETURNS {
+        d.returns[k] = get_chain(r)?;
+    }
+    let ni = r.count(MAX_INSERTS)?;
+    for _ in 0..ni {
+        let pad = r.u8()?;
+        let c = get_chain(r)?;
+        if (pad as usize) < KIT_PADS {
+            d.inserts.push((pad, c));
+        }
+    }
+    let nm = r.count(MAX_MAPPINGS)?;
+    for _ in 0..nm {
+        let m = Mapping { macro_i: r.u8()?, scope: r.u8()?, pad: r.u8()?, layer: r.u8()?, field: r.u32()?, min: r.f32()?, max: r.f32()? };
+        if (m.macro_i as usize) < NUM_MACROS {
+            d.mappings.push(m);
+        }
+    }
+    for k in 0..NUM_MACROS {
+        d.macro_names[k] = r.str()?.chars().take(MAX_NAME).collect();
+    }
+    Some(d)
+}
+
+impl DrumKit {
+    /// Takes the content of a document; voices keep sounding, chains keep their buffers.
+    pub fn assign_doc(&mut self, d: &KitDoc) {
+        let mut pads = vec![KitPad::default(); KIT_PADS];
+        for (i, p) in &d.pads {
+            pads[*i as usize] = p.clone();
+        }
+        self.pads = pads;
+        self.v = d.v;
+        self.mappings = d.mappings.clone();
+        self.macro_names = d.macro_names.clone();
+        for k in 0..NUM_RETURNS {
+            self.returns[k].assign(&d.returns[k]);
+        }
+        let keep: Vec<u8> = d.inserts.iter().map(|x| x.0).collect();
+        let gone: Vec<usize> = self.inserts.iter().filter(|s| !keep.contains(&s.pad)).map(|s| s.pad as usize).collect();
+        for p in gone {
+            self.remove_insert(p);
+        }
+        for (pad, diffs) in &d.inserts {
+            if let Some(c) = self.ensure_insert(*pad as usize) {
+                c.assign(diffs);
+            }
+        }
+        self.refresh();
+    }
+
+    pub fn to_doc(&self) -> KitDoc {
+        let mut w = W(Vec::new());
+        put_kit(&mut w, self);
+        let mut r = R { b: &w.0, i: 0 };
+        get_kit(&mut r).unwrap_or_else(KitDoc::empty)
+    }
+}
+
+pub const KIT_MAGIC: &[u8; 4] = b"BSK1";
+
+/// A DRUM KIT preset: the kit alone, with the samples it refers to found by the caller.
+pub fn kit_export(k: &DrumKit) -> Vec<u8> {
+    let mut w = W(Vec::with_capacity(1024));
+    w.0.extend_from_slice(KIT_MAGIC);
+    put_kit(&mut w, k);
+    w.0
+}
+
+pub fn kit_parse(b: &[u8]) -> Option<KitDoc> {
+    let mut r = R { b, i: 0 };
+    if r.take(4)? != KIT_MAGIC {
+        return None;
+    }
+    get_kit(&mut r)
+}
+
+/// Older keyed sampler settings as SAMPLER fields (CLASSIC mode).
+pub fn legacy_keyed_to_sampler(k: &Keyed, s: &mut InstSampler, pool: &super::pool::SamplePool, bpm: f32) {
+    use super::inst_sampler::field as sf;
+    s.set_sample(k.sample, pool);
+    s.set(sf::MODE, super::inst_sampler::MODE_CLASSIC as f32);
+    s.set(sf::ROOT, k.root);
+    s.set(sf::START, 0.0);
+    if k.loop_on && k.loop_end > k.loop_start {
+        s.set(sf::END, k.loop_end);
+        s.set(sf::LOOP_ON, 1.0);
+        s.set(sf::LOOP_LEN, ((k.loop_end - k.loop_start) / k.loop_end.max(1e-6)).clamp(0.0, 1.0));
+    } else {
+        s.set(sf::END, 1.0);
+        s.set(sf::LOOP_ON, 0.0);
+    }
+    s.set(sf::AENV_A, k.attack);
+    s.set(sf::AENV_D, k.decay);
+    s.set(sf::AENV_S, k.sustain);
+    s.set(sf::AENV_R, k.release);
+    let filt = k.cutoff < 19_000.0;
+    s.set(sf::FILTER_ON, filt as u8 as f32);
+    s.set(sf::FILTER_TYPE, 0.0);
+    s.set(sf::FILTER_FREQ, k.cutoff);
+    s.set(sf::FILTER_RES, k.reso);
+    s.set(sf::GAIN, lin_to_db(k.gain));
+    s.set(sf::VEL_VOL, 1.0);
+    s.set(sf::PAN, k.pan);
+    s.set(sf::REVERSE, k.reverse as u8 as f32);
+    s.prepare(pool, bpm);
+}
+
+/// The instrument of a track in a document.
+#[derive(Clone, Debug)]
+enum InstDoc {
+    None,
+    Synth,
+    Sampler(Vec<u8>),
+    Kit(Box<KitDoc>),
+    LegacyKeyed(Keyed),
 }
 
 fn put_midi(w: &mut W, c: &MidiClip) {
@@ -310,7 +620,8 @@ struct TrackDoc {
     kind: TrackKind,
     strip: Strip,
     chain: Vec<(u32, f32)>,
-    sampler: Option<(bool, [Pad; NUM_PADS], Keyed)>,
+    inst: InstDoc,
+    armed: bool,
     placements: Vec<Placement>,
     patch: Option<String>,
     frozen: Option<super::Frozen>,
@@ -345,13 +656,60 @@ fn kind_from(v: u8) -> Option<TrackKind> {
         0 => TrackKind::Synth,
         1 => TrackKind::Sampler,
         2 => TrackKind::Audio,
+        3 => TrackKind::Midi,
         _ => return None,
     })
 }
 
+fn put_inst(w: &mut W, t: &super::Track) {
+    w.u8(t.inst as u8);
+    w.b(t.armed);
+    match t.inst {
+        InstKind::Sampler => {
+            let mut b = Vec::new();
+            if let Some(s) = &t.smp {
+                s.write(&mut b);
+            }
+            w.u32(b.len() as u32);
+            w.0.extend_from_slice(&b);
+        }
+        InstKind::DrumKit => match &t.kit {
+            Some(k) => {
+                w.b(true);
+                put_kit(w, k);
+            }
+            None => w.b(false),
+        },
+        _ => {}
+    }
+}
+
+fn get_inst(r: &mut R) -> Option<(InstDoc, bool)> {
+    let kind = InstKind::from_u32(r.u8()? as u32)?;
+    let armed = r.b()?;
+    let inst = match kind {
+        InstKind::None => InstDoc::None,
+        InstKind::Synth => InstDoc::Synth,
+        InstKind::Sampler => {
+            let n = r.count(1 << 24)?;
+            InstDoc::Sampler(r.take(n)?.to_vec())
+        }
+        InstKind::DrumKit => {
+            if r.b()? {
+                InstDoc::Kit(Box::new(get_kit(r)?))
+            } else {
+                InstDoc::Kit(Box::new(KitDoc::empty()))
+            }
+        }
+    };
+    Some((inst, armed))
+}
+
 fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     let mut r = R { b, i: 0 };
-    if r.take(4)? != DOC_MAGIC {
+    let magic = r.take(4)?;
+    let v1 = magic == DOC_MAGIC_V1;
+    if !v1 && magic != DOC_MAGIC {
         return None;
     }
     let next_pid = r.u32()?;
@@ -364,17 +722,35 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     for ti in 0..MAX_TRACKS {
         let used = r.b()?;
         if !used {
-            tracks.push(TrackDoc { used, kind: TrackKind::Audio, strip: Strip::default(), chain: Vec::new(), sampler: None, placements: Vec::new(), patch: None, frozen: None });
+            tracks.push(TrackDoc { used, kind: TrackKind::Audio, strip: Strip::default(), chain: Vec::new(), inst: InstDoc::None, armed: false, placements: Vec::new(), patch: None, frozen: None });
             continue;
         }
-        let kind = kind_from(r.u8()?)?;
-        if ti == 0 && kind != TrackKind::Synth {
+        let mut kind = kind_from(r.u8()?)?;
+        if (ti == 0) != (kind == TrackKind::Synth) && !(v1 && kind == TrackKind::Synth) {
+            return None;
+        }
+        if !v1 && kind == TrackKind::Sampler {
             return None;
         }
         let mut strip = Strip::default();
         get_strip(&mut r, &mut strip)?;
         let chain = get_chain(&mut r)?;
-        let sampler = Some(get_sampler(&mut r)?);
+        let (inst, armed) = if v1 {
+            let (keyed_mode, pads, keyed) = get_sampler(&mut r)?;
+            let inst = match kind {
+                TrackKind::Synth if ti > 0 => InstDoc::Synth,
+                TrackKind::Sampler if keyed_mode => InstDoc::LegacyKeyed(keyed),
+                TrackKind::Sampler => InstDoc::Kit(Box::new(KitDoc::from_legacy(&pads))),
+                TrackKind::Synth => InstDoc::Synth,
+                _ => InstDoc::None,
+            };
+            if ti > 0 && kind != TrackKind::Audio {
+                kind = TrackKind::Midi;
+            }
+            (inst, false)
+        } else {
+            get_inst(&mut r)?
+        };
         let n = r.count(MAX_PLACEMENTS)?;
         n_place += n;
         let mut placements = Vec::with_capacity(n);
@@ -392,7 +768,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
         let patch = if r.b()? { Some(r.str()?) } else { None };
         let (fs, fb) = (r.i32()?, r.f64()?);
         let frozen = (fs >= 0 && ti > 0 && fb > 0.0).then_some(super::Frozen { sample: fs, bpm: fb });
-        tracks.push(TrackDoc { used, kind, strip, chain, sampler, placements, patch, frozen });
+        tracks.push(TrackDoc { used, kind, strip, chain, inst, armed, placements, patch, frozen });
     }
     if n_place > MAX_PLACEMENTS {
         return None;
@@ -468,7 +844,7 @@ impl Session {
             w.u8(t.kind as u8);
             put_strip(&mut w, &t.strip);
             put_chain(&mut w, &t.fx);
-            put_sampler(&mut w, t);
+            put_inst(&mut w, t);
             w.u32(t.placements.len() as u32);
             for p in &t.placements {
                 let (k, c) = match p.clip {
@@ -517,8 +893,14 @@ impl Session {
                 ids.push(c.sample);
             }
             for t in self.tracks.iter().filter(|t| t.used) {
-                ids.extend(t.sampler.pads.iter().map(|p| p.sample));
-                ids.push(t.sampler.keyed.sample);
+                if let Some(k) = t.kit() {
+                    for p in &k.pads {
+                        ids.extend(p.layers[..p.n_layers as usize].iter().map(|l| l.sample()));
+                    }
+                }
+                if let Some(s) = t.smp() {
+                    ids.push(s.sample);
+                }
                 if let Some(f) = t.frozen {
                     ids.push(f.sample);
                 }
@@ -583,8 +965,12 @@ impl Session {
                     t.used = false;
                     t.placements.clear();
                     t.n_active = 0;
-                    t.sampler.panic();
+                    t.inst_panic();
                     t.synth = None;
+                    t.smp = None;
+                    t.kit = None;
+                    t.inst = InstKind::None;
+                    t.armed = false;
                 }
                 continue;
             }
@@ -598,22 +984,52 @@ impl Session {
             t.strip.send = td.strip.send;
             t.strip.send_pre = td.strip.send_pre;
             t.fx.assign(&td.chain);
-            if let Some((keyed_mode, pads, keyed)) = td.sampler {
-                if t.sampler.keyed_mode != keyed_mode {
-                    t.sampler.panic();
+            t.armed = td.armed;
+            let bpm = if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 };
+            let want = match &td.inst {
+                InstDoc::None => InstKind::None,
+                InstDoc::Synth => InstKind::Synth,
+                InstDoc::Sampler(_) | InstDoc::LegacyKeyed(_) => InstKind::Sampler,
+                InstDoc::Kit(_) => InstKind::DrumKit,
+            };
+            if ti > 0 && t.inst != want {
+                t.inst_panic();
+                t.n_active = 0;
+                t.synth = None;
+                t.patch = None;
+                t.smp = None;
+                t.kit = None;
+                t.inst = want;
+            }
+            match td.inst {
+                InstDoc::Sampler(bytes) => {
+                    let s = t.smp.get_or_insert_with(|| Box::new(InstSampler::new(sr)));
+                    let mut cur = Vec::new();
+                    s.write(&mut cur);
+                    if cur != bytes {
+                        let mut at = 0;
+                        s.read(&bytes, &mut at);
+                        s.prepare(&self.pool, bpm);
+                    }
                 }
-                t.sampler.keyed_mode = keyed_mode;
-                t.sampler.pads = pads;
-                t.sampler.keyed = keyed;
+                InstDoc::LegacyKeyed(k) => {
+                    let s = t.smp.get_or_insert_with(|| Box::new(InstSampler::new(sr)));
+                    legacy_keyed_to_sampler(&k, s, &self.pool, bpm);
+                }
+                InstDoc::Kit(kd) => {
+                    let k = t.kit.get_or_insert_with(|| Box::new(DrumKit::new(sr)));
+                    k.assign_doc(&kd);
+                }
+                InstDoc::None | InstDoc::Synth => {}
             }
             t.placements = td.placements;
             t.sort();
             if t.frozen != td.frozen {
                 t.frozen = td.frozen;
-                t.sampler.panic();
+                t.inst_panic();
                 t.n_active = 0;
             }
-            if ti > 0 && td.kind == TrackKind::Synth {
+            if ti > 0 && want == InstKind::Synth {
                 if t.synth.is_none() {
                     let mut e = Box::new(crate::BassSynthEngine::new(sr));
                     e.voice_only = true;
