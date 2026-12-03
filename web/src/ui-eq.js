@@ -360,7 +360,7 @@ export function mountDynamicEqUi(container, engine) {
       }
       .meq-meters-grid {
         display: grid;
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(3, 1fr);
         gap: 4px;
         height: 158px;
         background: var(--meq-well);
@@ -412,9 +412,6 @@ export function mountDynamicEqUi(container, engine) {
         top: 0;
         bottom: auto;
         background: linear-gradient(to bottom, #dfa1a2, #d4793b);
-      }
-      .meq-meter-fill.kick {
-        background: linear-gradient(to top, #2fa3c4, #8f6ce0);
       }
       .meq-meter-val {
         font-size: 9px;
@@ -880,9 +877,9 @@ export function mountDynamicEqUi(container, engine) {
         'HP 1-Pole', 'LP 1-Pole', 'Band-Pass', 'Notch', 'Tilt',
       ];
 
-  const SOURCE_PROFILES = Array.isArray(EQ_SOURCE_PROFILES) && EQ_SOURCE_PROFILES.length >= 6
+  const SOURCE_PROFILES = Array.isArray(EQ_SOURCE_PROFILES) && EQ_SOURCE_PROFILES.length >= 5
     ? EQ_SOURCE_PROFILES
-    : ['Club Sub Bass', 'Neuro / DnB Bass', 'Modern Trap 808', 'Warm Analog Moog', 'Pink Reference (-3dB/oct)', 'Kick Collision Ref'];
+    : ['Club Sub Bass', 'Neuro / DnB Bass', 'Modern Trap 808', 'Warm Analog Moog', 'Pink Reference (-3dB/oct)'];
 
   const DETECTOR_MODES = Array.isArray(EQ_DETECTOR_MODES) && EQ_DETECTOR_MODES.length >= 3
     ? EQ_DETECTOR_MODES
@@ -1510,7 +1507,7 @@ export function mountDynamicEqUi(container, engine) {
   sidePanel.className = 'meq-side-panel';
   stage.appendChild(sidePanel);
 
-  // Meters (In L/R, Out L/R, GR, Kick SC)
+  // Meters (In L/R, Out L/R, GR)
   const metersGrid = document.createElement('div');
   metersGrid.className = 'meq-meters-grid';
   sidePanel.appendChild(metersGrid);
@@ -1545,7 +1542,6 @@ export function mountDynamicEqUi(container, engine) {
   const meterIn = makeMeterCol('In', true, '');
   const meterOut = makeMeterCol('Out', true, '');
   const meterGr = makeMeterCol('GR', false, 'gr');
-  const meterKick = makeMeterCol('Kick', false, 'kick');
 
   const utilsHdr = document.createElement('div');
   utilsHdr.className = 'meq-utils-hdr';
@@ -2125,7 +2121,6 @@ export function mountDynamicEqUi(container, engine) {
     };
   };
   const syncDynEn = makeInspToggle(dynTogRow, 'Dyn On', 7);
-  const syncDynSc = makeInspToggle(dynTogRow, 'Sidechain', 19);
   const syncDynTap = makeInspToggle(dynTogRow, 'InputTap', 20);
   dynTogBox.box.appendChild(dynTogRow);
 
@@ -3525,7 +3520,6 @@ export function mountDynamicEqUi(container, engine) {
 
     // Dynamics pane
     syncDynEn();
-    syncDynSc();
     syncDynTap();
     selDetMode.value = String(Math.round(engine.getParam(bPid(selectedBand, 18))));
     selShape.value = String(Math.round(engine.getParam(bPid(selectedBand, 21))));
@@ -3685,10 +3679,6 @@ export function mountDynamicEqUi(container, engine) {
     const grDb = tel[804];
     meterGr.fills[0].style.height = `${Math.max(0, Math.min(100, (Math.abs(grDb) / 24) * 100))}%`;
     meterGr.val.textContent = `${grDb.toFixed(1)}`;
-
-    const kickDb = linToDb(tel[806]);
-    meterKick.fills[0].style.height = `${dbToPct(kickDb)}%`;
-    meterKick.val.textContent = kickDb <= -60 ? '-inf' : kickDb.toFixed(0);
 
     // Tracked Pitch readout
     const pitchHz = tel[805];

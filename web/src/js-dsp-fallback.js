@@ -115,10 +115,6 @@ export class JsFallbackDsp {
     this.lpState = { z1: 0, z2: 0 };
     this.patStep = 0;
     this.patAcc = 0;
-    this.kickAcc = 0;
-    this.kickAge = 10;
-    this.kickPhase = 0;
-    this.kickMeter = 0;
     this.meterIn = 0;
     this.meterOut = 0;
     this.analyzingSource = false;
@@ -241,12 +237,9 @@ export class JsFallbackDsp {
     const sr = this.sr;
     const bpm = this.params[1] || 128;
     const sp16 = (60 / bpm) * 0.25 * sr;
-    const spBeat = (60 / bpm) * sr;
     const master = this.params[0] ?? 0.78;
     const patOn = (this.params[8] || 0) >= 0.5;
     const patIdx = ((this.params[9] || 0) | 0) % FB_PATTERNS.length;
-    const kickSc = (this.params[6] || 0) >= 0.5;
-    const kickAud = (this.params[7] || 0) >= 0.5;
     const eqOn = (this.params[400] ?? 1) >= 0.5;
     const dw = this.params[401] ?? 1;
     const shiftMul = Math.pow(2, (this.params[402] || 0) / 12);
@@ -279,19 +272,6 @@ export class JsFallbackDsp {
         }
         this.patAcc -= 1;
       }
-
-      let kickSig = 0;
-      if (kickSc) {
-        if (this.kickAcc <= 0) { this.kickAge = 0; this.kickPhase = 0; this.kickAcc += spBeat; }
-        this.kickAcc -= 1;
-        if (this.kickAge < 0.3) {
-          const kf = 48 + 170 * Math.exp(-this.kickAge * 40);
-          this.kickPhase = (this.kickPhase + kf / sr) % 1;
-          kickSig = Math.sin(FB_TWO_PI * this.kickPhase) * Math.exp(-this.kickAge * 10);
-          this.kickAge += 1 / sr;
-        }
-      }
-      this.kickMeter = Math.max(this.kickMeter * 0.998, Math.abs(kickSig));
 
       this.midi += 0.008 * (this.targetMidi - this.midi);
       this.env1 += (this.held ? 0.006 : 0.0012) * ((this.held ? 1 : 0) - this.env1);
@@ -348,7 +328,7 @@ export class JsFallbackDsp {
           const base = 500 + b * 30;
           if ((this.params[base] || 0) < 0.5) continue;
           const stL = this.eqStateL[b], stR = this.eqStateR[b], c = this.eqCoeffs[b];
-          const detSrc = (this.params[base + 19] || 0) >= 0.5 ? Math.abs(kickSig) : Math.max(Math.abs(sL), Math.abs(sR));
+          const detSrc = Math.max(Math.abs(sL), Math.abs(sR));
           stL.env += (detSrc > stL.env ? 0.01 : 0.0008) * (detSrc - stL.env);
           const db = 20 * Math.log10(Math.max(1e-5, stL.env));
           const thr = this.params[base + 9] ?? -24;
@@ -364,9 +344,8 @@ export class JsFallbackDsp {
           sL = yL; sR = yR;
         }
       }
-      const km = kickSc && kickAud ? kickSig * 0.52 : 0;
-      const finL = Math.tanh(sL * master + km);
-      const finR = Math.tanh(sR * master + km);
+      const finL = Math.tanh(sL * master);
+      const finR = Math.tanh(sR * master);
       outL[i] = finL;
       outR[i] = finR;
       this.meterOut = Math.max(this.meterOut * 0.999, Math.abs(finL), Math.abs(finR));
@@ -453,7 +432,7 @@ export class JsFallbackDsp {
     this.telemetry[803] = this.meterOut;
     this.telemetry[804] = this.telemetry[768] + this.telemetry[770];
     this.telemetry[805] = fbMidiToHz(this.midi);
-    this.telemetry[806] = this.kickMeter;
+    this.telemetry[806] = 0;
     this.telemetry[807] = this.patStep;
     this.telemetry[808] = this.analyzingSource ? 1 : 0;
     this.telemetry[809] = this.analyzingTarget ? 1 : 0;

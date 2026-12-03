@@ -33,13 +33,11 @@ pub struct SynthPreset {
     pub fx: FxParams,
     pub arp: crate::arp::ArpParams,
     pub eq: DynamicEqParams,
-    pub kick_sc_enabled: bool,
-    pub kick_audible: bool,
 }
 
 const FACTORY: [fn() -> SynthPreset; 64] = [
     preset_neuro_reese,
-    preset_kick_ducked_sub,
+    preset_club_sub,
     preset_pitch_track_harmonic,
     preset_dubstep_wobble,
     preset_chaos_acid,
@@ -175,8 +173,6 @@ fn base_preset(name: &'static str, category: &'static str) -> SynthPreset {
         fx: FxParams::default(),
         arp: crate::arp::ArpParams::default(),
         eq: DynamicEqParams::default(),
-        kick_sc_enabled: false,
-        kick_audible: false,
     }
 }
 
@@ -281,11 +277,9 @@ fn preset_neuro_reese() -> SynthPreset {
     p
 }
 
-fn preset_kick_ducked_sub() -> SynthPreset {
-    let mut p = base_preset("Kick-Ducked Club Sub", "House / Techno");
+fn preset_club_sub() -> SynthPreset {
+    let mut p = base_preset("Punchy Club Sub", "House / Techno");
     p.glide_ms = 20.0;
-    p.kick_sc_enabled = true;
-    p.kick_audible = true;
 
     p.osc[0].bank = 6; // Sub Harmonic
     p.osc[0].wt_pos = 0.42;
@@ -322,17 +316,17 @@ fn preset_kick_ducked_sub() -> SynthPreset {
     p.fx.hyper_enabled = false;
     p.fx.ott_depth = 0.25;
 
-    // Classic MAutoDynamicEq Tutorial #2: Sidechain Kick Ducking Low-Shelf at 115 Hz (-18 dB dynamic!)
+    // Dynamic low shelf at 115 Hz that tucks the sub when the whole bass gets loud
     p.eq.bands[0].enabled = true;
     p.eq.bands[0].filter_type = EqFilterType::LowShelf;
     p.eq.bands[0].freq_hz = 115.0;
     p.eq.bands[0].q = 0.65;
     p.eq.bands[0].gain_db = 1.5;
     p.eq.bands[0].dynamics.enabled = true;
-    p.eq.bands[0].dynamics.sidechain = true;
+    p.eq.bands[0].dynamics.input_tap = true;
     p.eq.bands[0].dynamics.mode = DetectorMode::EntireSpectrum;
-    p.eq.bands[0].dynamics.dynamic_gain_db = -18.0;
-    p.eq.bands[0].dynamics.threshold_db = -28.0;
+    p.eq.bands[0].dynamics.dynamic_gain_db = -6.0;
+    p.eq.bands[0].dynamics.threshold_db = -18.0;
     p.eq.bands[0].dynamics.attack_ms = 2.0;
     p.eq.bands[0].dynamics.release_ms = 140.0;
     p.eq.bands[0].dynamics.shape = TransferShape::Logarithmic;
@@ -792,7 +786,6 @@ fn preset_techno_rumble() -> SynthPreset {
     p.fx.delay_feedback = 0.55;
     p.fx.delay_mix = 0.3;
     p.fx.mono_below_hz = 200.0;
-    p.kick_sc_enabled = true;
     p
 }
 
@@ -832,7 +825,6 @@ fn preset_house_pluck() -> SynthPreset {
     p.mod_slots[1] = ModSlot::new(ModSource::Velocity, ModDest::Filter1Cutoff, 0.25, false);
     p.mod_slots[2] = ModSlot::new(ModSource::Env2, ModDest::OscAWtPos, 0.3, false);
     p.fx.dist_drive = 0.3;
-    p.kick_sc_enabled = true;
     p
 }
 
@@ -1337,7 +1329,6 @@ fn preset_velocity_pluck() -> SynthPreset {
     p.mod_slots[0].curve = 0.5;
     p.mod_slots[1] = ModSlot::to(ModSource::Velocity, 118, 0.4, false);
     p.mod_slots[1].curve = -0.6;
-    p.kick_sc_enabled = false;
     p
 }
 
@@ -1767,8 +1758,6 @@ fn preset_rumble_verb() -> SynthPreset {
     p.fx.ext[X_CMP + 2] = 8.0;
     p.fx.hyper_enabled = false;
     p.fx.mono_below_hz = 120.0;
-    p.kick_sc_enabled = true;
-    p.kick_audible = true;
     p
 }
 

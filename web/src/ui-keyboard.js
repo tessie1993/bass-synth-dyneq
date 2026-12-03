@@ -1,5 +1,5 @@
 // Multi-Touch + Mouse + QWERTY + Web MIDI Piano Keyboard, Voicing Controls,
-// 4-Pattern 16-Step Bass Sequencer & Kick Sidechain Control Dock
+// 4-Pattern 16-Step Bass Sequencer Control Dock
 
 import { PARAM_ID, BASS_PATTERN_NAMES, createKnob } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
@@ -21,7 +21,7 @@ export function mountKeyboardBar(container, engine) {
   const qwertyDown = new Map(); // code -> midiNote
 
   // ==========================================================
-  // TOP CONTROL STRIP: VOICING + SEQUENCER + KICK + OCTAVE/HOLD
+  // TOP CONTROL STRIP: VOICING + SEQUENCER + OCTAVE/HOLD
   // ==========================================================
   const topStrip = document.createElement('div');
   topStrip.className = 'kb-controls-strip';
@@ -166,35 +166,9 @@ export function mountKeyboardBar(container, engine) {
   seqGrp.appendChild(stepLedsEl);
   topStrip.appendChild(seqGrp);
 
-  // Kick Sidechain + Octave + Hold Group
-  const kickOctGrp = document.createElement('div');
-  kickOctGrp.className = 'kb-group kb-kick-oct';
-
-  const kickScBtn = document.createElement('button');
-  kickScBtn.type = 'button';
-  kickScBtn.className = 's2-toggle is-amber kb-kick-sc';
-  kickScBtn.textContent = 'KICK SC';
-  kickScBtn.addEventListener('click', () => {
-    const cur = engine.getParam(PARAM_ID.KICK_SC) >= 0.5 ? 1 : 0;
-    engine.setParam(PARAM_ID.KICK_SC, cur ? 0 : 1, true);
-  });
-
-  const kickAudBtn = document.createElement('button');
-  kickAudBtn.type = 'button';
-  kickAudBtn.className = 's2-toggle is-amber kb-kick-aud';
-  kickAudBtn.textContent = 'KICK AUDIO';
-  kickAudBtn.addEventListener('click', () => {
-    engine.ensureRunning().catch(() => {});
-    const cur = engine.getParam(PARAM_ID.KICK_AUDIBLE) >= 0.5 ? 1 : 0;
-    engine.setParam(PARAM_ID.KICK_AUDIBLE, cur ? 0 : 1, true);
-  });
-
-  const kickMeterWrap = document.createElement('div');
-  kickMeterWrap.className = 'kb-kick-meter';
-  kickMeterWrap.title = 'Kick Sidechain Level';
-  const kickMeterFill = document.createElement('div');
-  kickMeterFill.className = 'kb-kick-meter-fill';
-  kickMeterWrap.appendChild(kickMeterFill);
+  // Octave + Hold Group
+  const octGrp = document.createElement('div');
+  octGrp.className = 'kb-group kb-oct-grp';
 
   const octDec = document.createElement('button');
   octDec.type = 'button';
@@ -226,14 +200,11 @@ export function mountKeyboardBar(container, engine) {
   midiBadge.className = 'kb-midi-badge';
   midiBadge.textContent = 'MIDI --';
 
-  kickOctGrp.appendChild(kickScBtn);
-  kickOctGrp.appendChild(kickAudBtn);
-  kickOctGrp.appendChild(kickMeterWrap);
-  kickOctGrp.appendChild(octDec);
-  kickOctGrp.appendChild(octBadge);
-  kickOctGrp.appendChild(octInc);
-  kickOctGrp.appendChild(holdBtn);
-  kickOctGrp.appendChild(midiBadge);
+  octGrp.appendChild(octDec);
+  octGrp.appendChild(octBadge);
+  octGrp.appendChild(octInc);
+  octGrp.appendChild(holdBtn);
+  octGrp.appendChild(midiBadge);
 
   // Serum keyboard settings: TRANSPOSE, KEY, SCALE
   const tuneGrp = document.createElement('div');
@@ -303,7 +274,7 @@ export function mountKeyboardBar(container, engine) {
   });
   tuneGrp.appendChild(scaleSel);
   syncTune();
-  topStrip.appendChild(kickOctGrp);
+  topStrip.appendChild(octGrp);
   topStrip.appendChild(tuneGrp);
 
   // ==========================================================
@@ -653,19 +624,11 @@ export function mountKeyboardBar(container, engine) {
 
     patSel.value = String(Math.round(engine.getParam(PARAM_ID.PATTERN_IDX)));
     bpmInput.value = String(Math.round(engine.getParam(PARAM_ID.BPM)));
-
-    const kSc = engine.getParam(PARAM_ID.KICK_SC) >= 0.5;
-    kickScBtn.classList.toggle('is-active', kSc);
-    const kAud = engine.getParam(PARAM_ID.KICK_AUDIBLE) >= 0.5;
-    kickAudBtn.classList.toggle('is-active', kAud);
   }
 
   function renderFrame(telemetry) {
     const t = telemetry || engine.getTelemetry();
     if (!t || t.length < 808) return;
-
-    const kickLvl = Math.max(0, Math.min(1, t[806]));
-    kickMeterFill.style.width = `${Math.round(kickLvl * 100)}%`;
 
     const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
     const curStep = Math.round(t[807]) & 15;
@@ -687,9 +650,7 @@ export function mountKeyboardBar(container, engine) {
       id === PARAM_ID.PITCH_BEND_ST ||
       id === PARAM_ID.PATTERN_PLAY ||
       id === PARAM_ID.PATTERN_IDX ||
-      id === PARAM_ID.BPM ||
-      id === PARAM_ID.KICK_SC ||
-      id === PARAM_ID.KICK_AUDIBLE
+      id === PARAM_ID.BPM
     ) {
       syncAll();
     }

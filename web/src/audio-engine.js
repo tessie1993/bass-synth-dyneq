@@ -770,7 +770,9 @@ export class BassSynthAudioEngine {
   getInitPatchText() {
     const ex = this._shadowExports;
     if (!ex || typeof ex.engine_export_patch !== 'function' || typeof ex.engine_destroy !== 'function') return null;
+    if (typeof ex.engine_init_patch !== 'function') return null;
     const p = ex.engine_create(this._ctx ? this._ctx.sampleRate : 48000);
+    ex.engine_init_patch(p);
     const len = ex.engine_export_patch(p);
     const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), len).slice());
     ex.engine_destroy(p);

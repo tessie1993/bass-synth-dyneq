@@ -1,5 +1,5 @@
 //! Per-band MAutoDynamicEq Dynamics Processor:
-//! - Source selection: Band Signal / Pre-EQ Input / Sidechain
+//! - Source selection: Band Signal / Pre-EQ Input
 //! - Pre-filtering Mode: Filtered Compensated (pink-weighted), Filtered (raw band), Entire Spectrum
 //! - Advanced Detector Band-Pass pre-filter
 //! - Envelope Follower with Auto Opto-circuit or manual Attack/Release, RMS, Peak Hold, Detector Delay
@@ -59,7 +59,6 @@ pub struct BandDynamicsParams {
     pub detector_delay_ms: f32, // 0..50 ms
     pub link_channels: f32,   // 0..1
     pub mode: DetectorMode,
-    pub sidechain: bool,
     pub input_tap: bool, // true = measure pre-EQ input, false = serial chain
     pub shape: TransferShape,
     // Advanced detector Band-Pass pre-filter
@@ -83,7 +82,6 @@ impl Default for BandDynamicsParams {
             detector_delay_ms: 0.0,
             link_channels: 1.0,
             mode: DetectorMode::FilteredCompensated,
-            sidechain: false,
             input_tap: false,
             shape: TransferShape::Squared,
             bp_enabled: false,

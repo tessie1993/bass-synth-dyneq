@@ -9,8 +9,6 @@ export const PARAM_ID = Object.freeze({
   GLIDE_MS: 3,
   PITCH_BEND_ST: 4,
   FILTER_SERIES: 5,
-  KICK_SC: 6,
-  KICK_AUDIBLE: 7,
   PATTERN_PLAY: 8,
   PATTERN_IDX: 9,
   LEGATO: 18,
@@ -101,6 +99,12 @@ export const PARAM_ID = Object.freeze({
   SUB_LEVEL: 163,
   SUB_PAN: 164,
   SUB_DIRECT_OUT: 165,
+  VELO_AMP: 2400,
+  POLY: 2401,
+  LIMIT_SAME_NOTE: 2402,
+  STEAL_PRIORITY: 2403,
+  SUB_ROUTE: 2404,
+  ENV_STAGE_CURVE_BASE: 2410,
 
   // NOISE (170..175)
   NOISE_ENABLED: 170,
@@ -246,7 +250,6 @@ export const PARAM_ID = Object.freeze({
   EQ_BAND_K_DET_DELAY_MS: 16,
   EQ_BAND_K_LINK_CH: 17,
   EQ_BAND_K_DET_MODE: 18,
-  EQ_BAND_K_SIDECHAIN: 19,
   EQ_BAND_K_INPUT_TAP: 20,
   EQ_BAND_K_SHAPE: 21,
   EQ_BAND_K_BP_ENABLED: 22,
@@ -311,7 +314,7 @@ export function eqModParam(modIdx, k) {
 // Canonical Enum Lists
 export const PRESET_NAMES = Object.freeze([
   'Neuro Reese Monster',
-  'Kick-Ducked Club Sub',
+  'Punchy Club Sub',
   'Pitch-Track Harmonic Bass',
   'Dubstep Wobble Growl',
   'Chaos Lorenz Acid 303',
@@ -532,7 +535,17 @@ export const FILTER_TYPE_NAMES = Object.freeze([
   'Sample & Hold',
   'Resonator',
   'Scream',
+  'MG Low 6',
+  'MG Low 18',
+  'SVF LP 6',
+  'SVF LP 18',
+  'SVF HP 6',
+  'SVF HP 18',
+  'SVF Notch 24',
+  'SVF Peak 24',
 ]);
+
+export const STEAL_PRIORITY_NAMES = Object.freeze(['Newest', 'Oldest', 'Highest', 'Lowest', 'Velocity']);
 
 export const LFO_MODE_NAMES = Object.freeze([
   'Normal',
@@ -770,7 +783,6 @@ export const EQ_SOURCE_PROFILES = Object.freeze([
   'Modern Trap 808',
   'Warm Analog Moog',
   'Pink Reference (-3 dB/oct)',
-  'Kick Drum Collision Ref',
 ]);
 
 export const EQ_DETECTOR_MODES = Object.freeze([
@@ -859,12 +871,20 @@ export const PARAM_META = (function buildParamMeta() {
   for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
   for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
   for (let s = 0; s < 32; s++) def(1820 + s, `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
+  def(2400, 'Velocity > Amp', 0, 1, 0, 0.01, '%', false, 'float');
+  def(2401, 'Polyphony', 1, 16, 8, 1, '', false, 'int');
+  def(2402, 'Limit Same Note Poly', 0, 1, 0, 1, '', false, 'bool');
+  def(2403, 'Voice Steal Priority', 0, 4, 0, 1, '', false, 'enum');
+  def(2404, 'Sub Route', 0, 5, 3, 1, '', false, 'enum');
+  for (let e = 0; e < 4; e++) {
+    def(2410 + e * 3, `ENV ${e + 1} Attack Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(2411 + e * 3, `ENV ${e + 1} Decay Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(2412 + e * 3, `ENV ${e + 1} Release Curve`, -1, 1, 0, 0.01, '', false, 'float');
+  }
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
   def(5, 'Filter Series', 0, 1, 1, 1, '', false, 'bool');
-  def(6, 'Kick Sidechain', 0, 1, 0, 1, '', false, 'bool');
-  def(7, 'Kick Audible', 0, 1, 0, 1, '', false, 'bool');
   def(8, 'Pattern Play', 0, 1, 0, 1, '', false, 'bool');
   def(9, 'Pattern Index', 0, 4, 0, 1, '', false, 'enum');
   for (let m = 0; m < 8; m++) {
@@ -919,7 +939,7 @@ export const PARAM_META = (function buildParamMeta() {
     const b = 180 + f * 10;
     const lbl = `Filter ${f + 1}`;
     def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${lbl} Type`, 0, 19, 1, 1, '', false, 'enum');
+    def(b + 1, `${lbl} Type`, 0, 27, 1, 1, '', false, 'enum');
     def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
     def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
     def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
@@ -1080,7 +1100,6 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 16, `${p} Det Delay`, 0, 50, 0, 0.5, 'ms', false, 'float');
     def(b + 17, `${p} Channel Link`, 0, 1, 1, 0.01, '%', false, 'float');
     def(b + 18, `${p} Det Mode`, 0, 2, 0, 1, '', false, 'enum');
-    def(b + 19, `${p} Sidechain`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 20, `${p} Input Tap`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 21, `${p} Transfer Shape`, 0, 2, 1, 1, '', false, 'enum');
     def(b + 22, `${p} BP Enabled`, 0, 1, 0, 1, '', false, 'bool');
