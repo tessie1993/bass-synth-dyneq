@@ -3,143 +3,172 @@ import { openSheet } from './ui-shell.js';
 import { toolsApiFor, MT_SCALE_NAMES, MT_KEY_NAMES, MT_PPQN } from './daw-tools-api.js';
 
 const MT_BAR = MT_PPQN * 4;
-const MT_GRID = [
-  { l: '1/4', v: 960 }, { l: '1/8', v: 480 }, { l: '1/8T', v: 320 }, { l: '1/16', v: 240 }, { l: '1/16T', v: 160 }, { l: '1/32', v: 120 },
-];
-const mtGridDef = (v) => MT_GRID.findIndex((o) => o.v === v);
+// Rate codes shared with the MIDI effects (index = engine value).
+const MT_RATES = ['1/1', '1/2', '1/2T', '1/4', '1/4T', '1/8', '1/8T', '1/16', '1/16T', '1/32', '1/32T'];
 const mtNoteName = (p) => MT_KEY_NAMES[((p % 12) + 12) % 12] + (Math.floor(p / 12) - 1);
 const mtClamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const mtPct = (v) => Math.round(v) + '%';
+// Ticks shown in beats.
+const mtTicks = (v) => (v === 0 ? '0' : (v < 0 ? '−' : '') + String(+(Math.abs(v) / MT_PPQN).toFixed(3)) + ' B');
 
 const mtFlat = (n, v) => Array.from({ length: n }, () => v);
-const mtRamp = (n, a, b) => Array.from({ length: n }, (_, i) => a + ((b - a) * i) / Math.max(1, n - 1));
 const mtArc = (n) => Array.from({ length: n }, (_, i) => Math.sin((Math.PI * i) / Math.max(1, n - 1)));
 
-// Control kinds: num (min, max, step, def, fmt), pitch (num shown as a note name), enum (opts, def index),
-// grid (enum of note values), bool, curve (n points 0..1), steps (n chips cycling through opts).
-const mtNum = (k, l, min, max, def, extra = {}) => ({ k, l, t: 'num', min, max, step: 1, def, ...extra });
-const mtPitch = (k, l, def) => ({ k, l, t: 'num', min: 0, max: 127, step: 1, def, fmt: mtNoteName });
-const mtEnum = (k, l, opts, def = 0) => ({ k, l, t: 'enum', opts: opts.map((o, i) => (typeof o === 'string' ? { l: o, v: i } : o)), def });
-const mtGridC = (k, l, defTicks) => ({ k, l, t: 'enum', opts: MT_GRID, def: Math.max(0, mtGridDef(defTicks)) });
-const mtBool = (k, l, def) => ({ k, l, t: 'bool', def: def ? 1 : 0 });
-const mtCurve = (k, l, def) => ({ k, l, t: 'curve', n: 16, def });
-const MT_DEGREES = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
+// Controls: k key, l label, p engine parameter index, sc factor UI value -> engine value.
+// Kinds: num (min, max, step, def, fmt), enum (opts, def index = engine value), bool, curve (n points 0..1,
+// sent when the tool's PRESET control `presetKey` is 0), steps (custom progression chips, sent when `presetKey` is 0).
+const mtNum = (k, l, p, min, max, def, extra = {}) => ({ k, l, p, t: 'num', min, max, step: 1, def, ...extra });
+const mtPctC = (k, l, p, min, max, def) => mtNum(k, l, p, min, max, def, { sc: 0.01, fmt: mtPct });
+const mtPitch = (k, l, p, def, min = 0, max = 127) => ({ k, l, p, t: 'num', min, max, step: 1, def, fmt: mtNoteName });
+const mtEnum = (k, l, p, opts, def = 0) => ({ k, l, p, t: 'enum', opts, def });
+const mtRate = (k, l, p, def = 7) => mtEnum(k, l, p, MT_RATES, def);
+const mtBool = (k, l, p, def, extra = {}) => ({ k, l, p, t: 'bool', def: def ? 1 : 0, ...extra });
+const mtCurve = (k, l, presetKey, def) => ({ k, l, t: 'curve', n: 16, def, presetKey });
+const MT_DEGREES = ['–', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII'];
 
-const mtVoice = (i, steps, pulses, pitch, on) => [
-  mtBool('v' + i + 'on', 'VOICE ' + i, on),
-  mtNum('v' + i + 'steps', 'STEPS', 1, 32, steps, { grp: i }),
-  mtNum('v' + i + 'pulses', 'PULSES', 0, 32, pulses, { grp: i }),
-  mtNum('v' + i + 'rot', 'ROTATE', 0, 31, 0, { grp: i }),
-  mtPitch('v' + i + 'pitch', 'PITCH', pitch),
-];
+const mtVoice = (v, on, pulses, rot, pitch) => {
+  const b = 3 + v * 5;
+  const n = v + 1;
+  return [
+    mtBool('v' + n + 'on', 'VOICE ' + n, b, on, { head: true }),
+    mtNum('v' + n + 'steps', 'STEPS', b + 1, 1, 32, 16, { sub: true }),
+    mtNum('v' + n + 'pulses', 'PULSES', b + 2, 0, 32, pulses, { sub: true }),
+    mtNum('v' + n + 'rot', 'ROTATION', b + 3, 0, 31, rot, { sub: true }),
+    mtPitch('v' + n + 'pitch', 'PITCH', b + 4, pitch),
+  ];
+};
 
 export const MT_TOOLS = {
   generate: [
-    { id: 'rhythm', l: 'RHYTHM', ctrls: [
-      mtEnum('pattern', 'PATTERN', ['STRAIGHT', 'OFFBEAT', 'CLAVE 3-2', 'CLAVE 2-3', 'TRESILLO', 'BACKBEAT', 'GALLOP', 'RANDOM']),
-      mtNum('steps', 'STEPS', 1, 32, 16),
-      mtGridC('rate', 'RATE', 240),
-      mtNum('density', 'DENSITY', 0, 100, 60, { fmt: mtPct }),
-      mtNum('split', 'SPLIT', 0, 100, 0, { fmt: mtPct }),
-      mtNum('accent', 'ACCENT', 0, 100, 50, { fmt: mtPct }),
-      mtPitch('pitch', 'PITCH', 36),
-      mtNum('gate', 'GATE', 5, 100, 50, { fmt: mtPct }),
+    { id: 'rhythm', l: 'RHYTHM', seed: true, ctrls: [
+      mtNum('pattern', 'PATTERN', 3, 0, 63, 0),
+      mtNum('steps', 'STEPS', 1, 1, 64, 16),
+      mtRate('rate', 'RATE', 2),
+      mtPctC('density', 'DENSITY', 4, 0, 100, 50),
+      mtPctC('split', 'SPLIT', 5, 0, 100, 0),
+      mtNum('accent', 'ACCENT EVERY', 6, 0, 16, 4, { fmt: (v) => (v ? String(v) : 'OFF') }),
+      mtPctC('accvel', 'ACCENT VEL', 7, 0, 100, 100),
+      mtPctC('vel', 'VELOCITY', 8, 0, 100, 70),
+      mtPctC('gate', 'GATE', 9, 5, 100, 50),
+      mtPitch('pitch', 'PITCH', 0, 36),
     ] },
-    { id: 'seed', l: 'SEED', ctrls: [
-      mtPitch('lo', 'LOWEST', 48),
-      mtPitch('hi', 'HIGHEST', 72),
-      mtGridC('rate', 'RATE', 240),
-      mtNum('density', 'DENSITY', 0, 100, 50, { fmt: mtPct }),
-      mtNum('lenvar', 'LENGTH VAR', 0, 100, 30, { fmt: mtPct }),
-      mtNum('voices', 'VOICES', 1, 4, 1),
-      mtBool('scale', 'IN SCALE', 1),
+    { id: 'seed', l: 'SEED', seed: true, ctrls: [
+      mtPitch('lo', 'LOWEST', 0, 48),
+      mtPitch('hi', 'HIGHEST', 1, 72),
+      mtRate('rate', 'RATE', 3),
+      mtPctC('density', 'DENSITY', 2, 0, 100, 50),
+      mtNum('length', 'LENGTH', 9, 1, 16, 1, { fmt: (v) => v + ' ST' }),
+      mtPctC('lenvar', 'LENGTH VAR', 4, 0, 100, 30),
+      mtNum('voices', 'VOICES', 5, 1, 8, 1),
+      mtPctC('vlo', 'VEL LOW', 6, 0, 100, 50),
+      mtPctC('vhi', 'VEL HIGH', 7, 0, 100, 90),
+      mtBool('scale', 'USE SCALE', 8, 1),
     ] },
-    { id: 'shape', l: 'SHAPE', ctrls: [
-      mtCurve('contour', 'CONTOUR', () => mtArc(16)),
-      mtPitch('lo', 'LOWEST', 48),
-      mtPitch('hi', 'HIGHEST', 72),
-      mtGridC('rate', 'RATE', 240),
-      mtNum('density', 'DENSITY', 0, 100, 100, { fmt: mtPct }),
-      mtNum('tie', 'TIE', 0, 100, 0, { fmt: mtPct }),
-      mtBool('scale', 'IN SCALE', 1),
+    { id: 'shape', l: 'SHAPE', seed: false, ctrls: [
+      mtEnum('preset', 'SHAPE', 5, ['CUSTOM', 'RISE', 'FALL', 'ARCH', 'VALLEY', 'WAVE'], 1),
+      mtCurve('contour', 'DRAW', 'preset', () => mtArc(16)),
+      mtPitch('lo', 'LOWEST', 0, 48),
+      mtPitch('hi', 'HIGHEST', 1, 72),
+      mtRate('rate', 'RATE', 2),
+      mtPctC('density', 'DENSITY', 3, 0, 100, 100),
+      mtPctC('tie', 'TIE', 4, 0, 100, 0),
+      mtPctC('vel', 'VELOCITY', 6, 0, 100, 80),
+      mtBool('scale', 'USE SCALE', 7, 1),
     ] },
-    { id: 'stacks', l: 'STACKS', ctrls: [
-      mtEnum('chord', 'CHORD', ['TRIAD', 'SEVENTH', 'SUS2', 'SUS4', 'NINTH', 'POWER']),
-      mtNum('inversion', 'INVERSION', 0, 3, 0),
-      mtEnum('voicing', 'VOICING', ['CLOSE', 'OPEN', 'DROP 2', 'SPREAD']),
-      mtNum('octave', 'OCTAVE', 1, 6, 3),
-      mtNum('steps', 'STEPS', 1, 8, 4),
-      mtEnum('steplen', 'STEP LENGTH', [{ l: '1/2 BAR', v: MT_BAR / 2 }, { l: '1 BAR', v: MT_BAR }, { l: '2 BARS', v: MT_BAR * 2 }], 1),
-      { k: 'degrees', l: 'CHORDS', t: 'steps', n: 8, opts: MT_DEGREES, def: [0, 5, 3, 4, 0, 5, 3, 4], countKey: 'steps' },
+    { id: 'stacks', l: 'STACKS', seed: false, ctrls: [
+      mtEnum('prog', 'PROGRESSION', 7, ['CUSTOM', 'I-V-vi-IV', 'ii-V-I-I', 'i-VI-III-VII', 'I-IV-V-IV', 'vi-IV-I-V', 'i-iv-v-i', 'I-vi-IV-V'], 1),
+      { k: 'degrees', l: 'CHORDS', t: 'steps', n: 16, opts: MT_DEGREES, def: [1, 5, 6, 4, 1, 5, 6, 4, 1, 5, 6, 4, 1, 5, 6, 4], countKey: 'steps', presetKey: 'prog' },
+      mtNum('steps', 'STEPS', 1, 1, 16, 4),
+      mtRate('rate', 'STEP LENGTH', 2, 0),
+      mtPitch('root', 'ROOT PITCH', 0, 48, 24, 96),
+      mtBool('diatonic', 'DIATONIC', 8, 1),
+      mtNum('size', 'NOTES', 9, 3, 5, 3),
+      mtEnum('chord', 'CHORD', 3, ['MAJ', 'MIN', 'DIM', 'AUG', 'SUS2', 'SUS4', 'MAJ7', 'MIN7', 'DOM7', 'M7B5', 'DIM7', 'ADD9', 'MAJ9', 'MIN9', '6', 'M6', '5'], 0),
+      mtNum('inv', 'INVERSION', 4, 0, 3, 0),
+      mtEnum('voicing', 'VOICING', 5, ['CLOSE', 'OPEN', 'DROP 2', 'SPREAD'], 0),
+      mtPctC('vel', 'VELOCITY', 6, 0, 100, 75),
     ] },
-    { id: 'euclid', l: 'EUCLIDEAN', ctrls: [
-      mtGridC('rate', 'RATE', 240),
-      ...mtVoice(1, 16, 4, 36, 1),
-      ...mtVoice(2, 16, 3, 38, 1),
-      ...mtVoice(3, 16, 7, 42, 0),
-      ...mtVoice(4, 12, 5, 46, 0),
+    { id: 'euclid', l: 'EUCLIDEAN', seed: false, ctrls: [
+      mtRate('rate', 'RATE', 0),
+      mtPctC('vel', 'VELOCITY', 1, 0, 100, 80),
+      mtPctC('gate', 'GATE', 2, 5, 100, 50),
+      ...mtVoice(0, 1, 4, 0, 36),
+      ...mtVoice(1, 1, 2, 4, 38),
+      ...mtVoice(2, 0, 7, 0, 42),
+      ...mtVoice(3, 0, 3, 2, 46),
     ] },
   ],
   transform: [
-    { id: 'arpeggiate', l: 'ARPEGGIATE', ctrls: [
-      mtEnum('style', 'STYLE', ['UP', 'DOWN', 'UP-DOWN', 'DOWN-UP', 'CONVERGE', 'DIVERGE', 'PINKY', 'THUMB', 'RANDOM', 'ORDER']),
-      mtGridC('rate', 'RATE', 240),
-      mtNum('gate', 'GATE', 5, 200, 80, { fmt: mtPct }),
-      mtNum('steps', 'STEPS', 0, 8, 0),
-      mtNum('distance', 'DISTANCE', -24, 24, 12),
+    { id: 'arpeggiate', l: 'ARPEGGIATE', seed: true, ctrls: [
+      mtEnum('style', 'STYLE', 0, ['UP', 'DOWN', 'UP-DOWN', 'DOWN-UP', 'CONVERGE', 'DIVERGE', 'PINKY', 'THUMB', 'RANDOM', 'ORDER', 'CHORD'], 0),
+      mtRate('rate', 'RATE', 1),
+      mtPctC('gate', 'GATE', 2, 5, 200, 50),
+      mtNum('steps', 'STEPS', 3, 0, 8, 0),
+      mtNum('dist', 'DISTANCE', 4, -24, 24, 12, { fmt: (v) => (v > 0 ? '+' : '') + v + ' ST' }),
+      mtPctC('decay', 'VEL DECAY', 5, 0, 100, 0),
     ] },
-    { id: 'connect', l: 'CONNECT', ctrls: [
-      mtGridC('rate', 'RATE', 240),
-      mtNum('density', 'DENSITY', 0, 100, 100, { fmt: mtPct }),
-      mtNum('spread', 'SPREAD', 0, 12, 2),
-      mtNum('tie', 'TIE', 0, 100, 0, { fmt: mtPct }),
-      mtBool('scale', 'IN SCALE', 1),
+    { id: 'connect', l: 'CONNECT', seed: true, ctrls: [
+      mtRate('rate', 'RATE', 0),
+      mtPctC('density', 'DENSITY', 1, 0, 100, 100),
+      mtNum('spread', 'SPREAD', 2, 0, 12, 0, { fmt: (v) => v + ' ST' }),
+      mtPctC('tie', 'TIE', 3, 0, 100, 0),
+      mtBool('scale', 'USE SCALE', 4, 1),
     ] },
-    { id: 'ornament', l: 'ORNAMENT', ctrls: [
-      mtEnum('mode', 'MODE', ['FLAM', 'GRACE']),
-      mtNum('amount', 'AMOUNT', 0, 100, 50, { fmt: mtPct }),
-      mtNum('position', 'POSITION', 0, 100, 30, { fmt: mtPct }),
-      mtNum('count', 'NOTES', 1, 4, 1),
-      mtNum('velocity', 'VELOCITY', 0, 100, 60, { fmt: mtPct }),
+    { id: 'ornament', l: 'ORNAMENT', seed: true, ctrls: [
+      mtEnum('mode', 'MODE', 0, ['FLAM', 'GRACE'], 0),
+      mtPctC('amount', 'CHANCE', 1, 0, 100, 100),
+      mtNum('pos', 'POSITION', 2, 10, 480, 60, { step: 10, fmt: mtTicks }),
+      mtPctC('vel', 'VELOCITY', 3, 0, 100, 60),
+      mtNum('interval', 'INTERVAL', 4, -3, 3, 1, { fmt: (v) => (v > 0 ? '+' : '') + v }),
+      mtNum('count', 'GRACE NOTES', 5, 1, 4, 1),
     ] },
-    { id: 'quantize', l: 'QUANTIZE', ctrls: [
-      mtGridC('grid', 'GRID', 240),
-      mtNum('amount', 'AMOUNT', 0, 100, 100, { fmt: mtPct }),
-      mtEnum('target', 'TARGET', ['START', 'END', 'BOTH']),
-      mtNum('swing', 'SWING', 0, 100, 0, { fmt: mtPct }),
+    { id: 'quantize', l: 'QUANTIZE', seed: false, ctrls: [
+      mtRate('grid', 'GRID', 0),
+      mtPctC('amount', 'AMOUNT', 1, 0, 100, 100),
+      mtBool('starts', 'STARTS', 2, 1),
+      mtBool('ends', 'ENDS', 3, 0),
+      mtPctC('swing', 'SWING', 4, 0, 100, 0),
     ] },
-    { id: 'recombine', l: 'RECOMBINE', ctrls: [
-      mtEnum('mode', 'MODE', ['ROTATE', 'MIRROR', 'SHUFFLE']),
-      mtEnum('dim', 'DIMENSION', ['PITCH', 'LENGTH', 'VELOCITY', 'ALL']),
-      mtNum('rotate', 'ROTATE', -8, 8, 1),
+    { id: 'recombine', l: 'RECOMBINE', seed: true, ctrls: [
+      mtEnum('dim', 'DIMENSION', 0, ['PITCH', 'LENGTH', 'VELOCITY', 'ALL'], 0),
+      mtEnum('mode', 'MODE', 1, ['ROTATE', 'MIRROR', 'SHUFFLE'], 0),
+      mtNum('rotate', 'ROTATE', 2, -16, 16, 1),
     ] },
-    { id: 'span', l: 'SPAN', ctrls: [
-      mtEnum('mode', 'MODE', ['LEGATO', 'TENUTO', 'STACCATO']),
-      mtNum('offset', 'OFFSET', -100, 100, 0, { fmt: mtPct }),
-      mtNum('variation', 'VARIATION', 0, 100, 0, { fmt: mtPct }),
+    { id: 'span', l: 'SPAN', seed: true, ctrls: [
+      mtEnum('mode', 'MODE', 0, ['LEGATO', 'TENUTO', 'STACCATO'], 0),
+      mtNum('offset', 'OFFSET', 1, -480, 480, 0, { step: 10, fmt: mtTicks }),
+      mtPctC('var', 'VARIATION', 2, 0, 100, 0),
+      mtPctC('ratio', 'STACCATO', 3, 5, 100, 25),
     ] },
-    { id: 'strum', l: 'STRUM', ctrls: [
-      mtNum('strum', 'STRUM', -100, 100, 30, { fmt: (v) => (v < 0 ? 'DOWN ' : v > 0 ? 'UP ' : '') + Math.abs(v) + '%' }),
-      mtNum('tension', 'TENSION', -100, 100, 0, { fmt: mtPct }),
+    { id: 'strum', l: 'STRUM', seed: false, ctrls: [
+      mtEnum('dir', 'DIRECTION', 0, ['UP', 'DOWN', 'ALTERNATE'], 0),
+      mtNum('time', 'TIME', 1, 0, 960, 120, { step: 10, fmt: mtTicks }),
+      mtPctC('tension', 'TENSION', 2, -100, 100, 0),
+      mtBool('ends', 'KEEP ENDS', 3, 1),
     ] },
-    { id: 'timewarp', l: 'TIME WARP', ctrls: [
-      mtCurve('speed', 'SPEED', () => mtFlat(16, 0.5)),
-      mtNum('segments', 'SEGMENTS', 1, 16, 4),
-      mtBool('preserve', 'KEEP SPAN', 1),
+    { id: 'timewarp', l: 'TIME WARP', seed: false, ctrls: [
+      mtEnum('preset', 'CURVE', 0, ['CUSTOM', 'ACCELERATE', 'DECELERATE', 'ACCEL-DECEL'], 1),
+      mtCurve('speed', 'DRAW SPEED', 'preset', () => mtFlat(16, 0.5)),
+      mtPctC('amount', 'AMOUNT', 1, 0, 100, 50),
+      mtNum('segments', 'SEGMENTS', 2, 1, 16, 4),
+      mtBool('span', 'PRESERVE SPAN', 3, 1),
+      mtBool('lengths', 'WARP LENGTHS', 4, 1),
     ] },
-    { id: 'velshaper', l: 'VELOCITY SHAPER', ctrls: [
-      mtCurve('curve', 'CURVE', () => mtRamp(16, 1, 0.3)),
-      mtEnum('division', 'DIVISION', [{ l: 'ALL', v: 0 }, { l: '1 BAR', v: MT_BAR }, { l: '1/2', v: MT_BAR / 2 }, { l: '1/4', v: 960 }, { l: '1/8', v: 480 }]),
-      mtNum('lo', 'LOWEST', 1, 127, 20),
-      mtNum('hi', 'HIGHEST', 1, 127, 127),
+    { id: 'velshaper', l: 'VELOCITY SHAPER', seed: false, ctrls: [
+      mtEnum('preset', 'SHAPE', 0, ['CUSTOM', 'RAMP UP', 'RAMP DOWN', 'TRIANGLE', 'SINE', 'SAW'], 1),
+      mtCurve('curve', 'DRAW', 'preset', () => mtArc(16)),
+      mtNum('div', 'DIVISION', 1, 1, 16, 1, { fmt: (v) => v + 'X' }),
+      mtPctC('lo', 'LOW', 2, 0, 100, 20),
+      mtPctC('hi', 'HIGH', 3, 0, 100, 100),
+      mtPctC('mix', 'MIX', 4, 0, 100, 100),
     ] },
   ],
 };
 
 const mtToolById = (id) => MT_TOOLS.generate.concat(MT_TOOLS.transform).find((t) => t.id === id);
 
-// Settings kept per tool while the page lives.
-const mtMemory = { tab: 'transform', tool: { generate: 'rhythm', transform: 'quantize' }, params: {} };
+// Settings kept per tool while the page lives (first use reads the values saved with the song).
+const mtMemory = { tab: 'transform', tool: { generate: 'rhythm', transform: 'quantize' }, params: {}, synced: new Set() };
 
 function mtDefaults(tool) {
   const p = {};
@@ -151,16 +180,41 @@ function mtParamsOf(tool) {
   return mtMemory.params[tool.id];
 }
 
-// Flat float list in control order: enums carry their option value, curves / step lists their points.
+// Takes the engine's stored values of a tool into the panel once per page life; true when read.
+async function mtSyncTool(api, tool) {
+  if (mtMemory.synced.has(tool.id)) return false;
+  mtMemory.synced.add(tool.id);
+  const vals = await api.toolValues(tool.id);
+  if (!vals) return false;
+  const p = mtParamsOf(tool);
+  for (const c of tool.ctrls) {
+    if (c.p == null || !(c.p < vals.length) || Number.isNaN(vals[c.p])) continue;
+    const v = vals[c.p];
+    if (c.t === 'num') p[c.k] = mtClamp(Math.round(v / (c.sc || 1) / (c.step || 1)) * (c.step || 1), c.min, c.max);
+    else if (c.t === 'enum') p[c.k] = mtClamp(Math.round(v), 0, c.opts.length - 1);
+    else if (c.t === 'bool') p[c.k] = v >= 0.5 ? 1 : 0;
+  }
+  return true;
+}
+
+// Engine job of a tool: values by parameter index, plus the custom curve / progression when selected.
 export function mtFlatten(tool, p) {
-  const out = [];
+  const vals = [];
+  let curve = null;
+  let steps = null;
   for (const c of tool.ctrls) {
     const v = p[c.k];
-    if (c.t === 'enum') out.push(c.opts[mtClamp(v | 0, 0, c.opts.length - 1)].v);
-    else if (c.t === 'curve' || c.t === 'steps') for (let i = 0; i < c.n; i++) out.push(+v[i] || 0);
-    else out.push(+v);
+    if (c.t === 'curve') {
+      if ((p[c.presetKey] | 0) === 0) curve = Float32Array.from(v.map((x) => mtClamp(+x || 0, 0, 1)));
+    } else if (c.t === 'steps') {
+      if ((p[c.presetKey] | 0) === 0) {
+        const n = mtClamp(p[c.countKey] | 0, 1, c.n);
+        steps = new Float32Array(n * 2);
+        for (let i = 0; i < n; i++) steps.set([v[i] | 0, -1], i * 2);
+      }
+    } else if (c.p != null) vals[c.p] = c.t === 'num' ? +v * (c.sc || 1) : +v;
   }
-  return new Float32Array(out);
+  return { vals, curve, steps };
 }
 
 const mtEl = (tag, cls, text) => {
@@ -179,7 +233,7 @@ const mtSeedNew = () => (Math.random() * 0x7fffffff) | 1;
 
 // ---- control widgets ----
 function mtNumRow(c, get, set) {
-  const row = mtEl('div', 'mt-row' + (c.grp ? ' mt-row-sub' : ''));
+  const row = mtEl('div', 'mt-row' + (c.sub ? ' mt-row-sub' : ''));
   const lab = mtEl('div', 'mt-lab', c.l);
   const range = document.createElement('input');
   range.type = 'range';
@@ -210,7 +264,7 @@ function mtEnumRow(c, get, set) {
   if (c.opts.length <= 4) {
     const seg = mtEl('div', 'mt-seg');
     const btns = c.opts.map((o, i) => {
-      const b = mtBtn('mt-chip', o.l, () => {
+      const b = mtBtn('mt-chip', typeof o === 'string' ? o : o.l, () => {
         set(i);
         btns.forEach((x, j) => x.classList.toggle('is-on', j === i));
       });
@@ -225,7 +279,7 @@ function mtEnumRow(c, get, set) {
     c.opts.forEach((o, i) => {
       const op = document.createElement('option');
       op.value = String(i);
-      op.textContent = o.l;
+      op.textContent = typeof o === 'string' ? o : o.l;
       sel.appendChild(op);
     });
     sel.value = String(get() | 0);
@@ -236,7 +290,7 @@ function mtEnumRow(c, get, set) {
 }
 
 function mtBoolRow(c, get, set) {
-  const row = mtEl('div', 'mt-row' + (/^VOICE/.test(c.l) ? ' mt-row-head' : ''));
+  const row = mtEl('div', 'mt-row' + (c.head ? ' mt-row-head' : ''));
   row.appendChild(mtEl('div', 'mt-lab', c.l));
   const b = mtBtn('mt-chip mt-toggle', '', () => {
     set(get() ? 0 : 1);
@@ -256,7 +310,6 @@ function mtCurveRow(c, get, set) {
   const wrap = mtEl('div', 'mt-curve');
   const head = mtEl('div', 'mt-row');
   head.appendChild(mtEl('div', 'mt-lab', c.l));
-  const presets = mtEl('div', 'mt-seg');
   const cv = document.createElement('canvas');
   cv.className = 'mt-curve-cv';
   const draw = () => {
@@ -303,12 +356,7 @@ function mtCurveRow(c, get, set) {
     if (cv.hasPointerCapture(e.pointerId)) cv.releasePointerCapture(e.pointerId);
     set(get(), false);
   });
-  [['FLAT', () => mtFlat(c.n, 0.5)], ['UP', () => mtRamp(c.n, 0, 1)], ['DOWN', () => mtRamp(c.n, 1, 0)], ['ARC', () => mtArc(c.n)]].forEach(([l, f]) =>
-    presets.appendChild(mtBtn('mt-chip', l, () => {
-      set(f(), false);
-      draw();
-    })));
-  head.appendChild(presets);
+  head.appendChild(mtEl('div', 'mt-hint', 'DRAW = CUSTOM'));
   wrap.append(head, cv);
   requestAnimationFrame(draw);
   return wrap;
@@ -425,7 +473,18 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
     }
   };
   const tool = () => mtToolById(mtMemory.tool[mtMemory.tab]);
-  const usesSeed = (t) => ['rhythm', 'seed', 'shape', 'connect', 'ornament', 'recombine', 'span', 'stacks'].includes(t.id);
+  // Reads the tool's saved values on first use, then shows its controls and previews.
+  const show = () => {
+    const t = tool();
+    build();
+    schedule();
+    mtSyncTool(api, t).then((read) => {
+      if (read && !st.closed && tool() === t) {
+        build();
+        schedule();
+      }
+    });
+  };
 
   function setTab(t) {
     mtMemory.tab = t;
@@ -441,16 +500,14 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
       chips.appendChild(b);
     }
     st.autoRev = null;
-    build();
-    schedule();
+    show();
   }
 
   function setTool(id) {
     mtMemory.tool[mtMemory.tab] = id;
     chips.querySelectorAll('.mt-toolchip').forEach((b) => b.classList.toggle('is-on', b.dataset.tool === id));
     st.autoRev = null;
-    build();
-    schedule();
+    show();
   }
 
   function build() {
@@ -458,16 +515,27 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
     const p = mtParamsOf(t);
     body.textContent = '';
     scopeEl.textContent = mtScopeText(mtScopeOf(st.selection), mtMemory.tab);
-    seedBtn.disabled = !usesSeed(t);
+    seedBtn.disabled = !t.seed;
     const stepRows = [];
+    let rebuild = false;
     const changed = (live) => {
       stepRows.forEach((r) => r.mtShow());
-      if (!live) schedule();
+      if (live) return;
+      if (rebuild) {
+        rebuild = false;
+        build();
+      }
+      schedule();
     };
     for (const c of t.ctrls) {
       const get = () => p[c.k];
       const set = (v, live) => {
         p[c.k] = v;
+        // Drawing a curve or editing the progression selects the CUSTOM preset.
+        if (c.presetKey && (p[c.presetKey] | 0) !== 0) {
+          p[c.presetKey] = 0;
+          rebuild = true;
+        }
         changed(!!live);
       };
       let row;
@@ -508,9 +576,9 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
       scopeEl.textContent = mtScopeText(scope, mtMemory.tab);
       if (st.auto) {
         if (st.autoRev != null && (await api.revision(st.clip)) === st.autoRev) await api.undo();
-        st.autoRev = await api.apply(st.clip, t.id, flat, st.seed, scope);
-        if (st.autoRev < 0) st.autoRev = null;
-        changedClip();
+        const res = await api.run(st.clip, t.id, flat, st.seed, scope);
+        st.autoRev = res ? res.rev : null;
+        changedClip(res ? res.ids : null);
       } else {
         const notes = await api.preview(st.clip, t.id, flat, st.seed, scope);
         if (!st.closed && !st.auto) ghost(notes);
@@ -524,9 +592,10 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
     }
   }
 
-  function changedClip() {
-    if (typeof onApplied === 'function') onApplied();
-    if (ctx && typeof ctx.rollRefresh === 'function') ctx.rollRefresh();
+  // ids: the notes the tool created or changed (the roll may select them).
+  function changedClip(ids) {
+    if (typeof onApplied === 'function') onApplied(ids || null);
+    if (ctx && typeof ctx.rollRefresh === 'function') ctx.rollRefresh(ids || null);
     else if (ctx && typeof ctx.refresh === 'function') ctx.refresh();
   }
 
@@ -539,13 +608,16 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
       return;
     }
     const t = tool();
+    const scope = mtScopeOf(st.selection);
+    const res = await api.apply(st.clip, t.id, mtFlatten(t, mtParamsOf(t)), st.seed, scope);
     ghost(null);
-    const rev = await api.apply(st.clip, t.id, mtFlatten(t, mtParamsOf(t)), st.seed, mtScopeOf(st.selection));
-    if (rev < 0) {
-      if (ctx && ctx.toast) ctx.toast('Tool not available');
+    if (!res) {
+      if (ctx && ctx.toast) ctx.toast('Tool could not run on this clip');
       return;
     }
-    changedClip();
+    // A fixed note selection moves to the result so the next run acts on it.
+    if (scope && scope.ids && typeof st.selection !== 'function') st.selection = res.ids.length ? { ids: res.ids } : null;
+    changedClip(res.ids);
   }
 
   async function cancel() {
@@ -564,6 +636,7 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
       st.closed = true;
       clearTimeout(st.timer);
       ghost(null);
+      api.cancelPreview();
       root.remove();
       if (mtOpenPanel === handle) mtOpenPanel = null;
     },
@@ -594,7 +667,8 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
 export const midiToolsPanel = () => mtOpenPanel;
 
 // ---- groove pool ----
-const MT_GROOVE_BASE = [{ l: '1/4', v: 960 }, { l: '1/8', v: 480 }, { l: '1/8T', v: 320 }, { l: '1/16', v: 240 }, { l: '1/16T', v: 160 }, { l: '1/32', v: 120 }];
+// Groove BASE codes (index = engine value).
+const MT_GROOVE_BASE = ['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32'];
 const mtGrooveListeners = new Set();
 // Called after any groove pool or clip groove change.
 export function onGrooveChange(fn) {
@@ -631,7 +705,7 @@ export function grooveAmountControl(ctx) {
 }
 
 // Groove pool sheet; `clip` (MIDI clip id) enables EXTRACT, USE and COMMIT for that clip.
-// `audio`: { placement } extracts from an audio clip's onsets instead.
+// `audio`: { clip } (audio clip id) extracts from that clip's onsets instead.
 export function openGroovePool(ctx, { clip = null, audio = null } = {}) {
   const api = toolsApiFor(ctx && ctx.engine);
   const box = mtEl('div', 'mt-groove');
@@ -646,7 +720,7 @@ export function openGroovePool(ctx, { clip = null, audio = null } = {}) {
     acts.appendChild(mtBtn('', '+ FACTORY', () => openFactory()));
     if (clip != null || audio) {
       acts.appendChild(mtBtn('', 'EXTRACT FROM CLIP', async () => {
-        const g = audio ? await api.grooveExtract(audio.placement, 1) : await api.grooveExtract(clip, 0);
+        const g = audio ? await api.grooveExtractAudio(audio.clip, 3) : await api.grooveExtract(clip, 3);
         if (g < 0 && ctx && ctx.toast) ctx.toast('No groove found in this clip');
         open = g;
         mtGrooveChanged();
@@ -686,10 +760,10 @@ export function openGroovePool(ctx, { clip = null, audio = null } = {}) {
       item.appendChild(top);
       if (g.index === open) {
         const baseC = { l: 'BASE', opts: MT_GROOVE_BASE, def: 0 };
-        let bi = Math.max(0, MT_GROOVE_BASE.findIndex((o) => o.v === g.base));
+        let bi = mtClamp(g.base | 0, 0, MT_GROOVE_BASE.length - 1);
         item.appendChild(mtEnumRow(baseC, () => bi, (i) => {
           bi = i;
-          api.grooveSet(g.index, 'base', MT_GROOVE_BASE[i].v).then(mtGrooveChanged);
+          api.grooveSet(g.index, 'base', i).then(mtGrooveChanged);
         }));
         const amt = (key, label, min, max) => {
           let t = 0;
@@ -699,7 +773,7 @@ export function openGroovePool(ctx, { clip = null, audio = null } = {}) {
           }));
         };
         amt('quantize', 'QUANTIZE', 0, 100);
-        amt('timing', 'TIMING', 0, 130);
+        amt('timing', 'TIMING', 0, 100);
         amt('random', 'RANDOM', 0, 100);
         amt('velocity', 'VELOCITY', -100, 100);
         const row = mtEl('div', 'mt-actions');
@@ -835,16 +909,17 @@ const mtRot = (mask, root) => {
 
 function mtResolve(clip) {
   const c = clip != null && clip >= 0 ? mtScale.clips.get(clip) : null;
-  const s = c && !c.follow ? c : mtScale.song;
-  const mask = mtMaskOf(s.type);
+  const own = !!(c && !c.follow);
+  const s = own ? c : mtScale.song;
+  const mask = own && c.mask > 0 ? c.mask : mtMaskOf(s.type);
   const pcs = mtRot(mask, s.root);
-  const on = !!s.on;
+  const on = own || !!s.on;
   return {
     on,
     root: s.root,
     type: s.type,
     mask,
-    own: !!(c && !c.follow),
+    own,
     name: MT_KEY_NAMES[s.root] + ' ' + (MT_SCALE_NAMES[s.type] || ''),
     highlight: on && mtScale.highlight,
     inScale: (p) => !on || pcs[((p % 12) + 12) % 12],
@@ -907,7 +982,8 @@ export function openScalePicker(ctx, { clip = null } = {}) {
     box.textContent = '';
     const write = async (patch) => {
       if (isClip) {
-        await api.setClipScale(clip, patch);
+        if (patch.follow) await api.setClipScale(clip, -1, 0);
+        else await api.setClipScale(clip, patch.root != null ? patch.root : cur.root, patch.type != null ? patch.type : cur.type);
         await mtLoadClip(api, clip);
       } else {
         await api.setSongScale(patch);
@@ -920,20 +996,21 @@ export function openScalePicker(ctx, { clip = null } = {}) {
     if (isClip) {
       const seg = mtEl('div', 'mt-seg mt-wide');
       const a = mtBtn('mt-chip', 'SONG KEY', () => write({ follow: 1 }));
-      const b = mtBtn('mt-chip', 'CLIP KEY', () => write({ follow: 0, on: 1, root: mtScale.song.root, type: mtScale.song.type }));
+      const b = mtBtn('mt-chip', 'CLIP KEY', () => write({ root: mtScale.song.root, type: mtScale.song.type }));
       a.classList.toggle('is-on', follow);
       b.classList.toggle('is-on', !follow);
       seg.append(a, b);
       box.appendChild(seg);
     }
 
-    const onRow = mtEl('div', 'mt-row');
-    onRow.appendChild(mtEl('div', 'mt-lab', 'SCALE'));
-    const onBtn = mtBtn('mt-chip mt-toggle', cur.on ? 'ON' : 'OFF', () => write({ on: cur.on ? 0 : 1 }));
-    onBtn.classList.toggle('is-on', !!cur.on);
-    onBtn.disabled = isClip && follow;
-    onRow.appendChild(onBtn);
-    box.appendChild(onRow);
+    if (!isClip) {
+      const onRow = mtEl('div', 'mt-row');
+      onRow.appendChild(mtEl('div', 'mt-lab', 'SCALE'));
+      const onBtn = mtBtn('mt-chip mt-toggle', cur.on ? 'ON' : 'OFF', () => write({ on: cur.on ? 0 : 1 }));
+      onBtn.classList.toggle('is-on', !!cur.on);
+      onRow.appendChild(onBtn);
+      box.appendChild(onRow);
+    } else if (follow) box.appendChild(mtEl('div', 'mt-note', mtScale.song.on ? 'This clip follows the song key.' : 'This clip follows the song key (scale off).'));
 
     const keys = mtEl('div', 'mt-keys');
     const pcs = mtRot(mtMaskOf(cur.type), cur.root);
@@ -999,8 +1076,9 @@ export function clipScaleButton(ctx, { clip } = {}) {
   const b = mtBtn('mt-chooser', 'KEY', () => cid != null && cid >= 0 && openScalePicker(ctx, { clip: cid }));
   const show = () => {
     const c = cid != null && cid >= 0 ? mtScale.clips.get(cid) : null;
-    const s = c && !c.follow ? c : mtScale.song;
-    b.textContent = 'KEY ' + (s.on ? mtScaleLabel(s) : 'OFF') + (c && !c.follow ? ' •' : '');
+    const own = !!(c && !c.follow);
+    const s = own ? { ...c, on: true } : mtScale.song;
+    b.textContent = 'KEY ' + (s.on ? mtScaleLabel(s) : 'OFF') + (own ? ' •' : '');
     b.classList.toggle('is-on', !!s.on);
   };
   const load = () => {
@@ -1047,11 +1125,20 @@ export function midiToolsAction(ctx, { track, clipId, getSelection = null, host 
   return { label: 'TOOLS', fn: () => openMidiTools(typeof host === 'function' ? host() : host, ctx, { track, clipId, selection: getSelection || null }) };
 }
 
+// Groove pool target from the arrangement selection: { clip } for a MIDI clip, { audio: { clip } } for an audio clip.
+function mtSelClipOpts(ctx) {
+  const s = ctx && ctx.getSelClip ? ctx.getSelClip() : null;
+  if (!s || s.clipId == null || s.clipId < 0) return {};
+  const tr = ctx.tracks ? (ctx.tracks() || []).find((t) => t.index === s.track) : null;
+  const audio = tr && (tr.kind === 'audio' || tr.kind === 2);
+  return audio ? { audio: { clip: s.clipId } } : { clip: s.clipId };
+}
+
 // Transport `...` menu entries: song key / scale, groove pool, global groove amount row.
 export function midiToolsTransportItems(ctx) {
   return [
     { label: 'KEY / SCALE', fn: () => openScalePicker(ctx) },
-    { label: 'GROOVE POOL', fn: () => { const s = ctx && ctx.getSelClip ? ctx.getSelClip() : null; openGroovePool(ctx, { clip: s && s.clipId != null && s.kind !== 'audio' ? s.clipId : null }); } },
+    { label: 'GROOVE POOL', fn: () => openGroovePool(ctx, mtSelClipOpts(ctx)) },
     { el: grooveAmountControl(ctx) },
   ];
 }
@@ -1086,12 +1173,12 @@ export async function convertToMidi(ctx, { placementId, mode = 'melody' } = {}) 
     toast('A conversion is already running');
     return null;
   }
-  const job = await api.convertStart(placementId, mode);
-  if (!(job >= 0)) {
+  const ok = await api.convertStart(placementId, mode);
+  if (!(ok > 0)) {
     toast('Cannot convert this clip');
     return null;
   }
-  const me = { job, cancelled: false };
+  const me = { cancelled: false };
   mtJob = me;
   const ui = mtProgress('CONVERTING ' + mode.toUpperCase(), () => {
     me.cancelled = true;
@@ -1099,23 +1186,27 @@ export async function convertToMidi(ctx, { placementId, mode = 'melody' } = {}) 
   try {
     for (;;) {
       if (me.cancelled) {
-        await api.convertCancel(job);
+        await api.convertCancel();
         toast('Conversion cancelled');
         return null;
       }
-      const p = await api.convertStep(job, 6);
+      const p = await api.convertStep(16384);
       if (p < 0) {
         toast('Conversion failed');
-        await api.convertCancel(job);
+        await api.convertCancel();
         return null;
       }
       ui.set(p);
       if (p >= 1) break;
       await new Promise((r) => requestAnimationFrame(() => r()));
     }
-    const res = await api.convertFinish(job);
-    if (!res) {
+    if (!((await api.convertFound()) > 0)) {
       toast('No notes found');
+      return null;
+    }
+    const res = await api.convertFinish();
+    if (!res) {
+      toast('No free track for the result');
       return null;
     }
     if (ctx && ctx.refresh) ctx.refresh();
