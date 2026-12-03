@@ -14,6 +14,7 @@ import {
   INST_SLICE_BASE,
   INST_SLICE_MAX,
   INST_SLICE_MANUAL,
+  INST_SMP_CMD,
   instState,
   instNoteName,
 } from './daw-inst.js';
@@ -174,7 +175,7 @@ export function openInstSamplerSheet(ctx, opts = {}) {
         s.slices = [];
         if (info && Number.isFinite(info.root) && info.root !== null) s.root = info.root;
         const id = await lib.poolId(it.ref).catch(() => -1);
-        await E.smpSet(eid, 'sample', id);
+        await E.smpSample(eid, id);
         E.smpSet(eid, 'root', s.root);
         E.smpSet(eid, 'start', 0);
         E.smpSet(eid, 'end', 1);
@@ -691,7 +692,7 @@ export function openInstSamplerSheet(ctx, opts = {}) {
     sl(host, 'fltFreq', 'FREQ', { fmt: icFmt.hz, curve: 'log', after: curve });
     sl(host, 'fltRes', 'RES', { fmt: icFmt.pct, after: curve });
     sl(host, 'fltDrive', 'DRIVE', { fmt: icFmt.db, step: 0.1 });
-    sl(host, 'fltVel', 'VELOCITY', { fmt: icFmt.pct });
+    sl(host, 'fltVel', 'VELOCITY', { fmt: icFmt.st, step: 1 });
     sl(host, 'fltKey', 'KEY TRACK', { fmt: icFmt.pct });
     sl(host, 'fltEnvAmt', 'ENVELOPE', { fmt: icFmt.st, step: 1 });
     sl(host, 'fltLfo', 'LFO', { fmt: icFmt.st, step: 0.1 });
@@ -744,10 +745,10 @@ export function openInstSamplerSheet(ctx, opts = {}) {
     if (s.lfoSync) rowOf(host, lbl('RATE'), icSelect(INST_LFO_DIVS, s.lfoDiv, (v) => set('lfoDiv', v), 'ismp-lfo-div', 'LFO division'));
     else sl(host, 'lfoRate', 'RATE', { fmt: icFmt.hz, curve: 'log' });
     sl(host, 'lfoAttack', 'ATTACK', { fmt: icFmt.time, curve: 'pow' });
-    sl(host, 'lfoOffset', 'OFFSET', { fmt: (v) => Math.round(v) + '°', step: 1 });
+    sl(host, 'lfoOffset', 'OFFSET', { fmt: (v) => Math.round(v * 360) + '°' });
     sl(host, 'lfoKey', 'KEY → RATE', { fmt: icFmt.pct });
     sl(host, 'lfoVol', '→ VOLUME', { fmt: icFmt.pct });
-    sl(host, 'lfoPitch', '→ PITCH', { fmt: icFmt.pct });
+    sl(host, 'lfoPitch', '→ PITCH', { fmt: icFmt.st, step: 0.1 });
     sl(host, 'lfoPan', '→ PAN', { fmt: icFmt.pct });
     sl(host, 'fltLfo', '→ FILTER', { fmt: icFmt.st, step: 0.1 });
   }
@@ -761,7 +762,7 @@ export function openInstSamplerSheet(ctx, opts = {}) {
     sl(host, 'spread', 'SPREAD', { fmt: icFmt.pct });
     sl(host, 'voices', 'VOICES', { fmt: icFmt.int, step: 1 });
     rowOf(host, lbl('GLIDE'), icSeg(INST_GLIDE, s.glideMode, (v) => set('glideMode', v), 'ismp-glide', 'Glide mode'), tog('retrig', 'RETRIG'));
-    sl(host, 'glideTime', 'GLIDE TIME', { fmt: icFmt.time, curve: 'log' });
+    sl(host, 'glideTime', 'GLIDE TIME', { fmt: icFmt.time, curve: 'pow' });
   }
 
   function tabWarp(host) {
@@ -771,17 +772,31 @@ export function openInstSamplerSheet(ctx, opts = {}) {
       set('warpBeats', Math.max(INST_SMP.warpBeats.min, Math.min(INST_SMP.warpBeats.max, v)));
       txt();
     };
+    const readBack = async () => {
+      const v = await E.smpGet(eid, 'warpBeats');
+      if (v > 0) s.warpBeats = v;
+      ctx.dirty();
+      txt();
+    };
+    const warpCmd = async (field, k) => {
+      s.warpBeats = Math.max(INST_SMP.warpBeats.min, Math.min(INST_SMP.warpBeats.max, s.warpBeats * k));
+      await E.smpSetRaw(eid, field, 1);
+      readBack();
+    };
     txt();
-    rowOf(host, tog('warp', 'WARP', () => tabs.refresh()));
+    rowOf(host, tog('warp', 'WARP', async () => {
+      if (s.warp) await readBack();
+      tabs.refresh();
+    }));
     host.appendChild(icEl('div', 'inst-hint', s.warp ? 'The sample follows the song tempo and plays as the number of beats below.' : 'Off: the pitch follows the playback speed.'));
     if (!s.warp) return;
     rowOf(
       host,
-      icBtn('÷2', 'ismp-warp-half', () => setBeats(s.warpBeats / 2), 'Half as many beats'),
+      icBtn('÷2', 'ismp-warp-half', () => warpCmd(INST_SMP_CMD.warpHalf, 0.5), 'Half as many beats'),
       icBtn('−', 'ismp-warp-less', () => setBeats(s.warpBeats - 1), 'One beat less'),
       beats,
       icBtn('+', 'ismp-warp-more', () => setBeats(s.warpBeats + 1), 'One beat more'),
-      icBtn('×2', 'ismp-warp-double', () => setBeats(s.warpBeats * 2), 'Twice as many beats')
+      icBtn('×2', 'ismp-warp-double', () => warpCmd(INST_SMP_CMD.warpDouble, 2), 'Twice as many beats')
     );
     rowOf(host, icBtn('FROM TEMPO', 'ismp-warp-auto', () => {
       if (!frames) return;

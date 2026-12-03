@@ -25,77 +25,80 @@ const _if = (id, min, max, def) => ({ id, min, max, def });
 // SAMPLER fields: key -> engine field id, range, default.
 export const INST_SMP = {
   mode: _if(0, 0, 2, 0),
-  sample: _if(1, -1, 1e9, -1),
-  root: _if(2, 0, 127, 60),
-  start: _if(3, 0, 1, 0),
-  end: _if(4, 0, 1, 1),
-  loopOn: _if(5, 0, 1, 0),
-  loopLen: _if(6, 0, 1, 1),
-  xfade: _if(7, 0, 1, 0),
-  snap: _if(8, 0, 1, 0),
-  gain: _if(9, -36, 36, 0),
-  volume: _if(10, -36, 12, -6),
-  velVol: _if(11, 0, 1, 0.35),
-  pan: _if(12, -1, 1, 0),
-  spread: _if(13, 0, 1, 0),
-  transpose: _if(14, -48, 48, 0),
-  detune: _if(15, -50, 50, 0),
-  voices: _if(16, 1, 32, 8),
-  retrig: _if(17, 0, 1, 1),
-  glideMode: _if(18, 0, 2, 0),
-  glideTime: _if(19, 0.001, 5, 0.05),
-  reverse: _if(20, 0, 1, 0),
-  fltOn: _if(21, 0, 1, 0),
-  fltType: _if(22, 0, 3, 0),
-  fltSlope: _if(23, 0, 1, 0),
-  fltFreq: _if(24, 30, 20000, 20000),
-  fltRes: _if(25, 0, 1, 0),
-  fltDrive: _if(26, 0, 24, 0),
-  fltVel: _if(27, 0, 1, 0),
-  fltKey: _if(28, 0, 1, 0),
-  fltEnvAmt: _if(29, -72, 72, 0),
-  fltLfo: _if(30, 0, 24, 0),
-  ampA: _if(31, 0, 20, 0.001),
-  ampD: _if(32, 0.001, 20, 0.6),
-  ampS: _if(33, 0, 1, 1),
-  ampR: _if(34, 0.001, 20, 0.05),
-  fltA: _if(35, 0, 20, 0.001),
-  fltD: _if(36, 0.001, 20, 0.6),
-  fltS: _if(37, 0, 1, 0),
-  fltR: _if(38, 0.001, 20, 0.05),
-  pitA: _if(39, 0, 20, 0.001),
-  pitD: _if(40, 0.001, 20, 0.6),
-  pitS: _if(41, 0, 1, 0),
-  pitR: _if(42, 0.001, 20, 0.05),
-  pitEnvAmt: _if(43, -48, 48, 0),
-  lfoWave: _if(44, 0, 5, 0),
-  lfoRate: _if(45, 0.01, 30, 1),
-  lfoSync: _if(46, 0, 1, 0),
-  lfoDiv: _if(47, 0, 11, 5),
-  lfoAttack: _if(48, 0, 20, 0),
-  lfoRetrig: _if(49, 0, 1, 1),
-  lfoOffset: _if(50, 0, 360, 0),
-  lfoKey: _if(51, 0, 1, 0),
-  lfoVol: _if(52, 0, 1, 0),
-  lfoPitch: _if(53, 0, 1, 0),
-  lfoPan: _if(54, 0, 1, 0),
-  warp: _if(55, 0, 1, 0),
-  warpBeats: _if(56, 0.25, 256, 4),
-  sliceMethod: _if(57, 0, 3, 0),
-  sliceSens: _if(58, 0, 1, 0.5),
-  sliceDiv: _if(59, 0, 7, 3),
-  sliceRegions: _if(60, 2, 64, 8),
-  slicePlay: _if(61, 0, 2, 0),
-  trigMode: _if(62, 0, 1, 0),
-  fadeIn: _if(63, 0, 2, 0),
-  fadeOut: _if(64, 0, 2, 0.01),
+  start: _if(1, 0, 1, 0),
+  end: _if(2, 0, 1, 1),
+  loopOn: _if(3, 0, 1, 0),
+  loopLen: _if(4, 0, 1, 1),
+  xfade: _if(5, 0, 1, 0),
+  snap: _if(6, 0, 1, 0),
+  gain: _if(7, -70, 24, 0),
+  volume: _if(8, -70, 6, 0),
+  velVol: _if(9, 0, 1, 0.35),
+  pan: _if(10, -1, 1, 0),
+  spread: _if(11, 0, 1, 0),
+  transpose: _if(12, -48, 48, 0),
+  detune: _if(13, -50, 50, 0),
+  voices: _if(15, 1, 32, 6),
+  retrig: _if(16, 0, 1, 0),
+  glideMode: _if(17, 0, 2, 0),
+  glideTime: _if(18, 0, 5, 0.05),
+  reverse: _if(19, 0, 1, 0),
+  fltOn: _if(20, 0, 1, 0),
+  fltType: _if(21, 0, 3, 0),
+  fltSlope: _if(22, 0, 1, 0),
+  fltFreq: _if(23, 20, 20000, 20000),
+  fltRes: _if(24, 0, 1, 0),
+  fltDrive: _if(25, 0, 24, 0),
+  fltVel: _if(26, -48, 48, 0),
+  fltKey: _if(27, 0, 1, 0),
+  fltEnvAmt: _if(28, -72, 72, 0),
+  fltA: _if(29, 0, 20, 0.001),
+  fltD: _if(30, 0, 20, 0.6),
+  fltS: _if(31, 0, 1, 0),
+  fltR: _if(32, 0, 20, 0.05),
+  ampA: _if(33, 0, 20, 0.001),
+  ampD: _if(34, 0, 20, 0.6),
+  ampS: _if(35, 0, 1, 1),
+  ampR: _if(36, 0, 20, 0.05),
+  pitEnvAmt: _if(37, -48, 48, 0),
+  pitA: _if(38, 0, 20, 0.001),
+  pitD: _if(39, 0, 20, 0.2),
+  pitS: _if(40, 0, 1, 0),
+  pitR: _if(41, 0, 20, 0.05),
+  lfoWave: _if(42, 0, 5, 0),
+  lfoSync: _if(43, 0, 1, 0),
+  lfoRate: _if(44, 0.01, 30, 1),
+  lfoDiv: _if(45, 0, 12, 5),
+  lfoAttack: _if(46, 0, 10, 0),
+  lfoRetrig: _if(47, 0, 1, 1),
+  lfoOffset: _if(48, 0, 1, 0),
+  lfoKey: _if(49, 0, 1, 0),
+  lfoVol: _if(50, 0, 1, 0),
+  lfoPitch: _if(51, 0, 24, 0),
+  lfoPan: _if(52, 0, 1, 0),
+  fltLfo: _if(53, 0, 72, 0),
+  warp: _if(54, 0, 1, 0),
+  warpBeats: _if(56, 0.25, 1024, 4),
+  trigMode: _if(57, 0, 1, 0),
+  fadeIn: _if(58, 0, 2, 0),
+  fadeOut: _if(59, 0, 2, 0.05),
+  sliceMethod: _if(60, 0, 3, 0),
+  sliceSens: _if(61, 0, 1, 0.5),
+  sliceDiv: _if(62, 0, 6, 2),
+  sliceRegions: _if(63, 2, 64, 8),
+  slicePlay: _if(64, 0, 2, 0),
+  root: _if(65, 0, 127, 60),
 };
+// Sampler fields outside the saved set: pitch bend, commands and read-only values.
+export const INST_SMP_BEND = 14;
+export const INST_SMP_CMD = { warpDouble: 66, warpHalf: 67 };
+export const INST_SMP_READ = { frames: 70, rate: 71, sliceCount: 76, originalBpm: 77 };
 export const INST_SMP_MODES = ['CLASSIC', 'ONE-SHOT', 'SLICE'];
 export const INST_FLT_TYPES = ['LP', 'HP', 'BP', 'NOTCH'];
 export const INST_LFO_WAVES = ['SINE', 'SQUARE', 'TRI', 'SAW DOWN', 'SAW UP', 'RANDOM'];
-export const INST_LFO_DIVS = ['8 BARS', '4 BARS', '2 BARS', '1 BAR', '1/2', '1/4', '1/8', '1/16', '1/32', '1/4T', '1/8T', '1/16T'];
+export const INST_LFO_DIVS = ['8 BARS', '4 BARS', '2 BARS', '1 BAR', '1/2', '1/4', '1/8', '1/16', '1/32', '1/64', '1/4T', '1/8T', '1/16T'];
 export const INST_SLICE_METHODS = ['TRANSIENT', 'BEAT', 'REGION', 'MANUAL'];
-export const INST_SLICE_DIVS = ['1 BAR', '1/2', '1/4', '1/8', '1/16', '1/32', '1/4T', '1/8T'];
+export const INST_SLICE_DIVS = ['1/16', '1/8', '1/4', '1/2', '1 BAR', '2 BARS', '4 BARS'];
 export const INST_SLICE_PLAY = ['MONO', 'POLY', 'THRU'];
 export const INST_GLIDE = ['OFF', 'GLIDE', 'PORTA'];
 export const INST_SLICE_BASE = 36;
@@ -203,7 +206,6 @@ export function instDefaults(table) {
 
 export function instNewSampler() {
   const s = instDefaults(INST_SMP);
-  delete s.sample;
   return { ...s, ref: null, name: '', slices: [] };
 }
 
@@ -348,6 +350,13 @@ export function instEngine(call) {
     },
 
     smpSet: (eid, key, v) => call('session_smp_set', [eid, INST_SMP[key].id, v]),
+    smpSetRaw: (eid, field, v) => call('session_smp_set', [eid, field, v]),
+    smpGetRaw: (eid, field) => call('session_smp_get', [eid, field]).then((r) => r.value),
+    // Assigns the pool sample (-1 none).
+    smpSample: async (eid, id) => {
+      const r = await call('session_smp_sample', [eid, id]);
+      return r.value >= 0 ? r : call('session_sampler_keyed_set', [eid, 0, id]);
+    },
     smpGet: (eid, key) => call('session_smp_get', [eid, INST_SMP[key].id]).then((r) => r.value),
     smpNote: (eid, note, vel) => call('session_smp_note', [eid, note, vel]),
     // Slice starts in frames.
@@ -409,9 +418,9 @@ export const instState = {
 // Sends a whole sampler model to the engine. `poolId(ref)` resolves a library ref to a pool id.
 export async function instApplySampler(E, eid, s, poolId, frames) {
   const id = s.ref ? await poolId(s.ref).catch(() => -1) : -1;
-  await E.smpSet(eid, 'sample', id);
+  await E.smpSample(eid, id);
   Object.keys(INST_SMP).forEach((k) => {
-    if (k !== 'sample' && s[k] !== undefined) E.smpSet(eid, k, s[k]);
+    if (s[k] !== undefined) E.smpSet(eid, k, s[k]);
   });
   if (s.sliceMethod === INST_SLICE_MANUAL && s.slices && s.slices.length && frames) await E.smpSlicesSet(eid, s.slices.map((f) => f * frames));
   else if (s.mode === 2 && id >= 0) await E.smpAnalyse(eid);
