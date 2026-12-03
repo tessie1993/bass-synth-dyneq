@@ -181,8 +181,9 @@ function pgDrawFilter(canvas, engine, base, opts) {
   const o = opts || {};
   const rect = canvas.getBoundingClientRect();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = Math.max(40, Math.round((rect.width || canvas.width) * dpr));
-  const h = Math.max(24, Math.round((rect.height || canvas.height) * dpr));
+  // A hidden canvas has no layout size: keep its backing size instead of scaling it again.
+  const w = rect.width ? Math.max(40, Math.round(rect.width * dpr)) : canvas.width;
+  const h = rect.height ? Math.max(24, Math.round(rect.height * dpr)) : canvas.height;
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
