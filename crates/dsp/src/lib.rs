@@ -6,6 +6,8 @@
 pub mod arp;
 pub mod clip;
 pub mod dynamic_eq;
+pub mod factory_filter;
+pub mod factory_fx;
 pub mod filter;
 pub mod fx;
 pub mod math;
