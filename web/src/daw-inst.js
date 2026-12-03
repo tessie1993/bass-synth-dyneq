@@ -2,19 +2,23 @@
 export const INST_TYPES = ['none', 'synth', 'sampler', 'drumkit'];
 export const INST_LABEL = { none: 'NONE', synth: 'SYNTH', sampler: 'SAMPLER', drumkit: 'DRUM KIT' };
 export const INST_ICON = { none: '○', synth: '∿', sampler: '◭', drumkit: '▦', audio: '≋' };
+// Record quantise: [label, engine code, ticks].
 export const INST_REC_QUANT = [
-  ['Q OFF', 0],
-  ['1/4', 960],
-  ['1/8', 480],
-  ['1/16', 240],
-  ['1/8T', 320],
-  ['1/16T', 160],
+  ['Q OFF', 0, 0],
+  ['Q 1/4', 1, 960],
+  ['Q 1/4T', 2, 640],
+  ['Q 1/8', 3, 480],
+  ['Q 1/8T', 4, 320],
+  ['Q 1/16', 5, 240],
+  ['Q 1/16T', 6, 160],
 ];
 export const INST_COUNT_IN = [
-  ['NO COUNT', 0],
-  ['1 BAR', 1],
-  ['2 BARS', 2],
+  ['COUNT OFF', 0],
+  ['COUNT 1', 1],
+  ['COUNT 2', 2],
+  ['COUNT 4', 4],
 ];
+export const INST_REASON = { '-1': 'No free track.', '-2': 'All synth engines are in use.', '-3': 'The track is frozen.', '-4': 'The instrument could not be created.', 1: 'No such track.', 2: 'All synth engines are in use.', 3: 'The track is frozen.' };
 
 const _if = (id, min, max, def) => ({ id, min, max, def });
 
@@ -85,7 +89,6 @@ export const INST_SMP = {
   trigMode: _if(62, 0, 1, 0),
   fadeIn: _if(63, 0, 2, 0),
   fadeOut: _if(64, 0, 2, 0.01),
-  bend: _if(65, -1, 1, 0),
 };
 export const INST_SMP_MODES = ['CLASSIC', 'ONE-SHOT', 'SLICE'];
 export const INST_FLT_TYPES = ['LP', 'HP', 'BP', 'NOTCH'];
@@ -97,42 +100,48 @@ export const INST_SLICE_PLAY = ['MONO', 'POLY', 'THRU'];
 export const INST_GLIDE = ['OFF', 'GLIDE', 'PORTA'];
 export const INST_SLICE_BASE = 36;
 export const INST_SLICE_MAX = 64;
+export const INST_SLICE_MANUAL = 3;
 
-// DRUM KIT pad fields.
+// DRUM KIT pad chain fields.
 export const INST_PAD = {
-  sample: _if(0, -1, 1e9, -1),
-  mute: _if(1, 0, 1, 0),
-  solo: _if(2, 0, 1, 0),
-  volume: _if(3, -70, 6, 0),
-  pan: _if(4, -1, 1, 0),
-  sendA: _if(5, 0, 1, 0),
-  sendB: _if(6, 0, 1, 0),
-  playNote: _if(7, 0, 127, 60),
-  choke: _if(8, 0, 16, 0),
-  start: _if(9, 0, 1, 0),
-  length: _if(10, 0, 1, 1),
-  gain: _if(11, -70, 24, 0),
-  attack: _if(12, 0, 5, 0),
-  hold: _if(13, 0, 10, 10),
-  decay: _if(14, 0.001, 20, 0.2),
-  envMode: _if(15, 0, 1, 0),
-  transpose: _if(16, -48, 48, 0),
-  detune: _if(17, -50, 50, 0),
-  velVol: _if(18, 0, 1, 0.5),
-  reverse: _if(19, 0, 1, 0),
-  fltOn: _if(20, 0, 1, 0),
-  fltType: _if(21, 0, 3, 0),
-  fltFreq: _if(22, 30, 20000, 20000),
-  fltRes: _if(23, 0, 1, 0),
-  fx: _if(24, 0, 9, 0),
-  fx1: _if(25, 0, 1, 0.5),
-  fx2: _if(26, 0, 1, 0.5),
-  modDest: _if(27, 0, 6, 0),
-  modAmt: _if(28, -1, 1, 0),
-  insert: _if(29, 0, 1, 0),
-  holdInf: _if(30, 0, 1, 1),
+  mute: _if(0, 0, 1, 0),
+  solo: _if(1, 0, 1, 0),
+  volume: _if(2, -70, 12, 0),
+  pan: _if(3, -1, 1, 0),
+  sendA: _if(4, 0, 1, 0),
+  sendB: _if(5, 0, 1, 0),
+  playNote: _if(6, 0, 127, 60),
+  choke: _if(7, 0, 16, 0),
 };
+export const INST_PAD_COLOR_FIELD = 8;
+// Fields of one layer (the sampler of a pad).
+export const INST_LAYER = {
+  start: _if(1, 0, 1, 0),
+  length: _if(2, 0, 1, 1),
+  gain: _if(3, -70, 24, 0),
+  attack: _if(4, 0, 10, 0),
+  hold: _if(5, 0, 60, 60),
+  decay: _if(6, 0.001, 60, 0.3),
+  envMode: _if(7, 0, 1, 0),
+  transpose: _if(8, -48, 48, 0),
+  detune: _if(9, -50, 50, 0),
+  velVol: _if(10, 0, 1, 1),
+  pan: _if(11, -1, 1, 0),
+  reverse: _if(12, 0, 1, 0),
+  fltOn: _if(13, 0, 1, 0),
+  fltType: _if(14, 0, 3, 0),
+  fltFreq: _if(15, 20, 20000, 20000),
+  fltRes: _if(16, 0, 1, 0),
+  fltGain: _if(17, -24, 24, 0),
+  fx: _if(18, 0, 9, 0),
+  fx1: _if(19, 0, 1, 0.5),
+  fx2: _if(20, 0, 1, 0.5),
+  modDest: _if(21, 0, 6, 0),
+  modAmt: _if(22, -1, 1, 0),
+};
+export const INST_HOLD_INF = 60;
 export const INST_PAD_FLT = ['LP12', 'LP24', 'HP24', 'PEAK'];
+// Playback effects: [name, first parameter, second parameter].
 export const INST_PAD_FX = [
   ['OFF', '', ''],
   ['STRETCH', 'FACTOR', 'GRAIN'],
@@ -152,12 +161,37 @@ export const INST_KIT_MACROS = 8;
 export const INST_KIT_INSERTS = 8;
 // Kit level fields.
 export const INST_KIT = {
-  volume: _if(0, -70, 6, 0),
-  returnA: _if(1, -70, 6, 0),
-  returnB: _if(2, -70, 6, 0),
+  volume: _if(0, -70, 12, 0),
+  returnA: _if(1, -70, 12, 0),
+  returnB: _if(2, -70, 12, 0),
 };
-// Pad fields a macro may drive.
-export const INST_MACRO_TARGETS = ['volume', 'pan', 'sendA', 'sendB', 'start', 'length', 'gain', 'attack', 'hold', 'decay', 'transpose', 'detune', 'fltFreq', 'fltRes', 'fx1', 'fx2', 'modAmt'];
+export const INST_KIT_BANK_FIELD = 4;
+export const INST_KIT_PAD_FIELD = 5;
+export const INST_KIT_MACRO_FIELD = 10;
+// Macro targets: [scope, key, label]; scope 0 layer field, 1 pad chain field, 2 kit field.
+export const INST_MACRO_TARGETS = [
+  [1, 'volume', 'PAD VOLUME'],
+  [1, 'pan', 'PAD PAN'],
+  [1, 'sendA', 'SEND A'],
+  [1, 'sendB', 'SEND B'],
+  [0, 'start', 'START'],
+  [0, 'length', 'LENGTH'],
+  [0, 'gain', 'GAIN'],
+  [0, 'attack', 'ATTACK'],
+  [0, 'hold', 'HOLD'],
+  [0, 'decay', 'DECAY'],
+  [0, 'transpose', 'TRANSPOSE'],
+  [0, 'detune', 'DETUNE'],
+  [0, 'fltFreq', 'FILTER FREQ'],
+  [0, 'fltRes', 'FILTER RES'],
+  [0, 'fx1', 'FX 1'],
+  [0, 'fx2', 'FX 2'],
+  [0, 'modAmt', 'MOD AMOUNT'],
+  [2, 'volume', 'KIT VOLUME'],
+  [2, 'returnA', 'RETURN A'],
+  [2, 'returnB', 'RETURN B'],
+];
+export const instMacroSpec = (scope, key) => (scope === 0 ? INST_LAYER : scope === 1 ? INST_PAD : INST_KIT)[key];
 
 export const instClamp = (spec, v) => Math.max(spec.min, Math.min(spec.max, v));
 
@@ -170,14 +204,15 @@ export function instDefaults(table) {
 export function instNewSampler() {
   const s = instDefaults(INST_SMP);
   delete s.sample;
-  delete s.bend;
   return { ...s, ref: null, name: '', slices: [] };
 }
 
+export function instNewLayer(ref, name) {
+  return { ...instDefaults(INST_LAYER), ref: ref || null, name: name || '' };
+}
+
 export function instNewPad(note) {
-  const p = instDefaults(INST_PAD);
-  delete p.sample;
-  return { ...p, name: '', color: INST_PAD_COLORS[note % INST_PAD_COLORS.length], layers: [] };
+  return { ...instDefaults(INST_PAD), name: '', color: INST_PAD_COLORS[note % INST_PAD_COLORS.length], layers: [] };
 }
 
 export function instNewKit() {
@@ -186,7 +221,8 @@ export function instNewKit() {
     volume: 0,
     returnA: 0,
     returnB: 0,
-    bank: 36,
+    bank: 2,
+    sel: 36,
     pads: {},
     macros: Array.from({ length: INST_KIT_MACROS }, (_, i) => ({ name: 'MACRO ' + (i + 1), value: 0, maps: [] })),
   };
@@ -249,70 +285,179 @@ export function instFromLegacy(sm) {
   return { type: 'drumkit', kit };
 }
 
-// A library kit pad ({ref, name, gain, pan, pitch, start, end, reverse, choke}) as a kit pad.
+// A library kit pad ({ref, name, gain, pan, pitch, start, end, reverse, choke} or a saved kit pad) as a kit pad.
 export function instPadFromLegacy(note, p) {
   const pad = instNewPad(note);
-  if (p.layers) return { ...pad, ...p, layers: p.layers.map((l) => ({ ...l })) };
+  if (p.layers) return { ...pad, ...p, layers: p.layers.map((l) => ({ ...instNewLayer(), ...l })) };
   const start = p.start ?? 0;
-  Object.assign(pad, {
-    name: p.name || '',
-    layers: [{ ref: p.ref, name: p.name || '' }],
+  const end = p.end ?? 1;
+  const layer = instNewLayer(p.ref, p.name || '');
+  Object.assign(layer, {
     gain: 20 * Math.log10(Math.max(1e-3, p.gain ?? 1)),
-    pan: p.pan ?? 0,
     transpose: p.pitch ?? 0,
     start,
-    length: Math.max(0, Math.min(1, (p.end ?? 1) - start)),
+    length: start < 1 ? Math.max(0, Math.min(1, (end - start) / (1 - start))) : 1,
     reverse: p.reverse ? 1 : 0,
-    choke: p.choke ?? 0,
   });
+  Object.assign(pad, { name: p.name || '', pan: p.pan ?? 0, choke: p.choke ?? 0, layers: [layer] });
   return pad;
 }
 
+// A library kit ({pads: [16 entries from note 36] | {note: pad}, choke}) as a kit model.
+export function instKitFromLibrary(src, names) {
+  const kit = instNewKit();
+  kit.name = src.name || '';
+  if (src.kit) return { ...kit, ...JSON.parse(JSON.stringify(src.kit)), name: kit.name };
+  (src.pads || []).forEach((p, i) => {
+    if (!p || !p.ref) return;
+    const note = 36 + i;
+    const name = p.name || (names && names.get(p.ref)) || 'Sample';
+    kit.pads[note] = instPadFromLegacy(note, { ...p, name, choke: p.choke ?? (src.choke && src.choke[i]) ?? 0 });
+  });
+  return kit;
+}
+
+const _instText = (s) => new TextEncoder().encode(String(s || '').slice(0, 64));
+export const instColorNum = (hex) => parseInt(String(hex || '#000000').replace('#', ''), 16) || 0;
+
 // Engine calls of tracks and instruments. `call` is engine.sessionCall.
 export function instEngine(call) {
-  const E = {
-    addTrack: (audio) => call('session_track_add', [audio ? 2 : 3]),
-    setInstrument: (eid, type) => call('session_track_instrument', [eid, INST_TYPES.indexOf(type)]),
-    synthAvailable: () => call('session_synth_slots_free', []).then((r) => r.value !== 0),
-    selectInput: (eid) => call('session_input_track', [eid]),
+  return {
+    addMidiTrack: (type) => call('session_track_add_midi', [INST_TYPES.indexOf(type)]),
+    addAudioTrack: () => call('session_track_add', [2]),
+    setInstrument: (eid, type) => call('session_track_set_instrument', [eid, INST_TYPES.indexOf(type)]),
+    // Resolves to 0 when the instrument can be chosen, else a reason code.
+    available: (eid, type) => call('session_instrument_available', [eid, INST_TYPES.indexOf(type)]).then((r) => r.value),
+    select: (eid) => call('session_track_select', [eid]),
     arm: (eid, on) => call('session_track_arm', [eid, on ? 1 : 0]),
-    record: (on) => call('session_record', [on ? 1 : 0]),
-    recordOpts: (countInBars, quantTicks) => call('session_record_options', [countInBars, quantTicks]),
-    recordState: () => call('session_record_state', []),
-    note: (eid, note, vel) => call('session_track_note', [eid, note, vel]),
-    midiClipNotes: (clip) => call('session_midi_clip_read_notes', [clip], { readPcm: 5 }),
-    midiClipLength: (clip) => call('session_midi_clip_get', [clip, 0]),
+    inputNote: (note, vel) => call('session_input_note', [note, vel]),
+    inputNoteTrack: (eid, note, vel) => call('session_input_note_track', [eid, note, vel]),
+    inputAllOff: () => call('session_input_all_off', []),
+    audition: (eid, note, vel) => call('session_inst_note', [eid, note, vel]),
+    record: (on, countInBars, quantCode) => call('session_record', [on ? 1 : 0, countInBars, quantCode]),
+    recordSet: (field, v) => call('session_record_set', [field, v]),
+    recordGet: (field) => call('session_record_get', [field]).then((r) => r.value),
+    // Pending recorded notes of a track: 5 floats each (start tick, length, pitch, vel, 0).
+    recordNotes: (eid) => call('session_record_notes', [eid], { readPcm: 5 }),
+    // Notes of an engine MIDI clip: 5 floats each (start, length, pitch, vel, mute).
+    midiClipNotes: (clip) => call('session_midi_clip_notes', [clip], { readPcm: 5 }),
+    // Instrument state of a track (see instState).
+    state: async (eid) => {
+      const r = await call('session_inst_state', [eid], { readPcm: 1 });
+      return r.pcm || null;
+    },
 
-    smpSet: (eid, key, v) => call('session_inst_sampler_set', [eid, INST_SMP[key].id, v]),
-    smpGet: (eid, key) => call('session_inst_sampler_get', [eid, INST_SMP[key].id]),
-    // Slice starts as fractions 0..1 of the sample.
-    smpSlicesGet: async (eid) => {
-      const r = await call('session_inst_sampler_slices_get', [eid], { readPcm: 1 });
+    smpSet: (eid, key, v) => call('session_smp_set', [eid, INST_SMP[key].id, v]),
+    smpGet: (eid, key) => call('session_smp_get', [eid, INST_SMP[key].id]).then((r) => r.value),
+    smpNote: (eid, note, vel) => call('session_smp_note', [eid, note, vel]),
+    // Slice starts in frames.
+    smpSlices: async (eid) => {
+      const r = await call('session_smp_slices', [eid], { readPcm: 1 });
       return r.pcm ? Array.from(r.pcm) : [];
     },
-    smpSlicesSet: (eid, list) => call('session_inst_sampler_slices_set', [eid, list.length], { pcm: new Float32Array(list) }),
-    smpAnalyse: (eid) => call('session_inst_sampler_slice_analyse', [eid]),
-    // Playing positions of the active voices as fractions 0..1 of the sample.
-    smpVoices: async (eid) => {
-      const r = await call('session_inst_sampler_voices', [eid], { readPcm: 1 });
-      return r.pcm || null;
-    },
-    smpWarpAction: (eid, action) => call('session_inst_sampler_warp_action', [eid, action]),
-    // Resolves to the engine clip id of a new MIDI clip that plays the slices in order.
-    smpSlicesToClip: (eid) => call('session_inst_sampler_slices_to_clip', [eid]),
+    smpSlicesSet: (eid, frames) => call('session_smp_slices_set', [eid, frames.length], { pcm: new Float32Array(frames) }),
+    smpAnalyse: (eid) => call('session_smp_analyse', [eid]),
+    smpToKit: (eid) => call('session_smp_to_kit', [eid]),
+    smpToClip: (eid, tick) => call('session_smp_to_clip', [eid, tick]),
 
     kitSet: (eid, key, v) => call('session_kit_set', [eid, INST_KIT[key].id, v]),
+    kitSetRaw: (eid, field, v) => call('session_kit_set', [eid, field, v]),
     padSet: (eid, pad, key, v) => call('session_kit_pad_set', [eid, pad, INST_PAD[key].id, v]),
-    padLayer: (eid, pad, layer, sampleId) => call('session_kit_pad_layer', [eid, pad, layer, sampleId]),
-    padClear: (eid, pad) => call('session_kit_pad_clear', [eid, pad]),
-    macroSet: (eid, macro, v) => call('session_kit_macro_set', [eid, macro, v]),
-    macroMapClear: (eid, macro) => call('session_kit_macro_clear', [eid, macro]),
-    macroMap: (eid, macro, pad, key, min, max) => call('session_kit_macro_map', [eid, macro, pad, INST_PAD[key].id, min, max]),
-    // Per pad: last hit level since the previous read (128 floats).
-    kitHits: async (eid) => {
-      const r = await call('session_kit_hits', [eid], { readPcm: 1 });
-      return r.pcm || null;
+    padColor: (eid, pad, hex) => call('session_kit_pad_set', [eid, pad, INST_PAD_COLOR_FIELD, instColorNum(hex)]),
+    padName: (eid, pad, name) => {
+      const t = _instText(name);
+      return call('session_kit_pad_name_set', [eid, pad, t.length], { text: t });
     },
+    layerSet: (eid, pad, layer, key, v) => call('session_kit_layer_set', [eid, pad, layer, INST_LAYER[key].id, v]),
+    layerGet: (eid, pad, layer, key) => call('session_kit_layer_get', [eid, pad, layer, INST_LAYER[key].id]).then((r) => r.value),
+    layerSample: (eid, pad, layer, sampleId) => call('session_kit_assign', [eid, pad, layer, sampleId]),
+    layerRemove: (eid, pad, layer) => call('session_kit_layer_remove', [eid, pad, layer]),
+    // Effect parameter in its real unit (which 0 = first, 1 = second).
+    fxDisplay: (eid, pad, layer, which) => call('session_kit_fx_display', [eid, pad, layer, which]).then((r) => r.value),
+    padSwap: (eid, a, b) => call('session_kit_pad_op', [eid, 0, a, b]),
+    padCopy: (eid, a, b) => call('session_kit_pad_op', [eid, 1, a, b]),
+    padClear: (eid, a) => call('session_kit_pad_op', [eid, 2, a, 0]),
+    padNote: (eid, pad, vel) => call('session_kit_note', [eid, pad, vel]),
+    padsUsed: async (eid) => {
+      const r = await call('session_kit_pads_used', [eid], { readPcm: 1 });
+      return r.pcm ? Array.from(r.pcm) : [];
+    },
+    macroSet: (eid, macro, v) => call('session_kit_set', [eid, INST_KIT_MACRO_FIELD + macro, v]),
+    macroName: (eid, macro, name) => {
+      const t = _instText(name);
+      return call('session_kit_macro_name_set', [eid, macro, t.length], { text: t });
+    },
+    macroCount: (eid) => call('session_kit_macro_list', [eid]).then((r) => Math.max(0, r.value)),
+    macroUnmap: (eid, index) => call('session_kit_macro_unmap', [eid, index]),
+    macroMap: (eid, macro, m) => call('session_kit_macro_map', [eid, macro, m.scope, m.pad || 0, m.layer || 0, instMacroSpec(m.scope, m.key).id, m.min, m.max]),
   };
-  return E;
+}
+
+// Fields of the instrument state buffer.
+export const instState = {
+  kind: (s) => s[0],
+  armed: (s) => s[1] >= 0.5,
+  recState: (s) => s[3],
+  countInLeft: (s) => s[4],
+  pending: (s) => s[5],
+  voices: (s) => s[6],
+  padLevel: (s, note) => s[16 + note] || 0,
+  smpCount: (s) => Math.min(32, s[13] | 0),
+  smpPos: (s, i) => s[144 + i],
+};
+
+// Sends a whole sampler model to the engine. `poolId(ref)` resolves a library ref to a pool id.
+export async function instApplySampler(E, eid, s, poolId, frames) {
+  const id = s.ref ? await poolId(s.ref).catch(() => -1) : -1;
+  await E.smpSet(eid, 'sample', id);
+  Object.keys(INST_SMP).forEach((k) => {
+    if (k !== 'sample' && s[k] !== undefined) E.smpSet(eid, k, s[k]);
+  });
+  if (s.sliceMethod === INST_SLICE_MANUAL && s.slices && s.slices.length && frames) await E.smpSlicesSet(eid, s.slices.map((f) => f * frames));
+  else if (s.mode === 2 && id >= 0) await E.smpAnalyse(eid);
+}
+
+export async function instApplyLayer(E, eid, note, li, layer, poolId) {
+  const id = layer.ref ? await poolId(layer.ref).catch(() => -1) : -1;
+  await E.layerSample(eid, note, li, id);
+  Object.keys(INST_LAYER).forEach((k) => {
+    if (layer[k] !== undefined) E.layerSet(eid, note, li, k, layer[k]);
+  });
+}
+
+export async function instApplyPad(E, eid, note, pad, poolId) {
+  await E.padClear(eid, note);
+  if (!pad) return;
+  for (let li = 0; li < pad.layers.length && li < INST_KIT_LAYERS; li++) await instApplyLayer(E, eid, note, li, pad.layers[li], poolId);
+  Object.keys(INST_PAD).forEach((k) => {
+    if (pad[k] !== undefined) E.padSet(eid, note, k, pad[k]);
+  });
+  E.padColor(eid, note, pad.color);
+  E.padName(eid, note, pad.name);
+}
+
+export async function instApplyMacros(E, eid, kit) {
+  const n = await E.macroCount(eid);
+  for (let i = n - 1; i >= 0; i--) await E.macroUnmap(eid, i);
+  kit.macros.forEach((m, mi) => {
+    E.macroName(eid, mi, m.name);
+    m.maps.forEach((map) => E.macroMap(eid, mi, map));
+    E.macroSet(eid, mi, m.value);
+  });
+}
+
+// Sends a whole kit model to the engine.
+export async function instApplyKit(E, eid, kit, poolId) {
+  await Promise.all(
+    Object.values(kit.pads)
+      .flatMap((p) => (p ? p.layers : []))
+      .map((l) => (l && l.ref ? poolId(l.ref).catch(() => -1) : null))
+  );
+  for (let note = 0; note < 128; note++) {
+    if (kit.pads[note]) await instApplyPad(E, eid, note, kit.pads[note], poolId);
+  }
+  Object.keys(INST_KIT).forEach((k) => E.kitSet(eid, k, kit[k] ?? INST_KIT[k].def));
+  E.kitSetRaw(eid, INST_KIT_BANK_FIELD, kit.bank);
+  E.kitSetRaw(eid, INST_KIT_PAD_FIELD, kit.sel);
+  await instApplyMacros(E, eid, kit);
 }
