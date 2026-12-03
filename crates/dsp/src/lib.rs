@@ -5,6 +5,7 @@
 
 pub mod arp;
 pub mod clip;
+pub mod miditools;
 pub mod factory_arps;
 pub mod factory_clips;
 pub mod dynamic_eq;

@@ -1126,6 +1126,35 @@ export class BassSynthAudioEngine {
     return heap.slice(ptr >>> 2, (ptr >>> 2) + 256);
   }
 
+  // Clip MIDI tool computed by the engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
+  runMidiTool(tool, notes, opt) {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.miditool_run !== 'function') return null;
+    const ptr = ex.miditool_buf_ptr() >>> 2;
+    let heap = this._bindShadowHeap();
+    const n = Math.min(256, notes.length);
+    const params = opt.params || [];
+    for (let i = 0; i < 16; i++) heap[ptr + i] = Number.isFinite(params[i]) ? params[i] : 0;
+    for (let i = 0; i < n; i++) {
+      const q = notes[i];
+      heap.set([q.s, q.l, q.p, q.v, q.sel ? 1 : 0], ptr + 16 + 5 * i);
+    }
+    const count = ex.miditool_run(tool, n, opt.clipLen, opt.root, opt.scale, opt.seed >>> 0, opt.maxNotes);
+    heap = this._bindShadowHeap();
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      const o = ptr + 16 + 5 * i;
+      out.push({ s: heap[o], l: heap[o + 1], p: heap[o + 2], v: heap[o + 3], sel: heap[o + 4] >= 0.5 });
+    }
+    return out;
+  }
+
+  inScale(root, scale, pitch) {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.miditool_in_scale !== 'function') return true;
+    return ex.miditool_in_scale(root, scale, pitch) === 1;
+  }
+
   // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
   getSampleView(bank, kind) {
     const out = new Float32Array(1536);
