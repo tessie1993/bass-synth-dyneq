@@ -646,6 +646,7 @@ pub struct LfoState {
     finished: bool,
     reversing: bool,
     sh_fresh: bool,
+    sh_ext: bool,
     snap: bool,
     hold: f32,
     hold_set: bool,
@@ -668,6 +669,7 @@ impl Default for LfoState {
             finished: false,
             reversing: false,
             sh_fresh: true,
+            sh_ext: false,
             snap: true,
             hold: 0.0,
             hold_set: false,
@@ -692,6 +694,13 @@ impl LfoState {
         }
     }
 
+    /// FREE mode: the engine clock supplies the phase and the S&H step value.
+    pub fn sync_free(&mut self, phase: f32, sh: f32) {
+        self.phase = phase;
+        self.sh_val = sh;
+        self.sh_ext = true;
+    }
+
     pub fn effective_rate_hz(p: &LfoParams, bpm: f32) -> f32 {
         if p.bpm_sync {
             (bpm.clamp(40.0, 240.0) / 60.0) / sync_beats(p)
@@ -703,7 +712,7 @@ impl LfoState {
     /// Tick at control rate (`dt` seconds). Returns output in [0, 1] for Normal/Path or [-1, 1] scaled to [0, 1].
     pub fn tick(&mut self, p: &LfoParams, bpm: f32, dt: f32, rate_mul: f32, rng: &mut Rng) -> f32 {
         let rate = Self::effective_rate_hz(p, bpm) * rate_mul;
-        
+        let sh_ext = std::mem::take(&mut self.sh_ext);
         let raw = match p.mode {
             LfoMode::Normal | LfoMode::Custom => {
                 if !self.finished {
@@ -785,7 +794,11 @@ impl LfoState {
                 self.x_vis.clamp(0.0, 1.0)
             }
             LfoMode::SampleAndHold => {
-                self.phase += rate * dt;
+                if sh_ext {
+                    self.sh_fresh = false;
+                } else {
+                    self.phase += rate * dt;
+                }
                 if self.phase >= 1.0 || self.sh_fresh {
                     self.phase = self.phase.fract();
                     self.sh_val = rng.next_f32();
@@ -1512,5 +1525,66 @@ mod lfo_tests {
         assert_eq!((blob[5], blob[8]), (1.0, 0.0));
         assert!(!eng.set_lfo_graph_blob(99, &blob[..len]));
         assert_eq!(eng.lfo_graph_blob(99, &mut blob), 0);
+    }
+
+    fn free_sh_engine(poly: bool) -> crate::BassSynthEngine {
+        let mut eng = crate::BassSynthEngine::new(48_000.0);
+        eng.init_patch();
+        eng.mono_mode = !poly;
+        for (id, v) in [(230, 3.0), (232, 0.0), (234, 0.0), (233, 20.0), (800, 4.0), (801, 182.0), (802, 0.5)] {
+            eng.set_param(id, v);
+        }
+        eng
+    }
+
+    #[test]
+    fn free_sample_and_hold_steps_on_the_clock_without_a_voice() {
+        let mut eng = free_sh_engine(false);
+        let (mut l, mut r) = ([0.0_f32; 240], [0.0_f32; 240]);
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            eng.process_block(&mut l, &mut r);
+            if seen.last() != Some(&eng.lfo_vis_y[0]) {
+                seen.push(eng.lfo_vis_y[0]);
+            }
+        }
+        assert!((3..=5).contains(&seen.len()), "20 Hz for 0.2 s is four steps: {seen:?}");
+        eng.process_block(&mut l, &mut r);
+        eng.process_block(&mut l, &mut r);
+        let held = eng.lfo_vis_y[0];
+        eng.note_on(45, 1.0);
+        eng.process_block(&mut l[..8], &mut r[..8]);
+        assert_eq!(eng.lfo_vis_y[0], held, "a note joins the running step");
+    }
+
+    #[test]
+    fn free_sample_and_hold_is_one_sequence_for_every_voice() {
+        let mut eng = free_sh_engine(true);
+        let (mut l, mut r) = ([0.0_f32; 240], [0.0_f32; 240]);
+        eng.note_on(45, 1.0);
+        eng.process_block(&mut l, &mut r);
+        eng.note_on(52, 1.0);
+        for _ in 0..40 {
+            eng.process_block(&mut l, &mut r);
+            let ys: Vec<f32> = eng.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
+            assert_eq!(ys.len(), 2);
+            assert_eq!(ys[0], ys[1]);
+        }
+    }
+
+    #[test]
+    fn lfo_display_follows_the_newest_voice() {
+        let mut eng = free_sh_engine(true);
+        for (id, v) in [(230, 0.0), (232, 1.0), (233, 1.0)] {
+            eng.set_param(id, v);
+        }
+        let (mut l, mut r) = ([0.0_f32; 480], [0.0_f32; 480]);
+        eng.note_on(45, 1.0);
+        for _ in 0..50 {
+            eng.process_block(&mut l, &mut r);
+        }
+        eng.note_on(52, 1.0);
+        eng.process_block(&mut l, &mut r);
+        assert!(eng.lfo_vis_x[0] < 0.05, "the dot restarts with the new note: {}", eng.lfo_vis_x[0]);
     }
 }
