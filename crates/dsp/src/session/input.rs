@@ -300,12 +300,12 @@ impl Session {
             let mut end: f64 = 0.0;
             for n in &mine {
                 let s = (q(n.start) - start).max(0.0);
-                out.push(Note { start: s, len: n.len, pitch: n.pitch, vel: n.vel, mute: false });
+                out.push(Note { start: s, len: n.len, pitch: n.pitch, vel: n.vel, mute: false, chance: 1.0 });
                 end = end.max(s + n.len);
             }
             out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
             let length = ((end / bar).ceil().max(1.0)) * bar;
-            let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes: out, length, looped: false });
+            let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes: out, length, looped: false, ..Default::default() });
             if ci < 0 {
                 continue;
             }

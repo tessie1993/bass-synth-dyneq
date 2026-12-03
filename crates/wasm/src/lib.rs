@@ -1793,3 +1793,170 @@ pub unsafe extern "C" fn engine_filter_preset_apply(ptr: *mut WasmHost, index: u
     host.engine.apply_filter_preset(index as usize, filter as usize);
     host.engine.write_telemetry(&mut host.telemetry);
 }
+
+// ---- session: undo groups, clip extras and note operations ----
+
+/// Opens (`on` 1) or closes (0) an undo group: the edits made while it is open are one undo step.
+#[no_mangle]
+pub unsafe extern "C" fn session_undo_group(ptr: *mut WasmHost, on: u32) -> u32 {
+    (*ptr).engine.session.undo_group(on != 0);
+    1
+}
+
+/// Records an undo step for an edit that changes nothing in the engine; returns its command id.
+#[no_mangle]
+pub unsafe extern "C" fn session_undo_mark(ptr: *mut WasmHost) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.last_command()
+}
+
+/// Forgets the session undo and redo history.
+#[no_mangle]
+pub unsafe extern "C" fn session_undo_clear(ptr: *mut WasmHost) -> u32 {
+    (*ptr).engine.session.undo_clear();
+    1
+}
+
+/// Audio clip extras. field 0 pan -1..1, 1 fade-in shape -1..1, 2 fade-out shape -1..1, 3 loop
+/// start and 4 loop length (frames from the region start, beats when warped; length 0 loops the
+/// whole region), 5 mute.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_clip_ext_set(ptr: *mut WasmHost, clip: u32, field: u32, val: f64) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(30, clip * 32 + field);
+    s.audio_ext_set(clip as usize, field, val) as u32
+}
+
+/// Same fields as `session_audio_clip_ext_set`, plus 6 envelope point count.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_clip_ext_get(ptr: *mut WasmHost, clip: u32, field: u32) -> f64 {
+    (*ptr).engine.session.audio_ext_get(clip as usize, field)
+}
+
+/// Replaces an audio clip's volume envelope with `count` (tick from the clip origin, gain 0..4)
+/// pairs from the ext PCM buffer; returns the points kept.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_env_put(ptr: *mut WasmHost, clip: u32, count: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.checkpoint(31, clip);
+    let n = (count as usize * 2).min(USER_PCM_MAX) / 2 * 2;
+    let Some(c) = host.engine.session.audio_clip_mut(clip as usize) else { return 0 };
+    c.set_env(&host.ext_pcm[..n]);
+    c.env.len() as u32
+}
+
+/// Writes an audio clip's envelope as (tick, gain) pairs into the ext PCM buffer; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_env_read(ptr: *mut WasmHost, clip: u32) -> u32 {
+    let host = &mut *ptr;
+    let Some(Some(c)) = host.engine.session.audio_clips.get(clip as usize) else { return 0 };
+    for (i, e) in c.env.iter().enumerate() {
+        host.ext_pcm[i * 2] = e.0 as f32;
+        host.ext_pcm[i * 2 + 1] = e.1;
+    }
+    c.env.len() as u32
+}
+
+/// Sets the clip gain so its region peaks at full scale; returns the gain (0: silent or no clip).
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_normalize(ptr: *mut WasmHost, clip: u32) -> f64 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.normalize_audio(clip as usize) as f64
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_clip_mute(ptr: *mut WasmHost, clip: u32, on: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.midi_mute(clip as usize, on != 0) as u32
+}
+
+/// Replaces a MIDI clip's notes with `count` records of 6 floats from the ext PCM buffer: start
+/// tick, length ticks, pitch, velocity 0..1, mute, chance 0..1. Returns the notes kept.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_clip_put(ptr: *mut WasmHost, clip: u32, count: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.checkpoint(32, clip);
+    let n = (count as usize * 6).min(USER_PCM_MAX) / 6 * 6;
+    let Some(c) = host.engine.session.midi_clip_mut(clip as usize) else { return 0 };
+    c.set_notes6(&host.ext_pcm[..n]);
+    c.notes.len() as u32
+}
+
+/// Writes a MIDI clip's notes as 6-float records into the ext PCM buffer; returns the count, or
+/// -1 when the clip does not exist.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_clip_read(ptr: *mut WasmHost, clip: u32) -> i32 {
+    let host = &mut *ptr;
+    let Some(Some(c)) = host.engine.session.midi_clips.get(clip as usize) else { return -1 };
+    let n = c.notes.len().min(USER_PCM_MAX / 6);
+    for (i, x) in c.notes.iter().take(n).enumerate() {
+        host.ext_pcm[i * 6..i * 6 + 6].copy_from_slice(&[x.start as f32, x.len as f32, x.pitch as f32, x.vel, x.mute as u8 as f32, x.chance]);
+    }
+    n as i32
+}
+
+/// Writes a MIDI clip's notes as 5-float records (start, length, pitch, velocity, mute); returns
+/// the count, or -1 when the clip does not exist.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_clip_notes(ptr: *mut WasmHost, clip: u32) -> i32 {
+    let host = &mut *ptr;
+    let Some(Some(c)) = host.engine.session.midi_clips.get(clip as usize) else { return -1 };
+    let n = c.notes.len().min(USER_PCM_MAX / 5);
+    for (i, x) in c.notes.iter().take(n).enumerate() {
+        host.ext_pcm[i * 5..i * 5 + 5].copy_from_slice(&[x.start as f32, x.len as f32, x.pitch as f32, x.vel, x.mute as u8 as f32]);
+    }
+    n as i32
+}
+
+/// field 0 length ticks, 1 looped, 2 mute, 3 note count, 4 controller point count.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_clip_get(ptr: *mut WasmHost, clip: u32, field: u32) -> f64 {
+    let Some(Some(c)) = (*ptr).engine.session.midi_clips.get(clip as usize) else { return -1.0 };
+    match field {
+        0 => c.length,
+        1 => c.looped as u8 as f64,
+        2 => c.mute as u8 as f64,
+        3 => c.notes.len() as f64,
+        4 => c.ctl.len() as f64,
+        _ => 0.0,
+    }
+}
+
+/// Replaces a MIDI clip's controller points with `count` records of 3 floats from the ext PCM
+/// buffer: tick, lane (0 pitch bend -1..1, 1 mod wheel 0..1), value. Returns the points kept.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_ctl_put(ptr: *mut WasmHost, clip: u32, count: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.checkpoint(33, clip);
+    let n = (count as usize * 3).min(USER_PCM_MAX) / 3 * 3;
+    let Some(c) = host.engine.session.midi_clip_mut(clip as usize) else { return 0 };
+    c.set_ctl(&host.ext_pcm[..n]);
+    c.ctl.len() as u32
+}
+
+/// Writes a MIDI clip's controller points as (tick, lane, value) records; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_ctl_read(ptr: *mut WasmHost, clip: u32) -> u32 {
+    let host = &mut *ptr;
+    let Some(Some(c)) = host.engine.session.midi_clips.get(clip as usize) else { return 0 };
+    for (i, p) in c.ctl.iter().enumerate() {
+        host.ext_pcm[i * 3..i * 3 + 3].copy_from_slice(&[p.tick as f32, p.lane as f32, p.val]);
+    }
+    c.ctl.len() as u32
+}
+
+/// Runs note operation `op` (see `session::edit::note_op`) over `count` records of 7 floats in
+/// the ext PCM buffer (start, length, pitch, velocity, mute, chance, selected) and writes the
+/// result back; returns the note count. Changes no session state.
+#[no_mangle]
+pub unsafe extern "C" fn session_notes_op(ptr: *mut WasmHost, op: u32, count: u32, a: f64, b: f64, c: f64) -> u32 {
+    use bass_synth_dsp::session::edit::{note_op, notes_from, notes_into, NOTE_OP_FIELDS};
+    let host = &mut *ptr;
+    let n = (count as usize * NOTE_OP_FIELDS).min(USER_PCM_MAX) / NOTE_OP_FIELDS * NOTE_OP_FIELDS;
+    let mut notes = notes_from(&host.ext_pcm[..n]);
+    note_op(&mut notes, op, a, b, c, USER_PCM_MAX / NOTE_OP_FIELDS);
+    notes_into(&notes, &mut host.ext_pcm) as u32
+}

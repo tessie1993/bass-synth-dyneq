@@ -149,7 +149,7 @@ impl Session {
                 Self::placement_notes(p, c, p.start.max(start), p.end().min(end), start, &mut notes);
             }
             notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-            let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes, length: end - start, looped: false });
+            let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes, length: end - start, looped: false, ..Default::default() });
             if ci < 0 {
                 return -1;
             }
