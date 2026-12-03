@@ -2,7 +2,7 @@
 use super::clips::MidiClip;
 
 pub const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
-const CHORDS: [(&str, &[usize]); 12] = [
+pub const CHORDS: [(&str, &[usize]); 12] = [
     ("", &[0, 4, 7]),
     ("m", &[0, 3, 7]),
     ("dim", &[0, 3, 6]),

@@ -942,7 +942,7 @@ mod session_io {
     fn import_one_track_keeps_notes_release_controllers_and_places_it() {
         let mut s = Session::new(48_000.0);
         let t = s.add_midi_track(InstKind::None) as usize;
-        let r = s.import_smf(&two_tracks(), 0, Some(t), PPQN * 4.0).unwrap();
+        let r = s.import_smf(&two_tracks(), 0, Some(t), PPQN * 4.0, 0).unwrap();
         assert_eq!(r.clips.len(), 1);
         assert_eq!((r.tempo.map(|b| b.round()), r.num, r.den), (Some(96.0), 3, 4));
         let c = s.midi_clips[r.clips[0] as usize].as_ref().unwrap();
@@ -961,14 +961,14 @@ mod session_io {
     #[test]
     fn import_merge_and_each() {
         let mut s = Session::new(48_000.0);
-        let r = s.import_smf(&two_tracks(), IMPORT_MERGE, None, 0.0).unwrap();
+        let r = s.import_smf(&two_tracks(), IMPORT_MERGE, None, 0.0, 0).unwrap();
         let c = s.midi_clips[r.clips[0] as usize].as_ref().unwrap();
         assert_eq!(c.notes.len(), 3);
         assert_eq!(c.length, PPQN * 6.0);
-        let r = s.import_smf(&two_tracks(), IMPORT_EACH, None, 0.0).unwrap();
+        let r = s.import_smf(&two_tracks(), IMPORT_EACH, None, 0.0, 0).unwrap();
         assert_eq!(r.clips.len(), 2);
         assert_eq!(s.midi_clips[r.clips[1] as usize].as_ref().unwrap().name, "Bass");
-        assert!(s.import_smf(b"RIFF....", IMPORT_MERGE, None, 0.0).is_none());
+        assert!(s.import_smf(b"RIFF....", IMPORT_MERGE, None, 0.0, 0).is_none());
     }
 
     #[test]

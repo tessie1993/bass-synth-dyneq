@@ -389,6 +389,8 @@ pub struct FxParams {
     pub keep_alive: u32,
     /// LIMITER, GATE and DE-ESSER params, see `dynamics::FX3`.
     pub x3: [f32; crate::dynamics::FX3_LEN],
+    /// Ported module params (subharmonic, FDN reverb, shifter quality), see `scfx::FX9`.
+    pub x9: [f32; crate::scfx::FX9_LEN],
     /// MIDI note of the newest voice for key tracking (48 = no shift).
     pub note: f32,
     /// Modules (bit = module id) faded out while the matrix changes one of their selectors.
@@ -408,6 +410,7 @@ impl Default for FxParams {
         Self {
             x2,
             x3: crate::dynamics::defaults(),
+            x9: crate::scfx::fx9_defaults(),
             bpm: 120.0,
             keep_alive: 0,
             note: 48.0,
@@ -455,6 +458,13 @@ impl FxParams {
         }
     }
 
+    pub fn set_x9(&mut self, idx: usize, v: f32) {
+        let Some(&(min, max, _)) = crate::scfx::FX9.get(idx) else { return };
+        if !v.is_nan() {
+            self.x9[idx] = v.clamp(min, max);
+        }
+    }
+
     pub fn set_x3(&mut self, idx: usize, v: f32) {
         let (min, max, _) = crate::dynamics::FX3[idx];
         self.x3[idx] = v.clamp(min, max);
@@ -488,6 +498,7 @@ impl FxParams {
             1440..=1484 => self.ext[(id - 1440) as usize],
             2000..=2199 => self.x2[(id - 2000) as usize],
             3800..=3823 => self.x3[(id - 3800) as usize],
+            4600..=4639 => self.x9[(id - 4600) as usize],
             _ => 0.0,
         }
     }
@@ -504,6 +515,7 @@ impl FxParams {
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
             3800..=3823 => self.set_x3((id - 3800) as usize, v),
+            4600..=4639 => self.set_x9((id - 4600) as usize, v),
             _ => {}
         }
     }
@@ -528,6 +540,7 @@ impl FxParams {
             1440..=1484 => &mut self.ext[(id - 1440) as usize],
             2000..=2199 => &mut self.x2[(id - 2000) as usize],
             3800..=3823 => &mut self.x3[(id - 3800) as usize],
+            4600..=4639 => &mut self.x9[(id - 4600) as usize],
             _ => return None,
         })
     }
@@ -583,6 +596,7 @@ impl FxParams {
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
             3800..=3823 => self.set_x3((id - 3800) as usize, v),
+            4600..=4639 => self.set_x9((id - 4600) as usize, v),
             _ => return false,
         }
         true
@@ -618,6 +632,7 @@ impl FxParams {
             1440..=1484 => self.ext[(id - 1440) as usize],
             2000..=2199 => self.x2[(id - 2000) as usize],
             3800..=3823 => self.x3[(id - 3800) as usize],
+            4600..=4639 => self.x9[(id - 4600) as usize],
             _ => return None,
         })
     }
@@ -926,6 +941,7 @@ pub struct FxRack {
     eq: [Biquad; 3],
     eq_key: [f32; 11],
     hilbert: [Hilbert; 2],
+    hq_hilbert: [crate::scfx::hilbert::HqHilbert; 2],
     shift_phase: f32,
     shift_fb: [f32; 2],
     flt: StereoSynthFilter,
@@ -1002,6 +1018,7 @@ impl FxRack {
             eq: [Biquad::default(); 3],
             eq_key: [f32::NAN; 11],
             hilbert: [Hilbert::default(); 2],
+            hq_hilbert: [crate::scfx::hilbert::HqHilbert::new(sample_rate); 2],
             shift_phase: 0.0,
             shift_fb: [0.0; 2],
             flt: StereoSynthFilter::new(),
@@ -1017,6 +1034,9 @@ impl FxRack {
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sample_rate = sr.max(8000.0);
+        for h in &mut self.hq_hilbert {
+            h.set_sample_rate(self.sample_rate);
+        }
     }
 
     pub fn reset(&mut self) {
@@ -1062,6 +1082,7 @@ impl FxRack {
             b.z = [[0.0; 2]; 2];
         }
         self.hilbert = [Hilbert::default(); 2];
+        self.hq_hilbert.iter_mut().for_each(|h| h.reset());
         self.shift_fb = [0.0; 2];
         self.flt.reset();
         self.utl_lp = [0.0; 2];
@@ -1650,8 +1671,14 @@ impl FxRack {
         let (sn, cs) = (TAU * self.shift_phase).sin_cos();
         let mut out = [l, r];
         for ch in 0..2 {
-            let (i, q) = self.hilbert[ch].tick(out[ch] + self.shift_fb[ch] * fb);
-            let shifted = i * cs + q * sn;
+            let x = out[ch] + self.shift_fb[ch] * fb;
+            let shifted = if p.x9[crate::scfx::X9_SHIFT_HQ] >= 0.5 {
+                let (i, q) = self.hq_hilbert[ch].tick(x);
+                crate::scfx::hilbert::ssb(i, q, sn, cs, 1.0)
+            } else {
+                let (i, q) = self.hilbert[ch].tick(x);
+                i * cs + q * sn
+            };
             self.shift_fb[ch] = shifted.clamp(-4.0, 4.0);
             out[ch] += (shifted - out[ch]) * mix;
         }
