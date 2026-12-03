@@ -787,18 +787,43 @@ export function mountSynthUi(container, engine) {
 
     const importBar = document.createElement('div');
     importBar.className = 's2-import-bar';
+    const importStatus = document.createElement('div');
+    importStatus.className = 's2-import-status';
+    const setImportStatus = (text, isError) => {
+      importStatus.textContent = text;
+      importStatus.classList.toggle('is-error', !!isError);
+    };
+    // The input stays in the page: mobile browsers can drop the result of a detached one
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac';
+    fileInput.className = 's2-file-input';
+    fileInput.setAttribute('aria-label', `${oscLabels[o]} audio file`);
+    let onFileBuf = null;
+    fileInput.addEventListener('change', () => {
+      const f = fileInput.files && fileInput.files[0];
+      const handler = onFileBuf;
+      if (!f || !handler) return;
+      setImportStatus(`Loading ${f.name}…`);
+      const read = typeof f.arrayBuffer === 'function'
+        ? f.arrayBuffer()
+        : new Promise((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => resolve(fr.result);
+            fr.onerror = () => reject(fr.error || new Error('read failed'));
+            fr.readAsArrayBuffer(f);
+          });
+      read
+        .then((buf) => handler(buf, f.name))
+        .catch((err) => setImportStatus('Could not load audio: ' + (err && err.message ? err.message : err), true))
+        .then(() => {
+          fileInput.value = '';
+        });
+    });
+    card.appendChild(fileInput);
     const pickFile = (onBuf) => {
-      const inp = document.createElement('input');
-      inp.type = 'file';
-      inp.accept = 'audio/*,.wav,.mp3,.ogg,.flac,.m4a';
-      inp.addEventListener('change', () => {
-        const f = inp.files && inp.files[0];
-        if (!f) return;
-        f.arrayBuffer()
-          .then(onBuf)
-          .catch((err) => showMapToast('Could not load audio: ' + (err && err.message ? err.message : err)));
-      });
-      inp.click();
+      onFileBuf = onBuf;
+      fileInput.click();
     };
     const impBtn = (label, title, fn) => {
       const b = document.createElement('button');
@@ -808,7 +833,7 @@ export function mountSynthUi(container, engine) {
       b.title = title;
       b.addEventListener('click', () => {
         if (!engine.supportsUserAudio()) {
-          showMapToast('Audio import needs the Rust engine (not available in fallback mode)');
+          setImportStatus('Audio import is unavailable: the Rust engine did not load', true);
           return;
         }
         fn();
@@ -816,22 +841,26 @@ export function mountSynthUi(container, engine) {
       importBar.appendChild(b);
     };
     impBtn('LOAD SAMPLE', 'Import an audio file into this oscillator (first 65k samples)', () =>
-      pickFile((buf) =>
-        engine.loadUserSampleFile(o, buf).then(() => {
+      pickFile((buf, name) =>
+        engine.loadUserSampleFile(o, buf).then((info) => {
           engine.pushUndo();
           const m = Math.round(engine.getParam(pMode));
           if (m !== 1 && m !== 2) engine.setParam(pMode, 1, false);
           engine.setParam(pBank, 4 + o, false);
+          engine.setParam(pEn, 1, false);
+          setImportStatus(`${name} · ${info.seconds.toFixed(2)}s loaded as User ${o + 1}`);
           drawOscDisplay();
         })
       )
     );
     impBtn('AUDIO → WT', 'Slice an audio file into a 16-frame wavetable', () =>
-      pickFile((buf) =>
+      pickFile((buf, name) =>
         engine.loadUserWavetableFile(buf).then(() => {
           engine.pushUndo();
           engine.setParam(pMode, 0, false);
           engine.setParam(pBank, 8, false);
+          engine.setParam(pEn, 1, false);
+          setImportStatus(`${name} sliced into the User wavetable (16 frames)`);
           drawOscDisplay();
         })
       )
@@ -843,6 +872,7 @@ export function mountSynthUi(container, engine) {
       openFftEditor();
     });
     card.appendChild(importBar);
+    card.appendChild(importStatus);
 
     // Pitch row (OCT / SEM / FIN)
     const pitchRow = document.createElement('div');

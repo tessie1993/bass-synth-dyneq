@@ -1560,3 +1560,32 @@ input {
   background: #2ba6e1;
   color: #10161a;
 }
+
+.s2-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.s2-import-bar {
+  padding: 2px 6px 4px;
+}
+.s2-import-btn {
+  min-height: 34px;
+  font-size: 10px;
+  border-color: #75c240;
+  color: #c8dd40;
+}
+.s2-import-status {
+  padding: 0 6px 4px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+.s2-import-status:empty {
+  display: none;
+}
+.s2-import-status.is-error {
+  color: #ff6b8b;
+}
