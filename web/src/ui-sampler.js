@@ -164,7 +164,7 @@ export function openSamplerSheet(ctx, initialPad = 0) {
     body.append(grid, editor);
     function renderEditor() {
       editor.innerHTML = '';
-      const p = { ...PAD_DEFAULT, ...(sm.pads[sel] || {}) };
+      const p = { ...SMP_PAD_DEFAULT, ...(sm.pads[sel] || {}) };
       const head = document.createElement('div');
       head.className = 'smp-editor-head';
       const t = document.createElement('span');
@@ -202,7 +202,7 @@ export function openSamplerSheet(ctx, initialPad = 0) {
   }
 
   function renderKeyed() {
-    const k = { ...KEYED_DEFAULT, ...(sm.keyed || {}) };
+    const k = { ...SMP_KEYED_DEFAULT, ...(sm.keyed || {}) };
     const head = document.createElement('div');
     head.className = 'smp-editor-head';
     const t = document.createElement('span');
