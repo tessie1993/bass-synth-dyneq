@@ -139,6 +139,7 @@ struct AudioPlay {
     placement: u32,
     anchor_tick: f64,
     anchor_src: f64,
+    beats: clips::BeatsState,
 }
 
 pub struct Track {
@@ -198,7 +199,7 @@ impl Track {
             max_len: 0.0,
             active: [(0, 0.0); MAX_ACTIVE],
             n_active: 0,
-            play: AudioPlay { placement: NONE, anchor_tick: 0.0, anchor_src: 0.0 },
+            play: AudioPlay { placement: NONE, anchor_tick: 0.0, anchor_src: 0.0, beats: clips::BeatsState::default() },
             peak: [0.0; 2],
             rng: 0x2545_F491,
         }
@@ -373,6 +374,7 @@ pub struct Session {
     undo_group_taken: bool,
     /// Pitch bend (semitones) and mod wheel a clip on track 0 asks of the main synth this sample.
     ctl0: [Option<f32>; 2],
+    ctl_hi: f64,
     /// Track receiving keyboard / pad input when none is armed (-1 none).
     pub selected: i32,
     input: [(u8, NoteEvent); input::MAX_INPUT],
@@ -430,6 +432,7 @@ impl Session {
             undo_group: 0,
             undo_group_taken: false,
             ctl0: [None; 2],
+            ctl_hi: -1.0,
             selected: -1,
             input: [(0, NoteEvent::default()); input::MAX_INPUT],
             n_input: 0,
@@ -1090,7 +1093,7 @@ impl Session {
         if w >= 1.0 {
             return (l, r);
         }
-        let mut play = AudioPlay { placement: q.id, anchor_tick: q.start - q.offset, anchor_src: 0.0 };
+        let mut play = AudioPlay { placement: q.id, anchor_tick: q.start - q.offset, anchor_src: 0.0, beats: clips::BeatsState::default() };
         let (ql, qr) = Self::audio_at(&q, &mut play, None, 0, clips, pool, a, bpm, t.sr, lp);
         (l * w + ql * (1.0 - w), r * w + qr * (1.0 - w))
     }
@@ -1145,7 +1148,7 @@ impl Session {
                     if let Some(st) = st {
                         st.idle();
                     }
-                    let Some(tp) = c.warped_pos(s, c.beat_start + beats, bpm) else { return (0.0, 0.0) };
+                    let Some(tp) = c.warped_pos_st(&mut play.beats, s, c.beat_start + beats, bpm) else { return (0.0, 0.0) };
                     taps = tp;
                     pos = tp.x[0];
                     g = 1.0;
@@ -1158,7 +1161,7 @@ impl Session {
             let speed = s.rate as f64 * c.ratio();
             let src_per_tick = speed * spt;
             if play.placement != p.id {
-                *play = AudioPlay { placement: p.id, anchor_tick: p.start - p.offset, anchor_src: 0.0 };
+                *play = AudioPlay { placement: p.id, anchor_tick: p.start - p.offset, anchor_src: 0.0, beats: clips::BeatsState::default() };
             }
             let mut rel = play.anchor_src + (a - play.anchor_tick) * src_per_tick;
             let r = hi - lo;
@@ -1281,6 +1284,8 @@ impl Session {
             let lo = self.ev_lo.take().unwrap_or(a);
             let lp = if self.loop_on { Some((self.loop_start, self.loop_end)) } else { None };
             let chase = self.jump;
+            let ctl_lo = if !chase && (lo - self.ctl_hi).abs() < 1e-6 { self.ctl_hi } else { lo };
+            self.ctl_hi = b;
             if self.jump {
                 self.jump = false;
                 for (ti, t) in tracks.iter_mut().enumerate() {
@@ -1312,7 +1317,7 @@ impl Session {
                 } else {
                     let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm: bpm as f32 };
                     Self::schedule_midi(t, midi_clips, &mut sink, pool, sr, lo, b);
-                    let ctl = Self::schedule_ctl(t, midi_clips, lo, b, chase);
+                    let ctl = Self::schedule_ctl(t, midi_clips, ctl_lo, b, chase);
                     if ti == 0 {
                         *ctl0 = [ctl[0].map(|v| v * clips::CLIP_BEND_ST), ctl[1]];
                     } else if let Some(syn) = &mut t.synth {

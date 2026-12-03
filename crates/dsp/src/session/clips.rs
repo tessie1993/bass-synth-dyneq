@@ -138,6 +138,20 @@ pub const LOOP_OFF: u8 = 0;
 pub const LOOP_FORWARD: u8 = 1;
 pub const LOOP_BACK_FORTH: u8 = 2;
 
+/// Running position inside the current BEATS slice, so tempo changes keep the read position continuous.
+#[derive(Clone, Copy, Debug)]
+pub struct BeatsState {
+    k: i32,
+    cb: f64,
+    p: f64,
+}
+
+impl Default for BeatsState {
+    fn default() -> Self {
+        Self { k: -1, cb: 0.0, p: 0.0 }
+    }
+}
+
 /// Up to two weighted read positions for one output frame (the second crossfades a loop).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Taps {
@@ -554,9 +568,23 @@ impl AudioClip {
         self.beats_taps(s.rate as f64, cb, bpm, self.ratio())
     }
 
+    /// `warped_pos` with a running BEATS slice position.
+    #[inline]
+    pub fn warped_pos_st(&self, st: &mut BeatsState, s: &Sample, cb: f64, bpm: f64) -> Option<Taps> {
+        if self.mode == WarpMode::RePitch || self.slice_beats.is_empty() {
+            return Some(Taps::one(self.beat_to_src(cb), 1.0));
+        }
+        self.beats_taps_st(Some(st), s.rate as f64, cb, bpm, self.ratio())
+    }
+
     /// BEATS: each slice starts on its beat and plays at `ratio` of its own speed; after its audio
     /// it is silent or loops its second half (forward or back and forth) until the next slice.
     pub fn beats_taps(&self, rate: f64, cb: f64, bpm: f64, ratio: f64) -> Option<Taps> {
+        self.beats_taps_st(None, rate, cb, bpm, ratio)
+    }
+
+    /// `beats_taps` with a running slice position: `st` advances with the beat position at the current tempo.
+    pub fn beats_taps_st(&self, st: Option<&mut BeatsState>, rate: f64, cb: f64, bpm: f64, ratio: f64) -> Option<Taps> {
         if self.markers.len() < 2 {
             return None;
         }
@@ -574,9 +602,25 @@ impl AudioClip {
         let spb = 60.0 / bpm.max(1.0);
         let speed = rate * ratio.max(1e-3);
         let fade = (self.slice_fade as f64).max(1e-4);
-        let t = (cb - sb).max(0.0) * spb;
-        let p = t * speed;
-        let mut g = (p / speed / fade).min(1.0) * ((next - cb) * spb / fade).clamp(0.0, 1.0);
+        let p_free = (cb - sb).max(0.0) * spb * speed;
+        let p = match st {
+            Some(st) => {
+                let d = cb - st.cb;
+                if st.k == k as i32 && d >= 0.0 && d < 0.01 {
+                    st.p += d * spb * speed;
+                } else {
+                    st.p = p_free;
+                }
+                st.k = k as i32;
+                st.cb = cb;
+                st.p
+            }
+            None => p_free,
+        };
+        let t = p / speed;
+        let pre = (fade * speed).min(slen * 0.25).min(src0.max(0.0));
+        let fade_in = if pre >= 1.0 { (p / pre).min(1.0) } else { 1.0 };
+        let mut g = fade_in * ((next - cb) * spb / fade).clamp(0.0, 1.0);
         let e = (self.t_env as f64 * 0.01).clamp(0.0, 1.0);
         if e < 1.0 {
             let dur = ((next - sb) * spb).max(1e-3);
@@ -584,7 +628,7 @@ impl AudioClip {
         }
         let mid = slen * 0.5;
         // Slices read from just before their start so the fade-in does not soften the attack.
-        let base = src0 - (fade * speed).min(slen * 0.25).min(src0.max(0.0));
+        let base = src0 - pre;
         let taps = match self.loop_mode {
             LOOP_FORWARD if p >= mid && slen >= 8.0 => {
                 let l = slen - mid;

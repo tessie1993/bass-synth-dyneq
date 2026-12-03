@@ -109,13 +109,16 @@ impl WarpSource for ClipSource<'_> {
     #[inline]
     fn read(&self, ch: usize, x: f64) -> f32 {
         let span = self.hi - self.lo;
-        let x = if self.looped && span > 1.0 {
-            self.lo + (x - self.lo).rem_euclid(span)
-        } else if x < self.lo - 1.0 || x >= self.hi + 1.0 {
+        if self.looped && span > 1.0 {
+            let x = self.lo + (x - self.lo).rem_euclid(span);
+            // Short fades on both sides of the loop seam.
+            let xf = (0.001 * self.s.rate as f64).min(span * 0.125).max(1.0);
+            let g = ((x - self.lo) / xf).min((self.hi - x) / xf).clamp(0.0, 1.0);
+            return self.s.read(ch, x) * g as f32;
+        }
+        if x < self.lo - 1.0 || x >= self.hi + 1.0 {
             return 0.0;
-        } else {
-            x
-        };
+        }
         self.s.read(ch, x)
     }
 

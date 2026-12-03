@@ -119,6 +119,9 @@ fn peak_freq(x: &[f32], f0: f64) -> f64 {
     best
 }
 
+/// TEXTURE grains are not phase aligned, so a pure tone lands on the nearest multiple of the grain rate.
+const TEXTURE_COMB_HZ: f64 = 22.0;
+
 fn cents(a: f64, b: f64) -> f64 {
     1200.0 * (a / b).log2()
 }
@@ -179,8 +182,11 @@ fn pitch_holds_while_stretching_except_repitch() {
                 let want = 440.0 * bpm as f64 / 120.0;
                 assert!(cents(f, want).abs() < 5.0, "REPITCH bpm {bpm}: {f} vs {want}");
             } else {
-                let tol = if mode == WarpMode::Texture { 10.0 } else { 5.0 };
-                assert!(cents(f, 440.0).abs() < tol, "{mode:?} bpm {bpm}: {f} Hz");
+                if mode == WarpMode::Texture {
+                    assert!((f - 440.0).abs() < TEXTURE_COMB_HZ, "{mode:?} bpm {bpm}: {f} Hz");
+                } else {
+                    assert!(cents(f, 440.0).abs() < 5.0, "{mode:?} bpm {bpm}: {f} Hz");
+                }
             }
         }
     }
@@ -197,7 +203,11 @@ fn transpose_is_independent_of_tempo() {
         let out = run(&mut s, n, bpm);
         let want = 440.0 * (7.0_f64 / 12.0).exp2();
         let f = peak_freq(&out[n / 4..n / 4 + 12_000], want);
-        assert!(cents(f, want).abs() < 10.0, "{mode:?}: {f} vs {want}");
+        if mode == WarpMode::Texture {
+            assert!((f - want).abs() < TEXTURE_COMB_HZ, "{mode:?}: {f} vs {want}");
+        } else {
+            assert!(cents(f, want).abs() < 10.0, "{mode:?}: {f} vs {want}");
+        }
     }
 }
 
