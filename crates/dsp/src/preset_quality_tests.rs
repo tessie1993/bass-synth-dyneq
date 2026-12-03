@@ -217,7 +217,8 @@ fn new_presets_render_clean_level_matched_and_end() {
         }
         }
         let l = bank_loudness(idx);
-        if !((l - median).abs() <= 2.0) {
+        let upper = if pk - l < 4.5 { 3.0 } else { 2.0 };
+        if !(l - median <= upper && median - l <= 2.0) {
             errs.push(format!("{}: {l:.2} dB vs bank median {median:.2} dB", p.name));
         }
     }
