@@ -34,7 +34,7 @@ const BEAT_EPS: f64 = 1e-9;
 /// MASTER track id (returns follow the ordinary tracks).
 #[inline]
 pub fn master_id() -> u32 {
-    MAX_TRACKS as u32 + 2
+    super::MASTER_ID as u32
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -803,6 +803,7 @@ fn target_of_edit(kind: u32, key: u32) -> Option<Target> {
         }
         22 => Target::new(key / 64, DEV_KIT, 0, key % 64),
         26 => Target::new(key / 256, DEV_SAMPLER, 0, key % 256),
+        super::midifx::UNDO_KIND_FIELD => Target::new(key >> 16, DEV_MIDIFX, (key >> 8) & 0xFF, key & 0xFF),
         _ => return None,
     })
 }
@@ -828,12 +829,12 @@ impl Session {
         if track as usize >= MAX_TRACKS {
             return None;
         }
-        self.midifx_get(track as usize, slot as usize, field)
+        self.midifx_get(track as usize, slot as usize, field as usize)
     }
 
     fn mfx_set(&mut self, track: u32, slot: u32, field: u32, v: f32) {
-        if (track as usize) < MAX_TRACKS {
-            self.midifx_set(track as usize, slot as usize, field, v);
+        if let Some(t) = self.tracks.get_mut(track as usize).filter(|t| t.used) {
+            t.mfx.set(slot as usize, field as usize, v);
         }
     }
 }

@@ -13,7 +13,20 @@ pub struct Note {
     pub mute: bool,
     /// Probability 0..1 that the note sounds on each pass.
     pub chance: f32,
+    /// Release velocity 0..1.
+    pub rel: f32,
+    /// Id unique within its clip (0 = not yet assigned).
+    pub id: u32,
 }
+
+impl Note {
+    pub fn new(start: f64, len: f64, pitch: u8, vel: f32) -> Self {
+        Self { start, len, pitch, vel, mute: false, chance: 1.0, rel: 0.5, id: 0 }
+    }
+}
+
+/// Fields of a full note record: id, start, length, pitch, velocity, mute, chance, release velocity.
+pub const NOTE_REC: usize = 8;
 
 /// Controller lanes of a MIDI clip.
 pub const CTL_BEND: u8 = 0;
@@ -31,33 +44,191 @@ pub struct CtlPoint {
     pub val: f32,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct MidiClip {
     pub notes: Vec<Note>,
+    /// End marker in ticks.
     pub length: f64,
     pub looped: bool,
+    /// Deactivated.
     pub mute: bool,
     pub ctl: Vec<CtlPoint>,
+    pub name: String,
+    /// Palette index, -1 = the track colour.
+    pub color: i32,
+    /// Start marker in ticks.
+    pub start_mark: f64,
+    pub loop_start: f64,
+    /// Loop length in ticks; 0 = from the loop start to the end marker.
+    pub loop_len: f64,
+    pub sig_num: u8,
+    pub sig_den: u8,
+    /// Bumped on every edit.
+    pub rev: u32,
+    pub next_id: u32,
+}
+
+impl Default for MidiClip {
+    fn default() -> Self {
+        Self {
+            notes: Vec::new(),
+            length: 0.0,
+            looped: false,
+            mute: false,
+            ctl: Vec::new(),
+            name: String::new(),
+            color: -1,
+            start_mark: 0.0,
+            loop_start: 0.0,
+            loop_len: 0.0,
+            sig_num: 4,
+            sig_den: 4,
+            rev: 0,
+            next_id: 1,
+        }
+    }
+}
+
+pub const MAX_NAME: usize = 64;
+
+/// Keeps at most `MAX_NAME` characters.
+pub fn clip_name(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(MAX_NAME).collect()
 }
 
 impl MidiClip {
+    pub fn sort_notes(&mut self) {
+        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)).then(a.id.cmp(&b.id)));
+    }
+
+    /// Gives every note without an id, or with an id an earlier note already holds, a new id.
+    pub fn assign_ids(&mut self) {
+        let mut seen = std::collections::HashSet::with_capacity(self.notes.len());
+        for n in &self.notes {
+            if n.id >= self.next_id {
+                self.next_id = n.id + 1;
+            }
+        }
+        for n in &mut self.notes {
+            if n.id == 0 || !seen.insert(n.id) {
+                n.id = self.next_id;
+                self.next_id += 1;
+                seen.insert(n.id);
+            }
+        }
+        self.rev = self.rev.wrapping_add(1);
+    }
+
+    pub fn note_index(&self, id: u32) -> Option<usize> {
+        self.notes.iter().position(|n| n.id == id)
+    }
+
+    /// Loop start and loop end in ticks.
+    pub fn loop_bounds(&self) -> (f64, f64) {
+        let ls = self.loop_start.max(0.0);
+        let l = if self.loop_len > 0.0 { self.loop_len } else { (self.length - ls).max(0.0) };
+        (ls, ls + l)
+    }
+
+    /// Calls `f(off, ca, cb, cs, ce)` for each stretch of content played in local time [la, lb):
+    /// content tick c sounds at local tick c + off; [ca, cb) is the part inside the window and
+    /// [cs, ce) the whole stretch. Loop off: start marker to end marker; loop on: start marker to
+    /// the loop end, then the loop over and over.
+    pub fn segments(&self, looped: bool, la: f64, lb: f64, mut f: impl FnMut(f64, f64, f64, f64, f64)) {
+        if !(lb > la) {
+            return;
+        }
+        if looped && self.length > 0.0 {
+            let (ls, le) = self.loop_bounds();
+            let l = le - ls;
+            if l > 1e-9 {
+                let s0 = if self.start_mark < le { self.start_mark.max(0.0) } else { ls };
+                let first = le - s0;
+                if la < first {
+                    let off = -s0;
+                    f(off, la - off, lb.min(first) - off, s0, le);
+                }
+                if lb > first {
+                    let mut k = ((la - first) / l).floor().max(0.0);
+                    loop {
+                        let from = first + k * l;
+                        if from >= lb {
+                            break;
+                        }
+                        let off = from - ls;
+                        let (a, b) = (la.max(from), lb.min(from + l));
+                        if b > a {
+                            f(off, a - off, b - off, ls, le);
+                        }
+                        k += 1.0;
+                    }
+                }
+                return;
+            }
+        }
+        let end = if self.length > 0.0 { self.length } else { f64::INFINITY };
+        let s0 = self.start_mark.max(0.0);
+        let s0 = if s0 < end { s0 } else { 0.0 };
+        let off = -s0;
+        let (ca, cb) = (la - off, (lb - off).min(end));
+        if cb > ca {
+            f(off, ca, cb, s0, end);
+        }
+    }
+
+    /// Content tick playing at local tick `u`, or None past the end.
+    pub fn content_at(&self, looped: bool, u: f64) -> Option<f64> {
+        let mut out = None;
+        self.segments(looped, u, u + 1e-6, |_, ca, _, _, _| {
+            if out.is_none() {
+                out = Some(ca);
+            }
+        });
+        out
+    }
+
+    /// Length of local time the clip plays once without looping (start marker to end marker).
+    pub fn played_len(&self) -> f64 {
+        (self.length - self.start_mark.max(0.0)).max(0.0)
+    }
+
+    /// Lowest and highest pitch, or None when empty.
+    pub fn pitch_range(&self) -> Option<(u8, u8)> {
+        if self.notes.is_empty() {
+            return None;
+        }
+        Some(self.notes.iter().fold((127u8, 0u8), |m, n| (m.0.min(n.pitch), m.1.max(n.pitch))))
+    }
+
     /// Replaces the notes from records of (start tick, length ticks, pitch, velocity 0..1, mute).
     pub fn set_notes(&mut self, data: &[f32]) {
-        self.notes.clear();
+        let old = std::mem::take(&mut self.notes);
         for r in data.chunks_exact(NOTE_FIELDS) {
             let (start, len) = (r[0] as f64, r[1] as f64);
             if !(start.is_finite() && len.is_finite() && start >= 0.0 && len > 0.0 && r[2].is_finite()) {
                 continue;
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance: 1.0 });
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance: 1.0, rel: 0.5, id: 0 });
         }
-        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        self.keep_ids(old);
+    }
+
+    /// Notes equal to an old note (start, length, pitch) take its id and release velocity; the rest get new ids.
+    fn keep_ids(&mut self, old: Vec<Note>) {
+        for n in &mut self.notes {
+            if let Some(o) = old.iter().find(|o| o.start == n.start && o.len == n.len && o.pitch == n.pitch) {
+                n.id = o.id;
+                n.rel = o.rel;
+            }
+        }
+        self.sort_notes();
+        self.assign_ids();
     }
 
     /// Replaces the notes from records of (start, length, pitch, velocity, mute, chance).
     pub fn set_notes6(&mut self, data: &[f32]) {
-        self.notes.clear();
+        let old = std::mem::take(&mut self.notes);
         for r in data.chunks_exact(6) {
             let (start, len) = (r[0] as f64, r[1] as f64);
             if !(start.is_finite() && len.is_finite() && start >= 0.0 && len > 0.0 && r[2].is_finite()) {
@@ -65,9 +236,9 @@ impl MidiClip {
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
             let chance = if r[5].is_finite() { r[5].clamp(0.0, 1.0) } else { 1.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance });
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance, rel: 0.5, id: 0 });
         }
-        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        self.keep_ids(old);
     }
 
     /// Replaces the controller points from records of (tick, lane, value).
@@ -82,6 +253,7 @@ impl MidiClip {
             self.ctl.push(CtlPoint { tick: r[0] as f64, lane, val });
         }
         self.ctl.sort_by(|a, b| a.tick.total_cmp(&b.tick));
+        self.rev = self.rev.wrapping_add(1);
     }
 
     /// Newest value of each lane among the points in [a, b).

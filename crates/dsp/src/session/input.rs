@@ -150,7 +150,7 @@ impl Session {
 
     /// Plays the track's instrument directly (auditioning; never recorded).
     pub fn inst_note(&mut self, track: usize, note: u8, vel: f32) -> bool {
-        if track == 0 {
+        if track == 0 && self.tracks[0].inst == InstKind::Synth {
             return false;
         }
         let bpm = if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 };
@@ -158,7 +158,7 @@ impl Session {
         let Some(t) = tracks.get_mut(track).filter(|t| t.used && t.is_midi()) else { return false };
         let mut sink = Sink { ev: events, n_ev: n_events, to_synth: false, bpm };
         let e = NoteEvent { on: vel > 0.0, note: note & 0x7F, vel: vel.clamp(0.0, 1.0) };
-        Self::emit(t, &mut sink, pool, e);
+        Self::emit_inst(t, &mut sink, pool, e);
         true
     }
 
@@ -178,7 +178,7 @@ impl Session {
                 if t.frozen.is_some() {
                     continue;
                 }
-                let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm };
+                let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 && t.inst == InstKind::Synth, bpm };
                 Self::emit(t, &mut sink, pool, e);
             }
             if recording && self.tracks[ti].armed {
@@ -300,7 +300,7 @@ impl Session {
             let mut end: f64 = 0.0;
             for n in &mine {
                 let s = (q(n.start) - start).max(0.0);
-                out.push(Note { start: s, len: n.len, pitch: n.pitch, vel: n.vel, mute: false, chance: 1.0 });
+                out.push(Note { start: s, len: n.len, pitch: n.pitch, vel: n.vel, mute: false, chance: 1.0, rel: 0.5, id: 0 });
                 end = end.max(s + n.len);
             }
             out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
