@@ -2,6 +2,7 @@
 //! sample players with envelope, filter and one playback effect, choke groups, pad mixer,
 //! two kit return chains, up to eight pad insert chains and eight macros.
 
+use super::clips::AudioClip;
 use super::fxchain::FxChain;
 use super::pool::SamplePool;
 use crate::sidechain::NUM_TRACK_TAPS;
@@ -385,6 +386,11 @@ struct Voice {
     src: f64,
     loop_lo: f64,
     loop_hi: f64,
+    /// Plays the layer's warp settings at the song tempo.
+    warp: bool,
+    wbeat: f64,
+    wend: f64,
+    wslot: u8,
 }
 
 /// Pad insert slot: the chain and its pad.
@@ -408,6 +414,9 @@ pub struct DrumKit {
     coef: f32,
     any_solo: bool,
     seed: u32,
+    /// Warp settings per pad layer (pad * MAX_LAYERS + layer), created on first use.
+    pub warps: Vec<Option<Box<AudioClip>>>,
+    wpool: super::warp::WarpPool,
 }
 
 impl DrumKit {
@@ -430,11 +439,52 @@ impl DrumKit {
             coef: super::strip::smooth_coef(sr),
             any_solo: false,
             seed: 0x1234_5678,
+            warps: (0..NUM_PADS * MAX_LAYERS).map(|_| None).collect(),
+            wpool: super::warp::WarpPool::default(),
         }
     }
 
     pub fn sample_rate(&self) -> f32 {
         self.sr
+    }
+
+    /// Warp settings of pad `pad` layer `layer`, created for the layer's sample on first use
+    /// (a new sample keeps the settings and drops the markers).
+    pub fn warp_mut(&mut self, pad: usize, layer: usize) -> Option<&mut AudioClip> {
+        if pad >= NUM_PADS || layer >= MAX_LAYERS {
+            return None;
+        }
+        let sample = self.pads[pad].layers[layer].sample();
+        let slot = &mut self.warps[pad * MAX_LAYERS + layer];
+        let fresh = match slot {
+            Some(c) => c.sample != sample,
+            None => true,
+        };
+        if fresh {
+            let mut c = AudioClip::new(sample);
+            if let Some(old) = slot.as_deref() {
+                c.copy_settings(old);
+                c.warp = old.warp;
+                c.transpose = old.transpose;
+                c.detune = old.detune;
+            }
+            *slot = Some(Box::new(c));
+        }
+        slot.as_deref_mut()
+    }
+
+    pub fn warp_ref(&self, pad: usize, layer: usize) -> Option<&AudioClip> {
+        if pad >= NUM_PADS || layer >= MAX_LAYERS {
+            return None;
+        }
+        self.warps[pad * MAX_LAYERS + layer].as_deref()
+    }
+
+    /// After a warp setting changed: stretchers when any layer uses a granular or spectral mode.
+    pub fn warp_changed(&mut self, sr: f32) {
+        if self.warps.iter().flatten().any(|c| c.warp && super::stretch::is_stretch_mode(c.mode)) {
+            self.wpool.ensure(super::inst_sampler::WARP_STRETCHERS, sr);
+        }
     }
 
     // ---- fields ----
@@ -855,7 +905,19 @@ impl DrumKit {
             self.age += 1;
             self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let v = Self::make_voice(&l, pi as u8, li as u8, vel, play_note, frames, s.rate, sr, self.age, self.seed);
-            let Some(v) = v else { continue };
+            let Some(mut v) = v else { continue };
+            v.wslot = super::warp::NO_SLOT;
+            if let Some(c) = self.warps.get(pi * MAX_LAYERS + li).and_then(|c| c.as_deref()) {
+                if c.warp && c.warp_valid() && c.sample == l.sample() {
+                    v.warp = true;
+                    v.wbeat = c.src_to_beat(v.lo.min(v.hi));
+                    v.wend = c.src_to_beat(v.hi.max(v.lo)).min(c.beat_end);
+                    v.wbeat = v.wbeat.max(c.beat_start);
+                    if super::stretch::is_stretch_mode(c.mode) {
+                        v.wslot = self.wpool.claim(v.age);
+                    }
+                }
+            }
             let i = self.slot();
             self.voices[i] = v;
         }
@@ -1012,7 +1074,15 @@ impl DrumKit {
                 continue;
             };
             let pad = &self.pads[v.pad as usize];
-            let (l, r) = match Self::voice_tick(v, s, sr) {
+            let w = if v.warp {
+                self.warps.get(v.pad as usize * MAX_LAYERS + v.layer as usize).and_then(|c| c.as_deref()).map(|c| {
+                    let st = if v.wslot == super::warp::NO_SLOT { None } else { self.wpool.get(v.wslot, v.age) };
+                    (c, st, bpm.max(1.0) as f64)
+                })
+            } else {
+                None
+            };
+            let (l, r) = match Self::voice_tick(v, s, sr, w) {
                 Some(x) => x,
                 None => continue,
             };
@@ -1069,7 +1139,7 @@ impl DrumKit {
 
     /// Advances one voice by a sample; None when it has ended.
     #[inline]
-    fn voice_tick(v: &mut Voice, s: &super::pool::Sample, sr: f32) -> Option<(f32, f32)> {
+    fn voice_tick(v: &mut Voice, s: &super::pool::Sample, sr: f32, w: Option<(&AudioClip, Option<&mut super::stretch::Stretcher>, f64)>) -> Option<(f32, f32)> {
         match v.stage {
             Stage::Attack => {
                 v.env += v.atk_step;
@@ -1106,6 +1176,21 @@ impl DrumKit {
         }
         let tau = core::f32::consts::TAU;
         let (mut l, mut r);
+        if v.warp {
+            let Some((c, st, bpm)) = w else {
+                v.stage = Stage::Off;
+                return None;
+            };
+            if v.wbeat >= v.wend {
+                v.stage = Stage::Off;
+                return None;
+            }
+            let bps = bpm / 60.0 / sr as f64;
+            let ratio = v.step.abs() * sr as f64 / s.rate as f64;
+            let out = super::warp::voice_read(c, s, st, v.age, v.wbeat, bps, bpm, ratio * c.ratio(), None, false);
+            v.wbeat += bps;
+            (l, r) = out.unwrap_or((0.0, 0.0));
+        } else {
         match v.fx {
             fx::STRETCH => {
                 let factor = fx_display(fx::STRETCH, 0, v.fx1) as f64;
@@ -1171,6 +1256,7 @@ impl DrumKit {
                 }
                 v.pos += st;
             }
+        }
         }
         match v.fx {
             fx::PUNCH => {

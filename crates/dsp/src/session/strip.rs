@@ -1,4 +1,6 @@
+use super::clips::AudioClip;
 use super::pool::SamplePool;
+use super::stretch::Stretcher;
 
 const SMOOTH_S: f32 = 0.01;
 
@@ -130,19 +132,44 @@ impl Metronome {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+/// Library audition: plays a pool sample once at its own rate, or warped to the project tempo.
 pub struct Preview {
     pub sample: i32,
     pub gain: f32,
     pos: f64,
     on: bool,
+    /// Warp settings of the audition (on/off, mode, markers for the previewed sample).
+    pub warp: AudioClip,
+    pub stretch: Option<Box<Stretcher>>,
+    wbeat: f64,
+    key: u64,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Preview {
+    pub fn new() -> Self {
+        Self { sample: -1, gain: 1.0, pos: 0.0, on: false, warp: AudioClip::new(-1), stretch: None, wbeat: 0.0, key: 0 }
+    }
+
     pub fn start(&mut self, sample: i32, gain: f32) {
+        if self.warp.sample != sample {
+            let mut w = AudioClip::new(sample);
+            w.copy_settings(&self.warp);
+            w.warp = self.warp.warp;
+            w.transpose = self.warp.transpose;
+            w.detune = self.warp.detune;
+            self.warp = w;
+        }
         self.sample = sample;
         self.gain = gain;
         self.pos = 0.0;
+        self.wbeat = 0.0;
+        self.key = self.key.wrapping_add(1);
         self.on = true;
     }
 
@@ -159,7 +186,7 @@ impl Preview {
     }
 
     #[inline]
-    pub fn tick(&mut self, pool: &SamplePool, sr: f32) -> (f32, f32) {
+    pub fn tick(&mut self, pool: &SamplePool, sr: f32, bpm: f64) -> (f32, f32) {
         if !self.on {
             return (0.0, 0.0);
         }
@@ -167,6 +194,21 @@ impl Preview {
             self.on = false;
             return (0.0, 0.0);
         };
+        let w = &self.warp;
+        if w.warp && w.sample == self.sample && w.warp_valid() {
+            let cb = w.beat_start + self.wbeat;
+            if cb >= w.beat_end {
+                self.on = false;
+                return (0.0, 0.0);
+            }
+            let bps = bpm.max(1.0) / 60.0 / sr as f64;
+            let st = self.stretch.as_deref_mut().filter(|_| super::stretch::is_stretch_mode(w.mode));
+            let out = super::warp::voice_read(w, s, st, self.key, cb, bps, bpm, w.ratio(), None, false);
+            self.pos = w.beat_to_src(cb);
+            self.wbeat += bps;
+            let (l, r) = out.unwrap_or((0.0, 0.0));
+            return (l * self.gain, r * self.gain);
+        }
         if self.pos >= s.frames() as f64 {
             self.on = false;
             return (0.0, 0.0);

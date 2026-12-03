@@ -10,6 +10,8 @@ use core::f32::consts::{FRAC_PI_2, PI, TAU};
 
 pub const MAX_VOICES: usize = 32;
 const PHYS_VOICES: usize = MAX_VOICES + 8;
+/// Voices that can stretch at once in the granular and spectral warp modes (others play as BEATS).
+pub const WARP_STRETCHERS: usize = 2;
 pub const MAX_SLICES: usize = 128;
 pub const MAX_TRANSIENT_SLICES: usize = 64;
 pub const SLICE_BASE_NOTE: u8 = 36;
@@ -182,7 +184,7 @@ fn spec(f: u32) -> Option<(f32, f32, f32, Kind)> {
         LFO_PAN => (0.0, 1.0, 0.0, Value),
         LFO_FILTER => (0.0, 72.0, 0.0, Value),
         WARP => (0.0, 1.0, 0.0, Int),
-        WARP_MODE => (0.0, 1.0, 1.0, Int),
+        WARP_MODE => (0.0, 5.0, 1.0, Int),
         WARP_BEATS => (0.25, 1024.0, 4.0, Value),
         GATE => (0.0, 1.0, 0.0, Int),
         FADE_IN => (0.0, 2.0, 0.0, Value),
@@ -292,6 +294,8 @@ struct Voice {
     wbeat: f64,
     wend: f64,
     wll: f64,
+    /// Stretcher slot in the granular and spectral warp modes.
+    wslot: u8,
     pitch: f32,
     target: f32,
     glide_step: f32,
@@ -339,6 +343,8 @@ pub struct InstSampler {
     slices: Vec<f64>,
     dirty: bool,
     warp: AudioClip,
+    /// Stretchers for voices in the granular and spectral warp modes.
+    wpool: super::warp::WarpPool,
     held: Vec<u8>,
     last_pitch: Option<f32>,
     free_ph: f32,
@@ -474,36 +480,6 @@ pub fn detect_onsets(s: &Sample, rev: bool, lo: f64, hi: f64, sens: f32, max: us
     out
 }
 
-/// Warped source frame and gain at clip beat `cb`, with grains played at `ratio` of the original speed.
-#[inline]
-fn warp_src(c: &AudioClip, rate: f64, cb: f64, bpm: f64, ratio: f64) -> Option<(f64, f32)> {
-    if c.markers.len() < 2 {
-        return None;
-    }
-    if c.engine_mode() == WarpMode::RePitch || c.slice_beats.is_empty() {
-        return Some((c.beat_to_src(cb), 1.0));
-    }
-    let k = c.slice_beats.partition_point(|&b| b <= cb).max(1) - 1;
-    let sb = c.slice_beats[k];
-    let next = if k + 1 < c.slice_beats.len() { c.slice_beats[k + 1] } else { c.beat_end };
-    let src0 = c.beat_to_src(sb);
-    let slen = c.beat_to_src(next) - src0;
-    if slen <= 0.0 {
-        return None;
-    }
-    let spb = 60.0 / bpm;
-    let speed = rate * ratio;
-    let fade = (c.slice_fade as f64).max(1e-4);
-    let mut p = (cb - sb) * spb * speed;
-    if p >= slen {
-        p %= slen;
-    }
-    let g_in = (p / speed / fade).min(1.0);
-    let g_src = ((slen - p) / speed / fade).min(1.0);
-    let g_next = ((next - cb) * spb / fade).min(1.0);
-    Some((src0 + p, (g_in.min(g_src).min(g_next)).max(0.0) as f32))
-}
-
 #[inline]
 fn lfo_wave(shape: u32, ph: f32, rnd: f32) -> f32 {
     match shape {
@@ -570,6 +546,7 @@ impl InstSampler {
             slices: Vec::with_capacity(MAX_SLICES),
             dirty: true,
             warp: AudioClip::new(-1),
+            wpool: super::warp::WarpPool::default(),
             held: Vec::with_capacity(128),
             last_pitch: None,
             free_ph: 0.0,
@@ -584,8 +561,36 @@ impl InstSampler {
         }
     }
 
+    /// Warp settings and markers (in display frames).
+    pub fn warp_clip(&self) -> &AudioClip {
+        &self.warp
+    }
+
+    pub fn warp_clip_mut(&mut self) -> &mut AudioClip {
+        &mut self.warp
+    }
+
+    /// After a warp setting changed: stretchers for the granular and spectral modes, the mode field.
+    pub fn warp_changed(&mut self, _bpm: f32, sr: f32) {
+        self.p[field::WARP_MODE as usize] = self.warp.mode as u32 as f32;
+        if super::stretch::is_stretch_mode(self.warp.mode) {
+            self.wpool.ensure(WARP_STRETCHERS, sr);
+        }
+    }
+
+    /// After the markers changed directly: the beat count field and beat slices follow.
+    pub fn warp_markers_changed(&mut self) {
+        if self.warp.markers.len() >= 2 {
+            let span = self.warp.beat_end - self.warp.beat_start;
+            self.p[field::WARP_BEATS as usize] = span.clamp(0.25, 1024.0) as f32;
+        }
+        if self.pi(field::SLICE_METHOD) == SLICE_BEAT {
+            self.dirty = true;
+        }
+    }
+
     #[inline]
-    fn pf(&self, f: u32) -> f32 {
+    pub fn pf(&self, f: u32) -> f32 {
         self.p[f as usize]
     }
 
@@ -603,7 +608,9 @@ impl InstSampler {
     pub fn set_sample(&mut self, id: i32, pool: &SamplePool) {
         self.panic();
         self.sample = id;
-        self.warp = AudioClip::new(id);
+        let mut w = AudioClip::new(id);
+        w.copy_settings(&self.warp);
+        self.warp = w;
         self.slices.clear();
         self.dirty = true;
         if let Some(s) = pool.get(id) {
@@ -693,7 +700,12 @@ impl InstSampler {
                     self.dirty = true;
                 }
             }
-            WARP_MODE => self.warp.mode = if v >= 0.5 { WarpMode::Beats } else { WarpMode::RePitch },
+            WARP_MODE => {
+                self.warp.mode = WarpMode::from_u32(v as u32);
+                if super::stretch::is_stretch_mode(self.warp.mode) {
+                    self.wpool.ensure(WARP_STRETCHERS, self.sr);
+                }
+            }
             WARP_BEATS => self.warp_as_beats(v as f64),
             MODE => {
                 if old != v {
@@ -1173,10 +1185,14 @@ impl InstSampler {
             fk: 2.0,
             ..Voice::default()
         };
+        v.wslot = super::warp::NO_SLOT;
         if warp {
             v.wbeat = self.warp.src_to_beat(lo);
             v.wend = self.warp.src_to_beat(hi);
             v.wll = self.warp.src_to_beat(ll);
+            if super::stretch::is_stretch_mode(self.warp.mode) {
+                v.wslot = self.wpool.claim(v.age);
+            }
         }
         v.amp.start();
         v.fenv.start();
@@ -1272,6 +1288,7 @@ impl InstSampler {
         let bpm = self.bpm.max(1.0) as f64;
         let beat_step = bpm / 60.0 / sr as f64;
         let warp = &self.warp;
+        let wpool = &mut self.wpool;
         let (mut ol, mut or) = (0.0_f32, 0.0_f32);
         for v in &mut self.voices {
             if !v.on {
@@ -1339,18 +1356,19 @@ impl InstSampler {
                     v.on = false;
                     continue;
                 }
-                let Some((x, wg)) = warp_src(warp, s.rate as f64, v.wbeat, bpm, ratio) else {
+                let st = if v.wslot == super::warp::NO_SLOT { None } else { wpool.get(v.wslot, v.age) };
+                let lp = if v.loop_on { Some((v.wll, v.wend)) } else { None };
+                let Some((a, b)) = super::warp::voice_read(warp, s, st, v.age, v.wbeat, beat_step, bpm, ratio, lp, rev) else {
                     v.wbeat += beat_step;
                     continue;
                 };
-                v.pos = x;
+                v.pos = warp.beat_to_src(v.wbeat);
                 if v.faded && fade_out > 0.0 {
                     let rem = ((v.wend - v.wbeat) * 60.0 / bpm * sr as f64) as f32;
                     fade *= (rem / fade_out).min(1.0);
                 }
-                let (a, b) = rd(s, rev, n, x);
-                l = a * wg;
-                r = b * wg;
+                l = a;
+                r = b;
                 lb = l;
                 rb = r;
                 v.wbeat += beat_step;
@@ -1516,7 +1534,10 @@ impl InstSampler {
         self.slices = sl.into_iter().filter(|x| x.is_finite() && *x >= 0.0).take(MAX_SLICES).collect();
         self.slices.sort_by(f64::total_cmp);
         self.warp = AudioClip::new(sample);
-        self.warp.mode = if self.on(field::WARP_MODE) { WarpMode::Beats } else { WarpMode::RePitch };
+        self.warp.mode = WarpMode::from_u32(self.pi(field::WARP_MODE));
+        if super::stretch::is_stretch_mode(self.warp.mode) {
+            self.wpool.ensure(WARP_STRETCHERS, self.sr);
+        }
         let ok = m.iter().all(|w| w.sample.is_finite() && w.beat.is_finite()) && m.windows(2).all(|w| w[1].beat > w[0].beat && w[1].sample > w[0].sample);
         if ok && m.len() >= 2 && bs.is_finite() && be.is_finite() {
             self.warp.markers = m;
