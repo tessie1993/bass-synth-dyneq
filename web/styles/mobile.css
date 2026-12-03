@@ -221,6 +221,130 @@
 /* == NAV-HEADER end == */
 
 /* == KEYBOARD-DOCK begin == */
+.kb-dock-bar { display: none; }
+
+@media (max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
+  :root { --kb-keys-h: 124px; }
+  .app-shell { padding-bottom: calc(var(--dock-h) + var(--nav-h)); }
+  .keyboard-dock {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: var(--nav-h);
+    z-index: 35;
+    display: block;
+    background: #181c21;
+    border-top: 1px solid var(--border-bevel);
+    box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.55);
+  }
+  .kb-dock { display: flex; flex-direction: column; gap: 0; padding: 0; }
+  .kb-dock > .kb-controls-strip,
+  .kb-play-area > .kb-quick { display: none; }
+
+  .kb-dock-bar { display: flex; align-items: center; justify-content: space-between; gap: 2px; height: 36px; padding: 0 3px; box-sizing: border-box; }
+  .kb-dock-handle {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: 44px;
+    height: 100%;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    color: var(--s2-cyan-bright);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .kb-dock-handle:focus-visible, .kb-tb-btn:focus-visible { outline: 2px solid var(--s2-cyan-bright); outline-offset: -2px; }
+  .kb-dock-caret { width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid currentColor; }
+  .kb-dock[data-kb-state="hidden"] .kb-dock-caret { border-top: 0; border-bottom: 5px solid currentColor; }
+  .kb-tb-bpmgrp { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 1px; }
+  .kb-tb-btn {
+    flex: 0 0 auto;
+    flex-shrink: 1;
+    min-width: 28px;
+    height: 30px;
+    padding: 0 4px;
+    background: #1f252c;
+    border: 1px solid var(--border-bevel);
+    border-radius: 5px;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 800;
+    line-height: 1;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .kb-tb-btn.is-active { background: #17362e; border-color: #3ecfa0; color: var(--text-primary); }
+  .kb-tb-arp.is-active { background: #2f1d45; border-color: var(--s2-purple); }
+  .kb-tb-gear { min-width: 38px; font-size: 18px; }
+  .kb-tb-oct { min-width: 30px; }
+  .kb-tb-step { min-width: 28px; font-size: 15px; }
+  .kb-tb-badge { min-width: 26px; text-align: center; font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--s2-cyan-bright); }
+  .kb-tb-btn.kb-tb-bpm { min-width: 40px; font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
+  .kb-dock[data-kb-state="hidden"] .kb-dock-bar { height: 28px; justify-content: center; gap: 8px; }
+  .kb-dock[data-kb-state="hidden"] .kb-dock-handle { width: 64px; }
+  .kb-dock[data-kb-state="hidden"] .kb-dock-bar > :not(.kb-dock-handle):not(.kb-tb-play):not(.kb-tb-bpmgrp),
+  .kb-dock[data-kb-state="hidden"] .kb-tb-step,
+  .kb-dock[data-kb-state="hidden"] .kb-play-area { display: none; }
+  .kb-dock[data-kb-state="hidden"] .kb-tb-btn { height: 24px; }
+
+  .kb-dock .kb-play-area {
+    position: static;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "wheels keys";
+    gap: 4px;
+    padding: 0 3px 3px;
+    background: transparent;
+    border-top: 0;
+    box-shadow: none;
+  }
+  .kb-dock .kb-play-area > .kb-keys-outer,
+  .kb-dock .kb-play-area > .kb-keys-outer.is-tall { position: relative; height: var(--kb-keys-h); }
+  .kb-dock .kb-wheels { height: var(--kb-keys-h); }
+  .kb-dock .kb-wheel { width: 30px; min-height: 0; }
+  .kb-dock[data-kb-state="mini"] .kb-wheels { display: none; }
+  .kb-dock[data-kb-state="mini"] .kb-play-area { grid-template-columns: minmax(0, 1fr); grid-template-areas: "keys"; padding: 0 3px 4px; }
+  .kb-dock[data-kb-state="mini"] .kb-play-area > .kb-keys-outer,
+  .kb-dock[data-kb-state="mini"] .kb-play-area > .kb-keys-outer.is-tall { height: 48px; }
+  .kb-dock[data-kb-state="mini"] .kb-key-lbl { display: none; }
+}
+
+@media (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
+  :root { --kb-keys-h: 96px; }
+}
+
+.kb-sheet { display: flex; flex-direction: column; gap: 8px; }
+.kb-sec { border: 1px solid var(--border-bevel); border-radius: 6px; background: #1b2025; }
+.kb-sec-head { display: flex; align-items: center; min-height: 44px; padding: 0 12px; font-size: 12px; font-weight: 800; letter-spacing: 0.08em; color: var(--text-secondary); }
+.kb-sec-body { display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; }
+.kb-sec-body[hidden] { display: none; }
+.kb-tempo { display: flex; flex-direction: column; gap: 12px; align-items: stretch; }
+.kb-tempo-num { min-height: 48px; font-size: 24px; text-align: center; width: 100%; box-sizing: border-box; }
+.kb-tempo-range { width: 100%; min-height: 36px; }
+.kb-tempo-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.kb-tempo-step { min-height: 48px; font-size: 15px; }
+.kb-tempo-tap { min-height: 56px; font-size: 15px; }
+.kb-sheet .kb-controls-strip { display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 8px; padding: 0; background: none; border: 0; overflow: visible; }
+.kb-sheet .kb-group { flex: 1 1 auto; flex-wrap: wrap; width: auto; }
+.kb-sheet .kb-quick { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.kb-sheet .kb-quick .kb-group { flex-wrap: wrap; }
+.kb-sheet .kb-quick .kb-bpm-wrap { margin-left: 0; }
+.kb-sheet .kb-quick .kb-bpm-wrap .s2-micro-lbl { display: inline; }
+.kb-sheet .kb-bend-range { display: flex; flex-direction: row; gap: 8px; }
+.kb-sheet .kb-bend-btn { width: 56px; min-height: 44px; font-size: 13px; }
+.kb-sheet .s2-toggle,
+.kb-sheet .s2-step-btn,
+.kb-sheet .s2-select,
+.kb-sheet .kb-seq-open,
+.kb-sheet .s2-num-input,
+.kb-sheet .kb-quick .s2-toggle,
+.kb-sheet .kb-quick .kb-seq-open,
+.kb-sheet .kb-quick .s2-num-input { min-height: 44px; }
+.kb-sheet .kb-seq-led { width: 22px; height: 22px; min-width: 22px; }
 /* == KEYBOARD-DOCK end == */
 
 /* == SYNTH-CARDS begin == */
