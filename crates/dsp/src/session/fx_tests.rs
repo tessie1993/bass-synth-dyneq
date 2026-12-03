@@ -266,7 +266,7 @@ fn extra_synth_tracks_are_block_size_independent() {
     let run = |block| {
         let mut e = BassSynthEngine::new(SR);
         synth_arrangement(&mut e, 2);
-        render_engine(&mut e, block, 24_000)
+        render_engine(&mut e, block, 24_576)
     };
     let (a, b) = (run(32), run(128));
     assert!(a.iter().any(|v| v.abs() > 0.01));

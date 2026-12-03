@@ -998,6 +998,83 @@ pub extern "C" fn session_state_len() -> usize {
     Session::STATE_LEN
 }
 
+/// Splits placement `id` at `tick`; returns the id of the new right-hand placement or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_place_split(ptr: *mut WasmHost, id: u32, tick: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.split_placement(id, tick)
+}
+
+/// Copies placement `id` to `start` (NaN: right after it) on its track; returns the new id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_place_duplicate(ptr: *mut WasmHost, id: u32, start: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.duplicate_placement(id, start)
+}
+
+/// Deep copy of a clip (kind 0 MIDI, 1 audio); returns the new clip id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_duplicate(ptr: *mut WasmHost, kind: u32, clip: u32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.duplicate_clip(if kind == 0 { ClipRef::Midi(clip) } else { ClipRef::Audio(clip) })
+}
+
+/// Merges the placements of `track` overlapping [start, end) ticks into one new clip (MIDI, or a
+/// rendered warped audio clip on audio tracks) placed at `start`; returns the new placement id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_consolidate(ptr: *mut WasmHost, track: u32, start: f64, end: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.consolidate(track as usize, start, end)
+}
+
+/// Quantises a MIDI clip's note starts to `grid` ticks by `amount` 0..1 with `swing` 0..1; returns notes moved.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_quantize(ptr: *mut WasmHost, clip: u32, grid: f64, amount: f64, swing: f64) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.quantize_midi(clip as usize, grid, amount, swing) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_transpose(ptr: *mut WasmHost, clip: u32, semis: i32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.transpose_midi(clip as usize, semis) as u32
+}
+
+/// Reverses source frames [a, b) of an audio clip into a new pool sample it then plays; returns the sample id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_reverse_region(ptr: *mut WasmHost, clip: u32, a: f64, b: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.reverse_region(clip as usize, a, b)
+}
+
+/// Renders [start, end) ticks plus `tail_s` offline into a new stereo pool sample: `track` -1 the
+/// whole arrangement through the master stage, else that track after its inserts and before its
+/// fader. Returns the sample id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_bounce(ptr: *mut WasmHost, track: i32, start: f64, end: f64, tail_s: f64) -> i32 {
+    (*ptr).engine.bounce(track, start, end, tail_s)
+}
+
+/// Freezes track 1..7 (plays its bounce; instrument and inserts sleep); returns the bounce sample id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_freeze(ptr: *mut WasmHost, track: u32, tail_s: f64) -> i32 {
+    (*ptr).engine.session.checkpoint(0, 0);
+    (*ptr).engine.freeze_track(track as usize, tail_s)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_unfreeze(ptr: *mut WasmHost, track: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(0, 0);
+    (*ptr).engine.session.unfreeze(track as usize) as u32
+}
+
 /// Undoes the newest session edit; returns its command id or -1.
 #[no_mangle]
 pub unsafe extern "C" fn session_undo(ptr: *mut WasmHost) -> f64 {
