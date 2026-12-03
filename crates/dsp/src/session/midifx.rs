@@ -67,6 +67,8 @@ pub mod arp {
     pub const VEL_DECAY: usize = 14;
     pub const VEL_TARGET: usize = 15;
     pub const VEL_RETRIG: usize = 16;
+    /// 0: DISTANCE in semitones, 1: in steps of the song scale.
+    pub const DIST_MODE: usize = 17;
 
     pub const UP: i32 = 0;
     pub const DOWN: i32 = 1;
@@ -133,7 +135,7 @@ pub mod vel {
     pub const LOWEST: usize = 8;
 }
 
-pub const ARP_FIELDS: [FieldDef; 17] = [
+pub const ARP_FIELDS: [FieldDef; 18] = [
     fi(0.0, 10.0, 0.0),
     fi(0.0, 1.0, 1.0),
     fi(0.0, 10.0, 7.0),
@@ -151,6 +153,7 @@ pub const ARP_FIELDS: [FieldDef; 17] = [
     fr(0.0, 10000.0, 1000.0),
     fi(0.0, 127.0, 0.0),
     fi(0.0, 1.0, 1.0),
+    fi(0.0, 1.0, 0.0),
 ];
 
 pub const CHORD_FIELDS: [FieldDef; 12] = [
@@ -692,6 +695,23 @@ pub const SCALES: [u16; 16] = [
     mask(&[0, 1, 4, 5, 7, 8, 10]),
 ];
 
+/// `note` snapped to the scale and moved by `steps` scale steps.
+pub fn scale_shift(note: i32, steps: i32, root: i32, m: u16) -> i32 {
+    if m & 0xFFF == 0 {
+        return note + steps;
+    }
+    let ok = |x: i32| ((m >> (x - root).rem_euclid(12)) & 1) != 0;
+    let mut x = snap_to_scale(note, root, m);
+    let d = steps.signum();
+    for _ in 0..steps.abs() {
+        x += d;
+        while !ok(x) {
+            x += d;
+        }
+    }
+    x
+}
+
 /// The scale note nearest to `note` (ties go down).
 pub fn snap_to_scale(note: i32, root: i32, m: u16) -> i32 {
     if m & 0xFFF == 0 {
@@ -777,11 +797,13 @@ pub struct Ctx {
     pub playing: bool,
     /// Song position in beats.
     pub beat: f64,
+    /// Song scale (root, 12-bit mask) when the song scale is on.
+    pub scale: Option<(i32, u16)>,
 }
 
 impl Default for Ctx {
     fn default() -> Self {
-        Self { sr: 48_000.0, bpm: 120.0, playing: false, beat: 0.0 }
+        Self { sr: 48_000.0, bpm: 120.0, playing: false, beat: 0.0, scale: None }
     }
 }
 
@@ -1342,6 +1364,7 @@ impl Device {
 
     fn arp_fire(&mut self, c: &Ctx, now: u64, step_n: f64, out: &mut Buf) {
         let style = self.gi(arp::STYLE);
+        let dist_mode = self.gi(arp::DIST_MODE);
         let steps = self.gi(arp::STEPS).max(0) as u32;
         let dist = self.gi(arp::DISTANCE);
         let repeats = self.gi(arp::REPEATS).max(0) as u32;
@@ -1448,6 +1471,7 @@ impl Device {
             }
         }
         let tr = a.pass as i32 * dist;
+        let degree_scale = if dist_mode == 1 { c.scale } else { None };
         let k = match decay {
             Some((ms, target)) => {
                 let el = now.saturating_sub(a.vel_t0) as f32 / c.sr.max(1.0) * 1000.0;
@@ -1470,7 +1494,10 @@ impl Device {
         }
         for &j in &play[..n_play] {
             let (p, v0, _) = a.notes[j];
-            let pitch = p as i32 + tr;
+            let pitch = match degree_scale {
+                Some((root, m)) => scale_shift(p as i32, tr, root, m),
+                None => p as i32 + tr,
+            };
             if !(0..128).contains(&pitch) {
                 continue;
             }
@@ -1765,6 +1792,8 @@ pub struct MidiFxChain {
     pend_off: u128,
     ctx: Ctx,
     now: u64,
+    /// Song scale for the devices that use it.
+    scale: Option<(i32, u16)>,
 }
 
 impl Default for MidiFxChain {
@@ -1775,7 +1804,17 @@ impl Default for MidiFxChain {
 
 impl MidiFxChain {
     pub fn new() -> Self {
-        Self { devs: Vec::with_capacity(MAX_DEVICES), out_on: 0, pend_off: 0, ctx: Ctx::default(), now: 0 }
+        Self { devs: Vec::with_capacity(MAX_DEVICES), out_on: 0, pend_off: 0, ctx: Ctx::default(), now: 0, scale: None }
+    }
+
+    /// Song scale (root, 12-bit mask) or None when it is off.
+    pub fn set_scale(&mut self, s: Option<(i32, u16)>) {
+        self.scale = s;
+        self.ctx.scale = s;
+    }
+
+    pub fn scale(&self) -> Option<(i32, u16)> {
+        self.scale
     }
 
     /// True when notes go straight to the instrument.
@@ -1859,7 +1898,7 @@ impl MidiFxChain {
 
     /// One sample of time: pending releases, then arp steps and timed note-offs.
     pub fn tick(&mut self, ctx: Ctx, out: &mut Buf) {
-        self.ctx = ctx;
+        self.ctx = Ctx { scale: ctx.scale.or(self.scale), ..ctx };
         self.now += 1;
         self.drain(out);
         for i in 0..self.devs.len() {
@@ -2183,7 +2222,7 @@ impl Session {
     /// One sample of every chain (start of the sample, before input and clips).
     pub(super) fn midifx_tick(&mut self) {
         let bpm = if self.bpm > 0.0 { self.bpm } else { 120.0 };
-        let ctx = Ctx { sr: self.sr, bpm, playing: self.playing, beat: self.current_tick() / PPQN };
+        let ctx = Ctx { sr: self.sr, bpm, playing: self.playing, beat: self.current_tick() / PPQN, scale: None };
         let Self { tracks, pool, events, n_events, .. } = self;
         for (ti, t) in tracks.iter_mut().enumerate() {
             if !t.used || !t.mfx.active() {
@@ -2198,6 +2237,14 @@ impl Session {
             for &e in out.as_slice() {
                 Self::emit_inst(t, &mut sink, pool, e);
             }
+        }
+    }
+
+    /// The song scale changed (or a song was loaded): every chain follows it. `mask` is 12-bit, bit 0 = root.
+    pub fn midifx_set_song_scale(&mut self, on: bool, root: i32, mask: u16) {
+        let s = (on && mask & 0xFFF != 0).then_some((root.rem_euclid(12), mask & 0xFFF));
+        for t in &mut self.tracks {
+            t.mfx.set_scale(s);
         }
     }
 

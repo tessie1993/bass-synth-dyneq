@@ -5,7 +5,7 @@ use super::*;
 const SR: f32 = 48_000.0;
 
 fn ctx() -> Ctx {
-    Ctx { sr: SR, bpm: 120.0, playing: false, beat: 0.0 }
+    Ctx { sr: SR, bpm: 120.0, playing: false, beat: 0.0, scale: None }
 }
 
 fn on(n: u8, v: f32) -> NoteEvent {
@@ -314,7 +314,7 @@ fn arp_synced_follows_the_song_grid() {
     let mut times = Vec::new();
     for i in 0..spb {
         b.clear();
-        let cx = Ctx { sr: SR, bpm: 120.0, playing: true, beat: i as f64 / spb as f64 };
+        let cx = Ctx { sr: SR, bpm: 120.0, playing: true, beat: i as f64 / spb as f64, scale: None };
         c.tick(cx, &mut b);
         for e in b.as_slice() {
             if e.on {
@@ -618,4 +618,350 @@ fn clip_and_midi_types_untouched_without_devices() {
     assert_eq!(ons(&all), vec![48]);
     assert!(balanced(&all));
     assert!(s.tracks[0].mfx.bypassed());
+}
+
+// ---- step devices and bouncy notes ----
+
+/// Ticks with the transport playing at 120 BPM from sample `from` (beat = sample / 24000).
+fn ticks_play(c: &mut MidiFxChain, from: usize, n: usize) -> Vec<(usize, NoteEvent)> {
+    let mut v = Vec::new();
+    for i in from..from + n {
+        let mut b = Buf::new();
+        c.tick(Ctx { sr: SR, bpm: 120.0, playing: true, beat: i as f64 / 24_000.0, scale: None }, &mut b);
+        v.extend(b.as_slice().iter().map(|&e| (i, e)));
+    }
+    v
+}
+
+fn evs(v: &[(usize, NoteEvent)]) -> Vec<NoteEvent> {
+    v.iter().map(|x| x.1).collect()
+}
+
+const STEP16: usize = 6000;
+
+#[test]
+fn lane_tables() {
+    for k in [STEP_SEQ, STEP_ARP, RHYTHM] {
+        let l = lanes(k);
+        assert!(!l.is_empty() && l.len() <= MAX_LANES);
+        for (i, d) in l.iter().enumerate() {
+            for s in 0..MAX_STEPS {
+                let v = lane_default(k, i, s);
+                assert!(d.min <= v && v <= d.max);
+            }
+        }
+        assert!(fields(k).len() <= MAX_FIELDS);
+    }
+    assert!(lanes(BOUNCY).is_empty() && !fields(BOUNCY).is_empty());
+    assert_eq!(lane_default(STEP_ARP, sarp::L_NOTE, 9), 1.0);
+    assert_eq!(lane_default(RHYTHM, rhy::L_CHANCE, 0), 100.0);
+    assert_eq!(lane_default(RHYTHM, rhy::L_CHANCE, 1), 0.0);
+    assert_eq!(lane_default(RHYTHM, 3 + rhy::L_CHANCE, 4), 100.0);
+    assert_eq!(clamp_lane(STEP_SEQ, seq::L_PITCH, 99.0), Some(24.0));
+    assert_eq!(clamp_lane(STEP_SEQ, 7, 0.0), None);
+}
+
+#[test]
+fn step_seq_plays_while_a_key_is_held() {
+    let mut c = chain(STEP_SEQ);
+    let d = &mut c.devs[0];
+    assert!(d.set_step(seq::L_PITCH, 1, 7.0));
+    let mut all = feed(&mut c, on(60, 1.0));
+    assert!(all.is_empty());
+    all.extend(ticks(&mut c, STEP16 * 3));
+    assert_eq!(ons(&all), vec![60, 67, 60]);
+    assert_eq!(c.step_pos(0, seq::L_PITCH), 2);
+    all.extend(feed(&mut c, offe(60)));
+    all.extend(ticks(&mut c, STEP16 * 2));
+    assert_eq!(ons(&all).len(), 3);
+    assert!(balanced(&all));
+    assert_eq!(c.step_pos(0, seq::L_PITCH), -1);
+}
+
+#[test]
+fn step_seq_lane_length_and_direction() {
+    let mut c = chain(STEP_SEQ);
+    c.set(0, seq::LEN + seq::L_PITCH, 2.0);
+    c.devs[0].set_step(seq::L_PITCH, 1, 12.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    all.extend(ticks(&mut c, STEP16 * 4));
+    assert_eq!(ons(&all), vec![60, 72, 60, 72]);
+    all.extend(feed(&mut c, offe(60)));
+    c.set(0, seq::DIR + seq::L_PITCH, 1.0);
+    all.extend(ticks(&mut c, 10));
+    let mut b = feed(&mut c, on(60, 1.0));
+    b.extend(ticks(&mut c, STEP16 * 4));
+    assert_eq!(ons(&b), vec![72, 60, 72, 60]);
+    all.extend(b);
+    all.extend(feed(&mut c, offe(60)));
+    all.extend(ticks(&mut c, STEP16));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn step_seq_ratchet_chance_and_off_steps() {
+    let mut c = chain(STEP_SEQ);
+    c.devs[0].set_step(seq::L_RATCHET, 0, 4.0);
+    c.devs[0].set_step(seq::L_ON, 1, 0.0);
+    c.devs[0].set_step(seq::L_CHANCE, 2, 0.0);
+    let mut all = feed(&mut c, on(48, 1.0));
+    all.extend(ticks(&mut c, STEP16 * 4 - 10));
+    assert_eq!(ons(&all), vec![48, 48, 48, 48, 48]);
+    all.extend(feed(&mut c, offe(48)));
+    all.extend(ticks(&mut c, STEP16));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn step_seq_slide_overlaps_and_stays_balanced() {
+    let mut c = chain(STEP_SEQ);
+    c.devs[0].set_step(seq::L_SLIDE, 0, 1.0);
+    c.devs[0].set_step(seq::L_PITCH, 1, 5.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    all.extend(ticks(&mut c, STEP16 * 2 - 100));
+    let on65 = all.iter().position(|e| e.on && e.note == 65).unwrap();
+    let off60 = all.iter().position(|e| !e.on && e.note == 60).unwrap();
+    assert!(on65 < off60);
+    all.extend(feed(&mut c, offe(60)));
+    all.extend(ticks(&mut c, STEP16 * 2));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn step_seq_song_mode_follows_the_grid_and_passes_input() {
+    let mut c = chain(STEP_SEQ);
+    c.set(0, seq::MODE, 1.0);
+    c.set(0, seq::ROOT, 40.0);
+    assert_eq!(ons(&feed(&mut c, on(50, 1.0))), vec![50]);
+    let t = ticks_play(&mut c, 0, 24_000);
+    let at: Vec<usize> = t.iter().filter(|x| x.1.on).map(|x| x.0).collect();
+    assert_eq!(at, vec![0, STEP16, 2 * STEP16, 3 * STEP16]);
+    assert!(t.iter().filter(|x| x.1.on).all(|x| x.1.note == 40));
+    let mut all = evs(&t);
+    all.extend(feed(&mut c, offe(50)));
+    all.extend(ticks(&mut c, STEP16));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn step_seq_swing_delays_odd_steps() {
+    let mut c = chain(STEP_SEQ);
+    c.set(0, seq::MODE, 1.0);
+    c.set(0, seq::SWING, 50.0);
+    let t = ticks_play(&mut c, 0, 12_000);
+    let at: Vec<usize> = t.iter().filter(|x| x.1.on).map(|x| x.0).collect();
+    assert_eq!(at, vec![0, STEP16 + STEP16 / 4]);
+}
+
+#[test]
+fn step_arp_walks_the_held_notes() {
+    let mut c = chain(STEP_ARP);
+    c.devs[0].set_step(sarp::L_OCT, 3, 1.0);
+    let mut all = Vec::new();
+    for n in [67, 60, 64] {
+        all.extend(feed(&mut c, on(n, 1.0)));
+    }
+    all.extend(ticks(&mut c, STEP16 * 5 - 10));
+    assert_eq!(ons(&all), vec![60, 64, 67, 72, 64]);
+    for n in [67, 60, 64] {
+        all.extend(feed(&mut c, offe(n)));
+    }
+    all.extend(ticks(&mut c, STEP16 * 2));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn step_arp_hold_latches() {
+    let mut c = chain(STEP_ARP);
+    c.set(0, sarp::HOLD, 1.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    all.extend(feed(&mut c, offe(60)));
+    all.extend(ticks(&mut c, STEP16 * 3 - 10));
+    assert_eq!(ons(&all).len(), 3);
+    c.set(0, sarp::HOLD, 0.0);
+    all.extend(ticks(&mut c, STEP16 * 2));
+    assert_eq!(ons(&all).len(), 3);
+    assert!(balanced(&all));
+}
+
+#[test]
+fn rhythm_default_pattern_in_song_mode() {
+    let mut c = chain(RHYTHM);
+    let t = ticks_play(&mut c, 0, STEP16 * 8);
+    let o = ons(&evs(&t));
+    assert_eq!(o.iter().filter(|&&n| n == 36).count(), 2);
+    assert_eq!(o.iter().filter(|&&n| n == 38).count(), 1);
+    assert_eq!(o.iter().filter(|&&n| n == 42).count(), 4);
+    assert_eq!(o.iter().filter(|&&n| n == 46).count(), 0);
+    let mut all = evs(&t);
+    all.extend(ticks(&mut c, STEP16));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn rhythm_key_mode_transposes_voices() {
+    let mut c = chain(RHYTHM);
+    c.set(0, rhy::MODE, 1.0);
+    let mut all = feed(&mut c, on(62, 1.0));
+    all.extend(ticks(&mut c, 10));
+    let mut o = ons(&all);
+    o.sort();
+    assert_eq!(o, vec![38, 44]);
+    all.extend(feed(&mut c, offe(62)));
+    all.extend(ticks(&mut c, STEP16));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn bouncy_notes_bounce_and_die_out() {
+    let mut c = chain(BOUNCY);
+    c.set(0, bnc::SYNC, 0.0);
+    c.set(0, bnc::TIME, 100.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    assert_eq!(ons(&all), vec![60]);
+    let mut hits = Vec::new();
+    for i in 0..200_000 {
+        let mut b = Buf::new();
+        c.tick(ctx(), &mut b);
+        for e in b.as_slice() {
+            if e.on {
+                hits.push((i, e.vel));
+            }
+        }
+        all.extend_from_slice(b.as_slice());
+    }
+    assert!(hits.len() >= 3);
+    assert!((hits[0].0 as i64 - 4800).abs() <= 2);
+    assert!((hits[1].0 as i64 - 4800 - 6720).abs() <= 3);
+    assert!(hits.windows(2).all(|w| w[1].1 <= w[0].1 + 1e-6));
+    assert!(!c.busy());
+    assert!(balanced(&all));
+}
+
+#[test]
+fn bouncy_pitch_steps_and_max_bounces() {
+    let mut c = chain(BOUNCY);
+    c.set(0, bnc::SYNC, 0.0);
+    c.set(0, bnc::TIME, 50.0);
+    c.set(0, bnc::PASS, 0.0);
+    c.set(0, bnc::PITCH_STEP, 2.0);
+    c.set(0, bnc::MAX_BOUNCES, 3.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    all.extend(ticks(&mut c, 48_000));
+    assert_eq!(ons(&all), vec![60, 62, 64]);
+    assert!(balanced(&all));
+}
+
+#[test]
+fn removing_a_step_device_releases_its_notes() {
+    let mut c = MidiFxChain::new();
+    c.add(STEP_SEQ, None);
+    c.add(CHORD, None);
+    c.set(1, chord::SHIFT, 7.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    all.extend(ticks(&mut c, 100));
+    assert_eq!(c.sounding(), 2);
+    assert!(c.remove(0));
+    all.extend(ticks(&mut c, 1));
+    all.extend(feed(&mut c, offe(60)));
+    assert!(balanced(&all));
+    assert_eq!(c.sounding(), 0);
+}
+
+#[test]
+fn step_data_saved_undone_and_copied() {
+    let mut s = session();
+    let t = s.add_midi_track(InstKind::DrumKit) as usize;
+    assert_eq!(s.midifx_add(t, RHYTHM, None), Some(0));
+    assert!(s.midifx_step_set(t, 0, rhy::L_CHANCE, 1, 55.0));
+    assert!(s.midifx_step_set(t, 0, rhy::L_CHANCE, 2, 66.0));
+    assert!(!s.midifx_step_set(t, 0, MAX_LANES, 0, 1.0));
+    assert_eq!(s.midifx_steps_write(t, 0, rhy::L_VEL + 3, &[10.0, 200.0]), 2);
+    let mut out = [0.0f32; 64];
+    assert_eq!(s.midifx_steps_read(t, 0, rhy::L_VEL + 3, &mut out), 64);
+    assert_eq!(&out[..3], &[10.0, 127.0, 100.0]);
+
+    let doc = s.save();
+    let mut r = Session::new(SR);
+    assert!(r.load(&doc));
+    assert_eq!(r.midifx_step_get(t, 0, rhy::L_CHANCE, 1), Some(55.0));
+    assert_eq!(r.midifx_step_get(t, 0, rhy::L_VEL + 3, 1), Some(127.0));
+
+    s.undo();
+    assert_eq!(s.midifx_step_get(t, 0, rhy::L_VEL + 3, 0), Some(100.0));
+    s.undo();
+    assert_eq!(s.midifx_step_get(t, 0, rhy::L_CHANCE, 1), Some(0.0));
+    assert_eq!(s.midifx_step_get(t, 0, rhy::L_CHANCE, 2), Some(0.0));
+    s.redo();
+    assert_eq!(s.midifx_step_get(t, 0, rhy::L_CHANCE, 2), Some(66.0));
+
+    assert_eq!(s.midifx_copy(t, 0, 0, None), Some(0));
+    assert_eq!(s.midifx_step_get(0, 0, rhy::L_CHANCE, 2), Some(66.0));
+}
+
+#[test]
+fn step_seq_on_track_0_follows_the_song() {
+    let mut s = session();
+    s.midifx_add(0, STEP_SEQ, None);
+    s.midifx_set(0, 0, seq::MODE, 1.0);
+    s.play();
+    let mut at = Vec::new();
+    let mut all = Vec::new();
+    for i in 0..24_000 {
+        s.render(120.0);
+        for e in s.events() {
+            if e.on {
+                at.push(i);
+            }
+        }
+        all.extend_from_slice(s.events());
+    }
+    assert_eq!(at.len(), 4);
+    for (k, &i) in at.iter().enumerate() {
+        assert!((i as i64 - (k * STEP16) as i64).abs() <= 1);
+    }
+    s.stop();
+    all.extend(render_events(&mut s, 2));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn scale_shift_moves_in_scale_steps() {
+    let major = SCALES[0];
+    assert_eq!(scale_shift(60, 1, 0, major), 62);
+    assert_eq!(scale_shift(60, 7, 0, major), 72);
+    assert_eq!(scale_shift(64, 1, 0, major), 65);
+    assert_eq!(scale_shift(60, -1, 0, major), 59);
+    assert_eq!(scale_shift(61, 2, 0, major), 64);
+    assert_eq!(scale_shift(60, 3, 0, 0), 63);
+}
+
+#[test]
+fn arp_transposes_in_song_scale_degrees() {
+    let mut c = chain(ARP);
+    c.set_scale(Some((0, SCALES[0])));
+    c.set(0, arp::SYNC, 0.0);
+    c.set(0, arp::TIME, 10.0);
+    c.set(0, arp::STEPS, 2.0);
+    c.set(0, arp::DISTANCE, 2.0);
+    c.set(0, arp::DIST_MODE, 1.0);
+    let mut all = feed(&mut c, on(60, 1.0));
+    all.extend(ticks(&mut c, 480 * 3 - 10));
+    assert_eq!(ons(&all), vec![60, 64, 67]);
+    c.set_scale(None);
+    all.extend(ticks(&mut c, 480 * 3));
+    assert_eq!(ons(&all)[3..], [60, 62, 64]);
+    all.extend(feed(&mut c, offe(60)));
+    all.extend(ticks(&mut c, 500));
+    assert!(balanced(&all));
+}
+
+#[test]
+fn session_song_scale_reaches_every_chain() {
+    let mut s = session();
+    s.midifx_add(0, ARP, None);
+    s.midifx_set_song_scale(true, 2, SCALES[1]);
+    assert_eq!(s.tracks[0].mfx.scale(), Some((2, SCALES[1])));
+    s.midifx_set_song_scale(false, 2, SCALES[1]);
+    assert_eq!(s.tracks[0].mfx.scale(), None);
 }
