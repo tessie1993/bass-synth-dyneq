@@ -235,6 +235,10 @@ function bootstrapBassSynthApp() {
   let currentView = window.innerWidth >= 1100 ? 'split' : 'synth';
   let rafId = 0;
 
+  const navHost = document.createElement('div');
+  navHost.className = 'app-nav';
+  workspaceEl.parentNode.insertBefore(navHost, workspaceEl);
+
   function setView(mode) {
     const next = mode === 'split' || mode === 'synth' || mode === 'eq' ? mode : 'synth';
     currentView = next;
@@ -257,6 +261,7 @@ function bootstrapBassSynthApp() {
       eqPane.classList.remove('is-hidden');
     }
 
+    if (synthUi && synthUi.onViewChange) synthUi.onViewChange(next);
     if (eqUi && (next === 'split' || next === 'eq')) {
       eqUi.resize();
       requestAnimationFrame(() => {
@@ -471,7 +476,17 @@ function bootstrapBassSynthApp() {
         eqUi,
         keyboardUi,
         setView,
+        getView: () => currentView,
+        onNavPage: () => {
+          const top = navHost.getBoundingClientRect().top + window.scrollY;
+          if (window.scrollY > top) window.scrollTo({ top });
+        },
       };
+      navHost.appendChild(synthUi.navEl);
+      const syncNavH = () => document.documentElement.style.setProperty('--nav-h', navHost.offsetHeight + 'px');
+      syncNavH();
+      window.addEventListener('resize', syncNavH);
+      synthUi.onViewChange(currentView);
 
       const renderLoop = () => {
         const telemetry = engine.getTelemetry();

@@ -1659,3 +1659,98 @@ input {
   gap: 5px;
   flex-wrap: wrap;
 }
+
+/* One navigation bar for every page, pinned to the top */
+.app-nav {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: #12161a;
+  padding: 4px 5px;
+  border-bottom: 1px solid #2d3a40;
+}
+.app-nav .synth-subtabs {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.app-nav .synth-subtab-btn {
+  flex: 1 0 auto;
+  min-height: 38px;
+}
+.s2-map-bar {
+  top: var(--nav-h, 0px);
+}
+@media (max-width: 900px) {
+  .mode-tabs {
+    display: none;
+  }
+}
+.synth-rack[data-subtab="rec"] .s2-panel:not([data-section="rec"]):not([data-section="mod"]),
+.synth-rack:not([data-subtab="rec"]) .s2-panel[data-section="rec"] {
+  display: none;
+}
+.s2-rec-bar {
+  padding: 8px 6px 0;
+}
+.s2-rec-btn {
+  min-width: 96px;
+  min-height: 40px;
+  color: #ff6b8b;
+  border-color: #ff6b8b;
+  font-weight: 800;
+}
+.s2-rec-btn.is-active {
+  background: #ff3b5c;
+  color: #fff;
+  animation: s2-rec-pulse 1s infinite;
+}
+@keyframes s2-rec-pulse {
+  50% {
+    opacity: 0.6;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .s2-rec-btn.is-active {
+    animation: none;
+  }
+}
+.s2-rec-time {
+  min-width: 70px;
+}
+.s2-take-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 6px;
+}
+.s2-take {
+  background: #1c2127;
+  border: 1px solid #303a45;
+  border-radius: 5px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.s2-take-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.s2-take-name {
+  flex: 1 1 110px;
+  min-width: 0;
+  width: auto;
+  text-align: left;
+}
+.s2-take-wave {
+  width: 100%;
+  height: 40px;
+  border-radius: 3px;
+}
+.s2-take-player {
+  width: 100%;
+  height: 34px;
+}

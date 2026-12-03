@@ -1667,6 +1667,101 @@ input {
   flex-wrap: wrap;
 }
 
+/* One navigation bar for every page, pinned to the top */
+.app-nav {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: #12161a;
+  padding: 4px 5px;
+  border-bottom: 1px solid #2d3a40;
+}
+.app-nav .synth-subtabs {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.app-nav .synth-subtab-btn {
+  flex: 1 0 auto;
+  min-height: 38px;
+}
+.s2-map-bar {
+  top: var(--nav-h, 0px);
+}
+@media (max-width: 900px) {
+  .mode-tabs {
+    display: none;
+  }
+}
+.synth-rack[data-subtab="rec"] .s2-panel:not([data-section="rec"]):not([data-section="mod"]),
+.synth-rack:not([data-subtab="rec"]) .s2-panel[data-section="rec"] {
+  display: none;
+}
+.s2-rec-bar {
+  padding: 8px 6px 0;
+}
+.s2-rec-btn {
+  min-width: 96px;
+  min-height: 40px;
+  color: #ff6b8b;
+  border-color: #ff6b8b;
+  font-weight: 800;
+}
+.s2-rec-btn.is-active {
+  background: #ff3b5c;
+  color: #fff;
+  animation: s2-rec-pulse 1s infinite;
+}
+@keyframes s2-rec-pulse {
+  50% {
+    opacity: 0.6;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .s2-rec-btn.is-active {
+    animation: none;
+  }
+}
+.s2-rec-time {
+  min-width: 70px;
+}
+.s2-take-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 6px;
+}
+.s2-take {
+  background: #1c2127;
+  border: 1px solid #303a45;
+  border-radius: 5px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.s2-take-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.s2-take-name {
+  flex: 1 1 110px;
+  min-width: 0;
+  width: auto;
+  text-align: left;
+}
+.s2-take-wave {
+  width: 100%;
+  height: 40px;
+  border-radius: 3px;
+}
+.s2-take-player {
+  width: 100%;
+  height: 34px;
+}
+
 </style>
 </head>
 <body>
@@ -3919,6 +4014,62 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
+function encodeWav(l, r, sampleRate) {
+  const n = l.length;
+  const buf = new ArrayBuffer(44 + n * 4);
+  const v = new DataView(buf);
+  const str = (o, t) => {
+    for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i));
+  };
+  str(0, 'RIFF');
+  v.setUint32(4, 36 + n * 4, true);
+  str(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 2, true);
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 4, true);
+  v.setUint16(32, 4, true);
+  v.setUint16(34, 16, true);
+  str(36, 'data');
+  v.setUint32(40, n * 4, true);
+  for (let i = 0; i < n; i++) {
+    v.setInt16(44 + i * 4, Math.round(Math.max(-1, Math.min(1, l[i])) * 32767), true);
+    v.setInt16(46 + i * 4, Math.round(Math.max(-1, Math.min(1, r[i])) * 32767), true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// Standard MIDI file (format 0) from 16th-note steps: [{ note, vel }] with note < 0 as a rest
+function encodeMidiClip(steps, bpm) {
+  const ppq = 96;
+  const stepTicks = ppq / 4;
+  const ev = [];
+  const vlq = (n) => {
+    const out = [n & 0x7f];
+    while ((n >>= 7) > 0) out.unshift((n & 0x7f) | 0x80);
+    return out;
+  };
+  const us = Math.round(60000000 / Math.max(20, bpm));
+  ev.push(0, 0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255);
+  let pending = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (st.note < 0) {
+      pending += stepTicks;
+      continue;
+    }
+    const gate = Math.round(stepTicks * 0.8);
+    ev.push(...vlq(pending), 0x90, st.note & 127, Math.max(1, Math.min(127, Math.round(st.vel * 127))));
+    ev.push(...vlq(gate), 0x80, st.note & 127, 0);
+    pending = stepTicks - gate;
+  }
+  ev.push(...vlq(pending), 0xff, 0x2f, 0);
+  const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, (ppq >> 8) & 255, ppq & 255];
+  const trk = [0x4d, 0x54, 0x72, 0x6b, (ev.length >>> 24) & 255, (ev.length >> 16) & 255, (ev.length >> 8) & 255, ev.length & 255];
+  return new Blob([new Uint8Array([...head, ...trk, ...ev])], { type: 'audio/midi' });
+}
+
 const KEYBOARD_SCALES = Object.freeze([
   { name: 'Chromatic', steps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
   { name: 'Major', steps: [0, 2, 4, 5, 7, 9, 11] },
@@ -4274,6 +4425,7 @@ class BassSynthAudioEngine {
       }
 
       node.connect(this._ctx.destination);
+      this._outNode = node;
       this._workletNode = node;
       this._mode = 'worklet';
       // Ensure snapshot is pushed cleanly once connected
@@ -4344,6 +4496,7 @@ class BassSynthAudioEngine {
     };
 
     node.connect(this._ctx.destination);
+    this._outNode = node;
     this._scriptNode = node;
     this._mode = 'script';
   }
@@ -4454,6 +4607,103 @@ class BassSynthAudioEngine {
       this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
     }
     this._emit('refresh');
+  }
+
+  // --- Recording and export ---
+  isRecording() {
+    return !!this._rec;
+  }
+
+  async startRecording() {
+    if (this._rec) return;
+    await this.ensureRunning();
+    if (!this._ctx || !this._outNode) throw new Error('Audio is not running');
+    const tap = this._ctx.createScriptProcessor(4096, 2, 2);
+    const rec = { tap, l: [], r: [], frames: 0 };
+    tap.onaudioprocess = (ev) => {
+      const inL = ev.inputBuffer.getChannelData(0);
+      const inR = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : inL;
+      rec.l.push(new Float32Array(inL));
+      rec.r.push(new Float32Array(inR));
+      rec.frames += inL.length;
+    };
+    this._outNode.connect(tap);
+    tap.connect(this._ctx.destination);
+    this._rec = rec;
+    this._emit('record', true);
+  }
+
+  getRecordingSeconds() {
+    return this._rec ? this._rec.frames / this._ctx.sampleRate : 0;
+  }
+
+  stopRecording() {
+    const rec = this._rec;
+    if (!rec) return null;
+    this._rec = null;
+    try {
+      this._outNode.disconnect(rec.tap);
+      rec.tap.disconnect();
+    } catch (_) {}
+    rec.tap.onaudioprocess = null;
+    const join = (chunks) => {
+      const out = new Float32Array(rec.frames);
+      let o = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], o);
+        o += chunks[i].length;
+      }
+      return out;
+    };
+    this._emit('record', false);
+    return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate };
+  }
+
+  // Offline render of the running pattern through a private engine copy (faster than real time)
+  bouncePattern(bars = 4, tailBars = 1) {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.engine_import_patch !== 'function' || typeof ex.engine_destroy !== 'function') {
+      throw new Error('Bounce needs the Rust engine');
+    }
+    const sr = this._ctx ? this._ctx.sampleRate : this._sampleRate || 48000;
+    const p = ex.engine_create(sr);
+    try {
+      const bytes = new TextEncoder().encode(this.getPatchText());
+      new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), bytes.length).set(bytes);
+      ex.engine_import_patch(p, bytes.length);
+      const audio = this._userAudio || {};
+      Object.keys(audio).forEach((k) => {
+        const e = audio[k];
+        new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), e.pcm.length).set(e.pcm);
+        if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
+        else ex.engine_load_user_sample(p, e.slot, e.pcm.length, e.cycles);
+      });
+      const bpm = this.getParam(1) || 120;
+      const barFrames = Math.round((240 / bpm) * sr);
+      const main = barFrames * bars;
+      const total = main + barFrames * tailBars;
+      const l = new Float32Array(total);
+      const r = new Float32Array(total);
+      ex.engine_set_param(p, 9, this.getParam(9));
+      ex.engine_set_param(p, 8, 1);
+      let pos = 0;
+      let stopped = false;
+      while (pos < total) {
+        if (!stopped && pos >= main) {
+          ex.engine_set_param(p, 8, 0);
+          ex.engine_all_notes_off(p);
+          stopped = true;
+        }
+        const n = Math.min(128, (stopped ? total : main) - pos);
+        ex.engine_process(p, n);
+        l.set(new Float32Array(ex.memory.buffer, ex.engine_out_l_ptr(p), n), pos);
+        r.set(new Float32Array(ex.memory.buffer, ex.engine_out_r_ptr(p), n), pos);
+        pos += n;
+      }
+      return { l, r, sampleRate: sr };
+    } finally {
+      ex.engine_destroy(p);
+    }
   }
 
   // Keyboard TRANSPOSE / KEY / SCALE: out-of-scale notes conform to the scale
@@ -5721,6 +5971,8 @@ function mountSynthUi(container, engine) {
     { id: 'matrix', label: 'MATRIX' },
     { id: 'seq', label: 'ARP / CLIP' },
     { id: 'mod', label: 'ENV / LFO' },
+    { id: 'eq', label: 'DYN EQ' },
+    { id: 'rec', label: 'REC' },
   ];
   const subTabBtns = {};
   for (let i = 0; i < subTabs.length; i++) {
@@ -5783,12 +6035,29 @@ function mountSynthUi(container, engine) {
   armListeners.push(syncMapBar);
   syncMapBar();
 
+  function markTab(id) {
+    Object.keys(subTabBtns).forEach((k) => {
+      subTabBtns[k].classList.toggle('is-active', k === id);
+      subTabBtns[k].setAttribute('aria-pressed', k === id ? 'true' : 'false');
+    });
+  }
+
   function setSubTab(tab) {
     const valid = subTabBtns[tab] ? tab : 'osc';
+    const app = window.__BASS_SYNTH_APP__;
+    if (valid === 'eq') {
+      if (app && app.setView) app.setView('eq');
+      markTab('eq');
+      return;
+    }
     root.dataset.subtab = valid;
-    Object.keys(subTabBtns).forEach((k) => {
-      subTabBtns[k].classList.toggle('is-active', k === valid);
-    });
+    markTab(valid);
+    if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
+    if (app && app.onNavPage) app.onNavPage();
+  }
+
+  function onViewChange(view) {
+    markTab(view === 'eq' ? 'eq' : root.dataset.subtab);
   }
 
   // ==========================================================
@@ -7135,6 +7404,191 @@ function mountSynthUi(container, engine) {
   });
   lfoCanvas.insertAdjacentElement('afterend', lfoPresetSel);
 
+  // --- RECORD / EXPORT ---
+  const recCard = document.createElement('section');
+  recCard.className = 's2-panel s2-rec-panel';
+  recCard.dataset.section = 'rec';
+  recCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">RECORD &amp; EXPORT</span></div>';
+  const recBar = document.createElement('div');
+  recBar.className = 's2-clip-edit s2-rec-bar';
+  const recBtn = document.createElement('button');
+  recBtn.type = 'button';
+  recBtn.className = 's2-toggle s2-rec-btn';
+  recBtn.textContent = '● REC';
+  const recTime = document.createElement('span');
+  recTime.className = 's2-step-val s2-rec-time';
+  recTime.textContent = '0:00.0';
+  recBar.appendChild(recBtn);
+  recBar.appendChild(recTime);
+  recBar.appendChild(makeToggle(PARAM_ID.PATTERN_PLAY, 'PLAY PATTERN', 'is-cyan'));
+  recCard.appendChild(recBar);
+
+  const bounceBar = document.createElement('div');
+  bounceBar.className = 's2-clip-edit s2-rec-bar';
+  const barsSel = document.createElement('select');
+  barsSel.className = 's2-select';
+  barsSel.setAttribute('aria-label', 'Bounce length');
+  [1, 2, 4, 8, 16].forEach((n) => {
+    const o = document.createElement('option');
+    o.value = String(n);
+    o.textContent = `${n} bar${n > 1 ? 's' : ''}`;
+    if (n === 4) o.selected = true;
+    barsSel.appendChild(o);
+  });
+  const bounceBtn = document.createElement('button');
+  bounceBtn.type = 'button';
+  bounceBtn.className = 's2-toggle s2-bounce-btn';
+  bounceBtn.textContent = 'BOUNCE PATTERN → WAV';
+  bounceBtn.title = 'Render the current pattern offline, with a one-bar tail';
+  const midiBtn = document.createElement('button');
+  midiBtn.type = 'button';
+  midiBtn.className = 's2-toggle s2-midi-btn';
+  midiBtn.textContent = 'EXPORT CLIP → MIDI';
+  bounceBar.appendChild(barsSel);
+  bounceBar.appendChild(bounceBtn);
+  bounceBar.appendChild(midiBtn);
+  recCard.appendChild(bounceBar);
+
+  const recStatus = document.createElement('div');
+  recStatus.className = 's2-import-status';
+  recCard.appendChild(recStatus);
+  const takeList = document.createElement('div');
+  takeList.className = 's2-take-list';
+  recCard.appendChild(takeList);
+  const takesEmpty = document.createElement('div');
+  takesEmpty.className = 's2-knob-menu-empty';
+  takesEmpty.textContent = 'No takes yet. Record what you play, or bounce the pattern.';
+  takeList.appendChild(takesEmpty);
+
+  const fmtTime = (sec) => `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
+  const saveBlob = (blob, name) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  let takeCount = 0;
+  function addTake(kind, audio) {
+    if (!audio || audio.l.length === 0) {
+      recStatus.textContent = 'Nothing was recorded.';
+      return;
+    }
+    takeCount++;
+    takesEmpty.style.display = 'none';
+    const sec = audio.l.length / audio.sampleRate;
+    const blob = encodeWav(audio.l, audio.r, audio.sampleRate);
+    const url = URL.createObjectURL(blob);
+    const row = document.createElement('div');
+    row.className = 's2-take';
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.className = 's2-num-input s2-take-name';
+    name.value = `${kind} ${takeCount}`;
+    name.setAttribute('aria-label', 'Take name');
+    const info = document.createElement('span');
+    info.className = 's2-micro-lbl';
+    info.textContent = `${fmtTime(sec)} · ${(blob.size / 1048576).toFixed(1)} MB`;
+    const cv = document.createElement('canvas');
+    cv.width = 300;
+    cv.height = 40;
+    cv.className = 's2-take-wave';
+    const c = cv.getContext('2d');
+    c.fillStyle = '#1b2229';
+    c.fillRect(0, 0, cv.width, cv.height);
+    c.strokeStyle = '#75c240';
+    c.beginPath();
+    const step = audio.l.length / cv.width;
+    const hop = Math.max(1, Math.floor(step / 64));
+    for (let x = 0; x < cv.width; x++) {
+      let pk = 0;
+      const i1 = Math.min(audio.l.length, Math.floor((x + 1) * step));
+      for (let i = Math.floor(x * step); i < i1; i += hop) pk = Math.max(pk, Math.abs(audio.l[i]));
+      c.moveTo(x + 0.5, 20 - pk * 19);
+      c.lineTo(x + 0.5, 20 + pk * 19 + 1);
+    }
+    c.stroke();
+    const player = document.createElement('audio');
+    player.controls = true;
+    player.src = url;
+    player.className = 's2-take-player';
+    const dl = document.createElement('button');
+    dl.type = 'button';
+    dl.className = 's2-toggle is-cyan s2-take-export';
+    dl.textContent = 'EXPORT WAV';
+    dl.addEventListener('click', () => saveBlob(blob, (name.value.trim() || 'take').replace(/[^A-Za-z0-9_\- ]+/g, '_') + '.wav'));
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 's2-step-btn';
+    del.textContent = '×';
+    del.setAttribute('aria-label', 'Delete take');
+    del.addEventListener('click', () => {
+      URL.revokeObjectURL(url);
+      row.remove();
+      if (!takeList.querySelector('.s2-take')) takesEmpty.style.display = '';
+    });
+    const top = document.createElement('div');
+    top.className = 's2-take-top';
+    top.appendChild(name);
+    top.appendChild(info);
+    top.appendChild(dl);
+    top.appendChild(del);
+    row.appendChild(top);
+    row.appendChild(cv);
+    row.appendChild(player);
+    takeList.insertBefore(row, takeList.firstChild);
+    recStatus.textContent = `${name.value} ready (${fmtTime(sec)}).`;
+  }
+  let recTimer = null;
+  recBtn.addEventListener('click', () => {
+    if (engine.isRecording()) {
+      clearInterval(recTimer);
+      recBtn.classList.remove('is-active');
+      recBtn.textContent = '● REC';
+      addTake('Take', engine.stopRecording());
+      return;
+    }
+    engine
+      .startRecording()
+      .then(() => {
+        recBtn.classList.add('is-active');
+        recBtn.textContent = '■ STOP';
+        recStatus.textContent = 'Recording the synth output…';
+        recTimer = setInterval(() => {
+          recTime.textContent = fmtTime(engine.getRecordingSeconds());
+        }, 100);
+      })
+      .catch((err) => {
+        recStatus.textContent = 'Could not record: ' + (err && err.message ? err.message : err);
+      });
+  });
+  bounceBtn.addEventListener('click', () => {
+    recStatus.textContent = 'Bouncing…';
+    setTimeout(() => {
+      try {
+        addTake('Bounce', engine.bouncePattern(Number(barsSel.value), 1));
+      } catch (err) {
+        recStatus.textContent = 'Could not bounce: ' + (err && err.message ? err.message : err);
+      }
+    }, 30);
+  });
+  midiBtn.addEventListener('click', () => {
+    const len = Math.round(engine.getParam(1664));
+    const steps = [];
+    for (let st = 0; st < len; st++) {
+      steps.push({ note: Math.round(engine.getParam(clipParam(st, 0))), vel: engine.getParam(clipParam(st, 1)) });
+    }
+    if (!steps.some((x) => x.note >= 0)) {
+      recStatus.textContent = 'The clip is empty. Add notes on the ARP / CLIP page first.';
+      return;
+    }
+    saveBlob(encodeMidiClip(steps, engine.getParam(PARAM_ID.BPM)), 'bass-clip.mid');
+    recStatus.textContent = `Exported ${len} steps as bass-clip.mid`;
+  });
+  pageRow.appendChild(recCard);
+
   // --- MIXER ---
   const mixCard = document.createElement('section');
   mixCard.className = 's2-panel s2-mix-panel';
@@ -7927,6 +8381,8 @@ function mountSynthUi(container, engine) {
     syncAll,
     renderFrame,
     setSubTab,
+    onViewChange,
+    navEl: subTabBar,
   };
 }
 
@@ -12493,6 +12949,10 @@ function bootstrapBassSynthApp() {
   let currentView = window.innerWidth >= 1100 ? 'split' : 'synth';
   let rafId = 0;
 
+  const navHost = document.createElement('div');
+  navHost.className = 'app-nav';
+  workspaceEl.parentNode.insertBefore(navHost, workspaceEl);
+
   function setView(mode) {
     const next = mode === 'split' || mode === 'synth' || mode === 'eq' ? mode : 'synth';
     currentView = next;
@@ -12515,6 +12975,7 @@ function bootstrapBassSynthApp() {
       eqPane.classList.remove('is-hidden');
     }
 
+    if (synthUi && synthUi.onViewChange) synthUi.onViewChange(next);
     if (eqUi && (next === 'split' || next === 'eq')) {
       eqUi.resize();
       requestAnimationFrame(() => {
@@ -12729,7 +13190,17 @@ function bootstrapBassSynthApp() {
         eqUi,
         keyboardUi,
         setView,
+        getView: () => currentView,
+        onNavPage: () => {
+          const top = navHost.getBoundingClientRect().top + window.scrollY;
+          if (window.scrollY > top) window.scrollTo({ top });
+        },
       };
+      navHost.appendChild(synthUi.navEl);
+      const syncNavH = () => document.documentElement.style.setProperty('--nav-h', navHost.offsetHeight + 'px');
+      syncNavH();
+      window.addEventListener('resize', syncNavH);
+      synthUi.onViewChange(currentView);
 
       const renderLoop = () => {
         const telemetry = engine.getTelemetry();
