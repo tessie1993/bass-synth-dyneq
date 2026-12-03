@@ -21,7 +21,7 @@ pub const FX_ON_IDS: [u32; 13] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 14
 /// The output stage (mono-below 287, splitter crossover 1431) and the dynamic EQ keys are not part of it.
 pub fn fx_rack_owned(id: u32) -> bool {
     let sc_end = SC_ID_BASE + (SC_MODULES * SC_STRIDE) as u32 - 1;
-    matches!(id, 270..=286 | 1400..=1410 | 1420..=1430 | 1440..=1484 | 2000..=2166) || (SC_ID_BASE..=sc_end).contains(&id)
+    matches!(id, 270..=286 | 1400..=1413 | 1420..=1430 | 1432..=1434 | 1440..=1484 | 2000..=2166 | 3800..=3823) || (SC_ID_BASE..=sc_end).contains(&id)
 }
 
 /// Value of an owned rack param in an empty rack (every module off).
@@ -42,6 +42,8 @@ pub fn fx_rack_default(id: u32) -> f32 {
         285 => d.delay_feedback,
         286 => d.delay_mix,
         1400..=1410 => DEFAULT_FX_ORDER[(id - 1400) as usize] as f32,
+        1411..=1413 => DEFAULT_FX_ORDER[(id - 1398) as usize] as f32,
+        3800..=3823 => crate::dynamics::FX3[(id - 3800) as usize].2,
         1440..=1484 => FX_EXT[(id - 1440) as usize].2,
         2000..=2199 => FX2[(id - 2000) as usize].2,
         _ if id >= SC_ID_BASE => SC_DEFS.get((id - SC_ID_BASE) as usize).map_or(0.0, |d| d.2),
@@ -49,7 +51,7 @@ pub fn fx_rack_default(id: u32) -> f32 {
     }
 }
 
-const OWNED_RANGES: [(u32, u32); 6] = [(270, 286), (1400, 1410), (1420, 1430), (1440, 1484), (2000, 2166), (2600, 2807)];
+const OWNED_RANGES: [(u32, u32); 8] = [(270, 286), (1400, 1413), (1420, 1430), (1432, 1434), (1440, 1484), (2000, 2166), (2600, 2807), (3800, 3823)];
 
 impl BassSynthEngine {
     /// Empty rack, then the preset's values. Nothing outside the rack params changes.

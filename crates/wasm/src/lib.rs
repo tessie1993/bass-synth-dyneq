@@ -3518,3 +3518,78 @@ pub unsafe extern "C" fn session_sample_resample(ptr: *mut WasmHost, id: i32, ra
     }
     n
 }
+
+// ---- SoundCraft ports: MIDI files, quantise options, chords, crossfade shape ----
+
+/// Imports a Standard MIDI file (`len` bytes of the document buffer): `which` = file track, -1 merge, -2 one clip per track;
+/// `dest` >= 0 places the clip on that MIDI track at tick `at`; flags 1 set the song tempo, 2 the metronome bar.
+/// New clip ids go to ext; returns their count, or -1 when the bytes are no MIDI file.
+#[no_mangle]
+pub unsafe extern "C" fn session_smf_import(ptr: *mut WasmHost, len: usize, which: i32, dest: i32, at: f64, flags: u32) -> i32 {
+    let host = &mut *ptr;
+    let n = len.min(host.session_doc.len());
+    let doc = core::mem::take(&mut host.session_doc);
+    host.engine.session.checkpoint(0, 0);
+    let r = host.engine.session.import_smf(&doc[..n], which, if dest >= 0 { Some(dest as usize) } else { None }, at);
+    host.session_doc = doc;
+    let Some(r) = r else { return -1 };
+    if flags & bass_synth_dsp::session::smf::IMPORT_TEMPO != 0 {
+        if let Some(t) = r.tempo {
+            host.engine.set_param(1, t as f32);
+        }
+    }
+    if flags & bass_synth_dsp::session::smf::IMPORT_METER != 0 {
+        host.engine.session.metronome.beats_per_bar = r.num as u32;
+    }
+    ids_out(host, &r.clips) as i32
+}
+
+/// Every MIDI track as a type 1 Standard MIDI file into the document buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn session_song_smf_export(ptr: *mut WasmHost) -> usize {
+    let host = &mut *ptr;
+    let bpm = host.engine.bpm as f64;
+    host.session_doc = host.engine.session.song_to_smf(bpm);
+    host.session_doc.len()
+}
+
+/// Quantise with every option on the notes with ids in ext (count 0 = all); flags 1 ends, 2 keep ends. Ids back to ext.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_quantise_ex(ptr: *mut WasmHost, clip: u32, count: u32, grid: f64, strength: f64, swing: f64, include: f64, exclude: f64, flags: u32, random: f64, seed: u32) -> u32 {
+    use bass_synth_dsp::session::noteops::{QuantOpts, QF_ENDS, QF_KEEP_END};
+    let host = &mut *ptr;
+    let sel = ext_ids(host, count);
+    host.engine.session.checkpoint(0, 0);
+    let o = QuantOpts { grid, strength, swing, include, exclude, ends: flags & QF_ENDS != 0, keep_duration: flags & QF_KEEP_END == 0, random };
+    let Some(c) = host.engine.session.mclip(clip as usize) else { return 0 };
+    let out = c.quantise_ex(&sel, &o, seed as u64);
+    ids_out(host, &out)
+}
+
+/// Chord name of `count` MIDI pitches in ext into the text buffer; returns its length (0 = no chord).
+#[no_mangle]
+pub unsafe extern "C" fn session_chord_name(ptr: *mut WasmHost, count: u32) -> usize {
+    let host = &mut *ptr;
+    let n = (count as usize).min(128);
+    let p: Vec<u8> = host.ext_pcm[..n].iter().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 127.0) as u8).collect();
+    let name = bass_synth_dsp::session::chords::chord_name_of_pitches(&p).unwrap_or_default();
+    write_text(host, &name)
+}
+
+/// Chord of a MIDI clip's notes sounding in content ticks [t0, t1) into the text buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_chord_at(ptr: *mut WasmHost, clip: u32, t0: f64, t1: f64) -> usize {
+    let host = &mut *ptr;
+    let name = (&host.engine.session.midi_clips).get(clip as usize).and_then(|c| c.as_ref()).and_then(|c| c.chord_in(t0, t1)).unwrap_or_default();
+    write_text(host, &name)
+}
+
+/// Crossfade shape between a track's audio placements: 0 linear, 1 equal power. Returns the shape, -1 unknown track.
+#[no_mangle]
+pub unsafe extern "C" fn session_track_xfade_shape(ptr: *mut WasmHost, track: u32, shape: i32) -> i32 {
+    let Some(t) = (&mut (*ptr).engine.session.tracks).get_mut(track as usize) else { return -1 };
+    if shape >= 0 {
+        t.xfade_eq = shape == 1;
+    }
+    t.xfade_eq as i32
+}

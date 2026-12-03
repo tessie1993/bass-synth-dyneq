@@ -8,11 +8,14 @@ pub mod clip;
 pub mod miditools;
 pub mod factory_arps;
 pub mod factory_clips;
+pub mod dither;
 pub mod dynamic_eq;
+pub mod dynamics;
 pub mod factory_filter;
 pub mod factory_fx;
 pub mod filter;
 pub mod fx;
+pub mod loudness;
 pub mod factory_lfo;
 pub mod math;
 pub mod mixer;
@@ -977,7 +980,7 @@ impl BassSynthEngine {
         let mut fx_n_slots = 0;
         let mut fx_dests = [(0u32, FxDest::Cont(FxModSpec { min: 0.0, max: 1.0, span: 1.0, log: false })); NUM_MOD_SLOTS];
         let mut fx_n_dests = 0;
-        let mut fx_keep = 0u16;
+        let mut fx_keep = 0u32;
         for (si, slot) in self.mod_slots.iter().enumerate() {
             let spec = if slot.bypass || slot.source == ModSource::None || slot.amount.abs() < 1e-4 {
                 None
@@ -2264,7 +2267,7 @@ impl BassSynthEngine {
             1664 => self.clip_len = (v.round() as i32).clamp(1, CLIP_STEPS as i32) as usize,
 
             // FX Rack
-            270..=287 | 1400..=1431 | 1440..=1484 | 2000..=2199 if self.fx_params.set_id(id, v) => {}
+            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 if self.fx_params.set_id(id, v) => {}
 
             // Mod Matrix: 8 params per slot
             800..=1055 | 3000..=3255 => {
@@ -2620,7 +2623,7 @@ impl BassSynthEngine {
             }
             1664 => self.clip_len as f32,
             270 => if self.fx_params.dist_enabled { 1.0 } else { 0.0 },
-            270..=287 | 1400..=1431 | 1440..=1484 | 2000..=2199 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
+            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
             275 => if self.fx_params.hyper_enabled { 1.0 } else { 0.0 },
             280 => if self.fx_params.ott_enabled { 1.0 } else { 0.0 },
             283 => if self.fx_params.delay_enabled { 1.0 } else { 0.0 },
@@ -3329,12 +3332,19 @@ mod tests {
                 let mut eng = BassSynthEngine::new(48_000.0);
                 eng.set_param(102, 3.0);
                 eng.set_param(107, 4.0);
-                const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054];
+                const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054, 3800, 3808, 3816];
                 for id in ON {
                     eng.set_param(id, 0.0);
                 }
                 eng.set_param(ON[module], 1.0);
-                eng.set_param(if module < 11 { 1420 + module as u32 } else { 2055 + module as u32 - 11 }, split as f32);
+                eng.set_param(
+                    match module {
+                        0..=10 => 1420 + module as u32,
+                        11 | 12 => 2055 + module as u32 - 11,
+                        _ => 1432 + module as u32 - 13,
+                    },
+                    split as f32,
+                );
                 eng.set_param(1400, module as f32);
                 eng.note_on(40, 1.0);
                 let peak = render_peak(&mut eng, 60);

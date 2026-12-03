@@ -28,6 +28,7 @@ import { DAW_PPQN, dawPeaks } from './daw-core.js';
 import { arrApi, ARR_READS, ARR_REC_QUANT, ARR_AUTO_OP } from './daw-arr-api.js';
 import { ARR_PALETTE, arrColorIndex, arrSheetMenu, arrSwatches, arrAskName, arrMidiFile, arrDownload, arrPress, arrFmtPos, arrBtn } from './ui-arr-kit.js';
 import { arrTransport } from './ui-arr-transport.js';
+import { mountMixPage } from './ui-mixer.js';
 import { arrDetail, ARR_DETAIL_BAR } from './ui-arr-detail.js';
 import { ARR_ROW_H, ARR_HEAD_W, arrX, arrT, arrGridBeats, arrDrawRuler, arrDrawLane } from './ui-arr-draw.js';
 import { mountRoll } from './ui-roll.js';
@@ -2511,53 +2512,55 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   ruler.addEventListener('pointercancel', () => (rg = null));
 
   // ---------- mixer ----------
+  let mixPage = null;
+  const mixAdapter = {
+    async strips() {
+      await syncTracks();
+      const tr = P.tracks.map((t) => ({ id: t.eid, kind: 'track', name: t.name, color: t.color, armed: !!t.armed, selected: t.eid === S.selTrack, metered: t.eid < 16 }));
+      const rs = X.returns.map((r) => ({ id: r.id, kind: 'return', name: r.name, color: r.color, metered: false }));
+      return tr.concat(rs, X.master ? [{ id: X.master.id, kind: 'master', name: X.master.name, color: X.master.color, metered: false }] : []);
+    },
+    get: (id, f) => A.stripGet(id, f),
+    set(id, f, v) {
+      const t = trackOf(id);
+      if (t) {
+        if (f === 0) t.gain = v;
+        else if (f === 1) t.pan = v;
+        else if (f === 2) t.mute = v >= 0.5;
+        else if (f === 3) t.solo = v >= 0.5;
+      }
+      const r = X.returns.find((x) => x.id === id) || (X.master && X.master.id === id ? X.master : null);
+      if (r && f === 2) r.mute = v >= 0.5;
+      dirty();
+      return A.stripSet(id, f, v);
+    },
+    arm: (id, on) => {
+      const t = trackOf(id);
+      if (t) setArm(t, on);
+    },
+    select: (id) => {
+      const t = trackOf(id);
+      if (t) selectTrack(t);
+    },
+    rename: (id, n) => ctx.renameTrack(id, n),
+    openDevice: (id) => {
+      const t = trackOf(id);
+      if (t) openDevice(t);
+    },
+    ext: () => (P.ext = P.ext || {}),
+    dirty: () => dirty(),
+    toast: (m) => toast(m),
+    act: (name, fn) => act(name, fn),
+    state: () => A.state(),
+    peaks: (st, id) => {
+      const o = 12 + id * 8;
+      return st && st.length > o + 3 ? [st[o + 2], st[o + 3]] : [0, 0];
+    },
+    closed: () => renderRows(),
+  };
   function openMixer() {
-    const box = document.createElement('div');
-    box.className = 'arr-menu arr-mixer-sheet';
-    const strip = (label, color, o) => {
-      const row = document.createElement('div');
-      row.className = 'arr-mix-row';
-      const nm = document.createElement('span');
-      nm.className = 'arr-mix-name';
-      nm.textContent = label;
-      nm.style.setProperty('--trk', color);
-      const rng = (aria, min, max, step, val, fn) => {
-        const r = document.createElement('input');
-        r.type = 'range';
-        r.min = String(min);
-        r.max = String(max);
-        r.step = String(step);
-        r.value = String(val);
-        r.className = 'arr-mix-' + aria;
-        r.setAttribute('aria-label', label + ' ' + aria);
-        r.addEventListener('input', () => fn(Number(r.value)));
-        r.addEventListener('change', dirty);
-        return r;
-      };
-      row.append(nm, hb('M', 'arr-mix-mute', o.mute, o.setMute), rng('vol', 0, 2, 0.01, o.vol, o.setVol), rng('pan', -1, 1, 0.01, o.pan, o.setPan));
-      box.appendChild(row);
-    };
-    P.tracks.forEach((t) =>
-      strip(t.name, t.color, {
-        mute: t.mute,
-        vol: t.gain,
-        pan: t.pan,
-        setMute: () => ((t.mute = !t.mute), A.stripSet(t.eid, 2, t.mute ? 1 : 0), renderRows()),
-        setVol: (v) => ((t.gain = v), A.stripSet(t.eid, 0, v)),
-        setPan: (v) => ((t.pan = v), A.stripSet(t.eid, 1, v)),
-      })
-    );
-    X.returns.concat(X.master ? [X.master] : []).forEach((r) =>
-      strip(r.name, r.color, {
-        mute: r.mute,
-        vol: 1,
-        pan: 0,
-        setMute: () => ((r.mute = !r.mute), A.stripSet(r.id, 2, r.mute ? 1 : 0)),
-        setVol: (v) => A.stripSet(r.id, 0, v),
-        setPan: (v) => A.stripSet(r.id, 1, v),
-      })
-    );
-    openSheet({ title: 'MIXER', content: box, onClose: () => renderRows() });
+    if (!mixPage) mixPage = mountMixPage({ mix: mixAdapter });
+    mixPage.open();
   }
 
   // ---------- frame loop ----------
@@ -2617,6 +2620,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       selTrack: S.selTrack,
       tracks: P.tracks.map((t) => ({ eid: t.eid, kind: t.kind, name: t.name, userNamed: !!t.userNamed, color: t.color, gain: t.gain, pan: t.pan, mute: t.mute, solo: t.solo, armed: !!t.armed, inst: t.inst, stash: t.stash })),
       items: P.items.map((it) => ({ eid: it.eid, kind: it.kind, start: it.start, length: it.length, offset: it.offset, looped: it.looped, clip: it.clip })),
+      ext: P.ext || {},
     };
   }
   async function clearSession() {
@@ -2661,6 +2665,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
         const x = { id: P.nextId++, eid: map.get(it.eid), kind: it.kind, clip: it.clip, start: it.start, length: it.length, offset: it.offset || 0, looped: !!it.looped, pid: -1, ecl: -1 };
         if (await realise(x)) P.items.push(x);
       }
+      P.ext = doc.ext && typeof doc.ext === 'object' ? doc.ext : {};
       P.loop = { ...P.loop, ...(doc.loop || {}) };
       setLoop(P.loop.on, P.loop.start, P.loop.end);
       P.metro = { ...P.metro, ...(doc.metro || {}) };

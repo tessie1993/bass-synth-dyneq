@@ -57,6 +57,7 @@ MODULE_ORDER = [
     "ui-arr-draw.js",
     "ui-arr-detail.js",
     "ui-arr-transport.js",
+    "ui-mixer.js",
     "ui-arrange.js",
     "ui-lfo.js",
     "seq-data.js",

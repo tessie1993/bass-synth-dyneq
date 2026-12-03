@@ -36,10 +36,13 @@ pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
 pub mod noteops;
+pub mod chords;
 pub mod peaks;
 pub mod midifile;
 #[cfg(test)]
 mod midifile_tests;
+#[cfg(test)]
+mod port_tests;
 pub mod onset;
 pub mod smf;
 pub mod tracks;
@@ -107,6 +110,18 @@ pub const MAX_EXTRA_SYNTHS: usize = 3;
 const SYNTH_SLEEP_S: f32 = 6.0;
 /// Crossfade between audio placements and the fade when stop cuts audio.
 pub const XFADE_S: f64 = 0.005;
+
+/// Gains of the incoming and outgoing placement at crossfade position `w` (0..1).
+#[inline]
+pub fn xfade_gains(w: f32, equal_power: bool) -> (f32, f32) {
+    let w = w.clamp(0.0, 1.0);
+    if equal_power {
+        let (s, c) = (w * core::f32::consts::FRAC_PI_2).sin_cos();
+        (s, c)
+    } else {
+        (w, 1.0 - w)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrackKind {
@@ -229,6 +244,8 @@ pub struct Track {
     rng: u32,
     /// MIDI effects in front of the instrument.
     pub mfx: midifx::MidiFxChain,
+    /// Equal-power crossfades between this track's audio placements (else linear).
+    pub xfade_eq: bool,
 }
 
 impl Track {
@@ -260,6 +277,7 @@ impl Track {
             peak: [0.0; 2],
             rng: 0x2545_F491,
             mfx: midifx::MidiFxChain::new(),
+            xfade_eq: false,
         }
     }
 
@@ -1267,7 +1285,8 @@ impl Session {
         }
         let mut play = AudioPlay { placement: q.id, anchor_tick: q.start - q.offset, anchor_src: 0.0, beats: clips::BeatsState::default() };
         let (ql, qr) = Self::audio_at(&q, &mut play, None, 0, clips, pool, a, bpm, t.sr, lp);
-        (l * w + ql * (1.0 - w), r * w + qr * (1.0 - w))
+        let (gi, go) = xfade_gains(w, t.xfade_eq);
+        (l * gi + ql * go, r * gi + qr * go)
     }
 
     #[allow(clippy::too_many_arguments)]
