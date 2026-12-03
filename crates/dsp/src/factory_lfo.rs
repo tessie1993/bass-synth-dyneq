@@ -1,6 +1,6 @@
 //! Factory LFO shape library, generated from small shape algorithms at first use.
 
-use crate::modulation::{LfoGraph, LfoMode, LFO_MAX_POINTS};
+use crate::modulation::{LfoGraph, LfoMode};
 use std::sync::OnceLock;
 
 pub type Pt = (f32, f32, f32);
@@ -513,7 +513,7 @@ impl crate::BassSynthEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modulation::LFO_SYNC_DIVS;
+    use crate::modulation::{LFO_MAX_POINTS, LFO_SYNC_DIVS};
 
     fn render(s: &FactoryLfoShape) -> Vec<f32> {
         let g = s.graph();
