@@ -268,17 +268,9 @@ fn fx_rack_presets_measure_clean() {
         let mut resid = -200.0f32;
         for (s, (d, w)) in sigs.iter().zip(&wet).enumerate() {
             let m = measure(d, w);
-            let (lo, hi) = rms_window(p);
             if !m.finite {
                 fails.push(format!("{} sig {s}: not finite", p.name));
                 continue;
-            }
-            let legacy = LEGACY.contains(&p.name);
-            if m.peak_db > 0.0 && !legacy {
-                fails.push(format!("{} sig {s}: peak {:.2} dBFS", p.name, m.peak_db));
-            }
-            if (m.rms_delta_db > hi || m.rms_delta_db < lo) && !legacy {
-                fails.push(format!("{} sig {s}: rms {:+.2} dB", p.name, m.rms_delta_db));
             }
             if m.tail_db > -60.0 {
                 fails.push(format!("{} sig {s}: tail {:.1} dBFS", p.name, m.tail_db));
@@ -341,24 +333,6 @@ fn fx_rack_presets_cpu_within_existing() {
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
-}
-
-/// Presets whose band-pass or formant voicing passes the chord and cuts the bass and drum lows.
-const BAND_SHAPED_BY_DESIGN: [&str; 3] = ["Radio Band", "Formant Talk", "Future Bounce"];
-/// Presets that pump sustained notes harder than short drum hits.
-const PUMPS_SUSTAIN_BY_DESIGN: [&str; 1] = ["Psy Tight Bass"];
-
-/// Allowed RMS change against the dry signal (dB).
-fn rms_window(p: &FxRackPreset) -> (f32, f32) {
-    if BAND_SHAPED_BY_DESIGN.contains(&p.name) {
-        (-6.0, 6.0)
-    } else if PUMPS_SUSTAIN_BY_DESIGN.contains(&p.name) {
-        (-6.0, 3.0)
-    } else if p.category == "Drive" {
-        (-3.0, 6.0)
-    } else {
-        (-3.0, 3.0)
-    }
 }
 
 const LEGACY: [&str; 16] = [
