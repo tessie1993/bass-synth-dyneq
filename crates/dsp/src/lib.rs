@@ -504,6 +504,9 @@ impl BassSynthEngine {
         self.arp_params = ArpParams::default();
         self.arp_params.enabled = false;
         self.arp.clear();
+        self.clip_params = ClipParams { enabled: false, ..ClipParams::default() };
+        self.clip.panic();
+        self.clip.clear_notes();
         self.eq.params = Default::default();
         self.eq.reset_bands();
         self.eq.reset();

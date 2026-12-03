@@ -88,7 +88,7 @@ fn init_patch_matches_the_serum_init_preset() {
     eng.apply_preset(3);
     eng.init_patch();
     assert_eq!(eng.get_param(100), 1.0);
-    for id in [120, 140, 160, 170, 180, 190, 1500, 270, 275, 280, 283] {
+    for id in [120, 140, 160, 170, 180, 190, 1500, 1929, 270, 275, 280, 283] {
         assert_eq!(eng.get_param(id), 0.0, "param {id} should be off in Init");
     }
     assert_eq!(eng.get_param(119), OscRoute::Filter1 as u8 as f32);
