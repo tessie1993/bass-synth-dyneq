@@ -38,6 +38,31 @@ pub struct WasmHost {
     session_state: Vec<f32>,
     session_doc: Vec<u8>,
     inst_state: Vec<f32>,
+    /// Track whose SYNTH the synth editor exports address (0 = the main engine).
+    edit_target: usize,
+}
+
+/// The synth engine the editor exports address: the targeted SYNTH track's engine, else the main engine.
+unsafe fn tgt<'a>(ptr: *mut WasmHost) -> &'a mut BassSynthEngine {
+    let t = (*ptr).edit_target;
+    if t > 0 {
+        let tracks = &mut (*ptr).engine.session.tracks;
+        if let Some(e) = tracks.get_mut(t).filter(|x| x.used && x.inst == InstKind::Synth).and_then(|x| x.synth.as_deref_mut()) {
+            return e;
+        }
+        (*ptr).edit_target = 0;
+    }
+    &mut (*ptr).engine
+}
+
+/// Before an edit through the target: an extra engine's edit is an undo step and its patch is marked changed.
+unsafe fn edit_target_touch(ptr: *mut WasmHost) {
+    let t = (*ptr).edit_target;
+    if t > 0 {
+        let s = &mut (*ptr).engine.session;
+        s.checkpoint(4, (t as u32) * 8192 + 8191);
+        s.synth_edited(t);
+    }
 }
 
 #[no_mangle]
@@ -59,6 +84,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         session_state: vec![0.0; Session::STATE_LEN],
         session_doc: Vec::new(),
         inst_state: vec![0.0; INST_STATE_LEN],
+        edit_target: 0,
     });
     Box::into_raw(host)
 }
@@ -101,14 +127,14 @@ pub extern "C" fn engine_telemetry_len() -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn engine_refresh_telemetry(ptr: *mut WasmHost) {
     let host = &mut *ptr;
-    host.engine.eq.refresh_eq_curves();
-    host.engine.write_telemetry(&mut host.telemetry);
+    tgt(ptr).eq.refresh_eq_curves();
+    tgt(ptr).write_telemetry(&mut host.telemetry);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_band_curve_ptr(ptr: *mut WasmHost, band_idx: u32) -> *const f32 {
     let host = &mut *ptr;
-    host.engine.eq.write_band_curve(band_idx as usize, &mut host.band_curve);
+    tgt(ptr).eq.write_band_curve(band_idx as usize, &mut host.band_curve);
     host.band_curve.as_ptr()
 }
 
@@ -117,7 +143,7 @@ pub unsafe extern "C" fn engine_band_curve_ptr(ptr: *mut WasmHost, band_idx: u32
 #[no_mangle]
 pub unsafe extern "C" fn engine_filter_curve_ptr(ptr: *mut WasmHost, filter_idx: u32) -> *const f32 {
     let host = &mut *ptr;
-    let e = &host.engine;
+    let e = &*tgt(ptr);
     let f = (filter_idx as usize).min(1);
     let p = if f == 0 { &e.filter1_params } else { &e.filter2_params };
     bass_synth_dsp::filter::write_curve_db(p, &e.filter_extra[f], e.sample_rate, &mut host.filter_curve);
@@ -134,7 +160,7 @@ pub unsafe extern "C" fn engine_sc_curve_ptr(ptr: *mut WasmHost, module: u32) ->
 #[no_mangle]
 pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, frame: u32) -> *const f32 {
     let host = &mut *ptr;
-    host.engine.get_wavetable_preview(bank as usize, frame as usize, &mut host.wt_preview);
+    tgt(ptr).get_wavetable_preview(bank as usize, frame as usize, &mut host.wt_preview);
     host.wt_preview.as_ptr()
 }
 
@@ -142,7 +168,7 @@ pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, fr
 #[no_mangle]
 pub unsafe extern "C" fn engine_sample_view_ptr(ptr: *mut WasmHost, bank: u32, kind: u32) -> *const f32 {
     let host = &mut *ptr;
-    host.engine.sample_view(bank as usize, kind, &mut host.sample_view);
+    tgt(ptr).sample_view(bank as usize, kind, &mut host.sample_view);
     host.sample_view.as_ptr()
 }
 
@@ -167,9 +193,10 @@ pub unsafe extern "C" fn engine_analyze_ext_pcm(ptr: *mut WasmHost, len: usize) 
 /// Copy `len` samples from the ext PCM buffer into user sample `slot`.
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, len: usize, cycles: f32) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
     let n = len.min(USER_PCM_MAX);
-    host.engine.load_user_sample(slot as usize, &host.ext_pcm[..n], cycles);
+    tgt(ptr).load_user_sample(slot as usize, &host.ext_pcm[..n], cycles);
 }
 
 /// Longest user sample the PCM buffer can carry (the analyzer limit stays `engine_ext_pcm_max`).
@@ -181,30 +208,33 @@ pub extern "C" fn engine_user_pcm_max() -> usize {
 /// Build wavetable slot `slot` (0 = User, 1..3 = content table of OSC A/B/C) from 16 x 1024 samples.
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_wavetable_slot(ptr: *mut WasmHost, slot: u32) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
-    host.engine.load_user_wavetable_slot(slot as usize, &host.ext_pcm[..16 * 1024]);
+    tgt(ptr).load_user_wavetable_slot(slot as usize, &host.ext_pcm[..16 * 1024]);
 }
 
 /// Build the user wavetable bank from 16 x 1024 samples in the ext PCM buffer.
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_wavetable(ptr: *mut WasmHost) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
-    host.engine.load_user_wavetable(&host.ext_pcm[..16 * 1024]);
+    tgt(ptr).load_user_wavetable(&host.ext_pcm[..16 * 1024]);
 }
 
 /// Writes LFO `lfo`'s graph blob (on, grid x, grid y, n, then x/y/curve triples) to the ext PCM buffer; returns its length.
 #[no_mangle]
 pub unsafe extern "C" fn engine_get_lfo_graph(ptr: *mut WasmHost, lfo: u32) -> usize {
     let host = &mut *ptr;
-    host.engine.lfo_graph_blob(lfo as usize, &mut host.ext_pcm)
+    tgt(ptr).lfo_graph_blob(lfo as usize, &mut host.ext_pcm)
 }
 
 /// Reads a graph blob of `len` floats from the ext PCM buffer into LFO `lfo`. Returns 1 on success.
 #[no_mangle]
 pub unsafe extern "C" fn engine_set_lfo_graph(ptr: *mut WasmHost, lfo: u32, len: usize) -> u32 {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
     let n = len.min(EXT_PCM_MAX);
-    host.engine.set_lfo_graph_blob(lfo as usize, &host.ext_pcm[..n]) as u32
+    tgt(ptr).set_lfo_graph_blob(lfo as usize, &host.ext_pcm[..n]) as u32
 }
 
 #[no_mangle]
@@ -229,31 +259,34 @@ pub unsafe extern "C" fn engine_all_notes_off(ptr: *mut WasmHost) {
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_set_param(ptr: *mut WasmHost, id: u32, val: f32) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
-    host.engine.set_param(id, val);
+    tgt(ptr).set_param(id, val);
     if id >= 400 {
-        host.engine.write_telemetry(&mut host.telemetry);
+        tgt(ptr).write_telemetry(&mut host.telemetry);
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn engine_get_param(ptr: *const WasmHost, id: u32) -> f32 {
-    (*ptr).engine.get_param(id)
+pub unsafe extern "C" fn engine_get_param(ptr: *mut WasmHost, id: u32) -> f32 {
+    tgt(ptr).get_param(id)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
-    host.engine.apply_preset(index as usize);
-    host.engine.write_telemetry(&mut host.telemetry);
+    tgt(ptr).apply_preset(index as usize);
+    tgt(ptr).write_telemetry(&mut host.telemetry);
 }
 
 /// the reference synth's Init preset.
 #[no_mangle]
 pub unsafe extern "C" fn engine_init_patch(ptr: *mut WasmHost) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
-    host.engine.init_patch();
-    host.engine.write_telemetry(&mut host.telemetry);
+    tgt(ptr).init_patch();
+    tgt(ptr).write_telemetry(&mut host.telemetry);
 }
 
 /// MAutoDynamicEq Auto-EQ & Utility actions:
@@ -324,23 +357,24 @@ pub unsafe extern "C" fn engine_preset_info(ptr: *mut WasmHost, index: u32) -> u
 #[no_mangle]
 pub unsafe extern "C" fn engine_export_patch(ptr: *mut WasmHost) -> usize {
     let host = &mut *ptr;
-    let text = host.engine.export_patch();
+    let text = tgt(ptr).export_patch();
     write_text(host, &text)
 }
 
 /// Reads `len` bytes of patch text from the text buffer. Returns 1 on success.
 #[no_mangle]
 pub unsafe extern "C" fn engine_import_patch(ptr: *mut WasmHost, len: usize) -> u32 {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
     let n = len.min(TEXT_BUF_LEN);
     let ok = match core::str::from_utf8(&host.text[..n]) {
         Ok(text) => {
             let text = text.to_owned();
-            host.engine.import_patch(&text)
+            tgt(ptr).import_patch(&text)
         }
         Err(_) => false,
     };
-    host.engine.write_telemetry(&mut host.telemetry);
+    tgt(ptr).write_telemetry(&mut host.telemetry);
     ok as u32
 }
 
@@ -1866,7 +1900,8 @@ pub unsafe extern "C" fn engine_lfo_factory_points(ptr: *mut WasmHost, index: u3
 /// Loads factory LFO shape `index` into LFO `lfo`; flags bit 0 also applies its suggested synced rate. Returns 1 on success.
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_factory_load(ptr: *mut WasmHost, lfo: u32, index: u32, flags: u32) -> u32 {
-    (*ptr).engine.load_factory_lfo_shape(lfo as usize, index as usize, flags & 1 != 0) as u32
+    edit_target_touch(ptr);
+    tgt(ptr).load_factory_lfo_shape(lfo as usize, index as usize, flags & 1 != 0) as u32
 }
 
 #[no_mangle]
@@ -1883,9 +1918,10 @@ pub unsafe extern "C" fn engine_fx_preset_info(ptr: *mut WasmHost, index: u32) -
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_fx_preset_apply(ptr: *mut WasmHost, index: u32) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
-    host.engine.apply_fx_rack_preset(index as usize);
-    host.engine.write_telemetry(&mut host.telemetry);
+    tgt(ptr).apply_fx_rack_preset(index as usize);
+    tgt(ptr).write_telemetry(&mut host.telemetry);
 }
 
 #[no_mangle]
@@ -1903,9 +1939,10 @@ pub unsafe extern "C" fn engine_filter_preset_info(ptr: *mut WasmHost, index: u3
 /// Applies a factory filter preset to FILTER 1 (`filter` 0) or FILTER 2 (1).
 #[no_mangle]
 pub unsafe extern "C" fn engine_filter_preset_apply(ptr: *mut WasmHost, index: u32, filter: u32) {
+    edit_target_touch(ptr);
     let host = &mut *ptr;
-    host.engine.apply_filter_preset(index as usize, filter as usize);
-    host.engine.write_telemetry(&mut host.telemetry);
+    tgt(ptr).apply_filter_preset(index as usize, filter as usize);
+    tgt(ptr).write_telemetry(&mut host.telemetry);
 }
 
 // ---- session: undo groups, clip extras and note operations ----
@@ -2602,4 +2639,29 @@ pub unsafe extern "C" fn session_factory_clip_place(ptr: *mut WasmHost, index: u
 #[no_mangle]
 pub extern "C" fn session_factory_clip_is_drum(index: u32) -> u32 {
     Session::factory_clip_is_drum(index as usize) as u32
+}
+
+/// Points the synth editor exports at track `track`'s SYNTH (0 = main engine); 0 when the track
+/// holds no SYNTH (target unchanged).
+#[no_mangle]
+pub unsafe extern "C" fn engine_edit_target(ptr: *mut WasmHost, track: u32) -> u32 {
+    let t = track as usize;
+    if t == 0 {
+        (*ptr).edit_target = 0;
+    } else {
+        let ok = (&(*ptr).engine.session.tracks).get(t).is_some_and(|x| x.used && x.inst == InstKind::Synth && x.synth.is_some());
+        if !ok {
+            return 0;
+        }
+        (*ptr).edit_target = t;
+    }
+    let host = &mut *ptr;
+    tgt(ptr).write_telemetry(&mut host.telemetry);
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_edit_target_get(ptr: *mut WasmHost) -> u32 {
+    let _ = tgt(ptr);
+    (*ptr).edit_target as u32
 }
