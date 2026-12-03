@@ -331,3 +331,44 @@ pub unsafe extern "C" fn engine_import_patch(ptr: *mut WasmHost, len: usize) -> 
     host.engine.write_telemetry(&mut host.telemetry);
     ok as u32
 }
+
+#[no_mangle]
+pub extern "C" fn engine_factory_clip_count() -> usize {
+    bass_synth_dsp::factory_clips::CLIP_COUNT
+}
+
+/// Writes "name\ncategory\nkey scale\nlength\nbpm range\nnote count" into the text buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_clip_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let text = bass_synth_dsp::factory_clips::clip_info(index as usize).unwrap_or_default();
+    write_text(&mut *ptr, &text)
+}
+
+/// Loads factory clip `index` into the current clip slot, transposed by `transpose` semitones. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_clip_load(ptr: *mut WasmHost, index: u32, transpose: i32) -> u32 {
+    let host = &mut *ptr;
+    let ok = host.engine.load_factory_clip(index as usize, transpose);
+    host.engine.write_telemetry(&mut host.telemetry);
+    ok as u32
+}
+
+#[no_mangle]
+pub extern "C" fn engine_factory_arp_count() -> usize {
+    bass_synth_dsp::factory_arps::ARP_COUNT
+}
+
+/// Writes "name\ncategory\nsummary" into the text buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_arp_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let text = bass_synth_dsp::factory_arps::arp_info(index as usize).unwrap_or_default();
+    write_text(&mut *ptr, &text)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_arp_load(ptr: *mut WasmHost, index: u32) -> u32 {
+    let host = &mut *ptr;
+    let ok = host.engine.load_factory_arp(index as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
+    ok as u32
+}

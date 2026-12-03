@@ -1351,6 +1351,9 @@ export const PARAM_META = (function buildParamMeta() {
   def(1938, 'Clip Velo Trig', 0, 1, 0, 1, '', false, 'bool');
   def(1939, 'Clip Note Gate', 0, 1, 1, 1, '', false, 'bool');
   for (let n = 0; n < 60; n++) def(1940 + n, `Clip Note ${n + 1}`, 0, 16777216, 0, 1, '', false, 'int');
+  def(3500, 'Arp Lane On', 0, 1, 0, 1, '', false, 'bool');
+  def(3501, 'Arp Lane Length', 1, 32, 16, 1, '', false, 'int');
+  for (let n = 0; n < 32; n++) def(3504 + n, `Arp Lane Step ${n + 1}`, 0, 262143, 0, 1, '', false, 'int');
 
   // Clip sequencer
   for (let st = 0; st < 32; st++) {

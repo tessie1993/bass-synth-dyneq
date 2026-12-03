@@ -53,6 +53,7 @@ import {
 import { encodeWav, encodeMidiClip } from './audio-engine.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountSeqUi } from './ui-seq.js';
+import { mountLibrary } from './ui-library.js';
 import { buildFilterPanel, buildMixPage, buildMatrixPage } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
 
@@ -2701,6 +2702,7 @@ export function mountSynthUi(container, engine) {
 
   // --- ARP + CLIP (the reference synth modules) ---
   const seqUi = mountSeqUi(pageRow, engine, { mountParamKnob });
+  mountLibrary(seqUi, engine);
 
   // ==========================================================
   // ROW 3: FX RACK + LIVE OSCILLOSCOPE + 12-SLOT MOD MATRIX

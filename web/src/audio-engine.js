@@ -989,6 +989,40 @@ export class BassSynthAudioEngine {
     this._emit('refresh');
   }
 
+  factoryList(kind) {
+    const ex = this._shadowExports;
+    const pre = kind === 'arp' ? 'engine_factory_arp_' : 'engine_factory_clip_';
+    if (!ex || !this._shadowPtr || typeof ex[pre + 'count'] !== 'function') return [];
+    const out = [];
+    const n = ex[pre + 'count']();
+    for (let i = 0; i < n; i++) {
+      const len = ex[pre + 'info'](this._shadowPtr, i);
+      const f = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this._shadowPtr), len).slice()).split('\n');
+      out.push(kind === 'arp'
+        ? { index: i, name: f[0], category: f[1], info: f[2] || '' }
+        : { index: i, name: f[0], category: f[1], key: f[2] || '', len16: Number(f[3]) || 16, bpm: f[4] || '', notes: Number(f[5]) || 0 });
+    }
+    return out;
+  }
+
+  loadFactory(kind, index, transpose = 0) {
+    const ex = this._shadowExports;
+    const fn = kind === 'arp' ? 'engine_factory_arp_load' : 'engine_factory_clip_load';
+    if (!ex || !this._shadowPtr || typeof ex[fn] !== 'function') return false;
+    this.pushUndo();
+    const idx = Number(index) >>> 0;
+    const tr = Number(transpose) | 0;
+    const ok = kind === 'arp' ? ex[fn](this._shadowPtr, idx) : ex[fn](this._shadowPtr, idx, tr);
+    if (!ok) return false;
+    this._syncParamsFromShadow();
+    this._refreshShadowTelemetry();
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'factoryLoad', kind: kind === 'arp' ? 'arp' : 'clip', index: idx, transpose: tr });
+    }
+    this._emit('refresh');
+    return true;
+  }
+
   getTelemetry() {
     return this._telemetry;
   }
