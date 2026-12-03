@@ -31,6 +31,7 @@ pub struct WasmHost {
     text: Vec<u8>,
     filter_curve: Vec<f32>,
     session_state: Vec<f32>,
+    session_doc: Vec<u8>,
 }
 
 #[no_mangle]
@@ -50,6 +51,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         text: vec![0; TEXT_BUF_LEN],
         filter_curve: vec![0.0; FILTER_CURVE_LEN],
         session_state: vec![0.0; Session::STATE_LEN],
+        session_doc: Vec::new(),
     });
     Box::into_raw(host)
 }
@@ -598,11 +600,13 @@ pub unsafe extern "C" fn session_fx_clear(ptr: *mut WasmHost, chain: u32) -> u32
 
 #[no_mangle]
 pub unsafe extern "C" fn session_midi_clip_new(ptr: *mut WasmHost, length: f64, looped: u32) -> i32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     (*ptr).engine.session.new_midi_clip(length, looped != 0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn session_midi_clip_set(ptr: *mut WasmHost, clip: u32, length: f64, looped: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(10, clip);
     let Some(c) = (*ptr).engine.session.midi_clip_mut(clip as usize) else { return 0 };
     if !length.is_finite() {
         return 0;
@@ -616,6 +620,7 @@ pub unsafe extern "C" fn session_midi_clip_set(ptr: *mut WasmHost, clip: u32, le
 /// start tick, length ticks, pitch, velocity 0..1, mute. Returns the notes kept.
 #[no_mangle]
 pub unsafe extern "C" fn session_midi_clip_write_notes(ptr: *mut WasmHost, clip: u32, count: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     let host = &mut *ptr;
     let n = (count as usize * 5).min(USER_PCM_MAX) / 5 * 5;
     let Some(c) = host.engine.session.midi_clip_mut(clip as usize) else { return 0 };
@@ -626,12 +631,14 @@ pub unsafe extern "C" fn session_midi_clip_write_notes(ptr: *mut WasmHost, clip:
 /// kind 0 MIDI, 1 audio. Placements of the clip are removed too.
 #[no_mangle]
 pub unsafe extern "C" fn session_clip_free(ptr: *mut WasmHost, kind: u32, clip: u32) {
+    (*ptr).engine.session.checkpoint(0, 0);
     let c = if kind == 0 { ClipRef::Midi(clip) } else { ClipRef::Audio(clip) };
     (*ptr).engine.session.free_clip(c);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn session_audio_clip_new(ptr: *mut WasmHost, sample: u32) -> i32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     (*ptr).engine.session.new_audio_clip(sample as i32)
 }
 
@@ -641,6 +648,7 @@ pub unsafe extern "C" fn session_audio_clip_new(ptr: *mut WasmHost, sample: u32)
 /// 13 gap loop-back, 14 slice fade s, 15 clip start beat, 16 clip end beat.
 #[no_mangle]
 pub unsafe extern "C" fn session_audio_clip_set(ptr: *mut WasmHost, clip: u32, field: u32, val: f64) -> u32 {
+    (*ptr).engine.session.checkpoint(7, clip * 32 + field);
     let e = &mut (*ptr).engine;
     if !val.is_finite() {
         return 0;
@@ -716,6 +724,7 @@ pub unsafe extern "C" fn session_audio_clip_get(ptr: *mut WasmHost, clip: u32, f
 /// Replaces warp markers with `count` (sample frame, beat) pairs from the ext PCM buffer; returns markers kept.
 #[no_mangle]
 pub unsafe extern "C" fn session_audio_clip_set_markers(ptr: *mut WasmHost, clip: u32, count: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     let host = &mut *ptr;
     let n = (count as usize * 2).min(USER_PCM_MAX) / 2 * 2;
     let Some(c) = host.engine.session.audio_clip_mut(clip as usize) else { return 0 };
@@ -738,6 +747,9 @@ pub unsafe extern "C" fn session_audio_clip_get_markers(ptr: *mut WasmHost, clip
 /// 3 reset markers to the current tempo, 4 write slice start beats to the ext PCM buffer (returns the count).
 #[no_mangle]
 pub unsafe extern "C" fn session_audio_clip_action(ptr: *mut WasmHost, clip: u32, action: u32) -> u32 {
+    if action != 4 {
+        (*ptr).engine.session.checkpoint(0, 0);
+    }
     let host = &mut *ptr;
     let bpm = host.engine.bpm as f64;
     let s = &mut host.engine.session;
@@ -771,28 +783,33 @@ pub unsafe extern "C" fn session_audio_clip_action(ptr: *mut WasmHost, clip: u32
 /// Returns the placement id or -1.
 #[no_mangle]
 pub unsafe extern "C" fn session_place(ptr: *mut WasmHost, track: u32, kind: u32, clip: u32, start: f64, length: f64, offset: f64, looped: u32) -> i32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     let c = if kind == 0 { ClipRef::Midi(clip) } else { ClipRef::Audio(clip) };
     (*ptr).engine.session.add_placement(track as usize, c, start, length, offset, looped != 0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn session_place_move(ptr: *mut WasmHost, id: u32, track: u32, start: f64) -> u32 {
+    (*ptr).engine.session.checkpoint(5, id);
     (*ptr).engine.session.move_placement(id, track as usize, start) as u32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn session_place_trim(ptr: *mut WasmHost, id: u32, start: f64, length: f64, offset: f64, looped: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(6, id);
     (*ptr).engine.session.trim_placement(id, start, length, offset, looped != 0) as u32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn session_place_remove(ptr: *mut WasmHost, id: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     (*ptr).engine.session.remove_placement(id) as u32
 }
 
 /// 0 pads, 1 keyed.
 #[no_mangle]
 pub unsafe extern "C" fn session_sampler_mode(ptr: *mut WasmHost, track: u32, keyed: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     let Some(t) = (*ptr).engine.session.track_mut(track as usize) else { return 0 };
     if t.kind != TrackKind::Sampler {
         return 0;
@@ -805,6 +822,7 @@ pub unsafe extern "C" fn session_sampler_mode(ptr: *mut WasmHost, track: u32, ke
 /// Pad 0..15 (note 36 + pad). field 0 sample, 1 gain, 2 pan, 3 pitch st, 4 start 0..1, 5 end 0..1, 6 reverse, 7 choke group 0..15.
 #[no_mangle]
 pub unsafe extern "C" fn session_sampler_pad_set(ptr: *mut WasmHost, track: u32, pad: u32, field: u32, val: f32) -> u32 {
+    (*ptr).engine.session.checkpoint(8, track * 256 + pad * 16 + field);
     let Some(t) = (*ptr).engine.session.track_mut(track as usize) else { return 0 };
     let Some(p) = t.sampler.pads.get_mut(pad as usize) else { return 0 };
     if !val.is_finite() {
@@ -828,6 +846,7 @@ pub unsafe extern "C" fn session_sampler_pad_set(ptr: *mut WasmHost, track: u32,
 /// 7 sustain 0..1, 8 release s, 9 low-pass cutoff Hz, 10 resonance 0..1, 11 gain, 12 pan, 13 reverse.
 #[no_mangle]
 pub unsafe extern "C" fn session_sampler_keyed_set(ptr: *mut WasmHost, track: u32, field: u32, val: f32) -> u32 {
+    (*ptr).engine.session.checkpoint(9, track * 32 + field);
     let Some(t) = (*ptr).engine.session.track_mut(track as usize) else { return 0 };
     let k = &mut t.sampler.keyed;
     if !val.is_finite() {
@@ -893,6 +912,7 @@ pub unsafe extern "C" fn session_seek(ptr: *mut WasmHost, tick: f64) {
 
 #[no_mangle]
 pub unsafe extern "C" fn session_loop(ptr: *mut WasmHost, on: u32, start: f64, end: f64) {
+    (*ptr).engine.session.checkpoint(12, 0);
     (*ptr).engine.session.set_loop(on != 0, start, end);
 }
 
@@ -930,6 +950,107 @@ pub unsafe extern "C" fn session_state_ptr(ptr: *mut WasmHost) -> *const f32 {
 #[no_mangle]
 pub extern "C" fn session_state_len() -> usize {
     Session::STATE_LEN
+}
+
+/// Undoes the newest session edit; returns its command id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_undo(ptr: *mut WasmHost) -> f64 {
+    (*ptr).engine.session.undo() as f64
+}
+
+/// Redoes the newest undone edit; returns its command id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_redo(ptr: *mut WasmHost) -> f64 {
+    (*ptr).engine.session.redo() as f64
+}
+
+/// which 0: undo steps available, 1: redo steps available, 2: command id of the newest undo step.
+#[no_mangle]
+pub unsafe extern "C" fn session_undo_info(ptr: *mut WasmHost, which: u32) -> u32 {
+    let s = &(*ptr).engine.session;
+    let (u, r) = s.undo_depth();
+    match which {
+        0 => u as u32,
+        1 => r as u32,
+        2 => s.last_command(),
+        _ => 0,
+    }
+}
+
+/// Serialises the session into the document buffer; returns its byte length (`session_doc_ptr`).
+#[no_mangle]
+pub unsafe extern "C" fn session_save(ptr: *mut WasmHost) -> usize {
+    let host = &mut *ptr;
+    host.session_doc = host.engine.session.save();
+    host.session_doc.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_doc_ptr(ptr: *mut WasmHost) -> *mut u8 {
+    (*ptr).session_doc.as_mut_ptr()
+}
+
+/// Makes the document buffer `len` bytes long (for a load) and returns its address.
+#[no_mangle]
+pub unsafe extern "C" fn session_doc_reserve(ptr: *mut WasmHost, len: usize) -> *mut u8 {
+    let host = &mut *ptr;
+    host.session_doc.resize(len.min(1 << 28), 0);
+    host.session_doc.as_mut_ptr()
+}
+
+/// Loads the document in the document buffer (`len` bytes); the sample pool is kept. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn session_load(ptr: *mut WasmHost, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(host.session_doc.len());
+    let doc = core::mem::take(&mut host.session_doc);
+    let ok = host.engine.session.load(&doc[..n]);
+    host.session_doc = doc;
+    ok as u32
+}
+
+/// Samples the document in the buffer refers to, as 8 floats each in the ext PCM buffer: id, frames,
+/// channels, rate, then the 64-bit content hash as four 16-bit parts, highest first. Returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_doc_samples(ptr: *mut WasmHost, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(host.session_doc.len());
+    let Some(refs) = Session::doc_samples(&host.session_doc[..n]) else { return 0 };
+    for (i, r) in refs.iter().enumerate() {
+        let o = &mut host.ext_pcm[i * 8..i * 8 + 8];
+        let h = |k: u32| ((r.hash >> (16 * k)) & 0xFFFF) as f32;
+        o.copy_from_slice(&[r.id as f32, r.frames as f32, r.channels as f32, r.rate, h(3), h(2), h(1), h(0)]);
+    }
+    refs.len() as u32
+}
+
+/// Writes the name of document sample `index` (from `session_doc_samples`) to the text buffer.
+#[no_mangle]
+pub unsafe extern "C" fn session_doc_sample_name(ptr: *mut WasmHost, len: usize, index: u32) -> usize {
+    let host = &mut *ptr;
+    let n = len.min(host.session_doc.len());
+    let Some(refs) = Session::doc_samples(&host.session_doc[..n]) else { return 0 };
+    let Some(r) = refs.get(index as usize) else { return 0 };
+    let name = r.name.clone();
+    write_text(host, &name)
+}
+
+/// Names pool sample `id` from `len` bytes of the text buffer.
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_name(ptr: *mut WasmHost, id: u32, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(TEXT_BUF_LEN);
+    let Ok(name) = core::str::from_utf8(&host.text[..n]) else { return 0 };
+    let name = name.to_owned();
+    host.engine.session.pool.set_name(id as usize, &name) as u32
+}
+
+/// Content hash of pool sample `id`: high 32 bits when `high` is 1, else low 32 bits.
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_hash(ptr: *mut WasmHost, id: u32, high: u32) -> u32 {
+    let Some(s) = (*ptr).engine.session.pool.get(id as i32) else { return 0 };
+    let h = bass_synth_dsp::session::store::sample_hash(s);
+    if high != 0 { (h >> 32) as u32 } else { h as u32 }
 }
 
 #[no_mangle]
