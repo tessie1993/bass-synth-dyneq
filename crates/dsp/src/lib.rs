@@ -5,6 +5,7 @@
 
 pub mod arp;
 pub mod clip;
+pub mod miditools;
 pub mod dynamic_eq;
 pub mod filter;
 pub mod fx;
