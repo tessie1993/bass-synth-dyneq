@@ -5,6 +5,7 @@ import { mountTimeline } from './ui-timeline.js';
 import {
   PARAM_ID,
   PARAM_META,
+  MIX_PARAM,
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
@@ -55,6 +56,7 @@ import {
   createKnob,
 } from './params.js';
 import { encodeWav, encodeMidiClip } from './audio-engine.js';
+import { buildFilterPanel, buildMixPage, buildMatrixPage } from './ui-pages.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -221,6 +223,7 @@ export function mountSynthUi(container, engine) {
     engine.setParam(matrixParam(s, 6), 0, false);
     engine.setParam(matrixParam(s, 7), 0, false);
     engine.setParam(PARAM_ID.MOD_SLOT_OUTPUT_BASE + s, 1, false);
+    engine.setParam(MIX_PARAM.AUX_CURVE + s, 0, false);
   }
 
   function getMapDepth(src, destId) {
@@ -683,25 +686,28 @@ export function mountSynthUi(container, engine) {
   // Mobile Sub-Tab Strip
   const subTabBar = document.createElement('div');
   subTabBar.className = 'synth-subtabs';
+  subTabBar.setAttribute('role', 'tablist');
+  // Serum 2's five page tabs first, then the pages Serum keeps on screen below them (or does not have)
   const subTabs = [
     { id: 'osc', label: 'OSC' },
     { id: 'mix', label: 'MIX' },
     { id: 'fx', label: 'FX' },
     { id: 'matrix', label: 'MATRIX' },
     { id: 'global', label: 'GLOBAL' },
-    { id: 'seq', label: 'ARP / CLIP' },
-    { id: 'mod', label: 'ENV / LFO' },
-    { id: 'eq', label: 'DYN EQ' },
-    { id: 'rec', label: 'REC' },
+    { id: 'mod', label: 'ENV / LFO', extra: true },
+    { id: 'seq', label: 'ARP / CLIP', extra: true },
+    { id: 'eq', label: 'DYN EQ', extra: true },
+    { id: 'rec', label: 'REC', extra: true },
   ];
   const subTabBtns = {};
   for (let i = 0; i < subTabs.length; i++) {
     const t = subTabs[i];
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'synth-subtab-btn' + (t.id === 'osc' ? ' is-active' : '');
+    b.className = 'synth-subtab-btn' + (t.extra ? ' is-extra' : '') + (t.id === 'osc' ? ' is-active' : '');
     b.textContent = t.label;
     b.dataset.tab = t.id;
+    b.setAttribute('role', 'tab');
     b.addEventListener('click', () => setSubTab(t.id));
     subTabBar.appendChild(b);
     subTabBtns[t.id] = b;
@@ -715,6 +721,17 @@ export function mountSynthUi(container, engine) {
   mapLabel.className = 's2-map-label';
   mapLabel.textContent = 'MAP';
   mapBar.appendChild(mapLabel);
+  // Phones: the source chips fold away behind this button so pages start right under the tabs
+  const mapFold = document.createElement('button');
+  mapFold.type = 'button';
+  mapFold.className = 's2-toggle s2-map-fold';
+  mapFold.setAttribute('aria-expanded', 'false');
+  mapFold.addEventListener('click', () => {
+    const open = !mapBar.classList.contains('is-open');
+    mapBar.classList.toggle('is-open', open);
+    mapFold.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  mapBar.appendChild(mapFold);
   const mapChips = document.createElement('div');
   mapChips.className = 's2-map-chips';
   for (let oi = 0; oi < MOD_SOURCE_ORDER.length; oi++) {
@@ -727,7 +744,13 @@ export function mountSynthUi(container, engine) {
     c.setAttribute('aria-label', `Map ${MOD_SOURCE_NAMES[src]} to knobs`);
     c.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
     bindLongPress(c, src);
-    c.addEventListener('click', () => armSource(src));
+    c.addEventListener('click', () => {
+      armSource(src);
+      if (armedSource) {
+        mapBar.classList.remove('is-open');
+        mapFold.setAttribute('aria-expanded', 'false');
+      }
+    });
     c.title = `Tap to arm ${MOD_SOURCE_NAMES[src]}, or drag it onto a knob`;
     armListeners.push(() => {
       c.setAttribute('aria-pressed', armedSource === src ? 'true' : 'false');
@@ -751,6 +774,7 @@ export function mountSynthUi(container, engine) {
       ? `${MOD_SOURCE_NAMES[armedSource]}: drag a knob to set depth, double-tap to remove`
       : 'Drag a source onto a knob, or tap one and drag knobs. Long-press a knob for its menu.';
     mapDone.style.display = armedSource ? '' : 'none';
+    mapFold.textContent = armedSource ? MOD_SOURCE_NAMES[armedSource].toUpperCase() : 'MOD SOURCES';
   }
   armListeners.push(syncMapBar);
   syncMapBar();
@@ -758,22 +782,30 @@ export function mountSynthUi(container, engine) {
   function markTab(id) {
     Object.keys(subTabBtns).forEach((k) => {
       subTabBtns[k].classList.toggle('is-active', k === id);
-      subTabBtns[k].setAttribute('aria-pressed', k === id ? 'true' : 'false');
+      subTabBtns[k].setAttribute('aria-selected', k === id ? 'true' : 'false');
     });
   }
 
-  function setSubTab(tab) {
-    const valid = subTabBtns[tab] ? tab : 'osc';
+  function currentTab() {
     const app = window.__BASS_SYNTH_APP__;
+    return app && app.getView && app.getView() === 'eq' ? 'eq' : root.dataset.subtab;
+  }
+
+  function setSubTab(tab, fromHistory) {
+    let valid = subTabBtns[tab] ? tab : 'osc';
+    // Wide layouts keep ENV / LFO on screen under every page and have no tab for it
+    if (valid === 'mod' && subTabBar.isConnected && getComputedStyle(subTabBtns.mod).display === 'none') valid = 'osc';
+    const app = window.__BASS_SYNTH_APP__;
+    const changed = valid !== currentTab();
     if (valid === 'eq') {
       if (app && app.setView) app.setView('eq');
       markTab('eq');
-      return;
+    } else {
+      root.dataset.subtab = valid;
+      markTab(valid);
+      if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
     }
-    root.dataset.subtab = valid;
-    markTab(valid);
-    if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
-    if (app && app.onNavPage) app.onNavPage();
+    if (app && app.onNavPage) app.onNavPage(valid, changed, !!fromHistory);
   }
 
   function onViewChange(view) {
@@ -1345,209 +1377,32 @@ export function mountSynthUi(container, engine) {
   noiseCard.appendChild(noiseBody);
   upperRow.appendChild(noiseCard);
 
-  // --- DUAL FILTER 1 & 2 PANEL ---
-  const filterCard = document.createElement('section');
-  filterCard.className = 's2-panel s2-filter-panel';
-  filterCard.dataset.section = 'osc';
-
-  let activeFilterIdx = 0; // 0 = Filter 1, 1 = Filter 2
-
-  const fltHead = document.createElement('div');
-  fltHead.className = 's2-panel-head';
-  const f1TabBtn = document.createElement('button');
-  f1TabBtn.type = 'button';
-  f1TabBtn.className = 's2-flt-tab is-active';
-  f1TabBtn.textContent = 'FILTER 1';
-  const f2TabBtn = document.createElement('button');
-  f2TabBtn.type = 'button';
-  f2TabBtn.className = 's2-flt-tab';
-  f2TabBtn.textContent = 'FILTER 2';
-
-  fltHead.appendChild(makeLedButton(PARAM_ID.FILTER1_ENABLED, 'Enable Filter 1'));
-  fltHead.appendChild(f1TabBtn);
-  fltHead.appendChild(makeLedButton(PARAM_ID.FILTER2_ENABLED, 'Enable Filter 2'));
-  fltHead.appendChild(f2TabBtn);
-  fltHead.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'F1→F2', 'is-cyan'));
-  filterCard.appendChild(fltHead);
-
-  // Interactive XY Cutoff/Res Graph
-  const fltCanvas = document.createElement('canvas');
-  fltCanvas.width = 260;
-  fltCanvas.height = 104;
-  fltCanvas.className = 's2-flt-canvas';
-  fltCanvas.style.touchAction = 'none';
-  filterCard.appendChild(fltCanvas);
-
-  const fltPanes = [];
-  for (let f = 0; f < 2; f++) {
-    const base = 180 + f * 10;
-    const pane = document.createElement('div');
-    pane.className = 's2-flt-pane' + (f === 0 ? ' is-active' : '');
-    pane.appendChild(makeSelect(base + 1, FILTER_TYPE_NAMES, 's2-full-sel'));
-
-    const fltKnobs = document.createElement('div');
-    fltKnobs.className = 's2-knob-grid';
-    mountParamKnob(fltKnobs, base + 2, { label: 'CUTOFF', size: 46, color: '#2ba6e1' });
-    mountParamKnob(fltKnobs, base + 3, { label: 'RES', size: 42, color: '#2ba6e1' });
-    mountParamKnob(fltKnobs, base + 4, { label: 'DRIVE', size: 40, color: '#2ba6e1' });
-    mountParamKnob(fltKnobs, base + 5, { label: 'FAT', size: 40, color: '#2ba6e1' });
-    mountParamKnob(fltKnobs, base + 6, { label: 'MIX', size: 40, color: '#2ba6e1' });
-    mountParamKnob(fltKnobs, base + 7, { label: 'KEYTRK', size: 40, color: '#2ba6e1' });
-    pane.appendChild(fltKnobs);
-    filterCard.appendChild(pane);
-    fltPanes.push(pane);
-  }
-
-  const drawFilterCanvas = () => {
-    const ctx = fltCanvas.getContext('2d');
-    if (!ctx) return;
-    const w = fltCanvas.width;
-    const h = fltCanvas.height;
-    ctx.fillStyle = '#1b2229';
-    ctx.fillRect(0, 0, w, h);
-
-    // Grid
-    ctx.strokeStyle = 'rgba(139, 202, 243, 0.12)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, h * 0.5);
-    ctx.lineTo(w, h * 0.5);
-    for (let x = 0.2; x < 1; x += 0.2) {
-      ctx.moveTo(w * x, 0);
-      ctx.lineTo(w * x, h);
-    }
-    ctx.stroke();
-
-    const base = 180 + activeFilterIdx * 10;
-    const enabled = engine.getParam(base + 0) >= 0.5;
-    const kind = Math.round(engine.getParam(base + 1));
-    const cutoff = engine.getParam(base + 2);
-    const res = engine.getParam(base + 3);
-    const mix = engine.getParam(base + 6);
-    const cxNorm = freqToNorm(cutoff);
-
-    ctx.beginPath();
-    for (let i = 0; i < w; i++) {
-      const t = i / (w - 1);
-      const hz = normToFreq(t);
-      const ratio = hz / Math.max(20, cutoff);
-      let respDb = 0;
-
-      if (kind <= 3) {
-        // LP 12 / 24
-        const order = kind === 1 || kind === 3 ? 4 : 2;
-        const lp = 1 / Math.sqrt(1 + Math.pow(ratio, order * 2));
-        const peak = res * 18 * Math.exp(-Math.pow((t - cxNorm) * 18, 2));
-        respDb = 20 * Math.log10(Math.max(0.01, lp)) + peak;
-      } else if (kind === 4) {
-        // HP 12
-        const hp = (ratio * ratio) / Math.sqrt(1 + Math.pow(ratio, 4));
-        const peak = res * 16 * Math.exp(-Math.pow((t - cxNorm) * 18, 2));
-        respDb = 20 * Math.log10(Math.max(0.01, hp)) + peak;
-      } else if (kind === 5) {
-        // BP 12
-        const dist = Math.abs(t - cxNorm) * (5 + res * 14);
-        respDb = -18 * Math.min(1.6, dist * dist) + res * 8;
-      } else if (kind === 6) {
-        // Notch
-        const dist = Math.abs(t - cxNorm) * (10 + res * 16);
-        respDb = -24 * Math.exp(-dist * dist);
-      } else if (kind === 7) {
-        // Peak
-        const dist = (t - cxNorm) * (7 + res * 12);
-        respDb = (6 + res * 14) * Math.exp(-dist * dist);
-      } else if (kind === 8 || kind === 9) {
-        // Comb +/-
-        const combs = Math.cos(ratio * Math.PI * (kind === 8 ? 2 : 1.5));
-        respDb = combs * (4 + res * 12);
-      } else if (kind === 10) {
-        // Phaser
-        respDb = -14 * Math.pow(Math.sin(t * 14 + cxNorm * 6), 4) * (0.4 + res);
-      } else {
-        // Formant
-        const f1 = Math.exp(-Math.pow((t - cxNorm) * 14, 2));
-        const f2 = Math.exp(-Math.pow((t - Math.min(0.95, cxNorm + 0.18)) * 16, 2));
-        respDb = -8 + (12 + res * 10) * (f1 + 0.7 * f2);
-      }
-
-      respDb *= mix;
-      const y = h * 0.5 - (Math.max(-24, Math.min(20, respDb)) / 24) * (h * 0.4);
-      if (i === 0) ctx.moveTo(i, y);
-      else ctx.lineTo(i, y);
-    }
-
-    ctx.strokeStyle = enabled ? '#2ba6e1' : 'rgba(138, 155, 168, 0.4)';
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-
-    // Fill under curve
-    ctx.lineTo(w, h);
-    ctx.lineTo(0, h);
-    ctx.closePath();
-    ctx.fillStyle = enabled ? 'rgba(43, 166, 225, 0.16)' : 'rgba(138, 155, 168, 0.06)';
-    ctx.fill();
-
-    // Draggable XY handle
-    const hx = cxNorm * w;
-    const hy = h - (res / 0.98) * (h - 16) - 8;
-    ctx.beginPath();
-    ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#eefdff';
-    ctx.fill();
-    ctx.strokeStyle = '#2ba6e1';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+  // --- FILTER PANEL, MIX PAGE, MATRIX PAGE (ui-pages.js) ---
+  let bulkSync = false;
+  const pageCtx = {
+    engine,
+    registerSync,
+    makeSelect,
+    makeToggle,
+    makeLedButton,
+    mountParamKnob,
+    openKnobMenu,
+    typeParamValue,
+    clearSlot,
+    getMapDepth,
+    setMapDepth,
+    syncSourceBadges,
+    showToast: showMapToast,
+    getArmed: () => armedSource,
+    isBulkSync: () => bulkSync,
+    registerKnob: (id, inst) => {
+      if (!knobRegistry.has(id)) knobRegistry.set(id, []);
+      knobRegistry.get(id).push(inst);
+    },
   };
-
-  const setActiveFilter = (idx) => {
-    activeFilterIdx = idx;
-    f1TabBtn.classList.toggle('is-active', idx === 0);
-    f2TabBtn.classList.toggle('is-active', idx === 1);
-    fltPanes[0].classList.toggle('is-active', idx === 0);
-    fltPanes[1].classList.toggle('is-active', idx === 1);
-    drawFilterCanvas();
-  };
-  f1TabBtn.addEventListener('click', () => setActiveFilter(0));
-  f2TabBtn.addEventListener('click', () => setActiveFilter(1));
-
-  // Filter XY Pointer Drag
-  let fltDrag = false;
-  const updateFilterFromPointer = (e) => {
-    const rect = fltCanvas.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1)));
-    const ny = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / (rect.height || 1)));
-    const base = 180 + activeFilterIdx * 10;
-    engine.setParam(base + 2, normToFreq(nx), false);
-    engine.setParam(base + 3, ny * 0.98, false);
-  };
-  fltCanvas.addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    fltDrag = true;
-    engine.pushUndo();
-    try {
-      fltCanvas.setPointerCapture(e.pointerId);
-    } catch (_) {}
-    updateFilterFromPointer(e);
-  });
-  fltCanvas.addEventListener('pointermove', (e) => {
-    if (fltDrag) updateFilterFromPointer(e);
-  });
-  const endFltDrag = (e) => {
-    if (!fltDrag) return;
-    fltDrag = false;
-    try {
-      fltCanvas.releasePointerCapture(e.pointerId);
-    } catch (_) {}
-  };
-  fltCanvas.addEventListener('pointerup', endFltDrag);
-  fltCanvas.addEventListener('pointercancel', endFltDrag);
-
-  for (let i = 0; i <= 7; i++) {
-    registerSync(180 + i, drawFilterCanvas);
-    registerSync(190 + i, drawFilterCanvas);
-  }
-  upperRow.appendChild(filterCard);
-  drawFilterCanvas();
+  const filterPanel = buildFilterPanel(pageCtx);
+  const drawFilterCanvas = filterPanel.draw;
+  upperRow.appendChild(filterPanel.el);
 
   // ==========================================================
   // ROW 2: MODULATION ENGINE (MACROS 1-4 + ENV 1-3 + LFO 1-4)
@@ -2750,91 +2605,8 @@ export function mountSynthUi(container, engine) {
     return inst;
   }
 
-  const mixCard = document.createElement('section');
-  mixCard.className = 's2-panel s2-mix-panel';
-  mixCard.dataset.section = 'mix';
-  mixCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">MIXER</span></div>';
-  const mixGrid = document.createElement('div');
-  mixGrid.className = 's2-mix-grid';
-  const mixSrcCol = document.createElement('div');
-  mixSrcCol.className = 's2-mix-col s2-mix-col-src';
-  const mixOutCol = document.createElement('div');
-  mixOutCol.className = 's2-mix-col s2-mix-col-out';
-  mixGrid.appendChild(mixSrcCol);
-  mixGrid.appendChild(mixOutCol);
-  // One horizontal channel row: header (click to enable) | faders | routing
-  const mixRow = (col, name, enableId, cls) => {
-    const strip = document.createElement('div');
-    strip.className = cls || 's2-mix-strip';
-    const head = document.createElement('div');
-    head.className = 's2-mix-head';
-    const lbl = document.createElement('span');
-    lbl.textContent = name;
-    if (enableId != null) {
-      const led = makeLedButton(enableId, `Enable ${name}`);
-      head.appendChild(led);
-      head.classList.add('is-clickable');
-      head.addEventListener('click', (e) => {
-        if (e.target !== led) led.click();
-      });
-      const syncOff = () => strip.classList.toggle('is-off', engine.getParam(enableId) < 0.5);
-      registerSync(enableId, syncOff);
-      syncOff();
-    }
-    head.appendChild(lbl);
-    strip.appendChild(head);
-    const faders = document.createElement('div');
-    faders.className = 's2-mix-faders';
-    strip.appendChild(faders);
-    const tail = document.createElement('div');
-    tail.className = 's2-mix-tail';
-    strip.appendChild(tail);
-    col.appendChild(strip);
-    return { strip, faders, tail };
-  };
-  const mixRoute = (id, name) => {
-    const sel = makeSelect(id, OSC_ROUTE_NAMES, 's2-mix-route');
-    sel.setAttribute('aria-label', `${name} routing`);
-    return sel;
-  };
-  {
-    const st = mixRow(mixSrcCol, 'SUB', PARAM_ID.SUB_ENABLED);
-    mountParamFader(st.faders, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', color: '#75c240' });
-    mountParamFader(st.faders, PARAM_ID.SUB_PAN, { label: 'PAN', color: '#2ba6e1' });
-    st.tail.appendChild(makeToggle(PARAM_ID.SUB_DIRECT_OUT, 'DIRECT OUT', 'is-cyan'));
-  }
-  for (let o = 0; o < 3; o++) {
-    const name = ['OSC A', 'OSC B', 'OSC C'][o];
-    const st = mixRow(mixSrcCol, name, oscParam(o, 0));
-    mountParamFader(st.faders, oscParam(o, 18), { label: 'LEVEL', color: '#75c240' });
-    mountParamFader(st.faders, oscParam(o, 17), { label: 'PAN', color: '#2ba6e1' });
-    st.tail.appendChild(mixRoute(oscParam(o, 19), name));
-  }
-  {
-    const st = mixRow(mixSrcCol, 'NOISE', PARAM_ID.NOISE_ENABLED);
-    st.faders.classList.add('is-single');
-    mountParamFader(st.faders, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', color: '#75c240' });
-    st.tail.appendChild(mixRoute(PARAM_ID.NOISE_ROUTE, 'NOISE'));
-  }
-  for (let f = 0; f < 2; f++) {
-    const base = 180 + f * 10;
-    const st = mixRow(mixOutCol, `FILTER ${f + 1}`, base);
-    st.strip.classList.add('s2-mix-filter');
-    mountParamFader(st.faders, base + 2, { label: 'CUTOFF', color: '#eab308' });
-    mountParamFader(st.faders, base + 3, { label: 'RES', color: '#eab308' });
-    mountParamFader(st.faders, base + 6, { label: 'MIX', color: '#eab308' });
-    const typeSel = makeSelect(base + 1, FILTER_TYPE_NAMES, 's2-mix-route');
-    typeSel.setAttribute('aria-label', `Filter ${f + 1} type`);
-    st.tail.appendChild(typeSel);
-  }
-  {
-    const st = mixRow(mixOutCol, 'MAIN', null, 's2-mix-main');
-    st.faders.classList.add('is-single');
-    mountParamFader(st.faders, PARAM_ID.MASTER_GAIN, { label: 'LEVEL', color: '#ff6b8b' });
-    st.tail.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'F1 > F2 SERIES', 'is-cyan'));
-  }
-  mixCard.appendChild(mixGrid);
-  pageRow.appendChild(mixCard);
+  const mixPage = buildMixPage(pageCtx);
+  pageRow.appendChild(mixPage.el);
 
   // --- ARPEGGIATOR ---
   const arpCard = document.createElement('section');
@@ -3435,220 +3207,9 @@ export function mountSynthUi(container, engine) {
   };
   drawScope(null);
 
-  // --- 32-SLOT MODULATION MATRIX ---
-  const mtxCard = document.createElement('section');
-  mtxCard.className = 's2-panel s2-matrix-panel';
-  mtxCard.dataset.section = 'matrix';
-
-  const mtxHead = document.createElement('div');
-  mtxHead.className = 's2-panel-head';
-  const mtxTitle = document.createElement('span');
-  mtxTitle.className = 's2-panel-title';
-  mtxHead.appendChild(mtxTitle);
-  mtxCard.appendChild(mtxHead);
-
-  const mtxTable = document.createElement('div');
-  mtxTable.className = 's2-matrix-list';
-  const mtxRows = [];
-
-  for (let slot = 0; slot < MOD_SLOT_COUNT; slot++) {
-    const row = document.createElement('div');
-    row.className = 's2-matrix-row';
-
-    const idxLbl = document.createElement('span');
-    idxLbl.className = 's2-matrix-idx';
-    idxLbl.textContent = String(slot + 1).padStart(2, '0');
-
-    const pSrc = matrixParam(slot, 0);
-    const pDst = matrixParam(slot, 1);
-    const pAmt = matrixParam(slot, 2);
-    const pBip = matrixParam(slot, 3);
-    const pByp = matrixParam(slot, 4);
-
-    const srcSel = makeSelect(pSrc, MOD_SOURCE_NAMES, 's2-mtx-sel');
-
-    const dstSel = document.createElement('select');
-    dstSel.className = 's2-select s2-mtx-sel';
-    dstSel.setAttribute('aria-label', `Matrix ${slot + 1} destination`);
-    const noneOpt = document.createElement('option');
-    noneOpt.value = '0';
-    noneOpt.textContent = 'None';
-    dstSel.appendChild(noneOpt);
-    for (let i = 0; i < MOD_DEST_IDS.length; i++) {
-      const opt = document.createElement('option');
-      opt.value = String(MOD_DEST_IDS[i]);
-      opt.textContent = modDestName(MOD_DEST_IDS[i]);
-      dstSel.appendChild(opt);
-    }
-    dstSel.addEventListener('change', () => {
-      engine.setParam(pDst, Number(dstSel.value), true);
-    });
-    const syncDst = () => {
-      dstSel.value = String(Math.round(engine.getParam(pDst)));
-    };
-    registerSync(pDst, syncDst);
-    syncDst();
-
-    const amtWrap = document.createElement('div');
-    amtWrap.className = 's2-mtx-amt-wrap';
-    const amtRange = document.createElement('input');
-    amtRange.type = 'range';
-    amtRange.min = '-1';
-    amtRange.max = '1';
-    amtRange.step = '0.01';
-    amtRange.className = 's2-mtx-range';
-    amtRange.setAttribute('aria-label', `Matrix ${slot + 1} amount`);
-    const amtReadout = document.createElement('span');
-    amtReadout.className = 's2-mtx-val';
-
-    amtRange.addEventListener('input', () => {
-      engine.setParam(pAmt, Number(amtRange.value), false);
-    });
-    amtRange.addEventListener('change', () => {
-      engine.pushUndo();
-    });
-    const syncAmt = () => {
-      const v = engine.getParam(pAmt);
-      amtRange.value = String(v);
-      amtReadout.textContent = Math.round(v * 100) + '%';
-    };
-    registerSync(pAmt, syncAmt);
-    syncAmt();
-    amtWrap.appendChild(amtRange);
-    amtWrap.appendChild(amtReadout);
-
-    const bipBtn = document.createElement('button');
-    bipBtn.type = 'button';
-    bipBtn.className = 's2-toggle s2-bip-btn';
-    bipBtn.addEventListener('click', () => {
-      const cur = engine.getParam(pBip) >= 0.5 ? 1 : 0;
-      engine.setParam(pBip, cur ? 0 : 1, true);
-    });
-    const syncBip = () => {
-      const b = engine.getParam(pBip) >= 0.5;
-      bipBtn.textContent = b ? '↔' : '→';
-      bipBtn.title = b ? 'Bipolar' : 'Unipolar';
-      bipBtn.setAttribute('aria-label', bipBtn.title);
-      bipBtn.classList.toggle('is-active', b);
-    };
-    registerSync(pBip, syncBip);
-    syncBip();
-
-    const bypBtn = document.createElement('button');
-    bypBtn.type = 'button';
-    bypBtn.className = 's2-toggle s2-bip-btn';
-    bypBtn.textContent = 'B';
-    bypBtn.title = 'Bypass this row';
-    bypBtn.setAttribute('aria-label', 'Bypass this row');
-    bypBtn.addEventListener('click', () => {
-      engine.setParam(pByp, engine.getParam(pByp) >= 0.5 ? 0 : 1, true);
-    });
-    const syncByp = () => {
-      const on = engine.getParam(pByp) >= 0.5;
-      bypBtn.classList.toggle('is-active', on);
-      row.classList.toggle('is-bypassed', on);
-    };
-    registerSync(pByp, syncByp);
-    syncByp();
-
-    const extra = document.createElement('div');
-    extra.className = 's2-mtx-extra';
-    const auxLbl = document.createElement('span');
-    auxLbl.className = 's2-micro-lbl';
-    auxLbl.textContent = '× AUX';
-    const auxSel = makeSelect(matrixParam(slot, 5), MOD_SOURCE_NAMES, 's2-mtx-sel');
-    auxSel.setAttribute('aria-label', `Matrix ${slot + 1} aux source`);
-    const crvLbl = document.createElement('span');
-    crvLbl.className = 's2-micro-lbl';
-    crvLbl.textContent = 'CURVE';
-    const pCrv = matrixParam(slot, 6);
-    const crvRange = document.createElement('input');
-    crvRange.type = 'range';
-    crvRange.min = '-1';
-    crvRange.max = '1';
-    crvRange.step = '0.01';
-    crvRange.className = 's2-mtx-range';
-    crvRange.setAttribute('aria-label', `Matrix ${slot + 1} curve`);
-    crvRange.addEventListener('input', () => engine.setParam(pCrv, Number(crvRange.value), false));
-    crvRange.addEventListener('change', () => engine.pushUndo());
-    crvRange.addEventListener('dblclick', () => engine.setParam(pCrv, 0, true));
-    const syncCrv = () => {
-      crvRange.value = String(engine.getParam(pCrv));
-    };
-    registerSync(pCrv, syncCrv);
-    syncCrv();
-    const auxInv = makeToggle(matrixParam(slot, 7), 'INV', 'is-cyan');
-    auxInv.classList.add('s2-mtx-inv');
-    auxInv.title = 'Invert the aux source';
-    auxInv.setAttribute('aria-label', `Matrix ${slot + 1} invert aux`);
-    const outLbl = document.createElement('span');
-    outLbl.className = 's2-micro-lbl';
-    outLbl.textContent = 'OUT';
-    const pOut = PARAM_ID.MOD_SLOT_OUTPUT_BASE + slot;
-    const outRange = document.createElement('input');
-    outRange.type = 'range';
-    outRange.min = '0';
-    outRange.max = '1';
-    outRange.step = '0.01';
-    outRange.className = 's2-mtx-range';
-    outRange.setAttribute('aria-label', `Matrix ${slot + 1} output`);
-    outRange.addEventListener('input', () => engine.setParam(pOut, Number(outRange.value), false));
-    outRange.addEventListener('change', () => engine.pushUndo());
-    outRange.addEventListener('dblclick', () => engine.setParam(pOut, 1, true));
-    const syncOut = () => {
-      outRange.value = String(engine.getParam(pOut));
-    };
-    registerSync(pOut, syncOut);
-    syncOut();
-    extra.appendChild(auxLbl);
-    extra.appendChild(auxSel);
-    extra.appendChild(auxInv);
-    extra.appendChild(crvLbl);
-    extra.appendChild(crvRange);
-    extra.appendChild(outLbl);
-    extra.appendChild(outRange);
-
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.className = 's2-step-btn';
-    delBtn.textContent = '×';
-    delBtn.title = 'Clear this row';
-    delBtn.setAttribute('aria-label', 'Clear this row');
-    delBtn.addEventListener('click', () => {
-      engine.pushUndo();
-      clearSlot(slot);
-    });
-
-    row.appendChild(idxLbl);
-    row.appendChild(srcSel);
-    row.appendChild(dstSel);
-    row.appendChild(amtWrap);
-    row.appendChild(bipBtn);
-    row.appendChild(bypBtn);
-    row.appendChild(delBtn);
-    row.appendChild(extra);
-    mtxTable.appendChild(row);
-    mtxRows.push(row);
-  }
-  mtxCard.appendChild(mtxTable);
-  lowerRow.appendChild(mtxCard);
-
-  // Show used rows plus the first empty one
-  function syncMatrixRows() {
-    let used = 0;
-    let shownEmpty = false;
-    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
-      const inUse =
-        Math.round(engine.getParam(matrixParam(s, 0))) !== 0 ||
-        Math.round(engine.getParam(matrixParam(s, 1))) !== 0;
-      if (inUse) used++;
-      const show = inUse || !shownEmpty;
-      if (!inUse) shownEmpty = true;
-      mtxRows[s].style.display = show ? '' : 'none';
-    }
-    syncSourceBadges();
-    mtxTitle.textContent = `MOD MATRIX (${used}/${MOD_SLOT_COUNT} USED · SYNTH → EQ)`;
-  }
+  const matrixPage = buildMatrixPage(pageCtx);
+  lowerRow.appendChild(matrixPage.el);
+  const syncMatrixRows = matrixPage.sync;
 
   function sourceLevel(src, telemetry) {
     let v = NaN;
@@ -3717,9 +3278,14 @@ export function mountSynthUi(container, engine) {
   }
 
   function syncAll() {
-    paramControls.forEach((fns) => {
-      for (let i = 0; i < fns.length; i++) fns[i]();
-    });
+    bulkSync = true;
+    try {
+      paramControls.forEach((fns) => {
+        for (let i = 0; i < fns.length; i++) fns[i]();
+      });
+    } finally {
+      bulkSync = false;
+    }
     for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     drawFilterCanvas();
     drawEnvCanvas();

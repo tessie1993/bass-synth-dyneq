@@ -236,19 +236,33 @@ function bootstrapBassSynthApp() {
   initPresetBtn.textContent = 'INIT PRESET';
   exportBtn.textContent = 'EXPORT PATCH';
   importBtn.textContent = 'IMPORT PATCH';
+  menuPanel.setAttribute('role', 'menu');
+  menuBtn.setAttribute('aria-expanded', 'false');
+  // A full-screen backdrop takes the outside tap, so closing the menu never also presses what is underneath
+  const menuBackdrop = document.createElement('div');
+  menuBackdrop.className = 'hdr-menu-backdrop';
+  menuBackdrop.hidden = true;
   const setMenu = (open) => {
     menuPanel.hidden = !open;
+    menuBackdrop.hidden = !open;
     menuBtn.classList.toggle('is-active', open);
+    menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   };
   menuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     setMenu(menuPanel.hidden);
   });
   menuPanel.addEventListener('click', () => setMenu(false));
-  document.addEventListener('pointerdown', (e) => {
-    if (!menuWrap.contains(e.target)) setMenu(false);
+  menuBackdrop.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !menuPanel.hidden) setMenu(false);
   });
   menuWrap.appendChild(menuBtn);
+  menuWrap.appendChild(menuBackdrop);
   menuWrap.appendChild(menuPanel);
 
   actionsBar.appendChild(menuWrap);
@@ -268,6 +282,22 @@ function bootstrapBassSynthApp() {
   const navHost = document.createElement('div');
   navHost.className = 'app-nav';
   workspaceEl.parentNode.insertBefore(navHost, workspaceEl);
+
+  // The open page lives in the URL hash: reload keeps it, and the browser Back button steps through pages.
+  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'rec'];
+  function readNavHash() {
+    const h = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
+    return NAV_TABS.includes(h) ? h : '';
+  }
+  function writeNavHash(tab, push) {
+    if (readNavHash() === tab) return;
+    try {
+      if (push) window.history.pushState({ tab }, '', '#' + tab);
+      else window.history.replaceState({ tab }, '', '#' + tab);
+    } catch (_) {
+      // Sandboxed frames may refuse history changes; navigation still works without them.
+    }
+  }
 
   function setView(mode) {
     const next = mode === 'split' || mode === 'synth' || mode === 'eq' ? mode : 'synth';
@@ -507,12 +537,23 @@ function bootstrapBassSynthApp() {
         keyboardUi,
         setView,
         getView: () => currentView,
-        onNavPage: () => {
-          const top = navHost.getBoundingClientRect().top + window.scrollY;
-          if (window.scrollY > top) window.scrollTo({ top });
+        onNavPage: (tab, changed, fromHistory) => {
+          // The tab bar is sticky, so its own rect cannot tell where it rests: measure from the header above it.
+          const top = headerEl.getBoundingClientRect().bottom + window.scrollY;
+          if (changed && window.scrollY > top) window.scrollTo(0, Math.max(0, Math.ceil(top)));
+          if (changed && !fromHistory) writeNavHash(tab, true);
         },
       };
       navHost.appendChild(synthUi.navEl);
+      const startTab = readNavHash();
+      if (startTab) {
+        synthUi.setSubTab(startTab, true);
+      } else {
+        writeNavHash('osc', false);
+      }
+      window.addEventListener('popstate', () => {
+        synthUi.setSubTab(readNavHash() || 'osc', true);
+      });
       const syncNavH = () => document.documentElement.style.setProperty('--nav-h', navHost.offsetHeight + 'px');
       syncNavH();
       window.addEventListener('resize', syncNavH);
