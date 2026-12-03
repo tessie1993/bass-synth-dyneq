@@ -13,6 +13,8 @@ export const PARAM_ID = Object.freeze({
   KICK_AUDIBLE: 7,
   PATTERN_PLAY: 8,
   PATTERN_IDX: 9,
+  LEGATO: 18,
+  PORTA_ALWAYS: 19,
   MACRO_1: 10,
   MACRO_2: 11,
   MACRO_3: 12,
@@ -816,6 +818,8 @@ export const PARAM_META = (function buildParamMeta() {
   def(1, 'BPM', 40, 240, 128, 0.5, 'BPM', false, 'float');
   def(2, 'Mono Mode', 0, 1, 1, 1, '', false, 'bool');
   def(3, 'Glide Time', 0, 500, 35, 1, 'ms', false, 'float');
+  def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
+  def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
   def(5, 'Filter Series', 0, 1, 1, 1, '', false, 'bool');
   def(6, 'Kick Sidechain', 0, 1, 0, 1, '', false, 'bool');
@@ -1361,9 +1365,14 @@ export function createKnob(container, opts) {
         assign.onLongPress(dialWrap);
       }, 520);
     }
-    if (now - lastTapTime < 280) {
+    const resetClick = e.ctrlKey || e.metaKey || e.altKey;
+    if (now - lastTapTime < 280 || resetClick) {
       lastTapTime = 0;
       clearPress();
+      if (!resetClick && assign && typeof assign.onTypeValue === 'function') {
+        setTimeout(() => assign.onTypeValue(), 0);
+        return;
+      }
       if (typeof options.onStart === 'function') options.onStart();
       commitValue(defaultVal, true);
       if (typeof options.onEnd === 'function') options.onEnd();
@@ -1432,7 +1441,7 @@ export function createKnob(container, opts) {
   });
   dialWrap.addEventListener('dblclick', (e) => {
     e.preventDefault();
-    if (assign && assign.isArmed()) return;
+    if (assign && (assign.isArmed() || typeof assign.onTypeValue === 'function')) return;
     if (typeof options.onStart === 'function') options.onStart();
     commitValue(defaultVal, true);
     if (typeof options.onEnd === 'function') options.onEnd();

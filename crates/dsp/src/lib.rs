@@ -203,6 +203,10 @@ pub struct BassSynthEngine {
     pub bpm: f32,
     pub master_gain: f32,
     pub mono_mode: bool,
+    pub legato: bool,
+    pub porta_always: bool,
+    last_note_midi: Option<f32>,
+    lfo_free_phase: [f32; NUM_LFOS],
     pub glide_ms: f32,
     pub pitch_bend_st: f32,
 
@@ -265,6 +269,10 @@ impl BassSynthEngine {
             bpm: 128.0,
             master_gain: 0.78,
             mono_mode: true,
+            legato: false,
+            porta_always: true,
+            last_note_midi: None,
+            lfo_free_phase: [0.0; NUM_LFOS],
             glide_ms: 35.0,
             pitch_bend_st: 0.0,
             osc_params: [OscParams::default(); 3],
@@ -321,6 +329,8 @@ impl BassSynthEngine {
         self.active_preset = idx;
         self.mono_mode = p.mono;
         self.glide_ms = p.glide_ms;
+        self.legato = p.legato;
+        self.porta_always = true;
         self.osc_params = p.osc;
         self.sub_params = p.sub;
         self.noise_params = p.noise;
@@ -379,10 +389,15 @@ impl BassSynthEngine {
             self.mono_stack[self.mono_stack_len] = note;
             self.mono_stack_len += 1;
 
+            let prev = self.last_note_midi.replace(target_midi);
             let v = &mut self.voices[0];
-            let legato = v.active && v.held;
-            if !v.active {
+            let overlap = v.active && v.held;
+            let legato = self.legato && overlap;
+            let glide = prev.is_some() && (self.porta_always || overlap);
+            if !glide {
                 v.current_midi = target_midi;
+            } else if !v.active {
+                v.current_midi = prev.unwrap_or(target_midi);
             }
             v.active = true;
             v.held = true;
@@ -401,6 +416,9 @@ impl BassSynthEngine {
                 }
                 for (i, lfo) in v.lfos.iter_mut().enumerate() {
                     lfo.note_on(&self.lfo_params[i]);
+                    if self.lfo_params[i].trig == LfoTrig::Free {
+                        lfo.phase = self.lfo_free_phase[i];
+                    }
                 }
             }
             return;
@@ -421,11 +439,12 @@ impl BassSynthEngine {
                     .unwrap_or(0)
             });
 
+        let prev = self.last_note_midi.replace(target_midi);
         let v = &mut self.voices[slot];
         v.active = true;
         v.held = true;
         v.note = note;
-        v.current_midi = target_midi;
+        v.current_midi = if self.porta_always { prev.unwrap_or(target_midi) } else { target_midi };
         v.target_midi = target_midi;
         v.velocity = vel;
         v.age = self.note_counter;
@@ -441,6 +460,9 @@ impl BassSynthEngine {
         }
         for (i, lfo) in v.lfos.iter_mut().enumerate() {
             lfo.note_on(&self.lfo_params[i]);
+            if self.lfo_params[i].trig == LfoTrig::Free {
+                lfo.phase = self.lfo_free_phase[i];
+            }
         }
     }
 
@@ -594,6 +616,9 @@ impl BassSynthEngine {
             let mut any_fx_ext = false;
             let mut captured_vis = false;
 
+            for (ph, lp) in self.lfo_free_phase.iter_mut().zip(self.lfo_params.iter()) {
+                *ph = (*ph + LfoState::effective_rate_hz(lp, self.bpm) * dt).fract();
+            }
             for v in &mut self.voices {
                 if !v.active {
                     continue;
@@ -618,7 +643,7 @@ impl BassSynthEngine {
                 for li in 0..NUM_LFOS {
                     if lfo_used[li] {
                         let oct = v.lfo_rate_oct[li];
-                        let rate_mul = if oct != 0.0 { oct.clamp(-6.0, 6.0).exp2() } else { 1.0 };
+                        let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
                         lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
                     } else if s & 15 == 0 {
                         v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt * 16.0, 1.0, &mut self.rng);
@@ -684,10 +709,10 @@ impl BassSynthEngine {
                         164 => { sub_p.pan += val; any_param_mod = true; }
                         172 => { noise_p.level += val; any_param_mod = true; }
                         173 => { noise_p.pitch += val; any_param_mod = true; }
-                        182 => mt.f1_cutoff_oct += val * 5.0,
-                        183 => mt.f1_res += val * 0.7,
-                        192 => mt.f2_cutoff_oct += val * 5.0,
-                        193 => mt.f2_res += val * 0.7,
+                        182 => mt.f1_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
+                        183 => mt.f1_res += val * 0.98,
+                        192 => mt.f2_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
+                        193 => mt.f2_res += val * 0.98,
                         184..=186 | 194..=196 => {
                             let f = if id < 190 { &mut f1_p } else { &mut f2_p };
                             match id % 10 {
@@ -700,7 +725,7 @@ impl BassSynthEngine {
                         230..=269 | 1100..=1159 => {
                             let (li, k) = lfo_field(id);
                             if k == 3 {
-                                mt.lfo_rate_oct[li] += val * 3.0;
+                                mt.lfo_rate_oct[li] += val * modulation::LFO_RATE_MOD_OCT;
                             }
                         }
                         1440..=1484 => {
@@ -1015,6 +1040,8 @@ impl BassSynthEngine {
                 }
             }
             3 => self.glide_ms = v.clamp(0.0, 500.0),
+            18 => self.legato = v >= 0.5,
+            19 => self.porta_always = v >= 0.5,
             4 => self.pitch_bend_st = v.clamp(-24.0, 24.0),
             5 => self.filter_series = v >= 0.5,
             6 => self.kick_sc_enabled = v >= 0.5,
@@ -1314,6 +1341,8 @@ impl BassSynthEngine {
             1 => self.bpm,
             2 => if self.mono_mode { 1.0 } else { 0.0 },
             3 => self.glide_ms,
+            18 => if self.legato { 1.0 } else { 0.0 },
+            19 => if self.porta_always { 1.0 } else { 0.0 },
             4 => self.pitch_bend_st,
             5 => if self.filter_series { 1.0 } else { 0.0 },
             6 => if self.kick_sc_enabled { 1.0 } else { 0.0 },
@@ -2364,5 +2393,143 @@ mod tests {
             eng.set_param(id, val);
             assert_eq!(eng.get_param(id), val, "lfo param {id}");
         }
+    }
+
+    #[test]
+    fn every_preset_falls_silent_after_release_without_dc() {
+        for preset in 0..NUM_PRESETS {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            eng.apply_preset(preset);
+            eng.set_param(7, 0.0);
+            eng.note_on(36, 0.9);
+            let mut l = vec![0.0_f32; 256];
+            let mut r = vec![0.0_f32; 256];
+            let mut dc = 0.0_f64;
+            for _ in 0..375 {
+                eng.process_block(&mut l, &mut r);
+                dc += l.iter().map(|&x| x as f64).sum::<f64>();
+            }
+            let dc = dc / (375.0 * 256.0);
+            assert!(dc.abs() < 0.05, "preset {preset} {} carries DC {dc}", presets::preset_name(preset));
+            eng.note_off(36);
+            for _ in 0..1500 {
+                eng.process_block(&mut l, &mut r);
+            }
+            let tail = l.iter().fold(0.0_f32, |a, &b| a.max(b.abs()));
+            assert!(tail < 2e-3, "preset {preset} {} still sounds 8 s after release: {tail}", presets::preset_name(preset));
+        }
+    }
+
+    fn serum_init() -> BassSynthEngine {
+        let mut e = BassSynthEngine::new(48_000.0);
+        for (id, v) in [(120, 0.0), (140, 0.0), (160, 0.0), (170, 0.0), (107, 1.0), (112, 0.0), (180, 0.0), (270, 0.0), (274, 0.0), (280, 0.0), (283, 0.0), (400, 0.0)] {
+            e.set_param(id, v);
+        }
+        for s in 0..NUM_MOD_SLOTS as u32 {
+            e.set_param(800 + s * 8, 0.0);
+        }
+        e
+    }
+
+    fn run_rms(e: &mut BassSynthEngine, secs: f32) -> f32 {
+        let mut l = vec![0.0_f32; 96];
+        let mut r = vec![0.0_f32; 96];
+        let mut acc = 0.0_f64;
+        let blocks = (secs * 500.0) as usize;
+        for _ in 0..blocks {
+            e.process_block(&mut l, &mut r);
+            acc += l.iter().map(|&x| (x * x) as f64).sum::<f64>();
+        }
+        (acc / (blocks * 96) as f64).sqrt() as f32
+    }
+
+    #[test]
+    fn free_lfo_keeps_running_between_notes() {
+        let mut e = serum_init();
+        e.set_param(2, 1.0);
+        for (id, v) in [(231, 9.0), (232, 0.0), (234, 0.0), (233, 1.0), (236, 0.0), (204, 5.0), (118, 0.0)] {
+            e.set_param(id, v);
+        }
+        e.set_param(800, 4.0);
+        e.set_param(801, 118.0);
+        e.set_param(802, 1.0);
+        e.set_param(803, 0.0);
+        e.note_on(45, 1.0);
+        let early = run_rms(&mut e, 0.1);
+        e.note_off(45);
+        run_rms(&mut e, 0.5);
+        e.note_on(45, 1.0);
+        let late = run_rms(&mut e, 0.1);
+        assert!(late > early * 5.0, "saw-up LFO at 0.6 s should be ~12x its level at 0.05 s: early {early} late {late}");
+    }
+
+    #[test]
+    fn mono_retriggers_unless_legato_and_poly_glides() {
+        let pluck = |legato: f32| {
+            let mut e = serum_init();
+            e.set_param(2, 1.0);
+            e.set_param(18, legato);
+            e.set_param(203, 0.0);
+            e.set_param(202, 100.0);
+            e.note_on(45, 1.0);
+            run_rms(&mut e, 0.8);
+            e.note_on(52, 1.0);
+            run_rms(&mut e, 0.05)
+        };
+        assert!(pluck(0.0) > 0.01, "Serum default: an overlapping mono note retriggers the envelopes");
+        assert!(pluck(1.0) < 1e-3, "LEGATO on: overlapping notes do not retrigger");
+        assert_eq!(BassSynthEngine::new(48_000.0).get_param(19), 1.0, "PORTA ALWAYS defaults on");
+
+        let zero_crossings = |always: f32| {
+            let mut e = serum_init();
+            e.set_param(2, 0.0);
+            e.set_param(3, 300.0);
+            e.set_param(19, always);
+            e.note_on(45, 1.0);
+            run_rms(&mut e, 0.2);
+            e.note_off(45);
+            run_rms(&mut e, 1.5);
+            e.note_on(69, 1.0);
+            let mut l = vec![0.0_f32; 2400];
+            let mut r = vec![0.0_f32; 2400];
+            e.process_block(&mut l, &mut r);
+            l.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
+        };
+        let (direct, glided) = (zero_crossings(0.0), zero_crossings(1.0));
+        assert!((20..=24).contains(&direct), "no glide: 440 Hz for 50 ms = 22 cycles, got {direct}");
+        assert!(glided < direct - 6, "PORTA ALWAYS glides in poly too: {glided} vs {direct}");
+    }
+
+    #[test]
+    fn full_amount_modulates_the_whole_knob_range() {
+        let mut e = serum_init();
+        e.set_param(106, 0.5);
+        for (id, v) in [(180, 1.0), (181, 3.0), (182, 20.0), (183, 0.0), (187, 0.0), (10, 1.0)] {
+            e.set_param(id, v);
+        }
+        e.set_param(800, 8.0);
+        e.set_param(801, 182.0);
+        e.set_param(802, 1.0);
+        e.set_param(803, 0.0);
+        e.note_on(93, 1.0);
+        let modded = run_rms(&mut e, 0.4);
+        let mut open = serum_init();
+        open.set_param(106, 0.5);
+        for (id, v) in [(180, 1.0), (181, 3.0), (182, 20000.0), (183, 0.0), (187, 0.0)] {
+            open.set_param(id, v);
+        }
+        open.note_on(93, 1.0);
+        let wide = run_rms(&mut open, 0.4);
+        assert!(modded > wide * 0.9, "cutoff 20 Hz + 100% macro should open like 20 kHz: {modded} vs {wide}");
+    }
+
+    #[test]
+    fn version_1_patches_keep_their_mod_depth() {
+        let mut e = serum_init();
+        assert!(e.export_patch().starts_with("BSP2"));
+        assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
+        assert!((e.get_param(802) - 0.4).abs() < 0.01, "5-octave scale converts to full range: {}", e.get_param(802));
+        assert!(e.import_patch("BSP2\n800=8\n801=182\n802=0.8\n"));
+        assert!((e.get_param(802) - 0.8).abs() < 1e-6);
     }
 }

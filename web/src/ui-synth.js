@@ -489,10 +489,7 @@ export function mountSynthUi(container, engine) {
       closeKnobMenu();
     });
     ctlBtn('TYPE VALUE', () => {
-      const cur = engine.getParam(id);
-      const txt = window.prompt(`${modDestName(id)}${meta0 && meta0.unit ? ' (' + meta0.unit + ')' : ''}`, String(Math.round(cur * 1000) / 1000));
-      const v = txt == null ? NaN : Number(String(txt).replace(',', '.'));
-      if (Number.isFinite(v)) engine.setParam(id, v, true);
+      typeParamValue(id);
       closeKnobMenu();
     });
     ctlBtn(engine.isLocked(id) ? 'LOCKED' : 'LOCK', () => {
@@ -619,6 +616,18 @@ export function mountSynthUi(container, engine) {
     true
   );
 
+  function typeParamValue(id) {
+    const meta = PARAM_META[id];
+    if (!meta || engine.isLocked(id)) return;
+    const pct = meta.unit === '%' && meta.max <= 1.5;
+    const cur = engine.getParam(id) * (pct ? 100 : 1);
+    const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, String(Math.round(cur * 1000) / 1000));
+    const v = txt == null ? NaN : Number(String(txt).replace(',', '.').replace(/[^0-9eE+\-.]/g, ''));
+    if (!Number.isFinite(v)) return;
+    engine.pushUndo();
+    engine.setParam(id, Math.max(meta.min, Math.min(meta.max, pct ? v / 100 : v)), true);
+  }
+
   function mountParamKnob(parent, id, overrides) {
     const meta = PARAM_META[id] || { name: `P${id}`, min: 0, max: 1, default: 0, unit: '', log: false };
     let startedUndo = false;
@@ -639,6 +648,7 @@ export function mountSynthUi(container, engine) {
         getDepth: () => getMapDepth(armedSource, id),
         setDepth: (d) => setMapDepth(armedSource, id, d),
         onLongPress: (anchor) => openKnobMenu(id, anchor),
+        onTypeValue: () => typeParamValue(id),
       },
       onStart: () => {
         if (!startedUndo) {
@@ -671,6 +681,7 @@ export function mountSynthUi(container, engine) {
     { id: 'mix', label: 'MIX' },
     { id: 'fx', label: 'FX' },
     { id: 'matrix', label: 'MATRIX' },
+    { id: 'global', label: 'GLOBAL' },
     { id: 'seq', label: 'ARP / CLIP' },
     { id: 'mod', label: 'ENV / LFO' },
     { id: 'eq', label: 'DYN EQ' },
@@ -765,9 +776,12 @@ export function mountSynthUi(container, engine) {
   // ==========================================================
   // ROW 1: UPPER GENERATOR STRIP (SUB + OSC A/B/C + NOISE + FILTERS)
   // ==========================================================
+  const pageArea = document.createElement('div');
+  pageArea.className = 'synth-page-area';
+  root.appendChild(pageArea);
   const upperRow = document.createElement('div');
   upperRow.className = 'synth-upper-row';
-  root.appendChild(upperRow);
+  pageArea.appendChild(upperRow);
 
   // --- SUB OSCILLATOR PANEL ---
   const subCard = document.createElement('section');
@@ -1529,7 +1543,7 @@ export function mountSynthUi(container, engine) {
   // ==========================================================
   const pageRow = document.createElement('div');
   pageRow.className = 'synth-page-row';
-  root.appendChild(pageRow);
+  pageArea.appendChild(pageRow);
   const modRow = document.createElement('div');
   modRow.className = 'synth-mod-row';
   root.appendChild(modRow);
@@ -1996,6 +2010,18 @@ export function mountSynthUi(container, engine) {
     }
   }
   modRow.appendChild(lfoCard);
+  const voiceCard = document.createElement('section');
+  voiceCard.className = 's2-panel s2-voicing-panel';
+  voiceCard.dataset.section = 'mod';
+  voiceCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">VOICING</span></div>';
+  const voiceBody = document.createElement('div');
+  voiceBody.className = 's2-voicing-body';
+  voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan'));
+  mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
+  voiceCard.appendChild(voiceBody);
+  modRow.appendChild(voiceCard);
   drawLfoCanvas();
 
   // --- FFT / HARMONIC WAVETABLE EDITOR ---
@@ -2345,6 +2371,32 @@ export function mountSynthUi(container, engine) {
     recStatus.textContent = `Exported ${len} steps as bass-clip.mid`;
   });
   pageRow.appendChild(recCard);
+
+  const globalCard = document.createElement('section');
+  globalCard.className = 's2-panel s2-global-panel';
+  globalCard.dataset.section = 'global';
+  globalCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">GLOBAL</span></div>';
+  const globalRow = document.createElement('div');
+  globalRow.className = 's2-knob-row s2-global-row';
+  mountParamKnob(globalRow, PARAM_ID.MASTER_GAIN, { label: 'MAIN', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, PARAM_ID.BPM, { label: 'BPM', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, 287, { label: 'MONO BELOW', size: 48, color: '#2ba6e1' });
+  globalCard.appendChild(globalRow);
+  const globalFlags = document.createElement('div');
+  globalFlags.className = 's2-clip-edit s2-global-flags';
+  globalFlags.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_SC, 'KICK SIDECHAIN', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_AUDIBLE, 'KICK AUDIBLE', 'is-cyan'));
+  globalCard.appendChild(globalFlags);
+  const globalNote = document.createElement('div');
+  globalNote.className = 's2-import-status';
+  globalNote.textContent = 'Patch save, init, import and export are under MENU. Transpose, key and scale sit above the keyboard.';
+  globalCard.appendChild(globalNote);
+  pageRow.appendChild(globalCard);
   const timelineCard = document.createElement('section');
   timelineCard.className = 's2-panel s2-rec-panel s2-timeline-panel';
   timelineCard.dataset.section = 'rec';
@@ -2587,7 +2639,7 @@ export function mountSynthUi(container, engine) {
   // ==========================================================
   const lowerRow = document.createElement('div');
   lowerRow.className = 'synth-lower-row';
-  root.appendChild(lowerRow);
+  pageArea.appendChild(lowerRow);
 
   // --- FX RACK + SCOPE ---
   const fxCard = document.createElement('section');
@@ -3046,9 +3098,8 @@ export function mountSynthUi(container, engine) {
 
   // Knob-ring span per unit of matrix amount, matching the engine's destination scaling
   function ringScale(pid, meta) {
-    if (pid === 182 || pid === 192) return (5 * Math.LN2) / Math.log(meta.max / meta.min);
-    if (pid === 183 || pid === 193) return 0.7 / (meta.max - meta.min);
-    if ((pid >= 230 && pid <= 269) || (pid >= 1100 && pid <= 1159)) return (3 * Math.LN2) / Math.log(meta.max / meta.min);
+    if (pid === 182 || pid === 192 || pid === 183 || pid === 193) return 1;
+    if ((pid >= 230 && pid <= 269) || (pid >= 1100 && pid <= 1159)) return 1;
     if (pid >= 1440 && pid <= 1484) return 1;
     if (pid >= 100 && pid <= 159 && (pid - 100) % 20 === 5) return 0.5;
     return 1 / (meta.max - meta.min || 1);
