@@ -683,7 +683,7 @@ fn get_ext(r: &mut R, midi: &mut [Option<MidiClip>], audio: &mut [Option<AudioCl
         let k = r.count(super::clips::MAX_CTL_POINTS)?;
         let mut ctl = Vec::with_capacity(k);
         for _ in 0..k {
-            let (tick, lane, val) = (r.f64()?, r.u8()? & 1, r.f32()?);
+            let (tick, lane, val) = (r.f64()?, r.u8()?.min(2), r.f32()?);
             ctl.push(super::clips::CtlPoint { tick: tick.max(0.0), lane, val: val.clamp(-1.0, 1.0) });
         }
         if let Some(Some(c)) = midi.get_mut(i) {
@@ -1280,6 +1280,8 @@ impl Session {
         put_warp(&mut w, self);
         super::midifx::write_section(&mut w.0, &self.tracks);
         put_e2(&mut w, self);
+        // Automation trailer stays last: it is found from the end of the document.
+        super::automation::put_tail(&mut w.0, &self.auto);
         w.0
     }
 
@@ -1300,6 +1302,7 @@ impl Session {
         let Some((d, _)) = parse(doc) else { return false };
         let patches = d.tracks.iter().map(|t| t.patch.as_deref().map(Arc::from)).collect();
         self.apply(d, patches);
+        self.auto_from_doc(doc);
         self.undo.clear();
         self.redo.clear();
         self.last_edit = (u32::MAX, u32::MAX);
@@ -1485,6 +1488,7 @@ impl Session {
     /// Records the session before an edit for undo; consecutive edits with the same nonzero
     /// `kind` and `key` (a knob drag) make one step. Kind 0 always makes a new step.
     pub fn checkpoint(&mut self, kind: u32, key: u32) {
+        self.auto_on_edit(kind, key);
         if self.undo_group > 0 {
             if self.undo_group_taken {
                 return;
@@ -1512,6 +1516,7 @@ impl Session {
     fn restore(&mut self, s: Snap) {
         if let Some((d, _)) = parse(&s.doc) {
             self.apply(d, s.patches);
+            self.auto_from_doc(&s.doc);
         }
     }
 
