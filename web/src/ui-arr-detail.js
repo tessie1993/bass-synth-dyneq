@@ -84,6 +84,7 @@ export function arrDetail(cb) {
     if (!drag.moved && Math.abs(dy) < 6) return;
     drag.moved = true;
     cur.px = Math.max(ARR_DETAIL_BAR, drag.h0 + dy);
+    el.dataset.height = 'drag';
     cb.height('drag');
   });
   const endDrag = () => {
