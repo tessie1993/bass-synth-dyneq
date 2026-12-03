@@ -1375,7 +1375,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[1-4]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-5]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -1491,7 +1491,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[1-4]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-5]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;
