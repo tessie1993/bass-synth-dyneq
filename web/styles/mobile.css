@@ -158,6 +158,66 @@
 }
 
 /* == NAV-HEADER begin == */
+.nav-more, .nav-groups, .ui-zoom.is-in-header { display: none; }
+.main-workspace { zoom: var(--ui-zoom, 1); }
+.ui-zoom { display: inline-flex; align-items: center; gap: 0; }
+.ui-zoom-val { min-width: 44px; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
+  .app-header { position: static; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; height: 48px; min-height: 0; padding: 0 2px 0 8px; overflow: hidden; }
+  .app-header > .preset-bar, .app-header > .header-actions, .app-header > .mode-tabs { display: none; }
+  .app-header .brand-badge { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; align-items: center; gap: 6px; overflow: hidden; }
+  .app-header .brand-title { flex: 0 0 auto; font-size: 11px; letter-spacing: 0.04em; }
+  .app-header .brand-badge .kb-oct-badge { display: inline-block; order: 0; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; padding: 1px 5px; }
+  .app-header .build-stamp { flex: 0 0 auto; margin-left: auto; font-size: 8px; }
+  .ui-zoom.is-in-header { display: inline-flex; flex: 0 0 auto; }
+  .ui-zoom.is-in-header .ui-zoom-btn, .ui-zoom.is-in-header .ui-zoom-val { position: relative; min-width: 0; min-height: 0; height: 34px; padding: 0; border-radius: 4px; font-size: 16px; line-height: 1; }
+  .ui-zoom.is-in-header .ui-zoom-btn { width: 32px; }
+  .ui-zoom.is-in-header .ui-zoom-val { width: 36px; font-size: 10px; border-color: transparent; background: transparent; }
+  .ui-zoom.is-in-header button::after { content: ''; position: absolute; left: -6px; right: -6px; top: -7px; bottom: -7px; }
+  .app-header .brand-title { font-size: 0; letter-spacing: 0; }
+  .app-header .brand-title::before { content: attr(data-short); font-size: 11px; letter-spacing: 0.04em; }
+  .nav-more.is-in-header { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; font-size: 22px; line-height: 1; color: var(--text-primary); background: transparent; border: 0; }
+  .app-shell { padding-bottom: var(--nav-h); }
+  .app-nav { display: contents; }
+  .app-nav::after { content: none; }
+  .app-nav .synth-subtabs { position: sticky; top: 0; z-index: 40; display: flex; flex-wrap: nowrap; gap: 0; padding: 0; overflow: visible; height: 36px; background: #12161a; border-bottom: 1px solid #2d3a40; }
+  .app-nav[data-multi="false"] .synth-subtabs { display: none; }
+  .app-nav .synth-subtab-btn { position: relative; flex: 1 1 0; grid-column: auto; min-width: 0; min-height: 36px; height: 36px; padding: 0 4px; font-size: 11px; letter-spacing: 0.04em; border-top: 0; }
+  .app-nav .synth-subtab-btn::after { content: ''; position: absolute; left: 0; right: 0; top: -4px; bottom: -4px; }
+  .app-nav .synth-subtab-btn.is-off-group { position: absolute; visibility: hidden; width: 0; min-width: 0; height: 0; min-height: 0; padding: 0; border: 0; overflow: hidden; pointer-events: none; }
+  .nav-groups { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; display: flex; box-sizing: border-box; height: calc(48px + env(safe-area-inset-bottom, 0px)); padding-bottom: env(safe-area-inset-bottom, 0px); background: #12161a; border-top: 1px solid #2d3a40; }
+  .nav-group-btn { flex: 1 1 0; min-width: 0; min-height: 48px; padding: 0 2px; font: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: #9fb0bb; background: transparent; border: 0; border-top: 3px solid transparent; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  .nav-group-btn.is-active { color: #fff; background: #1d2a31; border-top-color: var(--s2-cyan-bright, #2ba6e1); }
+  .nav-group-btn.is-drag-hover { background: var(--drag-color, #2ba6e1); color: #10161a; }
+  .kb-play-area { bottom: var(--nav-h); }
+}
+
+@media (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
+  .app-header { display: none; }
+  .app-nav { display: flex; align-items: stretch; height: 40px; padding: 0; overflow: hidden; }
+  .app-nav::after { content: none; }
+  .app-nav .synth-subtabs { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; padding: 0; gap: 0; scrollbar-width: none; }
+  .app-nav .synth-subtabs::-webkit-scrollbar { display: none; }
+  .app-nav .synth-subtab-btn { flex: 0 0 auto; grid-column: auto; min-width: 64px; min-height: 40px; height: 40px; padding: 0 12px; border-top: 0; }
+  .nav-more.is-in-nav { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 44px; height: 40px; padding: 0; font-size: 22px; line-height: 1; color: var(--text-primary); background: transparent; border: 0; border-left: 1px solid #2d3a40; }
+}
+
+@media (max-width: 1099.98px) {
+  .hdr-sheet-content { display: flex; flex-direction: column; gap: 10px; padding: 8px 10px 12px; }
+  .hdr-sheet-content .preset-bar { order: 0; }
+  .hdr-sheet-content .header-actions { order: 1; }
+  .hdr-sheet-content .preset-bar, .hdr-sheet-content .header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0; width: 100%; }
+  .hdr-sheet-content .preset-bar select { flex: 1 1 0; width: auto; min-width: 0; }
+  .hdr-sheet-content .hdr-btn { min-height: 44px; min-width: 44px; }
+  .hdr-sheet-content .ui-zoom { margin-right: 4px; }
+  .hdr-sheet-content .hdr-menu { display: block; width: 100%; }
+  .hdr-sheet-content .hdr-menu-btn, .hdr-sheet-content .hdr-menu-backdrop { display: none; }
+  .hdr-sheet-content .hdr-menu-panel, .hdr-sheet-content .hdr-menu-panel[hidden] { position: static; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; padding: 0; background: transparent; border: 0; box-shadow: none; }
+  .hdr-sheet-content .header-actions .kb-pb-wrap { flex: 1 1 160px; }
+  .hdr-sheet-content .header-actions .kb-pb-slider { flex: 1 1 auto; width: auto; }
+  .hdr-sheet-content .header-actions .kb-pb-wrap .s2-micro-lbl { display: inline; }
+}
 /* == NAV-HEADER end == */
 
 /* == KEYBOARD-DOCK begin == */

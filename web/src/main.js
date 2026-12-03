@@ -29,6 +29,7 @@ function bootstrapBassSynthApp() {
   const brandTitle = document.createElement('span');
   brandTitle.textContent = 'BASS SYNTH';
   brandTitle.className = 'brand-title';
+  brandTitle.dataset.short = 'BASS';
   const statusPill = document.createElement('span');
   statusPill.className = 'kb-oct-badge';
   statusPill.textContent = 'INIT WASM...';
@@ -280,6 +281,133 @@ function bootstrapBassSynthApp() {
   const navHost = document.createElement('div');
   navHost.className = 'app-nav';
   workspaceEl.parentNode.insertBefore(navHost, workspaceEl);
+
+  // Phone: the header actions and presets live in a bottom sheet behind a single button.
+  const makeMoreBtn = (cls) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'nav-more ' + cls;
+    b.textContent = '\u22EF';
+    b.setAttribute('aria-label', 'Menu');
+    b.setAttribute('aria-haspopup', 'dialog');
+    return b;
+  };
+  const ZOOM_STEPS = [80, 90, 100, 110, 125, 150];
+  const ZOOM_KEY = 'bass-synth-ui-zoom-v1';
+  let zoomPct = 100;
+  try {
+    const saved = parseInt(window.localStorage.getItem(ZOOM_KEY), 10);
+    if (ZOOM_STEPS.includes(saved)) zoomPct = saved;
+  } catch (_) {}
+  const zoomReadouts = [];
+  const zoomBtns = [];
+  function applyZoom(pct, persist) {
+    zoomPct = pct;
+    document.documentElement.style.setProperty('--ui-zoom', String(pct / 100));
+    zoomReadouts.forEach((r) => (r.textContent = pct + '%'));
+    const i = ZOOM_STEPS.indexOf(pct);
+    zoomBtns.forEach((b) => (b.disabled = b.dataset.dir === '-' ? i <= 0 : i >= ZOOM_STEPS.length - 1));
+    if (persist) {
+      try {
+        window.localStorage.setItem(ZOOM_KEY, String(pct));
+      } catch (_) {}
+      window.dispatchEvent(new Event('resize'));
+    }
+  }
+  function makeZoomGroup(cls) {
+    const g = document.createElement('div');
+    g.className = 'ui-zoom ' + cls;
+    const mk = (dir, text, label) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'hdr-btn ui-zoom-btn';
+      b.dataset.dir = dir;
+      b.textContent = text;
+      b.setAttribute('aria-label', label);
+      b.addEventListener('click', () => {
+        const i = ZOOM_STEPS.indexOf(zoomPct);
+        const n = ZOOM_STEPS[Math.max(0, Math.min(ZOOM_STEPS.length - 1, i + (dir === '+' ? 1 : -1)))];
+        applyZoom(n, true);
+      });
+      zoomBtns.push(b);
+      return b;
+    };
+    const val = document.createElement('button');
+    val.type = 'button';
+    val.className = 'hdr-btn ui-zoom-val';
+    val.setAttribute('aria-label', 'Reset zoom to 100%');
+    val.addEventListener('click', () => applyZoom(100, true));
+    zoomReadouts.push(val);
+    g.append(mk('-', '\u2212', 'Zoom out'), val, mk('+', '+', 'Zoom in'));
+    return g;
+  }
+  const headerZoom = makeZoomGroup('is-in-header');
+  actionsBar.insertBefore(makeZoomGroup('is-in-actions'), actionsBar.firstChild);
+  applyZoom(zoomPct, false);
+  const headerMoreBtn = makeMoreBtn('is-in-header');
+  headerEl.appendChild(headerZoom);
+  const navMoreBtn = makeMoreBtn('is-in-nav');
+  headerEl.appendChild(headerMoreBtn);
+  function openHeaderSheet() {
+    const holder = document.createElement('div');
+    holder.className = 'hdr-sheet-content';
+    holder.appendChild(presetBar);
+    holder.appendChild(actionsBar);
+    openSheet({
+      title: 'Menu',
+      content: holder,
+      onClose: () => {
+        setMenu(false);
+        headerEl.insertBefore(presetBar, headerZoom);
+        headerEl.insertBefore(actionsBar, headerZoom);
+      },
+    });
+  }
+  headerMoreBtn.addEventListener('click', openHeaderSheet);
+  navMoreBtn.addEventListener('click', openHeaderSheet);
+
+  const NAV_GROUPS = [
+    { id: 'sound', label: 'SOUND', tabs: ['osc', 'mix'] },
+    { id: 'mod', label: 'MOD', tabs: ['mod', 'matrix'] },
+    { id: 'fx', label: 'FX', tabs: ['fx', 'eq'] },
+    { id: 'play', label: 'PLAY', tabs: ['seq', 'rec'] },
+    { id: 'global', label: 'GLOBAL', tabs: ['global'] },
+  ];
+  const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.tabs.includes(tab)) || NAV_GROUPS[0];
+  const lastTabInGroup = {};
+  NAV_GROUPS.forEach((g) => (lastTabInGroup[g.id] = g.tabs[0]));
+  const groupBar = document.createElement('nav');
+  groupBar.className = 'nav-groups';
+  groupBar.setAttribute('aria-label', 'Sections');
+  const groupBtns = {};
+  NAV_GROUPS.forEach((g) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'nav-group-btn';
+    b.dataset.group = g.id;
+    b.textContent = g.label;
+    b.addEventListener('click', () => {
+      if (synthUi) synthUi.setSubTab(lastTabInGroup[g.id]);
+    });
+    groupBar.appendChild(b);
+    groupBtns[g.id] = b;
+  });
+  function syncNavGroups(tab) {
+    const g = groupOfTab(tab);
+    lastTabInGroup[g.id] = tab;
+    navHost.dataset.group = g.id;
+    navHost.dataset.multi = g.tabs.length > 1 ? 'true' : 'false';
+    NAV_GROUPS.forEach((o) => {
+      const on = o.id === g.id;
+      groupBtns[o.id].classList.toggle('is-active', on);
+      groupBtns[o.id].setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+    if (synthUi) {
+      synthUi.navEl.querySelectorAll('[data-tab]').forEach((b) => {
+        b.classList.toggle('is-off-group', !g.tabs.includes(b.dataset.tab));
+      });
+    }
+  }
 
   // The open page lives in the URL hash: reload keeps it, and the browser Back button steps through pages.
   const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'rec'];
@@ -541,9 +669,12 @@ function bootstrapBassSynthApp() {
           const top = headerEl.getBoundingClientRect().bottom + window.scrollY;
           if (changed && window.scrollY > top) window.scrollTo(0, Math.max(0, Math.ceil(top)));
           if (changed && !fromHistory) writeNavHash(tab, true);
+          syncNavGroups(tab);
         },
       };
       navHost.appendChild(synthUi.navEl);
+      navHost.appendChild(navMoreBtn);
+      navHost.appendChild(groupBar);
       const startTab = readNavHash();
       if (startTab) {
         synthUi.setSubTab(startTab, true);
@@ -553,9 +684,18 @@ function bootstrapBassSynthApp() {
       window.addEventListener('popstate', () => {
         synthUi.setSubTab(readNavHash() || 'osc', true);
       });
-      const syncNavH = () => document.documentElement.style.setProperty('--nav-h', navHost.offsetHeight + 'px');
+      syncNavGroups(readNavHash() || 'osc');
+      const phoneLandscape = window.matchMedia('(max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape)');
+      const phonePortrait = window.matchMedia('(max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape)))');
+      const syncNavH = () => {
+        let h = navHost.offsetHeight;
+        if (phonePortrait.matches) h = groupBar.offsetHeight;
+        else if (phoneLandscape.matches) h = 0;
+        document.documentElement.style.setProperty('--nav-h', h + 'px');
+      };
       syncNavH();
       window.addEventListener('resize', syncNavH);
+      if (typeof ResizeObserver === 'function') new ResizeObserver(syncNavH).observe(groupBar);
       synthUi.onViewChange(currentView);
 
       const renderLoop = () => {
