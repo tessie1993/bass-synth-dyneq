@@ -591,7 +591,7 @@ export class BassSynthAudioEngine {
       this._shadowExports.engine_set_param(this._shadowPtr, numId, numVal);
       const clamped = this._shadowExports.engine_get_param(this._shadowPtr, numId);
       this._params[numId] = clamped;
-      if (numId >= 400) {
+      if (numId >= 400 && numId < 800) {
         this._refreshShadowTelemetry();
       }
     } else {
@@ -604,7 +604,7 @@ export class BassSynthAudioEngine {
     }
 
     this._emit('param', numId, finalVal);
-    if (numId >= 400) {
+    if (numId >= 400 && numId < 800) {
       this._emit('refresh');
     }
   }
