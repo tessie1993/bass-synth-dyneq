@@ -19,15 +19,15 @@ const LIB_CSS = `
 .lib-status{font-size:12px;opacity:.8;min-height:16px}
 `;
 
-function el(tag, cls, text) {
+function libEl(tag, cls, text) {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
 }
 
-function btn(cls, text, label) {
-  const b = el('button', cls, text);
+function libBtn(cls, text, label) {
+  const b = libEl('button', cls, text);
   b.type = 'button';
   if (label) b.setAttribute('aria-label', label);
   return b;
@@ -36,7 +36,7 @@ function btn(cls, text, label) {
 export function mountLibrary(seqUi, engine) {
   if (!seqUi || !seqUi.el || !engine || typeof engine.factoryList !== 'function') return null;
   if (!document.getElementById('lib-style')) {
-    const st = el('style');
+    const st = libEl('style');
     st.id = 'lib-style';
     st.textContent = LIB_CSS;
     document.head.appendChild(st);
@@ -90,30 +90,30 @@ export function mountLibrary(seqUi, engine) {
   function open(kind) {
     state.kind = kind;
     state.cat = '';
-    const wrap = el('div', 'lib-wrap');
-    const tabs = el('div', 'lib-row');
-    const tabClip = btn('lib-tab', 'CLIPS');
-    const tabArp = btn('lib-tab', 'ARPS');
+    const wrap = libEl('div', 'lib-wrap');
+    const tabs = libEl('div', 'lib-row');
+    const tabClip = libBtn('lib-tab', 'CLIPS');
+    const tabArp = libBtn('lib-tab', 'ARPS');
     tabs.append(tabClip, tabArp);
-    const tools = el('div', 'lib-row');
-    const search = el('input');
+    const tools = libEl('div', 'lib-row');
+    const search = libEl('input');
     search.type = 'search';
     search.placeholder = 'Search';
     search.setAttribute('aria-label', 'Search the library');
-    const trans = el('select');
+    const trans = libEl('select');
     trans.setAttribute('aria-label', 'Transpose clips');
     for (let t = -12; t <= 12; t++) {
-      const o = el('option', '', (t > 0 ? '+' : '') + t + ' st');
+      const o = libEl('option', '', (t > 0 ? '+' : '') + t + ' st');
       o.value = String(t);
       trans.appendChild(o);
     }
     trans.value = String(state.transpose);
-    const stop = btn('lib-stop', 'STOP', 'Stop audition');
+    const stop = libBtn('lib-stop', 'STOP', 'Stop audition');
     tools.append(search, trans, stop);
-    const chips = el('div', 'lib-chips');
-    const status = el('div', 'lib-status');
+    const chips = libEl('div', 'lib-chips');
+    const status = libEl('div', 'lib-status');
     status.setAttribute('role', 'status');
-    const listEl = el('div', 'lib-list');
+    const listEl = libEl('div', 'lib-list');
     wrap.append(tabs, tools, chips, status, listEl);
 
     const render = () => {
@@ -124,7 +124,7 @@ export function mountLibrary(seqUi, engine) {
       const cats = [...new Set(items.map((x) => x.category))];
       chips.innerHTML = '';
       ['', ...cats].forEach((c) => {
-        const b = btn('lib-chip' + (c === state.cat ? ' is-active' : ''), c || 'All');
+        const b = libBtn('lib-chip' + (c === state.cat ? ' is-active' : ''), c || 'All');
         b.addEventListener('click', () => {
           state.cat = c;
           render();
@@ -136,13 +136,13 @@ export function mountLibrary(seqUi, engine) {
       const shown = items.filter((x) => (!state.cat || x.category === state.cat)
         && (!q || (x.name + ' ' + x.category + ' ' + (x.key || '') + ' ' + (x.info || '')).toLowerCase().includes(q)));
       shown.forEach((x) => {
-        const b = btn('lib-item' + (state.loaded[state.kind] === x.index ? ' is-loaded' : ''));
+        const b = libBtn('lib-item' + (state.loaded[state.kind] === x.index ? ' is-loaded' : ''));
         b.dataset.index = String(x.index);
-        b.append(el('span', 'lib-name', x.name));
+        b.append(libEl('span', 'lib-name', x.name));
         const meta = state.kind === 'clip'
           ? `${x.category} · ${x.key} · ${x.len16 / 16} bar${x.len16 > 16 ? 's' : ''} · ${x.bpm} bpm`
           : `${x.category} · ${x.info}`;
-        b.append(el('span', 'lib-meta', meta));
+        b.append(libEl('span', 'lib-meta', meta));
         b.addEventListener('click', () => {
           if (audition(x)) {
             status.textContent = `Loaded ${x.name}` + (state.kind === 'clip' ? ' into the current clip slot' : ' into the arp');
@@ -174,8 +174,8 @@ export function mountLibrary(seqUi, engine) {
   }
 
   const head = seqUi.el.querySelector('.sq-head') || seqUi.el;
-  const clipBtn = btn('lib-open lib-open-clip', 'CLIP LIB', 'Open the factory clip library');
-  const arpBtn = btn('lib-open lib-open-arp', 'ARP LIB', 'Open the factory arp library');
+  const clipBtn = libBtn('lib-open lib-open-clip', 'CLIP LIB', 'Open the factory clip library');
+  const arpBtn = libBtn('lib-open lib-open-arp', 'ARP LIB', 'Open the factory arp library');
   clipBtn.addEventListener('click', () => open('clip'));
   arpBtn.addEventListener('click', () => open('arp'));
   head.append(clipBtn, arpBtn);
