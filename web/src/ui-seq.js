@@ -827,6 +827,17 @@ export function mountSeqUi(parent, engine, kit) {
     let blocked = false;
     let box = null;
     const pts = new Map();
+    let menuGuard = null;
+    noteMenu.addEventListener(
+      'click',
+      (e) => {
+        if (menuGuard && performance.now() < menuGuard.until) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      },
+      true
+    );
     const notes = () => cur().notes;
 
     const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p))).sort((a, b) => b - a);
@@ -1193,9 +1204,14 @@ export function mountSeqUi(parent, engine, kit) {
       noteMenu.hidden = false;
       const r = rowOfPitch(g, n.p);
       const ny = yOfRow(r);
-      const mh = noteMenu.offsetHeight;
-      const top = ny > g.h / 2 ? Math.max(0, ny - mh - 6) : Math.min(g.h - mh, ny + rh + 6);
-      noteMenu.style.top = Math.max(0, top) + 'px';
+      const z = g.w / (canvas.clientWidth || g.w);
+      const mh = noteMenu.offsetHeight * z;
+      const above = ny - mh - 8;
+      const below = ny + rh + 8;
+      const preferAbove = g.top + ny > window.innerHeight / 2;
+      let top = preferAbove ? (above >= 0 ? above : below) : below + mh <= g.h ? below : above;
+      if (top < 0 || top + mh > g.h) top = Math.max(0, Math.min(g.h - mh, top));
+      noteMenu.style.top = top / z + 'px';
       draw();
     }
     function closeMenu() {
@@ -1217,6 +1233,7 @@ export function mountSeqUi(parent, engine, kit) {
         if (!n) return;
         const group = selSet.has(n) ? Array.from(selSet) : [n];
         gest = { kind: 'vel', id, n, group, v0: group.map((m) => m.v), ref: n.v, before: snapNotes(), changed: false };
+        move(g, x, y);
         return;
       }
       if (x < KEYS_W) {
@@ -1256,6 +1273,7 @@ export function mountSeqUi(parent, engine, kit) {
         };
         gest.timer = setTimeout(() => {
           if (gest && gest.n === n && !gest.moved) {
+            menuGuard = { id, until: Infinity };
             gest = null;
             openMenu(n, geom());
           }
@@ -1306,7 +1324,7 @@ export function mountSeqUi(parent, engine, kit) {
       } else if (d.kind === 'vel') {
         const v = velOfY(g, y);
         d.group.forEach((m, i) => (m.v = Math.max(0, Math.min(15, d.v0[i] + v - d.ref))));
-        d.changed = true;
+        d.changed = d.changed || v !== d.ref;
       } else if (d.kind === 'key') {
         if (Math.abs(y - d.y0) > 8) d.moved = true;
         if (d.moved) sy = d.sy0 - (y - d.y0) / rh;
@@ -1460,6 +1478,7 @@ export function mountSeqUi(parent, engine, kit) {
       if (!pts.has(e.pointerId)) return;
       const pos = posOf(e);
       pts.delete(e.pointerId);
+      if (menuGuard && menuGuard.id === e.pointerId) menuGuard.until = performance.now() + 400;
       if (pinch) {
         if (pts.size < 2) {
           pinch = null;
