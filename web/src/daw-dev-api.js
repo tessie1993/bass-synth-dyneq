@@ -438,17 +438,24 @@ export function devApi(ctx) {
     return (await call('session_synth_preset', [i, p.index])).value >= 1;
   }
 
-  // Binds the synth pages to the synth of track `i` (0 = main synth).
+  // Binds the synth pages to the synth of track `i` (0 = main synth); resolves to the bound track.
   async function setSynthTarget(i) {
-    if (typeof engine.setEditTarget === 'function') return !!(await engine.setEditTarget(i));
+    store.target = i;
+    if (typeof engine.setEditTarget === 'function') return (await engine.setEditTarget(i)) ? i : 0;
     const ex = engine._shadowExports;
-    if (!ex || typeof ex[DEV_FN.editTarget] !== 'function') return i === 0;
+    if (!ex || typeof ex[DEV_FN.editTarget] !== 'function') return 0;
+    if (engine._workletNode && engine._mode === 'worklet') {
+      // The worklet owns the extra engines: it answers with a parameter sync of the bound synth.
+      engine._workletNode.port.postMessage({ type: 'editTarget', track: i });
+      ex[DEV_FN.editTarget](engine._shadowPtr, i);
+      return i;
+    }
     const ok = ex[DEV_FN.editTarget](engine._shadowPtr, i);
-    if (engine._workletNode) engine._workletNode.port.postMessage({ type: 'editTarget', track: i });
     if (engine._syncParamsFromShadow) engine._syncParamsFromShadow();
     if (engine._emit) engine._emit('refresh');
-    return !!ok;
+    return ok ? i : 0;
   }
+  const synthTarget = () => (store.target == null ? 0 : store.target);
 
   const synthParam = (i, id) => (i === 0 ? Promise.resolve(engine.getParam(id)) : call('session_synth_param_get', [i, id]).then((r) => r.value));
   const setSynthParam = (i, id, v) => (i === 0 ? engine.setParam(id, v, true) : call('session_synth_param_set', [i, id, v]));
@@ -852,6 +859,7 @@ export function devApi(ctx) {
     loadSynthPreset,
     selectedPad,
     setSynthTarget,
+    synthTarget,
     synthParam,
     setSynthParam,
     placeSample,
