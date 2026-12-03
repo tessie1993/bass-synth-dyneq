@@ -41,14 +41,27 @@ export const REF_FILTER_TYPES = {
   LadderAcid: [83, true, 14], LadderMg: [76, true, 1], LadderEMS: [77, true, 1], DirtyMg: [78, true, 1], ZDF_A: [79, false, 3],
   Scream: [85, true, 19], Scream3BP: [72, false, 19],
   Combs: [59, true, 8], CombH6P: [46, false, 8], CombHL6P: [49, true, 8], FlangeHL6P: [50, true, 9],
-  Phase48HL6P: [51, false, 10], LB12: [29, false, 15], LBH12: [15, false],
+  Phase48HL6P: [51, false, 10], LB12: [29, false, 15], LBH12: [15, true],
   Formant: [84, false, 11], RingMod: [86, false, 16], SampHold: [17, false], Exp: [81, false, 2], Wsp: [73, true, 11], ADD_BASS: [64, true, 1],
+  CombL6P: [43, true, 8], FlangeL6P: [44, true, 9], PhaseL6P: [45, true, 10], CombH6P2: [46, true, 8], FlangeH6P: [47, true, 9],
+  PhaseH6P: [48, true, 10], Phase48L6P: [45, false, 10], Phase48H6P: [48, false, 10],
+  LH12: [28, true, 15], LP12: [30, true, 15], LN12: [31, true, 15], HB12: [32, true, 15], HP12: [33, true, 15], HN12: [34, true, 15],
+  BP12x2: [35, true, 15], BN12: [36, true, 15], PP12: [37, true, 15], PN12: [38, true, 15], NN12: [39, true, 15], LPH12: [40, true, 15],
+  LNH12: [41, true, 15], BPN12: [42, true, 15], LowEQ6: [52, true, 0], LowEQ12: [53, true, 0], BandEQ12: [54, true, 5],
+  HighEQ6: [55, true, 4], HighEQ12: [56, true, 4], RingModx2: [57, true, 16], SampHoldNeg: [58, true, 17], Allpasses: [60, true, 10],
+  Reverb: [61, true, 18], FrenchLP: [62, true, 2], GermanLP: [63, true, 3], FormantII: [65, true, 11], FormantIII: [66, true, 11],
+  Bandreject: [67, true, 6], DJMixer: [74, true, 0], Diffusor: [75, true, 10], Comb2: [80, true, 8], ExpBPF: [82, true, 5],
 };
+// Our type names reduced to letters and digits, for keys that only differ in spelling.
+const FILTER_NAME_KEYS = FILTER_TYPE_NAMES.map((n) => n.toLowerCase().replace(/[^a-z0-9]/g, ''));
 export function refFilterType(s, typeCount = FILTER_TYPE_NAMES.length) {
   const hit = REF_FILTER_TYPES[s];
   if (hit && hit[0] >= typeCount) return { v: hit[2], approx: `filter type "${s}" mapped to the nearest type` };
   if (hit) return hit[1] ? hit[0] : { v: hit[0], approx: `filter type "${s}" mapped to the nearest type` };
   const str = String(s);
+  const key = str.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const byName = key ? FILTER_NAME_KEYS.indexOf(key) : -1;
+  if (byName >= 0 && byName < typeCount) return { v: byName, approx: `filter type "${str}" matched by name` };
   const slope = /24|4P/.test(str) ? 24 : /18/.test(str) ? 18 : /6/.test(str) ? 6 : 12;
   const byKind = /^H|High/i.test(str) ? { 6: 24, 12: 4, 18: 25, 24: 12 } : /^B|Band/i.test(str) ? { 6: 5, 12: 5, 18: 13, 24: 13 } : { 6: 20, 12: 0, 18: 21, 24: 1 };
   return { v: byKind[slope], approx: `unknown filter type "${str}" mapped to the nearest slope` };
