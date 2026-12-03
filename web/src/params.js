@@ -263,11 +263,25 @@ export function oscParam(oscIdx, k) {
   return 100 + (oscIdx | 0) * 20 + (k | 0);
 }
 export function envParam(envIdx, k) {
-  return 200 + (envIdx | 0) * 10 + (k | 0);
+  return (envIdx | 0) < 3 ? 200 + (envIdx | 0) * 10 + (k | 0) : 290 + (k | 0);
 }
 export function lfoParam(lfoIdx, k) {
-  return 230 + (lfoIdx | 0) * 10 + (k | 0);
+  return (lfoIdx | 0) < 4 ? 230 + (lfoIdx | 0) * 10 + (k | 0) : 1100 + ((lfoIdx | 0) - 4) * 10 + (k | 0);
 }
+export function lfoPointParam(lfoIdx, point) {
+  return 1200 + (lfoIdx | 0) * 16 + (point | 0);
+}
+export function clipParam(step, k) {
+  return 1600 + (step | 0) * 2 + (k | 0);
+}
+export function macroParam(m) {
+  return 10 + (m | 0);
+}
+export const NUM_ENVS = 4;
+export const NUM_LFOS = 10;
+export const NUM_MACROS = 8;
+export const CLIP_STEPS = 32;
+export const CLIP_PATTERN_INDEX = 4;
 export function matrixParam(slot, k) {
   return 800 + (slot | 0) * 8 + (k | 0);
 }
@@ -307,17 +321,35 @@ export const PRESET_NAMES = Object.freeze([
   'S&H Robot Bass',
   'PWM Synthwave Bass',
   'Macro Morph Playground',
+  'Arp Acid Runner',
+  'Cathedral Sub',
+  'Chorus Juno Bass',
+  'Flanger Jet Reese',
+  'Phaser Funk Bass',
+  'Freq Shift Alien',
+  'Drawn LFO Stutter',
+  'Multisample Slap Bass',
+  'Compressed Punch Bass',
+  'ENV 4 Pitch Zap',
+  '8 Macro Performance',
+  'LFO Stack Evolver',
+  'Random Arp Garage',
+  'LFO Pump Bass',
+  'Wide Side Reese',
+  'Velocity Curve Pluck',
+  'Dub Techno Stab',
+  'Jump-Up Wobble',
 ]);
 
 export const PRESET_CATEGORIES = Object.freeze([
-  'Neuro / Tearout',
-  'Sub / 808',
-  'Experimental',
+  'DnB / Neuro',
+  'House / Techno',
+  'Melda Pitch-Track',
   'Dubstep / Riddim',
   'Acid / Techno',
-  'Experimental',
-  'Experimental',
-  'Neuro / Tearout',
+  'Serum 2 Spectral',
+  'Serum 2 Granular',
+  'Midtempo / Electro',
   'Sub / 808',
   'Garage / House',
   'Drum & Bass',
@@ -334,6 +366,24 @@ export const PRESET_CATEGORIES = Object.freeze([
   'Experimental',
   'Retro',
   'Experimental',
+  'Arp / Sequence',
+  'Sub / 808',
+  'Retro',
+  'Neuro / Tearout',
+  'Garage / House',
+  'Experimental',
+  'Dubstep / Riddim',
+  'Sampled',
+  'Garage / House',
+  'Rave / Hardcore',
+  'Experimental',
+  'Experimental',
+  'Arp / Sequence',
+  'Garage / House',
+  'Drum & Bass',
+  'Garage / House',
+  'Acid / Techno',
+  'Drum & Bass',
 ]);
 
 export const WT_BANK_NAMES = Object.freeze([
@@ -352,6 +402,7 @@ export const OSC_MODE_NAMES = Object.freeze([
   'Sample',
   'Granular',
   'Spectral',
+  'Multisample',
 ]);
 
 export const WARP_MODE_NAMES = Object.freeze([
@@ -419,6 +470,7 @@ export const LFO_MODE_NAMES = Object.freeze([
   'Chaos Rossler',
   'S&H',
   'Path',
+  'Custom (Draw)',
 ]);
 
 export const LFO_SHAPE_NAMES = Object.freeze([
@@ -471,18 +523,71 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'Macro 4',
   'Velocity',
   'Note Pitch',
+  'ENV 4',
+  'LFO 5',
+  'LFO 6',
+  'LFO 7',
+  'LFO 8',
+  'LFO 9',
+  'LFO 10',
+  'Macro 5',
+  'Macro 6',
+  'Macro 7',
+  'Macro 8',
 ]);
 
 export const MOD_SLOT_COUNT = 32;
 
 export const MOD_SOURCE_SHORT = Object.freeze([
   '', 'E1', 'E2', 'E3', 'L1', 'L2', 'L3', 'L4', 'M1', 'M2', 'M3', 'M4', 'VEL', 'NOTE',
+  'E4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'M5', 'M6', 'M7', 'M8',
 ]);
 
+const _ENV_C = '#f2a33a';
+const _LFO_C = '#2ba6e1';
+const _MAC_C = '#c77dff';
+const _KEY_C = '#ff6b8b';
 export const MOD_SOURCE_COLORS = Object.freeze([
-  '#2ba6e1', '#f2a33a', '#f2a33a', '#f2a33a', '#2ba6e1', '#2ba6e1', '#2ba6e1', '#2ba6e1',
-  '#c77dff', '#c77dff', '#c77dff', '#c77dff', '#ff6b8b', '#ff6b8b',
+  _LFO_C, _ENV_C, _ENV_C, _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C, _KEY_C, _KEY_C,
+  _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
 ]);
+
+// Source ids in display order (envelopes, LFOs, macros, then key sources)
+export const MOD_SOURCE_ORDER = Object.freeze([
+  1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 8, 9, 10, 11, 21, 22, 23, 24, 12, 13,
+]);
+
+export function envSourceId(e) {
+  return e < 3 ? 1 + e : 14;
+}
+export function lfoSourceId(l) {
+  return l < 4 ? 4 + l : 11 + l;
+}
+export function macroSourceId(m) {
+  return m < 4 ? 8 + m : 17 + m;
+}
+
+export const FX_MODULE_NAMES = Object.freeze([
+  'Distortion', 'Hyper / Dimension', 'OTT', 'Delay', 'Chorus', 'Flanger', 'Phaser', 'Reverb',
+  'Compressor', 'EQ', 'Freq Shifter',
+]);
+export const FX_SPLIT_NAMES = Object.freeze(['All', 'Highs', 'Lows', 'Mid', 'Side']);
+export const ARP_MODE_NAMES = Object.freeze(['Up', 'Down', 'Up-Down', 'Random', 'As Played']);
+export const ARP_RATE_NAMES = Object.freeze(['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32']);
+
+// Extended FX params from 1440: [name, min, max, default, unit, log, modulatable]
+export const FX_EXT_DEFS = Object.freeze([
+  ['Chorus On', 0, 1, 0, '', false, false], ['Chorus Rate', 0.05, 8, 0.8, 'Hz', true, true], ['Chorus Depth', 0, 1, 0.4, '%', false, true], ['Chorus Mix', 0, 1, 0.4, '%', false, true], null,
+  ['Flanger On', 0, 1, 0, '', false, false], ['Flanger Rate', 0.02, 5, 0.25, 'Hz', true, true], ['Flanger Depth', 0, 1, 0.6, '%', false, true], ['Flanger Feedback', -0.95, 0.95, 0.5, '%', false, true], ['Flanger Mix', 0, 1, 0.5, '%', false, true],
+  ['Phaser On', 0, 1, 0, '', false, false], ['Phaser Rate', 0.02, 8, 0.4, 'Hz', true, true], ['Phaser Depth', 0, 1, 0.7, '%', false, true], ['Phaser Feedback', 0, 0.95, 0.5, '%', false, true], ['Phaser Mix', 0, 1, 0.5, '%', false, true],
+  ['Reverb On', 0, 1, 0, '', false, false], ['Reverb Size', 0, 1, 0.5, '%', false, true], ['Reverb Damp', 0, 1, 0.4, '%', false, true], ['Reverb Width', 0, 1, 1, '%', false, true], ['Reverb Mix', 0, 1, 0.2, '%', false, true],
+  ['Comp On', 0, 1, 0, '', false, false], ['Comp Threshold', -60, 0, -18, 'dB', false, true], ['Comp Ratio', 1, 20, 4, '', false, false], ['Comp Attack', 0.1, 200, 10, 'ms', true, false], ['Comp Release', 5, 1000, 120, 'ms', true, false],
+  ['Comp Makeup', 0, 24, 0, 'dB', false, true], null, null, null, null,
+  ['FX EQ On', 0, 1, 0, '', false, false], ['FX EQ Low Gain', -18, 18, 0, 'dB', false, false], ['FX EQ Low Freq', 30, 600, 120, 'Hz', true, false], ['FX EQ Mid Gain', -18, 18, 0, 'dB', false, false], ['FX EQ Mid Freq', 100, 8000, 800, 'Hz', true, false],
+  ['FX EQ Mid Q', 0.3, 8, 1, '', false, false], ['FX EQ High Gain', -18, 18, 0, 'dB', false, false], ['FX EQ High Freq', 1000, 16000, 5000, 'Hz', true, false], null, null,
+  ['Shifter On', 0, 1, 0, '', false, false], ['Shifter Hz', -1000, 1000, 20, 'Hz', false, true], ['Shifter Feedback', 0, 0.9, 0, '%', false, true], ['Shifter Mix', 0, 1, 0.5, '%', false, true], null,
+]);
+export const DEFAULT_FX_ORDER = Object.freeze([9, 8, 0, 4, 5, 6, 1, 2, 10, 3, 7]);
 
 // Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
 export function isModDest(id) {
@@ -491,7 +596,8 @@ export function isModDest(id) {
   if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
   if (n === 163 || n === 164 || n === 172 || n === 173) return true;
   if (n >= 180 && n <= 199) return n % 10 >= 2 && n % 10 <= 6;
-  if (n >= 230 && n <= 269) return n % 10 === 3;
+  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return n % 10 === 3;
+  if (n >= 1440 && n <= 1484) return !!(FX_EXT_DEFS[n - 1440] && FX_EXT_DEFS[n - 1440][6]);
   if ([272, 273, 276, 277, 278, 279, 281, 282, 285, 286].includes(n)) return true;
   if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30);
   return false;
@@ -507,6 +613,7 @@ export const BASS_PATTERN_NAMES = Object.freeze([
   'DnB Neuro Reese (D1)',
   'Dubstep Wobble (E1)',
   'Acid 303 Line (G1)',
+  'User Clip',
 ]);
 
 // Melda MAutoDynamicEq Enums & Constants
@@ -648,8 +755,8 @@ export const PARAM_META = (function buildParamMeta() {
   def(6, 'Kick Sidechain', 0, 1, 0, 1, '', false, 'bool');
   def(7, 'Kick Audible', 0, 1, 0, 1, '', false, 'bool');
   def(8, 'Pattern Play', 0, 1, 0, 1, '', false, 'bool');
-  def(9, 'Pattern Index', 0, 3, 0, 1, '', false, 'enum');
-  for (let m = 0; m < 4; m++) {
+  def(9, 'Pattern Index', 0, 4, 0, 1, '', false, 'enum');
+  for (let m = 0; m < 8; m++) {
     def(10 + m, `Macro ${m + 1}`, 0, 1, 0, 0.005, '%', false, 'float');
   }
 
@@ -659,7 +766,7 @@ export const PARAM_META = (function buildParamMeta() {
     const b = 100 + i * 20;
     const p = oscLabels[i];
     def(b + 0, `${p} Enabled`, 0, 1, i === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${p} Mode`, 0, 3, 0, 1, '', false, 'enum');
+    def(b + 1, `${p} Mode`, 0, 4, 0, 1, '', false, 'enum');
     def(b + 2, `${p} Bank`, 0, 7, 0, 1, '', false, 'enum');
     def(b + 3, `${p} Octave`, -4, 4, 0, 1, 'oct', false, 'int');
     def(b + 4, `${p} Semitone`, -12, 12, 0, 1, 'st', false, 'int');
@@ -711,8 +818,8 @@ export const PARAM_META = (function buildParamMeta() {
   }
 
   // Envelopes 1..3 (200..224)
-  for (let e = 0; e < 3; e++) {
-    const b = 200 + e * 10;
+  for (let e = 0; e < 4; e++) {
+    const b = e < 3 ? 200 + e * 10 : 290;
     const lbl = `ENV ${e + 1}`;
     def(b + 0, `${lbl} Attack`, 0.5, 5000, 4, 0.5, 'ms', true, 'float');
     def(b + 1, `${lbl} Hold`, 0, 2000, 0, 1, 'ms', false, 'float');
@@ -722,10 +829,15 @@ export const PARAM_META = (function buildParamMeta() {
   }
 
   // LFOs 1..4 (230..267)
-  for (let l = 0; l < 4; l++) {
-    const b = 230 + l * 10;
+  for (let l = 0; l < 10; l++) {
+    const b = l < 4 ? 230 + l * 10 : 1100 + (l - 4) * 10;
     const lbl = `LFO ${l + 1}`;
-    def(b + 0, `${lbl} Mode`, 0, 4, 0, 1, '', false, 'enum');
+    def(b + 8, `${lbl} Delay`, 0, 2000, 0, 1, 'ms', false, 'float');
+    def(b + 9, `${lbl} Rise`, 0, 4000, 0, 1, 'ms', false, 'float');
+    for (let i = 0; i < 16; i++) {
+      def(1200 + l * 16 + i, `${lbl} Point ${i + 1}`, 0, 1, 1 - i / 15, 0.01, '', false, 'float');
+    }
+    def(b + 0, `${lbl} Mode`, 0, 5, 0, 1, '', false, 'enum');
     def(b + 1, `${lbl} Shape`, 0, 7, 0, 1, '', false, 'enum');
     def(b + 2, `${lbl} Trig`, 0, 2, 1, 1, '', false, 'enum');
     def(b + 3, `${lbl} Rate`, 0.05, 40, 2.0, 0.05, 'Hz', true, 'float');
@@ -758,12 +870,42 @@ export const PARAM_META = (function buildParamMeta() {
   // Mod Matrix: 32 slots, 8 ids each from 800
   for (let s = 0; s < 32; s++) {
     const b = 800 + s * 8;
-    def(b + 0, `Matrix ${s + 1} Source`, 0, 13, 0, 1, '', false, 'enum');
-    def(b + 1, `Matrix ${s + 1} Dest`, 0, 709, 0, 1, '', false, 'int');
+    def(b + 0, `Matrix ${s + 1} Source`, 0, 24, 0, 1, '', false, 'enum');
+    def(b + 5, `Matrix ${s + 1} Aux`, 0, 24, 0, 1, '', false, 'enum');
+    def(b + 6, `Matrix ${s + 1} Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(b + 1, `Matrix ${s + 1} Dest`, 0, 1484, 0, 1, '', false, 'int');
     def(b + 2, `Matrix ${s + 1} Amount`, -1, 1, 0, 0.01, '%', false, 'float');
     def(b + 3, `Matrix ${s + 1} Bipolar`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 4, `Matrix ${s + 1} Bypass`, 0, 1, 0, 1, '', false, 'bool');
   }
+
+  // FX order, splitters and extended modules
+  for (let i = 0; i < 11; i++) {
+    def(1400 + i, `FX Slot ${i + 1}`, 0, 10, DEFAULT_FX_ORDER[i], 1, '', false, 'enum');
+    def(1420 + i, `${FX_MODULE_NAMES[i]} Split`, 0, 4, 0, 1, '', false, 'enum');
+  }
+  def(1431, 'FX Split Freq', 40, 2000, 200, 1, 'Hz', true, 'float');
+  for (let i = 0; i < FX_EXT_DEFS.length; i++) {
+    const d = FX_EXT_DEFS[i];
+    if (!d) continue;
+    def(1440 + i, d[0], d[1], d[2], d[3], d[2] - d[1] > 50 ? 1 : 0.005, d[4], d[5], d[0].endsWith(' On') ? 'bool' : 'float');
+  }
+
+  // Arpeggiator
+  def(1500, 'Arp On', 0, 1, 0, 1, '', false, 'bool');
+  def(1501, 'Arp Mode', 0, 4, 0, 1, '', false, 'enum');
+  def(1502, 'Arp Rate', 0, 5, 3, 1, '', false, 'enum');
+  def(1503, 'Arp Octaves', 1, 4, 1, 1, '', false, 'int');
+  def(1504, 'Arp Gate', 0.05, 1, 0.6, 0.005, '%', false, 'float');
+  def(1505, 'Arp Swing', 0, 0.75, 0, 0.005, '%', false, 'float');
+  def(1506, 'Arp Latch', 0, 1, 0, 1, '', false, 'bool');
+
+  // Clip sequencer
+  for (let st = 0; st < 32; st++) {
+    def(1600 + st * 2, `Clip ${st + 1} Note`, -1, 127, -1, 1, '', false, 'int');
+    def(1601 + st * 2, `Clip ${st + 1} Velocity`, 0, 1, 0.9, 0.01, '%', false, 'float');
+  }
+  def(1664, 'Clip Length', 1, 32, 16, 1, '', false, 'int');
 
   // EQ Global (400..422)
   def(400, 'EQ Enabled', 0, 1, 1, 1, '', false, 'bool');
