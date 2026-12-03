@@ -1,7 +1,7 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
 import { WT_BANK_NAMES, SAMPLE_BANK_NAMES } from './params.js';
-import { previewPcm, stopPreview } from './daw-core.js';
+import { dawPreviewPcm, dawStopPreview } from './daw-core.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 const _CP_PARAM_BASE = 2200;
@@ -22,7 +22,7 @@ class _CpError extends Error {
   }
 }
 
-export function parseWav(buf) {
+export function contentParseWav(buf) {
   return _cpParseWav(buf);
 }
 
@@ -214,7 +214,7 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   function stopAudition() {
-    if (lib.lastAudition && lib.lastAudition.played) stopPreview(engine);
+    if (lib.lastAudition && lib.lastAudition.played) dawStopPreview(engine);
   }
 
   function audition(kind, item, audio) {
@@ -241,7 +241,7 @@ export function createContentLibrary(engine, baseHref) {
     if (!lib.previewEnabled) return;
     const entry = lib.lastAudition;
     entry.played = true;
-    previewPcm(engine, [pcm], rate, 0.5);
+    dawPreviewPcm(engine, [pcm], rate, 0.5);
   }
 
   function fail(slot, kind, err, o) {
