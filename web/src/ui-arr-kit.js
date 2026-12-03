@@ -112,6 +112,67 @@ export function arrMidiFile(notes, lengthTicks, bpm, name) {
   return new Uint8Array([...head, ...out]);
 }
 
+// Tap / double-tap / long-press on one element (touch first; nothing needs hover).
+// fns: { tap(e), double(e), long(e) }. A double-tap fires `tap` for the first touch and `double` for the second.
+export function arrPress(el, fns, ms = 480) {
+  let timer = 0;
+  let down = null;
+  let long = false;
+  let lastTap = 0;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button > 0) return;
+    down = { x: e.clientX, y: e.clientY };
+    long = false;
+    clearTimeout(timer);
+    if (fns.long)
+      timer = setTimeout(() => {
+        long = true;
+        if (navigator.vibrate) navigator.vibrate(10);
+        fns.long(e);
+      }, ms);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) {
+      clearTimeout(timer);
+      down = null;
+    }
+  });
+  el.addEventListener('pointercancel', () => {
+    clearTimeout(timer);
+    down = null;
+  });
+  el.addEventListener('pointerup', (e) => {
+    clearTimeout(timer);
+    if (!down || long) return;
+    down = null;
+    const now = performance.now();
+    if (fns.double && now - lastTap < 320) {
+      lastTap = 0;
+      fns.double(e);
+      return;
+    }
+    lastTap = now;
+    if (fns.tap) fns.tap(e);
+  });
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
+
+// bars.beats.sixteenths of a tick position.
+export function arrFmtPos(tick, bpb) {
+  const beats = Math.max(0, tick) / 960;
+  return `${Math.floor(beats / bpb) + 1}.${(Math.floor(beats) % bpb) + 1}.${Math.floor((beats % 1) * 4) + 1}`;
+}
+
+export function arrBtn(label, cls, title, fn) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = cls;
+  b.textContent = label;
+  if (title) b.setAttribute('aria-label', title);
+  if (fn) b.addEventListener('click', fn);
+  return b;
+}
+
 export function arrDownload(bytes, fileName, mime = 'application/octet-stream') {
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   const a = document.createElement('a');
