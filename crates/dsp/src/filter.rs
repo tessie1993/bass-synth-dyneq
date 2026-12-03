@@ -1234,7 +1234,11 @@ pub fn curve_freq(i: usize) -> f32 {
 /// settings (enabled, no modulation, keytrack neutral). Left channel into `out_l`, right into `out_r`.
 pub fn response_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, freqs: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
     use SynthFilterType as T;
-    let p = SynthFilterParams { enabled: true, ..*p };
+    let mut p = SynthFilterParams { enabled: true, ..*p };
+    if matches!(p.kind, T::ScreamLp | T::ScreamBp) {
+        // Above half DRIVE the scream loop oscillates on its own; the curve shows the filter under it.
+        p.drive = p.drive.min(0.5);
+    }
     let hold = matches!(p.kind, T::SampHold | T::SampHoldMinus);
     let amp = if hold { 0.25 } else { 1e-3 };
     let max_len = (sr * 0.6) as usize;

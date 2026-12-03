@@ -26,6 +26,7 @@ import {
   FILTER_SETUP_NOTE,
   filterTypeInfo,
 } from './filter-presets.js';
+import { openSheet } from './ui-shell.js';
 
 const PG_ROUTE_F1 = 0;
 const PG_ROUTE_F2 = 1;
@@ -217,6 +218,55 @@ function pgBindFilterDrag(canvas, engine, getBase) {
   canvas.addEventListener('pointercancel', end);
 }
 
+// Filter type picker: sections per family, a search field, one tap to choose.
+function pgOpenTypeSheet(engine, base, f) {
+  const cur = Math.round(engine.getParam(base + 1));
+  const wrap = pgEl('div', 'pg-ftype');
+  const search = pgEl('input', 'pg-ftype-search');
+  search.type = 'search';
+  search.placeholder = 'Search filter types';
+  search.setAttribute('aria-label', 'Search filter types');
+  wrap.appendChild(search);
+  const sections = [];
+  let sheet = null;
+  FILTER_TYPE_GROUPS.forEach((grp) => {
+    const sec = pgEl('section', 'pg-ftype-sec');
+    sec.appendChild(pgEl('div', 'pg-ftype-head', grp.label));
+    const list = pgEl('div', 'pg-ftype-list');
+    const items = grp.types.map((t) => {
+      const b = pgEl('button', 'pg-ftype-item' + (t.id === cur ? ' is-active' : ''));
+      b.type = 'button';
+      b.append(pgEl('span', 'pg-ftype-name', t.name), pgEl('span', 'pg-ftype-var', t.v === '-' ? '' : t.v));
+      b.setAttribute('aria-pressed', t.id === cur ? 'true' : 'false');
+      b.addEventListener('click', () => {
+        engine.setParam(base + 1, t.id, true);
+        if (sheet) sheet.close();
+      });
+      list.appendChild(b);
+      const words = t.name.replace(/Cmb/g, 'Comb').replace(/Flg/g, 'Flanger').replace(/Phs/g, 'Phaser');
+      return { b, key: `${t.name} ${words} ${t.v} ${grp.label}`.toLowerCase() };
+    });
+    sec.appendChild(list);
+    wrap.appendChild(sec);
+    sections.push({ sec, items });
+  });
+  search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    sections.forEach(({ sec, items }) => {
+      let any = false;
+      items.forEach(({ b, key }) => {
+        const hit = !q || key.includes(q);
+        b.hidden = !hit;
+        any = any || hit;
+      });
+      sec.hidden = !any;
+    });
+  });
+  sheet = openSheet({ title: `Filter ${f + 1} type`, content: wrap });
+  const active = wrap.querySelector('.pg-ftype-item.is-active');
+  if (active) active.scrollIntoView({ block: 'center' });
+}
+
 // ---- Filter panel (OSC page) ----
 export function buildFilterPanel(ctx) {
   const { engine, registerSync, makeToggle, makeLedButton, mountParamKnob } = ctx;
@@ -273,19 +323,13 @@ export function buildFilterPanel(ctx) {
     next.type = 'button';
     prev.setAttribute('aria-label', 'Previous filter type');
     next.setAttribute('aria-label', 'Next filter type');
-    const typeSel = pgEl('select', 's2-select pg-flt-type');
-    typeSel.setAttribute('aria-label', `Filter ${f + 1} type`);
-    FILTER_TYPE_GROUPS.forEach((grp) => {
-      const og = document.createElement('optgroup');
-      og.label = grp.label;
-      grp.types.forEach((t) => {
-        const o = pgEl('option', '', t.name);
-        o.value = String(t.id);
-        og.appendChild(o);
-      });
-      typeSel.appendChild(og);
-    });
-    typeSel.addEventListener('change', () => engine.setParam(base + 1, Number(typeSel.value), true));
+    const typeSel = pgEl('button', 's2-select pg-flt-type');
+    typeSel.type = 'button';
+    typeSel.setAttribute('aria-haspopup', 'dialog');
+    const typeName = pgEl('span', 'pg-flt-type-name');
+    const typeGroup = pgEl('span', 'pg-flt-type-group');
+    typeSel.append(typeName, typeGroup);
+    typeSel.addEventListener('click', () => pgOpenTypeSheet(engine, base, f));
     const step = (dir) => {
       const cur = Math.round(engine.getParam(base + 1));
       const i = Math.max(0, FILTER_TYPE_ORDER.findIndex((t) => t.id === cur));
@@ -302,7 +346,7 @@ export function buildFilterPanel(ctx) {
     const setupSel = pgEl('select', 's2-select pg-flt-setup');
     setupSel.setAttribute('aria-label', `Filter ${f + 1} setups`);
     setupSel.title = FILTER_SETUP_NOTE;
-    const ph = pgEl('option', '', 'FILTER SETUPS…');
+    const ph = pgEl('option', '', 'SETUPS…');
     ph.value = '';
     setupSel.appendChild(ph);
     const sg = document.createElement('optgroup');
@@ -354,7 +398,10 @@ export function buildFilterPanel(ctx) {
 
     const syncType = () => {
       const info = filterTypeInfo(engine.getParam(base + 1));
-      typeSel.value = String(info.id);
+      typeName.textContent = info.name;
+      const grp = FILTER_TYPE_GROUPS.find((g) => g.types.some((t) => t.id === info.id));
+      typeGroup.textContent = grp ? grp.label : '';
+      typeSel.setAttribute('aria-label', `Filter ${f + 1} type: ${info.name}. Choose type`);
       const none = info.v === '-';
       if (varLabels[f]) varLabels[f].textContent = none ? 'VAR' : info.v;
       if (vk && vk.el) {
