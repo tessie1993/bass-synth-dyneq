@@ -458,18 +458,23 @@ pub unsafe extern "C" fn session_track_remove(ptr: *mut WasmHost, track: u32) ->
     (*ptr).engine.session.remove_track(track as usize) as u32
 }
 
-/// field 0 gain (linear), 1 pan (-1..1), 2 mute, 3 solo.
+/// Track 0..7, or 8 / 9 for the send A / B returns. field 0 gain (linear), 1 pan (-1..1), 2 mute,
+/// 3 solo, 4 send A level, 5 send B level (linear 0..4), 6 send A pre-fader, 7 send B pre-fader.
 #[no_mangle]
 pub unsafe extern "C" fn session_strip_set(ptr: *mut WasmHost, track: u32, field: u32, val: f32) -> u32 {
-    let Some(t) = (*ptr).engine.session.track_mut(track as usize) else { return 0 };
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(1, track * 16 + field);
+    let Some(st) = s.strip_mut(track as usize) else { return 0 };
     if !val.is_finite() {
         return 0;
     }
     match field {
-        0 => t.strip.gain = val.clamp(0.0, 4.0),
-        1 => t.strip.pan = val.clamp(-1.0, 1.0),
-        2 => t.strip.mute = val >= 0.5,
-        3 => t.strip.solo = val >= 0.5,
+        0 => st.gain = val.clamp(0.0, 4.0),
+        1 => st.pan = val.clamp(-1.0, 1.0),
+        2 => st.mute = val >= 0.5,
+        3 => st.solo = val >= 0.5,
+        4 | 5 => st.send[field as usize - 4] = val.clamp(0.0, 4.0),
+        6 | 7 => st.send_pre[field as usize - 6] = val >= 0.5,
         _ => return 0,
     }
     1
@@ -477,13 +482,47 @@ pub unsafe extern "C" fn session_strip_set(ptr: *mut WasmHost, track: u32, field
 
 #[no_mangle]
 pub unsafe extern "C" fn session_strip_get(ptr: *mut WasmHost, track: u32, field: u32) -> f32 {
-    let Some(t) = (*ptr).engine.session.track_mut(track as usize) else { return 0.0 };
+    let Some(st) = (*ptr).engine.session.strip_mut(track as usize) else { return 0.0 };
     match field {
-        0 => t.strip.gain,
-        1 => t.strip.pan,
-        2 => t.strip.mute as u8 as f32,
-        3 => t.strip.solo as u8 as f32,
+        0 => st.gain,
+        1 => st.pan,
+        2 => st.mute as u8 as f32,
+        3 => st.solo as u8 as f32,
+        4 | 5 => st.send[field as usize - 4],
+        6 | 7 => st.send_pre[field as usize - 6] as u8 as f32,
         _ => 0.0,
+    }
+}
+
+/// Sets an FX param on chain `chain` (track 0..7, 8 send A, 9 send B), addressed by the synth's
+/// own FX param ids: 270-287, 1400-1431, 1440-1484, 2000-2199 and sidechain 2600-2823. Sidechain
+/// SRC 128 + track reads that track after its fader, 136 / 137 the send A / B returns.
+#[no_mangle]
+pub unsafe extern "C" fn session_fx_set(ptr: *mut WasmHost, chain: u32, id: u32, val: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(2, chain * 4096 + id);
+    match s.chain_mut(chain as usize) {
+        Some(c) => c.set(id, val) as u32,
+        None => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_fx_get(ptr: *mut WasmHost, chain: u32, id: u32) -> f32 {
+    (*ptr).engine.session.chain(chain as usize).map_or(0.0, |c| c.get(id))
+}
+
+/// Empties a chain (every module out, sidechain params back to default).
+#[no_mangle]
+pub unsafe extern "C" fn session_fx_clear(ptr: *mut WasmHost, chain: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(3, chain);
+    match s.chain_mut(chain as usize) {
+        Some(c) => {
+            c.clear();
+            1
+        }
+        None => 0,
     }
 }
 

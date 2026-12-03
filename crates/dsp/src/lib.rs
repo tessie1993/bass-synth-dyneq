@@ -1088,7 +1088,7 @@ impl BassSynthEngine {
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
             let sess = if sess_on {
-                let o = self.session.process_sample(self.bpm);
+                let o = self.session.render(self.bpm);
                 for k in 0..self.session.events().len() {
                     let e = self.session.events()[k];
                     if e.on {
@@ -1730,6 +1730,9 @@ impl BassSynthEngine {
             if sc_taps & (1 << sidechain::SRC_PRE_FX) != 0 {
                 self.fx.sc.taps[sidechain::SRC_PRE_FX as usize] = [synth_l + direct_l, synth_r + direct_r];
             }
+            if sess_on && self.fx.sc.track_mask != 0 {
+                self.fx.sc.track_taps = *self.session.taps();
+            }
             self.fx.sc.beats = self.song_beats;
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
@@ -1739,8 +1742,7 @@ impl BassSynthEngine {
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
             let (pre_eq_l, pre_eq_r) = match &sess {
                 Some(o) => {
-                    let (l, r) = (pre_eq_l * o.g0[0], pre_eq_r * o.g0[1]);
-                    self.session.meter0(l, r);
+                    let (l, r) = self.session.mix(pre_eq_l, pre_eq_r);
                     (l + o.l, r + o.r)
                 }
                 None => (pre_eq_l, pre_eq_r),
