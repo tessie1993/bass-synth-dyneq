@@ -32,6 +32,7 @@ MODULE_ORDER = [
     "audio-engine.js",
     "daw-store.js",
     "daw-core.js",
+    "midi-file-api.js",
     "content-packs.js",
     "ui-shell.js",
     "daw-library.js",

@@ -4005,9 +4005,9 @@ pub unsafe extern "C" fn session_simple_voices(ptr: *mut WasmHost, track: u32) -
     s.voice_positions(&mut host.ext_pcm[..64]) as u32
 }
 
-/// Reads a Standard MIDI file (`len` bytes of the document buffer) without changing the song: ext gets
-/// (clip length, first tempo or 0, meter num, meter den) then per note (start, length, pitch, velocity), every
-/// track merged (`which` -1) or file track `which`. Returns the note count, -1 when the bytes are no MIDI file.
+/// Reads a Standard MIDI file (`len` bytes of the document buffer) without changing the song: ext gets per note
+/// (start, length, pitch, velocity), every track merged (`which` -1) or file track `which`, then (clip length, first
+/// tempo or 0, meter num, meter den). Returns the note count + 1, -1 when the bytes are no MIDI file.
 #[no_mangle]
 pub unsafe extern "C" fn session_smf_notes(ptr: *mut WasmHost, len: usize, which: i32) -> i32 {
     use bass_synth_dsp::session::midifile::read_smf_lenient;
@@ -4018,15 +4018,13 @@ pub unsafe extern "C" fn session_smf_notes(ptr: *mut WasmHost, len: usize, which
     let parts: Vec<_> = if which >= 0 { r.smf.tracks.get(which as usize).into_iter().collect() } else { r.smf.tracks.iter().collect() };
     let c = bass_synth_dsp::session::smf::sequence_clip(&parts, num, if den.is_power_of_two() { den } else { 4 });
     let out = &mut host.ext_pcm[..USER_PCM_MAX];
-    out[0] = c.length as f32;
-    out[1] = r.smf.tempos.first().map_or(0.0, |t| t.1 as f32);
-    out[2] = c.sig_num as f32;
-    out[3] = c.sig_den as f32;
-    let k = c.notes.len().min((USER_PCM_MAX - 4) / 4);
+    let k = c.notes.len().min(USER_PCM_MAX / 4 - 1);
     for (i, x) in c.notes.iter().take(k).enumerate() {
-        out[4 + i * 4..8 + i * 4].copy_from_slice(&[x.start as f32, x.len as f32, x.pitch as f32, x.vel]);
+        out[i * 4..i * 4 + 4].copy_from_slice(&[x.start as f32, x.len as f32, x.pitch as f32, x.vel]);
     }
-    k as i32
+    let tempo = r.smf.tempos.first().map_or(0.0, |t| t.1 as f32);
+    out[k * 4..k * 4 + 4].copy_from_slice(&[c.length as f32, tempo, c.sig_num as f32, c.sig_den as f32]);
+    k as i32 + 1
 }
 
 /// Tracks of a Standard MIDI file in the document buffer: ext gets (notes, controllers) per track. Returns the

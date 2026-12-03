@@ -227,7 +227,8 @@ impl Session {
     /// Standard MIDI file `bytes` into new MIDI clips (see the import contract). `which` is a
     /// track index of the file, `IMPORT_MERGE` or `IMPORT_EACH`. With `dest` a MIDI track the clip
     /// is placed there at tick `at`; with `IMPORT_EACH` the first clip goes to `dest` and each
-    /// other one to a new MIDI track of the same instrument (named after the file track).
+    /// other one to a new MIDI track of the same instrument (named after the file track), or every
+    /// one to a new POLY SYNTH track without `dest`.
     /// `flags`: `IMPORT_TEMPO` writes the file's tempo changes into the tempo lane (the first
     /// tempo is returned for the song tempo), `IMPORT_METER` its meters into the meter map and the
     /// first meter into the metronome bar. None when the bytes are no MIDI file.
@@ -257,8 +258,9 @@ impl Session {
             clips.push(ci as u32);
             let target = match (dest, k) {
                 (Some(t), 0) => Some(t),
-                (Some(_), _) => {
-                    let mut t = self.add_midi_track(inst.unwrap_or(super::InstKind::None));
+                (None, _) if which != IMPORT_EACH => None,
+                _ => {
+                    let mut t = self.add_midi_track(inst.unwrap_or(super::InstKind::PolySynth));
                     if t < 0 {
                         t = self.add_midi_track(super::InstKind::None);
                     }
@@ -267,7 +269,6 @@ impl Session {
                     }
                     (t >= 0).then_some(t as usize)
                 }
-                _ => None,
             };
             if let Some(t) = target {
                 self.add_placement(t, ClipRef::Midi(ci as u32), at, length, 0.0, false);
