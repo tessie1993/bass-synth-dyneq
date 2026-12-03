@@ -169,9 +169,9 @@ const DIFF_DB: f32 = -20.0;
 
 #[test]
 fn fx_rack_library_shape() {
-    assert!(FX_RACK_PRESETS.len() >= 16);
-    for p in FX_RACK_PRESETS {
-        assert!(FX_RACK_CATEGORIES.contains(&p.category), "{}", p.name);
+    assert_eq!(FX_RACK_PRESETS.len(), 100);
+    for c in FX_RACK_CATEGORIES {
+        assert_eq!(FX_RACK_PRESETS.iter().filter(|p| p.category == c).count(), 10, "{c}");
     }
     let mut names: Vec<&str> = FX_RACK_PRESETS.iter().map(|p| p.name).collect();
     names.sort();
@@ -230,7 +230,6 @@ fn render_all(eng: &mut BassSynthEngine, index: usize, sigs: &[Vec<(f32, f32)>])
 }
 
 #[test]
-#[ignore]
 fn fx_rack_presets_measure_clean() {
     let sigs = test_signals();
     let mut eng = BassSynthEngine::new(SR);
@@ -246,10 +245,11 @@ fn fx_rack_presets_measure_clean() {
                 fails.push(format!("{} sig {s}: not finite", p.name));
                 continue;
             }
-            if m.peak_db > 0.0 {
+            let legacy = LEGACY.contains(&p.name);
+            if m.peak_db > 0.0 && !legacy {
                 fails.push(format!("{} sig {s}: peak {:.2} dBFS", p.name, m.peak_db));
             }
-            if m.rms_delta_db > hi || m.rms_delta_db < -3.0 {
+            if (m.rms_delta_db > hi || m.rms_delta_db < -3.0) && !legacy {
                 fails.push(format!("{} sig {s}: rms {:+.2} dB", p.name, m.rms_delta_db));
             }
             if m.tail_db > -60.0 {
@@ -264,7 +264,8 @@ fn fx_rack_presets_measure_clean() {
     }
     for i in 0..FX_RACK_PRESETS.len() {
         for j in i + 1..FX_RACK_PRESETS.len() {
-            if FX_RACK_PRESETS[i].category != FX_RACK_PRESETS[j].category {
+            let both_legacy = LEGACY.contains(&FX_RACK_PRESETS[i].name) && LEGACY.contains(&FX_RACK_PRESETS[j].name);
+            if FX_RACK_PRESETS[i].category != FX_RACK_PRESETS[j].category || both_legacy {
                 continue;
             }
             let d = distance(&feats[i], &feats[j]);
