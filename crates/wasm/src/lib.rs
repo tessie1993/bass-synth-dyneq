@@ -3089,7 +3089,9 @@ pub unsafe extern "C" fn session_mtool_name(ptr: *mut WasmHost, tool: u32, param
 
 #[no_mangle]
 pub unsafe extern "C" fn session_mtool_set(ptr: *mut WasmHost, tool: u32, param: u32, v: f32) -> u32 {
-    (*ptr).engine.session.e4.tools.set(tool as usize, param as usize, v) as u32
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(96, tool.wrapping_mul(32).wrapping_add(param));
+    s.e4.tools.set(tool as usize, param as usize, v) as u32
 }
 
 #[no_mangle]
@@ -3103,6 +3105,7 @@ pub unsafe extern "C" fn session_mtool_curve(ptr: *mut WasmHost, tool: u32, coun
     let host = &mut *ptr;
     let n = (count as usize).min(bass_synth_dsp::session::miditools::MAX_CURVE);
     let v: Vec<f32> = host.ext_pcm[..n].to_vec();
+    host.engine.session.checkpoint(97, tool);
     host.engine.session.e4.tools.set_curve(tool as usize, &v) as u32
 }
 
@@ -3121,6 +3124,7 @@ pub unsafe extern "C" fn session_mtool_steps(ptr: *mut WasmHost, count: u32) -> 
     let host = &mut *ptr;
     let n = (count as usize).min(bass_synth_dsp::session::miditools::MAX_STEPS) * 2;
     let v: Vec<f32> = host.ext_pcm[..n].to_vec();
+    host.engine.session.checkpoint(98, 0);
     host.engine.session.e4.tools.set_steps(&v) as u32
 }
 
