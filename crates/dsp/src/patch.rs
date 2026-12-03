@@ -6,7 +6,7 @@ pub const PATCH_MAGIC: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 23] = [
+const PARAM_RANGES: [(u32, u32); 24] = [
     (0, 3),
     (5, 7),
     (9, 19),
@@ -30,6 +30,7 @@ const PARAM_RANGES: [(u32, u32); 23] = [
     (1700, 1779),
     (1803, 1812),
     (1820, 1851),
+    (2200, 2235),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {

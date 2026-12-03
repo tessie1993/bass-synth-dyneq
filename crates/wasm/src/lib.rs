@@ -13,6 +13,7 @@ const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
 const WT_PREVIEW_LEN: usize = 64;
 const EXT_PCM_MAX: usize = 65536;
+const USER_PCM_MAX: usize = 262144;
 const TEXT_BUF_LEN: usize = 32768;
 
 pub struct WasmHost {
@@ -38,7 +39,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         telemetry,
         band_curve: vec![0.0; BAND_CURVE_LEN],
         wt_preview: vec![0.0; WT_PREVIEW_LEN],
-        ext_pcm: vec![0.0; EXT_PCM_MAX],
+        ext_pcm: vec![0.0; USER_PCM_MAX],
         text: vec![0; TEXT_BUF_LEN],
     });
     Box::into_raw(host)
@@ -122,8 +123,21 @@ pub unsafe extern "C" fn engine_analyze_ext_pcm(ptr: *mut WasmHost, len: usize) 
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, len: usize, cycles: f32) {
     let host = &mut *ptr;
-    let n = len.min(EXT_PCM_MAX);
+    let n = len.min(USER_PCM_MAX);
     host.engine.load_user_sample(slot as usize, &host.ext_pcm[..n], cycles);
+}
+
+/// Longest user sample the PCM buffer can carry (the analyzer limit stays `engine_ext_pcm_max`).
+#[no_mangle]
+pub extern "C" fn engine_user_pcm_max() -> usize {
+    USER_PCM_MAX
+}
+
+/// Build wavetable slot `slot` (0 = User, 1..3 = content table of OSC A/B/C) from 16 x 1024 samples.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_user_wavetable_slot(ptr: *mut WasmHost, slot: u32) {
+    let host = &mut *ptr;
+    host.engine.load_user_wavetable_slot(slot as usize, &host.ext_pcm[..16 * 1024]);
 }
 
 /// Build the user wavetable bank from 16 x 1024 samples in the ext PCM buffer.
