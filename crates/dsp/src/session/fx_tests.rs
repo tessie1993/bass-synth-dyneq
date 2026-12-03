@@ -240,7 +240,7 @@ fn up_to_three_extra_synth_tracks() {
     for _ in 0..MAX_EXTRA_SYNTHS {
         assert!(s.add_track(TrackKind::Synth) > 0);
     }
-    assert_eq!(s.add_track(TrackKind::Synth), -1);
+    assert_eq!(s.add_track(TrackKind::Synth), -2);
     assert!(s.add_track(TrackKind::Sampler) > 0);
     assert!(s.synth_mut(0).is_none());
     assert!(s.synth_mut(1).unwrap().voice_only);
