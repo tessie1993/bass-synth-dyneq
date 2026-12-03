@@ -1696,6 +1696,11 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
         pollRecord();
       }
     }
+    if (S.queued && !G && !pinch && !S.pending) {
+      const [t, c] = S.queued;
+      S.queued = null;
+      bind(t, c);
+    }
     if (S.dirty) draw();
   }
 
@@ -1743,6 +1748,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     },
     setClip(t, c) {
       if (t === S.track && c === S.clip && S.info) return;
+      if (G || pinch || S.pending) {
+        S.queued = [t, c];
+        return;
+      }
       bind(t, c);
     },
     setHeight(px) {
