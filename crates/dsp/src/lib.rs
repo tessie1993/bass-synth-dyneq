@@ -5,6 +5,8 @@
 
 pub mod arp;
 pub mod clip;
+pub mod factory_arps;
+pub mod factory_clips;
 pub mod dynamic_eq;
 pub mod filter;
 pub mod fx;
@@ -2169,6 +2171,9 @@ impl BassSynthEngine {
             1938 => self.clip_params.velo_trig = v >= 0.5,
             1939 => self.clip_params.note_gate = v >= 0.5,
             1940..=1999 => self.clip.notes[(id - 1940) as usize] = ClipNote::unpack(v),
+            3500 => self.arp_params.lane.on = v >= 0.5,
+            3501 => self.arp_params.lane.len = v.round().clamp(1.0, arp::LANE_MAX as f32) as u8,
+            3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize] = arp::ArpStep::unpack(v),
 
             // Clip sequencer: (note, velocity) per step, note -1 = rest
             1600..=1663 => {
@@ -2547,6 +2552,9 @@ impl BassSynthEngine {
             1938 => self.clip_params.velo_trig as u8 as f32,
             1939 => self.clip_params.note_gate as u8 as f32,
             1940..=1999 => self.clip.notes[(id - 1940) as usize].pack(),
+            3500 => self.arp_params.lane.on as u8 as f32,
+            3501 => self.arp_params.lane.len as f32,
+            3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize].pack(),
             1504 => self.arp_params.gate,
             1505 => self.arp_params.swing,
             1506 => if self.arp_params.latch { 1.0 } else { 0.0 },

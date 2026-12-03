@@ -1,0 +1,1 @@
+//! Factory clip library.
