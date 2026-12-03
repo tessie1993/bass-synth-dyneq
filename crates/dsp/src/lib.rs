@@ -380,6 +380,8 @@ pub struct BassSynthEngine {
     song_secs: f64,
     pub glide_ms: f32,
     pub pitch_bend_st: f32,
+    /// Continuous coarse pitch of OSC A/B/C in semitones (-64..64), params 3700-3702.
+    pub osc_coarse_st: [f32; 3],
     pub porta_curve: f32,
     pub porta_scaled: bool,
     pub note_follows_porta: bool,
@@ -440,6 +442,8 @@ pub struct BassSynthEngine {
     pub active_preset: usize,
     pub current_step: usize,
     pub session: session::Session,
+    /// Voice path only: the output stops before the dynamic EQ and master stage (session synth tracks).
+    pub voice_only: bool,
 }
 
 impl BassSynthEngine {
@@ -477,6 +481,7 @@ impl BassSynthEngine {
             song_secs: 0.0,
             glide_ms: 105.0,
             pitch_bend_st: 0.0,
+            osc_coarse_st: [0.0; 3],
             porta_curve: 0.5,
             porta_scaled: false,
             note_follows_porta: false,
@@ -535,6 +540,7 @@ impl BassSynthEngine {
             active_preset: 0,
             current_step: 0,
             session: session::Session::new(sr),
+            voice_only: false,
         };
         engine.apply_preset(0);
         // A fresh engine keeps the demo bassline on the clip transport.
@@ -1093,7 +1099,7 @@ impl BassSynthEngine {
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
             let sess = if sess_on {
-                let o = self.session.process_sample(self.bpm);
+                let o = self.session.render(self.bpm);
                 for k in 0..self.session.events().len() {
                     let e = self.session.events()[k];
                     if e.on {
@@ -1374,6 +1380,7 @@ impl BassSynthEngine {
                     let id = slot.dest;
                     match id {
                         4 => mt.pitch_st += val * 48.0,
+                        3700..=3702 => mt.osc_coarse_st[(id - 3700) as usize] += val * 128.0,
                         10..=17 => {}
                         100..=159 => {
                             let oi = ((id - 100) / 20) as usize;
@@ -1440,6 +1447,9 @@ impl BassSynthEngine {
                 for (o, st) in osc_p.iter().zip(mt.osc_pitch_st.iter_mut()) {
                     let fine = o.fine_cents * 0.01;
                     *st = (fine + *st).clamp(-1.0, 1.0) - fine;
+                }
+                for ((st, c), m) in mt.osc_pitch_st.iter_mut().zip(self.osc_coarse_st).zip(mt.osc_coarse_st) {
+                    *st += (c + m).clamp(-64.0, 64.0);
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
                 self.mono_lfo_rate_oct = mt.lfo_rate_oct;
@@ -1736,6 +1746,9 @@ impl BassSynthEngine {
             if sc_taps & (1 << sidechain::SRC_PRE_FX) != 0 {
                 self.fx.sc.taps[sidechain::SRC_PRE_FX as usize] = [synth_l + direct_l, synth_r + direct_r];
             }
+            if sess_on && self.fx.sc.track_mask != 0 {
+                self.fx.sc.track_taps = *self.session.taps();
+            }
             self.fx.sc.beats = self.song_beats;
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
@@ -1745,12 +1758,16 @@ impl BassSynthEngine {
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
             let (pre_eq_l, pre_eq_r) = match &sess {
                 Some(o) => {
-                    let (l, r) = (pre_eq_l * o.g0[0], pre_eq_r * o.g0[1]);
-                    self.session.meter0(l, r);
+                    let (l, r) = self.session.mix(pre_eq_l, pre_eq_r);
                     (l + o.l, r + o.r)
                 }
                 None => (pre_eq_l, pre_eq_r),
             };
+            if self.voice_only {
+                out_l[s] = pre_eq_l;
+                out_r[s] = pre_eq_r;
+                continue;
+            }
 
             if self.fx.sc.eq_used {
                 self.sc_eq_keys(pre_eq_l, pre_eq_r, fx_l, fx_r);
@@ -1811,7 +1828,9 @@ impl BassSynthEngine {
         }
 
         // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
-        self.eq.update_curve_telemetry();
+        if !self.voice_only {
+            self.eq.update_curve_telemetry();
+        }
     }
 
     /// Moves a modulated FX button or selector toward base + offset, with hysteresis; returns the
@@ -2205,6 +2224,7 @@ impl BassSynthEngine {
             1939 => self.clip_params.note_gate = v >= 0.5,
             1940..=1999 => self.clip.notes[(id - 1940) as usize] = ClipNote::unpack(v),
             3500 => self.arp_params.lane.on = v >= 0.5,
+            3700..=3702 => self.osc_coarse_st[(id - 3700) as usize] = v.clamp(-64.0, 64.0),
             3501 => self.arp_params.lane.len = v.round().clamp(1.0, arp::LANE_MAX as f32) as u8,
             3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize] = arp::ArpStep::unpack(v),
 
@@ -2564,6 +2584,7 @@ impl BassSynthEngine {
             1939 => self.clip_params.note_gate as u8 as f32,
             1940..=1999 => self.clip.notes[(id - 1940) as usize].pack(),
             3500 => self.arp_params.lane.on as u8 as f32,
+            3700..=3702 => self.osc_coarse_st[(id - 3700) as usize],
             3501 => self.arp_params.lane.len as f32,
             3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize].pack(),
             1504 => self.arp_params.gate,

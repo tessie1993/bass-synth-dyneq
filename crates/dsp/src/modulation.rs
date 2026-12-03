@@ -26,6 +26,7 @@ pub const LFO_MIN_HZ: f32 = 0.05;
 pub fn mod_span(dest: u32) -> f32 {
     match dest {
         4 | 402 => 48.0,
+        3700..=3702 => 128.0,
         100..=159 => match (dest - 100) % 20 {
             5 => 2.0,
             17 => 2.0,
@@ -1201,6 +1202,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         200..=229 | 290..=297 => id % 10 <= 6,
         270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
         402 => true,
+        3700..=3702 => true,
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8) || crate::dynamic_eq::eq_mod_spec(id).is_some(),
         400..=420 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
@@ -1246,6 +1248,7 @@ pub struct ModTargets {
     pub osc_w2: [f32; 3],
     pub osc_level: [f32; 3],
     pub osc_pitch_st: [f32; 3],
+    pub osc_coarse_st: [f32; 3],
     pub f1_cutoff_oct: f32,
     pub f1_res: f32,
     pub f2_cutoff_oct: f32,
@@ -1266,6 +1269,7 @@ impl Default for ModTargets {
             osc_w2: [0.0; 3],
             osc_level: [0.0; 3],
             osc_pitch_st: [0.0; 3],
+            osc_coarse_st: [0.0; 3],
             f1_cutoff_oct: 0.0,
             f1_res: 0.0,
             f2_cutoff_oct: 0.0,
