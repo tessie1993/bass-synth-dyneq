@@ -78,6 +78,7 @@ mod store_tests;
 mod tests;
 pub mod console;
 pub mod timesig;
+pub mod midinames;
 
 use crate::sidechain::NUM_TRACK_TAPS;
 use crate::BassSynthEngine;
@@ -226,6 +227,8 @@ pub struct Track {
     n_active: usize,
     play: AudioPlay,
     peak: [f32; 2],
+    /// Loudness meter after the strip, when enabled.
+    pub loud: Option<Box<crate::loudness::LoudMeter>>,
     pub fx: FxChain,
     dry: [f32; 2],
     /// Own synth engine of an extra synth track (voice path and its patch's FX rack).
@@ -275,6 +278,7 @@ impl Track {
             n_active: 0,
             play: AudioPlay { placement: NONE, anchor_tick: 0.0, anchor_src: 0.0, beats: clips::BeatsState::default() },
             peak: [0.0; 2],
+            loud: None,
             rng: 0x2545_F491,
             mfx: midifx::MidiFxChain::new(),
             xfade_eq: false,
@@ -443,6 +447,7 @@ pub struct SendBus {
     pub fx: FxChain,
     pub strip: Strip,
     peak: [f32; 2],
+    pub loud: Option<Box<crate::loudness::LoudMeter>>,
 }
 
 pub struct SessionOut {
@@ -551,8 +556,8 @@ impl Session {
             events: [NoteEvent::default(); MAX_EVENTS],
             n_events: 0,
             sends: [
-                SendBus { fx: FxChain::reverb_send(sr), strip: Strip::default(), peak: [0.0; 2] },
-                SendBus { fx: FxChain::delay_send(sr), strip: Strip::default(), peak: [0.0; 2] },
+                SendBus { fx: FxChain::reverb_send(sr), strip: Strip::default(), peak: [0.0; 2], loud: None },
+                SendBus { fx: FxChain::delay_send(sr), strip: Strip::default(), peak: [0.0; 2], loud: None },
             ],
             taps: [[0.0; 2]; NUM_TRACK_TAPS],
             stop_tick: 0.0,
@@ -620,6 +625,57 @@ impl Session {
             return self.sends.get_mut(id - SEND_A).map(|b| &mut b.strip);
         }
         self.tracks.get_mut(id).filter(|t| t.used).map(|t| &mut t.strip)
+    }
+
+    fn loud_slot(&mut self, id: usize) -> Option<&mut Option<Box<crate::loudness::LoudMeter>>> {
+        if id == MASTER_ID {
+            return Some(&mut self.master.loud);
+        }
+        if id >= SEND_A {
+            return self.sends.get_mut(id - SEND_A).map(|b| &mut b.loud);
+        }
+        self.tracks.get_mut(id).map(|t| &mut t.loud)
+    }
+
+    /// Turns the loudness meter of chain `id` (track, send A / B, master) on or off; allocates here.
+    pub fn loud_enable(&mut self, id: usize, on: bool) -> bool {
+        let sr = self.sr as f64;
+        let Some(slot) = self.loud_slot(id) else { return false };
+        if !on {
+            *slot = None;
+        } else if slot.is_none() {
+            *slot = Some(Box::new(crate::loudness::LoudMeter::new(sr)));
+        }
+        true
+    }
+
+    /// Loudness meter of chain `id`, when enabled.
+    pub fn loud(&self, id: usize) -> Option<&crate::loudness::LoudMeter> {
+        if id == MASTER_ID {
+            return self.master.loud.as_deref();
+        }
+        if id >= SEND_A {
+            return self.sends.get(id - SEND_A).and_then(|b| b.loud.as_deref());
+        }
+        self.tracks.get(id).and_then(|t| t.loud.as_deref())
+    }
+
+    /// Restarts the readings (integrated, range, maxima, peaks) of chain `id`.
+    pub fn loud_reset(&mut self, id: usize) -> bool {
+        match self.loud_slot(id) {
+            Some(Some(m)) => {
+                m.reset_program();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Master bus peak of channel `ch` since the last read.
+    pub fn master_peak(&mut self, ch: usize) -> f32 {
+        let v = self.master.peak[ch.min(1)];
+        self.master.peak[ch.min(1)] = 0.0;
+        v
     }
 
     /// Peak of send return `id` (8 or 9) channel `ch` since the last read.
@@ -1653,6 +1709,9 @@ impl Session {
             }
             t.peak[0] = t.peak[0].max(l.abs());
             t.peak[1] = t.peak[1].max(r.abs());
+            if let Some(m) = &mut t.loud {
+                m.push(l, r);
+            }
             ml += l;
             mr += r;
         }
@@ -1661,6 +1720,9 @@ impl Session {
             let pg = b.strip.pre_step(coef);
             if bus[k] == [0.0; 2] && b.fx.idle() {
                 taps[TAP_SEND + k] = [0.0; 2];
+                if let Some(m) = &mut b.loud {
+                    m.push(0.0, 0.0);
+                }
                 continue;
             }
             let (fl, fr) = b.fx.process(bus[k][0] * pg, bus[k][1] * pg, taps, bpm, beats);
@@ -1668,6 +1730,9 @@ impl Session {
             taps[TAP_SEND + k] = [l, r];
             b.peak[0] = b.peak[0].max(l.abs());
             b.peak[1] = b.peak[1].max(r.abs());
+            if let Some(m) = &mut b.loud {
+                m.push(l, r);
+            }
             ml += l;
             mr += r;
         }

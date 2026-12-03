@@ -2,7 +2,7 @@
 use super::dsp::{db_to_gain, Biquad, Coeffs, FilterType, Smoother, BUTTERWORTH4_QS};
 use super::{P, CHO, LIN, LOG, TOG};
 
-pub static EQ7_PARAMS: [P; 23] = [
+pub const EQ7_PARAMS: [P; 23] = [
     P::new(-24.0, 24.0, 0.0, LIN),
     P::new(0.0, 1.0, 0.0, TOG),
     P::new(10.0, 2000.0, 80.0, LOG),
@@ -28,7 +28,7 @@ pub static EQ7_PARAMS: [P; 23] = [
     P::new(-24.0, 24.0, 0.0, LIN),
 ];
 
-pub static EQ1_PARAMS: [P; 5] = [
+pub const EQ1_PARAMS: [P; 5] = [
     P::new(0.0, 6.0, 0.0, CHO),
     P::new(20.0, 20000.0, 1000.0, LOG),
     P::new(-24.0, 24.0, 0.0, LIN),
