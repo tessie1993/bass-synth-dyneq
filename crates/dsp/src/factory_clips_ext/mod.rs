@@ -13,6 +13,14 @@ mod bass_d;
 mod chords;
 #[path = "melody.rs"]
 mod melody;
+#[path = "seqlead.rs"]
+mod seqlead;
+#[path = "buildups.rs"]
+mod buildups;
+#[path = "drums.rs"]
+mod drums;
+#[path = "ambient.rs"]
+mod ambient;
 
 #[derive(Clone, Copy)]
 pub enum B {
@@ -42,7 +50,7 @@ pub const fn x(name: &'static str, cat: u8, key: u8, scale: u8, lo: u16, hi: u16
     X { name, cat, key, scale, bpm: (lo, hi), tags, body }
 }
 
-const TABLES: [&[X]; 6] = [bass_a::T, bass_b::T, bass_c::T, bass_d::T, chords::T, melody::T];
+const TABLES: [&[X]; 10] = [bass_a::T, bass_b::T, bass_c::T, bass_d::T, chords::T, melody::T, seqlead::T, buildups::T, drums::T, ambient::T];
 
 pub const COUNT: usize = {
     let mut n = 0;

@@ -348,7 +348,7 @@ pub extern "C" fn engine_factory_clip_count() -> usize {
     bass_synth_dsp::factory_clips::CLIP_COUNT
 }
 
-/// Writes "name\ncategory\nkey scale\nlength\nbpm range\nnote count" into the text buffer; returns its length.
+/// Writes "name\ncategory\nkey scale\nlength\nbpm range\nnote count\nbank\ntags" into the text buffer; returns its length.
 #[no_mangle]
 pub unsafe extern "C" fn engine_factory_clip_info(ptr: *mut WasmHost, index: u32) -> usize {
     let text = bass_synth_dsp::factory_clips::clip_info(index as usize).unwrap_or_default();
