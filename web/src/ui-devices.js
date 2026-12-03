@@ -1,5 +1,5 @@
 // Device chain of the selected track: MIDI effects, instrument and audio effects as cards, signal flow left to right.
-import { devApi, devMfxDef, devFieldText, devParamMeta, devArpPresets, devNoteName, DEV_AFX, DEV_AFX_TITLES, DEV_INST_TITLE, DEV_KIND_ICON } from './daw-dev-api.js';
+import { devApi, devMfxDef, devFieldText, devParamMeta, devAutoKind, devArpPresets, devNoteName, DEV_AFX, DEV_AFX_TITLES, DEV_INST_TITLE, DEV_KIND_ICON } from './daw-dev-api.js';
 import { INST_SMP, INST_KIT } from './daw-inst.js';
 import { openBrowser } from './ui-browser.js';
 import { openSheet } from './ui-shell.js';
@@ -285,6 +285,17 @@ function dvcFxSpec(m, id) {
   return spec;
 }
 
+// Full step editor of the step devices (STEP SEQUENCER, STEP ARP, RHYTHMIC STEPS) when its module is present.
+async function dvcStepEditor() {
+  if (typeof mountStepEditor === 'function') return mountStepEditor;
+  try {
+    const m = await import('./ui-steps.js');
+    return m && typeof m.mountStepEditor === 'function' ? m.mountStepEditor : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 // Automation indicators on every synth page control ([data-param-id]) for the synth of `track`.
 const _dvcSynthBadges = new Map();
 let _dvcSynthTrack = 0;
@@ -509,8 +520,9 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     toast('"' + name + '" saved: it is in the browser under MIDI FX and USER.');
   }
 
-  function mfxEditor(dev) {
+  async function mfxEditor(dev) {
     const def = devMfxDef(dev.kind);
+    const stepFn = def.steps ? await dvcStepEditor() : null;
     const box = dvcEl('div', 'dvc-ed');
     const top = dvcEl('div', 'dvc-ed-row');
     const pow = dvcButton('dvc-btn' + (dev.on ? ' is-active' : ''), dev.on ? 'ON' : 'OFF', 'Device on or off');
@@ -553,7 +565,16 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     }
     top.appendChild(dvcButton('dvc-btn', 'SAVE', 'Save as preset', () => mfxSave(dev)));
     const grid = dvcEl('div', 'dvc-ed-grid');
-    box.append(top, grid);
+    let steps = null;
+    if (stepFn) {
+      const stepHost = dvcEl('div', 'dvc-ed-steps');
+      box.append(top, stepHost, grid);
+      try {
+        steps = stepFn(stepHost, ctx, { track: cur, slot: dev.slot });
+      } catch (_) {
+        steps = null;
+      }
+    } else box.append(top, grid);
     let local = [];
     function paintGrid() {
       local.forEach((b) => b && b.destroy && b.destroy());
@@ -561,7 +582,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       grid.textContent = '';
       const keep = badges;
       badges = [];
-      visibleFields(def, dev.vals).forEach((f) => grid.appendChild(mfxDial(dev.slot, f, dev.vals, (fl) => (fl.names || fl.sw ? paintGrid() : null))));
+      visibleFields(def, dev.vals).filter((f) => !(steps && f.lane)).forEach((f) => grid.appendChild(mfxDial(dev.slot, f, dev.vals, (fl) => (fl.names || fl.sw ? paintGrid() : null))));
       local = badges;
       badges = keep;
     }
@@ -571,6 +592,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       content: box,
       onClose: () => {
         local.forEach((b) => b && b.destroy && b.destroy());
+        if (steps && steps.destroy) steps.destroy();
         render();
       },
     });
@@ -587,6 +609,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
         api.fxSet(cur, spec.id, x);
       },
       onEnd: (x) => {
+        api.autoRange(cur, 4, spec.id, spec.min, spec.max, spec.names ? (spec.names.length === 2 ? 2 : 1) : spec.step >= 1 ? 1 : devAutoKind(devParamMeta(spec.id)));
         if (onEnd) onEnd(spec, x);
       },
     });
@@ -787,6 +810,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
           value: q[id],
           color,
           onSet: (x) => api.setSynthParam(cur, id, x),
+          onEnd: () => api.autoRangeParam(cur, 1, id),
         });
         badge(d, 1, 0, id);
         c.body.appendChild(d);

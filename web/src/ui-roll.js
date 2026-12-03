@@ -3,28 +3,11 @@
 import { makeRollApi, rollNote, ROLL_PPQN } from './daw-roll-api.js';
 import { openSheet } from './ui-shell.js';
 import { ARR_PALETTE, arrMidiFile, arrDownload } from './ui-arr-kit.js';
+import { installScaleCtx, onScaleChange, openScalePicker, midiToolsButtons, midiToolsAction, midiToolsPanel } from './ui-miditools.js';
 
 const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const BLACK = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0];
 const noteName = (p) => NAMES[((p % 12) + 12) % 12] + (Math.floor(p / 12) - 1);
-const SCALES = [
-  ['MAJOR', [0, 2, 4, 5, 7, 9, 11]],
-  ['MINOR', [0, 2, 3, 5, 7, 8, 10]],
-  ['DORIAN', [0, 2, 3, 5, 7, 9, 10]],
-  ['PHRYGIAN', [0, 1, 3, 5, 7, 8, 10]],
-  ['LYDIAN', [0, 2, 4, 6, 7, 9, 11]],
-  ['MIXOLYDIAN', [0, 2, 4, 5, 7, 9, 10]],
-  ['LOCRIAN', [0, 1, 3, 5, 6, 8, 10]],
-  ['HARM MINOR', [0, 2, 3, 5, 7, 8, 11]],
-  ['MEL MINOR', [0, 2, 3, 5, 7, 9, 11]],
-  ['MAJ PENT', [0, 2, 4, 7, 9]],
-  ['MIN PENT', [0, 3, 5, 7, 10]],
-  ['BLUES', [0, 3, 5, 6, 7, 10]],
-  ['WHOLE TONE', [0, 2, 4, 6, 8, 10]],
-  ['CHROMATIC', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
-  ['DIMINISHED', [0, 2, 3, 5, 6, 8, 9, 11]],
-  ['PHRYG DOM', [0, 1, 4, 5, 7, 8, 10]],
-].map(([name, iv]) => ({ name, mask: iv.reduce((m, i) => m | (1 << i), 0) }));
 const GRIDS = [['AUTO', 'auto'], ['1/4', 960], ['1/8', 480], ['1/16', 240], ['1/32', 120], ['OFF', 'off']];
 const LANES = [['vel', 'VEL'], ['chance', 'CHANCE'], ['rvel', 'REL VEL'], ['bend', 'BEND'], ['mod', 'MOD'], ['at', 'AFTERT']];
 const CTL_LANE = { bend: 0, mod: 1, at: 2 };
@@ -66,6 +49,8 @@ const CSS = `
 .rl-empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:var(--text-muted,#8a9ba8);font-size:13px;background:var(--bg-deep,#1b2025)}
 .rl-menu{display:flex;flex-direction:column;gap:8px}
 .rl-range{width:100%;height:36px}
+.rl-tools{flex:0 0 auto;max-height:55%;overflow-y:auto;background:var(--bg-frame,#23282d)}
+.rl-tools:empty{display:none}
 `;
 
 function injectCss() {
@@ -106,7 +91,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   const S = {
     track, clip: clipId, info: null, notes: [], ctl: [], inst: 1, pads: new Map(), color: ARR_PALETTE[0],
     tool: prefs.tool || 'edit', grid: prefs.grid || 'auto', trip: !!prefs.trip, fold: false, foldSet: false,
-    scaleOn: !!prefs.scaleOn, root: prefs.root | 0, scaleType: prefs.scaleType | 0, preview: prefs.preview !== false,
+    foldScale: false, devMode: false, ghost: null, preview: prefs.preview !== false,
     step: false, lane: prefs.lane || 'vel', laneH: prefs.laneH || 72, boxOpen: false,
     x0: 0, ppt: 0.06, rowH: 16, y0: 0, fitted: false,
     timeSel: null, play: -1, cursor: 0, insert: 0, lastLen: 0, take: [], rev: -1, pending: 0,
@@ -115,7 +100,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   };
   const savePrefs = () => {
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ tool: S.tool, grid: S.grid, trip: S.trip, scaleOn: S.scaleOn, root: S.root, scaleType: S.scaleType, preview: S.preview, lane: S.lane, laneH: S.laneH }));
+      localStorage.setItem(PREFS_KEY, JSON.stringify({ tool: S.tool, grid: S.grid, trip: S.trip, preview: S.preview, lane: S.lane, laneH: S.laneH }));
     } catch (_) {}
   };
   const toast = (m) => (ctx.toast ? ctx.toast(m) : null);
@@ -129,8 +114,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   const canvas = el('canvas', 'rl-canvas');
   const actions = el('div', 'rl-actions');
   const empty = el('div', 'rl-empty');
+  const toolsHost = el('div', 'rl-tools');
   wrap.appendChild(canvas);
-  root.append(bar, box, wrap, actions);
+  root.append(bar, box, wrap, toolsHost, actions);
   if (host) host.appendChild(root);
   const g2 = canvas.getContext('2d');
 
@@ -155,8 +141,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     return g ? Math.floor(t / g) * g : Math.round(t);
   };
   const newLen = () => S.lastLen || gridTicks() || 240;
-  const scaleMask = () => (S.engineScale && S.engineScale.type === S.scaleType && S.engineScale.mask > 0 ? S.engineScale.mask : SCALES[S.scaleType] ? SCALES[S.scaleType].mask : 0xfff);
-  const inScale = (p) => (scaleMask() >> ((((p - S.root) % 12) + 12) % 12)) & 1;
+  // Effective key of the clip (song key unless the clip has its own): { on, root, mask, highlight, inScale(p), name }.
+  if (!ctx.getScale) installScaleCtx(ctx);
+  const OFF_SCALE = { on: false, root: 0, mask: 0xfff, highlight: false, name: '', inScale: () => true };
+  const scale = () => (ctx.getScale ? ctx.getScale(S.clip) || OFF_SCALE : OFF_SCALE);
   const fmtPos = (t) => {
     const b = barT();
     const bt = beatT();
@@ -176,9 +164,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   function rows() {
     if (S.rows) return S.rows;
     let list = null;
-    if (S.foldScale && S.scaleOn && !isDrum()) {
+    const sc = scale();
+    if (S.foldScale && sc.on && !isDrum()) {
       list = [];
-      for (let p = 127; p >= 0; p--) if (inScale(p)) list.push(p);
+      for (let p = 127; p >= 0; p--) if (sc.inScale(p)) list.push(p);
     } else if (S.fold) {
       const set = new Set(S.notes.map((n) => n.pitch));
       if (isDrum()) S.pads.forEach((_, p) => set.add(p));
@@ -292,14 +281,6 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     S.notes.forEach((n) => (n.sel = sel.has(n.id)));
     S.ctl = await api.readCtl(S.clip);
     S.rev = await api.revision(S.clip);
-    const sc = await api.clipScale(S.clip);
-    if (sc) {
-      S.scaleOn = sc.on;
-      S.root = sc.root | 0;
-      S.scaleType = sc.type | 0;
-      S.engineScale = sc;
-      syncBar();
-    }
     invalidateRows();
     hideEmpty();
     if (!S.fitted) fitView();
@@ -322,7 +303,27 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   }
   async function afterEdit() {
     S.rev = await api.revision(S.clip);
+    toolsSync();
     if (ctx.refresh) ctx.refresh();
+  }
+  // Keeps an open TOOLS panel on the roll's clip and selection.
+  function toolsSync() {
+    if (S.toolsQuiet) return;
+    const pn = midiToolsPanel();
+    if (pn && pn.refresh) pn.refresh();
+  }
+  const getSelection = () => {
+    const ids = S.notes.filter((n) => n.sel && n.id > 0).map((n) => n.id);
+    if (ids.length) return { ids };
+    if (S.timeSel) return { t0: S.timeSel.t0, t1: S.timeSel.t1 };
+    return null;
+  };
+  function commitDevs(before) {
+    const changed = S.notes.filter((n, i) => before[i] && (before[i].dev || 0) !== (n.dev || 0));
+    if (!changed.length) return;
+    S.pending++;
+    dirty();
+    api.setDevs(S.clip, changed).then(afterEdit).finally(() => S.pending--);
   }
   function commitNotes() {
     S.pending++;
@@ -406,6 +407,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     const t0 = xt(kw);
     const t1 = xt(w);
     const col = colorHex();
+    const sc = scale();
 
     // rows
     g.save();
@@ -416,9 +418,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       const p = r.list[i];
       const y = rowY(i);
       let c = BLACK[p % 12] ? '#1a1f24' : '#20262c';
-      if (S.scaleOn && !isDrum()) {
-        if (inScale(p)) c = (((p - S.root) % 12) + 12) % 12 === 0 ? '#2c3a46' : '#26313a';
-        else c = '#171b1f';
+      if (sc.on && !isDrum()) {
+        if (sc.inScale(p)) c = (((p - sc.root) % 12) + 12) % 12 === 0 ? '#2c3a46' : '#26313a';
+        else if (sc.highlight) c = '#171b1f';
       }
       g.fillStyle = c;
       g.fillRect(kw, y, w - kw, S.rowH);
@@ -507,6 +509,22 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     S.notes.forEach((n) => !n.sel && drawNote(n));
     S.notes.forEach((n) => n.sel && drawNote(n));
     S.take.forEach((n) => drawNote(n, true));
+    if (S.ghost) {
+      g.fillStyle = 'rgba(21,25,29,0.62)';
+      g.fillRect(kw, gt, w - kw, gb - gt);
+      g.strokeStyle = col;
+      g.lineWidth = 2;
+      S.ghost.forEach((n) => {
+        const i = r.index.get(n.pitch);
+        if (i == null || i < first || i > last || n.start + n.len < t0 || n.start > t1) return;
+        const x = tx(n.start);
+        const y = rowY(i) + 1;
+        const nw = Math.max(3, n.len * S.ppt - 1);
+        g.globalAlpha = n.mute ? 0.4 : 0.45 + 0.55 * clamp(n.vel == null ? 0.8 : n.vel, 0, 1);
+        g.strokeRect(x + 1, y + 1, nw - 2, S.rowH - 4);
+        g.globalAlpha = 1;
+      });
+    }
     // marquee
     if (S.marquee) {
       const m = S.marquee;
@@ -534,9 +552,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
         g.fillStyle = i % 2 ? '#262d34' : '#2b333b';
         g.fillRect(0, y, kw, S.rowH);
       } else {
-        g.fillStyle = black ? '#1c2126' : '#d9dee3';
+        g.fillStyle = black ? '#1c2126' : sc.highlight && !sc.inScale(p) ? '#8d969e' : '#d9dee3';
         g.fillRect(0, y, kw, S.rowH);
-        if (S.scaleOn && inScale(p)) {
+        if (sc.on && sc.inScale(p)) {
           g.fillStyle = 'rgba(43,166,225,0.55)';
           g.fillRect(kw - 5, y, 5, S.rowH);
         }
@@ -635,7 +653,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     g.restore();
   }
 
+  const devEdit = () => S.lane === 'vel' && S.devMode;
   function laneValue(n) {
+    if (devEdit()) return clamp(n.vel + (n.dev || 0), 0, 1);
     if (S.lane === 'chance') return n.chance;
     if (S.lane === 'rvel') return n.rvel == null ? 0.5 : n.rvel;
     return n.vel;
@@ -662,7 +682,12 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     g.textBaseline = 'middle';
     const name = (LANES.find((l) => l[0] === S.lane) || LANES[0])[1];
     g.fillText(name, 4, top + h / 2);
-    g.fillText('▾', 4, top + h / 2 + 14);
+    if (S.lane === 'vel') {
+      g.fillStyle = S.devMode ? '#2ba6e1' : '#384450';
+      g.fillRect(2, top + h / 2 + 6, kw - 4, 18);
+      g.fillStyle = S.devMode ? '#06131c' : '#d7e2ec';
+      g.fillText('DEV', 6, top + h / 2 + 15);
+    } else g.fillText('▾', 4, top + h / 2 + 14);
     g.save();
     g.beginPath();
     g.rect(kw, top + 2, S.w - kw, h - 2);
@@ -707,6 +732,16 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       };
       S.notes.forEach((n) => !n.sel && drawStem(n));
       S.notes.forEach((n) => n.sel && drawStem(n));
+      if (S.lane === 'vel') {
+        g.fillStyle = 'rgba(139,202,243,0.55)';
+        S.notes.forEach((n) => {
+          if (!n.dev || n.start < t0 - 1000 || n.start > t1) return;
+          const x = Math.round(tx(n.start)) + 3;
+          const a = vy(clamp(n.vel, 0, 1));
+          const b = vy(clamp(n.vel + n.dev, 0, 1));
+          g.fillRect(x, Math.min(a, b), 4, Math.max(1, Math.abs(b - a)));
+        });
+      }
     }
     g.restore();
   }
@@ -904,6 +939,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   }
   const laneVal = (y) => clamp(1 - (y - gridBottom() - LANE_HDR) / (S.laneH - LANE_HDR - 4), 0, 1);
   function setLaneValue(n, v) {
+    if (devEdit()) {
+      n.dev = Math.round(clamp(clamp(v, 0, 1) - n.vel, -1, 1) * 1000) / 1000;
+      return;
+    }
     v = clamp(v, S.lane === 'vel' ? 0.01 : 0, 1);
     if (S.lane === 'chance') n.chance = v;
     else if (S.lane === 'rvel') n.rvel = v;
@@ -1126,7 +1165,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
         syncActions();
         dirty();
       }
-    } else if (k === 'laneDrag' || k === 'laneSweep') commitNotes();
+    } else if (k === 'laneDrag' || k === 'laneSweep') {
+      if (devEdit()) commitDevs(g.before);
+      else commitNotes();
+    }
     else if (k === 'ctlDraw') commitCtl();
     else if (k === 'laneResize') savePrefs();
     else if (k === 'loopStart' || k === 'loopEnd' || k === 'loopMove') {
@@ -1141,7 +1183,12 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       syncActions();
       dirty();
     } else if (k === 'rulerTap' || k === 'rulerScrub') rulerTap(p.x);
-    else if (k === 'laneHead') nextLane();
+    else if (k === 'laneHead') {
+      if (S.lane === 'vel' && g.y > gridBottom() + S.laneH / 2) {
+        S.devMode = !S.devMode;
+        dirty();
+      } else nextLane();
+    }
     else if (g.reg === 'corner' && !g.moved) boxBtn.click();
   }
 
@@ -1267,23 +1314,17 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     dirty();
   }
   function scaleMenu() {
-    const items = [{ label: S.scaleOn ? 'SCALE ON' : 'SCALE OFF', on: S.scaleOn, keep: true, fn: () => { S.scaleOn = !S.scaleOn; done(); scaleMenu(); } }];
-    NAMES.forEach((nm, i) => items.push({ label: nm, on: S.root === i, keep: true, fn: () => { S.root = i; S.scaleOn = true; done(); scaleMenu(); } }));
-    SCALES.forEach((s, i) => items.push({ label: s.name, on: S.scaleType === i, keep: true, fn: () => { S.scaleType = i; S.scaleOn = true; done(); scaleMenu(); } }));
-    items.push({ label: 'FOLD TO SCALE', on: S.foldScale, keep: true, fn: () => { S.foldScale = !S.foldScale; S.fitted = false; done(); fitView(); scaleMenu(); } });
-    items.push({ label: 'FIT NOTES', fn: () => runTool('scale', { root: S.root, mask: scaleMask() }) });
-    function done() {
-      invalidateRows();
-      if (S.engineScale && S.clip >= 0) {
-        S.engineScale = { ...S.engineScale, type: S.scaleType, mask: SCALES[S.scaleType].mask };
-        api.setClipScale(S.clip, S.scaleOn ? S.root : -1, S.scaleType).then(afterEdit);
-      }
-      savePrefs();
-      syncBar();
-      dirty();
-    }
-    menu('SCALE', items);
+    const sc = scale();
+    menu('SCALE ' + (sc.on ? sc.name : 'OFF'), [
+      { label: 'KEY / SCALE', fn: () => openScalePicker(ctx, { clip: S.clip }) },
+      { label: 'FOLD TO SCALE', on: S.foldScale, fn: () => { S.foldScale = !S.foldScale; invalidateRows(); S.fitted = false; fitView(); syncBar(); } },
+      { label: 'FIT NOTES', fn: fitScale },
+    ]);
   }
+  const fitScale = () => {
+    const sc = scale();
+    return runTool('scale', { root: sc.root, mask: sc.mask });
+  };
   function moreMenu() {
     menu('NOTES', [
       { label: 'SELECT ALL', fn: () => { S.notes.forEach((n) => (n.sel = true)); syncActions(); dirty(); } },
@@ -1296,7 +1337,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       { label: '+12', fn: () => runTool('transpose', { semis: 12 }) },
       { label: 'RAND VEL', fn: () => runTool('velRandom', { range: 0.25 }) },
       { label: 'HUMANISE', fn: () => runTool('humanise', { ticks: 20 }) },
-      { label: 'FIT SCALE', fn: () => runTool('scale', { root: S.root, mask: scaleMask() }) },
+      { label: 'FIT SCALE', fn: () => fitScale() },
       { label: 'PLAYED TIMING', fn: () => api.requantise(S.clip, 0).then(reloadNotes).then(afterEdit) },
       ...LANES.map(([id, label]) => ({ label: 'LANE ' + label, on: S.lane === id, fn: () => { S.lane = id; savePrefs(); dirty(); } })),
       { label: 'FIT VIEW', fn: fitView },
@@ -1389,8 +1430,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     const gl = (GRIDS.find((x) => x[1] === S.grid) || GRIDS[0])[0];
     gridBtn.textContent = gl + (S.trip && S.grid !== 'off' ? 'T' : '');
     foldBtn.classList.toggle('is-on', S.fold);
-    scaleBtn.classList.toggle('is-on', S.scaleOn);
-    scaleBtn.textContent = S.scaleOn ? `${NAMES[S.root]} ${SCALES[S.scaleType].name}` : 'SCALE';
+    const sc = scale();
+    scaleBtn.classList.toggle('is-on', sc.on || S.foldScale);
+    scaleBtn.textContent = sc.on ? sc.name : 'SCALE';
     prevBtn.classList.toggle('is-on', S.preview);
     stepBtn.classList.toggle('is-on', S.step);
     boxBtn.classList.toggle('is-on', S.boxOpen);
@@ -1437,6 +1479,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     ['/2', () => runTool('halve')],
     ['QUANTISE', () => runTool('quantise', { grid: gridTicks() || 240, amount: 1 })],
     ['LEGATO', () => runTool('legato')],
+    ['TOOLS', () => midiToolsAction(ctx, { track: S.track, clipId: S.clip, getSelection, host: toolsHost }).fn()],
   ].map(([label, fn]) => {
     const b = btn(label, label, fn, label === 'DELETE' ? 'is-danger' : '');
     actions.appendChild(b);
@@ -1446,11 +1489,13 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     const any = S.notes.some((n) => n.sel);
     const clip = clipboard.notes.length > 0;
     actions.classList.toggle('is-shown', any || (clip && S.clip >= 0));
-    actBtns.forEach(([label, b]) => (b.disabled = label === 'PASTE' ? !clip : !any));
+    actBtns.forEach(([label, b]) => (b.disabled = label === 'PASTE' ? !clip : label === 'TOOLS' ? !(S.clip >= 0) : !any));
+    toolsSync();
   }
 
   // ---------- clip box ----------
   const boxFields = {};
+  let mtButtons = null;
   function stepper(label, get, set, unitBars = true) {
     const row = el('div', 'rl-row');
     const val = el('span', 'rl-val');
@@ -1510,6 +1555,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     });
     const exp = btn('EXPORT MIDI', 'Export MIDI clip', exportMidi);
     loopRow.append(loopBtn, dupLoop, crop, exp);
+    const mtRow = el('div', 'rl-row');
+    mtButtons = midiToolsButtons(ctx, { track: S.track, clipId: S.clip, getSelection, host: () => toolsHost });
+    mtButtons.forEach((b) => mtRow.appendChild(b));
     boxFields.loop = () => loopBtn.classList.toggle('is-on', !!S.info.looped);
     const sigRow = el('div', 'rl-row');
     const sigVal = el('span', 'rl-val');
@@ -1563,7 +1611,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     t('-1', () => runTool('transpose', { semis: -1 }));
     t('+1', () => runTool('transpose', { semis: 1 }));
     t('+12', () => runTool('transpose', { semis: 12 }));
-    t('FIT SCALE', () => runTool('scale', { root: S.root, mask: scaleMask() }));
+    t('FIT SCALE', () => fitScale());
     t('DELETE', () => runTool('delete'), 'is-danger');
     const qRow = el('div', 'rl-row');
     qRow.append(btn('QUANTISE', 'Quantise', () => runTool('quantise', { grid: Number(qGrid.value), amount: Number(qAmt.value) })), qGrid, qAmt);
@@ -1572,6 +1620,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
 
     box.append(
       nameRow,
+      mtRow,
       sw,
       stepper('START', () => S.info.start, (v) => setInfo({ start: clamp(v, 0, S.info.end - 30) })),
       stepper('END', () => S.info.end, (v) => setInfo({ end: Math.max(S.info.start + 30, v) })),
@@ -1735,8 +1784,12 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       syncBar();
     }
     const trackChanged = t !== S.track || !S.info;
+    const clipChanged = c !== S.clip;
     S.track = t;
     S.clip = c;
+    S.ghost = null;
+    if (mtButtons && mtButtons.setClip) mtButtons.setClip(t, c);
+    else if (clipChanged && midiToolsPanel()) midiToolsPanel().setClip(t, c, null);
     S.fitted = false;
     S.timeSel = null;
     S.take = [];
@@ -1748,6 +1801,31 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     await loadClip(false);
     syncBar();
   }
+  const myPreview = (ctx.rollPreview = (notes) => {
+    S.ghost = notes && notes.length ? notes : notes ? [] : null;
+    dirty();
+  });
+  const myRefresh = (ctx.rollRefresh = async (ids) => {
+    S.ghost = null;
+    S.toolsQuiet = true;
+    try {
+      await reloadNotes();
+      if (ids && ids.length) {
+        const keep = new Set(ids);
+        S.notes.forEach((n) => (n.sel = keep.has(n.id)));
+        syncActions();
+      }
+      S.rev = await api.revision(S.clip);
+    } finally {
+      S.toolsQuiet = false;
+    }
+    if (ctx.refresh) ctx.refresh();
+  });
+  const unScale = onScaleChange(() => {
+    invalidateRows();
+    syncBar();
+    dirty();
+  });
   bind(track, clipId);
   raf = requestAnimationFrame(frame);
 
@@ -1759,6 +1837,12 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       if (ro) ro.disconnect();
       if (S.step) api.recordSet(10, 0);
       api.auditionOff();
+      unScale();
+      if (mtButtons && mtButtons.destroy) mtButtons.destroy();
+      const pn = midiToolsPanel();
+      if (pn && pn.close && toolsHost.contains(pn.el)) pn.close();
+      if (ctx.rollPreview === myPreview) delete ctx.rollPreview;
+      if (ctx.rollRefresh === myRefresh) delete ctx.rollRefresh;
       root.remove();
     },
     refresh() {
