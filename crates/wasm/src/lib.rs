@@ -9,11 +9,11 @@
 use bass_synth_dsp::BassSynthEngine;
 
 const MAX_BLOCK: usize = 2048;
-const TELEMETRY_LEN: usize = 812;
+const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
 const WT_PREVIEW_LEN: usize = 64;
 const EXT_PCM_MAX: usize = 65536;
-const TEXT_BUF_LEN: usize = 16384;
+const TEXT_BUF_LEN: usize = 32768;
 
 pub struct WasmHost {
     engine: BassSynthEngine,

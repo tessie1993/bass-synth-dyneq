@@ -7,9 +7,10 @@
 use crate::math::{flush_denormal, ms_to_coeff, Rng};
 use std::f32::consts::TAU;
 
-pub const NUM_ENVS: usize = 3;
-pub const NUM_LFOS: usize = 4;
-pub const NUM_MACROS: usize = 4;
+pub const NUM_ENVS: usize = 4;
+pub const NUM_LFOS: usize = 10;
+pub const NUM_MACROS: usize = 8;
+pub const LFO_CUSTOM_POINTS: usize = 16;
 pub const NUM_MOD_SLOTS: usize = 32;
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
 pub const MOD_SLOT_PARAM_STRIDE: u32 = 8;
@@ -145,6 +146,7 @@ pub enum LfoMode {
     ChaosRossler = 2,
     SampleAndHold = 3,
     Path = 4,
+    Custom = 5,
 }
 
 impl LfoMode {
@@ -154,6 +156,7 @@ impl LfoMode {
             2 => Self::ChaosRossler,
             3 => Self::SampleAndHold,
             4 => Self::Path,
+            5 => Self::Custom,
             _ => Self::Normal,
         }
     }
@@ -187,6 +190,9 @@ pub struct LfoParams {
     pub sync_div: u8, // index into rhythmic divisions
     pub smooth: f32,  // 0..1
     pub phase: f32,   // 0..1
+    pub delay_ms: f32, // 0..2000
+    pub rise_ms: f32,  // 0..4000
+    pub custom: [f32; LFO_CUSTOM_POINTS], // drawn shape, 0..1 per point
 }
 
 impl Default for LfoParams {
@@ -200,8 +206,27 @@ impl Default for LfoParams {
             sync_div: 4, // 1/4 note
             smooth: 0.05,
             phase: 0.0,
+            delay_ms: 0.0,
+            rise_ms: 0.0,
+            custom: default_custom_shape(),
         }
     }
+}
+
+pub fn default_custom_shape() -> [f32; LFO_CUSTOM_POINTS] {
+    let mut pts = [0.0; LFO_CUSTOM_POINTS];
+    for (i, p) in pts.iter_mut().enumerate() {
+        *p = 1.0 - i as f32 / (LFO_CUSTOM_POINTS - 1) as f32;
+    }
+    pts
+}
+
+pub fn eval_custom_shape(pts: &[f32; LFO_CUSTOM_POINTS], phase: f32) -> f32 {
+    let x = phase.clamp(0.0, 1.0) * LFO_CUSTOM_POINTS as f32;
+    let i0 = (x as usize).min(LFO_CUSTOM_POINTS - 1);
+    let i1 = (i0 + 1) % LFO_CUSTOM_POINTS;
+    let f = x - i0 as f32;
+    pts[i0] + (pts[i1] - pts[i0]) * f
 }
 
 /// Rhythmic divisions in beats per cycle: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32
@@ -216,6 +241,7 @@ pub struct LfoState {
     smoothed: f32,
     sh_val: f32,
     finished: bool,
+    age_s: f32,
     // Chaos ODE state
     cx: f32,
     cy: f32,
@@ -232,6 +258,7 @@ impl Default for LfoState {
             smoothed: 0.0,
             sh_val: 0.0,
             finished: false,
+            age_s: 0.0,
             cx: 0.1,
             cy: 0.0,
             cz: 0.0,
@@ -241,6 +268,7 @@ impl Default for LfoState {
 
 impl LfoState {
     pub fn note_on(&mut self, p: &LfoParams) {
+        self.age_s = 0.0;
         if p.trig != LfoTrig::Free {
             self.phase = p.phase;
             self.finished = false;
@@ -262,7 +290,7 @@ impl LfoState {
         let prev_phase = self.phase;
 
         let raw = match p.mode {
-            LfoMode::Normal => {
+            LfoMode::Normal | LfoMode::Custom => {
                 if !self.finished {
                     self.phase += rate * dt;
                     if self.phase >= 1.0 {
@@ -274,7 +302,11 @@ impl LfoState {
                         }
                     }
                 }
-                let v = eval_lfo_shape(p.shape, self.phase);
+                let v = if p.mode == LfoMode::Custom {
+                    eval_custom_shape(&p.custom, self.phase)
+                } else {
+                    eval_lfo_shape(p.shape, self.phase)
+                };
                 self.x_vis = self.phase;
                 self.y_vis = v;
                 v
@@ -342,6 +374,16 @@ impl LfoState {
         } else {
             (-dt / (p.smooth * p.smooth * 0.12 + 1e-5)).exp()
         };
+        self.age_s += dt;
+        let since = self.age_s - p.delay_ms * 0.001;
+        let fade = if since <= 0.0 {
+            0.0
+        } else if p.rise_ms > 0.5 {
+            (since / (p.rise_ms * 0.001)).min(1.0)
+        } else {
+            1.0
+        };
+        let raw = raw * fade;
         self.smoothed = self.smoothed * sm + raw * (1.0 - sm);
         self.value = self.smoothed;
         self.value
@@ -379,6 +421,45 @@ pub enum ModSource {
     Macro4 = 11,
     Velocity = 12,
     NotePitch = 13,
+    Env4 = 14,
+    Lfo5 = 15,
+    Lfo6 = 16,
+    Lfo7 = 17,
+    Lfo8 = 18,
+    Lfo9 = 19,
+    Lfo10 = 20,
+    Macro5 = 21,
+    Macro6 = 22,
+    Macro7 = 23,
+    Macro8 = 24,
+}
+
+pub const NUM_MOD_SOURCES: usize = 25;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceKind {
+    None,
+    Env(usize),
+    Lfo(usize),
+    Macro(usize),
+    Velocity,
+    NotePitch,
+}
+
+impl ModSource {
+    pub fn kind(self) -> SourceKind {
+        match self as u8 {
+            0 => SourceKind::None,
+            n @ 1..=3 => SourceKind::Env(n as usize - 1),
+            n @ 4..=7 => SourceKind::Lfo(n as usize - 4),
+            n @ 8..=11 => SourceKind::Macro(n as usize - 8),
+            12 => SourceKind::Velocity,
+            13 => SourceKind::NotePitch,
+            14 => SourceKind::Env(3),
+            n @ 15..=20 => SourceKind::Lfo(n as usize - 11),
+            n => SourceKind::Macro(n as usize - 17),
+        }
+    }
 }
 
 impl ModSource {
@@ -397,6 +478,17 @@ impl ModSource {
             11 => Self::Macro4,
             12 => Self::Velocity,
             13 => Self::NotePitch,
+            14 => Self::Env4,
+            15 => Self::Lfo5,
+            16 => Self::Lfo6,
+            17 => Self::Lfo7,
+            18 => Self::Lfo8,
+            19 => Self::Lfo9,
+            20 => Self::Lfo10,
+            21 => Self::Macro5,
+            22 => Self::Macro6,
+            23 => Self::Macro7,
+            24 => Self::Macro8,
             _ => Self::None,
         }
     }
@@ -461,8 +553,9 @@ pub fn is_mod_dest(id: u32) -> bool {
         100..=159 => matches!((id - 100) % 20, 5 | 6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
         163 | 164 | 172 | 173 => true,
         180..=199 => matches!(id % 10, 2..=6),
-        230..=269 => id % 10 == 3,
+        230..=269 | 1100..=1159 => id % 10 == 3,
         272 | 273 | 276..=279 | 281 | 282 | 285 | 286 => true,
+        1440..=1484 => crate::fx::FX_EXT[(id - 1440) as usize].3,
         402 => true,
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8),
         _ => false,
@@ -476,28 +569,30 @@ pub struct ModSlot {
     pub amount: f32, // -1.0..+1.0
     pub bipolar: bool,
     pub bypass: bool,
+    pub aux: ModSource,
+    pub curve: f32, // -1..+1 shaping of the source
 }
 
 impl ModSlot {
     pub fn new(source: ModSource, dest: ModDest, amount: f32, bipolar: bool) -> Self {
-        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false }
+        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0 }
     }
 
     pub fn to(source: ModSource, param_id: u32, amount: f32, bipolar: bool) -> Self {
         let dest = if is_mod_dest(param_id) { param_id } else { 0 };
-        Self { source, dest, amount, bipolar, bypass: false }
+        Self { source, dest, amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0 }
     }
 }
 
 impl Default for ModSlot {
     fn default() -> Self {
-        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false }
+        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false, aux: ModSource::None, curve: 0.0 }
     }
 }
 
 pub const FX_MOD_LEN: usize = 18;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ModTargets {
     pub osc_wt: [f32; 3],
     pub osc_w1: [f32; 3],
@@ -512,8 +607,39 @@ pub struct ModTargets {
     pub lfo_rate_oct: [f32; NUM_LFOS],
     /// Offsets for FX params, indexed by `param id - 270`.
     pub fx: [f32; FX_MOD_LEN],
+    /// Offsets for extended FX params, indexed by `param id - 1440`, in units of full range.
+    pub fx_ext: [f32; crate::fx::FX_EXT_LEN],
     pub eq_shift_st: f32,
     pub eq_band_freq_st: [f32; 7],
     pub eq_band_gain_db: [f32; 7],
     pub eq_band_dyn_db: [f32; 7],
+}
+
+impl Default for ModTargets {
+    fn default() -> Self {
+        Self {
+            osc_wt: [0.0; 3],
+            osc_w1: [0.0; 3],
+            osc_w2: [0.0; 3],
+            osc_level: [0.0; 3],
+            osc_pitch_st: [0.0; 3],
+            f1_cutoff_oct: 0.0,
+            f1_res: 0.0,
+            f2_cutoff_oct: 0.0,
+            f2_res: 0.0,
+            pitch_st: 0.0,
+            lfo_rate_oct: [0.0; NUM_LFOS],
+            fx: [0.0; FX_MOD_LEN],
+            fx_ext: [0.0; crate::fx::FX_EXT_LEN],
+            eq_shift_st: 0.0,
+            eq_band_freq_st: [0.0; 7],
+            eq_band_gain_db: [0.0; 7],
+            eq_band_dyn_db: [0.0; 7],
+        }
+    }
+}
+
+/// Parameter id of field `k` of LFO `idx` (LFO 1-4 at 230.., LFO 5-10 at 1100..).
+pub fn lfo_param_id(idx: usize, k: u32) -> u32 {
+    if idx < 4 { 230 + idx as u32 * 10 + k } else { 1100 + (idx as u32 - 4) * 10 + k }
 }

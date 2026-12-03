@@ -4,19 +4,27 @@ use crate::BassSynthEngine;
 
 pub const PATCH_MAGIC: &str = "BSP1";
 
-const PARAM_RANGES: [(u32, u32); 12] = [
+const PARAM_RANGES: [(u32, u32); 20] = [
     (0, 3),
     (5, 7),
-    (9, 13),
+    (9, 17),
     (100, 165),
     (170, 175),
     (180, 187),
     (190, 197),
     (200, 269),
     (270, 287),
+    (290, 294),
     (400, 421),
     (500, 751),
     (800, 1055),
+    (1100, 1159),
+    (1200, 1359),
+    (1400, 1410),
+    (1420, 1431),
+    (1440, 1484),
+    (1500, 1506),
+    (1600, 1664),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -26,7 +34,7 @@ pub fn patch_param_ids() -> impl Iterator<Item = u32> {
 impl BassSynthEngine {
     pub fn export_patch(&self) -> String {
         use std::fmt::Write;
-        let mut out = String::with_capacity(8192);
+        let mut out = String::with_capacity(16384);
         out.push_str(PATCH_MAGIC);
         out.push('\n');
         for id in patch_param_ids() {
