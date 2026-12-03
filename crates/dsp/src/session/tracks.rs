@@ -42,11 +42,12 @@ pub struct MasterBus {
     pub fx: FxChain,
     pub strip: Strip,
     pub peak: [f32; 2],
+    pub loud: Option<Box<crate::loudness::LoudMeter>>,
 }
 
 impl MasterBus {
     pub fn new(sr: f32) -> Self {
-        Self { fx: FxChain::new(sr), strip: Strip::default(), peak: [0.0; 2] }
+        Self { fx: FxChain::new(sr), strip: Strip::default(), peak: [0.0; 2], loud: Some(Box::new(crate::loudness::LoudMeter::new(sr as f64))) }
     }
 
     /// True when the bus changes the signal.
@@ -61,6 +62,9 @@ impl MasterBus {
         let (l, r) = (fl * g[0], fr * g[1]);
         self.peak[0] = self.peak[0].max(l.abs());
         self.peak[1] = self.peak[1].max(r.abs());
+        if let Some(m) = &mut self.loud {
+            m.push(l, r);
+        }
         (l, r)
     }
 }
