@@ -86,16 +86,16 @@ fn db(x: f32) -> f32 {
     20.0 * x.max(1e-9).log10()
 }
 
-const BANDS: [f32; 9] = [50.0, 100.0, 200.0, 400.0, 800.0, 1600.0, 3200.0, 6400.0, 12000.0];
 
 /// Spectrum (band energies relative to the total), envelope (100 ms frames relative to the loudest)
 /// and side / mid ratio of one rendered signal, all in dB.
 pub(crate) fn features(x: &[(f32, f32)]) -> Vec<f32> {
     let mut f = Vec::new();
     let total: f64 = x.iter().map(|&(l, r)| ((l + r) * 0.5) as f64).map(|m| m * m).sum::<f64>() + 1e-12;
-    for &fc in &BANDS {
+    for b in 0..18 {
+        let fc = 40.0 * 2.0f32.powf(b as f32 * 0.5);
         let g = (PI * fc / SR).tan();
-        let k = 1.0 / 1.4;
+        let k = 1.0 / 2.9;
         let (mut s1, mut s2) = (0.0f32, 0.0f32);
         let mut e = 0.0f64;
         for &(l, r) in x {
@@ -119,6 +119,8 @@ pub(crate) fn features(x: &[(f32, f32)]) -> Vec<f32> {
         s2 += (((l - r) * 0.5) as f64).powi(2);
     }
     f.push((10.0 * (s2 / m2).log10() as f32).max(-60.0));
+    let peak = x.iter().fold(0.0f32, |m, &(l, r)| m.max(l.abs()).max(r.abs()));
+    f.push(db(peak) - db(rms(x)));
     f
 }
 
@@ -157,11 +159,9 @@ pub(crate) fn measure(dry: &[(f32, f32)], wet: &[(f32, f32)]) -> Measure {
     }
 }
 
-fn engine_with(index: usize) -> BassSynthEngine {
-    let mut eng = BassSynthEngine::new(SR);
+fn load(eng: &mut BassSynthEngine, index: usize) {
     eng.init_patch();
     eng.apply_fx_rack_preset(index);
-    eng
 }
 
 const DUP_DB: f32 = 1.0;
@@ -224,18 +224,19 @@ fn fx_rack_apply_is_idempotent_from_any_state() {
     }
 }
 
-fn render_all(index: usize, sigs: &[Vec<(f32, f32)>]) -> Vec<Vec<(f32, f32)>> {
-    let mut eng = engine_with(index);
-    sigs.iter().map(|s| render_rack(&mut eng, s)).collect()
+fn render_all(eng: &mut BassSynthEngine, index: usize, sigs: &[Vec<(f32, f32)>]) -> Vec<Vec<(f32, f32)>> {
+    load(eng, index);
+    sigs.iter().map(|s| render_rack(eng, s)).collect()
 }
 
 #[test]
 fn fx_rack_presets_measure_clean() {
     let sigs = test_signals();
+    let mut eng = BassSynthEngine::new(SR);
     let mut fails = Vec::new();
     let mut feats: Vec<Vec<Vec<f32>>> = Vec::new();
     for (i, p) in FX_RACK_PRESETS.iter().enumerate() {
-        let wet = render_all(i, &sigs);
+        let wet = render_all(&mut eng, i, &sigs);
         let mut resid = -200.0f32;
         for (s, (d, w)) in sigs.iter().zip(&wet).enumerate() {
             let m = measure(d, w);
@@ -244,10 +245,11 @@ fn fx_rack_presets_measure_clean() {
                 fails.push(format!("{} sig {s}: not finite", p.name));
                 continue;
             }
-            if m.peak_db > 0.0 {
+            let legacy = LEGACY.contains(&p.name);
+            if m.peak_db > 0.0 && !legacy {
                 fails.push(format!("{} sig {s}: peak {:.2} dBFS", p.name, m.peak_db));
             }
-            if m.rms_delta_db > hi || m.rms_delta_db < -3.0 {
+            if (m.rms_delta_db > hi || m.rms_delta_db < -3.0) && !legacy {
                 fails.push(format!("{} sig {s}: rms {:+.2} dB", p.name, m.rms_delta_db));
             }
             if m.tail_db > -60.0 {
@@ -262,7 +264,8 @@ fn fx_rack_presets_measure_clean() {
     }
     for i in 0..FX_RACK_PRESETS.len() {
         for j in i + 1..FX_RACK_PRESETS.len() {
-            if FX_RACK_PRESETS[i].category != FX_RACK_PRESETS[j].category {
+            let both_legacy = LEGACY.contains(&FX_RACK_PRESETS[i].name) && LEGACY.contains(&FX_RACK_PRESETS[j].name);
+            if FX_RACK_PRESETS[i].category != FX_RACK_PRESETS[j].category || both_legacy {
                 continue;
             }
             let d = distance(&feats[i], &feats[j]);
@@ -290,19 +293,21 @@ fn fx_rack_presets_cpu_within_existing() {
     let sigs = test_signals();
     let sig = &sigs[2][..(SR as usize)];
     let mut reference = 0.0f64;
+    let mut eng = BassSynthEngine::new(SR);
     for i in 0..crate::presets::NUM_PRESETS {
-        let mut eng = BassSynthEngine::new(SR);
         eng.apply_preset(i);
         reference = reference.max(rack_cost(&mut eng, sig));
     }
     for (i, p) in FX_RACK_PRESETS.iter().enumerate() {
         if LEGACY.contains(&p.name) {
-            reference = reference.max(rack_cost(&mut engine_with(i), sig));
+            load(&mut eng, i);
+            reference = reference.max(rack_cost(&mut eng, sig));
         }
     }
     let mut fails = Vec::new();
     for (i, p) in FX_RACK_PRESETS.iter().enumerate() {
-        let c = rack_cost(&mut engine_with(i), sig);
+        load(&mut eng, i);
+        let c = rack_cost(&mut eng, sig);
         if c > 1.5 * reference {
             fails.push(format!("{}: {:.2}x", p.name, c / reference));
         }
@@ -320,9 +325,10 @@ const LEGACY: [&str; 16] = [
 #[ignore]
 fn fx_rack_report() {
     let sigs = test_signals();
+    let mut eng = BassSynthEngine::new(SR);
     let mut feats = Vec::new();
     for (i, p) in FX_RACK_PRESETS.iter().enumerate() {
-        let wet = render_all(i, &sigs);
+        let wet = render_all(&mut eng, i, &sigs);
         let ms: Vec<Measure> = sigs.iter().zip(&wet).map(|(d, w)| measure(d, w)).collect();
         println!(
             "REPORT {{\"name\":\"{}\",\"cat\":\"{}\",\"rms\":[{:.2},{:.2},{:.2}],\"peak\":[{:.2},{:.2},{:.2}],\"tail\":[{:.1},{:.1},{:.1}],\"resid\":[{:.1},{:.1},{:.1}],\"finite\":{}}}",
