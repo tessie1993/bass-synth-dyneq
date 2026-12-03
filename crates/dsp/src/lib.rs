@@ -23,7 +23,7 @@ use crate::dynamic_eq::{
 use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpParams};
 use crate::fx::{DistType, FxParams, FxRack, FX_EXT, FX_EXT_LEN, FX_MODULES};
-use crate::math::{flush_denormal, midi_to_hz, ms_to_coeff, sanitize, Rng};
+use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
     EnvParams, EnvState, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
     ModTargets, is_mod_dest, FX_MOD_LEN, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
@@ -42,23 +42,85 @@ pub const TELEMETRY_LEN: usize = 832;
 pub const CLIP_STEPS: usize = 32;
 /// Pattern index that plays the editable clip instead of a factory pattern.
 pub const CLIP_PATTERN_INDEX: usize = 4;
+/// Glide used to be a one-pole time constant; three of those is the same glide as a fixed time.
+pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
+pub const MAX_GLIDE_MS: f32 = 1500.0;
 
-#[inline(always)]
-fn source_value(
-    src: ModSource,
-    envs: &[f32; NUM_ENVS],
-    lfos: &[f32; NUM_LFOS],
-    macros: &[f32; NUM_MACROS],
+/// Everything a matrix slot can read, all in 0..1.
+struct SourceCtx<'a> {
+    envs: &'a [f32; NUM_ENVS],
+    lfos: &'a [f32; NUM_LFOS],
+    macros: &'a [f32; NUM_MACROS],
     velocity: f32,
     note_norm: f32,
-) -> f32 {
+    mod_wheel: f32,
+    aftertouch: f32,
+    pitch_bend: f32,
+    note_rand: [f32; 2],
+    rand_seed: u32,
+    note_alt: f32,
+    release_velocity: f32,
+    active_voices: f32,
+}
+
+#[inline(always)]
+fn hash_unit(seed: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    (x >> 8) as f32 / 16_777_216.0
+}
+
+#[inline(always)]
+fn source_value(src: ModSource, c: &SourceCtx, slot: usize) -> f32 {
     match src.kind() {
         SourceKind::None => 0.0,
-        SourceKind::Env(i) => envs[i],
-        SourceKind::Lfo(i) => lfos[i],
-        SourceKind::Macro(i) => macros[i],
-        SourceKind::Velocity => velocity,
-        SourceKind::NotePitch => note_norm,
+        SourceKind::Env(i) => c.envs[i],
+        SourceKind::Lfo(i) => c.lfos[i],
+        SourceKind::Macro(i) => c.macros[i],
+        SourceKind::Velocity => c.velocity,
+        SourceKind::NotePitch => c.note_norm,
+        SourceKind::ModWheel => c.mod_wheel,
+        SourceKind::Aftertouch => c.aftertouch,
+        SourceKind::PitchBend => c.pitch_bend,
+        SourceKind::NoteOnRand(i) => c.note_rand[i],
+        SourceKind::NoteOnRandDiscrete => hash_unit(c.rand_seed.wrapping_add(slot as u32 * 7919 + 3)),
+        SourceKind::NoteOnAlt(i) => if i == 0 { c.note_alt } else { 1.0 - c.note_alt },
+        SourceKind::ReleaseVelocity => c.release_velocity,
+        SourceKind::Fixed => 1.0,
+        SourceKind::ActiveVoices => c.active_voices,
+    }
+}
+
+#[inline(always)]
+fn slot_value(slot: &ModSlot, idx: usize, c: &SourceCtx) -> f32 {
+    let mut src = source_value(slot.source, c, idx);
+    if slot.curve != 0.0 {
+        src = src.clamp(0.0, 1.0).powf(4.0_f32.powf(-slot.curve));
+    }
+    let mut val = if slot.bipolar { (src * 2.0 - 1.0) * slot.amount } else { src * slot.amount };
+    if slot.aux != ModSource::None {
+        let aux = source_value(slot.aux, c, idx);
+        val *= if slot.aux_invert { 1.0 - aux } else { aux };
+    }
+    val * slot.output
+}
+
+/// Glide progress 0..1 -> pitch progress; curve > 0 leaves fast and settles, < 0 the reverse.
+#[inline(always)]
+fn porta_shape(p: f32, curve: f32) -> f32 {
+    let a = curve.abs() * 6.0;
+    if a < 1e-3 {
+        return p;
+    }
+    let norm = 1.0 / (1.0 - (-a).exp());
+    if curve > 0.0 {
+        (1.0 - (-a * p).exp()) * norm
+    } else {
+        1.0 - (1.0 - (-a * (1.0 - p)).exp()) * norm
     }
 }
 
@@ -119,6 +181,13 @@ struct Voice {
     envs: [EnvState; NUM_ENVS],
     lfos: [LfoState; NUM_LFOS],
     lfo_rate_oct: [f32; NUM_LFOS],
+    glide_from: f32,
+    glide_pos: f32,
+    glide_inc: f32,
+    release_velocity: f32,
+    note_rand: [f32; 2],
+    rand_seed: u32,
+    note_alt: f32,
 }
 
 impl Voice {
@@ -139,7 +208,37 @@ impl Voice {
             envs: [EnvState::default(); NUM_ENVS],
             lfos: [LfoState::default(); NUM_LFOS],
             lfo_rate_oct: [0.0; NUM_LFOS],
+            glide_from: 36.0,
+            glide_pos: 1.0,
+            glide_inc: 0.0,
+            release_velocity: 0.0,
+            note_rand: [0.0; 2],
+            rand_seed: 0,
+            note_alt: 0.0,
         }
+    }
+
+    /// Start a fixed-time glide from `from` to `to`; jumps when the time is zero.
+    fn begin_glide(&mut self, from: f32, to: f32, glide_ms: f32, scaled: bool, sample_rate: f32) {
+        self.target_midi = to;
+        let ms = if scaled { glide_ms * (to - from).abs() / 12.0 } else { glide_ms };
+        if ms <= 0.5 || from == to {
+            self.current_midi = to;
+            self.glide_pos = 1.0;
+        } else {
+            self.current_midi = from;
+            self.glide_from = from;
+            self.glide_pos = 0.0;
+            self.glide_inc = 1.0 / (ms * 0.001 * sample_rate);
+        }
+    }
+
+    fn stamp_note_on(&mut self, counter: u64, alt: f32) {
+        let seed = (counter as u32).wrapping_mul(0x9E37_79B9);
+        self.rand_seed = seed;
+        self.note_rand = [hash_unit(seed ^ 0x1111_1111), hash_unit(seed ^ 0x2222_2222)];
+        self.note_alt = alt;
+        self.release_velocity = 0.0;
     }
 }
 
@@ -209,6 +308,13 @@ pub struct BassSynthEngine {
     lfo_free_phase: [f32; NUM_LFOS],
     pub glide_ms: f32,
     pub pitch_bend_st: f32,
+    pub porta_curve: f32,
+    pub porta_scaled: bool,
+    pub note_follows_porta: bool,
+    pub env_legato_inv: [bool; NUM_ENVS],
+    pub mod_wheel: f32,
+    pub aftertouch: f32,
+    note_alt: bool,
 
     pub osc_params: [OscParams; 3],
     pub sub_params: SubParams,
@@ -273,8 +379,15 @@ impl BassSynthEngine {
             porta_always: true,
             last_note_midi: None,
             lfo_free_phase: [0.0; NUM_LFOS],
-            glide_ms: 35.0,
+            glide_ms: 105.0,
             pitch_bend_st: 0.0,
+            porta_curve: 0.5,
+            porta_scaled: false,
+            note_follows_porta: false,
+            env_legato_inv: [false; NUM_ENVS],
+            mod_wheel: 0.0,
+            aftertouch: 0.0,
+            note_alt: true,
             osc_params: [OscParams::default(); 3],
             sub_params: SubParams::default(),
             noise_params: NoiseParams::default(),
@@ -328,9 +441,10 @@ impl BassSynthEngine {
         let p = load_preset(idx);
         self.active_preset = idx;
         self.mono_mode = p.mono;
-        self.glide_ms = p.glide_ms;
+        self.glide_ms = p.glide_ms * LEGACY_GLIDE_SCALE;
         self.legato = p.legato;
         self.porta_always = true;
+        self.reset_serum2_additions();
         self.osc_params = p.osc;
         self.sub_params = p.sub;
         self.noise_params = p.noise;
@@ -351,6 +465,21 @@ impl BassSynthEngine {
         self.eq.refresh_eq_curves();
     }
 
+    /// Defaults for controls that presets and pre-BSP3 patches do not carry.
+    pub fn reset_serum2_additions(&mut self) {
+        self.porta_curve = 0.5;
+        self.porta_scaled = false;
+        self.note_follows_porta = false;
+        self.env_legato_inv = [false; NUM_ENVS];
+        for o in &mut self.osc_params {
+            o.stack = 0;
+        }
+        for slot in &mut self.mod_slots {
+            slot.aux_invert = false;
+            slot.output = 1.0;
+        }
+    }
+
     pub fn note_on(&mut self, note: u8, velocity: f32) {
         if self.arp_params.enabled {
             self.arp.key_down(note, velocity.clamp(0.05, 1.0), self.arp_params.latch);
@@ -360,10 +489,14 @@ impl BassSynthEngine {
     }
 
     pub fn note_off(&mut self, note: u8) {
+        self.note_off_velocity(note, 0.5);
+    }
+
+    pub fn note_off_velocity(&mut self, note: u8, release_velocity: f32) {
         if self.arp_params.enabled {
             self.arp.key_up(note, self.arp_params.latch);
         } else {
-            self.trigger_note_off(note);
+            self.trigger_note_off(note, release_velocity.clamp(0.0, 1.0));
         }
     }
 
@@ -390,30 +523,35 @@ impl BassSynthEngine {
             self.mono_stack_len += 1;
 
             let prev = self.last_note_midi.replace(target_midi);
+            self.note_alt = !self.note_alt;
             let v = &mut self.voices[0];
+            let was_active = v.active;
             let overlap = v.active && v.held;
             let legato = self.legato && overlap;
             let glide = prev.is_some() && (self.porta_always || overlap);
-            if !glide {
-                v.current_midi = target_midi;
-            } else if !v.active {
-                v.current_midi = prev.unwrap_or(target_midi);
-            }
+            let from = match prev {
+                Some(_) if glide && was_active => v.current_midi,
+                Some(p) if glide => p,
+                _ => target_midi,
+            };
+            v.begin_glide(from, target_midi, self.glide_ms, self.porta_scaled, self.sample_rate);
             v.active = true;
             v.held = true;
             v.note = note;
-            v.target_midi = target_midi;
             v.velocity = vel;
             v.age = self.note_counter;
+            v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 });
+            for (env, &inv) in v.envs.iter_mut().zip(self.env_legato_inv.iter()) {
+                if !overlap || self.legato == inv {
+                    env.note_on(false);
+                }
+            }
             if !legato {
                 for i in 0..3 {
-                    v.oscs[i].note_on(&self.osc_params[i], &mut self.rng);
+                    v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
                 }
                 v.sub.note_on();
                 v.noise.note_on();
-                for env in &mut v.envs {
-                    env.note_on(false);
-                }
                 for (i, lfo) in v.lfos.iter_mut().enumerate() {
                     lfo.note_on(&self.lfo_params[i]);
                     if self.lfo_params[i].trig == LfoTrig::Free {
@@ -440,16 +578,20 @@ impl BassSynthEngine {
             });
 
         let prev = self.last_note_midi.replace(target_midi);
+        self.note_alt = !self.note_alt;
+        let glide = self.porta_always || self.voices.iter().any(|v| v.active && v.held);
         let v = &mut self.voices[slot];
+        let was_active = v.active;
+        let from = if glide { prev.unwrap_or(target_midi) } else { target_midi };
+        v.begin_glide(from, target_midi, self.glide_ms, self.porta_scaled, self.sample_rate);
         v.active = true;
         v.held = true;
         v.note = note;
-        v.current_midi = if self.porta_always { prev.unwrap_or(target_midi) } else { target_midi };
-        v.target_midi = target_midi;
         v.velocity = vel;
         v.age = self.note_counter;
+        v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 });
         for i in 0..3 {
-            v.oscs[i].note_on(&self.osc_params[i], &mut self.rng);
+            v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
         }
         v.sub.note_on();
         v.noise.note_on();
@@ -466,7 +608,7 @@ impl BassSynthEngine {
         }
     }
 
-    fn trigger_note_off(&mut self, note: u8) {
+    fn trigger_note_off(&mut self, note: u8, release_velocity: f32) {
         if self.mono_mode {
             if let Some(pos) = self.mono_stack[..self.mono_stack_len]
                 .iter()
@@ -480,7 +622,8 @@ impl BassSynthEngine {
                 let v = &mut self.voices[0];
                 if v.note != prev_note {
                     v.note = prev_note;
-                    v.target_midi = prev_note as f32;
+                    let from = v.current_midi;
+                    v.begin_glide(from, prev_note as f32, self.glide_ms, self.porta_scaled, self.sample_rate);
                     v.held = true;
                     self.last_pitch_hz = midi_to_hz(prev_note as f32);
                 }
@@ -488,6 +631,7 @@ impl BassSynthEngine {
                 let v = &mut self.voices[0];
                 if v.held {
                     v.held = false;
+                    v.release_velocity = release_velocity;
                     for env in &mut v.envs {
                         env.note_off();
                     }
@@ -498,6 +642,7 @@ impl BassSynthEngine {
         for v in &mut self.voices {
             if v.active && v.held && v.note == note {
                 v.held = false;
+                v.release_velocity = release_velocity;
                 for env in &mut v.envs {
                     env.note_off();
                 }
@@ -534,17 +679,16 @@ impl BassSynthEngine {
         let frames = out_l.len().min(out_r.len());
         let sr = self.sample_rate;
         let samples_per_16th = (60.0 / self.bpm.clamp(40.0, 240.0)) * 0.25 * sr;
-        let glide_coeff = if self.glide_ms > 0.5 {
-            ms_to_coeff(self.glide_ms, sr)
-        } else {
-            0.0
-        };
+        let porta_curve = self.porta_curve;
         let dt = 1.0 / sr;
         let mut lfo_used = [false; NUM_LFOS];
+        let mut macro_dest_used = false;
+        let pitch_bend_src = 0.5 + 0.5 * (self.pitch_bend_st / modulation::PITCH_BEND_RANGE_ST).clamp(-1.0, 1.0);
         for slot in &self.mod_slots {
             if slot.bypass || slot.dest == 0 {
                 continue;
             }
+            macro_dest_used |= (10..=17).contains(&slot.dest);
             for src in [slot.source, slot.aux] {
                 if let SourceKind::Lfo(i) = src.kind() {
                     lfo_used[i] = true;
@@ -590,7 +734,7 @@ impl BassSynthEngine {
             if self.arp_params.enabled {
                 let (off, on) = self.arp.tick(&self.arp_params, self.bpm, sr, &mut self.rng);
                 if let Some(n) = off {
-                    self.trigger_note_off(n);
+                    self.trigger_note_off(n, 0.5);
                 }
                 if let Some((n, vel)) = on {
                     self.trigger_note_on(n, vel);
@@ -619,13 +763,24 @@ impl BassSynthEngine {
             for (ph, lp) in self.lfo_free_phase.iter_mut().zip(self.lfo_params.iter()) {
                 *ph = (*ph + LfoState::effective_rate_hz(lp, self.bpm) * dt).fract();
             }
+            let active_voices = if self.mono_mode {
+                1.0
+            } else {
+                self.voices.iter().filter(|v| v.active).count() as f32 / MAX_VOICES as f32
+            };
             for v in &mut self.voices {
                 if !v.active {
                     continue;
                 }
                 // Portamento / Glide
-                v.current_midi =
-                    v.target_midi + glide_coeff * (v.current_midi - v.target_midi);
+                if v.glide_pos < 1.0 {
+                    v.glide_pos += v.glide_inc;
+                    v.current_midi = if v.glide_pos >= 1.0 {
+                        v.target_midi
+                    } else {
+                        v.glide_from + (v.target_midi - v.glide_from) * porta_shape(v.glide_pos, porta_curve)
+                    };
+                }
 
                 // Process Envelopes
                 let mut env_vals = [0.0_f32; NUM_ENVS];
@@ -667,28 +822,44 @@ impl BassSynthEngine {
                 let mut noise_p = self.noise_params;
                 let mut f1_p = self.filter1_params;
                 let mut f2_p = self.filter2_params;
-                let note_norm = ((v.current_midi - 24.0) / 60.0).clamp(0.0, 1.0);
+                let note_pos = if self.note_follows_porta { v.current_midi } else { v.target_midi };
+                let mut ctx = SourceCtx {
+                    envs: &env_vals,
+                    lfos: &lfo_vals,
+                    macros: &self.macros,
+                    velocity: v.velocity,
+                    note_norm: ((note_pos - 24.0) / 60.0).clamp(0.0, 1.0),
+                    mod_wheel: self.mod_wheel,
+                    aftertouch: self.aftertouch,
+                    pitch_bend: pitch_bend_src,
+                    note_rand: v.note_rand,
+                    rand_seed: v.rand_seed,
+                    note_alt: v.note_alt,
+                    release_velocity: v.release_velocity,
+                    active_voices,
+                };
+                // Macros can be destinations: resolve them first so slots reading a macro see the result
+                let mut macros = self.macros;
+                if macro_dest_used {
+                    for (si, slot) in self.mod_slots.iter().enumerate() {
+                        if slot.bypass || slot.source == ModSource::None || !(10..=17).contains(&slot.dest) {
+                            continue;
+                        }
+                        let m = &mut macros[(slot.dest - 10) as usize];
+                        *m = (*m + slot_value(slot, si, &ctx)).clamp(0.0, 1.0);
+                    }
+                    ctx.macros = &macros;
+                }
                 let mut any_param_mod = false;
-                for slot in &self.mod_slots {
+                for (si, slot) in self.mod_slots.iter().enumerate() {
                     if slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4 {
                         continue;
                     }
-                    let mut src_raw =
-                        source_value(slot.source, &env_vals, &lfo_vals, &self.macros, v.velocity, note_norm);
-                    if slot.curve != 0.0 {
-                        src_raw = src_raw.clamp(0.0, 1.0).powf(4.0_f32.powf(-slot.curve));
-                    }
-                    let mut val = if slot.bipolar {
-                        (src_raw * 2.0 - 1.0) * slot.amount
-                    } else {
-                        src_raw * slot.amount
-                    };
-                    if slot.aux != ModSource::None {
-                        val *= source_value(slot.aux, &env_vals, &lfo_vals, &self.macros, v.velocity, note_norm);
-                    }
+                    let val = slot_value(slot, si, &ctx);
                     let id = slot.dest;
                     match id {
                         4 => mt.pitch_st += val * 12.0,
+                        10..=17 => {}
                         100..=159 => {
                             let oi = ((id - 100) / 20) as usize;
                             let o = &mut osc_p[oi];
@@ -1039,7 +1210,15 @@ impl BassSynthEngine {
                     self.mono_mode = next_mono;
                 }
             }
-            3 => self.glide_ms = v.clamp(0.0, 500.0),
+            3 => self.glide_ms = v.clamp(0.0, MAX_GLIDE_MS),
+            1800 => self.mod_wheel = v.clamp(0.0, 1.0),
+            1801 => self.aftertouch = v.clamp(0.0, 1.0),
+            1803 => self.porta_curve = v.clamp(-1.0, 1.0),
+            1804 => self.porta_scaled = v >= 0.5,
+            1805 => self.note_follows_porta = v >= 0.5,
+            1806..=1809 => self.env_legato_inv[(id - 1806) as usize] = v >= 0.5,
+            1810..=1812 => self.osc_params[(id - 1810) as usize].stack = (v.max(0.0) as u8).min(osc::NUM_STACK_MODES - 1),
+            1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output = v.clamp(0.0, 1.0),
             18 => self.legato = v >= 0.5,
             19 => self.porta_always = v >= 0.5,
             4 => self.pitch_bend_st = v.clamp(-24.0, 24.0),
@@ -1237,7 +1416,7 @@ impl BassSynthEngine {
                     4 => s.bypass = v >= 0.5,
                     5 => s.aux = ModSource::from_u8(v as u8),
                     6 => s.curve = v.clamp(-1.0, 1.0),
-                    _ => {}
+                    _ => s.aux_invert = v >= 0.5,
                 }
             }
 
@@ -1341,6 +1520,14 @@ impl BassSynthEngine {
             1 => self.bpm,
             2 => if self.mono_mode { 1.0 } else { 0.0 },
             3 => self.glide_ms,
+            1800 => self.mod_wheel,
+            1801 => self.aftertouch,
+            1803 => self.porta_curve,
+            1804 => if self.porta_scaled { 1.0 } else { 0.0 },
+            1805 => if self.note_follows_porta { 1.0 } else { 0.0 },
+            1806..=1809 => if self.env_legato_inv[(id - 1806) as usize] { 1.0 } else { 0.0 },
+            1810..=1812 => self.osc_params[(id - 1810) as usize].stack as f32,
+            1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output,
             18 => if self.legato { 1.0 } else { 0.0 },
             19 => if self.porta_always { 1.0 } else { 0.0 },
             4 => self.pitch_bend_st,
@@ -1489,6 +1676,7 @@ impl BassSynthEngine {
                     4 if s.bypass => 1.0,
                     5 => s.aux as u8 as f32,
                     6 => s.curve,
+                    7 if s.aux_invert => 1.0,
                     _ => 0.0,
                 }
             }
@@ -1768,7 +1956,7 @@ mod tests {
                 };
 
                 let mut rng = Rng::new(0x1234_5678);
-                osc.note_on(&params, &mut rng);
+                osc.note_on(&params, &mut rng, false);
 
                 let n = 16_384usize;
                 let mut mono = Vec::with_capacity(n);
@@ -2526,10 +2714,400 @@ mod tests {
     #[test]
     fn version_1_patches_keep_their_mod_depth() {
         let mut e = serum_init();
-        assert!(e.export_patch().starts_with("BSP2"));
+        assert!(e.export_patch().starts_with("BSP3"));
         assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
         assert!((e.get_param(802) - 0.4).abs() < 0.01, "5-octave scale converts to full range: {}", e.get_param(802));
         assert!(e.import_patch("BSP2\n800=8\n801=182\n802=0.8\n"));
         assert!((e.get_param(802) - 0.8).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod serum_fn_tests {
+    use super::*;
+
+    fn init() -> BassSynthEngine {
+        let mut e = BassSynthEngine::new(48_000.0);
+        for (id, v) in [
+            (120, 0.0), (140, 0.0), (160, 0.0), (170, 0.0), (107, 1.0), (110, 0.0), (111, 0.0), (112, 0.0),
+            (180, 0.0), (270, 0.0), (274, 0.0), (280, 0.0), (283, 0.0), (400, 0.0), (203, 1.0), (2, 1.0), (18, 0.0), (0, 0.25),
+        ] {
+            e.set_param(id, v);
+        }
+        for id in 800..=1055 {
+            e.set_param(id, 0.0);
+        }
+        e
+    }
+
+    fn render(e: &mut BassSynthEngine, samples: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(samples);
+        let mut l = [0.0_f32; 96];
+        let mut r = [0.0_f32; 96];
+        while out.len() < samples {
+            let n = (samples - out.len()).min(96);
+            e.process_block(&mut l[..n], &mut r[..n]);
+            out.extend_from_slice(&l[..n]);
+        }
+        out
+    }
+
+    fn rms(buf: &[f32]) -> f32 {
+        (buf.iter().map(|&x| (x * x) as f64).sum::<f64>() / buf.len() as f64).sqrt() as f32
+    }
+
+    fn power(buf: &[f32], freq_hz: f32) -> f32 {
+        let omega = TAU * freq_hz / 48_000.0;
+        let coeff = 2.0 * omega.cos();
+        let (mut q1, mut q2) = (0.0_f64, 0.0_f64);
+        for &x in buf {
+            let q0 = coeff as f64 * q1 - q2 + x as f64;
+            q2 = q1;
+            q1 = q0;
+        }
+        (q1 * q1 + q2 * q2 - q1 * q2 * coeff as f64).max(0.0) as f32
+    }
+
+    fn st(ratio_from: f32, st: f32) -> f32 {
+        ratio_from * 2.0_f32.powf(st / 12.0)
+    }
+
+    /// One second of a held A3 (220 Hz) after the attack has settled.
+    fn steady(setup: &[(u32, f32)]) -> Vec<f32> {
+        let mut e = init();
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e.note_on(57, 1.0);
+        render(&mut e, 9600);
+        render(&mut e, 48_000)
+    }
+
+    /// One second of OSC output at 220 Hz, straight from the oscillator.
+    fn osc_steady(unison: usize, detune: f32, blend: f32) -> Vec<f32> {
+        let wt = WavetableLibrary::new();
+        let samples = SampleLibrary::new();
+        let mut rng = Rng::new(1);
+        let p = OscParams { unison, detune, blend, spread: 0.0, phase_rand: 0.0, level: 1.0, ..Default::default() };
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        (0..48_000)
+            .map(|_| osc.process_sample(&p, 220.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &samples, 48_000.0, &mut rng).0)
+            .collect()
+    }
+
+    #[test]
+    fn serum_unison_stacks_up_to_16_voices() {
+        let mut e = init();
+        e.set_param(107, 16.0);
+        assert_eq!(e.get_param(107), 16.0);
+        e.set_param(107, 40.0);
+        assert_eq!(e.get_param(107), 16.0);
+        e.note_on(45, 1.0);
+        let buf = render(&mut e, 9600);
+        assert!(buf.iter().all(|x| x.is_finite()) && rms(&buf) > 0.01);
+    }
+
+    #[test]
+    fn serum_blend_is_a_dry_wet_mix_that_is_even_at_75_percent() {
+        let three = |blend: f32| osc_steady(3, 1.0, blend);
+        let (lo, mid) = (st(220.0, -2.0), 220.0);
+        let even = three(0.75);
+        let ratio = power(&even, lo) / power(&even, mid);
+        assert!((0.9..1.1).contains(&ratio), "75% is an even blend, side/center power {ratio}");
+        let dry = three(0.0);
+        assert!(power(&dry, lo) < 1e-3 * power(&dry, mid), "0% is the center voice only");
+        let wet = three(1.0);
+        assert!(power(&wet, mid) < 1e-3 * power(&wet, lo), "100% is the unison voices only");
+
+        let four = osc_steady(4, 1.0, 0.0);
+        assert!(
+            power(&four, st(220.0, 2.0 / 3.0)) > 100.0 * power(&four, st(220.0, 2.0)),
+            "an even voice count has two center voices"
+        );
+
+        let two_dry = rms(&osc_steady(2, 0.3, 0.0));
+        let two_even = rms(&osc_steady(2, 0.3, 0.75));
+        assert!((two_dry / two_even - 1.0).abs() < 0.02, "blend needs more than two voices: {two_dry} vs {two_even}");
+    }
+
+    #[test]
+    fn serum_unison_stack_transposes_voices() {
+        let base = [(107, 3.0), (108, 0.0), (109, 0.0)];
+        let with = |stack: f32, blend: f32| {
+            let mut s = base.to_vec();
+            s.push((1810, stack));
+            s.push((109, blend));
+            steady(&s)
+        };
+        let off = with(0.0, 0.0);
+        let c12 = with(7.0, 0.0);
+        assert!(power(&c12, 110.0) > 100.0 * power(&off, 110.0), "Center-12 drops the center voice an octave");
+        let c24 = with(8.0, 0.0);
+        assert!(power(&c24, 55.0) > 100.0 * power(&off, 55.0), "Center-24 drops the center voice two octaves");
+        let fifth = st(220.0, 7.0);
+        let s127 = with(4.0, 0.75);
+        let off_even = with(0.0, 0.75);
+        assert!(power(&s127, fifth) > 100.0 * power(&off_even, fifth), "12+7 puts a voice on the fifth");
+        let mut e = init();
+        e.set_param(1811, 99.0);
+        assert_eq!(e.get_param(1811), 8.0);
+    }
+
+    fn glide_semitones(setup: &[(u32, f32)], to: u8, ms: f32) -> f32 {
+        let mut e = init();
+        e.set_param(18, 1.0);
+        e.set_param(3, 200.0);
+        e.set_param(1803, 0.0);
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e.note_on(45, 1.0);
+        render(&mut e, 14_400);
+        e.note_on(to, 1.0);
+        render(&mut e, (ms * 48.0) as usize);
+        12.0 * (e.last_pitch_hz / 110.0).log2()
+    }
+
+    #[test]
+    fn serum_porta_is_a_timed_glide_with_curve_and_scaled() {
+        let half = glide_semitones(&[], 57, 100.0);
+        assert!((half - 6.0).abs() < 0.3, "linear glide is halfway at half the PORTA time: {half}");
+        let done = glide_semitones(&[], 57, 205.0);
+        assert!((done - 12.0).abs() < 0.01, "glide lands when the PORTA time is up: {done}");
+        let convex = glide_semitones(&[(1803, 1.0)], 57, 100.0);
+        let concave = glide_semitones(&[(1803, -1.0)], 57, 100.0);
+        assert!(convex > 8.0 && concave < 4.0, "convex leaves fast, concave leaves slow: {convex} / {concave}");
+
+        let two_oct = glide_semitones(&[(1804, 1.0)], 69, 200.0);
+        assert!((two_oct - 12.0).abs() < 0.5, "SCALED: two octaves take twice the PORTA time: {two_oct}");
+        let tritone = glide_semitones(&[(1804, 1.0)], 51, 105.0);
+        assert!((tritone - 6.0).abs() < 0.01, "SCALED: half an octave takes half the time: {tritone}");
+        let one_oct = glide_semitones(&[(1804, 1.0)], 57, 100.0);
+        assert!((one_oct - 6.0).abs() < 0.3, "SCALED: one octave uses the PORTA time: {one_oct}");
+    }
+
+    #[test]
+    fn serum_porta_without_always_needs_a_held_note_in_poly_too() {
+        let second_voice_pitch = |release_first: bool| {
+            let mut e = init();
+            e.set_param(2, 0.0);
+            e.set_param(3, 300.0);
+            e.set_param(19, 0.0);
+            e.note_on(45, 1.0);
+            render(&mut e, 4800);
+            if release_first {
+                e.note_off(45);
+            }
+            e.note_on(57, 1.0);
+            render(&mut e, 960);
+            e.voices.iter().find(|v| v.note == 57).map(|v| v.current_midi).unwrap()
+        };
+        assert!(second_voice_pitch(false) < 56.0, "a held note lets the next one glide");
+        assert_eq!(second_voice_pitch(true), 57.0, "no held note, no glide");
+    }
+
+    /// RMS of OSC A when `src` drives its level from zero.
+    fn level_from(src: f32, setup: &[(u32, f32)]) -> f32 {
+        let mut e = init();
+        e.set_param(118, 0.0);
+        e.set_param(800, src);
+        e.set_param(801, 118.0);
+        e.set_param(802, 1.0);
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e.note_on(45, 1.0);
+        rms(&render(&mut e, 9600))
+    }
+
+    #[test]
+    fn serum_mod_wheel_aftertouch_pitch_bend_and_fixed_are_sources() {
+        assert!(level_from(25.0, &[(1800, 1.0)]) > 0.02, "mod wheel up");
+        assert!(level_from(25.0, &[(1800, 0.0)]) < 1e-4, "mod wheel down");
+        assert!(level_from(26.0, &[(1801, 1.0)]) > 0.02, "aftertouch pressed");
+        assert!(level_from(26.0, &[(1801, 0.0)]) < 1e-4, "aftertouch released");
+        let (up, rest, down) = (level_from(27.0, &[(4, 12.0)]), level_from(27.0, &[(4, 0.0)]), level_from(27.0, &[(4, -12.0)]));
+        assert!(up > 0.02 && down < 1e-4 && rest > up * 0.3 && rest < up * 0.7, "pitch bend {down} / {rest} / {up}");
+        assert!(level_from(34.0, &[]) > 0.02, "fixed source is always 1");
+        let mut e = init();
+        e.set_param(800, 35.0);
+        assert_eq!(e.get_param(800), 35.0);
+        e.set_param(800, 36.0);
+        assert_eq!(e.get_param(800), 0.0);
+    }
+
+    fn per_note_levels(setup: &[(u32, f32)], notes: usize) -> Vec<f32> {
+        let mut e = init();
+        e.set_param(118, 0.0);
+        e.set_param(204, 5.0);
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        (0..notes)
+            .map(|_| {
+                e.note_on(45, 1.0);
+                let level = rms(&render(&mut e, 2400));
+                e.note_off(45);
+                render(&mut e, 4800);
+                level
+            })
+            .collect()
+    }
+
+    #[test]
+    fn serum_note_on_alt_and_rand_sources_change_per_note() {
+        let to_level = |src: f32| [(800, src), (801, 118.0), (802, 1.0)];
+        let alt1 = per_note_levels(&to_level(31.0), 4);
+        let alt2 = per_note_levels(&to_level(32.0), 4);
+        for i in 0..4 {
+            let (a, b) = (alt1[i] > 0.02, alt2[i] > 0.02);
+            assert!(a != b, "Alt 2 is the inverse of Alt 1 (note {i}: {} / {})", alt1[i], alt2[i]);
+            if i > 0 {
+                assert!(a != (alt1[i - 1] > 0.02), "Alt 1 flips at every note-on");
+            }
+        }
+        for src in [28.0, 29.0, 30.0] {
+            let levels = per_note_levels(&to_level(src), 8);
+            let (lo, hi) = levels.iter().fold((f32::MAX, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)));
+            assert!(hi > 0.02 && hi - lo > 0.3 * hi, "source {src} gives a new value per note: {levels:?}");
+        }
+        // +x and -x on one destination cancel when both slots read the same value
+        let opposed = |src: f32| [(800, src), (801, 118.0), (802, 1.0), (808, src), (809, 118.0), (810, -1.0)];
+        let shared = per_note_levels(&opposed(28.0), 8);
+        assert!(shared.iter().all(|&x| x < 1e-4), "Note-On Rand 1 is one value for every destination: {shared:?}");
+        let discrete = per_note_levels(&opposed(30.0), 8);
+        assert!(discrete.iter().any(|&x| x > 0.01), "Note-On Rand (Discrete) differs per slot: {discrete:?}");
+    }
+
+    #[test]
+    fn serum_active_voices_source_scales_with_polyphony() {
+        let mono = level_from(35.0, &[]);
+        let poly_one = level_from(35.0, &[(2, 0.0)]);
+        assert!(mono > 0.02 && poly_one > 0.0 && mono > 3.0 * poly_one, "1 of 4 voices: {poly_one} vs mono {mono}");
+    }
+
+    #[test]
+    fn serum_aux_invert_and_slot_output_scale_the_modulation() {
+        let aux = |macro2: f32, inv: f32| level_from(8.0, &[(10, 1.0), (11, macro2), (805, 9.0), (807, inv)]);
+        assert!(aux(1.0, 0.0) > 0.02 && aux(0.0, 0.0) < 1e-4, "aux multiplies");
+        assert!(aux(1.0, 1.0) < 1e-4 && aux(0.0, 1.0) > 0.02, "INV flips the aux source");
+        let e = init();
+        assert_eq!(e.get_param(1820), 1.0, "OUTPUT defaults to full");
+        let out = |o: f32| level_from(8.0, &[(10, 1.0), (1820, o)]);
+        let (full, half, none) = (out(1.0), out(0.5), out(0.0));
+        assert!(none < 1e-4 && half < full * 0.75 && half > full * 0.35, "OUTPUT scales the slot: {none} {half} {full}");
+    }
+
+    #[test]
+    fn serum_macro_can_be_a_destination() {
+        assert!(modulation::is_mod_dest(10) && modulation::is_mod_dest(17));
+        let chained = |amount: f32| level_from(8.0, &[(10, 0.0), (808, 12.0), (809, 10.0), (810, amount)]);
+        assert!(chained(0.0) < 1e-4, "macro 1 at zero");
+        assert!(chained(1.0) > 0.02, "velocity pushes macro 1, which opens the level");
+    }
+
+    #[test]
+    fn serum_envelope_legato_inverted_flips_retrigger() {
+        let second_note = |legato: f32, env1_inverted: f32| {
+            let mut e = init();
+            e.set_param(18, legato);
+            e.set_param(203, 0.0);
+            e.set_param(202, 100.0);
+            e.set_param(1806, env1_inverted);
+            e.note_on(45, 1.0);
+            render(&mut e, 38_400);
+            e.note_on(52, 1.0);
+            rms(&render(&mut e, 2400))
+        };
+        assert!(second_note(1.0, 0.0) < 1e-3, "LEGATO: no retrigger");
+        assert!(second_note(1.0, 1.0) > 0.01, "LEGATO + Legato Inverted: retriggers");
+        assert!(second_note(0.0, 0.0) > 0.01, "no LEGATO: retriggers");
+        assert!(second_note(0.0, 1.0) < 1e-3, "no LEGATO + Legato Inverted: no retrigger");
+    }
+
+    #[test]
+    fn serum_stolen_voice_keeps_its_wavetable_phase() {
+        let run = |retrigger: bool| {
+            let mut e = init();
+            e.set_param(3, 0.0);
+            e.note_on(45, 1.0);
+            render(&mut e, 1000);
+            if retrigger {
+                e.note_on(45, 1.0);
+            }
+            render(&mut e, 2000)
+        };
+        let (a, b) = (run(true), run(false));
+        let diff = a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max);
+        assert!(diff < 1e-3, "retriggering a sounding mono voice must not reset the phase: {diff}");
+    }
+
+    #[test]
+    fn serum_note_source_only_glides_when_asked() {
+        let jump_level = |follow: f32| {
+            let mut e = init();
+            e.set_param(18, 1.0);
+            e.set_param(3, 1000.0);
+            e.set_param(1803, 0.0);
+            e.set_param(1805, follow);
+            e.set_param(118, 0.0);
+            e.set_param(800, 13.0);
+            e.set_param(801, 118.0);
+            e.set_param(802, 1.0);
+            e.note_on(24, 1.0);
+            render(&mut e, 4800);
+            e.note_on(84, 1.0);
+            rms(&render(&mut e, 2400))
+        };
+        let (direct, gliding) = (jump_level(0.0), jump_level(1.0));
+        assert!(direct > 0.01 && direct > 3.0 * gliding, "NOTE jumps unless it follows portamento: {direct} vs {gliding}");
+    }
+
+    #[test]
+    fn serum_release_velocity_is_a_source() {
+        let tail = |rel_vel: f32| {
+            let mut e = init();
+            e.set_param(118, 0.0);
+            e.set_param(204, 4000.0);
+            e.set_param(800, 33.0);
+            e.set_param(801, 118.0);
+            e.set_param(802, 1.0);
+            e.note_on(45, 1.0);
+            let held = rms(&render(&mut e, 4800));
+            e.note_off_velocity(45, rel_vel);
+            (held, rms(&render(&mut e, 4800)))
+        };
+        let (held, hard) = tail(1.0);
+        assert!(held < 1e-4 && hard > 0.01, "release velocity arrives at note-off: {held} / {hard}");
+        assert!(tail(0.0).1 < 1e-4);
+    }
+
+    #[test]
+    fn serum_old_patches_and_presets_keep_their_glide_and_blend() {
+        let mut e = init();
+        assert!(e.export_patch().starts_with("BSP3"));
+        e.set_param(1804, 1.0);
+        assert!(e.import_patch("BSP2\n3=100\n109=1\n"));
+        assert_eq!(e.get_param(3), 300.0, "a 100 ms time constant is a 300 ms glide");
+        assert!((e.get_param(109) - 0.75).abs() < 1e-6, "old 100% blend was an even mix");
+        assert_eq!(e.get_param(1804), 0.0, "controls an old patch does not carry are reset");
+        assert!(e.import_patch("BSP3\n3=100\n109=1\n"));
+        assert_eq!((e.get_param(3), e.get_param(109)), (100.0, 1.0));
+        for i in 0..NUM_PRESETS {
+            e.apply_preset(i);
+            assert_eq!(e.get_param(3), load_preset(i).glide_ms * 3.0, "preset {i}");
+        }
+
+        let mut a = init();
+        for (id, v) in [(1803, -0.25), (1804, 1.0), (1805, 1.0), (1807, 1.0), (1811, 7.0), (1825, 0.5), (807, 1.0)] {
+            a.set_param(id, v);
+            assert_eq!(a.get_param(id), v, "param {id}");
+        }
+        let mut b = init();
+        assert!(b.import_patch(&a.export_patch()));
+        for id in patch::patch_param_ids() {
+            assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
+        }
     }
 }

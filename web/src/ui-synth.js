@@ -9,6 +9,7 @@ import {
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
   WARP_MODE_NAMES,
+  UNISON_STACK_NAMES,
   OSC_ROUTE_NAMES,
   SUB_SHAPE_NAMES,
   NOISE_TYPE_NAMES,
@@ -215,6 +216,8 @@ export function mountSynthUi(container, engine) {
     engine.setParam(matrixParam(s, 4), 0, false);
     engine.setParam(matrixParam(s, 5), 0, false);
     engine.setParam(matrixParam(s, 6), 0, false);
+    engine.setParam(matrixParam(s, 7), 0, false);
+    engine.setParam(PARAM_ID.MOD_SLOT_OUTPUT_BASE + s, 1, false);
   }
 
   function getMapDepth(src, destId) {
@@ -419,6 +422,7 @@ export function mountSynthUi(container, engine) {
       engine.pushUndo();
       const vals = oscInitValues(o);
       for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), vals[k], false);
+      engine.setParam(PARAM_ID.OSC_STACK_BASE + o, 0, false);
       oscMods(o).forEach((m) => clearSlot(m.slot));
       syncAll();
     });
@@ -1263,9 +1267,13 @@ export function mountSynthUi(container, engine) {
     uniLbl.className = 's2-micro-lbl';
     uniLbl.textContent = 'UNISON';
     uniRow.appendChild(uniLbl);
-    const uniStep = makeStepper(pUni, 1, 8);
+    const uniStep = makeStepper(pUni, 1, 16);
     uniStep.classList.add('s2-unison-counter');
     uniRow.appendChild(uniStep);
+    const stackSel = makeSelect(PARAM_ID.OSC_STACK_BASE + o, UNISON_STACK_NAMES, 's2-warp-sel s2-stack-sel');
+    stackSel.title = 'Unison stack: transpose some unison voices';
+    stackSel.setAttribute('aria-label', `OSC ${'ABC'[o]} unison stack`);
+    uniRow.appendChild(stackSel);
     chassis.appendChild(uniRow);
 
     const kGrid1 = document.createElement('div');
@@ -1618,6 +1626,9 @@ export function mountSynthUi(container, engine) {
     mountParamKnob(row, envParam(e, 5), { label: 'DELAY', size: 42, color: '#2ba6e1' });
     mountParamKnob(row, envParam(e, 6), { label: 'CURVE', size: 42, color: '#2ba6e1' });
     row.appendChild(makeToggle(envParam(e, 7), 'LOOP', 'is-cyan'));
+    const legInv = makeToggle(PARAM_ID.ENV_LEGATO_INV_BASE + e, 'LEG INV', 'is-cyan');
+    legInv.title = 'Legato Inverted: this envelope does the opposite of the LEGATO switch on overlapping notes';
+    row.appendChild(legInv);
     pane.appendChild(row);
     envCard.appendChild(pane);
     envPanes.push(pane);
@@ -2020,6 +2031,13 @@ export function mountSynthUi(container, engine) {
   voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
   voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan'));
   mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
+  mountParamKnob(voiceBody, PARAM_ID.PORTA_CURVE, { label: 'CURVE', size: 40, color: '#2ba6e1' });
+  const scaledBtn = makeToggle(PARAM_ID.PORTA_SCALED, 'SCALED', 'is-cyan');
+  scaledBtn.title = 'Glide time follows the interval: one octave takes the PORTA time';
+  voiceBody.appendChild(scaledBtn);
+  const noteGlideBtn = makeToggle(PARAM_ID.NOTE_FOLLOWS_PORTA, 'NOTE GLIDE', 'is-cyan');
+  noteGlideBtn.title = 'NOTE mod source follows the portamento instead of jumping to the new note';
+  voiceBody.appendChild(noteGlideBtn);
   voiceCard.appendChild(voiceBody);
   modRow.appendChild(voiceCard);
   drawLfoCanvas();
@@ -3037,10 +3055,36 @@ export function mountSynthUi(container, engine) {
     };
     registerSync(pCrv, syncCrv);
     syncCrv();
+    const auxInv = makeToggle(matrixParam(slot, 7), 'INV', 'is-cyan');
+    auxInv.classList.add('s2-mtx-inv');
+    auxInv.title = 'Invert the aux source';
+    auxInv.setAttribute('aria-label', `Matrix ${slot + 1} invert aux`);
+    const outLbl = document.createElement('span');
+    outLbl.className = 's2-micro-lbl';
+    outLbl.textContent = 'OUT';
+    const pOut = PARAM_ID.MOD_SLOT_OUTPUT_BASE + slot;
+    const outRange = document.createElement('input');
+    outRange.type = 'range';
+    outRange.min = '0';
+    outRange.max = '1';
+    outRange.step = '0.01';
+    outRange.className = 's2-mtx-range';
+    outRange.setAttribute('aria-label', `Matrix ${slot + 1} output`);
+    outRange.addEventListener('input', () => engine.setParam(pOut, Number(outRange.value), false));
+    outRange.addEventListener('change', () => engine.pushUndo());
+    outRange.addEventListener('dblclick', () => engine.setParam(pOut, 1, true));
+    const syncOut = () => {
+      outRange.value = String(engine.getParam(pOut));
+    };
+    registerSync(pOut, syncOut);
+    syncOut();
     extra.appendChild(auxLbl);
     extra.appendChild(auxSel);
+    extra.appendChild(auxInv);
     extra.appendChild(crvLbl);
     extra.appendChild(crvRange);
+    extra.appendChild(outLbl);
+    extra.appendChild(outRange);
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';

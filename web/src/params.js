@@ -19,6 +19,14 @@ export const PARAM_ID = Object.freeze({
   MACRO_2: 11,
   MACRO_3: 12,
   MACRO_4: 13,
+  MOD_WHEEL: 1800,
+  AFTERTOUCH: 1801,
+  PORTA_CURVE: 1803,
+  PORTA_SCALED: 1804,
+  NOTE_FOLLOWS_PORTA: 1805,
+  ENV_LEGATO_INV_BASE: 1806,
+  OSC_STACK_BASE: 1810,
+  MOD_SLOT_OUTPUT_BASE: 1820,
 
   // OSC A (100..119)
   OSC_A_ENABLED: 100,
@@ -602,6 +610,21 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'Macro 6',
   'Macro 7',
   'Macro 8',
+  'Mod Wheel',
+  'Aftertouch',
+  'Pitch Bend',
+  'Note-On Rand 1',
+  'Note-On Rand 2',
+  'Note-On Rand (Discrete)',
+  'Note-On Alt 1',
+  'Note-On Alt 2',
+  'Release Velocity',
+  'Fixed',
+  'Active Voices',
+]);
+
+export const UNISON_STACK_NAMES = Object.freeze([
+  'Stack Off', '12 (1x)', '12 (2x)', '12 (3x)', '12+7 (1x)', '12+7 (2x)', '12+7 (3x)', 'Center-12', 'Center-24',
 ]);
 
 export const MOD_SLOT_COUNT = 32;
@@ -609,6 +632,7 @@ export const MOD_SLOT_COUNT = 32;
 export const MOD_SOURCE_SHORT = Object.freeze([
   '', 'E1', 'E2', 'E3', 'L1', 'L2', 'L3', 'L4', 'M1', 'M2', 'M3', 'M4', 'VEL', 'NOTE',
   'E4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'M5', 'M6', 'M7', 'M8',
+  'MW', 'AT', 'PB', 'RND1', 'RND2', 'RNDD', 'ALT1', 'ALT2', 'RVEL', 'FIX', 'VOX',
 ]);
 
 const _ENV_C = '#f2a33a';
@@ -618,11 +642,12 @@ const _KEY_C = '#ff6b8b';
 export const MOD_SOURCE_COLORS = Object.freeze([
   _LFO_C, _ENV_C, _ENV_C, _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C, _KEY_C, _KEY_C,
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
+  _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
 ]);
 
 // Source ids in display order (envelopes, LFOs, macros, then key sources)
 export const MOD_SOURCE_ORDER = Object.freeze([
-  1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 8, 9, 10, 11, 21, 22, 23, 24, 12, 13,
+  1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 8, 9, 10, 11, 21, 22, 23, 24, 12, 13, 25, 26, 27,
 ]);
 
 export function envSourceId(e) {
@@ -660,7 +685,7 @@ export const DEFAULT_FX_ORDER = Object.freeze([9, 8, 0, 4, 5, 6, 1, 2, 10, 3, 7]
 // Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
 export function isModDest(id) {
   const n = Number(id) | 0;
-  if (n === 4 || n === 402) return true;
+  if (n === 4 || n === 402 || (n >= 10 && n <= 17)) return true;
   if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
   if (n === 163 || n === 164 || n === 172 || n === 173) return true;
   if (n >= 180 && n <= 199) return n % 10 >= 2 && n % 10 <= 6;
@@ -817,7 +842,15 @@ export const PARAM_META = (function buildParamMeta() {
   def(0, 'Master Gain', 0, 1.5, 0.78, 0.01, '%', false, 'float');
   def(1, 'BPM', 40, 240, 128, 0.5, 'BPM', false, 'float');
   def(2, 'Mono Mode', 0, 1, 1, 1, '', false, 'bool');
-  def(3, 'Glide Time', 0, 500, 35, 1, 'ms', false, 'float');
+  def(3, 'Glide Time', 0, 1500, 105, 1, 'ms', false, 'float');
+  def(1800, 'Mod Wheel', 0, 1, 0, 0.005, '%', false, 'float');
+  def(1801, 'Aftertouch', 0, 1, 0, 0.005, '%', false, 'float');
+  def(1803, 'Porta Curve', -1, 1, 0.5, 0.01, '', false, 'float');
+  def(1804, 'Porta Scaled', 0, 1, 0, 1, '', false, 'bool');
+  def(1805, 'Note Source Follows Porta', 0, 1, 0, 1, '', false, 'bool');
+  for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
+  for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
+  for (let s = 0; s < 32; s++) def(1820 + s, `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
@@ -842,7 +875,7 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 4, `${p} Semitone`, -12, 12, 0, 1, 'st', false, 'int');
     def(b + 5, `${p} Fine`, -100, 100, 0, 1, 'ct', false, 'float');
     def(b + 6, `${p} WT Pos`, 0, 1, 0.25, 0.005, '%', false, 'float');
-    def(b + 7, `${p} Unison`, 1, 8, 1, 1, '', false, 'int');
+    def(b + 7, `${p} Unison`, 1, 16, 1, 1, '', false, 'int');
     def(b + 8, `${p} Detune`, 0, 1, 0.22, 0.005, '%', false, 'float');
     def(b + 9, `${p} Blend`, 0, 1, 0.75, 0.005, '%', false, 'float');
     def(b + 10, `${p} Spread`, 0, 1, 0.65, 0.005, '%', false, 'float');
@@ -947,8 +980,9 @@ export const PARAM_META = (function buildParamMeta() {
   // Mod Matrix: 32 slots, 8 ids each from 800
   for (let s = 0; s < 32; s++) {
     const b = 800 + s * 8;
-    def(b + 0, `Matrix ${s + 1} Source`, 0, 24, 0, 1, '', false, 'enum');
-    def(b + 5, `Matrix ${s + 1} Aux`, 0, 24, 0, 1, '', false, 'enum');
+    def(b + 0, `Matrix ${s + 1} Source`, 0, 35, 0, 1, '', false, 'enum');
+    def(b + 5, `Matrix ${s + 1} Aux`, 0, 35, 0, 1, '', false, 'enum');
+    def(b + 7, `Matrix ${s + 1} Aux Invert`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 6, `Matrix ${s + 1} Curve`, -1, 1, 0, 0.01, '', false, 'float');
     def(b + 1, `Matrix ${s + 1} Dest`, 0, 1484, 0, 1, '', false, 'int');
     def(b + 2, `Matrix ${s + 1} Amount`, -1, 1, 0, 0.01, '%', false, 'float');

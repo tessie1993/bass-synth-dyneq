@@ -791,15 +791,20 @@ export class BassSynthAudioEngine {
     this._emit('note', { note: srcNote, on: true, velocity: vel });
   }
 
-  noteOff(midiNote) {
+  noteOff(midiNote, releaseVelocity) {
     const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
     const map = this._noteMap || {};
     const note = map[srcNote] != null ? map[srcNote] : srcNote;
     delete map[srcNote];
+    const vel = Number.isFinite(releaseVelocity) ? Math.max(0, Math.min(1, releaseVelocity)) : null;
     if (this._workletNode && this._mode === 'worklet') {
-      this._workletNode.port.postMessage({ type: 'noteOff', note });
+      this._workletNode.port.postMessage({ type: 'noteOff', note, vel });
     } else if (this._shadowExports && this._shadowPtr) {
-      this._shadowExports.engine_note_off(this._shadowPtr, note);
+      if (vel != null && typeof this._shadowExports.engine_note_off_vel === 'function') {
+        this._shadowExports.engine_note_off_vel(this._shadowPtr, note, vel);
+      } else {
+        this._shadowExports.engine_note_off(this._shadowPtr, note);
+      }
     }
     this._emit('note', { note: srcNote, on: false, velocity: 0 });
   }
@@ -1213,17 +1218,17 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP2'];
+    const lines = ['BSP3'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
-      if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422) continue;
+      if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
       lines.push(`${ids[i]}=${this._params[ids[i]]}`);
     }
     return lines.join('\n') + '\n';
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[12]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[123]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -1338,7 +1343,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[12]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[123]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;
