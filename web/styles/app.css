@@ -3346,3 +3346,20 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
   .s2-lfo-panel .lfo2-step { min-width: 44px; min-height: 44px; }
 }
 /* END LFOSHAPES */
+
+/* BEGIN FACTORY-PRESETS */
+.ps-bar { display: flex; align-items: stretch; gap: 6px; margin: 6px 0; }
+.ps-step, .ps-name { min-height: 44px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05); color: inherit; font: inherit; }
+.ps-step { min-width: 44px; font-weight: 700; }
+.ps-name { flex: 1 1 auto; min-width: 0; padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; letter-spacing: 0.04em; }
+.ps-sheet { display: flex; flex-direction: column; gap: 8px; }
+.ps-search { min-height: 44px; padding: 0 12px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.18); background: rgba(0, 0, 0, 0.3); color: inherit; font: inherit; }
+.ps-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ps-chip { min-height: 44px; padding: 0 12px; border-radius: 22px; border: 1px solid rgba(255, 255, 255, 0.16); background: transparent; color: inherit; font: inherit; font-size: 12px; }
+.ps-chip.is-active { background: #2ba6e1; border-color: #2ba6e1; color: #071018; }
+.ps-list { display: flex; flex-direction: column; gap: 2px; }
+.ps-head { margin-top: 8px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; }
+.ps-item { min-height: 44px; text-align: left; padding: 0 12px; border-radius: 6px; border: 0; background: rgba(255, 255, 255, 0.04); color: inherit; font: inherit; }
+.ps-item.is-current { outline: 2px solid #2ba6e1; }
+.ps-empty { padding: 12px; opacity: 0.6; }
+/* END FACTORY-PRESETS */

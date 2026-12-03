@@ -23,12 +23,10 @@ import {
 import {
   FILTER_TYPE_GROUPS,
   FILTER_TYPE_ORDER,
-  FILTER_SETUPS,
-  FILTER_SETUP_FIELDS,
-  FILTER_SETUP_NOTE,
   filterTypeInfo,
 } from './filter-presets.js';
 import { openSheet } from './ui-shell.js';
+import { mountPresetBar } from './ui-preset-sheet.js';
 
 const PG_ROUTE_F1 = 0;
 const PG_ROUTE_F2 = 1;
@@ -345,29 +343,19 @@ export function buildFilterPanel(ctx) {
     typeRow.appendChild(next);
     pane.appendChild(typeRow);
 
-    const setupSel = pgEl('select', 's2-select pg-flt-setup');
-    setupSel.setAttribute('aria-label', `Filter ${f + 1} setups`);
-    setupSel.title = FILTER_SETUP_NOTE;
-    const ph = pgEl('option', '', 'SETUPS…');
-    ph.value = '';
-    setupSel.appendChild(ph);
-    const sg = document.createElement('optgroup');
-    sg.label = FILTER_SETUP_NOTE;
-    FILTER_SETUPS.forEach((s, i) => {
-      const o = pgEl('option', '', s.name);
-      o.value = String(i);
-      sg.appendChild(o);
+    const fltBar = mountPresetBar(pane, {
+      label: 'FILTER PRESETS',
+      title: `FILTER ${f + 1} PRESETS`,
+      list: () => engine.listFactoryPresets(1),
+      apply: (i, it) => {
+        engine.applyFactoryPreset(1, i, f);
+        if (ctx.showToast) {
+          const mv = f === 0 ? 'ENV 2 / LFO 3' : 'ENV 3 / LFO 4';
+          ctx.showToast(`Filter ${f + 1}: ${it.name}. Only this filter and its ${mv} cutoff routing changed.`);
+        }
+      },
     });
-    setupSel.appendChild(sg);
-    setupSel.addEventListener('change', () => {
-      const s = FILTER_SETUPS[Number(setupSel.value)];
-      setupSel.value = '';
-      if (!s) return;
-      engine.pushUndo();
-      FILTER_SETUP_FIELDS.forEach(([off, key]) => engine.setParam(base + off, s[key], false));
-      if (ctx.showToast) ctx.showToast(`Filter ${f + 1}: ${s.name}. Only this filter's type and knobs changed.`);
-    });
-    typeRow.appendChild(setupSel);
+    fltBar.el.classList.add('pg-flt-presets');
 
     const knobs = pgEl('div', 's2-knob-grid pg-flt-knobs');
     mountParamKnob(knobs, base + 2, { label: 'CUTOFF', size: 46, color: '#2ba6e1' });

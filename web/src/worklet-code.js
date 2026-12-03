@@ -212,6 +212,15 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         this._postParamSync();
         this._postTelemetry(true);
         break;
+      case 'fxFilterPreset':
+        if (msg.kind === 0 && typeof this.exports.engine_fx_preset_apply === 'function') {
+          this.exports.engine_fx_preset_apply(this.ptr, msg.index >>> 0);
+        } else if (msg.kind === 1 && typeof this.exports.engine_filter_preset_apply === 'function') {
+          this.exports.engine_filter_preset_apply(this.ptr, msg.index >>> 0, msg.arg >>> 0);
+        }
+        this._postParamSync();
+        this._postTelemetry(true);
+        break;
       case 'analyzeExtPcm': {
         const pcm = msg.pcm;
         if (pcm && pcm.length > 0) {

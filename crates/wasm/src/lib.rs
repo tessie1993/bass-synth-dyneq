@@ -843,3 +843,42 @@ pub unsafe extern "C" fn engine_lfo_factory_points(ptr: *mut WasmHost, index: u3
 pub unsafe extern "C" fn engine_lfo_factory_load(ptr: *mut WasmHost, lfo: u32, index: u32, flags: u32) -> u32 {
     (*ptr).engine.load_factory_lfo_shape(lfo as usize, index as usize, flags & 1 != 0) as u32
 }
+
+#[no_mangle]
+pub extern "C" fn engine_fx_preset_count() -> usize {
+    bass_synth_dsp::factory_fx::FX_RACK_PRESETS.len()
+}
+
+/// Writes "name\ncategory" of a factory FX rack preset into the text buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let Some(p) = bass_synth_dsp::factory_fx::FX_RACK_PRESETS.get(index as usize) else { return 0 };
+    write_text(&mut *ptr, &format!("{}\n{}", p.name, p.category))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_preset_apply(ptr: *mut WasmHost, index: u32) {
+    let host = &mut *ptr;
+    host.engine.apply_fx_rack_preset(index as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+#[no_mangle]
+pub extern "C" fn engine_filter_preset_count() -> usize {
+    bass_synth_dsp::factory_filter::FILTER_PRESETS.len()
+}
+
+/// Writes "name\ncategory" of a factory filter preset into the text buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_filter_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let Some(p) = bass_synth_dsp::factory_filter::FILTER_PRESETS.get(index as usize) else { return 0 };
+    write_text(&mut *ptr, &format!("{}\n{}", p.name, p.category))
+}
+
+/// Applies a factory filter preset to FILTER 1 (`filter` 0) or FILTER 2 (1).
+#[no_mangle]
+pub unsafe extern "C" fn engine_filter_preset_apply(ptr: *mut WasmHost, index: u32, filter: u32) {
+    let host = &mut *ptr;
+    host.engine.apply_filter_preset(index as usize, filter as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
+}

@@ -2,7 +2,8 @@
 // per-module displays, mix and level, rack and module presets.
 
 import { PARAM_META, FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES } from './params.js';
-import { FX_RACK_PRESETS, FX_MODULE_PRESETS } from './fx-presets.js';
+import { FX_MODULE_PRESETS } from './fx-presets.js';
+import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES, SC_TELE_BASE, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
 
@@ -525,6 +526,20 @@ export function mountFxRack(parent, ctx) {
   bypAll.addEventListener('click', () => engine.setParam(2164 + curBus, get(2164 + curBus) >= 0.5 ? 0 : 1, true));
   bar.appendChild(bypAll);
   side.appendChild(bar);
+  const factoryBar = mountPresetBar(side, {
+    label: 'FACTORY RACKS',
+    title: 'FX RACK PRESETS',
+    list: () => engine.listFactoryPresets(0),
+    apply: (i) => {
+      applying = true;
+      engine.applyFactoryPreset(0, i);
+      applying = false;
+      curBus = 0;
+      presetSel.value = 'custom';
+      syncRack(true);
+    },
+  });
+  factoryBar.el.classList.add('s2-fxr-factory');
 
   const list = el('div', 's2-fxr-list');
   list.setAttribute('role', 'list');
@@ -742,10 +757,6 @@ export function mountFxRack(parent, ctx) {
     };
     opt('custom', 'Custom');
     opt('init', 'Init');
-    const fg = el('optgroup');
-    fg.label = 'Factory';
-    for (let i = 0; i < FX_RACK_PRESETS.length; i++) opt('f' + i, FX_RACK_PRESETS[i].name, fg);
-    presetSel.appendChild(fg);
     const user = fxuiLoadStore(FXUI_USER_KEY);
     if (user.length) {
       const ug = el('optgroup');
@@ -757,8 +768,8 @@ export function mountFxRack(parent, ctx) {
   }
   presetSel.addEventListener('change', () => {
     const v = presetSel.value;
+    factoryBar.clear();
     if (v === 'init') applyFactory({ main: [] });
-    else if (v[0] === 'f') applyFactory(FX_RACK_PRESETS[Number(v.slice(1))]);
     else if (v[0] === 'u') {
       const u = fxuiLoadStore(FXUI_USER_KEY)[Number(v.slice(1))];
       if (u) applyValues(u.values);
