@@ -92,9 +92,12 @@ pub enum SynthFilterType {
     ExpMm = 81,
     ExpBpf = 82,
     AcidLadder = 83,
+    FormantI = 84,
+    ScreamLp = 85,
+    RingModI = 86,
 }
 
-pub const NUM_FILTER_TYPES: usize = 84;
+pub const NUM_FILTER_TYPES: usize = 87;
 
 const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
     use SynthFilterType::*;
@@ -106,7 +109,7 @@ const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
         CmbH, FlgH, PhsH, CmbHl, FlgHl, PhsHl, LowEq6, LowEq12, BandEq12, HighEq6, HighEq12, RingModX2,
         SampHoldMinus, Combs, Allpasses, Reverb, FrenchLp, GermanLp, AddBass, Formant2, Formant3, Bandreject,
         DistComb1Lp, DistComb1Bp, DistComb2Lp, DistComb2Bp, ScreamBp, Wsp, DjMixer, Diffusor, MgLadder,
-        EmsLadder, MgDirty, PzSvf, Comb2, ExpMm, ExpBpf, AcidLadder,
+        EmsLadder, MgDirty, PzSvf, Comb2, ExpMm, ExpBpf, AcidLadder, FormantI, ScreamLp, RingModI,
     ]
 };
 
@@ -138,18 +141,18 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Band 12", N, "FAT"),
     ti("Notch 12", N, "FAT"),
     ti("Peak 12", N, "FAT"),
-    ti("Cmb +", L, "-"),
-    ti("Cmb -", L, "-"),
-    ti("Phaser", L, "-"),
-    ti("Formant-I", X, "FORMNT"),
+    ti("Cmb +", L, "FAT"),
+    ti("Cmb -", L, "FAT"),
+    ti("Phaser", L, "FAT"),
+    ti("Formant (legacy)", L, "FAT"),
     ti("High 24", N, "FAT"),
     ti("Band 24", N, "FAT"),
     ti("Acid 18", L, "FAT"),
     ti("LBH", M, "MORPH"),
-    ti("Ring Mod", X, "-"),
-    ti("SampHold", X, "-"),
-    ti("Resonator", L, "-"),
-    ti("Scream LP", X, "SCREAM"),
+    ti("Ring Mod (legacy)", L, "FAT"),
+    ti("SampHold", X, "FAT"),
+    ti("Resonator", L, "FAT"),
+    ti("Scream (legacy)", L, "FAT"),
     ti("MG Low 6", N, "FAT"),
     ti("MG Low 18", N, "FAT"),
     ti("Low 6", N, "FAT"),
@@ -214,6 +217,9 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Exp MM", NEW, "MIX"),
     ti("Exp BPF", NEW, "-"),
     ti("Acid Ladder", NEW, "SMOOTH"),
+    ti("Formant-I", X, "FORMNT"),
+    ti("Scream LP", X, "SCREAM"),
+    ti("Ring Mod", X, "-"),
 ];
 
 impl SynthFilterType {
@@ -268,7 +274,8 @@ impl Default for FilterExtra {
     }
 }
 
-/// Types 0..27 predate the full type list; their FAT knob also feeds the input drive, as it always did.
+/// Types 0..27 predate the full type list and render exactly as before: their FAT knob feeds the input drive.
+/// Formant, Ring Mod and Scream keep their old voicing there; ids 84..86 are the versions with the new controls.
 const LEGACY_TYPES: usize = 28;
 
 /// Cutoff offset per channel at full PAN.
@@ -582,7 +589,7 @@ impl Chan {
                 if fx == DelayFx::Comb {
                     s * norm
                 } else {
-                    f * norm
+                    delayed * norm
                 }
             }
         }
@@ -606,6 +613,24 @@ impl Chan {
             inp = if stage_drive > 0.0 { (y * (1.0 + stage_drive)).tanh() / (1.0 + stage_drive) } else { y };
         }
         out
+    }
+
+    /// Four TPT one-poles, the feedback solved exactly and soft-clipped on its own path; the pass band keeps its
+    /// level as the resonance rises.
+    #[inline(always)]
+    fn zdf_ladder(st: &mut [f32; 4], x: f32, g: f32, k: f32) -> f32 {
+        let (g2, g3) = (g * g, g * g * g);
+        let b = 1.0 - g;
+        let x = x * (1.0 + k);
+        let est = (g3 * g * x + b * (g3 * st[0] + g2 * st[1] + g * st[2] + st[3])) / (1.0 + k * g3 * g);
+        let mut inp = x - 2.0 * (0.5 * k * est).tanh();
+        for s in st.iter_mut() {
+            let v = (inp - *s) * g;
+            let y = v + *s;
+            *s = flush_denormal(y + v);
+            inp = y;
+        }
+        inp
     }
 
     #[inline(always)]
@@ -838,6 +863,13 @@ impl Chan {
             }
             T::RingMod => {
                 self.ring[0] = (self.ring[0] + cutoff / sr).fract();
+                let car = (TAU * self.ring[0]).sin();
+                let g = (PI * (cutoff * 4.0).min(sr * 0.44) / sr).tan().clamp(1e-4, 8.0);
+                let (lp, _, _) = self.svf[0].tick(x * car, g, 1.2);
+                lp * (0.4 + res) + x * (1.0 - res) * 0.6
+            }
+            T::RingModI => {
+                self.ring[0] = (self.ring[0] + cutoff / sr).fract();
                 x * (TAU * self.ring[0]).sin()
             }
             T::SampHold => self.sample_hold(x, c),
@@ -852,11 +884,11 @@ impl Chan {
                 let (_, b3, _) = self.svf[2].tick(x, g3, k);
                 ((b1 + 0.6 * b2 + 0.4 * b3) * (0.35 + k) + x * 0.25).tanh()
             }
-            T::Scream => {
+            T::Scream | T::ScreamLp => {
                 let g = c.t.clamp(1e-4, 8.0);
                 let k = (1.7 - 1.62 * res).max(0.08);
                 let push = 1.5 + res * 3.0;
-                let amt = scream_amount(c.drive);
+                let amt = if kind == T::ScreamLp { scream_amount(c.drive) } else { 0.0 };
                 let u = if amt > 0.0 { x + amt * self.fb } else { x };
                 let (lp1, bp1, _) = self.svf[0].tick(u, g, k);
                 let (lp2, _, _) = self.svf[1].tick((lp1 * push + bp1 * res).tanh(), g, k);
@@ -904,12 +936,8 @@ impl Chan {
                 self.ap_out = flush_denormal(y);
                 (0.5 * (x + y)).tanh()
             }
-            T::Formant => {
-                // FORMNT is neutral at 0.2, the knob's old default, so older patches keep their vowels.
-                let v = c.var - 0.2;
-                let shift = if v >= 0.0 { (v / 0.8).exp2() } else { (v / 0.2).exp2() };
-                self.formant(x, c, &VOWELS_1, shift, 1.0)
-            }
+            T::Formant => self.formant(x, c, &VOWELS_1, 1.0, 1.0),
+            T::FormantI => self.formant(x, c, &VOWELS_1, ((c.var - 0.5) * 2.0).exp2(), 1.0),
             T::DualLh | T::DualLb | T::DualLp | T::DualLn | T::DualHb | T::DualHp | T::DualHn | T::DualBp
             | T::DualBn | T::DualPp | T::DualPn | T::DualNn => {
                 const SEL: [(u8, u8); 12] =
@@ -979,10 +1007,7 @@ impl Chan {
                 self.lad[3] = y2;
                 y2
             }
-            T::GermanLp => {
-                let k = res * 3.95;
-                Self::ladder_taps(&mut self.lad, x * (1.0 + k * 0.25), pole_g(cutoff, sr), k, 0.0)[4]
-            }
+            T::GermanLp => Self::zdf_ladder(&mut self.lad, x, pole_g(cutoff, sr), res * 3.95),
             T::AddBass => {
                 let k = (2.0 - 1.9 * res).max(0.1);
                 let (lp, bp, hp) = self.svf[0].tick((x * 1.5).tanh(), c.t.clamp(1e-4, 8.0), k);
@@ -1049,7 +1074,8 @@ impl Chan {
                     }
                     _ => {
                         let k = (2.0 - 1.92 * res).max(0.06);
-                        self.svf[0].tick(x, tan_g(fc, sr), k).0
+                        let (lp, _, hp) = self.svf[0].tick(x, tan_g(fc, sr), k);
+                        lp + 0.25 * hp
                     }
                 }
             }
@@ -1155,10 +1181,10 @@ impl StereoSynthFilter {
         } else {
             Coef::new((base * pan_oct.exp2()).clamp(22.0, top), res, var, params.drive, sample_rate)
         };
-        let wet_l = soft_limit(self.l.tick(params.kind, x_l, &c_l, params.fat));
-        let wet_r = soft_limit(self.r.tick(params.kind, x_r, &c_r, params.fat));
+        let wet_l = soft_limit(self.l.tick(params.kind, x_l, &c_l, params.fat) * g_out);
+        let wet_r = soft_limit(self.r.tick(params.kind, x_r, &c_r, params.fat) * g_out);
 
-        let comp = g_out / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
+        let comp = 1.0 / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
         let m = params.mix;
         (in_l * (1.0 - m) + wet_l * comp * m, in_r * (1.0 - m) + wet_r * comp * m)
     }
@@ -1168,6 +1194,64 @@ impl Default for StereoSynthFilter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Bins of the display response: log-spaced from 20 Hz to 20 kHz.
+pub const CURVE_BINS: usize = 128;
+
+pub fn curve_freq(i: usize) -> f32 {
+    20.0 * 1000f32.powf(i as f32 / (CURVE_BINS - 1) as f32)
+}
+
+/// Magnitude (dB) of the filter at `freqs`, measured from the impulse response of a fresh filter with these base
+/// settings (enabled, no modulation, keytrack neutral). Left channel into `out_l`, right into `out_r`.
+pub fn response_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, freqs: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+    use SynthFilterType as T;
+    let p = SynthFilterParams { enabled: true, ..*p };
+    let amp = if matches!(p.kind, T::SampHold | T::SampHoldMinus) { 0.25 } else { 1e-3 };
+    let max_len = (sr as usize).clamp(16_384, 1 << 17);
+    let quiet = 8192;
+    let mut f = StereoSynthFilter::new();
+    let (mut hl, mut hr) = (Vec::with_capacity(16_384), Vec::with_capacity(16_384));
+    let (mut peak, mut last_loud) = (0.0_f32, 0usize);
+    for i in 0..max_len {
+        let x = if i == 0 { amp } else { 0.0 };
+        let (l, r) = f.process(x, x, &p, ex, 0.0, 0.0, 48.0, sr);
+        let (l, r) = (l / amp, r / amp);
+        let a = l.abs().max(r.abs());
+        peak = peak.max(a);
+        if a > peak * 1e-6 {
+            last_loud = i;
+        }
+        hl.push(l);
+        hr.push(r);
+        if i >= quiet && i - last_loud > quiet {
+            break;
+        }
+    }
+    let same = hl == hr;
+    for (k, &fr) in freqs.iter().enumerate() {
+        let c = 2.0 * (std::f64::consts::TAU * fr as f64 / sr as f64).cos();
+        let goertzel = |h: &[f32]| {
+            let (mut s1, mut s2) = (0.0_f64, 0.0_f64);
+            for &v in h {
+                let s0 = v as f64 + c * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            let pw = (s1 * s1 + s2 * s2 - c * s1 * s2).max(1e-30);
+            (10.0 * pw.log10()) as f32
+        };
+        out_l[k] = goertzel(&hl);
+        out_r[k] = if same { out_l[k] } else { goertzel(&hr) };
+    }
+}
+
+/// Display curve: CURVE_BINS dB values for the left channel, then CURVE_BINS for the right.
+pub fn write_curve_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, dst: &mut [f32]) {
+    let freqs: [f32; CURVE_BINS] = std::array::from_fn(curve_freq);
+    let (l, r) = dst.split_at_mut(CURVE_BINS);
+    response_db(p, ex, sr, &freqs, l, &mut r[..CURVE_BINS]);
 }
 
 #[cfg(test)]

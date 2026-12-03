@@ -39,10 +39,10 @@ export const REF_FILTER_TYPES = {
   B12: [5, true], BP12: [5, true], B24: [13, true], BP24: [13, true],
   N12: [6, true], N24: [26, true], P12: [7, true], P24: [27, true],
   LadderAcid: [83, true, 14], LadderMg: [76, true, 1], LadderEMS: [77, true, 1], DirtyMg: [78, true, 1], ZDF_A: [79, false, 3],
-  Scream: [19, true], Scream3BP: [72, false, 19],
+  Scream: [85, true, 19], Scream3BP: [72, false, 19],
   Combs: [59, true, 8], CombH6P: [46, false, 8], CombHL6P: [49, true, 8], FlangeHL6P: [50, true, 9],
   Phase48HL6P: [51, false, 10], LB12: [29, false, 15], LBH12: [15, false],
-  Formant: [11, false], RingMod: [16, false], SampHold: [17, false], Exp: [81, false, 2], Wsp: [73, true, 11], ADD_BASS: [64, true, 1],
+  Formant: [84, false, 11], RingMod: [86, false, 16], SampHold: [17, false], Exp: [81, false, 2], Wsp: [73, true, 11], ADD_BASS: [64, true, 1],
 };
 export function refFilterType(s, typeCount = FILTER_TYPE_NAMES.length) {
   const hit = REF_FILTER_TYPES[s];
