@@ -300,7 +300,7 @@ impl Session {
             let mut end: f64 = 0.0;
             for n in &mine {
                 let s = (q(n.start) - start).max(0.0);
-                out.push(Note { start: s, len: n.len, pitch: n.pitch, vel: n.vel, mute: false, chance: 1.0, rel: 0.5, id: 0 });
+                out.push(Note { start: s, len: n.len, pitch: n.pitch, vel: n.vel, mute: false, chance: 1.0, rel: 0.5, id: 0, dev: 0.0 });
                 end = end.max(s + n.len);
             }
             out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));

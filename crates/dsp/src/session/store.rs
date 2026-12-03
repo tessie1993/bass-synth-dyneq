@@ -549,7 +549,7 @@ fn get_midi(r: &mut R) -> Option<MidiClip> {
         let vel = r.f32()?.clamp(0.0, 1.0);
         let mute = r.b()?;
         if start >= 0.0 && len > 0.0 {
-            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0, rel: 0.5, id: 0 });
+            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0, rel: 0.5, id: 0, dev: 0.0 });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
