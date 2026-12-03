@@ -21,7 +21,7 @@ pub const DOC_MAGIC_V1: &[u8; 4] = b"BSS1";
 const OLD_TRACKS: usize = 8;
 pub const UNDO_DEPTH: usize = 64;
 
-const FX_IDS: [(u32, u32); 5] = [(270, 287), (1400, 1434), (1440, 1484), (2000, 2199), (3800, 3823)];
+const FX_IDS: [(u32, u32); 7] = [(270, 287), (1400, 1434), (1440, 1484), (2000, 2199), (3800, 3823), (3900, 4199), (4600, 4619)];
 
 struct W(Vec<u8>);
 

@@ -1200,7 +1200,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         180..=199 => matches!(id % 10, 2..=6 | 8),
         230..=269 | 1100..=1159 => matches!(id % 10, 3 | 6..=9),
         200..=229 | 290..=297 => id % 10 <= 6,
-        270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
+        270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 | 3900..=4199 | 4600..=4619 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
         402 => true,
         3700..=3702 => true,
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),

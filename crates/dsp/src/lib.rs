@@ -2269,6 +2269,12 @@ impl BassSynthEngine {
 
             // FX Rack
             270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 if self.fx_params.set_id(id, v) => {}
+            3900..=4199 | 4600..=4619 => {
+                self.fx_params.set_id(id, v);
+                if self.fx_params.pack_any_on() {
+                    self.fx.ensure_pack();
+                }
+            }
 
             // Mod Matrix: 8 params per slot
             800..=1055 | 3000..=3255 => {
@@ -2624,7 +2630,7 @@ impl BassSynthEngine {
             }
             1664 => self.clip_len as f32,
             270 => if self.fx_params.dist_enabled { 1.0 } else { 0.0 },
-            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
+            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 | 3900..=4199 | 4600..=4619 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
             275 => if self.fx_params.hyper_enabled { 1.0 } else { 0.0 },
             280 => if self.fx_params.ott_enabled { 1.0 } else { 0.0 },
             283 => if self.fx_params.delay_enabled { 1.0 } else { 0.0 },

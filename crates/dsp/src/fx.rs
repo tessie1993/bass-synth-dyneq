@@ -47,6 +47,8 @@ impl DistType {
 }
 
 pub const FX_MODULES: usize = 16;
+/// Every module id, core and device pack (16..=36).
+pub const FX_ALL: usize = 37;
 pub const FX_EXT_LEN: usize = 45;
 
 pub const M_DIST: u8 = 0;
@@ -262,6 +264,11 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 _ => lin(min, max),
             }
         }
+        3900..=4199 | 4600..=4619 => match crate::fxpack::mod_range(id) {
+            Some((min, max, true)) => log(min, max),
+            Some((min, max, false)) => lin(min, max),
+            None => None,
+        },
         2600..=2823 => match crate::sidechain::mod_range(id) {
             Some((min, max, true)) => log(min, max),
             Some((min, max, false)) => lin(min, max),
@@ -301,6 +308,11 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
         1420..=1430 => step(0.0, 4.0, Some((id - 1420) as u8)),
         1432..=1434 => step(0.0, 4.0, Some((id - 1432) as u8 + 13)),
         3800..=3823 if crate::dynamics::fx3_is_switch((id - 3800) as usize) => on(None),
+        3900..=4199 | 4600..=4619 => match crate::fxpack::switch_range(id) {
+            Some((_, _, true)) => on(None),
+            Some((min, max, false)) => step(min, max, None),
+            None => None,
+        },
         1440..=1484 if (id - 1440) % 5 == 0 && !FX_EXT[(id - 1440) as usize].3 => on(None),
         2000..=2199 => {
             let i = (id - 2000) as usize;
@@ -389,6 +401,10 @@ pub struct FxParams {
     pub keep_alive: u32,
     /// LIMITER, GATE and DE-ESSER params, see `dynamics::FX3`.
     pub x3: [f32; crate::dynamics::FX3_LEN],
+    /// Device pack params 3900-4199, see `fxpack::TABLE`.
+    pub pack: [f32; crate::fxpack::LEN],
+    /// Subharmonic params 4600-4619.
+    pub subp: [f32; crate::fxpack::SUB_LEN],
     /// MIDI note of the newest voice for key tracking (48 = no shift).
     pub note: f32,
     /// Modules (bit = module id) faded out while the matrix changes one of their selectors.
@@ -408,6 +424,8 @@ impl Default for FxParams {
         Self {
             x2,
             x3: crate::dynamics::defaults(),
+            pack: crate::fxpack::defaults(),
+            subp: crate::fxpack::sub_defaults(),
             bpm: 120.0,
             keep_alive: 0,
             note: 48.0,
@@ -460,8 +478,45 @@ impl FxParams {
         self.x3[idx] = v.clamp(min, max);
     }
 
+    /// Sets a device pack or subharmonic param (3900-4199, 4600-4619).
+    pub fn set_pack(&mut self, id: u32, v: f32) {
+        match id {
+            3900..=4199 => {
+                let i = (id - 3900) as usize;
+                self.pack[i] = crate::fxpack::clamp(i, v);
+            }
+            4600..=4619 => {
+                let i = (id - 4600) as usize;
+                self.subp[i] = crate::fxpack::sub_clamp(i, v);
+            }
+            _ => {}
+        }
+    }
+
+    /// Device pack module `m` (16..=36) is switched on and not bypassed.
+    #[inline]
+    pub fn pack_active(&self, m: u8) -> bool {
+        let s = (m - crate::fxpack::FIRST) as usize;
+        m != crate::fxpack::M_RESERVED && self.pack[crate::fxpack::ON + s] >= 0.5 && self.pack[crate::fxpack::BYPASS + s] < 0.5
+    }
+
+    /// Some device pack module is switched on.
+    pub fn pack_any_on(&self) -> bool {
+        (0..crate::fxpack::SLOTS).any(|s| self.pack[crate::fxpack::ON + s] >= 0.5)
+    }
+
+    /// Module at rack order position `pos` (0..FX_ALL).
+    #[inline]
+    pub fn order_at(&self, pos: usize) -> u8 {
+        if pos < FX_MODULES {
+            self.order[pos]
+        } else {
+            self.pack[crate::fxpack::ORDER + pos - FX_MODULES] as u8
+        }
+    }
+
     pub fn set_order(&mut self, slot: usize, v: f32) {
-        let v = (v.max(0.0) as usize).min(FX_MODULES - 1) as u8;
+        let v = (v.max(0.0) as usize).min(FX_ALL - 1) as u8;
         self.order[slot] = v;
         if (11..13).contains(&slot) {
             self.x2[X2_ORDER + slot - 11] = v as f32;
@@ -488,6 +543,8 @@ impl FxParams {
             1440..=1484 => self.ext[(id - 1440) as usize],
             2000..=2199 => self.x2[(id - 2000) as usize],
             3800..=3823 => self.x3[(id - 3800) as usize],
+            3900..=4199 => self.pack[(id - 3900) as usize],
+            4600..=4619 => self.subp[(id - 4600) as usize],
             _ => 0.0,
         }
     }
@@ -504,6 +561,7 @@ impl FxParams {
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
             3800..=3823 => self.set_x3((id - 3800) as usize, v),
+            3900..=4199 | 4600..=4619 => self.set_pack(id, v),
             _ => {}
         }
     }
@@ -528,6 +586,8 @@ impl FxParams {
             1440..=1484 => &mut self.ext[(id - 1440) as usize],
             2000..=2199 => &mut self.x2[(id - 2000) as usize],
             3800..=3823 => &mut self.x3[(id - 3800) as usize],
+            3900..=4199 => &mut self.pack[(id - 3900) as usize],
+            4600..=4619 => &mut self.subp[(id - 4600) as usize],
             _ => return None,
         })
     }
@@ -583,6 +643,7 @@ impl FxParams {
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
             3800..=3823 => self.set_x3((id - 3800) as usize, v),
+            3900..=4199 | 4600..=4619 => self.set_pack(id, v),
             _ => return false,
         }
         true
@@ -618,6 +679,8 @@ impl FxParams {
             1440..=1484 => self.ext[(id - 1440) as usize],
             2000..=2199 => self.x2[(id - 2000) as usize],
             3800..=3823 => self.x3[(id - 3800) as usize],
+            3900..=4199 => self.pack[(id - 3900) as usize],
+            4600..=4619 => self.subp[(id - 4600) as usize],
             _ => return None,
         })
     }
@@ -632,6 +695,9 @@ impl FxParams {
         }
         if self.mono_below_hz > 25.0 {
             m |= 1 << 16;
+        }
+        if (crate::fxpack::FIRST..=crate::fxpack::LAST).any(|i| self.pack_active(i)) {
+            m |= 1 << 31;
         }
         m
     }
@@ -937,6 +1003,8 @@ pub struct FxRack {
     fade: [[f32; FX_MODULES]; 3],
     pub sc: crate::sidechain::RackSc,
     pub dynx: crate::dynamics::RackDynamics,
+    /// Device pack state, allocated by `ensure_pack` off the audio thread.
+    pub pack: Option<Box<crate::fxpack::Pack>>,
 }
 
 impl FxRack {
@@ -1012,6 +1080,7 @@ impl FxRack {
             fade: [[-1.0; FX_MODULES]; 3],
             sc: crate::sidechain::RackSc::new(),
             dynx: crate::dynamics::RackDynamics::new(),
+            pack: None,
         }
     }
 
@@ -1068,6 +1137,9 @@ impl FxRack {
         self.utl_hp = [0.0; 2];
         self.utl_side = 0.0;
         self.fade = [[-1.0; FX_MODULES]; 3];
+        if let Some(pk) = &mut self.pack {
+            pk.reset();
+        }
         self.sc.reset();
         self.dynx.reset();
     }
@@ -1139,18 +1211,39 @@ impl FxRack {
         (l, r)
     }
 
+    /// Allocates the device pack state (call from the control path).
+    pub fn ensure_pack(&mut self) {
+        if self.pack.is_none() {
+            self.pack = Some(Box::new(crate::fxpack::Pack::new(self.sample_rate)));
+        }
+    }
+
     #[inline(always)]
     fn run_bus(&mut self, bus: u8, mut l: f32, mut r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
         let sr = self.sample_rate;
-        let mut seen = 0u32;
-        for &m in &p.order {
+        let mut seen = 0u64;
+        let positions = if self.pack.is_some() { FX_ALL } else { FX_MODULES };
+        for pos in 0..positions {
+            let m = p.order_at(pos);
             let mi = m as usize;
-            if mi >= FX_MODULES || seen & (1 << mi) != 0 {
+            if mi >= FX_ALL || seen & (1 << mi) != 0 {
                 continue;
             }
             seen |= 1 << mi;
-            (l, r) = self.bus_module(bus, m, l, r, p, drive_mod, sr);
+            if mi >= FX_MODULES {
+                (l, r) = self.pack_module(bus, m, l, r, p);
+            } else {
+                (l, r) = self.bus_module(bus, m, l, r, p, drive_mod, sr);
+            }
         }
+        if self.pack.is_some() {
+            for mi in FX_MODULES..FX_ALL {
+                if seen & (1 << mi) == 0 {
+                    (l, r) = self.pack_module(bus, mi as u8, l, r, p);
+                }
+            }
+        }
+        let seen = seen as u32;
         // A module missing from the order (an order saved before it existed) runs last.
         let rest = ((1u32 << FX_MODULES) - 1) & !seen;
         if rest != 0 {
@@ -1161,6 +1254,68 @@ impl FxRack {
             }
         }
         (l, r)
+    }
+
+    /// Device pack module `m` on `bus`, with its own switch fade, band split and level.
+    #[inline(always)]
+    fn pack_module(&mut self, bus: u8, m: u8, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
+        use crate::fxpack::{BUS, FIRST, LEVEL, SPLIT};
+        let sr = self.sample_rate;
+        let beats = self.sc.beats;
+        let Some(pk) = self.pack.as_deref_mut() else { return (l, r) };
+        let s = (m - FIRST) as usize;
+        let on = p.pack_active(m) && p.pack[BUS + s] as u8 == bus && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5;
+        let fade = pk.fade[bus as usize][s];
+        if !on && fade <= 0.0 {
+            pk.fade[bus as usize][s] = 0.0;
+            return (l, r);
+        }
+        let c = crate::fxpack::Ctx { sr, bpm: p.bpm, beats };
+        if fade <= 0.0 {
+            pk.restart(m, &p.pack, &p.subp, &c);
+        }
+        let f = if fade < 0.0 {
+            1.0
+        } else {
+            let step = 1.0 / (FX_SWITCH_FADE_S * sr);
+            if on {
+                (fade + step).min(1.0)
+            } else {
+                (fade - step).max(0.0)
+            }
+        };
+        pk.fade[bus as usize][s] = f;
+        let mode = p.pack[SPLIT + s] as u8;
+        let (al, ar, bl, br) = match mode {
+            1 | 2 => {
+                let g = (1.0 - (-TAU * p.split_hz / sr).exp()).clamp(0.001, 0.9);
+                let st = &mut pk.band_lp[s];
+                st[0] = flush_denormal(st[0] + g * (l - st[0]));
+                st[1] = flush_denormal(st[1] + g * (r - st[1]));
+                if mode == 1 {
+                    (l - st[0], r - st[1], st[0], st[1])
+                } else {
+                    (st[0], st[1], l - st[0], r - st[1])
+                }
+            }
+            3 => {
+                let mid = 0.5 * (l + r);
+                (mid, mid, l - mid, r - mid)
+            }
+            4 => {
+                let mid = 0.5 * (l + r);
+                (l - mid, r - mid, mid, mid)
+            }
+            _ => (l, r, 0.0, 0.0),
+        };
+        let (wl, wr) = pk.run(m, al, ar, &p.pack, &p.subp, &c);
+        let g = pk.level(s, p.pack[LEVEL + s]);
+        let (wl, wr) = (wl * g + bl, wr * g + br);
+        if f >= 1.0 {
+            (wl, wr)
+        } else {
+            (l + (wl - l) * f, r + (wr - r) * f)
+        }
     }
 
     #[inline(always)]
