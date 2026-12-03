@@ -1744,7 +1744,7 @@ fn preset_rumble_verb() -> SynthPreset {
     p.envs[0] = env(45.0, 500.0, 0.8, 260.0);
     p.fx.dist_type = DistType::Tube;
     p.fx.dist_drive = 0.6;
-    p.fx.order = [0, 7, 9, 8, 4, 5, 6, 1, 2, 10, 3];
+    p.fx.order = [0, 7, 9, 8, 4, 5, 6, 1, 2, 10, 3, 11, 12];
     p.fx.ext[X_REV] = 1.0;
     p.fx.ext[X_REV + 1] = 0.7;
     p.fx.ext[X_REV + 2] = 0.8;

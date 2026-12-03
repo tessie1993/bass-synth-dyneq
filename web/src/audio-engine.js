@@ -8,7 +8,7 @@ import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
 const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
-const _AE_TELEMETRY_LEN = 832;
+const _AE_TELEMETRY_LEN = 864;
 const _AE_TELEMETRY_MIN = 812;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
@@ -596,7 +596,7 @@ export class BassSynthAudioEngine {
       this._shadowExports.engine_set_param(this._shadowPtr, numId, numVal);
       const clamped = this._shadowExports.engine_get_param(this._shadowPtr, numId);
       this._params[numId] = clamped;
-      if (numId >= 400) {
+      if (numId >= 400 && numId < 800) {
         this._refreshShadowTelemetry();
       }
     } else {
@@ -609,7 +609,7 @@ export class BassSynthAudioEngine {
     }
 
     this._emit('param', numId, finalVal);
-    if (numId >= 400) {
+    if (numId >= 400 && numId < 800) {
       this._emit('refresh');
     }
   }
