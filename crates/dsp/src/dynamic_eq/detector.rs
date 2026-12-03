@@ -128,6 +128,8 @@ pub struct BandDetector {
     // Live telemetry
     pub current_level_db: f32,
     pub current_dyn_gain_db: f32,
+    /// Filtered detector input of the last sample (sidechain LISTEN).
+    pub last_det: (f32, f32),
 }
 
 impl BandDetector {
@@ -157,6 +159,7 @@ impl BandDetector {
             comp_gain: 1.0,
             current_level_db: -120.0,
             current_dyn_gain_db: 0.0,
+            last_det: (0.0, 0.0),
         }
     }
 
@@ -243,6 +246,7 @@ impl BandDetector {
     ) -> (f32, f32) {
         if !p.enabled || p.dynamic_gain_db.abs() < 1e-4 {
             self.current_dyn_gain_db = 0.0;
+            self.last_det = (0.0, 0.0);
             return (0.0, 0.0);
         }
 
@@ -277,6 +281,8 @@ impl BandDetector {
             dl = self.bp_l.process(dl, &self.bp_coeffs);
             dr = self.bp_r.process(dr, &self.bp_coeffs);
         }
+
+        self.last_det = (dl, dr);
 
         // Peak vs RMS rectification
         let (rect_l, rect_r) = if p.rms_ms > 0.5 {

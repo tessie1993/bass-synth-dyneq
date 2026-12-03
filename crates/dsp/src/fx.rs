@@ -214,6 +214,11 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 _ => lin(min, max),
             }
         }
+        2600..=2823 => match crate::sidechain::mod_range(id) {
+            Some((min, max, true)) => log(min, max),
+            Some((min, max, false)) => lin(min, max),
+            None => None,
+        },
         2000..=2199 => {
             let i = (id - 2000) as usize;
             let (min, max, _) = FX2[i];
@@ -688,6 +693,7 @@ pub struct FxRack {
     utl_hp: [f32; 2],
     utl_side: f32,
     utl_co: [Cached; 3],
+    pub sc: crate::sidechain::RackSc,
 }
 
 impl FxRack {
@@ -760,6 +766,7 @@ impl FxRack {
             utl_hp: [0.0; 2],
             utl_side: 0.0,
             utl_co: [Cached::NEW; 3],
+            sc: crate::sidechain::RackSc::new(),
         }
     }
 
@@ -815,6 +822,7 @@ impl FxRack {
         self.utl_lp = [0.0; 2];
         self.utl_hp = [0.0; 2];
         self.utl_side = 0.0;
+        self.sc.reset();
     }
 
     /// Restart the hyper voices from a zeroed pitch offset (RETRIG).
@@ -882,7 +890,7 @@ impl FxRack {
             let level = p.x2[X2_LEVEL + mi];
             let mode = p.split[mi];
             if mode == 0 {
-                (l, r) = self.run_module(m, l, r, p, drive_mod);
+                (l, r) = self.run_module_sc(m, l, r, l, r, p, drive_mod);
                 if level != 0.0 {
                     let g = self.gain(mi, level);
                     l *= g;
@@ -912,7 +920,7 @@ impl FxRack {
                     (l - mid, r - mid, mid, mid)
                 }
             };
-            let (wl, wr) = self.run_module(m, al, ar, p, drive_mod);
+            let (wl, wr) = self.run_module_sc(m, al, ar, l, r, p, drive_mod);
             let g = self.gain(mi, level);
             l = wl * g + bl;
             r = wr * g + br;
@@ -1845,5 +1853,132 @@ mod tests {
         assert_eq!(other.fx_params.order[11], 11);
         other.set_param(2199, 5.0);
         assert_eq!(other.get_param(2199), 1.0);
+    }
+}
+
+impl FxRack {
+    #[inline(always)]
+    fn run_module_sc(&mut self, m: u8, l: f32, r: f32, pl: f32, pr: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        if self.sc.active & (1 << m) == 0 {
+            return self.run_module(m, l, r, p, drive_mod);
+        }
+        self.run_module_keyed(m, l, r, pl, pr, p, drive_mod)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_module_keyed(&mut self, m: u8, l: f32, r: f32, pl: f32, pr: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        use crate::sidechain::*;
+        let mi = m as usize;
+        let sr = self.sample_rate;
+        let mut prm = [0.0_f32; SC_STRIDE];
+        prm.copy_from_slice(self.sc.module(mi));
+        let mode = prm[F_MODE].round() as u8;
+        let src = prm[F_SRC].round() as u8;
+        let raw = self.sc.key(src, (l, r), (pl, pr));
+        let (beats, bpm) = (self.sc.beats, self.sc.bpm);
+        let unit = &mut self.sc.units[mi];
+        let (key, level) = if mode == MODE_LOOP { (raw, 0.0) } else { unit.shape_key(raw, &prm, sr) };
+        let k = unit.tick(&prm, key, level, beats, bpm, sr);
+        if prm[F_LISTEN] >= 0.5 {
+            if let Key::Audio(kl, kr) = key {
+                unit.gain_db = 0.0;
+                return (kl, kr);
+            }
+        }
+        if detector_keyed(mi, &prm) {
+            let out = if m == M_COMP { self.comp_keyed(l, r, p, level) } else { self.ott_keyed(l, r, p, key, src == SRC_INTERNAL) };
+            self.sc.units[mi].gain_db = if m == M_COMP { -self.comp_gr_db } else { self.meters().1 };
+            return out;
+        }
+        let a = prm[F_AMOUNT];
+        if a == 0.0 {
+            unit.gain_db = 0.0;
+            return self.run_module(m, l, r, p, drive_mod);
+        }
+        match prm[F_TARGET].round() as u8 {
+            TARGET_PARAM => {
+                let id = PARAM_TARGET[mi];
+                unit.gain_db = a * k * 100.0;
+                let Some(spec) = fx_mod_spec(id) else { return self.run_module(m, l, r, p, drive_mod) };
+                let mut q = *p;
+                q.apply_mod(id, &spec, a * k);
+                self.run_module(m, l, r, &q, drive_mod)
+            }
+            TARGET_LEVEL => {
+                let g = duck_gain(a, k);
+                unit.gain_db = 20.0 * g.max(1e-6).log10();
+                let (ol, or) = self.run_module(m, l, r, p, drive_mod);
+                (ol * g, or * g)
+            }
+            _ => {
+                let g = duck_gain(a, k);
+                unit.gain_db = 20.0 * g.max(1e-6).log10();
+                let (ol, or) = self.run_module(m, l, r, p, drive_mod);
+                (l + (ol - l) * g, r + (or - r) * g)
+            }
+        }
+    }
+
+    fn comp_keyed(&mut self, l: f32, r: f32, p: &FxParams, level: f32) -> (f32, f32) {
+        let sr = self.sample_rate;
+        let (thr, ratio, att, rel, makeup) =
+            (p.ext[X_CMP + 1], p.ext[X_CMP + 2], p.ext[X_CMP + 3], p.ext[X_CMP + 4], p.ext[X_CMP + 5]);
+        let level_db = 20.0 * level.max(1e-5).log10();
+        let c = if level_db > self.comp_env_db { ms_to_coeff(att, sr) } else { ms_to_coeff(rel, sr) };
+        self.comp_env_db = level_db + c * (self.comp_env_db - level_db);
+        let over = (self.comp_env_db - thr).max(0.0);
+        self.comp_gr_db = over * (1.0 - 1.0 / ratio.max(1.0));
+        let g = 10.0_f32.powf((makeup - self.comp_gr_db) / 20.0);
+        let mix = p.x2[X2_COMP_MIX];
+        (l + (l * g - l) * mix, r + (r * g - r) * mix)
+    }
+
+    /// Multiband compressor whose band detectors read the key split at the same crossovers.
+    /// An external key only compresses downwards so a silent key leaves the bands alone.
+    fn ott_keyed(&mut self, l: f32, r: f32, p: &FxParams, key: crate::sidechain::Key, internal: bool) -> (f32, f32) {
+        let sr = self.sample_rate;
+        let g_lo = self.ott_co[0].get(p.x2[X2_OTT], |f| lp_coeff(f, sr)).min(0.5);
+        let g_hi = self.ott_co[1].get(p.x2[X2_OTT + 1], |f| lp_coeff(f, sr)).min(0.5);
+        self.ott_lo_l = flush_denormal(self.ott_lo_l + g_lo * (l - self.ott_lo_l));
+        self.ott_lo_r = flush_denormal(self.ott_lo_r + g_lo * (r - self.ott_lo_r));
+        self.ott_hi_l = flush_denormal(self.ott_hi_l + g_hi * (l - self.ott_hi_l));
+        self.ott_hi_r = flush_denormal(self.ott_hi_r + g_hi * (r - self.ott_hi_r));
+        let bands_l = [self.ott_lo_l, self.ott_hi_l - self.ott_lo_l, l - self.ott_hi_l];
+        let bands_r = [self.ott_lo_r, self.ott_hi_r - self.ott_lo_r, r - self.ott_hi_r];
+        let mags = match key {
+            crate::sidechain::Key::Audio(kl, kr) => {
+                let st = &mut self.sc.mb_key;
+                let mut kb = [[0.0_f32; 3]; 2];
+                for (ch, x) in [kl, kr].into_iter().enumerate() {
+                    st[0][ch] = flush_denormal(st[0][ch] + g_lo * (x - st[0][ch]));
+                    st[1][ch] = flush_denormal(st[1][ch] + g_hi * (x - st[1][ch]));
+                    kb[ch] = [st[0][ch], st[1][ch] - st[0][ch], x - st[1][ch]];
+                }
+                [0, 1, 2].map(|b| kb[0][b].abs().max(kb[1][b].abs()))
+            }
+            crate::sidechain::Key::Level(v) => [v; 3],
+        };
+        let att = ms_to_coeff(3.0 + p.ott_time * 35.0, sr);
+        let rel = ms_to_coeff(35.0 + p.ott_time * 220.0, sr);
+        let targets = [0.22_f32, 0.16_f32, 0.12_f32];
+        let mut sum_l = 0.0_f32;
+        let mut sum_r = 0.0_f32;
+        for b in 0..3 {
+            let mag = mags[b];
+            let c = if mag > self.ott_env[b] { att } else { rel };
+            self.ott_env[b] = flush_denormal(mag + c * (self.ott_env[b] - mag));
+            let env = self.ott_env[b].max(0.008);
+            let mut ratio_gain = (targets[b] / env).powf(0.58).clamp(0.25, 3.4);
+            if !internal {
+                ratio_gain = ratio_gain.min(1.0);
+            }
+            self.ott_gain[b] = ratio_gain;
+            let band_gain = ratio_gain * self.gain(FX_SLOTS + 2 + b, p.x2[X2_OTT + 2 + b]);
+            sum_l += bands_l[b] * band_gain;
+            sum_r += bands_r[b] * band_gain;
+        }
+        let d = p.ott_depth;
+        (l * (1.0 - d) + (sum_l * 0.85).tanh() * d, r * (1.0 - d) + (sum_r * 0.85).tanh() * d)
     }
 }

@@ -14,6 +14,7 @@ pub mod modulation;
 pub mod osc;
 pub mod patch;
 pub mod presets;
+pub mod sidechain;
 pub mod spectral;
 pub mod wavetable;
 
@@ -25,6 +26,8 @@ mod audit_engine_tests;
 mod fx_mod_tests;
 #[cfg(test)]
 mod mod_audit_tests;
+#[cfg(test)]
+mod sidechain_tests;
 
 use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
@@ -539,6 +542,7 @@ impl BassSynthEngine {
         self.macros = [0.0; NUM_MACROS];
         self.mod_slots = [ModSlot::default(); NUM_MOD_SLOTS];
         self.fx_params = FxParams::default();
+        self.fx.sc.reset_params();
         for id in [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480] {
             self.set_param(id, 0.0);
         }
@@ -1713,6 +1717,7 @@ impl BassSynthEngine {
             1431 => self.fx_params.split_hz = v.clamp(40.0, 2000.0),
             1440..=1484 => self.fx_params.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.fx_params.set_x2((id - 2000) as usize, v),
+            2600..=2823 => self.fx.sc.set(id, v),
 
             // Arpeggiator
             1500 => {
@@ -2110,6 +2115,7 @@ impl BassSynthEngine {
             1431 => self.fx_params.split_hz,
             1440..=1484 => self.fx_params.ext[(id - 1440) as usize],
             2000..=2199 => self.fx_params.x2[(id - 2000) as usize],
+            2600..=2823 => self.fx.sc.get(id),
             1500 => if self.arp_params.enabled { 1.0 } else { 0.0 },
             1501 => self.arp_params.mode as f32,
             1502 => self.arp_params.rate_div as f32,
