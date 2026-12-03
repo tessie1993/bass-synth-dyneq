@@ -715,9 +715,29 @@ fn l17_unrouted_lfo_keeps_its_phase_when_it_gets_routed() {
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: the matrix has 32 slots; the manual specifies 64"]
 fn n01_matrix_has_64_slots() {
     assert_eq!(modulation::NUM_MOD_SLOTS, 64);
+    let mut e = rig();
+    e.set_param(118, 0.0);
+    e.set_param(10, 1.0);
+    let id = |k| modulation::mod_slot_param_id(63, k);
+    assert_eq!((id(0), id(7)), (3248, 3255));
+    for (k, v) in [(0, 8.0), (1, 118.0), (2, 0.5), (3, 0.0)] {
+        e.set_param(id(k), v);
+    }
+    e.set_param(3256 + 31, 0.5);
+    e.set_param(3288 + 31, 0.25);
+    assert_eq!((e.mod_slots[63].dest, e.mod_slots[63].output, e.mod_slots[63].aux_curve), (118, 0.5, 0.25));
+    e.note_on(69, 1.0);
+    let lv = peaks(&render(&mut e, 4800));
+    assert!(lv[10..].iter().all(|&p| p > 0.005), "slot 64 is heard: {lv:?}");
+    let text = e.export_patch();
+    assert!(text.starts_with(crate::patch::PATCH_MAGIC) && text.contains("\n3249=118\n"));
+    let mut f = rig();
+    assert!(f.import_patch(&text));
+    assert_eq!(f.mod_slots[63].dest, 118);
+    assert!(f.import_patch(&text.replacen(crate::patch::PATCH_MAGIC, "BSP4", 1).lines().filter(|l| !matches!(l.split('=').next().and_then(|k| k.parse::<u32>().ok()), Some(3000..=3319))).map(|l| format!("{l}\n")).collect::<String>()));
+    assert_eq!(f.mod_slots[63].dest, 0, "a 32-slot patch clears the upper slots");
 }
 
 #[test]
