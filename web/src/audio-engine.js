@@ -162,6 +162,7 @@ export class BassSynthAudioEngine {
       refresh: new Set(),
       status: new Set(),
       note: new Set(),
+      history: new Set(),
     };
   }
 
@@ -1515,6 +1516,7 @@ export class BassSynthAudioEngine {
       this._undoStack.shift();
     }
     this._redoStack.length = 0;
+    this._emit('history');
   }
 
   undo() {
@@ -1522,6 +1524,7 @@ export class BassSynthAudioEngine {
     this._redoStack.push(this.getAllParams());
     const prev = this._undoStack.pop();
     this.applySnapshot(prev);
+    this._emit('history');
     return true;
   }
 
@@ -1530,7 +1533,17 @@ export class BassSynthAudioEngine {
     this._undoStack.push(this.getAllParams());
     const next = this._redoStack.pop();
     this.applySnapshot(next);
+    this._emit('history');
     return true;
+  }
+
+  // Steps the synth history can go back / forward.
+  undoDepth() {
+    return this._undoStack.length;
+  }
+
+  redoDepth() {
+    return this._redoStack.length;
   }
 
   getPatchText() {
