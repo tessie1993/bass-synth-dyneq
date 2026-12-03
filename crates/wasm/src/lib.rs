@@ -4053,6 +4053,8 @@ pub unsafe extern "C" fn session_smf_track_name(ptr: *mut WasmHost, len: usize, 
     let n = len.min(host.session_doc.len());
     let name = read_smf_lenient(&host.session_doc[..n]).ok().and_then(|r| r.smf.tracks.get(index as usize).map(|t| t.name.clone())).unwrap_or_default();
     write_text(host, &name)
+}
+
 // ---- SoundCraft ports: editing, take lanes, comping, clip groups, automation modes ----
 
 fn tracks_in(host: &WasmHost, count: u32) -> Vec<usize> {
