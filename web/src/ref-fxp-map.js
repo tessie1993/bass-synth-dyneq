@@ -2,7 +2,7 @@
 // reads, then the parts that tree cannot express (matrix, FX order) written straight to our ids.
 // Offsets and value laws were worked out from saved files; anything not decoded is reported.
 
-import { mapRefPreset, refReportKey } from './ref-preset-map.js';
+import { mapRefPreset, refReportKey, refCutoffHz } from './ref-preset-map.js';
 import { isModDest } from './params.js';
 
 const V1 = {
@@ -79,7 +79,26 @@ const V1_DESTS = (() => {
 
 // Effect rack ids in the stored order list -> newer-format module keys.
 const V1_FX = { 1: 'FXHyperD', 2: 'FXDistortion', 3: 'FXFlanger', 4: 'FXPhaser', 5: 'FXChorus', 6: 'FXDelay', 7: 'FXComp', 8: 'FXReverb', 9: 'FXEQ', 0: 'FXFilter' };
-const V1_FX_ENABLE_ORDER = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0];
+// On/off switches 154..163 by rack id.
+const V1_FX_ENABLE_ORDER = [2, 3, 4, 5, 6, 7, 8, 9, 0, 1];
+// Effect parameter blocks: [rack id, first index, count].
+const V1_FX_BLOCKS = [[8, 81, 7], [9, 88, 8], [2, 96, 7], [3, 103, 6], [4, 109, 7], [5, 116, 8], [6, 124, 11], [0, 135, 4], [7, 139, 8], [1, 147, 7]];
+// Values of an untouched module (most common value in saved files).
+const V1_FX_DEFAULTS = {
+  81: 0.2, 82: 0.35, 83: 0.35, 84: 0, 85: 0.25, 86: 0.35, 87: 0.2,
+  88: 0.333, 89: 0.666, 90: 0.6, 91: 0.6, 92: 0.5, 93: 0.5, 94: 0, 95: 0,
+  96: 1, 97: 0.25, 98: 0, 99: 0, 100: 0.5, 101: 0.5, 102: 0,
+  103: 1, 104: 0, 105: 0.25, 106: 1, 107: 0.5, 108: 0.5,
+  109: 1, 110: 0, 111: 0.25, 112: 0.5, 113: 0.5, 114: 0.8, 115: 0.5,
+  116: 0.5, 117: 0, 118: 0.25, 119: 0.5, 120: 0, 121: 1, 122: 0.1, 123: 0.5,
+  124: 0.3, 125: 0.5, 126: 0.8, 127: 1, 128: 0, 129: 0.625, 130: 0.625, 131: 0, 132: 0.4, 133: 0.5, 134: 0.5,
+  135: 0.5, 136: 0.75, 137: 0.3, 138: 0.3,
+  139: 0, 140: 0, 141: 1, 142: 0, 143: 0.5, 144: 0, 145: 0, 146: 0,
+  147: 0.5, 148: 0.4, 149: 0.25, 150: 4 / 7, 151: 0, 152: 0.5, 153: 0,
+};
+// Distortion modes: 13 in the shorter parameter blob, 16 in the longer ones (stored as index / (n - 1)).
+const V1_DIST_MODES = ['kTube', 'kSoftClip', 'kHardClip', 'kDiode1', 'kDiode2', 'kLinFold', 'kSinFold', 'kZeroSquare', 'kDownsample', 'kAsym', 'kRectify', 'kXShaper', 'kXShaperAsym', 'kSineShaper', 'kStompBox', 'kTapeStop'];
+const V1_SHORT_BLOB = 28232;
 const FACTORY_TABLE_DIRS = /^(Analog|Digital|Spectral|Vowel|Misc)$/i;
 
 function cstr(b, o, max) {
@@ -165,6 +184,99 @@ function frameSlice(extra, from, count) {
 
 const pct = (v) => v * 100;
 const envSeconds = (v) => 32 * Math.pow(v, 5);
+const db2lin = (db) => Math.pow(10, db / 20);
+const fxRateHz = (v) => 20 * v * v;
+const fxDivision = (v) => Math.max(0, Math.min(6, Math.round(v * 6)));
+
+// One effect block -> newer-format plain params plus our ids the tree cannot express.
+// Returns { pp, ids: [[id, value]], approx: [label, note], unknown: [index] }.
+function v1FxModule(id, prm, short) {
+  const p = (i) => prm[i];
+  const changed = (i) => Math.abs(prm[i] - V1_FX_DEFAULTS[i]) > 1e-3;
+  const out = { pp: {}, ids: [], approx: [], unknown: [] };
+  const syncRate = (sync, rate, syncId, divId, rateKey, what) => {
+    if (p(sync) >= 0.5) {
+      out.ids.push([syncId, 1], [divId, fxDivision(p(rate))]);
+      out.approx.push([`${what} rate`, 'synced division: knob position to division law assumed']);
+    } else {
+      out.pp[rateKey] = fxRateHz(p(rate));
+      if (changed(rate)) out.approx.push([`${what} rate`, 'free rate: knob to Hz law assumed (0..20 Hz)']);
+    }
+  };
+  switch (id) {
+    case 2: {
+      const n = short ? 13 : 16;
+      out.pp = { kParamWet: pct(p(96)), kParamDrive: pct(p(97)), kParamLPHP: pct(p(98)), kParamMode: V1_DIST_MODES[Math.round(p(99) * (n - 1))], kParamFreq: p(100), kParamPrePost: Math.round(p(102) * 2) };
+      if (changed(101)) out.ids.push([2073, Math.max(0.5, Math.min(12, 1.9 * Math.pow(2, (0.5 - p(101)) * 4)))]), out.approx.push(['Distortion filter Q', 'bandwidth knob to Q law assumed']);
+      break;
+    }
+    case 3:
+      out.pp = { kParamWet: pct(p(103)), kParamDepth: pct(p(106)), kParamFeedback: (p(107) - 0.5) * 200, kParamWidth: p(108) * 360 };
+      syncRate(104, 105, 2154, 2155, 'kParamRate', 'Flanger');
+      break;
+    case 4:
+      out.pp = { kParamWet: pct(p(109)), kParamDepth: pct(p(112)), kParamFreq: refCutoffHz(p(113)) * 0.5, kParamFeedback: pct(p(114)), kParamWidth: p(115) * 360 };
+      syncRate(110, 111, 2156, 2157, 'kParamRate', 'Phaser');
+      if (changed(113)) out.approx.push(['Phaser frequency', 'knob to Hz law assumed']);
+      break;
+    case 5:
+      out.pp = { kParamWet: pct(p(116)), kParamDelay: 0.5 + 19.5 * p(119), kParamDelay2: 0.5 + 19.5 * p(120), kParamDepth: 25 * p(121), kParamFeedback: pct(p(122)), kParamFilt: refCutoffHz(p(123)) };
+      syncRate(117, 118, 2152, 2153, 'kParamRate', 'Chorus');
+      if (changed(119) || changed(120)) out.approx.push(['Chorus delay', 'knob to ms law assumed (0.5..20 ms)']);
+      if (changed(123)) out.approx.push(['Chorus filter', 'knob to Hz law assumed']);
+      break;
+    case 6:
+      out.pp = {
+        kParamWet: pct(p(124)), kParamFreq: refCutoffHz(p(125)), kParamLink: p(128) >= 0.5 ? 1 : 0, kParamMode: Math.round(p(131) * 2),
+        kParamFeedback: pct(p(132)), kParamOffsetL: Math.pow(2, (p(133) - 0.5) * 2), kParamOffsetR: Math.pow(2, (p(134) - 0.5) * 2),
+      };
+      out.ids.push([2095, p(126)]);
+      if (p(127) >= 0.5) {
+        out.ids.push([2091, 1], [2092, Math.max(0, Math.min(5, Math.round(p(129) * 8) - 3))], [2093, Math.max(0, Math.min(5, Math.round(p(130) * 8) - 3))]);
+      } else {
+        out.ids.push([284, Math.max(20, Math.min(900, 1000 * p(129) * p(129)))], [2090, Math.max(20, Math.min(900, 1000 * p(130) * p(130)))]);
+      }
+      if (changed(129) || changed(130)) out.approx.push(['Delay time', 'knob to time law assumed']);
+      if (changed(125) || changed(126)) out.approx.push(['Delay filter', 'knob to Hz / width law assumed']);
+      if (changed(133) || changed(134)) out.approx.push(['Delay offset', 'knob to time scale law assumed']);
+      break;
+    case 7: {
+      const multi = p(140) >= 0.5;
+      out.pp = multi ? { kParamMultiband: 1, kParamWet: pct(p(141)) } : { kParamWet: pct(p(141)) };
+      if (!multi) {
+        out.pp.kParamThresh = db2lin(-60 * p(139));
+        out.pp.kParamMakeup = db2lin(30 * p(142));
+        out.pp.kParamRatio = 1 + 19 * p(143) * p(143);
+      }
+      if (changed(139) || changed(142) || changed(143)) out.approx.push(['Compressor', 'threshold, ratio and gain knob laws assumed']);
+      for (const i of [144, 145, 146]) if (changed(i)) out.unknown.push(i);
+      break;
+    }
+    case 8:
+      out.pp = { kParamWet: pct(p(81)), kParamSize: pct(p(82)), kParamFreq: pct(p(84)) };
+      for (const i of [83, 85, 86, 87]) if (changed(i)) out.unknown.push(i);
+      break;
+    case 9: {
+      const eqHz = (v) => refCutoffHz(v);
+      out.pp = {
+        kParamFreq1: eqHz(p(88)), kParamFreq2: eqHz(p(89)), kParamReso1: pct(p(90)), kParamReso2: pct(p(91)),
+        kParamGain1: (p(92) - 0.5) * 48, kParamGain2: (p(93) - 0.5) * 48, kParamType1: Math.round(p(94) * 2), kParamType2: Math.round(p(95) * 2),
+      };
+      if ([88, 89, 90, 91, 92, 93].some(changed)) out.approx.push(['EQ', 'frequency, Q and gain knob laws assumed']);
+      break;
+    }
+    case 0:
+      out.pp = { kParamFreq: p(135) };
+      for (const i of [136, 137, 138]) if (changed(i)) out.unknown.push(i);
+      break;
+    case 1:
+      out.pp = { kParamRate: pct(p(147)), kParamDimESize: pct(p(148)), kParamDetune: pct(p(149)), kParamUnison: Math.round(p(150) * 7), kParamWet: pct(p(152)), kParamDimEWet: pct(p(153)) };
+      out.ids.push([2078, p(151) >= 0.5 ? 1 : 0]);
+      break;
+    default:
+  }
+  return out;
+}
 
 function buildTree(rd, prm, notes) {
   const { blob, extra } = rd;
@@ -269,11 +381,16 @@ function buildTree(rd, prm, notes) {
   }
   for (const id of V1_FX_ENABLE_ORDER) if (!seen.has(id)) order.push(id);
   const fx = [];
+  const short = blob.length === V1_SHORT_BLOB;
   for (const id of order) {
     const on = prm[P.fxOn + V1_FX_ENABLE_ORDER.indexOf(id)] >= 0.5;
     if (!on) continue;
-    fx.push({ [V1_FX[id]]: { plainParams: {} } });
-    notes.approx.push([`FXRack0.${V1_FX[id]}`, `FX · ${V1_FX[id].slice(2)}`, 'module switched on; its settings are not decoded (our defaults)']);
+    const m = v1FxModule(id, prm, short);
+    const label = `FX · ${V1_FX[id].slice(2)}`;
+    fx.push({ [V1_FX[id]]: { plainParams: m.pp } });
+    for (const [what, note] of m.approx) notes.approx.push([`FXRack0.${V1_FX[id]}`, `${label} · ${what}`, note]);
+    for (const i of m.unknown) notes.drop.push([`FXRack0.${V1_FX[id]}`, `${label} · parameter #${i}`, `value ${Math.round(prm[i] * 1000) / 1000} not decoded`]);
+    notes.fxIds.push(...m.ids);
   }
   data.FXRack0 = { FX: fx };
   return data;
@@ -309,21 +426,19 @@ function mapV1Matrix(rows, mapped, notes) {
 // rd = readRefLegacyPreset() result; fileName names the preset.
 export function mapRefLegacyPreset(rd, fileName = '') {
   const prm = readParams(rd.blob);
-  const notes = { approx: [], drop: [], pos: [null, null] };
+  const notes = { approx: [], drop: [], pos: [null, null], fxIds: [] };
   const data = buildTree(rd, prm, notes);
   const name = String(fileName || rd.name || 'Imported').replace(/\.[^.]+$/, '').trim().slice(0, 48) || 'Imported';
   const mapped = mapRefPreset(data, { presetName: name });
   notes.pos.forEach((p, o) => { if (p != null) mapped.params.set(V1_OSC_ID(o, 6), p); });
+  for (const [id, v] of notes.fxIds) mapped.params.set(id, v);
   mapV1Matrix(readMatrix(rd.blob, prm), mapped, notes);
-  let fxSettings = 0;
   for (let i = 0; i < V1.count; i++) {
-    if (DECODED.has(i)) continue;
+    if (DECODED.has(i) || (i >= 81 && i <= 153)) continue;
     const v = prm[i];
-    if (i >= 81 && i <= 153) { fxSettings++; continue; }
     if (v === 0 || v === 1 || Math.abs(v - 0.5) < 1e-6) continue;
     notes.drop.push([`Param${i}`, `parameter #${i}`, `value ${Math.round(v * 1000) / 1000} not decoded`]);
   }
-  if (fxSettings) notes.drop.push(['FXRack0.settings', 'FX', `${fxSettings} effect settings not decoded`]);
   const rep = mapped.report;
   for (const [key, label, note] of notes.approx) rep.approximated.push({ key: refReportKey(key), label, note });
   for (const [key, label, note] of notes.drop) rep.unsupported.push({ key: refReportKey(key), label, note });
