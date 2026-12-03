@@ -45,6 +45,9 @@ import {
   envParam,
   lfoParam,
   lfoExtParam,
+  lfoAuxParam,
+  LFO_DIRECTION_NAMES,
+  LFO_TRIPDOT_NAMES,
   matrixParam,
   freqToNorm,
   normToFreq,
@@ -1814,12 +1817,14 @@ export function mountSynthUi(container, engine) {
     topSelRow.appendChild(makeSelect(lfoParam(l, 0), LFO_MODE_NAMES, 's2-lfo-sel'));
     topSelRow.appendChild(makeSelect(lfoParam(l, 1), LFO_SHAPE_NAMES, 's2-lfo-sel'));
     topSelRow.appendChild(makeSelect(lfoParam(l, 2), LFO_TRIG_NAMES, 's2-lfo-sel'));
+    topSelRow.appendChild(makeSelect(lfoAuxParam(l, 0), LFO_DIRECTION_NAMES, 's2-lfo-sel'));
     pane.appendChild(topSelRow);
 
     const rateRow = document.createElement('div');
     rateRow.className = 's2-lfo-rate-row';
     rateRow.appendChild(makeToggle(lfoParam(l, 4), 'BPM', 'is-cyan'));
     rateRow.appendChild(makeSelect(lfoParam(l, 5), LFO_SYNC_DIV_NAMES, 's2-lfo-sel'));
+    rateRow.appendChild(makeSelect(lfoAuxParam(l, 3), LFO_TRIPDOT_NAMES, 's2-lfo-sel'));
     mountParamKnob(rateRow, lfoParam(l, 3), { label: 'RATE', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoParam(l, 6), { label: 'SMOOTH', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', size: 38, color: '#2ba6e1' });
@@ -1829,7 +1834,11 @@ export function mountSynthUi(container, engine) {
     mountParamKnob(rateRow, lfoExtParam(l, 1), { label: 'SKEW', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoExtParam(l, 2), { label: 'STEPS', size: 38, color: '#2ba6e1' });
     rateRow.appendChild(makeToggle(lfoExtParam(l, 3), 'INV', 'is-cyan'));
+    mountParamKnob(rateRow, lfoAuxParam(l, 2), { label: 'LOOP PT', size: 38, color: '#2ba6e1' });
+    rateRow.appendChild(makeToggle(lfoAuxParam(l, 1), 'MONO', 'is-cyan'));
+    rateRow.appendChild(makeToggle(lfoAuxParam(l, 4), 'HOST', 'is-cyan'));
     for (let k = 0; k < 4; k++) registerSync(lfoExtParam(l, k), () => drawLfoCanvas());
+    for (const k of [0, 2]) registerSync(lfoAuxParam(l, k), () => drawLfoCanvas());
     pane.appendChild(rateRow);
 
     lfoCard.appendChild(pane);

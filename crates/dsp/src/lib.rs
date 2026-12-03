@@ -207,6 +207,9 @@ pub struct BassSynthEngine {
     pub porta_always: bool,
     last_note_midi: Option<f32>,
     lfo_free_phase: [f32; NUM_LFOS],
+    mono_lfos: [LfoState; NUM_LFOS],
+    mono_lfo_rate_oct: [f32; NUM_LFOS],
+    song_beats: f64,
     pub glide_ms: f32,
     pub pitch_bend_st: f32,
 
@@ -273,6 +276,9 @@ impl BassSynthEngine {
             porta_always: true,
             last_note_midi: None,
             lfo_free_phase: [0.0; NUM_LFOS],
+            mono_lfos: [LfoState::default(); NUM_LFOS],
+            mono_lfo_rate_oct: [0.0; NUM_LFOS],
+            song_beats: 0.0,
             glide_ms: 35.0,
             pitch_bend_st: 0.0,
             osc_params: [OscParams::default(); 3],
@@ -416,6 +422,7 @@ impl BassSynthEngine {
                 }
                 for (i, lfo) in v.lfos.iter_mut().enumerate() {
                     lfo.note_on(&self.lfo_params[i]);
+                    self.mono_lfos[i].note_on(&self.lfo_params[i]);
                     if self.lfo_params[i].trig == LfoTrig::Free {
                         lfo.phase = self.lfo_free_phase[i];
                     }
@@ -460,6 +467,7 @@ impl BassSynthEngine {
         }
         for (i, lfo) in v.lfos.iter_mut().enumerate() {
             lfo.note_on(&self.lfo_params[i]);
+            self.mono_lfos[i].note_on(&self.lfo_params[i]);
             if self.lfo_params[i].trig == LfoTrig::Free {
                 lfo.phase = self.lfo_free_phase[i];
             }
@@ -520,6 +528,9 @@ impl BassSynthEngine {
     pub fn set_pattern_playing(&mut self, play: bool) {
         if self.pattern_playing && !play {
             self.all_notes_off();
+        }
+        if play && !self.pattern_playing {
+            self.song_beats = 0.0;
         }
         self.pattern_playing = play;
         if play {
@@ -616,8 +627,23 @@ impl BassSynthEngine {
             let mut any_fx_ext = false;
             let mut captured_vis = false;
 
-            for (ph, lp) in self.lfo_free_phase.iter_mut().zip(self.lfo_params.iter()) {
-                *ph = (*ph + LfoState::effective_rate_hz(lp, self.bpm) * dt).fract();
+            self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
+            let mut mono_vals = [0.0_f32; NUM_LFOS];
+            for li in 0..NUM_LFOS {
+                let lp = &self.lfo_params[li];
+                self.lfo_free_phase[li] = if lp.bpm_sync && lp.host {
+                    (self.song_beats / modulation::sync_beats(lp) as f64).fract() as f32
+                } else {
+                    (self.lfo_free_phase[li] + LfoState::effective_rate_hz(lp, self.bpm) * dt).fract()
+                };
+                if lp.mono && lfo_used[li] {
+                    let oct = self.mono_lfo_rate_oct[li];
+                    let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
+                    if lp.trig == LfoTrig::Free && oct == 0.0 {
+                        self.mono_lfos[li].phase = self.lfo_free_phase[li];
+                    }
+                    mono_vals[li] = self.mono_lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
+                }
             }
             for v in &mut self.voices {
                 if !v.active {
@@ -641,9 +667,16 @@ impl BassSynthEngine {
                 // Process LFOs: unrouted ones only tick every 16th sample to feed the display
                 let mut lfo_vals = [0.0_f32; NUM_LFOS];
                 for li in 0..NUM_LFOS {
-                    if lfo_used[li] {
+                    if lfo_used[li] && self.lfo_params[li].mono {
+                        lfo_vals[li] = mono_vals[li];
+                        v.lfos[li].x_vis = self.mono_lfos[li].x_vis;
+                        v.lfos[li].y_vis = self.mono_lfos[li].y_vis;
+                    } else if lfo_used[li] {
                         let oct = v.lfo_rate_oct[li];
                         let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
+                        if self.lfo_params[li].trig == LfoTrig::Free && oct == 0.0 {
+                            v.lfos[li].phase = self.lfo_free_phase[li];
+                        }
                         lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
                     } else if s & 15 == 0 {
                         v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt * 16.0, 1.0, &mut self.rng);
@@ -747,6 +780,7 @@ impl BassSynthEngine {
                     }
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
+                self.mono_lfo_rate_oct = mt.lfo_rate_oct;
                 if any_param_mod {
                     for o in &mut osc_p {
                         o.detune = o.detune.clamp(0.0, 1.0);
@@ -1143,7 +1177,7 @@ impl BassSynthEngine {
                     2 => l.trig = LfoTrig::from_u8(v as u8),
                     3 => l.rate_hz = v.clamp(0.05, 40.0),
                     4 => l.bpm_sync = v >= 0.5,
-                    5 => l.sync_div = (v.max(0.0) as u8).min(9),
+                    5 => l.sync_div = (v.max(0.0) as u8).min(modulation::LFO_SYNC_DIVS - 1),
                     6 => l.smooth = v.clamp(0.0, 1.0),
                     7 => l.phase = v.clamp(0.0, 1.0),
                     8 => l.delay_ms = v.clamp(0.0, 2000.0),
@@ -1157,6 +1191,17 @@ impl BassSynthEngine {
                     1 => l.skew = v.clamp(0.0, 1.0),
                     2 => l.steps = if v < 2.0 { 0 } else { v.min(32.0) as u8 },
                     _ => l.invert = v >= 0.5,
+                }
+            }
+            1700..=1779 => {
+                let l = &mut self.lfo_params[((id - 1700) / 8) as usize];
+                match (id - 1700) % 8 {
+                    0 => l.direction = (v.max(0.0) as u8).min(2),
+                    1 => l.mono = v >= 0.5,
+                    2 => l.loopback = v.clamp(0.0, 1.0),
+                    3 => l.trip_dot = (v.max(0.0) as u8).min(2),
+                    4 => l.host = v >= 0.5,
+                    _ => {}
                 }
             }
             // Drawn LFO shapes: 16 points per LFO
@@ -1435,6 +1480,17 @@ impl BassSynthEngine {
             1200..=1359 => {
                 let i = (id - 1200) as usize;
                 self.lfo_params[i / LFO_CUSTOM_POINTS].custom[i % LFO_CUSTOM_POINTS]
+            }
+            1700..=1779 => {
+                let l = &self.lfo_params[((id - 1700) / 8) as usize];
+                match (id - 1700) % 8 {
+                    0 => l.direction as f32,
+                    1 => if l.mono { 1.0 } else { 0.0 },
+                    2 => l.loopback,
+                    3 => l.trip_dot as f32,
+                    4 => if l.host { 1.0 } else { 0.0 },
+                    _ => 0.0,
+                }
             }
             1360..=1399 => {
                 let l = &self.lfo_params[((id - 1360) / 4) as usize];
@@ -2373,8 +2429,8 @@ mod tests {
         assert!((env_mode[5990] - 1.0).abs() < 1e-3, "envelope trig holds the end value");
 
         let late = run(&LfoParams { delay_ms: 500.0, rise_ms: 500.0, shape: 7, ..free }, &mut rng, 1.5);
-        assert_eq!(late[1400], 0.0, "delay silences the LFO");
-        assert!(late[1510] < 0.1 && late[3100] > 0.95, "rise fades in");
+        assert_eq!(late[1400], 1.0, "delay holds the left-most graph value");
+        assert!(late[2100] > 0.4 && late[4400] < 0.05, "rise blends the shape in");
 
         let half = run(&LfoParams { depth: 0.5, ..free }, &mut rng, 1.0);
         assert!((half[750] - 0.5).abs() < 0.01, "depth scales output");

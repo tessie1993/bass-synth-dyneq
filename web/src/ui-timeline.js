@@ -2,7 +2,7 @@ import { encodeWav } from './audio-engine.js';
 
 // Multitrack arranger: clips from takes on a bar ruler, overdub recording, mixdown.
 export function mountTimeline(parent, engine) {
-  const TL_ROW = 54;
+  const TL_ROW = 64;
   const TL_RULER = 20;
   const TL_COLORS = ['#75c240', '#2ba6e1', '#e0a030', '#b96be0', '#e0607a', '#40c2b0', '#c8c240', '#8b9cf3'];
   const st = {
