@@ -298,6 +298,14 @@ impl Session {
         self.tracks.get_mut(id).filter(|t| t.used).map(|t| &mut t.strip)
     }
 
+    /// Peak of send return `id` (8 or 9) channel `ch` since the last read.
+    pub fn send_peak(&mut self, id: usize, ch: usize) -> f32 {
+        let Some(b) = self.sends.get_mut(id.wrapping_sub(SEND_A)) else { return 0.0 };
+        let v = b.peak[ch.min(1)];
+        b.peak[ch.min(1)] = 0.0;
+        v
+    }
+
     /// Sidechain sources for the synth's own rack and the dynamic EQ (one sample old there).
     #[inline]
     pub fn taps(&self) -> &[[f32; 2]; NUM_TRACK_TAPS] {
