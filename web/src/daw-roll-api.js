@@ -3,16 +3,16 @@ export const ROLL_PPQN = 960;
 export const ROLL_BAR = ROLL_PPQN * 4;
 
 // Note tool codes of session_midi_tool; codes up to 15 are shared with session_notes_op.
-const OP = { transpose: 0, quantise: 1, legato: 2, velRandom: 4, mute: 8, reverse: 10, invert: 11, stretch: 12, fold: 13, chance: 14, duplicate: 15, humanise: 16, remove: 19, setVel: 21 };
+const RA_OP = { transpose: 0, quantise: 1, legato: 2, velRandom: 4, mute: 8, reverse: 10, invert: 11, stretch: 12, fold: 13, chance: 14, duplicate: 15, humanise: 16, remove: 19, setVel: 21 };
 
 // Clip field ids of session_midi_clip_get / session_midi_clip_prop_set.
-const CF = { end: 0, looped: 1, mute: 2, start: 5, loopStart: 6, loopLen: 7, color: 8, sigNum: 9, sigDen: 10 };
+const RA_CF = { end: 0, looped: 1, mute: 2, start: 5, loopStart: 6, loopLen: 7, color: 8, sigNum: 9, sigDen: 10 };
 
-const STATE_HEAD = 12;
-const STATE_PER_TRACK = 8;
+const RA_STATE_HEAD = 12;
+const RA_STATE_PER_TRACK = 8;
 
-let _localId = 1;
-const _localMeta = new Map();
+let raLocalId = 1;
+const raLocalMeta = new Map();
 
 const raClamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -39,8 +39,8 @@ export function makeRollApi(engine) {
     });
 
   const meta = (clip) => {
-    if (!_localMeta.has(clip)) _localMeta.set(clip, {});
-    return _localMeta.get(clip);
+    if (!raLocalMeta.has(clip)) raLocalMeta.set(clip, {});
+    return raLocalMeta.get(clip);
   };
 
   // Whether the engine carries the extended clip model (note ids, markers, engine-side tools).
@@ -71,12 +71,12 @@ export function makeRollApi(engine) {
       extended: ext,
     };
     if (ext) {
-      info.start = await g(CF.start);
-      info.loopStart = await g(CF.loopStart);
-      info.loopLen = await g(CF.loopLen);
-      info.color = await g(CF.color);
-      info.sigNum = (await g(CF.sigNum)) || 4;
-      info.sigDen = (await g(CF.sigDen)) || 4;
+      info.start = await g(RA_CF.start);
+      info.loopStart = await g(RA_CF.loopStart);
+      info.loopLen = await g(RA_CF.loopLen);
+      info.color = await g(RA_CF.color);
+      info.sigNum = (await g(RA_CF.sigNum)) || 4;
+      info.sigDen = (await g(RA_CF.sigDen)) || 4;
       const nm = await call('session_midi_clip_name', [clip], { readText: true });
       info.name = nm.text ? new TextDecoder().decode(nm.text) : '';
     }
@@ -97,8 +97,8 @@ export function makeRollApi(engine) {
             const bytes = new TextEncoder().encode(String(patch.name).slice(0, 64));
             await call('session_midi_clip_name_set', [clip, bytes.length], { text: bytes });
           } else if (k === 'mute') await call('session_midi_clip_mute', [clip, patch.mute ? 1 : 0]);
-          else if (k === 'looped') await call('session_midi_clip_prop_set', [clip, CF.looped, patch.looped ? 1 : 0]);
-          else if (CF[k] != null) await call('session_midi_clip_prop_set', [clip, CF[k], patch[k]]);
+          else if (k === 'looped') await call('session_midi_clip_prop_set', [clip, RA_CF.looped, patch.looped ? 1 : 0]);
+          else if (RA_CF[k] != null) await call('session_midi_clip_prop_set', [clip, RA_CF[k], patch[k]]);
         }
         return clipInfo(clip);
       }
@@ -203,21 +203,21 @@ export function makeRollApi(engine) {
   }
 
   const TOOLS = {
-    double: () => [OP.stretch, 2, 0, 0],
-    halve: () => [OP.stretch, 0.5, 0, 0],
-    reverse: () => [OP.reverse, 0, 0, 0],
-    invert: () => [OP.invert, 0, 0, 0],
-    legato: () => [OP.legato, 0, 0, 0],
-    duplicate: () => [OP.duplicate, 0, 0, 0],
-    transpose: (p) => [OP.transpose, p.semis || 0, 0, 0],
-    quantise: (p) => [OP.quantise, p.grid || 240, p.amount == null ? 1 : p.amount, 0],
-    velRandom: (p) => [OP.velRandom, p.range == null ? 0.25 : p.range, 0, (Math.random() * 0xffffff) | 1],
-    scale: (p) => [OP.fold, p.root || 0, p.mask || 0xfff, 0],
-    mute: (p) => [OP.mute, p.mode == null ? 2 : p.mode, 0, 0],
-    chance: (p) => [OP.chance, p.value == null ? 1 : p.value, 0, 0],
-    velocity: (p) => [OP.setVel, p.value == null ? 0.8 : p.value, 0, 0],
-    humanise: (p) => [OP.humanise, p.ticks == null ? 20 : p.ticks, 0, (Math.random() * 0xffffff) | 1],
-    delete: () => [OP.remove, 0, 0, 0],
+    double: () => [RA_OP.stretch, 2, 0, 0],
+    halve: () => [RA_OP.stretch, 0.5, 0, 0],
+    reverse: () => [RA_OP.reverse, 0, 0, 0],
+    invert: () => [RA_OP.invert, 0, 0, 0],
+    legato: () => [RA_OP.legato, 0, 0, 0],
+    duplicate: () => [RA_OP.duplicate, 0, 0, 0],
+    transpose: (p) => [RA_OP.transpose, p.semis || 0, 0, 0],
+    quantise: (p) => [RA_OP.quantise, p.grid || 240, p.amount == null ? 1 : p.amount, 0],
+    velRandom: (p) => [RA_OP.velRandom, p.range == null ? 0.25 : p.range, 0, (Math.random() * 0xffffff) | 1],
+    scale: (p) => [RA_OP.fold, p.root || 0, p.mask || 0xfff, 0],
+    mute: (p) => [RA_OP.mute, p.mode == null ? 2 : p.mode, 0, 0],
+    chance: (p) => [RA_OP.chance, p.value == null ? 1 : p.value, 0, 0],
+    velocity: (p) => [RA_OP.setVel, p.value == null ? 0.8 : p.value, 0, 0],
+    humanise: (p) => [RA_OP.humanise, p.ticks == null ? 20 : p.ticks, 0, (Math.random() * 0xffffff) | 1],
+    delete: () => [RA_OP.remove, 0, 0, 0],
   };
 
   // Runs a note tool on the selection of `notes` (all notes when nothing is selected) as one undo
@@ -340,7 +340,7 @@ export function makeRollApi(engine) {
 
   function soundingPlacement(track) {
     const s = engine.getSessionState ? engine.getSessionState() : null;
-    const i = STATE_HEAD + track * STATE_PER_TRACK + 4;
+    const i = RA_STATE_HEAD + track * RA_STATE_PER_TRACK + 4;
     return s && i < s.length ? s[i] : -1;
   }
 
@@ -438,7 +438,7 @@ export function makeRollApi(engine) {
   // Track kind from the session state: 0 main synth, 2 AUDIO, 3 MIDI, -1 unused.
   function trackKind(track) {
     const s = engine.getSessionState ? engine.getSessionState() : null;
-    const i = STATE_HEAD + track * STATE_PER_TRACK;
+    const i = RA_STATE_HEAD + track * RA_STATE_PER_TRACK;
     if (!s || i + 1 >= s.length) return track === 0 ? 0 : -1;
     return s[i] >= 0.5 ? s[i + 1] | 0 : -1;
   }

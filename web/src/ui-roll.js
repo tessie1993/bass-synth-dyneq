@@ -5,21 +5,21 @@ import { openSheet } from './ui-shell.js';
 import { ARR_PALETTE, arrMidiFile, arrDownload } from './ui-arr-kit.js';
 import { installScaleCtx, onScaleChange, openScalePicker, midiToolsButtons, midiToolsAction, midiToolsPanel } from './ui-miditools.js';
 
-const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-const BLACK = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0];
-const noteName = (p) => NAMES[((p % 12) + 12) % 12] + (Math.floor(p / 12) - 1);
-const GRIDS = [['AUTO', 'auto'], ['1/4', 960], ['1/8', 480], ['1/16', 240], ['1/32', 120], ['OFF', 'off']];
-const LANES = [['vel', 'VEL'], ['chance', 'CHANCE'], ['rvel', 'REL VEL'], ['bend', 'BEND'], ['mod', 'MOD'], ['at', 'AFTERT']];
-const CTL_LANE = { bend: 0, mod: 1, at: 2 };
-const RULER_H = 30;
-const LANE_HDR = 12;
-const PREFS_KEY = 'roll-prefs-v1';
+const RL_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const RL_BLACK = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0];
+const rlNoteName = (p) => RL_NAMES[((p % 12) + 12) % 12] + (Math.floor(p / 12) - 1);
+const RL_GRIDS = [['AUTO', 'auto'], ['1/4', 960], ['1/8', 480], ['1/16', 240], ['1/32', 120], ['OFF', 'off']];
+const RL_LANES = [['vel', 'VEL'], ['chance', 'CHANCE'], ['rvel', 'REL VEL'], ['bend', 'BEND'], ['mod', 'MOD'], ['at', 'AFTERT']];
+const RL_CTL_LANE = { bend: 0, mod: 1, at: 2 };
+const RL_RULER_H = 30;
+const RL_LANE_HDR = 12;
+const RL_PREFS_KEY = 'roll-prefs-v1';
 const rlClamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
-// Note clipboard shared by every roll: notes relative to the earliest copied start.
-const clipboard = { notes: [] };
+// Note rlClipboard shared by every roll: notes relative to the earliest copied start.
+const rlClipboard = { notes: [] };
 
-const CSS = `
+const RL_CSS = `
 .rl-root{position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:200px;overflow:hidden;background:var(--bg-deep,#1b2025);color:var(--text-primary,#eefdff);font:12px var(--font-ui,system-ui);contain:strict;isolation:isolate}
 .rl-bar{display:flex;flex:0 0 auto;gap:4px;padding:2px 4px;overflow-x:auto;overflow-y:hidden;background:var(--bg-frame,#23282d);border-bottom:1px solid var(--border-bevel,#384450);scrollbar-width:none}
 .rl-bar::-webkit-scrollbar{display:none}
@@ -53,41 +53,41 @@ const CSS = `
 .rl-tools:empty{display:none}
 `;
 
-function injectCss() {
+function rlInjectCss() {
   if (document.getElementById('rl-style')) return;
   const st = document.createElement('style');
   st.id = 'rl-style';
-  st.textContent = CSS;
+  st.textContent = RL_CSS;
   document.head.appendChild(st);
 }
 
-const el = (tag, cls, text) => {
+const rlEl = (tag, cls, text) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
 };
-const btn = (text, title, fn, cls = '') => {
-  const b = el('button', 'rl-btn ' + cls, text);
+const rlBtn = (text, title, fn, cls = '') => {
+  const b = rlEl('button', 'rl-btn ' + cls, text);
   b.type = 'button';
   if (title) b.setAttribute('aria-label', title);
   b.addEventListener('click', fn);
   return b;
 };
 
-function loadPrefs() {
+function rlLoadPrefs() {
   try {
-    return JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {};
+    return JSON.parse(localStorage.getItem(RL_PREFS_KEY) || '{}') || {};
   } catch (_) {
     return {};
   }
 }
 
 export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = false } = {}) {
-  injectCss();
+  rlInjectCss();
   const engine = ctx.engine;
   const api = makeRollApi(engine);
-  const prefs = loadPrefs();
+  const prefs = rlLoadPrefs();
   const S = {
     track, clip: clipId, info: null, notes: [], ctl: [], inst: 1, pads: new Map(), color: ARR_PALETTE[0],
     tool: prefs.tool || 'edit', grid: prefs.grid || 'auto', trip: !!prefs.trip, fold: false, foldSet: false,
@@ -100,21 +100,21 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   };
   const savePrefs = () => {
     try {
-      localStorage.setItem(PREFS_KEY, JSON.stringify({ tool: S.tool, grid: S.grid, trip: S.trip, preview: S.preview, lane: S.lane, laneH: S.laneH }));
+      localStorage.setItem(RL_PREFS_KEY, JSON.stringify({ tool: S.tool, grid: S.grid, trip: S.trip, preview: S.preview, lane: S.lane, laneH: S.laneH }));
     } catch (_) {}
   };
   const toast = (m) => (ctx.toast ? ctx.toast(m) : null);
   const dirty = () => (S.dirty = true);
 
   // ---------- DOM ----------
-  const root = el('div', 'rl-root');
-  const bar = el('div', 'rl-bar');
-  const box = el('div', 'rl-box');
-  const wrap = el('div', 'rl-canvas-wrap');
-  const canvas = el('canvas', 'rl-canvas');
-  const actions = el('div', 'rl-actions');
-  const empty = el('div', 'rl-empty');
-  const toolsHost = el('div', 'rl-tools');
+  const root = rlEl('div', 'rl-root');
+  const bar = rlEl('div', 'rl-bar');
+  const box = rlEl('div', 'rl-box');
+  const wrap = rlEl('div', 'rl-canvas-wrap');
+  const canvas = rlEl('canvas', 'rl-canvas');
+  const actions = rlEl('div', 'rl-actions');
+  const empty = rlEl('div', 'rl-empty');
+  const toolsHost = rlEl('div', 'rl-tools');
   wrap.appendChild(canvas);
   root.append(bar, box, wrap, toolsHost, actions);
   if (host) host.appendChild(root);
@@ -181,7 +181,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     return S.rows;
   }
   const invalidateRows = () => (S.rows = null);
-  const gridTop = () => RULER_H;
+  const gridTop = () => RL_RULER_H;
   const gridBottom = () => S.h - S.laneH;
   const tx = (t) => keyW() + (t - S.x0) * S.ppt;
   const xt = (x) => S.x0 + (x - keyW()) / S.ppt;
@@ -417,7 +417,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     for (let i = first; i <= last; i++) {
       const p = r.list[i];
       const y = rowY(i);
-      let c = BLACK[p % 12] ? '#1a1f24' : '#20262c';
+      let c = RL_BLACK[p % 12] ? '#1a1f24' : '#20262c';
       if (sc.on && !isDrum()) {
         if (sc.inScale(p)) c = (((p - sc.root) % 12) + 12) % 12 === 0 ? '#2c3a46' : '#26313a';
         else if (sc.highlight) c = '#171b1f';
@@ -496,7 +496,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
         g.strokeRect(x + 0.5, y + 0.5, nw - 1, nh - 1);
       }
       if (nameOk && nw > 26) {
-        const label = isDrum() && S.pads.get(n.pitch) ? S.pads.get(n.pitch) : noteName(n.pitch);
+        const label = isDrum() && S.pads.get(n.pitch) ? S.pads.get(n.pitch) : rlNoteName(n.pitch);
         g.fillStyle = n.mute ? '#c5ccd2' : '#0b0e11';
         g.save();
         g.beginPath();
@@ -547,7 +547,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     for (let i = first; i <= last; i++) {
       const p = r.list[i];
       const y = rowY(i);
-      const black = BLACK[p % 12];
+      const black = RL_BLACK[p % 12];
       if (isDrum()) {
         g.fillStyle = i % 2 ? '#262d34' : '#2b333b';
         g.fillRect(0, y, kw, S.rowH);
@@ -562,8 +562,8 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       g.fillStyle = '#0d1013';
       g.fillRect(0, y + S.rowH - 1, kw, 1);
       let label = '';
-      if (isDrum()) label = S.pads.get(p) || noteName(p);
-      else if (p % 12 === 0 || S.rowH >= 15 || S.fold) label = noteName(p);
+      if (isDrum()) label = S.pads.get(p) || rlNoteName(p);
+      else if (p % 12 === 0 || S.rowH >= 15 || S.fold) label = rlNoteName(p);
       if (label && S.rowH >= 10) {
         g.fillStyle = isDrum() ? '#d7e2ec' : black ? '#aab4bd' : '#20262c';
         g.textBaseline = 'middle';
@@ -598,11 +598,11 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     const kw = keyW();
     const info = S.info;
     g.fillStyle = '#23282d';
-    g.fillRect(0, 0, S.w, RULER_H);
+    g.fillRect(0, 0, S.w, RL_RULER_H);
     g.fillStyle = '#384450';
-    g.fillRect(0, RULER_H - 1, S.w, 1);
+    g.fillRect(0, RL_RULER_H - 1, S.w, 1);
     // loop brace (upper half)
-    const half = RULER_H / 2;
+    const half = RL_RULER_H / 2;
     const lx0 = tx(info.loopStart);
     const lx1 = tx(info.loopStart + info.loopLen);
     g.fillStyle = info.looped ? '#2ba6e1' : '#4b5864';
@@ -629,7 +629,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       g.beginPath();
       g.moveTo(x, half);
       g.lineTo(x + dir * 9, half);
-      g.lineTo(x, RULER_H - 1);
+      g.lineTo(x, RL_RULER_H - 1);
       g.closePath();
       g.fill();
     };
@@ -641,15 +641,15 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     }
     // corner: clip name
     g.fillStyle = '#23282d';
-    g.fillRect(0, 0, kw, RULER_H);
+    g.fillRect(0, 0, kw, RL_RULER_H);
     g.fillStyle = colorHex();
-    g.fillRect(0, 0, 4, RULER_H);
+    g.fillRect(0, 0, 4, RL_RULER_H);
     g.fillStyle = '#d7e2ec';
     g.save();
     g.beginPath();
-    g.rect(6, 0, kw - 8, RULER_H);
+    g.rect(6, 0, kw - 8, RL_RULER_H);
     g.clip();
-    g.fillText(info.name || 'CLIP', 7, RULER_H / 2);
+    g.fillText(info.name || 'CLIP', 7, RL_RULER_H / 2);
     g.restore();
   }
 
@@ -671,8 +671,8 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     g.fillRect(0, top, S.w, 2);
     g.fillStyle = '#4b5864';
     g.fillRect(S.w / 2 - 16, top + 4, 32, 3);
-    const y0 = top + LANE_HDR;
-    const lh = h - LANE_HDR - 4;
+    const y0 = top + RL_LANE_HDR;
+    const lh = h - RL_LANE_HDR - 4;
     const vy = (v) => y0 + (1 - v) * lh;
     // lane name in the key column
     g.fillStyle = '#23282d';
@@ -680,7 +680,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     g.fillStyle = '#d7e2ec';
     g.font = '700 11px system-ui';
     g.textBaseline = 'middle';
-    const name = (LANES.find((l) => l[0] === S.lane) || LANES[0])[1];
+    const name = (RL_LANES.find((l) => l[0] === S.lane) || RL_LANES[0])[1];
     g.fillText(name, 4, top + h / 2);
     if (S.lane === 'vel') {
       g.fillStyle = S.devMode ? '#2ba6e1' : '#384450';
@@ -692,8 +692,8 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     g.beginPath();
     g.rect(kw, top + 2, S.w - kw, h - 2);
     g.clip();
-    if (CTL_LANE[S.lane] != null) {
-      const ln = CTL_LANE[S.lane];
+    if (RL_CTL_LANE[S.lane] != null) {
+      const ln = RL_CTL_LANE[S.lane];
       const bip = ln === 0;
       const ny = (v) => (bip ? vy((v + 1) / 2) : vy(v));
       g.fillStyle = '#2d353d';
@@ -767,7 +767,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     return x >= nx + Math.max(nw * (2 / 3), nw - 22) && nw >= 10;
   };
   function region(x, y) {
-    if (y < RULER_H) return x < keyW() ? 'corner' : 'ruler';
+    if (y < RL_RULER_H) return x < keyW() ? 'corner' : 'ruler';
     if (y >= gridBottom()) return y < gridBottom() + 10 ? 'laneResize' : x < keyW() ? 'laneHead' : 'lane';
     return x < keyW() ? 'keys' : 'grid';
   }
@@ -897,7 +897,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     const near = (t) => Math.abs(tx(t) - p.x) < 16;
     const loopEnd = info.loopStart + info.loopLen;
     G.info0 = { ...info };
-    if (p.y < RULER_H / 2) {
+    if (p.y < RL_RULER_H / 2) {
       if (near(info.loopStart)) G.kind = 'loopStart';
       else if (near(loopEnd)) G.kind = 'loopEnd';
       else if (p.x > tx(info.loopStart) && p.x < tx(loopEnd)) G.kind = 'loopMove';
@@ -909,7 +909,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
 
   function downLane(p) {
     G.ctlBefore = S.ctl.map((x) => ({ ...x }));
-    if (CTL_LANE[S.lane] != null) {
+    if (RL_CTL_LANE[S.lane] != null) {
       G.kind = 'ctlDraw';
       G.pts = new Map();
       G.tmin = G.tmax = xt(p.x);
@@ -937,7 +937,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       laneSweep(p.x, p.x, p.y);
     }
   }
-  const laneVal = (y) => rlClamp(1 - (y - gridBottom() - LANE_HDR) / (S.laneH - LANE_HDR - 4), 0, 1);
+  const laneVal = (y) => rlClamp(1 - (y - gridBottom() - RL_LANE_HDR) / (S.laneH - RL_LANE_HDR - 4), 0, 1);
   function setLaneValue(n, v) {
     if (devEdit()) {
       n.dev = Math.round(rlClamp(rlClamp(v, 0, 1) - n.vel, -1, 1) * 1000) / 1000;
@@ -958,7 +958,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     dirty();
   }
   function ctlDrawAt(p) {
-    const ln = CTL_LANE[S.lane];
+    const ln = RL_CTL_LANE[S.lane];
     const t = Math.max(0, Math.round(xt(p.x) / 30) * 30);
     let v = laneVal(p.y);
     if (ln === 0) v = v * 2 - 1;
@@ -1247,21 +1247,21 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
   function nextLane() {
-    const i = LANES.findIndex((l) => l[0] === S.lane);
-    S.lane = LANES[(i + 1) % LANES.length][0];
+    const i = RL_LANES.findIndex((l) => l[0] === S.lane);
+    S.lane = RL_LANES[(i + 1) % RL_LANES.length][0];
     savePrefs();
     dirty();
   }
 
   // ---------- menus ----------
   function menu(title, items, extra) {
-    const boxEl = el('div', 'rl-menu');
+    const boxEl = rlEl('div', 'rl-menu');
     let h = null;
     if (extra) boxEl.appendChild(extra);
-    const grid = el('div', 'rl-grid');
+    const grid = rlEl('div', 'rl-grid');
     items.forEach((it) => {
       if (!it) return;
-      const b = btn(it.label, it.label, () => {
+      const b = rlBtn(it.label, it.label, () => {
         if (!it.keep && h) h.close();
         it.fn();
       }, (it.on ? 'is-on ' : '') + (it.danger ? 'is-danger' : ''));
@@ -1272,9 +1272,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     return h;
   }
   function slider(label, value, onDone) {
-    const w = el('div');
-    const l = el('div', 'rl-sub', `${label} ${Math.round(value * 100)}%`);
-    const r = el('input', 'rl-range');
+    const w = rlEl('div');
+    const l = rlEl('div', 'rl-sub', `${label} ${Math.round(value * 100)}%`);
+    const r = rlEl('input', 'rl-range');
     r.type = 'range';
     r.min = '0';
     r.max = '100';
@@ -1287,12 +1287,12 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   function noteMenu(n) {
     syncActions();
     dirty();
-    const extra = el('div');
+    const extra = rlEl('div');
     extra.append(
       slider('VELOCITY', n.vel, (v) => runTool('velocity', { value: Math.max(0.01, v) })),
       slider('CHANCE', n.chance, (v) => runTool('chance', { value: v })),
     );
-    menu(noteName(n.pitch) + ' NOTE', [
+    menu(rlNoteName(n.pitch) + ' NOTE', [
       { label: n.mute ? 'UNMUTE' : 'MUTE', fn: () => runTool('mute', { mode: 2 }) },
       { label: 'DUPLICATE', fn: () => runTool('duplicate') },
       { label: 'COPY', fn: copySel },
@@ -1345,13 +1345,13 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     ]);
   }
 
-  // ---------- clipboard ----------
+  // ---------- rlClipboard ----------
   function copySel() {
     const sel = selected();
     if (!sel.length) return false;
     const t0 = Math.min(...sel.map((n) => n.start));
-    clipboard.notes = sel.map((n) => ({ dt: n.start - t0, len: n.len, pitch: n.pitch, vel: n.vel, mute: n.mute, chance: n.chance, rvel: n.rvel }));
-    clipboard.span = Math.max(...sel.map((n) => n.start + n.len)) - t0;
+    rlClipboard.notes = sel.map((n) => ({ dt: n.start - t0, len: n.len, pitch: n.pitch, vel: n.vel, mute: n.mute, chance: n.chance, rvel: n.rvel }));
+    rlClipboard.span = Math.max(...sel.map((n) => n.start + n.len)) - t0;
     syncActions();
     return true;
   }
@@ -1359,10 +1359,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     if (copySel()) runTool('delete');
   }
   function paste() {
-    if (!clipboard.notes.length || !(S.clip >= 0)) return;
+    if (!rlClipboard.notes.length || !(S.clip >= 0)) return;
     const at = S.play >= 0 ? snapFloor(S.play) : snapFloor(S.cursor || S.info.start);
     clearSel();
-    clipboard.notes.forEach((c) => {
+    rlClipboard.notes.forEach((c) => {
       const n = rollNote(at + c.dt, c.len, c.pitch, c.vel);
       n.mute = c.mute;
       n.chance = c.chance;
@@ -1388,9 +1388,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
 
   // ---------- toolbar ----------
   const toolBtns = {};
-  const seg = el('div', 'rl-seg');
+  const seg = rlEl('div', 'rl-seg');
   [['edit', 'EDIT'], ['draw', 'DRAW'], ['select', 'SEL']].forEach(([id, label]) => {
-    const b = btn(label, label + ' tool', () => {
+    const b = rlBtn(label, label + ' tool', () => {
       S.tool = id;
       savePrefs();
       syncBar();
@@ -1398,8 +1398,8 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     toolBtns[id] = b;
     seg.appendChild(b);
   });
-  const gridBtn = btn('', 'Grid', gridMenu);
-  const foldBtn = btn('FOLD', 'Fold to used rows', () => {
+  const gridBtn = rlBtn('', 'Grid', gridMenu);
+  const foldBtn = rlBtn('FOLD', 'Fold to used rows', () => {
     S.fold = !S.fold;
     S.foldSet = true;
     invalidateRows();
@@ -1407,27 +1407,27 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     fitView();
     syncBar();
   });
-  const scaleBtn = btn('SCALE', 'Scale', scaleMenu);
-  const prevBtn = btn('PREV', 'Preview notes while editing', () => {
+  const scaleBtn = rlBtn('SCALE', 'Scale', scaleMenu);
+  const prevBtn = rlBtn('PREV', 'Preview notes while editing', () => {
     S.preview = !S.preview;
     savePrefs();
     syncBar();
   });
-  const stepBtn = btn('STEP', 'Step input', toggleStep);
-  const boxBtn = btn('CLIP', 'Clip box', () => {
+  const stepBtn = rlBtn('STEP', 'Step input', toggleStep);
+  const boxBtn = rlBtn('CLIP', 'Clip box', () => {
     S.boxOpen = !S.boxOpen;
     box.classList.toggle('is-open', S.boxOpen);
     syncBar();
     syncBox();
   });
-  const undoBtn = btn('↶', 'Undo', () => doUndo(-1));
-  const redoBtn = btn('↷', 'Redo', () => doUndo(1));
-  const moreBtn = btn('⋯', 'More note operations', moreMenu);
+  const undoBtn = rlBtn('↶', 'Undo', () => doUndo(-1));
+  const redoBtn = rlBtn('↷', 'Redo', () => doUndo(1));
+  const moreBtn = rlBtn('⋯', 'More note operations', moreMenu);
   bar.append(seg, gridBtn, foldBtn, scaleBtn, prevBtn, stepBtn, boxBtn, undoBtn, redoBtn, moreBtn);
 
   function syncBar() {
     Object.keys(toolBtns).forEach((k) => toolBtns[k].classList.toggle('is-on', S.tool === k));
-    const gl = (GRIDS.find((x) => x[1] === S.grid) || GRIDS[0])[0];
+    const gl = (RL_GRIDS.find((x) => x[1] === S.grid) || RL_GRIDS[0])[0];
     gridBtn.textContent = gl + (S.trip && S.grid !== 'off' ? 'T' : '');
     foldBtn.classList.toggle('is-on', S.fold);
     const sc = scale();
@@ -1481,13 +1481,13 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     ['LEGATO', () => runTool('legato')],
     ['TOOLS', () => midiToolsAction(ctx, { track: S.track, clipId: S.clip, getSelection, host: toolsHost }).fn()],
   ].map(([label, fn]) => {
-    const b = btn(label, label, fn, label === 'DELETE' ? 'is-danger' : '');
+    const b = rlBtn(label, label, fn, label === 'DELETE' ? 'is-danger' : '');
     actions.appendChild(b);
     return [label, b];
   });
   function syncActions() {
     const any = S.notes.some((n) => n.sel);
-    const clip = clipboard.notes.length > 0;
+    const clip = rlClipboard.notes.length > 0;
     actions.classList.toggle('is-shown', any || (clip && S.clip >= 0));
     actBtns.forEach(([label, b]) => (b.disabled = label === 'PASTE' ? !clip : label === 'TOOLS' ? !(S.clip >= 0) : !any));
     toolsSync();
@@ -1497,33 +1497,33 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   const boxFields = {};
   let mtButtons = null;
   function stepper(label, get, set, unitBars = true) {
-    const row = el('div', 'rl-row');
-    const val = el('span', 'rl-val');
+    const row = rlEl('div', 'rl-row');
+    const val = rlEl('span', 'rl-val');
     const mk = (text, d) =>
-      btn(text, `${label} ${text}`, () => {
+      rlBtn(text, `${label} ${text}`, () => {
         if (!S.info) return;
         set(get() + d());
       });
-    row.append(el('span', 'rl-lbl', label), mk('−BAR', () => -barT()), mk('−', () => -beatT() / 4), val, mk('+', () => beatT() / 4), mk('+BAR', () => barT()));
+    row.append(rlEl('span', 'rl-lbl', label), mk('−BAR', () => -barT()), mk('−', () => -beatT() / 4), val, mk('+', () => beatT() / 4), mk('+BAR', () => barT()));
     boxFields[label] = () => (val.textContent = unitBars ? fmtPos(get()) : fmtLen(get()));
     return row;
   }
   function buildBox() {
-    const nameRow = el('div', 'rl-row');
-    const name = el('input', 'rl-name');
+    const nameRow = rlEl('div', 'rl-row');
+    const name = rlEl('input', 'rl-name');
     name.type = 'text';
     name.maxLength = 64;
     name.placeholder = 'Clip name';
     name.addEventListener('change', () => setInfo({ name: name.value.trim() }));
-    const actBtn = btn('ACTIVE', 'Clip active', () => setInfo({ mute: !S.info.mute }));
+    const actBtn = rlBtn('ACTIVE', 'Clip active', () => setInfo({ mute: !S.info.mute }));
     nameRow.append(name, actBtn);
     boxFields.name = () => {
       if (document.activeElement !== name) name.value = S.info.name || '';
       actBtn.classList.toggle('is-on', !S.info.mute);
     };
-    const sw = el('div', 'rl-row');
+    const sw = rlEl('div', 'rl-row');
     const swBtns = [-1, ...ARR_PALETTE.map((_, i) => i)].map((i) => {
-      const b = el('button', 'rl-sw');
+      const b = rlEl('button', 'rl-sw');
       b.type = 'button';
       b.setAttribute('aria-label', i < 0 ? 'Track colour' : 'Colour ' + (i + 1));
       b.style.background = i < 0 ? 'repeating-linear-gradient(45deg,#555 0 4px,#333 4px 8px)' : ARR_PALETTE[i];
@@ -1532,9 +1532,9 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       return [i, b];
     });
     boxFields.color = () => swBtns.forEach(([i, b]) => b.classList.toggle('is-on', S.info.color === i));
-    const loopRow = el('div', 'rl-row');
-    const loopBtn = btn('LOOP', 'Loop on or off', () => setInfo({ looped: !S.info.looped }));
-    const dupLoop = btn('DUPLICATE LOOP', 'Duplicate loop', async () => {
+    const loopRow = rlEl('div', 'rl-row');
+    const loopBtn = rlBtn('LOOP', 'Loop on or off', () => setInfo({ looped: !S.info.looped }));
+    const dupLoop = rlBtn('DUPLICATE LOOP', 'Duplicate loop', async () => {
       S.pending++;
       try {
         const r = await api.duplicateLoop(S.clip, S.info, S.notes);
@@ -1548,59 +1548,59 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       syncBox();
       dirty();
     });
-    const crop = btn('CROP', 'Crop clip to the played region', async () => {
+    const crop = rlBtn('CROP', 'Crop clip to the played region', async () => {
       await api.clipOp(S.clip, 1);
       await reloadNotes();
       await afterEdit();
     });
-    const exp = btn('EXPORT MIDI', 'Export MIDI clip', exportMidi);
+    const exp = rlBtn('EXPORT MIDI', 'Export MIDI clip', exportMidi);
     loopRow.append(loopBtn, dupLoop, crop, exp);
-    const mtRow = el('div', 'rl-row');
+    const mtRow = rlEl('div', 'rl-row');
     mtButtons = midiToolsButtons(ctx, { track: S.track, clipId: S.clip, getSelection, host: () => toolsHost });
     mtButtons.forEach((b) => mtRow.appendChild(b));
     boxFields.loop = () => loopBtn.classList.toggle('is-on', !!S.info.looped);
-    const sigRow = el('div', 'rl-row');
-    const sigVal = el('span', 'rl-val');
+    const sigRow = rlEl('div', 'rl-row');
+    const sigVal = rlEl('span', 'rl-val');
     const dens = [1, 2, 4, 8, 16];
     sigRow.append(
-      el('span', 'rl-lbl', 'SIGNATURE'),
-      btn('−', 'Beats per bar down', () => setInfo({ sigNum: rlClamp(S.info.sigNum - 1, 1, 32) })),
-      btn('+', 'Beats per bar up', () => setInfo({ sigNum: rlClamp(S.info.sigNum + 1, 1, 32) })),
+      rlEl('span', 'rl-lbl', 'SIGNATURE'),
+      rlBtn('−', 'Beats per bar down', () => setInfo({ sigNum: rlClamp(S.info.sigNum - 1, 1, 32) })),
+      rlBtn('+', 'Beats per bar up', () => setInfo({ sigNum: rlClamp(S.info.sigNum + 1, 1, 32) })),
       sigVal,
-      btn('−', 'Beat value down', () => setInfo({ sigDen: dens[Math.max(0, dens.indexOf(S.info.sigDen) - 1)] })),
-      btn('+', 'Beat value up', () => setInfo({ sigDen: dens[Math.min(4, dens.indexOf(S.info.sigDen) + 1)] })),
+      rlBtn('−', 'Beat value down', () => setInfo({ sigDen: dens[Math.max(0, dens.indexOf(S.info.sigDen) - 1)] })),
+      rlBtn('+', 'Beat value up', () => setInfo({ sigDen: dens[Math.min(4, dens.indexOf(S.info.sigDen) + 1)] })),
     );
     boxFields.sig = () => (sigVal.textContent = `${S.info.sigNum}/${S.info.sigDen}`);
 
-    const tools = el('div', 'rl-grid');
-    const qGrid = el('select', 'rl-sel');
+    const tools = rlEl('div', 'rl-grid');
+    const qGrid = rlEl('select', 'rl-sel');
     [['1/4', 960], ['1/8', 480], ['1/16', 240], ['1/32', 120], ['1/8T', 320], ['1/16T', 160]].forEach(([l, v]) => {
-      const o = el('option', '', l);
+      const o = rlEl('option', '', l);
       o.value = String(v);
       qGrid.appendChild(o);
     });
     qGrid.value = '240';
-    const qAmt = el('select', 'rl-sel');
+    const qAmt = rlEl('select', 'rl-sel');
     [100, 75, 50, 25].forEach((v) => {
-      const o = el('option', '', v + '%');
+      const o = rlEl('option', '', v + '%');
       o.value = String(v / 100);
       qAmt.appendChild(o);
     });
-    const vRange = el('select', 'rl-sel');
+    const vRange = rlEl('select', 'rl-sel');
     [10, 25, 50].forEach((v) => {
-      const o = el('option', '', '±' + v + '%');
+      const o = rlEl('option', '', '±' + v + '%');
       o.value = String(v / 100);
       vRange.appendChild(o);
     });
     vRange.value = '0.25';
-    const hum = el('select', 'rl-sel');
+    const hum = rlEl('select', 'rl-sel');
     [[10, 'tight'], [30, 'loose'], [60, 'wide']].forEach(([v, l]) => {
-      const o = el('option', '', l);
+      const o = rlEl('option', '', l);
       o.value = String(v);
       hum.appendChild(o);
     });
     hum.value = '30';
-    const t = (label, fn, cls) => tools.appendChild(btn(label, label, fn, cls));
+    const t = (label, fn, cls) => tools.appendChild(rlBtn(label, label, fn, cls));
     t('x2', () => runTool('double'));
     t('/2', () => runTool('halve'));
     t('REVERSE', () => runTool('reverse'));
@@ -1613,10 +1613,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     t('+12', () => runTool('transpose', { semis: 12 }));
     t('FIT SCALE', () => fitScale());
     t('DELETE', () => runTool('delete'), 'is-danger');
-    const qRow = el('div', 'rl-row');
-    qRow.append(btn('QUANTISE', 'Quantise', () => runTool('quantise', { grid: Number(qGrid.value), amount: Number(qAmt.value) })), qGrid, qAmt);
-    const vRow = el('div', 'rl-row');
-    vRow.append(btn('RAND VEL', 'Randomise velocity', () => runTool('velRandom', { range: Number(vRange.value) })), vRange, btn('HUMANISE', 'Humanise timing', () => runTool('humanise', { ticks: Number(hum.value) })), hum);
+    const qRow = rlEl('div', 'rl-row');
+    qRow.append(rlBtn('QUANTISE', 'Quantise', () => runTool('quantise', { grid: Number(qGrid.value), amount: Number(qAmt.value) })), qGrid, qAmt);
+    const vRow = rlEl('div', 'rl-row');
+    vRow.append(rlBtn('RAND VEL', 'Randomise velocity', () => runTool('velRandom', { range: Number(vRange.value) })), vRange, rlBtn('HUMANISE', 'Humanise timing', () => runTool('humanise', { ticks: Number(hum.value) })), hum);
 
     box.append(
       nameRow,
@@ -1628,7 +1628,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       stepper('LOOP POS', () => S.info.loopStart, (v) => setInfo({ loopStart: Math.max(0, v) })),
       stepper('LOOP LEN', () => S.info.loopLen, (v) => setInfo({ loopLen: Math.max(beatT() / 4, v) }), false),
       sigRow,
-      el('div', 'rl-sub', 'NOTE TOOLS (SELECTION, OR ALL NOTES)'),
+      rlEl('div', 'rl-sub', 'NOTE TOOLS (SELECTION, OR ALL NOTES)'),
       tools,
       qRow,
       vRow,
@@ -1642,10 +1642,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   // ---------- empty state ----------
   function showEmpty() {
     empty.textContent = '';
-    empty.appendChild(el('div', '', 'No MIDI clip on this track'));
+    empty.appendChild(rlEl('div', '', 'No MIDI clip on this track'));
     if (S.track >= 0 && api.trackKind(S.track) !== 2) {
       empty.appendChild(
-        btn('CREATE CLIP', 'Create an empty one-bar clip at the playhead', async () => {
+        rlBtn('CREATE CLIP', 'Create an empty one-bar clip at the playhead', async () => {
           const tr = api.transport();
           const at = Math.floor(tr.tick / (ROLL_PPQN * 4)) * ROLL_PPQN * 4;
           const r = await api.createClip(S.track, at, ROLL_PPQN * 4);
