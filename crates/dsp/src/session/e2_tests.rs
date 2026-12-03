@@ -145,7 +145,7 @@ fn clip_notes_sound_from_the_start_marker() {
     let ci = s.new_midi_clip(BAR, false) as usize;
     {
         let c = s.mclip(ci).unwrap();
-        c.add_notes(&[Note::new(0.0, 240.0, 40), Note::new(PPQN, 240.0, 50)]);
+        c.add_notes(&[Note::new(0.0, 240.0, 40, 0.8), Note::new(PPQN, 240.0, 50, 0.8)]);
         c.start_mark = PPQN;
     }
     s.add_placement(t, ClipRef::Midi(ci as u32), 0.0, BAR, 0.0, false);
@@ -166,7 +166,7 @@ fn names_colours_clip_settings_survive_save_and_load() {
     let ci = s.new_midi_clip(BAR, true) as usize;
     {
         let c = s.mclip(ci).unwrap();
-        c.add_notes(&[Note { rel: 0.25, ..Note::new(0.0, 240.0, 40) }]);
+        c.add_notes(&[Note { rel: 0.25, ..Note::new(0.0, 240.0, 40, 0.8) }]);
         c.name = "RIFF".into();
         c.color = 3;
         c.start_mark = 120.0;
@@ -218,7 +218,7 @@ fn track_duplicate_copies_clips_independently() {
         ClipRef::Midi(c) => c as usize,
         _ => unreachable!(),
     };
-    s.mclip(ci).unwrap().add_notes(&[Note::new(0.0, 240.0, 36)]);
+    s.mclip(ci).unwrap().add_notes(&[Note::new(0.0, 240.0, 36, 0.8)]);
     s.set_track_name(t, "DRUMS");
     let d = s.duplicate_track(t, None) as usize;
     assert!(d > 0 && d != t);
@@ -351,7 +351,7 @@ fn factory_clip_keeps_its_name() {
 fn note_clipboard_pastes_with_new_ids() {
     let mut s = Session::new(SR);
     let ci = s.new_midi_clip(BAR, true) as usize;
-    let ids = s.mclip(ci).unwrap().add_notes(&[Note::new(100.0, 240.0, 60)]);
+    let ids = s.mclip(ci).unwrap().add_notes(&[Note::new(100.0, 240.0, 60, 0.8)]);
     assert_eq!(s.midi_copy(ci, &ids, f64::NAN, f64::NAN), 1);
     let out = s.midi_paste(ci, 1000.0);
     assert_eq!(out.len(), 1);
