@@ -32,11 +32,13 @@ mod inst_sampler_tests;
 pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
+pub mod peaks;
 pub mod onset;
 pub mod smf;
 pub mod tracks;
 #[cfg(test)]
 mod e2_tests;
+pub mod resample;
 pub mod sampler;
 pub mod silence;
 pub mod store;
