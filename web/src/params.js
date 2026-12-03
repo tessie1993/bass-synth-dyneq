@@ -342,8 +342,8 @@ export const PRESET_NAMES = Object.freeze([
   'Swoop Hoover',
   'Two-Step Fifth',
   'Octave Roller Arp',
-  'Acid Run Clip',
-  'Shuffle Clip Bass',
+  'Acid Run',
+  'Shuffle Pump Bass',
 ]);
 
 export const PRESET_CATEGORIES = Object.freeze([
@@ -373,9 +373,9 @@ export const PRESET_CATEGORIES = Object.freeze([
   'Stab',
   'Stab',
   'Stab',
-  'Sequence',
-  'Sequence',
-  'Sequence',
+  'Arp',
+  'Acid',
+  'FM',
 ]);
 
 export const WT_BANK_NAMES = Object.freeze([

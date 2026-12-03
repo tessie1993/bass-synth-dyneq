@@ -1,4 +1,4 @@
-//! Factory bass presets as data: parameter values, matrix routings, LFO graphs and clip notes,
+//! Factory bass presets as data: parameter values, matrix routings, LFO graphs and arp settings,
 //! applied on top of the Init patch. Macro layout: M1 WT position, M2 warp/detune/FM, M3 cutoff,
 //! M4 resonance, M5-M7 drive/character, M8 width.
 
@@ -28,8 +28,6 @@ pub struct FactoryPreset {
     pub params: &'static [(u32, f32)],
     pub mods: &'static [Mod],
     pub graphs: &'static [(usize, &'static [(f32, f32, f32)])],
-    /// (start, length) in 1/32 notes, pitch, velocity.
-    pub clip: &'static [(u8, u8, u8, f32)],
 }
 
 pub const NUM_PRESETS: usize = FACTORY.len();
@@ -225,7 +223,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.6),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Rounded Floor",
@@ -247,7 +244,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro7, SUB_LVL, -0.4),
         ],
         graphs: &[],
-        clip: &[],
     },
     // 808
     FactoryPreset {
@@ -275,7 +271,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro6, A + W2A, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Gravel Slide 808",
@@ -301,7 +296,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro6, B + LVL, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Knock 808",
@@ -329,7 +323,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro7, NOISE_LVL, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     // Reese
     FactoryPreset {
@@ -356,7 +349,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Tidal Reese",
@@ -389,7 +381,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Drift Phase Reese",
@@ -418,7 +409,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
-        clip: &[],
     },
     // Growl / Neuro
     FactoryPreset {
@@ -446,7 +436,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.1),
         ],
         graphs: &[(0, GUNSHOT)],
-        clip: &[],
     },
     FactoryPreset {
         name: "Yawn Growl",
@@ -475,7 +464,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro6, B + LVL, 0.4),
         ],
         graphs: &[(0, GROWL_BUMPS)],
-        clip: &[],
     },
     FactoryPreset {
         name: "Circuit Talker",
@@ -505,7 +493,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.1),
         ],
         graphs: &[(0, VOWEL_SWEEP), (1, TALK_GATE)],
-        clip: &[],
     },
     FactoryPreset {
         name: "Twin Notch Tear",
@@ -535,7 +522,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[],
-        clip: &[],
     },
     // Wobble
     FactoryPreset {
@@ -563,7 +549,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[(0, WUB)],
-        clip: &[],
     },
     FactoryPreset {
         name: "Triplet Gobble",
@@ -589,7 +574,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.21),
         ],
         graphs: &[(0, TWIN_WUB)],
-        clip: &[],
     },
     FactoryPreset {
         name: "Step Wob",
@@ -615,7 +599,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[(0, STEPS_8)],
-        clip: &[],
     },
     // Acid
     FactoryPreset {
@@ -641,7 +624,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.6),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Square Squelch",
@@ -665,7 +647,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     // Pluck
     FactoryPreset {
@@ -696,7 +677,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Wood Knock",
@@ -724,7 +704,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro6, F2 + MIX, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     // FM
     FactoryPreset {
@@ -749,7 +728,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Velvet FM House",
@@ -773,7 +751,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Rumble FM",
@@ -798,7 +775,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro7, NOISE_LVL, 0.3),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Bounce Donk",
@@ -824,7 +800,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
-        clip: &[],
     },
     // Stab
     FactoryPreset {
@@ -853,7 +828,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Swoop Hoover",
@@ -879,7 +853,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
         name: "Two-Step Fifth",
@@ -908,12 +881,11 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, B + SPREAD, 0.4),
         ],
         graphs: &[],
-        clip: &[],
     },
-    // Sequence
+    // Arp
     FactoryPreset {
         name: "Octave Roller Arp",
-        category: "Sequence",
+        category: "Arp",
         params: &[
             (MASTER, 1.18), (MONO, 1.0), (VELO, 0.3),
             (A + POS, 0.55), (A + UNI, 2.0), (A + DET, 0.06), (A + LVL, 1.0),
@@ -934,18 +906,16 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
-        clip: &[],
     },
     FactoryPreset {
-        name: "Acid Run Clip",
-        category: "Sequence",
+        name: "Acid Run",
+        category: "Acid",
         params: &[
             (MASTER, 1.29), (MONO, 1.0), (LEGATO, 1.0), (GLIDE, 120.0), (VELO, 0.4),
             (A + BANK, ACID_WT), (A + POS, 0.0), (A + LVL, 1.1),
             (F1 + ON, 1.0), (F1 + TYPE, ACID), (F1 + CUT, 120.0), (F1 + RES, 0.7), (F1 + DRV, 0.3), (F1 + FAT, 0.6), (F1 + KEY, 0.4),
             (E1 + ATK, 1.0), (E1 + DEC, 400.0), (E1 + SUS, 0.5), (E1 + REL, 30.0),
             (E2 + ATK, 2.0), (E2 + DEC, 200.0), (E2 + SUS, 0.0), (E2 + REL, 30.0),
-            (1929, 1.0), (1930, 16.0), (1931, 1.0),
             (M3, 0.4),
         ],
         mods: &[
@@ -959,16 +929,10 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.6),
         ],
         graphs: &[],
-        clip: &[
-            (0, 3, 36, 1.0), (4, 3, 36, 0.6), (8, 3, 48, 0.8), (12, 6, 36, 0.6),
-            (16, 3, 39, 1.0), (20, 3, 36, 0.6), (24, 10, 43, 0.9), (32, 3, 36, 0.6),
-            (36, 3, 36, 1.0), (40, 3, 46, 0.7), (44, 3, 36, 0.6), (48, 6, 41, 1.0),
-            (52, 3, 36, 0.6), (56, 3, 48, 0.8), (60, 3, 39, 0.6),
-        ],
     },
     FactoryPreset {
-        name: "Shuffle Clip Bass",
-        category: "Sequence",
+        name: "Shuffle Pump Bass",
+        category: "FM",
         params: &[
             (MASTER, 1.32), (MONO, 1.0), (LEGATO, 1.0), (GLIDE, 40.0), (VELO, 0.4),
             (A + POS, 0.0), (A + LVL, 1.1), (A + W1, FM), (A + W1A, 0.1),
@@ -977,7 +941,6 @@ static FACTORY: [FactoryPreset; 29] = [
             (E1 + ATK, 1.0), (E1 + DEC, 220.0), (E1 + SUS, 0.3), (E1 + REL, 50.0),
             (E3 + ATK, 0.5), (E3 + DEC, 100.0), (E3 + SUS, 0.0), (E3 + REL, 40.0),
             (L1 + DIV, DIV_QUARTER),
-            (1929, 1.0), (1930, 16.0), (1931, 1.0),
             (M3, 0.4),
         ],
         mods: &[
@@ -991,11 +954,6 @@ static FACTORY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.1),
         ],
         graphs: &[(0, PUMP)],
-        clip: &[
-            (0, 5, 36, 1.0), (6, 2, 36, 0.6), (12, 4, 43, 0.8), (18, 2, 41, 0.6),
-            (24, 5, 36, 0.9), (32, 5, 34, 1.0), (38, 2, 34, 0.6), (44, 4, 41, 0.8),
-            (50, 2, 39, 0.6), (56, 6, 36, 0.9),
-        ],
     },
 ];
 
@@ -1005,6 +963,32 @@ mod tests {
     use crate::BassSynthEngine;
 
     const SR: f32 = 48_000.0;
+
+    fn clip_state(e: &BassSynthEngine) -> Vec<f32> {
+        let mut v: Vec<f32> = (1929..=1999).map(|id| e.get_param(id)).collect();
+        v.push(e.clip_params.swing);
+        v
+    }
+
+    #[test]
+    fn loading_a_preset_leaves_the_clip_alone() {
+        let arp = (0..NUM_PRESETS).find(|&i| load_preset(i).params.iter().any(|&(id, v)| id == 1500 && v >= 0.5));
+        for (a, b) in [(0, NUM_PRESETS - 1), (NUM_PRESETS - 1, 0), (1, arp.unwrap_or(2))] {
+            let mut e = BassSynthEngine::new(SR);
+            e.apply_preset(a);
+            let notes = [(0u8, 2u8, 50u8, 0.9f32), (4, 1, 55, 0.5), (9, 3, 43, 0.7), (14, 2, 60, 1.0)];
+            for (k, &(st, len, pitch, vel)) in notes.iter().enumerate() {
+                e.set_param(1940 + k as u32, crate::clip::ClipNote::new(st, len, pitch, vel).pack());
+            }
+            for (id, v) in [(1929, 1.0), (1930, 24.0), (1931, 1.0), (1932, -5.0), (1933, 1.0), (1934, 2.0), (1935, 3.0), (1936, 2.0), (1937, 1.0), (1938, 1.0), (1939, 1.0)] {
+                e.set_param(id, v);
+            }
+            e.clip_params.swing = 0.3;
+            let before = clip_state(&e);
+            e.apply_preset(b);
+            assert_eq!(clip_state(&e), before, "preset {a} -> {b} changed the clip");
+        }
+    }
 
     fn render(idx: usize, note: u8, macro3: Option<f32>) -> Vec<f32> {
         let mut e = BassSynthEngine::new(SR);
@@ -1086,7 +1070,7 @@ mod tests {
         for (i, p) in FACTORY.iter().enumerate() {
             assert!(p.mods.iter().any(|m| m.src == S::Macro3 && (m.dest == F1 + CUT || m.dest == F2 + CUT)), "{} M3", p.name);
             assert!(p.mods.iter().any(|m| m.src == S::Macro4 && (m.dest == F1 + RES || m.dest == F2 + RES)), "{} M4", p.name);
-            assert!(p.clip.len() <= crate::clip::CLIP_NOTES, "{}", p.name);
+            assert!(!p.params.iter().any(|&(id, _)| (1929..2000).contains(&id)), "{} writes the clip", p.name);
             for &(id, v) in p.params {
                 assert!(!(2200..2300).contains(&id), "{} references pack content", p.name);
                 if (100..160).contains(&id) && (id - 100) % 20 == BANK {

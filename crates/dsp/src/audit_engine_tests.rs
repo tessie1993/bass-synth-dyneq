@@ -314,7 +314,7 @@ fn patch_round_trips_the_audit_params() {
 #[test]
 fn patches_without_the_audit_params_keep_their_old_response() {
     let eng = BassSynthEngine::new(SR);
-    let text: String = eng.export_patch().lines().filter(|l| !l.starts_with("24")).map(|l| format!("{l}\n")).collect();
+    let text: String = eng.export_patch().lines().filter(|l| !l.starts_with("24") && !l.starts_with("2305")).map(|l| format!("{l}\n")).collect();
     let mut other = init_engine();
     assert!(other.import_patch(&text));
     assert_eq!(other.get_param(2400), LEGACY_VELO_AMP);

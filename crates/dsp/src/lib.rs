@@ -414,11 +414,12 @@ impl BassSynthEngine {
         engine
     }
 
-    /// Factory preset: Init, then the preset's parameters, matrix slots, LFO graphs and clip notes.
+    /// Factory preset: Init of the sound (the clip is left as it is), then the preset's parameters, matrix slots and LFO graphs.
     pub fn apply_preset(&mut self, index: usize) {
         let idx = index % NUM_PRESETS;
         let p = load_preset(idx);
-        self.init_patch();
+        let clip_params = self.clip_params;
+        self.init_sound();
         for &(id, v) in p.params {
             self.set_param(id, v);
         }
@@ -430,9 +431,7 @@ impl BassSynthEngine {
             self.lfo_params[l].graph = LfoGraph::from_points(pts);
             self.lfo_params[l].graph_on = true;
         }
-        for (n, &(start, len, pitch, vel)) in self.clip.notes.iter_mut().zip(p.clip) {
-            *n = ClipNote::new(start, len, pitch, vel);
-        }
+        self.clip_params = clip_params;
         self.active_preset = idx;
     }
 
@@ -466,6 +465,14 @@ impl BassSynthEngine {
 
     /// Serum's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
     pub fn init_patch(&mut self) {
+        self.init_sound();
+        self.clip_params = ClipParams { enabled: false, ..ClipParams::default() };
+        self.clip.panic();
+        self.clip.clear_notes();
+    }
+
+    /// Init minus the clip: what a factory preset starts from.
+    fn init_sound(&mut self) {
         self.all_notes_off();
         for v in &mut self.voices {
             v.active = false;
@@ -507,9 +514,6 @@ impl BassSynthEngine {
         self.arp_params = ArpParams::default();
         self.arp_params.enabled = false;
         self.arp.clear();
-        self.clip_params = ClipParams { enabled: false, ..ClipParams::default() };
-        self.clip.panic();
-        self.clip.clear_notes();
         self.eq.params = Default::default();
         self.eq.reset_bands();
         self.eq.reset();
