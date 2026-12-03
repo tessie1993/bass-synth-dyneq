@@ -9,7 +9,7 @@ craft-libs
 Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option.
 
-craft-libs crates/audio-dsp (loudness meter)
+craft-libs crates/audio-dsp (loudness meter, biquads, IIR design, generators, recording sync, ducking analysis)
 craft-audio-dsp
 Copyright (c) 2026 The Craft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option.

@@ -24,6 +24,7 @@ pub mod osc;
 pub mod patch;
 pub mod presets;
 pub mod fxpack;
+pub mod craft;
 pub mod scfx;
 pub mod session;
 pub mod sidechain;
