@@ -34,6 +34,7 @@ import { mountRoll } from './ui-roll.js';
 import { mountDeviceChain } from './ui-devices.js';
 import { openBrowser } from './ui-browser.js';
 import { mountAutoLanes } from './ui-arr-auto.js';
+import { installScaleCtx, songScaleButton, midiToolsTransportItems, convertMenuItems, openGroovePool, openScalePicker } from './ui-miditools.js';
 
 const ARR_CURRENT = 'project-current.json';
 const ARR_INDEX = 'projects.json';
@@ -205,6 +206,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       if (snap) restoreSnap(snap);
       await syncFromEngine();
       toast((dir < 0 ? 'Undo: ' : 'Redo: ') + (H.names.get(k) || 'edit'));
+      reloadScale();
     } finally {
       H.busy = false;
       await histInfo();
@@ -318,13 +320,15 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     if (!root.isConnected || root.offsetParent === null) return;
     const top = root.getBoundingClientRect().top;
     const dock = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dock-h')) || 0;
-    const H = Math.max(320, window.innerHeight - Math.max(0, top) - dock);
+    const nav = document.querySelector('.nav-groups');
+    const navH = nav && getComputedStyle(nav).position === 'fixed' ? nav.offsetHeight : 0;
+    const H = Math.max(320, window.innerHeight - Math.max(0, top) - dock - navH);
     root.style.height = H + 'px';
     const tpH = tp.el.offsetHeight || 44;
     const barH = detail.bar.hidden ? 0 : detail.bar.offsetHeight || 44;
     const h = detail.height();
     let dh = ARR_DETAIL_BAR;
-    if (h === 'drag') dh = detail.dragPx();
+    if (detail.dragPx() > 0) dh = detail.dragPx();
     else if (h === 'half') dh = Math.round((H - tpH) * 0.5);
     else if (h === 'full') dh = H - tpH - barH;
     dh = Math.max(ARR_DETAIL_BAR, Math.min(H - tpH - barH, dh));
@@ -1191,6 +1195,8 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       { label: 'SAVE AS', fn: () => saveAs() },
       { label: 'OPEN', fn: () => openProjectSheet() },
       { label: 'SETTINGS', fn: () => window.dispatchEvent(new CustomEvent('app-settings-open')) },
+      { note: 'MIDI tools' },
+      ...midiToolsTransportItems(ctx),
     ]);
   }
 
@@ -1711,8 +1717,11 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
         await lib.addMidi(it.clip.name, { notes: it.clip.notes, length: it.clip.length });
         toast('“' + it.clip.name + '” saved to the library.');
       } } : null,
+      midi ? { label: 'GROOVE…', fn: () => openGroovePool(ctx, { clip: it.ecl }) } : null,
+      midi ? { label: 'KEY / SCALE…', fn: () => openScalePicker(ctx, { clip: it.ecl }) } : null,
       { label: 'REVERSE', fn: () => reverseItem(it) },
       !midi ? { label: 'WARP', fn: () => openClipDetail(it, 'full') } : null,
+      ...(!midi ? convertMenuItems(ctx, { placementId: it.pid }) : []),
     ]);
   }
   function colourSheet(items) {
@@ -1952,10 +1961,33 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       const t = trackOf(i);
       if (t) openSynthEditor(t);
     },
+    // Device chain hooks: the instrument editors and the synth pages bound to the track.
+    openInstEditor: (i, opts) => {
+      const t = trackOf(i);
+      return t ? openDevice(t, opts) : null;
+    },
+    openSynth: (i, o) => {
+      window.dispatchEvent(new CustomEvent('synth-editor-open', { detail: { track: i, name: (o && o.name) || '', target: o && o.target } }));
+      return true;
+    },
+    // Piano roll: the playing clip of the track while following.
+    onFollow: (pl) => {
+      const it = pl && P.items.find((x) => x.pid === (pl.id ?? pl.pid));
+      if (it && !isSel(it)) selectClip(it);
+    },
     undo: () => histStep(-1),
     redo: () => histStep(1),
     act,
   };
+  installScaleCtx(ctx);
+  const reloadScale = () => ctx.reloadScale && ctx.reloadScale();
+  {
+    const sb = songScaleButton(ctx);
+    if (sb) {
+      sb.classList.add('arr-tp-btn', 'arr-tp-scale');
+      tp.el.insertBefore(sb, tp.buttons.loop);
+    }
+  }
   function browse(category, target) {
     openBrowser(ctx, { category, target });
   }
@@ -2551,7 +2583,6 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     }
     if (R.on) pollRecord();
     draw();
-    if (roll && roll.refresh && A.isPlaying()) roll.refresh();
     if (R.on || A.isPlaying() || (st && st[0] >= 0.5)) raf = requestAnimationFrame(frame);
   }
   function kick() {
@@ -2641,6 +2672,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       restoring = false;
       await syncFromEngine();
       await histReset();
+      reloadScale();
     }
   }
   async function newProject() {

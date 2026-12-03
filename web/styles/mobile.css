@@ -503,3 +503,14 @@
 
 /* SONG page: the keyboard dock is shown only through the page's keyboard toggle. */
 .is-song-hidden { display: none !important; }
+
+/* DAW-first navigation: ARRANGE | MIX | BROWSE outside the synth editor; synth groups and preset arrows inside it. */
+.nav-group-btn.is-off-mode, .nav-group-btn[hidden] { display: none !important; }
+body[data-app-mode="daw"] .app-nav .synth-subtabs,
+body[data-app-mode="daw"] .hdr-pset { display: none !important; }
+.nav-back { color: var(--s2-cyan-bright, #2ba6e1) !important; }
+@media (min-width: 600px) {
+  body[data-app-mode] .nav-groups { display: flex; gap: 2px; }
+  .nav-groups .nav-group-btn { min-height: 40px; padding: 0 12px; background: transparent; color: #9fb0bb; border: 0; font: inherit; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; }
+  .nav-groups .nav-group-btn.is-active { color: #fff; }
+}
