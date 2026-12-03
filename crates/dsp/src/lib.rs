@@ -20,6 +20,7 @@ pub mod modulation;
 pub mod osc;
 pub mod patch;
 pub mod presets;
+pub mod scfx;
 pub mod session;
 pub mod sidechain;
 pub mod spectral;
