@@ -356,7 +356,8 @@ impl Session {
             self.playing = false;
             self.pending_release = true;
             self.stop_tick = self.current_tick();
-            self.stop_fade = (XFADE_S * self.sr as f64).max(1.0) as u32;
+            let audio = self.tracks.iter().any(|t| t.used && t.kind == TrackKind::Audio && !t.placements.is_empty());
+            self.stop_fade = if audio { (XFADE_S * self.sr as f64).max(1.0) as u32 } else { 0 };
         }
     }
 
