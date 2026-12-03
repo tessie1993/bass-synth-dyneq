@@ -23,6 +23,7 @@ export const PARAM_ID = Object.freeze({
   PORTA_SCALED: 1804,
   NOTE_FOLLOWS_PORTA: 1805,
   ENV_LEGATO_INV_BASE: 1806,
+  DISABLE_SMOOTHING: 1852,
   OSC_STACK_BASE: 1810,
   MOD_SLOT_OUTPUT_BASE: 1820,
   OSC_SAMPLE_BASE: 2200,
@@ -517,15 +518,15 @@ export const FILTER_TYPE_NAMES = Object.freeze([
   'Cmb +',
   'Cmb -',
   'Phaser',
-  'Formant-I',
+  'Formant (legacy)',
   'High 24',
   'Band 24',
   'Acid 18',
   'LBH',
-  'Ring Mod',
+  'Ring Mod (legacy)',
   'SampHold',
   'Resonator',
-  'Scream LP',
+  'Scream (legacy)',
   'MG Low 6',
   'MG Low 18',
   'Low 6',
@@ -590,6 +591,9 @@ export const FILTER_TYPE_NAMES = Object.freeze([
   'Exp MM',
   'Exp BPF',
   'Acid Ladder',
+  'Formant-I',
+  'Scream LP',
+  'Ring Mod',
 ]);
 
 export const STEAL_PRIORITY_NAMES = Object.freeze(['Newest', 'Oldest', 'Highest', 'Lowest', 'Velocity']);
@@ -829,7 +833,7 @@ export const FX2_DEFS = Object.freeze((() => {
     [110, 'Reverb Lo Cut', 0, 1, 0, '%', false, 'float'], [111, 'Reverb Hi Cut', 0, 1, 0, '%', false, 'float'], [112, 'Reverb Pre-Delay', 0, 250, 0, 'ms', false, 'float'],
     [116, 'FX EQ Low Type', 0, 2, 0, '', false, 'enum'], [117, 'FX EQ Low Q', 0.3, 8, 0.707, '', true, 'float'],
     [118, 'FX EQ High Type', 0, 2, 0, '', false, 'enum'], [119, 'FX EQ High Q', 0.3, 8, 0.707, '', true, 'float'],
-    [126, 'FX Filter Type', 0, 83, 0, '', false, 'enum'], [127, 'FX Filter Cutoff', 20, 20000, 1200, 'Hz', true, 'float'],
+    [126, 'FX Filter Type', 0, 86, 0, '', false, 'enum'], [127, 'FX Filter Cutoff', 20, 20000, 1200, 'Hz', true, 'float'],
     [128, 'FX Filter Res', 0, 1, 0.2, '%', false, 'float'], [129, 'FX Filter Drive', 0, 1, 0, '%', false, 'float'],
     [130, 'FX Filter Var', 0, 1, 0, '%', false, 'float'], [132, 'FX Filter Mix', 0, 1, 1, '%', false, 'float'],
     [136, 'Utility Invert L', 0, 1, 0, '', false, 'bool'], [137, 'Utility Invert R', 0, 1, 0, '', false, 'bool'],
@@ -1026,6 +1030,7 @@ export const PARAM_META = (function buildParamMeta() {
   def(1804, 'Porta Scaled', 0, 1, 0, 1, '', false, 'bool');
   def(1805, 'Note Source Follows Porta', 0, 1, 0, 1, '', false, 'bool');
   for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
+  def(1852, 'Disable Smoothing', 0, 1, 0, 1, '', false, 'bool');
   for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
   for (let s = 0; s < 32; s++) def(1820 + s, `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
   def(2400, 'Velocity > Amp', 0, 1, 0, 0.01, '%', false, 'float');
@@ -1148,7 +1153,7 @@ export const PARAM_META = (function buildParamMeta() {
     const b = 180 + f * 10;
     const lbl = `Filter ${f + 1}`;
     def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${lbl} Type`, 0, 83, 1, 1, '', false, 'enum');
+    def(b + 1, `${lbl} Type`, 0, 86, 1, 1, '', false, 'enum');
     def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
     def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
     def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
@@ -1673,6 +1678,7 @@ export function createKnob(container, opts) {
 
   let dragging = false;
   let startY = 0;
+  let startX = 0;
   let startNorm = 0;
   let lastTapTime = 0;
   let pressTimer = null;
@@ -1726,6 +1732,7 @@ export function createKnob(container, opts) {
     lastTapTime = now;
     dragging = true;
     startY = e.clientY;
+    startX = e.clientX;
     startNorm = valToNorm(currentVal);
     try {
       dialWrap.setPointerCapture(e.pointerId);
@@ -1740,7 +1747,7 @@ export function createKnob(container, opts) {
     if (!dragging) return;
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
-    const dy = startY - e.clientY;
+    const dy = startY - e.clientY + (e.clientX - startX);
     if (Math.abs(dy) > 6) {
       pressMoved = true;
       clearPress();

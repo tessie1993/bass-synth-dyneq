@@ -3,7 +3,7 @@
 
 import { PARAM_ID, createKnob } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
-import { openSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
+import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
 export function mountKeyboardBar(container, engine) {
   if (!container) throw new Error('mountKeyboardBar requires a container element');
@@ -77,6 +77,7 @@ export function mountKeyboardBar(container, engine) {
   const openSeq = (mode) => {
     const app = window.__BASS_SYNTH_APP__;
     if (!app || !app.synthUi) return;
+    closeActiveSheet();
     app.synthUi.setSubTab('seq');
     if (app.synthUi.seqUi) app.synthUi.seqUi.showMode(mode);
   };
@@ -336,10 +337,8 @@ export function mountKeyboardBar(container, engine) {
   const tbArp = mkBtn('kb-tb-btn kb-tb-arp', 'ARP', 'Arpeggiator on');
   const tbBpmGrp = document.createElement('div');
   tbBpmGrp.className = 'kb-tb-bpmgrp';
-  const tbBpmDec = mkBtn('kb-tb-btn kb-tb-step', '\u2212', 'Tempo down');
   const tbBpm = mkBtn('kb-tb-btn kb-tb-bpm', '', 'Tempo');
-  const tbBpmInc = mkBtn('kb-tb-btn kb-tb-step', '+', 'Tempo up');
-  tbBpmGrp.append(tbBpmDec, tbBpm, tbBpmInc);
+  tbBpmGrp.append(tbBpm);
   const tbGear = mkBtn('kb-tb-btn kb-tb-gear', '⚙', 'Keyboard settings');
   dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbPlay, tbArp, tbBpmGrp, tbGear);
   root.insertBefore(dockBar, playArea);
@@ -362,6 +361,7 @@ export function mountKeyboardBar(container, engine) {
     if (state !== dockState || persist) releaseHeldKeys();
     dockState = state;
     root.dataset.kbState = state;
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     const label = `Keyboard ${DOCK_LABEL[state]}. Tap to change size`;
     dockHandle.setAttribute('aria-label', label);
     dockHandle.title = label;
@@ -418,8 +418,6 @@ export function mountKeyboardBar(container, engine) {
       }
     });
   };
-  holdRepeat(tbBpmDec, () => setBpm(Math.round(bpmNow()) - 1));
-  holdRepeat(tbBpmInc, () => setBpm(Math.round(bpmNow()) + 1));
 
   let tempoSync = null;
   tbBpm.addEventListener('click', () => {

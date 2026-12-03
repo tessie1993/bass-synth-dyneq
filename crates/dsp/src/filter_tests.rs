@@ -123,7 +123,7 @@ pub(crate) fn run_sine(p: &SynthFilterParams, sr: f32, freq: f32, amp: f32, n: u
 #[test]
 fn ring_mod_outputs_sum_and_difference_without_the_input() {
     for res in [0.0, 0.5] {
-        let y = run_sine(&params(SynthFilterType::RingMod, 1000.0, res, 0.0), 48_000.0, 300.0, 0.1, 48_000);
+        let y = run_sine(&params(SynthFilterType::RingModI, 1000.0, res, 0.0), 48_000.0, 300.0, 0.1, 48_000);
         let (dry, lo, hi) = (tone_db(&y, 300.0, 48_000.0, 0.1), tone_db(&y, 700.0, 48_000.0, 0.1), tone_db(&y, 1300.0, 48_000.0, 0.1));
         assert!(dry < -40.0, "res {res}: input leaks at {dry:.1} dB");
         assert!((lo - hi).abs() < 1.0 && lo > -9.0, "res {res}: sidebands {lo:.1} / {hi:.1} dB");
@@ -153,8 +153,8 @@ pub(crate) fn fingerprint(kind: u8) -> (f32, f32) {
     (a as f32, b as f32)
 }
 
-// Rendered by the engine before the type list grew. Formant-I (11) gained FORMNT (neutral at the old default
-// 0.2, the fingerprint uses 0.4); Ring Mod (16) and Peak 24 (27) were reworked on purpose.
+// Rendered by the engine before the type list grew. Peak 24 (27) was fixed on purpose: it stacked two full
+// peak boosts (up to +55 dB at the top resonance).
 const LEGACY_FINGERPRINTS: [(f32, f32); 28] = [
     (1200.6219, -376.0188),
     (999.8784, -247.0169),
@@ -189,7 +189,7 @@ const LEGACY_FINGERPRINTS: [(f32, f32); 28] = [
 #[test]
 fn legacy_types_render_as_before() {
     for (k, &(a0, b0)) in LEGACY_FINGERPRINTS.iter().enumerate() {
-        if k == 11 || k == 16 || k == 27 {
+        if k == 27 {
             continue;
         }
         let (a, b) = fingerprint(k as u8);
@@ -399,14 +399,13 @@ fn french_german_and_add_bass_low_passes() {
 #[test]
 fn formants_shift_with_formnt() {
     let grid = log_grid(150.0, 6000.0, 24.0);
-    for k in [T::Formant, T::Formant2, T::Formant3] {
+    for k in [T::FormantI, T::Formant2, T::Formant3] {
         let first_peak = |var: f32| {
             let m = db(k, 800.0, 0.6, var, &grid);
             let i = (1..m.len() - 1).find(|&i| m[i] > m[i - 1] && m[i] > m[i + 1]).unwrap();
             grid[i]
         };
-        let centre = if k == T::Formant { 0.2 } else { 0.5 };
-        let (a, b) = (first_peak(centre), first_peak(1.0));
+        let (a, b) = (first_peak(0.5), first_peak(1.0));
         assert!((b / a - 2.0).abs() < 0.25, "{k:?}: first formant {a} -> {b}");
     }
 }
@@ -436,7 +435,7 @@ fn dist_combs_put_a_comb_in_the_feedback() {
 
 #[test]
 fn scream_needs_drive_above_half() {
-    for k in [T::Scream, T::ScreamBp] {
+    for k in [T::ScreamLp, T::ScreamBp] {
         let level = |drive: f32| {
             let p = SynthFilterParams { drive, ..params(k, 800.0, 0.5, 0.5) };
             let y = run_sine(&p, SR, 110.0, 0.02, 24_000);
