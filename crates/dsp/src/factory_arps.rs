@@ -352,4 +352,71 @@ mod tests {
             assert!((0..ARP_COUNT).filter(|&i| factory_arp(i).unwrap().category == c).count() >= 9, "{c}");
         }
     }
+
+    fn engine_with(i: usize) -> BassSynthEngine {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.init_patch();
+        assert!(e.load_factory_arp(i));
+        e
+    }
+
+    #[test]
+    fn every_preset_loads_and_plays_a_held_chord() {
+        for i in 0..ARP_COUNT {
+            let a = factory_arp(i).unwrap();
+            let e = engine_with(i);
+            assert!(e.arp_params.enabled);
+            for (id, v) in arp_pairs(&a.params) {
+                assert_eq!(e.get_param(id), v, "{}: param {id}", a.name);
+            }
+            assert_eq!(e.arp_params.lane, a.params.lane);
+            let p = e.arp_params;
+            let mut arp = arp::Arp::default();
+            for n in [48, 51, 55] {
+                arp.key_down(n, 0.9, &p);
+            }
+            let (mut rng, mut out, mut ons) = (crate::math::Rng::new(3), arp::ArpOut::default(), 0);
+            for _ in 0..48_000 * 8 {
+                arp.tick(&p, 120.0, 48_000.0, None, &mut rng, &mut out);
+                ons += out.n_on;
+            }
+            assert!(ons >= 4, "{}: {ons} notes in four bars", a.name);
+        }
+    }
+
+    #[test]
+    fn preset_timing_is_independent_of_the_block_size() {
+        let render = |i: usize, block: usize| -> Vec<f32> {
+            let mut e = engine_with(i);
+            for n in [48, 51, 55] {
+                e.note_on(n, 0.9);
+            }
+            let (mut l, mut r) = (vec![0.0; block], vec![0.0; block]);
+            let mut out = Vec::new();
+            while out.len() < 30_000 {
+                e.process_block(&mut l, &mut r);
+                out.extend_from_slice(&l);
+            }
+            out
+        };
+        for i in 0..ARP_COUNT {
+            let a = render(i, 32);
+            let b = render(i, 128);
+            assert!(a.iter().any(|x| x.abs() > 1e-3), "{}: silent", factory_arp(i).unwrap().name);
+            let first = a.iter().zip(&b).position(|(x, y)| x != y);
+            assert_eq!(first, None, "{}: 32 vs 128 frame blocks", factory_arp(i).unwrap().name);
+        }
+    }
+
+    #[test]
+    fn lane_survives_a_patch_round_trip_and_old_patches_clear_it() {
+        let e = engine_with(42);
+        let text = e.export_patch();
+        let mut f = BassSynthEngine::new(48_000.0);
+        assert!(f.import_patch(&text));
+        assert_eq!(f.arp_params.lane, factory_arp(42).unwrap().params.lane);
+        let old: String = text.lines().filter(|l| !l.starts_with("35")).collect::<Vec<_>>().join("\n");
+        assert!(f.import_patch(&old));
+        assert_eq!(f.arp_params.lane, ArpLane::default());
+    }
 }

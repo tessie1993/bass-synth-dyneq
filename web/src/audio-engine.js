@@ -1037,6 +1037,83 @@ export class BassSynthAudioEngine {
     this._emit('refresh');
   }
 
+  // Factory FX rack (kind 0) and filter (kind 1) presets, listed and applied by the engine.
+  listFactoryPresets(kind) {
+    const ex = this._shadowExports;
+    const pre = kind === 1 ? 'engine_filter_preset_' : 'engine_fx_preset_';
+    if (!ex || !this._shadowPtr || typeof ex[pre + 'count'] !== 'function') return [];
+    const out = [];
+    const n = ex[pre + 'count']();
+    for (let i = 0; i < n; i++) {
+      const len = ex[pre + 'info'](this._shadowPtr, i);
+      const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this._shadowPtr), len).slice());
+      const [name, category] = text.split('\n');
+      out.push({ index: i, name, category });
+    }
+    return out;
+  }
+
+  applyFactoryPreset(kind, index, arg = 0) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr) return;
+    this.pushUndo();
+    const lockedValues = {};
+    this._locks.forEach((id) => {
+      lockedValues[id] = this.getParam(id);
+    });
+    if (kind === 1) ex.engine_filter_preset_apply(this._shadowPtr, index >>> 0, arg >>> 0);
+    else ex.engine_fx_preset_apply(this._shadowPtr, index >>> 0);
+    this._syncParamsFromShadow();
+    this._locks.forEach((id) => {
+      ex.engine_set_param(this._shadowPtr, id, lockedValues[id]);
+      this._params[id] = lockedValues[id];
+    });
+    this._refreshShadowTelemetry();
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'fxFilterPreset', kind, index, arg });
+      if (this._locks.size > 0) {
+        const lockPairs = [];
+        this._locks.forEach((id) => lockPairs.push(id, lockedValues[id]));
+        this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: lockPairs });
+      }
+    }
+    this._emit('refresh');
+  }
+
+  factoryList(kind) {
+    const ex = this._shadowExports;
+    const pre = kind === 'arp' ? 'engine_factory_arp_' : 'engine_factory_clip_';
+    if (!ex || !this._shadowPtr || typeof ex[pre + 'count'] !== 'function') return [];
+    const out = [];
+    const n = ex[pre + 'count']();
+    for (let i = 0; i < n; i++) {
+      const len = ex[pre + 'info'](this._shadowPtr, i);
+      const f = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this._shadowPtr), len).slice()).split('\n');
+      out.push(kind === 'arp'
+        ? { index: i, name: f[0], category: f[1], info: f[2] || '' }
+        : { index: i, name: f[0], category: f[1], key: f[2] || '', len16: Number(f[3]) || 16, bpm: f[4] || '', notes: Number(f[5]) || 0 });
+    }
+    return out;
+  }
+
+  loadFactory(kind, index, transpose = 0) {
+    const ex = this._shadowExports;
+    const fn = kind === 'arp' ? 'engine_factory_arp_load' : 'engine_factory_clip_load';
+    if (!ex || !this._shadowPtr || typeof ex[fn] !== 'function') return false;
+    this.pushUndo();
+    const idx = Number(index) >>> 0;
+    const tr = Number(transpose) | 0;
+    const ok = kind === 'arp' ? ex[fn](this._shadowPtr, idx) : ex[fn](this._shadowPtr, idx, tr);
+    if (!ok) return false;
+    this._syncParamsFromShadow();
+    this._refreshShadowTelemetry();
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'factoryLoad', kind: kind === 'arp' ? 'arp' : 'clip', index: idx, transpose: tr });
+    }
+    this._emit('refresh');
+    return true;
+  }
+
   getTelemetry() {
     return this._telemetry;
   }
@@ -1090,6 +1167,35 @@ export class BassSynthAudioEngine {
     const heap = this._bindShadowHeap();
     if (!ptr || !heap) return null;
     return heap.slice(ptr >>> 2, (ptr >>> 2) + 256);
+  }
+
+  // Clip MIDI tool computed by the engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
+  runMidiTool(tool, notes, opt) {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.miditool_run !== 'function') return null;
+    const ptr = ex.miditool_buf_ptr() >>> 2;
+    let heap = this._bindShadowHeap();
+    const n = Math.min(256, notes.length);
+    const params = opt.params || [];
+    for (let i = 0; i < 16; i++) heap[ptr + i] = Number.isFinite(params[i]) ? params[i] : 0;
+    for (let i = 0; i < n; i++) {
+      const q = notes[i];
+      heap.set([q.s, q.l, q.p, q.v, q.sel ? 1 : 0], ptr + 16 + 5 * i);
+    }
+    const count = ex.miditool_run(tool, n, opt.clipLen, opt.root, opt.scale, opt.seed >>> 0, opt.maxNotes);
+    heap = this._bindShadowHeap();
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      const o = ptr + 16 + 5 * i;
+      out.push({ s: heap[o], l: heap[o + 1], p: heap[o + 2], v: heap[o + 3], sel: heap[o + 4] >= 0.5 });
+    }
+    return out;
+  }
+
+  inScale(root, scale, pitch) {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.miditool_in_scale !== 'function') return true;
+    return ex.miditool_in_scale(root, scale, pitch) === 1;
   }
 
   // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes

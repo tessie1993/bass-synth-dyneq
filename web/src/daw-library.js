@@ -1,0 +1,358 @@
+// Library of samples, MIDI clips and sampler kits: factory packs plus user items kept on the device.
+import { parseWav } from './content-packs.js';
+import { openSheet } from './ui-shell.js';
+import { readJson, writeJson, writePcm, readPcm, removeFile } from './daw-store.js';
+import { uploadSample, previewPcm, stopPreview, decodeAudioFile, parseMidi, PPQN } from './daw-core.js';
+
+const INDEX = 'library.json';
+const SAMPLE_PACKS = ['vcsl-percussion', 'sub-808', 'bass-hits', 'noise-texture', 'loops'];
+
+const pad = (ids) => ids.map((id) => (id ? { ref: 'pack:' + id } : null));
+export const FACTORY_KITS = [
+  { id: 'kit:acoustic', name: 'Acoustic Kit', pads: pad([8001, 8004, 8008, 8011, 8012, 8013, 8024, 8025, 8007, 8010, 8014, 8016, 8017, 8019, 8020, 8002]), choke: { 3: 1, 4: 1, 5: 1 } },
+  { id: 'kit:808', name: '808 Kit', pads: pad([5014, 8005, 8009, 8011, 8012, 5001, 5002, 5003, 5015, 5016, 5017, 7004, 8014, 8016, 5012, 5004]), choke: { 3: 1, 4: 1 } },
+  { id: 'kit:hand', name: 'Hand Percussion', pads: pad([8021, 8022, 8023, 8026, 8027, 8028, 8029, 8030, 8031, 8018, 8019, 8020, 8016, 8017, 8014, 8015]) },
+  { id: 'kit:bass', name: 'Bass Hits', pads: pad([6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6013, 6014, 6015, 5013]) },
+  { id: 'kit:fx', name: 'Noise & FX', pads: pad([7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008, 7009, 7010, 7011, 5012, 8007, 8010, 8013, 5015]) },
+  { id: 'kit:tonal', name: 'Tonal Perc', pads: pad([8032, 8033, 8034, 8035, 8036, 8037, 8038, 8039, 8040, 8024, 8025, 8021, 8026, 8028, 8031, 5008]) },
+];
+
+export function createDawLibrary(engine) {
+  const base = new URL('packs/', document.baseURI).href;
+  let packsPromise = null;
+  let userPromise = null;
+  const pcmCache = new Map();
+  const poolCache = new Map();
+  const listeners = new Set();
+  const notify = () => listeners.forEach((fn) => fn());
+
+  function packs() {
+    if (!packsPromise) {
+      packsPromise = fetch(base + 'index.json')
+        .then((r) => r.json())
+        .then((index) =>
+          Promise.all(
+            index.packs
+              .filter((p) => SAMPLE_PACKS.includes(p.slug))
+              .map((p) =>
+                fetch(base + p.manifest)
+                  .then((r) => r.json())
+                  .catch(() => null)
+              )
+          )
+        )
+        .then((ms) => ms.filter(Boolean))
+        .catch(() => {
+          packsPromise = null;
+          return [];
+        });
+    }
+    return packsPromise;
+  }
+
+  async function factorySamples() {
+    const out = [];
+    (await packs()).forEach((m) =>
+      m.items.forEach((it) =>
+        out.push({
+          ref: 'pack:' + it.id,
+          type: 'sample',
+          factory: true,
+          name: it.name,
+          tags: [m.name, it.category].filter(Boolean),
+          seconds: it.length / it.sampleRate,
+          bpm: it.bpm || 0,
+          root: it.root,
+          loop: !!it.loop,
+          file: m.slug + '/' + it.file,
+        })
+      )
+    );
+    return out;
+  }
+
+  function userIndex() {
+    if (!userPromise) userPromise = readJson(INDEX, []).then((v) => (Array.isArray(v) ? v : []));
+    return userPromise;
+  }
+
+  async function saveIndex() {
+    await writeJson(INDEX, await userIndex());
+    notify();
+  }
+
+  async function list(type) {
+    const user = (await userIndex()).filter((x) => x.type === type).map((x) => ({ ...x, ref: 'user:' + x.id }));
+    if (type === 'sample') return user.concat(await factorySamples());
+    if (type === 'kit') return user.concat(FACTORY_KITS.map((k) => ({ ...k, ref: k.id, type: 'kit', factory: true, tags: ['Factory'] })));
+    return user;
+  }
+
+  async function find(ref) {
+    if (ref.startsWith('pack:')) return (await factorySamples()).find((x) => x.ref === ref) || null;
+    if (ref.startsWith('kit:')) return FACTORY_KITS.find((k) => k.id === ref) || null;
+    const id = ref.replace(/^user:/, '');
+    const it = (await userIndex()).find((x) => x.id === id);
+    return it ? { ...it, ref } : null;
+  }
+
+  // PCM of a sample ref: { chans, rate }
+  async function loadSample(ref) {
+    if (pcmCache.has(ref)) return pcmCache.get(ref);
+    const p = (async () => {
+      if (ref.startsWith('pack:')) {
+        const it = await find(ref);
+        if (!it) throw new Error('Missing pack sample');
+        const a = parseWav(await (await fetch(base + it.file)).arrayBuffer());
+        return { chans: [a.pcm], rate: a.sampleRate };
+      }
+      const pcm = await readPcm('s-' + ref.replace(/^user:/, '') + '.pcm');
+      if (!pcm) throw new Error('Missing sample');
+      return pcm;
+    })();
+    pcmCache.set(ref, p);
+    p.catch(() => pcmCache.delete(ref));
+    return p;
+  }
+
+  // Engine pool id of a sample ref (uploaded once).
+  function poolId(ref) {
+    if (!poolCache.has(ref)) {
+      const p = loadSample(ref).then((s) => uploadSample(engine, s.chans, s.rate));
+      poolCache.set(ref, p);
+      p.catch(() => poolCache.delete(ref));
+    }
+    return poolCache.get(ref);
+  }
+
+  async function loadMidi(ref) {
+    const it = await readJson('m-' + ref.replace(/^user:/, '') + '.json');
+    return it && Array.isArray(it.notes) ? it : null;
+  }
+
+  const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+  async function addSample(name, chans, rate, extra = {}) {
+    const id = newId();
+    await writePcm('s-' + id + '.pcm', chans, rate);
+    const rec = { id, type: 'sample', name, tags: extra.tags || ['User'], seconds: chans[0].length / rate, bpm: extra.bpm || 0, created: Date.now() };
+    (await userIndex()).unshift(rec);
+    pcmCache.set('user:' + id, Promise.resolve({ chans, rate }));
+    await saveIndex();
+    return 'user:' + id;
+  }
+
+  async function addMidi(name, clip, extra = {}) {
+    const id = newId();
+    await writeJson('m-' + id + '.json', { notes: clip.notes, length: clip.length });
+    const rec = { id, type: 'midi', name, tags: extra.tags || ['User'], bars: clip.length / (PPQN * 4), notes: clip.notes.length, created: Date.now() };
+    (await userIndex()).unshift(rec);
+    await saveIndex();
+    return 'user:' + id;
+  }
+
+  async function addKit(name, pads) {
+    const id = newId();
+    (await userIndex()).unshift({ id, type: 'kit', name, tags: ['User'], pads, created: Date.now() });
+    await saveIndex();
+    return 'user:' + id;
+  }
+
+  async function update(ref, patch) {
+    const it = (await userIndex()).find((x) => 'user:' + x.id === ref);
+    if (!it) return;
+    Object.assign(it, patch);
+    await saveIndex();
+  }
+
+  async function remove(ref) {
+    const idx = await userIndex();
+    const i = idx.findIndex((x) => 'user:' + x.id === ref);
+    if (i < 0) return;
+    const [it] = idx.splice(i, 1);
+    await removeFile((it.type === 'sample' ? 's-' + it.id + '.pcm' : 'm-' + it.id + '.json'));
+    pcmCache.delete(ref);
+    await saveIndex();
+  }
+
+  async function importFile(file) {
+    const bytes = await file.arrayBuffer();
+    const name = file.name.replace(/\.[^.]+$/, '');
+    if (/\.midi?$/i.test(file.name)) return { type: 'midi', ref: await addMidi(name, parseMidi(bytes)) };
+    const a = await decodeAudioFile(engine, bytes);
+    return { type: 'sample', ref: await addSample(name, a.chans, a.rate) };
+  }
+
+  async function audition(ref) {
+    const s = await loadSample(ref);
+    const max = Math.round(s.rate * 8);
+    const chans = s.chans.map((c) => (c.length > max ? c.subarray(0, max) : c));
+    return previewPcm(engine, chans, s.rate);
+  }
+
+  return {
+    list,
+    find,
+    loadSample,
+    loadMidi,
+    poolId,
+    addSample,
+    addMidi,
+    addKit,
+    update,
+    remove,
+    importFile,
+    audition,
+    stopAudition: () => stopPreview(engine),
+    onChange(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+  };
+}
+
+// The library sheet. `pick(item)` is called with the chosen item; `tab` is 'sample' | 'midi' | 'kit'.
+export function openLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pick, only } = {}) {
+  const root = document.createElement('div');
+  root.className = 'dl-root';
+  const tabs = document.createElement('div');
+  tabs.className = 'dl-tabs';
+  const tools = document.createElement('div');
+  tools.className = 'dl-tools';
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'dl-search';
+  search.placeholder = 'Search name or tag';
+  search.setAttribute('aria-label', 'Search the library');
+  const importBtn = document.createElement('button');
+  importBtn.type = 'button';
+  importBtn.className = 'dl-btn dl-import';
+  importBtn.textContent = 'IMPORT';
+  const file = document.createElement('input');
+  file.type = 'file';
+  file.accept = 'audio/*,.wav,.mp3,.mid,.midi';
+  file.multiple = true;
+  file.hidden = true;
+  tools.append(search, importBtn, file);
+  const listEl = document.createElement('div');
+  listEl.className = 'dl-list';
+  const status = document.createElement('div');
+  status.className = 'dl-status';
+  root.append(tabs, tools, listEl, status);
+
+  let cur = tab;
+  const TABS = [
+    ['sample', 'SAMPLES'],
+    ['midi', 'MIDI CLIPS'],
+    ['kit', 'KITS'],
+  ].filter(([id]) => !only || only.includes(id));
+  const tabBtns = {};
+  TABS.forEach(([id, label]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'dl-tab';
+    b.dataset.tab = id;
+    b.textContent = label;
+    b.addEventListener('click', () => {
+      cur = id;
+      render();
+    });
+    tabs.appendChild(b);
+    tabBtns[id] = b;
+  });
+
+  const btn = (label, cls, fn, aria) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'dl-btn ' + cls;
+    b.textContent = label;
+    if (aria) b.setAttribute('aria-label', aria);
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      fn();
+    });
+    return b;
+  };
+
+  let token = 0;
+  async function render() {
+    const my = ++token;
+    Object.keys(tabBtns).forEach((k) => tabBtns[k].classList.toggle('is-active', k === cur));
+    listEl.textContent = 'Loading…';
+    const items = await lib.list(cur);
+    if (my !== token) return;
+    const q = search.value.trim().toLowerCase();
+    const shown = items.filter((it) => !q || it.name.toLowerCase().includes(q) || (it.tags || []).some((t) => t.toLowerCase().includes(q)));
+    listEl.innerHTML = '';
+    if (!shown.length) {
+      const e = document.createElement('div');
+      e.className = 'dl-empty';
+      e.textContent = cur === 'midi' ? 'No MIDI clips yet: import a .mid file or save the piano roll clip.' : 'Nothing here yet.';
+      listEl.appendChild(e);
+    }
+    shown.slice(0, 400).forEach((it) => {
+      const row = document.createElement('div');
+      row.className = 'dl-row';
+      row.dataset.ref = it.ref;
+      const txt = document.createElement('div');
+      txt.className = 'dl-row-text';
+      const nm = document.createElement('div');
+      nm.className = 'dl-row-name';
+      nm.textContent = it.name;
+      const meta = document.createElement('div');
+      meta.className = 'dl-row-meta';
+      const bits = [...(it.tags || [])];
+      if (it.seconds) bits.push(it.seconds.toFixed(2) + ' s');
+      if (it.bpm) bits.push(it.bpm + ' BPM');
+      if (it.bars) bits.push(it.bars + ' bars');
+      meta.textContent = bits.join(' · ');
+      txt.append(nm, meta);
+      row.appendChild(txt);
+      if (it.type === 'sample') row.appendChild(btn('▶', 'dl-play', () => lib.audition(it.ref).catch((e) => (status.textContent = String(e.message || e))), 'Audition ' + it.name));
+      if (!it.factory) {
+        row.appendChild(
+          btn('⋯', 'dl-more', async () => {
+            const act = window.prompt(`${it.name}\nType a new name, "#tag1 tag2" to set tags, or "delete".`, it.name);
+            if (act == null) return;
+            const v = act.trim();
+            if (v.toLowerCase() === 'delete') await lib.remove(it.ref);
+            else if (v.startsWith('#')) await lib.update(it.ref, { tags: v.slice(1).split(/[\s,]+/).filter(Boolean) });
+            else if (v) await lib.update(it.ref, { name: v });
+            render();
+          }, 'Rename, tag or delete ' + it.name)
+        );
+      }
+      if (pick) {
+        row.appendChild(
+          btn(pickLabel, 'dl-pick', () => {
+            handle.close();
+            pick(it);
+          })
+        );
+      }
+      listEl.appendChild(row);
+    });
+  }
+
+  importBtn.addEventListener('click', () => file.click());
+  file.addEventListener('change', async () => {
+    const files = [...file.files];
+    file.value = '';
+    for (const f of files) {
+      status.textContent = 'Importing ' + f.name + '…';
+      try {
+        const r = await lib.importFile(f);
+        cur = r.type;
+        status.textContent = f.name + ' saved to the library.';
+      } catch (e) {
+        status.textContent = 'Could not import ' + f.name + ': ' + (e && e.message ? e.message : e);
+      }
+    }
+    render();
+  });
+  search.addEventListener('input', render);
+
+  const handle = openSheet({ title: 'LIBRARY', content: root, onClose: () => lib.stopAudition() });
+  render();
+  return handle;
+}

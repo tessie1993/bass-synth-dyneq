@@ -335,6 +335,86 @@ pub unsafe extern "C" fn engine_import_patch(ptr: *mut WasmHost, len: usize) -> 
     ok as u32
 }
 
+#[no_mangle]
+pub extern "C" fn engine_factory_clip_count() -> usize {
+    bass_synth_dsp::factory_clips::CLIP_COUNT
+}
+
+/// Writes "name\ncategory\nkey scale\nlength\nbpm range\nnote count" into the text buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_clip_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let text = bass_synth_dsp::factory_clips::clip_info(index as usize).unwrap_or_default();
+    write_text(&mut *ptr, &text)
+}
+
+/// Loads factory clip `index` into the current clip slot, transposed by `transpose` semitones. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_clip_load(ptr: *mut WasmHost, index: u32, transpose: i32) -> u32 {
+    let host = &mut *ptr;
+    let ok = host.engine.load_factory_clip(index as usize, transpose);
+    host.engine.write_telemetry(&mut host.telemetry);
+    ok as u32
+}
+
+#[no_mangle]
+pub extern "C" fn engine_factory_arp_count() -> usize {
+    bass_synth_dsp::factory_arps::ARP_COUNT
+}
+
+/// Writes "name\ncategory\nsummary" into the text buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_arp_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let text = bass_synth_dsp::factory_arps::arp_info(index as usize).unwrap_or_default();
+    write_text(&mut *ptr, &text)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_factory_arp_load(ptr: *mut WasmHost, index: u32) -> u32 {
+    let host = &mut *ptr;
+    let ok = host.engine.load_factory_arp(index as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
+    ok as u32
+}
+
+// ---- clip MIDI tools: params at [0, 16), then notes as (start, len, pitch, vel, selected) quintuples ----
+const MT_PARAMS: usize = 16;
+const MT_MAX_NOTES: usize = 256;
+static mut MT_BUF: [f32; MT_PARAMS + 5 * MT_MAX_NOTES] = [0.0; MT_PARAMS + 5 * MT_MAX_NOTES];
+
+#[no_mangle]
+pub extern "C" fn miditool_buf_ptr() -> *mut f32 {
+    core::ptr::addr_of_mut!(MT_BUF) as *mut f32
+}
+
+/// Runs tool `tool` over `n` notes in the buffer and writes the result back; returns the note count.
+#[no_mangle]
+pub unsafe extern "C" fn miditool_run(tool: u32, n: u32, clip_len: u32, root: u32, scale: u32, seed: u32, max_notes: u32) -> u32 {
+    use bass_synth_dsp::miditools::{run, MtCtx, MtNote};
+    let buf = &mut *core::ptr::addr_of_mut!(MT_BUF);
+    let n = (n as usize).min(MT_MAX_NOTES);
+    let notes: Vec<MtNote> = (0..n)
+        .map(|i| {
+            let q = &buf[MT_PARAMS + 5 * i..MT_PARAMS + 5 * i + 5];
+            MtNote { start: q[0] as i32, len: q[1] as i32, pitch: q[2] as i32, vel: q[3] as i32, sel: q[4] >= 0.5 }
+        })
+        .collect();
+    let params: [f32; MT_PARAMS] = buf[..MT_PARAMS].try_into().unwrap_or([0.0; MT_PARAMS]);
+    let ctx = MtCtx { clip_len: clip_len as i32, root: (root % 12) as i32, scale: scale as usize, seed, max_notes: (max_notes as usize).min(MT_MAX_NOTES) };
+    let out = run(tool, &ctx, &params, &notes);
+    for (i, m) in out.iter().enumerate().take(MT_MAX_NOTES) {
+        let q = &mut buf[MT_PARAMS + 5 * i..MT_PARAMS + 5 * i + 5];
+        q.copy_from_slice(&[m.start as f32, m.len as f32, m.pitch as f32, m.vel as f32, m.sel as u32 as f32]);
+    }
+    out.len().min(MT_MAX_NOTES) as u32
+}
+
+/// 1 when `pitch` belongs to scale `scale` in key `root`.
+#[no_mangle]
+pub extern "C" fn miditool_in_scale(root: u32, scale: u32, pitch: u32) -> u32 {
+    let ctx = bass_synth_dsp::miditools::MtCtx { clip_len: 1, root: (root % 12) as i32, scale: scale as usize, seed: 0, max_notes: 0 };
+    bass_synth_dsp::miditools::in_scale(&ctx, pitch as i32) as u32
+}
+
 // ---- session: tracks, clips, arrangement, sampler, transport ----
 // Bulk data (PCM, notes, warp markers) travels through the ext PCM buffer (`engine_ext_pcm_ptr`).
 
@@ -378,18 +458,23 @@ pub unsafe extern "C" fn session_track_remove(ptr: *mut WasmHost, track: u32) ->
     (*ptr).engine.session.remove_track(track as usize) as u32
 }
 
-/// field 0 gain (linear), 1 pan (-1..1), 2 mute, 3 solo.
+/// Track 0..7, or 8 / 9 for the send A / B returns. field 0 gain (linear), 1 pan (-1..1), 2 mute,
+/// 3 solo, 4 send A level, 5 send B level (linear 0..4), 6 send A pre-fader, 7 send B pre-fader.
 #[no_mangle]
 pub unsafe extern "C" fn session_strip_set(ptr: *mut WasmHost, track: u32, field: u32, val: f32) -> u32 {
-    let Some(t) = (*ptr).engine.session.track_mut(track as usize) else { return 0 };
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(1, track * 16 + field);
+    let Some(st) = s.strip_mut(track as usize) else { return 0 };
     if !val.is_finite() {
         return 0;
     }
     match field {
-        0 => t.strip.gain = val.clamp(0.0, 4.0),
-        1 => t.strip.pan = val.clamp(-1.0, 1.0),
-        2 => t.strip.mute = val >= 0.5,
-        3 => t.strip.solo = val >= 0.5,
+        0 => st.gain = val.clamp(0.0, 4.0),
+        1 => st.pan = val.clamp(-1.0, 1.0),
+        2 => st.mute = val >= 0.5,
+        3 => st.solo = val >= 0.5,
+        4 | 5 => st.send[field as usize - 4] = val.clamp(0.0, 4.0),
+        6 | 7 => st.send_pre[field as usize - 6] = val >= 0.5,
         _ => return 0,
     }
     1
@@ -397,13 +482,47 @@ pub unsafe extern "C" fn session_strip_set(ptr: *mut WasmHost, track: u32, field
 
 #[no_mangle]
 pub unsafe extern "C" fn session_strip_get(ptr: *mut WasmHost, track: u32, field: u32) -> f32 {
-    let Some(t) = (*ptr).engine.session.track_mut(track as usize) else { return 0.0 };
+    let Some(st) = (*ptr).engine.session.strip_mut(track as usize) else { return 0.0 };
     match field {
-        0 => t.strip.gain,
-        1 => t.strip.pan,
-        2 => t.strip.mute as u8 as f32,
-        3 => t.strip.solo as u8 as f32,
+        0 => st.gain,
+        1 => st.pan,
+        2 => st.mute as u8 as f32,
+        3 => st.solo as u8 as f32,
+        4 | 5 => st.send[field as usize - 4],
+        6 | 7 => st.send_pre[field as usize - 6] as u8 as f32,
         _ => 0.0,
+    }
+}
+
+/// Sets an FX param on chain `chain` (track 0..7, 8 send A, 9 send B), addressed by the synth's
+/// own FX param ids: 270-287, 1400-1431, 1440-1484, 2000-2199 and sidechain 2600-2823. Sidechain
+/// SRC 128 + track reads that track after its fader, 136 / 137 the send A / B returns.
+#[no_mangle]
+pub unsafe extern "C" fn session_fx_set(ptr: *mut WasmHost, chain: u32, id: u32, val: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(2, chain * 4096 + id);
+    match s.chain_mut(chain as usize) {
+        Some(c) => c.set(id, val) as u32,
+        None => 0,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_fx_get(ptr: *mut WasmHost, chain: u32, id: u32) -> f32 {
+    (*ptr).engine.session.chain(chain as usize).map_or(0.0, |c| c.get(id))
+}
+
+/// Empties a chain (every module out, sidechain params back to default).
+#[no_mangle]
+pub unsafe extern "C" fn session_fx_clear(ptr: *mut WasmHost, chain: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(3, chain);
+    match s.chain_mut(chain as usize) {
+        Some(c) => {
+            c.clear();
+            1
+        }
+        None => 0,
     }
 }
 
@@ -681,12 +800,20 @@ pub unsafe extern "C" fn session_sampler_note(ptr: *mut WasmHost, track: u32, no
 
 #[no_mangle]
 pub unsafe extern "C" fn session_play(ptr: *mut WasmHost) {
-    (*ptr).engine.session.play();
+    (*ptr).engine.set_pattern_playing(true);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn session_stop(ptr: *mut WasmHost) {
-    (*ptr).engine.session.stop();
+    (*ptr).engine.set_pattern_playing(false);
+}
+
+/// Writes the placements of `track` as 7-float records (id, kind, clip, start, length, offset, looped)
+/// to the ext PCM buffer; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_place_list(ptr: *mut WasmHost, track: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.write_placements(track as usize, &mut host.ext_pcm[..USER_PCM_MAX]) as u32
 }
 
 #[no_mangle]
@@ -762,4 +889,43 @@ pub unsafe extern "C" fn engine_lfo_factory_points(ptr: *mut WasmHost, index: u3
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_factory_load(ptr: *mut WasmHost, lfo: u32, index: u32, flags: u32) -> u32 {
     (*ptr).engine.load_factory_lfo_shape(lfo as usize, index as usize, flags & 1 != 0) as u32
+}
+
+#[no_mangle]
+pub extern "C" fn engine_fx_preset_count() -> usize {
+    bass_synth_dsp::factory_fx::FX_RACK_PRESETS.len()
+}
+
+/// Writes "name\ncategory" of a factory FX rack preset into the text buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let Some(p) = bass_synth_dsp::factory_fx::FX_RACK_PRESETS.get(index as usize) else { return 0 };
+    write_text(&mut *ptr, &format!("{}\n{}", p.name, p.category))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_preset_apply(ptr: *mut WasmHost, index: u32) {
+    let host = &mut *ptr;
+    host.engine.apply_fx_rack_preset(index as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+#[no_mangle]
+pub extern "C" fn engine_filter_preset_count() -> usize {
+    bass_synth_dsp::factory_filter::FILTER_PRESETS.len()
+}
+
+/// Writes "name\ncategory" of a factory filter preset into the text buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_filter_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let Some(p) = bass_synth_dsp::factory_filter::FILTER_PRESETS.get(index as usize) else { return 0 };
+    write_text(&mut *ptr, &format!("{}\n{}", p.name, p.category))
+}
+
+/// Applies a factory filter preset to FILTER 1 (`filter` 0) or FILTER 2 (1).
+#[no_mangle]
+pub unsafe extern "C" fn engine_filter_preset_apply(ptr: *mut WasmHost, index: u32, filter: u32) {
+    let host = &mut *ptr;
+    host.engine.apply_filter_preset(index as usize, filter as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
 }

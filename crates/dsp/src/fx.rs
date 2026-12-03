@@ -517,6 +517,82 @@ impl FxParams {
         };
     }
 
+    /// Sets FX param `id` (270-287, 1400-1431, 1440-1484, 2000-2199); false for other ids.
+    pub fn set_id(&mut self, id: u32, v: f32) -> bool {
+        match id {
+            270 => self.dist_enabled = v >= 0.5,
+            271 => self.dist_type = DistType::from_u8(v as u8),
+            272 => self.dist_drive = v.clamp(0.0, 1.0),
+            273 => self.dist_mix = v.clamp(0.0, 1.0),
+            274 => self.dist_split_hz = v.clamp(20.0, 500.0),
+            275 => self.hyper_enabled = v >= 0.5,
+            276 => self.hyper_mix = v.clamp(0.0, 1.0),
+            277 => self.hyper_detune = v.clamp(0.0, 1.0),
+            278 => self.dim_size = v.clamp(0.0, 1.0),
+            279 => self.dim_mix = v.clamp(0.0, 1.0),
+            280 => self.ott_enabled = v >= 0.5,
+            281 => self.ott_depth = v.clamp(0.0, 1.0),
+            282 => self.ott_time = v.clamp(0.0, 1.0),
+            283 => self.delay_enabled = v >= 0.5,
+            284 => self.delay_time_ms = v.clamp(20.0, 900.0),
+            285 => self.delay_feedback = v.clamp(0.0, 0.85),
+            286 => self.delay_mix = v.clamp(0.0, 1.0),
+            287 => self.mono_below_hz = v.clamp(20.0, 300.0),
+            1400..=1410 => self.order[(id - 1400) as usize] = (v.max(0.0) as usize).min(FX_MODULES - 1) as u8,
+            1420..=1430 => self.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
+            1431 => self.split_hz = v.clamp(40.0, 2000.0),
+            1440..=1484 => self.set_ext((id - 1440) as usize, v),
+            2000..=2199 => self.set_x2((id - 2000) as usize, v),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Value of FX param `id` as `set_id` takes it.
+    pub fn get_id(&self, id: u32) -> Option<f32> {
+        let b = |x: bool| if x { 1.0 } else { 0.0 };
+        Some(match id {
+            270 => b(self.dist_enabled),
+            271 => self.dist_type as u8 as f32,
+            272 => self.dist_drive,
+            273 => self.dist_mix,
+            274 => self.dist_split_hz,
+            275 => b(self.hyper_enabled),
+            276 => self.hyper_mix,
+            277 => self.hyper_detune,
+            278 => self.dim_size,
+            279 => self.dim_mix,
+            280 => b(self.ott_enabled),
+            281 => self.ott_depth,
+            282 => self.ott_time,
+            283 => b(self.delay_enabled),
+            284 => self.delay_time_ms,
+            285 => self.delay_feedback,
+            286 => self.delay_mix,
+            287 => self.mono_below_hz,
+            1400..=1410 => self.order[(id - 1400) as usize] as f32,
+            1420..=1430 => self.split[(id - 1420) as usize] as f32,
+            1431 => self.split_hz,
+            1440..=1484 => self.ext[(id - 1440) as usize],
+            2000..=2199 => self.x2[(id - 2000) as usize],
+            _ => return None,
+        })
+    }
+
+    /// Bit mask of modules that are in the rack and not bypassed, plus bit 15 when the mono utility runs.
+    pub fn active_mask(&self) -> u16 {
+        let mut m = 0u16;
+        for i in 0..FX_MODULES as u8 {
+            if self.module_active(i) {
+                m |= 1 << i;
+            }
+        }
+        if self.mono_below_hz > 25.0 {
+            m |= 1 << 15;
+        }
+        m
+    }
+
     /// In the rack and not bypassed.
     fn module_active(&self, m: u8) -> bool {
         self.module_enabled(m) && self.x2[X2_BYPASS + m as usize] < 0.5

@@ -8,12 +8,17 @@ pub struct Strip {
     pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    /// Send A / B levels (linear) and whether each taps before the fader.
+    pub send: [f32; 2],
+    pub send_pre: [bool; 2],
     cur: [f32; 2],
+    send_cur: [f32; 2],
+    on: f32,
 }
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { gain: 1.0, pan: 0.0, mute: false, solo: false, cur: [1.0, 1.0] }
+        Self { gain: 1.0, pan: 0.0, mute: false, solo: false, send: [0.0; 2], send_pre: [false; 2], cur: [1.0, 1.0], send_cur: [0.0; 2], on: 1.0 }
     }
 }
 
@@ -38,16 +43,43 @@ impl Strip {
             let d = t[c] - self.cur[c];
             self.cur[c] = if d.abs() < 1e-6 { t[c] } else { self.cur[c] + coef * d };
         }
+        let on = if audible { 1.0 } else { 0.0 };
+        self.on = glide(self.on, on, coef);
+        for k in 0..2 {
+            self.send_cur[k] = glide(self.send_cur[k], self.send[k], coef);
+        }
         self.cur
+    }
+
+    /// Smoothed send levels; a pre-fader send follows mute and solo but not gain or pan.
+    #[inline]
+    pub fn send_gains(&self) -> [[f32; 2]; 2] {
+        let mut g = [[0.0; 2]; 2];
+        for k in 0..2 {
+            g[k] = if self.send_pre[k] { [self.send_cur[k] * self.on; 2] } else { [self.send_cur[k] * self.cur[0], self.send_cur[k] * self.cur[1]] };
+        }
+        g
+    }
+
+    pub fn sends_on(&self) -> bool {
+        self.send_cur[0] != 0.0 || self.send_cur[1] != 0.0 || self.send[0] != 0.0 || self.send[1] != 0.0
     }
 
     pub fn snap(&mut self, audible: bool) {
         self.cur = self.target(audible);
+        self.on = if audible { 1.0 } else { 0.0 };
+        self.send_cur = self.send;
     }
 
     pub fn current(&self) -> [f32; 2] {
         self.cur
     }
+}
+
+#[inline]
+fn glide(cur: f32, t: f32, coef: f32) -> f32 {
+    let d = t - cur;
+    if d.abs() < 1e-6 { t } else { cur + coef * d }
 }
 
 pub fn smooth_coef(sr: f32) -> f32 {
