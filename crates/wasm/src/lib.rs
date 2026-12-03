@@ -2707,6 +2707,8 @@ pub unsafe extern "C" fn session_midifx_steps_write(ptr: *mut WasmHost, track: u
 #[no_mangle]
 pub unsafe extern "C" fn session_midifx_step_pos(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32) -> i32 {
     (*ptr).engine.session.midifx_step_pos(track as usize, slot as usize, lane as usize)
+}
+
 // ---- E3: arrangement automation ----
 
 use bass_synth_dsp::session::automation::{Point as AutoPoint, Target as AutoTarget};
