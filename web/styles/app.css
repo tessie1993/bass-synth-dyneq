@@ -3203,3 +3203,35 @@ button.pg-strip-head { cursor: pointer; }
   .pg-flt-opts { padding: 0 6px 2px; }
 }
 /* END filter */
+
+/* BEGIN FX */
+.s2-fxsc-btn { position: relative; flex: 0 0 auto; min-width: 44px; min-height: 44px; padding: 0 8px 0 18px; border: 1px solid #36414b; border-radius: 4px; background: #1a2026; color: #8b9aa6; font-size: 11px; font-weight: 800; letter-spacing: 0.08em; }
+.s2-fxsc-led { position: absolute; left: 6px; top: 50%; width: 7px; height: 7px; margin-top: -4px; border-radius: 50%; background: #3a444d; }
+.s2-fxsc-btn.is-on { color: var(--text-primary, #dfe9f0); border-color: var(--fx-color); }
+.s2-fxsc-btn.is-on .s2-fxsc-led { background: var(--fx-color); box-shadow: 0 0 5px var(--fx-color); }
+.s2-fxsc-btn.is-hot .s2-fxsc-led { background: #ffd24a; box-shadow: 0 0 7px #ffd24a; }
+.s2-fxsc-btn.is-open { background: #262d35; }
+.s2-fxsc { border-bottom: 1px solid #2a323a; background: #181d22; }
+.s2-fxsc[hidden] { display: none; }
+.s2-fxsc-head { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; box-sizing: border-box; cursor: pointer; font-size: 10px; font-weight: 800; letter-spacing: 0.14em; color: var(--fx-color); }
+.s2-fxsc-title { flex: 1 1 auto; }
+.s2-fxsc-body { display: flex; flex-direction: column; gap: 8px; padding: 4px 6px 8px; min-width: 0; }
+.s2-fxsc-top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; min-width: 0; }
+.s2-fxsc-mode { flex: 1 1 220px; min-width: 0; }
+.s2-fxsc .s2-fxr-seg .s2-toggle { min-height: 44px; }
+.s2-fxsc-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.s2-fxsc-cell[hidden], .s2-fxsc-listen[hidden], .s2-fxsc-view[hidden], .s2-fxsc-ctl[hidden] { display: none; }
+.s2-fxsc-srccell { flex: 1 1 150px; }
+.s2-fxsc-tgtcell { flex: 1 1 200px; }
+.s2-fxsc-src { width: 100%; min-height: 44px; }
+.s2-fxsc-listen { flex: 0 0 auto; min-width: 72px; min-height: 44px; }
+.s2-fxsc-listen.is-active { border-color: #ffd24a; color: #ffd24a; }
+.s2-fxsc-view { position: relative; }
+.s2-fxsc-canvas { display: block; width: 100%; height: 56px; border: 1px solid #2a323a; border-radius: 4px; background: #12171b; box-sizing: border-box; }
+.s2-fxsc-gr { position: absolute; right: 8px; top: 4px; font: 700 11px/1 ui-monospace, monospace; color: #dfe9f0; pointer-events: none; }
+.s2-fxsc-ctl .s2-fxr-sel { min-height: 44px; }
+.s2-fxsc-ctl > [hidden] { display: none; }
+.meq-sc-row { display: flex; gap: 4px; align-items: stretch; }
+.meq-sc-src { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+.meq-sc-row .meq-btn { min-height: 44px; min-width: 64px; }
+/* END FX */

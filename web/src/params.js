@@ -697,6 +697,47 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'Active Voices',
 ]);
 
+// Sidechain (mirrors crates/dsp/src/sidechain.rs): [field, name, min, max, default, step, unit, log, type]
+export const SC_FIELD_DEFS = Object.freeze([
+  [0, 'Mode', 0, 3, 0, 1, '', false, 'enum'], [1, 'Source', 0, 255, 0, 1, '', false, 'enum'],
+  [2, 'Amount', -1, 1, -1, 0.01, '%', false, 'float'], [3, 'Attack', 0.1, 200, 5, 0.1, 'ms', true, 'float'],
+  [4, 'Release', 5, 2000, 150, 1, 'ms', true, 'float'], [5, 'Key HP', 20, 2000, 20, 1, 'Hz', true, 'float'],
+  [6, 'Key LP', 200, 20000, 20000, 1, 'Hz', true, 'float'], [7, 'Target', 0, 2, 0, 1, '', false, 'enum'],
+  [8, 'Listen', 0, 1, 0, 1, '', false, 'bool'], [9, 'Key Gain', -24, 24, 0, 0.1, 'dB', false, 'float'],
+  [10, 'Duration', 0, 4, 2, 1, '', false, 'enum'], [11, 'Shape', 0, 3, 0, 1, '', false, 'enum'],
+  [12, 'Depth', 0, 1, 0.75, 0.005, '%', false, 'float'], [13, 'Recovery', 0.1, 1, 0.6, 0.005, '%', false, 'float'],
+  [14, 'Smooth', 0, 20, 3, 0.1, 'ms', false, 'float'], [15, 'Threshold', -60, 0, -20, 0.1, 'dB', false, 'float'],
+]);
+export const SC_F = Object.freeze({
+  MODE: 0, SRC: 1, AMOUNT: 2, ATTACK: 3, RELEASE: 4, HP: 5, LP: 6, TARGET: 7,
+  LISTEN: 8, GAIN: 9, DURATION: 10, SHAPE: 11, DEPTH: 12, RECOVERY: 13, SMOOTH: 14, THRESH: 15,
+});
+export function scParam(m, f) {
+  return 2600 + m * 16 + f;
+}
+export const SC_EQ_SRC = 2810;
+export const SC_EQ_LISTEN = 2817;
+export const SC_TELE_BASE = 864;
+export const SC_MODE_NAMES = Object.freeze(['Off', 'Follow', 'Loop', 'Trigger']);
+export const SC_SHAPE_NAMES = Object.freeze(['Fast', 'Smooth', 'Round', 'Late']);
+export const SC_DURATION_NAMES = Object.freeze(['1/16', '1/8', '1/4', '1/2', '1 Bar']);
+// TARGET per module: [main, param]; 2 is always the module output
+export const SC_TARGET_NAMES = Object.freeze([
+  ['Wet', 'Drive'], ['Wet', 'Detune'], ['Detector', 'Depth'], ['Wet', 'Feedback'], ['Wet', 'Depth'], ['Wet', 'Depth'],
+  ['Wet', 'Depth'], ['Wet', 'Size'], ['Detector', 'Threshold'], ['Wet', 'Mid Gain'], ['Wet', 'Shift'], ['Wet', 'Cutoff'], ['Gain', 'Width'],
+]);
+export const SC_AUDIO_SOURCES = Object.freeze([
+  [0, 'Own input'], [1, 'Previous module'], [2, 'OSC A'], [3, 'OSC B'], [4, 'OSC C'], [5, 'Sub'], [6, 'Noise'],
+  [7, 'Filter 1'], [8, 'Filter 2'], [9, 'Pre-FX mix'], [10, 'Main bus in'], [11, 'Bus 1 in'], [12, 'Bus 2 in'],
+]);
+export function scSourceName(id) {
+  const n = Number(id) | 0;
+  const a = SC_AUDIO_SOURCES.find((x) => x[0] === n);
+  if (a) return a[1];
+  if (n >= 32 && n < 96 && MOD_SOURCE_NAMES[n - 32]) return MOD_SOURCE_NAMES[n - 32];
+  return `Source ${n}`;
+}
+
 export const UNISON_STACK_NAMES = Object.freeze([
   'Stack Off', '12 (1x)', '12 (2x)', '12 (3x)', '12+7 (1x)', '12+7 (2x)', '12+7 (3x)', 'Center-12', 'Center-24',
 ]);
@@ -819,6 +860,7 @@ export function isModDest(id) {
   if (n === 1431) return true;
   if (n >= 2000 && n <= 2199) return FX2_MOD_OFFSETS.has(n - 2000);
   if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30);
+  if (n >= 2600 && n < 2808) return [2, 3, 4, 5, 6, 9, 12, 13, 14, 15].includes((n - 2600) % 16);
   return false;
 }
 
@@ -1328,6 +1370,17 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 6, `${p} Pitch Offset`, -24, 36, 0, 0.5, 'st', false, 'float');
   }
 
+  // FX sidechain (2600..2823): 16 fields per rack module, then dynamic EQ band sources / listen
+  for (let m = 0; m < 13; m++) {
+    const b = 2600 + m * 16;
+    const p = `${FX_MODULE_NAMES[m]} SC`;
+    SC_FIELD_DEFS.forEach(([f, n, min, max, d, step, unit, log, type]) => def(b + f, `${p} ${n}`, min, max, d, step, unit, log, type));
+  }
+  for (let band = 0; band < 7; band++) {
+    def(2810 + band, `Band ${band + 1} SC Source`, 0, 255, 0, 1, '', false, 'enum');
+    def(2817 + band, `Band ${band + 1} SC Listen`, 0, 1, 0, 1, '', false, 'bool');
+  }
+
   return Object.freeze(meta);
 })();
 
@@ -1342,6 +1395,7 @@ function modDestGroupIndex(n) {
     [[1460, 1469], [2062, 2062]], [[1470, 1479], [2116, 2119]], [[1480, 1484], [0, -1]], [[2126, 2132], [0, -1]], [[2136, 2144], [0, -1]],
   ];
   if (n >= 2016 && n < 2016 + fx.length) return 100 + n - 2016;
+  if (n >= 2600 && n < 2808) return 100 + Math.floor((n - 2600) / 16);
   for (let m = 0; m < fx.length; m++) {
     if (fx[m].some(([a, b]) => n >= a && n <= b)) return 100 + m;
   }
