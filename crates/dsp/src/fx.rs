@@ -70,6 +70,8 @@ pub const DEFAULT_FX_ORDER: [u8; FX_MODULES] = [
 /// the reference synth rack params (ids 2000 + index): (min, max, default).
 pub const FX2_LEN: usize = 200;
 pub const FX_SLOTS: usize = 16;
+/// Ramp time of a module switched on or off.
+pub const FX_SWITCH_FADE_S: f32 = 0.005;
 pub const X2_BYPASS: usize = 0;
 pub const X2_LEVEL: usize = 16;
 pub const X2_BUS: usize = 32;
@@ -228,6 +230,50 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
     }
 }
 
+/// A button or selector the matrix drives: base + offset * (max - min), then on/off or the nearest step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FxSwitch {
+    pub min: f32,
+    pub max: f32,
+    pub toggle: bool,
+    /// Module faded out while the change is applied (None: the module's own on/off fade covers it).
+    pub dip: Option<u8>,
+}
+
+/// Matrix handling for FX buttons and selectors; rack order slots are not destinations.
+pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
+    let on = |dip: Option<u8>| Some(FxSwitch { min: 0.0, max: 1.0, toggle: true, dip });
+    let step = |min: f32, max: f32, dip: Option<u8>| Some(FxSwitch { min, max, toggle: false, dip });
+    match id {
+        270 | 275 | 280 | 283 => on(None),
+        271 => step(0.0, 11.0, Some(M_DIST)),
+        1420..=1430 => step(0.0, 4.0, Some((id - 1420) as u8)),
+        1440..=1484 if (id - 1440) % 5 == 0 && !FX_EXT[(id - 1440) as usize].3 => on(None),
+        2000..=2199 => {
+            let i = (id - 2000) as usize;
+            let (min, max, _) = FX2[i];
+            let m = |m: u8| Some(m);
+            match i {
+                0..=12 | 53 | 54 => on(None),
+                32..=44 => step(min, max, None),
+                55 => step(min, max, m(M_FILTER)),
+                56 => step(min, max, m(M_UTIL)),
+                70 => step(min, max, m(M_DIST)),
+                77 => step(min, max, m(M_HYPER)),
+                78 => on(m(M_HYPER)),
+                86 | 92 | 93 => step(min, max, m(M_DELAY)),
+                87 | 91 => on(m(M_DELAY)),
+                106 => step(min, max, m(M_PHASER)),
+                116 | 118 => step(min, max, m(M_EQ)),
+                126 => step(min, max, m(M_FILTER)),
+                136 | 137 | 140 => on(m(M_UTIL)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// `FxParams::keep_alive` bits for the two bus sends.
 pub const KEEP_BUS1: u16 = 1 << 13;
 pub const KEEP_BUS2: u16 = 1 << 14;
@@ -283,7 +329,8 @@ pub struct FxParams {
     pub bpm: f32,
     /// Modules (bit = module id) and buses (`KEEP_BUS1/2`) that keep running at zero mix or send
     /// because the matrix drives that mix or send, so their state never goes stale.
-    pub keep_alive: u16,
+    pub keep_alive: u16,    /// Modules (bit = module id) faded out while the matrix changes one of their selectors.
+    pub duck: u16,
 }
 
 impl Default for FxParams {
@@ -300,6 +347,7 @@ impl Default for FxParams {
             x2,
             bpm: 120.0,
             keep_alive: 0,
+            duck: 0,
             dist_enabled: true,
             dist_type: DistType::Tube,
             dist_drive: 0.35,
@@ -346,6 +394,36 @@ impl FxParams {
     pub fn reset_x2(&mut self) {
         for i in 0..FX2_LEN {
             self.set_x2(i, FX2[i].2);
+        }
+    }
+
+    /// Current value of a button or selector (see `fx_switch_spec`).
+    pub fn switch_value(&self, id: u32) -> f32 {
+        let b = |x: bool| if x { 1.0 } else { 0.0 };
+        match id {
+            270 => b(self.dist_enabled),
+            271 => self.dist_type as u8 as f32,
+            275 => b(self.hyper_enabled),
+            280 => b(self.ott_enabled),
+            283 => b(self.delay_enabled),
+            1420..=1430 => self.split[(id - 1420) as usize] as f32,
+            1440..=1484 => self.ext[(id - 1440) as usize],
+            2000..=2199 => self.x2[(id - 2000) as usize],
+            _ => 0.0,
+        }
+    }
+
+    pub fn set_switch(&mut self, id: u32, v: f32) {
+        match id {
+            270 => self.dist_enabled = v >= 0.5,
+            271 => self.dist_type = DistType::from_u8(v as u8),
+            275 => self.hyper_enabled = v >= 0.5,
+            280 => self.ott_enabled = v >= 0.5,
+            283 => self.delay_enabled = v >= 0.5,
+            1420..=1430 => self.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
+            1440..=1484 => self.set_ext((id - 1440) as usize, v),
+            2000..=2199 => self.set_x2((id - 2000) as usize, v),
+            _ => {}
         }
     }
 
@@ -688,6 +766,8 @@ pub struct FxRack {
     utl_hp: [f32; 2],
     utl_side: f32,
     utl_co: [Cached; 3],
+    /// Per bus and module: 0 bypassed .. 1 running, ramped so switching is click-free; < 0 not yet seen.
+    fade: [[f32; FX_MODULES]; 3],
 }
 
 impl FxRack {
@@ -760,6 +840,7 @@ impl FxRack {
             utl_hp: [0.0; 2],
             utl_side: 0.0,
             utl_co: [Cached::NEW; 3],
+            fade: [[-1.0; FX_MODULES]; 3],
         }
     }
 
@@ -815,6 +896,12 @@ impl FxRack {
         self.utl_lp = [0.0; 2];
         self.utl_hp = [0.0; 2];
         self.utl_side = 0.0;
+        self.fade = [[-1.0; FX_MODULES]; 3];
+    }
+
+    /// Module `m` is fully faded out on every bus.
+    pub fn module_silent(&self, m: u8) -> bool {
+        self.fade.iter().all(|f| f[m as usize] <= 0.0)
     }
 
     /// Restart the hyper voices from a zeroed pitch offset (RETRIG).
@@ -876,9 +963,33 @@ impl FxRack {
                 continue;
             }
             seen |= 1 << mi;
-            if p.x2[X2_BUS + mi] as u8 != bus || !p.module_active(m) {
+            let on = p.x2[X2_BUS + mi] as u8 == bus && p.duck & (1 << mi) == 0 && p.module_active(m);
+            let fade = &mut self.fade[bus as usize][mi];
+            if *fade < 0.0 {
+                *fade = if on { 1.0 } else { 0.0 };
+            }
+            if !on && *fade <= 0.0 {
                 continue;
             }
+            let step = 1.0 / (FX_SWITCH_FADE_S * sr);
+            *fade = if on { (*fade + step).min(1.0) } else { (*fade - step).max(0.0) };
+            let f = *fade;
+            let (wl, wr) = self.run_slot(m, l, r, p, drive_mod);
+            if f >= 1.0 {
+                (l, r) = (wl, wr);
+            } else {
+                l += (wl - l) * f;
+                r += (wr - r) * f;
+            }
+        }
+        (l, r)
+    }
+
+    #[inline(always)]
+    fn run_slot(&mut self, m: u8, mut l: f32, mut r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        let sr = self.sample_rate;
+        let mi = m as usize;
+        {
             let level = p.x2[X2_LEVEL + mi];
             let mode = p.split[mi];
             if mode == 0 {
@@ -888,7 +999,7 @@ impl FxRack {
                     l *= g;
                     r *= g;
                 }
-                continue;
+                return (l, r);
             }
             // Split into the part the module sees (a) and the part that bypasses it (b)
             let (al, ar, bl, br) = match mode {

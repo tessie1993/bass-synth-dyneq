@@ -1,6 +1,6 @@
 //! FX parameters as matrix destinations.
 
-use crate::fx::{fx_mod_spec, FxParams, FxRack, FX_MODULES};
+use crate::fx::{fx_mod_spec, fx_switch_spec, FxParams, FxRack, FX_MODULES};
 use crate::modulation::{is_mod_dest, NUM_MOD_SLOTS};
 use crate::BassSynthEngine;
 use std::f32::consts::TAU;
@@ -93,7 +93,7 @@ fn every_rack_module_follows_an_lfo_on_one_of_its_params() {
 
 #[test]
 fn every_fx_destination_moves_its_effective_value() {
-    let ids = fx_ids();
+    let ids: Vec<u32> = fx_ids().into_iter().filter(|&id| fx_mod_spec(id).is_some()).collect();
     assert!(ids.len() >= 95, "{} FX destinations", ids.len());
     let mut setup: Vec<(u32, f32)> = ON.iter().map(|&id| (id, 1.0)).collect();
     setup.extend([(2140, 1.0), (2070, 1.0), (2058, 0.3), (2060, 0.3)]);
@@ -117,19 +117,127 @@ fn every_fx_destination_moves_its_effective_value() {
 }
 
 #[test]
-fn discrete_fx_params_are_not_destinations() {
-    let mut discrete: Vec<u32> = vec![270, 271, 275, 280, 283, 1440, 1444, 1445, 1450, 1455, 1460, 1466, 1470, 1478, 1480, 1484];
-    discrete.extend(1400..=1430);
-    discrete.extend(2000..=2012);
-    discrete.extend(2032..=2044);
-    discrete.extend([2048, 2049, 2053, 2054, 2055, 2056, 2070, 2077, 2078, 2086, 2087, 2091, 2092, 2093]);
-    discrete.extend([2106, 2116, 2118, 2126, 2131, 2136, 2137, 2140]);
+fn fx_buttons_and_selectors_are_destinations_but_rack_order_is_not() {
+    let mut switches: Vec<u32> = vec![270, 271, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480];
+    switches.extend(1420..=1430);
+    switches.extend(2000..=2012);
+    switches.extend(2032..=2044);
+    switches.extend([2053, 2054, 2055, 2056, 2070, 2077, 2078, 2086, 2087, 2091, 2092, 2093]);
+    switches.extend([2106, 2116, 2118, 2126, 2136, 2137, 2140]);
     let mut e = BassSynthEngine::new(SR);
-    for id in discrete {
-        assert!(!is_mod_dest(id), "{id} is discrete");
+    for id in switches {
+        assert!(is_mod_dest(id) && fx_switch_spec(id).is_some(), "{id} is a switch destination");
+        e.set_param(801, id as f32);
+        assert_eq!(e.get_param(801), id as f32, "{id} accepted by the matrix");
+    }
+    let mut excluded: Vec<u32> = (1400..=1410).collect();
+    excluded.extend([1444, 1466, 1478, 1484, 2048, 2049, 2131]);
+    for id in excluded {
+        assert!(!is_mod_dest(id), "{id} is not a destination");
         e.set_param(801, id as f32);
         assert_eq!(e.get_param(801), 0.0, "{id} rejected by the matrix");
     }
+}
+
+/// Dist on at full drive and mix (stateless at split 20 Hz, no filter) on a sub sine.
+fn dist_rig() -> BassSynthEngine {
+    let mut e = engine(&[(270, 1.0), (272, 1.0), (273, 1.0), (274, 20.0), (2070, 0.0), (271, 1.0)]);
+    for (id, v) in [(100, 0.0), (160, 1.0), (161, 0.0), (162, 0.0), (163, 0.8)] {
+        e.set_param(id, v);
+    }
+    e
+}
+
+#[test]
+fn square_lfo_on_a_module_bypass_toggles_it_at_the_lfo_rate() {
+    let mut plain = dist_rig();
+    let mut modded = dist_rig();
+    modded.set_param(231, 7.0);
+    route(&mut modded, 0, 4.0, 2000, 1.0);
+    modded.set_param(803, 0.0);
+    plain.note_on(45, 1.0);
+    modded.note_on(45, 1.0);
+    let (mut edges, mut last) = (0, 0.0);
+    let (mut on_diff, mut off_diff, mut n_on, mut n_off) = (0.0, 0.0, 0, 0);
+    let mut peak = 0.0_f32;
+    for _ in 0..(SR as usize / BLOCK) {
+        let a = render(&mut plain, 1);
+        let b = render(&mut modded, 1);
+        peak = b.iter().fold(peak, |m, v| m.max(v.abs()));
+        assert!(b.iter().all(|v| v.is_finite()));
+        let byp = modded.fx_eff.x2[0];
+        if byp != last {
+            edges += 1;
+            last = byp;
+        } else if byp >= 0.5 {
+            off_diff += mean_diff(&a, &b);
+            n_off += 1;
+        } else {
+            on_diff += mean_diff(&a, &b);
+            n_on += 1;
+        }
+    }
+    assert!((3..=5).contains(&edges), "2 Hz square for 1 s: {edges} switches");
+    let (on_diff, off_diff) = (on_diff / n_on as f32, off_diff / n_off as f32);
+    assert!(off_diff > 20.0 * on_diff.max(1e-5), "bypassed half differs from the dist sound: {off_diff} vs {on_diff}");
+    assert!(peak <= 1.0, "{peak}");
+    assert_eq!(modded.get_param(2000), 0.0, "the stored bypass is untouched");
+    assert!(!modded.export_patch().contains("\n2000=1\n"));
+}
+
+#[test]
+fn hysteresis_keeps_a_noisy_slow_ramp_from_chattering() {
+    let mut e = dist_rig();
+    for (id, v) in [(231, 9.0), (233, 0.25), (240, 3.0), (242, 0.0), (244, 0.0), (243, 300.0)] {
+        e.set_param(id, v);
+    }
+    route(&mut e, 0, 4.0, 2000, 1.0);
+    e.set_param(803, 0.0);
+    route(&mut e, 1, 5.0, 2000, 0.04);
+    e.note_on(45, 1.0);
+    let mut flips = 0;
+    let mut last = 0.0;
+    for _ in 0..(3.5 * SR) as usize / BLOCK {
+        render(&mut e, 1);
+        if e.fx_eff.x2[0] != last {
+            flips += 1;
+            last = e.fx_eff.x2[0];
+        }
+    }
+    assert_eq!(flips, 1, "one rise through the threshold is one switch");
+}
+
+#[test]
+fn ramp_on_a_selector_visits_every_step_and_leaves_the_stored_value() {
+    let mut e = dist_rig();
+    e.set_param(271, 0.0);
+    for (id, v) in [(231, 9.0), (233, 0.5)] {
+        e.set_param(id, v);
+    }
+    route(&mut e, 0, 4.0, 271, 1.0);
+    e.set_param(803, 0.0);
+    e.note_on(45, 1.0);
+    let mut seen = [false; 12];
+    for _ in 0..(2.0 * SR) as usize / BLOCK {
+        let out = render(&mut e, 1);
+        assert!(out.iter().all(|v| v.is_finite() && v.abs() <= 1.0));
+        seen[e.fx_eff.dist_type as usize] = true;
+    }
+    assert!(seen.iter().all(|&s| s), "{seen:?}");
+    assert_eq!(e.get_param(271), 0.0);
+    let mut d = dist_rig();
+    for (id, v) in [(231, 9.0), (233, 0.5), (2077, 0.0)] {
+        d.set_param(id, v);
+    }
+    route(&mut d, 0, 4.0, 2077, 1.0);
+    d.set_param(803, 0.0);
+    d.note_on(45, 1.0);
+    let mut hyp = [false; 8];
+    for _ in 0..(2.0 * SR) as usize / BLOCK {
+        render(&mut d, 1);
+        hyp[d.fx_eff.x2[77] as usize] = true;
+    }
+    assert!(hyp.iter().all(|&s| s), "hyper unison {hyp:?}");
 }
 
 /// Largest sample-to-sample step of the left channel after the first `skip` samples.
@@ -239,6 +347,26 @@ fn square_lfo_on_delay_time_and_cutoff_does_not_click() {
         (&[(283, 1.0), (286, 0.0), (2095, 1.0)][..], 286, 1.0),
     ] {
         let (step, still) = square_lfo_steps(setup, dest, amount);
+        assert!(still > 0.005, "{dest}: signal present");
+        assert!(step < still * 5.0, "{dest}: largest step {step} vs unmodulated {still}");
+    }
+}
+
+#[test]
+fn square_lfo_on_buttons_and_selectors_does_not_click() {
+    for (setup, dest) in [
+        (&[(270, 1.0), (272, 1.0), (273, 1.0), (274, 20.0)][..], 2000),
+        (&[(270, 1.0), (272, 1.0), (273, 1.0), (274, 20.0)][..], 270),
+        (&[(270, 1.0), (272, 1.0), (273, 1.0), (274, 20.0), (271, 0.0)][..], 271),
+        (&[(2054, 1.0)][..], 2136),
+        (&[(2054, 1.0), (2142, 0.0)][..], 2140),
+        (&[(2053, 1.0), (2127, 600.0), (2128, 0.6)][..], 2126),
+        (&[(1460, 1.0), (1461, -40.0)][..], 2040),
+    ] {
+        let (step, still) = square_lfo_steps(setup, dest, 1.0);
+        let mut other = setup.to_vec();
+        other.push((dest, fx_switch_spec(dest).unwrap().max));
+        let still = still.max(square_lfo_steps(&other, dest, 0.0).1);
         assert!(still > 0.005, "{dest}: signal present");
         assert!(step < still * 5.0, "{dest}: largest step {step} vs unmodulated {still}");
     }

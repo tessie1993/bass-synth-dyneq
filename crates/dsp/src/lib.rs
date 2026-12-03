@@ -35,7 +35,7 @@ use crate::dynamic_eq::{
 use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
-use crate::fx::{fx_mod_spec, DistType, FxModSpec, FxParams, FxRack, FX_MODULES};
+use crate::fx::{fx_mod_spec, fx_switch_spec, DistType, FxModSpec, FxParams, FxRack, FxSwitch, FX_MODULES};
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
     EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
@@ -148,6 +148,12 @@ fn porta_shape(p: f32, curve: f32) -> f32 {
     } else {
         1.0 - (1.0 - (-a * (1.0 - p)).exp()) * norm
     }
+}
+
+#[derive(Clone, Copy)]
+enum FxDest {
+    Cont(FxModSpec),
+    Switch(FxSwitch),
 }
 
 /// Rate multiplier for `oct` octaves of modulation; the modulated rate stays on the knob.
@@ -291,6 +297,9 @@ pub struct BassSynthEngine {
     /// Per matrix slot driving an FX param: value from the newest voice (held while silent) and its smoothed copy.
     fx_mod_raw: [f32; NUM_MOD_SLOTS],
     fx_mod_smooth: [f32; NUM_MOD_SLOTS],
+    /// Modulated FX buttons and selectors: (param id, value applied, value wanted).
+    fx_sw: [(u32, f32, f32); NUM_MOD_SLOTS],
+    fx_sw_n: usize,
     #[cfg(test)]
     fx_eff: FxParams,
     /// Odd cycle of the free clock: the backward pass of a ping-pong LFO.
@@ -377,6 +386,8 @@ impl BassSynthEngine {
             lfo_free_sh: [-1.0; NUM_LFOS],
             fx_mod_raw: [0.0; NUM_MOD_SLOTS],
             fx_mod_smooth: [0.0; NUM_MOD_SLOTS],
+            fx_sw: [(0, 0.0, 0.0); NUM_MOD_SLOTS],
+            fx_sw_n: 0,
             #[cfg(test)]
             fx_eff: FxParams::default(),
             lfo_free_odd: [false; NUM_LFOS],
@@ -855,14 +866,14 @@ impl BassSynthEngine {
         let mut fx_slot_dest = [NO_FX; NUM_MOD_SLOTS];
         let mut fx_slots = [0u8; NUM_MOD_SLOTS];
         let mut fx_n_slots = 0;
-        let mut fx_dests = [(0u32, FxModSpec { min: 0.0, max: 1.0, span: 1.0, log: false }); NUM_MOD_SLOTS];
+        let mut fx_dests = [(0u32, FxDest::Cont(FxModSpec { min: 0.0, max: 1.0, span: 1.0, log: false })); NUM_MOD_SLOTS];
         let mut fx_n_dests = 0;
         let mut fx_keep = 0u16;
         for (si, slot) in self.mod_slots.iter().enumerate() {
             let spec = if slot.bypass || slot.source == ModSource::None || slot.amount.abs() < 1e-4 {
                 None
             } else {
-                fx_mod_spec(slot.dest)
+                fx_mod_spec(slot.dest).map(FxDest::Cont).or_else(|| fx_switch_spec(slot.dest).map(FxDest::Switch))
             };
             let Some(spec) = spec else {
                 self.fx_mod_raw[si] = 0.0;
@@ -891,6 +902,17 @@ impl BassSynthEngine {
             };
         }
         let fx_smooth_c = 1.0 - (-1.0 / (FX_MOD_SMOOTH_S * sr)).exp();
+        // Switch states survive only while something still drives them
+        let mut n = 0;
+        for i in 0..self.fx_sw_n {
+            let e = self.fx_sw[i];
+            if fx_dests[..fx_n_dests].iter().any(|d| d.0 == e.0) {
+                self.fx_sw[n] = e;
+                n += 1;
+            }
+        }
+        self.fx_sw_n = n;
+        let mut fx_duck = 0u16;
         for slot in &self.mod_slots {
             if slot.bypass || slot.dest == 0 {
                 continue;
@@ -1413,9 +1435,20 @@ impl BassSynthEngine {
                     *sm = flush_denormal(*sm + fx_smooth_c * (self.fx_mod_raw[si] - *sm));
                     off[fx_slot_dest[si] as usize] += *sm;
                 }
-                for (k, (id, spec)) in fx_dests[..fx_n_dests].iter().enumerate() {
-                    fx_p.apply_mod(*id, spec, off[k]);
+                for (k, (id, dest)) in fx_dests[..fx_n_dests].iter().enumerate() {
+                    match dest {
+                        FxDest::Cont(spec) => fx_p.apply_mod(*id, spec, off[k]),
+                        FxDest::Switch(sw) => {
+                            if s == 0 {
+                                fx_duck |= self.update_fx_switch(*id, sw, off[k]);
+                            }
+                            if let Some(e) = self.fx_sw[..self.fx_sw_n].iter().find(|e| e.0 == *id) {
+                                fx_p.set_switch(*id, e.1);
+                            }
+                        }
+                    }
                 }
+                fx_p.duck = fx_duck;
                 fx_p.keep_alive = fx_keep;
             }
             #[cfg(test)]
@@ -1463,6 +1496,39 @@ impl BassSynthEngine {
 
         // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
         self.eq.update_curve_telemetry();
+    }
+
+    /// Moves a modulated FX button or selector toward base + offset, with hysteresis; returns the
+    /// module to fade out first when the change would click.
+    fn update_fx_switch(&mut self, id: u32, sw: &FxSwitch, off: f32) -> u16 {
+        let base = self.fx_params.switch_value(id);
+        let snap = |v: f32| if sw.toggle { if v >= 0.5 { 1.0 } else { 0.0 } } else { v.round().clamp(sw.min, sw.max) };
+        let i = match self.fx_sw[..self.fx_sw_n].iter().position(|e| e.0 == id) {
+            Some(i) => i,
+            None => {
+                let v = snap(base);
+                self.fx_sw[self.fx_sw_n] = (id, v, v);
+                self.fx_sw_n += 1;
+                self.fx_sw_n - 1
+            }
+        };
+        let (_, applied, mut want) = self.fx_sw[i];
+        let x = base + off * (sw.max - sw.min);
+        if sw.toggle {
+            want = if want >= 0.5 { if x <= 0.45 { 0.0 } else { 1.0 } } else if x >= 0.55 { 1.0 } else { 0.0 };
+        } else if (x.clamp(sw.min, sw.max) - want).abs() > 0.6 {
+            want = x.round().clamp(sw.min, sw.max);
+        }
+        let mut duck = 0;
+        let mut applied = applied;
+        if want != applied {
+            match sw.dip {
+                Some(m) if !self.fx.module_silent(m) => duck = 1 << m,
+                _ => applied = want,
+            }
+        }
+        self.fx_sw[i] = (id, applied, want);
+        duck
     }
 
     pub fn load_user_sample(&mut self, slot: usize, data: &[f32], cycles: f32) {
