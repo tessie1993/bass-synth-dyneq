@@ -28,6 +28,8 @@ pub fn legacy_amount_scale(dest: u32) -> f32 {
 
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
 pub const MOD_SLOT_PARAM_STRIDE: u32 = 8;
+pub const MOD_SLOT_OUTPUT_BASE: u32 = 1820;
+pub const PITCH_BEND_RANGE_ST: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct EnvParams {
@@ -599,9 +601,20 @@ pub enum ModSource {
     Macro6 = 22,
     Macro7 = 23,
     Macro8 = 24,
+    ModWheel = 25,
+    Aftertouch = 26,
+    PitchBend = 27,
+    NoteOnRand1 = 28,
+    NoteOnRand2 = 29,
+    NoteOnRandDiscrete = 30,
+    NoteOnAlt1 = 31,
+    NoteOnAlt2 = 32,
+    ReleaseVelocity = 33,
+    Fixed = 34,
+    ActiveVoices = 35,
 }
 
-pub const NUM_MOD_SOURCES: usize = 25;
+pub const NUM_MOD_SOURCES: usize = 36;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -611,6 +624,15 @@ pub enum SourceKind {
     Macro(usize),
     Velocity,
     NotePitch,
+    ModWheel,
+    Aftertouch,
+    PitchBend,
+    NoteOnRand(usize),
+    NoteOnRandDiscrete,
+    NoteOnAlt(usize),
+    ReleaseVelocity,
+    Fixed,
+    ActiveVoices,
 }
 
 impl ModSource {
@@ -624,7 +646,16 @@ impl ModSource {
             13 => SourceKind::NotePitch,
             14 => SourceKind::Env(3),
             n @ 15..=20 => SourceKind::Lfo(n as usize - 11),
-            n => SourceKind::Macro(n as usize - 17),
+            n @ 21..=24 => SourceKind::Macro(n as usize - 17),
+            25 => SourceKind::ModWheel,
+            26 => SourceKind::Aftertouch,
+            27 => SourceKind::PitchBend,
+            n @ 28..=29 => SourceKind::NoteOnRand(n as usize - 28),
+            30 => SourceKind::NoteOnRandDiscrete,
+            n @ 31..=32 => SourceKind::NoteOnAlt(n as usize - 31),
+            33 => SourceKind::ReleaseVelocity,
+            34 => SourceKind::Fixed,
+            _ => SourceKind::ActiveVoices,
         }
     }
 }
@@ -656,6 +687,17 @@ impl ModSource {
             22 => Self::Macro6,
             23 => Self::Macro7,
             24 => Self::Macro8,
+            25 => Self::ModWheel,
+            26 => Self::Aftertouch,
+            27 => Self::PitchBend,
+            28 => Self::NoteOnRand1,
+            29 => Self::NoteOnRand2,
+            30 => Self::NoteOnRandDiscrete,
+            31 => Self::NoteOnAlt1,
+            32 => Self::NoteOnAlt2,
+            33 => Self::ReleaseVelocity,
+            34 => Self::Fixed,
+            35 => Self::ActiveVoices,
             _ => Self::None,
         }
     }
@@ -716,7 +758,7 @@ impl ModDest {
 /// True when a parameter id can be driven by the modulation matrix.
 pub fn is_mod_dest(id: u32) -> bool {
     match id {
-        4 => true,
+        4 | 10..=17 => true,
         100..=159 => matches!((id - 100) % 20, 5 | 6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
         163 | 164 | 172 | 173 => true,
         180..=199 => matches!(id % 10, 2..=6),
@@ -738,22 +780,24 @@ pub struct ModSlot {
     pub bypass: bool,
     pub aux: ModSource,
     pub curve: f32, // -1..+1 shaping of the source
+    pub aux_invert: bool,
+    pub output: f32, // 0..1 scale of the final modulation
 }
 
 impl ModSlot {
     pub fn new(source: ModSource, dest: ModDest, amount: f32, bipolar: bool) -> Self {
-        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0 }
+        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0 }
     }
 
     pub fn to(source: ModSource, param_id: u32, amount: f32, bipolar: bool) -> Self {
         let dest = if is_mod_dest(param_id) { param_id } else { 0 };
-        Self { source, dest, amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0 }
+        Self { source, dest, amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0 }
     }
 }
 
 impl Default for ModSlot {
     fn default() -> Self {
-        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false, aux: ModSource::None, curve: 0.0 }
+        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0 }
     }
 }
 
