@@ -12,6 +12,8 @@ import {
   MOD_DEST_GROUPS,
   modDestName,
   matrixParam,
+  matrixOutputParam,
+  matrixAuxCurveParam,
   oscParam,
   isModDest,
   lfoSourceId,
@@ -996,7 +998,7 @@ export function buildMatrixPage(ctx) {
   const card = pgEl('section', 's2-panel s2-matrix-panel pg-mtx-panel');
   card.dataset.section = 'matrix';
 
-  const slotIds = (s) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => matrixParam(s, k)).concat([PARAM_ID.MOD_SLOT_OUTPUT_BASE + s, MIX_PARAM.AUX_CURVE + s]);
+  const slotIds = (s) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => matrixParam(s, k)).concat([matrixOutputParam(s), matrixAuxCurveParam(s)]);
   const slotUsed = (s) => Math.round(engine.getParam(matrixParam(s, 0))) !== 0 || Math.round(engine.getParam(matrixParam(s, 1))) !== 0;
   const added = new Set();
   const expanded = new Set();

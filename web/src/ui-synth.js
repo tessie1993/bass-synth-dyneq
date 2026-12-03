@@ -23,6 +23,8 @@ import {
   MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
   MOD_SOURCE_ORDER,
+  matrixOutputParam,
+  matrixAuxCurveParam,
   NUM_ENVS,
   NUM_LFOS,
   NUM_MACROS,
@@ -217,8 +219,8 @@ export function mountSynthUi(container, engine) {
     engine.setParam(matrixParam(s, 5), 0, false);
     engine.setParam(matrixParam(s, 6), 0, false);
     engine.setParam(matrixParam(s, 7), 0, false);
-    engine.setParam(PARAM_ID.MOD_SLOT_OUTPUT_BASE + s, 1, false);
-    engine.setParam(MIX_PARAM.AUX_CURVE + s, 0, false);
+    engine.setParam(matrixOutputParam(s), 1, false);
+    engine.setParam(matrixAuxCurveParam(s), 0, false);
   }
 
   function getMapDepth(src, destId) {
