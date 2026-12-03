@@ -186,7 +186,6 @@ function auTarget(track, dev, slot, sub, devName, o) {
   t.key = autoKey(t);
   t.stepped = t.kind === 1 || t.kind === 2;
   t.steps = t.kind === 2 ? 2 : t.kind === 1 ? Math.max(2, Math.round(t.max - t.min) + 1) : 0;
-  if (t.steps > 128) t.steps = 0;
   t.fmt = auFormatter(t);
   return t;
 }
