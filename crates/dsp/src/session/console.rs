@@ -194,6 +194,15 @@ impl Console {
         (self.listen && i < 32 && self.soloed & (1 << i) != 0).then_some(self.solo_mode == SOLO_PFL)
     }
 
+    /// Count-in beats per bar and quarter notes per beat at `tick`.
+    pub fn count_in_meter(&self, tick: f64, beats_per_bar: u32) -> (u32, f64) {
+        if self.meters.is_default() {
+            return (beats_per_bar.max(1), 1.0);
+        }
+        let m = self.meters.at(tick.max(0.0) as i64);
+        (m.num.max(1), 4.0 / m.den.max(1) as f64)
+    }
+
     /// Whether a click falls in ticks [lo, hi) and whether it is the bar's first beat.
     #[inline]
     pub fn click_beat(&self, lo: f64, hi: f64, beats_per_bar: u32) -> Option<bool> {
@@ -426,6 +435,18 @@ impl Session {
             4 => m.rec_only as u8 as f32,
             _ => 0.0,
         }
+    }
+
+    /// Fade shapes (`FADE_*`) of an audio clip; a negative value leaves that side as it is.
+    pub fn clip_fade_shape(&mut self, clip: usize, fade_in: i32, fade_out: i32) -> bool {
+        let Some(Some(c)) = self.audio_clips.get_mut(clip) else { return false };
+        if fade_in >= 0 {
+            c.fade_in_shape = (fade_in as u8).min(FADE_LOG);
+        }
+        if fade_out >= 0 {
+            c.fade_out_shape = (fade_out as u8).min(FADE_LOG);
+        }
+        true
     }
 
     /// Sets the meter at the bar line at or before `tick`.

@@ -2606,6 +2606,13 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     loud: (id) => Promise.all([0, 1, 2, 3, 4].map((w) => A.loudRead(id, w))),
     loudReset: (id) => A.loudReset(id),
     closed: () => renderRows(),
+    chanGet: (id, f) => A.chanGet(id, f),
+    chanSet: (id, f, v) => (dirty(), A.chanSet(id, f, v)),
+    vcaGet: (g, f) => A.vcaGet(g, f),
+    vcaSet: (g, f, v) => (dirty(), A.vcaSet(g, f, v)),
+    mode: (which, v) => (v >= 0 && dirty(), A.consoleMode(which, v === undefined ? -1 : v)),
+    snap: (op, slot) => (dirty(), A.snap(op, slot)),
+    snapInfo: () => A.snapInfo(),
   };
   function openMixer() {
     if (!mixPage) mixPage = mountMixPage({ mix: mixAdapter });

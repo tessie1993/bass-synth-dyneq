@@ -186,6 +186,26 @@ export function arrApi(call, raw, engine) {
     // Engine waveform overview: build once per sample, then (min, max, rms) per column; ch 0 L, 1 R, 2 both.
     peaksBuild: (sample) => arrV(raw('session_peaks_build', [sample])),
     peaksSpans: (sample, ch, start, step, cols) => raw('session_peaks_spans', [sample, ch, start, step, cols], { readPcm: 3 }),
+    // Console: field 0 trim dB, 1 polarity, 2 solo safe, 3 VCA group (-1 none), 4 MIDI monitor, 5 MIDI channel, 6 fader position
+    chanSet: (id, field, val) => call('session_chan_set', [id, field, val]),
+    chanGet: (id, field) => arrV(raw('session_chan_get', [id, field])),
+    // VCA group field 0 gain, 1 mute, 2 solo (get 3: member mask)
+    vcaSet: (g, field, val) => call('session_vca_set', [g, field, val]),
+    vcaGet: (g, field) => arrV(raw('session_vca_get', [g, field])),
+    // which 0 pan law, 1 solo mode; set with val >= 0
+    consoleMode: (which, val) => (val >= 0 ? arrV(call('session_console_mode', [which, val])) : arrV(raw('session_console_mode', [which, -1]))),
+    soloExclusive: (track) => call('session_solo_exclusive', [track]),
+    clearSwitches: (mutes) => call('session_clear_switches', [mutes ? 1 : 0]),
+    // op 0 store, 1 recall, 2 clear
+    snap: (op, slot, what) => call('session_snap', [op, slot, what === undefined ? 0xffff : what]),
+    snapInfo: () => arrV(raw('session_snap_info', [])),
+    clickSet: (field, val) => call('session_click_set', [field, val]),
+    clickGet: (field) => arrV(raw('session_click_get', [field])),
+    meterSet: (tick, num, den) => call('session_meter_set', [tick, num, den]),
+    meterRemove: (tick) => call('session_meter_remove', [tick]),
+    meterList: () => raw('session_meter_list', [], { readPcm: 3 }),
+    clipFadeShape: (clip, fin, fout) => call('session_clip_fade_shape', [clip, fin, fout]),
+    midiName: (kind, v) => raw('session_midi_name', [kind, v], { readText: true }).then(arrText),
   };
   return api;
 }

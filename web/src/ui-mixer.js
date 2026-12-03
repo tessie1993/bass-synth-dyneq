@@ -119,6 +119,10 @@ function mxStyle() {
 .mx-snap{min-width:40px}
 .mx-snap.has-snap{border-color:#75c240}
 .mx-loud{font-variant-numeric:tabular-nums;font-size:11px;white-space:nowrap}
+.mx-key.mx-p.is-active{background:#9b7bd8;color:#111;border-color:#9b7bd8}
+.mx-key.mx-g.is-active{background:#3c8f6a;color:#fff;border-color:#3c8f6a}
+.mx-key.mx-s.is-safe{box-shadow:inset 0 -3px 0 #ffd34d}
+.mx-vca{display:grid;grid-template-columns:auto 1fr auto auto;gap:6px;align-items:center}
 `;
   document.head.appendChild(s);
 }
@@ -422,7 +426,59 @@ export function mountMixPage(a) {
     const m = rows.find((r) => r.s.kind === 'master');
     if (m && M.loudReset) Promise.resolve(M.loudReset(m.s.id)).then(() => M.toast('Loudness reading restarted.'));
   });
-  head.append(title, ...snapBtns, narrowBtn, mxLoud, arrBtn('✕', 'arr-btn', 'Close the mix', () => close()));
+  const MX_SOLO = ['SIP', 'AFL', 'PFL'];
+  const MX_LAW = ['BAL', '-3dB', '-4.5', '-6dB'];
+  let soloMode = 0;
+  let panLaw = 0;
+  const soloBtn = arrBtn('SIP', 'arr-btn', 'Solo mode: in place, after-fader listen or pre-fader listen', async () => {
+    soloMode = await M.mode(1, (soloMode + 1) % 3);
+    paintHead();
+    paintAll();
+  });
+  const lawBtn = arrBtn('BAL', 'arr-btn', 'Pan law', async () => {
+    panLaw = await M.mode(0, (panLaw + 1) % 4);
+    paintHead();
+  });
+  const vcaBtn = arrBtn('VCA', 'arr-btn', 'VCA groups', () => vcaSheet());
+  function paintHead() {
+    soloBtn.textContent = MX_SOLO[soloMode] || 'SIP';
+    lawBtn.textContent = MX_LAW[panLaw] || 'BAL';
+  }
+  async function vcaSheet() {
+    const box = document.createElement('div');
+    box.className = 'arr-menu mx-vca';
+    for (let g = 0; g < 8; g++) {
+      const lab = document.createElement('span');
+      lab.textContent = 'G' + (g + 1);
+      const sl = document.createElement('input');
+      sl.type = 'range';
+      sl.min = '0';
+      sl.max = '1';
+      sl.step = '0.001';
+      sl.setAttribute('aria-label', 'VCA ' + (g + 1) + ' level');
+      sl.value = String(mxDbToPos(mxGainToDb(await M.vcaGet(g, 0))));
+      sl.addEventListener('input', () => M.vcaSet(g, 0, mxDbToGain(mxPosToDb(Number(sl.value)))));
+      const mk = (l, f) => {
+        const b = arrBtn(l, 'mx-key', l + ' VCA ' + (g + 1), async () => {
+          const on = !b.classList.contains('is-active');
+          await M.vcaSet(g, f, on ? 1 : 0);
+          b.classList.toggle('is-active', on);
+          await readAll();
+          paintAll();
+        });
+        return b;
+      };
+      const sb = mk('S', 2);
+      sb.classList.add('mx-s');
+      const mb = mk('M', 1);
+      mb.classList.add('mx-m');
+      sb.classList.toggle('is-active', (await M.vcaGet(g, 2)) >= 0.5);
+      mb.classList.toggle('is-active', (await M.vcaGet(g, 1)) >= 0.5);
+      box.append(lab, sl, sb, mb);
+    }
+    openSheet({ title: 'VCA groups', content: box });
+  }
+  head.append(title, ...snapBtns, soloBtn, lawBtn, vcaBtn, narrowBtn, mxLoud, arrBtn('✕', 'arr-btn', 'Close the mix', () => close()));
 
   let rows = [];
   let raf = 0;
@@ -466,6 +522,9 @@ export function mountMixPage(a) {
     rows = list.map(stripEl);
     rows.forEach((r) => strips.appendChild(r.el));
     await readAll();
+    soloMode = Math.max(0, await M.mode(1));
+    panLaw = Math.max(0, await M.mode(0));
+    paintHead();
     paintAll();
     const sel = rows.find((r) => r.s.selected);
     if (sel) sel.el.scrollIntoView({ inline: 'center', block: 'nearest' });
@@ -478,6 +537,12 @@ export function mountMixPage(a) {
       r.v.pan = await M.get(id, 1);
       r.v.mute = (await M.get(id, 2)) >= 0.5;
       r.v.solo = (await M.get(id, 3)) >= 0.5;
+      if (r.s.kind !== 'master') {
+        r.v.trim = await M.chanGet(id, 0);
+        r.v.inv = (await M.chanGet(id, 1)) >= 0.5;
+        r.v.safe = (await M.chanGet(id, 2)) >= 0.5;
+        r.v.vca = r.s.kind === 'track' ? await M.chanGet(id, 3) : -1;
+      }
       if (r.s.kind === 'track') {
         r.v.sa = await M.get(id, 4);
         r.v.sb = await M.get(id, 5);
@@ -489,7 +554,7 @@ export function mountMixPage(a) {
   function stripEl(s) {
     const el = document.createElement('div');
     el.className = 'mx-strip' + (s.kind === 'master' ? ' is-master' : '') + (s.selected ? ' is-selected' : '');
-    const v = { gain: 1, pan: 0, mute: false, solo: false, sa: 0, sb: 0, pa: false, pb: false, armed: !!s.armed };
+    const v = { gain: 1, pan: 0, mute: false, solo: false, sa: 0, sb: 0, pa: false, pb: false, armed: !!s.armed, trim: 0, inv: false, safe: false, vca: -1 };
     const r = { s, el, v };
     const set = (field, val) => M.set(s.id, field, val);
     if (s.kind === 'track') {
@@ -550,6 +615,23 @@ export function mountMixPage(a) {
       fake.click();
     };
     panRow.appendChild(r.pan.el);
+    if (s.kind !== 'master') {
+      r.trim = mxKnob('Trim of ' + s.name, {
+        bipolar: true,
+        color: '#e0a030',
+        onDrag: (p) => {
+          v.trim = Math.round(Math.max(-24, Math.min(24, p * 48 - 24)) * 2) / 2;
+          M.chanSet(s.id, 0, v.trim);
+          paintRow(r);
+        },
+        onReset: () => {
+          v.trim = 0;
+          M.chanSet(s.id, 0, 0);
+          paintRow(r);
+        },
+      });
+      panRow.appendChild(r.trim.el);
+    }
     el.appendChild(panRow);
     const keys = document.createElement('div');
     keys.className = 'mx-keys';
@@ -565,11 +647,32 @@ export function mountMixPage(a) {
         M.arm(s.id, v.armed);
         paintRow(r);
       });
-    if (s.kind !== 'master')
-      r.solo = key('S', 'mx-s', 'Solo', () => {
-        v.solo = !v.solo;
-        set(3, v.solo ? 1 : 0);
-        paintAll();
+    if (s.kind !== 'master') {
+      r.solo = key('S', 'mx-s', 'Solo (hold: solo safe)', () => {});
+      arrPress(r.solo, {
+        tap: async () => {
+          v.solo = !v.solo;
+          await set(3, v.solo ? 1 : 0);
+          paintAll();
+        },
+        long: () => {
+          v.safe = !v.safe;
+          M.chanSet(s.id, 2, v.safe ? 1 : 0);
+          M.toast(s.name + (v.safe ? ': solo safe' : ': solo safe off'));
+          paintAll();
+        },
+      });
+      r.inv = key('Ø', 'mx-p', 'Polarity', () => {
+        v.inv = !v.inv;
+        M.chanSet(s.id, 1, v.inv ? 1 : 0);
+        paintRow(r);
+      });
+    }
+    if (s.kind === 'track')
+      r.vca = key('G', 'mx-g', 'VCA group', async () => {
+        v.vca = v.vca >= 7 ? -1 : v.vca + 1;
+        await M.chanSet(s.id, 3, v.vca);
+        paintRow(r);
       });
     r.mute = key('M', 'mx-m', 'Mute', () => {
       v.mute = !v.mute;
@@ -650,7 +753,7 @@ export function mountMixPage(a) {
         kn.set(mxDbToPos(sdb), ('AB'[k]) + ' ' + (sdb <= -143.9 ? '-inf' : Math.round(sdb)));
         kn.setPre(k ? v.pb : v.pa);
       });
-    const anySolo = rows.some((x) => x.v.solo);
+    const anySolo = soloMode === 0 && rows.some((x) => x.v.solo);
     const tog = (b, on) => {
       if (!b) return;
       b.classList.toggle('is-active', !!on);
@@ -659,7 +762,14 @@ export function mountMixPage(a) {
     tog(r.rec, v.armed);
     tog(r.solo, v.solo);
     tog(r.mute, v.mute);
-    if (r.mute) r.mute.classList.toggle('is-implied', !v.mute && anySolo && !v.solo && r.s.kind === 'track');
+    if (r.mute) r.mute.classList.toggle('is-implied', !v.mute && anySolo && !v.solo && !v.safe && r.s.kind === 'track');
+    if (r.solo) r.solo.classList.toggle('is-safe', !!v.safe);
+    tog(r.inv, v.inv);
+    if (r.vca) {
+      tog(r.vca, v.vca >= 0);
+      r.vca.textContent = v.vca >= 0 ? 'G' + (v.vca + 1) : 'G';
+    }
+    if (r.trim) r.trim.set((v.trim + 24) / 48, (v.trim > 0 ? '+' : '') + v.trim);
     r.note.textContent = ext().notes[r.s.id] || '';
     r.fm.setMeter(meters.get(r.s.id), r.s.metered);
     r.fm.paint();
@@ -668,39 +778,23 @@ export function mountMixPage(a) {
     rows.forEach(paintRow);
   }
 
-  // Snapshots: every strip's gain, pan, mute, solo and sends.
-  function storeSnap(i) {
-    const snap = {};
-    rows.forEach((r) => (snap[r.s.id] = { ...r.v }));
-    ext().snaps[i] = snap;
-    M.dirty();
-    paintSnaps();
+  // Snapshots live in the engine (slots 0..3): every channel's levels, pan, switches, sends, trim, groups.
+  async function storeSnap(i) {
+    await M.snap(0, i);
+    await paintSnaps();
     M.toast('Mix stored in ' + 'ABCD'[i] + '.');
   }
   async function recallSnap(i) {
-    const snap = ext().snaps[i];
-    if (!snap) return M.toast('Hold ' + 'ABCD'[i] + ' to store the mix there.');
-    await M.act('Mix snapshot', async () => {
-      for (const r of rows) {
-        const o = snap[r.s.id];
-        if (!o) continue;
-        const pairs = [
-          [0, o.gain],
-          [1, o.pan],
-          [2, o.mute ? 1 : 0],
-          [3, o.solo ? 1 : 0],
-        ];
-        if (r.s.kind === 'track') pairs.push([4, o.sa], [5, o.sb], [6, o.pa ? 1 : 0], [7, o.pb ? 1 : 0]);
-        for (const [f, x] of pairs) if (Number.isFinite(x)) await M.set(r.s.id, f, x);
-        Object.assign(r.v, { gain: o.gain, pan: o.pan, mute: o.mute, solo: o.solo, sa: o.sa, sb: o.sb, pa: o.pa, pb: o.pb });
-      }
-    });
+    const used = await M.snapInfo();
+    if (!(used & (1 << i))) return M.toast('Hold ' + 'ABCD'[i] + ' to store the mix there.');
+    await M.snap(1, i);
+    await readAll();
     paintAll();
     M.toast('Mix ' + 'ABCD'[i] + ' recalled.');
   }
-  function paintSnaps() {
-    const s = ext().snaps;
-    snapBtns.forEach((b, i) => b.classList.toggle('has-snap', !!s[i]));
+  async function paintSnaps() {
+    const used = await M.snapInfo();
+    snapBtns.forEach((b, i) => b.classList.toggle('has-snap', used > 0 && !!(used & (1 << i))));
   }
 
   function frame(now) {
