@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Phone-layout regression check. Usage: node scripts/mobile_check.js [app.html] [--json out.json] [--strict]
+// Phone-layout check. Usage: node scripts/mobile_check.js [app.html] [--json out.json] [--strict]
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require('playwright');

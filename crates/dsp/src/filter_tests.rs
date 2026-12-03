@@ -153,8 +153,7 @@ pub(crate) fn fingerprint(kind: u8) -> (f32, f32) {
     (a as f32, b as f32)
 }
 
-// Rendered by the engine before the type list grew. Peak 24 (27) was fixed on purpose: it stacked two full
-// peak boosts (up to +55 dB at the top resonance).
+// Reference renders of the first 28 types.
 const LEGACY_FINGERPRINTS: [(f32, f32); 28] = [
     (1200.6219, -376.0188),
     (999.8784, -247.0169),

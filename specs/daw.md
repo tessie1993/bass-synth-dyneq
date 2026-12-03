@@ -18,7 +18,10 @@ Turn the single synth into a small phone-first production tool: several tracks, 
   - Sampler track: new sampler instrument (below).
   - Audio track: plays audio clips only.
 - `MidiClip`: note list (start, length, pitch, velocity, mute) with length in ticks, loop flag, any number of notes.
-- `AudioClip`: sample id, start offset, length, gain, fade in/out, reverse, optional pitch shift by resampling.
+- `AudioClip`: sample id, start offset, length, gain, fade in/out, reverse, transpose and detune.
+  - Warp off (default): the clip plays at its original tempo whatever the session tempo is; transpose resamples (pitch and speed change together).
+  - Warp on: the clip follows the session tempo. Warp markers pair a sample position with a beat position; the stretch between markers is constant. Original tempo is derived from the markers; halve/double buttons. Modes: Re-Pitch (speed changes pitch), Beats (transient slices, with preserve setting and slice envelope), Tones and Texture (granular, grain size and flux), Complex (phase vocoder) later. Pitch is independent of tempo in every mode except Re-Pitch.
+  - Clip start, end and loop are in seconds when unwarped and in beats when warped.
 - Arrangement: per track an ordered list of clip placements (clip id, start tick, length, loop count). Playback is sample-accurate from any position.
 - Sampler: 16 pads (one-shot, choke groups, per-pad gain/pan/pitch/start/end/reverse) or keyed mode (one sample mapped across the keyboard with root note, loop points, ADSR, filter); 16 voices.
 - Track FX: each track gets its own rack built from the existing FX modules; sidechain sources can be other tracks (ids 128-255 are reserved for this).
@@ -40,7 +43,8 @@ Turn the single synth into a small phone-first production tool: several tracks, 
 - MIDI clip slots are no longer limited to 12 per page; clips live in the library and on lanes.
 
 ## Stages
-1. Engine: session, tracks, MIDI and audio clips, arrangement playback, sampler, track strips, wasm exports, Rust tests. No UI change.
+1. Engine: session, tracks, MIDI and audio clips (unwarped, plus warp markers with Re-Pitch and Beats modes), arrangement playback, sampler, track strips, wasm exports, Rust tests. No UI change.
+1b. Engine: Tones, Texture and Complex warp modes, transient detection and auto-warp on import.
 2. Arrangement UI on the engine (lanes, add track, place clips), library save/load, engine-side metronome and preview; delete the JS playback.
 3. Track FX racks and clip tools, undo.
 4. Arpeggiator step lanes and patterns; clip slots moved to the library.
@@ -53,5 +57,4 @@ Multi-core rendering (one worker per track) follows once shared memory hosting i
 
 ## Open questions
 - Track limit on the phone (8 assumed until measured).
-- Whether audio clips need tempo-synced time stretch (not in these stages; resampling only).
 - App name and licence file.

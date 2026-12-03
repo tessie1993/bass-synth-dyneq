@@ -58,7 +58,7 @@ use std::f32::consts::TAU;
 
 pub const MAX_VOICES: usize = 16;
 pub const DEFAULT_POLY: usize = 8;
-/// Velocity sensitivity that used to be hardwired into the amp; presets and older patches keep it.
+/// Velocity sensitivity of the amp for presets and patches that do not set one.
 pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
 pub const TELEMETRY_LEN: usize = 904;
@@ -68,7 +68,7 @@ pub const OSC_TELE_GRAINS: usize = 8;
 pub const CLIP_STEPS: usize = 32;
 /// Pattern index that plays the editable clip instead of a factory pattern.
 pub const CLIP_PATTERN_INDEX: usize = 4;
-/// Glide used to be a one-pole time constant; three of those is the same glide as a fixed time.
+/// Converts a one-pole glide time constant to the equivalent fixed glide time.
 pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
 /// Time constant smoothing matrix values into FX params (voice handoffs, stepped sources).
 const FX_MOD_SMOOTH_S: f32 = 0.002;
@@ -2911,11 +2911,11 @@ mod tests {
                 let slice = &mono[2048..];
                 let fund_power = goertzel_power(slice, 65.41, sr)
                     + goertzel_power(slice, 130.82, sr);
-                let buggy_power = goertzel_power(slice, 2756.0, sr)
+                let alias_power = goertzel_power(slice, 2756.0, sr)
                     + goertzel_power(slice, 3000.0, sr);
                 assert!(
-                    fund_power > 100.0 && fund_power > buggy_power * 20.0,
-                    "Mode {mode:?} at {sr} Hz failed C2 pitch check: fund={fund_power}, buggy={buggy_power}"
+                    fund_power > 100.0 && fund_power > alias_power * 20.0,
+                    "Mode {mode:?} at {sr} Hz failed C2 pitch check: fund={fund_power}, alias={alias_power}"
                 );
             }
         }
