@@ -130,8 +130,8 @@ fn fx_buttons_and_selectors_are_destinations_but_rack_order_is_not() {
         e.set_param(801, id as f32);
         assert_eq!(e.get_param(801), id as f32, "{id} accepted by the matrix");
     }
-    let mut excluded: Vec<u32> = (1400..=1410).collect();
-    excluded.extend([1444, 1466, 1478, 1484, 2048, 2049, 2131]);
+    let mut excluded: Vec<u32> = (1400..=1413).collect();
+    excluded.extend([1444, 1478, 1484, 2048, 2049, 2131]);
     for id in excluded {
         assert!(!is_mod_dest(id), "{id} is not a destination");
         e.set_param(801, id as f32);

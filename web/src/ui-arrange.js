@@ -2603,6 +2603,13 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       return st && st.length > o + 3 ? [st[o + 2], st[o + 3]] : [0, 0];
     },
     closed: () => renderRows(),
+    chanGet: (id, f) => A.chanGet(id, f),
+    chanSet: (id, f, v) => (dirty(), A.chanSet(id, f, v)),
+    vcaGet: (g, f) => A.vcaGet(g, f),
+    vcaSet: (g, f, v) => (dirty(), A.vcaSet(g, f, v)),
+    mode: (which, v) => (v >= 0 && dirty(), A.consoleMode(which, v === undefined ? -1 : v)),
+    snap: (op, slot) => (dirty(), A.snap(op, slot)),
+    snapInfo: () => A.snapInfo(),
   };
   function openMixer() {
     if (!mixPage) mixPage = mountMixPage({ mix: mixAdapter });

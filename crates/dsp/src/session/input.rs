@@ -109,6 +109,10 @@ pub struct Recorder {
     ctl_main: [Option<f32>; 2],
     sustain: bool,
     sustained: u128,
+    /// Velocity of each key last pressed through the input.
+    held_vel: [f32; 128],
+    /// Loop recording keeps each finished pass as a take lane and starts the next one empty.
+    pub lanes: bool,
 }
 
 impl Recorder {
@@ -144,6 +148,8 @@ impl Recorder {
             ctl_main: [None; 2],
             sustain: false,
             sustained: 0,
+            held_vel: [0.8; 128],
+            lanes: false,
         }
     }
 
@@ -265,6 +271,7 @@ impl Session {
             if self.queue(i, NoteEvent { on, note, vel: vel.clamp(0.0, 1.0) }) {
                 n += 1;
                 if on {
+                    self.rec.held_vel[note as usize] = vel.clamp(0.0, 1.0);
                     self.input_held[note as usize] |= 1 << i;
                 } else {
                     self.input_held[note as usize] &= !(1 << i);
@@ -459,6 +466,9 @@ impl Session {
             if self.rec.notes.len() >= MAX_REC_NOTES {
                 return;
             }
+            if let Some(i) = self.rec.notes.iter().rposition(|n| n.track as usize == track && n.pitch == e.note && n.len < 0.0) {
+                self.close_rec(i, tick, 0.5);
+            }
             let q = self.quantise(tick);
             let Some(start) = self.take_content(&tk, q) else { return };
             let ahead = q > tick + 0.5;
@@ -477,18 +487,36 @@ impl Session {
         } else {
             let rel = self.rec.rel[e.note as usize];
             let Some(i) = self.rec.notes.iter().rposition(|n| n.track as usize == track && n.pitch == e.note && n.len < 0.0) else { return };
-            let r = self.rec.notes[i];
-            let len = Self::span(r.start, tick, self.loop_on, self.loop_start, self.loop_end).max(MIN_REC_LEN);
-            self.rec.notes[i].len = len;
-            self.rec.notes[i].rel = rel;
-            if let Some(c) = self.midi_clips.get_mut(r.clip as usize).and_then(|c| c.as_mut()) {
-                if let Some(k) = c.note_index(r.id) {
-                    c.notes[k].len = len;
-                    c.notes[k].rel = rel;
-                    c.rev = c.rev.wrapping_add(1);
+            self.close_rec(i, tick, rel);
+        }
+    }
+
+    /// Ends recorded note `i` at absolute tick `tick` with release velocity `rel`.
+    fn close_rec(&mut self, i: usize, tick: f64, rel: f32) {
+        let r = self.rec.notes[i];
+        let len = Self::span(r.start, tick, self.loop_on, self.loop_start, self.loop_end).max(MIN_REC_LEN);
+        self.rec.notes[i].len = len;
+        self.rec.notes[i].rel = rel;
+        if let Some(c) = self.midi_clips.get_mut(r.clip as usize).and_then(|c| c.as_mut()) {
+            if let Some(k) = c.note_index(r.id) {
+                c.notes[k].len = len;
+                c.notes[k].rel = rel;
+                c.rev = c.rev.wrapping_add(1);
+            }
+        }
+        self.rec.rev = self.rec.rev.wrapping_add(1);
+    }
+
+    /// Opens a note on every take for each key still held through the input at `at`.
+    fn record_held(&mut self, at: f64) {
+        for k in 0..self.rec.takes.len() {
+            let tr = self.rec.takes[k].track as usize;
+            for note in 0..128u8 {
+                if self.input_held[note as usize] & (1u32 << tr) != 0 {
+                    let vel = self.rec.held_vel[note as usize];
+                    self.record_event(tr, NoteEvent { on: true, note, vel }, at);
                 }
             }
-            self.rec.rev = self.rec.rev.wrapping_add(1);
         }
     }
 
@@ -623,6 +651,7 @@ impl Session {
             }
             self.rec.takes.push(Take { track: ti as u8, placement: pid as u32, clip: ci as u32, new_clip: true, start });
         }
+        self.record_held(at);
         self.rec.rev = self.rec.rev.wrapping_add(1);
     }
 
@@ -698,7 +727,7 @@ impl Session {
             match punch {
                 Some((a, b)) if tick >= a - 0.5 && tick < b => {
                     self.rec.state = REC_ON;
-                    self.start_takes(tick);
+                    self.start_takes(a);
                 }
                 None => {
                     self.rec.state = REC_ON;
@@ -717,12 +746,23 @@ impl Session {
         }
         if wrapped && self.rec.takes_made {
             // A new loop pass: notes held across the seam end there, and the pass is its own undo step.
-            let le = self.loop_end;
+            let (ls, le) = (self.loop_start, self.loop_end);
             self.close_held(le);
             self.flush_unmute(true, tick);
+            if self.rec.lanes {
+                for k in 0..self.rec.takes.len() {
+                    let tk = self.rec.takes[k];
+                    if tk.new_clip {
+                        self.takes_keep_pass(tk.track as usize, tk.placement, tk.clip);
+                    }
+                }
+                self.rec.notes.clear();
+            }
             self.rec.pass += 1;
             self.last_edit = (u32::MAX, u32::MAX);
             self.checkpoint(0, 0);
+            // Keys held across the loop point go on from the loop start.
+            self.record_held(ls);
         }
         if !self.rec.takes_made {
             self.start_takes(tick);
