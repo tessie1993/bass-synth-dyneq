@@ -27,6 +27,8 @@ pub const MAX_POINTS: usize = 16384;
 pub const TOUCH_HOLD_S: f32 = 0.5;
 /// Recorded points closer than this (normalised) to the line through their neighbours are dropped.
 pub const REC_TOL: f32 = 0.004;
+/// Recorded points are at least about this far apart (beats).
+pub const REC_MIN_GAP: f64 = 1.0 / 64.0;
 const DB_FLOOR: f32 = -70.0;
 const TAIL_MAGIC: &[u8; 4] = b"BSA1";
 const BEAT_EPS: f64 = 1e-9;
@@ -503,11 +505,7 @@ impl Automation {
         let len = u32::from_le_bytes(doc[n - 8..n - 4].try_into().ok()?) as usize;
         let b = doc.get(n.checked_sub(8 + len)?..n - 8)?;
         let mut i = 0usize;
-        let mut take = |k: usize| -> Option<&[u8]> {
-            let s = b.get(i..i + k)?;
-            i += k;
-            Some(s)
-        };
+        let mut take = |k: usize| take_bytes(b, &mut i, k);
         let ver = take(1)?[0];
         if ver != 1 {
             return None;
@@ -553,6 +551,12 @@ impl Automation {
         }
         Some((arm, lock, next_id, lanes))
     }
+}
+
+fn take_bytes<'a>(b: &'a [u8], i: &mut usize, k: usize) -> Option<&'a [u8]> {
+    let s = b.get(*i..i.checked_add(k)?)?;
+    *i += k;
+    Some(s)
 }
 
 /// Serialises `a` after the rest of a session document.
@@ -849,7 +853,6 @@ impl Session {
     /// The instrument device of a track for automation (track 0 with the main engine = SYNTH).
     fn auto_inst(&self, track: u32) -> InstKind {
         match self.ordinary(track) {
-            Some(t) if t.kind == super::TrackKind::Synth => InstKind::Synth,
             Some(t) if t.is_midi() => t.inst,
             _ => InstKind::None,
         }
@@ -1363,6 +1366,11 @@ impl Session {
         let q = Point { beat, value: v, curve: 0.0 };
         if l.rec_n >= 2 && i >= 2 {
             let (a, m) = (p[i - 2], p[i - 1]);
+            if beat - a.beat < REC_MIN_GAP {
+                p[i - 1] = q;
+                l.rec_beat = beat;
+                return;
+            }
             if beat - a.beat > BEAT_EPS && m.beat > a.beat {
                 let x = ((m.beat - a.beat) / (beat - a.beat)) as f32;
                 if (a.value + (v - a.value) * x - m.value).abs() <= REC_TOL {

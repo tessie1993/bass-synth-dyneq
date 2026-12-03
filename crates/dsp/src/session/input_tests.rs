@@ -399,3 +399,266 @@ fn slices_to_kit_and_clip() {
     assert_eq!(k.pads_used().next(), Some(36));
     assert_eq!(s.tracks[t].placements.len(), 1);
 }
+
+// ---- recording into takes ----
+
+const BEAT_SAMPLES: usize = 24_000;
+
+fn take_clip(s: &Session, track: usize) -> (Placement, u32) {
+    let pid = s.record_take(track).expect("a take");
+    let (_, p) = s.placement(pid).unwrap();
+    let ClipRef::Midi(ci) = p.clip else { panic!() };
+    (p, ci)
+}
+
+#[test]
+fn the_take_grows_and_shows_notes_while_recording() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.arm_track(t, true);
+    s.record_start(0, 0);
+    let (p0, ci) = take_clip(&s, t);
+    s.input_note(36, 0.8);
+    run(&mut s, BEAT_SAMPLES);
+    let (p1, _) = take_clip(&s, t);
+    assert!(p1.length > p0.length, "the placement grows");
+    let c = s.midi_clips[ci as usize].as_ref().unwrap();
+    assert_eq!(c.notes.len(), 1, "the note is in the clip before the take ends");
+    assert!(c.notes[0].len > PPQN * 0.9, "a held note grows");
+    s.input_note_rel(36, 0.25);
+    run(&mut s, 10);
+    let c = s.midi_clips[ci as usize].as_ref().unwrap();
+    assert!((c.notes[0].rel - 0.25).abs() < 1e-6, "release velocity is recorded");
+    s.record_stop();
+    assert_eq!(s.record_take(t), None);
+}
+
+#[test]
+fn overdub_merges_into_the_clip_under_the_playhead() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    let c = s.new_midi_clip(4.0 * PPQN, true);
+    let pid = s.add_placement(t, ClipRef::Midi(c as u32), 0.0, 8.0 * PPQN, 0.0, false);
+    s.midi_clip_mut(c as usize).unwrap().add_notes(&[super::clips::Note::new(0.0, 100.0, 38, 1.0)]);
+    s.arm_track(t, true);
+    s.rec.overdub = true;
+    s.seek(5.0 * PPQN);
+    s.record_start(0, 0);
+    s.input_note(40, 1.0);
+    run(&mut s, 100);
+    s.input_note(40, 0.0);
+    run(&mut s, 10);
+    s.record_stop();
+    assert_eq!(s.tracks[t].placements.len(), 1, "no new clip");
+    assert_eq!(s.placement(pid as u32).unwrap().1.length, 8.0 * PPQN);
+    let notes = &s.midi_clips[c as usize].as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 2);
+    let n = notes.iter().find(|n| n.pitch == 40).unwrap();
+    assert!((n.start - PPQN).abs() < 2.0, "loop-mapped into the clip, got {}", n.start);
+}
+
+#[test]
+fn without_overdub_the_take_replaces_what_it_covers() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    let c = s.new_midi_clip(16.0 * PPQN, false);
+    s.add_placement(t, ClipRef::Midi(c as u32), 0.0, 16.0 * PPQN, 0.0, false);
+    s.arm_track(t, true);
+    s.seek(4.0 * PPQN);
+    s.record_start(0, 0);
+    s.input_note(36, 1.0);
+    run(&mut s, 100);
+    s.input_note(36, 0.0);
+    run(&mut s, 10);
+    s.record_stop();
+    let ps = &s.tracks[t].placements;
+    assert_eq!(ps.len(), 3, "the old clip is split around the take");
+    assert_eq!(ps[0].end(), 4.0 * PPQN);
+    assert_eq!(ps[1].start, 4.0 * PPQN);
+    assert_eq!(ps[2].start, 8.0 * PPQN);
+    assert_eq!(ps[2].offset, 8.0 * PPQN);
+}
+
+#[test]
+fn loop_recording_layers_passes_and_undo_removes_the_last() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.arm_track(t, true);
+    s.set_loop(true, 0.0, PPQN);
+    s.record_start(0, 0);
+    s.input_note(36, 1.0);
+    run(&mut s, 100);
+    s.input_note(36, 0.0);
+    run(&mut s, BEAT_SAMPLES);
+    assert_eq!(s.rec.pass, 1);
+    s.input_note(42, 1.0);
+    run(&mut s, 100);
+    s.input_note(42, 0.0);
+    run(&mut s, 100);
+    let (p, ci) = take_clip(&s, t);
+    assert_eq!(p.start, 0.0);
+    assert_eq!(s.midi_clips[ci as usize].as_ref().unwrap().notes.len(), 2, "both passes in one clip");
+    s.record_stop();
+    s.stop();
+    let undo_steps = s.undo_depth().0;
+    assert_eq!(undo_steps, 2, "one step per pass");
+    s.undo();
+    let ClipRef::Midi(ci) = s.tracks[t].placements[0].clip else { panic!() };
+    let notes = &s.midi_clips[ci as usize].as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].pitch, 36);
+}
+
+#[test]
+fn punch_in_waits_for_the_loop_start() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.arm_track(t, true);
+    s.set_loop(false, 2.0 * PPQN, 4.0 * PPQN);
+    s.loop_start = 2.0 * PPQN;
+    s.loop_end = 4.0 * PPQN;
+    s.rec.punch_in = true;
+    s.rec.punch_out = true;
+    s.record_start(0, 0);
+    assert_eq!(s.rec.state, REC_WAIT);
+    s.input_note(36, 1.0);
+    run(&mut s, 100);
+    s.input_note(36, 0.0);
+    assert!(s.record_take(t).is_none());
+    run(&mut s, 2 * BEAT_SAMPLES);
+    assert_eq!(s.rec.state, REC_ON);
+    s.input_note(38, 1.0);
+    run(&mut s, 100);
+    s.input_note(38, 0.0);
+    run(&mut s, 2 * BEAT_SAMPLES + 100);
+    assert_eq!(s.rec.state, REC_OFF, "punch out ends the take");
+    let p = s.tracks[t].placements[0];
+    assert_eq!(p.start, 2.0 * PPQN);
+    let ClipRef::Midi(ci) = p.clip else { panic!() };
+    let notes = &s.midi_clips[ci as usize].as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].pitch, 38);
+}
+
+#[test]
+fn requantise_restores_the_played_timing() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.arm_track(t, true);
+    s.record_start(0, 5);
+    run(&mut s, 2600);
+    s.input_note(36, 1.0);
+    run(&mut s, 100);
+    s.input_note(36, 0.0);
+    run(&mut s, 10);
+    s.record_stop();
+    let ClipRef::Midi(ci) = s.tracks[t].placements[0].clip else { panic!() };
+    assert_eq!(s.midi_clips[ci as usize].as_ref().unwrap().notes[0].start, 0.0);
+    assert_eq!(s.record_requantise(ci, 0), 1);
+    let st = s.midi_clips[ci as usize].as_ref().unwrap().notes[0].start;
+    assert!((st - 2600.0 * 0.04).abs() < 1.0, "played timing, got {st}");
+    s.record_requantise(ci, 1);
+    assert_eq!(s.midi_clips[ci as usize].as_ref().unwrap().notes[0].start, 0.0);
+}
+
+#[test]
+fn a_note_quantised_ahead_is_not_played_twice() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.arm_track(t, true);
+    s.record_start(0, 5);
+    run(&mut s, 5000);
+    s.input_note(36, 1.0);
+    run(&mut s, 2);
+    let (_, ci) = take_clip(&s, t);
+    assert!(s.midi_clips[ci as usize].as_ref().unwrap().notes[0].mute, "muted until the playhead passes it");
+    run(&mut s, 2000);
+    assert!(!s.midi_clips[ci as usize].as_ref().unwrap().notes[0].mute);
+}
+
+#[test]
+fn capture_turns_the_last_phrase_into_a_clip() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.select_track(t as i32);
+    for k in 0..4 {
+        s.input_note(36 + k, 1.0);
+        run(&mut s, BEAT_SAMPLES / 2);
+        s.input_note(36 + k, 0.0);
+        run(&mut s, BEAT_SAMPLES / 2);
+    }
+    assert_eq!(s.capture_count(), 4);
+    let pid = s.capture(None, 8.0 * PPQN);
+    assert!(pid >= 0);
+    let (_, p) = s.placement(pid as u32).unwrap();
+    assert_eq!(p.start, 8.0 * PPQN);
+    let ClipRef::Midi(ci) = p.clip else { panic!() };
+    let notes = &s.midi_clips[ci as usize].as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 4);
+    assert!((notes[1].start - PPQN).abs() < 2.0, "tempo-relative spacing, got {}", notes[1].start);
+    assert_eq!(p.length, 4.0 * PPQN);
+}
+
+#[test]
+fn step_input_writes_chords_and_advances() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.select_track(t as i32);
+    let c = s.new_midi_clip(4.0 * PPQN, true);
+    s.record_field_set(13, c as f32);
+    s.record_field_set(12, 240.0);
+    s.record_field_set(10, 1.0);
+    s.input_note(60, 1.0);
+    s.input_note(64, 1.0);
+    run(&mut s, 10);
+    s.input_note(60, 0.0);
+    s.input_note(64, 0.0);
+    run(&mut s, 10);
+    s.input_note(67, 1.0);
+    run(&mut s, 10);
+    s.input_note(67, 0.0);
+    run(&mut s, 10);
+    let notes = &s.midi_clips[c as usize].as_ref().unwrap().notes;
+    assert_eq!(notes.len(), 3);
+    assert_eq!(notes.iter().filter(|n| n.start == 0.0).count(), 2, "a chord at the first step");
+    assert!(notes.iter().any(|n| n.pitch == 67 && n.start == 240.0 && n.len == 240.0));
+    assert_eq!(s.record_field(11), 480.0);
+}
+
+#[test]
+fn external_midi_plays_records_and_bends() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.arm_track(t, true);
+    s.record_start(0, 0);
+    assert!(s.midi_in(0x90, 36, 100));
+    run(&mut s, 100);
+    assert!(s.midi_in(0xE0, 0, 127));
+    assert!(s.midi_in(0xD0, 64, 0));
+    run(&mut s, 100);
+    assert!(s.midi_in(0x80, 36, 32));
+    run(&mut s, 10);
+    let (_, ci) = take_clip(&s, t);
+    let c = s.midi_clips[ci as usize].as_ref().unwrap();
+    assert_eq!(c.notes.len(), 1);
+    assert!((c.notes[0].vel - 100.0 / 127.0).abs() < 1e-6);
+    assert!((c.notes[0].rel - 32.0 / 127.0).abs() < 1e-6);
+    assert!(c.ctl.iter().any(|p| p.lane == 0 && p.val > 0.95));
+    assert!(c.ctl.iter().any(|p| p.lane == CTL_PRESSURE));
+    let held = c.ctl_at(f64::MAX);
+    assert!(held[0].unwrap() > 0.95, "aftertouch does not land in the bend lane");
+}
+
+#[test]
+fn sustain_pedal_holds_note_offs() {
+    let mut s = Session::new(SR);
+    let t = kit_track(&mut s);
+    s.select_track(t as i32);
+    s.midi_in(0xB0, 64, 127);
+    s.midi_in(0x90, 36, 100);
+    s.midi_in(0x80, 36, 0);
+    run(&mut s, 10);
+    assert_ne!(s.input_held[36], 0, "held by the pedal");
+    s.midi_in(0xB0, 64, 0);
+    assert_eq!(s.input_held[36], 0);
+}
