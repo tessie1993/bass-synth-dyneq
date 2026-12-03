@@ -12,7 +12,7 @@ const QUIET: f32 = 1e-6;
 pub struct FxChain {
     pub params: FxParams,
     pub rack: Option<Box<FxRack>>,
-    mask: u16,
+    mask: u32,
     tail: u32,
     quiet: u32,
     hold: u32,
@@ -74,7 +74,7 @@ impl FxChain {
         self.tail = 0;
     }
 
-    /// Sets FX param `id` (the global FX ids 270-287, 1400-1484, 2000-2199, sidechain 2600-2823) on this chain.
+    /// Sets FX param `id` (the global FX ids 270-287, 1400-1484, 2000-2199, 3800-3823, sidechain 2600-2823) on this chain.
     pub fn set(&mut self, id: u32, v: f32) -> bool {
         if !v.is_finite() {
             return false;
