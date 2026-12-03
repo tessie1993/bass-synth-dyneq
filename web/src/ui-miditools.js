@@ -513,6 +513,8 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
   function build() {
     const t = tool();
     const p = mtParamsOf(t);
+    const keep = body.dataset.tool === t.id ? body.scrollTop : 0;
+    body.dataset.tool = t.id;
     body.textContent = '';
     scopeEl.textContent = mtScopeText(mtScopeOf(st.selection), mtMemory.tab);
     seedBtn.disabled = !t.seed;
@@ -555,6 +557,7 @@ export function openMidiTools(host, ctx, { track, clipId, selection = null, onAp
       schedule();
     });
     body.appendChild(reset);
+    body.scrollTop = keep;
   }
 
   function schedule() {
