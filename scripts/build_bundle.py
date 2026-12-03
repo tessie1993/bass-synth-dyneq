@@ -33,7 +33,6 @@ MODULE_ORDER = [
     "content-packs.js",
     "ui-shell.js",
     "ui-timeline.js",
-    "lfo-shapes.js",
     "ui-lfo.js",
     "seq-data.js",
     "ui-seq.js",

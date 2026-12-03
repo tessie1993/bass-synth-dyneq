@@ -3261,3 +3261,35 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .hdr-plist-item.is-current { background: #17362e; border-color: #3ecfa0; }
 .hdr-bpm-desk { font-family: var(--font-mono); min-width: 52px; }
 /* END HEADER */
+
+/* BEGIN LFOSHAPES */
+.lfo2-browser { display: flex; flex-direction: column; }
+.lfo2-browse-tools { display: flex; gap: 4px; align-items: stretch; margin-bottom: 6px; }
+.lfo2-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border-bevel);
+  border-radius: 4px;
+  background: #181d22;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.lfo2-browse-tools .s2-toggle { min-height: 44px; padding: 0 10px; }
+.lfo2-cats { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+.lfo2-cat { flex: 0 0 auto; min-height: 44px; padding: 0 12px; white-space: nowrap; }
+.lfo2-browse-list { min-height: 0; }
+.lfo2-browser .lfo2-shape { min-height: 56px; }
+@media (max-width: 700px) {
+  .s2-overlay:has(> .lfo2-browser) { align-items: flex-end; padding: 0; }
+  .s2-overlay-box.lfo2-browser {
+    width: 100%;
+    max-height: 82vh;
+    border-radius: 12px 12px 0 0;
+    border-bottom: 0;
+  }
+  .lfo2-browser .lfo2-shape-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .s2-lfo-panel .lfo2-step { min-width: 44px; min-height: 44px; }
+}
+/* END LFOSHAPES */

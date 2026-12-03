@@ -719,6 +719,50 @@ export class BassSynthAudioEngine {
     this._emit('param', 1780 + l, blob[0]);
   }
 
+  // --- Factory LFO shapes: generated and loaded by the engine; JS only lists and draws them ---
+  getLfoFactoryShapes() {
+    if (this._lfoFactory) return this._lfoFactory;
+    const ex = this._shadowExports;
+    const p = this._shadowPtr;
+    if (!ex || !p || typeof ex.engine_lfo_factory_count !== 'function') return [];
+    const dec = new TextDecoder();
+    const out = [];
+    const n = ex.engine_lfo_factory_count();
+    for (let i = 0; i < n; i++) {
+      const tl = ex.engine_lfo_factory_info(p, i);
+      const t = dec.decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), tl).slice()).split('\n');
+      const bl = ex.engine_lfo_factory_points(p, i);
+      const b = new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), bl).slice();
+      const points = [];
+      for (let k = 0; k < b[3]; k++) points.push({ x: b[4 + 3 * k], y: b[5 + 3 * k], c: b[6 + 3 * k] });
+      out.push(Object.freeze({ index: i, name: t[0], category: t[1], syncDiv: Number(t[2]), tripDot: Number(t[3]), gridX: b[1], gridY: b[2], points }));
+    }
+    this._lfoFactory = Object.freeze(out);
+    return this._lfoFactory;
+  }
+
+  loadLfoFactoryShape(lfoIdx, index, withRate = false) {
+    const l = lfoIdx | 0;
+    const ex = this._shadowExports;
+    const p = this._shadowPtr;
+    if (!ex || !p || typeof ex.engine_lfo_factory_load !== 'function') return false;
+    if (!ex.engine_lfo_factory_load(p, l, index | 0, withRate ? 1 : 0)) return false;
+    const blob = this._readLfoGraphBlob(l);
+    if (this._lfoPending && blob) this._lfoPending[l] = blob;
+    const base = l < 4 ? 230 + l * 10 : 1100 + (l - 4) * 10;
+    const ids = [1780 + l, base];
+    if (withRate) ids.push(base + 4, base + 5, 1700 + l * 8 + 3);
+    for (const id of ids) this._params[id] = ex.engine_get_param(p, id);
+    if (this._workletNode && this._mode === 'worklet') {
+      const graphs = new Array(10).fill(null);
+      graphs[l] = blob;
+      this._postLfoGraphs(graphs);
+      for (const id of ids.slice(1)) this._workletNode.port.postMessage({ type: 'setParam', id, val: this._params[id] });
+    }
+    for (const id of ids) this._emit('param', id, this._params[id]);
+    return true;
+  }
+
   applySnapshot(snapshot) {
     if (!snapshot || typeof snapshot !== 'object') return;
     const filtered = {};
