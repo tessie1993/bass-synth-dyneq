@@ -1092,7 +1092,7 @@ export class BassSynthAudioEngine {
       const f = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this._shadowPtr), len).slice()).split('\n');
       out.push(kind === 'arp'
         ? { index: i, name: f[0], category: f[1], info: f[2] || '' }
-        : { index: i, name: f[0], category: f[1], key: f[2] || '', len16: Number(f[3]) || 16, bpm: f[4] || '', notes: Number(f[5]) || 0 });
+        : { index: i, name: f[0], category: f[1], key: f[2] || '', len16: Number(f[3]) || 16, bpm: f[4] || '', notes: Number(f[5]) || 0, bank: f[6] || '', tags: f[7] || '' });
     }
     return out;
   }
