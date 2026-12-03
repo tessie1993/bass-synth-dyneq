@@ -18,6 +18,53 @@ const aaReenableBtns = new Set();
 let aaBadgeTimer = 0;
 let aaBadgeApi = null;
 
+const AA_CSS = `
+.aa-rows{display:flex;flex-direction:column;background:#0d1216;border-top:1px solid #222d35}
+.aa-rows[hidden]{display:none}
+.aa-lane{display:flex;align-items:stretch;min-height:84px;border-bottom:1px solid #1d272e}
+.aa-lane.is-active{box-shadow:inset 3px 0 0 #ff7a5c}
+.aa-head{flex:0 0 var(--arr-head-w,104px);width:var(--arr-head-w,104px);box-sizing:border-box;display:flex;flex-direction:column;gap:2px;padding:2px 3px;background:#151c21;border-right:1px solid #26323b;min-width:0}
+.aa-head-row{display:flex;gap:2px;min-width:0}
+.aa-pick{flex:1 1 auto;min-width:0;min-height:40px;padding:0 4px;border-radius:5px;border:1px solid #34434d;background:#1c252c;color:#cfe1ea;font:inherit;font-size:11px;font-weight:700;letter-spacing:.02em;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation}
+.aa-pick-dev{color:#9fb6c2}
+.aa-pick-par.has-auto{border-color:#ff7a5c;color:#ffd9cf}
+.aa-pick-par.is-over{border-color:#7d8a94;color:#b9c4cb;font-style:italic}
+.aa-plus{flex:0 0 40px;min-height:40px;border-radius:5px;border:1px solid #34434d;background:#1c252c;color:#eefdff;font:inherit;font-size:18px;font-weight:700;touch-action:manipulation}
+.aa-body{flex:1 1 auto;min-width:0;position:relative;overflow:hidden}
+.aa-canvas{display:block;width:100%;height:84px;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.aa-bar{display:flex;gap:4px;padding:4px;overflow-x:auto;background:#12191e;border-bottom:1px solid #26323b;-webkit-overflow-scrolling:touch}
+.aa-bar-btn{flex:0 0 auto;min-height:40px;min-width:44px;padding:0 10px;border-radius:5px;border:1px solid #34434d;background:#1c252c;color:#cfe1ea;font:inherit;font-size:11px;font-weight:700;letter-spacing:.03em;white-space:nowrap;touch-action:manipulation}
+.aa-bar-btn.is-active{background:#3a2a24;border-color:#ff7a5c;color:#ffe3da}
+.aa-bar-btn:disabled{opacity:.4}
+.aa-bar-btn[hidden]{display:none}
+.aa-bar-enable{border-color:#eab308;color:#fbe08a}
+.aa-list{display:flex;flex-direction:column;gap:2px;padding:4px 0;max-height:60vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.aa-list-row{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 10px;border-radius:6px;border:1px solid transparent;background:#1a2228;color:#dfeef5;font:inherit;font-size:13px;text-align:left;touch-action:manipulation}
+.aa-list-row.is-active{border-color:#2ba6e1;background:#18303d}
+.aa-list-row.is-over .aa-dot.is-on{background:#7d8a94}
+.aa-list-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aa-list-note{padding:12px;color:#8a9ba8;font-size:12px}
+.aa-dot{flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:transparent}
+.aa-dot.is-on{background:#ff7a5c}
+.aa-cycles{display:flex;align-items:center;gap:4px;padding:2px 0 6px}
+.aa-cycles-lbl{font-size:11px;font-weight:700;color:#9fb6c2;margin-right:4px}
+.aa-shape-ico{width:36px;height:20px;flex:0 0 36px}
+.aa-badge-host{position:relative}
+.aa-badge{position:absolute;top:2px;right:2px;width:7px;height:7px;border-radius:50%;background:#ff7a5c;pointer-events:none;z-index:2}
+.aa-badge.is-over{background:#7d8a94}
+.aa-badge[hidden]{display:none}
+.is-auto-over{opacity:.85}
+`;
+let aaStyled = false;
+function aaStyle() {
+  if (aaStyled || typeof document === 'undefined') return;
+  aaStyled = true;
+  const st = document.createElement('style');
+  st.dataset.module = 'ui-arr-auto';
+  st.textContent = AA_CSS;
+  document.head.appendChild(st);
+}
+
 const aaClamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const aaEl = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -144,6 +191,7 @@ const aaBarBeat = (t) => {
 };
 
 export function mountAutoLanes(ctx) {
+  aaStyle();
   const api = autoApi(ctx.engine);
   aaBadgeApi = api;
   let visible = false;
@@ -244,7 +292,9 @@ export function mountAutoLanes(ctx) {
         if (lane.target) lane.target = byKey.get(lane.target.key) || null;
         if (!lane.target && lane.want == null) {
           const used = new Set(ts.lanes.map((l) => (l.target ? l.target.key : '')));
-          lane.target = ts.targets.find((t) => t.has && !used.has(t.key)) || (i === 0 ? ts.targets.find((t) => !used.has(t.key)) : null) || null;
+          lane.target = ts.targets.find((t) => t.has && !used.has(t.key))
+            || (i === 0 ? ts.targets.find((t) => t.dev === 0 && t.param === 0 && !used.has(t.key)) || ts.targets.find((t) => !used.has(t.key)) : null)
+            || null;
           if (lane.target) loadPoints(lane);
         }
         if (lane.want != null) {
@@ -306,7 +356,7 @@ export function mountAutoLanes(ctx) {
     el.append(head, body);
     const lane = { track: ts.track, target, pts: [], el, head, devBtn, parBtn, body, cv, c2d: cv.getContext('2d'), w: 0, h: AA_LANE_H, dpr: 1, sel: null, g: null, seq: 0, want: null, dev: null, lastTap: null, read: null };
     devBtn.addEventListener('click', () => { setActive(lane); openDevices(lane); });
-    parBtn.addEventListener('click', () => { setActive(lane); openParams(lane, lane.dev || (lane.target && lane.target.dev)); });
+    parBtn.addEventListener('click', () => { setActive(lane); openParams(lane, lane.dev || (lane.target && lane.target.devKey)); });
     plus.addEventListener('click', () => {
       const nl = addLane(ts, null);
       nl.want = null;
@@ -347,7 +397,7 @@ export function mountAutoLanes(ctx) {
 
   function setTarget(lane, tg) {
     lane.target = tg;
-    lane.dev = tg ? tg.dev : null;
+    lane.dev = tg ? tg.devKey : null;
     lane.sel = null;
     lane.pts = [];
     syncHead(lane);
@@ -374,12 +424,12 @@ export function mountAutoLanes(ctx) {
       const devs = [];
       const seen = new Map();
       list.forEach((t) => {
-        let d = seen.get(t.dev);
-        if (!d) { d = { dev: t.dev, name: t.devName, has: false, over: false }; seen.set(t.dev, d); devs.push(d); }
+        let d = seen.get(t.devKey);
+        if (!d) { d = { dev: t.devKey, name: t.devName, has: false, over: false }; seen.set(t.devKey, d); devs.push(d); }
         if (t.has) d.has = true;
         if (t.over) d.over = true;
       });
-      const cur = lane.target ? lane.target.dev : lane.dev;
+      const cur = lane.target ? lane.target.devKey : lane.dev;
       devs.sort((a, b) => (b.has ? 1 : 0) - (a.has ? 1 : 0));
       listSheet('DEVICE', devs.map((d) => ({ label: d.name, dot: d.has, over: d.over, active: d.dev === cur, fn: () => { lane.dev = d.dev; lane.devLabel = d.name; openParams(lane, d.dev); } })));
     });
@@ -389,10 +439,34 @@ export function mountAutoLanes(ctx) {
     const ts = trackState(lane.track);
     loadTargets(ts).then((list) => {
       if (dev == null) { openDevices(lane); return; }
-      const ps = list.filter((t) => t.dev === dev);
+      const ps = list.filter((t) => t.devKey === dev);
       ps.sort((a, b) => (b.has ? 1 : 0) - (a.has ? 1 : 0));
       const cur = lane.target ? lane.target.key : '';
-      listSheet(ps.length ? ps[0].devName : 'PARAMETER', ps.map((t) => ({ label: t.name, dot: t.has, over: t.over, active: t.key === cur, fn: () => setTarget(lane, t) })));
+      const title = ps.length ? ps[0].devName : 'PARAMETER';
+      const rowsOf = (arr) => arr.map((t) => ({ label: t.name, dot: t.has, over: t.over, active: t.key === cur, fn: () => setTarget(lane, t) }));
+      // Long parameter lists (SYNTH, AUDIO FX) are chosen group first; automated ones lead.
+      const groups = [];
+      const byGroup = new Map();
+      ps.forEach((t) => {
+        const g = t.group || '';
+        if (!byGroup.has(g)) { byGroup.set(g, []); groups.push(g); }
+        byGroup.get(g).push(t);
+      });
+      if (ps.length <= 28 || groups.length < 2) { listSheet(title, rowsOf(ps)); return; }
+      const rows = [];
+      const auto = ps.filter((t) => t.has);
+      if (auto.length) rows.push({ label: 'AUTOMATED', dot: true, over: auto.some((t) => t.over), active: false, fn: () => listSheet(title + ' · AUTOMATED', rowsOf(auto)) });
+      groups.forEach((g) => {
+        const arr = byGroup.get(g);
+        rows.push({
+          label: g || 'OTHER',
+          dot: arr.some((t) => t.has),
+          over: arr.some((t) => t.over),
+          active: arr.some((t) => t.key === cur),
+          fn: () => listSheet(`${title} · ${g || 'OTHER'}`, rowsOf(arr)),
+        });
+      });
+      listSheet(title, rows);
     });
   }
 
@@ -443,9 +517,9 @@ export function mountAutoLanes(ctx) {
       lane.pts.splice(lane.sel.i, 1);
       lane.sel = null;
     } else if (s) {
-      const n = lane.pts.length;
-      lane.pts = lane.pts.filter((p) => p.t < s.b0 || p.t > s.b1);
-      if (lane.pts.length === n) return;
+      if (!lane.pts.length) return;
+      // Points inside go; the envelope outside the range keeps its shape.
+      lane.pts = aaSplice(lane.pts, s.b0, s.b1, [], lane.target.stepped, fallback(lane));
     } else { toast('Select a breakpoint or a time range'); return; }
     commit(lane);
   }
@@ -1113,10 +1187,12 @@ function aaRefreshBadges(now) {
 // overridden. Long-press offers "Show automation". target: see autoTarget* in daw-auto-api.js.
 export function autoBadge(el, target) {
   if (!el || !target) return { update() {}, setTarget() {}, destroy() {} };
+  aaStyle();
   const dot = aaEl('span', 'aa-badge');
   dot.hidden = true;
   dot.setAttribute('aria-hidden', 'true');
-  if (getComputedStyle(el).position === 'static') el.classList.add('aa-badge-host');
+  const pos = el.isConnected ? getComputedStyle(el).position : el.style.position;
+  if (!pos || pos === 'static') el.classList.add('aa-badge-host');
   el.appendChild(dot);
   const rec = {
     el,
