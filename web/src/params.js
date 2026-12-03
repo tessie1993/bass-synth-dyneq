@@ -1508,8 +1508,6 @@ export function createKnob(container, opts) {
   let startY = 0;
   let startNorm = 0;
   let lastTapTime = 0;
-  let assignDrag = false;
-  let startDepth = 0;
   let pressTimer = null;
   let pressMoved = false;
   const assign = options.modAssign || null;
@@ -1533,23 +1531,6 @@ export function createKnob(container, opts) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     const now = performance.now();
-    if (assign && assign.isArmed()) {
-      const dbl = now - lastTapTime < 280;
-      lastTapTime = dbl ? 0 : now;
-      if (typeof assign.begin === 'function') assign.begin();
-      if (dbl) {
-        assign.setDepth(0);
-        return;
-      }
-      assignDrag = true;
-      startY = e.clientY;
-      startDepth = assign.getDepth();
-      try {
-        dialWrap.setPointerCapture(e.pointerId);
-      } catch (_) {}
-      dialWrap.classList.add('is-dragging');
-      return;
-    }
     if (assign && typeof assign.onLongPress === 'function') {
       pressMoved = false;
       clearPress();
@@ -1589,12 +1570,6 @@ export function createKnob(container, opts) {
   });
 
   dialWrap.addEventListener('pointermove', (e) => {
-    if (assignDrag) {
-      e.preventDefault();
-      const d = startDepth + (startY - e.clientY) / (e.shiftKey ? 750 : 160);
-      assign.setDepth(Math.max(-1, Math.min(1, d)));
-      return;
-    }
     if (!dragging) return;
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
@@ -1609,14 +1584,6 @@ export function createKnob(container, opts) {
 
   const endDrag = (e) => {
     clearPress();
-    if (assignDrag) {
-      assignDrag = false;
-      dialWrap.classList.remove('is-dragging');
-      try {
-        dialWrap.releasePointerCapture(e.pointerId);
-      } catch (_) {}
-      return;
-    }
     if (!dragging) return;
     dragging = false;
     dialWrap.classList.remove('is-dragging');
@@ -1638,7 +1605,7 @@ export function createKnob(container, opts) {
   });
   dialWrap.addEventListener('dblclick', (e) => {
     e.preventDefault();
-    if (assign && (assign.isArmed() || typeof assign.onTypeValue === 'function')) return;
+    if (assign && typeof assign.onTypeValue === 'function') return;
     if (typeof options.onStart === 'function') options.onStart();
     commitValue(defaultVal, true);
     if (typeof options.onEnd === 'function') options.onEnd();

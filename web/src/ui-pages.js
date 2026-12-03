@@ -530,18 +530,16 @@ function pgMountVFader(ctx, parent, id, opts) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     const now = performance.now();
-    const armed = canMod ? ctx.getArmed() : 0;
     const dbl = now - lastTap < 300;
     lastTap = dbl ? 0 : now;
     if (dbl) {
       end();
       engine.pushUndo();
-      if (armed) ctx.setMapDepth(armed, id, 0);
-      else engine.setParam(id, meta.default, false);
+      engine.setParam(id, meta.default, false);
       render();
       return;
     }
-    drag = { pid: e.pointerId, y: e.clientY, h: track.clientHeight || 1, t: toT(engine.getParam(id)), armed, depth: armed ? ctx.getMapDepth(armed, id) : 0, moved: false };
+    drag = { pid: e.pointerId, y: e.clientY, h: track.clientHeight || 1, t: toT(engine.getParam(id)), moved: false };
     try {
       track.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -565,13 +563,17 @@ function pgMountVFader(ctx, parent, id, opts) {
       track.classList.add('is-dragging');
     }
     const d = dy / (drag.h * (e.shiftKey ? 5 : 1));
-    if (drag.armed) ctx.setMapDepth(drag.armed, id, Math.max(-1, Math.min(1, drag.depth + d)));
-    else engine.setParam(id, fromT(drag.t + d), false);
+    engine.setParam(id, fromT(drag.t + d), false);
     render();
   });
   track.addEventListener('pointerup', end);
   track.addEventListener('pointercancel', end);
-  track.addEventListener('contextmenu', (e) => e.preventDefault());
+  track.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (e.pointerType === 'touch') return;
+    end();
+    ctx.openKnobMenu(id, track);
+  });
   track.addEventListener('keydown', (e) => {
     const dir = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
     if (!dir) return;
