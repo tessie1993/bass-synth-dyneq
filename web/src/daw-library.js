@@ -2,9 +2,11 @@
 import { contentParseWav } from './content-packs.js';
 import { openSheet } from './ui-shell.js';
 import { dawReadJson, dawWriteJson, dawWritePcm, dawReadPcm, dawRemoveFile } from './daw-store.js';
+import { analyseSample, warpCommand } from './ui-warp.js';
 import { dawUploadSample, dawPreviewPcm, dawStopPreview, dawDecodeAudio, dawParseMidi, DAW_PPQN } from './daw-core.js';
 
 const _DL_INDEX = 'library.json';
+const _DL_TEMPO = 'loop-tempo.json';
 const _DL_PACKS = ['vcsl-percussion', 'sub-808', 'bass-hits', 'noise-texture', 'loops'];
 
 const _dlPads = (ids) => ids.map((id) => (id ? { ref: 'pack:' + id } : null));
@@ -183,11 +185,39 @@ export function createDawLibrary(engine) {
     return { type: 'sample', ref: await addSample(name, a.chans, a.rate) };
   }
 
+  // Original tempo and beat length of a loop: stored metadata, else analysed once in the engine and kept.
+  let tempoCache = null;
+  async function loopTempo(ref) {
+    const it = await find(ref).catch(() => null);
+    if (it && it.bpm > 0) return { bpm: it.bpm, beats: it.beats || (it.seconds ? (it.seconds * it.bpm) / 60 : 0) };
+    if (!tempoCache) tempoCache = await dawReadJson(_DL_TEMPO, {}).then((v) => (v && typeof v === 'object' ? v : {}));
+    if (tempoCache[ref]) return tempoCache[ref];
+    const id = await poolId(ref).catch(() => -1);
+    if (id < 0) return { bpm: 0, beats: 0 };
+    const call = (fn, args, o) => engine.sessionCall(fn, args, o);
+    const r = await analyseSample(call, id);
+    const out = { bpm: Number.isFinite(r.bpm) ? Math.round(r.bpm * 100) / 100 : 0, beats: Number.isFinite(r.beats) ? Math.round(r.beats * 100) / 100 : 0 };
+    tempoCache[ref] = out;
+    dawWriteJson(_DL_TEMPO, tempoCache).catch(() => {});
+    if (/^user:/.test(ref) && out.bpm > 0) update(ref, { bpm: out.bpm, beats: out.beats }).catch(() => {});
+    return out;
+  }
+
+  // Audition at the original speed, or (sync on) warped to the project tempo in the engine.
+  let previewSync = false;
   async function audition(ref) {
     const s = await loadSample(ref);
     const max = Math.round(s.rate * 8);
     const chans = s.chans.map((c) => (c.length > max ? c.subarray(0, max) : c));
-    return dawPreviewPcm(engine, chans, s.rate);
+    await engine.sessionCall('session_warp_set', [3, 0, 0, 0, 0, previewSync ? 1 : 0]);
+    const id = await dawPreviewPcm(engine, chans, s.rate);
+    if (previewSync && id >= 0) {
+      const t = await loopTempo(ref).catch(() => null);
+      const secs = chans[0].length / s.rate;
+      if (t && t.bpm > 0) await engine.sessionCall('session_warp_cmd', [3, 0, 0, 0, 3, (secs * t.bpm) / 60]);
+      else await warpCommand((fn, a, o) => engine.sessionCall(fn, a, o), { kind: 'preview' }, 0);
+    }
+    return id;
   }
 
   return {
@@ -203,6 +233,14 @@ export function createDawLibrary(engine) {
     remove,
     importFile,
     audition,
+    loopTempo,
+    get previewSync() {
+      return previewSync;
+    },
+    setPreviewSync(on) {
+      previewSync = !!on;
+      engine.sessionCall('session_warp_set', [3, 0, 0, 0, 0, previewSync ? 1 : 0]);
+    },
     stopAudition: () => dawStopPreview(engine),
     onChange(fn) {
       listeners.add(fn);
@@ -234,7 +272,18 @@ export function openDawLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pi
   file.accept = 'audio/*,.wav,.mp3,.mid,.midi';
   file.multiple = true;
   file.hidden = true;
-  tools.append(search, importBtn, file);
+  const syncBtn = document.createElement('button');
+  syncBtn.type = 'button';
+  syncBtn.className = 'dl-btn dl-sync' + (lib.previewSync ? ' is-active' : '');
+  syncBtn.textContent = 'SYNC';
+  syncBtn.setAttribute('aria-pressed', String(!!lib.previewSync));
+  syncBtn.setAttribute('aria-label', 'Audition loops at the song tempo');
+  syncBtn.addEventListener('click', () => {
+    lib.setPreviewSync(!lib.previewSync);
+    syncBtn.classList.toggle('is-active', lib.previewSync);
+    syncBtn.setAttribute('aria-pressed', String(lib.previewSync));
+  });
+  tools.append(search, syncBtn, importBtn, file);
   const listEl = document.createElement('div');
   listEl.className = 'dl-list';
   const status = document.createElement('div');

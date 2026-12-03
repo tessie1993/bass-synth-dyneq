@@ -605,7 +605,15 @@ impl Session {
                 _ => f64::NAN,
             };
         }
-        let Some(c) = self.warp_ref(t) else { return f64::NAN };
+        let def;
+        let c = match self.warp_ref(t) {
+            Some(c) => c,
+            None if matches!(t, Target::Pad(tr, ..) if self.tracks.get(tr).and_then(|t| t.kit()).is_some()) => {
+                def = AudioClip::new(-1);
+                &def
+            }
+            None => return f64::NAN,
+        };
         let s = self.pool.get(c.sample);
         match f {
             field::ON => match t {
@@ -700,6 +708,9 @@ impl Session {
     pub fn warp_cmd(&mut self, t: Target, k: u32, arg: f64, bpm: f64) -> f64 {
         let bpm = self.project_bpm(bpm);
         let bpb = self.beats_per_bar();
+        if let Target::Pad(..) = t {
+            let _ = self.warp_parts(t);
+        }
         let Some((id, lo, hi)) = self.warp_region(t) else { return 0.0 };
         if let Target::Sample(_) = t {
             return if k == cmd::AUTO { self.analyse_step(id) } else { 0.0 };

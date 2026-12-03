@@ -5,6 +5,7 @@ import { openInstSamplerSheet } from './ui-inst-sampler.js';
 import { openInstDrumKitSheet } from './ui-inst-drumkit.js';
 import { seqSetRollPads, seqBindClip } from './ui-seq.js';
 import { openClipEditor } from './ui-clip-editor.js';
+import { mountWarpPanel, applyWarpOpts } from './ui-warp.js';
 import {
   INST_TYPES,
   INST_LABEL,
@@ -466,6 +467,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     ext(4, c.loopLen);
     ext(5, c.mute ? 1 : 0);
     if (c.env && c.env.length) await call('session_audio_env_put', [it.ecl, c.env.length / 2], { pcm: new Float32Array(c.env) });
+    if (c.warpOpts) await applyWarpOpts(call, { kind: 'clip', clip: it.ecl }, c.warpOpts);
   }
 
   async function readMarkers(it) {
@@ -1529,7 +1531,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
         }
         return v.toFixed(2) + ' s';
       });
-      box.appendChild(warpPanel(it));
+      mountWarpPanel(box, { call, target: { kind: 'clip', clip: it.ecl }, model: it.clip, onChange: (w) => { it.clip.warp = w.on >= 0.5; it.clip.mode = w.mode | 0; it.clip.transpose = w.transpose; readMarkers(it).then(dirty); } });
     } else if (t) {
       const ed = document.createElement('div');
       ed.className = 'arr-menu-grid';

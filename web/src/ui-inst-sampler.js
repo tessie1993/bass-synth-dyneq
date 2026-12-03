@@ -18,6 +18,7 @@ import {
   instState,
   instNoteName,
 } from './daw-inst.js';
+import { mountWarpPanel } from './ui-warp.js';
 import { icEl, icBtn, icToggle, icSeg, icSelect, icSlider, icTabs, icFmt, icFitCanvas, icWaveColumns, icDrawWave, icZeroCross, icEnvGraph, icKeyStrip } from './ui-inst-common.js';
 
 const _ISMP_H = 176;
@@ -766,43 +767,16 @@ export function openInstSamplerSheet(ctx, opts = {}) {
   }
 
   function tabWarp(host) {
-    const beats = icEl('span', 'inst-readout ismp-warp-beats');
-    const txt = () => (beats.textContent = (Math.round(s.warpBeats * 100) / 100) + ' BEATS');
-    const setBeats = (v) => {
-      set('warpBeats', Math.max(INST_SMP.warpBeats.min, Math.min(INST_SMP.warpBeats.max, v)));
-      txt();
-    };
-    const readBack = async () => {
-      const v = await E.smpGet(eid, 'warpBeats');
-      if (v > 0) s.warpBeats = v;
-      ctx.dirty();
-      txt();
-    };
-    const warpCmd = async (field, k) => {
-      s.warpBeats = Math.max(INST_SMP.warpBeats.min, Math.min(INST_SMP.warpBeats.max, s.warpBeats * k));
-      await E.smpSetRaw(eid, field, 1);
-      readBack();
-    };
-    txt();
-    rowOf(host, tog('warp', 'WARP', async () => {
-      if (s.warp) await readBack();
-      tabs.refresh();
-    }));
-    host.appendChild(icEl('div', 'inst-hint', s.warp ? 'The sample follows the song tempo and plays as the number of beats below.' : 'Off: the pitch follows the playback speed.'));
-    if (!s.warp) return;
-    rowOf(
-      host,
-      icBtn('÷2', 'ismp-warp-half', () => warpCmd(INST_SMP_CMD.warpHalf, 0.5), 'Half as many beats'),
-      icBtn('−', 'ismp-warp-less', () => setBeats(s.warpBeats - 1), 'One beat less'),
-      beats,
-      icBtn('+', 'ismp-warp-more', () => setBeats(s.warpBeats + 1), 'One beat more'),
-      icBtn('×2', 'ismp-warp-double', () => warpCmd(INST_SMP_CMD.warpDouble, 2), 'Twice as many beats')
-    );
-    rowOf(host, icBtn('FROM TEMPO', 'ismp-warp-auto', () => {
-      if (!frames) return;
-      const raw = ((frames * (s.end - s.start)) / rate) * (ctx.bpm() / 60);
-      setBeats(Math.max(1, Math.pow(2, Math.round(Math.log2(Math.max(0.25, raw))))));
-    }, 'Set the beats from the region length at the song tempo'));
+    mountWarpPanel(host, {
+      call: E.call,
+      target: { kind: 'sampler', track: eid },
+      model: s,
+      onChange: (w) => {
+        s.warp = w.on >= 0.5 ? 1 : 0;
+        if (w.beats > 0) s.warpBeats = w.beats;
+        ctx.dirty();
+      },
+    });
   }
 
   function tabSlice(host) {

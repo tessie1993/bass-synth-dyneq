@@ -343,8 +343,6 @@ export function openClipEditor(ctx, id) {
     c.mode = (await call('session_warp_get', [...args, 1])).value | 0;
     c.transpose = (await call('session_audio_clip_get', [it.ecl, 7])).value;
     c.detune = (await call('session_audio_clip_get', [it.ecl, 8])).value;
-    c.wf = [];
-    for (let f = 0; f <= 11; f++) c.wf.push((await call('session_warp_get', [...args, f])).value);
     markers = c.warp ? await loadWarpMarkers(call, tgt) : [];
     c.markers = [];
     markers.forEach((m) => c.markers.push(m.frame, m.beat));
@@ -779,7 +777,7 @@ export function openClipEditor(ctx, id) {
     if (warpPanel && warpPanel.destroy) warpPanel.destroy();
     const host = icEl('div', 'ce-warp');
     body.appendChild(host);
-    warpPanel = mountWarpPanel(host, { call, target: { kind: 'clip', clip: it.ecl }, bpm: ctx.bpm, onChange: () => syncWarp() });
+    warpPanel = mountWarpPanel(host, { call, target: { kind: 'clip', clip: it.ecl }, model: it.clip, onChange: () => syncWarp() });
   }
   const tabs = icTabs(
     [

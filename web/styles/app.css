@@ -3523,3 +3523,12 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .arr-ctx-btn { flex: 0 0 auto; white-space: nowrap; }
 .arr-ctx-btn.is-danger { border-color: #7a3440; color: #ffb4be; }
 .arr-swatch-track { min-width: 72px; font-size: 11px; font-weight: 700; color: #dfeef5; background: #1c252c; }
+
+/* Warp panel */
+.warp-panel { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+.warp-panel .inst-btn, .warp-panel .inst-seg-btn, .warp-panel .inst-select { min-height: 40px; min-width: 40px; }
+.warp-panel .warp-mode { flex-wrap: wrap; }
+.warp-panel .warp-mode .inst-seg-btn { flex: 1 1 30%; }
+.warp-panel .warp-beats-input { width: 72px; min-height: 40px; font: inherit; background: #10161b; color: inherit; border: 1px solid #2c3a44; border-radius: 6px; padding: 0 8px; }
+.warp-panel .warp-orig { margin-left: auto; font-variant-numeric: tabular-nums; }
+.warp-panel .warp-status:empty { display: none; }
