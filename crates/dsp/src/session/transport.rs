@@ -45,7 +45,7 @@ mod tests {
         let id = s.pool.alloc(4800, 1, 48_000.0);
         s.pool.write(id as usize, 0, 0, &vec![0.5; 4800]);
         let t = s.add_track(TrackKind::Sampler) as usize;
-        s.tracks[t].sampler.pads[0].sample = id;
+        s.tracks[t].kit_mut().unwrap().assign(36, 0, id);
         let c = s.new_midi_clip(3840.0, false);
         s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 480.0, 36.0, 1.0, 0.0]);
         assert!(s.add_placement(t, super::ClipRef::Midi(c as u32), 0.0, 3840.0, 0.0, true) >= 0);
