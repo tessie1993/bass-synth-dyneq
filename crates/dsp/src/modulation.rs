@@ -15,7 +15,7 @@ pub const LFO_MAX_POINTS: usize = 64;
 pub const LFO_MAX_HZ: f32 = 1000.0;
 /// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point].
 pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 3 * LFO_MAX_POINTS;
-pub const NUM_MOD_SLOTS: usize = 32;
+pub const NUM_MOD_SLOTS: usize = 64;
 /// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..1000 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
 pub const LFO_RATE_MOD_OCT: f32 = 14.287_712;
@@ -87,6 +87,28 @@ pub const MOD_SLOT_PARAM_BASE: u32 = 800;
 pub const MOD_SLOT_PARAM_STRIDE: u32 = 8;
 pub const MOD_SLOT_OUTPUT_BASE: u32 = 1820;
 pub const MOD_SLOT_AUX_CURVE_BASE: u32 = 2360;
+/// Slots 32-63: 8 params each from 3000, then output 3256.. and aux curve 3288..
+pub const MOD_SLOT_PARAM_BASE_HI: u32 = 3000;
+pub const MOD_SLOT_OUTPUT_BASE_HI: u32 = 3256;
+pub const MOD_SLOT_AUX_CURVE_BASE_HI: u32 = 3288;
+
+/// Parameter id of field `k` (0..8) of matrix slot `slot`.
+pub fn mod_slot_param_id(slot: usize, k: u32) -> u32 {
+    if slot < 32 {
+        MOD_SLOT_PARAM_BASE + slot as u32 * MOD_SLOT_PARAM_STRIDE + k
+    } else {
+        MOD_SLOT_PARAM_BASE_HI + (slot as u32 - 32) * MOD_SLOT_PARAM_STRIDE + k
+    }
+}
+
+/// (slot, field) of a matrix slot parameter id in 800..=1055 or 3000..=3255.
+pub fn mod_slot_field(id: u32) -> (usize, u32) {
+    if id >= MOD_SLOT_PARAM_BASE_HI {
+        (32 + ((id - MOD_SLOT_PARAM_BASE_HI) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE_HI) % MOD_SLOT_PARAM_STRIDE)
+    } else {
+        (((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE)
+    }
+}
 pub const PITCH_BEND_RANGE_ST: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -1564,7 +1586,7 @@ mod lfo_tests {
         a.set_param(1790 + 6, 3.0);
         assert_eq!(a.get_param(1780 + 6), 1.0);
         let text = a.export_patch();
-        assert!(text.starts_with("BSP4\n"));
+        assert!(text.starts_with(&format!("{}\n", crate::patch::PATCH_MAGIC)));
 
         let mut b = crate::BassSynthEngine::new(48000.0);
         assert!(b.import_patch(&text));
@@ -1598,7 +1620,7 @@ mod lfo_tests {
         assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
         assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
 
-        let mut v2 = eng.export_patch().replacen("BSP4", "BSP2", 1);
+        let mut v2 = eng.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP2", 1);
         v2.push_str("L1=8,8;0,0,0;1,1,0\nL77=8,8;0,0,0;1,1,0\nLx=junk\nL3=broken\n");
         assert!(eng.import_patch(&v2));
         assert!(eng.lfo_params[1].graph_on && !eng.lfo_params[3].graph_on);

@@ -42,7 +42,7 @@ use crate::fx::{fx_mod_spec, fx_switch_spec, DistType, FxModSpec, FxParams, FxRa
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
     EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
-    ModTargets, is_mod_dest, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
+    ModTargets, is_mod_dest, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
     NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary,
@@ -1848,6 +1848,8 @@ impl BassSynthEngine {
             1806..=1809 => self.env_legato_inv[(id - 1806) as usize] = v >= 0.5,
             1810..=1812 => self.osc_params[(id - 1810) as usize].stack = (v.max(0.0) as u8).min(osc::NUM_STACK_MODES - 1),
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output = v.clamp(0.0, 1.0),
+            3256..=3287 => self.mod_slots[(id - 3256) as usize + 32].output = v.clamp(0.0, 1.0),
+            3288..=3319 => self.mod_slots[(id - 3288) as usize + 32].aux_curve = v.clamp(-1.0, 1.0),
             2200..=2235 => {
                 let o = &mut self.osc_params[((id - 2200) / 12) as usize];
                 match (id - 2200) % 12 {
@@ -2151,10 +2153,10 @@ impl BassSynthEngine {
             287 => self.fx_params.mono_below_hz = v.clamp(20.0, 300.0),
 
             // Mod Matrix: 8 params per slot
-            800..=1055 => {
-                let idx = ((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize;
+            800..=1055 | 3000..=3255 => {
+                let (idx, k) = modulation::mod_slot_field(id);
                 let s = &mut self.mod_slots[idx];
-                match (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE {
+                match k {
                     0 => s.source = ModSource::from_u8(v as u8),
                     1 => {
                         let d = v.max(0.0).round() as u32;
@@ -2278,6 +2280,8 @@ impl BassSynthEngine {
             1852 => if self.fx_mod_exact { 1.0 } else { 0.0 },
             1810..=1812 => self.osc_params[(id - 1810) as usize].stack as f32,
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output,
+            3256..=3287 => self.mod_slots[(id - 3256) as usize + 32].output,
+            3288..=3319 => self.mod_slots[(id - 3288) as usize + 32].aux_curve,
             2200..=2235 => {
                 let o = &self.osc_params[((id - 2200) / 12) as usize];
                 match (id - 2200) % 12 {
@@ -2519,9 +2523,10 @@ impl BassSynthEngine {
             285 => self.fx_params.delay_feedback,
             286 => self.fx_params.delay_mix,
             287 => self.fx_params.mono_below_hz,
-            800..=1055 => {
-                let s = &self.mod_slots[((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize];
-                match (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE {
+            800..=1055 | 3000..=3255 => {
+                let (idx, k) = modulation::mod_slot_field(id);
+                let s = &self.mod_slots[idx];
+                match k {
                     0 => s.source as u8 as f32,
                     1 => s.dest as f32,
                     2 => s.amount,
@@ -3104,7 +3109,7 @@ mod tests {
         for chunk in dests.chunks(NUM_MOD_SLOTS) {
             let mut eng = BassSynthEngine::new(48_000.0);
             for (i, &d) in chunk.iter().enumerate() {
-                let base = 800 + i as u32 * 8;
+                let base = modulation::mod_slot_param_id(i, 0);
                 eng.set_param(base, 4.0 + (i % 4) as f32);
                 eng.set_param(base + 1, d as f32);
                 eng.set_param(base + 2, if i % 2 == 0 { 1.0 } else { -1.0 });
@@ -3631,7 +3636,7 @@ mod tests {
     #[test]
     fn version_1_patches_keep_their_mod_depth() {
         let mut e = reference_init();
-        assert!(e.export_patch().starts_with("BSP4"));
+        assert!(e.export_patch().starts_with(crate::patch::PATCH_MAGIC));
         assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
         assert!((e.get_param(802) - 0.4).abs() < 0.01, "5-octave scale converts to full range: {}", e.get_param(802));
         assert!(e.import_patch("BSP2\n800=8\n801=182\n802=0.8\n"));
@@ -4003,7 +4008,7 @@ mod reference_fn_tests {
     #[test]
     fn reference_old_patches_and_presets_keep_their_glide_and_blend() {
         let mut e = init();
-        assert!(e.export_patch().starts_with("BSP4"));
+        assert!(e.export_patch().starts_with(crate::patch::PATCH_MAGIC));
         e.set_param(1804, 1.0);
         assert!(e.import_patch("BSP2\n3=100\n109=1\n"));
         assert_eq!(e.get_param(3), 300.0, "a 100 ms time constant is a 300 ms glide");
