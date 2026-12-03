@@ -1,6 +1,9 @@
 // Ported from SoundCraft (MIT OR Apache-2.0), crates/dsp/src/util.rs and crates/dsp/src/biquad.rs
 //! Effects and instruments ported per sample: building blocks shared by them.
 
+pub mod drum_synth;
+pub mod fdn_reverb;
+pub mod hilbert;
 pub mod subharmonic;
 
 pub(crate) fn sane_sr(sr: f32) -> f32 {
@@ -239,4 +242,48 @@ impl DcBlocker {
         self.y1 = y;
         y
     }
+}
+
+/// Rack params of the ported modules (ids `FX9_BASE` + index): subharmonic at `X9_SUB`,
+/// FDN reverb at `X9_FDN`, shifter quality at `X9_SHIFT_HQ` (0 classic, 1 high quality).
+pub const FX9_BASE: u32 = 4600;
+pub const FX9_LEN: usize = 40;
+pub const X9_SUB: usize = 0;
+pub const X9_FDN: usize = 20;
+pub const X9_SHIFT_HQ: usize = 36;
+
+pub const FX9: [(f32, f32, f32); FX9_LEN] = fx9_table();
+
+const fn fx9_table() -> [(f32, f32, f32); FX9_LEN] {
+    let mut t = [(0.0, 1.0, 0.0); FX9_LEN];
+    let mut i = 0;
+    while i < subharmonic::SUB_PARAMS {
+        t[X9_SUB + i] = subharmonic::SUB_TABLE[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < fdn_reverb::FDN_PARAMS {
+        t[X9_FDN + i] = fdn_reverb::FDN_TABLE[i];
+        i += 1;
+    }
+    t
+}
+
+pub fn fx9_defaults() -> [f32; FX9_LEN] {
+    FX9.map(|t| t.2)
+}
+
+/// Selectors and toggles among the FX9 params.
+pub fn fx9_is_switch(i: usize) -> bool {
+    matches!(i, 1 | 5 | 6 | 7 | 9 | 15) || i == X9_FDN + fdn_reverb::FDN_MODEL || i == X9_SHIFT_HQ
+}
+
+/// The subharmonic's params out of the FX9 block.
+pub fn fx9_sub(x9: &[f32; FX9_LEN]) -> [f32; subharmonic::SUB_PARAMS] {
+    std::array::from_fn(|i| x9[X9_SUB + i])
+}
+
+/// The FDN reverb's params out of the FX9 block.
+pub fn fx9_fdn(x9: &[f32; FX9_LEN]) -> [f32; fdn_reverb::FDN_PARAMS] {
+    std::array::from_fn(|i| x9[X9_FDN + i])
 }

@@ -37,7 +37,7 @@ export const AUTO_FN = {
 };
 
 // Device ids of a target.
-export const AUTO_DEV = { MIXER: 0, SYNTH: 1, SAMPLER: 2, KIT: 3, FX: 4, MFX: 5, SONG: 6 };
+export const AUTO_DEV = { MIXER: 0, SYNTH: 1, SAMPLER: 2, KIT: 3, FX: 4, MFX: 5, SONG: 6, POLY: 7, SIMPLE: 8 };
 // Value kinds.
 export const AUTO_KIND = { LINEAR: 0, INT: 1, TOGGLE: 2, DB: 3 };
 // Range operations of `session_auto_edit`.
@@ -137,6 +137,8 @@ function auDevName(dev, slot, sub) {
     return (d ? d.name : 'MIDI FX') + ` ${slot + 1}`;
   }
   if (dev === 6) return 'SONG';
+  if (dev === 7) return 'POLY SYNTH';
+  if (dev === 8) return 'SIMPLE SAMPLER';
   return 'DEVICE';
 }
 

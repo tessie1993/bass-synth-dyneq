@@ -51,7 +51,7 @@ const PARAM_RANGES: [(u32, u32); 43] = [
     (1432, 1434),
     (3800, 3823),
     (3900, 4199),
-    (4600, 4619),
+    (4600, 4639),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {

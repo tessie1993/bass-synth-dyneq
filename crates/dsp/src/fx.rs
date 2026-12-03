@@ -264,7 +264,7 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 _ => lin(min, max),
             }
         }
-        3900..=4199 | 4600..=4619 => match crate::fxpack::mod_range(id) {
+        3900..=4199 | 4600..=4639 => match crate::fxpack::mod_range(id) {
             Some((min, max, true)) => log(min, max),
             Some((min, max, false)) => lin(min, max),
             None => None,
@@ -308,7 +308,7 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
         1420..=1430 => step(0.0, 4.0, Some((id - 1420) as u8)),
         1432..=1434 => step(0.0, 4.0, Some((id - 1432) as u8 + 13)),
         3800..=3823 if crate::dynamics::fx3_is_switch((id - 3800) as usize) => on(None),
-        3900..=4199 | 4600..=4619 => match crate::fxpack::switch_range(id) {
+        3900..=4199 | 4600..=4639 => match crate::fxpack::switch_range(id) {
             Some((_, _, true)) => on(None),
             Some((min, max, false)) => step(min, max, None),
             None => None,
@@ -403,8 +403,8 @@ pub struct FxParams {
     pub x3: [f32; crate::dynamics::FX3_LEN],
     /// Device pack params 3900-4199, see `fxpack::TABLE`.
     pub pack: [f32; crate::fxpack::LEN],
-    /// Subharmonic params 4600-4619.
-    pub subp: [f32; crate::fxpack::SUB_LEN],
+    /// Ported module params (subharmonic, FDN reverb, shifter quality), see `scfx::FX9`.
+    pub x9: [f32; crate::scfx::FX9_LEN],
     /// MIDI note of the newest voice for key tracking (48 = no shift).
     pub note: f32,
     /// Modules (bit = module id) faded out while the matrix changes one of their selectors.
@@ -425,7 +425,7 @@ impl Default for FxParams {
             x2,
             x3: crate::dynamics::defaults(),
             pack: crate::fxpack::defaults(),
-            subp: crate::fxpack::sub_defaults(),
+            x9: crate::scfx::fx9_defaults(),
             bpm: 120.0,
             keep_alive: 0,
             note: 48.0,
@@ -473,21 +473,24 @@ impl FxParams {
         }
     }
 
+    pub fn set_x9(&mut self, idx: usize, v: f32) {
+        let Some(&(min, max, _)) = crate::scfx::FX9.get(idx) else { return };
+        if !v.is_nan() {
+            self.x9[idx] = v.clamp(min, max);
+        }
+    }
+
     pub fn set_x3(&mut self, idx: usize, v: f32) {
         let (min, max, _) = crate::dynamics::FX3[idx];
         self.x3[idx] = v.clamp(min, max);
     }
 
-    /// Sets a device pack or subharmonic param (3900-4199, 4600-4619).
+    /// Sets a device pack param (3900-4199).
     pub fn set_pack(&mut self, id: u32, v: f32) {
         match id {
             3900..=4199 => {
                 let i = (id - 3900) as usize;
                 self.pack[i] = crate::fxpack::clamp(i, v);
-            }
-            4600..=4619 => {
-                let i = (id - 4600) as usize;
-                self.subp[i] = crate::fxpack::sub_clamp(i, v);
             }
             _ => {}
         }
@@ -497,7 +500,7 @@ impl FxParams {
     #[inline]
     pub fn pack_active(&self, m: u8) -> bool {
         let s = (m - crate::fxpack::FIRST) as usize;
-        m != crate::fxpack::M_RESERVED && self.pack[crate::fxpack::ON + s] >= 0.5 && self.pack[crate::fxpack::BYPASS + s] < 0.5
+        self.pack[crate::fxpack::ON + s] >= 0.5 && self.pack[crate::fxpack::BYPASS + s] < 0.5
     }
 
     /// Some device pack module is switched on.
@@ -544,7 +547,7 @@ impl FxParams {
             2000..=2199 => self.x2[(id - 2000) as usize],
             3800..=3823 => self.x3[(id - 3800) as usize],
             3900..=4199 => self.pack[(id - 3900) as usize],
-            4600..=4619 => self.subp[(id - 4600) as usize],
+            4600..=4639 => self.x9[(id - 4600) as usize],
             _ => 0.0,
         }
     }
@@ -561,7 +564,8 @@ impl FxParams {
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
             3800..=3823 => self.set_x3((id - 3800) as usize, v),
-            3900..=4199 | 4600..=4619 => self.set_pack(id, v),
+            3900..=4199 => self.set_pack(id, v),
+            4600..=4639 => self.set_x9((id - 4600) as usize, v),
             _ => {}
         }
     }
@@ -587,7 +591,7 @@ impl FxParams {
             2000..=2199 => &mut self.x2[(id - 2000) as usize],
             3800..=3823 => &mut self.x3[(id - 3800) as usize],
             3900..=4199 => &mut self.pack[(id - 3900) as usize],
-            4600..=4619 => &mut self.subp[(id - 4600) as usize],
+            4600..=4639 => &mut self.x9[(id - 4600) as usize],
             _ => return None,
         })
     }
@@ -643,7 +647,8 @@ impl FxParams {
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
             3800..=3823 => self.set_x3((id - 3800) as usize, v),
-            3900..=4199 | 4600..=4619 => self.set_pack(id, v),
+            3900..=4199 => self.set_pack(id, v),
+            4600..=4639 => self.set_x9((id - 4600) as usize, v),
             _ => return false,
         }
         true
@@ -680,7 +685,7 @@ impl FxParams {
             2000..=2199 => self.x2[(id - 2000) as usize],
             3800..=3823 => self.x3[(id - 3800) as usize],
             3900..=4199 => self.pack[(id - 3900) as usize],
-            4600..=4619 => self.subp[(id - 4600) as usize],
+            4600..=4639 => self.x9[(id - 4600) as usize],
             _ => return None,
         })
     }
@@ -992,6 +997,7 @@ pub struct FxRack {
     eq: [Biquad; 3],
     eq_key: [f32; 11],
     hilbert: [Hilbert; 2],
+    hq_hilbert: [crate::scfx::hilbert::HqHilbert; 2],
     shift_phase: f32,
     shift_fb: [f32; 2],
     flt: StereoSynthFilter,
@@ -1070,6 +1076,7 @@ impl FxRack {
             eq: [Biquad::default(); 3],
             eq_key: [f32::NAN; 11],
             hilbert: [Hilbert::default(); 2],
+            hq_hilbert: [crate::scfx::hilbert::HqHilbert::new(sample_rate); 2],
             shift_phase: 0.0,
             shift_fb: [0.0; 2],
             flt: StereoSynthFilter::new(),
@@ -1086,6 +1093,9 @@ impl FxRack {
 
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sample_rate = sr.max(8000.0);
+        for h in &mut self.hq_hilbert {
+            h.set_sample_rate(self.sample_rate);
+        }
     }
 
     pub fn reset(&mut self) {
@@ -1131,6 +1141,7 @@ impl FxRack {
             b.z = [[0.0; 2]; 2];
         }
         self.hilbert = [Hilbert::default(); 2];
+        self.hq_hilbert.iter_mut().for_each(|h| h.reset());
         self.shift_fb = [0.0; 2];
         self.flt.reset();
         self.utl_lp = [0.0; 2];
@@ -1272,7 +1283,7 @@ impl FxRack {
         }
         let c = crate::fxpack::Ctx { sr, bpm: p.bpm, beats };
         if fade <= 0.0 {
-            pk.restart(m, &p.pack, &p.subp, &c);
+            pk.restart(m, &p.pack, &p.x9, &c);
         }
         let f = if fade < 0.0 {
             1.0
@@ -1308,7 +1319,7 @@ impl FxRack {
             }
             _ => (l, r, 0.0, 0.0),
         };
-        let (wl, wr) = pk.run(m, al, ar, &p.pack, &p.subp, &c);
+        let (wl, wr) = pk.run(m, al, ar, &p.pack, &p.x9, &c);
         let g = pk.level(s, p.pack[LEVEL + s]);
         let (wl, wr) = (wl * g + bl, wr * g + br);
         if f >= 1.0 {
@@ -1805,8 +1816,14 @@ impl FxRack {
         let (sn, cs) = (TAU * self.shift_phase).sin_cos();
         let mut out = [l, r];
         for ch in 0..2 {
-            let (i, q) = self.hilbert[ch].tick(out[ch] + self.shift_fb[ch] * fb);
-            let shifted = i * cs + q * sn;
+            let x = out[ch] + self.shift_fb[ch] * fb;
+            let shifted = if p.x9[crate::scfx::X9_SHIFT_HQ] >= 0.5 {
+                let (i, q) = self.hq_hilbert[ch].tick(x);
+                crate::scfx::hilbert::ssb(i, q, sn, cs, 1.0)
+            } else {
+                let (i, q) = self.hilbert[ch].tick(x);
+                i * cs + q * sn
+            };
             self.shift_fb[ch] = shifted.clamp(-4.0, 4.0);
             out[ch] += (shifted - out[ch]) * mix;
         }

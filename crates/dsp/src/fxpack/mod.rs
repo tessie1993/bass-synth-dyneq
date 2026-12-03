@@ -1,5 +1,5 @@
 // Ported from SoundCraft (MIT OR Apache-2.0), crates/dsp/src/plugins/*.rs
-//! Device pack: rack modules 16-36 (24 is the subharmonic, 25 reserved), params 3900-4199.
+//! Device pack: rack modules 16-36 (24 subharmonic and 25 FDN reverb read `scfx::FX9`), params 3900-4199.
 
 pub mod auto_pan;
 pub mod dsp;
@@ -9,7 +9,9 @@ pub mod modulation;
 pub mod strip;
 pub mod utility;
 
-use crate::scfx::subharmonic::{SubHarmonic, SUB_PARAMS, SUB_TABLE};
+use crate::scfx::fdn_reverb::FdnReverb;
+use crate::scfx::subharmonic::SubHarmonic;
+use crate::scfx::{fx9_fdn, fx9_is_switch, fx9_sub, FX9, FX9_LEN, X9_FDN};
 
 pub const LIN: u8 = 0;
 pub const LOG: u8 = 1;
@@ -68,7 +70,7 @@ pub const M_MODDELAY: u8 = 21;
 pub const M_RINGMOD: u8 = 22;
 pub const M_SATURATOR: u8 = 23;
 pub const M_SUBHARM: u8 = 24;
-pub const M_RESERVED: u8 = 25;
+pub const M_FDNVERB: u8 = 25;
 pub const M_LOFI: u8 = 26;
 pub const M_RECTIFIER: u8 = 27;
 pub const M_AUTOPAN: u8 = 28;
@@ -92,13 +94,12 @@ pub const SPLIT: usize = 100;
 pub const ORDER: usize = 125;
 pub const PLUG: usize = 150;
 
-pub const SUB_ID_BASE: u32 = 4600;
-pub const SUB_ID_END: u32 = 4619;
-pub const SUB_LEN: usize = 20;
+pub const FX9_ID_BASE: u32 = 4600;
+pub const FX9_ID_END: u32 = 4639;
 
 const NONE: [P; 0] = [];
 
-/// Plugin parameters per slot (the subharmonic keeps its own block at 4600).
+/// Plugin parameters per slot (the subharmonic and FDN reverb keep theirs in `scfx::FX9`).
 pub const SLOT_PARAMS: [&[P]; SLOTS] = [
     &eq::EQ1_PARAMS,
     &eq::EQ7_PARAMS,
@@ -165,14 +166,6 @@ pub fn defaults() -> [f32; LEN] {
     TABLE.map(|p| p.def)
 }
 
-pub fn sub_defaults() -> [f32; SUB_LEN] {
-    let mut d = [0.0; SUB_LEN];
-    for (x, t) in d.iter_mut().zip(SUB_TABLE.iter()) {
-        *x = t.2;
-    }
-    d
-}
-
 /// Clamped value for block index `i`; NaN keeps the default.
 pub fn clamp(i: usize, v: f32) -> f32 {
     let p = TABLE[i];
@@ -180,19 +173,6 @@ pub fn clamp(i: usize, v: f32) -> f32 {
         p.def
     } else {
         v.clamp(p.min, p.max)
-    }
-}
-
-pub fn sub_clamp(i: usize, v: f32) -> f32 {
-    match SUB_TABLE.get(i) {
-        Some(&(min, max, def)) => {
-            if v.is_nan() {
-                def
-            } else {
-                v.clamp(min, max)
-            }
-        }
-        None => 0.0,
     }
 }
 
@@ -207,12 +187,14 @@ pub fn mod_range(id: u32) -> Option<(f32, f32, bool)> {
                 _ => None,
             }
         }
-        SUB_ID_BASE..=SUB_ID_END => {
-            let i = (id - SUB_ID_BASE) as usize;
-            let (min, max, _) = *SUB_TABLE.get(i)?;
+        FX9_ID_BASE..=FX9_ID_END => {
+            let i = (id - FX9_ID_BASE) as usize;
+            let (min, max, _) = *FX9.get(i)?;
             match i {
-                1 | 5 | 6 | 7 | 9 | 15 => None,
+                _ if fx9_is_switch(i) => None,
+                17..=19 | 29..=35 | 37.. => None,
                 10 | 12 => Some((min, max, true)),
+                _ if i == X9_FDN + crate::scfx::fdn_reverb::FDN_LOWCUT => Some((min, max, true)),
                 _ => Some((min, max, false)),
             }
         }
@@ -231,12 +213,16 @@ pub fn switch_range(id: u32) -> Option<(f32, f32, bool)> {
                 _ => None,
             }
         }
-        SUB_ID_BASE..=SUB_ID_END => match (id - SUB_ID_BASE) as usize {
-            1 => Some((0.0, 3.0, false)),
-            9 => Some((0.0, 5.0, false)),
-            5 | 6 | 7 | 15 => Some((0.0, 1.0, true)),
-            _ => None,
-        },
+        FX9_ID_BASE..=FX9_ID_END => {
+            let i = (id - FX9_ID_BASE) as usize;
+            let (min, max, _) = *FX9.get(i)?;
+            match i {
+                _ if !fx9_is_switch(i) => None,
+                5 | 6 | 7 | 15 => Some((0.0, 1.0, true)),
+                _ if max <= 1.0 && min >= 0.0 => Some((0.0, 1.0, true)),
+                _ => Some((min, max, false)),
+            }
+        }
         _ => None,
     }
 }
@@ -253,6 +239,7 @@ pub struct Pack {
     ring: modulation::RingMod,
     sat: harmonic::Saturator,
     sub: SubHarmonic,
+    fdn: FdnReverb,
     lofi: harmonic::LoFi,
     rect: harmonic::Rectifier,
     pan: auto_pan::AutoPan,
@@ -284,6 +271,7 @@ impl Pack {
             ring: modulation::RingMod::new(sr),
             sat: harmonic::Saturator::new(sr),
             sub: SubHarmonic::new(sr),
+            fdn: FdnReverb::new(sr),
             lofi: harmonic::LoFi::new(sr),
             rect: harmonic::Rectifier::new(sr),
             pan: auto_pan::AutoPan::new(sr),
@@ -307,6 +295,7 @@ impl Pack {
         self.band_lp = [[0.0; 2]; SLOTS];
         self.last_beats = f64::NAN;
         self.sub.reset();
+        self.fdn.reset();
     }
 
     /// Output gain of slot `s` for `db`.
@@ -322,18 +311,21 @@ impl Pack {
         self.level_gain[s]
     }
 
-    fn sync_sub(&mut self, sp: &[f32; SUB_LEN], sr: f32) {
+    fn sync_x9(&mut self, m: u8, x9: &[f32; FX9_LEN], sr: f32) {
         if sr != self.sr {
             self.sr = sr;
             self.sub.set_sample_rate(sr);
+            self.fdn = FdnReverb::new(sr);
         }
-        let mut p = [0.0; SUB_PARAMS];
-        p.copy_from_slice(&sp[..SUB_PARAMS]);
-        self.sub.sync(&p);
+        if m == M_SUBHARM {
+            self.sub.sync(&fx9_sub(x9));
+        } else {
+            self.fdn.sync(&fx9_fdn(x9));
+        }
     }
 
     /// Clears module `m` and lands it on its params, for a module switched on from silence.
-    pub fn restart(&mut self, m: u8, v: &[f32; LEN], sp: &[f32; SUB_LEN], c: &Ctx) {
+    pub fn restart(&mut self, m: u8, v: &[f32; LEN], x9: &[f32; FX9_LEN], c: &Ctx) {
         let s = (m - FIRST) as usize;
         let pv = &v[OFFSETS[s]..OFFSETS[s + 1]];
         let sr = c.sr;
@@ -347,8 +339,12 @@ impl Pack {
             M_RINGMOD => self.ring.restart(pv, c),
             M_SATURATOR => self.sat.restart(pv, c),
             M_SUBHARM => {
-                self.sync_sub(sp, sr);
+                self.sync_x9(m, x9, sr);
                 self.sub.reset();
+            }
+            M_FDNVERB => {
+                self.sync_x9(m, x9, sr);
+                self.fdn.reset();
             }
             M_LOFI => self.lofi.restart(pv, c),
             M_RECTIFIER => self.rect.restart(pv, c),
@@ -368,7 +364,7 @@ impl Pack {
     }
 
     #[inline]
-    pub fn run(&mut self, m: u8, l: f32, r: f32, v: &[f32; LEN], sp: &[f32; SUB_LEN], c: &Ctx) -> (f32, f32) {
+    pub fn run(&mut self, m: u8, l: f32, r: f32, v: &[f32; LEN], x9: &[f32; FX9_LEN], c: &Ctx) -> (f32, f32) {
         let s = (m - FIRST) as usize;
         let pv = &v[OFFSETS[s]..OFFSETS[s + 1]];
         let sr = c.sr;
@@ -388,8 +384,12 @@ impl Pack {
             M_RINGMOD => self.ring.tick(l, r, pv, c),
             M_SATURATOR => self.sat.tick(l, r, pv, c),
             M_SUBHARM => {
-                self.sync_sub(sp, sr);
+                self.sync_x9(m, x9, sr);
                 self.sub.tick(l, r)
+            }
+            M_FDNVERB => {
+                self.sync_x9(m, x9, sr);
+                self.fdn.tick(l, r)
             }
             M_LOFI => self.lofi.tick(l, r, pv, c),
             M_RECTIFIER => self.rect.tick(l, r, pv, c),

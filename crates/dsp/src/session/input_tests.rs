@@ -60,11 +60,12 @@ fn synth_choice_is_unavailable_at_the_engine_limit() {
 }
 
 #[test]
-fn audio_tracks_and_track_zero_take_no_instrument() {
+fn audio_tracks_take_no_instrument_and_track_zero_takes_any() {
     let mut s = Session::new(SR);
     let a = s.add_track(TrackKind::Audio) as usize;
     assert_eq!(s.instrument_available(a, InstKind::DrumKit), REASON_TRACK);
-    assert_eq!(s.set_instrument(0, InstKind::DrumKit), -REASON_TRACK);
+    assert_eq!(s.set_instrument(0, InstKind::DrumKit), 1);
+    assert_eq!(s.tracks[0].inst, InstKind::DrumKit);
 }
 
 #[test]
@@ -248,7 +249,7 @@ fn save_and_load_keep_the_kit() {
     let t = rich_kit(&mut s);
     s.arm_track(t, true);
     let doc = s.save();
-    assert_eq!(&doc[..4], b"BSS2");
+    assert_eq!(&doc[..4], b"BSS3");
     let mut d = Session::new(SR);
     d.pool = core::mem::take(&mut s.pool);
     assert!(d.load(&doc));

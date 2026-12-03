@@ -92,7 +92,7 @@ impl FxChain {
             }
         } else {
             self.params.set_id(id, v);
-            if matches!(id, 3900..=4199 | 4600..=4619) && self.params.pack_any_on() {
+            if matches!(id, 3900..=4199 | 4600..=4639) && self.params.pack_any_on() {
                 if let Some(r) = &mut self.rack {
                     r.ensure_pack();
                 }
