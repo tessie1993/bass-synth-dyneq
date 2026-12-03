@@ -33,6 +33,7 @@ mod inst_sampler_tests;
 pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
+pub mod noteops;
 pub mod peaks;
 pub mod midifile;
 #[cfg(test)]
