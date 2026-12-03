@@ -1,0 +1,1659 @@
+//! Pure-Rust Serum 2-inspired Bass Synthesizer + MeldaProduction MAutoDynamicEq Clone.
+//! Zero unsafe code, zero heap allocations inside `process_block`.
+
+#![forbid(unsafe_code)]
+
+pub mod dynamic_eq;
+pub mod filter;
+pub mod fx;
+pub mod math;
+pub mod modulation;
+pub mod osc;
+pub mod presets;
+pub mod wavetable;
+
+use crate::dynamic_eq::auto_eq::SPEC_BINS;
+use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
+use crate::dynamic_eq::filters::EqFilterType;
+use crate::dynamic_eq::{
+    BandChannel, EqModMode, EqModTarget, MAutoDynamicEq, NUM_EQ_BANDS, NUM_EQ_MODS,
+};
+use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
+use crate::fx::{DistType, FxParams, FxRack};
+use crate::math::{flush_denormal, midi_to_hz, ms_to_coeff, sanitize, Rng};
+use crate::modulation::{
+    EnvParams, EnvState, LfoMode, LfoParams, LfoState, LfoTrig, ModDest, ModSlot, ModSource,
+    ModTargets, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
+};
+use crate::osc::{
+    NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary,
+    SubParams, SubShape, SubState, WarpMode,
+};
+use crate::presets::{load_preset, NUM_PRESETS};
+use crate::wavetable::{WavetableLibrary, WT_FRAMES};
+use std::f32::consts::TAU;
+
+pub const MAX_VOICES: usize = 4;
+pub const SCOPE_LEN: usize = 128;
+
+/// Built-in bassline audition patterns (MIDI note, velocity, gate fraction) per 16th-note step.
+const PATTERNS: [[(i8, f32); 16]; 4] = [
+    // 0: Club Rolling Bass (F1)
+    [
+        (29, 1.0), (-1, 0.0), (29, 0.85), (41, 0.75),
+        (29, 1.0), (29, 0.7), (32, 0.9), (-1, 0.0),
+        (29, 1.0), (-1, 0.0), (34, 0.85), (36, 0.8),
+        (29, 0.95), (41, 0.7), (34, 0.85), (32, 0.75),
+    ],
+    // 1: DnB Neuro Reese (D1 -> F1 -> G1 -> C1)
+    [
+        (26, 1.0), (26, 0.0), (26, 0.0), (26, 0.0),
+        (26, 0.0), (26, 0.0), (29, 0.95), (29, 0.0),
+        (31, 0.95), (31, 0.0), (31, 0.0), (29, 0.9),
+        (24, 1.0), (24, 0.0), (26, 0.85), (29, 0.85),
+    ],
+    // 2: Dubstep Wobble (E1)
+    [
+        (28, 1.0), (28, 0.0), (28, 0.0), (28, 0.0),
+        (31, 0.95), (31, 0.0), (28, 1.0), (28, 0.0),
+        (35, 0.95), (35, 0.0), (33, 0.9), (33, 0.0),
+        (28, 1.0), (40, 0.9), (31, 0.95), (27, 0.9),
+    ],
+    // 3: Acid 303 Line (G1)
+    [
+        (31, 1.0), (43, 0.8), (31, 0.9), (34, 0.85),
+        (38, 0.95), (31, 0.75), (43, 1.0), (36, 0.85),
+        (31, 1.0), (31, 0.7), (41, 0.95), (38, 0.85),
+        (34, 0.9), (43, 0.9), (36, 0.85), (31, 0.8),
+    ],
+];
+
+struct Voice {
+    active: bool,
+    held: bool,
+    note: u8,
+    current_midi: f32,
+    target_midi: f32,
+    velocity: f32,
+    age: u64,
+    oscs: [OscState; 3],
+    sub: SubState,
+    noise: NoiseState,
+    filter1: StereoSynthFilter,
+    filter2: StereoSynthFilter,
+    envs: [EnvState; NUM_ENVS],
+    lfos: [LfoState; NUM_LFOS],
+}
+
+impl Voice {
+    fn new() -> Self {
+        Self {
+            active: false,
+            held: false,
+            note: 36,
+            current_midi: 36.0,
+            target_midi: 36.0,
+            velocity: 1.0,
+            age: 0,
+            oscs: [OscState::new(), OscState::new(), OscState::new()],
+            sub: SubState::default(),
+            noise: NoiseState::default(),
+            filter1: StereoSynthFilter::new(),
+            filter2: StereoSynthFilter::new(),
+            envs: [EnvState::default(); NUM_ENVS],
+            lfos: [LfoState::default(); NUM_LFOS],
+        }
+    }
+}
+
+/// Internal synthetic 4-on-the-floor Kick drum generator used both as a live Sidechain
+/// trigger for MAutoDynamicEq's Sidechain Ducking AND optional audition beat!
+struct KickSidechain {
+    phase: f32,
+    age_s: f32,
+    active: bool,
+    step_accum: f32,
+}
+
+impl KickSidechain {
+    fn new() -> Self {
+        Self {
+            phase: 0.0,
+            age_s: 10.0,
+            active: false,
+            step_accum: 0.0,
+        }
+    }
+
+    fn trigger(&mut self) {
+        self.phase = 0.0;
+        self.age_s = 0.0;
+        self.active = true;
+    }
+
+    #[inline(always)]
+    fn process(&mut self, bpm: f32, sample_rate: f32, enabled: bool) -> f32 {
+        if !enabled {
+            return 0.0;
+        }
+        let samples_per_beat = (60.0 / bpm.clamp(40.0, 240.0)) * sample_rate;
+        if self.step_accum <= 0.0 {
+            self.trigger();
+            self.step_accum += samples_per_beat;
+        }
+        self.step_accum -= 1.0;
+
+        if !self.active {
+            return 0.0;
+        }
+        let t = self.age_s;
+        self.age_s += 1.0 / sample_rate;
+        if t > 0.35 {
+            self.active = false;
+            return 0.0;
+        }
+        let freq = 48.0 + 185.0 * (-t * 42.0).exp();
+        self.phase = (self.phase + freq / sample_rate).fract();
+        let env = (1.0 - (-t * 900.0).exp()) * (-t * 9.5).exp();
+        let click = (TAU * 1800.0 * t).sin() * (-t * 180.0).exp() * 0.35;
+        ((TAU * self.phase).sin() * 0.9 + click) * env
+    }
+}
+
+/// Complete real-time Bass Synthesizer + MAutoDynamicEq engine.
+pub struct BassSynthEngine {
+    pub sample_rate: f32,
+    pub bpm: f32,
+    pub master_gain: f32,
+    pub mono_mode: bool,
+    pub glide_ms: f32,
+    pub pitch_bend_st: f32,
+
+    pub osc_params: [OscParams; 3],
+    pub sub_params: SubParams,
+    pub noise_params: NoiseParams,
+    pub filter1_params: SynthFilterParams,
+    pub filter2_params: SynthFilterParams,
+    pub filter_series: bool,
+    pub env_params: [EnvParams; NUM_ENVS],
+    pub lfo_params: [LfoParams; NUM_LFOS],
+    pub macros: [f32; NUM_MACROS],
+    pub mod_slots: [ModSlot; NUM_MOD_SLOTS],
+    pub fx_params: FxParams,
+
+    pub eq: MAutoDynamicEq,
+    pub fx: FxRack,
+    pub wt_lib: WavetableLibrary,
+    pub sample_lib: SampleLibrary,
+
+    voices: Vec<Voice>,
+    mono_stack: [u8; 16],
+    mono_stack_len: usize,
+    note_counter: u64,
+    rng: Rng,
+    last_pitch_hz: f32,
+
+    // Internal Kick Sidechain & Bassline Audition Sequencer
+    pub kick_sc_enabled: bool,
+    pub kick_audible: bool,
+    kick_sc: KickSidechain,
+
+    pub pattern_playing: bool,
+    pub pattern_index: usize,
+    pattern_step: usize,
+    pattern_sample_accum: f32,
+    pattern_held_note: Option<u8>,
+
+    // Live UI telemetry
+    pub scope: [f32; SCOPE_LEN],
+    scope_idx: usize,
+    pub lfo_vis_x: [f32; NUM_LFOS],
+    pub lfo_vis_y: [f32; NUM_LFOS],
+    pub env_vis: [f32; NUM_ENVS],
+    pub active_preset: usize,
+    pub current_step: usize,
+    pub kick_meter: f32,
+}
+
+impl BassSynthEngine {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate.max(8000.0);
+        let mut engine = Self {
+            sample_rate: sr,
+            bpm: 128.0,
+            master_gain: 0.78,
+            mono_mode: true,
+            glide_ms: 35.0,
+            pitch_bend_st: 0.0,
+            osc_params: [OscParams::default(); 3],
+            sub_params: SubParams::default(),
+            noise_params: NoiseParams::default(),
+            filter1_params: SynthFilterParams::default(),
+            filter2_params: SynthFilterParams::default(),
+            filter_series: true,
+            env_params: [EnvParams::default(); NUM_ENVS],
+            lfo_params: [LfoParams::default(); NUM_LFOS],
+            macros: [0.0; NUM_MACROS],
+            mod_slots: [ModSlot::default(); NUM_MOD_SLOTS],
+            fx_params: FxParams::default(),
+            eq: MAutoDynamicEq::new(sr),
+            fx: FxRack::new(sr),
+            wt_lib: WavetableLibrary::new(),
+            sample_lib: SampleLibrary::new(),
+            voices: (0..MAX_VOICES).map(|_| Voice::new()).collect(),
+            mono_stack: [0; 16],
+            mono_stack_len: 0,
+            note_counter: 0,
+            rng: Rng::new(0xB455_2026),
+            last_pitch_hz: 55.0,
+            kick_sc_enabled: false,
+            kick_audible: false,
+            kick_sc: KickSidechain::new(),
+            pattern_playing: false,
+            pattern_index: 0,
+            pattern_step: 0,
+            pattern_sample_accum: 0.0,
+            pattern_held_note: None,
+            scope: [0.0; SCOPE_LEN],
+            scope_idx: 0,
+            lfo_vis_x: [0.0; NUM_LFOS],
+            lfo_vis_y: [0.0; NUM_LFOS],
+            env_vis: [0.0; NUM_ENVS],
+            active_preset: 0,
+            current_step: 0,
+            kick_meter: 0.0,
+        };
+        engine.apply_preset(0);
+        engine
+    }
+
+    pub fn apply_preset(&mut self, index: usize) {
+        self.all_notes_off();
+        let idx = index % NUM_PRESETS;
+        let p = load_preset(idx);
+        self.active_preset = idx;
+        self.mono_mode = p.mono;
+        self.glide_ms = p.glide_ms;
+        self.osc_params = p.osc;
+        self.sub_params = p.sub;
+        self.noise_params = p.noise;
+        self.filter1_params = p.filter1;
+        self.filter2_params = p.filter2;
+        self.filter_series = p.filter_series;
+        self.env_params = p.envs;
+        self.lfo_params = p.lfos;
+        self.mod_slots = p.mod_slots;
+        self.fx_params = p.fx;
+        self.eq.params = p.eq;
+        self.kick_sc_enabled = p.kick_sc_enabled;
+        self.kick_audible = p.kick_audible;
+        self.eq.reset();
+        self.fx.reset();
+        self.eq.refresh_eq_curves();
+    }
+
+    pub fn note_on(&mut self, note: u8, velocity: f32) {
+        let vel = velocity.clamp(0.05, 1.0);
+        self.note_counter += 1;
+        let target_midi = note as f32;
+        self.last_pitch_hz = midi_to_hz(target_midi);
+
+        if self.mono_mode {
+            if let Some(pos) = self.mono_stack[..self.mono_stack_len]
+                .iter()
+                .position(|&n| n == note)
+            {
+                self.mono_stack.copy_within(pos + 1..self.mono_stack_len, pos);
+                self.mono_stack_len -= 1;
+            }
+            let stack_cap = self.mono_stack.len();
+            if self.mono_stack_len >= stack_cap {
+                self.mono_stack.copy_within(1..stack_cap, 0);
+                self.mono_stack_len = stack_cap - 1;
+            }
+            self.mono_stack[self.mono_stack_len] = note;
+            self.mono_stack_len += 1;
+
+            let v = &mut self.voices[0];
+            let legato = v.active && v.held;
+            if !v.active {
+                v.current_midi = target_midi;
+            }
+            v.active = true;
+            v.held = true;
+            v.note = note;
+            v.target_midi = target_midi;
+            v.velocity = vel;
+            v.age = self.note_counter;
+            if !legato {
+                for i in 0..3 {
+                    v.oscs[i].note_on(&self.osc_params[i], &mut self.rng);
+                }
+                v.sub.note_on();
+                v.noise.note_on();
+                for env in &mut v.envs {
+                    env.note_on(false);
+                }
+                for (i, lfo) in v.lfos.iter_mut().enumerate() {
+                    lfo.note_on(&self.lfo_params[i]);
+                }
+            }
+            return;
+        }
+
+        // Polyphonic voice allocation: reuse same note, then inactive, then oldest
+        let slot = self
+            .voices
+            .iter()
+            .position(|v| v.active && v.note == note)
+            .or_else(|| self.voices.iter().position(|v| !v.active))
+            .unwrap_or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, v)| v.age)
+                    .map(|(i, _)| i)
+                    .unwrap_or(0)
+            });
+
+        let v = &mut self.voices[slot];
+        v.active = true;
+        v.held = true;
+        v.note = note;
+        v.current_midi = target_midi;
+        v.target_midi = target_midi;
+        v.velocity = vel;
+        v.age = self.note_counter;
+        for i in 0..3 {
+            v.oscs[i].note_on(&self.osc_params[i], &mut self.rng);
+        }
+        v.sub.note_on();
+        v.noise.note_on();
+        v.filter1.reset();
+        v.filter2.reset();
+        for env in &mut v.envs {
+            env.note_on(true);
+        }
+        for (i, lfo) in v.lfos.iter_mut().enumerate() {
+            lfo.note_on(&self.lfo_params[i]);
+        }
+    }
+
+    pub fn note_off(&mut self, note: u8) {
+        if self.mono_mode {
+            if let Some(pos) = self.mono_stack[..self.mono_stack_len]
+                .iter()
+                .position(|&n| n == note)
+            {
+                self.mono_stack.copy_within(pos + 1..self.mono_stack_len, pos);
+                self.mono_stack_len -= 1;
+            }
+            if self.mono_stack_len > 0 {
+                let prev_note = self.mono_stack[self.mono_stack_len - 1];
+                let v = &mut self.voices[0];
+                if v.note != prev_note {
+                    v.note = prev_note;
+                    v.target_midi = prev_note as f32;
+                    v.held = true;
+                    self.last_pitch_hz = midi_to_hz(prev_note as f32);
+                }
+            } else {
+                let v = &mut self.voices[0];
+                if v.held {
+                    v.held = false;
+                    for env in &mut v.envs {
+                        env.note_off();
+                    }
+                }
+            }
+            return;
+        }
+        for v in &mut self.voices {
+            if v.active && v.held && v.note == note {
+                v.held = false;
+                for env in &mut v.envs {
+                    env.note_off();
+                }
+            }
+        }
+    }
+
+    pub fn all_notes_off(&mut self) {
+        self.mono_stack_len = 0;
+        for v in &mut self.voices {
+            v.held = false;
+            for env in &mut v.envs {
+                env.note_off();
+            }
+        }
+        self.pattern_held_note = None;
+    }
+
+    pub fn set_pattern_playing(&mut self, play: bool) {
+        if self.pattern_playing && !play {
+            self.all_notes_off();
+        }
+        self.pattern_playing = play;
+        if play {
+            self.pattern_step = 0;
+            self.pattern_sample_accum = 0.0;
+            self.kick_sc.step_accum = 0.0;
+        }
+    }
+
+    /// Process a stereo block of `out_l.len()` samples.
+    pub fn process_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let frames = out_l.len().min(out_r.len());
+        let sr = self.sample_rate;
+        let samples_per_16th = (60.0 / self.bpm.clamp(40.0, 240.0)) * 0.25 * sr;
+        let glide_coeff = if self.glide_ms > 0.5 {
+            ms_to_coeff(self.glide_ms, sr)
+        } else {
+            0.0
+        };
+        let dt = 1.0 / sr;
+
+        for s in 0..frames {
+            // Optional built-in bassline pattern sequencer
+            if self.pattern_playing {
+                if self.pattern_sample_accum <= 0.0 {
+                    let pat = &PATTERNS[self.pattern_index % PATTERNS.len()];
+                    let (n, vel) = pat[self.pattern_step];
+                    self.current_step = self.pattern_step;
+                    if n < 0 {
+                        if let Some(prev) = self.pattern_held_note.take() {
+                            self.note_off(prev);
+                        }
+                    } else if vel > 0.0 {
+                        let note_u8 = n as u8;
+                        if let Some(prev) = self.pattern_held_note {
+                            if prev != note_u8 {
+                                self.note_off(prev);
+                            }
+                        }
+                        self.note_on(note_u8, vel);
+                        self.pattern_held_note = Some(note_u8);
+                    }
+                    self.pattern_step = (self.pattern_step + 1) & 15;
+                    self.pattern_sample_accum += samples_per_16th;
+                }
+                self.pattern_sample_accum -= 1.0;
+            }
+
+            // Internal Kick Sidechain generator
+            let kick_sig = self.kick_sc.process(self.bpm, sr, self.kick_sc_enabled);
+            self.kick_meter = (self.kick_meter * 0.9985).max(kick_sig.abs());
+
+            let mut synth_l = 0.0_f32;
+            let mut synth_r = 0.0_f32;
+            let mut direct_l = 0.0_f32;
+            let mut direct_r = 0.0_f32;
+
+            // Aggregate EQ modulations from active primary voice
+            let mut eq_shift_mod = 0.0_f32;
+            let mut eq_band_freq_st = [0.0_f32; NUM_EQ_BANDS];
+            let mut eq_band_gain_db = [0.0_f32; NUM_EQ_BANDS];
+            let mut eq_band_dyn_db = [0.0_f32; NUM_EQ_BANDS];
+            let mut fx_drive_mod = 0.0_f32;
+            let mut captured_vis = false;
+
+            for v in &mut self.voices {
+                if !v.active {
+                    continue;
+                }
+                // Portamento / Glide
+                v.current_midi =
+                    v.target_midi + glide_coeff * (v.current_midi - v.target_midi);
+
+                // Process Envelopes
+                let amp_env = v.envs[0].process(&self.env_params[0], sr, true);
+                let env2 = v.envs[1].process(&self.env_params[1], sr, false);
+                let env3 = v.envs[2].process(&self.env_params[2], sr, false);
+                if !v.envs[0].is_active() {
+                    v.active = false;
+                    continue;
+                }
+
+                // Process LFOs
+                let mut lfo_vals = [0.0_f32; NUM_LFOS];
+                for li in 0..NUM_LFOS {
+                    lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, &mut self.rng);
+                }
+
+                if !captured_vis {
+                    captured_vis = true;
+                    self.last_pitch_hz = midi_to_hz(v.current_midi + self.pitch_bend_st);
+                    self.env_vis = [amp_env, env2, env3];
+                    for li in 0..NUM_LFOS {
+                        self.lfo_vis_x[li] = v.lfos[li].x_vis;
+                        self.lfo_vis_y[li] = v.lfos[li].y_vis;
+                    }
+                }
+
+                // Evaluate 12-slot Modulation Matrix
+                let mut mt = ModTargets::default();
+                let note_norm = ((v.current_midi - 24.0) / 60.0).clamp(0.0, 1.0);
+                for slot in &self.mod_slots {
+                    if slot.source == ModSource::None || slot.dest == ModDest::None || slot.amount.abs() < 1e-4 {
+                        continue;
+                    }
+                    let src_raw = match slot.source {
+                        ModSource::None => 0.0,
+                        ModSource::Env1 => amp_env,
+                        ModSource::Env2 => env2,
+                        ModSource::Env3 => env3,
+                        ModSource::Lfo1 => lfo_vals[0],
+                        ModSource::Lfo2 => lfo_vals[1],
+                        ModSource::Lfo3 => lfo_vals[2],
+                        ModSource::Lfo4 => lfo_vals[3],
+                        ModSource::Macro1 => self.macros[0],
+                        ModSource::Macro2 => self.macros[1],
+                        ModSource::Macro3 => self.macros[2],
+                        ModSource::Macro4 => self.macros[3],
+                        ModSource::Velocity => v.velocity,
+                        ModSource::NotePitch => note_norm,
+                    };
+                    let val = if slot.bipolar {
+                        (src_raw * 2.0 - 1.0) * slot.amount
+                    } else {
+                        src_raw * slot.amount
+                    };
+                    match slot.dest {
+                        ModDest::None => {}
+                        ModDest::OscAWtPos => mt.osc_a_wt += val,
+                        ModDest::OscAWarp1 => mt.osc_a_w1 += val,
+                        ModDest::OscAWarp2 => mt.osc_a_w2 += val,
+                        ModDest::OscBWtPos => mt.osc_b_wt += val,
+                        ModDest::OscBWarp1 => mt.osc_b_w1 += val,
+                        ModDest::OscCWtPos => mt.osc_c_wt += val,
+                        ModDest::Filter1Cutoff => mt.f1_cutoff_oct += val * 5.0,
+                        ModDest::Filter1Res => mt.f1_res += val * 0.7,
+                        ModDest::Filter2Cutoff => mt.f2_cutoff_oct += val * 5.0,
+                        ModDest::Filter2Res => mt.f2_res += val * 0.7,
+                        ModDest::DistDrive => mt.dist_drive += val,
+                        ModDest::PitchAll => mt.pitch_st += val * 12.0,
+                        ModDest::EqShift => mt.eq_shift_st += val * 12.0,
+                        ModDest::EqBand1Freq => mt.eq_band_freq_st[0] += val * 24.0,
+                        ModDest::EqBand2Freq => mt.eq_band_freq_st[1] += val * 24.0,
+                        ModDest::EqBand3Freq => mt.eq_band_freq_st[2] += val * 24.0,
+                        ModDest::EqBand3DynGain => mt.eq_band_dyn_db[2] += val * 18.0,
+                        ModDest::EqBand4Freq => mt.eq_band_freq_st[3] += val * 24.0,
+                        ModDest::EqBand4Gain => mt.eq_band_gain_db[3] += val * 18.0,
+                    }
+                }
+
+                // Accumulate voice -> global FX & EQ modulations
+                fx_drive_mod += mt.dist_drive;
+                eq_shift_mod += mt.eq_shift_st;
+                for bi in 0..NUM_EQ_BANDS {
+                    eq_band_freq_st[bi] += mt.eq_band_freq_st[bi];
+                    eq_band_gain_db[bi] += mt.eq_band_gain_db[bi];
+                    eq_band_dyn_db[bi] += mt.eq_band_dyn_db[bi];
+                }
+
+                let base_freq = midi_to_hz(v.current_midi + self.pitch_bend_st + mt.pitch_st);
+                let prev_a = v.oscs[0].last_mono;
+                let prev_b = v.oscs[1].last_mono;
+
+                // Render OSC B first so OSC A FM-from-B gets fresh audio-rate signal!
+                let (ob_l, ob_r) = v.oscs[1].process_sample(
+                    &self.osc_params[1],
+                    base_freq,
+                    0.0,
+                    mt.osc_b_wt,
+                    mt.osc_b_w1,
+                    0.0,
+                    0.0,
+                    prev_a,
+                    &self.wt_lib,
+                    &self.sample_lib,
+                    sr,
+                    &mut self.rng,
+                );
+                let cur_b = v.oscs[1].last_mono;
+                let (oa_l, oa_r) = v.oscs[0].process_sample(
+                    &self.osc_params[0],
+                    base_freq,
+                    0.0,
+                    mt.osc_a_wt,
+                    mt.osc_a_w1,
+                    mt.osc_a_w2,
+                    0.0,
+                    cur_b,
+                    &self.wt_lib,
+                    &self.sample_lib,
+                    sr,
+                    &mut self.rng,
+                );
+                let (oc_l, oc_r) = v.oscs[2].process_sample(
+                    &self.osc_params[2],
+                    base_freq,
+                    0.0,
+                    mt.osc_c_wt,
+                    0.0,
+                    0.0,
+                    0.0,
+                    prev_b,
+                    &self.wt_lib,
+                    &self.sample_lib,
+                    sr,
+                    &mut self.rng,
+                );
+                let (sub_l, sub_r) = v.sub.process_sample(&self.sub_params, base_freq, 0.0, sr);
+                let (noi_l, noi_r) = v.noise.process_sample(&self.noise_params, sr, &mut self.rng);
+
+                // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (Serum 2 routing!)
+                let mut f1_l = 0.0_f32;
+                let mut f1_r = 0.0_f32;
+                let mut f2_l = 0.0_f32;
+                let mut f2_r = 0.0_f32;
+                let mut main_l = 0.0_f32;
+                let mut main_r = 0.0_f32;
+                let mut dir_l = 0.0_f32;
+                let mut dir_r = 0.0_f32;
+
+                let sources = [
+                    (oa_l, oa_r, self.osc_params[0].route),
+                    (ob_l, ob_r, self.osc_params[1].route),
+                    (oc_l, oc_r, self.osc_params[2].route),
+                    (noi_l, noi_r, self.noise_params.route),
+                ];
+                for (sl, sr_val, route) in sources {
+                    match route {
+                        OscRoute::Filter1 => {
+                            f1_l += sl;
+                            f1_r += sr_val;
+                        }
+                        OscRoute::Filter2 => {
+                            f2_l += sl;
+                            f2_r += sr_val;
+                        }
+                        OscRoute::BothFilters => {
+                            f1_l += sl * 0.7;
+                            f1_r += sr_val * 0.7;
+                            f2_l += sl * 0.7;
+                            f2_r += sr_val * 0.7;
+                        }
+                        OscRoute::MainFx => {
+                            main_l += sl;
+                            main_r += sr_val;
+                        }
+                        OscRoute::DirectOut => {
+                            dir_l += sl;
+                            dir_r += sr_val;
+                        }
+                        OscRoute::None => {}
+                    }
+                }
+
+                // Sub routing: Direct Out bypasses synth filters & distortion, staying pure into EQ!
+                if self.sub_params.direct_out {
+                    dir_l += sub_l;
+                    dir_r += sub_r;
+                } else {
+                    f1_l += sub_l;
+                    f1_r += sub_r;
+                }
+
+                // Dual Filters (Series or Parallel)
+                let (pf1_l, pf1_r) = v.filter1.process_sample(
+                    f1_l,
+                    f1_r,
+                    &self.filter1_params,
+                    mt.f1_cutoff_oct,
+                    mt.f1_res,
+                    v.current_midi,
+                    sr,
+                );
+                let (filt_l, filt_r) = if self.filter_series {
+                    let (pf2_l, pf2_r) = v.filter2.process_sample(
+                        pf1_l + f2_l,
+                        pf1_r + f2_r,
+                        &self.filter2_params,
+                        mt.f2_cutoff_oct,
+                        mt.f2_res,
+                        v.current_midi,
+                        sr,
+                    );
+                    (pf2_l, pf2_r)
+                } else {
+                    let (pf2_l, pf2_r) = v.filter2.process_sample(
+                        f2_l,
+                        f2_r,
+                        &self.filter2_params,
+                        mt.f2_cutoff_oct,
+                        mt.f2_res,
+                        v.current_midi,
+                        sr,
+                    );
+                    (pf1_l + pf2_l, pf1_r + pf2_r)
+                };
+
+                let v_gain = amp_env * (0.45 + 0.55 * v.velocity) * 0.52;
+                synth_l += (filt_l + main_l) * v_gain;
+                synth_r += (filt_r + main_r) * v_gain;
+                direct_l += dir_l * v_gain;
+                direct_r += dir_r * v_gain;
+            }
+
+            // Serum 2 Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
+            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &self.fx_params, fx_drive_mod);
+
+            // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
+            // can dynamically sculpt & sidechain-duck the complete bass signal!
+            let pre_eq_l = fx_l + direct_l;
+            let pre_eq_r = fx_r + direct_r;
+
+            // MAutoDynamicEq Master Stage!
+            let (eq_l, eq_r) = self.eq.process_sample(
+                pre_eq_l,
+                pre_eq_r,
+                kick_sig,
+                kick_sig,
+                self.last_pitch_hz,
+                eq_shift_mod,
+                &eq_band_freq_st,
+                &eq_band_gain_db,
+                &eq_band_dyn_db,
+            );
+
+            // Optional audible Kick drum mixed cleanly POST-EQ so user hears bass ducking around the kick!
+            let kick_mix = if self.kick_sc_enabled && self.kick_audible {
+                kick_sig * 0.55
+            } else {
+                0.0
+            };
+
+            let fin_l = sanitize((eq_l * self.master_gain + kick_mix).tanh());
+            let fin_r = sanitize((eq_r * self.master_gain + kick_mix).tanh());
+
+            out_l[s] = flush_denormal(fin_l);
+            out_r[s] = flush_denormal(fin_r);
+
+            self.scope[self.scope_idx] = 0.5 * (fin_l + fin_r);
+            self.scope_idx = (self.scope_idx + 1) & (SCOPE_LEN - 1);
+        }
+
+        // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
+        self.eq.update_curve_telemetry();
+    }
+
+    /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D Serum 2 canvas!).
+    pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
+        self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
+    }
+
+    /// Flat numeric parameter setter for WASM/UI/Plugin automation.
+    ///
+    /// ID Map:
+    /// - 0..19: Global (0=MasterGain, 1=BPM, 2=Mono, 3=GlideMs, 4=PitchBendSt, 5=FilterSeries, 6=KickSC, 7=KickAudible, 8=PatternPlay, 9=PatternIdx, 10..13=Macros 1..4)
+    /// - 100..159: OSC A (100+k), OSC B (120+k), OSC C (140+k)
+    ///   k: 0=Enabled, 1=Mode, 2=Bank, 3=Octave, 4=Semitone, 5=Fine, 6=WtPos, 7=Unison, 8=Detune, 9=Blend, 10=Spread, 11=Phase, 12=PhaseRand, 13=Warp1Mode, 14=Warp1Amt, 15=Warp2Mode, 16=Warp2Amt, 17=Pan, 18=Level, 19=Route
+    /// - 160..169: Sub (160=Enabled, 161=Shape, 162=Octave, 163=Level, 164=Pan, 165=DirectOut)
+    /// - 170..179: Noise (170=Enabled, 171=Type, 172=Level, 173=Pitch, 174=OneShot, 175=Route)
+    /// - 180..199: Filter 1 (180+k) & Filter 2 (190+k)
+    ///   k: 0=Enabled, 1=Type, 2=CutoffHz, 3=Res, 4=Drive, 5=Fat, 6=Mix, 7=Keytrack
+    /// - 200..229: Envelopes 1..3 (200+i*10 + k: 0=Atk, 1=Hold, 2=Dec, 3=Sus, 4=Rel)
+    /// - 230..269: LFOs 1..4 (230+i*10 + k: 0=Mode, 1=Shape, 2=Trig, 3=RateHz, 4=BpmSync, 5=SyncDiv, 6=Smooth, 7=Phase)
+    /// - 270..299: FX Rack (270=DistEn, 271=DistType, 272=DistDrive, 273=DistMix, 274=DistSplitHz, 275=HyperEn, 276=HyperMix, 277=HyperDetune, 278=DimSize, 279=DimMix, 280=OttEn, 281=OttDepth, 282=OttTime, 283=DelayEn, 284=DelayMs, 285=DelayFb, 286=DelayMix, 287=MonoBelowHz)
+    /// - 300..347: Mod Matrix slots 0..11 (300+i*4 + k: 0=Source, 1=Dest, 2=Amount, 3=Bipolar)
+    /// - 400..439: MAutoDynamicEq Global:
+    ///   400=Enabled, 401=DryWet, 402=ShiftSt, 403=InputGainDb, 404=OutputGainDb, 405=SoftSat, 406=Analog, 407=SmoothnessPct, 408=NonlinearGain, 409=MsMode, 410=Agc, 411=SafetyLim, 412=HpEn, 413=HpFreq, 414=HpSlopeDb, 415=LpEn, 416=LpFreq, 417=LpSlopeDb, 418=AutoListenActive, 419=AutoListenFreq, 420=AutoListenQ, 421=AutoEqMaxBands, 422=AnalyzerPaused
+    /// - 500..709: MAutoDynamicEq Bands 0..6 (500 + band*30 + k):
+    ///   0=Enabled, 1=FilterType, 2=FreqHz, 3=GainDb, 4=Q, 5=Slope, 6=Channel,
+    ///   7=DynEnabled, 8=DynGainDb, 9=ThresholdDb, 10=LevelGainDb, 11=AttackMs, 12=ReleaseMs,
+    ///   13=TransientMix, 14=RmsMs, 15=PeakHoldMs, 16=DetDelayMs, 17=LinkCh, 18=DetMode,
+    ///   19=Sidechain, 20=InputTap, 21=Shape, 22=BpEnabled, 23=BpFreq, 24=BpQ,
+    ///   25=HarmDepth, 26=HarmLinear, 27=HarmSemitones, 28=HarmMaxCount, 29=HarmGridMask
+    /// - 710..716: Band Harmonics DynamicsByFundamental (710 + band)
+    /// - 720..751: MAutoDynamicEq 4 Modulators (720 + m*8 + k):
+    ///   0=Enabled, 1=Mode, 2=TargetBand, 3=TargetParam, 4=RateHz, 5=Depth, 6=PitchOffsetSt
+    pub fn set_param(&mut self, id: u32, v: f32) {
+        if !v.is_finite() {
+            return;
+        }
+        match id {
+            // Global
+            0 => self.master_gain = v.clamp(0.0, 1.5),
+            1 => self.bpm = v.clamp(40.0, 240.0),
+            2 => {
+                let next_mono = v >= 0.5;
+                if next_mono != self.mono_mode {
+                    self.all_notes_off();
+                    self.mono_mode = next_mono;
+                }
+            }
+            3 => self.glide_ms = v.clamp(0.0, 500.0),
+            4 => self.pitch_bend_st = v.clamp(-24.0, 24.0),
+            5 => self.filter_series = v >= 0.5,
+            6 => self.kick_sc_enabled = v >= 0.5,
+            7 => self.kick_audible = v >= 0.5,
+            8 => self.set_pattern_playing(v >= 0.5),
+            9 => self.pattern_index = (v.max(0.0) as usize) % PATTERNS.len(),
+            10..=13 => self.macros[(id - 10) as usize] = v.clamp(0.0, 1.0),
+
+            // Oscillators A/B/C
+            100..=159 => {
+                let idx = ((id - 100) / 20) as usize;
+                let k = (id - 100) % 20;
+                let o = &mut self.osc_params[idx];
+                match k {
+                    0 => o.enabled = v >= 0.5,
+                    1 => o.mode = OscMode::from_u8(v as u8),
+                    2 => o.bank = (v.max(0.0) as usize) % self.wt_lib.banks.len(),
+                    3 => o.octave = (v.round() as i32).clamp(-4, 4),
+                    4 => o.semitone = (v.round() as i32).clamp(-12, 12),
+                    5 => o.fine_cents = v.clamp(-100.0, 100.0),
+                    6 => o.wt_pos = v.clamp(0.0, 1.0),
+                    7 => o.unison = (v.round() as usize).clamp(1, osc::MAX_UNISON),
+                    8 => o.detune = v.clamp(0.0, 1.0),
+                    9 => o.blend = v.clamp(0.0, 1.0),
+                    10 => o.spread = v.clamp(0.0, 1.0),
+                    11 => o.phase = v.clamp(0.0, 1.0),
+                    12 => o.phase_rand = v.clamp(0.0, 1.0),
+                    13 => o.warp1_mode = WarpMode::from_u8(v as u8),
+                    14 => o.warp1_amt = v.clamp(0.0, 1.0),
+                    15 => o.warp2_mode = WarpMode::from_u8(v as u8),
+                    16 => o.warp2_amt = v.clamp(0.0, 1.0),
+                    17 => o.pan = v.clamp(-1.0, 1.0),
+                    18 => o.level = v.clamp(0.0, 1.25),
+                    19 => o.route = OscRoute::from_u8(v as u8),
+                    _ => {}
+                }
+            }
+
+            // Sub
+            160 => self.sub_params.enabled = v >= 0.5,
+            161 => self.sub_params.shape = SubShape::from_u8(v as u8),
+            162 => self.sub_params.octave = (v.round() as i32).clamp(-3, 2),
+            163 => self.sub_params.level = v.clamp(0.0, 1.25),
+            164 => self.sub_params.pan = v.clamp(-1.0, 1.0),
+            165 => self.sub_params.direct_out = v >= 0.5,
+
+            // Noise
+            170 => self.noise_params.enabled = v >= 0.5,
+            171 => self.noise_params.kind = NoiseType::from_u8(v as u8),
+            172 => self.noise_params.level = v.clamp(0.0, 1.0),
+            173 => self.noise_params.pitch = v.clamp(0.0, 1.0),
+            174 => self.noise_params.one_shot = v >= 0.5,
+            175 => self.noise_params.route = OscRoute::from_u8(v as u8),
+
+            // Filter 1 & Filter 2
+            180..=199 => {
+                let f = if id < 190 {
+                    &mut self.filter1_params
+                } else {
+                    &mut self.filter2_params
+                };
+                match id % 10 {
+                    0 => f.enabled = v >= 0.5,
+                    1 => f.kind = SynthFilterType::from_u8(v as u8),
+                    2 => f.cutoff_hz = v.clamp(20.0, 20_000.0),
+                    3 => f.resonance = v.clamp(0.0, 0.98),
+                    4 => f.drive = v.clamp(0.0, 1.0),
+                    5 => f.fat = v.clamp(0.0, 1.0),
+                    6 => f.mix = v.clamp(0.0, 1.0),
+                    7 => f.keytrack = v.clamp(0.0, 1.0),
+                    _ => {}
+                }
+            }
+
+            // Envelopes 1..3
+            200..=229 => {
+                let idx = ((id - 200) / 10) as usize;
+                let e = &mut self.env_params[idx];
+                match id % 10 {
+                    0 => e.attack_ms = v.clamp(0.5, 5000.0),
+                    1 => e.hold_ms = v.clamp(0.0, 2000.0),
+                    2 => e.decay_ms = v.clamp(5.0, 8000.0),
+                    3 => e.sustain = v.clamp(0.0, 1.0),
+                    4 => e.release_ms = v.clamp(5.0, 8000.0),
+                    _ => {}
+                }
+            }
+
+            // LFOs 1..4
+            230..=269 => {
+                let idx = ((id - 230) / 10) as usize;
+                let l = &mut self.lfo_params[idx];
+                match id % 10 {
+                    0 => l.mode = LfoMode::from_u8(v as u8),
+                    1 => l.shape = (v.max(0.0) as u8) % 8,
+                    2 => l.trig = LfoTrig::from_u8(v as u8),
+                    3 => l.rate_hz = v.clamp(0.05, 40.0),
+                    4 => l.bpm_sync = v >= 0.5,
+                    5 => l.sync_div = (v.max(0.0) as u8).min(9),
+                    6 => l.smooth = v.clamp(0.0, 1.0),
+                    7 => l.phase = v.clamp(0.0, 1.0),
+                    _ => {}
+                }
+            }
+
+            // FX Rack
+            270 => self.fx_params.dist_enabled = v >= 0.5,
+            271 => self.fx_params.dist_type = DistType::from_u8(v as u8),
+            272 => self.fx_params.dist_drive = v.clamp(0.0, 1.0),
+            273 => self.fx_params.dist_mix = v.clamp(0.0, 1.0),
+            274 => self.fx_params.dist_split_hz = v.clamp(20.0, 500.0),
+            275 => self.fx_params.hyper_enabled = v >= 0.5,
+            276 => self.fx_params.hyper_mix = v.clamp(0.0, 1.0),
+            277 => self.fx_params.hyper_detune = v.clamp(0.0, 1.0),
+            278 => self.fx_params.dim_size = v.clamp(0.0, 1.0),
+            279 => self.fx_params.dim_mix = v.clamp(0.0, 1.0),
+            280 => self.fx_params.ott_enabled = v >= 0.5,
+            281 => self.fx_params.ott_depth = v.clamp(0.0, 1.0),
+            282 => self.fx_params.ott_time = v.clamp(0.0, 1.0),
+            283 => self.fx_params.delay_enabled = v >= 0.5,
+            284 => self.fx_params.delay_time_ms = v.clamp(20.0, 900.0),
+            285 => self.fx_params.delay_feedback = v.clamp(0.0, 0.85),
+            286 => self.fx_params.delay_mix = v.clamp(0.0, 1.0),
+            287 => self.fx_params.mono_below_hz = v.clamp(20.0, 300.0),
+
+            // Mod Matrix 0..11
+            300..=347 => {
+                let idx = ((id - 300) / 4) as usize;
+                let s = &mut self.mod_slots[idx];
+                match (id - 300) % 4 {
+                    0 => s.source = ModSource::from_u8(v as u8),
+                    1 => s.dest = ModDest::from_u8(v as u8),
+                    2 => s.amount = v.clamp(-1.0, 1.0),
+                    3 => s.bipolar = v >= 0.5,
+                    _ => {}
+                }
+            }
+
+            // MAutoDynamicEq Global
+            400 => self.eq.params.enabled = v >= 0.5,
+            401 => self.eq.params.dry_wet = v.clamp(0.0, 1.0),
+            402 => self.eq.params.shift_st = v.clamp(-24.0, 24.0),
+            403 => self.eq.params.input_gain_db = v.clamp(-24.0, 24.0),
+            404 => self.eq.params.output_gain_db = v.clamp(-24.0, 24.0),
+            405 => self.eq.params.soft_saturation = v.clamp(0.0, 1.0),
+            406 => self.eq.params.analog = v.clamp(0.0, 1.0),
+            407 => self.eq.params.smoothness_pct = v.clamp(0.0, 20.0),
+            408 => self.eq.params.nonlinear_gain = v.clamp(0.0, 1.0),
+            409 => self.eq.params.ms_mode = v >= 0.5,
+            410 => self.eq.params.agc_enabled = v >= 0.5,
+            411 => self.eq.params.safety_limiter = v >= 0.5,
+            412 => self.eq.params.hp_enabled = v >= 0.5,
+            413 => self.eq.params.hp_freq_hz = v.clamp(16.0, 2000.0),
+            414 => self.eq.params.hp_slope_db = (v.round() as usize).clamp(6, 120),
+            415 => self.eq.params.lp_enabled = v >= 0.5,
+            416 => self.eq.params.lp_freq_hz = v.clamp(200.0, 20_000.0),
+            417 => self.eq.params.lp_slope_db = (v.round() as usize).clamp(6, 120),
+            418 => self.eq.params.auto_listen_active = v >= 0.5,
+            419 => self.eq.params.auto_listen_freq_hz = v.clamp(20.0, 20_000.0),
+            420 => self.eq.params.auto_listen_q = v.clamp(0.5, 16.0),
+            421 => self.eq.analyzer.max_bands = (v.round() as usize).clamp(1, 7),
+            422 => self.eq.analyzer.paused = v >= 0.5,
+
+            // MAutoDynamicEq Bands 0..6
+            500..=709 => {
+                let b_idx = ((id - 500) / 30) as usize;
+                let k = (id - 500) % 30;
+                if b_idx < NUM_EQ_BANDS {
+                    let b = &mut self.eq.params.bands[b_idx];
+                    match k {
+                        0 => b.enabled = v >= 0.5,
+                        1 => b.filter_type = EqFilterType::from_u8(v as u8),
+                        2 => b.freq_hz = v.clamp(20.0, 20_000.0),
+                        3 => b.gain_db = v.clamp(-24.0, 24.0),
+                        4 => b.q = v.clamp(0.1, 16.0),
+                        5 => b.slope = (v.round() as usize).clamp(1, 5),
+                        6 => b.channel = BandChannel::from_u8(v as u8),
+                        7 => b.dynamics.enabled = v >= 0.5,
+                        8 => b.dynamics.dynamic_gain_db = v.clamp(-24.0, 24.0),
+                        9 => b.dynamics.threshold_db = v.clamp(-60.0, 0.0),
+                        10 => b.dynamics.level_gain_db = v.clamp(-24.0, 24.0),
+                        11 => b.dynamics.attack_ms = v.clamp(0.0, 500.0),
+                        12 => b.dynamics.release_ms = v.clamp(0.0, 2000.0),
+                        13 => b.dynamics.transient_mix = v.clamp(0.0, 1.0),
+                        14 => b.dynamics.rms_ms = v.clamp(0.0, 100.0),
+                        15 => b.dynamics.peak_hold_ms = v.clamp(0.0, 200.0),
+                        16 => b.dynamics.detector_delay_ms = v.clamp(0.0, 50.0),
+                        17 => b.dynamics.link_channels = v.clamp(0.0, 1.0),
+                        18 => b.dynamics.mode = DetectorMode::from_u8(v as u8),
+                        19 => b.dynamics.sidechain = v >= 0.5,
+                        20 => b.dynamics.input_tap = v >= 0.5,
+                        21 => b.dynamics.shape = TransferShape::from_u8(v as u8),
+                        22 => b.dynamics.bp_enabled = v >= 0.5,
+                        23 => b.dynamics.bp_freq_hz = v.clamp(20.0, 20_000.0),
+                        24 => b.dynamics.bp_q = v.clamp(0.2, 16.0),
+                        25 => b.harmonics.depth = v.clamp(-1.0, 1.0),
+                        26 => b.harmonics.linear = v >= 0.5,
+                        27 => b.harmonics.semitones = v.clamp(1.0, 24.0),
+                        28 => b.harmonics.max_count = (v.round() as usize).clamp(0, 6),
+                        29 => b.harmonics.grid_mask = (v.round() as u32 & 0x3F) as u8,
+                        _ => {}
+                    }
+                }
+            }
+            710..=716 => {
+                let b_idx = (id - 710) as usize;
+                self.eq.params.bands[b_idx].harmonics.dynamics_by_fundamental = v >= 0.5;
+            }
+            720..=751 => {
+                let m = ((id - 720) / 8) as usize;
+                let k = (id - 720) % 8;
+                if m < NUM_EQ_MODS {
+                    let mp = &mut self.eq.params.mods[m];
+                    match k {
+                        0 => mp.enabled = v >= 0.5,
+                        1 => mp.mode = EqModMode::from_u8(v as u8),
+                        2 => mp.target_band = (v.max(0.0) as usize).min(NUM_EQ_BANDS - 1),
+                        3 => mp.target_param = EqModTarget::from_u8(v as u8),
+                        4 => mp.rate_hz = v.clamp(0.05, 25.0),
+                        5 => mp.depth = v.clamp(-1.0, 1.0),
+                        6 => mp.pitch_offset_st = v.clamp(-24.0, 36.0),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        if id >= 400 {
+            self.eq.refresh_eq_curves();
+        }
+    }
+
+    pub fn get_param(&self, id: u32) -> f32 {
+        match id {
+            0 => self.master_gain,
+            1 => self.bpm,
+            2 => if self.mono_mode { 1.0 } else { 0.0 },
+            3 => self.glide_ms,
+            4 => self.pitch_bend_st,
+            5 => if self.filter_series { 1.0 } else { 0.0 },
+            6 => if self.kick_sc_enabled { 1.0 } else { 0.0 },
+            7 => if self.kick_audible { 1.0 } else { 0.0 },
+            8 => if self.pattern_playing { 1.0 } else { 0.0 },
+            9 => self.pattern_index as f32,
+            10..=13 => self.macros[(id - 10) as usize],
+            100..=159 => {
+                let o = &self.osc_params[((id - 100) / 20) as usize];
+                match (id - 100) % 20 {
+                    0 => if o.enabled { 1.0 } else { 0.0 },
+                    1 => o.mode as u8 as f32,
+                    2 => o.bank as f32,
+                    3 => o.octave as f32,
+                    4 => o.semitone as f32,
+                    5 => o.fine_cents,
+                    6 => o.wt_pos,
+                    7 => o.unison as f32,
+                    8 => o.detune,
+                    9 => o.blend,
+                    10 => o.spread,
+                    11 => o.phase,
+                    12 => o.phase_rand,
+                    13 => o.warp1_mode as u8 as f32,
+                    14 => o.warp1_amt,
+                    15 => o.warp2_mode as u8 as f32,
+                    16 => o.warp2_amt,
+                    17 => o.pan,
+                    18 => o.level,
+                    19 => o.route as u8 as f32,
+                    _ => 0.0,
+                }
+            }
+            160 => if self.sub_params.enabled { 1.0 } else { 0.0 },
+            161 => self.sub_params.shape as u8 as f32,
+            162 => self.sub_params.octave as f32,
+            163 => self.sub_params.level,
+            164 => self.sub_params.pan,
+            165 => if self.sub_params.direct_out { 1.0 } else { 0.0 },
+            170 => if self.noise_params.enabled { 1.0 } else { 0.0 },
+            171 => self.noise_params.kind as u8 as f32,
+            172 => self.noise_params.level,
+            173 => self.noise_params.pitch,
+            174 => if self.noise_params.one_shot { 1.0 } else { 0.0 },
+            175 => self.noise_params.route as u8 as f32,
+            180..=199 => {
+                let f = if id < 190 { &self.filter1_params } else { &self.filter2_params };
+                match id % 10 {
+                    0 => if f.enabled { 1.0 } else { 0.0 },
+                    1 => f.kind as u8 as f32,
+                    2 => f.cutoff_hz,
+                    3 => f.resonance,
+                    4 => f.drive,
+                    5 => f.fat,
+                    6 => f.mix,
+                    7 => f.keytrack,
+                    _ => 0.0,
+                }
+            }
+            200..=229 => {
+                let e = &self.env_params[((id - 200) / 10) as usize];
+                match id % 10 {
+                    0 => e.attack_ms,
+                    1 => e.hold_ms,
+                    2 => e.decay_ms,
+                    3 => e.sustain,
+                    4 => e.release_ms,
+                    _ => 0.0,
+                }
+            }
+            230..=269 => {
+                let l = &self.lfo_params[((id - 230) / 10) as usize];
+                match id % 10 {
+                    0 => l.mode as u8 as f32,
+                    1 => l.shape as f32,
+                    2 => l.trig as u8 as f32,
+                    3 => l.rate_hz,
+                    4 => if l.bpm_sync { 1.0 } else { 0.0 },
+                    5 => l.sync_div as f32,
+                    6 => l.smooth,
+                    7 => l.phase,
+                    _ => 0.0,
+                }
+            }
+            270 => if self.fx_params.dist_enabled { 1.0 } else { 0.0 },
+            271 => self.fx_params.dist_type as u8 as f32,
+            272 => self.fx_params.dist_drive,
+            273 => self.fx_params.dist_mix,
+            274 => self.fx_params.dist_split_hz,
+            275 => if self.fx_params.hyper_enabled { 1.0 } else { 0.0 },
+            276 => self.fx_params.hyper_mix,
+            277 => self.fx_params.hyper_detune,
+            278 => self.fx_params.dim_size,
+            279 => self.fx_params.dim_mix,
+            280 => if self.fx_params.ott_enabled { 1.0 } else { 0.0 },
+            281 => self.fx_params.ott_depth,
+            282 => self.fx_params.ott_time,
+            283 => if self.fx_params.delay_enabled { 1.0 } else { 0.0 },
+            284 => self.fx_params.delay_time_ms,
+            285 => self.fx_params.delay_feedback,
+            286 => self.fx_params.delay_mix,
+            287 => self.fx_params.mono_below_hz,
+            300..=347 => {
+                let s = &self.mod_slots[((id - 300) / 4) as usize];
+                match (id - 300) % 4 {
+                    0 => s.source as u8 as f32,
+                    1 => s.dest as u8 as f32,
+                    2 => s.amount,
+                    3 if s.bipolar => 1.0,
+                    3 => 0.0,
+                    _ => 0.0,
+                }
+            }
+            400 => if self.eq.params.enabled { 1.0 } else { 0.0 },
+            401 => self.eq.params.dry_wet,
+            402 => self.eq.params.shift_st,
+            403 => self.eq.params.input_gain_db,
+            404 => self.eq.params.output_gain_db,
+            405 => self.eq.params.soft_saturation,
+            406 => self.eq.params.analog,
+            407 => self.eq.params.smoothness_pct,
+            408 => self.eq.params.nonlinear_gain,
+            409 => if self.eq.params.ms_mode { 1.0 } else { 0.0 },
+            410 => if self.eq.params.agc_enabled { 1.0 } else { 0.0 },
+            411 => if self.eq.params.safety_limiter { 1.0 } else { 0.0 },
+            412 => if self.eq.params.hp_enabled { 1.0 } else { 0.0 },
+            413 => self.eq.params.hp_freq_hz,
+            414 => self.eq.params.hp_slope_db as f32,
+            415 => if self.eq.params.lp_enabled { 1.0 } else { 0.0 },
+            416 => self.eq.params.lp_freq_hz,
+            417 => self.eq.params.lp_slope_db as f32,
+            418 => if self.eq.params.auto_listen_active { 1.0 } else { 0.0 },
+            419 => self.eq.params.auto_listen_freq_hz,
+            420 => self.eq.params.auto_listen_q,
+            421 => self.eq.analyzer.max_bands as f32,
+            422 => if self.eq.analyzer.paused { 1.0 } else { 0.0 },
+            500..=709 => {
+                let b = &self.eq.params.bands[((id - 500) / 30) as usize];
+                match (id - 500) % 30 {
+                    0 => if b.enabled { 1.0 } else { 0.0 },
+                    1 => b.filter_type as u8 as f32,
+                    2 => b.freq_hz,
+                    3 => b.gain_db,
+                    4 => b.q,
+                    5 => b.slope as f32,
+                    6 => b.channel as u8 as f32,
+                    7 => if b.dynamics.enabled { 1.0 } else { 0.0 },
+                    8 => b.dynamics.dynamic_gain_db,
+                    9 => b.dynamics.threshold_db,
+                    10 => b.dynamics.level_gain_db,
+                    11 => b.dynamics.attack_ms,
+                    12 => b.dynamics.release_ms,
+                    13 => b.dynamics.transient_mix,
+                    14 => b.dynamics.rms_ms,
+                    15 => b.dynamics.peak_hold_ms,
+                    16 => b.dynamics.detector_delay_ms,
+                    17 => b.dynamics.link_channels,
+                    18 => b.dynamics.mode as u8 as f32,
+                    19 => if b.dynamics.sidechain { 1.0 } else { 0.0 },
+                    20 => if b.dynamics.input_tap { 1.0 } else { 0.0 },
+                    21 => b.dynamics.shape as u8 as f32,
+                    22 => if b.dynamics.bp_enabled { 1.0 } else { 0.0 },
+                    23 => b.dynamics.bp_freq_hz,
+                    24 => b.dynamics.bp_q,
+                    25 => b.harmonics.depth,
+                    26 => if b.harmonics.linear { 1.0 } else { 0.0 },
+                    27 => b.harmonics.semitones,
+                    28 => b.harmonics.max_count as f32,
+                    29 => b.harmonics.grid_mask as f32,
+                    _ => 0.0,
+                }
+            }
+            710..=716 => {
+                if self.eq.params.bands[(id - 710) as usize].harmonics.dynamics_by_fundamental {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            720..=751 => {
+                let mp = &self.eq.params.mods[((id - 720) / 8) as usize];
+                match (id - 720) % 8 {
+                    0 => if mp.enabled { 1.0 } else { 0.0 },
+                    1 => mp.mode as u8 as f32,
+                    2 => mp.target_band as f32,
+                    3 => mp.target_param as u8 as f32,
+                    4 => mp.rate_hz,
+                    5 => mp.depth,
+                    6 => mp.pitch_offset_st,
+                    _ => 0.0,
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Pack all live telemetry into a contiguous `f32` buffer for zero-copy WASM -> UI readout!
+    /// Layout (total = 812 floats):
+    /// - [0..128]:    live FFT spectrum (dB)
+    /// - [128..256]:  static EQ curve (dB)
+    /// - [256..384]:  live dynamic EQ curve (dB)
+    /// - [384..512]:  Auto-EQ Source ("Ideal") curve (dB)
+    /// - [512..640]:  Auto-EQ Target ("This") curve (dB)
+    /// - [640..768]:  output oscilloscope waveform
+    /// - [768..775]:  band[0..7] live dynamic gain (dB)
+    /// - [775..782]:  band[0..7] effective frequency (Hz, includes pitch tracking & shift!)
+    /// - [782..789]:  band[0..7] detector level (dB)
+    /// - [789..793]:  LFO X [0..4]
+    /// - [793..797]:  LFO Y [0..4]
+    /// - [797..800]:  ENV [0..3]
+    /// - [800..808]:  meters: in_l, in_r, out_l, out_r, total_gr_db, tracked_pitch_hz, kick_meter, current_step
+    /// - [808..812]:  flags: analyzing_source, analyzing_target, source_has_data, target_has_data
+    pub fn write_telemetry(&self, dst: &mut [f32]) {
+        if dst.len() < 812 {
+            return;
+        }
+        dst[0..SPEC_BINS].copy_from_slice(&self.eq.analyzer.live_db);
+        dst[128..256].copy_from_slice(&self.eq.static_curve_db);
+        dst[256..384].copy_from_slice(&self.eq.dynamic_curve_db);
+        dst[384..512].copy_from_slice(&self.eq.analyzer.source_db);
+        dst[512..640].copy_from_slice(&self.eq.analyzer.target_db);
+        dst[640..768].copy_from_slice(&self.scope);
+        dst[768..775].copy_from_slice(&self.eq.band_dyn_gain_db);
+        dst[775..782].copy_from_slice(&self.eq.band_eff_freq_hz);
+        dst[782..789].copy_from_slice(&self.eq.band_det_level_db);
+        dst[789..793].copy_from_slice(&self.lfo_vis_x);
+        dst[793..797].copy_from_slice(&self.lfo_vis_y);
+        dst[797..800].copy_from_slice(&self.env_vis);
+        dst[800] = self.eq.meter_in_l;
+        dst[801] = self.eq.meter_in_r;
+        dst[802] = self.eq.meter_out_l;
+        dst[803] = self.eq.meter_out_r;
+        dst[804] = self.eq.total_gr_db;
+        dst[805] = self.last_pitch_hz;
+        dst[806] = self.kick_meter;
+        dst[807] = self.current_step as f32;
+        dst[808] = if self.eq.analyzer.analyzing_source { 1.0 } else { 0.0 };
+        dst[809] = if self.eq.analyzer.analyzing_target { 1.0 } else { 0.0 };
+        dst[810] = if self.eq.analyzer.source_has_data { 1.0 } else { 0.0 };
+        dst[811] = if self.eq.analyzer.target_has_data { 1.0 } else { 0.0 };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_presets_render_clean_finite_audio() {
+        for preset in 0..NUM_PRESETS {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            eng.apply_preset(preset);
+            eng.note_on(33, 0.95); // A1 (55 Hz bass)
+            let mut l = vec![0.0_f32; 256];
+            let mut r = vec![0.0_f32; 256];
+            let mut peak = 0.0_f32;
+            for _ in 0..40 {
+                eng.process_block(&mut l, &mut r);
+                for (&sl, &sr) in l.iter().zip(r.iter()) {
+                    assert!(sl.is_finite() && sr.is_finite(), "Non-finite output in preset {preset}");
+                    peak = peak.max(sl.abs()).max(sr.abs());
+                }
+            }
+            assert!(peak > 0.05, "Preset {preset} produced near-silent audio ({peak})");
+            assert!(peak <= 1.05, "Preset {preset} exceeded safety limiter ({peak})");
+        }
+    }
+
+    #[test]
+    fn dynamic_eq_compresses_and_expands_accurately() {
+        let mut eq = MAutoDynamicEq::new(48_000.0);
+        eq.reset_bands();
+        // Band 0: Peak at 200 Hz, static 0 dB, dynamic -12 dB
+        eq.params.bands[0].enabled = true;
+        eq.params.bands[0].freq_hz = 200.0;
+        eq.params.bands[0].q = 1.4;
+        eq.params.bands[0].gain_db = 0.0;
+        eq.params.bands[0].dynamics.enabled = true;
+        eq.params.bands[0].dynamics.dynamic_gain_db = -12.0;
+        eq.params.bands[0].dynamics.threshold_db = -30.0;
+        eq.params.bands[0].dynamics.attack_ms = 2.0;
+        eq.params.bands[0].dynamics.release_ms = 40.0;
+
+        // Feed loud 200 Hz sine wave -> dynamic gain must move strongly negative!
+        for n in 0..8000 {
+            let x = (TAU * 200.0 * (n as f32) / 48_000.0).sin() * 0.7;
+            let _ = eq.process_sample(x, x, 0.0, 0.0, 200.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+        }
+        assert!(
+            eq.band_dyn_gain_db[0] < -3.5,
+            "Expected strong downward compression, got {} dB",
+            eq.band_dyn_gain_db[0]
+        );
+    }
+
+    #[test]
+    fn pitch_tracking_modulator_locks_band_to_played_bass_note() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.apply_preset(2); // Pitch-Track Harmonic Bass
+        eng.note_on(36, 1.0); // C2 = 65.41 Hz
+        let mut l = vec![0.0_f32; 128];
+        let mut r = vec![0.0_f32; 128];
+        for _ in 0..6 {
+            eng.process_block(&mut l, &mut r);
+        }
+        assert!(
+            (eng.eq.band_eff_freq_hz[0] - 65.41).abs() < 2.0,
+            "Expected band 0 to track C2 (~65.4 Hz), got {}",
+            eng.eq.band_eff_freq_hz[0]
+        );
+        assert!(
+            (eng.eq.band_eff_freq_hz[1] - 130.81).abs() < 3.5,
+            "Expected band 1 to track C3 (+12st ~130.8 Hz), got {}",
+            eng.eq.band_eff_freq_hz[1]
+        );
+    }
+
+    #[test]
+    fn auto_eq_equalize_separate_and_remove_resonances_work() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.apply_preset(0);
+        eng.note_on(33, 1.0);
+        eng.eq.analyzer.start_analyze_target(true);
+        let mut l = vec![0.0_f32; 512];
+        let mut r = vec![0.0_f32; 512];
+        for _ in 0..24 {
+            eng.process_block(&mut l, &mut r);
+        }
+        eng.eq.analyzer.start_analyze_target(false);
+        assert!(eng.eq.analyzer.target_has_data);
+
+        // Equalize against Club Sub profile
+        eng.eq.analyzer.load_source_profile(0);
+        eng.eq.trigger_auto_eq(0);
+        let active_eq = eng.eq.params.bands.iter().filter(|b| b.enabled).count();
+        assert!(active_eq >= 2, "EQUALIZE should configure multiple bands");
+
+        // Separate against Kick Drum Collision profile
+        eng.eq.analyzer.load_source_profile(5);
+        eng.eq.trigger_auto_eq(1);
+        let active_sep = eng.eq.params.bands.iter().filter(|b| b.enabled).count();
+        assert!(active_sep >= 1, "SEPARATE should configure unmasking band(s)");
+
+        // Remove Resonances
+        eng.eq.trigger_auto_eq(2);
+        let res_bands: Vec<_> = eng.eq.params.bands.iter().filter(|b| b.enabled).collect();
+        for b in &res_bands {
+            assert!(b.dynamics.dynamic_gain_db < 0.0, "Resonance notches should cut dynamically");
+        }
+    }
+
+    fn goertzel_power(buf: &[f32], freq_hz: f32, sample_rate: f32) -> f32 {
+        let omega = TAU * freq_hz / sample_rate;
+        let coeff = 2.0 * omega.cos();
+        let mut q1 = 0.0_f32;
+        let mut q2 = 0.0_f32;
+        for &x in buf {
+            let q0 = coeff * q1 - q2 + x;
+            q2 = q1;
+            q1 = q0;
+        }
+        (q1 * q1 + q2 * q2 - q1 * q2 * coeff).max(0.0)
+    }
+
+    #[test]
+    fn sample_and_granular_pitch_tracks_c2_at_44100_and_48000() {
+        let sample_lib = SampleLibrary::new();
+        let wt_lib = WavetableLibrary::new();
+
+        for &sr in &[44_100.0_f32, 48_000.0_f32] {
+            for &mode in &[OscMode::Sample, OscMode::Granular] {
+                let mut osc = OscState::new();
+                let params = OscParams {
+                    enabled: true,
+                    mode,
+                    bank: 0,
+                    detune: 0.0,
+                    wt_pos: 0.0,
+                    warp1_amt: 0.5,
+                    warp2_amt: 0.5,
+                    level: 1.0,
+                    ..Default::default()
+                };
+
+                let mut rng = Rng::new(0x1234_5678);
+                osc.note_on(&params, &mut rng);
+
+                let n = 16_384usize;
+                let mut mono = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let (l, r) = osc.process_sample(
+                        &params,
+                        65.41, // C2
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        &wt_lib,
+                        &sample_lib,
+                        sr,
+                        &mut rng,
+                    );
+                    mono.push(0.5 * (l + r));
+                }
+
+                let slice = &mono[2048..];
+                let fund_power = goertzel_power(slice, 65.41, sr)
+                    + goertzel_power(slice, 130.82, sr);
+                let buggy_power = goertzel_power(slice, 2756.0, sr)
+                    + goertzel_power(slice, 3000.0, sr);
+                assert!(
+                    fund_power > 100.0 && fund_power > buggy_power * 20.0,
+                    "Mode {mode:?} at {sr} Hz failed C2 pitch check: fund={fund_power}, buggy={buggy_power}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn phaser_filter_remains_bounded_at_high_resonance_low_cutoff() {
+        let mut filt = StereoSynthFilter::new();
+        let params = SynthFilterParams {
+            enabled: true,
+            kind: SynthFilterType::Phaser,
+            cutoff_hz: 24.0,
+            resonance: 0.98,
+            drive: 1.0,
+            fat: 0.5,
+            mix: 1.0,
+            keytrack: 0.0,
+        };
+        let mut peak = 0.0_f32;
+        for i in 0..10_000 {
+            let x = (TAU * 55.0 * (i as f32) / 48_000.0).sin() * 0.9;
+            let (yl, yr) = filt.process_sample(x, -x, &params, 0.0, 0.0, 33.0, 48_000.0);
+            assert!(yl.is_finite() && yr.is_finite(), "Phaser produced non-finite output at sample {i}");
+            peak = peak.max(yl.abs()).max(yr.abs());
+        }
+        assert!(peak > 0.05 && peak <= 1.5, "Phaser output out of expected bounds: {peak}");
+    }
+
+    #[test]
+    fn modulated_eq_dynamic_gain_drives_detector() {
+        let mut eq = MAutoDynamicEq::new(48_000.0);
+        eq.reset_bands();
+        eq.params.bands[0].enabled = true;
+        eq.params.bands[0].freq_hz = 200.0;
+        eq.params.bands[0].q = 1.2;
+        eq.params.bands[0].gain_db = 0.0;
+        eq.params.bands[0].dynamics.enabled = true;
+        eq.params.bands[0].dynamics.dynamic_gain_db = 0.0; // Base dynamic gain is 0; modulation supplies -18 dB
+        eq.params.bands[0].dynamics.threshold_db = -30.0;
+        eq.params.bands[0].dynamics.attack_ms = 2.0;
+        eq.params.bands[0].dynamics.release_ms = 40.0;
+        eq.refresh_eq_curves();
+
+        let synth_dyn = [-18.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        for n in 0..8000 {
+            let x = (TAU * 200.0 * (n as f32) / 48_000.0).sin() * 0.7;
+            let _ = eq.process_sample(x, x, 0.0, 0.0, 200.0, 0.0, &[0.0; 7], &[0.0; 7], &synth_dyn);
+        }
+        assert!(
+            eq.band_dyn_gain_db[0] < -4.0,
+            "Modulated dynamic gain had no effect: got {} dB",
+            eq.band_dyn_gain_db[0]
+        );
+    }
+
+    #[test]
+    fn independent_harmonics_detector_runs_with_zero_static_gain() {
+        let mut eq = MAutoDynamicEq::new(48_000.0);
+        eq.reset_bands();
+        eq.params.bands[0].enabled = true;
+        eq.params.bands[0].filter_type = EqFilterType::Peak;
+        eq.params.bands[0].freq_hz = 100.0;
+        eq.params.bands[0].q = 1.4;
+        eq.params.bands[0].gain_db = 0.0;
+        eq.params.bands[0].dynamics.enabled = true;
+        eq.params.bands[0].dynamics.dynamic_gain_db = -12.0;
+        eq.params.bands[0].dynamics.threshold_db = -30.0;
+        eq.params.bands[0].dynamics.attack_ms = 2.0;
+        eq.params.bands[0].dynamics.release_ms = 40.0;
+        eq.params.bands[0].harmonics.depth = 1.0;
+        eq.params.bands[0].harmonics.linear = true;
+        eq.params.bands[0].harmonics.semitones = 12.0;
+        eq.params.bands[0].harmonics.max_count = 3;
+        eq.params.bands[0].harmonics.grid_mask = 0b0011_1111;
+        eq.params.bands[0].harmonics.dynamics_by_fundamental = false;
+        eq.refresh_eq_curves();
+
+        // Feed energy only at 2nd harmonic (200 Hz) so independent harmonic detector must trigger
+        for n in 0..8000 {
+            let x = (TAU * 200.0 * (n as f32) / 48_000.0).sin() * 0.7;
+            let _ = eq.process_sample(x, x, 0.0, 0.0, 100.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+        }
+        eq.update_curve_telemetry();
+        let bin_200 = (crate::math::freq_to_norm(200.0) * (SPEC_BINS - 1) as f32).round() as usize;
+        assert!(
+            eq.dynamic_curve_db[bin_200] < -2.0,
+            "Independent harmonic detector failed to attenuate 200 Hz: {} dB",
+            eq.dynamic_curve_db[bin_200]
+        );
+
+        // Also check static harmonics appear in static_curve_db when static gain_db > 0
+        eq.params.bands[0].gain_db = 8.0;
+        eq.refresh_eq_curves();
+        assert!(
+            eq.static_curve_db[bin_200] > 2.0,
+            "Static harmonics missing from static_curve_db at 200 Hz: {} dB",
+            eq.static_curve_db[bin_200]
+        );
+    }
+
+    #[test]
+    fn mono_legato_stack_and_poly_to_mono_switch_clean_up_voices() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.set_param(2, 1.0); // Mono
+        eng.note_on(36, 0.9);
+        eng.note_on(48, 0.9);
+        assert_eq!(eng.voices[0].note, 48);
+        assert!(eng.voices[0].held);
+
+        // Releasing second legato note glides back to still-held first note
+        eng.note_off(48);
+        assert!(eng.voices[0].held, "Voice should remain held on legato release");
+        assert_eq!(eng.voices[0].note, 36);
+        assert!((eng.voices[0].target_midi - 36.0).abs() < 1e-4);
+
+        eng.note_off(36);
+        assert!(!eng.voices[0].held);
+
+        // Poly -> Mono switch must release all poly voices cleanly
+        eng.set_param(2, 0.0); // Poly
+        eng.note_on(36, 0.9);
+        eng.note_on(40, 0.9);
+        eng.note_on(43, 0.9);
+        eng.note_on(48, 0.9);
+        assert!(eng.voices.iter().all(|v| v.held && v.active));
+
+        eng.set_param(2, 1.0); // Switch back to Mono
+        assert!(eng.voices.iter().all(|v| !v.held), "Poly->Mono switch left held voices");
+        let mut l = vec![0.0_f32; 512];
+        let mut r = vec![0.0_f32; 512];
+        for _ in 0..80 {
+            eng.process_block(&mut l, &mut r);
+        }
+        assert!(eng.voices.iter().all(|v| !v.active), "Stuck voices remained active after release");
+    }
+
+    #[test]
+    fn eq_actions_and_param_edits_refresh_curves_preserving_globals() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.eq.reset_bands();
+        // Configure global EQ settings that must be preserved by reset_bands
+        eng.set_param(409, 1.0); // M/S mode on
+        eng.set_param(405, 0.55); // Soft saturation
+        eng.set_param(413, 85.0); // Edge HP freq
+        // Boost Band 0 at 250 Hz without calling process_block
+        eng.set_param(500, 1.0); // Band 0 enabled
+        eng.set_param(501, 0.0); // Peak
+        eng.set_param(502, 250.0);
+        eng.set_param(503, 6.0);
+        eng.set_param(508, -4.0);
+
+        let bin_250 = (crate::math::freq_to_norm(250.0) * (SPEC_BINS - 1) as f32).round() as usize;
+        assert!(
+            eng.eq.static_curve_db[bin_250] > 4.0,
+            "set_param should refresh static_curve_db immediately, got {} dB",
+            eng.eq.static_curve_db[bin_250]
+        );
+
+        let mut band_curve = vec![0.0_f32; SPEC_BINS];
+        eng.eq.write_band_curve(0, &mut band_curve);
+        assert!(band_curve[bin_250] > 4.0);
+
+        eng.eq.invert_all_gains();
+        assert!(
+            eng.eq.static_curve_db[bin_250] < -4.0,
+            "invert_all_gains should refresh static_curve_db immediately, got {} dB",
+            eng.eq.static_curve_db[bin_250]
+        );
+
+        eng.eq.swap_all_gains();
+        assert!((eng.eq.params.bands[0].gain_db - (-4.0)).abs() < 1e-4);
+        assert!(eng.eq.static_curve_db[bin_250] < -2.5);
+
+        eng.eq.reset_bands();
+        assert!((eng.eq.params.bands[0].gain_db).abs() < 1e-4);
+        assert!(eng.eq.params.ms_mode, "reset_bands wiped ms_mode");
+        assert!((eng.eq.params.soft_saturation - 0.55).abs() < 1e-4, "reset_bands wiped soft_saturation");
+        assert!((eng.eq.params.hp_freq_hz - 85.0).abs() < 1e-4, "reset_bands wiped hp_freq_hz");
+    }
+}

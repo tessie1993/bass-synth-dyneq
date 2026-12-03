@@ -1,0 +1,411 @@
+// Application Bootstrap: Unites Serum 2 Bass Synth, Melda MAutoDynamicEq,
+// Multi-Touch Keyboard/Sequencer Dock, AudioContext Gesture Unlock & RAF Loop.
+
+import { PARAM_ID, PRESET_NAMES } from './params.js';
+import { BassSynthAudioEngine } from './audio-engine.js';
+import { mountSynthUi } from './ui-synth.js';
+import { mountDynamicEqUi } from './ui-eq.js';
+import { mountKeyboardBar } from './ui-keyboard.js';
+
+function bootstrapBassSynthApp() {
+  const headerEl = document.getElementById('app-header');
+  const workspaceEl = document.getElementById('main-workspace');
+  const synthPane = document.getElementById('synth-pane');
+  const eqPane = document.getElementById('eq-pane');
+  const keyboardDock = document.getElementById('keyboard-dock');
+
+  if (!headerEl || !workspaceEl || !synthPane || !eqPane || !keyboardDock) {
+    throw new Error('Missing required application mount containers');
+  }
+
+  // Build Top Header Bar
+  headerEl.innerHTML = '';
+
+  const brandBadge = document.createElement('div');
+  brandBadge.className = 'brand-badge';
+  const brandDot = document.createElement('span');
+  brandDot.className = 'brand-dot';
+  const brandTitle = document.createElement('span');
+  brandTitle.textContent = 'SERUM 2 BASS + MAutoDynamicEq';
+  const statusPill = document.createElement('span');
+  statusPill.className = 'kb-oct-badge';
+  statusPill.textContent = 'INIT WASM...';
+  brandBadge.appendChild(brandDot);
+  brandBadge.appendChild(brandTitle);
+  brandBadge.appendChild(statusPill);
+  headerEl.appendChild(brandBadge);
+
+  // View Mode Tabs (SPLIT / SYNTH / DYNAMIC EQ)
+  const modeTabs = document.createElement('div');
+  modeTabs.className = 'mode-tabs';
+  const tabDefs = [
+    { id: 'split', label: 'SPLIT' },
+    { id: 'synth', label: 'SYNTH' },
+    { id: 'eq', label: 'DYNAMIC EQ' },
+  ];
+  const tabButtons = {};
+  for (let i = 0; i < tabDefs.length; i++) {
+    const def = tabDefs[i];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mode-tab';
+    btn.dataset.view = def.id;
+    btn.textContent = def.label;
+    modeTabs.appendChild(btn);
+    tabButtons[def.id] = btn;
+  }
+  headerEl.appendChild(modeTabs);
+
+  // Preset Selector (< [select] >)
+  const presetBar = document.createElement('div');
+  presetBar.className = 'preset-bar';
+  const prevPresetBtn = document.createElement('button');
+  prevPresetBtn.type = 'button';
+  prevPresetBtn.className = 'hdr-btn';
+  prevPresetBtn.textContent = '<';
+  prevPresetBtn.title = 'Previous Preset';
+  prevPresetBtn.setAttribute('aria-label', 'Previous Preset');
+
+  const presetSel = document.createElement('select');
+  presetSel.className = 's2-select';
+  presetSel.setAttribute('aria-label', 'Preset Selector');
+  for (let i = 0; i < PRESET_NAMES.length; i++) {
+    const opt = document.createElement('option');
+    opt.value = String(i);
+    opt.textContent = `${i + 1}. ${PRESET_NAMES[i]}`;
+    presetSel.appendChild(opt);
+  }
+
+  const nextPresetBtn = document.createElement('button');
+  nextPresetBtn.type = 'button';
+  nextPresetBtn.className = 'hdr-btn';
+  nextPresetBtn.textContent = '>';
+  nextPresetBtn.title = 'Next Preset';
+  nextPresetBtn.setAttribute('aria-label', 'Next Preset');
+
+  presetBar.appendChild(prevPresetBtn);
+  presetBar.appendChild(presetSel);
+  presetBar.appendChild(nextPresetBtn);
+  headerEl.appendChild(presetBar);
+
+  // Header Actions (Start Audio / Play Bass, Panic, Main Gain + Stereo Meter, Export/Import JSON)
+  const actionsBar = document.createElement('div');
+  actionsBar.className = 'header-actions';
+
+  const audioBtn = document.createElement('button');
+  audioBtn.type = 'button';
+  audioBtn.className = 'hdr-btn is-audio-btn';
+  audioBtn.textContent = 'START AUDIO / PLAY BASS';
+
+  const panicBtn = document.createElement('button');
+  panicBtn.type = 'button';
+  panicBtn.className = 'hdr-btn is-panic';
+  panicBtn.textContent = 'PANIC';
+
+  const mainWrap = document.createElement('div');
+  mainWrap.className = 'kb-pb-wrap';
+  const mainLbl = document.createElement('span');
+  mainLbl.className = 's2-micro-lbl';
+  mainLbl.textContent = 'MAIN';
+  const mainSlider = document.createElement('input');
+  mainSlider.type = 'range';
+  mainSlider.min = '0';
+  mainSlider.max = '1';
+  mainSlider.step = '0.01';
+  mainSlider.value = '0.8';
+  mainSlider.className = 'kb-pb-slider';
+  mainSlider.style.touchAction = 'none';
+  mainSlider.setAttribute('aria-label', 'Main Volume');
+
+  const meterWrap = document.createElement('div');
+  meterWrap.className = 'master-meter';
+  meterWrap.title = 'Stereo Output Peak';
+  const meterFill = document.createElement('div');
+  meterFill.className = 'master-meter-fill';
+  meterWrap.appendChild(meterFill);
+
+  mainWrap.appendChild(mainLbl);
+  mainWrap.appendChild(mainSlider);
+  mainWrap.appendChild(meterWrap);
+
+  const exportBtn = document.createElement('button');
+  exportBtn.type = 'button';
+  exportBtn.className = 'hdr-btn';
+  exportBtn.textContent = 'EXPORT JSON';
+
+  const importBtn = document.createElement('button');
+  importBtn.type = 'button';
+  importBtn.className = 'hdr-btn';
+  importBtn.textContent = 'IMPORT JSON';
+
+  const importInput = document.createElement('input');
+  importInput.type = 'file';
+  importInput.accept = '.json,application/json';
+  importInput.style.display = 'none';
+
+  actionsBar.appendChild(audioBtn);
+  actionsBar.appendChild(panicBtn);
+  actionsBar.appendChild(mainWrap);
+  actionsBar.appendChild(exportBtn);
+  actionsBar.appendChild(importBtn);
+  actionsBar.appendChild(importInput);
+  headerEl.appendChild(actionsBar);
+
+  // Instantiate Engine and wire UI
+  const engine = new BassSynthAudioEngine();
+  let synthUi = null;
+  let eqUi = null;
+  let keyboardUi = null;
+  let currentView = window.innerWidth >= 1100 ? 'split' : 'synth';
+  let rafId = 0;
+
+  function setView(mode) {
+    const next = mode === 'split' || mode === 'synth' || mode === 'eq' ? mode : 'synth';
+    currentView = next;
+    Object.keys(tabButtons).forEach((k) => {
+      tabButtons[k].classList.toggle('is-active', k === next);
+      tabButtons[k].setAttribute('aria-pressed', k === next ? 'true' : 'false');
+    });
+
+    if (next === 'split') {
+      workspaceEl.classList.add('is-split');
+      synthPane.classList.remove('is-hidden');
+      eqPane.classList.remove('is-hidden');
+    } else if (next === 'synth') {
+      workspaceEl.classList.remove('is-split');
+      synthPane.classList.remove('is-hidden');
+      eqPane.classList.add('is-hidden');
+    } else {
+      workspaceEl.classList.remove('is-split');
+      synthPane.classList.add('is-hidden');
+      eqPane.classList.remove('is-hidden');
+    }
+
+    if (eqUi && (next === 'split' || next === 'eq')) {
+      eqUi.resize();
+      requestAnimationFrame(() => {
+        if (eqUi) eqUi.resize();
+      });
+    }
+  }
+
+  Object.keys(tabButtons).forEach((k) => {
+    tabButtons[k].addEventListener('click', () => setView(k));
+  });
+
+  function syncHeaderStatus(status) {
+    const st = status || engine.getStatus();
+    if (!st.ready) {
+      statusPill.textContent = 'INIT WASM...';
+      statusPill.classList.remove('is-active');
+    } else if (st.running) {
+      statusPill.textContent = st.isJsFallback
+        ? 'AUDIO ON (CSP FALLBACK)'
+        : st.mode === 'worklet'
+          ? 'RUST WASM | AUDIO ON'
+          : 'RUST WASM | SCRIPT ON';
+      statusPill.title = st.wasmError ? `Host CSP blocked WebAssembly: ${st.wasmError}` : 'Pure Rust WebAssembly DSP running';
+      statusPill.classList.add('is-active');
+      brandDot.style.background = '#2ba6e1';
+      brandDot.style.boxShadow = '0 0 8px #2ba6e1';
+    } else {
+      statusPill.textContent = st.isJsFallback ? 'READY (CSP FALLBACK)' : 'RUST WASM READY';
+      statusPill.title = st.wasmError ? `Host CSP blocked WebAssembly: ${st.wasmError}` : 'Pure Rust WebAssembly DSP ready';
+      statusPill.classList.remove('is-active');
+      brandDot.style.background = '#75c240';
+      brandDot.style.boxShadow = '0 0 8px #75c240';
+    }
+
+    const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
+    audioBtn.classList.toggle('is-running', st.running);
+    if (!st.running) {
+      audioBtn.textContent = 'START AUDIO / PLAY BASS';
+    } else {
+      audioBtn.textContent = playing ? 'STOP BASS' : 'PLAY BASS';
+    }
+  }
+
+  function syncHeaderControls() {
+    const st = engine.getStatus();
+    presetSel.value = String(st.presetIndex || 0);
+    mainSlider.value = String(engine.getParam(PARAM_ID.MASTER_GAIN));
+    syncHeaderStatus(st);
+  }
+
+  // Header Event Wiring
+  prevPresetBtn.addEventListener('click', () => {
+    if (!engine.getStatus().ready) return;
+    const cur = engine.getStatus().presetIndex || 0;
+    engine.loadPreset((cur + PRESET_NAMES.length - 1) % PRESET_NAMES.length);
+  });
+
+  nextPresetBtn.addEventListener('click', () => {
+    if (!engine.getStatus().ready) return;
+    const cur = engine.getStatus().presetIndex || 0;
+    engine.loadPreset((cur + 1) % PRESET_NAMES.length);
+  });
+
+  presetSel.addEventListener('change', () => {
+    if (!engine.getStatus().ready) return;
+    engine.loadPreset(Number(presetSel.value) || 0);
+  });
+
+  audioBtn.addEventListener('click', async () => {
+    if (!engine.getStatus().ready) return;
+    const wasRunning = engine.getStatus().running;
+    try {
+      await engine.ensureRunning();
+    } catch (_) {
+      return;
+    }
+    if (!wasRunning) {
+      if (engine.getParam(PARAM_ID.PATTERN_PLAY) < 0.5) {
+        engine.setParam(PARAM_ID.PATTERN_PLAY, 1, false);
+      }
+    } else {
+      const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
+      engine.setParam(PARAM_ID.PATTERN_PLAY, playing ? 0 : 1, true);
+    }
+    syncHeaderStatus();
+  });
+
+  panicBtn.addEventListener('click', () => {
+    engine.allNotesOff();
+    if (keyboardUi) keyboardUi.syncAll();
+  });
+
+  mainSlider.addEventListener('input', () => {
+    engine.setParam(PARAM_ID.MASTER_GAIN, Number(mainSlider.value), false);
+  });
+
+  exportBtn.addEventListener('click', () => {
+    const jsonText = engine.exportJson();
+    const blob = new Blob([jsonText], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `bass-synth-preset-${(engine.getStatus().presetIndex || 0) + 1}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  importBtn.addEventListener('click', () => {
+    importInput.value = '';
+    importInput.click();
+  });
+
+  importInput.addEventListener('change', async () => {
+    const file = importInput.files && importInput.files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      engine.importJson(text);
+    } catch (err) {
+      statusPill.textContent = 'INVALID PATCH JSON';
+      if (typeof console !== 'undefined' && console.error) {
+        console.error('[Import JSON]', err);
+      }
+    }
+  });
+
+  // Transparent first-gesture AudioContext unlock
+  let unlocking = false;
+  function handleGestureUnlock() {
+    const st = engine.getStatus();
+    if (!st.ready || st.running || unlocking) return;
+    unlocking = true;
+    engine
+      .ensureRunning()
+      .then(() => {
+        syncHeaderStatus();
+        if (engine.getStatus().running) {
+          document.removeEventListener('pointerdown', handleGestureUnlock, true);
+          document.removeEventListener('touchstart', handleGestureUnlock, true);
+          document.removeEventListener('keydown', handleGestureUnlock, true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        unlocking = false;
+      });
+  }
+  document.addEventListener('pointerdown', handleGestureUnlock, true);
+  document.addEventListener('touchstart', handleGestureUnlock, true);
+  document.addEventListener('keydown', handleGestureUnlock, true);
+
+  // Initialize WASM & mount all UIs
+  const wasmSource =
+    (typeof window !== 'undefined' && window.__BASS_SYNTH_WASM_B64__) ||
+    '../target/wasm32-unknown-unknown/release/bass_synth_wasm.wasm';
+
+  engine
+    .init(wasmSource)
+    .then(() => {
+      synthUi = mountSynthUi(synthPane, engine);
+      eqUi = mountDynamicEqUi(eqPane, engine);
+      keyboardUi = mountKeyboardBar(keyboardDock, engine);
+
+      setView(currentView);
+      syncHeaderControls();
+
+      engine.on('preset', () => {
+        syncHeaderControls();
+      });
+      engine.on('refresh', () => {
+        syncHeaderControls();
+      });
+      engine.on('status', (st) => {
+        syncHeaderStatus(st);
+      });
+      engine.on('param', (id) => {
+        if (id === PARAM_ID.MASTER_GAIN || id === PARAM_ID.PATTERN_PLAY) {
+          syncHeaderControls();
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        if (eqUi) eqUi.resize();
+      });
+
+      window.__BASS_SYNTH_APP__ = {
+        engine,
+        synthUi,
+        eqUi,
+        keyboardUi,
+        setView,
+      };
+
+      const renderLoop = () => {
+        const telemetry = engine.getTelemetry();
+        if (synthUi) synthUi.renderFrame(telemetry);
+        if (eqUi) eqUi.renderFrame(telemetry);
+        if (keyboardUi) keyboardUi.renderFrame(telemetry);
+        if (telemetry && telemetry.length >= 804) {
+          const peak = Math.max(Math.abs(telemetry[802] || 0), Math.abs(telemetry[803] || 0));
+          const pct = Math.max(0, Math.min(100, peak * 100));
+          meterFill.style.width = `${pct.toFixed(1)}%`;
+        }
+        rafId = requestAnimationFrame(renderLoop);
+      };
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(renderLoop);
+    })
+    .catch((err) => {
+      const msg = err && err.message ? err.message : String(err);
+      statusPill.textContent = `INIT ERROR: ${msg.slice(0, 64)}`;
+      statusPill.title = msg;
+      if (typeof console !== 'undefined' && console.error) {
+        console.error('[BassSynth Init Error]', err);
+      }
+    });
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', bootstrapBassSynthApp, { once: true });
+  } else {
+    bootstrapBassSynthApp();
+  }
+}

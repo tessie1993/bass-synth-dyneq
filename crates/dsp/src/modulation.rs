@@ -1,0 +1,493 @@
+//! Serum 2-inspired Modulation System:
+//! - 3 AHDSR Envelopes (ENV 1 Amp w/ quadratic sustain, ENV 2, ENV 3)
+//! - 4 LFOs with Normal (8 bass shapes), Chaos Lorenz, Chaos Rössler, S&H, and Path modes
+//! - 4 Performance Macros
+//! - 12-Slot Modulation Matrix routing into BOTH Synth AND MAutoDynamicEq!
+
+use crate::math::{flush_denormal, ms_to_coeff, Rng};
+use std::f32::consts::TAU;
+
+pub const NUM_ENVS: usize = 3;
+pub const NUM_LFOS: usize = 4;
+pub const NUM_MACROS: usize = 4;
+pub const NUM_MOD_SLOTS: usize = 12;
+
+#[derive(Clone, Copy, Debug)]
+pub struct EnvParams {
+    pub attack_ms: f32,  // 0.5..5000
+    pub hold_ms: f32,    // 0..2000
+    pub decay_ms: f32,   // 5..8000
+    pub sustain: f32,    // 0..1
+    pub release_ms: f32, // 5..8000
+}
+
+impl Default for EnvParams {
+    fn default() -> Self {
+        Self {
+            attack_ms: 4.0,
+            hold_ms: 0.0,
+            decay_ms: 350.0,
+            sustain: 0.72,
+            release_ms: 180.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnvStage {
+    Idle,
+    Attack,
+    Hold,
+    Decay,
+    Sustain,
+    Release,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EnvState {
+    stage: EnvStage,
+    pub value: f32,
+    hold_counter: f32,
+}
+
+impl Default for EnvState {
+    fn default() -> Self {
+        Self {
+            stage: EnvStage::Idle,
+            value: 0.0,
+            hold_counter: 0.0,
+        }
+    }
+}
+
+impl EnvState {
+    pub fn note_on(&mut self, retrigger_from_zero: bool) {
+        self.stage = EnvStage::Attack;
+        self.hold_counter = 0.0;
+        if retrigger_from_zero {
+            self.value = 0.0;
+        }
+    }
+
+    pub fn note_off(&mut self) {
+        if self.stage != EnvStage::Idle {
+            self.stage = EnvStage::Release;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.stage != EnvStage::Idle
+    }
+
+    #[inline(always)]
+    pub fn process(&mut self, p: &EnvParams, sample_rate: f32, is_amp: bool) -> f32 {
+        match self.stage {
+            EnvStage::Idle => {
+                self.value = 0.0;
+            }
+            EnvStage::Attack => {
+                let inc = 1.0 / ((p.attack_ms.max(0.5) * 0.001) * sample_rate).max(1.0);
+                self.value += inc;
+                if self.value >= 1.0 {
+                    self.value = 1.0;
+                    if p.hold_ms > 0.5 {
+                        self.hold_counter = (p.hold_ms * 0.001) * sample_rate;
+                        self.stage = EnvStage::Hold;
+                    } else {
+                        self.stage = EnvStage::Decay;
+                    }
+                }
+            }
+            EnvStage::Hold => {
+                self.value = 1.0;
+                self.hold_counter -= 1.0;
+                if self.hold_counter <= 0.0 {
+                    self.stage = EnvStage::Decay;
+                }
+            }
+            EnvStage::Decay => {
+                let coeff = ms_to_coeff(p.decay_ms.max(4.0) * 0.35, sample_rate);
+                let target = p.sustain.clamp(0.0, 1.0);
+                self.value = target + coeff * (self.value - target);
+                if (self.value - target).abs() < 1e-4 {
+                    self.value = target;
+                    self.stage = EnvStage::Sustain;
+                }
+            }
+            EnvStage::Sustain => {
+                self.value = p.sustain.clamp(0.0, 1.0);
+            }
+            EnvStage::Release => {
+                let coeff = ms_to_coeff(p.release_ms.max(5.0) * 0.35, sample_rate);
+                self.value = flush_denormal(self.value * coeff);
+                if self.value < 1e-4 {
+                    self.value = 0.0;
+                    self.stage = EnvStage::Idle;
+                }
+            }
+        }
+        // Serum ENV 1 uses quadratic amplitude sustain curve for musical decay
+        if is_amp {
+            self.value * self.value
+        } else {
+            self.value
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LfoMode {
+    Normal = 0,
+    ChaosLorenz = 1,
+    ChaosRossler = 2,
+    SampleAndHold = 3,
+    Path = 4,
+}
+
+impl LfoMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ChaosLorenz,
+            2 => Self::ChaosRossler,
+            3 => Self::SampleAndHold,
+            4 => Self::Path,
+            _ => Self::Normal,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LfoTrig {
+    Free = 0,
+    Retrig = 1,
+    Envelope = 2,
+}
+
+impl LfoTrig {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Retrig,
+            2 => Self::Envelope,
+            _ => Self::Free,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LfoParams {
+    pub mode: LfoMode,
+    pub shape: u8, // 0..7 for Normal
+    pub trig: LfoTrig,
+    pub rate_hz: f32, // 0.05..32 Hz
+    pub bpm_sync: bool,
+    pub sync_div: u8, // index into rhythmic divisions
+    pub smooth: f32,  // 0..1
+    pub phase: f32,   // 0..1
+}
+
+impl Default for LfoParams {
+    fn default() -> Self {
+        Self {
+            mode: LfoMode::Normal,
+            shape: 0,
+            trig: LfoTrig::Retrig,
+            rate_hz: 2.0,
+            bpm_sync: true,
+            sync_div: 4, // 1/4 note
+            smooth: 0.05,
+            phase: 0.0,
+        }
+    }
+}
+
+/// Rhythmic divisions in beats per cycle: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32
+const SYNC_BEATS: [f32; 10] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125];
+
+#[derive(Clone, Copy, Debug)]
+pub struct LfoState {
+    pub phase: f32,
+    pub value: f32,
+    pub x_vis: f32,
+    pub y_vis: f32,
+    smoothed: f32,
+    sh_val: f32,
+    finished: bool,
+    // Chaos ODE state
+    cx: f32,
+    cy: f32,
+    cz: f32,
+}
+
+impl Default for LfoState {
+    fn default() -> Self {
+        Self {
+            phase: 0.0,
+            value: 0.0,
+            x_vis: 0.0,
+            y_vis: 0.0,
+            smoothed: 0.0,
+            sh_val: 0.0,
+            finished: false,
+            cx: 0.1,
+            cy: 0.0,
+            cz: 0.0,
+        }
+    }
+}
+
+impl LfoState {
+    pub fn note_on(&mut self, p: &LfoParams) {
+        if p.trig != LfoTrig::Free {
+            self.phase = p.phase;
+            self.finished = false;
+        }
+    }
+
+    pub fn effective_rate_hz(p: &LfoParams, bpm: f32) -> f32 {
+        if p.bpm_sync {
+            let beats = SYNC_BEATS[(p.sync_div as usize).min(SYNC_BEATS.len() - 1)];
+            (bpm.clamp(40.0, 240.0) / 60.0) / beats
+        } else {
+            p.rate_hz.clamp(0.05, 40.0)
+        }
+    }
+
+    /// Tick at control rate (`dt` seconds). Returns output in [0, 1] for Normal/Path or [-1, 1] scaled to [0, 1].
+    pub fn tick(&mut self, p: &LfoParams, bpm: f32, dt: f32, rng: &mut Rng) -> f32 {
+        let rate = Self::effective_rate_hz(p, bpm);
+        let prev_phase = self.phase;
+
+        let raw = match p.mode {
+            LfoMode::Normal => {
+                if !self.finished {
+                    self.phase += rate * dt;
+                    if self.phase >= 1.0 {
+                        if p.trig == LfoTrig::Envelope {
+                            self.phase = 1.0;
+                            self.finished = true;
+                        } else {
+                            self.phase = self.phase.fract();
+                        }
+                    }
+                }
+                let v = eval_lfo_shape(p.shape, self.phase);
+                self.x_vis = self.phase;
+                self.y_vis = v;
+                v
+            }
+            LfoMode::ChaosLorenz => {
+                // True Lorenz attractor (sigma=10, rho=28, beta=8/3)
+                let step = (dt * rate * 0.35).clamp(0.0001, 0.012);
+                let sigma = 10.0_f32;
+                let rho = 28.0_f32;
+                let beta = 8.0 / 3.0_f32;
+                let dx = sigma * (self.cy - self.cx);
+                let dy = self.cx * (rho - self.cz) - self.cy;
+                let dz = self.cx * self.cy - beta * self.cz;
+                self.cx = (self.cx + dx * step).clamp(-30.0, 30.0);
+                self.cy = (self.cy + dy * step).clamp(-35.0, 35.0);
+                self.cz = (self.cz + dz * step).clamp(0.0, 55.0);
+                if !self.cx.is_finite() || (self.cx.abs() + self.cy.abs() < 1e-4) {
+                    self.cx = 0.2;
+                    self.cy = 0.1;
+                    self.cz = 1.0;
+                }
+                self.x_vis = (self.cx / 22.0) * 0.5 + 0.5;
+                self.y_vis = (self.cz / 48.0).clamp(0.0, 1.0);
+                self.x_vis.clamp(0.0, 1.0)
+            }
+            LfoMode::ChaosRossler => {
+                let step = (dt * rate * 0.9).clamp(0.0001, 0.025);
+                let a = 0.2_f32;
+                let b = 0.2_f32;
+                let c = 5.7_f32;
+                let dx = -self.cy - self.cz;
+                let dy = self.cx + a * self.cy;
+                let dz = b + self.cz * (self.cx - c);
+                self.cx = (self.cx + dx * step).clamp(-20.0, 20.0);
+                self.cy = (self.cy + dy * step).clamp(-20.0, 20.0);
+                self.cz = (self.cz + dz * step).clamp(-5.0, 30.0);
+                self.x_vis = (self.cx / 14.0) * 0.5 + 0.5;
+                self.y_vis = (self.cy / 14.0) * 0.5 + 0.5;
+                self.x_vis.clamp(0.0, 1.0)
+            }
+            LfoMode::SampleAndHold => {
+                self.phase += rate * dt;
+                if self.phase >= 1.0 || prev_phase == 0.0 {
+                    self.phase = self.phase.fract();
+                    self.sh_val = rng.next_f32();
+                }
+                self.x_vis = self.phase;
+                self.y_vis = self.sh_val;
+                self.sh_val
+            }
+            LfoMode::Path => {
+                // Serum 2 Path LFO: expressive 2D Lissajous curve
+                self.phase = (self.phase + rate * dt).fract();
+                let a = TAU * self.phase;
+                let px = 0.5 + 0.45 * a.sin();
+                let py = 0.5 + 0.45 * (2.0 * a + 0.5).cos();
+                self.x_vis = px;
+                self.y_vis = py;
+                py
+            }
+        };
+
+        let sm = if p.smooth <= 1e-4 {
+            0.0
+        } else {
+            (-dt / (p.smooth * p.smooth * 0.12 + 1e-5)).exp()
+        };
+        self.smoothed = self.smoothed * sm + raw * (1.0 - sm);
+        self.value = self.smoothed;
+        self.value
+    }
+}
+
+pub fn eval_lfo_shape(shape: u8, phase: f32) -> f32 {
+    let p = phase.clamp(0.0, 1.0);
+    match shape {
+        0 => 1.0 - (2.0 * p - 1.0).abs(),                                  // Triangle (Serum default)
+        1 => 0.5 - 0.5 * (TAU * p).cos(),                                  // Sine Wobble
+        2 => (1.0 - p).powf(2.2),                                          // Pluck / Bass Stab Decay
+        3 => p.powf(1.8),                                                  // Swell / Rise
+        4 => ((TAU * p).sin().abs()).powf(0.75),                           // Double-Bump Dubstep
+        5 => (((p * 8.0).floor() / 7.0) * 0.85 + 0.15) * (1.0 - (p * 8.0).fract() * 0.4), // Step 8
+        6 => if p < 0.25 { p * 4.0 } else { (1.0 - (p - 0.25) / 0.75).powf(1.6) }, // Sharkfin Growl
+        _ => if p < 0.5 { 1.0 } else { 0.0 },                              // Gate / Square
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ModSource {
+    None = 0,
+    Env1 = 1,
+    Env2 = 2,
+    Env3 = 3,
+    Lfo1 = 4,
+    Lfo2 = 5,
+    Lfo3 = 6,
+    Lfo4 = 7,
+    Macro1 = 8,
+    Macro2 = 9,
+    Macro3 = 10,
+    Macro4 = 11,
+    Velocity = 12,
+    NotePitch = 13,
+}
+
+impl ModSource {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Env1,
+            2 => Self::Env2,
+            3 => Self::Env3,
+            4 => Self::Lfo1,
+            5 => Self::Lfo2,
+            6 => Self::Lfo3,
+            7 => Self::Lfo4,
+            8 => Self::Macro1,
+            9 => Self::Macro2,
+            10 => Self::Macro3,
+            11 => Self::Macro4,
+            12 => Self::Velocity,
+            13 => Self::NotePitch,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ModDest {
+    None = 0,
+    OscAWtPos = 1,
+    OscAWarp1 = 2,
+    OscAWarp2 = 3,
+    OscBWtPos = 4,
+    OscBWarp1 = 5,
+    OscCWtPos = 6,
+    Filter1Cutoff = 7,
+    Filter1Res = 8,
+    Filter2Cutoff = 9,
+    Filter2Res = 10,
+    DistDrive = 11,
+    PitchAll = 12,
+    // Cross-modulation straight into MAutoDynamicEq!
+    EqShift = 13,
+    EqBand1Freq = 14,
+    EqBand2Freq = 15,
+    EqBand3Freq = 16,
+    EqBand3DynGain = 17,
+    EqBand4Freq = 18,
+    EqBand4Gain = 19,
+}
+
+impl ModDest {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::OscAWtPos,
+            2 => Self::OscAWarp1,
+            3 => Self::OscAWarp2,
+            4 => Self::OscBWtPos,
+            5 => Self::OscBWarp1,
+            6 => Self::OscCWtPos,
+            7 => Self::Filter1Cutoff,
+            8 => Self::Filter1Res,
+            9 => Self::Filter2Cutoff,
+            10 => Self::Filter2Res,
+            11 => Self::DistDrive,
+            12 => Self::PitchAll,
+            13 => Self::EqShift,
+            14 => Self::EqBand1Freq,
+            15 => Self::EqBand2Freq,
+            16 => Self::EqBand3Freq,
+            17 => Self::EqBand3DynGain,
+            18 => Self::EqBand4Freq,
+            19 => Self::EqBand4Gain,
+            _ => Self::None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModSlot {
+    pub source: ModSource,
+    pub dest: ModDest,
+    pub amount: f32, // -1.0..+1.0
+    pub bipolar: bool,
+}
+
+impl Default for ModSlot {
+    fn default() -> Self {
+        Self {
+            source: ModSource::None,
+            dest: ModDest::None,
+            amount: 0.0,
+            bipolar: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ModTargets {
+    pub osc_a_wt: f32,
+    pub osc_a_w1: f32,
+    pub osc_a_w2: f32,
+    pub osc_b_wt: f32,
+    pub osc_b_w1: f32,
+    pub osc_c_wt: f32,
+    pub f1_cutoff_oct: f32,
+    pub f1_res: f32,
+    pub f2_cutoff_oct: f32,
+    pub f2_res: f32,
+    pub dist_drive: f32,
+    pub pitch_st: f32,
+    pub eq_shift_st: f32,
+    pub eq_band_freq_st: [f32; 7],
+    pub eq_band_gain_db: [f32; 7],
+    pub eq_band_dyn_db: [f32; 7],
+}

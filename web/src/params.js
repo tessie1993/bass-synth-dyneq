@@ -1,0 +1,1135 @@
+// Canonical Parameter IDs, Enums, Metadata, Math Utilities, and Shared Touch-First Knob Widget
+// 100% Parity with crates/dsp/src/lib.rs (lines 749-1210) & crates/wasm/src/lib.rs
+
+export const PARAM_ID = Object.freeze({
+  // Global (0..13)
+  MASTER_GAIN: 0,
+  BPM: 1,
+  MONO: 2,
+  GLIDE_MS: 3,
+  PITCH_BEND_ST: 4,
+  FILTER_SERIES: 5,
+  KICK_SC: 6,
+  KICK_AUDIBLE: 7,
+  PATTERN_PLAY: 8,
+  PATTERN_IDX: 9,
+  MACRO_1: 10,
+  MACRO_2: 11,
+  MACRO_3: 12,
+  MACRO_4: 13,
+
+  // OSC A (100..119)
+  OSC_A_ENABLED: 100,
+  OSC_A_MODE: 101,
+  OSC_A_BANK: 102,
+  OSC_A_OCTAVE: 103,
+  OSC_A_SEMITONE: 104,
+  OSC_A_FINE: 105,
+  OSC_A_WT_POS: 106,
+  OSC_A_UNISON: 107,
+  OSC_A_DETUNE: 108,
+  OSC_A_BLEND: 109,
+  OSC_A_SPREAD: 110,
+  OSC_A_PHASE: 111,
+  OSC_A_PHASE_RAND: 112,
+  OSC_A_WARP1_MODE: 113,
+  OSC_A_WARP1_AMT: 114,
+  OSC_A_WARP2_MODE: 115,
+  OSC_A_WARP2_AMT: 116,
+  OSC_A_PAN: 117,
+  OSC_A_LEVEL: 118,
+  OSC_A_ROUTE: 119,
+
+  // OSC B (120..139)
+  OSC_B_ENABLED: 120,
+  OSC_B_MODE: 121,
+  OSC_B_BANK: 122,
+  OSC_B_OCTAVE: 123,
+  OSC_B_SEMITONE: 124,
+  OSC_B_FINE: 125,
+  OSC_B_WT_POS: 126,
+  OSC_B_UNISON: 127,
+  OSC_B_DETUNE: 128,
+  OSC_B_BLEND: 129,
+  OSC_B_SPREAD: 130,
+  OSC_B_PHASE: 131,
+  OSC_B_PHASE_RAND: 132,
+  OSC_B_WARP1_MODE: 133,
+  OSC_B_WARP1_AMT: 134,
+  OSC_B_WARP2_MODE: 135,
+  OSC_B_WARP2_AMT: 136,
+  OSC_B_PAN: 137,
+  OSC_B_LEVEL: 138,
+  OSC_B_ROUTE: 139,
+
+  // OSC C (140..159)
+  OSC_C_ENABLED: 140,
+  OSC_C_MODE: 141,
+  OSC_C_BANK: 142,
+  OSC_C_OCTAVE: 143,
+  OSC_C_SEMITONE: 144,
+  OSC_C_FINE: 145,
+  OSC_C_WT_POS: 146,
+  OSC_C_UNISON: 147,
+  OSC_C_DETUNE: 148,
+  OSC_C_BLEND: 149,
+  OSC_C_SPREAD: 150,
+  OSC_C_PHASE: 151,
+  OSC_C_PHASE_RAND: 152,
+  OSC_C_WARP1_MODE: 153,
+  OSC_C_WARP1_AMT: 154,
+  OSC_C_WARP2_MODE: 155,
+  OSC_C_WARP2_AMT: 156,
+  OSC_C_PAN: 157,
+  OSC_C_LEVEL: 158,
+  OSC_C_ROUTE: 159,
+
+  // SUB (160..165)
+  SUB_ENABLED: 160,
+  SUB_SHAPE: 161,
+  SUB_OCTAVE: 162,
+  SUB_LEVEL: 163,
+  SUB_PAN: 164,
+  SUB_DIRECT_OUT: 165,
+
+  // NOISE (170..175)
+  NOISE_ENABLED: 170,
+  NOISE_TYPE: 171,
+  NOISE_LEVEL: 172,
+  NOISE_PITCH: 173,
+  NOISE_ONE_SHOT: 174,
+  NOISE_ROUTE: 175,
+
+  // FILTER 1 (180..187)
+  FILTER1_ENABLED: 180,
+  FILTER1_TYPE: 181,
+  FILTER1_CUTOFF: 182,
+  FILTER1_RES: 183,
+  FILTER1_DRIVE: 184,
+  FILTER1_FAT: 185,
+  FILTER1_MIX: 186,
+  FILTER1_KEYTRACK: 187,
+
+  // FILTER 2 (190..197)
+  FILTER2_ENABLED: 190,
+  FILTER2_TYPE: 191,
+  FILTER2_CUTOFF: 192,
+  FILTER2_RES: 193,
+  FILTER2_DRIVE: 194,
+  FILTER2_FAT: 195,
+  FILTER2_MIX: 196,
+  FILTER2_KEYTRACK: 197,
+
+  // ENV 1..3 (200..224)
+  ENV1_ATK: 200,
+  ENV1_HOLD: 201,
+  ENV1_DEC: 202,
+  ENV1_SUS: 203,
+  ENV1_REL: 204,
+  ENV2_ATK: 210,
+  ENV2_HOLD: 211,
+  ENV2_DEC: 212,
+  ENV2_SUS: 213,
+  ENV2_REL: 214,
+  ENV3_ATK: 220,
+  ENV3_HOLD: 221,
+  ENV3_DEC: 222,
+  ENV3_SUS: 223,
+  ENV3_REL: 224,
+
+  // LFO 1..4 (230..267)
+  LFO1_MODE: 230,
+  LFO1_SHAPE: 231,
+  LFO1_TRIG: 232,
+  LFO1_RATE_HZ: 233,
+  LFO1_BPM_SYNC: 234,
+  LFO1_SYNC_DIV: 235,
+  LFO1_SMOOTH: 236,
+  LFO1_PHASE: 237,
+  LFO2_MODE: 240,
+  LFO2_SHAPE: 241,
+  LFO2_TRIG: 242,
+  LFO2_RATE_HZ: 243,
+  LFO2_BPM_SYNC: 244,
+  LFO2_SYNC_DIV: 245,
+  LFO2_SMOOTH: 246,
+  LFO2_PHASE: 247,
+  LFO3_MODE: 250,
+  LFO3_SHAPE: 251,
+  LFO3_TRIG: 252,
+  LFO3_RATE_HZ: 253,
+  LFO3_BPM_SYNC: 254,
+  LFO3_SYNC_DIV: 255,
+  LFO3_SMOOTH: 256,
+  LFO3_PHASE: 257,
+  LFO4_MODE: 260,
+  LFO4_SHAPE: 261,
+  LFO4_TRIG: 262,
+  LFO4_RATE_HZ: 263,
+  LFO4_BPM_SYNC: 264,
+  LFO4_SYNC_DIV: 265,
+  LFO4_SMOOTH: 266,
+  LFO4_PHASE: 267,
+
+  // FX RACK (270..287)
+  FX_DIST_EN: 270,
+  FX_DIST_TYPE: 271,
+  FX_DIST_DRIVE: 272,
+  FX_DIST_MIX: 273,
+  FX_DIST_SPLIT_HZ: 274,
+  FX_HYPER_EN: 275,
+  FX_HYPER_MIX: 276,
+  FX_HYPER_DETUNE: 277,
+  FX_DIM_SIZE: 278,
+  FX_DIM_MIX: 279,
+  FX_OTT_EN: 280,
+  FX_OTT_DEPTH: 281,
+  FX_OTT_TIME: 282,
+  FX_DELAY_EN: 283,
+  FX_DELAY_MS: 284,
+  FX_DELAY_FB: 285,
+  FX_DELAY_MIX: 286,
+  FX_MONO_BELOW_HZ: 287,
+
+  // MAutoDynamicEq Global (400..422)
+  EQ_ENABLED: 400,
+  EQ_DRY_WET: 401,
+  EQ_SHIFT_ST: 402,
+  EQ_INPUT_GAIN_DB: 403,
+  EQ_OUTPUT_GAIN_DB: 404,
+  EQ_SOFT_SAT: 405,
+  EQ_ANALOG: 406,
+  EQ_SMOOTHNESS_PCT: 407,
+  EQ_NONLINEAR_GAIN: 408,
+  EQ_MS_MODE: 409,
+  EQ_AGC: 410,
+  EQ_SAFETY_LIMITER: 411,
+  EQ_HP_ENABLED: 412,
+  EQ_HP_FREQ: 413,
+  EQ_HP_SLOPE_DB: 414,
+  EQ_LP_ENABLED: 415,
+  EQ_LP_FREQ: 416,
+  EQ_LP_SLOPE_DB: 417,
+  EQ_AUTO_LISTEN_ACTIVE: 418,
+  EQ_AUTO_LISTEN_FREQ: 419,
+  EQ_AUTO_LISTEN_Q: 420,
+  EQ_AUTO_EQ_MAX_BANDS: 421,
+  EQ_ANALYZER_PAUSED: 422,
+
+  // EQ Band Offsets (500 + band*30 + k)
+  EQ_BAND_K_ENABLED: 0,
+  EQ_BAND_K_FILTER_TYPE: 1,
+  EQ_BAND_K_FREQ_HZ: 2,
+  EQ_BAND_K_GAIN_DB: 3,
+  EQ_BAND_K_Q: 4,
+  EQ_BAND_K_SLOPE: 5,
+  EQ_BAND_K_CHANNEL: 6,
+  EQ_BAND_K_DYN_ENABLED: 7,
+  EQ_BAND_K_DYN_GAIN_DB: 8,
+  EQ_BAND_K_THRESHOLD_DB: 9,
+  EQ_BAND_K_LEVEL_GAIN_DB: 10,
+  EQ_BAND_K_ATTACK_MS: 11,
+  EQ_BAND_K_RELEASE_MS: 12,
+  EQ_BAND_K_TRANSIENT_MIX: 13,
+  EQ_BAND_K_RMS_MS: 14,
+  EQ_BAND_K_PEAK_HOLD_MS: 15,
+  EQ_BAND_K_DET_DELAY_MS: 16,
+  EQ_BAND_K_LINK_CH: 17,
+  EQ_BAND_K_DET_MODE: 18,
+  EQ_BAND_K_SIDECHAIN: 19,
+  EQ_BAND_K_INPUT_TAP: 20,
+  EQ_BAND_K_SHAPE: 21,
+  EQ_BAND_K_BP_ENABLED: 22,
+  EQ_BAND_K_BP_FREQ: 23,
+  EQ_BAND_K_BP_Q: 24,
+  EQ_BAND_K_HARM_DEPTH: 25,
+  EQ_BAND_K_HARM_LINEAR: 26,
+  EQ_BAND_K_HARM_SEMITONES: 27,
+  EQ_BAND_K_HARM_MAX_COUNT: 28,
+  EQ_BAND_K_HARM_GRID_MASK: 29,
+
+  // EQ Modulator Offsets (720 + mod*8 + k)
+  EQ_MOD_K_ENABLED: 0,
+  EQ_MOD_K_MODE: 1,
+  EQ_MOD_K_TARGET_BAND: 2,
+  EQ_MOD_K_TARGET_PARAM: 3,
+  EQ_MOD_K_RATE_HZ: 4,
+  EQ_MOD_K_DEPTH: 5,
+  EQ_MOD_K_PITCH_OFFSET_ST: 6,
+});
+
+// Address helpers matching crates/dsp/src/lib.rs
+export function oscParam(oscIdx, k) {
+  return 100 + (oscIdx | 0) * 20 + (k | 0);
+}
+export function envParam(envIdx, k) {
+  return 200 + (envIdx | 0) * 10 + (k | 0);
+}
+export function lfoParam(lfoIdx, k) {
+  return 230 + (lfoIdx | 0) * 10 + (k | 0);
+}
+export function matrixParam(slot, k) {
+  return 300 + (slot | 0) * 4 + (k | 0);
+}
+export function eqBandParam(bandIdx, k) {
+  return 500 + (bandIdx | 0) * 30 + (k | 0);
+}
+export function eqHarmDynFundParam(bandIdx) {
+  return 710 + (bandIdx | 0);
+}
+export function eqModParam(modIdx, k) {
+  return 720 + (modIdx | 0) * 8 + (k | 0);
+}
+
+// Canonical Enum Lists
+export const PRESET_NAMES = Object.freeze([
+  'Neuro Reese Monster',
+  'Kick-Ducked Club Sub',
+  'Pitch-Track Harmonic Bass',
+  'Dubstep Wobble Growl',
+  'Chaos Lorenz Acid 303',
+  'Spectral Formant Bass',
+  'Granular M/S Sub Drone',
+  'Cyberpunk FM Mid-Bass',
+]);
+
+export const WT_BANK_NAMES = Object.freeze([
+  'Basic Shapes',
+  'Analog Bass',
+  'Monster Growl',
+  'Reese Detune',
+  'FM Metallic',
+  'Acid 303',
+  'Sub Harmonic',
+  'Digital Brutal',
+]);
+
+export const OSC_MODE_NAMES = Object.freeze([
+  'Wavetable',
+  'Sample',
+  'Granular',
+  'Spectral',
+]);
+
+export const WARP_MODE_NAMES = Object.freeze([
+  'Off',
+  'Sync',
+  'Bend +',
+  'Bend -',
+  'Bend +/-',
+  'PWM',
+  'Asym +',
+  'Asym -',
+  'Flip',
+  'Mirror',
+  'Quantize',
+  'FM (Other)',
+  'PD (Other)',
+  'AM (Other)',
+  'RM (Other)',
+  'Wavefold',
+]);
+
+export const OSC_ROUTE_NAMES = Object.freeze([
+  'Filter 1',
+  'Filter 2',
+  'F1 + F2',
+  'Main FX',
+  'Direct Out',
+  'None (Mod)',
+]);
+
+export const SUB_SHAPE_NAMES = Object.freeze([
+  'Sine',
+  'Triangle',
+  'Saw',
+  'Square',
+  'Pulse',
+  'RoundRect',
+]);
+
+export const NOISE_TYPE_NAMES = Object.freeze([
+  'White',
+  'Pink',
+  'Crackle',
+  'SubClick',
+]);
+
+export const FILTER_TYPE_NAMES = Object.freeze([
+  'MG Low 12',
+  'MG Low 24',
+  'SVF LP 12',
+  'SVF LP 24',
+  'SVF HP 12',
+  'SVF BP 12',
+  'SVF Notch',
+  'SVF Peak',
+  'Comb +',
+  'Comb -',
+  'Phaser',
+  'Formant',
+]);
+
+export const LFO_MODE_NAMES = Object.freeze([
+  'Normal',
+  'Chaos Lorenz',
+  'Chaos Rossler',
+  'S&H',
+  'Path',
+]);
+
+export const LFO_SHAPE_NAMES = Object.freeze([
+  'Triangle',
+  'Sine Wobble',
+  'Pluck Decay',
+  'Swell Rise',
+  'Double Bump',
+  'Step 8',
+  'Sharkfin Growl',
+  'Gate Square',
+]);
+
+export const LFO_TRIG_NAMES = Object.freeze(['Free', 'Retrig', 'Env']);
+
+export const LFO_SYNC_DIV_NAMES = Object.freeze([
+  '4 Bars',
+  '2 Bars',
+  '1 Bar',
+  '1/2',
+  '1/4',
+  '1/8',
+  '1/8T',
+  '1/16',
+  '1/16T',
+  '1/32',
+]);
+
+export const DIST_TYPE_NAMES = Object.freeze([
+  'Tube',
+  'SoftClip',
+  'HardClip',
+  'Diode',
+  'Wavefold',
+  'Bitcrush',
+]);
+
+export const MOD_SOURCE_NAMES = Object.freeze([
+  'None',
+  'ENV 1',
+  'ENV 2',
+  'ENV 3',
+  'LFO 1',
+  'LFO 2',
+  'LFO 3',
+  'LFO 4',
+  'Macro 1',
+  'Macro 2',
+  'Macro 3',
+  'Macro 4',
+  'Velocity',
+  'Note Pitch',
+]);
+
+export const MOD_DEST_NAMES = Object.freeze([
+  'None',
+  'OSC A WT Pos',
+  'OSC A Warp 1',
+  'OSC A Warp 2',
+  'OSC B WT Pos',
+  'OSC B Warp 1',
+  'OSC C WT Pos',
+  'Filter 1 Cutoff',
+  'Filter 1 Res',
+  'Filter 2 Cutoff',
+  'Filter 2 Res',
+  'Dist Drive',
+  'Pitch All',
+  'EQ Shift',
+  'EQ Band 1 Freq',
+  'EQ Band 2 Freq',
+  'EQ Band 3 Freq',
+  'EQ Band 3 Dyn',
+  'EQ Band 4 Freq',
+  'EQ Band 4 Gain',
+]);
+
+export const BASS_PATTERN_NAMES = Object.freeze([
+  'Club Rolling Bass (F1)',
+  'DnB Neuro Reese (D1)',
+  'Dubstep Wobble (E1)',
+  'Acid 303 Line (G1)',
+]);
+
+// Melda MAutoDynamicEq Enums & Constants
+export const EQ_FILTER_TYPE_NAMES = Object.freeze([
+  'Peak',
+  'Low Shelf',
+  'High Shelf',
+  'Res Low Shelf',
+  'Res High Shelf',
+  'Band Shelf',
+  'Band Shelf Steep',
+  'High Pass',
+  'Low Pass',
+  'High Pass 1P',
+  'Low Pass 1P',
+  'Band Pass',
+  'Notch',
+  'Tilt',
+]);
+
+export const EQ_BAND_COLORS = Object.freeze([
+  '#8f6ce0',
+  '#4f7be6',
+  '#2fa3c4',
+  '#3ca668',
+  '#89b842',
+  '#c99c3c',
+  '#cf5955',
+]);
+
+export const EQ_ACTION = Object.freeze({
+  EQUALIZE: 0,
+  SEPARATE: 1,
+  REMOVE_RESONANCES: 2,
+  TOGGLE_ANALYZE_SOURCE: 3,
+  TOGGLE_ANALYZE_TARGET: 4,
+  SWAP_SOURCE_TARGET: 5,
+  RESET_ANALYSIS: 6,
+  SWAP_GAINS: 7,
+  INVERT_GAINS: 8,
+  RESET_BANDS: 9,
+  LOAD_PROFILE_0: 10,
+  LOAD_PROFILE_1: 11,
+  LOAD_PROFILE_2: 12,
+  LOAD_PROFILE_3: 13,
+  LOAD_PROFILE_4: 14,
+  LOAD_PROFILE_5: 15,
+});
+
+export const EQ_SOURCE_PROFILES = Object.freeze([
+  'Club Sub Bass',
+  'Neuro / DnB Bass',
+  'Modern Trap 808',
+  'Warm Analog Moog',
+  'Pink Reference (-3 dB/oct)',
+  'Kick Drum Collision Ref',
+]);
+
+export const EQ_DETECTOR_MODES = Object.freeze([
+  'Filtered Compensated',
+  'Filtered',
+  'Entire Spectrum',
+]);
+
+export const EQ_TRANSFER_SHAPES = Object.freeze([
+  'Linear',
+  'Squared',
+  'Logarithmic',
+]);
+
+export const EQ_MOD_TYPES = Object.freeze([
+  'Off',
+  'LFO',
+  'Follower',
+  'Pitch Track',
+  'Random',
+]);
+
+export const EQ_MOD_TARGETS = Object.freeze([
+  'Band Freq',
+  'Band Gain',
+  'Band Dyn Gain',
+  'Band Q',
+]);
+
+// Matches crates/dsp/src/dynamic_eq/mod.rs BandChannel (0=Both, 1=LeftOrMid, 2=RightOrSide)
+export const EQ_BAND_CHANNELS = Object.freeze([
+  'L+R / M+S',
+  'Left / Mid',
+  'Right / Side',
+]);
+
+// Logarithmic frequency mapping matching Rust crates/dsp/src/math.rs:220-227
+export function normToFreq(t) {
+  const clamped = Math.max(0, Math.min(1, Number(t) || 0));
+  return 20.0 * Math.pow(1000.0, clamped);
+}
+
+export function freqToNorm(hz) {
+  const clamped = Math.max(20.0, Math.min(20000.0, Number(hz) || 20.0));
+  return Math.log10(clamped / 20.0) / 3.0;
+}
+
+export function freqToNoteName(hz) {
+  const f = Number(hz);
+  if (!Number.isFinite(f) || f <= 0) return '--';
+  const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const midi = Math.round(69 + 12 * Math.log2(f / 440));
+  if (midi < 0 || midi > 127) return '--';
+  const name = noteNames[((midi % 12) + 12) % 12];
+  const octave = Math.floor(midi / 12) - 1;
+  return name + octave;
+}
+
+// Build authoritative PARAM_META map (0..=751)
+export const PARAM_META = (function buildParamMeta() {
+  const meta = {};
+  const def = (id, name, min, max, dflt, step, unit, log, type) => {
+    meta[id] = {
+      id,
+      name,
+      min,
+      max,
+      default: dflt,
+      step: step || 0,
+      unit: unit || '',
+      log: !!log,
+      type: type || 'float',
+    };
+  };
+
+  // Global 0..13
+  def(0, 'Master Gain', 0, 1.5, 0.78, 0.01, '%', false, 'float');
+  def(1, 'BPM', 40, 240, 128, 0.5, 'BPM', false, 'float');
+  def(2, 'Mono Mode', 0, 1, 1, 1, '', false, 'bool');
+  def(3, 'Glide Time', 0, 500, 35, 1, 'ms', false, 'float');
+  def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
+  def(5, 'Filter Series', 0, 1, 1, 1, '', false, 'bool');
+  def(6, 'Kick Sidechain', 0, 1, 0, 1, '', false, 'bool');
+  def(7, 'Kick Audible', 0, 1, 0, 1, '', false, 'bool');
+  def(8, 'Pattern Play', 0, 1, 0, 1, '', false, 'bool');
+  def(9, 'Pattern Index', 0, 3, 0, 1, '', false, 'enum');
+  for (let m = 0; m < 4; m++) {
+    def(10 + m, `Macro ${m + 1}`, 0, 1, 0, 0.005, '%', false, 'float');
+  }
+
+  // OSC A/B/C (100..159)
+  const oscLabels = ['OSC A', 'OSC B', 'OSC C'];
+  for (let i = 0; i < 3; i++) {
+    const b = 100 + i * 20;
+    const p = oscLabels[i];
+    def(b + 0, `${p} Enabled`, 0, 1, i === 0 ? 1 : 0, 1, '', false, 'bool');
+    def(b + 1, `${p} Mode`, 0, 3, 0, 1, '', false, 'enum');
+    def(b + 2, `${p} Bank`, 0, 7, 0, 1, '', false, 'enum');
+    def(b + 3, `${p} Octave`, -4, 4, 0, 1, 'oct', false, 'int');
+    def(b + 4, `${p} Semitone`, -12, 12, 0, 1, 'st', false, 'int');
+    def(b + 5, `${p} Fine`, -100, 100, 0, 1, 'ct', false, 'float');
+    def(b + 6, `${p} WT Pos`, 0, 1, 0.25, 0.005, '%', false, 'float');
+    def(b + 7, `${p} Unison`, 1, 8, 1, 1, '', false, 'int');
+    def(b + 8, `${p} Detune`, 0, 1, 0.22, 0.005, '%', false, 'float');
+    def(b + 9, `${p} Blend`, 0, 1, 0.75, 0.005, '%', false, 'float');
+    def(b + 10, `${p} Spread`, 0, 1, 0.65, 0.005, '%', false, 'float');
+    def(b + 11, `${p} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
+    def(b + 12, `${p} Phase Rand`, 0, 1, 0.15, 0.005, '%', false, 'float');
+    def(b + 13, `${p} Warp 1 Mode`, 0, 15, 0, 1, '', false, 'enum');
+    def(b + 14, `${p} Warp 1 Amt`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 15, `${p} Warp 2 Mode`, 0, 15, 0, 1, '', false, 'enum');
+    def(b + 16, `${p} Warp 2 Amt`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 17, `${p} Pan`, -1, 1, 0, 0.01, '', false, 'float');
+    def(b + 18, `${p} Level`, 0, 1.25, 0.8, 0.005, '%', false, 'float');
+    def(b + 19, `${p} Route`, 0, 5, 0, 1, '', false, 'enum');
+  }
+
+  // Sub (160..165)
+  def(160, 'Sub Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(161, 'Sub Shape', 0, 5, 0, 1, '', false, 'enum');
+  def(162, 'Sub Octave', -3, 2, -1, 1, 'oct', false, 'int');
+  def(163, 'Sub Level', 0, 1.25, 0.75, 0.005, '%', false, 'float');
+  def(164, 'Sub Pan', -1, 1, 0, 0.01, '', false, 'float');
+  def(165, 'Sub Direct Out', 0, 1, 1, 1, '', false, 'bool');
+
+  // Noise (170..175)
+  def(170, 'Noise Enabled', 0, 1, 0, 1, '', false, 'bool');
+  def(171, 'Noise Type', 0, 3, 3, 1, '', false, 'enum');
+  def(172, 'Noise Level', 0, 1, 0.25, 0.005, '%', false, 'float');
+  def(173, 'Noise Pitch', 0, 1, 0.55, 0.005, '%', false, 'float');
+  def(174, 'Noise One-Shot', 0, 1, 1, 1, '', false, 'bool');
+  def(175, 'Noise Route', 0, 5, 0, 1, '', false, 'enum');
+
+  // Filters 1 & 2 (180..197)
+  for (let f = 0; f < 2; f++) {
+    const b = 180 + f * 10;
+    const lbl = `Filter ${f + 1}`;
+    def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
+    def(b + 1, `${lbl} Type`, 0, 11, 1, 1, '', false, 'enum');
+    def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
+    def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
+    def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
+    def(b + 5, `${lbl} Fat`, 0, 1, 0.2, 0.005, '%', false, 'float');
+    def(b + 6, `${lbl} Mix`, 0, 1, 1.0, 0.005, '%', false, 'float');
+    def(b + 7, `${lbl} Keytrack`, 0, 1, 0.25, 0.005, '%', false, 'float');
+  }
+
+  // Envelopes 1..3 (200..224)
+  for (let e = 0; e < 3; e++) {
+    const b = 200 + e * 10;
+    const lbl = `ENV ${e + 1}`;
+    def(b + 0, `${lbl} Attack`, 0.5, 5000, 4, 0.5, 'ms', true, 'float');
+    def(b + 1, `${lbl} Hold`, 0, 2000, 0, 1, 'ms', false, 'float');
+    def(b + 2, `${lbl} Decay`, 5, 8000, 350, 1, 'ms', true, 'float');
+    def(b + 3, `${lbl} Sustain`, 0, 1, 0.72, 0.005, '%', false, 'float');
+    def(b + 4, `${lbl} Release`, 5, 8000, 180, 1, 'ms', true, 'float');
+  }
+
+  // LFOs 1..4 (230..267)
+  for (let l = 0; l < 4; l++) {
+    const b = 230 + l * 10;
+    const lbl = `LFO ${l + 1}`;
+    def(b + 0, `${lbl} Mode`, 0, 4, 0, 1, '', false, 'enum');
+    def(b + 1, `${lbl} Shape`, 0, 7, 0, 1, '', false, 'enum');
+    def(b + 2, `${lbl} Trig`, 0, 2, 1, 1, '', false, 'enum');
+    def(b + 3, `${lbl} Rate`, 0.05, 40, 2.0, 0.05, 'Hz', true, 'float');
+    def(b + 4, `${lbl} BPM Sync`, 0, 1, 1, 1, '', false, 'bool');
+    def(b + 5, `${lbl} Sync Div`, 0, 9, 4, 1, '', false, 'enum');
+    def(b + 6, `${lbl} Smooth`, 0, 1, 0.05, 0.005, '%', false, 'float');
+    def(b + 7, `${lbl} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
+  }
+
+  // FX Rack (270..287)
+  def(270, 'Dist Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(271, 'Dist Type', 0, 5, 0, 1, '', false, 'enum');
+  def(272, 'Dist Drive', 0, 1, 0.35, 0.005, '%', false, 'float');
+  def(273, 'Dist Mix', 0, 1, 0.65, 0.005, '%', false, 'float');
+  def(274, 'Dist Split Hz', 20, 500, 110, 1, 'Hz', true, 'float');
+  def(275, 'Hyper Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(276, 'Hyper Mix', 0, 1, 0.28, 0.005, '%', false, 'float');
+  def(277, 'Hyper Detune', 0, 1, 0.35, 0.005, '%', false, 'float');
+  def(278, 'Dim Size', 0, 1, 0.3, 0.005, '%', false, 'float');
+  def(279, 'Dim Mix', 0, 1, 0.22, 0.005, '%', false, 'float');
+  def(280, 'OTT Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(281, 'OTT Depth', 0, 1, 0.35, 0.005, '%', false, 'float');
+  def(282, 'OTT Time', 0, 1, 0.35, 0.005, '%', false, 'float');
+  def(283, 'Delay Enabled', 0, 1, 0, 1, '', false, 'bool');
+  def(284, 'Delay Time', 20, 900, 250, 1, 'ms', false, 'float');
+  def(285, 'Delay Feedback', 0, 0.85, 0.35, 0.005, '%', false, 'float');
+  def(286, 'Delay Mix', 0, 1, 0.18, 0.005, '%', false, 'float');
+  def(287, 'Mono Below', 20, 300, 120, 1, 'Hz', true, 'float');
+
+  // Mod Matrix slots 0..11 (300..347)
+  for (let s = 0; s < 12; s++) {
+    const b = 300 + s * 4;
+    def(b + 0, `Matrix ${s + 1} Source`, 0, 13, 0, 1, '', false, 'enum');
+    def(b + 1, `Matrix ${s + 1} Dest`, 0, 19, 0, 1, '', false, 'enum');
+    def(b + 2, `Matrix ${s + 1} Amount`, -1, 1, 0, 0.01, '%', false, 'float');
+    def(b + 3, `Matrix ${s + 1} Bipolar`, 0, 1, 0, 1, '', false, 'bool');
+  }
+
+  // EQ Global (400..422)
+  def(400, 'EQ Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(401, 'EQ Dry/Wet', 0, 1, 1, 0.005, '%', false, 'float');
+  def(402, 'EQ Shift', -24, 24, 0, 0.1, 'st', false, 'float');
+  def(403, 'EQ Input Gain', -24, 24, 0, 0.1, 'dB', false, 'float');
+  def(404, 'EQ Output Gain', -24, 24, 0, 0.1, 'dB', false, 'float');
+  def(405, 'EQ Saturation', 0, 1, 0, 0.005, '%', false, 'float');
+  def(406, 'EQ Analog', 0, 1, 0, 0.005, '%', false, 'float');
+  def(407, 'EQ Smoothness', 0, 20, 5, 0.1, '%', false, 'float');
+  def(408, 'EQ Nonlinear Gain', 0, 1, 0, 0.005, '%', false, 'float');
+  def(409, 'EQ M/S Mode', 0, 1, 0, 1, '', false, 'bool');
+  def(410, 'EQ AGC', 0, 1, 0, 1, '', false, 'bool');
+  def(411, 'EQ Safety Limiter', 0, 1, 1, 1, '', false, 'bool');
+  def(412, 'EQ HP Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(413, 'EQ HP Freq', 16, 2000, 28, 1, 'Hz', true, 'float');
+  def(414, 'EQ HP Slope', 6, 120, 12, 6, 'dB/oct', false, 'int');
+  def(415, 'EQ LP Enabled', 0, 1, 0, 1, '', false, 'bool');
+  def(416, 'EQ LP Freq', 200, 20000, 16000, 1, 'Hz', true, 'float');
+  def(417, 'EQ LP Slope', 6, 120, 12, 6, 'dB/oct', false, 'int');
+  def(418, 'Auto-Listen Active', 0, 1, 0, 1, '', false, 'bool');
+  def(419, 'Auto-Listen Freq', 20, 20000, 1000, 1, 'Hz', true, 'float');
+  def(420, 'Auto-Listen Q', 0.5, 16, 3, 0.1, 'Q', true, 'float');
+  def(421, 'Auto-EQ Max Bands', 1, 7, 6, 1, '', false, 'int');
+  def(422, 'Analyzer Paused', 0, 1, 0, 1, '', false, 'bool');
+
+  // EQ Bands 0..6 (500..709) & Harmonics DynByFund (710..716)
+  const bandDefaultFreqs = [55, 120, 260, 650, 1600, 4200, 9500];
+  for (let band = 0; band < 7; band++) {
+    const b = 500 + band * 30;
+    const p = `Band ${band + 1}`;
+    def(b + 0, `${p} Enabled`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 1, `${p} Filter Type`, 0, 13, 0, 1, '', false, 'enum');
+    def(b + 2, `${p} Frequency`, 20, 20000, bandDefaultFreqs[band], 1, 'Hz', true, 'float');
+    def(b + 3, `${p} Gain`, -24, 24, 0, 0.05, 'dB', false, 'float');
+    def(b + 4, `${p} Q`, 0.1, 16, 1.0, 0.02, 'Q', true, 'float');
+    def(b + 5, `${p} Slope`, 1, 5, 1, 1, '', false, 'int');
+    def(b + 6, `${p} Channel`, 0, 2, 0, 1, '', false, 'enum');
+    def(b + 7, `${p} Dyn Enabled`, 0, 1, 1, 1, '', false, 'bool');
+    def(b + 8, `${p} Dynamics`, -24, 24, 0, 0.05, 'dB', false, 'float');
+    def(b + 9, `${p} Threshold`, -60, 0, -24, 0.1, 'dB', false, 'float');
+    def(b + 10, `${p} Level Gain`, -24, 24, 0, 0.1, 'dB', false, 'float');
+    def(b + 11, `${p} Attack`, 0, 500, 0, 0.5, 'ms', false, 'float');
+    def(b + 12, `${p} Release`, 0, 2000, 0, 1, 'ms', false, 'float');
+    def(b + 13, `${p} Transient Mix`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 14, `${p} RMS`, 0, 100, 0, 0.5, 'ms', false, 'float');
+    def(b + 15, `${p} Peak Hold`, 0, 200, 0, 1, 'ms', false, 'float');
+    def(b + 16, `${p} Det Delay`, 0, 50, 0, 0.5, 'ms', false, 'float');
+    def(b + 17, `${p} Channel Link`, 0, 1, 1, 0.01, '%', false, 'float');
+    def(b + 18, `${p} Det Mode`, 0, 2, 0, 1, '', false, 'enum');
+    def(b + 19, `${p} Sidechain`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 20, `${p} Input Tap`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 21, `${p} Transfer Shape`, 0, 2, 1, 1, '', false, 'enum');
+    def(b + 22, `${p} BP Enabled`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 23, `${p} BP Freq`, 20, 20000, 1000, 1, 'Hz', true, 'float');
+    def(b + 24, `${p} BP Q`, 0.2, 16, 1.5, 0.05, 'Q', true, 'float');
+    def(b + 25, `${p} Harm Depth`, -1, 1, 0, 0.01, '%', false, 'float');
+    def(b + 26, `${p} Harm Linear`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 27, `${p} Harm Semitones`, 1, 24, 12, 0.1, 'st', false, 'float');
+    def(b + 28, `${p} Harm Max Count`, 0, 6, 4, 1, '', false, 'int');
+    def(b + 29, `${p} Harm Grid Mask`, 0, 63, 63, 1, '', false, 'int');
+    def(710 + band, `${p} Harm Dyn By Fund`, 0, 1, 1, 1, '', false, 'bool');
+  }
+
+  // EQ Modulators 0..3 (720..751)
+  for (let m = 0; m < 4; m++) {
+    const b = 720 + m * 8;
+    const p = `EQ Mod ${m + 1}`;
+    def(b + 0, `${p} Enabled`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 1, `${p} Mode`, 0, 4, 3, 1, '', false, 'enum');
+    def(b + 2, `${p} Target Band`, 0, 6, 0, 1, '', false, 'int');
+    def(b + 3, `${p} Target Param`, 0, 3, 0, 1, '', false, 'enum');
+    def(b + 4, `${p} Rate`, 0.05, 25, 1.5, 0.05, 'Hz', true, 'float');
+    def(b + 5, `${p} Depth`, -1, 1, 1, 0.01, '%', false, 'float');
+    def(b + 6, `${p} Pitch Offset`, -24, 36, 0, 0.5, 'st', false, 'float');
+  }
+
+  return Object.freeze(meta);
+})();
+
+export function formatParamValue(id, val) {
+  const m = PARAM_META[id];
+  const v = Number(val);
+  if (!Number.isFinite(v)) return '--';
+  if (!m) return v.toFixed(2);
+
+  if (m.type === 'bool') {
+    return v >= 0.5 ? 'ON' : 'OFF';
+  }
+  if (m.unit === 'Hz') {
+    if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 1 : 2) + ' kHz';
+    return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + ' Hz';
+  }
+  if (m.unit === 'ms') {
+    if (id >= 500 && id <= 709) {
+      const k = (id - 500) % 30;
+      if ((k === 11 || k === 12) && v <= 0.01) return 'Auto';
+    }
+    if (v >= 1000) return (v / 1000).toFixed(2) + ' s';
+    return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + ' ms';
+  }
+  if (m.unit === 'dB') {
+    if (id >= 500 && id <= 709 && (id - 500) % 30 === 9 && v <= -59.9) {
+      return 'Silence';
+    }
+    return (v > 0 ? '+' : '') + v.toFixed(2) + ' dB';
+  }
+  if (m.unit === '%') {
+    if (id === 407) return v.toFixed(1) + '%'; // Smoothness already 0..20
+    return Math.round(v * 100) + '%';
+  }
+  if (m.unit === 'deg') {
+    return Math.round(v * 360) + '°';
+  }
+  if (m.unit === 'st' || m.unit === 'oct' || m.unit === 'ct') {
+    const r = m.type === 'int' ? Math.round(v) : Number(v.toFixed(1));
+    return (r > 0 ? '+' : '') + r + ' ' + m.unit;
+  }
+  if (m.unit === 'dB/oct') {
+    return Math.round(v) + ' dB/oct';
+  }
+  if (m.unit === 'Q') {
+    return v.toFixed(2);
+  }
+  if (m.unit === 'BPM') {
+    return v.toFixed(1) + ' BPM';
+  }
+  if (m.type === 'int') {
+    return String(Math.round(v));
+  }
+  return v.toFixed(2);
+}
+
+// Shared Touch-First Rotary Knob Widget (Serum 2 & Melda compatible)
+// Uses pointerdown + setPointerCapture, touch-action: none, double-tap reset, Shift fine-drag,
+// and glowing cyan (#2ba6e1) modulation ring!
+export function createKnob(container, opts) {
+  const options = opts || {};
+  const min = Number.isFinite(options.min) ? options.min : 0;
+  const max = Number.isFinite(options.max) ? options.max : 1;
+  const isLog = !!options.log && min > 0 && max > min;
+  const defaultVal = Number.isFinite(options.defaultVal)
+    ? options.defaultVal
+    : Number.isFinite(options.value)
+      ? options.value
+      : (min + max) * 0.5;
+  let currentVal = Number.isFinite(options.value) ? options.value : defaultVal;
+  let modDepth = Number.isFinite(options.modAmount) ? options.modAmount : 0;
+  let modLiveVal = null;
+  const accentColor = options.color || '#2ba6e1';
+  const size = options.size || 46;
+  const bipolar = min < 0 && max > 0;
+
+  const clampVal = (v) => Math.max(min, Math.min(max, v));
+  const valToNorm = (v) => {
+    const cv = clampVal(v);
+    if (isLog) {
+      return Math.log(cv / min) / Math.log(max / min);
+    }
+    return (cv - min) / (max - min || 1);
+  };
+  const normToVal = (t) => {
+    const ct = Math.max(0, Math.min(1, t));
+    if (isLog) {
+      return min * Math.pow(max / min, ct);
+    }
+    return min + ct * (max - min);
+  };
+
+  const defaultFormat = (v) => {
+    if (typeof options.format === 'function') return options.format(v);
+    const u = options.unit || '';
+    if (u === 'Hz') return v >= 1000 ? (v / 1000).toFixed(2) + 'k' : (v >= 100 ? Math.round(v) : v.toFixed(1)) + 'Hz';
+    if (u === 'ms') return v >= 1000 ? (v / 1000).toFixed(2) + 's' : Math.round(v) + 'ms';
+    if (u === 'dB') return (v > 0 ? '+' : '') + v.toFixed(1) + 'dB';
+    if (u === '%') return Math.round(v * 100) + '%';
+    if (u === 'deg') return Math.round(v * 360) + '°';
+    if (u === 'st' || u === 'ct' || u === 'oct') return (v > 0 ? '+' : '') + (Math.round(v * 10) / 10) + u;
+    return Math.abs(max - min) >= 10 ? v.toFixed(1) : v.toFixed(2);
+  };
+
+  const root = document.createElement('div');
+  root.className = 'knob-widget' + (options.className ? ' ' + options.className : '');
+  root.style.setProperty('--knob-accent', accentColor);
+
+  const dialWrap = document.createElement('div');
+  dialWrap.className = 'knob-dial';
+  dialWrap.style.width = size + 'px';
+  dialWrap.style.height = size + 'px';
+  dialWrap.style.touchAction = 'none';
+  dialWrap.setAttribute('role', 'slider');
+  dialWrap.setAttribute('aria-label', options.label || 'Knob');
+  dialWrap.setAttribute('aria-valuemin', String(min));
+  dialWrap.setAttribute('aria-valuemax', String(max));
+  dialWrap.setAttribute('aria-valuenow', String(currentVal));
+  dialWrap.tabIndex = 0;
+
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('viewBox', '0 0 60 60');
+  svg.setAttribute('class', 'knob-svg');
+
+  const cx = 30;
+  const cy = 30;
+  const rTrack = 24;
+  const rMod = 27.5;
+  const startDeg = 135;
+  const sweepDeg = 270;
+
+  const polar = (radius, deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return [cx + radius * Math.cos(rad), cy + radius * Math.sin(rad)];
+  };
+  const arcPath = (radius, a0, a1) => {
+    const diff = a1 - a0;
+    if (Math.abs(diff) < 0.1) return '';
+    const s = Math.min(a0, a1);
+    const e = Math.max(a0, a1);
+    const [x0, y0] = polar(radius, s);
+    const [x1, y1] = polar(radius, e);
+    const large = e - s > 180 ? 1 : 0;
+    return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${radius} ${radius} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  };
+
+  const trackBg = document.createElementNS(svgNS, 'path');
+  trackBg.setAttribute('d', arcPath(rTrack, startDeg, startDeg + sweepDeg));
+  trackBg.setAttribute('class', 'knob-track-bg');
+
+  const trackVal = document.createElementNS(svgNS, 'path');
+  trackVal.setAttribute('class', 'knob-track-val');
+  trackVal.setAttribute('stroke', accentColor);
+
+  const modRing = document.createElementNS(svgNS, 'path');
+  modRing.setAttribute('class', 'knob-mod-ring');
+  modRing.setAttribute('stroke', '#2ba6e1');
+
+  const capBg = document.createElementNS(svgNS, 'circle');
+  capBg.setAttribute('cx', '30');
+  capBg.setAttribute('cy', '30');
+  capBg.setAttribute('r', '18');
+  capBg.setAttribute('class', 'knob-cap');
+
+  const pointer = document.createElementNS(svgNS, 'line');
+  pointer.setAttribute('class', 'knob-pointer');
+  pointer.setAttribute('stroke', '#eefdff');
+  pointer.setAttribute('stroke-width', '2.4');
+  pointer.setAttribute('stroke-linecap', 'round');
+
+  const modDot = document.createElementNS(svgNS, 'circle');
+  modDot.setAttribute('r', '2.5');
+  modDot.setAttribute('fill', '#8bcaf3');
+  modDot.setAttribute('class', 'knob-mod-dot');
+  modDot.style.display = 'none';
+
+  svg.appendChild(trackBg);
+  svg.appendChild(trackVal);
+  svg.appendChild(modRing);
+  svg.appendChild(capBg);
+  svg.appendChild(pointer);
+  svg.appendChild(modDot);
+  dialWrap.appendChild(svg);
+
+  const labelEl = document.createElement('div');
+  labelEl.className = 'knob-label';
+  labelEl.textContent = options.label || '';
+
+  const valEl = document.createElement('div');
+  valEl.className = 'knob-value';
+
+  if (options.label) root.appendChild(labelEl);
+  root.appendChild(dialWrap);
+  root.appendChild(valEl);
+
+  if (container) container.appendChild(root);
+
+  const render = () => {
+    const t = valToNorm(currentVal);
+    const angle = startDeg + t * sweepDeg;
+    const anchorT = bipolar ? valToNorm(0) : 0;
+    const anchorAngle = startDeg + anchorT * sweepDeg;
+    trackVal.setAttribute('d', arcPath(rTrack, anchorAngle, angle));
+
+    const [px0, py0] = polar(6, angle);
+    const [px1, py1] = polar(16.5, angle);
+    pointer.setAttribute('x1', px0.toFixed(2));
+    pointer.setAttribute('y1', py0.toFixed(2));
+    pointer.setAttribute('x2', px1.toFixed(2));
+    pointer.setAttribute('y2', py1.toFixed(2));
+
+    if (Math.abs(modDepth) > 0.002) {
+      const mT = Math.max(0, Math.min(1, t + modDepth));
+      const mAngle = startDeg + mT * sweepDeg;
+      modRing.setAttribute('d', arcPath(rMod, angle, mAngle));
+      modRing.style.display = '';
+      if (modLiveVal !== null && Number.isFinite(modLiveVal)) {
+        const lT = Math.max(0, Math.min(1, valToNorm(modLiveVal)));
+        const [dx, dy] = polar(rMod, startDeg + lT * sweepDeg);
+        modDot.setAttribute('cx', dx.toFixed(2));
+        modDot.setAttribute('cy', dy.toFixed(2));
+        modDot.style.display = '';
+      } else {
+        modDot.style.display = 'none';
+      }
+    } else {
+      modRing.setAttribute('d', '');
+      modRing.style.display = 'none';
+      modDot.style.display = 'none';
+    }
+
+    valEl.textContent = defaultFormat(currentVal);
+    dialWrap.setAttribute('aria-valuenow', String(currentVal));
+  };
+
+  let dragging = false;
+  let startY = 0;
+  let startNorm = 0;
+  let lastTapTime = 0;
+
+  const commitValue = (nextVal, emit) => {
+    const clamped = clampVal(nextVal);
+    currentVal = clamped;
+    render();
+    if (emit && typeof options.onChange === 'function') {
+      options.onChange(clamped);
+    }
+  };
+
+  dialWrap.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.preventDefault();
+    const now = performance.now();
+    if (now - lastTapTime < 280) {
+      lastTapTime = 0;
+      if (typeof options.onStart === 'function') options.onStart();
+      commitValue(defaultVal, true);
+      if (typeof options.onEnd === 'function') options.onEnd();
+      return;
+    }
+    lastTapTime = now;
+    dragging = true;
+    startY = e.clientY;
+    startNorm = valToNorm(currentVal);
+    try {
+      dialWrap.setPointerCapture(e.pointerId);
+    } catch (_) {
+      // Ignore if pointer capture unavailable in synthetic tests
+    }
+    dialWrap.classList.add('is-dragging');
+    if (typeof options.onStart === 'function') options.onStart();
+  });
+
+  dialWrap.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    e.preventDefault();
+    const sens = e.shiftKey ? 750 : 140;
+    const dy = startY - e.clientY;
+    const nextT = Math.max(0, Math.min(1, startNorm + dy / sens));
+    commitValue(normToVal(nextT), true);
+  });
+
+  const endDrag = (e) => {
+    if (!dragging) return;
+    dragging = false;
+    dialWrap.classList.remove('is-dragging');
+    try {
+      dialWrap.releasePointerCapture(e.pointerId);
+    } catch (_) {
+      // Ignore
+    }
+    if (typeof options.onEnd === 'function') options.onEnd();
+  };
+
+  dialWrap.addEventListener('pointerup', endDrag);
+  dialWrap.addEventListener('pointercancel', endDrag);
+  dialWrap.addEventListener('dblclick', (e) => {
+    e.preventDefault();
+    if (typeof options.onStart === 'function') options.onStart();
+    commitValue(defaultVal, true);
+    if (typeof options.onEnd === 'function') options.onEnd();
+  });
+
+  dialWrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const stepNorm = (e.shiftKey ? 0.005 : 0.03) * (e.deltaY < 0 ? 1 : -1);
+    const nextT = Math.max(0, Math.min(1, valToNorm(currentVal) + stepNorm));
+    commitValue(normToVal(nextT), true);
+  }, { passive: false });
+
+  dialWrap.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 0.01 : 0.05;
+    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      commitValue(normToVal(valToNorm(currentVal) + step), true);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      commitValue(normToVal(valToNorm(currentVal) - step), true);
+    }
+  });
+
+  render();
+
+  return {
+    el: root,
+    setValue(v) {
+      if (Number.isFinite(v)) {
+        currentVal = clampVal(v);
+        render();
+      }
+    },
+    setModulation(depth, liveVal) {
+      modDepth = Number.isFinite(depth) ? depth : 0;
+      modLiveVal = Number.isFinite(liveVal) ? liveVal : null;
+      render();
+    },
+    getValue() {
+      return currentVal;
+    },
+  };
+}

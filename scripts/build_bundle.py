@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""
+Self-contained single-file HTML bundler for Serum 2 Bass Synth + Melda MAutoDynamicEq.
+Reads compiled wasm32-unknown-unknown release binary, inlines CSS + base64 WASM +
+concatenated ES modules wrapped in an IIFE, and outputs dist/bass-synth.html + artifact mirror.
+"""
+
+import argparse
+import base64
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT_DIR = pathlib.Path(__file__).resolve().parent.parent
+WASM_PATH = ROOT_DIR / "target" / "wasm32-unknown-unknown" / "release" / "bass_synth_wasm.wasm"
+WEB_DIR = ROOT_DIR / "web"
+INDEX_HTML_PATH = WEB_DIR / "index.html"
+CSS_PATH = WEB_DIR / "styles" / "app.css"
+DIST_HTML_PATH = ROOT_DIR / "dist" / "bass-synth.html"
+ARTIFACT_MIRROR_PATH = pathlib.Path(
+    "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/"
+    "a9c2d351-e141-4816-bf3c-d4393177cb55/bass-synth.html"
+)
+
+import os
+
+MODULE_ORDER = [
+    "params.js",
+    "worklet-code.js",
+    "js-dsp-fallback.js",
+    "audio-engine.js",
+    "ui-synth.js",
+    "ui-eq.js",
+    "ui-keyboard.js",
+    "main.js",
+]
+
+IMPORT_RE = re.compile(
+    r"^import\s+(?:[\s\S]*?\s+from\s+)?['\"][^'\"]+['\"]\s*;?[ \t]*\n?",
+    re.MULTILINE,
+)
+EXPORT_DECL_RE = re.compile(
+    r"^export\s+(?=(?:async\s+function|function|class|const|let|var)\b)",
+    re.MULTILINE,
+)
+EXPORT_DEFAULT_RE = re.compile(r"^export\s+default\s+", re.MULTILINE)
+EXPORT_BRACE_RE = re.compile(r"^export\s*\{[^}]*\}\s*;?[ \t]*\n?", re.MULTILINE)
+CLOSING_SCRIPT_RE = re.compile(r"</script", re.IGNORECASE)
+
+
+def ensure_wasm_built(rebuild: bool) -> bytes:
+    if rebuild or not WASM_PATH.is_file():
+        cmd = [
+            "cargo",
+            "build",
+            "--manifest-path",
+            str(ROOT_DIR / "Cargo.toml"),
+            "--release",
+            "--target",
+            "wasm32-unknown-unknown",
+            "-p",
+            "bass-synth-wasm",
+        ]
+        env = os.environ.copy()
+        env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " -C target-cpu=mvp").strip()
+        print(f"Building WASM (MVP): {' '.join(cmd)}")
+        subprocess.run(cmd, check=True, cwd=str(ROOT_DIR), env=env)
+    if not WASM_PATH.is_file():
+        raise FileNotFoundError(f"Expected WASM binary not found at {WASM_PATH}")
+    return WASM_PATH.read_bytes()
+
+
+def strip_esm_syntax(source: str) -> str:
+    cleaned = IMPORT_RE.sub("", source)
+    cleaned = EXPORT_DECL_RE.sub("", cleaned)
+    cleaned = EXPORT_DEFAULT_RE.sub("", cleaned)
+    cleaned = EXPORT_BRACE_RE.sub("", cleaned)
+    return cleaned
+
+
+def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
+    wasm_bytes = ensure_wasm_built(rebuild_wasm)
+    wasm_b64 = base64.b64encode(wasm_bytes).decode("ascii")
+
+    html_template = INDEX_HTML_PATH.read_text(encoding="utf-8")
+    css_text = CSS_PATH.read_text(encoding="utf-8")
+    css_text = re.sub(r"</style", r"<\/style", css_text, flags=re.IGNORECASE)
+
+    module_chunks = []
+    for mod_name in MODULE_ORDER:
+        mod_path = WEB_DIR / "src" / mod_name
+        raw_js = mod_path.read_text(encoding="utf-8")
+        stripped_js = strip_esm_syntax(raw_js)
+        module_chunks.append(f"// === {mod_name} ===\n{stripped_js.strip()}\n")
+
+    iife_body = "\n".join(module_chunks)
+    inline_script = (
+        "(() => {\n"
+        "'use strict';\n"
+        f'window.__BASS_SYNTH_WASM_B64__ = "{wasm_b64}";\n\n'
+        f"{iife_body}\n"
+        "})();\n"
+    )
+    inline_script = CLOSING_SCRIPT_RE.sub(r"<\\/script", inline_script)
+
+    css_tag_re = re.compile(
+        r"<link\s+rel=[\"']stylesheet[\"']\s+href=[\"']\./styles/app\.css[\"']\s*/?>",
+        re.IGNORECASE,
+    )
+    script_tag_re = re.compile(
+        r"<script\s+type=[\"']module[\"']\s+src=[\"']\./src/main\.js[\"']\s*></script>",
+        re.IGNORECASE,
+    )
+
+    if not css_tag_re.search(html_template):
+        raise RuntimeError("Could not find stylesheet <link> placeholder in web/index.html")
+    if not script_tag_re.search(html_template):
+        raise RuntimeError("Could not find module <script> placeholder in web/index.html")
+
+    bundled_html = css_tag_re.sub(
+        lambda _: f'<style id="app-styles">\n{css_text}\n</style>',
+        html_template,
+        count=1,
+    )
+    bundled_html = script_tag_re.sub(
+        lambda _: f"<script>\n{inline_script}</script>",
+        bundled_html,
+        count=1,
+    )
+
+    DIST_HTML_PATH.parent.mkdir(parents=True, exist_ok=True)
+    DIST_HTML_PATH.write_text(bundled_html, encoding="utf-8")
+
+    ARTIFACT_MIRROR_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(DIST_HTML_PATH, ARTIFACT_MIRROR_PATH)
+
+    dist_size = DIST_HTML_PATH.stat().st_size
+    mirror_size = ARTIFACT_MIRROR_PATH.stat().st_size
+    print(f"WASM bytes: {len(wasm_bytes)} (base64 chars: {len(wasm_b64)})")
+    print(f"Bundled HTML: {DIST_HTML_PATH} ({dist_size} bytes)")
+    print(f"Artifact mirror: {ARTIFACT_MIRROR_PATH} ({mirror_size} bytes)")
+    return DIST_HTML_PATH
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build single-file bass-synth.html bundle")
+    parser.add_argument(
+        "--rebuild-wasm",
+        action="store_true",
+        help="Force rebuild of wasm32-unknown-unknown release binary before bundling",
+    )
+    args = parser.parse_args()
+    build_bundle(rebuild_wasm=args.rebuild_wasm)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

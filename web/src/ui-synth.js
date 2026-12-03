@@ -1,0 +1,1497 @@
+// Serum 2-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters,
+// Macros 1-4, ENV 1-3, LFO 1-4, 12-Slot Mod Matrix, FX Rack + Live Oscilloscope)
+
+import {
+  PARAM_ID,
+  PARAM_META,
+  WT_BANK_NAMES,
+  OSC_MODE_NAMES,
+  WARP_MODE_NAMES,
+  OSC_ROUTE_NAMES,
+  SUB_SHAPE_NAMES,
+  NOISE_TYPE_NAMES,
+  FILTER_TYPE_NAMES,
+  LFO_MODE_NAMES,
+  LFO_SHAPE_NAMES,
+  LFO_TRIG_NAMES,
+  LFO_SYNC_DIV_NAMES,
+  DIST_TYPE_NAMES,
+  MOD_SOURCE_NAMES,
+  MOD_DEST_NAMES,
+  oscParam,
+  envParam,
+  lfoParam,
+  matrixParam,
+  freqToNorm,
+  normToFreq,
+  createKnob,
+} from './params.js';
+
+export function mountSynthUi(container, engine) {
+  if (!container) throw new Error('mountSynthUi requires a container element');
+
+  const root = document.createElement('div');
+  root.className = 'synth-rack';
+  root.dataset.subtab = 'osc';
+  container.innerHTML = '';
+  container.appendChild(root);
+
+  const paramControls = new Map(); // paramId -> Array<() => void> sync callbacks
+  const knobRegistry = new Map(); // paramId -> knob instance for mod rings
+
+  function registerSync(id, fn) {
+    if (!paramControls.has(id)) paramControls.set(id, []);
+    paramControls.get(id).push(fn);
+  }
+
+  function makeSelect(id, optionsList, extraClass) {
+    const sel = document.createElement('select');
+    sel.className = 's2-select' + (extraClass ? ' ' + extraClass : '');
+    for (let i = 0; i < optionsList.length; i++) {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = optionsList[i];
+      sel.appendChild(opt);
+    }
+    sel.addEventListener('change', () => {
+      engine.setParam(id, Number(sel.value), true);
+    });
+    const sync = () => {
+      sel.value = String(Math.round(engine.getParam(id)));
+    };
+    registerSync(id, sync);
+    sync();
+    return sel;
+  }
+
+  function makeToggle(id, label, accentClass) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 's2-toggle' + (accentClass ? ' ' + accentClass : '');
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      const cur = engine.getParam(id) >= 0.5 ? 1 : 0;
+      engine.setParam(id, cur ? 0 : 1, true);
+    });
+    const sync = () => {
+      const on = engine.getParam(id) >= 0.5;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    };
+    registerSync(id, sync);
+    sync();
+    return btn;
+  }
+
+  function makeLedButton(id, title) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 's2-led-btn';
+    btn.title = title || 'Toggle';
+    btn.setAttribute('aria-label', title || 'Toggle');
+    btn.addEventListener('click', () => {
+      const cur = engine.getParam(id) >= 0.5 ? 1 : 0;
+      engine.setParam(id, cur ? 0 : 1, true);
+    });
+    const sync = () => {
+      const on = engine.getParam(id) >= 0.5;
+      btn.classList.toggle('is-on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    };
+    registerSync(id, sync);
+    sync();
+    return btn;
+  }
+
+  function makeStepper(id, min, max, prefix) {
+    const wrap = document.createElement('div');
+    wrap.className = 's2-stepper';
+    const dec = document.createElement('button');
+    dec.type = 'button';
+    dec.className = 's2-step-btn';
+    dec.textContent = '-';
+    const valEl = document.createElement('span');
+    valEl.className = 's2-step-val';
+    const inc = document.createElement('button');
+    inc.type = 'button';
+    inc.className = 's2-step-btn';
+    inc.textContent = '+';
+
+    dec.addEventListener('click', () => {
+      const cur = Math.round(engine.getParam(id));
+      engine.setParam(id, Math.max(min, cur - 1), true);
+    });
+    inc.addEventListener('click', () => {
+      const cur = Math.round(engine.getParam(id));
+      engine.setParam(id, Math.min(max, cur + 1), true);
+    });
+    const sync = () => {
+      const v = Math.round(engine.getParam(id));
+      valEl.textContent = (prefix ? prefix + ' ' : '') + v;
+    };
+    registerSync(id, sync);
+    sync();
+
+    wrap.appendChild(dec);
+    wrap.appendChild(valEl);
+    wrap.appendChild(inc);
+    return wrap;
+  }
+
+  function mountParamKnob(parent, id, overrides) {
+    const meta = PARAM_META[id] || { name: `P${id}`, min: 0, max: 1, default: 0, unit: '', log: false };
+    let startedUndo = false;
+    const k = createKnob(parent, {
+      label: (overrides && overrides.label) || meta.name,
+      min: meta.min,
+      max: meta.max,
+      value: engine.getParam(id),
+      defaultVal: meta.default,
+      log: meta.log,
+      unit: meta.unit,
+      size: (overrides && overrides.size) || 44,
+      color: (overrides && overrides.color) || '#75c240',
+      format: overrides && overrides.format,
+      onStart: () => {
+        if (!startedUndo) {
+          engine.pushUndo();
+          startedUndo = true;
+        }
+      },
+      onChange: (val) => {
+        engine.setParam(id, val, false);
+      },
+      onEnd: () => {
+        startedUndo = false;
+      },
+    });
+    knobRegistry.set(id, k);
+    registerSync(id, () => {
+      k.setValue(engine.getParam(id));
+    });
+    return k;
+  }
+
+  // Mobile Sub-Tab Strip
+  const subTabBar = document.createElement('div');
+  subTabBar.className = 'synth-subtabs';
+  const subTabs = [
+    { id: 'osc', label: 'OSC A/B/C' },
+    { id: 'sub', label: 'SUB / NOISE' },
+    { id: 'filters', label: 'FILTERS' },
+    { id: 'mod', label: 'ENV / LFO / MACROS' },
+    { id: 'fx', label: 'FX / MATRIX' },
+  ];
+  const subTabBtns = {};
+  for (let i = 0; i < subTabs.length; i++) {
+    const t = subTabs[i];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'synth-subtab-btn' + (t.id === 'osc' ? ' is-active' : '');
+    b.textContent = t.label;
+    b.dataset.tab = t.id;
+    b.addEventListener('click', () => setSubTab(t.id));
+    subTabBar.appendChild(b);
+    subTabBtns[t.id] = b;
+  }
+  root.appendChild(subTabBar);
+
+  function setSubTab(tab) {
+    const valid = subTabBtns[tab] ? tab : 'osc';
+    root.dataset.subtab = valid;
+    Object.keys(subTabBtns).forEach((k) => {
+      subTabBtns[k].classList.toggle('is-active', k === valid);
+    });
+  }
+
+  // ==========================================================
+  // ROW 1: UPPER GENERATOR STRIP (SUB + OSC A/B/C + NOISE + FILTERS)
+  // ==========================================================
+  const upperRow = document.createElement('div');
+  upperRow.className = 'synth-upper-row';
+  root.appendChild(upperRow);
+
+  // --- SUB OSCILLATOR PANEL ---
+  const subCard = document.createElement('section');
+  subCard.className = 's2-panel s2-sub-panel';
+  subCard.dataset.section = 'sub';
+
+  const subHead = document.createElement('div');
+  subHead.className = 's2-panel-head';
+  subHead.appendChild(makeLedButton(PARAM_ID.SUB_ENABLED, 'Enable Sub'));
+  const subTitle = document.createElement('span');
+  subTitle.className = 's2-panel-title';
+  subTitle.textContent = 'SUB';
+  subHead.appendChild(subTitle);
+  subHead.appendChild(makeToggle(PARAM_ID.SUB_DIRECT_OUT, 'DIRECT', 'is-cyan'));
+  subCard.appendChild(subHead);
+
+  const subBody = document.createElement('div');
+  subBody.className = 's2-sub-body';
+
+  const subOctRow = document.createElement('div');
+  subOctRow.className = 's2-inline-row';
+  const subOctLbl = document.createElement('span');
+  subOctLbl.className = 's2-micro-lbl';
+  subOctLbl.textContent = 'OCT';
+  subOctRow.appendChild(subOctLbl);
+  subOctRow.appendChild(makeStepper(PARAM_ID.SUB_OCTAVE, -3, 2));
+  subBody.appendChild(subOctRow);
+
+  // 6 waveform selector buttons (2x3 grid)
+  const subShapesGrid = document.createElement('div');
+  subShapesGrid.className = 's2-sub-shapes';
+  const subSvgPaths = [
+    'M 2 10 Q 7 2 12 10 T 22 10', // Sine
+    'M 2 10 L 7 3 L 17 17 L 22 10', // Tri
+    'M 2 15 L 12 4 L 12 15 L 22 4', // Saw
+    'M 2 15 L 2 5 L 12 5 L 12 15 L 22 15 L 22 5', // Square
+    'M 2 15 L 2 5 L 7 5 L 7 15 L 22 15', // Pulse
+    'M 2 15 Q 2 5 6 5 L 10 5 Q 13 5 13 15 L 22 15', // RoundRect
+  ];
+  const subShapeBtns = [];
+  for (let s = 0; s < SUB_SHAPE_NAMES.length; s++) {
+    const sb = document.createElement('button');
+    sb.type = 'button';
+    sb.className = 's2-shape-btn';
+    sb.title = SUB_SHAPE_NAMES[s];
+    sb.innerHTML = `<svg viewBox="0 0 24 20" class="s2-shape-svg"><path d="${subSvgPaths[s]}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    sb.addEventListener('click', () => engine.setParam(PARAM_ID.SUB_SHAPE, s, true));
+    subShapesGrid.appendChild(sb);
+    subShapeBtns.push(sb);
+  }
+  registerSync(PARAM_ID.SUB_SHAPE, () => {
+    const cur = Math.round(engine.getParam(PARAM_ID.SUB_SHAPE));
+    subShapeBtns.forEach((b, idx) => b.classList.toggle('is-active', idx === cur));
+  });
+  subShapeBtns[Math.round(engine.getParam(PARAM_ID.SUB_SHAPE))]?.classList.add('is-active');
+  subBody.appendChild(subShapesGrid);
+
+  const subKnobs = document.createElement('div');
+  subKnobs.className = 's2-knob-row';
+  mountParamKnob(subKnobs, PARAM_ID.SUB_PAN, { label: 'PAN', size: 42, color: '#75c240' });
+  mountParamKnob(subKnobs, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', size: 46, color: '#75c240' });
+  subBody.appendChild(subKnobs);
+  subCard.appendChild(subBody);
+  upperRow.appendChild(subCard);
+
+  // --- OSC A, OSC B, OSC C CARDS ---
+  const oscDisplays = []; // for redrawing 2D/3D wavetables
+  const oscLabels = ['OSC A', 'OSC B', 'OSC C'];
+
+  for (let o = 0; o < 3; o++) {
+    const card = document.createElement('section');
+    card.className = 's2-panel s2-osc-panel';
+    card.dataset.section = 'osc';
+    card.dataset.osc = String(o);
+
+    const pEn = oscParam(o, 0);
+    const pMode = oscParam(o, 1);
+    const pBank = oscParam(o, 2);
+    const pOct = oscParam(o, 3);
+    const pSem = oscParam(o, 4);
+    const pFin = oscParam(o, 5);
+    const pWtPos = oscParam(o, 6);
+    const pUni = oscParam(o, 7);
+    const pDet = oscParam(o, 8);
+    const pBlend = oscParam(o, 9);
+    const pSpread = oscParam(o, 10);
+    const pPhase = oscParam(o, 11);
+    const pRand = oscParam(o, 12);
+    const pW1Mode = oscParam(o, 13);
+    const pW1Amt = oscParam(o, 14);
+    const pW2Mode = oscParam(o, 15);
+    const pW2Amt = oscParam(o, 16);
+    const pPan = oscParam(o, 17);
+    const pLvl = oscParam(o, 18);
+    const pRoute = oscParam(o, 19);
+
+    // Header
+    const head = document.createElement('div');
+    head.className = 's2-panel-head';
+    head.appendChild(makeLedButton(pEn, `Enable ${oscLabels[o]}`));
+    const title = document.createElement('span');
+    title.className = 's2-panel-title';
+    title.textContent = oscLabels[o];
+    head.appendChild(title);
+    head.appendChild(makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel'));
+    head.appendChild(makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel'));
+    card.appendChild(head);
+
+    // Bank + Pitch strip
+    const bankBar = document.createElement('div');
+    bankBar.className = 's2-bank-bar';
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 's2-mini-btn';
+    prevBtn.textContent = '<';
+    prevBtn.addEventListener('click', () => {
+      const b = (Math.round(engine.getParam(pBank)) + 7) % 8;
+      engine.setParam(pBank, b, true);
+    });
+    const bankSel = makeSelect(pBank, WT_BANK_NAMES, 's2-bank-sel');
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 's2-mini-btn';
+    nextBtn.textContent = '>';
+    nextBtn.addEventListener('click', () => {
+      const b = (Math.round(engine.getParam(pBank)) + 1) % 8;
+      engine.setParam(pBank, b, true);
+    });
+
+    let is3D = o === 0;
+    const viewToggle = document.createElement('button');
+    viewToggle.type = 'button';
+    viewToggle.className = 's2-mini-btn s2-view-btn' + (is3D ? ' is-active' : '');
+    viewToggle.textContent = is3D ? '3D' : '2D';
+
+    bankBar.appendChild(prevBtn);
+    bankBar.appendChild(bankSel);
+    bankBar.appendChild(nextBtn);
+    bankBar.appendChild(viewToggle);
+    card.appendChild(bankBar);
+
+    // Pitch row (OCT / SEM / FIN)
+    const pitchRow = document.createElement('div');
+    pitchRow.className = 's2-pitch-row';
+    const octWrap = document.createElement('div');
+    octWrap.className = 's2-pitch-cell';
+    octWrap.innerHTML = '<span class="s2-micro-lbl">OCT</span>';
+    octWrap.appendChild(makeStepper(pOct, -4, 4));
+    const semWrap = document.createElement('div');
+    semWrap.className = 's2-pitch-cell';
+    semWrap.innerHTML = '<span class="s2-micro-lbl">SEM</span>';
+    semWrap.appendChild(makeStepper(pSem, -12, 12));
+    const finWrap = document.createElement('div');
+    finWrap.className = 's2-pitch-cell';
+    finWrap.innerHTML = '<span class="s2-micro-lbl">FIN</span>';
+    const finInput = document.createElement('input');
+    finInput.type = 'number';
+    finInput.min = '-100';
+    finInput.max = '100';
+    finInput.step = '1';
+    finInput.className = 's2-num-input';
+    finInput.addEventListener('change', () => {
+      engine.setParam(pFin, Number(finInput.value) || 0, true);
+    });
+    registerSync(pFin, () => {
+      finInput.value = String(Math.round(engine.getParam(pFin)));
+    });
+    finInput.value = String(Math.round(engine.getParam(pFin)));
+    finWrap.appendChild(finInput);
+
+    pitchRow.appendChild(octWrap);
+    pitchRow.appendChild(semWrap);
+    pitchRow.appendChild(finWrap);
+    card.appendChild(pitchRow);
+
+    // Wavetable Display Well (#24342f + #75c240/#c8dd40)
+    const wtWrap = document.createElement('div');
+    wtWrap.className = 's2-wt-well';
+    const wtCanvas = document.createElement('canvas');
+    wtCanvas.width = 240;
+    wtCanvas.height = 104;
+    wtCanvas.className = 's2-wt-canvas';
+    wtCanvas.style.touchAction = 'none';
+    wtWrap.appendChild(wtCanvas);
+
+    const wtBadge = document.createElement('span');
+    wtBadge.className = 's2-wt-badge';
+    wtWrap.appendChild(wtBadge);
+    card.appendChild(wtWrap);
+
+    const drawOscDisplay = () => {
+      const ctx = wtCanvas.getContext('2d');
+      if (!ctx) return;
+      const w = wtCanvas.width;
+      const h = wtCanvas.height;
+      ctx.fillStyle = '#24342f';
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle grid
+      ctx.strokeStyle = 'rgba(117, 194, 64, 0.12)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, h * 0.5);
+      ctx.lineTo(w, h * 0.5);
+      ctx.moveTo(w * 0.5, 0);
+      ctx.lineTo(w * 0.5, h);
+      ctx.stroke();
+
+      const mode = Math.round(engine.getParam(pMode));
+      const bank = Math.round(engine.getParam(pBank));
+      const wtPos = engine.getParam(pWtPos);
+      const enabled = engine.getParam(pEn) >= 0.5;
+      const activeFrame = Math.min(15, Math.round(wtPos * 15));
+
+      wtBadge.textContent =
+        mode === 0
+          ? `F ${activeFrame + 1}/16`
+          : `${OSC_MODE_NAMES[mode].toUpperCase()} · ${Math.round(wtPos * 100)}%`;
+
+      if (!enabled) {
+        ctx.fillStyle = 'rgba(142, 158, 173, 0.45)';
+        ctx.font = '600 11px ui-monospace, monospace';
+        ctx.fillText('BYPASSED', 10, 20);
+        return;
+      }
+
+      if (mode === 3) {
+        // Spectral harmonic bar spectrogram
+        const bars = 24;
+        const barW = (w - 16) / bars;
+        const center = 1 + wtPos * 18;
+        for (let i = 0; i < bars; i++) {
+          const harm = i + 1;
+          const formant = Math.exp(-Math.pow((harm - center) * 0.35, 2));
+          const mag = Math.min(1, 0.35 / Math.pow(harm, 0.75) + 0.65 * formant);
+          const bh = mag * (h - 20);
+          ctx.fillStyle = i < 4 ? '#c8dd40' : '#75c240';
+          ctx.fillRect(8 + i * barW, h - 8 - bh, Math.max(2, barW - 2), bh);
+        }
+        return;
+      }
+
+      if (is3D && mode === 0) {
+        // 3D 16-slice waterfall mesh
+        const slices = 16;
+        for (let f = slices - 1; f >= 0; f--) {
+          const samples = engine.getWavetablePreview(bank, f);
+          const depth = f / (slices - 1);
+          const xOff = 12 + depth * 28;
+          const yBase = h * 0.64 - depth * 32;
+          const xSpan = w - 48;
+          const ampScale = 18 - depth * 4;
+          const isCur = f === activeFrame;
+
+          ctx.beginPath();
+          for (let i = 0; i < samples.length; i++) {
+            const x = xOff + (i / (samples.length - 1)) * xSpan;
+            const y = yBase - samples[i] * ampScale;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = isCur ? '#c8dd40' : 'rgba(117, 194, 64, 0.38)';
+          ctx.lineWidth = isCur ? 2.2 : 1;
+          ctx.stroke();
+        }
+      } else {
+        // 2D crisp waveform
+        const samples = engine.getWavetablePreview(bank, activeFrame);
+        ctx.beginPath();
+        for (let i = 0; i < samples.length; i++) {
+          const x = 6 + (i / (samples.length - 1)) * (w - 12);
+          const y = h * 0.5 - samples[i] * (h * 0.38);
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = '#75c240';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        if (mode === 2) {
+          // Granular grain envelope markers
+          ctx.strokeStyle = 'rgba(200, 221, 64, 0.55)';
+          ctx.lineWidth = 1;
+          const gx = 6 + wtPos * (w - 12);
+          ctx.beginPath();
+          ctx.moveTo(gx, 8);
+          ctx.lineTo(gx, h - 8);
+          ctx.stroke();
+        }
+      }
+    };
+
+    viewToggle.addEventListener('click', () => {
+      is3D = !is3D;
+      viewToggle.textContent = is3D ? '3D' : '2D';
+      viewToggle.classList.toggle('is-active', is3D);
+      drawOscDisplay();
+    });
+
+    // Pointer scrub WT POS directly on waveform well
+    let wtDrag = false;
+    let wtStartY = 0;
+    let wtStartPos = 0;
+    wtCanvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      wtDrag = true;
+      wtStartY = e.clientY;
+      wtStartPos = engine.getParam(pWtPos);
+      engine.pushUndo();
+      try {
+        wtCanvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    });
+    wtCanvas.addEventListener('pointermove', (e) => {
+      if (!wtDrag) return;
+      const next = Math.max(0, Math.min(1, wtStartPos + (wtStartY - e.clientY) / 100));
+      engine.setParam(pWtPos, next, false);
+    });
+    const endWtDrag = (e) => {
+      if (!wtDrag) return;
+      wtDrag = false;
+      try {
+        wtCanvas.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    };
+    wtCanvas.addEventListener('pointerup', endWtDrag);
+    wtCanvas.addEventListener('pointercancel', endWtDrag);
+
+    registerSync(pEn, drawOscDisplay);
+    registerSync(pMode, drawOscDisplay);
+    registerSync(pBank, drawOscDisplay);
+    registerSync(pWtPos, drawOscDisplay);
+    oscDisplays.push(drawOscDisplay);
+
+    // Metallic Lower Chassis Controls
+    const chassis = document.createElement('div');
+    chassis.className = 's2-osc-chassis';
+
+    // Unison bar + WT POS / DETUNE / BLEND / SPREAD / PHASE / RAND
+    const uniRow = document.createElement('div');
+    uniRow.className = 's2-unison-row';
+    const uniLbl = document.createElement('span');
+    uniLbl.className = 's2-micro-lbl';
+    uniLbl.textContent = 'UNISON';
+    uniRow.appendChild(uniLbl);
+    const uniStep = makeStepper(pUni, 1, 8);
+    uniStep.classList.add('s2-unison-counter');
+    uniRow.appendChild(uniStep);
+    chassis.appendChild(uniRow);
+
+    const kGrid1 = document.createElement('div');
+    kGrid1.className = 's2-knob-grid';
+    mountParamKnob(kGrid1, pWtPos, { label: 'WT POS', size: 44, color: '#75c240' });
+    mountParamKnob(kGrid1, pDet, { label: 'DETUNE', size: 40, color: '#75c240' });
+    mountParamKnob(kGrid1, pBlend, { label: 'BLEND', size: 40, color: '#75c240' });
+    mountParamKnob(kGrid1, pSpread, { label: 'SPREAD', size: 40, color: '#75c240' });
+    mountParamKnob(kGrid1, pPhase, { label: 'PHASE', size: 38, color: '#75c240' });
+    mountParamKnob(kGrid1, pRand, { label: 'RAND', size: 38, color: '#75c240' });
+    chassis.appendChild(kGrid1);
+
+    // Dual Serial Warp Row + Pan + Level
+    const warpRow = document.createElement('div');
+    warpRow.className = 's2-warp-row';
+
+    const w1Box = document.createElement('div');
+    w1Box.className = 's2-warp-slot';
+    w1Box.appendChild(makeSelect(pW1Mode, WARP_MODE_NAMES, 's2-warp-sel'));
+    mountParamKnob(w1Box, pW1Amt, { label: 'WARP 1', size: 38, color: '#c8dd40' });
+
+    const w2Box = document.createElement('div');
+    w2Box.className = 's2-warp-slot';
+    w2Box.appendChild(makeSelect(pW2Mode, WARP_MODE_NAMES, 's2-warp-sel'));
+    mountParamKnob(w2Box, pW2Amt, { label: 'WARP 2', size: 38, color: '#c8dd40' });
+
+    const outBox = document.createElement('div');
+    outBox.className = 's2-warp-slot s2-out-slot';
+    mountParamKnob(outBox, pPan, { label: 'PAN', size: 38, color: '#2ba6e1' });
+    mountParamKnob(outBox, pLvl, { label: 'LEVEL', size: 44, color: '#75c240' });
+
+    warpRow.appendChild(w1Box);
+    warpRow.appendChild(w2Box);
+    warpRow.appendChild(outBox);
+    chassis.appendChild(warpRow);
+
+    card.appendChild(chassis);
+    upperRow.appendChild(card);
+    drawOscDisplay();
+  }
+
+  // --- NOISE OSCILLATOR PANEL ---
+  const noiseCard = document.createElement('section');
+  noiseCard.className = 's2-panel s2-noise-panel';
+  noiseCard.dataset.section = 'sub';
+
+  const noiseHead = document.createElement('div');
+  noiseHead.className = 's2-panel-head';
+  noiseHead.appendChild(makeLedButton(PARAM_ID.NOISE_ENABLED, 'Enable Noise'));
+  const noiseTitle = document.createElement('span');
+  noiseTitle.className = 's2-panel-title';
+  noiseTitle.textContent = 'NOISE';
+  noiseHead.appendChild(noiseTitle);
+  noiseHead.appendChild(makeToggle(PARAM_ID.NOISE_ONE_SHOT, '1-SHOT', 'is-green'));
+  noiseCard.appendChild(noiseHead);
+
+  const noiseBody = document.createElement('div');
+  noiseBody.className = 's2-noise-body';
+  noiseBody.appendChild(makeSelect(PARAM_ID.NOISE_TYPE, NOISE_TYPE_NAMES, 's2-full-sel'));
+  noiseBody.appendChild(makeSelect(PARAM_ID.NOISE_ROUTE, OSC_ROUTE_NAMES, 's2-full-sel'));
+  const noiseKnobs = document.createElement('div');
+  noiseKnobs.className = 's2-knob-row';
+  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_PITCH, { label: 'PITCH', size: 42, color: '#75c240' });
+  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: '#75c240' });
+  noiseBody.appendChild(noiseKnobs);
+  noiseCard.appendChild(noiseBody);
+  upperRow.appendChild(noiseCard);
+
+  // --- DUAL FILTER 1 & 2 PANEL ---
+  const filterCard = document.createElement('section');
+  filterCard.className = 's2-panel s2-filter-panel';
+  filterCard.dataset.section = 'filters';
+
+  let activeFilterIdx = 0; // 0 = Filter 1, 1 = Filter 2
+
+  const fltHead = document.createElement('div');
+  fltHead.className = 's2-panel-head';
+  const f1TabBtn = document.createElement('button');
+  f1TabBtn.type = 'button';
+  f1TabBtn.className = 's2-flt-tab is-active';
+  f1TabBtn.textContent = 'FILTER 1';
+  const f2TabBtn = document.createElement('button');
+  f2TabBtn.type = 'button';
+  f2TabBtn.className = 's2-flt-tab';
+  f2TabBtn.textContent = 'FILTER 2';
+
+  fltHead.appendChild(makeLedButton(PARAM_ID.FILTER1_ENABLED, 'Enable Filter 1'));
+  fltHead.appendChild(f1TabBtn);
+  fltHead.appendChild(makeLedButton(PARAM_ID.FILTER2_ENABLED, 'Enable Filter 2'));
+  fltHead.appendChild(f2TabBtn);
+  fltHead.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'F1→F2', 'is-cyan'));
+  filterCard.appendChild(fltHead);
+
+  // Interactive XY Cutoff/Res Graph
+  const fltCanvas = document.createElement('canvas');
+  fltCanvas.width = 260;
+  fltCanvas.height = 104;
+  fltCanvas.className = 's2-flt-canvas';
+  fltCanvas.style.touchAction = 'none';
+  filterCard.appendChild(fltCanvas);
+
+  const fltPanes = [];
+  for (let f = 0; f < 2; f++) {
+    const base = 180 + f * 10;
+    const pane = document.createElement('div');
+    pane.className = 's2-flt-pane' + (f === 0 ? ' is-active' : '');
+    pane.appendChild(makeSelect(base + 1, FILTER_TYPE_NAMES, 's2-full-sel'));
+
+    const fltKnobs = document.createElement('div');
+    fltKnobs.className = 's2-knob-grid';
+    mountParamKnob(fltKnobs, base + 2, { label: 'CUTOFF', size: 46, color: '#2ba6e1' });
+    mountParamKnob(fltKnobs, base + 3, { label: 'RES', size: 42, color: '#2ba6e1' });
+    mountParamKnob(fltKnobs, base + 4, { label: 'DRIVE', size: 40, color: '#2ba6e1' });
+    mountParamKnob(fltKnobs, base + 5, { label: 'FAT', size: 40, color: '#2ba6e1' });
+    mountParamKnob(fltKnobs, base + 6, { label: 'MIX', size: 40, color: '#2ba6e1' });
+    mountParamKnob(fltKnobs, base + 7, { label: 'KEYTRK', size: 40, color: '#2ba6e1' });
+    pane.appendChild(fltKnobs);
+    filterCard.appendChild(pane);
+    fltPanes.push(pane);
+  }
+
+  const drawFilterCanvas = () => {
+    const ctx = fltCanvas.getContext('2d');
+    if (!ctx) return;
+    const w = fltCanvas.width;
+    const h = fltCanvas.height;
+    ctx.fillStyle = '#1b2229';
+    ctx.fillRect(0, 0, w, h);
+
+    // Grid
+    ctx.strokeStyle = 'rgba(139, 202, 243, 0.12)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
+    for (let x = 0.2; x < 1; x += 0.2) {
+      ctx.moveTo(w * x, 0);
+      ctx.lineTo(w * x, h);
+    }
+    ctx.stroke();
+
+    const base = 180 + activeFilterIdx * 10;
+    const enabled = engine.getParam(base + 0) >= 0.5;
+    const kind = Math.round(engine.getParam(base + 1));
+    const cutoff = engine.getParam(base + 2);
+    const res = engine.getParam(base + 3);
+    const mix = engine.getParam(base + 6);
+    const cxNorm = freqToNorm(cutoff);
+
+    ctx.beginPath();
+    for (let i = 0; i < w; i++) {
+      const t = i / (w - 1);
+      const hz = normToFreq(t);
+      const ratio = hz / Math.max(20, cutoff);
+      let respDb = 0;
+
+      if (kind <= 3) {
+        // LP 12 / 24
+        const order = kind === 1 || kind === 3 ? 4 : 2;
+        const lp = 1 / Math.sqrt(1 + Math.pow(ratio, order * 2));
+        const peak = res * 18 * Math.exp(-Math.pow((t - cxNorm) * 18, 2));
+        respDb = 20 * Math.log10(Math.max(0.01, lp)) + peak;
+      } else if (kind === 4) {
+        // HP 12
+        const hp = (ratio * ratio) / Math.sqrt(1 + Math.pow(ratio, 4));
+        const peak = res * 16 * Math.exp(-Math.pow((t - cxNorm) * 18, 2));
+        respDb = 20 * Math.log10(Math.max(0.01, hp)) + peak;
+      } else if (kind === 5) {
+        // BP 12
+        const dist = Math.abs(t - cxNorm) * (5 + res * 14);
+        respDb = -18 * Math.min(1.6, dist * dist) + res * 8;
+      } else if (kind === 6) {
+        // Notch
+        const dist = Math.abs(t - cxNorm) * (10 + res * 16);
+        respDb = -24 * Math.exp(-dist * dist);
+      } else if (kind === 7) {
+        // Peak
+        const dist = (t - cxNorm) * (7 + res * 12);
+        respDb = (6 + res * 14) * Math.exp(-dist * dist);
+      } else if (kind === 8 || kind === 9) {
+        // Comb +/-
+        const combs = Math.cos(ratio * Math.PI * (kind === 8 ? 2 : 1.5));
+        respDb = combs * (4 + res * 12);
+      } else if (kind === 10) {
+        // Phaser
+        respDb = -14 * Math.pow(Math.sin(t * 14 + cxNorm * 6), 4) * (0.4 + res);
+      } else {
+        // Formant
+        const f1 = Math.exp(-Math.pow((t - cxNorm) * 14, 2));
+        const f2 = Math.exp(-Math.pow((t - Math.min(0.95, cxNorm + 0.18)) * 16, 2));
+        respDb = -8 + (12 + res * 10) * (f1 + 0.7 * f2);
+      }
+
+      respDb *= mix;
+      const y = h * 0.5 - (Math.max(-24, Math.min(20, respDb)) / 24) * (h * 0.4);
+      if (i === 0) ctx.moveTo(i, y);
+      else ctx.lineTo(i, y);
+    }
+
+    ctx.strokeStyle = enabled ? '#2ba6e1' : 'rgba(138, 155, 168, 0.4)';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Fill under curve
+    ctx.lineTo(w, h);
+    ctx.lineTo(0, h);
+    ctx.closePath();
+    ctx.fillStyle = enabled ? 'rgba(43, 166, 225, 0.16)' : 'rgba(138, 155, 168, 0.06)';
+    ctx.fill();
+
+    // Draggable XY handle
+    const hx = cxNorm * w;
+    const hy = h - (res / 0.98) * (h - 16) - 8;
+    ctx.beginPath();
+    ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#eefdff';
+    ctx.fill();
+    ctx.strokeStyle = '#2ba6e1';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  };
+
+  const setActiveFilter = (idx) => {
+    activeFilterIdx = idx;
+    f1TabBtn.classList.toggle('is-active', idx === 0);
+    f2TabBtn.classList.toggle('is-active', idx === 1);
+    fltPanes[0].classList.toggle('is-active', idx === 0);
+    fltPanes[1].classList.toggle('is-active', idx === 1);
+    drawFilterCanvas();
+  };
+  f1TabBtn.addEventListener('click', () => setActiveFilter(0));
+  f2TabBtn.addEventListener('click', () => setActiveFilter(1));
+
+  // Filter XY Pointer Drag
+  let fltDrag = false;
+  const updateFilterFromPointer = (e) => {
+    const rect = fltCanvas.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1)));
+    const ny = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / (rect.height || 1)));
+    const base = 180 + activeFilterIdx * 10;
+    engine.setParam(base + 2, normToFreq(nx), false);
+    engine.setParam(base + 3, ny * 0.98, false);
+  };
+  fltCanvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    fltDrag = true;
+    engine.pushUndo();
+    try {
+      fltCanvas.setPointerCapture(e.pointerId);
+    } catch (_) {}
+    updateFilterFromPointer(e);
+  });
+  fltCanvas.addEventListener('pointermove', (e) => {
+    if (fltDrag) updateFilterFromPointer(e);
+  });
+  const endFltDrag = (e) => {
+    if (!fltDrag) return;
+    fltDrag = false;
+    try {
+      fltCanvas.releasePointerCapture(e.pointerId);
+    } catch (_) {}
+  };
+  fltCanvas.addEventListener('pointerup', endFltDrag);
+  fltCanvas.addEventListener('pointercancel', endFltDrag);
+
+  for (let i = 0; i <= 7; i++) {
+    registerSync(180 + i, drawFilterCanvas);
+    registerSync(190 + i, drawFilterCanvas);
+  }
+  upperRow.appendChild(filterCard);
+  drawFilterCanvas();
+
+  // ==========================================================
+  // ROW 2: MODULATION ENGINE (MACROS 1-4 + ENV 1-3 + LFO 1-4)
+  // ==========================================================
+  const modRow = document.createElement('div');
+  modRow.className = 'synth-mod-row';
+  root.appendChild(modRow);
+
+  // --- MACROS 1-4 ---
+  const macroCard = document.createElement('section');
+  macroCard.className = 's2-panel s2-macro-panel';
+  macroCard.dataset.section = 'mod';
+  const macroHead = document.createElement('div');
+  macroHead.className = 's2-panel-head';
+  macroHead.innerHTML = '<span class="s2-panel-title">MACROS 1–4</span>';
+  macroCard.appendChild(macroHead);
+
+  const macroGrid = document.createElement('div');
+  macroGrid.className = 's2-macro-grid';
+  for (let m = 0; m < 4; m++) {
+    mountParamKnob(macroGrid, PARAM_ID.MACRO_1 + m, {
+      label: `M${m + 1}`,
+      size: 48,
+      color: '#2ba6e1',
+    });
+  }
+  macroCard.appendChild(macroGrid);
+  modRow.appendChild(macroCard);
+
+  // --- ENVELOPES 1-3 ---
+  const envCard = document.createElement('section');
+  envCard.className = 's2-panel s2-env-panel';
+  envCard.dataset.section = 'mod';
+  let activeEnvIdx = 0;
+
+  const envHead = document.createElement('div');
+  envHead.className = 's2-panel-head';
+  const envTabs = [];
+  for (let e = 0; e < 3; e++) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 's2-flt-tab' + (e === 0 ? ' is-active' : '');
+    b.textContent = `ENV ${e + 1}`;
+    b.addEventListener('click', () => {
+      activeEnvIdx = e;
+      envTabs.forEach((tb, idx) => tb.classList.toggle('is-active', idx === e));
+      envPanes.forEach((p, idx) => p.classList.toggle('is-active', idx === e));
+      drawEnvCanvas();
+    });
+    envHead.appendChild(b);
+    envTabs.push(b);
+  }
+  envCard.appendChild(envHead);
+
+  const envCanvas = document.createElement('canvas');
+  envCanvas.width = 280;
+  envCanvas.height = 104;
+  envCanvas.className = 's2-env-canvas';
+  envCanvas.style.touchAction = 'none';
+  envCard.appendChild(envCanvas);
+
+  const envPanes = [];
+  for (let e = 0; e < 3; e++) {
+    const pane = document.createElement('div');
+    pane.className = 's2-env-pane' + (e === 0 ? ' is-active' : '');
+    const row = document.createElement('div');
+    row.className = 's2-knob-row';
+    mountParamKnob(row, envParam(e, 0), { label: 'ATK', size: 42, color: '#2ba6e1' });
+    mountParamKnob(row, envParam(e, 1), { label: 'HOLD', size: 42, color: '#2ba6e1' });
+    mountParamKnob(row, envParam(e, 2), { label: 'DEC', size: 42, color: '#2ba6e1' });
+    mountParamKnob(row, envParam(e, 3), { label: 'SUS', size: 42, color: '#2ba6e1' });
+    mountParamKnob(row, envParam(e, 4), { label: 'REL', size: 42, color: '#2ba6e1' });
+    pane.appendChild(row);
+    envCard.appendChild(pane);
+    envPanes.push(pane);
+  }
+
+  let lastEnvTelemetry = null;
+  const drawEnvCanvas = (telemetry) => {
+    if (telemetry) lastEnvTelemetry = telemetry;
+    const ctx = envCanvas.getContext('2d');
+    if (!ctx) return;
+    const w = envCanvas.width;
+    const h = envCanvas.height;
+    ctx.fillStyle = '#1b2229';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = 'rgba(139, 202, 243, 0.1)';
+    ctx.lineWidth = 1;
+    for (let x = 0.25; x < 1; x += 0.25) {
+      ctx.beginPath();
+      ctx.moveTo(w * x, 0);
+      ctx.lineTo(w * x, h);
+      ctx.stroke();
+    }
+
+    const atk = engine.getParam(envParam(activeEnvIdx, 0));
+    const hold = engine.getParam(envParam(activeEnvIdx, 1));
+    const dec = engine.getParam(envParam(activeEnvIdx, 2));
+    const sus = engine.getParam(envParam(activeEnvIdx, 3));
+    const rel = engine.getParam(envParam(activeEnvIdx, 4));
+
+    const normTime = (ms, maxMs) => Math.sqrt(Math.max(0, ms) / maxMs);
+    const segA = 0.04 + normTime(atk, 5000) * 0.25;
+    const segH = normTime(hold, 2000) * 0.14;
+    const segD = 0.06 + normTime(dec, 8000) * 0.28;
+    const segR = 0.06 + normTime(rel, 8000) * 0.27;
+    const total = Math.max(1, segA + segH + segD + 0.15 + segR);
+
+    const x0 = 8;
+    const yBot = h - 10;
+    const yTop = 12;
+    const span = w - 16;
+
+    const xA = x0 + (segA / total) * span;
+    const xH = xA + (segH / total) * span;
+    const xD = xH + (segD / total) * span;
+    const xS = xD + (0.15 / total) * span;
+    const xR = xS + (segR / total) * span;
+    const ySus = yBot - sus * (yBot - yTop);
+
+    ctx.beginPath();
+    ctx.moveTo(x0, yBot);
+    ctx.lineTo(xA, yTop);
+    ctx.lineTo(xH, yTop);
+    ctx.quadraticCurveTo((xH + xD) * 0.5, (yTop + ySus) * 0.5 + 8, xD, ySus);
+    ctx.lineTo(xS, ySus);
+    ctx.quadraticCurveTo((xS + xR) * 0.5, (ySus + yBot) * 0.5 + 8, xR, yBot);
+    ctx.strokeStyle = '#2ba6e1';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    ctx.lineTo(x0, yBot);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(43, 166, 225, 0.18)';
+    ctx.fill();
+
+    // Breakpoint nodes
+    const pts = [
+      [xA, yTop],
+      [xH, yTop],
+      [xD, ySus],
+      [xR, yBot],
+    ];
+    ctx.fillStyle = '#eefdff';
+    for (let i = 0; i < pts.length; i++) {
+      ctx.beginPath();
+      ctx.arc(pts[i][0], pts[i][1], 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Live envelope level indicator from telemetry[797..800]
+    if (lastEnvTelemetry && lastEnvTelemetry.length >= 800) {
+      const lv = Math.max(0, Math.min(1, lastEnvTelemetry[797 + activeEnvIdx]));
+      if (lv > 0.005) {
+        const barH = lv * (yBot - yTop);
+        ctx.fillStyle = 'rgba(139, 202, 243, 0.75)';
+        ctx.fillRect(w - 6, yBot - barH, 4, barH);
+      }
+    }
+  };
+
+  for (let e = 0; e < 3; e++) {
+    for (let k = 0; k < 5; k++) {
+      registerSync(envParam(e, k), () => drawEnvCanvas());
+    }
+  }
+  modRow.appendChild(envCard);
+  drawEnvCanvas();
+
+  // --- LFO 1-4 PANEL ---
+  const lfoCard = document.createElement('section');
+  lfoCard.className = 's2-panel s2-lfo-panel';
+  lfoCard.dataset.section = 'mod';
+  let activeLfoIdx = 0;
+  const lfoTrails = [[], [], [], []];
+
+  const lfoHead = document.createElement('div');
+  lfoHead.className = 's2-panel-head';
+  const lfoTabs = [];
+  for (let l = 0; l < 4; l++) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 's2-flt-tab' + (l === 0 ? ' is-active' : '');
+    b.textContent = `LFO ${l + 1}`;
+    b.addEventListener('click', () => {
+      activeLfoIdx = l;
+      lfoTabs.forEach((tb, idx) => tb.classList.toggle('is-active', idx === l));
+      lfoPanes.forEach((p, idx) => p.classList.toggle('is-active', idx === l));
+      drawLfoCanvas();
+    });
+    lfoHead.appendChild(b);
+    lfoTabs.push(b);
+  }
+  lfoCard.appendChild(lfoHead);
+
+  const lfoCanvas = document.createElement('canvas');
+  lfoCanvas.width = 280;
+  lfoCanvas.height = 104;
+  lfoCanvas.className = 's2-lfo-canvas';
+  lfoCard.appendChild(lfoCanvas);
+
+  const lfoPanes = [];
+  for (let l = 0; l < 4; l++) {
+    const pane = document.createElement('div');
+    pane.className = 's2-lfo-pane' + (l === 0 ? ' is-active' : '');
+
+    const topSelRow = document.createElement('div');
+    topSelRow.className = 's2-lfo-sel-row';
+    topSelRow.appendChild(makeSelect(lfoParam(l, 0), LFO_MODE_NAMES, 's2-lfo-sel'));
+    topSelRow.appendChild(makeSelect(lfoParam(l, 1), LFO_SHAPE_NAMES, 's2-lfo-sel'));
+    topSelRow.appendChild(makeSelect(lfoParam(l, 2), LFO_TRIG_NAMES, 's2-lfo-sel'));
+    pane.appendChild(topSelRow);
+
+    const rateRow = document.createElement('div');
+    rateRow.className = 's2-lfo-rate-row';
+    rateRow.appendChild(makeToggle(lfoParam(l, 4), 'BPM', 'is-cyan'));
+    rateRow.appendChild(makeSelect(lfoParam(l, 5), LFO_SYNC_DIV_NAMES, 's2-lfo-sel'));
+    mountParamKnob(rateRow, lfoParam(l, 3), { label: 'RATE', size: 38, color: '#2ba6e1' });
+    mountParamKnob(rateRow, lfoParam(l, 6), { label: 'SMOOTH', size: 38, color: '#2ba6e1' });
+    mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', size: 38, color: '#2ba6e1' });
+    pane.appendChild(rateRow);
+
+    lfoCard.appendChild(pane);
+    lfoPanes.push(pane);
+  }
+
+  function evalShapeJS(shape, p) {
+    if (shape === 0) return 1.0 - Math.abs(2.0 * p - 1.0);
+    if (shape === 1) return 0.5 - 0.5 * Math.cos(Math.PI * 2 * p);
+    if (shape === 2) return Math.pow(1.0 - p, 2.2);
+    if (shape === 3) return Math.pow(p, 1.8);
+    if (shape === 4) return Math.pow(Math.abs(Math.sin(Math.PI * 2 * p)), 0.75);
+    if (shape === 5) return ((Math.floor(p * 8.0) / 7.0) * 0.85 + 0.15) * (1.0 - ((p * 8.0) % 1) * 0.4);
+    if (shape === 6) return p < 0.25 ? p * 4.0 : Math.pow(1.0 - (p - 0.25) / 0.75, 1.6);
+    return p < 0.5 ? 1.0 : 0.0;
+  }
+
+  let lastLfoTelemetry = null;
+  const drawLfoCanvas = (telemetry) => {
+    if (telemetry) {
+      lastLfoTelemetry = telemetry;
+      for (let l = 0; l < 4; l++) {
+        const lx = telemetry[789 + l];
+        const ly = telemetry[793 + l];
+        if (Number.isFinite(lx) && Number.isFinite(ly)) {
+          const trail = lfoTrails[l];
+          trail.push([lx, ly]);
+          if (trail.length > 72) trail.shift();
+        }
+      }
+    }
+    const ctx = lfoCanvas.getContext('2d');
+    if (!ctx) return;
+    const w = lfoCanvas.width;
+    const h = lfoCanvas.height;
+    ctx.fillStyle = '#1b2229';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = 'rgba(139, 202, 243, 0.1)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
+    ctx.moveTo(w * 0.5, 0);
+    ctx.lineTo(w * 0.5, h);
+    ctx.stroke();
+
+    const mode = Math.round(engine.getParam(lfoParam(activeLfoIdx, 0)));
+    const shape = Math.round(engine.getParam(lfoParam(activeLfoIdx, 1)));
+    const phaseOff = engine.getParam(lfoParam(activeLfoIdx, 7));
+
+    if (mode === 0) {
+      // Normal 8 shapes
+      ctx.beginPath();
+      for (let i = 0; i < w - 16; i++) {
+        const p = (i / (w - 17) + phaseOff) % 1;
+        const v = evalShapeJS(shape, p);
+        const x = 8 + i;
+        const y = h - 10 - v * (h - 20);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#2ba6e1';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    } else if (mode === 4) {
+      // Path 2D Lissajous curve
+      ctx.beginPath();
+      for (let i = 0; i <= 120; i++) {
+        const a = Math.PI * 2 * (i / 120);
+        const px = 0.5 + 0.45 * Math.sin(a);
+        const py = 0.5 + 0.45 * Math.cos(2 * a + 0.5);
+        const x = 12 + px * (w - 24);
+        const y = h - 10 - py * (h - 20);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = 'rgba(43, 166, 225, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (mode === 3) {
+      // Sample & Hold stepped blocks
+      const steps = [0.75, 0.25, 0.9, 0.45, 0.15, 0.65, 0.85, 0.35];
+      const sw = (w - 16) / steps.length;
+      ctx.beginPath();
+      for (let s = 0; s < steps.length; s++) {
+        const x0 = 8 + s * sw;
+        const x1 = x0 + sw;
+        const y = h - 10 - steps[s] * (h - 20);
+        if (s === 0) ctx.moveTo(x0, y);
+        else ctx.lineTo(x0, y);
+        ctx.lineTo(x1, y);
+      }
+      ctx.strokeStyle = '#2ba6e1';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // Live Chaos / Path XY trail & dot from telemetry[789..797]
+    const trail = lfoTrails[activeLfoIdx];
+    if ((mode === 1 || mode === 2 || mode === 4) && trail.length > 1) {
+      ctx.beginPath();
+      for (let i = 0; i < trail.length; i++) {
+        const tx = 12 + Math.max(0, Math.min(1, trail[i][0])) * (w - 24);
+        const ty = h - 10 - Math.max(0, Math.min(1, trail[i][1])) * (h - 20);
+        if (i === 0) ctx.moveTo(tx, ty);
+        else ctx.lineTo(tx, ty);
+      }
+      ctx.strokeStyle = '#8bcaf3';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+
+    if (lastLfoTelemetry && lastLfoTelemetry.length >= 797) {
+      const lx = Math.max(0, Math.min(1, lastLfoTelemetry[789 + activeLfoIdx]));
+      const ly = Math.max(0, Math.min(1, lastLfoTelemetry[793 + activeLfoIdx]));
+      const dx = 12 + lx * (w - 24);
+      const dy = h - 10 - ly * (h - 20);
+      ctx.beginPath();
+      ctx.arc(dx, dy, 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#eefdff';
+      ctx.fill();
+      ctx.strokeStyle = '#2ba6e1';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+  };
+
+  for (let l = 0; l < 4; l++) {
+    for (let k = 0; k < 8; k++) {
+      registerSync(lfoParam(l, k), () => drawLfoCanvas());
+    }
+  }
+  modRow.appendChild(lfoCard);
+  drawLfoCanvas();
+
+  // ==========================================================
+  // ROW 3: FX RACK + LIVE OSCILLOSCOPE + 12-SLOT MOD MATRIX
+  // ==========================================================
+  const lowerRow = document.createElement('div');
+  lowerRow.className = 'synth-lower-row';
+  root.appendChild(lowerRow);
+
+  // --- FX RACK + SCOPE ---
+  const fxCard = document.createElement('section');
+  fxCard.className = 's2-panel s2-fx-panel';
+  fxCard.dataset.section = 'fx';
+
+  const fxHead = document.createElement('div');
+  fxHead.className = 's2-panel-head';
+  fxHead.innerHTML = '<span class="s2-panel-title">BASS FX RACK &amp; OSCILLOSCOPE</span>';
+  const scopeCanvas = document.createElement('canvas');
+  scopeCanvas.width = 220;
+  scopeCanvas.height = 42;
+  scopeCanvas.className = 's2-scope-canvas';
+  fxHead.appendChild(scopeCanvas);
+  fxCard.appendChild(fxHead);
+
+  const fxGrid = document.createElement('div');
+  fxGrid.className = 's2-fx-grid';
+
+  // Module 1: Distortion
+  const distBox = document.createElement('div');
+  distBox.className = 's2-fx-mod';
+  const distHead = document.createElement('div');
+  distHead.className = 's2-fx-mod-head';
+  distHead.appendChild(makeLedButton(PARAM_ID.FX_DIST_EN, 'Enable Distortion'));
+  distHead.insertAdjacentHTML('beforeend', '<span>DISTORTION</span>');
+  distHead.appendChild(makeSelect(PARAM_ID.FX_DIST_TYPE, DIST_TYPE_NAMES, 's2-fx-sel'));
+  distBox.appendChild(distHead);
+  const distKnobs = document.createElement('div');
+  distKnobs.className = 's2-knob-row';
+  mountParamKnob(distKnobs, PARAM_ID.FX_DIST_DRIVE, { label: 'DRIVE', size: 40, color: '#eab308' });
+  mountParamKnob(distKnobs, PARAM_ID.FX_DIST_MIX, { label: 'MIX', size: 40, color: '#eab308' });
+  mountParamKnob(distKnobs, PARAM_ID.FX_DIST_SPLIT_HZ, { label: 'SPLIT', size: 40, color: '#2ba6e1' });
+  distBox.appendChild(distKnobs);
+  fxGrid.appendChild(distBox);
+
+  // Module 2: Hyper / Dimension
+  const hypBox = document.createElement('div');
+  hypBox.className = 's2-fx-mod';
+  const hypHead = document.createElement('div');
+  hypHead.className = 's2-fx-mod-head';
+  hypHead.appendChild(makeLedButton(PARAM_ID.FX_HYPER_EN, 'Enable Hyper/Dim'));
+  hypHead.insertAdjacentHTML('beforeend', '<span>HYPER / DIM</span>');
+  hypBox.appendChild(hypHead);
+  const hypKnobs = document.createElement('div');
+  hypKnobs.className = 's2-knob-row';
+  mountParamKnob(hypKnobs, PARAM_ID.FX_HYPER_MIX, { label: 'HYP MIX', size: 38, color: '#2ba6e1' });
+  mountParamKnob(hypKnobs, PARAM_ID.FX_HYPER_DETUNE, { label: 'DETUNE', size: 38, color: '#2ba6e1' });
+  mountParamKnob(hypKnobs, PARAM_ID.FX_DIM_SIZE, { label: 'DIM SZ', size: 38, color: '#2ba6e1' });
+  mountParamKnob(hypKnobs, PARAM_ID.FX_DIM_MIX, { label: 'DIM MIX', size: 38, color: '#2ba6e1' });
+  hypBox.appendChild(hypKnobs);
+  fxGrid.appendChild(hypBox);
+
+  // Module 3: 3-Band OTT
+  const ottBox = document.createElement('div');
+  ottBox.className = 's2-fx-mod';
+  const ottHead = document.createElement('div');
+  ottHead.className = 's2-fx-mod-head';
+  ottHead.appendChild(makeLedButton(PARAM_ID.FX_OTT_EN, 'Enable OTT Compressor'));
+  ottHead.insertAdjacentHTML('beforeend', '<span>3-BAND OTT</span>');
+  ottBox.appendChild(ottHead);
+  const ottKnobs = document.createElement('div');
+  ottKnobs.className = 's2-knob-row';
+  mountParamKnob(ottKnobs, PARAM_ID.FX_OTT_DEPTH, { label: 'DEPTH', size: 40, color: '#75c240' });
+  mountParamKnob(ottKnobs, PARAM_ID.FX_OTT_TIME, { label: 'TIME', size: 40, color: '#75c240' });
+  mountParamKnob(ottKnobs, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', size: 40, color: '#2ba6e1' });
+  ottBox.appendChild(ottKnobs);
+  fxGrid.appendChild(ottBox);
+
+  // Module 4: Ping-Pong Delay
+  const delBox = document.createElement('div');
+  delBox.className = 's2-fx-mod';
+  const delHead = document.createElement('div');
+  delHead.className = 's2-fx-mod-head';
+  delHead.appendChild(makeLedButton(PARAM_ID.FX_DELAY_EN, 'Enable Delay'));
+  delHead.insertAdjacentHTML('beforeend', '<span>PING-PONG DELAY</span>');
+  delBox.appendChild(delHead);
+  const delKnobs = document.createElement('div');
+  delKnobs.className = 's2-knob-row';
+  mountParamKnob(delKnobs, PARAM_ID.FX_DELAY_MS, { label: 'TIME', size: 40, color: '#b25efc' });
+  mountParamKnob(delKnobs, PARAM_ID.FX_DELAY_FB, { label: 'FDBK', size: 40, color: '#b25efc' });
+  mountParamKnob(delKnobs, PARAM_ID.FX_DELAY_MIX, { label: 'MIX', size: 40, color: '#b25efc' });
+  delBox.appendChild(delKnobs);
+  fxGrid.appendChild(delBox);
+
+  fxCard.appendChild(fxGrid);
+  lowerRow.appendChild(fxCard);
+
+  const drawScope = (telemetry) => {
+    const ctx = scopeCanvas.getContext('2d');
+    if (!ctx) return;
+    const w = scopeCanvas.width;
+    const h = scopeCanvas.height;
+    ctx.fillStyle = '#141a1e';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(117, 194, 64, 0.15)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h * 0.5);
+    ctx.lineTo(w, h * 0.5);
+    ctx.stroke();
+
+    if (!telemetry || telemetry.length < 768) return;
+    ctx.beginPath();
+    for (let i = 0; i < 128; i++) {
+      const s = Math.max(-1, Math.min(1, telemetry[640 + i]));
+      const x = (i / 127) * w;
+      const y = h * 0.5 - s * (h * 0.44);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = '#75c240';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+  };
+  drawScope(null);
+
+  // --- 12-SLOT MODULATION MATRIX ---
+  const mtxCard = document.createElement('section');
+  mtxCard.className = 's2-panel s2-matrix-panel';
+  mtxCard.dataset.section = 'fx';
+
+  const mtxHead = document.createElement('div');
+  mtxHead.className = 's2-panel-head';
+  mtxHead.innerHTML = '<span class="s2-panel-title">MOD MATRIX (12 SLOTS · SYNTH → EQ)</span>';
+  mtxCard.appendChild(mtxHead);
+
+  const mtxTable = document.createElement('div');
+  mtxTable.className = 's2-matrix-list';
+
+  for (let slot = 0; slot < 12; slot++) {
+    const row = document.createElement('div');
+    row.className = 's2-matrix-row';
+
+    const idxLbl = document.createElement('span');
+    idxLbl.className = 's2-matrix-idx';
+    idxLbl.textContent = String(slot + 1).padStart(2, '0');
+
+    const pSrc = matrixParam(slot, 0);
+    const pDst = matrixParam(slot, 1);
+    const pAmt = matrixParam(slot, 2);
+    const pBip = matrixParam(slot, 3);
+
+    const srcSel = makeSelect(pSrc, MOD_SOURCE_NAMES, 's2-mtx-sel');
+    const dstSel = makeSelect(pDst, MOD_DEST_NAMES, 's2-mtx-sel');
+
+    const amtWrap = document.createElement('div');
+    amtWrap.className = 's2-mtx-amt-wrap';
+    const amtRange = document.createElement('input');
+    amtRange.type = 'range';
+    amtRange.min = '-1';
+    amtRange.max = '1';
+    amtRange.step = '0.01';
+    amtRange.className = 's2-mtx-range';
+    const amtReadout = document.createElement('span');
+    amtReadout.className = 's2-mtx-val';
+
+    amtRange.addEventListener('input', () => {
+      engine.setParam(pAmt, Number(amtRange.value), false);
+    });
+    amtRange.addEventListener('change', () => {
+      engine.pushUndo();
+    });
+    const syncAmt = () => {
+      const v = engine.getParam(pAmt);
+      amtRange.value = String(v);
+      amtReadout.textContent = Math.round(v * 100) + '%';
+    };
+    registerSync(pAmt, syncAmt);
+    syncAmt();
+    amtWrap.appendChild(amtRange);
+    amtWrap.appendChild(amtReadout);
+
+    const bipBtn = document.createElement('button');
+    bipBtn.type = 'button';
+    bipBtn.className = 's2-toggle s2-bip-btn';
+    bipBtn.addEventListener('click', () => {
+      const cur = engine.getParam(pBip) >= 0.5 ? 1 : 0;
+      engine.setParam(pBip, cur ? 0 : 1, true);
+    });
+    const syncBip = () => {
+      const b = engine.getParam(pBip) >= 0.5;
+      bipBtn.textContent = b ? '↔' : '→';
+      bipBtn.title = b ? 'Bipolar' : 'Unipolar';
+      bipBtn.classList.toggle('is-active', b);
+    };
+    registerSync(pBip, syncBip);
+    syncBip();
+
+    row.appendChild(idxLbl);
+    row.appendChild(srcSel);
+    row.appendChild(dstSel);
+    row.appendChild(amtWrap);
+    row.appendChild(bipBtn);
+    mtxTable.appendChild(row);
+  }
+  mtxCard.appendChild(mtxTable);
+  lowerRow.appendChild(mtxCard);
+
+  // Mapping from ModDest enum index (1..11) to target Param ID for cyan knob rings
+  const DEST_TO_PARAM = {
+    1: PARAM_ID.OSC_A_WT_POS,
+    2: PARAM_ID.OSC_A_WARP1_AMT,
+    3: PARAM_ID.OSC_A_WARP2_AMT,
+    4: PARAM_ID.OSC_B_WT_POS,
+    5: PARAM_ID.OSC_B_WARP1_AMT,
+    6: PARAM_ID.OSC_C_WT_POS,
+    7: PARAM_ID.FILTER1_CUTOFF,
+    8: PARAM_ID.FILTER1_RES,
+    9: PARAM_ID.FILTER2_CUTOFF,
+    10: PARAM_ID.FILTER2_RES,
+    11: PARAM_ID.FX_DIST_DRIVE,
+  };
+
+  function updateKnobModRings(telemetry) {
+    const accumDepth = {};
+    const accumLive = {};
+
+    for (let slot = 0; slot < 12; slot++) {
+      const src = Math.round(engine.getParam(matrixParam(slot, 0)));
+      const dst = Math.round(engine.getParam(matrixParam(slot, 1)));
+      const amt = engine.getParam(matrixParam(slot, 2));
+      const bip = engine.getParam(matrixParam(slot, 3)) >= 0.5;
+      const targetId = DEST_TO_PARAM[dst];
+      if (!src || !targetId || Math.abs(amt) < 0.002) continue;
+
+      accumDepth[targetId] = (accumDepth[targetId] || 0) + amt;
+
+      let srcVal = 0;
+      if (src >= 1 && src <= 3 && telemetry && telemetry.length >= 800) {
+        srcVal = telemetry[797 + (src - 1)];
+      } else if (src >= 4 && src <= 7 && telemetry && telemetry.length >= 797) {
+        srcVal = telemetry[793 + (src - 4)];
+      } else if (src >= 8 && src <= 11) {
+        srcVal = engine.getParam(PARAM_ID.MACRO_1 + (src - 8));
+      } else if (src === 12) {
+        srcVal = 0.85;
+      }
+      const modSignal = bip ? srcVal * 2 - 1 : srcVal;
+      accumLive[targetId] = (accumLive[targetId] || 0) + modSignal * amt;
+    }
+
+    knobRegistry.forEach((knob, pid) => {
+      const depth = accumDepth[pid] || 0;
+      if (Math.abs(depth) > 0.002) {
+        const meta = PARAM_META[pid];
+        let liveAbs = null;
+        if (meta && Object.prototype.hasOwnProperty.call(accumLive, pid)) {
+          const base = engine.getParam(pid);
+          if (meta.log && meta.min > 0) {
+            const baseNorm = Math.log(base / meta.min) / Math.log(meta.max / meta.min);
+            const modNorm = Math.max(0, Math.min(1, baseNorm + accumLive[pid]));
+            liveAbs = meta.min * Math.pow(meta.max / meta.min, modNorm);
+          } else {
+            const span = meta.max - meta.min;
+            liveAbs = Math.max(meta.min, Math.min(meta.max, base + accumLive[pid] * span));
+          }
+        }
+        knob.setModulation(depth, liveAbs);
+      } else {
+        knob.setModulation(0, null);
+      }
+    });
+  }
+
+  function syncAll() {
+    paramControls.forEach((fns) => {
+      for (let i = 0; i < fns.length; i++) fns[i]();
+    });
+    for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
+    drawFilterCanvas();
+    drawEnvCanvas();
+    drawLfoCanvas();
+    updateKnobModRings(engine.getTelemetry());
+  }
+
+  function renderFrame(telemetry) {
+    const t = telemetry || engine.getTelemetry();
+    drawEnvCanvas(t);
+    drawLfoCanvas(t);
+    drawScope(t);
+    updateKnobModRings(t);
+  }
+
+  engine.on('param', (id) => {
+    const fns = paramControls.get(id);
+    if (fns) {
+      for (let i = 0; i < fns.length; i++) fns[i]();
+    }
+    if (id >= 300 && id <= 347) {
+      updateKnobModRings(engine.getTelemetry());
+    }
+  });
+  engine.on('refresh', syncAll);
+  engine.on('preset', syncAll);
+
+  syncAll();
+
+  return {
+    syncAll,
+    renderFrame,
+    setSubTab,
+  };
+}

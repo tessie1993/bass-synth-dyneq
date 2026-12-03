@@ -1,0 +1,905 @@
+//! Complete MAutoDynamicEq Clone Engine:
+//! - 7 Dynamic Parametric Bands (14 MASF filter types each + Per-Band Dynamics + Harmonics Cloning)
+//! - Dedicated Edge High-Pass (DC blocker) & Low-Pass filters (6 dB/oct to 120 dB/oct)
+//! - Global Dry/Wet, Shift (-24..+24 st), Input/Output Gain, Soft Saturation, Analog, Nonlinear Gain
+//! - Channel Modes (L+R Stereo, Left, Right, Mid, Side, M/S per-band!)
+//! - Auto-Listen (band-pass solo audition)
+//! - Automatic Gain Compensation (AGC) & Safety Limiter
+//! - 4 Dedicated EQ Modulators (LFO, Follower, Envelope, Random, Pitch Track w/ octave/semitone offset!)
+//! - Automatic Equalizer (EQUALIZE, SEPARATE, REMOVE RESONANCES)
+
+pub mod auto_eq;
+pub mod detector;
+pub mod filters;
+pub mod harmonics;
+
+use crate::dynamic_eq::auto_eq::{AutoEqAnalyzer, SPEC_BINS};
+use crate::dynamic_eq::detector::{BandDetector, BandDynamicsParams};
+use crate::dynamic_eq::filters::{
+    design_biquad, design_edge_filter, design_masf_band, BiquadCoeffs, BiquadState, EqFilterType,
+    FilterCascade, StereoCascadeState,
+};
+use crate::dynamic_eq::harmonics::{BandHarmonics, HarmonicsParams};
+use crate::math::{
+    db_to_lin, flush_denormal, ms_to_coeff, norm_to_freq, sanitize, semitones_to_ratio,
+    tube_saturate, Rng,
+};
+use std::f32::consts::TAU;
+
+pub const NUM_EQ_BANDS: usize = 7;
+pub const NUM_EQ_MODS: usize = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BandChannel {
+    Both = 0, // L+R or M+S
+    LeftOrMid = 1,
+    RightOrSide = 2,
+}
+
+impl BandChannel {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::LeftOrMid,
+            2 => Self::RightOrSide,
+            _ => Self::Both,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EqBandParams {
+    pub enabled: bool,
+    pub filter_type: EqFilterType,
+    pub freq_hz: f32,      // 20..20000
+    pub gain_db: f32,      // -24..+24
+    pub q: f32,            // 0.1..16.0
+    pub slope: usize,      // 1..5 (12..60 dB/oct)
+    pub channel: BandChannel,
+    pub dynamics: BandDynamicsParams,
+    pub harmonics: HarmonicsParams,
+}
+
+impl Default for EqBandParams {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            filter_type: EqFilterType::Peak,
+            freq_hz: 1000.0,
+            gain_db: 0.0,
+            q: 1.0,
+            slope: 1,
+            channel: BandChannel::Both,
+            dynamics: BandDynamicsParams::default(),
+            harmonics: HarmonicsParams::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EqModMode {
+    Off = 0,
+    Lfo = 1,
+    Follower = 2,
+    PitchTrack = 3,
+    Random = 4,
+}
+
+impl EqModMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Lfo,
+            2 => Self::Follower,
+            3 => Self::PitchTrack,
+            4 => Self::Random,
+            _ => Self::Off,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EqModTarget {
+    BandFreq = 0,
+    BandGain = 1,
+    BandDynGain = 2,
+    BandQ = 3,
+}
+
+impl EqModTarget {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::BandGain,
+            2 => Self::BandDynGain,
+            3 => Self::BandQ,
+            _ => Self::BandFreq,
+        }
+    }
+}
+
+/// One of MAutoDynamicEq's 4 Modulators (capable of LFO, Level Follower, Random, or Pitch Tracking!)
+#[derive(Clone, Copy, Debug)]
+pub struct EqModulatorParams {
+    pub enabled: bool,
+    pub mode: EqModMode,
+    pub target_band: usize, // 0..6
+    pub target_param: EqModTarget,
+    pub rate_hz: f32,       // LFO / Random rate
+    pub depth: f32,         // -1..+1 (or for PitchTrack, 1.0 = exact 1:1 tracking)
+    pub pitch_offset_st: f32, // -24..+36 semitones (e.g., +7 = track 5th, +12 = track octave!)
+}
+
+impl Default for EqModulatorParams {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: EqModMode::PitchTrack,
+            target_band: 0,
+            target_param: EqModTarget::BandFreq,
+            rate_hz: 1.5,
+            depth: 1.0,
+            pitch_offset_st: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DynamicEqParams {
+    pub enabled: bool,
+    pub dry_wet: f32,         // 0..1
+    pub shift_st: f32,        // -24..+24 semitones
+    pub input_gain_db: f32,   // -24..+24 dB
+    pub output_gain_db: f32,  // -24..+24 dB
+    pub soft_saturation: f32, // 0..1
+    pub analog: f32,          // 0..1
+    pub smoothness_pct: f32,  // 0..20%
+    pub nonlinear_gain: f32,  // 0..1
+    pub ms_mode: bool,        // false = L/R, true = Mid/Side
+    pub agc_enabled: bool,
+    pub safety_limiter: bool,
+    // Dedicated Edge High-Pass & Low-Pass (red vertical lines in MAutoDynamicEq!)
+    pub hp_enabled: bool,
+    pub hp_freq_hz: f32,
+    pub hp_slope_db: usize, // 6, 12, 18, 24, 36, 48, 72, 96, 120
+    pub lp_enabled: bool,
+    pub lp_freq_hz: f32,
+    pub lp_slope_db: usize,
+    // Auto-listen audition state
+    pub auto_listen_active: bool,
+    pub auto_listen_freq_hz: f32,
+    pub auto_listen_q: f32,
+
+    pub bands: [EqBandParams; NUM_EQ_BANDS],
+    pub mods: [EqModulatorParams; NUM_EQ_MODS],
+}
+
+impl Default for DynamicEqParams {
+    fn default() -> Self {
+        let mut bands = [EqBandParams::default(); NUM_EQ_BANDS];
+        // Sensible musical default band frequencies across the bass & full spectrum
+        let default_freqs = [55.0, 120.0, 260.0, 650.0, 1600.0, 4200.0, 9500.0];
+        let default_types = [
+            EqFilterType::LowShelf,
+            EqFilterType::Peak,
+            EqFilterType::Peak,
+            EqFilterType::Peak,
+            EqFilterType::Peak,
+            EqFilterType::Peak,
+            EqFilterType::HighShelf,
+        ];
+        for i in 0..NUM_EQ_BANDS {
+            bands[i].freq_hz = default_freqs[i];
+            bands[i].filter_type = default_types[i];
+            bands[i].q = if i == 0 || i == 6 { 0.7 } else { 1.2 };
+        }
+        // Enable 3 useful musical bands by default so the EQ is alive immediately
+        bands[0].enabled = true;
+        bands[0].freq_hz = 60.0;
+        bands[0].gain_db = 1.5;
+        bands[0].dynamics.dynamic_gain_db = -3.0;
+        bands[0].dynamics.threshold_db = -20.0;
+
+        bands[2].enabled = true;
+        bands[2].freq_hz = 250.0;
+        bands[2].gain_db = -1.5;
+        bands[2].dynamics.dynamic_gain_db = -4.5;
+        bands[2].dynamics.threshold_db = -24.0;
+
+        bands[4].enabled = true;
+        bands[4].freq_hz = 1800.0;
+        bands[4].gain_db = 2.0;
+        bands[4].dynamics.dynamic_gain_db = 3.5;
+        bands[4].dynamics.threshold_db = -28.0;
+
+        Self {
+            enabled: true,
+            dry_wet: 1.0,
+            shift_st: 0.0,
+            input_gain_db: 0.0,
+            output_gain_db: 0.0,
+            soft_saturation: 0.0,
+            analog: 0.0,
+            smoothness_pct: 5.0,
+            nonlinear_gain: 0.0,
+            ms_mode: false,
+            agc_enabled: false,
+            safety_limiter: true,
+            hp_enabled: true,
+            hp_freq_hz: 28.0,
+            hp_slope_db: 12,
+            lp_enabled: false,
+            lp_freq_hz: 16000.0,
+            lp_slope_db: 12,
+            auto_listen_active: false,
+            auto_listen_freq_hz: 1000.0,
+            auto_listen_q: 3.0,
+            bands,
+            mods: [EqModulatorParams::default(); NUM_EQ_MODS],
+        }
+    }
+}
+
+struct BandRuntime {
+    static_cascade: FilterCascade,
+    live_cascade_l: FilterCascade,
+    live_cascade_r: FilterCascade,
+    state: StereoCascadeState,
+    detector: BandDetector,
+    harmonics: BandHarmonics,
+    effective_dyn: BandDynamicsParams,
+    smoothed_dyn_l: f32,
+    smoothed_dyn_r: f32,
+    effective_freq: f32,
+    effective_gain: f32,
+    effective_q: f32,
+}
+
+impl BandRuntime {
+    fn new() -> Self {
+        Self {
+            static_cascade: FilterCascade::default(),
+            live_cascade_l: FilterCascade::default(),
+            live_cascade_r: FilterCascade::default(),
+            state: StereoCascadeState::default(),
+            detector: BandDetector::new(),
+            harmonics: BandHarmonics::new(),
+            effective_dyn: BandDynamicsParams::default(),
+            smoothed_dyn_l: 0.0,
+            smoothed_dyn_r: 0.0,
+            effective_freq: 1000.0,
+            effective_gain: 0.0,
+            effective_q: 1.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.state.reset();
+        self.detector.reset();
+        self.harmonics.reset();
+        self.smoothed_dyn_l = 0.0;
+        self.smoothed_dyn_r = 0.0;
+    }
+}
+
+pub struct MAutoDynamicEq {
+    sample_rate: f32,
+    pub params: DynamicEqParams,
+    bands: Vec<BandRuntime>,
+    hp_cascade: FilterCascade,
+    lp_cascade: FilterCascade,
+    hp_state: StereoCascadeState,
+    lp_state: StereoCascadeState,
+    // Auto-listen audition bandpass filter
+    listen_coeffs: BiquadCoeffs,
+    listen_l: BiquadState,
+    listen_r: BiquadState,
+    // Modulator runtime states
+    mod_phases: [f32; NUM_EQ_MODS],
+    mod_rand_vals: [f32; NUM_EQ_MODS],
+    mod_follower: f32,
+    rng: Rng,
+    // AGC RMS trackers
+    agc_in_sq: f32,
+    agc_out_sq: f32,
+    agc_gain: f32,
+    // Control sub-block counter (updates filter coefficients every 16 samples -> zero zipper + fast!)
+    ctrl_counter: usize,
+    // Analyzer & Automatic Equalizer
+    pub analyzer: AutoEqAnalyzer,
+    // Live Telemetry arrays for UI
+    pub static_curve_db: [f32; SPEC_BINS],
+    pub dynamic_curve_db: [f32; SPEC_BINS],
+    pub band_dyn_gain_db: [f32; NUM_EQ_BANDS],
+    pub band_eff_freq_hz: [f32; NUM_EQ_BANDS],
+    pub band_det_level_db: [f32; NUM_EQ_BANDS],
+    pub meter_in_l: f32,
+    pub meter_in_r: f32,
+    pub meter_out_l: f32,
+    pub meter_out_r: f32,
+    pub total_gr_db: f32,
+}
+
+impl MAutoDynamicEq {
+    pub fn new(sample_rate: f32) -> Self {
+        let mut eq = Self {
+            sample_rate: sample_rate.max(8000.0),
+            params: DynamicEqParams::default(),
+            bands: (0..NUM_EQ_BANDS).map(|_| BandRuntime::new()).collect(),
+            hp_cascade: FilterCascade::default(),
+            lp_cascade: FilterCascade::default(),
+            hp_state: StereoCascadeState::default(),
+            lp_state: StereoCascadeState::default(),
+            listen_coeffs: BiquadCoeffs::bypass(),
+            listen_l: BiquadState::default(),
+            listen_r: BiquadState::default(),
+            mod_phases: [0.0; NUM_EQ_MODS],
+            mod_rand_vals: [0.0; NUM_EQ_MODS],
+            mod_follower: 0.0,
+            rng: Rng::new(0x51A7_E021),
+            agc_in_sq: 1e-4,
+            agc_out_sq: 1e-4,
+            agc_gain: 1.0,
+            ctrl_counter: 0,
+            analyzer: AutoEqAnalyzer::new(sample_rate),
+            static_curve_db: [0.0; SPEC_BINS],
+            dynamic_curve_db: [0.0; SPEC_BINS],
+            band_dyn_gain_db: [0.0; NUM_EQ_BANDS],
+            band_eff_freq_hz: [55.0, 120.0, 260.0, 650.0, 1600.0, 4200.0, 9500.0],
+            band_det_level_db: [-96.0; NUM_EQ_BANDS],
+            meter_in_l: 0.0,
+            meter_in_r: 0.0,
+            meter_out_l: 0.0,
+            meter_out_r: 0.0,
+            total_gr_db: 0.0,
+        };
+        eq.recompute_all_filters(55.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+        eq.update_curve_telemetry();
+        eq
+    }
+
+    pub fn set_sample_rate(&mut self, sr: f32) {
+        self.sample_rate = sr.max(8000.0);
+        self.analyzer.set_sample_rate(self.sample_rate);
+    }
+
+    pub fn reset(&mut self) {
+        for b in &mut self.bands {
+            b.reset();
+        }
+        self.hp_state.reset();
+        self.lp_state.reset();
+        self.listen_l.reset();
+        self.listen_r.reset();
+        self.agc_in_sq = 1e-4;
+        self.agc_out_sq = 1e-4;
+        self.agc_gain = 1.0;
+    }
+
+    /// Apply Melda's Nonlinear Gain curve (emphasizes fine mastering tweaks near 0 dB).
+    #[inline(always)]
+    fn apply_nonlinear_gain(gain_db: f32, nl_amt: f32) -> f32 {
+        if nl_amt <= 1e-4 {
+            return gain_db;
+        }
+        let norm = (gain_db / 24.0).clamp(-1.0, 1.0);
+        let curved = norm.signum() * norm.abs().powf(1.0 + nl_amt * 1.4) * 24.0;
+        gain_db * (1.0 - nl_amt) + curved * nl_amt
+    }
+
+    /// Execute Automatic Equalizer actions:
+    /// 0 = EQUALIZE (match Target -> Source), 1 = SEPARATE (unmask), 2 = REMOVE RESONANCES!
+    pub fn trigger_auto_eq(&mut self, action: u8) {
+        let solved = match action {
+            0 => self.analyzer.solve_equalize(),
+            1 => self.analyzer.solve_separate(),
+            2 => self.analyzer.solve_remove_resonances(),
+            _ => return,
+        };
+        // Reset all bands cleanly, then populate solved bands
+        for (i, b) in self.params.bands.iter_mut().enumerate() {
+            if let Some(sb) = solved.get(i) {
+                b.enabled = true;
+                b.filter_type = sb.filter_type;
+                b.freq_hz = sb.freq_hz;
+                b.q = sb.q;
+                b.gain_db = sb.gain_db;
+                b.slope = 1;
+                b.dynamics.enabled = true;
+                b.dynamics.dynamic_gain_db = sb.dyn_gain_db;
+                b.dynamics.threshold_db = sb.threshold_db;
+                b.dynamics.mode = if action == 2 {
+                    detector::DetectorMode::Filtered
+                } else {
+                    detector::DetectorMode::FilteredCompensated
+                };
+            } else {
+                b.enabled = false;
+                b.gain_db = 0.0;
+                b.dynamics.dynamic_gain_db = 0.0;
+            }
+        }
+        self.recompute_all_filters(55.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+        self.update_curve_telemetry();
+    }
+
+    /// Recompute all filter cascades and update static/dynamic curve telemetry immediately.
+    pub fn refresh_eq_curves(&mut self) {
+        self.recompute_all_filters(55.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+        self.update_curve_telemetry();
+    }
+
+    /// Swap static Gain and Dynamic Gain across all bands (matches Melda's "Swap gains" button).
+    pub fn swap_all_gains(&mut self) {
+        for b in &mut self.params.bands {
+            std::mem::swap(&mut b.gain_db, &mut b.dynamics.dynamic_gain_db);
+        }
+        self.refresh_eq_curves();
+    }
+
+    /// Invert static Gain across all bands (matches Melda's "Invert" button).
+    pub fn invert_all_gains(&mut self) {
+        for b in &mut self.params.bands {
+            b.gain_db = -b.gain_db;
+        }
+        self.refresh_eq_curves();
+    }
+
+    /// Reset all EQ bands to neutral while preserving global EQ parameters (HP/LP/M-S/SoftSat/Analog/Modulators).
+    pub fn reset_bands(&mut self) {
+        self.params.bands = DynamicEqParams::default().bands;
+        for b in &mut self.params.bands {
+            b.enabled = false;
+            b.gain_db = 0.0;
+            b.dynamics.dynamic_gain_db = 0.0;
+        }
+        self.params.bands[0].enabled = true;
+        for b in &mut self.bands {
+            b.reset();
+        }
+        self.refresh_eq_curves();
+    }
+
+    /// Recompute biquad filter cascades every 16 samples using live dynamic gains + pitch tracking + synth mod matrix!
+    #[allow(clippy::too_many_arguments)]
+    fn recompute_all_filters(
+        &mut self,
+        tracked_pitch_hz: f32,
+        synth_shift_mod_st: f32,
+        synth_band_freq_st: &[f32; NUM_EQ_BANDS],
+        synth_band_gain_db: &[f32; NUM_EQ_BANDS],
+        synth_band_dyn_db: &[f32; NUM_EQ_BANDS],
+    ) {
+        let sr = self.sample_rate;
+        let dt = 16.0 / sr;
+        self.analyzer.smoothness_pct = self.params.smoothness_pct;
+
+        // Tick the 4 dedicated MAutoDynamicEq modulators!
+        let mut mod_freq_override = [None::<f32>; NUM_EQ_BANDS];
+        let mut mod_freq_st = [0.0_f32; NUM_EQ_BANDS];
+        let mut mod_gain_db = [0.0_f32; NUM_EQ_BANDS];
+        let mut mod_dyn_db = [0.0_f32; NUM_EQ_BANDS];
+        let mut mod_q_mul = [1.0_f32; NUM_EQ_BANDS];
+
+        for m in 0..NUM_EQ_MODS {
+            let mp = self.params.mods[m];
+            if !mp.enabled || mp.mode == EqModMode::Off {
+                continue;
+            }
+            let b_idx = mp.target_band.min(NUM_EQ_BANDS - 1);
+            match mp.mode {
+                EqModMode::PitchTrack => {
+                    // Direct Pitch Tracking: locks target band frequency to played bass pitch + semitone offset!
+                    let target_hz = (tracked_pitch_hz * semitones_to_ratio(mp.pitch_offset_st))
+                        .clamp(22.0, sr * 0.44);
+                    if mp.target_param == EqModTarget::BandFreq {
+                        let base_f = self.params.bands[b_idx].freq_hz;
+                        let mix = mp.depth.abs().clamp(0.0, 1.0);
+                        // Geometric interpolation in log-frequency space
+                        let log_f = base_f.log2() * (1.0 - mix) + target_hz.log2() * mix;
+                        mod_freq_override[b_idx] = Some(2.0_f32.powf(log_f));
+                    }
+                }
+                EqModMode::Lfo => {
+                    self.mod_phases[m] = (self.mod_phases[m] + mp.rate_hz.clamp(0.05, 25.0) * dt).fract();
+                    let v = (TAU * self.mod_phases[m]).sin() * mp.depth;
+                    apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
+                }
+                EqModMode::Follower => {
+                    let v = (self.mod_follower * 2.5).clamp(0.0, 1.0) * mp.depth;
+                    apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
+                }
+                EqModMode::Random => {
+                    self.mod_phases[m] += mp.rate_hz.clamp(0.1, 20.0) * dt;
+                    if self.mod_phases[m] >= 1.0 {
+                        self.mod_phases[m] = self.mod_phases[m].fract();
+                        self.mod_rand_vals[m] = self.rng.next_bipolar();
+                    }
+                    let v = self.mod_rand_vals[m] * mp.depth;
+                    apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
+                }
+                EqModMode::Off => {}
+            }
+        }
+
+        // Edge HP / LP filters (red vertical lines)
+        let global_shift_ratio = semitones_to_ratio(self.params.shift_st + synth_shift_mod_st);
+        self.hp_cascade = if self.params.hp_enabled {
+            design_edge_filter(true, self.params.hp_freq_hz, self.params.hp_slope_db, sr)
+        } else {
+            FilterCascade::default()
+        };
+        self.lp_cascade = if self.params.lp_enabled {
+            design_edge_filter(false, self.params.lp_freq_hz, self.params.lp_slope_db, sr)
+        } else {
+            FilterCascade::default()
+        };
+
+        // Auto-listen audition filter
+        if self.params.auto_listen_active {
+            self.listen_coeffs = design_biquad(
+                EqFilterType::BandPass,
+                self.params.auto_listen_freq_hz,
+                self.params.auto_listen_q.clamp(0.5, 16.0),
+                0.0,
+                sr,
+            );
+        }
+
+        // Per-band cascades
+        let nl = self.params.nonlinear_gain;
+        let dw = self.params.dry_wet.clamp(0.0, 1.0);
+        let mut total_gr = 0.0_f32;
+
+        for i in 0..NUM_EQ_BANDS {
+            let bp = self.params.bands[i];
+            let rt = &mut self.bands[i];
+            if !bp.enabled {
+                rt.static_cascade.stages = 0;
+                rt.live_cascade_l.stages = 0;
+                rt.live_cascade_r.stages = 0;
+                self.band_dyn_gain_db[i] = 0.0;
+                self.band_eff_freq_hz[i] = bp.freq_hz;
+                self.band_det_level_db[i] = -96.0;
+                continue;
+            }
+
+            let base_f = mod_freq_override[i].unwrap_or(bp.freq_hz);
+            let eff_f = (base_f
+                * global_shift_ratio
+                * semitones_to_ratio(mod_freq_st[i] + synth_band_freq_st[i]))
+            .clamp(18.0, sr * 0.45);
+            let eff_q = (bp.q * mod_q_mul[i]).clamp(0.1, 18.0);
+            let raw_static_g = bp.gain_db + mod_gain_db[i] + synth_band_gain_db[i];
+            // Per Melda docs: Dry/Wet scales Peak & Shelf gain cleanly in normal mode!
+            let eff_static_g = Self::apply_nonlinear_gain(raw_static_g, nl) * dw;
+
+            let mut eff_dyn_p = bp.dynamics;
+            eff_dyn_p.dynamic_gain_db =
+                (bp.dynamics.dynamic_gain_db + mod_dyn_db[i] + synth_band_dyn_db[i]).clamp(-24.0, 24.0);
+            rt.effective_dyn = eff_dyn_p;
+
+            rt.detector.update_filters(bp.filter_type, eff_f, eff_q, &rt.effective_dyn, sr);
+
+            let dyn_l = rt.smoothed_dyn_l * dw;
+            let dyn_r = rt.smoothed_dyn_r * dw;
+            let avg_dyn = 0.5 * (dyn_l + dyn_r);
+
+            rt.effective_freq = eff_f;
+            rt.effective_gain = eff_static_g;
+            rt.effective_q = eff_q;
+
+            rt.static_cascade = design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g, bp.slope, sr);
+            rt.live_cascade_l = design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g + dyn_l, bp.slope, sr);
+            rt.live_cascade_r = if (dyn_l - dyn_r).abs() < 0.05 {
+                rt.live_cascade_l
+            } else {
+                design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g + dyn_r, bp.slope, sr)
+            };
+
+            rt.harmonics.update(
+                eff_f,
+                eff_q,
+                eff_static_g,
+                avg_dyn,
+                bp.filter_type,
+                &bp.harmonics,
+                &eff_dyn_p,
+                sr,
+            );
+
+            self.band_dyn_gain_db[i] = avg_dyn;
+            self.band_eff_freq_hz[i] = eff_f;
+            self.band_det_level_db[i] = rt.detector.current_level_db;
+            total_gr += avg_dyn;
+        }
+        self.total_gr_db = total_gr.clamp(-36.0, 36.0);
+    }
+
+    /// Process a stereo sample through the full MAutoDynamicEq signal chain.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub fn process_sample(
+        &mut self,
+        in_l: f32,
+        in_r: f32,
+        sidechain_l: f32,
+        sidechain_r: f32,
+        tracked_pitch_hz: f32,
+        synth_shift_mod_st: f32,
+        synth_band_freq_st: &[f32; NUM_EQ_BANDS],
+        synth_band_gain_db: &[f32; NUM_EQ_BANDS],
+        synth_band_dyn_db: &[f32; NUM_EQ_BANDS],
+    ) -> (f32, f32) {
+        let sr = self.sample_rate;
+
+        if !self.params.enabled || self.params.dry_wet <= 1e-4 {
+            self.analyzer.push_sample(0.5 * (in_l + in_r));
+            self.update_meters(in_l, in_r, in_l, in_r);
+            return (in_l, in_r);
+        }
+
+        // Control-rate coefficient update (every 16 samples)
+        if self.ctrl_counter == 0 {
+            self.recompute_all_filters(
+                tracked_pitch_hz,
+                synth_shift_mod_st,
+                synth_band_freq_st,
+                synth_band_gain_db,
+                synth_band_dyn_db,
+            );
+        }
+        self.ctrl_counter = (self.ctrl_counter + 1) & 15;
+
+        // Input gain (affects dynamics detectors just like MAutoDynamicEq!)
+        let in_g = db_to_lin(self.params.input_gain_db);
+        let x0_l = in_l * in_g;
+        let x0_r = in_r * in_g;
+
+        // Track input level for Follower modulator & AGC
+        let mag_in = x0_l.abs().max(x0_r.abs());
+        let fol_c = ms_to_coeff(if mag_in > self.mod_follower { 8.0 } else { 90.0 }, sr);
+        self.mod_follower = flush_denormal(mag_in + fol_c * (self.mod_follower - mag_in));
+
+        // Auto-Listen mode: solo bandpass around cursor/dragged band!
+        if self.params.auto_listen_active {
+            let yl = self.listen_l.process(x0_l, &self.listen_coeffs);
+            let yr = self.listen_r.process(x0_r, &self.listen_coeffs);
+            self.analyzer.push_sample(0.5 * (yl + yr));
+            self.update_meters(x0_l, x0_r, yl, yr);
+            return (yl * 1.4, yr * 1.4);
+        }
+
+        // Encode to Mid/Side if ms_mode enabled
+        let (mut ch_a, mut ch_b) = if self.params.ms_mode {
+            (0.5 * (x0_l + x0_r), 0.5 * (x0_l - x0_r))
+        } else {
+            (x0_l, x0_r)
+        };
+        let orig_a = ch_a;
+        let orig_b = ch_b;
+        let (sc_a, sc_b) = if self.params.ms_mode {
+            (0.5 * (sidechain_l + sidechain_r), 0.5 * (sidechain_l - sidechain_r))
+        } else {
+            (sidechain_l, sidechain_r)
+        };
+
+        let analog = self.params.analog;
+
+        // Edge High-Pass (also serves as DC blocker) & Low-Pass
+        if self.hp_cascade.stages > 0 {
+            let (a, b) = self.hp_state.process_stereo(ch_a, ch_b, &self.hp_cascade, 0.0, true, true);
+            ch_a = a;
+            ch_b = b;
+        }
+        if self.lp_cascade.stages > 0 {
+            let (a, b) = self.lp_state.process_stereo(ch_a, ch_b, &self.lp_cascade, 0.0, true, true);
+            ch_a = a;
+            ch_b = b;
+        }
+
+        // Process 7 Dynamic EQ bands serially!
+        let dyn_smooth_c = ms_to_coeff(1.8, sr);
+        for i in 0..NUM_EQ_BANDS {
+            let bp = &self.params.bands[i];
+            if !bp.enabled {
+                continue;
+            }
+            let rt = &mut self.bands[i];
+
+            // Select detector source: Sidechain has priority, then Pre-EQ Input, then Serial chain!
+            let (det_a, det_b) = if bp.dynamics.sidechain {
+                (sc_a, sc_b)
+            } else if bp.dynamics.input_tap {
+                (orig_a, orig_b)
+            } else {
+                (ch_a, ch_b)
+            };
+
+            let (raw_dl, raw_dr) = rt.detector.process_sample(det_a, det_b, &rt.effective_dyn, sr);
+            rt.smoothed_dyn_l = flush_denormal(raw_dl + dyn_smooth_c * (rt.smoothed_dyn_l - raw_dl));
+            rt.smoothed_dyn_r = flush_denormal(raw_dr + dyn_smooth_c * (rt.smoothed_dyn_r - raw_dr));
+
+            let do_a = bp.channel != BandChannel::RightOrSide;
+            let do_b = bp.channel != BandChannel::LeftOrMid;
+
+            if do_a && rt.live_cascade_l.stages > 0 {
+                let (next_a, _) = rt.state.process_stereo(ch_a, 0.0, &rt.live_cascade_l, analog, true, false);
+                ch_a = next_a;
+            }
+            if do_b && rt.live_cascade_r.stages > 0 {
+                let (_, next_b) = rt.state.process_stereo(0.0, ch_b, &rt.live_cascade_r, analog, false, true);
+                ch_b = next_b;
+            }
+
+            // Per-band Harmonics clones!
+            if BandHarmonics::is_active(&bp.harmonics) {
+                let (ha, hb) = rt.harmonics.process_sample(
+                    ch_a,
+                    ch_b,
+                    det_a,
+                    det_b,
+                    &bp.harmonics,
+                    &rt.effective_dyn,
+                    analog,
+                    do_a,
+                    do_b,
+                    sr,
+                );
+                ch_a = ha;
+                ch_b = hb;
+            }
+        }
+
+        // Decode back from Mid/Side to L/R
+        let (mut out_l, mut out_r) = if self.params.ms_mode {
+            (ch_a + ch_b, ch_a - ch_b)
+        } else {
+            (ch_a, ch_b)
+        };
+
+        // Soft Saturation (console/tube warmth)
+        if self.params.soft_saturation > 1e-4 {
+            out_l = tube_saturate(out_l, self.params.soft_saturation);
+            out_r = tube_saturate(out_r, self.params.soft_saturation);
+        }
+
+        // Automatic Gain Compensation (AGC)
+        if self.params.agc_enabled {
+            let c = ms_to_coeff(180.0, sr);
+            let in_e = 0.5 * (x0_l * x0_l + x0_r * x0_r);
+            let out_e = 0.5 * (out_l * out_l + out_r * out_r);
+            self.agc_in_sq = flush_denormal(in_e + c * (self.agc_in_sq - in_e));
+            self.agc_out_sq = flush_denormal(out_e + c * (self.agc_out_sq - out_e));
+            if self.agc_out_sq > 1e-6 && self.agc_in_sq > 1e-6 {
+                let target_g = (self.agc_in_sq / self.agc_out_sq).sqrt().clamp(0.25, 4.0);
+                self.agc_gain += 0.0005 * (target_g - self.agc_gain);
+            }
+            out_l *= self.agc_gain;
+            out_r *= self.agc_gain;
+        }
+
+        // Output Gain (scaled by dry/wet just like MAutoDynamicEq docs!)
+        let out_g = db_to_lin(self.params.output_gain_db * self.params.dry_wet);
+        out_l = sanitize(out_l * out_g);
+        out_r = sanitize(out_r * out_g);
+
+        // Safety Limiter (prevents speaker/ear damage from extreme boosts or resonances!)
+        if self.params.safety_limiter {
+            out_l = soft_safety_limit(out_l);
+            out_r = soft_safety_limit(out_r);
+        }
+
+        self.analyzer.push_sample(0.5 * (out_l + out_r));
+        self.update_meters(x0_l, x0_r, out_l, out_r);
+        (out_l, out_r)
+    }
+
+    #[inline(always)]
+    fn update_meters(&mut self, in_l: f32, in_r: f32, out_l: f32, out_r: f32) {
+        let decay = 0.9994_f32;
+        self.meter_in_l = (self.meter_in_l * decay).max(in_l.abs());
+        self.meter_in_r = (self.meter_in_r * decay).max(in_r.abs());
+        self.meter_out_l = (self.meter_out_l * decay).max(out_l.abs());
+        self.meter_out_r = (self.meter_out_r * decay).max(out_r.abs());
+    }
+
+    /// Recompute exact 128-point static & live-dynamic frequency response curves for the EQ Graph!
+    pub fn update_curve_telemetry(&mut self) {
+        let sr = self.sample_rate;
+        for bin in 0..SPEC_BINS {
+            let t = bin as f32 / (SPEC_BINS - 1) as f32;
+            let f = norm_to_freq(t);
+            let mut s_db = 0.0_f32;
+            let mut d_db = 0.0_f32;
+
+            if self.hp_cascade.stages > 0 {
+                let hp = self.hp_cascade.mag_db(f, sr);
+                s_db += hp;
+                d_db += hp;
+            }
+            if self.lp_cascade.stages > 0 {
+                let lp = self.lp_cascade.mag_db(f, sr);
+                s_db += lp;
+                d_db += lp;
+            }
+            for i in 0..NUM_EQ_BANDS {
+                if !self.params.bands[i].enabled {
+                    continue;
+                }
+                let rt = &self.bands[i];
+                s_db += rt.static_cascade.mag_db(f, sr);
+                d_db += rt.live_cascade_l.mag_db(f, sr);
+                if BandHarmonics::is_active(&self.params.bands[i].harmonics) {
+                    s_db += rt.harmonics.static_mag_db(f, sr);
+                    d_db += rt.harmonics.mag_db(f, sr);
+                }
+            }
+            self.static_curve_db[bin] = s_db.clamp(-36.0, 36.0);
+            self.dynamic_curve_db[bin] = d_db.clamp(-36.0, 36.0);
+        }
+    }
+
+    /// Fill `dst` (128 log bins, 20 Hz..20 kHz) with individual band `band_idx` static+dynamic dB curve.
+    pub fn write_band_curve(&self, band_idx: usize, dst: &mut [f32]) {
+        if dst.len() < SPEC_BINS {
+            return;
+        }
+        if band_idx >= NUM_EQ_BANDS || !self.params.bands[band_idx].enabled {
+            dst[..SPEC_BINS].fill(0.0);
+            return;
+        }
+        let sr = self.sample_rate;
+        let rt = &self.bands[band_idx];
+        let ch = self.params.bands[band_idx].channel;
+        let harm_active = BandHarmonics::is_active(&self.params.bands[band_idx].harmonics);
+        let avg_lr = (rt.smoothed_dyn_l - rt.smoothed_dyn_r).abs() < 0.05;
+        for (bin, slot) in dst.iter_mut().take(SPEC_BINS).enumerate() {
+            let t = bin as f32 / (SPEC_BINS - 1) as f32;
+            let f = norm_to_freq(t);
+            let mut db = match ch {
+                BandChannel::LeftOrMid => rt.live_cascade_l.mag_db(f, sr),
+                BandChannel::RightOrSide => rt.live_cascade_r.mag_db(f, sr),
+                BandChannel::Both => {
+                    if avg_lr {
+                        rt.live_cascade_l.mag_db(f, sr)
+                    } else {
+                        0.5 * (rt.live_cascade_l.mag_db(f, sr) + rt.live_cascade_r.mag_db(f, sr))
+                    }
+                }
+            };
+            if harm_active {
+                db += rt.harmonics.mag_db(f, sr);
+            }
+            *slot = db.clamp(-36.0, 36.0);
+        }
+    }
+}
+
+fn apply_mod_target(
+    target: EqModTarget,
+    band: usize,
+    val: f32,
+    freq_st: &mut [f32; NUM_EQ_BANDS],
+    gain_db: &mut [f32; NUM_EQ_BANDS],
+    dyn_db: &mut [f32; NUM_EQ_BANDS],
+    q_mul: &mut [f32; NUM_EQ_BANDS],
+) {
+    match target {
+        EqModTarget::BandFreq => freq_st[band] += val * 24.0,
+        EqModTarget::BandGain => gain_db[band] += val * 18.0,
+        EqModTarget::BandDynGain => dyn_db[band] += val * 18.0,
+        EqModTarget::BandQ => q_mul[band] *= 2.0_f32.powf(val * 2.0),
+    }
+}
+
+#[inline(always)]
+fn soft_safety_limit(x: f32) -> f32 {
+    if x.abs() <= 0.92 {
+        x
+    } else {
+        let sign = x.signum();
+        let excess = x.abs() - 0.92;
+        sign * (0.92 + 0.075 * (excess / 0.075).tanh())
+    }
+}

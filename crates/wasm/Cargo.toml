@@ -1,0 +1,11 @@
+[package]
+name = "bass-synth-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "WebAssembly real-time audio engine wrapper for bass-synth-dsp"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bass-synth-dsp = { path = "../dsp" }

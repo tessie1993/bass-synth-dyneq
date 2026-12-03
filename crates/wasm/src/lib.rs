@@ -1,0 +1,185 @@
+//! Zero-dependency WebAssembly C-ABI bridge for `bass-synth-dsp`.
+//! Runs directly inside a Web Audio `AudioWorkletProcessor` or `ScriptProcessorNode`
+//! with zero JS glue dependencies and zero heap allocations per audio block!
+//!
+//! Safety: all `ptr` arguments must be valid non-null pointers returned by `engine_create`.
+
+#![allow(clippy::missing_safety_doc)]
+
+use bass_synth_dsp::BassSynthEngine;
+
+const MAX_BLOCK: usize = 2048;
+const TELEMETRY_LEN: usize = 812;
+const BAND_CURVE_LEN: usize = 128;
+const WT_PREVIEW_LEN: usize = 64;
+const EXT_PCM_MAX: usize = 65536;
+
+pub struct WasmHost {
+    engine: BassSynthEngine,
+    out_l: Vec<f32>,
+    out_r: Vec<f32>,
+    telemetry: Vec<f32>,
+    band_curve: Vec<f32>,
+    wt_preview: Vec<f32>,
+    ext_pcm: Vec<f32>,
+}
+
+#[no_mangle]
+pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
+    let engine = BassSynthEngine::new(sample_rate);
+    let mut telemetry = vec![0.0; TELEMETRY_LEN];
+    engine.write_telemetry(&mut telemetry);
+    let host = Box::new(WasmHost {
+        engine,
+        out_l: vec![0.0; MAX_BLOCK],
+        out_r: vec![0.0; MAX_BLOCK],
+        telemetry,
+        band_curve: vec![0.0; BAND_CURVE_LEN],
+        wt_preview: vec![0.0; WT_PREVIEW_LEN],
+        ext_pcm: vec![0.0; EXT_PCM_MAX],
+    });
+    Box::into_raw(host)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_destroy(ptr: *mut WasmHost) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(ptr));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_process(ptr: *mut WasmHost, frames: usize) {
+    let host = &mut *ptr;
+    let n = frames.min(MAX_BLOCK);
+    host.engine.process_block(&mut host.out_l[..n], &mut host.out_r[..n]);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_out_l_ptr(ptr: *const WasmHost) -> *const f32 {
+    (*ptr).out_l.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_out_r_ptr(ptr: *const WasmHost) -> *const f32 {
+    (*ptr).out_r.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_telemetry_ptr(ptr: *const WasmHost) -> *const f32 {
+    (*ptr).telemetry.as_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn engine_telemetry_len() -> usize {
+    TELEMETRY_LEN
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_refresh_telemetry(ptr: *mut WasmHost) {
+    let host = &mut *ptr;
+    host.engine.eq.refresh_eq_curves();
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_band_curve_ptr(ptr: *mut WasmHost, band_idx: u32) -> *const f32 {
+    let host = &mut *ptr;
+    host.engine.eq.write_band_curve(band_idx as usize, &mut host.band_curve);
+    host.band_curve.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, frame: u32) -> *const f32 {
+    let host = &mut *ptr;
+    host.engine.get_wavetable_preview(bank as usize, frame as usize, &mut host.wt_preview);
+    host.wt_preview.as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_ext_pcm_ptr(ptr: *mut WasmHost) -> *mut f32 {
+    (*ptr).ext_pcm.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn engine_ext_pcm_max() -> usize {
+    EXT_PCM_MAX
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_analyze_ext_pcm(ptr: *mut WasmHost, len: usize) {
+    let host = &mut *ptr;
+    let n = len.min(EXT_PCM_MAX);
+    host.engine.eq.analyzer.analyze_external_source_pcm(&host.ext_pcm[..n]);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_note_on(ptr: *mut WasmHost, note: u32, vel: f32) {
+    (*ptr).engine.note_on((note & 0x7F) as u8, vel);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_note_off(ptr: *mut WasmHost, note: u32) {
+    (*ptr).engine.note_off((note & 0x7F) as u8);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_all_notes_off(ptr: *mut WasmHost) {
+    (*ptr).engine.all_notes_off();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_param(ptr: *mut WasmHost, id: u32, val: f32) {
+    let host = &mut *ptr;
+    host.engine.set_param(id, val);
+    if id >= 400 {
+        host.engine.write_telemetry(&mut host.telemetry);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_param(ptr: *const WasmHost, id: u32) -> f32 {
+    (*ptr).engine.get_param(id)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
+    let host = &mut *ptr;
+    host.engine.apply_preset(index as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+/// MAutoDynamicEq Auto-EQ & Utility actions:
+/// 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES,
+/// 3 = Toggle Analyze Source, 4 = Toggle Analyze Target,
+/// 5 = Swap Source & Target, 6 = Reset Analysis,
+/// 7 = Swap Band Gains, 8 = Invert Band Gains, 9 = Reset EQ Bands,
+/// 10..15 = Load Source Reference Profile (0..5)
+#[no_mangle]
+pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
+    let host = &mut *ptr;
+    match action {
+        0 => host.engine.eq.trigger_auto_eq(0),
+        1 => host.engine.eq.trigger_auto_eq(1),
+        2 => host.engine.eq.trigger_auto_eq(2),
+        3 => {
+            let next = !host.engine.eq.analyzer.analyzing_source;
+            host.engine.eq.analyzer.start_analyze_source(next);
+        }
+        4 => {
+            let next = !host.engine.eq.analyzer.analyzing_target;
+            host.engine.eq.analyzer.start_analyze_target(next);
+        }
+        5 => host.engine.eq.analyzer.swap_source_and_target(),
+        6 => host.engine.eq.analyzer.reset_analysis(),
+        7 => host.engine.eq.swap_all_gains(),
+        8 => host.engine.eq.invert_all_gains(),
+        9 => host.engine.eq.reset_bands(),
+        10..=15 => host.engine.eq.analyzer.load_source_profile((action - 10) as u8),
+        _ => {}
+    }
+    host.engine.eq.refresh_eq_curves();
+    host.engine.write_telemetry(&mut host.telemetry);
+}

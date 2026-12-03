@@ -1,0 +1,237 @@
+// Inline AudioWorkletProcessor source string for zero-server Blob URL loading
+// Runs bass-synth-wasm off the main thread in 128-sample audio quanta.
+
+export const WORKLET_PROCESSOR_SOURCE = `
+class BassSynthWorkletProcessor extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    this.exports = null;
+    this.memory = null;
+    this.heapF32 = null;
+    this.ptr = 0;
+    this.ready = false;
+    this.blockCounter = 0;
+    this.telemetryEvery = Math.max(1, Math.round((typeof sampleRate === 'number' ? sampleRate : 44100) / (128 * 30)));
+    this.pendingSnapshot = null;
+
+    this.port.onmessage = (ev) => {
+      const msg = ev.data;
+      if (!msg || !msg.type) return;
+      this._handleMessage(msg);
+    };
+
+    const opts = options && options.processorOptions ? options.processorOptions : null;
+    if (opts && opts.wasmBytes) {
+      if (opts.snapshot) this.pendingSnapshot = opts.snapshot;
+      this._initWasm(opts.wasmBytes);
+    }
+  }
+
+  _bindMemory() {
+    if (!this.memory) return null;
+    if (!this.heapF32 || this.heapF32.buffer !== this.memory.buffer) {
+      this.heapF32 = new Float32Array(this.memory.buffer);
+    }
+    return this.heapF32;
+  }
+
+  async _initWasm(wasmBytes) {
+    try {
+      const buf = wasmBytes instanceof ArrayBuffer ? wasmBytes : wasmBytes.buffer;
+      const result = await WebAssembly.instantiate(buf, {});
+      const instance = result.instance || result;
+      this.exports = instance.exports;
+      this.memory = this.exports.memory;
+      const sr = typeof sampleRate === 'number' ? sampleRate : 44100;
+      this.ptr = this.exports.engine_create(sr);
+      this._bindMemory();
+      if (this.pendingSnapshot) {
+        this._applySnapshotInternal(this.pendingSnapshot);
+        this.pendingSnapshot = null;
+      }
+      this.ready = true;
+      this._postTelemetry(true);
+      this.port.postMessage({ type: 'ready', sampleRate: sr });
+    } catch (err) {
+      this.port.postMessage({ type: 'error', message: String(err && err.message ? err.message : err) });
+    }
+  }
+
+  _applySnapshotInternal(snap) {
+    if (!this.exports || !this.ptr || !snap) return;
+    if (Array.isArray(snap)) {
+      for (let i = 0; i < snap.length; i += 2) {
+        this.exports.engine_set_param(this.ptr, snap[i] >>> 0, snap[i + 1]);
+      }
+    } else {
+      const keys = Object.keys(snap);
+      for (let i = 0; i < keys.length; i++) {
+        const id = Number(keys[i]);
+        const val = Number(snap[keys[i]]);
+        if (Number.isFinite(id) && Number.isFinite(val)) {
+          this.exports.engine_set_param(this.ptr, id >>> 0, val);
+        }
+      }
+    }
+    if (typeof this.exports.engine_refresh_telemetry === 'function') {
+      this.exports.engine_refresh_telemetry(this.ptr);
+    }
+  }
+
+  _collectBandCurves() {
+    if (typeof this.exports.engine_band_curve_ptr !== 'function') return null;
+    const curves = new Array(7);
+    const heap = this._bindMemory();
+    for (let b = 0; b < 7; b++) {
+      const cPtr = this.exports.engine_band_curve_ptr(this.ptr, b);
+      const h = this._bindMemory();
+      if (cPtr && h) {
+        const off = cPtr >>> 2;
+        curves[b] = new Float32Array(h.subarray(off, off + 128));
+      } else {
+        curves[b] = new Float32Array(128);
+      }
+    }
+    return curves;
+  }
+
+  _postTelemetry(includeBands) {
+    if (!this.ready || !this.exports || !this.ptr) return;
+    const tPtr = this.exports.engine_telemetry_ptr(this.ptr);
+    const tLen = typeof this.exports.engine_telemetry_len === 'function'
+      ? this.exports.engine_telemetry_len()
+      : 812;
+    const heap = this._bindMemory();
+    if (!heap || !tPtr) return;
+    const off = tPtr >>> 2;
+    const telemetry = new Float32Array(heap.subarray(off, off + tLen));
+    const bandCurves = includeBands ? this._collectBandCurves() : null;
+    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves });
+  }
+
+  _postParamSync() {
+    if (!this.ready || !this.exports || !this.ptr) return;
+    const pairs = [];
+    const ranges = [
+      [0, 13], [100, 159], [160, 165], [170, 175], [180, 187], [190, 197],
+      [200, 204], [210, 214], [220, 224],
+      [230, 237], [240, 247], [250, 257], [260, 267],
+      [270, 287], [300, 347], [400, 422], [500, 716], [720, 726], [728, 734], [736, 742], [744, 750]
+    ];
+    for (let r = 0; r < ranges.length; r++) {
+      const start = ranges[r][0];
+      const end = ranges[r][1];
+      for (let id = start; id <= end; id++) {
+        pairs.push(id, this.exports.engine_get_param(this.ptr, id));
+      }
+    }
+    this.port.postMessage({ type: 'paramSync', pairs });
+  }
+
+  _handleMessage(msg) {
+    if (msg.type === 'init') {
+      if (msg.snapshot) this.pendingSnapshot = msg.snapshot;
+      if (msg.wasmBytes && !this.ready) {
+        this._initWasm(msg.wasmBytes);
+      }
+      return;
+    }
+    if (!this.ready || !this.exports || !this.ptr) {
+      if (msg.type === 'applySnapshot' && msg.snapshot) {
+        this.pendingSnapshot = msg.snapshot;
+      }
+      return;
+    }
+
+    switch (msg.type) {
+      case 'setParam':
+        this.exports.engine_set_param(this.ptr, msg.id >>> 0, msg.val);
+        if (msg.id >= 400 && typeof this.exports.engine_refresh_telemetry === 'function') {
+          this.exports.engine_refresh_telemetry(this.ptr);
+        }
+        break;
+      case 'applySnapshot':
+        this._applySnapshotInternal(msg.snapshot);
+        this._postTelemetry(true);
+        break;
+      case 'noteOn':
+        this.exports.engine_note_on(this.ptr, msg.note >>> 0, msg.vel);
+        break;
+      case 'noteOff':
+        this.exports.engine_note_off(this.ptr, msg.note >>> 0);
+        break;
+      case 'allNotesOff':
+        this.exports.engine_all_notes_off(this.ptr);
+        break;
+      case 'loadPreset':
+        this.exports.engine_load_preset(this.ptr, msg.index >>> 0);
+        this._postParamSync();
+        this._postTelemetry(true);
+        break;
+      case 'eqAction':
+        this.exports.engine_eq_action(this.ptr, msg.action >>> 0);
+        this._postParamSync();
+        this._postTelemetry(true);
+        break;
+      case 'analyzeExtPcm': {
+        const pcm = msg.pcm;
+        if (pcm && pcm.length > 0) {
+          const maxLen = typeof this.exports.engine_ext_pcm_max === 'function'
+            ? this.exports.engine_ext_pcm_max()
+            : 65536;
+          const n = Math.min(pcm.length, maxLen);
+          const dstPtr = this.exports.engine_ext_pcm_ptr(this.ptr);
+          const heap = this._bindMemory();
+          if (dstPtr && heap) {
+            heap.set(pcm.subarray(0, n), dstPtr >>> 2);
+            this.exports.engine_analyze_ext_pcm(this.ptr, n);
+            this._postTelemetry(true);
+          }
+        }
+        break;
+      }
+      case 'requestSync':
+        this._postParamSync();
+        this._postTelemetry(true);
+        break;
+    }
+  }
+
+  process(inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const outL = out[0];
+    const outR = out[1] || out[0];
+    const frames = outL.length;
+
+    if (!this.ready || !this.exports || !this.ptr) {
+      outL.fill(0);
+      if (outR !== outL) outR.fill(0);
+      return true;
+    }
+
+    this.exports.engine_process(this.ptr, frames);
+    const lPtr = this.exports.engine_out_l_ptr(this.ptr);
+    const rPtr = this.exports.engine_out_r_ptr(this.ptr);
+    const heap = this._bindMemory();
+    if (heap && lPtr && rPtr) {
+      const lOff = lPtr >>> 2;
+      const rOff = rPtr >>> 2;
+      outL.set(heap.subarray(lOff, lOff + frames));
+      if (outR !== outL) {
+        outR.set(heap.subarray(rOff, rOff + frames));
+      }
+    }
+
+    this.blockCounter++;
+    if (this.blockCounter >= this.telemetryEvery) {
+      this.blockCounter = 0;
+      this._postTelemetry(true);
+    }
+
+    return true;
+  }
+}
+
+registerProcessor('bass-synth-worklet', BassSynthWorkletProcessor);
+`;
