@@ -29,6 +29,8 @@ MODULE_ORDER = [
     "js-dsp-fallback.js",
     "audio-engine.js",
     "ui-timeline.js",
+    "fx-presets.js",
+    "ui-fx.js",
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",

@@ -55,6 +55,7 @@ import {
   createKnob,
 } from './params.js';
 import { encodeWav, encodeMidiClip } from './audio-engine.js';
+import { mountFxRack } from './ui-fx.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -3022,389 +3023,20 @@ export function mountSynthUi(container, engine) {
   lowerRow.className = 'synth-lower-row';
   pageArea.appendChild(lowerRow);
 
-  // --- FX RACK + SCOPE ---
-  const fxCard = document.createElement('section');
-  fxCard.className = 's2-panel s2-fx-panel';
-  fxCard.dataset.section = 'fx';
-
-  const fxHead = document.createElement('div');
-  fxHead.className = 's2-fx-side';
-  fxHead.innerHTML = '<span class="s2-panel-title s2-fx-side-title">FX RACK</span>';
-  const fxList = document.createElement('div');
-  fxList.className = 's2-fx-list';
-  fxList.setAttribute('role', 'list');
-  const fxDropLine = document.createElement('div');
-  fxDropLine.className = 's2-fx-drop';
-  fxDropLine.hidden = true;
-  fxList.appendChild(fxDropLine);
-  fxHead.appendChild(fxList);
-  const scopeCanvas = document.createElement('canvas');
-  scopeCanvas.width = 220;
-  scopeCanvas.height = 42;
-  scopeCanvas.className = 's2-scope-canvas';
-  fxHead.appendChild(scopeCanvas);
-  const fxBody = document.createElement('div');
-  fxBody.className = 's2-fx-body';
-  fxBody.appendChild(fxHead);
-  fxCard.appendChild(fxBody);
-
-  const fxGrid = document.createElement('div');
-  fxGrid.className = 's2-fx-grid';
-
-  // Module 1: Distortion
-  const distBox = document.createElement('div');
-  distBox.className = 's2-fx-mod';
-  const distHead = document.createElement('div');
-  distHead.className = 's2-fx-mod-head';
-  distHead.appendChild(makeLedButton(PARAM_ID.FX_DIST_EN, 'Enable Distortion'));
-  distHead.insertAdjacentHTML('beforeend', '<span>DISTORTION</span>');
-  distHead.appendChild(makeSelect(PARAM_ID.FX_DIST_TYPE, DIST_TYPE_NAMES, 's2-fx-sel'));
-  distBox.appendChild(distHead);
-  const distKnobs = document.createElement('div');
-  distKnobs.className = 's2-knob-row';
-  mountParamKnob(distKnobs, PARAM_ID.FX_DIST_DRIVE, { label: 'DRIVE', size: 40, color: '#eab308' });
-  mountParamKnob(distKnobs, PARAM_ID.FX_DIST_MIX, { label: 'MIX', size: 40, color: '#eab308' });
-  mountParamKnob(distKnobs, PARAM_ID.FX_DIST_SPLIT_HZ, { label: 'SPLIT', size: 40, color: '#2ba6e1' });
-  distBox.appendChild(distKnobs);
-  fxGrid.appendChild(distBox);
-
-  // Module 2: Hyper / Dimension
-  const hypBox = document.createElement('div');
-  hypBox.className = 's2-fx-mod';
-  const hypHead = document.createElement('div');
-  hypHead.className = 's2-fx-mod-head';
-  hypHead.appendChild(makeLedButton(PARAM_ID.FX_HYPER_EN, 'Enable Hyper/Dim'));
-  hypHead.insertAdjacentHTML('beforeend', '<span>HYPER / DIM</span>');
-  hypBox.appendChild(hypHead);
-  const hypKnobs = document.createElement('div');
-  hypKnobs.className = 's2-knob-row';
-  mountParamKnob(hypKnobs, PARAM_ID.FX_HYPER_MIX, { label: 'HYP MIX', size: 38, color: '#2ba6e1' });
-  mountParamKnob(hypKnobs, PARAM_ID.FX_HYPER_DETUNE, { label: 'DETUNE', size: 38, color: '#2ba6e1' });
-  mountParamKnob(hypKnobs, PARAM_ID.FX_DIM_SIZE, { label: 'DIM SZ', size: 38, color: '#2ba6e1' });
-  mountParamKnob(hypKnobs, PARAM_ID.FX_DIM_MIX, { label: 'DIM MIX', size: 38, color: '#2ba6e1' });
-  hypBox.appendChild(hypKnobs);
-  fxGrid.appendChild(hypBox);
-
-  // Module 3: 3-Band OTT
-  const ottBox = document.createElement('div');
-  ottBox.className = 's2-fx-mod';
-  const ottHead = document.createElement('div');
-  ottHead.className = 's2-fx-mod-head';
-  ottHead.appendChild(makeLedButton(PARAM_ID.FX_OTT_EN, 'Enable OTT Compressor'));
-  ottHead.insertAdjacentHTML('beforeend', '<span>3-BAND OTT</span>');
-  ottBox.appendChild(ottHead);
-  const ottKnobs = document.createElement('div');
-  ottKnobs.className = 's2-knob-row';
-  mountParamKnob(ottKnobs, PARAM_ID.FX_OTT_DEPTH, { label: 'DEPTH', size: 40, color: '#75c240' });
-  mountParamKnob(ottKnobs, PARAM_ID.FX_OTT_TIME, { label: 'TIME', size: 40, color: '#75c240' });
-  mountParamKnob(ottKnobs, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', size: 40, color: '#2ba6e1' });
-  ottBox.appendChild(ottKnobs);
-  fxGrid.appendChild(ottBox);
-
-  // Module 4: Ping-Pong Delay
-  const delBox = document.createElement('div');
-  delBox.className = 's2-fx-mod';
-  const delHead = document.createElement('div');
-  delHead.className = 's2-fx-mod-head';
-  delHead.appendChild(makeLedButton(PARAM_ID.FX_DELAY_EN, 'Enable Delay'));
-  delHead.insertAdjacentHTML('beforeend', '<span>PING-PONG DELAY</span>');
-  delBox.appendChild(delHead);
-  const delKnobs = document.createElement('div');
-  delKnobs.className = 's2-knob-row';
-  mountParamKnob(delKnobs, PARAM_ID.FX_DELAY_MS, { label: 'TIME', size: 40, color: '#b25efc' });
-  mountParamKnob(delKnobs, PARAM_ID.FX_DELAY_FB, { label: 'FDBK', size: 40, color: '#b25efc' });
-  mountParamKnob(delKnobs, PARAM_ID.FX_DELAY_MIX, { label: 'MIX', size: 40, color: '#b25efc' });
-  delBox.appendChild(delKnobs);
-  fxGrid.appendChild(delBox);
-
-  const fxBoxes = new Array(FX_MODULE_NAMES.length).fill(null);
-  const fxListItems = new Array(FX_MODULE_NAMES.length).fill(null);
-  let fxFocusBox = null;
-  let fxFocusItem = null;
-
-  function syncFxStickyTop() {
-    let top = 0;
-    const bars = [document.querySelector('.app-nav'), root.querySelector('.s2-map-bar')];
-    for (let i = 0; i < bars.length; i++) {
-      const el = bars[i];
-      if (!el || !el.offsetParent) continue;
-      const cs = getComputedStyle(el);
-      if (cs.position === 'sticky') top = Math.max(top, (parseFloat(cs.top) || 0) + el.offsetHeight);
-    }
-    fxList.style.setProperty('--fx-sticky-top', `${top}px`);
-  }
-  window.addEventListener('resize', syncFxStickyTop);
-  setTimeout(syncFxStickyTop, 0);
-
-  function focusFx(box, item, scroll) {
-    if (scroll) syncFxStickyTop();
-    if (fxFocusBox) fxFocusBox.classList.remove('is-focus');
-    if (fxFocusItem) fxFocusItem.classList.remove('is-focus');
-    fxFocusBox = box;
-    fxFocusItem = item;
-    box.classList.add('is-focus');
-    item.classList.add('is-focus');
-    if (!scroll) return;
-    const inner = fxGrid.scrollHeight > fxGrid.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(fxGrid).overflowY);
-    if (inner) {
-      const top = box.getBoundingClientRect().top - fxGrid.getBoundingClientRect().top + fxGrid.scrollTop;
-      fxGrid.scrollTo({ top: Math.max(0, top - 4), behavior: 'smooth' });
-    } else {
-      const lr = fxList.getBoundingClientRect();
-      const stuck = getComputedStyle(fxList).position === 'sticky';
-      const off = stuck ? (parseFloat(getComputedStyle(fxList).top) || 0) + lr.height + 6 : 6;
-      const sc = document.scrollingElement || document.documentElement;
-      window.scrollTo({ top: Math.max(0, box.getBoundingClientRect().top + sc.scrollTop - off), behavior: 'smooth' });
-    }
-    if (item.scrollIntoView && fxList.scrollWidth > fxList.clientWidth + 2) {
-      fxList.scrollTo({ left: Math.max(0, item.offsetLeft - (fxList.clientWidth - item.offsetWidth) / 2), behavior: 'smooth' });
-    }
-  }
-
-  function makeFxListItem(box, title, enableId, moduleId) {
-    const item = document.createElement('div');
-    item.className = 's2-fx-li';
-    item.setAttribute('role', 'listitem');
-    const grip = document.createElement('span');
-    grip.className = 's2-fx-grip';
-    if (moduleId != null) {
-      grip.textContent = '\u2261';
-      grip.title = 'Drag to reorder';
-      bindFxDrag(grip, item, moduleId);
-    }
-    item.appendChild(grip);
-    if (enableId != null) item.appendChild(makeLedButton(enableId, `Enable ${title}`));
-    else item.insertAdjacentHTML('beforeend', '<span class="s2-fx-li-noled"></span>');
-    const name = document.createElement('button');
-    name.type = 'button';
-    name.className = 's2-fx-li-name';
-    name.textContent = title;
-    name.setAttribute('aria-label', `Show ${title}`);
-    name.addEventListener('click', () => focusFx(box, item, true));
-    item.appendChild(name);
-    const pos = document.createElement('span');
-    pos.className = 's2-fx-li-pos';
-    item.appendChild(pos);
-    box.addEventListener('pointerdown', () => focusFx(box, item, false));
-    return item;
-  }
-
-  function writeFxOrder(order) {
-    engine.pushUndo();
-    for (let k = 0; k < order.length; k++) engine.setParam(1400 + k, order[k], false);
-    syncFxOrder();
-  }
-
-  function bindFxDrag(grip, item, moduleId) {
-    let drag = null;
-    const slotAt = (e) => {
-      const order = readFxOrder();
-      const vertical = getComputedStyle(fxList).flexDirection === 'column';
-      const p = vertical ? e.clientY : e.clientX;
-      let idx = 0;
-      let edge = 0;
-      for (let i = 0; i < order.length; i++) {
-        const el = fxListItems[order[i]];
-        const r = el.getBoundingClientRect();
-        const a = vertical ? r.top : r.left;
-        const b = vertical ? r.bottom : r.right;
-        if (p > (a + b) / 2) {
-          idx = i + 1;
-          edge = vertical ? el.offsetTop + el.offsetHeight : el.offsetLeft + el.offsetWidth;
-        } else if (i === 0) {
-          edge = vertical ? el.offsetTop : el.offsetLeft;
-        }
-      }
-      return { idx, edge, vertical };
-    };
-    grip.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      drag = { idx: -1 };
-      try { grip.setPointerCapture(e.pointerId); } catch (_) {}
-      item.classList.add('is-dragging');
-    });
-    grip.addEventListener('pointermove', (e) => {
-      if (!drag) return;
-      const s = slotAt(e);
-      drag.idx = s.idx;
-      fxDropLine.hidden = false;
-      fxDropLine.classList.toggle('is-h', !s.vertical);
-      fxDropLine.style.top = s.vertical ? `${s.edge - 1}px` : '';
-      fxDropLine.style.left = s.vertical ? '' : `${s.edge - 1}px`;
-      const lr = fxList.getBoundingClientRect();
-      if (s.vertical) {
-        if (e.clientY < lr.top + 18) fxList.scrollTop -= 8;
-        else if (e.clientY > lr.bottom - 18) fxList.scrollTop += 8;
-      } else if (e.clientX < lr.left + 28) fxList.scrollLeft -= 10;
-      else if (e.clientX > lr.right - 28) fxList.scrollLeft += 10;
-    });
-    const end = (commit) => {
-      if (!drag) return;
-      const idx = drag.idx;
-      drag = null;
-      item.classList.remove('is-dragging');
-      fxDropLine.hidden = true;
-      if (!commit || idx < 0) return;
-      const order = readFxOrder();
-      const from = order.indexOf(moduleId);
-      const to = idx > from ? idx - 1 : idx;
-      if (from < 0 || to === from) return;
-      order.splice(from, 1);
-      order.splice(to, 0, moduleId);
-      writeFxOrder(order);
-    };
-    grip.addEventListener('pointerup', () => end(true));
-    grip.addEventListener('pointercancel', () => end(false));
-  }
-
-  function readFxOrder() {
-    const seen = new Set();
-    const order = [];
-    for (let i = 0; i < FX_MODULE_NAMES.length; i++) {
-      const m = Math.round(engine.getParam(1400 + i));
-      if (m >= 0 && m < FX_MODULE_NAMES.length && !seen.has(m)) {
-        seen.add(m);
-        order.push(m);
-      }
-    }
-    for (let m = 0; m < FX_MODULE_NAMES.length; m++) if (!seen.has(m)) order.push(m);
-    return order;
-  }
-
-  function syncFxOrder() {
-    const order = readFxOrder();
-    for (let i = 0; i < order.length; i++) {
-      const box = fxBoxes[order[i]];
-      if (!box) continue;
-      fxGrid.appendChild(box);
-      const pos = box.querySelector('.s2-fx-pos');
-      if (pos) pos.textContent = String(i + 1);
-      const li = fxListItems[order[i]];
-      if (li) {
-        fxList.appendChild(li);
-        li.querySelector('.s2-fx-li-pos').textContent = String(i + 1);
-      }
-    }
-    fxGrid.appendChild(fxUtilBox);
-    fxGrid.appendChild(fxEqBox);
-    fxList.appendChild(fxUtilItem);
-    fxList.appendChild(fxEqItem);
-  }
-
-  function moveFx(moduleId, dir) {
-    const order = readFxOrder();
-    const i = order.indexOf(moduleId);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= order.length) return;
-    order[i] = order[j];
-    order[j] = moduleId;
-    writeFxOrder(order);
-  }
-
-  function decorateFx(box, head, moduleId, enableId) {
-    fxBoxes[moduleId] = box;
-    fxListItems[moduleId] = makeFxListItem(box, head.querySelector('span').textContent, enableId, moduleId);
-    const tools = document.createElement('div');
-    tools.className = 's2-fx-tools';
-    const pos = document.createElement('span');
-    pos.className = 's2-fx-pos';
-    tools.appendChild(pos);
-    const split = makeSelect(1420 + moduleId, FX_SPLIT_NAMES, 's2-fx-split');
-    split.title = 'Process only part of the signal';
-    split.setAttribute('aria-label', `${FX_MODULE_NAMES[moduleId]} splitter`);
-    tools.appendChild(split);
-    const up = document.createElement('button');
-    up.type = 'button';
-    up.className = 's2-step-btn';
-    up.textContent = '▲';
-    up.setAttribute('aria-label', `Move ${FX_MODULE_NAMES[moduleId]} earlier`);
-    up.addEventListener('click', () => moveFx(moduleId, -1));
-    const down = document.createElement('button');
-    down.type = 'button';
-    down.className = 's2-step-btn';
-    down.textContent = '▼';
-    down.setAttribute('aria-label', `Move ${FX_MODULE_NAMES[moduleId]} later`);
-    down.addEventListener('click', () => moveFx(moduleId, 1));
-    tools.appendChild(up);
-    tools.appendChild(down);
-    head.appendChild(tools);
-  }
-
-  decorateFx(distBox, distHead, 0, PARAM_ID.FX_DIST_EN);
-  decorateFx(hypBox, hypHead, 1, PARAM_ID.FX_HYPER_EN);
-  decorateFx(ottBox, ottHead, 2, PARAM_ID.FX_OTT_EN);
-  decorateFx(delBox, delHead, 3, PARAM_ID.FX_DELAY_EN);
-
-  // [moduleId, title, ext base, color, [[offset, label], ...]]
-  const extFx = [
-    [4, 'CHORUS', 0, '#2ba6e1', [[1, 'RATE'], [2, 'DEPTH'], [3, 'MIX']]],
-    [5, 'FLANGER', 5, '#2ba6e1', [[1, 'RATE'], [2, 'DEPTH'], [3, 'FDBK'], [4, 'MIX']]],
-    [6, 'PHASER', 10, '#2ba6e1', [[1, 'RATE'], [2, 'DEPTH'], [3, 'FDBK'], [4, 'MIX']]],
-    [7, 'REVERB', 15, '#b25efc', [[1, 'SIZE'], [2, 'DAMP'], [3, 'WIDTH'], [4, 'MIX']]],
-    [8, 'COMPRESSOR', 20, '#75c240', [[1, 'THRESH'], [2, 'RATIO'], [3, 'ATK'], [4, 'REL'], [5, 'MAKEUP']]],
-    [9, 'EQ', 30, '#eab308', [[1, 'LOW'], [2, 'LO HZ'], [3, 'MID'], [4, 'MID HZ'], [5, 'MID Q'], [6, 'HIGH'], [7, 'HI HZ']]],
-    [10, 'FREQ SHIFTER', 40, '#ff6b8b', [[1, 'SHIFT'], [2, 'FDBK'], [3, 'MIX']]],
-  ];
-  for (let i = 0; i < extFx.length; i++) {
-    const [moduleId, title, base, color, knobs] = extFx[i];
-    const box = document.createElement('div');
-    box.className = 's2-fx-mod';
-    const head = document.createElement('div');
-    head.className = 's2-fx-mod-head';
-    head.appendChild(makeLedButton(1440 + base, `Enable ${FX_MODULE_NAMES[moduleId]}`));
-    const lbl = document.createElement('span');
-    lbl.textContent = title;
-    head.appendChild(lbl);
-    box.appendChild(head);
-    const row = document.createElement('div');
-    row.className = 's2-knob-row';
-    for (let k = 0; k < knobs.length; k++) {
-      mountParamKnob(row, 1440 + base + knobs[k][0], { label: knobs[k][1], size: 38, color });
-    }
-    box.appendChild(row);
-    decorateFx(box, head, moduleId, 1440 + base);
-  }
-
-  const fxUtilBox = document.createElement('div');
-  fxUtilBox.className = 's2-fx-mod';
-  fxUtilBox.innerHTML = '<div class="s2-fx-mod-head"><span>SPLITTER CROSSOVER</span></div>';
-  const fxUtilRow = document.createElement('div');
-  fxUtilRow.className = 's2-knob-row';
-  mountParamKnob(fxUtilRow, 1431, { label: 'LOW / HIGH', size: 40, color: '#2ba6e1' });
-  fxUtilBox.appendChild(fxUtilRow);
-  const fxEqBox = document.createElement('div');
-  fxEqBox.className = 's2-fx-mod s2-fx-dyneq';
-  const fxEqHead = document.createElement('div');
-  fxEqHead.className = 's2-fx-mod-head';
-  fxEqHead.appendChild(makeLedButton(400, 'Enable Dynamic EQ'));
-  fxEqHead.insertAdjacentHTML('beforeend', '<span>DYNAMIC EQ</span><span class="s2-fx-pos">POST</span>');
-  const fxEqOpen = document.createElement('button');
-  fxEqOpen.type = 'button';
-  fxEqOpen.className = 's2-toggle is-cyan';
-  fxEqOpen.style.marginLeft = 'auto';
-  fxEqOpen.textContent = 'OPEN EDITOR';
-  fxEqOpen.addEventListener('click', () => {
-    const app = window.__BASS_SYNTH_APP__;
-    if (app && typeof app.setView === 'function') app.setView('eq');
+  // --- FX RACK + SCOPE (see ui-fx.js) ---
+  const fxRack = mountFxRack(lowerRow, {
+    engine,
+    registerSync,
+    mountParamKnob,
+    makeSelect,
+    makeToggle,
+    makeStepper,
+    openEq: () => {
+      const app = window.__BASS_SYNTH_APP__;
+      if (app && typeof app.setView === 'function') app.setView('eq');
+    },
   });
-  fxEqHead.appendChild(fxEqOpen);
-  fxEqBox.appendChild(fxEqHead);
-  const fxEqRow = document.createElement('div');
-  fxEqRow.className = 's2-knob-row';
-  mountParamKnob(fxEqRow, 401, { label: 'DRY/WET', size: 38, color: '#eab308' });
-  mountParamKnob(fxEqRow, 402, { label: 'SHIFT', size: 38, color: '#eab308' });
-  mountParamKnob(fxEqRow, 403, { label: 'IN', size: 38, color: '#eab308' });
-  mountParamKnob(fxEqRow, 404, { label: 'OUT', size: 38, color: '#eab308' });
-  fxEqBox.appendChild(fxEqRow);
-  const fxUtilItem = makeFxListItem(fxUtilBox, 'SPLITTER CROSSOVER', null, null);
-  const fxEqItem = makeFxListItem(fxEqBox, 'DYNAMIC EQ', 400, null);
-  fxUtilItem.querySelector('.s2-fx-li-pos').textContent = 'X';
-  fxEqItem.querySelector('.s2-fx-li-pos').textContent = 'POST';
-  for (let i = 0; i < FX_MODULE_NAMES.length; i++) registerSync(1400 + i, () => syncFxOrder());
-  syncFxOrder();
-
-  fxBody.appendChild(fxGrid);
-  lowerRow.appendChild(fxCard);
+  const scopeCanvas = fxRack.scopeCanvas;
 
   const drawScope = (telemetry) => {
     const ctx = scopeCanvas.getContext('2d');
@@ -3725,7 +3357,7 @@ export function mountSynthUi(container, engine) {
     drawEnvCanvas();
     drawLfoCanvas();
     syncClip();
-    syncFxOrder();
+    fxRack.sync();
     syncMatrixRows();
     updateKnobModRings(engine.getTelemetry());
   }
@@ -3735,6 +3367,7 @@ export function mountSynthUi(container, engine) {
     drawEnvCanvas(t);
     drawLfoCanvas(t);
     drawScope(t);
+    fxRack.renderFrame(t);
     tickClip(t);
     updateKnobModRings(t);
   }
