@@ -337,10 +337,8 @@ export function mountKeyboardBar(container, engine) {
   const tbArp = mkBtn('kb-tb-btn kb-tb-arp', 'ARP', 'Arpeggiator on');
   const tbBpmGrp = document.createElement('div');
   tbBpmGrp.className = 'kb-tb-bpmgrp';
-  const tbBpmDec = mkBtn('kb-tb-btn kb-tb-step', '\u2212', 'Tempo down');
   const tbBpm = mkBtn('kb-tb-btn kb-tb-bpm', '', 'Tempo');
-  const tbBpmInc = mkBtn('kb-tb-btn kb-tb-step', '+', 'Tempo up');
-  tbBpmGrp.append(tbBpmDec, tbBpm, tbBpmInc);
+  tbBpmGrp.append(tbBpm);
   const tbGear = mkBtn('kb-tb-btn kb-tb-gear', '⚙', 'Keyboard settings');
   dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbPlay, tbArp, tbBpmGrp, tbGear);
   root.insertBefore(dockBar, playArea);
@@ -420,8 +418,6 @@ export function mountKeyboardBar(container, engine) {
       }
     });
   };
-  holdRepeat(tbBpmDec, () => setBpm(Math.round(bpmNow()) - 1));
-  holdRepeat(tbBpmInc, () => setBpm(Math.round(bpmNow()) + 1));
 
   let tempoSync = null;
   tbBpm.addEventListener('click', () => {

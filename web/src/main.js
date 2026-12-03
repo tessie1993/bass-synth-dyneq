@@ -388,7 +388,10 @@ function bootstrapBassSynthApp() {
     b.dataset.group = g.id;
     b.textContent = g.label;
     b.addEventListener('click', () => {
-      if (synthUi) synthUi.setSubTab(lastTabInGroup[g.id]);
+      if (!synthUi) return;
+      const cur = lastTabInGroup[g.id];
+      const active = b.classList.contains('is-active');
+      synthUi.setSubTab(active && g.tabs.length > 1 ? g.tabs[(g.tabs.indexOf(cur) + 1) % g.tabs.length] : cur);
     });
     groupBar.appendChild(b);
     groupBtns[g.id] = b;
