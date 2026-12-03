@@ -921,7 +921,7 @@ fn get_inst(r: &mut R) -> Option<(InstDoc, bool)> {
     let kind = InstKind::from_u32(r.u8()? as u32)?;
     let armed = r.b()?;
     let inst = match kind {
-        InstKind::None => InstDoc::None,
+        InstKind::None | InstKind::PolySynth | InstKind::SimpleSampler => InstDoc::None,
         InstKind::Synth => InstDoc::Synth,
         InstKind::Sampler => {
             let n = r.count(1 << 24)?;

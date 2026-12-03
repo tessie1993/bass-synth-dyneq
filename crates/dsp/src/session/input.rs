@@ -340,6 +340,8 @@ impl Session {
             if lane < 2 {
                 if ti == 0 && t.inst == InstKind::Synth {
                     self.rec.ctl_main[lane as usize] = Some(if lane == CTL_BEND { v * super::clips::CLIP_BEND_ST } else { v });
+                } else if let Some(p) = t.poly.as_deref_mut().filter(|_| lane == CTL_BEND) {
+                    p.set_bend(v * super::clips::CLIP_BEND_ST);
                 } else if let Some(syn) = t.synth.as_deref_mut().filter(|_| t.inst == InstKind::Synth) {
                     if lane == CTL_BEND {
                         syn.pitch_bend_st = v * super::clips::CLIP_BEND_ST;
@@ -1071,6 +1073,10 @@ impl Session {
             k.activity(&mut out[INST_STATE_HEAD..INST_STATE_HEAD + INST_STATE_PADS]);
         }
         if let Some(s) = t.smp.as_deref().filter(|_| t.inst == InstKind::Sampler) {
+            let n = s.voice_positions(&mut out[INST_STATE_HEAD + INST_STATE_PADS..INST_STATE_LEN]);
+            out[13] = n as f32;
+        }
+        if let Some(s) = t.ssmp.as_deref().filter(|_| t.inst == InstKind::SimpleSampler) {
             let n = s.voice_positions(&mut out[INST_STATE_HEAD + INST_STATE_PADS..INST_STATE_LEN]);
             out[13] = n as f32;
         }
