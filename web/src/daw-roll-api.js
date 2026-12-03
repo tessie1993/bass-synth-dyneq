@@ -14,7 +14,7 @@ const STATE_PER_TRACK = 8;
 let _localId = 1;
 const _localMeta = new Map();
 
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const raClamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 export function rollNote(start, len, pitch, vel = 0.8) {
   return { id: -_localId++, start, len, pitch, vel, mute: false, chance: 1, rvel: 0.5, sel: false };
@@ -239,7 +239,7 @@ export function makeRollApi(engine) {
       let out;
       const picked = (n) => none || n.sel;
       if (name === 'delete') out = notes.filter((n) => !picked(n));
-      else if (name === 'velocity') out = notes.map((n) => (picked(n) ? { ...n, vel: clamp(a, 0.01, 1) } : n));
+      else if (name === 'velocity') out = notes.map((n) => (picked(n) ? { ...n, vel: raClamp(a, 0.01, 1) } : n));
       else if (name === 'humanise') out = notes.map((n) => (picked(n) ? { ...n, start: Math.max(0, Math.round(n.start + (Math.random() * 2 - 1) * a)) } : n));
       else out = await runOp(op, notes, a, b, c);
       if (!out) return null;
@@ -350,7 +350,7 @@ export function makeRollApi(engine) {
   const noteOff = (t, q) => (t === 0 && engine.noteOff ? engine.noteOff(q) : call('session_inst_note', [t, q, 0]));
   // Plays `pitch` on the track instrument for `ms`; never recorded.
   function audition(track, pitch, vel = 0.8, ms = 220) {
-    const p = clamp(pitch | 0, 0, 127);
+    const p = raClamp(pitch | 0, 0, 127);
     if (engine.ensureRunning) Promise.resolve(engine.ensureRunning()).catch(() => {});
     auditionOff();
     if (track === 0 && engine.noteOn) engine.noteOn(p, vel);
@@ -464,7 +464,7 @@ export function makeRollApi(engine) {
     const groups = new Map();
     notes.forEach((n) => {
       if (!(n.id > 0)) return;
-      const v = Math.round(clamp(n.dev || 0, -1, 1) * 1000) / 1000;
+      const v = Math.round(raClamp(n.dev || 0, -1, 1) * 1000) / 1000;
       if (!groups.has(v)) groups.set(v, []);
       groups.get(v).push(n.id);
     });
