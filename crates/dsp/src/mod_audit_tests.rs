@@ -678,3 +678,18 @@ fn l18_free_lfo_has_no_jump_when_its_rate_modulation_ends() {
     }
     assert!(worst < 0.05, "a 1 Hz sine moves < 0.01 per 16 samples even at 3 oct up; worst step {worst}");
 }
+
+#[test]
+fn l19_free_ping_pong_voices_share_the_clock_direction() {
+    let mut e = rig();
+    hz_lfo(&mut e, 0, 9.0, 1.0);
+    e.set_param(lfo_param_id(0, 2), 0.0);
+    e.set_param(1700, 2.0);
+    slot(&mut e, 0, 4.0, 118.0, 0.0001, false);
+    e.note_on(57, 1.0);
+    render(&mut e, 72_000);
+    e.note_on(64, 1.0);
+    render(&mut e, 24_000);
+    let ys: Vec<f32> = e.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
+    assert!(near(ys[0], ys[1], 1e-3), "FREE ignores note timing, so both voices read the same point: {ys:?}");
+}
