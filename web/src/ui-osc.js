@@ -242,9 +242,8 @@ export function mountOscBody(card, o, ctx) {
   pitch.appendChild(oscDragField(engine, registerSync, { id: P(3), label: 'OCT', aria: `${label} octave`, min: -4, max: 4, step: 1, px: 18, format: signed }));
   pitch.appendChild(oscDragField(engine, registerSync, { id: P(4), label: 'SEM', aria: `${label} semitone`, min: -12, max: 12, step: 1, px: 10, format: signed }));
   pitch.appendChild(oscDragField(engine, registerSync, { id: P(5), label: 'FIN', aria: `${label} fine tune (cents)`, min: -100, max: 100, step: 1, px: 2, format: signed }));
-  const crs = div('s2o-field is-inert', pitch);
-  crs.innerHTML = '<span class="s2o-field-lbl">CRS</span><span class="s2o-field-val">–</span>';
-  crs.title = 'Coarse pitch: modulation destination only (not available yet)';
+  const coarse = (v) => (v > 0 ? '+' : '') + (Math.abs(v) < 10 ? v.toFixed(1) : Math.round(v));
+  pitch.appendChild(oscDragField(engine, registerSync, { id: 3700 + o, label: 'CRS', aria: `${label} coarse pitch (semitones)`, min: -64, max: 64, step: 0.1, px: 3, format: coarse }));
 
   // Display: static layer + overlay for playhead / grains
   const disp = div('s2o-display', card);

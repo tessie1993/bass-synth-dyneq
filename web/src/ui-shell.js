@@ -281,8 +281,7 @@ export function decoratePhoneCards(root) {
     ['.s2-voicing-panel', 'voicing', false, () => [...nth('.s2-voicing-panel', 0).querySelectorAll('.s2-toggle.is-active')].map((b) => b.textContent.trim()).join(' ')],
     ['.s2-matrix-panel', 'matrix', true, () => ((nth('.s2-matrix-panel', 0).querySelector('.pg-mtx-title') || {}).textContent || '').replace(/^MOD MATRIX\s*/, '')],
     ['.sq-root', 'seq', true, () => ((nth('.sq-root', 0).querySelector('.sq-tab-btn.is-active, .sq-tab.is-active .sq-tab-btn') || {}).textContent || '')],
-    ['.s2-rec-panel:not(.s2-timeline-panel)', 'rec', true, () => (nth('.s2-rec-panel .s2-rec-time', 0) || {}).textContent || ''],
-    ['.tl-root', 'timeline', true, () => (nth('.tl-root .tl-time', 0) || {}).textContent || ''],
+    ['.s2-rec-panel', 'rec', true, () => (nth('.s2-rec-panel .s2-rec-time', 0) || {}).textContent || ''],
   ];
   simple.forEach(([sel, id, open, summary]) => {
     root.querySelectorAll(sel).forEach((card) => {

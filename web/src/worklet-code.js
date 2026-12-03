@@ -109,19 +109,35 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const fn = typeof msg.fn === 'string' && msg.fn.indexOf('session_') === 0 ? ex[msg.fn] : null;
     let value = -1;
     let pcm = null;
+    let text = null;
+    let doc = null;
     if (typeof fn === 'function') {
       if (msg.pcm) {
         const p = ex.engine_ext_pcm_ptr(this.ptr) >>> 2;
         const n = Math.min(msg.pcm.length, ex.engine_user_pcm_max());
         this._bindMemory().set(msg.pcm.subarray(0, n), p);
       }
+      if (msg.text instanceof Uint8Array) {
+        const bytes = msg.text.subarray(0, ex.engine_text_max());
+        new Uint8Array(this.memory.buffer, ex.engine_text_ptr(this.ptr), bytes.length).set(bytes);
+      }
+      if (msg.doc instanceof Uint8Array && ex.session_doc_reserve) {
+        const d = ex.session_doc_reserve(this.ptr, msg.doc.length);
+        new Uint8Array(this.memory.buffer, d, msg.doc.length).set(msg.doc);
+      }
       value = fn(this.ptr, ...(Array.isArray(msg.args) ? msg.args : []));
       if (msg.readPcm > 0 && value > 0) {
         const p = ex.engine_ext_pcm_ptr(this.ptr) >>> 2;
         pcm = this._bindMemory().slice(p, p + value * msg.readPcm);
       }
+      if (msg.readText && value > 0) {
+        text = new Uint8Array(this.memory.buffer, ex.engine_text_ptr(this.ptr), value).slice();
+      }
+      if (msg.readDoc && value > 0 && ex.session_doc_ptr) {
+        doc = new Uint8Array(this.memory.buffer, ex.session_doc_ptr(this.ptr), value).slice();
+      }
     }
-    if (msg.rid) this.port.postMessage({ type: 'sessionResult', rid: msg.rid, value, pcm });
+    if (msg.rid) this.port.postMessage({ type: 'sessionResult', rid: msg.rid, value, pcm, text, doc });
   }
   // END session
 
@@ -152,6 +168,8 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       [3000, 3319]
     ];
     ranges.push([2600, 2823]);
+    ranges.push([3500, 3535]);
+    ranges.push([3700, 3702]);
     for (let r = 0; r < ranges.length; r++) {
       const start = ranges[r][0];
       const end = ranges[r][1];
@@ -211,6 +229,15 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         this._postParamSync();
         this._postTelemetry(true);
         break;
+      case 'fxFilterPreset':
+        if (msg.kind === 0 && typeof this.exports.engine_fx_preset_apply === 'function') {
+          this.exports.engine_fx_preset_apply(this.ptr, msg.index >>> 0);
+        } else if (msg.kind === 1 && typeof this.exports.engine_filter_preset_apply === 'function') {
+          this.exports.engine_filter_preset_apply(this.ptr, msg.index >>> 0, msg.arg >>> 0);
+        }
+        this._postParamSync();
+        this._postTelemetry(true);
+        break;
       case 'analyzeExtPcm': {
         const pcm = msg.pcm;
         if (pcm && pcm.length > 0) {
@@ -257,6 +284,13 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         }
         break;
       }
+      case 'factoryLoad':
+        if (msg.kind === 'clip' && typeof this.exports.engine_factory_clip_load === 'function') {
+          this.exports.engine_factory_clip_load(this.ptr, msg.index >>> 0, msg.transpose | 0);
+        } else if (msg.kind === 'arp' && typeof this.exports.engine_factory_arp_load === 'function') {
+          this.exports.engine_factory_arp_load(this.ptr, msg.index >>> 0);
+        }
+        break;
       case 'session':
         this._sessionCall(msg);
         break;

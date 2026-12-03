@@ -5,6 +5,7 @@
 
 pub mod arp;
 pub mod clip;
+pub mod miditools;
 pub mod factory_arps;
 pub mod factory_clips;
 pub mod dynamic_eq;
@@ -47,7 +48,9 @@ use crate::dynamic_eq::{eq_mod_spec, EqModSpec, EQ_MOD_SOURCES};
 use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
-use crate::fx::{fx_mod_spec, fx_switch_spec, DistType, FxModSpec, FxParams, FxRack, FxSwitch, FX_MODULES};
+use crate::fx::{fx_mod_spec, fx_switch_spec, FxModSpec, FxParams, FxRack, FxSwitch};
+#[cfg(test)]
+use crate::fx::FX_MODULES;
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
     EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
@@ -377,6 +380,8 @@ pub struct BassSynthEngine {
     song_secs: f64,
     pub glide_ms: f32,
     pub pitch_bend_st: f32,
+    /// Continuous coarse pitch of OSC A/B/C in semitones (-64..64), params 3700-3702.
+    pub osc_coarse_st: [f32; 3],
     pub porta_curve: f32,
     pub porta_scaled: bool,
     pub note_follows_porta: bool,
@@ -437,6 +442,8 @@ pub struct BassSynthEngine {
     pub active_preset: usize,
     pub current_step: usize,
     pub session: session::Session,
+    /// Voice path only: the output stops before the dynamic EQ and master stage (session synth tracks).
+    pub voice_only: bool,
 }
 
 impl BassSynthEngine {
@@ -474,6 +481,7 @@ impl BassSynthEngine {
             song_secs: 0.0,
             glide_ms: 105.0,
             pitch_bend_st: 0.0,
+            osc_coarse_st: [0.0; 3],
             porta_curve: 0.5,
             porta_scaled: false,
             note_follows_porta: false,
@@ -532,6 +540,7 @@ impl BassSynthEngine {
             active_preset: 0,
             current_step: 0,
             session: session::Session::new(sr),
+            voice_only: false,
         };
         engine.apply_preset(0);
         // A fresh engine keeps the demo bassline on the clip transport.
@@ -936,6 +945,11 @@ impl BassSynthEngine {
         self.pattern_playing = play;
         self.clip.set_transport(play, &self.clip_params, self.arp.held_len() > 0);
         if play {
+            self.session.play();
+        } else {
+            self.session.stop();
+        }
+        if play {
         }
     }
 
@@ -1085,7 +1099,7 @@ impl BassSynthEngine {
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
             let sess = if sess_on {
-                let o = self.session.process_sample(self.bpm);
+                let o = self.session.render(self.bpm);
                 for k in 0..self.session.events().len() {
                     let e = self.session.events()[k];
                     if e.on {
@@ -1110,8 +1124,9 @@ impl BassSynthEngine {
                 if self.clip.position >= 0.0 {
                     self.current_step = (self.clip.position * 0.5) as usize;
                 }
-                if self.pattern_playing && !self.clip.transport_on() {
+                if self.pattern_playing && !self.clip.transport_on() && !self.session.has_arrangement() {
                     self.pattern_playing = false;
+                    self.session.stop();
                 }
             }
 
@@ -1365,6 +1380,7 @@ impl BassSynthEngine {
                     let id = slot.dest;
                     match id {
                         4 => mt.pitch_st += val * 48.0,
+                        3700..=3702 => mt.osc_coarse_st[(id - 3700) as usize] += val * 128.0,
                         10..=17 => {}
                         100..=159 => {
                             let oi = ((id - 100) / 20) as usize;
@@ -1431,6 +1447,9 @@ impl BassSynthEngine {
                 for (o, st) in osc_p.iter().zip(mt.osc_pitch_st.iter_mut()) {
                     let fine = o.fine_cents * 0.01;
                     *st = (fine + *st).clamp(-1.0, 1.0) - fine;
+                }
+                for ((st, c), m) in mt.osc_pitch_st.iter_mut().zip(self.osc_coarse_st).zip(mt.osc_coarse_st) {
+                    *st += (c + m).clamp(-64.0, 64.0);
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
                 self.mono_lfo_rate_oct = mt.lfo_rate_oct;
@@ -1727,6 +1746,9 @@ impl BassSynthEngine {
             if sc_taps & (1 << sidechain::SRC_PRE_FX) != 0 {
                 self.fx.sc.taps[sidechain::SRC_PRE_FX as usize] = [synth_l + direct_l, synth_r + direct_r];
             }
+            if sess_on && self.fx.sc.track_mask != 0 {
+                self.fx.sc.track_taps = *self.session.taps();
+            }
             self.fx.sc.beats = self.song_beats;
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
@@ -1736,12 +1758,16 @@ impl BassSynthEngine {
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
             let (pre_eq_l, pre_eq_r) = match &sess {
                 Some(o) => {
-                    let (l, r) = (pre_eq_l * o.g0[0], pre_eq_r * o.g0[1]);
-                    self.session.meter0(l, r);
+                    let (l, r) = self.session.mix(pre_eq_l, pre_eq_r);
                     (l + o.l, r + o.r)
                 }
                 None => (pre_eq_l, pre_eq_r),
             };
+            if self.voice_only {
+                out_l[s] = pre_eq_l;
+                out_r[s] = pre_eq_r;
+                continue;
+            }
 
             if self.fx.sc.eq_used {
                 self.sc_eq_keys(pre_eq_l, pre_eq_r, fx_l, fx_r);
@@ -1802,7 +1828,9 @@ impl BassSynthEngine {
         }
 
         // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
-        self.eq.update_curve_telemetry();
+        if !self.voice_only {
+            self.eq.update_curve_telemetry();
+        }
     }
 
     /// Moves a modulated FX button or selector toward base + offset, with hysteresis; returns the
@@ -2128,11 +2156,6 @@ impl BassSynthEngine {
             }
 
             // FX order, splitters and extended modules
-            1400..=1410 => self.fx_params.order[(id - 1400) as usize] = (v.max(0.0) as usize).min(FX_MODULES - 1) as u8,
-            1420..=1430 => self.fx_params.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
-            1431 => self.fx_params.split_hz = v.clamp(40.0, 2000.0),
-            1440..=1484 => self.fx_params.set_ext((id - 1440) as usize, v),
-            2000..=2199 => self.fx_params.set_x2((id - 2000) as usize, v),
             2600..=2823 => self.fx.sc.set(id, v),
 
             // Arpeggiator
@@ -2201,6 +2224,7 @@ impl BassSynthEngine {
             1939 => self.clip_params.note_gate = v >= 0.5,
             1940..=1999 => self.clip.notes[(id - 1940) as usize] = ClipNote::unpack(v),
             3500 => self.arp_params.lane.on = v >= 0.5,
+            3700..=3702 => self.osc_coarse_st[(id - 3700) as usize] = v.clamp(-64.0, 64.0),
             3501 => self.arp_params.lane.len = v.round().clamp(1.0, arp::LANE_MAX as f32) as u8,
             3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize] = arp::ArpStep::unpack(v),
 
@@ -2216,24 +2240,7 @@ impl BassSynthEngine {
             1664 => self.clip_len = (v.round() as i32).clamp(1, CLIP_STEPS as i32) as usize,
 
             // FX Rack
-            270 => self.fx_params.dist_enabled = v >= 0.5,
-            271 => self.fx_params.dist_type = DistType::from_u8(v as u8),
-            272 => self.fx_params.dist_drive = v.clamp(0.0, 1.0),
-            273 => self.fx_params.dist_mix = v.clamp(0.0, 1.0),
-            274 => self.fx_params.dist_split_hz = v.clamp(20.0, 500.0),
-            275 => self.fx_params.hyper_enabled = v >= 0.5,
-            276 => self.fx_params.hyper_mix = v.clamp(0.0, 1.0),
-            277 => self.fx_params.hyper_detune = v.clamp(0.0, 1.0),
-            278 => self.fx_params.dim_size = v.clamp(0.0, 1.0),
-            279 => self.fx_params.dim_mix = v.clamp(0.0, 1.0),
-            280 => self.fx_params.ott_enabled = v >= 0.5,
-            281 => self.fx_params.ott_depth = v.clamp(0.0, 1.0),
-            282 => self.fx_params.ott_time = v.clamp(0.0, 1.0),
-            283 => self.fx_params.delay_enabled = v >= 0.5,
-            284 => self.fx_params.delay_time_ms = v.clamp(20.0, 900.0),
-            285 => self.fx_params.delay_feedback = v.clamp(0.0, 0.85),
-            286 => self.fx_params.delay_mix = v.clamp(0.0, 1.0),
-            287 => self.fx_params.mono_below_hz = v.clamp(20.0, 300.0),
+            270..=287 | 1400..=1431 | 1440..=1484 | 2000..=2199 if self.fx_params.set_id(id, v) => {}
 
             // Mod Matrix: 8 params per slot
             800..=1055 | 3000..=3255 => {
@@ -2534,11 +2541,6 @@ impl BassSynthEngine {
                     _ => if l.invert { 1.0 } else { 0.0 },
                 }
             }
-            1400..=1410 => self.fx_params.order[(id - 1400) as usize] as f32,
-            1420..=1430 => self.fx_params.split[(id - 1420) as usize] as f32,
-            1431 => self.fx_params.split_hz,
-            1440..=1484 => self.fx_params.ext[(id - 1440) as usize],
-            2000..=2199 => self.fx_params.x2[(id - 2000) as usize],
             2600..=2823 => self.fx.sc.get(id),
             1500 => if self.arp_params.enabled { 1.0 } else { 0.0 },
             1501 => self.arp_params.mode as f32,
@@ -2582,6 +2584,7 @@ impl BassSynthEngine {
             1939 => self.clip_params.note_gate as u8 as f32,
             1940..=1999 => self.clip.notes[(id - 1940) as usize].pack(),
             3500 => self.arp_params.lane.on as u8 as f32,
+            3700..=3702 => self.osc_coarse_st[(id - 3700) as usize],
             3501 => self.arp_params.lane.len as f32,
             3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize].pack(),
             1504 => self.arp_params.gate,
@@ -2593,23 +2596,10 @@ impl BassSynthEngine {
             }
             1664 => self.clip_len as f32,
             270 => if self.fx_params.dist_enabled { 1.0 } else { 0.0 },
-            271 => self.fx_params.dist_type as u8 as f32,
-            272 => self.fx_params.dist_drive,
-            273 => self.fx_params.dist_mix,
-            274 => self.fx_params.dist_split_hz,
+            270..=287 | 1400..=1431 | 1440..=1484 | 2000..=2199 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
             275 => if self.fx_params.hyper_enabled { 1.0 } else { 0.0 },
-            276 => self.fx_params.hyper_mix,
-            277 => self.fx_params.hyper_detune,
-            278 => self.fx_params.dim_size,
-            279 => self.fx_params.dim_mix,
             280 => if self.fx_params.ott_enabled { 1.0 } else { 0.0 },
-            281 => self.fx_params.ott_depth,
-            282 => self.fx_params.ott_time,
             283 => if self.fx_params.delay_enabled { 1.0 } else { 0.0 },
-            284 => self.fx_params.delay_time_ms,
-            285 => self.fx_params.delay_feedback,
-            286 => self.fx_params.delay_mix,
-            287 => self.fx_params.mono_below_hz,
             800..=1055 | 3000..=3255 => {
                 let (idx, k) = modulation::mod_slot_field(id);
                 let s = &self.mod_slots[idx];
@@ -2779,23 +2769,34 @@ mod tests {
 
     #[test]
     fn all_presets_render_clean_finite_audio() {
+        let mut errs = Vec::new();
         for preset in 0..NUM_PRESETS {
             let mut eng = BassSynthEngine::new(48_000.0);
             eng.apply_preset(preset);
+            let attack_blocks = (eng.env_params[0].attack_ms * 0.001 * 48_000.0 / 256.0) as usize;
             eng.note_on(33, 0.95); // A1 (55 Hz bass)
             let mut l = vec![0.0_f32; 256];
             let mut r = vec![0.0_f32; 256];
             let mut peak = 0.0_f32;
-            for _ in 0..40 {
+            let mut finite = true;
+            for _ in 0..40.max(attack_blocks + 20) {
                 eng.process_block(&mut l, &mut r);
                 for (&sl, &sr) in l.iter().zip(r.iter()) {
-                    assert!(sl.is_finite() && sr.is_finite(), "Non-finite output in preset {preset}");
+                    finite &= sl.is_finite() && sr.is_finite();
                     peak = peak.max(sl.abs()).max(sr.abs());
                 }
             }
-            assert!(peak > 0.05, "Preset {preset} produced near-silent audio ({peak})");
-            assert!(peak <= 1.05, "Preset {preset} exceeded safety limiter ({peak})");
+            if !finite {
+                errs.push(format!("Non-finite output in preset {preset}"));
+            }
+            if !(peak > 0.05) {
+                errs.push(format!("Preset {preset} produced near-silent audio ({peak})"));
+            }
+            if !(peak <= 1.05) {
+                errs.push(format!("Preset {preset} exceeded safety limiter ({peak})"));
+            }
         }
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
     }
 
     #[test]
@@ -3945,6 +3946,32 @@ mod reference_fn_tests {
         assert_eq!(e.get_param(800), 35.0);
         e.set_param(800, modulation::NUM_MOD_SOURCES as f32);
         assert_eq!(e.get_param(800), 0.0);
+    }
+
+    fn rising_crossings(setup: &[(u32, f32)]) -> usize {
+        let mut e = init();
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e.note_on(33, 1.0);
+        let x = render(&mut e, 24_000);
+        x[4800..].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
+    }
+
+    #[test]
+    fn coarse_pitch_shifts_by_semitones_and_is_a_mod_destination() {
+        let base = rising_crossings(&[]) as f32;
+        let up = rising_crossings(&[(3700, 12.0)]) as f32;
+        let down = rising_crossings(&[(3700, -12.0)]) as f32;
+        assert!((up / base - 2.0).abs() < 0.1, "coarse +12: {base} -> {up}");
+        assert!((down / base - 0.5).abs() < 0.05, "coarse -12: {base} -> {down}");
+        let modded = rising_crossings(&[(800, 34.0), (801, 3700.0), (802, 12.0 / 128.0)]) as f32;
+        assert!((modded / base - 2.0).abs() < 0.1, "coarse mod +12: {base} -> {modded}");
+        let mut e = init();
+        e.set_param(3700, 99.0);
+        assert_eq!(e.get_param(3700), 64.0);
+        e.set_param(3702, -99.0);
+        assert_eq!(e.get_param(3702), -64.0);
     }
 
     fn per_note_levels(setup: &[(u32, f32)], notes: usize) -> Vec<f32> {

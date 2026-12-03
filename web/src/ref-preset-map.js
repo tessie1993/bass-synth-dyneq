@@ -268,6 +268,7 @@ export const REF_MOD_DESTS = {
     kParamVolume: (m) => (m < 3 ? lin(OSC(m, 18), 1, 'level law differs') : m === 3 ? lin(172, 1, 'level law differs') : lin(163, 1, 'level law differs')),
     kParamPan: (m) => (m < 3 ? lin(OSC(m, 17)) : m === 4 ? lin(164) : null),
     kParamFine: (m) => (m < 3 ? lin(OSC(m, 5)) : null),
+    kParamCoarsePit: (m) => (m < 3 && PARAM_META[3700 + m] ? lin(3700 + m) : null),
     kParamDetune: (m) => (m < 3 ? lin(OSC(m, 8)) : null),
     kParamDetuneWid: (m) => (m < 3 ? lin(OSC(m, 9)) : null),
     kParamUnisonStereo: (m) => (m < 3 ? lin(OSC(m, 10)) : null),
@@ -632,8 +633,12 @@ function mapOscillator(ctx, data, o) {
   const used = applyKeys(ctx, path, pp, OSC_KEYS, o);
   // Pitch: integer semitones + fine cents, the continuous coarse pitch folded into both.
   const semi = Number(pp.kParamPitch) || 0;
-  const coarse = Number(pp.kParamCoarsePit) || 0;
+  let coarse = Number(pp.kParamCoarsePit) || 0;
   const fine = Number(pp.kParamFine) || 0;
+  if (o < 3 && PARAM_META[3700 + o]) {
+    ctx.set(3700 + o, Math.max(-64, Math.min(64, coarse)));
+    coarse = 0;
+  }
   const total = semi + coarse + fine / 100;
   const st = Math.max(-12, Math.min(12, Math.round(total)));
   const cents = Math.max(-100, Math.min(100, (total - st) * 100));
