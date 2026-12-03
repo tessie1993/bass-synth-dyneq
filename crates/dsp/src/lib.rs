@@ -272,6 +272,7 @@ pub struct BassSynthEngine {
     pub porta_always: bool,
     last_note_midi: Option<f32>,
     lfo_free_phase: [f32; NUM_LFOS],
+    lfo_free_sh: [f32; NUM_LFOS],
     mono_lfos: [LfoState; NUM_LFOS],
     mono_lfo_rate_oct: [f32; NUM_LFOS],
     song_beats: f64,
@@ -350,6 +351,7 @@ impl BassSynthEngine {
             porta_always: true,
             last_note_midi: None,
             lfo_free_phase: [0.0; NUM_LFOS],
+            lfo_free_sh: [-1.0; NUM_LFOS],
             mono_lfos: [LfoState::default(); NUM_LFOS],
             mono_lfo_rate_oct: [0.0; NUM_LFOS],
             song_beats: 0.0,
@@ -873,12 +875,14 @@ impl BassSynthEngine {
             let mut fx_ext_mod = [0.0_f32; FX_EXT_LEN];
             let mut any_fx_ext = false;
             let mut captured_vis = false;
+            let mut vis_age = 0;
 
             self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
             self.song_secs += dt as f64;
             let mut mono_vals = [0.0_f32; NUM_LFOS];
             for li in 0..NUM_LFOS {
                 let lp = &self.lfo_params[li];
+                let prev_phase = self.lfo_free_phase[li];
                 self.lfo_free_phase[li] = if lp.bpm_sync && lp.host {
                     (self.song_beats / modulation::sync_beats(lp) as f64).fract() as f32
                 } else if lp.host {
@@ -886,11 +890,18 @@ impl BassSynthEngine {
                 } else {
                     (self.lfo_free_phase[li] + LfoState::effective_rate_hz(lp, self.bpm) * dt).fract()
                 };
+                // f64 -> f32 can round a phase just under 1 up to 1
+                if self.lfo_free_phase[li] >= 1.0 {
+                    self.lfo_free_phase[li] = 0.0;
+                }
+                if lp.mode == LfoMode::SampleAndHold && (self.lfo_free_phase[li] < prev_phase || self.lfo_free_sh[li] < 0.0) {
+                    self.lfo_free_sh[li] = self.rng.next_f32();
+                }
                 if lp.mono && lfo_used[li] {
                     let oct = self.mono_lfo_rate_oct[li];
                     let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
                     if lp.trig == LfoTrig::Free && oct == 0.0 {
-                        self.mono_lfos[li].phase = self.lfo_free_phase[li];
+                        self.mono_lfos[li].sync_free(self.lfo_free_phase[li], self.lfo_free_sh[li]);
                     }
                     mono_vals[li] = self.mono_lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
                 }
@@ -936,16 +947,20 @@ impl BassSynthEngine {
                         let oct = v.lfo_rate_oct[li];
                         let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
                         if self.lfo_params[li].trig == LfoTrig::Free && oct == 0.0 {
-                            v.lfos[li].phase = self.lfo_free_phase[li];
+                            v.lfos[li].sync_free(self.lfo_free_phase[li], self.lfo_free_sh[li]);
                         }
                         lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
                     } else if s & 15 == 0 {
+                        if self.lfo_params[li].trig == LfoTrig::Free {
+                            v.lfos[li].sync_free(self.lfo_free_phase[li], self.lfo_free_sh[li]);
+                        }
                         v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt * 16.0, 1.0, &mut self.rng);
                     }
                 }
 
-                if !captured_vis {
+                if !captured_vis || v.age > vis_age {
                     captured_vis = true;
+                    vis_age = v.age;
                     self.last_pitch_hz = midi_to_hz(v.current_midi + self.pitch_bend_st);
                     self.env_vis = env_vals;
                     for li in 0..NUM_LFOS {
@@ -1254,6 +1269,23 @@ impl BassSynthEngine {
                         acc[0] += vb[0] * v_gain;
                         acc[1] += vb[1] * v_gain;
                     }
+                }
+            }
+
+            // No voice sounding: mono and FREE LFOs keep running on the clock, so the display does too
+            if !captured_vis && s & 15 == 0 {
+                for li in 0..NUM_LFOS {
+                    let lp = &self.lfo_params[li];
+                    let m = &mut self.mono_lfos[li];
+                    if !(lp.mono && lfo_used[li]) {
+                        if lp.trig != LfoTrig::Free || matches!(lp.mode, LfoMode::ChaosLorenz | LfoMode::ChaosRossler) {
+                            continue;
+                        }
+                        m.sync_free(self.lfo_free_phase[li], self.lfo_free_sh[li]);
+                        m.tick(lp, self.bpm, dt * 16.0, 1.0, &mut self.rng);
+                    }
+                    self.lfo_vis_x[li] = m.x_vis;
+                    self.lfo_vis_y[li] = m.y_vis;
                 }
             }
 

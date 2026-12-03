@@ -27,6 +27,7 @@ const LFOED_RATES = [
   [9, '1/32', 0.125],
   [11, '1/64', 0.0625],
 ];
+const LFOED_SH_STEPS = 8;
 const LFOED_TOOLS = [
   ['point', 'Point: drag points and curves, double-tap to add or remove'],
   ['flat', 'Flat: draw flat steps at the grid size'],
@@ -222,6 +223,8 @@ export function mountLfoPanel(kit) {
     telemetry: null,
   };
   const trails = Array.from({ length: NUM_LFOS }, () => []);
+  // S&H: the values the engine actually held, newest last
+  const shHist = Array.from({ length: NUM_LFOS }, () => ({ v: [], x: 0 }));
   const graphCache = new Array(NUM_LFOS).fill(null);
   const editors = [];
   const toolSyncs = [];
@@ -729,11 +732,11 @@ export function mountLfoPanel(kit) {
         ctx.lineWidth = 2;
         ctx.stroke();
       } else if (type === 3) {
-        const levels = [0.75, 0.25, 0.9, 0.45, 0.15, 0.65, 0.85, 0.35];
+        const levels = shHist[l].v;
         ctx.beginPath();
         for (let s = 0; s < levels.length; s++) {
-          const a = toPx(s / levels.length, levels[s]);
-          const b = toPx((s + 1) / levels.length, levels[s]);
+          const a = toPx(s / LFOED_SH_STEPS, levels[s]);
+          const b = toPx((s + 1) / LFOED_SH_STEPS, levels[s]);
           if (s === 0) ctx.moveTo(a[0], a[1]);
           else ctx.lineTo(a[0], a[1]);
           ctx.lineTo(b[0], b[1]);
@@ -756,7 +759,9 @@ export function mountLfoPanel(kit) {
         ctx.stroke();
       }
       if (live) {
-        const q = toPx(_lfoedClamp(liveX, 0, 1), _lfoedClamp(liveY, 0, 1));
+        let dotX = _lfoedClamp(liveX, 0, 1);
+        if (type === 3) dotX = (Math.max(0, shHist[l].v.length - 1) + dotX) / LFOED_SH_STEPS;
+        const q = toPx(dotX, _lfoedClamp(liveY, 0, 1));
         ctx.beginPath();
         ctx.arc(q[0], q[1], 4, 0, Math.PI * 2);
         ctx.fillStyle = '#eefdff';
@@ -1393,6 +1398,14 @@ export function mountLfoPanel(kit) {
           const trail = trails[l];
           trail.push([lx, ly]);
           if (trail.length > 72) trail.shift();
+          const h = shHist[l];
+          if (lfoType(l) !== 3) {
+            h.v.length = 0;
+          } else if (!h.v.length || ly !== h.v[h.v.length - 1] || lx < h.x - 0.5) {
+            h.v.push(ly);
+            if (h.v.length > LFOED_SH_STEPS) h.v.shift();
+          }
+          h.x = lx;
         }
       }
     } else {
