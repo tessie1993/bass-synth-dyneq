@@ -453,7 +453,10 @@ export class BassSynthAudioEngine {
               }
             }
             this._emit('refresh');
+          } else if (msg.type === 'sessionResult') {
+            this._sessionResolve(msg);
           }
+          if (msg.type === 'telemetry' && msg.session) this._sessionStateBuf = msg.session;
         };
       });
 
@@ -472,6 +475,7 @@ export class BassSynthAudioEngine {
       node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
       this._postLfoGraphs();
       this._resendUserAudio();
+      this._sessionReplay();
       return true;
     } catch (err) {
       console.warn('[BassSynth] AudioWorklet unavailable, using ScriptProcessor fallback:', err);
@@ -1553,4 +1557,68 @@ export class BassSynthAudioEngine {
     this._emit('refresh');
     return this._locks.has(numId);
   }
+
+  // BEGIN session
+  // Pass-through to the engine's session_* exports. Resolves to { value, pcm }; `opts.pcm` is copied into the
+  // ext PCM buffer before the call, `opts.readPcm` floats per returned item are read back after it.
+  sessionCall(fn, args = [], opts = {}) {
+    if (typeof fn !== 'string' || fn.indexOf('session_') !== 0) return Promise.resolve({ value: -1, pcm: null });
+    const pcm = opts.pcm instanceof Float32Array ? opts.pcm : null;
+    const readPcm = opts.readPcm | 0;
+    if (this._mode === 'worklet' && this._workletNode) {
+      if (!this._sessionPending) {
+        this._sessionPending = new Map();
+        this._sessionRid = 0;
+      }
+      const rid = ++this._sessionRid;
+      return new Promise((resolve) => {
+        this._sessionPending.set(rid, resolve);
+        this._workletNode.port.postMessage({ type: 'session', fn, args, pcm, readPcm, rid });
+      });
+    }
+    if (this._mode !== 'script') {
+      (this._sessionLog || (this._sessionLog = [])).push({ fn, args, pcm: pcm ? pcm.slice() : null });
+    }
+    return Promise.resolve(this._sessionDirect(fn, args, pcm, readPcm));
+  }
+
+  _sessionDirect(fn, args, pcm, readPcm) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex[fn] !== 'function') return { value: -1, pcm: null };
+    if (pcm) {
+      const p = ex.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
+      this._bindShadowHeap().set(pcm.subarray(0, Math.min(pcm.length, ex.engine_user_pcm_max())), p);
+    }
+    const value = ex[fn](this._shadowPtr, ...args);
+    let out = null;
+    if (readPcm > 0 && value > 0) {
+      const p = ex.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
+      out = this._bindShadowHeap().slice(p, p + value * readPcm);
+    }
+    return { value, pcm: out };
+  }
+
+  _sessionResolve(msg) {
+    const resolve = this._sessionPending && this._sessionPending.get(msg.rid);
+    if (!resolve) return;
+    this._sessionPending.delete(msg.rid);
+    resolve({ value: msg.value, pcm: msg.pcm || null });
+  }
+
+  _sessionReplay() {
+    const log = this._sessionLog;
+    this._sessionLog = null;
+    if (!log || !this._workletNode) return;
+    for (const c of log) this._workletNode.port.postMessage({ type: 'session', fn: c.fn, args: c.args, pcm: c.pcm, readPcm: 0, rid: 0 });
+  }
+
+  // Latest session state (see session_state_ptr in the wasm bridge), or null.
+  getSessionState() {
+    if (this._mode === 'worklet') return this._sessionStateBuf || null;
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.session_state_ptr !== 'function') return null;
+    const p = ex.session_state_ptr(this._shadowPtr) >>> 2;
+    return this._bindShadowHeap().slice(p, p + ex.session_state_len());
+  }
+  // END session
 }
