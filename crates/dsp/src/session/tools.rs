@@ -336,7 +336,7 @@ impl BassSynthEngine {
         let bpm = self.bpm as f64;
         let t = &mut self.session.tracks[track];
         t.frozen = Some(Frozen { sample: id, bpm });
-        t.sampler.panic();
+        t.inst_panic();
         if let Some(e) = &mut t.synth {
             e.all_notes_off();
         }
