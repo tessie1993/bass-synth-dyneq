@@ -18,7 +18,7 @@ import {
   createKnob,
 } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
-import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES as SC_MOD_NAMES } from './params.js';
+import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './params.js';
 
 export function mountDynamicEqUi(container, engine) {
   if (!container) {
@@ -2147,7 +2147,7 @@ export function mountDynamicEqUi(container, engine) {
     selScSrc.appendChild(g);
   };
   scGroup('AUDIO', SC_AUDIO_SOURCES.map(([v, n]) => [v, v === 0 ? 'Band input' : v === 1 ? 'FX rack out' : n]));
-  scGroup('MOD', SC_MOD_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64));
+  scGroup('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64));
   selScSrc.addEventListener('change', () => {
     engine.pushUndo?.();
     engine.setParam(SC_EQ_SRC + selectedBand, parseInt(selScSrc.value, 10));
