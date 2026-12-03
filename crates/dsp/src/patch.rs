@@ -8,7 +8,7 @@ const PATCH_MAGIC_V2: &str = "BSP2";
 
 const PARAM_RANGES: [(u32, u32); 23] = [
     (0, 3),
-    (5, 7),
+    (5, 5),
     (9, 19),
     (100, 165),
     (170, 175),
@@ -61,11 +61,21 @@ impl BassSynthEngine {
         if legacy {
             self.reset_serum2_additions();
         }
+        let mut legacy_sidechain = 0u32;
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
+            if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
+                legacy_sidechain |= 1 << ((id - 500) / 30);
+            }
             if PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
+            }
+        }
+        // The external sidechain source is gone: those bands key from the EQ input instead.
+        for (bi, band) in self.eq.params.bands.iter_mut().enumerate() {
+            if legacy_sidechain & (1 << bi) != 0 {
+                band.dynamics.input_tap = true;
             }
         }
         if v1 {

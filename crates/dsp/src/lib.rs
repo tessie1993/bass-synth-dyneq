@@ -14,6 +14,9 @@ pub mod patch;
 pub mod presets;
 pub mod wavetable;
 
+#[cfg(test)]
+mod audit_tests;
+
 use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
 use crate::dynamic_eq::filters::EqFilterType;
@@ -34,7 +37,6 @@ use crate::osc::{
 };
 use crate::presets::{load_preset, NUM_PRESETS};
 use crate::wavetable::{WavetableLibrary, WT_FRAMES};
-use std::f32::consts::TAU;
 
 pub const MAX_VOICES: usize = 4;
 pub const SCOPE_LEN: usize = 128;
@@ -242,60 +244,6 @@ impl Voice {
     }
 }
 
-/// Internal synthetic 4-on-the-floor Kick drum generator used both as a live Sidechain
-/// trigger for MAutoDynamicEq's Sidechain Ducking AND optional audition beat!
-struct KickSidechain {
-    phase: f32,
-    age_s: f32,
-    active: bool,
-    step_accum: f32,
-}
-
-impl KickSidechain {
-    fn new() -> Self {
-        Self {
-            phase: 0.0,
-            age_s: 10.0,
-            active: false,
-            step_accum: 0.0,
-        }
-    }
-
-    fn trigger(&mut self) {
-        self.phase = 0.0;
-        self.age_s = 0.0;
-        self.active = true;
-    }
-
-    #[inline(always)]
-    fn process(&mut self, bpm: f32, sample_rate: f32, enabled: bool) -> f32 {
-        if !enabled {
-            return 0.0;
-        }
-        let samples_per_beat = (60.0 / bpm.clamp(40.0, 240.0)) * sample_rate;
-        if self.step_accum <= 0.0 {
-            self.trigger();
-            self.step_accum += samples_per_beat;
-        }
-        self.step_accum -= 1.0;
-
-        if !self.active {
-            return 0.0;
-        }
-        let t = self.age_s;
-        self.age_s += 1.0 / sample_rate;
-        if t > 0.35 {
-            self.active = false;
-            return 0.0;
-        }
-        let freq = 48.0 + 185.0 * (-t * 42.0).exp();
-        self.phase = (self.phase + freq / sample_rate).fract();
-        let env = (1.0 - (-t * 900.0).exp()) * (-t * 9.5).exp();
-        let click = (TAU * 1800.0 * t).sin() * (-t * 180.0).exp() * 0.35;
-        ((TAU * self.phase).sin() * 0.9 + click) * env
-    }
-}
-
 /// Complete real-time Bass Synthesizer + MAutoDynamicEq engine.
 pub struct BassSynthEngine {
     pub sample_rate: f32,
@@ -348,11 +296,6 @@ pub struct BassSynthEngine {
     rng: Rng,
     last_pitch_hz: f32,
 
-    // Internal Kick Sidechain & Bassline Audition Sequencer
-    pub kick_sc_enabled: bool,
-    pub kick_audible: bool,
-    kick_sc: KickSidechain,
-
     pub pattern_playing: bool,
     pub pattern_index: usize,
     pattern_step: usize,
@@ -367,7 +310,6 @@ pub struct BassSynthEngine {
     pub env_vis: [f32; NUM_ENVS],
     pub active_preset: usize,
     pub current_step: usize,
-    pub kick_meter: f32,
 }
 
 impl BassSynthEngine {
@@ -420,9 +362,6 @@ impl BassSynthEngine {
             note_counter: 0,
             rng: Rng::new(0xB455_2026),
             last_pitch_hz: 55.0,
-            kick_sc_enabled: false,
-            kick_audible: false,
-            kick_sc: KickSidechain::new(),
             pattern_playing: false,
             pattern_index: 0,
             pattern_step: 0,
@@ -435,7 +374,6 @@ impl BassSynthEngine {
             env_vis: [0.0; NUM_ENVS],
             active_preset: 0,
             current_step: 0,
-            kick_meter: 0.0,
         };
         engine.apply_preset(0);
         engine
@@ -464,8 +402,6 @@ impl BassSynthEngine {
         self.arp_params = p.arp;
         self.arp.clear();
         self.eq.params = p.eq;
-        self.kick_sc_enabled = p.kick_sc_enabled;
-        self.kick_audible = p.kick_audible;
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();
@@ -681,7 +617,6 @@ impl BassSynthEngine {
         if play {
             self.pattern_step = 0;
             self.pattern_sample_accum = 0.0;
-            self.kick_sc.step_accum = 0.0;
         }
     }
 
@@ -751,10 +686,6 @@ impl BassSynthEngine {
                     self.trigger_note_on(n, vel);
                 }
             }
-
-            // Internal Kick Sidechain generator
-            let kick_sig = self.kick_sc.process(self.bpm, sr, self.kick_sc_enabled);
-            self.kick_meter = (self.kick_meter * 0.9985).max(kick_sig.abs());
 
             let mut synth_l = 0.0_f32;
             let mut synth_r = 0.0_f32;
@@ -1153,7 +1084,7 @@ impl BassSynthEngine {
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, fx_mod[2]);
 
             // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
-            // can dynamically sculpt & sidechain-duck the complete bass signal!
+            // can dynamically sculpt the complete bass signal!
             let pre_eq_l = fx_l + direct_l;
             let pre_eq_r = fx_r + direct_r;
 
@@ -1161,8 +1092,6 @@ impl BassSynthEngine {
             let (eq_l, eq_r) = self.eq.process_sample(
                 pre_eq_l,
                 pre_eq_r,
-                kick_sig,
-                kick_sig,
                 self.last_pitch_hz,
                 eq_shift_mod,
                 &eq_band_freq_st,
@@ -1170,15 +1099,8 @@ impl BassSynthEngine {
                 &eq_band_dyn_db,
             );
 
-            // Optional audible Kick drum mixed cleanly POST-EQ so user hears bass ducking around the kick!
-            let kick_mix = if self.kick_sc_enabled && self.kick_audible {
-                kick_sig * 0.55
-            } else {
-                0.0
-            };
-
-            let fin_l = sanitize((eq_l * self.master_gain + kick_mix).tanh());
-            let fin_r = sanitize((eq_r * self.master_gain + kick_mix).tanh());
+            let fin_l = sanitize((eq_l * self.master_gain).tanh());
+            let fin_r = sanitize((eq_r * self.master_gain).tanh());
 
             out_l[s] = flush_denormal(fin_l);
             out_r[s] = flush_denormal(fin_r);
@@ -1207,7 +1129,7 @@ impl BassSynthEngine {
     /// Flat numeric parameter setter for WASM/UI/Plugin automation.
     ///
     /// ID Map:
-    /// - 0..19: Global (0=MasterGain, 1=BPM, 2=Mono, 3=GlideMs, 4=PitchBendSt, 5=FilterSeries, 6=KickSC, 7=KickAudible, 8=PatternPlay, 9=PatternIdx, 10..13=Macros 1..4)
+    /// - 0..19: Global (0=MasterGain, 1=BPM, 2=Mono, 3=GlideMs, 4=PitchBendSt, 5=FilterSeries, 8=PatternPlay, 9=PatternIdx, 10..13=Macros 1..4)
     /// - 100..159: OSC A (100+k), OSC B (120+k), OSC C (140+k)
     ///   k: 0=Enabled, 1=Mode, 2=Bank, 3=Octave, 4=Semitone, 5=Fine, 6=WtPos, 7=Unison, 8=Detune, 9=Blend, 10=Spread, 11=Phase, 12=PhaseRand, 13=Warp1Mode, 14=Warp1Amt, 15=Warp2Mode, 16=Warp2Amt, 17=Pan, 18=Level, 19=Route
     /// - 160..169: Sub (160=Enabled, 161=Shape, 162=Octave, 163=Level, 164=Pan, 165=DirectOut)
@@ -1224,7 +1146,7 @@ impl BassSynthEngine {
     ///   0=Enabled, 1=FilterType, 2=FreqHz, 3=GainDb, 4=Q, 5=Slope, 6=Channel,
     ///   7=DynEnabled, 8=DynGainDb, 9=ThresholdDb, 10=LevelGainDb, 11=AttackMs, 12=ReleaseMs,
     ///   13=TransientMix, 14=RmsMs, 15=PeakHoldMs, 16=DetDelayMs, 17=LinkCh, 18=DetMode,
-    ///   19=Sidechain, 20=InputTap, 21=Shape, 22=BpEnabled, 23=BpFreq, 24=BpQ,
+    ///   19=(legacy sidechain, read as InputTap on import), 20=InputTap, 21=Shape, 22=BpEnabled, 23=BpFreq, 24=BpQ,
     ///   25=HarmDepth, 26=HarmLinear, 27=HarmSemitones, 28=HarmMaxCount, 29=HarmGridMask
     /// - 710..716: Band Harmonics DynamicsByFundamental (710 + band)
     /// - 720..751: MAutoDynamicEq 4 Modulators (720 + m*8 + k):
@@ -1257,8 +1179,6 @@ impl BassSynthEngine {
             19 => self.porta_always = v >= 0.5,
             4 => self.pitch_bend_st = v.clamp(-24.0, 24.0),
             5 => self.filter_series = v >= 0.5,
-            6 => self.kick_sc_enabled = v >= 0.5,
-            7 => self.kick_audible = v >= 0.5,
             8 => self.set_pattern_playing(v >= 0.5),
             9 => self.pattern_index = (v.max(0.0) as usize) % (PATTERNS.len() + 1),
             10..=17 => self.macros[(id - 10) as usize] = v.clamp(0.0, 1.0),
@@ -1516,7 +1436,7 @@ impl BassSynthEngine {
                         16 => b.dynamics.detector_delay_ms = v.clamp(0.0, 50.0),
                         17 => b.dynamics.link_channels = v.clamp(0.0, 1.0),
                         18 => b.dynamics.mode = DetectorMode::from_u8(v as u8),
-                        19 => b.dynamics.sidechain = v >= 0.5,
+                        19 => {}
                         20 => b.dynamics.input_tap = v >= 0.5,
                         21 => b.dynamics.shape = TransferShape::from_u8(v as u8),
                         22 => b.dynamics.bp_enabled = v >= 0.5,
@@ -1577,8 +1497,6 @@ impl BassSynthEngine {
             19 => if self.porta_always { 1.0 } else { 0.0 },
             4 => self.pitch_bend_st,
             5 => if self.filter_series { 1.0 } else { 0.0 },
-            6 => if self.kick_sc_enabled { 1.0 } else { 0.0 },
-            7 => if self.kick_audible { 1.0 } else { 0.0 },
             8 => if self.pattern_playing { 1.0 } else { 0.0 },
             9 => self.pattern_index as f32,
             10..=17 => self.macros[(id - 10) as usize],
@@ -1781,7 +1699,6 @@ impl BassSynthEngine {
                     16 => b.dynamics.detector_delay_ms,
                     17 => b.dynamics.link_channels,
                     18 => b.dynamics.mode as u8 as f32,
-                    19 => if b.dynamics.sidechain { 1.0 } else { 0.0 },
                     20 => if b.dynamics.input_tap { 1.0 } else { 0.0 },
                     21 => b.dynamics.shape as u8 as f32,
                     22 => if b.dynamics.bp_enabled { 1.0 } else { 0.0 },
@@ -1833,7 +1750,7 @@ impl BassSynthEngine {
     /// - [789..793]:  LFO X [0..4]
     /// - [793..797]:  LFO Y [0..4]
     /// - [797..800]:  ENV [0..3]
-    /// - [800..808]:  meters: in_l, in_r, out_l, out_r, total_gr_db, tracked_pitch_hz, kick_meter, current_step
+    /// - [800..808]:  meters: in_l, in_r, out_l, out_r, total_gr_db, tracked_pitch_hz, (unused), current_step
     /// - [808..812]:  flags: analyzing_source, analyzing_target, source_has_data, target_has_data
     pub fn write_telemetry(&self, dst: &mut [f32]) {
         if dst.len() < TELEMETRY_LEN {
@@ -1861,7 +1778,7 @@ impl BassSynthEngine {
         dst[803] = self.eq.meter_out_r;
         dst[804] = self.eq.total_gr_db;
         dst[805] = self.last_pitch_hz;
-        dst[806] = self.kick_meter;
+        dst[806] = 0.0;
         dst[807] = self.current_step as f32;
         dst[808] = if self.eq.analyzer.analyzing_source { 1.0 } else { 0.0 };
         dst[809] = if self.eq.analyzer.analyzing_target { 1.0 } else { 0.0 };
@@ -1873,6 +1790,7 @@ impl BassSynthEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     #[test]
     fn all_presets_render_clean_finite_audio() {
@@ -1913,7 +1831,7 @@ mod tests {
         // Feed loud 200 Hz sine wave -> dynamic gain must move strongly negative!
         for n in 0..8000 {
             let x = (TAU * 200.0 * (n as f32) / 48_000.0).sin() * 0.7;
-            let _ = eq.process_sample(x, x, 0.0, 0.0, 200.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+            let _ = eq.process_sample(x, x, 200.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
         }
         assert!(
             eq.band_dyn_gain_db[0] < -3.5,
@@ -1964,8 +1882,8 @@ mod tests {
         let active_eq = eng.eq.params.bands.iter().filter(|b| b.enabled).count();
         assert!(active_eq >= 2, "EQUALIZE should configure multiple bands");
 
-        // Separate against Kick Drum Collision profile
-        eng.eq.analyzer.load_source_profile(5);
+        // Separate against the Pink reference profile
+        eng.eq.analyzer.load_source_profile(4);
         eng.eq.trigger_auto_eq(1);
         let active_sep = eng.eq.params.bands.iter().filter(|b| b.enabled).count();
         assert!(active_sep >= 1, "SEPARATE should configure unmasking band(s)");
@@ -2088,7 +2006,7 @@ mod tests {
         let synth_dyn = [-18.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         for n in 0..8000 {
             let x = (TAU * 200.0 * (n as f32) / 48_000.0).sin() * 0.7;
-            let _ = eq.process_sample(x, x, 0.0, 0.0, 200.0, 0.0, &[0.0; 7], &[0.0; 7], &synth_dyn);
+            let _ = eq.process_sample(x, x, 200.0, 0.0, &[0.0; 7], &[0.0; 7], &synth_dyn);
         }
         assert!(
             eq.band_dyn_gain_db[0] < -4.0,
@@ -2122,7 +2040,7 @@ mod tests {
         // Feed energy only at 2nd harmonic (200 Hz) so independent harmonic detector must trigger
         for n in 0..8000 {
             let x = (TAU * 200.0 * (n as f32) / 48_000.0).sin() * 0.7;
-            let _ = eq.process_sample(x, x, 0.0, 0.0, 100.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+            let _ = eq.process_sample(x, x, 100.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
         }
         eq.update_curve_telemetry();
         let bin_200 = (crate::math::freq_to_norm(200.0) * (SPEC_BINS - 1) as f32).round() as usize;

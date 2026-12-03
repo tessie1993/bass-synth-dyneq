@@ -179,7 +179,7 @@ pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
 /// 3 = Toggle Analyze Source, 4 = Toggle Analyze Target,
 /// 5 = Swap Source & Target, 6 = Reset Analysis,
 /// 7 = Swap Band Gains, 8 = Invert Band Gains, 9 = Reset EQ Bands,
-/// 10..15 = Load Source Reference Profile (0..5)
+/// 10..15 = Load Source Reference Profile (0..4)
 #[no_mangle]
 pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
     let host = &mut *ptr;
@@ -200,7 +200,7 @@ pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
         7 => host.engine.eq.swap_all_gains(),
         8 => host.engine.eq.invert_all_gains(),
         9 => host.engine.eq.reset_bands(),
-        10..=15 => host.engine.eq.analyzer.load_source_profile((action - 10) as u8),
+        10..=14 => host.engine.eq.analyzer.load_source_profile((action - 10) as u8),
         _ => {}
     }
     host.engine.eq.refresh_eq_curves();

@@ -2544,10 +2544,6 @@ export function mountSynthUi(container, engine) {
   mountParamFader(glMaster, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', color: '#2ba6e1' });
   glPref(glMaster, PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES');
 
-  const glSide = glPane('KICK SIDECHAIN', 'side');
-  glPref(glSide, PARAM_ID.KICK_SC, 'KICK SIDECHAIN');
-  glPref(glSide, PARAM_ID.KICK_AUDIBLE, 'KICK AUDIBLE');
-
   globalCard.appendChild(globalGrid);
   const globalNote = document.createElement('div');
   globalNote.className = 's2-import-status';

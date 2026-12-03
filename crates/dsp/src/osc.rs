@@ -233,7 +233,7 @@ impl SampleLibrary {
                 })
                 .collect(),
         );
-        // 1: Punchy 808 Kick-Bass transient + tail
+        // 1: Punchy 808 bass transient + tail
         samples.push(
             (0..SAMPLE_BANK_LEN)
                 .map(|i| {

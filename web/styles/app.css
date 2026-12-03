@@ -1011,21 +1011,6 @@ input {
   box-shadow: 0 0 6px var(--s2-purple);
 }
 
-.kb-kick-meter {
-  width: 44px;
-  height: 10px;
-  background: #12161a;
-  border: 1px solid #35414d;
-  border-radius: 3px;
-  overflow: hidden;
-}
-
-.kb-kick-meter-fill {
-  height: 100%;
-  width: 0%;
-  background: linear-gradient(90deg, #eab308, #ef4444);
-}
-
 .kb-oct-badge,
 .kb-midi-badge {
   font-family: var(--font-mono);

@@ -9,8 +9,6 @@ export const PARAM_ID = Object.freeze({
   GLIDE_MS: 3,
   PITCH_BEND_ST: 4,
   FILTER_SERIES: 5,
-  KICK_SC: 6,
-  KICK_AUDIBLE: 7,
   PATTERN_PLAY: 8,
   PATTERN_IDX: 9,
   LEGATO: 18,
@@ -246,7 +244,6 @@ export const PARAM_ID = Object.freeze({
   EQ_BAND_K_DET_DELAY_MS: 16,
   EQ_BAND_K_LINK_CH: 17,
   EQ_BAND_K_DET_MODE: 18,
-  EQ_BAND_K_SIDECHAIN: 19,
   EQ_BAND_K_INPUT_TAP: 20,
   EQ_BAND_K_SHAPE: 21,
   EQ_BAND_K_BP_ENABLED: 22,
@@ -311,7 +308,7 @@ export function eqModParam(modIdx, k) {
 // Canonical Enum Lists
 export const PRESET_NAMES = Object.freeze([
   'Neuro Reese Monster',
-  'Kick-Ducked Club Sub',
+  'Punchy Club Sub',
   'Pitch-Track Harmonic Bass',
   'Dubstep Wobble Growl',
   'Chaos Lorenz Acid 303',
@@ -770,7 +767,6 @@ export const EQ_SOURCE_PROFILES = Object.freeze([
   'Modern Trap 808',
   'Warm Analog Moog',
   'Pink Reference (-3 dB/oct)',
-  'Kick Drum Collision Ref',
 ]);
 
 export const EQ_DETECTOR_MODES = Object.freeze([
@@ -863,8 +859,6 @@ export const PARAM_META = (function buildParamMeta() {
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
   def(5, 'Filter Series', 0, 1, 1, 1, '', false, 'bool');
-  def(6, 'Kick Sidechain', 0, 1, 0, 1, '', false, 'bool');
-  def(7, 'Kick Audible', 0, 1, 0, 1, '', false, 'bool');
   def(8, 'Pattern Play', 0, 1, 0, 1, '', false, 'bool');
   def(9, 'Pattern Index', 0, 4, 0, 1, '', false, 'enum');
   for (let m = 0; m < 8; m++) {
@@ -1080,7 +1074,6 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 16, `${p} Det Delay`, 0, 50, 0, 0.5, 'ms', false, 'float');
     def(b + 17, `${p} Channel Link`, 0, 1, 1, 0.01, '%', false, 'float');
     def(b + 18, `${p} Det Mode`, 0, 2, 0, 1, '', false, 'enum');
-    def(b + 19, `${p} Sidechain`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 20, `${p} Input Tap`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 21, `${p} Transfer Shape`, 0, 2, 1, 1, '', false, 'enum');
     def(b + 22, `${p} BP Enabled`, 0, 1, 0, 1, '', false, 'bool');
