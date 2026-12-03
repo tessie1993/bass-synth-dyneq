@@ -486,7 +486,7 @@
 @media (max-height: 520px) and (orientation: landscape) {
   #eq-pane .meq-root.meq-phone { display: grid; grid-template-columns: minmax(0, 46%) minmax(0, 1fr); align-items: start; }
   #eq-pane .meq-root.meq-phone .meq-stage { grid-column: 1; grid-row: 1; align-self: start; max-height: var(--meq-pane-h, 320px); }
-  #eq-pane .meq-root.meq-phone .meq-canvas-wrap { height: calc(var(--meq-pane-h, 320px) - 52px); }
+  #eq-pane .meq-root.meq-phone .meq-canvas-wrap { height: calc(var(--meq-pane-h, 320px) - 66px); }
   #eq-pane .meq-root.meq-phone .meq-mob { grid-column: 2; grid-row: 1; min-width: 0; }
 }
 /* == DYN-EQ end == */

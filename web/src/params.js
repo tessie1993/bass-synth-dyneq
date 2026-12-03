@@ -1614,6 +1614,7 @@ export function createKnob(container, opts) {
 
   let dragging = false;
   let startY = 0;
+  let startX = 0;
   let startNorm = 0;
   let lastTapTime = 0;
   let pressTimer = null;
@@ -1667,6 +1668,7 @@ export function createKnob(container, opts) {
     lastTapTime = now;
     dragging = true;
     startY = e.clientY;
+    startX = e.clientX;
     startNorm = valToNorm(currentVal);
     try {
       dialWrap.setPointerCapture(e.pointerId);
@@ -1681,7 +1683,7 @@ export function createKnob(container, opts) {
     if (!dragging) return;
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
-    const dy = startY - e.clientY;
+    const dy = startY - e.clientY + (e.clientX - startX);
     if (Math.abs(dy) > 6) {
       pressMoved = true;
       clearPress();
