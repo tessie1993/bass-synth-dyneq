@@ -56,8 +56,8 @@ use pool::SamplePool;
 use strip::{Metronome, Preview, Strip};
 
 pub const PPQN: f64 = 960.0;
-pub const MAX_TRACKS: usize = 8;
-/// FX chain ids: tracks 0..=7, then the two send buses.
+pub const MAX_TRACKS: usize = 16;
+/// FX chain ids: tracks, then the two send buses, then the master bus.
 pub const SEND_A: usize = MAX_TRACKS;
 pub const NUM_CHAINS: usize = MAX_TRACKS + 3;
 /// The master bus id (strip, FX chain, name).
@@ -400,7 +400,7 @@ pub struct Session {
     input: [(u8, NoteEvent); input::MAX_INPUT],
     n_input: usize,
     /// Per note: bit mask of the tracks an input note-on went to.
-    input_held: [u8; 128],
+    input_held: [u32; 128],
     pub rec: input::Recorder,
     /// Tempo analyses of pool samples, and the one in progress.
     pub analyses: Vec<(i32, warp_analysis::Analysis)>,

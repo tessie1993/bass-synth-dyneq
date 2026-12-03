@@ -101,7 +101,7 @@ pub unsafe extern "C" fn engine_process(ptr: *mut WasmHost, frames: usize) {
     let host = &mut *ptr;
     let n = frames.min(MAX_BLOCK);
     host.engine.process_block(&mut host.out_l[..n], &mut host.out_r[..n]);
-    host.engine.write_telemetry(&mut host.telemetry);
+    tgt(ptr).write_telemetry(&mut host.telemetry);
 }
 
 #[no_mangle]

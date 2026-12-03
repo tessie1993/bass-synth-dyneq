@@ -74,8 +74,8 @@ impl Session {
     }
 
     /// Tracks that hear the input: every armed MIDI track, else the selected track.
-    pub fn input_targets(&self) -> u8 {
-        let mut m = 0u8;
+    pub fn input_targets(&self) -> u32 {
+        let mut m = 0u32;
         for (i, t) in self.tracks.iter().enumerate() {
             if t.used && t.armed && t.is_midi() {
                 m |= 1 << i;
@@ -115,11 +115,11 @@ impl Session {
             return false;
         }
         let note = note & 0x7F;
-        let mask = if vel > 0.0 { 1u8 << track } else { self.input_held[note as usize] & (1u8 << track) };
+        let mask = if vel > 0.0 { 1u32 << track } else { self.input_held[note as usize] & (1u32 << track) };
         self.input_mask(mask, note, vel) > 0
     }
 
-    fn input_mask(&mut self, mask: u8, note: u8, vel: f32) -> usize {
+    fn input_mask(&mut self, mask: u32, note: u8, vel: f32) -> usize {
         let on = vel > 0.0;
         let mut n = 0;
         for i in 0..MAX_TRACKS {
