@@ -4296,3 +4296,62 @@ pub unsafe extern "C" fn session_auto_mode(ptr: *mut WasmHost, track: u32, mode:
     }
     s.auto_mode(track as usize) as u32
 }
+
+/// Synthesised source of a DRUM KIT pad: field 0 kind (0 none = sample layers, 1 kick, 2 snare,
+/// 3 clap, 4 closed hat, 5 open hat, 6 floor tom, 7 low tom, 8 mid tom, 9 high tom, 10 crash, 11 ride),
+/// 1 tune st, 2 decay ms (0 = the kind's own), 3 tone 0..1, 4 level dB. One undo step per edit.
+#[no_mangle]
+pub unsafe extern "C" fn session_kit_synth_set(ptr: *mut WasmHost, track: u32, pad: u32, field: u32, val: f32) -> u32 {
+    (*ptr).engine.session.checkpoint(20, track * 4096 + pad * 32 + 24 + field.min(7));
+    let Some(k) = kit_of(ptr, track) else { return 0 };
+    k.synth_set(pad as usize, field, val) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_kit_synth_get(ptr: *mut WasmHost, track: u32, pad: u32, field: u32) -> f32 {
+    kit_of(ptr, track).map_or(0.0, |k| k.synth_get(pad as usize, field))
+}
+
+/// Gives every General MIDI drum pad (35..59) without samples its synthesised voice; returns pads set.
+#[no_mangle]
+pub unsafe extern "C" fn session_kit_load_synth(ptr: *mut WasmHost, track: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(0, 0);
+    kit_of(ptr, track).map_or(0, |k| k.load_synth_kit() as u32)
+}
+
+/// Attack positions (frames, ascending) of pool sample `id` within frames [f0, f1) (f1 <= f0 = whole
+/// sample), sensitivity 0..1, written as f32 into ext PCM; returns the count. Whole analysis in this call.
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_onsets(ptr: *mut WasmHost, id: i32, f0: u32, f1: u32, sensitivity: f32) -> u32 {
+    let host = &mut *ptr;
+    let Some(s) = host.engine.session.pool.get(id) else { return 0 };
+    let n = s.frames();
+    let (a, b) = if f1 <= f0 { (0, n) } else { ((f0 as usize).min(n), (f1 as usize).min(n)) };
+    let chans: Vec<&[f32]> = if s.stereo { vec![&s.ch[0][a..b], &s.ch[1][a..b]] } else { vec![&s.ch[0][a..b]] };
+    let on = bass_synth_dsp::session::onset::detect_transients(&chans, s.rate, sensitivity);
+    let m = on.len().min(USER_PCM_MAX);
+    for (o, p) in host.ext_pcm.iter_mut().zip(on.iter().take(m)) {
+        *o = (p + a) as f32;
+    }
+    m as u32
+}
+
+/// Non-silent ranges of pool sample `id`: peak above `threshold_db`, silent gaps shorter than
+/// `min_gap_s` keep a region whole, regions shorter than `min_len_s` dropped, padded by `pad_s`.
+/// Writes start, end frame pairs into ext PCM; returns the range count.
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_strip_silence(ptr: *mut WasmHost, id: i32, threshold_db: f32, min_gap_s: f32, min_len_s: f32, pad_s: f32) -> u32 {
+    use bass_synth_dsp::session::silence::{drop_short, non_silent_ranges};
+    let host = &mut *ptr;
+    let Some(s) = host.engine.session.pool.get(id) else { return 0 };
+    let fr = |x: f32| if x.is_finite() { (x.max(0.0) * s.rate) as usize } else { 0 };
+    let chans: Vec<&[f32]> = if s.stereo { vec![&s.ch[0], &s.ch[1]] } else { vec![&s.ch[0]] };
+    let mut r = non_silent_ranges(&chans, threshold_db, fr(min_gap_s), fr(pad_s), fr(pad_s));
+    drop_short(&mut r, fr(min_len_s));
+    let m = r.len().min(USER_PCM_MAX / 2);
+    for (i, (a, b)) in r.iter().take(m).enumerate() {
+        host.ext_pcm[2 * i] = *a as f32;
+        host.ext_pcm[2 * i + 1] = *b as f32;
+    }
+    m as u32
+}
