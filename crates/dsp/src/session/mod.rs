@@ -1,5 +1,8 @@
 //! Multi-track session: transport in ticks, tracks with clip lanes, sampler, strips, metronome and preview.
 
+pub mod automation;
+#[cfg(test)]
+mod automation_tests;
 pub mod clips;
 pub mod edit;
 pub mod fxchain;
@@ -53,8 +56,8 @@ use pool::SamplePool;
 use strip::{Metronome, Preview, Strip};
 
 pub const PPQN: f64 = 960.0;
-pub const MAX_TRACKS: usize = 8;
-/// FX chain ids: tracks 0..=7, then the two send buses.
+pub const MAX_TRACKS: usize = 16;
+/// FX chain ids: tracks, then the two send buses, then the master bus.
 pub const SEND_A: usize = MAX_TRACKS;
 pub const NUM_CHAINS: usize = MAX_TRACKS + 3;
 /// The master bus id (strip, FX chain, name).
@@ -397,7 +400,7 @@ pub struct Session {
     input: [(u8, NoteEvent); input::MAX_INPUT],
     n_input: usize,
     /// Per note: bit mask of the tracks an input note-on went to.
-    input_held: [u8; 128],
+    input_held: [u32; 128],
     pub rec: input::Recorder,
     /// Tempo analyses of pool samples, and the one in progress.
     pub analyses: Vec<(i32, warp_analysis::Analysis)>,
@@ -409,6 +412,8 @@ pub struct Session {
     pub meta: tracks::Meta,
     pub master: tracks::MasterBus,
     pub time_board: tracks::TimeBoard,
+    /// Arrangement automation lanes.
+    pub auto: automation::Automation,
 }
 
 impl Session {
@@ -469,6 +474,7 @@ impl Session {
             meta: tracks::Meta::new(),
             master: tracks::MasterBus::new(sr),
             time_board: tracks::TimeBoard::default(),
+            auto: automation::Automation::new(),
         }
     }
 
@@ -535,6 +541,7 @@ impl Session {
             || self.n_input > 0
             || self.tracks[0].mfx.busy()
             || self.rec.state != input::REC_OFF
+            || self.rec.capture_live()
             || self.tracks[1..].iter().any(|t| t.used)
             || !self.tracks[0].strip.is_unity()
             || self.tracks[0].fx.live()
@@ -577,7 +584,7 @@ impl Session {
             self.rec.state = input::REC_OFF;
         }
         if self.playing {
-            if self.rec.state == input::REC_ON {
+            if self.rec.state == input::REC_ON || self.rec.state == input::REC_WAIT {
                 let at = self.current_tick();
                 self.commit_recording(at);
             }
@@ -1264,7 +1271,7 @@ impl Session {
     #[inline]
     pub fn render(&mut self, bpm: f32) -> SessionOut {
         self.n_events = 0;
-        let bpm = (bpm as f64).clamp(20.0, 999.0);
+        let bpm = (self.auto.tempo.map_or(bpm as f64, |t| t)).clamp(20.0, 999.0);
         let sr = self.sr;
         if bpm != self.bpm {
             if self.bpm > 0.0 && self.playing {
@@ -1279,6 +1286,8 @@ impl Session {
         if self.rec.state == input::REC_COUNT_IN {
             self.tick_count_in();
         }
+        self.rec_tick();
+        self.auto_tick();
         if self.n_input > 0 {
             self.process_input();
         }

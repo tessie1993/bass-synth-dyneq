@@ -1115,6 +1115,20 @@ impl BassSynthEngine {
                 if let Some(v) = ctl[1] {
                     self.mod_wheel = v;
                 }
+                let ic = self.session.take_input_ctl0();
+                if let Some(v) = ic[0] {
+                    self.pitch_bend_st = v;
+                }
+                if let Some(v) = ic[1] {
+                    self.mod_wheel = v;
+                }
+                for k in 0..self.session.auto.main_len() {
+                    let (id, v) = self.session.auto.main_at(k);
+                    self.set_param(id, v);
+                }
+                if let Some(t) = self.session.auto.tempo {
+                    self.bpm = t as f32;
+                }
                 Some(o)
             } else {
                 None
