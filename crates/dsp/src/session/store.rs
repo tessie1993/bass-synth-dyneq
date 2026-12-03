@@ -577,7 +577,7 @@ fn put_audio(w: &mut W, c: &AudioClip) {
     for &t in &c.transients {
         w.f64(t);
     }
-    w.b(c.gap_loop);
+    w.b(c.loop_mode != 0);
     w.f32(c.slice_fade);
 }
 
@@ -609,7 +609,7 @@ fn get_audio(r: &mut R) -> Option<AudioClip> {
     for _ in 0..n {
         c.transients.push(r.f64()?);
     }
-    c.gap_loop = r.b()?;
+    c.loop_mode = r.b()? as u8;
     c.slice_fade = r.f32()?.clamp(0.0005, 0.1);
     c.rebuild_slices();
     Some(c)

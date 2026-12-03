@@ -697,7 +697,7 @@ pub unsafe extern "C" fn session_audio_clip_set(ptr: *mut WasmHost, clip: u32, f
             c.slice_grid = val.clamp(0.0, 16.0);
             c.rebuild_slices();
         }
-        13 => c.gap_loop = val >= 0.5,
+        13 => c.loop_mode = (val.round() as i64).clamp(0, 2) as u8,
         14 => c.slice_fade = f.clamp(0.0005, 0.1),
         15 | 16 => {
             if field == 15 {
@@ -731,7 +731,7 @@ pub unsafe extern "C" fn session_audio_clip_get(ptr: *mut WasmHost, clip: u32, f
         10 => c.warp as u8 as f64,
         11 => c.mode as u32 as f64,
         12 => c.slice_grid,
-        13 => c.gap_loop as u8 as f64,
+        13 => c.loop_mode as f64,
         14 => c.slice_fade as f64,
         15 => c.beat_start,
         16 => c.beat_end,

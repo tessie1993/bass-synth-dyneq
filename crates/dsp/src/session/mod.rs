@@ -380,6 +380,9 @@ pub struct Session {
     /// Per note: bit mask of the tracks an input note-on went to.
     input_held: [u8; 128],
     pub rec: input::Recorder,
+    /// Tempo analyses of pool samples, and the one in progress.
+    pub analyses: Vec<(i32, warp_analysis::Analysis)>,
+    analyzer: Option<Box<warp_analysis::Analyzer>>,
 }
 
 impl Session {
@@ -396,7 +399,7 @@ impl Session {
             audio_clips: Vec::new(),
             tracks,
             metronome: Metronome::new(sr),
-            preview: Preview::default(),
+            preview: Preview::new(),
             playing: false,
             pending_release: false,
             anchor_tick: 0.0,
@@ -432,6 +435,8 @@ impl Session {
             n_input: 0,
             input_held: [0; 128],
             rec: input::Recorder::new(),
+            analyses: Vec::new(),
+            analyzer: None,
         }
     }
 
@@ -1386,7 +1391,7 @@ impl Session {
                 }
             }
         }
-        let (pl, pr) = self.preview.tick(pool, sr);
+        let (pl, pr) = self.preview.tick(pool, sr, bpm);
         let click = self.metronome.tick();
         SessionOut { l: pl + click, r: pr + click, g0 }
     }

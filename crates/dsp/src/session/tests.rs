@@ -132,7 +132,7 @@ fn beats_mode_keeps_slice_pitch() {
             let c = s.audio_clip_mut(clip as usize).unwrap();
             c.mode = WarpMode::Beats;
             c.slice_grid = 0.5;
-            c.gap_loop = gap_loop;
+            c.loop_mode = gap_loop as u8;
             c.rebuild_slices();
         }
         s.add_placement(tr as usize, ClipRef::Audio(clip as u32), 0.0, 4.0 * PPQN, 0.0, false);
@@ -153,11 +153,12 @@ fn beats_mode_keeps_slice_pitch() {
 }
 
 #[test]
-fn unimplemented_modes_fall_back_to_beats() {
+fn every_mode_has_its_own_engine() {
     let mut c = AudioClip::new(0);
-    for m in [WarpMode::Tones, WarpMode::Texture, WarpMode::Complex] {
+    for m in [WarpMode::RePitch, WarpMode::Beats, WarpMode::Tones, WarpMode::Texture, WarpMode::Complex, WarpMode::ComplexPro] {
         c.mode = m;
-        assert_eq!(c.engine_mode(), WarpMode::Beats);
+        assert_eq!(c.engine_mode(), m);
+        assert_eq!(WarpMode::from_u32(m as u32), m);
     }
 }
 
