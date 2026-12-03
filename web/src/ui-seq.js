@@ -1141,9 +1141,9 @@ export function mountSeqUi(parent, engine, kit) {
       }
       countLbl.textContent = (bound ? `${ns.length}` : `${ns.length}/${SEQ_CLIP_NOTES}`) + (selSet.size ? ` · ${selSet.size} sel` : '');
       delBtn.disabled = selSet.size === 0;
-      const bh = bound ? bound.b.hist() : null;
-      undoBtn.disabled = bh ? !bh.undo : hist.undo.length === 0;
-      redoBtn.disabled = bh ? !bh.redo : hist.redo.length === 0;
+      const boundHist = bound ? bound.b.hist() : null;
+      undoBtn.disabled = boundHist ? !boundHist.undo : hist.undo.length === 0;
+      redoBtn.disabled = boundHist ? !boundHist.redo : hist.redo.length === 0;
       canvas.dataset.view = JSON.stringify({ ppt: +ppt.toFixed(3), rh: +rh.toFixed(3), sx: +sx.toFixed(3), sy: +sy.toFixed(3), keys: KEYS_W, ruler: RULER_H, vel: VEL_H, rows: g.rows });
     }
 
