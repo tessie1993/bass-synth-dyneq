@@ -21,6 +21,8 @@ pub enum OscMode {
     Sample = 1,
     Granular = 2,
     Spectral = 3,
+    /// Key-zoned playback across the built-in sample banks
+    Multisample = 4,
 }
 
 impl OscMode {
@@ -29,6 +31,7 @@ impl OscMode {
             1 => Self::Sample,
             2 => Self::Granular,
             3 => Self::Spectral,
+            4 => Self::Multisample,
             _ => Self::Wavetable,
         }
     }
@@ -340,6 +343,20 @@ impl OscState {
             ),
             OscMode::Sample => {
                 self.process_sample_mode(params, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
+            }
+            OscMode::Multisample => {
+                let zone = if base_freq < 65.0 {
+                    1
+                } else if base_freq < 130.0 {
+                    0
+                } else if base_freq < 260.0 {
+                    3
+                } else {
+                    2
+                };
+                let mut zoned = *params;
+                zoned.bank = params.bank + zone;
+                self.process_sample_mode(&zoned, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
             }
             OscMode::Granular => {
                 self.process_granular(params, freq, wt_pos, w1, w2, sample_lib, sample_rate, rng)

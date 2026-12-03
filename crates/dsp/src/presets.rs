@@ -5,7 +5,7 @@ use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
 use crate::dynamic_eq::filters::EqFilterType;
 use crate::dynamic_eq::{BandChannel, DynamicEqParams, EqModMode, EqModTarget};
 use crate::filter::{SynthFilterParams, SynthFilterType};
-use crate::fx::{DistType, FxParams};
+use crate::fx::{DistType, FxParams, M_CHORUS, M_REVERB, X_CHO, X_CMP, X_EQ, X_FLA, X_PHA, X_REV, X_SHF};
 use crate::modulation::{
     EnvParams, LfoMode, LfoParams, ModDest, ModSlot, ModSource, NUM_ENVS, NUM_LFOS,
     NUM_MOD_SLOTS,
@@ -30,12 +30,13 @@ pub struct SynthPreset {
     pub lfos: [LfoParams; NUM_LFOS],
     pub mod_slots: [ModSlot; NUM_MOD_SLOTS],
     pub fx: FxParams,
+    pub arp: crate::arp::ArpParams,
     pub eq: DynamicEqParams,
     pub kick_sc_enabled: bool,
     pub kick_audible: bool,
 }
 
-const FACTORY: [fn() -> SynthPreset; 24] = [
+const FACTORY: [fn() -> SynthPreset; 42] = [
     preset_neuro_reese,
     preset_kick_ducked_sub,
     preset_pitch_track_harmonic,
@@ -60,6 +61,24 @@ const FACTORY: [fn() -> SynthPreset; 24] = [
     preset_sah_robot,
     preset_pwm_synthwave,
     preset_macro_morph,
+    preset_arp_acid_runner,
+    preset_reverb_cathedral_sub,
+    preset_chorus_juno,
+    preset_flanger_jet_reese,
+    preset_phaser_funk,
+    preset_freq_shift_alien,
+    preset_drawn_stutter,
+    preset_multisample_slap,
+    preset_compressed_punch,
+    preset_env4_zap,
+    preset_eight_macro,
+    preset_lfo_stack,
+    preset_random_arp_garage,
+    preset_pump_bass,
+    preset_wide_side_reese,
+    preset_velocity_pluck,
+    preset_dub_techno_stab,
+    preset_jump_up_wobble,
 ];
 
 pub fn preset_name(index: usize) -> &'static str {
@@ -124,6 +143,7 @@ fn base_preset(name: &'static str, category: &'static str) -> SynthPreset {
         lfos,
         mod_slots: [ModSlot::default(); NUM_MOD_SLOTS],
         fx: FxParams::default(),
+        arp: crate::arp::ArpParams::default(),
         eq: DynamicEqParams::default(),
         kick_sc_enabled: false,
         kick_audible: false,
@@ -1002,5 +1022,342 @@ fn preset_macro_morph() -> SynthPreset {
     p.mod_slots[6] = ModSlot::to(ModSource::Macro4, 233, 0.8, false);
     p.mod_slots[7] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.35, false);
     p.mod_slots[8] = ModSlot::to(ModSource::Macro4, 276, 0.6, false);
+    p
+}
+
+fn preset_arp_acid_runner() -> SynthPreset {
+    let mut p = preset_chaos_acid();
+    p.name = "Arp Acid Runner";
+    p.category = "Arp / Sequence";
+    p.glide_ms = 20.0;
+    p.arp.enabled = true;
+    p.arp.mode = 0;
+    p.arp.rate_div = 3;
+    p.arp.octaves = 2;
+    p.arp.gate = 0.55;
+    p.envs[0] = env(1.0, 180.0, 0.3, 80.0);
+    p
+}
+
+fn preset_reverb_cathedral_sub() -> SynthPreset {
+    let mut p = base_preset("Cathedral Sub", "Sub / 808");
+    p.osc[0].bank = 6;
+    p.osc[0].wt_pos = 0.4;
+    p.osc[0].unison = 1;
+    p.filter1 = lp(SynthFilterType::MgLow24, 700.0, 0.15, 0.2);
+    p.envs[0] = env(3.0, 900.0, 0.4, 600.0);
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 1] = 0.85;
+    p.fx.ext[X_REV + 4] = 0.45;
+    p.fx.split[M_REVERB as usize] = 1;
+    p.fx.split_hz = 180.0;
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.4, false);
+    p
+}
+
+fn preset_chorus_juno() -> SynthPreset {
+    let mut p = base_preset("Chorus Juno Bass", "Retro");
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.66;
+    p.osc[0].unison = 1;
+    p.sub.shape = SubShape::Square;
+    p.sub.level = 0.5;
+    p.sub.direct_out = false;
+    p.filter1 = lp(SynthFilterType::MgLow24, 420.0, 0.35, 0.15);
+    p.envs[0] = env(2.0, 500.0, 0.5, 200.0);
+    p.envs[1] = env(1.0, 280.0, 0.1, 180.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.5, false);
+    p.fx.dist_drive = 0.15;
+    p.fx.hyper_enabled = false;
+    p.fx.ext[X_CHO] = 1.0;
+    p.fx.ext[X_CHO + 1] = 0.6;
+    p.fx.ext[X_CHO + 2] = 0.55;
+    p.fx.ext[X_CHO + 3] = 0.7;
+    p.fx.split[M_CHORUS as usize] = 1;
+    p
+}
+
+fn preset_flanger_jet_reese() -> SynthPreset {
+    let mut p = preset_neuro_reese();
+    p.name = "Flanger Jet Reese";
+    p.category = "Neuro / Tearout";
+    p.fx.ext[X_FLA] = 1.0;
+    p.fx.ext[X_FLA + 1] = 0.12;
+    p.fx.ext[X_FLA + 2] = 0.8;
+    p.fx.ext[X_FLA + 3] = 0.7;
+    p.fx.ext[X_FLA + 4] = 0.6;
+    p.mod_slots[8] = ModSlot::to(ModSource::Macro1, 1448, 0.4, false);
+    p
+}
+
+fn preset_phaser_funk() -> SynthPreset {
+    let mut p = base_preset("Phaser Funk Bass", "Garage / House");
+    p.osc[0].bank = 1;
+    p.osc[0].wt_pos = 0.3;
+    p.osc[0].unison = 1;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 0;
+    p.osc[1].wt_pos = 1.0;
+    p.osc[1].level = 0.4;
+    p.filter1 = lp(SynthFilterType::SvfLp12, 900.0, 0.3, 0.2);
+    p.envs[0] = env(1.0, 240.0, 0.25, 100.0);
+    p.envs[1] = env(1.0, 160.0, 0.0, 100.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.6, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Velocity, ModDest::Filter1Cutoff, 0.3, false);
+    p.fx.ext[X_PHA] = 1.0;
+    p.fx.ext[X_PHA + 1] = 0.5;
+    p.fx.ext[X_PHA + 3] = 0.6;
+    p.fx.ext[X_PHA + 4] = 0.7;
+    p
+}
+
+fn preset_freq_shift_alien() -> SynthPreset {
+    let mut p = base_preset("Freq Shift Alien", "Experimental");
+    p.osc[0].bank = 4;
+    p.osc[0].wt_pos = 0.4;
+    p.osc[0].unison = 2;
+    p.filter1 = lp(SynthFilterType::SvfBp12, 800.0, 0.4, 0.3);
+    p.fx.ext[X_SHF] = 1.0;
+    p.fx.ext[X_SHF + 1] = 35.0;
+    p.fx.ext[X_SHF + 2] = 0.6;
+    p.fx.ext[X_SHF + 3] = 0.6;
+    p.fx.split[crate::fx::M_SHIFT as usize] = 1;
+    p.mod_slots[0] = ModSlot::to(ModSource::Lfo2, 1441, 0.2, true);
+    p.mod_slots[1] = ModSlot::new(ModSource::Lfo3, ModDest::Filter1Cutoff, 0.5, true);
+    p
+}
+
+fn preset_drawn_stutter() -> SynthPreset {
+    let mut p = preset_dubstep_wobble();
+    p.name = "Drawn LFO Stutter";
+    p.category = "Dubstep / Riddim";
+    p.lfos[0].mode = LfoMode::Custom;
+    p.lfos[0].sync_div = 2;
+    p.lfos[0].custom = [1.0, 0.1, 0.9, 0.1, 0.7, 0.7, 0.1, 0.1, 1.0, 0.6, 0.3, 0.0, 0.8, 0.0, 0.8, 0.0];
+    p.lfos[0].smooth = 0.0;
+    p
+}
+
+fn preset_multisample_slap() -> SynthPreset {
+    let mut p = base_preset("Multisample Slap Bass", "Sampled");
+    p.mono = false;
+    p.osc[0].mode = OscMode::Multisample;
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.0;
+    p.osc[0].unison = 1;
+    p.sub.level = 0.45;
+    p.filter1 = lp(SynthFilterType::SvfLp12, 2600.0, 0.15, 0.1);
+    p.envs[0] = env(1.0, 700.0, 0.2, 200.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Velocity, ModDest::Filter1Cutoff, 0.4, false);
+    p.fx.dist_drive = 0.2;
+    p.fx.ext[X_CMP] = 1.0;
+    p.fx.ext[X_CMP + 5] = 4.0;
+    p
+}
+
+fn preset_compressed_punch() -> SynthPreset {
+    let mut p = base_preset("Compressed Punch Bass", "Garage / House");
+    p.osc[0].bank = 1;
+    p.osc[0].wt_pos = 0.2;
+    p.osc[0].unison = 2;
+    p.osc[0].detune = 0.08;
+    p.noise.enabled = true;
+    p.filter1 = lp(SynthFilterType::MgLow24, 360.0, 0.25, 0.4);
+    p.envs[0] = env(1.0, 320.0, 0.4, 120.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env3, ModDest::Filter1Cutoff, 0.7, false);
+    p.fx.ext[X_CMP] = 1.0;
+    p.fx.ext[X_CMP + 1] = -24.0;
+    p.fx.ext[X_CMP + 2] = 6.0;
+    p.fx.ext[X_CMP + 3] = 25.0;
+    p.fx.ext[X_CMP + 5] = 6.0;
+    p.fx.ext[X_EQ] = 1.0;
+    p.fx.ext[X_EQ + 1] = 4.0;
+    p.fx.ext[X_EQ + 3] = -3.0;
+    p.fx.ext[X_EQ + 4] = 350.0;
+    p.fx.ext[X_EQ + 6] = 3.0;
+    p
+}
+
+fn preset_env4_zap() -> SynthPreset {
+    let mut p = base_preset("ENV 4 Pitch Zap", "Rave / Hardcore");
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.33;
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.12;
+    p.filter1 = lp(SynthFilterType::MgLow24, 900.0, 0.3, 0.5);
+    p.envs[3] = env(0.5, 140.0, 0.0, 80.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env4, ModDest::PitchAll, 1.0, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env4, ModDest::Filter1Cutoff, 0.5, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Env4, ModDest::DistDrive, 0.4, false);
+    p.fx.dist_type = DistType::HardClip;
+    p.fx.dist_drive = 0.5;
+    p
+}
+
+fn preset_eight_macro() -> SynthPreset {
+    let mut p = base_preset("8 Macro Performance", "Experimental");
+    p.osc[0].bank = 3;
+    p.osc[0].unison = 4;
+    p.osc[0].detune = 0.1;
+    p.osc[0].warp1_mode = WarpMode::BendPlus;
+    p.filter1 = lp(SynthFilterType::MgLow24, 280.0, 0.25, 0.3);
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 4] = 0.0;
+    p.fx.ext[X_CHO] = 1.0;
+    p.fx.ext[X_CHO + 3] = 0.0;
+    p.fx.delay_enabled = true;
+    p.fx.delay_mix = 0.01;
+    p.mod_slots[0] = ModSlot::new(ModSource::Macro1, ModDest::Filter1Cutoff, 0.9, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Macro2, ModDest::Filter1Res, 0.8, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Macro3, ModDest::OscAWtPos, 1.0, false);
+    p.mod_slots[3] = ModSlot::new(ModSource::Macro4, ModDest::OscAWarp1, 0.8, false);
+    p.mod_slots[4] = ModSlot::new(ModSource::Macro5, ModDest::DistDrive, 0.6, false);
+    p.mod_slots[5] = ModSlot::to(ModSource::Macro6, 1443, 0.8, false);
+    p.mod_slots[6] = ModSlot::to(ModSource::Macro7, 286, 0.5, false);
+    p.mod_slots[7] = ModSlot::to(ModSource::Macro8, 1459, 0.6, false);
+    p
+}
+
+fn preset_lfo_stack() -> SynthPreset {
+    let mut p = base_preset("LFO Stack Evolver", "Experimental");
+    p.osc[0].bank = 7;
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.14;
+    p.osc[0].warp1_mode = WarpMode::Mirror;
+    p.osc[0].warp2_mode = WarpMode::AsymPlus;
+    p.filter1 = lp(SynthFilterType::MgLow24, 500.0, 0.35, 0.3);
+    p.filter2 = lp(SynthFilterType::SvfNotch, 1500.0, 0.4, 0.1);
+    for (i, div) in [(4usize, 0u8), (5, 1), (6, 2), (7, 3)] {
+        p.lfos[i].sync_div = div;
+        p.lfos[i].shape = (i % 2) as u8;
+        p.lfos[i].trig = crate::modulation::LfoTrig::Free;
+    }
+    p.lfos[8].mode = LfoMode::ChaosRossler;
+    p.lfos[8].bpm_sync = false;
+    p.lfos[8].rate_hz = 0.7;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo5, ModDest::OscAWtPos, 0.9, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Lfo6, ModDest::Filter1Cutoff, 0.5, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Lfo7, ModDest::OscAWarp1, 0.6, false);
+    p.mod_slots[3] = ModSlot::new(ModSource::Lfo8, ModDest::OscAWarp2, 0.5, false);
+    p.mod_slots[4] = ModSlot::new(ModSource::Lfo9, ModDest::Filter2Cutoff, 0.5, true);
+    p
+}
+
+fn preset_random_arp_garage() -> SynthPreset {
+    let mut p = preset_garage_organ();
+    p.name = "Random Arp Garage";
+    p.category = "Arp / Sequence";
+    p.mono = false;
+    p.arp.enabled = true;
+    p.arp.mode = 3;
+    p.arp.rate_div = 3;
+    p.arp.octaves = 2;
+    p.arp.gate = 0.4;
+    p.arp.swing = 0.25;
+    p.fx.delay_enabled = true;
+    p.fx.delay_time_ms = 351.0;
+    p.fx.delay_mix = 0.2;
+    p
+}
+
+fn preset_pump_bass() -> SynthPreset {
+    let mut p = base_preset("LFO Pump Bass", "Garage / House");
+    p.osc[0].bank = 3;
+    p.osc[0].wt_pos = 0.4;
+    p.osc[0].unison = 5;
+    p.osc[0].detune = 0.2;
+    p.sub.level = 0.7;
+    p.filter1 = lp(SynthFilterType::MgLow24, 900.0, 0.15, 0.2);
+    p.envs[0] = env(5.0, 400.0, 0.9, 200.0);
+    p.lfos[0].shape = 3;
+    p.lfos[0].sync_div = 4;
+    p.lfos[0].trig = crate::modulation::LfoTrig::Free;
+    p.mod_slots[0] = ModSlot::to(ModSource::Lfo1, 118, -0.9, false);
+    p.mod_slots[1] = ModSlot::to(ModSource::Lfo1, 163, -0.6, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.25, false);
+    p.mod_slots[0].curve = -0.5;
+    p
+}
+
+fn preset_wide_side_reese() -> SynthPreset {
+    let mut p = preset_liquid_roller();
+    p.name = "Wide Side Reese";
+    p.category = "Drum & Bass";
+    p.osc[0].unison = 5;
+    p.osc[0].detune = 0.22;
+    p.fx.ext[X_CHO] = 1.0;
+    p.fx.ext[X_CHO + 2] = 0.7;
+    p.fx.ext[X_CHO + 3] = 0.9;
+    p.fx.split[M_CHORUS as usize] = 4;
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 4] = 0.25;
+    p.fx.split[M_REVERB as usize] = 4;
+    p
+}
+
+fn preset_velocity_pluck() -> SynthPreset {
+    let mut p = preset_house_pluck();
+    p.name = "Velocity Curve Pluck";
+    p.category = "Garage / House";
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.9, false);
+    p.mod_slots[0].aux = ModSource::Velocity;
+    p.mod_slots[0].curve = 0.5;
+    p.mod_slots[1] = ModSlot::to(ModSource::Velocity, 118, 0.4, false);
+    p.mod_slots[1].curve = -0.6;
+    p.kick_sc_enabled = false;
+    p
+}
+
+fn preset_dub_techno_stab() -> SynthPreset {
+    let mut p = base_preset("Dub Techno Stab", "Acid / Techno");
+    p.mono = false;
+    for (i, st) in [0, 3, 7].into_iter().enumerate() {
+        p.osc[i].enabled = true;
+        p.osc[i].bank = 1;
+        p.osc[i].wt_pos = 0.5;
+        p.osc[i].unison = 2;
+        p.osc[i].detune = 0.1;
+        p.osc[i].octave = 1;
+        p.osc[i].semitone = st;
+        p.osc[i].level = 0.55;
+    }
+    p.sub.enabled = false;
+    p.filter1 = lp(SynthFilterType::SvfBp12, 600.0, 0.35, 0.2);
+    p.envs[0] = env(1.0, 220.0, 0.0, 180.0);
+    p.envs[1] = env(1.0, 200.0, 0.0, 150.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.5, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Lfo2, ModDest::Filter1Cutoff, 0.3, true);
+    p.fx.delay_enabled = true;
+    p.fx.delay_time_ms = 351.0;
+    p.fx.delay_feedback = 0.65;
+    p.fx.delay_mix = 0.45;
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 1] = 0.75;
+    p.fx.ext[X_REV + 4] = 0.35;
+    p.fx.mono_below_hz = 150.0;
+    p
+}
+
+fn preset_jump_up_wobble() -> SynthPreset {
+    let mut p = base_preset("Jump-Up Wobble", "Drum & Bass");
+    p.osc[0].bank = 2;
+    p.osc[0].wt_pos = 0.3;
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.12;
+    p.osc[0].warp1_mode = WarpMode::Sync;
+    p.osc[0].warp1_amt = 0.25;
+    p.filter1 = lp(SynthFilterType::MgLow24, 260.0, 0.45, 0.5);
+    p.lfos[0].mode = LfoMode::Custom;
+    p.lfos[0].sync_div = 3;
+    p.lfos[0].custom = [0.0, 0.5, 1.0, 0.5, 0.0, 0.5, 1.0, 0.5, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.2, 0.6];
+    p.lfos[0].rise_ms = 300.0;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.75, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Lfo1, ModDest::OscAWtPos, 0.6, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Lfo1, ModDest::OscAWarp1, 0.4, false);
+    p.fx.dist_type = DistType::Diode;
+    p.fx.dist_drive = 0.6;
+    p.fx.ott_depth = 0.6;
+    p.fx.ext[X_PHA] = 1.0;
+    p.fx.ext[X_PHA + 4] = 0.3;
     p
 }

@@ -8,7 +8,8 @@ import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
 const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
-const _AE_TELEMETRY_LEN = 812;
+const _AE_TELEMETRY_LEN = 832;
+const _AE_TELEMETRY_MIN = 812;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
 const _AE_WT_PREVIEW_LEN = 64;
@@ -357,8 +358,8 @@ export class BassSynthAudioEngine {
               resolve(false);
             }
           } else if (msg.type === 'telemetry') {
-            if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_LEN) {
-              this._telemetry.set(msg.telemetry.subarray(0, _AE_TELEMETRY_LEN));
+            if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_MIN) {
+              this._telemetry.set(msg.telemetry.subarray(0, Math.min(msg.telemetry.length, _AE_TELEMETRY_LEN)));
             }
             if (Array.isArray(msg.bandCurves)) {
               for (let b = 0; b < _AE_BAND_COUNT; b++) {
@@ -438,7 +439,10 @@ export class BassSynthAudioEngine {
         const h = this._bindShadowHeap();
         if (h && tPtr) {
           const tOff = tPtr >>> 2;
-          this._telemetry.set(h.subarray(tOff, tOff + _AE_TELEMETRY_LEN));
+          const tLen = typeof this._shadowExports.engine_telemetry_len === 'function'
+            ? this._shadowExports.engine_telemetry_len()
+            : _AE_TELEMETRY_MIN;
+          this._telemetry.set(h.subarray(tOff, tOff + Math.min(tLen, _AE_TELEMETRY_LEN)));
         }
         if (typeof this._shadowExports.engine_band_curve_ptr === 'function') {
           for (let b = 0; b < _AE_BAND_COUNT; b++) {

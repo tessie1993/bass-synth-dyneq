@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod arp;
 pub mod dynamic_eq;
 pub mod filter;
 pub mod fx;
@@ -20,10 +21,11 @@ use crate::dynamic_eq::{
     BandChannel, EqModMode, EqModTarget, MAutoDynamicEq, NUM_EQ_BANDS, NUM_EQ_MODS,
 };
 use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
-use crate::fx::{DistType, FxParams, FxRack};
+use crate::arp::{Arp, ArpParams};
+use crate::fx::{DistType, FxParams, FxRack, FX_EXT, FX_EXT_LEN, FX_MODULES};
 use crate::math::{flush_denormal, midi_to_hz, ms_to_coeff, sanitize, Rng};
 use crate::modulation::{
-    EnvParams, EnvState, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource,
+    EnvParams, EnvState, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
     ModTargets, is_mod_dest, FX_MOD_LEN, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
@@ -36,6 +38,38 @@ use std::f32::consts::TAU;
 
 pub const MAX_VOICES: usize = 4;
 pub const SCOPE_LEN: usize = 128;
+pub const TELEMETRY_LEN: usize = 832;
+pub const CLIP_STEPS: usize = 32;
+/// Pattern index that plays the editable clip instead of a factory pattern.
+pub const CLIP_PATTERN_INDEX: usize = 4;
+
+#[inline(always)]
+fn source_value(
+    src: ModSource,
+    envs: &[f32; NUM_ENVS],
+    lfos: &[f32; NUM_LFOS],
+    macros: &[f32; NUM_MACROS],
+    velocity: f32,
+    note_norm: f32,
+) -> f32 {
+    match src.kind() {
+        SourceKind::None => 0.0,
+        SourceKind::Env(i) => envs[i],
+        SourceKind::Lfo(i) => lfos[i],
+        SourceKind::Macro(i) => macros[i],
+        SourceKind::Velocity => velocity,
+        SourceKind::NotePitch => note_norm,
+    }
+}
+
+/// (lfo index, field) for an LFO parameter id.
+fn lfo_field(id: u32) -> (usize, u32) {
+    if id < 1100 {
+        (((id - 230) / 10) as usize, id % 10)
+    } else {
+        ((4 + (id - 1100) / 10) as usize, id % 10)
+    }
+}
 
 /// Built-in bassline audition patterns (MIDI note, velocity, gate fraction) per 16th-note step.
 const PATTERNS: [[(i8, f32); 16]; 4] = [
@@ -183,6 +217,11 @@ pub struct BassSynthEngine {
     pub macros: [f32; NUM_MACROS],
     pub mod_slots: [ModSlot; NUM_MOD_SLOTS],
     pub fx_params: FxParams,
+    pub arp_params: ArpParams,
+    arp: Arp,
+    pub clip_notes: [i8; CLIP_STEPS],
+    pub clip_vels: [f32; CLIP_STEPS],
+    pub clip_len: usize,
 
     pub eq: MAutoDynamicEq,
     pub fx: FxRack,
@@ -239,6 +278,11 @@ impl BassSynthEngine {
             macros: [0.0; NUM_MACROS],
             mod_slots: [ModSlot::default(); NUM_MOD_SLOTS],
             fx_params: FxParams::default(),
+            arp_params: ArpParams::default(),
+            arp: Arp::default(),
+            clip_notes: core::array::from_fn(|i| PATTERNS[0][i & 15].0),
+            clip_vels: core::array::from_fn(|i| PATTERNS[0][i & 15].1),
+            clip_len: 16,
             eq: MAutoDynamicEq::new(sr),
             fx: FxRack::new(sr),
             wt_lib: WavetableLibrary::new(),
@@ -287,6 +331,8 @@ impl BassSynthEngine {
         self.lfo_params = p.lfos;
         self.mod_slots = p.mod_slots;
         self.fx_params = p.fx;
+        self.arp_params = p.arp;
+        self.arp.clear();
         self.eq.params = p.eq;
         self.kick_sc_enabled = p.kick_sc_enabled;
         self.kick_audible = p.kick_audible;
@@ -296,6 +342,22 @@ impl BassSynthEngine {
     }
 
     pub fn note_on(&mut self, note: u8, velocity: f32) {
+        if self.arp_params.enabled {
+            self.arp.key_down(note, velocity.clamp(0.05, 1.0), self.arp_params.latch);
+        } else {
+            self.trigger_note_on(note, velocity);
+        }
+    }
+
+    pub fn note_off(&mut self, note: u8) {
+        if self.arp_params.enabled {
+            self.arp.key_up(note, self.arp_params.latch);
+        } else {
+            self.trigger_note_off(note);
+        }
+    }
+
+    fn trigger_note_on(&mut self, note: u8, velocity: f32) {
         let vel = velocity.clamp(0.05, 1.0);
         self.note_counter += 1;
         let target_midi = note as f32;
@@ -382,7 +444,7 @@ impl BassSynthEngine {
         }
     }
 
-    pub fn note_off(&mut self, note: u8) {
+    fn trigger_note_off(&mut self, note: u8) {
         if self.mono_mode {
             if let Some(pos) = self.mono_stack[..self.mono_stack_len]
                 .iter()
@@ -422,6 +484,7 @@ impl BassSynthEngine {
     }
 
     pub fn all_notes_off(&mut self) {
+        self.arp.clear();
         self.mono_stack_len = 0;
         for v in &mut self.voices {
             v.held = false;
@@ -455,13 +518,32 @@ impl BassSynthEngine {
             0.0
         };
         let dt = 1.0 / sr;
+        let mut lfo_used = [false; NUM_LFOS];
+        for slot in &self.mod_slots {
+            if slot.bypass || slot.dest == 0 {
+                continue;
+            }
+            for src in [slot.source, slot.aux] {
+                if let SourceKind::Lfo(i) = src.kind() {
+                    lfo_used[i] = true;
+                }
+            }
+        }
 
         for s in 0..frames {
             // Optional built-in bassline pattern sequencer
             if self.pattern_playing {
                 if self.pattern_sample_accum <= 0.0 {
-                    let pat = &PATTERNS[self.pattern_index % PATTERNS.len()];
-                    let (n, vel) = pat[self.pattern_step];
+                    let use_clip = self.pattern_index == CLIP_PATTERN_INDEX;
+                    let steps = if use_clip { self.clip_len.clamp(1, CLIP_STEPS) } else { 16 };
+                    if self.pattern_step >= steps {
+                        self.pattern_step = 0;
+                    }
+                    let (n, vel) = if use_clip {
+                        (self.clip_notes[self.pattern_step], self.clip_vels[self.pattern_step])
+                    } else {
+                        PATTERNS[self.pattern_index % PATTERNS.len()][self.pattern_step]
+                    };
                     self.current_step = self.pattern_step;
                     if n < 0 {
                         if let Some(prev) = self.pattern_held_note.take() {
@@ -477,10 +559,20 @@ impl BassSynthEngine {
                         self.note_on(note_u8, vel);
                         self.pattern_held_note = Some(note_u8);
                     }
-                    self.pattern_step = (self.pattern_step + 1) & 15;
+                    self.pattern_step = (self.pattern_step + 1) % steps;
                     self.pattern_sample_accum += samples_per_16th;
                 }
                 self.pattern_sample_accum -= 1.0;
+            }
+
+            if self.arp_params.enabled {
+                let (off, on) = self.arp.tick(&self.arp_params, self.bpm, sr, &mut self.rng);
+                if let Some(n) = off {
+                    self.trigger_note_off(n);
+                }
+                if let Some((n, vel)) = on {
+                    self.trigger_note_on(n, vel);
+                }
             }
 
             // Internal Kick Sidechain generator
@@ -498,6 +590,8 @@ impl BassSynthEngine {
             let mut eq_band_gain_db = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_dyn_db = [0.0_f32; NUM_EQ_BANDS];
             let mut fx_mod = [0.0_f32; FX_MOD_LEN];
+            let mut fx_ext_mod = [0.0_f32; FX_EXT_LEN];
+            let mut any_fx_ext = false;
             let mut captured_vis = false;
 
             for v in &mut self.voices {
@@ -509,26 +603,32 @@ impl BassSynthEngine {
                     v.target_midi + glide_coeff * (v.current_midi - v.target_midi);
 
                 // Process Envelopes
-                let amp_env = v.envs[0].process(&self.env_params[0], sr, true);
-                let env2 = v.envs[1].process(&self.env_params[1], sr, false);
-                let env3 = v.envs[2].process(&self.env_params[2], sr, false);
+                let mut env_vals = [0.0_f32; NUM_ENVS];
+                for ei in 0..NUM_ENVS {
+                    env_vals[ei] = v.envs[ei].process(&self.env_params[ei], sr, ei == 0);
+                }
+                let amp_env = env_vals[0];
                 if !v.envs[0].is_active() {
                     v.active = false;
                     continue;
                 }
 
-                // Process LFOs
+                // Process LFOs: unrouted ones only tick every 16th sample to feed the display
                 let mut lfo_vals = [0.0_f32; NUM_LFOS];
                 for li in 0..NUM_LFOS {
-                    let oct = v.lfo_rate_oct[li];
-                    let rate_mul = if oct != 0.0 { oct.clamp(-6.0, 6.0).exp2() } else { 1.0 };
-                    lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
+                    if lfo_used[li] {
+                        let oct = v.lfo_rate_oct[li];
+                        let rate_mul = if oct != 0.0 { oct.clamp(-6.0, 6.0).exp2() } else { 1.0 };
+                        lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
+                    } else if s & 15 == 0 {
+                        v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt * 16.0, 1.0, &mut self.rng);
+                    }
                 }
 
                 if !captured_vis {
                     captured_vis = true;
                     self.last_pitch_hz = midi_to_hz(v.current_midi + self.pitch_bend_st);
-                    self.env_vis = [amp_env, env2, env3];
+                    self.env_vis = env_vals;
                     for li in 0..NUM_LFOS {
                         self.lfo_vis_x[li] = v.lfos[li].x_vis;
                         self.lfo_vis_y[li] = v.lfos[li].y_vis;
@@ -548,27 +648,19 @@ impl BassSynthEngine {
                     if slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4 {
                         continue;
                     }
-                    let src_raw = match slot.source {
-                        ModSource::None => 0.0,
-                        ModSource::Env1 => amp_env,
-                        ModSource::Env2 => env2,
-                        ModSource::Env3 => env3,
-                        ModSource::Lfo1 => lfo_vals[0],
-                        ModSource::Lfo2 => lfo_vals[1],
-                        ModSource::Lfo3 => lfo_vals[2],
-                        ModSource::Lfo4 => lfo_vals[3],
-                        ModSource::Macro1 => self.macros[0],
-                        ModSource::Macro2 => self.macros[1],
-                        ModSource::Macro3 => self.macros[2],
-                        ModSource::Macro4 => self.macros[3],
-                        ModSource::Velocity => v.velocity,
-                        ModSource::NotePitch => note_norm,
-                    };
-                    let val = if slot.bipolar {
+                    let mut src_raw =
+                        source_value(slot.source, &env_vals, &lfo_vals, &self.macros, v.velocity, note_norm);
+                    if slot.curve != 0.0 {
+                        src_raw = src_raw.clamp(0.0, 1.0).powf(4.0_f32.powf(-slot.curve));
+                    }
+                    let mut val = if slot.bipolar {
                         (src_raw * 2.0 - 1.0) * slot.amount
                     } else {
                         src_raw * slot.amount
                     };
+                    if slot.aux != ModSource::None {
+                        val *= source_value(slot.aux, &env_vals, &lfo_vals, &self.macros, v.velocity, note_norm);
+                    }
                     let id = slot.dest;
                     match id {
                         4 => mt.pitch_st += val * 12.0,
@@ -605,10 +697,15 @@ impl BassSynthEngine {
                             }
                             any_param_mod = true;
                         }
-                        230..=269 => {
-                            if id % 10 == 3 {
-                                mt.lfo_rate_oct[((id - 230) / 10) as usize] += val * 3.0;
+                        230..=269 | 1100..=1159 => {
+                            let (li, k) = lfo_field(id);
+                            if k == 3 {
+                                mt.lfo_rate_oct[li] += val * 3.0;
                             }
+                        }
+                        1440..=1484 => {
+                            mt.fx_ext[(id - 1440) as usize] += val;
+                            any_fx_ext = true;
                         }
                         270..=287 => mt.fx[(id - 270) as usize] += val,
                         402 => mt.eq_shift_st += val * 12.0,
@@ -646,6 +743,11 @@ impl BassSynthEngine {
                 // Accumulate voice -> global FX & EQ modulations
                 for (acc, m) in fx_mod.iter_mut().zip(mt.fx.iter()) {
                     *acc += *m;
+                }
+                if any_fx_ext {
+                    for (acc, m) in fx_ext_mod.iter_mut().zip(mt.fx_ext.iter()) {
+                        *acc += *m;
+                    }
                 }
                 eq_shift_mod += mt.eq_shift_st;
                 for bi in 0..NUM_EQ_BANDS {
@@ -810,6 +912,14 @@ impl BassSynthEngine {
             fx_p.ott_time = (fx_p.ott_time + fx_mod[12]).clamp(0.0, 1.0);
             fx_p.delay_feedback = (fx_p.delay_feedback + fx_mod[15]).clamp(0.0, 0.85);
             fx_p.delay_mix = (fx_p.delay_mix + fx_mod[16]).clamp(0.0, 1.0);
+            if any_fx_ext {
+                for i in 0..FX_EXT_LEN {
+                    if fx_ext_mod[i] != 0.0 {
+                        let (min, max, _, _) = FX_EXT[i];
+                        fx_p.ext[i] = (fx_p.ext[i] + fx_ext_mod[i] * (max - min)).clamp(min, max);
+                    }
+                }
+            }
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, fx_mod[2]);
 
             // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
@@ -902,8 +1012,8 @@ impl BassSynthEngine {
             6 => self.kick_sc_enabled = v >= 0.5,
             7 => self.kick_audible = v >= 0.5,
             8 => self.set_pattern_playing(v >= 0.5),
-            9 => self.pattern_index = (v.max(0.0) as usize) % PATTERNS.len(),
-            10..=13 => self.macros[(id - 10) as usize] = v.clamp(0.0, 1.0),
+            9 => self.pattern_index = (v.max(0.0) as usize) % (PATTERNS.len() + 1),
+            10..=17 => self.macros[(id - 10) as usize] = v.clamp(0.0, 1.0),
 
             // Oscillators A/B/C
             100..=159 => {
@@ -971,9 +1081,9 @@ impl BassSynthEngine {
                 }
             }
 
-            // Envelopes 1..3
-            200..=229 => {
-                let idx = ((id - 200) / 10) as usize;
+            // Envelopes 1..3 (200..229) and ENV 4 (290..294)
+            200..=229 | 290..=294 => {
+                let idx = if id >= 290 { 3 } else { ((id - 200) / 10) as usize };
                 let e = &mut self.env_params[idx];
                 match id % 10 {
                     0 => e.attack_ms = v.clamp(0.5, 5000.0),
@@ -985,11 +1095,11 @@ impl BassSynthEngine {
                 }
             }
 
-            // LFOs 1..4
-            230..=269 => {
-                let idx = ((id - 230) / 10) as usize;
+            // LFOs 1..4 (230..269) and 5..10 (1100..1159)
+            230..=269 | 1100..=1159 => {
+                let (idx, k) = lfo_field(id);
                 let l = &mut self.lfo_params[idx];
-                match id % 10 {
+                match k {
                     0 => l.mode = LfoMode::from_u8(v as u8),
                     1 => l.shape = (v.max(0.0) as u8) % 8,
                     2 => l.trig = LfoTrig::from_u8(v as u8),
@@ -998,9 +1108,52 @@ impl BassSynthEngine {
                     5 => l.sync_div = (v.max(0.0) as u8).min(9),
                     6 => l.smooth = v.clamp(0.0, 1.0),
                     7 => l.phase = v.clamp(0.0, 1.0),
-                    _ => {}
+                    8 => l.delay_ms = v.clamp(0.0, 2000.0),
+                    _ => l.rise_ms = v.clamp(0.0, 4000.0),
                 }
             }
+            // Drawn LFO shapes: 16 points per LFO
+            1200..=1359 => {
+                let i = (id - 1200) as usize;
+                self.lfo_params[i / LFO_CUSTOM_POINTS].custom[i % LFO_CUSTOM_POINTS] = v.clamp(0.0, 1.0);
+            }
+
+            // FX order, splitters and extended modules
+            1400..=1410 => self.fx_params.order[(id - 1400) as usize] = (v.max(0.0) as usize).min(FX_MODULES - 1) as u8,
+            1420..=1430 => self.fx_params.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
+            1431 => self.fx_params.split_hz = v.clamp(40.0, 2000.0),
+            1440..=1484 => self.fx_params.set_ext((id - 1440) as usize, v),
+
+            // Arpeggiator
+            1500 => {
+                let on = v >= 0.5;
+                if on != self.arp_params.enabled {
+                    self.all_notes_off();
+                    self.arp_params.enabled = on;
+                }
+            }
+            1501 => self.arp_params.mode = (v.max(0.0) as u8).min(4),
+            1502 => self.arp_params.rate_div = (v.max(0.0) as u8).min(5),
+            1503 => self.arp_params.octaves = (v.round() as i32).clamp(1, 4) as u8,
+            1504 => self.arp_params.gate = v.clamp(0.05, 1.0),
+            1505 => self.arp_params.swing = v.clamp(0.0, 0.75),
+            1506 => {
+                self.arp_params.latch = v >= 0.5;
+                if !self.arp_params.latch {
+                    self.arp.clear();
+                }
+            }
+
+            // Clip sequencer: (note, velocity) per step, note -1 = rest
+            1600..=1663 => {
+                let step = ((id - 1600) / 2) as usize;
+                if id % 2 == 0 {
+                    self.clip_notes[step] = (v.round() as i32).clamp(-1, 127) as i8;
+                } else {
+                    self.clip_vels[step] = v.clamp(0.0, 1.0);
+                }
+            }
+            1664 => self.clip_len = (v.round() as i32).clamp(1, CLIP_STEPS as i32) as usize,
 
             // FX Rack
             270 => self.fx_params.dist_enabled = v >= 0.5,
@@ -1035,6 +1188,8 @@ impl BassSynthEngine {
                     2 => s.amount = v.clamp(-1.0, 1.0),
                     3 => s.bipolar = v >= 0.5,
                     4 => s.bypass = v >= 0.5,
+                    5 => s.aux = ModSource::from_u8(v as u8),
+                    6 => s.curve = v.clamp(-1.0, 1.0),
                     _ => {}
                 }
             }
@@ -1145,7 +1300,7 @@ impl BassSynthEngine {
             7 => if self.kick_audible { 1.0 } else { 0.0 },
             8 => if self.pattern_playing { 1.0 } else { 0.0 },
             9 => self.pattern_index as f32,
-            10..=13 => self.macros[(id - 10) as usize],
+            10..=17 => self.macros[(id - 10) as usize],
             100..=159 => {
                 let o = &self.osc_params[((id - 100) / 20) as usize];
                 match (id - 100) % 20 {
@@ -1198,8 +1353,8 @@ impl BassSynthEngine {
                     _ => 0.0,
                 }
             }
-            200..=229 => {
-                let e = &self.env_params[((id - 200) / 10) as usize];
+            200..=229 | 290..=294 => {
+                let e = &self.env_params[if id >= 290 { 3 } else { ((id - 200) / 10) as usize }];
                 match id % 10 {
                     0 => e.attack_ms,
                     1 => e.hold_ms,
@@ -1209,9 +1364,10 @@ impl BassSynthEngine {
                     _ => 0.0,
                 }
             }
-            230..=269 => {
-                let l = &self.lfo_params[((id - 230) / 10) as usize];
-                match id % 10 {
+            230..=269 | 1100..=1159 => {
+                let (idx, k) = lfo_field(id);
+                let l = &self.lfo_params[idx];
+                match k {
                     0 => l.mode as u8 as f32,
                     1 => l.shape as f32,
                     2 => l.trig as u8 as f32,
@@ -1220,9 +1376,30 @@ impl BassSynthEngine {
                     5 => l.sync_div as f32,
                     6 => l.smooth,
                     7 => l.phase,
-                    _ => 0.0,
+                    8 => l.delay_ms,
+                    _ => l.rise_ms,
                 }
             }
+            1200..=1359 => {
+                let i = (id - 1200) as usize;
+                self.lfo_params[i / LFO_CUSTOM_POINTS].custom[i % LFO_CUSTOM_POINTS]
+            }
+            1400..=1410 => self.fx_params.order[(id - 1400) as usize] as f32,
+            1420..=1430 => self.fx_params.split[(id - 1420) as usize] as f32,
+            1431 => self.fx_params.split_hz,
+            1440..=1484 => self.fx_params.ext[(id - 1440) as usize],
+            1500 => if self.arp_params.enabled { 1.0 } else { 0.0 },
+            1501 => self.arp_params.mode as f32,
+            1502 => self.arp_params.rate_div as f32,
+            1503 => self.arp_params.octaves as f32,
+            1504 => self.arp_params.gate,
+            1505 => self.arp_params.swing,
+            1506 => if self.arp_params.latch { 1.0 } else { 0.0 },
+            1600..=1663 => {
+                let step = ((id - 1600) / 2) as usize;
+                if id % 2 == 0 { self.clip_notes[step] as f32 } else { self.clip_vels[step] }
+            }
+            1664 => self.clip_len as f32,
             270 => if self.fx_params.dist_enabled { 1.0 } else { 0.0 },
             271 => self.fx_params.dist_type as u8 as f32,
             272 => self.fx_params.dist_drive,
@@ -1249,6 +1426,8 @@ impl BassSynthEngine {
                     2 => s.amount,
                     3 if s.bipolar => 1.0,
                     4 if s.bypass => 1.0,
+                    5 => s.aux as u8 as f32,
+                    6 => s.curve,
                     _ => 0.0,
                 }
             }
@@ -1352,7 +1531,7 @@ impl BassSynthEngine {
     /// - [800..808]:  meters: in_l, in_r, out_l, out_r, total_gr_db, tracked_pitch_hz, kick_meter, current_step
     /// - [808..812]:  flags: analyzing_source, analyzing_target, source_has_data, target_has_data
     pub fn write_telemetry(&self, dst: &mut [f32]) {
-        if dst.len() < 812 {
+        if dst.len() < TELEMETRY_LEN {
             return;
         }
         dst[0..SPEC_BINS].copy_from_slice(&self.eq.analyzer.live_db);
@@ -1364,9 +1543,13 @@ impl BassSynthEngine {
         dst[768..775].copy_from_slice(&self.eq.band_dyn_gain_db);
         dst[775..782].copy_from_slice(&self.eq.band_eff_freq_hz);
         dst[782..789].copy_from_slice(&self.eq.band_det_level_db);
-        dst[789..793].copy_from_slice(&self.lfo_vis_x);
-        dst[793..797].copy_from_slice(&self.lfo_vis_y);
-        dst[797..800].copy_from_slice(&self.env_vis);
+        dst[789..793].copy_from_slice(&self.lfo_vis_x[..4]);
+        dst[793..797].copy_from_slice(&self.lfo_vis_y[..4]);
+        dst[797..800].copy_from_slice(&self.env_vis[..3]);
+        dst[812..818].copy_from_slice(&self.lfo_vis_x[4..]);
+        dst[818..824].copy_from_slice(&self.lfo_vis_y[4..]);
+        dst[824] = self.env_vis[3];
+        dst[825] = self.arp.held_len() as f32;
         dst[800] = self.eq.meter_in_l;
         dst[801] = self.eq.meter_in_r;
         dst[802] = self.eq.meter_out_l;
@@ -1793,7 +1976,7 @@ mod tests {
 
     #[test]
     fn every_mod_dest_renders_finite() {
-        let dests: Vec<u32> = (0..800).filter(|&id| modulation::is_mod_dest(id)).collect();
+        let dests: Vec<u32> = (0..1500).filter(|&id| modulation::is_mod_dest(id)).collect();
         assert!(dests.len() > 60);
         for chunk in dests.chunks(NUM_MOD_SLOTS) {
             let mut eng = BassSynthEngine::new(48_000.0);
@@ -1828,9 +2011,192 @@ mod tests {
     #[test]
     fn factory_presets_have_unique_names() {
         let mut names: Vec<&str> = (0..NUM_PRESETS).map(presets::preset_name).collect();
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 42);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), NUM_PRESETS);
+    }
+
+    fn clear_matrix(eng: &mut BassSynthEngine) {
+        for id in 800..=1055 {
+            eng.set_param(id, 0.0);
+        }
+    }
+
+    #[test]
+    fn new_sources_drive_destinations() {
+        // ENV 4, LFO 10 and Macro 8 each mapped to OSC A level with OSC A silent at rest
+        for (src, extra) in [(14.0, None), (20.0, None), (24.0, Some((17u32, 1.0f32)))] {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            clear_matrix(&mut eng);
+            for id in [160, 120, 140, 170] {
+                eng.set_param(id, 0.0);
+            }
+            eng.set_param(118, 0.0);
+            eng.note_on(33, 0.9);
+            assert!(render_peak(&mut eng, 20) < 0.01);
+            eng.set_param(800, src);
+            eng.set_param(801, 118.0);
+            eng.set_param(802, 1.0);
+            if let Some((id, v)) = extra {
+                eng.set_param(id, v);
+            }
+            eng.note_on(33, 0.9);
+            assert!(render_peak(&mut eng, 60) > 0.03, "source {src} did nothing");
+        }
+    }
+
+    #[test]
+    fn aux_source_scales_modulation() {
+        let run = |aux_macro: f32| {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            clear_matrix(&mut eng);
+            for id in [160, 120, 140, 170] {
+                eng.set_param(id, 0.0);
+            }
+            eng.set_param(118, 0.0);
+            eng.set_param(10, 1.0);
+            eng.set_param(11, aux_macro);
+            eng.set_param(800, 8.0);
+            eng.set_param(801, 118.0);
+            eng.set_param(802, 1.0);
+            eng.set_param(805, 9.0);
+            eng.note_on(33, 0.9);
+            render_peak(&mut eng, 40)
+        };
+        assert!(run(0.0) < 0.01);
+        assert!(run(1.0) > 0.05);
+    }
+
+    #[test]
+    fn custom_lfo_shape_follows_points() {
+        let mut pts = [0.0; LFO_CUSTOM_POINTS];
+        pts[4] = 1.0;
+        assert_eq!(modulation::eval_custom_shape(&pts, 4.0 / 16.0), 1.0);
+        assert!((modulation::eval_custom_shape(&pts, 4.5 / 16.0) - 0.5).abs() < 1e-4);
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.set_param(1200 + 9 * 16 + 3, 0.25);
+        assert_eq!(eng.get_param(1200 + 9 * 16 + 3), 0.25);
+        eng.set_param(modulation::lfo_param_id(9, 0), 5.0);
+        assert_eq!(eng.lfo_params[9].mode, LfoMode::Custom);
+    }
+
+    #[test]
+    fn every_fx_module_and_split_mode_is_finite_and_audible() {
+        for module in 0..FX_MODULES {
+            for split in 0..=4 {
+                let mut eng = BassSynthEngine::new(48_000.0);
+                eng.set_param(102, 3.0);
+                eng.set_param(107, 4.0);
+                for id in [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480] {
+                    eng.set_param(id, 0.0);
+                }
+                let on_id = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480][module];
+                eng.set_param(on_id, 1.0);
+                eng.set_param(1420 + module as u32, split as f32);
+                eng.set_param(1400, module as f32);
+                eng.note_on(40, 1.0);
+                let peak = render_peak(&mut eng, 60);
+                assert!(peak > 0.02 && peak <= 1.05, "module {module} split {split} peak {peak}");
+            }
+        }
+    }
+
+    #[test]
+    fn frequency_shifter_moves_a_sine_up() {
+        let sr = 48_000.0;
+        let mut rack = FxRack::new(sr);
+        let mut p = FxParams::default();
+        p.dist_enabled = false;
+        p.hyper_enabled = false;
+        p.ott_enabled = false;
+        p.mono_below_hz = 20.0;
+        p.ext[fx::X_SHF] = 1.0;
+        p.ext[fx::X_SHF + 1] = 200.0;
+        p.ext[fx::X_SHF + 3] = 1.0;
+        let mut crossings = 0;
+        let mut prev = 0.0;
+        let n = 48_000;
+        for i in 0..n + 4800 {
+            let x = (TAU * 1000.0 * i as f32 / sr).sin() * 0.5;
+            let (l, _) = rack.process_sample(x, x, &p, 0.0);
+            if i >= 4800 {
+                if prev <= 0.0 && l > 0.0 {
+                    crossings += 1;
+                }
+                prev = l;
+            }
+        }
+        assert!((1190..=1210).contains(&crossings), "measured {crossings} Hz");
+    }
+
+    #[test]
+    fn arp_walks_held_notes_up_and_releases() {
+        let mut arp = Arp::default();
+        let p = ArpParams { enabled: true, octaves: 2, ..Default::default() };
+        let mut rng = Rng::new(1);
+        for n in [48, 55, 52] {
+            arp.key_down(n, 1.0, false);
+        }
+        let mut seq = Vec::new();
+        let mut offs = 0;
+        for _ in 0..48_000 * 2 {
+            let (off, on) = arp.tick(&p, 120.0, 48_000.0, &mut rng);
+            offs += off.is_some() as usize;
+            if let Some((n, _)) = on {
+                seq.push(n);
+            }
+        }
+        assert_eq!(&seq[..7], &[48, 52, 55, 60, 64, 67, 48]);
+        assert_eq!(seq.len(), 16);
+        assert!(offs >= 15);
+        for n in [48, 55, 52] {
+            arp.key_up(n, false);
+        }
+        let (off, on) = arp.tick(&p, 120.0, 48_000.0, &mut rng);
+        assert!(on.is_none());
+        assert!(off.is_some() || arp.held_len() == 0);
+    }
+
+    #[test]
+    fn arp_and_clip_produce_sound_through_engine() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.set_param(1500, 1.0);
+        eng.note_on(36, 1.0);
+        eng.note_on(43, 1.0);
+        assert!(render_peak(&mut eng, 80) > 0.05);
+        eng.note_off(36);
+        eng.note_off(43);
+        eng.set_param(1500, 0.0);
+
+        let mut eng = BassSynthEngine::new(48_000.0);
+        for step in 0..32u32 {
+            eng.set_param(1600 + step * 2, -1.0);
+        }
+        eng.set_param(1664, 3.0);
+        eng.set_param(9, CLIP_PATTERN_INDEX as f32);
+        eng.set_param(8, 1.0);
+        assert!(render_peak(&mut eng, 200) < 0.01, "all-rest clip must be silent");
+        eng.set_param(1600, 40.0);
+        eng.set_param(1601, 1.0);
+        assert!(render_peak(&mut eng, 200) > 0.05);
+        assert!(eng.current_step < 3);
+    }
+
+    #[test]
+    fn multisample_mode_renders() {
+        for note in [28, 40, 52, 64] {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            eng.set_param(101, 4.0);
+            assert_eq!(eng.get_param(101), 4.0);
+            eng.note_on(note, 1.0);
+            assert!(render_peak(&mut eng, 40) > 0.05);
+        }
+    }
+
+    #[test]
+    fn patch_text_fits_host_buffer() {
+        let eng = BassSynthEngine::new(48_000.0);
+        assert!(eng.export_patch().len() < 32_768);
     }
 }
