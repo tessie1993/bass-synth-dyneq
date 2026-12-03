@@ -734,3 +734,32 @@ pub unsafe extern "C" fn session_state_ptr(ptr: *mut WasmHost) -> *const f32 {
 pub extern "C" fn session_state_len() -> usize {
     Session::STATE_LEN
 }
+
+#[no_mangle]
+pub extern "C" fn engine_lfo_factory_count() -> usize {
+    bass_synth_dsp::factory_lfo::factory_lfo_shapes().len()
+}
+
+/// Writes "name\ncategory\nsync div\ntriplet/dotted" for factory LFO shape `index`; returns the byte length (0 when out of range).
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_factory_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let Some(s) = bass_synth_dsp::factory_lfo::factory_lfo_shapes().get(index as usize) else { return 0 };
+    let text = format!("{}\n{}\n{}\n{}", s.name, s.category, s.sync_div, s.trip_dot);
+    write_text(&mut *ptr, &text)
+}
+
+/// Writes factory LFO shape `index` as a graph blob to the ext PCM buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_factory_points(ptr: *mut WasmHost, index: u32) -> usize {
+    let host = &mut *ptr;
+    match bass_synth_dsp::factory_lfo::factory_lfo_shapes().get(index as usize) {
+        Some(s) => s.graph().write_blob(true, &mut host.ext_pcm),
+        None => 0,
+    }
+}
+
+/// Loads factory LFO shape `index` into LFO `lfo`; flags bit 0 also applies its suggested synced rate. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_factory_load(ptr: *mut WasmHost, lfo: u32, index: u32, flags: u32) -> u32 {
+    (*ptr).engine.load_factory_lfo_shape(lfo as usize, index as usize, flags & 1 != 0) as u32
+}

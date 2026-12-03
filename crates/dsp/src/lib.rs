@@ -12,6 +12,7 @@ pub mod factory_filter;
 pub mod factory_fx;
 pub mod filter;
 pub mod fx;
+pub mod factory_lfo;
 pub mod math;
 pub mod mixer;
 pub mod modulation;
