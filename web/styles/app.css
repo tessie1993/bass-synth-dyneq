@@ -2599,6 +2599,16 @@ input {
   .lfo2-extras { flex: 1 1 100%; }
   .lfo2-bar { padding: 3px 4px; }
 }
+@media (pointer: coarse) {
+  .s2-lfo-tabs .s2-flt-tab { min-height: 44px; }
+  .lfo2-tool, .lfo2-big .lfo2-tool { min-height: 44px; flex: 1 0 44px; }
+  .lfo2-tools { flex-basis: 44px; }
+  .s2-lfo-panel .s2-lfo-canvas { height: 232px; }
+  .lfo2-bar .s2-select, .lfo2-bar .s2-toggle, .lfo2-pane .s2-select, .lfo2-pane .s2-toggle { min-height: 44px; }
+  .lfo2-step, .lfo2-menu-btn, .lfo2-unit .s2-toggle, .lfo2-trig .s2-toggle, .lfo2-opt { min-width: 44px; }
+  .lfo2-grid .s2-select { width: 52px; }
+  .lfo2-del-shape { min-width: 44px; }
+}
 /* === end LFO graph editor === */
 
 /* ==== ARP / CLIP modules + Serum keyboard strip (begin) ==== */
