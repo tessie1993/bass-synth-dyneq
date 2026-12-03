@@ -20,7 +20,9 @@ import {
 import { makeCollapsible } from './ui-shell.js';
 import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './params.js';
 
-export function mountDynamicEqUi(container, engine) {
+export function mountDynamicEqUi(container, engine, modHooks) {
+  const markModDest = (modHooks && modHooks.markModDest) || ((e) => e);
+  const registerModKnob = (modHooks && modHooks.registerModKnob) || ((id, k) => k);
   if (!container) {
     throw new Error('mountDynamicEqUi: container element is required');
   }
@@ -1258,7 +1260,7 @@ export function mountDynamicEqUi(container, engine) {
     slot.className = 'meq-knob-slot';
     knobStrip.appendChild(slot);
     if (typeof createKnob === 'function') {
-      return createKnob(slot, {
+      return registerModKnob(pid, createKnob(slot, {
         ...opts,
         value: engine.getParam(pid),
         onStart: () => engine.pushUndo?.(),
@@ -1266,7 +1268,7 @@ export function mountDynamicEqUi(container, engine) {
           setEqParam(pid, v);
           drawCanvas();
         },
-      });
+      }));
     }
     // Defensive fallback if createKnob unavailable
     const inp = document.createElement('input');
@@ -1797,6 +1799,7 @@ export function mountDynamicEqUi(container, engine) {
       selectedBand = b;
       syncAll();
     });
+    markModDest(pwr, bPid(b, 0));
     hdr.append(lbl, pwr);
     th.appendChild(hdr);
     headRow.appendChild(th);
@@ -1967,6 +1970,7 @@ export function mountDynamicEqUi(container, engine) {
     engine.setParam(bPid(selectedBand, 0), on ? 0 : 1);
     syncAll();
   });
+  markModDest(btnInspBandEnable, () => bPid(selectedBand, 0));
   inspBandTabs.appendChild(btnInspBandEnable);
   inspTop.appendChild(inspBandTabs);
 
@@ -2034,6 +2038,7 @@ export function mountDynamicEqUi(container, engine) {
     inp.max = log ? '1' : String(max);
     inp.step = log ? '0.001' : String(step);
     const getPid = () => (customPidFn ? customPidFn(selectedBand) : bPid(selectedBand, k));
+    markModDest(box, getPid);
     inp.addEventListener('pointerdown', () => engine.pushUndo?.());
     inp.addEventListener('input', () => {
       const raw = parseFloat(inp.value);
@@ -2112,6 +2117,7 @@ export function mountDynamicEqUi(container, engine) {
     b.className = 'meq-btn';
     b.textContent = label;
     const getPid = () => (customPidFn ? customPidFn(selectedBand) : bPid(selectedBand, k));
+    markModDest(b, getPid);
     b.addEventListener('click', () => {
       engine.pushUndo?.();
       const on = engine.getParam(getPid()) >= 0.5;
@@ -2551,6 +2557,9 @@ export function mountDynamicEqUi(container, engine) {
   };
   wireEdgeFreqDrag(hpFreqLbl, PID.hpFreq, 16, 2000);
   wireEdgeFreqDrag(lpFreqLbl, PID.lpFreq, 200, 20000);
+  for (const [mel, mid] of [[btnAgc, PID.agc], [btnLimiter, PID.safetyLimiter], [btnHp, PID.hpEnabled], [btnLp, PID.lpEnabled], [hpFreqLbl, PID.hpFreq], [lpFreqLbl, PID.lpFreq]]) {
+    markModDest(mel, mid);
+  }
 
   btnAutoListen.addEventListener('click', () => {
     autoListenArmed = !autoListenArmed;

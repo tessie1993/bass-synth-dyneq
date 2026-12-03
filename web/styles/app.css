@@ -3245,3 +3245,10 @@ button.pg-strip-head { cursor: pointer; }
 .meq-sc-src { flex: 1 1 auto; min-width: 0; min-height: 44px; }
 .meq-sc-row .meq-btn { min-height: 44px; min-width: 64px; }
 /* END FX */
+/* BEGIN MOD */
+.s2-mod-switch.has-mod { box-shadow: inset 0 -3px 0 var(--mod-color, #2ba6e1); }
+.s2-led-btn.s2-mod-switch.has-mod, .s2-fxr-byp.s2-mod-switch.has-mod { box-shadow: 0 0 0 2px var(--mod-color, #2ba6e1); }
+.meq-param-box.s2-mod-switch.has-mod { box-shadow: inset 3px 0 0 var(--mod-color, #2ba6e1); }
+body.s2-dragging-mod .s2-mod-switch.is-mod-dest { outline: 1px dashed var(--drag-color, #2ba6e1); outline-offset: 2px; }
+body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--drag-color, #2ba6e1) !important; background: rgba(238, 253, 255, 0.1); }
+/* END MOD */

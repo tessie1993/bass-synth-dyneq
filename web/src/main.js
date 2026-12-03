@@ -636,7 +636,7 @@ function bootstrapBassSynthApp() {
     .init(wasmSource)
     .then(() => {
       synthUi = mountSynthUi(synthPane, engine);
-      eqUi = mountDynamicEqUi(eqPane, engine);
+      eqUi = mountDynamicEqUi(eqPane, engine, synthUi.modHooks);
       keyboardUi = mountKeyboardBar(keyboardDock, engine);
 
       setView(currentView);
