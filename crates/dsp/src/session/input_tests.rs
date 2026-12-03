@@ -631,12 +631,12 @@ fn external_midi_plays_records_and_bends() {
     let t = kit_track(&mut s);
     s.arm_track(t, true);
     s.record_start(0, 0);
-    assert!(s.midi_in(0x90, 36, 100, 0.0));
+    assert!(s.midi_in(0x90, 36, 100));
     run(&mut s, 100);
-    assert!(s.midi_in(0xE0, 0, 127, 0.0));
-    assert!(s.midi_in(0xD0, 64, 0, 0.0));
+    assert!(s.midi_in(0xE0, 0, 127));
+    assert!(s.midi_in(0xD0, 64, 0));
     run(&mut s, 100);
-    assert!(s.midi_in(0x80, 36, 32, 0.0));
+    assert!(s.midi_in(0x80, 36, 32));
     run(&mut s, 10);
     let (_, ci) = take_clip(&s, t);
     let c = s.midi_clips[ci as usize].as_ref().unwrap();
@@ -654,11 +654,11 @@ fn sustain_pedal_holds_note_offs() {
     let mut s = Session::new(SR);
     let t = kit_track(&mut s);
     s.select_track(t as i32);
-    s.midi_in(0xB0, 64, 127, 0.0);
-    s.midi_in(0x90, 36, 100, 0.0);
-    s.midi_in(0x80, 36, 0, 0.0);
+    s.midi_in(0xB0, 64, 127);
+    s.midi_in(0x90, 36, 100);
+    s.midi_in(0x80, 36, 0);
     run(&mut s, 10);
     assert_ne!(s.input_held[36], 0, "held by the pedal");
-    s.midi_in(0xB0, 64, 0, 0.0);
+    s.midi_in(0xB0, 64, 0);
     assert_eq!(s.input_held[36], 0);
 }
