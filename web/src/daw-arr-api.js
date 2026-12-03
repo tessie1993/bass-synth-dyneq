@@ -94,6 +94,15 @@ export function arrApi(call, raw, engine) {
     trackInstrument: (track) => arrV(raw('session_track_instrument', [track])),
     // field 0 frozen sample id (-1 none), 1 own synth engine, 2 chain has modules
     trackInfo: (track, field) => arrV(raw('session_track_info', [track, field])),
+    // Return or master peak (linear) of channel ch since the last read.
+    busPeak: (id, ch) => arrV(id === ARR_IDS.master ? raw('session_master_peak', [ch]) : raw('session_track_info', [id, 5 + ch])),
+    // Loudness meter of a track, return or master: what 0 momentary, 1 short-term, 2 integrated, 3 range, 4 true peak,
+    // 5 sample peak, 6 max momentary, 7 max short-term (-200 nothing measured, -1000 meter off).
+    loudRead: (id, what) => arrV(raw('session_loud_read', [id, what])),
+    loudEnable: (id, on) => arrV(raw('session_loud_enable', [id, on ? 1 : 0])),
+    loudReset: (id) => arrV(raw('session_loud_reset', [id])),
+    // Gain reduction dB of module 0 LIMITER, 1 GATE, 2 DE-ESSER, 3 COMPRESSOR in the rack of chain id (-1 synth rack).
+    dynGr: (id, module) => arrV(raw('session_dyn_gr', [id, module])),
     // Freeze and bounce render as stepped jobs with a progress bar; resolve to { value: sample id or -1, cancelled }.
     freeze: (track, tailSeconds) => jobRun(raw, call, { kind: JOB_KIND.freeze, track, tail: tailSeconds, label: 'Freezing track' }),
     bounce: (track, start, end, tailSeconds) => jobRun(raw, call, { kind: JOB_KIND.bounce, track, start, end, tail: tailSeconds, label: 'Bouncing' }),
