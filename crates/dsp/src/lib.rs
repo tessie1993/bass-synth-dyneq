@@ -380,6 +380,8 @@ pub struct BassSynthEngine {
     song_secs: f64,
     pub glide_ms: f32,
     pub pitch_bend_st: f32,
+    /// Continuous coarse pitch of OSC A/B/C in semitones (-64..64), params 3700-3702.
+    pub osc_coarse_st: [f32; 3],
     pub porta_curve: f32,
     pub porta_scaled: bool,
     pub note_follows_porta: bool,
@@ -477,6 +479,7 @@ impl BassSynthEngine {
             song_secs: 0.0,
             glide_ms: 105.0,
             pitch_bend_st: 0.0,
+            osc_coarse_st: [0.0; 3],
             porta_curve: 0.5,
             porta_scaled: false,
             note_follows_porta: false,
@@ -1374,6 +1377,7 @@ impl BassSynthEngine {
                     let id = slot.dest;
                     match id {
                         4 => mt.pitch_st += val * 48.0,
+                        3700..=3702 => mt.osc_coarse_st[(id - 3700) as usize] += val * 128.0,
                         10..=17 => {}
                         100..=159 => {
                             let oi = ((id - 100) / 20) as usize;
@@ -1440,6 +1444,9 @@ impl BassSynthEngine {
                 for (o, st) in osc_p.iter().zip(mt.osc_pitch_st.iter_mut()) {
                     let fine = o.fine_cents * 0.01;
                     *st = (fine + *st).clamp(-1.0, 1.0) - fine;
+                }
+                for ((st, c), m) in mt.osc_pitch_st.iter_mut().zip(self.osc_coarse_st).zip(mt.osc_coarse_st) {
+                    *st += (c + m).clamp(-64.0, 64.0);
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
                 self.mono_lfo_rate_oct = mt.lfo_rate_oct;
@@ -2207,6 +2214,7 @@ impl BassSynthEngine {
             1939 => self.clip_params.note_gate = v >= 0.5,
             1940..=1999 => self.clip.notes[(id - 1940) as usize] = ClipNote::unpack(v),
             3500 => self.arp_params.lane.on = v >= 0.5,
+            3700..=3702 => self.osc_coarse_st[(id - 3700) as usize] = v.clamp(-64.0, 64.0),
             3501 => self.arp_params.lane.len = v.round().clamp(1.0, arp::LANE_MAX as f32) as u8,
             3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize] = arp::ArpStep::unpack(v),
 
@@ -2566,6 +2574,7 @@ impl BassSynthEngine {
             1939 => self.clip_params.note_gate as u8 as f32,
             1940..=1999 => self.clip.notes[(id - 1940) as usize].pack(),
             3500 => self.arp_params.lane.on as u8 as f32,
+            3700..=3702 => self.osc_coarse_st[(id - 3700) as usize],
             3501 => self.arp_params.lane.len as f32,
             3504..=3535 => self.arp_params.lane.steps[(id - 3504) as usize].pack(),
             1504 => self.arp_params.gate,

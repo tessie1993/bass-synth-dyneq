@@ -26,7 +26,7 @@ const P = {
   env: [35, 51, 56], envCurve: 71, oscOn: 40, filter: 44, lfoRate: 61,
   fxOn: 154, mtxAmount: 180, toFilter: 212, filterOn: 216, macro: 217,
 };
-const OSC_OFS = { vol: 0, pan: 1, semi: 2, fine: 3, coarse: 4, unison: 5, detune: 6, blend: 7, warp: 8, octave: 9, pos: 10, randPhase: 11, phase: 12 };
+const OSC_OFS = { vol: 0, pan: 1, octave: 2, fine: 3, coarse: 4, unison: 5, detune: 6, blend: 7, warp: 8, semi: 9, pos: 10, randPhase: 11, phase: 12 };
 
 // Indices this module turns into something; any other index holding a non-neutral value is reported.
 const DECODED = new Set();
@@ -58,7 +58,7 @@ const V1_DESTS = (() => {
     t[b + OSC_OFS.vol] = [V1_OSC_ID(o, 18), 1, `${n} level`];
     t[b + OSC_OFS.pan] = [V1_OSC_ID(o, 17), 1, `${n} pan`];
     t[b + OSC_OFS.fine] = [V1_OSC_ID(o, 5), 1, `${n} fine`];
-    t[b + OSC_OFS.coarse] = [V1_OSC_ID(o, 5), 64, `${n} coarse pitch (as fine tune)`];
+    t[b + OSC_OFS.coarse] = [3700 + o, 1, `${n} coarse pitch`];
     t[b + OSC_OFS.detune] = [V1_OSC_ID(o, 8), 1, `${n} detune`];
     t[b + OSC_OFS.blend] = [V1_OSC_ID(o, 9), 1, `${n} blend`];
     t[b + OSC_OFS.warp] = [V1_OSC_ID(o, 14), 1, `${n} warp`];
@@ -293,14 +293,15 @@ function buildTree(rd, prm, notes) {
   let at = 0;
   [P.oscA, P.oscB].forEach((b, o) => {
     const v = (k) => prm[b + OSC_OFS[k]];
-    const total = 12 * Math.round((v('octave') - 0.5) * 8) + (v('semi') - 0.5) * 96 + (v('coarse') - 0.5) * 128;
-    const oct = Math.max(-4, Math.min(4, Math.round(total / 12)));
+    const oct = Math.max(-4, Math.min(4, Math.round((v('octave') - 0.5) * 8)));
+    const semi = Math.round((v('semi') - 0.5) * 24);
     const pp = {
       kParamEnable: prm[P.oscOn + o],
       kParamVolume: v('vol'),
       kParamPan: (v('pan') - 0.5) * 200,
       kParamOctave: oct,
-      kParamCoarsePit: total - 12 * oct,
+      kParamPitch: semi,
+      kParamCoarsePit: (v('coarse') - 0.5) * 128,
       kParamFine: (v('fine') - 0.5) * 200,
       kParamUnison: 1 + Math.round(v('unison') * 15),
       kParamDetune: v('detune') * v('detune'),
@@ -322,7 +323,6 @@ function buildTree(rd, prm, notes) {
       notes.pos[o] = v('pos');
     }
     if (v('warp') > 0) notes.drop.push([`Oscillator${o}.WTOsc${o}.kParamWarp`, `${o ? 'OSC B' : 'OSC A'} · Warp`, `warp amount ${Math.round(v('warp') * 100)}% dropped (warp mode not decoded)`]);
-    if (Math.abs(total - 12 * oct) > 12) notes.approx.push([`Oscillator${o}.kParamCoarsePit`, `${o ? 'OSC B' : 'OSC A'} · pitch`, 'pitch beyond our range clamped']);
     data[`Oscillator${o}`] = { plainParams: pp, [`WTOsc${o}`]: sub };
   });
   data.Oscillator2 = { plainParams: { kParamEnable: 0 } };
