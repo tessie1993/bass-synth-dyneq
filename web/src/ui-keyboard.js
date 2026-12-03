@@ -363,6 +363,7 @@ export function mountKeyboardBar(container, engine) {
     if (state !== dockState || persist) releaseHeldKeys();
     dockState = state;
     root.dataset.kbState = state;
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
     const label = `Keyboard ${DOCK_LABEL[state]}. Tap to change size`;
     dockHandle.setAttribute('aria-label', label);
     dockHandle.title = label;
