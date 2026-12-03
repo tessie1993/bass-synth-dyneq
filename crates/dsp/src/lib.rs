@@ -444,6 +444,7 @@ pub struct BassSynthEngine {
     pub session: session::Session,
     /// Voice path only: the output stops before the dynamic EQ and master stage (session synth tracks).
     pub voice_only: bool,
+    pub jobs: session::jobs::RenderJobs,
 }
 
 impl BassSynthEngine {
@@ -541,6 +542,7 @@ impl BassSynthEngine {
             current_step: 0,
             session: session::Session::new(sr),
             voice_only: false,
+            jobs: Default::default(),
         };
         engine.apply_preset(0);
         // A fresh engine keeps the demo bassline on the clip transport.
