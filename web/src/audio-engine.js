@@ -726,7 +726,7 @@ export class BassSynthAudioEngine {
     for (let i = 0; i < keys.length; i++) {
       const id = Number(keys[i]);
       if (!Number.isFinite(id)) continue;
-      if (this._locks.has(id)) continue;
+      if (this._locks.has(id) || id === 8) continue; // 8 = transport, never part of a snapshot
       filtered[id] = Number(snapshot[keys[i]]);
     }
     this._applySnapshotToShadow(filtered);

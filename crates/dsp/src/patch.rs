@@ -97,7 +97,7 @@ impl BassSynthEngine {
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
             }
-            if PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
+            if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
                 reference_seq |= (1900..=1999).contains(&id);
             }
