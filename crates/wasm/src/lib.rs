@@ -3983,3 +3983,16 @@ pub unsafe extern "C" fn session_simple_voices(ptr: *mut WasmHost, track: u32) -
     let Some(s) = host.engine.session.tracks.get(track as usize).filter(|t| t.used).and_then(|t| t.ssmp()) else { return 0 };
     s.voice_positions(&mut host.ext_pcm[..64]) as u32
 }
+
+/// MIDI name into the text buffer: kind 0 note name (60 = C3), 1 General MIDI drum key, 2 General MIDI program. Returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_name(ptr: *mut WasmHost, kind: u32, n: u32) -> usize {
+    use bass_synth_dsp::session::midinames::{gm_drum_name, gm_program_name, note_name};
+    let v = n.min(255) as u8;
+    let s = match kind {
+        0 => note_name(v.min(127)),
+        1 => gm_drum_name(v).unwrap_or("").to_string(),
+        _ => if v < 128 { gm_program_name(v).to_string() } else { String::new() },
+    };
+    write_text(&mut *ptr, &s)
+}

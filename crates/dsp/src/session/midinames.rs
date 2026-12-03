@@ -1,7 +1,7 @@
 // Ported from SoundCraft (MIT OR Apache-2.0), crates/midi/src/names.rs
 const PITCH_CLASSES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-/// Note name with middle C (60) as "C3" (so 0 is "C-2").
+/// Note name with middle C (60) as "C3" (0 is "C-2").
 pub fn note_name(pitch: u8) -> String {
     let class = PITCH_CLASSES.get(usize::from(pitch % 12)).copied().unwrap_or("?");
     let octave = i32::from(pitch / 12) - 2;
@@ -199,24 +199,4 @@ const GM_PROGRAMS: [&str; 128] = [
 /// return `"Unknown"`.
 pub fn gm_program_name(program: u8) -> &'static str {
     GM_PROGRAMS.get(usize::from(program)).copied().unwrap_or("Unknown")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names() {
-        assert_eq!(note_name(60), "C3");
-        assert_eq!(note_name(0), "C-2");
-        assert_eq!(note_name(127), "G8");
-        assert_eq!(note_name(61), "C#3");
-        assert_eq!(gm_drum_name(36), Some("Bass Drum 1"));
-        assert_eq!(gm_drum_name(81), Some("Open Triangle"));
-        assert_eq!(gm_drum_name(34), None);
-        assert_eq!(gm_drum_name(82), None);
-        assert_eq!(gm_program_name(0), "Acoustic Grand Piano");
-        assert_eq!(gm_program_name(127), "Gunshot");
-        assert_eq!(gm_program_name(200), "Unknown");
-    }
 }

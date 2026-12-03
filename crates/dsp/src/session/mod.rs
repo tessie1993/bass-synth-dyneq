@@ -37,6 +37,7 @@ pub mod pool;
 pub mod notes;
 pub mod noteops;
 pub mod chords;
+pub mod midinames;
 pub mod peaks;
 pub mod midifile;
 #[cfg(test)]
