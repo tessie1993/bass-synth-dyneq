@@ -4,6 +4,7 @@ pub mod clips;
 pub mod fxchain;
 pub mod input;
 pub mod inst_drumkit;
+pub mod inst_ops;
 pub mod inst_sampler;
 #[cfg(test)]
 mod input_tests;
