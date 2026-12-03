@@ -48,7 +48,9 @@ use crate::dynamic_eq::{eq_mod_spec, EqModSpec, EQ_MOD_SOURCES};
 use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
-use crate::fx::{fx_mod_spec, fx_switch_spec, DistType, FxModSpec, FxParams, FxRack, FxSwitch, FX_MODULES};
+use crate::fx::{fx_mod_spec, fx_switch_spec, FxModSpec, FxParams, FxRack, FxSwitch};
+#[cfg(test)]
+use crate::fx::FX_MODULES;
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
     EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
@@ -2135,11 +2137,6 @@ impl BassSynthEngine {
             }
 
             // FX order, splitters and extended modules
-            1400..=1410 => self.fx_params.order[(id - 1400) as usize] = (v.max(0.0) as usize).min(FX_MODULES - 1) as u8,
-            1420..=1430 => self.fx_params.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
-            1431 => self.fx_params.split_hz = v.clamp(40.0, 2000.0),
-            1440..=1484 => self.fx_params.set_ext((id - 1440) as usize, v),
-            2000..=2199 => self.fx_params.set_x2((id - 2000) as usize, v),
             2600..=2823 => self.fx.sc.set(id, v),
 
             // Arpeggiator
@@ -2223,24 +2220,7 @@ impl BassSynthEngine {
             1664 => self.clip_len = (v.round() as i32).clamp(1, CLIP_STEPS as i32) as usize,
 
             // FX Rack
-            270 => self.fx_params.dist_enabled = v >= 0.5,
-            271 => self.fx_params.dist_type = DistType::from_u8(v as u8),
-            272 => self.fx_params.dist_drive = v.clamp(0.0, 1.0),
-            273 => self.fx_params.dist_mix = v.clamp(0.0, 1.0),
-            274 => self.fx_params.dist_split_hz = v.clamp(20.0, 500.0),
-            275 => self.fx_params.hyper_enabled = v >= 0.5,
-            276 => self.fx_params.hyper_mix = v.clamp(0.0, 1.0),
-            277 => self.fx_params.hyper_detune = v.clamp(0.0, 1.0),
-            278 => self.fx_params.dim_size = v.clamp(0.0, 1.0),
-            279 => self.fx_params.dim_mix = v.clamp(0.0, 1.0),
-            280 => self.fx_params.ott_enabled = v >= 0.5,
-            281 => self.fx_params.ott_depth = v.clamp(0.0, 1.0),
-            282 => self.fx_params.ott_time = v.clamp(0.0, 1.0),
-            283 => self.fx_params.delay_enabled = v >= 0.5,
-            284 => self.fx_params.delay_time_ms = v.clamp(20.0, 900.0),
-            285 => self.fx_params.delay_feedback = v.clamp(0.0, 0.85),
-            286 => self.fx_params.delay_mix = v.clamp(0.0, 1.0),
-            287 => self.fx_params.mono_below_hz = v.clamp(20.0, 300.0),
+            270..=287 | 1400..=1431 | 1440..=1484 | 2000..=2199 if self.fx_params.set_id(id, v) => {}
 
             // Mod Matrix: 8 params per slot
             800..=1055 | 3000..=3255 => {
@@ -2541,11 +2521,6 @@ impl BassSynthEngine {
                     _ => if l.invert { 1.0 } else { 0.0 },
                 }
             }
-            1400..=1410 => self.fx_params.order[(id - 1400) as usize] as f32,
-            1420..=1430 => self.fx_params.split[(id - 1420) as usize] as f32,
-            1431 => self.fx_params.split_hz,
-            1440..=1484 => self.fx_params.ext[(id - 1440) as usize],
-            2000..=2199 => self.fx_params.x2[(id - 2000) as usize],
             2600..=2823 => self.fx.sc.get(id),
             1500 => if self.arp_params.enabled { 1.0 } else { 0.0 },
             1501 => self.arp_params.mode as f32,
@@ -2600,23 +2575,10 @@ impl BassSynthEngine {
             }
             1664 => self.clip_len as f32,
             270 => if self.fx_params.dist_enabled { 1.0 } else { 0.0 },
-            271 => self.fx_params.dist_type as u8 as f32,
-            272 => self.fx_params.dist_drive,
-            273 => self.fx_params.dist_mix,
-            274 => self.fx_params.dist_split_hz,
+            270..=287 | 1400..=1431 | 1440..=1484 | 2000..=2199 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
             275 => if self.fx_params.hyper_enabled { 1.0 } else { 0.0 },
-            276 => self.fx_params.hyper_mix,
-            277 => self.fx_params.hyper_detune,
-            278 => self.fx_params.dim_size,
-            279 => self.fx_params.dim_mix,
             280 => if self.fx_params.ott_enabled { 1.0 } else { 0.0 },
-            281 => self.fx_params.ott_depth,
-            282 => self.fx_params.ott_time,
             283 => if self.fx_params.delay_enabled { 1.0 } else { 0.0 },
-            284 => self.fx_params.delay_time_ms,
-            285 => self.fx_params.delay_feedback,
-            286 => self.fx_params.delay_mix,
-            287 => self.fx_params.mono_below_hz,
             800..=1055 | 3000..=3255 => {
                 let (idx, k) = modulation::mod_slot_field(id);
                 let s = &self.mod_slots[idx];
