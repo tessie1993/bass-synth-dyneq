@@ -505,11 +505,7 @@ impl Automation {
         let len = u32::from_le_bytes(doc[n - 8..n - 4].try_into().ok()?) as usize;
         let b = doc.get(n.checked_sub(8 + len)?..n - 8)?;
         let mut i = 0usize;
-        let mut take = |k: usize| -> Option<&[u8]> {
-            let s = b.get(i..i + k)?;
-            i += k;
-            Some(s)
-        };
+        let mut take = |k: usize| take_bytes(b, &mut i, k);
         let ver = take(1)?[0];
         if ver != 1 {
             return None;
@@ -555,6 +551,12 @@ impl Automation {
         }
         Some((arm, lock, next_id, lanes))
     }
+}
+
+fn take_bytes<'a>(b: &'a [u8], i: &mut usize, k: usize) -> Option<&'a [u8]> {
+    let s = b.get(*i..i.checked_add(k)?)?;
+    *i += k;
+    Some(s)
 }
 
 /// Serialises `a` after the rest of a session document.
@@ -851,7 +853,6 @@ impl Session {
     /// The instrument device of a track for automation (track 0 with the main engine = SYNTH).
     fn auto_inst(&self, track: u32) -> InstKind {
         match self.ordinary(track) {
-            Some(t) if t.kind == super::TrackKind::Synth => InstKind::Synth,
             Some(t) if t.is_midi() => t.inst,
             _ => InstKind::None,
         }
