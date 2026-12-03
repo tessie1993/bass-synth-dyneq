@@ -174,6 +174,9 @@ export function arrApi(call, raw, engine) {
     sampleInfo: (sample, field) => arrV(raw('session_sample_info', [sample, field])),
     sampleRead: (sample, channel, offset, len) => raw('session_sample_read', [sample, channel, offset, len], { readPcm: 1 }),
     sampleFree: (sample) => raw('session_sample_free', [sample]),
+    // Engine waveform overview: build once per sample, then (min, max, rms) per column; ch 0 L, 1 R, 2 both.
+    peaksBuild: (sample) => arrV(raw('session_peaks_build', [sample])),
+    peaksSpans: (sample, ch, start, step, cols) => raw('session_peaks_spans', [sample, ch, start, step, cols], { readPcm: 3 }),
   };
   return api;
 }

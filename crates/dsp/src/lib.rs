@@ -23,6 +23,7 @@ pub mod modulation;
 pub mod osc;
 pub mod patch;
 pub mod presets;
+pub mod fxpack;
 pub mod scfx;
 pub mod session;
 pub mod sidechain;
@@ -2267,7 +2268,7 @@ impl BassSynthEngine {
             1664 => self.clip_len = (v.round() as i32).clamp(1, CLIP_STEPS as i32) as usize,
 
             // FX Rack
-            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 if self.fx_params.set_id(id, v) => {}
+            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 | 4600..=4639 if self.fx_params.set_id(id, v) => {}
 
             // Mod Matrix: 8 params per slot
             800..=1055 | 3000..=3255 => {
@@ -2623,7 +2624,7 @@ impl BassSynthEngine {
             }
             1664 => self.clip_len as f32,
             270 => if self.fx_params.dist_enabled { 1.0 } else { 0.0 },
-            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
+            270..=287 | 1400..=1439 | 1440..=1484 | 2000..=2199 | 3800..=3823 | 4600..=4639 if self.fx_params.get_id(id).is_some() => self.fx_params.get_id(id).unwrap_or(0.0),
             275 => if self.fx_params.hyper_enabled { 1.0 } else { 0.0 },
             280 => if self.fx_params.ott_enabled { 1.0 } else { 0.0 },
             283 => if self.fx_params.delay_enabled { 1.0 } else { 0.0 },
