@@ -3296,7 +3296,7 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .sq-mt-target { font-size: 11px; color: var(--text-muted); }
 .sq-roll-wrap[data-view="create"] .sq-roll { height: 300px; }
 @media (max-width: 760px) {
-  .sq-roll { height: 430px; }
+  .sq-roll { height: min(430px, calc((100dvh - 230px) / var(--ui-zoom, 1))); }
   .sq-roll-wrap[data-view="create"] .sq-roll { height: 330px; }
   .sq-rview-btn, .sq-tools .sq-seg-btn, .sq-zoom, .sq-mt-actions .s2-toggle { min-height: 44px; }
   .sq-zoom { min-width: 44px; }

@@ -1478,7 +1478,7 @@ export function mountSeqUi(parent, engine, kit) {
       if (!pts.has(e.pointerId)) return;
       const pos = posOf(e);
       pts.delete(e.pointerId);
-      if (menuGuard && menuGuard.id === e.pointerId) menuGuard.until = performance.now() + 400;
+      if (menuGuard && menuGuard.id === e.pointerId) menuGuard.until = performance.now() + 150;
       if (pinch) {
         if (pts.size < 2) {
           pinch = null;
