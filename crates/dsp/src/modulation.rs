@@ -1133,6 +1133,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         230..=269 | 1100..=1159 => id % 10 == 3,
         270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
         402 => true,
+        2600..=2823 => crate::sidechain::mod_range(id).is_some(),
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8),
         _ => false,
     }

@@ -2083,7 +2083,7 @@ impl FxRack {
                 q.apply_mod(id, &spec, a * k);
                 self.run_module(m, l, r, &q, drive_mod)
             }
-            TARGET_MAIN if !keys_detector(mi) => {
+            TARGET_MAIN if !keys_detector(mi) && m != M_UTIL => {
                 let (ol, or) = self.run_module(m, l, r, p, drive_mod);
                 (l + (ol - l) * g, r + (or - r) * g)
             }

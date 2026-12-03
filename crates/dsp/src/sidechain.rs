@@ -174,6 +174,12 @@ pub fn depth_floor(d: f32) -> f32 {
     1.0 - d.clamp(0.0, 1.0)
 }
 
+/// Duck signal of a LOOP / TRIGGER cycle at position `phase` (0..1) before SMOOTH.
+#[inline(always)]
+pub fn curve_k(prm: &[f32], phase: f32) -> f32 {
+    prm[F_DEPTH].clamp(0.0, 1.0) * duck_curve(prm[F_SHAPE] as u8, phase / prm[F_RECOVERY].clamp(0.1, 1.0))
+}
+
 /// Gain from AMOUNT `a` and duck signal `k` (0..1):
 /// negative ducks (1 - |a| k), positive opens (1 - a (1 - k)).
 #[inline(always)]
@@ -374,14 +380,32 @@ impl ScUnit {
             self.flash = (self.flash - 1.0 / (FLASH_S * sr)).max(0.0);
         }
         let dur = DURATION_BEATS[(prm[F_DURATION] as usize).min(4)];
+        let sm = prm[F_SMOOTH];
         if mode == MODE_LOOP {
             self.phase = (beats / dur as f64).fract() as f32;
+            self.pos = self.phase;
+            let mut k = curve_k(prm, self.phase);
+            if sm > 0.01 {
+                // SMOOTH fades the duck in before the beat so the deepest point stays on it
+                let win = sm * 0.001 * bpm.clamp(40.0, 240.0) / (60.0 * dur);
+                let to_next = 1.0 - self.phase;
+                if to_next < win {
+                    let t = 1.0 - to_next / win;
+                    k = k.max(prm[F_DEPTH].clamp(0.0, 1.0) * (0.5 - 0.5 * (PI * t).cos()));
+                }
+            }
+            self.smooth = k;
+            return k;
         } else {
             let fire = match key {
                 Key::Level(v) => {
-                    let hi = v >= 0.5;
-                    let f = hi && self.armed;
-                    self.armed = !hi;
+                    let thr = self.m_thr.get(prm[F_THRESH], |db| 10.0_f32.powf(db / 20.0));
+                    let f = self.armed && v > thr && self.since_trig > TRIG_MIN_S * sr;
+                    if f {
+                        self.armed = false;
+                    } else if v < thr * TRIG_HYST {
+                        self.armed = true;
+                    }
                     f
                 }
                 Key::Audio(..) => {
@@ -408,8 +432,7 @@ impl ScUnit {
             }
         }
         self.pos = self.phase;
-        let target = prm[F_DEPTH].clamp(0.0, 1.0) * duck_curve(prm[F_SHAPE] as u8, self.phase / prm[F_RECOVERY].clamp(0.1, 1.0));
-        let sm = prm[F_SMOOTH];
+        let target = curve_k(prm, self.phase);
         self.smooth = if sm > 0.01 {
             let c = self.m_smooth.get(sm, |ms| coeff_ms(ms, sr));
             flush_denormal(target + c * (self.smooth - target))
@@ -683,6 +706,18 @@ impl crate::BassSynthEngine {
             t[0] = self.fx.sc_gain_db(m);
             t[1] = 20.0 * u.meter.max(1e-6).log10();
             t[2] = u.pos + if u.flash > 0.0 { 2.0 } else { 0.0 };
+        }
+    }
+}
+
+impl crate::BassSynthEngine {
+    /// Gain in dB that module `m`'s LOOP / TRIGGER cycle applies at `out.len()` evenly spaced positions.
+    pub fn sc_curve(&self, m: usize, out: &mut [f32]) {
+        let prm = self.fx.sc.module(m.min(SC_MODULES - 1));
+        let n = out.len().max(2) - 1;
+        for (i, o) in out.iter_mut().enumerate() {
+            let k = curve_k(&prm, i as f32 / n as f32);
+            *o = 20.0 * duck_gain(prm[F_AMOUNT], k).abs().max(1e-6).log10();
         }
     }
 }

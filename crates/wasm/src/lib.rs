@@ -98,6 +98,13 @@ pub unsafe extern "C" fn engine_band_curve_ptr(ptr: *mut WasmHost, band_idx: u32
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn engine_sc_curve_ptr(ptr: *mut WasmHost, module: u32) -> *const f32 {
+    let host = &mut *ptr;
+    host.engine.sc_curve(module as usize, &mut host.band_curve);
+    host.band_curve.as_ptr()
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, frame: u32) -> *const f32 {
     let host = &mut *ptr;
     host.engine.get_wavetable_preview(bank as usize, frame as usize, &mut host.wt_preview);
