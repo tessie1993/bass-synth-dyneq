@@ -567,12 +567,13 @@ impl Session {
             return;
         }
         let bpm = if self.bpm > 0.0 { self.bpm } else { 120.0 };
-        let beats = self.rec.count_in_bars as u64 * self.metronome.beats_per_bar.max(1) as u64;
+        let (bpb, qpb) = self.console.count_in_meter(self.current_tick(), self.metronome.beats_per_bar);
+        let beats = self.rec.count_in_bars as u64 * bpb as u64;
         if beats == 0 {
             self.begin_take();
             return;
         }
-        self.rec.beat_len = ((60.0 / bpm) * self.sr as f64).round().max(1.0) as u64;
+        self.rec.beat_len = ((60.0 / bpm) * qpb * self.sr as f64).round().max(1.0) as u64;
         self.rec.count_left = beats * self.rec.beat_len;
         self.rec.beat_pos = 0;
         self.rec.beat_i = 0;
@@ -597,7 +598,7 @@ impl Session {
             return;
         }
         if self.rec.beat_pos == 0 {
-            let bpb = self.metronome.beats_per_bar.max(1);
+            let bpb = self.console.count_in_meter(self.current_tick(), self.metronome.beats_per_bar).0;
             self.metronome.trigger(self.rec.beat_i % bpb == 0, self.sr);
             self.rec.beat_i += 1;
         }

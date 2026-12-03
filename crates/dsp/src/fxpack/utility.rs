@@ -18,7 +18,7 @@ const MAX_SHIFT_SAMPLES: f32 = 10_000.0;
 const XFADE: usize = 256;
 
 /// delay ms, delay samples.
-pub static SHIFT_PARAMS: [P; 2] = [P::new(0.0, MAX_SHIFT_MS, 0.0, LIN), P::new(0.0, MAX_SHIFT_SAMPLES, 0.0, LIN)];
+pub const SHIFT_PARAMS: [P; 2] = [P::new(0.0, MAX_SHIFT_MS, 0.0, LIN), P::new(0.0, MAX_SHIFT_SAMPLES, 0.0, LIN)];
 
 /// Delays the signal by `delay ms + delay samples`; changes crossfade between taps.
 pub struct TimeShift {
@@ -80,9 +80,9 @@ impl TimeShift {
 }
 
 /// gain dB (-96 = off).
-pub static GAIN_PARAMS: [P; 1] = [P::new(OFF_DB, 24.0, 0.0, LIN)];
+pub const GAIN_PARAMS: [P; 1] = [P::new(OFF_DB, 24.0, 0.0, LIN)];
 /// trim dB (-96 = off), phase invert.
-pub static TRIM_PARAMS: [P; 2] = [P::new(OFF_DB, 12.0, 0.0, LIN), P::new(0.0, 1.0, 0.0, TOG)];
+pub const TRIM_PARAMS: [P; 2] = [P::new(OFF_DB, 12.0, 0.0, LIN), P::new(0.0, 1.0, 0.0, TOG)];
 
 /// Smoothed gain: Gain (20 ms) and Trim with a click-free polarity switch (10 ms).
 pub struct GainFx {
@@ -125,7 +125,7 @@ impl GainFx {
 }
 
 /// cutoff Hz.
-pub static DC_PARAMS: [P; 1] = [P::new(1.0, 40.0, 5.0, LOG)];
+pub const DC_PARAMS: [P; 1] = [P::new(1.0, 40.0, 5.0, LOG)];
 
 /// One-pole DC-blocking high-pass.
 pub struct DcRemoval {
@@ -158,7 +158,7 @@ impl DcRemoval {
 }
 
 /// waveform (sine, square, saw, triangle, white noise, pink noise), frequency Hz, level dB.
-pub static GEN_PARAMS: [P; 3] = [P::new(0.0, 5.0, 0.0, CHO), P::new(20.0, 20000.0, 1000.0, LOG), P::new(OFF_DB, 0.0, -20.0, LIN)];
+pub const GEN_PARAMS: [P; 3] = [P::new(0.0, 5.0, 0.0, CHO), P::new(20.0, 20000.0, 1000.0, LOG), P::new(OFF_DB, 0.0, -20.0, LIN)];
 
 /// Test-tone and noise generator; replaces its input.
 pub struct SignalGenerator {
@@ -209,7 +209,7 @@ impl SignalGenerator {
 const WINDOW_MS: f32 = 50.0;
 
 /// semitones, fine cents, mix %.
-pub static PITCH_PARAMS: [P; 3] = [P::new(-24.0, 24.0, 0.0, LIN), P::new(-100.0, 100.0, 0.0, LIN), P::new(0.0, 100.0, 100.0, LIN)];
+pub const PITCH_PARAMS: [P; 3] = [P::new(-24.0, 24.0, 0.0, LIN), P::new(-100.0, 100.0, 0.0, LIN), P::new(0.0, 100.0, 100.0, LIN)];
 
 /// Two crossfaded read taps sweeping through a short delay; latency is half the window.
 pub struct PitchShifter {
