@@ -1,5 +1,8 @@
 //! Multi-track session: transport in ticks, tracks with clip lanes, sampler, strips, metronome and preview.
 
+pub mod automation;
+#[cfg(test)]
+mod automation_tests;
 pub mod clips;
 pub mod edit;
 pub mod fxchain;
@@ -385,6 +388,8 @@ pub struct Session {
     /// Tempo analyses of pool samples, and the one in progress.
     pub analyses: Vec<(i32, warp_analysis::Analysis)>,
     analyzer: Option<Box<warp_analysis::Analyzer>>,
+    /// Arrangement automation lanes.
+    pub auto: automation::Automation,
 }
 
 impl Session {
@@ -440,6 +445,7 @@ impl Session {
             rec: input::Recorder::new(),
             analyses: Vec::new(),
             analyzer: None,
+            auto: automation::Automation::new(),
         }
     }
 
@@ -1232,7 +1238,7 @@ impl Session {
     #[inline]
     pub fn render(&mut self, bpm: f32) -> SessionOut {
         self.n_events = 0;
-        let bpm = (bpm as f64).clamp(20.0, 999.0);
+        let bpm = (self.auto.tempo.map_or(bpm as f64, |t| t)).clamp(20.0, 999.0);
         let sr = self.sr;
         if bpm != self.bpm {
             if self.bpm > 0.0 && self.playing {
@@ -1246,6 +1252,10 @@ impl Session {
         if self.rec.state == input::REC_COUNT_IN {
             self.tick_count_in();
         }
+        if self.rec.state != input::REC_OFF || self.rec.step_on {
+            self.rec_tick();
+        }
+        self.auto_tick();
         if self.n_input > 0 {
             self.process_input();
         }
