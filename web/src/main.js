@@ -405,6 +405,7 @@ function bootstrapBassSynthApp() {
     });
     if (synthUi) {
       synthUi.navEl.querySelectorAll('[data-tab]').forEach((b) => {
+        b.dataset.group = groupOfTab(b.dataset.tab).id;
         b.classList.toggle('is-off-group', !g.tabs.includes(b.dataset.tab));
       });
     }

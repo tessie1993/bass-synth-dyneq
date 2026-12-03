@@ -204,3 +204,7 @@ export function openSheet({ title = '', content, onClose } = {}) {
   closeBtn.focus();
   return handle;
 }
+
+export function closeActiveSheet() {
+  if (activeSheet) activeSheet.close();
+}

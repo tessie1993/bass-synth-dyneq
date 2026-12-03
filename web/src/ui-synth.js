@@ -298,15 +298,17 @@ export function mountSynthUi(container, engine) {
   function viewBand() {
     let top = 0;
     let bottom = window.innerHeight;
-    const nav = document.querySelector('.app-nav');
-    if (nav) {
-      const r = nav.getBoundingClientRect();
-      if (r.height && r.bottom > 0 && r.bottom < bottom / 2) top = r.bottom;
+    const navs = document.querySelectorAll('.app-nav, .app-nav .synth-subtabs');
+    for (let i = 0; i < navs.length; i++) {
+      const r = navs[i].getBoundingClientRect();
+      if (r.height && r.bottom > top && r.top < bottom / 4 && r.bottom < bottom / 2) top = r.bottom;
     }
-    const docks = document.querySelectorAll('.kb-keys-outer, .kb-play-area, .keyboard-dock');
+    const docks = document.querySelectorAll('.keyboard-dock, .nav-groups');
     for (let i = 0; i < docks.length; i++) {
+      const cs = getComputedStyle(docks[i]);
+      if (cs.display === 'none' || (cs.position !== 'fixed' && cs.position !== 'sticky')) continue;
       const r = docks[i].getBoundingClientRect();
-      if (r.height && r.top > bottom / 2 && r.top < bottom && r.bottom >= window.innerHeight - 2) bottom = r.top;
+      if (r.height && r.top > bottom / 2 && r.top < bottom) bottom = r.top;
     }
     return { top, bottom };
   }
@@ -382,8 +384,9 @@ export function mountSynthUi(container, engine) {
     const band = viewBand();
     const zone = 56;
     let v = 0;
-    if (d.y >= band.top && d.y < band.top + zone) v = -Math.ceil((band.top + zone - d.y) / 4);
-    else if (d.y > band.bottom - zone) v = Math.ceil((d.y - band.bottom + zone) / 4);
+    if (navTabAt(d.x, d.y)) v = 0;
+    else if (d.y >= band.top && d.y < band.top + zone) v = -Math.ceil((band.top + zone - d.y) / 4);
+    else if (d.y > band.bottom - zone && d.y < band.bottom + 40) v = Math.ceil((d.y - band.bottom + zone) / 4);
     if (v) {
       const sc = scrollerAt(d.x, (band.top + band.bottom) / 2);
       sc.scrollTop += Math.max(-16, Math.min(16, v));

@@ -3,7 +3,7 @@
 
 import { PARAM_ID, createKnob } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
-import { openSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
+import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
 export function mountKeyboardBar(container, engine) {
   if (!container) throw new Error('mountKeyboardBar requires a container element');
@@ -77,6 +77,7 @@ export function mountKeyboardBar(container, engine) {
   const openSeq = (mode) => {
     const app = window.__BASS_SYNTH_APP__;
     if (!app || !app.synthUi) return;
+    closeActiveSheet();
     app.synthUi.setSubTab('seq');
     if (app.synthUi.seqUi) app.synthUi.seqUi.showMode(mode);
   };
