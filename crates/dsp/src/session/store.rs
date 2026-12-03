@@ -740,6 +740,8 @@ struct Doc {
     audio: Vec<Option<AudioClip>>,
     /// Warp settings of SAMPLER tracks and DRUM KIT pad layers.
     warp: Vec<WarpDoc>,
+    /// MIDI effect chains by track.
+    mfx: Vec<(usize, Vec<super::midifx::DevDoc>)>,
 }
 
 /// Warp settings of an instrument target: SAMPLER (pad None) or a DRUM KIT pad layer with its
@@ -1018,6 +1020,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     }
     get_ext(&mut r, &mut midi, &mut audio);
     let warp = get_warp(&mut r, &mut audio).unwrap_or_default();
+    let mfx = super::midifx::read_section(r.b, &mut r.i).unwrap_or_default();
     for t in &tracks {
         for p in &t.placements {
             let ok = match p.clip {
@@ -1029,7 +1032,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             }
         }
     }
-    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp }, refs))
+    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp, mfx }, refs))
 }
 
 /// One undo step: the document before an edit and the synth patches it held.
@@ -1147,6 +1150,7 @@ impl Session {
         }
         put_ext(&mut w, &self.midi_clips, &self.audio_clips);
         put_warp(&mut w, self);
+        super::midifx::write_section(&mut w.0, &self.tracks);
         w.0
     }
 
@@ -1175,6 +1179,7 @@ impl Session {
 
     fn apply(&mut self, mut d: Doc, patches: Vec<Option<Arc<str>>>) {
         let warp = std::mem::take(&mut d.warp);
+        let mfx = std::mem::take(&mut d.mfx);
         let sr = self.sr;
         self.next_pid = self.next_pid.max(d.next_pid);
         self.loop_on = d.loop_on && d.loop_end > d.loop_start;
@@ -1282,6 +1287,7 @@ impl Session {
             b.fx.assign(&chain);
         }
         self.apply_warp(warp);
+        super::midifx::apply_docs(&mut self.tracks, &mfx);
         self.jump = true;
     }
 
