@@ -224,12 +224,13 @@ impl MidiClip {
         self.keep_ids(old);
     }
 
-    /// Notes equal to an old note (start, length, pitch) take its id and release velocity; the rest get new ids.
+    /// Notes equal to an old note (start, length, pitch) take its id, release velocity and deviation; the rest get new ids.
     fn keep_ids(&mut self, old: Vec<Note>) {
         for n in &mut self.notes {
             if let Some(o) = old.iter().find(|o| o.start == n.start && o.len == n.len && o.pitch == n.pitch) {
                 n.id = o.id;
                 n.rel = o.rel;
+                n.dev = o.dev;
             }
         }
         self.sort_notes();
