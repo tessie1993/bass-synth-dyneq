@@ -3261,3 +3261,46 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .hdr-plist-item.is-current { background: #17362e; border-color: #3ecfa0; }
 .hdr-bpm-desk { font-family: var(--font-mono); min-width: 52px; }
 /* END HEADER */
+/* BEGIN PRESET IMPORT */
+.rpi-report { display: flex; flex-direction: column; gap: 6px; }
+.rpi-row { background: #1f252c; border: 1px solid var(--border-bevel); border-radius: 5px; padding: 0 10px; }
+.rpi-row.is-error { border-color: #d0564b; }
+.rpi-row > summary { min-height: 44px; display: flex; flex-direction: column; justify-content: center; cursor: pointer; list-style: none; }
+.rpi-name { font-size: 14px; color: var(--text-primary); overflow-wrap: anywhere; }
+.rpi-stat { font-size: 12px; color: #8fa3b3; }
+.rpi-row.is-error .rpi-stat { color: #ff8a80; }
+.rpi-head { margin-top: 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #2ba6e1; }
+.rpi-row ul { margin: 2px 0 8px; padding-left: 16px; font-size: 12px; color: #c4ced6; }
+/* END PRESET IMPORT */
+
+/* BEGIN LFOSHAPES */
+.lfo2-browser { display: flex; flex-direction: column; }
+.lfo2-browse-tools { display: flex; gap: 4px; align-items: stretch; margin-bottom: 6px; }
+.lfo2-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--border-bevel);
+  border-radius: 4px;
+  background: #181d22;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.lfo2-browse-tools .s2-toggle { min-height: 44px; padding: 0 10px; }
+.lfo2-cats { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+.lfo2-cat { flex: 0 0 auto; min-height: 44px; padding: 0 12px; white-space: nowrap; }
+.lfo2-browse-list { min-height: 0; }
+.lfo2-browser .lfo2-shape { min-height: 56px; }
+@media (max-width: 700px) {
+  .s2-overlay:has(> .lfo2-browser) { align-items: flex-end; padding: 0; }
+  .s2-overlay-box.lfo2-browser {
+    width: 100%;
+    max-height: 82vh;
+    border-radius: 12px 12px 0 0;
+    border-bottom: 0;
+  }
+  .lfo2-browser .lfo2-shape-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .s2-lfo-panel .lfo2-step { min-width: 44px; min-height: 44px; }
+}
+/* END LFOSHAPES */

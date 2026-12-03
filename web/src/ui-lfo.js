@@ -2,7 +2,6 @@
 // TYPE / MODE / RATE controls for LFO 1-10.
 
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoSourceId } from './params.js';
-import { LFO_SHAPE_FOLDERS } from './lfo-shapes.js';
 
 const LFOED_MAX_POINTS = 64;
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
@@ -781,17 +780,26 @@ export function mountLfoPanel(kit) {
     for (let i = 0; i < editors.length; i++) editors[i].draw();
   }
 
-  // --- shape presets ---
+  // --- shape presets: factory shapes come from the engine, user shapes from localStorage ---
+  const browse = { cat: 'All', query: '', withRate: false, last: new Array(NUM_LFOS).fill(-1) };
+
   function allShapes() {
     const out = [];
-    LFO_SHAPE_FOLDERS.forEach((f) => f.shapes.forEach((s) => out.push({ folder: f.folder, shape: s, user: false })));
-    _lfoedLoadUserShapes().forEach((s) => out.push({ folder: 'User', shape: s, user: true }));
+    const factory = typeof engine.getLfoFactoryShapes === 'function' ? engine.getLfoFactoryShapes() : [];
+    factory.forEach((f) => out.push({ folder: f.category, name: f.name, factory: f, user: false }));
+    _lfoedLoadUserShapes().forEach((s) => out.push({ folder: 'User', name: s.name, shape: s, user: true }));
     return out;
+  }
+
+  function entryPoints(e) {
+    return e.factory ? e.factory.points : lfoGraphNormalize(_lfoedPresetPoints(e.shape), false);
   }
 
   function currentShapeIndex(list) {
     const pts = getGraph(S.lfo).points;
-    return list.findIndex((e) => _lfoedSamePoints(lfoGraphNormalize(_lfoedPresetPoints(e.shape), false), pts));
+    const last = browse.last[S.lfo];
+    if (last >= 0 && last < list.length && _lfoedSamePoints(entryPoints(list[last]), pts)) return last;
+    return list.findIndex((e) => _lfoedSamePoints(entryPoints(e), pts));
   }
 
   function loadShape(shape) {
@@ -806,11 +814,33 @@ export function mountLfoPanel(kit) {
     });
   }
 
+  function loadEntry(e, idx) {
+    browse.last[S.lfo] = idx;
+    if (!e.factory) {
+      loadShape(e.shape);
+      return;
+    }
+    engine.pushUndo();
+    S.sel = -1;
+    graphCache[S.lfo] = null;
+    engine.loadLfoFactoryShape(S.lfo, e.factory.index, browse.withRate);
+    graphCache[S.lfo] = null;
+    syncShared();
+    drawAll();
+  }
+
+  function loadDefaultShape() {
+    const list = allShapes();
+    if (list.length && list[0].factory) loadEntry(list[0], 0);
+    else loadShape({ pts: [[0, 0, 0], [0.5, 1, 0], [1, 0, 0]] });
+  }
+
   function stepShape(dir) {
     const list = allShapes();
+    if (!list.length) return;
     const cur = currentShapeIndex(list);
     const next = cur < 0 ? (dir > 0 ? 0 : list.length - 1) : (cur + dir + list.length) % list.length;
-    loadShape(list[next].shape);
+    loadEntry(list[next], next);
   }
 
   function saveUserShape() {
@@ -860,71 +890,143 @@ export function mountLfoPanel(kit) {
     const { box, close: closeOverlay } = openOverlay(`LFO ${S.lfo + 1} SHAPE`, 'lfo2-browser');
     const list = allShapes();
     const cur = currentShapeIndex(list);
+    const tools = document.createElement('div');
+    tools.className = 'lfo2-browse-tools';
+    const search = document.createElement('input');
+    search.type = 'search';
+    search.className = 'lfo2-search';
+    search.placeholder = 'Search shapes';
+    search.setAttribute('aria-label', 'Search shapes');
+    browse.query = '';
+    const rate = document.createElement('button');
+    rate.type = 'button';
+    rate.className = 's2-toggle lfo2-rate-toggle';
+    rate.textContent = 'SET RATE';
+    rate.title = 'Also set the suggested synced rate when loading a factory shape';
+    const syncRate = () => {
+      rate.classList.toggle('is-active', browse.withRate);
+      rate.setAttribute('aria-pressed', browse.withRate ? 'true' : 'false');
+    };
+    rate.addEventListener('click', () => {
+      browse.withRate = !browse.withRate;
+      syncRate();
+    });
+    syncRate();
     const save = document.createElement('button');
     save.type = 'button';
     save.className = 's2-toggle lfo2-save-shape';
-    save.textContent = 'SAVE CURRENT SHAPE…';
+    save.textContent = 'SAVE SHAPE';
     save.addEventListener('click', () => {
       if (saveUserShape()) {
         closeOverlay();
         openShapeBrowser();
+        syncShared();
       }
     });
-    box.appendChild(save);
-    const folders = LFO_SHAPE_FOLDERS.map((f) => f.folder).concat(['User']);
-    folders.forEach((folder) => {
-      const items = list.map((e, idx) => ({ e, idx })).filter((it) => it.e.folder === folder);
-      const sec = document.createElement('div');
-      sec.className = 'lfo2-folder';
-      const name = document.createElement('div');
-      name.className = 'lfo2-folder-name';
-      name.textContent = folder;
-      sec.appendChild(name);
-      const grid = document.createElement('div');
-      grid.className = 'lfo2-shape-grid';
-      if (!items.length) {
+    tools.append(search, rate, save);
+    box.appendChild(tools);
+
+    const folders = [];
+    list.forEach((e) => {
+      if (!folders.includes(e.folder)) folders.push(e.folder);
+    });
+    if (!folders.includes('User')) folders.push('User');
+    if (browse.cat !== 'All' && !folders.includes(browse.cat)) browse.cat = 'All';
+    const chips = document.createElement('div');
+    chips.className = 'lfo2-cats';
+    const chipBtns = ['All'].concat(folders).map((f) => {
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 's2-toggle lfo2-cat';
+      c.textContent = f;
+      c.dataset.cat = f;
+      c.addEventListener('click', () => {
+        browse.cat = f;
+        render();
+      });
+      chips.appendChild(c);
+      return c;
+    });
+    box.appendChild(chips);
+    const body = document.createElement('div');
+    body.className = 'lfo2-browse-list';
+    box.appendChild(body);
+
+    function shapeButton(e, idx) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lfo2-shape' + (idx === cur ? ' is-active' : '');
+      b.dataset.shape = e.name;
+      b.dataset.index = String(idx);
+      b.innerHTML = _lfoedThumb(entryPoints(e));
+      const label = document.createElement('span');
+      label.textContent = e.name;
+      b.appendChild(label);
+      b.addEventListener('click', () => {
+        loadEntry(e, idx);
+        closeOverlay();
+      });
+      if (!e.user) return b;
+      const wrap = document.createElement('div');
+      wrap.className = 'lfo2-user-shape';
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 's2-toggle lfo2-del-shape';
+      del.textContent = '×';
+      del.title = `Delete ${e.name}`;
+      del.setAttribute('aria-label', `Delete ${e.name}`);
+      del.addEventListener('click', () => {
+        _lfoedStoreUserShapes(_lfoedLoadUserShapes().filter((s) => s.name !== e.name));
+        closeOverlay();
+        openShapeBrowser();
+        syncShared();
+      });
+      wrap.append(b, del);
+      return wrap;
+    }
+
+    function render() {
+      chipBtns.forEach((c) => c.classList.toggle('is-active', c.dataset.cat === browse.cat));
+      const q = browse.query.trim().toLowerCase();
+      body.textContent = '';
+      folders.forEach((folder) => {
+        if (!q && browse.cat !== 'All' && browse.cat !== folder) return;
+        const items = list
+          .map((e, idx) => ({ e, idx }))
+          .filter((it) => it.e.folder === folder && (!q || (it.e.name + ' ' + folder).toLowerCase().includes(q)));
+        if (!items.length && (q || folder !== 'User')) return;
+        const sec = document.createElement('div');
+        sec.className = 'lfo2-folder';
+        const name = document.createElement('div');
+        name.className = 'lfo2-folder-name';
+        name.textContent = `${folder} (${items.length})`;
+        sec.appendChild(name);
+        const grid = document.createElement('div');
+        grid.className = 'lfo2-shape-grid';
+        if (!items.length) {
+          const none = document.createElement('div');
+          none.className = 'lfo2-empty';
+          none.textContent = 'No saved shapes yet';
+          grid.appendChild(none);
+        }
+        items.forEach(({ e, idx }) => grid.appendChild(shapeButton(e, idx)));
+        sec.appendChild(grid);
+        body.appendChild(sec);
+      });
+      if (!body.childNodes.length) {
         const none = document.createElement('div');
         none.className = 'lfo2-empty';
-        none.textContent = 'No saved shapes yet';
-        grid.appendChild(none);
+        none.textContent = 'No shapes match';
+        body.appendChild(none);
       }
-      items.forEach(({ e, idx }) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'lfo2-shape' + (idx === cur ? ' is-active' : '');
-        b.dataset.shape = e.shape.name;
-        b.innerHTML = _lfoedThumb(lfoGraphNormalize(_lfoedPresetPoints(e.shape), false));
-        const label = document.createElement('span');
-        label.textContent = e.shape.name;
-        b.appendChild(label);
-        b.addEventListener('click', () => {
-          loadShape(e.shape);
-          closeOverlay();
-        });
-        if (e.user) {
-          const wrap = document.createElement('div');
-          wrap.className = 'lfo2-user-shape';
-          const del = document.createElement('button');
-          del.type = 'button';
-          del.className = 's2-toggle lfo2-del-shape';
-          del.textContent = '×';
-          del.title = `Delete ${e.shape.name}`;
-          del.setAttribute('aria-label', `Delete ${e.shape.name}`);
-          del.addEventListener('click', () => {
-            _lfoedStoreUserShapes(_lfoedLoadUserShapes().filter((s) => s.name !== e.shape.name));
-            closeOverlay();
-            openShapeBrowser();
-            syncShared();
-          });
-          wrap.append(b, del);
-          grid.appendChild(wrap);
-        } else {
-          grid.appendChild(b);
-        }
-      });
-      sec.appendChild(grid);
-      box.appendChild(sec);
+    }
+    search.addEventListener('input', () => {
+      browse.query = search.value;
+      render();
     });
+    render();
+    const active = body.querySelector('.lfo2-shape.is-active');
+    if (active && active.scrollIntoView) active.scrollIntoView({ block: 'center' });
   }
 
   function openShapeMenu() {
@@ -978,7 +1080,7 @@ export function mountLfoPanel(kit) {
       engine.setParam(lfoParam(S.lfo, 7), g.points[S.sel].x, true);
       drawAll();
     }, !anySel);
-    item('Reset to Default', () => loadShape(LFO_SHAPE_FOLDERS[0].shapes[0]));
+    item('Reset to Default', loadDefaultShape);
   }
 
   // --- tool column + bottom bar (built once for the pane, once for the large editor) ---
@@ -1114,7 +1216,7 @@ export function mountLfoPanel(kit) {
       const g = getGraph(S.lfo);
       const list = allShapes();
       const idx = currentShapeIndex(list);
-      shapeBtn.textContent = idx >= 0 ? list[idx].shape.name : 'Custom';
+      shapeBtn.textContent = idx >= 0 ? list[idx].name : 'Custom';
       dir.value = String(Math.round(engine.getParam(lfoAuxParam(S.lfo, 0))));
       gx.value = String(g.gridX);
       gy.value = String(g.gridY);
