@@ -186,7 +186,7 @@ pub(super) fn legacy_doc(keyed_mode: bool, pads: &[Pad; NUM_PADS], k: &Keyed, cl
     w.b(false);
     w.f32(1.0);
     w.u32(4);
-    for ti in 0..MAX_TRACKS {
+    for ti in 0..OLD_TRACKS {
         w.b(ti < 2);
         if ti >= 2 {
             continue;
