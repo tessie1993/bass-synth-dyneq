@@ -2,6 +2,9 @@
 
 pub mod clips;
 pub mod fxchain;
+pub mod inst_sampler;
+#[cfg(test)]
+mod inst_sampler_tests;
 pub mod pool;
 pub mod sampler;
 pub mod store;
