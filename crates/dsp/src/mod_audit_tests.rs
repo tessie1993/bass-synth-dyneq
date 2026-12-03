@@ -960,7 +960,7 @@ fn block_render(block: usize, setup: &dyn Fn(&mut BassSynthEngine)) -> Vec<f32> 
 
 #[test]
 fn modulation_is_independent_of_the_block_size() {
-    let setups: [(&str, &dyn Fn(&mut BassSynthEngine)); 3] = [
+    let setups: [(&str, &dyn Fn(&mut BassSynthEngine)); 4] = [
         ("fx param", &|e| {
             hz_lfo(e, 0, 0.0, 3.7);
             for (id, v) in [(283, 1.0), (286, 0.6), (285, 0.5)] {
@@ -982,6 +982,15 @@ fn modulation_is_independent_of_the_block_size() {
                 e.set_param(id, v);
             }
             slot_raw(e, 0, 4.0, 182.0, 0.5, false);
+        }),
+        ("dynamic eq", &|e| {
+            hz_lfo(e, 0, 7.0, 4.3);
+            for (id, v) in [(400, 1.0), (560, 1.0), (562, 300.0), (563, 9.0), (567, 1.0), (568, -12.0), (569, -40.0), (590, 0.0), (593, 12.0), (283, 1.0), (286, 0.4)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 564.0, 0.5, true);
+            slot_raw(e, 1, 4.0, 590.0, 1.0, false);
+            slot_raw(e, 2, 38.0, 284.0, 0.5, false);
         }),
     ];
     for (name, setup) in setups {

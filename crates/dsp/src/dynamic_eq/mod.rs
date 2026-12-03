@@ -318,7 +318,28 @@ pub struct MAutoDynamicEq {
     pub meter_out_l: f32,
     pub meter_out_r: f32,
     pub total_gr_db: f32,
+    /// Bands whose params the synth matrix drives: their filters are redesigned every sample.
+    pub mod_band_mask: u8,
+    /// Edge HP/LP or auto-listen driven by the matrix: redesigned every sample.
+    pub mod_edges: bool,
+    /// Bands whose on switch the matrix drives: they fade in and out instead of switching.
+    pub mod_on_mask: u8,
+    /// Compute `mod_src` every sample.
+    pub mod_src_used: bool,
+    /// Matrix sources, 0..1: band gain reduction (7), band detector level (7), input level.
+    pub mod_src: [f32; EQ_MOD_SOURCES],
+    on_fade: [f32; NUM_EQ_BANDS],
+    eqm_freq_override: [Option<f32>; NUM_EQ_BANDS],
+    eqm_freq_st: [f32; NUM_EQ_BANDS],
+    eqm_gain_db: [f32; NUM_EQ_BANDS],
+    eqm_dyn_db: [f32; NUM_EQ_BANDS],
+    eqm_q_mul: [f32; NUM_EQ_BANDS],
 }
+
+const EQ_ON_FADE_S: f32 = 0.005;
+pub const EQ_MOD_SOURCES: usize = 2 * NUM_EQ_BANDS + 1;
+/// Detector level source: -60 dB maps to 0, 0 dB to 1.
+pub const EQ_SRC_FLOOR_DB: f32 = -60.0;
 
 impl MAutoDynamicEq {
     pub fn new(sample_rate: f32) -> Self {
@@ -352,6 +373,17 @@ impl MAutoDynamicEq {
             meter_out_l: 0.0,
             meter_out_r: 0.0,
             total_gr_db: 0.0,
+            mod_band_mask: 0,
+            mod_edges: false,
+            mod_on_mask: 0,
+            mod_src_used: false,
+            mod_src: [0.0; EQ_MOD_SOURCES],
+            on_fade: [1.0; NUM_EQ_BANDS],
+            eqm_freq_override: [None; NUM_EQ_BANDS],
+            eqm_freq_st: [0.0; NUM_EQ_BANDS],
+            eqm_gain_db: [0.0; NUM_EQ_BANDS],
+            eqm_dyn_db: [0.0; NUM_EQ_BANDS],
+            eqm_q_mul: [1.0; NUM_EQ_BANDS],
         };
         eq.recompute_all_filters(55.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
         eq.update_curve_telemetry();
@@ -522,8 +554,21 @@ impl MAutoDynamicEq {
             }
         }
 
-        // Edge HP / LP filters (red vertical lines)
-        let global_shift_ratio = semitones_to_ratio(self.params.shift_st + synth_shift_mod_st);
+        self.eqm_freq_override = mod_freq_override;
+        self.eqm_freq_st = mod_freq_st;
+        self.eqm_gain_db = mod_gain_db;
+        self.eqm_dyn_db = mod_dyn_db;
+        self.eqm_q_mul = mod_q_mul;
+        self.recompute_edges();
+        let mut total_gr = 0.0_f32;
+        for i in 0..NUM_EQ_BANDS {
+            total_gr += self.recompute_band(i, synth_shift_mod_st, synth_band_freq_st, synth_band_gain_db, synth_band_dyn_db);
+        }
+        self.total_gr_db = total_gr.clamp(-36.0, 36.0);
+    }
+
+    fn recompute_edges(&mut self) {
+        let sr = self.sample_rate;
         self.hp_cascade = if self.params.hp_enabled {
             design_edge_filter(true, self.params.hp_freq_hz, self.params.hp_slope_db, sr)
         } else {
@@ -545,23 +590,37 @@ impl MAutoDynamicEq {
                 sr,
             );
         }
+    }
 
-        // Per-band cascades
+    /// Redesigns band `i` from the params, the EQ's own modulators and the synth matrix; returns its dynamic gain.
+    fn recompute_band(
+        &mut self,
+        i: usize,
+        synth_shift_mod_st: f32,
+        synth_band_freq_st: &[f32; NUM_EQ_BANDS],
+        synth_band_gain_db: &[f32; NUM_EQ_BANDS],
+        synth_band_dyn_db: &[f32; NUM_EQ_BANDS],
+    ) -> f32 {
+        let sr = self.sample_rate;
+        let global_shift_ratio = semitones_to_ratio(self.params.shift_st + synth_shift_mod_st);
+        let (mod_freq_override, mod_freq_st, mod_gain_db, mod_dyn_db, mod_q_mul) =
+            (&self.eqm_freq_override, &self.eqm_freq_st, &self.eqm_gain_db, &self.eqm_dyn_db, &self.eqm_q_mul);
         let nl = self.params.nonlinear_gain;
         let dw = self.params.dry_wet.clamp(0.0, 1.0);
-        let mut total_gr = 0.0_f32;
-
-        for i in 0..NUM_EQ_BANDS {
+        if self.mod_on_mask & (1 << i) == 0 {
+            self.on_fade[i] = if self.params.bands[i].enabled { 1.0 } else { 0.0 };
+        }
+        {
             let bp = self.params.bands[i];
             let rt = &mut self.bands[i];
-            if !bp.enabled {
+            if !bp.enabled && self.on_fade[i] <= 0.0 {
                 rt.static_cascade.stages = 0;
                 rt.live_cascade_l.stages = 0;
                 rt.live_cascade_r.stages = 0;
                 self.band_dyn_gain_db[i] = 0.0;
                 self.band_eff_freq_hz[i] = bp.freq_hz;
                 self.band_det_level_db[i] = -96.0;
-                continue;
+                return 0.0;
             }
 
             let base_f = mod_freq_override[i].unwrap_or(bp.freq_hz);
@@ -611,9 +670,8 @@ impl MAutoDynamicEq {
             self.band_dyn_gain_db[i] = avg_dyn;
             self.band_eff_freq_hz[i] = eff_f;
             self.band_det_level_db[i] = rt.detector.current_level_db;
-            total_gr += avg_dyn;
+            avg_dyn
         }
-        self.total_gr_db = total_gr.clamp(-36.0, 36.0);
     }
 
     /// Process a stereo sample through the full MAutoDynamicEq signal chain.
@@ -632,6 +690,9 @@ impl MAutoDynamicEq {
         let sr = self.sample_rate;
 
         if !self.params.enabled || self.params.dry_wet <= 1e-4 {
+            if self.mod_src_used {
+                self.mod_src = [0.0; EQ_MOD_SOURCES];
+            }
             self.analyzer.push_sample(0.5 * (in_l + in_r));
             self.update_meters(in_l, in_r, in_l, in_r);
             return (in_l, in_r);
@@ -646,8 +707,29 @@ impl MAutoDynamicEq {
                 synth_band_gain_db,
                 synth_band_dyn_db,
             );
+        } else if self.mod_band_mask != 0 || self.mod_edges {
+            if self.mod_edges {
+                self.recompute_edges();
+            }
+            if self.mod_band_mask != 0 {
+                for i in 0..NUM_EQ_BANDS {
+                    if self.mod_band_mask & (1 << i) != 0 {
+                        self.recompute_band(i, synth_shift_mod_st, synth_band_freq_st, synth_band_gain_db, synth_band_dyn_db);
+                    }
+                }
+                self.total_gr_db = self.band_dyn_gain_db.iter().sum::<f32>().clamp(-36.0, 36.0);
+            }
         }
         self.ctrl_counter = (self.ctrl_counter + 1) & 15;
+        if self.mod_on_mask != 0 {
+            let step = 1.0 / (EQ_ON_FADE_S * sr);
+            for i in 0..NUM_EQ_BANDS {
+                if self.mod_on_mask & (1 << i) != 0 {
+                    let f = &mut self.on_fade[i];
+                    *f = if self.params.bands[i].enabled { (*f + step).min(1.0) } else { (*f - step).max(0.0) };
+                }
+            }
+        }
 
         // Input gain (affects dynamics detectors just like MAutoDynamicEq!)
         let in_g = db_to_lin(self.params.input_gain_db);
@@ -695,9 +777,11 @@ impl MAutoDynamicEq {
         let dyn_smooth_c = ms_to_coeff(1.8, sr);
         for i in 0..NUM_EQ_BANDS {
             let bp = &self.params.bands[i];
-            if !bp.enabled {
+            let fade = self.on_fade[i];
+            if !bp.enabled && fade <= 0.0 {
                 continue;
             }
+            let (pre_a, pre_b) = (ch_a, ch_b);
             let rt = &mut self.bands[i];
 
             // Select detector source: Pre-EQ Input or the serial chain
@@ -740,6 +824,29 @@ impl MAutoDynamicEq {
                 ch_a = ha;
                 ch_b = hb;
             }
+            if fade < 1.0 {
+                ch_a = pre_a + (ch_a - pre_a) * fade;
+                ch_b = pre_b + (ch_b - pre_b) * fade;
+            }
+        }
+        if self.mod_src_used {
+            for i in 0..NUM_EQ_BANDS {
+                let rt = &self.bands[i];
+                let on = self.params.bands[i].enabled || self.on_fade[i] > 0.0;
+                let range = rt.effective_dyn.dynamic_gain_db.abs();
+                self.mod_src[i] = if on && range > 1e-3 {
+                    (0.5 * (rt.smoothed_dyn_l + rt.smoothed_dyn_r)).abs().min(range) / range
+                } else {
+                    0.0
+                };
+                self.mod_src[NUM_EQ_BANDS + i] = if on && rt.effective_dyn.enabled {
+                    ((rt.detector.current_level_db - EQ_SRC_FLOOR_DB) / -EQ_SRC_FLOOR_DB).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+            let lvl = crate::math::lin_to_db(self.mod_follower);
+            self.mod_src[2 * NUM_EQ_BANDS] = ((lvl - EQ_SRC_FLOOR_DB) / -EQ_SRC_FLOOR_DB).clamp(0.0, 1.0);
         }
 
         // Decode back from Mid/Side to L/R
@@ -892,5 +999,127 @@ fn soft_safety_limit(x: f32) -> f32 {
         let sign = x.signum();
         let excess = x.abs() - 0.92;
         sign * (0.92 + 0.075 * (excess / 0.075).tanh())
+    }
+}
+
+/// How the synth matrix drives an EQ param that it reaches through `DynamicEqParams`
+/// (shift, band frequency, gain and dynamic range have their own paths).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EqModSpec {
+    Lin(f32, f32),
+    Log(f32, f32),
+    Toggle,
+}
+
+pub fn eq_mod_spec(id: u32) -> Option<EqModSpec> {
+    use EqModSpec::*;
+    Some(match id {
+        401 | 405 | 406 | 408 => Lin(0.0, 1.0),
+        403 | 404 => Lin(-24.0, 24.0),
+        407 => Lin(0.0, 20.0),
+        413 => Log(16.0, 2000.0),
+        416 => Log(200.0, 20_000.0),
+        419 => Log(20.0, 20_000.0),
+        420 => Log(0.5, 16.0),
+        410 | 411 | 412 | 415 => Toggle,
+        500..=709 => match (id - 500) % 30 {
+            4 => Log(0.1, 16.0),
+            9 => Lin(-60.0, 0.0),
+            10 => Lin(-24.0, 24.0),
+            11 => Lin(0.0, 500.0),
+            12 => Lin(0.0, 2000.0),
+            13 | 17 => Lin(0.0, 1.0),
+            14 => Lin(0.0, 100.0),
+            15 => Lin(0.0, 200.0),
+            16 => Lin(0.0, 50.0),
+            23 => Log(20.0, 20_000.0),
+            24 => Log(0.2, 16.0),
+            25 => Lin(-1.0, 1.0),
+            27 => Lin(1.0, 24.0),
+            0 | 7 | 20 | 22 | 26 => Toggle,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+impl DynamicEqParams {
+    /// The continuous field behind EQ param `id` (see `eq_mod_spec`).
+    pub fn mod_field(&mut self, id: u32) -> Option<&mut f32> {
+        Some(match id {
+            401 => &mut self.dry_wet,
+            403 => &mut self.input_gain_db,
+            404 => &mut self.output_gain_db,
+            405 => &mut self.soft_saturation,
+            406 => &mut self.analog,
+            407 => &mut self.smoothness_pct,
+            408 => &mut self.nonlinear_gain,
+            413 => &mut self.hp_freq_hz,
+            416 => &mut self.lp_freq_hz,
+            419 => &mut self.auto_listen_freq_hz,
+            420 => &mut self.auto_listen_q,
+            500..=709 => {
+                let b = &mut self.bands[((id - 500) / 30) as usize];
+                match (id - 500) % 30 {
+                    4 => &mut b.q,
+                    9 => &mut b.dynamics.threshold_db,
+                    10 => &mut b.dynamics.level_gain_db,
+                    11 => &mut b.dynamics.attack_ms,
+                    12 => &mut b.dynamics.release_ms,
+                    13 => &mut b.dynamics.transient_mix,
+                    14 => &mut b.dynamics.rms_ms,
+                    15 => &mut b.dynamics.peak_hold_ms,
+                    16 => &mut b.dynamics.detector_delay_ms,
+                    17 => &mut b.dynamics.link_channels,
+                    23 => &mut b.dynamics.bp_freq_hz,
+                    24 => &mut b.dynamics.bp_q,
+                    25 => &mut b.harmonics.depth,
+                    27 => &mut b.harmonics.semitones,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The switch behind EQ param `id` (see `eq_mod_spec`).
+    pub fn mod_flag(&mut self, id: u32) -> Option<&mut bool> {
+        Some(match id {
+            410 => &mut self.agc_enabled,
+            411 => &mut self.safety_limiter,
+            412 => &mut self.hp_enabled,
+            415 => &mut self.lp_enabled,
+            500..=709 => {
+                let b = &mut self.bands[((id - 500) / 30) as usize];
+                match (id - 500) % 30 {
+                    0 => &mut b.enabled,
+                    7 => &mut b.dynamics.enabled,
+                    20 => &mut b.dynamics.input_tap,
+                    22 => &mut b.dynamics.bp_enabled,
+                    26 => &mut b.harmonics.linear,
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Offsets param `id` by `off` (1.0 = the whole knob); a switch flips with hysteresis around its middle.
+    pub fn apply_mod(&mut self, id: u32, off: f32) {
+        match eq_mod_spec(id) {
+            Some(EqModSpec::Lin(lo, hi)) => {
+                if let Some(v) = self.mod_field(id) {
+                    *v = (*v + off * (hi - lo)).clamp(lo, hi);
+                }
+            }
+            Some(EqModSpec::Log(lo, hi)) => {
+                if let Some(v) = self.mod_field(id) {
+                    let r = (hi / lo).ln();
+                    let t = ((v.max(lo) / lo).ln() / r + off).clamp(0.0, 1.0);
+                    *v = lo * (t * r).exp();
+                }
+            }
+            Some(EqModSpec::Toggle) | None => {}
+        }
     }
 }

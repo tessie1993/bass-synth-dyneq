@@ -992,9 +992,24 @@ pub enum ModSource {
     ReleaseVelocity = 33,
     Fixed = 34,
     ActiveVoices = 35,
+    EqGr1 = 36,
+    EqGr2 = 37,
+    EqGr3 = 38,
+    EqGr4 = 39,
+    EqGr5 = 40,
+    EqGr6 = 41,
+    EqGr7 = 42,
+    EqLevel1 = 43,
+    EqLevel2 = 44,
+    EqLevel3 = 45,
+    EqLevel4 = 46,
+    EqLevel5 = 47,
+    EqLevel6 = 48,
+    EqLevel7 = 49,
+    EqInput = 50,
 }
 
-pub const NUM_MOD_SOURCES: usize = 36;
+pub const NUM_MOD_SOURCES: usize = 51;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -1013,6 +1028,8 @@ pub enum SourceKind {
     ReleaseVelocity,
     Fixed,
     ActiveVoices,
+    /// Dynamic EQ: band gain reduction 0..6, band detector level 7..13, input level 14.
+    Eq(usize),
 }
 
 impl ModSource {
@@ -1035,6 +1052,7 @@ impl ModSource {
             n @ 31..=32 => SourceKind::NoteOnAlt(n as usize - 31),
             33 => SourceKind::ReleaseVelocity,
             34 => SourceKind::Fixed,
+            n @ 36..=50 => SourceKind::Eq(n as usize - 36),
             _ => SourceKind::ActiveVoices,
         }
     }
@@ -1078,6 +1096,21 @@ impl ModSource {
             33 => Self::ReleaseVelocity,
             34 => Self::Fixed,
             35 => Self::ActiveVoices,
+            36 => Self::EqGr1,
+            37 => Self::EqGr2,
+            38 => Self::EqGr3,
+            39 => Self::EqGr4,
+            40 => Self::EqGr5,
+            41 => Self::EqGr6,
+            42 => Self::EqGr7,
+            43 => Self::EqLevel1,
+            44 => Self::EqLevel2,
+            45 => Self::EqLevel3,
+            46 => Self::EqLevel4,
+            47 => Self::EqLevel5,
+            48 => Self::EqLevel6,
+            49 => Self::EqLevel7,
+            50 => Self::EqInput,
             _ => Self::None,
         }
     }
@@ -1146,7 +1179,8 @@ pub fn is_mod_dest(id: u32) -> bool {
         200..=229 | 290..=297 => id % 10 <= 6,
         270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
         402 => true,
-        500..=709 => matches!((id - 500) % 30, 2 | 3 | 8),
+        500..=709 => matches!((id - 500) % 30, 2 | 3 | 8) || crate::dynamic_eq::eq_mod_spec(id).is_some(),
+        400..=420 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
         _ => false,
     }
 }

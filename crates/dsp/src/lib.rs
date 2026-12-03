@@ -25,6 +25,8 @@ mod audit_engine_tests;
 mod fx_mod_tests;
 #[cfg(test)]
 mod mod_audit_tests;
+#[cfg(test)]
+mod eq_mod_tests;
 
 use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
@@ -32,6 +34,7 @@ use crate::dynamic_eq::filters::EqFilterType;
 use crate::dynamic_eq::{
     BandChannel, EqModMode, EqModTarget, MAutoDynamicEq, NUM_EQ_BANDS, NUM_EQ_MODS,
 };
+use crate::dynamic_eq::{eq_mod_spec, EqModSpec, EQ_MOD_SOURCES};
 use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
@@ -84,6 +87,7 @@ struct SourceCtx<'a> {
     note_alt: f32,
     release_velocity: f32,
     active_voices: f32,
+    eq: &'a [f32; EQ_MOD_SOURCES],
 }
 
 #[inline(always)]
@@ -115,6 +119,7 @@ fn source_value(src: ModSource, c: &SourceCtx, slot: usize) -> f32 {
         SourceKind::ReleaseVelocity => c.release_velocity,
         SourceKind::Fixed => 1.0,
         SourceKind::ActiveVoices => c.active_voices,
+        SourceKind::Eq(i) => c.eq[i],
     }
 }
 
@@ -345,6 +350,9 @@ pub struct BassSynthEngine {
     /// Modulated FX buttons and selectors: (param id, value applied, value wanted).
     fx_sw: [(u32, f32, f32); NUM_MOD_SLOTS],
     fx_sw_n: usize,
+    /// Matrix-driven dynamic EQ switches: (param id, state).
+    eq_sw: [(u32, bool); NUM_MOD_SLOTS],
+    eq_sw_n: usize,
     /// Free-running sample counter for work done every 16th sample, independent of block size.
     ctl_tick: u32,
     #[cfg(test)]
@@ -441,6 +449,8 @@ impl BassSynthEngine {
             fx_mod_hand: [0.0; NUM_MOD_SLOTS],
             fx_sw: [(0, 0.0, 0.0); NUM_MOD_SLOTS],
             fx_sw_n: 0,
+            eq_sw: [(0, false); NUM_MOD_SLOTS],
+            eq_sw_n: 0,
             ctl_tick: 0,
             #[cfg(test)]
             fx_eff: FxParams::default(),
@@ -973,6 +983,58 @@ impl BassSynthEngine {
             };
         }
         let fx_smooth_c = 1.0 - (-1.0 / (FX_MOD_SMOOTH_S * sr)).exp();
+        // Dynamic EQ destinations reached through its params, and which filters must follow every sample
+        let mut eq_slot_dest = [NO_FX; NUM_MOD_SLOTS];
+        let mut eq_dests = [0u32; NUM_MOD_SLOTS];
+        let mut eq_n_dests = 0;
+        let (mut eq_band_mask, mut eq_on_mask, mut eq_edges, mut eq_src_used) = (0u8, 0u8, false, false);
+        for (si, slot) in self.mod_slots.iter().enumerate() {
+            if slot.bypass || slot.source == ModSource::None {
+                continue;
+            }
+            for src in [slot.source, slot.aux] {
+                eq_src_used |= matches!(src.kind(), SourceKind::Eq(_));
+            }
+            if slot.amount.abs() < 1e-4 {
+                continue;
+            }
+            match slot.dest {
+                401 | 402 | 408 => eq_band_mask = (1 << NUM_EQ_BANDS) - 1,
+                412 | 413 | 415 | 416 | 419 | 420 => eq_edges = true,
+                500..=709 => {
+                    eq_band_mask |= 1 << ((slot.dest - 500) / 30);
+                    if (slot.dest - 500) % 30 == 0 {
+                        eq_on_mask |= 1 << ((slot.dest - 500) / 30);
+                    }
+                }
+                _ => {}
+            }
+            if eq_mod_spec(slot.dest).is_some() {
+                let k = match eq_dests[..eq_n_dests].iter().position(|&d| d == slot.dest) {
+                    Some(k) => k,
+                    None => {
+                        eq_dests[eq_n_dests] = slot.dest;
+                        eq_n_dests += 1;
+                        eq_n_dests - 1
+                    }
+                };
+                eq_slot_dest[si] = k as u8;
+            }
+        }
+        self.eq.mod_band_mask = eq_band_mask;
+        self.eq.mod_on_mask = eq_on_mask;
+        self.eq.mod_edges = eq_edges;
+        self.eq.mod_src_used = eq_src_used;
+        let mut n = 0;
+        for i in 0..self.eq_sw_n {
+            let e = self.eq_sw[i];
+            if eq_dests[..eq_n_dests].contains(&e.0) {
+                self.eq_sw[n] = e;
+                n += 1;
+            }
+        }
+        self.eq_sw_n = n;
+        let mut eq_raw = [0.0_f32; NUM_MOD_SLOTS];
         // Switch states survive only while something still drives them
         let mut n = 0;
         for i in 0..self.fx_sw_n {
@@ -1044,6 +1106,9 @@ impl BassSynthEngine {
             let mut eq_age = None;
             let mut captured_vis = false;
             let mut vis_age = 0;
+            if eq_n_dests > 0 {
+                eq_raw = [0.0; NUM_MOD_SLOTS];
+            }
 
             self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
             self.song_secs += dt as f64;
@@ -1220,6 +1285,7 @@ impl BassSynthEngine {
                     note_alt: v.note_alt,
                     release_velocity: v.release_velocity,
                     active_voices,
+                    eq: &self.eq.mod_src,
                 };
                 // Macros can be destinations: resolve them first so slots reading a macro see the result
                 let mut macros = self.macros;
@@ -1234,6 +1300,7 @@ impl BassSynthEngine {
                     ctx.macros = &macros;
                 }
                 let mut any_param_mod = false;
+                let eq_newest = eq_n_dests > 0 && eq_age.map_or(true, |a| v.age > a);
                 let mut env_mod = [[0.0_f32; ENV_MOD_FIELDS]; NUM_ENVS];
                 let mut lfo_mod = [[0.0_f32; LFO_MOD_FIELDS]; NUM_LFOS];
                 for (si, slot) in self.mod_slots.iter().enumerate() {
@@ -1247,6 +1314,12 @@ impl BassSynthEngine {
                         continue;
                     }
                     let val = slot_value(slot, si, &ctx);
+                    if eq_slot_dest[si] != NO_FX {
+                        if eq_newest {
+                            eq_raw[si] = val;
+                        }
+                        continue;
+                    }
                     let id = slot.dest;
                     match id {
                         4 => mt.pitch_st += val * 48.0,
@@ -1606,6 +1679,25 @@ impl BassSynthEngine {
                     }
                 }
             }
+            let eq_saved = if eq_n_dests > 0 && eq_age.is_some() {
+                let saved = self.eq.params;
+                let mut off = [0.0_f32; NUM_MOD_SLOTS];
+                for si in 0..NUM_MOD_SLOTS {
+                    if eq_slot_dest[si] != NO_FX {
+                        off[eq_slot_dest[si] as usize] += eq_raw[si];
+                    }
+                }
+                for (k, &id) in eq_dests[..eq_n_dests].iter().enumerate() {
+                    if eq_mod_spec(id) == Some(EqModSpec::Toggle) {
+                        self.update_eq_switch(id, off[k]);
+                    } else {
+                        self.eq.params.apply_mod(id, off[k]);
+                    }
+                }
+                Some(saved)
+            } else {
+                None
+            };
             // MAutoDynamicEq Master Stage!
             let (eq_l, eq_r) = self.eq.process_sample(
                 pre_eq_l,
@@ -1617,6 +1709,9 @@ impl BassSynthEngine {
                 &eq_band_dyn_db,
             );
 
+            if let Some(p) = eq_saved {
+                self.eq.params = p;
+            }
             let fin_l = sanitize((eq_l * self.master_gain).tanh());
             let fin_r = sanitize((eq_r * self.master_gain).tanh());
 
@@ -1662,6 +1757,24 @@ impl BassSynthEngine {
         }
         self.fx_sw[i] = (id, applied, want);
         duck
+    }
+
+    /// Drives a dynamic EQ switch to base + offset with hysteresis, in the live params.
+    fn update_eq_switch(&mut self, id: u32, off: f32) {
+        let Some(flag) = self.eq.params.mod_flag(id) else { return };
+        let base = if *flag { 1.0 } else { 0.0 };
+        let i = match self.eq_sw[..self.eq_sw_n].iter().position(|e| e.0 == id) {
+            Some(i) => i,
+            None => {
+                self.eq_sw[self.eq_sw_n] = (id, *flag);
+                self.eq_sw_n += 1;
+                self.eq_sw_n - 1
+            }
+        };
+        let x = base + off;
+        let on = if self.eq_sw[i].1 { x > 0.45 } else { x >= 0.55 };
+        self.eq_sw[i].1 = on;
+        *flag = on;
     }
 
     pub fn load_user_sample(&mut self, slot: usize, data: &[f32], cycles: f32) {
@@ -3737,7 +3850,7 @@ mod reference_fn_tests {
         let mut e = init();
         e.set_param(800, 35.0);
         assert_eq!(e.get_param(800), 35.0);
-        e.set_param(800, 36.0);
+        e.set_param(800, modulation::NUM_MOD_SOURCES as f32);
         assert_eq!(e.get_param(800), 0.0);
     }
 
