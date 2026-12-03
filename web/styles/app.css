@@ -3518,3 +3518,12 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .hdr-btn:disabled, .arr-btn:disabled { opacity: 0.35; }
 .hdr-hist-tip, .arr-hist-tip { position: absolute; top: 100%; right: 0; z-index: 60; margin-top: 4px; padding: 6px 8px; border-radius: 6px; background: #0e1418; border: 1px solid #34434d; color: #eefdff; font-size: 11px; font-weight: 600; white-space: nowrap; pointer-events: none; }
 .arr-hist { position: relative; min-width: 44px; font-size: 18px; padding: 0; }
+
+/* Warp panel */
+.warp-panel { display: flex; flex-direction: column; gap: 6px; padding: 4px 0; }
+.warp-panel .inst-btn, .warp-panel .inst-seg-btn, .warp-panel .inst-select { min-height: 40px; min-width: 40px; }
+.warp-panel .warp-mode { flex-wrap: wrap; }
+.warp-panel .warp-mode .inst-seg-btn { flex: 1 1 30%; }
+.warp-panel .warp-beats-input { width: 72px; min-height: 40px; font: inherit; background: #10161b; color: inherit; border: 1px solid #2c3a44; border-radius: 6px; padding: 0 8px; }
+.warp-panel .warp-orig { margin-left: auto; font-variant-numeric: tabular-nums; }
+.warp-panel .warp-status:empty { display: none; }

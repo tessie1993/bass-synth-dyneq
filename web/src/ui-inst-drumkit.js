@@ -1,4 +1,5 @@
 // DRUM KIT device view: pad grid with banks, pad editor, kit page with returns and macros.
+import { mountWarpPanel } from './ui-warp.js';
 import { openSheet } from './ui-shell.js';
 import { openDawLibrarySheet } from './daw-library.js';
 import {
@@ -616,6 +617,9 @@ export function openInstDrumKitSheet(ctx, opts = {}) {
     ls('gain', 'GAIN', { fmt: icFmt.db, step: 0.1 });
     ls('velVol', 'VEL → VOL', { fmt: icFmt.pct });
     ls('pan', 'LAYER PAN', { fmt: icFmt.pan, step: 0.01 });
+
+    sect('WARP');
+    mountWarpPanel(host, { call: E.call, target: { kind: 'pad', track: eid, note, layer: layerSel }, model: L, onChange: () => ctx.dirty() });
 
     sect('FILTER');
     rowOf(ltog('fltOn', 'FILTER'), icSeg(INST_PAD_FLT, L.fltType, (v) => {

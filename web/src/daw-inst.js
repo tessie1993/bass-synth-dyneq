@@ -1,4 +1,5 @@
 // Instrument model of MIDI tracks: field tables, defaults and the one place that names the engine calls.
+import { applyWarpOpts } from './ui-warp.js';
 export const INST_TYPES = ['none', 'synth', 'sampler', 'drumkit'];
 export const INST_LABEL = { none: 'NONE', synth: 'SYNTH', sampler: 'SAMPLER', drumkit: 'DRUM KIT' };
 export const INST_ICON = { none: '○', synth: '∿', sampler: '◭', drumkit: '▦', audio: '≋' };
@@ -325,6 +326,7 @@ export const instColorNum = (hex) => parseInt(String(hex || '#000000').replace('
 // Engine calls of tracks and instruments. `call` is engine.sessionCall.
 export function instEngine(call) {
   return {
+    call,
     addMidiTrack: (type) => call('session_track_add_midi', [INST_TYPES.indexOf(type)]),
     addAudioTrack: () => call('session_track_add', [2]),
     setInstrument: (eid, type) => call('session_track_set_instrument', [eid, INST_TYPES.indexOf(type)]),
@@ -424,6 +426,7 @@ export async function instApplySampler(E, eid, s, poolId, frames) {
   Object.keys(INST_SMP).forEach((k) => {
     if (s[k] !== undefined) E.smpSet(eid, k, s[k]);
   });
+  if (s.warpOpts) await applyWarpOpts(E.call, { kind: 'sampler', track: eid }, s.warpOpts);
   if (s.sliceMethod === INST_SLICE_MANUAL && s.slices && s.slices.length && frames) await E.smpSlicesSet(eid, s.slices.map((f) => f * frames));
   else if (s.mode === 2 && id >= 0) await E.smpAnalyse(eid);
 }
@@ -434,6 +437,7 @@ export async function instApplyLayer(E, eid, note, li, layer, poolId) {
   Object.keys(INST_LAYER).forEach((k) => {
     if (layer[k] !== undefined) E.layerSet(eid, note, li, k, layer[k]);
   });
+  if (layer.warpOpts) await applyWarpOpts(E.call, { kind: 'pad', track: eid, note, layer: li }, layer.warpOpts);
 }
 
 export async function instApplyPad(E, eid, note, pad, poolId) {

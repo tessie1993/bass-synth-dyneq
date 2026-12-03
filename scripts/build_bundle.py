@@ -37,6 +37,7 @@ MODULE_ORDER = [
     "daw-library.js",
     "daw-inst.js",
     "ui-inst-common.js",
+    "ui-warp.js",
     "ui-inst-sampler.js",
     "ui-inst-drumkit.js",
     "ui-arrange.js",
