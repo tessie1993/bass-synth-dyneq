@@ -3256,79 +3256,6 @@ pub unsafe extern "C" fn session_groove_points(ptr: *mut WasmHost, g: u32) -> u3
     for i in 0..n {
         ext_pcm[i * 2] = gr.offs[i];
         ext_pcm[i * 2 + 1] = gr.accents[i];
-
-// ---- SoundCraft ports ----
-
-struct ScPeaks {
-    id: i32,
-    frames: usize,
-    ch: [bass_synth_dsp::session::peaks::Peaks; 2],
-}
-
-unsafe fn sc_peaks_get(host: &mut WasmHost, id: i32, rebuild: bool) -> Option<usize> {
-    use bass_synth_dsp::session::peaks::Peaks;
-    let s = host.engine.session.pool.get(id)?;
-    let frames = s.frames();
-    let i = host.sc_peaks.iter().position(|p| p.id == id);
-    if let Some(i) = i {
-        if !rebuild && host.sc_peaks[i].frames == frames {
-            return Some(i);
-        }
-    }
-    let ch = [Peaks::build(&s.ch[0]), if s.stereo { Peaks::build(&s.ch[1]) } else { Peaks::default() }];
-    let e = ScPeaks { id, frames, ch };
-    Some(match i {
-        Some(i) => {
-            host.sc_peaks[i] = e;
-            i
-        }
-        None => {
-            if host.sc_peaks.len() >= 64 {
-                host.sc_peaks.remove(0);
-            }
-            host.sc_peaks.push(e);
-            host.sc_peaks.len() - 1
-        }
-    })
-}
-
-/// Builds (or rebuilds after the sample's data changed) the waveform overview of pool sample `id`; 1/0.
-#[no_mangle]
-pub unsafe extern "C" fn session_peaks_build(ptr: *mut WasmHost, id: i32) -> u32 {
-    sc_peaks_get(&mut *ptr, id, true).is_some() as u32
-}
-
-/// Waveform columns of pool sample `id`, channel `ch` (2 = both channels merged): column c covers
-/// frames [start + c * step, start + (c + 1) * step] (fractional). Writes min, max, rms per column
-/// into ext PCM (0, 0, 0 outside the data); returns the columns written. Builds the overview on first use.
-#[no_mangle]
-pub unsafe extern "C" fn session_peaks_spans(ptr: *mut WasmHost, id: i32, ch: u32, start: f64, step: f64, cols: u32) -> u32 {
-    let host = &mut *ptr;
-    let Some(i) = sc_peaks_get(host, id, false) else { return 0 };
-    let Some(s) = host.engine.session.pool.get(id) else { return 0 };
-    let n = (cols as usize).min(USER_PCM_MAX / 3);
-    let chans: &[usize] = match (ch, s.stereo) {
-        (2, true) => &[0, 1],
-        (1, true) => &[1],
-        _ => &[0],
-    };
-    for c in 0..n {
-        let (mut lo, mut hi, mut rms, mut any) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32, false);
-        for &k in chans {
-            let p = &host.sc_peaks[i].ch[k];
-            if let Some((a, b)) = p.span(&s.ch[k], start, step, 0.0, c) {
-                lo = lo.min(a);
-                hi = hi.max(b);
-                any = true;
-                rms = rms.max(p.rms_span(&s.ch[k], start, step, 0.0, c).unwrap_or(0.0));
-            }
-        }
-        let o = &mut host.ext_pcm[c * 3..c * 3 + 3];
-        if any {
-            o.copy_from_slice(&[lo, hi, rms]);
-        } else {
-            o.copy_from_slice(&[0.0, 0.0, 0.0]);
-        }
     }
     n as u32
 }
@@ -3433,6 +3360,83 @@ pub unsafe extern "C" fn session_a2m_place(ptr: *mut WasmHost, track: i32, start
 pub unsafe extern "C" fn session_a2m_cancel(ptr: *mut WasmHost) -> u32 {
     (*ptr).engine.session.e4.a2m.cancel();
     1
+}
+
+// ---- SoundCraft ports ----
+
+struct ScPeaks {
+    id: i32,
+    frames: usize,
+    ch: [bass_synth_dsp::session::peaks::Peaks; 2],
+}
+
+unsafe fn sc_peaks_get(host: &mut WasmHost, id: i32, rebuild: bool) -> Option<usize> {
+    use bass_synth_dsp::session::peaks::Peaks;
+    let s = host.engine.session.pool.get(id)?;
+    let frames = s.frames();
+    let i = host.sc_peaks.iter().position(|p| p.id == id);
+    if let Some(i) = i {
+        if !rebuild && host.sc_peaks[i].frames == frames {
+            return Some(i);
+        }
+    }
+    let ch = [Peaks::build(&s.ch[0]), if s.stereo { Peaks::build(&s.ch[1]) } else { Peaks::default() }];
+    let e = ScPeaks { id, frames, ch };
+    Some(match i {
+        Some(i) => {
+            host.sc_peaks[i] = e;
+            i
+        }
+        None => {
+            if host.sc_peaks.len() >= 64 {
+                host.sc_peaks.remove(0);
+            }
+            host.sc_peaks.push(e);
+            host.sc_peaks.len() - 1
+        }
+    })
+}
+
+/// Builds (or rebuilds after the sample's data changed) the waveform overview of pool sample `id`; 1/0.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_build(ptr: *mut WasmHost, id: i32) -> u32 {
+    sc_peaks_get(&mut *ptr, id, true).is_some() as u32
+}
+
+/// Waveform columns of pool sample `id`, channel `ch` (2 = both channels merged): column c covers
+/// frames [start + c * step, start + (c + 1) * step] (fractional). Writes min, max, rms per column
+/// into ext PCM (0, 0, 0 outside the data); returns the columns written. Builds the overview on first use.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_spans(ptr: *mut WasmHost, id: i32, ch: u32, start: f64, step: f64, cols: u32) -> u32 {
+    let host = &mut *ptr;
+    let Some(i) = sc_peaks_get(host, id, false) else { return 0 };
+    let Some(s) = host.engine.session.pool.get(id) else { return 0 };
+    let n = (cols as usize).min(USER_PCM_MAX / 3);
+    let chans: &[usize] = match (ch, s.stereo) {
+        (2, true) => &[0, 1],
+        (1, true) => &[1],
+        _ => &[0],
+    };
+    for c in 0..n {
+        let (mut lo, mut hi, mut rms, mut any) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32, false);
+        for &k in chans {
+            let p = &host.sc_peaks[i].ch[k];
+            if let Some((a, b)) = p.span(&s.ch[k], start, step, 0.0, c) {
+                lo = lo.min(a);
+                hi = hi.max(b);
+                any = true;
+                rms = rms.max(p.rms_span(&s.ch[k], start, step, 0.0, c).unwrap_or(0.0));
+            }
+        }
+        let o = &mut host.ext_pcm[c * 3..c * 3 + 3];
+        if any {
+            o.copy_from_slice(&[lo, hi, rms]);
+        } else {
+            o.copy_from_slice(&[0.0, 0.0, 0.0]);
+        }
+    }
+    n as u32
+}
 
 /// Exact (min, max) of pool sample `id` channel `ch` over frames [f0, f1): field 0 min, 1 max, 2 rms.
 #[no_mangle]
