@@ -8,6 +8,11 @@ const BRW_CSS = `
 .brw-veil.is-dragging{background:transparent;pointer-events:none}
 .brw-panel{position:absolute;left:0;top:0;bottom:0;width:86%;max-width:520px;display:flex;flex-direction:column;background:#161c21;border-right:1px solid #34434d;box-shadow:6px 0 24px rgba(0,0,0,.5);transform:translateX(-102%);transition:transform .18s ease-out;color:#dfeef5;font-size:12px}
 .brw-veil.is-open .brw-panel{transform:none}
+.brw-veil.is-full{background:transparent}
+.brw-veil.is-full .brw-panel{width:100%;max-width:none;border-right:0;box-shadow:none;transform:translateY(12px);opacity:0;transition:transform .16s ease-out,opacity .16s}
+.brw-veil.is-full.is-open .brw-panel{transform:none;opacity:1}
+.brw-veil.is-full.is-dragging .brw-panel{opacity:0;transform:none}
+.brw-veil.is-full .brw-cats{flex-basis:108px}
 .brw-veil.is-dragging .brw-panel{transform:translateX(-102%)}
 .brw-head{display:flex;align-items:center;gap:6px;padding:6px;border-bottom:1px solid #26323b}
 .brw-search{flex:1 1 auto;min-width:0;min-height:44px;padding:0 10px;border-radius:6px;border:1px solid #34434d;background:#10161b;color:#eefdff;font:inherit;font-size:14px}
@@ -77,9 +82,21 @@ export function closeBrowser() {
   if (_brwOpen) _brwOpen.close();
 }
 
+export const isBrowserOpen = () => !!_brwOpen;
+
+// Opens the browser, or closes it when it is open (a navigation entry).
+export function toggleBrowser(ctx, opts = {}) {
+  if (_brwOpen) {
+    _brwOpen.close();
+    return null;
+  }
+  return openBrowser(ctx, opts);
+}
+
 // `category`: one of sounds, drums, instruments, afx, mfx, clips, samples, user. `target`: where LOAD goes
-// ({ type, track, pad, beats, swap }); without it the selected track is the target.
-export function openBrowser(ctx, { category, target } = {}) {
+// ({ type, track, pad, beats, swap }); without it the selected track is the target. `fullscreen`: the panel covers
+// the screen (down to `bottom` px above the bottom edge, so a navigation bar stays reachable). `onClose` runs on close.
+export function openBrowser(ctx, { category, target, fullscreen, bottom, onClose } = {}) {
   closeBrowser();
   if (!document.getElementById('brw-style')) {
     const st = brwEl('style');
@@ -90,7 +107,8 @@ export function openBrowser(ctx, { category, target } = {}) {
   const api = devApi(ctx);
   const S = { cat: BRW_CATS.some((c) => c[0] === category) ? category : _brwMem.cat, items: [], shown: BRW_PAGE, sel: '', playing: '', token: 0, target: target || null };
 
-  const veil = brwEl('div', 'brw-veil');
+  const veil = brwEl('div', 'brw-veil' + (fullscreen ? ' is-full' : ''));
+  if (fullscreen && bottom > 0) veil.style.bottom = Math.round(bottom) + 'px';
   const panel = brwEl('div', 'brw-panel');
   panel.setAttribute('role', 'dialog');
   panel.setAttribute('aria-label', 'Browser');
@@ -481,6 +499,7 @@ export function openBrowser(ctx, { category, target } = {}) {
       document.removeEventListener('keydown', onKey, true);
       veil.remove();
       if (_brwOpen === handle) _brwOpen = null;
+      if (typeof onClose === 'function') onClose();
     },
     setTarget(tg) {
       S.target = tg || null;
@@ -489,7 +508,7 @@ export function openBrowser(ctx, { category, target } = {}) {
     el: veil,
   };
   veil.addEventListener('pointerdown', (e) => {
-    if (e.target === veil) handle.close();
+    if (e.target === veil && !fullscreen) handle.close();
   });
   closeBtn.addEventListener('click', () => handle.close());
   document.addEventListener('keydown', onKey, true);

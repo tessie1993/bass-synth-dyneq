@@ -17,10 +17,21 @@ pub const PITCH: u8 = 4;
 pub const RANDOM: u8 = 5;
 pub const SCALE: u8 = 6;
 pub const VELOCITY: u8 = 7;
-pub const NUM_KINDS: u8 = 7;
+pub const STEP_SEQ: u8 = 8;
+pub const STEP_ARP: u8 = 9;
+pub const RHYTHM: u8 = 10;
+pub const BOUNCY: u8 = 11;
+pub const NUM_KINDS: u8 = 11;
+/// Step data: lanes per device and steps per lane.
+pub const MAX_LANES: usize = 12;
+pub const MAX_STEPS: usize = 64;
+const SCHED_LEN: usize = 128;
+const MAX_BALLS: usize = 16;
 
 /// Undo merge kind for field drags.
 pub const UNDO_KIND_FIELD: u32 = 60;
+/// Undo merge kind for step strokes on one lane.
+pub const UNDO_KIND_STEP: u32 = 61;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FieldDef {
@@ -186,6 +197,434 @@ pub const VELOCITY_FIELDS: [FieldDef; 9] = [
     fi(0.0, 127.0, 0.0),
 ];
 
+pub mod seq {
+    pub const RATE: usize = 0;
+    pub const MODE: usize = 1;
+    pub const ROOT: usize = 2;
+    pub const SWING: usize = 3;
+    /// Lane lengths, one field per lane (7).
+    pub const LEN: usize = 4;
+    /// Lane directions, one field per lane (7): 0 forward, 1 backward, 2 ping-pong, 3 random.
+    pub const DIR: usize = 11;
+
+    pub const L_PITCH: usize = 0;
+    pub const L_VEL: usize = 1;
+    pub const L_GATE: usize = 2;
+    pub const L_CHANCE: usize = 3;
+    pub const L_RATCHET: usize = 4;
+    pub const L_SLIDE: usize = 5;
+    pub const L_ON: usize = 6;
+}
+
+pub mod sarp {
+    pub const RATE: usize = 0;
+    pub const HOLD: usize = 1;
+    pub const SWING: usize = 2;
+    pub const LEN: usize = 3;
+    pub const DIR: usize = 10;
+
+    pub const L_NOTE: usize = 0;
+    pub const L_OCT: usize = 1;
+    pub const L_VEL: usize = 2;
+    pub const L_GATE: usize = 3;
+    pub const L_CHANCE: usize = 4;
+    pub const L_RATCHET: usize = 5;
+    pub const L_ON: usize = 6;
+}
+
+pub mod rhy {
+    pub const RATE: usize = 0;
+    pub const MODE: usize = 1;
+    pub const SWING: usize = 2;
+    pub const GATE: usize = 3;
+    /// Voice pitches (4).
+    pub const PITCH: usize = 4;
+    /// Voice lengths in steps (4).
+    pub const LEN: usize = 8;
+
+    /// Lanes per voice: chance, velocity, slide (voice v uses lanes 3v..3v+2).
+    pub const L_CHANCE: usize = 0;
+    pub const L_VEL: usize = 1;
+    pub const L_SLIDE: usize = 2;
+}
+
+pub mod bnc {
+    pub const SYNC: usize = 0;
+    pub const RATE: usize = 1;
+    pub const TIME: usize = 2;
+    pub const BOUNCE: usize = 3;
+    pub const FRICTION: usize = 4;
+    pub const MASS: usize = 5;
+    pub const GRAVITY: usize = 6;
+    pub const MAX_BOUNCES: usize = 7;
+    pub const MIN_INTERVAL: usize = 8;
+    pub const GATE: usize = 9;
+    pub const PITCH_STEP: usize = 10;
+    pub const PASS: usize = 11;
+}
+
+const LEN16: FieldDef = fi(1.0, 64.0, 16.0);
+const LEN8: FieldDef = fi(1.0, 64.0, 8.0);
+const DIRF: FieldDef = fi(0.0, 3.0, 0.0);
+
+pub const STEP_SEQ_FIELDS: [FieldDef; 18] = [
+    fi(0.0, 10.0, 7.0),
+    fi(0.0, 2.0, 0.0),
+    fi(0.0, 127.0, 60.0),
+    fr(0.0, 100.0, 0.0),
+    LEN16,
+    LEN16,
+    LEN16,
+    LEN16,
+    LEN16,
+    LEN16,
+    LEN16,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+];
+
+pub const STEP_ARP_FIELDS: [FieldDef; 17] = [
+    fi(0.0, 10.0, 7.0),
+    fi(0.0, 1.0, 0.0),
+    fr(0.0, 100.0, 0.0),
+    LEN8,
+    LEN8,
+    LEN8,
+    LEN8,
+    LEN8,
+    LEN8,
+    LEN8,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+    DIRF,
+];
+
+pub const RHYTHM_FIELDS: [FieldDef; 12] = [
+    fi(0.0, 10.0, 7.0),
+    fi(0.0, 1.0, 0.0),
+    fr(0.0, 100.0, 0.0),
+    fr(1.0, 100.0, 50.0),
+    fi(0.0, 127.0, 36.0),
+    fi(0.0, 127.0, 38.0),
+    fi(0.0, 127.0, 42.0),
+    fi(0.0, 127.0, 46.0),
+    LEN16,
+    LEN16,
+    LEN16,
+    LEN16,
+];
+
+pub const BOUNCY_FIELDS: [FieldDef; 12] = [
+    fi(0.0, 1.0, 1.0),
+    fi(0.0, 10.0, 3.0),
+    fr(10.0, 4000.0, 500.0),
+    fr(10.0, 99.0, 70.0),
+    fr(0.0, 50.0, 0.0),
+    fr(0.1, 10.0, 1.0),
+    fr(0.1, 4.0, 1.0),
+    fi(1.0, 64.0, 16.0),
+    fr(5.0, 200.0, 20.0),
+    fr(1.0, 100.0, 50.0),
+    fi(-12.0, 12.0, 0.0),
+    fi(0.0, 1.0, 1.0),
+];
+
+/// Range and default of a step lane. `ramp`: the default of step i is i modulo (max + 1);
+/// `every` > 0: steps with i % every == phase default to `alt`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LaneDef {
+    pub min: f32,
+    pub max: f32,
+    pub def: f32,
+    pub int: bool,
+    pub ramp: bool,
+    pub every: u8,
+    pub phase: u8,
+    pub alt: f32,
+}
+
+const fn ln(min: f32, max: f32, def: f32, int: bool) -> LaneDef {
+    LaneDef { min, max, def, int, ramp: false, every: 0, phase: 0, alt: 0.0 }
+}
+
+const fn pat(every: u8, phase: u8) -> LaneDef {
+    LaneDef { min: 0.0, max: 100.0, def: 0.0, int: false, ramp: false, every, phase, alt: 100.0 }
+}
+
+const LVEL: LaneDef = ln(1.0, 127.0, 100.0, true);
+const LSLIDE: LaneDef = ln(0.0, 1.0, 0.0, true);
+
+pub const STEP_SEQ_LANES: [LaneDef; 7] = [ln(-24.0, 24.0, 0.0, true), LVEL, ln(1.0, 200.0, 50.0, false), ln(0.0, 100.0, 100.0, false), ln(1.0, 8.0, 1.0, true), LSLIDE, ln(0.0, 1.0, 1.0, true)];
+
+pub const STEP_ARP_LANES: [LaneDef; 7] = [
+    LaneDef { ramp: true, ..ln(0.0, 7.0, 0.0, true) },
+    ln(-3.0, 3.0, 0.0, true),
+    LVEL,
+    ln(1.0, 200.0, 50.0, false),
+    ln(0.0, 100.0, 100.0, false),
+    ln(1.0, 8.0, 1.0, true),
+    ln(0.0, 1.0, 1.0, true),
+];
+
+pub const RHYTHM_LANES: [LaneDef; 12] = [pat(4, 0), LVEL, LSLIDE, pat(8, 4), LVEL, LSLIDE, pat(2, 0), LVEL, LSLIDE, pat(0, 0), LVEL, LSLIDE];
+
+/// Step lanes of a device kind (empty for devices without steps).
+pub fn lanes(kind: u8) -> &'static [LaneDef] {
+    match kind {
+        STEP_SEQ => &STEP_SEQ_LANES,
+        STEP_ARP => &STEP_ARP_LANES,
+        RHYTHM => &RHYTHM_LANES,
+        _ => &[],
+    }
+}
+
+/// Default value of step `step` of `lane`.
+pub fn lane_default(kind: u8, lane: usize, step: usize) -> f32 {
+    let Some(d) = lanes(kind).get(lane) else { return 0.0 };
+    if d.ramp {
+        return (step % (d.max as usize + 1)) as f32;
+    }
+    if d.every > 0 && step % d.every as usize == d.phase as usize {
+        return d.alt;
+    }
+    d.def
+}
+
+/// `v` clamped to the lane's range; None for a bad lane or value.
+pub fn clamp_lane(kind: u8, lane: usize, v: f32) -> Option<f32> {
+    let d = lanes(kind).get(lane)?;
+    if !v.is_finite() {
+        return None;
+    }
+    let v = v.clamp(d.min, d.max);
+    Some(if d.int { v.round() } else { v })
+}
+
+/// Step of a lane of length `len` for song step `g`: 0 forward, 1 backward, 2 ping-pong, 3 random.
+fn lane_idx(g: i64, len: usize, dir: i32, rng: &mut u32) -> usize {
+    let l = len.clamp(1, MAX_STEPS) as i64;
+    match dir {
+        1 => (l - 1 - g.rem_euclid(l)) as usize,
+        2 => {
+            if l < 2 {
+                0
+            } else {
+                let p = 2 * l - 2;
+                let k = g.rem_euclid(p);
+                (if k < l { k } else { p - k }) as usize
+            }
+        }
+        3 => ((rand01(rng) * l as f32) as usize).min(l as usize - 1),
+        _ => g.rem_euclid(l) as usize,
+    }
+}
+
+/// Timed note pairs of the step devices and bouncing balls. Each pair carries an id so a
+/// note-off only ends the note-on it belongs to.
+#[derive(Clone, Copy)]
+struct Sched {
+    ev: [(u64, NoteEvent, u32); SCHED_LEN],
+    n: usize,
+    snd: u128,
+    snd_id: [u32; 128],
+    next_id: u32,
+}
+
+impl Sched {
+    fn new() -> Self {
+        Self { ev: [(0, NoteEvent { on: false, note: 0, vel: 0.0 }, 0); SCHED_LEN], n: 0, snd: 0, snd_id: [0; 128], next_id: 0 }
+    }
+
+    fn pair(&mut self, on_at: u64, off_at: u64, note: i32, vel: f32) {
+        if !(0..128).contains(&note) || self.n + 2 > SCHED_LEN {
+            return;
+        }
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.next_id;
+        let nn = note as u8;
+        self.ev[self.n] = (on_at, NoteEvent { on: true, note: nn, vel: vel.clamp(1.0 / 127.0, 1.0) }, id);
+        self.ev[self.n + 1] = (off_at.max(on_at + 1), off(nn, 0.0), id);
+        self.n += 2;
+    }
+
+    fn has_on(&self, id: u32) -> bool {
+        self.ev[..self.n].iter().any(|x| x.1.on && x.2 == id)
+    }
+
+    fn pop_due(&mut self, now: u64, out: &mut Buf) {
+        let mut i = 0;
+        while i < self.n {
+            let (t, e, id) = self.ev[i];
+            if t <= now && !e.on && !self.has_on(id) {
+                self.n -= 1;
+                self.ev[i] = self.ev[self.n];
+                let b = 1u128 << e.note;
+                if self.snd & b != 0 && self.snd_id[e.note as usize] == id {
+                    self.snd &= !b;
+                    out.push(e);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while i < self.n {
+            let (t, e, id) = self.ev[i];
+            if t <= now && e.on {
+                self.n -= 1;
+                self.ev[i] = self.ev[self.n];
+                let b = 1u128 << e.note;
+                if self.snd & b != 0 {
+                    out.push(off(e.note, 0.0));
+                }
+                self.snd |= b;
+                self.snd_id[e.note as usize] = id;
+                out.push(e);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Forgets queued note-ons; queued note-offs still end what sounds.
+    fn drop_ons(&mut self) {
+        let mut k = 0;
+        for i in 0..self.n {
+            if !self.ev[i].1.on {
+                self.ev[k] = self.ev[i];
+                k += 1;
+            }
+        }
+        self.n = k;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sched_hit(s: &mut Sched, at: u64, note: i32, vel: f32, ratchet: u32, step_n: f64, gate: f64, slide: bool) {
+    let r = ratchet.clamp(1, 8);
+    let sub = step_n / r as f64;
+    for k in 0..r {
+        let on_at = at + (k as f64 * sub) as u64;
+        let mut len = (sub * gate).max(1.0);
+        if slide && k == r - 1 {
+            len = len.max(sub * 1.5 + 2.0);
+        }
+        s.pair(on_at, on_at + len as u64, note, vel);
+    }
+}
+
+/// Step clock: song grid while the transport plays, free running from the start otherwise.
+#[derive(Clone, Copy)]
+struct Clock {
+    last_g: i64,
+    free_g: i64,
+    next_at: u64,
+    running: bool,
+    fresh: bool,
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self { last_g: i64::MIN, free_g: 0, next_at: 0, running: false, fresh: false }
+    }
+
+    fn step(&mut self, c: &Ctx, now: u64, rb: f64, step_n: f64) -> Option<i64> {
+        if c.playing {
+            let g = (c.beat / rb).floor() as i64;
+            if self.fresh || g != self.last_g {
+                self.fresh = false;
+                self.last_g = g;
+                return Some(g);
+            }
+            return None;
+        }
+        if self.fresh {
+            self.fresh = false;
+            self.free_g = 0;
+            self.next_at = now;
+        }
+        if now >= self.next_at {
+            let g = self.free_g;
+            self.free_g += 1;
+            self.next_at = now + step_n.max(1.0) as u64;
+            return Some(g);
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Ball {
+    note: u8,
+    vel: f32,
+    next_at: u64,
+    /// Samples from the coming hit to the one after it.
+    interval: f64,
+    k: u32,
+}
+
+impl Arp {
+    /// A key goes down; true when the held set was empty (or a latched set is replaced).
+    fn key_on(&mut self, n: u8, vel: f32, latch: bool) -> bool {
+        let fresh = self.n == 0 || (latch && self.phys == 0);
+        if latch && self.phys == 0 {
+            self.n = 0;
+        }
+        self.phys |= 1u128 << n;
+        if let Some(i) = self.notes[..self.n].iter().position(|x| x.0 == n) {
+            self.notes[i].1 = vel;
+        } else if self.n < MAX_HELD {
+            self.order = self.order.wrapping_add(1);
+            self.notes[self.n] = (n, vel, self.order);
+            self.n += 1;
+        }
+        fresh
+    }
+
+    fn key_off(&mut self, n: u8, latch: bool) {
+        self.phys &= !(1u128 << n);
+        if !latch {
+            self.unlatch();
+        }
+    }
+
+    /// Keeps only the keys that are down.
+    fn unlatch(&mut self) {
+        let phys = self.phys;
+        let mut k = 0;
+        for j in 0..self.n {
+            if phys & (1u128 << self.notes[j].0) != 0 {
+                self.notes[k] = self.notes[j];
+                k += 1;
+            }
+        }
+        self.n = k;
+    }
+
+    /// The most recent held key.
+    fn last_key(&self) -> Option<(u8, f32)> {
+        self.notes[..self.n].iter().max_by_key(|x| x.2).map(|x| (x.0, x.1))
+    }
+
+    /// Held pitches, lowest first.
+    fn sorted(&self, out: &mut [u8; MAX_HELD]) -> usize {
+        for (o, x) in out.iter_mut().zip(&self.notes[..self.n]) {
+            *o = x.0;
+        }
+        out[..self.n].sort_unstable();
+        self.n
+    }
+}
+
 /// Field table of a device kind (empty for an unknown kind).
 pub fn fields(kind: u8) -> &'static [FieldDef] {
     match kind {
@@ -196,6 +635,10 @@ pub fn fields(kind: u8) -> &'static [FieldDef] {
         RANDOM => &RANDOM_FIELDS,
         SCALE => &SCALE_FIELDS,
         VELOCITY => &VELOCITY_FIELDS,
+        STEP_SEQ => &STEP_SEQ_FIELDS,
+        STEP_ARP => &STEP_ARP_FIELDS,
+        RHYTHM => &RHYTHM_FIELDS,
+        BOUNCY => &BOUNCY_FIELDS,
         _ => &[],
     }
 }
@@ -423,11 +866,17 @@ struct State {
     held_vel: [f32; 128],
     held: u128,
     arp: Arp,
+    sched: Sched,
+    clk: Clock,
+    balls: [Ball; MAX_BALLS],
+    n_balls: usize,
+    /// Step each lane played last (-1 idle).
+    pos: [i16; MAX_LANES],
 }
 
 impl State {
     fn boxed() -> Box<Self> {
-        Box::new(Self { map: [0; 128], rng: 0x1234_5678, alt: 0, due: [0; 128], timers: 0, held_at: [0; 128], held_vel: [0.0; 128], held: 0, arp: Arp::new() })
+        Box::new(Self { map: [0; 128], rng: 0x1234_5678, alt: 0, due: [0; 128], timers: 0, held_at: [0; 128], held_vel: [0.0; 128], held: 0, arp: Arp::new(), sched: Sched::new(), clk: Clock::new(), balls: [Ball::default(); MAX_BALLS], n_balls: 0, pos: [-1; MAX_LANES] })
     }
 
     fn reset(&mut self) {
@@ -436,6 +885,10 @@ impl State {
         self.timers = 0;
         self.held = 0;
         self.arp = Arp::new();
+        self.sched = Sched::new();
+        self.clk = Clock::new();
+        self.n_balls = 0;
+        self.pos = [-1; MAX_LANES];
     }
 
     fn map_on(&mut self, input: u8, note: i32, vel: f32, out: &mut Buf) {
@@ -465,7 +918,7 @@ impl State {
         for i in 0..self.arp.n_snd {
             m |= 1u128 << self.arp.sounding[i].0;
         }
-        m
+        m | self.sched.snd
     }
 }
 
@@ -474,12 +927,14 @@ pub struct Device {
     pub kind: u8,
     pub on: bool,
     pub p: [f32; MAX_FIELDS],
+    /// Per-lane step values of the step devices.
+    pub steps: Option<Box<[[f32; MAX_STEPS]; MAX_LANES]>>,
     st: Box<State>,
 }
 
 impl Clone for Device {
     fn clone(&self) -> Self {
-        Self { kind: self.kind, on: self.on, p: self.p, st: State::boxed() }
+        Self { kind: self.kind, on: self.on, p: self.p, steps: self.steps.clone(), st: State::boxed() }
     }
 }
 
@@ -493,7 +948,16 @@ impl Device {
         for (i, d) in f.iter().enumerate() {
             p[i] = d.def;
         }
-        Some(Self { kind, on: true, p, st: State::boxed() })
+        let steps = (!lanes(kind).is_empty()).then(|| {
+            let mut s = Box::new([[0.0; MAX_STEPS]; MAX_LANES]);
+            for (l, row) in s.iter_mut().enumerate().take(lanes(kind).len()) {
+                for (i, v) in row.iter_mut().enumerate() {
+                    *v = lane_default(kind, l, i);
+                }
+            }
+            s
+        });
+        Some(Self { kind, on: true, p, steps, st: State::boxed() })
     }
 
     #[inline]
@@ -517,6 +981,8 @@ impl Device {
                 a.running || a.n_snd > 0 || a.fresh
             }
             NOTE_LENGTH => self.st.timers != 0,
+            STEP_SEQ | STEP_ARP | RHYTHM => true,
+            BOUNCY => self.st.n_balls > 0 || self.st.sched.n > 0,
             _ => false,
         }
     }
@@ -526,6 +992,19 @@ impl Device {
         match self.kind {
             ARP => self.arp_event(e, now, out),
             NOTE_LENGTH => self.nl_event(e, c, now, out),
+            STEP_SEQ => {
+                let mode = self.gi(seq::MODE);
+                self.keys_event(e, mode == 2, mode == 1, out);
+            }
+            STEP_ARP => {
+                let hold = self.gi(sarp::HOLD) == 1;
+                self.keys_event(e, hold, false, out);
+            }
+            RHYTHM => {
+                let pass = self.gi(rhy::MODE) == 0;
+                self.keys_event(e, false, pass, out);
+            }
+            BOUNCY => self.bounce_event(e, c, now, out),
             _ => {
                 if !e.on {
                     let v = if self.kind == VELOCITY && self.gi(vel::OPERATION) >= 1 { self.vel_map(e.vel, false).unwrap_or(e.vel) } else { e.vel };
@@ -1029,8 +1508,228 @@ impl Device {
                     }
                 }
             }
+            STEP_SEQ | STEP_ARP | RHYTHM => self.step_tick(c, now, out),
+            BOUNCY => self.bounce_tick(c, now, out),
             _ => {}
         }
+    }
+}
+
+impl Device {
+    /// Sets the step data from a saved list (missing or bad values take the lane default).
+    fn load_steps(&mut self, v: &[f32]) {
+        let kind = self.kind;
+        let nl = lanes(kind).len();
+        let Some(s) = self.steps.as_mut() else { return };
+        for (l, row) in s.iter_mut().enumerate().take(nl) {
+            for (i, x) in row.iter_mut().enumerate() {
+                *x = v.get(l * MAX_STEPS + i).and_then(|&y| clamp_lane(kind, l, y)).unwrap_or_else(|| lane_default(kind, l, i));
+            }
+        }
+    }
+
+    pub fn step(&self, lane: usize, step: usize) -> Option<f32> {
+        if lane >= lanes(self.kind).len() || step >= MAX_STEPS {
+            return None;
+        }
+        self.steps.as_ref().map(|s| s[lane][step])
+    }
+
+    pub fn set_step(&mut self, lane: usize, step: usize, v: f32) -> bool {
+        if step >= MAX_STEPS {
+            return false;
+        }
+        let Some(v) = clamp_lane(self.kind, lane, v) else { return false };
+        let Some(s) = self.steps.as_mut() else { return false };
+        s[lane][step] = v;
+        true
+    }
+
+    /// Step a lane played last (-1 while idle).
+    pub fn step_pos(&self, lane: usize) -> i32 {
+        self.st.pos.get(lane).map_or(-1, |&p| p as i32)
+    }
+
+    /// Keys for the step devices; `pass` also sends the input on unchanged.
+    fn keys_event(&mut self, e: NoteEvent, latch: bool, pass: bool, out: &mut Buf) {
+        let n = e.note & 0x7F;
+        let st = &mut *self.st;
+        if e.on {
+            if st.arp.key_on(n, e.vel, latch) {
+                st.clk.fresh = true;
+            }
+            if pass {
+                st.map_off(n, 0.0, out);
+                st.map_on(n, n as i32, e.vel, out);
+            }
+        } else {
+            st.arp.key_off(n, latch);
+            st.map_off(n, e.vel, out);
+        }
+    }
+
+    fn step_tick(&mut self, c: &Ctx, now: u64, out: &mut Buf) {
+        let kind = self.kind;
+        let rb = rate_beats(self.p[0]);
+        let step_n = (rb * 60.0 / c.bpm.max(1.0) * c.sr as f64).max(1.0);
+        let (swing, latch, pass) = match kind {
+            STEP_SEQ => (self.p[seq::SWING], self.gi(seq::MODE) == 2, self.gi(seq::MODE) == 1),
+            STEP_ARP => (self.p[sarp::SWING], self.gi(sarp::HOLD) == 1, false),
+            _ => (self.p[rhy::SWING], false, self.gi(rhy::MODE) == 0),
+        };
+        if !latch {
+            self.st.arp.unlatch();
+        }
+        let running = if pass { c.playing } else { self.st.arp.n > 0 };
+        if !running {
+            let st = &mut *self.st;
+            if st.clk.running {
+                st.clk.running = false;
+                st.clk.last_g = i64::MIN;
+                st.sched.drop_ons();
+                st.pos = [-1; MAX_LANES];
+            }
+        } else {
+            if !self.st.clk.running {
+                self.st.clk.running = true;
+                self.st.clk.fresh = true;
+            }
+            if let Some(g) = self.st.clk.step(c, now, rb, step_n) {
+                let delay = if g.rem_euclid(2) == 1 { (swing as f64 / 100.0 * 0.5 * step_n) as u64 } else { 0 };
+                self.play_step(g, now + delay, step_n);
+            }
+        }
+        self.st.sched.pop_due(now, out);
+    }
+
+    fn play_step(&mut self, g: i64, at: u64, step_n: f64) {
+        let kind = self.kind;
+        let p = self.p;
+        let Some(steps) = self.steps.as_deref() else { return };
+        let st = &mut *self.st;
+        match kind {
+            STEP_SEQ | STEP_ARP => {
+                let (len0, dir0) = if kind == STEP_SEQ { (seq::LEN, seq::DIR) } else { (sarp::LEN, sarp::DIR) };
+                let mut idx = [0usize; 7];
+                for (l, x) in idx.iter_mut().enumerate() {
+                    *x = lane_idx(g, p[len0 + l] as usize, p[dir0 + l] as i32, &mut st.rng);
+                    st.pos[l] = *x as i16;
+                }
+                let v = |l: usize| steps[l][idx[l]];
+                if kind == STEP_SEQ {
+                    if v(seq::L_ON) < 0.5 || rand01(&mut st.rng) * 100.0 >= v(seq::L_CHANCE) {
+                        return;
+                    }
+                    let base = if p[seq::MODE] as i32 == 1 {
+                        p[seq::ROOT] as i32
+                    } else {
+                        match st.arp.last_key() {
+                            Some(k) => k.0 as i32,
+                            None => return,
+                        }
+                    };
+                    let note = base + v(seq::L_PITCH) as i32;
+                    sched_hit(&mut st.sched, at, note, v(seq::L_VEL) / 127.0, v(seq::L_RATCHET) as u32, step_n, v(seq::L_GATE) as f64 / 100.0, v(seq::L_SLIDE) >= 0.5);
+                } else {
+                    if v(sarp::L_ON) < 0.5 || rand01(&mut st.rng) * 100.0 >= v(sarp::L_CHANCE) {
+                        return;
+                    }
+                    let mut keys = [0u8; MAX_HELD];
+                    let n = st.arp.sorted(&mut keys);
+                    if n == 0 {
+                        return;
+                    }
+                    let note = keys[(v(sarp::L_NOTE).max(0.0) as usize) % n] as i32 + 12 * v(sarp::L_OCT) as i32;
+                    sched_hit(&mut st.sched, at, note, v(sarp::L_VEL) / 127.0, v(sarp::L_RATCHET) as u32, step_n, v(sarp::L_GATE) as f64 / 100.0, false);
+                }
+            }
+            _ => {
+                let key = if p[rhy::MODE] as i32 == 1 { st.arp.last_key().map_or(0, |k| k.0 as i32 - 60) } else { 0 };
+                for voice in 0..4 {
+                    let len = (p[rhy::LEN + voice] as usize).clamp(1, MAX_STEPS);
+                    let i = g.rem_euclid(len as i64) as usize;
+                    for k in 0..3 {
+                        st.pos[3 * voice + k] = i as i16;
+                    }
+                    let ch = steps[3 * voice + rhy::L_CHANCE][i];
+                    if ch <= 0.0 || rand01(&mut st.rng) * 100.0 >= ch {
+                        continue;
+                    }
+                    let note = p[rhy::PITCH + voice] as i32 + key;
+                    let vel = steps[3 * voice + rhy::L_VEL][i] / 127.0;
+                    let slide = steps[3 * voice + rhy::L_SLIDE][i] >= 0.5;
+                    sched_hit(&mut st.sched, at, note, vel, 1, step_n, p[rhy::GATE] as f64 / 100.0, slide);
+                }
+            }
+        }
+    }
+
+    /// Samples from a drop to its first hit.
+    fn bounce_t0(&self, c: &Ctx) -> f64 {
+        let secs = if self.gi(bnc::SYNC) == 1 { rate_beats(self.p[bnc::RATE]) * 60.0 / c.bpm.max(1.0) } else { self.p[bnc::TIME] as f64 / 1000.0 };
+        (secs / (self.p[bnc::GRAVITY] as f64).max(0.01).sqrt() * c.sr as f64).max(1.0)
+    }
+
+    /// Share of speed a ball keeps per bounce.
+    fn restitution(&self) -> f64 {
+        (self.p[bnc::BOUNCE] as f64 / 100.0) * (1.0 - self.p[bnc::FRICTION] as f64 / 100.0)
+    }
+
+    fn bounce_event(&mut self, e: NoteEvent, c: &Ctx, now: u64, out: &mut Buf) {
+        if !e.on {
+            return;
+        }
+        let n = e.note & 0x7F;
+        let t0 = self.bounce_t0(c);
+        let r = self.restitution();
+        let gate = self.p[bnc::GATE] as f64 / 100.0;
+        let pass = self.gi(bnc::PASS) == 1;
+        let st = &mut *self.st;
+        if pass {
+            st.sched.pair(now, now + (t0 * gate).max(1.0) as u64, n as i32, e.vel);
+            st.sched.pop_due(now, out);
+        }
+        let b = Ball { note: n, vel: e.vel, next_at: now + t0 as u64, interval: 2.0 * r * t0, k: 0 };
+        if st.n_balls < MAX_BALLS {
+            st.balls[st.n_balls] = b;
+            st.n_balls += 1;
+        } else {
+            st.balls.copy_within(1.., 0);
+            st.balls[MAX_BALLS - 1] = b;
+        }
+    }
+
+    fn bounce_tick(&mut self, c: &Ctx, now: u64, out: &mut Buf) {
+        let r = self.restitution();
+        let mass = self.p[bnc::MASS].max(0.1);
+        let gate = self.p[bnc::GATE] as f64 / 100.0;
+        let max_b = self.gi(bnc::MAX_BOUNCES).max(1) as u32;
+        let min_n = self.p[bnc::MIN_INTERVAL] as f64 / 1000.0 * c.sr as f64;
+        let ps = self.gi(bnc::PITCH_STEP);
+        let st = &mut *self.st;
+        let mut i = 0;
+        while i < st.n_balls {
+            let b = &mut st.balls[i];
+            if now < b.next_at {
+                i += 1;
+                continue;
+            }
+            let v = b.vel * (r.powi(b.k as i32) as f32).powf(1.0 / mass);
+            let note = b.note as i32 + b.k as i32 * ps;
+            let len = (b.interval * gate).max(1.0);
+            st.sched.pair(now, now + len as u64, note, v);
+            b.k += 1;
+            b.next_at = now + b.interval.max(1.0) as u64;
+            b.interval *= r;
+            let gone = b.k >= max_b || b.interval < min_n || b.interval < 1.0;
+            if gone {
+                st.n_balls -= 1;
+                st.balls[i] = st.balls[st.n_balls];
+            } else {
+                i += 1;
+            }
+        }
+        st.sched.pop_due(now, out);
     }
 }
 
@@ -1054,6 +1753,8 @@ pub struct DevDoc {
     pub kind: u8,
     pub on: bool,
     pub p: [f32; MAX_FIELDS],
+    /// Step values, lane after lane, `MAX_STEPS` per lane (empty for devices without steps).
+    pub steps: Vec<f32>,
 }
 
 /// A track's MIDI effect chain, in front of its instrument.
@@ -1266,8 +1967,28 @@ impl MidiFxChain {
         Some(d.p[field])
     }
 
+    pub fn step(&self, slot: usize, lane: usize, step: usize) -> Option<f32> {
+        self.devs.get(slot)?.step(lane, step)
+    }
+
+    pub fn set_step(&mut self, slot: usize, lane: usize, step: usize, v: f32) -> bool {
+        self.devs.get_mut(slot).is_some_and(|d| d.set_step(lane, step, v))
+    }
+
+    pub fn step_pos(&self, slot: usize, lane: usize) -> i32 {
+        self.devs.get(slot).map_or(-1, |d| d.step_pos(lane))
+    }
+
     pub fn to_doc(&self) -> Vec<DevDoc> {
-        self.devs.iter().map(|d| DevDoc { kind: d.kind, on: d.on, p: d.p }).collect()
+        self.devs
+            .iter()
+            .map(|d| DevDoc {
+                kind: d.kind,
+                on: d.on,
+                p: d.p,
+                steps: d.steps.as_ref().map_or_else(Vec::new, |s| s[..lanes(d.kind).len()].iter().flat_map(|r| r.iter().copied()).collect()),
+            })
+            .collect()
     }
 
     /// Sets the chain to `docs`. Field changes alone keep the running notes; any other change
@@ -1277,6 +1998,7 @@ impl MidiFxChain {
         if same_shape {
             for (d, doc) in self.devs.iter_mut().zip(docs) {
                 d.p = doc.p;
+                d.load_steps(&doc.steps);
             }
             return;
         }
@@ -1289,6 +2011,7 @@ impl MidiFxChain {
                 for (i, fd) in f.iter().enumerate() {
                     d.p[i] = clamp_field(doc.kind, i, doc.p[i]).unwrap_or(fd.def);
                 }
+                d.load_steps(&doc.steps);
                 self.devs.push(d);
             }
         }
@@ -1302,7 +2025,9 @@ impl MidiFxChain {
 
 // ---- document section ----
 
-pub const SECTION_TAG: &[u8; 4] = b"MFX1";
+pub const SECTION_TAG: &[u8; 4] = b"MFX2";
+/// Earlier section without step data; still read.
+pub const SECTION_TAG_V1: &[u8; 4] = b"MFX1";
 
 /// Appends the MIDI effect chains of the used tracks: tag, body length, body.
 pub fn write_section(dst: &mut Vec<u8>, tracks: &[Track]) {
@@ -1321,6 +2046,21 @@ pub fn write_section(dst: &mut Vec<u8>, tracks: &[Track]) {
             for v in &d.p[..nf] {
                 out.extend_from_slice(&v.to_le_bytes());
             }
+            let nl = lanes(d.kind).len();
+            out.push(nl as u8);
+            if let Some(st) = &d.steps {
+                for row in &st[..nl] {
+                    for v in row {
+                        out.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            } else {
+                for l in 0..nl {
+                    for i in 0..MAX_STEPS {
+                        out.extend_from_slice(&lane_default(d.kind, l, i).to_le_bytes());
+                    }
+                }
+            }
         }
     }
     dst.extend_from_slice(SECTION_TAG);
@@ -1330,7 +2070,9 @@ pub fn write_section(dst: &mut Vec<u8>, tracks: &[Track]) {
 
 /// Reads the section at `*at`; leaves `*at` unchanged and returns None when it is not there.
 pub fn read_section(b: &[u8], at: &mut usize) -> Option<Vec<(usize, Vec<DevDoc>)>> {
-    if b.get(*at..*at + 4)? != SECTION_TAG {
+    let tag = b.get(*at..*at + 4)?;
+    let v2 = tag == SECTION_TAG;
+    if !v2 && tag != SECTION_TAG_V1 {
         return None;
     }
     fn u8_at(b: &[u8], i: &mut usize) -> Option<u8> {
@@ -1375,8 +2117,19 @@ pub fn read_section(b: &[u8], at: &mut usize) -> Option<Vec<(usize, Vec<DevDoc>)
                     p[k] = clamp_field(kind, k, v).unwrap_or(defs[k].def);
                 }
             }
+            let mut steps = Vec::new();
+            if v2 {
+                let nl = u8_at(b, &mut i)? as usize;
+                if nl > MAX_LANES {
+                    return None;
+                }
+                steps.reserve(nl * MAX_STEPS);
+                for _ in 0..nl * MAX_STEPS {
+                    steps.push(f32::from_bits(u32_at(b, &mut i)?));
+                }
+            }
             if !defs.is_empty() {
-                devs.push(DevDoc { kind, on, p });
+                devs.push(DevDoc { kind, on, p, steps });
             }
         }
         out.push((ti, devs));
@@ -1553,6 +2306,49 @@ impl Session {
                 t.mfx.flush();
             }
         }
+    }
+
+    /// Step value of a step device lane (None when there is no such device, lane or step).
+    pub fn midifx_step_get(&self, track: usize, slot: usize, lane: usize, step: usize) -> Option<f32> {
+        self.mfx_ref(track)?.step(slot, lane, step)
+    }
+
+    /// Sets one step (clamped to the lane range); strokes on one lane merge into one undo step.
+    pub fn midifx_step_set(&mut self, track: usize, slot: usize, lane: usize, step: usize, v: f32) -> bool {
+        let Some(kind) = self.mfx_ref(track).and_then(|c| c.devs.get(slot)).map(|d| d.kind) else { return false };
+        if step >= MAX_STEPS || clamp_lane(kind, lane, v).is_none() {
+            return false;
+        }
+        self.checkpoint(UNDO_KIND_STEP, (track as u32) << 16 | (slot as u32) << 8 | lane as u32);
+        self.mfx_track(track).is_some_and(|c| c.set_step(slot, lane, step, v))
+    }
+
+    /// Copies the `MAX_STEPS` values of a lane into `out`; returns how many were written.
+    pub fn midifx_steps_read(&self, track: usize, slot: usize, lane: usize, out: &mut [f32]) -> usize {
+        let Some(d) = self.mfx_ref(track).and_then(|c| c.devs.get(slot)) else { return 0 };
+        let mut n = 0;
+        for (i, o) in out.iter_mut().enumerate().take(MAX_STEPS) {
+            let Some(v) = d.step(lane, i) else { break };
+            *o = v;
+            n += 1;
+        }
+        n
+    }
+
+    /// Writes the first `v.len()` steps of a lane as one undo step; returns the steps written.
+    pub fn midifx_steps_write(&mut self, track: usize, slot: usize, lane: usize, v: &[f32]) -> usize {
+        let Some(kind) = self.mfx_ref(track).and_then(|c| c.devs.get(slot)).map(|d| d.kind) else { return 0 };
+        if lane >= lanes(kind).len() || v.is_empty() {
+            return 0;
+        }
+        self.checkpoint(0, 0);
+        let Some(c) = self.mfx_track(track) else { return 0 };
+        v.iter().take(MAX_STEPS).enumerate().filter(|&(i, &x)| c.set_step(slot, lane, i, x)).count()
+    }
+
+    /// Step a lane of a step device played last (-1 while idle).
+    pub fn midifx_step_pos(&self, track: usize, slot: usize, lane: usize) -> i32 {
+        self.mfx_ref(track).map_or(-1, |c| c.step_pos(slot, lane))
     }
 
     /// Writes kind, on and held-note count per device; returns the device count.
