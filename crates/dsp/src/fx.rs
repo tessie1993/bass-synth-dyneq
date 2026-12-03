@@ -1698,6 +1698,8 @@ mod tests {
     fn hyper_retrig_restarts_the_voices() {
         let mut eng = crate::BassSynthEngine::new(SR);
         eng.set_param(2078, 1.0);
+        eng.set_param(275, 1.0);
+        eng.set_param(276, 0.5);
         let mut buf = (vec![0.0; 4096], vec![0.0; 4096]);
         eng.note_on(40, 1.0);
         eng.process_block(&mut buf.0, &mut buf.1);
