@@ -271,6 +271,61 @@ function bootstrapBassSynthApp() {
   actionsBar.appendChild(importInput);
   headerEl.appendChild(actionsBar);
 
+  // Always-visible transport, tempo and preset switch
+  const mkHdrBtn = (cls, text, label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.textContent = text;
+    b.setAttribute('aria-label', label);
+    return b;
+  };
+  const quickBar = document.createElement('div');
+  quickBar.className = 'hdr-quick';
+  const hdrPlay = mkHdrBtn('hdr-btn hdr-quick-play', '\u25B6', 'Play');
+  const hdrBpm = mkHdrBtn('hdr-btn hdr-quick-bpm', '', 'Tempo');
+  const deskBpm = mkHdrBtn('hdr-btn hdr-bpm-desk', '', 'Tempo');
+  const presetSwitch = document.createElement('div');
+  presetSwitch.className = 'hdr-pset';
+  const hdrPrev = mkHdrBtn('hdr-btn hdr-pset-step', '\u25C0', 'Previous Preset');
+  const hdrName = mkHdrBtn('hdr-btn hdr-pset-name', '', 'Choose preset');
+  hdrName.setAttribute('aria-haspopup', 'dialog');
+  const hdrNext = mkHdrBtn('hdr-btn hdr-pset-step', '\u25B6', 'Next Preset');
+  presetSwitch.append(hdrPrev, hdrName, hdrNext);
+  quickBar.append(hdrPlay, hdrBpm, presetSwitch);
+  headerEl.insertBefore(quickBar, modeTabs);
+  actionsBar.insertBefore(deskBpm, audioBtn);
+
+  function openPresetList() {
+    const list = document.createElement('div');
+    list.className = 'hdr-plist';
+    let sheet = null;
+    const addItem = (opt) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'hdr-plist-item' + (opt.value === presetSel.value ? ' is-current' : '');
+      b.textContent = opt.textContent;
+      b.addEventListener('click', () => {
+        presetSel.value = opt.value;
+        presetSel.dispatchEvent(new Event('change'));
+        sheet.close();
+      });
+      list.appendChild(b);
+    };
+    Array.from(presetSel.children).forEach((n) => {
+      if (n.tagName === 'OPTGROUP') {
+        const h = document.createElement('div');
+        h.className = 'hdr-plist-head';
+        h.textContent = n.label;
+        list.appendChild(h);
+        Array.from(n.children).forEach(addItem);
+      } else addItem(n);
+    });
+    sheet = openSheet({ title: 'PRESETS', content: list });
+    const cur = list.querySelector('.is-current');
+    if (cur) cur.scrollIntoView({ block: 'center' });
+  }
+
   // Instantiate Engine and wire UI
   const engine = new BassSynthAudioEngine();
   let synthUi = null;
@@ -490,6 +545,12 @@ function bootstrapBassSynthApp() {
 
     const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
     audioBtn.classList.toggle('is-running', st.running);
+    const playingNow = st.running && playing;
+    hdrPlay.textContent = playingNow ? '\u25A0' : '\u25B6';
+    hdrPlay.setAttribute('aria-label', playingNow ? 'Stop' : 'Play');
+    hdrPlay.classList.toggle('is-active', playingNow);
+    const bv = engine.getParam(PARAM_ID.BPM);
+    hdrBpm.textContent = deskBpm.textContent = String(Number.isInteger(bv) ? bv : Math.round(bv * 10) / 10);
     if (!st.running) {
       audioBtn.textContent = '▶ START';
     } else {
@@ -503,6 +564,9 @@ function bootstrapBassSynthApp() {
     const userName = engine.getUserPresetName();
     presetSel.value = userName ? 'u:' + userName : 'f:' + (st.presetIndex || 0);
     delPresetBtn.disabled = !userName;
+    const selOpt = presetSel.options[presetSel.selectedIndex];
+    hdrName.textContent = selOpt ? selOpt.textContent : '';
+    hdrName.title = hdrName.textContent;
     mainSlider.value = String(engine.getParam(PARAM_ID.MASTER_GAIN));
     syncHeaderStatus(st);
   }
@@ -515,6 +579,18 @@ function bootstrapBassSynthApp() {
   nextPresetBtn.addEventListener('click', () => {
     if (engine.getStatus().ready) stepPreset(1);
   });
+
+  hdrPlay.addEventListener('click', () => audioBtn.click());
+  hdrPrev.addEventListener('click', () => prevPresetBtn.click());
+  hdrNext.addEventListener('click', () => nextPresetBtn.click());
+  hdrName.addEventListener('click', () => {
+    if (engine.getStatus().ready) openPresetList();
+  });
+  [hdrBpm, deskBpm].forEach((b) =>
+    b.addEventListener('click', () => {
+      if (keyboardUi) keyboardUi.openTempo();
+    })
+  );
 
   presetSel.addEventListener('change', () => {
     if (engine.getStatus().ready) loadPresetValue(presetSel.value);
@@ -655,6 +731,7 @@ function bootstrapBassSynthApp() {
         syncHeaderStatus(st);
       });
       engine.on('param', (id) => {
+        if (id === PARAM_ID.BPM) syncHeaderStatus();
         if (id === PARAM_ID.MASTER_GAIN || id === PARAM_ID.PATTERN_PLAY) {
           syncHeaderControls();
         }
@@ -701,7 +778,13 @@ function bootstrapBassSynthApp() {
         else if (phoneLandscape.matches) h = 0;
         document.documentElement.style.setProperty('--nav-h', h + 'px');
       };
-      syncNavH();
+      const placeQuick = () => {
+        if (phoneLandscape.matches) navHost.insertBefore(quickBar, navHost.firstChild);
+        else headerEl.insertBefore(quickBar, modeTabs);
+        syncNavH();
+      };
+      phoneLandscape.addEventListener('change', placeQuick);
+      placeQuick();
       window.addEventListener('resize', syncNavH);
       if (typeof ResizeObserver === 'function') new ResizeObserver(syncNavH).observe(groupBar);
       synthUi.onViewChange(currentView);
