@@ -97,6 +97,17 @@ impl FxChain {
         true
     }
 
+    pub(crate) fn ensure_rack(&mut self) {
+        if self.rack.is_none() {
+            self.rack = Some(Box::new(FxRack::new(self.sr)));
+        }
+    }
+
+    pub(crate) fn set_params(&mut self, p: FxParams) {
+        self.params = p;
+        self.refresh();
+    }
+
     pub fn get(&self, id: u32) -> f32 {
         if (SC_ID_BASE..=SC_ID_END).contains(&id) {
             return match &self.rack {
