@@ -27,6 +27,8 @@ export const PARAM_ID = Object.freeze({
   ENV_LEGATO_INV_BASE: 1806,
   OSC_STACK_BASE: 1810,
   MOD_SLOT_OUTPUT_BASE: 1820,
+  OSC_SAMPLE_BASE: 2200,
+  OSC_SAMPLE_STRIDE: 12,
 
   // OSC A (100..119)
   OSC_A_ENABLED: 100,
@@ -459,6 +461,8 @@ export const SAMPLE_BANK_NAMES = Object.freeze([
   'Reese Slab', 'Sub Pluck 808', 'Metallic Bow', 'Acid Slap', 'User 1', 'User 2', 'User 3', 'User 4', 'Reese Slab',
 ]);
 
+export const SAMPLE_LOOP_NAMES = Object.freeze(['Scan Loop', 'One-Shot', 'Fwd Loop', 'Rev Loop', 'Fwd/Rwd']);
+
 export const OSC_MODE_NAMES = Object.freeze([
   'Wavetable',
   'Sample',
@@ -859,6 +863,22 @@ export const PARAM_META = (function buildParamMeta() {
   for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
   for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
   for (let s = 0; s < 32; s++) def(1820 + s, `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
+  for (let o = 0; o < 3; o++) {
+    const b = 2200 + o * 12;
+    const p = `OSC ${'ABC'[o]} Sample`;
+    def(b, `${p} Start`, 0, 1, 0, 0.001, '%', false, 'float');
+    def(b + 1, `${p} End`, 0, 1, 1, 0.001, '%', false, 'float');
+    def(b + 2, `${p} Loop Mode`, 0, 4, 0, 1, '', false, 'enum');
+    def(b + 3, `${p} Loop Start`, 0, 1, 0, 0.001, '%', false, 'float');
+    def(b + 4, `${p} Loop End`, 0, 1, 1, 0.001, '%', false, 'float');
+    def(b + 5, `${p} Reverse`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 6, `${p} Key Track`, 0, 1, 1, 1, '', false, 'bool');
+    def(b + 7, `${p} Root Note`, 0, 127, 36, 1, '', false, 'int');
+    def(b + 8, `${p} Tempo Sync`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 9, `${p} Source BPM`, 0, 400, 0, 0.1, 'BPM', false, 'float');
+    def(b + 10, `OSC ${'ABC'[o]} Pack Wavetable`, 0, 999999, 0, 1, '', false, 'int');
+    def(b + 11, `${p} Pack Item`, 0, 999999, 0, 1, '', false, 'int');
+  }
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');

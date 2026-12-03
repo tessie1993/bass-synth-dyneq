@@ -2,12 +2,14 @@
 // Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with long-press mapping, reorderable FX Rack)
 
 import { mountTimeline } from './ui-timeline.js';
+import { createContentLibrary, openContentBrowser, contentNoteName } from './content-packs.js';
 import {
   PARAM_ID,
   PARAM_META,
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
+  SAMPLE_LOOP_NAMES,
   WARP_MODE_NAMES,
   UNISON_STACK_NAMES,
   OSC_ROUTE_NAMES,
@@ -66,6 +68,8 @@ export function mountSynthUi(container, engine) {
   container.appendChild(root);
 
   const paramControls = new Map(); // paramId -> Array<() => void> sync callbacks
+  const content = createContentLibrary(engine);
+  window.__BASS_SYNTH_CONTENT__ = content;
   const knobRegistry = new Map(); // paramId -> knob instances for mod rings
 
   const telEnv = (t, e) => {
@@ -912,19 +916,24 @@ export function mountSynthUi(container, engine) {
     prevBtn.type = 'button';
     prevBtn.className = 's2-mini-btn';
     prevBtn.textContent = '<';
-    prevBtn.addEventListener('click', () => {
-      const b = (Math.round(engine.getParam(pBank)) + 8) % 9;
-      engine.setParam(pBank, b, true);
-    });
+    prevBtn.title = 'Previous wavetable / sample';
+    prevBtn.setAttribute('aria-label', `${oscLabels[o]} previous source`);
+    prevBtn.addEventListener('click', () => content.step(o, -1));
     const bankSel = makeSelect(pBank, WT_BANK_NAMES, 's2-bank-sel');
+    bankSel.hidden = true;
+    const sourceBtn = document.createElement('button');
+    sourceBtn.type = 'button';
+    sourceBtn.className = 's2-source-btn';
+    sourceBtn.title = 'Open the content browser';
+    sourceBtn.setAttribute('aria-label', `${oscLabels[o]} source browser`);
+    sourceBtn.addEventListener('click', () => openContentBrowser(content, engine, o));
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 's2-mini-btn';
     nextBtn.textContent = '>';
-    nextBtn.addEventListener('click', () => {
-      const b = (Math.round(engine.getParam(pBank)) + 1) % 9;
-      engine.setParam(pBank, b, true);
-    });
+    nextBtn.title = 'Next wavetable / sample';
+    nextBtn.setAttribute('aria-label', `${oscLabels[o]} next source`);
+    nextBtn.addEventListener('click', () => content.step(o, 1));
 
     let is3D = o === 0;
     const viewToggle = document.createElement('button');
@@ -934,6 +943,7 @@ export function mountSynthUi(container, engine) {
 
     bankBar.appendChild(prevBtn);
     bankBar.appendChild(bankSel);
+    bankBar.appendChild(sourceBtn);
     bankBar.appendChild(nextBtn);
     bankBar.appendChild(viewToggle);
     card.appendChild(bankBar);
@@ -945,6 +955,14 @@ export function mountSynthUi(container, engine) {
     };
     registerSync(pMode, syncBankNames);
     syncBankNames();
+
+    const pSmp = (k) => PARAM_ID.OSC_SAMPLE_BASE + o * PARAM_ID.OSC_SAMPLE_STRIDE + k;
+    const syncSource = () => {
+      const lab = content.label(o);
+      sourceBtn.textContent = lab.text;
+      sourceBtn.dataset.state = lab.state;
+    };
+    [pMode, pBank, pSmp(10), pSmp(11)].forEach((id) => registerSync(id, syncSource));
 
     const importBar = document.createElement('div');
     importBar.className = 's2-import-bar';
@@ -1007,6 +1025,7 @@ export function mountSynthUi(container, engine) {
           engine.pushUndo();
           const m = Math.round(engine.getParam(pMode));
           if (m !== 1 && m !== 2) engine.setParam(pMode, 1, false);
+          engine.setParam(pSmp(11), 0, false);
           engine.setParam(pBank, 4 + o, false);
           engine.setParam(pEn, 1, false);
           setImportStatus(`${name} · ${info.seconds.toFixed(2)}s loaded as User ${o + 1}`);
@@ -1034,6 +1053,94 @@ export function mountSynthUi(container, engine) {
     });
     card.appendChild(importBar);
     card.appendChild(importStatus);
+
+    // Sample playback: loop mode, reverse, key track, tempo sync, root note, start/end and loop markers
+    const smpBar = document.createElement('div');
+    smpBar.className = 's2-smp-bar';
+    const loopSel = makeSelect(pSmp(2), SAMPLE_LOOP_NAMES, 's2-smp-loop');
+    loopSel.setAttribute('aria-label', `${oscLabels[o]} sample loop mode`);
+    smpBar.appendChild(loopSel);
+    [[5, 'REV', 'Reverse playback'], [6, 'KEY', 'Key tracking: off plays every key at the recorded speed'], [8, 'SYNC', 'Follow the synth tempo (loops with a known BPM)']].forEach(([k, text, tip]) => {
+      const t = makeToggle(pSmp(k), text, 's2-smp-toggle');
+      t.title = tip;
+      t.setAttribute('aria-label', `${oscLabels[o]} sample ${tip}`);
+      smpBar.appendChild(t);
+    });
+    const rootWrap = document.createElement('div');
+    rootWrap.className = 's2-stepper s2-smp-root';
+    rootWrap.title = 'Root note: the key that plays the sample at its recorded pitch';
+    const rootDec = document.createElement('button');
+    rootDec.type = 'button';
+    rootDec.className = 's2-step-btn';
+    rootDec.textContent = '-';
+    rootDec.setAttribute('aria-label', `${oscLabels[o]} sample root down`);
+    const rootVal = document.createElement('span');
+    rootVal.className = 's2-step-val';
+    const rootInc = document.createElement('button');
+    rootInc.type = 'button';
+    rootInc.className = 's2-step-btn';
+    rootInc.textContent = '+';
+    rootInc.setAttribute('aria-label', `${oscLabels[o]} sample root up`);
+    const bumpRoot = (d) => engine.setParam(pSmp(7), Math.max(0, Math.min(127, Math.round(engine.getParam(pSmp(7))) + d)), true);
+    rootDec.addEventListener('click', () => bumpRoot(-1));
+    rootInc.addEventListener('click', () => bumpRoot(1));
+    rootWrap.appendChild(rootDec);
+    rootWrap.appendChild(rootVal);
+    rootWrap.appendChild(rootInc);
+    smpBar.appendChild(rootWrap);
+    const syncRoot = () => {
+      rootVal.textContent = contentNoteName(engine.getParam(pSmp(7)));
+    };
+    registerSync(pSmp(7), syncRoot);
+    syncRoot();
+    card.appendChild(smpBar);
+
+    const smpRange = document.createElement('div');
+    smpRange.className = 's2-smp-range';
+    const rangeInputs = [[0, 'START'], [1, 'END'], [3, 'L.START'], [4, 'L.END']].map(([k, text]) => {
+      const cell = document.createElement('label');
+      cell.className = 's2-smp-cell';
+      const cap = document.createElement('span');
+      cap.className = 's2-micro-lbl';
+      cap.textContent = text;
+      const inp = document.createElement('input');
+      inp.type = 'range';
+      inp.min = '0';
+      inp.max = '1000';
+      inp.step = '1';
+      inp.className = 's2-smp-slider';
+      inp.setAttribute('aria-label', `${oscLabels[o]} sample ${text.toLowerCase()}`);
+      let armed = false;
+      inp.addEventListener('pointerdown', () => {
+        armed = true;
+      });
+      inp.addEventListener('input', () => {
+        engine.setParam(pSmp(k), Number(inp.value) / 1000, armed);
+        armed = false;
+      });
+      const sync = () => {
+        inp.value = String(Math.round(engine.getParam(pSmp(k)) * 1000));
+      };
+      registerSync(pSmp(k), sync);
+      sync();
+      cell.appendChild(cap);
+      cell.appendChild(inp);
+      smpRange.appendChild(cell);
+      return { k, cell };
+    });
+    card.appendChild(smpRange);
+    const syncSmpBars = () => {
+      const m = Math.round(engine.getParam(pMode));
+      const loop = Math.round(engine.getParam(pSmp(2)));
+      smpBar.hidden = !(m === 1 || m === 4);
+      smpRange.hidden = smpBar.hidden || loop === 0;
+      rangeInputs.forEach(({ k, cell }) => {
+        cell.hidden = (k === 3 || k === 4) && loop < 2;
+      });
+    };
+    registerSync(pMode, syncSmpBars);
+    registerSync(pSmp(2), syncSmpBars);
+    syncSmpBars();
 
     // Pitch row (OCT / SEM / FIN)
     const pitchRow = document.createElement('div');
@@ -1139,6 +1246,28 @@ export function mountSynthUi(container, engine) {
           ctx.lineTo(8 + x, h * 0.5 - lo * (h * 0.42) + 1);
         }
         ctx.stroke();
+        const loopMode = Math.round(engine.getParam(pSmp(2)));
+        if (mode === 1 && loopMode !== 0) {
+          const mark = (k, color, text, top) => {
+            const mx = 8 + engine.getParam(pSmp(k)) * (w - 16);
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(mx, 4);
+            ctx.lineTo(mx, h - 4);
+            ctx.stroke();
+            ctx.fillStyle = color;
+            ctx.font = '9px sans-serif';
+            ctx.fillText(text, Math.max(2, Math.min(w - 14, mx + (k === 1 || k === 4 ? -12 : 3))), top);
+          };
+          mark(0, '#c8dd40', 'S', 12);
+          mark(1, '#c8dd40', 'E', 12);
+          if (loopMode >= 2) {
+            mark(3, '#8bcaf3', 'L', h - 6);
+            mark(4, '#8bcaf3', 'L', h - 6);
+          }
+          return;
+        }
         const sx = 8 + (mode === 1 ? wtPos * 0.65 : wtPos) * (w - 16);
         ctx.strokeStyle = '#c8dd40';
         ctx.lineWidth = 2;
@@ -1257,6 +1386,13 @@ export function mountSynthUi(container, engine) {
     registerSync(pMode, drawOscDisplay);
     registerSync(pBank, drawOscDisplay);
     registerSync(pWtPos, drawOscDisplay);
+    [0, 1, 2, 3, 4].forEach((k) => registerSync(pSmp(k), drawOscDisplay));
+    content.on(() => {
+      syncSource();
+      drawOscDisplay();
+    });
+    engine.on('userAudio', drawOscDisplay);
+    syncSource();
     oscDisplays.push(drawOscDisplay);
 
     // Metallic Lower Chassis Controls
