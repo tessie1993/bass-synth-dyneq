@@ -131,7 +131,6 @@ fn render(eng: &mut BassSynthEngine, i: Option<usize>) -> Render {
 }
 
 #[test]
-#[ignore]
 fn filter_presets_render_stable_and_distinct() {
     let mut eng = BassSynthEngine::new(SR);
     let dry = render(&mut eng, None);
