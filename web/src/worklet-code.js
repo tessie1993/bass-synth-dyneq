@@ -190,6 +190,18 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         }
         break;
       }
+      case 'userAudio': {
+        const pcm = msg.pcm;
+        const dstPtr = this.exports.engine_ext_pcm_ptr(this.ptr);
+        const heap = this._bindMemory();
+        if (pcm && dstPtr && heap && typeof this.exports.engine_load_user_sample === 'function') {
+          const n = Math.min(pcm.length, 65536);
+          heap.set(pcm.subarray(0, n), dstPtr >>> 2);
+          if (msg.kind === 'wavetable') this.exports.engine_load_user_wavetable(this.ptr);
+          else this.exports.engine_load_user_sample(this.ptr, msg.slot >>> 0, n, msg.cycles);
+        }
+        break;
+      }
       case 'requestSync':
         this._postParamSync();
         this._postTelemetry(true);

@@ -393,6 +393,7 @@ export class BassSynthAudioEngine {
       this._mode = 'worklet';
       // Ensure snapshot is pushed cleanly once connected
       node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      this._resendUserAudio();
       return true;
     } catch (err) {
       console.warn('[BassSynth] AudioWorklet unavailable, using ScriptProcessor fallback:', err);
@@ -700,6 +701,183 @@ export class BassSynthAudioEngine {
       out.set(heap.subarray(off, off + _AE_WT_PREVIEW_LEN));
     }
     return out;
+  }
+
+  _pushUserAudio(entry) {
+    const ex = this._shadowExports;
+    if (ex && this._shadowPtr && typeof ex.engine_load_user_sample === 'function') {
+      const dstPtr = ex.engine_ext_pcm_ptr(this._shadowPtr);
+      const heap = this._bindShadowHeap();
+      if (dstPtr && heap) {
+        heap.set(entry.pcm, dstPtr >>> 2);
+        if (entry.kind === 'wavetable') ex.engine_load_user_wavetable(this._shadowPtr);
+        else ex.engine_load_user_sample(this._shadowPtr, entry.slot, entry.pcm.length, entry.cycles);
+      }
+    }
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'userAudio', ...entry });
+    }
+  }
+
+  _resendUserAudio() {
+    const all = this._userAudio || {};
+    Object.keys(all).forEach((k) => this._pushUserAudio(all[k]));
+  }
+
+  supportsUserAudio() {
+    return !!(this._shadowExports && typeof this._shadowExports.engine_load_user_sample === 'function');
+  }
+
+  async _decodeMono(arrayBuffer) {
+    let ctx = this._ctx;
+    let tempCtx = null;
+    if (!ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) throw new Error('AudioContext unavailable for decoding audio');
+      tempCtx = new AudioCtx();
+      ctx = tempCtx;
+    }
+    try {
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      const mono = new Float32Array(decoded.length);
+      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
+        const d = decoded.getChannelData(ch);
+        for (let i = 0; i < mono.length; i++) mono[i] += d[i] / decoded.numberOfChannels;
+      }
+      return { mono, sampleRate: decoded.sampleRate };
+    } finally {
+      if (tempCtx && tempCtx.close) tempCtx.close().catch(() => {});
+    }
+  }
+
+  // Load an audio file as user sample `slot` (0..3). `rootHz` is the pitch the recording plays at.
+  async loadUserSampleFile(slot, arrayBuffer, rootHz = 65.41) {
+    const { mono, sampleRate } = await this._decodeMono(arrayBuffer);
+    const max = 65536;
+    const stride = mono.length > max ? mono.length / max : 1;
+    const n = Math.min(mono.length, max);
+    const pcm = new Float32Array(n);
+    let peak = 1e-6;
+    for (let i = 0; i < n; i++) {
+      pcm[i] = mono[Math.min(mono.length - 1, Math.floor(i * stride))];
+      peak = Math.max(peak, Math.abs(pcm[i]));
+    }
+    for (let i = 0; i < n; i++) pcm[i] *= 0.95 / peak;
+    const seconds = mono.length / sampleRate;
+    const entry = { kind: 'sample', slot: slot | 0, pcm, cycles: Math.max(0.01, rootHz * seconds) };
+    this._userAudio = this._userAudio || {};
+    this._userAudio['s' + (slot | 0)] = entry;
+    this._pushUserAudio(entry);
+    this._emit('userAudio');
+    return { seconds, samples: n };
+  }
+
+  getUserSample(slot) {
+    const e = this._userAudio && this._userAudio['s' + (slot | 0)];
+    return e ? e.pcm : null;
+  }
+
+  // 16 frames x 1024 samples
+  setUserWavetable(pcm) {
+    if (!pcm || pcm.length !== 16 * 1024) return;
+    const entry = { kind: 'wavetable', slot: 0, pcm, cycles: 1 };
+    this._userAudio = this._userAudio || {};
+    this._userAudio.wt = entry;
+    this._pushUserAudio(entry);
+    this._emit('userAudio');
+  }
+
+  // Slice an audio file into 16 single-cycle frames spread across its length.
+  async loadUserWavetableFile(arrayBuffer) {
+    const { mono } = await this._decodeMono(arrayBuffer);
+    const pcm = new Float32Array(16 * 1024);
+    const frameSrc = Math.max(64, Math.min(2048, Math.floor(mono.length / 16)));
+    for (let f = 0; f < 16; f++) {
+      const start = Math.floor((f / 16) * Math.max(0, mono.length - frameSrc));
+      for (let i = 0; i < 1024; i++) {
+        const p = start + (i / 1024) * frameSrc;
+        const i0 = Math.min(mono.length - 1, Math.floor(p));
+        const i1 = Math.min(mono.length - 1, i0 + 1);
+        const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 1024);
+        pcm[f * 1024 + i] = (mono[i0] + (mono[i1] - mono[i0]) * (p - i0)) * (0.15 + 0.85 * w);
+      }
+    }
+    this.setUserWavetable(pcm);
+  }
+
+  // Additive wavetable from two harmonic magnitude sets (frame 1 morphs to frame 16).
+  setUserWavetableHarmonics(harmA, harmB) {
+    const pcm = new Float32Array(16 * 1024);
+    const H = Math.min(harmA.length, harmB.length);
+    for (let f = 0; f < 16; f++) {
+      const m = f / 15;
+      for (let h = 0; h < H; h++) {
+        const a = harmA[h] + (harmB[h] - harmA[h]) * m;
+        if (a < 0.001) continue;
+        const w = (2 * Math.PI * (h + 1)) / 1024;
+        for (let i = 0; i < 1024; i++) pcm[f * 1024 + i] += a * Math.sin(w * i);
+      }
+    }
+    this.setUserWavetable(pcm);
+    try {
+      localStorage.setItem('bass-synth-user-wt-v1', JSON.stringify({ a: Array.from(harmA), b: Array.from(harmB) }));
+    } catch (_) {}
+  }
+
+  getUserWavetableHarmonics() {
+    try {
+      const d = JSON.parse(localStorage.getItem('bass-synth-user-wt-v1') || 'null');
+      if (d && Array.isArray(d.a) && Array.isArray(d.b)) return d;
+    } catch (_) {}
+    return null;
+  }
+
+  // MIDI CC learn
+  _loadMidiMap() {
+    if (this._midiMap) return this._midiMap;
+    try {
+      this._midiMap = JSON.parse(localStorage.getItem('bass-synth-midi-map-v1') || '{}') || {};
+    } catch (_) {
+      this._midiMap = {};
+    }
+    return this._midiMap;
+  }
+
+  startMidiLearn(paramId) {
+    this._midiLearnTarget = Number(paramId);
+    this._emit('midiLearn', this._midiLearnTarget);
+  }
+
+  clearMidiLearn(paramId) {
+    const map = this._loadMidiMap();
+    Object.keys(map).forEach((cc) => {
+      if (map[cc] === Number(paramId)) delete map[cc];
+    });
+    try {
+      localStorage.setItem('bass-synth-midi-map-v1', JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  // Returns true when the CC was consumed by a learned mapping
+  handleMidiCc(cc, value01) {
+    const map = this._loadMidiMap();
+    if (this._midiLearnTarget != null) {
+      map[cc] = this._midiLearnTarget;
+      this._midiLearnTarget = null;
+      try {
+        localStorage.setItem('bass-synth-midi-map-v1', JSON.stringify(map));
+      } catch (_) {}
+      this._emit('midiLearn', null);
+    }
+    const id = map[cc];
+    if (id == null) return false;
+    const meta = PARAM_META[id];
+    if (!meta) return false;
+    const v = meta.log && meta.min > 0
+      ? meta.min * Math.pow(meta.max / meta.min, value01)
+      : meta.min + (meta.max - meta.min) * value01;
+    this.setParam(id, v, false);
+    return true;
   }
 
   async analyzeAudioFile(arrayBuffer) {

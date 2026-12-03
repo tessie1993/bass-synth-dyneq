@@ -5,6 +5,7 @@ import {
   PARAM_ID,
   PARAM_META,
   WT_BANK_NAMES,
+  SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
   WARP_MODE_NAMES,
   OSC_ROUTE_NAMES,
@@ -250,24 +251,99 @@ export function mountSynthUi(container, engine) {
     updateKnobModRings(engine.getTelemetry());
   }
 
+  const sourceBadges = [];
+  function syncSourceBadges() {
+    const counts = {};
+    for (let sl = 0; sl < MOD_SLOT_COUNT; sl++) {
+      const src = Math.round(engine.getParam(matrixParam(sl, 0)));
+      if (src && Math.round(engine.getParam(matrixParam(sl, 1)))) counts[src] = (counts[src] || 0) + 1;
+    }
+    for (let i = 0; i < sourceBadges.length; i++) {
+      const n = counts[sourceBadges[i].src] || 0;
+      if (n) sourceBadges[i].el.dataset.count = String(n);
+      else delete sourceBadges[i].el.dataset.count;
+    }
+  }
+
+  function dropTargetAt(x, y) {
+    const el = document.elementFromPoint(x, y);
+    return el && el.closest ? el.closest('.knob-widget.is-mod-dest') : null;
+  }
+
+  // Long-press arms the source; dragging it onto a knob assigns it (Serum-style drag and drop)
   function bindLongPress(el, src) {
     let timer = null;
     let fired = false;
+    let start = null;
+    let ghost = null;
+    let hover = null;
     const cancel = () => {
       if (timer) clearTimeout(timer);
       timer = null;
     };
-    el.addEventListener('pointerdown', () => {
+    const endDrag = () => {
+      if (ghost) ghost.remove();
+      ghost = null;
+      if (hover) hover.classList.remove('is-drop-target');
+      hover = null;
+      root.classList.remove('is-dragging-source');
+      start = null;
+    };
+    el.addEventListener('pointerdown', (e) => {
       fired = false;
       cancel();
+      start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch (_) {}
       timer = setTimeout(() => {
         fired = true;
         armSource(src);
       }, 480);
     });
-    el.addEventListener('pointerup', cancel);
-    el.addEventListener('pointerleave', cancel);
-    el.addEventListener('pointercancel', cancel);
+    el.addEventListener('pointermove', (e) => {
+      if (!start || e.pointerId !== start.id) return;
+      if (!ghost) {
+        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 10) return;
+        cancel();
+        ghost = document.createElement('div');
+        ghost.className = 's2-drag-ghost';
+        ghost.textContent = MOD_SOURCE_SHORT[src];
+        ghost.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
+        document.body.appendChild(ghost);
+        root.classList.add('is-dragging-source');
+      }
+      ghost.style.left = e.clientX + 'px';
+      ghost.style.top = e.clientY + 'px';
+      const t = dropTargetAt(e.clientX, e.clientY);
+      if (t !== hover) {
+        if (hover) hover.classList.remove('is-drop-target');
+        hover = t;
+        if (hover) hover.classList.add('is-drop-target');
+      }
+    });
+    el.addEventListener('pointerup', (e) => {
+      cancel();
+      if (ghost) {
+        fired = true;
+        const t = dropTargetAt(e.clientX, e.clientY);
+        const destId = t ? Number(t.dataset.paramId) : 0;
+        endDrag();
+        if (destId) {
+          engine.pushUndo();
+          const cur = getMapDepth(src, destId);
+          if (setMapDepth(src, destId, Math.abs(cur) > 0.01 ? cur : 0.5)) {
+            if (armedSource !== src) armSource(src);
+            showMapToast(`${MOD_SOURCE_NAMES[src]} → ${modDestName(destId)}. Drag the knob to set depth.`);
+          }
+        }
+      }
+      start = null;
+    });
+    el.addEventListener('pointercancel', () => {
+      cancel();
+      endDrag();
+    });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     el.addEventListener(
       'click',
@@ -281,8 +357,10 @@ export function mountSynthUi(container, engine) {
       true
     );
     el.classList.add('s2-mod-source');
-    el.title = 'Long-press to map this source to knobs';
+    el.style.touchAction = 'none';
+    el.title = 'Drag onto a knob to map, or long-press to arm';
     armListeners.push(() => el.classList.toggle('is-armed', armedSource === src));
+    sourceBadges.push({ src, el });
   }
 
   let knobMenu = null;
@@ -319,6 +397,22 @@ export function mountSynthUi(container, engine) {
       const lbl = document.createElement('span');
       lbl.textContent = `${MOD_SOURCE_NAMES[src]}  ${Math.round(engine.getParam(matrixParam(s, 2)) * 100)}%`;
       lbl.style.color = MOD_SOURCE_COLORS[src];
+      const mk = (text, k, label) => {
+        const t = document.createElement('button');
+        t.type = 'button';
+        t.className = 's2-step-btn' + (engine.getParam(matrixParam(s, k)) >= 0.5 ? ' is-active' : '');
+        t.textContent = text;
+        t.title = label;
+        t.setAttribute('aria-label', label);
+        t.addEventListener('click', () => {
+          engine.setParam(matrixParam(s, k), engine.getParam(matrixParam(s, k)) >= 0.5 ? 0 : 1, true);
+          openKnobMenu(id, anchor);
+        });
+        return t;
+      };
+      row.appendChild(lbl);
+      row.appendChild(mk('↔', 3, 'Bipolar'));
+      row.appendChild(mk('B', 4, 'Bypass'));
       const del = document.createElement('button');
       del.type = 'button';
       del.className = 's2-step-btn';
@@ -329,10 +423,45 @@ export function mountSynthUi(container, engine) {
         clearSlot(s);
         openKnobMenu(id, anchor);
       });
-      row.appendChild(lbl);
       row.appendChild(del);
       menu.appendChild(row);
     }
+    const acts = document.createElement('div');
+    acts.className = 's2-knob-menu-row';
+    if (any) {
+      const all = document.createElement('button');
+      all.type = 'button';
+      all.className = 's2-toggle';
+      all.textContent = 'REMOVE ALL';
+      all.addEventListener('click', () => {
+        engine.pushUndo();
+        for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+          if (Math.round(engine.getParam(matrixParam(s, 1))) === id) clearSlot(s);
+        }
+        openKnobMenu(id, anchor);
+      });
+      acts.appendChild(all);
+    }
+    const learn = document.createElement('button');
+    learn.type = 'button';
+    learn.className = 's2-toggle';
+    learn.textContent = 'MIDI LEARN';
+    learn.addEventListener('click', () => {
+      engine.startMidiLearn(id);
+      closeKnobMenu();
+      showMapToast(`Move a MIDI knob to control ${modDestName(id)}`);
+    });
+    acts.appendChild(learn);
+    const unlearn = document.createElement('button');
+    unlearn.type = 'button';
+    unlearn.className = 's2-toggle';
+    unlearn.textContent = 'CLEAR MIDI';
+    unlearn.addEventListener('click', () => {
+      engine.clearMidiLearn(id);
+      closeKnobMenu();
+    });
+    acts.appendChild(unlearn);
+    menu.appendChild(acts);
     if (!any) {
       const none = document.createElement('div');
       none.className = 's2-knob-menu-empty';
@@ -413,6 +542,7 @@ export function mountSynthUi(container, engine) {
     });
     if (!knobRegistry.has(id)) knobRegistry.set(id, []);
     knobRegistry.get(id).push(k);
+    k.el.dataset.paramId = String(id);
     if (isModDest(id)) k.el.classList.add('is-mod-dest');
     registerSync(id, () => {
       k.setValue(engine.getParam(id));
@@ -424,13 +554,12 @@ export function mountSynthUi(container, engine) {
   const subTabBar = document.createElement('div');
   subTabBar.className = 'synth-subtabs';
   const subTabs = [
-    { id: 'osc', label: 'OSC A/B/C' },
-    { id: 'sub', label: 'SUB / NOISE' },
-    { id: 'filters', label: 'FILTERS' },
-    { id: 'mix', label: 'MIXER' },
-    { id: 'mod', label: 'ENV / LFO / MACROS' },
+    { id: 'osc', label: 'OSC' },
+    { id: 'mix', label: 'MIX' },
+    { id: 'fx', label: 'FX' },
+    { id: 'matrix', label: 'MATRIX' },
     { id: 'seq', label: 'ARP / CLIP' },
-    { id: 'fx', label: 'FX / MATRIX' },
+    { id: 'mod', label: 'ENV / LFO' },
   ];
   const subTabBtns = {};
   for (let i = 0; i < subTabs.length; i++) {
@@ -464,9 +593,10 @@ export function mountSynthUi(container, engine) {
     c.title = `Map ${MOD_SOURCE_NAMES[src]} to knobs`;
     c.setAttribute('aria-label', `Map ${MOD_SOURCE_NAMES[src]} to knobs`);
     c.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
+    bindLongPress(c, src);
     c.addEventListener('click', () => armSource(src));
+    c.title = `Tap to arm ${MOD_SOURCE_NAMES[src]}, or drag it onto a knob`;
     armListeners.push(() => {
-      c.classList.toggle('is-armed', armedSource === src);
       c.setAttribute('aria-pressed', armedSource === src ? 'true' : 'false');
     });
     mapChips.appendChild(c);
@@ -486,7 +616,7 @@ export function mountSynthUi(container, engine) {
   function syncMapBar() {
     mapHint.textContent = armedSource
       ? `${MOD_SOURCE_NAMES[armedSource]}: drag a knob to set depth, double-tap to remove`
-      : 'Pick a source, then drag knobs. Long-press a knob to see its mappings.';
+      : 'Drag a source onto a knob, or tap one and drag knobs. Long-press a knob for its menu.';
     mapDone.style.display = armedSource ? '' : 'none';
   }
   armListeners.push(syncMapBar);
@@ -510,7 +640,7 @@ export function mountSynthUi(container, engine) {
   // --- SUB OSCILLATOR PANEL ---
   const subCard = document.createElement('section');
   subCard.className = 's2-panel s2-sub-panel';
-  subCard.dataset.section = 'sub';
+  subCard.dataset.section = 'osc';
 
   const subHead = document.createElement('div');
   subHead.className = 's2-panel-head';
@@ -622,7 +752,7 @@ export function mountSynthUi(container, engine) {
     prevBtn.className = 's2-mini-btn';
     prevBtn.textContent = '<';
     prevBtn.addEventListener('click', () => {
-      const b = (Math.round(engine.getParam(pBank)) + 7) % 8;
+      const b = (Math.round(engine.getParam(pBank)) + 8) % 9;
       engine.setParam(pBank, b, true);
     });
     const bankSel = makeSelect(pBank, WT_BANK_NAMES, 's2-bank-sel');
@@ -631,7 +761,7 @@ export function mountSynthUi(container, engine) {
     nextBtn.className = 's2-mini-btn';
     nextBtn.textContent = '>';
     nextBtn.addEventListener('click', () => {
-      const b = (Math.round(engine.getParam(pBank)) + 1) % 8;
+      const b = (Math.round(engine.getParam(pBank)) + 1) % 9;
       engine.setParam(pBank, b, true);
     });
 
@@ -646,6 +776,73 @@ export function mountSynthUi(container, engine) {
     bankBar.appendChild(nextBtn);
     bankBar.appendChild(viewToggle);
     card.appendChild(bankBar);
+
+    const syncBankNames = () => {
+      const m = Math.round(engine.getParam(pMode));
+      const names = m === 1 || m === 2 ? SAMPLE_BANK_NAMES : WT_BANK_NAMES;
+      for (let i = 0; i < bankSel.options.length; i++) bankSel.options[i].textContent = names[i];
+    };
+    registerSync(pMode, syncBankNames);
+    syncBankNames();
+
+    const importBar = document.createElement('div');
+    importBar.className = 's2-import-bar';
+    const pickFile = (onBuf) => {
+      const inp = document.createElement('input');
+      inp.type = 'file';
+      inp.accept = 'audio/*,.wav,.mp3,.ogg,.flac,.m4a';
+      inp.addEventListener('change', () => {
+        const f = inp.files && inp.files[0];
+        if (!f) return;
+        f.arrayBuffer()
+          .then(onBuf)
+          .catch((err) => showMapToast('Could not load audio: ' + (err && err.message ? err.message : err)));
+      });
+      inp.click();
+    };
+    const impBtn = (label, title, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-mini-btn s2-import-btn';
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener('click', () => {
+        if (!engine.supportsUserAudio()) {
+          showMapToast('Audio import needs the Rust engine (not available in fallback mode)');
+          return;
+        }
+        fn();
+      });
+      importBar.appendChild(b);
+    };
+    impBtn('LOAD SAMPLE', 'Import an audio file into this oscillator (first 65k samples)', () =>
+      pickFile((buf) =>
+        engine.loadUserSampleFile(o, buf).then(() => {
+          engine.pushUndo();
+          const m = Math.round(engine.getParam(pMode));
+          if (m !== 1 && m !== 2) engine.setParam(pMode, 1, false);
+          engine.setParam(pBank, 4 + o, false);
+          drawOscDisplay();
+        })
+      )
+    );
+    impBtn('AUDIO → WT', 'Slice an audio file into a 16-frame wavetable', () =>
+      pickFile((buf) =>
+        engine.loadUserWavetableFile(buf).then(() => {
+          engine.pushUndo();
+          engine.setParam(pMode, 0, false);
+          engine.setParam(pBank, 8, false);
+          drawOscDisplay();
+        })
+      )
+    );
+    impBtn('FFT EDIT', 'Draw the harmonics of the user wavetable', () => {
+      engine.pushUndo();
+      engine.setParam(pMode, 0, false);
+      engine.setParam(pBank, 8, false);
+      openFftEditor();
+    });
+    card.appendChild(importBar);
 
     // Pitch row (OCT / SEM / FIN)
     const pitchRow = document.createElement('div');
@@ -729,6 +926,38 @@ export function mountSynthUi(container, engine) {
         ctx.fillStyle = 'rgba(142, 158, 173, 0.45)';
         ctx.font = '600 11px ui-monospace, monospace';
         ctx.fillText('BYPASSED', 10, 20);
+        return;
+      }
+
+      const userPcm = (mode === 1 || mode === 2) && bank >= 4 && bank <= 7 ? engine.getUserSample(bank - 4) : null;
+      if (userPcm) {
+        ctx.strokeStyle = '#75c240';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        const step = userPcm.length / (w - 16);
+        for (let x = 0; x < w - 16; x++) {
+          let lo = 1;
+          let hi = -1;
+          const i0 = Math.floor(x * step);
+          const i1 = Math.min(userPcm.length, Math.floor((x + 1) * step) + 1);
+          for (let i = i0; i < i1; i++) {
+            if (userPcm[i] < lo) lo = userPcm[i];
+            if (userPcm[i] > hi) hi = userPcm[i];
+          }
+          ctx.moveTo(8 + x, h * 0.5 - hi * (h * 0.42));
+          ctx.lineTo(8 + x, h * 0.5 - lo * (h * 0.42) + 1);
+        }
+        ctx.stroke();
+        const sx = 8 + (mode === 1 ? wtPos * 0.65 : wtPos) * (w - 16);
+        ctx.strokeStyle = '#c8dd40';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, 4);
+        ctx.lineTo(sx, h - 4);
+        ctx.stroke();
+        ctx.fillStyle = '#c8dd40';
+        ctx.font = '9px sans-serif';
+        ctx.fillText(mode === 1 ? 'LOOP START' : 'SCAN', Math.min(w - 64, sx + 4), 12);
         return;
       }
 
@@ -897,7 +1126,7 @@ export function mountSynthUi(container, engine) {
   // --- NOISE OSCILLATOR PANEL ---
   const noiseCard = document.createElement('section');
   noiseCard.className = 's2-panel s2-noise-panel';
-  noiseCard.dataset.section = 'sub';
+  noiseCard.dataset.section = 'osc';
 
   const noiseHead = document.createElement('div');
   noiseHead.className = 's2-panel-head';
@@ -924,7 +1153,7 @@ export function mountSynthUi(container, engine) {
   // --- DUAL FILTER 1 & 2 PANEL ---
   const filterCard = document.createElement('section');
   filterCard.className = 's2-panel s2-filter-panel';
-  filterCard.dataset.section = 'filters';
+  filterCard.dataset.section = 'osc';
 
   let activeFilterIdx = 0; // 0 = Filter 1, 1 = Filter 2
 
@@ -1128,6 +1357,9 @@ export function mountSynthUi(container, engine) {
   // ==========================================================
   // ROW 2: MODULATION ENGINE (MACROS 1-4 + ENV 1-3 + LFO 1-4)
   // ==========================================================
+  const pageRow = document.createElement('div');
+  pageRow.className = 'synth-page-row';
+  root.appendChild(pageRow);
   const modRow = document.createElement('div');
   modRow.className = 'synth-mod-row';
   root.appendChild(modRow);
@@ -1548,6 +1780,162 @@ export function mountSynthUi(container, engine) {
   modRow.appendChild(lfoCard);
   drawLfoCanvas();
 
+  // --- FFT / HARMONIC WAVETABLE EDITOR ---
+  const FFT_BINS = 32;
+  const savedHarm = engine.getUserWavetableHarmonics();
+  const harmA = new Float32Array(FFT_BINS);
+  const harmB = new Float32Array(FFT_BINS);
+  for (let i = 0; i < FFT_BINS; i++) {
+    harmA[i] = savedHarm ? Number(savedHarm.a[i]) || 0 : 1 / (i + 1);
+    harmB[i] = savedHarm ? Number(savedHarm.b[i]) || 0 : i % 2 === 0 ? 1 / (i + 1) : 0;
+  }
+  if (savedHarm && engine.supportsUserAudio()) engine.setUserWavetableHarmonics(harmA, harmB);
+  let fftOverlay = null;
+  function openFftEditor() {
+    if (fftOverlay) fftOverlay.remove();
+    const ov = document.createElement('div');
+    ov.className = 's2-overlay';
+    const box = document.createElement('div');
+    box.className = 's2-overlay-box';
+    box.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">WAVETABLE FFT EDITOR · USER BANK</span></div>';
+    const apply = () => {
+      engine.setUserWavetableHarmonics(harmA, harmB);
+      for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
+    };
+    const canvases = [];
+    const mkEditor = (label, arr) => {
+      const lbl = document.createElement('div');
+      lbl.className = 's2-micro-lbl';
+      lbl.textContent = label;
+      box.appendChild(lbl);
+      const cv = document.createElement('canvas');
+      cv.width = 320;
+      cv.height = 110;
+      cv.className = 's2-fft-canvas';
+      cv.style.touchAction = 'none';
+      const draw = () => {
+        const c = cv.getContext('2d');
+        c.fillStyle = '#1b2229';
+        c.fillRect(0, 0, cv.width, cv.height);
+        const bw = cv.width / FFT_BINS;
+        for (let i = 0; i < FFT_BINS; i++) {
+          const bh = arr[i] * (cv.height - 6);
+          c.fillStyle = i === 0 ? '#c8dd40' : '#75c240';
+          c.fillRect(i * bw + 1, cv.height - bh, bw - 2, bh);
+        }
+      };
+      let down = false;
+      const setAt = (e) => {
+        const r = cv.getBoundingClientRect();
+        const i = Math.max(0, Math.min(FFT_BINS - 1, Math.floor(((e.clientX - r.left) / r.width) * FFT_BINS)));
+        arr[i] = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height));
+        if (arr[i] < 0.03) arr[i] = 0;
+        draw();
+      };
+      cv.addEventListener('pointerdown', (e) => {
+        down = true;
+        cv.setPointerCapture(e.pointerId);
+        setAt(e);
+      });
+      cv.addEventListener('pointermove', (e) => {
+        if (down) setAt(e);
+      });
+      const up = () => {
+        if (down) apply();
+        down = false;
+      };
+      cv.addEventListener('pointerup', up);
+      cv.addEventListener('pointercancel', up);
+      box.appendChild(cv);
+      canvases.push(draw);
+      draw();
+    };
+    mkEditor('FRAME 1 HARMONICS (WT POS 0%) — drag to draw bins 1–32', harmA);
+    mkEditor('FRAME 16 HARMONICS (WT POS 100%)', harmB);
+    const btns = document.createElement('div');
+    btns.className = 's2-clip-edit';
+    const shapes = {
+      SAW: (i) => 1 / (i + 1),
+      SQUARE: (i) => (i % 2 === 0 ? 1 / (i + 1) : 0),
+      SINE: (i) => (i === 0 ? 1 : 0),
+      ORGAN: (i) => ([0, 1, 2, 3, 5, 7].includes(i) ? 0.8 - i * 0.07 : 0),
+      FORMANT: (i) => Math.exp(-Math.pow((i - 9) * 0.3, 2)) + 0.4 / (i + 1),
+      RANDOM: () => Math.random() * Math.random(),
+    };
+    let target = harmA;
+    const tgt = document.createElement('button');
+    tgt.type = 'button';
+    tgt.className = 's2-toggle is-cyan is-active';
+    tgt.textContent = 'FILL: FRAME 1';
+    tgt.addEventListener('click', () => {
+      target = target === harmA ? harmB : harmA;
+      tgt.textContent = target === harmA ? 'FILL: FRAME 1' : 'FILL: FRAME 16';
+    });
+    btns.appendChild(tgt);
+    Object.keys(shapes).forEach((name) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle';
+      b.textContent = name;
+      b.addEventListener('click', () => {
+        for (let i = 0; i < FFT_BINS; i++) target[i] = Math.max(0, Math.min(1, shapes[name](i)));
+        canvases.forEach((d) => d());
+        apply();
+      });
+      btns.appendChild(b);
+    });
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 's2-toggle s2-map-done';
+    close.textContent = 'DONE';
+    close.addEventListener('click', () => {
+      ov.remove();
+      fftOverlay = null;
+    });
+    btns.appendChild(close);
+    box.appendChild(btns);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    fftOverlay = ov;
+    apply();
+  }
+
+  // --- LFO SHAPE PRESETS (written into the drawable shape) ---
+  const lfoShapePresets = {
+    'Saw Down': (p) => 1 - p,
+    'Ramp Up': (p) => p,
+    Triangle: (p) => 1 - Math.abs(2 * p - 1),
+    Square: (p) => (p < 0.5 ? 1 : 0),
+    'Sidechain Pump': (p) => Math.pow(p, 0.45),
+    'Stairs 4': (p) => Math.floor(p * 4) / 3,
+    'Gate 1/8': (p) => (Math.floor(p * 8) % 2 === 0 ? 1 : 0),
+    'Pluck Decay': (p) => Math.exp(-p * 5),
+    'Double Dip': (p) => Math.abs(Math.cos(Math.PI * 2 * p)),
+    Random: () => Math.random(),
+  };
+  const lfoPresetSel = document.createElement('select');
+  lfoPresetSel.className = 's2-select s2-lfo-sel';
+  lfoPresetSel.setAttribute('aria-label', 'LFO shape preset');
+  lfoPresetSel.innerHTML = '<option value="">Shape preset…</option>';
+  Object.keys(lfoShapePresets).forEach((name) => {
+    const o = document.createElement('option');
+    o.value = name;
+    o.textContent = name;
+    lfoPresetSel.appendChild(o);
+  });
+  lfoPresetSel.addEventListener('change', () => {
+    const fn = lfoShapePresets[lfoPresetSel.value];
+    lfoPresetSel.value = '';
+    if (!fn) return;
+    engine.pushUndo();
+    engine.setParam(lfoParam(activeLfoIdx, 0), 5, false);
+    for (let i = 0; i < 16; i++) {
+      engine.setParam(lfoPointParam(activeLfoIdx, i), Math.max(0, Math.min(1, fn(i / 16))), false);
+    }
+    drawLfoCanvas();
+  });
+  lfoCanvas.insertAdjacentElement('afterend', lfoPresetSel);
+
   // --- MIXER ---
   const mixCard = document.createElement('section');
   mixCard.className = 's2-panel s2-mix-panel';
@@ -1598,7 +1986,7 @@ export function mountSynthUi(container, engine) {
     mountParamKnob(st.row, PARAM_ID.MASTER_GAIN, { label: 'GAIN', size: 48, color: '#ff6b8b' });
   }
   mixCard.appendChild(mixGrid);
-  modRow.appendChild(mixCard);
+  pageRow.appendChild(mixCard);
 
   // --- ARPEGGIATOR ---
   const arpCard = document.createElement('section');
@@ -1632,7 +2020,7 @@ export function mountSynthUi(container, engine) {
   arpNote.textContent = 'Hold keys on the keyboard to arpeggiate. Latch keeps them going.';
   arpBody.appendChild(arpNote);
   arpCard.appendChild(arpBody);
-  modRow.appendChild(arpCard);
+  pageRow.appendChild(arpCard);
 
   // --- CLIP SEQUENCER ---
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -1739,7 +2127,7 @@ export function mountSynthUi(container, engine) {
   });
   clipEdit.appendChild(clipClear);
   clipCard.appendChild(clipEdit);
-  modRow.appendChild(clipCard);
+  pageRow.appendChild(clipCard);
 
   let clipPlayStep = -1;
   function syncClip() {
@@ -1896,6 +2284,7 @@ export function mountSynthUi(container, engine) {
       if (pos) pos.textContent = String(i + 1);
     }
     fxGrid.appendChild(fxUtilBox);
+    fxGrid.appendChild(fxEqBox);
   }
 
   function moveFx(moduleId, dir) {
@@ -1980,6 +2369,30 @@ export function mountSynthUi(container, engine) {
   fxUtilRow.className = 's2-knob-row';
   mountParamKnob(fxUtilRow, 1431, { label: 'LOW / HIGH', size: 40, color: '#2ba6e1' });
   fxUtilBox.appendChild(fxUtilRow);
+  const fxEqBox = document.createElement('div');
+  fxEqBox.className = 's2-fx-mod s2-fx-dyneq';
+  const fxEqHead = document.createElement('div');
+  fxEqHead.className = 's2-fx-mod-head';
+  fxEqHead.appendChild(makeLedButton(400, 'Enable Dynamic EQ'));
+  fxEqHead.insertAdjacentHTML('beforeend', '<span>DYNAMIC EQ</span><span class="s2-fx-pos">POST</span>');
+  const fxEqOpen = document.createElement('button');
+  fxEqOpen.type = 'button';
+  fxEqOpen.className = 's2-toggle is-cyan';
+  fxEqOpen.style.marginLeft = 'auto';
+  fxEqOpen.textContent = 'OPEN EDITOR';
+  fxEqOpen.addEventListener('click', () => {
+    const app = window.__BASS_SYNTH_APP__;
+    if (app && typeof app.setView === 'function') app.setView('eq');
+  });
+  fxEqHead.appendChild(fxEqOpen);
+  fxEqBox.appendChild(fxEqHead);
+  const fxEqRow = document.createElement('div');
+  fxEqRow.className = 's2-knob-row';
+  mountParamKnob(fxEqRow, 401, { label: 'DRY/WET', size: 38, color: '#eab308' });
+  mountParamKnob(fxEqRow, 402, { label: 'SHIFT', size: 38, color: '#eab308' });
+  mountParamKnob(fxEqRow, 403, { label: 'IN', size: 38, color: '#eab308' });
+  mountParamKnob(fxEqRow, 404, { label: 'OUT', size: 38, color: '#eab308' });
+  fxEqBox.appendChild(fxEqRow);
   for (let i = 0; i < FX_MODULE_NAMES.length; i++) registerSync(1400 + i, () => syncFxOrder());
   syncFxOrder();
 
@@ -2018,7 +2431,7 @@ export function mountSynthUi(container, engine) {
   // --- 32-SLOT MODULATION MATRIX ---
   const mtxCard = document.createElement('section');
   mtxCard.className = 's2-panel s2-matrix-panel';
-  mtxCard.dataset.section = 'fx';
+  mtxCard.dataset.section = 'matrix';
 
   const mtxHead = document.createElement('div');
   mtxHead.className = 's2-panel-head';
@@ -2200,6 +2613,7 @@ export function mountSynthUi(container, engine) {
       if (!inUse) shownEmpty = true;
       mtxRows[s].style.display = show ? '' : 'none';
     }
+    syncSourceBadges();
     mtxTitle.textContent = `MOD MATRIX (${used}/${MOD_SLOT_COUNT} USED · SYNTH → EQ)`;
   }
 

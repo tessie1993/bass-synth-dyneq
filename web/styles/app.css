@@ -1425,3 +1425,138 @@ input {
     grid-column: 1 / -1;
   }
 }
+
+/* Serum-style pages: OSC | MIX | FX | MATRIX | ARP-CLIP with a persistent modulator strip */
+.synth-rack[data-subtab="osc"] .s2-panel:not([data-section="osc"]):not([data-section="mod"]),
+.synth-rack[data-subtab="mix"] .s2-panel:not([data-section="mix"]):not([data-section="mod"]),
+.synth-rack[data-subtab="fx"] .s2-panel:not([data-section="fx"]):not([data-section="mod"]),
+.synth-rack[data-subtab="matrix"] .s2-panel:not([data-section="matrix"]):not([data-section="mod"]),
+.synth-rack[data-subtab="seq"] .s2-panel:not([data-section="seq"]):not([data-section="mod"]),
+.synth-rack[data-subtab="mod"] .s2-panel:not([data-section="mod"]) {
+  display: none;
+}
+.synth-subtabs {
+  display: flex;
+}
+.synth-mod-row {
+  order: 5;
+}
+.synth-lower-row {
+  display: block;
+}
+.synth-page-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.s2-fx-grid {
+  max-height: none;
+}
+.s2-matrix-list {
+  max-height: 60vh;
+}
+@media (min-width: 901px) {
+  .synth-subtab-btn[data-tab="mod"] {
+    display: none;
+  }
+  .s2-fx-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 900px) {
+  .synth-rack:not([data-subtab="mod"]) .s2-panel[data-section="mod"] {
+    display: none;
+  }
+}
+.s2-map-chips {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.s2-map-chips .s2-map-chip {
+  min-width: 30px;
+  padding: 3px 5px;
+  font-size: 10px;
+}
+.s2-mod-source {
+  position: relative;
+}
+.s2-mod-source[data-count]::after {
+  content: attr(data-count);
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  min-width: 13px;
+  height: 13px;
+  line-height: 13px;
+  border-radius: 7px;
+  font-size: 8px;
+  text-align: center;
+  background: #eefdff;
+  color: #10161a;
+  pointer-events: none;
+}
+.s2-drag-ghost {
+  position: fixed;
+  z-index: 1000;
+  transform: translate(-50%, -150%);
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  background: var(--chip-color, #2ba6e1);
+  color: #10161a;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+}
+.synth-rack.is-dragging-source .knob-widget.is-mod-dest {
+  outline: 1px dashed rgba(238, 253, 255, 0.35);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.knob-widget.is-drop-target {
+  outline: 2px solid #eefdff !important;
+  background: rgba(238, 253, 255, 0.12);
+}
+.s2-import-bar {
+  display: flex;
+  gap: 4px;
+  padding: 0 6px 4px;
+}
+.s2-import-btn {
+  flex: 1 1 0;
+  font-size: 9px;
+  min-height: 26px;
+  white-space: nowrap;
+}
+.s2-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(8, 12, 15, 0.82);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+}
+.s2-overlay-box {
+  width: min(520px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  background: #20272e;
+  border: 1px solid #3a4651;
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.s2-fft-canvas {
+  width: 100%;
+  height: 120px;
+  border-radius: 4px;
+  border: 1px solid #303a45;
+}
+.s2-knob-menu-row .s2-step-btn.is-active {
+  background: #2ba6e1;
+  color: #10161a;
+}

@@ -395,6 +395,11 @@ export const WT_BANK_NAMES = Object.freeze([
   'Acid 303',
   'Sub Harmonic',
   'Digital Brutal',
+  'User',
+]);
+
+export const SAMPLE_BANK_NAMES = Object.freeze([
+  'Reese Slab', 'Sub Pluck 808', 'Metallic Bow', 'Acid Slap', 'User 1', 'User 2', 'User 3', 'User 4', 'Reese Slab',
 ]);
 
 export const OSC_MODE_NAMES = Object.freeze([
@@ -767,7 +772,7 @@ export const PARAM_META = (function buildParamMeta() {
     const p = oscLabels[i];
     def(b + 0, `${p} Enabled`, 0, 1, i === 0 ? 1 : 0, 1, '', false, 'bool');
     def(b + 1, `${p} Mode`, 0, 4, 0, 1, '', false, 'enum');
-    def(b + 2, `${p} Bank`, 0, 7, 0, 1, '', false, 'enum');
+    def(b + 2, `${p} Bank`, 0, 8, 0, 1, '', false, 'enum');
     def(b + 3, `${p} Octave`, -4, 4, 0, 1, 'oct', false, 'int');
     def(b + 4, `${p} Semitone`, -12, 12, 0, 1, 'st', false, 'int');
     def(b + 5, `${p} Fine`, -100, 100, 0, 1, 'ct', false, 'float');

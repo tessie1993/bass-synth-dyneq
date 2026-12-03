@@ -118,6 +118,21 @@ pub unsafe extern "C" fn engine_analyze_ext_pcm(ptr: *mut WasmHost, len: usize) 
     host.engine.write_telemetry(&mut host.telemetry);
 }
 
+/// Copy `len` samples from the ext PCM buffer into user sample `slot`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, len: usize, cycles: f32) {
+    let host = &mut *ptr;
+    let n = len.min(EXT_PCM_MAX);
+    host.engine.load_user_sample(slot as usize, &host.ext_pcm[..n], cycles);
+}
+
+/// Build the user wavetable bank from 16 x 1024 samples in the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_user_wavetable(ptr: *mut WasmHost) {
+    let host = &mut *ptr;
+    host.engine.load_user_wavetable(&host.ext_pcm[..16 * 1024]);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn engine_note_on(ptr: *mut WasmHost, note: u32, vel: f32) {
     (*ptr).engine.note_on((note & 0x7F) as u8, vel);
