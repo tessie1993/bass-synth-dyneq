@@ -21,7 +21,7 @@ pub const DOC_MAGIC_V1: &[u8; 4] = b"BSS1";
 const OLD_TRACKS: usize = 8;
 pub const UNDO_DEPTH: usize = 64;
 
-const FX_IDS: [(u32, u32); 4] = [(270, 287), (1400, 1431), (1440, 1484), (2000, 2199)];
+const FX_IDS: [(u32, u32); 5] = [(270, 287), (1400, 1434), (1440, 1484), (2000, 2199), (3800, 3823)];
 
 struct W(Vec<u8>);
 
@@ -921,7 +921,7 @@ fn get_inst(r: &mut R) -> Option<(InstDoc, bool)> {
     let kind = InstKind::from_u32(r.u8()? as u32)?;
     let armed = r.b()?;
     let inst = match kind {
-        InstKind::None => InstDoc::None,
+        InstKind::None | InstKind::PolySynth | InstKind::SimpleSampler => InstDoc::None,
         InstKind::Synth => InstDoc::Synth,
         InstKind::Sampler => {
             let n = r.count(1 << 24)?;

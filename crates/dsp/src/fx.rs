@@ -46,7 +46,7 @@ impl DistType {
     }
 }
 
-pub const FX_MODULES: usize = 13;
+pub const FX_MODULES: usize = 16;
 pub const FX_EXT_LEN: usize = 45;
 
 pub const M_DIST: u8 = 0;
@@ -62,9 +62,13 @@ pub const M_EQ: u8 = 9;
 pub const M_SHIFT: u8 = 10;
 pub const M_FILTER: u8 = 11;
 pub const M_UTIL: u8 = 12;
+pub const M_LIMIT: u8 = 13;
+pub const M_GATE: u8 = 14;
+pub const M_DEESS: u8 = 15;
 
 pub const DEFAULT_FX_ORDER: [u8; FX_MODULES] = [
-    M_EQ, M_COMP, M_DIST, M_CHORUS, M_FLANGER, M_PHASER, M_HYPER, M_OTT, M_SHIFT, M_DELAY, M_REVERB, M_FILTER, M_UTIL,
+    M_EQ, M_COMP, M_DIST, M_CHORUS, M_FLANGER, M_PHASER, M_HYPER, M_OTT, M_SHIFT, M_DELAY, M_REVERB, M_FILTER, M_UTIL, M_LIMIT,
+    M_GATE, M_DEESS,
 ];
 
 /// the reference synth rack params (ids 2000 + index): (min, max, default).
@@ -130,8 +134,8 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
         t[X2_BUS + i] = (0.0, 2.0, 0.0);
         i += 1;
     }
-    t[X2_ORDER] = (0.0, 12.0, 11.0);
-    t[X2_ORDER + 1] = (0.0, 12.0, 12.0);
+    t[X2_ORDER] = (0.0, 15.0, 11.0);
+    t[X2_ORDER + 1] = (0.0, 15.0, 12.0);
     t[X2_SPLIT] = (0.0, 4.0, 0.0);
     t[X2_SPLIT + 1] = (0.0, 4.0, 0.0);
     t[X2_BUS_LEVEL] = (-24.0, 12.0, 0.0);
@@ -209,9 +213,10 @@ pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     (0.0, 1.0, 0.0, false), (0.02, 8.0, 0.4, true), (0.0, 1.0, 0.7, true), (0.0, 0.95, 0.5, true), (0.0, 1.0, 0.5, true),
     // Reverb: on, size, damp, width, mix
     (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.5, true), (0.0, 1.0, 0.4, true), (0.0, 1.0, 1.0, true), (0.0, 1.0, 0.2, true),
-    // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB, then 4 unused
+    // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB, knee dB, lookahead ms,
+    // sidechain high-pass Hz (0 off), unused
     (0.0, 1.0, 0.0, false), (-60.0, 0.0, -18.0, true), (1.0, 20.0, 4.0, true), (0.1, 200.0, 10.0, true), (5.0, 1000.0, 120.0, true),
-    (0.0, 24.0, 0.0, true), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false),
+    (0.0, 24.0, 0.0, true), (0.0, 24.0, 0.0, true), (0.0, 10.0, 0.0, false), (0.0, 500.0, 0.0, false), (0.0, 1.0, 0.0, false),
     // EQ: on, low gain dB, low Hz, mid gain dB, mid Hz, mid Q, high gain dB, high Hz, then 2 unused
     (0.0, 1.0, 0.0, false), (-18.0, 18.0, 0.0, true), (30.0, 600.0, 120.0, true), (-18.0, 18.0, 0.0, true), (100.0, 8000.0, 800.0, true),
     (0.3, 8.0, 1.0, true), (-18.0, 18.0, 0.0, true), (1000.0, 16000.0, 5000.0, true), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false),
@@ -248,6 +253,15 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 _ => lin(min, max),
             }
         }
+        3800..=3823 => {
+            let i = (id - 3800) as usize;
+            let (min, max, _) = crate::dynamics::FX3[i];
+            match (crate::dynamics::fx3_modulatable(i), crate::dynamics::fx3_is_log(i)) {
+                (false, _) => None,
+                (_, true) => log(min, max),
+                _ => lin(min, max),
+            }
+        }
         2600..=2823 => match crate::sidechain::mod_range(id) {
             Some((min, max, true)) => log(min, max),
             Some((min, max, false)) => lin(min, max),
@@ -258,7 +272,7 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
             let (min, max, _) = FX2[i];
             match i {
                 72 | 73 | 80 | 81 | 94 | 101 | 107 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
-                16..=28 | 58..=62 | 71 | 76 | 82..=84 | 88..=90 | 95 | 98..=100 | 104 | 108 | 110..=112 | 128..=130
+                16..=31 | 58..=62 | 71 | 76 | 82..=84 | 88..=90 | 95 | 98..=100 | 104 | 108 | 110..=112 | 128..=130
                 | 132 | 142..=144 | 158..=162 => lin(min, max),
                 _ => None,
             }
@@ -285,14 +299,16 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
         270 | 275 | 280 | 283 => on(None),
         271 => step(0.0, 11.0, Some(M_DIST)),
         1420..=1430 => step(0.0, 4.0, Some((id - 1420) as u8)),
+        1432..=1434 => step(0.0, 4.0, Some((id - 1432) as u8 + 13)),
+        3800..=3823 if crate::dynamics::fx3_is_switch((id - 3800) as usize) => on(None),
         1440..=1484 if (id - 1440) % 5 == 0 && !FX_EXT[(id - 1440) as usize].3 => on(None),
         2000..=2199 => {
             let i = (id - 2000) as usize;
             let (min, max, _) = FX2[i];
             let m = |m: u8| Some(m);
             match i {
-                0..=12 | 53 | 54 => on(None),
-                32..=44 => step(min, max, None),
+                0..=15 | 53 | 54 => on(None),
+                32..=47 => step(min, max, None),
                 55 => step(min, max, m(M_FILTER)),
                 56 => step(min, max, m(M_UTIL)),
                 70 => step(min, max, m(M_DIST)),
@@ -316,8 +332,8 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
 }
 
 /// `FxParams::keep_alive` bits for the two bus sends.
-pub const KEEP_BUS1: u16 = 1 << 13;
-pub const KEEP_BUS2: u16 = 1 << 14;
+pub const KEEP_BUS1: u32 = 1 << 16;
+pub const KEEP_BUS2: u32 = 1 << 17;
 
 pub const X_CHO: usize = 0;
 pub const X_FLA: usize = 5;
@@ -370,7 +386,9 @@ pub struct FxParams {
     pub bpm: f32,
     /// Modules (bit = module id) and buses (`KEEP_BUS1/2`) that keep running at zero mix or send
     /// because the matrix drives that mix or send, so their state never goes stale.
-    pub keep_alive: u16,
+    pub keep_alive: u32,
+    /// LIMITER, GATE and DE-ESSER params, see `dynamics::FX3`.
+    pub x3: [f32; crate::dynamics::FX3_LEN],
     /// MIDI note of the newest voice for key tracking (48 = no shift).
     pub note: f32,
     /// Modules (bit = module id) faded out while the matrix changes one of their selectors.
@@ -389,6 +407,7 @@ impl Default for FxParams {
         }
         Self {
             x2,
+            x3: crate::dynamics::defaults(),
             bpm: 120.0,
             keep_alive: 0,
             note: 48.0,
@@ -429,10 +448,23 @@ impl FxParams {
         let (min, max, _) = FX2[idx];
         let v = v.clamp(min, max);
         self.x2[idx] = v;
-        if (X2_ORDER..X2_ORDER + FX_MODULES - 11).contains(&idx) {
-            self.order[11 + idx - X2_ORDER] = v as u8;
-        } else if (X2_SPLIT..X2_SPLIT + FX_MODULES - 11).contains(&idx) {
+        if (X2_ORDER..X2_ORDER + 2).contains(&idx) {
+            self.set_order(11 + idx - X2_ORDER, v);
+        } else if (X2_SPLIT..X2_SPLIT + 2).contains(&idx) {
             self.split[11 + idx - X2_SPLIT] = v as u8;
+        }
+    }
+
+    pub fn set_x3(&mut self, idx: usize, v: f32) {
+        let (min, max, _) = crate::dynamics::FX3[idx];
+        self.x3[idx] = v.clamp(min, max);
+    }
+
+    pub fn set_order(&mut self, slot: usize, v: f32) {
+        let v = (v.max(0.0) as usize).min(FX_MODULES - 1) as u8;
+        self.order[slot] = v;
+        if (11..13).contains(&slot) {
+            self.x2[X2_ORDER + slot - 11] = v as f32;
         }
     }
 
@@ -452,8 +484,10 @@ impl FxParams {
             280 => b(self.ott_enabled),
             283 => b(self.delay_enabled),
             1420..=1430 => self.split[(id - 1420) as usize] as f32,
+            1432..=1434 => self.split[(id - 1432) as usize + 13] as f32,
             1440..=1484 => self.ext[(id - 1440) as usize],
             2000..=2199 => self.x2[(id - 2000) as usize],
+            3800..=3823 => self.x3[(id - 3800) as usize],
             _ => 0.0,
         }
     }
@@ -466,8 +500,10 @@ impl FxParams {
             280 => self.ott_enabled = v >= 0.5,
             283 => self.delay_enabled = v >= 0.5,
             1420..=1430 => self.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
+            1432..=1434 => self.split[(id - 1432) as usize + 13] = (v.max(0.0) as u8).min(4),
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
+            3800..=3823 => self.set_x3((id - 3800) as usize, v),
             _ => {}
         }
     }
@@ -491,6 +527,7 @@ impl FxParams {
             1431 => &mut self.split_hz,
             1440..=1484 => &mut self.ext[(id - 1440) as usize],
             2000..=2199 => &mut self.x2[(id - 2000) as usize],
+            3800..=3823 => &mut self.x3[(id - 3800) as usize],
             _ => return None,
         })
     }
@@ -517,7 +554,7 @@ impl FxParams {
         };
     }
 
-    /// Sets FX param `id` (270-287, 1400-1431, 1440-1484, 2000-2199); false for other ids.
+    /// Sets FX param `id` (270-287, 1400-1413, 1420-1434, 1440-1484, 2000-2199, 3800-3823); false for other ids.
     pub fn set_id(&mut self, id: u32, v: f32) -> bool {
         match id {
             270 => self.dist_enabled = v >= 0.5,
@@ -538,11 +575,14 @@ impl FxParams {
             285 => self.delay_feedback = v.clamp(0.0, 0.85),
             286 => self.delay_mix = v.clamp(0.0, 1.0),
             287 => self.mono_below_hz = v.clamp(20.0, 300.0),
-            1400..=1410 => self.order[(id - 1400) as usize] = (v.max(0.0) as usize).min(FX_MODULES - 1) as u8,
+            1400..=1410 => self.set_order((id - 1400) as usize, v),
+            1411..=1413 => self.set_order((id - 1411) as usize + 13, v),
             1420..=1430 => self.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
             1431 => self.split_hz = v.clamp(40.0, 2000.0),
+            1432..=1434 => self.split[(id - 1432) as usize + 13] = (v.max(0.0) as u8).min(4),
             1440..=1484 => self.set_ext((id - 1440) as usize, v),
             2000..=2199 => self.set_x2((id - 2000) as usize, v),
+            3800..=3823 => self.set_x3((id - 3800) as usize, v),
             _ => return false,
         }
         true
@@ -571,24 +611,27 @@ impl FxParams {
             286 => self.delay_mix,
             287 => self.mono_below_hz,
             1400..=1410 => self.order[(id - 1400) as usize] as f32,
+            1411..=1413 => self.order[(id - 1411) as usize + 13] as f32,
             1420..=1430 => self.split[(id - 1420) as usize] as f32,
             1431 => self.split_hz,
+            1432..=1434 => self.split[(id - 1432) as usize + 13] as f32,
             1440..=1484 => self.ext[(id - 1440) as usize],
             2000..=2199 => self.x2[(id - 2000) as usize],
+            3800..=3823 => self.x3[(id - 3800) as usize],
             _ => return None,
         })
     }
 
-    /// Bit mask of modules that are in the rack and not bypassed, plus bit 15 when the mono utility runs.
-    pub fn active_mask(&self) -> u16 {
-        let mut m = 0u16;
+    /// Bit mask of modules that are in the rack and not bypassed, plus bit 16 when the mono utility runs.
+    pub fn active_mask(&self) -> u32 {
+        let mut m = 0u32;
         for i in 0..FX_MODULES as u8 {
             if self.module_active(i) {
                 m |= 1 << i;
             }
         }
         if self.mono_below_hz > 25.0 {
-            m |= 1 << 15;
+            m |= 1 << 16;
         }
         m
     }
@@ -618,6 +661,9 @@ impl FxParams {
             M_SHIFT => self.ext[X_SHF] >= 0.5,
             M_FILTER => self.x2[X2_IN_FILTER] >= 0.5,
             M_UTIL => self.x2[X2_IN_UTIL] >= 0.5,
+            M_LIMIT => self.x3[crate::dynamics::X3_LIM] >= 0.5,
+            M_GATE => self.x3[crate::dynamics::X3_GATE] >= 0.5,
+            M_DEESS => self.x3[crate::dynamics::X3_DEESS] >= 0.5,
             _ => false,
         }
     }
@@ -890,6 +936,7 @@ pub struct FxRack {
     /// Per bus and module: 0 bypassed .. 1 running, ramped so switching is click-free; < 0 not yet seen.
     fade: [[f32; FX_MODULES]; 3],
     pub sc: crate::sidechain::RackSc,
+    pub dynx: crate::dynamics::RackDynamics,
 }
 
 impl FxRack {
@@ -964,6 +1011,7 @@ impl FxRack {
             utl_co: [Cached::NEW; 3],
             fade: [[-1.0; FX_MODULES]; 3],
             sc: crate::sidechain::RackSc::new(),
+            dynx: crate::dynamics::RackDynamics::new(),
         }
     }
 
@@ -1021,6 +1069,7 @@ impl FxRack {
         self.utl_side = 0.0;
         self.fade = [[-1.0; FX_MODULES]; 3];
         self.sc.reset();
+        self.dynx.reset();
     }
 
     /// Module `m` is fully faded out on every bus.
@@ -1031,6 +1080,11 @@ impl FxRack {
     /// Restart the hyper voices from a zeroed pitch offset (RETRIG).
     pub fn retrig_hyper(&mut self) {
         self.chorus_phase = 0.75;
+    }
+
+    /// Gain reduction dB of the LIMITER, GATE and DE-ESSER.
+    pub fn dyn_meters(&self) -> [f32; 3] {
+        [self.dynx.limiter.gr_db, self.dynx.gate.gr_db, self.dynx.deess.gr_db]
     }
 
     /// (compressor gain reduction dB, multiband average gain change dB)
@@ -1095,26 +1149,41 @@ impl FxRack {
                 continue;
             }
             seen |= 1 << mi;
-            let on = p.x2[X2_BUS + mi] as u8 == bus && p.duck & (1 << mi) == 0 && p.module_active(m) && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5;
-            let fade = &mut self.fade[bus as usize][mi];
-            if *fade < 0.0 {
-                *fade = if on { 1.0 } else { 0.0 };
-            }
-            if !on && *fade <= 0.0 {
-                continue;
-            }
-            let step = 1.0 / (FX_SWITCH_FADE_S * sr);
-            *fade = if on { (*fade + step).min(1.0) } else { (*fade - step).max(0.0) };
-            let f = *fade;
-            let (wl, wr) = self.run_slot(m, l, r, p, drive_mod);
-            if f >= 1.0 {
-                (l, r) = (wl, wr);
-            } else {
-                l += (wl - l) * f;
-                r += (wr - r) * f;
+            (l, r) = self.bus_module(bus, m, l, r, p, drive_mod, sr);
+        }
+        // A module missing from the order (an order saved before it existed) runs last.
+        let rest = ((1u32 << FX_MODULES) - 1) & !seen;
+        if rest != 0 {
+            for mi in 0..FX_MODULES {
+                if rest & (1 << mi) != 0 {
+                    (l, r) = self.bus_module(bus, mi as u8, l, r, p, drive_mod, sr);
+                }
             }
         }
         (l, r)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn bus_module(&mut self, bus: u8, m: u8, l: f32, r: f32, p: &FxParams, drive_mod: f32, sr: f32) -> (f32, f32) {
+        let mi = m as usize;
+        let on = p.x2[X2_BUS + mi] as u8 == bus && p.duck & (1 << mi) == 0 && p.module_active(m) && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5;
+        let fade = &mut self.fade[bus as usize][mi];
+        if *fade < 0.0 {
+            *fade = if on { 1.0 } else { 0.0 };
+        }
+        if !on && *fade <= 0.0 {
+            return (l, r);
+        }
+        let step = 1.0 / (FX_SWITCH_FADE_S * sr);
+        *fade = if on { (*fade + step).min(1.0) } else { (*fade - step).max(0.0) };
+        let f = *fade;
+        let (wl, wr) = self.run_slot(m, l, r, p, drive_mod);
+        if f >= 1.0 {
+            (wl, wr)
+        } else {
+            (l + (wl - l) * f, r + (wr - r) * f)
+        }
     }
 
     #[inline(always)]
@@ -1178,6 +1247,9 @@ impl FxRack {
             M_EQ => self.fx_eq(l, r, p),
             M_SHIFT => self.fx_shift(l, r, p),
             M_FILTER => self.fx_filter(l, r, p),
+            M_LIMIT => self.dynx.limiter.tick(l, r, &p.x3, self.sample_rate),
+            M_GATE => self.dynx.gate.tick(l, r, &p.x3, self.sample_rate),
+            M_DEESS => self.dynx.deess.tick(l, r, &p.x3, self.sample_rate),
             _ => self.fx_util(l, r, p),
         }
     }
@@ -1532,7 +1604,8 @@ impl FxRack {
     }
 
     fn fx_comp(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
-        self.comp_core(l, r, p, l.abs().max(r.abs()))
+        let det = self.dynx.comp.detector(l, r, p.ext[X_CMP + 8], self.sample_rate);
+        self.comp_core(l, r, p, det)
     }
 
     /// Compressor whose level detector reads `det` (linear peak).
@@ -1544,11 +1617,11 @@ impl FxRack {
         let level_db = 20.0 * det.max(1e-5).log10();
         let c = if level_db > self.comp_env_db { ms_to_coeff(att, sr) } else { ms_to_coeff(rel, sr) };
         self.comp_env_db = level_db + c * (self.comp_env_db - level_db);
-        let over = (self.comp_env_db - thr).max(0.0);
-        self.comp_gr_db = over * (1.0 - 1.0 / ratio.max(1.0));
+        self.comp_gr_db = crate::dynamics::compress_gr(self.comp_env_db, thr, ratio, p.ext[X_CMP + 6]);
         let auto = if p.x2[X2_COMP_COMP] >= 0.5 { -thr * (1.0 - 1.0 / ratio.max(1.0)) * 0.5 } else { 0.0 };
         let g = 10.0_f32.powf((makeup + auto - self.comp_gr_db) / 20.0);
         let mix = p.x2[X2_COMP_MIX];
+        let (l, r) = self.dynx.comp.delay(l, r, p.ext[X_CMP + 7], sr);
         (l + (l * g - l) * mix, r + (r * g - r) * mix)
     }
 
@@ -1798,13 +1871,35 @@ mod tests {
     }
 
     #[test]
-    fn order_covers_all_thirteen_modules() {
+    fn order_covers_every_module() {
         let mut p = bare();
         p.set_x2(X2_ORDER, 3.0);
         p.set_x2(X2_ORDER + 1, 5.0);
-        assert_eq!(&p.order[11..], &[3, 5]);
+        assert_eq!(&p.order[11..13], &[3, 5]);
         p.reset_x2();
         assert_eq!(p.order, DEFAULT_FX_ORDER);
+        assert!(p.set_id(1412, M_COMP as f32));
+        assert_eq!(p.order[14], M_COMP);
+        assert_eq!(p.get_id(1412), Some(M_COMP as f32));
+    }
+
+    #[test]
+    fn a_module_missing_from_the_order_still_runs() {
+        let mut p = bare();
+        p.x3[crate::dynamics::X3_GATE] = 1.0;
+        p.x3[crate::dynamics::X3_GATE + 1] = -6.0;
+        p.set_id(1412, M_UTIL as f32);
+        assert!(!p.order.contains(&M_GATE));
+        let mut rack = FxRack::new(SR);
+        let mut peak = 0.0f32;
+        for i in 0..9600 {
+            let x = 0.05 * (i as f32 * 0.05).sin();
+            let (l, _) = rack.process_sample(x, x, &p, 0.0);
+            if i > 4800 {
+                peak = peak.max(l.abs());
+            }
+        }
+        assert!(peak < 0.005, "gate closes on a quiet signal: {peak}");
     }
 
     #[test]

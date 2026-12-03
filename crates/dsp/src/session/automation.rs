@@ -878,7 +878,7 @@ impl Session {
                         }
                     }
                 }
-                InstKind::None => {}
+                InstKind::PolySynth | InstKind::SimpleSampler | InstKind::None => {}
             }
         }
         if ordinary || self.chain(track as usize).is_some() || track == master_id() {
