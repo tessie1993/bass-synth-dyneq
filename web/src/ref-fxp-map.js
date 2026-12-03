@@ -293,7 +293,9 @@ function v1FxModule(id, prm, short) {
     }
     case 8:
       out.pp = { kParamWet: pct(p(81)), kParamSize: pct(p(82)), kParamFreq: pct(p(84)) };
-      for (const i of [83, 85, 86, 87]) if (changed(i)) out.unknown.push(i);
+      out.ids.push([2111, p(85)], [1457, p(86)]);
+      if (changed(85) || changed(86)) out.approx.push(['Reverb', 'high cut and damping identified by position only']);
+      for (const i of [83, 87]) if (changed(i)) out.unknown.push(i);
       break;
     case 9: {
       const eqHz = (v) => refCutoffHz(v);
@@ -394,7 +396,7 @@ function buildTree(rd, prm, notes) {
       kParamWet: pct(prm[f + 5]),
     },
   };
-  notes.approx.push(['VoiceFilter0.kParamType', 'FILTER 1 · Type', `filter type #${ti} (menu order assumed)`]);
+  if (ti > 11) notes.approx.push(['VoiceFilter0.kParamType', 'FILTER 1 · Type', `filter type #${ti}: menu order verified only for the first 12 entries`]);
   P.env.forEach((e, i) => {
     data[`Env${i}`] = {
       plainParams: {
