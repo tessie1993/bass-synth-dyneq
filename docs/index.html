@@ -2049,6 +2049,187 @@ input {
   .synth-mod-row { grid-template-columns: 190px minmax(0, 1fr) minmax(0, 1.7fr) 124px; }
 }
 
+/* ===== FX PAGE (Serum-style rack list + module rows) — begin ===== */
+.s2-fx-panel { display: flex; flex-direction: column; min-height: 0; }
+.s2-fx-body { display: flex; align-items: stretch; gap: 4px; padding: 4px; min-height: 0; min-width: 0; }
+.s2-fx-side { flex: 0 0 176px; display: flex; flex-direction: column; gap: 4px; min-height: 0; min-width: 0; }
+.s2-fx-side-title { margin: 0; padding: 4px 6px 2px; font-size: 10px; color: var(--text-secondary); }
+.s2-fx-side .s2-scope-canvas { width: 100%; height: 34px; box-sizing: border-box; flex: 0 0 auto; }
+.s2-fx-list {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.s2-fx-li {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 25px;
+  padding: 0 6px 0 0;
+  background: #1c2127;
+  border: 1px solid #303a45;
+  border-left: 3px solid #303a45;
+  border-radius: 3px;
+  box-sizing: border-box;
+}
+.s2-fx-li:has(.s2-led-btn.is-on) { border-left-color: var(--osc-green); }
+.s2-fx-li:has(.s2-led-btn.is-on) .s2-fx-li-name { color: var(--text-primary); }
+.s2-fx-li.is-focus { background: #26303a; border-color: var(--s2-cyan); }
+.s2-fx-li.is-dragging { opacity: 0.55; }
+.s2-fx-grip {
+  flex: 0 0 18px;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #6b7a88;
+  font-size: 14px;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.s2-fx-grip:empty { cursor: default; }
+.s2-fx-li-noled { flex: 0 0 14px; }
+.s2-fx-li-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-self: stretch;
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-align: left;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.s2-fx-li-pos { font-family: var(--font-mono); font-size: 9px; color: var(--text-muted); }
+.s2-fx-drop { position: absolute; left: 0; right: 0; height: 2px; background: #f5d400; box-shadow: 0 0 6px #f5d400; pointer-events: none; z-index: 2; }
+.s2-fx-drop.is-h { top: 2px; bottom: 2px; right: auto; width: 2px; height: auto; }
+.s2-fx-drop[hidden] { display: none; }
+
+.s2-fx-panel .s2-fx-grid {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  max-height: none;
+  overflow-y: visible;
+}
+.s2-fx-panel .s2-fx-mod {
+  flex: 0 0 auto;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.s2-fx-panel .s2-fx-mod:has(.s2-fx-mod-head .s2-led-btn:not(.is-on)) > .s2-knob-row { opacity: 0.5; }
+.s2-fx-panel .s2-fx-mod.is-focus { border-color: var(--s2-cyan); }
+.s2-fx-panel .s2-fx-mod-head {
+  flex: 0 0 214px;
+  box-sizing: border-box;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 4px 6px;
+  padding: 5px 8px;
+  background: linear-gradient(180deg, #2d343c 0%, #23282e 100%);
+  border-right: 1px solid var(--border-bevel);
+  color: var(--text-primary);
+}
+.s2-fx-panel .s2-fx-mod-head > span:not(.s2-fx-pos) { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.s2-fx-panel .s2-fx-mod-head .s2-fx-sel { margin-left: 0; max-width: 84px; }
+.s2-fx-panel .s2-fx-tools { flex: 1 0 100%; margin-left: 0; padding-left: 20px; box-sizing: border-box; justify-content: flex-start; gap: 4px; }
+.s2-fx-panel .s2-fx-tools .s2-fx-pos { order: 5; margin-left: auto; }
+.s2-fx-panel .s2-fx-split { max-width: 76px; }
+.s2-fx-panel .s2-fx-dyneq .s2-fx-mod-head > .s2-fx-pos { flex: 0 0 auto; }
+.s2-fx-panel .s2-fx-dyneq .s2-toggle { flex: 0 0 auto; margin-left: 20px !important; min-height: 24px; }
+.s2-fx-panel .s2-fx-mod > .s2-knob-row {
+  flex: 1 1 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 4px 10px;
+}
+.s2-fx-panel .s2-fx-mod > .s2-knob-row .knob-widget { flex: 0 1 92px; min-width: 0; }
+
+@media (min-width: 1100px) {
+  .synth-rack[data-subtab="fx"] .synth-page-row { display: none; }
+  .synth-rack[data-subtab="fx"] .synth-lower-row { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+  .s2-fx-panel { flex: 1 1 0; }
+  .s2-fx-body { flex: 1 1 0; }
+  .s2-fx-panel .s2-fx-grid { overflow-y: auto; padding-right: 2px; }
+}
+@media (min-width: 1100px) and (max-height: 820px) {
+  .synth-rack[data-subtab="fx"] .synth-lower-row, .s2-fx-panel { flex: 0 0 auto; }
+  .s2-fx-body { flex: 0 0 auto; height: 420px; }
+}
+
+@media (max-width: 1099px) {
+  .s2-fx-panel { overflow: visible; }
+  .s2-fx-body { flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px; }
+  .s2-fx-side { display: contents; }
+  .s2-fx-side-title { flex: 1 1 0; order: 1; font-size: 11px; color: var(--text-primary); }
+  .s2-fx-side .s2-scope-canvas { order: 2; flex: 0 0 150px; width: 150px; }
+  .s2-fx-list {
+    order: 3;
+    flex: 0 0 100%;
+    box-sizing: border-box;
+    flex-direction: row;
+    gap: 5px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 5px 0;
+    position: sticky;
+    top: var(--fx-sticky-top, 0px);
+    z-index: 15;
+    background: #23282e;
+    box-shadow: 0 6px 8px -6px rgba(0, 0, 0, 0.7);
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .s2-fx-list::-webkit-scrollbar { display: none; }
+  .s2-fx-li { min-height: 42px; gap: 2px; padding-right: 10px; border-left-width: 1px; border-top: 3px solid #303a45; border-radius: 4px; }
+  .s2-fx-li:has(.s2-led-btn.is-on) { border-top-color: var(--osc-green); }
+  .s2-fx-grip { flex-basis: 26px; }
+  .s2-fx-grip:empty { flex-basis: 8px; }
+  .s2-fx-li-name { overflow: visible; padding: 0 2px 0 8px; font-size: 11px; }
+  .s2-fx-li-pos { display: none; }
+  .s2-fx-li .s2-led-btn, .s2-fx-panel .s2-fx-mod-head .s2-led-btn { position: relative; width: 18px; height: 18px; min-width: 18px; }
+  .s2-fx-li .s2-led-btn::before, .s2-fx-panel .s2-fx-mod-head .s2-led-btn::before { content: ''; position: absolute; inset: -13px -8px; }
+  .s2-fx-li-noled { display: none; }
+
+  .s2-fx-panel .s2-fx-grid { order: 4; flex: 0 0 100%; gap: 6px; }
+  .s2-fx-panel .s2-fx-mod { flex-direction: column; overflow: visible; }
+  .s2-fx-panel .s2-fx-mod-head { flex: 0 0 auto; flex-wrap: nowrap; gap: 8px; padding: 4px 6px 4px 10px; border-right: 0; border-bottom: 1px solid var(--border-bevel); border-radius: 4px 4px 0 0; min-height: 48px; font-size: 11px; }
+  .s2-fx-panel .s2-fx-mod-head .s2-fx-sel { min-height: 40px; max-width: 92px; }
+  .s2-fx-panel .s2-fx-tools { flex: 0 0 auto; padding-left: 0; margin-left: auto; gap: 4px; }
+  .s2-fx-panel .s2-fx-tools .s2-fx-pos { order: 0; margin-left: 0; }
+  .s2-fx-panel .s2-fx-split { min-height: 40px; max-width: 70px; }
+  .s2-fx-panel .s2-fx-tools .s2-step-btn { min-width: 40px; min-height: 40px; }
+  .s2-fx-panel .s2-fx-dyneq .s2-toggle { margin-left: auto !important; min-height: 40px; }
+  .s2-fx-panel .s2-fx-mod > .s2-knob-row { flex: 0 0 auto; flex-wrap: wrap; justify-content: space-around; gap: 8px 4px; padding: 8px 6px; }
+  .s2-fx-panel .s2-fx-mod > .s2-knob-row .knob-widget { flex: 0 0 auto; min-width: 62px; }
+}
+/* ===== FX PAGE — end ===== */
+
 </style>
 </head>
 <body>
@@ -8974,14 +9155,25 @@ function mountSynthUi(container, engine) {
   fxCard.dataset.section = 'fx';
 
   const fxHead = document.createElement('div');
-  fxHead.className = 's2-panel-head';
-  fxHead.innerHTML = '<span class="s2-panel-title">BASS FX RACK &amp; OSCILLOSCOPE</span>';
+  fxHead.className = 's2-fx-side';
+  fxHead.innerHTML = '<span class="s2-panel-title s2-fx-side-title">FX RACK</span>';
+  const fxList = document.createElement('div');
+  fxList.className = 's2-fx-list';
+  fxList.setAttribute('role', 'list');
+  const fxDropLine = document.createElement('div');
+  fxDropLine.className = 's2-fx-drop';
+  fxDropLine.hidden = true;
+  fxList.appendChild(fxDropLine);
+  fxHead.appendChild(fxList);
   const scopeCanvas = document.createElement('canvas');
   scopeCanvas.width = 220;
   scopeCanvas.height = 42;
   scopeCanvas.className = 's2-scope-canvas';
   fxHead.appendChild(scopeCanvas);
-  fxCard.appendChild(fxHead);
+  const fxBody = document.createElement('div');
+  fxBody.className = 's2-fx-body';
+  fxBody.appendChild(fxHead);
+  fxCard.appendChild(fxBody);
 
   const fxGrid = document.createElement('div');
   fxGrid.className = 's2-fx-grid';
@@ -9053,6 +9245,144 @@ function mountSynthUi(container, engine) {
   fxGrid.appendChild(delBox);
 
   const fxBoxes = new Array(FX_MODULE_NAMES.length).fill(null);
+  const fxListItems = new Array(FX_MODULE_NAMES.length).fill(null);
+  let fxFocusBox = null;
+  let fxFocusItem = null;
+
+  function syncFxStickyTop() {
+    let top = 0;
+    const bars = [document.querySelector('.app-nav'), root.querySelector('.s2-map-bar')];
+    for (let i = 0; i < bars.length; i++) {
+      const el = bars[i];
+      if (!el || !el.offsetParent) continue;
+      const cs = getComputedStyle(el);
+      if (cs.position === 'sticky') top = Math.max(top, (parseFloat(cs.top) || 0) + el.offsetHeight);
+    }
+    fxList.style.setProperty('--fx-sticky-top', `${top}px`);
+  }
+  window.addEventListener('resize', syncFxStickyTop);
+  setTimeout(syncFxStickyTop, 0);
+
+  function focusFx(box, item, scroll) {
+    if (scroll) syncFxStickyTop();
+    if (fxFocusBox) fxFocusBox.classList.remove('is-focus');
+    if (fxFocusItem) fxFocusItem.classList.remove('is-focus');
+    fxFocusBox = box;
+    fxFocusItem = item;
+    box.classList.add('is-focus');
+    item.classList.add('is-focus');
+    if (!scroll) return;
+    const inner = fxGrid.scrollHeight > fxGrid.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(fxGrid).overflowY);
+    if (inner) {
+      const top = box.getBoundingClientRect().top - fxGrid.getBoundingClientRect().top + fxGrid.scrollTop;
+      fxGrid.scrollTo({ top: Math.max(0, top - 4), behavior: 'smooth' });
+    } else {
+      const lr = fxList.getBoundingClientRect();
+      const stuck = getComputedStyle(fxList).position === 'sticky';
+      const off = stuck ? (parseFloat(getComputedStyle(fxList).top) || 0) + lr.height + 6 : 6;
+      const sc = document.scrollingElement || document.documentElement;
+      window.scrollTo({ top: Math.max(0, box.getBoundingClientRect().top + sc.scrollTop - off), behavior: 'smooth' });
+    }
+    if (item.scrollIntoView && fxList.scrollWidth > fxList.clientWidth + 2) {
+      fxList.scrollTo({ left: Math.max(0, item.offsetLeft - (fxList.clientWidth - item.offsetWidth) / 2), behavior: 'smooth' });
+    }
+  }
+
+  function makeFxListItem(box, title, enableId, moduleId) {
+    const item = document.createElement('div');
+    item.className = 's2-fx-li';
+    item.setAttribute('role', 'listitem');
+    const grip = document.createElement('span');
+    grip.className = 's2-fx-grip';
+    if (moduleId != null) {
+      grip.textContent = '\u2261';
+      grip.title = 'Drag to reorder';
+      bindFxDrag(grip, item, moduleId);
+    }
+    item.appendChild(grip);
+    if (enableId != null) item.appendChild(makeLedButton(enableId, `Enable ${title}`));
+    else item.insertAdjacentHTML('beforeend', '<span class="s2-fx-li-noled"></span>');
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.className = 's2-fx-li-name';
+    name.textContent = title;
+    name.setAttribute('aria-label', `Show ${title}`);
+    name.addEventListener('click', () => focusFx(box, item, true));
+    item.appendChild(name);
+    const pos = document.createElement('span');
+    pos.className = 's2-fx-li-pos';
+    item.appendChild(pos);
+    box.addEventListener('pointerdown', () => focusFx(box, item, false));
+    return item;
+  }
+
+  function writeFxOrder(order) {
+    engine.pushUndo();
+    for (let k = 0; k < order.length; k++) engine.setParam(1400 + k, order[k], false);
+    syncFxOrder();
+  }
+
+  function bindFxDrag(grip, item, moduleId) {
+    let drag = null;
+    const slotAt = (e) => {
+      const order = readFxOrder();
+      const vertical = getComputedStyle(fxList).flexDirection === 'column';
+      const p = vertical ? e.clientY : e.clientX;
+      let idx = 0;
+      let edge = 0;
+      for (let i = 0; i < order.length; i++) {
+        const el = fxListItems[order[i]];
+        const r = el.getBoundingClientRect();
+        const a = vertical ? r.top : r.left;
+        const b = vertical ? r.bottom : r.right;
+        if (p > (a + b) / 2) {
+          idx = i + 1;
+          edge = vertical ? el.offsetTop + el.offsetHeight : el.offsetLeft + el.offsetWidth;
+        } else if (i === 0) {
+          edge = vertical ? el.offsetTop : el.offsetLeft;
+        }
+      }
+      return { idx, edge, vertical };
+    };
+    grip.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      drag = { idx: -1 };
+      try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+      item.classList.add('is-dragging');
+    });
+    grip.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const s = slotAt(e);
+      drag.idx = s.idx;
+      fxDropLine.hidden = false;
+      fxDropLine.classList.toggle('is-h', !s.vertical);
+      fxDropLine.style.top = s.vertical ? `${s.edge - 1}px` : '';
+      fxDropLine.style.left = s.vertical ? '' : `${s.edge - 1}px`;
+      const lr = fxList.getBoundingClientRect();
+      if (s.vertical) {
+        if (e.clientY < lr.top + 18) fxList.scrollTop -= 8;
+        else if (e.clientY > lr.bottom - 18) fxList.scrollTop += 8;
+      } else if (e.clientX < lr.left + 28) fxList.scrollLeft -= 10;
+      else if (e.clientX > lr.right - 28) fxList.scrollLeft += 10;
+    });
+    const end = (commit) => {
+      if (!drag) return;
+      const idx = drag.idx;
+      drag = null;
+      item.classList.remove('is-dragging');
+      fxDropLine.hidden = true;
+      if (!commit || idx < 0) return;
+      const order = readFxOrder();
+      const from = order.indexOf(moduleId);
+      const to = idx > from ? idx - 1 : idx;
+      if (from < 0 || to === from) return;
+      order.splice(from, 1);
+      order.splice(to, 0, moduleId);
+      writeFxOrder(order);
+    };
+    grip.addEventListener('pointerup', () => end(true));
+    grip.addEventListener('pointercancel', () => end(false));
+  }
 
   function readFxOrder() {
     const seen = new Set();
@@ -9076,9 +9406,16 @@ function mountSynthUi(container, engine) {
       fxGrid.appendChild(box);
       const pos = box.querySelector('.s2-fx-pos');
       if (pos) pos.textContent = String(i + 1);
+      const li = fxListItems[order[i]];
+      if (li) {
+        fxList.appendChild(li);
+        li.querySelector('.s2-fx-li-pos').textContent = String(i + 1);
+      }
     }
     fxGrid.appendChild(fxUtilBox);
     fxGrid.appendChild(fxEqBox);
+    fxList.appendChild(fxUtilItem);
+    fxList.appendChild(fxEqItem);
   }
 
   function moveFx(moduleId, dir) {
@@ -9086,15 +9423,14 @@ function mountSynthUi(container, engine) {
     const i = order.indexOf(moduleId);
     const j = i + dir;
     if (i < 0 || j < 0 || j >= order.length) return;
-    engine.pushUndo();
     order[i] = order[j];
     order[j] = moduleId;
-    for (let k = 0; k < order.length; k++) engine.setParam(1400 + k, order[k], false);
-    syncFxOrder();
+    writeFxOrder(order);
   }
 
-  function decorateFx(box, head, moduleId) {
+  function decorateFx(box, head, moduleId, enableId) {
     fxBoxes[moduleId] = box;
+    fxListItems[moduleId] = makeFxListItem(box, head.querySelector('span').textContent, enableId, moduleId);
     const tools = document.createElement('div');
     tools.className = 's2-fx-tools';
     const pos = document.createElement('span');
@@ -9121,10 +9457,10 @@ function mountSynthUi(container, engine) {
     head.appendChild(tools);
   }
 
-  decorateFx(distBox, distHead, 0);
-  decorateFx(hypBox, hypHead, 1);
-  decorateFx(ottBox, ottHead, 2);
-  decorateFx(delBox, delHead, 3);
+  decorateFx(distBox, distHead, 0, PARAM_ID.FX_DIST_EN);
+  decorateFx(hypBox, hypHead, 1, PARAM_ID.FX_HYPER_EN);
+  decorateFx(ottBox, ottHead, 2, PARAM_ID.FX_OTT_EN);
+  decorateFx(delBox, delHead, 3, PARAM_ID.FX_DELAY_EN);
 
   // [moduleId, title, ext base, color, [[offset, label], ...]]
   const extFx = [
@@ -9153,7 +9489,7 @@ function mountSynthUi(container, engine) {
       mountParamKnob(row, 1440 + base + knobs[k][0], { label: knobs[k][1], size: 38, color });
     }
     box.appendChild(row);
-    decorateFx(box, head, moduleId);
+    decorateFx(box, head, moduleId, 1440 + base);
   }
 
   const fxUtilBox = document.createElement('div');
@@ -9187,10 +9523,14 @@ function mountSynthUi(container, engine) {
   mountParamKnob(fxEqRow, 403, { label: 'IN', size: 38, color: '#eab308' });
   mountParamKnob(fxEqRow, 404, { label: 'OUT', size: 38, color: '#eab308' });
   fxEqBox.appendChild(fxEqRow);
+  const fxUtilItem = makeFxListItem(fxUtilBox, 'SPLITTER CROSSOVER', null, null);
+  const fxEqItem = makeFxListItem(fxEqBox, 'DYNAMIC EQ', 400, null);
+  fxUtilItem.querySelector('.s2-fx-li-pos').textContent = 'X';
+  fxEqItem.querySelector('.s2-fx-li-pos').textContent = 'POST';
   for (let i = 0; i < FX_MODULE_NAMES.length; i++) registerSync(1400 + i, () => syncFxOrder());
   syncFxOrder();
 
-  fxCard.appendChild(fxGrid);
+  fxBody.appendChild(fxGrid);
   lowerRow.appendChild(fxCard);
 
   const drawScope = (telemetry) => {
