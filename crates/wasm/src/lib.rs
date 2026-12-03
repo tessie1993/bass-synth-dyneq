@@ -40,6 +40,7 @@ pub struct WasmHost {
     inst_state: Vec<f32>,
     /// Track whose SYNTH the synth editor exports address (0 = the main engine).
     edit_target: usize,
+    dither: bass_synth_dsp::dither::Dither,
     sc_peaks: Vec<ScPeaks>,
 }
 
@@ -87,6 +88,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         session_doc: Vec::new(),
         inst_state: vec![0.0; INST_STATE_LEN],
         edit_target: 0,
+        dither: bass_synth_dsp::dither::Dither::default(),
         sc_peaks: Vec::new(),
     });
     Box::into_raw(host)
@@ -3087,7 +3089,9 @@ pub unsafe extern "C" fn session_mtool_name(ptr: *mut WasmHost, tool: u32, param
 
 #[no_mangle]
 pub unsafe extern "C" fn session_mtool_set(ptr: *mut WasmHost, tool: u32, param: u32, v: f32) -> u32 {
-    (*ptr).engine.session.e4.tools.set(tool as usize, param as usize, v) as u32
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(96, tool.wrapping_mul(32).wrapping_add(param));
+    s.e4.tools.set(tool as usize, param as usize, v) as u32
 }
 
 #[no_mangle]
@@ -3101,6 +3105,7 @@ pub unsafe extern "C" fn session_mtool_curve(ptr: *mut WasmHost, tool: u32, coun
     let host = &mut *ptr;
     let n = (count as usize).min(bass_synth_dsp::session::miditools::MAX_CURVE);
     let v: Vec<f32> = host.ext_pcm[..n].to_vec();
+    host.engine.session.checkpoint(97, tool);
     host.engine.session.e4.tools.set_curve(tool as usize, &v) as u32
 }
 
@@ -3119,6 +3124,7 @@ pub unsafe extern "C" fn session_mtool_steps(ptr: *mut WasmHost, count: u32) -> 
     let host = &mut *ptr;
     let n = (count as usize).min(bass_synth_dsp::session::miditools::MAX_STEPS) * 2;
     let v: Vec<f32> = host.ext_pcm[..n].to_vec();
+    host.engine.session.checkpoint(98, 0);
     host.engine.session.e4.tools.set_steps(&v) as u32
 }
 
@@ -3589,4 +3595,78 @@ pub unsafe extern "C" fn session_track_xfade_shape(ptr: *mut WasmHost, track: u3
         t.xfade_eq = shape == 1;
     }
     t.xfade_eq as i32
+}
+
+// ---- SoundCraft ports: loudness meters, dynamics gain reduction, dither ----
+
+/// Turns the loudness meter of chain `id` on (1) or off (0): tracks 0.., send A / B, master
+/// (`session_chain_master_id`). The master meter is on from the start.
+#[no_mangle]
+pub unsafe extern "C" fn session_loud_enable(ptr: *mut WasmHost, id: u32, on: u32) -> u32 {
+    (*ptr).engine.session.loud_enable(id as usize, on != 0) as u32
+}
+
+/// Loudness reading of chain `id`: 0 momentary, 1 short-term, 2 integrated (LUFS), 3 range (LU),
+/// 4 true peak (dBTP), 5 sample peak (dBFS), 6 max momentary, 7 max short-term.
+/// -200 when nothing was measured; -1000 when the meter is off.
+#[no_mangle]
+pub unsafe extern "C" fn session_loud_read(ptr: *mut WasmHost, id: u32, what: u32) -> f32 {
+    (*ptr).engine.session.loud(id as usize).map_or(-1000.0, |m| m.read(what))
+}
+
+/// Restarts the integrated loudness, range, maxima and peaks of chain `id`.
+#[no_mangle]
+pub unsafe extern "C" fn session_loud_reset(ptr: *mut WasmHost, id: u32) -> u32 {
+    (*ptr).engine.session.loud_reset(id as usize) as u32
+}
+
+/// Chain ids of send A, send B and the master bus (`which` 0, 1, 2).
+#[no_mangle]
+pub extern "C" fn session_chain_bus_id(which: u32) -> u32 {
+    use bass_synth_dsp::session::{MASTER_ID, SEND_A};
+    match which {
+        0 => SEND_A as u32,
+        1 => SEND_A as u32 + 1,
+        _ => MASTER_ID as u32,
+    }
+}
+
+/// Master bus peak (linear) of channel `ch` since the last read; reading clears it.
+#[no_mangle]
+pub unsafe extern "C" fn session_master_peak(ptr: *mut WasmHost, ch: u32) -> f32 {
+    (*ptr).engine.session.master_peak(ch as usize)
+}
+
+/// Gain reduction (dB, >= 0) of a dynamics module in the rack of chain `id` (-1 = the synth's own
+/// rack): module 0 LIMITER, 1 GATE, 2 DE-ESSER, 3 COMPRESSOR.
+#[no_mangle]
+pub unsafe extern "C" fn session_dyn_gr(ptr: *mut WasmHost, id: i32, module: u32) -> f32 {
+    let e = &(*ptr).engine;
+    let rack = if id < 0 {
+        Some(&e.fx)
+    } else {
+        e.session.chain(id as usize).and_then(|c| c.rack.as_deref())
+    };
+    let Some(r) = rack else { return 0.0 };
+    match module {
+        0..=2 => r.dyn_meters()[module as usize],
+        _ => r.meters().0,
+    }
+}
+
+/// Dithers `len` interleaved samples of the PCM buffer (`engine_ext_pcm_ptr`) in place to `bits`
+/// (16 or 24; 8..=24 accepted): TPDF, with first-order noise shaping when `shape` is 1. Values land on
+/// k / 2^(bits-1). Call `engine_dither_reset` before each file; chunks continue the error state.
+#[no_mangle]
+pub unsafe extern "C" fn engine_dither_pcm(ptr: *mut WasmHost, len: u32, channels: u32, bits: u32, shape: u32) -> u32 {
+    let host = &mut *ptr;
+    let n = (len as usize).min(host.ext_pcm.len());
+    host.dither.process_interleaved(&mut host.ext_pcm[..n], channels.max(1) as usize, bits, shape != 0);
+    n as u32
+}
+
+/// Starts a new dithered file (error state cleared, noise reseeded; seed 0 = default).
+#[no_mangle]
+pub unsafe extern "C" fn engine_dither_reset(ptr: *mut WasmHost, seed: u32) {
+    (*ptr).dither = if seed == 0 { bass_synth_dsp::dither::Dither::default() } else { bass_synth_dsp::dither::Dither::new(seed) };
 }
