@@ -283,3 +283,37 @@ pub fn sequence_clip(parts: &[&SmfTrack], num: u8, den: u8) -> MidiClip {
     c.assign_ids();
     c
 }
+
+const XFADE_TAG: &[u8; 4] = b"XFD1";
+
+impl Session {
+    /// Tracks with equal-power crossfades, as a small tagged section (omitted when none).
+    pub(super) fn xfade_put(&self, out: &mut Vec<u8>) {
+        let mask = self.tracks.iter().enumerate().filter(|(_, t)| t.xfade_eq).fold(0u32, |m, (i, _)| m | 1 << i);
+        if mask == 0 {
+            return;
+        }
+        out.extend_from_slice(XFADE_TAG);
+        out.extend_from_slice(&4u32.to_le_bytes());
+        out.extend_from_slice(&mask.to_le_bytes());
+    }
+
+    pub(super) fn xfade_from_doc(&mut self, doc: &[u8]) {
+        let mut mask = 0u32;
+        let mut end = doc.len();
+        while let Some(at) = doc[..end].windows(4).rposition(|w| w == XFADE_TAG) {
+            let len = doc.get(at + 4..at + 8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            if let (Some(4), Some(b)) = (len, doc.get(at + 8..at + 12)) {
+                let m = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                if m >> super::MAX_TRACKS == 0 {
+                    mask = m;
+                    break;
+                }
+            }
+            end = at;
+        }
+        for (i, t) in self.tracks.iter_mut().enumerate() {
+            t.xfade_eq = mask >> i & 1 == 1;
+        }
+    }
+}
