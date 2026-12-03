@@ -1,0 +1,276 @@
+//! Serum 2 mixer: filter balance, bus sends, filter / bus / main / direct levels and output routing.
+
+use crate::math::db_to_lin;
+
+pub const MIX_PARAM_BASE: u32 = 2300;
+pub const MIX_PARAM_END: u32 = 2345;
+/// Channel order used by every per-source mixer array.
+pub const MIX_SUB: usize = 0;
+pub const MIX_NOISE: usize = 4;
+pub const MIX_F1: usize = 5;
+pub const MIX_F2: usize = 6;
+pub const NUM_MIX_SOURCES: usize = 5;
+pub const NUM_MIX_CHANNELS: usize = 7;
+pub const FILTER_LEVEL_MIN_DB: f32 = -36.0;
+pub const MAIN_LEVEL_MIN_DB: f32 = -48.0;
+
+/// Where a filter or bus output goes.
+pub const OUT_MAIN: u8 = 0;
+pub const OUT_DIRECT: u8 = 1;
+pub const OUT_NONE: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MixParams {
+    /// 0 = all to Filter 1, 1 = all to Filter 2; used while a source routes to both filters.
+    pub balance: [f32; NUM_MIX_SOURCES],
+    pub send: [[f32; 2]; NUM_MIX_CHANNELS],
+    pub filter_level_db: [f32; 2],
+    pub filter_route: [u8; 2],
+    pub bus_level_db: [f32; 2],
+    pub bus_route: [u8; 2],
+    pub main_level_db: f32,
+    pub direct_level_db: f32,
+}
+
+impl Default for MixParams {
+    fn default() -> Self {
+        Self {
+            balance: [0.5; NUM_MIX_SOURCES],
+            send: [[0.0; 2]; NUM_MIX_CHANNELS],
+            filter_level_db: [0.0; 2],
+            filter_route: [OUT_MAIN; 2],
+            bus_level_db: [0.0; 2],
+            bus_route: [OUT_MAIN; 2],
+            main_level_db: 0.0,
+            direct_level_db: 0.0,
+        }
+    }
+}
+
+/// Linear gains derived once per block.
+#[derive(Clone, Copy, Debug)]
+pub struct MixGains {
+    pub balance: [(f32, f32); NUM_MIX_SOURCES],
+    pub send: [[f32; 2]; NUM_MIX_CHANNELS],
+    pub any_send: bool,
+    pub filter: [f32; 2],
+    pub bus: [f32; 2],
+    pub main: f32,
+    pub direct: f32,
+}
+
+/// Fader law: the bottom of the scale is silence.
+fn fader_gain(db: f32, floor_db: f32) -> f32 {
+    if db <= floor_db { 0.0 } else { db_to_lin(db) }
+}
+
+impl MixParams {
+    pub fn gains(&self) -> MixGains {
+        let balance = core::array::from_fn(|i| {
+            let b = self.balance[i];
+            if b == 0.5 {
+                (0.7, 0.7)
+            } else {
+                let a = b * core::f32::consts::FRAC_PI_2;
+                (a.cos(), a.sin())
+            }
+        });
+        MixGains {
+            balance,
+            send: self.send,
+            any_send: self.send.iter().any(|s| s[0] > 0.0 || s[1] > 0.0),
+            filter: [
+                fader_gain(self.filter_level_db[0], FILTER_LEVEL_MIN_DB),
+                fader_gain(self.filter_level_db[1], FILTER_LEVEL_MIN_DB),
+            ],
+            bus: [
+                fader_gain(self.bus_level_db[0], FILTER_LEVEL_MIN_DB),
+                fader_gain(self.bus_level_db[1], FILTER_LEVEL_MIN_DB),
+            ],
+            main: fader_gain(self.main_level_db, MAIN_LEVEL_MIN_DB),
+            direct: fader_gain(self.direct_level_db, MAIN_LEVEL_MIN_DB),
+        }
+    }
+
+    /// Returns false when `id` is not a mixer parameter.
+    pub fn set_param(&mut self, id: u32, v: f32) -> bool {
+        match id {
+            2300..=2304 => self.balance[(id - 2300) as usize] = v.clamp(0.0, 1.0),
+            2310..=2323 => {
+                let k = (id - 2310) as usize;
+                self.send[k / 2][k % 2] = v.clamp(0.0, 1.0);
+            }
+            2330 | 2331 => self.filter_level_db[(id - 2330) as usize] = v.clamp(FILTER_LEVEL_MIN_DB, 12.0),
+            2332 | 2333 => self.filter_route[(id - 2332) as usize] = (v.max(0.0) as u8).min(OUT_NONE),
+            2340 | 2341 => self.bus_level_db[(id - 2340) as usize] = v.clamp(FILTER_LEVEL_MIN_DB, 12.0),
+            2342 | 2343 => self.bus_route[(id - 2342) as usize] = (v.max(0.0) as u8).min(OUT_DIRECT),
+            2344 => self.main_level_db = v.clamp(MAIN_LEVEL_MIN_DB, 3.0),
+            2345 => self.direct_level_db = v.clamp(MAIN_LEVEL_MIN_DB, 3.0),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn get_param(&self, id: u32) -> Option<f32> {
+        Some(match id {
+            2300..=2304 => self.balance[(id - 2300) as usize],
+            2310..=2323 => {
+                let k = (id - 2310) as usize;
+                self.send[k / 2][k % 2]
+            }
+            2330 | 2331 => self.filter_level_db[(id - 2330) as usize],
+            2332 | 2333 => self.filter_route[(id - 2332) as usize] as f32,
+            2340 | 2341 => self.bus_level_db[(id - 2340) as usize],
+            2342 | 2343 => self.bus_route[(id - 2342) as usize] as f32,
+            2344 => self.main_level_db,
+            2345 => self.direct_level_db,
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{patch, BassSynthEngine};
+
+    /// OSC A only, no FX / EQ / matrix, filters in parallel.
+    fn init() -> BassSynthEngine {
+        let mut e = BassSynthEngine::new(48_000.0);
+        for (id, v) in [
+            (120, 0.0), (140, 0.0), (160, 0.0), (170, 0.0), (107, 1.0), (110, 0.0), (111, 0.0), (112, 0.0),
+            (180, 0.0), (190, 0.0), (270, 0.0), (274, 0.0), (280, 0.0), (283, 0.0), (400, 0.0), (203, 1.0),
+            (2, 1.0), (18, 0.0), (0, 0.25), (5, 0.0), (119, 0.0),
+        ] {
+            e.set_param(id, v);
+        }
+        for id in 800..=1055 {
+            e.set_param(id, 0.0);
+        }
+        e
+    }
+
+    fn level(setup: &[(u32, f32)]) -> f32 {
+        let mut e = init();
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e.note_on(45, 1.0);
+        let (mut l, mut r) = ([0.0_f32; 96], [0.0_f32; 96]);
+        let mut sum = 0.0_f64;
+        for _ in 0..100 {
+            e.process_block(&mut l, &mut r);
+            sum += l.iter().chain(r.iter()).map(|&x| (x * x) as f64).sum::<f64>();
+        }
+        (sum / 19_200.0).sqrt() as f32
+    }
+
+    #[test]
+    fn mixer_defaults_leave_the_signal_path_unchanged() {
+        let e = init();
+        assert_eq!(e.get_param(2305), e.get_param(2404), "the mixer SUB route is the engine sub route");
+        for (id, want) in [(2300, 0.5), (2304, 0.5), (2310, 0.0), (2323, 0.0), (2330, 0.0), (2332, 0.0), (2340, 0.0), (2342, 0.0), (2344, 0.0), (2345, 0.0)] {
+            assert_eq!(e.get_param(id), want, "param {id}");
+        }
+        let base = level(&[]);
+        assert!(base > 0.02, "init patch sounds: {base}");
+    }
+
+    #[test]
+    fn mixer_filter_balance_splits_a_source_between_the_filters() {
+        // Filter 1 output is muted, so only what reaches Filter 2 is heard.
+        let to_f2 = |bal: f32| level(&[(119, 2.0), (2301, bal), (2330, -36.0)]);
+        assert!(to_f2(0.0) < 1e-5, "balance 0 sends everything to Filter 1");
+        assert!(to_f2(1.0) > 0.02, "balance 1 sends everything to Filter 2");
+        let mid = to_f2(0.5);
+        assert!(mid > 0.3 * to_f2(1.0) && mid < 0.9 * to_f2(1.0), "centre is an even split: {mid}");
+    }
+
+    #[test]
+    fn mixer_filter_level_and_route() {
+        let base = level(&[]);
+        let up = level(&[(2330, 6.0)]);
+        assert!(up > 1.5 * base && up < 2.2 * base, "+6 dB filter level: {base} -> {up}");
+        assert!(level(&[(2332, 2.0)]) < 1e-5, "filter routed to None is silent");
+        assert!(level(&[(2344, -48.0)]) < 1e-5, "main fader at the bottom is silent");
+        assert!(level(&[(2344, -48.0), (2332, 1.0)]) > 0.02, "filter routed Direct skips the main fader");
+        assert!(level(&[(2332, 1.0), (2345, -48.0)]) < 1e-5, "direct fader at the bottom is silent");
+    }
+
+    #[test]
+    fn mixer_bus_sends_levels_and_routes() {
+        // OSC A routed to None: only the bus path can sound.
+        assert!(level(&[(119, 5.0)]) < 1e-5);
+        let full = level(&[(119, 5.0), (2312, 1.0)]);
+        let half = level(&[(119, 5.0), (2312, 0.5)]);
+        assert!(full > 0.02, "bus 1 send is heard: {full}");
+        assert!(half > 0.35 * full && half < 0.65 * full, "send scales linearly: {half} / {full}");
+        assert!(level(&[(119, 5.0), (2313, 1.0)]) > 0.02, "bus 2 send is heard");
+        assert!(level(&[(119, 5.0), (2312, 1.0), (2340, -36.0)]) < 1e-5, "bus 1 fader at the bottom");
+        assert!(level(&[(119, 5.0), (2313, 1.0), (2340, -36.0)]) > 0.02, "bus 2 has its own fader");
+        assert!(level(&[(119, 5.0), (2312, 1.0), (2344, -48.0)]) < 1e-5, "bus -> main follows the main fader");
+        assert!(level(&[(119, 5.0), (2312, 1.0), (2344, -48.0), (2342, 1.0)]) > 0.02, "bus -> direct does not");
+        // Filter sends are post filter: with Filter 1 parked on None the send still carries it.
+        assert!(level(&[(2332, 2.0), (2320, 1.0)]) > 0.02, "filter 1 -> bus 1");
+    }
+
+    #[test]
+    fn mixer_sub_route_applies_unless_direct_out_is_on() {
+        let sub = |extra: &[(u32, f32)]| {
+            let mut s = vec![(100, 0.0), (160, 1.0), (163, 1.0), (165, 0.0)];
+            s.extend_from_slice(extra);
+            level(&s)
+        };
+        assert!(sub(&[]) > 0.02, "sub defaults to Filter 1");
+        assert!(sub(&[(2305, 5.0)]) < 1e-5, "sub routed to None");
+        assert!(sub(&[(2305, 5.0), (165, 1.0)]) > 0.02, "DIRECT wins over the route");
+        assert!(sub(&[(2305, 3.0), (2332, 2.0)]) > 0.02, "sub routed to Main bypasses the filters");
+        assert!(sub(&[(2305, 0.0), (2332, 2.0)]) < 1e-5);
+        assert!(sub(&[(2404, 5.0)]) < 1e-5, "2404 and 2305 are the same route");
+        assert!(sub(&[(2305, 4.0)]) > 0.02 && sub(&[(2305, 4.0), (2344, -48.0)]) > 0.02, "route Direct sets DIRECT");
+    }
+
+    #[test]
+    fn mixer_params_roundtrip_and_reset() {
+        let mut a = init();
+        let set = [
+            (2300, 0.25), (2303, 1.0), (2305, 3.0), (2310, 0.5), (2317, 0.75), (2323, 1.0), (2330, -12.0), (2331, 6.0),
+            (2332, 1.0), (2333, 2.0), (2340, -6.0), (2341, 3.0), (2342, 1.0), (2343, 1.0), (2344, -3.0), (2345, 1.5), (2365, -0.5),
+        ];
+        for (id, v) in set {
+            a.set_param(id, v);
+            assert_eq!(a.get_param(id), v, "param {id}");
+        }
+        a.set_param(2344, 99.0);
+        assert_eq!(a.get_param(2344), 3.0, "main level clamps");
+        a.set_param(2344, -3.0);
+        let text = a.export_patch();
+        let mut b = init();
+        assert!(b.import_patch(&text));
+        for id in patch::patch_param_ids() {
+            assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
+        }
+        // A patch saved before the mixer existed gets mixer defaults, not leftovers.
+        assert!(b.import_patch("BSP3\n100=1\n"));
+        for (id, _) in set {
+            let want = if (2300..=2304).contains(&id) { 0.5 } else { 0.0 };
+            assert_eq!(b.get_param(id), want, "param {id} after an old patch");
+        }
+        b.set_param(2344, -20.0);
+        b.set_param(2365, 0.5);
+        b.apply_preset(1);
+        assert_eq!((b.get_param(2344), b.get_param(2365)), (0.0, 0.0), "presets reset the mixer");
+    }
+
+    #[test]
+    fn matrix_aux_curve_bends_the_aux_source() {
+        // Macro 1 (source 8) at full into OSC A level, scaled by Macro 2 (aux, source 9) at 0.5.
+        let with_curve = |c: f32| {
+            level(&[(118, 0.0), (10, 1.0), (11, 0.5), (800, 8.0), (801, 118.0), (802, 1.0), (805, 9.0), (2360, c)])
+        };
+        let lin = with_curve(0.0);
+        let (up, down) = (with_curve(0.5), with_curve(-0.5));
+        assert!(lin > 0.005, "aux at half lets modulation through: {lin}");
+        assert!(up > 1.2 * lin, "positive curve lifts a half-way aux: {lin} -> {up}");
+        assert!(down < 0.8 * lin, "negative curve lowers it: {lin} -> {down}");
+    }
+}

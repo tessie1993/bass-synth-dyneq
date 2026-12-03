@@ -9,6 +9,7 @@ pub mod dynamic_eq;
 pub mod filter;
 pub mod fx;
 pub mod math;
+pub mod mixer;
 pub mod modulation;
 pub mod osc;
 pub mod patch;
@@ -114,7 +115,10 @@ fn slot_value(slot: &ModSlot, idx: usize, c: &SourceCtx) -> f32 {
     }
     let mut val = if slot.bipolar { (src * 2.0 - 1.0) * slot.amount } else { src * slot.amount };
     if slot.aux != ModSource::None {
-        let aux = source_value(slot.aux, c, idx);
+        let mut aux = source_value(slot.aux, c, idx);
+        if slot.aux_curve != 0.0 {
+            aux = aux.clamp(0.0, 1.0).powf(4.0_f32.powf(-slot.aux_curve));
+        }
         val *= if slot.aux_invert { 1.0 - aux } else { aux };
     }
     val * slot.output
@@ -287,6 +291,7 @@ pub struct BassSynthEngine {
     pub filter1_params: SynthFilterParams,
     pub filter2_params: SynthFilterParams,
     pub filter_series: bool,
+    pub mix: mixer::MixParams,
     pub env_params: [EnvParams; NUM_ENVS],
     pub lfo_params: [LfoParams; NUM_LFOS],
     pub macros: [f32; NUM_MACROS],
@@ -362,6 +367,7 @@ impl BassSynthEngine {
             filter1_params: SynthFilterParams::default(),
             filter2_params: SynthFilterParams::default(),
             filter_series: true,
+            mix: mixer::MixParams::default(),
             env_params: [EnvParams::default(); NUM_ENVS],
             lfo_params: [LfoParams::default(); NUM_LFOS],
             macros: [0.0; NUM_MACROS],
@@ -415,6 +421,7 @@ impl BassSynthEngine {
         self.porta_always = true;
         self.reset_serum2_additions();
         self.reset_audit_additions();
+        self.reset_mixer_additions();
         self.osc_params = p.osc;
         self.sub_params = p.sub;
         self.sub_route = if p.sub.direct_out { OscRoute::DirectOut } else { OscRoute::Filter1 };
@@ -476,6 +483,7 @@ impl BassSynthEngine {
         self.pitch_bend_st = 0.0;
         self.reset_serum2_additions();
         self.reset_audit_additions();
+        self.reset_mixer_additions();
         self.velo_amp = 0.0;
         self.limit_same_note = false;
         self.osc_params = [OscParams::default(); 3];
@@ -533,6 +541,16 @@ impl BassSynthEngine {
             _ => it.min_by_key(|(_, v)| v.age),
         };
         pick.map(|(i, _)| i).unwrap_or(0)
+    }
+
+    /// Mixer and matrix controls that presets and older patches do not carry.
+    pub fn reset_mixer_additions(&mut self) {
+        self.mix = mixer::MixParams::default();
+        self.sub_route = OscRoute::Filter1;
+        self.sub_params.direct_out = false;
+        for slot in &mut self.mod_slots {
+            slot.aux_curve = 0.0;
+        }
     }
 
     pub fn note_on(&mut self, note: u8, velocity: f32) {
@@ -783,6 +801,7 @@ impl BassSynthEngine {
         let mut clip_out = ClipOut::default();
         let mut arp_out = ArpOut::default();
         let porta_curve = self.porta_curve;
+        let mix_g = self.mix.gains();
         let dt = 1.0 / sr;
         let mut lfo_used = [false; NUM_LFOS];
         let mut macro_dest_used = false;
@@ -834,6 +853,7 @@ impl BassSynthEngine {
             let mut synth_r = 0.0_f32;
             let mut direct_l = 0.0_f32;
             let mut direct_r = 0.0_f32;
+            let mut bus = [[0.0_f32; 2]; 2];
 
             // Aggregate EQ modulations from active primary voice
             let mut eq_shift_mod = 0.0_f32;
@@ -1125,13 +1145,14 @@ impl BassSynthEngine {
                 let mut dir_r = 0.0_f32;
 
                 let sources = [
+                    (sub_l, sub_r, self.sub_route),
                     (oa_l, oa_r, self.osc_params[0].route),
                     (ob_l, ob_r, self.osc_params[1].route),
                     (oc_l, oc_r, self.osc_params[2].route),
                     (noi_l, noi_r, self.noise_params.route),
-                    (sub_l, sub_r, self.sub_route),
                 ];
-                for (sl, sr_val, route) in sources {
+                let mut vbus = [[0.0_f32; 2]; 2];
+                for (i, (sl, sr_val, route)) in sources.into_iter().enumerate() {
                     match route {
                         OscRoute::Filter1 => {
                             f1_l += sl;
@@ -1142,10 +1163,11 @@ impl BassSynthEngine {
                             f2_r += sr_val;
                         }
                         OscRoute::BothFilters => {
-                            f1_l += sl * 0.7;
-                            f1_r += sr_val * 0.7;
-                            f2_l += sl * 0.7;
-                            f2_r += sr_val * 0.7;
+                            let (g1, g2) = mix_g.balance[i];
+                            f1_l += sl * g1;
+                            f1_r += sr_val * g1;
+                            f2_l += sl * g2;
+                            f2_r += sr_val * g2;
                         }
                         OscRoute::MainFx => {
                             main_l += sl;
@@ -1157,9 +1179,15 @@ impl BassSynthEngine {
                         }
                         OscRoute::None => {}
                     }
+                    if mix_g.any_send {
+                        for (b, acc) in vbus.iter_mut().enumerate() {
+                            acc[0] += sl * mix_g.send[i][b];
+                            acc[1] += sr_val * mix_g.send[i][b];
+                        }
+                    }
                 }
 
-                // Dual Filters (Series or Parallel)
+                // Dual Filters (Series or Parallel), each with its own level, sends and output
                 let (pf1_l, pf1_r) = v.filter1.process_sample(
                     f1_l,
                     f1_r,
@@ -1169,35 +1197,66 @@ impl BassSynthEngine {
                     v.current_midi,
                     sr,
                 );
-                let (filt_l, filt_r) = if self.filter_series {
-                    let (pf2_l, pf2_r) = v.filter2.process_sample(
-                        pf1_l + f2_l,
-                        pf1_r + f2_r,
-                        &f2_p,
-                        mt.f2_cutoff_oct,
-                        mt.f2_res,
-                        v.current_midi,
-                        sr,
-                    );
-                    (pf2_l, pf2_r)
-                } else {
-                    let (pf2_l, pf2_r) = v.filter2.process_sample(
-                        f2_l,
-                        f2_r,
-                        &f2_p,
-                        mt.f2_cutoff_oct,
-                        mt.f2_res,
-                        v.current_midi,
-                        sr,
-                    );
-                    (pf1_l + pf2_l, pf1_r + pf2_r)
-                };
+                let (pf1_l, pf1_r) = (pf1_l * mix_g.filter[0], pf1_r * mix_g.filter[0]);
+                let (f2_in_l, f2_in_r) = if self.filter_series { (pf1_l + f2_l, pf1_r + f2_r) } else { (f2_l, f2_r) };
+                let (pf2_l, pf2_r) = v.filter2.process_sample(
+                    f2_in_l,
+                    f2_in_r,
+                    &f2_p,
+                    mt.f2_cutoff_oct,
+                    mt.f2_res,
+                    v.current_midi,
+                    sr,
+                );
+                let (pf2_l, pf2_r) = (pf2_l * mix_g.filter[1], pf2_r * mix_g.filter[1]);
+                let filter_outs = [(pf1_l, pf1_r, !self.filter_series), (pf2_l, pf2_r, true)];
+                for (f, (fl, fr, to_output)) in filter_outs.into_iter().enumerate() {
+                    if to_output {
+                        match self.mix.filter_route[f] {
+                            mixer::OUT_MAIN => {
+                                main_l += fl;
+                                main_r += fr;
+                            }
+                            mixer::OUT_DIRECT => {
+                                dir_l += fl;
+                                dir_r += fr;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if mix_g.any_send {
+                        for (b, acc) in vbus.iter_mut().enumerate() {
+                            acc[0] += fl * mix_g.send[mixer::MIX_F1 + f][b];
+                            acc[1] += fr * mix_g.send[mixer::MIX_F1 + f][b];
+                        }
+                    }
+                }
 
                 let v_gain = amp_env * (1.0 - self.velo_amp * (1.0 - v.velocity)) * 0.52;
-                synth_l += (filt_l + main_l) * v_gain;
-                synth_r += (filt_r + main_r) * v_gain;
+                synth_l += main_l * v_gain;
+                synth_r += main_r * v_gain;
                 direct_l += dir_l * v_gain;
                 direct_r += dir_r * v_gain;
+                if mix_g.any_send {
+                    for (acc, vb) in bus.iter_mut().zip(vbus.iter()) {
+                        acc[0] += vb[0] * v_gain;
+                        acc[1] += vb[1] * v_gain;
+                    }
+                }
+            }
+
+            // Busses have no FX chain of their own: level, then into Main (pre FX) or Direct
+            if mix_g.any_send {
+                for b in 0..2 {
+                    let (bl, br) = (bus[b][0] * mix_g.bus[b], bus[b][1] * mix_g.bus[b]);
+                    if self.mix.bus_route[b] == mixer::OUT_DIRECT {
+                        direct_l += bl;
+                        direct_r += br;
+                    } else {
+                        synth_l += bl;
+                        synth_r += br;
+                    }
+                }
             }
 
             // Serum 2 Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
@@ -1222,9 +1281,9 @@ impl BassSynthEngine {
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, fx_mod[2]);
 
             // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
-            // can dynamically sculpt the complete bass signal!
-            let pre_eq_l = fx_l + direct_l;
-            let pre_eq_r = fx_r + direct_r;
+            // can dynamically sculpt & sidechain-duck the complete bass signal!
+            let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
+            let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
 
             // MAutoDynamicEq Master Stage!
             let (eq_l, eq_r) = self.eq.process_sample(
@@ -1334,6 +1393,14 @@ impl BassSynthEngine {
                     _ => o.smp_item = v.max(0.0).round() as u32,
                 }
             }
+            2305 | 2404 => {
+                self.sub_route = OscRoute::from_u8(v.max(0.0) as u8);
+                self.sub_params.direct_out = self.sub_route == OscRoute::DirectOut;
+            }
+            mixer::MIX_PARAM_BASE..=mixer::MIX_PARAM_END => {
+                self.mix.set_param(id, v);
+            }
+            2360..=2391 => self.mod_slots[(id - modulation::MOD_SLOT_AUX_CURVE_BASE) as usize].aux_curve = v.clamp(-1.0, 1.0),
             18 => self.legato = v >= 0.5,
             19 => self.porta_always = v >= 0.5,
             4 => self.pitch_bend_st = v.clamp(-24.0, 24.0),
@@ -1386,10 +1453,6 @@ impl BassSynthEngine {
             2401 => self.poly = (v.round().max(1.0) as usize).min(MAX_VOICES),
             2402 => self.limit_same_note = v >= 0.5,
             2403 => self.steal_priority = (v.max(0.0) as u8).min(4),
-            2404 => {
-                self.sub_route = OscRoute::from_u8(v.max(0.0) as u8);
-                self.sub_params.direct_out = self.sub_route == OscRoute::DirectOut;
-            }
             2410..=2421 => {
                 let e = &mut self.env_params[((id - 2410) / 3) as usize];
                 match (id - 2410) % 3 {
@@ -1736,6 +1799,9 @@ impl BassSynthEngine {
                     _ => o.smp_item as f32,
                 }
             }
+            2305 | 2404 => self.sub_route as u8 as f32,
+            mixer::MIX_PARAM_BASE..=mixer::MIX_PARAM_END => self.mix.get_param(id).unwrap_or(0.0),
+            2360..=2391 => self.mod_slots[(id - modulation::MOD_SLOT_AUX_CURVE_BASE) as usize].aux_curve,
             18 => if self.legato { 1.0 } else { 0.0 },
             19 => if self.porta_always { 1.0 } else { 0.0 },
             4 => self.pitch_bend_st,
@@ -1779,7 +1845,6 @@ impl BassSynthEngine {
             2401 => self.poly as f32,
             2402 => if self.limit_same_note { 1.0 } else { 0.0 },
             2403 => self.steal_priority as f32,
-            2404 => self.sub_route as u8 as f32,
             2410..=2421 => {
                 let e = &self.env_params[((id - 2410) / 3) as usize];
                 match (id - 2410) % 3 {

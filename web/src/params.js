@@ -502,6 +502,20 @@ export const OSC_ROUTE_NAMES = Object.freeze([
   'None (Mod)',
 ]);
 
+export const MIX_CHANNEL_NAMES = Object.freeze(['SUB', 'OSC A', 'OSC B', 'OSC C', 'NOISE', 'FILTER 1', 'FILTER 2']);
+export const MIX_PARAM = Object.freeze({
+  BALANCE: 2300,
+  SUB_ROUTE: 2305,
+  SEND: 2310,
+  FILTER_LEVEL: 2330,
+  FILTER_OUT: 2332,
+  BUS_LEVEL: 2340,
+  BUS_OUT: 2342,
+  MAIN_LEVEL: 2344,
+  DIRECT_LEVEL: 2345,
+  AUX_CURVE: 2360,
+});
+
 export const SUB_SHAPE_NAMES = Object.freeze([
   'Sine',
   'Triangle',
@@ -901,6 +915,22 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 10, `OSC ${'ABC'[o]} Pack Wavetable`, 0, 999999, 0, 1, '', false, 'int');
     def(b + 11, `${p} Pack Item`, 0, 999999, 0, 1, '', false, 'int');
   }
+  // Mixer 2300..2345 (channel order SUB, OSC A, OSC B, OSC C, NOISE, FILTER 1, FILTER 2), matrix aux curve 2360..2391
+  MIX_CHANNEL_NAMES.forEach((n, c) => {
+    if (c < 5) def(2300 + c, `${n} Filter Balance`, 0, 1, 0.5, 0.01, '%', false, 'float');
+    def(2310 + c * 2, `${n} Bus 1 Send`, 0, 1, 0, 0.01, '%', false, 'float');
+    def(2311 + c * 2, `${n} Bus 2 Send`, 0, 1, 0, 0.01, '%', false, 'float');
+  });
+  def(2305, 'SUB Route', 0, 5, 0, 1, '', false, 'enum');
+  for (let f = 0; f < 2; f++) {
+    def(2330 + f, `Filter ${f + 1} Level`, -36, 12, 0, 0.1, 'dB', false, 'float');
+    def(2332 + f, `Filter ${f + 1} Output`, 0, 2, 0, 1, '', false, 'enum');
+    def(2340 + f, `Bus ${f + 1} Level`, -36, 12, 0, 0.1, 'dB', false, 'float');
+    def(2342 + f, `Bus ${f + 1} Output`, 0, 1, 0, 1, '', false, 'enum');
+  }
+  def(2344, 'Main Level', -48, 3, 0, 0.1, 'dB', false, 'float');
+  def(2345, 'Direct Level', -48, 3, 0, 0.1, 'dB', false, 'float');
+  for (let s = 0; s < 32; s++) def(2360 + s, `Matrix ${s + 1} Aux Curve`, -1, 1, 0, 0.01, '', false, 'float');
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');

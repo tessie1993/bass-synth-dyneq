@@ -6,7 +6,7 @@ pub const PATCH_MAGIC: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 29] = [
+const PARAM_RANGES: [(u32, u32); 31] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -34,6 +34,8 @@ const PARAM_RANGES: [(u32, u32); 29] = [
     (1900, 1924),
     (1929, 1999),
     (2200, 2235),
+    (2300, 2345),
+    (2360, 2391),
     (2400, 2404),
     (2410, 2421),
 ];
@@ -73,6 +75,7 @@ impl BassSynthEngine {
             self.reset_serum2_additions();
         }
         self.reset_audit_additions();
+        self.reset_mixer_additions();
         self.reset_lfo_graphs();
         let mut legacy_sidechain = 0u32;
         let mut serum_seq = false;
