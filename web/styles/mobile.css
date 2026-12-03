@@ -164,16 +164,11 @@
 .ui-zoom-val { min-width: 44px; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
-  .app-header { position: static; display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; height: 48px; min-height: 0; padding: 0 2px 0 8px; overflow: hidden; }
+  .app-header { position: sticky; top: 0; z-index: 45; display: flex; flex-wrap: nowrap; align-items: center; gap: 2px; height: 48px; min-height: 0; padding: 0 2px 0 6px; overflow: hidden; }
   .app-header > .preset-bar, .app-header > .header-actions, .app-header > .mode-tabs { display: none; }
-  .app-header .brand-badge { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; align-items: center; gap: 6px; overflow: hidden; }
-  .app-header .brand-title { flex: 0 0 auto; font-size: 11px; letter-spacing: 0.04em; }
-  .app-header .brand-badge .kb-oct-badge { display: inline-block; order: 0; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 9px; padding: 1px 5px; }
-  .app-header .build-stamp { flex: 0 0 auto; margin-left: auto; font-size: 8px; }
-  .ui-zoom.is-in-header { display: inline-flex; flex: 0 0 auto; }
-  .ui-zoom.is-in-header .ui-zoom-btn, .ui-zoom.is-in-header .ui-zoom-val { position: relative; min-width: 0; min-height: 0; height: 44px; padding: 0; border-radius: 4px; font-size: 20px; line-height: 1; }
-  .ui-zoom.is-in-header .ui-zoom-btn { width: 44px; }
-  .ui-zoom.is-in-header .ui-zoom-val { width: 48px; font-size: 12px; border-color: transparent; background: transparent; }
+  .app-header .brand-badge { flex: 0 0 auto; gap: 0; }
+  .app-header .brand-badge > :not(.brand-dot) { display: none; }
+  .hdr-quick { display: flex; flex: 1 1 0; min-width: 0; align-items: center; gap: 2px; }
   .nav-more.is-in-header { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; font-size: 22px; line-height: 1; color: var(--text-primary); background: transparent; border: 0; }
   .app-shell { padding-bottom: var(--nav-h); }
   .app-nav { display: contents; }
@@ -193,13 +188,25 @@
   .app-header { display: none; }
   .app-nav { display: flex; align-items: stretch; height: 44px; padding: 0; overflow: hidden; }
   .app-nav::after { content: none; }
+  .app-nav .hdr-quick { display: flex; flex: 0 0 auto; width: 310px; padding: 0 2px; border-right: 1px solid #2d3a40; }
   .app-nav .synth-subtabs { flex: 1 1 0; min-width: 0; display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; padding: 0; gap: 0; scrollbar-width: none; }
   .app-nav .synth-subtabs::-webkit-scrollbar { display: none; }
   .app-nav .synth-subtab-btn { flex: 0 0 auto; grid-column: auto; min-width: 64px; min-height: 44px; height: 44px; padding: 0 12px; border-top: 0; }
   .nav-more.is-in-nav { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; font-size: 22px; line-height: 1; color: var(--text-primary); background: transparent; border: 0; border-left: 1px solid #2d3a40; }
 }
 
+@media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
+  .hdr-bpm-desk { display: none; }
+  .hdr-quick .hdr-btn { box-sizing: border-box; min-width: 44px; height: 44px; min-height: 44px; padding: 0 4px; margin: 0; font-size: 13px; line-height: 1; touch-action: manipulation; }
+  .hdr-quick-play { flex: 0 0 44px; font-size: 18px; }
+  .hdr-quick-play.is-active { background: #17362e; border-color: #3ecfa0; color: var(--text-primary); }
+  .hdr-quick-bpm { flex: 0 0 auto; min-width: 48px; font-family: var(--font-mono); font-weight: 700; }
+  .hdr-pset { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 2px; }
+  .hdr-pset-step { flex: 0 0 44px; font-size: 14px; }
+  .hdr-pset-name { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; font-weight: 700; }
+}
 @media (max-width: 1099.98px) {
+  .hdr-sheet-content .hdr-bpm-desk { display: none; }
   .hdr-sheet-content { display: flex; flex-direction: column; gap: 10px; padding: 8px 10px 12px; }
   .hdr-sheet-content .preset-bar { order: 0; }
   .hdr-sheet-content .header-actions { order: 1; }

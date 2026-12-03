@@ -3245,3 +3245,19 @@ button.pg-strip-head { cursor: pointer; }
 .meq-sc-src { flex: 1 1 auto; min-width: 0; min-height: 44px; }
 .meq-sc-row .meq-btn { min-height: 44px; min-width: 64px; }
 /* END FX */
+/* BEGIN MOD */
+.s2-mod-switch.has-mod { box-shadow: inset 0 -3px 0 var(--mod-color, #2ba6e1); }
+.s2-led-btn.s2-mod-switch.has-mod, .s2-fxr-byp.s2-mod-switch.has-mod { box-shadow: 0 0 0 2px var(--mod-color, #2ba6e1); }
+.meq-param-box.s2-mod-switch.has-mod { box-shadow: inset 3px 0 0 var(--mod-color, #2ba6e1); }
+body.s2-dragging-mod .s2-mod-switch.is-mod-dest { outline: 1px dashed var(--drag-color, #2ba6e1); outline-offset: 2px; }
+body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--drag-color, #2ba6e1) !important; background: rgba(238, 253, 255, 0.1); }
+/* END MOD */
+
+/* BEGIN HEADER */
+.hdr-quick { display: none; }
+.hdr-plist { display: flex; flex-direction: column; gap: 2px; }
+.hdr-plist-head { position: sticky; top: -12px; z-index: 1; padding: 8px 2px 4px; background: var(--bg-frame, #1b2229); font-size: 11px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: #2ba6e1; }
+.hdr-plist-item { min-height: 44px; padding: 0 12px; text-align: left; font: inherit; font-size: 14px; color: var(--text-primary); background: #1f252c; border: 1px solid var(--border-bevel); border-radius: 5px; }
+.hdr-plist-item.is-current { background: #17362e; border-color: #3ecfa0; }
+.hdr-bpm-desk { font-family: var(--font-mono); min-width: 52px; }
+/* END HEADER */

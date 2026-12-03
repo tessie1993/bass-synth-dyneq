@@ -420,7 +420,7 @@ export function mountKeyboardBar(container, engine) {
   };
 
   let tempoSync = null;
-  tbBpm.addEventListener('click', () => {
+  const openTempo = () => {
     const wrap = document.createElement('div');
     wrap.className = 'kb-tempo';
     const num = document.createElement('input');
@@ -464,7 +464,8 @@ export function mountKeyboardBar(container, engine) {
     };
     tempoSync();
     openSheet({ title: 'TEMPO', content: wrap, onClose: () => (tempoSync = null) });
-  });
+  };
+  tbBpm.addEventListener('click', openTempo);
   const syncTempoSheet = () => {
     if (tempoSync) tempoSync();
   };
@@ -1046,5 +1047,6 @@ export function mountKeyboardBar(container, engine) {
     syncAll,
     renderFrame,
     setActiveNote,
+    openTempo,
   };
 }

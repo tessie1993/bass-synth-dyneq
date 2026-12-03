@@ -58,7 +58,7 @@ use std::f32::consts::TAU;
 
 pub const MAX_VOICES: usize = 16;
 pub const DEFAULT_POLY: usize = 8;
-/// Velocity sensitivity that used to be hardwired into the amp; presets and older patches keep it.
+/// Velocity sensitivity of the amp for presets and patches that do not set one.
 pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
 pub const TELEMETRY_LEN: usize = 904;
@@ -68,7 +68,7 @@ pub const OSC_TELE_GRAINS: usize = 8;
 pub const CLIP_STEPS: usize = 32;
 /// Pattern index that plays the editable clip instead of a factory pattern.
 pub const CLIP_PATTERN_INDEX: usize = 4;
-/// Glide used to be a one-pole time constant; three of those is the same glide as a fixed time.
+/// Converts a one-pole glide time constant to the equivalent fixed glide time.
 pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
 /// Time constant smoothing matrix values into FX params (voice handoffs, stepped sources).
 const FX_MOD_SMOOTH_S: f32 = 0.002;
@@ -1029,6 +1029,14 @@ impl BassSynthEngine {
         self.eq.mod_on_mask = eq_on_mask;
         self.eq.mod_edges = eq_edges;
         self.eq.mod_src_used = eq_src_used;
+        let mut live_slots = [0u8; NUM_MOD_SLOTS];
+        let mut n_live = 0;
+        for (si, slot) in self.mod_slots.iter().enumerate() {
+            if !(slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4) {
+                live_slots[n_live] = si as u8;
+                n_live += 1;
+            }
+        }
         let mut n = 0;
         for i in 0..self.eq_sw_n {
             let e = self.eq_sw[i];
@@ -1309,12 +1317,15 @@ impl BassSynthEngine {
                 }
                 let mut any_param_mod = false;
                 let eq_newest = eq_n_dests > 0 && eq_age.map_or(true, |a| v.age > a);
-                let mut env_mod = [[0.0_f32; ENV_MOD_FIELDS]; NUM_ENVS];
-                let mut lfo_mod = [[0.0_f32; LFO_MOD_FIELDS]; NUM_LFOS];
-                for (si, slot) in self.mod_slots.iter().enumerate() {
-                    if slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4 {
-                        continue;
-                    }
+                if env_dest_used {
+                    v.env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
+                }
+                if lfo_dest_used {
+                    v.lfo_mod = [[0.0; LFO_MOD_FIELDS]; NUM_LFOS];
+                }
+                for &si in &live_slots[..n_live] {
+                    let si = si as usize;
+                    let slot = &self.mod_slots[si];
                     if fx_slot_dest[si] != NO_FX {
                         if vi == fx_voice {
                             self.fx_mod_raw[si] = slot_value(slot, si, &ctx);
@@ -1371,12 +1382,12 @@ impl BassSynthEngine {
                             if k == 3 {
                                 mt.lfo_rate_oct[li] += val * modulation::LFO_RATE_MOD_OCT;
                             } else if k >= 6 {
-                                lfo_mod[li][(k - 6) as usize] += val;
+                                v.lfo_mod[li][(k - 6) as usize] += val;
                             }
                         }
                         200..=229 | 290..=297 => {
                             let ei = if id >= 290 { 3 } else { ((id - 200) / 10) as usize };
-                            if let Some(m) = env_mod[ei].get_mut((id % 10) as usize) {
+                            if let Some(m) = v.env_mod[ei].get_mut((id % 10) as usize) {
                                 *m += val;
                             }
                         }
@@ -1400,12 +1411,8 @@ impl BassSynthEngine {
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
                 self.mono_lfo_rate_oct = mt.lfo_rate_oct;
-                if env_dest_used {
-                    v.env_mod = env_mod;
-                }
                 if lfo_dest_used {
-                    v.lfo_mod = lfo_mod;
-                    self.mono_lfo_mod = lfo_mod;
+                    self.mono_lfo_mod = v.lfo_mod;
                 }
                 if any_param_mod {
                     for o in &mut osc_p {
@@ -1739,7 +1746,7 @@ impl BassSynthEngine {
             } else {
                 None
             };
-            // MAutoDynamicEq Master Stage!
+            // Dynamic EQ master stage
             let (eq_l, eq_r) = self.eq.process_sample(
                 pre_eq_l,
                 pre_eq_r,
@@ -2904,11 +2911,11 @@ mod tests {
                 let slice = &mono[2048..];
                 let fund_power = goertzel_power(slice, 65.41, sr)
                     + goertzel_power(slice, 130.82, sr);
-                let buggy_power = goertzel_power(slice, 2756.0, sr)
+                let alias_power = goertzel_power(slice, 2756.0, sr)
                     + goertzel_power(slice, 3000.0, sr);
                 assert!(
-                    fund_power > 100.0 && fund_power > buggy_power * 20.0,
-                    "Mode {mode:?} at {sr} Hz failed C2 pitch check: fund={fund_power}, buggy={buggy_power}"
+                    fund_power > 100.0 && fund_power > alias_power * 20.0,
+                    "Mode {mode:?} at {sr} Hz failed C2 pitch check: fund={fund_power}, alias={alias_power}"
                 );
             }
         }
