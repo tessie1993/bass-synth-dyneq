@@ -3,6 +3,8 @@
 
 #[path = "bass_a.rs"]
 mod bass_a;
+#[path = "bass_b.rs"]
+mod bass_b;
 
 #[derive(Clone, Copy)]
 pub enum B {
@@ -32,7 +34,7 @@ pub const fn x(name: &'static str, cat: u8, key: u8, scale: u8, lo: u16, hi: u16
     X { name, cat, key, scale, bpm: (lo, hi), tags, body }
 }
 
-const TABLES: [&[X]; 1] = [bass_a::T];
+const TABLES: [&[X]; 2] = [bass_a::T, bass_b::T];
 
 pub const COUNT: usize = {
     let mut n = 0;
