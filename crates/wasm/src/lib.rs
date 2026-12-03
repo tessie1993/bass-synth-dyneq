@@ -3536,16 +3536,13 @@ pub unsafe extern "C" fn session_smf_import(ptr: *mut WasmHost, len: usize, whic
     let n = len.min(host.session_doc.len());
     let doc = core::mem::take(&mut host.session_doc);
     host.engine.session.checkpoint(0, 0);
-    let r = host.engine.session.import_smf(&doc[..n], which, if dest >= 0 { Some(dest as usize) } else { None }, at);
+    let r = host.engine.session.import_smf(&doc[..n], which, if dest >= 0 { Some(dest as usize) } else { None }, at, flags);
     host.session_doc = doc;
     let Some(r) = r else { return -1 };
     if flags & bass_synth_dsp::session::smf::IMPORT_TEMPO != 0 {
         if let Some(t) = r.tempo {
             host.engine.set_param(1, t as f32);
         }
-    }
-    if flags & bass_synth_dsp::session::smf::IMPORT_METER != 0 {
-        host.engine.session.metronome.beats_per_bar = r.num as u32;
     }
     ids_out(host, &r.clips) as i32
 }
@@ -3598,6 +3595,27 @@ pub unsafe extern "C" fn session_track_xfade_shape(ptr: *mut WasmHost, track: u3
         t.xfade_eq = shape == 1;
     }
     t.xfade_eq as i32
+}
+
+/// Chord start ticks of a HARMONY result into ext; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_chords(ptr: *mut WasmHost) -> u32 {
+    let host = &mut *ptr;
+    let WasmHost { engine, ext_pcm, .. } = host;
+    let names = &engine.session.e4.a2m.names;
+    let n = names.len().min(USER_PCM_MAX);
+    for (o, (t, _)) in ext_pcm[..n].iter_mut().zip(names) {
+        *o = *t as f32;
+    }
+    n as u32
+}
+
+/// Name of chord `i` of a HARMONY result into the text buffer ("Am", "G7", "C/E").
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_chord_name(ptr: *mut WasmHost, i: u32) -> usize {
+    let host = &mut *ptr;
+    let Some(n) = host.engine.session.e4.a2m.names.get(i as usize).map(|x| x.1.clone()) else { return 0 };
+    write_text(host, &n)
 }
 
 // ---- SoundCraft ports: console ----
