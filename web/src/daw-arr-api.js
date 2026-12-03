@@ -2,6 +2,9 @@
 // `call` is the history-aware sender (edits become undo steps), `raw` the plain one.
 // Each method resolves to the engine result { value, pcm, text, doc } unless noted.
 import { instEngine } from './daw-inst.js';
+import { autoFollowEdit, autoArmSet, autoArmGet, autoLockSet, autoLockGet, AUTO_OP } from './daw-auto-api.js';
+
+export const ARR_AUTO_OP = AUTO_OP;
 
 // Ids of the return and master strips; `arrApi().layout()` replaces them when the engine reports its own.
 export const ARR_IDS = { returns: [8, 9], master: -1, maxTracks: 8 };
@@ -156,11 +159,10 @@ export function arrApi(call, raw, engine) {
     arm: (track, on) => raw('session_track_arm', [track, on ? 1 : 0]),
 
     // ---- automation (shared with the automation lanes) ----
-    // field 0 arm, 1 locked to clips, 2 anything overridden
-    autoGet: (field) => arrV(raw('session_auto_get', [field])),
-    autoSet: (field, v) => call('session_auto_set', [field, v]),
-    // target -(track + 1) = every lane of a track; op see the automation contract
-    autoEdit: (target, op, b0, b1, a, b) => call('session_auto_edit', [target, op, b0, b1, a || 0, b || 0]),
+    // Locked to clips: the automation of [b0, b1) beats on `track` follows a clip / time command (op from ARR_AUTO_OP).
+    autoFollow: (track, op, b0, b1, a) => autoFollowEdit(engine, track, op, b0, b1, a || 0).catch(() => 0),
+    autoArm: (on) => (on == null ? autoArmGet(engine) : autoArmSet(engine, on)),
+    autoLock: (on) => (on == null ? autoLockGet(engine) : autoLockSet(engine, on)),
 
     // ---- sample pool ----
     // field 0 frames, 1 channels, 2 rate
