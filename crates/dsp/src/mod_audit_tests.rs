@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::math::Rng;
-use crate::modulation::{lfo_param_id, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_GRAPH_BLOB_LEN};
+use crate::modulation::{lfo_param_id, EnvParams, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_GRAPH_BLOB_LEN};
 
 const SR: f32 = 48_000.0;
 const WIN: usize = 240;
@@ -721,15 +721,59 @@ fn n01_matrix_has_64_slots() {
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: envelope times are not matrix destinations"]
 fn n02_envelope_times_are_destinations() {
     assert!(modulation::is_mod_dest(210) && modulation::is_mod_dest(212));
+    assert!((200..=206).chain(290..=296).all(modulation::is_mod_dest) && !modulation::is_mod_dest(207));
+    let decay_level = |amt: f32| {
+        at(
+            &levels(
+                |e| {
+                    e.set_param(118, 0.0);
+                    for (id, v) in [(210, 0.5), (212, 400.0), (213, 0.0), (10, 1.0)] {
+                        e.set_param(id, v);
+                    }
+                    slot(e, 0, 2.0, 118.0, 1.0, false);
+                    slot_raw(e, 1, 8.0, 212.0, amt, false);
+                },
+                0.5,
+            ),
+            0.2,
+        )
+    };
+    let (plain, longer, shorter) = (decay_level(0.0), decay_level(0.3), decay_level(-0.3));
+    assert!(longer > plain * 2.0 && shorter < plain * 0.3, "{shorter} {plain} {longer}");
+    let full = env_with_mod(&EnvParams { attack_ms: 0.5, decay_ms: 5.0, release_ms: 8000.0, hold_ms: 0.0, ..EnvParams::default() }, &[1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0]);
+    assert!(near(full.attack_ms, 5000.0, 1.0) && near(full.decay_ms, 8000.0, 1.0) && near(full.release_ms, 5.0, 0.01));
+    assert!(near(full.hold_ms, 2000.0, 1e-3) && full.sustain == 0.0);
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: only the LFO rate is a destination; rise, delay, smooth and phase are not"]
 fn n03_lfo_shape_controls_are_destinations() {
     assert!(modulation::is_mod_dest(239) && modulation::is_mod_dest(237));
+    assert!([236, 237, 238, 239, 1156, 1157, 1158, 1159].into_iter().all(modulation::is_mod_dest));
+    let lfo_level = |dest: f32, amt: f32, t: f32| {
+        at(
+            &levels(
+                |e| {
+                    e.set_param(118, 0.0);
+                    hz_lfo(e, 0, 9.0, 1.0);
+                    e.set_param(232, 1.0);
+                    e.set_param(10, 1.0);
+                    slot(e, 0, 4.0, 118.0, 1.0, false);
+                    slot_raw(e, 1, 8.0, dest, amt, false);
+                },
+                0.6,
+            ),
+            t,
+        )
+    };
+    let plain = lfo_level(237.0, 0.0, 0.2);
+    assert!(near(plain, 0.2, 0.03), "saw up after 0.2 s: {plain}");
+    assert!(near(lfo_level(237.0, 0.25, 0.2), 0.45, 0.03), "phase offset by a quarter");
+    assert!(lfo_level(238.0, 0.25, 0.3) < 0.02, "delay 500 ms holds the start value");
+    assert!(lfo_level(239.0, 0.25, 0.3) < 0.1, "1 s rise fades the shape in");
+    let q = lfo_with_mod(&LfoParams::default(), &[1.0, 0.0, 1.0, 1.0]);
+    assert!(q.smooth == 1.0 && q.delay_ms == 2000.0 && q.rise_ms == 4000.0, "100% spans each knob");
 }
 
 #[test]
@@ -889,4 +933,71 @@ fn s07_curve_editor_has_rise_and_fall_smoothing() {
 #[ignore = "NOT IMPLEMENTED: VELO and NOTE are straight lines, not user-drawn graphs"]
 fn s08_velocity_and_note_sources_follow_a_drawn_graph() {
     panic!("velocity and note graphs are not drawable");
+}
+
+fn block_render(block: usize, setup: &dyn Fn(&mut BassSynthEngine)) -> Vec<f32> {
+    let mut e = rig();
+    setup(&mut e);
+    e.note_on(45, 1.0);
+    let total = 48_000;
+    let mut out = Vec::with_capacity(total * 2 + block * 2);
+    let (mut l, mut r) = (vec![0.0_f32; block], vec![0.0_f32; block]);
+    let mut second = false;
+    while out.len() < total * 2 {
+        if !second && out.len() >= 2 * 24_576 {
+            e.note_on(52, 0.8);
+            second = true;
+        }
+        e.process_block(&mut l, &mut r);
+        for i in 0..block {
+            out.push(l[i]);
+            out.push(r[i]);
+        }
+    }
+    out.truncate(total * 2);
+    out
+}
+
+#[test]
+fn modulation_is_independent_of_the_block_size() {
+    let setups: [(&str, &dyn Fn(&mut BassSynthEngine)); 4] = [
+        ("fx param", &|e| {
+            hz_lfo(e, 0, 0.0, 3.7);
+            for (id, v) in [(283, 1.0), (286, 0.6), (285, 0.5)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 284.0, 0.4, true);
+        }),
+        ("fx switch", &|e| {
+            hz_lfo(e, 0, 7.0, 5.3);
+            for (id, v) in [(270, 1.0), (272, 1.0), (273, 1.0), (274, 20.0)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 270.0, 1.0, true);
+            slot_raw(e, 1, 4.0, 271.0, 0.5, false);
+        }),
+        ("filter cutoff", &|e| {
+            hz_lfo(e, 0, 1.0, 6.1);
+            for (id, v) in [(180, 1.0), (182, 400.0), (183, 0.5)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 182.0, 0.5, false);
+        }),
+        ("dynamic eq", &|e| {
+            hz_lfo(e, 0, 7.0, 4.3);
+            for (id, v) in [(400, 1.0), (560, 1.0), (562, 300.0), (563, 9.0), (567, 1.0), (568, -12.0), (569, -40.0), (590, 0.0), (593, 12.0), (283, 1.0), (286, 0.4)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 564.0, 0.5, true);
+            slot_raw(e, 1, 4.0, 590.0, 1.0, false);
+            slot_raw(e, 2, 38.0, 284.0, 0.5, false);
+        }),
+    ];
+    for (name, setup) in setups {
+        let a = block_render(32, setup);
+        let b = block_render(128, setup);
+        assert!(a.iter().any(|x| x.abs() > 0.01), "{name}: audible");
+        let first = a.iter().zip(&b).position(|(p, q)| p != q);
+        assert_eq!(first, None, "{name}: 32 vs 128 frame blocks, first difference (interleaved index)");
+    }
 }

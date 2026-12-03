@@ -23,6 +23,7 @@ export const PARAM_ID = Object.freeze({
   PORTA_SCALED: 1804,
   NOTE_FOLLOWS_PORTA: 1805,
   ENV_LEGATO_INV_BASE: 1806,
+  DISABLE_SMOOTHING: 1852,
   OSC_STACK_BASE: 1810,
   MOD_SLOT_OUTPUT_BASE: 1820,
   OSC_SAMPLE_BASE: 2200,
@@ -974,6 +975,7 @@ export const PARAM_META = (function buildParamMeta() {
   def(1804, 'Porta Scaled', 0, 1, 0, 1, '', false, 'bool');
   def(1805, 'Note Source Follows Porta', 0, 1, 0, 1, '', false, 'bool');
   for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
+  def(1852, 'Disable Smoothing', 0, 1, 0, 1, '', false, 'bool');
   for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
   for (let s = 0; s < 32; s++) def(1820 + s, `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
   def(2400, 'Velocity > Amp', 0, 1, 0, 0.01, '%', false, 'float');

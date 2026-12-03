@@ -2446,6 +2446,7 @@ export function mountSynthUi(container, engine) {
   mountParamFader(glMaster, PARAM_ID.BPM, { label: 'BPM', color: '#2ba6e1' });
   mountParamFader(glMaster, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', color: '#2ba6e1' });
   glPref(glMaster, PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES');
+  glPref(glMaster, PARAM_ID.DISABLE_SMOOTHING, 'DISABLE SMOOTHING');
 
   globalCard.appendChild(globalGrid);
   const globalNote = document.createElement('div');
