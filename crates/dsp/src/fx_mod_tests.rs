@@ -418,3 +418,46 @@ fn unmodulated_engine_keeps_fx_slots_idle() {
     assert_eq!(e.fx_mod_smooth.iter().filter(|v| **v != 0.0).count(), 0);
     assert_eq!(NUM_MOD_SLOTS, e.fx_mod_raw.len());
 }
+
+fn delay_mix_track(exact: bool, setup: impl Fn(&mut BassSynthEngine)) -> Vec<f32> {
+    let mut e = engine(&[(283, 1.0), (286, 0.0), (2401, 8.0), (2, 0.0)]);
+    e.set_param(1852, if exact { 1.0 } else { 0.0 });
+    setup(&mut e);
+    let (mut l, mut r) = ([0.0_f32; 1], [0.0_f32; 1]);
+    let mut track = Vec::new();
+    for n in 0..9600 {
+        if n == 4800 {
+            e.note_on(47, 0.1);
+        }
+        e.process_block(&mut l, &mut r);
+        track.push(e.fx_eff.delay_mix);
+    }
+    track
+}
+
+#[test]
+fn disable_smoothing_makes_fx_modulation_sample_exact() {
+    assert_eq!(BassSynthEngine::new(SR).get_param(1852), 0.0);
+    let square = |e: &mut BassSynthEngine| {
+        for (id, v) in [(231, 7.0), (233, 50.0)] {
+            e.set_param(id, v);
+        }
+        route(e, 0, 4.0, 286, 1.0);
+        e.set_param(803, 0.0);
+        e.note_on(40, 1.0);
+    };
+    let step = |t: &[f32]| t[100..4700].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    let (smooth, exact) = (delay_mix_track(false, square), delay_mix_track(true, square));
+    assert!(step(&smooth) < 0.02, "default glides: {}", step(&smooth));
+    assert!(step(&exact) > 0.99, "exact jumps in one sample: {}", step(&exact));
+    let velo = |e: &mut BassSynthEngine| {
+        route(e, 0, 12.0, 286, 1.0);
+        e.set_param(803, 0.0);
+        e.note_on(40, 1.0);
+    };
+    let t = delay_mix_track(true, velo);
+    assert!((t[4799] - 1.0).abs() < 1e-6, "follows the note exactly: {}", t[4799]);
+    let hand = t[4799..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    assert!(hand < 0.012, "a new note glides in: {hand}");
+    assert!((t[4800 + 960] - 0.1).abs() < 1e-3, "and lands on its value: {}", t[4800 + 960]);
+}

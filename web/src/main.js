@@ -6,7 +6,7 @@ import { BassSynthAudioEngine } from './audio-engine.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
-import { makeCollapsible, cardStore, openSheet, setGroupExclusive } from './ui-shell.js';
+import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
   const headerEl = document.getElementById('app-header');
@@ -388,7 +388,10 @@ function bootstrapBassSynthApp() {
     b.dataset.group = g.id;
     b.textContent = g.label;
     b.addEventListener('click', () => {
-      if (synthUi) synthUi.setSubTab(lastTabInGroup[g.id]);
+      if (!synthUi) return;
+      const cur = lastTabInGroup[g.id];
+      const active = b.classList.contains('is-active');
+      synthUi.setSubTab(active && g.tabs.length > 1 ? g.tabs[(g.tabs.indexOf(cur) + 1) % g.tabs.length] : cur);
     });
     groupBar.appendChild(b);
     groupBtns[g.id] = b;
@@ -405,6 +408,7 @@ function bootstrapBassSynthApp() {
     });
     if (synthUi) {
       synthUi.navEl.querySelectorAll('[data-tab]').forEach((b) => {
+        b.dataset.group = groupOfTab(b.dataset.tab).id;
         b.classList.toggle('is-off-group', !g.tabs.includes(b.dataset.tab));
       });
     }
@@ -637,12 +641,15 @@ function bootstrapBassSynthApp() {
 
       setView(currentView);
       syncHeaderControls();
+      mountCardsWhenPhone(() => decoratePhoneCards(synthPane));
 
       engine.on('preset', () => {
         syncHeaderControls();
+        refreshCardSummaries();
       });
       engine.on('refresh', () => {
         syncHeaderControls();
+        refreshCardSummaries();
       });
       engine.on('status', (st) => {
         syncHeaderStatus(st);

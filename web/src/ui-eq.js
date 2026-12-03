@@ -3878,28 +3878,25 @@ export function mountDynamicEqUi(container, engine) {
   const measureChrome = () => {
     if (!phoneMode) return;
     let top = 0;
-    let bottom = 0;
+    let bottom = window.innerHeight;
     const vh = window.innerHeight;
-    ['.app-header', '.app-nav'].forEach((sel) => {
-      const el = document.querySelector(sel);
-      if (!el) return;
+    document.querySelectorAll('.app-header, .app-nav, .app-nav .synth-subtabs').forEach((el) => {
       const cs = getComputedStyle(el);
-      if (cs.display === 'contents' || (cs.position !== 'sticky' && cs.position !== 'fixed')) return;
+      if (cs.display === 'contents' || cs.display === 'none' || (cs.position !== 'sticky' && cs.position !== 'fixed')) return;
       const r = el.getBoundingClientRect();
-      if (r.height <= 0) return;
+      if (r.height <= 0 || r.top > vh / 2) return;
       top = Math.max(top, (parseFloat(cs.top) || 0) + r.height);
     });
-    const kb = document.querySelector('.kb-play-area') || document.querySelector('.keyboard-dock');
-    if (kb) {
-      const cs = getComputedStyle(kb);
-      if (cs.display !== 'contents' && (cs.position === 'sticky' || cs.position === 'fixed')) {
-        const r = kb.getBoundingClientRect();
-        if (r.height > 0) bottom = Math.max(0, (parseFloat(cs.bottom) || 0)) + r.height;
-      }
-    }
-    const h = Math.max(200, vh - top - bottom);
+    document.querySelectorAll('.keyboard-dock, .nav-groups').forEach((el) => {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.position !== 'fixed') return;
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.top > vh / 2) bottom = Math.min(bottom, r.top);
+    });
+    const h = Math.max(200, bottom - top);
     root.style.setProperty('--meq-top', `${Math.round(top)}px`);
     root.style.setProperty('--meq-pane-h', `${Math.round(h)}px`);
+    root.style.setProperty('--meq-stage-h', `${Math.round(stage.offsetHeight)}px`);
   };
 
   const applyPhoneMode = () => {

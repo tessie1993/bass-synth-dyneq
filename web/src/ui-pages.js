@@ -26,6 +26,7 @@ import {
   FILTER_SETUP_NOTE,
   filterTypeInfo,
 } from './filter-presets.js';
+import { openSheet } from './ui-shell.js';
 
 const PG_ROUTE_F1 = 0;
 const PG_ROUTE_F2 = 1;
@@ -93,221 +94,22 @@ function pgApplyBalance(engine, c) {
   if (want !== e) pgSetRouteEnum(engine, c, want);
 }
 
-// ---- Filter response curve (display approximation of each engine filter type) ----
-function pgFilterDb(kind, hz, cutoff, res, v) {
-  const r = hz / Math.max(20, cutoff);
-  const oct = Math.log2(r);
-  const bump = (height, width) => height * Math.exp(-(oct * width) * (oct * width));
-  const lp = (poles) => -10 * Math.log10(1 + Math.pow(r, 2 * poles));
-  const hp = (poles) => -10 * Math.log10(1 + Math.pow(1 / r, 2 * poles));
-  const q = 0.6 + res * 9;
-  const bpDb = () => {
-    const a = (1 - r * r) * (1 - r * r);
-    const b = (r / q) * (r / q);
-    return 10 * Math.log10(b / (a + b) + 1e-9);
+// ---- Filter response curve: 2 x 128 dB bins (left, right) computed by the engine from the real filter ----
+const PG_CURVE_BINS = 128;
+
+// Runs fn once on the next animation frame however often it is requested (the curve costs a few ms).
+function pgOncePerFrame(fn) {
+  let queued = false;
+  return () => {
+    if (queued) return;
+    queued = true;
+    const run = () => {
+      queued = false;
+      fn();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 16);
   };
-  switch (kind) {
-    case 20:
-    case 22:
-      return lp(1);
-    case 0:
-    case 2:
-      return lp(2) + bump(res * 18, 2.6);
-    case 21:
-    case 23:
-      return lp(3) + bump(res * 18, 2.6);
-    case 1:
-    case 3:
-      return lp(4) + bump(res * 18, 2.6);
-    case 24:
-      return hp(1);
-    case 4:
-      return hp(2) + bump(res * 16, 2.6);
-    case 25:
-      return hp(3) + bump(res * 16, 2.6);
-    case 12:
-      return hp(4) + bump(res * 16, 2.6);
-    case 5:
-      return bpDb() + res * 6;
-    case 13:
-      return 2 * bpDb() + res * 8;
-    case 6:
-    case 26: {
-      const a = (1 - r * r) * (1 - r * r);
-      const b = (r / q) * (r / q);
-      return (kind === 26 ? 20 : 10) * Math.log10(a / (a + b) + 1e-6);
-    }
-    case 7:
-    case 27:
-      return (kind === 27 ? 2 : 1) * bump(6 + res * 14, 1.6 + res * 2);
-    case 8:
-    case 9: {
-      const g = 0.25 + res * 0.7;
-      const s = kind === 8 ? 1 : -1;
-      const ph = 2 * Math.PI * r;
-      return -10 * Math.log10(1 + g * g - 2 * s * g * Math.cos(ph)) - 2;
-    }
-    case 10: {
-      const n1 = Math.exp(-Math.pow(oct * 3, 2));
-      const n2 = Math.exp(-Math.pow((oct - 1.7) * 3, 2));
-      return -(10 + res * 16) * Math.max(n1, n2);
-    }
-    case 11: {
-      const f = (o, w) => Math.exp(-Math.pow((oct - o) * w, 2));
-      return -9 + (10 + res * 12) * (f(0, 2.4) + 0.7 * f(1.3, 2.8) + 0.45 * f(2.2, 3));
-    }
-    case 14:
-      return lp(3) + bump(res * 22, 3);
-    case 15: {
-      const m = Math.max(0, Math.min(1, v)) * 2;
-      const lin = (db) => Math.pow(10, db / 20);
-      const mag = m < 1 ? (1 - m) * lin(lp(2)) + m * lin(bpDb()) : (2 - m) * lin(bpDb()) + (m - 1) * lin(hp(2));
-      return 20 * Math.log10(mag + 1e-5) + bump(res * 14, 2.6);
-    }
-    case 16:
-      return -6 + bump(14, 9);
-    case 17:
-      return lp(1) - 3 * Math.abs(Math.sin(Math.PI * r));
-    case 18: {
-      const pk = (m, h) => h * Math.exp(-Math.pow(Math.log2(r / m) * (5 + res * 14), 2));
-      return -12 + (14 + res * 12) * Math.max(pk(1, 1), pk(2, 0.7), pk(3, 0.5));
-    }
-    default:
-      return kind >= 28 ? pgFilterDbNew(kind, hz, cutoff, res, v) : lp(4) + bump(8 + res * 22, 2.2);
-  }
-}
-
-// SVF outputs at hz for a cutoff fc and damping k, as complex [re, im]: low, band (x k), high.
-function pgSvf(hz, fc, k) {
-  const r = hz / Math.max(1, fc);
-  const dr = 1 - r * r;
-  const di = k * r;
-  const d2 = dr * dr + di * di;
-  const lp = [dr / d2, -di / d2];
-  const bp = [(di * di) / d2, (di * dr) / d2];
-  const hp = [(-r * r * dr) / d2, (r * r * di) / d2];
-  return { lp, bp, hp };
-}
-const pgAdd = (a, b, s) => [a[0] + b[0] * s, a[1] + b[1] * s];
-const pgMul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
-const pgCdb = (a) => 10 * Math.log10(a[0] * a[0] + a[1] * a[1] + 1e-12);
-function pgSvfSel(o, sel, res) {
-  if (sel === 0) return o.lp;
-  if (sel === 1) return o.bp;
-  if (sel === 2) return o.hp;
-  const n = pgAdd(o.lp, o.hp, 1);
-  return sel === 3 ? pgAdd(n, o.bp, 1 + 4 * res) : n;
-}
-function pgMorph3(m, a, b, c) {
-  const t = Math.max(0, Math.min(1, m)) * 2;
-  return t < 1 ? pgAdd(pgAdd(a, a, -t), b, t) : pgAdd(pgAdd(b, b, -(t - 1)), c, t - 1);
-}
-function pgCombDb(hz, fc, fb, lossDb) {
-  const ph = (2 * Math.PI * hz) / Math.max(1, fc);
-  const g = fb * Math.pow(10, (lossDb || 0) / 20);
-  return -10 * Math.log10(1 + g * g - 2 * g * Math.cos(ph)) + 10 * Math.log10(1 - fb + 1e-3);
-}
-
-function pgFilterDbNew(kind, hz, cutoff, res, v) {
-  const r = hz / Math.max(20, cutoff);
-  const lp = (poles, f) => -10 * Math.log10(1 + Math.pow(hz / (f || cutoff), 2 * poles));
-  const hp = (poles, f) => -10 * Math.log10(1 + Math.pow((f || cutoff) / hz, 2 * poles));
-  const bump = (height) => height * Math.exp(-Math.pow(Math.log2(r) * 2.6, 2));
-  if (kind <= 39) {
-    const SEL = [[0, 2], [0, 1], [0, 3], [0, 4], [2, 1], [2, 3], [2, 4], [1, 3], [1, 4], [3, 3], [3, 4], [4, 4]];
-    const [a, b] = SEL[kind - 28];
-    const k = Math.max(0.12, 1.6 - 1.5 * res);
-    const h1 = pgSvfSel(pgSvf(hz, cutoff, k), a, res);
-    const h2 = pgSvfSel(pgSvf(hz, cutoff * Math.pow(2, (v - 0.5) * 8), k), b, res);
-    return pgCdb(pgMul(h1, h2));
-  }
-  if (kind <= 42) {
-    const k = Math.max(0.08, 1.8 - 1.7 * res);
-    const o = pgSvf(hz, cutoff, k);
-    const s = (i) => pgSvfSel(o, i, res);
-    const m = kind === 40 ? pgMorph3(v, s(0), s(3), s(2)) : kind === 41 ? pgMorph3(v, s(0), s(4), s(2)) : pgMorph3(v, s(1), s(3), s(4));
-    return pgCdb(m);
-  }
-  if (kind <= 51) {
-    const fb = res * 0.9;
-    const fam = (kind - 43) % 3;
-    const filt = kind <= 45 ? lp(1, 20 * Math.pow(1000, v)) : kind <= 48 ? hp(1, 20 * Math.pow(1000, v)) : lp(1, cutoff * Math.pow(2, 0.25 + v * 4)) + hp(1, cutoff / Math.pow(2, 0.25 + v * 4));
-    if (fam === 2) return -(6 + res * 14) * Math.exp(-Math.pow(Math.log2(r) * 2.2, 2)) * Math.pow(10, filt / 40);
-    return pgCombDb(hz, cutoff, fb, filt) + (fam === 1 ? filt : 0);
-  }
-  if (kind <= 56) {
-    const g = Math.pow(16, 2 * v - 1) * Math.min(1, v * 10);
-    if (kind === 52 || kind === 55) {
-      const rr = kind === 52 ? r : 1 / r;
-      const band = [1 / (1 + rr * rr), -rr / (1 + rr * rr)];
-      return pgCdb(pgAdd([1, 0], band, g - 1));
-    }
-    const k = Math.max(0.1, 1.414 - 1.3 * res);
-    const o = pgSvf(hz, cutoff, k);
-    const band = kind === 53 ? o.lp : kind === 54 ? o.bp : o.hp;
-    return pgCdb(pgAdd([1, 0], band, g - 1));
-  }
-  switch (kind) {
-    case 57:
-      return -6 + 14 * Math.exp(-Math.pow(Math.log2(r) * 3, 2));
-    case 58:
-      return hp(1, cutoff * 0.5);
-    case 59:
-    case 61:
-      return pgCombDb(hz, cutoff, 0.98 * Math.sqrt(res) * 0.5, lp(1, 20000 * Math.pow(0.05, v))) + 6 * res;
-    case 60:
-      return 0;
-    case 62:
-      return lp(2) + bump(res * 14 + v * 6);
-    case 63:
-    case 76:
-    case 78:
-      return lp(4) + bump(res * 20);
-    case 64:
-      return 20 * Math.log10(Math.pow(10, lp(2) / 20) + v * 0.7 + 1e-4);
-    case 65:
-    case 66: {
-      const sh = Math.log2(Math.pow(2, (v - 0.5) * 2));
-      const f = (o, w) => Math.exp(-Math.pow((Math.log2(r) - sh - o) * w, 2));
-      return -9 + (10 + res * 12) * (f(0, 2.4) + 0.7 * f(1.3, 2.8) + 0.45 * f(2.2, 3));
-    }
-    case 67: {
-      const w = (0.2 + v * 4) * 0.5;
-      return Math.max(lp(4, cutoff * Math.pow(2, -w)), hp(4, cutoff * Math.pow(2, w)));
-    }
-    case 68:
-    case 70:
-      return lp(2) + bump(res * 10) + 3 * res * Math.cos((2 * Math.PI * hz) / (20 * Math.pow(2, v * 9)));
-    case 69:
-    case 71:
-    case 72:
-    case 82: {
-      const k = Math.max(0.3, 2 - 1.5 * res);
-      return pgCdb(pgSvf(hz, cutoff, k).bp);
-    }
-    case 73:
-    case 81: {
-      const k = Math.max(0.08, 2 - 1.9 * res);
-      const o = pgSvf(hz, cutoff, k);
-      return pgCdb(pgMorph3(v, o.lp, pgAdd(o.lp, o.hp, 1), o.hp)) * (kind === 81 ? 2 : 1);
-    }
-    case 74: {
-      const p = Math.max(0, Math.min(1, Math.log2(cutoff / 20) / Math.log2(1000)));
-      if (Math.abs(p - 0.5) < 0.01) return 0;
-      return p < 0.5 ? lp(2, 20 * Math.pow(1000, 2 * p)) : hp(2, 20 * Math.pow(1000, 2 * (p - 0.5)));
-    }
-    case 75:
-      return 0;
-    case 77:
-    case 83:
-      return lp(3) + bump(res * 20);
-    case 79:
-      return lp(2) + bump(res * 18);
-    case 80:
-      return pgCombDb(hz, cutoff, res * 0.9, 0);
-    default:
-      return lp(4) + bump(8 + res * 22);
-  }
 }
 
 function pgDrawFilter(canvas, engine, base, opts) {
@@ -339,20 +141,34 @@ function pgDrawFilter(canvas, engine, base, opts) {
     g.stroke();
   }
   const enabled = engine.getParam(base) >= 0.5 && !o.dim;
-  const kind = Math.round(engine.getParam(base + 1));
   const cutoff = engine.getParam(base + 2);
   const res = engine.getParam(base + 3);
-  const v = engine.getParam(base + 5);
-  const mix = engine.getParam(base + 6);
-  g.beginPath();
-  for (let i = 0; i < w; i += 2) {
-    const db = pgFilterDb(kind, normToFreq(i / (w - 1)), cutoff, res, v) * mix;
-    const y = h * 0.5 - (Math.max(-30, Math.min(22, db)) / 30) * (h * 0.46);
-    if (i === 0) g.moveTo(i, y);
-    else g.lineTo(i, y);
+  const curve = typeof engine.getFilterCurve === 'function' ? engine.getFilterCurve(base >= 190 ? 1 : 0) : null;
+  const yOf = (db) => h * 0.5 - (Math.max(-30, Math.min(22, db)) / 30) * (h * 0.46);
+  const trace = (off) => {
+    g.beginPath();
+    for (let i = 0; i < w; i += 2) {
+      const t = (i / (w - 1)) * (PG_CURVE_BINS - 1);
+      const k = Math.min(PG_CURVE_BINS - 2, Math.floor(t));
+      const db = curve ? curve[off + k] + (curve[off + k + 1] - curve[off + k]) * (t - k) : 0;
+      if (i === 0) g.moveTo(i, yOf(db));
+      else g.lineTo(i, yOf(db));
+    }
+  };
+  let stereo = false;
+  if (curve) {
+    for (let k = 0; k < PG_CURVE_BINS; k++) {
+      if (Math.abs(curve[k] - curve[PG_CURVE_BINS + k]) > 0.05) stereo = true;
+    }
   }
-  g.strokeStyle = enabled ? '#2ba6e1' : 'rgba(138, 155, 168, 0.45)';
   g.lineWidth = (o.mini ? 1.4 : 2.2) * dpr;
+  if (stereo) {
+    trace(PG_CURVE_BINS);
+    g.strokeStyle = enabled ? 'rgba(255, 176, 92, 0.85)' : 'rgba(138, 155, 168, 0.35)';
+    g.stroke();
+  }
+  trace(0);
+  g.strokeStyle = enabled ? '#2ba6e1' : 'rgba(138, 155, 168, 0.45)';
   g.stroke();
   g.lineTo(w, h);
   g.lineTo(0, h);
@@ -400,6 +216,55 @@ function pgBindFilterDrag(canvas, engine, getBase) {
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
+}
+
+// Filter type picker: sections per family, a search field, one tap to choose.
+function pgOpenTypeSheet(engine, base, f) {
+  const cur = Math.round(engine.getParam(base + 1));
+  const wrap = pgEl('div', 'pg-ftype');
+  const search = pgEl('input', 'pg-ftype-search');
+  search.type = 'search';
+  search.placeholder = 'Search filter types';
+  search.setAttribute('aria-label', 'Search filter types');
+  wrap.appendChild(search);
+  const sections = [];
+  let sheet = null;
+  FILTER_TYPE_GROUPS.forEach((grp) => {
+    const sec = pgEl('section', 'pg-ftype-sec');
+    sec.appendChild(pgEl('div', 'pg-ftype-head', grp.label));
+    const list = pgEl('div', 'pg-ftype-list');
+    const items = grp.types.map((t) => {
+      const b = pgEl('button', 'pg-ftype-item' + (t.id === cur ? ' is-active' : ''));
+      b.type = 'button';
+      b.append(pgEl('span', 'pg-ftype-name', t.name), pgEl('span', 'pg-ftype-var', t.v === '-' ? '' : t.v));
+      b.setAttribute('aria-pressed', t.id === cur ? 'true' : 'false');
+      b.addEventListener('click', () => {
+        engine.setParam(base + 1, t.id, true);
+        if (sheet) sheet.close();
+      });
+      list.appendChild(b);
+      const words = t.name.replace(/Cmb/g, 'Comb').replace(/Flg/g, 'Flanger').replace(/Phs/g, 'Phaser');
+      return { b, key: `${t.name} ${words} ${t.v} ${grp.label}`.toLowerCase() };
+    });
+    sec.appendChild(list);
+    wrap.appendChild(sec);
+    sections.push({ sec, items });
+  });
+  search.addEventListener('input', () => {
+    const q = search.value.trim().toLowerCase();
+    sections.forEach(({ sec, items }) => {
+      let any = false;
+      items.forEach(({ b, key }) => {
+        const hit = !q || key.includes(q);
+        b.hidden = !hit;
+        any = any || hit;
+      });
+      sec.hidden = !any;
+    });
+  });
+  sheet = openSheet({ title: `Filter ${f + 1} type`, content: wrap });
+  const active = wrap.querySelector('.pg-ftype-item.is-active');
+  if (active) active.scrollIntoView({ block: 'center' });
 }
 
 // ---- Filter panel (OSC page) ----
@@ -458,19 +323,13 @@ export function buildFilterPanel(ctx) {
     next.type = 'button';
     prev.setAttribute('aria-label', 'Previous filter type');
     next.setAttribute('aria-label', 'Next filter type');
-    const typeSel = pgEl('select', 's2-select pg-flt-type');
-    typeSel.setAttribute('aria-label', `Filter ${f + 1} type`);
-    FILTER_TYPE_GROUPS.forEach((grp) => {
-      const og = document.createElement('optgroup');
-      og.label = grp.label;
-      grp.types.forEach((t) => {
-        const o = pgEl('option', '', t.name);
-        o.value = String(t.id);
-        og.appendChild(o);
-      });
-      typeSel.appendChild(og);
-    });
-    typeSel.addEventListener('change', () => engine.setParam(base + 1, Number(typeSel.value), true));
+    const typeSel = pgEl('button', 's2-select pg-flt-type');
+    typeSel.type = 'button';
+    typeSel.setAttribute('aria-haspopup', 'dialog');
+    const typeName = pgEl('span', 'pg-flt-type-name');
+    const typeGroup = pgEl('span', 'pg-flt-type-group');
+    typeSel.append(typeName, typeGroup);
+    typeSel.addEventListener('click', () => pgOpenTypeSheet(engine, base, f));
     const step = (dir) => {
       const cur = Math.round(engine.getParam(base + 1));
       const i = Math.max(0, FILTER_TYPE_ORDER.findIndex((t) => t.id === cur));
@@ -487,7 +346,7 @@ export function buildFilterPanel(ctx) {
     const setupSel = pgEl('select', 's2-select pg-flt-setup');
     setupSel.setAttribute('aria-label', `Filter ${f + 1} setups`);
     setupSel.title = FILTER_SETUP_NOTE;
-    const ph = pgEl('option', '', 'FILTER SETUPS…');
+    const ph = pgEl('option', '', 'SETUPS…');
     ph.value = '';
     setupSel.appendChild(ph);
     const sg = document.createElement('optgroup');
@@ -539,7 +398,10 @@ export function buildFilterPanel(ctx) {
 
     const syncType = () => {
       const info = filterTypeInfo(engine.getParam(base + 1));
-      typeSel.value = String(info.id);
+      typeName.textContent = info.name;
+      const grp = FILTER_TYPE_GROUPS.find((g) => g.types.some((t) => t.id === info.id));
+      typeGroup.textContent = grp ? grp.label : '';
+      typeSel.setAttribute('aria-label', `Filter ${f + 1} type: ${info.name}. Choose type`);
       const none = info.v === '-';
       if (varLabels[f]) varLabels[f].textContent = none ? 'VAR' : info.v;
       if (vk && vk.el) {
@@ -551,7 +413,7 @@ export function buildFilterPanel(ctx) {
     syncType();
   }
 
-  const draw = () => pgDrawFilter(canvas, engine, 180 + active * 10);
+  const draw = pgOncePerFrame(() => pgDrawFilter(canvas, engine, 180 + active * 10));
   const syncRoutes = () => {
     for (let c = 0; c < 5; c++) {
       const on = pgFilterSplit(engine, c)[active];
@@ -944,7 +806,7 @@ export function buildMixPage(ctx) {
   }
 
   // A filter nothing is routed to stays dimmed, as in the reference synth
-  const drawFilters = () => {
+  const drawFilters = pgOncePerFrame(() => {
     filterCanvases.forEach(({ cv, base, strip, f }) => {
       let fed = false;
       for (let c = 0; c < 5; c++) {
@@ -954,8 +816,8 @@ export function buildMixPage(ctx) {
       strip.classList.toggle('is-idle', !fed);
       pgDrawFilter(cv, engine, base, { mini: true, dim: !fed });
     });
-  };
-  for (let i = 0; i <= 7; i++) {
+  });
+  for (let i = 0; i <= 9; i++) {
     registerSync(180 + i, drawFilters);
     registerSync(190 + i, drawFilters);
   }

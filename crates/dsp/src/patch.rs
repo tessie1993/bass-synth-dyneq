@@ -2,12 +2,13 @@
 
 use crate::BassSynthEngine;
 
-pub const PATCH_MAGIC: &str = "BSP4";
+pub const PATCH_MAGIC: &str = "BSP5";
+const PATCH_MAGIC_V4: &str = "BSP4";
 const PATCH_MAGIC_V3: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 33] = [
+const PARAM_RANGES: [(u32, u32); 35] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -41,6 +42,8 @@ const PARAM_RANGES: [(u32, u32); 33] = [
     (2400, 2404),
     (2500, 2559),
     (2410, 2421),
+    (1852, 1852),
+    (3000, 3319),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -71,7 +74,7 @@ impl BassSynthEngine {
         let v1 = magic == Some(PATCH_MAGIC_V1);
         let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
         let v3 = magic == Some(PATCH_MAGIC_V3);
-        if !legacy && !v3 && magic != Some(PATCH_MAGIC) {
+        if !legacy && !v3 && magic != Some(PATCH_MAGIC) && magic != Some(PATCH_MAGIC_V4) {
             return false;
         }
         self.all_notes_off();
@@ -82,6 +85,9 @@ impl BassSynthEngine {
         self.reset_mixer_additions();
         self.reset_lfo_graphs();
         self.fx_params.reset_x2();
+        for slot in &mut self.mod_slots[32..] {
+            *slot = crate::modulation::ModSlot::default();
+        }
         let mut legacy_sidechain = 0u32;
         let mut reference_seq = false;
         let mut amount_seen = 0u64;
@@ -105,6 +111,9 @@ impl BassSynthEngine {
                 reference_seq |= (1900..=1999).contains(&id);
                 if (800..=1055).contains(&id) && (id - 800) % 8 == 2 {
                     amount_seen |= 1 << ((id - 800) / 8);
+                }
+                if (3000..=3255).contains(&id) && (id - 3000) % 8 == 2 {
+                    amount_seen |= 1 << (32 + (id - 3000) / 8);
                 }
             }
         }

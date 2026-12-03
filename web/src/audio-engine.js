@@ -1023,6 +1023,17 @@ export class BassSynthAudioEngine {
     return out;
   }
 
+  // Magnitude response (dB) of filter 0/1 computed by the engine: 128 log-spaced bins 20 Hz..20 kHz for the left
+  // channel, then 128 for the right. null when the engine build has no such export.
+  getFilterCurve(filterIdx) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_filter_curve_ptr !== 'function') return null;
+    const ptr = ex.engine_filter_curve_ptr(this._shadowPtr, filterIdx ? 1 : 0);
+    const heap = this._bindShadowHeap();
+    if (!ptr || !heap) return null;
+    return heap.slice(ptr >>> 2, (ptr >>> 2) + 256);
+  }
+
   // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
   getSampleView(bank, kind) {
     const out = new Float32Array(1536);
