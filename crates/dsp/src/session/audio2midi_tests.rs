@@ -25,11 +25,13 @@ fn hits(len_s: f32, at: &[(f32, bool)]) -> Vec<f32> {
     let mut seed = 1u32;
     for &(t, kick) in at {
         let i0 = (t * SR) as usize;
-        for j in 0..(0.12 * SR) as usize {
+        let (len, fade) = ((0.12 * SR) as usize, (0.005 * SR) as usize);
+        for j in 0..len {
             if i0 + j >= v.len() {
                 break;
             }
-            let env = (-(j as f32) / (0.03 * SR)).exp();
+            let tail = ((len - j) as f32 / fade as f32).min(1.0);
+            let env = (-(j as f32) / (0.03 * SR)).exp() * (0.5 - 0.5 * (std::f32::consts::PI * tail).cos());
             let x = if kick {
                 (2.0 * std::f32::consts::PI * 60.0 * j as f32 / SR).sin()
             } else {
