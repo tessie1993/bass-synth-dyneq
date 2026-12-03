@@ -3,6 +3,7 @@ import { PRESET_NAMES, PRESET_CATEGORIES, PARAM_META, FX_MODULE_NAMES } from './
 import { DAW_PPQN, dawReadClipSlot } from './daw-core.js';
 import { dawReadJson, dawWriteJson } from './daw-store.js';
 import { DAW_FACTORY_KITS } from './daw-library.js';
+import { SEQ_ARP_BANKS } from './seq-data.js';
 import {
   INST_TYPES,
   INST_SMP,
@@ -147,6 +148,42 @@ export const DEV_MFX = [
 ];
 export const devMfxDef = (kind) => DEV_MFX.find((d) => d.kind === kind) || null;
 export const devNoteName = (n) => DEV_NOTES[((n % 12) + 12) % 12] + (Math.floor(n / 12) - 2);
+
+// Factory arp patterns of the synth's arp as ARP device values. Shapes without an ARP style use the closest one;
+// old rate index 0..6 = 1/1..1/64, triplet flag 1904, gate 1504 (x1), shift 1906, range 1907, offset 1910,
+// repeats 1911, latch 1506, retrigger rate 1915/1916, velocity decay 1919..1922.
+const DEV_ARP_STYLE = [0, 1, 2, 3, 2, 3, 7, 7, 6, 6, 4, 5, 4, 10, 8, 8, 8, 8, 9];
+const DEV_ARP_RATE = [[0, 0], [1, 2], [3, 4], [5, 6], [7, 8], [9, 10], [9, 10]];
+const DEV_ARP_BEATS = [4, 2, 1, 1, 1, 1, 1];
+export function devArpFromSlot(p) {
+  const g = (id, d = 0) => (p[id] == null ? d : p[id]);
+  const rate = DEV_ARP_RATE[Math.max(0, Math.min(6, Math.round(g(1902, 4))))][g(1904) >= 0.5 ? 1 : 0];
+  const steps = Math.max(0, Math.min(8, Math.round(g(1907))));
+  const v = {
+    0: DEV_ARP_STYLE[Math.round(g(1900))] ?? 0,
+    1: g(1901) >= 0.5 ? 0 : 1,
+    2: rate,
+    3: Math.max(1, Math.min(2000, 1000 / Math.max(0.5, g(1903, 8)))),
+    4: Math.max(1, Math.min(200, Math.round(g(1504, 1) * 100))),
+    5: steps,
+    6: steps ? Math.max(-24, Math.min(24, Math.round(g(1906) || 12))) : 12,
+    7: Math.max(0, Math.min(16, Math.round(g(1911)))),
+    8: Math.max(0, Math.min(16, Math.round(g(1910)))),
+    10: g(1506) >= 0.5 ? 1 : 0,
+    11: g(1915) >= 0.5 ? 2 : g(1917) >= 0.5 ? 1 : 0,
+    12: DEV_ARP_BEATS[Math.max(0, Math.min(6, Math.round(g(1916))))],
+    13: g(1919) >= 0.5 ? 1 : 0,
+    14: Math.round(Math.max(0, Math.min(1, g(1921))) * 10000),
+    15: Math.round(Math.max(0, Math.min(1, g(1922, 0.5))) * 127),
+    16: g(1920) >= 0.5 ? 1 : 0,
+  };
+  return v;
+}
+let _devArpPresets = null;
+export function devArpPresets() {
+  if (!_devArpPresets) _devArpPresets = SEQ_ARP_BANKS.flatMap((b) => b.slots.filter((x) => x && x.name).map((x) => ({ bank: b.name, name: x.name, values: devArpFromSlot(x.params) })));
+  return _devArpPresets;
+}
 
 export function devFieldText(f, v) {
   if (f.sw) return v >= 0.5 ? 'ON' : 'OFF';
@@ -655,6 +692,57 @@ export function devApi(ctx) {
     return E.audition(i, note, vel);
   };
 
+  // ---------- automation touch, instrument helpers for the editors ----------
+  // Controls whose setter the engine does not watch report each move (dev/slot/param as the automation targets).
+  const autoTouch = (i, dev, slot, param, v) => call('session_auto_touch', [i, dev, slot, param, v]);
+  const autoRelease = (i, dev, slot, param) => call('session_auto_release', [i, dev, slot, param]);
+
+  async function samplerToKit(i) {
+    const r = await E.smpToKit(i);
+    store.models.delete(i);
+    refresh();
+    return r.value >= 1;
+  }
+  async function samplerToClip(i) {
+    const r = await E.smpToClip(i, snap(playTick()));
+    refresh();
+    return r.value >= 0;
+  }
+  async function saveKit(i, kit, name) {
+    kit.name = name;
+    const legacy = Array.from({ length: 16 }, (_, k) => {
+      const p = kit.pads[36 + k];
+      const l = p && p.layers[0];
+      return l && l.ref ? { ref: l.ref, name: p.name || l.name, choke: p.choke } : null;
+    });
+    await lib.addKit(name, legacy, { kit: JSON.parse(JSON.stringify(kit)) });
+    say('Kit "' + name + '" saved to the library.');
+  }
+  async function kitPads(i) {
+    const used = await E.padsUsed(i);
+    const names = await Promise.all(used.map((n) => call('session_kit_pad_name', [i, n], { readText: true }).then((r) => _devRead(r.text))));
+    const sel = await selectedPad(i);
+    const bank = Math.max(0, Math.min(7, Math.round((await call('session_kit_get', [i, INST_KIT_BANK_FIELD])).value) || 0));
+    return { used: used.map((n, k) => ({ note: n, name: names[k] })), sel, bank };
+  }
+  async function padDuplicate(i, from) {
+    const used = new Set(await E.padsUsed(i));
+    if (!used.has(from)) return -1;
+    for (let k = 1; k < 128; k++) {
+      const to = (from + k) % 128;
+      if (used.has(to)) continue;
+      await E.padCopy(i, from, to);
+      await E.kitSetRaw(i, INST_KIT_PAD_FIELD, to);
+      await E.kitSetRaw(i, INST_KIT_BANK_FIELD, Math.floor(to / 16) % 8);
+      store.models.delete(i);
+      return to;
+    }
+    return -1;
+  }
+  const smpGet = (i, key) => E.smpGet(i, key);
+  const kitGet = (i, key) => call('session_kit_get', [i, INST_KIT[key].id]).then((r) => r.value);
+  const instCode = (i) => call('session_track_instrument', [i]).then((r) => INST_TYPES[r.value] || 'none');
+
   // ---------- loading rules ----------
   // `target`: { type: 'track' | 'lane' | 'pad' | 'chain' | 'empty', track, beats, pad, swap }. Resolves to { ok, track, msg }.
   async function load(item, target) {
@@ -831,6 +919,7 @@ export function devApi(ctx) {
 
   async function midiFx() {
     const out = DEV_MFX.map((d) => ({ type: 'mfx', kind: d.kind, name: d.name, group: 'Effects', meta: 'MIDI effect' }));
+    devArpPresets().forEach((p) => out.push({ type: 'mfx', kind: 1, name: p.name, values: p.values, group: 'ARP ' + p.bank, meta: 'ARP · ' + p.bank }));
     (await presets()).mfx.forEach((p) => {
       const d = devMfxDef(p.kind);
       if (d) out.push({ type: 'mfx', kind: p.kind, name: p.name, values: p.v, user: true, saved: p, group: d.name, meta: d.name + ' · saved' });
@@ -859,6 +948,16 @@ export function devApi(ctx) {
     loadSynthPreset,
     selectedPad,
     setSynthTarget,
+    autoTouch,
+    autoRelease,
+    samplerToKit,
+    samplerToClip,
+    saveKit,
+    kitPads,
+    padDuplicate,
+    smpGet,
+    kitGet,
+    instCode,
     synthTarget,
     synthParam,
     setSynthParam,
