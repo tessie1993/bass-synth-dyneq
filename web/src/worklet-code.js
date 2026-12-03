@@ -152,6 +152,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       [3000, 3319]
     ];
     ranges.push([2600, 2823]);
+    ranges.push([3500, 3535]);
     for (let r = 0; r < ranges.length; r++) {
       const start = ranges[r][0];
       const end = ranges[r][1];
@@ -257,6 +258,13 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         }
         break;
       }
+      case 'factoryLoad':
+        if (msg.kind === 'clip' && typeof this.exports.engine_factory_clip_load === 'function') {
+          this.exports.engine_factory_clip_load(this.ptr, msg.index >>> 0, msg.transpose | 0);
+        } else if (msg.kind === 'arp' && typeof this.exports.engine_factory_arp_load === 'function') {
+          this.exports.engine_factory_arp_load(this.ptr, msg.index >>> 0);
+        }
+        break;
       case 'session':
         this._sessionCall(msg);
         break;
