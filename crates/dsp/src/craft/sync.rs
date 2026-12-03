@@ -21,7 +21,7 @@
 //! References: Knapp & Carter, "The generalized correlation method for estimation of time delay",
 //! IEEE Trans. ASSP 24(4), 1976; the β-weighted PHAT variant is standard textbook practice.
 
-use super::fft::Fft;
+use crate::craft::fft::Fft;
 
 /// Tuning of [`find_offset`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -350,3 +350,4 @@ pub fn find_offset(a: &[f32], b: &[f32], sample_rate: u32, opts: &SyncOptions) -
     let lag = coarse + delta;
     Some(SyncResult { lag, lag_fine: lag as f64 + frac as f64, confidence, distinct, inverted })
 }
+

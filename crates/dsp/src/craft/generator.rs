@@ -7,7 +7,7 @@
 
 use std::f32::consts::TAU;
 
-use super::{MAX_CHANNELS, db_to_gain, sane_sample_rate};
+use crate::craft::{MAX_CHANNELS, db_to_gain, sane_sample_rate};
 
 /// Most samples [`signal`] renders over all channels (256 MiB of `f32`; about 11 minutes of
 /// stereo at 48 kHz).
@@ -173,9 +173,9 @@ impl Oscillator {
 
 /// Renders `frames` frames of a test signal on `channels` identical channels. Periodic
 /// waveforms peak at `level_db` dBFS (capped at 0); noise stays at or below it. `channels` is
-/// capped at [`super::MAX_CHANNELS`] and `frames` so that all channels together hold at most
+/// capped at [`crate::craft::MAX_CHANNELS`] and `frames` so that all channels together hold at most
 /// [`MAX_SIGNAL_SAMPLES`]; an unusable rate is
-/// replaced as [`super::sane_sample_rate`] describes, a non-finite frequency gives 1 kHz and a
+/// replaced as [`crate::craft::sane_sample_rate`] describes, a non-finite frequency gives 1 kHz and a
 /// NaN level gives -20 dBFS.
 pub fn signal(wave: Waveform, freq: f32, level_db: f32, sample_rate: f32, frames: usize, channels: usize) -> Vec<Vec<f32>> {
     let sr = sane_sample_rate(sample_rate);
@@ -192,3 +192,4 @@ pub fn signal(wave: Waveform, freq: f32, level_db: f32, sample_rate: f32, frames
     out.push(mono);
     out
 }
+

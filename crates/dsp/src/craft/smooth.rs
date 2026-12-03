@@ -65,3 +65,4 @@ impl Smoothed {
         self.remaining > 0
     }
 }
+

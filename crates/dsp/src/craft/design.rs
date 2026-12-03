@@ -12,7 +12,7 @@
 //! Everything works on fixed-size arrays so a design never allocates (it runs from
 //! `set_param` on the audio thread).
 
-use super::biquad::Coeffs;
+use crate::craft::biquad::Coeffs;
 use std::f64::consts::PI;
 use std::ops::{Add, Div, Mul, Neg, Sub};
 
@@ -299,14 +299,6 @@ fn landen(k: f64) -> ([f64; LANDEN_STEPS], usize) {
 }
 
 /// Complete elliptic integral K(k).
-#[cfg(test)]
-fn ellip_k(k: f64) -> f64 {
-    if k >= 1.0 {
-        return f64::INFINITY;
-    }
-    let (v, n) = landen(k);
-    v[..n].iter().fold(PI / 2.0, |a, &vi| a * (1.0 + vi))
-}
 
 /// cd(u·K, k) for complex normalized u.
 fn cde(u: C, k: f64) -> C {
@@ -664,12 +656,12 @@ pub fn prototype(family: Family, order: usize, ripple_db: f64, stop_db: f64) -> 
 }
 
 /// Transform a prototype to `band` at `f1` (and `f2` for band-pass/stop) and digitize it. An
-/// unusable rate is replaced as [`super::sane_sample_rate`] describes, and a NaN edge frequency
+/// unusable rate is replaced as [`crate::craft::sane_sample_rate`] describes, and a NaN edge frequency
 /// takes 1 kHz.
 pub fn realize(proto: &Prototype, band: Band, f1: f64, f2: f64, sample_rate: f64) -> Sections {
     let edge = |hz: f64| if hz.is_nan() { 1000.0 } else { hz };
     let (f1, f2) = (edge(f1), edge(f2));
-    let sample_rate = f64::from(super::sane_sample_rate(sample_rate as f32));
+    let sample_rate = f64::from(crate::craft::sane_sample_rate(sample_rate as f32));
     let mut f = proto.0;
     let nyq = sample_rate * 0.5;
     let warp = |hz: f64| 2.0 * sample_rate * (PI * hz.clamp(1.0, nyq * 0.98) / sample_rate).tan();
@@ -692,3 +684,4 @@ pub fn realize(proto: &Prototype, band: Band, f1: f64, f2: f64, sample_rate: f64
 pub fn design(spec: &Spec, sample_rate: f64) -> Sections {
     realize(&prototype(spec.family, spec.order, spec.ripple_db, spec.stop_db), spec.band, spec.f1, spec.f2, sample_rate)
 }
+

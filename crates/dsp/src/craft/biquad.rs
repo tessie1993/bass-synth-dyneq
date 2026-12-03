@@ -1,7 +1,7 @@
 // Ported from SoundCraft (MIT OR Apache-2.0), craft-libs crates/audio-dsp/src/biquad.rs
 //! Second-order IIR sections: RBJ "Audio EQ Cookbook" designs, transposed direct form II.
 
-use super::flush;
+use crate::craft::flush;
 use std::f64::consts::PI;
 
 /// Filter shape.
@@ -63,11 +63,11 @@ impl Coeffs {
 
     /// RBJ cookbook design. `freq` in Hz (clamped below Nyquist), `q` > 0, `gain_db` used by
     /// peaking and shelving types (shelves use `q` as the shelf "Q", S=1 ≙ Q=1/√2). An unusable
-    /// rate is replaced as [`super::sane_sample_rate`] describes. A NaN `freq` designs at 1000 Hz,
-    /// as [`super::design::realize`] does, and a NaN `gain_db` designs at 0 dB. `gain_db` is
+    /// rate is replaced as [`crate::craft::sane_sample_rate`] describes. A NaN `freq` designs at 1000 Hz,
+    /// as [`crate::craft::design::realize`] does, and a NaN `gain_db` designs at 0 dB. `gain_db` is
     /// clamped to ±240 dB, so an infinite or huge gain still gives finite coefficients.
     pub fn design(kind: FilterType, sample_rate: f64, freq: f64, q: f64, gain_db: f64) -> Coeffs {
-        let sample_rate = f64::from(super::sane_sample_rate(sample_rate as f32));
+        let sample_rate = f64::from(crate::craft::sane_sample_rate(sample_rate as f32));
         let freq = if freq.is_nan() { 1000.0 } else { freq };
         let gain_db = if gain_db.is_nan() { 0.0 } else { gain_db.clamp(-240.0, 240.0) };
         let f = freq.clamp(1.0, sample_rate * 0.49);
@@ -168,3 +168,4 @@ impl Biquad {
         }
     }
 }
+

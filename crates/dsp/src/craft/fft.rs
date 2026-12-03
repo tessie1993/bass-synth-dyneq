@@ -45,10 +45,6 @@ impl Fft {
     pub const MAX_SIZE: usize = 1 << 24;
 
     /// The transform size.
-    #[cfg(test)]
-    pub fn size(&self) -> usize {
-        self.n
-    }
 
     /// Forward transform (e^{-iωt}), unscaled, of the first `size` values of `re` and `im`. When
     /// either slice is shorter than the size, both are left unchanged.
@@ -107,3 +103,4 @@ impl Fft {
         }
     }
 }
+

@@ -18,7 +18,7 @@ fn hop_samples(sample_rate: f32, hop_s: f32) -> usize {
 /// `sample_rate`: `hop_s` rounded to whole samples, and no longer than the signal. Pass it to
 /// [`activity`] so the regions line up with the audio.
 pub fn envelope_hop_s(sample_rate: f32, hop_s: f32, frames: usize) -> f32 {
-    let sr = super::sane_sample_rate(sample_rate);
+    let sr = crate::craft::sane_sample_rate(sample_rate);
     (hop_samples(sr, hop_s).min(frames.max(1)) as f64 / sr as f64) as f32
 }
 
@@ -31,7 +31,7 @@ pub fn envelope_db(channels: &[&[f32]], sample_rate: f32, hop_s: f32, window_s: 
     if len == 0 || channels.is_empty() {
         return Vec::new();
     }
-    let sample_rate = super::sane_sample_rate(sample_rate);
+    let sample_rate = crate::craft::sane_sample_rate(sample_rate);
     // Neither width needs to exceed the signal.
     let hop = hop_samples(sample_rate, hop_s).min(len);
     let half = ((window_s * sample_rate / 2.0).round() as usize).clamp(1, len);
@@ -179,3 +179,4 @@ pub fn duck_keyframes(regions: &[(f64, f64)], clip_start_s: f64, clip_end_s: f64
     }
     out
 }
+
