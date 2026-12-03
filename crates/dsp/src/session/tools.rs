@@ -8,7 +8,7 @@ use crate::BassSynthEngine;
 const BOUNCE_BLOCK: usize = 128;
 
 impl Session {
-    fn push_placement(&mut self, track: usize, mut p: Placement) -> i32 {
+    pub(super) fn push_placement(&mut self, track: usize, mut p: Placement) -> i32 {
         let total: usize = self.tracks.iter().map(|t| t.placements.len()).sum();
         if total >= MAX_PLACEMENTS {
             return -1;
@@ -63,32 +63,22 @@ impl Session {
     }
 
     /// Notes a MIDI placement plays in [wa, wb), relative to `origin`, cut at the placement end.
-    fn placement_notes(p: &Placement, c: &MidiClip, wa: f64, wb: f64, origin: f64, out: &mut Vec<Note>) {
+    pub(super) fn placement_notes(p: &Placement, c: &MidiClip, wa: f64, wb: f64, origin: f64, out: &mut Vec<Note>) {
         let base = p.start - p.offset;
         let looped = (p.looped || c.looped) && c.length > 0.0;
-        let len = if c.length > 0.0 { c.length } else { f64::INFINITY };
-        let (la, lb) = (wa - base, wb - base);
-        let mut k = if looped { (la / len).floor().max(0.0) } else { 0.0 };
-        loop {
-            let off = k * len;
-            if off >= lb {
-                break;
-            }
-            for n in &c.notes {
+        let (la, lb) = (wa.max(p.start) - base, wb.min(p.end()) - base);
+        c.segments(looped, la, lb, |off, ca, cb, cs, ce| {
+            for n in &c.notes[c.first_at(ca.max(cs) - EPS)..] {
+                if n.start >= cb - EPS || n.start >= ce {
+                    break;
+                }
                 let s = base + off + n.start;
-                if n.start >= len || s < wa - EPS || s >= wb - EPS {
-                    continue;
-                }
-                let e = (s + n.len).min(wb).min(base + off + len);
+                let e = (s + n.len).min(wb).min(p.end()).min(base + off + ce);
                 if e > s {
-                    out.push(Note { start: s - origin, len: e - s, ..*n });
+                    out.push(Note { start: s - origin, len: e - s, id: 0, ..*n });
                 }
             }
-            if !looped {
-                break;
-            }
-            k += 1.0;
-        }
+        });
     }
 
     /// Merges the placements of `track` that overlap [start, end) into one new clip placed at

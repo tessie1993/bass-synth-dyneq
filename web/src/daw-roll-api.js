@@ -389,8 +389,11 @@ export function makeRollApi(engine) {
   const undo = () => serial(() => call('session_undo'));
   const redo = () => serial(() => call('session_redo'));
 
+  // Resolves once every queued edit has reached the engine.
+  const settled = () => queue;
+
   return {
-    call, extended, clipInfo, setInfo, readNotes, commit, tool, duplicateLoop, readCtl, putCtl, takeNotes, recordState, heldNotes,
+    call, settled, extended, clipInfo, setInfo, readNotes, commit, tool, duplicateLoop, readCtl, putCtl, takeNotes, recordState, heldNotes,
     trackColor, placements, transport, localTick, soundingPlacement, seek, audition, auditionOff, instrument, padNames, undo, redo,
   };
 }
