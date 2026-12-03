@@ -22,6 +22,9 @@ pub struct EnvParams {
     pub decay_ms: f32,   // 5..8000
     pub sustain: f32,    // 0..1
     pub release_ms: f32, // 5..8000
+    pub delay_ms: f32,   // 0..2000
+    pub curve: f32,      // -1 (snappy) .. 1 (bulgy), 0 = classic
+    pub looping: bool,   // restart at attack once decay lands (AHD loop)
 }
 
 impl Default for EnvParams {
@@ -32,6 +35,9 @@ impl Default for EnvParams {
             decay_ms: 350.0,
             sustain: 0.72,
             release_ms: 180.0,
+            delay_ms: 0.0,
+            curve: 0.0,
+            looping: false,
         }
     }
 }
@@ -39,6 +45,7 @@ impl Default for EnvParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EnvStage {
     Idle,
+    Delay,
     Attack,
     Hold,
     Decay,
@@ -50,6 +57,8 @@ enum EnvStage {
 pub struct EnvState {
     stage: EnvStage,
     pub value: f32,
+    raw: f32,
+    seg_from: f32,
     hold_counter: f32,
 }
 
@@ -58,23 +67,38 @@ impl Default for EnvState {
         Self {
             stage: EnvStage::Idle,
             value: 0.0,
+            raw: 0.0,
+            seg_from: 0.0,
             hold_counter: 0.0,
         }
     }
 }
 
+#[inline(always)]
+fn env_shape(n: f32, curve: f32) -> f32 {
+    if curve.abs() < 1e-3 {
+        n
+    } else {
+        n.clamp(0.0, 1.0).powf(4.0_f32.powf(-curve))
+    }
+}
+
 impl EnvState {
     pub fn note_on(&mut self, retrigger_from_zero: bool) {
-        self.stage = EnvStage::Attack;
-        self.hold_counter = 0.0;
+        self.stage = EnvStage::Delay;
+        self.hold_counter = -1.0;
         if retrigger_from_zero {
             self.value = 0.0;
         }
+        self.raw = self.value;
+        self.seg_from = self.value;
     }
 
     pub fn note_off(&mut self) {
         if self.stage != EnvStage::Idle {
             self.stage = EnvStage::Release;
+            self.seg_from = self.value.max(1e-6);
+            self.raw = 1.0;
         }
     }
 
@@ -84,14 +108,28 @@ impl EnvState {
 
     #[inline(always)]
     pub fn process(&mut self, p: &EnvParams, sample_rate: f32, is_amp: bool) -> f32 {
+        let sustain = p.sustain.clamp(0.0, 1.0);
+        if self.stage == EnvStage::Delay {
+            if self.hold_counter < 0.0 {
+                self.hold_counter = p.delay_ms.max(0.0) * 0.001 * sample_rate;
+            }
+            self.hold_counter -= 1.0;
+            if self.hold_counter <= 0.0 {
+                self.stage = EnvStage::Attack;
+                self.raw = 0.0;
+                self.seg_from = self.value;
+            }
+        }
         match self.stage {
             EnvStage::Idle => {
                 self.value = 0.0;
             }
+            EnvStage::Delay => {}
             EnvStage::Attack => {
                 let inc = 1.0 / ((p.attack_ms.max(0.5) * 0.001) * sample_rate).max(1.0);
-                self.value += inc;
-                if self.value >= 1.0 {
+                self.raw += inc;
+                if self.raw >= 1.0 {
+                    self.raw = 1.0;
                     self.value = 1.0;
                     if p.hold_ms > 0.5 {
                         self.hold_counter = (p.hold_ms * 0.001) * sample_rate;
@@ -99,10 +137,13 @@ impl EnvState {
                     } else {
                         self.stage = EnvStage::Decay;
                     }
+                } else {
+                    self.value = self.seg_from + (1.0 - self.seg_from) * env_shape(self.raw, p.curve);
                 }
             }
             EnvStage::Hold => {
                 self.value = 1.0;
+                self.raw = 1.0;
                 self.hold_counter -= 1.0;
                 if self.hold_counter <= 0.0 {
                     self.stage = EnvStage::Decay;
@@ -110,26 +151,40 @@ impl EnvState {
             }
             EnvStage::Decay => {
                 let coeff = ms_to_coeff(p.decay_ms.max(4.0) * 0.35, sample_rate);
-                let target = p.sustain.clamp(0.0, 1.0);
-                self.value = target + coeff * (self.value - target);
-                if (self.value - target).abs() < 1e-4 {
-                    self.value = target;
-                    self.stage = EnvStage::Sustain;
+                self.raw *= coeff;
+                let shaped = env_shape(self.raw, p.curve);
+                if shaped * (1.0 - sustain) < 1e-4 {
+                    self.value = sustain;
+                    if p.looping {
+                        self.stage = EnvStage::Attack;
+                        self.raw = 0.0;
+                        self.seg_from = sustain;
+                    } else {
+                        self.stage = EnvStage::Sustain;
+                    }
+                } else {
+                    self.value = sustain + (1.0 - sustain) * shaped;
                 }
             }
             EnvStage::Sustain => {
-                self.value = p.sustain.clamp(0.0, 1.0);
+                self.value = sustain;
+                if p.looping {
+                    self.stage = EnvStage::Attack;
+                    self.raw = 0.0;
+                    self.seg_from = sustain;
+                }
             }
             EnvStage::Release => {
                 let coeff = ms_to_coeff(p.release_ms.max(5.0) * 0.35, sample_rate);
-                self.value = flush_denormal(self.value * coeff);
+                self.raw = flush_denormal(self.raw * coeff);
+                self.value = self.seg_from * env_shape(self.raw, p.curve);
                 if self.value < 1e-4 {
                     self.value = 0.0;
+                    self.raw = 0.0;
                     self.stage = EnvStage::Idle;
                 }
             }
         }
-        // Serum ENV 1 uses quadratic amplitude sustain curve for musical decay
         if is_amp {
             self.value * self.value
         } else {
@@ -192,6 +247,10 @@ pub struct LfoParams {
     pub phase: f32,   // 0..1
     pub delay_ms: f32, // 0..2000
     pub rise_ms: f32,  // 0..4000
+    pub depth: f32,    // 0..1 output scale
+    pub skew: f32,     // 0..1 phase warp, 0.5 neutral
+    pub steps: u8,     // 0 = smooth, 2..32 = quantised levels
+    pub invert: bool,
     pub custom: [f32; LFO_CUSTOM_POINTS], // drawn shape, 0..1 per point
 }
 
@@ -208,6 +267,10 @@ impl Default for LfoParams {
             phase: 0.0,
             delay_ms: 0.0,
             rise_ms: 0.0,
+            depth: 1.0,
+            skew: 0.5,
+            steps: 0,
+            invert: false,
             custom: default_custom_shape(),
         }
     }
@@ -302,10 +365,11 @@ impl LfoState {
                         }
                     }
                 }
+                let ph = skew_phase(self.phase, p.skew);
                 let v = if p.mode == LfoMode::Custom {
-                    eval_custom_shape(&p.custom, self.phase)
+                    eval_custom_shape(&p.custom, ph)
                 } else {
-                    eval_lfo_shape(p.shape, self.phase)
+                    eval_lfo_shape(p.shape, ph)
                 };
                 self.x_vis = self.phase;
                 self.y_vis = v;
@@ -333,7 +397,11 @@ impl LfoState {
                 self.x_vis.clamp(0.0, 1.0)
             }
             LfoMode::ChaosRossler => {
-                let step = (dt * rate * 0.9).clamp(0.0001, 0.025);
+                let step = (dt * rate * 2.4).clamp(0.0001, 0.03);
+                if self.cx.abs() + self.cy.abs() < 1.0 {
+                    self.cx = 4.0;
+                    self.cy = -4.0;
+                }
                 let a = 0.2_f32;
                 let b = 0.2_f32;
                 let c = 5.7_f32;
@@ -383,10 +451,30 @@ impl LfoState {
         } else {
             1.0
         };
-        let raw = raw * fade;
+        let mut raw = raw;
+        if p.steps >= 2 {
+            let n = (p.steps - 1) as f32;
+            raw = (raw.clamp(0.0, 1.0) * n).round() / n;
+        }
+        if p.invert {
+            raw = 1.0 - raw;
+        }
+        let raw = raw * fade * p.depth.clamp(0.0, 1.0);
         self.smoothed = self.smoothed * sm + raw * (1.0 - sm);
         self.value = self.smoothed;
         self.value
+    }
+}
+
+#[inline(always)]
+pub fn skew_phase(phase: f32, skew: f32) -> f32 {
+    let k = skew.clamp(0.02, 0.98);
+    if (k - 0.5).abs() < 1e-3 {
+        phase
+    } else if phase < k {
+        0.5 * phase / k
+    } else {
+        0.5 + 0.5 * (phase - k) / (1.0 - k)
     }
 }
 
@@ -398,9 +486,15 @@ pub fn eval_lfo_shape(shape: u8, phase: f32) -> f32 {
         2 => (1.0 - p).powf(2.2),                                          // Pluck / Bass Stab Decay
         3 => p.powf(1.8),                                                  // Swell / Rise
         4 => ((TAU * p).sin().abs()).powf(0.75),                           // Double-Bump Dubstep
-        5 => (((p * 8.0).floor() / 7.0) * 0.85 + 0.15) * (1.0 - (p * 8.0).fract() * 0.4), // Step 8
+        5 => (((p * 8.0).floor().min(7.0) / 7.0) * 0.85 + 0.15) * (1.0 - (p * 8.0).fract() * 0.4), // Step 8
         6 => if p < 0.25 { p * 4.0 } else { (1.0 - (p - 0.25) / 0.75).powf(1.6) }, // Sharkfin Growl
-        _ => if p < 0.5 { 1.0 } else { 0.0 },                              // Gate / Square
+        7 => if p < 0.5 { 1.0 } else { 0.0 },                              // Gate / Square
+        8 => 1.0 - p,                                                      // Saw Down
+        9 => p,                                                            // Saw Up
+        10 => (-6.0 * p).exp(),                                            // Exp Spike
+        11 => 0.5 + 0.5 * (TAU * p).sin() * (TAU * 3.0 * p).cos(),         // Wub Triplet
+        12 => if (p * 4.0).fract() < 0.5 { 1.0 - p * 0.6 } else { 0.0 },   // Trance Gate
+        _ => { let h = (p * 2.0).fract(); (1.0 - h).powf(3.0) }            // Double Pluck
     }
 }
 

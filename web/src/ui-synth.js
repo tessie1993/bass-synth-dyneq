@@ -1,6 +1,7 @@
 // Serum 2-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with long-press mapping, reorderable FX Rack)
 
+import { mountTimeline } from './ui-timeline.js';
 import {
   PARAM_ID,
   PARAM_META,
@@ -43,6 +44,7 @@ import {
   oscParam,
   envParam,
   lfoParam,
+  lfoExtParam,
   matrixParam,
   freqToNorm,
   normToFreq,
@@ -1599,6 +1601,9 @@ export function mountSynthUi(container, engine) {
     mountParamKnob(row, envParam(e, 2), { label: 'DEC', size: 42, color: '#2ba6e1' });
     mountParamKnob(row, envParam(e, 3), { label: 'SUS', size: 42, color: '#2ba6e1' });
     mountParamKnob(row, envParam(e, 4), { label: 'REL', size: 42, color: '#2ba6e1' });
+    mountParamKnob(row, envParam(e, 5), { label: 'DELAY', size: 42, color: '#2ba6e1' });
+    mountParamKnob(row, envParam(e, 6), { label: 'CURVE', size: 42, color: '#2ba6e1' });
+    row.appendChild(makeToggle(envParam(e, 7), 'LOOP', 'is-cyan'));
     pane.appendChild(row);
     envCard.appendChild(pane);
     envPanes.push(pane);
@@ -1628,20 +1633,26 @@ export function mountSynthUi(container, engine) {
     const dec = engine.getParam(envParam(activeEnvIdx, 2));
     const sus = engine.getParam(envParam(activeEnvIdx, 3));
     const rel = engine.getParam(envParam(activeEnvIdx, 4));
+    const dly = engine.getParam(envParam(activeEnvIdx, 5));
+    const curve = engine.getParam(envParam(activeEnvIdx, 6));
+    const looping = engine.getParam(envParam(activeEnvIdx, 7)) >= 0.5;
+    const shapePow = Math.pow(4, -curve);
 
     const normTime = (ms, maxMs) => Math.sqrt(Math.max(0, ms) / maxMs);
     const segA = 0.04 + normTime(atk, 5000) * 0.25;
     const segH = normTime(hold, 2000) * 0.14;
     const segD = 0.06 + normTime(dec, 8000) * 0.28;
     const segR = 0.06 + normTime(rel, 8000) * 0.27;
-    const total = Math.max(1, segA + segH + segD + 0.15 + segR);
+    const segDly = normTime(dly, 2000) * 0.18;
+    const total = Math.max(1, segDly + segA + segH + segD + 0.15 + segR);
 
     const x0 = 8;
     const yBot = h - 10;
     const yTop = 12;
     const span = w - 16;
 
-    const xA = x0 + (segA / total) * span;
+    const xDly = x0 + (segDly / total) * span;
+    const xA = xDly + (segA / total) * span;
     const xH = xA + (segH / total) * span;
     const xD = xH + (segD / total) * span;
     const xS = xD + (0.15 / total) * span;
@@ -1650,11 +1661,26 @@ export function mountSynthUi(container, engine) {
 
     ctx.beginPath();
     ctx.moveTo(x0, yBot);
-    ctx.lineTo(xA, yTop);
+    ctx.lineTo(xDly, yBot);
+    const seg = (xa, xb, ya, yb, rising) => {
+      for (let i = 1; i <= 24; i++) {
+        const t = i / 24;
+        const n = rising ? Math.pow(t, shapePow) : 1 - Math.pow(Math.exp(-5 * t) * (1 - t) + 0, shapePow);
+        ctx.lineTo(xa + (xb - xa) * t, ya + (yb - ya) * n);
+      }
+    };
+    seg(xDly, xA, yBot, yTop, true);
     ctx.lineTo(xH, yTop);
-    ctx.quadraticCurveTo((xH + xD) * 0.5, (yTop + ySus) * 0.5 + 8, xD, ySus);
+    seg(xH, xD, yTop, ySus, false);
     ctx.lineTo(xS, ySus);
-    ctx.quadraticCurveTo((xS + xR) * 0.5, (ySus + yBot) * 0.5 + 8, xR, yBot);
+    seg(xS, xR, ySus, yBot, false);
+    if (looping) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(238, 253, 255, 0.6)';
+      ctx.font = '9px sans-serif';
+      ctx.fillText('LOOP', w - 34, 11);
+      ctx.restore();
+    }
     ctx.strokeStyle = '#2ba6e1';
     ctx.lineWidth = 2.2;
     ctx.stroke();
@@ -1690,7 +1716,7 @@ export function mountSynthUi(container, engine) {
   };
 
   for (let e = 0; e < NUM_ENVS; e++) {
-    for (let k = 0; k < 5; k++) {
+    for (let k = 0; k < 8; k++) {
       registerSync(envParam(e, k), () => drawEnvCanvas());
     }
   }
@@ -1785,6 +1811,11 @@ export function mountSynthUi(container, engine) {
     mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoParam(l, 9), { label: 'RISE', size: 38, color: '#2ba6e1' });
     mountParamKnob(rateRow, lfoParam(l, 8), { label: 'DELAY', size: 38, color: '#2ba6e1' });
+    mountParamKnob(rateRow, lfoExtParam(l, 0), { label: 'DEPTH', size: 38, color: '#2ba6e1' });
+    mountParamKnob(rateRow, lfoExtParam(l, 1), { label: 'SKEW', size: 38, color: '#2ba6e1' });
+    mountParamKnob(rateRow, lfoExtParam(l, 2), { label: 'STEPS', size: 38, color: '#2ba6e1' });
+    rateRow.appendChild(makeToggle(lfoExtParam(l, 3), 'INV', 'is-cyan'));
+    for (let k = 0; k < 4; k++) registerSync(lfoExtParam(l, k), () => drawLfoCanvas());
     pane.appendChild(rateRow);
 
     lfoCard.appendChild(pane);
@@ -1797,9 +1828,28 @@ export function mountSynthUi(container, engine) {
     if (shape === 2) return Math.pow(1.0 - p, 2.2);
     if (shape === 3) return Math.pow(p, 1.8);
     if (shape === 4) return Math.pow(Math.abs(Math.sin(Math.PI * 2 * p)), 0.75);
-    if (shape === 5) return ((Math.floor(p * 8.0) / 7.0) * 0.85 + 0.15) * (1.0 - ((p * 8.0) % 1) * 0.4);
+    if (shape === 5) return ((Math.min(7, Math.floor(p * 8.0)) / 7.0) * 0.85 + 0.15) * (1.0 - ((p * 8.0) % 1) * 0.4);
     if (shape === 6) return p < 0.25 ? p * 4.0 : Math.pow(1.0 - (p - 0.25) / 0.75, 1.6);
-    return p < 0.5 ? 1.0 : 0.0;
+    if (shape === 7) return p < 0.5 ? 1.0 : 0.0;
+    if (shape === 8) return 1 - p;
+    if (shape === 9) return p;
+    if (shape === 10) return Math.exp(-6 * p);
+    if (shape === 11) return 0.5 + 0.5 * Math.sin(Math.PI * 2 * p) * Math.cos(Math.PI * 6 * p);
+    if (shape === 12) return (p * 4) % 1 < 0.5 ? 1 - p * 0.6 : 0;
+    return Math.pow(1 - ((p * 2) % 1), 3);
+  }
+
+  function lfoPost(l, v) {
+    const depth = engine.getParam(lfoExtParam(l, 0));
+    const steps = Math.round(engine.getParam(lfoExtParam(l, 2)));
+    if (steps >= 2) v = Math.round(Math.max(0, Math.min(1, v)) * (steps - 1)) / (steps - 1);
+    if (engine.getParam(lfoExtParam(l, 3)) >= 0.5) v = 1 - v;
+    return v * depth;
+  }
+  function lfoSkew(l, p) {
+    const k = Math.max(0.02, Math.min(0.98, engine.getParam(lfoExtParam(l, 1))));
+    if (Math.abs(k - 0.5) < 1e-3) return p;
+    return p < k ? (0.5 * p) / k : 0.5 + (0.5 * (p - k)) / (1 - k);
   }
 
   let lastLfoTelemetry = null;
@@ -1841,7 +1891,7 @@ export function mountSynthUi(container, engine) {
       ctx.beginPath();
       for (let i = 0; i < w - 16; i++) {
         const p = (i / (w - 17) + phaseOff) % 1;
-        const v = evalShapeJS(shape, p);
+        const v = lfoPost(activeLfoIdx, evalShapeJS(shape, lfoSkew(activeLfoIdx, p)));
         const x = 8 + i;
         const y = h - 10 - v * (h - 20);
         if (i === 0) ctx.moveTo(x, y);
@@ -2218,6 +2268,12 @@ export function mountSynthUi(container, engine) {
     dl.type = 'button';
     dl.className = 's2-toggle is-cyan s2-take-export';
     dl.textContent = 'EXPORT WAV';
+    const toTl = document.createElement('button');
+    toTl.type = 'button';
+    toTl.className = 's2-toggle s2-take-to-timeline';
+    toTl.textContent = '→ TIMELINE';
+    toTl.title = 'Place this take on the armed track at the playhead';
+    toTl.addEventListener('click', () => timeline.addClip(name.value.trim() || 'Take', audio));
     dl.addEventListener('click', () => saveBlob(blob, (name.value.trim() || 'take').replace(/[^A-Za-z0-9_\- ]+/g, '_') + '.wav'));
     const del = document.createElement('button');
     del.type = 'button';
@@ -2233,6 +2289,7 @@ export function mountSynthUi(container, engine) {
     top.className = 's2-take-top';
     top.appendChild(name);
     top.appendChild(info);
+    top.appendChild(toTl);
     top.appendChild(dl);
     top.appendChild(del);
     row.appendChild(top);
@@ -2288,6 +2345,11 @@ export function mountSynthUi(container, engine) {
     recStatus.textContent = `Exported ${len} steps as bass-clip.mid`;
   });
   pageRow.appendChild(recCard);
+  const timelineCard = document.createElement('section');
+  timelineCard.className = 's2-panel s2-rec-panel s2-timeline-panel';
+  timelineCard.dataset.section = 'rec';
+  const timeline = mountTimeline(timelineCard, engine);
+  pageRow.appendChild(timelineCard);
 
   // --- MIXER ---
   const mixCard = document.createElement('section');
@@ -3078,6 +3140,7 @@ export function mountSynthUi(container, engine) {
   syncAll();
 
   return {
+    timeline,
     syncAll,
     renderFrame,
     setSubTab,

@@ -268,7 +268,10 @@ export function mountKeyboardBar(container, engine) {
     o.textContent = n;
     keySel.appendChild(o);
   });
-  keySel.addEventListener('change', () => engine.setKeyboardTuning({ key: Number(keySel.value) }));
+  keySel.addEventListener('change', () => {
+    engine.setKeyboardTuning({ key: Number(keySel.value) });
+    buildKeyboardKeys();
+  });
   tuneGrp.appendChild(keySel);
   tuneLbl('SCALE');
   const scaleSel = document.createElement('select');
@@ -280,7 +283,10 @@ export function mountKeyboardBar(container, engine) {
     o.textContent = sc.name;
     scaleSel.appendChild(o);
   });
-  scaleSel.addEventListener('change', () => engine.setKeyboardTuning({ scale: Number(scaleSel.value) }));
+  scaleSel.addEventListener('change', () => {
+    engine.setKeyboardTuning({ scale: Number(scaleSel.value) });
+    buildKeyboardKeys();
+  });
   tuneGrp.appendChild(scaleSel);
   syncTune();
   topStrip.appendChild(kickOctGrp);
@@ -296,13 +302,61 @@ export function mountKeyboardBar(container, engine) {
 
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
-  const NUM_KEYS = 25; // C..C+24
+  const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
+  const kbPrefs = { keys: 25, tall: false, vel: true, names: false };
+  try {
+    Object.assign(kbPrefs, JSON.parse(localStorage.getItem(KB_PREFS_KEY) || '{}'));
+  } catch (_) {}
+  const saveKbPrefs = () => {
+    try {
+      localStorage.setItem(KB_PREFS_KEY, JSON.stringify(kbPrefs));
+    } catch (_) {}
+  };
+  const KEY_COUNTS = [13, 25, 37, 49];
+  if (!KEY_COUNTS.includes(kbPrefs.keys)) kbPrefs.keys = 25;
+
+  const pianoGrp = document.createElement('div');
+  pianoGrp.className = 'kb-group kb-piano-grp';
+  const sizeBtn = document.createElement('button');
+  sizeBtn.type = 'button';
+  sizeBtn.className = 's2-toggle kb-size-btn';
+  const prefToggle = (label, prop, cls) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 's2-toggle is-cyan ' + cls;
+    b.textContent = label;
+    b.classList.toggle('is-active', !!kbPrefs[prop]);
+    b.addEventListener('click', () => {
+      kbPrefs[prop] = !kbPrefs[prop];
+      b.classList.toggle('is-active', kbPrefs[prop]);
+      saveKbPrefs();
+      buildKeyboardKeys();
+    });
+    return b;
+  };
+  sizeBtn.addEventListener('click', () => {
+    kbPrefs.keys = KEY_COUNTS[(KEY_COUNTS.indexOf(kbPrefs.keys) + 1) % KEY_COUNTS.length];
+    saveKbPrefs();
+    buildKeyboardKeys();
+  });
+  pianoGrp.appendChild(sizeBtn);
+  pianoGrp.appendChild(prefToggle('TALL', 'tall', 'kb-tall-btn'));
+  pianoGrp.appendChild(prefToggle('VEL', 'vel', 'kb-vel-btn'));
+  pianoGrp.appendChild(prefToggle('NAMES', 'names', 'kb-names-btn'));
+  topStrip.appendChild(pianoGrp);
 
   function buildKeyboardKeys() {
     keysOuter.innerHTML = '';
     keyElemByMidi.clear();
     const startMidi = (baseOctave + 1) * 12; // baseOctave=1 => C1=24
     octBadge.textContent = `C${baseOctave}`;
+    const NUM_KEYS = kbPrefs.keys;
+    sizeBtn.textContent = `${Math.round((NUM_KEYS - 1) / 12)} OCT`;
+    keysOuter.classList.toggle('is-tall', !!kbPrefs.tall);
+    keysOuter.dataset.keys = String(NUM_KEYS);
+    const tuning = engine.getKeyboardTuning ? engine.getKeyboardTuning() : { key: 0, scale: 0 };
+    const scaleDef = KEYBOARD_SCALES[tuning.scale | 0];
+    const scaleSteps = scaleDef && scaleDef.steps.length < 12 ? scaleDef.steps : null;
 
     // Count white keys for accurate responsive percentage positioning
     let whiteCount = 0;
@@ -325,10 +379,10 @@ export function mountKeyboardBar(container, engine) {
         key.className = 'kb-key kb-white';
         key.style.left = `${whiteIdx * whiteWidthPct}%`;
         key.style.width = `${whiteWidthPct}%`;
-        if (pc === 0) {
+        if (pc === 0 || kbPrefs.names) {
           const lbl = document.createElement('span');
           lbl.className = 'kb-key-lbl';
-          lbl.textContent = `C${Math.floor(midi / 12) - 1}`;
+          lbl.textContent = pc === 0 ? `C${Math.floor(midi / 12) - 1}` : NOTE_NAMES[pc];
           key.appendChild(lbl);
         }
         whiteIdx++;
@@ -339,6 +393,11 @@ export function mountKeyboardBar(container, engine) {
         key.style.width = `${bw}%`;
       }
 
+      if (scaleSteps) {
+        const rel = (((pc - tuning.key) % 12) + 12) % 12;
+        if (rel === 0) key.classList.add('is-root');
+        else if (!scaleSteps.includes(rel)) key.classList.add('is-off-scale');
+      }
       if (activeNotes.has(midi)) {
         key.classList.add('is-active');
       }
@@ -396,6 +455,14 @@ export function mountKeyboardBar(container, engine) {
     engine.noteOff(midi);
   }
 
+  function touchVelocity(midi, clientY) {
+    const el = keyElemByMidi.get(midi);
+    if (!kbPrefs.vel || !el) return 0.88;
+    const r = el.getBoundingClientRect();
+    const t = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    return 0.3 + 0.7 * t;
+  }
+
   function midiFromPoint(clientX, clientY) {
     const el = document.elementFromPoint(clientX, clientY);
     if (!el) return null;
@@ -414,7 +481,7 @@ export function mountKeyboardBar(container, engine) {
       keysOuter.setPointerCapture(e.pointerId);
     } catch (_) {}
     pointerNoteMap.set(e.pointerId, midi);
-    triggerKeyOn(midi, 0.88);
+    triggerKeyOn(midi, touchVelocity(midi, e.clientY));
   });
 
   keysOuter.addEventListener('pointermove', (e) => {
@@ -425,7 +492,7 @@ export function mountKeyboardBar(container, engine) {
     if (nextMidi !== null && nextMidi !== prevMidi) {
       pointerNoteMap.set(e.pointerId, nextMidi);
       triggerKeyOff(prevMidi);
-      triggerKeyOn(nextMidi, 0.85);
+      triggerKeyOn(nextMidi, touchVelocity(nextMidi, e.clientY));
     }
   });
 
