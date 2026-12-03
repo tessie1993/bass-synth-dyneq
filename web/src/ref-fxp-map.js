@@ -23,7 +23,7 @@ const V1 = {
 const P = {
   master: 0, oscA: 1, oscB: 14,
   noiseLevel: 27, noisePan: 30, subLevel: 33, subPan: 34,
-  env: [35, 51, 56], oscOn: 40, filter: 44, lfoRate: 61,
+  env: [35, 51, 56], envCurve: 71, oscOn: 40, filter: 44, lfoRate: 61,
   fxOn: 154, mtxAmount: 180, toFilter: 212, filterOn: 216, macro: 217,
 };
 const OSC_OFS = { vol: 0, pan: 1, semi: 2, fine: 3, coarse: 4, unison: 5, detune: 6, blend: 7, warp: 8, octave: 9, pos: 10, randPhase: 11, phase: 12 };
@@ -32,7 +32,7 @@ const OSC_OFS = { vol: 0, pan: 1, semi: 2, fine: 3, coarse: 4, unison: 5, detune
 const DECODED = new Set();
 const markRange = (a, n) => { for (let i = 0; i < n; i++) DECODED.add(a + i); };
 markRange(0, 1); markRange(1, 13); markRange(14, 13); markRange(27, 1); markRange(30, 1); markRange(33, 2);
-markRange(35, 5); markRange(40, 4); markRange(44, 6); markRange(51, 10); markRange(61, 4);
+markRange(35, 5); markRange(40, 4); markRange(44, 6); markRange(51, 10); markRange(61, 4); markRange(71, 9);
 markRange(154, 10); markRange(180, 32); markRange(212, 9);
 
 // Filter menu order assumed: the plain slopes first, then the dual (multi) types.
@@ -247,6 +247,9 @@ function buildTree(rd, prm, notes) {
         kParamDecay: envSeconds(prm[e + 2]),
         kParamSustain: prm[e + 3],
         kParamRelease: envSeconds(prm[e + 4]),
+        kParamCurve1: pct(prm[P.envCurve + 3 * i]),
+        kParamCurve2: pct(prm[P.envCurve + 3 * i + 1]),
+        kParamCurve3: pct(prm[P.envCurve + 3 * i + 2]),
       },
     };
   });
@@ -312,12 +315,15 @@ export function mapRefLegacyPreset(rd, fileName = '') {
   const mapped = mapRefPreset(data, { presetName: name });
   notes.pos.forEach((p, o) => { if (p != null) mapped.params.set(V1_OSC_ID(o, 6), p); });
   mapV1Matrix(readMatrix(rd.blob, prm), mapped, notes);
+  let fxSettings = 0;
   for (let i = 0; i < V1.count; i++) {
     if (DECODED.has(i)) continue;
     const v = prm[i];
+    if (i >= 81 && i <= 153) { fxSettings++; continue; }
     if (v === 0 || v === 1 || Math.abs(v - 0.5) < 1e-6) continue;
     notes.drop.push([`Param${i}`, `parameter #${i}`, `value ${Math.round(v * 1000) / 1000} not decoded`]);
   }
+  if (fxSettings) notes.drop.push(['FXRack0.settings', 'FX', `${fxSettings} effect settings not decoded`]);
   const rep = mapped.report;
   for (const [key, label, note] of notes.approx) rep.approximated.push({ key: refReportKey(key), label, note });
   for (const [key, label, note] of notes.drop) rep.unsupported.push({ key: refReportKey(key), label, note });
