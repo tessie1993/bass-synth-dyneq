@@ -213,7 +213,7 @@ pub(super) fn legacy_doc(keyed_mode: bool, pads: &[Pad; NUM_PADS], k: &Keyed, cl
     }
     w.u32(1);
     w.b(true);
-    put_midi(&mut w, &MidiClip { notes: clip_notes.to_vec(), length: 3840.0, looped: false });
+    put_midi(&mut w, &MidiClip { notes: clip_notes.to_vec(), length: 3840.0, looped: false, ..Default::default() });
     w.u32(0);
     w.u32(0);
     w.0
@@ -545,11 +545,11 @@ fn get_midi(r: &mut R) -> Option<MidiClip> {
         let vel = r.f32()?.clamp(0.0, 1.0);
         let mute = r.b()?;
         if start >= 0.0 && len > 0.0 {
-            notes.push(Note { start, len, pitch, vel, mute });
+            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0 });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-    Some(MidiClip { notes, length, looped })
+    Some(MidiClip { notes, length, looped, ..Default::default() })
 }
 
 fn put_audio(w: &mut W, c: &AudioClip) {
@@ -613,6 +613,106 @@ fn get_audio(r: &mut R) -> Option<AudioClip> {
     c.slice_fade = r.f32()?.clamp(0.0005, 0.1);
     c.rebuild_slices();
     Some(c)
+}
+
+/// Tag of the optional block after the sample list: clip mute, note chance, controller lanes,
+/// clip pan, fade shapes, loop brace and volume envelope.
+const EXT_TAG: &[u8; 4] = b"CEX1";
+
+fn put_ext(w: &mut W, midi: &[Option<MidiClip>], audio: &[Option<AudioClip>]) {
+    w.0.extend_from_slice(EXT_TAG);
+    let m: Vec<(usize, &MidiClip)> = midi.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))).filter(|(_, c)| c.mute || !c.ctl.is_empty() || c.notes.iter().any(|n| n.chance < 1.0)).collect();
+    w.u32(m.len() as u32);
+    for (i, c) in m {
+        w.u32(i as u32);
+        w.b(c.mute);
+        w.u32(c.notes.len() as u32);
+        for n in &c.notes {
+            w.f32(n.chance);
+        }
+        w.u32(c.ctl.len() as u32);
+        for p in &c.ctl {
+            w.f64(p.tick);
+            w.u8(p.lane);
+            w.f32(p.val);
+        }
+    }
+    let a: Vec<(usize, &AudioClip)> = audio
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.as_ref().map(|c| (i, c)))
+        .filter(|(_, c)| c.mute || c.pan != 0.0 || c.fade_in_curve != 0.0 || c.fade_out_curve != 0.0 || c.loop_len > 0.0 || !c.env.is_empty())
+        .collect();
+    w.u32(a.len() as u32);
+    for (i, c) in a {
+        w.u32(i as u32);
+        w.b(c.mute);
+        for v in [c.pan, c.fade_in_curve, c.fade_out_curve] {
+            w.f32(v);
+        }
+        w.f64(c.loop_start);
+        w.f64(c.loop_len);
+        w.u32(c.env.len() as u32);
+        for e in &c.env {
+            w.f64(e.0);
+            w.f32(e.1);
+        }
+    }
+}
+
+/// Reads the optional block; a document without it keeps the defaults.
+fn get_ext(r: &mut R, midi: &mut [Option<MidiClip>], audio: &mut [Option<AudioClip>]) -> Option<()> {
+    if r.b.get(r.i..r.i + 4) != Some(&EXT_TAG[..]) {
+        return None;
+    }
+    r.take(4)?;
+    for _ in 0..r.count(MAX_CLIPS)? {
+        let i = r.u32()? as usize;
+        let mute = r.b()?;
+        let n = r.count(1 << 20)?;
+        let mut chance = Vec::with_capacity(n);
+        for _ in 0..n {
+            chance.push(r.f32()?.clamp(0.0, 1.0));
+        }
+        let k = r.count(super::clips::MAX_CTL_POINTS)?;
+        let mut ctl = Vec::with_capacity(k);
+        for _ in 0..k {
+            let (tick, lane, val) = (r.f64()?, r.u8()? & 1, r.f32()?);
+            ctl.push(super::clips::CtlPoint { tick: tick.max(0.0), lane, val: val.clamp(-1.0, 1.0) });
+        }
+        if let Some(Some(c)) = midi.get_mut(i) {
+            c.mute = mute;
+            if chance.len() == c.notes.len() {
+                for (n, ch) in c.notes.iter_mut().zip(chance) {
+                    n.chance = ch;
+                }
+            }
+            ctl.sort_by(|a, b| a.tick.total_cmp(&b.tick));
+            c.ctl = ctl;
+        }
+    }
+    for _ in 0..r.count(MAX_CLIPS)? {
+        let i = r.u32()? as usize;
+        let mute = r.b()?;
+        let (pan, fic, foc) = (r.f32()?, r.f32()?, r.f32()?);
+        let (ls, ll) = (r.f64()?, r.f64()?);
+        let k = r.count(super::clips::MAX_ENV_POINTS)?;
+        let mut env = Vec::with_capacity(k);
+        for _ in 0..k {
+            env.push((r.f64()?.max(0.0), r.f32()?.clamp(0.0, 4.0)));
+        }
+        if let Some(Some(c)) = audio.get_mut(i) {
+            c.mute = mute;
+            c.pan = pan.clamp(-1.0, 1.0);
+            c.fade_in_curve = fic.clamp(-1.0, 1.0);
+            c.fade_out_curve = foc.clamp(-1.0, 1.0);
+            c.loop_start = ls.max(0.0);
+            c.loop_len = ll.max(0.0);
+            env.sort_by(|a, b| a.0.total_cmp(&b.0));
+            c.env = env;
+        }
+    }
+    Some(())
 }
 
 struct TrackDoc {
@@ -794,6 +894,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     for _ in 0..n {
         refs.push(SampleRef { id: r.i32()?, frames: r.u32()?, channels: r.u8()?, rate: r.f32()?, hash: r.u64()?, name: r.str()? });
     }
+    get_ext(&mut r, &mut midi, &mut audio);
     for t in &tracks {
         for p in &t.placements {
             let ok = match p.clip {
@@ -921,6 +1022,7 @@ impl Session {
         } else {
             w.u32(0);
         }
+        put_ext(&mut w, &self.midi_clips, &self.audio_clips);
         w.0
     }
 
@@ -1060,6 +1162,12 @@ impl Session {
     /// Records the session before an edit for undo; consecutive edits with the same nonzero
     /// `kind` and `key` (a knob drag) make one step. Kind 0 always makes a new step.
     pub fn checkpoint(&mut self, kind: u32, key: u32) {
+        if self.undo_group > 0 {
+            if self.undo_group_taken {
+                return;
+            }
+            self.undo_group_taken = true;
+        }
         if kind != 0 && self.last_edit == (kind, key) {
             return;
         }
@@ -1103,6 +1211,32 @@ impl Session {
         self.restore(s);
         self.last_edit = (u32::MAX, u32::MAX);
         id as i64
+    }
+
+    /// Opens (`true`) or closes an undo group: every edit made while a group is open belongs to
+    /// one undo step.
+    pub fn undo_group(&mut self, open: bool) {
+        if open {
+            if self.undo_group == 0 {
+                self.undo_group_taken = false;
+            }
+            self.undo_group += 1;
+        } else {
+            self.undo_group = self.undo_group.saturating_sub(1);
+            if self.undo_group == 0 && self.undo_group_taken {
+                self.undo_group_taken = false;
+                self.last_edit = (u32::MAX, u32::MAX);
+            }
+        }
+    }
+
+    /// Forgets the undo and redo history.
+    pub fn undo_clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.last_edit = (u32::MAX, u32::MAX);
+        self.undo_group = 0;
+        self.undo_group_taken = false;
     }
 
     pub fn undo_depth(&self) -> (usize, usize) {

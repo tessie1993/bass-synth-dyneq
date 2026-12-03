@@ -963,7 +963,7 @@ impl InstSampler {
             let b = sl.get(i + 1).copied().unwrap_or(hi);
             let (t0, t1) = (beat(a) * PPQN, beat(b) * PPQN);
             if t1 > t0 {
-                notes.push(Note { start: t0, len: t1 - t0, pitch: pitch as u8, vel: 1.0, mute: false });
+                notes.push(Note { start: t0, len: t1 - t0, pitch: pitch as u8, vel: 1.0, mute: false, chance: 1.0 });
             }
         }
         (notes, beat(hi) * PPQN)

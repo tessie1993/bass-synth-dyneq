@@ -11,6 +11,24 @@ pub struct Note {
     pub pitch: u8,
     pub vel: f32,
     pub mute: bool,
+    /// Probability 0..1 that the note sounds on each pass.
+    pub chance: f32,
+}
+
+/// Controller lanes of a MIDI clip.
+pub const CTL_BEND: u8 = 0;
+pub const CTL_MOD: u8 = 1;
+pub const MAX_CTL_POINTS: usize = 4096;
+pub const MAX_ENV_POINTS: usize = 256;
+/// Semitones of a full pitch-bend lane value.
+pub const CLIP_BEND_ST: f32 = 2.0;
+
+/// A stepped controller value: pitch bend -1..1 or mod wheel 0..1 from `tick` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CtlPoint {
+    pub tick: f64,
+    pub lane: u8,
+    pub val: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -18,6 +36,8 @@ pub struct MidiClip {
     pub notes: Vec<Note>,
     pub length: f64,
     pub looped: bool,
+    pub mute: bool,
+    pub ctl: Vec<CtlPoint>,
 }
 
 impl MidiClip {
@@ -30,9 +50,57 @@ impl MidiClip {
                 continue;
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5 });
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance: 1.0 });
         }
         self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    }
+
+    /// Replaces the notes from records of (start, length, pitch, velocity, mute, chance).
+    pub fn set_notes6(&mut self, data: &[f32]) {
+        self.notes.clear();
+        for r in data.chunks_exact(6) {
+            let (start, len) = (r[0] as f64, r[1] as f64);
+            if !(start.is_finite() && len.is_finite() && start >= 0.0 && len > 0.0 && r[2].is_finite()) {
+                continue;
+            }
+            let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
+            let chance = if r[5].is_finite() { r[5].clamp(0.0, 1.0) } else { 1.0 };
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance });
+        }
+        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    }
+
+    /// Replaces the controller points from records of (tick, lane, value).
+    pub fn set_ctl(&mut self, data: &[f32]) {
+        self.ctl.clear();
+        for r in data.chunks_exact(3) {
+            if !(r[0].is_finite() && r[0] >= 0.0 && r[2].is_finite()) || self.ctl.len() >= MAX_CTL_POINTS {
+                continue;
+            }
+            let lane = if r[1] >= 0.5 { CTL_MOD } else { CTL_BEND };
+            let val = if lane == CTL_MOD { r[2].clamp(0.0, 1.0) } else { r[2].clamp(-1.0, 1.0) };
+            self.ctl.push(CtlPoint { tick: r[0] as f64, lane, val });
+        }
+        self.ctl.sort_by(|a, b| a.tick.total_cmp(&b.tick));
+    }
+
+    /// Newest value of each lane among the points in [a, b).
+    pub fn ctl_in(&self, a: f64, b: f64) -> [Option<f32>; 2] {
+        let mut out = [None; 2];
+        let i = self.ctl.partition_point(|p| p.tick < a);
+        for p in self.ctl[i..].iter().take_while(|p| p.tick < b) {
+            out[p.lane as usize & 1] = Some(p.val);
+        }
+        out
+    }
+
+    /// Value of each lane holding at tick `t`.
+    pub fn ctl_at(&self, t: f64) -> [Option<f32>; 2] {
+        let mut out = [None; 2];
+        for p in self.ctl.iter().take_while(|p| p.tick <= t) {
+            out[p.lane as usize & 1] = Some(p.val);
+        }
+        out
     }
 
     /// First note index with start >= t.
@@ -140,6 +208,18 @@ pub struct AudioClip {
     pub quality: u8,
     /// Tempo found by analysis (0 when not analysed).
     pub detected_bpm: f64,
+    /// Balance -1..1.
+    pub pan: f32,
+    /// Fade shapes -1..1: 0 linear, above 0 slow start, below 0 fast start.
+    pub fade_in_curve: f32,
+    pub fade_out_curve: f32,
+    /// Loop brace inside the region, from the region start: source frames, or beats when warped.
+    /// A zero length loops the whole region.
+    pub loop_start: f64,
+    pub loop_len: f64,
+    pub mute: bool,
+    /// Volume envelope breakpoints (tick from the clip origin, gain), sorted by tick.
+    pub env: Vec<(f64, f32)>,
 }
 
 impl AudioClip {
@@ -172,6 +252,68 @@ impl AudioClip {
             env_res: 128.0,
             quality: 1,
             detected_bpm: 0.0,
+            pan: 0.0,
+            fade_in_curve: 0.0,
+            fade_out_curve: 0.0,
+            loop_start: 0.0,
+            loop_len: 0.0,
+            mute: false,
+            env: Vec::new(),
+        }
+    }
+
+    /// Replaces the envelope from (tick, gain) pairs.
+    pub fn set_env(&mut self, pairs: &[f32]) {
+        self.env.clear();
+        for p in pairs.chunks_exact(2).take(MAX_ENV_POINTS) {
+            if p[0].is_finite() && p[1].is_finite() {
+                self.env.push((p[0].max(0.0) as f64, p[1].clamp(0.0, 4.0)));
+            }
+        }
+        self.env.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    /// Envelope gain at `tick` from the clip origin: linear between breakpoints, held outside them.
+    #[inline]
+    pub fn env_gain(&self, tick: f64) -> f32 {
+        let e = &self.env;
+        if e.is_empty() {
+            return 1.0;
+        }
+        let k = e.partition_point(|p| p.0 <= tick);
+        if k == 0 {
+            return e[0].1;
+        }
+        if k >= e.len() {
+            return e[e.len() - 1].1;
+        }
+        let (a, b) = (e[k - 1], e[k]);
+        let w = ((tick - a.0) / (b.0 - a.0).max(1e-9)) as f32;
+        a.1 + (b.1 - a.1) * w
+    }
+
+    /// Fade gain for progress `x` 0..1 with shape `curve`.
+    #[inline]
+    pub fn fade_shape(x: f32, curve: f32) -> f32 {
+        if curve == 0.0 {
+            x
+        } else {
+            x.max(0.0).powf((curve * 2.0).exp2())
+        }
+    }
+
+    /// Wraps a position past the loop brace back into it; `span` is the region length.
+    #[inline]
+    pub fn loop_wrap(&self, rel: f64, span: f64) -> f64 {
+        if self.loop_len > 0.0 && self.loop_start + self.loop_len <= span + 1e-6 {
+            let end = self.loop_start + self.loop_len;
+            if rel >= end {
+                self.loop_start + (rel - self.loop_start).rem_euclid(self.loop_len)
+            } else {
+                rel
+            }
+        } else {
+            rel.rem_euclid(span)
         }
     }
 

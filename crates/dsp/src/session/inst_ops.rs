@@ -50,7 +50,7 @@ impl Session {
             return -1;
         }
         let at = if start.is_finite() { start.max(0.0) } else { self.current_tick() };
-        let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes, length, looped: false });
+        let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes, length, looped: false, ..Default::default() });
         if ci < 0 {
             return -1;
         }
