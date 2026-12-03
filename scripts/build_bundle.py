@@ -31,6 +31,8 @@ MODULE_ORDER = [
     "ui-timeline.js",
     "lfo-shapes.js",
     "ui-lfo.js",
+    "seq-data.js",
+    "ui-seq.js",
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",

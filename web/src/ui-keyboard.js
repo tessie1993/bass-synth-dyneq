@@ -1,7 +1,7 @@
-// Multi-Touch + Mouse + QWERTY + Web MIDI Piano Keyboard, Voicing Controls,
-// 4-Pattern 16-Step Bass Sequencer Control Dock
+// Serum-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
+// multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
-import { PARAM_ID, BASS_PATTERN_NAMES, createKnob } from './params.js';
+import { PARAM_ID, createKnob } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
 
 export function mountKeyboardBar(container, engine) {
@@ -64,76 +64,76 @@ export function mountKeyboardBar(container, engine) {
     onChange: (v) => engine.setParam(PARAM_ID.GLIDE_MS, v, false),
   });
 
-  const pbWrap = document.createElement('div');
-  pbWrap.className = 'kb-pb-wrap';
-  const pbLbl = document.createElement('span');
-  pbLbl.className = 's2-micro-lbl';
-  pbLbl.textContent = 'BEND';
-  const pbSlider = document.createElement('input');
-  pbSlider.type = 'range';
-  pbSlider.min = '-12';
-  pbSlider.max = '12';
-  pbSlider.step = '0.1';
-  pbSlider.value = String(engine.getParam(PARAM_ID.PITCH_BEND_ST));
-  pbSlider.className = 'kb-pb-slider';
-  pbSlider.style.touchAction = 'none';
-  const pbVal = document.createElement('span');
-  pbVal.className = 'kb-pb-val';
-  pbVal.textContent = '0 st';
-
-  pbSlider.addEventListener('input', () => {
-    const v = Number(pbSlider.value);
-    engine.setParam(PARAM_ID.PITCH_BEND_ST, v, false);
-    pbVal.textContent = (v > 0 ? '+' : '') + v.toFixed(1) + 'st';
-  });
-  pbSlider.addEventListener('pointerup', () => {
-    pbSlider.value = '0';
-    engine.setParam(PARAM_ID.PITCH_BEND_ST, 0, false);
-    pbVal.textContent = '0 st';
-  });
-  pbSlider.addEventListener('dblclick', () => {
-    pbSlider.value = '0';
-    engine.setParam(PARAM_ID.PITCH_BEND_ST, 0, false);
-    pbVal.textContent = '0 st';
-  });
-  pbWrap.appendChild(pbLbl);
-  pbWrap.appendChild(pbSlider);
-  pbWrap.appendChild(pbVal);
 
   voiceGrp.insertBefore(monoBtn, voiceGrp.firstChild);
   voiceGrp.insertBefore(legatoBtn, monoBtn.nextSibling);
   voiceGrp.appendChild(alwaysBtn);
-  voiceGrp.appendChild(pbWrap);
   topStrip.appendChild(voiceGrp);
 
-  // Bass Sequencer Group (PLAY, PATTERN 1-4, BPM, 16-Step LEDs)
+  // CLIP / ARP launch groups (power, open editor, play / latch) + BPM
+  const quickBar = document.createElement('div');
+  quickBar.className = 'kb-quick';
+  const openSeq = (mode) => {
+    const app = window.__BASS_SYNTH_APP__;
+    if (!app || !app.synthUi) return;
+    app.synthUi.setSubTab('seq');
+    if (app.synthUi.seqUi) app.synthUi.seqUi.showMode(mode);
+  };
+  const ledFor = (id, title) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 's2-led-btn kb-seq-led';
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', () => engine.setParam(id, engine.getParam(id) >= 0.5 ? 0 : 1, true));
+    return b;
+  };
   const seqGrp = document.createElement('div');
-  seqGrp.className = 'kb-group kb-seq';
-
+  seqGrp.className = 'kb-group kb-seq kb-clip-grp';
+  const clipLed = ledFor(1929, 'Enable clip playback');
+  const clipOpen = document.createElement('button');
+  clipOpen.type = 'button';
+  clipOpen.className = 'kb-seq-open kb-clip-open';
+  clipOpen.textContent = 'CLIP';
+  clipOpen.title = 'Open the clip editor';
+  clipOpen.addEventListener('click', () => openSeq('clip'));
   const playBtn = document.createElement('button');
   playBtn.type = 'button';
-  playBtn.className = 's2-toggle is-purple kb-play-btn';
-  playBtn.textContent = 'PLAY';
+  playBtn.className = 's2-toggle is-green kb-play-btn';
+  playBtn.textContent = '▶';
+  playBtn.setAttribute('aria-label', 'Play clip');
   playBtn.addEventListener('click', () => {
     engine.ensureRunning().catch(() => {});
     const cur = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5 ? 1 : 0;
+    if (!cur && engine.getParam(1929) < 0.5) engine.setParam(1929, 1, false);
     engine.setParam(PARAM_ID.PATTERN_PLAY, cur ? 0 : 1, true);
   });
+  seqGrp.appendChild(clipLed);
+  seqGrp.appendChild(clipOpen);
+  seqGrp.appendChild(playBtn);
+  quickBar.appendChild(seqGrp);
 
-  const patSel = document.createElement('select');
-  patSel.className = 's2-select kb-pat-sel';
-  for (let i = 0; i < BASS_PATTERN_NAMES.length; i++) {
-    const opt = document.createElement('option');
-    opt.value = String(i);
-    opt.textContent = `P${i + 1}: ${BASS_PATTERN_NAMES[i]}`;
-    patSel.appendChild(opt);
-  }
-  patSel.addEventListener('change', () => {
-    engine.setParam(PARAM_ID.PATTERN_IDX, Number(patSel.value), true);
-  });
+  const arpGrp = document.createElement('div');
+  arpGrp.className = 'kb-group kb-seq kb-arp-grp';
+  const arpLed = ledFor(1500, 'Enable arpeggiator');
+  const arpOpen = document.createElement('button');
+  arpOpen.type = 'button';
+  arpOpen.className = 'kb-seq-open kb-arp-open';
+  arpOpen.textContent = 'ARP';
+  arpOpen.title = 'Open the arpeggiator';
+  arpOpen.addEventListener('click', () => openSeq('arp'));
+  const latchBtn = document.createElement('button');
+  latchBtn.type = 'button';
+  latchBtn.className = 's2-toggle is-purple kb-latch-btn';
+  latchBtn.textContent = 'LATCH';
+  latchBtn.addEventListener('click', () => engine.setParam(1506, engine.getParam(1506) >= 0.5 ? 0 : 1, true));
+  arpGrp.appendChild(arpLed);
+  arpGrp.appendChild(arpOpen);
+  arpGrp.appendChild(latchBtn);
+  quickBar.appendChild(arpGrp);
 
   const bpmWrap = document.createElement('div');
-  bpmWrap.className = 'kb-bpm-wrap';
+  bpmWrap.className = 'kb-group kb-bpm-wrap';
   const bpmLbl = document.createElement('span');
   bpmLbl.className = 's2-micro-lbl';
   bpmLbl.textContent = 'BPM';
@@ -142,29 +142,15 @@ export function mountKeyboardBar(container, engine) {
   bpmInput.min = '40';
   bpmInput.max = '240';
   bpmInput.step = '1';
+  bpmInput.inputMode = 'numeric';
   bpmInput.className = 's2-num-input kb-bpm-input';
+  bpmInput.setAttribute('aria-label', 'Tempo in BPM');
   bpmInput.addEventListener('change', () => {
     engine.setParam(PARAM_ID.BPM, Number(bpmInput.value) || 128, true);
   });
   bpmWrap.appendChild(bpmLbl);
   bpmWrap.appendChild(bpmInput);
-
-  const stepLedsEl = document.createElement('div');
-  stepLedsEl.className = 'kb-step-leds';
-  const stepLeds = [];
-  for (let s = 0; s < 16; s++) {
-    const led = document.createElement('span');
-    led.className = 'kb-step-led' + (s % 4 === 0 ? ' is-beat' : '');
-    led.title = `Step ${s + 1}`;
-    stepLedsEl.appendChild(led);
-    stepLeds.push(led);
-  }
-
-  seqGrp.appendChild(playBtn);
-  seqGrp.appendChild(patSel);
-  seqGrp.appendChild(bpmWrap);
-  seqGrp.appendChild(stepLedsEl);
-  topStrip.appendChild(seqGrp);
+  quickBar.appendChild(bpmWrap);
 
   // Octave + Hold Group
   const octGrp = document.createElement('div');
@@ -273,6 +259,28 @@ export function mountKeyboardBar(container, engine) {
     buildKeyboardKeys();
   });
   tuneGrp.appendChild(scaleSel);
+  tuneLbl('SWING');
+  const swDec = document.createElement('button');
+  swDec.type = 'button';
+  swDec.className = 's2-step-btn';
+  swDec.textContent = '-';
+  swDec.setAttribute('aria-label', 'Less swing');
+  const swVal = document.createElement('span');
+  swVal.className = 's2-step-val kb-swing-val';
+  const swInc = document.createElement('button');
+  swInc.type = 'button';
+  swInc.className = 's2-step-btn';
+  swInc.textContent = '+';
+  swInc.setAttribute('aria-label', 'More swing');
+  const bumpSwing = (d) => {
+    const cur = Math.round(engine.getParam(1505) * 100);
+    engine.setParam(1505, Math.max(0, Math.min(75, cur + d)) / 100, true);
+  };
+  swDec.addEventListener('click', () => bumpSwing(-5));
+  swInc.addEventListener('click', () => bumpSwing(5));
+  tuneGrp.appendChild(swDec);
+  tuneGrp.appendChild(swVal);
+  tuneGrp.appendChild(swInc);
   syncTune();
   topStrip.appendChild(octGrp);
   topStrip.appendChild(tuneGrp);
@@ -283,12 +291,19 @@ export function mountKeyboardBar(container, engine) {
   const keysOuter = document.createElement('div');
   keysOuter.className = 'kb-keys-outer';
   keysOuter.style.touchAction = 'none';
-  root.appendChild(keysOuter);
+  const playArea = document.createElement('div');
+  playArea.className = 'kb-play-area';
+  const wheelsGrp = document.createElement('div');
+  wheelsGrp.className = 'kb-wheels';
+  playArea.appendChild(wheelsGrp);
+  playArea.appendChild(quickBar);
+  playArea.appendChild(keysOuter);
+  root.appendChild(playArea);
 
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
   const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
-  const kbPrefs = { keys: 25, tall: false, vel: true, names: false };
+  const kbPrefs = { keys: 25, tall: false, vel: true, names: false, bendUp: 2, bendDown: 2 };
   try {
     Object.assign(kbPrefs, JSON.parse(localStorage.getItem(KB_PREFS_KEY) || '{}'));
   } catch (_) {}
@@ -299,6 +314,102 @@ export function mountKeyboardBar(container, engine) {
   };
   const KEY_COUNTS = [13, 25, 37, 49];
   if (!KEY_COUNTS.includes(kbPrefs.keys)) kbPrefs.keys = 25;
+  const bendRange = (dir) => Math.max(0, Math.min(24, Number(dir > 0 ? kbPrefs.bendUp : kbPrefs.bendDown) || 0));
+
+  // Pitch wheel (springs back) with up / down range, and mod wheel (stays where it is left)
+  const makeWheel = (cls, label, onValue, spring) => {
+    const w = document.createElement('div');
+    w.className = 'kb-wheel ' + cls;
+    w.style.touchAction = 'none';
+    w.setAttribute('role', 'slider');
+    w.setAttribute('aria-label', label);
+    w.setAttribute('aria-orientation', 'vertical');
+    w.tabIndex = 0;
+    const thumb = document.createElement('div');
+    thumb.className = 'kb-wheel-thumb';
+    w.appendChild(thumb);
+    let active = null;
+    const lo = spring ? -1 : 0;
+    const show = (v) => {
+      const t = (v - lo) / (1 - lo);
+      thumb.style.top = `calc(${(1 - t).toFixed(4)} * (100% - 14px))`;
+      w.setAttribute('aria-valuenow', v.toFixed(2));
+    };
+    const fromEvent = (e) => {
+      const r = w.getBoundingClientRect();
+      const t = 1 - Math.max(0, Math.min(1, (e.clientY - r.top - 6) / Math.max(1, r.height - 12)));
+      return lo + t * (1 - lo);
+    };
+    w.addEventListener('pointerdown', (e) => {
+      if (active !== null) return;
+      e.preventDefault();
+      active = e.pointerId;
+      try {
+        w.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      const v = fromEvent(e);
+      show(v);
+      onValue(v);
+    });
+    w.addEventListener('pointermove', (e) => {
+      if (active !== e.pointerId) return;
+      e.preventDefault();
+      const v = fromEvent(e);
+      show(v);
+      onValue(v);
+    });
+    const release = (e) => {
+      if (active !== e.pointerId) return;
+      active = null;
+      if (spring) {
+        show(0);
+        onValue(0);
+      }
+    };
+    w.addEventListener('pointerup', release);
+    w.addEventListener('pointercancel', release);
+    show(spring ? 0 : 0);
+    return { el: w, show, busy: () => active !== null };
+  };
+  const wheelRouted = () => {
+    for (let sl = 0; sl < 32; sl++) {
+      if (engine.getParam(800 + sl * 8) === 25 || engine.getParam(805 + sl * 8) === 25) return true;
+    }
+    return false;
+  };
+  const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', (v) => {
+    engine.setParam(PARAM_ID.PITCH_BEND_ST, v * bendRange(v), false);
+  }, true);
+  const modWheel = makeWheel('kb-wheel-mod', 'Mod wheel', (v) => {
+    engine.setParam(PARAM_ID.MOD_WHEEL, v, false);
+    // With no Mod Wheel routing in the matrix the wheel drives Macro 1, like a hardware wheel does here
+    if (!wheelRouted()) engine.setParam(PARAM_ID.MACRO_1, v, false);
+  }, false);
+  const rangeBox = document.createElement('div');
+  rangeBox.className = 'kb-bend-range';
+  const mkRange = (prop, sign, title) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'kb-bend-btn';
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    const paint = () => (b.textContent = (sign < 0 ? '-' : '') + bendRange(sign));
+    b.addEventListener('click', () => {
+      const txt = window.prompt(title + ' (0-24 semitones)', String(bendRange(sign)));
+      const v = txt == null ? NaN : Math.abs(Number(txt));
+      if (!Number.isFinite(v)) return;
+      kbPrefs[prop] = Math.max(0, Math.min(24, Math.round(v)));
+      saveKbPrefs();
+      paint();
+    });
+    paint();
+    return b;
+  };
+  rangeBox.appendChild(mkRange('bendUp', 1, 'Pitch bend up range'));
+  rangeBox.appendChild(mkRange('bendDown', -1, 'Pitch bend down range'));
+  wheelsGrp.appendChild(pitchWheel.el);
+  wheelsGrp.appendChild(rangeBox);
+  wheelsGrp.appendChild(modWheel.el);
 
   const pianoGrp = document.createElement('div');
   pianoGrp.className = 'kb-group kb-piano-grp';
@@ -577,7 +688,7 @@ export function mountKeyboardBar(container, engine) {
               } else if (status === 0xe0 && data.length >= 3) {
                 const raw14 = (d2 << 7) | d1;
                 const bendNorm = (raw14 - 8192) / 8192;
-                engine.setParam(PARAM_ID.PITCH_BEND_ST, bendNorm * 12, false);
+                engine.setParam(PARAM_ID.PITCH_BEND_ST, bendNorm * bendRange(bendNorm), false);
               } else if (status === 0xb0) {
                 const used = engine.handleMidiCc(d1, d2 / 127);
                 if (d1 === 1) engine.setParam(PARAM_ID.MOD_WHEEL, d2 / 127, false);
@@ -587,6 +698,7 @@ export function mountKeyboardBar(container, engine) {
                   wheelRouted = engine.getParam(800 + s * 8) === 25 || engine.getParam(805 + s * 8) === 25;
                 }
                 if (!used && d1 === 1 && !wheelRouted) engine.setParam(PARAM_ID.MACRO_1, d2 / 127, false);
+                else if (!used && d1 === 64 && engine.getParam(1500) >= 0.5) engine.setParam(1506, d2 >= 64 ? 1 : 0, false);
                 else if (!used && d1 === 64 && d2 < 64) engine.allNotesOff();
               }
             };
@@ -615,14 +727,23 @@ export function mountKeyboardBar(container, engine) {
 
     glideKnob.setValue(engine.getParam(PARAM_ID.GLIDE_MS));
     const pb = engine.getParam(PARAM_ID.PITCH_BEND_ST);
-    pbSlider.value = String(pb);
-    pbVal.textContent = (pb > 0 ? '+' : '') + pb.toFixed(1) + 'st';
+    if (!pitchWheel.busy()) pitchWheel.show(Math.max(-1, Math.min(1, pb / (bendRange(pb) || 1))));
+    if (!modWheel.busy()) modWheel.show(Math.max(0, Math.min(1, engine.getParam(PARAM_ID.MOD_WHEEL))));
 
     const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
-    playBtn.textContent = playing ? 'STOP' : 'PLAY';
+    playBtn.textContent = playing ? '■' : '▶';
+    playBtn.setAttribute('aria-label', playing ? 'Stop clip' : 'Play clip');
     playBtn.classList.toggle('is-active', playing);
+    const clipOn = engine.getParam(1929) >= 0.5;
+    clipLed.classList.toggle('is-on', clipOn);
+    seqGrp.classList.toggle('is-enabled', clipOn);
+    const arpOn = engine.getParam(1500) >= 0.5;
+    arpLed.classList.toggle('is-on', arpOn);
+    arpGrp.classList.toggle('is-enabled', arpOn);
+    latchBtn.classList.toggle('is-active', engine.getParam(1506) >= 0.5);
+    const sw = Math.round(engine.getParam(1505) * 100);
+    swVal.textContent = sw > 0 ? sw + '%' : 'OFF';
 
-    patSel.value = String(Math.round(engine.getParam(PARAM_ID.PATTERN_IDX)));
     bpmInput.value = String(Math.round(engine.getParam(PARAM_ID.BPM)));
   }
 
@@ -630,12 +751,22 @@ export function mountKeyboardBar(container, engine) {
     const t = telemetry || engine.getTelemetry();
     if (!t || t.length < 808) return;
 
-    const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
-    const curStep = Math.round(t[807]) & 15;
-    for (let s = 0; s < 16; s++) {
-      stepLeds[s].classList.toggle('is-on', playing && s === curStep);
+    // Keys light up for the notes the arp and the clip player generate
+    const gen = t.length >= 832 ? [Math.round(t[829]), Math.round(t[831])] : [-1, -1];
+    if (gen[0] !== genNotes[0] || gen[1] !== genNotes[1]) {
+      genNotes.forEach((n) => {
+        const el = n >= 0 ? keyElemByMidi.get(n) : null;
+        if (el) el.classList.remove('is-gen');
+      });
+      gen.forEach((n) => {
+        const el = n >= 0 ? keyElemByMidi.get(n) : null;
+        if (el) el.classList.add('is-gen');
+      });
+      genNotes = gen;
     }
+    playBtn.classList.toggle('is-running', t.length >= 832 && t[830] >= 0);
   }
+  let genNotes = [-1, -1];
 
   engine.on('note', (ev) => {
     if (!ev) return;
@@ -649,7 +780,11 @@ export function mountKeyboardBar(container, engine) {
       id === PARAM_ID.GLIDE_MS ||
       id === PARAM_ID.PITCH_BEND_ST ||
       id === PARAM_ID.PATTERN_PLAY ||
-      id === PARAM_ID.PATTERN_IDX ||
+      id === PARAM_ID.MOD_WHEEL ||
+      id === 1929 ||
+      id === 1500 ||
+      id === 1505 ||
+      id === 1506 ||
       id === PARAM_ID.BPM
     ) {
       syncAll();

@@ -1042,9 +1042,46 @@ export const PARAM_META = (function buildParamMeta() {
   def(1501, 'Arp Mode', 0, 4, 0, 1, '', false, 'enum');
   def(1502, 'Arp Rate', 0, 5, 3, 1, '', false, 'enum');
   def(1503, 'Arp Octaves', 1, 4, 1, 1, '', false, 'int');
-  def(1504, 'Arp Gate', 0.05, 1, 0.6, 0.005, '%', false, 'float');
+  def(1504, 'Arp Gate', 0.01, 2, 1, 0.005, '%', false, 'float');
   def(1505, 'Arp Swing', 0, 0.75, 0, 0.005, '%', false, 'float');
   def(1506, 'Arp Latch', 0, 1, 0, 1, '', false, 'bool');
+  def(1900, 'Arp Shape', 0, 18, 0, 1, '', false, 'enum');
+  def(1901, 'Arp Rate Hz Mode', 0, 1, 0, 1, '', false, 'bool');
+  def(1902, 'Arp Rate', 0, 6, 4, 1, '', false, 'enum');
+  def(1903, 'Arp Rate Hz', 0.1, 50, 8, 0.01, 'Hz', true, 'float');
+  def(1904, 'Arp Triplet', 0, 1, 0, 1, '', false, 'bool');
+  def(1905, 'Arp Dotted', 0, 1, 0, 1, '', false, 'bool');
+  def(1906, 'Arp Shift', -24, 24, 0, 1, 'st', false, 'int');
+  def(1907, 'Arp Range', 0, 8, 0, 1, '', false, 'int');
+  def(1908, 'Arp Range Shape', 0, 17, 0, 1, '', false, 'enum');
+  def(1909, 'Arp Thru', 0, 1, 0, 1, '', false, 'bool');
+  def(1910, 'Arp Offset', -16, 16, 0, 1, '', false, 'int');
+  def(1911, 'Arp Repeats', 0, 16, 0, 1, '', false, 'int');
+  def(1912, 'Arp Chance', 0, 1, 1, 0.005, '%', false, 'float');
+  def(1913, 'Arp Chance Pre', 0, 1, 0, 1, '', false, 'bool');
+  def(1914, 'Arp Retrig Launch', 0, 1, 1, 1, '', false, 'bool');
+  def(1915, 'Arp Retrig Rate On', 0, 1, 0, 1, '', false, 'bool');
+  def(1916, 'Arp Retrig Rate', 0, 6, 0, 1, '', false, 'enum');
+  def(1917, 'Arp Retrig Note', 0, 1, 0, 1, '', false, 'bool');
+  def(1918, 'Arp Retrig First', 0, 1, 1, 1, '', false, 'bool');
+  def(1919, 'Arp Velocity On', 0, 1, 0, 1, '', false, 'bool');
+  def(1920, 'Arp Velocity Retrig', 0, 1, 0, 1, '', false, 'bool');
+  def(1921, 'Arp Velocity Decay', 0, 1, 0, 0.005, '%', false, 'float');
+  def(1922, 'Arp Velocity Target', 0, 1, 0.5, 0.005, '%', false, 'float');
+  def(1923, 'Arp Launch Quant', 0, 7, 1, 1, '', false, 'enum');
+  def(1924, 'Arp Slot', 0, 11, 0, 1, '', false, 'int');
+  def(1929, 'Clip On', 0, 1, 1, 1, '', false, 'bool');
+  def(1930, 'Clip Length', 1, 64, 16, 1, '', false, 'int');
+  def(1931, 'Clip KB Span', 0, 1, 0, 1, '', false, 'enum');
+  def(1932, 'Clip Transpose', -24, 24, 0, 1, 'st', false, 'int');
+  def(1933, 'Clip Mode', 0, 8, 0, 1, '', false, 'enum');
+  def(1934, 'Clip Time', 0, 6, 2, 1, '', false, 'enum');
+  def(1935, 'Clip Rate', 0, 4, 2, 1, '', false, 'enum');
+  def(1936, 'Clip Launch Quant', 0, 7, 1, 1, '', false, 'enum');
+  def(1937, 'Clip Retrig', 0, 1, 0, 1, '', false, 'bool');
+  def(1938, 'Clip Velo Trig', 0, 1, 0, 1, '', false, 'bool');
+  def(1939, 'Clip Note Gate', 0, 1, 1, 1, '', false, 'bool');
+  for (let n = 0; n < 60; n++) def(1940 + n, `Clip Note ${n + 1}`, 0, 16777216, 0, 1, '', false, 'int');
 
   // Clip sequencer
   for (let st = 0; st < 32; st++) {
