@@ -15,7 +15,12 @@ mod inst_sampler_tests;
 pub mod pool;
 pub mod sampler;
 pub mod store;
+pub mod stretch;
 pub mod tools;
+pub mod warp;
+pub mod warp_analysis;
+#[cfg(test)]
+mod warp_tests;
 pub mod strip;
 pub mod transport;
 #[cfg(test)]
@@ -29,7 +34,7 @@ mod tests;
 
 use crate::sidechain::NUM_TRACK_TAPS;
 use crate::BassSynthEngine;
-use clips::{AudioClip, MidiClip};
+use clips::{AudioClip, MidiClip, Taps};
 use fxchain::FxChain;
 use inst_drumkit::DrumKit;
 use inst_sampler::InstSampler;
@@ -158,6 +163,11 @@ pub struct Track {
     pub frozen: Option<Frozen>,
     /// Cached patch text of `synth`, dropped on every edit.
     patch: Option<std::sync::Arc<str>>,
+    /// Time-stretch engine of an audio track (granular and spectral warp modes).
+    pub stretch: Option<Box<stretch::Stretcher>>,
+    /// Bumped on every transport jump so the stretcher restarts its phase tracking.
+    epoch: u32,
+    sr: f32,
 }
 
 impl Track {
@@ -169,6 +179,9 @@ impl Track {
             synth_quiet: 0,
             patch: None,
             frozen: None,
+            stretch: None,
+            epoch: 0,
+            sr,
             used: false,
             kind: TrackKind::Audio,
             strip: Strip::default(),
@@ -204,6 +217,9 @@ impl Track {
         self.synth_quiet = 0;
         self.patch = None;
         self.frozen = None;
+        if kind == TrackKind::Audio && self.stretch.is_none() {
+            self.stretch = Some(Box::new(stretch::Stretcher::new(self.sr)));
+        }
     }
 
     fn sort(&mut self) {
@@ -983,7 +999,7 @@ impl Session {
 
     /// The newest placement sounding at `a`, crossfaded over `XFADE_S` from the one it follows
     /// when that one overlaps it or ends where it starts.
-    fn render_audio(t: &mut Track, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64) -> (f32, f32) {
+    fn render_audio(t: &mut Track, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64, lp: Option<(f64, f64)>) -> (f32, f32) {
         let spt = 60.0 / (bpm * PPQN);
         let xf = XFADE_S / spt;
         let mut found: Option<Placement> = None;
@@ -1001,20 +1017,25 @@ impl Session {
         }
         let Some(p) = found else {
             t.play.placement = NONE;
+            if let Some(st) = &mut t.stretch {
+                st.idle();
+            }
             return (0.0, 0.0);
         };
-        let (l, r) = Self::audio_at(&p, &mut t.play, clips, pool, a, bpm);
+        let key = (p.id as u64) << 32 | t.epoch as u64;
+        let (l, r) = Self::audio_at(&p, &mut t.play, t.stretch.as_deref_mut(), key, clips, pool, a, bpm, t.sr, lp);
         let Some(q) = prev.filter(|q| q.end() >= p.start - EPS && q.start < p.start) else { return (l, r) };
         let w = ((a - p.start) / xf).clamp(0.0, 1.0) as f32;
         if w >= 1.0 {
             return (l, r);
         }
         let mut play = AudioPlay { placement: q.id, anchor_tick: q.start - q.offset, anchor_src: 0.0 };
-        let (ql, qr) = Self::audio_at(&q, &mut play, clips, pool, a, bpm);
+        let (ql, qr) = Self::audio_at(&q, &mut play, None, 0, clips, pool, a, bpm, t.sr, lp);
         (l * w + ql * (1.0 - w), r * w + qr * (1.0 - w))
     }
 
-    fn audio_at(p: &Placement, play: &mut AudioPlay, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64) -> (f32, f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn audio_at(p: &Placement, play: &mut AudioPlay, st: Option<&mut stretch::Stretcher>, key: u64, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64, sr: f32, lp: Option<(f64, f64)>) -> (f32, f32) {
         let p = *p;
         let ClipRef::Audio(ci) = p.clip else { return (0.0, 0.0) };
         let Some(Some(c)) = clips.get(ci as usize) else { return (0.0, 0.0) };
@@ -1024,6 +1045,8 @@ impl Session {
         let looped = p.looped || c.looped;
         let (lo, hi);
         let (pos, mut g, tail_s);
+        let mut stretched: Option<(f32, f32)> = None;
+        let mut taps = Taps::one(0.0, 1.0);
         if c.warp && c.warp_valid() {
             lo = c.beat_to_src(c.beat_start);
             hi = c.beat_to_src(c.beat_end);
@@ -1034,11 +1057,36 @@ impl Session {
             } else if beats >= blen {
                 return (0.0, 0.0);
             }
-            let Some((x, gg)) = c.warped_pos(s, c.beat_start + beats, bpm) else { return (0.0, 0.0) };
-            pos = x;
-            g = gg;
             tail_s = if looped { f64::INFINITY } else { (blen - beats) * 60.0 / bpm };
             play.placement = p.id;
+            match st {
+                Some(st) if stretch::is_stretch_mode(c.mode) => {
+                    let src = warp::ClipSource {
+                        c,
+                        s,
+                        base: p.start - p.offset,
+                        a,
+                        tps: bpm / 60.0 * PPQN / sr as f64,
+                        looped: looped && blen > 0.0,
+                        lo,
+                        hi,
+                        rev: c.reverse,
+                        tloop: lp,
+                    };
+                    stretched = Some(st.tick(key, &c.stretch_cfg(c.ratio()), &src));
+                    pos = 0.0;
+                    g = 1.0;
+                }
+                st => {
+                    if let Some(st) = st {
+                        st.idle();
+                    }
+                    let Some(tp) = c.warped_pos(s, c.beat_start + beats, bpm) else { return (0.0, 0.0) };
+                    taps = tp;
+                    pos = tp.x[0];
+                    g = 1.0;
+                }
+            }
         } else {
             let (l0, h0) = c.region(s);
             lo = l0;
@@ -1061,8 +1109,17 @@ impl Session {
             pos = lo + rel;
             g = 1.0;
             tail_s = if looped { f64::INFINITY } else { (r - rel) / speed };
+            taps = Taps::one(pos, 1.0);
+            if let Some(st) = st {
+                st.idle();
+            }
         }
-        let pos = if c.reverse { lo + hi - 1.0 - pos } else { pos };
+        let _ = pos;
+        if c.reverse {
+            for x in &mut taps.x {
+                *x = lo + hi - 1.0 - *x;
+            }
+        }
         let since = (a - p.start) * spt;
         let until = ((p.end() - a) * spt).min(tail_s).max(0.0);
         if c.fade_in > 0.0 {
@@ -1071,7 +1128,10 @@ impl Session {
         if c.fade_out > 0.0 {
             g *= (until / c.fade_out as f64).min(1.0) as f32;
         }
-        let (l, r) = s.read2(pos);
+        let (l, r) = match stretched {
+            Some(v) => v,
+            None => taps.read(s),
+        };
         let k = g * c.gain;
         (l * k, r * k)
     }
@@ -1139,7 +1199,7 @@ impl Session {
         if !self.playing && self.stop_fade > 0 {
             let g = (self.stop_fade as f64 / (XFADE_S * sr as f64).max(1.0)) as f32;
             for t in tracks.iter_mut().filter(|t| t.used && t.kind == TrackKind::Audio && !t.placements.is_empty()) {
-                let (l, r) = Self::render_audio(t, audio_clips, pool, self.stop_tick, bpm);
+                let (l, r) = Self::render_audio(t, audio_clips, pool, self.stop_tick, bpm, None);
                 t.dry = [l * g, r * g];
             }
             self.stop_tick += bpm / 60.0 * PPQN / sr as f64;
@@ -1154,12 +1214,14 @@ impl Session {
                 b = self.loop_end;
             }
             let lo = self.ev_lo.take().unwrap_or(a);
+            let lp = if self.loop_on { Some((self.loop_start, self.loop_end)) } else { None };
             if self.jump {
                 self.jump = false;
                 for (ti, t) in tracks.iter_mut().enumerate() {
                     if !t.used {
                         continue;
                     }
+                    t.epoch = t.epoch.wrapping_add(1);
                     let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm: bpm as f32 };
                     Self::release_all(t, &mut sink, pool, sr);
                     t.play.placement = NONE;
@@ -1179,7 +1241,7 @@ impl Session {
                         t.dry = [l, r];
                     }
                 } else if t.kind == TrackKind::Audio {
-                    let (l, r) = Self::render_audio(t, audio_clips, pool, a, bpm);
+                    let (l, r) = Self::render_audio(t, audio_clips, pool, a, bpm, lp);
                     t.dry = [l, r];
                 } else {
                     let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm: bpm as f32 };
