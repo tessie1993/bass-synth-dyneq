@@ -1,7 +1,7 @@
 // "Import preset file…" entry of the preset menu: reference preset files -> user presets + report sheet.
 
-import { REF_PRESET_FORMAT, isRefLegacyPreset, readRefLegacyPreset, parseRefPreset } from './ref-preset-format.js';
-import { mapRefPreset, buildRefPatchText } from './ref-preset-map.js';
+import { REF_PRESET_FORMAT, isRefLegacyPreset, readRefLegacyPreset, parseRefPreset, isRefLegacyShape, readRefShape } from './ref-preset-format.js';
+import { mapRefPreset, buildRefPatchText, refCurveToPoints } from './ref-preset-map.js';
 import { mapRefLegacyPreset } from './ref-fxp-map.js';
 import { openSheet } from './ui-shell.js';
 
@@ -9,6 +9,7 @@ const RPI_VALUE = 'x:import';
 const RPI_MAX_FILES = 64;
 const RPI_MAX_BYTES = 64 * 1024 * 1024;
 const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
+const RPI_SHAPE_KEY = 'bass-synth-lfo-shapes-v1';
 
 function _rpiName(fileName) {
   const base = String(fileName || '').split(/[\\/]/).pop().replace(/\.[^.]*$/, '');
@@ -58,6 +59,34 @@ function _rpiApplyTables(engine, name) {
   try {
     for (const t of _rpiTablesFromText(text)) engine.setContentWavetable(t.osc, t.pcm);
   } catch (_) { /* a damaged entry only loses its tables */ }
+}
+
+function _rpiIsShape(bytes, fileName) {
+  const lower = String(fileName || '').toLowerCase();
+  return isRefLegacyShape(bytes) || lower.endsWith(REF_PRESET_FORMAT.shapeExtension.toLowerCase());
+}
+
+// LFO shape file -> entry in the LFO editor's user shapes.
+function _rpiSaveShape(bytes, fileName) {
+  const g = refCurveToPoints(readRefShape(bytes));
+  if (!g || g.points.length < 2) throw new Error('LFO shape holds no usable points');
+  const name = _rpiName(fileName).slice(0, 32);
+  let list = [];
+  try {
+    const raw = globalThis.localStorage.getItem(RPI_SHAPE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (Array.isArray(parsed)) list = parsed;
+  } catch (_) {
+    list = [];
+  }
+  list = list.filter((s) => !s || s.name !== name);
+  list.push({ name, grid: [8, 8], pts: g.points.map((p) => [Math.round(p.x * 1e5) / 1e5, Math.round(p.y * 1e5) / 1e5, Math.round(p.c * 1e4) / 1e4]) });
+  list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  if (!_rpiStore(RPI_SHAPE_KEY, JSON.stringify(list))) throw new Error('Could not store the LFO shape (storage full?)');
+  const approx = [];
+  if (g.bent) approx.push({ label: 'LFO shape', note: 'segment curvature approximated' });
+  if (g.truncated) approx.push({ label: 'LFO shape', note: 'shape cut to 64 points' });
+  return { name, mapped: g.points.length - approx.length, approx, dropped: [], notes: ['saved as a user LFO shape (LFO editor, User folder)'] };
 }
 
 // File bytes -> mapped preset (throws with a user-facing message).
@@ -148,6 +177,10 @@ export async function importRefPresetFiles(engine, files) {
       if (!file || typeof file.arrayBuffer !== 'function') throw new Error('Not a file');
       if (file.size > RPI_MAX_BYTES) throw new Error(`File is too large (${Math.round(file.size / 1048576)} MB)`);
       const bytes = new Uint8Array(await file.arrayBuffer());
+      if (_rpiIsShape(bytes, file.name)) {
+        results.push(_rpiSaveShape(bytes, file.name));
+        continue;
+      }
       const mapped = convertRefPresetFile(bytes, file.name);
       const notes = _rpiSave(engine, mapped, name);
       const rep = mapped.report;
@@ -165,7 +198,13 @@ export function mountRefPresetImport({ engine, presetSel, refresh }) {
   const input = document.createElement('input');
   input.type = 'file';
   input.multiple = true;
-  input.accept = [REF_PRESET_FORMAT.legacyExtension, REF_PRESET_FORMAT.extension].join(',');
+  input.accept = [
+    REF_PRESET_FORMAT.legacyExtension,
+    REF_PRESET_FORMAT.extension,
+    REF_PRESET_FORMAT.legacyShapeExtension,
+    REF_PRESET_FORMAT.shapeExtension,
+    'application/octet-stream',
+  ].join(',');
   input.className = 'rpi-input';
   input.hidden = true;
   input.setAttribute('aria-label', 'Import preset files');

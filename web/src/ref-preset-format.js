@@ -14,6 +14,10 @@ export const REF_PRESET_FORMAT = Object.freeze({
   legacyMagic: 'CcnK',
   legacyChunkMagic: 'FPCh',
   legacyPluginId: 'XfsX',
+  shapeExtension: '.XferShape',
+  shapeFileType: 'XferShape',
+  legacyShapeExtension: '.shp',
+  legacyShapeMagic: 'SERUMSHP',
 });
 
 export const REF_PRESET_LIMITS = Object.freeze({
@@ -47,7 +51,7 @@ function _rpU32(b, o) {
 }
 
 // Splits a file into its parsed header and the still-compressed body.
-export function readRefPresetContainer(input, limits = REF_PRESET_LIMITS) {
+export function readRefPresetContainer(input, limits = REF_PRESET_LIMITS, fileType = REF_PRESET_FORMAT.presetFileType) {
   const b = _rpBytes(input);
   if (b.length > limits.maxFileBytes) _rpFail('size', `File is too large (${Math.round(b.length / 1048576)} MB)`);
   const magic = REF_PRESET_FORMAT.magic;
@@ -67,7 +71,7 @@ export function readRefPresetContainer(input, limits = REF_PRESET_LIMITS) {
     _rpFail('header', 'Preset header is not valid JSON');
   }
   if (!header || typeof header !== 'object' || Array.isArray(header)) _rpFail('header', 'Preset header is not an object');
-  if (header.fileType != null && header.fileType !== REF_PRESET_FORMAT.presetFileType) {
+  if (header.fileType != null && header.fileType !== fileType) {
     _rpFail('type', `This file is a "${String(header.fileType).slice(0, 40)}", not a preset`);
   }
   o += headLen;
@@ -250,9 +254,9 @@ export function decodeRefCbor(bytes, maxDepth = REF_PRESET_LIMITS.maxDepth) {
 }
 
 // Whole pipeline: file bytes -> { header, data } (data = the decoded parameter tree).
-export function parseRefPreset(input, limits = REF_PRESET_LIMITS) {
+export function parseRefPreset(input, limits = REF_PRESET_LIMITS, fileType = REF_PRESET_FORMAT.presetFileType) {
   try {
-    const c = readRefPresetContainer(input, limits);
+    const c = readRefPresetContainer(input, limits, fileType);
     const body = refInflateBody(c.compressed, c.bodyLength);
     const data = decodeRefCbor(body, limits.maxDepth);
     if (!data || typeof data !== 'object' || Array.isArray(data) || data instanceof Uint8Array) {
@@ -280,6 +284,43 @@ function _rpAscii(b, o, len) {
 
 function _rpU32be(b, o) {
   return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+}
+
+// Older LFO shape file: magic, five u32, u32 flags; curve, x and y arrays of 480 doubles each;
+// u32, u32, u32 point count. Returns the same curve record the newer files carry.
+export function readRefLegacyShape(input) {
+  const b = _rpBytes(input);
+  const magic = REF_PRESET_FORMAT.legacyShapeMagic;
+  const arrays = 0x20;
+  const cap = 480;
+  const tail = arrays + 8 * 3 * cap;
+  if (b.length < tail + 12 || b.length > 65536 || _rpAscii(b, 0, magic.length) !== magic) _rpFail('magic', 'Not a reference LFO shape file');
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const n = dv.getUint32(tail + 8, true);
+  if (n < 1 || n >= cap) _rpFail('body', 'LFO shape has an invalid point count');
+  const read = (k) => {
+    const out = new Float64Array(n + 1);
+    for (let i = 0; i <= n; i++) {
+      const v = dv.getFloat64(arrays + 8 * (k * cap + i), true);
+      out[i] = Number.isFinite(v) ? v : 0;
+    }
+    return out;
+  };
+  return { curveVals: read(0), xVals: read(1), yVals: read(2), numPoints: n };
+}
+
+export function isRefLegacyShape(input) {
+  const b = _rpBytes(input);
+  const magic = REF_PRESET_FORMAT.legacyShapeMagic;
+  return b.length >= magic.length && _rpAscii(b, 0, magic.length) === magic;
+}
+
+export function readRefShape(input) {
+  if (isRefLegacyShape(input)) return readRefLegacyShape(input);
+  const { data } = parseRefPreset(input, REF_PRESET_LIMITS, REF_PRESET_FORMAT.shapeFileType);
+  const lfo = data.LFO;
+  if (!lfo || typeof lfo !== 'object' || !lfo.xVals) _rpFail('body', 'LFO shape file holds no curve');
+  return lfo;
 }
 
 export function isRefLegacyPreset(input) {
