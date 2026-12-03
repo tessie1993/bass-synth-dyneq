@@ -8,6 +8,7 @@ pub mod clip;
 pub mod dynamic_eq;
 pub mod filter;
 pub mod fx;
+pub mod factory_lfo;
 pub mod math;
 pub mod mixer;
 pub mod modulation;
