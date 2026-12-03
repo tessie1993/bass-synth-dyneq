@@ -1272,6 +1272,10 @@ impl BassSynthEngine {
         self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
     }
 
+    pub fn sample_view(&self, bank: usize, kind: u32, out: &mut [f32]) {
+        self.sample_lib.view(bank, kind, out);
+    }
+
     /// Flat numeric parameter setter for WASM/UI/Plugin automation.
     ///
     /// ID Map:

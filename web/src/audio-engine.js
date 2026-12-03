@@ -1015,6 +1015,17 @@ export class BassSynthAudioEngine {
     return out;
   }
 
+  // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
+  getSampleView(bank, kind) {
+    const out = new Float32Array(1536);
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_sample_view_ptr !== 'function') return null;
+    const ptr = ex.engine_sample_view_ptr(this._shadowPtr, Math.max(0, bank | 0), kind ? 1 : 0);
+    const heap = this._bindShadowHeap();
+    if (ptr && heap) out.set(heap.subarray(ptr >>> 2, (ptr >>> 2) + 1536));
+    return out;
+  }
+
   _pushUserAudio(entry) {
     const ex = this._shadowExports;
     if (ex && this._shadowPtr && typeof ex.engine_load_user_sample === 'function') {

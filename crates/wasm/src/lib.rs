@@ -15,6 +15,7 @@ const WT_PREVIEW_LEN: usize = 64;
 const EXT_PCM_MAX: usize = 65536;
 const USER_PCM_MAX: usize = 262144;
 const TEXT_BUF_LEN: usize = 32768;
+const SAMPLE_VIEW_LEN: usize = 1536;
 
 pub struct WasmHost {
     engine: BassSynthEngine,
@@ -23,6 +24,7 @@ pub struct WasmHost {
     telemetry: Vec<f32>,
     band_curve: Vec<f32>,
     wt_preview: Vec<f32>,
+    sample_view: Vec<f32>,
     ext_pcm: Vec<f32>,
     text: Vec<u8>,
 }
@@ -39,6 +41,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         telemetry,
         band_curve: vec![0.0; BAND_CURVE_LEN],
         wt_preview: vec![0.0; WT_PREVIEW_LEN],
+        sample_view: vec![0.0; SAMPLE_VIEW_LEN],
         ext_pcm: vec![0.0; USER_PCM_MAX],
         text: vec![0; TEXT_BUF_LEN],
     });
@@ -99,6 +102,14 @@ pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, fr
     let host = &mut *ptr;
     host.engine.get_wavetable_preview(bank as usize, frame as usize, &mut host.wt_preview);
     host.wt_preview.as_ptr()
+}
+
+/// kind 0: 768 min/max pairs; kind 1: 64 x 24 spectrogram.
+#[no_mangle]
+pub unsafe extern "C" fn engine_sample_view_ptr(ptr: *mut WasmHost, bank: u32, kind: u32) -> *const f32 {
+    let host = &mut *ptr;
+    host.engine.sample_view(bank as usize, kind, &mut host.sample_view);
+    host.sample_view.as_ptr()
 }
 
 #[no_mangle]

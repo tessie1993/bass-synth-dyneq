@@ -41,6 +41,8 @@ pub fn blend_gains(blend: f32) -> (f32, f32) {
 pub const MAX_GRAINS: usize = 32;
 pub const SAMPLE_BANK_LEN: usize = 4096;
 const SPEC_REFRESH: u32 = 64;
+pub const SPEC_VIEW_COLS: usize = 64;
+pub const SPEC_VIEW_ROWS: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -512,6 +514,39 @@ impl SampleLibrary {
 
     pub fn spec_frames_of(&self, bank: usize) -> usize {
         self.spec_frames[bank % self.spec_frames.len()]
+    }
+
+    /// Display data: kind 0 = min/max pairs across `out.len() / 2` columns,
+    /// kind 1 = spectrogram, `SPEC_VIEW_COLS` columns of `SPEC_VIEW_ROWS` harmonic magnitudes.
+    pub fn view(&self, bank: usize, kind: u32, out: &mut [f32]) {
+        out.fill(0.0);
+        let b = bank % self.samples.len();
+        if kind == 1 {
+            let frames = self.spec_frames[b];
+            let data = &self.spec[b];
+            for c in 0..SPEC_VIEW_COLS {
+                let f = c * frames / SPEC_VIEW_COLS;
+                for r in 0..SPEC_VIEW_ROWS {
+                    if let Some(o) = out.get_mut(c * SPEC_VIEW_ROWS + r) {
+                        *o = data[f * SPEC_H + r * SPEC_H / SPEC_VIEW_ROWS];
+                    }
+                }
+            }
+            return;
+        }
+        let buf = &self.samples[b];
+        let cols = out.len() / 2;
+        for c in 0..cols {
+            let i0 = c * buf.len() / cols;
+            let i1 = ((c + 1) * buf.len() / cols).max(i0 + 1).min(buf.len());
+            let (mut lo, mut hi) = (0.0_f32, 0.0_f32);
+            for v in &buf[i0..i1] {
+                lo = lo.min(*v);
+                hi = hi.max(*v);
+            }
+            out[c * 2] = lo;
+            out[c * 2 + 1] = hi;
+        }
     }
 }
 
@@ -2079,6 +2114,18 @@ mod osc_panel_tests {
         assert!(t[b] > 0.0 && t[b] < 1.0, "{}", t[b]);
         assert_eq!(t[b + 1], -1.0, "OSC B is off");
         assert!(t[b + 3..b + 3 + crate::OSC_TELE_GRAINS].iter().filter(|g| **g >= 0.0).count() >= 2);
+    }
+
+    #[test]
+    fn source_view_has_waveform_and_spectrogram() {
+        let lib = SampleLibrary::new();
+        let mut w = vec![0.0; 256];
+        lib.view(1, 0, &mut w);
+        assert!(w.chunks(2).all(|p| p[0] <= p[1]) && w.iter().any(|v| *v > 0.5));
+        let mut sp = vec![0.0; SPEC_VIEW_COLS * SPEC_VIEW_ROWS];
+        lib.view(3, 1, &mut sp);
+        assert!(sp.iter().any(|v| *v > 0.1));
+        assert!(sp[0] > sp[(SPEC_VIEW_COLS - 1) * SPEC_VIEW_ROWS], "the pluck decays");
     }
 
     #[test]
