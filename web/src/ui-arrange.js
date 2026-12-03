@@ -627,12 +627,32 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   }
 
   const peakCache = new Map();
+  async function enginePeaks(ref) {
+    const it = P.items.find((x) => x.kind === 'audio' && x.clip.ref === ref && x.ecl >= 0);
+    if (!it) return null;
+    const sample = await A.audioClipGet(it.ecl, 0);
+    const frames = sample >= 0 ? await A.sampleInfo(sample, 0) : -1;
+    if (!(frames > 0) || !((await A.peaksBuild(sample)) > 0)) return null;
+    const cols = Math.min(4096, Math.max(64, Math.round(frames / 128)));
+    const r = await A.peaksSpans(sample, 2, 0, frames / cols, cols);
+    if (!(r && r.value > 0 && r.pcm)) return null;
+    const out = new Float32Array(r.value);
+    for (let i = 0; i < r.value; i++) out[i] = Math.max(Math.abs(r.pcm[i * 3]), Math.abs(r.pcm[i * 3 + 1]));
+    return out;
+  }
   function loadPeaks(ref) {
     if (peakCache.has(ref)) return;
     peakCache.set(ref, null);
-    lib.loadSample(ref)
-      .then((s) => {
+    const fromLib = () =>
+      lib.loadSample(ref).then((s) => {
         peakCache.set(ref, dawPeaks(s.chans, Math.min(4096, Math.max(64, Math.round(s.chans[0].length / 128)))));
+        draw();
+      });
+    enginePeaks(ref)
+      .catch(() => null)
+      .then((pk) => {
+        if (!pk) return fromLib();
+        peakCache.set(ref, pk);
         draw();
       })
       .catch(() => {});
