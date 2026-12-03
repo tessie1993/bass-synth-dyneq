@@ -46,9 +46,10 @@ pub struct WasmHost {
 unsafe fn tgt<'a>(ptr: *mut WasmHost) -> &'a mut BassSynthEngine {
     let t = (*ptr).edit_target;
     if t > 0 {
-        let tracks = &mut (*ptr).engine.session.tracks;
-        if let Some(e) = tracks.get_mut(t).filter(|x| x.used && x.inst == InstKind::Synth).and_then(|x| x.synth.as_deref_mut()) {
-            return e;
+        let ok = (&(*ptr).engine.session.tracks).get(t).is_some_and(|x| x.used && x.inst == InstKind::Synth && x.synth.is_some());
+        if ok {
+            let tr = &mut (&mut (*ptr).engine.session.tracks)[t];
+            return tr.synth.as_deref_mut().unwrap_or_else(|| unreachable!());
         }
         (*ptr).edit_target = 0;
     }
