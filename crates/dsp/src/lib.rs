@@ -203,6 +203,8 @@ struct Voice {
     envs: [EnvState; NUM_ENVS],
     lfos: [LfoState; NUM_LFOS],
     lfo_rate_oct: [f32; NUM_LFOS],
+    /// FREE LFOs: phase gained on the free clock while the rate is modulated.
+    lfo_free_off: [f32; NUM_LFOS],
     glide_from: f32,
     glide_pos: f32,
     glide_inc: f32,
@@ -230,6 +232,7 @@ impl Voice {
             envs: [EnvState::default(); NUM_ENVS],
             lfos: [LfoState::default(); NUM_LFOS],
             lfo_rate_oct: [0.0; NUM_LFOS],
+            lfo_free_off: [0.0; NUM_LFOS],
             glide_from: 36.0,
             glide_pos: 1.0,
             glide_inc: 0.0,
@@ -276,6 +279,7 @@ pub struct BassSynthEngine {
     lfo_free_phase: [f32; NUM_LFOS],
     mono_lfos: [LfoState; NUM_LFOS],
     mono_lfo_rate_oct: [f32; NUM_LFOS],
+    mono_lfo_free_off: [f32; NUM_LFOS],
     song_beats: f64,
     song_secs: f64,
     pub glide_ms: f32,
@@ -354,6 +358,7 @@ impl BassSynthEngine {
             lfo_free_phase: [0.0; NUM_LFOS],
             mono_lfos: [LfoState::default(); NUM_LFOS],
             mono_lfo_rate_oct: [0.0; NUM_LFOS],
+            mono_lfo_free_off: [0.0; NUM_LFOS],
             song_beats: 0.0,
             song_secs: 0.0,
             glide_ms: 105.0,
@@ -675,6 +680,9 @@ impl BassSynthEngine {
                     env.note_on(false);
                 }
             }
+            if !was_active {
+                v.lfo_free_off = [0.0; NUM_LFOS];
+            }
             if !legato {
                 for i in 0..3 {
                     v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
@@ -728,6 +736,7 @@ impl BassSynthEngine {
         for env in &mut v.envs {
             env.note_on(true);
         }
+        v.lfo_free_off = [0.0; NUM_LFOS];
         for (i, lfo) in v.lfos.iter_mut().enumerate() {
             lfo.note_on(&self.lfo_params[i]);
             self.mono_lfos[i].note_on(&self.lfo_params[i]);
@@ -891,10 +900,14 @@ impl BassSynthEngine {
                 if lp.mono && lfo_used[li] {
                     let oct = self.mono_lfo_rate_oct[li];
                     let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
-                    if lp.trig == LfoTrig::Free && oct == 0.0 {
-                        self.mono_lfos[li].phase = self.lfo_free_phase[li];
+                    if lp.trig == LfoTrig::Free {
+                        self.mono_lfos[li].phase = (self.lfo_free_phase[li] + self.mono_lfo_free_off[li]).fract();
                     }
                     mono_vals[li] = self.mono_lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
+                    if lp.trig == LfoTrig::Free && oct != 0.0 {
+                        let gain = LfoState::effective_rate_hz(lp, self.bpm) * (rate_mul - 1.0) * dt;
+                        self.mono_lfo_free_off[li] = (self.mono_lfo_free_off[li] + gain).rem_euclid(1.0);
+                    }
                 }
             }
             let active_voices = if self.mono_mode {
@@ -939,10 +952,15 @@ impl BassSynthEngine {
                     } else if lfo_used[li] {
                         let oct = v.lfo_rate_oct[li];
                         let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
-                        if self.lfo_params[li].trig == LfoTrig::Free && oct == 0.0 {
-                            v.lfos[li].phase = self.lfo_free_phase[li];
+                        let lp = &self.lfo_params[li];
+                        if lp.trig == LfoTrig::Free {
+                            v.lfos[li].phase = (self.lfo_free_phase[li] + v.lfo_free_off[li]).fract();
                         }
-                        lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
+                        lfo_vals[li] = v.lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
+                        if lp.trig == LfoTrig::Free && oct != 0.0 {
+                            let gain = LfoState::effective_rate_hz(lp, self.bpm) * (rate_mul - 1.0) * dt;
+                            v.lfo_free_off[li] = (v.lfo_free_off[li] + gain).rem_euclid(1.0);
+                        }
                     } else if s & 15 == 0 {
                         v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt * 16.0, 1.0, &mut self.rng);
                     }

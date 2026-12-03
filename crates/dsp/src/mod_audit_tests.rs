@@ -653,3 +653,28 @@ fn n02_envelope_times_are_destinations() {
 fn n03_lfo_shape_controls_are_destinations() {
     assert!(modulation::is_mod_dest(239) && modulation::is_mod_dest(237));
 }
+
+#[test]
+fn l18_free_lfo_has_no_jump_when_its_rate_modulation_ends() {
+    let mut e = rig();
+    hz_lfo(&mut e, 0, 1.0, 1.0);
+    e.set_param(lfo_param_id(0, 2), 0.0);
+    e.set_param(1704, 0.0);
+    for (id, v) in [(210, 1.0), (212, 300.0), (213, 0.0)] {
+        e.set_param(id, v);
+    }
+    slot(&mut e, 0, 4.0, 118.0, 0.5, false);
+    slot(&mut e, 1, 2.0, 233.0, 0.3, false);
+    e.note_on(69, 1.0);
+    let mut worst = 0.0_f32;
+    let mut last = None;
+    for _ in 0..48_000 / 16 {
+        render(&mut e, 16);
+        let y = e.lfo_vis_y[0];
+        if let Some(p) = last {
+            worst = worst.max((y - p as f32).abs());
+        }
+        last = Some(y);
+    }
+    assert!(worst < 0.05, "a 1 Hz sine moves < 0.01 per 16 samples even at 3 oct up; worst step {worst}");
+}
