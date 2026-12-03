@@ -413,6 +413,9 @@ pub struct AudioClip {
     /// Fade shapes -1..1: 0 linear, above 0 slow start, below 0 fast start.
     pub fade_in_curve: f32,
     pub fade_out_curve: f32,
+    /// Fade shapes (`console::FADE_*`; 0 uses the curve above).
+    pub fade_in_shape: u8,
+    pub fade_out_shape: u8,
     /// Loop brace inside the region, from the region start: source frames, or beats when warped.
     /// A zero length loops the whole region.
     pub loop_start: f64,
@@ -455,6 +458,8 @@ impl AudioClip {
             pan: 0.0,
             fade_in_curve: 0.0,
             fade_out_curve: 0.0,
+            fade_in_shape: 0,
+            fade_out_shape: 0,
             loop_start: 0.0,
             loop_len: 0.0,
             mute: false,
@@ -499,6 +504,16 @@ impl AudioClip {
             x
         } else {
             x.max(0.0).powf((curve * 2.0).exp2())
+        }
+    }
+
+    /// Fade gain for progress `x` 0..1 with a shape, or the curve when the shape is 0.
+    #[inline]
+    pub fn fade_gain(x: f32, curve: f32, shape: u8) -> f32 {
+        if shape == 0 {
+            Self::fade_shape(x, curve)
+        } else {
+            super::console::fade_shape_gain(shape, x)
         }
     }
 

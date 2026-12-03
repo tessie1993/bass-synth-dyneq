@@ -461,7 +461,7 @@ impl Session {
 
     pub(super) fn console_put(&self, out: &mut Vec<u8>) {
         let c = &self.console;
-        let default_chan = (0..NUM_CHAINS).all(|i| chan_strip(self, i).is_none_or(|s| s.trim == 1.0 && !s.invert && !s.safe && s.vca < 0 && s.monitor == 0 && s.midi_ch == 0));
+        let default_chan = (0..NUM_CHAINS).all(|i| chan_strip(self, i).map_or(true, |s| s.trim == 1.0 && !s.invert && !s.safe && s.vca < 0 && s.monitor == 0 && s.midi_ch == 0));
         let shapes: Vec<(u32, u8, u8)> =
             self.audio_clips.iter().enumerate().filter_map(|(i, c)| c.as_ref().filter(|c| c.fade_in_shape != 0 || c.fade_out_shape != 0).map(|c| (i as u32, c.fade_in_shape, c.fade_out_shape))).collect();
         let m = &self.metronome;
@@ -519,9 +519,7 @@ impl Session {
     /// Reads the console section of a document (defaults when it has none).
     pub(super) fn console_from_doc(&mut self, doc: &[u8]) {
         let body = section(doc);
-        let snaps = self.console.snaps.len();
         self.console = Console::new();
-        self.console.snaps.truncate(snaps.max(MAX_SNAPS));
         let m = &mut self.metronome;
         (m.accent_hz, m.normal_hz, m.accent_lvl, m.normal_lvl, m.rec_only) = (2000.0, 1200.0, 1.0, 0.6, false);
         for c in self.audio_clips.iter_mut().flatten() {
