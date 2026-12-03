@@ -2990,6 +2990,50 @@ pub unsafe extern "C" fn session_midi_in(ptr: *mut WasmHost, status: u32, d1: u3
     (*ptr).engine.session.midi_in(status as u8, d1 as u8, d2 as u8) as u32
 }
 
+// ---- Render jobs: bounce and freeze stepped between audio blocks ----
+
+/// Starts a render job: `kind` 0 bounce ([start, end) ticks plus `tail_s`; `track` -1 the master
+/// mix, else that track after its inserts), 1 freeze of `track` 1..7 (`start`, `end` ignored).
+/// Renders on a private copy of the session; returns the job id (> 0) or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_job_start(ptr: *mut WasmHost, kind: u32, track: i32, start: f64, end: f64, tail_s: f64) -> i32 {
+    (*ptr).engine.job_start(kind, track, start, end, tail_s)
+}
+
+/// Renders up to `max_frames` more frames (whole 128-frame blocks); returns progress 0..1 or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_job_step(ptr: *mut WasmHost, id: u32, max_frames: u32) -> f64 {
+    (*ptr).engine.job_step(id, max_frames as usize)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_job_progress(ptr: *mut WasmHost, id: u32) -> f64 {
+    (*ptr).engine.job_progress(id)
+}
+
+/// -1 no such job, 0 rendering, 1 rendered (ready to take).
+#[no_mangle]
+pub unsafe extern "C" fn session_job_state(ptr: *mut WasmHost, id: u32) -> i32 {
+    (*ptr).engine.job_state(id)
+}
+
+/// Drops a job and its render; the session is untouched.
+#[no_mangle]
+pub unsafe extern "C" fn session_job_cancel(ptr: *mut WasmHost, id: u32) -> u32 {
+    (*ptr).engine.job_cancel(id) as u32
+}
+
+/// Commits a rendered job: a bounce becomes a new stereo pool sample, a freeze also freezes its
+/// track (one undo step). Returns the sample id, or -1 (an unfinished job is kept).
+#[no_mangle]
+pub unsafe extern "C" fn session_job_take(ptr: *mut WasmHost, id: u32) -> i32 {
+    let e = &mut (*ptr).engine;
+    if e.job_state(id) == 1 && e.job_kind(id) == bass_synth_dsp::session::jobs::JOB_FREEZE as i32 {
+        e.session.checkpoint(0, 0);
+    }
+    e.job_take(id)
+}
+
 // ---------------------------------------------------------------------------------------------
 // MIDI tools, groove pool, keys and scales, velocity deviation, audio to MIDI
 // ---------------------------------------------------------------------------------------------

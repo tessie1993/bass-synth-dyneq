@@ -1,5 +1,6 @@
 //! Multi-track session: transport in ticks, tracks with clip lanes, sampler, strips, metronome and preview.
 
+pub mod auto_ops;
 pub mod automation;
 #[cfg(test)]
 mod automation_tests;
@@ -55,6 +56,8 @@ pub mod strip;
 pub mod transport;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod jobs_tests;
 #[cfg(test)]
 mod clip_edit_tests;
 #[cfg(test)]
