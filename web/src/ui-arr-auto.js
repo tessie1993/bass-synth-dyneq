@@ -53,7 +53,6 @@ const AA_CSS = `
 .aa-badge{position:absolute;top:2px;right:2px;width:7px;height:7px;border-radius:50%;background:#ff7a5c;pointer-events:none;z-index:2}
 .aa-badge.is-over{background:#7d8a94}
 .aa-badge[hidden]{display:none}
-.is-auto-over{opacity:.85}
 `;
 let aaStyled = false;
 function aaStyle() {
@@ -80,12 +79,16 @@ const aaBtn = (label, cls, fn) => {
 };
 const aaTick = (t) => Math.round(t * 960) / 960;
 
+// Normalised value snapped to `steps` levels (0 = continuous).
+const aaSnapV = (v, steps) => (steps > 1 ? Math.round(v * (steps - 1)) / (steps - 1) : v);
+
 // Envelope value at beat t. pts sorted by time; curve of a segment lives on its left point.
-function aaValueAt(pts, t, stepped) {
+// Stepped targets (steps > 1) interpolate and then snap, as the engine does.
+function aaValueAt(pts, t, steps) {
   const n = pts.length;
   if (!n) return NaN;
-  if (t <= pts[0].t) return pts[0].v;
-  if (t >= pts[n - 1].t) return pts[n - 1].v;
+  if (t < pts[0].t) return aaSnapV(pts[0].v, steps);
+  if (t >= pts[n - 1].t) return aaSnapV(pts[n - 1].v, steps);
   let lo = 0;
   let hi = n - 1;
   while (hi - lo > 1) {
@@ -95,8 +98,8 @@ function aaValueAt(pts, t, stepped) {
   }
   const a = pts[lo];
   const b = pts[hi];
-  if (stepped || b.t <= a.t) return a.v;
-  return a.v + (b.v - a.v) * autoCurve((t - a.t) / (b.t - a.t), a.c || 0);
+  if (b.t <= a.t) return aaSnapV(b.v, steps);
+  return aaSnapV(a.v + (b.v - a.v) * autoCurve((t - a.t) / (b.t - a.t), a.c || 0), steps);
 }
 
 const aaCopyPts = (pts) => pts.map((p) => ({ t: p.t, v: p.v, c: p.c || 0 }));
@@ -146,7 +149,7 @@ function aaPaint(orig, cells, g, stepped, fallback) {
     const v = cells.has(k) ? cells.get(k) : last;
     last = v;
     inner.push({ t: k * g + (k === k0 ? AUTO_EPS : 0), v, c: 0 });
-    if (!stepped) inner.push({ t: (k + 1) * g - AUTO_EPS, v, c: 0 });
+    inner.push({ t: (k + 1) * g - AUTO_EPS, v, c: 0 });
   }
   return aaSplice(orig, k0 * g, (k1 + 1) * g, inner, stepped, fallback);
 }
@@ -489,7 +492,7 @@ export function mountAutoLanes(ctx) {
     [['up', 'RAMP UP'], ['down', 'RAMP DOWN'], ['tri', 'TRIANGLE'], ['sine', 'SINE'], ['square', 'SQUARE']].forEach(([k, label]) => {
       const b = aaBtn('', 'aa-list-row', () => {
         if (h) h.close();
-        lane.pts = aaShape(lane.pts, s.b0, s.b1, k, cycles, lane.target.stepped, fallback(lane));
+        lane.pts = aaShape(lane.pts, s.b0, s.b1, k, cycles, lane.target.steps, fallback(lane));
         commit(lane);
       });
       b.append(aaShapeIcon(k), aaEl('span', 'aa-list-name', label));
@@ -519,7 +522,7 @@ export function mountAutoLanes(ctx) {
     } else if (s) {
       if (!lane.pts.length) return;
       // Points inside go; the envelope outside the range keeps its shape.
-      lane.pts = aaSplice(lane.pts, s.b0, s.b1, [], lane.target.stepped, fallback(lane));
+      lane.pts = aaSplice(lane.pts, s.b0, s.b1, [], lane.target.steps, fallback(lane));
     } else { toast('Select a breakpoint or a time range'); return; }
     commit(lane);
   }
@@ -529,7 +532,7 @@ export function mountAutoLanes(ctx) {
     const s = timeSel(lane.track);
     const b0 = s ? s.b0 : 0;
     const b1 = s ? s.b1 : Math.max(lane.pts[lane.pts.length - 1].t, AUTO_EPS * 4);
-    const st = lane.target.stepped;
+    const st = lane.target.steps;
     const pts = [{ t: 0, v: aaValueAt(lane.pts, b0, st), c: 0 }];
     lane.pts.forEach((p) => { if (p.t > b0 && p.t < b1) pts.push({ t: p.t - b0, v: p.v, c: p.c || 0 }); });
     pts.push({ t: b1 - b0, v: aaValueAt(lane.pts, b1, st), c: 0 });
@@ -543,7 +546,7 @@ export function mountAutoLanes(ctx) {
   function pasteAt(lane, at) {
     if (!aaClip) return;
     const inner = aaClip.pts.map((p) => ({ t: at + p.t, v: p.v, c: p.c }));
-    lane.pts = aaSplice(lane.pts, at, at + aaClip.len, inner, lane.target.stepped, fallback(lane));
+    lane.pts = aaSplice(lane.pts, at, at + aaClip.len, inner, lane.target.steps, fallback(lane));
     commit(lane);
   }
   function doPaste() {
@@ -592,6 +595,24 @@ export function mountAutoLanes(ctx) {
   const tOf = (x) => view.beat0 + x / view.pxPerBeat;
   const yOf = (v) => AA_PAD + (1 - v) * (AA_LANE_H - 2 * AA_PAD);
   const vOf = (y) => aaClamp(1 - (y - AA_PAD) / (AA_LANE_H - 2 * AA_PAD), 0, 1);
+
+  // Path along one segment (curved, and in stairs for stepped targets), clipped to the visible width.
+  function segTo(c, a, b, steps, w) {
+    const xa = xOf(a.t);
+    const xb = xOf(b.t);
+    if (xb - xa < 1 || (!steps && (!a.c || xb - xa < 3))) { c.lineTo(xb, yOf(aaSnapV(b.v, steps))); return; }
+    const from = Math.max(xa, -4);
+    const to = Math.min(xb, w + 4);
+    const n = Math.max(1, Math.ceil((to - from) / 2));
+    let pv = null;
+    for (let k = 0; k <= n; k++) {
+      const x = from + ((to - from) * k) / n;
+      const v = aaSnapV(a.v + (b.v - a.v) * autoCurve((x - xa) / (xb - xa), a.c || 0), steps);
+      if (steps && pv != null && v !== pv) c.lineTo(x, yOf(pv));
+      c.lineTo(x, yOf(v));
+      pv = v;
+    }
+  }
 
   function draw(lane) {
     if (!visible || !lane.w || !lane.cv.width) return;
@@ -642,7 +663,7 @@ export function mountAutoLanes(ctx) {
     }
     const pts = lane.pts;
     const col = tg.over ? AA_COL_OVER : AA_COL;
-    const st = !!tg.stepped;
+    const st = tg.steps || 0;
     if (!pts.length) {
       const v = fallback(lane);
       c.strokeStyle = col;
@@ -665,13 +686,7 @@ export function mountAutoLanes(ctx) {
         const xa = xOf(a.t);
         const xb = xOf(b.t);
         if (xb < -2 || xa > w + 2) { c.lineTo(aaClamp(xb, -4, w + 4), yOf(b.v)); continue; }
-        if (st) { c.lineTo(xb, yOf(a.v)); c.lineTo(xb, yOf(b.v)); } else if (!a.c || xb - xa < 3) c.lineTo(xb, yOf(b.v));
-        else {
-          const from = Math.max(xa, -2);
-          const to = Math.min(xb, w + 2);
-          for (let x = from + 3; x < to; x += 3) c.lineTo(x, yOf(a.v + (b.v - a.v) * autoCurve((x - xa) / (xb - xa), a.c)));
-          c.lineTo(to, to === xb ? yOf(b.v) : yOf(a.v + (b.v - a.v) * autoCurve((to - xa) / (xb - xa), a.c)));
-        }
+        segTo(c, a, b, st, w);
       }
       const lastP = pts[pts.length - 1];
       c.lineTo(w + 2, yOf(lastP.v));
@@ -693,13 +708,9 @@ export function mountAutoLanes(ctx) {
         c.strokeStyle = '#ffffff';
         c.lineWidth = 3;
         c.beginPath();
-        const xa = xOf(a.t);
-        const xb = xOf(b.t);
-        c.moveTo(xa, yOf(a.v));
-        if (st) { c.lineTo(xb, yOf(a.v)); } else {
-          const n = Math.max(1, Math.min(200, Math.ceil((xb - xa) / 3)));
-          for (let k = 1; k <= n; k++) c.lineTo(xa + ((xb - xa) * k) / n, yOf(a.v + (b.v - a.v) * autoCurve(k / n, a.c || 0)));
-        }
+        const xa = Math.max(xOf(a.t), -4);
+        c.moveTo(xa, yOf(xa > -4 ? aaSnapV(a.v, st) : aaValueAt(pts, tOf(xa), st)));
+        segTo(c, a, b, st, w);
         c.stroke();
       }
       for (let i = 0; i < pts.length; i++) {
@@ -765,7 +776,7 @@ export function mountAutoLanes(ctx) {
     if (s && t >= s.b0 && t <= s.b1) return { type: 'range', s };
     for (let i = 0; i < pts.length - 1; i++) {
       if (t >= pts[i].t && t <= pts[i + 1].t) {
-        const v = aaValueAt(pts, t, lane.target && lane.target.stepped);
+        const v = aaValueAt(pts, t, lane.target && lane.target.steps);
         if (Math.abs(yOf(v) - y) <= AA_SEG_HIT) return { type: 'seg', i };
         break;
       }
@@ -831,7 +842,7 @@ export function mountAutoLanes(ctx) {
 
     function move(g, p) {
       const tg = lane.target;
-      const st = !!tg.stepped;
+      const st = tg.steps || 0;
       if (g.type === 'pt') {
         const pts = lane.pts;
         const i = g.i;
