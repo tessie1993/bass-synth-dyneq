@@ -153,7 +153,8 @@ pub(crate) fn fingerprint(kind: u8) -> (f32, f32) {
     (a as f32, b as f32)
 }
 
-// Rendered by the engine before the type list grew; Ring Mod (16) and Peak 24 (27) were reworked on purpose.
+// Rendered by the engine before the type list grew. Formant-I (11) gained FORMNT (neutral at the old default
+// 0.2, the fingerprint uses 0.4); Ring Mod (16) and Peak 24 (27) were reworked on purpose.
 const LEGACY_FINGERPRINTS: [(f32, f32); 28] = [
     (1200.6219, -376.0188),
     (999.8784, -247.0169),
@@ -188,7 +189,7 @@ const LEGACY_FINGERPRINTS: [(f32, f32); 28] = [
 #[test]
 fn legacy_types_render_as_before() {
     for (k, &(a0, b0)) in LEGACY_FINGERPRINTS.iter().enumerate() {
-        if k == 16 || k == 27 {
+        if k == 11 || k == 16 || k == 27 {
             continue;
         }
         let (a, b) = fingerprint(k as u8);
@@ -398,13 +399,14 @@ fn french_german_and_add_bass_low_passes() {
 #[test]
 fn formants_shift_with_formnt() {
     let grid = log_grid(150.0, 6000.0, 24.0);
-    for k in [T::Formant2, T::Formant3] {
+    for k in [T::Formant, T::Formant2, T::Formant3] {
         let first_peak = |var: f32| {
             let m = db(k, 800.0, 0.6, var, &grid);
             let i = (1..m.len() - 1).find(|&i| m[i] > m[i - 1] && m[i] > m[i + 1]).unwrap();
             grid[i]
         };
-        let (a, b) = (first_peak(0.5), first_peak(1.0));
+        let centre = if k == T::Formant { 0.2 } else { 0.5 };
+        let (a, b) = (first_peak(centre), first_peak(1.0));
         assert!((b / a - 2.0).abs() < 0.25, "{k:?}: first formant {a} -> {b}");
     }
 }

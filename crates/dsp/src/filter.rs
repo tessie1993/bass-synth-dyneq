@@ -332,6 +332,7 @@ fn pole_g(fc: f32, sr: f32) -> f32 {
 }
 
 const BUF_LEN: usize = 8192;
+const DELAY_SLEW: f32 = 0.25;
 const BUF_MASK: usize = BUF_LEN - 1;
 const REGION: usize = 1024;
 const REGION_MASK: usize = REGION - 1;
@@ -367,6 +368,7 @@ struct Chan {
     sh: f32,
     fb: f32,
     smooth: f32,
+    dl: [f32; 8],
 }
 
 const VOWELS_1: [[f32; 3]; 5] = [
@@ -449,7 +451,7 @@ fn soft_limit(y: f32) -> f32 {
 #[inline(always)]
 fn scream_amount(drive: f32) -> f32 {
     let d = (drive - 0.5).max(0.0) * 2.0;
-    d * 6.0
+    d * d * 8.0
 }
 
 /// SCREAM sets the feedback band, two octaves either side of the cutoff.
@@ -482,6 +484,7 @@ impl Chan {
             sh: 0.0,
             fb: 0.0,
             smooth: f32::NAN,
+            dl: [0.0; 8],
         }
     }
 
@@ -499,6 +502,16 @@ impl Chan {
         self.sh = 0.0;
         self.fb = 0.0;
         self.smooth = f32::NAN;
+        self.dl = [0.0; 8];
+    }
+
+    /// Delay length in samples, slewed so stepped cutoff changes do not jump the read point.
+    #[inline(always)]
+    fn glide(&mut self, slot: usize, target: f32) -> f32 {
+        let cur = self.dl[slot];
+        let v = if cur == 0.0 { target } else { cur + (target - cur).clamp(-DELAY_SLEW, DELAY_SLEW) };
+        self.dl[slot] = v;
+        v
     }
 
     #[inline(always)]
@@ -561,6 +574,7 @@ impl Chan {
             }
             _ => {
                 let d = (c.sr / c.fc).clamp(2.0, (BUF_LEN - 2) as f32);
+                let d = self.glide(0, d);
                 let delayed = self.dread(0, BUF_MASK, d);
                 let f = self.fb_filter(fbk, delayed, c);
                 let s = x + fb * f;
@@ -679,6 +693,7 @@ impl Chan {
     fn dist_comb(&mut self, x: f32, c: &Coef, sign: f32, band: bool) -> f32 {
         let cf = 20.0 * (c.var * 9.0).exp2();
         let d = (c.sr / cf).clamp(2.0, (BUF_LEN - 2) as f32);
+        let d = self.glide(0, d);
         let delayed = self.dread(0, BUF_MASK, d);
         let u = (x + sign * c.res * 0.9 * delayed).tanh();
         let k = (2.0 - 1.5 * c.res).max(0.3);
@@ -697,6 +712,7 @@ impl Chan {
         let mut sum = 0.0;
         for (i, r) in R.iter().enumerate() {
             let d = (base * r).clamp(2.0, (REGION - 2) as f32);
+            let d = self.glide(i, d);
             let delayed = self.dread(i * REGION, REGION_MASK, d);
             self.op[i] = flush_denormal(delayed + (self.op[i] - delayed) * damp);
             self.dwrite(i * REGION, REGION_MASK, x + fb * self.op[i]);
@@ -713,7 +729,7 @@ impl Chan {
         let damp = c.var * 0.95;
         for (i, r) in R.iter().enumerate().take(count) {
             let off = (first + i) * REGION;
-            let d = (base * r).clamp(2.0, (REGION - 2) as f32).round();
+            let d = self.glide(first + i, (base * r).clamp(2.0, (REGION - 2) as f32)).round();
             let delayed = self.dread(off, REGION_MASK, d);
             let s = &mut self.op[4 + i];
             *s = flush_denormal(delayed + (*s - delayed) * damp);
@@ -870,6 +886,7 @@ impl Chan {
             T::CombPlus | T::CombMinus => {
                 let sign = if kind == T::CombPlus { 1.0 } else { -1.0 };
                 let d = (sr / cutoff.clamp(35.0, 4000.0)).clamp(2.0, 4094.0);
+                let d = self.glide(0, d);
                 let delayed = self.dread(0, BUF_MASK, d);
                 let y = (x + sign * (0.25 + res * 0.68) * delayed).tanh();
                 self.dwrite(0, BUF_MASK, y);
@@ -886,7 +903,12 @@ impl Chan {
                 self.ap_out = flush_denormal(y);
                 (0.5 * (x + y)).tanh()
             }
-            T::Formant => self.formant(x, c, &VOWELS_1, 1.0, 1.0),
+            T::Formant => {
+                // FORMNT is neutral at 0.2, the knob's old default, so older patches keep their vowels.
+                let v = c.var - 0.2;
+                let shift = if v >= 0.0 { (v / 0.8).exp2() } else { (v / 0.2).exp2() };
+                self.formant(x, c, &VOWELS_1, shift, 1.0)
+            }
             T::DualLh | T::DualLb | T::DualLp | T::DualLn | T::DualHb | T::DualHp | T::DualHn | T::DualBp
             | T::DualBn | T::DualPp | T::DualPn | T::DualNn => {
                 const SEL: [(u8, u8); 12] =
@@ -1041,9 +1063,11 @@ impl Chan {
                 let fb = res * 0.98;
                 let d1 = (sr / cutoff).clamp(2.0, 4094.0);
                 let d2 = (sr / (cutoff * ((c.var - 0.5) * 4.0).exp2())).clamp(2.0, 4094.0);
+                let d1 = self.glide(0, d1);
                 let a = self.dread(0, 4095, d1);
                 let s1 = (x + fb * a).tanh();
                 self.dwrite(0, 4095, s1);
+                let d2 = self.glide(1, d2);
                 let b = self.dread(4096, 4095, d2);
                 let s2 = (s1 + fb * b).tanh();
                 self.dwrite(4096, 4095, s2);
@@ -1152,3 +1176,7 @@ mod tests;
 #[cfg(test)]
 #[path = "filter_compat_tests.rs"]
 mod compat_tests;
+
+#[cfg(test)]
+#[path = "filter_type_tests.rs"]
+mod type_tests;

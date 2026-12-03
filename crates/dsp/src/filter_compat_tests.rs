@@ -68,3 +68,43 @@ fn factory_preset_filters_render_as_before() {
         }
     }
 }
+
+// Whole-engine RMS (dB) of each factory preset, note 36 then 43, rendered at 48 kHz by the engine before the
+// filter type expansion.
+const ENGINE_BEFORE: [f32; 29] = [
+    -18.609, -18.407, -26.707, -25.284, -23.995, -19.851, -18.936, -18.857, -19.332, -19.240, -20.693, -20.826,
+    -18.842, -19.173, -19.280, -26.451, -27.048, -25.104, -31.045, -35.695, -35.010, -25.364, -27.943, -23.878,
+    -20.827, -25.169, -19.552, -27.881, -33.092,
+];
+
+fn preset_engine_rms_db(preset: usize, sr: f32) -> f32 {
+    let mut e = crate::BassSynthEngine::new(sr);
+    e.apply_preset(preset);
+    let (mut l, mut r) = ([0.0_f32; 128], [0.0_f32; 128]);
+    let total = (sr * 1.2) as usize;
+    let (mut acc, mut cnt, mut done) = (0.0_f64, 0usize, 0usize);
+    e.note_on(36, 0.8);
+    while done < total {
+        if done >= (sr * 0.9) as usize && done < (sr * 0.9) as usize + 128 {
+            e.note_on(43, 0.6);
+        }
+        e.process_block(&mut l, &mut r);
+        if done >= (sr * 0.1) as usize {
+            for i in 0..128 {
+                acc += (l[i] * l[i] + r[i] * r[i]) as f64;
+                cnt += 2;
+            }
+        }
+        done += 128;
+    }
+    10.0 * (acc / cnt as f64).max(1e-20).log10() as f32
+}
+
+#[test]
+fn factory_presets_sound_as_before_through_the_whole_engine() {
+    assert_eq!(ENGINE_BEFORE.len(), crate::presets::NUM_PRESETS);
+    for (i, &want) in ENGINE_BEFORE.iter().enumerate() {
+        let got = preset_engine_rms_db(i, 48_000.0);
+        assert!((got - want).abs() < 0.5, "preset {i}: {got:.2} dB, was {want:.2} dB");
+    }
+}
