@@ -54,7 +54,6 @@ import {
 import { encodeWav, encodeMidiClip } from './audio-engine.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountSeqUi } from './ui-seq.js';
-import { mountLibrary } from './ui-library.js';
 import { buildFilterPanel, buildMixPage, buildMatrixPage } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
 
@@ -1033,7 +1032,7 @@ export function mountSynthUi(container, engine) {
     { id: 'matrix', label: 'MATRIX' },
     { id: 'global', label: 'GLOBAL' },
     { id: 'mod', label: 'ENV / LFO', extra: true },
-    { id: 'seq', label: 'ARP / CLIP', extra: true },
+    { id: 'seq', label: 'CLIP', extra: true },
     { id: 'eq', label: 'DYN EQ', extra: true },
     { id: 'rec', label: 'REC', extra: true },
     { id: 'arrange', label: 'ARRANGE', extra: true },
@@ -2355,7 +2354,7 @@ export function mountSynthUi(container, engine) {
     }, 30);
   });
   midiBtn.addEventListener('click', () => {
-    recStatus.textContent = seqUi.exportMidi() ? 'Exported the clip as a MIDI file' : 'The clip is empty. Add notes on the ARP / CLIP page first.';
+    recStatus.textContent = seqUi.exportMidi() ? 'Exported the clip as a MIDI file' : 'No MIDI clip on the selected track.';
   });
   pageRow.appendChild(recCard);
 
@@ -2720,7 +2719,6 @@ export function mountSynthUi(container, engine) {
 
   // --- ARP + CLIP (the reference synth modules) ---
   const seqUi = mountSeqUi(pageRow, engine, { mountParamKnob });
-  mountLibrary(seqUi, engine);
 
   // ==========================================================
   // ROW 3: FX RACK + LIVE OSCILLOSCOPE + 12-SLOT MOD MATRIX

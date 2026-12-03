@@ -196,8 +196,6 @@ fn track_range_ops_act_on_every_lane() {
     assert!(s.auto.lane(a).unwrap().points.iter().any(|q| (q.beat - 8.0).abs() < 1e-9));
     assert!(s.auto.lane(b).unwrap().points.iter().any(|q| (q.beat - 8.0).abs() < 1e-9));
     s.auto_edit(-1, 1, 4.0, 8.0, 0.0, 0.0);
-    let mut s2_target = Target::new(1, DEV_MIXER, 0, 1);
-    s2_target.track = 1;
     let t = s.add_midi_track(InstKind::None);
     assert!(t > 0);
     assert!(s.auto_edit(-(t as i64 + 1), 3, 0.0, 0.0, 0.0, 0.0) > 0);
