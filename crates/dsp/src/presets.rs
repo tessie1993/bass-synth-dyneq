@@ -570,8 +570,9 @@ fn preset_granular_drone() -> SynthPreset {
     p.osc[2].mode = OscMode::Granular;
     p.osc[2].bank = 2; // Metallic Neuro sample cloud
     p.osc[2].wt_pos = 0.35;
-    p.osc[2].warp1_amt = 0.55; // Grain density
-    p.osc[2].warp2_amt = 0.45; // Grain length
+    p.osc[2].gran_density = 36.0;
+    p.osc[2].gran_len_ms = 120.0;
+    p.osc[2].gran_rand = [0.1, 0.0, 0.03, 0.0, 0.9, 0.0];
     p.osc[2].detune = 0.35;
     p.osc[2].spread = 0.9;
     p.osc[2].level = 0.75;

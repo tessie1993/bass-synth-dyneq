@@ -321,7 +321,7 @@ export function createContentLibrary(engine, baseHref) {
     slots[o].smp.token++;
     engine.setParam(pId(o, 11), item.id, false);
     const mode = Math.round(engine.getParam(oscId(o, 1)));
-    if (mode !== 1 && mode !== 2) engine.setParam(oscId(o, 1), 1, false);
+    if (mode < 1 || mode > 3) engine.setParam(oscId(o, 1), 1, false);
     engine.setParam(oscId(o, 2), 4 + o, false);
     engine.setParam(oscId(o, 0), 1, false);
     const tempo = item.bpm ? 1 : 0;
@@ -338,7 +338,7 @@ export function createContentLibrary(engine, baseHref) {
       engine.setParam(pId(o, 10), 0, false);
     } else {
       const mode = Math.round(engine.getParam(oscId(o, 1)));
-      if (mode !== 1 && mode !== 2) engine.setParam(oscId(o, 1), 1, false);
+      if (mode < 1 || mode > 3) engine.setParam(oscId(o, 1), 1, false);
       if (bank < 4 || bank !== 4 + o) engine.setParam(pId(o, 11), 0, false);
       if (bank < 4) engine.setParam(pId(o, 2), 0, false);
     }
@@ -374,7 +374,7 @@ export function createContentLibrary(engine, baseHref) {
 
   function kindOf(o) {
     const mode = Math.round(engine.getParam(oscId(o, 1)));
-    return mode === 1 || mode === 2 || mode === 4 ? 'sample' : 'wavetable';
+    return mode >= 1 && mode <= 4 ? 'sample' : 'wavetable';
   }
 
   function currentKey(o, kind) {
