@@ -966,7 +966,9 @@ export const PARAM_META = (function buildParamMeta() {
     def(1702 + l * 8, `${lbl} Loopback`, 0, 1, 1, 0.005, '%', false, 'float');
     def(1703 + l * 8, `${lbl} Trip/Dot`, 0, 2, 0, 1, '', false, 'enum');
     def(1704 + l * 8, `${lbl} Host`, 0, 1, 1, 1, '', false, 'bool');
-    def(b + 6, `${lbl} Smooth`, 0, 1, 0.05, 0.005, '%', false, 'float');
+    def(1780 + l, `${lbl} Graph`, 0, 1, 0, 1, '', false, 'bool');
+    def(1790 + l, `${lbl} Rate Trip/Dot Values`, 0, 3, 0, 1, '', false, 'int');
+    def(b + 6, `${lbl} Smooth`, 0, 1, 0, 0.005, '%', false, 'float');
     def(b + 7, `${lbl} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
   }
 

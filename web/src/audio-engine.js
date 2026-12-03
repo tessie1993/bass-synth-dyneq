@@ -476,9 +476,12 @@ export class BassSynthAudioEngine {
       throw new Error('Neither AudioWorklet nor ScriptProcessorNode is supported');
     }
     const snap = this.getAllParams();
+    this._lfoPending = {};
     await this._instantiateShadow(this._sampleRate);
     this._applySnapshotToShadow(snap);
-    this._restoreLfoGraphs(snap.__lfo);
+    const lfoPending = this._lfoPending;
+    this._lfoPending = null;
+    this._restoreLfoGraphs(snap.__lfo.map((b, l) => lfoPending[l] || b));
 
     const bufSize = 512;
     const node = this._ctx.createScriptProcessor(bufSize, 0, 2);
@@ -644,6 +647,7 @@ export class BassSynthAudioEngine {
 
   _writeLfoGraphBlob(l, blob) {
     if (!blob) return;
+    if (this._lfoPending) this._lfoPending[l] = blob;
     if (!this._hasLfoGraphs()) {
       this._lfoGraphsJs = this._lfoGraphsJs || [];
       this._lfoGraphsJs[l] = blob;

@@ -413,7 +413,7 @@ impl LfoGraph {
         let mut n = 0;
         for w in breaks.windows(2) {
             let (a, b) = (w[0], w[1]);
-            let snap = |v: f32| (v * 4096.0).round() / 4096.0;
+            let snap = |v: f32| (v * 1024.0).round() / 1024.0;
             let (ya, yb) = (snap(f(a + EPS)), snap(f(b - EPS)));
             let d = yb - ya;
             let curve = if d.abs() > 1e-3 {

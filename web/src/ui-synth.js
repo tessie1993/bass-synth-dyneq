@@ -14,10 +14,6 @@ import {
   SUB_SHAPE_NAMES,
   NOISE_TYPE_NAMES,
   FILTER_TYPE_NAMES,
-  LFO_MODE_NAMES,
-  LFO_SHAPE_NAMES,
-  LFO_TRIG_NAMES,
-  LFO_SYNC_DIV_NAMES,
   DIST_TYPE_NAMES,
   MOD_SOURCE_NAMES,
   MOD_SOURCE_SHORT,
@@ -37,7 +33,6 @@ import {
   lfoSourceId,
   macroSourceId,
   macroParam,
-  lfoPointParam,
   clipParam,
   MOD_DEST_IDS,
   modDestName,
@@ -45,16 +40,13 @@ import {
   oscParam,
   envParam,
   lfoParam,
-  lfoExtParam,
-  lfoAuxParam,
-  LFO_DIRECTION_NAMES,
-  LFO_TRIPDOT_NAMES,
   matrixParam,
   freqToNorm,
   normToFreq,
   createKnob,
 } from './params.js';
 import { encodeWav, encodeMidiClip } from './audio-engine.js';
+import { mountLfoPanel } from './ui-lfo.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -1751,284 +1743,10 @@ export function mountSynthUi(container, engine) {
   modRow.appendChild(envCard);
   drawEnvCanvas();
 
-  // --- LFO 1-4 PANEL ---
-  const lfoCard = document.createElement('section');
-  lfoCard.className = 's2-panel s2-lfo-panel';
-  lfoCard.dataset.section = 'mod';
-  let activeLfoIdx = 0;
-  const lfoTrails = Array.from({ length: NUM_LFOS }, () => []);
-
-  const lfoHead = document.createElement('div');
-  lfoHead.className = 's2-panel-head s2-lfo-tabs';
-  const lfoTabs = [];
-  for (let l = 0; l < NUM_LFOS; l++) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 's2-flt-tab' + (l === 0 ? ' is-active' : '');
-    b.textContent = `LFO ${l + 1}`;
-    b.addEventListener('click', () => {
-      activeLfoIdx = l;
-      lfoTabs.forEach((tb, idx) => tb.classList.toggle('is-active', idx === l));
-      lfoPanes.forEach((p, idx) => p.classList.toggle('is-active', idx === l));
-      drawLfoCanvas();
-    });
-    bindLongPress(b, lfoSourceId(l));
-    lfoHead.appendChild(b);
-    lfoTabs.push(b);
-  }
-  lfoCard.appendChild(lfoHead);
-
-  const lfoCanvas = document.createElement('canvas');
-  lfoCanvas.width = 280;
-  lfoCanvas.height = 104;
-  lfoCanvas.className = 's2-lfo-canvas';
-  lfoCanvas.style.touchAction = 'none';
-  lfoCard.appendChild(lfoCanvas);
-
-  const lfoIsCustom = () => Math.round(engine.getParam(lfoParam(activeLfoIdx, 0))) === 5;
-  let lfoDrawLast = -1;
-  const lfoDrawAt = (e) => {
-    const r = lfoCanvas.getBoundingClientRect();
-    const fx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-    const fy = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height));
-    const pad = 10 / lfoCanvas.height;
-    const v = Math.max(0, Math.min(1, (fy - pad) / (1 - 2 * pad)));
-    const idx = Math.max(0, Math.min(15, Math.round(fx * 16 - 0.5)));
-    const from = lfoDrawLast < 0 ? idx : Math.min(lfoDrawLast, idx);
-    const to = lfoDrawLast < 0 ? idx : Math.max(lfoDrawLast, idx);
-    for (let i = from; i <= to; i++) engine.setParam(lfoPointParam(activeLfoIdx, i), v, false);
-    lfoDrawLast = idx;
-    drawLfoCanvas();
-  };
-  lfoCanvas.addEventListener('pointerdown', (e) => {
-    if (!lfoIsCustom()) return;
-    e.preventDefault();
-    engine.pushUndo();
-    lfoCanvas.setPointerCapture(e.pointerId);
-    lfoDrawLast = -1;
-    lfoDrawAt(e);
-  });
-  lfoCanvas.addEventListener('pointermove', (e) => {
-    if (lfoDrawLast < 0 || !lfoIsCustom()) return;
-    lfoDrawAt(e);
-  });
-  const lfoDrawEnd = () => {
-    lfoDrawLast = -1;
-  };
-  lfoCanvas.addEventListener('pointerup', lfoDrawEnd);
-  lfoCanvas.addEventListener('pointercancel', lfoDrawEnd);
-
-  const lfoPanes = [];
-  for (let l = 0; l < NUM_LFOS; l++) {
-    const pane = document.createElement('div');
-    pane.className = 's2-lfo-pane' + (l === 0 ? ' is-active' : '');
-
-    const topSelRow = document.createElement('div');
-    topSelRow.className = 's2-lfo-sel-row';
-    topSelRow.appendChild(makeSelect(lfoParam(l, 0), LFO_MODE_NAMES, 's2-lfo-sel'));
-    topSelRow.appendChild(makeSelect(lfoParam(l, 1), LFO_SHAPE_NAMES, 's2-lfo-sel'));
-    topSelRow.appendChild(makeSelect(lfoParam(l, 2), LFO_TRIG_NAMES, 's2-lfo-sel'));
-    topSelRow.appendChild(makeSelect(lfoAuxParam(l, 0), LFO_DIRECTION_NAMES, 's2-lfo-sel'));
-    pane.appendChild(topSelRow);
-
-    const rateRow = document.createElement('div');
-    rateRow.className = 's2-lfo-rate-row';
-    rateRow.appendChild(makeToggle(lfoParam(l, 4), 'BPM', 'is-cyan'));
-    rateRow.appendChild(makeSelect(lfoParam(l, 5), LFO_SYNC_DIV_NAMES, 's2-lfo-sel'));
-    rateRow.appendChild(makeSelect(lfoAuxParam(l, 3), LFO_TRIPDOT_NAMES, 's2-lfo-sel'));
-    mountParamKnob(rateRow, lfoParam(l, 3), { label: 'RATE', size: 38, color: '#2ba6e1' });
-    mountParamKnob(rateRow, lfoParam(l, 6), { label: 'SMOOTH', size: 38, color: '#2ba6e1' });
-    mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', size: 38, color: '#2ba6e1' });
-    mountParamKnob(rateRow, lfoParam(l, 9), { label: 'RISE', size: 38, color: '#2ba6e1' });
-    mountParamKnob(rateRow, lfoParam(l, 8), { label: 'DELAY', size: 38, color: '#2ba6e1' });
-    mountParamKnob(rateRow, lfoExtParam(l, 0), { label: 'DEPTH', size: 38, color: '#2ba6e1' });
-    mountParamKnob(rateRow, lfoExtParam(l, 1), { label: 'SKEW', size: 38, color: '#2ba6e1' });
-    mountParamKnob(rateRow, lfoExtParam(l, 2), { label: 'STEPS', size: 38, color: '#2ba6e1' });
-    rateRow.appendChild(makeToggle(lfoExtParam(l, 3), 'INV', 'is-cyan'));
-    mountParamKnob(rateRow, lfoAuxParam(l, 2), { label: 'LOOP PT', size: 38, color: '#2ba6e1' });
-    rateRow.appendChild(makeToggle(lfoAuxParam(l, 1), 'MONO', 'is-cyan'));
-    rateRow.appendChild(makeToggle(lfoAuxParam(l, 4), 'HOST', 'is-cyan'));
-    for (let k = 0; k < 4; k++) registerSync(lfoExtParam(l, k), () => drawLfoCanvas());
-    for (const k of [0, 2]) registerSync(lfoAuxParam(l, k), () => drawLfoCanvas());
-    pane.appendChild(rateRow);
-
-    lfoCard.appendChild(pane);
-    lfoPanes.push(pane);
-  }
-
-  function evalShapeJS(shape, p) {
-    if (shape === 0) return 1.0 - Math.abs(2.0 * p - 1.0);
-    if (shape === 1) return 0.5 - 0.5 * Math.cos(Math.PI * 2 * p);
-    if (shape === 2) return Math.pow(1.0 - p, 2.2);
-    if (shape === 3) return Math.pow(p, 1.8);
-    if (shape === 4) return Math.pow(Math.abs(Math.sin(Math.PI * 2 * p)), 0.75);
-    if (shape === 5) return ((Math.min(7, Math.floor(p * 8.0)) / 7.0) * 0.85 + 0.15) * (1.0 - ((p * 8.0) % 1) * 0.4);
-    if (shape === 6) return p < 0.25 ? p * 4.0 : Math.pow(1.0 - (p - 0.25) / 0.75, 1.6);
-    if (shape === 7) return p < 0.5 ? 1.0 : 0.0;
-    if (shape === 8) return 1 - p;
-    if (shape === 9) return p;
-    if (shape === 10) return Math.exp(-6 * p);
-    if (shape === 11) return 0.5 + 0.5 * Math.sin(Math.PI * 2 * p) * Math.cos(Math.PI * 6 * p);
-    if (shape === 12) return (p * 4) % 1 < 0.5 ? 1 - p * 0.6 : 0;
-    return Math.pow(1 - ((p * 2) % 1), 3);
-  }
-
-  function lfoPost(l, v) {
-    const depth = engine.getParam(lfoExtParam(l, 0));
-    const steps = Math.round(engine.getParam(lfoExtParam(l, 2)));
-    if (steps >= 2) v = Math.round(Math.max(0, Math.min(1, v)) * (steps - 1)) / (steps - 1);
-    if (engine.getParam(lfoExtParam(l, 3)) >= 0.5) v = 1 - v;
-    return v * depth;
-  }
-  function lfoSkew(l, p) {
-    const k = Math.max(0.02, Math.min(0.98, engine.getParam(lfoExtParam(l, 1))));
-    if (Math.abs(k - 0.5) < 1e-3) return p;
-    return p < k ? (0.5 * p) / k : 0.5 + (0.5 * (p - k)) / (1 - k);
-  }
-
-  let lastLfoTelemetry = null;
-  const drawLfoCanvas = (telemetry) => {
-    if (telemetry) {
-      lastLfoTelemetry = telemetry;
-      for (let l = 0; l < NUM_LFOS; l++) {
-        const lx = telLfoX(telemetry, l);
-        const ly = telLfoY(telemetry, l);
-        if (Number.isFinite(lx) && Number.isFinite(ly)) {
-          const trail = lfoTrails[l];
-          trail.push([lx, ly]);
-          if (trail.length > 72) trail.shift();
-        }
-      }
-    }
-    const ctx = lfoCanvas.getContext('2d');
-    if (!ctx) return;
-    const w = lfoCanvas.width;
-    const h = lfoCanvas.height;
-    ctx.fillStyle = '#1b2229';
-    ctx.fillRect(0, 0, w, h);
-
-    ctx.strokeStyle = 'rgba(139, 202, 243, 0.1)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, h * 0.5);
-    ctx.lineTo(w, h * 0.5);
-    ctx.moveTo(w * 0.5, 0);
-    ctx.lineTo(w * 0.5, h);
-    ctx.stroke();
-
-    const mode = Math.round(engine.getParam(lfoParam(activeLfoIdx, 0)));
-    const shape = Math.round(engine.getParam(lfoParam(activeLfoIdx, 1)));
-    const phaseOff = engine.getParam(lfoParam(activeLfoIdx, 7));
-
-    if (mode === 0) {
-      // Normal 8 shapes
-      ctx.beginPath();
-      for (let i = 0; i < w - 16; i++) {
-        const p = (i / (w - 17) + phaseOff) % 1;
-        const v = lfoPost(activeLfoIdx, evalShapeJS(shape, lfoSkew(activeLfoIdx, p)));
-        const x = 8 + i;
-        const y = h - 10 - v * (h - 20);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = '#2ba6e1';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-    } else if (mode === 5) {
-      const pts = [];
-      for (let i = 0; i < 16; i++) pts.push(engine.getParam(lfoPointParam(activeLfoIdx, i)));
-      const px = (i) => 8 + (i / 16) * (w - 16);
-      const py = (v) => h - 10 - v * (h - 20);
-      ctx.beginPath();
-      ctx.moveTo(px(0), py(pts[0]));
-      for (let i = 1; i <= 16; i++) ctx.lineTo(px(i), py(pts[i % 16]));
-      ctx.strokeStyle = '#2ba6e1';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-      ctx.lineTo(px(16), h - 10);
-      ctx.lineTo(px(0), h - 10);
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(43, 166, 225, 0.16)';
-      ctx.fill();
-      ctx.fillStyle = '#eefdff';
-      for (let i = 0; i < 16; i++) {
-        ctx.beginPath();
-        ctx.arc(px(i), py(pts[i]), 2.6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.fillStyle = 'rgba(238, 253, 255, 0.55)';
-      ctx.font = '9px sans-serif';
-      ctx.fillText('DRAW', w - 36, 11);
-    } else if (mode === 4) {
-      // Path 2D Lissajous curve
-      ctx.beginPath();
-      for (let i = 0; i <= 120; i++) {
-        const a = Math.PI * 2 * (i / 120);
-        const px = 0.5 + 0.45 * Math.sin(a);
-        const py = 0.5 + 0.45 * Math.cos(2 * a + 0.5);
-        const x = 12 + px * (w - 24);
-        const y = h - 10 - py * (h - 20);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = 'rgba(43, 166, 225, 0.65)';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    } else if (mode === 3) {
-      // Sample & Hold stepped blocks
-      const steps = [0.75, 0.25, 0.9, 0.45, 0.15, 0.65, 0.85, 0.35];
-      const sw = (w - 16) / steps.length;
-      ctx.beginPath();
-      for (let s = 0; s < steps.length; s++) {
-        const x0 = 8 + s * sw;
-        const x1 = x0 + sw;
-        const y = h - 10 - steps[s] * (h - 20);
-        if (s === 0) ctx.moveTo(x0, y);
-        else ctx.lineTo(x0, y);
-        ctx.lineTo(x1, y);
-      }
-      ctx.strokeStyle = '#2ba6e1';
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-
-    // Live Chaos / Path XY trail & dot from telemetry[789..797]
-    const trail = lfoTrails[activeLfoIdx];
-    if ((mode === 1 || mode === 2 || mode === 4) && trail.length > 1) {
-      ctx.beginPath();
-      for (let i = 0; i < trail.length; i++) {
-        const tx = 12 + Math.max(0, Math.min(1, trail[i][0])) * (w - 24);
-        const ty = h - 10 - Math.max(0, Math.min(1, trail[i][1])) * (h - 20);
-        if (i === 0) ctx.moveTo(tx, ty);
-        else ctx.lineTo(tx, ty);
-      }
-      ctx.strokeStyle = '#8bcaf3';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-    }
-
-    const liveX = telLfoX(lastLfoTelemetry, activeLfoIdx);
-    const liveY = telLfoY(lastLfoTelemetry, activeLfoIdx);
-    if (Number.isFinite(liveX) && Number.isFinite(liveY)) {
-      const lx = Math.max(0, Math.min(1, liveX));
-      const ly = Math.max(0, Math.min(1, liveY));
-      const dx = (mode === 5 ? 8 : 12) + lx * (w - (mode === 5 ? 16 : 24));
-      const dy = h - 10 - ly * (h - 20);
-      ctx.beginPath();
-      ctx.arc(dx, dy, 4, 0, Math.PI * 2);
-      ctx.fillStyle = '#eefdff';
-      ctx.fill();
-      ctx.strokeStyle = '#2ba6e1';
-      ctx.lineWidth = 1.8;
-      ctx.stroke();
-    }
-  };
-
-  for (let l = 0; l < NUM_LFOS; l++) {
-    for (let k = 0; k < 8; k++) {
-      registerSync(lfoParam(l, k), () => drawLfoCanvas());
-    }
-  }
+  // --- LFO 1-10 PANEL ---
+  const lfoPanel = mountLfoPanel({ engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY });
+  const lfoCard = lfoPanel.el;
+  const drawLfoCanvas = lfoPanel.draw;
   modRow.appendChild(lfoCard);
   const voiceCard = document.createElement('section');
   voiceCard.className = 's2-panel s2-voicing-panel';
@@ -2170,42 +1888,6 @@ export function mountSynthUi(container, engine) {
     fftOverlay = ov;
     apply();
   }
-
-  // --- LFO SHAPE PRESETS (written into the drawable shape) ---
-  const lfoShapePresets = {
-    'Saw Down': (p) => 1 - p,
-    'Ramp Up': (p) => p,
-    Triangle: (p) => 1 - Math.abs(2 * p - 1),
-    Square: (p) => (p < 0.5 ? 1 : 0),
-    'Sidechain Pump': (p) => Math.pow(p, 0.45),
-    'Stairs 4': (p) => Math.floor(p * 4) / 3,
-    'Gate 1/8': (p) => (Math.floor(p * 8) % 2 === 0 ? 1 : 0),
-    'Pluck Decay': (p) => Math.exp(-p * 5),
-    'Double Dip': (p) => Math.abs(Math.cos(Math.PI * 2 * p)),
-    Random: () => Math.random(),
-  };
-  const lfoPresetSel = document.createElement('select');
-  lfoPresetSel.className = 's2-select s2-lfo-sel';
-  lfoPresetSel.setAttribute('aria-label', 'LFO shape preset');
-  lfoPresetSel.innerHTML = '<option value="">Shape preset…</option>';
-  Object.keys(lfoShapePresets).forEach((name) => {
-    const o = document.createElement('option');
-    o.value = name;
-    o.textContent = name;
-    lfoPresetSel.appendChild(o);
-  });
-  lfoPresetSel.addEventListener('change', () => {
-    const fn = lfoShapePresets[lfoPresetSel.value];
-    lfoPresetSel.value = '';
-    if (!fn) return;
-    engine.pushUndo();
-    engine.setParam(lfoParam(activeLfoIdx, 0), 5, false);
-    for (let i = 0; i < 16; i++) {
-      engine.setParam(lfoPointParam(activeLfoIdx, i), Math.max(0, Math.min(1, fn(i / 16))), false);
-    }
-    drawLfoCanvas();
-  });
-  lfoCanvas.insertAdjacentElement('afterend', lfoPresetSel);
 
   // --- RECORD / EXPORT ---
   const recCard = document.createElement('section');
@@ -3744,7 +3426,6 @@ export function mountSynthUi(container, engine) {
     if (fns) {
       for (let i = 0; i < fns.length; i++) fns[i]();
     }
-    if (id >= 1200 && id <= 1359) drawLfoCanvas();
     if ((id >= 1600 && id <= 1664) || id === PARAM_ID.PATTERN_IDX) syncClip();
     if (id >= 800 && id <= 1055) {
       syncMatrixRows();
