@@ -3530,16 +3530,13 @@ pub unsafe extern "C" fn session_smf_import(ptr: *mut WasmHost, len: usize, whic
     let n = len.min(host.session_doc.len());
     let doc = core::mem::take(&mut host.session_doc);
     host.engine.session.checkpoint(0, 0);
-    let r = host.engine.session.import_smf(&doc[..n], which, if dest >= 0 { Some(dest as usize) } else { None }, at);
+    let r = host.engine.session.import_smf(&doc[..n], which, if dest >= 0 { Some(dest as usize) } else { None }, at, flags);
     host.session_doc = doc;
     let Some(r) = r else { return -1 };
     if flags & bass_synth_dsp::session::smf::IMPORT_TEMPO != 0 {
         if let Some(t) = r.tempo {
             host.engine.set_param(1, t as f32);
         }
-    }
-    if flags & bass_synth_dsp::session::smf::IMPORT_METER != 0 {
-        host.engine.session.metronome.beats_per_bar = r.num as u32;
     }
     ids_out(host, &r.clips) as i32
 }

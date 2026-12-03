@@ -683,7 +683,7 @@ fn get_ext(r: &mut R, midi: &mut [Option<MidiClip>], audio: &mut [Option<AudioCl
         let k = r.count(super::clips::MAX_CTL_POINTS)?;
         let mut ctl = Vec::with_capacity(k);
         for _ in 0..k {
-            let (tick, lane, val) = (r.f64()?, r.u8()?.min(2), r.f32()?);
+            let (tick, lane, val) = (r.f64()?, r.u8()?, r.f32()?);
             ctl.push(super::clips::CtlPoint { tick: tick.max(0.0), lane, val: val.clamp(-1.0, 1.0) });
         }
         if let Some(Some(c)) = midi.get_mut(i) {

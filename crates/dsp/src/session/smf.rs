@@ -1,6 +1,6 @@
 //! Standard MIDI files (960 ticks per quarter) to and from MIDI clips and the song.
 
-use super::automation::{master_id, Target, DEV_SONG};
+use super::automation::{master_id, Point, Target, DEV_SONG};
 use super::clips::{CtlPoint, MidiClip, Note, CTL_BEND, CTL_MOD, MAX_CTL_POINTS};
 use super::midifile::{self as mf, CtrlEvent, CtrlKind, Sequence, Smf, SmfTrack};
 use super::notes::MAX_CLIP_NOTES;
@@ -33,13 +33,48 @@ fn tick(t: f64) -> i64 {
     }
 }
 
+/// Clip controller lanes beyond bend (0), mod wheel (1) and channel pressure (2).
+pub const LANE_PROGRAM: u8 = 3;
+/// Control change `n` (other than 1) on lane `LANE_CC + n`.
+pub const LANE_CC: u8 = 16;
+/// Pitch bend on another channel `ch` on lane `LANE_BEND_CH + ch`.
+pub const LANE_BEND_CH: u8 = 144;
+
 fn ctl_event(p: &CtlPoint, at: f64) -> Option<CtrlEvent> {
     let t = tick(at);
-    match p.lane {
-        CTL_BEND => Some(CtrlEvent { tick: t, channel: 0, kind: CtrlKind::PitchBend, value: (p.val.clamp(-1.0, 1.0) * 8191.0).round() as i32 }),
-        CTL_MOD => Some(CtrlEvent { tick: t, channel: 0, kind: CtrlKind::Cc(1), value: (p.val.clamp(0.0, 1.0) * 127.0).round() as i32 }),
-        _ => None,
-    }
+    let v7 = (p.val.clamp(0.0, 1.0) * 127.0).round() as i32;
+    let bend = (p.val.clamp(-1.0, 1.0) * 8191.0).round() as i32;
+    let (channel, kind, value) = match p.lane {
+        CTL_BEND => (0, CtrlKind::PitchBend, bend),
+        CTL_MOD => (0, CtrlKind::Cc(1), v7),
+        2 => (0, CtrlKind::ChannelPressure, v7),
+        LANE_PROGRAM => (0, CtrlKind::Program, v7),
+        l if (LANE_CC..LANE_CC + 128).contains(&l) => (0, CtrlKind::Cc(l - LANE_CC), v7),
+        l if (LANE_BEND_CH..LANE_BEND_CH + 16).contains(&l) => (l - LANE_BEND_CH, CtrlKind::PitchBend, bend),
+        _ => return None,
+    };
+    Some(CtrlEvent { tick: t, channel, kind, value })
+}
+
+/// Clip lane and value of a file controller event; `bend_ch` is the channel whose bend uses lane 0.
+fn ctl_point(e: &CtrlEvent, bend_ch: &mut Option<u8>) -> Option<CtlPoint> {
+    let v = (e.value as f32 / 127.0).clamp(0.0, 1.0);
+    let (lane, val) = match e.kind {
+        CtrlKind::PitchBend => {
+            let b = (e.value as f32 / 8192.0).clamp(-1.0, 1.0);
+            if *bend_ch.get_or_insert(e.channel) == e.channel {
+                (CTL_BEND, b)
+            } else {
+                (LANE_BEND_CH + (e.channel & 15), b)
+            }
+        }
+        CtrlKind::Cc(1) => (CTL_MOD, v),
+        CtrlKind::Cc(n) => (LANE_CC + n.min(127), v),
+        CtrlKind::ChannelPressure => (2, v),
+        CtrlKind::Program => (LANE_PROGRAM, v),
+        CtrlKind::PolyPressure(_) => return None,
+    };
+    Some(CtlPoint { tick: e.tick as f64, lane, val })
 }
 
 fn push_note(seq: &mut Sequence, n: &Note, s: f64, e: f64) {
@@ -190,12 +225,16 @@ impl Session {
     }
 
     /// Standard MIDI file `bytes` into new MIDI clips (see the import contract). `which` is a
-    /// track index of the file, `IMPORT_MERGE` or `IMPORT_EACH`. With `dest` a MIDI track, the
-    /// clip (merge or one track) is placed there at tick `at`. Returns the new clip ids, the
-    /// file's first tempo and meter, or None when the bytes are no MIDI file.
-    pub fn import_smf(&mut self, bytes: &[u8], which: i32, dest: Option<usize>, at: f64) -> Option<SmfImport> {
+    /// track index of the file, `IMPORT_MERGE` or `IMPORT_EACH`. With `dest` a MIDI track the clip
+    /// is placed there at tick `at`; with `IMPORT_EACH` the first clip goes to `dest` and each
+    /// other one to a new MIDI track of the same instrument (named after the file track).
+    /// `flags`: `IMPORT_TEMPO` writes the file's tempo changes into the tempo lane (the first
+    /// tempo is returned for the song tempo), `IMPORT_METER` its meters into the meter map and the
+    /// first meter into the metronome bar. None when the bytes are no MIDI file.
+    pub fn import_smf(&mut self, bytes: &[u8], which: i32, dest: Option<usize>, at: f64, flags: u32) -> Option<SmfImport> {
         let r = mf::read_smf_lenient(bytes).ok()?;
         let smf = r.smf;
+        let at = if at.is_finite() { at.max(0.0) } else { 0.0 };
         let tempo = smf.tempos.first().map(|t| t.1);
         let (num, den) = smf.meters.first().map_or((4, 4), |m| meter(m.1, m.2));
         let picks: Vec<Vec<usize>> = match which {
@@ -203,25 +242,69 @@ impl Session {
             w if w >= 0 => vec![vec![(w as usize).min(smf.tracks.len().saturating_sub(1))]],
             _ => vec![(0..smf.tracks.len()).collect()],
         };
+        let dest = dest.filter(|&t| self.tracks.get(t).is_some_and(|x| x.used && x.is_midi()));
+        let inst = dest.map(|t| self.tracks[t].inst);
         let mut clips = Vec::new();
-        for pick in picks {
+        let mut tracks = Vec::new();
+        for (k, pick) in picks.iter().enumerate() {
             let parts: Vec<&SmfTrack> = pick.iter().filter_map(|&i| smf.tracks.get(i)).collect();
             let c = sequence_clip(&parts, num, den);
-            let length = c.length;
+            let (length, name) = (c.length, c.name.clone());
             let ci = Self::free_slot(&mut self.midi_clips, c);
             if ci < 0 {
                 break;
             }
             clips.push(ci as u32);
-            if which != IMPORT_EACH {
-                if let Some(t) = dest {
-                    let start = if at.is_finite() { at.max(0.0) } else { 0.0 };
-                    self.add_placement(t, ClipRef::Midi(ci as u32), start, length, 0.0, false);
+            let target = match (dest, k) {
+                (Some(t), 0) => Some(t),
+                (Some(_), _) => {
+                    let mut t = self.add_midi_track(inst.unwrap_or(super::InstKind::None));
+                    if t < 0 {
+                        t = self.add_midi_track(super::InstKind::None);
+                    }
+                    if t >= 0 && !name.is_empty() {
+                        self.set_track_name(t as usize, &name);
+                    }
+                    (t >= 0).then_some(t as usize)
                 }
+                _ => None,
+            };
+            if let Some(t) = target {
+                self.add_placement(t, ClipRef::Midi(ci as u32), at, length, 0.0, false);
+                tracks.push(t as u32);
             }
         }
+        if flags & IMPORT_TEMPO != 0 && smf.tempos.len() > 1 {
+            self.import_tempos(&smf.tempos, at);
+        }
+        if flags & IMPORT_METER != 0 {
+            for &(t, n, d) in &smf.meters {
+                let (n, d) = meter(n, d);
+                self.meter_set(at + t as f64, n as u32, d as u32);
+            }
+            self.metronome.beats_per_bar = num as u32;
+        }
         self.jump = true;
-        Some(SmfImport { clips, tempo, num, den, warnings: r.warnings.len() as u32, over_limit: r.over_limit })
+        Some(SmfImport { clips, tracks, tempo, num, den, warnings: r.warnings.len() as u32, over_limit: r.over_limit })
+    }
+
+    /// Tempo changes as steps in the song tempo lane from tick `at` on.
+    fn import_tempos(&mut self, tempos: &[(i64, f64)], at: f64) {
+        let Some(id) = self.auto_lane(Target::new(master_id(), DEV_SONG, 0, 0), true) else { return };
+        let Some(l) = self.auto.lane(id) else { return };
+        let norm = |v: f64| l.to_norm(v as f32);
+        let mut pts: Vec<Point> = Vec::with_capacity(tempos.len() * 2);
+        let mut prev: Option<f32> = None;
+        for &(t, bpm) in tempos.iter().take(super::automation::MAX_POINTS / 2) {
+            let beat = (at + t as f64) / PPQN;
+            let v = norm(bpm);
+            if let Some(p) = prev {
+                pts.push(Point { beat, value: p, curve: 0.0 });
+            }
+            pts.push(Point { beat, value: v, curve: 0.0 });
+            prev = Some(v);
+        }
+        self.auto_points_set(id, &pts);
     }
 }
 
@@ -229,6 +312,7 @@ impl Session {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SmfImport {
     pub clips: Vec<u32>,
+    pub tracks: Vec<u32>,
     pub tempo: Option<f64>,
     pub num: u8,
     pub den: u8,
@@ -264,16 +348,10 @@ pub fn sequence_clip(parts: &[&SmfTrack], num: u8, den: u8) -> MidiClip {
             if c.ctl.len() >= MAX_CTL_POINTS {
                 break;
             }
-            if e.kind == CtrlKind::PitchBend && *bend_ch.get_or_insert(e.channel) != e.channel {
-                continue;
+            if let Some(p) = ctl_point(e, &mut bend_ch) {
+                c.ctl.push(p);
+                end = end.max(e.tick);
             }
-            let p = match e.kind {
-                CtrlKind::PitchBend => CtlPoint { tick: e.tick as f64, lane: CTL_BEND, val: (e.value as f32 / 8192.0).clamp(-1.0, 1.0) },
-                CtrlKind::Cc(1) => CtlPoint { tick: e.tick as f64, lane: CTL_MOD, val: (e.value as f32 / 127.0).clamp(0.0, 1.0) },
-                _ => continue,
-            };
-            c.ctl.push(p);
-            end = end.max(e.tick);
         }
     }
     c.ctl.sort_by(|a, b| a.tick.total_cmp(&b.tick));
