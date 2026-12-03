@@ -2,7 +2,7 @@
 //! - 3 AHDSR Envelopes (ENV 1 Amp w/ quadratic sustain, ENV 2, ENV 3)
 //! - 4 LFOs with Normal (8 bass shapes), Chaos Lorenz, Chaos Rössler, S&H, and Path modes
 //! - 4 Performance Macros
-//! - 12-Slot Modulation Matrix routing into BOTH Synth AND MAutoDynamicEq!
+//! - 32-Slot Modulation Matrix: any continuous parameter is a destination (Synth AND MAutoDynamicEq)
 
 use crate::math::{flush_denormal, ms_to_coeff, Rng};
 use std::f32::consts::TAU;
@@ -10,7 +10,9 @@ use std::f32::consts::TAU;
 pub const NUM_ENVS: usize = 3;
 pub const NUM_LFOS: usize = 4;
 pub const NUM_MACROS: usize = 4;
-pub const NUM_MOD_SLOTS: usize = 12;
+pub const NUM_MOD_SLOTS: usize = 32;
+pub const MOD_SLOT_PARAM_BASE: u32 = 800;
+pub const MOD_SLOT_PARAM_STRIDE: u32 = 8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct EnvParams {
@@ -255,8 +257,8 @@ impl LfoState {
     }
 
     /// Tick at control rate (`dt` seconds). Returns output in [0, 1] for Normal/Path or [-1, 1] scaled to [0, 1].
-    pub fn tick(&mut self, p: &LfoParams, bpm: f32, dt: f32, rng: &mut Rng) -> f32 {
-        let rate = Self::effective_rate_hz(p, bpm);
+    pub fn tick(&mut self, p: &LfoParams, bpm: f32, dt: f32, rate_mul: f32, rng: &mut Rng) -> f32 {
+        let rate = Self::effective_rate_hz(p, bpm) * rate_mul;
         let prev_phase = self.phase;
 
         let raw = match p.mode {
@@ -400,92 +402,116 @@ impl ModSource {
     }
 }
 
+/// Named shortcuts for common destinations. A slot's destination is a parameter id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
 pub enum ModDest {
-    None = 0,
-    OscAWtPos = 1,
-    OscAWarp1 = 2,
-    OscAWarp2 = 3,
-    OscBWtPos = 4,
-    OscBWarp1 = 5,
-    OscCWtPos = 6,
-    Filter1Cutoff = 7,
-    Filter1Res = 8,
-    Filter2Cutoff = 9,
-    Filter2Res = 10,
-    DistDrive = 11,
-    PitchAll = 12,
-    // Cross-modulation straight into MAutoDynamicEq!
-    EqShift = 13,
-    EqBand1Freq = 14,
-    EqBand2Freq = 15,
-    EqBand3Freq = 16,
-    EqBand3DynGain = 17,
-    EqBand4Freq = 18,
-    EqBand4Gain = 19,
+    None,
+    OscAWtPos,
+    OscAWarp1,
+    OscAWarp2,
+    OscBWtPos,
+    OscBWarp1,
+    OscCWtPos,
+    Filter1Cutoff,
+    Filter1Res,
+    Filter2Cutoff,
+    Filter2Res,
+    DistDrive,
+    PitchAll,
+    EqShift,
+    EqBand1Freq,
+    EqBand2Freq,
+    EqBand3Freq,
+    EqBand3DynGain,
+    EqBand4Freq,
+    EqBand4Gain,
 }
 
 impl ModDest {
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::OscAWtPos,
-            2 => Self::OscAWarp1,
-            3 => Self::OscAWarp2,
-            4 => Self::OscBWtPos,
-            5 => Self::OscBWarp1,
-            6 => Self::OscCWtPos,
-            7 => Self::Filter1Cutoff,
-            8 => Self::Filter1Res,
-            9 => Self::Filter2Cutoff,
-            10 => Self::Filter2Res,
-            11 => Self::DistDrive,
-            12 => Self::PitchAll,
-            13 => Self::EqShift,
-            14 => Self::EqBand1Freq,
-            15 => Self::EqBand2Freq,
-            16 => Self::EqBand3Freq,
-            17 => Self::EqBand3DynGain,
-            18 => Self::EqBand4Freq,
-            19 => Self::EqBand4Gain,
-            _ => Self::None,
+    pub fn param_id(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::OscAWtPos => 106,
+            Self::OscAWarp1 => 114,
+            Self::OscAWarp2 => 116,
+            Self::OscBWtPos => 126,
+            Self::OscBWarp1 => 134,
+            Self::OscCWtPos => 146,
+            Self::Filter1Cutoff => 182,
+            Self::Filter1Res => 183,
+            Self::Filter2Cutoff => 192,
+            Self::Filter2Res => 193,
+            Self::DistDrive => 272,
+            Self::PitchAll => 4,
+            Self::EqShift => 402,
+            Self::EqBand1Freq => 502,
+            Self::EqBand2Freq => 532,
+            Self::EqBand3Freq => 562,
+            Self::EqBand3DynGain => 568,
+            Self::EqBand4Freq => 592,
+            Self::EqBand4Gain => 593,
         }
+    }
+}
+
+/// True when a parameter id can be driven by the modulation matrix.
+pub fn is_mod_dest(id: u32) -> bool {
+    match id {
+        4 => true,
+        100..=159 => matches!((id - 100) % 20, 5 | 6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
+        163 | 164 | 172 | 173 => true,
+        180..=199 => matches!(id % 10, 2..=6),
+        230..=269 => id % 10 == 3,
+        272 | 273 | 276..=279 | 281 | 282 | 285 | 286 => true,
+        402 => true,
+        500..=709 => matches!((id - 500) % 30, 2 | 3 | 8),
+        _ => false,
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ModSlot {
     pub source: ModSource,
-    pub dest: ModDest,
+    pub dest: u32,
     pub amount: f32, // -1.0..+1.0
     pub bipolar: bool,
+    pub bypass: bool,
+}
+
+impl ModSlot {
+    pub fn new(source: ModSource, dest: ModDest, amount: f32, bipolar: bool) -> Self {
+        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false }
+    }
+
+    pub fn to(source: ModSource, param_id: u32, amount: f32, bipolar: bool) -> Self {
+        let dest = if is_mod_dest(param_id) { param_id } else { 0 };
+        Self { source, dest, amount, bipolar, bypass: false }
+    }
 }
 
 impl Default for ModSlot {
     fn default() -> Self {
-        Self {
-            source: ModSource::None,
-            dest: ModDest::None,
-            amount: 0.0,
-            bipolar: false,
-        }
+        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false }
     }
 }
 
+pub const FX_MOD_LEN: usize = 18;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ModTargets {
-    pub osc_a_wt: f32,
-    pub osc_a_w1: f32,
-    pub osc_a_w2: f32,
-    pub osc_b_wt: f32,
-    pub osc_b_w1: f32,
-    pub osc_c_wt: f32,
+    pub osc_wt: [f32; 3],
+    pub osc_w1: [f32; 3],
+    pub osc_w2: [f32; 3],
+    pub osc_level: [f32; 3],
+    pub osc_pitch_st: [f32; 3],
     pub f1_cutoff_oct: f32,
     pub f1_res: f32,
     pub f2_cutoff_oct: f32,
     pub f2_res: f32,
-    pub dist_drive: f32,
     pub pitch_st: f32,
+    pub lfo_rate_oct: [f32; NUM_LFOS],
+    /// Offsets for FX params, indexed by `param id - 270`.
+    pub fx: [f32; FX_MOD_LEN],
     pub eq_shift_st: f32,
     pub eq_band_freq_st: [f32; 7],
     pub eq_band_gain_db: [f32; 7],

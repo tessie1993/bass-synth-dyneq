@@ -9,6 +9,7 @@ pub mod fx;
 pub mod math;
 pub mod modulation;
 pub mod osc;
+pub mod patch;
 pub mod presets;
 pub mod wavetable;
 
@@ -22,8 +23,8 @@ use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::fx::{DistType, FxParams, FxRack};
 use crate::math::{flush_denormal, midi_to_hz, ms_to_coeff, sanitize, Rng};
 use crate::modulation::{
-    EnvParams, EnvState, LfoMode, LfoParams, LfoState, LfoTrig, ModDest, ModSlot, ModSource,
-    ModTargets, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
+    EnvParams, EnvState, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource,
+    ModTargets, is_mod_dest, FX_MOD_LEN, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
     NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary,
@@ -83,6 +84,7 @@ struct Voice {
     filter2: StereoSynthFilter,
     envs: [EnvState; NUM_ENVS],
     lfos: [LfoState; NUM_LFOS],
+    lfo_rate_oct: [f32; NUM_LFOS],
 }
 
 impl Voice {
@@ -102,6 +104,7 @@ impl Voice {
             filter2: StereoSynthFilter::new(),
             envs: [EnvState::default(); NUM_ENVS],
             lfos: [LfoState::default(); NUM_LFOS],
+            lfo_rate_oct: [0.0; NUM_LFOS],
         }
     }
 }
@@ -494,7 +497,7 @@ impl BassSynthEngine {
             let mut eq_band_freq_st = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_gain_db = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_dyn_db = [0.0_f32; NUM_EQ_BANDS];
-            let mut fx_drive_mod = 0.0_f32;
+            let mut fx_mod = [0.0_f32; FX_MOD_LEN];
             let mut captured_vis = false;
 
             for v in &mut self.voices {
@@ -517,7 +520,9 @@ impl BassSynthEngine {
                 // Process LFOs
                 let mut lfo_vals = [0.0_f32; NUM_LFOS];
                 for li in 0..NUM_LFOS {
-                    lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, &mut self.rng);
+                    let oct = v.lfo_rate_oct[li];
+                    let rate_mul = if oct != 0.0 { oct.clamp(-6.0, 6.0).exp2() } else { 1.0 };
+                    lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
                 }
 
                 if !captured_vis {
@@ -530,11 +535,17 @@ impl BassSynthEngine {
                     }
                 }
 
-                // Evaluate 12-slot Modulation Matrix
+                // Evaluate Modulation Matrix: destinations are parameter ids
                 let mut mt = ModTargets::default();
+                let mut osc_p = self.osc_params;
+                let mut sub_p = self.sub_params;
+                let mut noise_p = self.noise_params;
+                let mut f1_p = self.filter1_params;
+                let mut f2_p = self.filter2_params;
                 let note_norm = ((v.current_midi - 24.0) / 60.0).clamp(0.0, 1.0);
+                let mut any_param_mod = false;
                 for slot in &self.mod_slots {
-                    if slot.source == ModSource::None || slot.dest == ModDest::None || slot.amount.abs() < 1e-4 {
+                    if slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4 {
                         continue;
                     }
                     let src_raw = match slot.source {
@@ -558,32 +569,84 @@ impl BassSynthEngine {
                     } else {
                         src_raw * slot.amount
                     };
-                    match slot.dest {
-                        ModDest::None => {}
-                        ModDest::OscAWtPos => mt.osc_a_wt += val,
-                        ModDest::OscAWarp1 => mt.osc_a_w1 += val,
-                        ModDest::OscAWarp2 => mt.osc_a_w2 += val,
-                        ModDest::OscBWtPos => mt.osc_b_wt += val,
-                        ModDest::OscBWarp1 => mt.osc_b_w1 += val,
-                        ModDest::OscCWtPos => mt.osc_c_wt += val,
-                        ModDest::Filter1Cutoff => mt.f1_cutoff_oct += val * 5.0,
-                        ModDest::Filter1Res => mt.f1_res += val * 0.7,
-                        ModDest::Filter2Cutoff => mt.f2_cutoff_oct += val * 5.0,
-                        ModDest::Filter2Res => mt.f2_res += val * 0.7,
-                        ModDest::DistDrive => mt.dist_drive += val,
-                        ModDest::PitchAll => mt.pitch_st += val * 12.0,
-                        ModDest::EqShift => mt.eq_shift_st += val * 12.0,
-                        ModDest::EqBand1Freq => mt.eq_band_freq_st[0] += val * 24.0,
-                        ModDest::EqBand2Freq => mt.eq_band_freq_st[1] += val * 24.0,
-                        ModDest::EqBand3Freq => mt.eq_band_freq_st[2] += val * 24.0,
-                        ModDest::EqBand3DynGain => mt.eq_band_dyn_db[2] += val * 18.0,
-                        ModDest::EqBand4Freq => mt.eq_band_freq_st[3] += val * 24.0,
-                        ModDest::EqBand4Gain => mt.eq_band_gain_db[3] += val * 18.0,
+                    let id = slot.dest;
+                    match id {
+                        4 => mt.pitch_st += val * 12.0,
+                        100..=159 => {
+                            let oi = ((id - 100) / 20) as usize;
+                            let o = &mut osc_p[oi];
+                            match (id - 100) % 20 {
+                                5 => mt.osc_pitch_st[oi] += val,
+                                6 => mt.osc_wt[oi] += val,
+                                8 => { o.detune += val; any_param_mod = true; }
+                                9 => { o.blend += val; any_param_mod = true; }
+                                10 => { o.spread += val; any_param_mod = true; }
+                                14 => mt.osc_w1[oi] += val,
+                                16 => mt.osc_w2[oi] += val,
+                                17 => { o.pan += val; any_param_mod = true; }
+                                18 => mt.osc_level[oi] += val,
+                                _ => {}
+                            }
+                        }
+                        163 => { sub_p.level += val; any_param_mod = true; }
+                        164 => { sub_p.pan += val; any_param_mod = true; }
+                        172 => { noise_p.level += val; any_param_mod = true; }
+                        173 => { noise_p.pitch += val; any_param_mod = true; }
+                        182 => mt.f1_cutoff_oct += val * 5.0,
+                        183 => mt.f1_res += val * 0.7,
+                        192 => mt.f2_cutoff_oct += val * 5.0,
+                        193 => mt.f2_res += val * 0.7,
+                        184..=186 | 194..=196 => {
+                            let f = if id < 190 { &mut f1_p } else { &mut f2_p };
+                            match id % 10 {
+                                4 => f.drive += val,
+                                5 => f.fat += val,
+                                _ => f.mix += val,
+                            }
+                            any_param_mod = true;
+                        }
+                        230..=269 => {
+                            if id % 10 == 3 {
+                                mt.lfo_rate_oct[((id - 230) / 10) as usize] += val * 3.0;
+                            }
+                        }
+                        270..=287 => mt.fx[(id - 270) as usize] += val,
+                        402 => mt.eq_shift_st += val * 12.0,
+                        500..=709 => {
+                            let bi = ((id - 500) / 30) as usize;
+                            match (id - 500) % 30 {
+                                2 => mt.eq_band_freq_st[bi] += val * 24.0,
+                                3 => mt.eq_band_gain_db[bi] += val * 18.0,
+                                8 => mt.eq_band_dyn_db[bi] += val * 18.0,
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                v.lfo_rate_oct = mt.lfo_rate_oct;
+                if any_param_mod {
+                    for o in &mut osc_p {
+                        o.detune = o.detune.clamp(0.0, 1.0);
+                        o.blend = o.blend.clamp(0.0, 1.0);
+                        o.spread = o.spread.clamp(0.0, 1.0);
+                        o.pan = o.pan.clamp(-1.0, 1.0);
+                    }
+                    sub_p.level = sub_p.level.clamp(0.0, 1.25);
+                    sub_p.pan = sub_p.pan.clamp(-1.0, 1.0);
+                    noise_p.level = noise_p.level.clamp(0.0, 1.0);
+                    noise_p.pitch = noise_p.pitch.clamp(0.0, 1.0);
+                    for f in [&mut f1_p, &mut f2_p] {
+                        f.drive = f.drive.clamp(0.0, 1.0);
+                        f.fat = f.fat.clamp(0.0, 1.0);
+                        f.mix = f.mix.clamp(0.0, 1.0);
                     }
                 }
 
                 // Accumulate voice -> global FX & EQ modulations
-                fx_drive_mod += mt.dist_drive;
+                for (acc, m) in fx_mod.iter_mut().zip(mt.fx.iter()) {
+                    *acc += *m;
+                }
                 eq_shift_mod += mt.eq_shift_st;
                 for bi in 0..NUM_EQ_BANDS {
                     eq_band_freq_st[bi] += mt.eq_band_freq_st[bi];
@@ -597,13 +660,13 @@ impl BassSynthEngine {
 
                 // Render OSC B first so OSC A FM-from-B gets fresh audio-rate signal!
                 let (ob_l, ob_r) = v.oscs[1].process_sample(
-                    &self.osc_params[1],
+                    &osc_p[1],
                     base_freq,
-                    0.0,
-                    mt.osc_b_wt,
-                    mt.osc_b_w1,
-                    0.0,
-                    0.0,
+                    mt.osc_pitch_st[1],
+                    mt.osc_wt[1],
+                    mt.osc_w1[1],
+                    mt.osc_w2[1],
+                    mt.osc_level[1],
                     prev_a,
                     &self.wt_lib,
                     &self.sample_lib,
@@ -612,13 +675,13 @@ impl BassSynthEngine {
                 );
                 let cur_b = v.oscs[1].last_mono;
                 let (oa_l, oa_r) = v.oscs[0].process_sample(
-                    &self.osc_params[0],
+                    &osc_p[0],
                     base_freq,
-                    0.0,
-                    mt.osc_a_wt,
-                    mt.osc_a_w1,
-                    mt.osc_a_w2,
-                    0.0,
+                    mt.osc_pitch_st[0],
+                    mt.osc_wt[0],
+                    mt.osc_w1[0],
+                    mt.osc_w2[0],
+                    mt.osc_level[0],
                     cur_b,
                     &self.wt_lib,
                     &self.sample_lib,
@@ -626,21 +689,21 @@ impl BassSynthEngine {
                     &mut self.rng,
                 );
                 let (oc_l, oc_r) = v.oscs[2].process_sample(
-                    &self.osc_params[2],
+                    &osc_p[2],
                     base_freq,
-                    0.0,
-                    mt.osc_c_wt,
-                    0.0,
-                    0.0,
-                    0.0,
+                    mt.osc_pitch_st[2],
+                    mt.osc_wt[2],
+                    mt.osc_w1[2],
+                    mt.osc_w2[2],
+                    mt.osc_level[2],
                     prev_b,
                     &self.wt_lib,
                     &self.sample_lib,
                     sr,
                     &mut self.rng,
                 );
-                let (sub_l, sub_r) = v.sub.process_sample(&self.sub_params, base_freq, 0.0, sr);
-                let (noi_l, noi_r) = v.noise.process_sample(&self.noise_params, sr, &mut self.rng);
+                let (sub_l, sub_r) = v.sub.process_sample(&sub_p, base_freq, 0.0, sr);
+                let (noi_l, noi_r) = v.noise.process_sample(&noise_p, sr, &mut self.rng);
 
                 // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (Serum 2 routing!)
                 let mut f1_l = 0.0_f32;
@@ -699,7 +762,7 @@ impl BassSynthEngine {
                 let (pf1_l, pf1_r) = v.filter1.process_sample(
                     f1_l,
                     f1_r,
-                    &self.filter1_params,
+                    &f1_p,
                     mt.f1_cutoff_oct,
                     mt.f1_res,
                     v.current_midi,
@@ -709,7 +772,7 @@ impl BassSynthEngine {
                     let (pf2_l, pf2_r) = v.filter2.process_sample(
                         pf1_l + f2_l,
                         pf1_r + f2_r,
-                        &self.filter2_params,
+                        &f2_p,
                         mt.f2_cutoff_oct,
                         mt.f2_res,
                         v.current_midi,
@@ -720,7 +783,7 @@ impl BassSynthEngine {
                     let (pf2_l, pf2_r) = v.filter2.process_sample(
                         f2_l,
                         f2_r,
-                        &self.filter2_params,
+                        &f2_p,
                         mt.f2_cutoff_oct,
                         mt.f2_res,
                         v.current_midi,
@@ -737,7 +800,17 @@ impl BassSynthEngine {
             }
 
             // Serum 2 Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
-            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &self.fx_params, fx_drive_mod);
+            let mut fx_p = self.fx_params;
+            fx_p.dist_mix = (fx_p.dist_mix + fx_mod[3]).clamp(0.0, 1.0);
+            fx_p.hyper_mix = (fx_p.hyper_mix + fx_mod[6]).clamp(0.0, 1.0);
+            fx_p.hyper_detune = (fx_p.hyper_detune + fx_mod[7]).clamp(0.0, 1.0);
+            fx_p.dim_size = (fx_p.dim_size + fx_mod[8]).clamp(0.0, 1.0);
+            fx_p.dim_mix = (fx_p.dim_mix + fx_mod[9]).clamp(0.0, 1.0);
+            fx_p.ott_depth = (fx_p.ott_depth + fx_mod[11]).clamp(0.0, 1.0);
+            fx_p.ott_time = (fx_p.ott_time + fx_mod[12]).clamp(0.0, 1.0);
+            fx_p.delay_feedback = (fx_p.delay_feedback + fx_mod[15]).clamp(0.0, 0.85);
+            fx_p.delay_mix = (fx_p.delay_mix + fx_mod[16]).clamp(0.0, 1.0);
+            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, fx_mod[2]);
 
             // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
             // can dynamically sculpt & sidechain-duck the complete bass signal!
@@ -949,15 +1022,19 @@ impl BassSynthEngine {
             286 => self.fx_params.delay_mix = v.clamp(0.0, 1.0),
             287 => self.fx_params.mono_below_hz = v.clamp(20.0, 300.0),
 
-            // Mod Matrix 0..11
-            300..=347 => {
-                let idx = ((id - 300) / 4) as usize;
+            // Mod Matrix: 8 params per slot
+            800..=1055 => {
+                let idx = ((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize;
                 let s = &mut self.mod_slots[idx];
-                match (id - 300) % 4 {
+                match (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE {
                     0 => s.source = ModSource::from_u8(v as u8),
-                    1 => s.dest = ModDest::from_u8(v as u8),
+                    1 => {
+                        let d = v.max(0.0).round() as u32;
+                        s.dest = if is_mod_dest(d) { d } else { 0 };
+                    }
                     2 => s.amount = v.clamp(-1.0, 1.0),
                     3 => s.bipolar = v >= 0.5,
+                    4 => s.bypass = v >= 0.5,
                     _ => {}
                 }
             }
@@ -1051,7 +1128,7 @@ impl BassSynthEngine {
             }
             _ => {}
         }
-        if id >= 400 {
+        if (400..800).contains(&id) {
             self.eq.refresh_eq_curves();
         }
     }
@@ -1164,14 +1241,14 @@ impl BassSynthEngine {
             285 => self.fx_params.delay_feedback,
             286 => self.fx_params.delay_mix,
             287 => self.fx_params.mono_below_hz,
-            300..=347 => {
-                let s = &self.mod_slots[((id - 300) / 4) as usize];
-                match (id - 300) % 4 {
+            800..=1055 => {
+                let s = &self.mod_slots[((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize];
+                match (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE {
                     0 => s.source as u8 as f32,
-                    1 => s.dest as u8 as f32,
+                    1 => s.dest as f32,
                     2 => s.amount,
                     3 if s.bipolar => 1.0,
-                    3 => 0.0,
+                    4 if s.bypass => 1.0,
                     _ => 0.0,
                 }
             }
@@ -1655,5 +1732,105 @@ mod tests {
         assert!(eng.eq.params.ms_mode, "reset_bands wiped ms_mode");
         assert!((eng.eq.params.soft_saturation - 0.55).abs() < 1e-4, "reset_bands wiped soft_saturation");
         assert!((eng.eq.params.hp_freq_hz - 85.0).abs() < 1e-4, "reset_bands wiped hp_freq_hz");
+    }
+
+    fn render_peak(eng: &mut BassSynthEngine, blocks: usize) -> f32 {
+        let mut l = vec![0.0_f32; 256];
+        let mut r = vec![0.0_f32; 256];
+        let mut peak = 0.0_f32;
+        for _ in 0..blocks {
+            eng.process_block(&mut l, &mut r);
+            for (&a, &b) in l.iter().zip(r.iter()) {
+                assert!(a.is_finite() && b.is_finite());
+                peak = peak.max(a.abs()).max(b.abs());
+            }
+        }
+        peak
+    }
+
+    #[test]
+    fn matrix_slot_params_roundtrip_and_reject_bad_dest() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        let base = 800 + 31 * 8;
+        eng.set_param(base, 9.0);
+        eng.set_param(base + 1, 138.0);
+        eng.set_param(base + 2, -0.4);
+        eng.set_param(base + 3, 1.0);
+        eng.set_param(base + 4, 1.0);
+        assert_eq!(eng.get_param(base), 9.0);
+        assert_eq!(eng.get_param(base + 1), 138.0);
+        assert_eq!(eng.get_param(base + 2), -0.4);
+        assert_eq!(eng.get_param(base + 3), 1.0);
+        assert_eq!(eng.get_param(base + 4), 1.0);
+        eng.set_param(base + 1, 101.0); // osc mode is not a continuous destination
+        assert_eq!(eng.get_param(base + 1), 0.0);
+    }
+
+    #[test]
+    fn macro_mapped_to_osc_level_changes_loudness() {
+        let run = |macro_val: f32, bypass: bool| {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            eng.apply_preset(0);
+            for id in patch::patch_param_ids().filter(|id| (800..=1055).contains(id)) {
+                eng.set_param(id, 0.0);
+            }
+            eng.set_param(160, 0.0);
+            eng.set_param(120, 0.0);
+            eng.set_param(140, 0.0);
+            eng.set_param(118, 0.0);
+            eng.set_param(800, 8.0);
+            eng.set_param(801, 118.0);
+            eng.set_param(802, 1.0);
+            eng.set_param(804, if bypass { 1.0 } else { 0.0 });
+            eng.set_param(10, macro_val);
+            eng.note_on(33, 0.9);
+            render_peak(&mut eng, 40)
+        };
+        assert!(run(0.0, false) < 0.01);
+        assert!(run(1.0, false) > 0.05);
+        assert!(run(1.0, true) < 0.01);
+    }
+
+    #[test]
+    fn every_mod_dest_renders_finite() {
+        let dests: Vec<u32> = (0..800).filter(|&id| modulation::is_mod_dest(id)).collect();
+        assert!(dests.len() > 60);
+        for chunk in dests.chunks(NUM_MOD_SLOTS) {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            for (i, &d) in chunk.iter().enumerate() {
+                let base = 800 + i as u32 * 8;
+                eng.set_param(base, 4.0 + (i % 4) as f32);
+                eng.set_param(base + 1, d as f32);
+                eng.set_param(base + 2, if i % 2 == 0 { 1.0 } else { -1.0 });
+                eng.set_param(base + 3, 1.0);
+                assert_eq!(eng.get_param(base + 1), d as f32);
+            }
+            eng.note_on(33, 1.0);
+            assert!(render_peak(&mut eng, 30) <= 1.05);
+        }
+    }
+
+    #[test]
+    fn patch_export_import_roundtrip() {
+        let mut a = BassSynthEngine::new(48_000.0);
+        a.apply_preset(15);
+        a.set_param(10, 0.37);
+        let text = a.export_patch();
+        let mut b = BassSynthEngine::new(48_000.0);
+        assert!(!b.import_patch("not a patch"));
+        assert!(b.import_patch(&text));
+        for id in patch::patch_param_ids() {
+            assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
+        }
+        assert_eq!(text, b.export_patch());
+    }
+
+    #[test]
+    fn factory_presets_have_unique_names() {
+        let mut names: Vec<&str> = (0..NUM_PRESETS).map(presets::preset_name).collect();
+        assert_eq!(names.len(), 24);
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), NUM_PRESETS);
     }
 }

@@ -3,7 +3,7 @@
 // inline Blob AudioWorkletProcessor, automatic ScriptProcessorNode fallback, A-H slots,
 // Undo/Redo, Parameter Lock, JSON Patch Export/Import, and External Audio PCM Analysis.
 
-import { PARAM_META } from './params.js';
+import { PARAM_META, PRESET_NAMES, LEGACY_MOD_DEST_PARAM } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
@@ -13,6 +13,26 @@ const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
 const _AE_WT_PREVIEW_LEN = 64;
 const _AE_MAX_UNDO = 50;
+const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
+
+// Version 1 files kept 12 matrix slots at ids 300..347 with enum destinations.
+function _aeMigrateV1Params(params) {
+  const out = {};
+  const keys = Object.keys(params || {});
+  for (let i = 0; i < keys.length; i++) {
+    const id = Number(keys[i]);
+    let val = Number(params[keys[i]]);
+    if (id >= 300 && id <= 347) {
+      const slot = (id - 300) >> 2;
+      const k = (id - 300) & 3;
+      if (k === 1) val = LEGACY_MOD_DEST_PARAM[val | 0] || 0;
+      out[800 + slot * 8 + k] = val;
+    } else {
+      out[id] = val;
+    }
+  }
+  return out;
+}
 
 function _aeDecodeBase64ToBytes(b64Input) {
   const clean = b64Input.includes(',') ? b64Input.split(',').pop() : b64Input;
@@ -32,6 +52,7 @@ export class BassSynthAudioEngine {
     this._mode = 'idle'; // 'idle' | 'worklet' | 'script'
     this._sampleRate = 44100;
     this._presetIndex = 0;
+    this._userPresetName = null;
     this._wasmByteLength = 0;
     this._wasmBytes = null;
 
@@ -576,7 +597,9 @@ export class BassSynthAudioEngine {
   }
 
   loadPreset(index) {
-    const idx = ((Number(index) | 0) % 8 + 8) % 8;
+    const count = PRESET_NAMES.length;
+    const idx = ((Number(index) | 0) % count + count) % count;
+    this._userPresetName = null;
     this.pushUndo();
     const lockedValues = {};
     this._locks.forEach((id) => {
@@ -788,14 +811,132 @@ export class BassSynthAudioEngine {
     return true;
   }
 
+  getPatchText() {
+    const ex = this._shadowExports;
+    if (ex && this._shadowPtr && typeof ex.engine_export_patch === 'function') {
+      const len = ex.engine_export_patch(this._shadowPtr);
+      const ptr = ex.engine_text_ptr(this._shadowPtr);
+      const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
+      return new TextDecoder().decode(bytes.slice());
+    }
+    const lines = ['BSP1'];
+    const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
+    for (let i = 0; i < ids.length; i++) {
+      if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422) continue;
+      lines.push(`${ids[i]}=${this._params[ids[i]]}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  loadPatchText(text) {
+    if (typeof text !== 'string' || !text.startsWith('BSP1')) {
+      throw new Error('Not a Bass Synth patch');
+    }
+    this.pushUndo();
+    const locked = {};
+    this._locks.forEach((id) => {
+      locked[id] = this.getParam(id);
+    });
+    const ex = this._shadowExports;
+    let done = false;
+    if (ex && this._shadowPtr && typeof ex.engine_import_patch === 'function') {
+      const bytes = new TextEncoder().encode(text);
+      if (bytes.length <= ex.engine_text_max()) {
+        const ptr = ex.engine_text_ptr(this._shadowPtr);
+        new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+        done = ex.engine_import_patch(this._shadowPtr, bytes.length) === 1;
+        if (done) {
+          this._syncParamsFromShadow();
+          this._locks.forEach((id) => {
+            ex.engine_set_param(this._shadowPtr, id, locked[id]);
+            this._params[id] = locked[id];
+          });
+          this._refreshShadowTelemetry();
+          if (this._workletNode && this._mode === 'worklet') {
+            this._workletNode.port.postMessage({ type: 'allNotesOff' });
+            this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+          }
+        }
+      }
+    }
+    if (!done) {
+      const snap = {};
+      const lines = text.split('\n');
+      for (let i = 1; i < lines.length; i++) {
+        const eq = lines[i].indexOf('=');
+        if (eq < 1) continue;
+        const id = Number(lines[i].slice(0, eq));
+        const val = Number(lines[i].slice(eq + 1));
+        if (Number.isFinite(id) && Number.isFinite(val)) snap[id] = val;
+      }
+      this.applySnapshot(snap);
+    }
+    this._emit('refresh');
+  }
+
+  listUserPresets() {
+    try {
+      const raw = globalThis.localStorage ? globalThis.localStorage.getItem(_AE_USER_PRESET_KEY) : null;
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list.filter((p) => p && typeof p.name === 'string' && typeof p.patch === 'string') : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  _storeUserPresets(list) {
+    try {
+      globalThis.localStorage.setItem(_AE_USER_PRESET_KEY, JSON.stringify(list));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  saveUserPreset(name) {
+    const clean = String(name || '').trim().slice(0, 48);
+    if (!clean) return false;
+    const list = this.listUserPresets().filter((p) => p.name !== clean);
+    list.push({ name: clean, patch: this.getPatchText() });
+    list.sort((a, b) => a.name.localeCompare(b.name));
+    if (!this._storeUserPresets(list)) return false;
+    this._userPresetName = clean;
+    this._emit('preset', this._presetIndex);
+    return true;
+  }
+
+  loadUserPreset(name) {
+    const hit = this.listUserPresets().find((p) => p.name === name);
+    if (!hit) return false;
+    this.loadPatchText(hit.patch);
+    this._userPresetName = hit.name;
+    this._emit('preset', this._presetIndex);
+    this._emit('status', this.getStatus());
+    return true;
+  }
+
+  deleteUserPreset(name) {
+    const list = this.listUserPresets();
+    const next = list.filter((p) => p.name !== name);
+    if (next.length === list.length || !this._storeUserPresets(next)) return false;
+    if (this._userPresetName === name) this._userPresetName = null;
+    this._emit('preset', this._presetIndex);
+    return true;
+  }
+
+  getUserPresetName() {
+    return this._userPresetName;
+  }
+
   exportJson() {
     return JSON.stringify(
       {
         format: 'bass-synth-patch',
-        version: 1,
+        version: 2,
+        name: this._userPresetName || PRESET_NAMES[this._presetIndex] || 'Patch',
         presetIndex: this._presetIndex,
         locks: Array.from(this._locks),
-        params: this.getAllParams(),
+        patch: this.getPatchText(),
       },
       null,
       2
@@ -803,18 +944,29 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
+    if (typeof str === 'string' && str.startsWith('BSP1')) {
+      this.loadPatchText(str);
+      this._emit('preset', this._presetIndex);
+      return;
+    }
     const parsed = typeof str === 'string' ? JSON.parse(str) : str;
-    if (!parsed || typeof parsed !== 'object' || !parsed.params) {
+    if (!parsed || typeof parsed !== 'object' || (!parsed.params && !parsed.patch)) {
       throw new Error('Invalid Bass Synth patch JSON');
     }
-    this.pushUndo();
     if (Array.isArray(parsed.locks)) {
       this._locks = new Set(parsed.locks.map((x) => Number(x)));
     }
     if (Number.isFinite(parsed.presetIndex)) {
-      this._presetIndex = ((parsed.presetIndex | 0) % 8 + 8) % 8;
+      const count = PRESET_NAMES.length;
+      this._presetIndex = ((parsed.presetIndex | 0) % count + count) % count;
     }
-    this.applySnapshot(parsed.params);
+    if (typeof parsed.patch === 'string') {
+      this.loadPatchText(parsed.patch);
+    } else {
+      this.pushUndo();
+      this.applySnapshot(_aeMigrateV1Params(parsed.params));
+    }
+    this._userPresetName = null;
     this._emit('preset', this._presetIndex);
     this._emit('status', this.getStatus());
   }

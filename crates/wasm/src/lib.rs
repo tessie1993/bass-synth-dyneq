@@ -13,6 +13,7 @@ const TELEMETRY_LEN: usize = 812;
 const BAND_CURVE_LEN: usize = 128;
 const WT_PREVIEW_LEN: usize = 64;
 const EXT_PCM_MAX: usize = 65536;
+const TEXT_BUF_LEN: usize = 16384;
 
 pub struct WasmHost {
     engine: BassSynthEngine,
@@ -22,6 +23,7 @@ pub struct WasmHost {
     band_curve: Vec<f32>,
     wt_preview: Vec<f32>,
     ext_pcm: Vec<f32>,
+    text: Vec<u8>,
 }
 
 #[no_mangle]
@@ -37,6 +39,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         band_curve: vec![0.0; BAND_CURVE_LEN],
         wt_preview: vec![0.0; WT_PREVIEW_LEN],
         ext_pcm: vec![0.0; EXT_PCM_MAX],
+        text: vec![0; TEXT_BUF_LEN],
     });
     Box::into_raw(host)
 }
@@ -182,4 +185,59 @@ pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
     }
     host.engine.eq.refresh_eq_curves();
     host.engine.write_telemetry(&mut host.telemetry);
+}
+
+fn write_text(host: &mut WasmHost, text: &str) -> usize {
+    let n = text.len().min(TEXT_BUF_LEN);
+    host.text[..n].copy_from_slice(&text.as_bytes()[..n]);
+    n
+}
+
+/// Shared UTF-8 scratch buffer for preset names and patch text.
+#[no_mangle]
+pub unsafe extern "C" fn engine_text_ptr(ptr: *mut WasmHost) -> *mut u8 {
+    (*ptr).text.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn engine_text_max() -> usize {
+    TEXT_BUF_LEN
+}
+
+#[no_mangle]
+pub extern "C" fn engine_preset_count() -> usize {
+    bass_synth_dsp::presets::NUM_PRESETS
+}
+
+/// Writes "name\ncategory" into the text buffer and returns its byte length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
+    let p = bass_synth_dsp::presets::load_preset(index as usize);
+    let mut text = String::from(p.name);
+    text.push('\n');
+    text.push_str(p.category);
+    write_text(&mut *ptr, &text)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_export_patch(ptr: *mut WasmHost) -> usize {
+    let host = &mut *ptr;
+    let text = host.engine.export_patch();
+    write_text(host, &text)
+}
+
+/// Reads `len` bytes of patch text from the text buffer. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn engine_import_patch(ptr: *mut WasmHost, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(TEXT_BUF_LEN);
+    let ok = match core::str::from_utf8(&host.text[..n]) {
+        Ok(text) => {
+            let text = text.to_owned();
+            host.engine.import_patch(&text)
+        }
+        Err(_) => false,
+    };
+    host.engine.write_telemetry(&mut host.telemetry);
+    ok as u32
 }
