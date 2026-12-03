@@ -1006,32 +1006,15 @@ pub unsafe extern "C" fn session_record(ptr: *mut WasmHost, on: u32, count_in_ba
 /// field 0 count-in bars 0..4, 1 quantise 0..6.
 #[no_mangle]
 pub unsafe extern "C" fn session_record_set(ptr: *mut WasmHost, field: u32, val: f32) -> u32 {
-    let r = &mut (*ptr).engine.session.rec;
-    if !val.is_finite() {
-        return 0;
-    }
-    match field {
-        0 => r.count_in_bars = val.clamp(0.0, 4.0) as u8,
-        1 => r.quant = val.clamp(0.0, 6.0) as u8,
-        _ => return 0,
-    }
-    1
+    (*ptr).engine.session.record_field_set(field, val) as u32
 }
 
-/// field 0 count-in bars, 1 quantise, 2 state (0 off, 1 count-in, 2 recording), 3 count-in beats
-/// left, 4 take start tick, 5 recorded notes not yet written.
+/// Recording fields (see the contract): 0 count-in, 1 quantise, 2 state, 3 count-in beats left,
+/// 4 take start, 5 take notes, 6 overdub, 7 punch in, 8 punch out, 9 pass, 10 step on, 11 step
+/// position, 12 step length, 13 step clip, 14 capture notes, 15 take revision.
 #[no_mangle]
 pub unsafe extern "C" fn session_record_get(ptr: *mut WasmHost, field: u32) -> f32 {
-    let r = &(*ptr).engine.session.rec;
-    match field {
-        0 => r.count_in_bars as f32,
-        1 => r.quant as f32,
-        2 => r.state as f32,
-        3 => r.count_in_beats_left(),
-        4 => r.start_tick as f32,
-        5 => r.notes.len() as f32,
-        _ => 0.0,
-    }
+    (*ptr).engine.session.record_field(field)
 }
 
 /// Recorded notes of `track` not yet written, 5 floats each in the ext buffer; returns the count.
@@ -2665,4 +2648,340 @@ pub unsafe extern "C" fn engine_edit_target(ptr: *mut WasmHost, track: u32) -> u
 pub unsafe extern "C" fn engine_edit_target_get(ptr: *mut WasmHost) -> u32 {
     let _ = tgt(ptr);
     (*ptr).edit_target as u32
+}
+
+// ---- MIDI effect step data ----
+
+/// Step lanes of a device kind (0 for devices without steps).
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_lane_count(_ptr: *mut WasmHost, kind: u32) -> u32 {
+    bass_synth_dsp::session::midifx::lanes(kind.min(255) as u8).len() as u32
+}
+
+/// which 0 min, 1 max, 2 default, 3 integer (1/0); NaN for a bad kind or lane.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_lane_info(_ptr: *mut WasmHost, kind: u32, lane: u32, which: u32) -> f32 {
+    let Some(d) = bass_synth_dsp::session::midifx::lanes(kind.min(255) as u8).get(lane as usize) else { return f32::NAN };
+    match which {
+        0 => d.min,
+        1 => d.max,
+        2 => d.def,
+        _ => d.int as u8 as f32,
+    }
+}
+
+/// Default value of one step of a lane (some lanes have patterned defaults).
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_lane_default(_ptr: *mut WasmHost, kind: u32, lane: u32, step: u32) -> f32 {
+    bass_synth_dsp::session::midifx::lane_default(kind.min(255) as u8, lane as usize, step as usize)
+}
+
+/// One step value, NaN when there is no such device, lane or step.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_step_get(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32, step: u32) -> f32 {
+    (*ptr).engine.session.midifx_step_get(track as usize, slot as usize, lane as usize, step as usize).unwrap_or(f32::NAN)
+}
+
+/// Sets one step (clamped to the lane range); strokes on one lane merge into one undo step.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_step_set(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32, step: u32, v: f32) -> u32 {
+    (*ptr).engine.session.midifx_step_set(track as usize, slot as usize, lane as usize, step as usize, v) as u32
+}
+
+/// Writes the 64 steps of a lane into the ext PCM buffer; returns the count (0 when none).
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_steps_read(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.midifx_steps_read(track as usize, slot as usize, lane as usize, &mut host.ext_pcm) as u32
+}
+
+/// Sets the first `count` steps of a lane from the ext PCM buffer as one undo step; returns the count written.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_steps_write(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32, count: u32) -> u32 {
+    let host = &mut *ptr;
+    let n = (count as usize).min(64).min(host.ext_pcm.len());
+    host.engine.session.midifx_steps_write(track as usize, slot as usize, lane as usize, &host.ext_pcm[..n]) as u32
+}
+
+/// Step a lane played last (-1 while idle), for the playhead in the step editor.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_step_pos(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32) -> i32 {
+    (*ptr).engine.session.midifx_step_pos(track as usize, slot as usize, lane as usize)
+// ---- E3: arrangement automation ----
+
+use bass_synth_dsp::session::automation::{Point as AutoPoint, Target as AutoTarget};
+
+fn auto_target(track: u32, dev: u32, slot: u32, param: u32) -> AutoTarget {
+    AutoTarget::new(track, dev.min(255) as u8, slot, param)
+}
+
+/// Devices of a track with automatable parameters: 4-float records (dev, slot, sub-kind, lanes).
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_devices(ptr: *mut WasmHost, track: u32) -> u32 {
+    let host = &mut *ptr;
+    let d = host.engine.session.auto_devices(track);
+    let mut n = 0;
+    for (k, e) in d.iter().enumerate() {
+        let Some(o) = host.ext_pcm.get_mut(k * 4..k * 4 + 4) else { break };
+        o.copy_from_slice(&[e.0 as f32, e.1 as f32, e.2 as f32, e.3 as f32]);
+        n += 1;
+    }
+    n
+}
+
+/// Parameters of a device: 8-float records (param, min, max, default, kind, lane id, overridden, current norm).
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_params(ptr: *mut WasmHost, track: u32, dev: u32, slot: u32) -> u32 {
+    let host = &mut *ptr;
+    let ps = host.engine.session.auto_params(track, dev.min(255) as u8, slot);
+    let mut n = 0;
+    for (k, (s, lane, ov, cur)) in ps.iter().enumerate() {
+        let Some(o) = host.ext_pcm.get_mut(k * 8..k * 8 + 8) else { break };
+        o.copy_from_slice(&[s.param as f32, s.min, s.max, s.def, s.kind as f32, *lane as f32, *ov as u8 as f32, *cur]);
+        n += 1;
+    }
+    n
+}
+
+/// Name of a parameter into the text buffer ("" when the engine has none).
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_param_name(ptr: *mut WasmHost, track: u32, dev: u32, slot: u32, param: u32) -> usize {
+    let host = &mut *ptr;
+    let name = host.engine.session.auto_spec(auto_target(track, dev, slot, param)).map_or("", |s| s.name);
+    write_text(host, name)
+}
+
+/// Lanes of a track (-1 = all): 10-float records (lane, track, dev, slot, param, points, overridden, kind, current norm, min).
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_lanes(ptr: *mut WasmHost, track: i32) -> u32 {
+    let host = &mut *ptr;
+    let WasmHost { engine, ext_pcm, .. } = host;
+    let mut n = 0usize;
+    for l in engine.session.auto.lanes.iter().filter(|l| track < 0 || l.target.track == track as u32) {
+        let Some(o) = ext_pcm.get_mut(n * 10..n * 10 + 10) else { break };
+        let t = l.target;
+        o.copy_from_slice(&[l.id as f32, t.track as f32, t.dev as f32, t.slot as f32, t.param as f32, l.points.len() as f32, l.overridden as u8 as f32, l.kind as f32, l.last, l.min]);
+        n += 1;
+    }
+    n as u32
+}
+
+/// One field of a lane: 0 overridden, 1 points, 2 track, 3 dev, 4 slot, 5 param, 6 kind, 7 min, 8 max, 9 current norm, 10 being recorded.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_lane_state(ptr: *mut WasmHost, lane: u32, field: u32) -> f32 {
+    let Some(l) = (&(*ptr).engine.session.auto).lane(lane) else { return f32::NAN };
+    match field {
+        0 => l.overridden as u8 as f32,
+        1 => l.points.len() as f32,
+        2 => l.target.track as f32,
+        3 => l.target.dev as f32,
+        4 => l.target.slot as f32,
+        5 => l.target.param as f32,
+        6 => l.kind as f32,
+        7 => l.min,
+        8 => l.max,
+        9 => l.last,
+        10 => (l.touch > 0) as u8 as f32,
+        _ => f32::NAN,
+    }
+}
+
+/// Envelope value (normalised) of a lane at `beat`; NaN when it has no points.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_value(ptr: *mut WasmHost, lane: u32, beat: f64) -> f32 {
+    (&(*ptr).engine.session.auto).lane(lane).and_then(|l| l.value_at(beat)).unwrap_or(f32::NAN)
+}
+
+/// Lane of a target (create 1 = make it); returns the lane id or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_lane(ptr: *mut WasmHost, track: u32, dev: u32, slot: u32, param: u32, create: u32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    let t = auto_target(track, dev, slot, param);
+    if let Some(id) = s.auto_lane(t, false) {
+        return id as i32;
+    }
+    if create == 0 {
+        return -1;
+    }
+    s.checkpoint(0, 0);
+    s.auto_lane(t, true).map_or(-1, |id| id as i32)
+}
+
+/// Range and value kind of a lane (SYNTH and AUDIO FX targets).
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_lane_range(ptr: *mut WasmHost, lane: u32, min: f32, max: f32, kind: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(43, lane);
+    s.auto_lane_range(lane, min, max, kind.min(255) as u8) as u32
+}
+
+/// CLEAR ENVELOPE: removes a lane.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_lane_remove(ptr: *mut WasmHost, lane: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    if s.auto.lane(lane).is_none() {
+        return 0;
+    }
+    s.checkpoint(0, 0);
+    s.auto_lane_remove(lane) as u32
+}
+
+/// Breakpoints of a lane: 3-float records (beat, value, curve) in ext.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_points(ptr: *mut WasmHost, lane: u32) -> u32 {
+    let host = &mut *ptr;
+    let WasmHost { engine, ext_pcm, .. } = host;
+    let Some(l) = engine.session.auto.lane(lane) else { return 0 };
+    let mut n = 0usize;
+    for p in &l.points {
+        let Some(o) = ext_pcm.get_mut(n * 3..n * 3 + 3) else { break };
+        o.copy_from_slice(&[p.beat as f32, p.value, p.curve]);
+        n += 1;
+    }
+    n as u32
+}
+
+/// Replaces a lane's breakpoints from `count` 3-float records in ext; drags merge into one undo step.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_points_set(ptr: *mut WasmHost, lane: u32, count: u32) -> u32 {
+    let host = &mut *ptr;
+    let n = (count as usize * 3).min(USER_PCM_MAX) / 3 * 3;
+    let pts: Vec<AutoPoint> = host.ext_pcm[..n].chunks_exact(3).map(|r| AutoPoint { beat: r[0] as f64, value: r[1], curve: r[2] }).collect();
+    host.engine.session.checkpoint(41, lane);
+    host.engine.session.auto_points_set(lane, &pts).map_or(0, |k| k as u32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_point_add(ptr: *mut WasmHost, lane: u32, beat: f64, value: f32, curve: f32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.auto_point_add(lane, beat, value, curve).map_or(-1, |i| i as i32)
+}
+
+/// Moves a breakpoint (drags merge into one undo step); returns its index or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_point_move(ptr: *mut WasmHost, lane: u32, index: u32, beat: f64, value: f32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(40, lane);
+    s.auto_point_move(lane, index as usize, beat, value).map_or(-1, |i| i as i32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_point_curve(ptr: *mut WasmHost, lane: u32, index: u32, curve: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(44, lane);
+    s.auto_point_curve(lane, index as usize, curve) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_point_remove(ptr: *mut WasmHost, lane: u32, index: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.auto_point_remove(lane, index as usize) as u32
+}
+
+/// Range operation on a lane (target >= 0) or every lane of track -(target+1); see the contract.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_edit(ptr: *mut WasmHost, target: i32, op: u32, b0: f64, b1: f64, a: f64, b: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    if op != 1 {
+        s.checkpoint(0, 0);
+    }
+    s.auto_edit(target as i64, op, b0, b1, a, b)
+}
+
+/// SHAPES over [b0, b1): shape 0 ramp up, 1 ramp down, 2 triangle, 3 sine, 4 square, 5 saw down.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_shape(ptr: *mut WasmHost, target: i32, b0: f64, b1: f64, shape: u32, cycles: u32, lo: f32, hi: f32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.auto_shape(target as i64, b0, b1, shape, cycles, lo, hi)
+}
+
+/// field 0 automation arm, 1 locked to clips.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_set(ptr: *mut WasmHost, field: u32, val: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    match field {
+        0 => s.auto.arm = val >= 0.5,
+        1 => {
+            s.checkpoint(42, 1);
+            s.auto.lock = val >= 0.5;
+        }
+        _ => return 0,
+    }
+    1
+}
+
+/// field 0 arm, 1 lock, 2 anything overridden, 3 lane count, 4 revision.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_get(ptr: *mut WasmHost, field: u32) -> f32 {
+    let a = &(*ptr).engine.session.auto;
+    match field {
+        0 => a.arm as u8 as f32,
+        1 => a.lock as u8 as f32,
+        2 => a.any_overridden() as u8 as f32,
+        3 => a.lanes.len() as f32,
+        4 => a.rev as f32,
+        _ => 0.0,
+    }
+}
+
+/// BACK TO ARRANGEMENT for a lane (-1 = all); returns lanes re-enabled.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_reenable(ptr: *mut WasmHost, lane: i32) -> u32 {
+    (*ptr).engine.session.auto_reenable(if lane < 0 { None } else { Some(lane as u32) }) as u32
+}
+
+/// The user moved a control: records it (automation arm + recording) or overrides its lane.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_touch(ptr: *mut WasmHost, track: u32, dev: u32, slot: u32, param: u32, value: f32) -> u32 {
+    (*ptr).engine.session.auto_touch(auto_target(track, dev, slot, param), Some(value).filter(|v| v.is_finite()));
+    1
+}
+
+/// Finger up on a control.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_release(ptr: *mut WasmHost, track: u32, dev: u32, slot: u32, param: u32) -> u32 {
+    (*ptr).engine.session.auto_release(auto_target(track, dev, slot, param));
+    1
+}
+
+// ---- E3: MIDI recording ----
+
+/// Placement of the take recording on `track`, or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_record_take(ptr: *mut WasmHost, track: u32) -> i32 {
+    (*ptr).engine.session.record_take(track as usize).map_or(-1, |p| p as i32)
+}
+
+/// Re-quantises a recorded clip from its played timing (quant 0 = played timing).
+#[no_mangle]
+pub unsafe extern "C" fn session_record_requantise(ptr: *mut WasmHost, clip: u32, quant: u32) -> u32 {
+    (*ptr).engine.session.record_requantise(clip, quant.min(255) as u8) as u32
+}
+
+/// CAPTURE the last phrase played into `track` (-1 = input target) at tick `at` (NaN = playhead).
+#[no_mangle]
+pub unsafe extern "C" fn session_capture(ptr: *mut WasmHost, track: i32, at: f64) -> i32 {
+    (*ptr).engine.session.capture(if track < 0 { None } else { Some(track as usize) }, at)
+}
+
+/// Note-off with release velocity for the input targets.
+#[no_mangle]
+pub unsafe extern "C" fn session_input_note_rel(ptr: *mut WasmHost, note: u32, rel: f32) -> u32 {
+    (*ptr).engine.session.input_note_rel((note & 0x7F) as u8, rel) as u32
+}
+
+/// Live controller for the input targets: lane 0 pitch bend -1..1, 1 mod wheel, 2 aftertouch.
+#[no_mangle]
+pub unsafe extern "C" fn session_input_ctl(ptr: *mut WasmHost, lane: u32, value: f32) -> u32 {
+    (*ptr).engine.session.input_ctl(lane.min(255) as u8, value) as u32
+}
+
+/// Raw MIDI message from an external device (`time_ms` only orders events; stamped on the next sample).
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_in(ptr: *mut WasmHost, status: u32, d1: u32, d2: u32, time_ms: f64) -> u32 {
+    let _ = time_ms;
+    (*ptr).engine.session.midi_in(status as u8, d1 as u8, d2 as u8) as u32
 }

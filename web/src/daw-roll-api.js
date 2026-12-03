@@ -447,6 +447,16 @@ export function makeRollApi(engine) {
     return s && s.track != null ? s.track : -1;
   }
 
+  // Effective key of a clip: { root, type, mask, follows, on } or null when the engine does not carry clip keys.
+  async function clipScale(clip) {
+    const g = async (f) => (await call('session_clip_scale_get', [clip, f])).value;
+    const root = await g(0);
+    if (!(root >= 0)) return null;
+    return { root, type: await g(1), mask: await g(2), follows: (await g(3)) >= 0.5, on: (await g(4)) >= 0.5 };
+  }
+  // The clip's own key (root -1 = follow the song). One undo step.
+  const setClipScale = (clip, root, type) => serial(async () => (await call('session_clip_scale_set', [clip, root, type])).value);
+
   const undo = () => serial(() => call('session_undo'));
   const redo = () => serial(() => call('session_redo'));
 
@@ -456,6 +466,6 @@ export function makeRollApi(engine) {
   return {
     call, settled, extended, clipInfo, setInfo, readNotes, commit, tool, duplicateLoop, readCtl, putCtl, takeNotes, recordState, heldNotes,
     trackColor, placements, transport, localTick, soundingPlacement, seek, audition, auditionOff, instrument, padNames, undo, redo,
-    recordGet, recordSet, takePlacement, placePlayhead, revision, clipOp, exportClip, createClip, requantise, trackKind, selectedTrack,
+    recordGet, recordSet, takePlacement, clipScale, setClipScale, placePlayhead, revision, clipOp, exportClip, createClip, requantise, trackKind, selectedTrack,
   };
 }

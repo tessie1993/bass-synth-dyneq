@@ -285,6 +285,54 @@ function dvcFxSpec(m, id) {
   return spec;
 }
 
+// Automation indicators on every synth page control ([data-param-id]) for the synth of `track`.
+const _dvcSynthBadges = new Map();
+let _dvcSynthTrack = 0;
+export function bindSynthPages(track, scope) {
+  _dvcSynthTrack = track == null ? 0 : track;
+  const scan = () => {
+    const host = scope || document;
+    host.querySelectorAll('[data-param-id]').forEach((el) => {
+      const id = Number(el.dataset.paramId);
+      if (!Number.isFinite(id) || el.closest('.dvc-root')) return;
+      const target = { track: _dvcSynthTrack, dev: 1, slot: 0, param: id };
+      const h = _dvcSynthBadges.get(el);
+      if (h && h.id === id) {
+        if (h.b && h.b.setTarget) h.b.setTarget(target);
+        return;
+      }
+      if (h && h.b && h.b.destroy) h.b.destroy();
+      _dvcSynthBadges.set(el, { id, b: dvcBadge(el, target) });
+    });
+    _dvcSynthBadges.forEach((h, el) => {
+      if (!el.isConnected) {
+        if (h.b && h.b.destroy) h.b.destroy();
+        _dvcSynthBadges.delete(el);
+      }
+    });
+  };
+  scan();
+  setTimeout(scan, 300);
+}
+
+// Steps the factory sound of the SYNTH on `track` (dir -1 / +1); resolves to the loaded sound's name or ''.
+const _dvcSoundIdx = new Map();
+export async function stepSynthPreset(ctx, track, dir) {
+  const api = devApi(ctx);
+  const list = api.synthPresets();
+  if (!list.length) return '';
+  const k = _dvcSoundIdx.has(track) ? _dvcSoundIdx.get(track) : -1;
+  const n = (((k < 0 && dir < 0 ? 0 : k) + (dir < 0 ? -1 : 1)) % list.length + list.length) % list.length;
+  if (!(await api.loadSynthPreset(track, list[n]))) return '';
+  _dvcSoundIdx.set(track, n);
+  if (ctx.refresh) ctx.refresh();
+  return list[n].name;
+}
+export const synthPresetName = (ctx, track) => {
+  const k = _dvcSoundIdx.get(track);
+  return k == null ? '' : (devApi(ctx).synthPresets()[k] || {}).name || '';
+};
+
 // `ctx`: the shared SONG context (engine, lib, getSelTrack, tracks, refresh, toast, openDetail ...). Optional hooks
 // used when present: ctx.openInstEditor(track, opts), ctx.openSynth(track).
 export function mountDeviceChain(host, ctx, { track } = {}) {
@@ -367,7 +415,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
   };
 
   function deviceMenu(title, items) {
-    icMenu(root.closest('.sheet-body') || document.body, title, items);
+    icMenu(document.body, title, items);
   }
 
   // ---------- MIDI effects ----------
@@ -668,10 +716,16 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
   async function openSynth() {
     const got = await api.setSynthTarget(cur);
     if (got !== cur && cur !== 0) toast('The synth pages cannot reach this track yet: they edit the main synth.');
-    if (ctx.openSynth) return ctx.openSynth(cur);
-    const app = typeof window !== 'undefined' ? window.__BASS_SYNTH_APP__ : null;
-    if (app && app.synthUi && app.synthUi.setSubTab) app.synthUi.setSubTab('osc');
-    if (got === cur) toast('The synth pages edit ' + (info ? info.name : 'this track') + '.');
+    const name = info ? info.name : 'this track';
+    let r = null;
+    if (ctx.openSynth) r = await ctx.openSynth(cur, { name, target: got });
+    else {
+      const app = typeof window !== 'undefined' ? window.__BASS_SYNTH_APP__ : null;
+      if (app && app.synthUi && app.synthUi.setSubTab) app.synthUi.setSubTab('osc');
+      if (got === cur) toast('The synth pages edit ' + name + '.');
+    }
+    bindSynthPages(got);
+    return r;
   }
 
   function instMenu(type) {
@@ -732,17 +786,22 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
           fmt: (x) => (meta.unit === 'Hz' ? (x >= 1000 ? (x / 1000).toFixed(2) + ' kHz' : Math.round(x) + ' Hz') : meta.unit === '%' || meta.max === 1 ? Math.round(x * 100) + ' %' : (+x).toFixed(2) + (meta.unit ? ' ' + meta.unit : '')),
           value: q[id],
           color,
-          onSet: (x) => {
-            api.setSynthParam(cur, id, x);
-            if (cur === 0) api.autoTouch(cur, 1, 0, id, x);
-          },
-          onEnd: () => {
-            if (cur === 0) api.autoRelease(cur, 1, 0, id);
-          },
+          onSet: (x) => api.setSynthParam(cur, id, x),
         });
         badge(d, 1, 0, id);
         c.body.appendChild(d);
       });
+      const row = dvcEl('div', 'dvc-row');
+      const nm = dvcEl('span', 'dvc-note', synthPresetName(ctx, cur) || 'SOUND');
+      const step = async (dir) => {
+        const got = await stepSynthPreset(ctx, cur, dir);
+        if (got) {
+          nm.textContent = got;
+          later();
+        }
+      };
+      row.append(dvcButton('dvc-btn', '‹', 'Previous sound', () => step(-1)), nm, dvcButton('dvc-btn', '›', 'Next sound', () => step(1)));
+      c.body.insertBefore(row, c.body.firstChild);
       c.body.appendChild(dvcButton('dvc-btn is-wide', 'EDIT SYNTH', 'Open the synth pages for this track', () => openSynth()));
     } else if (type === 'sampler') {
       c.body.appendChild(dvcEl('div', 'dvc-note', info.sampleName || 'No sample: EDIT or drop a sample here.'));
@@ -911,7 +970,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       const addM = dvcButton('dvc-add is-mfx', info.mfx.length ? '+' : '+ MIDI FX', 'Add a MIDI effect', () => openBrowser(ctx, { category: 'mfx', target: { type: 'chain', track: cur } }));
       chain.append(addM, arrow(), instCard());
       if (info.afx.length) chain.appendChild(arrow());
-      if (info.inst === 'synth' && api.synthTarget() !== cur) api.setSynthTarget(cur);
+      if (info.inst === 'synth' && api.synthTarget() !== cur) api.setSynthTarget(cur).then((got) => bindSynthPages(got));
     }
     info.afx.forEach((d, k) => {
       chain.appendChild(afxCard(d));
