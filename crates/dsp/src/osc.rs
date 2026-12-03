@@ -696,6 +696,9 @@ pub struct OscState {
     spec_fresh: bool,
     pub playhead: f32,
     pub last_mono: f32,
+    /// Sidechain: keep rendering at LEVEL 0 and store the output before LEVEL in `key`.
+    pub key_tap: bool,
+    pub key: (f32, f32),
 }
 
 impl OscState {
@@ -715,6 +718,8 @@ impl OscState {
             spec_fresh: true,
             playhead: -1.0,
             last_mono: 0.0,
+            key_tap: false,
+            key: (0.0, 0.0),
         }
     }
 
@@ -778,10 +783,11 @@ impl OscState {
     ) -> (f32, f32) {
         if !params.enabled {
             self.last_mono = 0.0;
+            self.key = (0.0, 0.0);
             return (0.0, 0.0);
         }
         let level = (params.level + level_mod).clamp(0.0, 1.5);
-        if level <= 1e-5 && params.route != OscRoute::None {
+        if level <= 1e-5 && params.route != OscRoute::None && !self.key_tap {
             self.last_mono = 0.0;
             return (0.0, 0.0);
         }
@@ -844,6 +850,9 @@ impl OscState {
         let pan_l = pan_angle.cos() * std::f32::consts::SQRT_2;
         let pan_r = pan_angle.sin() * std::f32::consts::SQRT_2;
 
+        if self.key_tap {
+            self.key = (out_l * pan_l, out_r * pan_r);
+        }
         out_l *= level * pan_l;
         out_r *= level * pan_r;
         self.last_mono = 0.5 * (out_l + out_r);
@@ -1468,6 +1477,8 @@ impl Default for SubParams {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SubState {
     phase: f32,
+    pub key_tap: bool,
+    pub key: (f32, f32),
 }
 
 impl SubState {
@@ -1483,7 +1494,8 @@ impl SubState {
         pitch_mod_st: f32,
         sample_rate: f32,
     ) -> (f32, f32) {
-        if !params.enabled || params.level <= 1e-5 {
+        if !params.enabled || (params.level <= 1e-5 && !self.key_tap) {
+            self.key = (0.0, 0.0);
             return (0.0, 0.0);
         }
         let freq = (base_freq * semitones_to_ratio((params.octave * 12) as f32 + pitch_mod_st))
@@ -1506,6 +1518,9 @@ impl SubState {
 
         let s = raw * params.level;
         let pan_a = (params.pan.clamp(-1.0, 1.0) * 0.5 + 0.5) * (PI * 0.5);
+        if self.key_tap {
+            self.key = (raw * pan_a.cos() * 1.414, raw * pan_a.sin() * 1.414);
+        }
         (s * pan_a.cos() * 1.414, s * pan_a.sin() * 1.414)
     }
 }
@@ -1561,6 +1576,8 @@ pub struct NoiseState {
     b2: f32,
     lp: f32,
     age_samples: f32,
+    pub key_tap: bool,
+    pub key: (f32, f32),
 }
 
 impl NoiseState {
@@ -1574,7 +1591,8 @@ impl NoiseState {
         sample_rate: f32,
         rng: &mut Rng,
     ) -> (f32, f32) {
-        if !params.enabled || params.level <= 1e-5 {
+        if !params.enabled || (params.level <= 1e-5 && !self.key_tap) {
+            self.key = (0.0, 0.0);
             return (0.0, 0.0);
         }
         let t = self.age_samples / sample_rate;
@@ -1613,6 +1631,9 @@ impl NoiseState {
         } else {
             1.0
         };
+        if self.key_tap {
+            self.key = (self.lp * env, self.lp * env);
+        }
         let out = self.lp * params.level * env;
         (out, out)
     }

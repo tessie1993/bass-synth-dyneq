@@ -58,7 +58,7 @@ pub const DEFAULT_POLY: usize = 8;
 /// Velocity sensitivity that used to be hardwired into the amp; presets and older patches keep it.
 pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
-pub const TELEMETRY_LEN: usize = 864;
+pub const TELEMETRY_LEN: usize = 904;
 /// Oscillator playheads (3) then up to `OSC_TELE_GRAINS` grain positions per oscillator.
 pub const OSC_TELE_BASE: usize = 832;
 pub const OSC_TELE_GRAINS: usize = 8;
@@ -900,6 +900,7 @@ impl BassSynthEngine {
                 }
             }
         }
+        let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
 
         for s in 0..frames {
             if self.clip.needs_tick() {
@@ -948,6 +949,9 @@ impl BassSynthEngine {
 
             self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
             self.song_secs += dt as f64;
+            if sc_taps != 0 {
+                self.fx.sc.taps = [[0.0; 2]; sidechain::NUM_TAPS];
+            }
             let mut mono_vals = [0.0_f32; NUM_LFOS];
             for li in 0..NUM_LFOS {
                 let lp = &self.lfo_params[li];
@@ -992,7 +996,7 @@ impl BassSynthEngine {
                 (self.active_voice_count() as f32 / self.poly.clamp(1, MAX_VOICES) as f32).min(1.0)
             };
             // FX run once on the voice sum, so per-voice sources reach them from the newest voice only
-            let fx_voice = if fx_n_slots > 0 {
+            let fx_voice = if fx_n_slots > 0 || sc_mods != 0 {
                 self.voices.iter().enumerate().filter(|(_, v)| v.active).max_by_key(|(_, v)| v.age).map_or(usize::MAX, |(i, _)| i)
             } else {
                 usize::MAX
@@ -1200,6 +1204,15 @@ impl BassSynthEngine {
                     eq_band_dyn_db[bi] += mt.eq_band_dyn_db[bi];
                 }
 
+                if vi == fx_voice && sc_mods != 0 {
+                    sidechain::sc_mod_values(&mut self.fx.sc.mod_vals, sc_mods, &ctx);
+                }
+                for (k, o) in v.oscs.iter_mut().enumerate() {
+                    o.key_tap = sc_taps & (1 << (sidechain::SRC_OSC_A as usize + k)) != 0;
+                }
+                v.sub.key_tap = sc_taps & (1 << sidechain::SRC_SUB) != 0;
+                v.noise.key_tap = sc_taps & (1 << sidechain::SRC_NOISE) != 0;
+
                 let base_freq = midi_to_hz(v.current_midi + self.pitch_bend_st + mt.pitch_st);
                 let prev_a = v.oscs[0].last_mono;
                 let prev_b = v.oscs[1].last_mono;
@@ -1314,6 +1327,7 @@ impl BassSynthEngine {
                     v.current_midi,
                     sr,
                 );
+                let f1_key = (pf1_l, pf1_r);
                 let (pf1_l, pf1_r) = (pf1_l * mix_g.filter[0], pf1_r * mix_g.filter[0]);
                 let (f2_in_l, f2_in_r) = if self.filter_series { (pf1_l + f2_l, pf1_r + f2_r) } else { (f2_l, f2_r) };
                 let (pf2_l, pf2_r) = v.filter2.process_sample(
@@ -1325,6 +1339,7 @@ impl BassSynthEngine {
                     v.current_midi,
                     sr,
                 );
+                let f2_key = (pf2_l, pf2_r);
                 let (pf2_l, pf2_r) = (pf2_l * mix_g.filter[1], pf2_r * mix_g.filter[1]);
                 let filter_outs = [(pf1_l, pf1_r, !self.filter_series), (pf2_l, pf2_r, true)];
                 for (f, (fl, fr, to_output)) in filter_outs.into_iter().enumerate() {
@@ -1350,6 +1365,14 @@ impl BassSynthEngine {
                 }
 
                 let v_gain = amp_env * (1.0 - self.velo_amp * (1.0 - v.velocity)) * 0.52;
+                if sc_taps & sidechain::VOICE_TAP_MASK != 0 {
+                    let keys = [v.oscs[0].key, v.oscs[1].key, v.oscs[2].key, v.sub.key, v.noise.key, f1_key, f2_key];
+                    for (k, (kl, kr)) in keys.into_iter().enumerate() {
+                        let t = &mut self.fx.sc.taps[sidechain::SRC_OSC_A as usize + k];
+                        t[0] += kl * v_gain;
+                        t[1] += kr * v_gain;
+                    }
+                }
                 synth_l += main_l * v_gain;
                 synth_r += main_r * v_gain;
                 direct_l += dir_l * v_gain;
@@ -1405,7 +1428,11 @@ impl BassSynthEngine {
                     off[fx_slot_dest[si] as usize] += *sm;
                 }
                 for (k, (id, spec)) in fx_dests[..fx_n_dests].iter().enumerate() {
-                    fx_p.apply_mod(*id, spec, off[k]);
+                    if (sidechain::SC_ID_BASE..=sidechain::SC_ID_END).contains(id) {
+                        self.fx.sc.apply_mod(*id, spec.min, spec.max, spec.log, off[k]);
+                    } else {
+                        fx_p.apply_mod(*id, spec, off[k]);
+                    }
                 }
                 fx_p.keep_alive = fx_keep;
             }
@@ -1413,12 +1440,20 @@ impl BassSynthEngine {
             {
                 self.fx_eff = fx_p;
             }
+            if sc_taps & (1 << sidechain::SRC_PRE_FX) != 0 {
+                self.fx.sc.taps[sidechain::SRC_PRE_FX as usize] = [synth_l + direct_l, synth_r + direct_r];
+            }
+            self.fx.sc.beats = self.song_beats;
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
             // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
             // can dynamically sculpt & sidechain-duck the complete bass signal!
             let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
+
+            if self.fx.sc.eq_used {
+                self.sc_eq_keys(pre_eq_l, pre_eq_r, fx_l, fx_r);
+            }
 
             // MAutoDynamicEq Master Stage!
             let (eq_l, eq_r) = self.eq.process_sample(
@@ -2341,6 +2376,7 @@ impl BassSynthEngine {
                 }
             }
         }
+        self.sc_write_telemetry(dst);
     }
 }
 
