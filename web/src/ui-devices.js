@@ -54,7 +54,8 @@ const DVC_CSS = `
 
 const DVC_HOLD_MS = 480;
 const DVC_MFX_COLOR = '#e0a030';
-const DVC_INST_COLOR = { synth: '#2ba6e1', sampler: '#75c240', drumkit: '#e0607a', none: '#5b6f7c' };
+const DVC_INST_COLOR = { synth: '#2ba6e1', sampler: '#75c240', drumkit: '#e0607a', poly: '#8a7cf0', simple: '#3fbf9f', none: '#5b6f7c' };
+const DVC_SC_QUICK = { poly: [5, 6, 7, 11], simple: [1, 9, 12, 18] };
 const DVC_SYNTH_QUICK = [182, 183, 10, 11];
 const DVC_SMP_QUICK = [['volume', 'VOLUME'], ['transpose', 'TRANSPOSE'], ['fltFreq', 'FILTER'], ['ampR', 'RELEASE']];
 
@@ -703,8 +704,10 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
 
   // ---------- instrument ----------
   async function openInstEditor(opts) {
+    const t0 = await api.track(cur);
+    if (t0 && (t0.inst === 'poly' || t0.inst === 'simple')) return scinstEditor(t0.inst);
     if (ctx.openInstEditor) return ctx.openInstEditor(cur, opts || {});
-    const t = await api.track(cur);
+    const t = t0;
     if (!t || (t.inst !== 'sampler' && t.inst !== 'drumkit')) return null;
     const i = cur;
     const m = await api.model(i, t.inst);
@@ -734,6 +737,65 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       toClip: async () => toast((await api.samplerToClip(i)) ? 'The slices are a MIDI clip on the track.' : 'The slices could not become a clip.'),
     };
     return t.inst === 'sampler' ? openInstSamplerSheet(ictx, opts || {}) : openInstDrumKitSheet(ictx, opts || {});
+  }
+
+  function scinstText(f, v) {
+    if (f.names || f.sw || f.note) return devFieldText(f, v);
+    if (f.unit === 'Hz') return v >= 1000 ? (v / 1000).toFixed(2) + ' kHz' : Math.round(v) + ' Hz';
+    if (f.unit === 'ms') return v >= 1000 ? (v / 1000).toFixed(2) + ' s' : (v < 10 ? v.toFixed(1) : Math.round(v)) + ' ms';
+    if (f.unit === 'st' || f.unit === 'ct') return (v > 0 ? '+' : '') + (f.int ? Math.round(v) : v.toFixed(1)) + ' ' + f.unit;
+    return (f.int ? String(Math.round(v)) : Math.abs(v) >= 100 ? String(Math.round(v)) : (+v).toFixed(1)) + (f.unit ? ' ' + f.unit : '');
+  }
+
+  function scinstDial(type, f, vals, color, onPick) {
+    const d = dvcDial({
+      label: f.label,
+      min: f.min,
+      max: f.max,
+      def: f.def,
+      log: f.log,
+      names: f.names || (f.sw ? ['OFF', 'ON'] : null),
+      step: f.int || f.sw ? 1 : 0,
+      fmt: (x) => scinstText(f, x),
+      value: vals[f.id],
+      color,
+      onSet: (x) => {
+        vals[f.id] = x;
+        api.scinstSet(cur, type, f.id, x);
+      },
+      onEnd: () => onPick && onPick(f),
+    });
+    badge(d, type === 'poly' ? 7 : 8, 0, f.id);
+    return d;
+  }
+
+  async function scinstEditor(type) {
+    const fields = await api.scinstFields(type);
+    const vals = {};
+    for (const f of fields) vals[f.id] = await api.scinstGet(cur, type, f.id);
+    const color = DVC_INST_COLOR[type];
+    const box = dvcEl('div', 'dvc-ed');
+    const keep = badges;
+    badges = [];
+    if (type === 'simple') {
+      const top = dvcEl('div', 'dvc-ed-row');
+      top.appendChild(dvcEl('span', 'dvc-note', api.simpleSampleName(cur) || 'No sample'));
+      top.appendChild(dvcButton('dvc-btn', 'LOAD SAMPLE…', 'Pick a sample from the browser', () => openBrowser(ctx, { category: 'samples', target: { type: 'track', track: cur } })));
+      box.appendChild(top);
+    }
+    const grid = dvcEl('div', 'dvc-ed-grid');
+    fields.forEach((f) => grid.appendChild(scinstDial(type, f, vals, color)));
+    box.appendChild(grid);
+    const local = badges;
+    badges = keep;
+    openSheet({
+      title: DEV_INST_TITLE[type] + ' · ' + (info ? info.name : ''),
+      content: box,
+      onClose: () => {
+        local.forEach((b) => b && b.destroy && b.destroy());
+        render();
+      },
+    });
   }
 
   async function openSynth() {
@@ -856,6 +918,10 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       c.body.appendChild(dvcButton('dvc-btn is-wide', 'EDIT SAMPLER', 'Open the sampler editor', () => openInstEditor()));
     } else if (type === 'drumkit') {
       kitBody(c.body, color);
+    } else if (type === 'poly' || type === 'simple') {
+      if (type === 'simple') c.body.appendChild(dvcEl('div', 'dvc-note', api.simpleSampleName(cur) || 'No sample: drop a sample here.'));
+      (info.scFields || []).filter((f) => DVC_SC_QUICK[type].includes(f.id)).forEach((f) => c.body.appendChild(scinstDial(type, f, q, color)));
+      c.body.appendChild(dvcButton('dvc-btn is-wide', 'EDIT ' + DEV_INST_TITLE[type], 'Open the full editor', () => scinstEditor(type)));
     }
     return c.el;
   }
@@ -947,6 +1013,9 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
         keys.forEach((k, n) => (out.instVals[k] = vals[n]));
         const m = await api.model(i, 'sampler').catch(() => null);
         out.sampleName = m && m.sampler ? m.sampler.name || '' : '';
+      } else if (out.inst === 'poly' || out.inst === 'simple') {
+        out.scFields = await api.scinstFields(out.inst);
+        for (const id of DVC_SC_QUICK[out.inst]) out.instVals[id] = await api.scinstGet(i, out.inst, id);
       } else if (out.inst === 'drumkit') {
         out.kit = await api.kitPads(i);
         out.instVals.volume = await api.kitGet(i, 'volume');

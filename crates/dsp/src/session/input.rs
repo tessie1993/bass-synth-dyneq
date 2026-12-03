@@ -727,7 +727,7 @@ impl Session {
             match punch {
                 Some((a, b)) if tick >= a - 0.5 && tick < b => {
                     self.rec.state = REC_ON;
-                    self.start_takes(tick);
+                    self.start_takes(a);
                 }
                 None => {
                     self.rec.state = REC_ON;

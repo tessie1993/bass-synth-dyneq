@@ -175,7 +175,7 @@ export function openBrowser(ctx, { category, target, fullscreen, bottom, onClose
       return (await api.kits()).concat(hits);
     }
     if (cat === 'instruments') {
-      const dev = ['synth', 'sampler', 'drumkit'].map((inst) => ({ type: 'inst', inst, name: inst === 'drumkit' ? 'DRUM KIT' : inst.toUpperCase(), group: 'Devices', meta: 'Empty instrument' }));
+      const dev = ['synth', 'sampler', 'drumkit', 'poly', 'simple'].map((inst) => ({ type: 'inst', inst, name: { drumkit: 'DRUM KIT', poly: 'POLY SYNTH', simple: 'SIMPLE SAMPLER' }[inst] || inst.toUpperCase(), group: 'Devices', meta: 'Empty instrument' }));
       const sounds = api.userSynthPresets().concat(api.synthPresets()).map((p) => ({ ...p, meta: 'SYNTH · ' + p.group, group: 'SYNTH sounds' }));
       const kits = (await api.kits()).map((k) => ({ ...k, group: 'DRUM KIT kits' }));
       return dev.concat(sounds, kits);
