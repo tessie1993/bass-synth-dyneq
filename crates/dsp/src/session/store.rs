@@ -1283,6 +1283,7 @@ impl Session {
         super::midifx::write_section(&mut w.0, &self.tracks);
         put_e2(&mut w, self);
         super::groove::write_section(&mut w.0, self);
+        self.console_put(&mut w.0);
         // Automation trailer stays last: it is found from the end of the document.
         super::automation::put_tail(&mut w.0, &self.auto);
         w.0
@@ -1306,6 +1307,7 @@ impl Session {
         let patches = d.tracks.iter().map(|t| t.patch.as_deref().map(Arc::from)).collect();
         self.apply(d, patches);
         self.auto_from_doc(doc);
+        self.console_from_doc(doc);
         self.undo.clear();
         self.redo.clear();
         self.last_edit = (u32::MAX, u32::MAX);
@@ -1523,6 +1525,7 @@ impl Session {
         if let Some((d, _)) = parse(&s.doc) {
             self.apply(d, s.patches);
             self.auto_from_doc(&s.doc);
+            self.console_from_doc(&s.doc);
         }
     }
 
