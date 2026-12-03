@@ -984,6 +984,7 @@ export function mountSeqUi(parent, engine, kit) {
         c.fillStyle = 'rgba(0,0,0,0.45)';
         c.fillRect(xOfTick(g.len), y0, g.w, g.gridH);
       }
+      c.restore();
       // ruler
       c.fillStyle = '#131b21';
       c.fillRect(0, 0, g.w, RULER_H);
@@ -1504,9 +1505,24 @@ export function mountSeqUi(parent, engine, kit) {
       { passive: false }
     );
 
+    function reveal() {
+      const g = geom();
+      const ns = notes();
+      if (!ns.length || g.rows) return draw();
+      const topP = 127 - sy;
+      const botP = 127 - sy - g.gridH / rh;
+      if (ns.some((n) => n.p <= topP && n.p >= botP)) return draw();
+      const lo = Math.min(...ns.map((n) => n.p));
+      const hi = Math.max(...ns.map((n) => n.p));
+      sy = 127 - (lo + hi) / 2 - g.gridH / rh / 2 + 0.5;
+      clampView(g);
+      draw();
+    }
+
     return {
       draw,
       fit,
+      reveal,
       zoom,
       closeMenu,
       select: (i) => {
@@ -1664,6 +1680,7 @@ export function mountSeqUi(parent, engine, kit) {
     s.notes = out.map((n) => ({ s: n.s, l: n.l, p: n.p, v: n.v }));
     roll.selectNotes(s.notes.filter((n, i) => out[i].sel));
     writeClipNotes(false);
+    roll.reveal();
     if (out.length >= SEQ_CLIP_NOTES) say(`Limited to ${SEQ_CLIP_NOTES} notes`);
     syncMt();
   }
