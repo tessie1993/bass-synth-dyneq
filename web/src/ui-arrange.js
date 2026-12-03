@@ -328,7 +328,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     const barH = detail.bar.hidden ? 0 : detail.bar.offsetHeight || 44;
     const h = detail.height();
     let dh = ARR_DETAIL_BAR;
-    if (h === 'drag') dh = detail.dragPx();
+    if (detail.dragPx() > 0) dh = detail.dragPx();
     else if (h === 'half') dh = Math.round((H - tpH) * 0.5);
     else if (h === 'full') dh = H - tpH - barH;
     dh = Math.max(ARR_DETAIL_BAR, Math.min(H - tpH - barH, dh));

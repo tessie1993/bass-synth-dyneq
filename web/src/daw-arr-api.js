@@ -2,6 +2,7 @@
 // `call` is the history-aware sender (edits become undo steps), `raw` the plain one.
 // Each method resolves to the engine result { value, pcm, text, doc } unless noted.
 import { instEngine } from './daw-inst.js';
+import { devApi } from './daw-dev-api.js';
 import { autoFollowEdit, autoArmSet, autoArmGet, autoLockSet, autoLockGet, AUTO_OP } from './daw-auto-api.js';
 
 export const ARR_AUTO_OP = AUTO_OP;
@@ -95,7 +96,8 @@ export function arrApi(call, raw, engine) {
     freeze: (track, tailSeconds) => call('session_freeze', [track, tailSeconds]),
     unfreeze: (track) => call('session_unfreeze', [track]),
     instNote: (track, note, vel) => raw('session_inst_note', [track, note, vel]),
-    editTarget: (track) => arrV(raw('engine_edit_target', [track])),
+    // Binds the synth pages to the SYNTH of `track` (shared with the device chain adapter); resolves to the bound track.
+    editTarget: (track) => Promise.resolve(devApi({ engine }).setSynthTarget(track)).catch(() => 0),
 
     // ---- placements ----
     // records of 7 floats: placement id, kind (0 MIDI, 1 audio), clip id, start, length, offset, looped
