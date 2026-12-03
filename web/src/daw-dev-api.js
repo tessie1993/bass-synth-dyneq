@@ -493,6 +493,11 @@ export function devApi(ctx) {
     return ok ? i : 0;
   }
   const synthTarget = () => (store.target == null ? 0 : store.target);
+  // Saves the synth of track `i` as a user sound (the patch export follows the edit target).
+  async function saveSynthSound(i, name) {
+    if (synthTarget() !== i) await setSynthTarget(i);
+    return !!engine.saveUserPreset(name);
+  }
 
   const synthParam = (i, id) => (i === 0 ? Promise.resolve(engine.getParam(id)) : call('session_synth_param_get', [i, id]).then((r) => r.value));
   const setSynthParam = (i, id, v) => (i === 0 ? engine.setParam(id, v, true) : call('session_synth_param_set', [i, id, v]));
@@ -959,6 +964,7 @@ export function devApi(ctx) {
     kitGet,
     instCode,
     synthTarget,
+    saveSynthSound,
     synthParam,
     setSynthParam,
     placeSample,
