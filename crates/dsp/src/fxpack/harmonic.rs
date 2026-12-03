@@ -4,7 +4,7 @@ use super::modulation::choice;
 use super::{Ctx, P, CHO, LIN, LOG};
 
 /// drive dB, asymmetry %, tone Hz, mix %, output dB.
-pub static SAT_PARAMS: [P; 5] = [
+pub const SAT_PARAMS: [P; 5] = [
     P::new(0.0, 36.0, 6.0, LIN),
     P::new(0.0, 100.0, 0.0, LIN),
     P::new(1000.0, 20000.0, 20000.0, LOG),
@@ -104,7 +104,7 @@ impl Saturator {
 }
 
 /// bits, sample rate Hz, noise %, mix %.
-pub static LOFI_PARAMS: [P; 4] = [
+pub const LOFI_PARAMS: [P; 4] = [
     P::new(1.0, 24.0, 8.0, LIN),
     P::new(500.0, 48000.0, 11025.0, LOG),
     P::new(0.0, 100.0, 0.0, LIN),
@@ -178,7 +178,7 @@ impl LoFi {
 }
 
 /// mode (half wave, full wave), mix %, output dB.
-pub static RECT_PARAMS: [P; 3] = [P::new(0.0, 1.0, 1.0, CHO), P::new(0.0, 100.0, 100.0, LIN), P::new(-24.0, 12.0, 0.0, LIN)];
+pub const RECT_PARAMS: [P; 3] = [P::new(0.0, 1.0, 1.0, CHO), P::new(0.0, 100.0, 100.0, LIN), P::new(-24.0, 12.0, 0.0, LIN)];
 
 /// Half or full wave rectifier (octave-up harmonics) with DC removal.
 pub struct Rectifier {
