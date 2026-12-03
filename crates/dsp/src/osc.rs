@@ -2,7 +2,7 @@
 //! - 3 Main Oscillators (OSC A, OSC B, OSC C) each switchable between
 //!   Wavetable, Sample, Granular, and Spectral engines
 //! - Dual Simultaneous Warp Slots per oscillator (16 warp modes incl. True FM & PD)
-//! - Up to 8-voice Stereo Unison with detune, blend, stereo spread, phase & phase random
+//! - Up to 16-voice Stereo Unison with detune, blend, stereo spread, phase & phase random
 //! - Phase-locked Sub Oscillator (Sine/Tri/Saw/Square/Pulse/RoundRect + Direct Out)
 //! - Noise / Attack Transient Oscillator
 
@@ -10,7 +10,33 @@ use crate::math::{semitones_to_ratio, Rng};
 use crate::wavetable::WavetableLibrary;
 use std::f32::consts::{PI, TAU};
 
-pub const MAX_UNISON: usize = 8;
+pub const MAX_UNISON: usize = 16;
+pub const NUM_STACK_MODES: u8 = 9;
+
+/// Unison stack: 0 Off, 1-3 "12 (1-3x)", 4-6 "12+7 (1-3x)", 7 Center-12, 8 Center-24.
+#[inline(always)]
+fn stack_ratio(stack: u8, voice: usize, is_center: bool) -> f32 {
+    const OCT: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
+    const FIFTH: [f32; 7] = [1.0, 1.498_307, 2.0, 2.996_614, 4.0, 5.993_228, 8.0];
+    match stack {
+        1..=3 => OCT[voice % (stack as usize + 1)],
+        4..=6 => FIFTH[voice % ((stack as usize - 3) * 2 + 1)],
+        7 if is_center => 0.5,
+        8 if is_center => 0.25,
+        _ => 1.0,
+    }
+}
+
+/// (center gain, side gain): 0 = center only, 0.75 = even, 1 = unison voices only.
+#[inline(always)]
+pub fn blend_gains(blend: f32) -> (f32, f32) {
+    let b = blend.clamp(0.0, 1.0);
+    if b <= 0.75 {
+        (1.0, b / 0.75)
+    } else {
+        ((1.0 - b) * 4.0, 1.0)
+    }
+}
 pub const MAX_GRAINS: usize = 12;
 pub const SAMPLE_BANK_LEN: usize = 4096;
 
@@ -116,7 +142,8 @@ pub struct OscParams {
     pub wt_pos: f32,     // 0..1 (also Scan for Sample/Granular, Tilt for Spectral)
     pub unison: usize,   // 1..MAX_UNISON
     pub detune: f32,     // 0..1 (quadratic up to 2 semitones)
-    pub blend: f32,      // 0..1 (unison side vs center balance)
+    pub blend: f32,      // 0..1 (center only .. 0.75 even .. unison voices only)
+    pub stack: u8,       // unison stack mode, see stack_ratio
     pub spread: f32,     // 0..1 (stereo width)
     pub phase: f32,      // 0..1
     pub phase_rand: f32, // 0..1
@@ -142,6 +169,7 @@ impl Default for OscParams {
             unison: 1,
             detune: 0.22,
             blend: 0.75,
+            stack: 0,
             spread: 0.65,
             phase: 0.0,
             phase_rand: 0.15,
@@ -304,12 +332,15 @@ impl OscState {
         }
     }
 
-    pub fn note_on(&mut self, params: &OscParams, rng: &mut Rng) {
-        for p in &mut self.phases {
-            *p = (params.phase + rng.next_f32() * params.phase_rand).rem_euclid(1.0);
+    /// `keep_phase`: the voice was still sounding, so the wavetable phase carries on.
+    pub fn note_on(&mut self, params: &OscParams, rng: &mut Rng, keep_phase: bool) {
+        if !keep_phase {
+            for p in &mut self.phases {
+                *p = (params.phase + rng.next_f32() * params.phase_rand).rem_euclid(1.0);
+            }
+            self.spectral_phase = params.phase;
         }
         self.sample_pos = params.wt_pos * 0.5;
-        self.spectral_phase = params.phase;
         self.grain_timer = 0.0;
         for g in &mut self.grains {
             g.active = false;
@@ -438,16 +469,21 @@ impl OscState {
             (1.0 + fm).clamp(0.05, 8.0)
         };
 
+        let (center_gain, side_gain) = if unison <= 2 { (1.0, 1.0) } else { blend_gains(params.blend) };
+        let (center_lo, center_hi) = ((unison - 1) / 2, unison / 2);
         for (v, phase_slot) in self.phases.iter_mut().enumerate().take(unison) {
-            let (detune_norm, pan_norm, is_center) = if unison == 1 {
-                (0.0_f32, 0.0_f32, true)
+            let is_center = v == center_lo || v == center_hi;
+            let (detune_norm, pan_norm) = if unison == 1 {
+                (0.0_f32, 0.0_f32)
             } else {
                 let u = (v as f32) / ((unison - 1) as f32) * 2.0 - 1.0; // -1..+1
-                let center = u.abs() < 0.15;
-                (u, u * params.spread, center)
+                (u, u * params.spread)
             };
 
-            let voice_freq = freq * semitones_to_ratio(detune_norm * max_detune_st) * fm_mult;
+            let mut voice_freq = freq * semitones_to_ratio(detune_norm * max_detune_st) * fm_mult;
+            if params.stack != 0 {
+                voice_freq = (voice_freq * stack_ratio(params.stack, v, is_center)).min(sample_rate * 0.45);
+            }
             let inc = voice_freq / sample_rate;
             let raw_p = *phase_slot;
             *phase_slot = (raw_p + inc).rem_euclid(1.0);
@@ -461,11 +497,7 @@ impl OscState {
             s = apply_amp_warp(s, params.warp1_mode, w1, mod_osc_val);
             s = apply_amp_warp(s, params.warp2_mode, w2, mod_osc_val);
 
-            let voice_gain = if unison == 1 || is_center {
-                1.0
-            } else {
-                params.blend.max(0.1)
-            };
+            let voice_gain = if is_center { center_gain } else { side_gain };
             let g_l = voice_gain * (0.5 * (1.0 - pan_norm)).sqrt();
             let g_r = voice_gain * (0.5 * (1.0 + pan_norm)).sqrt();
             sum_l += s * g_l;

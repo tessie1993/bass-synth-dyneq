@@ -2,10 +2,11 @@
 
 use crate::BassSynthEngine;
 
-pub const PATCH_MAGIC: &str = "BSP2";
+pub const PATCH_MAGIC: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
+const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 21] = [
+const PARAM_RANGES: [(u32, u32); 23] = [
     (0, 3),
     (5, 7),
     (9, 19),
@@ -27,6 +28,8 @@ const PARAM_RANGES: [(u32, u32); 21] = [
     (1500, 1506),
     (1600, 1664),
     (1700, 1779),
+    (1803, 1812),
+    (1820, 1851),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -50,10 +53,14 @@ impl BassSynthEngine {
         let mut lines = text.lines();
         let magic = lines.next().map(str::trim);
         let v1 = magic == Some(PATCH_MAGIC_V1);
-        if !v1 && magic != Some(PATCH_MAGIC) {
+        let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
+        if !legacy && magic != Some(PATCH_MAGIC) {
             return false;
         }
         self.all_notes_off();
+        if legacy {
+            self.reset_serum2_additions();
+        }
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
@@ -65,6 +72,13 @@ impl BassSynthEngine {
             self.legato = true;
             for slot in &mut self.mod_slots {
                 slot.amount *= crate::modulation::legacy_amount_scale(slot.dest);
+            }
+        }
+        if legacy {
+            // Glide was a time constant and BLEND was the side level with the center at full.
+            self.glide_ms = (self.glide_ms * crate::LEGACY_GLIDE_SCALE).min(crate::MAX_GLIDE_MS);
+            for o in &mut self.osc_params {
+                o.blend = o.blend.clamp(0.1, 1.0) * 0.75;
             }
         }
         self.eq.reset();

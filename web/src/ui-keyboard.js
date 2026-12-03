@@ -54,7 +54,7 @@ export function mountKeyboardBar(container, engine) {
   const glideKnob = createKnob(voiceGrp, {
     label: 'GLIDE',
     min: 0,
-    max: 500,
+    max: 1500,
     value: engine.getParam(PARAM_ID.GLIDE_MS),
     defaultVal: 35,
     unit: 'ms',
@@ -597,15 +597,25 @@ export function mountKeyboardBar(container, engine) {
               if (status === 0x90 && d2 > 0) {
                 engine.ensureRunning().catch(() => {});
                 engine.noteOn(d1, d2 / 127);
-              } else if (status === 0x80 || (status === 0x90 && d2 === 0)) {
+              } else if (status === 0x80) {
+                engine.noteOff(d1, d2 / 127);
+              } else if (status === 0x90 && d2 === 0) {
                 engine.noteOff(d1);
+              } else if (status === 0xd0) {
+                engine.setParam(PARAM_ID.AFTERTOUCH, d1 / 127, false);
               } else if (status === 0xe0 && data.length >= 3) {
                 const raw14 = (d2 << 7) | d1;
                 const bendNorm = (raw14 - 8192) / 8192;
                 engine.setParam(PARAM_ID.PITCH_BEND_ST, bendNorm * 12, false);
               } else if (status === 0xb0) {
                 const used = engine.handleMidiCc(d1, d2 / 127);
-                if (!used && d1 === 1) engine.setParam(PARAM_ID.MACRO_1, d2 / 127, false);
+                if (d1 === 1) engine.setParam(PARAM_ID.MOD_WHEEL, d2 / 127, false);
+                // With no Mod Wheel routing in the matrix the wheel keeps driving Macro 1
+                let wheelRouted = false;
+                for (let s = 0; s < 32 && !wheelRouted; s++) {
+                  wheelRouted = engine.getParam(800 + s * 8) === 25 || engine.getParam(805 + s * 8) === 25;
+                }
+                if (!used && d1 === 1 && !wheelRouted) engine.setParam(PARAM_ID.MACRO_1, d2 / 127, false);
                 else if (!used && d1 === 64 && d2 < 64) engine.allNotesOff();
               }
             };

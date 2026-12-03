@@ -144,6 +144,11 @@ pub unsafe extern "C" fn engine_note_off(ptr: *mut WasmHost, note: u32) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn engine_note_off_vel(ptr: *mut WasmHost, note: u32, vel: f32) {
+    (*ptr).engine.note_off_velocity((note & 0x7F) as u8, vel);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn engine_all_notes_off(ptr: *mut WasmHost) {
     (*ptr).engine.all_notes_off();
 }
