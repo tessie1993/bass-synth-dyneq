@@ -33,6 +33,7 @@ mod inst_sampler_tests;
 pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
+pub mod noteops;
 pub mod peaks;
 pub mod midifile;
 #[cfg(test)]
@@ -66,6 +67,8 @@ mod fx_tests;
 mod store_tests;
 #[cfg(test)]
 mod tests;
+pub mod console;
+pub mod timesig;
 
 use crate::sidechain::NUM_TRACK_TAPS;
 use crate::BassSynthEngine;
@@ -1414,11 +1417,9 @@ impl Session {
                     }
                 }
             }
-            if self.metronome.on {
-                let k = ((lo - EPS) / PPQN).ceil();
-                if k * PPQN < b - EPS {
-                    let bpb = self.metronome.beats_per_bar.max(1) as f64;
-                    self.metronome.trigger(k.rem_euclid(bpb) == 0.0, sr);
+            if self.metronome.on && (!self.metronome.rec_only || self.rec.state == input::REC_ON) {
+                if let Some(accent) = self.console.click_beat(lo, b, self.metronome.beats_per_bar) {
+                    self.metronome.trigger(accent, sr);
                 }
             }
             self.pos = a;
@@ -1435,7 +1436,7 @@ impl Session {
                 self.jump = true;
             }
         }
-        let any_solo = tracks.iter().any(|t| t.used && t.strip.solo);
+        let audible_mask = self.console.update(tracks);
         let coef = self.coef;
         let synth_hold = (SYNTH_SLEEP_S * sr) as u32;
         let mut g0 = [1.0, 1.0];
@@ -1443,7 +1444,7 @@ impl Session {
             if !t.used {
                 continue;
             }
-            let audible = !t.strip.mute && (!any_solo || t.strip.solo);
+            let audible = audible_mask >> ti & 1 != 0;
             let g = t.strip.step(audible, coef);
             if ti == 0 {
                 g0 = g;
