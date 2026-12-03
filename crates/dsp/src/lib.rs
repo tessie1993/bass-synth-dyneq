@@ -1,4 +1,4 @@
-//! Pure-Rust Serum 2-inspired Bass Synthesizer + MeldaProduction MAutoDynamicEq Clone.
+//! Pure-Rust Bass Synthesizer + MeldaProduction MAutoDynamicEq Clone.
 //! Zero unsafe code, zero heap allocations inside `process_block`.
 
 #![forbid(unsafe_code)]
@@ -21,6 +21,10 @@ pub mod wavetable;
 mod audit_tests;
 #[cfg(test)]
 mod audit_engine_tests;
+#[cfg(test)]
+mod fx_mod_tests;
+#[cfg(test)]
+mod mod_audit_tests;
 
 use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
@@ -28,14 +32,14 @@ use crate::dynamic_eq::filters::EqFilterType;
 use crate::dynamic_eq::{
     BandChannel, EqModMode, EqModTarget, MAutoDynamicEq, NUM_EQ_BANDS, NUM_EQ_MODS,
 };
-use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
+use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
-use crate::fx::{DistType, FxParams, FxRack, FX_EXT, FX_EXT_LEN, FX_MODULES};
+use crate::fx::{fx_mod_spec, fx_switch_spec, DistType, FxModSpec, FxParams, FxRack, FxSwitch, FX_MODULES};
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
     EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
-    ModTargets, is_mod_dest, FX_MOD_LEN, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
+    ModTargets, is_mod_dest, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
     NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary,
@@ -60,6 +64,8 @@ pub const CLIP_STEPS: usize = 32;
 pub const CLIP_PATTERN_INDEX: usize = 4;
 /// Glide used to be a one-pole time constant; three of those is the same glide as a fixed time.
 pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
+/// Time constant smoothing matrix values into FX params (voice handoffs, stepped sources).
+const FX_MOD_SMOOTH_S: f32 = 0.002;
 pub const DEFAULT_MASTER_GAIN: f32 = 0.78;
 pub const MAX_GLIDE_MS: f32 = 1500.0;
 
@@ -144,6 +150,18 @@ fn porta_shape(p: f32, curve: f32) -> f32 {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FxDest {
+    Cont(FxModSpec),
+    Switch(FxSwitch),
+}
+
+/// Rate multiplier for `oct` octaves of modulation; the modulated rate stays on the knob.
+fn lfo_rate_mul(lp: &LfoParams, bpm: f32, oct: f32) -> f32 {
+    let hz = LfoState::effective_rate_hz(lp, bpm).max(1e-6);
+    (hz * oct.clamp(-20.0, 20.0).exp2()).clamp(hz.min(modulation::LFO_MIN_HZ), hz.max(modulation::LFO_MAX_HZ)) / hz
+}
+
 /// (lfo index, field) for an LFO parameter id.
 fn lfo_field(id: u32) -> (usize, u32) {
     if id < 1100 {
@@ -201,6 +219,8 @@ struct Voice {
     envs: [EnvState; NUM_ENVS],
     lfos: [LfoState; NUM_LFOS],
     lfo_rate_oct: [f32; NUM_LFOS],
+    /// FREE LFOs: phase gained on the free clock while the rate is modulated.
+    lfo_free_off: [f32; NUM_LFOS],
     glide_from: f32,
     glide_pos: f32,
     glide_inc: f32,
@@ -228,6 +248,7 @@ impl Voice {
             envs: [EnvState::default(); NUM_ENVS],
             lfos: [LfoState::default(); NUM_LFOS],
             lfo_rate_oct: [0.0; NUM_LFOS],
+            lfo_free_off: [0.0; NUM_LFOS],
             glide_from: 36.0,
             glide_pos: 1.0,
             glide_inc: 0.0,
@@ -272,8 +293,20 @@ pub struct BassSynthEngine {
     pub porta_always: bool,
     last_note_midi: Option<f32>,
     lfo_free_phase: [f32; NUM_LFOS],
+    lfo_free_sh: [f32; NUM_LFOS],
+    /// Per matrix slot driving an FX param: value from the newest voice (held while silent) and its smoothed copy.
+    fx_mod_raw: [f32; NUM_MOD_SLOTS],
+    fx_mod_smooth: [f32; NUM_MOD_SLOTS],
+    /// Modulated FX buttons and selectors: (param id, value applied, value wanted).
+    fx_sw: [(u32, f32, f32); NUM_MOD_SLOTS],
+    fx_sw_n: usize,
+    #[cfg(test)]
+    fx_eff: FxParams,
+    /// Odd cycle of the free clock: the backward pass of a ping-pong LFO.
+    lfo_free_odd: [bool; NUM_LFOS],
     mono_lfos: [LfoState; NUM_LFOS],
     mono_lfo_rate_oct: [f32; NUM_LFOS],
+    mono_lfo_free_off: [f32; NUM_LFOS],
     song_beats: f64,
     song_secs: f64,
     pub glide_ms: f32,
@@ -296,6 +329,7 @@ pub struct BassSynthEngine {
     pub noise_params: NoiseParams,
     pub filter1_params: SynthFilterParams,
     pub filter2_params: SynthFilterParams,
+    pub filter_extra: [FilterExtra; 2],
     pub filter_series: bool,
     pub mix: mixer::MixParams,
     pub env_params: [EnvParams; NUM_ENVS],
@@ -350,8 +384,17 @@ impl BassSynthEngine {
             porta_always: true,
             last_note_midi: None,
             lfo_free_phase: [0.0; NUM_LFOS],
+            lfo_free_sh: [-1.0; NUM_LFOS],
+            fx_mod_raw: [0.0; NUM_MOD_SLOTS],
+            fx_mod_smooth: [0.0; NUM_MOD_SLOTS],
+            fx_sw: [(0, 0.0, 0.0); NUM_MOD_SLOTS],
+            fx_sw_n: 0,
+            #[cfg(test)]
+            fx_eff: FxParams::default(),
+            lfo_free_odd: [false; NUM_LFOS],
             mono_lfos: [LfoState::default(); NUM_LFOS],
             mono_lfo_rate_oct: [0.0; NUM_LFOS],
+            mono_lfo_free_off: [0.0; NUM_LFOS],
             song_beats: 0.0,
             song_secs: 0.0,
             glide_ms: 105.0,
@@ -373,6 +416,7 @@ impl BassSynthEngine {
             noise_params: NoiseParams::default(),
             filter1_params: SynthFilterParams::default(),
             filter2_params: SynthFilterParams::default(),
+            filter_extra: [FilterExtra::default(); 2],
             filter_series: true,
             mix: mixer::MixParams::default(),
             env_params: [EnvParams::default(); NUM_ENVS],
@@ -442,7 +486,7 @@ impl BassSynthEngine {
     }
 
     /// Defaults for controls that presets and pre-BSP3 patches do not carry.
-    pub fn reset_serum2_additions(&mut self) {
+    pub fn reset_reference2_additions(&mut self) {
         self.porta_curve = 0.5;
         self.porta_scaled = false;
         self.note_follows_porta = false;
@@ -462,6 +506,7 @@ impl BassSynthEngine {
         self.poly = DEFAULT_POLY;
         self.limit_same_note = true;
         self.steal_priority = 0;
+        self.filter_extra = [FilterExtra::default(); 2];
         for e in &mut self.env_params {
             e.atk_curve = 0.0;
             e.dec_curve = 0.0;
@@ -469,7 +514,7 @@ impl BassSynthEngine {
         }
     }
 
-    /// Serum's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
+    /// the reference synth's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
     pub fn init_patch(&mut self) {
         self.init_sound();
         self.clip_params = ClipParams { enabled: false, ..ClipParams::default() };
@@ -489,7 +534,7 @@ impl BassSynthEngine {
         self.porta_always = false;
         self.glide_ms = 0.0;
         self.pitch_bend_st = 0.0;
-        self.reset_serum2_additions();
+        self.reset_reference2_additions();
         self.reset_audit_additions();
         self.reset_mixer_additions();
         self.velo_amp = 0.0;
@@ -588,7 +633,7 @@ impl BassSynthEngine {
         }
     }
 
-    /// Rebuild the Serum-style arp and clip state from the pre-1900 parameters of an old patch.
+    /// Rebuild the reference-style arp and clip state from the pre-1900 parameters of an old patch.
     pub fn apply_legacy_seq(&mut self) {
         let old = self.arp_params;
         self.arp_params = ArpParams {
@@ -673,6 +718,9 @@ impl BassSynthEngine {
                     env.note_on(false);
                 }
             }
+            if !was_active {
+                v.lfo_free_off = [0.0; NUM_LFOS];
+            }
             if !legato {
                 for i in 0..3 {
                     v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
@@ -726,6 +774,7 @@ impl BassSynthEngine {
         for env in &mut v.envs {
             env.note_on(true);
         }
+        v.lfo_free_off = [0.0; NUM_LFOS];
         for (i, lfo) in v.lfos.iter_mut().enumerate() {
             lfo.note_on(&self.lfo_params[i]);
             self.mono_lfos[i].note_on(&self.lfo_params[i]);
@@ -815,6 +864,58 @@ impl BassSynthEngine {
         let mut lfo_used = [false; NUM_LFOS];
         let mut macro_dest_used = false;
         let pitch_bend_src = 0.5 + 0.5 * (self.pitch_bend_st / modulation::PITCH_BEND_RANGE_ST).clamp(-1.0, 1.0);
+        // Global FX destinations: the slots driving them and the distinct params, found once per block
+        const NO_FX: u8 = u8::MAX;
+        let mut fx_slot_dest = [NO_FX; NUM_MOD_SLOTS];
+        let mut fx_slots = [0u8; NUM_MOD_SLOTS];
+        let mut fx_n_slots = 0;
+        let mut fx_dests = [(0u32, FxDest::Cont(FxModSpec { min: 0.0, max: 1.0, span: 1.0, log: false })); NUM_MOD_SLOTS];
+        let mut fx_n_dests = 0;
+        let mut fx_keep = 0u16;
+        for (si, slot) in self.mod_slots.iter().enumerate() {
+            let spec = if slot.bypass || slot.source == ModSource::None || slot.amount.abs() < 1e-4 {
+                None
+            } else {
+                fx_mod_spec(slot.dest).map(FxDest::Cont).or_else(|| fx_switch_spec(slot.dest).map(FxDest::Switch))
+            };
+            let Some(spec) = spec else {
+                self.fx_mod_raw[si] = 0.0;
+                self.fx_mod_smooth[si] = 0.0;
+                continue;
+            };
+            let k = match fx_dests[..fx_n_dests].iter().position(|d| d.0 == slot.dest) {
+                Some(k) => k,
+                None => {
+                    fx_dests[fx_n_dests] = (slot.dest, spec);
+                    fx_n_dests += 1;
+                    fx_n_dests - 1
+                }
+            };
+            fx_slot_dest[si] = k as u8;
+            fx_slots[fx_n_slots] = si as u8;
+            fx_n_slots += 1;
+            fx_keep |= match slot.dest {
+                273 => 1 << fx::M_DIST,
+                276 | 279 => 1 << fx::M_HYPER,
+                281 => 1 << fx::M_OTT,
+                286 => 1 << fx::M_DELAY,
+                2058 => fx::KEEP_BUS1,
+                2060 => fx::KEEP_BUS2,
+                _ => 0,
+            };
+        }
+        let fx_smooth_c = 1.0 - (-1.0 / (FX_MOD_SMOOTH_S * sr)).exp();
+        // Switch states survive only while something still drives them
+        let mut n = 0;
+        for i in 0..self.fx_sw_n {
+            let e = self.fx_sw[i];
+            if fx_dests[..fx_n_dests].iter().any(|d| d.0 == e.0) {
+                self.fx_sw[n] = e;
+                n += 1;
+            }
+        }
+        self.fx_sw_n = n;
+        let mut fx_duck = 0u16;
         for slot in &self.mod_slots {
             if slot.bypass || slot.dest == 0 {
                 continue;
@@ -869,30 +970,48 @@ impl BassSynthEngine {
             let mut eq_band_freq_st = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_gain_db = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_dyn_db = [0.0_f32; NUM_EQ_BANDS];
-            let mut fx_mod = [0.0_f32; FX_MOD_LEN];
-            let mut fx_ext_mod = [0.0_f32; FX_EXT_LEN];
-            let mut any_fx_ext = false;
+            let mut eq_age = None;
             let mut captured_vis = false;
+            let mut vis_age = 0;
 
             self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
             self.song_secs += dt as f64;
             let mut mono_vals = [0.0_f32; NUM_LFOS];
             for li in 0..NUM_LFOS {
                 let lp = &self.lfo_params[li];
-                self.lfo_free_phase[li] = if lp.bpm_sync && lp.host {
-                    (self.song_beats / modulation::sync_beats(lp) as f64).fract() as f32
+                let prev_phase = self.lfo_free_phase[li];
+                let cycles = if lp.bpm_sync && lp.host {
+                    self.song_beats / modulation::sync_beats(lp) as f64
                 } else if lp.host {
-                    (self.song_secs * LfoState::effective_rate_hz(lp, self.bpm) as f64).fract() as f32
+                    self.song_secs * LfoState::effective_rate_hz(lp, self.bpm) as f64
                 } else {
-                    (self.lfo_free_phase[li] + LfoState::effective_rate_hz(lp, self.bpm) * dt).fract()
+                    let next = self.lfo_free_phase[li] + LfoState::effective_rate_hz(lp, self.bpm) * dt;
+                    next as f64 + if self.lfo_free_odd[li] { 1.0 } else { 0.0 }
                 };
+                self.lfo_free_phase[li] = cycles.fract() as f32;
+                // f64 -> f32 can round a phase just under 1 up to 1
+                if self.lfo_free_phase[li] >= 1.0 {
+                    self.lfo_free_phase[li] = 0.0;
+                }
+                self.lfo_free_odd[li] = cycles.floor() as i64 & 1 == 1;
+                if lp.mode == LfoMode::SampleAndHold && (self.lfo_free_phase[li] < prev_phase || self.lfo_free_sh[li] < 0.0) {
+                    self.lfo_free_sh[li] = self.rng.next_f32();
+                }
                 if lp.mono && lfo_used[li] {
                     let oct = self.mono_lfo_rate_oct[li];
-                    let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
-                    if lp.trig == LfoTrig::Free && oct == 0.0 {
-                        self.mono_lfos[li].phase = self.lfo_free_phase[li];
+                    let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 };
+                    if lp.trig == LfoTrig::Free {
+                        let p = self.lfo_free_phase[li] + self.mono_lfo_free_off[li];
+                        self.mono_lfos[li].set_free_position(p.fract(), self.lfo_free_odd[li] != (p >= 1.0));
+                        if oct == 0.0 && self.mono_lfo_free_off[li] == 0.0 {
+                            self.mono_lfos[li].set_free_sh(self.lfo_free_sh[li]);
+                        }
                     }
                     mono_vals[li] = self.mono_lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
+                    if lp.trig == LfoTrig::Free && oct != 0.0 {
+                        let gain = LfoState::effective_rate_hz(lp, self.bpm) * (rate_mul - 1.0) * dt;
+                        self.mono_lfo_free_off[li] = (self.mono_lfo_free_off[li] + gain).rem_euclid(1.0);
+                    }
                 }
             }
             let active_voices = if self.mono_mode {
@@ -900,7 +1019,13 @@ impl BassSynthEngine {
             } else {
                 (self.active_voice_count() as f32 / self.poly.clamp(1, MAX_VOICES) as f32).min(1.0)
             };
-            for v in &mut self.voices {
+            // FX run once on the voice sum, so per-voice sources reach them from the newest voice only
+            let fx_voice = if fx_n_slots > 0 {
+                self.voices.iter().enumerate().filter(|(_, v)| v.active).max_by_key(|(_, v)| v.age).map_or(usize::MAX, |(i, _)| i)
+            } else {
+                usize::MAX
+            };
+            for (vi, v) in self.voices.iter_mut().enumerate() {
                 if !v.active {
                     continue;
                 }
@@ -920,6 +1045,8 @@ impl BassSynthEngine {
                     env_vals[ei] = v.envs[ei].process(&self.env_params[ei], sr, ei == 0);
                 }
                 let amp_env = env_vals[0];
+                // The squared curve is only the amp law; as a source ENV 1 is the drawn level
+                env_vals[0] = v.envs[0].value;
                 if !v.envs[0].is_active() {
                     v.active = false;
                     continue;
@@ -934,18 +1061,31 @@ impl BassSynthEngine {
                         v.lfos[li].y_vis = self.mono_lfos[li].y_vis;
                     } else if lfo_used[li] {
                         let oct = v.lfo_rate_oct[li];
-                        let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
-                        if self.lfo_params[li].trig == LfoTrig::Free && oct == 0.0 {
-                            v.lfos[li].phase = self.lfo_free_phase[li];
+                        let lp = &self.lfo_params[li];
+                        let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 };
+                        if lp.trig == LfoTrig::Free {
+                            let p = self.lfo_free_phase[li] + v.lfo_free_off[li];
+                            v.lfos[li].set_free_position(p.fract(), self.lfo_free_odd[li] != (p >= 1.0));
+                            if oct == 0.0 && v.lfo_free_off[li] == 0.0 {
+                                v.lfos[li].set_free_sh(self.lfo_free_sh[li]);
+                            }
                         }
-                        lfo_vals[li] = v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt, rate_mul, &mut self.rng);
+                        lfo_vals[li] = v.lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
+                        if lp.trig == LfoTrig::Free && oct != 0.0 {
+                            let gain = LfoState::effective_rate_hz(lp, self.bpm) * (rate_mul - 1.0) * dt;
+                            v.lfo_free_off[li] = (v.lfo_free_off[li] + gain).rem_euclid(1.0);
+                        }
                     } else if s & 15 == 0 {
+                        if self.lfo_params[li].trig == LfoTrig::Free {
+                            v.lfos[li].sync_free(self.lfo_free_phase[li], self.lfo_free_sh[li]);
+                        }
                         v.lfos[li].tick(&self.lfo_params[li], self.bpm, dt * 16.0, 1.0, &mut self.rng);
                     }
                 }
 
-                if !captured_vis {
+                if !captured_vis || v.age > vis_age {
                     captured_vis = true;
+                    vis_age = v.age;
                     self.last_pitch_hz = midi_to_hz(v.current_midi + self.pitch_bend_st);
                     self.env_vis = env_vals;
                     for li in 0..NUM_LFOS {
@@ -964,6 +1104,7 @@ impl BassSynthEngine {
                 let mut noise_p = self.noise_params;
                 let mut f1_p = self.filter1_params;
                 let mut f2_p = self.filter2_params;
+                let mut f_ex = self.filter_extra;
                 let note_pos = if self.note_follows_porta { v.current_midi } else { v.target_midi };
                 let mut ctx = SourceCtx {
                     envs: &env_vals,
@@ -997,35 +1138,42 @@ impl BassSynthEngine {
                     if slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4 {
                         continue;
                     }
+                    if fx_slot_dest[si] != NO_FX {
+                        if vi == fx_voice {
+                            self.fx_mod_raw[si] = slot_value(slot, si, &ctx);
+                        }
+                        continue;
+                    }
                     let val = slot_value(slot, si, &ctx);
                     let id = slot.dest;
                     match id {
-                        4 => mt.pitch_st += val * 12.0,
+                        4 => mt.pitch_st += val * 48.0,
                         10..=17 => {}
                         100..=159 => {
                             let oi = ((id - 100) / 20) as usize;
                             let o = &mut osc_p[oi];
                             match (id - 100) % 20 {
-                                5 => mt.osc_pitch_st[oi] += val,
+                                5 => mt.osc_pitch_st[oi] += val * 2.0,
                                 6 => mt.osc_wt[oi] += val,
                                 8 => { o.detune += val; any_param_mod = true; }
                                 9 => { o.blend += val; any_param_mod = true; }
                                 10 => { o.spread += val; any_param_mod = true; }
                                 14 => mt.osc_w1[oi] += val,
                                 16 => mt.osc_w2[oi] += val,
-                                17 => { o.pan += val; any_param_mod = true; }
-                                18 => mt.osc_level[oi] += val,
+                                17 => { o.pan += val * 2.0; any_param_mod = true; }
+                                18 => mt.osc_level[oi] += val * 1.25,
                                 _ => {}
                             }
                         }
-                        163 => { sub_p.level += val; any_param_mod = true; }
-                        164 => { sub_p.pan += val; any_param_mod = true; }
+                        163 => { sub_p.level += val * 1.25; any_param_mod = true; }
+                        164 => { sub_p.pan += val * 2.0; any_param_mod = true; }
                         172 => { noise_p.level += val; any_param_mod = true; }
                         173 => { noise_p.pitch += val; any_param_mod = true; }
                         182 => mt.f1_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         183 => mt.f1_res += val * 0.98,
                         192 => mt.f2_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         193 => mt.f2_res += val * 0.98,
+                        188 | 198 => f_ex[(id / 190) as usize].pan += val,
                         184..=186 | 194..=196 => {
                             let f = if id < 190 { &mut f1_p } else { &mut f2_p };
                             match id % 10 {
@@ -1041,23 +1189,23 @@ impl BassSynthEngine {
                                 mt.lfo_rate_oct[li] += val * modulation::LFO_RATE_MOD_OCT;
                             }
                         }
-                        1440..=1484 => {
-                            mt.fx_ext[(id - 1440) as usize] += val;
-                            any_fx_ext = true;
-                        }
-                        270..=287 => mt.fx[(id - 270) as usize] += val,
-                        402 => mt.eq_shift_st += val * 12.0,
+                        402 => mt.eq_shift_st += val * 48.0,
                         500..=709 => {
                             let bi = ((id - 500) / 30) as usize;
                             match (id - 500) % 30 {
-                                2 => mt.eq_band_freq_st[bi] += val * 24.0,
-                                3 => mt.eq_band_gain_db[bi] += val * 18.0,
-                                8 => mt.eq_band_dyn_db[bi] += val * 18.0,
+                                2 => mt.eq_band_freq_st[bi] += val * modulation::mod_span(502),
+                                3 => mt.eq_band_gain_db[bi] += val * 48.0,
+                                8 => mt.eq_band_dyn_db[bi] += val * 48.0,
                                 _ => {}
                             }
                         }
                         _ => {}
                     }
+                }
+                mt.pitch_st = (self.pitch_bend_st + mt.pitch_st).clamp(-24.0, 24.0) - self.pitch_bend_st;
+                for (o, st) in osc_p.iter().zip(mt.osc_pitch_st.iter_mut()) {
+                    let fine = o.fine_cents * 0.01;
+                    *st = (fine + *st).clamp(-1.0, 1.0) - fine;
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
                 self.mono_lfo_rate_oct = mt.lfo_rate_oct;
@@ -1079,20 +1227,13 @@ impl BassSynthEngine {
                     }
                 }
 
-                // Accumulate voice -> global FX & EQ modulations
-                for (acc, m) in fx_mod.iter_mut().zip(mt.fx.iter()) {
-                    *acc += *m;
-                }
-                if any_fx_ext {
-                    for (acc, m) in fx_ext_mod.iter_mut().zip(mt.fx_ext.iter()) {
-                        *acc += *m;
-                    }
-                }
-                eq_shift_mod += mt.eq_shift_st;
-                for bi in 0..NUM_EQ_BANDS {
-                    eq_band_freq_st[bi] += mt.eq_band_freq_st[bi];
-                    eq_band_gain_db[bi] += mt.eq_band_gain_db[bi];
-                    eq_band_dyn_db[bi] += mt.eq_band_dyn_db[bi];
+                // The EQ is global: it follows the newest voice, like the FX
+                if eq_age.map_or(true, |a| v.age > a) {
+                    eq_age = Some(v.age);
+                    eq_shift_mod = mt.eq_shift_st;
+                    eq_band_freq_st = mt.eq_band_freq_st;
+                    eq_band_gain_db = mt.eq_band_gain_db;
+                    eq_band_dyn_db = mt.eq_band_dyn_db;
                 }
 
                 let base_freq = midi_to_hz(v.current_midi + self.pitch_bend_st + mt.pitch_st);
@@ -1146,7 +1287,7 @@ impl BassSynthEngine {
                 let (sub_l, sub_r) = v.sub.process_sample(&sub_p, base_freq, 0.0, sr);
                 let (noi_l, noi_r) = v.noise.process_sample(&noise_p, sr, &mut self.rng);
 
-                // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (Serum 2 routing!)
+                // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (the reference synth routing!)
                 let mut f1_l = 0.0_f32;
                 let mut f1_r = 0.0_f32;
                 let mut f2_l = 0.0_f32;
@@ -1200,10 +1341,11 @@ impl BassSynthEngine {
                 }
 
                 // Dual Filters (Series or Parallel), each with its own level, sends and output
-                let (pf1_l, pf1_r) = v.filter1.process_sample(
+                let (pf1_l, pf1_r) = v.filter1.process(
                     f1_l,
                     f1_r,
                     &f1_p,
+                    &f_ex[0],
                     mt.f1_cutoff_oct,
                     mt.f1_res,
                     v.current_midi,
@@ -1211,10 +1353,11 @@ impl BassSynthEngine {
                 );
                 let (pf1_l, pf1_r) = (pf1_l * mix_g.filter[0], pf1_r * mix_g.filter[0]);
                 let (f2_in_l, f2_in_r) = if self.filter_series { (pf1_l + f2_l, pf1_r + f2_r) } else { (f2_l, f2_r) };
-                let (pf2_l, pf2_r) = v.filter2.process_sample(
+                let (pf2_l, pf2_r) = v.filter2.process(
                     f2_in_l,
                     f2_in_r,
                     &f2_p,
+                    &f_ex[1],
                     mt.f2_cutoff_oct,
                     mt.f2_res,
                     v.current_midi,
@@ -1257,6 +1400,23 @@ impl BassSynthEngine {
                 }
             }
 
+            // No voice sounding: mono and FREE LFOs keep running on the clock, so the display does too
+            if !captured_vis && s & 15 == 0 {
+                for li in 0..NUM_LFOS {
+                    let lp = &self.lfo_params[li];
+                    let m = &mut self.mono_lfos[li];
+                    if !(lp.mono && lfo_used[li]) {
+                        if lp.trig != LfoTrig::Free || matches!(lp.mode, LfoMode::ChaosLorenz | LfoMode::ChaosRossler) {
+                            continue;
+                        }
+                        m.sync_free(self.lfo_free_phase[li], self.lfo_free_sh[li]);
+                        m.tick(lp, self.bpm, dt * 16.0, 1.0, &mut self.rng);
+                    }
+                    self.lfo_vis_x[li] = m.x_vis;
+                    self.lfo_vis_y[li] = m.y_vis;
+                }
+            }
+
             // Busses have no FX chain of their own: level, then into Main (pre FX) or Direct
             if mix_g.any_send {
                 for b in 0..2 {
@@ -1271,33 +1431,55 @@ impl BassSynthEngine {
                 }
             }
 
-            // Serum 2 Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
+            // the reference synth Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
             let mut fx_p = self.fx_params;
             fx_p.bpm = self.bpm;
-            fx_p.dist_mix = (fx_p.dist_mix + fx_mod[3]).clamp(0.0, 1.0);
-            fx_p.hyper_mix = (fx_p.hyper_mix + fx_mod[6]).clamp(0.0, 1.0);
-            fx_p.hyper_detune = (fx_p.hyper_detune + fx_mod[7]).clamp(0.0, 1.0);
-            fx_p.dim_size = (fx_p.dim_size + fx_mod[8]).clamp(0.0, 1.0);
-            fx_p.dim_mix = (fx_p.dim_mix + fx_mod[9]).clamp(0.0, 1.0);
-            fx_p.ott_depth = (fx_p.ott_depth + fx_mod[11]).clamp(0.0, 1.0);
-            fx_p.ott_time = (fx_p.ott_time + fx_mod[12]).clamp(0.0, 1.0);
-            fx_p.delay_feedback = (fx_p.delay_feedback + fx_mod[15]).clamp(0.0, 0.85);
-            fx_p.delay_mix = (fx_p.delay_mix + fx_mod[16]).clamp(0.0, 1.0);
-            if any_fx_ext {
-                for i in 0..FX_EXT_LEN {
-                    if fx_ext_mod[i] != 0.0 {
-                        let (min, max, _, _) = FX_EXT[i];
-                        fx_p.ext[i] = (fx_p.ext[i] + fx_ext_mod[i] * (max - min)).clamp(min, max);
+            if fx_n_slots > 0 {
+                let mut off = [0.0_f32; NUM_MOD_SLOTS];
+                for &si in &fx_slots[..fx_n_slots] {
+                    let si = si as usize;
+                    let sm = &mut self.fx_mod_smooth[si];
+                    *sm = flush_denormal(*sm + fx_smooth_c * (self.fx_mod_raw[si] - *sm));
+                    off[fx_slot_dest[si] as usize] += *sm;
+                }
+                for (k, (id, dest)) in fx_dests[..fx_n_dests].iter().enumerate() {
+                    match dest {
+                        FxDest::Cont(spec) => fx_p.apply_mod(*id, spec, off[k]),
+                        FxDest::Switch(sw) => {
+                            if s == 0 {
+                                fx_duck |= self.update_fx_switch(*id, sw, off[k]);
+                            }
+                            if let Some(e) = self.fx_sw[..self.fx_sw_n].iter().find(|e| e.0 == *id) {
+                                fx_p.set_switch(*id, e.1);
+                            }
+                        }
                     }
                 }
+                fx_p.duck = fx_duck;
+                fx_p.keep_alive = fx_keep;
             }
-            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, fx_mod[2]);
+            #[cfg(test)]
+            {
+                self.fx_eff = fx_p;
+            }
+            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
             // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
             // can dynamically sculpt & sidechain-duck the complete bass signal!
             let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
 
+            if eq_age.is_some() {
+                let eqp = &self.eq.params;
+                eq_shift_mod = (eqp.shift_st + eq_shift_mod).clamp(-24.0, 24.0) - eqp.shift_st;
+                for (bi, band) in eqp.bands.iter().enumerate() {
+                    eq_band_gain_db[bi] = (band.gain_db + eq_band_gain_db[bi]).clamp(-24.0, 24.0) - band.gain_db;
+                    if eq_band_freq_st[bi] != 0.0 {
+                        let f = band.freq_hz.clamp(20.0, 20_000.0);
+                        eq_band_freq_st[bi] = eq_band_freq_st[bi].clamp(12.0 * (20.0 / f).log2(), 12.0 * (20_000.0 / f).log2());
+                    }
+                }
+            }
             // MAutoDynamicEq Master Stage!
             let (eq_l, eq_r) = self.eq.process_sample(
                 pre_eq_l,
@@ -1323,6 +1505,39 @@ impl BassSynthEngine {
         self.eq.update_curve_telemetry();
     }
 
+    /// Moves a modulated FX button or selector toward base + offset, with hysteresis; returns the
+    /// module to fade out first when the change would click.
+    fn update_fx_switch(&mut self, id: u32, sw: &FxSwitch, off: f32) -> u16 {
+        let base = self.fx_params.switch_value(id);
+        let snap = |v: f32| if sw.toggle { if v >= 0.5 { 1.0 } else { 0.0 } } else { v.round().clamp(sw.min, sw.max) };
+        let i = match self.fx_sw[..self.fx_sw_n].iter().position(|e| e.0 == id) {
+            Some(i) => i,
+            None => {
+                let v = snap(base);
+                self.fx_sw[self.fx_sw_n] = (id, v, v);
+                self.fx_sw_n += 1;
+                self.fx_sw_n - 1
+            }
+        };
+        let (_, applied, mut want) = self.fx_sw[i];
+        let x = base + off * (sw.max - sw.min);
+        if sw.toggle {
+            want = if want >= 0.5 { if x <= 0.45 { 0.0 } else { 1.0 } } else if x >= 0.55 { 1.0 } else { 0.0 };
+        } else if (x.clamp(sw.min, sw.max) - want).abs() > 0.6 {
+            want = x.round().clamp(sw.min, sw.max);
+        }
+        let mut duck = 0;
+        let mut applied = applied;
+        if want != applied {
+            match sw.dip {
+                Some(m) if !self.fx.module_silent(m) => duck = 1 << m,
+                _ => applied = want,
+            }
+        }
+        self.fx_sw[i] = (id, applied, want);
+        duck
+    }
+
     pub fn load_user_sample(&mut self, slot: usize, data: &[f32], cycles: f32) {
         self.sample_lib.set_user(slot, data, cycles);
     }
@@ -1335,7 +1550,7 @@ impl BassSynthEngine {
         self.wt_lib.set_user_slot(slot, data);
     }
 
-    /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D Serum 2 canvas!).
+    /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
         self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
     }
@@ -1523,6 +1738,8 @@ impl BassSynthEngine {
                     5 => f.fat = v.clamp(0.0, 1.0),
                     6 => f.mix = v.clamp(0.0, 1.0),
                     7 => f.keytrack = v.clamp(0.0, 1.0),
+                    8 => self.filter_extra[(id / 190) as usize].pan = v.clamp(0.0, 1.0),
+                    9 => self.filter_extra[(id / 190) as usize].clean = v >= 0.5,
                     _ => {}
                 }
             }
@@ -1928,6 +2145,8 @@ impl BassSynthEngine {
                     5 => f.fat,
                     6 => f.mix,
                     7 => f.keytrack,
+                    8 => self.filter_extra[(id / 190) as usize].pan,
+                    9 => if self.filter_extra[(id / 190) as usize].clean { 1.0 } else { 0.0 },
                     _ => 0.0,
                 }
             }
@@ -3065,7 +3284,7 @@ mod tests {
         }
     }
 
-    fn serum_init() -> BassSynthEngine {
+    fn reference_init() -> BassSynthEngine {
         let mut e = BassSynthEngine::new(48_000.0);
         for (id, v) in [(120, 0.0), (140, 0.0), (160, 0.0), (170, 0.0), (107, 1.0), (112, 0.0), (180, 0.0), (270, 0.0), (274, 0.0), (280, 0.0), (283, 0.0), (400, 0.0)] {
             e.set_param(id, v);
@@ -3090,7 +3309,7 @@ mod tests {
 
     #[test]
     fn free_lfo_keeps_running_between_notes() {
-        let mut e = serum_init();
+        let mut e = reference_init();
         e.set_param(2, 1.0);
         for (id, v) in [(231, 9.0), (232, 0.0), (234, 0.0), (233, 1.0), (236, 0.0), (204, 5.0), (118, 0.0)] {
             e.set_param(id, v);
@@ -3111,7 +3330,7 @@ mod tests {
     #[test]
     fn mono_retriggers_unless_legato_and_poly_glides() {
         let pluck = |legato: f32| {
-            let mut e = serum_init();
+            let mut e = reference_init();
             e.set_param(2, 1.0);
             e.set_param(18, legato);
             e.set_param(203, 0.0);
@@ -3121,12 +3340,12 @@ mod tests {
             e.note_on(52, 1.0);
             run_rms(&mut e, 0.05)
         };
-        assert!(pluck(0.0) > 0.01, "Serum default: an overlapping mono note retriggers the envelopes");
+        assert!(pluck(0.0) > 0.01, "the reference synth default: an overlapping mono note retriggers the envelopes");
         assert!(pluck(1.0) < 1e-3, "LEGATO on: overlapping notes do not retrigger");
         assert_eq!(BassSynthEngine::new(48_000.0).get_param(19), 1.0, "PORTA ALWAYS defaults on");
 
         let zero_crossings = |always: f32| {
-            let mut e = serum_init();
+            let mut e = reference_init();
             e.set_param(2, 0.0);
             e.set_param(3, 300.0);
             e.set_param(19, always);
@@ -3147,7 +3366,7 @@ mod tests {
 
     #[test]
     fn full_amount_modulates_the_whole_knob_range() {
-        let mut e = serum_init();
+        let mut e = reference_init();
         e.set_param(106, 0.5);
         for (id, v) in [(180, 1.0), (181, 3.0), (182, 20.0), (183, 0.0), (187, 0.0), (10, 1.0)] {
             e.set_param(id, v);
@@ -3158,7 +3377,7 @@ mod tests {
         e.set_param(803, 0.0);
         e.note_on(93, 1.0);
         let modded = run_rms(&mut e, 0.4);
-        let mut open = serum_init();
+        let mut open = reference_init();
         open.set_param(106, 0.5);
         for (id, v) in [(180, 1.0), (181, 3.0), (182, 20000.0), (183, 0.0), (187, 0.0)] {
             open.set_param(id, v);
@@ -3170,8 +3389,8 @@ mod tests {
 
     #[test]
     fn version_1_patches_keep_their_mod_depth() {
-        let mut e = serum_init();
-        assert!(e.export_patch().starts_with("BSP3"));
+        let mut e = reference_init();
+        assert!(e.export_patch().starts_with("BSP4"));
         assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
         assert!((e.get_param(802) - 0.4).abs() < 0.01, "5-octave scale converts to full range: {}", e.get_param(802));
         assert!(e.import_patch("BSP2\n800=8\n801=182\n802=0.8\n"));
@@ -3180,7 +3399,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod serum_fn_tests {
+mod reference_fn_tests {
     use super::*;
 
     fn init() -> BassSynthEngine {
@@ -3254,7 +3473,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_unison_stacks_up_to_16_voices() {
+    fn reference_unison_stacks_up_to_16_voices() {
         let mut e = init();
         e.set_param(107, 16.0);
         assert_eq!(e.get_param(107), 16.0);
@@ -3266,7 +3485,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_blend_is_a_dry_wet_mix_that_is_even_at_75_percent() {
+    fn reference_blend_is_a_dry_wet_mix_that_is_even_at_75_percent() {
         let three = |blend: f32| osc_steady(3, 1.0, blend);
         let (lo, mid) = (st(220.0, -2.0), 220.0);
         let even = three(0.75);
@@ -3289,7 +3508,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_unison_stack_transposes_voices() {
+    fn reference_unison_stack_transposes_voices() {
         let base = [(107, 3.0), (108, 0.0), (109, 0.0)];
         let with = |stack: f32, blend: f32| {
             let mut s = base.to_vec();
@@ -3327,7 +3546,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_porta_is_a_timed_glide_with_curve_and_scaled() {
+    fn reference_porta_is_a_timed_glide_with_curve_and_scaled() {
         let half = glide_semitones(&[], 57, 100.0);
         assert!((half - 6.0).abs() < 0.3, "linear glide is halfway at half the PORTA time: {half}");
         let done = glide_semitones(&[], 57, 205.0);
@@ -3345,7 +3564,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_porta_without_always_needs_a_held_note_in_poly_too() {
+    fn reference_porta_without_always_needs_a_held_note_in_poly_too() {
         let second_voice_pitch = |release_first: bool| {
             let mut e = init();
             e.set_param(2, 0.0);
@@ -3379,7 +3598,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_mod_wheel_aftertouch_pitch_bend_and_fixed_are_sources() {
+    fn reference_mod_wheel_aftertouch_pitch_bend_and_fixed_are_sources() {
         assert!(level_from(25.0, &[(1800, 1.0)]) > 0.02, "mod wheel up");
         assert!(level_from(25.0, &[(1800, 0.0)]) < 1e-4, "mod wheel down");
         assert!(level_from(26.0, &[(1801, 1.0)]) > 0.02, "aftertouch pressed");
@@ -3413,7 +3632,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_note_on_alt_and_rand_sources_change_per_note() {
+    fn reference_note_on_alt_and_rand_sources_change_per_note() {
         let to_level = |src: f32| [(800, src), (801, 118.0), (802, 1.0)];
         let alt1 = per_note_levels(&to_level(31.0), 4);
         let alt2 = per_note_levels(&to_level(32.0), 4);
@@ -3438,14 +3657,14 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_active_voices_source_scales_with_polyphony() {
+    fn reference_active_voices_source_scales_with_polyphony() {
         let mono = level_from(35.0, &[]);
         let poly_one = level_from(35.0, &[(2, 0.0)]);
         assert!(mono > 0.02 && poly_one > 0.0 && mono > 3.0 * poly_one, "1 of 4 voices: {poly_one} vs mono {mono}");
     }
 
     #[test]
-    fn serum_aux_invert_and_slot_output_scale_the_modulation() {
+    fn reference_aux_invert_and_slot_output_scale_the_modulation() {
         let aux = |macro2: f32, inv: f32| level_from(8.0, &[(10, 1.0), (11, macro2), (805, 9.0), (807, inv)]);
         assert!(aux(1.0, 0.0) > 0.02 && aux(0.0, 0.0) < 1e-4, "aux multiplies");
         assert!(aux(1.0, 1.0) < 1e-4 && aux(0.0, 1.0) > 0.02, "INV flips the aux source");
@@ -3457,7 +3676,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_macro_can_be_a_destination() {
+    fn reference_macro_can_be_a_destination() {
         assert!(modulation::is_mod_dest(10) && modulation::is_mod_dest(17));
         let chained = |amount: f32| level_from(8.0, &[(10, 0.0), (808, 12.0), (809, 10.0), (810, amount)]);
         assert!(chained(0.0) < 1e-4, "macro 1 at zero");
@@ -3465,7 +3684,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_envelope_legato_inverted_flips_retrigger() {
+    fn reference_envelope_legato_inverted_flips_retrigger() {
         let second_note = |legato: f32, env1_inverted: f32| {
             let mut e = init();
             e.set_param(18, legato);
@@ -3484,7 +3703,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_stolen_voice_keeps_its_wavetable_phase() {
+    fn reference_stolen_voice_keeps_its_wavetable_phase() {
         let run = |retrigger: bool| {
             let mut e = init();
             e.set_param(3, 0.0);
@@ -3501,7 +3720,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_note_source_only_glides_when_asked() {
+    fn reference_note_source_only_glides_when_asked() {
         let jump_level = |follow: f32| {
             let mut e = init();
             e.set_param(18, 1.0);
@@ -3522,7 +3741,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_release_velocity_is_a_source() {
+    fn reference_release_velocity_is_a_source() {
         let tail = |rel_vel: f32| {
             let mut e = init();
             e.set_param(118, 0.0);
@@ -3541,9 +3760,9 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_old_patches_and_presets_keep_their_glide_and_blend() {
+    fn reference_old_patches_and_presets_keep_their_glide_and_blend() {
         let mut e = init();
-        assert!(e.export_patch().starts_with("BSP3"));
+        assert!(e.export_patch().starts_with("BSP4"));
         e.set_param(1804, 1.0);
         assert!(e.import_patch("BSP2\n3=100\n109=1\n"));
         assert_eq!(e.get_param(3), 300.0, "a 100 ms time constant is a 300 ms glide");

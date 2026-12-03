@@ -2,6 +2,6 @@
 name = "bass-synth-dsp"
 version = "0.1.0"
 edition = "2021"
-description = "Serum 2-inspired Bass Synthesizer + MAutoDynamicEq-faithful Dynamic Equalizer in pure Rust"
+description = "Bass Synthesizer + MAutoDynamicEq-faithful Dynamic Equalizer in pure Rust"
 
 [dependencies]

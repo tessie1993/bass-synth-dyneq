@@ -83,7 +83,7 @@ fn rms(buf: &[f32]) -> f32 {
 
 // Manual p.31/144/145: Init has only OSC A, routed to FILTER 1 which is not enabled; the rest route to Main.
 #[test]
-fn init_patch_matches_the_serum_init_preset() {
+fn init_patch_matches_the_reference_init_preset() {
     let mut eng = BassSynthEngine::new(SR);
     eng.apply_preset(3);
     eng.init_patch();

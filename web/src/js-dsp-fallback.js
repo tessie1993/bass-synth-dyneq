@@ -1,7 +1,7 @@
 // Compact CSP-Fallback DSP Engine (ONLY activated if the host iframe/browser CSP
 // blocks WebAssembly compilation with "Wasm code generation disallowed by embedder").
 // Mirrors the exact parameter IDs (0..751), 812-float telemetry layout, 7-band MASF EQ
-// analytical curves, dynamic gain reduction, 8 presets, and Serum 2 bass synthesis so the
+// analytical curves, dynamic gain reduction, 8 presets, and the reference synth bass synthesis so the
 // web app stays 100% playable even inside strict-CSP preview iframes.
 
 import { PARAM_META } from './params.js';

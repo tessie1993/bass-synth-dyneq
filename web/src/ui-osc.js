@@ -1,4 +1,4 @@
-// Serum 2 style oscillator panel body: pitch fields, source display, loop / unison row,
+// reference-style oscillator panel body: pitch fields, source display, loop / unison row,
 // per-type knobs, dual warp slots, unison gear sheet and the routing button.
 
 import {

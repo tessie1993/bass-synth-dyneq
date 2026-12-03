@@ -1,8 +1,9 @@
-// Serum-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
+// reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
 import { PARAM_ID, createKnob } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
+import { openSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
 export function mountKeyboardBar(container, engine) {
   if (!container) throw new Error('mountKeyboardBar requires a container element');
@@ -192,7 +193,7 @@ export function mountKeyboardBar(container, engine) {
   octGrp.appendChild(holdBtn);
   octGrp.appendChild(midiBadge);
 
-  // Serum keyboard settings: TRANSPOSE, KEY, SCALE
+  // the reference synth keyboard settings: TRANSPOSE, KEY, SCALE
   const tuneGrp = document.createElement('div');
   tuneGrp.className = 'kb-group kb-tune-grp';
   const tuneLbl = (text) => {
@@ -299,6 +300,243 @@ export function mountKeyboardBar(container, engine) {
   playArea.appendChild(quickBar);
   playArea.appendChild(keysOuter);
   root.appendChild(playArea);
+
+  // ==========================================================
+  // PHONE DOCK: toolbar, three-state handle, settings sheet
+  // ==========================================================
+  const DOCK_KEY = 'bass-synth-kb-dock-v1';
+  const DOCK_STATES = ['full', 'mini', 'hidden'];
+  const DOCK_LABEL = { full: 'full', mini: 'compact', hidden: 'hidden' };
+  const landscapeMq = window.matchMedia ? window.matchMedia('(orientation: landscape)') : null;
+  let dockStored = null;
+  try {
+    const v = localStorage.getItem(DOCK_KEY);
+    if (DOCK_STATES.includes(v)) dockStored = v;
+  } catch (_) {}
+  let dockState = dockStored || (landscapeMq && landscapeMq.matches ? 'mini' : 'full');
+
+  const dockBar = document.createElement('div');
+  dockBar.className = 'kb-dock-bar';
+  const mkBtn = (cls, text, label) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    if (text) b.textContent = text;
+    if (label) b.setAttribute('aria-label', label);
+    return b;
+  };
+  const dockHandle = mkBtn('kb-dock-handle', '', '');
+  dockHandle.innerHTML =
+    '<svg viewBox="0 0 24 14" width="22" height="13" aria-hidden="true" focusable="false"><rect x="1" y="1" width="22" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6 1v12M12 1v12M18 1v12" stroke="currentColor" stroke-width="1.2"/></svg><span class="kb-dock-caret" aria-hidden="true"></span>';
+  const tbOctDec = mkBtn('kb-tb-btn kb-tb-oct', '−', 'Octave down');
+  const tbOct = document.createElement('span');
+  tbOct.className = 'kb-tb-badge';
+  const tbOctInc = mkBtn('kb-tb-btn kb-tb-oct', '+', 'Octave up');
+  const tbPlay = mkBtn('kb-tb-btn kb-tb-play', '▶', 'Play clip');
+  const tbArp = mkBtn('kb-tb-btn kb-tb-arp', 'ARP', 'Arpeggiator on');
+  const tbBpmGrp = document.createElement('div');
+  tbBpmGrp.className = 'kb-tb-bpmgrp';
+  const tbBpmDec = mkBtn('kb-tb-btn kb-tb-step', '\u2212', 'Tempo down');
+  const tbBpm = mkBtn('kb-tb-btn kb-tb-bpm', '', 'Tempo');
+  const tbBpmInc = mkBtn('kb-tb-btn kb-tb-step', '+', 'Tempo up');
+  tbBpmGrp.append(tbBpmDec, tbBpm, tbBpmInc);
+  const tbGear = mkBtn('kb-tb-btn kb-tb-gear', '⚙', 'Keyboard settings');
+  dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbPlay, tbArp, tbBpmGrp, tbGear);
+  root.insertBefore(dockBar, playArea);
+
+  const bendGrp = document.createElement('div');
+  bendGrp.className = 'kb-group kb-bend-grp';
+
+  function releaseHeldKeys() {
+    pointerNoteMap.forEach((midi, id) => {
+      try {
+        keysOuter.releasePointerCapture(id);
+      } catch (_) {}
+      triggerKeyOff(midi);
+    });
+    pointerNoteMap.clear();
+  }
+
+  function applyDock(state, persist) {
+    if (!DOCK_STATES.includes(state)) state = 'full';
+    if (state !== dockState || persist) releaseHeldKeys();
+    dockState = state;
+    root.dataset.kbState = state;
+    const label = `Keyboard ${DOCK_LABEL[state]}. Tap to change size`;
+    dockHandle.setAttribute('aria-label', label);
+    dockHandle.title = label;
+    if (persist) {
+      try {
+        localStorage.setItem(DOCK_KEY, state);
+      } catch (_) {}
+    }
+  }
+  dockHandle.addEventListener('click', () => {
+    applyDock(DOCK_STATES[(DOCK_STATES.indexOf(dockState) + 1) % DOCK_STATES.length], true);
+  });
+  if (landscapeMq && landscapeMq.addEventListener) {
+    landscapeMq.addEventListener('change', () => {
+      if (!dockStored && !localStorageHasDock()) applyDock(landscapeMq.matches ? 'mini' : 'full', false);
+    });
+  }
+  function localStorageHasDock() {
+    try {
+      return DOCK_STATES.includes(localStorage.getItem(DOCK_KEY));
+    } catch (_) {
+      return false;
+    }
+  }
+
+  tbPlay.addEventListener('click', () => playBtn.click());
+  tbArp.addEventListener('click', () => arpLed.click());
+  tbOctDec.addEventListener('click', () => octDec.click());
+  tbOctInc.addEventListener('click', () => octInc.click());
+  const bpmNow = () => engine.getParam(PARAM_ID.BPM);
+  const setBpm = (v) => engine.setParam(PARAM_ID.BPM, Math.max(40, Math.min(240, Math.round(v * 10) / 10)), true);
+  const holdRepeat = (btn, fn) => {
+    let t1 = null;
+    let t2 = null;
+    const stop = () => {
+      clearTimeout(t1);
+      clearInterval(t2);
+      t1 = t2 = null;
+    };
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button > 0) return;
+      stop();
+      fn();
+      t1 = setTimeout(() => {
+        t2 = setInterval(fn, 80);
+      }, 400);
+    });
+    ['pointerup', 'pointercancel', 'pointerleave', 'blur'].forEach((ev) => btn.addEventListener(ev, stop));
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        fn();
+      }
+    });
+  };
+  holdRepeat(tbBpmDec, () => setBpm(Math.round(bpmNow()) - 1));
+  holdRepeat(tbBpmInc, () => setBpm(Math.round(bpmNow()) + 1));
+
+  let tempoSync = null;
+  tbBpm.addEventListener('click', () => {
+    const wrap = document.createElement('div');
+    wrap.className = 'kb-tempo';
+    const num = document.createElement('input');
+    num.type = 'number';
+    num.min = '40';
+    num.max = '240';
+    num.step = '0.1';
+    num.inputMode = 'decimal';
+    num.className = 's2-num-input kb-tempo-num';
+    num.setAttribute('aria-label', 'Tempo in BPM');
+    const range = document.createElement('input');
+    range.type = 'range';
+    range.min = '40';
+    range.max = '240';
+    range.step = '1';
+    range.className = 'kb-tempo-range';
+    range.setAttribute('aria-label', 'Tempo slider');
+    const steps = document.createElement('div');
+    steps.className = 'kb-tempo-steps';
+    [-5, -0.5, 0.5, 5].forEach((d) => {
+      const b = mkBtn('s2-step-btn kb-tempo-step', (d > 0 ? '+' : '−') + Math.abs(d), `${d > 0 ? 'Increase' : 'Decrease'} tempo by ${Math.abs(d)}`);
+      holdRepeat(b, () => setBpm(bpmNow() + d));
+      steps.appendChild(b);
+    });
+    const tapBtn = mkBtn('s2-toggle is-cyan kb-tempo-tap', 'TAP TEMPO', 'Tap tempo');
+    let taps = [];
+    tapBtn.addEventListener('click', () => {
+      const now = performance.now();
+      if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];
+      taps.push(now);
+      if (taps.length > 4) taps.shift();
+      if (taps.length >= 2) setBpm(60000 / ((taps[taps.length - 1] - taps[0]) / (taps.length - 1)));
+    });
+    num.addEventListener('change', () => setBpm(Number(num.value) || bpmNow()));
+    range.addEventListener('input', () => setBpm(Number(range.value)));
+    wrap.append(num, range, steps, tapBtn);
+    tempoSync = () => {
+      const v = bpmNow();
+      if (document.activeElement !== num) num.value = String(Math.round(v * 10) / 10);
+      range.value = String(Math.round(v));
+    };
+    tempoSync();
+    openSheet({ title: 'TEMPO', content: wrap, onClose: () => (tempoSync = null) });
+  });
+  const syncTempoSheet = () => {
+    if (tempoSync) tempoSync();
+  };
+
+  setGroupExclusive('kb-sheet', false);
+  let sheetSections = null;
+  const buildSections = () => {
+    const mk = (id, title, defaultOpen, kids) => {
+      const card = document.createElement('section');
+      card.className = 'kb-sec';
+      const head = document.createElement('div');
+      head.className = 'kb-sec-head';
+      const t = document.createElement('span');
+      t.className = 'kb-sec-title';
+      t.textContent = title;
+      head.appendChild(t);
+      const body = document.createElement('div');
+      body.className = 'kb-sec-body';
+      card.append(head, body);
+      makeCollapsible(card, head, body, { id: 'kb-sheet-' + id, group: 'kb-sheet', defaultOpen });
+      return { card, body, kids };
+    };
+    bendGrp.className = 'kb-group kb-bend-grp';
+    const bendLbl = document.createElement('span');
+    bendLbl.className = 's2-micro-lbl';
+    bendLbl.textContent = 'BEND UP / DOWN';
+    bendGrp.appendChild(bendLbl);
+    return [
+      mk('voicing', 'VOICING', true, [voiceGrp]),
+      mk('tuning', 'TUNING', true, [tuneGrp]),
+      mk('keys', 'KEYS', false, [octGrp, pianoGrp, bendGrp]),
+      mk('seq', 'CLIP / ARP / TEMPO', false, [quickBar]),
+    ];
+  };
+
+  tbGear.addEventListener('click', () => {
+    releaseHeldKeys();
+    if (!sheetSections) sheetSections = buildSections();
+    const wrap = document.createElement('div');
+    wrap.className = 'kb-sheet';
+    sheetSections.forEach((sec) => {
+      sec.kids.forEach((k) => sec.body.appendChild(k));
+      wrap.appendChild(sec.card);
+    });
+    bendGrp.appendChild(rangeBox);
+    syncAll();
+    syncTune();
+    openSheet({
+      title: 'KEYBOARD',
+      content: wrap,
+      onClose: () => {
+        topStrip.append(voiceGrp, octGrp, tuneGrp, pianoGrp);
+        root.insertBefore(topStrip, dockBar);
+        wheelsGrp.insertBefore(rangeBox, modWheel.el);
+        playArea.insertBefore(quickBar, keysOuter);
+        syncAll();
+        syncTune();
+      },
+    });
+  });
+
+  const dockEl = container;
+  if (typeof ResizeObserver === 'function') {
+    const setDockH = () => {
+      const h = Math.round(dockEl.getBoundingClientRect().height * 100) / 100;
+      document.documentElement.style.setProperty('--dock-h', `${h}px`);
+    };
+    new ResizeObserver(setDockH).observe(dockEl);
+    setDockH();
+  }
 
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
@@ -446,6 +684,7 @@ export function mountKeyboardBar(container, engine) {
     keyElemByMidi.clear();
     const startMidi = (baseOctave + 1) * 12; // baseOctave=1 => C1=24
     octBadge.textContent = `C${baseOctave}`;
+    tbOct.textContent = `C${baseOctave}`;
     const NUM_KEYS = kbPrefs.keys;
     sizeBtn.textContent = `${Math.round((NUM_KEYS - 1) / 12)} OCT`;
     keysOuter.classList.toggle('is-tall', !!kbPrefs.tall);
@@ -745,6 +984,14 @@ export function mountKeyboardBar(container, engine) {
     swVal.textContent = sw > 0 ? sw + '%' : 'OFF';
 
     bpmInput.value = String(Math.round(engine.getParam(PARAM_ID.BPM)));
+
+    tbPlay.textContent = playing ? '\u25A0' : '\u25B6';
+    tbPlay.setAttribute('aria-label', playing ? 'Stop clip' : 'Play clip');
+    tbPlay.classList.toggle('is-active', playing);
+    tbArp.classList.toggle('is-active', arpOn);
+    const bv = engine.getParam(PARAM_ID.BPM);
+    tbBpm.textContent = String(Number.isInteger(bv) ? bv : Math.round(bv * 10) / 10);
+    syncTempoSheet();
   }
 
   function renderFrame(telemetry) {
@@ -795,6 +1042,7 @@ export function mountKeyboardBar(container, engine) {
 
   buildKeyboardKeys();
   syncAll();
+  applyDock(dockState, false);
 
   return {
     syncAll,

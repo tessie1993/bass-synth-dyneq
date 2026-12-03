@@ -1,9 +1,9 @@
 /* Bass Synth + MAutoDynamicEq Theme & Responsive Layout CSS
- * Zero external URLs. Faithful Serum 2 + Melda MAutoDynamicEq palette.
+ * Zero external URLs. Melda MAutoDynamicEq palette.
  */
 
 :root {
-  /* Serum 2 Tokens */
+  /* the reference synth Tokens */
   --bg-deep: #1b2025;
   --bg-frame: #23282d;
   --bg-mod: #24292f;
@@ -328,7 +328,7 @@ input {
 }
 
 /* ==========================================================
- * SERUM 2 SYNTH RACK
+ * REFERENCE 2 SYNTH RACK
  * ========================================================== */
 .synth-rack {
   display: flex;
@@ -654,7 +654,7 @@ input {
   pointer-events: none;
 }
 
-/* Signature Brushed Metallic Serum 2 Lower Osc Chassis */
+/* Signature Brushed Metallic the reference synth Lower Osc Chassis */
 .s2-osc-chassis {
   background: linear-gradient(180deg, #5d6c78 0%, #48545f 100%);
   padding: 6px;
@@ -1150,64 +1150,6 @@ input {
 }
 
 /* Modulation mapping */
-.s2-map-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  margin-bottom: 6px;
-  background: #1a2226;
-  border: 1px solid #2d3a40;
-  border-radius: 6px;
-  position: sticky;
-  top: 0;
-  z-index: 20;
-}
-.synth-rack.is-mapping .s2-map-bar {
-  border-color: var(--map-color, #2ba6e1);
-  box-shadow: 0 0 0 1px var(--map-color, #2ba6e1), 0 4px 14px rgba(0, 0, 0, 0.5);
-}
-.s2-map-label {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #8fa3ab;
-}
-.s2-map-chips {
-  display: flex;
-  gap: 4px;
-  overflow-x: auto;
-  flex: 0 1 auto;
-  scrollbar-width: none;
-}
-.s2-map-chips::-webkit-scrollbar {
-  display: none;
-}
-.s2-map-chip {
-  flex: 0 0 auto;
-  min-width: 36px;
-  min-height: 32px;
-  padding: 0 8px;
-  font: 700 11px/1 inherit;
-  color: var(--chip-color, #2ba6e1);
-  background: #11181b;
-  border: 1px solid var(--chip-color, #2ba6e1);
-  border-radius: 4px;
-  cursor: pointer;
-}
-.s2-map-chip.is-armed {
-  color: #0d1214;
-  background: var(--chip-color, #2ba6e1);
-}
-.s2-map-hint {
-  flex: 1 1 0;
-  min-width: 0;
-  font-size: 11px;
-  color: #b9c9cf;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .s2-map-done {
   flex: 0 0 auto;
 }
@@ -1216,18 +1158,6 @@ input {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
-}
-.s2-mod-source.is-armed {
-  outline: 2px solid var(--map-color, #2ba6e1);
-  outline-offset: 1px;
-}
-.synth-rack.is-mapping .knob-widget.is-mod-dest .knob-dial {
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--map-color, #2ba6e1);
-  cursor: ns-resize;
-}
-.synth-rack.is-mapping .knob-widget:not(.is-mod-dest) {
-  opacity: 0.35;
 }
 .s2-matrix-row.is-bypassed .s2-mtx-sel,
 .s2-matrix-row.is-bypassed .s2-mtx-amt-wrap {
@@ -1259,22 +1189,6 @@ input {
 .s2-knob-menu-empty {
   color: #8fa3ab;
   margin-bottom: 4px;
-}
-.s2-knob-menu-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 6px;
-}
-@media (max-width: 720px) {
-  .s2-map-bar {
-    flex-wrap: wrap;
-  }
-  .s2-map-hint {
-    flex-basis: 100%;
-    order: 5;
-    white-space: normal;
-  }
 }
 
 /* Phase 2: 8 macros, 10 LFOs, FX ordering, matrix aux/curve, mixer, arp, clip */
@@ -1413,7 +1327,7 @@ input {
   }
 }
 
-/* Serum-style pages: OSC | MIX | FX | MATRIX | ARP-CLIP with a persistent modulator strip */
+/* reference-style pages: OSC | MIX | FX | MATRIX | ARP-CLIP with a persistent modulator strip */
 .synth-rack[data-subtab="osc"] .s2-panel:not([data-section="osc"]):not([data-section="mod"]),
 .synth-rack[data-subtab="mix"] .s2-panel:not([data-section="mix"]):not([data-section="mod"]),
 .synth-rack[data-subtab="fx"] .s2-panel:not([data-section="fx"]):not([data-section="mod"]),
@@ -1454,15 +1368,6 @@ input {
   .synth-rack:not([data-subtab="mod"]) .s2-panel[data-section="mod"] {
     display: none;
   }
-}
-.s2-map-chips {
-  flex-wrap: wrap;
-  overflow: visible;
-}
-.s2-map-chips .s2-map-chip {
-  min-width: 30px;
-  padding: 3px 5px;
-  font-size: 10px;
 }
 .s2-mod-source {
   position: relative;
@@ -1577,36 +1482,6 @@ input {
   color: #ff6b8b;
 }
 
-@media (max-width: 900px) {
-  .s2-map-bar {
-    padding: 4px 6px;
-    gap: 4px;
-    margin-bottom: 0;
-  }
-  .s2-map-label {
-    display: none;
-  }
-  .s2-map-chips {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 3px;
-    flex: 1 1 100%;
-  }
-  .s2-map-chips .s2-map-chip {
-    min-width: 0;
-    min-height: 28px;
-    padding: 2px 0;
-    font-size: 9px;
-  }
-  .s2-map-hint {
-    font-size: 10px;
-  }
-  .synth-rack:not(.is-mapping) .s2-map-hint {
-    display: none;
-  }
-}
-
-/* Only the source bar sticks; the header scrolls away */
 .app-header {
   position: static;
 }
@@ -1662,9 +1537,6 @@ input {
 .app-nav .synth-subtab-btn {
   flex: 1 0 auto;
   min-height: 38px;
-}
-.s2-map-bar {
-  top: var(--nav-h, 0px);
 }
 @media (max-width: 900px) {
   .mode-tabs {
@@ -1769,7 +1641,7 @@ input {
 .tl-canvas { flex: 1 1 auto; min-width: 0; width: 100%; display: block; cursor: grab; }
 .s2-timeline-panel { grid-column: 1 / -1; }
 
-/* ===== Serum 2 layout: one header row with the tabs, modules side by side, mod row always visible ===== */
+/* ===== the reference synth layout: one header row with the tabs, modules side by side, mod row always visible ===== */
 .mode-tabs { display: none; }
 .brand-title { font-size: 13px; letter-spacing: 0.14em; color: #dfe7ee; }
 .hdr-menu { position: relative; }
@@ -1848,10 +1720,8 @@ input {
   #eq-pane { overflow: auto; }
   .synth-rack { height: 100%; gap: 4px; }
   .synth-page-area { order: 1; flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; gap: 4px; padding-top: 4px; }
-  .s2-map-bar { order: 2; position: static; flex: 0 0 auto; }
   .synth-mod-row { order: 3; flex: 0 0 auto; grid-template-columns: 250px minmax(0, 1fr) minmax(0, 1.25fr) 150px; gap: 4px; }
-  .synth-rack[data-subtab="rec"] .synth-mod-row,
-  .synth-rack[data-subtab="rec"] .s2-map-bar { display: none; }
+  .synth-rack[data-subtab="rec"] .synth-mod-row { display: none; }
   .synth-upper-row { grid-template-columns: 112px repeat(3, minmax(0, 1fr)) 124px minmax(0, 0.95fr); gap: 4px; }
   .synth-rack:not([data-subtab="osc"]) .synth-upper-row { display: none; }
   .synth-rack[data-subtab="osc"] .synth-page-row,
@@ -1867,9 +1737,6 @@ input {
   .app-nav .synth-subtab-btn { min-width: 0; padding: 0 10px; font-size: 11px; }
   .preset-bar select { width: 200px; }
   .brand-badge .kb-oct-badge { font-size: 8px; padding: 1px 4px; }
-  .s2-map-hint { display: none; }
-  .s2-map-bar { padding: 2px 6px; }
-  .s2-map-bar .s2-map-chip { min-height: 22px; height: 22px; }
   .synth-mod-row .s2-panel-head { min-height: 26px; padding: 2px 6px; }
   .synth-mod-row .s2-env-canvas, .synth-mod-row .s2-lfo-canvas { height: 70px; }
   .synth-mod-row .s2-macro-grid { grid-template-columns: repeat(4, 1fr); gap: 2px 2px; padding: 4px; }
@@ -1918,7 +1785,6 @@ input {
   .app-nav .synth-subtab-btn { min-height: 42px; padding: 0 11px; font-size: 11px; letter-spacing: 0.06em; }
   .app-nav .synth-subtab-btn[data-tab="osc"] { order: -2; }
   .app-nav .synth-subtab-btn[data-tab="mod"] { order: -1; }
-  .s2-map-chips .s2-map-chip { min-height: 32px; }
 
   .keyboard-dock, .kb-dock { display: contents; }
   .kb-controls-strip { padding: 6px; background: #181c21; border-top: 1px solid var(--border-bevel); justify-content: flex-start; }
@@ -1939,7 +1805,6 @@ input {
 }
 @media (max-width: 1099px) and (max-height: 520px) {
   .kb-keys-outer { position: relative; }
-  .s2-map-bar { position: static; }
 }
 @media (max-width: 480px) {
   .header-actions .kb-pb-wrap .s2-micro-lbl { display: none; }
@@ -1948,7 +1813,7 @@ input {
 }
 
 @media (min-width: 1100px) {
-  /* keyboard dock: bend left of the keys, key options right, like Serum */
+  /* keyboard dock: bend left of the keys, key options right, like the reference synth */
   .kb-dock { position: relative; }
   .kb-controls-strip { overflow: visible; flex-wrap: wrap; gap: 4px 6px; justify-content: space-between; }
   .kb-group { padding: 3px 7px; gap: 5px; }
@@ -2027,7 +1892,7 @@ input {
   .synth-mod-row { grid-template-columns: 190px minmax(0, 1fr) minmax(0, 1.7fr) 124px; }
 }
 
-/* ===== FX PAGE (Serum-style rack list + module rows) — begin ===== */
+/* ===== FX PAGE (reference-style rack list + module rows) — begin ===== */
 .s2-fx-panel { display: flex; flex-direction: column; min-height: 0; }
 .s2-fx-body { display: flex; align-items: stretch; gap: 4px; padding: 4px; min-height: 0; min-width: 0; }
 .s2-fx-side { flex: 0 0 176px; display: flex; flex-direction: column; gap: 4px; min-height: 0; min-width: 0; }
@@ -2207,7 +2072,7 @@ input {
   .s2-fx-panel .s2-fx-mod > .s2-knob-row .knob-widget { flex: 0 0 auto; min-width: 62px; }
 }
 /* ===== FX PAGE — end ===== */
-/* ===== BEGIN Serum-style MIX rows, GLOBAL panes, phone tab bar ===== */
+/* ===== BEGIN reference-style MIX rows, GLOBAL panes, phone tab bar ===== */
 .knob-widget.s2-hfader {
   display: flex;
   flex-direction: row;
@@ -2296,7 +2161,6 @@ input {
   text-shadow: 0 1px 2px #000;
   pointer-events: none;
 }
-.synth-rack.is-mapping .s2-hfader.is-mod-dest .s2-hfader-slot { border-color: var(--map-color, #2ba6e1); box-shadow: 0 0 0 1px var(--map-color, #2ba6e1); }
 
 /* MIX: one horizontal row per source */
 .s2-mix-panel .s2-mix-grid {
@@ -2489,8 +2353,8 @@ input {
   .s2-gl-uni-row .s2-step-btn { min-width: 26px; }
   .s2-gl-uni-faders { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-/* ===== END Serum-style MIX rows, GLOBAL panes, phone tab bar ===== */
-/* Serum-function additions: unison stack, voicing extras, matrix aux invert / output */
+/* ===== END reference-style MIX rows, GLOBAL panes, phone tab bar ===== */
+/* Reference-function additions: unison stack, voicing extras, matrix aux invert / output */
 .s2-stack-sel { max-width: 92px; margin-left: 6px; }
 .s2-voicing-body { flex-wrap: wrap; }
 .s2-mtx-inv { min-height: 22px; padding: 2px 6px; font-size: 9px; }
@@ -2611,7 +2475,7 @@ input {
 }
 /* === end LFO graph editor === */
 
-/* ==== ARP / CLIP modules + Serum keyboard strip (begin) ==== */
+/* ==== ARP / CLIP modules + the reference synth keyboard strip (begin) ==== */
 .sq-root { --sq-clip: #3ecfa0; --sq-arp: var(--s2-purple); }
 .sq-head { gap: 8px; flex-wrap: nowrap; }
 .sq-tab { display: flex; align-items: center; gap: 6px; padding: 2px 12px 2px 7px; border: 1px solid var(--border-bevel); border-radius: 4px; background: #181d22; }
@@ -2738,7 +2602,6 @@ input {
   .sq-hint { flex-basis: 100%; }
 }
 @media (max-width: 1099px) and (max-height: 520px) {
-  .kb-play-area { position: relative; }
   .sq-roll { height: 250px; }
 }
 @media (max-width: 520px) {
@@ -2759,7 +2622,7 @@ input {
   .sq-roll { height: clamp(210px, calc(100vh - 690px), 560px); }
   .synth-rack[data-subtab="seq"] .synth-lower-row { display: none; }
 }
-/* ==== ARP / CLIP modules + Serum keyboard strip (end) ==== */
+/* ==== ARP / CLIP modules + the reference synth keyboard strip (end) ==== */
 
 /* ===== Content packs: source button, sample playback bar, content browser ===== */
 .s2-bank-sel[hidden], .s2-smp-bar[hidden], .s2-smp-range[hidden], .s2-smp-cell[hidden] { display: none !important; }
@@ -2963,7 +2826,6 @@ input {
 /* ===== BEGIN navigation fixes, MIX strips, MATRIX table, filter panel (ui-pages.js) ===== */
 .hdr-menu-backdrop { position: fixed; inset: 0; z-index: 79; background: rgba(8, 10, 12, 0.4); }
 .hdr-menu-backdrop[hidden] { display: none; }
-.s2-map-fold { display: none; }
 @media (max-width: 1099px) {
   .header-actions .hdr-btn, .preset-bar .hdr-btn { min-height: 44px; min-width: 44px; }
   .preset-bar .s2-select, .hdr-menu-panel .hdr-btn { min-height: 44px; }
@@ -2978,17 +2840,6 @@ input {
   .app-nav .synth-subtabs { display: grid; grid-template-columns: repeat(20, minmax(0, 1fr)); }
   .app-nav .synth-subtab-btn { grid-column: span 4; font-size: 11px; letter-spacing: 0.04em; }
   .app-nav .synth-subtab-btn.is-extra { grid-column: span 5; border-top: 1px solid #232b31; }
-}
-@media (max-width: 900px) {
-  .s2-map-bar { flex-wrap: wrap; }
-  .s2-map-fold { display: inline-flex; align-items: center; justify-content: space-between; flex: 1 1 auto; min-height: 44px; }
-  .s2-map-fold::after { content: '▾'; margin-left: 8px; }
-  .s2-map-bar.is-open .s2-map-fold::after { content: '▴'; }
-  .s2-map-bar:not(.is-open) .s2-map-chips { display: none; }
-  .s2-map-bar.is-open { position: static; }
-  .s2-map-bar .s2-map-chips { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
-  .s2-map-bar .s2-map-chips .s2-map-chip { min-height: 44px; font-size: 11px; }
-  .s2-map-bar .s2-map-done { min-height: 44px; }
 }
 
 /* MIX */
@@ -3275,3 +3126,80 @@ button.pg-strip-head { cursor: pointer; }
   .s2-fxr-foot .s2-scope-canvas { flex: 1 1 100%; }
 }
 /* ===== FX RACK (ui-fx.js) — end ===== */
+
+.build-stamp { font-size: 9px; letter-spacing: 0.06em; color: #7d8794; white-space: nowrap; }
+
+/* ===== BEGIN modulation routing: source drag, control menu, source window (ui-synth.js) ===== */
+.s2-mod-source { touch-action: manipulation; }
+.knob-label.s2-mod-source[data-count]::after { right: -15px; }
+.synth-rack[data-subtab="mod"] .synth-page-area:not(:has(.s2-panel[data-section="mod"])) { display: none; }
+.s2-mod-source.is-drag-origin { outline: 2px solid var(--drag-color, #2ba6e1); outline-offset: 1px; }
+.s2-drag-ghost { transform: translate(-50%, calc(-100% - 28px)); padding: 8px 12px; font-size: 13px; white-space: nowrap; }
+.s2-drag-ghost.is-over::after { content: ' +'; }
+.synth-rack.is-dragging-source .knob-widget.is-mod-dest { outline: 1px dashed var(--drag-color, #2ba6e1); outline-offset: 2px; border-radius: 6px; }
+.synth-rack.is-dragging-source .knob-widget.is-drop-target { outline: 2px solid var(--drag-color, #2ba6e1) !important; background: rgba(238, 253, 255, 0.1); }
+.app-nav .synth-subtab-btn.is-drag-hover { background: var(--drag-color, #2ba6e1); color: #10161a; }
+.s2-toast {
+  position: fixed; left: 50%; top: calc(var(--nav-h, 0px) + 8px); z-index: 1100;
+  max-width: calc(100vw - 24px); padding: 8px 12px; border-radius: 6px;
+  background: #1a2226; border: 1px solid #3a4a52; color: #dbe7eb; font-size: 12px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6); transform: translateX(-50%);
+  opacity: 0; pointer-events: none; transition: opacity 0.15s;
+}
+.s2-toast.is-on { opacity: 1; }
+.s2-knob-menu.s2-pop {
+  width: min(340px, calc(100vw - 12px)); box-sizing: border-box; padding: 0 0 4px;
+  overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  background: #1c2328; border-color: #3a4a52;
+}
+.s2-pop-head {
+  position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 0 0 0 12px; background: #161c20; border-bottom: 1px solid #2d3a40;
+}
+.s2-pop-title { flex: 1 1 auto; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8fa3ab; font-size: 12px; letter-spacing: 0.04em; }
+.s2-pop-close, .s2-pop-back {
+  flex: 0 0 44px; height: 44px; border: 0; background: transparent; color: #b9c9cf; font-size: 22px; line-height: 1; cursor: pointer;
+}
+.s2-pop-back { margin-left: -12px; }
+.s2-pop-dot { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 50%; background: var(--chip-color, #2ba6e1); }
+.s2-pop-sub { padding: 6px 12px 0; font-size: 11px; color: #8fa3ab; }
+.s2-pop-empty { padding: 14px 12px; margin: 0; font-size: 12px; }
+.s2-pop-sep { height: 1px; margin: 4px 0; background: #2d3a40; }
+.s2-pop-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 12px 0 34px;
+  position: relative; border: 0; background: transparent; color: #dbe7eb; font-size: 13px; text-align: left; cursor: pointer;
+}
+.s2-pop-item:hover:not(:disabled), .s2-pop-item:focus-visible { background: #26313a; }
+.s2-pop-item:disabled { color: #5d6c74; cursor: default; }
+.s2-pop-item.is-checked::before { content: '✓'; position: absolute; left: 12px; color: #75c240; }
+.s2-pop-item.has-sub::after { content: '›'; margin-left: auto; font-size: 18px; color: #8fa3ab; }
+.s2-pop-item.has-dot::after { content: ''; position: absolute; right: 14px; width: 10px; height: 10px; border-radius: 50%; background: var(--chip-color, #2ba6e1); }
+.s2-pop-route { padding: 6px 8px 6px 12px; border-bottom: 1px solid #263038; }
+.s2-pop-route.is-selected { background: #222c33; box-shadow: inset 3px 0 0 var(--chip-color, #2ba6e1); }
+.s2-pop-route.is-bypassed .s2-pop-route-name, .s2-pop-route.is-bypassed .s2-pop-depth, .s2-pop-route.is-bypassed .s2-pop-route-val { opacity: 0.45; }
+.s2-pop-route-top { display: flex; align-items: center; gap: 8px; min-height: 24px; cursor: pointer; }
+.s2-pop-route-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--chip-color, #dbe7eb); font-weight: 700; }
+.s2-pop-route-val { flex: 0 0 auto; font-family: var(--font-mono); font-size: 12px; color: #dbe7eb; }
+.s2-pop-route-ctl { display: flex; align-items: center; gap: 4px; }
+.s2-pop-depth { flex: 1 1 auto; min-width: 0; height: 44px; margin: 0; accent-color: var(--chip-color, #2ba6e1); }
+.s2-pop-btn {
+  flex: 0 0 auto; min-width: 44px; min-height: 44px; padding: 0 6px; border-radius: 4px;
+  border: 1px solid var(--border-bevel); background: #181d22; color: #b9c9cf; font-size: 11px; font-weight: 700; cursor: pointer;
+}
+.s2-pop-btn.is-active { background: #2ba6e1; border-color: #2ba6e1; color: #10161a; }
+.s2-pop-btn:disabled { opacity: 0.4; cursor: default; }
+.s2-pop-del { font-size: 18px; }
+.s2-pop-foot { display: flex; gap: 6px; padding: 8px 8px 4px; }
+.s2-pop-wide { flex: 1 1 0; }
+/* ===== END modulation routing ===== */
+
+/* BEGIN filter */
+.pg-flt-opts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 2px 8px 6px; }
+.pg-flt-clean { min-width: 64px; min-height: 44px; }
+.pg-flt-var-off { opacity: 0.4; }
+.pg-flt-type optgroup { font-weight: 700; }
+@media (min-width: 1100px) {
+  .pg-flt-clean { min-height: 24px; }
+  .pg-flt-opts { padding: 0 6px 2px; }
+}
+/* END filter */

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Self-contained single-file HTML bundler for Serum 2 Bass Synth + Melda MAutoDynamicEq.
+Self-contained single-file HTML bundler for Bass Synth + Melda MAutoDynamicEq.
 Reads compiled wasm32-unknown-unknown release binary, inlines CSS + base64 WASM +
 concatenated ES modules wrapped in an IIFE, and outputs dist/bass-synth.html + docs/index.html (GitHub Pages).
 """
 
 import argparse
 import base64
+import time
 import pathlib
 import re
 import shutil
@@ -18,6 +19,7 @@ WASM_PATH = ROOT_DIR / "target" / "wasm32-unknown-unknown" / "release" / "bass_s
 WEB_DIR = ROOT_DIR / "web"
 INDEX_HTML_PATH = WEB_DIR / "index.html"
 CSS_PATH = WEB_DIR / "styles" / "app.css"
+MOBILE_CSS_PATH = WEB_DIR / "styles" / "mobile.css"
 DIST_HTML_PATH = ROOT_DIR / "dist" / "bass-synth.html"
 PAGES_HTML_PATH = ROOT_DIR / "docs" / "index.html"
 
@@ -29,6 +31,7 @@ MODULE_ORDER = [
     "js-dsp-fallback.js",
     "audio-engine.js",
     "content-packs.js",
+    "ui-shell.js",
     "ui-timeline.js",
     "lfo-shapes.js",
     "ui-lfo.js",
@@ -92,6 +95,8 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
     html_template = INDEX_HTML_PATH.read_text(encoding="utf-8")
     css_text = CSS_PATH.read_text(encoding="utf-8")
     css_text = re.sub(r"</style", r"<\/style", css_text, flags=re.IGNORECASE)
+    mobile_css_text = MOBILE_CSS_PATH.read_text(encoding="utf-8")
+    mobile_css_text = re.sub(r"</style", r"<\/style", mobile_css_text, flags=re.IGNORECASE)
 
     module_chunks = []
     for mod_name in MODULE_ORDER:
@@ -104,7 +109,8 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
     inline_script = (
         "(() => {\n"
         "'use strict';\n"
-        f'window.__BASS_SYNTH_WASM_B64__ = "{wasm_b64}";\n\n'
+        f'window.__BASS_SYNTH_WASM_B64__ = "{wasm_b64}";\n'
+        f'window.__BUILD_ID__ = "{time.strftime("%m-%d %H:%M", time.gmtime())} UTC";\n\n'
         f"{iife_body}\n"
         "})();\n"
     )
@@ -114,6 +120,10 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
         r"<link\s+rel=[\"']stylesheet[\"']\s+href=[\"']\./styles/app\.css[\"']\s*/?>",
         re.IGNORECASE,
     )
+    mobile_css_tag_re = re.compile(
+        r"<link\s+rel=[\"']stylesheet[\"']\s+href=[\"']\./styles/mobile\.css[\"']\s*/?>",
+        re.IGNORECASE,
+    )
     script_tag_re = re.compile(
         r"<script\s+type=[\"']module[\"']\s+src=[\"']\./src/main\.js[\"']\s*></script>",
         re.IGNORECASE,
@@ -121,12 +131,19 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
 
     if not css_tag_re.search(html_template):
         raise RuntimeError("Could not find stylesheet <link> placeholder in web/index.html")
+    if not mobile_css_tag_re.search(html_template):
+        raise RuntimeError("Could not find mobile stylesheet <link> placeholder in web/index.html")
     if not script_tag_re.search(html_template):
         raise RuntimeError("Could not find module <script> placeholder in web/index.html")
 
     bundled_html = css_tag_re.sub(
         lambda _: f'<style id="app-styles">\n{css_text}\n</style>',
         html_template,
+        count=1,
+    )
+    bundled_html = mobile_css_tag_re.sub(
+        lambda _: f'<style id="mobile-styles">\n{mobile_css_text}\n</style>',
+        bundled_html,
         count=1,
     )
     bundled_html = script_tag_re.sub(

@@ -294,7 +294,15 @@ export class BassSynthAudioEngine {
     if (heap && tPtr) {
       const off = tPtr >>> 2;
       const count = Math.min(_AE_TELEMETRY_LEN, tLen);
+      // The shadow engine never plays: keep the live arp/clip positions so the UI does not read "stopped".
+      const live = this._workletNode && this._mode === 'worklet';
+      const arpPos = this._telemetry[829];
+      const clipPos = this._telemetry[830];
       this._telemetry.set(heap.subarray(off, off + count));
+      if (live) {
+        this._telemetry[829] = arpPos;
+        this._telemetry[830] = clipPos;
+      }
     }
     if (typeof this._shadowExports.engine_band_curve_ptr === 'function') {
       for (let b = 0; b < _AE_BAND_COUNT; b++) {
@@ -718,7 +726,7 @@ export class BassSynthAudioEngine {
     for (let i = 0; i < keys.length; i++) {
       const id = Number(keys[i]);
       if (!Number.isFinite(id)) continue;
-      if (this._locks.has(id)) continue;
+      if (this._locks.has(id) || id === 8) continue; // 8 = transport, never part of a snapshot
       filtered[id] = Number(snapshot[keys[i]]);
     }
     this._applySnapshotToShadow(filtered);
@@ -858,7 +866,7 @@ export class BassSynthAudioEngine {
     return Math.max(0, Math.min(127, n));
   }
 
-  // Patch text of a freshly created engine (Serum's "Init Preset")
+  // Patch text of a freshly created engine (the reference synth's "Init Preset")
   getInitPatchText() {
     const ex = this._shadowExports;
     if (!ex || typeof ex.engine_export_patch !== 'function' || typeof ex.engine_destroy !== 'function') return null;
@@ -1357,7 +1365,7 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP3'];
+    const lines = ['BSP4'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
       if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
@@ -1367,7 +1375,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[123]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-4]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -1483,7 +1491,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[123]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-4]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;

@@ -1,4 +1,4 @@
-// Serum 2 style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
+// reference-style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
 // widget helpers in `ctx` so every control shares the same undo / mod-ring / sync plumbing.
 
 import {
@@ -9,7 +9,7 @@ import {
   MOD_SOURCE_NAMES,
   MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
-  MOD_DEST_IDS,
+  MOD_DEST_GROUPS,
   modDestName,
   matrixParam,
   oscParam,
@@ -84,7 +84,7 @@ function pgSetFilterSplit(engine, c, f1, f2) {
     pgSetRouteEnum(engine, c, PG_ROUTE_MAIN);
   }
 }
-// The balance knob is the Serum "1 / 2" knob: its ends are the plain Filter 1 / Filter 2 routes.
+// The balance knob is the the reference synth "1 / 2" knob: its ends are the plain Filter 1 / Filter 2 routes.
 function pgApplyBalance(engine, c) {
   const e = pgRouteEnum(engine, c);
   if (e > PG_ROUTE_BOTH) return;
@@ -173,7 +173,140 @@ function pgFilterDb(kind, hz, cutoff, res, v) {
       return -12 + (14 + res * 12) * Math.max(pk(1, 1), pk(2, 0.7), pk(3, 0.5));
     }
     default:
-      return lp(4) + bump(8 + res * 22, 2.2);
+      return kind >= 28 ? pgFilterDbNew(kind, hz, cutoff, res, v) : lp(4) + bump(8 + res * 22, 2.2);
+  }
+}
+
+// SVF outputs at hz for a cutoff fc and damping k, as complex [re, im]: low, band (x k), high.
+function pgSvf(hz, fc, k) {
+  const r = hz / Math.max(1, fc);
+  const dr = 1 - r * r;
+  const di = k * r;
+  const d2 = dr * dr + di * di;
+  const lp = [dr / d2, -di / d2];
+  const bp = [(di * di) / d2, (di * dr) / d2];
+  const hp = [(-r * r * dr) / d2, (r * r * di) / d2];
+  return { lp, bp, hp };
+}
+const pgAdd = (a, b, s) => [a[0] + b[0] * s, a[1] + b[1] * s];
+const pgMul = (a, b) => [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]];
+const pgCdb = (a) => 10 * Math.log10(a[0] * a[0] + a[1] * a[1] + 1e-12);
+function pgSvfSel(o, sel, res) {
+  if (sel === 0) return o.lp;
+  if (sel === 1) return o.bp;
+  if (sel === 2) return o.hp;
+  const n = pgAdd(o.lp, o.hp, 1);
+  return sel === 3 ? pgAdd(n, o.bp, 1 + 4 * res) : n;
+}
+function pgMorph3(m, a, b, c) {
+  const t = Math.max(0, Math.min(1, m)) * 2;
+  return t < 1 ? pgAdd(pgAdd(a, a, -t), b, t) : pgAdd(pgAdd(b, b, -(t - 1)), c, t - 1);
+}
+function pgCombDb(hz, fc, fb, lossDb) {
+  const ph = (2 * Math.PI * hz) / Math.max(1, fc);
+  const g = fb * Math.pow(10, (lossDb || 0) / 20);
+  return -10 * Math.log10(1 + g * g - 2 * g * Math.cos(ph)) + 10 * Math.log10(1 - fb + 1e-3);
+}
+
+function pgFilterDbNew(kind, hz, cutoff, res, v) {
+  const r = hz / Math.max(20, cutoff);
+  const lp = (poles, f) => -10 * Math.log10(1 + Math.pow(hz / (f || cutoff), 2 * poles));
+  const hp = (poles, f) => -10 * Math.log10(1 + Math.pow((f || cutoff) / hz, 2 * poles));
+  const bump = (height) => height * Math.exp(-Math.pow(Math.log2(r) * 2.6, 2));
+  if (kind <= 39) {
+    const SEL = [[0, 2], [0, 1], [0, 3], [0, 4], [2, 1], [2, 3], [2, 4], [1, 3], [1, 4], [3, 3], [3, 4], [4, 4]];
+    const [a, b] = SEL[kind - 28];
+    const k = Math.max(0.12, 1.6 - 1.5 * res);
+    const h1 = pgSvfSel(pgSvf(hz, cutoff, k), a, res);
+    const h2 = pgSvfSel(pgSvf(hz, cutoff * Math.pow(2, (v - 0.5) * 8), k), b, res);
+    return pgCdb(pgMul(h1, h2));
+  }
+  if (kind <= 42) {
+    const k = Math.max(0.08, 1.8 - 1.7 * res);
+    const o = pgSvf(hz, cutoff, k);
+    const s = (i) => pgSvfSel(o, i, res);
+    const m = kind === 40 ? pgMorph3(v, s(0), s(3), s(2)) : kind === 41 ? pgMorph3(v, s(0), s(4), s(2)) : pgMorph3(v, s(1), s(3), s(4));
+    return pgCdb(m);
+  }
+  if (kind <= 51) {
+    const fb = res * 0.9;
+    const fam = (kind - 43) % 3;
+    const filt = kind <= 45 ? lp(1, 20 * Math.pow(1000, v)) : kind <= 48 ? hp(1, 20 * Math.pow(1000, v)) : lp(1, cutoff * Math.pow(2, 0.25 + v * 4)) + hp(1, cutoff / Math.pow(2, 0.25 + v * 4));
+    if (fam === 2) return -(6 + res * 14) * Math.exp(-Math.pow(Math.log2(r) * 2.2, 2)) * Math.pow(10, filt / 40);
+    return pgCombDb(hz, cutoff, fb, filt) + (fam === 1 ? filt : 0);
+  }
+  if (kind <= 56) {
+    const g = Math.pow(16, 2 * v - 1) * Math.min(1, v * 10);
+    if (kind === 52 || kind === 55) {
+      const rr = kind === 52 ? r : 1 / r;
+      const band = [1 / (1 + rr * rr), -rr / (1 + rr * rr)];
+      return pgCdb(pgAdd([1, 0], band, g - 1));
+    }
+    const k = Math.max(0.1, 1.414 - 1.3 * res);
+    const o = pgSvf(hz, cutoff, k);
+    const band = kind === 53 ? o.lp : kind === 54 ? o.bp : o.hp;
+    return pgCdb(pgAdd([1, 0], band, g - 1));
+  }
+  switch (kind) {
+    case 57:
+      return -6 + 14 * Math.exp(-Math.pow(Math.log2(r) * 3, 2));
+    case 58:
+      return hp(1, cutoff * 0.5);
+    case 59:
+    case 61:
+      return pgCombDb(hz, cutoff, 0.98 * Math.sqrt(res) * 0.5, lp(1, 20000 * Math.pow(0.05, v))) + 6 * res;
+    case 60:
+      return 0;
+    case 62:
+      return lp(2) + bump(res * 14 + v * 6);
+    case 63:
+    case 76:
+    case 78:
+      return lp(4) + bump(res * 20);
+    case 64:
+      return 20 * Math.log10(Math.pow(10, lp(2) / 20) + v * 0.7 + 1e-4);
+    case 65:
+    case 66: {
+      const sh = Math.log2(Math.pow(2, (v - 0.5) * 2));
+      const f = (o, w) => Math.exp(-Math.pow((Math.log2(r) - sh - o) * w, 2));
+      return -9 + (10 + res * 12) * (f(0, 2.4) + 0.7 * f(1.3, 2.8) + 0.45 * f(2.2, 3));
+    }
+    case 67: {
+      const w = (0.2 + v * 4) * 0.5;
+      return Math.max(lp(4, cutoff * Math.pow(2, -w)), hp(4, cutoff * Math.pow(2, w)));
+    }
+    case 68:
+    case 70:
+      return lp(2) + bump(res * 10) + 3 * res * Math.cos((2 * Math.PI * hz) / (20 * Math.pow(2, v * 9)));
+    case 69:
+    case 71:
+    case 72:
+    case 82: {
+      const k = Math.max(0.3, 2 - 1.5 * res);
+      return pgCdb(pgSvf(hz, cutoff, k).bp);
+    }
+    case 73:
+    case 81: {
+      const k = Math.max(0.08, 2 - 1.9 * res);
+      const o = pgSvf(hz, cutoff, k);
+      return pgCdb(pgMorph3(v, o.lp, pgAdd(o.lp, o.hp, 1), o.hp)) * (kind === 81 ? 2 : 1);
+    }
+    case 74: {
+      const p = Math.max(0, Math.min(1, Math.log2(cutoff / 20) / Math.log2(1000)));
+      if (Math.abs(p - 0.5) < 0.01) return 0;
+      return p < 0.5 ? lp(2, 20 * Math.pow(1000, 2 * p)) : hp(2, 20 * Math.pow(1000, 2 * (p - 0.5)));
+    }
+    case 75:
+      return 0;
+    case 77:
+    case 83:
+      return lp(3) + bump(res * 20);
+    case 79:
+      return lp(2) + bump(res * 18);
+    case 80:
+      return pgCombDb(hz, cutoff, res * 0.9, 0);
+    default:
+      return lp(4) + bump(8 + res * 22);
   }
 }
 
@@ -239,7 +372,7 @@ function pgDrawFilter(canvas, engine, base, opts) {
   }
 }
 
-// Drag in a filter display = cutoff (x) and resonance (y), as in Serum
+// Drag in a filter display = cutoff (x) and resonance (y), as in the reference synth
 function pgBindFilterDrag(canvas, engine, getBase) {
   let drag = false;
   const apply = (e) => {
@@ -378,20 +511,41 @@ export function buildFilterPanel(ctx) {
     const knobs = pgEl('div', 's2-knob-grid pg-flt-knobs');
     mountParamKnob(knobs, base + 2, { label: 'CUTOFF', size: 46, color: '#2ba6e1' });
     mountParamKnob(knobs, base + 3, { label: 'RES', size: 42, color: '#2ba6e1' });
-    mountParamKnob(knobs, base + 4, { label: 'DRIVE', size: 40, color: '#2ba6e1' });
+    const dk = mountParamKnob(knobs, base + 4, { label: 'DRIVE', size: 40, color: '#2ba6e1' });
     const vk = mountParamKnob(knobs, base + 5, { label: 'FAT', size: 40, color: '#2ba6e1' });
+    mountParamKnob(knobs, base + 8, { label: 'PAN', size: 40, color: '#2ba6e1', format: pgFilterPanText });
     mountParamKnob(knobs, base + 6, { label: 'MIX', size: 40, color: '#2ba6e1' });
     mountParamKnob(knobs, base + 7, { label: 'KEYTRK', size: 40, color: '#2ba6e1' });
     mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: '#2ba6e1', format: pgFilterLevelText });
     varLabels.push(vk.el.querySelector('.knob-label'));
     pane.appendChild(knobs);
+    const opts = pgEl('div', 'pg-flt-opts');
+    const clean = makeToggle(base + 9, 'CLEAN', 'is-cyan');
+    clean.classList.add('pg-flt-clean');
+    clean.title = 'Drive clean mode: -24 dB into the filter, +24 dB after it';
+    clean.setAttribute('aria-label', `Filter ${f + 1} drive clean mode`);
+    opts.appendChild(pgEl('span', 's2-micro-lbl', 'DRIVE'));
+    opts.appendChild(clean);
+    pane.appendChild(opts);
+    if (dk && dk.el) {
+      dk.el.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        engine.pushUndo();
+        engine.setParam(base + 9, engine.getParam(base + 9) >= 0.5 ? 0 : 1, true);
+      });
+    }
     card.appendChild(pane);
     panes.push(pane);
 
     const syncType = () => {
       const info = filterTypeInfo(engine.getParam(base + 1));
       typeSel.value = String(info.id);
-      if (varLabels[f]) varLabels[f].textContent = info.v;
+      const none = info.v === '-';
+      if (varLabels[f]) varLabels[f].textContent = none ? 'VAR' : info.v;
+      if (vk && vk.el) {
+        vk.el.classList.toggle('pg-flt-var-off', none);
+        vk.el.title = none ? `${info.name} has no VAR control` : '';
+      }
     };
     registerSync(base + 1, syncType);
     syncType();
@@ -416,7 +570,7 @@ export function buildFilterPanel(ctx) {
     draw();
   };
   tabs.forEach((b, f) => b.addEventListener('click', () => setActive(f)));
-  for (let i = 0; i <= 7; i++) {
+  for (let i = 0; i <= 9; i++) {
     registerSync(180 + i, draw);
     registerSync(190 + i, draw);
   }
@@ -433,6 +587,10 @@ export function buildFilterPanel(ctx) {
 function pgDbText(db) {
   return (db > 0 ? '+' : '') + (Math.abs(db) >= 10 ? db.toFixed(0) : db.toFixed(1)) + 'dB';
 }
+function pgFilterPanText(v) {
+  const p = Math.round((v - 0.5) * 200);
+  return p === 0 ? 'C' : p < 0 ? `L${-p}` : `R${p}`;
+}
 function pgFilterLevelText(db) {
   return db <= -36 + 1e-6 ? '-inf' : pgDbText(db);
 }
@@ -443,7 +601,7 @@ function pgGainText(g) {
 }
 
 // Vertical fader on a dB-like law. Linear-gain params (osc levels) and dB params share one scale:
-// position t = (gain / top gain) ^ (1/3), so 0 / -6 / -12 / -24 / -48 dB are spread like Serum's meter ticks.
+// position t = (gain / top gain) ^ (1/3), so 0 / -6 / -12 / -24 / -48 dB are spread like the reference synth's meter ticks.
 function pgMountVFader(ctx, parent, id, opts) {
   const { engine, registerSync } = ctx;
   const meta = PARAM_META[id];
@@ -530,18 +688,16 @@ function pgMountVFader(ctx, parent, id, opts) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     const now = performance.now();
-    const armed = canMod ? ctx.getArmed() : 0;
     const dbl = now - lastTap < 300;
     lastTap = dbl ? 0 : now;
     if (dbl) {
       end();
       engine.pushUndo();
-      if (armed) ctx.setMapDepth(armed, id, 0);
-      else engine.setParam(id, meta.default, false);
+      engine.setParam(id, meta.default, false);
       render();
       return;
     }
-    drag = { pid: e.pointerId, y: e.clientY, h: track.clientHeight || 1, t: toT(engine.getParam(id)), armed, depth: armed ? ctx.getMapDepth(armed, id) : 0, moved: false };
+    drag = { pid: e.pointerId, y: e.clientY, h: track.clientHeight || 1, t: toT(engine.getParam(id)), moved: false };
     try {
       track.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -565,13 +721,17 @@ function pgMountVFader(ctx, parent, id, opts) {
       track.classList.add('is-dragging');
     }
     const d = dy / (drag.h * (e.shiftKey ? 5 : 1));
-    if (drag.armed) ctx.setMapDepth(drag.armed, id, Math.max(-1, Math.min(1, drag.depth + d)));
-    else engine.setParam(id, fromT(drag.t + d), false);
+    engine.setParam(id, fromT(drag.t + d), false);
     render();
   });
   track.addEventListener('pointerup', end);
   track.addEventListener('pointercancel', end);
-  track.addEventListener('contextmenu', (e) => e.preventDefault());
+  track.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (e.pointerType === 'touch') return;
+    end();
+    ctx.openKnobMenu(id, track);
+  });
   track.addEventListener('keydown', (e) => {
     const dir = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
     if (!dir) return;
@@ -783,7 +943,7 @@ export function buildMixPage(ctx) {
     pgMountVFader(ctx, bottom, MIX_PARAM.DIRECT_LEVEL, { ticks: OUT_TICKS, color: '#ff6b8b' });
   }
 
-  // A filter nothing is routed to stays dimmed, as in Serum
+  // A filter nothing is routed to stays dimmed, as in the reference synth
   const drawFilters = () => {
     filterCanvases.forEach(({ cv, base, strip, f }) => {
       let fed = false;
@@ -1006,10 +1166,16 @@ export function buildMatrixPage(ctx) {
   const makeSel = (id, names, label, noneText) => {
     const sel = pgEl('select', 's2-select pg-mtx-sel');
     sel.setAttribute('aria-label', label);
-    names.forEach(([v, t]) => {
+    let group = null;
+    names.forEach(([v, t, g]) => {
       const o = pgEl('option', '', v === 0 ? noneText : t);
       o.value = String(v);
-      sel.appendChild(o);
+      if (g && (!group || group.label !== g)) {
+        group = pgEl('optgroup');
+        group.label = g;
+        sel.appendChild(group);
+      }
+      (g ? group : sel).appendChild(o);
     });
     sel.addEventListener('change', () => engine.setParam(id, Number(sel.value), true));
     const sync = () => {
@@ -1020,7 +1186,7 @@ export function buildMatrixPage(ctx) {
     return sel;
   };
   const srcNames = MOD_SOURCE_NAMES.map((n, i) => [i, n]);
-  const dstNames = [[0, 'None']].concat(MOD_DEST_IDS.map((id) => [id, modDestName(id)]));
+  const dstNames = [[0, 'None']].concat(...MOD_DEST_GROUPS.map(([g, ids]) => ids.map((id) => [id, modDestName(id), g])));
   const iconBtn = (cls, label, svg) => {
     const b = pgEl('button', 's2-toggle pg-mtx-btn ' + cls);
     b.type = 'button';

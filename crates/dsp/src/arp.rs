@@ -1,4 +1,4 @@
-//! Arpeggiator modelled on the Serum 2 ARP module: SHAPE over the held notes, TRANSPOSE shift/range
+//! Arpeggiator modelled on the the reference synth ARP module: SHAPE over the held notes, TRANSPOSE shift/range
 //! with its own range shape, PLAYBACK (latch, offset, repeats, gate, chance), RETRIGGER and VELOCITY.
 
 use crate::math::Rng;
@@ -62,7 +62,7 @@ pub struct ArpParams {
     pub vel_target: f32,
     pub launch_quant: u8,
     pub swing: f32,
-    // Pre-Serum controls kept so factory presets and old patches still load
+    // Pre-the reference synth controls kept so factory presets and old patches still load
     pub mode: u8,
     pub rate_div: u8,
     pub octaves: u8,
@@ -785,7 +785,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_fields_map_to_serum_controls() {
+    fn legacy_fields_map_to_reference_controls() {
         let mut p = ArpParams { mode: 1, rate_div: 2, octaves: 3, ..Default::default() };
         p.apply_legacy();
         assert_eq!((p.shape, p.range_shape, p.shift, p.range), (SHAPE_DOWN, SHAPE_DOWN, 12, 2));

@@ -1,4 +1,4 @@
-//! Serum 2-inspired Modulation System:
+//! Modulation System:
 //! - 3 AHDSR Envelopes (ENV 1 Amp w/ quadratic sustain, ENV 2, ENV 3)
 //! - 4 LFOs with Normal (8 bass shapes), Chaos Lorenz, Chaos Rössler, S&H, and Path modes
 //! - 4 Performance Macros
@@ -16,18 +16,59 @@ pub const LFO_MAX_HZ: f32 = 1000.0;
 /// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point].
 pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 3 * LFO_MAX_POINTS;
 pub const NUM_MOD_SLOTS: usize = 32;
-/// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..40 Hz.
+/// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..1000 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
-pub const LFO_RATE_MOD_OCT: f32 = 9.643_856;
+pub const LFO_RATE_MOD_OCT: f32 = 14.287_712;
+const LFO_RATE_MOD_OCT_V3: f32 = 9.643_856;
+pub const LFO_MIN_HZ: f32 = 0.05;
 
-/// Rescales an amount written for the pre-full-range engine (5 oct cutoff, 0.7 resonance, 3 oct LFO rate).
+/// Full knob range of a destination in the unit its modulation is applied in; 100% moves this far.
+pub fn mod_span(dest: u32) -> f32 {
+    match dest {
+        4 | 402 => 48.0,
+        100..=159 => match (dest - 100) % 20 {
+            5 => 2.0,
+            17 => 2.0,
+            18 => 1.25,
+            _ => 1.0,
+        },
+        163 => 1.25,
+        164 => 2.0,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => LFO_RATE_MOD_OCT,
+        500..=709 => match (dest - 500) % 30 {
+            2 => 12.0 * 1000.0_f32.log2(),
+            3 | 8 => 48.0,
+            _ => 1.0,
+        },
+        _ => 1.0,
+    }
+}
+
+/// Rescales an amount written for the pre-full-range engine (5 oct cutoff, 0.7 resonance, 3 oct LFO rate) to BSP3 units.
 pub fn legacy_amount_scale(dest: u32) -> f32 {
     match dest {
         182 | 192 => 5.0 / CUTOFF_MOD_OCT,
         183 | 193 => 0.7 / 0.98,
-        230..=269 | 1100..=1159 if dest % 10 == 3 => 3.0 / LFO_RATE_MOD_OCT,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => 3.0 / LFO_RATE_MOD_OCT_V3,
         _ => 1.0,
     }
+}
+
+/// Rescales a BSP3 amount, where some destinations moved a fixed distance per 100%, to a fraction of the knob.
+pub fn v3_amount_scale(dest: u32) -> f32 {
+    let old = match dest {
+        4 | 402 => 12.0,
+        100..=159 if matches!((dest - 100) % 20, 5 | 17 | 18) => 1.0,
+        163 | 164 => 1.0,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => LFO_RATE_MOD_OCT_V3,
+        500..=709 => match (dest - 500) % 30 {
+            2 => 24.0,
+            3 | 8 => 18.0,
+            _ => return 1.0,
+        },
+        _ => return 1.0,
+    };
+    old / mod_span(dest)
 }
 
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
@@ -334,7 +375,7 @@ impl Default for LfoParams {
     }
 }
 
-/// Serum-style LFO graph: points sorted by x with a curve tension on the segment that follows each point.
+/// reference-style LFO graph: points sorted by x with a curve tension on the segment that follows each point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LfoGraph {
     pub n: u8,
@@ -646,6 +687,7 @@ pub struct LfoState {
     finished: bool,
     reversing: bool,
     sh_fresh: bool,
+    sh_ext: bool,
     snap: bool,
     hold: f32,
     hold_set: bool,
@@ -668,6 +710,7 @@ impl Default for LfoState {
             finished: false,
             reversing: false,
             sh_fresh: true,
+            sh_ext: false,
             snap: true,
             hold: 0.0,
             hold_set: false,
@@ -692,6 +735,24 @@ impl LfoState {
         }
     }
 
+    /// FREE mode: the engine clock supplies the phase and the S&H step value.
+    pub fn sync_free(&mut self, phase: f32, sh: f32) {
+        self.phase = phase;
+        self.sh_val = sh;
+        self.sh_ext = true;
+    }
+
+    pub fn set_free_sh(&mut self, sh: f32) {
+        self.sh_val = sh;
+        self.sh_ext = true;
+    }
+
+    /// FREE mode: the position the shared clock dictates, including the ping-pong pass.
+    pub fn set_free_position(&mut self, phase: f32, odd_cycle: bool) {
+        self.phase = phase;
+        self.reversing = odd_cycle;
+    }
+
     pub fn effective_rate_hz(p: &LfoParams, bpm: f32) -> f32 {
         if p.bpm_sync {
             (bpm.clamp(40.0, 240.0) / 60.0) / sync_beats(p)
@@ -703,7 +764,7 @@ impl LfoState {
     /// Tick at control rate (`dt` seconds). Returns output in [0, 1] for Normal/Path or [-1, 1] scaled to [0, 1].
     pub fn tick(&mut self, p: &LfoParams, bpm: f32, dt: f32, rate_mul: f32, rng: &mut Rng) -> f32 {
         let rate = Self::effective_rate_hz(p, bpm) * rate_mul;
-        
+        let sh_ext = std::mem::take(&mut self.sh_ext);
         let raw = match p.mode {
             LfoMode::Normal | LfoMode::Custom => {
                 if !self.finished {
@@ -785,7 +846,11 @@ impl LfoState {
                 self.x_vis.clamp(0.0, 1.0)
             }
             LfoMode::SampleAndHold => {
-                self.phase += rate * dt;
+                if sh_ext {
+                    self.sh_fresh = false;
+                } else {
+                    self.phase += rate * dt;
+                }
                 if self.phase >= 1.0 || self.sh_fresh {
                     self.phase = self.phase.fract();
                     self.sh_val = rng.next_f32();
@@ -796,7 +861,7 @@ impl LfoState {
                 self.sh_val
             }
             LfoMode::Path => {
-                // Serum 2 Path LFO: expressive 2D Lissajous curve
+                // the reference synth Path LFO: expressive 2D Lissajous curve
                 self.phase = (self.phase + rate * dt).fract();
                 let a = TAU * self.phase;
                 let px = 0.5 + 0.45 * a.sin();
@@ -859,7 +924,7 @@ pub fn skew_phase(phase: f32, skew: f32) -> f32 {
 pub fn eval_lfo_shape(shape: u8, phase: f32) -> f32 {
     let p = phase.clamp(0.0, 1.0);
     match shape {
-        0 => 1.0 - (2.0 * p - 1.0).abs(),                                  // Triangle (Serum default)
+        0 => 1.0 - (2.0 * p - 1.0).abs(),                                  // Triangle (the reference synth default)
         1 => 0.5 - 0.5 * (TAU * p).cos(),                                  // Sine Wobble
         2 => (1.0 - p).powf(2.2),                                          // Pluck / Bass Stab Decay
         3 => p.powf(1.8),                                                  // Swell / Rise
@@ -1064,10 +1129,9 @@ pub fn is_mod_dest(id: u32) -> bool {
         4 | 10..=17 => true,
         100..=159 => matches!((id - 100) % 20, 5 | 6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
         163 | 164 | 172 | 173 => true,
-        180..=199 => matches!(id % 10, 2..=6),
+        180..=199 => matches!(id % 10, 2..=6 | 8),
         230..=269 | 1100..=1159 => id % 10 == 3,
-        272 | 273 | 276..=279 | 281 | 282 | 285 | 286 => true,
-        1440..=1484 => crate::fx::FX_EXT[(id - 1440) as usize].3,
+        270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
         402 => true,
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8),
         _ => false,
@@ -1105,8 +1169,6 @@ impl Default for ModSlot {
     }
 }
 
-pub const FX_MOD_LEN: usize = 18;
-
 #[derive(Clone, Copy, Debug)]
 pub struct ModTargets {
     pub osc_wt: [f32; 3],
@@ -1120,10 +1182,6 @@ pub struct ModTargets {
     pub f2_res: f32,
     pub pitch_st: f32,
     pub lfo_rate_oct: [f32; NUM_LFOS],
-    /// Offsets for FX params, indexed by `param id - 270`.
-    pub fx: [f32; FX_MOD_LEN],
-    /// Offsets for extended FX params, indexed by `param id - 1440`, in units of full range.
-    pub fx_ext: [f32; crate::fx::FX_EXT_LEN],
     pub eq_shift_st: f32,
     pub eq_band_freq_st: [f32; 7],
     pub eq_band_gain_db: [f32; 7],
@@ -1144,8 +1202,6 @@ impl Default for ModTargets {
             f2_res: 0.0,
             pitch_st: 0.0,
             lfo_rate_oct: [0.0; NUM_LFOS],
-            fx: [0.0; FX_MOD_LEN],
-            fx_ext: [0.0; crate::fx::FX_EXT_LEN],
             eq_shift_st: 0.0,
             eq_band_freq_st: [0.0; 7],
             eq_band_gain_db: [0.0; 7],
@@ -1461,7 +1517,7 @@ mod lfo_tests {
         a.set_param(1790 + 6, 3.0);
         assert_eq!(a.get_param(1780 + 6), 1.0);
         let text = a.export_patch();
-        assert!(text.starts_with("BSP3\n"));
+        assert!(text.starts_with("BSP4\n"));
 
         let mut b = crate::BassSynthEngine::new(48000.0);
         assert!(b.import_patch(&text));
@@ -1495,7 +1551,7 @@ mod lfo_tests {
         assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
         assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
 
-        let mut v2 = eng.export_patch().replacen("BSP3", "BSP2", 1);
+        let mut v2 = eng.export_patch().replacen("BSP4", "BSP2", 1);
         v2.push_str("L1=8,8;0,0,0;1,1,0\nL77=8,8;0,0,0;1,1,0\nLx=junk\nL3=broken\n");
         assert!(eng.import_patch(&v2));
         assert!(eng.lfo_params[1].graph_on && !eng.lfo_params[3].graph_on);
@@ -1512,5 +1568,66 @@ mod lfo_tests {
         assert_eq!((blob[5], blob[8]), (1.0, 0.0));
         assert!(!eng.set_lfo_graph_blob(99, &blob[..len]));
         assert_eq!(eng.lfo_graph_blob(99, &mut blob), 0);
+    }
+
+    fn free_sh_engine(poly: bool) -> crate::BassSynthEngine {
+        let mut eng = crate::BassSynthEngine::new(48_000.0);
+        eng.init_patch();
+        eng.mono_mode = !poly;
+        for (id, v) in [(230, 3.0), (232, 0.0), (234, 0.0), (233, 20.0), (800, 4.0), (801, 182.0), (802, 0.5)] {
+            eng.set_param(id, v);
+        }
+        eng
+    }
+
+    #[test]
+    fn free_sample_and_hold_steps_on_the_clock_without_a_voice() {
+        let mut eng = free_sh_engine(false);
+        let (mut l, mut r) = ([0.0_f32; 240], [0.0_f32; 240]);
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            eng.process_block(&mut l, &mut r);
+            if seen.last() != Some(&eng.lfo_vis_y[0]) {
+                seen.push(eng.lfo_vis_y[0]);
+            }
+        }
+        assert!((3..=5).contains(&seen.len()), "20 Hz for 0.2 s is four steps: {seen:?}");
+        eng.process_block(&mut l, &mut r);
+        eng.process_block(&mut l, &mut r);
+        let held = eng.lfo_vis_y[0];
+        eng.note_on(45, 1.0);
+        eng.process_block(&mut l[..8], &mut r[..8]);
+        assert_eq!(eng.lfo_vis_y[0], held, "a note joins the running step");
+    }
+
+    #[test]
+    fn free_sample_and_hold_is_one_sequence_for_every_voice() {
+        let mut eng = free_sh_engine(true);
+        let (mut l, mut r) = ([0.0_f32; 240], [0.0_f32; 240]);
+        eng.note_on(45, 1.0);
+        eng.process_block(&mut l, &mut r);
+        eng.note_on(52, 1.0);
+        for _ in 0..40 {
+            eng.process_block(&mut l, &mut r);
+            let ys: Vec<f32> = eng.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
+            assert_eq!(ys.len(), 2);
+            assert_eq!(ys[0], ys[1]);
+        }
+    }
+
+    #[test]
+    fn lfo_display_follows_the_newest_voice() {
+        let mut eng = free_sh_engine(true);
+        for (id, v) in [(230, 0.0), (232, 1.0), (233, 1.0)] {
+            eng.set_param(id, v);
+        }
+        let (mut l, mut r) = ([0.0_f32; 480], [0.0_f32; 480]);
+        eng.note_on(45, 1.0);
+        for _ in 0..50 {
+            eng.process_block(&mut l, &mut r);
+        }
+        eng.note_on(52, 1.0);
+        eng.process_block(&mut l, &mut r);
+        assert!(eng.lfo_vis_x[0] < 0.05, "the dot restarts with the new note: {}", eng.lfo_vis_x[0]);
     }
 }

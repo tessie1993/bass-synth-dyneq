@@ -1,4 +1,4 @@
-// ARP and CLIP modules laid out like Serum 2: arp panes + 12 arp slots, clip settings + piano roll + 12 clip slots.
+// ARP and CLIP modules laid out like the reference synth: arp panes + 12 arp slots, clip settings + piano roll + 12 clip slots.
 
 import { PARAM_META } from './params.js';
 import {

@@ -214,7 +214,7 @@ pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
     host.engine.write_telemetry(&mut host.telemetry);
 }
 
-/// Serum's Init preset.
+/// the reference synth's Init preset.
 #[no_mangle]
 pub unsafe extern "C" fn engine_init_patch(ptr: *mut WasmHost) {
     let host = &mut *ptr;

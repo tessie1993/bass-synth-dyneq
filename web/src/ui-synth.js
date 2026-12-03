@@ -1,5 +1,5 @@
-// Serum 2-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
-// Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with long-press mapping, reorderable FX Rack)
+// the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
+// Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
 import { mountTimeline } from './ui-timeline.js';
 import { createContentLibrary, openContentBrowser, contentNoteName } from './content-packs.js';
@@ -20,7 +20,6 @@ import {
   STEAL_PRIORITY_NAMES,
   DIST_TYPE_NAMES,
   MOD_SOURCE_NAMES,
-  MOD_SOURCE_SHORT,
   MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
   MOD_SOURCE_ORDER,
@@ -184,10 +183,7 @@ export function mountSynthUi(container, engine) {
     return wrap;
   }
 
-  // --- Modulation mapping: arm a source, then drag knobs to set depth ---
-  let armedSource = 0;
-  const armListeners = [];
-
+  // --- Modulation routing: hold a source and drag it onto a control; routings are edited in popovers ---
   function findSlot(src, destId) {
     for (let s = 0; s < MOD_SLOT_COUNT; s++) {
       if (
@@ -253,13 +249,25 @@ export function mountSynthUi(container, engine) {
     return true;
   }
 
-  function armSource(src) {
-    armedSource = armedSource === src ? 0 : src;
-    root.classList.toggle('is-mapping', armedSource > 0);
-    root.style.setProperty('--map-color', MOD_SOURCE_COLORS[armedSource] || '#2ba6e1');
-    closeKnobMenu();
-    for (let i = 0; i < armListeners.length; i++) armListeners[i]();
-    updateKnobModRings(engine.getTelemetry());
+  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar
+  function routeSource(src, destId) {
+    const had = findSlot(src, destId) >= 0;
+    engine.pushUndo();
+    const cur = getMapDepth(src, destId);
+    if (!setMapDepth(src, destId, Math.abs(cur) > 0.01 ? cur : 0.5)) return false;
+    const meta = PARAM_META[destId];
+    if (!had && meta && meta.min < 0 && meta.max > 0) engine.setParam(matrixParam(findSlot(src, destId), 3), 1, false);
+    return true;
+  }
+
+  function routedSlots(test) {
+    const out = [];
+    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+      const src = Math.round(engine.getParam(matrixParam(s, 0)));
+      const dst = Math.round(engine.getParam(matrixParam(s, 1)));
+      if (src && dst && test(src, dst)) out.push(s);
+    }
+    return out;
   }
 
   const sourceBadges = [];
@@ -281,96 +289,202 @@ export function mountSynthUi(container, engine) {
     return el && el.closest ? el.closest('.knob-widget.is-mod-dest') : null;
   }
 
-  // Long-press arms the source; dragging it onto a knob assigns it (Serum-style drag and drop)
+  function navTabAt(x, y) {
+    const el = document.elementFromPoint(x, y);
+    return el && el.closest ? el.closest('.app-nav .synth-subtab-btn, .app-nav .nav-group-btn') : null;
+  }
+
+  // Visible band between the pinned nav bar and the docked keyboard
+  function viewBand() {
+    let top = 0;
+    let bottom = window.innerHeight;
+    const nav = document.querySelector('.app-nav');
+    if (nav) {
+      const r = nav.getBoundingClientRect();
+      if (r.height && r.bottom > 0 && r.bottom < bottom / 2) top = r.bottom;
+    }
+    const docks = document.querySelectorAll('.kb-keys-outer, .kb-play-area, .keyboard-dock');
+    for (let i = 0; i < docks.length; i++) {
+      const r = docks[i].getBoundingClientRect();
+      if (r.height && r.top > bottom / 2 && r.top < bottom && r.bottom >= window.innerHeight - 2) bottom = r.top;
+    }
+    return { top, bottom };
+  }
+
+  function scrollerAt(x, y) {
+    let el = document.elementFromPoint(x, y);
+    while (el && el !== document.body && el !== document.documentElement) {
+      if (el.scrollHeight > el.clientHeight + 1) {
+        const oy = getComputedStyle(el).overflowY;
+        if (oy === 'auto' || oy === 'scroll') return el;
+      }
+      el = el.parentElement;
+    }
+    return document.scrollingElement || document.documentElement;
+  }
+
+  const HOLD_MS = 350;
+  let srcDrag = null;
+  let suppressClickEl = null;
+  let lastTouchDown = 0;
+
+  function startSourceDrag(d) {
+    d.picked = true;
+    d.px = d.x;
+    d.py = d.y;
+    suppressClickEl = d.el;
+    try {
+      if (navigator.vibrate) navigator.vibrate(10);
+    } catch (_) {}
+    closeKnobMenu();
+    const g = document.createElement('div');
+    g.className = 's2-drag-ghost';
+    g.textContent = MOD_SOURCE_NAMES[d.src];
+    g.style.setProperty('--chip-color', MOD_SOURCE_COLORS[d.src]);
+    document.body.appendChild(g);
+    d.ghost = g;
+    d.el.classList.add('is-drag-origin');
+    root.style.setProperty('--drag-color', MOD_SOURCE_COLORS[d.src]);
+    root.classList.add('is-dragging-source');
+    moveSourceDrag(d);
+    d.raf = requestAnimationFrame(autoScrollTick);
+  }
+
+  function moveSourceDrag(d) {
+    d.ghost.style.left = d.x + 'px';
+    d.ghost.style.top = d.y + 'px';
+    const t = dropTargetAt(d.x, d.y);
+    if (t !== d.hover) {
+      if (d.hover) d.hover.classList.remove('is-drop-target');
+      d.hover = t;
+      if (t) t.classList.add('is-drop-target');
+      d.ghost.classList.toggle('is-over', !!t);
+    }
+    const tab = navTabAt(d.x, d.y);
+    if (tab !== d.tab) {
+      if (d.tab) d.tab.classList.remove('is-drag-hover');
+      clearTimeout(d.tabTimer);
+      d.tab = tab;
+      if (tab && !tab.classList.contains('is-active')) {
+        tab.classList.add('is-drag-hover');
+        d.tabTimer = setTimeout(() => {
+          if (srcDrag !== d || d.tab !== tab) return;
+          tab.classList.remove('is-drag-hover');
+          tab.click();
+        }, 400);
+      }
+    }
+  }
+
+  function autoScrollTick() {
+    const d = srcDrag;
+    if (!d || !d.picked) return;
+    const band = viewBand();
+    const zone = 56;
+    let v = 0;
+    if (d.y >= band.top && d.y < band.top + zone) v = -Math.ceil((band.top + zone - d.y) / 4);
+    else if (d.y > band.bottom - zone) v = Math.ceil((d.y - band.bottom + zone) / 4);
+    if (v) {
+      const sc = scrollerAt(d.x, (band.top + band.bottom) / 2);
+      sc.scrollTop += Math.max(-16, Math.min(16, v));
+      moveSourceDrag(d);
+    }
+    d.raf = requestAnimationFrame(autoScrollTick);
+  }
+
+  function endSourceDrag(drop) {
+    const d = srcDrag;
+    srcDrag = null;
+    if (!d) return;
+    clearTimeout(d.timer);
+    clearTimeout(d.tabTimer);
+    cancelAnimationFrame(d.raf);
+    if (d.ghost) d.ghost.remove();
+    if (d.hover) d.hover.classList.remove('is-drop-target');
+    if (d.tab) d.tab.classList.remove('is-drag-hover');
+    d.el.classList.remove('is-drag-origin');
+    root.classList.remove('is-dragging-source');
+    if (!drop || !d.picked) return;
+    if (!d.moved) {
+      openSourceMenu(d.src, d.el);
+      return;
+    }
+    const t = dropTargetAt(d.x, d.y);
+    const destId = t ? Number(t.dataset.paramId) : 0;
+    if (destId && routeSource(d.src, destId)) {
+      openKnobMenu(destId, t.querySelector('.knob-dial, .s2-hfader-track, .pg-vfader-track') || t, findSlot(d.src, destId));
+    }
+  }
+
+  document.addEventListener('pointermove', (e) => {
+    const d = srcDrag;
+    if (!d || e.pointerId !== d.id) return;
+    d.x = e.clientX;
+    d.y = e.clientY;
+    if (!d.picked) {
+      const dist = Math.hypot(d.x - d.x0, d.y - d.y0);
+      if (d.type === 'touch') {
+        if (dist > 10) endSourceDrag(false);
+      } else if (dist > 6) {
+        clearTimeout(d.timer);
+        startSourceDrag(d);
+        d.moved = true;
+      }
+      return;
+    }
+    if (!d.moved && Math.hypot(d.x - d.px, d.y - d.py) > 10) d.moved = true;
+    e.preventDefault();
+    moveSourceDrag(d);
+  });
+  document.addEventListener('pointerup', (e) => {
+    if (srcDrag && e.pointerId === srcDrag.id) endSourceDrag(true);
+  });
+  document.addEventListener('pointercancel', (e) => {
+    if (srcDrag && e.pointerId === srcDrag.id) endSourceDrag(false);
+  });
+  // Once a source is picked up the finger drags it instead of scrolling the page
+  document.addEventListener(
+    'touchmove',
+    (e) => {
+      if (srcDrag && srcDrag.picked && e.cancelable) e.preventDefault();
+    },
+    { passive: false }
+  );
+
+  // Sources: a short tap keeps the element's own action; hold to pick up and drag onto a control,
+  // or hold and let go (right-click with a mouse) for the source window
   function bindLongPress(el, src) {
-    let timer = null;
-    let fired = false;
-    let start = null;
-    let ghost = null;
-    let hover = null;
-    const cancel = () => {
-      if (timer) clearTimeout(timer);
-      timer = null;
-    };
-    const endDrag = () => {
-      if (ghost) ghost.remove();
-      ghost = null;
-      if (hover) hover.classList.remove('is-drop-target');
-      hover = null;
-      root.classList.remove('is-dragging-source');
-      start = null;
-    };
     el.addEventListener('pointerdown', (e) => {
-      fired = false;
-      cancel();
-      start = { x: e.clientX, y: e.clientY, id: e.pointerId };
-      try {
-        el.setPointerCapture(e.pointerId);
-      } catch (_) {}
-      timer = setTimeout(() => {
-        fired = true;
-        armSource(src);
-      }, 480);
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (srcDrag) endSourceDrag(false);
+      suppressClickEl = null;
+      if (e.pointerType === 'touch') lastTouchDown = performance.now();
+      const d = { el, src, id: e.pointerId, type: e.pointerType, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, picked: false, moved: false };
+      d.timer = setTimeout(() => {
+        if (srcDrag === d && !d.picked) startSourceDrag(d);
+      }, HOLD_MS);
+      srcDrag = d;
     });
-    el.addEventListener('pointermove', (e) => {
-      if (!start || e.pointerId !== start.id) return;
-      if (!ghost) {
-        if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 10) return;
-        cancel();
-        ghost = document.createElement('div');
-        ghost.className = 's2-drag-ghost';
-        ghost.textContent = MOD_SOURCE_SHORT[src];
-        ghost.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
-        document.body.appendChild(ghost);
-        root.classList.add('is-dragging-source');
-      }
-      ghost.style.left = e.clientX + 'px';
-      ghost.style.top = e.clientY + 'px';
-      const t = dropTargetAt(e.clientX, e.clientY);
-      if (t !== hover) {
-        if (hover) hover.classList.remove('is-drop-target');
-        hover = t;
-        if (hover) hover.classList.add('is-drop-target');
-      }
+    el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (e.pointerType === 'touch' || performance.now() - lastTouchDown < 1500) return;
+      if (srcDrag) endSourceDrag(false);
+      openSourceMenu(src, el);
     });
-    el.addEventListener('pointerup', (e) => {
-      cancel();
-      if (ghost) {
-        fired = true;
-        const t = dropTargetAt(e.clientX, e.clientY);
-        const destId = t ? Number(t.dataset.paramId) : 0;
-        endDrag();
-        if (destId) {
-          engine.pushUndo();
-          const cur = getMapDepth(src, destId);
-          if (setMapDepth(src, destId, Math.abs(cur) > 0.01 ? cur : 0.5)) {
-            if (armedSource !== src) armSource(src);
-            showMapToast(`${MOD_SOURCE_NAMES[src]} → ${modDestName(destId)}. Drag the knob to set depth.`);
-          }
-        }
-      }
-      start = null;
-    });
-    el.addEventListener('pointercancel', () => {
-      cancel();
-      endDrag();
-    });
-    el.addEventListener('contextmenu', (e) => e.preventDefault());
     el.addEventListener(
       'click',
       (e) => {
-        if (fired) {
+        if (suppressClickEl === el) {
+          suppressClickEl = null;
           e.stopImmediatePropagation();
           e.preventDefault();
-          fired = false;
         }
       },
       true
     );
+    el.addEventListener('dragstart', (e) => e.preventDefault());
     el.classList.add('s2-mod-source');
-    el.style.touchAction = 'none';
-    el.title = 'Drag onto a knob to map, or long-press to arm';
-    armListeners.push(() => el.classList.toggle('is-armed', armedSource === src));
+    el.title = `${MOD_SOURCE_NAMES[src]}: hold and drag onto a knob; hold and release for its routings`;
     sourceBadges.push({ src, el });
   }
 
@@ -465,156 +579,334 @@ export function mountSynthUi(container, engine) {
     }
   }
 
+  const toastEl = document.createElement('div');
+  toastEl.className = 's2-toast';
+  toastEl.setAttribute('role', 'status');
+  document.body.appendChild(toastEl);
   let toastTimer = null;
   function showMapToast(text) {
-    mapHint.textContent = text;
+    toastEl.textContent = text;
+    toastEl.classList.add('is-on');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(syncMapBar, 1800);
+    toastTimer = setTimeout(() => toastEl.classList.remove('is-on'), 2200);
   }
 
-  function openKnobMenu(id, anchor) {
+  function popEl(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    if (tag === 'button') n.type = 'button';
+    return n;
+  }
+
+  // Popover kept between the nav bar and the docked keyboard; build(menu, rerender) fills it
+  function showPopover(anchor, build) {
     closeKnobMenu();
-    const menu = document.createElement('div');
-    menu.className = 's2-knob-menu';
-    const title = document.createElement('div');
-    title.className = 's2-knob-menu-title';
-    title.textContent = modDestName(id);
-    menu.appendChild(title);
-
-    const canMod = isModDest(id);
-    const meta0 = PARAM_META[id];
-    const ctl = document.createElement('div');
-    ctl.className = 's2-knob-menu-row';
-    const ctlBtn = (text, fn, active) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 's2-toggle' + (active ? ' is-active' : '');
-      b.textContent = text;
-      b.addEventListener('click', fn);
-      ctl.appendChild(b);
+    const menu = popEl('div', 's2-knob-menu s2-pop');
+    menu.setAttribute('role', 'dialog');
+    // The press that opened the menu may end on top of it: only clicks that also started inside count
+    let pressedInside = false;
+    menu.addEventListener('pointerdown', () => {
+      pressedInside = true;
+    });
+    menu.addEventListener(
+      'click',
+      (e) => {
+        if (pressedInside || e.detail === 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+      },
+      true
+    );
+    const place = () => {
+      const band = viewBand();
+      const top0 = Math.max(6, band.top + 4);
+      const bot0 = Math.max(top0 + 160, band.bottom - 6);
+      menu.style.maxHeight = bot0 - top0 + 'px';
+      const r = anchor.getBoundingClientRect();
+      const mw = menu.offsetWidth;
+      const mh = menu.offsetHeight;
+      let top;
+      if (r.bottom + 6 + mh <= bot0) top = r.bottom + 6;
+      else if (r.top - 6 - mh >= top0) top = r.top - 6 - mh;
+      else top = Math.max(top0, Math.min(bot0 - mh, r.top + r.height / 2 - mh / 2));
+      menu.style.left = Math.max(6, Math.min(window.innerWidth - mw - 6, r.left + r.width / 2 - mw / 2)) + 'px';
+      menu.style.top = top + 'px';
     };
-    ctlBtn('RESET', () => {
-      if (meta0) engine.setParam(id, meta0.default, true);
-      closeKnobMenu();
-    });
-    ctlBtn('TYPE VALUE', () => {
-      typeParamValue(id);
-      closeKnobMenu();
-    });
-    ctlBtn(engine.isLocked(id) ? 'LOCKED' : 'LOCK', () => {
-      engine.toggleLock(id);
-      openKnobMenu(id, anchor);
-    }, engine.isLocked(id));
-    menu.appendChild(ctl);
-
-    let any = false;
-    for (let s = 0; canMod && s < MOD_SLOT_COUNT; s++) {
-      const src = Math.round(engine.getParam(matrixParam(s, 0)));
-      if (!src || Math.round(engine.getParam(matrixParam(s, 1))) !== id) continue;
-      any = true;
-      const row = document.createElement('div');
-      row.className = 's2-knob-menu-row';
-      const lbl = document.createElement('span');
-      lbl.textContent = `${MOD_SOURCE_NAMES[src]}  ${Math.round(engine.getParam(matrixParam(s, 2)) * 100)}%`;
-      lbl.style.color = MOD_SOURCE_COLORS[src];
-      const mk = (text, k, label) => {
-        const t = document.createElement('button');
-        t.type = 'button';
-        t.className = 's2-step-btn' + (engine.getParam(matrixParam(s, k)) >= 0.5 ? ' is-active' : '');
-        t.textContent = text;
-        t.title = label;
-        t.setAttribute('aria-label', label);
-        t.addEventListener('click', () => {
-          engine.setParam(matrixParam(s, k), engine.getParam(matrixParam(s, k)) >= 0.5 ? 0 : 1, true);
-          openKnobMenu(id, anchor);
-        });
-        return t;
-      };
-      row.appendChild(lbl);
-      row.appendChild(mk('↔', 3, 'Bipolar'));
-      row.appendChild(mk('B', 4, 'Bypass'));
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 's2-step-btn';
-      del.textContent = '×';
-      del.setAttribute('aria-label', `Remove ${MOD_SOURCE_NAMES[src]} mapping`);
-      del.addEventListener('click', () => {
-        engine.pushUndo();
-        clearSlot(s);
-        openKnobMenu(id, anchor);
-      });
-      row.appendChild(del);
-      menu.appendChild(row);
-    }
-    const acts = document.createElement('div');
-    acts.className = 's2-knob-menu-row';
-    if (any) {
-      const all = document.createElement('button');
-      all.type = 'button';
-      all.className = 's2-toggle';
-      all.textContent = 'REMOVE ALL';
-      all.addEventListener('click', () => {
-        engine.pushUndo();
-        for (let s = 0; s < MOD_SLOT_COUNT; s++) {
-          if (Math.round(engine.getParam(matrixParam(s, 1))) === id) clearSlot(s);
-        }
-        openKnobMenu(id, anchor);
-      });
-      acts.appendChild(all);
-    }
-    const learn = document.createElement('button');
-    learn.type = 'button';
-    learn.className = 's2-toggle';
-    learn.textContent = 'MIDI LEARN';
-    learn.addEventListener('click', () => {
-      engine.startMidiLearn(id);
-      closeKnobMenu();
-      showMapToast(`Move a MIDI knob to control ${modDestName(id)}`);
-    });
-    acts.appendChild(learn);
-    const unlearn = document.createElement('button');
-    unlearn.type = 'button';
-    unlearn.className = 's2-toggle';
-    unlearn.textContent = 'CLEAR MIDI';
-    unlearn.addEventListener('click', () => {
-      engine.clearMidiLearn(id);
-      closeKnobMenu();
-    });
-    acts.appendChild(unlearn);
-    menu.appendChild(acts);
-    if (!any && canMod) {
-      const none = document.createElement('div');
-      none.className = 's2-knob-menu-empty';
-      none.textContent = 'No modulation yet. Pick a source:';
-      menu.appendChild(none);
-    }
-    const chips = document.createElement('div');
-    chips.className = 's2-knob-menu-chips';
-    if (!canMod) chips.style.display = 'none';
-    for (let oi = 0; oi < MOD_SOURCE_ORDER.length; oi++) {
-      const src = MOD_SOURCE_ORDER[oi];
-      const c = document.createElement('button');
-      c.type = 'button';
-      c.className = 's2-map-chip';
-      c.textContent = MOD_SOURCE_SHORT[src];
-      c.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
-      c.addEventListener('click', () => {
-        if (armedSource !== src) armSource(src);
-        closeKnobMenu();
-      });
-      chips.appendChild(c);
-    }
-    menu.appendChild(chips);
-
+    const rerender = () => {
+      const scroll = menu.scrollTop;
+      menu.textContent = '';
+      build(menu, rerender);
+      place();
+      menu.scrollTop = scroll;
+    };
     document.body.appendChild(menu);
-    const r = anchor.getBoundingClientRect();
-    const mw = menu.offsetWidth;
-    const mh = menu.offsetHeight;
-    const left = Math.max(6, Math.min(window.innerWidth - mw - 6, r.left + r.width / 2 - mw / 2));
-    const top = r.bottom + mh + 8 > window.innerHeight ? Math.max(6, r.top - mh - 6) : r.bottom + 6;
-    menu.style.left = left + 'px';
-    menu.style.top = top + 'px';
     knobMenu = menu;
+    build(menu, rerender);
+    place();
+    return menu;
+  }
+
+  function popHead(menu, text, color, back) {
+    const head = popEl('div', 's2-pop-head');
+    if (back) {
+      const b = popEl('button', 's2-pop-back', '‹');
+      b.setAttribute('aria-label', 'Back');
+      b.addEventListener('click', back);
+      head.appendChild(b);
+    }
+    if (color) {
+      const dot = popEl('span', 's2-pop-dot');
+      dot.style.setProperty('--chip-color', color);
+      head.appendChild(dot);
+    }
+    const t = popEl('span', 's2-knob-menu-title s2-pop-title', text);
+    if (color) t.style.color = color;
+    head.appendChild(t);
+    const x = popEl('button', 's2-pop-close', '×');
+    x.setAttribute('aria-label', 'Close');
+    x.addEventListener('click', closeKnobMenu);
+    head.appendChild(x);
+    menu.appendChild(head);
+  }
+
+  function popItem(menu, label, fn, opts) {
+    const o = opts || {};
+    const b = popEl('button', 's2-pop-item' + (o.checked ? ' is-checked' : '') + (o.sub ? ' has-sub' : ''), label);
+    b.disabled = !!o.disabled;
+    if (o.checked != null) b.setAttribute('aria-checked', o.checked ? 'true' : 'false');
+    b.addEventListener('click', fn);
+    menu.appendChild(b);
+    return b;
+  }
+
+  function popSep(menu) {
+    menu.appendChild(popEl('div', 's2-pop-sep'));
+  }
+
+  // One routing (matrix slot): colour, name, live depth slider, bipolar, bypass, remove
+  function routingRow(s, label, color, rerender, selected, onSelect) {
+    const amtId = matrixParam(s, 2);
+    const bipId = matrixParam(s, 3);
+    const bypId = matrixParam(s, 4);
+    const row = popEl('div', 's2-pop-route');
+    const sync = () => {
+      row.classList.toggle('is-bypassed', engine.getParam(bypId) >= 0.5);
+      row.classList.toggle('is-selected', !!selected);
+    };
+    row.style.setProperty('--chip-color', color);
+    const top = popEl('div', 's2-pop-route-top');
+    const dot = popEl('span', 's2-pop-dot');
+    const name = popEl('span', 's2-pop-route-name', label);
+    const val = popEl('span', 's2-pop-route-val');
+    const showVal = () => {
+      val.textContent = Math.round(engine.getParam(amtId) * 100) + '%';
+    };
+    top.appendChild(dot);
+    top.appendChild(name);
+    top.appendChild(val);
+    if (onSelect) top.addEventListener('click', onSelect);
+    const ctl = popEl('div', 's2-pop-route-ctl');
+    const slider = popEl('input', 's2-pop-depth');
+    slider.type = 'range';
+    slider.min = '-100';
+    slider.max = '100';
+    slider.step = '1';
+    slider.value = String(Math.round(engine.getParam(amtId) * 100));
+    slider.setAttribute('aria-label', `${label} depth`);
+    let undoPushed = false;
+    slider.addEventListener('input', () => {
+      if (!undoPushed) engine.pushUndo();
+      undoPushed = true;
+      engine.setParam(amtId, Number(slider.value) / 100, false);
+      showVal();
+    });
+    slider.addEventListener('change', () => {
+      undoPushed = false;
+    });
+    const tog = (paramId, onText, offText, aria) => {
+      const b = popEl('button', 's2-pop-btn');
+      const paint = () => {
+        const on = engine.getParam(paramId) >= 0.5;
+        b.textContent = on ? onText : offText;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      };
+      b.setAttribute('aria-label', aria);
+      b.title = aria;
+      b.addEventListener('click', () => {
+        engine.setParam(paramId, engine.getParam(paramId) >= 0.5 ? 0 : 1, true);
+        paint();
+        sync();
+      });
+      paint();
+      return b;
+    };
+    const del = popEl('button', 's2-pop-btn s2-pop-del', '×');
+    del.setAttribute('aria-label', `Remove ${label}`);
+    del.title = `Remove ${label}`;
+    del.addEventListener('click', () => {
+      engine.pushUndo();
+      clearSlot(s);
+      rerender();
+    });
+    ctl.appendChild(slider);
+    ctl.appendChild(tog(bipId, 'BI', 'UNI', `${label}: bipolar / unipolar`));
+    ctl.appendChild(tog(bypId, 'BYP', 'BYP', `Bypass ${label}`));
+    ctl.appendChild(del);
+    row.appendChild(top);
+    row.appendChild(ctl);
+    showVal();
+    sync();
+    return row;
+  }
+
+  function slotSrc(s) {
+    return Math.round(engine.getParam(matrixParam(s, 0)));
+  }
+  function slotDst(s) {
+    return Math.round(engine.getParam(matrixParam(s, 1)));
+  }
+
+  // Source window: every destination of one source, plus bypass all / remove all
+  function openSourceMenu(src, anchor) {
+    showPopover(anchor, (menu, rerender) => {
+      const slots = routedSlots((s0) => s0 === src);
+      popHead(menu, MOD_SOURCE_NAMES[src], MOD_SOURCE_COLORS[src]);
+      const sub = popEl('div', 's2-pop-sub', slots.length ? `${slots.length} destination${slots.length > 1 ? 's' : ''}` : '');
+      if (slots.length) menu.appendChild(sub);
+      if (!slots.length) menu.appendChild(popEl('div', 's2-knob-menu-empty s2-pop-empty', 'No destinations. Hold and drag onto a knob.'));
+      for (let i = 0; i < slots.length; i++) {
+        menu.appendChild(routingRow(slots[i], modDestName(slotDst(slots[i])), MOD_SOURCE_COLORS[src], rerender));
+      }
+      const foot = popEl('div', 's2-pop-foot');
+      const allByp = slots.length > 0 && slots.every((s) => engine.getParam(matrixParam(s, 4)) >= 0.5);
+      const byp = popEl('button', 's2-pop-btn s2-pop-wide', allByp ? 'Enable all' : 'Bypass all');
+      byp.disabled = !slots.length;
+      byp.addEventListener('click', () => {
+        engine.pushUndo();
+        slots.forEach((s) => engine.setParam(matrixParam(s, 4), allByp ? 0 : 1, false));
+        rerender();
+      });
+      const rem = popEl('button', 's2-pop-btn s2-pop-wide', 'Remove all');
+      rem.disabled = !slots.length;
+      rem.addEventListener('click', () => {
+        engine.pushUndo();
+        slots.forEach((s) => clearSlot(s));
+        rerender();
+      });
+      foot.appendChild(byp);
+      foot.appendChild(rem);
+      menu.appendChild(foot);
+    });
+  }
+
+  const MOD_SOURCE_MENU = MOD_SOURCE_ORDER.concat(
+    MOD_SOURCE_NAMES.map((_, i) => i).filter((i) => i > 0 && MOD_SOURCE_ORDER.indexOf(i) < 0)
+  );
+
+  function midiMapped(id) {
+    try {
+      const map = typeof engine._loadMidiMap === 'function' ? engine._loadMidiMap() : {};
+      return Object.keys(map).some((cc) => map[cc] === id);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Control menu: routings on this control, modulator actions, reset / value entry, Mod Source list, MIDI learn, lock
+  function openKnobMenu(id, anchor, focusSlot) {
+    const canMod = isModDest(id);
+    let view = 'main';
+    let sel = typeof focusSlot === 'number' ? focusSlot : -1;
+    showPopover(anchor, (menu, rerender) => {
+      if (view === 'sources') {
+        popHead(menu, 'Mod Source', null, () => {
+          view = 'main';
+          rerender();
+        });
+        for (let i = 0; i < MOD_SOURCE_MENU.length; i++) {
+          const src = MOD_SOURCE_MENU[i];
+          const has = findSlot(src, id) >= 0;
+          const b = popItem(menu, MOD_SOURCE_NAMES[src], () => {
+            if (!has && !routeSource(src, id)) return;
+            sel = findSlot(src, id);
+            view = 'main';
+            rerender();
+          }, { checked: has });
+          b.classList.add('has-dot');
+          b.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
+        }
+        return;
+      }
+      popHead(menu, modDestName(id));
+      const slots = canMod ? routedSlots((_, d) => d === id) : [];
+      if (slots.indexOf(sel) < 0) sel = slots.length ? slots[0] : -1;
+      for (let i = 0; i < slots.length; i++) {
+        const s = slots[i];
+        const src = slotSrc(s);
+        menu.appendChild(
+          routingRow(s, MOD_SOURCE_NAMES[src], MOD_SOURCE_COLORS[src], rerender, slots.length > 1 && s === sel, () => {
+            sel = s;
+            rerender();
+          })
+        );
+      }
+      if (canMod) {
+        if (slots.length) popSep(menu);
+        const selName = sel >= 0 ? ` (${MOD_SOURCE_NAMES[slotSrc(sel)]})` : '';
+        const selByp = sel >= 0 && engine.getParam(matrixParam(sel, 4)) >= 0.5;
+        popItem(menu, 'Bypass Modulator' + selName, () => {
+          engine.setParam(matrixParam(sel, 4), selByp ? 0 : 1, true);
+          rerender();
+        }, { disabled: sel < 0, checked: selByp });
+        popItem(menu, 'Remove Modulator' + selName, () => {
+          engine.pushUndo();
+          clearSlot(sel);
+          sel = -1;
+          rerender();
+        }, { disabled: sel < 0 });
+        popItem(menu, 'Remove All Modulators', () => {
+          engine.pushUndo();
+          slots.forEach((s) => clearSlot(s));
+          rerender();
+        }, { disabled: !slots.length });
+        popSep(menu);
+      }
+      const meta = PARAM_META[id];
+      popItem(menu, 'Reset Control', () => {
+        if (meta) engine.setParam(id, meta.default, true);
+        closeKnobMenu();
+      }, { disabled: !meta || engine.isLocked(id) });
+      popItem(menu, 'Enter Value…', () => {
+        closeKnobMenu();
+        typeParamValue(id);
+      }, { disabled: !meta || engine.isLocked(id) });
+      if (canMod) {
+        popSep(menu);
+        popItem(menu, 'Mod Source', () => {
+          view = 'sources';
+          menu.scrollTop = 0;
+          rerender();
+        }, { sub: true });
+      }
+      popSep(menu);
+      popItem(menu, 'MIDI Learn', () => {
+        engine.startMidiLearn(id);
+        closeKnobMenu();
+        showMapToast(`Move a MIDI knob to control ${modDestName(id)}`);
+      });
+      if (midiMapped(id)) {
+        popItem(menu, 'Clear MIDI Learn', () => {
+          engine.clearMidiLearn(id);
+          closeKnobMenu();
+        });
+      }
+      popItem(menu, 'Lock Parameter', () => {
+        engine.toggleLock(id);
+        rerender();
+      }, { checked: engine.isLocked(id) });
+    });
   }
 
   document.addEventListener(
@@ -624,6 +916,9 @@ export function mountSynthUi(container, engine) {
     },
     true
   );
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && knobMenu) closeKnobMenu();
+  });
 
   function typeParamValue(id) {
     const meta = PARAM_META[id];
@@ -652,10 +947,6 @@ export function mountSynthUi(container, engine) {
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
       modAssign: {
-        isArmed: () => armedSource > 0 && isModDest(id),
-        begin: () => engine.pushUndo(),
-        getDepth: () => getMapDepth(armedSource, id),
-        setDepth: (d) => setMapDepth(armedSource, id, d),
         onLongPress: (anchor) => openKnobMenu(id, anchor),
         onTypeValue: () => typeParamValue(id),
       },
@@ -686,7 +977,7 @@ export function mountSynthUi(container, engine) {
   const subTabBar = document.createElement('div');
   subTabBar.className = 'synth-subtabs';
   subTabBar.setAttribute('role', 'tablist');
-  // Serum 2's five page tabs first, then the pages Serum keeps on screen below them (or does not have)
+  // the reference synth's five page tabs first, then the pages the reference synth keeps on screen below them (or does not have)
   const subTabs = [
     { id: 'osc', label: 'OSC' },
     { id: 'mix', label: 'MIX' },
@@ -712,71 +1003,6 @@ export function mountSynthUi(container, engine) {
     subTabBtns[t.id] = b;
   }
   root.appendChild(subTabBar);
-
-  // Mapping bar: tap a chip (or long-press an ENV/LFO tab) to arm a source
-  const mapBar = document.createElement('div');
-  mapBar.className = 's2-map-bar';
-  const mapLabel = document.createElement('span');
-  mapLabel.className = 's2-map-label';
-  mapLabel.textContent = 'MAP';
-  mapBar.appendChild(mapLabel);
-  // Phones: the source chips fold away behind this button so pages start right under the tabs
-  const mapFold = document.createElement('button');
-  mapFold.type = 'button';
-  mapFold.className = 's2-toggle s2-map-fold';
-  mapFold.setAttribute('aria-expanded', 'false');
-  mapFold.addEventListener('click', () => {
-    const open = !mapBar.classList.contains('is-open');
-    mapBar.classList.toggle('is-open', open);
-    mapFold.setAttribute('aria-expanded', open ? 'true' : 'false');
-  });
-  mapBar.appendChild(mapFold);
-  const mapChips = document.createElement('div');
-  mapChips.className = 's2-map-chips';
-  for (let oi = 0; oi < MOD_SOURCE_ORDER.length; oi++) {
-    const src = MOD_SOURCE_ORDER[oi];
-    const c = document.createElement('button');
-    c.type = 'button';
-    c.className = 's2-map-chip';
-    c.textContent = MOD_SOURCE_SHORT[src];
-    c.title = `Map ${MOD_SOURCE_NAMES[src]} to knobs`;
-    c.setAttribute('aria-label', `Map ${MOD_SOURCE_NAMES[src]} to knobs`);
-    c.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
-    bindLongPress(c, src);
-    c.addEventListener('click', () => {
-      armSource(src);
-      if (armedSource) {
-        mapBar.classList.remove('is-open');
-        mapFold.setAttribute('aria-expanded', 'false');
-      }
-    });
-    c.title = `Tap to arm ${MOD_SOURCE_NAMES[src]}, or drag it onto a knob`;
-    armListeners.push(() => {
-      c.setAttribute('aria-pressed', armedSource === src ? 'true' : 'false');
-    });
-    mapChips.appendChild(c);
-  }
-  mapBar.appendChild(mapChips);
-  const mapHint = document.createElement('span');
-  mapHint.className = 's2-map-hint';
-  mapBar.appendChild(mapHint);
-  const mapDone = document.createElement('button');
-  mapDone.type = 'button';
-  mapDone.className = 's2-toggle s2-map-done';
-  mapDone.textContent = 'DONE';
-  mapDone.addEventListener('click', () => armSource(armedSource));
-  mapBar.appendChild(mapDone);
-  root.appendChild(mapBar);
-
-  function syncMapBar() {
-    mapHint.textContent = armedSource
-      ? `${MOD_SOURCE_NAMES[armedSource]}: drag a knob to set depth, double-tap to remove`
-      : 'Drag a source onto a knob, or tap one and drag knobs. Long-press a knob for its menu.';
-    mapDone.style.display = armedSource ? '' : 'none';
-    mapFold.textContent = armedSource ? MOD_SOURCE_NAMES[armedSource].toUpperCase() : 'MOD SOURCES';
-  }
-  armListeners.push(syncMapBar);
-  syncMapBar();
 
   function markTab(id) {
     Object.keys(subTabBtns).forEach((k) => {
@@ -1522,11 +1748,8 @@ export function mountSynthUi(container, engine) {
     openKnobMenu,
     typeParamValue,
     clearSlot,
-    getMapDepth,
-    setMapDepth,
     syncSourceBadges,
     showToast: showMapToast,
-    getArmed: () => armedSource,
     isBulkSync: () => bulkSync,
     registerKnob: (id, inst) => {
       if (!knobRegistry.has(id)) knobRegistry.set(id, []);
@@ -2073,7 +2296,7 @@ export function mountSynthUi(container, engine) {
   });
   pageRow.appendChild(recCard);
 
-  // --- GLOBAL (Serum-style panes) ---
+  // --- GLOBAL (reference-style panes) ---
   const globalCard = document.createElement('section');
   globalCard.className = 's2-panel s2-global-panel';
   globalCard.dataset.section = 'global';
@@ -2348,16 +2571,14 @@ export function mountSynthUi(container, engine) {
     track.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       const now = performance.now();
-      const armed = armedSource > 0 && canMod;
       const dbl = now - lastTap < 300;
       lastTap = dbl ? 0 : now;
-      if (dbl || (!armed && (e.ctrlKey || e.metaKey || e.altKey))) {
+      if (dbl || e.ctrlKey || e.metaKey || e.altKey) {
         e.preventDefault();
         endDrag();
         lastTap = 0;
         engine.pushUndo();
-        if (armed) setMapDepth(armedSource, id, 0);
-        else engine.setParam(id, meta.default, false);
+        engine.setParam(id, meta.default, false);
         render();
         return;
       }
@@ -2366,8 +2587,6 @@ export function mountSynthUi(container, engine) {
         x: e.clientX,
         w: track.clientWidth || 1,
         norm: toNorm(engine.getParam(id)),
-        depth: armed ? getMapDepth(armedSource, id) : 0,
-        armed,
         moved: false,
       };
       try {
@@ -2394,13 +2613,17 @@ export function mountSynthUi(container, engine) {
       }
       e.preventDefault();
       const d = dx / (drag.w * (e.shiftKey ? 5 : 1));
-      if (drag.armed) setMapDepth(armedSource, id, Math.max(-1, Math.min(1, drag.depth + d)));
-      else engine.setParam(id, fromNorm(drag.norm + d), false);
+      engine.setParam(id, fromNorm(drag.norm + d), false);
       render();
     });
     track.addEventListener('pointerup', endDrag);
     track.addEventListener('pointercancel', endDrag);
-    track.addEventListener('contextmenu', (e) => e.preventDefault());
+    track.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (e.pointerType === 'touch') return;
+      endDrag();
+      openKnobMenu(id, track);
+    });
     track.addEventListener('keydown', (e) => {
       const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
       if (!dir) return;
@@ -2429,7 +2652,7 @@ export function mountSynthUi(container, engine) {
   const mixPage = buildMixPage(pageCtx);
   pageRow.appendChild(mixPage.el);
 
-  // --- ARP + CLIP (Serum 2 modules) ---
+  // --- ARP + CLIP (the reference synth modules) ---
   const seqUi = mountSeqUi(pageRow, engine, { mountParamKnob });
 
   // ==========================================================
@@ -2499,15 +2722,6 @@ export function mountSynthUi(container, engine) {
     return Number.isFinite(v) ? v : 0;
   }
 
-  // Knob-ring span per unit of matrix amount, matching the engine's destination scaling
-  function ringScale(pid, meta) {
-    if (pid === 182 || pid === 192 || pid === 183 || pid === 193) return 1;
-    if ((pid >= 230 && pid <= 269) || (pid >= 1100 && pid <= 1159)) return 1;
-    if (pid >= 1440 && pid <= 1484) return 1;
-    if (pid >= 100 && pid <= 159 && (pid - 100) % 20 === 5) return 0.5;
-    return 1 / (meta.max - meta.min || 1);
-  }
-
   function updateKnobModRings(telemetry) {
     const accumDepth = {};
     const accumLive = {};
@@ -2519,7 +2733,6 @@ export function mountSynthUi(container, engine) {
       const amt = engine.getParam(matrixParam(slot, 2));
       if (!src || !targetId || Math.abs(amt) < 0.002) continue;
       if (engine.getParam(matrixParam(slot, 4)) >= 0.5) continue;
-      if (armedSource && src !== armedSource) continue;
       const bip = engine.getParam(matrixParam(slot, 3)) >= 0.5;
 
       accumDepth[targetId] = (accumDepth[targetId] || 0) + amt;
@@ -2537,9 +2750,8 @@ export function mountSynthUi(container, engine) {
         for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(0, null);
         return;
       }
-      const scale = ringScale(pid, meta);
       const base = engine.getParam(pid);
-      const live = accumLive[pid] * scale;
+      const live = accumLive[pid];
       let liveAbs;
       if (meta.log && meta.min > 0) {
         const baseNorm = Math.log(base / meta.min) / Math.log(meta.max / meta.min);
@@ -2549,7 +2761,7 @@ export function mountSynthUi(container, engine) {
         const span = meta.max - meta.min;
         liveAbs = Math.max(meta.min, Math.min(meta.max, base + live * span));
       }
-      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(depth * scale, liveAbs, accumColor[pid]);
+      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(depth, liveAbs, accumColor[pid]);
     });
   }
 

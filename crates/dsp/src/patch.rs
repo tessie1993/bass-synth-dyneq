@@ -2,7 +2,8 @@
 
 use crate::BassSynthEngine;
 
-pub const PATCH_MAGIC: &str = "BSP3";
+pub const PATCH_MAGIC: &str = "BSP4";
+const PATCH_MAGIC_V3: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
@@ -12,8 +13,8 @@ const PARAM_RANGES: [(u32, u32); 33] = [
     (9, 19),
     (100, 165),
     (170, 175),
-    (180, 187),
-    (190, 197),
+    (180, 189),
+    (190, 199),
     (200, 269),
     (270, 287),
     (290, 297),
@@ -69,19 +70,21 @@ impl BassSynthEngine {
         let magic = lines.next().map(str::trim);
         let v1 = magic == Some(PATCH_MAGIC_V1);
         let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
-        if !legacy && magic != Some(PATCH_MAGIC) {
+        let v3 = magic == Some(PATCH_MAGIC_V3);
+        if !legacy && !v3 && magic != Some(PATCH_MAGIC) {
             return false;
         }
         self.all_notes_off();
         if legacy {
-            self.reset_serum2_additions();
+            self.reset_reference2_additions();
         }
         self.reset_audit_additions();
         self.reset_mixer_additions();
         self.reset_lfo_graphs();
         self.fx_params.reset_x2();
         let mut legacy_sidechain = 0u32;
-        let mut serum_seq = false;
+        let mut reference_seq = false;
+        let mut amount_seen = 0u64;
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
             if let Some(lfo) = k.trim().strip_prefix('L') {
@@ -97,12 +100,15 @@ impl BassSynthEngine {
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
             }
-            if PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
+            if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
-                serum_seq |= (1900..=1999).contains(&id);
+                reference_seq |= (1900..=1999).contains(&id);
+                if (800..=1055).contains(&id) && (id - 800) % 8 == 2 {
+                    amount_seen |= 1 << ((id - 800) / 8);
+                }
             }
         }
-        if !serum_seq {
+        if !reference_seq {
             self.apply_legacy_seq();
         }
         // The external sidechain source is gone: those bands key from the EQ input instead.
@@ -115,6 +121,14 @@ impl BassSynthEngine {
             self.legato = true;
             for slot in &mut self.mod_slots {
                 slot.amount *= crate::modulation::legacy_amount_scale(slot.dest);
+            }
+        }
+        if legacy || v3 {
+            for (i, slot) in self.mod_slots.iter_mut().enumerate() {
+                if amount_seen & (1 << i) == 0 {
+                    continue;
+                }
+                slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
             }
         }
         if legacy {

@@ -1,4 +1,4 @@
-// Serum 2-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
+// reference-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
 // per-module displays, mix and level, rack and module presets.
 
 import { PARAM_META, FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES } from './params.js';

@@ -1,4 +1,4 @@
-//! Serum 2-inspired band-limited mipmapped wavetable banks for bass synthesis.
+//! band-limited mipmapped wavetable banks for bass synthesis.
 //! Each bank holds 16 morphing frames × 2048 samples with 8 octave mipmaps so
 //! aliasing stays controlled across the entire MIDI range.
 
@@ -356,7 +356,7 @@ where
 }
 
 fn build_basic_shapes(plan: &WtFftPlan) -> WavetableBank {
-    // Smooth Serum Basic Shapes: Sine -> Triangle -> Saw -> Square -> Narrow Pulse
+    // Smooth the reference synth Basic Shapes: Sine -> Triangle -> Saw -> Square -> Narrow Pulse
     let frames = gen_frames(|i, p, m| {
         let sine = plan.sin_tbl[i];
         let tri = 1.0 - 4.0 * (p - 0.5).abs();
