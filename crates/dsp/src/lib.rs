@@ -21,6 +21,8 @@ pub mod wavetable;
 mod audit_tests;
 #[cfg(test)]
 mod audit_engine_tests;
+#[cfg(test)]
+mod fx_mod_tests;
 
 use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
@@ -31,11 +33,11 @@ use crate::dynamic_eq::{
 use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
-use crate::fx::{DistType, FxParams, FxRack, FX_EXT, FX_EXT_LEN, FX_MODULES};
+use crate::fx::{fx_mod_spec, DistType, FxModSpec, FxParams, FxRack, FX_MODULES};
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
 use crate::modulation::{
     EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, SourceKind, LFO_CUSTOM_POINTS,
-    ModTargets, is_mod_dest, FX_MOD_LEN, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
+    ModTargets, is_mod_dest, MOD_SLOT_PARAM_BASE, MOD_SLOT_PARAM_STRIDE, NUM_ENVS, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
     NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary,
@@ -60,6 +62,8 @@ pub const CLIP_STEPS: usize = 32;
 pub const CLIP_PATTERN_INDEX: usize = 4;
 /// Glide used to be a one-pole time constant; three of those is the same glide as a fixed time.
 pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
+/// Time constant smoothing matrix values into FX params (voice handoffs, stepped sources).
+const FX_MOD_SMOOTH_S: f32 = 0.002;
 pub const DEFAULT_MASTER_GAIN: f32 = 0.78;
 pub const MAX_GLIDE_MS: f32 = 1500.0;
 
@@ -275,6 +279,11 @@ pub struct BassSynthEngine {
     lfo_free_sh: [f32; NUM_LFOS],
     mono_lfos: [LfoState; NUM_LFOS],
     mono_lfo_rate_oct: [f32; NUM_LFOS],
+    /// Per matrix slot driving an FX param: value from the newest voice (held while silent) and its smoothed copy.
+    fx_mod_raw: [f32; NUM_MOD_SLOTS],
+    fx_mod_smooth: [f32; NUM_MOD_SLOTS],
+    #[cfg(test)]
+    fx_eff: FxParams,
     song_beats: f64,
     song_secs: f64,
     pub glide_ms: f32,
@@ -354,6 +363,10 @@ impl BassSynthEngine {
             lfo_free_sh: [-1.0; NUM_LFOS],
             mono_lfos: [LfoState::default(); NUM_LFOS],
             mono_lfo_rate_oct: [0.0; NUM_LFOS],
+            fx_mod_raw: [0.0; NUM_MOD_SLOTS],
+            fx_mod_smooth: [0.0; NUM_MOD_SLOTS],
+            #[cfg(test)]
+            fx_eff: FxParams::default(),
             song_beats: 0.0,
             song_secs: 0.0,
             glide_ms: 105.0,
@@ -817,6 +830,47 @@ impl BassSynthEngine {
         let mut lfo_used = [false; NUM_LFOS];
         let mut macro_dest_used = false;
         let pitch_bend_src = 0.5 + 0.5 * (self.pitch_bend_st / modulation::PITCH_BEND_RANGE_ST).clamp(-1.0, 1.0);
+        // Global FX destinations: the slots driving them and the distinct params, found once per block
+        const NO_FX: u8 = u8::MAX;
+        let mut fx_slot_dest = [NO_FX; NUM_MOD_SLOTS];
+        let mut fx_slots = [0u8; NUM_MOD_SLOTS];
+        let mut fx_n_slots = 0;
+        let mut fx_dests = [(0u32, FxModSpec { min: 0.0, max: 1.0, span: 1.0, log: false }); NUM_MOD_SLOTS];
+        let mut fx_n_dests = 0;
+        let mut fx_keep = 0u16;
+        for (si, slot) in self.mod_slots.iter().enumerate() {
+            let spec = if slot.bypass || slot.source == ModSource::None || slot.amount.abs() < 1e-4 {
+                None
+            } else {
+                fx_mod_spec(slot.dest)
+            };
+            let Some(spec) = spec else {
+                self.fx_mod_raw[si] = 0.0;
+                self.fx_mod_smooth[si] = 0.0;
+                continue;
+            };
+            let k = match fx_dests[..fx_n_dests].iter().position(|d| d.0 == slot.dest) {
+                Some(k) => k,
+                None => {
+                    fx_dests[fx_n_dests] = (slot.dest, spec);
+                    fx_n_dests += 1;
+                    fx_n_dests - 1
+                }
+            };
+            fx_slot_dest[si] = k as u8;
+            fx_slots[fx_n_slots] = si as u8;
+            fx_n_slots += 1;
+            fx_keep |= match slot.dest {
+                273 => 1 << fx::M_DIST,
+                276 | 279 => 1 << fx::M_HYPER,
+                281 => 1 << fx::M_OTT,
+                286 => 1 << fx::M_DELAY,
+                2058 => fx::KEEP_BUS1,
+                2060 => fx::KEEP_BUS2,
+                _ => 0,
+            };
+        }
+        let fx_smooth_c = 1.0 - (-1.0 / (FX_MOD_SMOOTH_S * sr)).exp();
         for slot in &self.mod_slots {
             if slot.bypass || slot.dest == 0 {
                 continue;
@@ -871,9 +925,6 @@ impl BassSynthEngine {
             let mut eq_band_freq_st = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_gain_db = [0.0_f32; NUM_EQ_BANDS];
             let mut eq_band_dyn_db = [0.0_f32; NUM_EQ_BANDS];
-            let mut fx_mod = [0.0_f32; FX_MOD_LEN];
-            let mut fx_ext_mod = [0.0_f32; FX_EXT_LEN];
-            let mut any_fx_ext = false;
             let mut captured_vis = false;
             let mut vis_age = 0;
 
@@ -911,7 +962,13 @@ impl BassSynthEngine {
             } else {
                 (self.active_voice_count() as f32 / self.poly.clamp(1, MAX_VOICES) as f32).min(1.0)
             };
-            for v in &mut self.voices {
+            // FX run once on the voice sum, so per-voice sources reach them from the newest voice only
+            let fx_voice = if fx_n_slots > 0 {
+                self.voices.iter().enumerate().filter(|(_, v)| v.active).max_by_key(|(_, v)| v.age).map_or(usize::MAX, |(i, _)| i)
+            } else {
+                usize::MAX
+            };
+            for (vi, v) in self.voices.iter_mut().enumerate() {
                 if !v.active {
                     continue;
                 }
@@ -1012,6 +1069,12 @@ impl BassSynthEngine {
                     if slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4 {
                         continue;
                     }
+                    if fx_slot_dest[si] != NO_FX {
+                        if vi == fx_voice {
+                            self.fx_mod_raw[si] = slot_value(slot, si, &ctx);
+                        }
+                        continue;
+                    }
                     let val = slot_value(slot, si, &ctx);
                     let id = slot.dest;
                     match id {
@@ -1056,11 +1119,6 @@ impl BassSynthEngine {
                                 mt.lfo_rate_oct[li] += val * modulation::LFO_RATE_MOD_OCT;
                             }
                         }
-                        1440..=1484 => {
-                            mt.fx_ext[(id - 1440) as usize] += val;
-                            any_fx_ext = true;
-                        }
-                        270..=287 => mt.fx[(id - 270) as usize] += val,
                         402 => mt.eq_shift_st += val * 12.0,
                         500..=709 => {
                             let bi = ((id - 500) / 30) as usize;
@@ -1094,15 +1152,7 @@ impl BassSynthEngine {
                     }
                 }
 
-                // Accumulate voice -> global FX & EQ modulations
-                for (acc, m) in fx_mod.iter_mut().zip(mt.fx.iter()) {
-                    *acc += *m;
-                }
-                if any_fx_ext {
-                    for (acc, m) in fx_ext_mod.iter_mut().zip(mt.fx_ext.iter()) {
-                        *acc += *m;
-                    }
-                }
+                // Accumulate voice -> global EQ modulations
                 eq_shift_mod += mt.eq_shift_st;
                 for bi in 0..NUM_EQ_BANDS {
                     eq_band_freq_st[bi] += mt.eq_band_freq_st[bi];
@@ -1306,24 +1356,24 @@ impl BassSynthEngine {
             // the reference synth Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
             let mut fx_p = self.fx_params;
             fx_p.bpm = self.bpm;
-            fx_p.dist_mix = (fx_p.dist_mix + fx_mod[3]).clamp(0.0, 1.0);
-            fx_p.hyper_mix = (fx_p.hyper_mix + fx_mod[6]).clamp(0.0, 1.0);
-            fx_p.hyper_detune = (fx_p.hyper_detune + fx_mod[7]).clamp(0.0, 1.0);
-            fx_p.dim_size = (fx_p.dim_size + fx_mod[8]).clamp(0.0, 1.0);
-            fx_p.dim_mix = (fx_p.dim_mix + fx_mod[9]).clamp(0.0, 1.0);
-            fx_p.ott_depth = (fx_p.ott_depth + fx_mod[11]).clamp(0.0, 1.0);
-            fx_p.ott_time = (fx_p.ott_time + fx_mod[12]).clamp(0.0, 1.0);
-            fx_p.delay_feedback = (fx_p.delay_feedback + fx_mod[15]).clamp(0.0, 0.85);
-            fx_p.delay_mix = (fx_p.delay_mix + fx_mod[16]).clamp(0.0, 1.0);
-            if any_fx_ext {
-                for i in 0..FX_EXT_LEN {
-                    if fx_ext_mod[i] != 0.0 {
-                        let (min, max, _, _) = FX_EXT[i];
-                        fx_p.ext[i] = (fx_p.ext[i] + fx_ext_mod[i] * (max - min)).clamp(min, max);
-                    }
+            if fx_n_slots > 0 {
+                let mut off = [0.0_f32; NUM_MOD_SLOTS];
+                for &si in &fx_slots[..fx_n_slots] {
+                    let si = si as usize;
+                    let sm = &mut self.fx_mod_smooth[si];
+                    *sm = flush_denormal(*sm + fx_smooth_c * (self.fx_mod_raw[si] - *sm));
+                    off[fx_slot_dest[si] as usize] += *sm;
                 }
+                for (k, (id, spec)) in fx_dests[..fx_n_dests].iter().enumerate() {
+                    fx_p.apply_mod(*id, spec, off[k]);
+                }
+                fx_p.keep_alive = fx_keep;
             }
-            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, fx_mod[2]);
+            #[cfg(test)]
+            {
+                self.fx_eff = fx_p;
+            }
+            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
             // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
             // can dynamically sculpt & sidechain-duck the complete bass signal!

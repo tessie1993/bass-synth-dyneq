@@ -9,7 +9,7 @@ import {
   MOD_SOURCE_NAMES,
   MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
-  MOD_DEST_IDS,
+  MOD_DEST_GROUPS,
   modDestName,
   matrixParam,
   oscParam,
@@ -1008,10 +1008,16 @@ export function buildMatrixPage(ctx) {
   const makeSel = (id, names, label, noneText) => {
     const sel = pgEl('select', 's2-select pg-mtx-sel');
     sel.setAttribute('aria-label', label);
-    names.forEach(([v, t]) => {
+    let group = null;
+    names.forEach(([v, t, g]) => {
       const o = pgEl('option', '', v === 0 ? noneText : t);
       o.value = String(v);
-      sel.appendChild(o);
+      if (g && (!group || group.label !== g)) {
+        group = pgEl('optgroup');
+        group.label = g;
+        sel.appendChild(group);
+      }
+      (g ? group : sel).appendChild(o);
     });
     sel.addEventListener('change', () => engine.setParam(id, Number(sel.value), true));
     const sync = () => {
@@ -1022,7 +1028,7 @@ export function buildMatrixPage(ctx) {
     return sel;
   };
   const srcNames = MOD_SOURCE_NAMES.map((n, i) => [i, n]);
-  const dstNames = [[0, 'None']].concat(MOD_DEST_IDS.map((id) => [id, modDestName(id)]));
+  const dstNames = [[0, 'None']].concat(...MOD_DEST_GROUPS.map(([g, ids]) => ids.map((id) => [id, modDestName(id), g])));
   const iconBtn = (cls, label, svg) => {
     const b = pgEl('button', 's2-toggle pg-mtx-btn ' + cls);
     b.type = 'button';

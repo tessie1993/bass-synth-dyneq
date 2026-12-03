@@ -176,14 +176,61 @@ pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     // Reverb: on, size, damp, width, mix
     (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.5, true), (0.0, 1.0, 0.4, true), (0.0, 1.0, 1.0, true), (0.0, 1.0, 0.2, true),
     // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB, then 4 unused
-    (0.0, 1.0, 0.0, false), (-60.0, 0.0, -18.0, true), (1.0, 20.0, 4.0, false), (0.1, 200.0, 10.0, false), (5.0, 1000.0, 120.0, false),
+    (0.0, 1.0, 0.0, false), (-60.0, 0.0, -18.0, true), (1.0, 20.0, 4.0, true), (0.1, 200.0, 10.0, true), (5.0, 1000.0, 120.0, true),
     (0.0, 24.0, 0.0, true), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false),
     // EQ: on, low gain dB, low Hz, mid gain dB, mid Hz, mid Q, high gain dB, high Hz, then 2 unused
-    (0.0, 1.0, 0.0, false), (-18.0, 18.0, 0.0, false), (30.0, 600.0, 120.0, false), (-18.0, 18.0, 0.0, false), (100.0, 8000.0, 800.0, false),
-    (0.3, 8.0, 1.0, false), (-18.0, 18.0, 0.0, false), (1000.0, 16000.0, 5000.0, false), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false), (-18.0, 18.0, 0.0, true), (30.0, 600.0, 120.0, true), (-18.0, 18.0, 0.0, true), (100.0, 8000.0, 800.0, true),
+    (0.3, 8.0, 1.0, true), (-18.0, 18.0, 0.0, true), (1000.0, 16000.0, 5000.0, true), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false),
     // Frequency shifter: on, shift Hz, feedback, mix, unused
     (0.0, 1.0, 0.0, false), (-1000.0, 1000.0, 20.0, true), (0.0, 0.9, 0.0, true), (0.0, 1.0, 0.5, true), (0.0, 1.0, 0.0, false),
 ];
+
+/// How the matrix drives a continuous FX param: an offset of 1.0 moves it by `span`
+/// (or across the whole range in log space), clamped to `min..=max`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FxModSpec {
+    pub min: f32,
+    pub max: f32,
+    pub span: f32,
+    pub log: bool,
+}
+
+/// Matrix scaling for FX param `id`, or None when it is not a destination (switches, selectors, routing).
+pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
+    let lin = |min: f32, max: f32| Some(FxModSpec { min, max, span: max - min, log: false });
+    let log = |min: f32, max: f32| Some(FxModSpec { min, max, span: max - min, log: true });
+    match id {
+        272 | 273 | 276..=279 | 281 | 282 | 286 => lin(0.0, 1.0),
+        274 => log(20.0, 500.0),
+        284 => lin(20.0, 900.0),
+        285 => Some(FxModSpec { min: 0.0, max: 0.85, span: 1.0, log: false }),
+        287 => log(20.0, 300.0),
+        1431 => log(40.0, 2000.0),
+        1440..=1484 => {
+            let (min, max, _, on) = FX_EXT[(id - 1440) as usize];
+            match (on, id) {
+                (false, _) => None,
+                (_, 1441 | 1446 | 1451 | 1463 | 1464 | 1472 | 1474 | 1477) => log(min, max),
+                _ => lin(min, max),
+            }
+        }
+        2000..=2199 => {
+            let i = (id - 2000) as usize;
+            let (min, max, _) = FX2[i];
+            match i {
+                72 | 73 | 80 | 81 | 94 | 101 | 107 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
+                16..=28 | 58..=62 | 71 | 76 | 82..=84 | 88..=90 | 95 | 98..=100 | 104 | 108 | 110..=112 | 128..=130
+                | 132 | 142..=144 => lin(min, max),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `FxParams::keep_alive` bits for the two bus sends.
+pub const KEEP_BUS1: u16 = 1 << 13;
+pub const KEEP_BUS2: u16 = 1 << 14;
 
 pub const X_CHO: usize = 0;
 pub const X_FLA: usize = 5;
@@ -234,6 +281,9 @@ pub struct FxParams {
     /// the reference synth rack params, see `FX2`.
     pub x2: [f32; FX2_LEN],
     pub bpm: f32,
+    /// Modules (bit = module id) and buses (`KEEP_BUS1/2`) that keep running at zero mix or send
+    /// because the matrix drives that mix or send, so their state never goes stale.
+    pub keep_alive: u16,
 }
 
 impl Default for FxParams {
@@ -249,6 +299,7 @@ impl Default for FxParams {
         Self {
             x2,
             bpm: 120.0,
+            keep_alive: 0,
             dist_enabled: true,
             dist_type: DistType::Tube,
             dist_drive: 0.35,
@@ -298,17 +349,67 @@ impl FxParams {
         }
     }
 
+    /// The field the matrix drives for FX param `id` (see `fx_mod_spec`).
+    pub fn mod_target(&mut self, id: u32) -> Option<&mut f32> {
+        Some(match id {
+            272 => &mut self.dist_drive,
+            273 => &mut self.dist_mix,
+            274 => &mut self.dist_split_hz,
+            276 => &mut self.hyper_mix,
+            277 => &mut self.hyper_detune,
+            278 => &mut self.dim_size,
+            279 => &mut self.dim_mix,
+            281 => &mut self.ott_depth,
+            282 => &mut self.ott_time,
+            284 => &mut self.delay_time_ms,
+            285 => &mut self.delay_feedback,
+            286 => &mut self.delay_mix,
+            287 => &mut self.mono_below_hz,
+            1431 => &mut self.split_hz,
+            1440..=1484 => &mut self.ext[(id - 1440) as usize],
+            2000..=2199 => &mut self.x2[(id - 2000) as usize],
+            _ => return None,
+        })
+    }
+
+    /// Offset FX param `id` by `off` (1.0 = full range, see `FxModSpec`).
+    #[inline]
+    pub fn apply_mod(&mut self, id: u32, s: &FxModSpec, off: f32) {
+        let Some(v) = self.mod_target(id) else { return };
+        let base = *v;
+        let mut lo = s.min;
+        if matches!(id, 274 | 287) {
+            // At or below 25 Hz the knob means OFF: modulation must not toggle the splitter.
+            if base <= 25.0 {
+                return;
+            }
+            lo = 26.0;
+        }
+        *v = if s.log {
+            let r = (s.max / s.min).ln();
+            let t = ((base.max(s.min) / s.min).ln() / r + off).clamp(0.0, 1.0);
+            (s.min * (t * r).exp()).max(lo)
+        } else {
+            (base + off * s.span).clamp(lo, s.max)
+        };
+    }
+
     /// In the rack and not bypassed.
     fn module_active(&self, m: u8) -> bool {
         self.module_enabled(m) && self.x2[X2_BYPASS + m as usize] < 0.5
     }
 
+    #[inline(always)]
+    fn kept(&self, m: u8) -> bool {
+        self.keep_alive & (1 << m) != 0
+    }
+
     fn module_enabled(&self, m: u8) -> bool {
         match m {
-            M_DIST => self.dist_enabled && self.dist_mix > 1e-4,
-            M_HYPER => self.hyper_enabled && (self.hyper_mix > 1e-4 || self.dim_mix > 1e-4),
-            M_OTT => self.ott_enabled && self.ott_depth > 1e-4,
-            M_DELAY => self.delay_enabled && self.delay_mix > 1e-4,
+            M_DIST => self.dist_enabled && (self.dist_mix > 1e-4 || self.kept(m)),
+            M_HYPER => self.hyper_enabled && (self.hyper_mix > 1e-4 || self.dim_mix > 1e-4 || self.kept(m)),
+            M_OTT => self.ott_enabled && (self.ott_depth > 1e-4 || self.kept(m)),
+            M_DELAY => self.delay_enabled && (self.delay_mix > 1e-4 || self.kept(m)),
             M_CHORUS => self.ext[X_CHO] >= 0.5,
             M_FLANGER => self.ext[X_FLA] >= 0.5,
             M_PHASER => self.ext[X_PHA] >= 0.5,
@@ -743,7 +844,7 @@ impl FxRack {
         let (mut l, mut r) = self.run_bus(0, in_l, in_r, p, drive_mod);
         for b in 0..2 {
             let send = p.x2[X2_BUS_SEND + b * 2];
-            if send > 1e-4 {
+            if send > 1e-4 || p.keep_alive & (KEEP_BUS1 << b) != 0 {
                 let (bl, br) = self.run_bus(b as u8 + 1, in_l * send, in_r * send, p, drive_mod);
                 let g = self.gain(FX_SLOTS + b, p.x2[X2_BUS_LEVEL + b * 2]);
                 l += bl * g;
@@ -1031,6 +1132,8 @@ impl FxRack {
             self.cho_lp[1] = flush_denormal(self.cho_lp[1] + c * (wr - self.cho_lp[1]));
             wl = self.cho_lp[0];
             wr = self.cho_lp[1];
+        } else {
+            self.cho_lp = [wl, wr];
         }
         self.cho_buf[0][self.cho_idx] = (l + wl * fb).clamp(-4.0, 4.0);
         self.cho_buf[1][self.cho_idx] = (r + wr * fb).clamp(-4.0, 4.0);
@@ -1103,11 +1206,15 @@ impl FxRack {
                 let c = self.rev_co[0].get(lo_cut, |v| lp_coeff(20.0 * 2.0_f32.powf(v * 6.64), sr));
                 self.rev_hp[ch] = flush_denormal(self.rev_hp[ch] + c * (acc - self.rev_hp[ch]));
                 acc -= self.rev_hp[ch];
+            } else {
+                self.rev_hp[ch] = 0.0;
             }
             if hi_cut > 0.001 {
                 let c = self.rev_co[1].get(hi_cut, |v| lp_coeff(20_000.0 * 2.0_f32.powf(-v * 6.64), sr));
                 self.rev_lp[ch] = flush_denormal(self.rev_lp[ch] + c * (acc - self.rev_lp[ch]));
                 acc = self.rev_lp[ch];
+            } else {
+                self.rev_lp[ch] = acc;
             }
             wet[ch] = acc;
         }
@@ -1193,6 +1300,8 @@ impl FxRack {
                 self.utl_lp[ch] = flush_denormal(self.utl_lp[ch] + c * (w[ch] - self.utl_lp[ch]));
                 w[ch] = self.utl_lp[ch];
             }
+        } else {
+            self.utl_lp = w;
         }
         if x[3] > 20.5 {
             let c = self.utl_co[1].get(x[3], |f| lp_coeff(f, sr));
@@ -1200,6 +1309,8 @@ impl FxRack {
                 self.utl_hp[ch] = flush_denormal(self.utl_hp[ch] + c * (w[ch] - self.utl_hp[ch]));
                 w[ch] -= self.utl_hp[ch];
             }
+        } else {
+            self.utl_hp = [0.0; 2];
         }
         let mid = 0.5 * (w[0] + w[1]);
         let mut side = 0.5 * (w[0] - w[1]);

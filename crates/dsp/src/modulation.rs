@@ -1079,8 +1079,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         163 | 164 | 172 | 173 => true,
         180..=199 => matches!(id % 10, 2..=6),
         230..=269 | 1100..=1159 => id % 10 == 3,
-        272 | 273 | 276..=279 | 281 | 282 | 285 | 286 => true,
-        1440..=1484 => crate::fx::FX_EXT[(id - 1440) as usize].3,
+        270..=287 | 1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some(),
         402 => true,
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8),
         _ => false,
@@ -1118,8 +1117,6 @@ impl Default for ModSlot {
     }
 }
 
-pub const FX_MOD_LEN: usize = 18;
-
 #[derive(Clone, Copy, Debug)]
 pub struct ModTargets {
     pub osc_wt: [f32; 3],
@@ -1133,10 +1130,6 @@ pub struct ModTargets {
     pub f2_res: f32,
     pub pitch_st: f32,
     pub lfo_rate_oct: [f32; NUM_LFOS],
-    /// Offsets for FX params, indexed by `param id - 270`.
-    pub fx: [f32; FX_MOD_LEN],
-    /// Offsets for extended FX params, indexed by `param id - 1440`, in units of full range.
-    pub fx_ext: [f32; crate::fx::FX_EXT_LEN],
     pub eq_shift_st: f32,
     pub eq_band_freq_st: [f32; 7],
     pub eq_band_gain_db: [f32; 7],
@@ -1157,8 +1150,6 @@ impl Default for ModTargets {
             f2_res: 0.0,
             pitch_st: 0.0,
             lfo_rate_oct: [0.0; NUM_LFOS],
-            fx: [0.0; FX_MOD_LEN],
-            fx_ext: [0.0; crate::fx::FX_EXT_LEN],
             eq_shift_st: 0.0,
             eq_band_freq_st: [0.0; 7],
             eq_band_gain_db: [0.0; 7],

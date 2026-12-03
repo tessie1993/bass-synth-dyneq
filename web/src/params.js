@@ -688,10 +688,10 @@ export const FX_EXT_DEFS = Object.freeze([
   ['Flanger On', 0, 1, 0, '', false, false], ['Flanger Rate', 0.02, 5, 0.25, 'Hz', true, true], ['Flanger Depth', 0, 1, 0.6, '%', false, true], ['Flanger Feedback', -0.95, 0.95, 0.5, '%', false, true], ['Flanger Mix', 0, 1, 0.5, '%', false, true],
   ['Phaser On', 0, 1, 0, '', false, false], ['Phaser Rate', 0.02, 8, 0.4, 'Hz', true, true], ['Phaser Depth', 0, 1, 0.7, '%', false, true], ['Phaser Feedback', 0, 0.95, 0.5, '%', false, true], ['Phaser Mix', 0, 1, 0.5, '%', false, true],
   ['Reverb On', 0, 1, 0, '', false, false], ['Reverb Size', 0, 1, 0.5, '%', false, true], ['Reverb Damp', 0, 1, 0.4, '%', false, true], ['Reverb Width', 0, 1, 1, '%', false, true], ['Reverb Mix', 0, 1, 0.2, '%', false, true],
-  ['Comp On', 0, 1, 0, '', false, false], ['Comp Threshold', -60, 0, -18, 'dB', false, true], ['Comp Ratio', 1, 20, 4, '', false, false], ['Comp Attack', 0.1, 200, 10, 'ms', true, false], ['Comp Release', 5, 1000, 120, 'ms', true, false],
+  ['Comp On', 0, 1, 0, '', false, false], ['Comp Threshold', -60, 0, -18, 'dB', false, true], ['Comp Ratio', 1, 20, 4, '', false, true], ['Comp Attack', 0.1, 200, 10, 'ms', true, true], ['Comp Release', 5, 1000, 120, 'ms', true, true],
   ['Comp Makeup', 0, 24, 0, 'dB', false, true], null, null, null, null,
-  ['FX EQ On', 0, 1, 0, '', false, false], ['FX EQ Low Gain', -18, 18, 0, 'dB', false, false], ['FX EQ Low Freq', 30, 600, 120, 'Hz', true, false], ['FX EQ Mid Gain', -18, 18, 0, 'dB', false, false], ['FX EQ Mid Freq', 100, 8000, 800, 'Hz', true, false],
-  ['FX EQ Mid Q', 0.3, 8, 1, '', false, false], ['FX EQ High Gain', -18, 18, 0, 'dB', false, false], ['FX EQ High Freq', 1000, 16000, 5000, 'Hz', true, false], null, null,
+  ['FX EQ On', 0, 1, 0, '', false, false], ['FX EQ Low Gain', -18, 18, 0, 'dB', false, true], ['FX EQ Low Freq', 30, 600, 120, 'Hz', true, true], ['FX EQ Mid Gain', -18, 18, 0, 'dB', false, true], ['FX EQ Mid Freq', 100, 8000, 800, 'Hz', true, true],
+  ['FX EQ Mid Q', 0.3, 8, 1, '', false, true], ['FX EQ High Gain', -18, 18, 0, 'dB', false, true], ['FX EQ High Freq', 1000, 16000, 5000, 'Hz', true, true], null, null,
   ['Shifter On', 0, 1, 0, '', false, false], ['Shifter Hz', -1000, 1000, 20, 'Hz', false, true], ['Shifter Feedback', 0, 0.9, 0, '%', false, true], ['Shifter Mix', 0, 1, 0.5, '%', false, true], null,
 ]);
 export const DEFAULT_FX_ORDER = Object.freeze([9, 8, 0, 4, 5, 6, 1, 2, 10, 3, 7, 11, 12]);
@@ -739,6 +739,13 @@ export const FX2_DEFS = Object.freeze((() => {
   return d;
 })());
 
+// Continuous rack params (offsets from 2000) the matrix can drive, mirrors fx_mod_spec() in crates/dsp/src/fx.rs
+const FX2_MOD_OFFSETS = new Set([
+  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 58, 59, 60, 61, 62, 71, 72, 73, 76, 80, 81, 82, 83, 84,
+  88, 89, 90, 94, 95, 98, 99, 100, 101, 104, 107, 108, 110, 111, 112, 117, 119, 127, 128, 129, 130, 132,
+  138, 139, 141, 142, 143, 144,
+]);
+
 // Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
 export function isModDest(id) {
   const n = Number(id) | 0;
@@ -748,7 +755,9 @@ export function isModDest(id) {
   if (n >= 180 && n <= 199) return n % 10 >= 2 && n % 10 <= 6;
   if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return n % 10 === 3;
   if (n >= 1440 && n <= 1484) return !!(FX_EXT_DEFS[n - 1440] && FX_EXT_DEFS[n - 1440][6]);
-  if ([272, 273, 276, 277, 278, 279, 281, 282, 285, 286].includes(n)) return true;
+  if (n >= 270 && n <= 287) return [272, 273, 274, 276, 277, 278, 279, 281, 282, 284, 285, 286, 287].includes(n);
+  if (n === 1431) return true;
+  if (n >= 2000 && n <= 2199) return FX2_MOD_OFFSETS.has(n - 2000);
   if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30);
   return false;
 }
@@ -1107,7 +1116,7 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 5, `Matrix ${s + 1} Aux`, 0, 35, 0, 1, '', false, 'enum');
     def(b + 7, `Matrix ${s + 1} Aux Invert`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 6, `Matrix ${s + 1} Curve`, -1, 1, 0, 0.01, '', false, 'float');
-    def(b + 1, `Matrix ${s + 1} Dest`, 0, 1484, 0, 1, '', false, 'int');
+    def(b + 1, `Matrix ${s + 1} Dest`, 0, 2199, 0, 1, '', false, 'int');
     def(b + 2, `Matrix ${s + 1} Amount`, -1, 1, 0, 0.01, '%', false, 'float');
     def(b + 3, `Matrix ${s + 1} Bipolar`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 4, `Matrix ${s + 1} Bypass`, 0, 1, 0, 1, '', false, 'bool');
@@ -1263,6 +1272,38 @@ export const PARAM_META = (function buildParamMeta() {
 export const MOD_DEST_IDS = Object.freeze(
   Object.keys(PARAM_META).map(Number).filter(isModDest).sort((x, y) => x - y)
 );
+
+function modDestGroupIndex(n) {
+  const fx = [
+    [[272, 274], [2070, 2073]], [[276, 279], [2076, 2078]], [[281, 282], [2080, 2084]], [[284, 286], [2086, 2095]],
+    [[1440, 1444], [2098, 2101]], [[1445, 1449], [2104, 2104]], [[1450, 1454], [2106, 2108]], [[1455, 1459], [2110, 2112]],
+    [[1460, 1469], [2062, 2062]], [[1470, 1479], [2116, 2119]], [[1480, 1484], [0, -1]], [[2126, 2132], [0, -1]], [[2136, 2144], [0, -1]],
+  ];
+  if (n >= 2016 && n < 2016 + fx.length) return 100 + n - 2016;
+  for (let m = 0; m < fx.length; m++) {
+    if (fx[m].some(([a, b]) => n >= a && n <= b)) return 100 + m;
+  }
+  if (n === 287 || n === 1431 || (n >= 2058 && n <= 2061)) return 100 + fx.length;
+  if (n === 4 || (n >= 10 && n <= 17)) return 0;
+  if (n >= 100 && n <= 159) return 1;
+  if (n >= 160 && n <= 179) return 2;
+  if (n >= 180 && n <= 199) return 3;
+  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return 4;
+  return 5;
+}
+
+// MOD_DEST_IDS grouped for menus: [[label, ids], ...], synth sections first, then the FX rack by module
+export const MOD_DEST_GROUPS = Object.freeze((() => {
+  const synth = ['Global & Macros', 'Oscillators', 'Sub & Noise', 'Filters', 'LFOs', 'Dynamic EQ'];
+  const label = (g) => (g < 100 ? synth[g] : g - 100 < FX_MODULE_NAMES.length ? `FX · ${FX_MODULE_NAMES[g - 100]}` : 'FX · Output & Buses');
+  const groups = new Map();
+  MOD_DEST_IDS.forEach((id) => {
+    const g = modDestGroupIndex(id);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(id);
+  });
+  return [...groups.keys()].sort((x, y) => x - y).map((g) => Object.freeze([label(g), Object.freeze(groups.get(g))]));
+})());
 
 export function modDestName(id) {
   const n = Number(id) | 0;

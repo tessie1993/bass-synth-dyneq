@@ -2726,7 +2726,7 @@ export function mountSynthUi(container, engine) {
   function ringScale(pid, meta) {
     if (pid === 182 || pid === 192 || pid === 183 || pid === 193) return 1;
     if ((pid >= 230 && pid <= 269) || (pid >= 1100 && pid <= 1159)) return 1;
-    if (pid >= 1440 && pid <= 1484) return 1;
+    if ((pid >= 1431 && pid <= 1484) || (pid >= 2000 && pid <= 2199) || pid === 274 || pid === 284 || pid === 287) return 1;
     if (pid >= 100 && pid <= 159 && (pid - 100) % 20 === 5) return 0.5;
     return 1 / (meta.max - meta.min || 1);
   }
