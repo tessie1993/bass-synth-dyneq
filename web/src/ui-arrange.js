@@ -154,6 +154,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     const seen = new Set();
     for (const t of P.tracks) {
       const r = await call('session_place_list', [t.eid], { readPcm: 7 });
+      if (r.value < 0) return draw();
       const d = r.pcm;
       if (!d) continue;
       for (let i = 0; i < r.value; i++) {
@@ -172,9 +173,13 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     draw();
   }
   function resync() {
-    if (!syncing) syncing = Promise.resolve().then(syncFromEngine).finally(() => (syncing = null));
+    const p = (syncing || Promise.resolve()).then(syncFromEngine).catch(() => {});
+    syncing = p;
+    p.then(() => {
+      if (syncing === p) syncing = null;
+    });
     dirty();
-    return syncing;
+    return p;
   }
 
   function applyStrip(t) {
