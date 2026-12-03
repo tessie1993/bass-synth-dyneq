@@ -162,6 +162,7 @@ export class BassSynthAudioEngine {
       refresh: new Set(),
       status: new Set(),
       note: new Set(),
+      history: new Set(),
     };
   }
 
@@ -457,6 +458,7 @@ export class BassSynthAudioEngine {
             this._sessionResolve(msg);
           }
           if (msg.type === 'telemetry' && msg.session) this._sessionStateBuf = msg.session;
+          if (msg.type === 'telemetry') this._instStateBuf = msg.inst || null;
         };
       });
 
@@ -1091,7 +1093,7 @@ export class BassSynthAudioEngine {
       const f = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this._shadowPtr), len).slice()).split('\n');
       out.push(kind === 'arp'
         ? { index: i, name: f[0], category: f[1], info: f[2] || '' }
-        : { index: i, name: f[0], category: f[1], key: f[2] || '', len16: Number(f[3]) || 16, bpm: f[4] || '', notes: Number(f[5]) || 0 });
+        : { index: i, name: f[0], category: f[1], key: f[2] || '', len16: Number(f[3]) || 16, bpm: f[4] || '', notes: Number(f[5]) || 0, bank: f[6] || '', tags: f[7] || '' });
     }
     return out;
   }
@@ -1514,6 +1516,7 @@ export class BassSynthAudioEngine {
       this._undoStack.shift();
     }
     this._redoStack.length = 0;
+    this._emit('history');
   }
 
   undo() {
@@ -1521,6 +1524,7 @@ export class BassSynthAudioEngine {
     this._redoStack.push(this.getAllParams());
     const prev = this._undoStack.pop();
     this.applySnapshot(prev);
+    this._emit('history');
     return true;
   }
 
@@ -1529,7 +1533,17 @@ export class BassSynthAudioEngine {
     this._undoStack.push(this.getAllParams());
     const next = this._redoStack.pop();
     this.applySnapshot(next);
+    this._emit('history');
     return true;
+  }
+
+  // Steps the synth history can go back / forward.
+  undoDepth() {
+    return this._undoStack.length;
+  }
+
+  redoDepth() {
+    return this._redoStack.length;
   }
 
   getPatchText() {
@@ -1785,6 +1799,17 @@ export class BassSynthAudioEngine {
     if (!ex || !this._shadowPtr || typeof ex.session_state_ptr !== 'function') return null;
     const p = ex.session_state_ptr(this._shadowPtr) >>> 2;
     return this._bindShadowHeap().slice(p, p + ex.session_state_len());
+  }
+
+  // Instrument state of the selected track: { track, state } (see session_inst_state), or null.
+  getInstState() {
+    if (this._mode === 'worklet') return this._instStateBuf || null;
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.session_inst_state_ptr !== 'function') return null;
+    const track = ex.session_selected_track(this._shadowPtr);
+    if (track < 0) return null;
+    const p = ex.session_inst_state_ptr(this._shadowPtr, track) >>> 2;
+    return { track, state: this._bindShadowHeap().slice(p, p + ex.session_inst_state_len()) };
   }
   // END session
 }

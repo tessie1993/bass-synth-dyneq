@@ -11,6 +11,24 @@ pub struct Note {
     pub pitch: u8,
     pub vel: f32,
     pub mute: bool,
+    /// Probability 0..1 that the note sounds on each pass.
+    pub chance: f32,
+}
+
+/// Controller lanes of a MIDI clip.
+pub const CTL_BEND: u8 = 0;
+pub const CTL_MOD: u8 = 1;
+pub const MAX_CTL_POINTS: usize = 4096;
+pub const MAX_ENV_POINTS: usize = 256;
+/// Semitones of a full pitch-bend lane value.
+pub const CLIP_BEND_ST: f32 = 2.0;
+
+/// A stepped controller value: pitch bend -1..1 or mod wheel 0..1 from `tick` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CtlPoint {
+    pub tick: f64,
+    pub lane: u8,
+    pub val: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -18,6 +36,8 @@ pub struct MidiClip {
     pub notes: Vec<Note>,
     pub length: f64,
     pub looped: bool,
+    pub mute: bool,
+    pub ctl: Vec<CtlPoint>,
 }
 
 impl MidiClip {
@@ -30,9 +50,57 @@ impl MidiClip {
                 continue;
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5 });
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance: 1.0 });
         }
         self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    }
+
+    /// Replaces the notes from records of (start, length, pitch, velocity, mute, chance).
+    pub fn set_notes6(&mut self, data: &[f32]) {
+        self.notes.clear();
+        for r in data.chunks_exact(6) {
+            let (start, len) = (r[0] as f64, r[1] as f64);
+            if !(start.is_finite() && len.is_finite() && start >= 0.0 && len > 0.0 && r[2].is_finite()) {
+                continue;
+            }
+            let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
+            let chance = if r[5].is_finite() { r[5].clamp(0.0, 1.0) } else { 1.0 };
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance });
+        }
+        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+    }
+
+    /// Replaces the controller points from records of (tick, lane, value).
+    pub fn set_ctl(&mut self, data: &[f32]) {
+        self.ctl.clear();
+        for r in data.chunks_exact(3) {
+            if !(r[0].is_finite() && r[0] >= 0.0 && r[2].is_finite()) || self.ctl.len() >= MAX_CTL_POINTS {
+                continue;
+            }
+            let lane = if r[1] >= 0.5 { CTL_MOD } else { CTL_BEND };
+            let val = if lane == CTL_MOD { r[2].clamp(0.0, 1.0) } else { r[2].clamp(-1.0, 1.0) };
+            self.ctl.push(CtlPoint { tick: r[0] as f64, lane, val });
+        }
+        self.ctl.sort_by(|a, b| a.tick.total_cmp(&b.tick));
+    }
+
+    /// Newest value of each lane among the points in [a, b).
+    pub fn ctl_in(&self, a: f64, b: f64) -> [Option<f32>; 2] {
+        let mut out = [None; 2];
+        let i = self.ctl.partition_point(|p| p.tick < a);
+        for p in self.ctl[i..].iter().take_while(|p| p.tick < b) {
+            out[p.lane as usize & 1] = Some(p.val);
+        }
+        out
+    }
+
+    /// Value of each lane holding at tick `t`.
+    pub fn ctl_at(&self, t: f64) -> [Option<f32>; 2] {
+        let mut out = [None; 2];
+        for p in self.ctl.iter().take_while(|p| p.tick <= t) {
+            out[p.lane as usize & 1] = Some(p.val);
+        }
+        out
     }
 
     /// First note index with start >= t.
@@ -49,6 +117,7 @@ pub enum WarpMode {
     Tones = 2,
     Texture = 3,
     Complex = 4,
+    ComplexPro = 5,
 }
 
 impl WarpMode {
@@ -58,8 +127,55 @@ impl WarpMode {
             2 => Self::Tones,
             3 => Self::Texture,
             4 => Self::Complex,
+            5 => Self::ComplexPro,
             _ => Self::Beats,
         }
+    }
+}
+
+/// BEATS: what a slice does once its audio has played before the next slice starts.
+pub const LOOP_OFF: u8 = 0;
+pub const LOOP_FORWARD: u8 = 1;
+pub const LOOP_BACK_FORTH: u8 = 2;
+
+/// Running position inside the current BEATS slice, so tempo changes keep the read position continuous.
+#[derive(Clone, Copy, Debug)]
+pub struct BeatsState {
+    k: i32,
+    cb: f64,
+    p: f64,
+}
+
+impl Default for BeatsState {
+    fn default() -> Self {
+        Self { k: -1, cb: 0.0, p: 0.0 }
+    }
+}
+
+/// Up to two weighted read positions for one output frame (the second crossfades a loop).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Taps {
+    pub x: [f64; 2],
+    pub g: [f32; 2],
+}
+
+impl Taps {
+    #[inline]
+    pub fn one(x: f64, g: f32) -> Self {
+        Self { x: [x, x], g: [g, 0.0] }
+    }
+
+    #[inline]
+    pub fn read(&self, s: &Sample) -> (f32, f32) {
+        let (mut l, mut r) = s.read2(self.x[0]);
+        l *= self.g[0];
+        r *= self.g[0];
+        if self.g[1] > 0.0 {
+            let (l2, r2) = s.read2(self.x[1]);
+            l += l2 * self.g[1];
+            r += r2 * self.g[1];
+        }
+        (l, r)
     }
 }
 
@@ -88,9 +204,36 @@ pub struct AudioClip {
     pub beat_end: f64,
     pub slice_grid: f64,
     pub transients: Vec<f64>,
-    pub gap_loop: bool,
+    /// BEATS transient loop: `LOOP_OFF`, `LOOP_FORWARD` or `LOOP_BACK_FORTH`.
+    pub loop_mode: u8,
     pub slice_fade: f32,
     pub slice_beats: Vec<f64>,
+    /// BEATS transient envelope 0..100 (100 = no decay).
+    pub t_env: f32,
+    /// TONES / TEXTURE grain length in ms.
+    pub grain_ms: f32,
+    /// TEXTURE grain offset randomness 0..100.
+    pub flux: f32,
+    /// COMPLEX PRO formant preservation 0..100.
+    pub formants: f32,
+    /// COMPLEX PRO spectral envelope resolution (cepstral coefficients at 48 kHz).
+    pub env_res: f32,
+    /// 0 LOW, 1 NORMAL, 2 HIGH.
+    pub quality: u8,
+    /// Tempo found by analysis (0 when not analysed).
+    pub detected_bpm: f64,
+    /// Balance -1..1.
+    pub pan: f32,
+    /// Fade shapes -1..1: 0 linear, above 0 slow start, below 0 fast start.
+    pub fade_in_curve: f32,
+    pub fade_out_curve: f32,
+    /// Loop brace inside the region, from the region start: source frames, or beats when warped.
+    /// A zero length loops the whole region.
+    pub loop_start: f64,
+    pub loop_len: f64,
+    pub mute: bool,
+    /// Volume envelope breakpoints (tick from the clip origin, gain), sorted by tick.
+    pub env: Vec<(f64, f32)>,
 }
 
 impl AudioClip {
@@ -113,9 +256,78 @@ impl AudioClip {
             beat_end: 0.0,
             slice_grid: 0.25,
             transients: Vec::new(),
-            gap_loop: false,
+            loop_mode: LOOP_OFF,
             slice_fade: 0.004,
             slice_beats: Vec::new(),
+            t_env: 100.0,
+            grain_ms: 40.0,
+            flux: 0.0,
+            formants: 100.0,
+            env_res: 128.0,
+            quality: 1,
+            detected_bpm: 0.0,
+            pan: 0.0,
+            fade_in_curve: 0.0,
+            fade_out_curve: 0.0,
+            loop_start: 0.0,
+            loop_len: 0.0,
+            mute: false,
+            env: Vec::new(),
+        }
+    }
+
+    /// Replaces the envelope from (tick, gain) pairs.
+    pub fn set_env(&mut self, pairs: &[f32]) {
+        self.env.clear();
+        for p in pairs.chunks_exact(2).take(MAX_ENV_POINTS) {
+            if p[0].is_finite() && p[1].is_finite() {
+                self.env.push((p[0].max(0.0) as f64, p[1].clamp(0.0, 4.0)));
+            }
+        }
+        self.env.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+
+    /// Envelope gain at `tick` from the clip origin: linear between breakpoints, held outside them.
+    #[inline]
+    pub fn env_gain(&self, tick: f64) -> f32 {
+        let e = &self.env;
+        if e.is_empty() {
+            return 1.0;
+        }
+        let k = e.partition_point(|p| p.0 <= tick);
+        if k == 0 {
+            return e[0].1;
+        }
+        if k >= e.len() {
+            return e[e.len() - 1].1;
+        }
+        let (a, b) = (e[k - 1], e[k]);
+        let w = ((tick - a.0) / (b.0 - a.0).max(1e-9)) as f32;
+        a.1 + (b.1 - a.1) * w
+    }
+
+    /// Fade gain for progress `x` 0..1 with shape `curve`.
+    #[inline]
+    pub fn fade_shape(x: f32, curve: f32) -> f32 {
+        if curve == 0.0 {
+            x
+        } else {
+            x.max(0.0).powf((curve * 2.0).exp2())
+        }
+    }
+
+    /// Wraps a position past the loop brace back into it; `span` is the region length.
+    #[inline]
+    pub fn loop_wrap(&self, rel: f64, span: f64) -> f64 {
+        if self.loop_len > 0.0 && self.loop_start + self.loop_len <= span + 1e-6 {
+            let end = self.loop_start + self.loop_len;
+            if rel >= end {
+                self.loop_start + (rel - self.loop_start).rem_euclid(self.loop_len)
+            } else {
+                rel
+            }
+        } else {
+            rel.rem_euclid(span)
         }
     }
 
@@ -132,13 +344,36 @@ impl AudioClip {
         (lo, hi)
     }
 
-    /// Effective mode: the granular and spectral slots play as Beats until they exist.
     #[inline]
     pub fn engine_mode(&self) -> WarpMode {
-        match self.mode {
-            WarpMode::RePitch => WarpMode::RePitch,
-            _ => WarpMode::Beats,
+        self.mode
+    }
+
+    /// Stretch settings for the granular and spectral modes at pitch ratio `pitch`.
+    pub fn stretch_cfg(&self, pitch: f64) -> super::stretch::StretchCfg {
+        super::stretch::StretchCfg {
+            mode: self.mode,
+            pitch,
+            quality: self.quality,
+            grain_ms: self.grain_ms,
+            flux: self.flux,
+            formants: self.formants,
+            env_res: self.env_res,
         }
+    }
+
+    /// Copies every warp setting except the markers, slices and transients.
+    pub fn copy_settings(&mut self, o: &AudioClip) {
+        self.mode = o.mode;
+        self.slice_grid = o.slice_grid;
+        self.loop_mode = o.loop_mode;
+        self.slice_fade = o.slice_fade;
+        self.t_env = o.t_env;
+        self.grain_ms = o.grain_ms;
+        self.flux = o.flux;
+        self.formants = o.formants;
+        self.env_res = o.env_res;
+        self.quality = o.quality;
     }
 
     pub fn warp_valid(&self) -> bool {
@@ -323,33 +558,102 @@ impl AudioClip {
         self.rebuild_slices();
     }
 
-    /// Source frame and gain for warped playback at clip beat `cb`, or None for silence.
+    /// Source taps for warped playback at clip beat `cb` (REPITCH reads the map directly, every other
+    /// mode reads BEATS slices here), or None for silence.
     #[inline]
-    pub fn warped_pos(&self, s: &Sample, cb: f64, bpm: f64) -> Option<(f64, f32)> {
-        if self.engine_mode() == WarpMode::RePitch || self.slice_beats.is_empty() {
-            return Some((self.beat_to_src(cb), 1.0));
+    pub fn warped_pos(&self, s: &Sample, cb: f64, bpm: f64) -> Option<Taps> {
+        if self.mode == WarpMode::RePitch || self.slice_beats.is_empty() {
+            return Some(Taps::one(self.beat_to_src(cb), 1.0));
+        }
+        self.beats_taps(s.rate as f64, cb, bpm, self.ratio())
+    }
+
+    /// `warped_pos` with a running BEATS slice position.
+    #[inline]
+    pub fn warped_pos_st(&self, st: &mut BeatsState, s: &Sample, cb: f64, bpm: f64) -> Option<Taps> {
+        if self.mode == WarpMode::RePitch || self.slice_beats.is_empty() {
+            return Some(Taps::one(self.beat_to_src(cb), 1.0));
+        }
+        self.beats_taps_st(Some(st), s.rate as f64, cb, bpm, self.ratio())
+    }
+
+    /// BEATS: each slice starts on its beat and plays at `ratio` of its own speed; after its audio
+    /// it is silent or loops its second half (forward or back and forth) until the next slice.
+    pub fn beats_taps(&self, rate: f64, cb: f64, bpm: f64, ratio: f64) -> Option<Taps> {
+        self.beats_taps_st(None, rate, cb, bpm, ratio)
+    }
+
+    /// `beats_taps` with a running slice position: `st` advances with the beat position at the current tempo.
+    pub fn beats_taps_st(&self, st: Option<&mut BeatsState>, rate: f64, cb: f64, bpm: f64, ratio: f64) -> Option<Taps> {
+        if self.markers.len() < 2 {
+            return None;
+        }
+        if self.slice_beats.is_empty() {
+            return Some(Taps::one(self.beat_to_src(cb), 1.0));
         }
         let k = self.slice_beats.partition_point(|&b| b <= cb).max(1) - 1;
         let sb = self.slice_beats[k];
         let next = if k + 1 < self.slice_beats.len() { self.slice_beats[k + 1] } else { self.beat_end };
         let src0 = self.beat_to_src(sb);
         let slen = self.beat_to_src(next) - src0;
-        if slen <= 0.0 {
+        if !(slen > 0.0) {
             return None;
         }
-        let spb = 60.0 / bpm;
-        let speed = s.rate as f64 * self.ratio();
+        let spb = 60.0 / bpm.max(1.0);
+        let speed = rate * ratio.max(1e-3);
         let fade = (self.slice_fade as f64).max(1e-4);
-        let mut p = (cb - sb) * spb * speed;
-        if p >= slen {
-            if !self.gap_loop {
-                return None;
+        let p_free = (cb - sb).max(0.0) * spb * speed;
+        let p = match st {
+            Some(st) => {
+                let d = cb - st.cb;
+                if st.k == k as i32 && d >= 0.0 && d < 0.01 {
+                    st.p += d * spb * speed;
+                } else {
+                    st.p = p_free;
+                }
+                st.k = k as i32;
+                st.cb = cb;
+                st.p
             }
-            p %= slen;
+            None => p_free,
+        };
+        let t = p / speed;
+        let pre = (fade * speed).min(slen * 0.25).min(src0.max(0.0));
+        let fade_in = if pre >= 1.0 { (p / pre).min(1.0) } else { 1.0 };
+        let mut g = fade_in * ((next - cb) * spb / fade).clamp(0.0, 1.0);
+        let e = (self.t_env as f64 * 0.01).clamp(0.0, 1.0);
+        if e < 1.0 {
+            let dur = ((next - sb) * spb).max(1e-3);
+            g *= (-t / (0.002 + 2.0 * dur * e * e)).exp();
         }
-        let g_in = (p / speed / fade).min(1.0);
-        let g_src = ((slen - p) / speed / fade).min(1.0);
-        let g_next = ((next - cb) * spb / fade).min(1.0);
-        Some((src0 + p, (g_in.min(g_src).min(g_next)).max(0.0) as f32))
+        let mid = slen * 0.5;
+        // Slices read from just before their start so the fade-in does not soften the attack.
+        let base = src0 - pre;
+        let taps = match self.loop_mode {
+            LOOP_FORWARD if p >= mid && slen >= 8.0 => {
+                let l = slen - mid;
+                let xf = (l * 0.25).min(0.01 * rate).max(1.0);
+                let q = (p - mid).rem_euclid(l);
+                if q > l - xf {
+                    let w = ((q - (l - xf)) / xf) as f32;
+                    Taps { x: [base + mid + q, base + mid + q - l], g: [g as f32 * (1.0 - w), g as f32 * w] }
+                } else {
+                    Taps::one(base + mid + q, g as f32)
+                }
+            }
+            LOOP_BACK_FORTH if p >= mid && slen >= 8.0 => {
+                let l = slen - mid;
+                let q = (p - mid).rem_euclid(2.0 * l);
+                Taps::one(base + mid + if q < l { q } else { 2.0 * l - q }, g as f32)
+            }
+            _ => {
+                if p >= slen {
+                    return None;
+                }
+                g *= ((slen - p) / speed / fade).min(1.0);
+                Taps::one(base + p, g as f32)
+            }
+        };
+        Some(taps)
     }
 }

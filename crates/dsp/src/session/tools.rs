@@ -121,7 +121,7 @@ impl Session {
                 t.placements = hit.clone();
                 t.sort();
                 for i in 0..frames {
-                    let (l, r) = Self::render_audio(t, audio_clips, pool, start + i as f64 * tps, bpm);
+                    let (l, r) = Self::render_audio(t, audio_clips, pool, start + i as f64 * tps, bpm, None);
                     ch[0][i] = l;
                     ch[1][i] = r;
                 }
@@ -149,7 +149,7 @@ impl Session {
                 Self::placement_notes(p, c, p.start.max(start), p.end().min(end), start, &mut notes);
             }
             notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-            let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes, length: end - start, looped: false });
+            let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes, length: end - start, looped: false, ..Default::default() });
             if ci < 0 {
                 return -1;
             }
@@ -336,7 +336,7 @@ impl BassSynthEngine {
         let bpm = self.bpm as f64;
         let t = &mut self.session.tracks[track];
         t.frozen = Some(Frozen { sample: id, bpm });
-        t.sampler.panic();
+        t.inst_panic();
         if let Some(e) = &mut t.synth {
             e.all_notes_off();
         }

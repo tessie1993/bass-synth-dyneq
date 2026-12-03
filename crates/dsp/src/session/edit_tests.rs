@@ -136,8 +136,8 @@ fn bounce_engine() -> (crate::BassSynthEngine, usize) {
     let id = s.pool.alloc(4800, 1, SR);
     s.pool.write(id as usize, 0, 0, &(0..4800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect::<Vec<_>>());
     let (t, c) = midi_track(s);
-    s.tracks[t].sampler.pads[0].sample = id;
-    s.tracks[t].sampler.pads[2].sample = id;
+    s.tracks[t].kit_mut().unwrap().assign(36, 0, id);
+    s.tracks[t].kit_mut().unwrap().assign(38, 0, id);
     s.add_placement(t, ClipRef::Midi(c), 0.0, 4.0 * PPQN, 0.0, true);
     s.chain_mut(t).unwrap().set(1455, 1.0);
     (e, t)
@@ -163,7 +163,7 @@ fn bounce_is_deterministic_and_freeze_plays_it() {
         peak = l.iter().fold(peak, |m, v| m.max(v.abs()));
     }
     assert!(peak > 1e-3);
-    assert_eq!(e.session.tracks[t].sampler.active_voices(), 0);
+    assert_eq!(e.session.tracks[t].inst_voices(), 0);
     assert!(e.session.unfreeze(t));
     assert!(e.session.pool.get(f).is_none());
 }

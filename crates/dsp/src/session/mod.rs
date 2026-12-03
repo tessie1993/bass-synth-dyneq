@@ -1,15 +1,33 @@
 //! Multi-track session: transport in ticks, tracks with clip lanes, sampler, strips, metronome and preview.
 
 pub mod clips;
+pub mod edit;
 pub mod fxchain;
+pub mod input;
+pub mod inst_drumkit;
+pub mod inst_ops;
+pub mod inst_sampler;
+#[cfg(test)]
+mod input_tests;
+#[cfg(test)]
+mod inst_drumkit_tests;
+#[cfg(test)]
+mod inst_sampler_tests;
 pub mod pool;
 pub mod sampler;
 pub mod store;
+pub mod stretch;
 pub mod tools;
+pub mod warp;
+pub mod warp_analysis;
+#[cfg(test)]
+mod warp_tests;
 pub mod strip;
 pub mod transport;
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod clip_edit_tests;
 #[cfg(test)]
 mod fx_tests;
 #[cfg(test)]
@@ -19,10 +37,11 @@ mod tests;
 
 use crate::sidechain::NUM_TRACK_TAPS;
 use crate::BassSynthEngine;
-use clips::{AudioClip, MidiClip};
+use clips::{AudioClip, MidiClip, Taps};
 use fxchain::FxChain;
+use inst_drumkit::DrumKit;
+use inst_sampler::InstSampler;
 use pool::SamplePool;
-use sampler::Sampler;
 use strip::{Metronome, Preview, Strip};
 
 pub const PPQN: f64 = 960.0;
@@ -44,10 +63,39 @@ pub const XFADE_S: f64 = 0.005;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrackKind {
+    /// Track 0, played by the main synth engine.
     Synth = 0,
+    /// Older documents only; read as a MIDI track holding a DRUM KIT or SAMPLER.
     Sampler = 1,
     Audio = 2,
+    Midi = 3,
 }
+
+/// The instrument a MIDI track holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InstKind {
+    None = 0,
+    Synth = 1,
+    Sampler = 2,
+    DrumKit = 3,
+}
+
+impl InstKind {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        Some(match v {
+            0 => Self::None,
+            1 => Self::Synth,
+            2 => Self::Sampler,
+            3 => Self::DrumKit,
+            _ => return None,
+        })
+    }
+}
+
+/// Why an instrument choice is unavailable (negated in returns).
+pub const REASON_TRACK: i32 = 1;
+pub const REASON_SYNTH_LIMIT: i32 = 2;
+pub const REASON_FROZEN: i32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ClipRef {
@@ -91,6 +139,7 @@ struct AudioPlay {
     placement: u32,
     anchor_tick: f64,
     anchor_src: f64,
+    beats: clips::BeatsState,
 }
 
 pub struct Track {
@@ -98,7 +147,12 @@ pub struct Track {
     pub kind: TrackKind,
     pub strip: Strip,
     pub placements: Vec<Placement>,
-    pub sampler: Sampler,
+    /// Instrument of a MIDI track (track 0 reports `Synth`, audio tracks `None`).
+    pub inst: InstKind,
+    pub smp: Option<Box<InstSampler>>,
+    pub kit: Option<Box<DrumKit>>,
+    /// Armed for recording; armed tracks hear the input.
+    pub armed: bool,
     max_len: f64,
     active: [(u8, f64); MAX_ACTIVE],
     n_active: usize,
@@ -113,6 +167,13 @@ pub struct Track {
     pub frozen: Option<Frozen>,
     /// Cached patch text of `synth`, dropped on every edit.
     patch: Option<std::sync::Arc<str>>,
+    /// Time-stretch engine of an audio track (granular and spectral warp modes).
+    pub stretch: Option<Box<stretch::Stretcher>>,
+    /// Bumped on every transport jump so the stretcher restarts its phase tracking.
+    epoch: u32,
+    sr: f32,
+    /// Random state of the per-note chance.
+    rng: u32,
 }
 
 impl Track {
@@ -124,17 +185,31 @@ impl Track {
             synth_quiet: 0,
             patch: None,
             frozen: None,
+            stretch: None,
+            epoch: 0,
+            sr,
             used: false,
             kind: TrackKind::Audio,
             strip: Strip::default(),
             placements: Vec::new(),
-            sampler: Sampler::default(),
+            inst: InstKind::None,
+            smp: None,
+            kit: None,
+            armed: false,
             max_len: 0.0,
             active: [(0, 0.0); MAX_ACTIVE],
             n_active: 0,
-            play: AudioPlay { placement: NONE, anchor_tick: 0.0, anchor_src: 0.0 },
+            play: AudioPlay { placement: NONE, anchor_tick: 0.0, anchor_src: 0.0, beats: clips::BeatsState::default() },
             peak: [0.0; 2],
+            rng: 0x2545_F491,
         }
+    }
+
+    /// Next random value 0..1 for note chance.
+    #[inline]
+    fn chance_roll(&mut self) -> f32 {
+        self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.rng >> 8) as f32 / (1u32 << 24) as f32
     }
 
     fn reset(&mut self, kind: TrackKind) {
@@ -142,19 +217,23 @@ impl Track {
         self.kind = kind;
         self.strip = Strip::default();
         self.placements.clear();
-        self.sampler = Sampler::default();
+        self.inst = if kind == TrackKind::Synth { InstKind::Synth } else { InstKind::None };
+        self.smp = None;
+        self.kit = None;
+        self.armed = false;
         self.max_len = 0.0;
         self.n_active = 0;
         self.play.placement = NONE;
         self.peak = [0.0; 2];
         self.fx.clear();
         self.dry = [0.0; 2];
-        if kind != TrackKind::Synth {
-            self.synth = None;
-        }
+        self.synth = None;
         self.synth_quiet = 0;
         self.patch = None;
         self.frozen = None;
+        if kind == TrackKind::Audio && self.stretch.is_none() {
+            self.stretch = Some(Box::new(stretch::Stretcher::new(self.sr)));
+        }
     }
 
     fn sort(&mut self) {
@@ -173,6 +252,67 @@ impl Track {
     pub fn peak(&self) -> [f32; 2] {
         self.peak
     }
+
+    /// A track that plays MIDI clips (track 0 included).
+    #[inline]
+    pub fn is_midi(&self) -> bool {
+        self.kind != TrackKind::Audio
+    }
+
+    pub fn kit_mut(&mut self) -> Option<&mut DrumKit> {
+        if self.inst != InstKind::DrumKit {
+            return None;
+        }
+        self.kit.as_deref_mut()
+    }
+
+    pub fn kit(&self) -> Option<&DrumKit> {
+        self.kit.as_deref().filter(|_| self.inst == InstKind::DrumKit)
+    }
+
+    pub fn smp_mut(&mut self) -> Option<&mut InstSampler> {
+        if self.inst != InstKind::Sampler {
+            return None;
+        }
+        self.smp.as_deref_mut()
+    }
+
+    pub fn smp(&self) -> Option<&InstSampler> {
+        self.smp.as_deref().filter(|_| self.inst == InstKind::Sampler)
+    }
+
+    /// Voices sounding in the track's instrument.
+    pub fn inst_voices(&self) -> usize {
+        match self.inst {
+            InstKind::Sampler => self.smp.as_ref().map_or(0, |s| s.active_voices()),
+            InstKind::DrumKit => self.kit.as_ref().map_or(0, |k| k.active_voices()),
+            InstKind::Synth => self.synth.as_ref().map_or(0, |e| e.active_voice_count()),
+            InstKind::None => 0,
+        }
+    }
+
+    /// Silences the instrument at once.
+    pub fn inst_panic(&mut self) {
+        if let Some(s) = &mut self.smp {
+            s.panic();
+        }
+        if let Some(k) = &mut self.kit {
+            k.panic();
+        }
+        if let Some(e) = &mut self.synth {
+            e.all_notes_off();
+        }
+    }
+
+    /// Releases the instrument's voices with a short fade.
+    pub fn inst_all_off(&mut self) {
+        if let Some(s) = &mut self.smp {
+            s.all_off();
+        }
+        if let Some(k) = &mut self.kit {
+            k.all_off();
+        }
+    }
 }
 
 /// Where a track's note events go while the session runs a sample.
@@ -180,6 +320,7 @@ struct Sink<'a> {
     ev: &'a mut [NoteEvent; MAX_EVENTS],
     n_ev: &'a mut usize,
     to_synth: bool,
+    bpm: f32,
 }
 
 pub struct SendBus {
@@ -228,6 +369,22 @@ pub struct Session {
     redo: Vec<store::Snap>,
     last_edit: (u32, u32),
     next_cmd: u32,
+    /// Open undo groups, and whether the open group already holds its step.
+    undo_group: u32,
+    undo_group_taken: bool,
+    /// Pitch bend (semitones) and mod wheel a clip on track 0 asks of the main synth this sample.
+    ctl0: [Option<f32>; 2],
+    ctl_hi: f64,
+    /// Track receiving keyboard / pad input when none is armed (-1 none).
+    pub selected: i32,
+    input: [(u8, NoteEvent); input::MAX_INPUT],
+    n_input: usize,
+    /// Per note: bit mask of the tracks an input note-on went to.
+    input_held: [u8; 128],
+    pub rec: input::Recorder,
+    /// Tempo analyses of pool samples, and the one in progress.
+    pub analyses: Vec<(i32, warp_analysis::Analysis)>,
+    analyzer: Option<Box<warp_analysis::Analyzer>>,
 }
 
 impl Session {
@@ -244,7 +401,7 @@ impl Session {
             audio_clips: Vec::new(),
             tracks,
             metronome: Metronome::new(sr),
-            preview: Preview::default(),
+            preview: Preview::new(),
             playing: false,
             pending_release: false,
             anchor_tick: 0.0,
@@ -272,7 +429,22 @@ impl Session {
             redo: Vec::new(),
             last_edit: (u32::MAX, u32::MAX),
             next_cmd: 0,
+            undo_group: 0,
+            undo_group_taken: false,
+            ctl0: [None; 2],
+            ctl_hi: -1.0,
+            selected: -1,
+            input: [(0, NoteEvent::default()); input::MAX_INPUT],
+            n_input: 0,
+            input_held: [0; 128],
+            rec: input::Recorder::new(),
+            analyses: Vec::new(),
+            analyzer: None,
         }
+    }
+
+    pub fn sample_rate(&self) -> f32 {
+        self.sr
     }
 
     /// FX chain `id`: tracks 0..=7, 8 send A, 9 send B.
@@ -320,6 +492,8 @@ impl Session {
             || self.stop_fade > 0
             || self.preview.active()
             || self.metronome.ringing()
+            || self.n_input > 0
+            || self.rec.state != input::REC_OFF
             || self.tracks[1..].iter().any(|t| t.used)
             || !self.tracks[0].strip.is_unity()
             || self.tracks[0].fx.live()
@@ -334,6 +508,12 @@ impl Session {
 
     pub fn position(&self) -> f64 {
         self.pos
+    }
+
+    /// Pitch bend in semitones and mod wheel 0..1 for the main synth, when a clip set one this sample.
+    #[inline]
+    pub fn ctl0(&self) -> [Option<f32>; 2] {
+        self.ctl0
     }
 
     #[inline]
@@ -352,7 +532,14 @@ impl Session {
     }
 
     pub fn stop(&mut self) {
+        if self.rec.state == input::REC_COUNT_IN {
+            self.rec.state = input::REC_OFF;
+        }
         if self.playing {
+            if self.rec.state == input::REC_ON {
+                let at = self.current_tick();
+                self.commit_recording(at);
+            }
             self.playing = false;
             self.pending_release = true;
             self.stop_tick = self.current_tick();
@@ -392,27 +579,93 @@ impl Session {
 
     // ---- tracks ----
 
-    /// Adds a track; a synth track allocates its own engine here (at most `MAX_EXTRA_SYNTHS`).
+    /// Extra synth engines in use (tracks 1..).
+    pub fn extra_synths(&self) -> usize {
+        self.tracks[1..].iter().filter(|t| t.used && t.synth.is_some()).count()
+    }
+
+    /// 0 when MIDI track `track` can switch to `inst` now, else a reason code.
+    pub fn instrument_available(&self, track: usize, inst: InstKind) -> i32 {
+        let Some(t) = self.tracks.get(track).filter(|t| t.used && t.kind == TrackKind::Midi) else { return REASON_TRACK };
+        if t.frozen.is_some() {
+            return REASON_FROZEN;
+        }
+        if inst == InstKind::Synth && t.synth.is_none() && self.extra_synths() >= MAX_EXTRA_SYNTHS {
+            return REASON_SYNTH_LIMIT;
+        }
+        0
+    }
+
+    /// Adds a track. Older kinds map to MIDI tracks: `Synth` holds a SYNTH, `Sampler` a DRUM KIT.
+    /// Returns the track id, -1 when no track is free, -2 at the synth engine limit.
     pub fn add_track(&mut self, kind: TrackKind) -> i32 {
-        if kind == TrackKind::Synth && self.tracks[1..].iter().filter(|t| t.used && t.kind == TrackKind::Synth).count() >= MAX_EXTRA_SYNTHS {
-            return -1;
+        match kind {
+            TrackKind::Synth => self.add_midi_track(InstKind::Synth),
+            TrackKind::Sampler => self.add_midi_track(InstKind::DrumKit),
+            TrackKind::Midi => self.add_midi_track(InstKind::None),
+            TrackKind::Audio => match self.tracks.iter().position(|t| !t.used) {
+                Some(i) => {
+                    self.tracks[i].reset(TrackKind::Audio);
+                    i as i32
+                }
+                None => -1,
+            },
         }
-        match self.tracks.iter().position(|t| !t.used) {
-            Some(i) => {
-                let t = &mut self.tracks[i];
-                t.reset(kind);
-                if kind == TrackKind::Synth && t.synth.is_none() {
-                    let mut e = Box::new(BassSynthEngine::new(self.sr));
-                    e.voice_only = true;
-                    t.synth = Some(e);
-                }
-                if let Some(e) = &mut t.synth {
-                    e.all_notes_off();
-                }
-                i as i32
+    }
+
+    /// Adds a MIDI track holding `inst`; returns its id, -1 (no free track) or -2 (synth limit).
+    pub fn add_midi_track(&mut self, inst: InstKind) -> i32 {
+        if inst == InstKind::Synth && self.extra_synths() >= MAX_EXTRA_SYNTHS {
+            return -REASON_SYNTH_LIMIT;
+        }
+        let Some(i) = self.tracks.iter().position(|t| !t.used) else { return -1 };
+        self.tracks[i].reset(TrackKind::Midi);
+        let r = self.set_instrument(i, inst);
+        if r < 0 {
+            self.tracks[i].used = false;
+            return r;
+        }
+        i as i32
+    }
+
+    /// Switches the instrument of MIDI track `track`; its clips stay. Returns 1 or a negated reason.
+    pub fn set_instrument(&mut self, track: usize, inst: InstKind) -> i32 {
+        let why = self.instrument_available(track, inst);
+        if why != 0 {
+            return -why;
+        }
+        let sr = self.sr;
+        let t = &mut self.tracks[track];
+        let present = match inst {
+            InstKind::None => true,
+            InstKind::Synth => t.synth.is_some(),
+            InstKind::Sampler => t.smp.is_some(),
+            InstKind::DrumKit => t.kit.is_some(),
+        };
+        if t.inst == inst && present {
+            return 1;
+        }
+        t.inst_panic();
+        t.n_active = 0;
+        t.synth = None;
+        t.patch = None;
+        t.smp = None;
+        t.kit = None;
+        t.synth_quiet = 0;
+        match inst {
+            InstKind::Synth => {
+                let mut e = Box::new(BassSynthEngine::new(sr));
+                e.voice_only = true;
+                e.all_notes_off();
+                t.synth = Some(e);
             }
-            None => -1,
+            InstKind::Sampler => t.smp = Some(Box::new(InstSampler::new(sr))),
+            InstKind::DrumKit => t.kit = Some(Box::new(DrumKit::new(sr))),
+            InstKind::None => {}
         }
+        t.inst = inst;
+        self.jump = true;
+        1
     }
 
     /// Marks an extra synth track's patch as changed (for save and undo).
@@ -440,9 +693,16 @@ impl Session {
         t.used = false;
         t.placements.clear();
         t.n_active = 0;
-        t.sampler.panic();
+        t.inst_panic();
         t.synth = None;
+        t.smp = None;
+        t.kit = None;
+        t.inst = InstKind::None;
+        t.armed = false;
         t.frozen = None;
+        if self.selected == id as i32 {
+            self.selected = -1;
+        }
         true
     }
 
@@ -465,7 +725,7 @@ impl Session {
     }
 
     pub fn new_midi_clip(&mut self, length: f64, looped: bool) -> i32 {
-        Self::free_slot(&mut self.midi_clips, MidiClip { notes: Vec::new(), length: length.max(0.0), looped })
+        Self::free_slot(&mut self.midi_clips, MidiClip { notes: Vec::new(), length: length.max(0.0), looped, ..Default::default() })
     }
 
     pub fn midi_clip_mut(&mut self, id: usize) -> Option<&mut MidiClip> {
@@ -548,7 +808,7 @@ impl Session {
         let Some(t) = self.tracks.get_mut(track).filter(|t| t.used) else { return -1 };
         let ok = match (t.kind, clip) {
             (TrackKind::Audio, ClipRef::Audio(_)) => true,
-            (TrackKind::Synth | TrackKind::Sampler, ClipRef::Midi(_)) => true,
+            (TrackKind::Synth | TrackKind::Sampler | TrackKind::Midi, ClipRef::Midi(_)) => true,
             _ => false,
         };
         if !ok {
@@ -585,7 +845,7 @@ impl Session {
         p.start = start.max(0.0);
         if ti != track {
             let Some(dst) = self.tracks.get(track).filter(|t| t.used) else { return false };
-            let ok = matches!((dst.kind, p.clip), (TrackKind::Audio, ClipRef::Audio(_)) | (TrackKind::Synth | TrackKind::Sampler, ClipRef::Midi(_)));
+            let ok = matches!((dst.kind, p.clip), (TrackKind::Audio, ClipRef::Audio(_)) | (TrackKind::Synth | TrackKind::Sampler | TrackKind::Midi, ClipRef::Midi(_)));
             if !ok {
                 return false;
             }
@@ -625,36 +885,59 @@ impl Session {
 
     // ---- audio path ----
 
-    fn emit(sink: &mut Sink, sampler: &mut Sampler, synth: &mut Option<Box<BassSynthEngine>>, pool: &SamplePool, sr: f32, e: NoteEvent) {
-        if let Some(syn) = synth {
-            if e.on {
-                syn.seq_note_on(e.note, e.vel);
-            } else {
-                syn.seq_note_off(e.note, 0.5);
-            }
-        } else if sink.to_synth {
+    /// Sends a note event to the track's instrument (track 0: to the main engine's event list).
+    fn emit(t: &mut Track, sink: &mut Sink, pool: &SamplePool, e: NoteEvent) {
+        if sink.to_synth {
             if *sink.n_ev < MAX_EVENTS {
                 sink.ev[*sink.n_ev] = e;
                 *sink.n_ev += 1;
             }
-        } else if e.on {
-            sampler.note_on(e.note, e.vel, pool, sr);
-        } else {
-            sampler.note_off(e.note, sr);
+            return;
+        }
+        match t.inst {
+            InstKind::Synth => {
+                if let Some(syn) = &mut t.synth {
+                    t.synth_quiet = 0;
+                    if e.on {
+                        syn.seq_note_on(e.note, e.vel);
+                    } else {
+                        syn.seq_note_off(e.note, 0.5);
+                    }
+                }
+            }
+            InstKind::Sampler => {
+                if let Some(s) = &mut t.smp {
+                    if e.on {
+                        s.note_on(e.note, e.vel, pool, sink.bpm);
+                    } else {
+                        s.note_off(e.note);
+                    }
+                }
+            }
+            InstKind::DrumKit => {
+                if let Some(k) = &mut t.kit {
+                    if e.on {
+                        k.note_on(e.note, e.vel, pool);
+                    } else {
+                        k.note_off(e.note);
+                    }
+                }
+            }
+            InstKind::None => {}
         }
     }
 
     fn release_all(t: &mut Track, sink: &mut Sink, pool: &SamplePool, sr: f32) {
         for i in 0..t.n_active {
             let note = t.active[i].0;
-            Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
+            Self::emit(t, sink, pool, NoteEvent { on: false, note, vel: 0.0 });
         }
         t.n_active = 0;
     }
 
     fn start_note(t: &mut Track, sink: &mut Sink, pool: &SamplePool, sr: f32, note: u8, vel: f32, end: f64) {
         if let Some(i) = t.active[..t.n_active].iter().position(|a| a.0 == note) {
-            Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
+            Self::emit(t, sink, pool, NoteEvent { on: false, note, vel: 0.0 });
             t.active[i] = t.active[t.n_active - 1];
             t.n_active -= 1;
         }
@@ -663,7 +946,7 @@ impl Session {
         }
         t.active[t.n_active] = (note, end);
         t.n_active += 1;
-        Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: true, note, vel });
+        Self::emit(t, sink, pool, NoteEvent { on: true, note, vel });
     }
 
     /// Note-ons for notes starting in [lo, hi), plus offs for held notes ending before hi.
@@ -673,7 +956,7 @@ impl Session {
         while i < t.n_active {
             if t.active[i].1 < hi {
                 let note = t.active[i].0;
-                Self::emit(sink, &mut t.sampler, &mut t.synth, pool, sr, NoteEvent { on: false, note, vel: 0.0 });
+                Self::emit(t, sink, pool, NoteEvent { on: false, note, vel: 0.0 });
                 t.active[i] = t.active[t.n_active - 1];
                 t.n_active -= 1;
             } else {
@@ -686,7 +969,7 @@ impl Session {
             let Some(Some(c)) = clips.get(ci as usize) else { continue };
             let wa = lo.max(p.start);
             let wb = hi.min(p.end());
-            if wa >= wb {
+            if wa >= wb || c.mute {
                 continue;
             }
             let base = p.start - p.offset;
@@ -704,7 +987,7 @@ impl Session {
                 while ni < c.notes.len() && c.notes[ni].start < sb {
                     let n = c.notes[ni];
                     ni += 1;
-                    if n.mute {
+                    if n.mute || (n.chance < 1.0 && t.chance_roll() >= n.chance) {
                         continue;
                     }
                     let end = (base + off + n.start + n.len).min(p.end()).min(base + off + len);
@@ -724,7 +1007,7 @@ impl Session {
             let p = t.placements[pi];
             let ClipRef::Midi(ci) = p.clip else { continue };
             let Some(Some(c)) = clips.get(ci as usize) else { continue };
-            if !(p.start < a - EPS && a < p.end()) {
+            if !(p.start < a - EPS && a < p.end()) || c.mute {
                 continue;
             }
             let base = p.start - p.offset;
@@ -740,7 +1023,7 @@ impl Session {
             let len = if c.length > 0.0 { c.length } else { f64::INFINITY };
             for ni in 0..c.first_at(local - EPS) {
                 let n = c.notes[ni];
-                if n.mute || n.start + n.len <= local + EPS {
+                if n.mute || n.chance < 1.0 || n.start + n.len <= local + EPS {
                     continue;
                 }
                 let end = (base + off + n.start + n.len).min(p.end()).min(base + off + len);
@@ -749,9 +1032,38 @@ impl Session {
         }
     }
 
+    /// Controller values of the MIDI clips of `t` that change in [lo, hi), or hold at `lo` after a jump.
+    fn schedule_ctl(t: &Track, clips: &[Option<MidiClip>], lo: f64, hi: f64, chase: bool) -> [Option<f32>; 2] {
+        let mut out = [None; 2];
+        for pi in t.candidates(lo - EPS, hi) {
+            let p = t.placements[pi];
+            let ClipRef::Midi(ci) = p.clip else { continue };
+            let Some(Some(c)) = clips.get(ci as usize) else { continue };
+            let (wa, wb) = (lo.max(p.start), hi.min(p.end()));
+            if wa >= wb || c.mute || c.ctl.is_empty() {
+                continue;
+            }
+            let base = p.start - p.offset;
+            let looped = (p.looped || c.looped) && c.length > 0.0;
+            let (mut la, mut lb) = (wa - base, wb - base);
+            if looped {
+                let off = (la / c.length).floor() * c.length;
+                la -= off;
+                lb -= off;
+            }
+            let got = if chase { c.ctl_at(la) } else { c.ctl_in(la, lb) };
+            for k in 0..2 {
+                if got[k].is_some() {
+                    out[k] = got[k];
+                }
+            }
+        }
+        out
+    }
+
     /// The newest placement sounding at `a`, crossfaded over `XFADE_S` from the one it follows
     /// when that one overlaps it or ends where it starts.
-    fn render_audio(t: &mut Track, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64) -> (f32, f32) {
+    fn render_audio(t: &mut Track, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64, lp: Option<(f64, f64)>) -> (f32, f32) {
         let spt = 60.0 / (bpm * PPQN);
         let xf = XFADE_S / spt;
         let mut found: Option<Placement> = None;
@@ -769,44 +1081,79 @@ impl Session {
         }
         let Some(p) = found else {
             t.play.placement = NONE;
+            if let Some(st) = &mut t.stretch {
+                st.idle();
+            }
             return (0.0, 0.0);
         };
-        let (l, r) = Self::audio_at(&p, &mut t.play, clips, pool, a, bpm);
+        let key = (p.id as u64) << 32 | t.epoch as u64;
+        let (l, r) = Self::audio_at(&p, &mut t.play, t.stretch.as_deref_mut(), key, clips, pool, a, bpm, t.sr, lp);
         let Some(q) = prev.filter(|q| q.end() >= p.start - EPS && q.start < p.start) else { return (l, r) };
         let w = ((a - p.start) / xf).clamp(0.0, 1.0) as f32;
         if w >= 1.0 {
             return (l, r);
         }
-        let mut play = AudioPlay { placement: q.id, anchor_tick: q.start - q.offset, anchor_src: 0.0 };
-        let (ql, qr) = Self::audio_at(&q, &mut play, clips, pool, a, bpm);
+        let mut play = AudioPlay { placement: q.id, anchor_tick: q.start - q.offset, anchor_src: 0.0, beats: clips::BeatsState::default() };
+        let (ql, qr) = Self::audio_at(&q, &mut play, None, 0, clips, pool, a, bpm, t.sr, lp);
         (l * w + ql * (1.0 - w), r * w + qr * (1.0 - w))
     }
 
-    fn audio_at(p: &Placement, play: &mut AudioPlay, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64) -> (f32, f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn audio_at(p: &Placement, play: &mut AudioPlay, st: Option<&mut stretch::Stretcher>, key: u64, clips: &[Option<AudioClip>], pool: &SamplePool, a: f64, bpm: f64, sr: f32, lp: Option<(f64, f64)>) -> (f32, f32) {
         let p = *p;
         let ClipRef::Audio(ci) = p.clip else { return (0.0, 0.0) };
         let Some(Some(c)) = clips.get(ci as usize) else { return (0.0, 0.0) };
         let Some(s) = pool.get(c.sample) else { return (0.0, 0.0) };
+        if c.mute {
+            return (0.0, 0.0);
+        }
         let spt = 60.0 / (bpm * PPQN);
         let local = (a - p.start + p.offset).max(0.0);
         let looped = p.looped || c.looped;
         let (lo, hi);
         let (pos, mut g, tail_s);
+        let mut stretched: Option<(f32, f32)> = None;
+        let mut taps = Taps::one(0.0, 1.0);
         if c.warp && c.warp_valid() {
             lo = c.beat_to_src(c.beat_start);
             hi = c.beat_to_src(c.beat_end);
             let blen = c.beat_end - c.beat_start;
             let mut beats = local / PPQN;
             if looped && blen > 0.0 {
-                beats %= blen;
+                beats = c.loop_wrap(beats, blen);
             } else if beats >= blen {
                 return (0.0, 0.0);
             }
-            let Some((x, gg)) = c.warped_pos(s, c.beat_start + beats, bpm) else { return (0.0, 0.0) };
-            pos = x;
-            g = gg;
             tail_s = if looped { f64::INFINITY } else { (blen - beats) * 60.0 / bpm };
             play.placement = p.id;
+            match st {
+                Some(st) if stretch::is_stretch_mode(c.mode) => {
+                    let src = warp::ClipSource {
+                        c,
+                        s,
+                        base: p.start - p.offset,
+                        a,
+                        tps: bpm / 60.0 * PPQN / sr as f64,
+                        looped: looped && blen > 0.0,
+                        lo,
+                        hi,
+                        rev: c.reverse,
+                        tloop: lp,
+                    };
+                    stretched = Some(st.tick(key, &c.stretch_cfg(c.ratio()), &src));
+                    pos = 0.0;
+                    g = 1.0;
+                }
+                st => {
+                    if let Some(st) = st {
+                        st.idle();
+                    }
+                    let Some(tp) = c.warped_pos_st(&mut play.beats, s, c.beat_start + beats, bpm) else { return (0.0, 0.0) };
+                    taps = tp;
+                    pos = tp.x[0];
+                    g = 1.0;
+                }
+            }
         } else {
             let (l0, h0) = c.region(s);
             lo = l0;
@@ -814,7 +1161,7 @@ impl Session {
             let speed = s.rate as f64 * c.ratio();
             let src_per_tick = speed * spt;
             if play.placement != p.id {
-                *play = AudioPlay { placement: p.id, anchor_tick: p.start - p.offset, anchor_src: 0.0 };
+                *play = AudioPlay { placement: p.id, anchor_tick: p.start - p.offset, anchor_src: 0.0, beats: clips::BeatsState::default() };
             }
             let mut rel = play.anchor_src + (a - play.anchor_tick) * src_per_tick;
             let r = hi - lo;
@@ -822,26 +1169,38 @@ impl Session {
                 return (0.0, 0.0);
             }
             if looped {
-                rel = rel.rem_euclid(r);
+                rel = if rel < 0.0 { rel.rem_euclid(r) } else { c.loop_wrap(rel, r) };
             } else if rel >= r || rel < 0.0 {
                 return (0.0, 0.0);
             }
             pos = lo + rel;
             g = 1.0;
             tail_s = if looped { f64::INFINITY } else { (r - rel) / speed };
+            taps = Taps::one(pos, 1.0);
+            if let Some(st) = st {
+                st.idle();
+            }
         }
-        let pos = if c.reverse { lo + hi - 1.0 - pos } else { pos };
+        let _ = pos;
+        if c.reverse {
+            for x in &mut taps.x {
+                *x = lo + hi - 1.0 - *x;
+            }
+        }
         let since = (a - p.start) * spt;
         let until = ((p.end() - a) * spt).min(tail_s).max(0.0);
         if c.fade_in > 0.0 {
-            g *= (since / c.fade_in as f64).min(1.0) as f32;
+            g *= AudioClip::fade_shape((since / c.fade_in as f64).min(1.0) as f32, c.fade_in_curve);
         }
         if c.fade_out > 0.0 {
-            g *= (until / c.fade_out as f64).min(1.0) as f32;
+            g *= AudioClip::fade_shape((until / c.fade_out as f64).min(1.0) as f32, c.fade_out_curve);
         }
-        let (l, r) = s.read2(pos);
-        let k = g * c.gain;
-        (l * k, r * k)
+        let (l, r) = match stretched {
+            Some(v) => v,
+            None => taps.read(s),
+        };
+        let k = g * c.gain * c.env_gain(local);
+        (l * k * (1.0 - c.pan).min(1.0), r * k * (1.0 + c.pan).min(1.0))
     }
 
     /// Keeps unwarped audio at its current source position across a tempo change.
@@ -884,13 +1243,21 @@ impl Session {
             }
             self.bpm = bpm;
         }
-        let Self { pool, midi_clips, audio_clips, tracks, events, n_events, .. } = self;
+        if self.rec.state == input::REC_COUNT_IN {
+            self.tick_count_in();
+        }
+        if self.n_input > 0 {
+            self.process_input();
+        }
+        let beats = self.pos / PPQN;
+        let Self { pool, midi_clips, audio_clips, tracks, events, n_events, taps, ctl0, .. } = self;
+        *ctl0 = [None; 2];
         if self.pending_release {
             self.pending_release = false;
             for (ti, t) in tracks.iter_mut().enumerate() {
-                let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 };
+                let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm: bpm as f32 };
                 Self::release_all(t, &mut sink, pool, sr);
-                t.sampler.all_off(sr);
+                t.inst_all_off();
                 t.play.placement = NONE;
             }
         }
@@ -900,7 +1267,7 @@ impl Session {
         if !self.playing && self.stop_fade > 0 {
             let g = (self.stop_fade as f64 / (XFADE_S * sr as f64).max(1.0)) as f32;
             for t in tracks.iter_mut().filter(|t| t.used && t.kind == TrackKind::Audio && !t.placements.is_empty()) {
-                let (l, r) = Self::render_audio(t, audio_clips, pool, self.stop_tick, bpm);
+                let (l, r) = Self::render_audio(t, audio_clips, pool, self.stop_tick, bpm, None);
                 t.dry = [l * g, r * g];
             }
             self.stop_tick += bpm / 60.0 * PPQN / sr as f64;
@@ -915,13 +1282,18 @@ impl Session {
                 b = self.loop_end;
             }
             let lo = self.ev_lo.take().unwrap_or(a);
+            let lp = if self.loop_on { Some((self.loop_start, self.loop_end)) } else { None };
+            let chase = self.jump;
+            let ctl_lo = if !chase && (lo - self.ctl_hi).abs() < 1e-6 { self.ctl_hi } else { lo };
+            self.ctl_hi = b;
             if self.jump {
                 self.jump = false;
                 for (ti, t) in tracks.iter_mut().enumerate() {
                     if !t.used {
                         continue;
                     }
-                    let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 };
+                    t.epoch = t.epoch.wrapping_add(1);
+                    let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm: bpm as f32 };
                     Self::release_all(t, &mut sink, pool, sr);
                     t.play.placement = NONE;
                     if t.kind != TrackKind::Audio && t.frozen.is_none() {
@@ -940,11 +1312,22 @@ impl Session {
                         t.dry = [l, r];
                     }
                 } else if t.kind == TrackKind::Audio {
-                    let (l, r) = Self::render_audio(t, audio_clips, pool, a, bpm);
+                    let (l, r) = Self::render_audio(t, audio_clips, pool, a, bpm, lp);
                     t.dry = [l, r];
                 } else {
-                    let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 };
+                    let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm: bpm as f32 };
                     Self::schedule_midi(t, midi_clips, &mut sink, pool, sr, lo, b);
+                    let ctl = Self::schedule_ctl(t, midi_clips, ctl_lo, b, chase);
+                    if ti == 0 {
+                        *ctl0 = [ctl[0].map(|v| v * clips::CLIP_BEND_ST), ctl[1]];
+                    } else if let Some(syn) = &mut t.synth {
+                        if let Some(v) = ctl[0] {
+                            syn.pitch_bend_st = v * clips::CLIP_BEND_ST;
+                        }
+                        if let Some(v) = ctl[1] {
+                            syn.mod_wheel = v;
+                        }
+                    }
                 }
             }
             if self.metronome.on {
@@ -959,7 +1342,7 @@ impl Session {
             if wrap {
                 let over = (a + tps - self.loop_end).max(0.0);
                 for (ti, t) in tracks.iter_mut().enumerate() {
-                    let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 };
+                    let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm: bpm as f32 };
                     Self::release_all(t, &mut sink, pool, sr);
                 }
                 self.anchor_tick = self.loop_start + over;
@@ -981,21 +1364,39 @@ impl Session {
             if ti == 0 {
                 g0 = g;
             } else if t.frozen.is_some() {
-            } else if t.kind == TrackKind::Sampler {
-                let (l, r) = t.sampler.render(pool, sr);
-                t.dry = [l, r];
-            } else if let Some(syn) = &mut t.synth {
-                if syn.active_voice_count() > 0 || syn.arp.held_len() > 0 || t.synth_quiet < synth_hold {
-                    syn.bpm = bpm as f32;
-                    let (mut l, mut r) = ([0.0_f32], [0.0_f32]);
-                    syn.process_block(&mut l, &mut r);
-                    t.dry = [l[0], r[0]];
-                    let quiet = l[0].abs() < 1e-6 && r[0].abs() < 1e-6 && syn.active_voice_count() == 0;
-                    t.synth_quiet = if quiet { t.synth_quiet.saturating_add(1) } else { 0 };
+            } else {
+                match t.inst {
+                    InstKind::Sampler => {
+                        if let Some(s) = &mut t.smp {
+                            if !s.is_idle() {
+                                let (l, r) = s.render(pool, bpm as f32);
+                                t.dry = [l, r];
+                            }
+                        }
+                    }
+                    InstKind::DrumKit => {
+                        if let Some(k) = &mut t.kit {
+                            let (l, r) = k.render(pool, taps, bpm as f32, beats);
+                            t.dry = [l, r];
+                        }
+                    }
+                    InstKind::Synth => {
+                        if let Some(syn) = &mut t.synth {
+                            if syn.active_voice_count() > 0 || syn.arp.held_len() > 0 || t.synth_quiet < synth_hold {
+                                syn.bpm = bpm as f32;
+                                let (mut l, mut r) = ([0.0_f32], [0.0_f32]);
+                                syn.process_block(&mut l, &mut r);
+                                t.dry = [l[0], r[0]];
+                                let quiet = l[0].abs() < 1e-6 && r[0].abs() < 1e-6 && syn.active_voice_count() == 0;
+                                t.synth_quiet = if quiet { t.synth_quiet.saturating_add(1) } else { 0 };
+                            }
+                        }
+                    }
+                    InstKind::None => {}
                 }
             }
         }
-        let (pl, pr) = self.preview.tick(pool, sr);
+        let (pl, pr) = self.preview.tick(pool, sr, bpm);
         let click = self.metronome.tick();
         SessionOut { l: pl + click, r: pr + click, g0 }
     }
@@ -1091,7 +1492,7 @@ impl Session {
             o[2] = t.peak[0];
             o[3] = t.peak[1];
             o[4] = if t.play.placement == NONE { -1.0 } else { t.play.placement as f32 };
-            o[5] = (t.n_active + t.sampler.active_voices()) as f32;
+            o[5] = (t.n_active + t.inst_voices()) as f32;
             o[6] = t.placements.len() as f32;
             o[7] = (t.strip.mute as u8 | (t.strip.solo as u8) << 1) as f32;
             t.peak = [0.0; 2];

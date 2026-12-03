@@ -70,6 +70,19 @@ const seqSameNotes = (a, b) => {
   return true;
 };
 
+// Pad names for the key column: { names: Map(pitch -> name), track } while a DRUM KIT track is the target, else null.
+let _seqRollPads = null;
+const _seqRollPadsSubs = new Set();
+let _seqBindFn = null;
+let _seqNoteClip = null;
+export function seqBindClip(binding) {
+  if (_seqBindFn) _seqBindFn(binding);
+}
+export function seqSetRollPads(pads) {
+  _seqRollPads = pads && pads.names ? pads : null;
+  _seqRollPadsSubs.forEach((fn) => fn());
+}
+
 export function mountSeqUi(parent, engine, kit) {
   const syncers = new Map();
   const reg = (id, fn) => {
@@ -694,12 +707,21 @@ export function mountSeqUi(parent, engine, kit) {
   noteMenu.hidden = true;
   canvasBox.appendChild(noteMenu);
 
-  const cur = () => clip.slots[clip.active];
-  const lenTicks = () => Math.round(gp(SEQ_ID.CLIP_LENGTH)) * 2;
+  let bound = null;
+  const BIND_U = 120;
+  const cur = () => (bound ? bound.slot : clip.slots[clip.active]);
+  const lenTicks = () => (bound ? bound.len : Math.round(gp(SEQ_ID.CLIP_LENGTH)) * 2);
+  const maxT = () => (bound ? 1e7 : 128);
+  const maxL = () => (bound ? 1e7 : 64);
+  const noteCap = () => (bound ? 4096 : SEQ_CLIP_NOTES);
   const liveNotes = (s) => s.notes.filter((n) => !n.m);
 
   let clipWriting = false;
   function writeClipNotes(undo) {
+    if (bound) {
+      if (undo) boundPush();
+      return;
+    }
     const s = cur();
     s.notes = seqSortNotes(s.notes).slice(0, SEQ_CLIP_NOTES);
     const live = liveNotes(s);
@@ -717,7 +739,7 @@ export function mountSeqUi(parent, engine, kit) {
   function pushClip(i, undo) {
     if (undo) engine.pushUndo();
     clip.active = i;
-    const s = cur();
+    const s = clip.slots[clip.active];
     clipWriting = true;
     SEQ_CLIP_SETTING_IDS.forEach((id) => {
       const v = s.set[id] == null ? SEQ_CLIP_SETTING_DEFAULTS[id] : s.set[id];
@@ -739,7 +761,7 @@ export function mountSeqUi(parent, engine, kit) {
     save();
   }
   function pullClip() {
-    const s = cur();
+    const s = clip.slots[clip.active];
     const notes = [];
     for (let i = 0; i < SEQ_CLIP_NOTES; i++) {
       const n = seqUnpackNote(gp(SEQ_ID.CLIP_NOTE_BASE + i));
@@ -766,6 +788,12 @@ export function mountSeqUi(parent, engine, kit) {
   const hist = { undo: [], redo: [] };
   const snapNotes = () => seqClone(cur().notes);
   function commitEdit(before) {
+    if (bound) {
+      mt.base = null;
+      boundPush();
+      syncMt();
+      return;
+    }
     if (mt.base) {
       hist.undo.push(mt.base);
       mt.base = null;
@@ -777,6 +805,10 @@ export function mountSeqUi(parent, engine, kit) {
     syncMt();
   }
   function stepHistory(from, to) {
+    if (bound) {
+      Promise.resolve(from === hist.undo ? bound.b.undo() : bound.b.redo()).then(() => roll.draw());
+      return;
+    }
     if (!from.length) return;
     to.push(snapNotes());
     cur().notes = from.pop();
@@ -811,7 +843,7 @@ export function mountSeqUi(parent, engine, kit) {
 
   // ----- piano roll canvas -----
   const roll = (() => {
-    const KEYS_W = 40;
+    let KEYS_W = 40;
     const RULER_H = 24;
     const VEL_H = 56;
     let baseRowH = 16;
@@ -840,8 +872,10 @@ export function mountSeqUi(parent, engine, kit) {
     );
     const notes = () => cur().notes;
 
-    const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p))).sort((a, b) => b - a);
+    const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p).concat(_seqRollPads ? Array.from(_seqRollPads.names.keys()) : []))).sort((a, b) => b - a);
     const geom = () => {
+      KEYS_W = _seqRollPads ? 88 : 40;
+      canvas.dataset.pads = _seqRollPads ? '1' : '0';
       const r = canvas.getBoundingClientRect();
       const w = r.width || 300;
       const h = r.height || 260;
@@ -945,6 +979,19 @@ export function mountSeqUi(parent, engine, kit) {
         c.fillRect(KEYS_W, y, g.gw, rh);
         c.fillStyle = 'rgba(0,0,0,0.28)';
         c.fillRect(KEYS_W, y + rh - 1, g.gw, 1);
+        const padName = _seqRollPads ? _seqRollPads.names.get(p) : null;
+        if (_seqRollPads) {
+          c.fillStyle = padName ? '#2a4250' : '#1a2229';
+          c.fillRect(0, y, KEYS_W - 1, rh - 1);
+          c.save();
+          c.beginPath();
+          c.rect(0, y, KEYS_W - 2, rh);
+          c.clip();
+          c.fillStyle = padName ? '#eefdff' : '#6f8491';
+          if (padName || p % 12 === 0 || rh >= 18) c.fillText(padName || seqNoteName(p), 3, y + rh / 2 + 0.5);
+          c.restore();
+          continue;
+        }
         c.fillStyle = black ? '#1a2229' : '#c3d5df';
         c.fillRect(0, y, KEYS_W - 1, rh - 1);
         if (p % 12 === 0 || g.rows || rh >= 18) {
@@ -1081,6 +1128,7 @@ export function mountSeqUi(parent, engine, kit) {
       });
       c.lineWidth = 1;
       c.restore();
+      if (bound && bound.lane !== 'vel') drawCtl(c, g);
       if (playTick >= 0 && playTick <= g.len) {
         const x = Math.round(xOfTick(playTick)) + 0.5;
         if (x >= KEYS_W) {
@@ -1091,14 +1139,83 @@ export function mountSeqUi(parent, engine, kit) {
           c.stroke();
         }
       }
-      countLbl.textContent = `${ns.length}/${SEQ_CLIP_NOTES}` + (selSet.size ? ` · ${selSet.size} sel` : '');
+      countLbl.textContent = (bound ? `${ns.length}` : `${ns.length}/${SEQ_CLIP_NOTES}`) + (selSet.size ? ` · ${selSet.size} sel` : '');
       delBtn.disabled = selSet.size === 0;
-      undoBtn.disabled = hist.undo.length === 0;
-      redoBtn.disabled = hist.redo.length === 0;
+      const boundHist = bound ? bound.b.hist() : null;
+      undoBtn.disabled = boundHist ? !boundHist.undo : hist.undo.length === 0;
+      redoBtn.disabled = boundHist ? !boundHist.redo : hist.redo.length === 0;
       canvas.dataset.view = JSON.stringify({ ppt: +ppt.toFixed(3), rh: +rh.toFixed(3), sx: +sx.toFixed(3), sy: +sy.toFixed(3), keys: KEYS_W, ruler: RULER_H, vel: VEL_H, rows: g.rows });
     }
 
+    function drawCtl(c, g) {
+      const vy = g.h - VEL_H;
+      const lane = bound.lane === 'bend' ? 0 : 1;
+      c.fillStyle = '#131b21';
+      c.fillRect(0, vy + 1, g.w, VEL_H - 1);
+      c.fillStyle = '#9fb6c2';
+      c.fillText(lane ? 'MOD' : 'BEND', 6, vy + 14);
+      c.save();
+      c.beginPath();
+      c.rect(KEYS_W, vy, g.gw, VEL_H);
+      c.clip();
+      const yOf = (v) => vy + 6 + (1 - (lane ? v : (v + 1) / 2)) * (VEL_H - 12);
+      if (!lane) {
+        c.strokeStyle = 'rgba(210,235,245,0.2)';
+        c.beginPath();
+        c.moveTo(KEYS_W, Math.round(yOf(0)) + 0.5);
+        c.lineTo(g.w, Math.round(yOf(0)) + 0.5);
+        c.stroke();
+      }
+      const ps = bound.ctl.filter((p) => p.lane === lane).sort((x, y) => x.t - y.t);
+      c.strokeStyle = '#f2a33a';
+      c.fillStyle = '#f2a33a';
+      c.lineWidth = 2;
+      c.beginPath();
+      let py = yOf(0);
+      c.moveTo(KEYS_W, py);
+      ps.forEach((p) => {
+        const x = xOfTick(p.t);
+        c.lineTo(x, py);
+        py = yOf(p.v);
+        c.lineTo(x, py);
+      });
+      c.lineTo(g.w, py);
+      c.stroke();
+      ps.forEach((p) => {
+        c.beginPath();
+        c.arc(xOfTick(p.t), yOf(p.v), 3.5, 0, Math.PI * 2);
+        c.fill();
+      });
+      c.lineWidth = 1;
+      c.restore();
+    }
+    function ctlAt(g, x, y, d) {
+      const lane = bound.lane === 'bend' ? 0 : 1;
+      const gt = Math.max(1, snapTicks());
+      const t = Math.max(0, Math.floor(tickAtX(x) / gt + 1e-6) * gt);
+      const near = (p) => p.lane === lane && Math.abs(p.t - t) < gt / 2;
+      if (tool === 'erase') {
+        const n0 = bound.ctl.length;
+        bound.ctl = bound.ctl.filter((p) => !near(p));
+        d.changed = d.changed || bound.ctl.length !== n0;
+        return;
+      }
+      const f = Math.max(0, Math.min(1, 1 - (y - (g.h - VEL_H) - 6) / (VEL_H - 12)));
+      let v = lane ? f : f * 2 - 1;
+      if (!lane && Math.abs(v) < 0.07) v = 0;
+      const from = d.last == null ? t : Math.min(d.last, t);
+      const to = d.last == null ? t : Math.max(d.last, t);
+      for (let k = from; k <= to + 1e-6 && bound.ctl.length < 4096; k += gt) {
+        const hit = bound.ctl.find((p) => p.lane === lane && Math.abs(p.t - k) < gt / 2);
+        if (hit) hit.v = v;
+        else bound.ctl.push({ t: k, lane, v });
+      }
+      d.last = t;
+      d.changed = true;
+    }
+
     const audition = (p) => {
+      if (bound) return bound.b.audition(p, 0.8);
       if (gp(SEQ_ID.CLIP_PLAY) >= 0.5 || gp(SEQ_ID.CLIP_KB_SPAN) >= 0.5) return;
       const st = engine.getStatus ? engine.getStatus() : null;
       if (!st || !st.running) return;
@@ -1173,7 +1290,7 @@ export function mountSeqUi(parent, engine, kit) {
       };
       const gt = () => Math.max(1, Math.round(snapTicks()));
       const fVel = row('VEL', () => String(Math.round(((n.v + 1) / 16) * 127)), () => (n.v = Math.max(0, n.v - 1)), () => (n.v = Math.min(15, n.v + 1)));
-      const fLen = row('LEN', () => `${n.l}/32`, () => (n.l = Math.max(1, n.l - gt())), () => (n.l = Math.min(64, 128 - n.s, n.l + gt())));
+      const fLen = row('LEN', () => `${+n.l.toFixed(2)}/32`, () => (n.l = Math.max(1, n.l - gt())), () => (n.l = Math.min(maxL(), maxT() - n.s, n.l + gt())));
       const acts = seqEl('div', 'sq-nm-row');
       const mute = seqBtn('s2-toggle sq-nm-mute', 'MUTE', 'Mute this note');
       const del = seqBtn('s2-toggle sq-nm-del', 'DELETE', 'Delete this note');
@@ -1229,6 +1346,11 @@ export function mountSeqUi(parent, engine, kit) {
         gest = { kind: 'len', id, undo: false };
         return;
       }
+      if (y >= g.h - VEL_H && bound && bound.lane !== 'vel') {
+        gest = { kind: 'ctl', id, changed: false, last: null };
+        move(g, x, y);
+        return;
+      }
       if (y >= g.h - VEL_H) {
         const n = velNoteAt(x);
         if (!n) return;
@@ -1240,7 +1362,8 @@ export function mountSeqUi(parent, engine, kit) {
       if (x < KEYS_W) {
         const p = pitchAtRow(g, rowAtY(y));
         gest = { kind: 'key', id, p, y0: y, sy0: sy, moved: false };
-        if (p >= 0) {
+        if (p >= 0 && bound) bound.b.audition(p, 0.85);
+        else if (p >= 0) {
           engine.ensureRunning().catch(() => {});
           engine.noteOn(p, 0.85);
         }
@@ -1289,11 +1412,11 @@ export function mountSeqUi(parent, engine, kit) {
       const p = pitchAtRow(g, rowAtY(y));
       const s = gridFloor(tickAtX(x), gt);
       if (p < 0 || s < 0 || s >= g.len) return;
-      if (notes().length >= SEQ_CLIP_NOTES) {
-        say(`A clip holds up to ${SEQ_CLIP_NOTES} notes`);
+      if (notes().length >= noteCap()) {
+        say(`A clip holds up to ${noteCap()} notes`);
         return;
       }
-      const n = { s, l: Math.min(cellLen(s, gt), 128 - s), p, v: 12 };
+      const n = { s, l: Math.min(cellLen(s, gt), maxT() - s), p, v: 12 };
       notes().push(n);
       selSet.clear();
       selSet.add(n);
@@ -1315,7 +1438,16 @@ export function mountSeqUi(parent, engine, kit) {
     function move(g, x, y) {
       const d = gest;
       const gt = snapTicks();
-      if (d.kind === 'len') {
+      if (d.kind === 'ctl') {
+        ctlAt(g, x, y, d);
+      } else if (d.kind === 'len' && bound) {
+        const l = Math.max(1, gridRound(tickAtX(x), gt));
+        if (l !== bound.len) {
+          bound.len = l;
+          d.undo = true;
+          syncBind();
+        }
+      } else if (d.kind === 'len') {
         const len16 = Math.max(1, Math.min(64, Math.round(tickAtX(x) / 2)));
         if (len16 !== Math.round(gp(SEQ_ID.CLIP_LENGTH))) {
           if (!d.undo) engine.pushUndo();
@@ -1338,7 +1470,7 @@ export function mountSeqUi(parent, engine, kit) {
         if (Math.abs(x - d.x0) > 10) d.moved = true;
         if (!d.moved) return;
         const end = Math.max(d.n.s + d.l0, gridRound(tickAtX(x), gt));
-        d.n.l = Math.max(1, Math.min(64, 128 - d.n.s, end - d.n.s));
+        d.n.l = Math.max(1, Math.min(maxL(), maxT() - d.n.s, end - d.n.s));
       } else if (d.kind === 'move' || d.kind === 'resize') {
         if (!d.moved && Math.hypot(x - d.x0, y - d.y0) > 9) {
           d.moved = true;
@@ -1350,7 +1482,7 @@ export function mountSeqUi(parent, engine, kit) {
           const end0 = d.orig[i0].s + d.orig[i0].l;
           const end = gridRound(tickAtX(x), gt);
           const dl = end - end0;
-          d.group.forEach((m, i) => (m.l = Math.max(1, Math.min(64, 128 - m.s, d.orig[i].l + dl))));
+          d.group.forEach((m, i) => (m.l = Math.max(1, Math.min(maxL(), maxT() - m.s, d.orig[i].l + dl))));
         } else {
           let dt = gridRound(tickAtX(x) - tickAtX(d.x0), gt);
           const smin = Math.min(...d.orig.map((o) => o.s));
@@ -1364,7 +1496,7 @@ export function mountSeqUi(parent, engine, kit) {
           const old = d.n.p;
           d.group.forEach((m, i) => {
             m.s = d.orig[i].s + dt;
-            m.l = Math.min(d.orig[i].l, 128 - m.s);
+            m.l = Math.min(d.orig[i].l, maxT() - m.s);
             m.p = d.orig[i].p - dr;
           });
           if (d.n.p !== old) audition(d.n.p);
@@ -1378,8 +1510,12 @@ export function mountSeqUi(parent, engine, kit) {
       gest = null;
       if (!d) return;
       clearTimeout(d.timer);
-      if (d.kind === 'key') {
-        if (d.p >= 0) engine.noteOff(d.p);
+      if (d.kind === 'ctl') {
+        if (d.changed && bound) boundCtlPush();
+      } else if (d.kind === 'len') {
+        if (bound && d.undo) bound.b.setLength(bound.len * BIND_U);
+      } else if (d.kind === 'key') {
+        if (d.p >= 0 && !bound) engine.noteOff(d.p);
       } else if (d.kind === 'vel' || d.kind === 'erase') {
         if (d.changed) commitEdit(d.before);
       } else if (d.kind === 'box') {
@@ -1535,10 +1671,12 @@ export function mountSeqUi(parent, engine, kit) {
       },
       selection: () => notes().filter((n) => selSet.has(n)),
       isSelected: (n) => selSet.has(n),
+      viewStart: () => sx,
       setFold: (f) => {
         fold = f;
         fit();
       },
+      refit: () => fit(),
       setRowH: (h) => {
         if (rh === baseRowH) rh = h;
         baseRowH = h;
@@ -1553,6 +1691,10 @@ export function mountSeqUi(parent, engine, kit) {
   })();
 
   gridSel.addEventListener('change', () => roll.draw());
+  _seqRollPadsSubs.add(() => {
+    foldBtn.title = _seqRollPads ? 'Show only the pads in use' : 'Show only the notes in use';
+    roll.refit();
+  });
   foldBtn.addEventListener('click', () => {
     const on = !foldBtn.classList.contains('is-active');
     foldBtn.classList.toggle('is-active', on);
@@ -1577,6 +1719,276 @@ export function mountSeqUi(parent, engine, kit) {
     commitEdit(before);
     roll.draw();
   });
+
+  // ----- roll bound to an arrangement clip -----
+  const bindBar = seqEl('div', 'sq-bind');
+  bindBar.hidden = true;
+  rollWrap.insertBefore(bindBar, viewBar);
+  const bindRow1 = seqEl('div', 'sq-bind-row');
+  const bindRow2 = seqEl('div', 'sq-bind-row');
+  const bindRow3 = seqEl('div', 'sq-bind-row');
+  bindBar.append(bindRow1, bindRow2, bindRow3);
+  const bindClose = seqBtn('s2-toggle sq-bind-close', '‹ ARRANGE', 'Back to the arrangement');
+  const bindTitle = seqEl('span', 'sq-bind-title');
+  const bindPlay = seqBtn('s2-toggle sq-bind-play', '▶', 'Play or stop the arrangement');
+  bindRow1.append(bindClose, bindTitle, bindPlay);
+
+  const toRoll = (n) => ({ s: n.start / BIND_U, l: n.len / BIND_U, p: n.pitch, v: n.vel * 16 - 1, m: !!n.mute, ch: n.chance == null ? 1 : n.chance });
+  const fromRoll = (n) => ({
+    start: n.s * BIND_U,
+    len: Math.max(1, n.l * BIND_U),
+    pitch: n.p,
+    vel: Math.max(0.01, Math.min(1, (n.v + 1) / 16)),
+    mute: !!n.m,
+    chance: n.ch == null ? 1 : n.ch,
+  });
+  const bindStep = () => Math.max(1, Math.round(snapTicks()));
+  const posFmt = (u) => {
+    const s = Math.round(u) / 2;
+    return `${Math.floor(s / 16)}. ${Math.floor((s % 16) / 4)}. ${+(s % 4).toFixed(1)}`;
+  };
+  const bindFields = [];
+  const bindField = (cls, label, title, get, step) => {
+    const w = seqEl('div', 'sq-bind-field ' + cls);
+    w.appendChild(seqEl('span', 'sq-bind-lbl', label));
+    const dec = seqBtn('s2-step-btn sq-bind-dec', '−', title + ', shorter');
+    const val = seqEl('span', 'sq-bind-val');
+    const inc = seqBtn('s2-step-btn sq-bind-inc', '+', title + ', longer');
+    dec.addEventListener('click', () => bound && (step(-bindStep()), syncBind(), roll.draw()));
+    inc.addEventListener('click', () => bound && (step(bindStep()), syncBind(), roll.draw()));
+    w.append(dec, val, inc);
+    bindRow2.appendChild(w);
+    bindFields.push(() => (val.textContent = get()));
+  };
+  bindField('sq-bind-len', 'LENGTH', 'Clip length', () => posFmt(bound.len), (d) => {
+    bound.len = Math.max(1, bound.len + d);
+    bound.b.setLength(bound.len * BIND_U);
+  });
+  bindField('sq-bind-offset', 'OFFSET', 'Start offset', () => posFmt(bound.offset / BIND_U), (d) => {
+    bound.offset = Math.max(0, bound.offset + d * BIND_U);
+    bound.b.setPlacement({ offset: bound.offset });
+  });
+  bindField('sq-bind-placed', 'PLACED', 'Length on the timeline', () => posFmt(bound.placed / BIND_U), (d) => {
+    bound.placed = Math.max(BIND_U, bound.placed + d * BIND_U);
+    bound.b.setPlacement({ placed: bound.placed });
+  });
+  const bindLoop = seqBtn('s2-toggle is-green sq-bind-loop', 'LOOP', 'Repeat the clip over its placed length');
+  bindRow2.appendChild(bindLoop);
+  bindLoop.addEventListener('click', () => {
+    if (!bound) return;
+    bound.looped = !bound.looped;
+    bound.b.setPlacement({ looped: bound.looped });
+    syncBind();
+  });
+  const laneSeg = seqEl('div', 'sq-seg sq-bind-lanes');
+  const laneBtns = {};
+  [['vel', 'VEL', 'Velocity lane'], ['bend', 'BEND', 'Pitch bend lane'], ['mod', 'MOD', 'Mod wheel lane']].forEach(([k, t, title]) => {
+    const b = seqBtn('sq-seg-btn sq-bind-lane', t, title);
+    b.dataset.lane = k;
+    b.addEventListener('click', () => {
+      if (!bound) return;
+      bound.lane = k;
+      syncBind();
+      roll.draw();
+    });
+    laneSeg.appendChild(b);
+    laneBtns[k] = b;
+  });
+  const opsBtn = seqBtn('s2-toggle sq-bind-ops-btn', 'NOTE OPS', 'Operations on the selected notes, or on every note when none is selected');
+  bindRow3.append(laneSeg, opsBtn);
+  const opsEl = seqEl('div', 'sq-ops');
+  opsEl.hidden = true;
+  bindBar.appendChild(opsEl);
+  opsBtn.addEventListener('click', () => {
+    opsEl.hidden = !opsEl.hidden;
+    opsBtn.classList.toggle('is-active', !opsEl.hidden);
+    roll.draw();
+  });
+
+  function syncBind() {
+    if (!bound) return;
+    bindFields.forEach((f) => f());
+    bindLoop.classList.toggle('is-active', !!bound.looped);
+    bindLoop.setAttribute('aria-pressed', bound.looped ? 'true' : 'false');
+    Object.keys(laneBtns).forEach((k) => laneBtns[k].classList.toggle('is-active', k === bound.lane));
+  }
+  function boundPull() {
+    const d = bound.b.get();
+    if (!d) return boundClose(false);
+    bound.slot.notes = d.notes.map(toRoll);
+    bound.len = Math.max(1, d.length / BIND_U);
+    bound.ctl = [];
+    for (let i = 0; i + 2 < d.ctl.length; i += 3) bound.ctl.push({ t: d.ctl[i] / BIND_U, lane: d.ctl[i + 1], v: d.ctl[i + 2] });
+    bound.looped = !!d.looped;
+    bound.offset = d.offset || 0;
+    bound.placed = d.placed || 0;
+    bindTitle.textContent = bound.b.title || d.name || 'Clip';
+    mt.base = null;
+    roll.select(-1);
+    syncBind();
+    roll.draw();
+  }
+  function boundPush(name) {
+    const s = bound.slot;
+    s.notes = seqSortNotes(s.notes);
+    Promise.resolve(bound.b.setNotes(s.notes.map(fromRoll), name)).then(() => roll.draw());
+  }
+  function boundCtlPush() {
+    const flat = [];
+    bound.ctl
+      .slice()
+      .sort((x, y) => x.t - y.t || x.lane - y.lane)
+      .forEach((p) => flat.push(p.t * BIND_U, p.lane, p.v));
+    Promise.resolve(bound.b.setCtl(flat)).then(() => roll.draw());
+  }
+  function boundClose(leave) {
+    const b = bound && bound.b;
+    bound = null;
+    bindBar.hidden = true;
+    opsEl.hidden = true;
+    opsBtn.classList.remove('is-active');
+    delete root.dataset.bound;
+    mt.base = null;
+    roll.select(-1);
+    syncMt();
+    roll.fit();
+    if (leave && b && b.close) b.close();
+  }
+  bindClose.addEventListener('click', () => boundClose(true));
+  bindPlay.addEventListener('click', () => bound && bound.b.play && bound.b.play());
+  window.addEventListener('arrange-history', () => bound && boundPull());
+  _seqBindFn = (b) => {
+    if (!b || !b.get || !b.get()) return;
+    bound = { b, slot: { notes: [], set: {} }, len: 32, ctl: [], looped: false, offset: 0, placed: 0, lane: 'vel' };
+    root.dataset.bound = '1';
+    bindBar.hidden = false;
+    showMode('clip');
+    setView('edit');
+    boundPull();
+    setTimeout(() => bound && roll.fit(true), 80);
+  };
+
+  async function noteOp(name, op, a = 0, b = 0, c = 0) {
+    if (!bound) return;
+    const ns = cur().notes;
+    if (!ns.length) return say('No notes to change');
+    const sel = roll.selection();
+    const recs = new Float32Array(ns.length * 7);
+    ns.forEach((n, i) => {
+      const r = fromRoll(n);
+      recs.set([r.start, r.len, r.pitch, r.vel, r.mute ? 1 : 0, r.chance, sel.includes(n) ? 1 : 0], i * 7);
+    });
+    const res = await bound.b.notesOp(op, recs, a, b, c);
+    if (!bound || !res || !res.pcm) return;
+    const out = [];
+    const pick = [];
+    for (let i = 0; i + 6 < res.pcm.length; i += 7) {
+      const n = { s: res.pcm[i] / BIND_U, l: res.pcm[i + 1] / BIND_U, p: res.pcm[i + 2], v: res.pcm[i + 3] * 16 - 1, m: res.pcm[i + 4] >= 0.5, ch: res.pcm[i + 5] };
+      out.push(n);
+      if (res.pcm[i + 6] >= 0.5) pick.push(n);
+    }
+    cur().notes = out;
+    roll.selectNotes(sel.length ? pick : []);
+    boundPush(name);
+    roll.draw();
+  }
+  const opGroup = (label) => {
+    const g = seqEl('div', 'sq-ops-group');
+    g.appendChild(seqEl('span', 'sq-ops-lbl', label));
+    opsEl.appendChild(g);
+    return g;
+  };
+  const opBtn = (g, key, text, title, fn) => {
+    const b = seqBtn('s2-toggle sq-op sq-op-' + key, text, title);
+    b.dataset.op = key;
+    b.addEventListener('click', fn);
+    g.appendChild(b);
+    return b;
+  };
+  const opSel = (g, cls, title, opts, def) => {
+    const s = seqEl('select', 's2-select sq-sel ' + cls);
+    s.setAttribute('aria-label', title);
+    s.title = title;
+    opts.forEach(([t, v]) => {
+      const o = seqEl('option', '', t);
+      o.value = String(v);
+      if (v === def) o.selected = true;
+      s.appendChild(o);
+    });
+    g.appendChild(s);
+    return s;
+  };
+  const pct = [['100%', 1], ['75%', 0.75], ['50%', 0.5], ['25%', 0.25]];
+  {
+    const g = opGroup('PITCH');
+    opBtn(g, 'oct-down', 'OCT −', 'Transpose down an octave', () => noteOp('Transpose notes', 0, -12));
+    opBtn(g, 'semi-down', 'SEMI −', 'Transpose down a semitone', () => noteOp('Transpose notes', 0, -1));
+    opBtn(g, 'semi-up', 'SEMI +', 'Transpose up a semitone', () => noteOp('Transpose notes', 0, 1));
+    opBtn(g, 'oct-up', 'OCT +', 'Transpose up an octave', () => noteOp('Transpose notes', 0, 12));
+    opBtn(g, 'invert', 'INVERT', 'Mirror the pitches around the middle of the selection', () => noteOp('Invert notes', 11));
+    opBtn(g, 'fold', 'TO SCALE', 'Move every note to the nearest note of the key and scale', () => {
+      let mask = 0;
+      for (let i = 0; i < 12; i++) if (mt.scale === 12 || engine.inScale(mt.root, mt.scale, mt.root + i)) mask |= 1 << i;
+      noteOp('Fold to scale', 13, mt.root, mask);
+    });
+  }
+  {
+    const g = opGroup('TIME');
+    const qStr = opSel(g, 'sq-op-qstr', 'Quantise strength', pct, 1);
+    const qSwing = opSel(g, 'sq-op-qswing', 'Quantise swing', [['Swing 0%', 0], ['Swing 25%', 0.25], ['Swing 50%', 0.5], ['Swing 75%', 0.75], ['Swing 100%', 1]], 0);
+    opBtn(g, 'quantise', 'QUANTISE', 'Move note starts to the grid by the chosen strength and swing', () =>
+      noteOp('Quantise notes', 1, (gridSel.selectedIndex === 0 ? 2 : snapTicks()) * BIND_U, Number(qStr.value), Number(qSwing.value))
+    );
+    opBtn(g, 'legato', 'LEGATO', 'Stretch each note to the start of the next', () => noteOp('Legato', 2));
+    opBtn(g, 'reverse', 'REVERSE', 'Play the selection backwards', () => noteOp('Reverse notes', 10));
+    opBtn(g, 'double', '×2', 'Double the time of the selection', () => noteOp('Double time', 12, 2));
+    opBtn(g, 'halve', '÷2', 'Halve the time of the selection', () => noteOp('Halve time', 12, 0.5));
+  }
+  {
+    const g = opGroup('NOTES');
+    opBtn(g, 'split', 'SPLIT', 'Split notes at the playhead, or in half', () => {
+      const pt = bound ? bound.b.playTick() : -1;
+      noteOp('Split notes', 6, pt > 0 ? pt : 0);
+    });
+    const chopN = opSel(g, 'sq-op-chop-n', 'Chop parts', [['2', 2], ['3', 3], ['4', 4], ['8', 8], ['16', 16]], 4);
+    opBtn(g, 'chop', 'CHOP', 'Cut each note into equal parts', () => noteOp('Chop notes', 9, Number(chopN.value)));
+    opBtn(g, 'join', 'JOIN', 'Join the selected notes of each pitch into one', () => noteOp('Join notes', 7));
+    opBtn(g, 'mute', 'MUTE', 'Mute or unmute the notes', () => noteOp('Mute notes', 8, 2));
+    opBtn(g, 'dup', 'DUPLICATE', 'Repeat the selection right after itself', () => noteOp('Duplicate notes', 15));
+    const chance = opSel(g, 'sq-op-chance', 'Chance that a note plays', [['Chance 100%', 1], ['Chance 75%', 0.75], ['Chance 50%', 0.5], ['Chance 25%', 0.25], ['Chance 10%', 0.1]], 1);
+    chance.addEventListener('change', () => noteOp('Note chance', 14, Number(chance.value)));
+  }
+  {
+    const g = opGroup('VELOCITY');
+    opBtn(g, 'vel-up', 'RAMP ↑', 'Velocity rising across the selection', () => noteOp('Velocity ramp', 3, 0.25, 1));
+    opBtn(g, 'vel-down', 'RAMP ↓', 'Velocity falling across the selection', () => noteOp('Velocity ramp', 3, 1, 0.25));
+    opBtn(g, 'vel-random', 'RANDOM', 'Vary the velocities at random', () => noteOp('Randomise velocity', 4, 0.2, 0, newSeed()));
+    opBtn(g, 'vel-more', 'VEL +', 'Scale the velocities up', () => noteOp('Scale velocity', 5, 1.25));
+    opBtn(g, 'vel-less', 'VEL −', 'Scale the velocities down', () => noteOp('Scale velocity', 5, 0.8));
+  }
+  {
+    const g = opGroup('CLIPBOARD');
+    opBtn(g, 'copy', 'COPY', 'Copy the selected notes, or all of them', () => {
+      if (!bound) return;
+      const sel = roll.selection();
+      const src = sel.length ? sel : cur().notes;
+      if (!src.length) return;
+      const lo = Math.min(...src.map((n) => n.s));
+      _seqNoteClip = src.map((n) => ({ ...n, s: n.s - lo }));
+      say(`Copied ${src.length} notes`);
+    });
+    opBtn(g, 'paste', 'PASTE', 'Paste the copied notes at the playhead, or at the left edge of the view', () => {
+      if (!bound || !_seqNoteClip || !_seqNoteClip.length) return;
+      const st = bindStep();
+      const pt = bound.b.playTick();
+      const at = pt >= 0 ? Math.floor(pt / BIND_U / st) * st : Math.ceil(Math.max(0, roll.viewStart()) / st) * st;
+      const add = _seqNoteClip.slice(0, Math.max(0, noteCap() - cur().notes.length)).map((n) => ({ ...n, s: n.s + at }));
+      cur().notes = cur().notes.concat(add);
+      roll.selectNotes(add);
+      boundPush('Paste notes');
+      roll.draw();
+    });
+  }
 
   // ----- CREATE: MIDI tools computed by the engine -----
   const MT_STEP = [['1/32', 1], ['1/16', 2], ['1/8', 4], ['1/4', 8]];
@@ -1689,6 +2101,7 @@ export function mountSeqUi(parent, engine, kit) {
     hist.undo.push(mt.base);
     hist.redo = [];
     mt.base = null;
+    if (bound) boundPush('MIDI tool');
     syncMt();
     roll.draw();
   }
@@ -2070,7 +2483,10 @@ export function mountSeqUi(parent, engine, kit) {
       engine.setParam(SEQ_ID.CLIP_PLAY, 0, false);
     }
     if (!playing) sawClipActive = false;
-    if (root.dataset.mode === 'clip' && root.offsetParent !== null) roll.setPlayTick(pos >= 0 ? pos : -1);
+    if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
+      const bt = bound ? bound.b.playTick() : -1;
+      roll.setPlayTick(bound ? (bt >= 0 ? bt / BIND_U : -1) : pos >= 0 ? pos : -1);
+    }
   }
 
   const applyDensity = () => {

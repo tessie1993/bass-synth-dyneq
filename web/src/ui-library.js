@@ -11,6 +11,7 @@ const LIB_CSS = `
 .lib-tab.is-active,.lib-chip.is-active{background:rgba(120,190,255,.25);border-color:rgba(120,190,255,.7)}
 .lib-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
 .lib-chip{flex:0 0 auto}
+.lib-bank{font-weight:600;letter-spacing:.04em}
 .lib-list{display:flex;flex-direction:column;gap:4px;overflow-y:auto;max-height:52vh}
 .lib-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:48px;padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);color:inherit;font:inherit;text-align:left;cursor:pointer}
 .lib-item.is-loaded{border-color:rgba(120,255,170,.7);background:rgba(120,255,170,.1)}
@@ -43,7 +44,7 @@ export function mountLibrary(seqUi, engine) {
   }
   const cache = {};
   const list = (kind) => (cache[kind] && cache[kind].length ? cache[kind] : (cache[kind] = engine.factoryList(kind)));
-  const state = { kind: 'clip', cat: '', q: '', transpose: 0, loaded: { clip: -1, arp: -1 } };
+  const state = { kind: 'clip', bank: '', cat: '', q: '', transpose: 0, loaded: { clip: -1, arp: -1 } };
   let auditionTimer = 0;
   let held = [];
 
@@ -89,6 +90,7 @@ export function mountLibrary(seqUi, engine) {
 
   function open(kind) {
     state.kind = kind;
+    state.bank = '';
     state.cat = '';
     const wrap = libEl('div', 'lib-wrap');
     const tabs = libEl('div', 'lib-row');
@@ -110,18 +112,38 @@ export function mountLibrary(seqUi, engine) {
     trans.value = String(state.transpose);
     const stop = libBtn('lib-stop', 'STOP', 'Stop audition');
     tools.append(search, trans, stop);
+    const banks = libEl('div', 'lib-chips');
+    banks.setAttribute('aria-label', 'Banks');
     const chips = libEl('div', 'lib-chips');
+    chips.setAttribute('aria-label', 'Categories');
     const status = libEl('div', 'lib-status');
     status.setAttribute('role', 'status');
     const listEl = libEl('div', 'lib-list');
-    wrap.append(tabs, tools, chips, status, listEl);
+    wrap.append(tabs, tools, banks, chips, status, listEl);
 
     const render = () => {
       tabClip.classList.toggle('is-active', state.kind === 'clip');
       tabArp.classList.toggle('is-active', state.kind === 'arp');
       trans.style.display = state.kind === 'clip' ? '' : 'none';
       const items = list(state.kind);
-      const cats = [...new Set(items.map((x) => x.category))];
+      const bankNames = [...new Set(items.map((x) => x.bank).filter(Boolean))];
+      banks.innerHTML = '';
+      banks.style.display = bankNames.length > 1 ? '' : 'none';
+      if (bankNames.length > 1) {
+        ['', ...bankNames].forEach((n) => {
+          const b = libBtn('lib-chip lib-bank' + (n === state.bank ? ' is-active' : ''), n || 'All banks');
+          b.addEventListener('click', () => {
+            state.bank = n;
+            state.cat = '';
+            render();
+          });
+          banks.appendChild(b);
+        });
+      } else {
+        state.bank = '';
+      }
+      const inBank = (x) => !state.bank || x.bank === state.bank;
+      const cats = [...new Set(items.filter(inBank).map((x) => x.category))];
       chips.innerHTML = '';
       ['', ...cats].forEach((c) => {
         const b = libBtn('lib-chip' + (c === state.cat ? ' is-active' : ''), c || 'All');
@@ -133,33 +155,39 @@ export function mountLibrary(seqUi, engine) {
       });
       const q = state.q.trim().toLowerCase();
       listEl.innerHTML = '';
-      const shown = items.filter((x) => (!state.cat || x.category === state.cat)
-        && (!q || (x.name + ' ' + x.category + ' ' + (x.key || '') + ' ' + (x.info || '')).toLowerCase().includes(q)));
+      const words = q.split(/\s+/).filter(Boolean);
+      const hay = (x) => [x.name, x.category, x.bank, x.tags, x.key, x.info, x.bpm ? x.bpm + ' bpm' : ''].filter(Boolean).join(' ').toLowerCase();
+      const shown = words.length
+        ? items.filter((x) => { const h = hay(x); return words.every((w) => h.includes(w)); })
+        : items.filter((x) => inBank(x) && (!state.cat || x.category === state.cat));
       shown.forEach((x) => {
         const b = libBtn('lib-item' + (state.loaded[state.kind] === x.index ? ' is-loaded' : ''));
         b.dataset.index = String(x.index);
         b.append(libEl('span', 'lib-name', x.name));
         const meta = state.kind === 'clip'
-          ? `${x.category} · ${x.key} · ${x.len16 / 16} bar${x.len16 > 16 ? 's' : ''} · ${x.bpm} bpm`
+          ? `${x.bank ? x.bank + ' › ' : ''}${x.category} · ${x.key} · ${x.len16 / 16} bar${x.len16 > 16 ? 's' : ''} · ${x.bpm} bpm${x.tags ? ' · ' + x.tags : ''}`
           : `${x.category} · ${x.info}`;
         b.append(libEl('span', 'lib-meta', meta));
         b.addEventListener('click', () => {
           if (audition(x)) {
-            status.textContent = `Loaded ${x.name}` + (state.kind === 'clip' ? ' into the current clip slot' : ' into the arp');
             render();
+            status.textContent = `Loaded ${x.name}` + (state.kind === 'clip' ? ' into the current clip slot' : ' into the arp');
           }
         });
         listEl.appendChild(b);
       });
       if (!shown.length) status.textContent = items.length ? 'Nothing matches.' : 'The library is not available.';
+      else if (words.length) status.textContent = `${shown.length} match${shown.length > 1 ? 'es' : ''} across all banks`;
     };
     tabClip.addEventListener('click', () => {
       state.kind = 'clip';
+      state.bank = '';
       state.cat = '';
       render();
     });
     tabArp.addEventListener('click', () => {
       state.kind = 'arp';
+      state.bank = '';
       state.cat = '';
       render();
     });

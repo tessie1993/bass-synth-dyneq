@@ -4,7 +4,42 @@
 use crate::clip::{ClipNote, CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
 use crate::BassSynthEngine;
 
-pub const CLIP_CATEGORIES: [&str; 8] = ["Rolling", "Techno", "Acid", "House", "Future", "Chords", "Arps", "Leads"];
+#[path = "factory_clips_ext/mod.rs"]
+mod ext;
+
+pub const CLIP_CATEGORIES: [&str; 49] = [
+    "Rolling", "Techno", "Acid", "House", "Future", "Chords", "Arps", "Leads",
+    "Deep House", "Tech House", "Trance", "Psytrance", "Drum & Bass", "Dubstep", "UK Garage", "Trap & 808",
+    "Synthwave", "Disco & Funk", "Reggae & Dub", "Boom Bap", "Lo-Fi", "Pop", "Sub & Minimal", "Walking & Melodic",
+    "Progressions", "Mood Progressions", "Chord Stabs", "Pads", "Voicings",
+    "Melodies", "Hooks", "Call & Response", "Ostinatos", "Counter Melodies", "Top Lines",
+    "Sequences", "Genre Leads",
+    "Risers", "Note Repeats", "Fills", "Turnarounds", "Breakdown Chords", "Drops",
+    "Drum Grooves", "Break Grooves", "Hip Hop Drums", "Drum Rolls",
+    "Ambient", "Textures",
+];
+
+pub const CLIP_BANKS: [&str; 8] = ["Basslines", "Chords", "Melody", "Arps & Sequences", "Leads", "Build-Ups & Transitions", "Drums", "Ambient & Texture"];
+
+/// Bank index of each category.
+pub const CATEGORY_BANK: [u8; 49] = [
+    0, 0, 0, 0, 0, 1, 3, 4,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0,
+    1, 1, 1, 1, 1,
+    2, 2, 2, 2, 2, 2,
+    3, 4,
+    5, 5, 5, 5, 5, 5,
+    6, 6, 6, 6,
+    7, 7,
+];
+
+/// Categories whose lines may carry marked passing notes outside the scale.
+pub const CHROMATIC_CATEGORIES: [&str; 4] = ["Acid", "Walking & Melodic", "Disco & Funk", "Boom Bap"];
+/// Mono categories whose marked notes glide into the next note.
+pub const SLIDE_CATEGORIES: [&str; 3] = ["Acid", "Trap & 808", "Dubstep"];
+/// Drum pads sit on these notes and are not transposed.
+pub const DRUM_NOTES: (u8, u8) = (36, 51);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scale {
@@ -20,6 +55,12 @@ pub const MAJOR: Scale = Scale { name: "Major", steps: &[0, 2, 4, 5, 7, 9, 11] }
 pub const MIXOLYDIAN: Scale = Scale { name: "Mixolydian", steps: &[0, 2, 4, 5, 7, 9, 10] };
 pub const MINOR_PENT: Scale = Scale { name: "Minor Pentatonic", steps: &[0, 3, 5, 7, 10] };
 pub const MAJOR_PENT: Scale = Scale { name: "Major Pentatonic", steps: &[0, 2, 4, 7, 9] };
+pub const LYDIAN: Scale = Scale { name: "Lydian", steps: &[0, 2, 4, 6, 7, 9, 11] };
+pub const BLUES: Scale = Scale { name: "Blues", steps: &[0, 3, 5, 6, 7, 10] };
+/// Every pad of the drum kit; the one scale that is chromatic by design.
+pub const KIT: Scale = Scale { name: "Kit", steps: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] };
+
+const SCALES: [Scale; 11] = [MINOR, PHRYGIAN, DORIAN, HARMONIC, MAJOR, MIXOLYDIAN, MINOR_PENT, MAJOR_PENT, LYDIAN, BLUES, KIT];
 
 const KEY_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
@@ -40,6 +81,11 @@ pub struct FNote {
 pub struct FactoryClip {
     pub name: &'static str,
     pub category: &'static str,
+    pub bank: &'static str,
+    /// Genre and mood words for search.
+    pub tags: &'static str,
+    /// Plays drum pads: loads without transposition.
+    pub drum: bool,
     pub root: u8,
     pub scale: Scale,
     /// Length in 16ths.
@@ -56,6 +102,7 @@ impl FactoryClip {
     }
 
     pub fn clip_notes(&self, transpose: i32) -> Vec<ClipNote> {
+        let transpose = if self.drum { 0 } else { transpose };
         self.notes
             .iter()
             .map(|n| ClipNote::new(n.start, n.len, (self.root as i32 + n.off as i32 + transpose).clamp(0, 127) as u8, n.vel))
@@ -75,6 +122,7 @@ const FEEL_STRAIGHT: Feel = [0.85, 0.62, 0.74, 0.62];
 const FEEL_ROLL: Feel = [0.8, 0.95, 0.68, 0.78];
 const FEEL_OFF: Feel = [0.7, 0.6, 0.92, 0.66];
 const FEEL_LEAD: Feel = [0.88, 0.66, 0.78, 0.7];
+const FEELS: [Feel; 4] = [FEEL_STRAIGHT, FEEL_ROLL, FEEL_OFF, FEEL_LEAD];
 
 /// Step text, one token per 16th: `.` rest, `-` holds the previous note, otherwise a scale degree
 /// (1 = root) with optional `b`/`#` (chromatic), then `'` / `,` octave, `>` accent, `?` ghost,
@@ -155,13 +203,23 @@ enum Voicing {
     Triad,
     Seventh,
     Ninth,
+    Shell,
+    Add9,
+    Power,
+    Sus4,
 }
+
+const VOICINGS: [Voicing; 7] = [Voicing::Triad, Voicing::Seventh, Voicing::Ninth, Voicing::Shell, Voicing::Add9, Voicing::Power, Voicing::Sus4];
 
 fn chord_tones(s: Scale, deg: i32, v: Voicing, lo: i32) -> Vec<i32> {
     let ds: &[i32] = match v {
         Voicing::Triad => &[0, 2, 4],
         Voicing::Seventh => &[0, 2, 4, 6],
         Voicing::Ninth => &[0, 2, 6, 8],
+        Voicing::Shell => &[0, 2, 6],
+        Voicing::Add9 => &[0, 2, 4, 8],
+        Voicing::Power => &[0, 4],
+        Voicing::Sus4 => &[0, 3, 4],
     };
     let mut t: Vec<i32> = ds.iter().map(|&k| degree(s, deg + k)).map(|x| lo + (x - lo).rem_euclid(12)).collect();
     t.sort_unstable();
@@ -226,8 +284,65 @@ fn arpeggio(s: Scale, prog: &[(i32, u8)], v: Voicing, lo: i32, pat: &[i8], eight
     (notes, at)
 }
 
+/// Drum lanes (pad note, one character per 16th): `X` accent, `x` hit, `o` ghost, `r` / `R` two
+/// 1/32 hits, anything else rests. Spaces are ignored.
+fn drums(lanes: &[(u8, &str)]) -> (Vec<FNote>, u8) {
+    let mut notes = Vec::new();
+    let mut steps = 0u8;
+    for &(pad, text) in lanes {
+        let mut pos = 0u8;
+        for c in text.bytes().filter(|c| *c != b' ') {
+            let hits: &[f32] = match c {
+                b'X' => &[1.0],
+                b'x' => &[0.8],
+                b'o' => &[0.45],
+                b'r' => &[0.75, 0.6],
+                b'R' => &[0.95, 0.85],
+                _ => &[],
+            };
+            for (k, &vel) in hits.iter().enumerate() {
+                let len = if hits.len() > 1 { 1 } else { 2 };
+                notes.push(FNote { start: pos * 2 + k as u8, len, off: pad as i8 - DRUM_NOTES.0 as i8, vel, chromatic: false, slide: false });
+            }
+            pos += 1;
+        }
+        steps = steps.max(pos);
+    }
+    (notes, steps)
+}
+
+/// Velocity climbs from soft to full across the clip.
+fn ramp(mut body: (Vec<FNote>, u8)) -> (Vec<FNote>, u8) {
+    let total = body.1.max(1) as f32 * 2.0;
+    for n in &mut body.0 {
+        n.vel = 0.3 + 0.7 * n.start as f32 / total;
+    }
+    body
+}
+
+fn ext_def(i: usize) -> Option<Def> {
+    let x = ext::get(i)?;
+    let s = SCALES[x.scale as usize];
+    let wide = |p: &[(i8, u8)]| -> Vec<(i32, u8)> { p.iter().map(|&(a, b)| (a as i32, b)).collect() };
+    let (body, poly, drum) = match x.body {
+        ext::B::L(text, f) => {
+            let b = seq(s, text, FEELS[(f & 3) as usize], f & 16 != 0);
+            (if f & 32 != 0 { ramp(b) } else { b }, false, false)
+        }
+        ext::B::C(prog, v, lo, hits, bass) => (chords(s, &wide(prog), VOICINGS[v as usize], lo as i32, hits, bass), true, false),
+        ext::B::A(prog, v, lo, pat, eighths) => (arpeggio(s, &wide(prog), VOICINGS[v as usize], lo as i32, pat, eighths), false, false),
+        ext::B::D(lanes, up) => {
+            let b = drums(lanes);
+            (if up { ramp(b) } else { b }, true, true)
+        }
+    };
+    Some(Def { name: x.name, cat: x.cat as usize, key: x.key, scale: s, bpm: x.bpm, poly, tags: x.tags, drum, body })
+}
+
 struct Def {
     name: &'static str,
+    tags: &'static str,
+    drum: bool,
     cat: usize,
     key: u8,
     scale: Scale,
@@ -237,7 +352,7 @@ struct Def {
 }
 
 fn d(name: &'static str, cat: usize, key: u8, scale: Scale, bpm: (u16, u16), body: (Vec<FNote>, u8)) -> Def {
-    Def { name, cat, key, scale, bpm, poly: false, body }
+    Def { name, cat, key, scale, bpm, poly: false, tags: "", drum: false, body }
 }
 
 fn poly(mut x: Def) -> Def {
@@ -245,7 +360,9 @@ fn poly(mut x: Def) -> Def {
     x
 }
 
-pub const CLIP_COUNT: usize = 100;
+/// Clips authored in this file; the banks in `ext` follow.
+const CORE_COUNT: usize = 100;
+pub const CLIP_COUNT: usize = CORE_COUNT + ext::COUNT;
 
 // MIDI roots
 const E1: u8 = 28;
@@ -397,7 +514,7 @@ fn def(i: usize) -> Option<Def> {
         97 => d("Question Mark", 7, E4, dr, (120, 126), seq(dr, "1 . 3 . 5 . 6 - . . . . . . . . 6 . 5 . 3 . 4 - . . . . . . . . 1 . 3 . 5 . 7 - . 8 . 7 . 6 . 5 . 4 . 3 . 2 . 3 - . 1 - - - . . .", FEEL_LEAD, false)),
         98 => d("Syncopated Hook", 7, C4, mp, (120, 128), seq(mp, ". 1 . 2 . 3 . 1 . . 4 . 3 . 2 . . 1 . 2 . 3 . 4 . . 5 . 4 . 4 .", FEEL_LEAD, false)),
         99 => d("Echo Hook", 7, D4, mi, (122, 130), seq(mi, "5 . 5 . 3 . 4 5 . . . . . . . . 5 . 5 . 3 . 4 3 . . . . . . . . 5 . 5 . 6 . 5 4 . . 3 . 2 . 3 . 1 . . . . . . . . . . . . . . .", FEEL_LEAD, false)),
-        _ => return None,
+        _ => return ext_def(i - CORE_COUNT),
     })
 }
 
@@ -409,13 +526,17 @@ pub fn factory_clip(i: usize) -> Option<FactoryClip> {
     for n in &mut notes {
         n.len = n.len.clamp(1, 64).min(len16 * 2 - n.start.min(len16 * 2 - 1));
     }
-    Some(FactoryClip { name: x.name, category: CLIP_CATEGORIES[x.cat], root: x.key, scale: x.scale, len16, bpm: x.bpm, poly: x.poly, notes })
+    let bank = CLIP_BANKS[CATEGORY_BANK[x.cat] as usize];
+    Some(FactoryClip { name: x.name, category: CLIP_CATEGORIES[x.cat], bank, tags: x.tags, drum: x.drum, root: x.key, scale: x.scale, len16, bpm: x.bpm, poly: x.poly, notes })
 }
 
-/// "name\ncategory\nkey scale\nlength in 16ths\nbpm low-high\nnote count".
+/// "name\ncategory\nkey scale\nlength in 16ths\nbpm low-high\nnote count\nbank\ntags".
 pub fn clip_info(i: usize) -> Option<String> {
     let c = factory_clip(i)?;
-    Some(format!("{}\n{}\n{}\n{}\n{}-{}\n{}", c.name, c.category, c.key_name(), c.len16, c.bpm.0, c.bpm.1, c.notes.len()))
+    Some(format!(
+        "{}\n{}\n{}\n{}\n{}-{}\n{}\n{}\n{}",
+        c.name, c.category, c.key_name(), c.len16, c.bpm.0, c.bpm.1, c.notes.len(), c.bank, c.tags
+    ))
 }
 
 impl BassSynthEngine {
@@ -436,6 +557,14 @@ mod tests {
     use super::*;
     use crate::clip::{Clip, ClipOut};
     use crate::math::Rng;
+
+    /// Mono categories whose phrases end on the tonic or the fifth.
+    const RESOLVING: [&str; 26] = [
+        "Rolling", "Techno", "Acid", "House", "Future", "Leads",
+        "Deep House", "Tech House", "Trance", "Psytrance", "Drum & Bass", "Dubstep", "UK Garage", "Trap & 808",
+        "Synthwave", "Disco & Funk", "Reggae & Dub", "Boom Bap", "Lo-Fi", "Pop", "Sub & Minimal", "Walking & Melodic",
+        "Melodies", "Hooks", "Genre Leads", "Drops",
+    ];
 
     fn all() -> Vec<FactoryClip> {
         (0..CLIP_COUNT).map(|i| factory_clip(i).unwrap()).collect()
@@ -462,13 +591,121 @@ mod tests {
         assert!(factory_clip(CLIP_COUNT).is_none());
         let clips = all();
         let want = [14, 14, 12, 16, 10, 12, 12, 10];
-        for (c, w) in CLIP_CATEGORIES.iter().zip(want) {
-            assert_eq!(clips.iter().filter(|x| x.category == *c).count(), w, "{c}");
+        for (k, c) in CLIP_CATEGORIES.iter().enumerate() {
+            let n = clips.iter().filter(|x| x.category == *c).count();
+            match want.get(k) {
+                Some(&w) => assert_eq!(n, w, "{c}"),
+                None => assert_eq!(n, 20, "{c}"),
+            }
         }
+        assert_eq!(CLIP_COUNT, 100 + 41 * 20);
         let mut names = std::collections::HashSet::new();
-        for c in &clips {
+        for (i, c) in clips.iter().enumerate() {
             assert!(names.insert(c.name), "duplicate name {}", c.name);
-            assert!(c.bpm.0 < c.bpm.1 && c.bpm.0 >= 90 && c.bpm.1 <= 150);
+            assert!(c.bpm.0 < c.bpm.1 && c.bpm.0 >= 60 && c.bpm.1 <= 180, "{}", c.name);
+            if i < CORE_COUNT {
+                assert!(c.bpm.0 >= 90 && c.bpm.1 <= 150 && c.tags.is_empty(), "{}", c.name);
+            } else {
+                assert!(c.tags.split(' ').filter(|t| !t.is_empty()).count() >= 2, "{}: tags", c.name);
+                assert_eq!(c.tags, c.tags.to_lowercase(), "{}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn core_clips_keep_their_indices() {
+        let c = all();
+        assert_eq!((c[0].name, c[0].category), ("Root Gallop", "Rolling"));
+        assert_eq!((c[66].name, c[66].category), ("Minor Four", "Chords"));
+        assert_eq!((c[99].name, c[99].category), ("Echo Hook", "Leads"));
+        assert_eq!(c[0].notes.len(), 48);
+        assert_eq!(clip_info(0).unwrap().split('\n').take(6).collect::<Vec<_>>(), ["Root Gallop", "Rolling", "F Phrygian", "64", "138-148", "48"]);
+    }
+
+    #[test]
+    fn every_category_sits_in_a_bank() {
+        assert_eq!(CLIP_CATEGORIES.len(), CATEGORY_BANK.len());
+        let clips = all();
+        for (b, bank) in CLIP_BANKS.iter().enumerate() {
+            let cats: Vec<&str> = CLIP_CATEGORIES.iter().zip(CATEGORY_BANK).filter(|(_, k)| *k as usize == b).map(|(c, _)| *c).collect();
+            assert!(!cats.is_empty(), "{bank}");
+            for c in clips.iter().filter(|c| c.bank == *bank) {
+                assert!(cats.contains(&c.category), "{}: {} in {bank}", c.name, c.category);
+            }
+            assert!(clips.iter().filter(|c| c.bank == *bank).count() >= 20, "{bank}");
+        }
+        for c in ["Rolling", "Techno", "Acid", "House", "Future"] {
+            assert!(clips.iter().filter(|x| x.category == c).all(|x| x.bank == "Basslines"));
+        }
+        for i in 0..CLIP_COUNT {
+            let info = clip_info(i).unwrap();
+            let f: Vec<&str> = info.split('\n').collect();
+            assert_eq!(f.len(), 8);
+            assert_eq!((f[1], f[6], f[7]), (clips[i].category, clips[i].bank, clips[i].tags));
+        }
+    }
+
+    #[test]
+    fn drum_clips_stay_on_the_kit() {
+        let clips = all();
+        let mut seen = 0;
+        for c in &clips {
+            assert_eq!(c.drum, c.bank == "Drums", "{}", c.name);
+            if !c.drum {
+                assert!(c.scale != KIT, "{}: kit scale outside the drum bank", c.name);
+                continue;
+            }
+            seen += 1;
+            assert!(c.scale == KIT && c.poly && c.root == DRUM_NOTES.0, "{}", c.name);
+            for n in c.clip_notes(7) {
+                assert!((DRUM_NOTES.0..=DRUM_NOTES.1).contains(&n.pitch), "{}: pad {}", c.name, n.pitch);
+            }
+            let pads: std::collections::HashSet<i8> = c.notes.iter().map(|n| n.off).collect();
+            assert!(pads.len() >= 2 || c.category == "Drum Rolls", "{}: one pad only", c.name);
+        }
+        assert!(seen >= 80);
+    }
+
+    #[test]
+    fn build_ups_grow_from_first_half_to_second() {
+        for c in all() {
+            if !["Risers", "Note Repeats", "Drum Rolls"].contains(&c.category) {
+                continue;
+            }
+            let mid = c.len16 as u16;
+            let (a, b): (Vec<&FNote>, Vec<&FNote>) = c.notes.iter().partition(|n| (n.start as u16) < mid);
+            assert!(!a.is_empty() && !b.is_empty(), "{}", c.name);
+            let mean = |v: &[&FNote]| v.iter().map(|n| n.off as f32).sum::<f32>() / v.len() as f32;
+            let denser = b.len() > a.len();
+            let higher = !c.drum && mean(&b) > mean(&a) + 0.5;
+            assert!(denser || higher, "{}: neither denser nor higher", c.name);
+            let vel = |v: &[&FNote]| v.iter().map(|n| n.vel).sum::<f32>() / v.len() as f32;
+            assert!(vel(&b) >= vel(&a) - 0.1, "{}: fades", c.name);
+        }
+    }
+
+    #[test]
+    fn new_clips_use_the_full_grid_and_shapes() {
+        let clips = all();
+        for c in &clips[CORE_COUNT..] {
+            assert!(c.notes.iter().any(|n| n.start < 32), "{}: empty first bar", c.name);
+            assert!(c.notes.iter().any(|n| n.start as u16 + n.len as u16 > (c.len16 as u16 - 16) * 2), "{}: silent last bar", c.name);
+        }
+        for cat in ["Progressions", "Mood Progressions", "Chord Stabs", "Pads", "Voicings", "Breakdown Chords"] {
+            for c in clips.iter().filter(|c| c.category == cat) {
+                assert!(c.poly, "{}", c.name);
+                let first = c.notes.iter().filter(|n| n.start == c.notes[0].start).count();
+                assert!(first >= 2, "{}: no chord at the start", c.name);
+            }
+        }
+        for c in clips.iter().filter(|c| c.category == "Pads") {
+            assert!(c.notes.iter().all(|n| n.len >= 16), "{}: short pad note", c.name);
+        }
+        for c in clips.iter().filter(|c| c.category == "Chord Stabs") {
+            assert!(c.notes.iter().all(|n| n.len <= 6), "{}: long stab", c.name);
+        }
+        for c in clips.iter().filter(|c| c.category == "Sub & Minimal") {
+            assert!(c.notes.len() <= 24, "{}: busy", c.name);
         }
     }
 
@@ -491,7 +728,7 @@ mod tests {
         for c in all() {
             for n in &c.notes {
                 if n.chromatic {
-                    assert_eq!(c.category, "Acid", "{}: chromatic notes only in acid lines", c.name);
+                    assert!(CHROMATIC_CATEGORIES.contains(&c.category), "{}: passing notes outside their categories", c.name);
                     assert!(!in_scale(c.scale, n.off), "{}: marked chromatic but in scale", c.name);
                 } else {
                     assert!(in_scale(c.scale, n.off), "{}: offset {} not in {}", c.name, n.off, c.scale.name);
@@ -521,11 +758,11 @@ mod tests {
                     }
                     assert!(a.off != b.off, "{}: same pitch overlaps at {}", c.name, a.start);
                     if !c.poly {
-                        assert!(a.slide && c.category == "Acid" && b.start == a.start + a.len - 1, "{}: stray overlap at tick {}", c.name, a.start);
+                        assert!(a.slide && SLIDE_CATEGORIES.contains(&c.category) && b.start == a.start + a.len - 1, "{}: stray overlap at tick {}", c.name, a.start);
                     }
                 }
             }
-            if c.poly {
+            if c.poly && c.category == "Chords" {
                 let first = c.notes.iter().map(|n| n.start).min().unwrap();
                 assert!(c.notes.iter().filter(|n| n.start == first).any(|n| n.off.rem_euclid(12) == 0), "{}: starts off the tonic", c.name);
             }
@@ -539,7 +776,7 @@ mod tests {
             lv.sort_unstable();
             lv.dedup();
             assert!(lv.len() >= 2, "{}: flat velocity", c.name);
-            if c.poly || c.category == "Arps" {
+            if c.poly || !RESOLVING.contains(&c.category) {
                 continue;
             }
             let last = c.notes.iter().max_by_key(|n| (n.start, -(n.off as i32))).unwrap();
@@ -573,7 +810,10 @@ mod tests {
             assert_eq!(e.get_param(1930), c.len16 as f32);
             let loaded: Vec<ClipNote> = e.clip.notes.iter().copied().filter(|n| n.len > 0).collect();
             assert_eq!(loaded, c.clip_notes(5), "{}", c.name);
-            assert_eq!(loaded[0].pitch as i32, c.root as i32 + c.notes[0].off as i32 + 5);
+            assert_eq!(loaded[0].pitch as i32, c.root as i32 + c.notes[0].off as i32 + if c.drum { 0 } else { 5 });
+            if i >= CORE_COUNT && i % 9 != 0 {
+                continue;
+            }
             let mut clip = Clip::default();
             clip.notes = e.clip.notes;
             let p = crate::clip::ClipParams { length: c.len16, launch_quant: 0, swing: 0.0, ..e.clip_params };

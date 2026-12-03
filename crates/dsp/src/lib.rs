@@ -1108,6 +1108,13 @@ impl BassSynthEngine {
                         self.seq_note_off(e.note, 0.5);
                     }
                 }
+                let ctl = self.session.ctl0();
+                if let Some(v) = ctl[0] {
+                    self.pitch_bend_st = v;
+                }
+                if let Some(v) = ctl[1] {
+                    self.mod_wheel = v;
+                }
                 Some(o)
             } else {
                 None

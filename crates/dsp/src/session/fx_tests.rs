@@ -1,4 +1,4 @@
-use super::sampler::{Pad, PAD_BASE_NOTE};
+use super::sampler::PAD_BASE_NOTE;
 use super::*;
 use crate::BassSynthEngine;
 
@@ -13,13 +13,13 @@ fn burst(s: &mut Session) -> i32 {
 
 fn sampler_track(s: &mut Session, smp: i32) -> usize {
     let t = s.add_track(TrackKind::Sampler) as usize;
-    s.tracks[t].sampler.pads[0] = Pad { sample: smp, ..Default::default() };
+    s.tracks[t].kit_mut().unwrap().assign(36, 0, smp);
     t
 }
 
 fn hit(s: &mut Session, t: usize) {
     let Session { tracks, pool, .. } = s;
-    tracks[t].sampler.note_on(PAD_BASE_NOTE, 1.0, pool, SR);
+    tracks[t].kit_mut().unwrap().note_on(PAD_BASE_NOTE, 1.0, pool);
 }
 
 fn render(s: &mut Session, n: usize) -> Vec<(f32, f32)> {
@@ -240,7 +240,7 @@ fn up_to_three_extra_synth_tracks() {
     for _ in 0..MAX_EXTRA_SYNTHS {
         assert!(s.add_track(TrackKind::Synth) > 0);
     }
-    assert_eq!(s.add_track(TrackKind::Synth), -1);
+    assert_eq!(s.add_track(TrackKind::Synth), -2);
     assert!(s.add_track(TrackKind::Sampler) > 0);
     assert!(s.synth_mut(0).is_none());
     assert!(s.synth_mut(1).unwrap().voice_only);

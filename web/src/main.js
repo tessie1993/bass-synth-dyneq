@@ -293,6 +293,43 @@ function bootstrapBassSynthApp() {
   hdrName.setAttribute('aria-haspopup', 'dialog');
   const hdrNext = mkHdrBtn('hdr-btn hdr-pset-step', '\u25B6', 'Next Preset');
   presetSwitch.append(hdrPrev, hdrName, hdrNext);
+  const hdrUndo = mkHdrBtn('hdr-btn hdr-hist hdr-undo', '\u21B6', 'Undo the last synth edit');
+  const hdrRedo = mkHdrBtn('hdr-btn hdr-hist hdr-redo', '\u21B7', 'Redo the synth edit');
+  const syncHist = () => {
+    const u = engine.undoDepth ? engine.undoDepth() : 0;
+    const r = engine.redoDepth ? engine.redoDepth() : 0;
+    hdrUndo.disabled = u === 0;
+    hdrRedo.disabled = r === 0;
+    hdrUndo.title = u ? 'Undo: ' + u + (u === 1 ? ' synth step' : ' synth steps') : 'Nothing to undo';
+    hdrRedo.title = r ? 'Redo: ' + r + (r === 1 ? ' synth step' : ' synth steps') : 'Nothing to redo';
+  };
+  const holdTip = (b) => {
+    let t = 0;
+    const tip = document.createElement('span');
+    tip.className = 'hdr-hist-tip';
+    tip.hidden = true;
+    b.appendChild(tip);
+    const end = () => {
+      clearTimeout(t);
+      setTimeout(() => (tip.hidden = true), 900);
+    };
+    b.addEventListener('pointerdown', () => {
+      clearTimeout(t);
+      t = setTimeout(() => {
+        tip.textContent = b.title;
+        tip.hidden = false;
+      }, 450);
+    });
+    b.addEventListener('pointerup', end);
+    b.addEventListener('pointercancel', end);
+    b.addEventListener('pointerleave', end);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+  };
+  hdrUndo.addEventListener('click', () => engine.undo());
+  hdrRedo.addEventListener('click', () => engine.redo());
+  holdTip(hdrUndo);
+  holdTip(hdrRedo);
+  presetSwitch.append(hdrUndo, hdrRedo);
   quickBar.append(hdrPlay, hdrBpm, presetSwitch);
   headerEl.insertBefore(quickBar, modeTabs);
   actionsBar.insertBefore(deskBpm, audioBtn);
@@ -329,6 +366,10 @@ function bootstrapBassSynthApp() {
 
   // Instantiate Engine and wire UI
   const engine = new BassSynthAudioEngine();
+  engine.on('history', syncHist);
+  engine.on('refresh', syncHist);
+  engine.on('preset', syncHist);
+  syncHist();
   let synthUi = null;
   let eqUi = null;
   let keyboardUi = null;

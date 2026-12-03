@@ -132,7 +132,7 @@ fn beats_mode_keeps_slice_pitch() {
             let c = s.audio_clip_mut(clip as usize).unwrap();
             c.mode = WarpMode::Beats;
             c.slice_grid = 0.5;
-            c.gap_loop = gap_loop;
+            c.loop_mode = gap_loop as u8;
             c.rebuild_slices();
         }
         s.add_placement(tr as usize, ClipRef::Audio(clip as u32), 0.0, 4.0 * PPQN, 0.0, false);
@@ -153,11 +153,12 @@ fn beats_mode_keeps_slice_pitch() {
 }
 
 #[test]
-fn unimplemented_modes_fall_back_to_beats() {
+fn every_mode_has_its_own_engine() {
     let mut c = AudioClip::new(0);
-    for m in [WarpMode::Tones, WarpMode::Texture, WarpMode::Complex] {
+    for m in [WarpMode::RePitch, WarpMode::Beats, WarpMode::Tones, WarpMode::Texture, WarpMode::Complex, WarpMode::ComplexPro] {
         c.mode = m;
-        assert_eq!(c.engine_mode(), WarpMode::Beats);
+        assert_eq!(c.engine_mode(), m);
+        assert_eq!(WarpMode::from_u32(m as u32), m);
     }
 }
 
@@ -273,9 +274,19 @@ fn build_rich(s: &mut Session) {
     let drum: Vec<f32> = (0..4800).map(|i| (1.0 - i as f32 / 4800.0) * (i as f32 * 0.05).sin()).collect();
     let smp = load(s, &drum, 44_100.0);
     let st = s.add_track(TrackKind::Sampler) as usize;
-    s.tracks[st].sampler.pads[0].sample = smp;
-    s.tracks[st].sampler.pads[1] = sampler::Pad { sample: smp, pitch: 7.0, reverse: true, choke: 1, ..Default::default() };
-    s.tracks[st].sampler.pads[2] = sampler::Pad { sample: smp, pitch: -5.0, choke: 1, pan: 0.5, ..Default::default() };
+    {
+        use super::inst_drumkit::{lf, pf};
+        let k = s.tracks[st].kit_mut().unwrap();
+        k.assign(36, 0, smp);
+        k.assign(37, 0, smp);
+        k.layer_set(37, 0, lf::TRANSPOSE, 7.0);
+        k.layer_set(37, 0, lf::REVERSE, 1.0);
+        k.pad_set(37, pf::CHOKE, 1.0);
+        k.assign(38, 0, smp);
+        k.layer_set(38, 0, lf::TRANSPOSE, -5.0);
+        k.layer_set(38, 0, lf::PAN, 0.5);
+        k.pad_set(38, pf::CHOKE, 1.0);
+    }
     let c = s.new_midi_clip(PPQN * 2.0, true);
     let b = PAD_BASE_NOTE as f32;
     s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 100.0, b, 1.0, 0.0, 480.0, 100.0, b + 1.0, 0.7, 0.0, 700.0, 100.0, b + 2.0, 0.9, 0.0, 1500.0, 30.0, b, 0.4, 0.0]);
