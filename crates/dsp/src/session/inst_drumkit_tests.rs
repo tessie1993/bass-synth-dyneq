@@ -289,7 +289,7 @@ fn filter_types_attenuate() {
 
 #[test]
 fn velocity_modulates_the_filter() {
-    let data: Vec<f32> = (0..48_000).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+    let data: Vec<f32> = (0..48_000).map(|i| 0.5 * (i as f32 * core::f32::consts::TAU / 8.0).sin()).collect();
     let (pool, id) = pool_with(&data);
     let level = |amt: f32| {
         let mut k = DrumKit::new(SR);
