@@ -127,6 +127,8 @@ export const PARAM_ID = Object.freeze({
   FILTER1_FAT: 185,
   FILTER1_MIX: 186,
   FILTER1_KEYTRACK: 187,
+  FILTER1_PAN: 188,
+  FILTER1_CLEAN: 189,
 
   // FILTER 2 (190..197)
   FILTER2_ENABLED: 190,
@@ -137,6 +139,8 @@ export const PARAM_ID = Object.freeze({
   FILTER2_FAT: 195,
   FILTER2_MIX: 196,
   FILTER2_KEYTRACK: 197,
+  FILTER2_PAN: 198,
+  FILTER2_CLEAN: 199,
 
   // ENV 1..3 (200..224)
   ENV1_ATK: 200,
@@ -504,32 +508,88 @@ export const NOISE_TYPE_NAMES = Object.freeze([
 export const FILTER_TYPE_NAMES = Object.freeze([
   'MG Low 12',
   'MG Low 24',
-  'SVF LP 12',
-  'SVF LP 24',
-  'SVF HP 12',
-  'SVF BP 12',
-  'SVF Notch',
-  'SVF Peak',
-  'Comb +',
-  'Comb -',
+  'Low 12',
+  'Low 24',
+  'High 12',
+  'Band 12',
+  'Notch 12',
+  'Peak 12',
+  'Cmb +',
+  'Cmb -',
   'Phaser',
-  'Formant',
-  'SVF HP 24',
-  'SVF BP 24',
+  'Formant-I',
+  'High 24',
+  'Band 24',
   'Acid 18',
-  'Morph LP-BP-HP (Fat)',
+  'LBH',
   'Ring Mod',
-  'Sample & Hold',
+  'SampHold',
   'Resonator',
-  'Scream',
+  'Scream LP',
   'MG Low 6',
   'MG Low 18',
-  'SVF LP 6',
-  'SVF LP 18',
-  'SVF HP 6',
-  'SVF HP 18',
-  'SVF Notch 24',
-  'SVF Peak 24',
+  'Low 6',
+  'Low 18',
+  'High 6',
+  'High 18',
+  'Notch 24',
+  'Peak 24',
+  'LH',
+  'LB',
+  'LP',
+  'LN',
+  'HB',
+  'HP',
+  'HN',
+  'BP',
+  'BN',
+  'PP',
+  'PN',
+  'NN',
+  'LPH',
+  'LNH',
+  'BPN',
+  'Cmb L',
+  'Flg L',
+  'Phs L',
+  'Cmb H',
+  'Flg H',
+  'Phs H',
+  'Cmb HL',
+  'Flg HL',
+  'Phs HL',
+  'Low EQ 6',
+  'Low EQ 12',
+  'Band EQ 12',
+  'High EQ 6',
+  'High EQ 12',
+  'Ring Modx2',
+  'SampHold-',
+  'Combs',
+  'Allpasses',
+  'Reverb',
+  'French LP',
+  'German LP',
+  'Add Bass',
+  'Formant-II',
+  'Formant-III',
+  'Bandreject',
+  'Dist.Comb 1 LP',
+  'Dist.Comb 1 BP',
+  'Dist.Comb 2 LP',
+  'Dist.Comb 2 BP',
+  'Scream BP',
+  'Wsp',
+  'DJ Mixer',
+  'Diffusor',
+  'MG Ladder',
+  'EMS Ladder',
+  'MG Dirty',
+  'PZ SVF',
+  'Comb 2',
+  'Exp MM',
+  'Exp BPF',
+  'Acid Ladder',
 ]);
 
 export const STEAL_PRIORITY_NAMES = Object.freeze(['Newest', 'Oldest', 'Highest', 'Lowest', 'Velocity']);
@@ -728,7 +788,7 @@ export const FX2_DEFS = Object.freeze((() => {
     [110, 'Reverb Lo Cut', 0, 1, 0, '%', false, 'float'], [111, 'Reverb Hi Cut', 0, 1, 0, '%', false, 'float'], [112, 'Reverb Pre-Delay', 0, 250, 0, 'ms', false, 'float'],
     [116, 'FX EQ Low Type', 0, 2, 0, '', false, 'enum'], [117, 'FX EQ Low Q', 0.3, 8, 0.707, '', true, 'float'],
     [118, 'FX EQ High Type', 0, 2, 0, '', false, 'enum'], [119, 'FX EQ High Q', 0.3, 8, 0.707, '', true, 'float'],
-    [126, 'FX Filter Type', 0, 19, 0, '', false, 'enum'], [127, 'FX Filter Cutoff', 20, 20000, 1200, 'Hz', true, 'float'],
+    [126, 'FX Filter Type', 0, 83, 0, '', false, 'enum'], [127, 'FX Filter Cutoff', 20, 20000, 1200, 'Hz', true, 'float'],
     [128, 'FX Filter Res', 0, 1, 0.2, '%', false, 'float'], [129, 'FX Filter Drive', 0, 1, 0, '%', false, 'float'],
     [130, 'FX Filter Var', 0, 1, 0, '%', false, 'float'], [132, 'FX Filter Mix', 0, 1, 1, '%', false, 'float'],
     [136, 'Utility Invert L', 0, 1, 0, '', false, 'bool'], [137, 'Utility Invert R', 0, 1, 0, '', false, 'bool'],
@@ -752,7 +812,7 @@ export function isModDest(id) {
   if (n === 4 || n === 402 || (n >= 10 && n <= 17)) return true;
   if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
   if (n === 163 || n === 164 || n === 172 || n === 173) return true;
-  if (n >= 180 && n <= 199) return n % 10 >= 2 && n % 10 <= 6;
+  if (n >= 180 && n <= 199) return (n % 10 >= 2 && n % 10 <= 6) || n % 10 === 8;
   if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return n % 10 === 3;
   if (n >= 1440 && n <= 1484) return !!(FX_EXT_DEFS[n - 1440] && FX_EXT_DEFS[n - 1440][6]);
   if (n >= 270 && n <= 287) return [272, 273, 274, 276, 277, 278, 279, 281, 282, 284, 285, 286, 287].includes(n);
@@ -1031,18 +1091,20 @@ export const PARAM_META = (function buildParamMeta() {
   def(174, 'Noise One-Shot', 0, 1, 1, 1, '', false, 'bool');
   def(175, 'Noise Route', 0, 5, 0, 1, '', false, 'enum');
 
-  // Filters 1 & 2 (180..197)
+  // Filters 1 & 2 (180..199)
   for (let f = 0; f < 2; f++) {
     const b = 180 + f * 10;
     const lbl = `Filter ${f + 1}`;
     def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${lbl} Type`, 0, 27, 1, 1, '', false, 'enum');
+    def(b + 1, `${lbl} Type`, 0, 83, 1, 1, '', false, 'enum');
     def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
     def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
     def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
     def(b + 5, `${lbl} Fat`, 0, 1, 0.2, 0.005, '%', false, 'float');
     def(b + 6, `${lbl} Mix`, 0, 1, 1.0, 0.005, '%', false, 'float');
     def(b + 7, `${lbl} Keytrack`, 0, 1, 0.25, 0.005, '%', false, 'float');
+    def(b + 8, `${lbl} Pan`, 0, 1, 0.5, 0.005, '%', false, 'float');
+    def(b + 9, `${lbl} Drive Clean`, 0, 1, 0, 1, '', false, 'bool');
   }
 
   // Envelopes 1..3 (200..224)

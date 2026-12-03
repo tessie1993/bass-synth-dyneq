@@ -1122,7 +1122,7 @@ impl StereoSynthFilter {
         let x_r = (in_r * g_in * pre_drive).tanh();
 
         let top = sample_rate * 0.44;
-        let pan_oct = (extra.pan - 0.5) * 2.0 * PAN_RANGE_OCT;
+        let pan_oct = (extra.pan.clamp(0.0, 1.0) - 0.5) * 2.0 * PAN_RANGE_OCT;
         let var = params.fat;
         let c_l = Coef::new((base * (-pan_oct).exp2()).clamp(22.0, top), res, var, params.drive, sample_rate);
         let c_r = if pan_oct == 0.0 {
