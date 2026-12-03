@@ -583,6 +583,8 @@ impl AudioClip {
             g *= (-t / (0.002 + 2.0 * dur * e * e)).exp();
         }
         let mid = slen * 0.5;
+        // Slices read from just before their start so the fade-in does not soften the attack.
+        let base = src0 - (fade * speed).min(slen * 0.25).min(src0.max(0.0));
         let taps = match self.loop_mode {
             LOOP_FORWARD if p >= mid && slen >= 8.0 => {
                 let l = slen - mid;
@@ -590,22 +592,22 @@ impl AudioClip {
                 let q = (p - mid).rem_euclid(l);
                 if q > l - xf {
                     let w = ((q - (l - xf)) / xf) as f32;
-                    Taps { x: [src0 + mid + q, src0 + mid + q - l], g: [g as f32 * (1.0 - w), g as f32 * w] }
+                    Taps { x: [base + mid + q, base + mid + q - l], g: [g as f32 * (1.0 - w), g as f32 * w] }
                 } else {
-                    Taps::one(src0 + mid + q, g as f32)
+                    Taps::one(base + mid + q, g as f32)
                 }
             }
             LOOP_BACK_FORTH if p >= mid && slen >= 8.0 => {
                 let l = slen - mid;
                 let q = (p - mid).rem_euclid(2.0 * l);
-                Taps::one(src0 + mid + if q < l { q } else { 2.0 * l - q }, g as f32)
+                Taps::one(base + mid + if q < l { q } else { 2.0 * l - q }, g as f32)
             }
             _ => {
                 if p >= slen {
                     return None;
                 }
                 g *= ((slen - p) / speed / fade).min(1.0);
-                Taps::one(src0 + p, g as f32)
+                Taps::one(base + p, g as f32)
             }
         };
         Some(taps)

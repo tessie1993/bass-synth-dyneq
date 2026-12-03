@@ -360,8 +360,8 @@ impl Stretcher {
         (if x.is_finite() { x } else { 0.0 }, v)
     }
 
-    /// Moves `x` so the source runs at its own speed around a nearby transient: every frame that
-    /// overlaps the transient's output time then places it at the same output sample.
+    /// Moves `x` so the source runs at its own speed around a transient inside the frame: every
+    /// frame that would contain it then places it at the same output sample.
     /// Returns (locked, entered a new transient).
     fn lock(&mut self, x: &mut f64, v: f64, n: usize, tr: &[f64]) -> (bool, bool) {
         if tr.is_empty() || v <= 1e-6 {
@@ -372,7 +372,7 @@ impl Stretcher {
         let mut best: Option<(f64, f64)> = None;
         for idx in [k.wrapping_sub(1), k] {
             if let Some(&t) = tr.get(idx) {
-                let dt = (t - *x).abs() / v;
+                let dt = (t - *x).abs();
                 if dt < n as f64 * 0.5 && best.map_or(true, |(b, _)| dt < b) {
                     best = Some((dt, t));
                 }
