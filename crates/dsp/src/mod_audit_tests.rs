@@ -294,7 +294,6 @@ fn e01_env2_as_source_follows_its_stages() {
 }
 
 #[test]
-#[ignore = "FAIL: ENV 1 reaches the matrix and the telemetry squared (sustain 50% reads 25%)"]
 fn e02_env1_as_a_source_outputs_the_drawn_level() {
     let mut e = rig();
     for (id, v) in [(200, 0.5), (202, 50.0), (203, 0.5)] {

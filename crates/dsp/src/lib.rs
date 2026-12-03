@@ -922,6 +922,8 @@ impl BassSynthEngine {
                     env_vals[ei] = v.envs[ei].process(&self.env_params[ei], sr, ei == 0);
                 }
                 let amp_env = env_vals[0];
+                // The squared curve is only the amp law; as a source ENV 1 is the drawn level
+                env_vals[0] = v.envs[0].value;
                 if !v.envs[0].is_active() {
                     v.active = false;
                     continue;
