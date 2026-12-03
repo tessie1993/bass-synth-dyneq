@@ -1,6 +1,6 @@
 //! Dual filter engine (Filter 1 & Filter 2) modelled on the reference synth: Normal, Multi, Flanges, Misc and
-//! S2 filter families, with drive (and clean mode), the per-type VAR knob, stereo PAN cutoff offset,
-//! mix and keytrack.
+//! New filter families plus the legacy types, with drive (and clean mode), the per-type VAR knob, stereo PAN
+//! cutoff offset, mix and keytrack.
 
 use crate::math::{flush_denormal, semitones_to_ratio};
 use std::f32::consts::{PI, TAU};
@@ -91,9 +91,10 @@ pub enum SynthFilterType {
     Comb2 = 80,
     ExpMm = 81,
     ExpBpf = 82,
+    AcidLadder = 83,
 }
 
-pub const NUM_FILTER_TYPES: usize = 83;
+pub const NUM_FILTER_TYPES: usize = 84;
 
 const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
     use SynthFilterType::*;
@@ -105,7 +106,7 @@ const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
         CmbH, FlgH, PhsH, CmbHl, FlgHl, PhsHl, LowEq6, LowEq12, BandEq12, HighEq6, HighEq12, RingModX2,
         SampHoldMinus, Combs, Allpasses, Reverb, FrenchLp, GermanLp, AddBass, Formant2, Formant3, Bandreject,
         DistComb1Lp, DistComb1Bp, DistComb2Lp, DistComb2Bp, ScreamBp, Wsp, DjMixer, Diffusor, MgLadder,
-        EmsLadder, MgDirty, PzSvf, Comb2, ExpMm, ExpBpf,
+        EmsLadder, MgDirty, PzSvf, Comb2, ExpMm, ExpBpf, AcidLadder,
     ]
 };
 
@@ -125,7 +126,8 @@ const N: &str = "Normal";
 const M: &str = "Multi";
 const F: &str = "Flanges";
 const X: &str = "Misc";
-const S2: &str = "S2 Filters";
+const NEW: &str = "New";
+const L: &str = "Legacy";
 
 pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("MG Low 12", N, "FAT"),
@@ -136,17 +138,17 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Band 12", N, "FAT"),
     ti("Notch 12", N, "FAT"),
     ti("Peak 12", N, "FAT"),
-    ti("Cmb +", F, "-"),
-    ti("Cmb -", F, "-"),
-    ti("Phaser", F, "-"),
+    ti("Cmb +", L, "-"),
+    ti("Cmb -", L, "-"),
+    ti("Phaser", L, "-"),
     ti("Formant-I", X, "FORMNT"),
     ti("High 24", N, "FAT"),
     ti("Band 24", N, "FAT"),
-    ti("Acid Ladder", S2, "SMOOTH"),
+    ti("Acid 18", L, "FAT"),
     ti("LBH", M, "MORPH"),
     ti("Ring Mod", X, "-"),
     ti("SampHold", X, "-"),
-    ti("Resonator", X, "-"),
+    ti("Resonator", L, "-"),
     ti("Scream LP", X, "SCREAM"),
     ti("MG Low 6", N, "FAT"),
     ti("MG Low 18", N, "FAT"),
@@ -201,16 +203,17 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Dist.Comb 2 LP", X, "COMBFRQ"),
     ti("Dist.Comb 2 BP", X, "COMBFRQ"),
     ti("Scream BP", X, "SCREAM"),
-    ti("Wsp", S2, "MORPH"),
-    ti("DJ Mixer", S2, "-"),
-    ti("Diffusor", S2, "STAGES"),
-    ti("MG Ladder", S2, "SMOOTH"),
-    ti("EMS Ladder", S2, "SMOOTH"),
-    ti("MG Dirty", S2, "PAIN"),
-    ti("PZ SVF", S2, "SMOOTH"),
-    ti("Comb 2", S2, "FRQ2"),
-    ti("Exp MM", S2, "MIX"),
-    ti("Exp BPF", S2, "-"),
+    ti("Wsp", NEW, "MORPH"),
+    ti("DJ Mixer", NEW, "-"),
+    ti("Diffusor", NEW, "STAGES"),
+    ti("MG Ladder", NEW, "SMOOTH"),
+    ti("EMS Ladder", NEW, "SMOOTH"),
+    ti("MG Dirty", NEW, "PAIN"),
+    ti("PZ SVF", NEW, "SMOOTH"),
+    ti("Comb 2", NEW, "FRQ2"),
+    ti("Exp MM", NEW, "MIX"),
+    ti("Exp BPF", NEW, "-"),
+    ti("Acid Ladder", NEW, "SMOOTH"),
 ];
 
 impl SynthFilterType {
@@ -264,6 +267,9 @@ impl Default for FilterExtra {
         Self { pan: 0.5, clean: false }
     }
 }
+
+/// Types 0..27 predate the full type list; their FAT knob also feeds the input drive, as it always did.
+const LEGACY_TYPES: usize = 28;
 
 /// Cutoff offset per channel at full PAN.
 pub const PAN_RANGE_OCT: f32 = 2.0;
@@ -428,6 +434,30 @@ fn eq_gain(var: f32) -> f32 {
     16f32.powf(2.0 * var - 1.0) * (var * 10.0).min(1.0)
 }
 
+/// Output stage: linear up to +11 dB, then saturating towards +12 dB.
+#[inline(always)]
+fn soft_limit(y: f32) -> f32 {
+    let a = y.abs();
+    if a <= 3.5 {
+        y
+    } else {
+        (3.5 + 0.5 * ((a - 3.5) * 2.0).tanh()).copysign(y)
+    }
+}
+
+/// Scream feedback: nothing up to half DRIVE, then rising to self-oscillation.
+#[inline(always)]
+fn scream_amount(drive: f32) -> f32 {
+    let d = (drive - 0.5).max(0.0) * 2.0;
+    d * 6.0
+}
+
+/// SCREAM sets the feedback band, two octaves either side of the cutoff.
+#[inline(always)]
+fn scream_g(c: &Coef) -> f32 {
+    tan_g(c.fc * ((c.var - 0.5) * 4.0).exp2(), c.sr)
+}
+
 #[inline(always)]
 fn asym_clip(v: f32) -> f32 {
     if v >= 0.0 {
@@ -564,6 +594,26 @@ impl Chan {
         out
     }
 
+    #[inline(always)]
+    fn legacy_ladder_tick(st: &mut [f32; 4], x: f32, g: f32, k: f32, tap: usize) -> f32 {
+        let u = (x - k * st[3]).tanh();
+        for stage in 0..4 {
+            let inp = if stage == 0 { u } else { st[stage - 1] };
+            st[stage] = flush_denormal(st[stage] + (inp - st[stage]) * g);
+        }
+        st[tap]
+    }
+
+    #[inline(always)]
+    fn legacy_acid_tick(st: &mut [f32; 4], x: f32, g: f32, k: f32) -> f32 {
+        let u = (x - k * st[2].clamp(-1.5, 1.5)).tanh();
+        for stage in 0..3 {
+            let inp = if stage == 0 { u } else { st[stage - 1].tanh() };
+            st[stage] = flush_denormal(st[stage] + (inp - st[stage]) * g);
+        }
+        st[2]
+    }
+
     /// Three TPT one-poles (saturating between stages), feedback solved for the linear estimate.
     #[inline(always)]
     fn acid_tick(st: &mut [f32; 4], x: f32, g: f32, k: f32) -> f32 {
@@ -617,11 +667,10 @@ impl Chan {
     fn scream(&mut self, x: f32, c: &Coef, band: bool) -> f32 {
         let g = c.t.clamp(1e-4, 8.0);
         let k = (2.0 - 1.8 * c.res).max(0.15);
-        let u = (x + c.drive * 2.2 * self.fb).tanh();
+        let u = (x + scream_amount(c.drive) * self.fb).tanh();
         let (lp, bp, _) = self.svf[0].tick(u, g, k);
         let y = if band { bp * k } else { lp };
-        let g2 = tan_g(c.fc * ((c.var - 0.5) * 4.0).exp2(), c.sr);
-        let (_, fbp, _) = self.svf[1].tick(y, g2, 1.0);
+        let (_, fbp, _) = self.svf[1].tick(y, scream_g(c), 0.7);
         self.fb = flush_denormal(fbp);
         y * 0.7
     }
@@ -643,7 +692,7 @@ impl Chan {
     fn combs(&mut self, x: f32, c: &Coef) -> f32 {
         const R: [f32; 4] = [1.0, 1.137, 1.283, 1.459];
         let base = c.sr / c.fc;
-        let fb = c.res * 0.95;
+        let fb = 0.98 * c.res.sqrt();
         let damp = c.var * 0.95;
         let mut sum = 0.0;
         for (i, r) in R.iter().enumerate() {
@@ -660,11 +709,11 @@ impl Chan {
     fn allpasses(&mut self, mut x: f32, c: &Coef, first: usize, count: usize) -> f32 {
         const R: [f32; 4] = [1.0, 0.771, 0.587, 0.453];
         let base = c.sr / c.fc;
-        let gap = 0.3 + c.res * 0.6;
+        let gap = 0.3 + c.res * 0.65;
         let damp = c.var * 0.95;
         for (i, r) in R.iter().enumerate().take(count) {
             let off = (first + i) * REGION;
-            let d = (base * r).clamp(2.0, (REGION - 2) as f32);
+            let d = (base * r).clamp(2.0, (REGION - 2) as f32).round();
             let delayed = self.dread(off, REGION_MASK, d);
             let s = &mut self.op[4 + i];
             *s = flush_denormal(delayed + (*s - delayed) * damp);
@@ -684,16 +733,15 @@ impl Chan {
         let y = match kind {
             T::MgLow6 | T::MgLow12 | T::MgLow18 | T::MgLow24 => {
                 let g = c.t.clamp(1e-4, 4.0);
-                let g_coeff = g / (1.0 + g);
                 let k = res * 3.85;
                 let fat_comp = 1.0 + fat * res * 1.1;
                 let tap = match kind {
-                    T::MgLow6 => 1,
-                    T::MgLow12 => 2,
-                    T::MgLow18 => 3,
-                    _ => 4,
+                    T::MgLow6 => 0,
+                    T::MgLow12 => 1,
+                    T::MgLow18 => 2,
+                    _ => 3,
                 };
-                Self::ladder_taps(&mut self.lad, x * fat_comp, g_coeff, k, 0.0)[tap]
+                Self::legacy_ladder_tick(&mut self.lad, x * fat_comp, g / (1.0 + g), k, tap)
             }
             T::SvfLp6 | T::SvfHp6 => {
                 let g = c.t.clamp(1e-4, 8.0);
@@ -755,11 +803,13 @@ impl Chan {
                 b2 * (1.0 + res * 1.5)
             }
             T::Acid18 => {
-                let g = (c.t / 3f32.sqrt()).clamp(1e-4, 4.0);
-                let g_coeff = g / (1.0 + g);
-                let k = res * 7.8;
-                let comp = 1.0 + res * 2.6;
-                Self::acid_tick(&mut self.lad, x * comp, g_coeff, k)
+                let g = c.t.clamp(1e-4, 4.0);
+                Self::legacy_acid_tick(&mut self.lad, x * (1.0 + res * 1.6), g / (1.0 + g), res * 5.2)
+            }
+            T::AcidLadder => {
+                let fc = self.smoothed(cutoff, c.var, sr);
+                let g = (tan_g(fc, sr) / 3f32.sqrt()).clamp(1e-4, 4.0);
+                Self::acid_tick(&mut self.lad, x * (1.0 + res * 2.6), g / (1.0 + g), res * 7.8)
             }
             T::Morph12 => {
                 let g = c.t.clamp(1e-4, 8.0);
@@ -789,9 +839,19 @@ impl Chan {
                 let g = c.t.clamp(1e-4, 8.0);
                 let k = (1.7 - 1.62 * res).max(0.08);
                 let push = 1.5 + res * 3.0;
-                let (lp1, bp1, _) = self.svf[0].tick(x, g, k);
+                let amt = scream_amount(c.drive);
+                let u = if amt > 0.0 { x + amt * self.fb } else { x };
+                let (lp1, bp1, _) = self.svf[0].tick(u, g, k);
                 let (lp2, _, _) = self.svf[1].tick((lp1 * push + bp1 * res).tanh(), g, k);
-                lp2.tanh()
+                let y = lp2.tanh();
+                if amt > 0.0 {
+                    let (_, fbp, _) = self.svf[2].tick(y, scream_g(c), 0.7);
+                    self.fb = flush_denormal(fbp);
+                } else {
+                    self.fb = 0.0;
+                    self.svf[2].reset();
+                }
+                y
             }
             T::SvfBp12 => {
                 let k = (2.0 - 1.92 * res).max(0.06);
@@ -832,7 +892,7 @@ impl Chan {
                 const SEL: [(u8, u8); 12] =
                     [(0, 2), (0, 1), (0, 3), (0, 4), (2, 1), (2, 3), (2, 4), (1, 3), (1, 4), (3, 3), (3, 4), (4, 4)];
                 let (a, b) = SEL[kind as usize - T::DualLh as usize];
-                let k = (2.0 - 1.8 * res).max(0.2);
+                let k = (1.6 - 1.5 * res).max(0.12);
                 let (lp, bp, hp) = self.svf[0].tick(x, c.t.clamp(1e-4, 8.0), k);
                 let y1 = svf_out(a, lp, bp, hp, k, res);
                 let g2 = tan_g(cutoff * ((c.var - 0.5) * 8.0).exp2(), sr);
@@ -840,7 +900,7 @@ impl Chan {
                 svf_out(b, lp2, bp2, hp2, k, res)
             }
             T::MorphLph | T::MorphLnh | T::MorphBpn => {
-                let k = (2.0 - 1.9 * res).max(0.08);
+                let k = (1.8 - 1.7 * res).max(0.08);
                 let (lp, bp, hp) = self.svf[0].tick(x, c.t.clamp(1e-4, 8.0), k);
                 let o = |s| svf_out(s, lp, bp, hp, k, res);
                 match kind {
@@ -874,7 +934,7 @@ impl Chan {
                 x + (eq_gain(c.var) - 1.0) * band
             }
             T::RingModX2 => {
-                let s = c.var * 2.0;
+                let s = c.var;
                 self.ring[0] = (self.ring[0] + cutoff * (-s).exp2() / sr).fract();
                 self.ring[1] = (self.ring[1] + cutoff * s.exp2() / sr).fract();
                 x * (TAU * self.ring[0]).sin() * (TAU * self.ring[1]).sin() * 1.414
@@ -1054,7 +1114,8 @@ impl StereoSynthFilter {
         let kt_st = (note_midi - 48.0) * params.keytrack;
         let base = params.cutoff_hz * semitones_to_ratio(kt_st + cutoff_mod_oct * 12.0);
         let res = (params.resonance + res_mod).clamp(0.0, 0.98);
-        let pre_drive = 1.0 + params.drive * 4.5 + params.fat * 1.4;
+        let fat_drive = if (params.kind as usize) < LEGACY_TYPES { params.fat } else { 0.0 };
+        let pre_drive = 1.0 + params.drive * 4.5 + fat_drive * 1.4;
         let (g_in, g_out) = if extra.clean { (CLEAN_GAIN, 1.0 / CLEAN_GAIN) } else { (1.0, 1.0) };
 
         let x_l = (in_l * g_in * pre_drive).tanh();
@@ -1069,10 +1130,10 @@ impl StereoSynthFilter {
         } else {
             Coef::new((base * pan_oct.exp2()).clamp(22.0, top), res, var, params.drive, sample_rate)
         };
-        let wet_l = self.l.tick(params.kind, x_l, &c_l, params.fat);
-        let wet_r = self.r.tick(params.kind, x_r, &c_r, params.fat);
+        let wet_l = soft_limit(self.l.tick(params.kind, x_l, &c_l, params.fat));
+        let wet_r = soft_limit(self.r.tick(params.kind, x_r, &c_r, params.fat));
 
-        let comp = g_out / (1.0 + params.drive * 0.75 + params.fat * 0.25);
+        let comp = g_out / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
         let m = params.mix;
         (in_l * (1.0 - m) + wet_l * comp * m, in_r * (1.0 - m) + wet_r * comp * m)
     }
