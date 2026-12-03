@@ -21,6 +21,8 @@ pub mod wavetable;
 mod audit_tests;
 #[cfg(test)]
 mod audit_engine_tests;
+#[cfg(test)]
+mod mod_audit_tests;
 
 use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
