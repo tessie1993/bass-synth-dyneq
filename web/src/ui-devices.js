@@ -315,6 +315,24 @@ export function bindSynthPages(track, scope) {
   setTimeout(scan, 300);
 }
 
+// Steps the factory sound of the SYNTH on `track` (dir -1 / +1); resolves to the loaded sound's name or ''.
+const _dvcSoundIdx = new Map();
+export async function stepSynthPreset(ctx, track, dir) {
+  const api = devApi(ctx);
+  const list = api.synthPresets();
+  if (!list.length) return '';
+  const k = _dvcSoundIdx.has(track) ? _dvcSoundIdx.get(track) : -1;
+  const n = (((k < 0 && dir < 0 ? 0 : k) + (dir < 0 ? -1 : 1)) % list.length + list.length) % list.length;
+  if (!(await api.loadSynthPreset(track, list[n]))) return '';
+  _dvcSoundIdx.set(track, n);
+  if (ctx.refresh) ctx.refresh();
+  return list[n].name;
+}
+export const synthPresetName = (ctx, track) => {
+  const k = _dvcSoundIdx.get(track);
+  return k == null ? '' : (devApi(ctx).synthPresets()[k] || {}).name || '';
+};
+
 // `ctx`: the shared SONG context (engine, lib, getSelTrack, tracks, refresh, toast, openDetail ...). Optional hooks
 // used when present: ctx.openInstEditor(track, opts), ctx.openSynth(track).
 export function mountDeviceChain(host, ctx, { track } = {}) {
@@ -397,7 +415,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
   };
 
   function deviceMenu(title, items) {
-    icMenu(root.closest('.sheet-body') || document.body, title, items);
+    icMenu(document.body, title, items);
   }
 
   // ---------- MIDI effects ----------
@@ -773,6 +791,17 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
         badge(d, 1, 0, id);
         c.body.appendChild(d);
       });
+      const row = dvcEl('div', 'dvc-row');
+      const nm = dvcEl('span', 'dvc-note', synthPresetName(ctx, cur) || 'SOUND');
+      const step = async (dir) => {
+        const got = await stepSynthPreset(ctx, cur, dir);
+        if (got) {
+          nm.textContent = got;
+          later();
+        }
+      };
+      row.append(dvcButton('dvc-btn', '‹', 'Previous sound', () => step(-1)), nm, dvcButton('dvc-btn', '›', 'Next sound', () => step(1)));
+      c.body.insertBefore(row, c.body.firstChild);
       c.body.appendChild(dvcButton('dvc-btn is-wide', 'EDIT SYNTH', 'Open the synth pages for this track', () => openSynth()));
     } else if (type === 'sampler') {
       c.body.appendChild(dvcEl('div', 'dvc-note', info.sampleName || 'No sample: EDIT or drop a sample here.'));
