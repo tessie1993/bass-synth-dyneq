@@ -1,6 +1,7 @@
 // Ported from SoundCraft (MIT OR Apache-2.0), crates/dsp/src/util.rs and crates/dsp/src/biquad.rs
 //! Effects and instruments ported per sample: building blocks shared by them.
 
+pub mod drum_synth;
 pub mod fdn_reverb;
 pub mod hilbert;
 pub mod subharmonic;
