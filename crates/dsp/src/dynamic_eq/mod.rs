@@ -623,8 +623,6 @@ impl MAutoDynamicEq {
         &mut self,
         in_l: f32,
         in_r: f32,
-        sidechain_l: f32,
-        sidechain_r: f32,
         tracked_pitch_hz: f32,
         synth_shift_mod_st: f32,
         synth_band_freq_st: &[f32; NUM_EQ_BANDS],
@@ -678,11 +676,6 @@ impl MAutoDynamicEq {
         };
         let orig_a = ch_a;
         let orig_b = ch_b;
-        let (sc_a, sc_b) = if self.params.ms_mode {
-            (0.5 * (sidechain_l + sidechain_r), 0.5 * (sidechain_l - sidechain_r))
-        } else {
-            (sidechain_l, sidechain_r)
-        };
 
         let analog = self.params.analog;
 
@@ -707,10 +700,8 @@ impl MAutoDynamicEq {
             }
             let rt = &mut self.bands[i];
 
-            // Select detector source: Sidechain has priority, then Pre-EQ Input, then Serial chain!
-            let (det_a, det_b) = if bp.dynamics.sidechain {
-                (sc_a, sc_b)
-            } else if bp.dynamics.input_tap {
+            // Select detector source: Pre-EQ Input or the serial chain
+            let (det_a, det_b) = if bp.dynamics.input_tap {
                 (orig_a, orig_b)
             } else {
                 (ch_a, ch_b)

@@ -13,7 +13,9 @@ const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
 const WT_PREVIEW_LEN: usize = 64;
 const EXT_PCM_MAX: usize = 65536;
+const USER_PCM_MAX: usize = 262144;
 const TEXT_BUF_LEN: usize = 32768;
+const SAMPLE_VIEW_LEN: usize = 1536;
 
 pub struct WasmHost {
     engine: BassSynthEngine,
@@ -22,6 +24,7 @@ pub struct WasmHost {
     telemetry: Vec<f32>,
     band_curve: Vec<f32>,
     wt_preview: Vec<f32>,
+    sample_view: Vec<f32>,
     ext_pcm: Vec<f32>,
     text: Vec<u8>,
 }
@@ -38,7 +41,8 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         telemetry,
         band_curve: vec![0.0; BAND_CURVE_LEN],
         wt_preview: vec![0.0; WT_PREVIEW_LEN],
-        ext_pcm: vec![0.0; EXT_PCM_MAX],
+        sample_view: vec![0.0; SAMPLE_VIEW_LEN],
+        ext_pcm: vec![0.0; USER_PCM_MAX],
         text: vec![0; TEXT_BUF_LEN],
     });
     Box::into_raw(host)
@@ -100,6 +104,14 @@ pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, fr
     host.wt_preview.as_ptr()
 }
 
+/// kind 0: 768 min/max pairs; kind 1: 64 x 24 spectrogram.
+#[no_mangle]
+pub unsafe extern "C" fn engine_sample_view_ptr(ptr: *mut WasmHost, bank: u32, kind: u32) -> *const f32 {
+    let host = &mut *ptr;
+    host.engine.sample_view(bank as usize, kind, &mut host.sample_view);
+    host.sample_view.as_ptr()
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn engine_ext_pcm_ptr(ptr: *mut WasmHost) -> *mut f32 {
     (*ptr).ext_pcm.as_mut_ptr()
@@ -122,8 +134,21 @@ pub unsafe extern "C" fn engine_analyze_ext_pcm(ptr: *mut WasmHost, len: usize) 
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, len: usize, cycles: f32) {
     let host = &mut *ptr;
-    let n = len.min(EXT_PCM_MAX);
+    let n = len.min(USER_PCM_MAX);
     host.engine.load_user_sample(slot as usize, &host.ext_pcm[..n], cycles);
+}
+
+/// Longest user sample the PCM buffer can carry (the analyzer limit stays `engine_ext_pcm_max`).
+#[no_mangle]
+pub extern "C" fn engine_user_pcm_max() -> usize {
+    USER_PCM_MAX
+}
+
+/// Build wavetable slot `slot` (0 = User, 1..3 = content table of OSC A/B/C) from 16 x 1024 samples.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_user_wavetable_slot(ptr: *mut WasmHost, slot: u32) {
+    let host = &mut *ptr;
+    host.engine.load_user_wavetable_slot(slot as usize, &host.ext_pcm[..16 * 1024]);
 }
 
 /// Build the user wavetable bank from 16 x 1024 samples in the ext PCM buffer.
@@ -131,6 +156,21 @@ pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, 
 pub unsafe extern "C" fn engine_load_user_wavetable(ptr: *mut WasmHost) {
     let host = &mut *ptr;
     host.engine.load_user_wavetable(&host.ext_pcm[..16 * 1024]);
+}
+
+/// Writes LFO `lfo`'s graph blob (on, grid x, grid y, n, then x/y/curve triples) to the ext PCM buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_lfo_graph(ptr: *mut WasmHost, lfo: u32) -> usize {
+    let host = &mut *ptr;
+    host.engine.lfo_graph_blob(lfo as usize, &mut host.ext_pcm)
+}
+
+/// Reads a graph blob of `len` floats from the ext PCM buffer into LFO `lfo`. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_lfo_graph(ptr: *mut WasmHost, lfo: u32, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(EXT_PCM_MAX);
+    host.engine.set_lfo_graph_blob(lfo as usize, &host.ext_pcm[..n]) as u32
 }
 
 #[no_mangle]
@@ -174,12 +214,20 @@ pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
     host.engine.write_telemetry(&mut host.telemetry);
 }
 
+/// Serum's Init preset.
+#[no_mangle]
+pub unsafe extern "C" fn engine_init_patch(ptr: *mut WasmHost) {
+    let host = &mut *ptr;
+    host.engine.init_patch();
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
 /// MAutoDynamicEq Auto-EQ & Utility actions:
 /// 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES,
 /// 3 = Toggle Analyze Source, 4 = Toggle Analyze Target,
 /// 5 = Swap Source & Target, 6 = Reset Analysis,
 /// 7 = Swap Band Gains, 8 = Invert Band Gains, 9 = Reset EQ Bands,
-/// 10..15 = Load Source Reference Profile (0..5)
+/// 10..14 = Load Source Reference Profile (0..4)
 #[no_mangle]
 pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
     let host = &mut *ptr;
@@ -200,7 +248,7 @@ pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
         7 => host.engine.eq.swap_all_gains(),
         8 => host.engine.eq.invert_all_gains(),
         9 => host.engine.eq.reset_bands(),
-        10..=15 => host.engine.eq.analyzer.load_source_profile((action - 10) as u8),
+        10..=14 => host.engine.eq.analyzer.load_source_profile((action - 10) as u8),
         _ => {}
     }
     host.engine.eq.refresh_eq_curves();

@@ -8,7 +8,7 @@ import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
 const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
-const _AE_TELEMETRY_LEN = 832;
+const _AE_TELEMETRY_LEN = 864;
 const _AE_TELEMETRY_MIN = 812;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
@@ -462,6 +462,7 @@ export class BassSynthAudioEngine {
       this._mode = 'worklet';
       // Ensure snapshot is pushed cleanly once connected
       node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      this._postLfoGraphs();
       this._resendUserAudio();
       return true;
     } catch (err) {
@@ -475,8 +476,12 @@ export class BassSynthAudioEngine {
       throw new Error('Neither AudioWorklet nor ScriptProcessorNode is supported');
     }
     const snap = this.getAllParams();
+    this._lfoPending = {};
     await this._instantiateShadow(this._sampleRate);
     this._applySnapshotToShadow(snap);
+    const lfoPending = this._lfoPending;
+    this._lfoPending = null;
+    this._restoreLfoGraphs(snap.__lfo.map((b, l) => lfoPending[l] || b));
 
     const bufSize = 512;
     const node = this._ctx.createScriptProcessor(bufSize, 0, 2);
@@ -591,7 +596,7 @@ export class BassSynthAudioEngine {
       this._shadowExports.engine_set_param(this._shadowPtr, numId, numVal);
       const clamped = this._shadowExports.engine_get_param(this._shadowPtr, numId);
       this._params[numId] = clamped;
-      if (numId >= 400) {
+      if (numId >= 400 && numId < 800) {
         this._refreshShadowTelemetry();
       }
     } else {
@@ -604,7 +609,7 @@ export class BassSynthAudioEngine {
     }
 
     this._emit('param', numId, finalVal);
-    if (numId >= 400) {
+    if (numId >= 400 && numId < 800) {
       this._emit('refresh');
     }
   }
@@ -621,7 +626,89 @@ export class BassSynthAudioEngine {
   }
 
   getAllParams() {
-    return { ...this._params };
+    const snap = { ...this._params };
+    Object.defineProperty(snap, '__lfo', { value: this._captureLfoGraphs(), enumerable: false });
+    return snap;
+  }
+
+  // --- LFO graphs: point lists travel as blobs [on, gridX, gridY, n, x, y, curve, ...], not as params ---
+  _hasLfoGraphs() {
+    const ex = this._shadowExports;
+    return !!(ex && this._shadowPtr && typeof ex.engine_get_lfo_graph === 'function');
+  }
+
+  _readLfoGraphBlob(l) {
+    if (!this._hasLfoGraphs()) return (this._lfoGraphsJs && this._lfoGraphsJs[l]) || null;
+    const ex = this._shadowExports;
+    const len = ex.engine_get_lfo_graph(this._shadowPtr, l);
+    if (!len) return null;
+    return new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), len).slice();
+  }
+
+  _writeLfoGraphBlob(l, blob) {
+    if (!blob) return;
+    if (this._lfoPending) this._lfoPending[l] = blob;
+    if (!this._hasLfoGraphs()) {
+      this._lfoGraphsJs = this._lfoGraphsJs || [];
+      this._lfoGraphsJs[l] = blob;
+      return;
+    }
+    const ex = this._shadowExports;
+    new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), blob.length).set(blob);
+    ex.engine_set_lfo_graph(this._shadowPtr, l, blob.length);
+    this._params[1780 + l] = ex.engine_get_param(this._shadowPtr, 1780 + l);
+  }
+
+  _captureLfoGraphs() {
+    const out = [];
+    for (let l = 0; l < 10; l++) out.push(this._readLfoGraphBlob(l));
+    return out;
+  }
+
+  _postLfoGraphs(graphs) {
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'lfoGraphs', graphs: graphs || this._captureLfoGraphs() });
+    }
+  }
+
+  _restoreLfoGraphs(graphs) {
+    if (!Array.isArray(graphs)) return;
+    for (let l = 0; l < graphs.length; l++) this._writeLfoGraphBlob(l, graphs[l]);
+    this._postLfoGraphs(graphs);
+  }
+
+  getLfoGraph(lfoIdx) {
+    const b = this._readLfoGraphBlob(lfoIdx | 0);
+    if (!b || b.length < 10) {
+      return { on: false, gridX: 8, gridY: 8, points: [{ x: 0, y: 0, c: 0 }, { x: 0.5, y: 1, c: 0 }, { x: 1, y: 0, c: 0 }] };
+    }
+    const points = [];
+    for (let i = 0; i < b[3]; i++) points.push({ x: b[4 + 3 * i], y: b[5 + 3 * i], c: b[6 + 3 * i] });
+    return { on: b[0] >= 0.5, gridX: b[1], gridY: b[2], points };
+  }
+
+  setLfoGraph(lfoIdx, graph, recordUndo = false) {
+    const l = lfoIdx | 0;
+    if (l < 0 || l > 9 || !graph || !Array.isArray(graph.points) || graph.points.length < 2) return;
+    if (recordUndo) this.pushUndo();
+    const pts = graph.points.slice(0, 64);
+    const blob = new Float32Array(4 + 3 * pts.length);
+    blob[0] = graph.on === false ? 0 : 1;
+    blob[1] = graph.gridX || 8;
+    blob[2] = graph.gridY || 8;
+    blob[3] = pts.length;
+    for (let i = 0; i < pts.length; i++) {
+      blob[4 + 3 * i] = pts[i].x;
+      blob[5 + 3 * i] = pts[i].y;
+      blob[6 + 3 * i] = pts[i].c || 0;
+    }
+    this._writeLfoGraphBlob(l, blob);
+    if (this._workletNode && this._mode === 'worklet') {
+      const graphs = new Array(10).fill(null);
+      graphs[l] = this._readLfoGraphBlob(l) || blob;
+      this._postLfoGraphs(graphs);
+    }
+    this._emit('param', 1780 + l, blob[0]);
   }
 
   applySnapshot(snapshot) {
@@ -635,8 +722,12 @@ export class BassSynthAudioEngine {
       filtered[id] = Number(snapshot[keys[i]]);
     }
     this._applySnapshotToShadow(filtered);
+    if (Array.isArray(snapshot.__lfo)) {
+      for (let l = 0; l < snapshot.__lfo.length; l++) this._writeLfoGraphBlob(l, snapshot.__lfo[l]);
+    }
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      if (Array.isArray(snapshot.__lfo)) this._postLfoGraphs(snapshot.__lfo);
     }
     this._emit('refresh');
   }
@@ -711,7 +802,8 @@ export class BassSynthAudioEngine {
       Object.keys(audio).forEach((k) => {
         const e = audio[k];
         new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), e.pcm.length).set(e.pcm);
-        if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
+        if (e.kind === 'wavetable' && e.slot > 0) ex.engine_load_user_wavetable_slot(p, e.slot);
+        else if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
         else ex.engine_load_user_sample(p, e.slot, e.pcm.length, e.cycles);
       });
       const bpm = this.getParam(1) || 120;
@@ -770,7 +862,9 @@ export class BassSynthAudioEngine {
   getInitPatchText() {
     const ex = this._shadowExports;
     if (!ex || typeof ex.engine_export_patch !== 'function' || typeof ex.engine_destroy !== 'function') return null;
+    if (typeof ex.engine_init_patch !== 'function') return null;
     const p = ex.engine_create(this._ctx ? this._ctx.sampleRate : 48000);
+    ex.engine_init_patch(p);
     const len = ex.engine_export_patch(p);
     const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), len).slice());
     ex.engine_destroy(p);
@@ -841,6 +935,7 @@ export class BassSynthAudioEngine {
     this._presetIndex = idx;
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'loadPreset', index: idx });
+      this._postLfoGraphs();
       if (this._locks.size > 0) {
         const lockPairs = [];
         this._locks.forEach((id) => {
@@ -909,7 +1004,7 @@ export class BassSynthAudioEngine {
   getWavetablePreview(bank, frame) {
     const out = new Float32Array(_AE_WT_PREVIEW_LEN);
     if (!this._shadowExports || !this._shadowPtr) return out;
-    const b = ((Number(bank) | 0) % 8 + 8) % 8;
+    const b = Math.max(0, Math.min(11, Number(bank) | 0));
     const f = Math.max(0, Math.min(15, Number(frame) | 0));
     const ptr = this._shadowExports.engine_wt_preview_ptr(this._shadowPtr, b, f);
     const heap = this._bindShadowHeap();
@@ -920,6 +1015,17 @@ export class BassSynthAudioEngine {
     return out;
   }
 
+  // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
+  getSampleView(bank, kind) {
+    const out = new Float32Array(1536);
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_sample_view_ptr !== 'function') return null;
+    const ptr = ex.engine_sample_view_ptr(this._shadowPtr, Math.max(0, bank | 0), kind ? 1 : 0);
+    const heap = this._bindShadowHeap();
+    if (ptr && heap) out.set(heap.subarray(ptr >>> 2, (ptr >>> 2) + 1536));
+    return out;
+  }
+
   _pushUserAudio(entry) {
     const ex = this._shadowExports;
     if (ex && this._shadowPtr && typeof ex.engine_load_user_sample === 'function') {
@@ -927,7 +1033,8 @@ export class BassSynthAudioEngine {
       const heap = this._bindShadowHeap();
       if (dstPtr && heap) {
         heap.set(entry.pcm, dstPtr >>> 2);
-        if (entry.kind === 'wavetable') ex.engine_load_user_wavetable(this._shadowPtr);
+        if (entry.kind === 'wavetable' && entry.slot > 0) ex.engine_load_user_wavetable_slot(this._shadowPtr, entry.slot);
+        else if (entry.kind === 'wavetable') ex.engine_load_user_wavetable(this._shadowPtr);
         else ex.engine_load_user_sample(this._shadowPtr, entry.slot, entry.pcm.length, entry.cycles);
       }
     }
@@ -970,7 +1077,7 @@ export class BassSynthAudioEngine {
   // Load an audio file as user sample `slot` (0..3). `rootHz` is the pitch the recording plays at.
   async loadUserSampleFile(slot, arrayBuffer, rootHz = 65.41) {
     const { mono, sampleRate } = await this._decodeMono(arrayBuffer);
-    const max = 65536;
+    const max = this.userPcmMax();
     const stride = mono.length > max ? mono.length / max : 1;
     const n = Math.min(mono.length, max);
     const pcm = new Float32Array(n);
@@ -987,6 +1094,38 @@ export class BassSynthAudioEngine {
     this._pushUserAudio(entry);
     this._emit('userAudio');
     return { seconds, samples: n };
+  }
+
+  userPcmMax() {
+    const ex = this._shadowExports;
+    return ex && typeof ex.engine_user_pcm_max === 'function' ? ex.engine_user_pcm_max() : 65536;
+  }
+
+  supportsContentSlots() {
+    return !!(this._shadowExports && typeof this._shadowExports.engine_load_user_wavetable_slot === 'function');
+  }
+
+  // Mono PCM at its own sample rate into user sample `slot`; the pitch reference is MIDI 36.
+  setUserSamplePcm(slot, pcm, sampleRate) {
+    const n = Math.min(pcm.length, this.userPcmMax());
+    const data = n === pcm.length ? pcm : pcm.subarray(0, n);
+    const entry = { kind: 'sample', slot: slot | 0, pcm: data, cycles: Math.max(0.01, 65.40639 * (n / sampleRate)) };
+    this._userAudio = this._userAudio || {};
+    this._userAudio['s' + (slot | 0)] = entry;
+    this._pushUserAudio(entry);
+    this._emit('userAudio');
+  }
+
+  // 16 x 1024 samples into the content wavetable slot of oscillator `osc` (bank 9 + osc)
+  setContentWavetable(osc, pcm) {
+    if (!pcm || pcm.length !== 16 * 1024 || !this.supportsContentSlots()) return false;
+    const slot = 1 + Math.max(0, Math.min(2, osc | 0));
+    const entry = { kind: 'wavetable', slot, pcm, cycles: 1 };
+    this._userAudio = this._userAudio || {};
+    this._userAudio['wt' + slot] = entry;
+    this._pushUserAudio(entry);
+    this._emit('userAudio');
+    return true;
   }
 
   getUserSample(slot) {
@@ -1254,6 +1393,7 @@ export class BassSynthAudioEngine {
           if (this._workletNode && this._mode === 'worklet') {
             this._workletNode.port.postMessage({ type: 'allNotesOff' });
             this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+            this._postLfoGraphs();
           }
         }
       }

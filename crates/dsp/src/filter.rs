@@ -28,6 +28,14 @@ pub enum SynthFilterType {
     SampHold = 17,
     Resonator = 18,
     Scream = 19,
+    MgLow6 = 20,
+    MgLow18 = 21,
+    SvfLp6 = 22,
+    SvfLp18 = 23,
+    SvfHp6 = 24,
+    SvfHp18 = 25,
+    SvfNotch24 = 26,
+    SvfPeak24 = 27,
 }
 
 impl SynthFilterType {
@@ -52,6 +60,14 @@ impl SynthFilterType {
             17 => Self::SampHold,
             18 => Self::Resonator,
             19 => Self::Scream,
+            20 => Self::MgLow6,
+            21 => Self::MgLow18,
+            22 => Self::SvfLp6,
+            23 => Self::SvfLp18,
+            24 => Self::SvfHp6,
+            25 => Self::SvfHp18,
+            26 => Self::SvfNotch24,
+            27 => Self::SvfPeak24,
             _ => Self::MgLow12,
         }
     }
@@ -103,6 +119,15 @@ impl SvfCore {
         self.ic2eq = flush_denormal(2.0 * v2 - self.ic2eq);
         let hp = v0 - k * v1 - v2;
         (v2, v1, hp) // (lp, bp, hp)
+    }
+
+    /// One-pole low-pass on the first integrator; the high-pass is `v0 - lp`.
+    #[inline(always)]
+    fn tick_one_pole(&mut self, v0: f32, g: f32) -> f32 {
+        let v = (v0 - self.ic1eq) * (g / (1.0 + g));
+        let lp = v + self.ic1eq;
+        self.ic1eq = flush_denormal(lp + v);
+        lp
     }
 
     fn reset(&mut self) {
@@ -213,26 +238,59 @@ impl StereoSynthFilter {
         let x_r = (in_r * pre_drive).tanh();
 
         let (wet_l, wet_r) = match params.kind {
-            SynthFilterType::MgLow12 | SynthFilterType::MgLow24 => {
+            SynthFilterType::MgLow6 | SynthFilterType::MgLow12 | SynthFilterType::MgLow18 | SynthFilterType::MgLow24 => {
                 let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 4.0);
                 let g_coeff = g / (1.0 + g);
                 let k = res * 3.85;
                 let fat_comp = 1.0 + params.fat * res * 1.1; // Bass-preserving resonance comp
-                let out_l = Self::ladder_tick(
-                    &mut self.lad_l,
-                    x_l * fat_comp,
-                    g_coeff,
-                    k,
-                    params.kind == SynthFilterType::MgLow12,
-                );
-                let out_r = Self::ladder_tick(
-                    &mut self.lad_r,
-                    x_r * fat_comp,
-                    g_coeff,
-                    k,
-                    params.kind == SynthFilterType::MgLow12,
-                );
+                let tap = match params.kind {
+                    SynthFilterType::MgLow6 => 0,
+                    SynthFilterType::MgLow12 => 1,
+                    SynthFilterType::MgLow18 => 2,
+                    _ => 3,
+                };
+                let out_l = Self::ladder_tick(&mut self.lad_l, x_l * fat_comp, g_coeff, k, tap);
+                let out_r = Self::ladder_tick(&mut self.lad_r, x_r * fat_comp, g_coeff, k, tap);
                 (out_l, out_r)
+            }
+            SynthFilterType::SvfLp6 | SynthFilterType::SvfHp6 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let lp_l = self.svf1_l.tick_one_pole(x_l, g);
+                let lp_r = self.svf1_r.tick_one_pole(x_r, g);
+                if params.kind == SynthFilterType::SvfLp6 { (lp_l, lp_r) } else { (x_l - lp_l, x_r - lp_r) }
+            }
+            SynthFilterType::SvfLp18 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (2.0 - 1.92 * res).max(0.06);
+                let (lp_l, _, _) = self.svf1_l.tick(x_l, g, k);
+                let (lp_r, _, _) = self.svf1_r.tick(x_r, g, k);
+                (self.svf2_l.tick_one_pole(lp_l, g), self.svf2_r.tick_one_pole(lp_r, g))
+            }
+            SynthFilterType::SvfHp18 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (2.0 - 1.92 * res).max(0.06);
+                let (_, _, hp_l) = self.svf1_l.tick(x_l, g, k);
+                let (_, _, hp_r) = self.svf1_r.tick(x_r, g, k);
+                (hp_l - self.svf2_l.tick_one_pole(hp_l, g), hp_r - self.svf2_r.tick_one_pole(hp_r, g))
+            }
+            SynthFilterType::SvfNotch24 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (2.0 - 1.85 * res).max(0.12);
+                let (lp_l, _, hp_l) = self.svf1_l.tick(x_l, g, k);
+                let (lp_r, _, hp_r) = self.svf1_r.tick(x_r, g, k);
+                let (lp2_l, _, hp2_l) = self.svf2_l.tick(lp_l + hp_l, g, k);
+                let (lp2_r, _, hp2_r) = self.svf2_r.tick(lp_r + hp_r, g, k);
+                (lp2_l + hp2_l, lp2_r + hp2_r)
+            }
+            SynthFilterType::SvfPeak24 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (2.0 - 1.85 * res).max(0.12);
+                let boost = 1.5 + res * 3.0;
+                let (lp_l, bp_l, hp_l) = self.svf1_l.tick(x_l, g, k);
+                let (lp_r, bp_r, hp_r) = self.svf1_r.tick(x_r, g, k);
+                let (lp2_l, bp2_l, hp2_l) = self.svf2_l.tick(lp_l + hp_l + bp_l * boost, g, k);
+                let (lp2_r, bp2_r, hp2_r) = self.svf2_r.tick(lp_r + hp_r + bp_r * boost, g, k);
+                (lp2_l + hp2_l + bp2_l * boost, lp2_r + hp2_r + bp2_r * boost)
             }
             SynthFilterType::SvfLp12 => {
                 let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
@@ -450,18 +508,14 @@ impl StereoSynthFilter {
     }
 
     #[inline(always)]
-    fn ladder_tick(st: &mut [f32; 4], x: f32, g: f32, k: f32, is_12db: bool) -> f32 {
+    fn ladder_tick(st: &mut [f32; 4], x: f32, g: f32, k: f32, tap: usize) -> f32 {
         let u = (x - k * st[3]).tanh();
         for stage in 0..4 {
             let inp = if stage == 0 { u } else { st[stage - 1] };
             let v = (inp - st[stage]) * g;
             st[stage] = flush_denormal(st[stage] + v);
         }
-        if is_12db {
-            st[1]
-        } else {
-            st[3]
-        }
+        st[tap]
     }
 }
 

@@ -124,7 +124,7 @@ impl AutoEqAnalyzer {
 
     /// Load factory "Ideal / Source" reference profiles for instant EQ Matching or Masking Separation!
     /// 0 = Club Sub Bass, 1 = Neuro / DnB Bass, 2 = Modern Trap 808,
-    /// 3 = Warm Analog Moog, 4 = Pink Reference (-3 dB/oct), 5 = Kick Drum Collision Ref
+    /// 3 = Warm Analog Moog, 4 = Pink Reference (-3 dB/oct)
     pub fn load_source_profile(&mut self, profile: u8) {
         for (i, slot) in self.source_db.iter_mut().enumerate() {
             let t = i as f32 / (SPEC_BINS - 1) as f32;
@@ -158,14 +158,7 @@ impl AutoEqAnalyzer {
                     -21.0 - 2.6 * oct + warmth + hi_roll
                 }
                 // 4: Pink Reference (-3 dB/oct mastering balance)
-                4 => -18.0 - 3.0 * oct,
-                // 5: Kick Drum Collision Ref (peaking at 55 Hz punch & 3.2 kHz beater click — great for SEPARATE!)
-                _ => {
-                    let thump = 14.0 * (-((f.log2() - 5.85) / 0.48).powi(2)).exp();
-                    let body = 4.0 * (-((f.log2() - 6.9) / 0.55).powi(2)).exp();
-                    let click = 6.0 * (-((f.log2() - 11.6) / 0.55).powi(2)).exp();
-                    -38.0 + thump + body + click
-                }
+                _ => -18.0 - 3.0 * oct,
             };
             *slot = db.clamp(-84.0, 0.0);
         }
