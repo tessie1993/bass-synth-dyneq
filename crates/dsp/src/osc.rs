@@ -429,11 +429,8 @@ impl OscState {
         out_r *= level * pan_r;
         self.last_mono = 0.5 * (out_l + out_r);
 
-        if params.route == OscRoute::None {
-            (0.0, 0.0)
-        } else {
-            (out_l, out_r)
-        }
+        // Route None is resolved by the mixer so bus sends still carry the signal.
+        (out_l, out_r)
     }
 
     #[allow(clippy::too_many_arguments)]

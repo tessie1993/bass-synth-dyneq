@@ -6,7 +6,7 @@ pub const PATCH_MAGIC: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 23] = [
+const PARAM_RANGES: [(u32, u32); 25] = [
     (0, 3),
     (5, 7),
     (9, 19),
@@ -30,6 +30,8 @@ const PARAM_RANGES: [(u32, u32); 23] = [
     (1700, 1779),
     (1803, 1812),
     (1820, 1851),
+    (2300, 2345),
+    (2360, 2391),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -61,6 +63,7 @@ impl BassSynthEngine {
         if legacy {
             self.reset_serum2_additions();
         }
+        self.reset_mixer_additions();
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };

@@ -29,6 +29,7 @@ pub fn legacy_amount_scale(dest: u32) -> f32 {
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
 pub const MOD_SLOT_PARAM_STRIDE: u32 = 8;
 pub const MOD_SLOT_OUTPUT_BASE: u32 = 1820;
+pub const MOD_SLOT_AUX_CURVE_BASE: u32 = 2360;
 pub const PITCH_BEND_RANGE_ST: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -782,22 +783,23 @@ pub struct ModSlot {
     pub curve: f32, // -1..+1 shaping of the source
     pub aux_invert: bool,
     pub output: f32, // 0..1 scale of the final modulation
+    pub aux_curve: f32, // -1..+1 shaping of the aux source
 }
 
 impl ModSlot {
     pub fn new(source: ModSource, dest: ModDest, amount: f32, bipolar: bool) -> Self {
-        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0 }
+        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
     }
 
     pub fn to(source: ModSource, param_id: u32, amount: f32, bipolar: bool) -> Self {
         let dest = if is_mod_dest(param_id) { param_id } else { 0 };
-        Self { source, dest, amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0 }
+        Self { source, dest, amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
     }
 }
 
 impl Default for ModSlot {
     fn default() -> Self {
-        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0 }
+        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
     }
 }
 
