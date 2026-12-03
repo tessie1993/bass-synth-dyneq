@@ -297,6 +297,10 @@ pub struct BassSynthEngine {
     /// Per matrix slot driving an FX param: value from the newest voice (held while silent) and its smoothed copy.
     fx_mod_raw: [f32; NUM_MOD_SLOTS],
     fx_mod_smooth: [f32; NUM_MOD_SLOTS],
+    /// Disable Smoothing: FX modulation follows the matrix sample by sample, gliding only across a note hand-over.
+    pub fx_mod_exact: bool,
+    fx_mod_note: u64,
+    fx_mod_hand: [f32; NUM_MOD_SLOTS],
     /// Modulated FX buttons and selectors: (param id, value applied, value wanted).
     fx_sw: [(u32, f32, f32); NUM_MOD_SLOTS],
     fx_sw_n: usize,
@@ -389,6 +393,9 @@ impl BassSynthEngine {
             lfo_free_sh: [-1.0; NUM_LFOS],
             fx_mod_raw: [0.0; NUM_MOD_SLOTS],
             fx_mod_smooth: [0.0; NUM_MOD_SLOTS],
+            fx_mod_exact: false,
+            fx_mod_note: 0,
+            fx_mod_hand: [0.0; NUM_MOD_SLOTS],
             fx_sw: [(0, 0.0, 0.0); NUM_MOD_SLOTS],
             fx_sw_n: 0,
             ctl_tick: 0,
@@ -510,6 +517,7 @@ impl BassSynthEngine {
         self.limit_same_note = true;
         self.steal_priority = 0;
         self.filter_extra = [FilterExtra::default(); 2];
+        self.fx_mod_exact = false;
         for e in &mut self.env_params {
             e.atk_curve = 0.0;
             e.dec_curve = 0.0;
@@ -884,6 +892,7 @@ impl BassSynthEngine {
             let Some(spec) = spec else {
                 self.fx_mod_raw[si] = 0.0;
                 self.fx_mod_smooth[si] = 0.0;
+                self.fx_mod_hand[si] = 0.0;
                 continue;
             };
             let k = match fx_dests[..fx_n_dests].iter().position(|d| d.0 == slot.dest) {
@@ -1029,6 +1038,10 @@ impl BassSynthEngine {
             } else {
                 usize::MAX
             };
+            let fx_handoff = fx_voice != usize::MAX && self.voices[fx_voice].age != self.fx_mod_note;
+            if fx_handoff {
+                self.fx_mod_note = self.voices[fx_voice].age;
+            }
             for (vi, v) in self.voices.iter_mut().enumerate() {
                 if !v.active {
                     continue;
@@ -1444,7 +1457,17 @@ impl BassSynthEngine {
                 for &si in &fx_slots[..fx_n_slots] {
                     let si = si as usize;
                     let sm = &mut self.fx_mod_smooth[si];
-                    *sm = flush_denormal(*sm + fx_smooth_c * (self.fx_mod_raw[si] - *sm));
+                    if self.fx_mod_exact {
+                        let raw = self.fx_mod_raw[si];
+                        let hand = &mut self.fx_mod_hand[si];
+                        if fx_handoff {
+                            *hand = *sm - raw;
+                        }
+                        *sm = raw + *hand;
+                        *hand = flush_denormal(*hand * (1.0 - fx_smooth_c));
+                    } else {
+                        *sm = flush_denormal(*sm + fx_smooth_c * (self.fx_mod_raw[si] - *sm));
+                    }
                     off[fx_slot_dest[si] as usize] += *sm;
                 }
                 for (k, (id, dest)) in fx_dests[..fx_n_dests].iter().enumerate() {
@@ -1608,6 +1631,7 @@ impl BassSynthEngine {
             1803 => self.porta_curve = v.clamp(-1.0, 1.0),
             1804 => self.porta_scaled = v >= 0.5,
             1805 => self.note_follows_porta = v >= 0.5,
+            1852 => self.fx_mod_exact = v >= 0.5,
             1806..=1809 => self.env_legato_inv[(id - 1806) as usize] = v >= 0.5,
             1810..=1812 => self.osc_params[(id - 1810) as usize].stack = (v.max(0.0) as u8).min(osc::NUM_STACK_MODES - 1),
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output = v.clamp(0.0, 1.0),
@@ -2038,6 +2062,7 @@ impl BassSynthEngine {
             1804 => if self.porta_scaled { 1.0 } else { 0.0 },
             1805 => if self.note_follows_porta { 1.0 } else { 0.0 },
             1806..=1809 => if self.env_legato_inv[(id - 1806) as usize] { 1.0 } else { 0.0 },
+            1852 => if self.fx_mod_exact { 1.0 } else { 0.0 },
             1810..=1812 => self.osc_params[(id - 1810) as usize].stack as f32,
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output,
             2200..=2235 => {
