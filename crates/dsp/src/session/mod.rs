@@ -541,6 +541,7 @@ impl Session {
             || self.n_input > 0
             || self.tracks[0].mfx.busy()
             || self.rec.state != input::REC_OFF
+            || self.rec.capture_live()
             || self.tracks[1..].iter().any(|t| t.used)
             || !self.tracks[0].strip.is_unity()
             || self.tracks[0].fx.live()
@@ -583,7 +584,7 @@ impl Session {
             self.rec.state = input::REC_OFF;
         }
         if self.playing {
-            if self.rec.state == input::REC_ON {
+            if self.rec.state == input::REC_ON || self.rec.state == input::REC_WAIT {
                 let at = self.current_tick();
                 self.commit_recording(at);
             }
@@ -1285,9 +1286,7 @@ impl Session {
         if self.rec.state == input::REC_COUNT_IN {
             self.tick_count_in();
         }
-        if self.rec.state != input::REC_OFF || self.rec.step_on {
-            self.rec_tick();
-        }
+        self.rec_tick();
         self.auto_tick();
         if self.n_input > 0 {
             self.process_input();
