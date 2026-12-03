@@ -55,6 +55,7 @@ body {
   font-size: 13px;
   line-height: 1.35;
   overflow-x: hidden;
+  overflow-x: clip;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -75,6 +76,7 @@ input {
   width: 100%;
   max-width: 100vw;
   overflow-x: hidden;
+  overflow-x: clip;
   background: linear-gradient(180deg, #1b2025 0%, #161a1f 100%);
 }
 
@@ -1588,4 +1590,72 @@ input {
 }
 .s2-import-status.is-error {
   color: #ff6b8b;
+}
+
+@media (max-width: 900px) {
+  .s2-map-bar {
+    padding: 4px 6px;
+    gap: 4px;
+    margin-bottom: 0;
+  }
+  .s2-map-label {
+    display: none;
+  }
+  .s2-map-chips {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 3px;
+    flex: 1 1 100%;
+  }
+  .s2-map-chips .s2-map-chip {
+    min-width: 0;
+    min-height: 28px;
+    padding: 2px 0;
+    font-size: 9px;
+  }
+  .s2-map-hint {
+    font-size: 10px;
+  }
+  .synth-rack:not(.is-mapping) .s2-map-hint {
+    display: none;
+  }
+}
+
+/* Only the source bar sticks; the header scrolls away */
+.app-header {
+  position: static;
+}
+.keyboard-dock {
+  position: static;
+}
+
+.s2-module-label {
+  cursor: pointer;
+  text-decoration: underline dotted rgba(238, 253, 255, 0.35);
+  text-underline-offset: 3px;
+}
+.s2-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin-top: 3px;
+}
+.s2-menu-item:disabled {
+  opacity: 0.35;
+}
+.s2-knob-menu-row {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.s2-import-btn {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+.kb-tune-grp {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
 }

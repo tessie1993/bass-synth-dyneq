@@ -46,6 +46,18 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
+export const KEYBOARD_SCALES = Object.freeze([
+  { name: 'Chromatic', steps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+  { name: 'Major', steps: [0, 2, 4, 5, 7, 9, 11] },
+  { name: 'Minor', steps: [0, 2, 3, 5, 7, 8, 10] },
+  { name: 'Dorian', steps: [0, 2, 3, 5, 7, 9, 10] },
+  { name: 'Phrygian', steps: [0, 1, 3, 5, 7, 8, 10] },
+  { name: 'Harmonic Minor', steps: [0, 2, 3, 5, 7, 8, 11] },
+  { name: 'Minor Pentatonic', steps: [0, 3, 5, 7, 10] },
+  { name: 'Major Pentatonic', steps: [0, 2, 4, 7, 9] },
+  { name: 'Blues', steps: [0, 3, 5, 6, 7, 10] },
+]);
+
 export class BassSynthAudioEngine {
   constructor() {
     this._ready = false;
@@ -571,25 +583,66 @@ export class BassSynthAudioEngine {
     this._emit('refresh');
   }
 
+  // Keyboard TRANSPOSE / KEY / SCALE: out-of-scale notes conform to the scale
+  setKeyboardTuning(t) {
+    this._kbTuning = { transpose: 0, key: 0, scale: 0, ...(this._kbTuning || {}), ...t };
+    this.allNotesOff();
+    this._noteMap = {};
+  }
+
+  getKeyboardTuning() {
+    return { transpose: 0, key: 0, scale: 0, ...(this._kbTuning || {}) };
+  }
+
+  _mapNote(src) {
+    const t = this.getKeyboardTuning();
+    let n = src + (t.transpose | 0);
+    const sc = KEYBOARD_SCALES[t.scale | 0];
+    if (sc && sc.steps.length < 12) {
+      const rel = (((n - t.key) % 12) + 12) % 12;
+      let best = 0;
+      for (let i = 0; i < sc.steps.length; i++) if (sc.steps[i] <= rel) best = sc.steps[i];
+      n -= rel - best;
+    }
+    return Math.max(0, Math.min(127, n));
+  }
+
+  // Patch text of a freshly created engine (Serum's "Init Preset")
+  getInitPatchText() {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.engine_export_patch !== 'function' || typeof ex.engine_destroy !== 'function') return null;
+    const p = ex.engine_create(this._ctx ? this._ctx.sampleRate : 48000);
+    const len = ex.engine_export_patch(p);
+    const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), len).slice());
+    ex.engine_destroy(p);
+    return text;
+  }
+
   noteOn(midiNote, velocity = 0.85) {
-    const note = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const note = this._mapNote(srcNote);
+    this._noteMap = this._noteMap || {};
+    this._noteMap[srcNote] = note;
     const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.85));
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'noteOn', note, vel });
     } else if (this._shadowExports && this._shadowPtr) {
       this._shadowExports.engine_note_on(this._shadowPtr, note, vel);
     }
-    this._emit('note', { note, on: true, velocity: vel });
+    this._emit('note', { note: srcNote, on: true, velocity: vel });
   }
 
   noteOff(midiNote) {
-    const note = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const map = this._noteMap || {};
+    const note = map[srcNote] != null ? map[srcNote] : srcNote;
+    delete map[srcNote];
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'noteOff', note });
     } else if (this._shadowExports && this._shadowPtr) {
       this._shadowExports.engine_note_off(this._shadowPtr, note);
     }
-    this._emit('note', { note, on: false, velocity: 0 });
+    this._emit('note', { note: srcNote, on: false, velocity: 0 });
   }
 
   allNotesOff() {
