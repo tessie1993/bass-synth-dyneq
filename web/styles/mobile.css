@@ -500,3 +500,6 @@
 
 /* == TOUCH-CONTROLS begin == */
 /* == TOUCH-CONTROLS end == */
+
+/* SONG page: the keyboard dock is shown only through the page's keyboard toggle. */
+.is-song-hidden { display: none !important; }

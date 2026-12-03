@@ -29,7 +29,7 @@ pub fn note_from7(r: &[f32]) -> Option<Note> {
         return None;
     }
     let f = |v: f32, d: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { d };
-    Some(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel: f(r[3], 0.8), mute: r[4] >= 0.5, chance: f(r[5], 1.0), rel: f(r[6], 0.5), id: 0 })
+    Some(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel: f(r[3], 0.8), mute: r[4] >= 0.5, chance: f(r[5], 1.0), rel: f(r[6], 0.5), id: 0, dev: 0.0 })
 }
 
 pub fn note_rec(n: &Note) -> [f32; NOTE_REC] {
@@ -145,7 +145,7 @@ impl MidiClip {
             let id = r[0] as u32;
             let Some(n) = note_from7(&r[1..]) else { continue };
             if let Some(i) = self.note_index(id) {
-                self.notes[i] = Note { id, ..n };
+                self.notes[i] = Note { id, dev: self.notes[i].dev, ..n };
                 k += 1;
             }
         }
@@ -181,6 +181,7 @@ impl MidiClip {
             5 => n.mute = v >= 0.5,
             6 => n.chance = (v as f32).clamp(0.0, 1.0),
             7 => n.rel = (v as f32).clamp(0.0, 1.0),
+            8 => n.dev = (v as f32).clamp(-1.0, 1.0),
             _ => return false,
         }
         self.touched();

@@ -320,8 +320,8 @@ export function makeRollApi(engine) {
 
   function transport() {
     const s = engine.getSessionState ? engine.getSessionState() : null;
-    if (!s) return { playing: false, tick: 0, bpm: 120 };
-    return { playing: s[0] >= 0.5, tick: s[1], bpm: s[3] || 120 };
+    if (!s) return { playing: false, tick: 0, bpm: 120, loopOn: false, loopStart: 0, loopEnd: 0 };
+    return { playing: s[0] >= 0.5, tick: s[1], bpm: s[3] || 120, loopOn: s[4] >= 0.5, loopStart: s[5], loopEnd: s[6] };
   }
 
   // Clip-content tick of the transport inside placement `pl`, or -1 outside it.
@@ -386,6 +386,67 @@ export function makeRollApi(engine) {
     return out;
   }
 
+  // Record fields of session_record_get / session_record_set (state 2, take start 4, step input 10..13, take revision 15).
+  const recordGet = async (field) => (await call('session_record_get', [field])).value;
+  const recordSet = (field, val) => call('session_record_set', [field, val]).then((r) => r.value);
+
+  // The growing take placement on a track while recording, or -1.
+  const takePlacement = async (track) => (await call('session_record_take', [track])).value;
+
+  // Clip-content tick of placement `id` at the transport, or null when the engine does not answer it.
+  async function placePlayhead(id) {
+    if (!(await extended())) return null;
+    return (await call('session_place_playhead', [id])).value;
+  }
+
+  // Redraw key of a clip; -1 when the engine does not carry it.
+  async function revision(clip) {
+    if (!(await extended())) return -1;
+    return (await call('session_midi_clip_get', [clip, 11])).value;
+  }
+
+  // Clip-level ops: 0 DUPLICATE LOOP, 1 CROP, 2 clear range, 3 insert time, 4 delete time. One undo step.
+  const clipOp = (clip, op, a = 0, b = 0) => serial(async () => (await call('session_midi_clip_op', [clip, op, a, b])).value);
+
+  // Standard MIDI file bytes of a clip from the engine, or null.
+  async function exportClip(clip) {
+    if (!(await extended())) return null;
+    const r = await call('session_midi_clip_export', [clip], { readDoc: true });
+    return r.value > 0 && r.doc ? r.doc : null;
+  }
+
+  // New empty MIDI clip on `track` at `start` ticks; answers { placement, clip } or null.
+  function createClip(track, start, length) {
+    return grouped(async () => {
+      if (await extended()) {
+        const pl = (await call('session_midi_clip_create', [track, start, length])).value;
+        if (!(pl >= 0)) return null;
+        return { placement: pl, clip: (await call('session_place_info', [pl, 2])).value };
+      }
+      const clip = (await call('session_midi_clip_new', [length, 1])).value;
+      if (!(clip >= 0)) return null;
+      const pl = (await call('session_place', [track, 0, clip, start, length, 0, 1])).value;
+      return pl >= 0 ? { placement: pl, clip } : null;
+    });
+  }
+
+  // Restores the played timing (quant 0) or re-quantises a recorded clip.
+  const requantise = (clip, quant) => serial(async () => (await call('session_record_requantise', [clip, quant])).value);
+
+  // Track kind from the session state: 0 main synth, 2 AUDIO, 3 MIDI, -1 unused.
+  function trackKind(track) {
+    const s = engine.getSessionState ? engine.getSessionState() : null;
+    const i = STATE_HEAD + track * STATE_PER_TRACK;
+    if (!s || i + 1 >= s.length) return track === 0 ? 0 : -1;
+    return s[i] >= 0.5 ? s[i + 1] | 0 : -1;
+  }
+
+  // The selected track, or -1.
+  function selectedTrack() {
+    const s = engine.getInstState ? engine.getInstState() : null;
+    return s && s.track != null ? s.track : -1;
+  }
+
   const undo = () => serial(() => call('session_undo'));
   const redo = () => serial(() => call('session_redo'));
 
@@ -395,5 +456,6 @@ export function makeRollApi(engine) {
   return {
     call, settled, extended, clipInfo, setInfo, readNotes, commit, tool, duplicateLoop, readCtl, putCtl, takeNotes, recordState, heldNotes,
     trackColor, placements, transport, localTick, soundingPlacement, seek, audition, auditionOff, instrument, padNames, undo, redo,
+    recordGet, recordSet, takePlacement, placePlayhead, revision, clipOp, exportClip, createClip, requantise, trackKind, selectedTrack,
   };
 }

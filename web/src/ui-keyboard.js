@@ -298,7 +298,6 @@ export function mountKeyboardBar(container, engine) {
   const wheelsGrp = document.createElement('div');
   wheelsGrp.className = 'kb-wheels';
   playArea.appendChild(wheelsGrp);
-  playArea.appendChild(quickBar);
   playArea.appendChild(keysOuter);
   root.appendChild(playArea);
 
@@ -340,7 +339,9 @@ export function mountKeyboardBar(container, engine) {
   const tbBpm = mkBtn('kb-tb-btn kb-tb-bpm', '', 'Tempo');
   tbBpmGrp.append(tbBpm);
   const tbGear = mkBtn('kb-tb-btn kb-tb-gear', '⚙', 'Keyboard settings');
-  dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbPlay, tbArp, tbBpmGrp, tbGear);
+  // Transport, tempo and the arpeggiator live in the page transport and the track's devices, not here.
+  const tbKeys = mkBtn('kb-tb-btn kb-tb-keys', '', 'Keyboard size');
+  dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbKeys);
   root.insertBefore(dockBar, playArea);
 
   const bendGrp = document.createElement('div');
@@ -520,7 +521,6 @@ export function mountKeyboardBar(container, engine) {
         topStrip.append(voiceGrp, octGrp, tuneGrp, pianoGrp);
         root.insertBefore(topStrip, dockBar);
         wheelsGrp.insertBefore(rangeBox, modWheel.el);
-        playArea.insertBefore(quickBar, keysOuter);
         syncAll();
         syncTune();
       },
@@ -667,6 +667,7 @@ export function mountKeyboardBar(container, engine) {
     });
     return b;
   };
+  tbKeys.addEventListener('click', () => sizeBtn.click());
   sizeBtn.addEventListener('click', () => {
     kbPrefs.keys = KEY_COUNTS[(KEY_COUNTS.indexOf(kbPrefs.keys) + 1) % KEY_COUNTS.length];
     saveKbPrefs();
@@ -686,6 +687,7 @@ export function mountKeyboardBar(container, engine) {
     tbOct.textContent = `C${baseOctave}`;
     const NUM_KEYS = kbPrefs.keys;
     sizeBtn.textContent = `${Math.round((NUM_KEYS - 1) / 12)} OCT`;
+    tbKeys.textContent = `${Math.round((NUM_KEYS - 1) / 12)} OCT`;
     keysOuter.classList.toggle('is-tall', !!kbPrefs.tall);
     keysOuter.dataset.keys = String(NUM_KEYS);
     const tuning = engine.getKeyboardTuning ? engine.getKeyboardTuning() : { key: 0, scale: 0 };
@@ -1038,6 +1040,37 @@ export function mountKeyboardBar(container, engine) {
   });
   engine.on('refresh', syncAll);
   engine.on('preset', syncAll);
+
+  // SONG page: the keyboard stays hidden unless the page's keyboard toggle shows it.
+  let kbSong = false;
+  let kbSongShown = false;
+  let kbBeforeSong = null;
+  const kbPaintSong = () => {
+    root.dataset.kbPage = kbSong ? 'song' : '';
+    container.classList.toggle('is-song-hidden', kbSong && !kbSongShown);
+    window.dispatchEvent(new CustomEvent('kb-shown', { detail: { shown: !kbSong || kbSongShown } }));
+  };
+  window.addEventListener('kb-page', (e) => {
+    const song = !!(e.detail && e.detail.page === 'arrange');
+    if (song === kbSong) return;
+    kbSong = song;
+    if (song) {
+      kbBeforeSong = dockState;
+      releaseHeldKeys();
+      applyDock(kbSongShown ? kbBeforeSong || 'full' : 'hidden', false);
+    } else if (kbBeforeSong) {
+      applyDock(kbBeforeSong, false);
+      kbBeforeSong = null;
+    }
+    kbPaintSong();
+  });
+  window.addEventListener('kb-toggle', (e) => {
+    if (!kbSong) return;
+    kbSongShown = e.detail && typeof e.detail.shown === 'boolean' ? e.detail.shown : !kbSongShown;
+    releaseHeldKeys();
+    applyDock(kbSongShown ? (kbBeforeSong && kbBeforeSong !== 'hidden' ? kbBeforeSong : 'full') : 'hidden', false);
+    kbPaintSong();
+  });
 
   buildKeyboardKeys();
   syncAll();
