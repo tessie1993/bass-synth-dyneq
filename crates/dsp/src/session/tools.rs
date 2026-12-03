@@ -1,14 +1,11 @@
-//! Clip tools: split, duplicate, consolidate, quantise, transpose, reverse, bounce and freeze.
+//! Clip tools: split, duplicate, consolidate, quantise, transpose, reverse and unfreeze.
 
 use super::clips::{MidiClip, Note};
 use super::pool::MAX_SAMPLE_FRAMES;
-use super::{ClipRef, Frozen, Placement, Session, TrackKind, EPS, MAX_PLACEMENTS, PPQN};
-use crate::BassSynthEngine;
-
-const BOUNCE_BLOCK: usize = 128;
+use super::{ClipRef, Placement, Session, TrackKind, EPS, MAX_PLACEMENTS, PPQN};
 
 impl Session {
-    fn push_placement(&mut self, track: usize, mut p: Placement) -> i32 {
+    pub(super) fn push_placement(&mut self, track: usize, mut p: Placement) -> i32 {
         let total: usize = self.tracks.iter().map(|t| t.placements.len()).sum();
         if total >= MAX_PLACEMENTS {
             return -1;
@@ -63,32 +60,22 @@ impl Session {
     }
 
     /// Notes a MIDI placement plays in [wa, wb), relative to `origin`, cut at the placement end.
-    fn placement_notes(p: &Placement, c: &MidiClip, wa: f64, wb: f64, origin: f64, out: &mut Vec<Note>) {
+    pub(super) fn placement_notes(p: &Placement, c: &MidiClip, wa: f64, wb: f64, origin: f64, out: &mut Vec<Note>) {
         let base = p.start - p.offset;
         let looped = (p.looped || c.looped) && c.length > 0.0;
-        let len = if c.length > 0.0 { c.length } else { f64::INFINITY };
-        let (la, lb) = (wa - base, wb - base);
-        let mut k = if looped { (la / len).floor().max(0.0) } else { 0.0 };
-        loop {
-            let off = k * len;
-            if off >= lb {
-                break;
-            }
-            for n in &c.notes {
+        let (la, lb) = (wa.max(p.start) - base, wb.min(p.end()) - base);
+        c.segments(looped, la, lb, |off, ca, cb, cs, ce| {
+            for n in &c.notes[c.first_at(ca.max(cs) - EPS)..] {
+                if n.start >= cb - EPS || n.start >= ce {
+                    break;
+                }
                 let s = base + off + n.start;
-                if n.start >= len || s < wa - EPS || s >= wb - EPS {
-                    continue;
-                }
-                let e = (s + n.len).min(wb).min(base + off + len);
+                let e = (s + n.len).min(wb).min(p.end()).min(base + off + ce);
                 if e > s {
-                    out.push(Note { start: s - origin, len: e - s, ..*n });
+                    out.push(Note { start: s - origin, len: e - s, id: 0, ..*n });
                 }
             }
-            if !looped {
-                break;
-            }
-            k += 1.0;
-        }
+        });
     }
 
     /// Merges the placements of `track` that overlap [start, end) into one new clip placed at
@@ -246,102 +233,5 @@ impl Session {
         self.pool.free(f.sample as usize);
         self.jump = true;
         true
-    }
-}
-
-impl BassSynthEngine {
-    /// Renders [start, end) ticks plus `tail_s` seconds offline into a new stereo pool sample,
-    /// from a fresh copy of the synth patch and the session (deterministic, faster than real time,
-    /// block-size independent). `track` -1 bounces the whole arrangement through the master stage;
-    /// a track id bounces that track after its inserts, before its fader. Returns the sample id.
-    pub fn bounce(&mut self, track: i32, start: f64, end: f64, tail_s: f64) -> i32 {
-        if !(start.is_finite() && end.is_finite() && end > start && tail_s.is_finite()) {
-            return -1;
-        }
-        if track >= 0 && self.session.tracks.get(track as usize).map_or(true, |t| !t.used) {
-            return -1;
-        }
-        let sr = self.sample_rate;
-        let bpm = self.bpm as f64;
-        let secs = (end - start) / PPQN * 60.0 / bpm + tail_s.clamp(0.0, 60.0);
-        let frames = ((secs * sr as f64).ceil() as usize).min(MAX_SAMPLE_FRAMES);
-        if frames == 0 {
-            return -1;
-        }
-        let mut off = BassSynthEngine::new(sr);
-        off.import_patch(&self.export_patch());
-        off.bpm = self.bpm;
-        off.voice_only = track >= 0;
-        let doc = self.session.save();
-        std::mem::swap(&mut off.session.pool, &mut self.session.pool);
-        let loaded = off.session.load(&doc);
-        if loaded {
-            let s = &mut off.session;
-            if track > 0 {
-                if let Some(t) = s.tracks.get_mut(track as usize) {
-                    t.frozen = None;
-                }
-            }
-            s.loop_on = false;
-            s.seek(start);
-            s.play();
-            if track >= 0 {
-                s.capture = Some((track as usize, Vec::with_capacity(frames * 2 + 2)));
-            }
-        }
-        let mut out = [Vec::with_capacity(frames), Vec::with_capacity(frames)];
-        let (mut l, mut r) = ([0.0_f32; BOUNCE_BLOCK], [0.0_f32; BOUNCE_BLOCK]);
-        let end_tick = end;
-        let mut done = 0;
-        while loaded && done < frames {
-            let n = BOUNCE_BLOCK.min(frames - done);
-            off.process_block(&mut l[..n], &mut r[..n]);
-            out[0].extend_from_slice(&l[..n]);
-            out[1].extend_from_slice(&r[..n]);
-            done += n;
-            if off.session.playing() && off.session.position() >= end_tick {
-                off.session.stop();
-            }
-        }
-        if let Some((_, buf)) = off.session.capture.take() {
-            for (i, pair) in buf.chunks_exact(2).enumerate().take(frames) {
-                out[0][i] = pair[0];
-                out[1][i] = pair[1];
-            }
-        }
-        std::mem::swap(&mut off.session.pool, &mut self.session.pool);
-        if !loaded {
-            return -1;
-        }
-        let id = self.session.pool.alloc(frames, 2, sr);
-        if id < 0 {
-            return -1;
-        }
-        self.session.pool.write(id as usize, 0, 0, &out[0]);
-        self.session.pool.write(id as usize, 1, 0, &out[1]);
-        id
-    }
-
-    /// Freezes track 1..=7: bounces it from tick 0 to its last placement plus `tail_s`, then
-    /// plays that bounce while its instrument and inserts sleep. Returns the bounce sample id.
-    pub fn freeze_track(&mut self, track: usize, tail_s: f64) -> i32 {
-        if track == 0 || self.session.tracks.get(track).map_or(true, |t| !t.used || t.frozen.is_some()) {
-            return -1;
-        }
-        let end = self.session.arrangement_end(Some(track)).max(PPQN);
-        let id = self.bounce(track as i32, 0.0, end, tail_s);
-        if id < 0 {
-            return -1;
-        }
-        let bpm = self.bpm as f64;
-        let t = &mut self.session.tracks[track];
-        t.frozen = Some(Frozen { sample: id, bpm });
-        t.inst_panic();
-        if let Some(e) = &mut t.synth {
-            e.all_notes_off();
-        }
-        t.n_active = 0;
-        self.session.touch();
-        id
     }
 }

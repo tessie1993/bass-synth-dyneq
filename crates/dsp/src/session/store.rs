@@ -13,11 +13,15 @@ use crate::sidechain::{SC_DEFS, SC_ID_BASE, SC_LEN};
 use std::sync::Arc;
 
 /// Current document format; `DOC_MAGIC_V1` documents still load.
-pub const DOC_MAGIC: &[u8; 4] = b"BSS2";
+pub const DOC_MAGIC: &[u8; 4] = b"BSS3";
+/// Previous format: eight track slots, no track count.
+pub const DOC_MAGIC_V2: &[u8; 4] = b"BSS2";
 pub const DOC_MAGIC_V1: &[u8; 4] = b"BSS1";
+/// Track slots in documents without a track count.
+const OLD_TRACKS: usize = 8;
 pub const UNDO_DEPTH: usize = 64;
 
-const FX_IDS: [(u32, u32); 4] = [(270, 287), (1400, 1431), (1440, 1484), (2000, 2199)];
+const FX_IDS: [(u32, u32); 7] = [(270, 287), (1400, 1434), (1440, 1484), (2000, 2199), (3800, 3823), (3900, 4199), (4600, 4639)];
 
 struct W(Vec<u8>);
 
@@ -182,7 +186,7 @@ pub(super) fn legacy_doc(keyed_mode: bool, pads: &[Pad; NUM_PADS], k: &Keyed, cl
     w.b(false);
     w.f32(1.0);
     w.u32(4);
-    for ti in 0..MAX_TRACKS {
+    for ti in 0..OLD_TRACKS {
         w.b(ti < 2);
         if ti >= 2 {
             continue;
@@ -518,6 +522,8 @@ enum InstDoc {
     Sampler(Vec<u8>),
     Kit(Box<KitDoc>),
     LegacyKeyed(Keyed),
+    Poly(Vec<u8>),
+    Simple(Vec<u8>),
 }
 
 fn put_midi(w: &mut W, c: &MidiClip) {
@@ -545,11 +551,13 @@ fn get_midi(r: &mut R) -> Option<MidiClip> {
         let vel = r.f32()?.clamp(0.0, 1.0);
         let mute = r.b()?;
         if start >= 0.0 && len > 0.0 {
-            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0 });
+            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0, rel: 0.5, id: 0, dev: 0.0 });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-    Some(MidiClip { notes, length, looped, ..Default::default() })
+    let mut c = MidiClip { notes, length, looped, ..Default::default() };
+    c.assign_ids();
+    Some(c)
 }
 
 fn put_audio(w: &mut W, c: &AudioClip) {
@@ -677,7 +685,7 @@ fn get_ext(r: &mut R, midi: &mut [Option<MidiClip>], audio: &mut [Option<AudioCl
         let k = r.count(super::clips::MAX_CTL_POINTS)?;
         let mut ctl = Vec::with_capacity(k);
         for _ in 0..k {
-            let (tick, lane, val) = (r.f64()?, r.u8()? & 1, r.f32()?);
+            let (tick, lane, val) = (r.f64()?, r.u8()?, r.f32()?);
             ctl.push(super::clips::CtlPoint { tick: tick.max(0.0), lane, val: val.clamp(-1.0, 1.0) });
         }
         if let Some(Some(c)) = midi.get_mut(i) {
@@ -740,6 +748,11 @@ struct Doc {
     audio: Vec<Option<AudioClip>>,
     /// Warp settings of SAMPLER tracks and DRUM KIT pad layers.
     warp: Vec<WarpDoc>,
+    /// MIDI effect chains by track.
+    mfx: Vec<(usize, Vec<super::midifx::DevDoc>)>,
+    /// Track names, colours, order, returns and master bus (None in older documents).
+    e2: Option<E2Doc>,
+    e4: Option<super::groove::E4Doc>,
 }
 
 /// Warp settings of an instrument target: SAMPLER (pad None) or a DRUM KIT pad layer with its
@@ -884,7 +897,7 @@ fn kind_from(v: u8) -> Option<TrackKind> {
 }
 
 fn put_inst(w: &mut W, t: &super::Track) {
-    w.u8(t.inst as u8);
+    w.u8(if matches!(t.inst, InstKind::PolySynth | InstKind::SimpleSampler) { 0 } else { t.inst as u8 });
     w.b(t.armed);
     match t.inst {
         InstKind::Sampler => {
@@ -910,7 +923,7 @@ fn get_inst(r: &mut R) -> Option<(InstDoc, bool)> {
     let kind = InstKind::from_u32(r.u8()? as u32)?;
     let armed = r.b()?;
     let inst = match kind {
-        InstKind::None => InstDoc::None,
+        InstKind::None | InstKind::PolySynth | InstKind::SimpleSampler => InstDoc::None,
         InstKind::Synth => InstDoc::Synth,
         InstKind::Sampler => {
             let n = r.count(1 << 24)?;
@@ -931,7 +944,12 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     let mut r = R { b, i: 0 };
     let magic = r.take(4)?;
     let v1 = magic == DOC_MAGIC_V1;
-    if !v1 && magic != DOC_MAGIC {
+    let v3 = magic == DOC_MAGIC;
+    if !v1 && !v3 && magic != DOC_MAGIC_V2 {
+        return None;
+    }
+    let n_tracks = if v3 { r.u32()? as usize } else { OLD_TRACKS };
+    if n_tracks == 0 || n_tracks > MAX_TRACKS {
         return None;
     }
     let next_pid = r.u32()?;
@@ -942,6 +960,10 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     let mut tracks = Vec::with_capacity(MAX_TRACKS);
     let mut n_place = 0;
     for ti in 0..MAX_TRACKS {
+        if ti >= n_tracks {
+            tracks.push(TrackDoc { used: false, kind: TrackKind::Audio, strip: Strip::default(), chain: Vec::new(), inst: InstDoc::None, armed: false, placements: Vec::new(), patch: None, frozen: None });
+            continue;
+        }
         let used = r.b()?;
         if !used {
             tracks.push(TrackDoc { used, kind: TrackKind::Audio, strip: Strip::default(), chain: Vec::new(), inst: InstDoc::None, armed: false, placements: Vec::new(), patch: None, frozen: None });
@@ -1018,6 +1040,22 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     }
     get_ext(&mut r, &mut midi, &mut audio);
     let warp = get_warp(&mut r, &mut audio).unwrap_or_default();
+    let mfx = super::midifx::read_section(r.b, &mut r.i).unwrap_or_default();
+    let e2 = get_e2(r.b, r.i, &mut midi);
+    let e4 = super::groove::read_section(r.b, r.i, &mut midi);
+    for (ti, kind, bytes) in get_sci(r.b, r.i).unwrap_or_default() {
+        if let Some(t) = tracks.get_mut(ti).filter(|t| t.used && t.kind != TrackKind::Audio && matches!(t.inst, InstDoc::None)) {
+            t.inst = if kind == InstKind::PolySynth as u8 { InstDoc::Poly(bytes) } else { InstDoc::Simple(bytes) };
+        }
+    }
+    for (ti, pad, sp) in get_dks(r.b, r.i).unwrap_or_default() {
+        if let Some(InstDoc::Kit(kd)) = tracks.get_mut(ti).map(|t| &mut t.inst) {
+            match kd.pads.iter_mut().find(|(i, _)| *i == pad) {
+                Some((_, p)) => p.synth = sp,
+                None => kd.pads.push((pad, KitPad { synth: sp, ..KitPad::default() })),
+            }
+        }
+    }
     for t in &tracks {
         for p in &t.placements {
             let ok = match p.clip {
@@ -1029,7 +1067,224 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             }
         }
     }
-    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp }, refs))
+    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp, mfx, e2, e4 }, refs))
+}
+
+const E2_TAG: &[u8; 4] = b"E2M1";
+
+/// Track names, colours, order, returns shown and the master bus of a document.
+struct E2Doc {
+    names: Vec<String>,
+    colors: Vec<i32>,
+    order: Vec<usize>,
+    returns_shown: [bool; 2],
+    master: Strip,
+    master_chain: Vec<(u32, f32)>,
+}
+
+fn put_e2(w: &mut W, s: &Session) {
+    let mut b = W(Vec::with_capacity(1024));
+    b.u32(s.meta.names.len() as u32);
+    for (n, c) in s.meta.names.iter().zip(&s.meta.colors) {
+        b.str(n);
+        b.i32(*c);
+    }
+    b.u32(s.meta.order.len() as u32);
+    for &o in &s.meta.order {
+        b.u32(o as u32);
+    }
+    b.b(s.meta.returns_shown[0]);
+    b.b(s.meta.returns_shown[1]);
+    put_strip(&mut b, &s.master.strip);
+    put_chain(&mut b, &s.master.fx);
+    let clips: Vec<(usize, &MidiClip)> = s.midi_clips.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))).collect();
+    b.u32(clips.len() as u32);
+    for (i, c) in clips {
+        b.u32(i as u32);
+        b.str(&c.name);
+        b.i32(c.color);
+        b.f64(c.start_mark);
+        b.f64(c.loop_start);
+        b.f64(c.loop_len);
+        b.u8(c.sig_num);
+        b.u8(c.sig_den);
+        b.u32(c.next_id);
+        b.u32(c.notes.len() as u32);
+        for n in &c.notes {
+            b.u32(n.id);
+            b.f32(n.rel);
+        }
+    }
+    w.0.extend_from_slice(E2_TAG);
+    w.u32(b.0.len() as u32);
+    w.0.extend_from_slice(&b.0);
+}
+
+/// Finds and reads the section from `from` on; clip extras go straight into `midi`.
+const SCI_TAG: &[u8; 4] = b"SCI1";
+
+fn put_sci(w: &mut W, s: &Session) {
+    let mut body = W(Vec::new());
+    let mut n = 0u32;
+    for (ti, t) in s.tracks.iter().enumerate().filter(|(_, t)| t.used) {
+        let mut b = Vec::new();
+        if let Some(x) = t.poly() {
+            x.write(&mut b);
+        } else if let Some(x) = t.ssmp() {
+            x.write(&mut b);
+        } else {
+            continue;
+        }
+        body.u32(ti as u32);
+        body.u8(t.inst as u8);
+        body.u32(b.len() as u32);
+        body.0.extend_from_slice(&b);
+        n += 1;
+    }
+    if n == 0 {
+        return;
+    }
+    w.0.extend_from_slice(SCI_TAG);
+    w.u32(body.0.len() as u32 + 4);
+    w.u32(n);
+    w.0.extend_from_slice(&body.0);
+}
+
+const DKS_TAG: &[u8; 4] = b"DKS1";
+
+fn put_dks(w: &mut W, s: &Session) {
+    let def = crate::scfx::drum_synth::SynthPad::default();
+    let mut body = W(Vec::new());
+    let mut n = 0u32;
+    for (ti, t) in s.tracks.iter().enumerate().filter(|(_, t)| t.used) {
+        let Some(k) = &t.kit else { continue };
+        for (pi, p) in k.pads.iter().enumerate() {
+            if p.synth == def {
+                continue;
+            }
+            body.u32(ti as u32);
+            body.u8(pi as u8);
+            for v in p.synth.v {
+                body.f32(v);
+            }
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return;
+    }
+    w.0.extend_from_slice(DKS_TAG);
+    w.u32(body.0.len() as u32 + 4);
+    w.u32(n);
+    w.0.extend_from_slice(&body.0);
+}
+
+fn get_dks(b: &[u8], from: usize) -> Option<Vec<(usize, u8, crate::scfx::drum_synth::SynthPad)>> {
+    use crate::scfx::drum_synth::{sf, SynthPad};
+    let at = b.get(from..)?.windows(4).position(|x| x == DKS_TAG)? + from;
+    let mut r = R { b, i: at + 4 };
+    let len = r.u32()? as usize;
+    let end = r.i.checked_add(len)?;
+    if end > b.len() {
+        return None;
+    }
+    let mut r = R { b: &b[..end], i: r.i };
+    let n = r.count(MAX_TRACKS * KIT_PADS)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ti = r.u32()? as usize;
+        let pad = r.u8()?;
+        let mut sp = SynthPad::default();
+        for f in 0..sf::COUNT as u32 {
+            let v = r.f32()?;
+            sp.set(f, v);
+        }
+        if ti < MAX_TRACKS && (pad as usize) < KIT_PADS {
+            out.push((ti, pad, sp));
+        }
+    }
+    Some(out)
+}
+
+fn get_sci(b: &[u8], from: usize) -> Option<Vec<(usize, u8, Vec<u8>)>> {
+    let at = b.get(from..)?.windows(4).position(|x| x == SCI_TAG)? + from;
+    let mut r = R { b, i: at + 4 };
+    let len = r.u32()? as usize;
+    let end = r.i.checked_add(len)?;
+    if end > b.len() {
+        return None;
+    }
+    let mut r = R { b: &b[..end], i: r.i };
+    let n = r.count(MAX_TRACKS)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ti = r.u32()? as usize;
+        let kind = r.u8()?;
+        let len = r.count(1 << 20)?;
+        let bytes = r.take(len)?.to_vec();
+        if ti < MAX_TRACKS && (kind == InstKind::PolySynth as u8 || kind == InstKind::SimpleSampler as u8) {
+            out.push((ti, kind, bytes));
+        }
+    }
+    Some(out)
+}
+
+fn get_e2(b: &[u8], from: usize, midi: &mut [Option<MidiClip>]) -> Option<E2Doc> {
+    let at = b.get(from..)?.windows(4).position(|x| x == E2_TAG)? + from;
+    let mut r = R { b, i: at + 4 };
+    let len = r.u32()? as usize;
+    let end = r.i.checked_add(len)?;
+    if end > b.len() {
+        return None;
+    }
+    let mut r = R { b: &b[..end], i: r.i };
+    let n = r.count(4096)?;
+    let mut names = Vec::with_capacity(n);
+    let mut colors = Vec::with_capacity(n);
+    for _ in 0..n {
+        names.push(super::clips::clip_name(&r.str()?));
+        colors.push(r.i32()?.clamp(-1, 255));
+    }
+    let k = r.count(4096)?;
+    let mut order = Vec::with_capacity(k);
+    for _ in 0..k {
+        order.push(r.u32()? as usize);
+    }
+    let returns_shown = [r.b()?, r.b()?];
+    let mut master = Strip::default();
+    get_strip(&mut r, &mut master)?;
+    let master_chain = get_chain(&mut r)?;
+    for _ in 0..r.count(MAX_CLIPS)? {
+        let i = r.u32()? as usize;
+        let name = r.str()?;
+        let color = r.i32()?;
+        let (sm, ls, ll) = (r.f64()?, r.f64()?, r.f64()?);
+        let (num, den) = (r.u8()?, r.u8()?);
+        let next_id = r.u32()?;
+        let nn = r.count(1 << 20)?;
+        let mut ids = Vec::with_capacity(nn);
+        for _ in 0..nn {
+            ids.push((r.u32()?, r.f32()?));
+        }
+        if let Some(Some(c)) = midi.get_mut(i) {
+            c.name = super::clips::clip_name(&name);
+            c.color = color.clamp(-1, 255);
+            c.start_mark = if sm.is_finite() { sm.max(0.0) } else { 0.0 };
+            c.loop_start = if ls.is_finite() { ls.max(0.0) } else { 0.0 };
+            c.loop_len = if ll.is_finite() { ll.max(0.0) } else { 0.0 };
+            c.sig_num = num.clamp(1, 32);
+            c.sig_den = if [1, 2, 4, 8, 16].contains(&den) { den } else { 4 };
+            if ids.len() == c.notes.len() {
+                for (n, (id, rel)) in c.notes.iter_mut().zip(ids) {
+                    n.id = id;
+                    n.rel = if rel.is_finite() { rel.clamp(0.0, 1.0) } else { 0.5 };
+                }
+            }
+            c.next_id = next_id.max(1);
+            c.assign_ids();
+        }
+    }
+    Some(E2Doc { names, colors, order, returns_shown, master, master_chain })
 }
 
 /// One undo step: the document before an edit and the synth patches it held.
@@ -1053,6 +1308,7 @@ impl Session {
         let patches: Vec<Option<Arc<str>>> = if full { (0..MAX_TRACKS).map(|i| self.patch_of(i)).collect() } else { vec![None; MAX_TRACKS] };
         let mut w = W(Vec::with_capacity(4096));
         w.0.extend_from_slice(DOC_MAGIC);
+        w.u32(MAX_TRACKS as u32);
         w.u32(self.next_pid);
         w.b(self.loop_on);
         w.f64(self.loop_start);
@@ -1125,6 +1381,9 @@ impl Session {
                 if let Some(s) = t.smp() {
                     ids.push(s.sample);
                 }
+                if let Some(s) = t.ssmp() {
+                    ids.push(s.sample);
+                }
                 if let Some(f) = t.frozen {
                     ids.push(f.sample);
                 }
@@ -1147,6 +1406,16 @@ impl Session {
         }
         put_ext(&mut w, &self.midi_clips, &self.audio_clips);
         put_warp(&mut w, self);
+        super::midifx::write_section(&mut w.0, &self.tracks);
+        put_e2(&mut w, self);
+        super::groove::write_section(&mut w.0, self);
+        put_sci(&mut w, self);
+        put_dks(&mut w, self);
+        self.xfade_put(&mut w.0);
+        self.takes_put(&mut w.0);
+        self.console_put(&mut w.0);
+        // Automation trailer stays last: it is found from the end of the document.
+        super::automation::put_tail(&mut w.0, &self.auto);
         w.0
     }
 
@@ -1167,6 +1436,10 @@ impl Session {
         let Some((d, _)) = parse(doc) else { return false };
         let patches = d.tracks.iter().map(|t| t.patch.as_deref().map(Arc::from)).collect();
         self.apply(d, patches);
+        self.auto_from_doc(doc);
+        self.console_from_doc(doc);
+        self.takes_from_doc(doc);
+        self.xfade_from_doc(doc);
         self.undo.clear();
         self.redo.clear();
         self.last_edit = (u32::MAX, u32::MAX);
@@ -1175,6 +1448,10 @@ impl Session {
 
     fn apply(&mut self, mut d: Doc, patches: Vec<Option<Arc<str>>>) {
         let warp = std::mem::take(&mut d.warp);
+        let mfx = std::mem::take(&mut d.mfx);
+        let e2 = d.e2.take();
+        let e4 = d.e4.take();
+        self.e4_loaded(e4);
         let sr = self.sr;
         self.next_pid = self.next_pid.max(d.next_pid);
         self.loop_on = d.loop_on && d.loop_end > d.loop_start;
@@ -1196,6 +1473,8 @@ impl Session {
                     t.synth = None;
                     t.smp = None;
                     t.kit = None;
+                    t.poly = None;
+                    t.ssmp = None;
                     t.inst = InstKind::None;
                     t.armed = false;
                 }
@@ -1218,14 +1497,18 @@ impl Session {
                 InstDoc::Synth => InstKind::Synth,
                 InstDoc::Sampler(_) | InstDoc::LegacyKeyed(_) => InstKind::Sampler,
                 InstDoc::Kit(_) => InstKind::DrumKit,
+                InstDoc::Poly(_) => InstKind::PolySynth,
+                InstDoc::Simple(_) => InstKind::SimpleSampler,
             };
-            if ti > 0 && t.inst != want {
+            if t.inst != want {
                 t.inst_panic();
                 t.n_active = 0;
                 t.synth = None;
                 t.patch = None;
                 t.smp = None;
                 t.kit = None;
+                t.poly = None;
+                t.ssmp = None;
                 t.inst = want;
             }
             match td.inst {
@@ -1246,6 +1529,22 @@ impl Session {
                 InstDoc::Kit(kd) => {
                     let k = t.kit.get_or_insert_with(|| Box::new(DrumKit::new(sr)));
                     k.assign_doc(&kd);
+                }
+                InstDoc::Poly(bytes) => {
+                    let s = t.poly.get_or_insert_with(|| Box::new(super::inst_poly::PolySynth::new(sr)));
+                    let mut cur = Vec::new();
+                    s.write(&mut cur);
+                    if cur != bytes {
+                        s.read(&bytes, &mut 0);
+                    }
+                }
+                InstDoc::Simple(bytes) => {
+                    let s = t.ssmp.get_or_insert_with(|| Box::new(super::inst_simple::SimpleSampler::new(sr)));
+                    let mut cur = Vec::new();
+                    s.write(&mut cur);
+                    if cur != bytes {
+                        s.read(&bytes, &mut 0, &self.pool);
+                    }
                 }
                 InstDoc::None | InstDoc::Synth => {}
             }
@@ -1282,7 +1581,30 @@ impl Session {
             b.fx.assign(&chain);
         }
         self.apply_warp(warp);
+        super::midifx::apply_docs(&mut self.tracks, &mfx);
+        match e2 {
+            Some(e) => {
+                let ids = super::tracks::NUM_IDS;
+                self.meta.names = e.names;
+                self.meta.names.resize(ids, String::new());
+                self.meta.colors = e.colors;
+                self.meta.colors.resize(ids, -1);
+                self.meta.order = e.order.into_iter().filter(|&o| o < MAX_TRACKS).collect();
+                self.meta.returns_shown = e.returns_shown;
+                let m = &mut self.master.strip;
+                m.gain = e.master.gain;
+                m.pan = e.master.pan;
+                m.mute = e.master.mute;
+                self.master.fx.assign(&e.master_chain);
+            }
+            None => {
+                self.meta = super::tracks::Meta::new();
+                self.master.strip = Strip::default();
+                self.master.fx.assign(&[]);
+            }
+        }
         self.jump = true;
+        self.push_song_scale();
     }
 
     fn apply_warp(&mut self, docs: Vec<WarpDoc>) {
@@ -1328,6 +1650,7 @@ impl Session {
     /// Records the session before an edit for undo; consecutive edits with the same nonzero
     /// `kind` and `key` (a knob drag) make one step. Kind 0 always makes a new step.
     pub fn checkpoint(&mut self, kind: u32, key: u32) {
+        self.auto_on_edit(kind, key);
         if self.undo_group > 0 {
             if self.undo_group_taken {
                 return;
@@ -1355,6 +1678,10 @@ impl Session {
     fn restore(&mut self, s: Snap) {
         if let Some((d, _)) = parse(&s.doc) {
             self.apply(d, s.patches);
+            self.auto_from_doc(&s.doc);
+            self.console_from_doc(&s.doc);
+            self.takes_from_doc(&s.doc);
+            self.xfade_from_doc(&s.doc);
         }
     }
 

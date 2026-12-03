@@ -1,8 +1,8 @@
 // Instrument model of MIDI tracks: field tables, defaults and the one place that names the engine calls.
 import { applyWarpOpts } from './ui-warp.js';
-export const INST_TYPES = ['none', 'synth', 'sampler', 'drumkit'];
-export const INST_LABEL = { none: 'NONE', synth: 'SYNTH', sampler: 'SAMPLER', drumkit: 'DRUM KIT' };
-export const INST_ICON = { none: '○', synth: '∿', sampler: '◭', drumkit: '▦', audio: '≋' };
+export const INST_TYPES = ['none', 'synth', 'sampler', 'drumkit', 'poly', 'simple'];
+export const INST_LABEL = { none: 'NONE', synth: 'SYNTH', sampler: 'SAMPLER', drumkit: 'DRUM KIT', poly: 'POLY SYNTH', simple: 'SIMPLE SAMPLER' };
+export const INST_ICON = { none: '○', synth: '∿', sampler: '◭', drumkit: '▦', poly: '≈', simple: '◬', audio: '≋' };
 // Record quantise: [label, engine code, ticks].
 export const INST_REC_QUANT = [
   ['Q OFF', 0, 0],

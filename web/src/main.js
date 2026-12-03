@@ -7,6 +7,8 @@ import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
 import { mountRefPresetImport } from './ref-preset-import.js';
+import { openBrowser, closeBrowser, isBrowserOpen } from './ui-browser.js';
+import { stepSynthPreset, synthPresetName } from './ui-devices.js';
 import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
@@ -469,9 +471,19 @@ function bootstrapBassSynthApp() {
     { id: 'mod', label: 'MOD', tabs: ['mod', 'matrix'] },
     { id: 'fx', label: 'FX', tabs: ['fx', 'eq'] },
     { id: 'play', label: 'PLAY', tabs: ['seq', 'rec'] },
-    { id: 'song', label: 'SONG', tabs: ['arrange'] },
     { id: 'global', label: 'GLOBAL', tabs: ['global'] },
+    { id: 'song', label: 'SONG', tabs: ['arrange'], daw: true },
   ];
+  // DAW-first navigation: ARRANGE | MIX | BROWSE (SESSION slot reserved). The synth pages above are the full editor of a
+  // SYNTH instrument and are reached from its device card or track; their group buttons show only in the synth editor.
+  const DAW_NAV = [
+    { id: 'arrange', label: 'ARRANGE' },
+    { id: 'mix', label: 'MIX' },
+    { id: 'browse', label: 'BROWSE' },
+    { id: 'session', label: 'SESSION', slot: true },
+  ];
+  let appMode = 'daw';
+  let synthTrack = 0;
   const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.tabs.includes(tab)) || NAV_GROUPS[0];
   const lastTabInGroup = {};
   NAV_GROUPS.forEach((g) => (lastTabInGroup[g.id] = g.tabs[0]));
@@ -479,6 +491,57 @@ function bootstrapBassSynthApp() {
   groupBar.className = 'nav-groups';
   groupBar.setAttribute('aria-label', 'Sections');
   const groupBtns = {};
+  const backBtn = document.createElement('button');
+  backBtn.type = 'button';
+  backBtn.className = 'nav-group-btn nav-back';
+  backBtn.textContent = '◀ SONG';
+  backBtn.setAttribute('aria-label', 'Back to the arrangement');
+  backBtn.addEventListener('click', () => synthUi && synthUi.setSubTab('arrange'));
+  groupBar.appendChild(backBtn);
+  const dawBtns = {};
+  DAW_NAV.forEach((d) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'nav-group-btn nav-daw-btn';
+    b.dataset.daw = d.id;
+    b.textContent = d.label;
+    if (d.slot) b.hidden = true;
+    b.addEventListener('click', () => dawNav(d.id));
+    groupBar.appendChild(b);
+    dawBtns[d.id] = b;
+  });
+  const arrangeUi = () => (synthUi && synthUi.arrange) || null;
+  function dawNav(id) {
+    if (!synthUi) return;
+    if (id === 'arrange') {
+      if (isBrowserOpen()) closeBrowser();
+      synthUi.setSubTab('arrange');
+    } else if (id === 'mix') {
+      synthUi.setSubTab('arrange');
+      const a = arrangeUi();
+      if (a && a.openMixer) a.openMixer();
+    } else if (id === 'browse') {
+      synthUi.setSubTab('arrange');
+      const a = arrangeUi();
+      if (!a || !a.ctx) return;
+      if (isBrowserOpen()) return closeBrowser();
+      dawBtns.browse.classList.add('is-active');
+      openBrowser(a.ctx, { fullscreen: true, bottom: true, onClose: () => dawBtns.browse.classList.remove('is-active') });
+    }
+  }
+  function setAppMode(mode) {
+    appMode = mode;
+    document.body.dataset.appMode = mode;
+    backBtn.hidden = mode !== 'synth';
+    Object.values(dawBtns).forEach((b) => b.classList.toggle('is-off-mode', mode !== 'daw'));
+    NAV_GROUPS.forEach((g) => groupBtns[g.id] && groupBtns[g.id].classList.toggle('is-off-mode', g.daw ? true : mode !== 'synth'));
+  }
+  // A SYNTH device card or track opens the synth pages bound to that track.
+  window.addEventListener('synth-editor-open', (e) => {
+    synthTrack = e.detail && e.detail.track != null ? e.detail.track : 0;
+    if (synthUi) synthUi.setSubTab(lastTabInGroup.sound || 'osc');
+  });
+  window.addEventListener('app-settings-open', () => openHeaderSheet());
   NAV_GROUPS.forEach((g) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -495,6 +558,8 @@ function bootstrapBassSynthApp() {
     groupBtns[g.id] = b;
   });
   function syncNavGroups(tab) {
+    setAppMode(tab === 'arrange' ? 'daw' : 'synth');
+    dawBtns.arrange.classList.toggle('is-active', tab === 'arrange');
     const g = groupOfTab(tab);
     lastTabInGroup[g.id] = tab;
     navHost.dataset.group = g.id;
@@ -624,8 +689,16 @@ function bootstrapBassSynthApp() {
   });
 
   hdrPlay.addEventListener('click', () => audioBtn.click());
-  hdrPrev.addEventListener('click', () => prevPresetBtn.click());
-  hdrNext.addEventListener('click', () => nextPresetBtn.click());
+  // In the synth editor of an extra SYNTH track the arrows step that track's sounds.
+  const stepTrackPreset = (dir, fallback) => {
+    const a = synthUi && synthUi.arrange;
+    if (!synthTrack || !a || !a.ctx) return fallback.click();
+    stepSynthPreset(a.ctx, synthTrack, dir).then((nm) => {
+      hdrName.textContent = nm || synthPresetName(a.ctx, synthTrack) || hdrName.textContent;
+    });
+  };
+  hdrPrev.addEventListener('click', () => stepTrackPreset(-1, prevPresetBtn));
+  hdrNext.addEventListener('click', () => stepTrackPreset(1, nextPresetBtn));
   hdrName.addEventListener('click', () => {
     if (engine.getStatus().ready) openPresetList();
   });
@@ -812,16 +885,14 @@ function bootstrapBassSynthApp() {
       navHost.appendChild(synthUi.navEl);
       navHost.appendChild(navMoreBtn);
       navHost.appendChild(groupBar);
-      const startTab = readNavHash();
-      if (startTab) {
-        synthUi.setSubTab(startTab, true);
-      } else {
-        writeNavHash('osc', false);
-      }
+      // The app opens on the SONG page; a synth page in the URL opens the synth editor.
+      const startTab = readNavHash() || 'arrange';
+      synthUi.setSubTab(startTab, true);
+      if (!readNavHash()) writeNavHash('arrange', false);
       window.addEventListener('popstate', () => {
-        synthUi.setSubTab(readNavHash() || 'osc', true);
+        synthUi.setSubTab(readNavHash() || 'arrange', true);
       });
-      syncNavGroups(readNavHash() || 'osc');
+      syncNavGroups(startTab);
       const phoneLandscape = window.matchMedia('(max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape)');
       const phonePortrait = window.matchMedia('(max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape)))');
       const syncNavH = () => {

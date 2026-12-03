@@ -4,6 +4,7 @@
 import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
+import { onScaleChange } from './ui-miditools.js';
 
 export function mountKeyboardBar(container, engine) {
   if (!container) throw new Error('mountKeyboardBar requires a container element');
@@ -20,6 +21,8 @@ export function mountKeyboardBar(container, engine) {
   const pointerNoteMap = new Map(); // pointerId -> midiNote
   const keyElemByMidi = new Map(); // midiNote -> DOM element
   const qwertyDown = new Map(); // code -> midiNote
+
+  let kbScaleReady = false;
 
   // ==========================================================
   // TOP CONTROL STRIP: VOICING + SEQUENCER + OCTAVE/HOLD
@@ -70,89 +73,6 @@ export function mountKeyboardBar(container, engine) {
   voiceGrp.insertBefore(legatoBtn, monoBtn.nextSibling);
   voiceGrp.appendChild(alwaysBtn);
   topStrip.appendChild(voiceGrp);
-
-  // CLIP / ARP launch groups (power, open editor, play / latch) + BPM
-  const quickBar = document.createElement('div');
-  quickBar.className = 'kb-quick';
-  const openSeq = (mode) => {
-    const app = window.__BASS_SYNTH_APP__;
-    if (!app || !app.synthUi) return;
-    closeActiveSheet();
-    app.synthUi.setSubTab('seq');
-    if (app.synthUi.seqUi) app.synthUi.seqUi.showMode(mode);
-  };
-  const ledFor = (id, title) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 's2-led-btn kb-seq-led';
-    b.title = title;
-    b.setAttribute('aria-label', title);
-    b.addEventListener('click', () => engine.setParam(id, engine.getParam(id) >= 0.5 ? 0 : 1, true));
-    return b;
-  };
-  const seqGrp = document.createElement('div');
-  seqGrp.className = 'kb-group kb-seq kb-clip-grp';
-  const clipLed = ledFor(1929, 'Enable clip playback');
-  const clipOpen = document.createElement('button');
-  clipOpen.type = 'button';
-  clipOpen.className = 'kb-seq-open kb-clip-open';
-  clipOpen.textContent = 'CLIP';
-  clipOpen.title = 'Open the clip editor';
-  clipOpen.addEventListener('click', () => openSeq('clip'));
-  const playBtn = document.createElement('button');
-  playBtn.type = 'button';
-  playBtn.className = 's2-toggle is-green kb-play-btn';
-  playBtn.textContent = '▶';
-  playBtn.setAttribute('aria-label', 'Play clip');
-  playBtn.addEventListener('click', () => {
-    engine.ensureRunning().catch(() => {});
-    const cur = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5 ? 1 : 0;
-    if (!cur && engine.getParam(1929) < 0.5) engine.setParam(1929, 1, false);
-    engine.setParam(PARAM_ID.PATTERN_PLAY, cur ? 0 : 1, true);
-  });
-  seqGrp.appendChild(clipLed);
-  seqGrp.appendChild(clipOpen);
-  seqGrp.appendChild(playBtn);
-  quickBar.appendChild(seqGrp);
-
-  const arpGrp = document.createElement('div');
-  arpGrp.className = 'kb-group kb-seq kb-arp-grp';
-  const arpLed = ledFor(1500, 'Enable arpeggiator');
-  const arpOpen = document.createElement('button');
-  arpOpen.type = 'button';
-  arpOpen.className = 'kb-seq-open kb-arp-open';
-  arpOpen.textContent = 'ARP';
-  arpOpen.title = 'Open the arpeggiator';
-  arpOpen.addEventListener('click', () => openSeq('arp'));
-  const latchBtn = document.createElement('button');
-  latchBtn.type = 'button';
-  latchBtn.className = 's2-toggle is-purple kb-latch-btn';
-  latchBtn.textContent = 'LATCH';
-  latchBtn.addEventListener('click', () => engine.setParam(1506, engine.getParam(1506) >= 0.5 ? 0 : 1, true));
-  arpGrp.appendChild(arpLed);
-  arpGrp.appendChild(arpOpen);
-  arpGrp.appendChild(latchBtn);
-  quickBar.appendChild(arpGrp);
-
-  const bpmWrap = document.createElement('div');
-  bpmWrap.className = 'kb-group kb-bpm-wrap';
-  const bpmLbl = document.createElement('span');
-  bpmLbl.className = 's2-micro-lbl';
-  bpmLbl.textContent = 'BPM';
-  const bpmInput = document.createElement('input');
-  bpmInput.type = 'number';
-  bpmInput.min = '40';
-  bpmInput.max = '240';
-  bpmInput.step = '1';
-  bpmInput.inputMode = 'numeric';
-  bpmInput.className = 's2-num-input kb-bpm-input';
-  bpmInput.setAttribute('aria-label', 'Tempo in BPM');
-  bpmInput.addEventListener('change', () => {
-    engine.setParam(PARAM_ID.BPM, Number(bpmInput.value) || 128, true);
-  });
-  bpmWrap.appendChild(bpmLbl);
-  bpmWrap.appendChild(bpmInput);
-  quickBar.appendChild(bpmWrap);
 
   // Octave + Hold Group
   const octGrp = document.createElement('div');
@@ -298,7 +218,6 @@ export function mountKeyboardBar(container, engine) {
   const wheelsGrp = document.createElement('div');
   wheelsGrp.className = 'kb-wheels';
   playArea.appendChild(wheelsGrp);
-  playArea.appendChild(quickBar);
   playArea.appendChild(keysOuter);
   root.appendChild(playArea);
 
@@ -333,14 +252,9 @@ export function mountKeyboardBar(container, engine) {
   const tbOct = document.createElement('span');
   tbOct.className = 'kb-tb-badge';
   const tbOctInc = mkBtn('kb-tb-btn kb-tb-oct', '+', 'Octave up');
-  const tbPlay = mkBtn('kb-tb-btn kb-tb-play', '▶', 'Play clip');
-  const tbArp = mkBtn('kb-tb-btn kb-tb-arp', 'ARP', 'Arpeggiator on');
-  const tbBpmGrp = document.createElement('div');
-  tbBpmGrp.className = 'kb-tb-bpmgrp';
-  const tbBpm = mkBtn('kb-tb-btn kb-tb-bpm', '', 'Tempo');
-  tbBpmGrp.append(tbBpm);
-  const tbGear = mkBtn('kb-tb-btn kb-tb-gear', '⚙', 'Keyboard settings');
-  dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbPlay, tbArp, tbBpmGrp, tbGear);
+  // Transport, tempo and the arpeggiator live in the page transport and the track's devices, not here.
+  const tbKeys = mkBtn('kb-tb-btn kb-tb-keys', '', 'Keyboard size');
+  dockBar.append(dockHandle, tbOctDec, tbOct, tbOctInc, tbKeys);
   root.insertBefore(dockBar, playArea);
 
   const bendGrp = document.createElement('div');
@@ -387,146 +301,8 @@ export function mountKeyboardBar(container, engine) {
     }
   }
 
-  tbPlay.addEventListener('click', () => playBtn.click());
-  tbArp.addEventListener('click', () => arpLed.click());
   tbOctDec.addEventListener('click', () => octDec.click());
   tbOctInc.addEventListener('click', () => octInc.click());
-  const bpmNow = () => engine.getParam(PARAM_ID.BPM);
-  const setBpm = (v) => engine.setParam(PARAM_ID.BPM, Math.max(40, Math.min(240, Math.round(v * 10) / 10)), true);
-  const holdRepeat = (btn, fn) => {
-    let t1 = null;
-    let t2 = null;
-    const stop = () => {
-      clearTimeout(t1);
-      clearInterval(t2);
-      t1 = t2 = null;
-    };
-    btn.addEventListener('pointerdown', (e) => {
-      if (e.button !== undefined && e.button > 0) return;
-      stop();
-      fn();
-      t1 = setTimeout(() => {
-        t2 = setInterval(fn, 80);
-      }, 400);
-    });
-    ['pointerup', 'pointercancel', 'pointerleave', 'blur'].forEach((ev) => btn.addEventListener(ev, stop));
-    btn.addEventListener('contextmenu', (e) => e.preventDefault());
-    btn.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        fn();
-      }
-    });
-  };
-
-  let tempoSync = null;
-  const openTempo = () => {
-    const wrap = document.createElement('div');
-    wrap.className = 'kb-tempo';
-    const num = document.createElement('input');
-    num.type = 'number';
-    num.min = '40';
-    num.max = '240';
-    num.step = '0.1';
-    num.inputMode = 'decimal';
-    num.className = 's2-num-input kb-tempo-num';
-    num.setAttribute('aria-label', 'Tempo in BPM');
-    const range = document.createElement('input');
-    range.type = 'range';
-    range.min = '40';
-    range.max = '240';
-    range.step = '1';
-    range.className = 'kb-tempo-range';
-    range.setAttribute('aria-label', 'Tempo slider');
-    const steps = document.createElement('div');
-    steps.className = 'kb-tempo-steps';
-    [-5, -0.5, 0.5, 5].forEach((d) => {
-      const b = mkBtn('s2-step-btn kb-tempo-step', (d > 0 ? '+' : '−') + Math.abs(d), `${d > 0 ? 'Increase' : 'Decrease'} tempo by ${Math.abs(d)}`);
-      holdRepeat(b, () => setBpm(bpmNow() + d));
-      steps.appendChild(b);
-    });
-    const tapBtn = mkBtn('s2-toggle is-cyan kb-tempo-tap', 'TAP TEMPO', 'Tap tempo');
-    let taps = [];
-    tapBtn.addEventListener('click', () => {
-      const now = performance.now();
-      if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];
-      taps.push(now);
-      if (taps.length > 4) taps.shift();
-      if (taps.length >= 2) setBpm(60000 / ((taps[taps.length - 1] - taps[0]) / (taps.length - 1)));
-    });
-    num.addEventListener('change', () => setBpm(Number(num.value) || bpmNow()));
-    range.addEventListener('input', () => setBpm(Number(range.value)));
-    wrap.append(num, range, steps, tapBtn);
-    tempoSync = () => {
-      const v = bpmNow();
-      if (document.activeElement !== num) num.value = String(Math.round(v * 10) / 10);
-      range.value = String(Math.round(v));
-    };
-    tempoSync();
-    openSheet({ title: 'TEMPO', content: wrap, onClose: () => (tempoSync = null) });
-  };
-  tbBpm.addEventListener('click', openTempo);
-  const syncTempoSheet = () => {
-    if (tempoSync) tempoSync();
-  };
-
-  setGroupExclusive('kb-sheet', false);
-  let sheetSections = null;
-  const buildSections = () => {
-    const mk = (id, title, defaultOpen, kids) => {
-      const card = document.createElement('section');
-      card.className = 'kb-sec';
-      const head = document.createElement('div');
-      head.className = 'kb-sec-head';
-      const t = document.createElement('span');
-      t.className = 'kb-sec-title';
-      t.textContent = title;
-      head.appendChild(t);
-      const body = document.createElement('div');
-      body.className = 'kb-sec-body';
-      card.append(head, body);
-      makeCollapsible(card, head, body, { id: 'kb-sheet-' + id, group: 'kb-sheet', defaultOpen });
-      return { card, body, kids };
-    };
-    bendGrp.className = 'kb-group kb-bend-grp';
-    const bendLbl = document.createElement('span');
-    bendLbl.className = 's2-micro-lbl';
-    bendLbl.textContent = 'BEND UP / DOWN';
-    bendGrp.appendChild(bendLbl);
-    return [
-      mk('voicing', 'VOICING', true, [voiceGrp]),
-      mk('tuning', 'TUNING', true, [tuneGrp]),
-      mk('keys', 'KEYS', false, [octGrp, pianoGrp, bendGrp]),
-      mk('seq', 'CLIP / ARP / TEMPO', false, [quickBar]),
-    ];
-  };
-
-  tbGear.addEventListener('click', () => {
-    releaseHeldKeys();
-    if (!sheetSections) sheetSections = buildSections();
-    const wrap = document.createElement('div');
-    wrap.className = 'kb-sheet';
-    sheetSections.forEach((sec) => {
-      sec.kids.forEach((k) => sec.body.appendChild(k));
-      wrap.appendChild(sec.card);
-    });
-    bendGrp.appendChild(rangeBox);
-    syncAll();
-    syncTune();
-    openSheet({
-      title: 'KEYBOARD',
-      content: wrap,
-      onClose: () => {
-        topStrip.append(voiceGrp, octGrp, tuneGrp, pianoGrp);
-        root.insertBefore(topStrip, dockBar);
-        wheelsGrp.insertBefore(rangeBox, modWheel.el);
-        playArea.insertBefore(quickBar, keysOuter);
-        syncAll();
-        syncTune();
-      },
-    });
-  });
-
   const dockEl = container;
   if (typeof ResizeObserver === 'function') {
     const setDockH = () => {
@@ -667,6 +443,7 @@ export function mountKeyboardBar(container, engine) {
     });
     return b;
   };
+  tbKeys.addEventListener('click', () => sizeBtn.click());
   sizeBtn.addEventListener('click', () => {
     kbPrefs.keys = KEY_COUNTS[(KEY_COUNTS.indexOf(kbPrefs.keys) + 1) % KEY_COUNTS.length];
     saveKbPrefs();
@@ -686,6 +463,7 @@ export function mountKeyboardBar(container, engine) {
     tbOct.textContent = `C${baseOctave}`;
     const NUM_KEYS = kbPrefs.keys;
     sizeBtn.textContent = `${Math.round((NUM_KEYS - 1) / 12)} OCT`;
+    tbKeys.textContent = `${Math.round((NUM_KEYS - 1) / 12)} OCT`;
     keysOuter.classList.toggle('is-tall', !!kbPrefs.tall);
     keysOuter.dataset.keys = String(NUM_KEYS);
     const tuning = engine.getKeyboardTuning ? engine.getKeyboardTuning() : { key: 0, scale: 0 };
@@ -738,6 +516,7 @@ export function mountKeyboardBar(container, engine) {
       keysOuter.appendChild(key);
       keyElemByMidi.set(midi, key);
     }
+    if (kbScaleReady) paintScale();
   }
 
   octDec.addEventListener('click', () => {
@@ -968,29 +747,9 @@ export function mountKeyboardBar(container, engine) {
     if (!pitchWheel.busy()) pitchWheel.show(Math.max(-1, Math.min(1, pb / (bendRange(pb) || 1))));
     if (!modWheel.busy()) modWheel.show(Math.max(0, Math.min(1, engine.getParam(PARAM_ID.MOD_WHEEL))));
 
-    const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
-    playBtn.textContent = playing ? '■' : '▶';
-    playBtn.setAttribute('aria-label', playing ? 'Stop clip' : 'Play clip');
-    playBtn.classList.toggle('is-active', playing);
-    const clipOn = engine.getParam(1929) >= 0.5;
-    clipLed.classList.toggle('is-on', clipOn);
-    seqGrp.classList.toggle('is-enabled', clipOn);
-    const arpOn = engine.getParam(1500) >= 0.5;
-    arpLed.classList.toggle('is-on', arpOn);
-    arpGrp.classList.toggle('is-enabled', arpOn);
-    latchBtn.classList.toggle('is-active', engine.getParam(1506) >= 0.5);
     const sw = Math.round(engine.getParam(1505) * 100);
     swVal.textContent = sw > 0 ? sw + '%' : 'OFF';
 
-    bpmInput.value = String(Math.round(engine.getParam(PARAM_ID.BPM)));
-
-    tbPlay.textContent = playing ? '\u25A0' : '\u25B6';
-    tbPlay.setAttribute('aria-label', playing ? 'Stop clip' : 'Play clip');
-    tbPlay.classList.toggle('is-active', playing);
-    tbArp.classList.toggle('is-active', arpOn);
-    const bv = engine.getParam(PARAM_ID.BPM);
-    tbBpm.textContent = String(Number.isInteger(bv) ? bv : Math.round(bv * 10) / 10);
-    syncTempoSheet();
   }
 
   function renderFrame(telemetry) {
@@ -1010,7 +769,6 @@ export function mountKeyboardBar(container, engine) {
       });
       genNotes = gen;
     }
-    playBtn.classList.toggle('is-running', t.length >= 832 && t[830] >= 0);
   }
   let genNotes = [-1, -1];
 
@@ -1039,7 +797,53 @@ export function mountKeyboardBar(container, engine) {
   engine.on('refresh', syncAll);
   engine.on('preset', syncAll);
 
+  // SONG page: the keyboard stays hidden unless the page's keyboard toggle shows it.
+  let kbSong = false;
+  let kbSongShown = false;
+  let kbBeforeSong = null;
+  const kbPaintSong = () => {
+    root.dataset.kbPage = kbSong ? 'song' : '';
+    container.classList.toggle('is-song-hidden', kbSong && !kbSongShown);
+    window.dispatchEvent(new CustomEvent('kb-shown', { detail: { shown: !kbSong || kbSongShown } }));
+  };
+  window.addEventListener('kb-page', (e) => {
+    const song = !!(e.detail && e.detail.page === 'arrange');
+    if (song === kbSong) return;
+    kbSong = song;
+    if (song) {
+      kbBeforeSong = dockState;
+      releaseHeldKeys();
+      applyDock(kbSongShown ? kbBeforeSong || 'full' : 'hidden', false);
+    } else if (kbBeforeSong) {
+      applyDock(kbBeforeSong, false);
+      kbBeforeSong = null;
+    }
+    kbPaintSong();
+  });
+  window.addEventListener('kb-toggle', (e) => {
+    if (!kbSong) return;
+    kbSongShown = e.detail && typeof e.detail.shown === 'boolean' ? e.detail.shown : !kbSongShown;
+    releaseHeldKeys();
+    applyDock(kbSongShown ? (kbBeforeSong && kbBeforeSong !== 'hidden' ? kbBeforeSong : 'full') : 'hidden', false);
+    kbPaintSong();
+  });
+
+  // Keys out of the song / clip scale are greyed while the scale highlight is on.
+  const kbScaleCtx = () => {
+    const app = window.__BASS_SYNTH_APP__;
+    return app && app.synthUi && app.synthUi.arrange ? app.synthUi.arrange.ctx : null;
+  };
+  const paintScale = () => {
+    const c = kbScaleCtx();
+    const sc = c && c.getScale ? c.getScale() : null;
+    const on = !!(sc && sc.highlight && sc.inScale);
+    keyElemByMidi.forEach((el, midi) => el.classList.toggle('is-off-scale', on && !sc.inScale(midi)));
+  };
+  onScaleChange(paintScale);
+  kbScaleReady = true;
+
   buildKeyboardKeys();
+  paintScale();
   syncAll();
   applyDock(dockState, false);
 
@@ -1047,6 +851,5 @@ export function mountKeyboardBar(container, engine) {
     syncAll,
     renderFrame,
     setActiveNote,
-    openTempo,
   };
 }
