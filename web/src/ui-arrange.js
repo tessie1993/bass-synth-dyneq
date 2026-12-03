@@ -48,7 +48,6 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   const bpm = () => Math.max(20, Math.min(999, engine.getParam(1) || 120));
   const ticksPerSec = () => (bpm() / 60) * DAW_PPQN;
   const trackOf = (eid) => P.tracks.find((t) => t.eid === eid);
-  const rowOf = (eid) => P.tracks.findIndex((t) => t.eid === eid);
   const snapT = (t) => (S.snap ? Math.round(t / S.snap) * S.snap : Math.round(t));
   const compatible = (kind, track) => (kind === 'audio' ? track.kind === 'audio' : track.kind !== 'audio');
 
@@ -154,6 +153,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     const seen = new Set();
     for (const t of P.tracks) {
       const r = await call('session_place_list', [t.eid], { readPcm: 7 });
+      if (r.value < 0) return draw();
       const d = r.pcm;
       if (!d) continue;
       for (let i = 0; i < r.value; i++) {
@@ -172,9 +172,13 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     draw();
   }
   function resync() {
-    if (!syncing) syncing = Promise.resolve().then(syncFromEngine).finally(() => (syncing = null));
+    const p = (syncing || Promise.resolve()).then(syncFromEngine).catch(() => {});
+    syncing = p;
+    p.then(() => {
+      if (syncing === p) syncing = null;
+    });
     dirty();
-    return syncing;
+    return p;
   }
 
   function applyStrip(t) {

@@ -3420,3 +3420,8 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .smp-key { min-height: 48px; border-radius: 6px; border: 1px solid #34434d; background: #dfe7ec; color: #10161a; font: inherit; font-size: 11px; touch-action: none; }
 .smp-key.is-black { background: #1a2228; color: #dfeef5; }
 /* END ARRANGE */
+/* BEGIN ARRANGE NAV */
+@media (max-width: 640px) {
+  .app-nav .synth-subtab-btn.is-extra { grid-column: span 4; }
+}
+/* END ARRANGE NAV */
