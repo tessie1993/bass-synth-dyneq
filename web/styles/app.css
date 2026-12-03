@@ -1953,7 +1953,8 @@ input {
   .tl-heads { flex-basis: 124px; }
 }
 @media (max-width: 1099px) and (max-height: 520px) {
-  .kb-keys-outer, .s2-map-bar { position: static; }
+  .kb-keys-outer { position: relative; }
+  .s2-map-bar { position: static; }
 }
 @media (max-width: 480px) {
   .header-actions .kb-pb-wrap .s2-micro-lbl { display: none; }
