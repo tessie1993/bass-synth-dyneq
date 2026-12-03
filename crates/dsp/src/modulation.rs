@@ -4,7 +4,7 @@
 //! - 4 Performance Macros
 //! - 32-Slot Modulation Matrix: any continuous parameter is a destination (Synth AND MAutoDynamicEq)
 
-use crate::math::{flush_denormal, ms_to_coeff, Rng};
+use crate::math::Rng;
 use std::f32::consts::TAU;
 
 pub const NUM_ENVS: usize = 4;
@@ -41,6 +41,9 @@ pub struct EnvParams {
     pub delay_ms: f32,   // 0..2000
     pub curve: f32,      // -1 (snappy) .. 1 (bulgy), 0 = classic
     pub looping: bool,   // restart at attack once decay lands (AHD loop)
+    pub atk_curve: f32,  // per-stage curves, added to `curve`
+    pub dec_curve: f32,
+    pub rel_curve: f32,
 }
 
 impl Default for EnvParams {
@@ -54,6 +57,9 @@ impl Default for EnvParams {
             delay_ms: 0.0,
             curve: 0.0,
             looping: false,
+            atk_curve: 0.0,
+            dec_curve: 0.0,
+            rel_curve: 0.0,
         }
     }
 }
@@ -99,6 +105,20 @@ fn env_shape(n: f32, curve: f32) -> f32 {
     }
 }
 
+/// Exponent of a falling stage at curve 0: close to the exponential fall it replaces.
+pub const ENV_FALL_EXP: f32 = 3.0;
+
+/// Falling stage: `n` runs 1 -> 0 linearly over the stage time and lands exactly on 0.
+#[inline(always)]
+fn env_fall_shape(n: f32, curve: f32) -> f32 {
+    let n = n.clamp(0.0, 1.0);
+    if curve.abs() < 1e-3 {
+        n * n * n
+    } else {
+        n.powf(ENV_FALL_EXP * 4.0_f32.powf(-curve))
+    }
+}
+
 impl EnvState {
     pub fn note_on(&mut self, retrigger_from_zero: bool) {
         self.stage = EnvStage::Delay;
@@ -125,6 +145,7 @@ impl EnvState {
     #[inline(always)]
     pub fn process(&mut self, p: &EnvParams, sample_rate: f32, is_amp: bool) -> f32 {
         let sustain = p.sustain.clamp(0.0, 1.0);
+        let atk_curve = (p.curve + p.atk_curve).clamp(-1.0, 1.0);
         if self.stage == EnvStage::Delay {
             if self.hold_counter < 0.0 {
                 self.hold_counter = p.delay_ms.max(0.0) * 0.001 * sample_rate;
@@ -154,7 +175,7 @@ impl EnvState {
                         self.stage = EnvStage::Decay;
                     }
                 } else {
-                    self.value = self.seg_from + (1.0 - self.seg_from) * env_shape(self.raw, p.curve);
+                    self.value = self.seg_from + (1.0 - self.seg_from) * env_shape(self.raw, atk_curve);
                 }
             }
             EnvStage::Hold => {
@@ -166,20 +187,19 @@ impl EnvState {
                 }
             }
             EnvStage::Decay => {
-                let coeff = ms_to_coeff(p.decay_ms.max(4.0) * 0.35, sample_rate);
-                self.raw *= coeff;
-                let shaped = env_shape(self.raw, p.curve);
-                if shaped * (1.0 - sustain) < 1e-4 {
+                self.raw -= 1.0 / ((p.decay_ms.max(1.0) * 0.001) * sample_rate).max(1.0);
+                if self.raw <= 0.0 {
+                    self.raw = 0.0;
                     self.value = sustain;
                     if p.looping {
                         self.stage = EnvStage::Attack;
-                        self.raw = 0.0;
                         self.seg_from = sustain;
                     } else {
                         self.stage = EnvStage::Sustain;
                     }
                 } else {
-                    self.value = sustain + (1.0 - sustain) * shaped;
+                    let curve = (p.curve + p.dec_curve).clamp(-1.0, 1.0);
+                    self.value = sustain + (1.0 - sustain) * env_fall_shape(self.raw, curve);
                 }
             }
             EnvStage::Sustain => {
@@ -191,13 +211,14 @@ impl EnvState {
                 }
             }
             EnvStage::Release => {
-                let coeff = ms_to_coeff(p.release_ms.max(5.0) * 0.35, sample_rate);
-                self.raw = flush_denormal(self.raw * coeff);
-                self.value = self.seg_from * env_shape(self.raw, p.curve);
-                if self.value < 1e-4 {
+                self.raw -= 1.0 / ((p.release_ms.max(1.0) * 0.001) * sample_rate).max(1.0);
+                if self.raw <= 0.0 {
                     self.value = 0.0;
                     self.raw = 0.0;
                     self.stage = EnvStage::Idle;
+                } else {
+                    let curve = (p.curve + p.rel_curve).clamp(-1.0, 1.0);
+                    self.value = self.seg_from * env_fall_shape(self.raw, curve);
                 }
             }
         }

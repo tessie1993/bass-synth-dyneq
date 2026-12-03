@@ -16,6 +16,8 @@ pub mod wavetable;
 
 #[cfg(test)]
 mod audit_tests;
+#[cfg(test)]
+mod audit_engine_tests;
 
 use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
@@ -37,8 +39,13 @@ use crate::osc::{
 };
 use crate::presets::{load_preset, NUM_PRESETS};
 use crate::wavetable::{WavetableLibrary, WT_FRAMES};
+#[cfg(test)]
+use std::f32::consts::TAU;
 
-pub const MAX_VOICES: usize = 4;
+pub const MAX_VOICES: usize = 16;
+pub const DEFAULT_POLY: usize = 8;
+/// Velocity sensitivity that used to be hardwired into the amp; presets and older patches keep it.
+pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
 pub const TELEMETRY_LEN: usize = 832;
 pub const CLIP_STEPS: usize = 32;
@@ -263,6 +270,11 @@ pub struct BassSynthEngine {
     pub porta_scaled: bool,
     pub note_follows_porta: bool,
     pub env_legato_inv: [bool; NUM_ENVS],
+    pub velo_amp: f32,
+    pub poly: usize,
+    pub limit_same_note: bool,
+    pub steal_priority: u8,
+    pub sub_route: OscRoute,
     pub mod_wheel: f32,
     pub aftertouch: f32,
     note_alt: bool,
@@ -333,6 +345,11 @@ impl BassSynthEngine {
             porta_scaled: false,
             note_follows_porta: false,
             env_legato_inv: [false; NUM_ENVS],
+            velo_amp: LEGACY_VELO_AMP,
+            poly: DEFAULT_POLY,
+            limit_same_note: true,
+            steal_priority: 0,
+            sub_route: OscRoute::DirectOut,
             mod_wheel: 0.0,
             aftertouch: 0.0,
             note_alt: true,
@@ -389,8 +406,10 @@ impl BassSynthEngine {
         self.legato = p.legato;
         self.porta_always = true;
         self.reset_serum2_additions();
+        self.reset_audit_additions();
         self.osc_params = p.osc;
         self.sub_params = p.sub;
+        self.sub_route = if p.sub.direct_out { OscRoute::DirectOut } else { OscRoute::Filter1 };
         self.noise_params = p.noise;
         self.filter1_params = p.filter1;
         self.filter2_params = p.filter2;
@@ -420,6 +439,88 @@ impl BassSynthEngine {
             slot.aux_invert = false;
             slot.output = 1.0;
         }
+    }
+
+    /// Defaults for the controls a patch saved before they existed does not carry.
+    pub fn reset_audit_additions(&mut self) {
+        self.velo_amp = LEGACY_VELO_AMP;
+        self.poly = DEFAULT_POLY;
+        self.limit_same_note = true;
+        self.steal_priority = 0;
+        for e in &mut self.env_params {
+            e.atk_curve = 0.0;
+            e.dec_curve = 0.0;
+            e.rel_curve = 0.0;
+        }
+    }
+
+    /// Serum's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
+    pub fn init_patch(&mut self) {
+        self.all_notes_off();
+        for v in &mut self.voices {
+            v.active = false;
+        }
+        self.mono_mode = false;
+        self.legato = false;
+        self.porta_always = false;
+        self.glide_ms = 0.0;
+        self.pitch_bend_st = 0.0;
+        self.reset_serum2_additions();
+        self.reset_audit_additions();
+        self.velo_amp = 0.0;
+        self.limit_same_note = false;
+        self.osc_params = [OscParams::default(); 3];
+        for (i, o) in self.osc_params.iter_mut().enumerate() {
+            o.enabled = i == 0;
+            o.mode = OscMode::from_u8(0);
+            o.bank = 0;
+            o.unison = 1;
+            o.route = if i == 0 { OscRoute::Filter1 } else { OscRoute::MainFx };
+        }
+        self.sub_params = SubParams { enabled: false, direct_out: false, ..SubParams::default() };
+        self.sub_route = OscRoute::MainFx;
+        self.noise_params = NoiseParams { enabled: false, route: OscRoute::MainFx, ..NoiseParams::default() };
+        self.filter1_params = SynthFilterParams { enabled: false, kind: SynthFilterType::MgLow6, ..SynthFilterParams::default() };
+        self.filter2_params = SynthFilterParams { enabled: false, ..SynthFilterParams::default() };
+        self.filter_series = false;
+        self.env_params = [EnvParams::default(); NUM_ENVS];
+        self.env_params[0] = EnvParams { attack_ms: 0.5, hold_ms: 0.0, decay_ms: 1000.0, sustain: 1.0, release_ms: 15.0, ..EnvParams::default() };
+        self.lfo_params = [LfoParams::default(); NUM_LFOS];
+        self.macros = [0.0; NUM_MACROS];
+        self.mod_slots = [ModSlot::default(); NUM_MOD_SLOTS];
+        self.fx_params = FxParams::default();
+        for id in [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480] {
+            self.set_param(id, 0.0);
+        }
+        self.arp_params = ArpParams::default();
+        self.arp_params.enabled = false;
+        self.arp.clear();
+        self.eq.params = Default::default();
+        self.eq.reset_bands();
+        self.eq.reset();
+        self.fx.reset();
+        self.eq.refresh_eq_curves();
+    }
+
+    pub fn active_voice_count(&self) -> usize {
+        self.voices.iter().filter(|v| v.active).count()
+    }
+
+    pub fn active_notes(&self) -> Vec<u8> {
+        self.voices.iter().filter(|v| v.active).map(|v| v.note).collect()
+    }
+
+    /// Voice to take when every allowed voice is busy; `steal_priority` names the notes that are kept.
+    fn steal_slot(&self) -> usize {
+        let it = self.voices.iter().enumerate().filter(|(_, v)| v.active);
+        let pick = match self.steal_priority {
+            1 => it.max_by_key(|(_, v)| v.age),
+            2 => it.min_by(|a, b| a.1.note.cmp(&b.1.note).then(a.1.age.cmp(&b.1.age))),
+            3 => it.max_by(|a, b| a.1.note.cmp(&b.1.note).then(b.1.age.cmp(&a.1.age))),
+            4 => it.min_by(|a, b| a.1.velocity.total_cmp(&b.1.velocity).then(a.1.age.cmp(&b.1.age))),
+            _ => it.min_by_key(|(_, v)| v.age),
+        };
+        pick.map(|(i, _)| i).unwrap_or(0)
     }
 
     pub fn note_on(&mut self, note: u8, velocity: f32) {
@@ -505,20 +606,18 @@ impl BassSynthEngine {
             return;
         }
 
-        // Polyphonic voice allocation: reuse same note, then inactive, then oldest
-        let slot = self
-            .voices
-            .iter()
-            .position(|v| v.active && v.note == note)
-            .or_else(|| self.voices.iter().position(|v| !v.active))
-            .unwrap_or_else(|| {
-                self.voices
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, v)| v.age)
-                    .map(|(i, _)| i)
-                    .unwrap_or(0)
-            });
+        // Polyphonic voice allocation: a free voice while under the POLY count, else steal by priority
+        let same_note = if self.limit_same_note {
+            self.voices.iter().position(|v| v.active && v.note == note)
+        } else {
+            None
+        };
+        let free = if self.active_voice_count() < self.poly.clamp(1, MAX_VOICES) {
+            self.voices.iter().position(|v| !v.active)
+        } else {
+            None
+        };
+        let slot = same_note.or(free).unwrap_or_else(|| self.steal_slot());
 
         let prev = self.last_note_midi.replace(target_midi);
         self.note_alt = !self.note_alt;
@@ -723,7 +822,7 @@ impl BassSynthEngine {
             let active_voices = if self.mono_mode {
                 1.0
             } else {
-                self.voices.iter().filter(|v| v.active).count() as f32 / MAX_VOICES as f32
+                (self.active_voice_count() as f32 / self.poly.clamp(1, MAX_VOICES) as f32).min(1.0)
             };
             for v in &mut self.voices {
                 if !v.active {
@@ -983,6 +1082,7 @@ impl BassSynthEngine {
                     (ob_l, ob_r, self.osc_params[1].route),
                     (oc_l, oc_r, self.osc_params[2].route),
                     (noi_l, noi_r, self.noise_params.route),
+                    (sub_l, sub_r, self.sub_route),
                 ];
                 for (sl, sr_val, route) in sources {
                     match route {
@@ -1010,15 +1110,6 @@ impl BassSynthEngine {
                         }
                         OscRoute::None => {}
                     }
-                }
-
-                // Sub routing: Direct Out bypasses synth filters & distortion, staying pure into EQ!
-                if self.sub_params.direct_out {
-                    dir_l += sub_l;
-                    dir_r += sub_r;
-                } else {
-                    f1_l += sub_l;
-                    f1_r += sub_r;
                 }
 
                 // Dual Filters (Series or Parallel)
@@ -1055,7 +1146,7 @@ impl BassSynthEngine {
                     (pf1_l + pf2_l, pf1_r + pf2_r)
                 };
 
-                let v_gain = amp_env * (0.45 + 0.55 * v.velocity) * 0.52;
+                let v_gain = amp_env * (1.0 - self.velo_amp * (1.0 - v.velocity)) * 0.52;
                 synth_l += (filt_l + main_l) * v_gain;
                 synth_r += (filt_r + main_r) * v_gain;
                 direct_l += dir_l * v_gain;
@@ -1219,7 +1310,26 @@ impl BassSynthEngine {
             162 => self.sub_params.octave = (v.round() as i32).clamp(-3, 2),
             163 => self.sub_params.level = v.clamp(0.0, 1.25),
             164 => self.sub_params.pan = v.clamp(-1.0, 1.0),
-            165 => self.sub_params.direct_out = v >= 0.5,
+            165 => {
+                self.sub_params.direct_out = v >= 0.5;
+                self.sub_route = if v >= 0.5 { OscRoute::DirectOut } else { OscRoute::Filter1 };
+            }
+            2400 => self.velo_amp = v.clamp(0.0, 1.0),
+            2401 => self.poly = (v.round().max(1.0) as usize).min(MAX_VOICES),
+            2402 => self.limit_same_note = v >= 0.5,
+            2403 => self.steal_priority = (v.max(0.0) as u8).min(4),
+            2404 => {
+                self.sub_route = OscRoute::from_u8(v.max(0.0) as u8);
+                self.sub_params.direct_out = self.sub_route == OscRoute::DirectOut;
+            }
+            2410..=2421 => {
+                let e = &mut self.env_params[((id - 2410) / 3) as usize];
+                match (id - 2410) % 3 {
+                    0 => e.atk_curve = v.clamp(-1.0, 1.0),
+                    1 => e.dec_curve = v.clamp(-1.0, 1.0),
+                    _ => e.rel_curve = v.clamp(-1.0, 1.0),
+                }
+            }
 
             // Noise
             170 => self.noise_params.enabled = v >= 0.5,
@@ -1532,6 +1642,19 @@ impl BassSynthEngine {
             163 => self.sub_params.level,
             164 => self.sub_params.pan,
             165 => if self.sub_params.direct_out { 1.0 } else { 0.0 },
+            2400 => self.velo_amp,
+            2401 => self.poly as f32,
+            2402 => if self.limit_same_note { 1.0 } else { 0.0 },
+            2403 => self.steal_priority as f32,
+            2404 => self.sub_route as u8 as f32,
+            2410..=2421 => {
+                let e = &self.env_params[((id - 2410) / 3) as usize];
+                match (id - 2410) % 3 {
+                    0 => e.atk_curve,
+                    1 => e.dec_curve,
+                    _ => e.rel_curve,
+                }
+            }
             170 => if self.noise_params.enabled { 1.0 } else { 0.0 },
             171 => self.noise_params.kind as u8 as f32,
             172 => self.noise_params.level,
@@ -1790,7 +1913,6 @@ impl BassSynthEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::TAU;
 
     #[test]
     fn all_presets_render_clean_finite_audio() {
@@ -2084,7 +2206,7 @@ mod tests {
         eng.note_on(40, 0.9);
         eng.note_on(43, 0.9);
         eng.note_on(48, 0.9);
-        assert!(eng.voices.iter().all(|v| v.held && v.active));
+        assert_eq!(eng.voices.iter().filter(|v| v.held && v.active).count(), 4);
 
         eng.set_param(2, 1.0); // Switch back to Mono
         assert!(eng.voices.iter().all(|v| !v.held), "Poly->Mono switch left held voices");
