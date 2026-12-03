@@ -457,6 +457,7 @@ export class BassSynthAudioEngine {
             this._sessionResolve(msg);
           }
           if (msg.type === 'telemetry' && msg.session) this._sessionStateBuf = msg.session;
+          if (msg.type === 'telemetry') this._instStateBuf = msg.inst || null;
         };
       });
 
@@ -1785,6 +1786,17 @@ export class BassSynthAudioEngine {
     if (!ex || !this._shadowPtr || typeof ex.session_state_ptr !== 'function') return null;
     const p = ex.session_state_ptr(this._shadowPtr) >>> 2;
     return this._bindShadowHeap().slice(p, p + ex.session_state_len());
+  }
+
+  // Instrument state of the selected track: { track, state } (see session_inst_state), or null.
+  getInstState() {
+    if (this._mode === 'worklet') return this._instStateBuf || null;
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.session_inst_state_ptr !== 'function') return null;
+    const track = ex.session_selected_track(this._shadowPtr);
+    if (track < 0) return null;
+    const p = ex.session_inst_state_ptr(this._shadowPtr, track) >>> 2;
+    return { track, state: this._bindShadowHeap().slice(p, p + ex.session_inst_state_len()) };
   }
   // END session
 }
