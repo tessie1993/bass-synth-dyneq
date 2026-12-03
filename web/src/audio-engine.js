@@ -46,6 +46,62 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
+export function encodeWav(l, r, sampleRate) {
+  const n = l.length;
+  const buf = new ArrayBuffer(44 + n * 4);
+  const v = new DataView(buf);
+  const str = (o, t) => {
+    for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i));
+  };
+  str(0, 'RIFF');
+  v.setUint32(4, 36 + n * 4, true);
+  str(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 2, true);
+  v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 4, true);
+  v.setUint16(32, 4, true);
+  v.setUint16(34, 16, true);
+  str(36, 'data');
+  v.setUint32(40, n * 4, true);
+  for (let i = 0; i < n; i++) {
+    v.setInt16(44 + i * 4, Math.round(Math.max(-1, Math.min(1, l[i])) * 32767), true);
+    v.setInt16(46 + i * 4, Math.round(Math.max(-1, Math.min(1, r[i])) * 32767), true);
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// Standard MIDI file (format 0) from 16th-note steps: [{ note, vel }] with note < 0 as a rest
+export function encodeMidiClip(steps, bpm) {
+  const ppq = 96;
+  const stepTicks = ppq / 4;
+  const ev = [];
+  const vlq = (n) => {
+    const out = [n & 0x7f];
+    while ((n >>= 7) > 0) out.unshift((n & 0x7f) | 0x80);
+    return out;
+  };
+  const us = Math.round(60000000 / Math.max(20, bpm));
+  ev.push(0, 0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255);
+  let pending = 0;
+  for (let i = 0; i < steps.length; i++) {
+    const st = steps[i];
+    if (st.note < 0) {
+      pending += stepTicks;
+      continue;
+    }
+    const gate = Math.round(stepTicks * 0.8);
+    ev.push(...vlq(pending), 0x90, st.note & 127, Math.max(1, Math.min(127, Math.round(st.vel * 127))));
+    ev.push(...vlq(gate), 0x80, st.note & 127, 0);
+    pending = stepTicks - gate;
+  }
+  ev.push(...vlq(pending), 0xff, 0x2f, 0);
+  const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, (ppq >> 8) & 255, ppq & 255];
+  const trk = [0x4d, 0x54, 0x72, 0x6b, (ev.length >>> 24) & 255, (ev.length >> 16) & 255, (ev.length >> 8) & 255, ev.length & 255];
+  return new Blob([new Uint8Array([...head, ...trk, ...ev])], { type: 'audio/midi' });
+}
+
 export const KEYBOARD_SCALES = Object.freeze([
   { name: 'Chromatic', steps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
   { name: 'Major', steps: [0, 2, 4, 5, 7, 9, 11] },
@@ -401,6 +457,7 @@ export class BassSynthAudioEngine {
       }
 
       node.connect(this._ctx.destination);
+      this._outNode = node;
       this._workletNode = node;
       this._mode = 'worklet';
       // Ensure snapshot is pushed cleanly once connected
@@ -471,6 +528,7 @@ export class BassSynthAudioEngine {
     };
 
     node.connect(this._ctx.destination);
+    this._outNode = node;
     this._scriptNode = node;
     this._mode = 'script';
   }
@@ -581,6 +639,103 @@ export class BassSynthAudioEngine {
       this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
     }
     this._emit('refresh');
+  }
+
+  // --- Recording and export ---
+  isRecording() {
+    return !!this._rec;
+  }
+
+  async startRecording() {
+    if (this._rec) return;
+    await this.ensureRunning();
+    if (!this._ctx || !this._outNode) throw new Error('Audio is not running');
+    const tap = this._ctx.createScriptProcessor(4096, 2, 2);
+    const rec = { tap, l: [], r: [], frames: 0 };
+    tap.onaudioprocess = (ev) => {
+      const inL = ev.inputBuffer.getChannelData(0);
+      const inR = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : inL;
+      rec.l.push(new Float32Array(inL));
+      rec.r.push(new Float32Array(inR));
+      rec.frames += inL.length;
+    };
+    this._outNode.connect(tap);
+    tap.connect(this._ctx.destination);
+    this._rec = rec;
+    this._emit('record', true);
+  }
+
+  getRecordingSeconds() {
+    return this._rec ? this._rec.frames / this._ctx.sampleRate : 0;
+  }
+
+  stopRecording() {
+    const rec = this._rec;
+    if (!rec) return null;
+    this._rec = null;
+    try {
+      this._outNode.disconnect(rec.tap);
+      rec.tap.disconnect();
+    } catch (_) {}
+    rec.tap.onaudioprocess = null;
+    const join = (chunks) => {
+      const out = new Float32Array(rec.frames);
+      let o = 0;
+      for (let i = 0; i < chunks.length; i++) {
+        out.set(chunks[i], o);
+        o += chunks[i].length;
+      }
+      return out;
+    };
+    this._emit('record', false);
+    return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate };
+  }
+
+  // Offline render of the running pattern through a private engine copy (faster than real time)
+  bouncePattern(bars = 4, tailBars = 1) {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.engine_import_patch !== 'function' || typeof ex.engine_destroy !== 'function') {
+      throw new Error('Bounce needs the Rust engine');
+    }
+    const sr = this._ctx ? this._ctx.sampleRate : this._sampleRate || 48000;
+    const p = ex.engine_create(sr);
+    try {
+      const bytes = new TextEncoder().encode(this.getPatchText());
+      new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), bytes.length).set(bytes);
+      ex.engine_import_patch(p, bytes.length);
+      const audio = this._userAudio || {};
+      Object.keys(audio).forEach((k) => {
+        const e = audio[k];
+        new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), e.pcm.length).set(e.pcm);
+        if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
+        else ex.engine_load_user_sample(p, e.slot, e.pcm.length, e.cycles);
+      });
+      const bpm = this.getParam(1) || 120;
+      const barFrames = Math.round((240 / bpm) * sr);
+      const main = barFrames * bars;
+      const total = main + barFrames * tailBars;
+      const l = new Float32Array(total);
+      const r = new Float32Array(total);
+      ex.engine_set_param(p, 9, this.getParam(9));
+      ex.engine_set_param(p, 8, 1);
+      let pos = 0;
+      let stopped = false;
+      while (pos < total) {
+        if (!stopped && pos >= main) {
+          ex.engine_set_param(p, 8, 0);
+          ex.engine_all_notes_off(p);
+          stopped = true;
+        }
+        const n = Math.min(128, (stopped ? total : main) - pos);
+        ex.engine_process(p, n);
+        l.set(new Float32Array(ex.memory.buffer, ex.engine_out_l_ptr(p), n), pos);
+        r.set(new Float32Array(ex.memory.buffer, ex.engine_out_r_ptr(p), n), pos);
+        pos += n;
+      }
+      return { l, r, sampleRate: sr };
+    } finally {
+      ex.engine_destroy(p);
+    }
   }
 
   // Keyboard TRANSPOSE / KEY / SCALE: out-of-scale notes conform to the scale

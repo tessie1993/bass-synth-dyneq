@@ -48,6 +48,7 @@ import {
   normToFreq,
   createKnob,
 } from './params.js';
+import { encodeWav, encodeMidiClip } from './audio-engine.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -670,6 +671,8 @@ export function mountSynthUi(container, engine) {
     { id: 'matrix', label: 'MATRIX' },
     { id: 'seq', label: 'ARP / CLIP' },
     { id: 'mod', label: 'ENV / LFO' },
+    { id: 'eq', label: 'DYN EQ' },
+    { id: 'rec', label: 'REC' },
   ];
   const subTabBtns = {};
   for (let i = 0; i < subTabs.length; i++) {
@@ -732,12 +735,29 @@ export function mountSynthUi(container, engine) {
   armListeners.push(syncMapBar);
   syncMapBar();
 
+  function markTab(id) {
+    Object.keys(subTabBtns).forEach((k) => {
+      subTabBtns[k].classList.toggle('is-active', k === id);
+      subTabBtns[k].setAttribute('aria-pressed', k === id ? 'true' : 'false');
+    });
+  }
+
   function setSubTab(tab) {
     const valid = subTabBtns[tab] ? tab : 'osc';
+    const app = window.__BASS_SYNTH_APP__;
+    if (valid === 'eq') {
+      if (app && app.setView) app.setView('eq');
+      markTab('eq');
+      return;
+    }
     root.dataset.subtab = valid;
-    Object.keys(subTabBtns).forEach((k) => {
-      subTabBtns[k].classList.toggle('is-active', k === valid);
-    });
+    markTab(valid);
+    if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
+    if (app && app.onNavPage) app.onNavPage();
+  }
+
+  function onViewChange(view) {
+    markTab(view === 'eq' ? 'eq' : root.dataset.subtab);
   }
 
   // ==========================================================
@@ -2084,6 +2104,191 @@ export function mountSynthUi(container, engine) {
   });
   lfoCanvas.insertAdjacentElement('afterend', lfoPresetSel);
 
+  // --- RECORD / EXPORT ---
+  const recCard = document.createElement('section');
+  recCard.className = 's2-panel s2-rec-panel';
+  recCard.dataset.section = 'rec';
+  recCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">RECORD &amp; EXPORT</span></div>';
+  const recBar = document.createElement('div');
+  recBar.className = 's2-clip-edit s2-rec-bar';
+  const recBtn = document.createElement('button');
+  recBtn.type = 'button';
+  recBtn.className = 's2-toggle s2-rec-btn';
+  recBtn.textContent = '● REC';
+  const recTime = document.createElement('span');
+  recTime.className = 's2-step-val s2-rec-time';
+  recTime.textContent = '0:00.0';
+  recBar.appendChild(recBtn);
+  recBar.appendChild(recTime);
+  recBar.appendChild(makeToggle(PARAM_ID.PATTERN_PLAY, 'PLAY PATTERN', 'is-cyan'));
+  recCard.appendChild(recBar);
+
+  const bounceBar = document.createElement('div');
+  bounceBar.className = 's2-clip-edit s2-rec-bar';
+  const barsSel = document.createElement('select');
+  barsSel.className = 's2-select';
+  barsSel.setAttribute('aria-label', 'Bounce length');
+  [1, 2, 4, 8, 16].forEach((n) => {
+    const o = document.createElement('option');
+    o.value = String(n);
+    o.textContent = `${n} bar${n > 1 ? 's' : ''}`;
+    if (n === 4) o.selected = true;
+    barsSel.appendChild(o);
+  });
+  const bounceBtn = document.createElement('button');
+  bounceBtn.type = 'button';
+  bounceBtn.className = 's2-toggle s2-bounce-btn';
+  bounceBtn.textContent = 'BOUNCE PATTERN → WAV';
+  bounceBtn.title = 'Render the current pattern offline, with a one-bar tail';
+  const midiBtn = document.createElement('button');
+  midiBtn.type = 'button';
+  midiBtn.className = 's2-toggle s2-midi-btn';
+  midiBtn.textContent = 'EXPORT CLIP → MIDI';
+  bounceBar.appendChild(barsSel);
+  bounceBar.appendChild(bounceBtn);
+  bounceBar.appendChild(midiBtn);
+  recCard.appendChild(bounceBar);
+
+  const recStatus = document.createElement('div');
+  recStatus.className = 's2-import-status';
+  recCard.appendChild(recStatus);
+  const takeList = document.createElement('div');
+  takeList.className = 's2-take-list';
+  recCard.appendChild(takeList);
+  const takesEmpty = document.createElement('div');
+  takesEmpty.className = 's2-knob-menu-empty';
+  takesEmpty.textContent = 'No takes yet. Record what you play, or bounce the pattern.';
+  takeList.appendChild(takesEmpty);
+
+  const fmtTime = (sec) => `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
+  const saveBlob = (blob, name) => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+  let takeCount = 0;
+  function addTake(kind, audio) {
+    if (!audio || audio.l.length === 0) {
+      recStatus.textContent = 'Nothing was recorded.';
+      return;
+    }
+    takeCount++;
+    takesEmpty.style.display = 'none';
+    const sec = audio.l.length / audio.sampleRate;
+    const blob = encodeWav(audio.l, audio.r, audio.sampleRate);
+    const url = URL.createObjectURL(blob);
+    const row = document.createElement('div');
+    row.className = 's2-take';
+    const name = document.createElement('input');
+    name.type = 'text';
+    name.className = 's2-num-input s2-take-name';
+    name.value = `${kind} ${takeCount}`;
+    name.setAttribute('aria-label', 'Take name');
+    const info = document.createElement('span');
+    info.className = 's2-micro-lbl';
+    info.textContent = `${fmtTime(sec)} · ${(blob.size / 1048576).toFixed(1)} MB`;
+    const cv = document.createElement('canvas');
+    cv.width = 300;
+    cv.height = 40;
+    cv.className = 's2-take-wave';
+    const c = cv.getContext('2d');
+    c.fillStyle = '#1b2229';
+    c.fillRect(0, 0, cv.width, cv.height);
+    c.strokeStyle = '#75c240';
+    c.beginPath();
+    const step = audio.l.length / cv.width;
+    const hop = Math.max(1, Math.floor(step / 64));
+    for (let x = 0; x < cv.width; x++) {
+      let pk = 0;
+      const i1 = Math.min(audio.l.length, Math.floor((x + 1) * step));
+      for (let i = Math.floor(x * step); i < i1; i += hop) pk = Math.max(pk, Math.abs(audio.l[i]));
+      c.moveTo(x + 0.5, 20 - pk * 19);
+      c.lineTo(x + 0.5, 20 + pk * 19 + 1);
+    }
+    c.stroke();
+    const player = document.createElement('audio');
+    player.controls = true;
+    player.src = url;
+    player.className = 's2-take-player';
+    const dl = document.createElement('button');
+    dl.type = 'button';
+    dl.className = 's2-toggle is-cyan s2-take-export';
+    dl.textContent = 'EXPORT WAV';
+    dl.addEventListener('click', () => saveBlob(blob, (name.value.trim() || 'take').replace(/[^A-Za-z0-9_\- ]+/g, '_') + '.wav'));
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 's2-step-btn';
+    del.textContent = '×';
+    del.setAttribute('aria-label', 'Delete take');
+    del.addEventListener('click', () => {
+      URL.revokeObjectURL(url);
+      row.remove();
+      if (!takeList.querySelector('.s2-take')) takesEmpty.style.display = '';
+    });
+    const top = document.createElement('div');
+    top.className = 's2-take-top';
+    top.appendChild(name);
+    top.appendChild(info);
+    top.appendChild(dl);
+    top.appendChild(del);
+    row.appendChild(top);
+    row.appendChild(cv);
+    row.appendChild(player);
+    takeList.insertBefore(row, takeList.firstChild);
+    recStatus.textContent = `${name.value} ready (${fmtTime(sec)}).`;
+  }
+  let recTimer = null;
+  recBtn.addEventListener('click', () => {
+    if (engine.isRecording()) {
+      clearInterval(recTimer);
+      recBtn.classList.remove('is-active');
+      recBtn.textContent = '● REC';
+      addTake('Take', engine.stopRecording());
+      return;
+    }
+    engine
+      .startRecording()
+      .then(() => {
+        recBtn.classList.add('is-active');
+        recBtn.textContent = '■ STOP';
+        recStatus.textContent = 'Recording the synth output…';
+        recTimer = setInterval(() => {
+          recTime.textContent = fmtTime(engine.getRecordingSeconds());
+        }, 100);
+      })
+      .catch((err) => {
+        recStatus.textContent = 'Could not record: ' + (err && err.message ? err.message : err);
+      });
+  });
+  bounceBtn.addEventListener('click', () => {
+    recStatus.textContent = 'Bouncing…';
+    setTimeout(() => {
+      try {
+        addTake('Bounce', engine.bouncePattern(Number(barsSel.value), 1));
+      } catch (err) {
+        recStatus.textContent = 'Could not bounce: ' + (err && err.message ? err.message : err);
+      }
+    }, 30);
+  });
+  midiBtn.addEventListener('click', () => {
+    const len = Math.round(engine.getParam(1664));
+    const steps = [];
+    for (let st = 0; st < len; st++) {
+      steps.push({ note: Math.round(engine.getParam(clipParam(st, 0))), vel: engine.getParam(clipParam(st, 1)) });
+    }
+    if (!steps.some((x) => x.note >= 0)) {
+      recStatus.textContent = 'The clip is empty. Add notes on the ARP / CLIP page first.';
+      return;
+    }
+    saveBlob(encodeMidiClip(steps, engine.getParam(PARAM_ID.BPM)), 'bass-clip.mid');
+    recStatus.textContent = `Exported ${len} steps as bass-clip.mid`;
+  });
+  pageRow.appendChild(recCard);
+
   // --- MIXER ---
   const mixCard = document.createElement('section');
   mixCard.className = 's2-panel s2-mix-panel';
@@ -2876,5 +3081,7 @@ export function mountSynthUi(container, engine) {
     syncAll,
     renderFrame,
     setSubTab,
+    onViewChange,
+    navEl: subTabBar,
   };
 }
