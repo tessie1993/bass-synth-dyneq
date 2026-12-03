@@ -8,7 +8,7 @@ import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
 const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
-const _AE_TELEMETRY_LEN = 832;
+const _AE_TELEMETRY_LEN = 864;
 const _AE_TELEMETRY_MIN = 812;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
@@ -1012,6 +1012,17 @@ export class BassSynthAudioEngine {
       const off = ptr >>> 2;
       out.set(heap.subarray(off, off + _AE_WT_PREVIEW_LEN));
     }
+    return out;
+  }
+
+  // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
+  getSampleView(bank, kind) {
+    const out = new Float32Array(1536);
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_sample_view_ptr !== 'function') return null;
+    const ptr = ex.engine_sample_view_ptr(this._shadowPtr, Math.max(0, bank | 0), kind ? 1 : 0);
+    const heap = this._bindShadowHeap();
+    if (ptr && heap) out.set(heap.subarray(ptr >>> 2, (ptr >>> 2) + 1536));
     return out;
   }
 

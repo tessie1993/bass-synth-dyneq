@@ -27,6 +27,8 @@ export const PARAM_ID = Object.freeze({
   MOD_SLOT_OUTPUT_BASE: 1820,
   OSC_SAMPLE_BASE: 2200,
   OSC_SAMPLE_STRIDE: 12,
+  OSC_PANEL_BASE: 2500,
+  OSC_PANEL_STRIDE: 20,
 
   // OSC A (100..119)
   OSC_A_ENABLED: 100,
@@ -420,8 +422,45 @@ export const WARP_MODE_NAMES = Object.freeze([
   'PD (Other)',
   'AM (Other)',
   'RM (Other)',
-  'Wavefold',
+  'Sine Fold',
+  'Asym +/-',
+  'Odd/Even',
+  'LPF',
+  'HPF',
+  'Tube',
+  'Soft Clip',
+  'Hard Clip',
+  'Diode 1',
+  'Diode 2',
+  'Linear Fold',
+  'Zero-Square',
+  'Asym',
+  'Rectify',
+  'Sine Shaper',
+  'Stomp Box',
+  'Tape Sat.',
+  'Soft Sat.',
+  'Remap 3',
 ]);
+
+// Menu order and categories from the manual's warp table; values are engine indices.
+export const WARP_MENU = Object.freeze([
+  ['', [0, 1]],
+  ['Alt Warp', [2, 3, 4, 5, 6, 7, 16, 8, 9, 33, 10, 17]],
+  ['Filter', [18, 19]],
+  ['Distortion', [20, 21, 22, 23, 24, 25, 15, 26, 27, 28, 29, 30, 31, 32]],
+  ['FM / PD / AM / RM', [11, 12, 13, 14]],
+]);
+
+// Modes that reshape the waveform cycle; sample-based sources skip them.
+export const WARP_CYCLE_MODES = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 33]);
+
+export const UNISON_MODE_NAMES = Object.freeze(['Linear', 'Super', 'Exp', 'Inv', 'Random']);
+export const GRAIN_WINDOW_NAMES = Object.freeze([
+  'Hann', 'Welch', 'Gaussian', 'Blackman-Harris', 'Sinc', 'Tukey', 'Triangle', 'Trapezoid', 'ExpDec', 'Exp Dec Rev',
+]);
+export const SPEC_FILTER_NAMES = Object.freeze(['Low Pass', 'High Pass', 'Band Pass', 'Notch', 'Comb']);
+export const OSC_ROUTE_SHORT = Object.freeze(['F1', 'F2', 'F1+F2', 'MAIN', 'DIRECT', 'NONE']);
 
 export const OSC_ROUTE_NAMES = Object.freeze([
   'Filter 1',
@@ -894,6 +933,26 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 10, `OSC ${'ABC'[o]} Pack Wavetable`, 0, 999999, 0, 1, '', false, 'int');
     def(b + 11, `${p} Pack Item`, 0, 999999, 0, 1, '', false, 'int');
   }
+  for (let o = 0; o < 3; o++) {
+    const b = 2500 + o * 20;
+    const p = `OSC ${'ABC'[o]}`;
+    def(b, `${p} Scan`, -2, 2, 1, 0.005, 'x', false, 'float');
+    def(b + 1, `${p} Unison Mode`, 0, 4, 0, 1, '', false, 'enum');
+    def(b + 2, `${p} Unison Range`, 0, 48, 2, 0.1, 'st', false, 'float');
+    def(b + 3, `${p} Unison WT Pos`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 4, `${p} Unison Warp 1`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 5, `${p} Unison Warp 2`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 6, `${p} Unison Start`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 7, `${p} Unison Span`, 0, 1, 0, 0.005, '%', false, 'float');
+    def(b + 8, `${p} Grain Density`, 0.5, 500, 30, 0.5, 'Hz', true, 'float');
+    def(b + 9, `${p} Grain Length`, 2, 2000, 100, 1, 'ms', true, 'float');
+    ['Offset', 'Dir', 'Pitch', 'Length', 'Pan', 'Level'].forEach((n, k) =>
+      def(b + 10 + k, `${p} Grain Rand ${n}`, 0, 1, 0, 0.005, '%', false, 'float'));
+    def(b + 16, `${p} Grain Window`, 0, 9, 0, 1, '', false, 'enum');
+    def(b + 17, `${p} Spectral Cut`, 0, 1, 1, 0.005, '%', false, 'float');
+    def(b + 18, `${p} Spectral Filter`, 0, 4, 0, 1, '', false, 'enum');
+    def(b + 19, `${p} Spectral Mix`, 0, 1, 1, 0.005, '%', false, 'float');
+  }
   // Mixer 2300..2345 (channel order SUB, OSC A, OSC B, OSC C, NOISE, FILTER 1, FILTER 2), matrix aux curve 2360..2391
   MIX_CHANNEL_NAMES.forEach((n, c) => {
     if (c < 5) def(2300 + c, `${n} Filter Balance`, 0, 1, 0.5, 0.01, '%', false, 'float');
@@ -938,9 +997,9 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 10, `${p} Spread`, 0, 1, 0.65, 0.005, '%', false, 'float');
     def(b + 11, `${p} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
     def(b + 12, `${p} Phase Rand`, 0, 1, 0.15, 0.005, '%', false, 'float');
-    def(b + 13, `${p} Warp 1 Mode`, 0, 15, 0, 1, '', false, 'enum');
+    def(b + 13, `${p} Warp 1 Mode`, 0, 33, 0, 1, '', false, 'enum');
     def(b + 14, `${p} Warp 1 Amt`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 15, `${p} Warp 2 Mode`, 0, 15, 0, 1, '', false, 'enum');
+    def(b + 15, `${p} Warp 2 Mode`, 0, 33, 0, 1, '', false, 'enum');
     def(b + 16, `${p} Warp 2 Amt`, 0, 1, 0, 0.005, '%', false, 'float');
     def(b + 17, `${p} Pan`, -1, 1, 0, 0.01, '', false, 'float');
     def(b + 18, `${p} Level`, 0, 1.25, 0.8, 0.005, '%', false, 'float');

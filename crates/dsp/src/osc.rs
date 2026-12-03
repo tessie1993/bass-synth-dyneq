@@ -7,6 +7,7 @@
 //! - Noise / Attack Transient Oscillator
 
 use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
+use crate::spectral::{self, SPEC_H};
 use crate::wavetable::WavetableLibrary;
 use std::f32::consts::{PI, TAU};
 
@@ -37,8 +38,11 @@ pub fn blend_gains(blend: f32) -> (f32, f32) {
         ((1.0 - b) * 4.0, 1.0)
     }
 }
-pub const MAX_GRAINS: usize = 12;
+pub const MAX_GRAINS: usize = 32;
 pub const SAMPLE_BANK_LEN: usize = 4096;
+const SPEC_REFRESH: u32 = 64;
+pub const SPEC_VIEW_COLS: usize = 64;
+pub const SPEC_VIEW_ROWS: usize = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -90,6 +94,9 @@ impl SampleLoop {
 pub const SAMPLE_ROOT_DEFAULT: f32 = 36.0;
 const SAMPLE_MIN_REGION: f64 = 1.0e-4;
 
+pub const NUM_WARP_MODES: u8 = 34;
+
+/// Indices 0-15 are the original list (kept for saved patches); 16+ follow the manual's warp menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum WarpMode {
@@ -109,28 +116,86 @@ pub enum WarpMode {
     AmFromOther = 13,
     RmFromOther = 14,
     Wavefold = 15,
+    AsymPlusMinus = 16,
+    OddEven = 17,
+    Lpf = 18,
+    Hpf = 19,
+    Tube = 20,
+    SoftClip = 21,
+    HardClip = 22,
+    Diode1 = 23,
+    Diode2 = 24,
+    LinearFold = 25,
+    ZeroSquare = 26,
+    AsymDist = 27,
+    Rectify = 28,
+    SineShaper = 29,
+    StompBox = 30,
+    TapeSat = 31,
+    SoftSat = 32,
+    Remap3 = 33,
 }
+
+const WARP_ALL: [WarpMode; NUM_WARP_MODES as usize] = [
+    WarpMode::Off,
+    WarpMode::Sync,
+    WarpMode::BendPlus,
+    WarpMode::BendMinus,
+    WarpMode::BendPlusMinus,
+    WarpMode::Pwm,
+    WarpMode::AsymPlus,
+    WarpMode::AsymMinus,
+    WarpMode::Flip,
+    WarpMode::Mirror,
+    WarpMode::Quantize,
+    WarpMode::FmFromOther,
+    WarpMode::PdFromOther,
+    WarpMode::AmFromOther,
+    WarpMode::RmFromOther,
+    WarpMode::Wavefold,
+    WarpMode::AsymPlusMinus,
+    WarpMode::OddEven,
+    WarpMode::Lpf,
+    WarpMode::Hpf,
+    WarpMode::Tube,
+    WarpMode::SoftClip,
+    WarpMode::HardClip,
+    WarpMode::Diode1,
+    WarpMode::Diode2,
+    WarpMode::LinearFold,
+    WarpMode::ZeroSquare,
+    WarpMode::AsymDist,
+    WarpMode::Rectify,
+    WarpMode::SineShaper,
+    WarpMode::StompBox,
+    WarpMode::TapeSat,
+    WarpMode::SoftSat,
+    WarpMode::Remap3,
+];
 
 impl WarpMode {
     pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::Sync,
-            2 => Self::BendPlus,
-            3 => Self::BendMinus,
-            4 => Self::BendPlusMinus,
-            5 => Self::Pwm,
-            6 => Self::AsymPlus,
-            7 => Self::AsymMinus,
-            8 => Self::Flip,
-            9 => Self::Mirror,
-            10 => Self::Quantize,
-            11 => Self::FmFromOther,
-            12 => Self::PdFromOther,
-            13 => Self::AmFromOther,
-            14 => Self::RmFromOther,
-            15 => Self::Wavefold,
-            _ => Self::Off,
-        }
+        WARP_ALL.get(v as usize).copied().unwrap_or(Self::Off)
+    }
+
+    /// Modes that reshape the cycle, so they only act on periodic sources.
+    pub fn needs_cycle(self) -> bool {
+        matches!(
+            self,
+            Self::Sync
+                | Self::BendPlus
+                | Self::BendMinus
+                | Self::BendPlusMinus
+                | Self::Pwm
+                | Self::AsymPlus
+                | Self::AsymMinus
+                | Self::Flip
+                | Self::Mirror
+                | Self::Quantize
+                | Self::AsymPlusMinus
+                | Self::OddEven
+                | Self::Remap3
+        )
     }
 }
 
@@ -158,6 +223,10 @@ impl OscRoute {
     }
 }
 
+/// Unison detune spacing: Linear, Super, Exp, Inv, Random.
+pub const NUM_UNISON_MODES: u8 = 5;
+pub const NUM_GRAIN_RAND: usize = 6;
+
 #[derive(Clone, Copy, Debug)]
 pub struct OscParams {
     pub enabled: bool,
@@ -166,9 +235,9 @@ pub struct OscParams {
     pub octave: i32,     // -4..+4
     pub semitone: i32,   // -12..+12
     pub fine_cents: f32, // -100..+100
-    pub wt_pos: f32,     // 0..1 (also Scan for Sample/Granular, Tilt for Spectral)
+    pub wt_pos: f32,     // 0..1 (position for Manual / Scan loop on sample sources)
     pub unison: usize,   // 1..MAX_UNISON
-    pub detune: f32,     // 0..1 (quadratic up to 2 semitones)
+    pub detune: f32,     // 0..1 (quadratic up to uni_range semitones)
     pub blend: f32,      // 0..1 (center only .. 0.75 even .. unison voices only)
     pub stack: u8,       // unison stack mode, see stack_ratio
     pub spread: f32,     // 0..1 (stereo width)
@@ -194,6 +263,22 @@ pub struct OscParams {
     pub host_bpm: f32,
     pub wt_item: u32,        // content-pack wavetable id, 0 = none
     pub smp_item: u32,       // content-pack sample id, 0 = none
+    pub scan: f32,           // playback speed and direction, 1 = 100%
+    pub uni_mode: u8,
+    pub uni_range: f32,      // semitones reached at full DETUNE
+    pub uni_wt: f32,         // 0..1 per-voice WT POS spread
+    pub uni_warp1: f32,
+    pub uni_warp2: f32,
+    pub uni_start: f32,      // random start offset per unison voice
+    pub uni_span: f32,       // fixed start offset spread across unison voices
+    pub gran_density: f32,   // grains per second
+    pub gran_len_ms: f32,
+    /// Per-grain randomisation: offset, direction, pitch, length, pan, level.
+    pub gran_rand: [f32; NUM_GRAIN_RAND],
+    pub gran_window: u8,
+    pub spec_cut: f32,       // 0..1 log 20 Hz..20 kHz
+    pub spec_filter: u8,
+    pub spec_mix: f32,
 }
 
 impl Default for OscParams {
@@ -233,6 +318,21 @@ impl Default for OscParams {
             host_bpm: 120.0,
             wt_item: 0,
             smp_item: 0,
+            scan: 1.0,
+            uni_mode: 0,
+            uni_range: 2.0,
+            uni_wt: 0.0,
+            uni_warp1: 0.0,
+            uni_warp2: 0.0,
+            uni_start: 0.0,
+            uni_span: 0.0,
+            gran_density: 30.0,
+            gran_len_ms: 100.0,
+            gran_rand: [0.0; NUM_GRAIN_RAND],
+            gran_window: 0,
+            spec_cut: 1.0,
+            spec_filter: 0,
+            spec_mix: 1.0,
         }
     }
 }
@@ -240,11 +340,12 @@ impl Default for OscParams {
 #[derive(Clone, Copy, Debug)]
 struct Grain {
     active: bool,
-    pos: f32,
+    pos: f64,
     age: f32,
     len_samples: f32,
-    rate: f32,
-    pan: f32,
+    rate: f64,
+    gain_l: f32,
+    gain_r: f32,
 }
 
 impl Default for Grain {
@@ -254,18 +355,22 @@ impl Default for Grain {
             pos: 0.0,
             age: 0.0,
             len_samples: 1024.0,
-            rate: 1.0,
-            pan: 0.0,
+            rate: 0.0,
+            gain_l: 0.0,
+            gain_r: 0.0,
         }
     }
 }
 
-/// Embedded synthesized sample banks for Sample & Granular engines
+/// Embedded synthesized sample banks for Sample, Granular and Spectral engines
 /// (Reese Slab, Sub Pluck 808, Metallic Bow, Acid Slap).
 pub struct SampleLibrary {
     pub samples: Vec<Vec<f32>>,
     /// Fundamental cycles contained in each sample (sets the playback pitch)
     pub cycles: Vec<f32>,
+    spec: Vec<Vec<f32>>,
+    spec_frames: Vec<usize>,
+    windows: Vec<f32>,
 }
 
 pub const NUM_BUILTIN_SAMPLES: usize = 4;
@@ -329,7 +434,14 @@ impl SampleLibrary {
             samples.push(vec![0.0; 64]);
         }
         let cycles = vec![16.0; samples.len()];
-        Self { samples, cycles }
+        let mut spec = Vec::with_capacity(samples.len());
+        let mut spec_frames = Vec::with_capacity(samples.len());
+        for (s, c) in samples.iter().zip(cycles.iter()) {
+            let (a, f) = spectral::analyze(s, *c);
+            spec.push(a);
+            spec_frames.push(f);
+        }
+        Self { samples, cycles, spec, spec_frames, windows: spectral::build_window_tables() }
     }
 
     pub fn set_user(&mut self, slot: usize, data: &[f32], cycles: f32) {
@@ -339,11 +451,19 @@ impl SampleLibrary {
         let idx = NUM_BUILTIN_SAMPLES + slot.min(NUM_USER_SAMPLES - 1);
         self.samples[idx] = data.iter().map(|v| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 }).collect();
         self.cycles[idx] = cycles.max(0.01);
+        let (a, f) = spectral::analyze(&self.samples[idx], self.cycles[idx]);
+        self.spec[idx] = a;
+        self.spec_frames[idx] = f;
     }
 
     #[inline(always)]
     pub fn cycles_of(&self, bank: usize) -> f32 {
         self.cycles[bank % self.cycles.len()]
+    }
+
+    #[inline(always)]
+    pub fn len_of(&self, bank: usize) -> usize {
+        self.samples[bank % self.samples.len()].len()
     }
 
     #[inline(always)]
@@ -367,6 +487,67 @@ impl SampleLibrary {
         let frac = (p - i0 as f64) as f32;
         buf[i0] + (buf[i1] - buf[i0]) * frac
     }
+
+    #[inline(always)]
+    pub fn window(&self, shape: u8, u: f32) -> f32 {
+        let s = (shape as usize).min(spectral::NUM_GRAIN_WINDOWS - 1) * (spectral::WINDOW_LEN + 1);
+        let p = u.clamp(0.0, 1.0) * spectral::WINDOW_LEN as f32;
+        let i = (p as usize).min(spectral::WINDOW_LEN - 1);
+        let f = p - i as f32;
+        self.windows[s + i] + (self.windows[s + i + 1] - self.windows[s + i]) * f
+    }
+
+    /// Harmonic amplitudes at normalised position `pos`, interpolated between analysis frames.
+    pub fn spec_frame(&self, bank: usize, pos: f64, out: &mut [f32; SPEC_H]) {
+        let b = bank % self.spec.len();
+        let frames = self.spec_frames[b];
+        let data = &self.spec[b];
+        let fp = (pos.clamp(0.0, 1.0) * (frames - 1) as f64) as f32;
+        let f0 = (fp as usize).min(frames - 1);
+        let f1 = (f0 + 1).min(frames - 1);
+        let t = fp - f0 as f32;
+        for h in 0..SPEC_H {
+            let a = data[f0 * SPEC_H + h];
+            out[h] = a + (data[f1 * SPEC_H + h] - a) * t;
+        }
+    }
+
+    pub fn spec_frames_of(&self, bank: usize) -> usize {
+        self.spec_frames[bank % self.spec_frames.len()]
+    }
+
+    /// Display data: kind 0 = min/max pairs across `out.len() / 2` columns,
+    /// kind 1 = spectrogram, `SPEC_VIEW_COLS` columns of `SPEC_VIEW_ROWS` harmonic magnitudes.
+    pub fn view(&self, bank: usize, kind: u32, out: &mut [f32]) {
+        out.fill(0.0);
+        let b = bank % self.samples.len();
+        if kind == 1 {
+            let frames = self.spec_frames[b];
+            let data = &self.spec[b];
+            for c in 0..SPEC_VIEW_COLS {
+                let f = c * frames / SPEC_VIEW_COLS;
+                for r in 0..SPEC_VIEW_ROWS {
+                    if let Some(o) = out.get_mut(c * SPEC_VIEW_ROWS + r) {
+                        *o = data[f * SPEC_H + r * SPEC_H / SPEC_VIEW_ROWS];
+                    }
+                }
+            }
+            return;
+        }
+        let buf = &self.samples[b];
+        let cols = out.len() / 2;
+        for c in 0..cols {
+            let i0 = c * buf.len() / cols;
+            let i1 = ((c + 1) * buf.len() / cols).max(i0 + 1).min(buf.len());
+            let (mut lo, mut hi) = (0.0_f32, 0.0_f32);
+            for v in &buf[i0..i1] {
+                lo = lo.min(*v);
+                hi = hi.max(*v);
+            }
+            out[c * 2] = lo;
+            out[c * 2 + 1] = hi;
+        }
+    }
 }
 
 impl Default for SampleLibrary {
@@ -383,16 +564,137 @@ fn sample_region(params: &OscParams) -> (f64, f64) {
     (start, end)
 }
 
+const SUPER_SPACING: [f32; 7] = [-1.0, -0.571_559_5, -0.177_451_6, 0.0, 0.180_984_1, 0.565_02, 0.976_639_6];
+
+#[inline(always)]
+fn uni_offset(mode: u8, u: f32, rand: f32) -> f32 {
+    match mode {
+        1 => {
+            let x = (u + 1.0) * 3.0;
+            let i = (x as usize).min(5);
+            let f = x - i as f32;
+            SUPER_SPACING[i] + (SUPER_SPACING[i + 1] - SUPER_SPACING[i]) * f
+        }
+        2 => u * u.abs(),
+        3 => u.signum() * u.abs().sqrt(),
+        4 => rand,
+        _ => u,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct UniVoice {
+    u: f32,
+    detune: f32,
+    stack: f32,
+    gain_l: f32,
+    gain_r: f32,
+    power: f32,
+}
+
+#[derive(Clone, Copy)]
+struct Unison {
+    n: usize,
+    center: (usize, usize),
+    gains: (f32, f32),
+    max_st: f32,
+}
+
+impl Unison {
+    #[inline(always)]
+    fn new(params: &OscParams) -> Self {
+        let n = params.unison.clamp(1, MAX_UNISON);
+        Self {
+            n,
+            center: ((n - 1) / 2, n / 2),
+            gains: if n <= 2 { (1.0, 1.0) } else { blend_gains(params.blend) },
+            max_st: params.detune * params.detune * params.uni_range,
+        }
+    }
+
+    #[inline(always)]
+    fn voice(&self, params: &OscParams, v: usize, rand: f32) -> UniVoice {
+        let is_center = v == self.center.0 || v == self.center.1;
+        let (u, pan) = if self.n == 1 {
+            (0.0_f32, 0.0_f32)
+        } else {
+            let u = (v as f32) / ((self.n - 1) as f32) * 2.0 - 1.0;
+            (u, u * params.spread)
+        };
+        let off = if self.n == 1 { 0.0 } else { uni_offset(params.uni_mode, u, rand) };
+        let g = if is_center { self.gains.0 } else { self.gains.1 };
+        UniVoice {
+            u,
+            detune: semitones_to_ratio(off * self.max_st),
+            stack: if params.stack != 0 { stack_ratio(params.stack, v, is_center) } else { 1.0 },
+            gain_l: g * (0.5 * (1.0 - pan)).sqrt(),
+            gain_r: g * (0.5 * (1.0 + pan)).sqrt(),
+            power: g * g,
+        }
+    }
+}
+
+#[inline(always)]
+fn spread_amt(base: f32, u: f32, spread: f32) -> f32 {
+    if spread <= 0.0 {
+        base
+    } else {
+        (base + u * spread * 0.5).clamp(0.0, 1.0)
+    }
+}
+
+#[inline(always)]
+fn fm_mult(params: &OscParams, w1: f32, w2: f32, mod_val: f32, depth: f32) -> f32 {
+    let mut fm = 0.0_f32;
+    if params.warp1_mode == WarpMode::FmFromOther {
+        fm += mod_val * w1 * depth;
+    }
+    if params.warp2_mode == WarpMode::FmFromOther {
+        fm += mod_val * w2 * depth;
+    }
+    (1.0 + fm).clamp(0.05, 8.0)
+}
+
+#[inline(always)]
+fn pd_offset(params: &OscParams, w1: f32, w2: f32, mod_val: f32) -> f32 {
+    let mut pd = 0.0;
+    if params.warp1_mode == WarpMode::PdFromOther {
+        pd += mod_val * w1;
+    }
+    if params.warp2_mode == WarpMode::PdFromOther {
+        pd += mod_val * w2;
+    }
+    pd
+}
+
+/// Source read speed (normalised positions per sample) for sample-based modes.
+#[inline(always)]
+fn sample_speed(params: &OscParams, freq: f32, base_freq: f32, lib: &SampleLibrary, sample_rate: f32) -> f32 {
+    let root_hz = midi_to_hz(params.smp_root);
+    let pitch_hz = if params.smp_keytrack { freq } else { root_hz * freq / base_freq.max(1.0) };
+    let cycles = lib.cycles_of(params.bank) * root_hz / midi_to_hz(SAMPLE_ROOT_DEFAULT);
+    let mut rate = pitch_hz / (cycles * sample_rate);
+    if params.smp_tempo_sync && params.smp_bpm > 1.0 {
+        rate *= params.host_bpm / params.smp_bpm;
+    }
+    rate
+}
+
 #[derive(Clone)]
 pub struct OscState {
     phases: [f32; MAX_UNISON],
-    sample_pos: f32,
-    region_pos: f64,
-    region_dir: f64,
-    region_done: bool,
+    uni_rand: [f32; MAX_UNISON],
+    sample_pos: [f32; MAX_UNISON],
+    region_pos: [f64; MAX_UNISON],
+    region_dir: [f64; MAX_UNISON],
+    region_done: [bool; MAX_UNISON],
+    warp_filt: [[[f32; 2]; 2]; MAX_UNISON],
     grains: [Grain; MAX_GRAINS],
     grain_timer: f32,
-    spectral_phase: f32,
+    spec_tab: [[[f32; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
+    spec_tick: u32,
+    spec_fresh: bool,
+    pub playhead: f32,
     pub last_mono: f32,
 }
 
@@ -400,13 +702,18 @@ impl OscState {
     pub fn new() -> Self {
         Self {
             phases: [0.0; MAX_UNISON],
-            sample_pos: 0.0,
-            region_pos: 0.0,
-            region_dir: 1.0,
-            region_done: false,
+            uni_rand: [0.0; MAX_UNISON],
+            sample_pos: [0.0; MAX_UNISON],
+            region_pos: [0.0; MAX_UNISON],
+            region_dir: [1.0; MAX_UNISON],
+            region_done: [false; MAX_UNISON],
+            warp_filt: [[[0.0; 2]; 2]; MAX_UNISON],
             grains: [Grain::default(); MAX_GRAINS],
             grain_timer: 0.0,
-            spectral_phase: 0.0,
+            spec_tab: [[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
+            spec_tick: 0,
+            spec_fresh: true,
+            playhead: -1.0,
             last_mono: 0.0,
         }
     }
@@ -417,14 +724,34 @@ impl OscState {
             for p in &mut self.phases {
                 *p = (params.phase + rng.next_f32() * params.phase_rand).rem_euclid(1.0);
             }
-            self.spectral_phase = params.phase;
         }
-        self.sample_pos = params.wt_pos * 0.5;
+        let n = params.unison.clamp(1, MAX_UNISON);
+        if params.uni_mode == 4 {
+            for r in self.uni_rand.iter_mut().take(n) {
+                *r = rng.next_bipolar();
+            }
+        }
         let (start, end) = sample_region(params);
-        self.region_dir = if params.smp_reverse { -1.0 } else { 1.0 };
-        self.region_pos = if params.smp_reverse { end } else { start };
-        self.region_done = false;
+        let rev = params.smp_reverse ^ (params.scan < 0.0);
+        for v in 0..MAX_UNISON {
+            let mut off = 0.0_f32;
+            if n > 1 && v < n {
+                off = params.uni_span * v as f32 / (n - 1) as f32;
+                if params.uni_start > 0.0 {
+                    off += rng.next_f32() * params.uni_start;
+                }
+                off = off.rem_euclid(1.0);
+            }
+            let span = (end - start) * off as f64;
+            self.region_dir[v] = if rev { -1.0 } else { 1.0 };
+            self.region_pos[v] = if rev { end - span } else { start + span };
+            self.region_done[v] = false;
+            self.sample_pos[v] = params.wt_pos * 0.5 + off;
+        }
+        self.warp_filt = [[[0.0; 2]; 2]; MAX_UNISON];
         self.grain_timer = 0.0;
+        self.spec_tick = 0;
+        self.spec_fresh = true;
         for g in &mut self.grains {
             g.active = false;
         }
@@ -495,11 +822,20 @@ impl OscState {
                 zoned.bank = zone;
                 self.process_sample_mode(&zoned, freq, base_freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
             }
-            OscMode::Granular => {
-                self.process_granular(params, freq, wt_pos, w1, w2, sample_lib, sample_rate, rng)
-            }
+            OscMode::Granular => self.process_granular(
+                params,
+                freq,
+                base_freq,
+                wt_pos,
+                w1,
+                w2,
+                mod_osc_val,
+                sample_lib,
+                sample_rate,
+                rng,
+            ),
             OscMode::Spectral => {
-                self.process_spectral(params, freq, wt_pos, w1, w2, mod_osc_val, sample_rate)
+                self.process_spectral(params, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
             }
         };
 
@@ -529,60 +865,43 @@ impl OscState {
         sample_rate: f32,
     ) -> (f32, f32) {
         let bank = wt_lib.bank(params.bank);
-        let unison = params.unison.clamp(1, MAX_UNISON);
-        // Quadratic detune up to ±2 semitones (matching Serum!)
-        let max_detune_st = params.detune * params.detune * 2.0;
+        let uni = Unison::new(params);
+        // True FM modulates instantaneous frequency before phase integration
+        let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
+        let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
 
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         let mut norm = 0.0_f32;
-
-        // True FM modulates instantaneous frequency before phase integration
-        let fm_mult = {
-            let mut fm = 0.0_f32;
-            if params.warp1_mode == WarpMode::FmFromOther {
-                fm += mod_osc_val * w1 * 3.5;
-            }
-            if params.warp2_mode == WarpMode::FmFromOther {
-                fm += mod_osc_val * w2 * 3.5;
-            }
-            (1.0 + fm).clamp(0.05, 8.0)
-        };
-
-        let (center_gain, side_gain) = if unison <= 2 { (1.0, 1.0) } else { blend_gains(params.blend) };
-        let (center_lo, center_hi) = ((unison - 1) / 2, unison / 2);
-        for (v, phase_slot) in self.phases.iter_mut().enumerate().take(unison) {
-            let is_center = v == center_lo || v == center_hi;
-            let (detune_norm, pan_norm) = if unison == 1 {
-                (0.0_f32, 0.0_f32)
-            } else {
-                let u = (v as f32) / ((unison - 1) as f32) * 2.0 - 1.0; // -1..+1
-                (u, u * params.spread)
-            };
-
-            let mut voice_freq = freq * semitones_to_ratio(detune_norm * max_detune_st) * fm_mult;
+        for v in 0..uni.n {
+            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let mut voice_freq = freq * uv.detune * fm;
             if params.stack != 0 {
-                voice_freq = (voice_freq * stack_ratio(params.stack, v, is_center)).min(sample_rate * 0.45);
+                voice_freq = (voice_freq * uv.stack).min(sample_rate * 0.45);
             }
             let inc = voice_freq / sample_rate;
-            let raw_p = *phase_slot;
-            *phase_slot = (raw_p + inc).rem_euclid(1.0);
+            let raw_p = self.phases[v];
+            self.phases[v] = (raw_p + inc).rem_euclid(1.0);
 
-            // Apply dual sequential phase warps
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1, mod_osc_val);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2, mod_osc_val);
+            let wv = spread_amt(wt_pos, uv.u, params.uni_wt);
+            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
+            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
+            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
+            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
 
-            let mut s = bank.sample(p2, wt_pos, voice_freq, sample_rate);
-            // Apply amplitude / waveshaping warps (AM, RM, Wavefold)
-            s = apply_amp_warp(s, params.warp1_mode, w1, mod_osc_val);
-            s = apply_amp_warp(s, params.warp2_mode, w2, mod_osc_val);
+            let mut s = bank.sample(p2, wv, voice_freq, sample_rate);
+            if odd_even {
+                let opp = bank.sample((p2 + 0.5).fract(), wv, voice_freq, sample_rate);
+                let amt = if params.warp1_mode == WarpMode::OddEven { w1v } else { w2v };
+                s = apply_odd_even(s, opp, amt);
+            }
+            let f = &mut self.warp_filt[v];
+            s = apply_amp_warp(s, params.warp1_mode, w1v, mod_osc_val, &mut f[0], voice_freq, sample_rate);
+            s = apply_amp_warp(s, params.warp2_mode, w2v, mod_osc_val, &mut f[1], voice_freq, sample_rate);
 
-            let voice_gain = if is_center { center_gain } else { side_gain };
-            let g_l = voice_gain * (0.5 * (1.0 - pan_norm)).sqrt();
-            let g_r = voice_gain * (0.5 * (1.0 + pan_norm)).sqrt();
-            sum_l += s * g_l;
-            sum_r += s * g_r;
-            norm += voice_gain * voice_gain;
+            sum_l += s * uv.gain_l;
+            sum_r += s * uv.gain_r;
+            norm += uv.power;
         }
 
         let inv = 1.0 / norm.sqrt().max(1.0);
@@ -602,35 +921,65 @@ impl OscState {
         sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        let root_hz = midi_to_hz(params.smp_root);
-        let pitch_hz = if params.smp_keytrack { freq } else { root_hz * freq / base_freq.max(1.0) };
-        let cycles = sample_lib.cycles_of(params.bank) * root_hz / midi_to_hz(SAMPLE_ROOT_DEFAULT);
-        let mut rate = pitch_hz / (cycles * sample_rate);
-        if params.smp_tempo_sync && params.smp_bpm > 1.0 {
-            rate *= params.host_bpm / params.smp_bpm;
+        let rate = sample_speed(params, freq, base_freq, sample_lib, sample_rate)
+            * params.scan.abs()
+            * fm_mult(params, w1, w2, mod_osc_val, 2.0);
+        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / sample_lib.len_of(params.bank) as f64;
+        let legacy = params.smp_loop == SampleLoop::Scan && !params.smp_reverse && params.scan >= 0.0;
+        let uni = Unison::new(params);
+        let mut sum_l = 0.0_f32;
+        let mut sum_r = 0.0_f32;
+        let mut norm = 0.0_f32;
+        for v in 0..uni.n {
+            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let vrate = rate * uv.detune * uv.stack;
+            let mut s = if legacy {
+                // Loop start controlled by wt_pos
+                let loop_start = wt_pos * 0.65;
+                let loop_len = (1.0 - loop_start).max(0.15);
+                let mut sp = self.sample_pos[v] + vrate;
+                if sp >= 1.0 || sp < loop_start {
+                    sp = loop_start + (sp - loop_start).rem_euclid(loop_len);
+                }
+                self.sample_pos[v] = sp;
+                if v == 0 {
+                    self.playhead = sp;
+                }
+                sample_lib.read_interp(params.bank, sp + pd as f32)
+            } else {
+                match self.advance_region(v, params, vrate as f64) {
+                    Some(pos) => {
+                        if v == 0 {
+                            self.playhead = pos as f32;
+                        }
+                        sample_lib.read_region(params.bank, pos + pd)
+                    }
+                    None => {
+                        if v == 0 {
+                            self.playhead = -1.0;
+                        }
+                        0.0
+                    }
+                }
+            };
+            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
+            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
+            let vf = freq * uv.detune * uv.stack;
+            let f = &mut self.warp_filt[v];
+            s = apply_amp_warp(s, params.warp1_mode, w1v, mod_osc_val, &mut f[0], vf, sample_rate);
+            s = apply_amp_warp(s, params.warp2_mode, w2v, mod_osc_val, &mut f[1], vf, sample_rate);
+            sum_l += s * uv.gain_l;
+            sum_r += s * uv.gain_r;
+            norm += uv.power;
         }
-        rate *= 1.0 + if params.warp1_mode == WarpMode::FmFromOther { mod_osc_val * w1 * 2.0 } else { 0.0 };
-
-        let mut s = if params.smp_loop == SampleLoop::Scan && !params.smp_reverse {
-            // Loop start controlled by wt_pos
-            let loop_start = wt_pos * 0.65;
-            let loop_len = (1.0 - loop_start).max(0.15);
-            self.sample_pos += rate;
-            if self.sample_pos >= 1.0 || self.sample_pos < loop_start {
-                self.sample_pos = loop_start + (self.sample_pos - loop_start).rem_euclid(loop_len);
-            }
-            sample_lib.read_interp(params.bank, self.sample_pos)
-        } else {
-            self.process_region(params, rate as f64, sample_lib)
-        };
-        s = apply_amp_warp(s, params.warp1_mode, w1, mod_osc_val);
-        s = apply_amp_warp(s, params.warp2_mode, w2, mod_osc_val);
-        (s, s)
+        let inv = 1.0 / norm.sqrt().max(1.0);
+        (sum_l * inv * std::f32::consts::SQRT_2, sum_r * inv * std::f32::consts::SQRT_2)
     }
 
-    fn process_region(&mut self, params: &OscParams, rate: f64, sample_lib: &SampleLibrary) -> f32 {
-        if self.region_done {
-            return 0.0;
+    /// Moves unison voice `v` through the playback region; returns the position read before the move.
+    fn advance_region(&mut self, v: usize, params: &OscParams, step: f64) -> Option<f64> {
+        if self.region_done[v] {
+            return None;
         }
         let (start, end) = sample_region(params);
         let (ls, le) = match params.smp_loop {
@@ -642,16 +991,16 @@ impl OscState {
             }
         };
         let len = le - ls;
-        let out = sample_lib.read_region(params.bank, self.region_pos);
-        let mut pos = self.region_pos + rate * self.region_dir;
+        let out = self.region_pos[v];
+        let mut pos = out + step * self.region_dir[v];
         match params.smp_loop {
             SampleLoop::OneShot => {
                 if pos >= end || pos < start {
-                    self.region_done = true;
+                    self.region_done[v] = true;
                 }
             }
             SampleLoop::Scan | SampleLoop::Forward => {
-                if self.region_dir >= 0.0 {
+                if self.region_dir[v] >= 0.0 {
                     if pos >= le {
                         pos = ls + (pos - le).rem_euclid(len);
                     }
@@ -661,9 +1010,9 @@ impl OscState {
             }
             SampleLoop::Reverse => {
                 // Runs up to the loop end once, then the loop plays backwards.
-                if self.region_dir >= 0.0 {
+                if self.region_dir[v] >= 0.0 {
                     if pos >= le {
-                        self.region_dir = -1.0;
+                        self.region_dir[v] = -1.0;
                         pos = le - (pos - le).rem_euclid(len);
                     }
                 } else if pos < ls {
@@ -671,19 +1020,24 @@ impl OscState {
                 }
             }
             SampleLoop::PingPong => {
-                if self.region_dir >= 0.0 {
+                if self.region_dir[v] >= 0.0 {
                     if pos >= le {
-                        self.region_dir = -1.0;
+                        self.region_dir[v] = -1.0;
                         pos = le - (pos - le).rem_euclid(len);
                     }
                 } else if pos < ls {
-                    self.region_dir = 1.0;
+                    self.region_dir[v] = 1.0;
                     pos = ls + (ls - pos).rem_euclid(len);
                 }
             }
         }
-        self.region_pos = pos;
-        out
+        self.region_pos[v] = pos;
+        Some(out)
+    }
+
+    /// Normalised source positions of the sounding grains (for the display).
+    pub fn grain_positions(&self) -> impl Iterator<Item = f32> + '_ {
+        self.grains.iter().filter(|g| g.active).map(|g| g.pos as f32)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -691,35 +1045,65 @@ impl OscState {
         &mut self,
         params: &OscParams,
         freq: f32,
+        base_freq: f32,
         wt_pos: f32,
         w1: f32,
         w2: f32,
+        mod_osc_val: f32,
         sample_lib: &SampleLibrary,
         sample_rate: f32,
         rng: &mut Rng,
     ) -> (f32, f32) {
-        // Serum 2 Granular: wt_pos = Scan position, w1 = Density, w2 = Grain Length
-        let density_hz = 8.0 + w1 * 52.0;
-        let grain_len = sample_rate * (0.025 + (1.0 - w2 * 0.7) * 0.14);
-        let pitch_rate = freq / (sample_lib.cycles_of(params.bank) * sample_rate);
+        let (start, end) = sample_region(params);
+        let buf_len = sample_lib.len_of(params.bank) as f64;
+        // Loop mode 0 is Manual: the position knob sets the playhead.
+        let playhead = if params.smp_loop == SampleLoop::Scan {
+            Some(start + wt_pos as f64 * (end - start))
+        } else {
+            self.advance_region(0, params, params.scan.abs() as f64 / buf_len)
+        };
+        self.playhead = playhead.map_or(-1.0, |p| p as f32);
+        let density = params.gran_density.clamp(0.5, 500.0);
+        let len_base = (params.gran_len_ms * 0.001 * sample_rate).max(32.0);
+        let uni = Unison::new(params);
 
         self.grain_timer -= 1.0;
         if self.grain_timer <= 0.0 {
-            self.grain_timer = (sample_rate / density_hz).max(64.0);
-            if let Some(slot) = self.grains.iter_mut().find(|g| !g.active) {
-                let jitter = rng.next_bipolar() * params.detune * 0.12;
-                slot.active = true;
-                slot.pos = (wt_pos + jitter).rem_euclid(1.0);
-                slot.age = 0.0;
-                slot.len_samples = grain_len;
-                slot.rate = pitch_rate * semitones_to_ratio(rng.next_bipolar() * params.detune * 0.8);
-                slot.pan = rng.next_bipolar() * params.spread;
+            self.grain_timer += sample_rate / density;
+            if self.grain_timer <= 0.0 {
+                self.grain_timer = sample_rate / density;
+            }
+            if let Some(ph) = playhead {
+                let speed = sample_speed(params, freq, base_freq, sample_lib, sample_rate) as f64;
+                let r = params.gran_rand;
+                for v in 0..uni.n {
+                    let Some(slot) = self.grains.iter_mut().find(|g| !g.active) else {
+                        break;
+                    };
+                    let uv = uni.voice(params, v, self.uni_rand[v]);
+                    let pos = (ph + rng.next_bipolar() as f64 * r[0] as f64 * 0.5 * (end - start)).clamp(start, end);
+                    let dir = if rng.next_f32() < r[1] * 0.5 { -1.0 } else { 1.0 };
+                    let pitch = semitones_to_ratio(rng.next_bipolar() * r[2] * 12.0);
+                    let len = (len_base * (1.0 + rng.next_bipolar() * r[3] * 0.9)).max(32.0);
+                    let pan = (uv.u * params.spread + rng.next_bipolar() * r[4]).clamp(-1.0, 1.0);
+                    let gain = (uv.power.sqrt()) * (1.0 - rng.next_f32() * r[5]);
+                    *slot = Grain {
+                        active: true,
+                        pos,
+                        age: 0.0,
+                        len_samples: len,
+                        rate: speed * (uv.detune * uv.stack * pitch) as f64 * dir,
+                        gain_l: gain * (0.5 * (1.0 - pan)).sqrt(),
+                        gain_r: gain * (0.5 * (1.0 + pan)).sqrt(),
+                    };
+                }
             }
         }
 
+        let fm = fm_mult(params, w1, w2, mod_osc_val, 2.0) as f64;
+        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / buf_len;
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
-        let mut active_cnt = 0.0_f32;
         for g in &mut self.grains {
             if !g.active {
                 continue;
@@ -729,16 +1113,25 @@ impl OscState {
                 g.active = false;
                 continue;
             }
-            let win = 0.5 * (1.0 - (TAU * u).cos());
-            let s = sample_lib.read_interp(params.bank, g.pos) * win;
-            g.pos = (g.pos + g.rate).rem_euclid(1.0);
+            let s = sample_lib.read_region(params.bank, g.pos + pd) * sample_lib.window(params.gran_window, u);
+            g.pos += g.rate * fm;
             g.age += 1.0;
-            sum_l += s * (0.5 * (1.0 - g.pan)).sqrt();
-            sum_r += s * (0.5 * (1.0 + g.pan)).sqrt();
-            active_cnt += 1.0;
+            if g.pos < start || g.pos > end {
+                g.active = false;
+            }
+            sum_l += s * g.gain_l;
+            sum_r += s * g.gain_r;
         }
-        let norm = 1.0 / active_cnt.sqrt().max(1.0);
-        (sum_l * norm * 1.4, sum_r * norm * 1.4)
+        let overlap = (density * len_base / sample_rate * uni.n as f32).max(1.0);
+        let norm = 1.4 / overlap.sqrt();
+        let (mut l, mut r) = (sum_l * norm, sum_r * norm);
+        let [fl, fr] = &mut self.warp_filt[0];
+        l = apply_amp_warp(l, params.warp1_mode, w1, mod_osc_val, fl, freq, sample_rate);
+        r = apply_amp_warp(r, params.warp1_mode, w1, mod_osc_val, fr, freq, sample_rate);
+        let [fl2, fr2] = &mut self.warp_filt[1];
+        l = apply_amp_warp(l, params.warp2_mode, w2, mod_osc_val, fl2, freq, sample_rate);
+        r = apply_amp_warp(r, params.warp2_mode, w2, mod_osc_val, fr2, freq, sample_rate);
+        (l, r)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -750,36 +1143,118 @@ impl OscState {
         w1: f32,
         w2: f32,
         mod_osc_val: f32,
+        sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        // Real-time additive spectral harmonic resynthesis:
-        // wt_pos = Formant/Tilt shift, w1 = Odd/Even Harmonic Blur, w2 = Inharmonic Stretch
-        let inc = freq / sample_rate;
-        self.spectral_phase = (self.spectral_phase + inc).rem_euclid(1.0);
-        let p = self.spectral_phase;
-        let nyquist = sample_rate * 0.44;
+        let (start, end) = sample_region(params);
+        let buf_len = sample_lib.len_of(params.bank) as f64;
+        let manual = params.smp_loop == SampleLoop::Scan;
+        let step = params.scan.abs() as f64 / buf_len;
+        let uni = Unison::new(params);
+        let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
+        let fc = 20.0 * 1000.0_f32.powf(params.spec_cut.clamp(0.0, 1.0));
+        let mix = params.spec_mix.clamp(0.0, 1.0);
+        let oe = if params.warp1_mode == WarpMode::OddEven {
+            Some(w1)
+        } else if params.warp2_mode == WarpMode::OddEven {
+            Some(w2)
+        } else {
+            None
+        };
+        let (odd_w, even_w) = match oe {
+            Some(a) if a < 0.5 => (1.0, a * 2.0),
+            Some(a) => (2.0 - a * 2.0, 1.0),
+            None => (1.0, 1.0),
+        };
 
-        let formant_center = 1.0 + wt_pos * 18.0;
-        let stretch = 1.0 + w2 * 0.12;
-        let odd_tilt = w1;
+        let shared = params.uni_span <= 0.0 && params.uni_start <= 0.0 && (!manual || params.uni_wt <= 0.0);
+        let mut uvs = [None; MAX_UNISON];
+        let mut freqs = [0.0_f32; MAX_UNISON];
+        let mut max_freq = 0.0_f32;
+        let mut norm = 0.0_f32;
+        for v in 0..uni.n {
+            let uv = uni.voice(params, v, self.uni_rand[v]);
+            norm += uv.power;
+            let pos = if manual {
+                let off = (self.region_pos[v] - if self.region_dir[v] < 0.0 { end } else { start }).abs();
+                Some(start + (spread_amt(wt_pos, uv.u, params.uni_wt) as f64 * (end - start) + off).min(end - start))
+            } else {
+                self.advance_region(v, params, step)
+            };
+            if v == 0 {
+                self.playhead = pos.map_or(-1.0, |p| p as f32);
+            }
+            let Some(pos) = pos else {
+                continue;
+            };
+            let mut voice_freq = freq * uv.detune * fm;
+            if params.stack != 0 {
+                voice_freq = (voice_freq * uv.stack).min(sample_rate * 0.45);
+            }
+            freqs[v] = voice_freq;
+            max_freq = max_freq.max(voice_freq);
+            uvs[v] = Some((uv, pos));
+        }
+
+        let tick = self.spec_tick % SPEC_REFRESH;
+        self.spec_tick = self.spec_tick.wrapping_add(1);
+        if tick == 0 {
+            let tables = if shared { 1 } else { uni.n };
+            for v in 0..tables {
+                let Some((_, pos)) = uvs[v] else {
+                    continue;
+                };
+                let table_freq = if shared { max_freq } else { freqs[v] };
+                let mut amps = [0.0_f32; SPEC_H];
+                sample_lib.spec_frame(params.bank, pos, &mut amps);
+                let partials = ((sample_rate * 0.45 / table_freq.max(1.0)) as usize).clamp(1, SPEC_H);
+                for (h, a) in amps.iter_mut().enumerate() {
+                    if h >= partials {
+                        *a = 0.0;
+                        continue;
+                    }
+                    let m = spectral::filter_mask(params.spec_filter, (h + 1) as f32 * table_freq, fc);
+                    let parity = if h % 2 == 0 { odd_w } else { even_w };
+                    *a *= (1.0 - mix + mix * m) * parity;
+                }
+                let tab = &mut self.spec_tab[v];
+                tab[0] = tab[1];
+                spectral::build_table(&amps, &mut tab[1]);
+                if self.spec_fresh {
+                    tab[0] = tab[1];
+                }
+            }
+            self.spec_fresh = false;
+        }
+        let xf = tick as f32 / SPEC_REFRESH as f32;
 
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
-        let max_partials = 20usize;
-        for h in 1..=max_partials {
-            let hf = (h as f32).powf(stretch);
-            if freq * hf >= nyquist {
-                break;
-            }
-            let formant = (-((h as f32 - formant_center) * 0.35).powi(2)).exp();
-            let parity = if h % 2 == 0 { 1.0 - 0.75 * odd_tilt } else { 1.0 };
-            let amp = (0.35 / (h as f32).powf(0.75) + 0.65 * formant) * parity;
-            let spread_phase = (h as f32) * params.spread * 0.25;
-            let angle = TAU * hf * p + mod_osc_val * w1 * 0.8;
-            sum_l += amp * (angle + spread_phase).sin();
-            sum_r += amp * (angle - spread_phase).sin();
+        for v in 0..uni.n {
+            let Some((uv, _)) = uvs[v] else {
+                continue;
+            };
+            let raw_p = self.phases[v];
+            self.phases[v] = (raw_p + freqs[v] / sample_rate).rem_euclid(1.0);
+            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
+            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
+            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
+            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
+            let tab = &self.spec_tab[if shared { 0 } else { v }];
+            let x = p2.clamp(0.0, 1.0) * spectral::SPEC_TAB as f32;
+            let i = (x as usize).min(spectral::SPEC_TAB - 1);
+            let f = x - i as f32;
+            let a = tab[0][i] + (tab[0][i + 1] - tab[0][i]) * f;
+            let b = tab[1][i] + (tab[1][i + 1] - tab[1][i]) * f;
+            let mut s = a + (b - a) * xf;
+            let filt = &mut self.warp_filt[v];
+            s = apply_amp_warp(s, params.warp1_mode, w1v, mod_osc_val, &mut filt[0], freqs[v], sample_rate);
+            s = apply_amp_warp(s, params.warp2_mode, w2v, mod_osc_val, &mut filt[1], freqs[v], sample_rate);
+            sum_l += s * uv.gain_l;
+            sum_r += s * uv.gain_r;
         }
-        ((sum_l * 0.45).tanh(), (sum_r * 0.45).tanh())
+        let inv = 1.0 / norm.sqrt().max(1.0);
+        (sum_l * inv * 1.414, sum_r * inv * 1.414)
     }
 }
 
@@ -790,12 +1265,20 @@ impl Default for OscState {
 }
 
 #[inline(always)]
+fn warp_bend(p: f32, shift: f32) -> f32 {
+    if p < shift {
+        0.5 * (p / shift)
+    } else {
+        0.5 + 0.5 * ((p - shift) / (1.0 - shift))
+    }
+}
+
+#[inline(always)]
 fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
     if amt <= 1e-5 {
         return p;
     }
     match mode {
-        WarpMode::Off | WarpMode::AmFromOther | WarpMode::RmFromOther | WarpMode::Wavefold | WarpMode::FmFromOther => p,
         WarpMode::Sync => (p * (1.0 + amt * 7.0)).fract(),
         WarpMode::BendPlus => {
             let k = 1.0 + amt * 4.0;
@@ -811,28 +1294,11 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         }
         WarpMode::Pwm => {
             let split = (0.5 - amt * 0.44).clamp(0.05, 0.95);
-            if p < split {
-                0.5 * (p / split)
-            } else {
-                0.5 + 0.5 * ((p - split) / (1.0 - split))
-            }
+            warp_bend(p, split)
         }
-        WarpMode::AsymPlus => {
-            let shift = 0.5 + amt * 0.42;
-            if p < shift {
-                0.5 * (p / shift)
-            } else {
-                0.5 + 0.5 * ((p - shift) / (1.0 - shift))
-            }
-        }
-        WarpMode::AsymMinus => {
-            let shift = 0.5 - amt * 0.42;
-            if p < shift {
-                0.5 * (p / shift)
-            } else {
-                0.5 + 0.5 * ((p - shift) / (1.0 - shift))
-            }
-        }
+        WarpMode::AsymPlus => warp_bend(p, 0.5 + amt * 0.42),
+        WarpMode::AsymMinus => warp_bend(p, 0.5 - amt * 0.42),
+        WarpMode::AsymPlusMinus => warp_bend(p, 0.5 + (amt * 2.0 - 1.0) * 0.42),
         WarpMode::Flip => {
             if p < amt {
                 1.0 - p
@@ -853,21 +1319,99 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
             let steps = (32.0 - amt * 28.0).clamp(3.0, 32.0);
             (p * steps).floor() / steps
         }
+        WarpMode::Remap3 => p + (0.5 - 0.5 * (PI * p).cos() - p) * amt,
         WarpMode::PdFromOther => (p + mod_val * amt * 0.75).rem_euclid(1.0),
+        _ => p,
+    }
+}
+
+/// Mix of the odd (`s - opp`) and even (`s + opp`) parts, `opp` being the value half a cycle later.
+#[inline(always)]
+fn apply_odd_even(s: f32, opp: f32, amt: f32) -> f32 {
+    let odd = 0.5 * (s - opp);
+    let even = 0.5 * (s + opp);
+    if amt < 0.5 {
+        odd + even * (amt * 2.0)
+    } else {
+        even + odd * (2.0 - amt * 2.0)
     }
 }
 
 #[inline(always)]
-fn apply_amp_warp(s: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
+fn warp_svf(x: f32, s: &mut [f32; 2], fc: f32, sample_rate: f32, high: bool) -> f32 {
+    let g = (PI * (fc / sample_rate).min(0.49)).tan();
+    let k = std::f32::consts::SQRT_2;
+    let a1 = 1.0 / (1.0 + g * (g + k));
+    let a2 = g * a1;
+    let a3 = g * a2;
+    let v3 = x - s[1];
+    let v1 = a1 * s[0] + a2 * v3;
+    let v2 = s[1] + a2 * s[0] + a3 * v3;
+    s[0] = 2.0 * v1 - s[0];
+    s[1] = 2.0 * v2 - s[1];
+    if high {
+        x - k * v1 - v2
+    } else {
+        v2
+    }
+}
+
+#[inline(always)]
+fn apply_amp_warp(s: f32, mode: WarpMode, amt: f32, mod_val: f32, filt: &mut [f32; 2], freq: f32, sample_rate: f32) -> f32 {
     if amt <= 1e-5 {
         return s;
     }
+    let d = 1.0 + amt * 15.0;
     match mode {
         WarpMode::AmFromOther => s * (1.0 - amt + amt * (0.5 + 0.5 * mod_val)),
         WarpMode::RmFromOther => s * (1.0 - amt) + (s * mod_val) * amt,
         WarpMode::Wavefold => {
             let gain = 1.0 + amt * 5.0;
             (s * gain * std::f32::consts::FRAC_PI_2).sin()
+        }
+        WarpMode::Lpf => warp_svf(s, filt, freq * (2.0_f32).powf((1.0 - amt) * 9.0), sample_rate, false),
+        WarpMode::Hpf => warp_svf(s, filt, freq * (2.0_f32).powf(amt * 8.0 - 2.0), sample_rate, true),
+        WarpMode::Tube => (d * s + 0.3 * amt).tanh() - (0.3 * amt).tanh(),
+        WarpMode::SoftClip => (d * s).tanh(),
+        WarpMode::HardClip => (d * s).clamp(-1.0, 1.0),
+        WarpMode::Diode1 => {
+            let z = d * s;
+            if z >= 0.0 {
+                1.0 - (-z).exp()
+            } else {
+                -0.8 * (1.0 - (0.5 * z).exp())
+            }
+        }
+        WarpMode::Diode2 => (d * s).clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2).sin(),
+        WarpMode::LinearFold => {
+            let z = (1.0 + amt * 5.0) * s;
+            1.0 - 4.0 * (((z + 1.0) * 0.25).rem_euclid(1.0) - 0.5).abs()
+        }
+        WarpMode::ZeroSquare => {
+            let t = amt * 0.8;
+            let m = ((s.abs() - t).max(0.0) / (1.0 - t)).powf(1.0 + amt);
+            m.copysign(s)
+        }
+        WarpMode::AsymDist => {
+            if s >= 0.0 {
+                (d * s).tanh()
+            } else {
+                s * (1.0 - amt * 0.75)
+            }
+        }
+        WarpMode::Rectify => s + (2.0 * s.abs() - 1.273_24 - s) * amt,
+        WarpMode::SineShaper => (std::f32::consts::FRAC_PI_2 * (d * s).tanh()).sin(),
+        WarpMode::StompBox => {
+            let z = d * s * 1.5 + 0.2 * amt;
+            0.5 * z.tanh() + 0.5 * z.clamp(-1.0, 1.0) - 0.2 * amt
+        }
+        WarpMode::TapeSat => {
+            let z = (d * s * 0.5).clamp(-1.5, 1.5);
+            z - z * z * z / 6.75
+        }
+        WarpMode::SoftSat => {
+            let z = s * (1.0 + amt * 4.0);
+            z / (1.0 + z.abs() * amt)
         }
         _ => s,
     }
@@ -1270,5 +1814,338 @@ mod sample_region_tests {
         lib.set_user(1, &long, 100.0);
         assert_eq!(lib.samples[NUM_BUILTIN_SAMPLES + 1].len(), 200_000);
         assert!((lib.read_region(NUM_BUILTIN_SAMPLES + 1, 0.999_99) - 0.25).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod osc_panel_tests {
+    use super::*;
+
+    const SR: f32 = 48_000.0;
+
+    fn run(p: &OscParams, lib: &SampleLibrary, midi: f32, n: usize) -> (Vec<f32>, Vec<f32>, OscState) {
+        let wt = WavetableLibrary::new();
+        let mut rng = Rng::new(7);
+        let mut osc = OscState::new();
+        osc.note_on(p, &mut rng, false);
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (a, b) = osc.process_sample(p, midi_to_hz(midi), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, lib, SR, &mut rng);
+            l.push(a);
+            r.push(b);
+        }
+        (l, r, osc)
+    }
+
+    fn mono(p: &OscParams, midi: f32, n: usize) -> Vec<f32> {
+        run(p, &SampleLibrary::new(), midi, n).0
+    }
+
+    fn rms(x: &[f32]) -> f32 {
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    fn rel_diff(a: &[f32], b: &[f32]) -> f32 {
+        let d: f32 = a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum();
+        (d / a.iter().map(|v| v * v).sum::<f32>().max(1e-12)).sqrt()
+    }
+
+    fn tone(x: &[f32], hz: f32) -> f32 {
+        let (mut re, mut im) = (0.0_f64, 0.0_f64);
+        for (i, v) in x.iter().enumerate() {
+            let a = std::f64::consts::TAU * hz as f64 * i as f64 / SR as f64;
+            re += *v as f64 * a.cos();
+            im += *v as f64 * a.sin();
+        }
+        ((re * re + im * im).sqrt() * 2.0 / x.len() as f64) as f32
+    }
+
+    fn sample(bank: usize) -> OscParams {
+        OscParams { mode: OscMode::Sample, bank, level: 1.0, smp_loop: SampleLoop::Forward, ..Default::default() }
+    }
+
+    #[test]
+    fn distortion_and_filter_warps_act_on_sample_sources() {
+        let dry = mono(&sample(0), 48.0, 9600);
+        for (mode, amt) in [(WarpMode::SoftClip, 0.8), (WarpMode::Rectify, 0.8), (WarpMode::HardClip, 0.8), (WarpMode::Lpf, 0.9)] {
+            let wet = mono(&OscParams { warp1_mode: mode, warp1_amt: amt, ..sample(0) }, 48.0, 9600);
+            assert!(rel_diff(&dry, &wet) > 0.05, "{mode:?} must change the sample");
+            assert!(wet.iter().all(|v| v.abs() < 4.0));
+        }
+        let f0 = midi_to_hz(48.0);
+        let lp = mono(&OscParams { warp2_mode: WarpMode::Lpf, warp2_amt: 0.9, ..sample(0) }, 48.0, 9600);
+        assert!(tone(&lp[2400..], f0 * 4.0) < 0.5 * tone(&dry[2400..], f0 * 4.0), "warp 2 LPF darkens");
+    }
+
+    #[test]
+    fn manual_distortion_modes_are_audible_and_bounded_on_wavetables() {
+        let base = OscParams { level: 1.0, phase_rand: 0.0, ..Default::default() };
+        let dry = mono(&base, 48.0, 4800);
+        for m in 16..NUM_WARP_MODES {
+            let mode = WarpMode::from_u8(m);
+            let wet = mono(&OscParams { warp1_mode: mode, warp1_amt: 0.7, ..base }, 48.0, 4800);
+            assert!(rel_diff(&dry, &wet) > 0.02, "{mode:?} has no effect");
+            assert!(wet.iter().all(|v| v.is_finite() && v.abs() < 4.0), "{mode:?} out of range");
+        }
+        assert_eq!(WarpMode::from_u8(200), WarpMode::Off);
+    }
+
+    #[test]
+    fn odd_even_warp_keeps_odd_or_even_harmonics() {
+        let base = OscParams { bank: 1, level: 1.0, phase_rand: 0.0, wt_pos: 0.0, warp1_mode: WarpMode::OddEven, ..Default::default() };
+        let f0 = midi_to_hz(45.0);
+        let odd = mono(&OscParams { warp1_amt: 0.0, ..base }, 45.0, 9600);
+        let even = mono(&OscParams { warp1_amt: 1.0, ..base }, 45.0, 9600);
+        let orig = mono(&OscParams { warp1_amt: 0.5, ..base }, 45.0, 9600);
+        assert!(tone(&orig, f0 * 2.0) > 0.02, "source has a 2nd harmonic");
+        assert!(tone(&odd, f0 * 2.0) < 0.05 * tone(&orig, f0 * 2.0));
+        assert!(tone(&even, f0) < 0.05 * tone(&orig, f0));
+    }
+
+    #[test]
+    fn sample_unison_detunes_spreads_and_blends() {
+        let one = run(&sample(0), &SampleLibrary::new(), 48.0, 9600);
+        assert!(rms(&one.0.iter().zip(&one.1).map(|(a, b)| a - b).collect::<Vec<_>>()) < 1e-6);
+        let p = OscParams { unison: 5, detune: 0.6, spread: 1.0, ..sample(0) };
+        let (l, r, _) = run(&p, &SampleLibrary::new(), 48.0, 9600);
+        let side: Vec<f32> = l.iter().zip(&r).map(|(a, b)| a - b).collect();
+        assert!(rms(&side) > 0.1 * rms(&l), "unison voices spread in stereo");
+        let narrow = run(&OscParams { spread: 0.0, ..p }, &SampleLibrary::new(), 48.0, 9600);
+        assert!(rel_diff(&narrow.0, &narrow.1) < 1e-6);
+        let center = run(&OscParams { blend: 0.0, ..p }, &SampleLibrary::new(), 48.0, 9600);
+        assert!(rel_diff(&center.0, &one.0) < 1e-3, "blend 0 leaves only the centre voice");
+    }
+
+    #[test]
+    fn unison_detune_modes_and_range_shape_the_spread() {
+        let base = OscParams { level: 1.0, unison: 7, detune: 0.5, phase_rand: 0.0, ..Default::default() };
+        let outs: Vec<Vec<f32>> = (0..NUM_UNISON_MODES).map(|m| mono(&OscParams { uni_mode: m, ..base }, 48.0, 9600)).collect();
+        for a in 0..outs.len() {
+            for b in a + 1..outs.len() {
+                assert!(rel_diff(&outs[a], &outs[b]) > 0.05, "modes {a} and {b} sound the same");
+            }
+        }
+        let no_range = mono(&OscParams { uni_range: 0.0, ..base }, 48.0, 4800);
+        let no_detune = mono(&OscParams { detune: 0.0, ..base }, 48.0, 4800);
+        assert!(rel_diff(&no_range, &no_detune) < 1e-6);
+    }
+
+    #[test]
+    fn unison_wt_pos_and_warp_spread_change_the_voices() {
+        let base = OscParams { level: 1.0, unison: 4, detune: 0.0, phase_rand: 0.0, warp1_mode: WarpMode::BendPlus, warp1_amt: 0.5, ..Default::default() };
+        let plain = mono(&base, 48.0, 4800);
+        assert!(rel_diff(&plain, &mono(&OscParams { uni_wt: 1.0, ..base }, 48.0, 4800)) > 0.05);
+        assert!(rel_diff(&plain, &mono(&OscParams { uni_warp1: 1.0, ..base }, 48.0, 4800)) > 0.05);
+    }
+
+    fn ramp_lib() -> SampleLibrary {
+        let mut lib = SampleLibrary::new();
+        let ramp: Vec<f32> = (0..4800).map(|i| i as f32 / 4800.0).collect();
+        lib.set_user(0, &ramp, midi_to_hz(SAMPLE_ROOT_DEFAULT) * 0.1);
+        lib
+    }
+
+    #[test]
+    fn scan_sets_sample_speed_and_direction() {
+        let lib = ramp_lib();
+        let p = OscParams { bank: NUM_BUILTIN_SAMPLES, smp_loop: SampleLoop::OneShot, ..sample(0) };
+        let fast = run(&OscParams { scan: 2.0, ..p }, &lib, 36.0, 1000).0;
+        assert!((fast[900] - 2.0 * 900.0 / 4800.0).abs() < 3e-3, "{}", fast[900]);
+        let back = run(&OscParams { scan: -1.0, ..p }, &lib, 36.0, 1000).0;
+        assert!(back[10] > 0.99 && (back[900] - (1.0 - 900.0 / 4800.0)).abs() < 3e-3, "{}", back[900]);
+    }
+
+    #[test]
+    fn unison_span_offsets_voice_start_positions() {
+        let lib = ramp_lib();
+        let p = OscParams { bank: NUM_BUILTIN_SAMPLES, smp_loop: SampleLoop::OneShot, unison: 2, detune: 0.0, spread: 1.0, uni_span: 0.5, ..sample(0) };
+        let (l, r, _) = run(&p, &lib, 36.0, 10);
+        assert!(l[0] < 0.01 && r[0] > 0.2, "second voice starts half-way: {} {}", l[0], r[0]);
+    }
+
+    fn granular(lib_bank: usize) -> OscParams {
+        OscParams { mode: OscMode::Granular, bank: lib_bank, level: 1.0, smp_loop: SampleLoop::Forward, ..Default::default() }
+    }
+
+    #[test]
+    fn granular_density_and_length_set_the_grain_cloud() {
+        let lib = SampleLibrary::new();
+        let count = |p: &OscParams| run(p, &lib, 48.0, 24_000).2.grain_positions().count();
+        let dense = count(&OscParams { gran_density: 100.0, gran_len_ms: 100.0, ..granular(0) });
+        let sparse = count(&OscParams { gran_density: 10.0, gran_len_ms: 20.0, ..granular(0) });
+        assert!((8..=11).contains(&dense), "{dense}");
+        assert!(sparse <= 1, "{sparse}");
+    }
+
+    #[test]
+    fn granular_grains_stay_in_the_sample_region() {
+        let lib = ramp_lib();
+        let p = OscParams {
+            bank: NUM_BUILTIN_SAMPLES,
+            smp_start: 0.5,
+            smp_end: 0.6,
+            gran_rand: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+            gran_density: 200.0,
+            ..granular(0)
+        };
+        let wt = WavetableLibrary::new();
+        let mut rng = Rng::new(3);
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        let mut seen = 0;
+        for _ in 0..24_000 {
+            osc.process_sample(&p, midi_to_hz(48.0), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng);
+            for g in osc.grain_positions() {
+                assert!((0.5..=0.6 + 1e-3).contains(&g), "{g}");
+                seen += 1;
+            }
+            assert!((0.5..=0.6).contains(&osc.playhead));
+        }
+        assert!(seen > 1000);
+    }
+
+    #[test]
+    fn granular_randomisation_and_window_shape() {
+        let lib = SampleLibrary::new();
+        let base = OscParams { gran_density: 80.0, ..granular(3) };
+        let dry = run(&base, &lib, 48.0, 9600).0;
+        for k in 0..NUM_GRAIN_RAND {
+            let mut r = [0.0; NUM_GRAIN_RAND];
+            r[k] = 1.0;
+            let wet = run(&OscParams { gran_rand: r, ..base }, &lib, 48.0, 9600).0;
+            assert!(rel_diff(&dry, &wet) > 0.05, "rand {k} has no effect");
+        }
+        let exp = run(&OscParams { gran_window: 8, ..base }, &lib, 48.0, 9600).0;
+        assert!(rel_diff(&dry, &exp) > 0.05);
+        let pan = run(&OscParams { gran_rand: [0.0, 0.0, 0.0, 0.0, 1.0, 0.0], ..base }, &lib, 48.0, 9600);
+        assert!(rel_diff(&pan.0, &pan.1) > 0.05);
+    }
+
+    #[test]
+    fn granular_manual_mode_follows_the_position_knob() {
+        let lib = ramp_lib();
+        let p = OscParams { bank: NUM_BUILTIN_SAMPLES, smp_loop: SampleLoop::Scan, wt_pos: 0.7, ..granular(0) };
+        let (_, _, osc) = run(&p, &lib, 48.0, 4800);
+        assert!((osc.playhead - 0.7).abs() < 1e-6);
+        assert!(osc.grain_positions().all(|g| (0.69..0.75).contains(&g)));
+    }
+
+    fn spectral(bank: usize) -> OscParams {
+        OscParams { mode: OscMode::Spectral, bank, level: 1.0, phase_rand: 0.0, ..Default::default() }
+    }
+
+    #[test]
+    fn spectral_resynthesis_plays_at_the_note_pitch() {
+        let out = mono(&spectral(3), 48.0, 9600);
+        let f0 = midi_to_hz(48.0);
+        assert!(tone(&out[4800..], f0) > 0.1, "fundamental {}", tone(&out[4800..], f0));
+        assert!(tone(&out[4800..], f0 * 1.5) < 0.1 * tone(&out[4800..], f0));
+        assert!(out.iter().all(|v| v.is_finite() && v.abs() < 4.0));
+    }
+
+    #[test]
+    fn spectral_cut_filters_and_mix_blends() {
+        let f0 = midi_to_hz(48.0);
+        let open = mono(&spectral(3), 48.0, 9600);
+        let lp = OscParams { spec_cut: 0.3, ..spectral(3) };
+        let cut = mono(&lp, 48.0, 9600);
+        assert!(tone(&cut[4800..], f0 * 6.0) < 0.1 * tone(&open[4800..], f0 * 6.0));
+        let dry = mono(&OscParams { spec_mix: 0.0, ..lp }, 48.0, 9600);
+        assert!(rel_diff(&dry, &open) < 1e-5);
+        let hp = mono(&OscParams { spec_filter: 1, spec_cut: 0.5, ..spectral(3) }, 48.0, 9600);
+        assert!(tone(&hp[4800..], f0) < 0.1 * tone(&open[4800..], f0));
+    }
+
+    #[test]
+    fn spectral_scan_moves_through_the_sample() {
+        let mut lib = SampleLibrary::new();
+        let len = 48_000;
+        let data: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f32 / len as f32;
+                let h = if i < len / 2 { 1.0 } else { 3.0 };
+                0.8 * (TAU * 100.0 * h * t).sin()
+            })
+            .collect();
+        lib.set_user(0, &data, 100.0);
+        let f0 = midi_to_hz(48.0);
+        let p = OscParams { bank: NUM_BUILTIN_SAMPLES, smp_loop: SampleLoop::OneShot, ..spectral(0) };
+        let out = run(&p, &lib, 48.0, 40_000).0;
+        let early = &out[2400..9600];
+        let late = &out[30_000..37_200];
+        assert!(tone(early, f0) > 5.0 * tone(early, f0 * 3.0));
+        assert!(tone(late, f0 * 3.0) > 5.0 * tone(late, f0));
+        let manual = OscParams { smp_loop: SampleLoop::Scan, wt_pos: 0.9, ..p };
+        let m = run(&manual, &lib, 48.0, 9600).0;
+        assert!(tone(&m[2400..], f0 * 3.0) > 5.0 * tone(&m[2400..], f0));
+        let slow = run(&OscParams { scan: 0.25, ..p }, &lib, 48.0, 40_000).0;
+        assert!(tone(&slow[30_000..37_200], f0) > 5.0 * tone(&slow[30_000..37_200], f0 * 3.0));
+    }
+
+    #[test]
+    fn spectral_unison_and_warps() {
+        let p = OscParams { unison: 3, detune: 0.5, spread: 1.0, ..spectral(0) };
+        let (l, r, _) = run(&p, &SampleLibrary::new(), 48.0, 9600);
+        assert!(rel_diff(&l, &r) > 0.05);
+        let dry = mono(&spectral(0), 48.0, 9600);
+        for mode in [WarpMode::BendPlus, WarpMode::SoftClip, WarpMode::Sync, WarpMode::OddEven] {
+            let wet = mono(&OscParams { warp1_mode: mode, warp1_amt: 0.8, ..spectral(0) }, 48.0, 9600);
+            assert!(rel_diff(&dry, &wet) > 0.05, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn telemetry_reports_playhead_and_grains_of_the_newest_voice() {
+        let mut e = crate::BassSynthEngine::new(SR);
+        e.set_param(101, 2.0);
+        e.set_param(2202, 2.0);
+        e.set_param(2508, 120.0);
+        e.note_on(48, 1.0);
+        let (mut l, mut r) = (vec![0.0; 2048], vec![0.0; 2048]);
+        e.process_block(&mut l, &mut r);
+        e.process_block(&mut l, &mut r);
+        let mut t = vec![0.0; crate::TELEMETRY_LEN];
+        e.write_telemetry(&mut t);
+        let b = crate::OSC_TELE_BASE;
+        assert!(t[b] > 0.0 && t[b] < 1.0, "{}", t[b]);
+        assert_eq!(t[b + 1], -1.0, "OSC B is off");
+        assert!(t[b + 3..b + 3 + crate::OSC_TELE_GRAINS].iter().filter(|g| **g >= 0.0).count() >= 2);
+    }
+
+    #[test]
+    fn source_view_has_waveform_and_spectrogram() {
+        let lib = SampleLibrary::new();
+        let mut w = vec![0.0; 256];
+        lib.view(1, 0, &mut w);
+        assert!(w.chunks(2).all(|p| p[0] <= p[1]) && w.iter().any(|v| *v > 0.5));
+        let mut sp = vec![0.0; SPEC_VIEW_COLS * SPEC_VIEW_ROWS];
+        lib.view(3, 1, &mut sp);
+        assert!(sp.iter().any(|v| *v > 0.1));
+        assert!(sp[0] > sp[(SPEC_VIEW_COLS - 1) * SPEC_VIEW_ROWS], "the pluck decays");
+    }
+
+    #[test]
+    fn oscillator_panel_params_round_trip_and_default_for_old_patches() {
+        let mut a = crate::BassSynthEngine::new(SR);
+        for o in 0..3u32 {
+            let b = 2500 + o * 20;
+            let vals = [-1.5, 2.0, 7.0, 0.3, 0.4, 0.5, 0.6, 0.7, 55.0, 250.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 4.0, 0.25, 3.0, 0.5];
+            for (k, v) in vals.iter().enumerate() {
+                a.set_param(b + k as u32, *v);
+            }
+        }
+        let text = a.export_patch();
+        let mut b = crate::BassSynthEngine::new(SR);
+        assert!(b.import_patch(&text));
+        for id in 2500..2560u32 {
+            assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
+        }
+        assert_eq!(b.osc_params[1].gran_rand[5], 0.6);
+        let mut old = crate::BassSynthEngine::new(SR);
+        assert!(old.import_patch("BSP3\n101=2\n"));
+        let o = old.osc_params[0];
+        assert_eq!((o.scan, o.uni_mode, o.uni_range, o.spec_mix, o.gran_window), (1.0, 0, 2.0, 1.0, 0));
+        assert_eq!(WarpMode::from_u8(15), WarpMode::Wavefold);
     }
 }

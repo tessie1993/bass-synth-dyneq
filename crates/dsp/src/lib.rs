@@ -14,6 +14,7 @@ pub mod modulation;
 pub mod osc;
 pub mod patch;
 pub mod presets;
+pub mod spectral;
 pub mod wavetable;
 
 #[cfg(test)]
@@ -50,7 +51,10 @@ pub const DEFAULT_POLY: usize = 8;
 /// Velocity sensitivity that used to be hardwired into the amp; presets and older patches keep it.
 pub const LEGACY_VELO_AMP: f32 = 0.55;
 pub const SCOPE_LEN: usize = 128;
-pub const TELEMETRY_LEN: usize = 832;
+pub const TELEMETRY_LEN: usize = 864;
+/// Oscillator playheads (3) then up to `OSC_TELE_GRAINS` grain positions per oscillator.
+pub const OSC_TELE_BASE: usize = 832;
+pub const OSC_TELE_GRAINS: usize = 8;
 pub const CLIP_STEPS: usize = 32;
 /// Pattern index that plays the editable clip instead of a factory pattern.
 pub const CLIP_PATTERN_INDEX: usize = 4;
@@ -1336,6 +1340,10 @@ impl BassSynthEngine {
         self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
     }
 
+    pub fn sample_view(&self, bank: usize, kind: u32, out: &mut [f32]) {
+        self.sample_lib.view(bank, kind, out);
+    }
+
     /// Flat numeric parameter setter for WASM/UI/Plugin automation.
     ///
     /// ID Map:
@@ -1400,6 +1408,26 @@ impl BassSynthEngine {
                     9 => o.smp_bpm = v.clamp(0.0, 400.0),
                     10 => o.wt_item = v.max(0.0).round() as u32,
                     _ => o.smp_item = v.max(0.0).round() as u32,
+                }
+            }
+            2500..=2559 => {
+                let o = &mut self.osc_params[((id - 2500) / 20) as usize];
+                match (id - 2500) % 20 {
+                    0 => o.scan = v.clamp(-8.0, 8.0),
+                    1 => o.uni_mode = (v.max(0.0) as u8).min(osc::NUM_UNISON_MODES - 1),
+                    2 => o.uni_range = v.clamp(0.0, 48.0),
+                    3 => o.uni_wt = v.clamp(0.0, 1.0),
+                    4 => o.uni_warp1 = v.clamp(0.0, 1.0),
+                    5 => o.uni_warp2 = v.clamp(0.0, 1.0),
+                    6 => o.uni_start = v.clamp(0.0, 1.0),
+                    7 => o.uni_span = v.clamp(0.0, 1.0),
+                    8 => o.gran_density = v.clamp(0.5, 500.0),
+                    9 => o.gran_len_ms = v.clamp(2.0, 2000.0),
+                    k @ 10..=15 => o.gran_rand[(k - 10) as usize] = v.clamp(0.0, 1.0),
+                    16 => o.gran_window = (v.max(0.0) as u8).min(spectral::NUM_GRAIN_WINDOWS as u8 - 1),
+                    17 => o.spec_cut = v.clamp(0.0, 1.0),
+                    18 => o.spec_filter = (v.max(0.0) as u8).min(spectral::NUM_SPEC_FILTERS - 1),
+                    _ => o.spec_mix = v.clamp(0.0, 1.0),
                 }
             }
             2305 | 2404 => {
@@ -1809,6 +1837,26 @@ impl BassSynthEngine {
                     _ => o.smp_item as f32,
                 }
             }
+            2500..=2559 => {
+                let o = &self.osc_params[((id - 2500) / 20) as usize];
+                match (id - 2500) % 20 {
+                    0 => o.scan,
+                    1 => o.uni_mode as f32,
+                    2 => o.uni_range,
+                    3 => o.uni_wt,
+                    4 => o.uni_warp1,
+                    5 => o.uni_warp2,
+                    6 => o.uni_start,
+                    7 => o.uni_span,
+                    8 => o.gran_density,
+                    9 => o.gran_len_ms,
+                    k @ 10..=15 => o.gran_rand[(k - 10) as usize],
+                    16 => o.gran_window as f32,
+                    17 => o.spec_cut,
+                    18 => o.spec_filter as f32,
+                    _ => o.spec_mix,
+                }
+            }
             2305 | 2404 => self.sub_route as u8 as f32,
             mixer::MIX_PARAM_BASE..=mixer::MIX_PARAM_END => self.mix.get_param(id).unwrap_or(0.0),
             2360..=2391 => self.mod_slots[(id - modulation::MOD_SLOT_AUX_CURVE_BASE) as usize].aux_curve,
@@ -2159,6 +2207,16 @@ impl BassSynthEngine {
         dst[809] = if self.eq.analyzer.analyzing_target { 1.0 } else { 0.0 };
         dst[810] = if self.eq.analyzer.source_has_data { 1.0 } else { 0.0 };
         dst[811] = if self.eq.analyzer.target_has_data { 1.0 } else { 0.0 };
+        dst[OSC_TELE_BASE..TELEMETRY_LEN].fill(-1.0);
+        if let Some(v) = self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
+            for (o, st) in v.oscs.iter().enumerate() {
+                dst[OSC_TELE_BASE + o] = st.playhead;
+                let g0 = OSC_TELE_BASE + 3 + o * OSC_TELE_GRAINS;
+                for (slot, g) in dst[g0..g0 + OSC_TELE_GRAINS].iter_mut().zip(st.grain_positions()) {
+                    *slot = g;
+                }
+            }
+        }
     }
 }
 
