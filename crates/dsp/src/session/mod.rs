@@ -19,6 +19,7 @@ mod input_tests;
 mod inst_drumkit_tests;
 #[cfg(test)]
 mod inst_sampler_tests;
+pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
 pub mod smf;
