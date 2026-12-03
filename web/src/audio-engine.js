@@ -642,6 +642,10 @@ export class BassSynthAudioEngine {
   }
 
   // --- Recording and export ---
+  getAudioContext() {
+    return this._ctx || null;
+  }
+
   isRecording() {
     return !!this._rec;
   }

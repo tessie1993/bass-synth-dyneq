@@ -3,7 +3,7 @@
 //! Comb +/-, Phaser 4-pole, and Vowel Formant filter with Drive, Fat, Mix & Keytrack.
 
 use crate::math::{flush_denormal, semitones_to_ratio};
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -20,6 +20,14 @@ pub enum SynthFilterType {
     CombMinus = 9,
     Phaser = 10,
     Formant = 11,
+    SvfHp24 = 12,
+    SvfBp24 = 13,
+    Acid18 = 14,
+    Morph12 = 15,
+    RingMod = 16,
+    SampHold = 17,
+    Resonator = 18,
+    Scream = 19,
 }
 
 impl SynthFilterType {
@@ -36,6 +44,14 @@ impl SynthFilterType {
             9 => Self::CombMinus,
             10 => Self::Phaser,
             11 => Self::Formant,
+            12 => Self::SvfHp24,
+            13 => Self::SvfBp24,
+            14 => Self::Acid18,
+            15 => Self::Morph12,
+            16 => Self::RingMod,
+            17 => Self::SampHold,
+            18 => Self::Resonator,
+            19 => Self::Scream,
             _ => Self::MgLow12,
         }
     }
@@ -119,6 +135,10 @@ pub struct StereoSynthFilter {
     ap_r: [f32; 4],
     ap_out_l: f32,
     ap_out_r: f32,
+    ring_phase: f32,
+    sh_count: f32,
+    sh_l: f32,
+    sh_r: f32,
 }
 
 impl StereoSynthFilter {
@@ -139,6 +159,10 @@ impl StereoSynthFilter {
             ap_r: [0.0; 4],
             ap_out_l: 0.0,
             ap_out_r: 0.0,
+            ring_phase: 0.0,
+            sh_count: 0.0,
+            sh_l: 0.0,
+            sh_r: 0.0,
         }
     }
 
@@ -157,6 +181,10 @@ impl StereoSynthFilter {
         self.ap_r = [0.0; 4];
         self.ap_out_l = 0.0;
         self.ap_out_r = 0.0;
+        self.ring_phase = 0.0;
+        self.sh_count = 0.0;
+        self.sh_l = 0.0;
+        self.sh_r = 0.0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -228,6 +256,90 @@ impl StereoSynthFilter {
                 let (_, _, hp_l) = self.svf1_l.tick(x_l, g, k);
                 let (_, _, hp_r) = self.svf1_r.tick(x_r, g, k);
                 (hp_l, hp_r)
+            }
+            SynthFilterType::SvfHp24 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (1.85 - 1.72 * res).max(0.1);
+                let (_, _, h1_l) = self.svf1_l.tick(x_l, g, k);
+                let (_, _, h2_l) = self.svf2_l.tick(h1_l, g, k);
+                let (_, _, h1_r) = self.svf1_r.tick(x_r, g, k);
+                let (_, _, h2_r) = self.svf2_r.tick(h1_r, g, k);
+                (h2_l, h2_r)
+            }
+            SynthFilterType::SvfBp24 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (1.9 - 1.7 * res).max(0.14);
+                let (_, b1_l, _) = self.svf1_l.tick(x_l, g, k);
+                let (_, b2_l, _) = self.svf2_l.tick(b1_l * k, g, k);
+                let (_, b1_r, _) = self.svf1_r.tick(x_r, g, k);
+                let (_, b2_r, _) = self.svf2_r.tick(b1_r * k, g, k);
+                let mk = 1.0 + res * 1.5;
+                (b2_l * mk, b2_r * mk)
+            }
+            SynthFilterType::Acid18 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 4.0);
+                let g_coeff = g / (1.0 + g);
+                let k = res * 5.2;
+                let comp = 1.0 + res * 1.6;
+                let out_l = Self::acid_tick(&mut self.lad_l, x_l * comp, g_coeff, k);
+                let out_r = Self::acid_tick(&mut self.lad_r, x_r * comp, g_coeff, k);
+                (out_l, out_r)
+            }
+            SynthFilterType::Morph12 => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (2.0 - 1.9 * res).max(0.08);
+                let (lp_l, bp_l, hp_l) = self.svf1_l.tick(x_l, g, k);
+                let (lp_r, bp_r, hp_r) = self.svf1_r.tick(x_r, g, k);
+                let m = params.fat.clamp(0.0, 1.0) * 2.0;
+                let (a, b, c) = if m < 1.0 { (1.0 - m, m, 0.0) } else { (0.0, 2.0 - m, m - 1.0) };
+                (a * lp_l + b * bp_l * k.max(0.6) + c * hp_l, a * lp_r + b * bp_r * k.max(0.6) + c * hp_r)
+            }
+            SynthFilterType::RingMod => {
+                self.ring_phase = (self.ring_phase + cutoff / sample_rate).fract();
+                let car = (TAU * self.ring_phase).sin();
+                let g = (PI * (cutoff * 4.0).min(sample_rate * 0.44) / sample_rate).tan().clamp(1e-4, 8.0);
+                let (lp_l, _, _) = self.svf1_l.tick(x_l * car, g, 1.2);
+                let (lp_r, _, _) = self.svf1_r.tick(x_r * car, g, 1.2);
+                let dry = 1.0 - res;
+                (lp_l * (0.4 + res) + x_l * dry * 0.6, lp_r * (0.4 + res) + x_r * dry * 0.6)
+            }
+            SynthFilterType::SampHold => {
+                self.sh_count += (cutoff * 2.0 / sample_rate).min(1.0);
+                if self.sh_count >= 1.0 {
+                    self.sh_count -= 1.0;
+                    self.sh_l = x_l;
+                    self.sh_r = x_r;
+                }
+                let bits = 1.0 + (1.0 - res) * 63.0;
+                ((self.sh_l * bits).round() / bits, (self.sh_r * bits).round() / bits)
+            }
+            SynthFilterType::Resonator => {
+                let k = (0.3 - 0.27 * res).max(0.02);
+                let top = sample_rate * 0.44;
+                let g1 = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let g2 = (PI * (cutoff * 2.0).min(top) / sample_rate).tan().clamp(1e-4, 8.0);
+                let g3 = (PI * (cutoff * 3.0).min(top) / sample_rate).tan().clamp(1e-4, 8.0);
+                let (_, b1l, _) = self.svf1_l.tick(x_l, g1, k);
+                let (_, b2l, _) = self.svf2_l.tick(x_l, g2, k);
+                let (_, b3l, _) = self.svf3_l.tick(x_l, g3, k);
+                let (_, b1r, _) = self.svf1_r.tick(x_r, g1, k);
+                let (_, b2r, _) = self.svf2_r.tick(x_r, g2, k);
+                let (_, b3r, _) = self.svf3_r.tick(x_r, g3, k);
+                let n = 0.35 + k;
+                (
+                    ((b1l + 0.6 * b2l + 0.4 * b3l) * n + x_l * 0.25).tanh(),
+                    ((b1r + 0.6 * b2r + 0.4 * b3r) * n + x_r * 0.25).tanh(),
+                )
+            }
+            SynthFilterType::Scream => {
+                let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
+                let k = (1.7 - 1.62 * res).max(0.08);
+                let push = 1.5 + res * 3.0;
+                let (lp1_l, bp1_l, _) = self.svf1_l.tick(x_l, g, k);
+                let (lp2_l, _, _) = self.svf2_l.tick((lp1_l * push + bp1_l * res).tanh(), g, k);
+                let (lp1_r, bp1_r, _) = self.svf1_r.tick(x_r, g, k);
+                let (lp2_r, _, _) = self.svf2_r.tick((lp1_r * push + bp1_r * res).tanh(), g, k);
+                (lp2_l.tanh(), lp2_r.tanh())
             }
             SynthFilterType::SvfBp12 => {
                 let g = (PI * cutoff / sample_rate).tan().clamp(1e-4, 8.0);
@@ -325,6 +437,16 @@ impl StereoSynthFilter {
             in_l * (1.0 - m) + wet_l * comp * m,
             in_r * (1.0 - m) + wet_r * comp * m,
         )
+    }
+
+    #[inline(always)]
+    fn acid_tick(st: &mut [f32; 4], x: f32, g: f32, k: f32) -> f32 {
+        let u = (x - k * st[2].clamp(-1.5, 1.5)).tanh();
+        for stage in 0..3 {
+            let inp = if stage == 0 { u } else { st[stage - 1].tanh() };
+            st[stage] = flush_denormal(st[stage] + (inp - st[stage]) * g);
+        }
+        st[2]
     }
 
     #[inline(always)]

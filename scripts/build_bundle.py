@@ -28,6 +28,7 @@ MODULE_ORDER = [
     "worklet-code.js",
     "js-dsp-fallback.js",
     "audio-engine.js",
+    "ui-timeline.js",
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",

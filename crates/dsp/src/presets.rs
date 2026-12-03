@@ -36,7 +36,7 @@ pub struct SynthPreset {
     pub kick_audible: bool,
 }
 
-const FACTORY: [fn() -> SynthPreset; 42] = [
+const FACTORY: [fn() -> SynthPreset; 64] = [
     preset_neuro_reese,
     preset_kick_ducked_sub,
     preset_pitch_track_harmonic,
@@ -79,6 +79,28 @@ const FACTORY: [fn() -> SynthPreset; 42] = [
     preset_velocity_pluck,
     preset_dub_techno_stab,
     preset_jump_up_wobble,
+    preset_renegade_reese,
+    preset_mirror_neuro,
+    preset_formant_growl,
+    preset_triplet_wobble,
+    preset_valve_808,
+    preset_tape_808,
+    preset_ukg_pm_organ,
+    preset_bassline_wow_donk,
+    preset_solid_fm,
+    preset_diode_acid,
+    preset_mini_three_osc,
+    preset_alpha_hoover,
+    preset_future_saw_wall,
+    preset_minitaur_pluck,
+    preset_rumble_verb,
+    preset_attack_foghorn,
+    preset_ramp_synthwave,
+    preset_scream_lead_bass,
+    preset_resonator_pluck,
+    preset_crushed_sub,
+    preset_looping_env_pulse,
+    preset_stepped_seq_filter,
 ];
 
 pub fn preset_name(index: usize) -> &'static str {
@@ -110,6 +132,7 @@ fn base_preset(name: &'static str, category: &'static str) -> SynthPreset {
         decay_ms: 420.0,
         sustain: 0.15,
         release_ms: 160.0,
+        ..Default::default()
     };
     envs[2] = EnvParams {
         attack_ms: 2.0,
@@ -117,6 +140,7 @@ fn base_preset(name: &'static str, category: &'static str) -> SynthPreset {
         decay_ms: 90.0,
         sustain: 0.0,
         release_ms: 60.0,
+        ..Default::default()
     };
 
     let mut lfos = [LfoParams::default(); NUM_LFOS];
@@ -636,7 +660,7 @@ fn lp(kind: SynthFilterType, cutoff_hz: f32, resonance: f32, drive: f32) -> Synt
 }
 
 fn env(attack_ms: f32, decay_ms: f32, sustain: f32, release_ms: f32) -> EnvParams {
-    EnvParams { attack_ms, hold_ms: 0.0, decay_ms, sustain, release_ms }
+    EnvParams { attack_ms, decay_ms, sustain, release_ms, ..Default::default() }
 }
 
 fn preset_808_long_sub() -> SynthPreset {
@@ -1359,5 +1383,533 @@ fn preset_jump_up_wobble() -> SynthPreset {
     p.fx.ott_depth = 0.6;
     p.fx.ext[X_PHA] = 1.0;
     p.fx.ext[X_PHA + 4] = 0.3;
+    p
+}
+
+fn saw(o: &mut OscParams, octave: i32, cents: f32, level: f32) {
+    o.enabled = true;
+    o.bank = 0;
+    o.wt_pos = 0.5;
+    o.unison = 1;
+    o.octave = octave;
+    o.fine_cents = cents;
+    o.level = level;
+}
+
+fn preset_renegade_reese() -> SynthPreset {
+    let mut p = base_preset("Renegade Reese", "Drum & Bass");
+    saw(&mut p.osc[0], 0, -55.0, 0.75);
+    saw(&mut p.osc[1], 0, 55.0, 0.75);
+    for o in &mut p.osc[..2] {
+        o.unison = 2;
+        o.detune = 0.25;
+        o.spread = 0.65;
+        o.phase_rand = 0.0;
+    }
+    p.sub.level = 0.7;
+    p.sub.direct_out = true;
+    p.noise.enabled = true;
+    p.noise.level = 0.06;
+    p.filter1 = lp(SynthFilterType::SvfLp24, 4000.0, 0.14, 0.15);
+    p.envs[0] = env(3.0, 600.0, 0.9, 220.0);
+    p.envs[1] = env(1.0, 140.0, 0.0, 100.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.15, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Macro1, ModDest::Filter1Cutoff, -0.6, false);
+    p.fx.dist_drive = 0.2;
+    p.fx.mono_below_hz = 120.0;
+    p
+}
+
+fn preset_mirror_neuro() -> SynthPreset {
+    let mut p = base_preset("Mirror Neuro", "DnB / Neuro");
+    p.glide_ms = 250.0;
+    p.osc[0].bank = 7;
+    p.osc[0].wt_pos = 0.16;
+    p.osc[0].unison = 1;
+    p.osc[0].phase_rand = 0.0;
+    p.osc[0].warp1_mode = WarpMode::Mirror;
+    p.sub.shape = SubShape::RoundRect;
+    p.sub.level = 1.0;
+    p.filter1 = lp(SynthFilterType::SvfNotch, 900.0, 0.4, 0.3);
+    p.envs[1] = EnvParams { attack_ms: 1700.0, decay_ms: 4000.0, sustain: 1.0, release_ms: 200.0, ..Default::default() };
+    p.lfos[0].shape = 10;
+    p.lfos[0].sync_div = 1;
+    p.lfos[0].trig = crate::modulation::LfoTrig::Retrig;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::OscAWtPos, 0.55, false);
+    p.mod_slots[1] = ModSlot::to(ModSource::Lfo1, 163, -0.4, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Env2, ModDest::OscAWarp1, 1.0, false);
+    p.mod_slots[3] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.4, false);
+    p.fx.dist_type = DistType::Diode;
+    p.fx.dist_drive = 0.5;
+    p.fx.dist_split_hz = 140.0;
+    p.fx.ott_depth = 0.5;
+    p
+}
+
+fn preset_formant_growl() -> SynthPreset {
+    let mut p = base_preset("Formant Super Growl", "Dubstep / Riddim");
+    p.osc[0].bank = 2;
+    p.osc[0].wt_pos = 0.43;
+    p.osc[0].unison = 1;
+    p.osc[0].warp1_mode = WarpMode::BendPlusMinus;
+    p.osc[0].warp1_amt = 0.06;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 7;
+    p.osc[1].wt_pos = 0.49;
+    p.osc[1].warp1_mode = WarpMode::BendPlusMinus;
+    p.osc[1].warp1_amt = 0.47;
+    p.osc[1].level = 0.39;
+    p.filter1 = lp(SynthFilterType::SvfNotch, 141.0, 0.49, 0.2);
+    p.filter2 = lp(SynthFilterType::Formant, 363.0, 0.33, 0.2);
+    p.filter2.mix = 0.4;
+    p.lfos[0].mode = LfoMode::Custom;
+    p.lfos[0].sync_div = 3;
+    p.lfos[0].custom = [0.0, 0.35, 0.8, 1.0, 0.9, 0.6, 0.3, 0.15, 0.1, 0.5, 0.95, 0.7, 0.4, 0.2, 0.1, 0.0];
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::OscAWarp1, 0.41, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Lfo1, ModDest::OscAWtPos, 0.27, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Lfo1, ModDest::OscBWarp1, 0.19, false);
+    p.mod_slots[3] = ModSlot::new(ModSource::Lfo1, ModDest::OscBWtPos, 0.38, false);
+    p.mod_slots[4] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.7, false);
+    p.mod_slots[5] = ModSlot::new(ModSource::Lfo1, ModDest::Filter2Cutoff, 0.33, false);
+    p.fx.dist_type = DistType::Diode;
+    p.fx.dist_drive = 0.2;
+    p.fx.ext[X_FLA] = 1.0;
+    p.fx.ext[X_FLA + 2] = 0.3;
+    p.fx.ext[X_FLA + 3] = 0.64;
+    p.fx.ext[X_PHA] = 1.0;
+    p.fx.ext[X_PHA + 4] = 0.48;
+    p.fx.hyper_mix = 0.16;
+    p.fx.dim_mix = 0.17;
+    p.fx.ott_depth = 0.6;
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 1] = 0.35;
+    p.fx.ext[X_REV + 4] = 0.19;
+    p
+}
+
+fn preset_triplet_wobble() -> SynthPreset {
+    let mut p = base_preset("Triplet PD Wobble", "Dubstep / Riddim");
+    saw(&mut p.osc[0], 0, 0.0, 0.85);
+    p.osc[0].warp1_mode = WarpMode::BendPlus;
+    p.osc[0].warp1_amt = 0.25;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 0;
+    p.osc[1].wt_pos = 0.75;
+    p.osc[1].octave = 1;
+    p.osc[1].semitone = 7;
+    p.osc[1].level = 0.25;
+    p.filter1 = lp(SynthFilterType::SvfLp12, 380.0, 0.17, 0.25);
+    p.envs[1] = env(0.5, 340.0, 0.0, 170.0);
+    p.lfos[0].shape = 0;
+    p.lfos[0].sync_div = 6;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.4, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.5, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Env2, ModDest::OscAWarp1, 0.62, false);
+    p.fx.dist_drive = 0.35;
+    p.fx.ott_depth = 0.45;
+    p
+}
+
+fn preset_valve_808() -> SynthPreset {
+    let mut p = base_preset("Valve 808 Drop", "Sub / 808");
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.0;
+    p.osc[0].unison = 1;
+    p.osc[0].phase_rand = 0.0;
+    p.osc[0].level = 1.0;
+    p.sub.enabled = false;
+    p.filter1.enabled = false;
+    p.envs[0] = EnvParams { attack_ms: 0.5, decay_ms: 1440.0, sustain: 0.0, release_ms: 247.0, curve: 0.35, ..Default::default() };
+    p.envs[2] = EnvParams { attack_ms: 0.5, decay_ms: 44.0, sustain: 0.0, release_ms: 40.0, curve: -0.4, ..Default::default() };
+    p.mod_slots[0] = ModSlot::new(ModSource::Env3, ModDest::PitchAll, 0.5, false);
+    p.fx.dist_type = DistType::Tube;
+    p.fx.dist_drive = 0.8;
+    p.fx.hyper_enabled = false;
+    p.fx.mono_below_hz = 200.0;
+    p
+}
+
+fn preset_tape_808() -> SynthPreset {
+    let mut p = preset_valve_808();
+    p.name = "Split-Sat Trap 808";
+    p.glide_ms = 300.0;
+    p.osc[0].wt_pos = 0.08;
+    p.filter1 = lp(SynthFilterType::MgLow24, 900.0, 0.05, 0.5);
+    p.filter1.fat = 0.7;
+    p.envs[0] = EnvParams { attack_ms: 6.0, decay_ms: 2600.0, sustain: 0.3, release_ms: 600.0, ..Default::default() };
+    p.fx.dist_drive = 0.65;
+    p.fx.dist_split_hz = 123.0;
+    p.fx.ext[X_EQ] = 1.0;
+    p.fx.ext[X_EQ + 6] = 4.0;
+    p
+}
+
+fn preset_ukg_pm_organ() -> SynthPreset {
+    let mut p = base_preset("UKG Knock Organ", "Garage / House");
+    p.glide_ms = 45.0;
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.0;
+    p.osc[0].unison = 1;
+    p.osc[0].octave = -1;
+    p.osc[0].warp1_mode = WarpMode::PdFromOther;
+    p.osc[0].warp1_amt = 0.1;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 0;
+    p.osc[1].wt_pos = 0.0;
+    p.osc[1].level = 0.55;
+    p.sub.enabled = false;
+    p.filter1 = lp(SynthFilterType::SvfLp12, 300.0, 0.0, 0.1);
+    p.envs[0] = env(1.0, 420.0, 0.3, 90.0);
+    p.envs[1] = env(0.5, 160.0, 0.0, 90.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::OscAWarp1, 0.6, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 1.0, false);
+    p.fx.dist_type = DistType::Tube;
+    p.fx.dist_drive = 0.3;
+    p.fx.dim_mix = 0.3;
+    p
+}
+
+fn preset_bassline_wow_donk() -> SynthPreset {
+    let mut p = base_preset("Bassline Wow-Donk", "Garage / House");
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.0;
+    p.osc[0].unison = 1;
+    p.osc[0].warp1_mode = WarpMode::FmFromOther;
+    p.osc[0].warp1_amt = 0.0;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 0;
+    p.osc[1].wt_pos = 0.0;
+    p.osc[1].octave = 3;
+    p.osc[1].route = OscRoute::None;
+    p.filter1 = lp(SynthFilterType::MgLow12, 90.0, 0.5, 0.2);
+    p.envs[0] = env(65.0, 368.0, 0.0, 52.0);
+    p.envs[1] = env(215.0, 170.0, 0.0, 80.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::OscAWarp1, 0.5, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.5, false);
+    p.fx.dist_type = DistType::Tube;
+    p.fx.dist_drive = 0.35;
+    p.fx.ext[X_FLA] = 1.0;
+    p.fx.ext[X_FLA + 4] = 0.5;
+    p.fx.ext[X_CHO] = 1.0;
+    p.fx.ext[X_CHO + 3] = 0.25;
+    p.fx.ott_depth = 0.4;
+    p
+}
+
+fn preset_solid_fm() -> SynthPreset {
+    let mut p = base_preset("Solid FM Bass", "Retro");
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.0;
+    p.osc[0].unison = 1;
+    p.osc[0].phase_rand = 0.0;
+    p.osc[0].warp1_mode = WarpMode::FmFromOther;
+    p.osc[0].warp1_amt = 0.05;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 0;
+    p.osc[1].wt_pos = 0.0;
+    p.osc[1].octave = 2;
+    p.osc[1].semitone = 4;
+    p.osc[1].route = OscRoute::None;
+    p.sub.level = 0.5;
+    p.filter1 = lp(SynthFilterType::SvfLp12, 1800.0, 0.3, 0.1);
+    p.envs[0] = env(20.0, 3500.0, 0.0, 300.0);
+    p.envs[1] = EnvParams { attack_ms: 0.5, decay_ms: 110.0, sustain: 0.08, release_ms: 80.0, curve: -0.3, ..Default::default() };
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::OscAWarp1, 0.7, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.3, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Velocity, ModDest::OscAWarp1, 0.2, false);
+    p
+}
+
+fn preset_diode_acid() -> SynthPreset {
+    let mut p = base_preset("Diode Acid Squelch", "Acid / Techno");
+    p.glide_ms = 90.0;
+    saw(&mut p.osc[0], 0, 0.0, 0.9);
+    p.sub.enabled = false;
+    p.filter1 = lp(SynthFilterType::Acid18, 420.0, 0.82, 0.75);
+    p.filter1.keytrack = 0.4;
+    p.envs[0] = env(1.0, 400.0, 0.6, 60.0);
+    p.envs[1] = EnvParams { attack_ms: 0.5, decay_ms: 260.0, sustain: 0.0, release_ms: 120.0, curve: -0.25, ..Default::default() };
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 1.0, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Velocity, ModDest::Filter1Cutoff, 0.3, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Velocity, ModDest::Filter1Res, 0.12, false);
+    p.mod_slots[3] = ModSlot::new(ModSource::Macro1, ModDest::Filter1Cutoff, 0.6, false);
+    p.fx.dist_type = DistType::Diode;
+    p.fx.dist_drive = 0.5;
+    p.fx.dist_mix = 0.75;
+    p.fx.delay_enabled = true;
+    p.fx.delay_time_ms = 500.0;
+    p.fx.delay_feedback = 0.35;
+    p.fx.delay_mix = 0.18;
+    p.arp.enabled = false;
+    p
+}
+
+fn preset_mini_three_osc() -> SynthPreset {
+    let mut p = base_preset("Mini Three-Osc Funk", "Retro");
+    saw(&mut p.osc[0], -1, 0.0, 0.8);
+    for (i, c) in [(1, -10.0), (2, 10.0)] {
+        saw(&mut p.osc[i], 0, c, 0.6);
+        p.osc[i].wt_pos = 0.75;
+    }
+    p.sub.enabled = false;
+    p.filter1 = lp(SynthFilterType::MgLow24, 120.0, 0.25, 0.3);
+    p.filter1.fat = 0.6;
+    p.envs[0] = env(0.5, 600.0, 1.0, 1000.0);
+    p.envs[1] = env(0.5, 200.0, 0.0, 200.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.6, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Velocity, ModDest::Filter1Cutoff, 0.2, false);
+    p.fx.dist_drive = 0.15;
+    p
+}
+
+fn preset_alpha_hoover() -> SynthPreset {
+    let mut p = base_preset("Alpha Hoover Swoop", "Rave / Hardcore");
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.75;
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.3;
+    p.osc[0].warp1_mode = WarpMode::Pwm;
+    p.osc[0].warp1_amt = 0.46;
+    saw(&mut p.osc[1], 0, 6.0, 0.7);
+    p.osc[1].unison = 5;
+    p.osc[1].detune = 0.4;
+    saw(&mut p.osc[2], 1, -6.0, 0.4);
+    p.sub.level = 0.6;
+    p.filter1 = lp(SynthFilterType::SvfLp12, 1400.0, 0.15, 0.2);
+    p.envs[0] = env(40.0, 500.0, 0.75, 250.0);
+    p.envs[1] = env(1.0, 220.0, 0.0, 200.0);
+    p.lfos[0].shape = 1;
+    p.lfos[0].sync_div = 3;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::OscAWarp1, 0.5, true);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env2, ModDest::PitchAll, -0.5, false);
+    p.fx.ext[X_CHO] = 1.0;
+    p.fx.ext[X_CHO + 2] = 0.6;
+    p.fx.ext[X_CHO + 3] = 0.5;
+    p.fx.ott_depth = 0.3;
+    p
+}
+
+fn preset_future_saw_wall() -> SynthPreset {
+    let mut p = base_preset("Future Saw Wall", "Midtempo / Electro");
+    p.mono = false;
+    saw(&mut p.osc[0], 1, 0.0, 0.7);
+    p.osc[0].unison = 7;
+    p.osc[0].detune = 0.22;
+    p.osc[0].spread = 0.9;
+    saw(&mut p.osc[1], 0, 0.0, 0.5);
+    p.osc[1].unison = 5;
+    p.osc[1].detune = 0.18;
+    p.filter1 = lp(SynthFilterType::SvfLp24, 160.0, 0.1, 0.1);
+    p.envs[0] = env(8.0, 800.0, 0.8, 350.0);
+    p.envs[1] = env(685.0, 1500.0, 0.7, 300.0);
+    p.lfos[0].shape = 0;
+    p.lfos[0].sync_div = 7;
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.3, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.5, false);
+    p.fx.ott_depth = 0.6;
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 4] = 0.1;
+    p.fx.mono_below_hz = 140.0;
+    p
+}
+
+fn preset_minitaur_pluck() -> SynthPreset {
+    let mut p = base_preset("Taurus House Pluck", "Garage / House");
+    saw(&mut p.osc[0], 0, 0.0, 0.85);
+    saw(&mut p.osc[1], 0, 9.0, 0.42);
+    p.filter1 = lp(SynthFilterType::MgLow24, 320.0, 0.3, 0.25);
+    p.envs[0] = env(0.5, 280.0, 0.2, 40.0);
+    p.envs[1] = env(0.5, 150.0, 0.12, 60.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.6, false);
+    p.fx.dist_drive = 0.15;
+    p
+}
+
+fn preset_rumble_verb() -> SynthPreset {
+    let mut p = base_preset("Warehouse Rumble", "Acid / Techno");
+    p.osc[0].bank = 0;
+    p.osc[0].wt_pos = 0.0;
+    p.osc[0].unison = 1;
+    p.osc[0].warp1_mode = WarpMode::FmFromOther;
+    p.osc[0].warp1_amt = 0.18;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 0;
+    p.osc[1].octave = 1;
+    p.osc[1].route = OscRoute::None;
+    p.filter1 = lp(SynthFilterType::SvfLp24, 97.0, 0.12, 0.5);
+    p.filter1.keytrack = 0.0;
+    p.envs[0] = env(45.0, 500.0, 0.8, 260.0);
+    p.fx.dist_type = DistType::Tube;
+    p.fx.dist_drive = 0.6;
+    p.fx.order = [0, 7, 9, 8, 4, 5, 6, 1, 2, 10, 3];
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 1] = 0.7;
+    p.fx.ext[X_REV + 2] = 0.8;
+    p.fx.ext[X_REV + 4] = 0.7;
+    p.fx.ext[X_EQ] = 1.0;
+    p.fx.ext[X_EQ + 3] = -6.0;
+    p.fx.ext[X_EQ + 4] = 135.0;
+    p.fx.ext[X_EQ + 6] = -18.0;
+    p.fx.ext[X_EQ + 7] = 1000.0;
+    p.fx.ext[X_CMP] = 1.0;
+    p.fx.ext[X_CMP + 1] = -30.0;
+    p.fx.ext[X_CMP + 2] = 8.0;
+    p.fx.hyper_enabled = false;
+    p.fx.mono_below_hz = 120.0;
+    p.kick_sc_enabled = true;
+    p.kick_audible = true;
+    p
+}
+
+fn preset_attack_foghorn() -> SynthPreset {
+    let mut p = base_preset("Jump-Up FM Foghorn", "Drum & Bass");
+    p.osc[0].bank = 3;
+    p.osc[0].wt_pos = 0.5;
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.3;
+    p.osc[0].warp1_mode = WarpMode::FmFromOther;
+    p.osc[0].warp1_amt = 0.3;
+    p.osc[1].enabled = true;
+    p.osc[1].bank = 0;
+    p.osc[1].octave = 2;
+    p.osc[1].route = OscRoute::None;
+    p.sub.level = 0.8;
+    p.sub.direct_out = true;
+    p.filter1 = lp(SynthFilterType::SvfLp24, 200.0, 0.25, 0.4);
+    p.envs[0] = env(0.5, 8000.0, 0.0, 850.0);
+    p.envs[1] = env(23.0, 4200.0, 0.0, 600.0);
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.3, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env2, ModDest::OscAWtPos, 0.15, false);
+    p.fx.dist_type = DistType::HardClip;
+    p.fx.dist_drive = 0.75;
+    p.fx.dist_split_hz = 200.0;
+    p.fx.ext[X_CMP] = 1.0;
+    p.fx.ext[X_CMP + 1] = -28.6;
+    p.fx.ext[X_CMP + 2] = 4.85;
+    p.fx.ext[X_EQ] = 1.0;
+    p.fx.ext[X_EQ + 6] = 4.0;
+    p.fx.ext[X_EQ + 7] = 4850.0;
+    p
+}
+
+fn preset_ramp_synthwave() -> SynthPreset {
+    let mut p = base_preset("Outrun Ramp Bass", "Retro");
+    saw(&mut p.osc[0], 0, -11.0, 0.7);
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.15;
+    saw(&mut p.osc[1], 0, 9.0, 0.6);
+    p.osc[1].wt_pos = 0.75;
+    p.osc[1].unison = 3;
+    p.osc[1].detune = 0.18;
+    p.sub.level = 0.7;
+    p.filter1 = lp(SynthFilterType::SvfLp24, 150.0, 0.48, 0.2);
+    p.filter2 = lp(SynthFilterType::SvfLp12, 2600.0, 0.3, 0.0);
+    p.envs[0] = env(49.0, 600.0, 0.85, 82.0);
+    p.envs[1] = env(1.0, 2600.0, 0.45, 150.0);
+    p.lfos[0].shape = 8;
+    p.lfos[0].sync_div = 6;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.48, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Env2, ModDest::Filter2Cutoff, 0.3, false);
+    p.fx.dist_type = DistType::SoftClip;
+    p.fx.dist_drive = 0.24;
+    p.fx.ext[X_CHO] = 1.0;
+    p.fx.ext[X_CHO + 3] = 0.22;
+    p
+}
+
+fn preset_scream_lead_bass() -> SynthPreset {
+    let mut p = base_preset("Scream Filter Tear", "Neuro / Tearout");
+    p.osc[0].bank = 7;
+    p.osc[0].wt_pos = 0.35;
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.14;
+    p.filter1 = lp(SynthFilterType::Scream, 500.0, 0.7, 0.6);
+    p.lfos[0].shape = 6;
+    p.lfos[0].sync_div = 5;
+    p.lfos[0].skew = 0.3;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.6, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Lfo1, ModDest::OscAWtPos, 0.4, false);
+    p.mod_slots[2] = ModSlot::new(ModSource::Macro1, ModDest::Filter1Res, 0.25, false);
+    p.fx.ott_depth = 0.55;
+    p.fx.dist_split_hz = 110.0;
+    p
+}
+
+fn preset_resonator_pluck() -> SynthPreset {
+    let mut p = base_preset("Resonator Metal Pluck", "Experimental");
+    p.osc[0].bank = 4;
+    p.osc[0].wt_pos = 0.2;
+    p.osc[0].unison = 1;
+    p.noise.enabled = true;
+    p.noise.level = 0.25;
+    p.filter1 = lp(SynthFilterType::Resonator, 220.0, 0.85, 0.2);
+    p.filter1.keytrack = 1.0;
+    p.envs[0] = env(0.5, 900.0, 0.0, 400.0);
+    p.envs[1] = EnvParams { attack_ms: 0.5, decay_ms: 60.0, sustain: 0.0, release_ms: 50.0, curve: -0.5, ..Default::default() };
+    p.mod_slots[0] = ModSlot::to(ModSource::Env2, 172, 0.6, false);
+    p.mod_slots[1] = ModSlot::new(ModSource::Velocity, ModDest::Filter1Res, 0.1, false);
+    p.fx.ext[X_REV] = 1.0;
+    p.fx.ext[X_REV + 4] = 0.22;
+    p
+}
+
+fn preset_crushed_sub() -> SynthPreset {
+    let mut p = base_preset("Sample-Hold Crushed Sub", "Experimental");
+    p.osc[0].bank = 6;
+    p.osc[0].wt_pos = 0.4;
+    p.osc[0].unison = 1;
+    p.filter1 = lp(SynthFilterType::SampHold, 2400.0, 0.55, 0.3);
+    p.filter1.mix = 0.7;
+    p.filter2 = lp(SynthFilterType::RingMod, 110.0, 0.2, 0.0);
+    p.filter2.mix = 0.25;
+    p.filter2.keytrack = 1.0;
+    p.lfos[3].steps = 6;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo4, ModDest::Filter1Cutoff, 0.5, true);
+    p.mod_slots[1] = ModSlot::new(ModSource::Macro1, ModDest::Filter1Cutoff, -0.6, false);
+    p.sub.direct_out = true;
+    p
+}
+
+fn preset_looping_env_pulse() -> SynthPreset {
+    let mut p = base_preset("Looping Env Pulse", "Arp / Sequence");
+    saw(&mut p.osc[0], 0, 0.0, 0.8);
+    p.osc[0].unison = 3;
+    p.osc[0].detune = 0.1;
+    p.filter1 = lp(SynthFilterType::Morph12, 300.0, 0.45, 0.2);
+    p.filter1.fat = 0.15;
+    p.envs[1] = EnvParams { attack_ms: 4.0, hold_ms: 20.0, decay_ms: 190.0, sustain: 0.0, release_ms: 120.0, curve: -0.3, looping: true, ..Default::default() };
+    p.envs[3] = EnvParams { attack_ms: 900.0, decay_ms: 2000.0, sustain: 1.0, release_ms: 300.0, delay_ms: 250.0, ..Default::default() };
+    p.mod_slots[0] = ModSlot::new(ModSource::Env2, ModDest::Filter1Cutoff, 0.7, false);
+    p.mod_slots[1] = ModSlot::to(ModSource::Env4, 185, 0.7, false);
+    p.mod_slots[2] = ModSlot::to(ModSource::Env2, 118, 0.2, false);
+    p.fx.delay_enabled = true;
+    p.fx.delay_time_ms = 375.0;
+    p.fx.delay_feedback = 0.4;
+    p.fx.delay_mix = 0.2;
+    p
+}
+
+fn preset_stepped_seq_filter() -> SynthPreset {
+    let mut p = base_preset("Stepped BP Sequence", "Arp / Sequence");
+    p.osc[0].bank = 1;
+    p.osc[0].wt_pos = 0.6;
+    p.osc[0].unison = 2;
+    p.osc[0].detune = 0.08;
+    p.filter1 = lp(SynthFilterType::SvfBp24, 500.0, 0.6, 0.3);
+    p.filter2 = lp(SynthFilterType::SvfHp24, 45.0, 0.2, 0.0);
+    p.lfos[0].mode = LfoMode::Normal;
+    p.lfos[0].shape = 9;
+    p.lfos[0].sync_div = 2;
+    p.lfos[0].steps = 8;
+    p.lfos[1].mode = LfoMode::Normal;
+    p.lfos[1].bpm_sync = true;
+    p.lfos[1].shape = 12;
+    p.lfos[1].sync_div = 2;
+    p.lfos[1].smooth = 0.15;
+    p.lfos[1].depth = 0.8;
+    p.mod_slots[0] = ModSlot::new(ModSource::Lfo1, ModDest::Filter1Cutoff, 0.8, false);
+    p.mod_slots[1] = ModSlot::to(ModSource::Lfo2, 118, -0.6, false);
+    p.fx.dist_drive = 0.3;
+    p.fx.ott_depth = 0.4;
     p
 }

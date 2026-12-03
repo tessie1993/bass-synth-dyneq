@@ -1090,7 +1090,7 @@ impl BassSynthEngine {
             }
 
             // Envelopes 1..3 (200..229) and ENV 4 (290..294)
-            200..=229 | 290..=294 => {
+            200..=229 | 290..=297 => {
                 let idx = if id >= 290 { 3 } else { ((id - 200) / 10) as usize };
                 let e = &mut self.env_params[idx];
                 match id % 10 {
@@ -1099,6 +1099,9 @@ impl BassSynthEngine {
                     2 => e.decay_ms = v.clamp(5.0, 8000.0),
                     3 => e.sustain = v.clamp(0.0, 1.0),
                     4 => e.release_ms = v.clamp(5.0, 8000.0),
+                    5 => e.delay_ms = v.clamp(0.0, 2000.0),
+                    6 => e.curve = v.clamp(-1.0, 1.0),
+                    7 => e.looping = v >= 0.5,
                     _ => {}
                 }
             }
@@ -1109,7 +1112,7 @@ impl BassSynthEngine {
                 let l = &mut self.lfo_params[idx];
                 match k {
                     0 => l.mode = LfoMode::from_u8(v as u8),
-                    1 => l.shape = (v.max(0.0) as u8) % 8,
+                    1 => l.shape = (v.max(0.0) as u8).min(13),
                     2 => l.trig = LfoTrig::from_u8(v as u8),
                     3 => l.rate_hz = v.clamp(0.05, 40.0),
                     4 => l.bpm_sync = v >= 0.5,
@@ -1118,6 +1121,15 @@ impl BassSynthEngine {
                     7 => l.phase = v.clamp(0.0, 1.0),
                     8 => l.delay_ms = v.clamp(0.0, 2000.0),
                     _ => l.rise_ms = v.clamp(0.0, 4000.0),
+                }
+            }
+            1360..=1399 => {
+                let l = &mut self.lfo_params[((id - 1360) / 4) as usize];
+                match (id - 1360) % 4 {
+                    0 => l.depth = v.clamp(0.0, 1.0),
+                    1 => l.skew = v.clamp(0.0, 1.0),
+                    2 => l.steps = if v < 2.0 { 0 } else { v.min(32.0) as u8 },
+                    _ => l.invert = v >= 0.5,
                 }
             }
             // Drawn LFO shapes: 16 points per LFO
@@ -1361,7 +1373,7 @@ impl BassSynthEngine {
                     _ => 0.0,
                 }
             }
-            200..=229 | 290..=294 => {
+            200..=229 | 290..=297 => {
                 let e = &self.env_params[if id >= 290 { 3 } else { ((id - 200) / 10) as usize }];
                 match id % 10 {
                     0 => e.attack_ms,
@@ -1369,6 +1381,9 @@ impl BassSynthEngine {
                     2 => e.decay_ms,
                     3 => e.sustain,
                     4 => e.release_ms,
+                    5 => e.delay_ms,
+                    6 => e.curve,
+                    7 => if e.looping { 1.0 } else { 0.0 },
                     _ => 0.0,
                 }
             }
@@ -1391,6 +1406,15 @@ impl BassSynthEngine {
             1200..=1359 => {
                 let i = (id - 1200) as usize;
                 self.lfo_params[i / LFO_CUSTOM_POINTS].custom[i % LFO_CUSTOM_POINTS]
+            }
+            1360..=1399 => {
+                let l = &self.lfo_params[((id - 1360) / 4) as usize];
+                match (id - 1360) % 4 {
+                    0 => l.depth,
+                    1 => l.skew,
+                    2 => l.steps as f32,
+                    _ => if l.invert { 1.0 } else { 0.0 },
+                }
             }
             1400..=1410 => self.fx_params.order[(id - 1400) as usize] as f32,
             1420..=1430 => self.fx_params.split[(id - 1420) as usize] as f32,
@@ -2019,7 +2043,7 @@ mod tests {
     #[test]
     fn factory_presets_have_unique_names() {
         let mut names: Vec<&str> = (0..NUM_PRESETS).map(presets::preset_name).collect();
-        assert_eq!(names.len(), 42);
+        assert_eq!(names.len(), 64);
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), NUM_PRESETS);
@@ -2206,5 +2230,139 @@ mod tests {
     fn patch_text_fits_host_buffer() {
         let eng = BassSynthEngine::new(48_000.0);
         assert!(eng.export_patch().len() < 32_768);
+    }
+
+    #[test]
+    fn every_filter_type_is_bounded_and_passes_signal() {
+        for kind in 0..20u8 {
+            for (cut, res) in [(40.0, 0.98), (800.0, 0.5), (16_000.0, 0.98)] {
+                let mut filt = StereoSynthFilter::new();
+                let params = SynthFilterParams {
+                    enabled: true,
+                    kind: SynthFilterType::from_u8(kind),
+                    cutoff_hz: cut,
+                    resonance: res,
+                    drive: 0.6,
+                    fat: 0.5,
+                    mix: 1.0,
+                    keytrack: 0.0,
+                };
+                assert_eq!(params.kind as u8, kind);
+                let mut peak = 0.0_f32;
+                for i in 0..12_000 {
+                    let ph = 110.0 * (i as f32) / 48_000.0;
+                    let x = (ph.fract() * 2.0 - 1.0) * 0.8;
+                    let (yl, yr) = filt.process_sample(x, x, &params, 0.0, 0.0, 45.0, 48_000.0);
+                    assert!(yl.is_finite() && yr.is_finite(), "filter {kind} non-finite");
+                    peak = peak.max(yl.abs()).max(yr.abs());
+                }
+                assert!(peak <= 4.0, "filter {kind} cut {cut} peak {peak}");
+                if cut == 800.0 {
+                    assert!(peak > 0.02, "filter {kind} silent: {peak}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn envelope_stages_delay_curve_and_loop() {
+        let sr = 48_000.0;
+        let run = |p: &EnvParams, on_ms: f32, total_ms: f32| -> Vec<f32> {
+            let mut e = modulation::EnvState::default();
+            e.note_on(true);
+            let off = (on_ms * 48.0) as usize;
+            (0..(total_ms * 48.0) as usize)
+                .map(|i| {
+                    if i == off {
+                        e.note_off();
+                    }
+                    e.process(p, sr, false)
+                })
+                .collect()
+        };
+        let at = |v: &Vec<f32>, ms: f32| v[(ms * 48.0) as usize];
+        let base = EnvParams { attack_ms: 10.0, hold_ms: 20.0, decay_ms: 100.0, sustain: 0.4, release_ms: 50.0, ..Default::default() };
+        let v = run(&base, 400.0, 700.0);
+        assert!((at(&v, 5.0) - 0.5).abs() < 0.03, "linear attack midpoint {}", at(&v, 5.0));
+        assert!(at(&v, 20.0) > 0.999, "hold");
+        assert!((at(&v, 350.0) - 0.4).abs() < 1e-3, "sustain");
+        assert!(at(&v, 420.0) < 0.2 && at(&v, 420.0) > 0.0, "release in progress");
+        assert_eq!(at(&v, 690.0), 0.0, "idle after release");
+
+        let delayed = EnvParams { delay_ms: 100.0, ..base };
+        let v = run(&delayed, 400.0, 700.0);
+        assert_eq!(at(&v, 90.0), 0.0);
+        assert!((at(&v, 105.0) - 0.5).abs() < 0.03);
+
+        let snappy = run(&EnvParams { curve: -1.0, ..base }, 1500.0, 1600.0);
+        let bulgy = run(&EnvParams { curve: 1.0, ..base }, 1500.0, 1600.0);
+        let lin = run(&base, 400.0, 700.0);
+        assert!(at(&snappy, 60.0) < at(&lin, 60.0) && at(&lin, 60.0) < at(&bulgy, 60.0), "decay curve ordering");
+        assert!((at(&snappy, 1400.0) - 0.4).abs() < 1e-3 && (at(&bulgy, 1400.0) - 0.4).abs() < 1e-3, "curve keeps sustain");
+
+        let looped = run(&EnvParams { looping: true, sustain: 0.0, hold_ms: 0.0, ..base }, 2000.0, 1500.0);
+        let peaks = looped.windows(2).filter(|w| w[0] < 0.999 && w[1] >= 0.999).count();
+        assert!(peaks >= 3, "looping env retriggers, got {peaks}");
+
+        let mut eng = BassSynthEngine::new(sr);
+        for (id, val) in [(215, 250.0), (216, -0.5), (217, 1.0), (295, 30.0), (296, 0.25), (297, 1.0)] {
+            eng.set_param(id, val);
+            assert_eq!(eng.get_param(id), val, "env param {id}");
+        }
+    }
+
+    #[test]
+    fn lfo_modes_shapes_and_extras_behave() {
+        let mut rng = math::Rng::new(7);
+        let dt = 1.0 / 3000.0;
+        let run = |p: &LfoParams, rng: &mut math::Rng, secs: f32| -> Vec<f32> {
+            let mut st = modulation::LfoState::default();
+            st.note_on(p);
+            (0..(secs / dt) as usize).map(|_| st.tick(p, 120.0, dt, 1.0, rng)).collect()
+        };
+        let free = LfoParams { bpm_sync: false, rate_hz: 2.0, smooth: 0.0, ..Default::default() };
+        for mode in 0..6u8 {
+            let p = LfoParams { mode: LfoMode::from_u8(mode), ..free };
+            let v = run(&p, &mut rng, 4.0);
+            let (lo, hi) = v.iter().fold((1.0_f32, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)));
+            assert!(v.iter().all(|x| x.is_finite() && (-0.001..=1.001).contains(x)), "mode {mode} range {lo}..{hi}");
+            assert!(hi - lo > 0.3, "mode {mode} barely moves: {lo}..{hi}");
+        }
+        for shape in 0..14u8 {
+            for i in 0..=64 {
+                let y = modulation::eval_lfo_shape(shape, i as f32 / 64.0);
+                assert!((0.0..=1.0).contains(&y), "shape {shape} out of range: {y}");
+            }
+        }
+        let tri = run(&free, &mut rng, 1.0);
+        assert!((tri[750] - 1.0).abs() < 0.01 && tri[1499] < 0.01, "2 Hz triangle peaks at 0.25 s");
+
+        let synced = run(&LfoParams { bpm_sync: true, sync_div: 4, smooth: 0.0, ..Default::default() }, &mut rng, 1.0);
+        assert!((synced[750] - 1.0).abs() < 0.01, "1/4 at 120 bpm is 2 Hz");
+
+        let env_mode = run(&LfoParams { trig: LfoTrig::Envelope, shape: 3, ..free }, &mut rng, 2.0);
+        assert!((env_mode[5990] - 1.0).abs() < 1e-3, "envelope trig holds the end value");
+
+        let late = run(&LfoParams { delay_ms: 500.0, rise_ms: 500.0, shape: 7, ..free }, &mut rng, 1.5);
+        assert_eq!(late[1400], 0.0, "delay silences the LFO");
+        assert!(late[1510] < 0.1 && late[3100] > 0.95, "rise fades in");
+
+        let half = run(&LfoParams { depth: 0.5, ..free }, &mut rng, 1.0);
+        assert!((half[750] - 0.5).abs() < 0.01, "depth scales output");
+        let inv = run(&LfoParams { invert: true, ..free }, &mut rng, 1.0);
+        assert!(inv[750] < 0.01, "invert flips");
+        let stepped = run(&LfoParams { steps: 4, ..free }, &mut rng, 1.0);
+        assert!(stepped.iter().all(|x| ((x * 3.0).round() - x * 3.0).abs() < 1e-4), "steps quantise");
+        let skewed = run(&LfoParams { skew: 0.2, ..free }, &mut rng, 1.0);
+        assert!((skewed[300] - 1.0).abs() < 0.02, "skew moves the peak earlier");
+        let smooth = run(&LfoParams { shape: 7, smooth: 0.8, ..free }, &mut rng, 1.0);
+        let max_jump = smooth.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0_f32, f32::max);
+        assert!(max_jump < 0.05, "smooth removes square edges: {max_jump}");
+
+        let mut eng = BassSynthEngine::new(48_000.0);
+        for (id, val) in [(1360, 0.4), (1361, 0.7), (1362, 8.0), (1363, 1.0), (1396, 0.25), (231, 13.0)] {
+            eng.set_param(id, val);
+            assert_eq!(eng.get_param(id), val, "lfo param {id}");
+        }
     }
 }

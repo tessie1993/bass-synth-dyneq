@@ -268,6 +268,9 @@ export function envParam(envIdx, k) {
 export function lfoParam(lfoIdx, k) {
   return (lfoIdx | 0) < 4 ? 230 + (lfoIdx | 0) * 10 + (k | 0) : 1100 + ((lfoIdx | 0) - 4) * 10 + (k | 0);
 }
+export function lfoExtParam(lfoIdx, k) {
+  return 1360 + (lfoIdx | 0) * 4 + (k | 0);
+}
 export function lfoPointParam(lfoIdx, point) {
   return 1200 + (lfoIdx | 0) * 16 + (point | 0);
 }
@@ -339,6 +342,28 @@ export const PRESET_NAMES = Object.freeze([
   'Velocity Curve Pluck',
   'Dub Techno Stab',
   'Jump-Up Wobble',
+  'Renegade Reese',
+  'Mirror Neuro',
+  'Formant Super Growl',
+  'Triplet PD Wobble',
+  'Valve 808 Drop',
+  'Split-Sat Trap 808',
+  'UKG Knock Organ',
+  'Bassline Wow-Donk',
+  'Solid FM Bass',
+  'Diode Acid Squelch',
+  'Mini Three-Osc Funk',
+  'Alpha Hoover Swoop',
+  'Future Saw Wall',
+  'Taurus House Pluck',
+  'Warehouse Rumble',
+  'Jump-Up FM Foghorn',
+  'Outrun Ramp Bass',
+  'Scream Filter Tear',
+  'Resonator Metal Pluck',
+  'Sample-Hold Crushed Sub',
+  'Looping Env Pulse',
+  'Stepped BP Sequence',
 ]);
 
 export const PRESET_CATEGORIES = Object.freeze([
@@ -384,6 +409,28 @@ export const PRESET_CATEGORIES = Object.freeze([
   'Garage / House',
   'Acid / Techno',
   'Drum & Bass',
+  'Drum & Bass',
+  'DnB / Neuro',
+  'Dubstep / Riddim',
+  'Dubstep / Riddim',
+  'Sub / 808',
+  'Sub / 808',
+  'Garage / House',
+  'Garage / House',
+  'Retro',
+  'Acid / Techno',
+  'Retro',
+  'Rave / Hardcore',
+  'Midtempo / Electro',
+  'Garage / House',
+  'Acid / Techno',
+  'Drum & Bass',
+  'Retro',
+  'Neuro / Tearout',
+  'Experimental',
+  'Experimental',
+  'Arp / Sequence',
+  'Arp / Sequence',
 ]);
 
 export const WT_BANK_NAMES = Object.freeze([
@@ -467,6 +514,14 @@ export const FILTER_TYPE_NAMES = Object.freeze([
   'Comb -',
   'Phaser',
   'Formant',
+  'SVF HP 24',
+  'SVF BP 24',
+  'Acid 18',
+  'Morph LP-BP-HP (Fat)',
+  'Ring Mod',
+  'Sample & Hold',
+  'Resonator',
+  'Scream',
 ]);
 
 export const LFO_MODE_NAMES = Object.freeze([
@@ -487,6 +542,12 @@ export const LFO_SHAPE_NAMES = Object.freeze([
   'Step 8',
   'Sharkfin Growl',
   'Gate Square',
+  'Saw Down',
+  'Saw Up',
+  'Exp Spike',
+  'Wub Triplet',
+  'Trance Gate',
+  'Double Pluck',
 ]);
 
 export const LFO_TRIG_NAMES = Object.freeze(['Free', 'Retrig', 'Env']);
@@ -813,7 +874,7 @@ export const PARAM_META = (function buildParamMeta() {
     const b = 180 + f * 10;
     const lbl = `Filter ${f + 1}`;
     def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${lbl} Type`, 0, 11, 1, 1, '', false, 'enum');
+    def(b + 1, `${lbl} Type`, 0, 19, 1, 1, '', false, 'enum');
     def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
     def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
     def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
@@ -831,6 +892,9 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 2, `${lbl} Decay`, 5, 8000, 350, 1, 'ms', true, 'float');
     def(b + 3, `${lbl} Sustain`, 0, 1, 0.72, 0.005, '%', false, 'float');
     def(b + 4, `${lbl} Release`, 5, 8000, 180, 1, 'ms', true, 'float');
+    def(b + 5, `${lbl} Delay`, 0, 2000, 0, 1, 'ms', false, 'float');
+    def(b + 6, `${lbl} Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(b + 7, `${lbl} Loop`, 0, 1, 0, 1, '', false, 'bool');
   }
 
   // LFOs 1..4 (230..267)
@@ -843,7 +907,11 @@ export const PARAM_META = (function buildParamMeta() {
       def(1200 + l * 16 + i, `${lbl} Point ${i + 1}`, 0, 1, 1 - i / 15, 0.01, '', false, 'float');
     }
     def(b + 0, `${lbl} Mode`, 0, 5, 0, 1, '', false, 'enum');
-    def(b + 1, `${lbl} Shape`, 0, 7, 0, 1, '', false, 'enum');
+    def(b + 1, `${lbl} Shape`, 0, 13, 0, 1, '', false, 'enum');
+    def(1360 + l * 4, `${lbl} Depth`, 0, 1, 1, 0.005, '%', false, 'float');
+    def(1361 + l * 4, `${lbl} Skew`, 0, 1, 0.5, 0.005, '%', false, 'float');
+    def(1362 + l * 4, `${lbl} Steps`, 0, 32, 0, 1, '', false, 'int');
+    def(1363 + l * 4, `${lbl} Invert`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 2, `${lbl} Trig`, 0, 2, 1, 1, '', false, 'enum');
     def(b + 3, `${lbl} Rate`, 0.05, 40, 2.0, 0.05, 'Hz', true, 'float');
     def(b + 4, `${lbl} BPM Sync`, 0, 1, 1, 1, '', false, 'bool');
