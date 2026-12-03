@@ -12,6 +12,7 @@ pub const NUM_LFOS: usize = 10;
 pub const NUM_MACROS: usize = 8;
 pub const LFO_CUSTOM_POINTS: usize = 16;
 pub const LFO_MAX_POINTS: usize = 64;
+pub const LFO_MAX_HZ: f32 = 1000.0;
 /// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point].
 pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 3 * LFO_MAX_POINTS;
 pub const NUM_MOD_SLOTS: usize = 32;
@@ -280,7 +281,7 @@ pub struct LfoParams {
     pub mode: LfoMode,
     pub shape: u8, // 0..7 for Normal
     pub trig: LfoTrig,
-    pub rate_hz: f32, // 0.05..32 Hz
+    pub rate_hz: f32, // 0.05..LFO_MAX_HZ
     pub bpm_sync: bool,
     pub sync_div: u8, // index into rhythmic divisions
     pub smooth: f32,  // 0..1
@@ -694,7 +695,7 @@ impl LfoState {
         if p.bpm_sync {
             (bpm.clamp(40.0, 240.0) / 60.0) / sync_beats(p)
         } else {
-            p.rate_hz.clamp(0.05, 40.0)
+            p.rate_hz.clamp(0.05, LFO_MAX_HZ)
         }
     }
 
@@ -1227,6 +1228,31 @@ mod lfo_tests {
         st.note_on(&p);
         let first = st.tick(&p, 120.0, DT, 1.0, &mut rng);
         assert!(first > 0.95, "smoothing must not drag the restart from the old value: {first}");
+    }
+
+    #[test]
+    fn hz_rate_reaches_one_kilohertz() {
+        let mut eng = crate::BassSynthEngine::new(48_000.0);
+        eng.set_param(lfo_param_id(5, 3), 1000.0);
+        assert_eq!(eng.get_param(lfo_param_id(5, 3)), 1000.0);
+        eng.set_param(lfo_param_id(5, 3), 5000.0);
+        assert_eq!(eng.get_param(lfo_param_id(5, 3)), 1000.0);
+        let p = LfoParams { bpm_sync: false, rate_hz: 1000.0, ..Default::default() };
+        assert_eq!(LfoState::effective_rate_hz(&p, 120.0), 1000.0);
+        let mut st = LfoState::default();
+        let mut rng = Rng::new(1);
+        st.note_on(&p);
+        let dt = 1.0 / 48_000.0;
+        let mut wraps = 0;
+        let mut last = 0.0;
+        for _ in 0..4800 {
+            st.tick(&p, 120.0, dt, 1.0, &mut rng);
+            if st.phase < last {
+                wraps += 1;
+            }
+            last = st.phase;
+        }
+        assert!((99..=100).contains(&wraps), "1 kHz for 0.1 s: {wraps} cycles");
     }
 
     #[test]

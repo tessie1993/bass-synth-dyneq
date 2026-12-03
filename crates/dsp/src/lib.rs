@@ -1452,7 +1452,7 @@ impl BassSynthEngine {
                     0 => l.mode = LfoMode::from_u8(v as u8),
                     1 => l.shape = (v.max(0.0) as u8).min(13),
                     2 => l.trig = LfoTrig::from_u8(v as u8),
-                    3 => l.rate_hz = v.clamp(0.05, 40.0),
+                    3 => l.rate_hz = v.clamp(0.05, modulation::LFO_MAX_HZ),
                     4 => l.bpm_sync = v >= 0.5,
                     5 => l.sync_div = (v.max(0.0) as u8).min(modulation::LFO_SYNC_DIVS - 1),
                     6 => l.smooth = v.clamp(0.0, 1.0),

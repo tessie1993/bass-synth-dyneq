@@ -998,7 +998,7 @@ export const PARAM_META = (function buildParamMeta() {
     def(1362 + l * 4, `${lbl} Steps`, 0, 32, 0, 1, '', false, 'int');
     def(1363 + l * 4, `${lbl} Invert`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 2, `${lbl} Trig`, 0, 2, 1, 1, '', false, 'enum');
-    def(b + 3, `${lbl} Rate`, 0.05, 40, 2.0, 0.05, 'Hz', true, 'float');
+    def(b + 3, `${lbl} Rate`, 0.05, 1000, 2.0, 0.05, 'Hz', true, 'float');
     def(b + 4, `${lbl} BPM Sync`, 0, 1, 1, 1, '', false, 'bool');
     def(b + 5, `${lbl} Sync Div`, 0, 11, 4, 1, '', false, 'enum');
     def(1700 + l * 8, `${lbl} Direction`, 0, 2, 0, 1, '', false, 'enum');
