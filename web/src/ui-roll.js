@@ -155,7 +155,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     return g ? Math.floor(t / g) * g : Math.round(t);
   };
   const newLen = () => S.lastLen || gridTicks() || 240;
-  const scaleMask = () => SCALES[S.scaleType] ? SCALES[S.scaleType].mask : 0xfff;
+  const scaleMask = () => (S.engineScale && S.engineScale.type === S.scaleType && S.engineScale.mask > 0 ? S.engineScale.mask : SCALES[S.scaleType] ? SCALES[S.scaleType].mask : 0xfff);
   const inScale = (p) => (scaleMask() >> ((((p - S.root) % 12) + 12) % 12)) & 1;
   const fmtPos = (t) => {
     const b = barT();
@@ -176,7 +176,10 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   function rows() {
     if (S.rows) return S.rows;
     let list = null;
-    if (S.fold) {
+    if (S.foldScale && S.scaleOn && !isDrum()) {
+      list = [];
+      for (let p = 127; p >= 0; p--) if (inScale(p)) list.push(p);
+    } else if (S.fold) {
       const set = new Set(S.notes.map((n) => n.pitch));
       if (isDrum()) S.pads.forEach((_, p) => set.add(p));
       if (set.size) list = Array.from(set).sort((a, b) => b - a);
@@ -289,6 +292,14 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     S.notes.forEach((n) => (n.sel = sel.has(n.id)));
     S.ctl = await api.readCtl(S.clip);
     S.rev = await api.revision(S.clip);
+    const sc = await api.clipScale(S.clip);
+    if (sc) {
+      S.scaleOn = sc.on;
+      S.root = sc.root | 0;
+      S.scaleType = sc.type | 0;
+      S.engineScale = sc;
+      syncBar();
+    }
     invalidateRows();
     hideEmpty();
     if (!S.fitted) fitView();
@@ -1258,8 +1269,14 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
     const items = [{ label: S.scaleOn ? 'SCALE ON' : 'SCALE OFF', on: S.scaleOn, keep: true, fn: () => { S.scaleOn = !S.scaleOn; done(); scaleMenu(); } }];
     NAMES.forEach((nm, i) => items.push({ label: nm, on: S.root === i, keep: true, fn: () => { S.root = i; S.scaleOn = true; done(); scaleMenu(); } }));
     SCALES.forEach((s, i) => items.push({ label: s.name, on: S.scaleType === i, keep: true, fn: () => { S.scaleType = i; S.scaleOn = true; done(); scaleMenu(); } }));
+    items.push({ label: 'FOLD TO SCALE', on: S.foldScale, keep: true, fn: () => { S.foldScale = !S.foldScale; S.fitted = false; done(); fitView(); scaleMenu(); } });
     items.push({ label: 'FIT NOTES', fn: () => runTool('scale', { root: S.root, mask: scaleMask() }) });
     function done() {
+      invalidateRows();
+      if (S.engineScale && S.clip >= 0) {
+        S.engineScale = { ...S.engineScale, type: S.scaleType, mask: SCALES[S.scaleType].mask };
+        api.setClipScale(S.clip, S.scaleOn ? S.root : -1, S.scaleType).then(afterEdit);
+      }
       savePrefs();
       syncBar();
       dirty();
