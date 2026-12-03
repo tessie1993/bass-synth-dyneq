@@ -1,10 +1,10 @@
-//! Serum 2 Bass FX Rack:
+//! the reference synth Bass FX Rack:
 //! - Distortion (Tube, SoftClip, HardClip, Diode, Wavefold, Bitcrush) with Low/High bass-safe splitter
 //! - Hyper / Dimension Stereo Chorus Widener
 //! - 3-Band OTT-style Multiband Upward/Downward Compressor
 //! - Stereo Ping-Pong Delay
 //! - Mono-Below-X Bass Utility (keeps sub mono & phase-coherent!)
-//! - Serum 2 rack structure: per-module bypass, level and bus (MAIN, BUS 1, BUS 2), see `FX2`
+//! - the reference synth rack structure: per-module bypass, level and bus (MAIN, BUS 1, BUS 2), see `FX2`
 
 use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::math::{flush_denormal, ms_to_coeff};
@@ -67,7 +67,7 @@ pub const DEFAULT_FX_ORDER: [u8; FX_MODULES] = [
     M_EQ, M_COMP, M_DIST, M_CHORUS, M_FLANGER, M_PHASER, M_HYPER, M_OTT, M_SHIFT, M_DELAY, M_REVERB, M_FILTER, M_UTIL,
 ];
 
-/// Serum 2 rack params (ids 2000 + index): (min, max, default).
+/// the reference synth rack params (ids 2000 + index): (min, max, default).
 pub const FX2_LEN: usize = 200;
 pub const FX_SLOTS: usize = 16;
 pub const X2_BYPASS: usize = 0;
@@ -231,7 +231,7 @@ pub struct FxParams {
     /// Per-module band splitter: 0 all, 1 highs only, 2 lows only, 3 mid only, 4 side only.
     pub split: [u8; FX_MODULES],
     pub split_hz: f32, // 40..2000
-    /// Serum 2 rack params, see `FX2`.
+    /// the reference synth rack params, see `FX2`.
     pub x2: [f32; FX2_LEN],
     pub bpm: f32,
 }
@@ -1571,7 +1571,7 @@ mod tests {
     }
 
     #[test]
-    fn every_serum2_rack_control_changes_the_sound() {
+    fn every_reference2_rack_control_changes_the_sound() {
         let on_dist = |p: &mut FxParams| {
             p.dist_enabled = true;
             p.dist_mix = 1.0;

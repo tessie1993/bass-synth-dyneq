@@ -1,8 +1,8 @@
-// Filter type menu grouping (Serum 2 categories) and built-in filter setups.
-// Serum 2 has no filter-preset file type for the filter module (its "Filter Presets" menu belongs to the
-// Spectral oscillator's mask editor), so these setups are app data, not a Serum format.
+// Filter type menu grouping (the reference synth categories) and built-in filter setups.
+// the reference synth has no filter-preset file type for the filter module (its "Filter Presets" menu belongs to the
+// Spectral oscillator's mask editor), so these setups are app data, not a the reference synth format.
 
-// id = engine filter type index, name = Serum 2 menu name where the engine type corresponds to one,
+// id = engine filter type index, name = the reference synth menu name where the engine type corresponds to one,
 // v = label of the type-dependent VAR knob.
 export const FILTER_TYPE_GROUPS = Object.freeze([
   {

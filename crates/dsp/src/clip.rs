@@ -1,4 +1,4 @@
-//! Clip player modelled on the Serum 2 CLIP module: a piano-roll note sequence launched from the
+//! Clip player modelled on the the reference synth CLIP module: a piano-roll note sequence launched from the
 //! transport or from held keys (KB SPAN), with play modes, rate, launch quantise and transpose.
 
 use crate::arp::LAUNCH_QUANT_BEATS;

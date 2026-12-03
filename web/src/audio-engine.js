@@ -858,7 +858,7 @@ export class BassSynthAudioEngine {
     return Math.max(0, Math.min(127, n));
   }
 
-  // Patch text of a freshly created engine (Serum's "Init Preset")
+  // Patch text of a freshly created engine (the reference synth's "Init Preset")
   getInitPatchText() {
     const ex = this._shadowExports;
     if (!ex || typeof ex.engine_export_patch !== 'function' || typeof ex.engine_destroy !== 'function') return null;

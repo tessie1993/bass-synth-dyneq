@@ -1,4 +1,4 @@
-// Serum 2-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
+// the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with long-press mapping, reorderable FX Rack)
 
 import { mountTimeline } from './ui-timeline.js';
@@ -281,7 +281,7 @@ export function mountSynthUi(container, engine) {
     return el && el.closest ? el.closest('.knob-widget.is-mod-dest') : null;
   }
 
-  // Long-press arms the source; dragging it onto a knob assigns it (Serum-style drag and drop)
+  // Long-press arms the source; dragging it onto a knob assigns it (reference-style drag and drop)
   function bindLongPress(el, src) {
     let timer = null;
     let fired = false;
@@ -686,7 +686,7 @@ export function mountSynthUi(container, engine) {
   const subTabBar = document.createElement('div');
   subTabBar.className = 'synth-subtabs';
   subTabBar.setAttribute('role', 'tablist');
-  // Serum 2's five page tabs first, then the pages Serum keeps on screen below them (or does not have)
+  // the reference synth's five page tabs first, then the pages the reference synth keeps on screen below them (or does not have)
   const subTabs = [
     { id: 'osc', label: 'OSC' },
     { id: 'mix', label: 'MIX' },
@@ -2073,7 +2073,7 @@ export function mountSynthUi(container, engine) {
   });
   pageRow.appendChild(recCard);
 
-  // --- GLOBAL (Serum-style panes) ---
+  // --- GLOBAL (reference-style panes) ---
   const globalCard = document.createElement('section');
   globalCard.className = 's2-panel s2-global-panel';
   globalCard.dataset.section = 'global';
@@ -2429,7 +2429,7 @@ export function mountSynthUi(container, engine) {
   const mixPage = buildMixPage(pageCtx);
   pageRow.appendChild(mixPage.el);
 
-  // --- ARP + CLIP (Serum 2 modules) ---
+  // --- ARP + CLIP (the reference synth modules) ---
   const seqUi = mountSeqUi(pageRow, engine, { mountParamKnob });
 
   // ==========================================================

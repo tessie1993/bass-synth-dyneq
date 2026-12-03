@@ -1,4 +1,4 @@
-// Serum 2 style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
+// reference-style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
 // widget helpers in `ctx` so every control shares the same undo / mod-ring / sync plumbing.
 
 import {
@@ -84,7 +84,7 @@ function pgSetFilterSplit(engine, c, f1, f2) {
     pgSetRouteEnum(engine, c, PG_ROUTE_MAIN);
   }
 }
-// The balance knob is the Serum "1 / 2" knob: its ends are the plain Filter 1 / Filter 2 routes.
+// The balance knob is the the reference synth "1 / 2" knob: its ends are the plain Filter 1 / Filter 2 routes.
 function pgApplyBalance(engine, c) {
   const e = pgRouteEnum(engine, c);
   if (e > PG_ROUTE_BOTH) return;
@@ -239,7 +239,7 @@ function pgDrawFilter(canvas, engine, base, opts) {
   }
 }
 
-// Drag in a filter display = cutoff (x) and resonance (y), as in Serum
+// Drag in a filter display = cutoff (x) and resonance (y), as in the reference synth
 function pgBindFilterDrag(canvas, engine, getBase) {
   let drag = false;
   const apply = (e) => {
@@ -443,7 +443,7 @@ function pgGainText(g) {
 }
 
 // Vertical fader on a dB-like law. Linear-gain params (osc levels) and dB params share one scale:
-// position t = (gain / top gain) ^ (1/3), so 0 / -6 / -12 / -24 / -48 dB are spread like Serum's meter ticks.
+// position t = (gain / top gain) ^ (1/3), so 0 / -6 / -12 / -24 / -48 dB are spread like the reference synth's meter ticks.
 function pgMountVFader(ctx, parent, id, opts) {
   const { engine, registerSync } = ctx;
   const meta = PARAM_META[id];
@@ -783,7 +783,7 @@ export function buildMixPage(ctx) {
     pgMountVFader(ctx, bottom, MIX_PARAM.DIRECT_LEVEL, { ticks: OUT_TICKS, color: '#ff6b8b' });
   }
 
-  // A filter nothing is routed to stays dimmed, as in Serum
+  // A filter nothing is routed to stays dimmed, as in the reference synth
   const drawFilters = () => {
     filterCanvases.forEach(({ cv, base, strip, f }) => {
       let fed = false;

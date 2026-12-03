@@ -1,4 +1,4 @@
-//! Serum 2-inspired Modulation System:
+//! Modulation System:
 //! - 3 AHDSR Envelopes (ENV 1 Amp w/ quadratic sustain, ENV 2, ENV 3)
 //! - 4 LFOs with Normal (8 bass shapes), Chaos Lorenz, Chaos Rössler, S&H, and Path modes
 //! - 4 Performance Macros
@@ -334,7 +334,7 @@ impl Default for LfoParams {
     }
 }
 
-/// Serum-style LFO graph: points sorted by x with a curve tension on the segment that follows each point.
+/// reference-style LFO graph: points sorted by x with a curve tension on the segment that follows each point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LfoGraph {
     pub n: u8,
@@ -796,7 +796,7 @@ impl LfoState {
                 self.sh_val
             }
             LfoMode::Path => {
-                // Serum 2 Path LFO: expressive 2D Lissajous curve
+                // the reference synth Path LFO: expressive 2D Lissajous curve
                 self.phase = (self.phase + rate * dt).fract();
                 let a = TAU * self.phase;
                 let px = 0.5 + 0.45 * a.sin();
@@ -859,7 +859,7 @@ pub fn skew_phase(phase: f32, skew: f32) -> f32 {
 pub fn eval_lfo_shape(shape: u8, phase: f32) -> f32 {
     let p = phase.clamp(0.0, 1.0);
     match shape {
-        0 => 1.0 - (2.0 * p - 1.0).abs(),                                  // Triangle (Serum default)
+        0 => 1.0 - (2.0 * p - 1.0).abs(),                                  // Triangle (the reference synth default)
         1 => 0.5 - 0.5 * (TAU * p).cos(),                                  // Sine Wobble
         2 => (1.0 - p).powf(2.2),                                          // Pluck / Bass Stab Decay
         3 => p.powf(1.8),                                                  // Swell / Rise

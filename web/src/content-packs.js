@@ -480,7 +480,7 @@ export function createContentLibrary(engine, baseHref) {
   return lib;
 }
 
-// Serum-style browser: pack -> category -> item, search, tap to load and audition
+// reference-style browser: pack -> category -> item, search, tap to load and audition
 export function openContentBrowser(lib, engine, o, onClose) {
   const kind = lib.kindOf(o);
   const overlay = document.createElement('div');

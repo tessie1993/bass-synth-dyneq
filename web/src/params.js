@@ -696,7 +696,7 @@ export const FX_EXT_DEFS = Object.freeze([
 ]);
 export const DEFAULT_FX_ORDER = Object.freeze([9, 8, 0, 4, 5, 6, 1, 2, 10, 3, 7, 11, 12]);
 
-// Serum 2 rack params from 2000 (mirrors FX2 in crates/dsp/src/fx.rs): [offset, name, min, max, default, unit, log, type]
+// the reference synth rack params from 2000 (mirrors FX2 in crates/dsp/src/fx.rs): [offset, name, min, max, default, unit, log, type]
 export const FX2_DEFS = Object.freeze((() => {
   const d = [];
   for (let m = 0; m < 13; m++) {
@@ -1324,7 +1324,7 @@ export function formatParamValue(id, val) {
   return v.toFixed(2);
 }
 
-// Shared Touch-First Rotary Knob Widget (Serum 2 & Melda compatible)
+// Shared Touch-First Rotary Knob Widget (the reference synth & Melda compatible)
 // Uses pointerdown + setPointerCapture, touch-action: none, double-tap reset, Shift fine-drag,
 // and glowing cyan (#2ba6e1) modulation ring!
 export function createKnob(container, opts) {

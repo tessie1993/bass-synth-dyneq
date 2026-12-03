@@ -1,4 +1,4 @@
-//! Serum 2 mixer: filter balance, bus sends, filter / bus / main / direct levels and output routing.
+//! the reference synth mixer: filter balance, bus sends, filter / bus / main / direct levels and output routing.
 
 use crate::math::db_to_lin;
 

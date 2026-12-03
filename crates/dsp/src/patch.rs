@@ -74,14 +74,14 @@ impl BassSynthEngine {
         }
         self.all_notes_off();
         if legacy {
-            self.reset_serum2_additions();
+            self.reset_reference2_additions();
         }
         self.reset_audit_additions();
         self.reset_mixer_additions();
         self.reset_lfo_graphs();
         self.fx_params.reset_x2();
         let mut legacy_sidechain = 0u32;
-        let mut serum_seq = false;
+        let mut reference_seq = false;
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
             if let Some(lfo) = k.trim().strip_prefix('L') {
@@ -99,10 +99,10 @@ impl BassSynthEngine {
             }
             if PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
-                serum_seq |= (1900..=1999).contains(&id);
+                reference_seq |= (1900..=1999).contains(&id);
             }
         }
-        if !serum_seq {
+        if !reference_seq {
             self.apply_legacy_seq();
         }
         // The external sidechain source is gone: those bands key from the EQ input instead.

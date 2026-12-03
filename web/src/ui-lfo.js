@@ -1,4 +1,4 @@
-// Serum 2-style LFO section: point/curve graph editor with grid and drawing tools, shape preset browser,
+// reference-style LFO section: point/curve graph editor with grid and drawing tools, shape preset browser,
 // TYPE / MODE / RATE controls for LFO 1-10.
 
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoSourceId } from './params.js';
@@ -1258,7 +1258,7 @@ export function mountLfoPanel(kit) {
     moreBtn.type = 'button';
     moreBtn.className = 's2-toggle lfo2-more';
     moreBtn.textContent = 'MORE';
-    moreBtn.title = 'Output extras that Serum does not have: depth, skew, steps, invert';
+    moreBtn.title = 'Output extras that the reference synth does not have: depth, skew, steps, invert';
     rateRow.appendChild(moreBtn);
     pane.appendChild(rateRow);
 

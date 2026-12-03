@@ -1,4 +1,4 @@
-//! Serum 2-inspired Oscillator Engine:
+//! Oscillator Engine:
 //! - 3 Main Oscillators (OSC A, OSC B, OSC C) each switchable between
 //!   Wavetable, Sample, Granular, and Spectral engines
 //! - Dual Simultaneous Warp Slots per oscillator (16 warp modes incl. True FM & PD)
@@ -67,7 +67,7 @@ impl OscMode {
     }
 }
 
-/// Sample playback region behaviour (Serum 2 sample loop menu). `Scan` is the original
+/// Sample playback region behaviour (the reference synth sample loop menu). `Scan` is the original
 /// behaviour where the POS knob sets the start offset and loop start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -1472,7 +1472,7 @@ pub struct SubState {
 
 impl SubState {
     pub fn note_on(&mut self) {
-        // Phase-locked at 0 on note-on just like Serum!
+        // Phase-locked at 0 on note-on just like the reference synth!
         self.phase = 0.0;
     }
 

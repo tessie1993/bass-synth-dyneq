@@ -73,7 +73,7 @@ fn probe() {
     println!("== MONO: second overlapping note, env retrigger? (ENV1 decay to 0)");
     { let mut e = init(); e.set_param(2, 1.0); e.set_param(203, 0.0); e.set_param(202, 100.0);
       e.note_on(45, 1.0); let (a, _) = render(&mut e, 0.6); e.note_on(52, 1.0); let (b, _) = render(&mut e, 0.1);
-      println!("before 2nd note rms {:.4}; after overlapping 2nd note rms {:.4} (Serum, LEGATO off: retriggers)", rms(&a[24000..]), rms(&b)); }
+      println!("before 2nd note rms {:.4}; after overlapping 2nd note rms {:.4} (the reference synth, LEGATO off: retriggers)", rms(&a[24000..]), rms(&b)); }
 
     println!("== GLIDE: poly, glide 200 ms, note 45 then 57");
     for mono in [0.0, 1.0] { let mut e = init(); e.set_param(2, mono); e.set_param(3, 200.0);

@@ -1,4 +1,4 @@
-// Serum-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
+// reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
 import { PARAM_ID, createKnob } from './params.js';
@@ -192,7 +192,7 @@ export function mountKeyboardBar(container, engine) {
   octGrp.appendChild(holdBtn);
   octGrp.appendChild(midiBadge);
 
-  // Serum keyboard settings: TRANSPOSE, KEY, SCALE
+  // the reference synth keyboard settings: TRANSPOSE, KEY, SCALE
   const tuneGrp = document.createElement('div');
   tuneGrp.className = 'kb-group kb-tune-grp';
   const tuneLbl = (text) => {

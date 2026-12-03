@@ -1,9 +1,9 @@
 /* Bass Synth + MAutoDynamicEq Theme & Responsive Layout CSS
- * Zero external URLs. Faithful Serum 2 + Melda MAutoDynamicEq palette.
+ * Zero external URLs. Melda MAutoDynamicEq palette.
  */
 
 :root {
-  /* Serum 2 Tokens */
+  /* the reference synth Tokens */
   --bg-deep: #1b2025;
   --bg-frame: #23282d;
   --bg-mod: #24292f;
@@ -328,7 +328,7 @@ input {
 }
 
 /* ==========================================================
- * SERUM 2 SYNTH RACK
+ * REFERENCE 2 SYNTH RACK
  * ========================================================== */
 .synth-rack {
   display: flex;
@@ -654,7 +654,7 @@ input {
   pointer-events: none;
 }
 
-/* Signature Brushed Metallic Serum 2 Lower Osc Chassis */
+/* Signature Brushed Metallic the reference synth Lower Osc Chassis */
 .s2-osc-chassis {
   background: linear-gradient(180deg, #5d6c78 0%, #48545f 100%);
   padding: 6px;
@@ -1413,7 +1413,7 @@ input {
   }
 }
 
-/* Serum-style pages: OSC | MIX | FX | MATRIX | ARP-CLIP with a persistent modulator strip */
+/* reference-style pages: OSC | MIX | FX | MATRIX | ARP-CLIP with a persistent modulator strip */
 .synth-rack[data-subtab="osc"] .s2-panel:not([data-section="osc"]):not([data-section="mod"]),
 .synth-rack[data-subtab="mix"] .s2-panel:not([data-section="mix"]):not([data-section="mod"]),
 .synth-rack[data-subtab="fx"] .s2-panel:not([data-section="fx"]):not([data-section="mod"]),
@@ -1769,7 +1769,7 @@ input {
 .tl-canvas { flex: 1 1 auto; min-width: 0; width: 100%; display: block; cursor: grab; }
 .s2-timeline-panel { grid-column: 1 / -1; }
 
-/* ===== Serum 2 layout: one header row with the tabs, modules side by side, mod row always visible ===== */
+/* ===== the reference synth layout: one header row with the tabs, modules side by side, mod row always visible ===== */
 .mode-tabs { display: none; }
 .brand-title { font-size: 13px; letter-spacing: 0.14em; color: #dfe7ee; }
 .hdr-menu { position: relative; }
@@ -1948,7 +1948,7 @@ input {
 }
 
 @media (min-width: 1100px) {
-  /* keyboard dock: bend left of the keys, key options right, like Serum */
+  /* keyboard dock: bend left of the keys, key options right, like the reference synth */
   .kb-dock { position: relative; }
   .kb-controls-strip { overflow: visible; flex-wrap: wrap; gap: 4px 6px; justify-content: space-between; }
   .kb-group { padding: 3px 7px; gap: 5px; }
@@ -2027,7 +2027,7 @@ input {
   .synth-mod-row { grid-template-columns: 190px minmax(0, 1fr) minmax(0, 1.7fr) 124px; }
 }
 
-/* ===== FX PAGE (Serum-style rack list + module rows) — begin ===== */
+/* ===== FX PAGE (reference-style rack list + module rows) — begin ===== */
 .s2-fx-panel { display: flex; flex-direction: column; min-height: 0; }
 .s2-fx-body { display: flex; align-items: stretch; gap: 4px; padding: 4px; min-height: 0; min-width: 0; }
 .s2-fx-side { flex: 0 0 176px; display: flex; flex-direction: column; gap: 4px; min-height: 0; min-width: 0; }
@@ -2207,7 +2207,7 @@ input {
   .s2-fx-panel .s2-fx-mod > .s2-knob-row .knob-widget { flex: 0 0 auto; min-width: 62px; }
 }
 /* ===== FX PAGE — end ===== */
-/* ===== BEGIN Serum-style MIX rows, GLOBAL panes, phone tab bar ===== */
+/* ===== BEGIN reference-style MIX rows, GLOBAL panes, phone tab bar ===== */
 .knob-widget.s2-hfader {
   display: flex;
   flex-direction: row;
@@ -2489,8 +2489,8 @@ input {
   .s2-gl-uni-row .s2-step-btn { min-width: 26px; }
   .s2-gl-uni-faders { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-/* ===== END Serum-style MIX rows, GLOBAL panes, phone tab bar ===== */
-/* Serum-function additions: unison stack, voicing extras, matrix aux invert / output */
+/* ===== END reference-style MIX rows, GLOBAL panes, phone tab bar ===== */
+/* Reference-function additions: unison stack, voicing extras, matrix aux invert / output */
 .s2-stack-sel { max-width: 92px; margin-left: 6px; }
 .s2-voicing-body { flex-wrap: wrap; }
 .s2-mtx-inv { min-height: 22px; padding: 2px 6px; font-size: 9px; }
@@ -2611,7 +2611,7 @@ input {
 }
 /* === end LFO graph editor === */
 
-/* ==== ARP / CLIP modules + Serum keyboard strip (begin) ==== */
+/* ==== ARP / CLIP modules + the reference synth keyboard strip (begin) ==== */
 .sq-root { --sq-clip: #3ecfa0; --sq-arp: var(--s2-purple); }
 .sq-head { gap: 8px; flex-wrap: nowrap; }
 .sq-tab { display: flex; align-items: center; gap: 6px; padding: 2px 12px 2px 7px; border: 1px solid var(--border-bevel); border-radius: 4px; background: #181d22; }
@@ -2759,7 +2759,7 @@ input {
   .sq-roll { height: clamp(210px, calc(100vh - 690px), 560px); }
   .synth-rack[data-subtab="seq"] .synth-lower-row { display: none; }
 }
-/* ==== ARP / CLIP modules + Serum keyboard strip (end) ==== */
+/* ==== ARP / CLIP modules + the reference synth keyboard strip (end) ==== */
 
 /* ===== Content packs: source button, sample playback bar, content browser ===== */
 .s2-bank-sel[hidden], .s2-smp-bar[hidden], .s2-smp-range[hidden], .s2-smp-cell[hidden] { display: none !important; }
@@ -3275,3 +3275,5 @@ button.pg-strip-head { cursor: pointer; }
   .s2-fxr-foot .s2-scope-canvas { flex: 1 1 100%; }
 }
 /* ===== FX RACK (ui-fx.js) — end ===== */
+
+.build-stamp { font-size: 9px; letter-spacing: 0.06em; color: #7d8794; white-space: nowrap; }

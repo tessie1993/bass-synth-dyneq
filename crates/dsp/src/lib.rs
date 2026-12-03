@@ -1,4 +1,4 @@
-//! Pure-Rust Serum 2-inspired Bass Synthesizer + MeldaProduction MAutoDynamicEq Clone.
+//! Pure-Rust Bass Synthesizer + MeldaProduction MAutoDynamicEq Clone.
 //! Zero unsafe code, zero heap allocations inside `process_block`.
 
 #![forbid(unsafe_code)]
@@ -442,7 +442,7 @@ impl BassSynthEngine {
     }
 
     /// Defaults for controls that presets and pre-BSP3 patches do not carry.
-    pub fn reset_serum2_additions(&mut self) {
+    pub fn reset_reference2_additions(&mut self) {
         self.porta_curve = 0.5;
         self.porta_scaled = false;
         self.note_follows_porta = false;
@@ -469,7 +469,7 @@ impl BassSynthEngine {
         }
     }
 
-    /// Serum's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
+    /// the reference synth's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
     pub fn init_patch(&mut self) {
         self.init_sound();
         self.clip_params = ClipParams { enabled: false, ..ClipParams::default() };
@@ -489,7 +489,7 @@ impl BassSynthEngine {
         self.porta_always = false;
         self.glide_ms = 0.0;
         self.pitch_bend_st = 0.0;
-        self.reset_serum2_additions();
+        self.reset_reference2_additions();
         self.reset_audit_additions();
         self.reset_mixer_additions();
         self.velo_amp = 0.0;
@@ -588,7 +588,7 @@ impl BassSynthEngine {
         }
     }
 
-    /// Rebuild the Serum-style arp and clip state from the pre-1900 parameters of an old patch.
+    /// Rebuild the reference-style arp and clip state from the pre-1900 parameters of an old patch.
     pub fn apply_legacy_seq(&mut self) {
         let old = self.arp_params;
         self.arp_params = ArpParams {
@@ -1146,7 +1146,7 @@ impl BassSynthEngine {
                 let (sub_l, sub_r) = v.sub.process_sample(&sub_p, base_freq, 0.0, sr);
                 let (noi_l, noi_r) = v.noise.process_sample(&noise_p, sr, &mut self.rng);
 
-                // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (Serum 2 routing!)
+                // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (the reference synth routing!)
                 let mut f1_l = 0.0_f32;
                 let mut f1_r = 0.0_f32;
                 let mut f2_l = 0.0_f32;
@@ -1271,7 +1271,7 @@ impl BassSynthEngine {
                 }
             }
 
-            // Serum 2 Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
+            // the reference synth Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
             let mut fx_p = self.fx_params;
             fx_p.bpm = self.bpm;
             fx_p.dist_mix = (fx_p.dist_mix + fx_mod[3]).clamp(0.0, 1.0);
@@ -1335,7 +1335,7 @@ impl BassSynthEngine {
         self.wt_lib.set_user_slot(slot, data);
     }
 
-    /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D Serum 2 canvas!).
+    /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
         self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
     }
@@ -3065,7 +3065,7 @@ mod tests {
         }
     }
 
-    fn serum_init() -> BassSynthEngine {
+    fn reference_init() -> BassSynthEngine {
         let mut e = BassSynthEngine::new(48_000.0);
         for (id, v) in [(120, 0.0), (140, 0.0), (160, 0.0), (170, 0.0), (107, 1.0), (112, 0.0), (180, 0.0), (270, 0.0), (274, 0.0), (280, 0.0), (283, 0.0), (400, 0.0)] {
             e.set_param(id, v);
@@ -3090,7 +3090,7 @@ mod tests {
 
     #[test]
     fn free_lfo_keeps_running_between_notes() {
-        let mut e = serum_init();
+        let mut e = reference_init();
         e.set_param(2, 1.0);
         for (id, v) in [(231, 9.0), (232, 0.0), (234, 0.0), (233, 1.0), (236, 0.0), (204, 5.0), (118, 0.0)] {
             e.set_param(id, v);
@@ -3111,7 +3111,7 @@ mod tests {
     #[test]
     fn mono_retriggers_unless_legato_and_poly_glides() {
         let pluck = |legato: f32| {
-            let mut e = serum_init();
+            let mut e = reference_init();
             e.set_param(2, 1.0);
             e.set_param(18, legato);
             e.set_param(203, 0.0);
@@ -3121,12 +3121,12 @@ mod tests {
             e.note_on(52, 1.0);
             run_rms(&mut e, 0.05)
         };
-        assert!(pluck(0.0) > 0.01, "Serum default: an overlapping mono note retriggers the envelopes");
+        assert!(pluck(0.0) > 0.01, "the reference synth default: an overlapping mono note retriggers the envelopes");
         assert!(pluck(1.0) < 1e-3, "LEGATO on: overlapping notes do not retrigger");
         assert_eq!(BassSynthEngine::new(48_000.0).get_param(19), 1.0, "PORTA ALWAYS defaults on");
 
         let zero_crossings = |always: f32| {
-            let mut e = serum_init();
+            let mut e = reference_init();
             e.set_param(2, 0.0);
             e.set_param(3, 300.0);
             e.set_param(19, always);
@@ -3147,7 +3147,7 @@ mod tests {
 
     #[test]
     fn full_amount_modulates_the_whole_knob_range() {
-        let mut e = serum_init();
+        let mut e = reference_init();
         e.set_param(106, 0.5);
         for (id, v) in [(180, 1.0), (181, 3.0), (182, 20.0), (183, 0.0), (187, 0.0), (10, 1.0)] {
             e.set_param(id, v);
@@ -3158,7 +3158,7 @@ mod tests {
         e.set_param(803, 0.0);
         e.note_on(93, 1.0);
         let modded = run_rms(&mut e, 0.4);
-        let mut open = serum_init();
+        let mut open = reference_init();
         open.set_param(106, 0.5);
         for (id, v) in [(180, 1.0), (181, 3.0), (182, 20000.0), (183, 0.0), (187, 0.0)] {
             open.set_param(id, v);
@@ -3170,7 +3170,7 @@ mod tests {
 
     #[test]
     fn version_1_patches_keep_their_mod_depth() {
-        let mut e = serum_init();
+        let mut e = reference_init();
         assert!(e.export_patch().starts_with("BSP3"));
         assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
         assert!((e.get_param(802) - 0.4).abs() < 0.01, "5-octave scale converts to full range: {}", e.get_param(802));
@@ -3180,7 +3180,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod serum_fn_tests {
+mod reference_fn_tests {
     use super::*;
 
     fn init() -> BassSynthEngine {
@@ -3254,7 +3254,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_unison_stacks_up_to_16_voices() {
+    fn reference_unison_stacks_up_to_16_voices() {
         let mut e = init();
         e.set_param(107, 16.0);
         assert_eq!(e.get_param(107), 16.0);
@@ -3266,7 +3266,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_blend_is_a_dry_wet_mix_that_is_even_at_75_percent() {
+    fn reference_blend_is_a_dry_wet_mix_that_is_even_at_75_percent() {
         let three = |blend: f32| osc_steady(3, 1.0, blend);
         let (lo, mid) = (st(220.0, -2.0), 220.0);
         let even = three(0.75);
@@ -3289,7 +3289,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_unison_stack_transposes_voices() {
+    fn reference_unison_stack_transposes_voices() {
         let base = [(107, 3.0), (108, 0.0), (109, 0.0)];
         let with = |stack: f32, blend: f32| {
             let mut s = base.to_vec();
@@ -3327,7 +3327,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_porta_is_a_timed_glide_with_curve_and_scaled() {
+    fn reference_porta_is_a_timed_glide_with_curve_and_scaled() {
         let half = glide_semitones(&[], 57, 100.0);
         assert!((half - 6.0).abs() < 0.3, "linear glide is halfway at half the PORTA time: {half}");
         let done = glide_semitones(&[], 57, 205.0);
@@ -3345,7 +3345,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_porta_without_always_needs_a_held_note_in_poly_too() {
+    fn reference_porta_without_always_needs_a_held_note_in_poly_too() {
         let second_voice_pitch = |release_first: bool| {
             let mut e = init();
             e.set_param(2, 0.0);
@@ -3379,7 +3379,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_mod_wheel_aftertouch_pitch_bend_and_fixed_are_sources() {
+    fn reference_mod_wheel_aftertouch_pitch_bend_and_fixed_are_sources() {
         assert!(level_from(25.0, &[(1800, 1.0)]) > 0.02, "mod wheel up");
         assert!(level_from(25.0, &[(1800, 0.0)]) < 1e-4, "mod wheel down");
         assert!(level_from(26.0, &[(1801, 1.0)]) > 0.02, "aftertouch pressed");
@@ -3413,7 +3413,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_note_on_alt_and_rand_sources_change_per_note() {
+    fn reference_note_on_alt_and_rand_sources_change_per_note() {
         let to_level = |src: f32| [(800, src), (801, 118.0), (802, 1.0)];
         let alt1 = per_note_levels(&to_level(31.0), 4);
         let alt2 = per_note_levels(&to_level(32.0), 4);
@@ -3438,14 +3438,14 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_active_voices_source_scales_with_polyphony() {
+    fn reference_active_voices_source_scales_with_polyphony() {
         let mono = level_from(35.0, &[]);
         let poly_one = level_from(35.0, &[(2, 0.0)]);
         assert!(mono > 0.02 && poly_one > 0.0 && mono > 3.0 * poly_one, "1 of 4 voices: {poly_one} vs mono {mono}");
     }
 
     #[test]
-    fn serum_aux_invert_and_slot_output_scale_the_modulation() {
+    fn reference_aux_invert_and_slot_output_scale_the_modulation() {
         let aux = |macro2: f32, inv: f32| level_from(8.0, &[(10, 1.0), (11, macro2), (805, 9.0), (807, inv)]);
         assert!(aux(1.0, 0.0) > 0.02 && aux(0.0, 0.0) < 1e-4, "aux multiplies");
         assert!(aux(1.0, 1.0) < 1e-4 && aux(0.0, 1.0) > 0.02, "INV flips the aux source");
@@ -3457,7 +3457,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_macro_can_be_a_destination() {
+    fn reference_macro_can_be_a_destination() {
         assert!(modulation::is_mod_dest(10) && modulation::is_mod_dest(17));
         let chained = |amount: f32| level_from(8.0, &[(10, 0.0), (808, 12.0), (809, 10.0), (810, amount)]);
         assert!(chained(0.0) < 1e-4, "macro 1 at zero");
@@ -3465,7 +3465,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_envelope_legato_inverted_flips_retrigger() {
+    fn reference_envelope_legato_inverted_flips_retrigger() {
         let second_note = |legato: f32, env1_inverted: f32| {
             let mut e = init();
             e.set_param(18, legato);
@@ -3484,7 +3484,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_stolen_voice_keeps_its_wavetable_phase() {
+    fn reference_stolen_voice_keeps_its_wavetable_phase() {
         let run = |retrigger: bool| {
             let mut e = init();
             e.set_param(3, 0.0);
@@ -3501,7 +3501,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_note_source_only_glides_when_asked() {
+    fn reference_note_source_only_glides_when_asked() {
         let jump_level = |follow: f32| {
             let mut e = init();
             e.set_param(18, 1.0);
@@ -3522,7 +3522,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_release_velocity_is_a_source() {
+    fn reference_release_velocity_is_a_source() {
         let tail = |rel_vel: f32| {
             let mut e = init();
             e.set_param(118, 0.0);
@@ -3541,7 +3541,7 @@ mod serum_fn_tests {
     }
 
     #[test]
-    fn serum_old_patches_and_presets_keep_their_glide_and_blend() {
+    fn reference_old_patches_and_presets_keep_their_glide_and_blend() {
         let mut e = init();
         assert!(e.export_patch().starts_with("BSP3"));
         e.set_param(1804, 1.0);

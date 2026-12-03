@@ -1,4 +1,4 @@
-// Application Bootstrap: Unites Serum 2 Bass Synth, Melda MAutoDynamicEq,
+// Application Bootstrap: Unites Bass Synth, Melda MAutoDynamicEq,
 // Multi-Touch Keyboard/Sequencer Dock, AudioContext Gesture Unlock & RAF Loop.
 
 import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES } from './params.js';
@@ -26,7 +26,7 @@ function bootstrapBassSynthApp() {
   const brandDot = document.createElement('span');
   brandDot.className = 'brand-dot';
   const brandTitle = document.createElement('span');
-  brandTitle.textContent = 'SERUM 2 BASS';
+  brandTitle.textContent = 'BASS SYNTH';
   brandTitle.className = 'brand-title';
   const statusPill = document.createElement('span');
   statusPill.className = 'kb-oct-badge';
@@ -34,6 +34,10 @@ function bootstrapBassSynthApp() {
   brandBadge.appendChild(brandDot);
   brandBadge.appendChild(brandTitle);
   brandBadge.appendChild(statusPill);
+  const buildStamp = document.createElement('span');
+  buildStamp.className = 'build-stamp';
+  buildStamp.textContent = `BUILD ${window.__BUILD_ID__ || 'DEV'}`;
+  brandBadge.appendChild(buildStamp);
   headerEl.appendChild(brandBadge);
 
   // View Mode Tabs (SPLIT / SYNTH / DYNAMIC EQ)

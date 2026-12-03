@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Self-contained single-file HTML bundler for Serum 2 Bass Synth + Melda MAutoDynamicEq.
+Self-contained single-file HTML bundler for Bass Synth + Melda MAutoDynamicEq.
 Reads compiled wasm32-unknown-unknown release binary, inlines CSS + base64 WASM +
 concatenated ES modules wrapped in an IIFE, and outputs dist/bass-synth.html + docs/index.html (GitHub Pages).
 """
 
 import argparse
 import base64
+import time
 import pathlib
 import re
 import shutil
@@ -104,7 +105,8 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
     inline_script = (
         "(() => {\n"
         "'use strict';\n"
-        f'window.__BASS_SYNTH_WASM_B64__ = "{wasm_b64}";\n\n'
+        f'window.__BASS_SYNTH_WASM_B64__ = "{wasm_b64}";\n'
+        f'window.__BUILD_ID__ = "{time.strftime("%m-%d %H:%M", time.gmtime())} UTC";\n\n'
         f"{iife_body}\n"
         "})();\n"
     )

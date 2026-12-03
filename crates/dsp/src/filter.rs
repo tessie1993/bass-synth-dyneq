@@ -1,4 +1,4 @@
-//! Serum 2-inspired Dual Filter Engine (Filter 1 & Filter 2):
+//! Dual Filter Engine (Filter 1 & Filter 2):
 //! MG Ladder 12/24 dB, Zero-Delay-Feedback SVF (LP/HP/BP/Notch/Peak),
 //! Comb +/-, Phaser 4-pole, and Vowel Formant filter with Drive, Fat, Mix & Keytrack.
 

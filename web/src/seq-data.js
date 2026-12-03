@@ -62,7 +62,7 @@ export const SEQ_CLIP_TIME_NAMES = Object.freeze(['1/16', '1/8', '1/4', '1/2', '
 export const SEQ_CLIP_RATE_NAMES = Object.freeze(['1/4x', '1/2x', '1x', '2x', '4x']);
 export const SEQ_KB_SPAN_NAMES = Object.freeze(['Off', 'Mono']);
 
-// Per-slot arp parameters and their init values (Serum "Init" arp: Up, 1/16, gate 100, chance 100).
+// Per-slot arp parameters and their init values (the reference synth "Init" arp: Up, 1/16, gate 100, chance 100).
 export const SEQ_ARP_SLOT_DEFAULTS = Object.freeze({
   1900: 0, 1901: 0, 1902: 4, 1903: 8, 1904: 0, 1905: 0, 1906: 0, 1907: 0, 1908: 0, 1909: 0, 1910: 0, 1911: 0,
   1912: 1, 1913: 0, 1914: 1, 1915: 0, 1916: 0, 1917: 0, 1918: 1, 1919: 0, 1920: 0, 1921: 0, 1922: 0.5, 1504: 1,
