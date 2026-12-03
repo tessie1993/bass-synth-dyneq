@@ -1142,6 +1142,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       dirty();
     } else if (k === 'rulerTap' || k === 'rulerScrub') rulerTap(p.x);
     else if (k === 'laneHead') nextLane();
+    else if (g.reg === 'corner' && !g.moved) boxBtn.click();
   }
 
   function addNoteAt(x, y) {
