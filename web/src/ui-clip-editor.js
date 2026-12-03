@@ -817,17 +817,27 @@ export function openClipEditor(ctx, id) {
     raf = requestAnimationFrame(tick);
   };
   window.addEventListener('arrange-history', onHist);
-  const sheet = openSheet({
-    title: 'AUDIO CLIP',
-    content: root,
-    onClose: () => {
-      closed = true;
-      cancelAnimationFrame(raf);
-      window.removeEventListener('arrange-history', onHist);
-      if (warpPanel && warpPanel.destroy) warpPanel.destroy();
-      ctx.draw();
-    },
-  });
+  const onEditorClose = () => {
+    closed = true;
+    cancelAnimationFrame(raf);
+    window.removeEventListener('arrange-history', onHist);
+    if (warpPanel && warpPanel.destroy) warpPanel.destroy();
+    ctx.draw();
+  };
+  // With ctx.host the editor lives inside that element (the CLIP tab) instead of a sheet.
+  const sheet = ctx.host
+    ? (() => {
+        ctx.host.appendChild(root);
+        return {
+          close: () => {
+            if (closed) return;
+            root.remove();
+            onEditorClose();
+            if (ctx.onHostClose) ctx.onHostClose();
+          },
+        };
+      })()
+    : openSheet({ title: 'AUDIO CLIP', content: root, onClose: onEditorClose });
   ctx.lib
     .loadSample(I().clip.ref)
     .then((s) => {
