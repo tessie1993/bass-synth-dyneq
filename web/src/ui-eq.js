@@ -17,6 +17,7 @@ import {
   freqToNoteName,
   createKnob,
 } from './params.js';
+import { makeCollapsible } from './ui-shell.js';
 
 export function mountDynamicEqUi(container, engine) {
   if (!container) {
@@ -1074,6 +1075,8 @@ export function mountDynamicEqUi(container, engine) {
   let selectedBand = 0;
   let selectedInspectorTab = 'Filter'; // 'Filter' | 'Dynamics' | 'Harmonics'
   let selectedModIdx = null; // 0..3 or null
+  let phoneMode = false;
+  let phoneSyncHook = null;
   let bandsCollapsed = false;
   let autoEqCollapsed = false;
   let analyzerOn = true;
@@ -2617,9 +2620,12 @@ export function mountDynamicEqUi(container, engine) {
 
   const getCanvasLocalPos = (e) => {
     const r = canvas.getBoundingClientRect();
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const sx = r.width > 0 ? (canvas.width / dpr) / r.width : 1;
+    const sy = r.height > 0 ? (canvas.height / dpr) / r.height : 1;
     return {
-      px: e.clientX - r.left,
-      py: e.clientY - r.top,
+      px: (e.clientX - r.left) * sx,
+      py: (e.clientY - r.top) * sy,
       isCoarse: e.pointerType === 'touch',
     };
   };
@@ -3460,6 +3466,7 @@ export function mountDynamicEqUi(container, engine) {
       inspBandBtns[b].style.color = b === selectedBand ? '#ffffff' : '';
       inspBandBtns[b].classList.toggle('dimmed', !en && b !== selectedBand);
     }
+    if (phoneSyncHook) phoneSyncHook();
   };
 
   const syncBandsMatrix = () => {
@@ -3478,9 +3485,9 @@ export function mountDynamicEqUi(container, engine) {
     Object.entries(inspTabBtns).forEach(([name, btn]) => {
       btn.classList.toggle('active-sky', name === selectedInspectorTab);
     });
-    paneFilter.style.display = selectedInspectorTab === 'Filter' ? 'grid' : 'none';
-    paneDyn.style.display = selectedInspectorTab === 'Dynamics' ? 'grid' : 'none';
-    paneHarm.style.display = selectedInspectorTab === 'Harmonics' ? 'grid' : 'none';
+    paneFilter.style.display = phoneMode || selectedInspectorTab === 'Filter' ? 'grid' : 'none';
+    paneDyn.style.display = phoneMode || selectedInspectorTab === 'Dynamics' ? 'grid' : 'none';
+    paneHarm.style.display = phoneMode || selectedInspectorTab === 'Harmonics' ? 'grid' : 'none';
 
     // Filter pane
     selInspFilterType.value = String(Math.round(engine.getParam(bPid(selectedBand, 1))));
@@ -3629,6 +3636,7 @@ export function mountDynamicEqUi(container, engine) {
     syncAutoEqUi();
     updateHud();
     drawCanvas();
+    if (phoneSyncHook) phoneSyncHook(true);
   };
 
   // ---------------------------------------------------------------------------
@@ -3689,7 +3697,7 @@ export function mountDynamicEqUi(container, engine) {
     }
 
     // Selected band Detector Level meter
-    if (selectedInspectorTab === 'Dynamics') {
+    if (phoneMode || selectedInspectorTab === 'Dynamics') {
       const detDb = tel[782 + selectedBand];
       detMeterFill.style.width = `${dbToPct(detDb)}%`;
       detMeterBox.valEl.textContent = detDb <= -80 ? '-inf' : `${detDb.toFixed(1)} dB`;
@@ -3709,9 +3717,227 @@ export function mountDynamicEqUi(container, engine) {
   });
   engine.on?.('param', (id) => {
     if (id >= 400) {
+      if (phoneSyncHook) phoneSyncHook(true);
       drawCanvas();
     }
   });
+
+
+  // ---------------------------------------------------------------------------
+  // 9b. Phone layout: sticky graph, band chips, collapsible control cards
+  // ---------------------------------------------------------------------------
+  const phoneMql = typeof window !== 'undefined' && window.matchMedia
+    ? window.matchMedia('(max-width: 599.98px), (max-height: 520px) and (orientation: landscape)')
+    : null;
+  let phoneUi = null;
+  const phoneMoves = [];
+
+  const phoneMove = (node, dest) => {
+    const ph = document.createComment('');
+    node.parentNode.insertBefore(ph, node);
+    phoneMoves.push({ node, ph });
+    dest.appendChild(node);
+  };
+
+  const buildPhoneUi = () => {
+    const mob = document.createElement('div');
+    mob.className = 'meq-mob';
+    const cards = [];
+    const mkCard = (id, title, defaultOpen, summary) => {
+      const card = document.createElement('section');
+      card.className = 'meq-mcard';
+      const head = document.createElement('div');
+      head.className = 'meq-mcard-head';
+      const t = document.createElement('span');
+      t.className = 'meq-mcard-title';
+      t.textContent = title;
+      head.appendChild(t);
+      const body = document.createElement('div');
+      body.className = 'meq-mcard-body';
+      card.append(head, body);
+      const api = makeCollapsible(card, head, body, { id, group: 'eq', defaultOpen, summary });
+      mob.appendChild(card);
+      cards.push(api);
+      return { card, body, api };
+    };
+    const bandName = () => `Band ${selectedBand + 1}`;
+    const pv = (k) => engine.getParam(bPid(selectedBand, k));
+
+    const cBand = mkCard('eq-band', 'Band', true, () => {
+      const type = FILTER_NAMES[Math.round(pv(1))] || '';
+      return `${bandName()} · ${type} · ${fmtFreq(pv(2))} · ${fmtDb(pv(3))} · Q ${pv(4).toFixed(2)}`;
+    });
+    const cDyn = mkCard('eq-dynamics', 'Dynamics', false, () => (
+      `${bandName()} · ${pv(7) >= 0.5 ? 'On' : 'Off'} · ${fmtDb(pv(8))} · thr ${fmtThresh(pv(9))} · atk ${fmtMs(pv(11))} · rel ${fmtMs(pv(12))}`
+    ));
+    const cHarm = mkCard('eq-harmonics', 'Harmonics', false, () => (
+      `${bandName()} · depth ${(pv(25) * 100).toFixed(0)}% · ${Math.round(pv(28))} harm`
+    ));
+    const cGlobal = mkCard('eq-global', 'Global / Output', false, () => (
+      `${engine.getParam(PID.enabled) >= 0.5 ? 'Active' : 'Bypassed'} · mix ${(engine.getParam(PID.dryWet) * 100).toFixed(0)}% · in ${fmtDb(engine.getParam(PID.inputGain))} · out ${fmtDb(engine.getParam(PID.outputGain))}`
+    ));
+    const cView = mkCard('eq-view', 'Graph & tools', false, () => (
+      `${analyzerOn ? 'Analyzer on' : 'Analyzer off'} · ${activeAreaPreset}`
+    ));
+    const cMods = mkCard('eq-mods', 'Meters & modulators', false, () => {
+      let n = 0;
+      for (let m = 0; m < 4; m++) if (engine.getParam(mPid(m, 0)) >= 0.5) n++;
+      return `${n} of 4 mods on`;
+    });
+    const cAuto = mkCard('eq-auto', 'Automatic EQ', false, () => (autoEqStatus.textContent || 'Idle'));
+    const cPre = mkCard('eq-presets', 'Slots & history', false, () => 'A–H · A/B · undo');
+
+    const mrow = document.createElement('div');
+    mrow.className = 'meq-mrow';
+
+    const graphHead = document.createElement('div');
+    graphHead.className = 'meq-graph-toggle';
+    graphHead.setAttribute('aria-label', 'Graph');
+    const stageApi = makeCollapsible(stage, graphHead, canvasWrap, { id: 'eq-graph', defaultOpen: true });
+    cards.push(stageApi);
+
+    const chips = document.createElement('div');
+    chips.className = 'meq-chips';
+    chips.setAttribute('role', 'group');
+    chips.setAttribute('aria-label', 'Bands');
+    const chipEls = [];
+    for (let b = 0; b < 7; b++) {
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 'meq-chip';
+      c.style.setProperty('--chip-c', BAND_COLORS[b]);
+      c.innerHTML = `<span class="meq-chip-n">${b + 1}</span><span class="meq-chip-s"></span>`;
+      c.addEventListener('click', () => {
+        selectedBand = b;
+        syncAll();
+      });
+      chips.appendChild(c);
+      chipEls.push(c);
+    }
+
+    const syncChips = () => {
+      for (let b = 0; b < 7; b++) {
+        const en = engine.getParam(bPid(b, 0)) >= 0.5;
+        const c = chipEls[b];
+        c.classList.toggle('is-selected', b === selectedBand);
+        c.classList.toggle('is-off', !en);
+        c.setAttribute('aria-pressed', b === selectedBand ? 'true' : 'false');
+        c.setAttribute('aria-label', `Band ${b + 1} ${en ? 'on' : 'off'}`);
+        c.lastChild.textContent = en ? 'ON' : 'OFF';
+      }
+      const sel = chipEls[selectedBand];
+      if (sel && chips.clientWidth) {
+        const want = sel.offsetLeft - (chips.clientWidth - sel.offsetWidth) / 2;
+        if (Math.abs(chips.scrollLeft - want) > 1) chips.scrollLeft = Math.max(0, want);
+      }
+    };
+
+    const enter = () => {
+      root.classList.add('meq-phone');
+      stage.append(chips, graphHead);
+      stage.classList.add('is-collapsible');
+      stage.classList.toggle('is-collapsed', !stageApi.isOpen());
+      canvasWrap.hidden = !stageApi.isOpen();
+      phoneMove(paneFilter, cBand.body);
+      phoneMove(btnInspBandEnable, paneFilter);
+      phoneMove(paneDyn, cDyn.body);
+      phoneMove(paneHarm, cHarm.body);
+      cGlobal.body.appendChild(mrow);
+      [btnBypass, btnAgc, btnLimiter, btnMs].forEach((n) => phoneMove(n, mrow));
+      [knobStrip, barStrip, hpGrp, lpGrp].forEach((n) => phoneMove(n, cGlobal.body));
+      phoneMove(graphCtrls, cView.body);
+      phoneMove(bandsHdrActions, cView.body);
+      phoneMove(sidePanel, cMods.body);
+      phoneMove(modInspector, cMods.body);
+      phoneMove(autoEqStatus, cAuto.body);
+      phoneMove(autoEqBody, cAuto.body);
+      phoneMove(utilsGroup, cPre.body);
+      root.appendChild(mob);
+    };
+    const leave = () => {
+      root.classList.remove('meq-phone');
+      for (let i = phoneMoves.length - 1; i >= 0; i--) {
+        const { node, ph } = phoneMoves[i];
+        if (ph.parentNode) ph.parentNode.insertBefore(node, ph);
+        ph.remove();
+      }
+      phoneMoves.length = 0;
+      chips.remove();
+      graphHead.remove();
+      stage.classList.remove('is-collapsed', 'is-collapsible');
+      canvasWrap.hidden = false;
+      mob.remove();
+    };
+    const refresh = (full) => {
+      syncChips();
+      if (full) cards.forEach((c) => c.refreshSummary());
+    };
+    return { enter, leave, refresh, cards };
+  };
+
+  const measureChrome = () => {
+    if (!phoneMode) return;
+    let top = 0;
+    let bottom = 0;
+    const vh = window.innerHeight;
+    ['.app-header', '.app-nav'].forEach((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'contents' || (cs.position !== 'sticky' && cs.position !== 'fixed')) return;
+      const r = el.getBoundingClientRect();
+      if (r.height <= 0) return;
+      top = Math.max(top, (parseFloat(cs.top) || 0) + r.height);
+    });
+    const kb = document.querySelector('.kb-play-area') || document.querySelector('.keyboard-dock');
+    if (kb) {
+      const cs = getComputedStyle(kb);
+      if (cs.display !== 'contents' && (cs.position === 'sticky' || cs.position === 'fixed')) {
+        const r = kb.getBoundingClientRect();
+        if (r.height > 0) bottom = Math.max(0, (parseFloat(cs.bottom) || 0)) + r.height;
+      }
+    }
+    const h = Math.max(200, vh - top - bottom);
+    root.style.setProperty('--meq-top', `${Math.round(top)}px`);
+    root.style.setProperty('--meq-pane-h', `${Math.round(h)}px`);
+  };
+
+  const applyPhoneMode = () => {
+    const want = !!(phoneMql && phoneMql.matches);
+    if (want === phoneMode) {
+      measureChrome();
+      return;
+    }
+    phoneMode = want;
+    if (want) {
+      if (!phoneUi) phoneUi = buildPhoneUi();
+      phoneUi.enter();
+      phoneSyncHook = phoneUi.refresh;
+    } else {
+      phoneSyncHook = null;
+      if (phoneUi) phoneUi.leave();
+      root.style.removeProperty('--meq-top');
+      root.style.removeProperty('--meq-pane-h');
+    }
+    measureChrome();
+    syncAll();
+    resize();
+  };
+
+  if (phoneMql) {
+    if (phoneMql.addEventListener) phoneMql.addEventListener('change', applyPhoneMode);
+    window.addEventListener('resize', measureChrome);
+    window.addEventListener('orientationchange', measureChrome);
+    container.addEventListener('card-toggle', () => {
+      measureChrome();
+      resize();
+    });
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => measureChrome()).observe(container);
+    }
+    applyPhoneMode();
+    setTimeout(measureChrome, 400);
+  }
 
   // Initial sync & layout
   syncAll();
