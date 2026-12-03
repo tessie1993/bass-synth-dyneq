@@ -255,7 +255,11 @@ function bootstrapBassSynthApp() {
     const wasRunning = engine.getStatus().running;
     try {
       await engine.ensureRunning();
-    } catch (_) {
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      statusPill.textContent = `AUDIO ERROR: ${msg.slice(0, 64)}`;
+      statusPill.title = msg;
+      console.error('[BassSynth Start Audio]', err);
       return;
     }
     if (!wasRunning) {
@@ -311,29 +315,24 @@ function bootstrapBassSynthApp() {
   });
 
   // Transparent first-gesture AudioContext unlock
-  let unlocking = false;
+  // Only events that grant user activation can resume an AudioContext (not pointerdown/touchstart on touch).
+  const unlockEvents = ['pointerup', 'touchend', 'click', 'keydown'];
   function handleGestureUnlock() {
     const st = engine.getStatus();
-    if (!st.ready || st.running || unlocking) return;
-    unlocking = true;
+    if (!st.ready || st.running) return;
     engine
       .ensureRunning()
       .then(() => {
         syncHeaderStatus();
         if (engine.getStatus().running) {
-          document.removeEventListener('pointerdown', handleGestureUnlock, true);
-          document.removeEventListener('touchstart', handleGestureUnlock, true);
-          document.removeEventListener('keydown', handleGestureUnlock, true);
+          unlockEvents.forEach((ev) => document.removeEventListener(ev, handleGestureUnlock, true));
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        unlocking = false;
+      .catch((err) => {
+        console.warn('[BassSynth gesture unlock]', err);
       });
   }
-  document.addEventListener('pointerdown', handleGestureUnlock, true);
-  document.addEventListener('touchstart', handleGestureUnlock, true);
-  document.addEventListener('keydown', handleGestureUnlock, true);
+  unlockEvents.forEach((ev) => document.addEventListener(ev, handleGestureUnlock, true));
 
   // Initialize WASM & mount all UIs
   const wasmSource =

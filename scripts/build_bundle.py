@@ -2,7 +2,7 @@
 """
 Self-contained single-file HTML bundler for Serum 2 Bass Synth + Melda MAutoDynamicEq.
 Reads compiled wasm32-unknown-unknown release binary, inlines CSS + base64 WASM +
-concatenated ES modules wrapped in an IIFE, and outputs dist/bass-synth.html + artifact mirror.
+concatenated ES modules wrapped in an IIFE, and outputs dist/bass-synth.html + docs/index.html (GitHub Pages).
 """
 
 import argparse
@@ -19,10 +19,7 @@ WEB_DIR = ROOT_DIR / "web"
 INDEX_HTML_PATH = WEB_DIR / "index.html"
 CSS_PATH = WEB_DIR / "styles" / "app.css"
 DIST_HTML_PATH = ROOT_DIR / "dist" / "bass-synth.html"
-ARTIFACT_MIRROR_PATH = pathlib.Path(
-    "/home/antigravity/.gemini/jetski/brain/v1/default/jetski_remote_agents_3p_devbox/"
-    "a9c2d351-e141-4816-bf3c-d4393177cb55/bass-synth.html"
-)
+PAGES_HTML_PATH = ROOT_DIR / "docs" / "index.html"
 
 import os
 
@@ -133,14 +130,14 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
     DIST_HTML_PATH.parent.mkdir(parents=True, exist_ok=True)
     DIST_HTML_PATH.write_text(bundled_html, encoding="utf-8")
 
-    ARTIFACT_MIRROR_PATH.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(DIST_HTML_PATH, ARTIFACT_MIRROR_PATH)
+    PAGES_HTML_PATH.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(DIST_HTML_PATH, PAGES_HTML_PATH)
 
     dist_size = DIST_HTML_PATH.stat().st_size
-    mirror_size = ARTIFACT_MIRROR_PATH.stat().st_size
+    mirror_size = PAGES_HTML_PATH.stat().st_size
     print(f"WASM bytes: {len(wasm_bytes)} (base64 chars: {len(wasm_b64)})")
     print(f"Bundled HTML: {DIST_HTML_PATH} ({dist_size} bytes)")
-    print(f"Artifact mirror: {ARTIFACT_MIRROR_PATH} ({mirror_size} bytes)")
+    print(f"GitHub Pages copy: {PAGES_HTML_PATH} ({mirror_size} bytes)")
     return DIST_HTML_PATH
 
 

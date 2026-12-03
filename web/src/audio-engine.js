@@ -250,45 +250,42 @@ export class BassSynthAudioEngine {
     if (this._running && this._ctx && this._ctx.state === 'running') {
       return this.getStatus();
     }
-    if (this._startPromise) {
-      return this._startPromise;
+
+    const AudioCtx =
+      (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)) ||
+      (typeof globalThis !== 'undefined' && (globalThis.AudioContext || globalThis.webkitAudioContext));
+    if (!AudioCtx) {
+      throw new Error('Web Audio AudioContext is not available');
     }
+    if (!this._ctx) {
+      this._ctx = new AudioCtx({ latencyHint: 'interactive' });
+      this._ctx.addEventListener('statechange', () => this._emit('status', this.getStatus()));
+    }
+    // resume() must run synchronously inside every caller's gesture: a call made without
+    // user activation stays pending, so it is never shared with later callers.
+    if (this._ctx.state !== 'running') {
+      await this._ctx.resume();
+    }
+    this._sampleRate = this._ctx.sampleRate || 44100;
 
-    this._startPromise = (async () => {
-      try {
-        const AudioCtx =
-          (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)) ||
-          (typeof globalThis !== 'undefined' && (globalThis.AudioContext || globalThis.webkitAudioContext));
-        if (!AudioCtx) {
-          throw new Error('Web Audio AudioContext is not available');
-        }
-        if (!this._ctx) {
-          this._ctx = new AudioCtx({ latencyHint: 'interactive' });
-        }
-        if (this._ctx.state === 'suspended') {
-          await this._ctx.resume();
-        }
-        this._sampleRate = this._ctx.sampleRate || 44100;
-
-        if (this._workletNode || this._scriptNode) {
-          this._running = this._ctx.state === 'running';
-          this._emit('status', this.getStatus());
-          return this.getStatus();
-        }
-
-        const workletStarted = await this._tryStartWorklet();
-        if (!workletStarted) {
-          await this._startScriptProcessorFallback();
-        }
-        this._running = true;
-        this._emit('status', this.getStatus());
-        return this.getStatus();
-      } finally {
+    if (!this._startPromise) {
+      this._startPromise = this._buildGraph().catch((err) => {
         this._startPromise = null;
-      }
-    })();
+        throw err;
+      });
+    }
+    await this._startPromise;
 
-    return this._startPromise;
+    this._running = true;
+    this._emit('status', this.getStatus());
+    return this.getStatus();
+  }
+
+  async _buildGraph() {
+    const workletStarted = await this._tryStartWorklet();
+    if (!workletStarted) {
+      await this._startScriptProcessorFallback();
+    }
   }
 
   async _tryStartWorklet() {
@@ -317,9 +314,10 @@ export class BassSynthAudioEngine {
         const timer = setTimeout(() => {
           if (!settled) {
             settled = true;
-            resolve(true); // Worklet node created; ready message may follow asynchronously
+            console.warn('[BassSynth] AudioWorklet never reported ready, using ScriptProcessor fallback');
+            resolve(false);
           }
-        }, 350);
+        }, 3000);
 
         node.port.onmessage = (ev) => {
           const msg = ev.data;
@@ -334,6 +332,7 @@ export class BassSynthAudioEngine {
             if (!settled) {
               settled = true;
               clearTimeout(timer);
+              console.warn('[BassSynth] AudioWorklet init failed, using ScriptProcessor fallback:', msg.message);
               resolve(false);
             }
           } else if (msg.type === 'telemetry') {
@@ -373,7 +372,8 @@ export class BassSynthAudioEngine {
       // Ensure snapshot is pushed cleanly once connected
       node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
       return true;
-    } catch (_) {
+    } catch (err) {
+      console.warn('[BassSynth] AudioWorklet unavailable, using ScriptProcessor fallback:', err);
       return false;
     }
   }
