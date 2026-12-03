@@ -1,7 +1,7 @@
 // reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
-import { PARAM_ID, createKnob } from './params.js';
+import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
@@ -608,8 +608,8 @@ export function mountKeyboardBar(container, engine) {
     return { el: w, show, busy: () => active !== null };
   };
   const wheelRouted = () => {
-    for (let sl = 0; sl < 32; sl++) {
-      if (engine.getParam(800 + sl * 8) === 25 || engine.getParam(805 + sl * 8) === 25) return true;
+    for (let sl = 0; sl < MOD_SLOT_COUNT; sl++) {
+      if (engine.getParam(matrixParam(sl, 0)) === 25 || engine.getParam(matrixParam(sl, 5)) === 25) return true;
     }
     return false;
   };
@@ -931,8 +931,8 @@ export function mountKeyboardBar(container, engine) {
                 if (d1 === 1) engine.setParam(PARAM_ID.MOD_WHEEL, d2 / 127, false);
                 // With no Mod Wheel routing in the matrix the wheel keeps driving Macro 1
                 let wheelRouted = false;
-                for (let s = 0; s < 32 && !wheelRouted; s++) {
-                  wheelRouted = engine.getParam(800 + s * 8) === 25 || engine.getParam(805 + s * 8) === 25;
+                for (let s = 0; s < MOD_SLOT_COUNT && !wheelRouted; s++) {
+                  wheelRouted = engine.getParam(matrixParam(s, 0)) === 25 || engine.getParam(matrixParam(s, 5)) === 25;
                 }
                 if (!used && d1 === 1 && !wheelRouted) engine.setParam(PARAM_ID.MACRO_1, d2 / 127, false);
                 else if (!used && d1 === 64 && engine.getParam(1500) >= 0.5) engine.setParam(1506, d2 >= 64 ? 1 : 0, false);
