@@ -5,7 +5,7 @@ use super::*;
 const SR: f32 = 48_000.0;
 
 fn n(start: f64, len: f64, pitch: u8, sel: bool) -> SelNote {
-    SelNote { note: Note { start, len, pitch, vel: 0.5, mute: false, chance: 1.0, rel: 0.5, id: 0 }, sel }
+    SelNote { note: Note { start, len, pitch, vel: 0.5, mute: false, chance: 1.0, rel: 0.5, id: 0, dev: 0.0 }, sel }
 }
 
 fn dc(s: &mut Session, v: f32, frames: usize) -> i32 {

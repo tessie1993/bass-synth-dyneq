@@ -494,6 +494,28 @@ export function devApi(ctx) {
   }
   const synthTarget = () => (store.target == null ? 0 : store.target);
 
+  // Synth page edits go through engine_set_param, which the automation cannot see: every parameter move of the
+  // bound synth is reported as a touch of its envelope target, released shortly after the last move.
+  if (!store.touchHook && typeof engine.on === 'function') {
+    const held = new Map();
+    store.touchHook = engine.on('param', (id, v) => {
+      if (store.muteTouch || (id >= 1 && id < 10) || (id >= 1500 && id < 2000)) return;
+      const tr = store.target == null ? 0 : store.target;
+      call('session_auto_touch', [tr, 1, 0, id, v]);
+      const key = tr + ':' + id;
+      clearTimeout(held.get(key));
+      held.set(key, setTimeout(() => {
+        held.delete(key);
+        call('session_auto_release', [tr, 1, 0, id]);
+      }, 400));
+    });
+  }
+  // Saves the synth of track `i` as a user sound (the patch export follows the edit target).
+  async function saveSynthSound(i, name) {
+    if (synthTarget() !== i) await setSynthTarget(i);
+    return !!engine.saveUserPreset(name);
+  }
+
   const synthParam = (i, id) => (i === 0 ? Promise.resolve(engine.getParam(id)) : call('session_synth_param_get', [i, id]).then((r) => r.value));
   const setSynthParam = (i, id, v) => (i === 0 ? engine.setParam(id, v, true) : call('session_synth_param_set', [i, id, v]));
 
@@ -959,6 +981,7 @@ export function devApi(ctx) {
     kitGet,
     instCode,
     synthTarget,
+    saveSynthSound,
     synthParam,
     setSynthParam,
     placeSample,

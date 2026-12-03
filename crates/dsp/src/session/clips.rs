@@ -17,11 +17,13 @@ pub struct Note {
     pub rel: f32,
     /// Id unique within its clip (0 = not yet assigned).
     pub id: u32,
+    /// Velocity deviation -1..1: each pass adds `dev` x a random 0..1 to the velocity.
+    pub dev: f32,
 }
 
 impl Note {
     pub fn new(start: f64, len: f64, pitch: u8, vel: f32) -> Self {
-        Self { start, len, pitch, vel, mute: false, chance: 1.0, rel: 0.5, id: 0 }
+        Self { start, len, pitch, vel, mute: false, chance: 1.0, rel: 0.5, id: 0, dev: 0.0 }
     }
 }
 
@@ -66,6 +68,11 @@ pub struct MidiClip {
     /// Bumped on every edit.
     pub rev: u32,
     pub next_id: u32,
+    /// Groove pool index applied at playback, -1 none.
+    pub groove: i32,
+    /// Own key root 0..11 and scale type, root -1 = the song's key.
+    pub key_root: i8,
+    pub key_scale: u8,
 }
 
 impl Default for MidiClip {
@@ -85,6 +92,9 @@ impl Default for MidiClip {
             sig_den: 4,
             rev: 0,
             next_id: 1,
+            groove: -1,
+            key_root: -1,
+            key_scale: 0,
         }
     }
 }
@@ -209,7 +219,7 @@ impl MidiClip {
                 continue;
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance: 1.0, rel: 0.5, id: 0 });
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance: 1.0, rel: 0.5, id: 0, dev: 0.0 });
         }
         self.keep_ids(old);
     }
@@ -236,7 +246,7 @@ impl MidiClip {
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
             let chance = if r[5].is_finite() { r[5].clamp(0.0, 1.0) } else { 1.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance, rel: 0.5, id: 0 });
+            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance, rel: 0.5, id: 0, dev: 0.0 });
         }
         self.keep_ids(old);
     }
@@ -261,7 +271,9 @@ impl MidiClip {
         let mut out = [None; 2];
         let i = self.ctl.partition_point(|p| p.tick < a);
         for p in self.ctl[i..].iter().take_while(|p| p.tick < b) {
-            out[p.lane as usize & 1] = Some(p.val);
+            if p.lane < 2 {
+                out[p.lane as usize] = Some(p.val);
+            }
         }
         out
     }
@@ -270,7 +282,9 @@ impl MidiClip {
     pub fn ctl_at(&self, t: f64) -> [Option<f32>; 2] {
         let mut out = [None; 2];
         for p in self.ctl.iter().take_while(|p| p.tick <= t) {
-            out[p.lane as usize & 1] = Some(p.val);
+            if p.lane < 2 {
+                out[p.lane as usize] = Some(p.val);
+            }
         }
         out
     }

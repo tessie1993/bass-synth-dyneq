@@ -45,6 +45,7 @@ pub fn notes_from(data: &[f32]) -> Vec<SelNote> {
                 chance: if r[5].is_finite() { r[5].clamp(0.0, 1.0) } else { 1.0 },
                 rel: 0.5,
                 id: 0,
+                dev: 0.0,
             },
             sel: r[6] >= 0.5,
         })
