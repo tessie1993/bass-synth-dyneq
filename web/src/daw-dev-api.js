@@ -50,8 +50,8 @@ export const DEV_FN = {
   editTarget: 'engine_edit_target',
 };
 
-export const DEV_KIND_ICON = { synth: '∿', sampler: '◭', drumkit: '▦', none: '○', audio: '≋', return: '↩', master: 'Σ' };
-export const DEV_INST_TITLE = { none: 'NO INSTRUMENT', synth: 'SYNTH', sampler: 'SAMPLER', drumkit: 'DRUM KIT' };
+export const DEV_KIND_ICON = { synth: '∿', sampler: '◭', drumkit: '▦', poly: '≈', simple: '◬', none: '○', audio: '≋', return: '↩', master: 'Σ' };
+export const DEV_INST_TITLE = { none: 'NO INSTRUMENT', synth: 'SYNTH', sampler: 'SAMPLER', drumkit: 'DRUM KIT', poly: 'POLY SYNTH', simple: 'SIMPLE SAMPLER' };
 
 const DEV_RATES = ['1/1', '1/2', '1/2T', '1/4', '1/4T', '1/8', '1/8T', '1/16', '1/16T', '1/32', '1/32T'];
 const DEV_NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -837,6 +837,42 @@ export function devApi(ctx) {
   const kitGet = (i, key) => call('session_kit_get', [i, INST_KIT[key].id]).then((r) => r.value);
   const instCode = (i) => call('session_track_instrument', [i]).then((r) => INST_TYPES[r.value] || 'none');
 
+  // ---------- POLY SYNTH and SIMPLE SAMPLER (engine kinds 4 and 5): fields read from the engine ----------
+  const _scCode = { poly: 4, simple: 5 };
+  async function scinstFields(type) {
+    const k = _scCode[type];
+    if (!k) return [];
+    if (!store.scFields) store.scFields = {};
+    if (store.scFields[type]) return store.scFields[type];
+    const n = (await call('session_scinst_param_count', [k])).value;
+    const out = [];
+    for (let id = 0; id < n; id++) {
+      const r = await call('session_scinst_param_info', [k, id], { readText: true, readPcm: 6 });
+      const d = r.pcm ? Array.from(r.pcm.subarray(0, 6)) : [0, 1, 0, 0, 0, 0];
+      const unit = _devRead((await call('session_scinst_param_unit', [k, id], { readText: true })).text);
+      const names = [];
+      for (let c = 0; c < d[5]; c++) names.push(_devRead((await call('session_scinst_param_choice', [k, id, c], { readText: true })).text));
+      out.push({ id, label: _devRead(r.text), min: d[0], max: d[1], def: d[2], kind: d[3], log: d[4] >= 0.5, unit, names: names.length ? names : null, sw: d[3] === 2, int: d[3] === 1, note: unit === 'note' });
+    }
+    store.scFields[type] = out;
+    return out;
+  }
+  const scinstGet = (i, type, id) => call(type === 'poly' ? 'session_poly_get' : 'session_simple_get', [i, id]).then((r) => r.value);
+  const scinstSet = (i, type, id, v) => call(type === 'poly' ? 'session_poly_set' : 'session_simple_set', [i, id, v]).then((r) => r.value);
+  async function loadSimpleSample(i, ref, name) {
+    if (!(await setInstrument(i, 'simple'))) return false;
+    const id = await lib.poolId(ref).catch(() => -1);
+    if (id < 0) {
+      say('That sample could not be loaded.');
+      return false;
+    }
+    await call('session_simple_sample', [i, id]);
+    store.scNames = store.scNames || new Map();
+    store.scNames.set(i, name || '');
+    return true;
+  }
+  const simpleSampleName = (i) => (store.scNames && store.scNames.get(i)) || '';
+
   // ---------- loading rules ----------
   // `target`: { type: 'track' | 'lane' | 'pad' | 'chain' | 'empty', track, beats, pad, swap }. Resolves to { ok, track, msg }.
   async function load(item, target) {
@@ -891,6 +927,10 @@ export function devApi(ctx) {
           const pad = tg.pad != null && tg.pad >= 0 ? tg.pad : await selectedPad(t.index);
           if (!(await loadPadSample(t.index, pad, item.ref, item.name))) return fail();
           return done(t.index, item.name + ' on pad ' + devNoteName(pad) + '.');
+        }
+        if (midi && t.inst === 'simple') {
+          if (!(await loadSimpleSample(t.index, item.ref, item.name))) return fail();
+          return done(t.index, item.name + ' in the SIMPLE SAMPLER.');
         }
         if (item.type === 'hit' || midi) {
           const d = item.type === 'hit' ? await newMidiTrack('sampler', item.name) : { index: t.index };
@@ -1054,6 +1094,11 @@ export function devApi(ctx) {
     smpGet,
     kitGet,
     instCode,
+    scinstFields,
+    scinstGet,
+    scinstSet,
+    loadSimpleSample,
+    simpleSampleName,
     synthTarget,
     saveSynthSound,
     synthParam,
