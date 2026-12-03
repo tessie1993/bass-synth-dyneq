@@ -29,6 +29,7 @@ import { arrApi, ARR_READS, ARR_REC_QUANT, ARR_AUTO_OP } from './daw-arr-api.js'
 import { ARR_PALETTE, arrColorIndex, arrSheetMenu, arrSwatches, arrAskName, arrMidiFile, arrDownload, arrPress, arrFmtPos, arrBtn } from './ui-arr-kit.js';
 import { arrTransport } from './ui-arr-transport.js';
 import { mountMixPage } from './ui-mixer.js';
+import { mountMarkers, mkDrawRuler } from './ui-markers.js';
 import { arrDetail, ARR_DETAIL_BAR } from './ui-arr-detail.js';
 import { ARR_ROW_H, ARR_HEAD_W, arrX, arrT, arrGridBeats, arrDrawRuler, arrDrawLane } from './ui-arr-draw.js';
 import { mountRoll } from './ui-roll.js';
@@ -67,6 +68,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     drop: null,
   };
   let P = blankProject();
+  let markers = null;
   let restoring = false;
   const X = { returns: [], master: null };
 
@@ -1108,7 +1110,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     paintTransport();
   }
   function applyMetro() {
-    A.metronome(P.metro.on, 0.6, P.metro.bpb);
+    A.metronome(P.metro.on, P.metro.gain ?? 0.6, P.metro.bpb);
   }
   function setMetro(on) {
     P.metro.on = on;
@@ -1172,17 +1174,8 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   }
   function moreMenu() {
     arrSheetMenu('SONG', [
-      { note: 'Time signature' },
-      ...[2, 3, 4, 5, 6, 7].map((n) => ({
-        label: n + '/4',
-        active: P.metro.bpb === n,
-        fn: () => {
-          P.metro.bpb = S.bpb = n;
-          applyMetro();
-          dirty();
-          draw();
-        },
-      })),
+      { note: 'Song' },
+      ...(markers ? markers.menuItems() : []),
       { note: 'Grid' },
       ...ARR_GRIDS.map(([l, v]) => ({ label: l, active: S.grid === v, fn: () => ((S.grid = v), draw()) })),
       { note: 'Edit' },
@@ -2176,6 +2169,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   function draw() {
     const V = view();
     arrDrawRuler(ruler, V);
+    if (markers) mkDrawRuler(ruler, V, markers.markers());
     rowEls.forEach((re) => {
       if (re.type !== 'track') {
         arrDrawLane(re.cv, V, { h: ARR_ROW_H, color: re.r.color, selected: S.selTrack === re.id, items: [] });
@@ -2512,6 +2506,38 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   ruler.addEventListener('pointercancel', () => (rg = null));
 
   // ---------- mixer ----------
+  markers = mountMarkers({
+    ext: () => (P.ext = P.ext || {}),
+    dirty: () => dirty(),
+    toast: (m) => toast(m),
+    seek: (t) => seek(t),
+    playTick: () => playTick(),
+    bpb: () => S.bpb,
+    setSig: (n) => {
+      P.metro.bpb = S.bpb = n;
+      applyMetro();
+      dirty();
+      draw();
+    },
+    loop: () => P.loop,
+    setLoop: (on, a, b) => setLoop(on, a, b),
+    ruler,
+    view: () => view(),
+    snap: (t) => snapT(t),
+    selectTool: () => S.selectTool,
+    engine,
+    masterId: () => Promise.resolve(X.master ? X.master.id : -1),
+    bpm: () => bpm(),
+    setBpm: (v) => A.setBpm(v),
+    metro: () => P.metro,
+    setMetro: (o) => {
+      Object.assign(P.metro, o);
+      applyMetro();
+      dirty();
+      paintTransport();
+    },
+    draw: () => draw(),
+  });
   let mixPage = null;
   const mixAdapter = {
     async strips() {
