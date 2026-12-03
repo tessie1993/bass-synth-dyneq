@@ -121,11 +121,11 @@ impl Session {
 
     /// MIDI effect hook: track `dst` was made as a copy of `src` (copy the device chain).
     pub fn midifx_track_copy_hook(&mut self, src: usize, dst: usize) {
-        if src == dst || src >= MAX_TRACKS || dst >= MAX_TRACKS {
+        if src == dst || src >= self.tracks.len() || dst >= self.tracks.len() {
             return;
         }
-        let docs = self.tracks[src].mfx.to_doc();
-        self.tracks[dst].mfx.assign(&docs);
+        let doc = self.tracks[src].mfx.to_doc();
+        self.tracks[dst].mfx.assign(&doc);
     }
 
     /// Automation hook: track `id` was deleted.
@@ -287,11 +287,6 @@ impl Session {
             n += 1;
         }
         n
-    }
-
-    /// MIDI effect devices on a track (hook for the MIDI effect owner).
-    pub fn midifx_count(&self, id: usize) -> usize {
-        self.tracks.get(id).filter(|t| t.used).map_or(0, |t| t.mfx.len())
     }
 
     // ---- returns ----
