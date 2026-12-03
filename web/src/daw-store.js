@@ -1,13 +1,13 @@
 // Device storage for the library and projects: origin private file system, IndexedDB when it is missing.
-const DIR = 'daw';
-const IDB_NAME = 'bass-synth-daw';
+const _DS_DIR = 'daw';
+const _DS_IDB = 'bass-synth-daw';
 
-let backendPromise = null;
+let _dsBackendPromise = null;
 
-async function opfsBackend() {
+async function _dsOpfs() {
   if (!navigator.storage || typeof navigator.storage.getDirectory !== 'function') return null;
   const root = await navigator.storage.getDirectory();
-  const dir = await root.getDirectoryHandle(DIR, { create: true });
+  const dir = await root.getDirectoryHandle(_DS_DIR, { create: true });
   const probe = await dir.getFileHandle('.probe', { create: true });
   if (typeof probe.createWritable !== 'function') return null;
   const w = await probe.createWritable();
@@ -37,13 +37,13 @@ async function opfsBackend() {
   };
 }
 
-function idbBackend() {
+function _dsIdb() {
   return new Promise((resolve, reject) => {
     if (!globalThis.indexedDB) {
       reject(new Error('No device storage'));
       return;
     }
-    const req = indexedDB.open(IDB_NAME, 1);
+    const req = indexedDB.open(_DS_IDB, 1);
     req.onupgradeneeded = () => req.result.createObjectStore('files');
     req.onerror = () => reject(req.error);
     req.onsuccess = () => {
@@ -68,17 +68,17 @@ function idbBackend() {
   });
 }
 
-function backend() {
-  if (!backendPromise) {
-    backendPromise = opfsBackend()
+function _dsBackend() {
+  if (!_dsBackendPromise) {
+    _dsBackendPromise = _dsOpfs()
       .catch(() => null)
-      .then((b) => b || idbBackend())
-      .catch(() => memoryBackend());
+      .then((b) => b || _dsIdb())
+      .catch(() => _dsMemory());
   }
-  return backendPromise;
+  return _dsBackendPromise;
 }
 
-function memoryBackend() {
+function _dsMemory() {
   const m = new Map();
   return {
     kind: 'memory',
@@ -94,16 +94,16 @@ function memoryBackend() {
   };
 }
 
-export async function storeKind() {
-  return (await backend()).kind;
+export async function dawStoreKind() {
+  return (await _dsBackend()).kind;
 }
 
-export async function writeJson(name, obj) {
-  await (await backend()).write(name, new Blob([JSON.stringify(obj)], { type: 'application/json' }));
+export async function dawWriteJson(name, obj) {
+  await (await _dsBackend()).write(name, new Blob([JSON.stringify(obj)], { type: 'application/json' }));
 }
 
-export async function readJson(name, fallback = null) {
-  const buf = await (await backend()).read(name);
+export async function dawReadJson(name, fallback = null) {
+  const buf = await (await _dsBackend()).read(name);
   if (!buf) return fallback;
   try {
     return JSON.parse(new TextDecoder().decode(buf));
@@ -113,14 +113,14 @@ export async function readJson(name, fallback = null) {
 }
 
 // Channels of PCM as one float32 file: [channels, rate, frames, ...ch0, ...ch1]
-export async function writePcm(name, chans, rate) {
+export async function dawWritePcm(name, chans, rate) {
   const frames = chans[0].length;
   const head = new Float32Array([chans.length, rate, frames]);
-  await (await backend()).write(name, new Blob([head, ...chans]));
+  await (await _dsBackend()).write(name, new Blob([head, ...chans]));
 }
 
-export async function readPcm(name) {
-  const buf = await (await backend()).read(name);
+export async function dawReadPcm(name) {
+  const buf = await (await _dsBackend()).read(name);
   if (!buf || buf.byteLength < 12) return null;
   const head = new Float32Array(buf, 0, 3);
   const n = head[0] | 0;
@@ -130,14 +130,14 @@ export async function readPcm(name) {
   return { chans, rate: head[1] };
 }
 
-export async function writeBytes(name, bytes) {
-  await (await backend()).write(name, new Blob([bytes]));
+export async function dawWriteBytes(name, bytes) {
+  await (await _dsBackend()).write(name, new Blob([bytes]));
 }
 
-export async function readBytes(name) {
-  return (await backend()).read(name);
+export async function dawReadBytes(name) {
+  return (await _dsBackend()).read(name);
 }
 
-export async function removeFile(name) {
-  await (await backend()).remove(name);
+export async function dawRemoveFile(name) {
+  await (await _dsBackend()).remove(name);
 }

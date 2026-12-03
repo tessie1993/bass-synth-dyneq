@@ -1,19 +1,19 @@
 // Sampler panel for a sampler track: 16 pads or one keyed sample.
 import { openSheet } from './ui-shell.js';
-import { openLibrarySheet } from './daw-library.js';
+import { openDawLibrarySheet } from './daw-library.js';
 import { contentNoteName } from './content-packs.js';
 
-export const PAD_DEFAULT = { ref: null, name: '', gain: 1, pan: 0, pitch: 0, start: 0, end: 1, reverse: false, choke: 0 };
-export const KEYED_DEFAULT = { ref: null, name: '', root: 60, loop: false, loopStart: 0, loopEnd: 1, attack: 0.002, decay: 0.2, sustain: 1, release: 0.1, cutoff: 20000, reso: 0, gain: 1, pan: 0, reverse: false };
+export const SMP_PAD_DEFAULT = { ref: null, name: '', gain: 1, pan: 0, pitch: 0, start: 0, end: 1, reverse: false, choke: 0 };
+export const SMP_KEYED_DEFAULT = { ref: null, name: '', root: 60, loop: false, loopStart: 0, loopEnd: 1, attack: 0.002, decay: 0.2, sustain: 1, release: 0.1, cutoff: 20000, reso: 0, gain: 1, pan: 0, reverse: false };
 
-const PAD_FIELDS = [
+const _SMP_PAD_FIELDS = [
   ['gain', 'GAIN', 0, 2, 0.01],
   ['pan', 'PAN', -1, 1, 0.01],
   ['pitch', 'PITCH', -24, 24, 1],
   ['start', 'START', 0, 1, 0.005],
   ['end', 'END', 0, 1, 0.005],
 ];
-const KEYED_FIELDS = [
+const _SMP_KEYED_FIELDS = [
   ['root', 'ROOT', 24, 96, 1],
   ['loopStart', 'LOOP START', 0, 1, 0.005],
   ['loopEnd', 'LOOP END', 0, 1, 0.005],
@@ -27,7 +27,7 @@ const KEYED_FIELDS = [
   ['pan', 'PAN', -1, 1, 0.01],
 ];
 
-function fmt(key, v) {
+function _smpFmt(key, v) {
   if (key === 'root') return contentNoteName(v);
   if (key === 'cutoff') return v >= 1000 ? (v / 1000).toFixed(1) + 'k' : Math.round(v) + '';
   if (key === 'pitch') return (v > 0 ? '+' : '') + v + ' st';
@@ -35,7 +35,7 @@ function fmt(key, v) {
   return (+v).toFixed(2);
 }
 
-function slider(key, label, min, max, step, value, onInput) {
+function _smpSlider(key, label, min, max, step, value, onInput) {
   const row = document.createElement('label');
   row.className = 'smp-field';
   const name = document.createElement('span');
@@ -50,10 +50,10 @@ function slider(key, label, min, max, step, value, onInput) {
   input.dataset.field = key;
   const val = document.createElement('span');
   val.className = 'smp-field-val';
-  val.textContent = fmt(key, value);
+  val.textContent = _smpFmt(key, value);
   input.addEventListener('input', () => {
     const v = Number(input.value);
-    val.textContent = fmt(key, v);
+    val.textContent = _smpFmt(key, v);
     onInput(v);
   });
   row.append(name, input, val);
@@ -82,7 +82,7 @@ export function openSamplerSheet(ctx, initialPad = 0) {
   const keyedBtn = mk('KEYED', 'smp-mode-keyed', () => setMode('keyed'));
   mk('LOAD KIT', 'smp-load-kit', () => {
     handle.close();
-    openLibrarySheet(lib, {
+    openDawLibrarySheet(lib, {
       tab: 'kit',
       only: ['kit'],
       pickLabel: 'LOAD',
@@ -107,7 +107,7 @@ export function openSamplerSheet(ctx, initialPad = 0) {
 
   function pickSample(onPick) {
     handle.close();
-    openLibrarySheet(lib, {
+    openDawLibrarySheet(lib, {
       tab: 'sample',
       only: ['sample'],
       pickLabel: 'ASSIGN',
@@ -196,7 +196,7 @@ export function openSamplerSheet(ctx, initialPad = 0) {
       choke.addEventListener('change', () => ctx.setPad(track, sel, { choke: Number(choke.value) }));
       head.append(t, assign, rev, choke);
       editor.appendChild(head);
-      PAD_FIELDS.forEach(([k, label, mn, mx, st]) => editor.appendChild(slider(k, label, mn, mx, st, p[k], (v) => ctx.setPad(track, sel, { [k]: v }))));
+      _SMP_PAD_FIELDS.forEach(([k, label, mn, mx, st]) => editor.appendChild(_smpSlider(k, label, mn, mx, st, p[k], (v) => ctx.setPad(track, sel, { [k]: v }))));
     }
     renderEditor();
   }
@@ -256,7 +256,7 @@ export function openSamplerSheet(ctx, initialPad = 0) {
       keys.appendChild(b);
     }
     body.append(head, keys);
-    KEYED_FIELDS.forEach(([f, label, mn, mx, st]) => body.appendChild(slider(f, label, mn, mx, st, k[f], (v) => ctx.setKeyed(track, { [f]: v }))));
+    _SMP_KEYED_FIELDS.forEach(([f, label, mn, mx, st]) => body.appendChild(_smpSlider(f, label, mn, mx, st, k[f], (v) => ctx.setKeyed(track, { [f]: v }))));
   }
 
   function render() {

@@ -4,10 +4,13 @@ pub mod clips;
 pub mod fxchain;
 pub mod pool;
 pub mod sampler;
+pub mod store;
 pub mod strip;
 pub mod transport;
 #[cfg(test)]
 mod fx_tests;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;
 
@@ -201,6 +204,10 @@ pub struct Session {
     pub sends: [SendBus; 2],
     /// Latest post-fader output per track, then the send returns: the sidechain sources 128 + i.
     taps: [[f32; 2]; NUM_TRACK_TAPS],
+    undo: Vec<store::Snap>,
+    redo: Vec<store::Snap>,
+    last_edit: (u32, u32),
+    next_cmd: u32,
 }
 
 impl Session {
@@ -238,12 +245,12 @@ impl Session {
                 SendBus { fx: FxChain::delay_send(sr), strip: Strip::default(), peak: [0.0; 2] },
             ],
             taps: [[0.0; 2]; NUM_TRACK_TAPS],
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: (u32::MAX, u32::MAX),
+            next_cmd: 0,
         }
     }
-
-    /// Records the session before an edit for undo; consecutive edits with the same `kind` and
-    /// `key` (a knob drag) make one step.
-    pub fn checkpoint(&mut self, _kind: u32, _key: u32) {}
 
     /// FX chain `id`: tracks 0..=7, 8 send A, 9 send B.
     pub fn chain_mut(&mut self, id: usize) -> Option<&mut FxChain> {

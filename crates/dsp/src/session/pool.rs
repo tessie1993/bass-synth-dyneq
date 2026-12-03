@@ -50,13 +50,14 @@ impl Sample {
 #[derive(Default)]
 pub struct SamplePool {
     slots: Vec<Option<Sample>>,
+    names: Vec<String>,
 }
 
 impl SamplePool {
     pub fn new() -> Self {
         let mut slots = Vec::with_capacity(MAX_SAMPLES);
         slots.resize_with(MAX_SAMPLES, || None);
-        Self { slots }
+        Self { slots, names: vec![String::new(); MAX_SAMPLES] }
     }
 
     /// Reserves a zeroed sample; returns its id or -1.
@@ -91,6 +92,24 @@ impl SamplePool {
         if let Some(s) = self.slots.get_mut(id) {
             *s = None;
         }
+        if let Some(n) = self.names.get_mut(id) {
+            n.clear();
+        }
+    }
+
+    pub fn name(&self, id: i32) -> &str {
+        if id < 0 {
+            return "";
+        }
+        self.names.get(id as usize).map_or("", |s| s.as_str())
+    }
+
+    pub fn set_name(&mut self, id: usize, name: &str) -> bool {
+        if !matches!(self.slots.get(id), Some(Some(_))) {
+            return false;
+        }
+        self.names[id] = name.chars().take(256).collect();
+        true
     }
 
     #[inline]
