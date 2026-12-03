@@ -16,6 +16,7 @@ const EXT_PCM_MAX: usize = 65536;
 const USER_PCM_MAX: usize = 262144;
 const TEXT_BUF_LEN: usize = 32768;
 const SAMPLE_VIEW_LEN: usize = 1536;
+const FILTER_CURVE_LEN: usize = 2 * bass_synth_dsp::filter::CURVE_BINS;
 
 pub struct WasmHost {
     engine: BassSynthEngine,
@@ -27,6 +28,7 @@ pub struct WasmHost {
     sample_view: Vec<f32>,
     ext_pcm: Vec<f32>,
     text: Vec<u8>,
+    filter_curve: Vec<f32>,
 }
 
 #[no_mangle]
@@ -44,6 +46,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         sample_view: vec![0.0; SAMPLE_VIEW_LEN],
         ext_pcm: vec![0.0; USER_PCM_MAX],
         text: vec![0; TEXT_BUF_LEN],
+        filter_curve: vec![0.0; FILTER_CURVE_LEN],
     });
     Box::into_raw(host)
 }
@@ -95,6 +98,18 @@ pub unsafe extern "C" fn engine_band_curve_ptr(ptr: *mut WasmHost, band_idx: u32
     let host = &mut *ptr;
     host.engine.eq.write_band_curve(band_idx as usize, &mut host.band_curve);
     host.band_curve.as_ptr()
+}
+
+/// Magnitude response (dB) of filter 1 or 2 for its current base settings: 128 log-spaced bins from 20 Hz to
+/// 20 kHz for the left channel, then 128 for the right.
+#[no_mangle]
+pub unsafe extern "C" fn engine_filter_curve_ptr(ptr: *mut WasmHost, filter_idx: u32) -> *const f32 {
+    let host = &mut *ptr;
+    let e = &host.engine;
+    let f = (filter_idx as usize).min(1);
+    let p = if f == 0 { &e.filter1_params } else { &e.filter2_params };
+    bass_synth_dsp::filter::write_curve_db(p, &e.filter_extra[f], e.sample_rate, &mut host.filter_curve);
+    host.filter_curve.as_ptr()
 }
 
 #[no_mangle]
