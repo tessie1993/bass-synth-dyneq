@@ -89,51 +89,79 @@ fn db(x: f32) -> f32 {
 
 /// Spectrum (band energies relative to the total), envelope (100 ms frames relative to the loudest)
 /// and side / mid ratio of one rendered signal, all in dB.
+const N_BANDS: usize = 18;
+const WINDOWS: [f32; 5] = [0.0, 0.25, 0.5, 1.0, 2.0];
+const N_FRAMES: usize = 40;
+/// Feature groups as index ranges: spectrum in four time windows, envelope, side / mid, crest.
+const GROUPS: [(usize, usize); 4] = [
+    (0, N_BANDS * 4),
+    (N_BANDS * 4, N_BANDS * 4 + N_FRAMES),
+    (N_BANDS * 4 + N_FRAMES, N_BANDS * 4 + N_FRAMES + 1),
+    (N_BANDS * 4 + N_FRAMES + 1, N_BANDS * 4 + N_FRAMES + 2),
+];
+
+/// Half-octave band energies in four time windows (each relative to its window total), 100 ms
+/// envelope frames relative to the loudest, side / mid ratio and crest factor of one render, in dB.
 pub(crate) fn features(x: &[(f32, f32)]) -> Vec<f32> {
-    let mut f = Vec::new();
-    let total: f64 = x.iter().map(|&(l, r)| ((l + r) * 0.5) as f64).map(|m| m * m).sum::<f64>() + 1e-12;
-    for b in 0..18 {
+    let mut f = vec![0.0; GROUPS[3].1];
+    let edge = WINDOWS.map(|t| (t * SR) as usize);
+    let win = |i: usize| (0..4).find(|&w| i >= edge[w] && i < edge[w + 1]);
+    let mut total = [1e-12f64; 4];
+    for (i, &(l, r)) in x.iter().enumerate() {
+        if let Some(w) = win(i) {
+            total[w] += (((l + r) * 0.5) as f64).powi(2);
+        }
+    }
+    for b in 0..N_BANDS {
         let fc = 40.0 * 2.0f32.powf(b as f32 * 0.5);
         let g = (PI * fc / SR).tan();
         let k = 1.0 / 2.9;
         let (mut s1, mut s2) = (0.0f32, 0.0f32);
-        let mut e = 0.0f64;
-        for &(l, r) in x {
+        let mut e = [0.0f64; 4];
+        let end = (WINDOWS[4] * SR) as usize;
+        for (i, &(l, r)) in x.iter().take(end).enumerate() {
             let m = (l + r) * 0.5;
             let hp = (m - (k + g) * s1 - s2) / (1.0 + k * g + g * g);
             let bp = g * hp + s1;
             s1 = g * hp + bp;
             let lp = g * bp + s2;
             s2 = g * bp + lp;
-            e += (bp * bp) as f64;
+            if let Some(w) = win(i) {
+                e[w] += (bp * bp) as f64;
+            }
         }
-        f.push((10.0 * (e / total).max(1e-6).log10() as f32).max(-60.0));
+        for w in 0..4 {
+            f[w * N_BANDS + b] = (10.0 * (e[w] / total[w]).max(1e-6).log10() as f32).max(-50.0);
+        }
     }
     let frame = (0.1 * SR) as usize;
-    let frames: Vec<f32> = x.chunks(frame).take(40).map(|c| db(rms(c))).collect();
+    let frames: Vec<f32> = x.chunks(frame).take(N_FRAMES).map(|c| db(rms(c))).collect();
     let top = frames.iter().cloned().fold(-200.0, f32::max);
-    f.extend(frames.iter().map(|v| (v - top).max(-60.0)));
+    for k in 0..N_FRAMES {
+        f[GROUPS[1].0 + k] = frames.get(k).map_or(-40.0, |v| (v - top).max(-40.0));
+    }
     let (mut m2, mut s2) = (1e-12f64, 1e-12f64);
     for &(l, r) in x {
         m2 += (((l + r) * 0.5) as f64).powi(2);
         s2 += (((l - r) * 0.5) as f64).powi(2);
     }
-    f.push((10.0 * (s2 / m2).log10() as f32).max(-60.0));
+    f[GROUPS[2].0] = (10.0 * (s2 / m2).log10() as f32).max(-40.0);
     let peak = x.iter().fold(0.0f32, |m, &(l, r)| m.max(l.abs()).max(r.abs()));
-    f.push(db(peak) - db(rms(x)));
+    f[GROUPS[3].0] = db(peak) - db(rms(x));
     f
 }
 
+/// Largest RMS difference (dB) of any feature group on any signal: two renders are near
+/// duplicates only when every signal matches in spectrum over time, envelope, width and crest.
 pub(crate) fn distance(a: &[Vec<f32>], b: &[Vec<f32>]) -> f32 {
-    let mut s = 0.0;
-    let mut n = 0;
+    let mut d = 0.0f32;
     for (x, y) in a.iter().zip(b) {
-        for (p, q) in x.iter().zip(y) {
-            s += (p - q).abs();
-            n += 1;
+        for &(lo, hi) in &GROUPS {
+            let s: f32 = (lo..hi).map(|i| (x[i] - y[i]).powi(2)).sum();
+            d = d.max((s / (hi - lo) as f32).sqrt());
         }
     }
-    s / n as f32
+    d
 }
 
 pub(crate) struct Measure {

@@ -112,7 +112,7 @@ function bootstrapBassSynthApp() {
   }
 
   function presetValues() {
-    return Array.from(presetSel.options).map((o) => o.value);
+    return Array.from(presetSel.options).map((o) => o.value).filter((v) => !v.startsWith('x:'));
   }
 
   function loadPresetValue(val) {

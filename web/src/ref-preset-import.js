@@ -4,12 +4,14 @@ import { REF_PRESET_FORMAT, isRefLegacyPreset, readRefLegacyPreset, parseRefPres
 import { mapRefPreset, buildRefPatchText, refCurveToPoints } from './ref-preset-map.js';
 import { mapRefLegacyPreset } from './ref-fxp-map.js';
 import { openSheet } from './ui-shell.js';
+import { dawWritePcm, dawReadPcm, dawWriteJson, dawReadJson, dawRemoveFile } from './daw-store.js';
 
 const RPI_VALUE = 'x:import';
 const RPI_MAX_FILES = 64;
 const RPI_MAX_BYTES = 64 * 1024 * 1024;
 const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
 const RPI_SHAPE_KEY = 'bass-synth-lfo-shapes-v1';
+const RPI_SAMPLE_DIR = 'ref-samples/';
 
 function _rpiName(fileName) {
   const base = String(fileName || '').split(/[\\/]/).pop().replace(/\.[^.]*$/, '');
@@ -61,6 +63,28 @@ function _rpiApplyTables(engine, name) {
   } catch (_) { /* a damaged entry only loses its tables */ }
 }
 
+// Embedded samples live in the app's file store: an index per preset plus one PCM file per oscillator.
+async function _rpiStoreSamples(name, samples) {
+  const list = (samples || []).filter((s) => s.pcm && s.pcm.length);
+  const old = await dawReadJson(RPI_SAMPLE_DIR + name + '/index', null);
+  if (old && Array.isArray(old.osc)) for (const o of old.osc) await dawRemoveFile(`${RPI_SAMPLE_DIR}${name}/${o | 0}`).catch(() => {});
+  if (!list.length) {
+    if (old) await dawRemoveFile(RPI_SAMPLE_DIR + name + '/index').catch(() => {});
+    return;
+  }
+  for (const s of list) await dawWritePcm(`${RPI_SAMPLE_DIR}${name}/${s.osc | 0}`, [s.pcm], s.sampleRate);
+  await dawWriteJson(RPI_SAMPLE_DIR + name + '/index', { osc: list.map((s) => s.osc | 0) });
+}
+
+async function _rpiApplySamples(engine, name) {
+  const idx = await dawReadJson(RPI_SAMPLE_DIR + name + '/index', null);
+  if (!idx || !Array.isArray(idx.osc) || typeof engine.setUserSamplePcm !== 'function') return;
+  for (const o of idx.osc.slice(0, 3)) {
+    const r = await dawReadPcm(`${RPI_SAMPLE_DIR}${name}/${o | 0}`);
+    if (r && r.chans.length) engine.setUserSamplePcm(o | 0, r.chans[0], r.rate);
+  }
+}
+
 function _rpiIsShape(bytes, fileName) {
   const lower = String(fileName || '').toLowerCase();
   return isRefLegacyShape(bytes) || lower.endsWith(REF_PRESET_FORMAT.shapeExtension.toLowerCase());
@@ -100,7 +124,7 @@ export function convertRefPresetFile(bytes, fileName) {
 }
 
 // Loads the converted sound, stores it as a user preset and returns the report row.
-function _rpiSave(engine, mapped, name) {
+async function _rpiSave(engine, mapped, name) {
   const text = buildRefPatchText(engine.getInitPatchText(), mapped);
   engine.loadPatchText(text);
   const tables = (mapped.wavetables || []).filter((w) => w.pcm && w.pcm.length === 16 * 1024 && w.osc >= 0 && w.osc < 3);
@@ -113,7 +137,11 @@ function _rpiSave(engine, mapped, name) {
   if (tables.length) {
     if (!_rpiStore(RPI_TABLE_KEY + name, _rpiTablesToText(tables))) notes.push('embedded wavetables could not be stored; they only play until another sound is loaded');
   } else _rpiStore(RPI_TABLE_KEY + name, null);
-  if ((mapped.samples || []).length) notes.push('embedded samples play now but are not stored with the preset');
+  try {
+    await _rpiStoreSamples(name, mapped.samples);
+  } catch (_) {
+    if ((mapped.samples || []).length) notes.push('embedded samples play now but could not be stored with the preset');
+  }
   return notes;
 }
 
@@ -182,7 +210,7 @@ export async function importRefPresetFiles(engine, files) {
         continue;
       }
       const mapped = convertRefPresetFile(bytes, file.name);
-      const notes = _rpiSave(engine, mapped, name);
+      const notes = await _rpiSave(engine, mapped, name);
       const rep = mapped.report;
       results.push({ name, mapped: Math.max(0, rep.applied - rep.approximated.length), approx: rep.approximated, dropped: rep.unsupported, notes });
     } catch (err) {
@@ -233,13 +261,19 @@ export function mountRefPresetImport({ engine, presetSel, refresh }) {
   const origLoad = engine.loadUserPreset.bind(engine);
   engine.loadUserPreset = (name) => {
     const ok = origLoad(name);
-    if (ok) _rpiApplyTables(engine, name);
+    if (ok) {
+      _rpiApplyTables(engine, name);
+      _rpiApplySamples(engine, name).catch(() => {});
+    }
     return ok;
   };
   const origDelete = engine.deleteUserPreset.bind(engine);
   engine.deleteUserPreset = (name) => {
     const ok = origDelete(name);
-    if (ok) _rpiStore(RPI_TABLE_KEY + name, null);
+    if (ok) {
+      _rpiStore(RPI_TABLE_KEY + name, null);
+      _rpiStoreSamples(name, []).catch(() => {});
+    }
     return ok;
   };
 
