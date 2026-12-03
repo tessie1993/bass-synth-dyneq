@@ -149,6 +149,10 @@ impl AudioClip {
         let (lo, hi) = self.region(s);
         let beats = (hi - lo) / s.rate as f64 * bpm / 60.0;
         self.markers.clear();
+        self.slice_beats.clear();
+        if !(hi - lo >= 1.0 && beats > 0.0) {
+            return;
+        }
         self.markers.push(WarpMarker { sample: lo, beat: 0.0 });
         self.markers.push(WarpMarker { sample: hi, beat: beats });
         self.beat_start = 0.0;

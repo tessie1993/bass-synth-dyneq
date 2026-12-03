@@ -518,3 +518,43 @@ fn neutral_session_leaves_master_unchanged() {
         assert!(db.abs() < 0.01, "preset {preset}: {db} dB");
     }
 }
+
+#[test]
+fn unwarped_clip_keeps_running_through_tempo_change() {
+    let mut a = Session::new(SR);
+    sine_track(&mut a, 0.0);
+    a.play();
+    let steady = run(&mut a, 20_000, 120.0);
+    let mut b = Session::new(SR);
+    sine_track(&mut b, 0.0);
+    b.play();
+    let mut changed = run(&mut b, 10_000, 120.0);
+    changed.extend(run(&mut b, 10_000, 97.0));
+    for i in 0..20_000 {
+        assert!((steady[i].0 - changed[i].0).abs() < 1e-4, "at {i}");
+    }
+}
+
+#[test]
+fn stop_releases_held_notes() {
+    let mut s = midi_session(&[0.0, 9600.0, 48.0, 1.0, 0.0], 4.0 * PPQN, 16.0 * PPQN, false);
+    s.play();
+    let ev = run_events(&mut s, 100, 120.0);
+    assert_eq!(ev.len(), 1);
+    s.stop();
+    assert!(s.engaged());
+    let ev = run_events(&mut s, 10, 120.0);
+    assert_eq!(ev, vec![(0, NoteEvent { on: false, note: 48, vel: 0.0 })]);
+    assert!(!s.engaged());
+}
+
+#[test]
+fn warp_on_empty_region_stays_silent() {
+    let (mut s, tr, clip) = audio_session(&[0.5; 100], SR);
+    s.audio_clip_mut(clip as usize).unwrap().start = 100.0;
+    s.set_warp(clip as usize, true, 120.0);
+    assert!(!s.audio_clips[clip as usize].as_ref().unwrap().warp_valid());
+    s.add_placement(tr as usize, ClipRef::Audio(clip as u32), 0.0, PPQN, 0.0, true);
+    s.play();
+    assert!(run(&mut s, 2_000, 120.0).iter().all(|v| v.0 == 0.0));
+}
