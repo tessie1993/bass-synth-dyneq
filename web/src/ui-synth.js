@@ -681,6 +681,7 @@ export function mountSynthUi(container, engine) {
     { id: 'mix', label: 'MIX' },
     { id: 'fx', label: 'FX' },
     { id: 'matrix', label: 'MATRIX' },
+    { id: 'global', label: 'GLOBAL' },
     { id: 'seq', label: 'ARP / CLIP' },
     { id: 'mod', label: 'ENV / LFO' },
     { id: 'eq', label: 'DYN EQ' },
@@ -775,9 +776,12 @@ export function mountSynthUi(container, engine) {
   // ==========================================================
   // ROW 1: UPPER GENERATOR STRIP (SUB + OSC A/B/C + NOISE + FILTERS)
   // ==========================================================
+  const pageArea = document.createElement('div');
+  pageArea.className = 'synth-page-area';
+  root.appendChild(pageArea);
   const upperRow = document.createElement('div');
   upperRow.className = 'synth-upper-row';
-  root.appendChild(upperRow);
+  pageArea.appendChild(upperRow);
 
   // --- SUB OSCILLATOR PANEL ---
   const subCard = document.createElement('section');
@@ -1539,7 +1543,7 @@ export function mountSynthUi(container, engine) {
   // ==========================================================
   const pageRow = document.createElement('div');
   pageRow.className = 'synth-page-row';
-  root.appendChild(pageRow);
+  pageArea.appendChild(pageRow);
   const modRow = document.createElement('div');
   modRow.className = 'synth-mod-row';
   root.appendChild(modRow);
@@ -2006,6 +2010,18 @@ export function mountSynthUi(container, engine) {
     }
   }
   modRow.appendChild(lfoCard);
+  const voiceCard = document.createElement('section');
+  voiceCard.className = 's2-panel s2-voicing-panel';
+  voiceCard.dataset.section = 'mod';
+  voiceCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">VOICING</span></div>';
+  const voiceBody = document.createElement('div');
+  voiceBody.className = 's2-voicing-body';
+  voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan'));
+  mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
+  voiceCard.appendChild(voiceBody);
+  modRow.appendChild(voiceCard);
   drawLfoCanvas();
 
   // --- FFT / HARMONIC WAVETABLE EDITOR ---
@@ -2355,6 +2371,32 @@ export function mountSynthUi(container, engine) {
     recStatus.textContent = `Exported ${len} steps as bass-clip.mid`;
   });
   pageRow.appendChild(recCard);
+
+  const globalCard = document.createElement('section');
+  globalCard.className = 's2-panel s2-global-panel';
+  globalCard.dataset.section = 'global';
+  globalCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">GLOBAL</span></div>';
+  const globalRow = document.createElement('div');
+  globalRow.className = 's2-knob-row s2-global-row';
+  mountParamKnob(globalRow, PARAM_ID.MASTER_GAIN, { label: 'MAIN', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, PARAM_ID.BPM, { label: 'BPM', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, 287, { label: 'MONO BELOW', size: 48, color: '#2ba6e1' });
+  globalCard.appendChild(globalRow);
+  const globalFlags = document.createElement('div');
+  globalFlags.className = 's2-clip-edit s2-global-flags';
+  globalFlags.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_SC, 'KICK SIDECHAIN', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_AUDIBLE, 'KICK AUDIBLE', 'is-cyan'));
+  globalCard.appendChild(globalFlags);
+  const globalNote = document.createElement('div');
+  globalNote.className = 's2-import-status';
+  globalNote.textContent = 'Patch save, init, import and export are under MENU. Transpose, key and scale sit above the keyboard.';
+  globalCard.appendChild(globalNote);
+  pageRow.appendChild(globalCard);
   const timelineCard = document.createElement('section');
   timelineCard.className = 's2-panel s2-rec-panel s2-timeline-panel';
   timelineCard.dataset.section = 'rec';
@@ -2597,7 +2639,7 @@ export function mountSynthUi(container, engine) {
   // ==========================================================
   const lowerRow = document.createElement('div');
   lowerRow.className = 'synth-lower-row';
-  root.appendChild(lowerRow);
+  pageArea.appendChild(lowerRow);
 
   // --- FX RACK + SCOPE ---
   const fxCard = document.createElement('section');

@@ -1791,6 +1791,120 @@ input {
 .tl-canvas { flex: 1 1 auto; min-width: 0; width: 100%; display: block; cursor: grab; }
 .s2-timeline-panel { grid-column: 1 / -1; }
 
+/* ===== Serum 2 layout: one header row with the tabs, modules side by side, mod row always visible ===== */
+.mode-tabs { display: none; }
+.brand-title { font-size: 13px; letter-spacing: 0.14em; color: #dfe7ee; }
+.hdr-menu { position: relative; }
+.hdr-menu-btn.is-active { border-color: var(--s2-cyan); color: var(--text-primary); }
+.hdr-menu-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 80;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  background: #1b2229;
+  border: 1px solid var(--border-bevel);
+  border-radius: 6px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+}
+.hdr-menu-panel[hidden] { display: none; }
+.hdr-menu-panel .hdr-btn { width: 100%; text-align: left; }
+.synth-page-area { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.synth-rack[data-subtab="global"] .s2-panel:not([data-section="global"]):not([data-section="mod"]) { display: none; }
+.s2-global-panel { grid-column: 1 / -1; }
+.s2-global-row { justify-content: flex-start; gap: 22px; padding: 12px; }
+.s2-global-flags { padding: 4px 12px 10px; flex-wrap: wrap; }
+.s2-voicing-body { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px; align-items: center; justify-items: stretch; }
+.s2-voicing-body .knob-widget { justify-self: center; }
+.app-header { padding: 4px 8px; gap: 6px; }
+.app-nav .synth-subtab-btn {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: #9fb0bd;
+  letter-spacing: 0.1em;
+}
+.app-nav .synth-subtab-btn.is-active {
+  background: #2a323a;
+  border-bottom-color: var(--osc-green);
+  color: #fff;
+}
+
+@media (max-width: 1099px) {
+  .brand-badge { flex: 1 1 auto; }
+  .preset-bar { flex: 1 1 100%; order: 3; flex-wrap: nowrap; }
+  .preset-bar select { flex: 1 1 auto; min-width: 0; }
+  .header-actions { flex-wrap: nowrap; }
+  .header-actions .kb-pb-slider { width: 64px; }
+  .s2-voicing-panel { grid-column: 1 / -1; }
+}
+
+@media (min-width: 1100px) {
+  html, body { height: 100%; overflow: hidden; }
+  .app-shell {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    height: 100vh;
+    min-height: 0;
+    overflow: hidden;
+    align-items: center;
+    background: #1d2227;
+  }
+  .app-header { display: contents; }
+  .brand-badge { grid-area: 1 / 1; padding: 6px 12px; }
+  .app-nav { grid-area: 1 / 2; position: static; border: 0; background: transparent; padding: 0; align-self: stretch; display: flex; align-items: stretch; }
+  .app-nav .synth-subtabs { display: flex; gap: 0; overflow: visible; align-items: stretch; }
+  .app-nav .synth-subtab-btn { flex: 0 0 auto; min-width: 62px; min-height: 40px; padding: 0 14px; }
+  .preset-bar { grid-area: 1 / 3; flex-wrap: nowrap; padding: 4px 8px; }
+  .preset-bar select { width: 250px; }
+  .header-actions { grid-area: 1 / 4; flex-wrap: nowrap; padding: 4px 10px 4px 0; }
+  .main-workspace { grid-area: 2 / 1 / 3 / -1; height: 100%; min-height: 0; overflow: hidden; padding: 0 6px; align-self: stretch; border-top: 1px solid #0d1013; }
+  .keyboard-dock { grid-area: 3 / 1 / 4 / -1; align-self: end; }
+  #synth-pane, #eq-pane { height: 100%; min-height: 0; }
+  #eq-pane { overflow: auto; }
+  .synth-rack { height: 100%; gap: 4px; }
+  .synth-page-area { order: 1; flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; gap: 4px; padding-top: 4px; }
+  .s2-map-bar { order: 2; position: static; flex: 0 0 auto; }
+  .synth-mod-row { order: 3; flex: 0 0 auto; grid-template-columns: 250px minmax(0, 1fr) minmax(0, 1.25fr) 150px; gap: 4px; }
+  .synth-rack[data-subtab="rec"] .synth-mod-row,
+  .synth-rack[data-subtab="rec"] .s2-map-bar { display: none; }
+  .synth-upper-row { grid-template-columns: 112px repeat(3, minmax(0, 1fr)) 124px minmax(0, 0.95fr); gap: 4px; }
+  .synth-rack:not([data-subtab="osc"]) .synth-upper-row { display: none; }
+  .synth-rack[data-subtab="osc"] .synth-page-row,
+  .synth-rack[data-subtab="osc"] .synth-lower-row { display: none; }
+  .s2-osc-panel .s2-knob-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .s2-macro-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .s2-env-canvas, .s2-lfo-canvas { height: 96px; }
+  .kb-dock { padding: 4px 8px 6px; gap: 4px; }
+  .kb-controls-strip { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; }
+  .kb-group { flex-wrap: nowrap; flex: 0 0 auto; }
+  .kb-keys-outer { height: 70px; }
+  .kb-voicing .kb-mono-btn, .kb-voicing .kb-legato-btn, .kb-voicing .kb-always-btn, .kb-voicing > .knob-widget { display: none; }
+  .app-nav .synth-subtab-btn { min-width: 0; padding: 0 10px; font-size: 11px; }
+  .preset-bar select { width: 200px; }
+  .brand-badge .kb-oct-badge { font-size: 8px; padding: 1px 4px; }
+  .s2-map-hint { display: none; }
+  .s2-map-bar { padding: 2px 6px; }
+  .s2-map-bar .s2-map-chip { min-height: 22px; height: 22px; }
+  .synth-mod-row .s2-panel-head { min-height: 26px; padding: 2px 6px; }
+  .synth-mod-row .s2-env-canvas, .synth-mod-row .s2-lfo-canvas { height: 70px; }
+  .synth-mod-row .s2-macro-grid { grid-template-columns: repeat(4, 1fr); gap: 2px 2px; padding: 4px; }
+  .synth-mod-row .s2-knob-row { padding: 2px 6px; }
+  .s2-lfo-tabs { flex-wrap: nowrap; }
+  .s2-lfo-tabs .s2-flt-tab { flex: 1 1 0; min-height: 22px; font-size: 9px; }
+  .s2-lfo-panel > .s2-lfo-sel { position: absolute; right: 6px; top: 34px; width: 130px; opacity: 0.92; }
+  .s2-lfo-panel { position: relative; }
+  .s2-import-btn { min-height: 22px; font-size: 9px; }
+  .synth-upper-row .s2-wt-canvas { height: 62px; }
+  .synth-upper-row .s2-panel-head { min-height: 28px; padding: 3px 6px; }
+}
+
 </style>
 </head>
 <body>
@@ -6731,6 +6845,7 @@ function mountSynthUi(container, engine) {
     { id: 'mix', label: 'MIX' },
     { id: 'fx', label: 'FX' },
     { id: 'matrix', label: 'MATRIX' },
+    { id: 'global', label: 'GLOBAL' },
     { id: 'seq', label: 'ARP / CLIP' },
     { id: 'mod', label: 'ENV / LFO' },
     { id: 'eq', label: 'DYN EQ' },
@@ -6825,9 +6940,12 @@ function mountSynthUi(container, engine) {
   // ==========================================================
   // ROW 1: UPPER GENERATOR STRIP (SUB + OSC A/B/C + NOISE + FILTERS)
   // ==========================================================
+  const pageArea = document.createElement('div');
+  pageArea.className = 'synth-page-area';
+  root.appendChild(pageArea);
   const upperRow = document.createElement('div');
   upperRow.className = 'synth-upper-row';
-  root.appendChild(upperRow);
+  pageArea.appendChild(upperRow);
 
   // --- SUB OSCILLATOR PANEL ---
   const subCard = document.createElement('section');
@@ -7589,7 +7707,7 @@ function mountSynthUi(container, engine) {
   // ==========================================================
   const pageRow = document.createElement('div');
   pageRow.className = 'synth-page-row';
-  root.appendChild(pageRow);
+  pageArea.appendChild(pageRow);
   const modRow = document.createElement('div');
   modRow.className = 'synth-mod-row';
   root.appendChild(modRow);
@@ -8056,6 +8174,18 @@ function mountSynthUi(container, engine) {
     }
   }
   modRow.appendChild(lfoCard);
+  const voiceCard = document.createElement('section');
+  voiceCard.className = 's2-panel s2-voicing-panel';
+  voiceCard.dataset.section = 'mod';
+  voiceCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">VOICING</span></div>';
+  const voiceBody = document.createElement('div');
+  voiceBody.className = 's2-voicing-body';
+  voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan'));
+  mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
+  voiceCard.appendChild(voiceBody);
+  modRow.appendChild(voiceCard);
   drawLfoCanvas();
 
   // --- FFT / HARMONIC WAVETABLE EDITOR ---
@@ -8405,6 +8535,32 @@ function mountSynthUi(container, engine) {
     recStatus.textContent = `Exported ${len} steps as bass-clip.mid`;
   });
   pageRow.appendChild(recCard);
+
+  const globalCard = document.createElement('section');
+  globalCard.className = 's2-panel s2-global-panel';
+  globalCard.dataset.section = 'global';
+  globalCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">GLOBAL</span></div>';
+  const globalRow = document.createElement('div');
+  globalRow.className = 's2-knob-row s2-global-row';
+  mountParamKnob(globalRow, PARAM_ID.MASTER_GAIN, { label: 'MAIN', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, PARAM_ID.BPM, { label: 'BPM', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 48, color: '#2ba6e1' });
+  mountParamKnob(globalRow, 287, { label: 'MONO BELOW', size: 48, color: '#2ba6e1' });
+  globalCard.appendChild(globalRow);
+  const globalFlags = document.createElement('div');
+  globalFlags.className = 's2-clip-edit s2-global-flags';
+  globalFlags.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_SC, 'KICK SIDECHAIN', 'is-cyan'));
+  globalFlags.appendChild(makeToggle(PARAM_ID.KICK_AUDIBLE, 'KICK AUDIBLE', 'is-cyan'));
+  globalCard.appendChild(globalFlags);
+  const globalNote = document.createElement('div');
+  globalNote.className = 's2-import-status';
+  globalNote.textContent = 'Patch save, init, import and export are under MENU. Transpose, key and scale sit above the keyboard.';
+  globalCard.appendChild(globalNote);
+  pageRow.appendChild(globalCard);
   const timelineCard = document.createElement('section');
   timelineCard.className = 's2-panel s2-rec-panel s2-timeline-panel';
   timelineCard.dataset.section = 'rec';
@@ -8647,7 +8803,7 @@ function mountSynthUi(container, engine) {
   // ==========================================================
   const lowerRow = document.createElement('div');
   lowerRow.className = 'synth-lower-row';
-  root.appendChild(lowerRow);
+  pageArea.appendChild(lowerRow);
 
   // --- FX RACK + SCOPE ---
   const fxCard = document.createElement('section');
@@ -13647,7 +13803,8 @@ function bootstrapBassSynthApp() {
   const brandDot = document.createElement('span');
   brandDot.className = 'brand-dot';
   const brandTitle = document.createElement('span');
-  brandTitle.textContent = 'SERUM 2 BASS + MAutoDynamicEq';
+  brandTitle.textContent = 'SERUM 2 BASS';
+  brandTitle.className = 'brand-title';
   const statusPill = document.createElement('span');
   statusPill.className = 'kb-oct-badge';
   statusPill.textContent = 'INIT WASM...';
@@ -13792,7 +13949,7 @@ function bootstrapBassSynthApp() {
   const audioBtn = document.createElement('button');
   audioBtn.type = 'button';
   audioBtn.className = 'hdr-btn is-audio-btn';
-  audioBtn.textContent = 'START AUDIO / PLAY BASS';
+  audioBtn.textContent = '▶ START';
 
   const panicBtn = document.createElement('button');
   panicBtn.type = 'button';
@@ -13840,11 +13997,40 @@ function bootstrapBassSynthApp() {
   importInput.accept = '.json,application/json';
   importInput.style.display = 'none';
 
+  const menuWrap = document.createElement('div');
+  menuWrap.className = 'hdr-menu';
+  const menuBtn = document.createElement('button');
+  menuBtn.type = 'button';
+  menuBtn.className = 'hdr-btn hdr-menu-btn';
+  menuBtn.textContent = 'MENU';
+  menuBtn.setAttribute('aria-haspopup', 'true');
+  const menuPanel = document.createElement('div');
+  menuPanel.className = 'hdr-menu-panel';
+  menuPanel.hidden = true;
+  [savePresetBtn, delPresetBtn, initPresetBtn, exportBtn, importBtn, panicBtn].forEach((b) => menuPanel.appendChild(b));
+  savePresetBtn.textContent = 'SAVE PRESET';
+  delPresetBtn.textContent = 'DELETE PRESET';
+  initPresetBtn.textContent = 'INIT PRESET';
+  exportBtn.textContent = 'EXPORT PATCH';
+  importBtn.textContent = 'IMPORT PATCH';
+  const setMenu = (open) => {
+    menuPanel.hidden = !open;
+    menuBtn.classList.toggle('is-active', open);
+  };
+  menuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setMenu(menuPanel.hidden);
+  });
+  menuPanel.addEventListener('click', () => setMenu(false));
+  document.addEventListener('pointerdown', (e) => {
+    if (!menuWrap.contains(e.target)) setMenu(false);
+  });
+  menuWrap.appendChild(menuBtn);
+  menuWrap.appendChild(menuPanel);
+
+  actionsBar.appendChild(menuWrap);
   actionsBar.appendChild(audioBtn);
-  actionsBar.appendChild(panicBtn);
   actionsBar.appendChild(mainWrap);
-  actionsBar.appendChild(exportBtn);
-  actionsBar.appendChild(importBtn);
   actionsBar.appendChild(importInput);
   headerEl.appendChild(actionsBar);
 
@@ -13853,7 +14039,7 @@ function bootstrapBassSynthApp() {
   let synthUi = null;
   let eqUi = null;
   let keyboardUi = null;
-  let currentView = window.innerWidth >= 1100 ? 'split' : 'synth';
+  let currentView = 'synth';
   let rafId = 0;
 
   const navHost = document.createElement('div');
@@ -13921,9 +14107,9 @@ function bootstrapBassSynthApp() {
     const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
     audioBtn.classList.toggle('is-running', st.running);
     if (!st.running) {
-      audioBtn.textContent = 'START AUDIO / PLAY BASS';
+      audioBtn.textContent = '▶ START';
     } else {
-      audioBtn.textContent = playing ? 'STOP BASS' : 'PLAY BASS';
+      audioBtn.textContent = playing ? '■ STOP' : '▶ PLAY';
     }
   }
 

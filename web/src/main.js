@@ -26,7 +26,8 @@ function bootstrapBassSynthApp() {
   const brandDot = document.createElement('span');
   brandDot.className = 'brand-dot';
   const brandTitle = document.createElement('span');
-  brandTitle.textContent = 'SERUM 2 BASS + MAutoDynamicEq';
+  brandTitle.textContent = 'SERUM 2 BASS';
+  brandTitle.className = 'brand-title';
   const statusPill = document.createElement('span');
   statusPill.className = 'kb-oct-badge';
   statusPill.textContent = 'INIT WASM...';
@@ -171,7 +172,7 @@ function bootstrapBassSynthApp() {
   const audioBtn = document.createElement('button');
   audioBtn.type = 'button';
   audioBtn.className = 'hdr-btn is-audio-btn';
-  audioBtn.textContent = 'START AUDIO / PLAY BASS';
+  audioBtn.textContent = '▶ START';
 
   const panicBtn = document.createElement('button');
   panicBtn.type = 'button';
@@ -219,11 +220,40 @@ function bootstrapBassSynthApp() {
   importInput.accept = '.json,application/json';
   importInput.style.display = 'none';
 
+  const menuWrap = document.createElement('div');
+  menuWrap.className = 'hdr-menu';
+  const menuBtn = document.createElement('button');
+  menuBtn.type = 'button';
+  menuBtn.className = 'hdr-btn hdr-menu-btn';
+  menuBtn.textContent = 'MENU';
+  menuBtn.setAttribute('aria-haspopup', 'true');
+  const menuPanel = document.createElement('div');
+  menuPanel.className = 'hdr-menu-panel';
+  menuPanel.hidden = true;
+  [savePresetBtn, delPresetBtn, initPresetBtn, exportBtn, importBtn, panicBtn].forEach((b) => menuPanel.appendChild(b));
+  savePresetBtn.textContent = 'SAVE PRESET';
+  delPresetBtn.textContent = 'DELETE PRESET';
+  initPresetBtn.textContent = 'INIT PRESET';
+  exportBtn.textContent = 'EXPORT PATCH';
+  importBtn.textContent = 'IMPORT PATCH';
+  const setMenu = (open) => {
+    menuPanel.hidden = !open;
+    menuBtn.classList.toggle('is-active', open);
+  };
+  menuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setMenu(menuPanel.hidden);
+  });
+  menuPanel.addEventListener('click', () => setMenu(false));
+  document.addEventListener('pointerdown', (e) => {
+    if (!menuWrap.contains(e.target)) setMenu(false);
+  });
+  menuWrap.appendChild(menuBtn);
+  menuWrap.appendChild(menuPanel);
+
+  actionsBar.appendChild(menuWrap);
   actionsBar.appendChild(audioBtn);
-  actionsBar.appendChild(panicBtn);
   actionsBar.appendChild(mainWrap);
-  actionsBar.appendChild(exportBtn);
-  actionsBar.appendChild(importBtn);
   actionsBar.appendChild(importInput);
   headerEl.appendChild(actionsBar);
 
@@ -232,7 +262,7 @@ function bootstrapBassSynthApp() {
   let synthUi = null;
   let eqUi = null;
   let keyboardUi = null;
-  let currentView = window.innerWidth >= 1100 ? 'split' : 'synth';
+  let currentView = 'synth';
   let rafId = 0;
 
   const navHost = document.createElement('div');
@@ -300,9 +330,9 @@ function bootstrapBassSynthApp() {
     const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
     audioBtn.classList.toggle('is-running', st.running);
     if (!st.running) {
-      audioBtn.textContent = 'START AUDIO / PLAY BASS';
+      audioBtn.textContent = '▶ START';
     } else {
-      audioBtn.textContent = playing ? 'STOP BASS' : 'PLAY BASS';
+      audioBtn.textContent = playing ? '■ STOP' : '▶ PLAY';
     }
   }
 
