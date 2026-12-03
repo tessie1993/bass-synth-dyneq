@@ -48,21 +48,21 @@ const V1_SOURCES = { 2: 2, 3: 3, 4: 4, 5: 6, 6: 7, 7: 8, 8: 9, 9: 16, 10: 17, 24
 const V2_TO_OURS = { 2: 1, 3: 2, 4: 3, 6: 4, 7: 5, 8: 6, 9: 7, 16: 12, 17: 13, 25: 8, 26: 9, 27: 10, 28: 11 };
 const SRC_LABEL = { 2: 'ENV 1', 3: 'ENV 2', 4: 'ENV 3', 5: 'LFO 1', 6: 'LFO 2', 7: 'LFO 3', 8: 'LFO 4', 9: 'velocity', 10: 'note', 24: 'macro 1', 25: 'macro 2', 26: 'macro 3', 27: 'macro 4' };
 
-const OSC = (o, k) => 100 + 20 * o + k;
+const V1_OSC_ID = (o, k) => 100 + 20 * o + k;
 const CUT_SCALE = Math.log2(22050 / 8.1758) / Math.log2(20000 / 20);
 // Matrix destination (blob parameter index) -> [our id, amount scale, label].
 const V1_DESTS = (() => {
   const t = {};
   [P.oscA, P.oscB].forEach((b, o) => {
     const n = o ? 'OSC B' : 'OSC A';
-    t[b + OSC_OFS.vol] = [OSC(o, 18), 1, `${n} level`];
-    t[b + OSC_OFS.pan] = [OSC(o, 17), 1, `${n} pan`];
-    t[b + OSC_OFS.fine] = [OSC(o, 5), 1, `${n} fine`];
-    t[b + OSC_OFS.coarse] = [OSC(o, 5), 64, `${n} coarse pitch (as fine tune)`];
-    t[b + OSC_OFS.detune] = [OSC(o, 8), 1, `${n} detune`];
-    t[b + OSC_OFS.blend] = [OSC(o, 9), 1, `${n} blend`];
-    t[b + OSC_OFS.warp] = [OSC(o, 14), 1, `${n} warp`];
-    t[b + OSC_OFS.pos] = [OSC(o, 6), 1, `${n} table position`];
+    t[b + OSC_OFS.vol] = [V1_OSC_ID(o, 18), 1, `${n} level`];
+    t[b + OSC_OFS.pan] = [V1_OSC_ID(o, 17), 1, `${n} pan`];
+    t[b + OSC_OFS.fine] = [V1_OSC_ID(o, 5), 1, `${n} fine`];
+    t[b + OSC_OFS.coarse] = [V1_OSC_ID(o, 5), 64, `${n} coarse pitch (as fine tune)`];
+    t[b + OSC_OFS.detune] = [V1_OSC_ID(o, 8), 1, `${n} detune`];
+    t[b + OSC_OFS.blend] = [V1_OSC_ID(o, 9), 1, `${n} blend`];
+    t[b + OSC_OFS.warp] = [V1_OSC_ID(o, 14), 1, `${n} warp`];
+    t[b + OSC_OFS.pos] = [V1_OSC_ID(o, 6), 1, `${n} table position`];
   });
   t[P.noiseLevel] = [172, 1, 'NOISE level'];
   t[P.subLevel] = [163, 1, 'SUB level'];
@@ -276,7 +276,7 @@ function buildTree(rd, prm, notes) {
   return data;
 }
 
-function mapMatrix(rows, mapped, notes) {
+function mapV1Matrix(rows, mapped, notes) {
   const ids = [];
   for (const r of rows) {
     const label = `MATRIX ${r.slot + 1}`;
@@ -310,8 +310,8 @@ export function mapRefLegacyPreset(rd, fileName = '') {
   const data = buildTree(rd, prm, notes);
   const name = String(fileName || rd.name || 'Imported').replace(/\.[^.]+$/, '').trim().slice(0, 48) || 'Imported';
   const mapped = mapRefPreset(data, { presetName: name });
-  notes.pos.forEach((p, o) => { if (p != null) mapped.params.set(OSC(o, 6), p); });
-  mapMatrix(readMatrix(rd.blob, prm), mapped, notes);
+  notes.pos.forEach((p, o) => { if (p != null) mapped.params.set(V1_OSC_ID(o, 6), p); });
+  mapV1Matrix(readMatrix(rd.blob, prm), mapped, notes);
   for (let i = 0; i < V1.count; i++) {
     if (DECODED.has(i)) continue;
     const v = prm[i];
