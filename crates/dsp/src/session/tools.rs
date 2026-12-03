@@ -121,7 +121,7 @@ impl Session {
                 t.placements = hit.clone();
                 t.sort();
                 for i in 0..frames {
-                    let (l, r) = Self::render_audio(t, audio_clips, pool, start + i as f64 * tps, bpm);
+                    let (l, r) = Self::render_audio(t, audio_clips, pool, start + i as f64 * tps, bpm, None);
                     ch[0][i] = l;
                     ch[1][i] = r;
                 }

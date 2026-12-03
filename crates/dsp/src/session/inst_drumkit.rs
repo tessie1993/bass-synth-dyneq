@@ -1031,6 +1031,10 @@ impl DrumKit {
             src: 0.0,
             loop_lo: lo,
             loop_hi: hi,
+            warp: false,
+            wbeat: 0.0,
+            wend: 0.0,
+            wslot: 0,
         };
         match fx_kind {
             fx::STRETCH => {
