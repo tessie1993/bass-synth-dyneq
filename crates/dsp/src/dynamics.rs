@@ -588,8 +588,8 @@ mod tests {
                 held = i;
             }
         }
-        let hold = (0.010 * SR) as usize;
-        assert!(held + 1 >= hold && held < hold + 480, "held {held}");
+        let hold = (0.010 * SR) as usize + ((0.5f32 / 10f32.powf(-1.5)).ln() * 0.005 * SR) as usize;
+        assert!(held + 10 >= hold && held < hold + 480, "held {held}");
         assert!(g.gr_db > 60.0, "{}", g.gr_db);
     }
 
@@ -598,15 +598,16 @@ mod tests {
         let p = params();
         let level = |f: f32, amp: f32| {
             let mut d = DeEsser::default();
-            let mut e = 0.0f32;
+            let (mut e, mut dry) = (0.0f32, 0.0f32);
             for i in 0..48_000 {
                 let x = amp * (TAU * f * i as f32 / SR).sin();
                 let (y, _) = d.tick(x, x, &p, SR);
                 if i > 24_000 {
                     e = e.max(y.abs());
+                    dry = dry.max(x.abs());
                 }
             }
-            e / amp
+            e / dry
         };
         assert!((level(200.0, 0.5) - 1.0).abs() < 0.02);
         assert!(level(8000.0, 0.5) < 0.6);

@@ -643,19 +643,22 @@ impl Session {
         self.groove_add(g)
     }
 
-    /// New groove from the onsets of an audio clip's region (at the session tempo).
+    /// New groove from the onsets of an audio clip's region, timed by its warp markers when
+    /// warped, else at the session tempo.
     pub fn groove_extract_audio(&mut self, clip: usize, base: u8) -> i32 {
         let Some(Some(c)) = self.audio_clips.get(clip) else { return -1 };
         let Some(s) = self.pool.get(c.sample) else { return -1 };
-        let f0 = c.start.max(0.0) as usize;
+        let f0 = (c.start.max(0.0) as usize).min(s.frames());
         let f1 = if c.length > 0.0 { f0 + c.length as usize } else { s.frames() };
         let bpm = if self.bpm > 0.0 { self.bpm } else { 120.0 };
+        let markers = if c.warp && c.markers.len() >= 2 { c.markers.clone() } else { Vec::new() };
+        let map = super::audio2midi::TimeMap { f0, rate: s.rate.max(1.0), bpm, markers };
         let on = super::audio2midi::onsets(s, f0, f1.min(s.frames()));
         if on.is_empty() {
             return -1;
         }
         let top = on.iter().fold(1e-9f32, |m, o| m.max(o.1));
-        let notes: Vec<Note> = on.iter().map(|&(sec, lvl)| Note::new(sec * bpm / 60.0 * PPQN, 1.0, 60, (lvl / top).clamp(0.01, 1.0))).collect();
+        let notes: Vec<Note> = on.iter().map(|&(fr, lvl)| Note::new(map.ticks(fr).max(0.0), 1.0, 60, (lvl / top).clamp(0.01, 1.0))).collect();
         let name = self.pool.name(c.sample).to_string();
         let g = extract(&notes, base, PPQN * 4.0, if name.is_empty() { "AUDIO GROOVE" } else { &name });
         self.groove_add(g)

@@ -3536,16 +3536,13 @@ pub unsafe extern "C" fn session_smf_import(ptr: *mut WasmHost, len: usize, whic
     let n = len.min(host.session_doc.len());
     let doc = core::mem::take(&mut host.session_doc);
     host.engine.session.checkpoint(0, 0);
-    let r = host.engine.session.import_smf(&doc[..n], which, if dest >= 0 { Some(dest as usize) } else { None }, at);
+    let r = host.engine.session.import_smf(&doc[..n], which, if dest >= 0 { Some(dest as usize) } else { None }, at, flags);
     host.session_doc = doc;
     let Some(r) = r else { return -1 };
     if flags & bass_synth_dsp::session::smf::IMPORT_TEMPO != 0 {
         if let Some(t) = r.tempo {
             host.engine.set_param(1, t as f32);
         }
-    }
-    if flags & bass_synth_dsp::session::smf::IMPORT_METER != 0 {
-        host.engine.session.metronome.beats_per_bar = r.num as u32;
     }
     ids_out(host, &r.clips) as i32
 }
@@ -3598,6 +3595,27 @@ pub unsafe extern "C" fn session_track_xfade_shape(ptr: *mut WasmHost, track: u3
         t.xfade_eq = shape == 1;
     }
     t.xfade_eq as i32
+}
+
+/// Chord start ticks of a HARMONY result into ext; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_chords(ptr: *mut WasmHost) -> u32 {
+    let host = &mut *ptr;
+    let WasmHost { engine, ext_pcm, .. } = host;
+    let names = &engine.session.e4.a2m.names;
+    let n = names.len().min(USER_PCM_MAX);
+    for (o, (t, _)) in ext_pcm[..n].iter_mut().zip(names) {
+        *o = *t as f32;
+    }
+    n as u32
+}
+
+/// Name of chord `i` of a HARMONY result into the text buffer ("Am", "G7", "C/E").
+#[no_mangle]
+pub unsafe extern "C" fn session_a2m_chord_name(ptr: *mut WasmHost, i: u32) -> usize {
+    let host = &mut *ptr;
+    let Some(n) = host.engine.session.e4.a2m.names.get(i as usize).map(|x| x.1.clone()) else { return 0 };
+    write_text(host, &n)
 }
 
 // ---- SoundCraft ports: console ----
@@ -3985,4 +4003,246 @@ pub unsafe extern "C" fn session_simple_voices(ptr: *mut WasmHost, track: u32) -
     let host = &mut *ptr;
     let Some(s) = host.engine.session.tracks.get(track as usize).filter(|t| t.used).and_then(|t| t.ssmp()) else { return 0 };
     s.voice_positions(&mut host.ext_pcm[..64]) as u32
+}
+
+// ---- SoundCraft ports: editing, take lanes, comping, clip groups, automation modes ----
+
+fn tracks_in(host: &WasmHost, count: u32) -> Vec<usize> {
+    ext_ids(host, count).into_iter().map(|t| t as usize).collect()
+}
+
+/// Joins neighbouring placements of `track` in [a, b) (b NaN: around a) that continue the same material.
+#[no_mangle]
+pub unsafe extern "C" fn session_heal(ptr: *mut WasmHost, track: u32, a: f64, b: f64) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.heal(track as usize, a, b) as u32
+}
+
+/// Trims placements of the tracks in ext[..count] crossing `at`: start (1) or end (0) to `at`.
+#[no_mangle]
+pub unsafe extern "C" fn session_trim_to_insertion(ptr: *mut WasmHost, count: u32, at: f64, start: u32) -> u32 {
+    let host = &mut *ptr;
+    let tracks = tracks_in(host, count);
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.trim_to_insertion(&tracks, at, start != 0) as u32
+}
+
+/// Copies [a, b) of the tracks in ext[..count] `times` times after it, replacing what lies there.
+#[no_mangle]
+pub unsafe extern "C" fn session_repeat(ptr: *mut WasmHost, count: u32, a: f64, b: f64, times: u32) -> u32 {
+    let host = &mut *ptr;
+    let tracks = tracks_in(host, count);
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.repeat_range(&tracks, a, b, times as usize) as u32
+}
+
+/// Pastes the time clipboard repeatedly over [a, b) of the tracks in ext[..count].
+#[no_mangle]
+pub unsafe extern "C" fn session_repeat_to_fill(ptr: *mut WasmHost, count: u32, a: f64, b: f64) -> u32 {
+    let host = &mut *ptr;
+    let tracks = tracks_in(host, count);
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.repeat_to_fill(&tracks, a, b) as u32
+}
+
+/// Splits the tracks in ext[..count] at every `grid` ticks in [a, b].
+#[no_mangle]
+pub unsafe extern "C" fn session_separate_on_grid(ptr: *mut WasmHost, count: u32, a: f64, b: f64, grid: f64) -> u32 {
+    let host = &mut *ptr;
+    let tracks = tracks_in(host, count);
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.separate_on_grid(&tracks, a, b, grid) as u32
+}
+
+/// Moves the placements in ext[..count] (and their groups) by `delta` ticks, replacing what they land on.
+#[no_mangle]
+pub unsafe extern "C" fn session_nudge(ptr: *mut WasmHost, count: u32, delta: f64) -> u32 {
+    let host = &mut *ptr;
+    let ids = ext_ids(host, count);
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.shift_placements(&ids, delta) as u32
+}
+
+/// Stretches or trims the placements in ext[..count] to cover [a, b).
+#[no_mangle]
+pub unsafe extern "C" fn session_trim_to_fill(ptr: *mut WasmHost, count: u32, a: f64, b: f64) -> u32 {
+    let host = &mut *ptr;
+    let ids = ext_ids(host, count);
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.trim_to_fill(&ids, a, b) as u32
+}
+
+/// Removes quiet stretches of audio track `track` in [a, b); returns regions kept or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_strip_silence(ptr: *mut WasmHost, track: u32, a: f64, b: f64, thr_db: f32, min_gap: f64, pre: f64, post: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.strip_silence(track as usize, a, b, thr_db, min_gap, pre, post)
+}
+
+/// Fills empty stretches of [a, b) on audio `track` with copies of placement `tone`.
+#[no_mangle]
+pub unsafe extern "C" fn session_room_tone_fill(ptr: *mut WasmHost, track: u32, tone: u32, a: f64, b: f64, min_gap: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.room_tone_fill(track as usize, tone, a, b, min_gap)
+}
+
+/// Clip gain on the audio clips of the placements in ext[..count]: op 0 nudge by `db`, 1 clear.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_gain(ptr: *mut WasmHost, op: u32, count: u32, db: f32) -> u32 {
+    let host = &mut *ptr;
+    let ids = ext_ids(host, count);
+    host.engine.session.checkpoint(0, 0);
+    match op {
+        0 => host.engine.session.clip_gain_nudge(&ids, db) as u32,
+        1 => host.engine.session.clip_gain_clear(&ids) as u32,
+        _ => 0,
+    }
+}
+
+/// Copies gain and gain envelope of audio clip `src` to audio clip `dst`.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_gain_copy(ptr: *mut WasmHost, src: u32, dst: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.clip_gain_copy(src as usize, dst as usize) as u32
+}
+
+/// Writes gain `g` over clip ticks [a, b) of an audio clip's gain envelope.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_env_write(ptr: *mut WasmHost, clip: u32, a: f64, b: f64, g: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.clip_env_write(clip as usize, a, b, g) as u32
+}
+
+/// Names the MIDI clips of the placements in ext[..count] in time order: text[..len] + number from `first`.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_auto_rename(ptr: *mut WasmHost, count: u32, len: u32, first: u32, zeros: u32) -> u32 {
+    let host = &mut *ptr;
+    let ids = ext_ids(host, count);
+    let Some(name) = text_in(host, len as usize) else { return 0 };
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.clip_auto_rename(&ids, &name, first, zeros) as u32
+}
+
+/// Clips no placement or take lane uses, into ext as (kind 0 MIDI / 1 audio, id) pairs; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_clips_unused(ptr: *mut WasmHost) -> u32 {
+    let host = &mut *ptr;
+    let list = host.engine.session.clips_unused();
+    let n = list.len().min(USER_PCM_MAX / 2);
+    for (k, &(kind, id)) in list.iter().take(n).enumerate() {
+        host.ext_pcm[2 * k] = kind as f32;
+        host.ext_pcm[2 * k + 1] = id as f32;
+    }
+    n as u32
+}
+
+/// Frees an unused clip (kind 0 MIDI / 1 audio).
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_clear_unused(ptr: *mut WasmHost, kind: u32, id: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.clip_clear_unused(kind.min(1) as u8, id) as u32
+}
+
+/// Take lane command on `track`: 0 new empty (the comp moves into it), 1 new copy of the comp,
+/// 2 select `lane` (swap with the comp), 3 remove `lane`, 4 flatten, 5 promote [a, b) of `lane`.
+#[no_mangle]
+pub unsafe extern "C" fn session_take_lane(ptr: *mut WasmHost, op: u32, track: u32, lane: u32, a: f64, b: f64) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    let (t, l) = (track as usize, lane as usize);
+    s.checkpoint(0, 0);
+    match op {
+        0 | 1 => s.take_lane_new(t, op == 1),
+        2 => s.take_lane_select(t, l) as i32,
+        3 => s.take_lane_remove(t, l) as i32,
+        4 => s.take_flatten(t) as i32,
+        5 => s.take_promote(t, l, a, b),
+        _ => -1,
+    }
+}
+
+/// Copies (mv 0) or moves (mv 1) [a, b) of the tracks in ext[..count] to a new take lane each.
+#[no_mangle]
+pub unsafe extern "C" fn session_take_copy_to_lane(ptr: *mut WasmHost, count: u32, a: f64, b: f64, mv: u32) -> u32 {
+    let host = &mut *ptr;
+    let tracks = tracks_in(host, count);
+    host.engine.session.checkpoint(0, 0);
+    host.engine.session.take_copy_to_lane(&tracks, a, b, mv != 0) as u32
+}
+
+/// Take lanes of `track`.
+#[no_mangle]
+pub unsafe extern "C" fn session_take_lane_count(ptr: *mut WasmHost, track: u32) -> u32 {
+    (*ptr).engine.session.take_lane_count(track as usize) as u32
+}
+
+/// Placements of a take lane into ext, 6 floats each: id, clip, start, length, offset, looped.
+#[no_mangle]
+pub unsafe extern "C" fn session_take_lane_list(ptr: *mut WasmHost, track: u32, lane: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.take_lane_list(track as usize, lane as usize, &mut host.ext_pcm[..]) as u32
+}
+
+/// Comp picks of `track` into ext, 3 floats each: start, end, lane.
+#[no_mangle]
+pub unsafe extern "C" fn session_take_picks(ptr: *mut WasmHost, track: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.take_picks(track as usize, &mut host.ext_pcm[..]) as u32
+}
+
+/// Revision counter of take lanes, picks and groups.
+#[no_mangle]
+pub unsafe extern "C" fn session_takes_rev(ptr: *mut WasmHost) -> u32 {
+    (*ptr).engine.session.takes.rev
+}
+
+/// Loop recording keeps each pass as a take lane (1) or layers the passes (0).
+#[no_mangle]
+pub unsafe extern "C" fn session_record_lanes(ptr: *mut WasmHost, on: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    if on <= 1 {
+        s.rec.lanes = on == 1;
+    }
+    s.rec.lanes as u32
+}
+
+/// Clip groups: op 0 group the placements in ext[..count] (returns the group number), 1 ungroup
+/// them (returns how many were grouped), 2 members of placement ext[0] into ext (returns the count).
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_group(ptr: *mut WasmHost, op: u32, count: u32) -> i32 {
+    let host = &mut *ptr;
+    let ids = ext_ids(host, count);
+    match op {
+        0 => {
+            host.engine.session.checkpoint(0, 0);
+            host.engine.session.clip_group(&ids)
+        }
+        1 => {
+            host.engine.session.checkpoint(0, 0);
+            host.engine.session.clip_ungroup(&ids) as i32
+        }
+        2 => {
+            let Some(&id) = ids.first() else { return 0 };
+            let m = host.engine.session.clip_group_members(id);
+            ids_out(host, &m) as i32
+        }
+        _ => -1,
+    }
+}
+
+/// Automation mode of track id `track` (0 read, 1 off, 2 touch, 3 latch, 4 touch/latch, 5 write,
+/// 6 trim); `mode` above 6 only reads it.
+#[no_mangle]
+pub unsafe extern "C" fn session_auto_mode(ptr: *mut WasmHost, track: u32, mode: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    if mode <= 6 {
+        s.checkpoint(0, 0);
+        s.set_auto_mode(track as usize, mode as u8);
+    }
+    s.auto_mode(track as usize) as u32
 }

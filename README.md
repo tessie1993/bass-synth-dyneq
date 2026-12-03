@@ -1,13 +1,8 @@
-# Bass Synth + MAutoDynamicEq (Rust/WASM)
+# Bass Synth DAW
 
-Live Web App: **https://tessie1993.github.io/bass-synth-dyneq/**
-
-A hybrid wavetable bass synthesizer + MeldaProduction MAutoDynamicEq 7-band dynamic equalizer written in pure Rust (`#![forbid(unsafe_code)]`) and compiled to WebAssembly (`wasm32-unknown-unknown`, zero imports).
-
-## Build Locally
+Live: https://tessie1993.github.io/bass-synth-dyneq/
 
 ```bash
-cargo test
 python3 scripts/build_bundle.py --rebuild-wasm
 python3 scripts/serve.py
 ```
