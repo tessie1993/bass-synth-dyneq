@@ -17,7 +17,7 @@ const TRIGGER_MANUAL: usize = 4;
 /// rate BPM, waveform (sine, triangle, square, saw up, saw down, half sine, 4 step triangle),
 /// trigger (free, single, beat clock, envelope, manual), manual trigger, link to tempo,
 /// duration (1/16, 1/8, 1 beat, 2 beats, 1 bar, 2 bars, 4 bars), threshold dB, attack ms, release ms.
-pub static AUTOPAN_PARAMS: [P; 14] = [
+pub const AUTOPAN_PARAMS: [P; 14] = [
     P::new(-24.0, 12.0, 0.0, LIN),
     P::new(0.0, 100.0, 100.0, LIN),
     P::new(-100.0, 100.0, 0.0, LIN),

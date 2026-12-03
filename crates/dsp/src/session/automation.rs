@@ -11,6 +11,8 @@ pub const DEV_KIT: u8 = 3;
 pub const DEV_FX: u8 = 4;
 pub const DEV_MIDIFX: u8 = 5;
 pub const DEV_SONG: u8 = 6;
+pub const DEV_POLY: u8 = 7;
+pub const DEV_SIMPLE: u8 = 8;
 
 pub const KIND_LINEAR: u8 = 0;
 pub const KIND_INT: u8 = 1;
@@ -791,6 +793,8 @@ fn target_of_edit(kind: u32, key: u32) -> Option<Target> {
         }
         22 => Target::new(key / 64, DEV_KIT, 0, key % 64),
         26 => Target::new(key / 256, DEV_SAMPLER, 0, key % 256),
+        70 => Target::new(key / 256, DEV_POLY, 0, key % 256),
+        71 => Target::new(key / 256, DEV_SIMPLE, 0, key % 256),
         super::midifx::UNDO_KIND_FIELD => Target::new(key >> 16, DEV_MIDIFX, (key >> 8) & 0xFF, key & 0xFF),
         _ => return None,
     })
@@ -853,6 +857,8 @@ impl Session {
             DEV_KIT if t.slot >= KIT_LAYER_SLOT => find(&LAYER_PARAMS),
             DEV_KIT => find(&PAD_PARAMS),
             DEV_MIDIFX => find(midifx_params(self.mfx_kind(t.track, t.slot))),
+            DEV_POLY => super::inst_poly::PARAMS.get(t.param as usize).map(|p| p.spec(t.param)),
+            DEV_SIMPLE => super::inst_simple::PARAMS.get(t.param as usize).map(|p| p.spec(t.param)),
             _ => None,
         }
     }
@@ -878,7 +884,9 @@ impl Session {
                         }
                     }
                 }
-                InstKind::PolySynth | InstKind::SimpleSampler | InstKind::None => {}
+                InstKind::PolySynth => out.push((DEV_POLY, 0, 4, lanes(DEV_POLY, 0))),
+                InstKind::SimpleSampler => out.push((DEV_SIMPLE, 0, 5, lanes(DEV_SIMPLE, 0))),
+                InstKind::None => {}
             }
         }
         if ordinary || self.chain(track as usize).is_some() || track == master_id() {
@@ -908,6 +916,8 @@ impl Session {
             DEV_KIT if slot >= KIT_LAYER_SLOT => LAYER_PARAMS.to_vec(),
             DEV_KIT => PAD_PARAMS.to_vec(),
             DEV_MIDIFX => midifx_params(self.mfx_kind(track, slot)).to_vec(),
+            DEV_POLY => super::inst_poly::PARAMS.iter().enumerate().map(|(i, p)| p.spec(i as u32)).collect(),
+            DEV_SIMPLE => super::inst_simple::PARAMS.iter().enumerate().map(|(i, p)| p.spec(i as u32)).collect(),
             _ => Vec::new(),
         };
         for l in self.auto.lanes.iter().filter(|l| l.target.track == track && l.target.dev == dev && l.target.slot == slot) {
@@ -974,6 +984,8 @@ impl Session {
             DEV_FX => self.chain(ti).map(|c| c.get(t.param)),
             DEV_MIDIFX => self.mfx_get(t.track, t.slot, t.param),
             DEV_SONG => Some(if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 }),
+            DEV_POLY => self.ordinary(t.track)?.poly().map(|s| s.get(t.param)),
+            DEV_SIMPLE => self.ordinary(t.track)?.ssmp().map(|s| s.get(t.param)),
             _ => fallback,
         }
     }
@@ -1027,6 +1039,16 @@ impl Session {
             }
             DEV_MIDIFX => self.mfx_set(t.track, t.slot, t.param, real),
             DEV_SONG => self.auto.tempo = Some(real.clamp(40.0, 240.0) as f64),
+            DEV_POLY => {
+                if let Some(s) = self.tracks.get_mut(ti).filter(|t| t.used).and_then(|t| t.poly_mut()) {
+                    s.set(t.param, real);
+                }
+            }
+            DEV_SIMPLE => {
+                if let Some(s) = self.tracks.get_mut(ti).filter(|t| t.used).and_then(|t| t.ssmp_mut()) {
+                    s.set(t.param, real);
+                }
+            }
             _ => {}
         }
     }
@@ -1038,7 +1060,7 @@ impl Session {
         if let Some(i) = self.auto.find(t) {
             return Some(self.auto.lanes[i].id);
         }
-        if !create || self.auto.lanes.len() >= MAX_LANES || t.dev > DEV_SONG {
+        if !create || self.auto.lanes.len() >= MAX_LANES || t.dev > DEV_SIMPLE {
             return None;
         }
         let spec = self.auto_spec(t);

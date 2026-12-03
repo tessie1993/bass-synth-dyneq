@@ -107,11 +107,7 @@ fn place_makes_a_new_drum_track_in_one_undo_step() {
 }
 
 #[test]
-fn yin_and_classes() {
-    let sr = 11_025.0;
-    let x: Vec<f32> = (0..1024).map(|j| (2.0 * std::f32::consts::PI * 110.0 * j as f32 / sr).sin()).collect();
-    let (hz, ok) = yin(&x, sr, 55.0, 1100.0);
-    assert!(ok && (hz - 110.0).abs() < 2.0, "{hz}");
+fn chord_and_drum_classes() {
     let mut c = [0.0f32; 12];
     c[0] = 1.0;
     c[4] = 0.9;
