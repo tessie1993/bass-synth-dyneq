@@ -3030,6 +3030,7 @@ pub unsafe extern "C" fn session_job_take(ptr: *mut WasmHost, id: u32) -> i32 {
         e.session.checkpoint(0, 0);
     }
     e.job_take(id)
+}
 
 // ---------------------------------------------------------------------------------------------
 // MIDI tools, groove pool, keys and scales, velocity deviation, audio to MIDI
