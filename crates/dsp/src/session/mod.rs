@@ -9,6 +9,7 @@ pub mod fxchain;
 pub mod input;
 pub mod inst_drumkit;
 pub mod inst_ops;
+pub mod jobs;
 pub mod inst_sampler;
 pub mod midifx;
 #[cfg(test)]
