@@ -3948,6 +3948,32 @@ mod reference_fn_tests {
         assert_eq!(e.get_param(800), 0.0);
     }
 
+    fn rising_crossings(setup: &[(u32, f32)]) -> usize {
+        let mut e = init();
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e.note_on(33, 1.0);
+        let x = render(&mut e, 24_000);
+        x[4800..].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
+    }
+
+    #[test]
+    fn coarse_pitch_shifts_by_semitones_and_is_a_mod_destination() {
+        let base = rising_crossings(&[]) as f32;
+        let up = rising_crossings(&[(3700, 12.0)]) as f32;
+        let down = rising_crossings(&[(3700, -12.0)]) as f32;
+        assert!((up / base - 2.0).abs() < 0.1, "coarse +12: {base} -> {up}");
+        assert!((down / base - 0.5).abs() < 0.05, "coarse -12: {base} -> {down}");
+        let modded = rising_crossings(&[(800, 34.0), (801, 3700.0), (802, 12.0 / 128.0)]) as f32;
+        assert!((modded / base - 2.0).abs() < 0.1, "coarse mod +12: {base} -> {modded}");
+        let mut e = init();
+        e.set_param(3700, 99.0);
+        assert_eq!(e.get_param(3700), 64.0);
+        e.set_param(3702, -99.0);
+        assert_eq!(e.get_param(3702), -64.0);
+    }
+
     fn per_note_levels(setup: &[(u32, f32)], notes: usize) -> Vec<f32> {
         let mut e = init();
         e.set_param(118, 0.0);

@@ -5,6 +5,7 @@ pub mod fxchain;
 pub mod pool;
 pub mod sampler;
 pub mod store;
+pub mod tools;
 pub mod strip;
 pub mod transport;
 #[cfg(test)]
@@ -71,6 +72,13 @@ impl Placement {
     }
 }
 
+/// A frozen track's bounce: pool sample starting at tick 0, rendered at `bpm`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frozen {
+    pub sample: i32,
+    pub bpm: f64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NoteEvent {
     pub on: bool,
@@ -101,6 +109,8 @@ pub struct Track {
     /// Own synth engine of an extra synth track (voice path and its patch's FX rack).
     pub synth: Option<Box<BassSynthEngine>>,
     synth_quiet: u32,
+    /// Plays a bounce of the track instead of its instrument and inserts.
+    pub frozen: Option<Frozen>,
     /// Cached patch text of `synth`, dropped on every edit.
     patch: Option<std::sync::Arc<str>>,
 }
@@ -113,6 +123,7 @@ impl Track {
             synth: None,
             synth_quiet: 0,
             patch: None,
+            frozen: None,
             used: false,
             kind: TrackKind::Audio,
             strip: Strip::default(),
@@ -143,6 +154,7 @@ impl Track {
         }
         self.synth_quiet = 0;
         self.patch = None;
+        self.frozen = None;
     }
 
     fn sort(&mut self) {
@@ -210,6 +222,8 @@ pub struct Session {
     taps: [[f32; 2]; NUM_TRACK_TAPS],
     stop_tick: f64,
     stop_fade: u32,
+    /// Offline bounce: the track whose signal after its inserts is collected, and the buffer.
+    capture: Option<(usize, Vec<f32>)>,
     undo: Vec<store::Snap>,
     redo: Vec<store::Snap>,
     last_edit: (u32, u32),
@@ -253,6 +267,7 @@ impl Session {
             taps: [[0.0; 2]; NUM_TRACK_TAPS],
             stop_tick: 0.0,
             stop_fade: 0,
+            capture: None,
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: (u32::MAX, u32::MAX),
@@ -418,6 +433,7 @@ impl Session {
         t.n_active = 0;
         t.sampler.panic();
         t.synth = None;
+        t.frozen = None;
         true
     }
 
@@ -899,16 +915,22 @@ impl Session {
                     let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 };
                     Self::release_all(t, &mut sink, pool, sr);
                     t.play.placement = NONE;
-                    if t.kind != TrackKind::Audio {
+                    if t.kind != TrackKind::Audio && t.frozen.is_none() {
                         Self::chase_midi(t, midi_clips, &mut sink, pool, sr, lo);
                     }
                 }
             }
             for (ti, t) in tracks.iter_mut().enumerate() {
-                if !t.used || t.placements.is_empty() && t.n_active == 0 {
+                if !t.used || t.placements.is_empty() && t.n_active == 0 && t.frozen.is_none() {
                     continue;
                 }
-                if t.kind == TrackKind::Audio {
+                if let Some(f) = t.frozen {
+                    if let Some(smp) = pool.get(f.sample) {
+                        let x = a / PPQN * 60.0 / f.bpm * smp.rate as f64;
+                        let (l, r) = smp.read2(x);
+                        t.dry = [l, r];
+                    }
+                } else if t.kind == TrackKind::Audio {
                     let (l, r) = Self::render_audio(t, audio_clips, pool, a, bpm);
                     t.dry = [l, r];
                 } else {
@@ -949,6 +971,7 @@ impl Session {
             let g = t.strip.step(audible, coef);
             if ti == 0 {
                 g0 = g;
+            } else if t.frozen.is_some() {
             } else if t.kind == TrackKind::Sampler {
                 let (l, r) = t.sampler.render(pool, sr);
                 t.dry = [l, r];
@@ -975,7 +998,7 @@ impl Session {
         let bpm = if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 };
         let beats = self.pos / PPQN;
         let coef = self.coef;
-        let Self { tracks, sends, taps, .. } = self;
+        let Self { tracks, sends, taps, capture, .. } = self;
         let (mut ml, mut mr) = (0.0_f32, 0.0_f32);
         let mut bus = [[0.0_f32; 2]; 2];
         for (ti, t) in tracks.iter_mut().enumerate() {
@@ -983,7 +1006,13 @@ impl Session {
                 continue;
             }
             let (dl, dr) = if ti == 0 { (l0, r0) } else { (t.dry[0], t.dry[1]) };
-            let (fl, fr) = t.fx.process(dl, dr, taps, bpm, beats);
+            let (fl, fr) = if t.frozen.is_some() { (dl, dr) } else { t.fx.process(dl, dr, taps, bpm, beats) };
+            if let Some((ct, buf)) = capture {
+                if *ct == ti && buf.len() + 2 <= buf.capacity() {
+                    buf.push(fl);
+                    buf.push(fr);
+                }
+            }
             let g = t.strip.current();
             let (l, r) = (fl * g[0], fr * g[1]);
             if t.strip.sends_on() {
