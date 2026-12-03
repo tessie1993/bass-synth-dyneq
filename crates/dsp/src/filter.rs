@@ -1087,3 +1087,7 @@ impl Default for StereoSynthFilter {
 #[cfg(test)]
 #[path = "filter_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "filter_compat_tests.rs"]
+mod compat_tests;
