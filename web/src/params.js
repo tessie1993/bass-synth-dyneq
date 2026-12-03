@@ -1114,6 +1114,7 @@ export function isModDest(id) {
   const n = Number(id) | 0;
   if (isFxSwitchDest(n) || isEqParamDest(n) || isEnvDest(n)) return true;
   if (n === 4 || n === 402 || (n >= 10 && n <= 17)) return true;
+  if (n >= 3700 && n <= 3702) return true;
   if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
   if (n === 163 || n === 164 || n === 172 || n === 173) return true;
   if (n >= 180 && n <= 199) return (n % 10 >= 2 && n % 10 <= 6) || n % 10 === 8;
@@ -1552,6 +1553,7 @@ export const PARAM_META = (function buildParamMeta() {
   def(1939, 'Clip Note Gate', 0, 1, 1, 1, '', false, 'bool');
   for (let n = 0; n < 60; n++) def(1940 + n, `Clip Note ${n + 1}`, 0, 16777216, 0, 1, '', false, 'int');
   def(3500, 'Arp Lane On', 0, 1, 0, 1, '', false, 'bool');
+  ['OSC A', 'OSC B', 'OSC C'].forEach((p, i) => def(3700 + i, `${p} Coarse`, -64, 64, 0, 0.01, 'st', false, 'float'));
   def(3501, 'Arp Lane Length', 1, 32, 16, 1, '', false, 'int');
   for (let n = 0; n < 32; n++) def(3504 + n, `Arp Lane Step ${n + 1}`, 0, 262143, 0, 1, '', false, 'int');
 
@@ -1676,7 +1678,7 @@ function modDestGroupIndex(n) {
   }
   if (n === 287 || n === 1431 || (n >= 2058 && n <= 2061)) return 100 + fx.length;
   if (n === 4 || (n >= 10 && n <= 17)) return 0;
-  if (n >= 100 && n <= 159) return 1;
+  if ((n >= 100 && n <= 159) || (n >= 3700 && n <= 3702)) return 1;
   if (n >= 160 && n <= 179) return 2;
   if (n >= 180 && n <= 199) return 3;
   if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return 4;

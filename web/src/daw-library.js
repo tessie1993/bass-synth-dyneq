@@ -1,20 +1,20 @@
 // Library of samples, MIDI clips and sampler kits: factory packs plus user items kept on the device.
-import { parseWav } from './content-packs.js';
+import { contentParseWav } from './content-packs.js';
 import { openSheet } from './ui-shell.js';
-import { readJson, writeJson, writePcm, readPcm, removeFile } from './daw-store.js';
-import { uploadSample, previewPcm, stopPreview, decodeAudioFile, parseMidi, PPQN } from './daw-core.js';
+import { dawReadJson, dawWriteJson, dawWritePcm, dawReadPcm, dawRemoveFile } from './daw-store.js';
+import { dawUploadSample, dawPreviewPcm, dawStopPreview, dawDecodeAudio, dawParseMidi, DAW_PPQN } from './daw-core.js';
 
-const INDEX = 'library.json';
-const SAMPLE_PACKS = ['vcsl-percussion', 'sub-808', 'bass-hits', 'noise-texture', 'loops'];
+const _DL_INDEX = 'library.json';
+const _DL_PACKS = ['vcsl-percussion', 'sub-808', 'bass-hits', 'noise-texture', 'loops'];
 
-const pad = (ids) => ids.map((id) => (id ? { ref: 'pack:' + id } : null));
-export const FACTORY_KITS = [
-  { id: 'kit:acoustic', name: 'Acoustic Kit', pads: pad([8001, 8004, 8008, 8011, 8012, 8013, 8024, 8025, 8007, 8010, 8014, 8016, 8017, 8019, 8020, 8002]), choke: { 3: 1, 4: 1, 5: 1 } },
-  { id: 'kit:808', name: '808 Kit', pads: pad([5014, 8005, 8009, 8011, 8012, 5001, 5002, 5003, 5015, 5016, 5017, 7004, 8014, 8016, 5012, 5004]), choke: { 3: 1, 4: 1 } },
-  { id: 'kit:hand', name: 'Hand Percussion', pads: pad([8021, 8022, 8023, 8026, 8027, 8028, 8029, 8030, 8031, 8018, 8019, 8020, 8016, 8017, 8014, 8015]) },
-  { id: 'kit:bass', name: 'Bass Hits', pads: pad([6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6013, 6014, 6015, 5013]) },
-  { id: 'kit:fx', name: 'Noise & FX', pads: pad([7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008, 7009, 7010, 7011, 5012, 8007, 8010, 8013, 5015]) },
-  { id: 'kit:tonal', name: 'Tonal Perc', pads: pad([8032, 8033, 8034, 8035, 8036, 8037, 8038, 8039, 8040, 8024, 8025, 8021, 8026, 8028, 8031, 5008]) },
+const _dlPads = (ids) => ids.map((id) => (id ? { ref: 'pack:' + id } : null));
+export const DAW_FACTORY_KITS = [
+  { id: 'kit:acoustic', name: 'Acoustic Kit', pads: _dlPads([8001, 8004, 8008, 8011, 8012, 8013, 8024, 8025, 8007, 8010, 8014, 8016, 8017, 8019, 8020, 8002]), choke: { 3: 1, 4: 1, 5: 1 } },
+  { id: 'kit:808', name: '808 Kit', pads: _dlPads([5014, 8005, 8009, 8011, 8012, 5001, 5002, 5003, 5015, 5016, 5017, 7004, 8014, 8016, 5012, 5004]), choke: { 3: 1, 4: 1 } },
+  { id: 'kit:hand', name: 'Hand Percussion', pads: _dlPads([8021, 8022, 8023, 8026, 8027, 8028, 8029, 8030, 8031, 8018, 8019, 8020, 8016, 8017, 8014, 8015]) },
+  { id: 'kit:bass', name: 'Bass Hits', pads: _dlPads([6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6010, 6011, 6012, 6013, 6014, 6015, 5013]) },
+  { id: 'kit:fx', name: 'Noise & FX', pads: _dlPads([7001, 7002, 7003, 7004, 7005, 7006, 7007, 7008, 7009, 7010, 7011, 5012, 8007, 8010, 8013, 5015]) },
+  { id: 'kit:tonal', name: 'Tonal Perc', pads: _dlPads([8032, 8033, 8034, 8035, 8036, 8037, 8038, 8039, 8040, 8024, 8025, 8021, 8026, 8028, 8031, 5008]) },
 ];
 
 export function createDawLibrary(engine) {
@@ -33,7 +33,7 @@ export function createDawLibrary(engine) {
         .then((index) =>
           Promise.all(
             index.packs
-              .filter((p) => SAMPLE_PACKS.includes(p.slug))
+              .filter((p) => _DL_PACKS.includes(p.slug))
               .map((p) =>
                 fetch(base + p.manifest)
                   .then((r) => r.json())
@@ -72,25 +72,25 @@ export function createDawLibrary(engine) {
   }
 
   function userIndex() {
-    if (!userPromise) userPromise = readJson(INDEX, []).then((v) => (Array.isArray(v) ? v : []));
+    if (!userPromise) userPromise = dawReadJson(_DL_INDEX, []).then((v) => (Array.isArray(v) ? v : []));
     return userPromise;
   }
 
   async function saveIndex() {
-    await writeJson(INDEX, await userIndex());
+    await dawWriteJson(_DL_INDEX, await userIndex());
     notify();
   }
 
   async function list(type) {
     const user = (await userIndex()).filter((x) => x.type === type).map((x) => ({ ...x, ref: 'user:' + x.id }));
     if (type === 'sample') return user.concat(await factorySamples());
-    if (type === 'kit') return user.concat(FACTORY_KITS.map((k) => ({ ...k, ref: k.id, type: 'kit', factory: true, tags: ['Factory'] })));
+    if (type === 'kit') return user.concat(DAW_FACTORY_KITS.map((k) => ({ ...k, ref: k.id, type: 'kit', factory: true, tags: ['Factory'] })));
     return user;
   }
 
   async function find(ref) {
     if (ref.startsWith('pack:')) return (await factorySamples()).find((x) => x.ref === ref) || null;
-    if (ref.startsWith('kit:')) return FACTORY_KITS.find((k) => k.id === ref) || null;
+    if (ref.startsWith('kit:')) return DAW_FACTORY_KITS.find((k) => k.id === ref) || null;
     const id = ref.replace(/^user:/, '');
     const it = (await userIndex()).find((x) => x.id === id);
     return it ? { ...it, ref } : null;
@@ -103,10 +103,10 @@ export function createDawLibrary(engine) {
       if (ref.startsWith('pack:')) {
         const it = await find(ref);
         if (!it) throw new Error('Missing pack sample');
-        const a = parseWav(await (await fetch(base + it.file)).arrayBuffer());
+        const a = contentParseWav(await (await fetch(base + it.file)).arrayBuffer());
         return { chans: [a.pcm], rate: a.sampleRate };
       }
-      const pcm = await readPcm('s-' + ref.replace(/^user:/, '') + '.pcm');
+      const pcm = await dawReadPcm('s-' + ref.replace(/^user:/, '') + '.pcm');
       if (!pcm) throw new Error('Missing sample');
       return pcm;
     })();
@@ -118,7 +118,7 @@ export function createDawLibrary(engine) {
   // Engine pool id of a sample ref (uploaded once).
   function poolId(ref) {
     if (!poolCache.has(ref)) {
-      const p = loadSample(ref).then((s) => uploadSample(engine, s.chans, s.rate));
+      const p = loadSample(ref).then((s) => dawUploadSample(engine, s.chans, s.rate));
       poolCache.set(ref, p);
       p.catch(() => poolCache.delete(ref));
     }
@@ -126,7 +126,7 @@ export function createDawLibrary(engine) {
   }
 
   async function loadMidi(ref) {
-    const it = await readJson('m-' + ref.replace(/^user:/, '') + '.json');
+    const it = await dawReadJson('m-' + ref.replace(/^user:/, '') + '.json');
     return it && Array.isArray(it.notes) ? it : null;
   }
 
@@ -134,7 +134,7 @@ export function createDawLibrary(engine) {
 
   async function addSample(name, chans, rate, extra = {}) {
     const id = newId();
-    await writePcm('s-' + id + '.pcm', chans, rate);
+    await dawWritePcm('s-' + id + '.pcm', chans, rate);
     const rec = { id, type: 'sample', name, tags: extra.tags || ['User'], seconds: chans[0].length / rate, bpm: extra.bpm || 0, created: Date.now() };
     (await userIndex()).unshift(rec);
     pcmCache.set('user:' + id, Promise.resolve({ chans, rate }));
@@ -144,8 +144,8 @@ export function createDawLibrary(engine) {
 
   async function addMidi(name, clip, extra = {}) {
     const id = newId();
-    await writeJson('m-' + id + '.json', { notes: clip.notes, length: clip.length });
-    const rec = { id, type: 'midi', name, tags: extra.tags || ['User'], bars: clip.length / (PPQN * 4), notes: clip.notes.length, created: Date.now() };
+    await dawWriteJson('m-' + id + '.json', { notes: clip.notes, length: clip.length });
+    const rec = { id, type: 'midi', name, tags: extra.tags || ['User'], bars: clip.length / (DAW_PPQN * 4), notes: clip.notes.length, created: Date.now() };
     (await userIndex()).unshift(rec);
     await saveIndex();
     return 'user:' + id;
@@ -170,7 +170,7 @@ export function createDawLibrary(engine) {
     const i = idx.findIndex((x) => 'user:' + x.id === ref);
     if (i < 0) return;
     const [it] = idx.splice(i, 1);
-    await removeFile((it.type === 'sample' ? 's-' + it.id + '.pcm' : 'm-' + it.id + '.json'));
+    await dawRemoveFile((it.type === 'sample' ? 's-' + it.id + '.pcm' : 'm-' + it.id + '.json'));
     pcmCache.delete(ref);
     await saveIndex();
   }
@@ -178,8 +178,8 @@ export function createDawLibrary(engine) {
   async function importFile(file) {
     const bytes = await file.arrayBuffer();
     const name = file.name.replace(/\.[^.]+$/, '');
-    if (/\.midi?$/i.test(file.name)) return { type: 'midi', ref: await addMidi(name, parseMidi(bytes)) };
-    const a = await decodeAudioFile(engine, bytes);
+    if (/\.midi?$/i.test(file.name)) return { type: 'midi', ref: await addMidi(name, dawParseMidi(bytes)) };
+    const a = await dawDecodeAudio(engine, bytes);
     return { type: 'sample', ref: await addSample(name, a.chans, a.rate) };
   }
 
@@ -187,7 +187,7 @@ export function createDawLibrary(engine) {
     const s = await loadSample(ref);
     const max = Math.round(s.rate * 8);
     const chans = s.chans.map((c) => (c.length > max ? c.subarray(0, max) : c));
-    return previewPcm(engine, chans, s.rate);
+    return dawPreviewPcm(engine, chans, s.rate);
   }
 
   return {
@@ -203,7 +203,7 @@ export function createDawLibrary(engine) {
     remove,
     importFile,
     audition,
-    stopAudition: () => stopPreview(engine),
+    stopAudition: () => dawStopPreview(engine),
     onChange(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -212,7 +212,7 @@ export function createDawLibrary(engine) {
 }
 
 // The library sheet. `pick(item)` is called with the chosen item; `tab` is 'sample' | 'midi' | 'kit'.
-export function openLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pick, only } = {}) {
+export function openDawLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pick, only } = {}) {
   const root = document.createElement('div');
   root.className = 'dl-root';
   const tabs = document.createElement('div');

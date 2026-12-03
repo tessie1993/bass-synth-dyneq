@@ -1,7 +1,8 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
-import { mountTimeline } from './ui-timeline.js';
+import { mountArrange } from './ui-arrange.js';
+import { createDawLibrary } from './daw-library.js';
 import { createContentLibrary, openContentBrowser, contentNoteName } from './content-packs.js';
 import {
   PARAM_ID,
@@ -1035,6 +1036,7 @@ export function mountSynthUi(container, engine) {
     { id: 'seq', label: 'ARP / CLIP', extra: true },
     { id: 'eq', label: 'DYN EQ', extra: true },
     { id: 'rec', label: 'REC', extra: true },
+    { id: 'arrange', label: 'ARRANGE', extra: true },
   ];
   const subTabBtns = {};
   for (let i = 0; i < subTabs.length; i++) {
@@ -1078,6 +1080,7 @@ export function mountSynthUi(container, engine) {
       if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
     }
     if (app && app.onNavPage) app.onNavPage(valid, changed, !!fromHistory);
+    if (valid === 'arrange') window.dispatchEvent(new Event('arrange-show'));
   }
 
   function onViewChange(view) {
@@ -2278,9 +2281,20 @@ export function mountSynthUi(container, engine) {
     const toTl = document.createElement('button');
     toTl.type = 'button';
     toTl.className = 's2-toggle s2-take-to-timeline';
-    toTl.textContent = '→ TIMELINE';
-    toTl.title = 'Place this take on the armed track at the playhead';
-    toTl.addEventListener('click', () => timeline.addClip(name.value.trim() || 'Take', audio));
+    toTl.textContent = '→ ARRANGE';
+    toTl.title = 'Save this take to the library and place it on an audio track at the playhead';
+    toTl.addEventListener('click', () => {
+      arrange.addAudio(name.value.trim() || 'Take', audio).then((it) => (recStatus.textContent = it ? 'Placed on the arrangement and saved to the library.' : 'Could not place the take.'));
+    });
+    const toLib = document.createElement('button');
+    toLib.type = 'button';
+    toLib.className = 's2-toggle s2-take-to-library';
+    toLib.textContent = 'SAVE';
+    toLib.title = 'Save this take to the library';
+    toLib.addEventListener('click', () => {
+      const chans = audio.r ? [audio.l, audio.r] : [audio.l];
+      dawLib.addSample(name.value.trim() || 'Take', chans, audio.sampleRate, { tags: ['Recording'] }).then(() => (recStatus.textContent = 'Saved to the library.'));
+    });
     dl.addEventListener('click', () => saveBlob(blob, (name.value.trim() || 'take').replace(/[^A-Za-z0-9_\- ]+/g, '_') + '.wav'));
     const del = document.createElement('button');
     del.type = 'button';
@@ -2297,6 +2311,7 @@ export function mountSynthUi(container, engine) {
     top.appendChild(name);
     top.appendChild(info);
     top.appendChild(toTl);
+    top.appendChild(toLib);
     top.appendChild(dl);
     top.appendChild(del);
     row.appendChild(top);
@@ -2501,11 +2516,13 @@ export function mountSynthUi(container, engine) {
   globalNote.textContent = 'Patch save, init, import and export are under MENU.';
   globalCard.appendChild(globalNote);
   pageRow.appendChild(globalCard);
-  const timelineCard = document.createElement('section');
-  timelineCard.className = 's2-panel s2-rec-panel s2-timeline-panel';
-  timelineCard.dataset.section = 'rec';
-  const timeline = mountTimeline(timelineCard, engine);
-  pageRow.appendChild(timelineCard);
+  const dawLib = createDawLibrary(engine);
+  const arrangeCard = document.createElement('section');
+  arrangeCard.className = 's2-panel s2-arrange-panel';
+  arrangeCard.dataset.section = 'arrange';
+  const arrange = mountArrange(arrangeCard, engine, { lib: dawLib, goTab: (t) => setSubTab(t) });
+  pageRow.appendChild(arrangeCard);
+  globalCard.insertBefore(arrange.projectControls(), globalNote);
 
   // --- MIXER ---
   // Horizontal fader bound to a param: drag sideways, double-tap resets, long-press opens the knob menu
@@ -2871,7 +2888,8 @@ export function mountSynthUi(container, engine) {
   syncAll();
 
   return {
-    timeline,
+    arrange,
+    dawLib,
     syncAll,
     renderFrame,
     setSubTab,
