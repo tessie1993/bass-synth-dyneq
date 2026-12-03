@@ -22,6 +22,9 @@ mod inst_sampler_tests;
 pub mod pitch_detect;
 pub mod pool;
 pub mod notes;
+pub mod midifile;
+#[cfg(test)]
+mod midifile_tests;
 pub mod smf;
 pub mod tracks;
 #[cfg(test)]
