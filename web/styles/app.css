@@ -3193,3 +3193,14 @@ button.pg-strip-head { cursor: pointer; }
 .s2-pop-foot { display: flex; gap: 6px; padding: 8px 8px 4px; }
 .s2-pop-wide { flex: 1 1 0; }
 /* ===== END modulation routing ===== */
+
+/* BEGIN filter */
+.pg-flt-opts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 2px 8px 6px; }
+.pg-flt-clean { min-width: 64px; min-height: 44px; }
+.pg-flt-var-off { opacity: 0.4; }
+.pg-flt-type optgroup { font-weight: 700; }
+@media (min-width: 1100px) {
+  .pg-flt-clean { min-height: 24px; }
+  .pg-flt-opts { padding: 0 6px 2px; }
+}
+/* END filter */

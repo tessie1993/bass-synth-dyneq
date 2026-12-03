@@ -32,7 +32,7 @@ use crate::dynamic_eq::filters::EqFilterType;
 use crate::dynamic_eq::{
     BandChannel, EqModMode, EqModTarget, MAutoDynamicEq, NUM_EQ_BANDS, NUM_EQ_MODS,
 };
-use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
+use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
 use crate::fx::{fx_mod_spec, fx_switch_spec, DistType, FxModSpec, FxParams, FxRack, FxSwitch, FX_MODULES};
@@ -329,6 +329,7 @@ pub struct BassSynthEngine {
     pub noise_params: NoiseParams,
     pub filter1_params: SynthFilterParams,
     pub filter2_params: SynthFilterParams,
+    pub filter_extra: [FilterExtra; 2],
     pub filter_series: bool,
     pub mix: mixer::MixParams,
     pub env_params: [EnvParams; NUM_ENVS],
@@ -415,6 +416,7 @@ impl BassSynthEngine {
             noise_params: NoiseParams::default(),
             filter1_params: SynthFilterParams::default(),
             filter2_params: SynthFilterParams::default(),
+            filter_extra: [FilterExtra::default(); 2],
             filter_series: true,
             mix: mixer::MixParams::default(),
             env_params: [EnvParams::default(); NUM_ENVS],
@@ -504,6 +506,7 @@ impl BassSynthEngine {
         self.poly = DEFAULT_POLY;
         self.limit_same_note = true;
         self.steal_priority = 0;
+        self.filter_extra = [FilterExtra::default(); 2];
         for e in &mut self.env_params {
             e.atk_curve = 0.0;
             e.dec_curve = 0.0;
@@ -1101,6 +1104,7 @@ impl BassSynthEngine {
                 let mut noise_p = self.noise_params;
                 let mut f1_p = self.filter1_params;
                 let mut f2_p = self.filter2_params;
+                let mut f_ex = self.filter_extra;
                 let note_pos = if self.note_follows_porta { v.current_midi } else { v.target_midi };
                 let mut ctx = SourceCtx {
                     envs: &env_vals,
@@ -1169,6 +1173,7 @@ impl BassSynthEngine {
                         183 => mt.f1_res += val * 0.98,
                         192 => mt.f2_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         193 => mt.f2_res += val * 0.98,
+                        188 | 198 => f_ex[(id / 190) as usize].pan += val,
                         184..=186 | 194..=196 => {
                             let f = if id < 190 { &mut f1_p } else { &mut f2_p };
                             match id % 10 {
@@ -1336,10 +1341,11 @@ impl BassSynthEngine {
                 }
 
                 // Dual Filters (Series or Parallel), each with its own level, sends and output
-                let (pf1_l, pf1_r) = v.filter1.process_sample(
+                let (pf1_l, pf1_r) = v.filter1.process(
                     f1_l,
                     f1_r,
                     &f1_p,
+                    &f_ex[0],
                     mt.f1_cutoff_oct,
                     mt.f1_res,
                     v.current_midi,
@@ -1347,10 +1353,11 @@ impl BassSynthEngine {
                 );
                 let (pf1_l, pf1_r) = (pf1_l * mix_g.filter[0], pf1_r * mix_g.filter[0]);
                 let (f2_in_l, f2_in_r) = if self.filter_series { (pf1_l + f2_l, pf1_r + f2_r) } else { (f2_l, f2_r) };
-                let (pf2_l, pf2_r) = v.filter2.process_sample(
+                let (pf2_l, pf2_r) = v.filter2.process(
                     f2_in_l,
                     f2_in_r,
                     &f2_p,
+                    &f_ex[1],
                     mt.f2_cutoff_oct,
                     mt.f2_res,
                     v.current_midi,
@@ -1731,6 +1738,8 @@ impl BassSynthEngine {
                     5 => f.fat = v.clamp(0.0, 1.0),
                     6 => f.mix = v.clamp(0.0, 1.0),
                     7 => f.keytrack = v.clamp(0.0, 1.0),
+                    8 => self.filter_extra[(id / 190) as usize].pan = v.clamp(0.0, 1.0),
+                    9 => self.filter_extra[(id / 190) as usize].clean = v >= 0.5,
                     _ => {}
                 }
             }
@@ -2136,6 +2145,8 @@ impl BassSynthEngine {
                     5 => f.fat,
                     6 => f.mix,
                     7 => f.keytrack,
+                    8 => self.filter_extra[(id / 190) as usize].pan,
+                    9 => if self.filter_extra[(id / 190) as usize].clean { 1.0 } else { 0.0 },
                     _ => 0.0,
                 }
             }

@@ -153,7 +153,7 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_EQ + 2] = (0.0, 2.0, 0.0);
     t[X2_EQ + 3] = (0.3, 8.0, 0.707);
     // Filter: type, cutoff Hz, res, drive, var, (pan unused), mix
-    t[X2_FLT] = (0.0, 19.0, 0.0);
+    t[X2_FLT] = (0.0, (crate::filter::NUM_FILTER_TYPES - 1) as f32, 0.0);
     t[X2_FLT + 1] = (20.0, 20000.0, 1200.0);
     t[X2_FLT + 2] = (0.0, 1.0, 0.2);
     t[X2_FLT + 6] = (0.0, 1.0, 1.0);
