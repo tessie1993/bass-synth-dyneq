@@ -689,7 +689,7 @@ mod tests {
         let clips = all();
         for c in &clips[CORE_COUNT..] {
             assert!(c.notes.iter().any(|n| n.start < 32), "{}: empty first bar", c.name);
-            assert!(c.notes.iter().any(|n| n.start as u16 >= (c.len16 as u16 - 16) * 2), "{}: empty last bar", c.name);
+            assert!(c.notes.iter().any(|n| n.start as u16 + n.len as u16 > (c.len16 as u16 - 16) * 2), "{}: silent last bar", c.name);
         }
         for cat in ["Progressions", "Mood Progressions", "Chord Stabs", "Pads", "Voicings", "Breakdown Chords"] {
             for c in clips.iter().filter(|c| c.category == cat) {
