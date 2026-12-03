@@ -171,6 +171,40 @@ fn lfo_field(id: u32) -> (usize, u32) {
     }
 }
 
+const ENV_MOD_FIELDS: usize = 7;
+const LFO_MOD_FIELDS: usize = 4;
+
+/// Envelope params with matrix offsets (fractions of each knob: attack, hold, decay, sustain, release, delay, curve).
+fn env_with_mod(p: &EnvParams, m: &[f32; ENV_MOD_FIELDS]) -> EnvParams {
+    let log = |v: f32, lo: f32, hi: f32, o: f32| {
+        if o == 0.0 {
+            return v;
+        }
+        let r = (hi / lo).ln();
+        lo * ((((v.max(lo) / lo).ln() / r) + o).clamp(0.0, 1.0) * r).exp()
+    };
+    let lin = |v: f32, lo: f32, hi: f32, o: f32| (v + o * (hi - lo)).clamp(lo, hi);
+    EnvParams {
+        attack_ms: log(p.attack_ms, 0.5, 5000.0, m[0]),
+        hold_ms: lin(p.hold_ms, 0.0, 2000.0, m[1]),
+        decay_ms: log(p.decay_ms, 5.0, 8000.0, m[2]),
+        sustain: lin(p.sustain, 0.0, 1.0, m[3]),
+        release_ms: log(p.release_ms, 5.0, 8000.0, m[4]),
+        delay_ms: lin(p.delay_ms, 0.0, 2000.0, m[5]),
+        curve: lin(p.curve, -1.0, 1.0, m[6]),
+        ..*p
+    }
+}
+
+/// LFO params with matrix offsets on smooth, delay and rise (fractions of each knob).
+fn lfo_with_mod(p: &LfoParams, m: &[f32; LFO_MOD_FIELDS]) -> LfoParams {
+    let mut q = *p;
+    q.smooth = (p.smooth + m[0]).clamp(0.0, 1.0);
+    q.delay_ms = (p.delay_ms + m[2] * 2000.0).clamp(0.0, 2000.0);
+    q.rise_ms = (p.rise_ms + m[3] * 4000.0).clamp(0.0, 4000.0);
+    q
+}
+
 /// Built-in bassline audition patterns (MIDI note, velocity, gate fraction) per 16th-note step.
 const PATTERNS: [[(i8, f32); 16]; 4] = [
     // 0: Club Rolling Bass (F1)
@@ -221,6 +255,10 @@ struct Voice {
     lfo_rate_oct: [f32; NUM_LFOS],
     /// FREE LFOs: phase gained on the free clock while the rate is modulated.
     lfo_free_off: [f32; NUM_LFOS],
+    /// Matrix offsets on envelope times/levels and LFO smooth/phase/delay/rise, applied the next sample.
+    env_mod: [[f32; ENV_MOD_FIELDS]; NUM_ENVS],
+    lfo_mod: [[f32; LFO_MOD_FIELDS]; NUM_LFOS],
+    lfo_phase_off: [f32; NUM_LFOS],
     glide_from: f32,
     glide_pos: f32,
     glide_inc: f32,
@@ -249,6 +287,9 @@ impl Voice {
             lfos: [LfoState::default(); NUM_LFOS],
             lfo_rate_oct: [0.0; NUM_LFOS],
             lfo_free_off: [0.0; NUM_LFOS],
+            env_mod: [[0.0; ENV_MOD_FIELDS]; NUM_ENVS],
+            lfo_mod: [[0.0; LFO_MOD_FIELDS]; NUM_LFOS],
+            lfo_phase_off: [0.0; NUM_LFOS],
             glide_from: 36.0,
             glide_pos: 1.0,
             glide_inc: 0.0,
@@ -313,6 +354,8 @@ pub struct BassSynthEngine {
     mono_lfos: [LfoState; NUM_LFOS],
     mono_lfo_rate_oct: [f32; NUM_LFOS],
     mono_lfo_free_off: [f32; NUM_LFOS],
+    mono_lfo_mod: [[f32; LFO_MOD_FIELDS]; NUM_LFOS],
+    mono_lfo_phase_off: [f32; NUM_LFOS],
     song_beats: f64,
     song_secs: f64,
     pub glide_ms: f32,
@@ -405,6 +448,8 @@ impl BassSynthEngine {
             mono_lfos: [LfoState::default(); NUM_LFOS],
             mono_lfo_rate_oct: [0.0; NUM_LFOS],
             mono_lfo_free_off: [0.0; NUM_LFOS],
+            mono_lfo_mod: [[0.0; LFO_MOD_FIELDS]; NUM_LFOS],
+            mono_lfo_phase_off: [0.0; NUM_LFOS],
             song_beats: 0.0,
             song_secs: 0.0,
             glide_ms: 105.0,
@@ -743,6 +788,9 @@ impl BassSynthEngine {
                     self.mono_lfos[i].note_on(&self.lfo_params[i]);
                     if self.lfo_params[i].trig == LfoTrig::Free {
                         lfo.phase = self.lfo_free_phase[i];
+                    } else {
+                        v.lfo_phase_off[i] = 0.0;
+                        self.mono_lfo_phase_off[i] = 0.0;
                     }
                 }
             }
@@ -786,9 +834,15 @@ impl BassSynthEngine {
             env.note_on(true);
         }
         v.lfo_free_off = [0.0; NUM_LFOS];
+        v.lfo_phase_off = [0.0; NUM_LFOS];
+        v.env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
+        v.lfo_mod = [[0.0; LFO_MOD_FIELDS]; NUM_LFOS];
         for (i, lfo) in v.lfos.iter_mut().enumerate() {
             lfo.note_on(&self.lfo_params[i]);
             self.mono_lfos[i].note_on(&self.lfo_params[i]);
+            if self.lfo_params[i].trig != LfoTrig::Free {
+                self.mono_lfo_phase_off[i] = 0.0;
+            }
             if self.lfo_params[i].trig == LfoTrig::Free {
                 lfo.phase = self.lfo_free_phase[i];
             }
@@ -874,6 +928,8 @@ impl BassSynthEngine {
         let dt = 1.0 / sr;
         let mut lfo_used = [false; NUM_LFOS];
         let mut macro_dest_used = false;
+        let mut env_dest_used = false;
+        let mut lfo_dest_used = false;
         let pitch_bend_src = 0.5 + 0.5 * (self.pitch_bend_st / modulation::PITCH_BEND_RANGE_ST).clamp(-1.0, 1.0);
         // Global FX destinations: the slots driving them and the distinct params, found once per block
         const NO_FX: u8 = u8::MAX;
@@ -932,6 +988,8 @@ impl BassSynthEngine {
                 continue;
             }
             macro_dest_used |= (10..=17).contains(&slot.dest);
+            env_dest_used |= matches!(slot.dest, 200..=229 | 290..=297);
+            lfo_dest_used |= matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 >= 6;
             for src in [slot.source, slot.aux] {
                 if let SourceKind::Lfo(i) = src.kind() {
                     lfo_used[i] = true;
@@ -1020,7 +1078,18 @@ impl BassSynthEngine {
                             self.mono_lfos[li].set_free_sh(self.lfo_free_sh[li]);
                         }
                     }
-                    mono_vals[li] = self.mono_lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
+                    mono_vals[li] = if lfo_dest_used {
+                        let m = self.mono_lfo_mod[li];
+                        let off = if lp.trig == LfoTrig::Free { m[1] } else { m[1] - self.mono_lfo_phase_off[li] };
+                        if off != 0.0 {
+                            self.mono_lfos[li].phase = (self.mono_lfos[li].phase + off).rem_euclid(1.0);
+                        }
+                        self.mono_lfo_phase_off[li] = m[1];
+                        let lq = lfo_with_mod(lp, &m);
+                        self.mono_lfos[li].tick(&lq, self.bpm, dt, rate_mul, &mut self.rng)
+                    } else {
+                        self.mono_lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng)
+                    };
                     if lp.trig == LfoTrig::Free && oct != 0.0 {
                         let gain = LfoState::effective_rate_hz(lp, self.bpm) * (rate_mul - 1.0) * dt;
                         self.mono_lfo_free_off[li] = (self.mono_lfo_free_off[li] + gain).rem_euclid(1.0);
@@ -1059,7 +1128,11 @@ impl BassSynthEngine {
                 // Process Envelopes
                 let mut env_vals = [0.0_f32; NUM_ENVS];
                 for ei in 0..NUM_ENVS {
-                    env_vals[ei] = v.envs[ei].process(&self.env_params[ei], sr, ei == 0);
+                    env_vals[ei] = if env_dest_used {
+                        v.envs[ei].process(&env_with_mod(&self.env_params[ei], &v.env_mod[ei]), sr, ei == 0)
+                    } else {
+                        v.envs[ei].process(&self.env_params[ei], sr, ei == 0)
+                    };
                 }
                 let amp_env = env_vals[0];
                 // The squared curve is only the amp law; as a source ENV 1 is the drawn level
@@ -1087,7 +1160,17 @@ impl BassSynthEngine {
                                 v.lfos[li].set_free_sh(self.lfo_free_sh[li]);
                             }
                         }
-                        lfo_vals[li] = v.lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng);
+                        lfo_vals[li] = if lfo_dest_used {
+                            let m = v.lfo_mod[li];
+                            let off = if lp.trig == LfoTrig::Free { m[1] } else { m[1] - v.lfo_phase_off[li] };
+                            if off != 0.0 {
+                                v.lfos[li].phase = (v.lfos[li].phase + off).rem_euclid(1.0);
+                            }
+                            v.lfo_phase_off[li] = m[1];
+                            v.lfos[li].tick(&lfo_with_mod(lp, &m), self.bpm, dt, rate_mul, &mut self.rng)
+                        } else {
+                            v.lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng)
+                        };
                         if lp.trig == LfoTrig::Free && oct != 0.0 {
                             let gain = LfoState::effective_rate_hz(lp, self.bpm) * (rate_mul - 1.0) * dt;
                             v.lfo_free_off[li] = (v.lfo_free_off[li] + gain).rem_euclid(1.0);
@@ -1151,6 +1234,8 @@ impl BassSynthEngine {
                     ctx.macros = &macros;
                 }
                 let mut any_param_mod = false;
+                let mut env_mod = [[0.0_f32; ENV_MOD_FIELDS]; NUM_ENVS];
+                let mut lfo_mod = [[0.0_f32; LFO_MOD_FIELDS]; NUM_LFOS];
                 for (si, slot) in self.mod_slots.iter().enumerate() {
                     if slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4 {
                         continue;
@@ -1204,6 +1289,14 @@ impl BassSynthEngine {
                             let (li, k) = lfo_field(id);
                             if k == 3 {
                                 mt.lfo_rate_oct[li] += val * modulation::LFO_RATE_MOD_OCT;
+                            } else if k >= 6 {
+                                lfo_mod[li][(k - 6) as usize] += val;
+                            }
+                        }
+                        200..=229 | 290..=297 => {
+                            let ei = if id >= 290 { 3 } else { ((id - 200) / 10) as usize };
+                            if let Some(m) = env_mod[ei].get_mut((id % 10) as usize) {
+                                *m += val;
                             }
                         }
                         402 => mt.eq_shift_st += val * 48.0,
@@ -1226,6 +1319,13 @@ impl BassSynthEngine {
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
                 self.mono_lfo_rate_oct = mt.lfo_rate_oct;
+                if env_dest_used {
+                    v.env_mod = env_mod;
+                }
+                if lfo_dest_used {
+                    v.lfo_mod = lfo_mod;
+                    self.mono_lfo_mod = lfo_mod;
+                }
                 if any_param_mod {
                     for o in &mut osc_p {
                         o.detune = o.detune.clamp(0.0, 1.0);
