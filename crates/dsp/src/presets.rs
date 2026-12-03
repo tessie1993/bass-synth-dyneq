@@ -2976,7 +2976,7 @@ static FACTORY: [FactoryPreset; 129] = [
         params: &[
             (MASTER, 0.950), (MONO, 1.0), (LEGATO, 1.0), (GLIDE, 60.0), (VELO, 0.25),
             (A + POS, 0.32), (A + LVL, 0.9),
-            (NOISE + ON, 1.0), (NOISE_TYPE, 3.0), (NOISE_LVL, 0.5), (174, 1.0), (NOISE_ROUTE, 3.0),
+            (NOISE + ON, 1.0), (NOISE_TYPE, 3.0), (NOISE_LVL, 0.95), (174, 1.0), (NOISE_ROUTE, 3.0),
             (F1 + ON, 1.0), (F1 + TYPE, MG_LOW24), (F1 + CUT, 180.0), (F1 + RES, 0.15), (F1 + DRV, 0.3), (F1 + KEY, 0.8),
             (E1 + ATK, 2.0), (E1 + DEC, 300.0), (E1 + SUS, 0.7), (E1 + REL, 80.0),
             (L1 + SHAPE, SINE_SHAPE), (L1 + TRIG, FREE), (L1 + SYNC, 0.0), (L1 + RATE, 0.3),
