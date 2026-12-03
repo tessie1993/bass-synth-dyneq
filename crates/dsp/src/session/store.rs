@@ -522,6 +522,8 @@ enum InstDoc {
     Sampler(Vec<u8>),
     Kit(Box<KitDoc>),
     LegacyKeyed(Keyed),
+    Poly(Vec<u8>),
+    Simple(Vec<u8>),
 }
 
 fn put_midi(w: &mut W, c: &MidiClip) {
@@ -895,7 +897,7 @@ fn kind_from(v: u8) -> Option<TrackKind> {
 }
 
 fn put_inst(w: &mut W, t: &super::Track) {
-    w.u8(t.inst as u8);
+    w.u8(if matches!(t.inst, InstKind::PolySynth | InstKind::SimpleSampler) { 0 } else { t.inst as u8 });
     w.b(t.armed);
     match t.inst {
         InstKind::Sampler => {
@@ -1041,6 +1043,11 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     let mfx = super::midifx::read_section(r.b, &mut r.i).unwrap_or_default();
     let e2 = get_e2(r.b, r.i, &mut midi);
     let e4 = super::groove::read_section(r.b, r.i, &mut midi);
+    for (ti, kind, bytes) in get_sci(r.b, r.i).unwrap_or_default() {
+        if let Some(t) = tracks.get_mut(ti).filter(|t| t.used && t.kind != TrackKind::Audio && matches!(t.inst, InstDoc::None)) {
+            t.inst = if kind == InstKind::PolySynth as u8 { InstDoc::Poly(bytes) } else { InstDoc::Simple(bytes) };
+        }
+    }
     for t in &tracks {
         for p in &t.placements {
             let ok = match p.clip {
@@ -1106,6 +1113,58 @@ fn put_e2(w: &mut W, s: &Session) {
 }
 
 /// Finds and reads the section from `from` on; clip extras go straight into `midi`.
+const SCI_TAG: &[u8; 4] = b"SCI1";
+
+fn put_sci(w: &mut W, s: &Session) {
+    let mut body = W(Vec::new());
+    let mut n = 0u32;
+    for (ti, t) in s.tracks.iter().enumerate().filter(|(_, t)| t.used) {
+        let mut b = Vec::new();
+        if let Some(x) = t.poly() {
+            x.write(&mut b);
+        } else if let Some(x) = t.ssmp() {
+            x.write(&mut b);
+        } else {
+            continue;
+        }
+        body.u32(ti as u32);
+        body.u8(t.inst as u8);
+        body.u32(b.len() as u32);
+        body.0.extend_from_slice(&b);
+        n += 1;
+    }
+    if n == 0 {
+        return;
+    }
+    w.0.extend_from_slice(SCI_TAG);
+    w.u32(body.0.len() as u32 + 4);
+    w.u32(n);
+    w.0.extend_from_slice(&body.0);
+}
+
+fn get_sci(b: &[u8], from: usize) -> Option<Vec<(usize, u8, Vec<u8>)>> {
+    let at = b.get(from..)?.windows(4).position(|x| x == SCI_TAG)? + from;
+    let mut r = R { b, i: at + 4 };
+    let len = r.u32()? as usize;
+    let end = r.i.checked_add(len)?;
+    if end > b.len() {
+        return None;
+    }
+    let mut r = R { b: &b[..end], i: r.i };
+    let n = r.count(MAX_TRACKS)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ti = r.u32()? as usize;
+        let kind = r.u8()?;
+        let len = r.count(1 << 20)?;
+        let bytes = r.take(len)?.to_vec();
+        if ti < MAX_TRACKS && (kind == InstKind::PolySynth as u8 || kind == InstKind::SimpleSampler as u8) {
+            out.push((ti, kind, bytes));
+        }
+    }
+    Some(out)
+}
+
 fn get_e2(b: &[u8], from: usize, midi: &mut [Option<MidiClip>]) -> Option<E2Doc> {
     let at = b.get(from..)?.windows(4).position(|x| x == E2_TAG)? + from;
     let mut r = R { b, i: at + 4 };
@@ -1258,6 +1317,9 @@ impl Session {
                 if let Some(s) = t.smp() {
                     ids.push(s.sample);
                 }
+                if let Some(s) = t.ssmp() {
+                    ids.push(s.sample);
+                }
                 if let Some(f) = t.frozen {
                     ids.push(f.sample);
                 }
@@ -1283,6 +1345,7 @@ impl Session {
         super::midifx::write_section(&mut w.0, &self.tracks);
         put_e2(&mut w, self);
         super::groove::write_section(&mut w.0, self);
+        put_sci(&mut w, self);
         self.takes_put(&mut w.0);
         self.console_put(&mut w.0);
         // Automation trailer stays last: it is found from the end of the document.
@@ -1343,6 +1406,8 @@ impl Session {
                     t.synth = None;
                     t.smp = None;
                     t.kit = None;
+                    t.poly = None;
+                    t.ssmp = None;
                     t.inst = InstKind::None;
                     t.armed = false;
                 }
@@ -1365,6 +1430,8 @@ impl Session {
                 InstDoc::Synth => InstKind::Synth,
                 InstDoc::Sampler(_) | InstDoc::LegacyKeyed(_) => InstKind::Sampler,
                 InstDoc::Kit(_) => InstKind::DrumKit,
+                InstDoc::Poly(_) => InstKind::PolySynth,
+                InstDoc::Simple(_) => InstKind::SimpleSampler,
             };
             if t.inst != want {
                 t.inst_panic();
@@ -1373,6 +1440,8 @@ impl Session {
                 t.patch = None;
                 t.smp = None;
                 t.kit = None;
+                t.poly = None;
+                t.ssmp = None;
                 t.inst = want;
             }
             match td.inst {
@@ -1393,6 +1462,22 @@ impl Session {
                 InstDoc::Kit(kd) => {
                     let k = t.kit.get_or_insert_with(|| Box::new(DrumKit::new(sr)));
                     k.assign_doc(&kd);
+                }
+                InstDoc::Poly(bytes) => {
+                    let s = t.poly.get_or_insert_with(|| Box::new(super::inst_poly::PolySynth::new(sr)));
+                    let mut cur = Vec::new();
+                    s.write(&mut cur);
+                    if cur != bytes {
+                        s.read(&bytes, &mut 0);
+                    }
+                }
+                InstDoc::Simple(bytes) => {
+                    let s = t.ssmp.get_or_insert_with(|| Box::new(super::inst_simple::SimpleSampler::new(sr)));
+                    let mut cur = Vec::new();
+                    s.write(&mut cur);
+                    if cur != bytes {
+                        s.read(&bytes, &mut 0, &self.pool);
+                    }
                 }
                 InstDoc::None | InstDoc::Synth => {}
             }

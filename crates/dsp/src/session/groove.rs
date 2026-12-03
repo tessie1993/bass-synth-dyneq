@@ -233,7 +233,30 @@ impl E4 {
         self.scale_on = d.scale_on;
         self.root = d.root;
         self.scale = d.scale;
+        match d.tools {
+            Some(t) => {
+                self.tools.reset();
+                for (ti, vals) in t.vals.iter().enumerate() {
+                    for (pi, &v) in vals.iter().enumerate() {
+                        self.tools.set(ti, pi, v);
+                    }
+                }
+                for (ti, c) in t.curves.iter().enumerate() {
+                    self.tools.set_curve(ti, c);
+                }
+                self.tools.steps = t.steps;
+            }
+            None => self.tools.reset(),
+        }
     }
+}
+
+/// MIDI tool settings of a document.
+#[derive(Clone, Debug, Default)]
+pub struct ToolsDoc {
+    pub vals: Vec<Vec<f32>>,
+    pub curves: Vec<Vec<f32>>,
+    pub steps: Vec<(i32, i32)>,
 }
 
 /// Song part of the document section.
@@ -244,11 +267,12 @@ pub struct E4Doc {
     pub scale_on: bool,
     pub root: u8,
     pub scale: u8,
+    pub tools: Option<ToolsDoc>,
 }
 
 impl Default for E4Doc {
     fn default() -> Self {
-        Self { grooves: Vec::new(), amount: 1.0, scale_on: false, root: 0, scale: 0 }
+        Self { grooves: Vec::new(), amount: 1.0, scale_on: false, root: 0, scale: 0, tools: None }
     }
 }
 
@@ -359,6 +383,23 @@ pub fn write_section(out: &mut Vec<u8>, s: &Session) {
             }
         }
     }
+    let t = &e.tools;
+    w.u32(t.vals.len() as u32);
+    for (vals, curve) in t.vals.iter().zip(&t.curves) {
+        w.u32(vals.len() as u32);
+        for &v in vals {
+            w.f32(v);
+        }
+        w.u32(curve.len() as u32);
+        for &v in curve {
+            w.f32(v);
+        }
+    }
+    w.u32(t.steps.len() as u32);
+    for &(d, k) in &t.steps {
+        w.i32(d);
+        w.i32(k);
+    }
     out.extend_from_slice(TAG);
     out.extend_from_slice(&(w.0.len() as u32).to_le_bytes());
     out.extend_from_slice(&w.0);
@@ -420,7 +461,36 @@ pub fn read_section(b: &[u8], from: usize, midi: &mut [Option<MidiClip>]) -> Opt
             }
         }
     }
-    Some(E4Doc { grooves, amount, scale_on, root, scale })
+    let tools = read_tools(&mut r);
+    Some(E4Doc { grooves, amount, scale_on, root, scale, tools })
+}
+
+fn read_tools(r: &mut Rd) -> Option<ToolsDoc> {
+    use super::miditools::{MAX_CURVE, MAX_PARAMS, MAX_STEPS, NUM_TOOLS};
+    let nt = r.count(64)?;
+    let mut t = ToolsDoc::default();
+    for _ in 0..nt {
+        let np = r.count(MAX_PARAMS * 4)?;
+        let mut vals = Vec::with_capacity(np);
+        for _ in 0..np {
+            vals.push(r.f32()?);
+        }
+        let nc = r.count(MAX_CURVE * 4)?;
+        let mut curve = Vec::with_capacity(nc);
+        for _ in 0..nc {
+            curve.push(r.f32()?);
+        }
+        t.vals.push(vals);
+        t.curves.push(curve);
+    }
+    t.vals.truncate(NUM_TOOLS);
+    t.curves.truncate(NUM_TOOLS);
+    let ns = r.count(MAX_STEPS * 4)?;
+    for _ in 0..ns {
+        t.steps.push((r.i32()?.clamp(0, 7), r.i32()?.clamp(-1, 16)));
+    }
+    t.steps.truncate(MAX_STEPS);
+    Some(t)
 }
 
 impl Session {
