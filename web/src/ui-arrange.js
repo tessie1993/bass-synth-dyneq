@@ -2832,6 +2832,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     togglePlay,
     openDevice,
     openMixer,
+    openTempo: tempoMenu,
     browse,
     slicesToKit,
     slicesToClip,

@@ -704,7 +704,8 @@ function bootstrapBassSynthApp() {
   });
   [hdrBpm, deskBpm].forEach((b) =>
     b.addEventListener('click', () => {
-      if (keyboardUi) keyboardUi.openTempo();
+      const a = arrangeUi();
+      if (a && a.openTempo) a.openTempo();
     })
   );
 

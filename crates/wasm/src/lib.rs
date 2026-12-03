@@ -2247,7 +2247,7 @@ fn text_in(host: &WasmHost, len: usize) -> Option<String> {
 
 /// which 0 MAX_TRACKS, 1 return A id, 2 return B id, 3 master id, 4 return count.
 #[no_mangle]
-pub extern "C" fn session_ids(which: u32) -> i32 {
+pub extern "C" fn session_ids(_ptr: *mut WasmHost, which: u32) -> i32 {
     use bass_synth_dsp::session::{MASTER_ID, MAX_TRACKS, SEND_A};
     match which {
         0 => MAX_TRACKS as i32,
@@ -2625,7 +2625,7 @@ pub unsafe extern "C" fn session_factory_clip_place(ptr: *mut WasmHost, index: u
 }
 
 #[no_mangle]
-pub extern "C" fn session_factory_clip_is_drum(index: u32) -> u32 {
+pub extern "C" fn session_factory_clip_is_drum(_ptr: *mut WasmHost, index: u32) -> u32 {
     Session::factory_clip_is_drum(index as usize) as u32
 }
 
@@ -3051,18 +3051,18 @@ fn e4_notes_out(host: &mut WasmHost, notes: &[bass_synth_dsp::session::clips::No
 }
 
 #[no_mangle]
-pub extern "C" fn session_mtool_count() -> u32 {
+pub extern "C" fn session_mtool_count(_ptr: *mut WasmHost) -> u32 {
     bass_synth_dsp::session::miditools::NUM_TOOLS as u32
 }
 
 #[no_mangle]
-pub extern "C" fn session_mtool_param_count(tool: u32) -> u32 {
+pub extern "C" fn session_mtool_param_count(_ptr: *mut WasmHost, tool: u32) -> u32 {
     bass_synth_dsp::session::miditools::params(tool as usize).len() as u32
 }
 
 /// which 0 min, 1 max, 2 default, 3 integer (1/0); NaN for bad ids.
 #[no_mangle]
-pub extern "C" fn session_mtool_info(tool: u32, param: u32, which: u32) -> f32 {
+pub extern "C" fn session_mtool_info(_ptr: *mut WasmHost, tool: u32, param: u32, which: u32) -> f32 {
     let Some(p) = bass_synth_dsp::session::miditools::params(tool as usize).get(param as usize) else { return f32::NAN };
     match which {
         0 => p.min,
@@ -3237,7 +3237,7 @@ pub unsafe extern "C" fn session_clip_scale_get(ptr: *mut WasmHost, clip: u32, f
 }
 
 #[no_mangle]
-pub extern "C" fn session_groove_factory_count() -> u32 {
+pub extern "C" fn session_groove_factory_count(_ptr: *mut WasmHost) -> u32 {
     bass_synth_dsp::session::groove::factory().len() as u32
 }
 
@@ -3796,7 +3796,7 @@ pub unsafe extern "C" fn session_midi_name(ptr: *mut WasmHost, kind: u32, value:
 
 /// Fader taper: dir 0 position 0..1 to dB, 1 dB to position.
 #[no_mangle]
-pub extern "C" fn session_fader_taper(dir: u32, v: f32) -> f32 {
+pub extern "C" fn session_fader_taper(_ptr: *mut WasmHost, dir: u32, v: f32) -> f32 {
     use bass_synth_dsp::session::console::{fader_db_to_pos, fader_pos_to_db};
     if dir == 0 {
         fader_pos_to_db(v)
@@ -3829,7 +3829,7 @@ pub unsafe extern "C" fn session_loud_reset(ptr: *mut WasmHost, id: u32) -> u32 
 
 /// Chain ids of send A, send B and the master bus (`which` 0, 1, 2).
 #[no_mangle]
-pub extern "C" fn session_chain_bus_id(which: u32) -> u32 {
+pub extern "C" fn session_chain_bus_id(_ptr: *mut WasmHost, which: u32) -> u32 {
     use bass_synth_dsp::session::{MASTER_ID, SEND_A};
     match which {
         0 => SEND_A as u32,

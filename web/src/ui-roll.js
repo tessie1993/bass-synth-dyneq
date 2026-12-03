@@ -1301,7 +1301,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
   }
   function gridMenu() {
     menu('GRID', [
-      ...GRIDS.map(([label, v]) => ({ label, on: S.grid === v, fn: () => setGrid(v) })),
+      ...RL_GRIDS.map(([label, v]) => ({ label, on: S.grid === v, fn: () => setGrid(v) })),
       { label: 'TRIPLET', on: S.trip, fn: () => { S.trip = !S.trip; setGrid(S.grid); } },
     ]);
   }
@@ -1339,7 +1339,7 @@ export function mountRoll(host, ctx = {}, { track = 0, clipId = -1, follow = fal
       { label: 'HUMANISE', fn: () => runTool('humanise', { ticks: 20 }) },
       { label: 'FIT SCALE', fn: () => fitScale() },
       { label: 'PLAYED TIMING', fn: () => api.requantise(S.clip, 0).then(reloadNotes).then(afterEdit) },
-      ...LANES.map(([id, label]) => ({ label: 'LANE ' + label, on: S.lane === id, fn: () => { S.lane = id; savePrefs(); dirty(); } })),
+      ...RL_LANES.map(([id, label]) => ({ label: 'LANE ' + label, on: S.lane === id, fn: () => { S.lane = id; savePrefs(); dirty(); } })),
       { label: 'FIT VIEW', fn: fitView },
       { label: 'EXPORT MIDI', fn: exportMidi },
     ]);
