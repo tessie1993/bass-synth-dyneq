@@ -376,6 +376,7 @@ struct Chan {
     fb: f32,
     smooth: f32,
     dl: [f32; 8],
+    xf: [(f32, f32, f32); 8],
 }
 
 const VOWELS_1: [[f32; 3]; 5] = [
@@ -492,6 +493,7 @@ impl Chan {
             fb: 0.0,
             smooth: f32::NAN,
             dl: [0.0; 8],
+            xf: [(0.0, 0.0, 0.0); 8],
         }
     }
 
@@ -510,6 +512,7 @@ impl Chan {
         self.fb = 0.0;
         self.smooth = f32::NAN;
         self.dl = [0.0; 8];
+        self.xf = [(0.0, 0.0, 0.0); 8];
     }
 
     /// Delay length in samples, slewed so stepped cutoff changes do not jump the read point.
@@ -529,6 +532,32 @@ impl Chan {
         let fr = p - p.floor();
         let a = self.buf[off + i0];
         a + (self.buf[off + i1] - a) * fr
+    }
+
+    /// Whole-sample delay read that crossfades to a new length instead of jumping: an all-pass loop stays
+    /// all-pass at rest and does not click while its length moves.
+    #[inline(always)]
+    fn xfade_read(&mut self, slot: usize, off: usize, target: f32) -> f32 {
+        const STEP: f32 = 1.0 / 48.0;
+        let t = target.round();
+        let (mut cur, mut next, mut w) = self.xf[slot];
+        if cur == 0.0 {
+            (cur, next) = (t, t);
+        } else if w == 0.0 && t != cur {
+            next = t;
+            w = STEP;
+        }
+        let at = |d: f32| self.buf[off + (self.idx.wrapping_sub(d as usize) & REGION_MASK)];
+        let a = at(cur);
+        let y = if w > 0.0 { a + (at(next) - a) * w } else { a };
+        if w > 0.0 {
+            w += STEP;
+            if w >= 1.0 {
+                (cur, w) = (next, 0.0);
+            }
+        }
+        self.xf[slot] = (cur, next, w);
+        y
     }
 
     #[inline(always)]
@@ -754,8 +783,7 @@ impl Chan {
         let damp = c.var * 0.95;
         for (i, r) in R.iter().enumerate().take(count) {
             let off = (first + i) * REGION;
-            let d = self.glide(first + i, (base * r).clamp(2.0, (REGION - 2) as f32)).round();
-            let delayed = self.dread(off, REGION_MASK, d);
+            let delayed = self.xfade_read(first + i, off, (base * r).clamp(2.0, (REGION - 2) as f32));
             let s = &mut self.op[4 + i];
             *s = flush_denormal(delayed + (*s - delayed) * damp);
             let dd = *s;
@@ -1040,15 +1068,14 @@ impl Chan {
                 morph3(c.var, lp, lp + hp, hp)
             }
             T::DjMixer => {
+                // Left of centre a low-pass closes, right of it a high-pass opens; the two cross-fade just below
+                // the centre, where both are open.
                 let p = ((cutoff / 20.0).log2() / 1000f32.log2()).clamp(0.0, 1.0);
                 let k = (1.414 - 1.3 * res).max(0.1);
-                if p < 0.5 {
-                    let g = tan_g(20.0 * 1000f32.powf(2.0 * p), sr);
-                    self.svf[0].tick(x, g, k).0
-                } else {
-                    let g = tan_g(20.0 * 1000f32.powf(2.0 * (p - 0.5)), sr);
-                    self.svf[0].tick(x, g, k).2
-                }
+                let lp = self.svf[0].tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p).min(1.0)), sr), k).0;
+                let hp = self.svf[1].tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p - 1.0).max(0.0)), sr), k).2;
+                let w = ((p - 0.47) / 0.03).clamp(0.0, 1.0);
+                lp + (hp - lp) * w
             }
             T::Diffusor => {
                 let n = 1 + (c.var * 7.0).round() as usize;
@@ -1208,26 +1235,55 @@ pub fn curve_freq(i: usize) -> f32 {
 pub fn response_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, freqs: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
     use SynthFilterType as T;
     let p = SynthFilterParams { enabled: true, ..*p };
-    let amp = if matches!(p.kind, T::SampHold | T::SampHoldMinus) { 0.25 } else { 1e-3 };
+    let hold = matches!(p.kind, T::SampHold | T::SampHoldMinus);
+    let amp = if hold { 0.25 } else { 1e-3 };
     let max_len = (sr as usize).clamp(16_384, 1 << 17);
     let quiet = 8192;
-    let mut f = StereoSynthFilter::new();
+    // Impulse response; `prime` presets the sample-and-hold phase. Returns the hold step per sample of L and R.
+    let run = |prime: f32, hl: &mut Vec<f32>, hr: &mut Vec<f32>| {
+        let mut f = StereoSynthFilter::new();
+        f.l.sh_count = prime;
+        f.r.sh_count = prime;
+        let (mut peak, mut last_loud, mut inc) = (0.0_f32, 0usize, (1.0, 1.0));
+        for i in 0..max_len {
+            let x = if i == 0 { amp } else { 0.0 };
+            let (l, r) = f.process(x, x, &p, ex, 0.0, 0.0, 48.0, sr);
+            if i == 0 {
+                let step = |c: f32| if c == 0.0 || prime != 0.0 { 1.0 } else { c };
+                inc = (step(f.l.sh_count), step(f.r.sh_count));
+            }
+            let (l, r) = (l / amp, r / amp);
+            let a = l.abs().max(r.abs());
+            peak = peak.max(a);
+            if a > peak * 1e-6 {
+                last_loud = i;
+            }
+            hl.push(l);
+            hr.push(r);
+            if i >= quiet && i - last_loud > quiet {
+                break;
+            }
+        }
+        inc
+    };
     let (mut hl, mut hr) = (Vec::with_capacity(16_384), Vec::with_capacity(16_384));
-    let (mut peak, mut last_loud) = (0.0_f32, 0usize);
-    for i in 0..max_len {
-        let x = if i == 0 { amp } else { 0.0 };
-        let (l, r) = f.process(x, x, &p, ex, 0.0, 0.0, 48.0, sr);
-        let (l, r) = (l / amp, r / amp);
-        let a = l.abs().max(r.abs());
-        peak = peak.max(a);
-        if a > peak * 1e-6 {
-            last_loud = i;
+    if hold {
+        // A sample and hold catches an impulse only at its sampling instants: average over where the impulse lands,
+        // caught (weight = hold step) or missed.
+        let (mut ml, mut mr) = (Vec::new(), Vec::new());
+        let (il, ir) = run(0.0, &mut ml, &mut mr);
+        run(1.0, &mut hl, &mut hr);
+        let n = hl.len().max(ml.len());
+        hl.resize(n, 0.0);
+        hr.resize(n, 0.0);
+        ml.resize(n, 0.0);
+        mr.resize(n, 0.0);
+        for i in 0..n {
+            hl[i] = il * hl[i] + (1.0 - il) * ml[i];
+            hr[i] = ir * hr[i] + (1.0 - ir) * mr[i];
         }
-        hl.push(l);
-        hr.push(r);
-        if i >= quiet && i - last_loud > quiet {
-            break;
-        }
+    } else {
+        run(0.0, &mut hl, &mut hr);
     }
     let same = hl == hr;
     for (k, &fr) in freqs.iter().enumerate() {
