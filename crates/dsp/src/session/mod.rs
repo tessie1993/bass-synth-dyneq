@@ -51,6 +51,8 @@ pub mod transport;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
+mod jobs_tests;
+#[cfg(test)]
 mod clip_edit_tests;
 #[cfg(test)]
 mod fx_tests;
