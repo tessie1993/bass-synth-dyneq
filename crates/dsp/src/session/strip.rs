@@ -16,11 +16,37 @@ pub struct Strip {
     cur: [f32; 2],
     send_cur: [f32; 2],
     on: f32,
+    /// Input trim (linear) and polarity, applied before the inserts.
+    pub trim: f32,
+    pub invert: bool,
+    /// Solo safe: never muted by another channel's solo.
+    pub safe: bool,
+    /// VCA group 0..MAX_VCA, or -1.
+    pub vca: i8,
+    /// Pan law (`console::LAW_*`).
+    pub law: u8,
+    /// MIDI input monitoring (`console::MON_*`) and input channel filter (0 all, 1..16).
+    pub monitor: u8,
+    pub midi_ch: u8,
+    /// Gain of the VCA group this sample (set by the session).
+    pub vca_gain: f32,
+    pre_cur: f32,
 }
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { gain: 1.0, pan: 0.0, mute: false, solo: false, send: [0.0; 2], send_pre: [false; 2], cur: [1.0, 1.0], send_cur: [0.0; 2], on: 1.0 }
+        Self { gain: 1.0, pan: 0.0, mute: false, solo: false, send: [0.0; 2], send_pre: [false; 2], cur: [1.0, 1.0], send_cur: [0.0; 2],
+            on: 1.0,
+            trim: 1.0,
+            invert: false,
+            safe: false,
+            vca: -1,
+            law: 0,
+            monitor: 0,
+            midi_ch: 0,
+            vca_gain: 1.0,
+            pre_cur: 1.0,
+        }
     }
 }
 
@@ -30,12 +56,51 @@ impl Strip {
         if !audible {
             return [0.0, 0.0];
         }
-        let p = self.pan.clamp(-1.0, 1.0);
-        [self.gain * (1.0 - p).min(1.0), self.gain * (1.0 + p).min(1.0)]
+        let (l, r) = super::console::pan_gains(self.pan, self.law);
+        let g = self.gain * self.vca_gain;
+        [g * l, g * r]
     }
 
     pub fn is_unity(&self) -> bool {
-        self.cur == [1.0, 1.0] && self.target(true) == [1.0, 1.0] && !self.mute
+        self.cur == [1.0, 1.0] && self.target(true) == [1.0, 1.0] && !self.mute && self.pre_cur == 1.0 && self.pre_target() == 1.0
+    }
+
+    #[inline]
+    pub fn pre_target(&self) -> f32 {
+        if self.invert { -self.trim } else { self.trim }
+    }
+
+    /// Smoothed trim and polarity; a polarity flip glides through zero.
+    #[inline]
+    pub fn pre_step(&mut self, coef: f32) -> f32 {
+        self.pre_cur = glide(self.pre_cur, self.pre_target(), coef);
+        self.pre_cur
+    }
+
+    /// Copies the user settings of `o` (levels, pan, switches, sends, trim, groups), not the smoothing state.
+    pub fn assign_params(&mut self, o: &Strip, what: u32) {
+        if what & 1 != 0 {
+            self.gain = o.gain;
+        }
+        if what & 2 != 0 {
+            self.pan = o.pan;
+        }
+        if what & 4 != 0 {
+            self.mute = o.mute;
+            self.solo = o.solo;
+            self.safe = o.safe;
+        }
+        if what & 8 != 0 {
+            self.send = o.send;
+            self.send_pre = o.send_pre;
+        }
+        if what & 16 != 0 {
+            self.trim = o.trim;
+            self.invert = o.invert;
+        }
+        if what & 32 != 0 {
+            self.vca = o.vca;
+        }
     }
 
     #[inline]
@@ -71,6 +136,7 @@ impl Strip {
         self.cur = self.target(audible);
         self.on = if audible { 1.0 } else { 0.0 };
         self.send_cur = self.send;
+        self.pre_cur = self.pre_target();
     }
 
     pub fn current(&self) -> [f32; 2] {
@@ -93,6 +159,13 @@ pub struct Metronome {
     pub on: bool,
     pub gain: f32,
     pub beats_per_bar: u32,
+    /// Click pitches (Hz) and levels of the bar's first beat and the other beats.
+    pub accent_hz: f32,
+    pub normal_hz: f32,
+    pub accent_lvl: f32,
+    pub normal_lvl: f32,
+    /// Click only while recording (count-in always clicks).
+    pub rec_only: bool,
     phase: f32,
     inc: f32,
     env: f32,
@@ -101,13 +174,19 @@ pub struct Metronome {
 
 impl Metronome {
     pub fn new(sr: f32) -> Self {
-        Self { on: false, gain: 0.5, beats_per_bar: 4, phase: 0.0, inc: 0.0, env: 0.0, decay: (-1.0 / (0.012 * sr)).exp() }
+        Self { on: false, gain: 0.5, beats_per_bar: 4,
+            accent_hz: 2000.0,
+            normal_hz: 1200.0,
+            accent_lvl: 1.0,
+            normal_lvl: 0.6,
+            rec_only: false,
+            phase: 0.0, inc: 0.0, env: 0.0, decay: (-1.0 / (0.012 * sr)).exp() }
     }
 
     pub fn trigger(&mut self, accent: bool, sr: f32) {
         self.phase = 0.0;
-        self.inc = if accent { 2000.0 } else { 1200.0 } / sr;
-        self.env = if accent { 1.0 } else { 0.6 };
+        self.inc = if accent { self.accent_hz } else { self.normal_hz } / sr;
+        self.env = if accent { self.accent_lvl } else { self.normal_lvl };
     }
 
     pub fn ringing(&self) -> bool {
