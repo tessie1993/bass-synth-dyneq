@@ -432,6 +432,20 @@ export const OSC_ROUTE_NAMES = Object.freeze([
   'None (Mod)',
 ]);
 
+export const MIX_CHANNEL_NAMES = Object.freeze(['SUB', 'OSC A', 'OSC B', 'OSC C', 'NOISE', 'FILTER 1', 'FILTER 2']);
+export const MIX_PARAM = Object.freeze({
+  BALANCE: 2300,
+  SUB_ROUTE: 2305,
+  SEND: 2310,
+  FILTER_LEVEL: 2330,
+  FILTER_OUT: 2332,
+  BUS_LEVEL: 2340,
+  BUS_OUT: 2342,
+  MAIN_LEVEL: 2344,
+  DIRECT_LEVEL: 2345,
+  AUX_CURVE: 2360,
+});
+
 export const SUB_SHAPE_NAMES = Object.freeze([
   'Sine',
   'Triangle',
@@ -537,6 +551,12 @@ export const DIST_TYPE_NAMES = Object.freeze([
   'Diode',
   'Wavefold',
   'Bitcrush',
+  'Lin Fold',
+  'Zero-Square',
+  'Downsample',
+  'Asym',
+  'Rectify',
+  'Sine Shaper',
 ]);
 
 export const MOD_SOURCE_NAMES = Object.freeze([
@@ -617,7 +637,7 @@ export function macroSourceId(m) {
 
 export const FX_MODULE_NAMES = Object.freeze([
   'Distortion', 'Hyper / Dimension', 'OTT', 'Delay', 'Chorus', 'Flanger', 'Phaser', 'Reverb',
-  'Compressor', 'EQ', 'Freq Shifter',
+  'Compressor', 'EQ', 'Freq Shifter', 'Filter', 'Utility',
 ]);
 export const FX_SPLIT_NAMES = Object.freeze(['All', 'Highs', 'Lows', 'Mid', 'Side']);
 export const ARP_MODE_NAMES = Object.freeze(['Up', 'Down', 'Up-Down', 'Random', 'As Played']);
@@ -635,7 +655,50 @@ export const FX_EXT_DEFS = Object.freeze([
   ['FX EQ Mid Q', 0.3, 8, 1, '', false, false], ['FX EQ High Gain', -18, 18, 0, 'dB', false, false], ['FX EQ High Freq', 1000, 16000, 5000, 'Hz', true, false], null, null,
   ['Shifter On', 0, 1, 0, '', false, false], ['Shifter Hz', -1000, 1000, 20, 'Hz', false, true], ['Shifter Feedback', 0, 0.9, 0, '%', false, true], ['Shifter Mix', 0, 1, 0.5, '%', false, true], null,
 ]);
-export const DEFAULT_FX_ORDER = Object.freeze([9, 8, 0, 4, 5, 6, 1, 2, 10, 3, 7]);
+export const DEFAULT_FX_ORDER = Object.freeze([9, 8, 0, 4, 5, 6, 1, 2, 10, 3, 7, 11, 12]);
+
+// Serum 2 rack params from 2000 (mirrors FX2 in crates/dsp/src/fx.rs): [offset, name, min, max, default, unit, log, type]
+export const FX2_DEFS = Object.freeze((() => {
+  const d = [];
+  for (let m = 0; m < 13; m++) {
+    d.push([m, `${FX_MODULE_NAMES[m]} Bypass`, 0, 1, 0, '', false, 'bool']);
+    d.push([16 + m, `${FX_MODULE_NAMES[m]} Level`, -24, 12, 0, 'dB', false, 'float']);
+    d.push([32 + m, `${FX_MODULE_NAMES[m]} Bus`, 0, 2, 0, '', false, 'enum']);
+  }
+  d.push(
+    [48, 'FX Slot 12', 0, 12, 11, '', false, 'enum'], [49, 'FX Slot 13', 0, 12, 12, '', false, 'enum'],
+    [53, 'Filter On', 0, 1, 0, '', false, 'bool'], [54, 'Utility On', 0, 1, 0, '', false, 'bool'],
+    [55, 'Filter Split', 0, 4, 0, '', false, 'enum'], [56, 'Utility Split', 0, 4, 0, '', false, 'enum'],
+    [58, 'Bus 1 Send', 0, 1, 0, '%', false, 'float'], [59, 'Bus 1 Level', -24, 12, 0, 'dB', false, 'float'],
+    [60, 'Bus 2 Send', 0, 1, 0, '%', false, 'float'], [61, 'Bus 2 Level', -24, 12, 0, 'dB', false, 'float'],
+    [62, 'Comp Mix', 0, 1, 1, '%', false, 'float'],
+    [70, 'Dist Filter', 0, 2, 0, '', false, 'enum'], [71, 'Dist Filter Type', 0, 1, 0, '%', false, 'float'],
+    [72, 'Dist Filter Freq', 20, 20000, 425, 'Hz', true, 'float'], [73, 'Dist Filter Q', 0.5, 12, 1.9, '', true, 'float'],
+    [76, 'Hyper Rate', 0, 1, 0.5, '%', false, 'float'], [77, 'Hyper Unison', 0, 7, 4, '', false, 'int'], [78, 'Hyper Retrig', 0, 1, 0, '', false, 'bool'],
+    [80, 'Multiband X-Low', 40, 1000, 160, 'Hz', true, 'float'], [81, 'Multiband X-High', 1000, 12000, 2400, 'Hz', true, 'float'],
+    [82, 'Multiband Low Gain', -12, 12, 0, 'dB', false, 'float'], [83, 'Multiband Mid Gain', -12, 12, 0, 'dB', false, 'float'], [84, 'Multiband High Gain', -12, 12, 0, 'dB', false, 'float'],
+    [86, 'Delay Mode', 0, 2, 1, '', false, 'enum'], [87, 'Delay Link', 0, 1, 1, '', false, 'bool'],
+    [88, 'Delay L Scale', 0.5, 2, 1, '', false, 'float'], [89, 'Delay R Scale', 0.5, 2, 0.75, '', false, 'float'],
+    [90, 'Delay R Time', 20, 900, 250, 'ms', false, 'float'], [91, 'Delay BPM Sync', 0, 1, 0, '', false, 'bool'],
+    [92, 'Delay L Division', 0, 5, 2, '', false, 'enum'], [93, 'Delay R Division', 0, 5, 2, '', false, 'enum'],
+    [94, 'Delay Filter Freq', 40, 12000, 700, 'Hz', true, 'float'], [95, 'Delay Filter Q', 0, 1, 0.2, '%', false, 'float'],
+    [98, 'Chorus Delay 1', 0.5, 30, 12, 'ms', false, 'float'], [99, 'Chorus Delay 2', 0.5, 30, 17, 'ms', false, 'float'],
+    [100, 'Chorus Feedback', 0, 0.95, 0, '%', false, 'float'], [101, 'Chorus LPF', 200, 20000, 20000, 'Hz', true, 'float'],
+    [104, 'Flanger Phase', 0, 1, 0.25, 'deg', false, 'float'],
+    [106, 'Phaser Poles', 2, 12, 6, '', false, 'int'], [107, 'Phaser Freq', 20, 2000, 220, 'Hz', true, 'float'], [108, 'Phaser Phase', 0, 1, 0.2, 'deg', false, 'float'],
+    [110, 'Reverb Lo Cut', 0, 1, 0, '%', false, 'float'], [111, 'Reverb Hi Cut', 0, 1, 0, '%', false, 'float'], [112, 'Reverb Pre-Delay', 0, 250, 0, 'ms', false, 'float'],
+    [116, 'FX EQ Low Type', 0, 2, 0, '', false, 'enum'], [117, 'FX EQ Low Q', 0.3, 8, 0.707, '', true, 'float'],
+    [118, 'FX EQ High Type', 0, 2, 0, '', false, 'enum'], [119, 'FX EQ High Q', 0.3, 8, 0.707, '', true, 'float'],
+    [126, 'FX Filter Type', 0, 19, 0, '', false, 'enum'], [127, 'FX Filter Cutoff', 20, 20000, 1200, 'Hz', true, 'float'],
+    [128, 'FX Filter Res', 0, 1, 0.2, '%', false, 'float'], [129, 'FX Filter Drive', 0, 1, 0, '%', false, 'float'],
+    [130, 'FX Filter Var', 0, 1, 0, '%', false, 'float'], [132, 'FX Filter Mix', 0, 1, 1, '%', false, 'float'],
+    [136, 'Utility Invert L', 0, 1, 0, '', false, 'bool'], [137, 'Utility Invert R', 0, 1, 0, '', false, 'bool'],
+    [138, 'Utility LPF', 200, 20000, 20000, 'Hz', true, 'float'], [139, 'Utility HPF', 20, 2000, 20, 'Hz', true, 'float'],
+    [140, 'Utility Mono Bass', 0, 1, 0, '', false, 'bool'], [141, 'Utility Mono Freq', 20, 500, 120, 'Hz', true, 'float'],
+    [142, 'Utility Width', 0, 2, 1, '%', false, 'float'], [143, 'Utility Pan', -1, 1, 0, '', false, 'float'], [144, 'Utility Mix', 0, 1, 1, '%', false, 'float'],
+  );
+  return d;
+})());
 
 // Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
 export function isModDest(id) {
@@ -831,6 +894,22 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 10, `OSC ${'ABC'[o]} Pack Wavetable`, 0, 999999, 0, 1, '', false, 'int');
     def(b + 11, `${p} Pack Item`, 0, 999999, 0, 1, '', false, 'int');
   }
+  // Mixer 2300..2345 (channel order SUB, OSC A, OSC B, OSC C, NOISE, FILTER 1, FILTER 2), matrix aux curve 2360..2391
+  MIX_CHANNEL_NAMES.forEach((n, c) => {
+    if (c < 5) def(2300 + c, `${n} Filter Balance`, 0, 1, 0.5, 0.01, '%', false, 'float');
+    def(2310 + c * 2, `${n} Bus 1 Send`, 0, 1, 0, 0.01, '%', false, 'float');
+    def(2311 + c * 2, `${n} Bus 2 Send`, 0, 1, 0, 0.01, '%', false, 'float');
+  });
+  def(2305, 'SUB Route', 0, 5, 0, 1, '', false, 'enum');
+  for (let f = 0; f < 2; f++) {
+    def(2330 + f, `Filter ${f + 1} Level`, -36, 12, 0, 0.1, 'dB', false, 'float');
+    def(2332 + f, `Filter ${f + 1} Output`, 0, 2, 0, 1, '', false, 'enum');
+    def(2340 + f, `Bus ${f + 1} Level`, -36, 12, 0, 0.1, 'dB', false, 'float');
+    def(2342 + f, `Bus ${f + 1} Output`, 0, 1, 0, 1, '', false, 'enum');
+  }
+  def(2344, 'Main Level', -48, 3, 0, 0.1, 'dB', false, 'float');
+  def(2345, 'Direct Level', -48, 3, 0, 0.1, 'dB', false, 'float');
+  for (let s = 0; s < 32; s++) def(2360 + s, `Matrix ${s + 1} Aux Curve`, -1, 1, 0, 0.01, '', false, 'float');
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
@@ -944,7 +1023,7 @@ export const PARAM_META = (function buildParamMeta() {
 
   // FX Rack (270..287)
   def(270, 'Dist Enabled', 0, 1, 1, 1, '', false, 'bool');
-  def(271, 'Dist Type', 0, 5, 0, 1, '', false, 'enum');
+  def(271, 'Dist Type', 0, 11, 0, 1, '', false, 'enum');
   def(272, 'Dist Drive', 0, 1, 0.35, 0.005, '%', false, 'float');
   def(273, 'Dist Mix', 0, 1, 0.65, 0.005, '%', false, 'float');
   def(274, 'Dist Split Hz', 20, 500, 110, 1, 'Hz', true, 'float');
@@ -977,7 +1056,7 @@ export const PARAM_META = (function buildParamMeta() {
 
   // FX order, splitters and extended modules
   for (let i = 0; i < 11; i++) {
-    def(1400 + i, `FX Slot ${i + 1}`, 0, 10, DEFAULT_FX_ORDER[i], 1, '', false, 'enum');
+    def(1400 + i, `FX Slot ${i + 1}`, 0, 12, DEFAULT_FX_ORDER[i], 1, '', false, 'enum');
     def(1420 + i, `${FX_MODULE_NAMES[i]} Split`, 0, 4, 0, 1, '', false, 'enum');
   }
   def(1431, 'FX Split Freq', 40, 2000, 200, 1, 'Hz', true, 'float');
@@ -985,6 +1064,10 @@ export const PARAM_META = (function buildParamMeta() {
     const d = FX_EXT_DEFS[i];
     if (!d) continue;
     def(1440 + i, d[0], d[1], d[2], d[3], d[2] - d[1] > 50 ? 1 : 0.005, d[4], d[5], d[0].endsWith(' On') ? 'bool' : 'float');
+  }
+  for (let i = 0; i < FX2_DEFS.length; i++) {
+    const d = FX2_DEFS[i];
+    def(2000 + d[0], d[1], d[2], d[3], d[4], d[7] === 'float' ? (d[3] - d[2] > 50 ? 1 : 0.005) : 1, d[5], d[6], d[7]);
   }
 
   // Arpeggiator
