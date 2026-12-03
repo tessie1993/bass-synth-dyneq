@@ -33,7 +33,6 @@ MODULE_ORDER = [
     "content-packs.js",
     "ui-shell.js",
     "ui-timeline.js",
-    "lfo-shapes.js",
     "ui-lfo.js",
     "seq-data.js",
     "ui-seq.js",
@@ -45,6 +44,12 @@ MODULE_ORDER = [
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",
+    "ref-zstd.js",
+    "ref-inflate.js",
+    "ref-preset-format.js",
+    "ref-preset-map.js",
+    "ref-fxp-map.js",
+    "ref-preset-import.js",
     "main.js",
 ]
 

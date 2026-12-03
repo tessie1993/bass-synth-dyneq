@@ -95,6 +95,36 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     return curves;
   }
 
+  // BEGIN session
+  _sessionState() {
+    const ex = this.exports;
+    if (!ex || typeof ex.session_state_ptr !== 'function') return null;
+    const p = ex.session_state_ptr(this.ptr) >>> 2;
+    const heap = this._bindMemory();
+    return heap ? heap.slice(p, p + ex.session_state_len()) : null;
+  }
+
+  _sessionCall(msg) {
+    const ex = this.exports;
+    const fn = typeof msg.fn === 'string' && msg.fn.indexOf('session_') === 0 ? ex[msg.fn] : null;
+    let value = -1;
+    let pcm = null;
+    if (typeof fn === 'function') {
+      if (msg.pcm) {
+        const p = ex.engine_ext_pcm_ptr(this.ptr) >>> 2;
+        const n = Math.min(msg.pcm.length, ex.engine_user_pcm_max());
+        this._bindMemory().set(msg.pcm.subarray(0, n), p);
+      }
+      value = fn(this.ptr, ...(Array.isArray(msg.args) ? msg.args : []));
+      if (msg.readPcm > 0 && value > 0) {
+        const p = ex.engine_ext_pcm_ptr(this.ptr) >>> 2;
+        pcm = this._bindMemory().slice(p, p + value * msg.readPcm);
+      }
+    }
+    if (msg.rid) this.port.postMessage({ type: 'sessionResult', rid: msg.rid, value, pcm });
+  }
+  // END session
+
   _postTelemetry(includeBands) {
     if (!this.ready || !this.exports || !this.ptr) return;
     const tPtr = this.exports.engine_telemetry_ptr(this.ptr);
@@ -106,7 +136,8 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const off = tPtr >>> 2;
     const telemetry = new Float32Array(heap.subarray(off, off + tLen));
     const bandCurves = includeBands ? this._collectBandCurves() : null;
-    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves });
+    const session = this._sessionState();
+    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, session });
   }
 
   _postParamSync() {
@@ -233,6 +264,9 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         } else if (msg.kind === 'arp' && typeof this.exports.engine_factory_arp_load === 'function') {
           this.exports.engine_factory_arp_load(this.ptr, msg.index >>> 0);
         }
+        break;
+      case 'session':
+        this._sessionCall(msg);
         break;
       case 'requestSync':
         this._postParamSync();

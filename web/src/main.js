@@ -6,6 +6,7 @@ import { BassSynthAudioEngine } from './audio-engine.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
+import { mountRefPresetImport } from './ref-preset-import.js';
 import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
@@ -591,6 +592,15 @@ function bootstrapBassSynthApp() {
       if (keyboardUi) keyboardUi.openTempo();
     })
   );
+
+  mountRefPresetImport({
+    engine,
+    presetSel,
+    refresh: () => {
+      syncHeaderControls();
+      if (synthUi) synthUi.syncAll();
+    },
+  });
 
   presetSel.addEventListener('change', () => {
     if (engine.getStatus().ready) loadPresetValue(presetSel.value);

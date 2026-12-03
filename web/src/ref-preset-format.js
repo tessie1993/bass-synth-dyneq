@@ -2,6 +2,7 @@
 // Every failure surfaces as a RefPresetError with a message fit for the user.
 
 import { refZstdDecompress } from './ref-zstd.js';
+import { refInflateZlib } from './ref-inflate.js';
 
 // File-format facts needed to recognise a reference preset (the only place these strings live).
 export const REF_PRESET_FORMAT = Object.freeze({
@@ -9,6 +10,14 @@ export const REF_PRESET_FORMAT = Object.freeze({
   magic: 'XferJson\u0000',
   presetFileType: 'SerumPreset',
   bodyFormat: 2,
+  legacyExtension: '.fxp',
+  legacyMagic: 'CcnK',
+  legacyChunkMagic: 'FPCh',
+  legacyPluginId: 'XfsX',
+  shapeExtension: '.XferShape',
+  shapeFileType: 'XferShape',
+  legacyShapeExtension: '.shp',
+  legacyShapeMagic: 'SERUMSHP',
 });
 
 export const REF_PRESET_LIMITS = Object.freeze({
@@ -42,7 +51,7 @@ function _rpU32(b, o) {
 }
 
 // Splits a file into its parsed header and the still-compressed body.
-export function readRefPresetContainer(input, limits = REF_PRESET_LIMITS) {
+export function readRefPresetContainer(input, limits = REF_PRESET_LIMITS, fileType = REF_PRESET_FORMAT.presetFileType) {
   const b = _rpBytes(input);
   if (b.length > limits.maxFileBytes) _rpFail('size', `File is too large (${Math.round(b.length / 1048576)} MB)`);
   const magic = REF_PRESET_FORMAT.magic;
@@ -62,7 +71,7 @@ export function readRefPresetContainer(input, limits = REF_PRESET_LIMITS) {
     _rpFail('header', 'Preset header is not valid JSON');
   }
   if (!header || typeof header !== 'object' || Array.isArray(header)) _rpFail('header', 'Preset header is not an object');
-  if (header.fileType != null && header.fileType !== REF_PRESET_FORMAT.presetFileType) {
+  if (header.fileType != null && header.fileType !== fileType) {
     _rpFail('type', `This file is a "${String(header.fileType).slice(0, 40)}", not a preset`);
   }
   o += headLen;
@@ -245,15 +254,114 @@ export function decodeRefCbor(bytes, maxDepth = REF_PRESET_LIMITS.maxDepth) {
 }
 
 // Whole pipeline: file bytes -> { header, data } (data = the decoded parameter tree).
-export function parseRefPreset(input, limits = REF_PRESET_LIMITS) {
+export function parseRefPreset(input, limits = REF_PRESET_LIMITS, fileType = REF_PRESET_FORMAT.presetFileType) {
   try {
-    const c = readRefPresetContainer(input, limits);
+    const c = readRefPresetContainer(input, limits, fileType);
     const body = refInflateBody(c.compressed, c.bodyLength);
     const data = decodeRefCbor(body, limits.maxDepth);
     if (!data || typeof data !== 'object' || Array.isArray(data) || data instanceof Uint8Array) {
       _rpFail('cbor', 'Preset body is not a parameter map');
     }
     return { header: c.header, data };
+  } catch (err) {
+    if (err instanceof RefPresetError) throw err;
+    throw new RefPresetError('internal', `Could not read preset (${err && err.message ? err.message : String(err)})`);
+  }
+}
+
+export const REF_LEGACY_LIMITS = Object.freeze({
+  maxFileBytes: 64 * 1024 * 1024,
+  minBlobBytes: 0x4b00,
+  maxBlobBytes: 1024 * 1024,
+  maxExtraBytes: 96 * 1024 * 1024,
+});
+
+function _rpAscii(b, o, len) {
+  let s = '';
+  for (let i = 0; i < len; i++) s += String.fromCharCode(b[o + i]);
+  return s;
+}
+
+function _rpU32be(b, o) {
+  return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+}
+
+// Older LFO shape file: magic, five u32, u32 flags; curve, x and y arrays of 480 doubles each;
+// u32, u32, u32 point count. Returns the same curve record the newer files carry.
+export function readRefLegacyShape(input) {
+  const b = _rpBytes(input);
+  const magic = REF_PRESET_FORMAT.legacyShapeMagic;
+  const arrays = 0x20;
+  const cap = 480;
+  const tail = arrays + 8 * 3 * cap;
+  if (b.length < tail + 12 || b.length > 65536 || _rpAscii(b, 0, magic.length) !== magic) _rpFail('magic', 'Not a reference LFO shape file');
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const n = dv.getUint32(tail + 8, true);
+  if (n < 1 || n >= cap) _rpFail('body', 'LFO shape has an invalid point count');
+  const read = (k) => {
+    const out = new Float64Array(n + 1);
+    for (let i = 0; i <= n; i++) {
+      const v = dv.getFloat64(arrays + 8 * (k * cap + i), true);
+      out[i] = Number.isFinite(v) ? v : 0;
+    }
+    return out;
+  };
+  return { curveVals: read(0), xVals: read(1), yVals: read(2), numPoints: n };
+}
+
+export function isRefLegacyShape(input) {
+  const b = _rpBytes(input);
+  const magic = REF_PRESET_FORMAT.legacyShapeMagic;
+  return b.length >= magic.length && _rpAscii(b, 0, magic.length) === magic;
+}
+
+export function readRefShape(input) {
+  if (isRefLegacyShape(input)) return readRefLegacyShape(input);
+  const { data } = parseRefPreset(input, REF_PRESET_LIMITS, REF_PRESET_FORMAT.shapeFileType);
+  const lfo = data.LFO;
+  if (!lfo || typeof lfo !== 'object' || !lfo.xVals) _rpFail('body', 'LFO shape file holds no curve');
+  return lfo;
+}
+
+export function isRefLegacyPreset(input) {
+  const b = _rpBytes(input);
+  return b.length >= 60 && _rpAscii(b, 0, 4) === REF_PRESET_FORMAT.legacyMagic;
+}
+
+// Older preset format: big-endian program header, opaque chunk = zlib(parameter blob)
+// [+ zlib(embedded tables and tuning)] + u32 LE length of the first compressed stream.
+export function readRefLegacyPreset(input, limits = REF_LEGACY_LIMITS) {
+  try {
+    const b = _rpBytes(input);
+    if (b.length > limits.maxFileBytes) _rpFail('size', `File is too large (${Math.round(b.length / 1048576)} MB)`);
+    if (b.length < 64 || _rpAscii(b, 0, 4) !== REF_PRESET_FORMAT.legacyMagic) _rpFail('magic', 'Not a reference preset file (unknown format)');
+    const kind = _rpAscii(b, 8, 4);
+    if (kind !== REF_PRESET_FORMAT.legacyChunkMagic) _rpFail('type', kind === 'FxCk' ? 'Preset stores no chunk (unsupported)' : 'Not a single-preset file');
+    if (_rpAscii(b, 16, 4) !== REF_PRESET_FORMAT.legacyPluginId) _rpFail('type', 'Preset belongs to another plug-in');
+    let name = '';
+    for (let i = 28; i < 56 && b[i]; i++) name += String.fromCharCode(b[i] < 32 || b[i] > 126 ? 63 : b[i]);
+    const chunkLen = _rpU32be(b, 56);
+    if (chunkLen < 8 || 60 + chunkLen > b.length) _rpFail('truncated', 'Preset file is truncated (chunk)');
+    const chunk = b.subarray(60, 60 + chunkLen);
+    let main;
+    try {
+      main = refInflateZlib(chunk, 0, limits.maxBlobBytes);
+    } catch (err) {
+      _rpFail('body', `Preset data is corrupt (${err.message})`);
+    }
+    if (main.data.length < limits.minBlobBytes) _rpFail('body', 'Preset data is too short');
+    let extra = null;
+    let p = main.end;
+    if (p + 2 <= chunk.length && chunk[p] === 0x78) {
+      try {
+        const x = refInflateZlib(chunk, p, limits.maxExtraBytes);
+        extra = x.data;
+        p = x.end;
+      } catch (_) {
+        extra = null;
+      }
+    }
+    return { name: name.trim(), blob: main.data, extra, tail: chunk.subarray(p) };
   } catch (err) {
     if (err instanceof RefPresetError) throw err;
     throw new RefPresetError('internal', `Could not read preset (${err && err.message ? err.message : String(err)})`);
