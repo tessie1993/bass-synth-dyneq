@@ -1048,6 +1048,14 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             t.inst = if kind == InstKind::PolySynth as u8 { InstDoc::Poly(bytes) } else { InstDoc::Simple(bytes) };
         }
     }
+    for (ti, pad, sp) in get_dks(r.b, r.i).unwrap_or_default() {
+        if let Some(InstDoc::Kit(kd)) = tracks.get_mut(ti).map(|t| &mut t.inst) {
+            match kd.pads.iter_mut().find(|(i, _)| *i == pad) {
+                Some((_, p)) => p.synth = sp,
+                None => kd.pads.push((pad, KitPad { synth: sp, ..KitPad::default() })),
+            }
+        }
+    }
     for t in &tracks {
         for p in &t.placements {
             let ok = match p.clip {
@@ -1140,6 +1148,62 @@ fn put_sci(w: &mut W, s: &Session) {
     w.u32(body.0.len() as u32 + 4);
     w.u32(n);
     w.0.extend_from_slice(&body.0);
+}
+
+const DKS_TAG: &[u8; 4] = b"DKS1";
+
+fn put_dks(w: &mut W, s: &Session) {
+    let def = crate::scfx::drum_synth::SynthPad::default();
+    let mut body = W(Vec::new());
+    let mut n = 0u32;
+    for (ti, t) in s.tracks.iter().enumerate().filter(|(_, t)| t.used) {
+        let Some(k) = &t.kit else { continue };
+        for (pi, p) in k.pads.iter().enumerate() {
+            if p.synth == def {
+                continue;
+            }
+            body.u32(ti as u32);
+            body.u8(pi as u8);
+            for v in p.synth.v {
+                body.f32(v);
+            }
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return;
+    }
+    w.0.extend_from_slice(DKS_TAG);
+    w.u32(body.0.len() as u32 + 4);
+    w.u32(n);
+    w.0.extend_from_slice(&body.0);
+}
+
+fn get_dks(b: &[u8], from: usize) -> Option<Vec<(usize, u8, crate::scfx::drum_synth::SynthPad)>> {
+    use crate::scfx::drum_synth::{sf, SynthPad};
+    let at = b.get(from..)?.windows(4).position(|x| x == DKS_TAG)? + from;
+    let mut r = R { b, i: at + 4 };
+    let len = r.u32()? as usize;
+    let end = r.i.checked_add(len)?;
+    if end > b.len() {
+        return None;
+    }
+    let mut r = R { b: &b[..end], i: r.i };
+    let n = r.count(MAX_TRACKS * KIT_PADS)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let ti = r.u32()? as usize;
+        let pad = r.u8()?;
+        let mut sp = SynthPad::default();
+        for f in 0..sf::COUNT as u32 {
+            let v = r.f32()?;
+            sp.set(f, v);
+        }
+        if ti < MAX_TRACKS && (pad as usize) < KIT_PADS {
+            out.push((ti, pad, sp));
+        }
+    }
+    Some(out)
 }
 
 fn get_sci(b: &[u8], from: usize) -> Option<Vec<(usize, u8, Vec<u8>)>> {
@@ -1346,6 +1410,7 @@ impl Session {
         put_e2(&mut w, self);
         super::groove::write_section(&mut w.0, self);
         put_sci(&mut w, self);
+        put_dks(&mut w, self);
         self.xfade_put(&mut w.0);
         self.takes_put(&mut w.0);
         self.console_put(&mut w.0);
