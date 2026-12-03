@@ -34,6 +34,10 @@ MODULE_ORDER = [
     "ui-lfo.js",
     "seq-data.js",
     "ui-seq.js",
+    "filter-presets.js",
+    "ui-pages.js",
+    "fx-presets.js",
+    "ui-fx.js",
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",
@@ -66,10 +70,8 @@ def ensure_wasm_built(rebuild: bool) -> bytes:
             "-p",
             "bass-synth-wasm",
         ]
-        env = os.environ.copy()
-        env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " -C target-cpu=mvp").strip()
-        print(f"Building WASM (MVP): {' '.join(cmd)}")
-        subprocess.run(cmd, check=True, cwd=str(ROOT_DIR), env=env)
+        print(f"Building WASM: {' '.join(cmd)}")
+        subprocess.run(cmd, check=True, cwd=str(ROOT_DIR))
     if not WASM_PATH.is_file():
         raise FileNotFoundError(f"Expected WASM binary not found at {WASM_PATH}")
     return WASM_PATH.read_bytes()
