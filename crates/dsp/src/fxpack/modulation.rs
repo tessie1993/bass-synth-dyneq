@@ -21,7 +21,7 @@ fn tail_for(longest_ms: f32, fb_pct: f32, sr: f32) -> usize {
 const MAX_DELAY_MS: f32 = 2000.0;
 const MOD_DELAY_DEPTH_MS: f32 = 5.0;
 
-pub static DELAY_PARAMS: [P; 6] = [
+pub const DELAY_PARAMS: [P; 6] = [
     P::new(1.0, MAX_DELAY_MS, 250.0, LOG),
     P::new(-99.0, 99.0, 30.0, LIN),
     P::new(0.0, 100.0, 30.0, LIN),
@@ -125,7 +125,7 @@ impl ModDelay {
     }
 }
 
-pub static CHORUS_PARAMS: [P; 6] = [
+pub const CHORUS_PARAMS: [P; 6] = [
     P::new(0.05, 5.0, 0.8, LOG),
     P::new(0.0, 100.0, 50.0, LIN),
     P::new(5.0, 30.0, 12.0, LIN),
@@ -134,7 +134,7 @@ pub static CHORUS_PARAMS: [P; 6] = [
     P::new(0.0, 100.0, 100.0, LIN),
 ];
 
-pub static FLANGER_PARAMS: [P; 5] = [
+pub const FLANGER_PARAMS: [P; 5] = [
     P::new(0.02, 5.0, 0.25, LOG),
     P::new(0.0, 100.0, 70.0, LIN),
     P::new(0.1, 10.0, 2.0, LIN),
@@ -234,7 +234,7 @@ impl ModFx {
 const STAGE_COUNTS: [usize; 5] = [2, 4, 6, 8, 12];
 const MAX_STAGES: usize = 12;
 
-pub static PHASER_PARAMS: [P; 6] = [
+pub const PHASER_PARAMS: [P; 6] = [
     P::new(0.02, 5.0, 0.5, LOG),
     P::new(0.0, 100.0, 70.0, LIN),
     P::new(0.0, 4.0, 2.0, CHO),
@@ -335,7 +335,7 @@ const RING_SEED: u32 = 0x5EED_1234;
 
 /// effect (ring, frequency mod, resonator +, resonator -), frequency, resonance %, mod source
 /// (LFO, envelope, sample and hold), mod rate, mod depth %, mix %.
-pub static RING_PARAMS: [P; 7] = [
+pub const RING_PARAMS: [P; 7] = [
     P::new(0.0, 3.0, 0.0, CHO),
     P::new(RING_MIN_HZ, 5000.0, 440.0, LOG),
     P::new(0.0, 95.0, 50.0, LIN),
