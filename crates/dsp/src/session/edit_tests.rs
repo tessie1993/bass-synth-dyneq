@@ -59,3 +59,111 @@ fn warp_markers_keep_full_precision() {
     assert!(clip.remove_marker(1));
     assert!(!clip.remove_marker(1));
 }
+
+fn midi_track(s: &mut Session) -> (usize, u32) {
+    let t = s.add_track(TrackKind::Sampler) as usize;
+    let c = s.new_midi_clip(PPQN, true) as u32;
+    s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 240.0, 36.0, 1.0, 0.0, 500.0, 200.0, 38.0, 0.5, 0.0]);
+    (t, c)
+}
+
+#[test]
+fn split_and_duplicate_placements() {
+    let mut s = Session::new(SR);
+    let (t, c) = midi_track(&mut s);
+    let p = s.add_placement(t, ClipRef::Midi(c), 0.0, 4.0 * PPQN, 0.0, false) as u32;
+    let r = s.split_placement(p, 1000.0);
+    assert!(r > 0);
+    let (_, left) = s.placement(p).unwrap();
+    let (_, right) = s.placement(r as u32).unwrap();
+    assert_eq!(left.length, 1000.0);
+    assert_eq!((right.start, right.length, right.offset), (1000.0, 4.0 * PPQN - 1000.0, 1000.0));
+    assert_eq!(s.split_placement(p, 0.0), -1);
+    let d = s.duplicate_placement(r as u32, f64::NAN);
+    assert_eq!(s.placement(d as u32).unwrap().1.start, 4.0 * PPQN);
+    let c2 = s.duplicate_clip(ClipRef::Midi(c));
+    assert_eq!(s.midi_clips[c2 as usize].as_ref().unwrap().notes, s.midi_clips[c as usize].as_ref().unwrap().notes);
+}
+
+#[test]
+fn consolidate_midi_keeps_what_played() {
+    let mut s = Session::new(SR);
+    let (t, c) = midi_track(&mut s);
+    s.add_placement(t, ClipRef::Midi(c), 0.0, 2.0 * PPQN, 0.0, true);
+    s.add_placement(t, ClipRef::Midi(c), 2.0 * PPQN, PPQN, 480.0, false);
+    let id = s.consolidate(t, 0.0, 3.0 * PPQN);
+    assert!(id > 0);
+    assert_eq!(s.tracks[t].placements.len(), 1);
+    let (_, p) = s.placement(id as u32).unwrap();
+    let ClipRef::Midi(nc) = p.clip else { panic!() };
+    let starts: Vec<(f64, u8)> = s.midi_clips[nc as usize].as_ref().unwrap().notes.iter().map(|n| (n.start, n.pitch)).collect();
+    assert_eq!(starts, vec![(0.0, 36), (500.0, 38), (960.0, 36), (1460.0, 38), (1940.0, 38), (2400.0, 36)]);
+}
+
+#[test]
+fn quantize_and_transpose() {
+    let mut s = Session::new(SR);
+    let c = s.new_midi_clip(4.0 * PPQN, false) as usize;
+    s.midi_clip_mut(c).unwrap().set_notes(&[10.0, 100.0, 60.0, 1.0, 0.0, 250.0, 100.0, 62.0, 1.0, 0.0]);
+    s.quantize_midi(c, 240.0, 1.0, 0.0);
+    let n = &s.midi_clips[c].as_ref().unwrap().notes;
+    assert_eq!((n[0].start, n[1].start), (0.0, 240.0));
+    s.quantize_midi(c, 240.0, 1.0, 1.0);
+    assert_eq!(s.midi_clips[c].as_ref().unwrap().notes[1].start, 320.0);
+    s.transpose_midi(c, 70);
+    assert_eq!(s.midi_clips[c].as_ref().unwrap().notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![127, 127]);
+}
+
+#[test]
+fn reverse_region_makes_a_new_sample() {
+    let mut s = Session::new(SR);
+    let data: Vec<f32> = (0..100).map(|i| i as f32 / 100.0).collect();
+    let id = s.pool.alloc(100, 1, SR);
+    s.pool.write(id as usize, 0, 0, &data);
+    let c = s.new_audio_clip(id) as usize;
+    let n = s.reverse_region(c, 10.0, 20.0);
+    assert!(n >= 0 && n != id);
+    let smp = s.pool.get(n).unwrap();
+    assert_eq!(smp.ch[0][10], data[19]);
+    assert_eq!(smp.ch[0][19], data[10]);
+    assert_eq!(smp.ch[0][50], data[50]);
+    assert_eq!(s.pool.get(id).unwrap().ch[0][10], data[10]);
+}
+
+fn bounce_engine() -> (crate::BassSynthEngine, usize) {
+    let mut e = crate::BassSynthEngine::new(SR);
+    let s = &mut e.session;
+    let id = s.pool.alloc(4800, 1, SR);
+    s.pool.write(id as usize, 0, 0, &(0..4800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect::<Vec<_>>());
+    let (t, c) = midi_track(s);
+    s.tracks[t].sampler.pads[0].sample = id;
+    s.tracks[t].sampler.pads[2].sample = id;
+    s.add_placement(t, ClipRef::Midi(c), 0.0, 4.0 * PPQN, 0.0, true);
+    s.chain_mut(t).unwrap().set(1455, 1.0);
+    (e, t)
+}
+
+#[test]
+fn bounce_is_deterministic_and_freeze_plays_it() {
+    let (mut e, t) = bounce_engine();
+    let a = e.bounce(t as i32, 0.0, 4.0 * PPQN, 1.0);
+    let b = e.bounce(t as i32, 0.0, 4.0 * PPQN, 1.0);
+    let (sa, sb) = (e.session.pool.get(a).unwrap(), e.session.pool.get(b).unwrap());
+    assert!(sa.ch[0].iter().any(|v| v.abs() > 1e-3));
+    assert_eq!(sa.ch, sb.ch);
+    assert!(e.bounce(-1, 0.0, 4.0 * PPQN, 0.5) >= 0);
+    let f = e.freeze_track(t, 1.0);
+    assert!(f >= 0);
+    assert!(e.session.tracks[t].frozen.is_some());
+    e.session.play();
+    let (mut l, mut r) = (vec![0.0; 128], vec![0.0; 128]);
+    let mut peak = 0.0_f32;
+    for _ in 0..100 {
+        e.process_block(&mut l, &mut r);
+        peak = l.iter().fold(peak, |m, v| m.max(v.abs()));
+    }
+    assert!(peak > 1e-3);
+    assert_eq!(e.session.tracks[t].sampler.active_voices(), 0);
+    assert!(e.session.unfreeze(t));
+    assert!(e.session.pool.get(f).is_none());
+}

@@ -313,6 +313,7 @@ struct TrackDoc {
     sampler: Option<(bool, [Pad; NUM_PADS], Keyed)>,
     placements: Vec<Placement>,
     patch: Option<String>,
+    frozen: Option<super::Frozen>,
 }
 
 /// A parsed document, checked before anything in the session changes.
@@ -363,7 +364,7 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     for ti in 0..MAX_TRACKS {
         let used = r.b()?;
         if !used {
-            tracks.push(TrackDoc { used, kind: TrackKind::Audio, strip: Strip::default(), chain: Vec::new(), sampler: None, placements: Vec::new(), patch: None });
+            tracks.push(TrackDoc { used, kind: TrackKind::Audio, strip: Strip::default(), chain: Vec::new(), sampler: None, placements: Vec::new(), patch: None, frozen: None });
             continue;
         }
         let kind = kind_from(r.u8()?)?;
@@ -389,7 +390,9 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             }
         }
         let patch = if r.b()? { Some(r.str()?) } else { None };
-        tracks.push(TrackDoc { used, kind, strip, chain, sampler, placements, patch });
+        let (fs, fb) = (r.i32()?, r.f64()?);
+        let frozen = (fs >= 0 && ti > 0 && fb > 0.0).then_some(super::Frozen { sample: fs, bpm: fb });
+        tracks.push(TrackDoc { used, kind, strip, chain, sampler, placements, patch, frozen });
     }
     if n_place > MAX_PLACEMENTS {
         return None;
@@ -487,6 +490,8 @@ impl Session {
                 }
                 None => w.b(false),
             }
+            w.i32(t.frozen.map_or(-1, |f| f.sample));
+            w.f64(t.frozen.map_or(0.0, |f| f.bpm));
         }
         for b in &self.sends {
             put_strip(&mut w, &b.strip);
@@ -514,6 +519,9 @@ impl Session {
             for t in self.tracks.iter().filter(|t| t.used) {
                 ids.extend(t.sampler.pads.iter().map(|p| p.sample));
                 ids.push(t.sampler.keyed.sample);
+                if let Some(f) = t.frozen {
+                    ids.push(f.sample);
+                }
             }
             ids.sort_unstable();
             ids.dedup();
@@ -600,6 +608,11 @@ impl Session {
             }
             t.placements = td.placements;
             t.sort();
+            if t.frozen != td.frozen {
+                t.frozen = td.frozen;
+                t.sampler.panic();
+                t.n_active = 0;
+            }
             if ti > 0 && td.kind == TrackKind::Synth {
                 if t.synth.is_none() {
                     let mut e = Box::new(crate::BassSynthEngine::new(sr));
