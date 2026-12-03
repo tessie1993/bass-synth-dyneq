@@ -308,7 +308,16 @@ export const NUM_MACROS = 8;
 export const CLIP_STEPS = 32;
 export const CLIP_PATTERN_INDEX = 4;
 export function matrixParam(slot, k) {
-  return 800 + (slot | 0) * 8 + (k | 0);
+  const s = slot | 0;
+  return (s < 32 ? 800 + s * 8 : 3000 + (s - 32) * 8) + (k | 0);
+}
+export function matrixOutputParam(slot) {
+  const s = slot | 0;
+  return s < 32 ? 1820 + s : 3256 + (s - 32);
+}
+export function matrixAuxCurveParam(slot) {
+  const s = slot | 0;
+  return s < 32 ? 2360 + s : 3288 + (s - 32);
 }
 export function eqBandParam(bandIdx, k) {
   return 500 + (bandIdx | 0) * 30 + (k | 0);
@@ -699,28 +708,75 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'Release Velocity',
   'Fixed',
   'Active Voices',
+  'EQ Band 1 GR', 'EQ Band 2 GR', 'EQ Band 3 GR', 'EQ Band 4 GR', 'EQ Band 5 GR', 'EQ Band 6 GR', 'EQ Band 7 GR',
+  'EQ Band 1 Level', 'EQ Band 2 Level', 'EQ Band 3 Level', 'EQ Band 4 Level', 'EQ Band 5 Level', 'EQ Band 6 Level', 'EQ Band 7 Level',
+  'EQ Input',
 ]);
+
+// Sidechain (mirrors crates/dsp/src/sidechain.rs): [field, name, min, max, default, step, unit, log, type]
+export const SC_FIELD_DEFS = Object.freeze([
+  [0, 'Mode', 0, 3, 0, 1, '', false, 'enum'], [1, 'Source', 0, 255, 0, 1, '', false, 'enum'],
+  [2, 'Amount', -1, 1, -1, 0.01, '%', false, 'float'], [3, 'Attack', 0.1, 200, 5, 0.1, 'ms', true, 'float'],
+  [4, 'Release', 5, 2000, 150, 1, 'ms', true, 'float'], [5, 'Key HP', 20, 2000, 20, 1, 'Hz', true, 'float'],
+  [6, 'Key LP', 200, 20000, 20000, 1, 'Hz', true, 'float'], [7, 'Target', 0, 2, 0, 1, '', false, 'enum'],
+  [8, 'Listen', 0, 1, 0, 1, '', false, 'bool'], [9, 'Key Gain', -24, 24, 0, 0.1, 'dB', false, 'float'],
+  [10, 'Duration', 0, 4, 2, 1, '', false, 'enum'], [11, 'Shape', 0, 3, 0, 1, '', false, 'enum'],
+  [12, 'Depth', 0, 1, 0.75, 0.005, '%', false, 'float'], [13, 'Recovery', 0.1, 1, 0.6, 0.005, '%', false, 'float'],
+  [14, 'Smooth', 0, 20, 3, 0.1, 'ms', false, 'float'], [15, 'Threshold', -60, 0, -20, 0.1, 'dB', false, 'float'],
+]);
+export const SC_F = Object.freeze({
+  MODE: 0, SRC: 1, AMOUNT: 2, ATTACK: 3, RELEASE: 4, HP: 5, LP: 6, TARGET: 7,
+  LISTEN: 8, GAIN: 9, DURATION: 10, SHAPE: 11, DEPTH: 12, RECOVERY: 13, SMOOTH: 14, THRESH: 15,
+});
+export function scParam(m, f) {
+  return 2600 + m * 16 + f;
+}
+export const SC_EQ_SRC = 2810;
+export const SC_EQ_LISTEN = 2817;
+export const SC_TELE_BASE = 864;
+export const SC_MODE_NAMES = Object.freeze(['Off', 'Follow', 'Loop', 'Trigger']);
+export const SC_SHAPE_NAMES = Object.freeze(['Fast', 'Smooth', 'Round', 'Late']);
+export const SC_DURATION_NAMES = Object.freeze(['1/16', '1/8', '1/4', '1/2', '1 Bar']);
+// TARGET per module: [main, param]; 2 is always the module output
+export const SC_TARGET_NAMES = Object.freeze([
+  ['Wet', 'Drive'], ['Wet', 'Detune'], ['Detector', 'Depth'], ['Wet', 'Feedback'], ['Wet', 'Depth'], ['Wet', 'Depth'],
+  ['Wet', 'Depth'], ['Wet', 'Size'], ['Detector', 'Threshold'], ['Wet', 'Mid Gain'], ['Wet', 'Shift'], ['Wet', 'Cutoff'], ['Gain', 'Width'],
+]);
+export const SC_AUDIO_SOURCES = Object.freeze([
+  [0, 'Own input'], [1, 'Previous module'], [2, 'OSC A'], [3, 'OSC B'], [4, 'OSC C'], [5, 'Sub'], [6, 'Noise'],
+  [7, 'Filter 1'], [8, 'Filter 2'], [9, 'Pre-FX mix'], [10, 'Main bus in'], [11, 'Bus 1 in'], [12, 'Bus 2 in'],
+]);
+export function scSourceName(id) {
+  const n = Number(id) | 0;
+  const a = SC_AUDIO_SOURCES.find((x) => x[0] === n);
+  if (a) return a[1];
+  if (n >= 32 && n < 96 && MOD_SOURCE_NAMES[n - 32]) return MOD_SOURCE_NAMES[n - 32];
+  return `Source ${n}`;
+}
 
 export const UNISON_STACK_NAMES = Object.freeze([
   'Stack Off', '12 (1x)', '12 (2x)', '12 (3x)', '12+7 (1x)', '12+7 (2x)', '12+7 (3x)', 'Center-12', 'Center-24',
 ]);
 
-export const MOD_SLOT_COUNT = 32;
+export const MOD_SLOT_COUNT = 64;
 
 export const MOD_SOURCE_SHORT = Object.freeze([
   '', 'E1', 'E2', 'E3', 'L1', 'L2', 'L3', 'L4', 'M1', 'M2', 'M3', 'M4', 'VEL', 'NOTE',
   'E4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'M5', 'M6', 'M7', 'M8',
   'MW', 'AT', 'PB', 'RND1', 'RND2', 'RNDD', 'ALT1', 'ALT2', 'RVEL', 'FIX', 'VOX',
+  'GR1', 'GR2', 'GR3', 'GR4', 'GR5', 'GR6', 'GR7', 'DL1', 'DL2', 'DL3', 'DL4', 'DL5', 'DL6', 'DL7', 'EQIN',
 ]);
 
 const _ENV_C = '#f2a33a';
 const _LFO_C = '#2ba6e1';
 const _MAC_C = '#c77dff';
 const _KEY_C = '#ff6b8b';
+const _EQ_C = '#4fd1a5';
 export const MOD_SOURCE_COLORS = Object.freeze([
   _LFO_C, _ENV_C, _ENV_C, _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C, _KEY_C, _KEY_C,
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
   _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
+  _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C,
 ]);
 
 // Source ids in display order (envelopes, LFOs, macros, then key sources)
@@ -800,6 +856,16 @@ export const FX2_DEFS = Object.freeze((() => {
     [140, 'Utility Mono Bass', 0, 1, 0, '', false, 'bool'], [141, 'Utility Mono Freq', 20, 500, 120, 'Hz', true, 'float'],
     [142, 'Utility Width', 0, 2, 1, '%', false, 'float'], [143, 'Utility Pan', -1, 1, 0, '', false, 'float'], [144, 'Utility Mix', 0, 1, 1, '%', false, 'float'],
   );
+  d.push(
+    [150, 'Reverb Pre-Delay Sync', 0, 1, 0, '', false, 'bool'], [151, 'Reverb Pre-Delay Division', 0, 5, 3, '', false, 'enum'],
+    [152, 'Chorus Sync', 0, 1, 0, '', false, 'bool'], [153, 'Chorus Division', 0, 6, 3, '', false, 'enum'],
+    [154, 'Flanger Sync', 0, 1, 0, '', false, 'bool'], [155, 'Flanger Division', 0, 6, 3, '', false, 'enum'],
+    [156, 'Phaser Sync', 0, 1, 0, '', false, 'bool'], [157, 'Phaser Division', 0, 6, 3, '', false, 'enum'],
+    [158, 'Chorus Swing', 0, 1, 0, '%', false, 'float'], [159, 'Flanger Swing', 0, 1, 0, '%', false, 'float'], [160, 'Phaser Swing', 0, 1, 0, '%', false, 'float'],
+    [161, 'Dist Filter Key Track', 0, 1, 0, '%', false, 'float'], [162, 'FX Filter Key Track', 0, 1, 0, '%', false, 'float'],
+    [163, 'Comp Mix Compensated', 0, 1, 0, '', false, 'bool'],
+    [164, 'Bypass All MAIN', 0, 1, 0, '', false, 'bool'], [165, 'Bypass All BUS 1', 0, 1, 0, '', false, 'bool'], [166, 'Bypass All BUS 2', 0, 1, 0, '', false, 'bool'],
+  );
   return d;
 })());
 
@@ -807,22 +873,57 @@ export const FX2_DEFS = Object.freeze((() => {
 const FX2_MOD_OFFSETS = new Set([
   16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 58, 59, 60, 61, 62, 71, 72, 73, 76, 80, 81, 82, 83, 84,
   88, 89, 90, 94, 95, 98, 99, 100, 101, 104, 107, 108, 110, 111, 112, 117, 119, 127, 128, 129, 130, 132,
-  138, 139, 141, 142, 143, 144,
+  138, 139, 141, 142, 143, 144, 158, 159, 160, 161, 162,
 ]);
 
 // Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
+const FX2_SWITCH_OFFSETS = new Set([
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 53, 54, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+  55, 56, 70, 77, 78, 86, 87, 91, 92, 93, 106, 116, 118, 126, 136, 137, 140,
+  150, 151, 152, 153, 154, 155, 156, 157, 163, 164, 165, 166,
+]);
+// FX buttons and selectors the matrix can drive (engine: fx_switch_spec)
+export function isFxSwitchDest(id) {
+  const n = Number(id) | 0;
+  if (n === 270 || n === 271 || n === 275 || n === 280 || n === 283) return true;
+  if (n >= 1420 && n <= 1430) return true;
+  if (n >= 1440 && n <= 1484) return (n - 1440) % 5 === 0 && !!FX_EXT_DEFS[n - 1440] && !FX_EXT_DEFS[n - 1440][6];
+  if (n >= 2000 && n <= 2199) return FX2_SWITCH_OFFSETS.has(n - 2000);
+  return false;
+}
+// Dynamic EQ params reached through the EQ's own params (engine: eq_mod_spec); toggles flagged separately
+const EQ_BAND_MOD_FIELDS = new Set([4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 24, 25, 27]);
+const EQ_BAND_SWITCH_FIELDS = new Set([0, 7, 20, 22, 26]);
+export function isEqSwitchDest(id) {
+  const n = Number(id) | 0;
+  if (n === 410 || n === 411 || n === 412 || n === 415) return true;
+  return n >= 500 && n <= 709 && EQ_BAND_SWITCH_FIELDS.has((n - 500) % 30);
+}
+export function isEqParamDest(id) {
+  const n = Number(id) | 0;
+  if ([401, 402, 403, 404, 405, 406, 407, 408, 413, 416, 419, 420].includes(n) || isEqSwitchDest(n)) return true;
+  if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30) || EQ_BAND_MOD_FIELDS.has((n - 500) % 30);
+  return false;
+}
+export function isEnvDest(id) {
+  const n = Number(id) | 0;
+  return ((n >= 200 && n <= 229) || (n >= 290 && n <= 297)) && n % 10 <= 6;
+}
+
 export function isModDest(id) {
   const n = Number(id) | 0;
+  if (isFxSwitchDest(n) || isEqParamDest(n) || isEnvDest(n)) return true;
   if (n === 4 || n === 402 || (n >= 10 && n <= 17)) return true;
   if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
   if (n === 163 || n === 164 || n === 172 || n === 173) return true;
   if (n >= 180 && n <= 199) return (n % 10 >= 2 && n % 10 <= 6) || n % 10 === 8;
-  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return n % 10 === 3;
+  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return n % 10 === 3 || n % 10 >= 6;
   if (n >= 1440 && n <= 1484) return !!(FX_EXT_DEFS[n - 1440] && FX_EXT_DEFS[n - 1440][6]);
   if (n >= 270 && n <= 287) return [272, 273, 274, 276, 277, 278, 279, 281, 282, 284, 285, 286, 287].includes(n);
   if (n === 1431) return true;
   if (n >= 2000 && n <= 2199) return FX2_MOD_OFFSETS.has(n - 2000);
   if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30);
+  if (n >= 2600 && n < 2808) return [2, 3, 4, 5, 6, 9, 12, 13, 14, 15].includes((n - 2600) % 16);
   return false;
 }
 
@@ -980,7 +1081,7 @@ export const PARAM_META = (function buildParamMeta() {
   for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
   def(1852, 'Disable Smoothing', 0, 1, 0, 1, '', false, 'bool');
   for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
-  for (let s = 0; s < 32; s++) def(1820 + s, `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
+  for (let s = 0; s < MOD_SLOT_COUNT; s++) def(matrixOutputParam(s), `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
   def(2400, 'Velocity > Amp', 0, 1, 0, 0.01, '%', false, 'float');
   def(2401, 'Polyphony', 1, 16, 8, 1, '', false, 'int');
   def(2402, 'Limit Same Note Poly', 0, 1, 0, 1, '', false, 'bool');
@@ -1042,7 +1143,7 @@ export const PARAM_META = (function buildParamMeta() {
   }
   def(2344, 'Main Level', -48, 3, 0, 0.1, 'dB', false, 'float');
   def(2345, 'Direct Level', -48, 3, 0, 0.1, 'dB', false, 'float');
-  for (let s = 0; s < 32; s++) def(2360 + s, `Matrix ${s + 1} Aux Curve`, -1, 1, 0, 0.01, '', false, 'float');
+  for (let s = 0; s < MOD_SLOT_COUNT; s++) def(matrixAuxCurveParam(s), `Matrix ${s + 1} Aux Curve`, -1, 1, 0, 0.01, '', false, 'float');
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
   def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
@@ -1176,11 +1277,11 @@ export const PARAM_META = (function buildParamMeta() {
   def(286, 'Delay Mix', 0, 1, 0.18, 0.005, '%', false, 'float');
   def(287, 'Mono Below', 20, 300, 120, 1, 'Hz', true, 'float');
 
-  // Mod Matrix: 32 slots, 8 ids each from 800
-  for (let s = 0; s < 32; s++) {
-    const b = 800 + s * 8;
-    def(b + 0, `Matrix ${s + 1} Source`, 0, 35, 0, 1, '', false, 'enum');
-    def(b + 5, `Matrix ${s + 1} Aux`, 0, 35, 0, 1, '', false, 'enum');
+  // Mod Matrix: 64 slots, 8 ids each from 800 (slots 33-64 from 3000)
+  for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+    const b = matrixParam(s, 0);
+    def(b + 0, `Matrix ${s + 1} Source`, 0, MOD_SOURCE_NAMES.length - 1, 0, 1, '', false, 'enum');
+    def(b + 5, `Matrix ${s + 1} Aux`, 0, MOD_SOURCE_NAMES.length - 1, 0, 1, '', false, 'enum');
     def(b + 7, `Matrix ${s + 1} Aux Invert`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 6, `Matrix ${s + 1} Curve`, -1, 1, 0, 0.01, '', false, 'float');
     def(b + 1, `Matrix ${s + 1} Dest`, 0, 2199, 0, 1, '', false, 'int');
@@ -1333,6 +1434,17 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 6, `${p} Pitch Offset`, -24, 36, 0, 0.5, 'st', false, 'float');
   }
 
+  // FX sidechain (2600..2823): 16 fields per rack module, then dynamic EQ band sources / listen
+  for (let m = 0; m < 13; m++) {
+    const b = 2600 + m * 16;
+    const p = `${FX_MODULE_NAMES[m]} SC`;
+    SC_FIELD_DEFS.forEach(([f, n, min, max, d, step, unit, log, type]) => def(b + f, `${p} ${n}`, min, max, d, step, unit, log, type));
+  }
+  for (let band = 0; band < 7; band++) {
+    def(2810 + band, `Band ${band + 1} SC Source`, 0, 255, 0, 1, '', false, 'enum');
+    def(2817 + band, `Band ${band + 1} SC Listen`, 0, 1, 0, 1, '', false, 'bool');
+  }
+
   return Object.freeze(meta);
 })();
 
@@ -1347,6 +1459,15 @@ function modDestGroupIndex(n) {
     [[1460, 1469], [2062, 2062]], [[1470, 1479], [2116, 2119]], [[1480, 1484], [0, -1]], [[2126, 2132], [0, -1]], [[2136, 2144], [0, -1]],
   ];
   if (n >= 2016 && n < 2016 + fx.length) return 100 + n - 2016;
+  if (n >= 2600 && n < 2808) return 100 + Math.floor((n - 2600) / 16);
+  const fxPkg = { 150: 7, 151: 7, 152: 4, 153: 4, 158: 4, 154: 5, 155: 5, 159: 5, 156: 6, 157: 6, 160: 6, 161: 0, 162: 11, 163: 8 };
+  if (n >= 2150 && n <= 2163 && fxPkg[n - 2000] !== undefined) return 100 + fxPkg[n - 2000];
+  if (n >= 2164 && n <= 2166) return 100 + fx.length;
+  const swMod = { 270: 0, 271: 0, 275: 1, 280: 2, 283: 3, 2053: 11, 2054: 12, 2055: 11, 2056: 12 };
+  if (swMod[n] !== undefined) return 100 + swMod[n];
+  if (n >= 1420 && n <= 1430) return 100 + n - 1420;
+  if (n >= 2000 && n <= 2012) return 100 + n - 2000;
+  if (n >= 2032 && n <= 2044) return 100 + n - 2032;
   for (let m = 0; m < fx.length; m++) {
     if (fx[m].some(([a, b]) => n >= a && n <= b)) return 100 + m;
   }
@@ -1356,12 +1477,13 @@ function modDestGroupIndex(n) {
   if (n >= 160 && n <= 179) return 2;
   if (n >= 180 && n <= 199) return 3;
   if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return 4;
+  if (isEnvDest(n)) return 6;
   return 5;
 }
 
 // MOD_DEST_IDS grouped for menus: [[label, ids], ...], synth sections first, then the FX rack by module
 export const MOD_DEST_GROUPS = Object.freeze((() => {
-  const synth = ['Global & Macros', 'Oscillators', 'Sub & Noise', 'Filters', 'LFOs', 'Dynamic EQ'];
+  const synth = ['Global & Macros', 'Oscillators', 'Sub & Noise', 'Filters', 'LFOs', 'Dynamic EQ', 'Envelopes'];
   const label = (g) => (g < 100 ? synth[g] : g - 100 < FX_MODULE_NAMES.length ? `FX · ${FX_MODULE_NAMES[g - 100]}` : 'FX · Output & Buses');
   const groups = new Map();
   MOD_DEST_IDS.forEach((id) => {

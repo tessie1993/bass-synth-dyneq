@@ -3,12 +3,17 @@
 
 import { PARAM_META, FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES } from './params.js';
 import { FX_RACK_PRESETS, FX_MODULE_PRESETS } from './fx-presets.js';
+import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES, SC_TELE_BASE, MOD_SOURCE_NAMES } from './params.js';
+import { makeCollapsible } from './ui-shell.js';
 
 const FXUI_COUNT = 13;
 const FXUI_BUS_NAMES = ['MAIN', 'BUS 1', 'BUS 2'];
 const FXUI_USER_KEY = 'bass-synth-fx-rack-presets';
 const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
 const FXUI_DIVS = ['1/32', '1/16', '1/8', '1/4', '1/2', '1 bar'];
+const FXUI_PRE_DIVS = ['1/64', '1/32', '1/16', '1/8', '1/4', '1/2'];
+const FXUI_RATE_DIVS = ['1/16', '1/8', '1/4', '1/2', '1 bar', '2 bars', '4 bars'];
+const fxuiFmtKt = (v) => Math.round(v * 100) + '%';
 
 const fxuiOrderId = (i) => (i < 11 ? 1400 + i : 2048 + i - 11);
 const fxuiSplitId = (m) => (m < 11 ? 1420 + m : 2055 + m - 11);
@@ -38,6 +43,7 @@ const FXUI_MODULES = [
       ['k', 2071, 'TYPE', fxuiFmtMorph, (g) => g(2070) >= 0.5],
       ['k', 2072, 'FREQ', null, (g) => g(2070) >= 0.5],
       ['k', 2073, 'Q', fxuiFmtQ, (g) => g(2070) >= 0.5],
+      ['k', 2161, 'KEY TRK', fxuiFmtKt, (g) => g(2070) >= 0.5],
       ['k', 272, 'DRIVE'],
       ['k', 274, 'SUB SAFE', (v) => (v <= 25 ? 'OFF' : fxuiFmtHz(v))],
     ],
@@ -87,7 +93,10 @@ const FXUI_MODULES = [
   {
     name: 'CHORUS', color: '#2ba6e1', on: 1440, mix: 1443,
     ctl: [
-      ['k', 1441, 'RATE'],
+      ['t', 2152, 'BPM'],
+      ['k', 1441, 'RATE', null, (g) => g(2152) < 0.5],
+      ['s', 2153, FXUI_RATE_DIVS, 'RATE', (g) => g(2152) >= 0.5],
+      ['k', 2158, 'SWING', fxuiFmtKt, (g) => g(2152) >= 0.5],
       ['k', 2098, 'DELAY 1', fxuiFmtMs1],
       ['k', 2099, 'DELAY 2', fxuiFmtMs1],
       ['k', 1442, 'DEPTH'],
@@ -97,12 +106,21 @@ const FXUI_MODULES = [
   },
   {
     name: 'FLANGER', color: '#2ba6e1', on: 1445, mix: 1449,
-    ctl: [['k', 1446, 'RATE'], ['k', 1447, 'DEPTH'], ['k', 1448, 'FEEDBACK'], ['k', 2104, 'PHASE']],
+    ctl: [
+      ['t', 2154, 'BPM'],
+      ['k', 1446, 'RATE', null, (g) => g(2154) < 0.5],
+      ['s', 2155, FXUI_RATE_DIVS, 'RATE', (g) => g(2154) >= 0.5],
+      ['k', 2159, 'SWING', fxuiFmtKt, (g) => g(2154) >= 0.5],
+      ['k', 1447, 'DEPTH'], ['k', 1448, 'FEEDBACK'], ['k', 2104, 'PHASE'],
+    ],
   },
   {
     name: 'PHASER', color: '#3fd0c9', on: 1450, mix: 1454,
     ctl: [
-      ['k', 1451, 'RATE'],
+      ['t', 2156, 'BPM'],
+      ['k', 1451, 'RATE', null, (g) => g(2156) < 0.5],
+      ['s', 2157, FXUI_RATE_DIVS, 'RATE', (g) => g(2156) >= 0.5],
+      ['k', 2160, 'SWING', fxuiFmtKt, (g) => g(2156) >= 0.5],
       ['n', 2106, 2, 12, 'POLES'],
       ['k', 1452, 'DEPTH'],
       ['k', 2107, 'FREQ'],
@@ -116,7 +134,9 @@ const FXUI_MODULES = [
       ['k', 2110, 'LO CUT'],
       ['k', 2111, 'HI CUT'],
       ['k', 1456, 'SIZE'],
-      ['k', 2112, 'PRE-DLY'],
+      ['t', 2150, 'BPM'],
+      ['k', 2112, 'PRE-DLY', null, (g) => g(2150) < 0.5],
+      ['s', 2151, FXUI_PRE_DIVS, 'PRE-DLY', (g) => g(2150) >= 0.5],
       ['k', 1457, 'DAMP'],
       ['k', 1458, 'WIDTH'],
     ],
@@ -129,6 +149,7 @@ const FXUI_MODULES = [
       ['k', 1463, 'ATTACK', (v) => (v < 10 ? v.toFixed(1) : Math.round(v)) + 'ms'],
       ['k', 1464, 'RELEASE'],
       ['k', 1465, 'GAIN'],
+      ['t', 2163, 'COMP MIX'],
     ],
   },
   {
@@ -160,6 +181,7 @@ const FXUI_MODULES = [
       ['k', 2128, 'RES'],
       ['k', 2129, 'DRIVE'],
       ['k', 2130, 'VAR'],
+      ['k', 2162, 'KEY TRK', fxuiFmtKt],
     ],
   },
   {
@@ -498,6 +520,9 @@ export function mountFxRack(parent, ctx) {
   bar.appendChild(presetSel);
   bar.appendChild(saveBtn);
   bar.appendChild(rackMenuBtn);
+  const bypAll = btn('s2-toggle s2-fxr-bypall', 'BYP ALL', 'Bypass every module of this rack');
+  bypAll.addEventListener('click', () => engine.setParam(2164 + curBus, get(2164 + curBus) >= 0.5 ? 0 : 1, true));
+  bar.appendChild(bypAll);
   side.appendChild(bar);
 
   const list = el('div', 's2-fxr-list');
@@ -833,6 +858,7 @@ export function mountFxRack(parent, ctx) {
   const boxes = [];
   const rows = [];
   const redraws = [];
+  const scDraws = [];
   let dirty = new Set();
   let rafId = 0;
   function scheduleDraw(m) {
@@ -968,6 +994,7 @@ export function mountFxRack(parent, ctx) {
     mountParamKnob(out, fxuiLevelId(m), { label: 'LEVEL', size: 46, color: '#9aa9b5' });
     mbody.appendChild(out);
     box.appendChild(mbody);
+    scDraws[m] = fxuiMountSc(ctx, m, d.color, box, head, mbody, el, btn);
     rack.appendChild(box);
     boxes.push(box);
 
@@ -1044,6 +1071,7 @@ export function mountFxRack(parent, ctx) {
     });
   }
   for (let i = 0; i < FXUI_COUNT; i++) registerSync(fxuiOrderId(i), () => syncRack(false));
+  for (let b = 0; b < 3; b++) registerSync(2164 + b, () => syncRackNow());
 
   function bindListDrag(grip, row, m) {
     let drag = null;
@@ -1126,6 +1154,10 @@ export function mountFxRack(parent, ctx) {
       tabBtns[b].lastChild.textContent = counts[b] ? String(counts[b]) : '';
     }
     busCtl.hidden = curBus === 0;
+    const bypOn = get(2164 + curBus) >= 0.5;
+    bypAll.classList.toggle('is-active', bypOn);
+    bypAll.setAttribute('aria-pressed', bypOn ? 'true' : 'false');
+    rack.classList.toggle('is-bus-bypassed', bypOn);
     busCtlKnobs[0].hidden = curBus !== 1;
     busCtlKnobs[1].hidden = curBus !== 2;
     const sig = curBus + '|' + vis.join(',');
@@ -1176,7 +1208,261 @@ export function mountFxRack(parent, ctx) {
         const cv = boxes[m].querySelector('.s2-fxr-disp');
         const stale = cv && cv.clientWidth && Math.abs(cv.width / Math.min(2, window.devicePixelRatio || 1) - cv.clientWidth) > 1;
         if (m === 8 || m === 2 || stale) redraws[m](telemetry);
+        if (scDraws[m]) scDraws[m](telemetry);
       }
     },
+  };
+}
+
+const FXSC_FMT = {
+  pct: (v) => (v > 0 ? '+' : '') + Math.round(v * 100) + '%',
+  ms: (v) => (v >= 100 ? Math.round(v) : v.toFixed(1)) + 'ms',
+  db: (v) => (v > 0 ? '+' : '') + v.toFixed(1) + 'dB',
+  pc: (v) => Math.round(v * 100) + '%',
+};
+// [field, label, modes it shows in (1 follow, 2 loop, 3 trigger), format]
+const FXSC_KNOBS = [
+  [SC_F.AMOUNT, 'AMOUNT', [1, 2, 3], FXSC_FMT.pct],
+  [SC_F.THRESH, 'THRESH', [3], FXSC_FMT.db],
+  [SC_F.ATTACK, 'ATTACK', [1], FXSC_FMT.ms],
+  [SC_F.RELEASE, 'RELEASE', [1], FXSC_FMT.ms],
+  [SC_F.HP, 'KEY HP', [1, 3], (v) => (v <= 20.5 ? 'OFF' : fxuiFmtHz(v))],
+  [SC_F.LP, 'KEY LP', [1, 3], fxuiFmtLpf],
+  [SC_F.GAIN, 'KEY GAIN', [1, 3], FXSC_FMT.db],
+  [SC_F.DEPTH, 'DEPTH', [2, 3], FXSC_FMT.pc],
+  [SC_F.RECOVERY, 'RECOVER', [2, 3], FXSC_FMT.pc],
+  [SC_F.SMOOTH, 'SMOOTH', [2, 3], fxuiFmtMs1],
+];
+
+export function fxuiScSourceName(v) {
+  const a = SC_AUDIO_SOURCES.find((x) => x[0] === v);
+  return a ? a[1] : v >= 32 && v < 96 && MOD_SOURCE_NAMES[v - 32] ? MOD_SOURCE_NAMES[v - 32] : `#${v}`;
+}
+
+// AUDIO / MOD grouped source select writing `paramId`.
+export function fxuiScSourceSelect(engine, registerSync, paramId, label, audio) {
+  const sel = document.createElement('select');
+  sel.className = 's2-select s2-fxsc-src';
+  sel.setAttribute('aria-label', label);
+  const group = (title, items) => {
+    const g = document.createElement('optgroup');
+    g.label = title;
+    items.forEach(([v, n]) => {
+      const o = document.createElement('option');
+      o.value = String(v);
+      o.textContent = n;
+      g.appendChild(o);
+    });
+    sel.appendChild(g);
+  };
+  group('AUDIO', audio);
+  group('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64));
+  sel.addEventListener('change', () => engine.setParam(paramId, Number(sel.value), true));
+  const sync = () => {
+    const sv = String(Math.round(engine.getParam(paramId)));
+    if (![...sel.options].some((o) => o.value === sv)) {
+      const o = document.createElement('option');
+      o.value = sv;
+      o.textContent = fxuiScSourceName(Number(sv));
+      sel.appendChild(o);
+    }
+    sel.value = sv;
+  };
+  registerSync(paramId, sync);
+  sync();
+  return sel;
+}
+
+// Sidechain row of one rack module: SC button with lamp in the module header, collapsible controls
+// and a preview drawn from the engine (curve export + telemetry).
+function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
+  const { engine, registerSync, mountParamKnob, makeSelect, makeToggle } = ctx;
+  const id = (f) => scParam(m, f);
+  const val = (f) => engine.getParam(id(f));
+  const mode = () => Math.round(val(SC_F.MODE));
+  const name = FX_MODULE_NAMES[m];
+
+  const scBtn = btn('s2-fxsc-btn', 'SC', `${name} sidechain`);
+  scBtn.appendChild(el('span', 's2-fxsc-led'));
+  head.insertBefore(scBtn, head.querySelector('.s2-fx-tools'));
+
+  const row = el('div', 's2-fxsc');
+  const rhead = el('div', 's2-fxsc-head');
+  rhead.appendChild(el('span', 's2-fxsc-title', 'SIDECHAIN'));
+  const body = el('div', 's2-fxsc-body');
+  row.appendChild(rhead);
+  row.appendChild(body);
+  box.insertBefore(row, mbody);
+
+  const api = makeCollapsible(row, rhead, body, {
+    id: `fxsc-${m}`,
+    defaultOpen: false,
+    summary: () => {
+      const md = mode();
+      if (!md) return 'OFF';
+      const what = md === 2 ? SC_DURATION_NAMES[Math.round(val(SC_F.DURATION))] : fxuiScSourceName(Math.round(val(SC_F.SRC)));
+      return `${SC_MODE_NAMES[md].toUpperCase()} · ${what}`;
+    },
+  });
+
+  const top = el('div', 's2-fxsc-top');
+  const modeSeg = el('div', 's2-fxr-seg s2-fxsc-mode');
+  const modeBtns = SC_MODE_NAMES.map((n, i) => {
+    const b = btn('s2-toggle', n.toUpperCase(), `${name} sidechain ${n}`);
+    b.addEventListener('click', () => engine.setParam(id(SC_F.MODE), i, true));
+    modeSeg.appendChild(b);
+    return b;
+  });
+  top.appendChild(modeSeg);
+  const srcCell = el('label', 's2-fxsc-cell s2-fxsc-srccell');
+  srcCell.appendChild(el('span', 'knob-label', 'SOURCE'));
+  srcCell.appendChild(fxuiScSourceSelect(engine, registerSync, id(SC_F.SRC), `${name} sidechain source`, SC_AUDIO_SOURCES));
+  top.appendChild(srcCell);
+  body.appendChild(top);
+
+  const mid = el('div', 's2-fxsc-top');
+  const tgtSeg = el('div', 's2-fxr-seg s2-fxsc-target');
+  const tgtBtns = [...SC_TARGET_NAMES[m], 'Output'].map((n, i) => {
+    const b = btn('s2-toggle', n.toUpperCase(), `${name} sidechain target ${n}`);
+    b.addEventListener('click', () => engine.setParam(id(SC_F.TARGET), i, true));
+    tgtSeg.appendChild(b);
+    return b;
+  });
+  const tgtCell = el('div', 's2-fxsc-cell s2-fxsc-tgtcell');
+  tgtCell.appendChild(el('span', 'knob-label', 'TARGET'));
+  tgtCell.appendChild(tgtSeg);
+  mid.appendChild(tgtCell);
+  const listen = makeToggle(id(SC_F.LISTEN), 'LISTEN', '');
+  listen.classList.add('s2-fxsc-listen');
+  listen.setAttribute('aria-label', `${name} sidechain listen`);
+  mid.appendChild(listen);
+  body.appendChild(mid);
+
+  const view = el('div', 's2-fxsc-view');
+  const cv = el('canvas', 's2-fxsc-canvas');
+  cv.setAttribute('aria-hidden', 'true');
+  const readout = el('div', 's2-fxsc-gr', '0.0 dB');
+  readout.setAttribute('aria-label', `${name} sidechain gain reduction`);
+  view.appendChild(cv);
+  view.appendChild(readout);
+  body.appendChild(view);
+
+  const grid = el('div', 's2-fxr-ctl s2-fxsc-ctl');
+  const vis = [];
+  const selCell = (f, names, label) => {
+    const c = el('div', 's2-fxr-cell');
+    c.appendChild(el('div', 'knob-label', label));
+    const s = makeSelect(id(f), names, 's2-fxr-sel');
+    s.setAttribute('aria-label', `${name} sidechain ${label.toLowerCase()}`);
+    c.appendChild(s);
+    grid.appendChild(c);
+    vis.push([c, [2, 3]]);
+  };
+  selCell(SC_F.DURATION, SC_DURATION_NAMES, 'LENGTH');
+  selCell(SC_F.SHAPE, SC_SHAPE_NAMES, 'SHAPE');
+  FXSC_KNOBS.forEach(([f, label, modes, fmt]) => {
+    const k = mountParamKnob(grid, id(f), { label, size: 46, color, format: fmt });
+    vis.push([k.el, modes]);
+  });
+  body.appendChild(grid);
+
+  const hist = new Float32Array(96);
+  let curve = null;
+  const sync = () => {
+    const md = mode();
+    const open = api.isOpen();
+    row.hidden = !open && md === 0;
+    scBtn.classList.toggle('is-on', md !== 0);
+    scBtn.classList.toggle('is-open', open);
+    scBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
+    modeBtns.forEach((b, i) => {
+      b.classList.toggle('is-active', i === md);
+      b.setAttribute('aria-pressed', i === md ? 'true' : 'false');
+    });
+    const t = Math.round(val(SC_F.TARGET));
+    tgtBtns.forEach((b, i) => {
+      b.classList.toggle('is-active', i === t);
+      b.setAttribute('aria-pressed', i === t ? 'true' : 'false');
+    });
+    srcCell.hidden = md === 0 || md === 2;
+    tgtCell.hidden = md === 0;
+    listen.hidden = md === 0 || md === 2;
+    view.hidden = md === 0;
+    grid.hidden = md === 0;
+    vis.forEach(([n, modes]) => {
+      n.hidden = !modes.includes(md);
+    });
+    curve = md >= 2 && typeof engine.getScCurve === 'function' ? engine.getScCurve(m) : null;
+    api.refreshSummary();
+  };
+  for (let f = 0; f < 16; f++) registerSync(id(f), sync);
+  row.addEventListener('card-toggle', sync);
+  scBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    api.toggle();
+    sync();
+    if (api.isOpen()) row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  });
+  sync();
+
+  return (tel) => {
+    const md = mode();
+    if (!md || !tel || tel.length < SC_TELE_BASE + 39) {
+      scBtn.classList.remove('is-hot');
+      return;
+    }
+    const gr = tel[SC_TELE_BASE + 3 * m];
+    const pos = tel[SC_TELE_BASE + 3 * m + 2];
+    scBtn.classList.toggle('is-hot', gr < -0.5);
+    if (row.hidden || view.hidden || !api.isOpen() || !cv.clientWidth) return;
+    readout.textContent = `${gr <= -0.05 ? gr.toFixed(1) : '0.0'} dB`;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = cv.clientWidth;
+    const h = cv.clientHeight;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    }
+    const g = cv.getContext('2d');
+    if (!g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#12171b';
+    g.fillRect(0, 0, w, h);
+    const floor = -24;
+    const yOf = (db) => 2 + (Math.max(floor, Math.min(0, db)) / floor) * (h - 4);
+    g.strokeStyle = 'rgba(255,255,255,0.08)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (const db of [-6, -12, -18]) {
+      g.moveTo(0, yOf(db) + 0.5);
+      g.lineTo(w, yOf(db) + 0.5);
+    }
+    g.stroke();
+    g.strokeStyle = color;
+    g.lineWidth = 1.5;
+    g.beginPath();
+    const series = md >= 2 && curve ? curve : hist;
+    if (series === hist) {
+      hist.copyWithin(0, 1);
+      hist[hist.length - 1] = gr;
+    }
+    for (let i = 0; i < series.length; i++) {
+      const x = (i / (series.length - 1)) * w;
+      if (i) g.lineTo(x, yOf(series[i]));
+      else g.moveTo(x, yOf(series[i]));
+    }
+    g.stroke();
+    if (series === curve) {
+      const p = pos >= 2 ? pos - 2 : pos;
+      if (p >= 0) {
+        g.fillStyle = pos >= 2 ? '#ffd24a' : '#dfe9f0';
+        g.fillRect(Math.min(w - 2, p * w), 0, 2, h);
+      }
+    } else {
+      const key = tel[SC_TELE_BASE + 3 * m + 1];
+      const kh = Math.max(0, Math.min(1, (key + 60) / 60)) * (h - 4);
+      g.fillStyle = 'rgba(223,233,240,0.6)';
+      g.fillRect(w - 4, h - 2 - kh, 3, kh);
+    }
   };
 }

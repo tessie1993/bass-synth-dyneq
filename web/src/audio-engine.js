@@ -8,7 +8,7 @@ import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
 const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
-const _AE_TELEMETRY_LEN = 864;
+const _AE_TELEMETRY_LEN = 904;
 const _AE_TELEMETRY_MIN = 812;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
@@ -1009,6 +1009,16 @@ export class BassSynthAudioEngine {
     return this._bandCurves[b];
   }
 
+  getScCurve(module) {
+    const out = new Float32Array(128);
+    const x = this._shadowExports;
+    if (!x || !this._shadowPtr || typeof x.engine_sc_curve_ptr !== 'function') return out;
+    const ptr = x.engine_sc_curve_ptr(this._shadowPtr, Number(module) >>> 0);
+    const heap = this._bindShadowHeap();
+    if (ptr && heap) out.set(heap.subarray(ptr >>> 2, (ptr >>> 2) + 128));
+    return out;
+  }
+
   getWavetablePreview(bank, frame) {
     const out = new Float32Array(_AE_WT_PREVIEW_LEN);
     if (!this._shadowExports || !this._shadowPtr) return out;
@@ -1386,7 +1396,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[1-4]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-5]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -1502,7 +1512,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[1-4]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-5]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;

@@ -318,6 +318,11 @@ pub struct MAutoDynamicEq {
     pub meter_out_l: f32,
     pub meter_out_r: f32,
     pub total_gr_db: f32,
+    /// Per-band sidechain key from the shared source list (0 = band input as before).
+    pub sc_src: [u8; NUM_EQ_BANDS],
+    pub sc_key: [[f32; 2]; NUM_EQ_BANDS],
+    pub sc_level: [bool; NUM_EQ_BANDS],
+    pub sc_listen: u8,
     /// Bands whose params the synth matrix drives: their filters are redesigned every sample.
     pub mod_band_mask: u8,
     /// Edge HP/LP or auto-listen driven by the matrix: redesigned every sample.
@@ -361,6 +366,10 @@ impl MAutoDynamicEq {
             agc_in_sq: 1e-4,
             agc_out_sq: 1e-4,
             agc_gain: 1.0,
+            sc_src: [0; NUM_EQ_BANDS],
+            sc_key: [[0.0; 2]; NUM_EQ_BANDS],
+            sc_level: [false; NUM_EQ_BANDS],
+            sc_listen: 0,
             ctrl_counter: 0,
             analyzer: AutoEqAnalyzer::new(sample_rate),
             static_curve_db: [0.0; SPEC_BINS],
@@ -775,6 +784,7 @@ impl MAutoDynamicEq {
 
         // Process 7 Dynamic EQ bands serially!
         let dyn_smooth_c = ms_to_coeff(1.8, sr);
+        let mut listen: Option<(f32, f32)> = None;
         for i in 0..NUM_EQ_BANDS {
             let bp = &self.params.bands[i];
             let fade = self.on_fade[i];
@@ -785,13 +795,27 @@ impl MAutoDynamicEq {
             let rt = &mut self.bands[i];
 
             // Select detector source: Pre-EQ Input or the serial chain
-            let (det_a, det_b) = if bp.dynamics.input_tap {
+            let (det_a, det_b) = if self.sc_src[i] != 0 {
+                let [kl, kr] = self.sc_key[i];
+                if self.params.ms_mode { (0.5 * (kl + kr), 0.5 * (kl - kr)) } else { (kl, kr) }
+            } else if bp.dynamics.input_tap {
                 (orig_a, orig_b)
             } else {
                 (ch_a, ch_b)
             };
 
-            let (raw_dl, raw_dr) = rt.detector.process_sample(det_a, det_b, &rt.effective_dyn, sr);
+            let (raw_dl, raw_dr) = if self.sc_level[i] && self.sc_src[i] != 0 {
+                let mut lp = rt.effective_dyn;
+                lp.mode = crate::dynamic_eq::detector::DetectorMode::EntireSpectrum;
+                lp.bp_enabled = false;
+                lp.rms_ms = 0.0;
+                rt.detector.process_sample(det_a, det_b, &lp, sr)
+            } else {
+                rt.detector.process_sample(det_a, det_b, &rt.effective_dyn, sr)
+            };
+            if self.sc_listen & (1 << i) != 0 {
+                listen = Some(rt.detector.last_det);
+            }
             rt.smoothed_dyn_l = flush_denormal(raw_dl + dyn_smooth_c * (rt.smoothed_dyn_l - raw_dl));
             rt.smoothed_dyn_r = flush_denormal(raw_dr + dyn_smooth_c * (rt.smoothed_dyn_r - raw_dr));
 
@@ -847,6 +871,13 @@ impl MAutoDynamicEq {
             }
             let lvl = crate::math::lin_to_db(self.mod_follower);
             self.mod_src[2 * NUM_EQ_BANDS] = ((lvl - EQ_SRC_FLOOR_DB) / -EQ_SRC_FLOOR_DB).clamp(0.0, 1.0);
+        }
+
+        if let Some((a, b)) = listen {
+            let (yl, yr) = if self.params.ms_mode { (a + b, a - b) } else { (a, b) };
+            self.analyzer.push_sample(0.5 * (yl + yr));
+            self.update_meters(x0_l, x0_r, yl, yr);
+            return (yl, yr);
         }
 
         // Decode back from Mid/Side to L/R

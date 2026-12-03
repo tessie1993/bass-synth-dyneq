@@ -18,6 +18,7 @@ import {
   createKnob,
 } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
+import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './params.js';
 
 export function mountDynamicEqUi(container, engine) {
   if (!container) {
@@ -2127,6 +2128,47 @@ export function mountDynamicEqUi(container, engine) {
   const syncDynTap = makeInspToggle(dynTogRow, 'InputTap', 20);
   dynTogBox.box.appendChild(dynTogRow);
 
+  // Sidechain: the detector of this band reads another source; LISTEN plays the filtered key
+  const scBox = makeInspBox(paneDyn, 'Sidechain Key');
+  const scRow = document.createElement('div');
+  scRow.className = 'meq-sc-row';
+  const selScSrc = document.createElement('select');
+  selScSrc.className = 'meq-select meq-sc-src';
+  selScSrc.setAttribute('aria-label', 'Band sidechain source');
+  const scGroup = (title, items) => {
+    const g = document.createElement('optgroup');
+    g.label = title;
+    items.forEach(([v, n]) => {
+      const o = document.createElement('option');
+      o.value = String(v);
+      o.textContent = n;
+      g.appendChild(o);
+    });
+    selScSrc.appendChild(g);
+  };
+  scGroup('AUDIO', SC_AUDIO_SOURCES.map(([v, n]) => [v, v === 0 ? 'Band input' : v === 1 ? 'FX rack out' : n]));
+  scGroup('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64));
+  selScSrc.addEventListener('change', () => {
+    engine.pushUndo?.();
+    engine.setParam(SC_EQ_SRC + selectedBand, parseInt(selScSrc.value, 10));
+    syncAll();
+  });
+  scRow.appendChild(selScSrc);
+  const syncScListen = makeInspToggle(scRow, 'Listen', 0, (b) => SC_EQ_LISTEN + b);
+  scBox.box.appendChild(scRow);
+  const syncScKey = () => {
+    const v = String(Math.round(engine.getParam(SC_EQ_SRC + selectedBand)));
+    if (![...selScSrc.options].some((o) => o.value === v)) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = `#${v}`;
+      selScSrc.appendChild(o);
+    }
+    selScSrc.value = v;
+    scBox.valEl.textContent = v === '0' ? '' : 'ON';
+    syncScListen();
+  };
+
   const detModeBox = makeInspBox(paneDyn, 'Detector Mode');
   const selDetMode = document.createElement('select');
   selDetMode.className = 'meq-select';
@@ -3528,6 +3570,7 @@ export function mountDynamicEqUi(container, engine) {
     // Dynamics pane
     syncDynEn();
     syncDynTap();
+    syncScKey();
     selDetMode.value = String(Math.round(engine.getParam(bPid(selectedBand, 18))));
     selShape.value = String(Math.round(engine.getParam(bPid(selectedBand, 21))));
     syncDynGain();

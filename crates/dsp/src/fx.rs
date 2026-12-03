@@ -93,6 +93,32 @@ pub const X2_REV: usize = 110;
 pub const X2_EQ: usize = 116;
 pub const X2_FLT: usize = 126;
 pub const X2_UTL: usize = 136;
+/// Reverb pre-delay BPM sync, division (`PRE_DELAY_BEATS`).
+pub const X2_REV_SYNC: usize = 150;
+/// Chorus / flanger / phaser rate BPM sync and division (`MOD_SYNC_BEATS`), pairs from 152.
+pub const X2_MOD_SYNC: usize = 152;
+/// Chorus / flanger / phaser swing of the synced rate.
+pub const X2_SWING: usize = 158;
+pub const X2_DIST_KEYTRK: usize = 161;
+pub const X2_FLT_KEYTRK: usize = 162;
+/// Compressor wet path gets automatic makeup so MIX blends level-matched signals.
+pub const X2_COMP_COMP: usize = 163;
+/// Bypass every module of MAIN, BUS 1, BUS 2.
+pub const X2_BUS_BYPASS: usize = 164;
+pub const PRE_DELAY_BEATS: [f32; 6] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0];
+pub const MOD_SYNC_BEATS: [f32; 7] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+const REV_PRE_MAX_S: f32 = 1.0;
+
+/// LFO phase of a tempo-synced rate locked to the song clock; `swing` 0..1 lengthens every
+/// first cycle of a pair (up to 3:1) and shortens the second.
+#[inline(always)]
+pub fn synced_phase(beats: f64, div: f32, swing: f32) -> f32 {
+    let cyc = MOD_SYNC_BEATS[(div.max(0.0) as usize).min(MOD_SYNC_BEATS.len() - 1)] as f64;
+    let pp = (beats / cyc).rem_euclid(2.0) as f32;
+    let s = swing.clamp(0.0, 1.0) * 0.5;
+    let ph = if pp < 1.0 + s { pp / (1.0 + s) } else { 1.0 + (pp - 1.0 - s) / (1.0 - s) };
+    ph.fract()
+}
 
 pub const FX2: [(f32, f32, f32); FX2_LEN] = fx2_table();
 
@@ -164,6 +190,12 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_UTL + 6] = (0.0, 2.0, 1.0);
     t[X2_UTL + 7] = (-1.0, 1.0, 0.0);
     t[X2_UTL + 8] = (0.0, 1.0, 1.0);
+    t[X2_REV_SYNC + 1] = (0.0, 5.0, 3.0);
+    let mut k = 0;
+    while k < 3 {
+        t[X2_MOD_SYNC + 2 * k + 1] = (0.0, 6.0, 3.0);
+        k += 1;
+    }
     t
 }
 
@@ -216,13 +248,18 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 _ => lin(min, max),
             }
         }
+        2600..=2823 => match crate::sidechain::mod_range(id) {
+            Some((min, max, true)) => log(min, max),
+            Some((min, max, false)) => lin(min, max),
+            None => None,
+        },
         2000..=2199 => {
             let i = (id - 2000) as usize;
             let (min, max, _) = FX2[i];
             match i {
                 72 | 73 | 80 | 81 | 94 | 101 | 107 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
                 16..=28 | 58..=62 | 71 | 76 | 82..=84 | 88..=90 | 95 | 98..=100 | 104 | 108 | 110..=112 | 128..=130
-                | 132 | 142..=144 => lin(min, max),
+                | 132 | 142..=144 | 158..=162 => lin(min, max),
                 _ => None,
             }
         }
@@ -267,6 +304,10 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
                 116 | 118 => step(min, max, m(M_EQ)),
                 126 => step(min, max, m(M_FILTER)),
                 136 | 137 | 140 => on(m(M_UTIL)),
+                150 | 163..=166 => on(None),
+                151 => step(min, max, m(M_REVERB)),
+                152 | 154 | 156 => on(m([M_CHORUS, M_FLANGER, M_PHASER][(i - 152) / 2])),
+                153 | 155 | 157 => step(min, max, m([M_CHORUS, M_FLANGER, M_PHASER][(i - 153) / 2])),
                 _ => None,
             }
         }
@@ -329,7 +370,10 @@ pub struct FxParams {
     pub bpm: f32,
     /// Modules (bit = module id) and buses (`KEEP_BUS1/2`) that keep running at zero mix or send
     /// because the matrix drives that mix or send, so their state never goes stale.
-    pub keep_alive: u16,    /// Modules (bit = module id) faded out while the matrix changes one of their selectors.
+    pub keep_alive: u16,
+    /// MIDI note of the newest voice for key tracking (48 = no shift).
+    pub note: f32,
+    /// Modules (bit = module id) faded out while the matrix changes one of their selectors.
     pub duck: u16,
 }
 
@@ -347,6 +391,7 @@ impl Default for FxParams {
             x2,
             bpm: 120.0,
             keep_alive: 0,
+            note: 48.0,
             duck: 0,
             dist_enabled: true,
             dist_type: DistType::Tube,
@@ -768,6 +813,7 @@ pub struct FxRack {
     utl_co: [Cached; 3],
     /// Per bus and module: 0 bypassed .. 1 running, ramped so switching is click-free; < 0 not yet seen.
     fade: [[f32; FX_MODULES]; 3],
+    pub sc: crate::sidechain::RackSc,
 }
 
 impl FxRack {
@@ -823,7 +869,7 @@ impl FxRack {
             pha_phase: 0.0,
             combs: [mk_combs(0), mk_combs(REV_STEREO_SPREAD)],
             rev_aps: [mk_aps(0), mk_aps(REV_STEREO_SPREAD)],
-            rev_pre: vec![0.0; (sr * 0.26) as usize + 8],
+            rev_pre: vec![0.0; (sr * REV_PRE_MAX_S) as usize + 8],
             rev_pre_idx: 0,
             rev_hp: [0.0; 2],
             rev_lp: [0.0; 2],
@@ -841,6 +887,7 @@ impl FxRack {
             utl_side: 0.0,
             utl_co: [Cached::NEW; 3],
             fade: [[-1.0; FX_MODULES]; 3],
+            sc: crate::sidechain::RackSc::new(),
         }
     }
 
@@ -897,6 +944,7 @@ impl FxRack {
         self.utl_hp = [0.0; 2];
         self.utl_side = 0.0;
         self.fade = [[-1.0; FX_MODULES]; 3];
+        self.sc.reset();
     }
 
     /// Module `m` is fully faded out on every bus.
@@ -928,6 +976,14 @@ impl FxRack {
     #[inline(always)]
     pub fn process_sample(&mut self, in_l: f32, in_r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
         let sr = self.sample_rate;
+        if self.sc.tap_mask & crate::sidechain::FX_TAP_MASK != 0 {
+            let t = &mut self.sc.taps;
+            t[crate::sidechain::SRC_FX_MAIN as usize] = [in_l, in_r];
+            for b in 0..2 {
+                let send = p.x2[X2_BUS_SEND + b * 2];
+                t[crate::sidechain::SRC_FX_BUS1 as usize + b] = [in_l * send, in_r * send];
+            }
+        }
         let (mut l, mut r) = self.run_bus(0, in_l, in_r, p, drive_mod);
         for b in 0..2 {
             let send = p.x2[X2_BUS_SEND + b * 2];
@@ -963,7 +1019,7 @@ impl FxRack {
                 continue;
             }
             seen |= 1 << mi;
-            let on = p.x2[X2_BUS + mi] as u8 == bus && p.duck & (1 << mi) == 0 && p.module_active(m);
+            let on = p.x2[X2_BUS + mi] as u8 == bus && p.duck & (1 << mi) == 0 && p.module_active(m) && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5;
             let fade = &mut self.fade[bus as usize][mi];
             if *fade < 0.0 {
                 *fade = if on { 1.0 } else { 0.0 };
@@ -993,7 +1049,7 @@ impl FxRack {
             let level = p.x2[X2_LEVEL + mi];
             let mode = p.split[mi];
             if mode == 0 {
-                (l, r) = self.run_module(m, l, r, p, drive_mod);
+                (l, r) = self.run_module_sc(m, l, r, l, r, p, drive_mod);
                 if level != 0.0 {
                     let g = self.gain(mi, level);
                     l *= g;
@@ -1023,7 +1079,7 @@ impl FxRack {
                     (l - mid, r - mid, mid, mid)
                 }
             };
-            let (wl, wr) = self.run_module(m, al, ar, p, drive_mod);
+            let (wl, wr) = self.run_module_sc(m, al, ar, l, r, p, drive_mod);
             let g = self.gain(mi, level);
             l = wl * g + bl;
             r = wr * g + br;
@@ -1052,7 +1108,9 @@ impl FxRack {
 
     fn dist_filter(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
         let sr = self.sample_rate;
-        let g = self.dist_g.get(p.x2[X2_DIST + 2], |f| (PI * (f / sr).min(0.45)).tan());
+        let kt = p.x2[X2_DIST_KEYTRK];
+        let f = if kt > 0.0 { (p.x2[X2_DIST + 2] * ((p.note - 48.0) * kt / 12.0).exp2()).clamp(20.0, 20_000.0) } else { p.x2[X2_DIST + 2] };
+        let g = self.dist_g.get(f, |f| (PI * (f / sr).min(0.45)).tan());
         let k = 1.0 / p.x2[X2_DIST + 3].max(0.5);
         let t = p.x2[X2_DIST + 1];
         let mut out = [l, r];
@@ -1144,6 +1202,13 @@ impl FxRack {
     }
 
     fn fx_ott(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
+        self.ott_core(l, r, p, None)
+    }
+
+    /// Multiband compressor; with a key, each band is also turned down (never up) by the key
+    /// split at the same crossovers, blended in by `mix`.
+    #[inline(always)]
+    fn ott_core(&mut self, l: f32, r: f32, p: &FxParams, key: Option<(crate::sidechain::Key, f32)>) -> (f32, f32) {
         let sr = self.sample_rate;
         let g_lo = self.ott_co[0].get(p.x2[X2_OTT], |f| lp_coeff(f, sr)).min(0.5);
         let g_hi = self.ott_co[1].get(p.x2[X2_OTT + 1], |f| lp_coeff(f, sr)).min(0.5);
@@ -1159,6 +1224,11 @@ impl FxRack {
         let rel = ms_to_coeff(35.0 + p.ott_time * 220.0, sr);
         let targets = [0.22_f32, 0.16_f32, 0.12_f32];
 
+        let duck = match key {
+            Some((k, mix)) => self.ott_key_duck(k, mix, g_lo, g_hi, att, rel, &targets),
+            None => [1.0; 3],
+        };
+
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         for b in 0..3 {
@@ -1168,12 +1238,42 @@ impl FxRack {
             let env = self.ott_env[b].max(0.008);
             let ratio_gain = (targets[b] / env).powf(0.58).clamp(0.25, 3.4);
             self.ott_gain[b] = ratio_gain;
-            let band_gain = ratio_gain * self.gain(FX_SLOTS + 2 + b, p.x2[X2_OTT + 2 + b]);
+            let mut band_gain = ratio_gain * self.gain(FX_SLOTS + 2 + b, p.x2[X2_OTT + 2 + b]);
+            if key.is_some() {
+                band_gain *= duck[b];
+            }
             sum_l += bands_l[b] * band_gain;
             sum_r += bands_r[b] * band_gain;
         }
         let d = p.ott_depth;
         (l * (1.0 - d) + (sum_l * 0.85).tanh() * d, r * (1.0 - d) + (sum_r * 0.85).tanh() * d)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ott_key_duck(&mut self, key: crate::sidechain::Key, mix: f32, g_lo: f32, g_hi: f32, att: f32, rel: f32, targets: &[f32; 3]) -> [f32; 3] {
+        let mags = match key {
+            crate::sidechain::Key::Audio(kl, kr) => {
+                let st = &mut self.sc.mb_key;
+                let mut kb = [[0.0_f32; 3]; 2];
+                for (ch, x) in [kl, kr].into_iter().enumerate() {
+                    st[0][ch] = flush_denormal(st[0][ch] + g_lo * (x - st[0][ch]));
+                    st[1][ch] = flush_denormal(st[1][ch] + g_hi * (x - st[1][ch]));
+                    kb[ch] = [st[0][ch], st[1][ch] - st[0][ch], x - st[1][ch]];
+                }
+                [0, 1, 2].map(|b| kb[0][b].abs().max(kb[1][b].abs()))
+            }
+            crate::sidechain::Key::Level(v) => [v; 3],
+        };
+        let mut duck = [1.0_f32; 3];
+        for b in 0..3 {
+            let e = &mut self.sc.mb_env[b];
+            let c = if mags[b] > *e { att } else { rel };
+            *e = flush_denormal(mags[b] + c * (*e - mags[b]));
+            let d = (targets[b] / e.max(0.008)).powf(0.58).min(1.0);
+            duck[b] = 1.0 - mix * (1.0 - d);
+        }
+        self.sc.mb_duck = duck;
+        duck
     }
 
     fn fx_delay(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1226,7 +1326,11 @@ impl FxRack {
         let sr = self.sample_rate;
         let (rate, depth, mix) = (p.ext[X_CHO + 1], p.ext[X_CHO + 2], p.ext[X_CHO + 3]);
         let (d1, d2, fb, lpf) = (p.x2[X2_CHO], p.x2[X2_CHO + 1], p.x2[X2_CHO + 2], p.x2[X2_CHO + 3]);
-        self.cho_phase = (self.cho_phase + rate / sr).fract();
+        self.cho_phase = if p.x2[X2_MOD_SYNC] >= 0.5 {
+            synced_phase(self.sc.beats, p.x2[X2_MOD_SYNC + 1], p.x2[X2_SWING])
+        } else {
+            (self.cho_phase + rate / sr).fract()
+        };
         let ms = sr * 0.001;
         let sweep = depth * 6.0 * ms;
         let ph = self.cho_phase;
@@ -1255,7 +1359,11 @@ impl FxRack {
     fn fx_flanger(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
         let sr = self.sample_rate;
         let (rate, depth, fb, mix) = (p.ext[X_FLA + 1], p.ext[X_FLA + 2], p.ext[X_FLA + 3], p.ext[X_FLA + 4]);
-        self.fla_phase = (self.fla_phase + rate / sr).fract();
+        self.fla_phase = if p.x2[X2_MOD_SYNC + 2] >= 0.5 {
+            synced_phase(self.sc.beats, p.x2[X2_MOD_SYNC + 3], p.x2[X2_SWING + 1])
+        } else {
+            (self.fla_phase + rate / sr).fract()
+        };
         let ms = sr * 0.001;
         let d_l = (0.4 + depth * 7.0 * (0.5 + 0.5 * (TAU * self.fla_phase).sin())) * ms;
         let d_r = (0.4 + depth * 7.0 * (0.5 + 0.5 * (TAU * (self.fla_phase + p.x2[X2_FLA_PHASE])).sin())) * ms;
@@ -1272,7 +1380,11 @@ impl FxRack {
         let (rate, depth, fb, mix) = (p.ext[X_PHA + 1], p.ext[X_PHA + 2], p.ext[X_PHA + 3], p.ext[X_PHA + 4]);
         let poles = (p.x2[X2_PHA].round() as usize).clamp(2, PHASER_MAX_POLES);
         let (base, phase) = (p.x2[X2_PHA + 1], p.x2[X2_PHA + 2]);
-        self.pha_phase = (self.pha_phase + rate / sr).fract();
+        self.pha_phase = if p.x2[X2_MOD_SYNC + 4] >= 0.5 {
+            synced_phase(self.sc.beats, p.x2[X2_MOD_SYNC + 5], p.x2[X2_SWING + 2])
+        } else {
+            (self.pha_phase + rate / sr).fract()
+        };
         let mut out = [l, r];
         for ch in 0..2 {
             let lfo = 0.5 + 0.5 * (TAU * (self.pha_phase + ch as f32 * phase)).sin();
@@ -1294,7 +1406,11 @@ impl FxRack {
     fn fx_reverb(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
         let sr = self.sample_rate;
         let (size, damp, width, mix) = (p.ext[X_REV + 1], p.ext[X_REV + 2], p.ext[X_REV + 3], p.ext[X_REV + 4]);
-        let (lo_cut, hi_cut, pre_ms) = (p.x2[X2_REV], p.x2[X2_REV + 1], p.x2[X2_REV + 2]);
+        let (lo_cut, hi_cut, mut pre_ms) = (p.x2[X2_REV], p.x2[X2_REV + 1], p.x2[X2_REV + 2]);
+        if p.x2[X2_REV_SYNC] >= 0.5 {
+            let beats = PRE_DELAY_BEATS[(p.x2[X2_REV_SYNC + 1] as usize).min(PRE_DELAY_BEATS.len() - 1)];
+            pre_ms = (beats * 60_000.0 / p.bpm.clamp(20.0, 300.0)).min(REV_PRE_MAX_S * 1000.0);
+        }
         let feedback = 0.7 + size * 0.28;
         let damp = damp * 0.6;
         let mut input = (l + r) * 0.03;
@@ -1340,15 +1456,22 @@ impl FxRack {
     }
 
     fn fx_comp(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
+        self.comp_core(l, r, p, l.abs().max(r.abs()))
+    }
+
+    /// Compressor whose level detector reads `det` (linear peak).
+    #[inline(always)]
+    fn comp_core(&mut self, l: f32, r: f32, p: &FxParams, det: f32) -> (f32, f32) {
         let sr = self.sample_rate;
         let (thr, ratio, att, rel, makeup) =
             (p.ext[X_CMP + 1], p.ext[X_CMP + 2], p.ext[X_CMP + 3], p.ext[X_CMP + 4], p.ext[X_CMP + 5]);
-        let level_db = 20.0 * l.abs().max(r.abs()).max(1e-5).log10();
+        let level_db = 20.0 * det.max(1e-5).log10();
         let c = if level_db > self.comp_env_db { ms_to_coeff(att, sr) } else { ms_to_coeff(rel, sr) };
         self.comp_env_db = level_db + c * (self.comp_env_db - level_db);
         let over = (self.comp_env_db - thr).max(0.0);
         self.comp_gr_db = over * (1.0 - 1.0 / ratio.max(1.0));
-        let g = 10.0_f32.powf((makeup - self.comp_gr_db) / 20.0);
+        let auto = if p.x2[X2_COMP_COMP] >= 0.5 { -thr * (1.0 - 1.0 / ratio.max(1.0)) * 0.5 } else { 0.0 };
+        let g = 10.0_f32.powf((makeup + auto - self.comp_gr_db) / 20.0);
         let mix = p.x2[X2_COMP_MIX];
         (l + (l * g - l) * mix, r + (r * g - r) * mix)
     }
@@ -1396,9 +1519,10 @@ impl FxRack {
             drive: x[3],
             fat: x[4],
             mix: x[6],
-            keytrack: 0.0,
+            keytrack: p.x2[X2_FLT_KEYTRK],
         };
-        self.flt.process_sample(l, r, &fp, 0.0, 0.0, 48.0, self.sample_rate)
+        let note = if fp.keytrack > 0.0 { p.note } else { 48.0 };
+        self.flt.process_sample(l, r, &fp, 0.0, 0.0, note, self.sample_rate)
     }
 
     fn fx_util(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1956,5 +2080,92 @@ mod tests {
         assert_eq!(other.fx_params.order[11], 11);
         other.set_param(2199, 5.0);
         assert_eq!(other.get_param(2199), 1.0);
+    }
+}
+
+impl FxRack {
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_module_sc(&mut self, m: u8, l: f32, r: f32, pl: f32, pr: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        if self.sc.active & (1 << m) == 0 {
+            return self.run_module(m, l, r, p, drive_mod);
+        }
+        self.run_module_keyed(m, l, r, pl, pr, p, drive_mod)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn run_module_keyed(&mut self, m: u8, l: f32, r: f32, pl: f32, pr: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        use crate::sidechain::*;
+        let mi = m as usize;
+        let sr = self.sample_rate;
+        let prm = self.sc.module(mi);
+        let mode = prm[F_MODE] as u8;
+        let (beats, bpm) = (self.sc.beats, self.sc.bpm);
+        let (key, level) = if mode == MODE_LOOP {
+            (Key::Level(0.0), 0.0)
+        } else {
+            let raw = self.sc.key(prm[F_SRC] as u8, (l, r), (pl, pr));
+            self.sc.units[mi].shape_key(raw, &prm, sr)
+        };
+        let unit = &mut self.sc.units[mi];
+        let k = unit.tick(&prm, key, level, beats, bpm, sr);
+        unit.det = false;
+        if prm[F_LISTEN] >= 0.5 && mode != MODE_LOOP {
+            if let Key::Audio(kl, kr) = key {
+                unit.gain = 1.0;
+                return (kl, kr);
+            }
+        }
+        let a = prm[F_AMOUNT];
+        if a == 0.0 {
+            unit.gain = 1.0;
+            return self.run_module(m, l, r, p, drive_mod);
+        }
+        let target = prm[F_TARGET] as u8;
+        if target == TARGET_MAIN && mode == MODE_FOLLOW && keys_detector(mi) {
+            unit.det = true;
+            let mix = a.abs();
+            return if m == M_COMP {
+                let own = l.abs().max(r.abs());
+                self.comp_core(l, r, p, own + (level - own) * mix)
+            } else {
+                self.ott_core(l, r, p, Some((key, mix)))
+            };
+        }
+        let g = duck_gain(a, k);
+        unit.gain = g;
+        match target {
+            TARGET_PARAM => {
+                let id = PARAM_TARGET[mi];
+                let Some(spec) = fx_mod_spec(id) else { return self.run_module(m, l, r, p, drive_mod) };
+                let mut q = *p;
+                q.apply_mod(id, &spec, a * k);
+                self.run_module(m, l, r, &q, drive_mod)
+            }
+            TARGET_MAIN if !keys_detector(mi) && m != M_UTIL => {
+                let (ol, or) = self.run_module(m, l, r, p, drive_mod);
+                (l + (ol - l) * g, r + (or - r) * g)
+            }
+            _ => {
+                let (ol, or) = self.run_module(m, l, r, p, drive_mod);
+                (ol * g, or * g)
+            }
+        }
+    }
+
+    /// Sidechain gain reduction (dB, <= 0 ducks) of module `m` for the telemetry.
+    pub fn sc_gain_db(&self, m: usize) -> f32 {
+        let u = &self.sc.units[m];
+        if u.det {
+            if m == M_COMP as usize {
+                -self.comp_gr_db
+            } else {
+                let d = self.sc.mb_duck;
+                20.0 * (d[0] * d[1] * d[2]).max(1e-9).cbrt().log10()
+            }
+        } else {
+            20.0 * u.gain.abs().max(1e-6).log10()
+        }
     }
 }
