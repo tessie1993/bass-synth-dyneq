@@ -1451,6 +1451,57 @@ impl Session {
         }
     }
 
+    // ---- track and time edits ----
+
+    /// Time-range command on `tracks` (ticks): with "locked to clips" on, their lanes follow.
+    pub fn auto_time_edit(&mut self, tracks: &[usize], op: super::tracks::TimeEdit) {
+        use super::tracks::TimeEdit;
+        if !self.auto.lock {
+            return;
+        }
+        let ids: Vec<u32> = self.auto.lanes.iter().filter(|l| tracks.contains(&(l.target.track as usize)) && !l.points.is_empty()).map(|l| l.id).collect();
+        let k = 1.0 / PPQN;
+        for id in ids {
+            self.edit_points(id, |p| match op {
+                TimeEdit::DeleteShift { a, b } => delete_time(p, a * k, b * k),
+                TimeEdit::Clear { a, b } => delete_range(p, a * k, b * k),
+                TimeEdit::Insert { at, len } => insert_time(p, at * k, len * k),
+                TimeEdit::Copy { a, b, to } => {
+                    let c = copy_range(p, a * k, b * k);
+                    paste(p, &c, to * k)
+                }
+            });
+        }
+    }
+
+    /// Track `dst` was made as a copy of `src`: its lanes are copied.
+    pub fn auto_copy_track(&mut self, src: u32, dst: u32) {
+        let copies: Vec<Lane> = self.auto.lanes.iter().filter(|l| l.target.track == src).cloned().collect();
+        for mut l in copies {
+            if self.auto.lanes.len() >= MAX_LANES {
+                break;
+            }
+            l.id = self.auto.next_id;
+            self.auto.next_id = self.auto.next_id.wrapping_add(1).max(1);
+            l.target.track = dst;
+            l.overridden = false;
+            l.last = f32::NAN;
+            l.touch = 0;
+            self.auto.lanes.retain(|x| x.target != l.target);
+            self.auto.lanes.push(l);
+        }
+        self.auto.bump();
+    }
+
+    /// Track `id` was deleted: its lanes go.
+    pub fn auto_track_removed(&mut self, id: u32) {
+        let n = self.auto.lanes.len();
+        self.auto.lanes.retain(|l| l.target.track != id);
+        if n != self.auto.lanes.len() {
+            self.auto.bump();
+        }
+    }
+
     // ---- document ----
 
     /// Takes the automation from a document's trailer (none: no automation). Overrides of lanes

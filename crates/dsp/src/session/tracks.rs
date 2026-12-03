@@ -111,12 +111,12 @@ impl Session {
 
     /// Automation hook: the timeline of `tracks` was edited by `op`.
     pub fn automation_time_hook(&mut self, tracks: &[usize], op: TimeEdit) {
-        let _ = (tracks, op);
+        self.auto_time_edit(tracks, op);
     }
 
     /// Automation hook: track `dst` was made as a copy of `src`.
     pub fn automation_track_copy_hook(&mut self, src: usize, dst: usize) {
-        let _ = (src, dst);
+        self.auto_copy_track(src as u32, dst as u32);
     }
 
     /// MIDI effect hook: track `dst` was made as a copy of `src` (copy the device chain).
@@ -130,7 +130,7 @@ impl Session {
 
     /// Automation hook: track `id` was deleted.
     pub fn automation_track_removed_hook(&mut self, id: usize) {
-        let _ = id;
+        self.auto_track_removed(id as u32);
     }
 
     // ---- names, colours, order ----

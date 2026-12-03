@@ -1,0 +1,10 @@
+This product includes code ported from SoundCraft and craft-libs, used under the MIT License
+(texts in licenses/). Ported files carry a header line naming their source path and were modified.
+
+SoundCraft
+Copyright (c) 2026 ArtCraft Team and the SoundCraft contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option.
+
+craft-libs
+Copyright (c) 2026 ArtCraft Team and the craft-libs contributors.
+Licensed under the MIT License or the Apache License, Version 2.0, at your option.

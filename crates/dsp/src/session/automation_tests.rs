@@ -287,3 +287,19 @@ fn edit_keys_name_their_targets() {
     s.checkpoint(20, kit * 4096 + 36 * 32 + 2);
     assert!(s.auto.lane(id).unwrap().overridden);
 }
+
+#[test]
+fn time_commands_move_locked_automation_and_copies_follow_tracks() {
+    let mut s = Session::new(SR);
+    let id = s.auto_lane(pan_target(), true).unwrap();
+    s.auto_points_set(id, &[pt(0.0, 0.0), pt(4.0, 1.0)]).unwrap();
+    s.auto_time_edit(&[0], super::tracks::TimeEdit::Insert { at: 2.0 * PPQN, len: 2.0 * PPQN });
+    assert!(s.auto.lane(id).unwrap().points.iter().any(|q| (q.beat - 6.0).abs() < 1e-9));
+    s.auto.lock = false;
+    s.auto_time_edit(&[0], super::tracks::TimeEdit::DeleteShift { a: 0.0, b: 2.0 * PPQN });
+    assert!(s.auto.lane(id).unwrap().points.iter().any(|q| (q.beat - 6.0).abs() < 1e-9), "unlocked: untouched");
+    s.auto_copy_track(0, 3);
+    assert!(s.auto_lane(Target::new(3, DEV_MIXER, 0, 1), false).is_some());
+    s.auto_track_removed(3);
+    assert!(s.auto_lane(Target::new(3, DEV_MIXER, 0, 1), false).is_none());
+}
