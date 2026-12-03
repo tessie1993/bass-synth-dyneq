@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn thin_error_does_not_accumulate_on_a_slow_curve() {
-        let mut p: Vec<Point> = (0..200).map(|i| pt(i as f64 * 0.1, ((i as f32 * 0.03).sin() * 0.4 + 0.5))).collect();
+        let mut p: Vec<Point> = (0..200).map(|i| pt(i as f64 * 0.1, (i as f32 * 0.03).sin() * 0.4 + 0.5)).collect();
         let orig = p.clone();
         thin(&mut p, 0.0, 100.0, 0.02);
         assert!(p.len() < orig.len() / 2);
