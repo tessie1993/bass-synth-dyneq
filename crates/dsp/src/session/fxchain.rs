@@ -92,6 +92,11 @@ impl FxChain {
             }
         } else {
             self.params.set_id(id, v);
+            if matches!(id, 3900..=4199 | 4600..=4639) && self.params.pack_any_on() {
+                if let Some(r) = &mut self.rack {
+                    r.ensure_pack();
+                }
+            }
         }
         self.refresh();
         true
@@ -104,6 +109,12 @@ impl FxChain {
     }
 
     pub(crate) fn set_params(&mut self, p: FxParams) {
+        if p.pack_any_on() {
+            self.ensure_rack();
+            if let Some(r) = &mut self.rack {
+                r.ensure_pack();
+            }
+        }
         self.params = p;
         self.refresh();
     }
@@ -124,7 +135,7 @@ impl FxChain {
         if was != 0 && self.mask == 0 {
             self.tail = (0.02 * self.sr) as u32;
         }
-        let delay = self.params.delay_enabled || self.params.ext[X_FLA] >= 0.5 || self.params.ext[X_CHO] >= 0.5;
+        let delay = self.params.delay_enabled || self.params.ext[X_FLA] >= 0.5 || self.params.ext[X_CHO] >= 0.5 || self.params.pack_any_on();
         self.hold = ((if delay { DELAY_SLEEP_S } else { SLEEP_S }) * self.sr) as u32;
         self.quiet = 0;
     }
