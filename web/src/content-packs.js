@@ -1,6 +1,7 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
 import { WT_BANK_NAMES, SAMPLE_BANK_NAMES } from './params.js';
+import { dawPreviewPcm, dawStopPreview } from './daw-core.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 const _CP_PARAM_BASE = 2200;
@@ -19,6 +20,10 @@ class _CpError extends Error {
     super(message || kind);
     this.kind = kind; // 'missing' | 'offline'
   }
+}
+
+export function contentParseWav(buf) {
+  return _cpParseWav(buf);
 }
 
 function _cpParseWav(buf) {
@@ -116,7 +121,6 @@ export function createContentLibrary(engine, baseHref) {
     smp: { id: 0, state: 'none', name: '', token: 0 },
   }));
   const lib = { previewEnabled: true, lastAudition: null, base };
-  let auditionNode = null;
 
   const pId = (o, k) => _CP_PARAM_BASE + o * _CP_PARAM_STRIDE + k;
   const oscId = (o, k) => 100 + o * 20 + k;
@@ -210,16 +214,10 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   function stopAudition() {
-    if (auditionNode) {
-      try {
-        auditionNode.stop();
-      } catch (_) {}
-      auditionNode = null;
-    }
+    if (lib.lastAudition && lib.lastAudition.played) dawStopPreview(engine);
   }
 
   function audition(kind, item, audio) {
-    stopAudition();
     let peak = 0;
     let pcm = audio.pcm;
     let rate = audio.sampleRate;
@@ -240,23 +238,10 @@ export function createContentLibrary(engine, baseHref) {
     }
     for (let i = 0; i < pcm.length; i += 7) peak = Math.max(peak, Math.abs(pcm[i]));
     lib.lastAudition = { id: item.id, peak, seconds: pcm.length / rate, played: false };
-    const play = () => {
-      const ctx = engine.getAudioContext();
-      if (!ctx || !lib.previewEnabled || !lib.lastAudition || lib.lastAudition.id !== item.id) return;
-      const buf = ctx.createBuffer(1, pcm.length, rate);
-      buf.getChannelData(0).set(pcm);
-      const src = ctx.createBufferSource();
-      const gain = ctx.createGain();
-      gain.gain.value = 0.5;
-      src.buffer = buf;
-      src.connect(gain).connect(ctx.destination);
-      src.start();
-      auditionNode = src;
-      lib.lastAudition.played = true;
-    };
     if (!lib.previewEnabled) return;
-    const started = engine.getAudioContext() ? Promise.resolve() : engine.ensureRunning();
-    Promise.resolve(started).then(play, () => {});
+    const entry = lib.lastAudition;
+    entry.played = true;
+    dawPreviewPcm(engine, [pcm], rate, 0.5);
   }
 
   function fail(slot, kind, err, o) {
