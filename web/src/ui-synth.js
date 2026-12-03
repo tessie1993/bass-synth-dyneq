@@ -291,7 +291,7 @@ export function mountSynthUi(container, engine) {
 
   function navTabAt(x, y) {
     const el = document.elementFromPoint(x, y);
-    return el && el.closest ? el.closest('.app-nav .synth-subtab-btn') : null;
+    return el && el.closest ? el.closest('.app-nav .synth-subtab-btn, .app-nav .nav-group-btn') : null;
   }
 
   // Visible band between the pinned nav bar and the docked keyboard
