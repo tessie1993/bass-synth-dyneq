@@ -1,0 +1,182 @@
+/* Mobile shell: collapsible cards, bottom sheet, and per-page overrides added in sections below. */
+
+:root {
+  --hdr-h: 56px;
+  --nav-h: 44px;
+  --dock-h: 0px;
+}
+
+.is-collapsible > .card-head-toggle {
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (pointer: coarse) {
+  .is-collapsible > .card-head-toggle {
+    min-height: 44px;
+  }
+}
+
+.card-head-toggle:focus-visible {
+  outline: 2px solid var(--s2-cyan-bright);
+  outline-offset: -2px;
+}
+
+.card-chevron {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  margin-left: auto;
+  border-right: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted);
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+
+.card-summary + .card-chevron {
+  margin-left: 8px;
+}
+
+.is-collapsible:not(.is-collapsed) > .card-head-toggle .card-chevron {
+  transform: rotate(45deg);
+}
+
+.card-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: auto;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-summary[hidden] {
+  display: none;
+}
+
+.is-collapsed [hidden] {
+  display: none !important;
+}
+
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(10, 13, 16, 0.6);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.sheet-backdrop.is-open {
+  opacity: 1;
+}
+
+.sheet-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: 80vh;
+  background: var(--bg-frame);
+  color: var(--text-primary);
+  border: 1px solid var(--border-bevel);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  transform: translateY(24px);
+  transition: transform 0.15s ease;
+  outline: none;
+}
+
+.sheet-backdrop.is-open .sheet-panel {
+  transform: none;
+}
+
+.sheet-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 0 14px;
+  background: var(--melda-panel-head);
+  border-radius: 12px 12px 0 0;
+}
+
+.sheet-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-close {
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sheet-close:focus-visible {
+  outline: 2px solid var(--s2-cyan-bright);
+  outline-offset: -4px;
+}
+
+.sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+}
+
+@media (min-width: 600px) {
+  .sheet-backdrop {
+    align-items: center;
+  }
+
+  .sheet-panel {
+    width: min(560px, 92vw);
+    border-bottom: 1px solid var(--border-bevel);
+    border-radius: 12px;
+    padding-bottom: 0;
+  }
+}
+
+/* == NAV-HEADER begin == */
+/* == NAV-HEADER end == */
+
+/* == KEYBOARD-DOCK begin == */
+/* == KEYBOARD-DOCK end == */
+
+/* == SYNTH-CARDS begin == */
+/* == SYNTH-CARDS end == */
+
+/* == PAGES begin == */
+/* == PAGES end == */
+
+/* == FX-RACK begin == */
+/* == FX-RACK end == */
+
+/* == LFO-SEQ begin == */
+/* == LFO-SEQ end == */
+
+/* == DYN-EQ begin == */
+/* == DYN-EQ end == */
+
+/* == TOUCH-CONTROLS begin == */
+/* == TOUCH-CONTROLS end == */

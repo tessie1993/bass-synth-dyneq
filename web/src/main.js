@@ -6,6 +6,7 @@ import { BassSynthAudioEngine } from './audio-engine.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
+import { makeCollapsible, cardStore, openSheet, setGroupExclusive } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
   const headerEl = document.getElementById('app-header');
@@ -532,6 +533,7 @@ function bootstrapBassSynthApp() {
         synthUi,
         eqUi,
         keyboardUi,
+        shell: { makeCollapsible, cardStore, openSheet, setGroupExclusive },
         setView,
         getView: () => currentView,
         onNavPage: (tab, changed, fromHistory) => {
