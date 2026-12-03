@@ -431,6 +431,7 @@ pub struct BassSynthEngine {
     pub env_vis: [f32; NUM_ENVS],
     pub active_preset: usize,
     pub current_step: usize,
+    pub session: session::Session,
 }
 
 impl BassSynthEngine {
@@ -525,6 +526,7 @@ impl BassSynthEngine {
             env_vis: [0.0; NUM_ENVS],
             active_preset: 0,
             current_step: 0,
+            session: session::Session::new(sr),
         };
         engine.apply_preset(0);
         // A fresh engine keeps the demo bassline on the clip transport.
@@ -1072,10 +1074,25 @@ impl BassSynthEngine {
             }
         }
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
+        let sess_on = self.session.engaged();
 
         for s in 0..frames {
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
+            let sess = if sess_on {
+                let o = self.session.process_sample(self.bpm);
+                for k in 0..self.session.events().len() {
+                    let e = self.session.events()[k];
+                    if e.on {
+                        self.seq_note_on(e.note, e.vel);
+                    } else {
+                        self.seq_note_off(e.note, 0.5);
+                    }
+                }
+                Some(o)
+            } else {
+                None
+            };
             if self.clip.needs_tick() {
                 self.clip.tick(&self.clip_params, self.bpm, sr, self.song_beats, &mut self.rng, &mut clip_out);
                 for k in 0..clip_out.n_off {
@@ -1712,6 +1729,14 @@ impl BassSynthEngine {
             // can dynamically sculpt & sidechain-duck the complete bass signal!
             let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
+            let (pre_eq_l, pre_eq_r) = match &sess {
+                Some(o) => {
+                    let (l, r) = (pre_eq_l * o.g0[0], pre_eq_r * o.g0[1]);
+                    self.session.meter0(l, r);
+                    (l + o.l, r + o.r)
+                }
+                None => (pre_eq_l, pre_eq_r),
+            };
 
             if self.fx.sc.eq_used {
                 self.sc_eq_keys(pre_eq_l, pre_eq_r, fx_l, fx_r);
