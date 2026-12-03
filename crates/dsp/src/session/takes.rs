@@ -411,7 +411,8 @@ impl Session {
     pub fn takes_from_doc(&mut self, doc: &[u8]) {
         self.takes = Takes::new();
         self.amodes.mode = [0; super::automation::MODE_IDS];
-        let end = doc.len() - super::automation::tail_size(doc);
+        let mut end = doc.len() - super::automation::tail_size(doc);
+        end -= trailer_size(&doc[..end], b"BSC1");
         let Some(b) = section(&doc[..end]) else {
             self.takes.bump();
             return;
@@ -509,4 +510,14 @@ fn section(doc: &[u8]) -> Option<&[u8]> {
     }
     let len = u32::from_le_bytes(doc[n - 8..n - 4].try_into().ok()?) as usize;
     doc.get(n.checked_sub(8 + len)?..n - 8)
+}
+
+/// Bytes a [payload][len][tag] trailer takes at the end of `doc` (0 when absent).
+fn trailer_size(doc: &[u8], tag: &[u8; 4]) -> usize {
+    let n = doc.len();
+    if n < 8 || &doc[n - 4..] != tag {
+        return 0;
+    }
+    let len = u32::from_le_bytes([doc[n - 8], doc[n - 7], doc[n - 6], doc[n - 5]]) as usize;
+    len.saturating_add(8).min(n)
 }

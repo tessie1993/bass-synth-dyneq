@@ -1273,7 +1273,7 @@ impl Session {
     /// Setter hook: the undo-merge key of an edit names the target the user moved.
     pub fn auto_on_edit(&mut self, kind: u32, key: u32) {
         let Some(t) = target_of_edit(kind, key) else { return };
-        if self.auto.lanes.is_empty() && !self.auto.arm {
+        if self.auto.lanes.is_empty() && !self.auto.arm && !self.amode_any_write() {
             return;
         }
         if !self.auto.pending.contains(&t) && self.auto.pending.len() < 64 {
@@ -1294,6 +1294,9 @@ impl Session {
     }
 
     fn auto_touched(&mut self, t: Target, real: Option<f32>) {
+        if self.amode_touched(t, real) {
+            return;
+        }
         let hold = (TOUCH_HOLD_S * self.sample_rate()) as u32;
         if self.auto_recording() {
             let Some(id) = self.auto_lane(t, true) else { return };
@@ -1391,6 +1394,7 @@ impl Session {
             }
         }
         self.auto.last_beat = beat;
+        self.amodes_tick(beat);
         let recording = self.auto_recording();
         while let Some(t) = self.auto.pending.pop() {
             if recording {
@@ -1400,6 +1404,9 @@ impl Session {
         let mut tempo_lane = false;
         let mut changed = false;
         for i in 0..self.auto.lanes.len() {
+            if self.amode_skips(i) {
+                continue;
+            }
             let (t, touch) = (self.auto.lanes[i].target, self.auto.lanes[i].touch);
             if t.dev == DEV_SONG && !self.auto.lanes[i].points.is_empty() && !self.auto.lanes[i].overridden {
                 tempo_lane = true;
@@ -1513,5 +1520,222 @@ impl Session {
         }
         self.auto.tempo = None;
         self.auto.bump();
+    }
+}
+
+// ---- per-track automation modes ----
+// Write/Touch/Latch/Touch-latch/Trim follow SoundCraft (MIT OR Apache-2.0),
+// crates/ui-egui/src/app/playback.rs write_automation and crates/scraft-format/src/automation.rs.
+
+/// Track ids that carry a mode (tracks, returns, master).
+pub const MODE_IDS: usize = 32;
+/// Reads lanes; a touch overrides them (and records while armed and recording).
+pub const AM_READ: u8 = 0;
+/// Lanes of the track do not play.
+pub const AM_OFF: u8 = 1;
+/// Writes while a control is touched, then reads again.
+pub const AM_TOUCH: u8 = 2;
+/// Writes from the first touch until the transport stops.
+pub const AM_LATCH: u8 = 3;
+/// Touch for every control, latch for the volume fader.
+pub const AM_TOUCH_LATCH: u8 = 4;
+/// Writes every lane of the track while playing.
+pub const AM_WRITE: u8 = 5;
+/// A touch offsets the lane's existing values by the change the control made.
+pub const AM_TRIM: u8 = 6;
+
+#[derive(Clone, Debug)]
+pub struct AutoModes {
+    pub mode: [u8; MODE_IDS],
+    latched: Vec<u32>,
+    writing: Vec<u32>,
+    trim: Vec<(u32, f32, Vec<Point>)>,
+    pass_open: bool,
+    was_playing: bool,
+}
+
+impl Default for AutoModes {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AutoModes {
+    pub fn new() -> Self {
+        Self { mode: [AM_READ; MODE_IDS], latched: Vec::with_capacity(16), writing: Vec::with_capacity(64), trim: Vec::new(), pass_open: false, was_playing: false }
+    }
+
+    fn any_write(&self) -> bool {
+        self.mode.iter().any(|&m| m >= AM_TOUCH)
+    }
+}
+
+/// Bytes the automation trailer takes at the end of a document (0 when it has none).
+pub fn tail_size(doc: &[u8]) -> usize {
+    let n = doc.len();
+    if n < 8 || &doc[n - 4..] != TAIL_MAGIC {
+        return 0;
+    }
+    let len = u32::from_le_bytes([doc[n - 8], doc[n - 7], doc[n - 6], doc[n - 5]]) as usize;
+    len.saturating_add(8).min(n)
+}
+
+impl Session {
+    pub fn auto_mode(&self, track: usize) -> u8 {
+        self.amodes.mode.get(track).copied().unwrap_or(AM_READ)
+    }
+
+    /// Sets a track's automation mode (`AM_*`).
+    pub fn set_auto_mode(&mut self, track: usize, mode: u8) -> bool {
+        if track >= MODE_IDS || mode > AM_TRIM {
+            return false;
+        }
+        self.amodes.mode[track] = mode;
+        let ids: Vec<u32> = self.auto.lanes.iter().filter(|l| l.target.track as usize == track).map(|l| l.id).collect();
+        self.amodes.latched.retain(|x| !ids.contains(x));
+        self.amodes.trim.retain(|x| !ids.contains(&x.0));
+        for l in self.auto.lanes.iter_mut().filter(|l| l.target.track as usize == track) {
+            l.last = f32::NAN;
+            if mode >= AM_TOUCH {
+                l.overridden = false;
+            }
+        }
+        self.auto.bump();
+        true
+    }
+
+    fn amode_of(&self, t: Target) -> u8 {
+        self.auto_mode(t.track as usize)
+    }
+
+    fn amode_any_write(&self) -> bool {
+        self.amodes.any_write()
+    }
+
+    /// A control of `t` moved on a track in a writing mode. False leaves it to the read model.
+    fn amode_touched(&mut self, t: Target, real: Option<f32>) -> bool {
+        let m = self.amode_of(t);
+        if m < AM_TOUCH {
+            return false;
+        }
+        if !self.playing {
+            return true;
+        }
+        let Some(id) = self.auto_lane(t, true) else { return true };
+        let Some(i) = self.auto.by_id(id) else { return true };
+        let now = real.filter(|v| v.is_finite()).or_else(|| self.auto_read(t, None));
+        let beat = self.current_tick() / PPQN;
+        let hold = (TOUCH_HOLD_S * self.sample_rate()) as u32;
+        let writing = self.amodes.writing.contains(&id);
+        let l = &mut self.auto.lanes[i];
+        if l.touch == 0 && !writing {
+            l.rec_beat = f64::NAN;
+            l.rec_n = 0;
+        }
+        l.touch = hold.max(1);
+        l.overridden = false;
+        if let Some(v) = real.filter(|v| v.is_finite()) {
+            l.touch_val = v;
+        }
+        if (m == AM_LATCH || m == AM_TOUCH_LATCH) && !self.amodes.latched.contains(&id) {
+            self.amodes.latched.push(id);
+        }
+        if m == AM_TRIM {
+            let k = match self.amodes.trim.iter().position(|x| x.0 == id) {
+                Some(k) => k,
+                None => {
+                    self.amodes.trim.push((id, 0.0, l.points.clone()));
+                    self.amodes.trim.len() - 1
+                }
+            };
+            if let Some(r) = now {
+                let v = l.to_norm(r);
+                let base = value_at(&self.amodes.trim[k].2, beat).unwrap_or(v);
+                self.amodes.trim[k].1 = v - base;
+            }
+        }
+        true
+    }
+
+    /// Lanes the mode pass handles this sample (the read loop leaves them alone).
+    #[inline]
+    fn amode_skips(&self, i: usize) -> bool {
+        let l = &self.auto.lanes[i];
+        self.amode_of(l.target) == AM_OFF || self.amodes.writing.contains(&l.id)
+    }
+
+    /// One sample of the writing modes.
+    fn amodes_tick(&mut self, beat: f64) {
+        if !self.playing {
+            if self.amodes.was_playing {
+                self.amodes.latched.clear();
+                self.amodes.trim.clear();
+                self.amodes.writing.clear();
+                self.amodes.pass_open = false;
+                for l in &mut self.auto.lanes {
+                    l.rec_beat = f64::NAN;
+                }
+            }
+            self.amodes.was_playing = false;
+            return;
+        }
+        self.amodes.was_playing = true;
+        self.amodes.writing.clear();
+        if !self.amodes.any_write() {
+            return;
+        }
+        let mut changed = false;
+        for i in 0..self.auto.lanes.len() {
+            let (t, touch, id) = (self.auto.lanes[i].target, self.auto.lanes[i].touch, self.auto.lanes[i].id);
+            let m = self.amode_of(t);
+            if m < AM_TOUCH {
+                continue;
+            }
+            if touch > 0 {
+                self.auto.lanes[i].touch = touch - 1;
+            }
+            let latched = self.amodes.latched.contains(&id);
+            let vol = t.dev == DEV_MIXER && t.param == 0;
+            let active = match m {
+                AM_WRITE => true,
+                AM_TOUCH | AM_TRIM => touch > 0,
+                AM_LATCH => touch > 0 || latched,
+                AM_TOUCH_LATCH => touch > 0 || (latched && vol),
+                _ => false,
+            };
+            if !active {
+                continue;
+            }
+            if !self.amodes.pass_open {
+                self.amodes.pass_open = true;
+                self.checkpoint(0, 0);
+            }
+            let real = if m == AM_TRIM {
+                let Some(k) = self.amodes.trim.iter().position(|x| x.0 == id) else { continue };
+                let l = &self.auto.lanes[i];
+                let d = self.amodes.trim[k].1;
+                let Some(base) = value_at(&self.amodes.trim[k].2, beat) else { continue };
+                let real = l.to_real(l.snap((base + d).clamp(0.0, 1.0)));
+                self.auto_write(t, real);
+                real
+            } else {
+                let fb = Some(self.auto.lanes[i].touch_val).filter(|v| v.is_finite());
+                match self.auto_read(t, fb) {
+                    Some(r) => r,
+                    None => continue,
+                }
+            };
+            self.auto_rec_point(i, beat, real);
+            if touch == 1 && (m == AM_TOUCH || m == AM_TRIM || (m == AM_TOUCH_LATCH && !vol)) {
+                self.auto.lanes[i].rec_beat = f64::NAN;
+                self.amodes.trim.retain(|x| x.0 != id);
+            }
+            self.auto.lanes[i].last = f32::NAN;
+            self.amodes.writing.push(id);
+            changed = true;
+        }
+        if changed {
+            self.auto.bump();
+        }
     }
 }

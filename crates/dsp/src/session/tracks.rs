@@ -131,6 +131,7 @@ impl Session {
     /// Automation hook: track `id` was deleted.
     pub fn automation_track_removed_hook(&mut self, id: usize) {
         self.auto_track_removed(id as u32);
+        self.takes_track_removed(id);
     }
 
     // ---- names, colours, order ----
@@ -559,7 +560,7 @@ impl Session {
         self.jump = true;
     }
 
-    fn shift_from(&mut self, track: usize, from: f64, d: f64) {
+    pub(super) fn shift_from(&mut self, track: usize, from: f64, d: f64) {
         let t = &mut self.tracks[track];
         for p in &mut t.placements {
             if p.start >= from - EPS {
@@ -569,7 +570,7 @@ impl Session {
         t.sort();
     }
 
-    fn copy_range(&mut self, tracks: &[usize], a: f64, b: f64) {
+    pub(super) fn copy_range(&mut self, tracks: &[usize], a: f64, b: f64) {
         let mut board = TimeBoard { len: b - a, rows: Vec::new(), kinds: Vec::new() };
         for &ti in tracks {
             let mut row = Vec::new();
@@ -595,7 +596,7 @@ impl Session {
         self.time_board = board;
     }
 
-    fn paste_board(&mut self, tracks: &[usize], at: f64, insert: bool) -> bool {
+    pub(super) fn paste_board(&mut self, tracks: &[usize], at: f64, insert: bool) -> bool {
         let board = self.time_board.clone();
         if board.rows.is_empty() || !(board.len > 0.0) {
             return false;

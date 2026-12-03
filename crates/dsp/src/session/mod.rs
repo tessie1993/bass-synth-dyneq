@@ -51,6 +51,10 @@ pub mod silence;
 pub mod store;
 pub mod stretch;
 pub mod tools;
+pub mod takes;
+pub mod editops;
+#[cfg(test)]
+mod sc_edit_tests;
 pub mod warp;
 pub mod warp_analysis;
 #[cfg(test)]
@@ -492,6 +496,10 @@ pub struct Session {
     pub auto: automation::Automation,
     /// Pan law, solo modes, VCA groups, snapshots and the meter map.
     pub console: console::Console,
+    /// Take lanes, comp picks and clip groups.
+    pub takes: takes::Takes,
+    /// Per-track automation modes.
+    pub amodes: automation::AutoModes,
 }
 
 impl Session {
@@ -555,6 +563,8 @@ impl Session {
             e4: groove::E4::new(),
             auto: automation::Automation::new(),
             console: console::Console::new(),
+            takes: takes::Takes::new(),
+            amodes: automation::AutoModes::new(),
         }
     }
 
