@@ -1080,6 +1080,7 @@ export function mountSynthUi(container, engine) {
       if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
     }
     if (app && app.onNavPage) app.onNavPage(valid, changed, !!fromHistory);
+    window.dispatchEvent(new CustomEvent('kb-page', { detail: { page: valid } }));
     if (valid === 'arrange') window.dispatchEvent(new Event('arrange-show'));
   }
 
