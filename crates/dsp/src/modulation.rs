@@ -1256,6 +1256,29 @@ mod lfo_tests {
     }
 
     #[test]
+    fn host_anchors_a_free_hz_lfo_to_the_transport() {
+        let phase_after_restart = |host: f32| {
+            let mut eng = crate::BassSynthEngine::new(48_000.0);
+            eng.init_patch();
+            for (id, v) in [(232, 0.0), (234, 0.0), (233, 1.0), (1704, host), (800, 4.0), (801, 182.0), (802, 0.5)] {
+                eng.set_param(id, v);
+            }
+            eng.note_on(45, 1.0);
+            let (mut l, mut r) = ([0.0_f32; 480], [0.0_f32; 480]);
+            for _ in 0..30 {
+                eng.process_block(&mut l, &mut r);
+            }
+            eng.set_pattern_playing(true);
+            eng.process_block(&mut l, &mut r);
+            eng.lfo_vis_x[0]
+        };
+        let anchored = phase_after_restart(1.0);
+        let free = phase_after_restart(0.0);
+        assert!(anchored < 0.02, "HOST on: transport start puts the phase at its start: {anchored}");
+        assert!((free - 0.31).abs() < 0.02, "HOST off: the phase keeps running: {free}");
+    }
+
+    #[test]
     fn chaos_speed_follows_the_rate_at_audio_rate_ticks() {
         let travel = |mode: LfoMode, rate: f32| {
             let p = LfoParams { mode, ..hz(0, rate) };

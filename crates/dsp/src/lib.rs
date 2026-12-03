@@ -266,6 +266,7 @@ pub struct BassSynthEngine {
     mono_lfos: [LfoState; NUM_LFOS],
     mono_lfo_rate_oct: [f32; NUM_LFOS],
     song_beats: f64,
+    song_secs: f64,
     pub glide_ms: f32,
     pub pitch_bend_st: f32,
     pub porta_curve: f32,
@@ -342,6 +343,7 @@ impl BassSynthEngine {
             mono_lfos: [LfoState::default(); NUM_LFOS],
             mono_lfo_rate_oct: [0.0; NUM_LFOS],
             song_beats: 0.0,
+            song_secs: 0.0,
             glide_ms: 105.0,
             pitch_bend_st: 0.0,
             porta_curve: 0.5,
@@ -769,6 +771,7 @@ impl BassSynthEngine {
         }
         if play && !self.pattern_playing {
             self.song_beats = 0.0;
+            self.song_secs = 0.0;
         }
         self.pattern_playing = play;
         self.clip.set_transport(play, &self.clip_params, self.arp.held_len() > 0);
@@ -846,11 +849,14 @@ impl BassSynthEngine {
             let mut captured_vis = false;
 
             self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
+            self.song_secs += dt as f64;
             let mut mono_vals = [0.0_f32; NUM_LFOS];
             for li in 0..NUM_LFOS {
                 let lp = &self.lfo_params[li];
                 self.lfo_free_phase[li] = if lp.bpm_sync && lp.host {
                     (self.song_beats / modulation::sync_beats(lp) as f64).fract() as f32
+                } else if lp.host {
+                    (self.song_secs * LfoState::effective_rate_hz(lp, self.bpm) as f64).fract() as f32
                 } else {
                     (self.lfo_free_phase[li] + LfoState::effective_rate_hz(lp, self.bpm) * dt).fract()
                 };
