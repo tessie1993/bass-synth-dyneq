@@ -417,3 +417,117 @@ fn sidechain_params_are_matrix_destinations() {
     }
     assert!(lo < -12.0, "a macro on DEPTH opens the loop curve: {lo}");
 }
+
+fn onset(x: &[(f32, f32)]) -> usize {
+    x.iter().position(|(a, b)| a.abs().max(b.abs()) > 1e-4).unwrap_or(x.len())
+}
+
+#[test]
+fn reverb_pre_delay_follows_the_tempo() {
+    let rev = |sync: f32, div: f32, ms: f32| {
+        let s = [(1, 120.0), (1455, 1.0), (1459, 1.0), (2112, ms), (2150, sync), (2151, div)];
+        let mut e = eng(&s);
+        e.note_on(45, 1.0);
+        run(&mut e, 40_000, 128)
+    };
+    assert!(same(&rev(1.0, 3.0, 0.0), &rev(0.0, 3.0, 250.0)), "1/8 at 120 BPM = 250 ms");
+    let beat = onset(&rev(1.0, 4.0, 0.0));
+    assert!((24_000..27_000).contains(&beat), "1/4 at 120 BPM starts after 500 ms: {beat}");
+}
+
+#[test]
+fn synced_mod_rates_lock_to_the_clock_and_swing() {
+    assert!((fx::synced_phase(0.5, 3.0, 0.0) - 0.25).abs() < 1e-6);
+    assert!((fx::synced_phase(2.75, 3.0, 0.0) - 0.375).abs() < 1e-6);
+    assert!((fx::synced_phase(1.5, 3.0, 1.0) - 0.5).abs() < 1e-6, "swing stretches the first cycle of a pair to 1.5x");
+    assert!((fx::synced_phase(3.5, 3.0, 1.0) - 0.5).abs() < 1e-6, "and squeezes the second to 0.5x");
+    let ch = |sync: f32, swing: f32, block: usize| {
+        let s = [(1, 120.0), (1440, 1.0), (1442, 1.0), (1443, 1.0), (2152, sync), (2153, 2.0), (2158, swing)];
+        let mut e = eng(&s);
+        e.note_on(45, 1.0);
+        run(&mut e, 48_000, block)
+    };
+    let a = ch(1.0, 0.0, 128);
+    assert!(!same(&a, &ch(0.0, 0.0, 128)));
+    assert!(!same(&a, &ch(1.0, 0.6, 128)));
+    assert!(same(&ch(1.0, 0.6, 32), &ch(1.0, 0.6, 128)));
+}
+
+#[test]
+fn key_tracking_moves_the_fx_filter_and_distortion_filter() {
+    let level = |setup: &[(u32, f32)], note: u8| {
+        let mut e = eng(setup);
+        e.note_on(note, 1.0);
+        rms(&run(&mut e, 24_000, 128)[4800..])
+    };
+    let flt = |kt: f32| vec![(2053, 1.0), (2126, 0.0), (2127, 300.0), (2162, kt)];
+    let dst = |kt: f32| vec![(270, 1.0), (272, 0.0), (273, 1.0), (274, 20.0), (2070, 1.0), (2071, 0.0), (2072, 300.0), (2161, kt)];
+    for (name, off, on) in [("fx filter", flt(0.0), flt(1.0)), ("dist filter", dst(0.0), dst(1.0))] {
+        let hi = level(&on, 84) / level(&off, 84);
+        let ref_note = level(&on, 48) / level(&off, 48);
+        assert!(hi > 1.3, "{name}: high note opens the filter: {hi}");
+        assert!((ref_note - 1.0).abs() < 1e-4, "{name}: C3 is the reference: {ref_note}");
+    }
+}
+
+#[test]
+fn compensated_compressor_mix_restores_level() {
+    let lvl = |comp: f32| {
+        let s = [(1460, 1.0), (1461, -30.0), (1462, 4.0), (2163, comp)];
+        let mut e = eng(&s);
+        e.note_on(45, 1.0);
+        rms(&run(&mut e, 24_000, 128)[4800..])
+    };
+    let gain_db = 20.0 * (lvl(1.0) / lvl(0.0)).log10();
+    assert!((gain_db - 11.25).abs() < 0.5, "auto makeup -thr * (1 - 1/ratio) / 2: {gain_db}");
+}
+
+#[test]
+fn bypass_all_on_a_bus_silences_its_modules() {
+    let s = [(270, 1.0), (272, 1.0), (273, 1.0), (1455, 1.0), (1459, 0.6)];
+    let mut a = eng(&s);
+    a.set_param(2164, 1.0);
+    let mut b = eng(&[]);
+    a.note_on(45, 1.0);
+    b.note_on(45, 1.0);
+    let y = run(&mut b, 24_000, 128);
+    assert!(same(&run(&mut a, 24_000, 128), &y), "a bypassed MAIN rack is the dry synth");
+    let mut c = eng(&s);
+    c.set_param(2165, 1.0);
+    c.note_on(45, 1.0);
+    assert!(!same(&run(&mut c, 24_000, 128), &y), "bypassing BUS 1 leaves MAIN running");
+}
+
+/// The owner's tutorial: an envelope with a negative amount on an EQ band gain placed after a
+/// reverb on BUS 1.
+#[test]
+fn envelope_ducks_an_eq_band_after_the_reverb_on_bus_1() {
+    let build = |amount: f32| {
+        let mut s = vec![(1455, 1.0), (1459, 0.7), (1470, 1.0), (1473, 0.0), (1474, 800.0), (2039, 1.0), (2041, 1.0), (2058, 1.0)];
+        s.extend([(210, 0.5), (211, 0.0), (212, 300.0), (213, 0.0), (214, 200.0)]);
+        let order = [7.0, 9.0, 8.0, 0.0, 4.0, 5.0, 6.0, 1.0, 2.0, 10.0, 3.0, 11.0, 12.0];
+        for (i, m) in order.into_iter().enumerate() {
+            s.push((if i < 11 { 1400 + i as u32 } else { 2048 + i as u32 - 11 }, m));
+        }
+        let mut e = eng(&s);
+        for (id, v) in [(800, 2.0), (801, 1473.0), (802, amount), (803, 0.0)] {
+            e.set_param(id, v);
+        }
+        e
+    };
+    let mut e = build(-1.0);
+    assert_eq!(e.get_param(801), 1473.0, "FX EQ mid gain is a matrix destination");
+    e.note_on(45, 1.0);
+    let mut gains = Vec::new();
+    let mut out = Vec::new();
+    for _ in 0..150 {
+        out.extend(run(&mut e, 128, 128));
+        gains.push(e.fx_eff.ext[fx::X_EQ + 3]);
+    }
+    let lo = gains.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(lo < -12.0, "the envelope pulls the band down at its peak: {lo}");
+    assert!(*gains.last().unwrap() > lo + 6.0, "and lets it back up as it decays: {:?}", gains.last());
+    let mut f = build(0.0);
+    f.note_on(45, 1.0);
+    assert!(!same(&out, &run(&mut f, 150 * 128, 128)), "the duck is audible in the bus 1 output");
+}

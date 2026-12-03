@@ -721,3 +721,13 @@ impl crate::BassSynthEngine {
         }
     }
 }
+
+impl crate::BassSynthEngine {
+    /// Note of the newest sounding voice for FX key tracking (else the last played pitch).
+    pub(crate) fn fx_note(&self) -> f32 {
+        match self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
+            Some(v) => v.current_midi,
+            None => 69.0 + 12.0 * (self.last_pitch_hz.max(1.0) / 440.0).log2(),
+        }
+    }
+}

@@ -1461,6 +1461,9 @@ impl BassSynthEngine {
             // the reference synth Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
             let mut fx_p = self.fx_params;
             fx_p.bpm = self.bpm;
+            if fx_p.x2[fx::X2_DIST_KEYTRK] > 0.0 || fx_p.x2[fx::X2_FLT_KEYTRK] > 0.0 {
+                fx_p.note = self.fx_note();
+            }
             if fx_n_slots > 0 {
                 let mut off = [0.0_f32; NUM_MOD_SLOTS];
                 for &si in &fx_slots[..fx_n_slots] {

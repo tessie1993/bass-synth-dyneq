@@ -11,6 +11,9 @@ const FXUI_BUS_NAMES = ['MAIN', 'BUS 1', 'BUS 2'];
 const FXUI_USER_KEY = 'bass-synth-fx-rack-presets';
 const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
 const FXUI_DIVS = ['1/32', '1/16', '1/8', '1/4', '1/2', '1 bar'];
+const FXUI_PRE_DIVS = ['1/64', '1/32', '1/16', '1/8', '1/4', '1/2'];
+const FXUI_RATE_DIVS = ['1/16', '1/8', '1/4', '1/2', '1 bar', '2 bars', '4 bars'];
+const fxuiFmtKt = (v) => Math.round(v * 100) + '%';
 
 const fxuiOrderId = (i) => (i < 11 ? 1400 + i : 2048 + i - 11);
 const fxuiSplitId = (m) => (m < 11 ? 1420 + m : 2055 + m - 11);
@@ -40,6 +43,7 @@ const FXUI_MODULES = [
       ['k', 2071, 'TYPE', fxuiFmtMorph, (g) => g(2070) >= 0.5],
       ['k', 2072, 'FREQ', null, (g) => g(2070) >= 0.5],
       ['k', 2073, 'Q', fxuiFmtQ, (g) => g(2070) >= 0.5],
+      ['k', 2161, 'KEY TRK', fxuiFmtKt, (g) => g(2070) >= 0.5],
       ['k', 272, 'DRIVE'],
       ['k', 274, 'SUB SAFE', (v) => (v <= 25 ? 'OFF' : fxuiFmtHz(v))],
     ],
@@ -89,7 +93,10 @@ const FXUI_MODULES = [
   {
     name: 'CHORUS', color: '#2ba6e1', on: 1440, mix: 1443,
     ctl: [
-      ['k', 1441, 'RATE'],
+      ['t', 2152, 'BPM'],
+      ['k', 1441, 'RATE', null, (g) => g(2152) < 0.5],
+      ['s', 2153, FXUI_RATE_DIVS, 'RATE', (g) => g(2152) >= 0.5],
+      ['k', 2158, 'SWING', fxuiFmtKt, (g) => g(2152) >= 0.5],
       ['k', 2098, 'DELAY 1', fxuiFmtMs1],
       ['k', 2099, 'DELAY 2', fxuiFmtMs1],
       ['k', 1442, 'DEPTH'],
@@ -99,12 +106,21 @@ const FXUI_MODULES = [
   },
   {
     name: 'FLANGER', color: '#2ba6e1', on: 1445, mix: 1449,
-    ctl: [['k', 1446, 'RATE'], ['k', 1447, 'DEPTH'], ['k', 1448, 'FEEDBACK'], ['k', 2104, 'PHASE']],
+    ctl: [
+      ['t', 2154, 'BPM'],
+      ['k', 1446, 'RATE', null, (g) => g(2154) < 0.5],
+      ['s', 2155, FXUI_RATE_DIVS, 'RATE', (g) => g(2154) >= 0.5],
+      ['k', 2159, 'SWING', fxuiFmtKt, (g) => g(2154) >= 0.5],
+      ['k', 1447, 'DEPTH'], ['k', 1448, 'FEEDBACK'], ['k', 2104, 'PHASE'],
+    ],
   },
   {
     name: 'PHASER', color: '#3fd0c9', on: 1450, mix: 1454,
     ctl: [
-      ['k', 1451, 'RATE'],
+      ['t', 2156, 'BPM'],
+      ['k', 1451, 'RATE', null, (g) => g(2156) < 0.5],
+      ['s', 2157, FXUI_RATE_DIVS, 'RATE', (g) => g(2156) >= 0.5],
+      ['k', 2160, 'SWING', fxuiFmtKt, (g) => g(2156) >= 0.5],
       ['n', 2106, 2, 12, 'POLES'],
       ['k', 1452, 'DEPTH'],
       ['k', 2107, 'FREQ'],
@@ -118,7 +134,9 @@ const FXUI_MODULES = [
       ['k', 2110, 'LO CUT'],
       ['k', 2111, 'HI CUT'],
       ['k', 1456, 'SIZE'],
-      ['k', 2112, 'PRE-DLY'],
+      ['t', 2150, 'BPM'],
+      ['k', 2112, 'PRE-DLY', null, (g) => g(2150) < 0.5],
+      ['s', 2151, FXUI_PRE_DIVS, 'PRE-DLY', (g) => g(2150) >= 0.5],
       ['k', 1457, 'DAMP'],
       ['k', 1458, 'WIDTH'],
     ],
@@ -131,6 +149,7 @@ const FXUI_MODULES = [
       ['k', 1463, 'ATTACK', (v) => (v < 10 ? v.toFixed(1) : Math.round(v)) + 'ms'],
       ['k', 1464, 'RELEASE'],
       ['k', 1465, 'GAIN'],
+      ['t', 2163, 'COMP MIX'],
     ],
   },
   {
@@ -162,6 +181,7 @@ const FXUI_MODULES = [
       ['k', 2128, 'RES'],
       ['k', 2129, 'DRIVE'],
       ['k', 2130, 'VAR'],
+      ['k', 2162, 'KEY TRK', fxuiFmtKt],
     ],
   },
   {
@@ -500,6 +520,9 @@ export function mountFxRack(parent, ctx) {
   bar.appendChild(presetSel);
   bar.appendChild(saveBtn);
   bar.appendChild(rackMenuBtn);
+  const bypAll = btn('s2-toggle s2-fxr-bypall', 'BYP ALL', 'Bypass every module of this rack');
+  bypAll.addEventListener('click', () => engine.setParam(2164 + curBus, get(2164 + curBus) >= 0.5 ? 0 : 1, true));
+  bar.appendChild(bypAll);
   side.appendChild(bar);
 
   const list = el('div', 's2-fxr-list');
@@ -1048,6 +1071,7 @@ export function mountFxRack(parent, ctx) {
     });
   }
   for (let i = 0; i < FXUI_COUNT; i++) registerSync(fxuiOrderId(i), () => syncRack(false));
+  for (let b = 0; b < 3; b++) registerSync(2164 + b, () => syncRackNow());
 
   function bindListDrag(grip, row, m) {
     let drag = null;
@@ -1130,6 +1154,10 @@ export function mountFxRack(parent, ctx) {
       tabBtns[b].lastChild.textContent = counts[b] ? String(counts[b]) : '';
     }
     busCtl.hidden = curBus === 0;
+    const bypOn = get(2164 + curBus) >= 0.5;
+    bypAll.classList.toggle('is-active', bypOn);
+    bypAll.setAttribute('aria-pressed', bypOn ? 'true' : 'false');
+    rack.classList.toggle('is-bus-bypassed', bypOn);
     busCtlKnobs[0].hidden = curBus !== 1;
     busCtlKnobs[1].hidden = curBus !== 2;
     const sig = curBus + '|' + vis.join(',');

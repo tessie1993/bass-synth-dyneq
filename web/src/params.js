@@ -837,6 +837,16 @@ export const FX2_DEFS = Object.freeze((() => {
     [140, 'Utility Mono Bass', 0, 1, 0, '', false, 'bool'], [141, 'Utility Mono Freq', 20, 500, 120, 'Hz', true, 'float'],
     [142, 'Utility Width', 0, 2, 1, '%', false, 'float'], [143, 'Utility Pan', -1, 1, 0, '', false, 'float'], [144, 'Utility Mix', 0, 1, 1, '%', false, 'float'],
   );
+  d.push(
+    [150, 'Reverb Pre-Delay Sync', 0, 1, 0, '', false, 'bool'], [151, 'Reverb Pre-Delay Division', 0, 5, 3, '', false, 'enum'],
+    [152, 'Chorus Sync', 0, 1, 0, '', false, 'bool'], [153, 'Chorus Division', 0, 6, 3, '', false, 'enum'],
+    [154, 'Flanger Sync', 0, 1, 0, '', false, 'bool'], [155, 'Flanger Division', 0, 6, 3, '', false, 'enum'],
+    [156, 'Phaser Sync', 0, 1, 0, '', false, 'bool'], [157, 'Phaser Division', 0, 6, 3, '', false, 'enum'],
+    [158, 'Chorus Swing', 0, 1, 0, '%', false, 'float'], [159, 'Flanger Swing', 0, 1, 0, '%', false, 'float'], [160, 'Phaser Swing', 0, 1, 0, '%', false, 'float'],
+    [161, 'Dist Filter Key Track', 0, 1, 0, '%', false, 'float'], [162, 'FX Filter Key Track', 0, 1, 0, '%', false, 'float'],
+    [163, 'Comp Mix Compensated', 0, 1, 0, '', false, 'bool'],
+    [164, 'Bypass All MAIN', 0, 1, 0, '', false, 'bool'], [165, 'Bypass All BUS 1', 0, 1, 0, '', false, 'bool'], [166, 'Bypass All BUS 2', 0, 1, 0, '', false, 'bool'],
+  );
   return d;
 })());
 
@@ -844,7 +854,7 @@ export const FX2_DEFS = Object.freeze((() => {
 const FX2_MOD_OFFSETS = new Set([
   16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 58, 59, 60, 61, 62, 71, 72, 73, 76, 80, 81, 82, 83, 84,
   88, 89, 90, 94, 95, 98, 99, 100, 101, 104, 107, 108, 110, 111, 112, 117, 119, 127, 128, 129, 130, 132,
-  138, 139, 141, 142, 143, 144,
+  138, 139, 141, 142, 143, 144, 158, 159, 160, 161, 162,
 ]);
 
 // Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
