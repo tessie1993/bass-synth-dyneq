@@ -78,6 +78,7 @@ mod store_tests;
 mod tests;
 pub mod console;
 pub mod timesig;
+pub mod midinames;
 
 use crate::sidechain::NUM_TRACK_TAPS;
 use crate::BassSynthEngine;

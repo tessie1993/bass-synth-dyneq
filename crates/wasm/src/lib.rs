@@ -3593,3 +3593,190 @@ pub unsafe extern "C" fn session_track_xfade_shape(ptr: *mut WasmHost, track: u3
     }
     t.xfade_eq as i32
 }
+
+// ---- SoundCraft ports: console ----
+
+/// Channel field 0 trim dB (-144..24), 1 polarity invert, 2 solo safe, 3 VCA group (-1 none, 0..7),
+/// 4 MIDI monitor (0 auto, 1 in, 2 off), 5 MIDI input channel (0 all, 1..16), 6 fader position 0..1.
+#[no_mangle]
+pub unsafe extern "C" fn session_chan_set(ptr: *mut WasmHost, id: u32, field: u32, val: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(900, id * 16 + field);
+    s.chan_set(id as usize, field, val) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_chan_get(ptr: *mut WasmHost, id: u32, field: u32) -> f32 {
+    (*ptr).engine.session.chan_get(id as usize, field)
+}
+
+/// VCA group 0..7 field 0 gain (linear 0..4), 1 mute, 2 solo.
+#[no_mangle]
+pub unsafe extern "C" fn session_vca_set(ptr: *mut WasmHost, group: u32, field: u32, val: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(901, group * 4 + field);
+    s.vca_set(group as usize, field, val) as u32
+}
+
+/// Field 0..2 as `session_vca_set`; 3 member tracks as a bit mask.
+#[no_mangle]
+pub unsafe extern "C" fn session_vca_get(ptr: *mut WasmHost, group: u32, field: u32) -> f32 {
+    let s = &(*ptr).engine.session;
+    if field == 3 {
+        return s.vca_members(group as usize) as f32;
+    }
+    s.vca_get(group as usize, field)
+}
+
+/// which 0 pan law (0 balance, 1 -3 dB, 2 -4.5 dB, 3 -6 dB), 1 solo mode (0 in place, 1 after fader, 2 pre fader).
+/// A negative value only reads. Returns the setting.
+#[no_mangle]
+pub unsafe extern "C" fn session_console_mode(ptr: *mut WasmHost, which: u32, val: i32) -> i32 {
+    let s = &mut (*ptr).engine.session;
+    if val >= 0 {
+        s.checkpoint(902, which);
+        match which {
+            0 => s.set_pan_law(val as u8),
+            1 => s.set_solo_mode(val as u8),
+            _ => return -1,
+        }
+    }
+    match which {
+        0 => s.console.pan_law as i32,
+        1 => s.console.solo_mode as i32,
+        _ => -1,
+    }
+}
+
+/// Solos `track` alone (other solos and group solos cleared).
+#[no_mangle]
+pub unsafe extern "C" fn session_solo_exclusive(ptr: *mut WasmHost, track: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.solo_exclusive(track as usize) as u32
+}
+
+/// Clears every solo (0) or mute (1); returns how many changed.
+#[no_mangle]
+pub unsafe extern "C" fn session_clear_switches(ptr: *mut WasmHost, mutes: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.clear_switches(mutes != 0) as u32
+}
+
+/// Mixer snapshot `slot` 0..7: op 0 store, 1 recall (`what` bits: 1 levels, 2 pan, 4 mute/solo/safe,
+/// 8 sends, 16 trim/polarity, 32 VCA assignment, 64 VCA groups), 2 clear.
+#[no_mangle]
+pub unsafe extern "C" fn session_snap(ptr: *mut WasmHost, op: u32, slot: u32, what: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    let slot = slot as usize;
+    (match op {
+        0 => s.snap_store(slot),
+        1 => s.snap_recall(slot, what),
+        2 => s.snap_clear(slot),
+        _ => false,
+    }) as u32
+}
+
+/// Bit mask of the stored mixer snapshots.
+#[no_mangle]
+pub unsafe extern "C" fn session_snap_info(ptr: *mut WasmHost) -> u32 {
+    (*ptr).engine.session.snap_used()
+}
+
+/// Click field 0 accent pitch (MIDI note), 1 beat pitch, 2 accent level 0..1, 3 beat level, 4 only while recording.
+#[no_mangle]
+pub unsafe extern "C" fn session_click_set(ptr: *mut WasmHost, field: u32, val: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(903, field);
+    s.click_set(field, val) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_click_get(ptr: *mut WasmHost, field: u32) -> f32 {
+    (*ptr).engine.session.click_get(field)
+}
+
+/// Meter change at the bar line at or before `tick` (num 1..64, den 1/2/4/8/16/32/64).
+#[no_mangle]
+pub unsafe extern "C" fn session_meter_set(ptr: *mut WasmHost, tick: f64, num: u32, den: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.meter_set(tick, num, den) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_meter_remove(ptr: *mut WasmHost, tick: f64) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.meter_remove(tick) as u32
+}
+
+/// Meter changes as (tick, numerator, denominator) triples in ext; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_meter_list(ptr: *mut WasmHost) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.meter_list(&mut host.ext_pcm[..USER_PCM_MAX]) as u32
+}
+
+/// Bar, beat and tick within the beat at `tick` into ext[0..3]; returns the bar.
+#[no_mangle]
+pub unsafe extern "C" fn session_bar_beat_get(ptr: *mut WasmHost, tick: f64) -> i32 {
+    let host = &mut *ptr;
+    let b = host.engine.session.bar_beat_at(tick);
+    for (o, v) in host.ext_pcm.iter_mut().zip(b) {
+        *o = v as f32;
+    }
+    b[0] as i32
+}
+
+/// Tick of the first beat of `bar` (1-based).
+#[no_mangle]
+pub unsafe extern "C" fn session_bar_start_get(ptr: *mut WasmHost, bar: i32) -> f64 {
+    (*ptr).engine.session.bar_start_tick(bar as i64)
+}
+
+/// Fade shapes of an audio clip: 0 curve, 1 linear, 2 equal power, 3 S-curve, 4 exponential,
+/// 5 logarithmic; -1 leaves that side unchanged.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_fade_shape(ptr: *mut WasmHost, clip: u32, fade_in: i32, fade_out: i32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    s.clip_fade_shape(clip as usize, fade_in, fade_out) as u32
+}
+
+/// Fade shapes of an audio clip: in * 8 + out, or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_clip_fade_shape_get(ptr: *mut WasmHost, clip: u32) -> i32 {
+    match (&(*ptr).engine.session.audio_clips).get(clip as usize) {
+        Some(Some(c)) => c.fade_in_shape as i32 * 8 + c.fade_out_shape as i32,
+        _ => -1,
+    }
+}
+
+/// MIDI names into the text buffer: kind 0 note name (60 = C3), 1 GM drum name, 2 GM program name.
+#[no_mangle]
+pub unsafe extern "C" fn session_midi_name(ptr: *mut WasmHost, kind: u32, value: u32) -> usize {
+    use bass_synth_dsp::session::midinames::{gm_drum_name, gm_program_name, note_name};
+    let host = &mut *ptr;
+    let v = value.min(255) as u8;
+    let name = match kind {
+        0 => note_name(v.min(127)),
+        1 => gm_drum_name(v).unwrap_or("").to_string(),
+        2 => gm_program_name(v).to_string(),
+        _ => String::new(),
+    };
+    write_text(host, &name)
+}
+
+/// Fader taper: dir 0 position 0..1 to dB, 1 dB to position.
+#[no_mangle]
+pub extern "C" fn session_fader_taper(dir: u32, v: f32) -> f32 {
+    use bass_synth_dsp::session::console::{fader_db_to_pos, fader_pos_to_db};
+    if dir == 0 {
+        fader_pos_to_db(v)
+    } else {
+        fader_db_to_pos(v)
+    }
+}
