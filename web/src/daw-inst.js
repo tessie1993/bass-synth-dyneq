@@ -383,6 +383,8 @@ export function instEngine(call) {
     layerRemove: (eid, pad, layer) => call('session_kit_layer_remove', [eid, pad, layer]),
     // Effect parameter in its real unit (which 0 = first, 1 = second).
     fxDisplay: (eid, pad, layer, which) => call('session_kit_fx_display', [eid, pad, layer, which]).then((r) => r.value),
+    // Fills pads upward from `pad` with one sample each (layer 0, parameters reset).
+    padFill: (eid, pad, ids) => call('session_kit_fill', [eid, pad, ids.length], { pcm: new Float32Array(ids) }),
     padSwap: (eid, a, b) => call('session_kit_pad_op', [eid, 0, a, b]),
     padCopy: (eid, a, b) => call('session_kit_pad_op', [eid, 1, a, b]),
     padClear: (eid, a) => call('session_kit_pad_op', [eid, 2, a, 0]),
