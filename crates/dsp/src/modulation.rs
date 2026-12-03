@@ -11,6 +11,9 @@ pub const NUM_ENVS: usize = 4;
 pub const NUM_LFOS: usize = 10;
 pub const NUM_MACROS: usize = 8;
 pub const LFO_CUSTOM_POINTS: usize = 16;
+pub const LFO_MAX_POINTS: usize = 64;
+/// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point].
+pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 3 * LFO_MAX_POINTS;
 pub const NUM_MOD_SLOTS: usize = 32;
 /// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..40 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
@@ -294,6 +297,9 @@ pub struct LfoParams {
     pub trip_dot: u8,  // 0 straight, 1 triplet, 2 dotted
     pub host: bool,    // free-running phase anchored to the transport
     pub custom: [f32; LFO_CUSTOM_POINTS], // drawn shape, 0..1 per point
+    pub graph_on: bool, // Normal type plays `graph` instead of the legacy shape
+    pub rate_opts: u8,  // bit 0 TRIP, bit 1 DOT: which note values the rate control offers
+    pub graph: LfoGraph,
 }
 
 impl Default for LfoParams {
@@ -305,7 +311,7 @@ impl Default for LfoParams {
             rate_hz: 2.0,
             bpm_sync: true,
             sync_div: 4, // 1/4 note
-            smooth: 0.05,
+            smooth: 0.0,
             phase: 0.0,
             delay_ms: 0.0,
             rise_ms: 0.0,
@@ -319,6 +325,281 @@ impl Default for LfoParams {
             trip_dot: 0,
             host: true,
             custom: default_custom_shape(),
+            graph_on: false,
+            rate_opts: 0,
+            graph: LfoGraph::default(),
+        }
+    }
+}
+
+/// Serum-style LFO graph: points sorted by x with a curve tension on the segment that follows each point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LfoGraph {
+    pub n: u8,
+    pub grid_x: u8,
+    pub grid_y: u8,
+    pub x: [f32; LFO_MAX_POINTS],
+    pub y: [f32; LFO_MAX_POINTS],
+    pub curve: [f32; LFO_MAX_POINTS],
+}
+
+impl Default for LfoGraph {
+    fn default() -> Self {
+        Self::from_points(&[(0.0, 0.0, 0.0), (0.5, 1.0, 0.0), (1.0, 0.0, 0.0)])
+    }
+}
+
+/// Position 0..1 along a segment bent by `curve` (-1..1); the midpoint lands at 0.5 + 0.48 * curve.
+#[inline(always)]
+pub fn bend_segment(t: f32, curve: f32) -> f32 {
+    if curve == 0.0 {
+        return t;
+    }
+    let c = curve.clamp(-1.0, 1.0) * 0.96;
+    let a = (1.0 - c) / (1.0 + c);
+    t / (t + a * (1.0 - t))
+}
+
+impl LfoGraph {
+    pub const GRID_MAX: u8 = 32;
+
+    /// Builds a valid graph from (x, y, curve) triples: values clamped, x made non-decreasing, ends pinned to 0 and 1.
+    pub fn from_points(pts: &[(f32, f32, f32)]) -> Self {
+        let mut g = Self {
+            n: 0,
+            grid_x: 8,
+            grid_y: 8,
+            x: [0.0; LFO_MAX_POINTS],
+            y: [0.0; LFO_MAX_POINTS],
+            curve: [0.0; LFO_MAX_POINTS],
+        };
+        let fin = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0) };
+        let n = pts.len().min(LFO_MAX_POINTS);
+        if n < 2 {
+            let y = pts.first().map(|p| fin(p.1, 0.0, 1.0)).unwrap_or(0.0);
+            g.n = 2;
+            g.y[0] = y;
+            g.x[1] = 1.0;
+            g.y[1] = y;
+            return g;
+        }
+        let mut last = 0.0_f32;
+        for (i, &(x, y, c)) in pts[..n].iter().enumerate() {
+            last = fin(x, 0.0, 1.0).max(last);
+            g.x[i] = last;
+            g.y[i] = fin(y, 0.0, 1.0);
+            g.curve[i] = fin(c, -1.0, 1.0);
+        }
+        g.x[0] = 0.0;
+        g.x[n - 1] = 1.0;
+        g.n = n as u8;
+        g
+    }
+
+    pub fn len(&self) -> usize {
+        (self.n as usize).clamp(2, LFO_MAX_POINTS)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    /// Value at `phase`; at a vertical edge the right-hand point wins.
+    #[inline]
+    pub fn eval(&self, phase: f32) -> f32 {
+        let p = phase.clamp(0.0, 1.0);
+        let n = self.len();
+        let (mut lo, mut hi) = (1, n);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.x[mid] <= p {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let i = lo - 1;
+        if i >= n - 1 {
+            return self.y[n - 1];
+        }
+        let w = self.x[i + 1] - self.x[i];
+        let t = if w > 1e-9 { (p - self.x[i]) / w } else { 1.0 };
+        self.y[i] + (self.y[i + 1] - self.y[i]) * bend_segment(t, self.curve[i])
+    }
+
+    /// Fits one bent segment between each pair of breakpoints of `f`, keeping jumps at breakpoints.
+    fn fit(f: impl Fn(f32) -> f32, breaks: &[f32]) -> Self {
+        const EPS: f32 = 1e-4;
+        let mut pts = [(0.0_f32, 0.0_f32, 0.0_f32); LFO_MAX_POINTS];
+        let mut n = 0;
+        for w in breaks.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let snap = |v: f32| (v * 1024.0).round() / 1024.0;
+            let (ya, yb) = (snap(f(a + EPS)), snap(f(b - EPS)));
+            let d = yb - ya;
+            let curve = if d.abs() > 1e-3 {
+                let m = ((f(0.5 * (a + b)) - ya) / d).clamp(0.02, 0.98);
+                (2.0 * m - 1.0) / 0.96
+            } else {
+                0.0
+            };
+            if n > 0 && (pts[n - 1].1 - ya).abs() < 2e-3 {
+                pts[n - 1].2 = curve;
+            } else if n < LFO_MAX_POINTS {
+                pts[n] = (a, ya, curve);
+                n += 1;
+            }
+            if n < LFO_MAX_POINTS {
+                pts[n] = (b, yb, 0.0);
+                n += 1;
+            }
+        }
+        Self::from_points(&pts[..n])
+    }
+
+    /// Point version of a built-in legacy shape (`LfoParams::shape`).
+    pub fn from_legacy_shape(shape: u8) -> Self {
+        const HALVES: [f32; 3] = [0.0, 0.5, 1.0];
+        const QUARTERS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+        const EIGHTHS: [f32; 9] = [0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0];
+        let mut sixteenths = [0.0_f32; 17];
+        for (i, v) in sixteenths.iter_mut().enumerate() {
+            *v = i as f32 / 16.0;
+        }
+        let breaks: &[f32] = match shape {
+            0 | 7 => &HALVES,
+            1 | 2 | 3 | 13 => &QUARTERS,
+            4 | 5 | 12 => &EIGHTHS,
+            6 => &[0.0, 0.25, 0.625, 1.0],
+            8 | 9 => &[0.0, 1.0],
+            10 => &[0.0, 0.125, 0.25, 0.5, 1.0],
+            _ => &sixteenths,
+        };
+        Self::fit(|p| eval_lfo_shape(shape, p), breaks)
+    }
+
+    /// Point version of the 16-step drawn table (`LfoMode::Custom`).
+    pub fn from_custom_table(table: &[f32; LFO_CUSTOM_POINTS]) -> Self {
+        let mut pts = [(0.0_f32, 0.0_f32, 0.0_f32); LFO_CUSTOM_POINTS + 1];
+        for (i, p) in pts.iter_mut().enumerate() {
+            *p = (i as f32 / LFO_CUSTOM_POINTS as f32, table[i % LFO_CUSTOM_POINTS], 0.0);
+        }
+        Self::from_points(&pts)
+    }
+
+    pub fn write_blob(&self, on: bool, dst: &mut [f32]) -> usize {
+        let n = self.len();
+        let len = 4 + 3 * n;
+        if dst.len() < len {
+            return 0;
+        }
+        dst[0] = if on { 1.0 } else { 0.0 };
+        dst[1] = self.grid_x as f32;
+        dst[2] = self.grid_y as f32;
+        dst[3] = n as f32;
+        for i in 0..n {
+            dst[4 + 3 * i] = self.x[i];
+            dst[5 + 3 * i] = self.y[i];
+            dst[6 + 3 * i] = self.curve[i];
+        }
+        len
+    }
+
+    /// Returns the graph and its on flag, or None when the blob is malformed.
+    pub fn from_blob(src: &[f32]) -> Option<(Self, bool)> {
+        if src.len() < 4 || !src[3].is_finite() {
+            return None;
+        }
+        let n = src[3] as usize;
+        if !(2..=LFO_MAX_POINTS).contains(&n) || src.len() < 4 + 3 * n {
+            return None;
+        }
+        let mut pts = [(0.0_f32, 0.0_f32, 0.0_f32); LFO_MAX_POINTS];
+        for (i, p) in pts[..n].iter_mut().enumerate() {
+            *p = (src[4 + 3 * i], src[5 + 3 * i], src[6 + 3 * i]);
+        }
+        let mut g = Self::from_points(&pts[..n]);
+        g.set_grid(src[1], src[2]);
+        Some((g, src[0] >= 0.5))
+    }
+
+    pub fn set_grid(&mut self, gx: f32, gy: f32) {
+        let fix = |v: f32| if v.is_finite() { v.clamp(1.0, Self::GRID_MAX as f32) as u8 } else { 8 };
+        self.grid_x = fix(gx);
+        self.grid_y = fix(gy);
+    }
+
+    /// Patch text: `gridx,gridy;x,y,curve;x,y,curve;...`
+    pub fn to_text(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(16 + self.len() * 20);
+        let _ = write!(out, "{},{}", self.grid_x, self.grid_y);
+        for i in 0..self.len() {
+            let _ = write!(out, ";{},{},{}", self.x[i], self.y[i], self.curve[i]);
+        }
+        out
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut parts = text.trim().split(';');
+        let mut grid = parts.next()?.split(',').map(|v| v.trim().parse::<f32>());
+        let (gx, gy) = (grid.next()?.ok()?, grid.next()?.ok()?);
+        let mut pts = [(0.0_f32, 0.0_f32, 0.0_f32); LFO_MAX_POINTS];
+        let mut n = 0;
+        for part in parts {
+            if n >= LFO_MAX_POINTS {
+                break;
+            }
+            let mut v = part.split(',').map(|v| v.trim().parse::<f32>());
+            pts[n] = (v.next()?.ok()?, v.next()?.ok()?, v.next().and_then(Result::ok).unwrap_or(0.0));
+            n += 1;
+        }
+        if n < 2 {
+            return None;
+        }
+        let mut g = Self::from_points(&pts[..n]);
+        g.set_grid(gx, gy);
+        Some(g)
+    }
+}
+
+impl LfoParams {
+    /// The graph the editor shows: the stored points, or the legacy shape as points.
+    pub fn graph_view(&self) -> LfoGraph {
+        if self.graph_on {
+            return self.graph;
+        }
+        let mut g = if self.mode == LfoMode::Custom {
+            LfoGraph::from_custom_table(&self.custom)
+        } else {
+            LfoGraph::from_legacy_shape(self.shape)
+        };
+        g.grid_x = self.graph.grid_x;
+        g.grid_y = self.graph.grid_y;
+        g
+    }
+}
+
+impl crate::BassSynthEngine {
+    pub fn lfo_graph_blob(&self, lfo: usize, dst: &mut [f32]) -> usize {
+        match self.lfo_params.get(lfo) {
+            Some(p) => p.graph_view().write_blob(p.graph_on, dst),
+            None => 0,
+        }
+    }
+
+    pub fn set_lfo_graph_blob(&mut self, lfo: usize, src: &[f32]) -> bool {
+        let (Some(p), Some((g, on))) = (self.lfo_params.get_mut(lfo), LfoGraph::from_blob(src)) else { return false };
+        p.graph = g;
+        p.graph_on = on;
+        true
+    }
+
+    pub fn reset_lfo_graphs(&mut self) {
+        for p in &mut self.lfo_params {
+            p.graph = LfoGraph::default();
+            p.graph_on = false;
+            p.rate_opts = 0;
         }
     }
 }
@@ -440,14 +721,13 @@ impl LfoState {
                         }
                     }
                 }
+                let reversed = p.direction == 1 || (p.direction == 2 && self.reversing);
                 let graph = |pos: f32| {
-                    let pos = match p.direction {
-                        1 => 1.0 - pos,
-                        2 if self.reversing => 1.0 - pos,
-                        _ => pos,
-                    };
+                    let pos = if reversed { 1.0 - pos } else { pos };
                     let ph = skew_phase(pos, p.skew);
-                    if p.mode == LfoMode::Custom {
+                    if p.graph_on {
+                        p.graph.eval(ph)
+                    } else if p.mode == LfoMode::Custom {
                         eval_custom_shape(&p.custom, ph)
                     } else {
                         eval_lfo_shape(p.shape, ph)
@@ -458,7 +738,7 @@ impl LfoState {
                     self.hold = if p.direction == 2 && self.reversing { graph(1.0) } else { graph(0.0) };
                     self.hold_set = true;
                 }
-                self.x_vis = self.phase;
+                self.x_vis = if reversed { 1.0 - self.phase } else { self.phase };
                 self.y_vis = v;
                 v
             }
@@ -959,5 +1239,204 @@ mod lfo_tests {
         st.note_on(&p);
         let b = st.tick(&p, 120.0, DT, 1.0, &mut rng);
         assert!(a != b);
+    }
+
+    fn graph(pts: &[(f32, f32, f32)]) -> LfoGraph {
+        LfoGraph::from_points(pts)
+    }
+
+    #[test]
+    fn graph_is_linear_between_points_and_hits_the_ends() {
+        let g = graph(&[(0.0, 0.2, 0.0), (0.25, 1.0, 0.0), (1.0, 0.0, 0.0)]);
+        assert!((g.eval(0.0) - 0.2).abs() < 1e-6);
+        assert!((g.eval(0.125) - 0.6).abs() < 1e-5);
+        assert!((g.eval(0.25) - 1.0).abs() < 1e-6);
+        assert!((g.eval(0.625) - 0.5).abs() < 1e-5);
+        assert!(g.eval(1.0).abs() < 1e-6);
+        assert_eq!(g.eval(-3.0), g.eval(0.0));
+        assert_eq!(g.eval(7.0), g.eval(1.0));
+    }
+
+    #[test]
+    fn graph_curve_tension_bends_a_segment_without_moving_its_ends() {
+        let mid = |c: f32| graph(&[(0.0, 0.0, c), (1.0, 1.0, 0.0)]).eval(0.5);
+        assert!((mid(0.0) - 0.5).abs() < 1e-6);
+        assert!((mid(0.5) - 0.74).abs() < 1e-4, "midpoint follows the handle: {}", mid(0.5));
+        assert!((mid(-0.5) - 0.26).abs() < 1e-4);
+        assert!(mid(1.0) > 0.97 && mid(-1.0) < 0.03);
+        for c in [-1.0_f32, -0.4, 0.3, 1.0] {
+            let g = graph(&[(0.0, 0.1, c), (1.0, 0.9, 0.0)]);
+            assert!((g.eval(0.0) - 0.1).abs() < 1e-6 && (g.eval(1.0) - 0.9).abs() < 1e-6);
+            let mut last = g.eval(0.0);
+            for i in 1..=200 {
+                let v = g.eval(i as f32 / 200.0);
+                assert!(v >= last - 1e-6 && v.is_finite(), "monotonic at curve {c}");
+                last = v;
+            }
+        }
+        let fall = graph(&[(0.0, 1.0, 0.5), (1.0, 0.0, 0.0)]);
+        assert!(fall.eval(0.5) < 0.3, "positive curve moves toward the next point early");
+    }
+
+    #[test]
+    fn graph_vertical_edge_jumps_to_the_right_hand_point() {
+        let g = graph(&[(0.0, 1.0, 0.0), (0.5, 1.0, 0.0), (0.5, 0.0, 0.0), (1.0, 0.0, 0.0)]);
+        assert_eq!(g.eval(0.4999), 1.0);
+        assert_eq!(g.eval(0.5), 0.0);
+        assert_eq!(g.eval(0.75), 0.0);
+    }
+
+    #[test]
+    fn graph_input_is_sanitised() {
+        let g = graph(&[(0.3, 2.0, 5.0), (0.2, -1.0, f32::NAN), (0.6, 0.5, 0.0), (0.4, 0.25, 0.0)]);
+        assert_eq!(g.n, 4);
+        assert_eq!((g.x[0], g.x[3]), (0.0, 1.0));
+        assert!(g.x[..4].windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!((g.y[0], g.y[1], g.curve[0]), (1.0, 0.0, 1.0));
+        assert!(g.curve[1].is_finite());
+        assert_eq!(graph(&[]).n, 2);
+        let many = vec![(0.5, 0.5, 0.0); 200];
+        assert_eq!(graph(&many).n as usize, LFO_MAX_POINTS);
+        for i in 0..=100 {
+            assert!(graph(&many).eval(i as f32 / 100.0).is_finite());
+        }
+    }
+
+    #[test]
+    fn lfo_plays_the_graph_when_it_is_on() {
+        let g = graph(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.25, 0.3, 0.0), (1.0, 0.3, 0.0)]);
+        let p = LfoParams { graph_on: true, graph: g, ..hz(8, 1.0) };
+        let out = run(&p, 1.0);
+        assert!((out[124] - 0.5).abs() < 0.01, "ramp half way: {}", out[124]);
+        assert!((out[600] - 0.3).abs() < 1e-4, "flat part: {}", out[600]);
+        let off = run(&LfoParams { graph_on: false, ..p }, 1.0);
+        assert!((off[600] - 0.4).abs() < 0.01, "legacy saw-down when the graph is off");
+        let rev = run(&LfoParams { direction: 1, ..p }, 1.0);
+        assert!((rev[100] - 0.3).abs() < 1e-4 && rev[900] > 0.3, "reverse reads the graph right to left");
+    }
+
+    #[test]
+    fn playhead_position_follows_the_direction() {
+        let p = LfoParams { direction: 1, ..hz(9, 1.0) };
+        let mut st = LfoState::default();
+        let mut rng = Rng::new(7);
+        st.note_on(&p);
+        for _ in 0..250 {
+            st.tick(&p, 120.0, DT, 1.0, &mut rng);
+        }
+        assert!((st.x_vis - 0.75).abs() < 0.01, "{}", st.x_vis);
+    }
+
+    #[test]
+    fn legacy_shapes_convert_to_matching_graphs() {
+        for shape in 0..14u8 {
+            let g = LfoGraph::from_legacy_shape(shape);
+            let (mut worst, mut sum) = (0.0_f32, 0.0_f32);
+            for i in 0..1000 {
+                let ph = (i as f32 + 0.37) / 1000.0;
+                let near_jump = (0..=16).any(|k| (ph - k as f32 / 16.0).abs() < 0.002);
+                let err = (g.eval(ph) - eval_lfo_shape(shape, ph)).abs();
+                sum += err;
+                if !near_jump {
+                    worst = worst.max(err);
+                }
+            }
+            assert!(worst < 0.08 && sum / 1000.0 < 0.025, "shape {shape}: worst {worst}, mean {}", sum / 1000.0);
+            assert!((g.n as usize) <= 40, "shape {shape} uses {} points", g.n);
+        }
+    }
+
+    #[test]
+    fn drawn_table_converts_exactly() {
+        let mut table = [0.0; LFO_CUSTOM_POINTS];
+        for (i, v) in table.iter_mut().enumerate() {
+            *v = ((i * 7) % 16) as f32 / 15.0;
+        }
+        let g = LfoGraph::from_custom_table(&table);
+        for i in 0..640 {
+            let ph = i as f32 / 640.0;
+            assert!((g.eval(ph) - eval_custom_shape(&table, ph)).abs() < 1e-4, "at {ph}");
+        }
+        let p = LfoParams { mode: LfoMode::Custom, custom: table, ..Default::default() };
+        assert_eq!(p.graph_view(), g);
+    }
+
+    #[test]
+    fn graph_blob_and_text_round_trip() {
+        let mut g = graph(&[(0.0, 0.25, -0.5), (0.125, 1.0, 0.0), (0.125, 0.5, 0.75), (1.0, 0.0, 0.0)]);
+        g.set_grid(12.0, 5.0);
+        let mut blob = [0.0; LFO_GRAPH_BLOB_LEN];
+        let len = g.write_blob(true, &mut blob);
+        assert_eq!(len, 4 + 3 * 4);
+        assert_eq!(LfoGraph::from_blob(&blob[..len]), Some((g, true)));
+        assert_eq!(LfoGraph::from_text(&g.to_text()), Some(g));
+        assert_eq!(LfoGraph::from_blob(&[1.0, 8.0, 8.0, 99.0]), None);
+        assert_eq!(LfoGraph::from_blob(&[1.0, 8.0, 8.0, 3.0, 0.0, 0.0]), None);
+        assert_eq!(LfoGraph::from_text("8,8;0,1"), None);
+        assert_eq!(LfoGraph::from_text("nonsense"), None);
+    }
+
+    #[test]
+    fn patch_round_trip_keeps_lfo_graphs() {
+        let mut a = crate::BassSynthEngine::new(48000.0);
+        let mut g = graph(&[(0.0, 1.0, 0.6), (0.3, 0.2, 0.0), (0.3, 0.9, -0.3), (1.0, 0.0, 0.0)]);
+        g.set_grid(16.0, 4.0);
+        let mut blob = [0.0; LFO_GRAPH_BLOB_LEN];
+        let len = g.write_blob(true, &mut blob);
+        assert!(a.set_lfo_graph_blob(6, &blob[..len]));
+        a.set_param(1790 + 6, 3.0);
+        assert_eq!(a.get_param(1780 + 6), 1.0);
+        let text = a.export_patch();
+        assert!(text.starts_with("BSP3\n"));
+
+        let mut b = crate::BassSynthEngine::new(48000.0);
+        assert!(b.import_patch(&text));
+        assert!(b.lfo_params[6].graph_on);
+        assert_eq!(b.lfo_params[6].graph, g);
+        assert_eq!(b.lfo_params[6].rate_opts, 3);
+        assert!(!b.lfo_params[0].graph_on);
+        assert_eq!(b.export_patch(), text);
+    }
+
+    #[test]
+    fn patch_without_graph_lines_loads_and_clears_graphs() {
+        let fresh = crate::BassSynthEngine::new(48000.0);
+        let old: String = fresh
+            .export_patch()
+            .lines()
+            .filter(|l| {
+                let id = l.split('=').next().and_then(|k| k.parse::<u32>().ok());
+                !l.starts_with('L') && !matches!(id, Some(1780..=1799))
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert!(old.lines().count() > 100);
+
+        let mut eng = crate::BassSynthEngine::new(48000.0);
+        let mut blob = [0.0; LFO_GRAPH_BLOB_LEN];
+        let len = graph(&[(0.0, 1.0, 0.0), (1.0, 1.0, 0.0)]).write_blob(true, &mut blob);
+        eng.set_lfo_graph_blob(2, &blob[..len]);
+        assert!(eng.import_patch(&old));
+        assert!(!eng.lfo_params[2].graph_on, "an older patch must not inherit the previous graph");
+        assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
+        assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
+
+        let mut v2 = eng.export_patch().replacen("BSP3", "BSP2", 1);
+        v2.push_str("L1=8,8;0,0,0;1,1,0\nL77=8,8;0,0,0;1,1,0\nLx=junk\nL3=broken\n");
+        assert!(eng.import_patch(&v2));
+        assert!(eng.lfo_params[1].graph_on && !eng.lfo_params[3].graph_on);
+    }
+
+    #[test]
+    fn graph_blob_api_reports_legacy_shapes_as_points() {
+        let mut eng = crate::BassSynthEngine::new(48000.0);
+        eng.set_param(lfo_param_id(4, 0), 0.0);
+        eng.set_param(lfo_param_id(4, 1), 8.0);
+        let mut blob = [0.0; LFO_GRAPH_BLOB_LEN];
+        let len = eng.lfo_graph_blob(4, &mut blob);
+        assert_eq!((blob[0], blob[3], len), (0.0, 2.0, 10));
+        assert_eq!((blob[5], blob[8]), (1.0, 0.0));
+        assert!(!eng.set_lfo_graph_blob(99, &blob[..len]));
+        assert_eq!(eng.lfo_graph_blob(99, &mut blob), 0);
     }
 }

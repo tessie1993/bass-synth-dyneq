@@ -6,7 +6,7 @@ pub const PATCH_MAGIC: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 25] = [
+const PARAM_RANGES: [(u32, u32); 26] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -28,6 +28,7 @@ const PARAM_RANGES: [(u32, u32); 25] = [
     (1500, 1506),
     (1600, 1664),
     (1700, 1779),
+    (1780, 1799),
     (1803, 1812),
     (1820, 1851),
     (2400, 2404),
@@ -47,6 +48,11 @@ impl BassSynthEngine {
         for id in patch_param_ids() {
             let _ = writeln!(out, "{}={}", id, self.get_param(id));
         }
+        for (i, l) in self.lfo_params.iter().enumerate() {
+            if l.graph_on {
+                let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
+            }
+        }
         out
     }
 
@@ -64,9 +70,19 @@ impl BassSynthEngine {
             self.reset_serum2_additions();
         }
         self.reset_audit_additions();
+        self.reset_lfo_graphs();
         let mut legacy_sidechain = 0u32;
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
+            if let Some(lfo) = k.trim().strip_prefix('L') {
+                if let (Ok(i), Some(g)) = (lfo.parse::<usize>(), crate::modulation::LfoGraph::from_text(v)) {
+                    if let Some(l) = self.lfo_params.get_mut(i) {
+                        l.graph = g;
+                        l.graph_on = true;
+                    }
+                }
+                continue;
+            }
             let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
