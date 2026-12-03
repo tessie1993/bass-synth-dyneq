@@ -36,6 +36,8 @@ MODULE_ORDER = [
     "ui-seq.js",
     "filter-presets.js",
     "ui-pages.js",
+    "fx-presets.js",
+    "ui-fx.js",
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",

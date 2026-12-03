@@ -624,6 +624,9 @@ impl BassSynthEngine {
         self.note_counter += 1;
         let target_midi = note as f32;
         self.last_pitch_hz = midi_to_hz(target_midi);
+        if self.fx_params.x2[fx::X2_HYP + 2] >= 0.5 {
+            self.fx.retrig_hyper();
+        }
 
         if self.mono_mode {
             if let Some(pos) = self.mono_stack[..self.mono_stack_len]
@@ -1261,6 +1264,7 @@ impl BassSynthEngine {
 
             // Serum 2 Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
             let mut fx_p = self.fx_params;
+            fx_p.bpm = self.bpm;
             fx_p.dist_mix = (fx_p.dist_mix + fx_mod[3]).clamp(0.0, 1.0);
             fx_p.hyper_mix = (fx_p.hyper_mix + fx_mod[6]).clamp(0.0, 1.0);
             fx_p.hyper_detune = (fx_p.hyper_detune + fx_mod[7]).clamp(0.0, 1.0);
@@ -1557,6 +1561,7 @@ impl BassSynthEngine {
             1420..=1430 => self.fx_params.split[(id - 1420) as usize] = (v.max(0.0) as u8).min(4),
             1431 => self.fx_params.split_hz = v.clamp(40.0, 2000.0),
             1440..=1484 => self.fx_params.set_ext((id - 1440) as usize, v),
+            2000..=2199 => self.fx_params.set_x2((id - 2000) as usize, v),
 
             // Arpeggiator
             1500 => {
@@ -1933,6 +1938,7 @@ impl BassSynthEngine {
             1420..=1430 => self.fx_params.split[(id - 1420) as usize] as f32,
             1431 => self.fx_params.split_hz,
             1440..=1484 => self.fx_params.ext[(id - 1440) as usize],
+            2000..=2199 => self.fx_params.x2[(id - 2000) as usize],
             1500 => if self.arp_params.enabled { 1.0 } else { 0.0 },
             1501 => self.arp_params.mode as f32,
             1502 => self.arp_params.rate_div as f32,
@@ -2135,6 +2141,7 @@ impl BassSynthEngine {
         dst[829] = if self.arp_params.enabled && self.arp.playing().next().is_some() { self.arp_last_note as f32 } else { -1.0 };
         dst[830] = self.clip.position;
         dst[831] = if self.clip.is_sounding() { self.clip.last_note as f32 } else { -1.0 };
+        (dst[826], dst[827]) = self.fx.meters();
         dst[800] = self.eq.meter_in_l;
         dst[801] = self.eq.meter_in_r;
         dst[802] = self.eq.meter_out_l;
@@ -2673,12 +2680,12 @@ mod tests {
                 let mut eng = BassSynthEngine::new(48_000.0);
                 eng.set_param(102, 3.0);
                 eng.set_param(107, 4.0);
-                for id in [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480] {
+                const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054];
+                for id in ON {
                     eng.set_param(id, 0.0);
                 }
-                let on_id = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480][module];
-                eng.set_param(on_id, 1.0);
-                eng.set_param(1420 + module as u32, split as f32);
+                eng.set_param(ON[module], 1.0);
+                eng.set_param(if module < 11 { 1420 + module as u32 } else { 2055 + module as u32 - 11 }, split as f32);
                 eng.set_param(1400, module as f32);
                 eng.note_on(40, 1.0);
                 let peak = render_peak(&mut eng, 60);
