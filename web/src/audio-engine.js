@@ -989,6 +989,49 @@ export class BassSynthAudioEngine {
     this._emit('refresh');
   }
 
+  // Factory FX rack (kind 0) and filter (kind 1) presets, listed and applied by the engine.
+  listFactoryPresets(kind) {
+    const ex = this._shadowExports;
+    const pre = kind === 1 ? 'engine_filter_preset_' : 'engine_fx_preset_';
+    if (!ex || !this._shadowPtr || typeof ex[pre + 'count'] !== 'function') return [];
+    const out = [];
+    const n = ex[pre + 'count']();
+    for (let i = 0; i < n; i++) {
+      const len = ex[pre + 'info'](this._shadowPtr, i);
+      const text = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this._shadowPtr), len).slice());
+      const [name, category] = text.split('\n');
+      out.push({ index: i, name, category });
+    }
+    return out;
+  }
+
+  applyFactoryPreset(kind, index, arg = 0) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr) return;
+    this.pushUndo();
+    const lockedValues = {};
+    this._locks.forEach((id) => {
+      lockedValues[id] = this.getParam(id);
+    });
+    if (kind === 1) ex.engine_filter_preset_apply(this._shadowPtr, index >>> 0, arg >>> 0);
+    else ex.engine_fx_preset_apply(this._shadowPtr, index >>> 0);
+    this._syncParamsFromShadow();
+    this._locks.forEach((id) => {
+      ex.engine_set_param(this._shadowPtr, id, lockedValues[id]);
+      this._params[id] = lockedValues[id];
+    });
+    this._refreshShadowTelemetry();
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'fxFilterPreset', kind, index, arg });
+      if (this._locks.size > 0) {
+        const lockPairs = [];
+        this._locks.forEach((id) => lockPairs.push(id, lockedValues[id]));
+        this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: lockPairs });
+      }
+    }
+    this._emit('refresh');
+  }
+
   getTelemetry() {
     return this._telemetry;
   }
