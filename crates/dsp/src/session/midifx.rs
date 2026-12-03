@@ -267,7 +267,7 @@ pub fn snap_to_scale(note: i32, root: i32, m: u16) -> i32 {
 }
 
 #[inline]
-fn rnd(s: &mut u32) -> f32 {
+fn rand01(s: &mut u32) -> f32 {
     *s ^= *s << 13;
     *s ^= *s >> 17;
     *s ^= *s << 5;
@@ -570,18 +570,18 @@ impl Device {
                         let sign_mode = self.gi(rnd::SIGN);
                         let alt = self.gi(rnd::MODE) == 1;
                         let st = &mut *self.st;
-                        if rnd(&mut st.rng) * 100.0 < chance {
+                        if rand01(&mut st.rng) * 100.0 < chance {
                             let k = if alt {
                                 st.alt = st.alt % choices + 1;
                                 st.alt
                             } else {
-                                1 + ((rnd(&mut st.rng) * choices as f32) as u32).min(choices - 1)
+                                1 + ((rand01(&mut st.rng) * choices as f32) as u32).min(choices - 1)
                             };
                             let sign = match sign_mode {
                                 0 => 1,
                                 1 => -1,
                                 _ => {
-                                    if rnd(&mut st.rng) < 0.5 {
+                                    if rand01(&mut st.rng) < 0.5 {
                                         -1
                                     } else {
                                         1
@@ -664,7 +664,7 @@ impl Device {
         let mut y = ol + t * (oh - ol);
         let r = self.p[vel::RANDOM];
         if r > 0.0 {
-            y += (rnd(&mut self.st.rng) * 2.0 - 1.0) * r;
+            y += (rand01(&mut self.st.rng) * 2.0 - 1.0) * r;
         }
         Some(y.clamp(1.0, 127.0) / 127.0)
     }
@@ -985,7 +985,7 @@ impl Device {
             }
             n_play = n;
         } else {
-            let pos = if style == arp::RANDOM { ((rnd(&mut st.rng) * n as f32) as usize).min(n - 1) } else { seq[(a.step as usize + offset) % len] };
+            let pos = if style == arp::RANDOM { ((rand01(&mut st.rng) * n as f32) as usize).min(n - 1) } else { seq[(a.step as usize + offset) % len] };
             play[0] = idx[pos];
             n_play = 1;
         }
@@ -1453,13 +1453,17 @@ impl Session {
         self.tracks.iter().any(|t| t.used && t.mfx.busy())
     }
 
+    fn mfx_ref(&self, track: usize) -> Option<&MidiFxChain> {
+        self.tracks.get(track).filter(|t| t.used && t.is_midi()).map(|t| &t.mfx)
+    }
+
     fn mfx_track(&mut self, track: usize) -> Option<&mut MidiFxChain> {
         self.tracks.get_mut(track).filter(|t| t.used && t.is_midi()).map(|t| &mut t.mfx)
     }
 
     /// Adds a device of `kind` at slot `at` (None or past the end: appended); returns its slot.
     pub fn midifx_add(&mut self, track: usize, kind: u8, at: Option<usize>) -> Option<usize> {
-        let n = self.mfx_track(track)?.len();
+        let n = self.mfx_ref(track)?.len();
         if n >= MAX_DEVICES || fields(kind).is_empty() {
             return None;
         }
@@ -1469,8 +1473,8 @@ impl Session {
 
     /// Copies device `slot` of `track` to `dst` at `at`; returns the new slot.
     pub fn midifx_copy(&mut self, track: usize, slot: usize, dst: usize, at: Option<usize>) -> Option<usize> {
-        let d = self.mfx_track(track)?.devs.get(slot)?.clone();
-        if self.mfx_track(dst)?.len() >= MAX_DEVICES {
+        let d = self.mfx_ref(track)?.devs.get(slot)?.clone();
+        if self.mfx_ref(dst)?.len() >= MAX_DEVICES {
             return None;
         }
         self.checkpoint(0, 0);
@@ -1478,7 +1482,7 @@ impl Session {
     }
 
     pub fn midifx_remove(&mut self, track: usize, slot: usize) -> bool {
-        if self.mfx_track(track).map_or(true, |c| slot >= c.len()) {
+        if self.mfx_ref(track).map_or(true, |c| slot >= c.len()) {
             return false;
         }
         self.checkpoint(0, 0);
@@ -1486,7 +1490,7 @@ impl Session {
     }
 
     pub fn midifx_move(&mut self, track: usize, from: usize, to: usize) -> bool {
-        let Some(n) = self.mfx_track(track).map(|c| c.len()) else { return false };
+        let Some(n) = self.mfx_ref(track).map(|c| c.len()) else { return false };
         if from >= n || to >= n {
             return false;
         }
@@ -1497,7 +1501,7 @@ impl Session {
     }
 
     pub fn midifx_clear(&mut self, track: usize) -> bool {
-        if self.mfx_track(track).map_or(true, |c| c.is_empty()) {
+        if self.mfx_ref(track).map_or(true, |c| c.is_empty()) {
             return false;
         }
         self.checkpoint(0, 0);
@@ -1508,7 +1512,7 @@ impl Session {
     }
 
     pub fn midifx_set_on(&mut self, track: usize, slot: usize, on: bool) -> bool {
-        let Some(cur) = self.mfx_track(track).and_then(|c| c.devs.get(slot)).map(|d| d.on) else { return false };
+        let Some(cur) = self.mfx_ref(track).and_then(|c| c.devs.get(slot)).map(|d| d.on) else { return false };
         if cur != on {
             self.checkpoint(0, 0);
         }
@@ -1517,7 +1521,7 @@ impl Session {
 
     /// Sets a field (clamped to its range); drags on one field merge into one undo step.
     pub fn midifx_set(&mut self, track: usize, slot: usize, field: usize, v: f32) -> bool {
-        let Some(kind) = self.mfx_track(track).and_then(|c| c.devs.get(slot)).map(|d| d.kind) else { return false };
+        let Some(kind) = self.mfx_ref(track).and_then(|c| c.devs.get(slot)).map(|d| d.kind) else { return false };
         if clamp_field(kind, field, v).is_none() {
             return false;
         }
