@@ -1237,8 +1237,8 @@ pub fn response_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, freqs: &[f3
     let p = SynthFilterParams { enabled: true, ..*p };
     let hold = matches!(p.kind, T::SampHold | T::SampHoldMinus);
     let amp = if hold { 0.25 } else { 1e-3 };
-    let max_len = (sr as usize).clamp(16_384, 1 << 17);
-    let quiet = 8192;
+    let max_len = (sr * 0.6) as usize;
+    let quiet = (sr * 0.1) as usize;
     // Impulse response; `prime` presets the sample-and-hold phase. Returns the hold step per sample of L and R.
     let run = |prime: f32, hl: &mut Vec<f32>, hr: &mut Vec<f32>| {
         let mut f = StereoSynthFilter::new();
@@ -1255,7 +1255,7 @@ pub fn response_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, freqs: &[f3
             let (l, r) = (l / amp, r / amp);
             let a = l.abs().max(r.abs());
             peak = peak.max(a);
-            if a > peak * 1e-6 {
+            if a > peak * 1e-5 {
                 last_loud = i;
             }
             hl.push(l);
