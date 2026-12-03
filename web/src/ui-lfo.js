@@ -897,7 +897,7 @@ export function mountLfoPanel(kit) {
     search.className = 'lfo2-search';
     search.placeholder = 'Search shapes';
     search.setAttribute('aria-label', 'Search shapes');
-    search.value = browse.query;
+    browse.query = '';
     const rate = document.createElement('button');
     rate.type = 'button';
     rate.className = 's2-toggle lfo2-rate-toggle';
@@ -990,7 +990,7 @@ export function mountLfoPanel(kit) {
       const q = browse.query.trim().toLowerCase();
       body.textContent = '';
       folders.forEach((folder) => {
-        if (browse.cat !== 'All' && browse.cat !== folder) return;
+        if (!q && browse.cat !== 'All' && browse.cat !== folder) return;
         const items = list
           .map((e, idx) => ({ e, idx }))
           .filter((it) => it.e.folder === folder && (!q || (it.e.name + ' ' + folder).toLowerCase().includes(q)));
