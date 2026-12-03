@@ -475,7 +475,7 @@ fn clip_notes_pass_the_chain_sample_accurately() {
     s.midifx_add(0, PITCH, None);
     s.midifx_set(0, 0, pitch::TRANSPOSE, 7.0);
     let c = s.new_midi_clip(PPQN * 4.0, false) as usize;
-    s.midi_clip_mut(c).unwrap().notes.push(Note { start: PPQN, len: PPQN, pitch: 60, vel: 0.9, mute: false, chance: 1.0 });
+    s.midi_clip_mut(c).unwrap().notes.push(Note { start: PPQN, len: PPQN, pitch: 60, vel: 0.9, mute: false, chance: 1.0, rel: 0.5, id: 0 });
     assert!(s.add_placement(0, ClipRef::Midi(c as u32), 0.0, PPQN * 4.0, 0.0, false) >= 0);
     s.play();
     let mut at = None;
@@ -611,7 +611,7 @@ fn list_and_copy() {
 fn clip_and_midi_types_untouched_without_devices() {
     let mut s = session();
     let c = s.new_midi_clip(PPQN, false) as usize;
-    s.midi_clip_mut(c).unwrap().notes.push(Note { start: 0.0, len: PPQN / 2.0, pitch: 48, vel: 1.0, mute: false, chance: 1.0 });
+    s.midi_clip_mut(c).unwrap().notes.push(Note { start: 0.0, len: PPQN / 2.0, pitch: 48, vel: 1.0, mute: false, chance: 1.0, rel: 0.5, id: 0 });
     s.add_placement(0, ClipRef::Midi(c as u32), 0.0, PPQN, 0.0, false);
     s.play();
     let all = render_events(&mut s, 30_000);
