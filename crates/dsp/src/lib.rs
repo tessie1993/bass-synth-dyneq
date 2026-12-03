@@ -936,6 +936,11 @@ impl BassSynthEngine {
         self.pattern_playing = play;
         self.clip.set_transport(play, &self.clip_params, self.arp.held_len() > 0);
         if play {
+            self.session.play();
+        } else {
+            self.session.stop();
+        }
+        if play {
         }
     }
 
@@ -1110,8 +1115,9 @@ impl BassSynthEngine {
                 if self.clip.position >= 0.0 {
                     self.current_step = (self.clip.position * 0.5) as usize;
                 }
-                if self.pattern_playing && !self.clip.transport_on() {
+                if self.pattern_playing && !self.clip.transport_on() && !self.session.has_arrangement() {
                     self.pattern_playing = false;
+                    self.session.stop();
                 }
             }
 

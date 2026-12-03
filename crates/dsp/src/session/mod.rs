@@ -4,6 +4,7 @@ pub mod clips;
 pub mod pool;
 pub mod sampler;
 pub mod strip;
+pub mod transport;
 #[cfg(test)]
 mod tests;
 

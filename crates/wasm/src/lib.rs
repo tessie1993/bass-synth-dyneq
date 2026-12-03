@@ -681,12 +681,20 @@ pub unsafe extern "C" fn session_sampler_note(ptr: *mut WasmHost, track: u32, no
 
 #[no_mangle]
 pub unsafe extern "C" fn session_play(ptr: *mut WasmHost) {
-    (*ptr).engine.session.play();
+    (*ptr).engine.set_pattern_playing(true);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn session_stop(ptr: *mut WasmHost) {
-    (*ptr).engine.session.stop();
+    (*ptr).engine.set_pattern_playing(false);
+}
+
+/// Writes the placements of `track` as 7-float records (id, kind, clip, start, length, offset, looped)
+/// to the ext PCM buffer; returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn session_place_list(ptr: *mut WasmHost, track: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.write_placements(track as usize, &mut host.ext_pcm[..USER_PCM_MAX]) as u32
 }
 
 #[no_mangle]
