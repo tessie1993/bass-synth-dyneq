@@ -1383,6 +1383,8 @@ impl BassSynthEngine {
                     _ => {}
                 }
             }
+            1780..=1789 => self.lfo_params[(id - 1780) as usize].graph_on = v >= 0.5,
+            1790..=1799 => self.lfo_params[(id - 1790) as usize].rate_opts = (v.max(0.0) as u8).min(3),
             // Drawn LFO shapes: 16 points per LFO
             1200..=1359 => {
                 let i = (id - 1200) as usize;
@@ -1668,6 +1670,8 @@ impl BassSynthEngine {
                 let i = (id - 1200) as usize;
                 self.lfo_params[i / LFO_CUSTOM_POINTS].custom[i % LFO_CUSTOM_POINTS]
             }
+            1780..=1789 => if self.lfo_params[(id - 1780) as usize].graph_on { 1.0 } else { 0.0 },
+            1790..=1799 => self.lfo_params[(id - 1790) as usize].rate_opts as f32,
             1700..=1779 => {
                 let l = &self.lfo_params[((id - 1700) / 8) as usize];
                 match (id - 1700) % 8 {

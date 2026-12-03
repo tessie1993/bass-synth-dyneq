@@ -462,6 +462,7 @@ export class BassSynthAudioEngine {
       this._mode = 'worklet';
       // Ensure snapshot is pushed cleanly once connected
       node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      this._postLfoGraphs();
       this._resendUserAudio();
       return true;
     } catch (err) {
@@ -477,6 +478,7 @@ export class BassSynthAudioEngine {
     const snap = this.getAllParams();
     await this._instantiateShadow(this._sampleRate);
     this._applySnapshotToShadow(snap);
+    this._restoreLfoGraphs(snap.__lfo);
 
     const bufSize = 512;
     const node = this._ctx.createScriptProcessor(bufSize, 0, 2);
@@ -621,7 +623,88 @@ export class BassSynthAudioEngine {
   }
 
   getAllParams() {
-    return { ...this._params };
+    const snap = { ...this._params };
+    Object.defineProperty(snap, '__lfo', { value: this._captureLfoGraphs(), enumerable: false });
+    return snap;
+  }
+
+  // --- LFO graphs: point lists travel as blobs [on, gridX, gridY, n, x, y, curve, ...], not as params ---
+  _hasLfoGraphs() {
+    const ex = this._shadowExports;
+    return !!(ex && this._shadowPtr && typeof ex.engine_get_lfo_graph === 'function');
+  }
+
+  _readLfoGraphBlob(l) {
+    if (!this._hasLfoGraphs()) return (this._lfoGraphsJs && this._lfoGraphsJs[l]) || null;
+    const ex = this._shadowExports;
+    const len = ex.engine_get_lfo_graph(this._shadowPtr, l);
+    if (!len) return null;
+    return new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), len).slice();
+  }
+
+  _writeLfoGraphBlob(l, blob) {
+    if (!blob) return;
+    if (!this._hasLfoGraphs()) {
+      this._lfoGraphsJs = this._lfoGraphsJs || [];
+      this._lfoGraphsJs[l] = blob;
+      return;
+    }
+    const ex = this._shadowExports;
+    new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), blob.length).set(blob);
+    ex.engine_set_lfo_graph(this._shadowPtr, l, blob.length);
+    this._params[1780 + l] = ex.engine_get_param(this._shadowPtr, 1780 + l);
+  }
+
+  _captureLfoGraphs() {
+    const out = [];
+    for (let l = 0; l < 10; l++) out.push(this._readLfoGraphBlob(l));
+    return out;
+  }
+
+  _postLfoGraphs(graphs) {
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'lfoGraphs', graphs: graphs || this._captureLfoGraphs() });
+    }
+  }
+
+  _restoreLfoGraphs(graphs) {
+    if (!Array.isArray(graphs)) return;
+    for (let l = 0; l < graphs.length; l++) this._writeLfoGraphBlob(l, graphs[l]);
+    this._postLfoGraphs(graphs);
+  }
+
+  getLfoGraph(lfoIdx) {
+    const b = this._readLfoGraphBlob(lfoIdx | 0);
+    if (!b || b.length < 10) {
+      return { on: false, gridX: 8, gridY: 8, points: [{ x: 0, y: 0, c: 0 }, { x: 0.5, y: 1, c: 0 }, { x: 1, y: 0, c: 0 }] };
+    }
+    const points = [];
+    for (let i = 0; i < b[3]; i++) points.push({ x: b[4 + 3 * i], y: b[5 + 3 * i], c: b[6 + 3 * i] });
+    return { on: b[0] >= 0.5, gridX: b[1], gridY: b[2], points };
+  }
+
+  setLfoGraph(lfoIdx, graph, recordUndo = false) {
+    const l = lfoIdx | 0;
+    if (l < 0 || l > 9 || !graph || !Array.isArray(graph.points) || graph.points.length < 2) return;
+    if (recordUndo) this.pushUndo();
+    const pts = graph.points.slice(0, 64);
+    const blob = new Float32Array(4 + 3 * pts.length);
+    blob[0] = graph.on === false ? 0 : 1;
+    blob[1] = graph.gridX || 8;
+    blob[2] = graph.gridY || 8;
+    blob[3] = pts.length;
+    for (let i = 0; i < pts.length; i++) {
+      blob[4 + 3 * i] = pts[i].x;
+      blob[5 + 3 * i] = pts[i].y;
+      blob[6 + 3 * i] = pts[i].c || 0;
+    }
+    this._writeLfoGraphBlob(l, blob);
+    if (this._workletNode && this._mode === 'worklet') {
+      const graphs = new Array(10).fill(null);
+      graphs[l] = this._readLfoGraphBlob(l) || blob;
+      this._postLfoGraphs(graphs);
+    }
+    this._emit('param', 1780 + l, blob[0]);
   }
 
   applySnapshot(snapshot) {
@@ -635,8 +718,12 @@ export class BassSynthAudioEngine {
       filtered[id] = Number(snapshot[keys[i]]);
     }
     this._applySnapshotToShadow(filtered);
+    if (Array.isArray(snapshot.__lfo)) {
+      for (let l = 0; l < snapshot.__lfo.length; l++) this._writeLfoGraphBlob(l, snapshot.__lfo[l]);
+    }
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      if (Array.isArray(snapshot.__lfo)) this._postLfoGraphs(snapshot.__lfo);
     }
     this._emit('refresh');
   }
@@ -841,6 +928,7 @@ export class BassSynthAudioEngine {
     this._presetIndex = idx;
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'loadPreset', index: idx });
+      this._postLfoGraphs();
       if (this._locks.size > 0) {
         const lockPairs = [];
         this._locks.forEach((id) => {
@@ -1254,6 +1342,7 @@ export class BassSynthAudioEngine {
           if (this._workletNode && this._mode === 'worklet') {
             this._workletNode.port.postMessage({ type: 'allNotesOff' });
             this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+            this._postLfoGraphs();
           }
         }
       }

@@ -116,7 +116,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       [0, 19], [100, 159], [160, 165], [170, 175], [180, 187], [190, 197],
       [200, 229],
       [230, 269],
-      [270, 287], [290, 297], [800, 1055], [1100, 1159], [1200, 1399], [1400, 1410], [1420, 1431], [1440, 1484], [1500, 1506], [1600, 1664], [1700, 1779], [1800, 1812], [1820, 1851], [400, 422], [500, 716], [720, 726], [728, 734], [736, 742], [744, 750]
+      [270, 287], [290, 297], [800, 1055], [1100, 1159], [1200, 1399], [1400, 1410], [1420, 1431], [1440, 1484], [1500, 1506], [1600, 1664], [1700, 1799], [1800, 1812], [1820, 1851], [400, 422], [500, 716], [720, 726], [728, 734], [736, 742], [744, 750]
     ];
     for (let r = 0; r < ranges.length; r++) {
       const start = ranges[r][0];
@@ -203,6 +203,20 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
           heap.set(pcm.subarray(0, n), dstPtr >>> 2);
           if (msg.kind === 'wavetable') this.exports.engine_load_user_wavetable(this.ptr);
           else this.exports.engine_load_user_sample(this.ptr, msg.slot >>> 0, n, msg.cycles);
+        }
+        break;
+      }
+      case 'lfoGraphs': {
+        const graphs = msg.graphs;
+        if (Array.isArray(graphs) && typeof this.exports.engine_set_lfo_graph === 'function') {
+          for (let l = 0; l < graphs.length; l++) {
+            const blob = graphs[l];
+            const dstPtr = this.exports.engine_ext_pcm_ptr(this.ptr);
+            const heap = this._bindMemory();
+            if (!blob || !dstPtr || !heap) continue;
+            heap.set(blob, dstPtr >>> 2);
+            this.exports.engine_set_lfo_graph(this.ptr, l, blob.length);
+          }
         }
         break;
       }

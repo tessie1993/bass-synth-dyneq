@@ -133,6 +133,21 @@ pub unsafe extern "C" fn engine_load_user_wavetable(ptr: *mut WasmHost) {
     host.engine.load_user_wavetable(&host.ext_pcm[..16 * 1024]);
 }
 
+/// Writes LFO `lfo`'s graph blob (on, grid x, grid y, n, then x/y/curve triples) to the ext PCM buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_get_lfo_graph(ptr: *mut WasmHost, lfo: u32) -> usize {
+    let host = &mut *ptr;
+    host.engine.lfo_graph_blob(lfo as usize, &mut host.ext_pcm)
+}
+
+/// Reads a graph blob of `len` floats from the ext PCM buffer into LFO `lfo`. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_lfo_graph(ptr: *mut WasmHost, lfo: u32, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(EXT_PCM_MAX);
+    host.engine.set_lfo_graph_blob(lfo as usize, &host.ext_pcm[..n]) as u32
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn engine_note_on(ptr: *mut WasmHost, note: u32, vel: f32) {
     (*ptr).engine.note_on((note & 0x7F) as u8, vel);
