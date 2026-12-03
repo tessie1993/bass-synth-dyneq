@@ -240,7 +240,29 @@ impl WavetableLibrary {
             build_sub_harmonic(&plan),
             build_digital_brutal(&plan),
         ];
+        let mut banks = banks;
+        banks.push(build_basic_shapes(&plan));
+        banks[NUM_WT_BANKS].name = "User";
         Self { banks }
+    }
+
+    /// Replace the user bank from `WT_FRAMES * WT_SIZE` raw samples.
+    pub fn set_user(&mut self, data: &[f32]) {
+        if data.len() < WT_FRAMES * WT_SIZE {
+            return;
+        }
+        let plan = WtFftPlan::new();
+        let frames: Vec<Vec<f32>> = (0..WT_FRAMES)
+            .map(|f| {
+                let mut fr = data[f * WT_SIZE..(f + 1) * WT_SIZE].to_vec();
+                let mean = fr.iter().sum::<f32>() / WT_SIZE as f32;
+                for v in fr.iter_mut() {
+                    *v = if v.is_finite() { *v - mean } else { 0.0 };
+                }
+                fr
+            })
+            .collect();
+        self.banks[NUM_WT_BANKS] = WavetableBank::from_base_frames("User", &frames, &plan);
     }
 
     #[inline(always)]

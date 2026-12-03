@@ -457,8 +457,10 @@ export function mountKeyboardBar(container, engine) {
                 const raw14 = (d2 << 7) | d1;
                 const bendNorm = (raw14 - 8192) / 8192;
                 engine.setParam(PARAM_ID.PITCH_BEND_ST, bendNorm * 12, false);
-              } else if (status === 0xb0 && d1 === 1) {
-                engine.setParam(PARAM_ID.MACRO_1, d2 / 127, false);
+              } else if (status === 0xb0) {
+                const used = engine.handleMidiCc(d1, d2 / 127);
+                if (!used && d1 === 1) engine.setParam(PARAM_ID.MACRO_1, d2 / 127, false);
+                else if (!used && d1 === 64 && d2 < 64) engine.allNotesOff();
               }
             };
           });

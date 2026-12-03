@@ -961,6 +961,14 @@ impl BassSynthEngine {
         self.eq.update_curve_telemetry();
     }
 
+    pub fn load_user_sample(&mut self, slot: usize, data: &[f32], cycles: f32) {
+        self.sample_lib.set_user(slot, data, cycles);
+    }
+
+    pub fn load_user_wavetable(&mut self, data: &[f32]) {
+        self.wt_lib.set_user(data);
+    }
+
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D Serum 2 canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
         self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);

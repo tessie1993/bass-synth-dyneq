@@ -183,7 +183,12 @@ impl Default for Grain {
 /// (Reese Slab, Sub Pluck 808, Metallic Bow, Acid Slap).
 pub struct SampleLibrary {
     pub samples: Vec<Vec<f32>>,
+    /// Fundamental cycles contained in each sample (sets the playback pitch)
+    pub cycles: Vec<f32>,
 }
+
+pub const NUM_BUILTIN_SAMPLES: usize = 4;
+pub const NUM_USER_SAMPLES: usize = 4;
 
 impl SampleLibrary {
     pub fn new() -> Self {
@@ -239,7 +244,25 @@ impl SampleLibrary {
                 })
                 .collect(),
         );
-        Self { samples }
+        for _ in 0..NUM_USER_SAMPLES {
+            samples.push(vec![0.0; 64]);
+        }
+        let cycles = vec![16.0; samples.len()];
+        Self { samples, cycles }
+    }
+
+    pub fn set_user(&mut self, slot: usize, data: &[f32], cycles: f32) {
+        if data.len() < 16 {
+            return;
+        }
+        let idx = NUM_BUILTIN_SAMPLES + slot.min(NUM_USER_SAMPLES - 1);
+        self.samples[idx] = data.iter().map(|v| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 }).collect();
+        self.cycles[idx] = cycles.max(0.01);
+    }
+
+    #[inline(always)]
+    pub fn cycles_of(&self, bank: usize) -> f32 {
+        self.cycles[bank % self.cycles.len()]
     }
 
     #[inline(always)]
@@ -355,7 +378,7 @@ impl OscState {
                     2
                 };
                 let mut zoned = *params;
-                zoned.bank = params.bank + zone;
+                zoned.bank = zone;
                 self.process_sample_mode(&zoned, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
             }
             OscMode::Granular => {
@@ -467,7 +490,7 @@ impl OscState {
         sample_rate: f32,
     ) -> (f32, f32) {
         // Loop start controlled by wt_pos; SampleLibrary embeds 16 fundamental cycles across [0, 1)
-        let rate = freq / (16.0 * sample_rate);
+        let rate = freq / (sample_lib.cycles_of(params.bank) * sample_rate);
         let loop_start = wt_pos * 0.65;
         let loop_len = (1.0 - loop_start).max(0.15);
         self.sample_pos += rate * (1.0 + if params.warp1_mode == WarpMode::FmFromOther { mod_osc_val * w1 * 2.0 } else { 0.0 });
@@ -495,7 +518,7 @@ impl OscState {
         // Serum 2 Granular: wt_pos = Scan position, w1 = Density, w2 = Grain Length
         let density_hz = 8.0 + w1 * 52.0;
         let grain_len = sample_rate * (0.025 + (1.0 - w2 * 0.7) * 0.14);
-        let pitch_rate = freq / (16.0 * sample_rate);
+        let pitch_rate = freq / (sample_lib.cycles_of(params.bank) * sample_rate);
 
         self.grain_timer -= 1.0;
         if self.grain_timer <= 0.0 {
