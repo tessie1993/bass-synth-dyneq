@@ -151,9 +151,9 @@ export function createDawLibrary(engine) {
     return 'user:' + id;
   }
 
-  async function addKit(name, pads) {
+  async function addKit(name, pads, extra = {}) {
     const id = newId();
-    (await userIndex()).unshift({ id, type: 'kit', name, tags: ['User'], pads, created: Date.now() });
+    (await userIndex()).unshift({ id, type: 'kit', name, tags: ['User'], pads, ...extra, created: Date.now() });
     await saveIndex();
     return 'user:' + id;
   }
@@ -212,7 +212,8 @@ export function createDawLibrary(engine) {
 }
 
 // The library sheet. `pick(item)` is called with the chosen item; `tab` is 'sample' | 'midi' | 'kit'.
-export function openDawLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pick, only } = {}) {
+// With `multi`, rows are ticked in order and `pickMany(items)` gets the selection.
+export function openDawLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pick, only, multi, pickMany } = {}) {
   const root = document.createElement('div');
   root.className = 'dl-root';
   const tabs = document.createElement('div');
@@ -238,7 +239,22 @@ export function openDawLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pi
   listEl.className = 'dl-list';
   const status = document.createElement('div');
   status.className = 'dl-status';
-  root.append(tabs, tools, listEl, status);
+  const chosen = [];
+  const multiBtn = document.createElement('button');
+  multiBtn.type = 'button';
+  multiBtn.className = 'dl-btn dl-pick-many';
+  multiBtn.hidden = !multi;
+  const paintMulti = () => {
+    multiBtn.textContent = pickLabel + ' (' + chosen.length + ')';
+    multiBtn.disabled = !chosen.length;
+  };
+  paintMulti();
+  multiBtn.addEventListener('click', () => {
+    if (!chosen.length) return;
+    handle.close();
+    if (pickMany) pickMany(chosen.slice());
+  });
+  root.append(tabs, tools, multiBtn, listEl, status);
 
   let cur = tab;
   const TABS = [
@@ -322,7 +338,24 @@ export function openDawLibrarySheet(lib, { tab = 'sample', pickLabel = 'USE', pi
           }, 'Rename, tag or delete ' + it.name)
         );
       }
-      if (pick) {
+      if (multi) {
+        const at = () => chosen.findIndex((x) => x.ref === it.ref);
+        const tick = btn(at() >= 0 ? String(at() + 1) : '+', 'dl-check' + (at() >= 0 ? ' is-active' : ''), () => {
+          const i = at();
+          if (i >= 0) chosen.splice(i, 1);
+          else chosen.push(it);
+          paintMulti();
+          listEl.querySelectorAll('.dl-check').forEach((b) => {
+            const k = chosen.findIndex((x) => x.ref === b.dataset.ref);
+            b.textContent = k >= 0 ? String(k + 1) : '+';
+            b.classList.toggle('is-active', k >= 0);
+            b.setAttribute('aria-pressed', String(k >= 0));
+          });
+        }, 'Select ' + it.name);
+        tick.dataset.ref = it.ref;
+        tick.setAttribute('aria-pressed', String(at() >= 0));
+        row.appendChild(tick);
+      } else if (pick) {
         row.appendChild(
           btn(pickLabel, 'dl-pick', () => {
             handle.close();
