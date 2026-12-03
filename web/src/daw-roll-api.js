@@ -128,7 +128,9 @@ export function makeRollApi(engine) {
     if (await extended()) {
       const r = await call('session_midi_notes', [clip], { readPcm: 8 });
       const d = r.pcm || [];
-      for (let i = 0; i + 7 < d.length; i += 8) out.push({ id: d[i], start: d[i + 1], len: d[i + 2], pitch: d[i + 3] | 0, vel: d[i + 4], mute: d[i + 5] >= 0.5, chance: d[i + 6], rvel: d[i + 7], sel: false });
+      for (let i = 0; i + 7 < d.length; i += 8) out.push({ id: d[i], start: d[i + 1], len: d[i + 2], pitch: d[i + 3] | 0, vel: d[i + 4], mute: d[i + 5] >= 0.5, chance: d[i + 6], rvel: d[i + 7], dev: 0, sel: false });
+      const dv = await call('session_midi_devs', [clip], { readPcm: 1 });
+      if (dv.pcm && dv.pcm.length === out.length) out.forEach((n, i) => (n.dev = dv.pcm[i]));
       remember(clip, out);
       return out;
     }
@@ -457,6 +459,20 @@ export function makeRollApi(engine) {
   // The clip's own key (root -1 = follow the song). One undo step.
   const setClipScale = (clip, root, type) => serial(async () => (await call('session_clip_scale_set', [clip, root, type])).value);
 
+  // Velocity deviation -1..1 of notes (engine ids), one undo step: notes with equal values go in one call.
+  function setDevs(clip, notes) {
+    const groups = new Map();
+    notes.forEach((n) => {
+      if (!(n.id > 0)) return;
+      const v = Math.round(clamp(n.dev || 0, -1, 1) * 1000) / 1000;
+      if (!groups.has(v)) groups.set(v, []);
+      groups.get(v).push(n.id);
+    });
+    return grouped(async () => {
+      for (const [v, ids] of groups) await call('session_midi_dev_set', [clip, ids.length, v], { pcm: new Float32Array(ids) });
+    });
+  }
+
   const undo = () => serial(() => call('session_undo'));
   const redo = () => serial(() => call('session_redo'));
 
@@ -466,6 +482,6 @@ export function makeRollApi(engine) {
   return {
     call, settled, extended, clipInfo, setInfo, readNotes, commit, tool, duplicateLoop, readCtl, putCtl, takeNotes, recordState, heldNotes,
     trackColor, placements, transport, localTick, soundingPlacement, seek, audition, auditionOff, instrument, padNames, undo, redo,
-    recordGet, recordSet, takePlacement, clipScale, setClipScale, placePlayhead, revision, clipOp, exportClip, createClip, requantise, trackKind, selectedTrack,
+    recordGet, recordSet, takePlacement, setDevs, clipScale, setClipScale, placePlayhead, revision, clipOp, exportClip, createClip, requantise, trackKind, selectedTrack,
   };
 }

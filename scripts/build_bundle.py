@@ -49,6 +49,7 @@ MODULE_ORDER = [
     "ui-arr-kit.js",
     "ui-miditools.js",
     "ui-roll.js",
+    "ui-steps.js",
     "ui-devices.js",
     "ui-browser.js",
     "ui-arr-auto.js",
