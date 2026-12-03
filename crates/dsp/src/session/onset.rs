@@ -172,16 +172,12 @@ impl OnsetJob {
             s = e;
         }
         let nb = self.cur.len();
-        let f = if m == 0 {
-            0.0
-        } else {
-            (0..nb)
-                .map(|b| {
-                    let mx = self.prev[b.saturating_sub(1)..(b + 2).min(nb)].iter().copied().fold(0.0, f32::max);
-                    (self.cur[b] - mx).max(0.0)
-                })
-                .sum()
-        };
+        let f = (0..nb)
+            .map(|b| {
+                let mx = self.prev[b.saturating_sub(1)..(b + 2).min(nb)].iter().copied().fold(0.0, f32::max);
+                (self.cur[b] - mx).max(0.0)
+            })
+            .sum();
         self.flux.push(f);
         std::mem::swap(&mut self.prev, &mut self.cur);
     }
