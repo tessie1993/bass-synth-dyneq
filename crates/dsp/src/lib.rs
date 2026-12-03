@@ -300,6 +300,8 @@ pub struct BassSynthEngine {
     /// Modulated FX buttons and selectors: (param id, value applied, value wanted).
     fx_sw: [(u32, f32, f32); NUM_MOD_SLOTS],
     fx_sw_n: usize,
+    /// Free-running sample counter for work done every 16th sample, independent of block size.
+    ctl_tick: u32,
     #[cfg(test)]
     fx_eff: FxParams,
     /// Odd cycle of the free clock: the backward pass of a ping-pong LFO.
@@ -389,6 +391,7 @@ impl BassSynthEngine {
             fx_mod_smooth: [0.0; NUM_MOD_SLOTS],
             fx_sw: [(0, 0.0, 0.0); NUM_MOD_SLOTS],
             fx_sw_n: 0,
+            ctl_tick: 0,
             #[cfg(test)]
             fx_eff: FxParams::default(),
             lfo_free_odd: [false; NUM_LFOS],
@@ -915,7 +918,6 @@ impl BassSynthEngine {
             }
         }
         self.fx_sw_n = n;
-        let mut fx_duck = 0u16;
         for slot in &self.mod_slots {
             if slot.bypass || slot.dest == 0 {
                 continue;
@@ -929,6 +931,8 @@ impl BassSynthEngine {
         }
 
         for s in 0..frames {
+            let tick16 = self.ctl_tick & 15 == 0;
+            self.ctl_tick = self.ctl_tick.wrapping_add(1);
             if self.clip.needs_tick() {
                 self.clip.tick(&self.clip_params, self.bpm, sr, self.song_beats, &mut self.rng, &mut clip_out);
                 for k in 0..clip_out.n_off {
@@ -1075,7 +1079,7 @@ impl BassSynthEngine {
                             let gain = LfoState::effective_rate_hz(lp, self.bpm) * (rate_mul - 1.0) * dt;
                             v.lfo_free_off[li] = (v.lfo_free_off[li] + gain).rem_euclid(1.0);
                         }
-                    } else if s & 15 == 0 {
+                    } else if tick16 {
                         if self.lfo_params[li].trig == LfoTrig::Free {
                             v.lfos[li].sync_free(self.lfo_free_phase[li], self.lfo_free_sh[li]);
                         }
@@ -1401,7 +1405,7 @@ impl BassSynthEngine {
             }
 
             // No voice sounding: mono and FREE LFOs keep running on the clock, so the display does too
-            if !captured_vis && s & 15 == 0 {
+            if !captured_vis && tick16 {
                 for li in 0..NUM_LFOS {
                     let lp = &self.lfo_params[li];
                     let m = &mut self.mono_lfos[li];
@@ -1436,6 +1440,7 @@ impl BassSynthEngine {
             fx_p.bpm = self.bpm;
             if fx_n_slots > 0 {
                 let mut off = [0.0_f32; NUM_MOD_SLOTS];
+                let mut fx_duck = 0u16;
                 for &si in &fx_slots[..fx_n_slots] {
                     let si = si as usize;
                     let sm = &mut self.fx_mod_smooth[si];
@@ -1446,9 +1451,7 @@ impl BassSynthEngine {
                     match dest {
                         FxDest::Cont(spec) => fx_p.apply_mod(*id, spec, off[k]),
                         FxDest::Switch(sw) => {
-                            if s == 0 {
-                                fx_duck |= self.update_fx_switch(*id, sw, off[k]);
-                            }
+                            fx_duck |= self.update_fx_switch(*id, sw, off[k]);
                             if let Some(e) = self.fx_sw[..self.fx_sw_n].iter().find(|e| e.0 == *id) {
                                 fx_p.set_switch(*id, e.1);
                             }

@@ -890,3 +890,61 @@ fn s07_curve_editor_has_rise_and_fall_smoothing() {
 fn s08_velocity_and_note_sources_follow_a_drawn_graph() {
     panic!("velocity and note graphs are not drawable");
 }
+
+fn block_render(block: usize, setup: &dyn Fn(&mut BassSynthEngine)) -> Vec<f32> {
+    let mut e = rig();
+    setup(&mut e);
+    e.note_on(45, 1.0);
+    let total = 48_000;
+    let mut out = Vec::with_capacity(total * 2 + block * 2);
+    let (mut l, mut r) = (vec![0.0_f32; block], vec![0.0_f32; block]);
+    let mut second = false;
+    while out.len() < total * 2 {
+        if !second && out.len() >= 2 * 24_576 {
+            e.note_on(52, 0.8);
+            second = true;
+        }
+        e.process_block(&mut l, &mut r);
+        for i in 0..block {
+            out.push(l[i]);
+            out.push(r[i]);
+        }
+    }
+    out.truncate(total * 2);
+    out
+}
+
+#[test]
+fn modulation_is_independent_of_the_block_size() {
+    let setups: [(&str, &dyn Fn(&mut BassSynthEngine)); 3] = [
+        ("fx param", &|e| {
+            hz_lfo(e, 0, 0.0, 3.7);
+            for (id, v) in [(283, 1.0), (286, 0.6), (285, 0.5)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 284.0, 0.4, true);
+        }),
+        ("fx switch", &|e| {
+            hz_lfo(e, 0, 7.0, 5.3);
+            for (id, v) in [(270, 1.0), (272, 1.0), (273, 1.0), (274, 20.0)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 270.0, 1.0, true);
+            slot_raw(e, 1, 4.0, 271.0, 0.5, false);
+        }),
+        ("filter cutoff", &|e| {
+            hz_lfo(e, 0, 1.0, 6.1);
+            for (id, v) in [(180, 1.0), (182, 400.0), (183, 0.5)] {
+                e.set_param(id, v);
+            }
+            slot_raw(e, 0, 4.0, 182.0, 0.5, false);
+        }),
+    ];
+    for (name, setup) in setups {
+        let a = block_render(32, setup);
+        let b = block_render(128, setup);
+        assert!(a.iter().any(|x| x.abs() > 0.01), "{name}: audible");
+        let first = a.iter().zip(&b).position(|(p, q)| p != q);
+        assert_eq!(first, None, "{name}: 32 vs 128 frame blocks, first difference (interleaved index)");
+    }
+}
