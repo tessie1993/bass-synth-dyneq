@@ -489,10 +489,7 @@ export function mountSynthUi(container, engine) {
       closeKnobMenu();
     });
     ctlBtn('TYPE VALUE', () => {
-      const cur = engine.getParam(id);
-      const txt = window.prompt(`${modDestName(id)}${meta0 && meta0.unit ? ' (' + meta0.unit + ')' : ''}`, String(Math.round(cur * 1000) / 1000));
-      const v = txt == null ? NaN : Number(String(txt).replace(',', '.'));
-      if (Number.isFinite(v)) engine.setParam(id, v, true);
+      typeParamValue(id);
       closeKnobMenu();
     });
     ctlBtn(engine.isLocked(id) ? 'LOCKED' : 'LOCK', () => {
@@ -619,6 +616,18 @@ export function mountSynthUi(container, engine) {
     true
   );
 
+  function typeParamValue(id) {
+    const meta = PARAM_META[id];
+    if (!meta || engine.isLocked(id)) return;
+    const pct = meta.unit === '%' && meta.max <= 1.5;
+    const cur = engine.getParam(id) * (pct ? 100 : 1);
+    const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, String(Math.round(cur * 1000) / 1000));
+    const v = txt == null ? NaN : Number(String(txt).replace(',', '.').replace(/[^0-9eE+\-.]/g, ''));
+    if (!Number.isFinite(v)) return;
+    engine.pushUndo();
+    engine.setParam(id, Math.max(meta.min, Math.min(meta.max, pct ? v / 100 : v)), true);
+  }
+
   function mountParamKnob(parent, id, overrides) {
     const meta = PARAM_META[id] || { name: `P${id}`, min: 0, max: 1, default: 0, unit: '', log: false };
     let startedUndo = false;
@@ -639,6 +648,7 @@ export function mountSynthUi(container, engine) {
         getDepth: () => getMapDepth(armedSource, id),
         setDepth: (d) => setMapDepth(armedSource, id, d),
         onLongPress: (anchor) => openKnobMenu(id, anchor),
+        onTypeValue: () => typeParamValue(id),
       },
       onStart: () => {
         if (!startedUndo) {
@@ -3046,9 +3056,8 @@ export function mountSynthUi(container, engine) {
 
   // Knob-ring span per unit of matrix amount, matching the engine's destination scaling
   function ringScale(pid, meta) {
-    if (pid === 182 || pid === 192) return (5 * Math.LN2) / Math.log(meta.max / meta.min);
-    if (pid === 183 || pid === 193) return 0.7 / (meta.max - meta.min);
-    if ((pid >= 230 && pid <= 269) || (pid >= 1100 && pid <= 1159)) return (3 * Math.LN2) / Math.log(meta.max / meta.min);
+    if (pid === 182 || pid === 192 || pid === 183 || pid === 193) return 1;
+    if ((pid >= 230 && pid <= 269) || (pid >= 1100 && pid <= 1159)) return 1;
     if (pid >= 1440 && pid <= 1484) return 1;
     if (pid >= 100 && pid <= 159 && (pid - 100) % 20 === 5) return 0.5;
     return 1 / (meta.max - meta.min || 1);

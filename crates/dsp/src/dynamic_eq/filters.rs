@@ -137,7 +137,7 @@ impl BiquadState {
         let y_lin = c.b0 * x + self.z1;
         let k = analog_amt * 0.45;
         let y = if k > 1e-4 {
-            let nl = (y_lin * (1.0 + k)).tanh() / (1.0 + k * 0.85);
+            let nl = (y_lin * (1.0 + k)).tanh() / (1.0 + k);
             y_lin * (1.0 - k) + nl * k
         } else {
             y_lin

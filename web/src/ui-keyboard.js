@@ -39,6 +39,18 @@ export function mountKeyboardBar(container, engine) {
     engine.setParam(PARAM_ID.MONO, cur ? 0 : 1, true);
   });
 
+  const voiceFlag = (id, label, cls, title) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 's2-toggle is-cyan ' + cls;
+    b.textContent = label;
+    b.title = title;
+    b.addEventListener('click', () => engine.setParam(id, engine.getParam(id) >= 0.5 ? 0 : 1, true));
+    return b;
+  };
+  const legatoBtn = voiceFlag(PARAM_ID.LEGATO, 'LEGATO', 'kb-legato-btn', 'Mono: overlapping notes do not retrigger envelopes and LFOs');
+  const alwaysBtn = voiceFlag(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'kb-always-btn', 'Glide on every note; off = only when notes overlap');
+
   const glideKnob = createKnob(voiceGrp, {
     label: 'GLIDE',
     min: 0,
@@ -89,6 +101,8 @@ export function mountKeyboardBar(container, engine) {
   pbWrap.appendChild(pbVal);
 
   voiceGrp.insertBefore(monoBtn, voiceGrp.firstChild);
+  voiceGrp.insertBefore(legatoBtn, monoBtn.nextSibling);
+  voiceGrp.appendChild(alwaysBtn);
   voiceGrp.appendChild(pbWrap);
   topStrip.appendChild(voiceGrp);
 
@@ -615,6 +629,8 @@ export function mountKeyboardBar(container, engine) {
     const isMono = engine.getParam(PARAM_ID.MONO) >= 0.5;
     monoBtn.textContent = isMono ? 'MONO' : 'POLY';
     monoBtn.classList.toggle('is-active', isMono);
+    legatoBtn.classList.toggle('is-active', engine.getParam(PARAM_ID.LEGATO) >= 0.5);
+    alwaysBtn.classList.toggle('is-active', engine.getParam(PARAM_ID.PORTA_ALWAYS) >= 0.5);
 
     glideKnob.setValue(engine.getParam(PARAM_ID.GLIDE_MS));
     const pb = engine.getParam(PARAM_ID.PITCH_BEND_ST);
@@ -655,6 +671,8 @@ export function mountKeyboardBar(container, engine) {
   engine.on('param', (id) => {
     if (
       id === PARAM_ID.MONO ||
+      id === PARAM_ID.LEGATO ||
+      id === PARAM_ID.PORTA_ALWAYS ||
       id === PARAM_ID.GLIDE_MS ||
       id === PARAM_ID.PITCH_BEND_ST ||
       id === PARAM_ID.PATTERN_PLAY ||

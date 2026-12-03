@@ -19,6 +19,7 @@ pub struct SynthPreset {
     pub name: &'static str,
     pub category: &'static str,
     pub mono: bool,
+    pub legato: bool,
     pub glide_ms: f32,
     pub osc: [OscParams; 3],
     pub sub: SubParams,
@@ -112,7 +113,11 @@ pub fn preset_category(index: usize) -> &'static str {
 }
 
 pub fn load_preset(index: usize) -> SynthPreset {
-    FACTORY[index % NUM_PRESETS]()
+    let mut p = FACTORY[index % NUM_PRESETS]();
+    for slot in &mut p.mod_slots {
+        slot.amount *= crate::modulation::legacy_amount_scale(slot.dest);
+    }
+    p
 }
 
 fn base_preset(name: &'static str, category: &'static str) -> SynthPreset {
@@ -156,6 +161,7 @@ fn base_preset(name: &'static str, category: &'static str) -> SynthPreset {
         name,
         category,
         mono: true,
+        legato: false,
         glide_ms: 35.0,
         osc,
         sub: SubParams::default(),
@@ -472,6 +478,7 @@ fn preset_dubstep_wobble() -> SynthPreset {
 
 fn preset_chaos_acid() -> SynthPreset {
     let mut p = base_preset("Chaos Lorenz Acid 303", "Acid / Techno");
+    p.legato = true;
     p.glide_ms = 48.0;
     p.osc[0].bank = 5; // Acid 303
     p.osc[0].wt_pos = 0.35;
@@ -665,6 +672,7 @@ fn env(attack_ms: f32, decay_ms: f32, sustain: f32, release_ms: f32) -> EnvParam
 
 fn preset_808_long_sub() -> SynthPreset {
     let mut p = base_preset("808 Long Sub", "Sub / 808");
+    p.legato = true;
     p.glide_ms = 60.0;
     p.osc[0].bank = 0;
     p.osc[0].wt_pos = 0.0;
@@ -886,6 +894,7 @@ fn preset_wavefold_screech() -> SynthPreset {
 
 fn preset_trap_glide_808() -> SynthPreset {
     let mut p = base_preset("Trap Glide 808", "Sub / 808");
+    p.legato = true;
     p.glide_ms = 220.0;
     p.osc[0].bank = 6;
     p.osc[0].wt_pos = 0.2;
@@ -1531,6 +1540,7 @@ fn preset_valve_808() -> SynthPreset {
 
 fn preset_tape_808() -> SynthPreset {
     let mut p = preset_valve_808();
+    p.legato = true;
     p.name = "Split-Sat Trap 808";
     p.glide_ms = 300.0;
     p.osc[0].wt_pos = 0.08;
@@ -1622,6 +1632,7 @@ fn preset_solid_fm() -> SynthPreset {
 
 fn preset_diode_acid() -> SynthPreset {
     let mut p = base_preset("Diode Acid Squelch", "Acid / Techno");
+    p.legato = true;
     p.glide_ms = 90.0;
     saw(&mut p.osc[0], 0, 0.0, 0.9);
     p.sub.enabled = false;

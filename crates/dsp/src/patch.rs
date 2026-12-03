@@ -2,12 +2,13 @@
 
 use crate::BassSynthEngine;
 
-pub const PATCH_MAGIC: &str = "BSP1";
+pub const PATCH_MAGIC: &str = "BSP2";
+const PATCH_MAGIC_V1: &str = "BSP1";
 
 const PARAM_RANGES: [(u32, u32); 20] = [
     (0, 3),
     (5, 7),
-    (9, 17),
+    (9, 19),
     (100, 165),
     (170, 175),
     (180, 187),
@@ -46,7 +47,9 @@ impl BassSynthEngine {
     /// Returns false (leaving the engine untouched) when the text is not a patch.
     pub fn import_patch(&mut self, text: &str) -> bool {
         let mut lines = text.lines();
-        if lines.next().map(str::trim) != Some(PATCH_MAGIC) {
+        let magic = lines.next().map(str::trim);
+        let v1 = magic == Some(PATCH_MAGIC_V1);
+        if !v1 && magic != Some(PATCH_MAGIC) {
             return false;
         }
         self.all_notes_off();
@@ -55,6 +58,12 @@ impl BassSynthEngine {
             let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
             if PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
+            }
+        }
+        if v1 {
+            self.legato = true;
+            for slot in &mut self.mod_slots {
+                slot.amount *= crate::modulation::legacy_amount_scale(slot.dest);
             }
         }
         self.eq.reset();

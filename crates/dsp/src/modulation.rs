@@ -12,6 +12,20 @@ pub const NUM_LFOS: usize = 10;
 pub const NUM_MACROS: usize = 8;
 pub const LFO_CUSTOM_POINTS: usize = 16;
 pub const NUM_MOD_SLOTS: usize = 32;
+/// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..40 Hz.
+pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
+pub const LFO_RATE_MOD_OCT: f32 = 9.643_856;
+
+/// Rescales an amount written for the pre-full-range engine (5 oct cutoff, 0.7 resonance, 3 oct LFO rate).
+pub fn legacy_amount_scale(dest: u32) -> f32 {
+    match dest {
+        182 | 192 => 5.0 / CUTOFF_MOD_OCT,
+        183 | 193 => 0.7 / 0.98,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => 3.0 / LFO_RATE_MOD_OCT,
+        _ => 1.0,
+    }
+}
+
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
 pub const MOD_SLOT_PARAM_STRIDE: u32 = 8;
 
