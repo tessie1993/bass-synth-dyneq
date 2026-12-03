@@ -16,18 +16,59 @@ pub const LFO_MAX_HZ: f32 = 1000.0;
 /// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point].
 pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 3 * LFO_MAX_POINTS;
 pub const NUM_MOD_SLOTS: usize = 32;
-/// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..40 Hz.
+/// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..1000 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
-pub const LFO_RATE_MOD_OCT: f32 = 9.643_856;
+pub const LFO_RATE_MOD_OCT: f32 = 14.287_712;
+const LFO_RATE_MOD_OCT_V3: f32 = 9.643_856;
+pub const LFO_MIN_HZ: f32 = 0.05;
 
-/// Rescales an amount written for the pre-full-range engine (5 oct cutoff, 0.7 resonance, 3 oct LFO rate).
+/// Full knob range of a destination in the unit its modulation is applied in; 100% moves this far.
+pub fn mod_span(dest: u32) -> f32 {
+    match dest {
+        4 | 402 => 48.0,
+        100..=159 => match (dest - 100) % 20 {
+            5 => 2.0,
+            17 => 2.0,
+            18 => 1.25,
+            _ => 1.0,
+        },
+        163 => 1.25,
+        164 => 2.0,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => LFO_RATE_MOD_OCT,
+        500..=709 => match (dest - 500) % 30 {
+            2 => 12.0 * 1000.0_f32.log2(),
+            3 | 8 => 48.0,
+            _ => 1.0,
+        },
+        _ => 1.0,
+    }
+}
+
+/// Rescales an amount written for the pre-full-range engine (5 oct cutoff, 0.7 resonance, 3 oct LFO rate) to BSP3 units.
 pub fn legacy_amount_scale(dest: u32) -> f32 {
     match dest {
         182 | 192 => 5.0 / CUTOFF_MOD_OCT,
         183 | 193 => 0.7 / 0.98,
-        230..=269 | 1100..=1159 if dest % 10 == 3 => 3.0 / LFO_RATE_MOD_OCT,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => 3.0 / LFO_RATE_MOD_OCT_V3,
         _ => 1.0,
     }
+}
+
+/// Rescales a BSP3 amount, where some destinations moved a fixed distance per 100%, to a fraction of the knob.
+pub fn v3_amount_scale(dest: u32) -> f32 {
+    let old = match dest {
+        4 | 402 => 12.0,
+        100..=159 if matches!((dest - 100) % 20, 5 | 17 | 18) => 1.0,
+        163 | 164 => 1.0,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => LFO_RATE_MOD_OCT_V3,
+        500..=709 => match (dest - 500) % 30 {
+            2 => 24.0,
+            3 | 8 => 18.0,
+            _ => return 1.0,
+        },
+        _ => return 1.0,
+    };
+    old / mod_span(dest)
 }
 
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
@@ -1476,7 +1517,7 @@ mod lfo_tests {
         a.set_param(1790 + 6, 3.0);
         assert_eq!(a.get_param(1780 + 6), 1.0);
         let text = a.export_patch();
-        assert!(text.starts_with("BSP3\n"));
+        assert!(text.starts_with("BSP4\n"));
 
         let mut b = crate::BassSynthEngine::new(48000.0);
         assert!(b.import_patch(&text));
@@ -1510,7 +1551,7 @@ mod lfo_tests {
         assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
         assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
 
-        let mut v2 = eng.export_patch().replacen("BSP3", "BSP2", 1);
+        let mut v2 = eng.export_patch().replacen("BSP4", "BSP2", 1);
         v2.push_str("L1=8,8;0,0,0;1,1,0\nL77=8,8;0,0,0;1,1,0\nLx=junk\nL3=broken\n");
         assert!(eng.import_patch(&v2));
         assert!(eng.lfo_params[1].graph_on && !eng.lfo_params[3].graph_on);

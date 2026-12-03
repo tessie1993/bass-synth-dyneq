@@ -1365,7 +1365,7 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP3'];
+    const lines = ['BSP4'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
       if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
@@ -1375,7 +1375,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[123]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-4]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -1491,7 +1491,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[123]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-4]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;

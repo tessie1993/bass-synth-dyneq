@@ -780,7 +780,7 @@ impl OscState {
             self.last_mono = 0.0;
             return (0.0, 0.0);
         }
-        let level = (params.level + level_mod).clamp(0.0, 1.5);
+        let level = (params.level + level_mod).clamp(0.0, 1.25);
         if level <= 1e-5 && params.route != OscRoute::None {
             self.last_mono = 0.0;
             return (0.0, 0.0);

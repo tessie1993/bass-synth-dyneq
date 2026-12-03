@@ -16,7 +16,12 @@ fn rig() -> BassSynthEngine {
     e
 }
 
+/// Amounts on OSC A level are given in level units here; 100% is the 1.25 knob range.
 fn slot(e: &mut BassSynthEngine, s: u32, src: f32, dest: f32, amt: f32, bip: bool) {
+    slot_raw(e, s, src, dest, if dest == 118.0 { amt / 1.25 } else { amt }, bip);
+}
+
+fn slot_raw(e: &mut BassSynthEngine, s: u32, src: f32, dest: f32, amt: f32, bip: bool) {
     let b = 800 + s * 8;
     e.set_param(b, src);
     e.set_param(b + 1, dest);
@@ -144,25 +149,99 @@ fn m04_several_sources_on_one_destination_add_up() {
 }
 
 #[test]
-#[ignore = "FAIL: OSC level modulation clamps at 1.5 (osc.rs), above the 1.25 knob maximum"]
 fn m05_summed_modulation_stops_at_the_knob_maximum() {
     let l = steady_level(|e| {
         e.set_param(118, 1.25);
         e.set_param(10, 1.0);
-        slot(e, 0, 8.0, 118.0, 1.0, false);
+        slot_raw(e, 0, 8.0, 118.0, 1.0, false);
     });
     assert!(l <= 1.26, "level must not pass the knob maximum: {l}");
 }
 
 #[test]
-#[ignore = "FAIL: 100% on OSC level / fine / pan moves 1.0 / 100 ct / 1.0, not the full knob range (UI ring matches the engine)"]
 fn m06_full_amount_spans_the_whole_knob_for_level() {
     let l = steady_level(|e| {
         e.set_param(118, 0.0);
         e.set_param(10, 1.0);
-        slot(e, 0, 8.0, 118.0, 1.0, false);
+        slot_raw(e, 0, 8.0, 118.0, 1.0, false);
     });
     assert!(near(l, 1.25, 0.03), "0 + 100% should reach the 1.25 maximum: {l}");
+}
+
+#[test]
+fn m06b_full_amount_spans_fine_pan_and_pitch_and_stops_at_their_ends() {
+    let pitch = |setup: &[(u32, f32)], amt: f32, dest: f32| {
+        let mut e = rig();
+        e.set_param(10, 1.0);
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        slot(&mut e, 0, 8.0, dest, amt, false);
+        e.note_on(57, 1.0);
+        render(&mut e, 4800);
+        let buf = render(&mut e, 48_000);
+        let mut best = (0.0, 0.0);
+        for c in -2600..=2600 {
+            let hz = 220.0 * 2.0_f32.powf(c as f32 / 1200.0);
+            if hz > 300.0 || hz < 150.0 {
+                continue;
+            }
+            let a = tone_amp(&buf, hz);
+            if a > best.0 {
+                best = (a, c as f32);
+            }
+        }
+        best.1
+    };
+    assert!(near(pitch(&[(105, -100.0)], 1.0, 105.0), 100.0, 3.0), "fine -100 ct + 100% reaches +100 ct");
+    assert!(near(pitch(&[(105, 50.0)], 1.0, 105.0), 100.0, 3.0), "fine stops at +100 ct");
+    let pan = |base: f32, amt: f32| {
+        let mut e = rig();
+        e.set_param(10, 1.0);
+        e.set_param(117, base);
+        slot(&mut e, 0, 8.0, 117.0, amt, false);
+        e.note_on(57, 1.0);
+        render(&mut e, 4800);
+        let (mut l, mut r) = ([0.0_f32; 4800], [0.0_f32; 4800]);
+        e.process_block(&mut l, &mut r);
+        let p = |b: &[f32]| b.iter().fold(0.0_f32, |a, x| a.max(x.abs()));
+        (p(&l), p(&r))
+    };
+    let ratio = |(l, r): (f32, f32)| l / r;
+    let (right, left) = (ratio(pan(1.0, 0.0)), ratio(pan(-1.0, 0.0)));
+    assert!(right < 0.5 * left, "{right} {left}");
+    assert!(near(ratio(pan(-1.0, 1.0)), right, 0.02 * left), "hard left + 100% is hard right");
+    assert!(near(ratio(pan(1.0, -1.0)), left, 0.02 * left), "hard right - 100% is hard left");
+}
+
+#[test]
+fn m06c_every_span_matches_the_parameter_range() {
+    use crate::modulation::mod_span;
+    assert_eq!(mod_span(4), 48.0);
+    assert_eq!(mod_span(105), 2.0);
+    assert_eq!(mod_span(117), 2.0);
+    assert_eq!(mod_span(118), 1.25);
+    assert_eq!(mod_span(163), 1.25);
+    assert_eq!(mod_span(164), 2.0);
+    assert_eq!(mod_span(402), 48.0);
+    assert!(near(mod_span(502) / 12.0, (20_000.0_f32 / 20.0).log2(), 1e-4));
+    assert_eq!(mod_span(503), 48.0);
+    assert_eq!(mod_span(508), 48.0);
+}
+
+#[test]
+fn m06d_older_patches_keep_their_modulation_depth() {
+    let mut e = rig();
+    assert!(e.import_patch("BSP3\n800=8\n801=118\n802=1\n808=8\n809=233\n810=0.5\n816=8\n817=4\n818=0.5\n"));
+    assert!(near(e.get_param(802), 0.8, 1e-5));
+    assert!(near(e.get_param(810) * modulation::LFO_RATE_MOD_OCT, 0.5 * 9.643_856, 1e-3));
+    assert!(near(e.get_param(818), 0.125, 1e-5));
+    assert!(e.import_patch("BSP3\n100=1\n"));
+    assert!(near(e.get_param(802), 0.8, 1e-5), "a slot the patch does not carry is not rescaled again");
+    let text = e.export_patch();
+    let mut f = rig();
+    assert!(f.import_patch(&text));
+    assert!(near(f.get_param(802), 0.8, 1e-5));
 }
 
 #[test]
@@ -511,7 +590,6 @@ fn l09_lfo_rate_is_a_destination() {
 }
 
 #[test]
-#[ignore = "FAIL: 100% on LFO rate spans 0.05-40 Hz (9.64 oct) while the knob runs 0.05-1000 Hz (14.3 oct)"]
 fn l10_full_amount_on_lfo_rate_spans_the_knob() {
     let knob_oct = (modulation::LFO_MAX_HZ / 0.05).log2();
     assert!(near(modulation::LFO_RATE_MOD_OCT, knob_oct, 0.01), "{} vs {knob_oct}", modulation::LFO_RATE_MOD_OCT);

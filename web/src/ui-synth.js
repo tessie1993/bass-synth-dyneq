@@ -2722,15 +2722,6 @@ export function mountSynthUi(container, engine) {
     return Number.isFinite(v) ? v : 0;
   }
 
-  // Knob-ring span per unit of matrix amount, matching the engine's destination scaling
-  function ringScale(pid, meta) {
-    if (pid === 182 || pid === 192 || pid === 183 || pid === 193) return 1;
-    if ((pid >= 230 && pid <= 269) || (pid >= 1100 && pid <= 1159)) return 1;
-    if ((pid >= 1431 && pid <= 1484) || (pid >= 2000 && pid <= 2199) || pid === 274 || pid === 284 || pid === 287) return 1;
-    if (pid >= 100 && pid <= 159 && (pid - 100) % 20 === 5) return 0.5;
-    return 1 / (meta.max - meta.min || 1);
-  }
-
   function updateKnobModRings(telemetry) {
     const accumDepth = {};
     const accumLive = {};
@@ -2759,9 +2750,8 @@ export function mountSynthUi(container, engine) {
         for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(0, null);
         return;
       }
-      const scale = ringScale(pid, meta);
       const base = engine.getParam(pid);
-      const live = accumLive[pid] * scale;
+      const live = accumLive[pid];
       let liveAbs;
       if (meta.log && meta.min > 0) {
         const baseNorm = Math.log(base / meta.min) / Math.log(meta.max / meta.min);
@@ -2771,7 +2761,7 @@ export function mountSynthUi(container, engine) {
         const span = meta.max - meta.min;
         liveAbs = Math.max(meta.min, Math.min(meta.max, base + live * span));
       }
-      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(depth * scale, liveAbs, accumColor[pid]);
+      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(depth, liveAbs, accumColor[pid]);
     });
   }
 

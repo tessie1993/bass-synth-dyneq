@@ -150,6 +150,12 @@ fn porta_shape(p: f32, curve: f32) -> f32 {
     }
 }
 
+/// Rate multiplier for `oct` octaves of modulation; the modulated rate stays on the knob.
+fn lfo_rate_mul(lp: &LfoParams, bpm: f32, oct: f32) -> f32 {
+    let hz = LfoState::effective_rate_hz(lp, bpm).max(1e-6);
+    (hz * oct.clamp(-20.0, 20.0).exp2()).clamp(hz.min(modulation::LFO_MIN_HZ), hz.max(modulation::LFO_MAX_HZ)) / hz
+}
+
 /// (lfo index, field) for an LFO parameter id.
 fn lfo_field(id: u32) -> (usize, u32) {
     if id < 1100 {
@@ -968,7 +974,7 @@ impl BassSynthEngine {
                 }
                 if lp.mono && lfo_used[li] {
                     let oct = self.mono_lfo_rate_oct[li];
-                    let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
+                    let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 };
                     if lp.trig == LfoTrig::Free {
                         let p = self.lfo_free_phase[li] + self.mono_lfo_free_off[li];
                         self.mono_lfos[li].set_free_position(p.fract(), self.lfo_free_odd[li] != (p >= 1.0));
@@ -1030,8 +1036,8 @@ impl BassSynthEngine {
                         v.lfos[li].y_vis = self.mono_lfos[li].y_vis;
                     } else if lfo_used[li] {
                         let oct = v.lfo_rate_oct[li];
-                        let rate_mul = if oct != 0.0 { oct.clamp(-10.0, 10.0).exp2() } else { 1.0 };
                         let lp = &self.lfo_params[li];
+                        let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 };
                         if lp.trig == LfoTrig::Free {
                             let p = self.lfo_free_phase[li] + v.lfo_free_off[li];
                             v.lfos[li].set_free_position(p.fract(), self.lfo_free_odd[li] != (p >= 1.0));
@@ -1115,26 +1121,26 @@ impl BassSynthEngine {
                     let val = slot_value(slot, si, &ctx);
                     let id = slot.dest;
                     match id {
-                        4 => mt.pitch_st += val * 12.0,
+                        4 => mt.pitch_st += val * 48.0,
                         10..=17 => {}
                         100..=159 => {
                             let oi = ((id - 100) / 20) as usize;
                             let o = &mut osc_p[oi];
                             match (id - 100) % 20 {
-                                5 => mt.osc_pitch_st[oi] += val,
+                                5 => mt.osc_pitch_st[oi] += val * 2.0,
                                 6 => mt.osc_wt[oi] += val,
                                 8 => { o.detune += val; any_param_mod = true; }
                                 9 => { o.blend += val; any_param_mod = true; }
                                 10 => { o.spread += val; any_param_mod = true; }
                                 14 => mt.osc_w1[oi] += val,
                                 16 => mt.osc_w2[oi] += val,
-                                17 => { o.pan += val; any_param_mod = true; }
-                                18 => mt.osc_level[oi] += val,
+                                17 => { o.pan += val * 2.0; any_param_mod = true; }
+                                18 => mt.osc_level[oi] += val * 1.25,
                                 _ => {}
                             }
                         }
-                        163 => { sub_p.level += val; any_param_mod = true; }
-                        164 => { sub_p.pan += val; any_param_mod = true; }
+                        163 => { sub_p.level += val * 1.25; any_param_mod = true; }
+                        164 => { sub_p.pan += val * 2.0; any_param_mod = true; }
                         172 => { noise_p.level += val; any_param_mod = true; }
                         173 => { noise_p.pitch += val; any_param_mod = true; }
                         182 => mt.f1_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
@@ -1156,18 +1162,23 @@ impl BassSynthEngine {
                                 mt.lfo_rate_oct[li] += val * modulation::LFO_RATE_MOD_OCT;
                             }
                         }
-                        402 => mt.eq_shift_st += val * 12.0,
+                        402 => mt.eq_shift_st += val * 48.0,
                         500..=709 => {
                             let bi = ((id - 500) / 30) as usize;
                             match (id - 500) % 30 {
-                                2 => mt.eq_band_freq_st[bi] += val * 24.0,
-                                3 => mt.eq_band_gain_db[bi] += val * 18.0,
-                                8 => mt.eq_band_dyn_db[bi] += val * 18.0,
+                                2 => mt.eq_band_freq_st[bi] += val * modulation::mod_span(502),
+                                3 => mt.eq_band_gain_db[bi] += val * 48.0,
+                                8 => mt.eq_band_dyn_db[bi] += val * 48.0,
                                 _ => {}
                             }
                         }
                         _ => {}
                     }
+                }
+                mt.pitch_st = (self.pitch_bend_st + mt.pitch_st).clamp(-24.0, 24.0) - self.pitch_bend_st;
+                for (o, st) in osc_p.iter().zip(mt.osc_pitch_st.iter_mut()) {
+                    let fine = o.fine_cents * 0.01;
+                    *st = (fine + *st).clamp(-1.0, 1.0) - fine;
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
                 self.mono_lfo_rate_oct = mt.lfo_rate_oct;
@@ -1418,6 +1429,17 @@ impl BassSynthEngine {
             let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
 
+            if eq_age.is_some() {
+                let eqp = &self.eq.params;
+                eq_shift_mod = (eqp.shift_st + eq_shift_mod).clamp(-24.0, 24.0) - eqp.shift_st;
+                for (bi, band) in eqp.bands.iter().enumerate() {
+                    eq_band_gain_db[bi] = (band.gain_db + eq_band_gain_db[bi]).clamp(-24.0, 24.0) - band.gain_db;
+                    if eq_band_freq_st[bi] != 0.0 {
+                        let f = band.freq_hz.clamp(20.0, 20_000.0);
+                        eq_band_freq_st[bi] = eq_band_freq_st[bi].clamp(12.0 * (20.0 / f).log2(), 12.0 * (20_000.0 / f).log2());
+                    }
+                }
+            }
             // MAutoDynamicEq Master Stage!
             let (eq_l, eq_r) = self.eq.process_sample(
                 pre_eq_l,
@@ -3291,7 +3313,7 @@ mod tests {
     #[test]
     fn version_1_patches_keep_their_mod_depth() {
         let mut e = reference_init();
-        assert!(e.export_patch().starts_with("BSP3"));
+        assert!(e.export_patch().starts_with("BSP4"));
         assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
         assert!((e.get_param(802) - 0.4).abs() < 0.01, "5-octave scale converts to full range: {}", e.get_param(802));
         assert!(e.import_patch("BSP2\n800=8\n801=182\n802=0.8\n"));
@@ -3663,7 +3685,7 @@ mod reference_fn_tests {
     #[test]
     fn reference_old_patches_and_presets_keep_their_glide_and_blend() {
         let mut e = init();
-        assert!(e.export_patch().starts_with("BSP3"));
+        assert!(e.export_patch().starts_with("BSP4"));
         e.set_param(1804, 1.0);
         assert!(e.import_patch("BSP2\n3=100\n109=1\n"));
         assert_eq!(e.get_param(3), 300.0, "a 100 ms time constant is a 300 ms glide");
