@@ -190,15 +190,19 @@ impl Session {
     /// Tracks that hear the input: every armed MIDI track, else the selected track.
     pub fn input_targets(&self) -> u32 {
         let mut m = 0u32;
+        let mut armed = 0u32;
         for (i, t) in self.tracks.iter().enumerate() {
             if t.used && t.armed && t.is_midi() {
+                armed |= 1 << i;
+            }
+            if t.used && t.is_midi() && (t.armed || t.strip.monitor == super::console::MON_IN) {
                 m |= 1 << i;
             }
         }
-        if m == 0 && self.selected >= 0 {
+        if armed == 0 && self.selected >= 0 {
             let i = self.selected as usize;
             if self.tracks.get(i).is_some_and(|t| t.used && t.is_midi()) {
-                m = 1 << i;
+                m |= 1 << i;
             }
         }
         m
@@ -238,6 +242,17 @@ impl Session {
         let note = note & 0x7F;
         let mask = if vel > 0.0 { 1u32 << track } else { self.input_held[note as usize] & (1u32 << track) };
         self.input_mask(mask, note, vel) > 0
+    }
+
+    /// Tracks whose MIDI channel filter accepts channel `ch` (0..15).
+    pub fn channel_mask(&self, ch: u8) -> u32 {
+        let mut m = 0u32;
+        for (i, t) in self.tracks.iter().enumerate() {
+            if t.strip.midi_ch == 0 || t.strip.midi_ch == ch + 1 {
+                m |= 1 << i;
+            }
+        }
+        m
     }
 
     fn input_mask(&mut self, mask: u32, note: u8, vel: f32) -> usize {
@@ -301,8 +316,10 @@ impl Session {
                 if t.frozen.is_some() {
                     continue;
                 }
-                let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 && t.inst == InstKind::Synth, bpm };
-                Self::emit(t, &mut sink, pool, e);
+                if t.strip.monitor != super::console::MON_OFF || !e.on {
+                    let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0 && t.inst == InstKind::Synth, bpm };
+                    Self::emit(t, &mut sink, pool, e);
+                }
             }
             self.capture_event(ti, e, tick);
             if self.rec.step_on && self.rec.step_clip >= 0 {
@@ -340,6 +357,8 @@ impl Session {
             if lane < 2 {
                 if ti == 0 && t.inst == InstKind::Synth {
                     self.rec.ctl_main[lane as usize] = Some(if lane == CTL_BEND { v * super::clips::CLIP_BEND_ST } else { v });
+                } else if let Some(p) = t.poly.as_deref_mut().filter(|_| lane == CTL_BEND) {
+                    p.set_bend(v * super::clips::CLIP_BEND_ST);
                 } else if let Some(syn) = t.synth.as_deref_mut().filter(|_| t.inst == InstKind::Synth) {
                     if lane == CTL_BEND {
                         syn.pitch_bend_st = v * super::clips::CLIP_BEND_ST;
@@ -370,7 +389,9 @@ impl Session {
                     self.rec.sustained &= !(1u128 << d1);
                     self.input_note(d1, 0.0);
                 }
-                self.input_note(d1, d2 as f32 / 127.0);
+                let ch = status & 0x0F;
+                let mask = self.input_targets() & self.channel_mask(ch);
+                self.input_mask(mask, d1, d2 as f32 / 127.0);
             }
             0x80 | 0x90 => {
                 if self.rec.sustain {
@@ -1071,6 +1092,10 @@ impl Session {
             k.activity(&mut out[INST_STATE_HEAD..INST_STATE_HEAD + INST_STATE_PADS]);
         }
         if let Some(s) = t.smp.as_deref().filter(|_| t.inst == InstKind::Sampler) {
+            let n = s.voice_positions(&mut out[INST_STATE_HEAD + INST_STATE_PADS..INST_STATE_LEN]);
+            out[13] = n as f32;
+        }
+        if let Some(s) = t.ssmp.as_deref().filter(|_| t.inst == InstKind::SimpleSampler) {
             let n = s.voice_positions(&mut out[INST_STATE_HEAD + INST_STATE_PADS..INST_STATE_LEN]);
             out[13] = n as f32;
         }

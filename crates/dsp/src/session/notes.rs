@@ -262,6 +262,7 @@ impl MidiClip {
                 }
             }
             super::edit::OP_VEL_RANDOM => note_op(&mut v, op, a, b, seed0 as f64, MAX_CLIP_NOTES),
+            super::noteops::OP_FIRST..=super::noteops::OP_LAST => super::noteops::apply(&mut v, op, a, b, c, seed0),
             _ => note_op(&mut v, op, a, b, c, MAX_CLIP_NOTES),
         }
         // Copies made by the tool carry their source's id; `assign_ids` renumbers the later one.

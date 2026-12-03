@@ -40,6 +40,7 @@ pub struct WasmHost {
     inst_state: Vec<f32>,
     /// Track whose SYNTH the synth editor exports address (0 = the main engine).
     edit_target: usize,
+    sc_peaks: Vec<ScPeaks>,
 }
 
 /// The synth engine the editor exports address: the targeted SYNTH track's engine, else the main engine.
@@ -86,6 +87,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         session_doc: Vec::new(),
         inst_state: vec![0.0; INST_STATE_LEN],
         edit_target: 0,
+        sc_peaks: Vec::new(),
     });
     Box::into_raw(host)
 }
@@ -3402,4 +3404,117 @@ pub unsafe extern "C" fn session_a2m_place(ptr: *mut WasmHost, track: i32, start
 pub unsafe extern "C" fn session_a2m_cancel(ptr: *mut WasmHost) -> u32 {
     (*ptr).engine.session.e4.a2m.cancel();
     1
+}
+
+// ---- SoundCraft ports ----
+
+struct ScPeaks {
+    id: i32,
+    frames: usize,
+    ch: [bass_synth_dsp::session::peaks::Peaks; 2],
+}
+
+unsafe fn sc_peaks_get(host: &mut WasmHost, id: i32, rebuild: bool) -> Option<usize> {
+    use bass_synth_dsp::session::peaks::Peaks;
+    let s = host.engine.session.pool.get(id)?;
+    let frames = s.frames();
+    let i = host.sc_peaks.iter().position(|p| p.id == id);
+    if let Some(i) = i {
+        if !rebuild && host.sc_peaks[i].frames == frames {
+            return Some(i);
+        }
+    }
+    let ch = [Peaks::build(&s.ch[0]), if s.stereo { Peaks::build(&s.ch[1]) } else { Peaks::default() }];
+    let e = ScPeaks { id, frames, ch };
+    Some(match i {
+        Some(i) => {
+            host.sc_peaks[i] = e;
+            i
+        }
+        None => {
+            if host.sc_peaks.len() >= 64 {
+                host.sc_peaks.remove(0);
+            }
+            host.sc_peaks.push(e);
+            host.sc_peaks.len() - 1
+        }
+    })
+}
+
+/// Builds (or rebuilds after the sample's data changed) the waveform overview of pool sample `id`; 1/0.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_build(ptr: *mut WasmHost, id: i32) -> u32 {
+    sc_peaks_get(&mut *ptr, id, true).is_some() as u32
+}
+
+/// Waveform columns of pool sample `id`, channel `ch` (2 = both channels merged): column c covers
+/// frames [start + c * step, start + (c + 1) * step] (fractional). Writes min, max, rms per column
+/// into ext PCM (0, 0, 0 outside the data); returns the columns written. Builds the overview on first use.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_spans(ptr: *mut WasmHost, id: i32, ch: u32, start: f64, step: f64, cols: u32) -> u32 {
+    let host = &mut *ptr;
+    let Some(i) = sc_peaks_get(host, id, false) else { return 0 };
+    let Some(s) = host.engine.session.pool.get(id) else { return 0 };
+    let n = (cols as usize).min(USER_PCM_MAX / 3);
+    let chans: &[usize] = match (ch, s.stereo) {
+        (2, true) => &[0, 1],
+        (1, true) => &[1],
+        _ => &[0],
+    };
+    for c in 0..n {
+        let (mut lo, mut hi, mut rms, mut any) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32, false);
+        for &k in chans {
+            let p = &host.sc_peaks[i].ch[k];
+            if let Some((a, b)) = p.span(&s.ch[k], start, step, 0.0, c) {
+                lo = lo.min(a);
+                hi = hi.max(b);
+                any = true;
+                rms = rms.max(p.rms_span(&s.ch[k], start, step, 0.0, c).unwrap_or(0.0));
+            }
+        }
+        let o = &mut host.ext_pcm[c * 3..c * 3 + 3];
+        if any {
+            o.copy_from_slice(&[lo, hi, rms]);
+        } else {
+            o.copy_from_slice(&[0.0, 0.0, 0.0]);
+        }
+    }
+    n as u32
+}
+
+/// Exact (min, max) of pool sample `id` channel `ch` over frames [f0, f1): field 0 min, 1 max, 2 rms.
+#[no_mangle]
+pub unsafe extern "C" fn session_peaks_range(ptr: *mut WasmHost, id: i32, ch: u32, f0: f64, f1: f64, field: u32) -> f32 {
+    let host = &mut *ptr;
+    let Some(i) = sc_peaks_get(host, id, false) else { return 0.0 };
+    let Some(s) = host.engine.session.pool.get(id) else { return 0.0 };
+    let k = if ch == 1 && s.stereo { 1 } else { 0 };
+    let (a, b) = (f0.max(0.0) as usize, f1.max(0.0) as usize);
+    let p = &host.sc_peaks[i].ch[k];
+    match field {
+        0 => p.minmax(&s.ch[k], a, b).0,
+        1 => p.minmax(&s.ch[k], a, b).1,
+        _ => p.rms(&s.ch[k], a, b),
+    }
+}
+
+/// New pool sample holding pool sample `id` converted to `rate` Hz (windowed sinc); returns its id or -1.
+/// Runs the whole conversion in this call (off the audio path use only, e.g. before export).
+#[no_mangle]
+pub unsafe extern "C" fn session_sample_resample(ptr: *mut WasmHost, id: i32, rate: u32) -> i32 {
+    use bass_synth_dsp::session::resample::resample;
+    let pool = &mut (*ptr).engine.session.pool;
+    let Some(s) = pool.get(id) else { return -1 };
+    let from = s.rate.round().max(0.0) as u32;
+    let chans: Vec<&[f32]> = if s.stereo { vec![&s.ch[0], &s.ch[1]] } else { vec![&s.ch[0]] };
+    let out = resample(&chans, from, rate);
+    let frames = out[0].len();
+    let n = pool.alloc(frames, out.len(), rate as f32);
+    if n < 0 {
+        return -1;
+    }
+    for (c, d) in out.iter().enumerate() {
+        pool.write(n as usize, c, 0, d);
+    }
+    n
 }

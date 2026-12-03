@@ -166,6 +166,8 @@ impl Session {
             InstKind::Synth => "SYNTH",
             InstKind::Sampler => "SAMPLER",
             InstKind::DrumKit => "DRUM KIT",
+            InstKind::PolySynth => "POLY SYNTH",
+            InstKind::SimpleSampler => "SIMPLE SAMPLER",
             InstKind::None => "MIDI",
         }
     }
@@ -381,6 +383,16 @@ impl Session {
             b
         });
         let kit_bytes = self.tracks[src].kit().map(super::store::kit_export);
+        let poly_bytes = self.tracks[src].poly().map(|x| {
+            let mut b = Vec::new();
+            x.write(&mut b);
+            b
+        });
+        let ssmp_bytes = self.tracks[src].ssmp().map(|x| {
+            let mut b = Vec::new();
+            x.write(&mut b);
+            b
+        });
         let patch: Option<String> = if src == 0 { main_patch.map(str::to_string) } else { self.tracks[src].synth.as_ref().map(|e| e.export_patch()) };
         {
             let Self { tracks, pool, .. } = self;
@@ -391,6 +403,12 @@ impl Session {
                 let mut at = 0;
                 x.read(&b, &mut at);
                 x.prepare(pool, bpm);
+            }
+            if let (Some(b), Some(x)) = (poly_bytes, t.poly.as_deref_mut()) {
+                x.read(&b, &mut 0);
+            }
+            if let (Some(b), Some(x)) = (ssmp_bytes, t.ssmp.as_deref_mut()) {
+                x.read(&b, &mut 0, pool);
             }
             if let (Some(b), Some(k)) = (kit_bytes, t.kit.as_deref_mut()) {
                 if let Some(kd) = super::store::kit_parse(&b) {

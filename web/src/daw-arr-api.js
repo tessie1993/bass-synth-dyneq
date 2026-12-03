@@ -2,6 +2,7 @@
 // `call` is the history-aware sender (edits become undo steps), `raw` the plain one.
 // Each method resolves to the engine result { value, pcm, text, doc } unless noted.
 import { instEngine } from './daw-inst.js';
+import { jobRun, JOB_KIND } from './daw-jobs.js';
 import { devApi } from './daw-dev-api.js';
 import { autoFollowEdit, autoArmSet, autoArmGet, autoLockSet, autoLockGet, AUTO_OP } from './daw-auto-api.js';
 
@@ -93,7 +94,9 @@ export function arrApi(call, raw, engine) {
     trackInstrument: (track) => arrV(raw('session_track_instrument', [track])),
     // field 0 frozen sample id (-1 none), 1 own synth engine, 2 chain has modules
     trackInfo: (track, field) => arrV(raw('session_track_info', [track, field])),
-    freeze: (track, tailSeconds) => call('session_freeze', [track, tailSeconds]),
+    // Freeze and bounce render as stepped jobs with a progress bar; resolve to { value: sample id or -1, cancelled }.
+    freeze: (track, tailSeconds) => jobRun(raw, call, { kind: JOB_KIND.freeze, track, tail: tailSeconds, label: 'Freezing track' }),
+    bounce: (track, start, end, tailSeconds) => jobRun(raw, call, { kind: JOB_KIND.bounce, track, start, end, tail: tailSeconds, label: 'Bouncing' }),
     unfreeze: (track) => call('session_unfreeze', [track]),
     instNote: (track, note, vel) => raw('session_inst_note', [track, note, vel]),
     // Binds the synth pages to the SYNTH of `track` (shared with the device chain adapter); resolves to the bound track.
