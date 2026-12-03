@@ -331,6 +331,12 @@ export function mountLfoPanel(kit) {
 
     function hitTest(pos, touch) {
       const pts = getGraph(S.lfo).points;
+      const trig = Math.round(engine.getParam(lfoParam(S.lfo, 2)));
+      const lb = engine.getParam(lfoAuxParam(S.lfo, 2));
+      const lbX = trig === 2 && lb < 0.999 ? toPx(lb, 0)[0] : null;
+      const tol = touch ? 18 : 10;
+      // The LOOP flag sits above the plot, right of its line, on top of any point at full height
+      if (lbX !== null && pos.py < LFOED_PAD && pos.px > lbX - tol && pos.px < lbX + 26 + tol / 2) return { kind: 'loop' };
       const rp = touch ? 18 : 11;
       let best = -1;
       let bestD = rp * rp;
@@ -355,11 +361,7 @@ export function mountLfoPanel(kit) {
         }
       }
       if (best >= 0) return { kind: 'curve', i: best };
-      const trig = Math.round(engine.getParam(lfoParam(S.lfo, 2)));
-      const lb = engine.getParam(lfoAuxParam(S.lfo, 2));
-      if (trig === 2 && lb < 0.999 && pos.py < LFOED_PAD + 14 && Math.abs(toPx(lb, 0)[0] - pos.px) < (touch ? 18 : 10)) {
-        return { kind: 'loop' };
-      }
+      if (lbX !== null && Math.abs(lbX - pos.px) < tol) return { kind: 'loop' };
       return { kind: 'none' };
     }
 
