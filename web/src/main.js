@@ -1,7 +1,7 @@
 // Application Bootstrap: Unites Serum 2 Bass Synth, Melda MAutoDynamicEq,
 // Multi-Touch Keyboard/Sequencer Dock, AudioContext Gesture Unlock & RAF Loop.
 
-import { PARAM_ID, PRESET_NAMES } from './params.js';
+import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES } from './params.js';
 import { BassSynthAudioEngine } from './audio-engine.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -69,11 +69,52 @@ function bootstrapBassSynthApp() {
   const presetSel = document.createElement('select');
   presetSel.className = 's2-select';
   presetSel.setAttribute('aria-label', 'Preset Selector');
-  for (let i = 0; i < PRESET_NAMES.length; i++) {
-    const opt = document.createElement('option');
-    opt.value = String(i);
-    opt.textContent = `${i + 1}. ${PRESET_NAMES[i]}`;
-    presetSel.appendChild(opt);
+  // Option values: "f:<index>" factory, "u:<name>" user
+  function rebuildPresetOptions() {
+    presetSel.innerHTML = '';
+    const users = engine.listUserPresets();
+    if (users.length) {
+      const g = document.createElement('optgroup');
+      g.label = 'User';
+      users.forEach((u) => {
+        const opt = document.createElement('option');
+        opt.value = 'u:' + u.name;
+        opt.textContent = u.name;
+        g.appendChild(opt);
+      });
+      presetSel.appendChild(g);
+    }
+    const cats = [];
+    PRESET_CATEGORIES.forEach((c) => {
+      if (!cats.includes(c)) cats.push(c);
+    });
+    cats.forEach((cat) => {
+      const g = document.createElement('optgroup');
+      g.label = cat;
+      PRESET_NAMES.forEach((name, i) => {
+        if (PRESET_CATEGORIES[i] !== cat) return;
+        const opt = document.createElement('option');
+        opt.value = 'f:' + i;
+        opt.textContent = name;
+        g.appendChild(opt);
+      });
+      presetSel.appendChild(g);
+    });
+  }
+
+  function presetValues() {
+    return Array.from(presetSel.options).map((o) => o.value);
+  }
+
+  function loadPresetValue(val) {
+    if (val.startsWith('u:')) engine.loadUserPreset(val.slice(2));
+    else engine.loadPreset(Number(val.slice(2)) || 0);
+  }
+
+  function stepPreset(dir) {
+    const vals = presetValues();
+    const cur = Math.max(0, vals.indexOf(presetSel.value));
+    loadPresetValue(vals[(cur + dir + vals.length) % vals.length]);
   }
 
   const nextPresetBtn = document.createElement('button');
@@ -86,6 +127,20 @@ function bootstrapBassSynthApp() {
   presetBar.appendChild(prevPresetBtn);
   presetBar.appendChild(presetSel);
   presetBar.appendChild(nextPresetBtn);
+
+  const savePresetBtn = document.createElement('button');
+  savePresetBtn.type = 'button';
+  savePresetBtn.className = 'hdr-btn';
+  savePresetBtn.textContent = 'SAVE';
+  savePresetBtn.title = 'Save current sound as a user preset';
+  presetBar.appendChild(savePresetBtn);
+
+  const delPresetBtn = document.createElement('button');
+  delPresetBtn.type = 'button';
+  delPresetBtn.className = 'hdr-btn';
+  delPresetBtn.textContent = 'DEL';
+  delPresetBtn.title = 'Delete this user preset';
+  presetBar.appendChild(delPresetBtn);
   headerEl.appendChild(presetBar);
 
   // Header Actions (Start Audio / Play Bass, Panic, Main Gain + Stereo Meter, Export/Import JSON)
@@ -227,27 +282,47 @@ function bootstrapBassSynthApp() {
 
   function syncHeaderControls() {
     const st = engine.getStatus();
-    presetSel.value = String(st.presetIndex || 0);
+    rebuildPresetOptions();
+    const userName = engine.getUserPresetName();
+    presetSel.value = userName ? 'u:' + userName : 'f:' + (st.presetIndex || 0);
+    delPresetBtn.disabled = !userName;
     mainSlider.value = String(engine.getParam(PARAM_ID.MASTER_GAIN));
     syncHeaderStatus(st);
   }
 
   // Header Event Wiring
   prevPresetBtn.addEventListener('click', () => {
-    if (!engine.getStatus().ready) return;
-    const cur = engine.getStatus().presetIndex || 0;
-    engine.loadPreset((cur + PRESET_NAMES.length - 1) % PRESET_NAMES.length);
+    if (engine.getStatus().ready) stepPreset(-1);
   });
 
   nextPresetBtn.addEventListener('click', () => {
-    if (!engine.getStatus().ready) return;
-    const cur = engine.getStatus().presetIndex || 0;
-    engine.loadPreset((cur + 1) % PRESET_NAMES.length);
+    if (engine.getStatus().ready) stepPreset(1);
   });
 
   presetSel.addEventListener('change', () => {
+    if (engine.getStatus().ready) loadPresetValue(presetSel.value);
+  });
+
+  savePresetBtn.addEventListener('click', () => {
     if (!engine.getStatus().ready) return;
-    engine.loadPreset(Number(presetSel.value) || 0);
+    const current = engine.getUserPresetName() || '';
+    const name = window.prompt('Preset name', current || 'My Bass');
+    if (name === null) return;
+    const clean = name.trim();
+    if (!clean) return;
+    const exists = engine.listUserPresets().some((p) => p.name === clean);
+    if (exists && clean !== current && !window.confirm(`Overwrite "${clean}"?`)) return;
+    if (!engine.saveUserPreset(clean)) {
+      statusPill.textContent = 'COULD NOT SAVE PRESET';
+    }
+    syncHeaderControls();
+  });
+
+  delPresetBtn.addEventListener('click', () => {
+    const name = engine.getUserPresetName();
+    if (!name || !window.confirm(`Delete user preset "${name}"?`)) return;
+    engine.deleteUserPreset(name);
+    syncHeaderControls();
   });
 
   audioBtn.addEventListener('click', async () => {
@@ -288,7 +363,8 @@ function bootstrapBassSynthApp() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `bass-synth-preset-${(engine.getStatus().presetIndex || 0) + 1}.json`;
+    const label = engine.getUserPresetName() || PRESET_NAMES[engine.getStatus().presetIndex || 0] || 'patch';
+    a.download = `${label.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.bass-synth.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);

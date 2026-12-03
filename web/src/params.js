@@ -269,7 +269,7 @@ export function lfoParam(lfoIdx, k) {
   return 230 + (lfoIdx | 0) * 10 + (k | 0);
 }
 export function matrixParam(slot, k) {
-  return 300 + (slot | 0) * 4 + (k | 0);
+  return 800 + (slot | 0) * 8 + (k | 0);
 }
 export function eqBandParam(bandIdx, k) {
   return 500 + (bandIdx | 0) * 30 + (k | 0);
@@ -291,6 +291,49 @@ export const PRESET_NAMES = Object.freeze([
   'Spectral Formant Bass',
   'Granular M/S Sub Drone',
   'Cyberpunk FM Mid-Bass',
+  '808 Long Sub',
+  'UK Garage Organ Bass',
+  'DnB Foghorn',
+  'Riddim Yoi',
+  'Techno Rumble',
+  'Talking Vowel Bass',
+  'House Pluck Bass',
+  'Detuned Hoover Bass',
+  'Wavefold Screech',
+  'Trap Glide 808',
+  'FM Donk',
+  'Liquid Roller',
+  'Tearout Laser',
+  'S&H Robot Bass',
+  'PWM Synthwave Bass',
+  'Macro Morph Playground',
+]);
+
+export const PRESET_CATEGORIES = Object.freeze([
+  'Neuro / Tearout',
+  'Sub / 808',
+  'Experimental',
+  'Dubstep / Riddim',
+  'Acid / Techno',
+  'Experimental',
+  'Experimental',
+  'Neuro / Tearout',
+  'Sub / 808',
+  'Garage / House',
+  'Drum & Bass',
+  'Dubstep / Riddim',
+  'Acid / Techno',
+  'Dubstep / Riddim',
+  'Garage / House',
+  'Rave / Hardcore',
+  'Neuro / Tearout',
+  'Sub / 808',
+  'Rave / Hardcore',
+  'Drum & Bass',
+  'Neuro / Tearout',
+  'Experimental',
+  'Retro',
+  'Experimental',
 ]);
 
 export const WT_BANK_NAMES = Object.freeze([
@@ -430,27 +473,33 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'Note Pitch',
 ]);
 
-export const MOD_DEST_NAMES = Object.freeze([
-  'None',
-  'OSC A WT Pos',
-  'OSC A Warp 1',
-  'OSC A Warp 2',
-  'OSC B WT Pos',
-  'OSC B Warp 1',
-  'OSC C WT Pos',
-  'Filter 1 Cutoff',
-  'Filter 1 Res',
-  'Filter 2 Cutoff',
-  'Filter 2 Res',
-  'Dist Drive',
-  'Pitch All',
-  'EQ Shift',
-  'EQ Band 1 Freq',
-  'EQ Band 2 Freq',
-  'EQ Band 3 Freq',
-  'EQ Band 3 Dyn',
-  'EQ Band 4 Freq',
-  'EQ Band 4 Gain',
+export const MOD_SLOT_COUNT = 32;
+
+export const MOD_SOURCE_SHORT = Object.freeze([
+  '', 'E1', 'E2', 'E3', 'L1', 'L2', 'L3', 'L4', 'M1', 'M2', 'M3', 'M4', 'VEL', 'NOTE',
+]);
+
+export const MOD_SOURCE_COLORS = Object.freeze([
+  '#2ba6e1', '#f2a33a', '#f2a33a', '#f2a33a', '#2ba6e1', '#2ba6e1', '#2ba6e1', '#2ba6e1',
+  '#c77dff', '#c77dff', '#c77dff', '#c77dff', '#ff6b8b', '#ff6b8b',
+]);
+
+// Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
+export function isModDest(id) {
+  const n = Number(id) | 0;
+  if (n === 4 || n === 402) return true;
+  if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
+  if (n === 163 || n === 164 || n === 172 || n === 173) return true;
+  if (n >= 180 && n <= 199) return n % 10 >= 2 && n % 10 <= 6;
+  if (n >= 230 && n <= 269) return n % 10 === 3;
+  if ([272, 273, 276, 277, 278, 279, 281, 282, 285, 286].includes(n)) return true;
+  if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30);
+  return false;
+}
+
+// ModDest enum values used by version 1 patch files -> parameter ids
+export const LEGACY_MOD_DEST_PARAM = Object.freeze([
+  0, 106, 114, 116, 126, 134, 146, 182, 183, 192, 193, 272, 4, 402, 502, 532, 562, 568, 592, 593,
 ]);
 
 export const BASS_PATTERN_NAMES = Object.freeze([
@@ -706,13 +755,14 @@ export const PARAM_META = (function buildParamMeta() {
   def(286, 'Delay Mix', 0, 1, 0.18, 0.005, '%', false, 'float');
   def(287, 'Mono Below', 20, 300, 120, 1, 'Hz', true, 'float');
 
-  // Mod Matrix slots 0..11 (300..347)
-  for (let s = 0; s < 12; s++) {
-    const b = 300 + s * 4;
+  // Mod Matrix: 32 slots, 8 ids each from 800
+  for (let s = 0; s < 32; s++) {
+    const b = 800 + s * 8;
     def(b + 0, `Matrix ${s + 1} Source`, 0, 13, 0, 1, '', false, 'enum');
-    def(b + 1, `Matrix ${s + 1} Dest`, 0, 19, 0, 1, '', false, 'enum');
+    def(b + 1, `Matrix ${s + 1} Dest`, 0, 709, 0, 1, '', false, 'int');
     def(b + 2, `Matrix ${s + 1} Amount`, -1, 1, 0, 0.01, '%', false, 'float');
     def(b + 3, `Matrix ${s + 1} Bipolar`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 4, `Matrix ${s + 1} Bypass`, 0, 1, 0, 1, '', false, 'bool');
   }
 
   // EQ Global (400..422)
@@ -793,6 +843,17 @@ export const PARAM_META = (function buildParamMeta() {
 
   return Object.freeze(meta);
 })();
+
+export const MOD_DEST_IDS = Object.freeze(
+  Object.keys(PARAM_META).map(Number).filter(isModDest).sort((x, y) => x - y)
+);
+
+export function modDestName(id) {
+  const n = Number(id) | 0;
+  if (!n) return 'None';
+  if (n === 4) return 'Pitch (All)';
+  return PARAM_META[n] ? PARAM_META[n].name : `Param ${n}`;
+}
 
 export function formatParamValue(id, val) {
   const m = PARAM_META[id];
@@ -1031,6 +1092,17 @@ export function createKnob(container, opts) {
   let startY = 0;
   let startNorm = 0;
   let lastTapTime = 0;
+  let assignDrag = false;
+  let startDepth = 0;
+  let pressTimer = null;
+  let pressMoved = false;
+  const assign = options.modAssign || null;
+  const clearPress = () => {
+    if (pressTimer) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
 
   const commitValue = (nextVal, emit) => {
     const clamped = clampVal(nextVal);
@@ -1045,8 +1117,38 @@ export function createKnob(container, opts) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     const now = performance.now();
+    if (assign && assign.isArmed()) {
+      const dbl = now - lastTapTime < 280;
+      lastTapTime = dbl ? 0 : now;
+      if (typeof assign.begin === 'function') assign.begin();
+      if (dbl) {
+        assign.setDepth(0);
+        return;
+      }
+      assignDrag = true;
+      startY = e.clientY;
+      startDepth = assign.getDepth();
+      try {
+        dialWrap.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      dialWrap.classList.add('is-dragging');
+      return;
+    }
+    if (assign && typeof assign.onLongPress === 'function') {
+      pressMoved = false;
+      clearPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (pressMoved) return;
+        dragging = false;
+        dialWrap.classList.remove('is-dragging');
+        if (typeof options.onEnd === 'function') options.onEnd();
+        assign.onLongPress(dialWrap);
+      }, 520);
+    }
     if (now - lastTapTime < 280) {
       lastTapTime = 0;
+      clearPress();
       if (typeof options.onStart === 'function') options.onStart();
       commitValue(defaultVal, true);
       if (typeof options.onEnd === 'function') options.onEnd();
@@ -1066,15 +1168,34 @@ export function createKnob(container, opts) {
   });
 
   dialWrap.addEventListener('pointermove', (e) => {
+    if (assignDrag) {
+      e.preventDefault();
+      const d = startDepth + (startY - e.clientY) / (e.shiftKey ? 750 : 160);
+      assign.setDepth(Math.max(-1, Math.min(1, d)));
+      return;
+    }
     if (!dragging) return;
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
     const dy = startY - e.clientY;
+    if (Math.abs(dy) > 6) {
+      pressMoved = true;
+      clearPress();
+    }
     const nextT = Math.max(0, Math.min(1, startNorm + dy / sens));
     commitValue(normToVal(nextT), true);
   });
 
   const endDrag = (e) => {
+    clearPress();
+    if (assignDrag) {
+      assignDrag = false;
+      dialWrap.classList.remove('is-dragging');
+      try {
+        dialWrap.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+      return;
+    }
     if (!dragging) return;
     dragging = false;
     dialWrap.classList.remove('is-dragging');
@@ -1088,8 +1209,15 @@ export function createKnob(container, opts) {
 
   dialWrap.addEventListener('pointerup', endDrag);
   dialWrap.addEventListener('pointercancel', endDrag);
+  dialWrap.addEventListener('contextmenu', (e) => {
+    if (assign && typeof assign.onLongPress === 'function') {
+      e.preventDefault();
+      assign.onLongPress(dialWrap);
+    }
+  });
   dialWrap.addEventListener('dblclick', (e) => {
     e.preventDefault();
+    if (assign && assign.isArmed()) return;
     if (typeof options.onStart === 'function') options.onStart();
     commitValue(defaultVal, true);
     if (typeof options.onEnd === 'function') options.onEnd();
@@ -1123,11 +1251,17 @@ export function createKnob(container, opts) {
         render();
       }
     },
-    setModulation(depth, liveVal) {
-      modDepth = Number.isFinite(depth) ? depth : 0;
-      modLiveVal = Number.isFinite(liveVal) ? liveVal : null;
+    setModulation(depth, liveVal, color) {
+      const d = Number.isFinite(depth) ? depth : 0;
+      const l = Number.isFinite(liveVal) ? liveVal : null;
+      const c = color || '#2ba6e1';
+      if (d === modDepth && l === modLiveVal && c === modRing.getAttribute('stroke')) return;
+      modDepth = d;
+      modLiveVal = l;
+      modRing.setAttribute('stroke', c);
       render();
     },
+    dial: dialWrap,
     getValue() {
       return currentVal;
     },

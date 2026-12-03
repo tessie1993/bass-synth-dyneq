@@ -1,5 +1,5 @@
 // Serum 2-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters,
-// Macros 1-4, ENV 1-3, LFO 1-4, 12-Slot Mod Matrix, FX Rack + Live Oscilloscope)
+// Macros 1-4, ENV 1-3, LFO 1-4, 32-Slot Mod Matrix with long-press mapping, FX Rack + Live Oscilloscope)
 
 import {
   PARAM_ID,
@@ -17,7 +17,12 @@ import {
   LFO_SYNC_DIV_NAMES,
   DIST_TYPE_NAMES,
   MOD_SOURCE_NAMES,
-  MOD_DEST_NAMES,
+  MOD_SOURCE_SHORT,
+  MOD_SOURCE_COLORS,
+  MOD_SLOT_COUNT,
+  MOD_DEST_IDS,
+  modDestName,
+  isModDest,
   oscParam,
   envParam,
   lfoParam,
@@ -138,6 +143,201 @@ export function mountSynthUi(container, engine) {
     return wrap;
   }
 
+  // --- Modulation mapping: arm a source, then drag knobs to set depth ---
+  let armedSource = 0;
+  const armListeners = [];
+
+  function findSlot(src, destId) {
+    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+      if (
+        Math.round(engine.getParam(matrixParam(s, 0))) === src &&
+        Math.round(engine.getParam(matrixParam(s, 1))) === destId
+      ) {
+        return s;
+      }
+    }
+    return -1;
+  }
+
+  function findFreeSlot() {
+    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+      if (
+        Math.round(engine.getParam(matrixParam(s, 0))) === 0 ||
+        Math.round(engine.getParam(matrixParam(s, 1))) === 0
+      ) {
+        return s;
+      }
+    }
+    return -1;
+  }
+
+  function clearSlot(s) {
+    engine.setParam(matrixParam(s, 2), 0, false);
+    engine.setParam(matrixParam(s, 0), 0, false);
+    engine.setParam(matrixParam(s, 1), 0, false);
+    engine.setParam(matrixParam(s, 3), 0, false);
+    engine.setParam(matrixParam(s, 4), 0, false);
+  }
+
+  function getMapDepth(src, destId) {
+    const s = findSlot(src, destId);
+    return s < 0 ? 0 : engine.getParam(matrixParam(s, 2));
+  }
+
+  function setMapDepth(src, destId, depth) {
+    let s = findSlot(src, destId);
+    if (Math.abs(depth) < 0.01) {
+      if (s >= 0) clearSlot(s);
+      return true;
+    }
+    if (s < 0) {
+      s = findFreeSlot();
+      if (s < 0) {
+        showMapToast('All 32 matrix slots are in use');
+        return false;
+      }
+      engine.setParam(matrixParam(s, 0), src, false);
+      engine.setParam(matrixParam(s, 1), destId, false);
+      engine.setParam(matrixParam(s, 3), 0, false);
+      engine.setParam(matrixParam(s, 4), 0, false);
+    }
+    engine.setParam(matrixParam(s, 2), depth, false);
+    return true;
+  }
+
+  function armSource(src) {
+    armedSource = armedSource === src ? 0 : src;
+    root.classList.toggle('is-mapping', armedSource > 0);
+    root.style.setProperty('--map-color', MOD_SOURCE_COLORS[armedSource] || '#2ba6e1');
+    closeKnobMenu();
+    for (let i = 0; i < armListeners.length; i++) armListeners[i]();
+    updateKnobModRings(engine.getTelemetry());
+  }
+
+  function bindLongPress(el, src) {
+    let timer = null;
+    let fired = false;
+    const cancel = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    };
+    el.addEventListener('pointerdown', () => {
+      fired = false;
+      cancel();
+      timer = setTimeout(() => {
+        fired = true;
+        armSource(src);
+      }, 480);
+    });
+    el.addEventListener('pointerup', cancel);
+    el.addEventListener('pointerleave', cancel);
+    el.addEventListener('pointercancel', cancel);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.addEventListener(
+      'click',
+      (e) => {
+        if (fired) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          fired = false;
+        }
+      },
+      true
+    );
+    el.classList.add('s2-mod-source');
+    el.title = 'Long-press to map this source to knobs';
+    armListeners.push(() => el.classList.toggle('is-armed', armedSource === src));
+  }
+
+  let knobMenu = null;
+  function closeKnobMenu() {
+    if (knobMenu) {
+      knobMenu.remove();
+      knobMenu = null;
+    }
+  }
+
+  let toastTimer = null;
+  function showMapToast(text) {
+    mapHint.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(syncMapBar, 1800);
+  }
+
+  function openKnobMenu(id, anchor) {
+    closeKnobMenu();
+    const menu = document.createElement('div');
+    menu.className = 's2-knob-menu';
+    const title = document.createElement('div');
+    title.className = 's2-knob-menu-title';
+    title.textContent = modDestName(id);
+    menu.appendChild(title);
+
+    let any = false;
+    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+      const src = Math.round(engine.getParam(matrixParam(s, 0)));
+      if (!src || Math.round(engine.getParam(matrixParam(s, 1))) !== id) continue;
+      any = true;
+      const row = document.createElement('div');
+      row.className = 's2-knob-menu-row';
+      const lbl = document.createElement('span');
+      lbl.textContent = `${MOD_SOURCE_NAMES[src]}  ${Math.round(engine.getParam(matrixParam(s, 2)) * 100)}%`;
+      lbl.style.color = MOD_SOURCE_COLORS[src];
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 's2-step-btn';
+      del.textContent = '×';
+      del.setAttribute('aria-label', `Remove ${MOD_SOURCE_NAMES[src]} mapping`);
+      del.addEventListener('click', () => {
+        engine.pushUndo();
+        clearSlot(s);
+        openKnobMenu(id, anchor);
+      });
+      row.appendChild(lbl);
+      row.appendChild(del);
+      menu.appendChild(row);
+    }
+    if (!any) {
+      const none = document.createElement('div');
+      none.className = 's2-knob-menu-empty';
+      none.textContent = 'No modulation yet. Pick a source:';
+      menu.appendChild(none);
+    }
+    const chips = document.createElement('div');
+    chips.className = 's2-knob-menu-chips';
+    for (let src = 1; src < MOD_SOURCE_NAMES.length; src++) {
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 's2-map-chip';
+      c.textContent = MOD_SOURCE_SHORT[src];
+      c.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
+      c.addEventListener('click', () => {
+        if (armedSource !== src) armSource(src);
+        closeKnobMenu();
+      });
+      chips.appendChild(c);
+    }
+    menu.appendChild(chips);
+
+    document.body.appendChild(menu);
+    const r = anchor.getBoundingClientRect();
+    const mw = menu.offsetWidth;
+    const mh = menu.offsetHeight;
+    const left = Math.max(6, Math.min(window.innerWidth - mw - 6, r.left + r.width / 2 - mw / 2));
+    const top = r.bottom + mh + 8 > window.innerHeight ? Math.max(6, r.top - mh - 6) : r.bottom + 6;
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+    knobMenu = menu;
+  }
+
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (knobMenu && !knobMenu.contains(e.target)) closeKnobMenu();
+    },
+    true
+  );
+
   function mountParamKnob(parent, id, overrides) {
     const meta = PARAM_META[id] || { name: `P${id}`, min: 0, max: 1, default: 0, unit: '', log: false };
     let startedUndo = false;
@@ -152,6 +352,15 @@ export function mountSynthUi(container, engine) {
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
+      modAssign: isModDest(id)
+        ? {
+            isArmed: () => armedSource > 0,
+            begin: () => engine.pushUndo(),
+            getDepth: () => getMapDepth(armedSource, id),
+            setDepth: (d) => setMapDepth(armedSource, id, d),
+            onLongPress: (anchor) => openKnobMenu(id, anchor),
+          }
+        : null,
       onStart: () => {
         if (!startedUndo) {
           engine.pushUndo();
@@ -166,6 +375,7 @@ export function mountSynthUi(container, engine) {
       },
     });
     knobRegistry.set(id, k);
+    if (isModDest(id)) k.el.classList.add('is-mod-dest');
     registerSync(id, () => {
       k.setValue(engine.getParam(id));
     });
@@ -195,6 +405,51 @@ export function mountSynthUi(container, engine) {
     subTabBtns[t.id] = b;
   }
   root.appendChild(subTabBar);
+
+  // Mapping bar: tap a chip (or long-press an ENV/LFO tab) to arm a source
+  const mapBar = document.createElement('div');
+  mapBar.className = 's2-map-bar';
+  const mapLabel = document.createElement('span');
+  mapLabel.className = 's2-map-label';
+  mapLabel.textContent = 'MAP';
+  mapBar.appendChild(mapLabel);
+  const mapChips = document.createElement('div');
+  mapChips.className = 's2-map-chips';
+  for (let src = 1; src < MOD_SOURCE_NAMES.length; src++) {
+    const c = document.createElement('button');
+    c.type = 'button';
+    c.className = 's2-map-chip';
+    c.textContent = MOD_SOURCE_SHORT[src];
+    c.title = `Map ${MOD_SOURCE_NAMES[src]} to knobs`;
+    c.setAttribute('aria-label', `Map ${MOD_SOURCE_NAMES[src]} to knobs`);
+    c.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
+    c.addEventListener('click', () => armSource(src));
+    armListeners.push(() => {
+      c.classList.toggle('is-armed', armedSource === src);
+      c.setAttribute('aria-pressed', armedSource === src ? 'true' : 'false');
+    });
+    mapChips.appendChild(c);
+  }
+  mapBar.appendChild(mapChips);
+  const mapHint = document.createElement('span');
+  mapHint.className = 's2-map-hint';
+  mapBar.appendChild(mapHint);
+  const mapDone = document.createElement('button');
+  mapDone.type = 'button';
+  mapDone.className = 's2-toggle s2-map-done';
+  mapDone.textContent = 'DONE';
+  mapDone.addEventListener('click', () => armSource(armedSource));
+  mapBar.appendChild(mapDone);
+  root.appendChild(mapBar);
+
+  function syncMapBar() {
+    mapHint.textContent = armedSource
+      ? `${MOD_SOURCE_NAMES[armedSource]}: drag a knob to set depth, double-tap to remove`
+      : 'Pick a source, then drag knobs. Long-press a knob to see its mappings.';
+    mapDone.style.display = armedSource ? '' : 'none';
+  }
+  armListeners.push(syncMapBar);
+  syncMapBar();
 
   function setSubTab(tab) {
     const valid = subTabBtns[tab] ? tab : 'osc';
@@ -848,11 +1103,13 @@ export function mountSynthUi(container, engine) {
   const macroGrid = document.createElement('div');
   macroGrid.className = 's2-macro-grid';
   for (let m = 0; m < 4; m++) {
-    mountParamKnob(macroGrid, PARAM_ID.MACRO_1 + m, {
+    const mk = mountParamKnob(macroGrid, PARAM_ID.MACRO_1 + m, {
       label: `M${m + 1}`,
       size: 48,
-      color: '#2ba6e1',
+      color: '#c77dff',
     });
+    const mLabel = mk.el.querySelector('.knob-label');
+    if (mLabel) bindLongPress(mLabel, 8 + m);
   }
   macroCard.appendChild(macroGrid);
   modRow.appendChild(macroCard);
@@ -877,6 +1134,7 @@ export function mountSynthUi(container, engine) {
       envPanes.forEach((p, idx) => p.classList.toggle('is-active', idx === e));
       drawEnvCanvas();
     });
+    bindLongPress(b, 1 + e);
     envHead.appendChild(b);
     envTabs.push(b);
   }
@@ -1019,6 +1277,7 @@ export function mountSynthUi(container, engine) {
       lfoPanes.forEach((p, idx) => p.classList.toggle('is-active', idx === l));
       drawLfoCanvas();
     });
+    bindLongPress(b, 4 + l);
     lfoHead.appendChild(b);
     lfoTabs.push(b);
   }
@@ -1308,20 +1567,23 @@ export function mountSynthUi(container, engine) {
   };
   drawScope(null);
 
-  // --- 12-SLOT MODULATION MATRIX ---
+  // --- 32-SLOT MODULATION MATRIX ---
   const mtxCard = document.createElement('section');
   mtxCard.className = 's2-panel s2-matrix-panel';
   mtxCard.dataset.section = 'fx';
 
   const mtxHead = document.createElement('div');
   mtxHead.className = 's2-panel-head';
-  mtxHead.innerHTML = '<span class="s2-panel-title">MOD MATRIX (12 SLOTS · SYNTH → EQ)</span>';
+  const mtxTitle = document.createElement('span');
+  mtxTitle.className = 's2-panel-title';
+  mtxHead.appendChild(mtxTitle);
   mtxCard.appendChild(mtxHead);
 
   const mtxTable = document.createElement('div');
   mtxTable.className = 's2-matrix-list';
+  const mtxRows = [];
 
-  for (let slot = 0; slot < 12; slot++) {
+  for (let slot = 0; slot < MOD_SLOT_COUNT; slot++) {
     const row = document.createElement('div');
     row.className = 's2-matrix-row';
 
@@ -1333,9 +1595,31 @@ export function mountSynthUi(container, engine) {
     const pDst = matrixParam(slot, 1);
     const pAmt = matrixParam(slot, 2);
     const pBip = matrixParam(slot, 3);
+    const pByp = matrixParam(slot, 4);
 
     const srcSel = makeSelect(pSrc, MOD_SOURCE_NAMES, 's2-mtx-sel');
-    const dstSel = makeSelect(pDst, MOD_DEST_NAMES, 's2-mtx-sel');
+
+    const dstSel = document.createElement('select');
+    dstSel.className = 's2-select s2-mtx-sel';
+    dstSel.setAttribute('aria-label', `Matrix ${slot + 1} destination`);
+    const noneOpt = document.createElement('option');
+    noneOpt.value = '0';
+    noneOpt.textContent = 'None';
+    dstSel.appendChild(noneOpt);
+    for (let i = 0; i < MOD_DEST_IDS.length; i++) {
+      const opt = document.createElement('option');
+      opt.value = String(MOD_DEST_IDS[i]);
+      opt.textContent = modDestName(MOD_DEST_IDS[i]);
+      dstSel.appendChild(opt);
+    }
+    dstSel.addEventListener('change', () => {
+      engine.setParam(pDst, Number(dstSel.value), true);
+    });
+    const syncDst = () => {
+      dstSel.value = String(Math.round(engine.getParam(pDst)));
+    };
+    registerSync(pDst, syncDst);
+    syncDst();
 
     const amtWrap = document.createElement('div');
     amtWrap.className = 's2-mtx-amt-wrap';
@@ -1345,6 +1629,7 @@ export function mountSynthUi(container, engine) {
     amtRange.max = '1';
     amtRange.step = '0.01';
     amtRange.className = 's2-mtx-range';
+    amtRange.setAttribute('aria-label', `Matrix ${slot + 1} amount`);
     const amtReadout = document.createElement('span');
     amtReadout.className = 's2-mtx-val';
 
@@ -1375,84 +1660,128 @@ export function mountSynthUi(container, engine) {
       const b = engine.getParam(pBip) >= 0.5;
       bipBtn.textContent = b ? '↔' : '→';
       bipBtn.title = b ? 'Bipolar' : 'Unipolar';
+      bipBtn.setAttribute('aria-label', bipBtn.title);
       bipBtn.classList.toggle('is-active', b);
     };
     registerSync(pBip, syncBip);
     syncBip();
+
+    const bypBtn = document.createElement('button');
+    bypBtn.type = 'button';
+    bypBtn.className = 's2-toggle s2-bip-btn';
+    bypBtn.textContent = 'B';
+    bypBtn.title = 'Bypass this row';
+    bypBtn.setAttribute('aria-label', 'Bypass this row');
+    bypBtn.addEventListener('click', () => {
+      engine.setParam(pByp, engine.getParam(pByp) >= 0.5 ? 0 : 1, true);
+    });
+    const syncByp = () => {
+      const on = engine.getParam(pByp) >= 0.5;
+      bypBtn.classList.toggle('is-active', on);
+      row.classList.toggle('is-bypassed', on);
+    };
+    registerSync(pByp, syncByp);
+    syncByp();
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 's2-step-btn';
+    delBtn.textContent = '×';
+    delBtn.title = 'Clear this row';
+    delBtn.setAttribute('aria-label', 'Clear this row');
+    delBtn.addEventListener('click', () => {
+      engine.pushUndo();
+      clearSlot(slot);
+    });
 
     row.appendChild(idxLbl);
     row.appendChild(srcSel);
     row.appendChild(dstSel);
     row.appendChild(amtWrap);
     row.appendChild(bipBtn);
+    row.appendChild(bypBtn);
+    row.appendChild(delBtn);
     mtxTable.appendChild(row);
+    mtxRows.push(row);
   }
   mtxCard.appendChild(mtxTable);
   lowerRow.appendChild(mtxCard);
 
-  // Mapping from ModDest enum index (1..11) to target Param ID for cyan knob rings
-  const DEST_TO_PARAM = {
-    1: PARAM_ID.OSC_A_WT_POS,
-    2: PARAM_ID.OSC_A_WARP1_AMT,
-    3: PARAM_ID.OSC_A_WARP2_AMT,
-    4: PARAM_ID.OSC_B_WT_POS,
-    5: PARAM_ID.OSC_B_WARP1_AMT,
-    6: PARAM_ID.OSC_C_WT_POS,
-    7: PARAM_ID.FILTER1_CUTOFF,
-    8: PARAM_ID.FILTER1_RES,
-    9: PARAM_ID.FILTER2_CUTOFF,
-    10: PARAM_ID.FILTER2_RES,
-    11: PARAM_ID.FX_DIST_DRIVE,
-  };
+  // Show used rows plus the first empty one
+  function syncMatrixRows() {
+    let used = 0;
+    let shownEmpty = false;
+    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
+      const inUse =
+        Math.round(engine.getParam(matrixParam(s, 0))) !== 0 ||
+        Math.round(engine.getParam(matrixParam(s, 1))) !== 0;
+      if (inUse) used++;
+      const show = inUse || !shownEmpty;
+      if (!inUse) shownEmpty = true;
+      mtxRows[s].style.display = show ? '' : 'none';
+    }
+    mtxTitle.textContent = `MOD MATRIX (${used}/${MOD_SLOT_COUNT} USED · SYNTH → EQ)`;
+  }
+
+  function sourceLevel(src, telemetry) {
+    if (src >= 1 && src <= 3 && telemetry && telemetry.length >= 800) return telemetry[797 + (src - 1)];
+    if (src >= 4 && src <= 7 && telemetry && telemetry.length >= 797) return telemetry[793 + (src - 4)];
+    if (src >= 8 && src <= 11) return engine.getParam(PARAM_ID.MACRO_1 + (src - 8));
+    if (src === 12) return 0.85;
+    return 0;
+  }
+
+  // Knob-ring span per unit of matrix amount, matching the engine's destination scaling
+  function ringScale(pid, meta) {
+    if (pid === 182 || pid === 192) return (5 * Math.LN2) / Math.log(meta.max / meta.min);
+    if (pid === 183 || pid === 193) return 0.7 / (meta.max - meta.min);
+    if (pid >= 230 && pid <= 269) return (3 * Math.LN2) / Math.log(meta.max / meta.min);
+    if (pid >= 100 && pid <= 159 && (pid - 100) % 20 === 5) return 0.5;
+    return 1 / (meta.max - meta.min || 1);
+  }
 
   function updateKnobModRings(telemetry) {
     const accumDepth = {};
     const accumLive = {};
+    const accumColor = {};
 
-    for (let slot = 0; slot < 12; slot++) {
+    for (let slot = 0; slot < MOD_SLOT_COUNT; slot++) {
       const src = Math.round(engine.getParam(matrixParam(slot, 0)));
-      const dst = Math.round(engine.getParam(matrixParam(slot, 1)));
+      const targetId = Math.round(engine.getParam(matrixParam(slot, 1)));
       const amt = engine.getParam(matrixParam(slot, 2));
-      const bip = engine.getParam(matrixParam(slot, 3)) >= 0.5;
-      const targetId = DEST_TO_PARAM[dst];
       if (!src || !targetId || Math.abs(amt) < 0.002) continue;
+      if (engine.getParam(matrixParam(slot, 4)) >= 0.5) continue;
+      if (armedSource && src !== armedSource) continue;
+      const bip = engine.getParam(matrixParam(slot, 3)) >= 0.5;
 
       accumDepth[targetId] = (accumDepth[targetId] || 0) + amt;
-
-      let srcVal = 0;
-      if (src >= 1 && src <= 3 && telemetry && telemetry.length >= 800) {
-        srcVal = telemetry[797 + (src - 1)];
-      } else if (src >= 4 && src <= 7 && telemetry && telemetry.length >= 797) {
-        srcVal = telemetry[793 + (src - 4)];
-      } else if (src >= 8 && src <= 11) {
-        srcVal = engine.getParam(PARAM_ID.MACRO_1 + (src - 8));
-      } else if (src === 12) {
-        srcVal = 0.85;
-      }
-      const modSignal = bip ? srcVal * 2 - 1 : srcVal;
-      accumLive[targetId] = (accumLive[targetId] || 0) + modSignal * amt;
+      accumColor[targetId] = accumColor[targetId] && accumColor[targetId] !== MOD_SOURCE_COLORS[src]
+        ? '#eefdff'
+        : MOD_SOURCE_COLORS[src];
+      const srcVal = sourceLevel(src, telemetry);
+      accumLive[targetId] = (accumLive[targetId] || 0) + (bip ? srcVal * 2 - 1 : srcVal) * amt;
     }
 
     knobRegistry.forEach((knob, pid) => {
+      const meta = PARAM_META[pid];
       const depth = accumDepth[pid] || 0;
-      if (Math.abs(depth) > 0.002) {
-        const meta = PARAM_META[pid];
-        let liveAbs = null;
-        if (meta && Object.prototype.hasOwnProperty.call(accumLive, pid)) {
-          const base = engine.getParam(pid);
-          if (meta.log && meta.min > 0) {
-            const baseNorm = Math.log(base / meta.min) / Math.log(meta.max / meta.min);
-            const modNorm = Math.max(0, Math.min(1, baseNorm + accumLive[pid]));
-            liveAbs = meta.min * Math.pow(meta.max / meta.min, modNorm);
-          } else {
-            const span = meta.max - meta.min;
-            liveAbs = Math.max(meta.min, Math.min(meta.max, base + accumLive[pid] * span));
-          }
-        }
-        knob.setModulation(depth, liveAbs);
-      } else {
+      if (!meta || Math.abs(depth) <= 0.002) {
         knob.setModulation(0, null);
+        return;
       }
+      const scale = ringScale(pid, meta);
+      const base = engine.getParam(pid);
+      const live = accumLive[pid] * scale;
+      let liveAbs;
+      if (meta.log && meta.min > 0) {
+        const baseNorm = Math.log(base / meta.min) / Math.log(meta.max / meta.min);
+        const modNorm = Math.max(0, Math.min(1, baseNorm + live));
+        liveAbs = meta.min * Math.pow(meta.max / meta.min, modNorm);
+      } else {
+        const span = meta.max - meta.min;
+        liveAbs = Math.max(meta.min, Math.min(meta.max, base + live * span));
+      }
+      knob.setModulation(depth * scale, liveAbs, accumColor[pid]);
     });
   }
 
@@ -1464,6 +1793,7 @@ export function mountSynthUi(container, engine) {
     drawFilterCanvas();
     drawEnvCanvas();
     drawLfoCanvas();
+    syncMatrixRows();
     updateKnobModRings(engine.getTelemetry());
   }
 
@@ -1480,7 +1810,8 @@ export function mountSynthUi(container, engine) {
     if (fns) {
       for (let i = 0; i < fns.length; i++) fns[i]();
     }
-    if (id >= 300 && id <= 347) {
+    if (id >= 800 && id <= 1055) {
+      syncMatrixRows();
       updateKnobModRings(engine.getTelemetry());
     }
   });
