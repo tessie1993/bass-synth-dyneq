@@ -446,6 +446,7 @@ const FXUI_DRAW = {
 // ctx: { engine, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper, openEq }
 export function mountFxRack(parent, ctx) {
   const { engine, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper } = ctx;
+  const markModDest = ctx.markModDest || ((e) => e);
   const get = (id) => engine.getParam(id);
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
@@ -852,7 +853,7 @@ export function mountFxRack(parent, ctx) {
       e.stopPropagation();
       engine.setParam(fxuiBypassId(m), get(fxuiBypassId(m)) >= 0.5 ? 0 : 1, true);
     });
-    return b;
+    return markModDest(b, fxuiBypassId(m));
   }
 
   function buildControl(m, c, grid) {
@@ -900,7 +901,7 @@ export function mountFxRack(parent, ctx) {
       };
       registerSync(c[1], sync);
       sync();
-      node.appendChild(seg);
+      node.appendChild(markModDest(seg, c[1]));
     } else if (kind === 'm') {
       node = el('div', 's2-fxr-wide s2-fxr-mode');
       node.appendChild(el('div', 'knob-label', c[3]));

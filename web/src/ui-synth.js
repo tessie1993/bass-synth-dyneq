@@ -69,6 +69,40 @@ export function mountSynthUi(container, engine) {
   const content = createContentLibrary(engine);
   window.__BASS_SYNTH_CONTENT__ = content;
   const knobRegistry = new Map(); // paramId -> knob instances for mod rings
+  const switchRegistry = [];
+
+  function markModDest(el, idOrFn) {
+    const getId = typeof idOrFn === 'function' ? idOrFn : () => idOrFn;
+    const apply = () => {
+      const id = String(getId());
+      if (el.dataset.paramId === id) return;
+      el.dataset.paramId = id;
+      el.classList.toggle('is-mod-dest', isModDest(Number(id)));
+    };
+    apply();
+    if (!isModDest(getId()) && typeof idOrFn !== 'function') return el;
+    el.classList.add('s2-mod-switch');
+    switchRegistry.push({ el, getId, apply });
+    el.addEventListener('contextmenu', (e) => {
+      const id = getId();
+      if (!isModDest(id)) return;
+      e.preventDefault();
+      openKnobMenu(id, el);
+    });
+    return el;
+  }
+
+  function registerModKnob(id, k) {
+    if (!knobRegistry.has(id)) knobRegistry.set(id, []);
+    knobRegistry.get(id).push(k);
+    k.el.dataset.paramId = String(id);
+    if (isModDest(id)) k.el.classList.add('is-mod-dest');
+    k.el.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      openKnobMenu(id, k.el);
+    });
+    return k;
+  }
 
   const telEnv = (t, e) => {
     if (!t) return 0;
@@ -108,6 +142,7 @@ export function mountSynthUi(container, engine) {
     };
     registerSync(id, sync);
     sync();
+    markModDest(sel, id);
     return sel;
   }
 
@@ -127,6 +162,7 @@ export function mountSynthUi(container, engine) {
     };
     registerSync(id, sync);
     sync();
+    markModDest(btn, id);
     return btn;
   }
 
@@ -147,6 +183,7 @@ export function mountSynthUi(container, engine) {
     };
     registerSync(id, sync);
     sync();
+    markModDest(btn, id);
     return btn;
   }
 
@@ -182,6 +219,7 @@ export function mountSynthUi(container, engine) {
     wrap.appendChild(dec);
     wrap.appendChild(valEl);
     wrap.appendChild(inc);
+    markModDest(wrap, id);
     return wrap;
   }
 
@@ -237,7 +275,7 @@ export function mountSynthUi(container, engine) {
     if (s < 0) {
       s = findFreeSlot();
       if (s < 0) {
-        showMapToast('All 32 matrix slots are in use');
+        showMapToast(`All ${MOD_SLOT_COUNT} matrix slots are in use`);
         return false;
       }
       engine.setParam(matrixParam(s, 0), src, false);
@@ -287,8 +325,9 @@ export function mountSynthUi(container, engine) {
   }
 
   function dropTargetAt(x, y) {
+    for (let i = 0; i < switchRegistry.length; i++) switchRegistry[i].apply();
     const el = document.elementFromPoint(x, y);
-    return el && el.closest ? el.closest('.knob-widget.is-mod-dest') : null;
+    return el && el.closest ? el.closest('.knob-widget.is-mod-dest, .s2-mod-switch.is-mod-dest') : null;
   }
 
   function navTabAt(x, y) {
@@ -348,6 +387,7 @@ export function mountSynthUi(container, engine) {
     d.el.classList.add('is-drag-origin');
     root.style.setProperty('--drag-color', MOD_SOURCE_COLORS[d.src]);
     root.classList.add('is-dragging-source');
+    document.body.classList.add('s2-dragging-mod');
     moveSourceDrag(d);
     d.raf = requestAnimationFrame(autoScrollTick);
   }
@@ -406,6 +446,7 @@ export function mountSynthUi(container, engine) {
     if (d.tab) d.tab.classList.remove('is-drag-hover');
     d.el.classList.remove('is-drag-origin');
     root.classList.remove('is-dragging-source');
+    document.body.classList.remove('s2-dragging-mod');
     if (!drop || !d.picked) return;
     if (!d.moved) {
       openSourceMenu(d.src, d.el);
@@ -2673,6 +2714,7 @@ export function mountSynthUi(container, engine) {
     makeSelect,
     makeToggle,
     makeStepper,
+    markModDest,
     openEq: () => {
       const app = window.__BASS_SYNTH_APP__;
       if (app && typeof app.setView === 'function') app.setView('eq');
@@ -2766,6 +2808,18 @@ export function mountSynthUi(container, engine) {
       }
       for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(depth, liveAbs, accumColor[pid]);
     });
+    for (let i = 0; i < switchRegistry.length; i++) {
+      const w = switchRegistry[i];
+      w.apply();
+      const pid = w.getId();
+      const on = Math.abs(accumDepth[pid] || 0) > 0.002;
+      const col = on ? accumColor[pid] : '';
+      if (w.col === col) continue;
+      w.col = col;
+      w.el.classList.toggle('has-mod', on);
+      if (on) w.el.style.setProperty('--mod-color', col);
+      else w.el.style.removeProperty('--mod-color');
+    }
   }
 
   function syncAll() {
@@ -2801,7 +2855,7 @@ export function mountSynthUi(container, engine) {
     if (fns) {
       for (let i = 0; i < fns.length; i++) fns[i]();
     }
-    if (id >= 800 && id <= 1055) {
+    if ((id >= 800 && id <= 1055) || (id >= 3000 && id <= 3319)) {
       syncMatrixRows();
       updateKnobModRings(engine.getTelemetry());
     }
@@ -2819,5 +2873,6 @@ export function mountSynthUi(container, engine) {
     seqUi,
     onViewChange,
     navEl: subTabBar,
+    modHooks: { markModDest, registerModKnob },
   };
 }
