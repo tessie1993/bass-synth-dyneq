@@ -55,6 +55,7 @@ import {
   createKnob,
 } from './params.js';
 import { encodeWav, encodeMidiClip } from './audio-engine.js';
+import { mountSeqUi } from './ui-seq.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -2385,17 +2386,7 @@ export function mountSynthUi(container, engine) {
     }, 30);
   });
   midiBtn.addEventListener('click', () => {
-    const len = Math.round(engine.getParam(1664));
-    const steps = [];
-    for (let st = 0; st < len; st++) {
-      steps.push({ note: Math.round(engine.getParam(clipParam(st, 0))), vel: engine.getParam(clipParam(st, 1)) });
-    }
-    if (!steps.some((x) => x.note >= 0)) {
-      recStatus.textContent = 'The clip is empty. Add notes on the ARP / CLIP page first.';
-      return;
-    }
-    saveBlob(encodeMidiClip(steps, engine.getParam(PARAM_ID.BPM)), 'bass-clip.mid');
-    recStatus.textContent = `Exported ${len} steps as bass-clip.mid`;
+    recStatus.textContent = seqUi.exportMidi() ? 'Exported the clip as a MIDI file' : 'The clip is empty. Add notes on the ARP / CLIP page first.';
   });
   pageRow.appendChild(recCard);
 
@@ -2836,184 +2827,8 @@ export function mountSynthUi(container, engine) {
   mixCard.appendChild(mixGrid);
   pageRow.appendChild(mixCard);
 
-  // --- ARPEGGIATOR ---
-  const arpCard = document.createElement('section');
-  arpCard.className = 's2-panel s2-arp-panel';
-  arpCard.dataset.section = 'seq';
-  const arpHead = document.createElement('div');
-  arpHead.className = 's2-panel-head';
-  arpHead.appendChild(makeLedButton(1500, 'Enable arpeggiator'));
-  arpHead.insertAdjacentHTML('beforeend', '<span class="s2-panel-title">ARPEGGIATOR</span>');
-  arpHead.appendChild(makeToggle(1506, 'LATCH', 'is-cyan'));
-  arpCard.appendChild(arpHead);
-  const arpBody = document.createElement('div');
-  arpBody.className = 's2-arp-body';
-  const arpSelRow = document.createElement('div');
-  arpSelRow.className = 's2-inline-row';
-  const arpMode = makeSelect(1501, ARP_MODE_NAMES, 's2-lfo-sel');
-  arpMode.setAttribute('aria-label', 'Arp mode');
-  const arpRate = makeSelect(1502, ARP_RATE_NAMES, 's2-lfo-sel');
-  arpRate.setAttribute('aria-label', 'Arp rate');
-  arpSelRow.appendChild(arpMode);
-  arpSelRow.appendChild(arpRate);
-  arpSelRow.appendChild(makeStepper(1503, 1, 4, 'OCT'));
-  arpBody.appendChild(arpSelRow);
-  const arpKnobs = document.createElement('div');
-  arpKnobs.className = 's2-knob-row';
-  mountParamKnob(arpKnobs, 1504, { label: 'GATE', size: 42, color: '#f2a33a' });
-  mountParamKnob(arpKnobs, 1505, { label: 'SWING', size: 42, color: '#f2a33a' });
-  arpBody.appendChild(arpKnobs);
-  const arpNote = document.createElement('div');
-  arpNote.className = 's2-knob-menu-empty';
-  arpNote.textContent = 'Hold keys on the keyboard to arpeggiate. Latch keeps them going.';
-  arpBody.appendChild(arpNote);
-  arpCard.appendChild(arpBody);
-  pageRow.appendChild(arpCard);
-
-  // --- CLIP SEQUENCER ---
-  const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  const noteName = (n) => (n < 0 ? '·' : NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1));
-  const clipCard = document.createElement('section');
-  clipCard.className = 's2-panel s2-clip-panel';
-  clipCard.dataset.section = 'seq';
-  const clipHead = document.createElement('div');
-  clipHead.className = 's2-panel-head';
-  clipHead.innerHTML = '<span class="s2-panel-title">CLIP SEQUENCER</span>';
-  const clipUse = document.createElement('button');
-  clipUse.type = 'button';
-  clipUse.className = 's2-toggle is-cyan';
-  clipUse.textContent = 'USE CLIP';
-  clipUse.title = 'Play this clip as the sequencer pattern';
-  clipUse.addEventListener('click', () => {
-    const on = Math.round(engine.getParam(PARAM_ID.PATTERN_IDX)) === CLIP_PATTERN_INDEX;
-    engine.setParam(PARAM_ID.PATTERN_IDX, on ? 0 : CLIP_PATTERN_INDEX, true);
-  });
-  clipHead.appendChild(clipUse);
-  clipHead.appendChild(makeToggle(PARAM_ID.PATTERN_PLAY, 'PLAY', 'is-cyan'));
-  clipHead.appendChild(makeStepper(1664, 1, CLIP_STEPS, 'LEN'));
-  clipCard.appendChild(clipHead);
-
-  let clipSel = 0;
-  let clipLastNote = 36;
-  const clipGrid = document.createElement('div');
-  clipGrid.className = 's2-clip-grid';
-  const clipCells = [];
-  for (let st = 0; st < CLIP_STEPS; st++) {
-    const c = document.createElement('button');
-    c.type = 'button';
-    c.className = 's2-clip-cell';
-    c.setAttribute('aria-label', `Step ${st + 1}`);
-    c.addEventListener('click', () => {
-      if (clipSel === st) {
-        const cur = Math.round(engine.getParam(clipParam(st, 0)));
-        engine.setParam(clipParam(st, 0), cur < 0 ? clipLastNote : -1, true);
-      } else {
-        clipSel = st;
-      }
-      syncClip();
-    });
-    clipGrid.appendChild(c);
-    clipCells.push(c);
-  }
-  clipCard.appendChild(clipGrid);
-
-  const clipEdit = document.createElement('div');
-  clipEdit.className = 's2-clip-edit';
-  const clipSelLbl = document.createElement('span');
-  clipSelLbl.className = 's2-step-val s2-clip-sel';
-  clipEdit.appendChild(clipSelLbl);
-  const clipNudge = (label, delta, aria) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 's2-step-btn s2-clip-btn';
-    b.textContent = label;
-    b.setAttribute('aria-label', aria);
-    b.addEventListener('click', () => {
-      const cur = Math.round(engine.getParam(clipParam(clipSel, 0)));
-      const next = cur < 0 ? clipLastNote : Math.max(0, Math.min(127, cur + delta));
-      clipLastNote = next;
-      engine.setParam(clipParam(clipSel, 0), next, true);
-      syncClip();
-    });
-    clipEdit.appendChild(b);
-  };
-  clipNudge('−12', -12, 'Octave down');
-  clipNudge('−1', -1, 'Semitone down');
-  clipNudge('+1', 1, 'Semitone up');
-  clipNudge('+12', 12, 'Octave up');
-  const clipRest = document.createElement('button');
-  clipRest.type = 'button';
-  clipRest.className = 's2-toggle';
-  clipRest.textContent = 'REST';
-  clipRest.addEventListener('click', () => {
-    engine.setParam(clipParam(clipSel, 0), -1, true);
-    syncClip();
-  });
-  clipEdit.appendChild(clipRest);
-  const clipVel = document.createElement('input');
-  clipVel.type = 'range';
-  clipVel.min = '0.05';
-  clipVel.max = '1';
-  clipVel.step = '0.01';
-  clipVel.className = 's2-mtx-range';
-  clipVel.setAttribute('aria-label', 'Step velocity');
-  clipVel.addEventListener('input', () => engine.setParam(clipParam(clipSel, 1), Number(clipVel.value), false));
-  clipVel.addEventListener('change', () => engine.pushUndo());
-  const clipVelLbl = document.createElement('span');
-  clipVelLbl.className = 's2-micro-lbl';
-  clipVelLbl.textContent = 'VEL';
-  clipEdit.appendChild(clipVelLbl);
-  clipEdit.appendChild(clipVel);
-  const clipClear = document.createElement('button');
-  clipClear.type = 'button';
-  clipClear.className = 's2-toggle';
-  clipClear.textContent = 'CLEAR';
-  clipClear.addEventListener('click', () => {
-    engine.pushUndo();
-    for (let st = 0; st < CLIP_STEPS; st++) engine.setParam(clipParam(st, 0), -1, false);
-    syncClip();
-  });
-  clipEdit.appendChild(clipClear);
-  clipCard.appendChild(clipEdit);
-  pageRow.appendChild(clipCard);
-
-  let clipPlayStep = -1;
-  function syncClip() {
-    const len = Math.round(engine.getParam(1664));
-    const isClip = Math.round(engine.getParam(PARAM_ID.PATTERN_IDX)) === CLIP_PATTERN_INDEX;
-    clipUse.classList.toggle('is-active', isClip);
-    clipUse.setAttribute('aria-pressed', isClip ? 'true' : 'false');
-    for (let st = 0; st < CLIP_STEPS; st++) {
-      const n = Math.round(engine.getParam(clipParam(st, 0)));
-      const c = clipCells[st];
-      c.textContent = noteName(n);
-      c.classList.toggle('is-on', n >= 0);
-      c.classList.toggle('is-selected', st === clipSel);
-      c.classList.toggle('is-off', st >= len);
-      c.classList.toggle('is-playing', st === clipPlayStep);
-      c.style.setProperty('--vel', String(engine.getParam(clipParam(st, 1))));
-    }
-    const sn = Math.round(engine.getParam(clipParam(clipSel, 0)));
-    if (sn >= 0) clipLastNote = sn;
-    clipSelLbl.textContent = `STEP ${clipSel + 1}: ${sn < 0 ? 'REST' : noteName(sn)}`;
-    clipVel.value = String(engine.getParam(clipParam(clipSel, 1)));
-  }
-  function tickClip(t) {
-    let step = -1;
-    if (
-      t && t.length > 807 &&
-      engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5 &&
-      Math.round(engine.getParam(PARAM_ID.PATTERN_IDX)) === CLIP_PATTERN_INDEX
-    ) {
-      step = Math.round(t[807]) % Math.max(1, Math.round(engine.getParam(1664)));
-    }
-    if (step !== clipPlayStep) {
-      if (clipPlayStep >= 0) clipCells[clipPlayStep].classList.remove('is-playing');
-      clipPlayStep = step;
-      if (step >= 0 && clipCells[step]) clipCells[step].classList.add('is-playing');
-    }
-  }
-  syncClip();
+  // --- ARP + CLIP (Serum 2 modules) ---
+  const seqUi = mountSeqUi(pageRow, engine, { mountParamKnob });
 
   // ==========================================================
   // ROW 3: FX RACK + LIVE OSCILLOSCOPE + 12-SLOT MOD MATRIX
@@ -3724,7 +3539,6 @@ export function mountSynthUi(container, engine) {
     drawFilterCanvas();
     drawEnvCanvas();
     drawLfoCanvas();
-    syncClip();
     syncFxOrder();
     syncMatrixRows();
     updateKnobModRings(engine.getTelemetry());
@@ -3735,7 +3549,7 @@ export function mountSynthUi(container, engine) {
     drawEnvCanvas(t);
     drawLfoCanvas(t);
     drawScope(t);
-    tickClip(t);
+    seqUi.renderFrame(t);
     updateKnobModRings(t);
   }
 
@@ -3745,7 +3559,6 @@ export function mountSynthUi(container, engine) {
       for (let i = 0; i < fns.length; i++) fns[i]();
     }
     if (id >= 1200 && id <= 1359) drawLfoCanvas();
-    if ((id >= 1600 && id <= 1664) || id === PARAM_ID.PATTERN_IDX) syncClip();
     if (id >= 800 && id <= 1055) {
       syncMatrixRows();
       updateKnobModRings(engine.getTelemetry());
@@ -3761,6 +3574,7 @@ export function mountSynthUi(container, engine) {
     syncAll,
     renderFrame,
     setSubTab,
+    seqUi,
     onViewChange,
     navEl: subTabBar,
   };
