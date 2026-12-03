@@ -2666,3 +2666,62 @@ pub unsafe extern "C" fn engine_edit_target_get(ptr: *mut WasmHost) -> u32 {
     let _ = tgt(ptr);
     (*ptr).edit_target as u32
 }
+
+// ---- MIDI effect step data ----
+
+/// Step lanes of a device kind (0 for devices without steps).
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_lane_count(_ptr: *mut WasmHost, kind: u32) -> u32 {
+    bass_synth_dsp::session::midifx::lanes(kind.min(255) as u8).len() as u32
+}
+
+/// which 0 min, 1 max, 2 default, 3 integer (1/0); NaN for a bad kind or lane.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_lane_info(_ptr: *mut WasmHost, kind: u32, lane: u32, which: u32) -> f32 {
+    let Some(d) = bass_synth_dsp::session::midifx::lanes(kind.min(255) as u8).get(lane as usize) else { return f32::NAN };
+    match which {
+        0 => d.min,
+        1 => d.max,
+        2 => d.def,
+        _ => d.int as u8 as f32,
+    }
+}
+
+/// Default value of one step of a lane (some lanes have patterned defaults).
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_lane_default(_ptr: *mut WasmHost, kind: u32, lane: u32, step: u32) -> f32 {
+    bass_synth_dsp::session::midifx::lane_default(kind.min(255) as u8, lane as usize, step as usize)
+}
+
+/// One step value, NaN when there is no such device, lane or step.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_step_get(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32, step: u32) -> f32 {
+    (*ptr).engine.session.midifx_step_get(track as usize, slot as usize, lane as usize, step as usize).unwrap_or(f32::NAN)
+}
+
+/// Sets one step (clamped to the lane range); strokes on one lane merge into one undo step.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_step_set(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32, step: u32, v: f32) -> u32 {
+    (*ptr).engine.session.midifx_step_set(track as usize, slot as usize, lane as usize, step as usize, v) as u32
+}
+
+/// Writes the 64 steps of a lane into the ext PCM buffer; returns the count (0 when none).
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_steps_read(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.midifx_steps_read(track as usize, slot as usize, lane as usize, &mut host.ext_pcm) as u32
+}
+
+/// Sets the first `count` steps of a lane from the ext PCM buffer as one undo step; returns the count written.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_steps_write(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32, count: u32) -> u32 {
+    let host = &mut *ptr;
+    let n = (count as usize).min(64).min(host.ext_pcm.len());
+    host.engine.session.midifx_steps_write(track as usize, slot as usize, lane as usize, &host.ext_pcm[..n]) as u32
+}
+
+/// Step a lane played last (-1 while idle), for the playhead in the step editor.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_step_pos(ptr: *mut WasmHost, track: u32, slot: u32, lane: u32) -> i32 {
+    (*ptr).engine.session.midifx_step_pos(track as usize, slot as usize, lane as usize)
+}
