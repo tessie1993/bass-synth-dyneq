@@ -2095,3 +2095,111 @@ pub unsafe extern "C" fn session_sample_read(ptr: *mut WasmHost, id: u32, ch: u3
     }
     n as u32
 }
+
+// ---- MIDI effects ----
+
+/// Adds a MIDI effect device (kind 1..7) at slot `at` (< 0: append); returns its slot or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_add(ptr: *mut WasmHost, track: u32, kind: u32, at: i32) -> i32 {
+    let at = if at < 0 { None } else { Some(at as usize) };
+    (*ptr).engine.session.midifx_add(track as usize, kind.min(255) as u8, at).map_or(-1, |i| i as i32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_remove(ptr: *mut WasmHost, track: u32, slot: u32) -> u32 {
+    (*ptr).engine.session.midifx_remove(track as usize, slot as usize) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_move(ptr: *mut WasmHost, track: u32, from: u32, to: u32) -> u32 {
+    (*ptr).engine.session.midifx_move(track as usize, from as usize, to as usize) as u32
+}
+
+/// Duplicates device `slot` of `track` onto `dst_track` at `at` (< 0: append); returns the new slot or -1.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_copy(ptr: *mut WasmHost, track: u32, slot: u32, dst_track: u32, at: i32) -> i32 {
+    let at = if at < 0 { None } else { Some(at as usize) };
+    (*ptr).engine.session.midifx_copy(track as usize, slot as usize, dst_track as usize, at).map_or(-1, |i| i as i32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_clear(ptr: *mut WasmHost, track: u32) -> u32 {
+    (*ptr).engine.session.midifx_clear(track as usize) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_set_on(ptr: *mut WasmHost, track: u32, slot: u32, on: u32) -> u32 {
+    (*ptr).engine.session.midifx_set_on(track as usize, slot as usize, on != 0) as u32
+}
+
+/// 1 on, 0 off, -1 no such device.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_is_on(ptr: *mut WasmHost, track: u32, slot: u32) -> i32 {
+    (*ptr).engine.session.midifx_is_on(track as usize, slot as usize).map_or(-1, |v| v as i32)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_count(ptr: *mut WasmHost, track: u32) -> u32 {
+    (*ptr).engine.session.midifx_count(track as usize) as u32
+}
+
+/// Kind 1..7 of device `slot`, 0 when there is none.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_kind(ptr: *mut WasmHost, track: u32, slot: u32) -> i32 {
+    (*ptr).engine.session.midifx_kind(track as usize, slot as usize) as i32
+}
+
+/// Sets a device field (clamped to its range); drags on one field are one undo step.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_set(ptr: *mut WasmHost, track: u32, slot: u32, field: u32, v: f32) -> u32 {
+    (*ptr).engine.session.midifx_set(track as usize, slot as usize, field as usize, v) as u32
+}
+
+/// Field value, NaN when there is no such device or field.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_get(ptr: *mut WasmHost, track: u32, slot: u32, field: u32) -> f32 {
+    (*ptr).engine.session.midifx_get(track as usize, slot as usize, field as usize).unwrap_or(f32::NAN)
+}
+
+/// Writes kind, on, held notes per device (3 floats each) into the ext PCM buffer; returns the device count.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_list(ptr: *mut WasmHost, track: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.session.midifx_list(track as usize, &mut host.ext_pcm) as u32
+}
+
+/// Releases every note the MIDI effects of `track` (-1: all tracks) hold and resets arps and holds.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_panic(ptr: *mut WasmHost, track: i32) -> u32 {
+    let t = if track < 0 { None } else { Some(track as usize) };
+    (*ptr).engine.session.midifx_panic(t);
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_field_count(_ptr: *mut WasmHost, kind: u32) -> u32 {
+    bass_synth_dsp::session::midifx::fields(kind.min(255) as u8).len() as u32
+}
+
+/// which 0 min, 1 max, 2 default, 3 integer (1/0); NaN for a bad kind or field.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_field_info(_ptr: *mut WasmHost, kind: u32, field: u32, which: u32) -> f32 {
+    let Some(d) = bass_synth_dsp::session::midifx::fields(kind.min(255) as u8).get(field as usize) else { return f32::NAN };
+    match which {
+        0 => d.min,
+        1 => d.max,
+        2 => d.def,
+        _ => d.int as u8 as f32,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_scale_count(_ptr: *mut WasmHost) -> u32 {
+    bass_synth_dsp::session::midifx::SCALES.len() as u32
+}
+
+/// 12-bit mask (bit 0 = root) of scale type `scale`, 0 when out of range.
+#[no_mangle]
+pub unsafe extern "C" fn session_midifx_scale_mask(_ptr: *mut WasmHost, scale: u32) -> u32 {
+    bass_synth_dsp::session::midifx::SCALES.get(scale as usize).map_or(0, |&m| m as u32)
+}
