@@ -190,6 +190,44 @@ impl AudioClip {
         self.markers.len()
     }
 
+    /// Moves marker `i` or appends one at `i == len`; false (no change) unless both axes still rise strictly.
+    pub fn set_marker(&mut self, i: usize, sample: f64, beat: f64) -> bool {
+        if !(sample.is_finite() && beat.is_finite()) || i > self.markers.len() || i >= MAX_WARP_MARKERS {
+            return false;
+        }
+        let mut m = self.markers.clone();
+        let w = WarpMarker { sample, beat };
+        if i == m.len() {
+            m.push(w);
+        } else {
+            m[i] = w;
+        }
+        if m.windows(2).any(|p| !(p[1].beat > p[0].beat + 1e-9 && p[1].sample > p[0].sample)) {
+            return false;
+        }
+        if m.len() >= 2 {
+            let (first, last) = (m[0].beat, m[m.len() - 1].beat);
+            if i == 0 || self.markers.len() < 2 {
+                self.beat_start = first;
+            }
+            if i + 1 >= m.len() || self.markers.len() < 2 {
+                self.beat_end = last;
+            }
+        }
+        self.markers = m;
+        self.rebuild_slices();
+        true
+    }
+
+    pub fn remove_marker(&mut self, i: usize) -> bool {
+        if self.markers.len() <= 2 || i >= self.markers.len() {
+            return false;
+        }
+        self.markers.remove(i);
+        self.rebuild_slices();
+        true
+    }
+
     pub fn original_bpm(&self, s: &Sample) -> f64 {
         if !self.warp_valid() {
             return 0.0;

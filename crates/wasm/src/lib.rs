@@ -645,7 +645,8 @@ pub unsafe extern "C" fn session_audio_clip_new(ptr: *mut WasmHost, sample: u32)
 /// field 0 sample, 1 start frame, 2 length frames (0 = to end), 3 gain, 4 fade in s, 5 fade out s,
 /// 6 reverse, 7 transpose st, 8 detune cents, 9 loop, 10 warp (adds markers at the current tempo),
 /// 11 warp mode (0 re-pitch, 1 beats, 2 tones, 3 texture, 4 complex), 12 slice grid beats (0 = transients),
-/// 13 gap loop-back, 14 slice fade s, 15 clip start beat, 16 clip end beat.
+/// 13 gap loop-back, 14 slice fade s, 15 clip start beat, 16 clip end beat, 20 start seconds and
+/// 21 length seconds (unwarped region, in the sample's own time).
 #[no_mangle]
 pub unsafe extern "C" fn session_audio_clip_set(ptr: *mut WasmHost, clip: u32, field: u32, val: f64) -> u32 {
     (*ptr).engine.session.checkpoint(7, clip * 32 + field);
@@ -656,6 +657,18 @@ pub unsafe extern "C" fn session_audio_clip_set(ptr: *mut WasmHost, clip: u32, f
     if field == 10 {
         let bpm = e.bpm as f64;
         e.session.set_warp(clip as usize, val >= 0.5, bpm);
+        return 1;
+    }
+    if field == 20 || field == 21 {
+        let s = &mut e.session;
+        let Some(Some(c)) = s.audio_clips.get(clip as usize) else { return 0 };
+        let Some(rate) = s.pool.get(c.sample).map(|x| x.rate as f64) else { return 0 };
+        let Some(c) = s.audio_clip_mut(clip as usize) else { return 0 };
+        if field == 20 {
+            c.start = (val * rate).max(0.0);
+        } else {
+            c.length = (val * rate).max(0.0);
+        }
         return 1;
     }
     let Some(c) = e.session.audio_clip_mut(clip as usize) else { return 0 };
@@ -717,6 +730,8 @@ pub unsafe extern "C" fn session_audio_clip_get(ptr: *mut WasmHost, clip: u32, f
         17 => s.clip_original_bpm(clip as usize),
         18 => c.markers.len() as f64,
         19 => c.transients.len() as f64,
+        20 => s.pool.get(c.sample).map_or(0.0, |x| c.start / x.rate as f64),
+        21 => s.pool.get(c.sample).map_or(0.0, |x| c.length / x.rate as f64),
         _ => 0.0,
     }
 }
@@ -729,6 +744,37 @@ pub unsafe extern "C" fn session_audio_clip_set_markers(ptr: *mut WasmHost, clip
     let n = (count as usize * 2).min(USER_PCM_MAX) / 2 * 2;
     let Some(c) = host.engine.session.audio_clip_mut(clip as usize) else { return 0 };
     c.set_markers(&host.ext_pcm[..n]) as u32
+}
+
+/// Warp marker `index` at full precision: field 0 sample frame, 1 beat; NaN when out of range.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_clip_marker_get(ptr: *mut WasmHost, clip: u32, index: u32, field: u32) -> f64 {
+    let s = &(*ptr).engine.session;
+    let Some(Some(c)) = s.audio_clips.get(clip as usize) else { return f64::NAN };
+    match c.markers.get(index as usize) {
+        Some(m) if field == 0 => m.sample,
+        Some(m) => m.beat,
+        None => f64::NAN,
+    }
+}
+
+/// Moves warp marker `index` (or appends one when `index` is the marker count); refused unless
+/// samples and beats still rise strictly. Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_clip_marker_set(ptr: *mut WasmHost, clip: u32, index: u32, sample: f64, beat: f64) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(13, clip * 1024 + index);
+    let Some(c) = s.audio_clip_mut(clip as usize) else { return 0 };
+    c.set_marker(index as usize, sample, beat) as u32
+}
+
+/// Removes warp marker `index` (two always stay). Returns 1 on success.
+#[no_mangle]
+pub unsafe extern "C" fn session_audio_clip_marker_remove(ptr: *mut WasmHost, clip: u32, index: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    let Some(c) = s.audio_clip_mut(clip as usize) else { return 0 };
+    c.remove_marker(index as usize) as u32
 }
 
 /// Writes the warp markers as (sample frame, beat) pairs to the ext PCM buffer; returns the count.
