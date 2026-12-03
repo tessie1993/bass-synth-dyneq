@@ -442,10 +442,13 @@ pub unsafe extern "C" fn session_sample_free(ptr: *mut WasmHost, id: u32) {
     s.touch();
 }
 
-/// kind 1 sampler, 2 audio; returns the track id or -1. Track 0 is the synth.
+/// kind 0 synth (up to 3 besides track 0, each with its own engine), 1 sampler, 2 audio;
+/// returns the track id or -1. Track 0 is the main synth.
 #[no_mangle]
 pub unsafe extern "C" fn session_track_add(ptr: *mut WasmHost, kind: u32) -> i32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     let kind = match kind {
+        0 => TrackKind::Synth,
         1 => TrackKind::Sampler,
         2 => TrackKind::Audio,
         _ => return -1,
@@ -455,7 +458,74 @@ pub unsafe extern "C" fn session_track_add(ptr: *mut WasmHost, kind: u32) -> i32
 
 #[no_mangle]
 pub unsafe extern "C" fn session_track_remove(ptr: *mut WasmHost, track: u32) -> u32 {
+    (*ptr).engine.session.checkpoint(0, 0);
     (*ptr).engine.session.remove_track(track as usize) as u32
+}
+
+/// Loads factory preset `index` into extra synth track `track`.
+#[no_mangle]
+pub unsafe extern "C" fn session_synth_preset(ptr: *mut WasmHost, track: u32, index: u32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(0, 0);
+    let Some(e) = s.synth_mut(track as usize) else { return 0 };
+    e.apply_preset(index as usize);
+    s.synth_edited(track as usize);
+    1
+}
+
+/// Loads `len` bytes of patch text from the text buffer into extra synth track `track`.
+#[no_mangle]
+pub unsafe extern "C" fn session_synth_import_patch(ptr: *mut WasmHost, track: u32, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(TEXT_BUF_LEN);
+    let Ok(text) = core::str::from_utf8(&host.text[..n]) else { return 0 };
+    let text = text.to_owned();
+    let s = &mut host.engine.session;
+    s.checkpoint(0, 0);
+    let Some(e) = s.synth_mut(track as usize) else { return 0 };
+    let ok = e.import_patch(&text);
+    s.synth_edited(track as usize);
+    ok as u32
+}
+
+/// Writes the patch text of extra synth track `track` to the text buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn session_synth_export_patch(ptr: *mut WasmHost, track: u32) -> usize {
+    let host = &mut *ptr;
+    let Some(e) = host.engine.session.synth_mut(track as usize) else { return 0 };
+    let text = e.export_patch();
+    write_text(host, &text)
+}
+
+/// Sets synth param `id` (the synth's own ids) on extra synth track `track`.
+#[no_mangle]
+pub unsafe extern "C" fn session_synth_param_set(ptr: *mut WasmHost, track: u32, id: u32, val: f32) -> u32 {
+    let s = &mut (*ptr).engine.session;
+    s.checkpoint(4, track * 8192 + id);
+    let Some(e) = s.synth_mut(track as usize) else { return 0 };
+    if !val.is_finite() {
+        return 0;
+    }
+    e.set_param(id, val);
+    s.synth_edited(track as usize);
+    1
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn session_synth_param_get(ptr: *mut WasmHost, track: u32, id: u32) -> f32 {
+    (*ptr).engine.session.synth_mut(track as usize).map_or(0.0, |e| e.get_param(id))
+}
+
+/// Plays a note on extra synth track `track` now (vel 0 = note off).
+#[no_mangle]
+pub unsafe extern "C" fn session_synth_note(ptr: *mut WasmHost, track: u32, note: u32, vel: f32) -> u32 {
+    let Some(e) = (*ptr).engine.session.synth_mut(track as usize) else { return 0 };
+    if vel > 0.0 {
+        e.note_on((note & 0x7F) as u8, vel.min(1.0));
+    } else {
+        e.note_off((note & 0x7F) as u8);
+    }
+    1
 }
 
 /// Track 0..7, or 8 / 9 for the send A / B returns. field 0 gain (linear), 1 pan (-1..1), 2 mute,
