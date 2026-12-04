@@ -11,8 +11,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::JsCast as _;
 
-const CANVAS_ID: &str = "soundcraft_canvas";
-const LOADING_ID: &str = "soundcraft_loading";
+const CANVAS_ID: &str = "app_canvas";
+const LOADING_ID: &str = "app_loading";
 
 /// The language the browser asks for, for text shown before or outside a running app.
 fn browser_language() -> Language {
