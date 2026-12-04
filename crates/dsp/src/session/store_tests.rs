@@ -98,11 +98,11 @@ fn undo_redo_restores_edits_with_stable_ids() {
     assert!(s.undo() > 0);
     assert!(s.placement(pid as u32).is_none());
     assert!(s.undo() > 0);
-    assert_eq!(s.save()[12..], before[12..]);
+    assert_eq!(s.save()[8..], before[8..]);
     assert!(s.redo() > 0);
     assert!(s.redo() > 0);
     assert_eq!(s.placement(pid as u32).map(|p| p.1.start), Some(9600.0));
-    assert_eq!(s.save()[12..], after[12..]);
+    assert_eq!(s.save()[8..], after[8..]);
     assert_eq!(s.redo(), -1);
 }
 

@@ -7,7 +7,6 @@ import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
 import { mountRefPresetImport } from './ref-preset-import.js';
-import { stepSynthPreset, synthPresetName } from './ui-devices.js';
 import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
@@ -469,12 +468,10 @@ function bootstrapBassSynthApp() {
     { id: 'sound', label: 'SOUND', tabs: ['osc', 'mix'] },
     { id: 'mod', label: 'MOD', tabs: ['mod', 'matrix'] },
     { id: 'fx', label: 'FX', tabs: ['fx', 'eq'] },
-    { id: 'clips', label: 'CLIPS', tabs: ['seq'] },
+    { id: 'play', label: 'PLAY', tabs: ['seq', 'rec'] },
+    { id: 'song', label: 'SONG', tabs: ['arrange'] },
     { id: 'global', label: 'GLOBAL', tabs: ['global'] },
-    { id: 'song', label: 'SONG', tabs: ['arrange'], daw: true },
   ];
-  // The song screen has its own control bar; the synth pages are the full editor of a SYNTH track.
-  let synthTrack = 0;
   const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.tabs.includes(tab)) || NAV_GROUPS[0];
   const lastTabInGroup = {};
   NAV_GROUPS.forEach((g) => (lastTabInGroup[g.id] = g.tabs[0]));
@@ -482,24 +479,6 @@ function bootstrapBassSynthApp() {
   groupBar.className = 'nav-groups';
   groupBar.setAttribute('aria-label', 'Sections');
   const groupBtns = {};
-  const backBtn = document.createElement('button');
-  backBtn.type = 'button';
-  backBtn.className = 'nav-group-btn nav-back';
-  backBtn.textContent = '◀ SONG';
-  backBtn.setAttribute('aria-label', 'Back to the arrangement');
-  backBtn.addEventListener('click', () => synthUi && synthUi.setSubTab('arrange'));
-  groupBar.appendChild(backBtn);
-  function setAppMode(mode) {
-    document.body.dataset.appMode = mode;
-    backBtn.hidden = mode !== 'synth';
-    NAV_GROUPS.forEach((g) => groupBtns[g.id] && groupBtns[g.id].classList.toggle('is-off-mode', g.daw ? true : mode !== 'synth'));
-  }
-  // A SYNTH device card or track opens the synth pages bound to that track.
-  window.addEventListener('synth-editor-open', (e) => {
-    synthTrack = e.detail && e.detail.track != null ? e.detail.track : 0;
-    if (synthUi) synthUi.setSubTab(lastTabInGroup.sound || 'osc');
-  });
-  window.addEventListener('app-settings-open', () => openHeaderSheet());
   NAV_GROUPS.forEach((g) => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -516,7 +495,6 @@ function bootstrapBassSynthApp() {
     groupBtns[g.id] = b;
   });
   function syncNavGroups(tab) {
-    setAppMode(tab === 'arrange' ? 'daw' : 'synth');
     const g = groupOfTab(tab);
     lastTabInGroup[g.id] = tab;
     navHost.dataset.group = g.id;
@@ -535,7 +513,7 @@ function bootstrapBassSynthApp() {
   }
 
   // The open page lives in the URL hash: reload keeps it, and the browser Back button steps through pages.
-  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'arrange'];
+  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'rec', 'arrange'];
   function readNavHash() {
     const h = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
     return NAV_TABS.includes(h) ? h : '';
@@ -646,23 +624,14 @@ function bootstrapBassSynthApp() {
   });
 
   hdrPlay.addEventListener('click', () => audioBtn.click());
-  // In the synth editor of an extra SYNTH track the arrows step that track's sounds.
-  const stepTrackPreset = (dir, fallback) => {
-    const a = synthUi && synthUi.arrange;
-    if (!synthTrack || !a || !a.ctx) return fallback.click();
-    stepSynthPreset(a.ctx, synthTrack, dir).then((nm) => {
-      hdrName.textContent = nm || synthPresetName(a.ctx, synthTrack) || hdrName.textContent;
-    });
-  };
-  hdrPrev.addEventListener('click', () => stepTrackPreset(-1, prevPresetBtn));
-  hdrNext.addEventListener('click', () => stepTrackPreset(1, nextPresetBtn));
+  hdrPrev.addEventListener('click', () => prevPresetBtn.click());
+  hdrNext.addEventListener('click', () => nextPresetBtn.click());
   hdrName.addEventListener('click', () => {
     if (engine.getStatus().ready) openPresetList();
   });
   [hdrBpm, deskBpm].forEach((b) =>
     b.addEventListener('click', () => {
-      const a = synthUi && synthUi.arrange;
-      if (a && a.openTempo) a.openTempo();
+      if (keyboardUi) keyboardUi.openTempo();
     })
   );
 
@@ -843,14 +812,16 @@ function bootstrapBassSynthApp() {
       navHost.appendChild(synthUi.navEl);
       navHost.appendChild(navMoreBtn);
       navHost.appendChild(groupBar);
-      // The app opens on the SONG page; a synth page in the URL opens the synth editor.
-      const startTab = readNavHash() || 'arrange';
-      synthUi.setSubTab(startTab, true);
-      if (!readNavHash()) writeNavHash('arrange', false);
+      const startTab = readNavHash();
+      if (startTab) {
+        synthUi.setSubTab(startTab, true);
+      } else {
+        writeNavHash('osc', false);
+      }
       window.addEventListener('popstate', () => {
-        synthUi.setSubTab(readNavHash() || 'arrange', true);
+        synthUi.setSubTab(readNavHash() || 'osc', true);
       });
-      syncNavGroups(startTab);
+      syncNavGroups(readNavHash() || 'osc');
       const phoneLandscape = window.matchMedia('(max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape)');
       const phonePortrait = window.matchMedia('(max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape)))');
       const syncNavH = () => {

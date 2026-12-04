@@ -10,7 +10,6 @@ use crate::sidechain::NUM_TRACK_TAPS;
 pub const NUM_PADS: usize = 128;
 pub const MAX_LAYERS: usize = 4;
 pub const KIT_VOICES: usize = 32;
-pub const SYNTH_VOICES: usize = 16;
 const FADE_VOICES: usize = 4;
 const ALL_VOICES: usize = KIT_VOICES + FADE_VOICES;
 pub const MAX_INSERTS: usize = 8;
@@ -268,8 +267,6 @@ pub struct Pad {
     pub name: String,
     /// Index into the kit's insert slots, or `NO_INSERT`.
     pub insert: u8,
-    /// Synthesised source; when its kind is set the pad plays it instead of its sample layers.
-    pub synth: crate::scfx::drum_synth::SynthPad,
 }
 
 pub const NO_INSERT: u8 = u8::MAX;
@@ -280,7 +277,7 @@ impl Default for Pad {
         for (i, d) in PAD_DEFS.iter().enumerate() {
             v[i] = d.2;
         }
-        Self { v, layers: [Layer::default(); MAX_LAYERS], n_layers: 0, name: String::new(), insert: NO_INSERT, synth: Default::default() }
+        Self { v, layers: [Layer::default(); MAX_LAYERS], n_layers: 0, name: String::new(), insert: NO_INSERT }
     }
 }
 
@@ -303,7 +300,7 @@ impl Pad {
         true
     }
     pub fn used(&self) -> bool {
-        self.synth.kind() != 0 || self.layers[..self.n_layers as usize].iter().any(|l| l.sample() >= 0)
+        self.layers[..self.n_layers as usize].iter().any(|l| l.sample() >= 0)
     }
     #[inline]
     pub fn choke(&self) -> u8 {
@@ -412,7 +409,6 @@ pub struct DrumKit {
     pub mappings: Vec<Mapping>,
     pub macro_names: [String; NUM_MACROS],
     voices: [Voice; ALL_VOICES],
-    svoices: [crate::scfx::drum_synth::DrumSynthVoice; SYNTH_VOICES],
     age: u64,
     hit: [f32; NUM_PADS],
     coef: f32,
@@ -438,7 +434,6 @@ impl DrumKit {
             mappings: Vec::new(),
             macro_names: Default::default(),
             voices: [Voice::default(); ALL_VOICES],
-            svoices: [Default::default(); SYNTH_VOICES],
             age: 0,
             hit: [0.0; NUM_PADS],
             coef: super::strip::smooth_coef(sr),
@@ -613,40 +608,6 @@ impl DrumKit {
                 Self::fade(v, CHOKE_S, self.sr);
             }
         }
-        for v in &mut self.svoices {
-            if v.active() && v.pad as usize == pad {
-                v.choke(CHOKE_S * 1000.0, self.sr);
-            }
-        }
-    }
-
-    pub fn synth_get(&self, pad: usize, f: u32) -> f32 {
-        self.pads.get(pad).map_or(0.0, |p| p.synth.get(f))
-    }
-
-    pub fn synth_set(&mut self, pad: usize, f: u32, val: f32) -> bool {
-        self.pads.get_mut(pad).map_or(false, |p| p.synth.set(f, val))
-    }
-
-    /// Sample-free kit: every General MIDI drum note without sample layers gets its synthesised voice.
-    pub fn load_synth_kit(&mut self) -> usize {
-        let mut n = 0;
-        for note in 35..=59u8 {
-            let k = crate::scfx::drum_synth::gm_kind(note);
-            let p = &mut self.pads[note as usize];
-            if k == 0 || p.used() {
-                continue;
-            }
-            p.synth.set(crate::scfx::drum_synth::sf::KIND, k as f32);
-            if p.name.is_empty() {
-                p.name = crate::scfx::drum_synth::kind_name(k).to_string();
-            }
-            if matches!(note, 42 | 44 | 46) {
-                p.v[pf::CHOKE as usize] = 1.0;
-            }
-            n += 1;
-        }
-        n
     }
 
     pub fn swap(&mut self, a: usize, b: usize) -> bool {
@@ -848,7 +809,7 @@ impl DrumKit {
     // ---- playing ----
 
     pub fn active_voices(&self) -> usize {
-        self.voices.iter().filter(|v| v.stage != Stage::Off).count() + self.svoices.iter().filter(|v| v.active()).count()
+        self.voices.iter().filter(|v| v.stage != Stage::Off).count()
     }
 
     pub fn is_idle(&self) -> bool {
@@ -876,19 +837,11 @@ impl DrumKit {
         for v in &mut self.voices {
             v.stage = Stage::Off;
         }
-        for v in &mut self.svoices {
-            v.kind = 0;
-        }
     }
 
     /// Releases every voice with a short fade.
     pub fn all_off(&mut self) {
         let sr = self.sr;
-        for v in &mut self.svoices {
-            if v.active() {
-                v.choke(30.0, sr);
-            }
-        }
         for v in &mut self.voices {
             if v.stage != Stage::Off {
                 Self::fade(v, CHOKE_S, sr);
@@ -939,30 +892,7 @@ impl DrumKit {
                 }
             }
         }
-        if choke != 0 {
-            for v in &mut self.svoices {
-                if v.active() && v.pad as usize != pi && self.pads[v.pad as usize].choke() == choke {
-                    v.choke(CHOKE_S * 1000.0, sr);
-                }
-            }
-        }
         self.hit[pi] = self.hit[pi].max(vel.max(0.05));
-        if self.pads[pi].synth.kind() != 0 {
-            self.age += 1;
-            self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let i = self.svoices.iter().position(|v| !v.active()).unwrap_or_else(|| {
-                let mut best = 0;
-                for i in 1..SYNTH_VOICES {
-                    if self.svoices[i].age < self.svoices[best].age {
-                        best = i;
-                    }
-                }
-                best
-            });
-            let sp = self.pads[pi].synth;
-            self.svoices[i].trigger(&sp, pi as u8, vel, sr, self.age, self.seed);
-            return;
-        }
         let n = self.pads[pi].n_layers as usize;
         for li in 0..n {
             let l = self.pads[pi].layers[li];
@@ -1181,33 +1111,6 @@ impl DrumKit {
             }
             ol += l * v.mix[0];
             or += r * v.mix[1];
-        }
-        for v in &mut self.svoices {
-            if !v.active() {
-                continue;
-            }
-            let y = v.tick(sr);
-            let pad = &self.pads[v.pad as usize];
-            if pad.insert != NO_INSERT {
-                if let Some(slot) = self.inserts.get_mut(pad.insert as usize) {
-                    slot.buf[0] += y;
-                    slot.buf[1] += y;
-                }
-                continue;
-            }
-            let audible = !pad.flag(pf::MUTE) && (!any_solo || pad.flag(pf::SOLO));
-            let tg = if audible { pad.gains() } else { [0.0; 2] };
-            for c in 0..2 {
-                v.mix[c] = if v.mix[c] < 0.0 { tg[c] } else { v.mix[c] + coef * (tg[c] - v.mix[c]) };
-            }
-            let on = if audible { 1.0 } else { 0.0 };
-            for k in 0..NUM_RETURNS {
-                let sg = [pad.v[pf::SEND_A as usize], pad.v[pf::SEND_B as usize]][k] * on;
-                bus[k][0] += y * sg;
-                bus[k][1] += y * sg;
-            }
-            ol += y * v.mix[0];
-            or += y * v.mix[1];
         }
         for s in &mut self.inserts {
             let pad = &self.pads[s.pad as usize];

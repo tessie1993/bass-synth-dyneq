@@ -7,8 +7,8 @@ use std::f32::consts::TAU;
 
 const SR: f32 = 48_000.0;
 const BLOCK: usize = 128;
-/// On switches of the rack modules (dist, hyper, ott, delay, chorus, flanger, phaser, reverb, comp, eq, shift, filter, util, limiter, gate, de-esser).
-const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054, 3800, 3808, 3816];
+/// On switches of the 13 modules (dist, hyper, ott, delay, chorus, flanger, phaser, reverb, comp, eq, shift, filter, util).
+const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054];
 
 fn fx_ids() -> Vec<u32> {
     (270..=287).chain(1400..=1484).chain(2000..=2199).filter(|&id| is_mod_dest(id)).collect()
@@ -130,8 +130,8 @@ fn fx_buttons_and_selectors_are_destinations_but_rack_order_is_not() {
         e.set_param(801, id as f32);
         assert_eq!(e.get_param(801), id as f32, "{id} accepted by the matrix");
     }
-    let mut excluded: Vec<u32> = (1400..=1413).collect();
-    excluded.extend([1444, 1478, 1484, 2048, 2049, 2131]);
+    let mut excluded: Vec<u32> = (1400..=1410).collect();
+    excluded.extend([1444, 1466, 1478, 1484, 2048, 2049, 2131]);
     for id in excluded {
         assert!(!is_mod_dest(id), "{id} is not a destination");
         e.set_param(801, id as f32);

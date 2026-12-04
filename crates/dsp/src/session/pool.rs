@@ -1,9 +1,6 @@
-use std::sync::Arc;
-
 pub const MAX_SAMPLES: usize = 256;
 pub const MAX_SAMPLE_FRAMES: usize = 48_000 * 60 * 10;
 
-#[derive(Clone)]
 pub struct Sample {
     pub ch: [Vec<f32>; 2],
     pub stereo: bool,
@@ -52,7 +49,7 @@ impl Sample {
 
 #[derive(Default)]
 pub struct SamplePool {
-    slots: Vec<Option<Arc<Sample>>>,
+    slots: Vec<Option<Sample>>,
     names: Vec<String>,
 }
 
@@ -70,17 +67,16 @@ impl SamplePool {
         }
         let Some(id) = self.slots.iter().position(|s| s.is_none()) else { return -1 };
         let stereo = channels == 2;
-        self.slots[id] = Some(Arc::new(Sample { ch: [vec![0.0; frames], if stereo { vec![0.0; frames] } else { Vec::new() }], stereo, rate }));
+        self.slots[id] = Some(Sample { ch: [vec![0.0; frames], if stereo { vec![0.0; frames] } else { Vec::new() }], stereo, rate });
         id as i32
     }
 
     /// Copies `data` into channel `c` starting at frame `offset`; returns frames written.
     pub fn write(&mut self, id: usize, c: usize, offset: usize, data: &[f32]) -> usize {
-        let Some(Some(a)) = self.slots.get_mut(id) else { return 0 };
-        if c > 1 || (c == 1 && !a.stereo) || offset >= a.ch[c].len() {
+        let Some(Some(s)) = self.slots.get_mut(id) else { return 0 };
+        if c > 1 || (c == 1 && !s.stereo) {
             return 0;
         }
-        let s = Arc::make_mut(a);
         let d = &mut s.ch[c];
         if offset >= d.len() {
             return 0;
@@ -121,12 +117,7 @@ impl SamplePool {
         if id < 0 {
             return None;
         }
-        self.slots.get(id as usize).and_then(|s| s.as_deref())
-    }
-
-    /// Copy that shares every sample's data with this pool; a later write to either copies that sample first.
-    pub fn share(&self) -> Self {
-        Self { slots: self.slots.clone(), names: self.names.clone() }
+        self.slots.get(id as usize).and_then(|s| s.as_ref())
     }
 
     pub fn count(&self) -> usize {

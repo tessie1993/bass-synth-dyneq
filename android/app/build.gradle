@@ -10,26 +10,12 @@ android {
         applicationId 'app.basssynth.dyneq'
         minSdk 26
         targetSdk 35
-        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger())
-        versionName '1.0.' + (System.getenv('GITHUB_RUN_NUMBER') ?: '0')
+        versionCode 1
+        versionName '0.1'
     }
 
-    signingConfigs {
-        release {
-            def ks = System.getenv('ANDROID_KEYSTORE_PATH')
-            if (ks) {
-                storeFile file(ks)
-                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('ANDROID_KEY_ALIAS')
-                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
-            }
-        }
-    }
-
-    buildTypes {
-        release {
-            signingConfig System.getenv('ANDROID_KEYSTORE_PATH') ? signingConfigs.release : signingConfigs.debug
-        }
+    sourceSets {
+        main.assets.srcDirs = ['../../docs']
     }
 
     compileOptions {

@@ -67,7 +67,7 @@ export function openInstDrumKitSheet(ctx, opts = {}) {
   banks.setAttribute('aria-label', 'Pad bank');
   const modeRow = icEl('div', 'inst-row');
   const tapSeg = icSeg(['PLAY', 'MUTE', 'SOLO'], 0, (v) => (tapMode = v), 'ikit-tapmode', 'What a pad tap does');
-  modeRow.append(icEl('span', 'inst-lbl', 'TAP'), tapSeg, icBtn('DUP PAD', 'ikit-dup', () => dupPad(kit.sel), 'Duplicate the selected pad onto the next empty pad'));
+  modeRow.append(icEl('span', 'inst-lbl', 'TAP'), tapSeg);
   const grid = icEl('div', 'ikit-grid');
   const pageSeg = icSeg(['PADS', 'PAD', 'KIT'], ['pads', 'pad', 'kit'].indexOf(page), (v) => {
     page = ['pads', 'pad', 'kit'][v];
@@ -184,26 +184,6 @@ export function openInstDrumKitSheet(ctx, opts = {}) {
     renderAll();
   }
 
-  // Copies a pad onto the next empty pad above it and selects the copy.
-  function dupPad(from) {
-    if (!instPadUsed(kit.pads[from])) return ctx.say('The pad is empty.');
-    let to = -1;
-    for (let k = 1; k < 128 && to < 0; k++) {
-      const n = (from + k) % 128;
-      if (!instPadUsed(kit.pads[n])) to = n;
-    }
-    if (to < 0) return ctx.say('Every pad is in use.');
-    kit.pads[to] = JSON.parse(JSON.stringify(kit.pads[from]));
-    E.padCopy(eid, from, to);
-    kit.sel = to;
-    kit.bank = Math.floor(to / 16) % 8;
-    E.kitSetRaw(eid, INST_KIT_PAD_FIELD, to);
-    E.kitSetRaw(eid, INST_KIT_BANK_FIELD, kit.bank);
-    ctx.dirty();
-    ctx.say('Pad copied to ' + instNoteName(to) + '.');
-    renderAll();
-  }
-
   function padMenu(note) {
     const pad = padOf(note, false);
     const used = instPadUsed(pad);
@@ -241,7 +221,6 @@ export function openInstDrumKitSheet(ctx, opts = {}) {
               renderAll();
             }]
           : null,
-        used ? ['DUPLICATE', 'ikit-m-dup', () => dupPad(note)] : null,
         used ? ['COPY TO…', 'ikit-m-copy', () => ((pending = { op: 'copy', from: note }), paintBanner())] : null,
         ['SWAP WITH…', 'ikit-m-swap', () => ((pending = { op: 'swap', from: note }), paintBanner())],
         used ? ['EDIT', 'ikit-m-edit', () => selectPad(note, 'pad')] : null,

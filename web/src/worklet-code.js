@@ -305,13 +305,6 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       case 'session':
         this._sessionCall(msg);
         break;
-      case 'editTarget':
-        if (typeof this.exports.engine_edit_target === 'function') {
-          this.exports.engine_edit_target(this.ptr, msg.track >>> 0);
-          this._postParamSync();
-          this._postTelemetry(true);
-        }
-        break;
       case 'requestSync':
         this._postParamSync();
         this._postTelemetry(true);

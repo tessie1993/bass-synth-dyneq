@@ -35,7 +35,7 @@ const fxuiFmtMs1 = (v) => v.toFixed(1) + 'ms';
 // Control rows: ['k', id, label, format] knob · ['t', id, label] toggle · ['g', id, names, label] segmented ·
 // ['m', id, names, label] menu with < > · ['s', id, names, label] select · ['n', id, min, max, label] stepper ·
 // ['h', text] group heading. A trailing function decides visibility from the current values.
-export const FXUI_MODULES = [
+const FXUI_MODULES = [
   {
     name: 'DISTORTION', color: '#ff6b4a', on: 270, mix: 273, disp: 'dist',
     ctl: [
@@ -200,7 +200,7 @@ export const FXUI_MODULES = [
   },
 ];
 
-export function fxuiModuleIds(m) {
+function fxuiModuleIds(m) {
   const d = FXUI_MODULES[m];
   const ids = [];
   for (let i = 0; i < d.ctl.length; i++) if (d.ctl[i][0] !== 'h') ids.push(d.ctl[i][1]);
