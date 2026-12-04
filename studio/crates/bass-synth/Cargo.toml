@@ -1,0 +1,7 @@
+[package]
+name = "bass-synth"
+version = "0.1.0"
+edition = "2021"
+description = "Bass Synthesizer + MAutoDynamicEq-faithful Dynamic Equalizer in pure Rust"
+
+[dependencies]

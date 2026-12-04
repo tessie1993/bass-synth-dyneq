@@ -1,0 +1,161 @@
+//! Text patch format owned by the engine: `BSP1` header, then one `id=value` line per parameter.
+
+use crate::BassSynthEngine;
+
+pub const PATCH_MAGIC: &str = "BSP5";
+const PATCH_MAGIC_V4: &str = "BSP4";
+const PATCH_MAGIC_V3: &str = "BSP3";
+const PATCH_MAGIC_V1: &str = "BSP1";
+const PATCH_MAGIC_V2: &str = "BSP2";
+
+const PARAM_RANGES: [(u32, u32); 38] = [
+    (0, 3),
+    (5, 5),
+    (9, 19),
+    (100, 165),
+    (170, 175),
+    (180, 189),
+    (190, 199),
+    (200, 269),
+    (270, 287),
+    (290, 297),
+    (400, 421),
+    (500, 751),
+    (800, 1055),
+    (1100, 1159),
+    (1200, 1399),
+    (1400, 1410),
+    (1420, 1431),
+    (1440, 1484),
+    (1500, 1506),
+    (1600, 1664),
+    (1700, 1779),
+    (1780, 1799),
+    (1803, 1812),
+    (1820, 1851),
+    (1900, 1924),
+    (1929, 1999),
+    (2000, 2199),
+    (2200, 2235),
+    (2300, 2345),
+    (2360, 2391),
+    (2400, 2404),
+    (2500, 2559),
+    (2410, 2421),
+    (2600, 2823),
+    (1852, 1852),
+    (3000, 3319),
+    (3500, 3535),
+    (3700, 3702),
+];
+
+pub fn patch_param_ids() -> impl Iterator<Item = u32> {
+    PARAM_RANGES.iter().flat_map(|&(a, b)| a..=b)
+}
+
+impl BassSynthEngine {
+    pub fn export_patch(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(16384);
+        out.push_str(PATCH_MAGIC);
+        out.push('\n');
+        for id in patch_param_ids() {
+            let _ = writeln!(out, "{}={}", id, self.get_param(id));
+        }
+        for (i, l) in self.lfo_params.iter().enumerate() {
+            if l.graph_on {
+                let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
+            }
+        }
+        out
+    }
+
+    /// Returns false (leaving the engine untouched) when the text is not a patch.
+    pub fn import_patch(&mut self, text: &str) -> bool {
+        let mut lines = text.lines();
+        let magic = lines.next().map(str::trim);
+        let v1 = magic == Some(PATCH_MAGIC_V1);
+        let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
+        let v3 = magic == Some(PATCH_MAGIC_V3);
+        if !legacy && !v3 && magic != Some(PATCH_MAGIC) && magic != Some(PATCH_MAGIC_V4) {
+            return false;
+        }
+        self.all_notes_off();
+        if legacy {
+            self.reset_reference2_additions();
+        }
+        self.reset_audit_additions();
+        self.reset_mixer_additions();
+        self.reset_lfo_graphs();
+        self.fx_params.reset_x2();
+        self.fx.sc.reset_params();
+        self.arp_params.lane = crate::arp::ArpLane::default();
+        self.osc_coarse_st = [0.0; 3];
+        for slot in &mut self.mod_slots[32..] {
+            *slot = crate::modulation::ModSlot::default();
+        }
+        let mut legacy_sidechain = 0u32;
+        let mut reference_seq = false;
+        let mut amount_seen = 0u64;
+        for line in lines {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            if let Some(lfo) = k.trim().strip_prefix('L') {
+                if let (Ok(i), Some(g)) = (lfo.parse::<usize>(), crate::modulation::LfoGraph::from_text(v)) {
+                    if let Some(l) = self.lfo_params.get_mut(i) {
+                        l.graph = g;
+                        l.graph_on = true;
+                    }
+                }
+                continue;
+            }
+            let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
+            if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
+                legacy_sidechain |= 1 << ((id - 500) / 30);
+            }
+            if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
+                self.set_param(id, val);
+                reference_seq |= (1900..=1999).contains(&id);
+                if (800..=1055).contains(&id) && (id - 800) % 8 == 2 {
+                    amount_seen |= 1 << ((id - 800) / 8);
+                }
+                if (3000..=3255).contains(&id) && (id - 3000) % 8 == 2 {
+                    amount_seen |= 1 << (32 + (id - 3000) / 8);
+                }
+            }
+        }
+        if !reference_seq {
+            self.apply_legacy_seq();
+        }
+        // The external sidechain source is gone: those bands key from the EQ input instead.
+        for (bi, band) in self.eq.params.bands.iter_mut().enumerate() {
+            if legacy_sidechain & (1 << bi) != 0 {
+                band.dynamics.input_tap = true;
+            }
+        }
+        if v1 {
+            self.legato = true;
+            for slot in &mut self.mod_slots {
+                slot.amount *= crate::modulation::legacy_amount_scale(slot.dest);
+            }
+        }
+        if legacy || v3 {
+            for (i, slot) in self.mod_slots.iter_mut().enumerate() {
+                if amount_seen & (1 << i) == 0 {
+                    continue;
+                }
+                slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
+            }
+        }
+        if legacy {
+            // Glide was a time constant and BLEND was the side level with the center at full.
+            self.glide_ms = (self.glide_ms * crate::LEGACY_GLIDE_SCALE).min(crate::MAX_GLIDE_MS);
+            for o in &mut self.osc_params {
+                o.blend = o.blend.clamp(0.1, 1.0) * 0.75;
+            }
+        }
+        self.eq.reset();
+        self.fx.reset();
+        self.eq.refresh_eq_curves();
+        true
+    }
+}
