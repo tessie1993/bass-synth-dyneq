@@ -18,21 +18,22 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
+      - uses: jetli/trunk-action@v0.5.0
         with:
-          python-version: "3.12"
-      - run: python3 scripts/build_bundle.py --rebuild-wasm
-      - run: mkdir -p site && cp dist/bass-synth.html site/index.html
+          version: latest
+      - name: build app
+        working-directory: studio/apps/studio-web
+        run: trunk build --release
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: studio/dist/web
 
   deploy:
     needs: build
