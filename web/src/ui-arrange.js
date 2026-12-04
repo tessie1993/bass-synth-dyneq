@@ -34,7 +34,7 @@ import { arrDetail, ARR_DETAIL_BAR } from './ui-arr-detail.js';
 import { ARR_ROW_H, ARR_HEAD_W, arrX, arrT, arrGridBeats, arrDrawRuler, arrDrawLane } from './ui-arr-draw.js';
 import { mountRoll } from './ui-roll.js';
 import { mountDeviceChain } from './ui-devices.js';
-import { openBrowser } from './ui-browser.js';
+import { openBrowser, closeBrowser, isBrowserOpen } from './ui-browser.js';
 import { mountAutoLanes } from './ui-arr-auto.js';
 import { installScaleCtx, songScaleButton, midiToolsTransportItems, convertMenuItems, openGroovePool, openScalePicker } from './ui-miditools.js';
 
@@ -267,20 +267,16 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   const root = document.createElement('div');
   root.className = 'arr-root';
   root.style.setProperty('--arr-head-w', ARR_HEAD_W + 'px');
+  let keyBtn = null;
   const tp = arrTransport({
-    browser: () => browse(),
+    menu: () => songMenu(),
     play: () => togglePlay(),
     record: () => toggleRecord(),
     recordLong: () => recordMenu(),
-    pos: () => seek(0),
-    tempo: () => tempoMenu(),
-    loop: () => setLoop(!P.loop.on),
-    metro: () => setMetro(!P.metro.on),
+    readout: () => transportSheet(),
     undo: () => histStep(-1),
     redo: () => histStep(1),
-    auto: () => setAutoVisible(!S.auto),
-    capture: () => capture(),
-    more: () => moreMenu(),
+    browse: () => browse(),
   });
   const main = document.createElement('div');
   main.className = 'arr-main';
@@ -315,7 +311,19 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   });
   let kbShown = false;
   window.addEventListener('kb-shown', (e) => detail.setKeyboard(kbShown && e.detail && e.detail.shown));
-  root.append(tp.el, main, toastEl, detail.bar, detail.el);
+  // The browser panel sits left of the lanes (BROWSER mounts into ctx.browserHost when it is given one).
+  const mid = document.createElement('div');
+  mid.className = 'arr-mid';
+  const browserHost = document.createElement('div');
+  browserHost.className = 'arr-browse-host';
+  mid.append(browserHost, main);
+  const browserState = (on) => {
+    root.dataset.browser = on ? 'open' : '';
+    requestAnimationFrame(() => (layout(), paintTransport()));
+  };
+  window.addEventListener('browser-open', () => browserState(true));
+  window.addEventListener('browser-closed', () => browserState(false));
+  root.append(tp.el, mid, toastEl, detail.bar, detail.el);
   parent.appendChild(root);
 
   // The page fills the screen between its top and the keyboard dock.
@@ -1074,7 +1082,9 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     };
     let armOn = false;
     A.autoArm(null).then((v) => (armOn = !!v));
-    arrSheetMenu('RECORDING', [
+    arrSheetMenu('Recording', [
+      { label: 'Capture what was just played', fn: () => capture() },
+      { label: 'Metronome', active: !!P.metro.on, fn: () => setMetro(!P.metro.on) },
       { note: 'Count-in' },
       ...INST_COUNT_IN.map(([l, v]) => ({ label: l.replace('COUNT ', ''), active: r.countIn === v, fn: () => set('countIn', v) })),
       { note: 'Record quantise' },
@@ -1084,7 +1094,6 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       { label: 'PUNCH IN', active: !!r.punchIn, fn: () => set('punchIn', r.punchIn ? 0 : 1) },
       { label: 'PUNCH OUT', active: !!r.punchOut, fn: () => set('punchOut', r.punchOut ? 0 : 1) },
       { label: 'AUTOMATION ARM', fn: () => A.autoArm(!armOn).then(() => toast(armOn ? 'Automation arm off.' : 'Automation arm on: control moves are recorded.')) },
-      { label: 'CAPTURE', fn: () => capture() },
     ]);
   }
 
@@ -1145,13 +1154,12 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
       count: R.left,
       pos: arrFmtPos(playTick(), S.bpb),
       bpm: bpm(),
-      loop: P.loop.on,
-      metro: P.metro.on,
+      key: keyBtn && keyBtn.classList.contains('is-on') ? keyBtn.textContent : '',
       undo: H.undo,
       redo: H.redo,
       undoName: undoName(),
       redoName: redoName(),
-      auto: S.auto,
+      browsing: isBrowserOpen(),
     });
   }
   function tempoMenu() {
@@ -1192,26 +1200,58 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     box.appendChild(row);
     openSheet({ title: 'TEMPO', content: box });
   }
-  function moreMenu() {
-    arrSheetMenu('SONG', [
-      { note: 'Song' },
-      ...(markers ? markers.menuItems() : []),
-      { note: 'Grid' },
-      ...ARR_GRIDS.map(([l, v]) => ({ label: l, active: S.grid === v, fn: () => ((S.grid = v), draw()) })),
-      { note: 'Edit' },
-      { label: 'SELECT TOOL', active: S.selectTool, fn: () => setSelectTool(!S.selectTool) },
-      { label: 'SELECT ALL', fn: () => selectAll() },
-      { label: 'SELECT LOOP', fn: () => selectLoop() },
-      { label: 'FOLLOW', active: S.follow, fn: () => (S.follow = !S.follow) },
-      { label: 'RECORDING…', fn: () => recordMenu() },
-      { label: 'MIXER', fn: () => openMixer() },
+  // Transport sheet: one row per setting, the value on the right; a tap changes it.
+  function transportSheet() {
+    const box = document.createElement('div');
+    box.className = 'arr-rows-sheet';
+    const onOff = (v) => (v ? 'On' : 'Off');
+    const countIn = () => (INST_COUNT_IN.find((c) => c[1] === P.rec.countIn) || INST_COUNT_IN[0])[0].replace('COUNT ', '');
+    const loopTxt = () => (P.loop.on ? Math.floor(P.loop.start / (960 * S.bpb)) + 1 + '–' + (Math.floor(P.loop.end / (960 * S.bpb)) + 1) : 'Off');
+    const gridTxt = () => (ARR_GRIDS.find((g) => g[1] === S.grid) || ARR_GRIDS[0])[0];
+    const cycle = (list, cur) => list[(list.indexOf(cur) + 1) % list.length];
+    const rows = [
+      ['Tempo', () => bpm().toFixed(2) + ' BPM', () => tempoMenu()],
+      ['Key', () => (keyBtn && keyBtn.classList.contains('is-on') ? keyBtn.textContent : 'Off'), () => openScalePicker(ctx)],
+      ['Metronome', () => onOff(P.metro.on), () => setMetro(!P.metro.on)],
+      ['Count-in', countIn, () => ((P.rec.countIn = cycle(INST_COUNT_IN.map((c) => c[1]), P.rec.countIn)), applyRecOpts(), dirty())],
+      ['Loop', loopTxt, () => setLoop(!P.loop.on)],
+      ['Follow playhead', () => onOff(S.follow), () => (S.follow = !S.follow)],
+      ['Show automation', () => onOff(S.auto), () => setAutoVisible(!S.auto)],
+      ['Grid', gridTxt, () => ((S.grid = cycle(ARR_GRIDS.map((g) => g[1]), S.grid)), draw())],
+      ['Back to start', () => arrFmtPos(playTick(), S.bpb), () => seek(0)],
+    ];
+    const paint = [];
+    rows.forEach(([label, val, fn]) => {
+      const b = arrBtn('', 'arr-srow', label, () => {
+        fn();
+        paint.forEach((p) => p());
+      });
+      b.innerHTML = '<span></span><b></b>';
+      b.firstChild.textContent = label;
+      paint.push(() => (b.lastChild.textContent = val()));
+      box.appendChild(b);
+    });
+    paint.forEach((p) => p());
+    openSheet({ title: 'Transport', content: box });
+  }
+  // Song menu: project, edit and tool commands; settings at the end.
+  function songMenu() {
+    arrSheetMenu('Song', [
       { note: 'Project' },
-      { label: 'NEW', fn: () => window.confirm('Start a new empty project? The current one stays only if it was saved.') && newProject() },
-      { label: 'SAVE AS', fn: () => saveAs() },
-      { label: 'OPEN', fn: () => openProjectSheet() },
-      { label: 'SETTINGS', fn: () => window.dispatchEvent(new CustomEvent('app-settings-open')) },
+      { label: 'New', fn: () => window.confirm('Start a new empty project? The current one stays only if it was saved.') && newProject() },
+      { label: 'Open…', fn: () => openProjectSheet() },
+      { label: 'Save as…', fn: () => saveAs() },
+      { label: 'Mixer', fn: () => openMixer() },
+      { note: 'Edit' },
+      { label: 'Select tool', active: S.selectTool, fn: () => setSelectTool(!S.selectTool) },
+      { label: 'Select all', fn: () => selectAll() },
+      { label: 'Select loop', fn: () => selectLoop() },
+      ...(S.range ? [{ label: 'Time selection…', fn: () => rangeMenu() }] : []),
+      ...(markers ? [{ note: 'Markers' }, ...markers.menuItems()] : []),
       { note: 'MIDI tools' },
       ...midiToolsTransportItems(ctx),
+      { note: 'App' },
+      { label: 'Settings', fn: () => window.dispatchEvent(new CustomEvent('app-settings-open')) },
     ]);
   }
 
@@ -1921,6 +1961,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   const ctx = {
     engine,
     lib,
+    browserHost,
     getSelTrack: () => S.selTrack,
     setSelTrack: (i) => {
       const t = trackOf(i);
@@ -1996,15 +2037,11 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   };
   installScaleCtx(ctx);
   const reloadScale = () => ctx.reloadScale && ctx.reloadScale();
-  {
-    const sb = songScaleButton(ctx);
-    if (sb) {
-      sb.classList.add('arr-tp-btn', 'arr-tp-scale');
-      tp.el.insertBefore(sb, tp.buttons.loop);
-    }
-  }
+  keyBtn = songScaleButton(ctx);
   function browse(category, target) {
-    openBrowser(ctx, { category, target });
+    if (!category && isBrowserOpen()) return closeBrowser();
+    window.dispatchEvent(new CustomEvent('browser-open', { detail: { mode: 'browse', category, track: S.selTrack, target } }));
+    if (!isBrowserOpen()) openBrowser(ctx, { category, target });
   }
   function dropTargetAt(x, y) {
     const el = document.elementFromPoint(x, y);
@@ -2832,6 +2869,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     togglePlay,
     openDevice,
     openMixer,
+    openTempo: tempoMenu,
     browse,
     slicesToKit,
     slicesToClip,

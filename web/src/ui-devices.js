@@ -1,55 +1,71 @@
 // Device chain of the selected track: MIDI effects, instrument and audio effects as cards, signal flow left to right.
 import { devApi, devMfxDef, devFieldText, devParamMeta, devAutoKind, devArpPresets, devNoteName, DEV_AFX, DEV_AFX_TITLES, DEV_INST_TITLE, DEV_KIND_ICON } from './daw-dev-api.js';
 import { INST_SMP, INST_KIT } from './daw-inst.js';
-import { openBrowser } from './ui-browser.js';
+import { openBrowser, isBrowserOpen } from './ui-browser.js';
 import { openSheet } from './ui-shell.js';
 import { openInstSamplerSheet } from './ui-inst-sampler.js';
 import { openInstDrumKitSheet } from './ui-inst-drumkit.js';
 import { icMenu } from './ui-inst-common.js';
 import { autoBadge } from './ui-arr-auto.js';
 import { FXUI_MODULES, fxuiModuleIds } from './ui-fx.js';
+import { matrixParam, MOD_SLOT_COUNT, MOD_SOURCE_NAMES } from './params.js';
 
 const DVC_CSS = `
-.dvc-root{position:relative;display:flex;flex-direction:column;min-height:0;height:100%;color:#dfeef5;font-size:12px}
-.dvc-chain{flex:1 1 auto;min-height:0;display:flex;align-items:stretch;gap:0;overflow-x:auto;overflow-y:hidden;padding:6px;touch-action:pan-x;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
-.dvc-empty{padding:16px 10px;color:var(--text-muted,#8a9ba8);font-size:13px;line-height:1.4}
-.dvc-card{flex:0 0 auto;display:flex;flex-direction:column;min-width:172px;max-width:300px;border-radius:8px;border:1px solid #34434d;background:#192127;scroll-snap-align:start;overflow:hidden}
+.dvc-root{position:relative;display:flex;flex-direction:column;min-height:0;height:100%;color:#d7e2ec;font-size:13px}
+.dvc-chain{flex:1 1 auto;min-height:0;display:flex;align-items:stretch;gap:0;overflow-x:auto;overflow-y:hidden;padding:8px;touch-action:pan-x;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
+.dvc-empty{padding:16px 12px;color:#9aabb8;font-size:13px;line-height:1.4}
+.dvc-card{flex:0 0 auto;display:flex;flex-direction:column;min-height:0;max-height:100%;border-radius:6px;border:1px solid #384450;background:#23282d;scroll-snap-align:start;overflow:hidden}
 .dvc-card.is-off .dvc-body{opacity:.45}
-.dvc-card.dvc-inst{min-width:208px;border-color:#4a5c68;background:#1b252c}
-.dvc-head{display:flex;align-items:center;gap:2px;min-height:44px;border-bottom:1px solid #26323b;border-top:3px solid var(--dvc-color,#2ba6e1)}
-.dvc-pow,.dvc-dup,.dvc-btn{min-width:40px;min-height:40px;padding:0 6px;box-sizing:border-box;border-radius:6px;border:1px solid transparent;background:transparent;color:#b9cbd6;font:inherit;font-size:14px;touch-action:manipulation}
-.dvc-pow.is-active{color:var(--dvc-color,#2ba6e1)}
-.dvc-title{flex:1 1 auto;min-width:0;min-height:40px;padding:0 4px;border:0;background:transparent;color:#eefdff;font:inherit;font-size:12px;font-weight:700;letter-spacing:.05em;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-.dvc-title.is-held{background:#24404f;border-radius:6px}
-.dvc-led{flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:#2a363e;margin:0 4px}
-.dvc-led.is-on{background:#75c240;box-shadow:0 0 6px #75c240}
-.dvc-body{flex:1 1 auto;min-height:0;overflow-y:auto;display:flex;flex-wrap:wrap;align-content:flex-start;gap:4px;padding:6px}
-.dvc-btn{border-color:#34434d;background:#1c252c;color:#dfeef5;font-size:12px;font-weight:700;letter-spacing:.04em}
-.dvc-btn.is-wide{flex:1 1 100%}
-.dvc-btn.is-active{background:#1e4257;border-color:var(--s2-cyan,#2ba6e1);color:#fff}
-.dvc-note{flex:1 1 100%;color:var(--text-muted,#8a9ba8);font-size:11px;line-height:1.35;overflow:hidden;text-overflow:ellipsis}
-.dvc-arrow{flex:0 0 18px;align-self:center;text-align:center;color:#4f6370;font-size:14px}
-.dvc-add{flex:0 0 auto;align-self:stretch;min-width:56px;border-radius:8px;border:1px dashed #4a5c68;background:transparent;color:#b9cbd6;font:inherit;font-size:12px;font-weight:700;letter-spacing:.04em;touch-action:manipulation}
-.dvc-add.is-mfx{min-width:48px}
-.dvc-drop{flex:0 0 auto;display:flex;flex-direction:column;justify-content:center;gap:8px;min-width:208px;padding:12px;border-radius:8px;border:1px dashed #5b6f7c;color:#b9cbd6;font-size:13px;text-align:center}
-.dvc-dial{position:relative;flex:0 0 76px;width:76px;min-height:58px;padding:4px 4px 3px;box-sizing:border-box;border-radius:6px;border:1px solid #2c3942;background:#141b20;touch-action:none;user-select:none;-webkit-user-select:none;outline:none}
-.dvc-dial:focus-visible{border-color:var(--s2-cyan,#2ba6e1)}
-.dvc-dial.is-drag{border-color:var(--dvc-color,#2ba6e1);background:#17242d}
-.dvc-dial-lbl{font-size:11px;font-weight:700;letter-spacing:.03em;color:#9fb3bf;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dvc-dial-bar{position:relative;height:6px;margin:6px 0 5px;border-radius:3px;background:#26323b;overflow:hidden}
-.dvc-dial-fill{position:absolute;top:0;bottom:0;left:0;width:0;background:var(--dvc-color,#2ba6e1)}
-.dvc-dial-val{font-size:12px;color:#eefdff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dvc-pads{flex:1 1 100%;display:grid;grid-template-columns:repeat(4,1fr);gap:3px}
-.dvc-pad{min-height:40px;padding:2px;border-radius:5px;border:1px solid #2c3942;background:#141b20;color:#9fb3bf;font:inherit;font-size:11px;line-height:1.1;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation;user-select:none;-webkit-user-select:none}
-.dvc-pad.is-used{background:#1d2c35;color:#eefdff}
-.dvc-pad.is-sel{border-color:var(--dvc-color,#e0a030);box-shadow:inset 0 0 0 1px var(--dvc-color,#e0a030)}
-.dvc-row{flex:1 1 100%;display:flex;gap:4px;align-items:center}
-.dvc-row .dvc-btn{flex:1 1 auto}
-.dvc-ed{display:flex;flex-direction:column;gap:8px;color:#dfeef5;font-size:12px}
+.dvc-card.dvc-inst{border-color:#34404a}
+.dvc-head{flex:none;display:flex;align-items:center;height:44px;box-sizing:border-box;border-top:2px solid var(--dvc-color,#2ba6e1);border-bottom:1px solid #384450;background:#2c343c}
+.dvc-pow,.dvc-btn,.dvc-preset,.dvc-mods{min-height:44px;padding:0 8px;box-sizing:border-box;border-radius:6px;border:1px solid transparent;background:transparent;color:#d7e2ec;font:inherit;touch-action:manipulation}
+.dvc-pow{min-width:44px;color:#9aabb8;font-size:16px}
+.dvc-pow.is-active{color:#75c240}
+.dvc-title{flex:1 1 auto;min-width:0;min-height:44px;padding:0 8px;border:0;background:transparent;color:#eefdff;font:inherit;font-size:13px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.dvc-title.is-held{background:#34404a;border-radius:6px}
+.dvc-led{flex:0 0 8px;width:8px;height:8px;border-radius:50%;background:#34404a;margin:0 12px 0 4px}
+.dvc-led.is-on{background:#75c240}
+.dvc-body{flex:1 1 auto;min-height:0;display:flex;gap:8px;padding:8px;overflow-y:auto}
+.dvc-side{flex:0 0 152px;display:flex;flex-direction:column;justify-content:space-evenly;gap:6px;min-width:0}
+.dvc-knobs{display:grid;grid-auto-flow:column;grid-template-rows:repeat(2,1fr);grid-auto-columns:64px;gap:4px;align-items:center}
+.dvc-knobs:empty{display:none}
+.dvc-btn{border-color:#384450;background:#2c343c;font-size:13px;font-weight:600}
+.dvc-btn.is-active{background:#2ba6e1;border-color:#2ba6e1;color:#0d1418}
+.dvc-pset{display:flex;gap:2px;align-items:stretch}
+.dvc-pset .dvc-btn{flex:0 0 44px;padding:0}
+.dvc-preset{flex:1 1 auto;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:6px;border-color:#384450;background:#1b2025;color:#eefdff;font-weight:600;text-align:left}
+.dvc-preset span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dvc-mods{display:flex;align-items:center;width:100%;min-height:36px;border-color:#384450;color:#8bcaf3;font-size:11px;font-weight:700;letter-spacing:.04em;text-align:left;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dvc-note{color:#9aabb8;font-size:11px;line-height:1.35;overflow:hidden;text-overflow:ellipsis}
+.dvc-arrow{flex:0 0 16px;align-self:center;text-align:center;color:#9aabb8;font-size:14px}
+.dvc-add{flex:0 0 64px;align-self:stretch;border-radius:6px;border:1px dashed #384450;background:transparent;color:#9aabb8;font:inherit;font-size:11px;font-weight:700;letter-spacing:.04em;line-height:1.4;touch-action:manipulation}
+.dvc-add.is-mfx{margin-right:0}
+.dvc-state{flex:0 0 auto;align-self:flex-start;display:flex;flex-direction:column;justify-content:center;align-items:flex-start;gap:8px;max-width:280px;padding:12px 16px;border-radius:6px;border:1px dashed #384450;color:#9aabb8;font-size:13px;line-height:1.4}
+.dvc-state strong{color:#eefdff;font-size:14px}
+.dvc-dial{position:relative;display:flex;flex-direction:column;align-items:center;width:64px;min-height:72px;padding:2px 0;box-sizing:border-box;border-radius:6px;border:1px solid transparent;touch-action:none;user-select:none;-webkit-user-select:none;outline:none}
+.dvc-dial:focus-visible{border-color:#2ba6e1}
+.dvc-dial.is-drag{background:#2c343c}
+.dvc-dial svg{width:36px;height:36px;flex:none;transform:rotate(135deg)}
+.dvc-dial circle{fill:none;stroke-width:4;stroke-linecap:round}
+.dvc-dial .dvc-k-track{stroke:#34404a;stroke-dasharray:66 88}
+.dvc-dial .dvc-k-val{stroke:var(--dvc-color,#2ba6e1)}
+.dvc-dial-lbl{max-width:64px;font-size:11px;font-weight:700;letter-spacing:.03em;color:#9aabb8;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dvc-dial-val{max-width:64px;font:11px ui-monospace,monospace;font-variant-numeric:tabular-nums;color:#eefdff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dvc-pads{display:grid;grid-template-columns:repeat(4,44px);gap:3px}
+.dvc-pad{min-height:40px;padding:2px;border-radius:4px;border:1px solid #384450;background:#1b2025;color:#9aabb8;font:inherit;font-size:11px;line-height:1.1;overflow:hidden;text-overflow:ellipsis;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.dvc-pad.is-used{background:#2c343c;color:#eefdff}
+.dvc-pad.is-sel{border-color:var(--dvc-color,#2ba6e1)}
+.dvc-row{display:flex;gap:4px;align-items:center}
+.dvc-row .dvc-note{flex:1 1 auto;text-align:center}
+.dvc-mod{border-style:dashed}
+.dvc-meter{height:6px;border-radius:3px;background:#34404a;overflow:hidden}
+.dvc-meter i{display:block;height:100%;width:0;background:var(--dvc-color,#2ba6e1)}
+.dvc-chain.is-mapping .dvc-dial{border-color:#2ba6e1;border-style:dashed}
+.dvc-ed{display:flex;flex-direction:column;gap:8px;color:#d7e2ec;font-size:13px}
 .dvc-ed-grid{display:flex;flex-wrap:wrap;gap:6px}
-.dvc-ed-head{flex:1 1 100%;margin-top:4px;color:#9fb3bf;font-size:11px;font-weight:700;letter-spacing:.06em}
+.dvc-ed-head{flex:1 1 100%;margin-top:4px;color:#9aabb8;font-size:11px;font-weight:700;letter-spacing:.06em}
 .dvc-ed-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.dvc-ed select{min-height:44px;flex:1 1 auto;min-width:0;border-radius:6px;border:1px solid #34434d;background:#10161b;color:#eefdff;font:inherit;font-size:13px}
+.dvc-ed select{min-height:44px;flex:1 1 auto;min-width:0;border-radius:6px;border:1px solid #384450;background:#1b2025;color:#eefdff;font:inherit;font-size:13px}
 `;
 
 const DVC_HOLD_MS = 480;
@@ -149,12 +165,11 @@ function dvcDial(spec) {
   el.setAttribute('aria-valuemin', String(min));
   el.setAttribute('aria-valuemax', String(max));
   if (spec.color) el.style.setProperty('--dvc-color', spec.color);
+  el.innerHTML = '<svg viewBox="0 0 36 36" aria-hidden="true"><circle class="dvc-k-track" cx="18" cy="18" r="14"/><circle class="dvc-k-val" cx="18" cy="18" r="14"/></svg>';
+  const fill = el.querySelector('.dvc-k-val');
   const lab = dvcEl('div', 'dvc-dial-lbl', label);
-  const bar = dvcEl('div', 'dvc-dial-bar');
-  const fill = dvcEl('div', 'dvc-dial-fill');
-  bar.appendChild(fill);
   const val = dvcEl('div', 'dvc-dial-val');
-  el.append(lab, bar, val);
+  el.append(lab, val);
   const span = max - min || 1;
   const useLog = !!log && min > 0;
   const clamp = (x) => Math.max(min, Math.min(max, x));
@@ -171,14 +186,8 @@ function dvcDial(spec) {
   const bipolar = min < 0 && max > 0 && !useLog;
   const paint = () => {
     const u = toU(v);
-    if (bipolar) {
-      const z = toU(0);
-      fill.style.left = Math.min(u, z) * 100 + '%';
-      fill.style.width = Math.abs(u - z) * 100 + '%';
-    } else {
-      fill.style.left = '0';
-      fill.style.width = u * 100 + '%';
-    }
+    const z = bipolar ? toU(0) : 0;
+    fill.style.strokeDasharray = '0 ' + Math.min(u, z) * 66 + ' ' + Math.abs(u - z) * 66 + ' 88';
     const txt = fmt(v);
     val.textContent = txt;
     el.setAttribute('aria-valuenow', String(v));
@@ -345,6 +354,25 @@ export const synthPresetName = (ctx, track) => {
   return k == null ? '' : (devApi(ctx).synthPresets()[k] || {}).name || '';
 };
 
+// Built-in synth modulation: "LFO 1 → 3 · ENV 2 → 1" from the synth's mod matrix.
+async function dvcModSummary(api, i) {
+  const slots = Array.from({ length: MOD_SLOT_COUNT }, (_, s) => s);
+  const rows = await Promise.all(slots.map((s) => Promise.all([api.synthParam(i, matrixParam(s, 0)), api.synthParam(i, matrixParam(s, 1))])));
+  const n = new Map();
+  rows.forEach(([src, dst]) => {
+    src = Math.round(src);
+    if (src > 0 && Math.round(dst) > 0) n.set(src, (n.get(src) || 0) + 1);
+  });
+  return [...n].map(([src, k]) => (MOD_SOURCE_NAMES[src] || '#' + src) + ' → ' + k).join(' · ');
+}
+
+// Standalone track modulators (engine exports, used only when present).
+const DVC_MOD_FN = { list: 'session_mod_list', set: 'session_mod_set', setOn: 'session_mod_set_on', out: 'session_mod_output', maps: 'session_mod_maps', mapAdd: 'session_mod_map_add', mapDepth: 'session_mod_map_depth', mapRemove: 'session_mod_map_remove', remove: 'session_mod_remove' };
+const dvcModHas = (ctx, k) => !!(ctx.engine && ctx.engine._shadowExports && typeof ctx.engine._shadowExports[DVC_MOD_FN[k]] === 'function');
+const dvcModCall = (ctx, k, args) => (dvcModHas(ctx, k) ? ctx.engine.sessionCall(DVC_MOD_FN[k], args) : Promise.resolve(null));
+const dvcModArr = (r) => (Array.isArray(r) ? r : r && Array.isArray(r.value) ? r.value : []);
+const dvcModList = async (ctx, i) => (dvcModHas(ctx, 'list') ? dvcModArr(await dvcModCall(ctx, 'list', [i]).catch(() => null)) : []);
+
 // `ctx`: the shared SONG context (engine, lib, getSelTrack, tracks, refresh, toast, openDetail ...). Optional hooks
 // used when present: ctx.openInstEditor(track, opts), ctx.openSynth(track).
 export function mountDeviceChain(host, ctx, { track } = {}) {
@@ -364,6 +392,8 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
   let alive = true;
   let badges = [];
   let leds = [];
+  let meters = [];
+  let mapFor = null;
   let info = null;
   let pollTimer = 0;
   let renderTimer = 0;
@@ -383,17 +413,19 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
   }
 
   function badge(el, dev, slot, param) {
+    el.dataset.target = [dev, slot, param].join(',');
     badges.push(dvcBadge(el, { track: cur, dev, slot, param }));
   }
 
   // ---------- cards ----------
-  function card({ cls, title, color, power, onPower, onTitle, onLong, onDup, led, label }) {
+  // Header: power + name (tap = editor, hold = device menu). Body: optional side column, then two rows of knobs.
+  function card({ cls, title, color, power, onPower, onTitle, onLong, led, label }) {
     const el = dvcEl('div', 'dvc-card ' + (cls || ''));
     el.setAttribute('role', 'listitem');
     el.style.setProperty('--dvc-color', color || '#2ba6e1');
     const head = dvcEl('div', 'dvc-head');
     if (onPower) {
-      const pw = dvcButton('dvc-pow' + (power ? ' is-active' : ''), '⏻', (power ? 'Switch off ' : 'Switch on ') + title);
+      const pw = dvcButton('dvc-pow' + (power ? ' is-active' : ''), '⏻', title + ' on');
       pw.setAttribute('aria-pressed', String(!!power));
       pw.addEventListener('click', () => {
         const on = !pw.classList.contains('is-active');
@@ -406,7 +438,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       if (!power) el.classList.add('is-off');
     }
     const t = dvcButton('dvc-title', title, label || title + ': tap to edit, hold for the device menu');
-    dvcPress(t, { tap: onTitle, long: onLong });
+    dvcPress(t, { tap: onTitle, long: () => onLong && onLong(t) });
     head.appendChild(t);
     if (led) {
       const l = dvcEl('span', 'dvc-led');
@@ -414,10 +446,11 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       head.appendChild(l);
       leds.push({ el: l, slot: led.slot });
     }
-    if (onDup) head.appendChild(dvcButton('dvc-dup', '⧉', 'Duplicate ' + title, onDup));
     const body = dvcEl('div', 'dvc-body');
+    const knobs = dvcEl('div', 'dvc-knobs');
+    body.appendChild(knobs);
     el.append(head, body);
-    return { el, body };
+    return { el, body, knobs, side: () => body.querySelector('.dvc-side') || body.insertBefore(dvcEl('div', 'dvc-side'), knobs) };
   }
 
   const arrow = () => {
@@ -426,9 +459,92 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     return a;
   };
 
-  function deviceMenu(title, items) {
-    icMenu(document.body, title, items);
+  // items: { label, fn, danger, disabled } (null entries skipped).
+  function deviceMenu(anchor, title, items) {
+    const list = items.filter(Boolean);
+    if (typeof arrContextMenu === 'function') return arrContextMenu(anchor, list);
+    icMenu(document.body, title, list.filter((x) => !x.disabled).map((x) => [x.label.toUpperCase(), 'dvc-m', x.fn, x.danger]));
   }
+
+  // Browser in swap mode for this track; the browser panel answers the event, the direct call covers its absence.
+  function swap(category, slot, legacy) {
+    window.dispatchEvent(new CustomEvent('browser-open', { detail: { mode: 'swap', category, track: cur, slot } }));
+    if (!isBrowserOpen() && legacy) openBrowser(ctx, legacy);
+  }
+  const addMfx = () => swap('mfx', info ? info.mfx.length : 0, { category: 'mfx', target: { type: 'chain', track: cur } });
+  const addAfx = () => swap('afx', info ? info.afx.length : 0, { category: 'afx', target: { type: 'chain', track: cur } });
+
+  // ---------- standalone modulators ----------
+  // m: { slot, kind, name, on, params: [{ id, label, min, max, def, value }] } as the engine lists them.
+  function modCard(m) {
+    const title = m.name || m.kind || 'Modulator';
+    const c = card({
+      cls: 'dvc-mod',
+      title,
+      color: '#8bcaf3',
+      power: m.on !== false,
+      onPower: (on) => dvcModCall(ctx, 'setOn', [cur, m.slot, on ? 1 : 0]),
+      onTitle: () => modMaps(m),
+      onLong: (t) =>
+        deviceMenu(t, title, [
+          { label: 'Mappings…', fn: () => modMaps(m) },
+          { label: 'Delete', danger: true, disabled: !dvcModHas(ctx, 'remove'), fn: () => dvcModCall(ctx, 'remove', [cur, m.slot]).then(after) },
+        ]),
+    });
+    const side = c.side();
+    side.style.flexBasis = '96px';
+    const meter = dvcEl('div', 'dvc-meter');
+    meter.appendChild(dvcEl('i'));
+    meter.setAttribute('aria-hidden', 'true');
+    meters.push({ el: meter.firstChild, slot: m.slot });
+    side.append(dvcEl('div', 'dvc-note', m.kind || ''), meter, dvcButton('dvc-btn', 'MAP', 'Mappings of ' + title, () => modMaps(m)));
+    (m.params || []).slice(0, 4).forEach((p) =>
+      c.knobs.appendChild(dvcDial({ label: p.label, min: p.min, max: p.max, def: p.def, value: p.value, color: '#8bcaf3', onSet: (x) => dvcModCall(ctx, 'set', [cur, m.slot, p.id, x]) }))
+    );
+    return c.el;
+  }
+
+  async function modMaps(m) {
+    const box = dvcEl('div', 'dvc-ed');
+    const list = dvcModArr(await dvcModCall(ctx, 'maps', [cur, m.slot]).catch(() => null));
+    const grid = dvcEl('div', 'dvc-ed-grid');
+    if (!list.length) grid.appendChild(dvcEl('div', 'dvc-note', 'No targets yet.'));
+    let close = null;
+    list.forEach((t, k) => {
+      const row = dvcEl('div', 'dvc-ed-row');
+      row.appendChild(dvcDial({ label: t.name || 'Target ' + (k + 1), min: -1, max: 1, def: 0, value: t.depth, fmt: (x) => Math.round(x * 100) + ' %', onSet: (x) => dvcModCall(ctx, 'mapDepth', [cur, m.slot, k, x]) }));
+      row.appendChild(dvcButton('dvc-btn', 'Remove', 'Remove ' + (t.name || 'target'), () => dvcModCall(ctx, 'mapRemove', [cur, m.slot, k]).then(() => close && close())));
+      grid.appendChild(row);
+    });
+    const add = dvcButton('dvc-btn', '+ Add target', 'Then tap a knob to modulate it', () => {
+      mapFor = m.slot;
+      chain.classList.add('is-mapping');
+      toast('Tap a knob to modulate it.');
+      if (close) close();
+    });
+    add.disabled = !dvcModHas(ctx, 'mapAdd');
+    box.append(grid, add);
+    const sh = openSheet({ title: (m.name || 'Modulator') + ' · targets', content: box });
+    close = sh && sh.close ? sh.close : null;
+  }
+
+  // Mapping mode: the next tap on a knob of the row becomes a target of the modulator.
+  chain.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (mapFor == null) return;
+      const d = e.target.closest && e.target.closest('.dvc-dial[data-target]');
+      e.preventDefault();
+      e.stopPropagation();
+      const slot = mapFor;
+      mapFor = null;
+      chain.classList.remove('is-mapping');
+      if (!d) return;
+      const [dev, s, param] = d.dataset.target.split(',').map(Number);
+      dvcModCall(ctx, 'mapAdd', [cur, slot, dev, s, param, 0.5]).then(() => toast('Mapped. Set the depth under MAP.'));
+    },
+    true
+  );
 
   // ---------- MIDI effects ----------
   const visibleFields = (def, vals) => {
@@ -484,10 +600,9 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       led: { slot: dev.slot },
       onPower: (on) => api.mfxSetOn(cur, dev.slot, on).then(changed),
       onTitle: () => mfxEditor(dev),
-      onLong: () => mfxMenu(dev),
-      onDup: () => mfxDuplicate(dev),
+      onLong: (t) => mfxMenu(t, dev),
     });
-    quickFields(def, dev.vals).forEach((f) => c.body.appendChild(mfxDial(dev.slot, f, dev.vals, (fl) => (fl.names || fl.sw ? later() : null))));
+    quickFields(def, dev.vals).forEach((f) => c.knobs.appendChild(mfxDial(dev.slot, f, dev.vals, (fl) => (fl.names || fl.sw ? later() : null))));
     return c.el;
   }
 
@@ -498,17 +613,18 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     render();
   }
 
-  function mfxMenu(dev) {
+  function mfxMenu(anchor, dev) {
     const def = devMfxDef(dev.kind);
     const n = info ? info.mfx.length : 0;
-    deviceMenu(def.name, [
-      ['EDIT', 'dvc-m-edit', () => mfxEditor(dev)],
-      ['SWAP…', 'dvc-m-swap', () => openBrowser(ctx, { category: 'mfx', target: { type: 'chain', track: cur, swap: { group: 'mfx', slot: dev.slot } } })],
-      dev.slot > 0 ? ['MOVE LEFT', 'dvc-m-left', () => api.mfxMove(cur, dev.slot, dev.slot - 1).then(after)] : null,
-      dev.slot < n - 1 ? ['MOVE RIGHT', 'dvc-m-right', () => api.mfxMove(cur, dev.slot, dev.slot + 1).then(after)] : null,
-      ['DUPLICATE', 'dvc-m-dup', () => mfxDuplicate(dev)],
-      ['SAVE PRESET', 'dvc-m-save', () => mfxSave(dev)],
-      ['DELETE', 'dvc-m-del', () => api.mfxRemove(cur, dev.slot).then(after), true],
+    deviceMenu(anchor, def.name, [
+      { label: dev.on ? 'Bypass' : 'Switch on', fn: () => api.mfxSetOn(cur, dev.slot, !dev.on).then(after) },
+      { label: 'Duplicate', fn: () => mfxDuplicate(dev) },
+      { label: 'Delete', danger: true, fn: () => api.mfxRemove(cur, dev.slot).then(after) },
+      { label: 'Save preset', fn: () => mfxSave(dev) },
+      { label: 'Move left', disabled: dev.slot <= 0, fn: () => api.mfxMove(cur, dev.slot, dev.slot - 1).then(after) },
+      { label: 'Move right', disabled: dev.slot >= n - 1, fn: () => api.mfxMove(cur, dev.slot, dev.slot + 1).then(after) },
+      { label: 'Swap…', fn: () => swap('mfx', dev.slot, { category: 'mfx', target: { type: 'chain', track: cur, swap: { group: 'mfx', slot: dev.slot } } }) },
+      { label: 'Add MIDI effect', fn: addMfx },
     ]);
   }
 
@@ -628,29 +744,31 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       power: !dev.bypassed,
       onPower: (on) => api.fxBypass(cur, dev.m, !on).then(changed),
       onTitle: () => afxEditor(dev),
-      onLong: () => afxMenu(dev),
+      onLong: (t) => afxMenu(t, dev),
     });
     const g = (id) => dev.vals[id];
     const ids = d.quick.concat(d.mix ? [d.mix] : []);
     ids.forEach((id) => {
       const spec = dvcFxSpec(dev.m, id);
       if (spec.show && !spec.show(g)) return;
-      c.body.appendChild(afxDial(dev.m, spec, dev.vals, (s) => (s.names ? later() : null)));
+      c.knobs.appendChild(afxDial(dev.m, spec, dev.vals, (s) => (s.names ? later() : null)));
     });
     return c.el;
   }
 
-  function afxMenu(dev) {
+  function afxMenu(anchor, dev) {
     const title = DEV_AFX_TITLES[dev.m];
     const list = info ? info.afx : [];
     const k = list.findIndex((x) => x.m === dev.m);
-    deviceMenu(title, [
-      ['EDIT', 'dvc-m-edit', () => afxEditor(dev)],
-      ['SWAP…', 'dvc-m-swap', () => openBrowser(ctx, { category: 'afx', target: { type: 'chain', track: cur, swap: { group: 'afx', m: dev.m } } })],
-      k > 0 ? ['MOVE LEFT', 'dvc-m-left', () => api.fxMove(cur, dev.m, -1).then(after)] : null,
-      k >= 0 && k < list.length - 1 ? ['MOVE RIGHT', 'dvc-m-right', () => api.fxMove(cur, dev.m, 1).then(after)] : null,
-      ['SAVE PRESET', 'dvc-m-save', () => afxSave(dev)],
-      ['DELETE', 'dvc-m-del', () => api.fxRemove(cur, dev.m).then(after), true],
+    deviceMenu(anchor, title, [
+      { label: dev.bypassed ? 'Switch on' : 'Bypass', fn: () => api.fxBypass(cur, dev.m, !dev.bypassed).then(after) },
+      { label: 'Duplicate', disabled: true, fn: () => {} },
+      { label: 'Delete', danger: true, fn: () => api.fxRemove(cur, dev.m).then(after) },
+      { label: 'Save preset', fn: () => afxSave(dev) },
+      { label: 'Move left', disabled: k <= 0, fn: () => api.fxMove(cur, dev.m, -1).then(after) },
+      { label: 'Move right', disabled: k < 0 || k >= list.length - 1, fn: () => api.fxMove(cur, dev.m, 1).then(after) },
+      { label: 'Swap…', fn: () => swap('afx', k, { category: 'afx', target: { type: 'chain', track: cur, swap: { group: 'afx', m: dev.m } } }) },
+      { label: 'Add audio effect', fn: addAfx },
     ]);
   }
 
@@ -798,31 +916,36 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     });
   }
 
-  async function openSynth() {
+  async function openSynth(tab) {
     const got = await api.setSynthTarget(cur);
     if (got !== cur && cur !== 0) toast('The synth pages cannot reach this track yet: they edit the main synth.');
     const name = info ? info.name : 'this track';
     let r = null;
-    if (ctx.openSynth) r = await ctx.openSynth(cur, { name, target: got });
+    if (ctx.openSynth) r = await ctx.openSynth(cur, { name, target: got, tab });
     else {
       const app = typeof window !== 'undefined' ? window.__BASS_SYNTH_APP__ : null;
       if (app && app.synthUi && app.synthUi.setSubTab) app.synthUi.setSubTab('osc');
       if (got === cur) toast('The synth pages edit ' + name + '.');
     }
+    const app = window.__BASS_SYNTH_APP__;
+    if (tab && app && app.synthUi && app.synthUi.setSubTab) app.synthUi.setSubTab(tab);
     bindSynthPages(got);
     return r;
   }
 
-  function instMenu(type) {
-    const items = [
-      type !== 'none' ? ['EDIT', 'dvc-m-edit', () => (type === 'synth' ? openSynth() : openInstEditor())] : null,
-      ['SWAP…', 'dvc-m-swap', () => openBrowser(ctx, { category: type === 'drumkit' ? 'drums' : type === 'synth' ? 'sounds' : 'instruments', target: { type: 'track', track: cur } })],
-      ['OTHER INSTRUMENT…', 'dvc-m-inst', () => openBrowser(ctx, { category: 'instruments', target: { type: 'track', track: cur } })],
-      type === 'synth' ? ['SAVE SOUND', 'dvc-m-save', () => saveSound()] : null,
-      type === 'drumkit' ? ['SAVE KIT', 'dvc-m-save', () => saveKit()] : null,
-      type !== 'none' && cur !== 0 ? ['DELETE', 'dvc-m-del', () => api.setInstrument(cur, 'none').then(after), true] : null,
-    ];
-    deviceMenu(DEV_INST_TITLE[type] || 'INSTRUMENT', items);
+  const instCategory = (type) => (type === 'synth' ? 'presets' : type === 'drumkit' ? 'drums' : 'instruments');
+  const instSwap = (type) => swap(instCategory(type), 0, { category: type === 'drumkit' ? 'drums' : type === 'synth' ? 'sounds' : 'instruments', target: { type: 'track', track: cur } });
+
+  function instMenu(anchor, type) {
+    deviceMenu(anchor, DEV_INST_TITLE[type] || 'Instrument', [
+      { label: 'Bypass', disabled: true, fn: () => {} },
+      { label: 'Duplicate', disabled: true, fn: () => {} },
+      { label: 'Delete', danger: true, disabled: cur === 0, fn: () => api.setInstrument(cur, 'none').then(after) },
+      type === 'synth' ? { label: 'Save preset', fn: () => saveSound() } : null,
+      type === 'drumkit' ? { label: 'Save kit', fn: () => saveKit() } : null,
+      { label: 'Swap preset…', fn: () => instSwap(type) },
+      { label: 'Other instrument…', fn: () => swap('instruments', 0, { category: 'instruments', target: { type: 'track', track: cur } }) },
+    ]);
   }
 
   async function saveSound() {
@@ -842,27 +965,36 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     const type = info.inst || 'none';
     const color = DVC_INST_COLOR[type] || '#5b6f7c';
     if (type === 'none') {
-      const el = dvcEl('div', 'dvc-drop');
+      const el = dvcEl('div', 'dvc-state');
       el.setAttribute('role', 'listitem');
       el.dataset.drop = 'instrument';
-      el.appendChild(dvcEl('div', '', 'Drop an instrument here'));
-      el.appendChild(dvcButton('dvc-btn', 'BROWSE INSTRUMENTS', 'Open the browser on instruments', () => openBrowser(ctx, { category: 'instruments', target: { type: 'track', track: cur } })));
+      el.appendChild(dvcEl('strong', '', 'No instrument'));
+      el.appendChild(dvcEl('div', '', 'Drop one here or pick one.'));
+      el.appendChild(dvcButton('dvc-btn', 'Add instrument', 'Open the browser on instruments', () => swap('instruments', 0, { category: 'instruments', target: { type: 'track', track: cur } })));
       return el;
     }
-    const title = (DEV_KIND_ICON[type] ? DEV_KIND_ICON[type] + ' ' : '') + DEV_INST_TITLE[type] + (type === 'synth' && cur === 0 ? ' · MAIN' : '');
-    const c = card({
-      cls: 'dvc-inst',
-      title,
-      color,
-      onTitle: () => (type === 'synth' ? openSynth() : openInstEditor()),
-      onLong: () => instMenu(type),
-    });
+    const title = DEV_INST_TITLE[type] + (type === 'synth' && cur === 0 ? ' · MAIN' : '');
+    const c = card({ cls: 'dvc-inst', title, color, onTitle: () => (type === 'synth' ? openSynth() : openInstEditor()), onLong: (t) => instMenu(t, type) });
+    c.el.dataset.drop = 'instrument';
+    c.el.dataset.track = String(cur);
     const q = info.instVals || {};
+    const side = type === 'drumkit' ? null : c.side();
     if (type === 'synth') {
+      const pf = dvcButton('dvc-preset', null, 'Preset ' + (synthPresetName(ctx, cur) || 'none') + '. Tap to swap', () => instSwap(type));
+      pf.append(dvcEl('span', '', synthPresetName(ctx, cur) || 'Choose preset'), dvcEl('span', '', '▾'));
+      const mods = dvcButton('dvc-mods', info.mods || 'No modulation', 'Built-in modulators: ' + (info.mods || 'none') + '. Tap to open modulation', () => openSynth('mod'));
+      const step = async (dir) => {
+        const got = await stepSynthPreset(ctx, cur, dir);
+        if (got) later();
+      };
+      const row = dvcEl('div', 'dvc-pset');
+      row.append(dvcButton('dvc-btn', '‹', 'Previous preset', () => step(-1)), pf, dvcButton('dvc-btn', '›', 'Next preset', () => step(1)));
+      side.style.flexBasis = '176px';
+      side.append(row, mods, dvcButton('dvc-btn', 'Edit synth', 'Open the synth editor for this track', () => openSynth()));
       DVC_SYNTH_QUICK.forEach((id) => {
         const meta = devParamMeta(id);
         const d = dvcDial({
-          label: String(meta.name || 'P' + id).toUpperCase().replace(/^FILTER 1 /, 'F1 '),
+          label: String(meta.name || 'P' + id).replace(/^Filter 1 /i, ''),
           min: meta.min,
           max: meta.max,
           def: meta.default,
@@ -875,22 +1007,10 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
           onEnd: () => api.autoRangeParam(cur, 1, id),
         });
         badge(d, 1, 0, id);
-        c.body.appendChild(d);
+        c.knobs.appendChild(d);
       });
-      const row = dvcEl('div', 'dvc-row');
-      const nm = dvcEl('span', 'dvc-note', synthPresetName(ctx, cur) || 'SOUND');
-      const step = async (dir) => {
-        const got = await stepSynthPreset(ctx, cur, dir);
-        if (got) {
-          nm.textContent = got;
-          later();
-        }
-      };
-      row.append(dvcButton('dvc-btn', '‹', 'Previous sound', () => step(-1)), nm, dvcButton('dvc-btn', '›', 'Next sound', () => step(1)));
-      c.body.insertBefore(row, c.body.firstChild);
-      c.body.appendChild(dvcButton('dvc-btn is-wide', 'EDIT SYNTH', 'Open the synth pages for this track', () => openSynth()));
     } else if (type === 'sampler') {
-      c.body.appendChild(dvcEl('div', 'dvc-note', info.sampleName || 'No sample: EDIT or drop a sample here.'));
+      side.append(dvcEl('div', 'dvc-note', info.sampleName || 'No sample: drop one here.'), dvcButton('dvc-btn', 'Edit sampler', 'Open the sampler editor', () => openInstEditor()));
       DVC_SMP_QUICK.forEach(([key, label]) => {
         const sp = INST_SMP[key];
         if (!sp) return;
@@ -913,20 +1033,19 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
           },
         });
         badge(d, 2, 0, sp.id);
-        c.body.appendChild(d);
+        c.knobs.appendChild(d);
       });
-      c.body.appendChild(dvcButton('dvc-btn is-wide', 'EDIT SAMPLER', 'Open the sampler editor', () => openInstEditor()));
     } else if (type === 'drumkit') {
-      kitBody(c.body, color);
+      kitBody(c, color);
     } else if (type === 'poly' || type === 'simple') {
-      if (type === 'simple') c.body.appendChild(dvcEl('div', 'dvc-note', api.simpleSampleName(cur) || 'No sample: drop a sample here.'));
-      (info.scFields || []).filter((f) => DVC_SC_QUICK[type].includes(f.id)).forEach((f) => c.body.appendChild(scinstDial(type, f, q, color)));
-      c.body.appendChild(dvcButton('dvc-btn is-wide', 'EDIT ' + DEV_INST_TITLE[type], 'Open the full editor', () => scinstEditor(type)));
+      if (type === 'simple') side.appendChild(dvcEl('div', 'dvc-note', api.simpleSampleName(cur) || 'No sample: drop one here.'));
+      side.appendChild(dvcButton('dvc-btn', 'Edit ' + DEV_INST_TITLE[type].toLowerCase(), 'Open the full editor', () => scinstEditor(type)));
+      (info.scFields || []).filter((f) => DVC_SC_QUICK[type].includes(f.id)).forEach((f) => c.knobs.appendChild(scinstDial(type, f, q, color)));
     }
     return c.el;
   }
 
-  function kitBody(body, color) {
+  function kitBody(c, color) {
     const kp = info.kit || { used: [], sel: 36, bank: 2 };
     const names = new Map(kp.used.map((p) => [p.note, p.name]));
     let bank = Math.floor(kp.sel / 16) % 8;
@@ -945,17 +1064,18 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     const grid = dvcEl('div', 'dvc-pads');
     grid.setAttribute('role', 'group');
     grid.setAttribute('aria-label', 'Pads');
-    const foot = dvcEl('div', 'dvc-row');
-    const dup = dvcButton('dvc-btn', 'DUP PAD', 'Duplicate the selected pad onto the next empty pad', async () => {
+    const side = c.side();
+    const dup = dvcButton('dvc-btn', 'Duplicate pad', 'Duplicate the selected pad onto the next empty pad', async () => {
       const to = await api.padDuplicate(cur, sel);
       if (to < 0) return toast(names.has(sel) ? 'Every pad is in use.' : 'The selected pad is empty.');
       toast('Pad ' + devNoteName(sel) + ' copied to ' + devNoteName(to) + '.');
       changed();
       render();
     });
-    foot.append(dup, dvcButton('dvc-btn', 'EDIT KIT', 'Open the drum kit editor', () => openInstEditor({ page: 'pads' })));
+    const kitSide = dvcEl('div', 'dvc-side');
+    kitSide.append(dup, dvcButton('dvc-btn', 'Edit kit', 'Open the drum kit editor', () => openInstEditor({ page: 'pads' })));
     function paint() {
-      lbl.textContent = 'PADS ' + devNoteName(bank * 16) + '–' + devNoteName(bank * 16 + 15);
+      lbl.textContent = devNoteName(bank * 16) + '–' + devNoteName(bank * 16 + 15);
       grid.textContent = '';
       // Rows from the top: highest pads first, like a pad grid.
       for (let r = 3; r >= 0; r--) {
@@ -982,7 +1102,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     paint();
     const sp = INST_KIT.volume;
     const vol = dvcDial({
-      label: 'KIT VOLUME',
+      label: 'Volume',
       min: sp.min,
       max: sp.max,
       def: sp.def,
@@ -992,7 +1112,10 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       onSet: (x) => api.kitSet(cur, 'volume', x),
     });
     badge(vol, 3, 0, sp.id);
-    body.append(head, grid, foot, vol);
+    side.style.flexBasis = 'auto';
+    side.append(head, grid);
+    c.knobs.appendChild(vol);
+    c.body.appendChild(kitSide);
   }
 
   // ---------- data ----------
@@ -1007,6 +1130,7 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
       if (out.inst === 'synth') {
         const vals = await Promise.all(DVC_SYNTH_QUICK.map((id) => api.synthParam(i, id)));
         DVC_SYNTH_QUICK.forEach((id, k) => (out.instVals[id] = vals[k]));
+        out.mods = await dvcModSummary(api, i);
       } else if (out.inst === 'sampler') {
         const keys = DVC_SMP_QUICK.map((x) => x[0]).concat(['fltOn']);
         const vals = await Promise.all(keys.map((k) => api.smpGet(i, k)));
@@ -1039,8 +1163,10 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     const my = ++token;
     root.dataset.track = String(cur);
     let data = null;
+    let mods = [];
     try {
       data = cur >= 0 ? await gather(cur) : null;
+      mods = cur >= 0 ? await dvcModList(ctx, cur) : [];
     } catch (e) {
       data = null;
     }
@@ -1048,28 +1174,42 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
     info = data;
     clearBadges();
     leds = [];
+    meters = [];
     const keepScroll = chain.scrollLeft;
     chain.textContent = '';
     if (!info) {
       chain.appendChild(dvcEl('div', 'dvc-empty', cur >= 0 ? 'This track has no devices to show.' : 'Select a track to see its devices.'));
       return;
     }
+    mods.forEach((m) => chain.append(modCard(m), arrow()));
     const midi = info.kind === 'midi';
     if (midi) {
+      if (!info.mfx.length) {
+        const add = dvcButton('dvc-add is-mfx', null, 'Add MIDI effect', addMfx);
+        add.innerHTML = '+ MIDI<br>FX';
+        add.dataset.drop = 'mfx';
+        chain.append(add, arrow());
+      }
       info.mfx.forEach((d) => {
         const el = mfxCard(d);
         if (el) chain.append(el, arrow());
       });
-      const addM = dvcButton('dvc-add is-mfx', info.mfx.length ? '+' : '+ MIDI FX', 'Add a MIDI effect', () => openBrowser(ctx, { category: 'mfx', target: { type: 'chain', track: cur } }));
-      chain.append(addM, arrow(), instCard());
-      if (info.afx.length) chain.appendChild(arrow());
+      chain.appendChild(instCard());
       if (info.inst === 'synth' && api.synthTarget() !== cur) api.setSynthTarget(cur).then((got) => bindSynthPages(got));
     }
-    info.afx.forEach((d, k) => {
-      chain.appendChild(afxCard(d));
-      if (k < info.afx.length - 1) chain.appendChild(arrow());
-    });
-    chain.appendChild(dvcButton('dvc-add', '+ AUDIO FX', 'Add an audio effect', () => openBrowser(ctx, { category: 'afx', target: { type: 'chain', track: cur } })));
+    if (!midi && !info.afx.length) {
+      const st = dvcEl('div', 'dvc-state');
+      st.dataset.drop = 'afx';
+      st.append(dvcEl('strong', '', info.name + ' has no effects'), dvcEl('div', '', 'Add one to shape the sound.'), dvcButton('dvc-btn', '+ Add audio effect', null, addAfx));
+      chain.appendChild(st);
+    } else {
+      const link = (el) => chain.append(...(chain.childElementCount ? [arrow(), el] : [el]));
+      info.afx.forEach((d) => link(afxCard(d)));
+      const add = dvcButton('dvc-add', null, 'Add audio effect', addAfx);
+      add.innerHTML = '+ AUDIO<br>FX';
+      add.dataset.drop = 'afx';
+      link(add);
+    }
     chain.scrollLeft = keepScroll;
   }
 
@@ -1083,6 +1223,13 @@ export function mountDeviceChain(host, ctx, { track } = {}) {
         const d = list.find((x) => x.slot === l.slot);
         l.el.classList.toggle('is-on', !!d && d.active > 0);
       });
+    }
+    if (meters.length && dvcModHas(ctx, 'out') && root.isConnected) {
+      for (const mt of meters) {
+        const r = await dvcModCall(ctx, 'out', [cur, mt.slot]).catch(() => null);
+        const v = r && Number.isFinite(r.value) ? r.value : 0;
+        mt.el.style.width = Math.round(Math.min(1, Math.abs(v)) * 100) + '%';
+      }
     }
     if (alive) pollTimer = setTimeout(poll, 250);
   }

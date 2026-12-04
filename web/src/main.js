@@ -7,7 +7,6 @@ import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
 import { mountRefPresetImport } from './ref-preset-import.js';
-import { openBrowser, closeBrowser, isBrowserOpen } from './ui-browser.js';
 import { stepSynthPreset, synthPresetName } from './ui-devices.js';
 import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
 
@@ -470,19 +469,11 @@ function bootstrapBassSynthApp() {
     { id: 'sound', label: 'SOUND', tabs: ['osc', 'mix'] },
     { id: 'mod', label: 'MOD', tabs: ['mod', 'matrix'] },
     { id: 'fx', label: 'FX', tabs: ['fx', 'eq'] },
-    { id: 'play', label: 'PLAY', tabs: ['seq', 'rec'] },
+    { id: 'clips', label: 'CLIPS', tabs: ['seq'] },
     { id: 'global', label: 'GLOBAL', tabs: ['global'] },
     { id: 'song', label: 'SONG', tabs: ['arrange'], daw: true },
   ];
-  // DAW-first navigation: ARRANGE | MIX | BROWSE (SESSION slot reserved). The synth pages above are the full editor of a
-  // SYNTH instrument and are reached from its device card or track; their group buttons show only in the synth editor.
-  const DAW_NAV = [
-    { id: 'arrange', label: 'ARRANGE' },
-    { id: 'mix', label: 'MIX' },
-    { id: 'browse', label: 'BROWSE' },
-    { id: 'session', label: 'SESSION', slot: true },
-  ];
-  let appMode = 'daw';
+  // The song screen has its own control bar; the synth pages are the full editor of a SYNTH track.
   let synthTrack = 0;
   const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.tabs.includes(tab)) || NAV_GROUPS[0];
   const lastTabInGroup = {};
@@ -498,42 +489,9 @@ function bootstrapBassSynthApp() {
   backBtn.setAttribute('aria-label', 'Back to the arrangement');
   backBtn.addEventListener('click', () => synthUi && synthUi.setSubTab('arrange'));
   groupBar.appendChild(backBtn);
-  const dawBtns = {};
-  DAW_NAV.forEach((d) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'nav-group-btn nav-daw-btn';
-    b.dataset.daw = d.id;
-    b.textContent = d.label;
-    if (d.slot) b.hidden = true;
-    b.addEventListener('click', () => dawNav(d.id));
-    groupBar.appendChild(b);
-    dawBtns[d.id] = b;
-  });
-  const arrangeUi = () => (synthUi && synthUi.arrange) || null;
-  function dawNav(id) {
-    if (!synthUi) return;
-    if (id === 'arrange') {
-      if (isBrowserOpen()) closeBrowser();
-      synthUi.setSubTab('arrange');
-    } else if (id === 'mix') {
-      synthUi.setSubTab('arrange');
-      const a = arrangeUi();
-      if (a && a.openMixer) a.openMixer();
-    } else if (id === 'browse') {
-      synthUi.setSubTab('arrange');
-      const a = arrangeUi();
-      if (!a || !a.ctx) return;
-      if (isBrowserOpen()) return closeBrowser();
-      dawBtns.browse.classList.add('is-active');
-      openBrowser(a.ctx, { fullscreen: true, bottom: true, onClose: () => dawBtns.browse.classList.remove('is-active') });
-    }
-  }
   function setAppMode(mode) {
-    appMode = mode;
     document.body.dataset.appMode = mode;
     backBtn.hidden = mode !== 'synth';
-    Object.values(dawBtns).forEach((b) => b.classList.toggle('is-off-mode', mode !== 'daw'));
     NAV_GROUPS.forEach((g) => groupBtns[g.id] && groupBtns[g.id].classList.toggle('is-off-mode', g.daw ? true : mode !== 'synth'));
   }
   // A SYNTH device card or track opens the synth pages bound to that track.
@@ -559,7 +517,6 @@ function bootstrapBassSynthApp() {
   });
   function syncNavGroups(tab) {
     setAppMode(tab === 'arrange' ? 'daw' : 'synth');
-    dawBtns.arrange.classList.toggle('is-active', tab === 'arrange');
     const g = groupOfTab(tab);
     lastTabInGroup[g.id] = tab;
     navHost.dataset.group = g.id;
@@ -578,7 +535,7 @@ function bootstrapBassSynthApp() {
   }
 
   // The open page lives in the URL hash: reload keeps it, and the browser Back button steps through pages.
-  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'rec', 'arrange'];
+  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'arrange'];
   function readNavHash() {
     const h = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
     return NAV_TABS.includes(h) ? h : '';
@@ -704,7 +661,8 @@ function bootstrapBassSynthApp() {
   });
   [hdrBpm, deskBpm].forEach((b) =>
     b.addEventListener('click', () => {
-      if (keyboardUi) keyboardUi.openTempo();
+      const a = synthUi && synthUi.arrange;
+      if (a && a.openTempo) a.openTempo();
     })
   );
 

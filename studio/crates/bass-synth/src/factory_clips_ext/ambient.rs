@@ -1,0 +1,48 @@
+//! Clip bank table: Ambient, Textures.
+
+use super::{x, B::*, X};
+
+pub const T: &[X] = &[
+    // Ambient
+    x("Drift", 47, 48, 8, 60, 110, "ambient slow chords drifting", C(&[(0, 32), (1, 32)], 4, 0, &[(0, 0)], false)),
+    x("Open Sky", 47, 55, 4, 60, 110, "ambient slow chords open bright", C(&[(0, 32), (3, 32)], 6, -5, &[(0, 0)], true)),
+    x("Tide Pool", 47, 50, 2, 60, 110, "ambient slow chords watery", C(&[(0, 32), (6, 32)], 2, -2, &[(0, 0)], true)),
+    x("Frozen Lake", 47, 57, 0, 60, 110, "ambient slow chords cold still", C(&[(0, 32), (5, 32)], 4, -5, &[(0, 0)], false)),
+    x("Weightless", 47, 53, 8, 60, 110, "ambient slow chords weightless", C(&[(0, 16), (4, 16), (1, 32)], 3, -3, &[(0, 0)], true)),
+    x("Distant Shore", 47, 52, 0, 60, 110, "ambient slow chords distant", C(&[(5, 32), (0, 32)], 1, -4, &[(0, 0)], true)),
+    x("Slow Bloom", 47, 48, 4, 60, 110, "ambient slow chords blooming warm", C(&[(0, 32), (2, 16), (3, 16)], 4, 0, &[(0, 0)], true)),
+    x("Cathedral Air", 47, 50, 5, 60, 110, "ambient slow chords cathedral", C(&[(0, 32), (6, 16), (3, 16)], 6, -2, &[(0, 0)], false)),
+    x("Night Garden", 47, 57, 2, 60, 110, "ambient slow chords night", C(&[(0, 32), (3, 32)], 3, -5, &[(0, 0)], true)),
+    x("Aurora", 47, 55, 8, 60, 110, "ambient slow chords aurora shimmering", C(&[(0, 32), (1, 16), (4, 16)], 2, -5, &[(0, 0)], false)),
+    x("Glass Drops", 47, 60, 7, 60, 110, "ambient sparse line glass drops", L("5> - - - - - - - . . . . 3 - - - - - - - . . . . 2 - - - 1 - - - . . . . . . . . 4 - - - - - - - 5 - - - - - - - 3 - - - - - - -", 3)),
+    x("Slow Bells", 47, 65, 8, 60, 110, "ambient sparse line bells", L("1> - - - - - - - - - - - 5 - - - - - - - - - - - 4 - - - - - - - 3 - - - - - - - - - - - 7 - - - - - - - 5 - - - - - - - - - - -", 3)),
+    x("Far Signal", 47, 69, 0, 60, 110, "ambient sparse line distant signal", L(". . . . 1> - - - - - - - . . . . . . . . 3 - - - 2 - - - . . . . . . . . 5 - - - - - - - . . . . . . . . 4 - - - 1 - - - - - - -", 3)),
+    x("Breathing Line", 47, 62, 2, 60, 110, "ambient sparse line breathing", L("1> - - - - - - - - - - - - - - - 4 - - - - - - - - - - - 3 - - - 6 - - - - - - - - - - - - - - - 5 - - - - - - - 1 - - - - - - -", 3)),
+    x("Wind Chime", 47, 67, 7, 60, 110, "ambient sparse line chimes", L("5 . . . . . 3 . . . . . . 4 . . . . . 2 . . . . . . 5' . . . . . 1' . . . . . . 3 . . . . 4 . . . . . 2 . . . . . 1 . . . . . . .", 3)),
+    x("Deep Current", 47, 36, 0, 60, 110, "ambient sparse line drone low", L("1> - - - - - - - - - - - - - - - - - - - - - - - - - - - 5 - - - 1 - - - - - - - - - - - - - - - - - - - - - - - 3 - - - - - - -", 3)),
+    x("Halo Line", 47, 64, 4, 60, 110, "ambient sparse line halo", L("3 - - - - - 5 - - - - - 8 - - - - - - - 7 - - - - - - - 5 - - - 6 - - - - - 5 - - - - - 3 - - - - - - - 2 - - - 1 - - - - - - -", 3)),
+    x("Starlight Steps", 47, 60, 8, 60, 110, "ambient sparse line starlight", L("1> - - - 3 - - - 4 - - - 5 - - - 7 - - - - - - - 5 - - - - - - - 4 - - - 3 - - - 2 - - - 3 - - - 1 - - - - - - - - - - - - - - -", 3)),
+    x("Fog Horn", 47, 40, 1, 60, 110, "ambient sparse line fog dark", L("1> - - - - - - - - - - - . . . . 2 - - - - - - - - - - - . . . . 1 - - - - - - - - - - - . . . . 5, - - - - - - - 1 - - - - - - -", 3)),
+    x("Moon Phase", 47, 57, 0, 60, 110, "ambient sparse line moonlit", L("1> - - - - - - - 5 - - - - - - - 3 - - - - - - - 2 - - - - - - - 6, - - - - - - - 3 - - - - - - - 5, - - - - - - - 1 - - - - - - -", 3)),
+    // Textures
+    x("Shimmer Field", 48, 60, 8, 60, 130, "texture scattered shimmer", A(&[(0, 32), (1, 32)], 4, 0, &[3, -1, 2, -1, -1, 1, -1, 0, -1, 2, -1, -1], false)),
+    x("Rain Texture", 48, 69, 0, 60, 130, "texture scattered rain", A(&[(0, 32), (5, 32)], 1, 0, &[4, -1, -1, 2, -1, 3, -1, -1, 1, -1, -1, 5, -1], false)),
+    x("Crystal Mist", 48, 67, 4, 60, 130, "texture scattered crystal", A(&[(0, 16), (3, 16), (0, 16), (4, 16)], 4, -5, &[5, 3, 4, 2, -1, -1, -1, -1], false)),
+    x("Slow Sparkle", 48, 62, 2, 60, 130, "texture scattered sparkle slow", A(&[(0, 32), (3, 32)], 2, -2, &[0, -1, -1, -1, 3, -1, -1, 2, -1, -1, -1], false)),
+    x("Glitter Dust", 48, 65, 8, 60, 130, "texture scattered glitter", A(&[(0, 32), (4, 32)], 0, -3, &[5, 4, 3, 5, 4, 3, -1, -1, -1, -1], false)),
+    x("Pulse Cloud", 48, 64, 0, 60, 130, "texture scattered pulsing", A(&[(0, 64)], 6, -4, &[0, 0, -1, 1, 1, -1, 2, 2, -1, -1, -1], false)),
+    x("Echo Garden", 48, 60, 4, 60, 130, "texture scattered echoes", A(&[(0, 16), (5, 16), (3, 16), (4, 16)], 3, 0, &[2, -1, 1, -1, 0, -1, -1, -1], true)),
+    x("Northern Lights", 48, 57, 8, 60, 130, "texture scattered aurora", A(&[(0, 32), (1, 32)], 1, 0, &[0, 2, 4, 6, -1, -1, -1, 5, 3, 1, -1, -1, -1, -1], false)),
+    x("Tremolo Bed", 48, 60, 0, 60, 130, "texture tremolo", L("5/5 5/5 . . . . . . 3/3 3/3 . . . . . . 4/4 4/4 . . . . . . 1/1 1/1 1/1 . . . . .", 3)),
+    x("Granular Flutter", 48, 65, 8, 60, 130, "texture granular flutter", L("1/3 5/7 . . . . 3/5 7/1' . . . . 5/3 . . . . . 4/5 7/5 . . . . 1'/7 5/4 . . 3/1 . . .", 3)),
+    x("Blip Scatter", 48, 72, 7, 60, 130, "texture blips", L(". 1 . . . . 4 . . . . . . 2 . . . . . 5 . . . . 3 . . . . . . 1 . . 4 . . . . . . 2 . . 5 . . . . 3 . . . . . 1 . . . . . . 4 .", 19)),
+    x("Morse Texture", 48, 69, 0, 60, 130, "texture morse rhythmic", L("1 . 1 1 . . 1 . . 1 1 . 1 . . . 1 1 . . 1 . 1 . . . 1 . 1 1 . .", 19)),
+    x("Bowed Swell Line", 48, 50, 2, 60, 130, "texture bowed swell", L("1 - - - - - - - 2 - - - - - - - 3 - - - - - - - 5 - - - - - - -", 35)),
+    x("Insect Trill", 48, 76, 1, 60, 130, "texture trill eerie", L("1/2 1/2 1/2 . . . . . . . 2/3 2/3 . . . . . . . . 1/2 1/2 1/2 1/2 . . . . . . 5/4 3/2", 3)),
+    x("Static Blips", 48, 60, 0, 60, 130, "texture static blips", L("1 . . 5 . 8 . . 3 . . . 7 . 1' . . 4 . . 8 . . 2 . . 5 . . . 1 .", 19)),
+    x("Tape Flutter Line", 48, 67, 4, 60, 130, "texture tape flutter", L("3 - - 4 3 - - - 2 - - 3 2 - - - 1 - - 2 1 - - - 5, - - 6, 5, - - -", 3)),
+    x("Cluster Swells", 48, 48, 8, 60, 130, "texture chords cluster swells", C(&[(0, 32), (1, 32)], 6, 0, &[(0, 6), (8, 2), (12, 2)], false)),
+    x("Frozen Stabs", 48, 57, 0, 60, 130, "texture chords frozen sparse", C(&[(0, 64)], 4, -5, &[(3, 1), (9, 1), (14, 1)], false)),
+    x("Breathing Fifths", 48, 50, 2, 60, 130, "texture chords breathing fifths", C(&[(0, 16), (6, 16), (0, 16), (3, 16)], 5, -2, &[(0, 6), (8, 6)], false)),
+    x("Bell Cluster Rain", 48, 65, 8, 60, 130, "texture chords bell cluster", C(&[(0, 16), (1, 16)], 2, -3, &[(2, 1), (5, 1), (11, 1), (14, 1)], false)),
+];
