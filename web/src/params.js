@@ -110,6 +110,7 @@ export const PARAM_ID = Object.freeze({
   STEAL_PRIORITY: 2403,
   SUB_ROUTE: 2404,
   ENV_STAGE_CURVE_BASE: 2410,
+  ENV_EXTRA_BASE: 4600,
 
   // NOISE (170..175)
   NOISE_ENABLED: 170,
@@ -1289,9 +1290,16 @@ export const PARAM_META = (function buildParamMeta() {
   def(2403, 'Voice Steal Priority', 0, 4, 0, 1, '', false, 'enum');
   def(2404, 'Sub Route', 0, 5, 3, 1, '', false, 'enum');
   for (let e = 0; e < 4; e++) {
-    def(2410 + e * 3, `ENV ${e + 1} Attack Curve`, -1, 1, 0, 0.01, '', false, 'float');
-    def(2411 + e * 3, `ENV ${e + 1} Decay Curve`, -1, 1, 0, 0.01, '', false, 'float');
-    def(2412 + e * 3, `ENV ${e + 1} Release Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(2410 + e * 3, `ENV ${e + 1} Attack Curve`, 0, 100, 50, 0.1, '', false, 'float');
+    def(2411 + e * 3, `ENV ${e + 1} Decay Curve`, 0, 100, 66.6, 0.1, '', false, 'float');
+    def(2412 + e * 3, `ENV ${e + 1} Release Curve`, 0, 100, 66.6, 0.1, '', false, 'float');
+    const x = 4600 + e * 10;
+    def(x, `ENV ${e + 1} Start`, 0, 1, 0, 0.005, '', false, 'float');
+    def(x + 1, `ENV ${e + 1} End`, 0, 1, 0, 0.005, '', false, 'float');
+    def(x + 2, `ENV ${e + 1} BPM`, 0, 1, 0, 1, '', false, 'bool');
+    def(x + 3, `ENV ${e + 1} Voice Steal Retrigger`, 0, 1, 0, 1, '', false, 'bool');
+    ['Attack', 'Hold', 'Decay', 'Release'].forEach((n, k) =>
+      def(x + 4 + k, `ENV ${e + 1} ${n} Note`, 0, 24, k === 2 ? 14 : 0, 1, '', false, 'enum'));
   }
   for (let o = 0; o < 3; o++) {
     const b = 2200 + o * 12;
@@ -1418,13 +1426,13 @@ export const PARAM_META = (function buildParamMeta() {
   for (let e = 0; e < 4; e++) {
     const b = e < 3 ? 200 + e * 10 : 290;
     const lbl = `ENV ${e + 1}`;
-    def(b + 0, `${lbl} Attack`, 0.5, 5000, e === 0 ? 0.5 : 4, 0.5, 'ms', true, 'float');
-    def(b + 1, `${lbl} Hold`, 0, 2000, 0, 1, 'ms', false, 'float');
-    def(b + 2, `${lbl} Decay`, 5, 8000, e === 0 ? 1000 : 350, 1, 'ms', true, 'float');
-    def(b + 3, `${lbl} Sustain`, 0, 1, e === 0 ? 1 : 0.72, 0.005, '%', false, 'float');
-    def(b + 4, `${lbl} Release`, 5, 8000, e === 0 ? 15 : 180, 1, 'ms', true, 'float');
+    def(b + 0, `${lbl} Attack`, 0, 32000, e === 0 ? 1 : 0.5, 0, 'ms', false, 'float');
+    def(b + 1, `${lbl} Hold`, 0, 32000, 0, 0, 'ms', false, 'float');
+    def(b + 2, `${lbl} Decay`, 0, 32000, 1000, 0, 'ms', false, 'float');
+    def(b + 3, `${lbl} Sustain`, 0, 1, 1, 0.005, '%', false, 'float');
+    def(b + 4, `${lbl} Release`, 0, 32000, 15, 0, 'ms', false, 'float');
     def(b + 5, `${lbl} Delay`, 0, 2000, 0, 1, 'ms', false, 'float');
-    def(b + 6, `${lbl} Curve`, -1, 1, 0, 0.01, '', false, 'float');
+    def(b + 6, `${lbl} Curve Offset`, -1, 1, 0, 0.01, '', false, 'float');
     def(b + 7, `${lbl} Loop`, 0, 1, 0, 1, '', false, 'bool');
   }
 

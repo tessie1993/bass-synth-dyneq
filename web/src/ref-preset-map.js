@@ -193,20 +193,18 @@ const FILTER_KEYS = [
   ['kParamKeyTrack', (f) => 187 + 10 * f, RX.bool, 0],
   ['kParamLevelOut', (f) => 2330 + f, (v) => ({ v: v > 0 ? Math.max(-36, 40 * Math.log10(2 * v)) : -36, approx: 'filter level law assumed' }), 0.5],
 ];
-// Envelope curves: reference 0..100 (VST defaults 40/60/60), ours -1..1 offsets from our default shape.
-const envCurve = (def) => (v) => {
-  const c = Math.max(-1, Math.min(1, (v - def) / 50));
-  return Math.abs(v - def) < 0.5 ? 0 : { v: c, approx: 'envelope curve shape approximated' };
-};
+// Envelopes are the reference model: seconds -> ms on the same 0..32 s range, curves 0..100 as stored.
 const ENV_KEYS = [
-  ['kParamAttack', (e) => ENV(e, 0), (v) => clampTo(v * 1000, 0.5, 5000, 'attack ms'), 0.0005],
-  ['kParamHold', (e) => ENV(e, 1), (v) => clampTo(v * 1000, 0, 2000, 'hold ms'), 0],
-  ['kParamDecay', (e) => ENV(e, 2), (v) => clampTo(v * 1000, 5, 8000, 'decay ms'), 1],
+  ['kParamAttack', (e) => ENV(e, 0), (v) => clampTo(v * 1000, 0, 32000, 'attack ms'), 0.0005],
+  ['kParamHold', (e) => ENV(e, 1), (v) => clampTo(v * 1000, 0, 32000, 'hold ms'), 0],
+  ['kParamDecay', (e) => ENV(e, 2), (v) => clampTo(v * 1000, 0, 32000, 'decay ms'), 1],
   ['kParamSustain', (e) => ENV(e, 3), (v) => clampTo(v, 0, 1, 'sustain'), 1],
-  ['kParamRelease', (e) => ENV(e, 4), (v) => clampTo(v * 1000, 5, 8000, 'release ms'), 0.015],
-  ['kParamCurve1', (e) => 2410 + 3 * e, envCurve(40), 40],
-  ['kParamCurve2', (e) => 2411 + 3 * e, envCurve(60), 60],
-  ['kParamCurve3', (e) => 2412 + 3 * e, envCurve(60), 60],
+  ['kParamRelease', (e) => ENV(e, 4), (v) => clampTo(v * 1000, 0, 32000, 'release ms'), 0.015],
+  ['kParamCurve1', (e) => 2410 + 3 * e, (v) => clampTo(v, 0, 100, 'attack curve'), 50],
+  ['kParamCurve2', (e) => 2411 + 3 * e, (v) => clampTo(v, 0, 100, 'decay curve'), 66.6],
+  ['kParamCurve3', (e) => 2412 + 3 * e, (v) => clampTo(v, 0, 100, 'release curve'), 66.6],
+  ['kParamStart', (e) => 4600 + 10 * e, (v) => clampTo(v, 0, 1, 'start level'), 0],
+  ['kParamEnd', (e) => 4601 + 10 * e, (v) => clampTo(v, 0, 1, 'end level'), 0],
 ];
 const LFO_KEYS = [
   ['kParamType', (l) => LFO(l, 0), enumOf(REF_LFO_TYPES, 'LFO type'), 'Normal'],

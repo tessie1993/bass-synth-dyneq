@@ -191,6 +191,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     ranges.push([2600, 2823]);
     ranges.push([3500, 3535]);
     ranges.push([3700, 3702]);
+    ranges.push([4600, 4639]);
     for (let r = 0; r < ranges.length; r++) {
       const start = ranges[r][0];
       const end = ranges[r][1];
