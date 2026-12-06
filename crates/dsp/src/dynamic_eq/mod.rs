@@ -741,6 +741,7 @@ impl MAutoDynamicEq {
             if self.mod_src_used {
                 self.mod_src = [0.0; EQ_MOD_SOURCES];
             }
+            self.analyzer.push_input(0.5 * (in_l + in_r));
             self.analyzer.push_sample(0.5 * (in_l + in_r));
             self.update_meters(in_l, in_r, in_l, in_r);
             return (in_l, in_r);
@@ -785,7 +786,7 @@ impl MAutoDynamicEq {
         let x0_r = in_r * in_g;
 
         // Track input level for Follower modulator & AGC
-        self.analyzer.push_sample(0.5 * (x0_l + x0_r));
+        self.analyzer.push_input(0.5 * (x0_l + x0_r));
         let mag_in = x0_l.abs().max(x0_r.abs());
         let fol_c = ms_to_coeff(if mag_in > self.mod_follower { 8.0 } else { 90.0 }, sr);
         self.mod_follower = flush_denormal(mag_in + fol_c * (self.mod_follower - mag_in));
@@ -794,6 +795,7 @@ impl MAutoDynamicEq {
         if self.params.auto_listen_active {
             let yl = self.listen_l.process(x0_l, &self.listen_coeffs);
             let yr = self.listen_r.process(x0_r, &self.listen_coeffs);
+            self.analyzer.push_sample(0.5 * (yl + yr));
             self.update_meters(x0_l, x0_r, yl, yr);
             return (yl * 1.4, yr * 1.4);
         }
@@ -918,6 +920,7 @@ impl MAutoDynamicEq {
 
         if let Some((a, b)) = listen {
             let (yl, yr) = if self.params.ms_mode && !level_listen { (a + b, a - b) } else { (a, b) };
+            self.analyzer.push_sample(0.5 * (yl + yr));
             self.update_meters(x0_l, x0_r, yl, yr);
             return (yl, yr);
         }
@@ -961,6 +964,7 @@ impl MAutoDynamicEq {
             out_r = soft_safety_limit(out_r);
         }
 
+        self.analyzer.push_sample(0.5 * (out_l + out_r));
         self.update_meters(x0_l, x0_r, out_l, out_r);
         (out_l, out_r)
     }
