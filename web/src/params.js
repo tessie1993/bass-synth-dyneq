@@ -848,12 +848,20 @@ export const LFO_SYNC_DIV_NAMES = Object.freeze([
   '1/32',
   '8 Bars',
   '1/64',
+  '16 Bars',
+  '32 Bars',
+  '1/128',
 ]);
 
 export const LFO_DIRECTION_NAMES = Object.freeze(['Forward', 'Reverse', 'Ping Pong']);
 export const LFO_TRIPDOT_NAMES = Object.freeze(['Straight', 'Triplet', 'Dotted']);
 export function lfoAuxParam(lfoIdx, k) {
   return 1700 + (lfoIdx | 0) * 8 + (k | 0);
+}
+// Point modulation busses: matrix-only destinations that move LFO graph points (bus k is 0-based here).
+export const LFO_BUSSES = 8;
+export function lfoBusParam(lfoIdx, k) {
+  return 3400 + (lfoIdx | 0) * 8 + (k | 0);
 }
 
 export const DIST_TYPE_NAMES = Object.freeze([
@@ -1115,6 +1123,7 @@ export function isModDest(id) {
   if (isFxSwitchDest(n) || isEqParamDest(n) || isEnvDest(n)) return true;
   if (n === 4 || n === 402 || (n >= 10 && n <= 17)) return true;
   if (n >= 3700 && n <= 3702) return true;
+  if (n >= 3400 && n < 3480) return true;
   if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
   if (n === 163 || n === 164 || n === 172 || n === 173) return true;
   if (n >= 180 && n <= 199) return (n % 10 >= 2 && n % 10 <= 6) || n % 10 === 8;
@@ -1446,12 +1455,16 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 2, `${lbl} Trig`, 0, 2, 1, 1, '', false, 'enum');
     def(b + 3, `${lbl} Rate`, 0.05, 1000, 2.0, 0.05, 'Hz', true, 'float');
     def(b + 4, `${lbl} BPM Sync`, 0, 1, 1, 1, '', false, 'bool');
-    def(b + 5, `${lbl} Sync Div`, 0, 11, 4, 1, '', false, 'enum');
+    def(b + 5, `${lbl} Sync Div`, 0, 14, 4, 1, '', false, 'enum');
     def(1700 + l * 8, `${lbl} Direction`, 0, 2, 0, 1, '', false, 'enum');
     def(1701 + l * 8, `${lbl} Mono`, 0, 1, 0, 1, '', false, 'bool');
     def(1702 + l * 8, `${lbl} Loopback`, 0, 1, 1, 0.005, '%', false, 'float');
     def(1703 + l * 8, `${lbl} Trip/Dot`, 0, 2, 0, 1, '', false, 'enum');
     def(1704 + l * 8, `${lbl} Host`, 0, 1, 1, 1, '', false, 'bool');
+    def(1705 + l * 8, `${lbl} Swing`, 0, 1, 0, 1, '', false, 'bool');
+    def(1706 + l * 8, `${lbl} Phase Snap`, 0, 1, 0, 1, '', false, 'bool');
+    def(1707 + l * 8, `${lbl} S&H View`, 0, 3, 3, 1, '', false, 'enum');
+    for (let k = 0; k < LFO_BUSSES; k++) def(lfoBusParam(l, k), `${lbl} Bus ${k + 1}`, -1, 1, 0, 0.01, '', false, 'float');
     def(1780 + l, `${lbl} Graph`, 0, 1, 0, 1, '', false, 'bool');
     def(1790 + l, `${lbl} Rate Trip/Dot Values`, 0, 3, 0, 1, '', false, 'int');
     def(b + 6, `${lbl} Smooth`, 0, 1, 0, 0.005, '%', false, 'float');

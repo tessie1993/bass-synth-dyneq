@@ -2019,7 +2019,7 @@ export function mountSynthUi(container, engine) {
   drawEnvCanvas();
 
   // --- LFO 1-10 PANEL ---
-  const lfoPanel = mountLfoPanel({ engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY });
+  const lfoPanel = mountLfoPanel({ engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource });
   const lfoCard = lfoPanel.el;
   const drawLfoCanvas = lfoPanel.draw;
   modRow.appendChild(lfoCard);
