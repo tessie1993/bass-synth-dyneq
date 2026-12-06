@@ -82,18 +82,18 @@ fn attack_decay_and_release_curves_are_independent() {
         ..EnvParams::default()
     };
     let a = run_env(&base, usize::MAX, ms(200.0));
-    let b = run_env(&EnvParams { atk_curve: 0.8, ..base }, usize::MAX, ms(200.0));
+    let b = run_env(&EnvParams { atk_curve: 90.0, ..base }, usize::MAX, ms(200.0));
     assert!(b[ms(50.0)] > a[ms(50.0)] + 0.1, "attack curve bends the attack");
     assert!(
         (b[ms(150.0)] - a[ms(150.0)]).abs() < 1e-4,
         "attack curve leaves the decay alone"
     );
-    let c = run_env(&EnvParams { dec_curve: 0.8, ..base }, usize::MAX, ms(200.0));
+    let c = run_env(&EnvParams { dec_curve: 20.0, ..base }, usize::MAX, ms(200.0));
     assert!((c[ms(50.0)] - a[ms(50.0)]).abs() < 1e-4);
     assert!(c[ms(150.0)] > a[ms(150.0)] + 0.1, "decay curve bends the decay");
     let sus = EnvParams { sustain: 1.0, ..base };
     let d = run_env(&sus, ms(300.0), ms(400.0));
-    let e = run_env(&EnvParams { rel_curve: 0.8, ..sus }, ms(300.0), ms(400.0));
+    let e = run_env(&EnvParams { rel_curve: 20.0, ..sus }, ms(300.0), ms(400.0));
     assert!((e[ms(150.0)] - d[ms(150.0)]).abs() < 1e-4);
     assert!(e[ms(350.0)] > d[ms(350.0)] + 0.1, "release curve bends the release");
 }
@@ -374,9 +374,9 @@ const AUDIT_VALUES: [(u32, f32); 9] = [
     (2402, 1.0),
     (2403, 3.0),
     (2404, 4.0),
-    (2410, 0.5),
-    (2414, -0.25),
-    (2421, 0.75),
+    (2410, 12.5),
+    (2414, 40.0),
+    (2421, 87.5),
     (181, 23.0),
 ];
 

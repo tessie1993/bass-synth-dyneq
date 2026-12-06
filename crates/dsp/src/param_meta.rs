@@ -3,6 +3,7 @@
 
 use crate::fx::{FX2, FX_EXT, FX_MODULES};
 use crate::sidechain::{SC_DEFS, SC_ID_BASE, SC_MODULES, SC_STRIDE};
+use crate::envelope;
 use crate::BassSynthEngine;
 use std::collections::BTreeMap;
 
@@ -275,7 +276,15 @@ fn global(t: &mut Table) {
     t.choice(2404, "Sub Route", 5.0);
     for e in 0..4u32 {
         for (k, n) in ["Attack", "Decay", "Release"].iter().enumerate() {
-            t.def(2410 + e * 3 + k as u32, format!("ENV {} {n} Curve", e + 1), -1.0, 1.0, 0.01, "", false, Float);
+            t.def(2410 + e * 3 + k as u32, format!("ENV {} {n} Curve", e + 1), 0.0, 100.0, 0.1, "", false, Float);
+        }
+        let x = envelope::extra_id(e as usize, 0);
+        t.def(x, format!("ENV {} Start", e + 1), 0.0, 1.0, 0.005, "", false, Float);
+        t.def(x + 1, format!("ENV {} End", e + 1), 0.0, 1.0, 0.005, "", false, Float);
+        t.toggle(x + 2, format!("ENV {} BPM", e + 1));
+        t.toggle(x + 3, format!("ENV {} Voice Steal Retrigger", e + 1));
+        for (k, n) in ["Attack", "Hold", "Decay", "Release"].iter().enumerate() {
+            t.choice(x + 4 + k as u32, format!("ENV {} {n} Note", e + 1), envelope::DIV_MAX as f32);
         }
     }
     t.toggle(18, "Legato");
@@ -409,13 +418,14 @@ fn filters_envs_lfos(t: &mut Table) {
     for e in 0..4u32 {
         let b = if e < 3 { 200 + e * 10 } else { 290 };
         let l = format!("ENV {}", e + 1);
-        t.def(b, format!("{l} Attack"), 0.5, 5000.0, 0.5, "ms", true, Float);
-        t.def(b + 1, format!("{l} Hold"), 0.0, 2000.0, 1.0, "ms", false, Float);
-        t.def(b + 2, format!("{l} Decay"), 5.0, 8000.0, 1.0, "ms", true, Float);
+        let time = envelope::TIME_MAX_MS;
+        t.def(b, format!("{l} Attack"), 0.0, time, 0.1, "ms", false, Float);
+        t.def(b + 1, format!("{l} Hold"), 0.0, time, 0.1, "ms", false, Float);
+        t.def(b + 2, format!("{l} Decay"), 0.0, time, 0.1, "ms", false, Float);
         t.pct(b + 3, format!("{l} Sustain"), 0.005);
-        t.def(b + 4, format!("{l} Release"), 5.0, 8000.0, 1.0, "ms", true, Float);
-        t.def(b + 5, format!("{l} Delay"), 0.0, 2000.0, 1.0, "ms", false, Float);
-        t.def(b + 6, format!("{l} Curve"), -1.0, 1.0, 0.01, "", false, Float);
+        t.def(b + 4, format!("{l} Release"), 0.0, time, 0.1, "ms", false, Float);
+        t.def(b + 5, format!("{l} Delay"), 0.0, envelope::DELAY_MAX_MS, 1.0, "ms", false, Float);
+        t.def(b + 6, format!("{l} Curve Offset"), -1.0, 1.0, 0.01, "", false, Float);
         t.toggle(b + 7, format!("{l} Loop"));
     }
     for l in 0..10u32 {

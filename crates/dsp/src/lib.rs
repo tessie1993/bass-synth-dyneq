@@ -13,6 +13,7 @@ pub mod factory_arps;
 #[rustfmt::skip]
 pub mod factory_clips;
 pub mod dynamic_eq;
+pub mod envelope;
 #[rustfmt::skip]
 pub mod factory_filter;
 #[rustfmt::skip]
@@ -297,30 +298,13 @@ fn lfo_field(id: u32) -> (usize, u32) {
     }
 }
 
-const ENV_MOD_FIELDS: usize = 7;
+const ENV_MOD_FIELDS: usize = envelope::ENV_MOD_FIELDS;
 /// Smooth, phase, delay, rise, then the point modulation busses.
 const LFO_MOD_FIELDS: usize = 4 + modulation::LFO_BUSSES;
 
 /// Envelope params with matrix offsets (fractions of each knob: attack, hold, decay, sustain, release, delay, curve).
 fn env_with_mod(p: &EnvParams, m: &[f32; ENV_MOD_FIELDS]) -> EnvParams {
-    let log = |v: f32, lo: f32, hi: f32, o: f32| {
-        if o == 0.0 {
-            return v;
-        }
-        let r = (hi / lo).ln();
-        lo * ((((v.max(lo) / lo).ln() / r) + o).clamp(0.0, 1.0) * r).exp()
-    };
-    let lin = |v: f32, lo: f32, hi: f32, o: f32| (v + o * (hi - lo)).clamp(lo, hi);
-    EnvParams {
-        attack_ms: log(p.attack_ms, 0.5, 5000.0, m[0]),
-        hold_ms: lin(p.hold_ms, 0.0, 2000.0, m[1]),
-        decay_ms: log(p.decay_ms, 5.0, 8000.0, m[2]),
-        sustain: lin(p.sustain, 0.0, 1.0, m[3]),
-        release_ms: log(p.release_ms, 5.0, 8000.0, m[4]),
-        delay_ms: lin(p.delay_ms, 0.0, 2000.0, m[5]),
-        curve: lin(p.curve, -1.0, 1.0, m[6]),
-        ..*p
-    }
+    p.with_mod(m)
 }
 
 /// LFO params with matrix offsets on smooth, delay and rise (fractions of each knob).
@@ -741,9 +725,14 @@ impl BassSynthEngine {
         let p = load_preset(idx);
         let clip_params = self.clip_params;
         self.init_sound();
+        // Presets were voiced on the pre-Serum envelope: same times, nearest Serum curves
+        let mut old_envs = envelope::LegacyEnvs::factory_init();
         for &(id, v) in p.params {
-            self.set_param(id, v);
+            if !old_envs.take(id, v) {
+                self.set_param(id, v);
+            }
         }
+        old_envs.apply(&mut self.env_params);
         for (slot, md) in self.mod_slots.iter_mut().zip(p.mods) {
             *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
             slot.aux = md.aux;
@@ -788,11 +777,6 @@ impl BassSynthEngine {
         self.steal_priority = 0;
         self.filter_extra = [FilterExtra::default(); 2];
         self.fx_mod_exact = false;
-        for e in &mut self.env_params {
-            e.atk_curve = 0.0;
-            e.dec_curve = 0.0;
-            e.rel_curve = 0.0;
-        }
     }
 
     /// the reference synth's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
@@ -855,15 +839,7 @@ impl BassSynthEngine {
             ..SynthFilterParams::default()
         };
         self.filter_series = false;
-        self.env_params = [EnvParams::default(); NUM_ENVS];
-        self.env_params[0] = EnvParams {
-            attack_ms: 0.5,
-            hold_ms: 0.0,
-            decay_ms: 1000.0,
-            sustain: 1.0,
-            release_ms: 15.0,
-            ..EnvParams::default()
-        };
+        self.env_params = core::array::from_fn(EnvParams::serum_init);
         self.lfo_params = [LfoParams::default(); NUM_LFOS];
         self.macros = [0.0; NUM_MACROS];
         self.mod_slots = [ModSlot::default(); NUM_MOD_SLOTS];
@@ -1024,7 +1000,7 @@ impl BassSynthEngine {
             self.fx.retrig_hyper();
         }
 
-        if self.mono_mode {
+        if self.mono_like() {
             if let Some(pos) = self.mono_stack[..self.mono_stack_len].iter().position(|&n| n == note) {
                 self.mono_stack.copy_within(pos + 1..self.mono_stack_len, pos);
                 self.mono_stack_len -= 1;
@@ -1056,9 +1032,11 @@ impl BassSynthEngine {
             v.velocity = vel;
             v.age = self.note_counter;
             v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 });
-            for (env, &inv) in v.envs.iter_mut().zip(self.env_legato_inv.iter()) {
-                if !overlap || self.legato == inv {
-                    env.note_on(false);
+            // LEGATO holds an envelope on overlapping notes, Legato Inverted flips that; a retrigger of a
+            // sounding voice leaves from the current level unless Voice Steal Retrigger restarts it
+            for ei in 0..NUM_ENVS {
+                if !overlap || self.legato == self.env_legato_inv[ei] {
+                    v.envs[ei].note_on(!was_active || self.env_params[ei].steal_restart);
                 }
             }
             if !was_active {
@@ -1096,6 +1074,20 @@ impl BassSynthEngine {
             None
         };
         let slot = same_note.or(free).unwrap_or_else(|| self.steal_slot());
+        // Paraphonic LEGATO: a note under a held one joins the newest held voice's envelopes and LFOs
+        let donor = self
+            .voices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.active && v.held)
+            .max_by_key(|(_, v)| v.age)
+            .map(|(i, _)| i);
+        let legato_note = self.legato && donor.is_some();
+        let donor_envs = donor.map(|i| self.voices[i].envs);
+        let donor_lfos = donor.map(|i| {
+            let d = &self.voices[i];
+            (d.lfos, d.lfo_phase_off, d.lfo_free_off)
+        });
 
         let prev = self.last_note_midi.replace(target_midi);
         self.note_alt = !self.note_alt;
@@ -1119,15 +1111,27 @@ impl BassSynthEngine {
         }
         v.sub.note_on();
         v.noise.note_on();
-        v.filter1.reset();
-        v.filter2.reset();
-        for env in &mut v.envs {
-            env.note_on(true);
+        // A stolen voice keeps its filter state: a reset under a sounding voice clicks
+        if !was_active {
+            v.filter1.reset();
+            v.filter2.reset();
+        }
+        for ei in 0..NUM_ENVS {
+            match donor_envs {
+                Some(d) if self.legato != self.env_legato_inv[ei] => v.envs[ei] = d[ei],
+                _ => v.envs[ei].note_on(!was_active || self.env_params[ei].steal_restart),
+            }
+        }
+        v.env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
+        v.lfo_mod = [[0.0; LFO_MOD_FIELDS]; NUM_LFOS];
+        if let (true, Some((lfos, phase_off, free_off))) = (legato_note, donor_lfos) {
+            v.lfos = lfos;
+            v.lfo_phase_off = phase_off;
+            v.lfo_free_off = free_off;
+            return;
         }
         v.lfo_free_off = [0.0; NUM_LFOS];
         v.lfo_phase_off = [0.0; NUM_LFOS];
-        v.env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
-        v.lfo_mod = [[0.0; LFO_MOD_FIELDS]; NUM_LFOS];
         for (i, lfo) in v.lfos.iter_mut().enumerate() {
             lfo.note_on(&self.lfo_params[i]);
             self.mono_lfos[i].note_on(&self.lfo_params[i]);
@@ -1140,8 +1144,19 @@ impl BassSynthEngine {
         }
     }
 
+    /// MONO, or POLY 1: one voice with the mono note stack, glide and legato rules.
+    fn mono_like(&self) -> bool {
+        self.mono_mode || self.poly <= 1
+    }
+
     fn trigger_note_off(&mut self, note: u8, release_velocity: f32) {
-        if self.mono_mode {
+        if self.mono_like() {
+            // Voices started before POLY dropped to 1 still release normally
+            for v in self.voices[1..].iter_mut().filter(|v| v.active && v.held && v.note == note) {
+                v.held = false;
+                v.release_velocity = release_velocity;
+                v.envs.iter_mut().for_each(EnvState::note_off);
+            }
             if let Some(pos) = self.mono_stack[..self.mono_stack_len].iter().position(|&n| n == note) {
                 self.mono_stack.copy_within(pos + 1..self.mono_stack_len, pos);
                 self.mono_stack_len -= 1;
@@ -1237,6 +1252,7 @@ impl BassSynthEngine {
         let mut lfo_used = [false; NUM_LFOS];
         let mut env_dest_used = false;
         let mut lfo_dest_used = false;
+        let env_run: [EnvParams; NUM_ENVS] = core::array::from_fn(|i| self.env_params[i].resolved(self.bpm));
         let ctl_c = 1.0 - (-1.0 / (CTL_SMOOTH_S * sr)).exp();
         // Global FX destinations: the slots driving them and the distinct params, found once per block
         const NO_FX: u8 = u8::MAX;
@@ -1609,9 +1625,9 @@ impl BassSynthEngine {
                 let mut env_vals = [0.0_f32; NUM_ENVS];
                 for ei in 0..NUM_ENVS {
                     env_vals[ei] = if env_dest_used {
-                        v.envs[ei].process(&env_with_mod(&self.env_params[ei], &v.env_mod[ei]), sr, ei == 0)
+                        v.envs[ei].process(&env_with_mod(&env_run[ei], &v.env_mod[ei]), sr, ei == 0)
                     } else {
-                        v.envs[ei].process(&self.env_params[ei], sr, ei == 0)
+                        v.envs[ei].process(&env_run[ei], sr, ei == 0)
                     };
                 }
                 let amp_env = env_vals[0];
@@ -2536,14 +2552,6 @@ impl BassSynthEngine {
             2401 => self.poly = (v.round().max(1.0) as usize).min(MAX_VOICES),
             2402 => self.limit_same_note = v >= 0.5,
             2403 => self.steal_priority = (v.max(0.0) as u8).min(4),
-            2410..=2421 => {
-                let e = &mut self.env_params[((id - 2410) / 3) as usize];
-                match (id - 2410) % 3 {
-                    0 => e.atk_curve = v.clamp(-1.0, 1.0),
-                    1 => e.dec_curve = v.clamp(-1.0, 1.0),
-                    _ => e.rel_curve = v.clamp(-1.0, 1.0),
-                }
-            }
 
             // Noise
             170 => self.noise_params.enabled = v >= 0.5,
@@ -2575,21 +2583,9 @@ impl BassSynthEngine {
                 }
             }
 
-            // Envelopes 1..3 (200..229) and ENV 4 (290..294)
-            200..=229 | 290..=297 => {
-                let idx = if id >= 290 { 3 } else { ((id - 200) / 10) as usize };
-                let e = &mut self.env_params[idx];
-                match id % 10 {
-                    0 => e.attack_ms = v.clamp(0.5, 5000.0),
-                    1 => e.hold_ms = v.clamp(0.0, 2000.0),
-                    2 => e.decay_ms = v.clamp(5.0, 8000.0),
-                    3 => e.sustain = v.clamp(0.0, 1.0),
-                    4 => e.release_ms = v.clamp(5.0, 8000.0),
-                    5 => e.delay_ms = v.clamp(0.0, 2000.0),
-                    6 => e.curve = v.clamp(-1.0, 1.0),
-                    7 => e.looping = v >= 0.5,
-                    _ => {}
-                }
+            // Envelopes: 200..229 / 290..297, stage curves 2410..2421, extras 4600..4639
+            200..=229 | 290..=297 | 2410..=2421 | envelope::EXTRA_PARAM_BASE..=envelope::EXTRA_PARAM_END => {
+                envelope::set_param(&mut self.env_params, id, v);
             }
 
             // LFOs 1..4 (230..269) and 5..10 (1100..1159)
@@ -3072,14 +3068,6 @@ impl BassSynthEngine {
                 }
             }
             2403 => self.steal_priority as f32,
-            2410..=2421 => {
-                let e = &self.env_params[((id - 2410) / 3) as usize];
-                match (id - 2410) % 3 {
-                    0 => e.atk_curve,
-                    1 => e.dec_curve,
-                    _ => e.rel_curve,
-                }
-            }
             170 => {
                 if self.noise_params.enabled {
                     1.0
@@ -3130,25 +3118,8 @@ impl BassSynthEngine {
                     _ => 0.0,
                 }
             }
-            200..=229 | 290..=297 => {
-                let e = &self.env_params[if id >= 290 { 3 } else { ((id - 200) / 10) as usize }];
-                match id % 10 {
-                    0 => e.attack_ms,
-                    1 => e.hold_ms,
-                    2 => e.decay_ms,
-                    3 => e.sustain,
-                    4 => e.release_ms,
-                    5 => e.delay_ms,
-                    6 => e.curve,
-                    7 => {
-                        if e.looping {
-                            1.0
-                        } else {
-                            0.0
-                        }
-                    }
-                    _ => 0.0,
-                }
+            200..=229 | 290..=297 | 2410..=2421 | envelope::EXTRA_PARAM_BASE..=envelope::EXTRA_PARAM_END => {
+                envelope::get_param(&self.env_params, id).unwrap_or(0.0)
             }
             230..=269 | 1100..=1159 => {
                 let (idx, k) = lfo_field(id);

@@ -9,6 +9,7 @@
 mod clips;
 mod formats;
 mod lfo;
+mod env;
 
 use bass_synth_dsp::session::input::INST_STATE_LEN;
 use bass_synth_dsp::session::inst_drumkit::{self, DrumKit, Mapping};

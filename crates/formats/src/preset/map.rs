@@ -9,6 +9,7 @@ use super::value::{jclamp, jmax, jmin, js_num, js_num3, js_round, Map, Value};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use bass_synth_dsp::envelope;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
 use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, MOD_SLOT_AUX_CURVE_BASE, MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS,
@@ -663,64 +664,40 @@ static FILTER_KEYS: [K; 9] = [
     ),
 ];
 
-/// Envelope curves: reference 0..100 (defaults 40/60/60), ours -1..1 offsets from our default shape.
-fn env_curve(v: &Value, def: f64) -> Res {
-    let x = v.num();
-    if (x - def).abs() < 0.5 {
-        return Res::V(0.0);
-    }
-    approx(jclamp((x - def) / 50.0, -1.0, 1.0), "envelope curve shape approximated")
+const ENV_TIME_MAX: f64 = envelope::TIME_MAX_MS as f64;
+fn env_time(v: &Value, what: &str) -> Res {
+    ct(v.num() * 1000.0, 0.0, ENV_TIME_MAX, what)
 }
 
-static ENV_KEYS: [K; 8] = [
-    k(
-        "kParamAttack",
-        |e| env_id(e, 0),
-        |v, _| ct(v.num() * 1000.0, 0.5, 5000.0, "attack ms"),
-        Def::N(0.0005),
-    ),
-    k(
-        "kParamHold",
-        |e| env_id(e, 1),
-        |v, _| ct(v.num() * 1000.0, 0.0, 2000.0, "hold ms"),
-        Def::N(0.0),
-    ),
-    k(
-        "kParamDecay",
-        |e| env_id(e, 2),
-        |v, _| ct(v.num() * 1000.0, 5.0, 8000.0, "decay ms"),
-        Def::N(1.0),
-    ),
-    k(
-        "kParamSustain",
-        |e| env_id(e, 3),
-        |v, _| ct(v.num(), 0.0, 1.0, "sustain"),
-        Def::N(1.0),
-    ),
-    k(
-        "kParamRelease",
-        |e| env_id(e, 4),
-        |v, _| ct(v.num() * 1000.0, 5.0, 8000.0, "release ms"),
-        Def::N(0.015),
-    ),
+/// Envelopes follow the reference model: seconds become ms on the same 0..32 s range, curves stay 0..100.
+static ENV_KEYS: [K; 12] = [
+    k("kParamAttack", |e| env_id(e, 0), |v, _| env_time(v, "attack ms"), Def::N(0.0005)),
+    k("kParamHold", |e| env_id(e, 1), |v, _| env_time(v, "hold ms"), Def::N(0.0)),
+    k("kParamDecay", |e| env_id(e, 2), |v, _| env_time(v, "decay ms"), Def::N(1.0)),
+    k("kParamSustain", |e| env_id(e, 3), |v, _| ct(v.num(), 0.0, 1.0, "sustain"), Def::N(1.0)),
+    k("kParamRelease", |e| env_id(e, 4), |v, _| env_time(v, "release ms"), Def::N(0.015)),
     k(
         "kParamCurve1",
-        |e| 2410 + 3 * e as u32,
-        |v, _| env_curve(v, 40.0),
-        Def::N(40.0),
+        |e| envelope::curve_id(e, 0),
+        |v, _| ct(v.num(), 0.0, 100.0, "attack curve"),
+        Def::N(envelope::CURVE_LINEAR as f64),
     ),
     k(
         "kParamCurve2",
-        |e| 2411 + 3 * e as u32,
-        |v, _| env_curve(v, 60.0),
-        Def::N(60.0),
+        |e| envelope::curve_id(e, 1),
+        |v, _| ct(v.num(), 0.0, 100.0, "decay curve"),
+        Def::N(envelope::CURVE_FALL_DEFAULT as f64),
     ),
     k(
         "kParamCurve3",
-        |e| 2412 + 3 * e as u32,
-        |v, _| env_curve(v, 60.0),
-        Def::N(60.0),
+        |e| envelope::curve_id(e, 2),
+        |v, _| ct(v.num(), 0.0, 100.0, "release curve"),
+        Def::N(envelope::CURVE_FALL_DEFAULT as f64),
     ),
+    k("kParamStart", |e| envelope::extra_id(e, envelope::X_START), |v, _| ct(v.num(), 0.0, 1.0, "start level"), Def::N(0.0)),
+    k("kParamEnd", |e| envelope::extra_id(e, envelope::X_END), |v, _| ct(v.num(), 0.0, 1.0, "end level"), Def::N(0.0)),
+    k("kParamLegatoInverted", |e| 1806 + e as u32, boolv, Def::N(0.0)),
+    k("kParamVoiceStealRestart", |e| envelope::extra_id(e, envelope::X_STEAL), boolv, Def::N(0.0)),
 ];
 static LFO_KEYS: [K; 8] = [
     k(
