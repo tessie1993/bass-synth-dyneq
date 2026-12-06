@@ -322,6 +322,44 @@ impl BassSynthEngine {
         id
     }
 
+    /// Renders the synth pattern offline at `sample_rate` (0: the engine's) from a fresh engine
+    /// with this patch and these user wavetables / samples (no arrangement): `bars` bars playing,
+    /// then the transport stops and `tail_bars` bars of release follow. Returns the stereo frames.
+    pub fn bounce_pattern(&mut self, sample_rate: f32, bars: f64, tail_bars: f64) -> [Vec<f32>; 2] {
+        let sr = if sample_rate >= 8000.0 { sample_rate } else { self.sample_rate };
+        let bar = (240.0 / self.bpm.max(1.0) as f64 * sr as f64).round();
+        let main = ((bar * bars.max(0.0)) as usize).min(MAX_SAMPLE_FRAMES);
+        let total = ((bar * (bars.max(0.0) + tail_bars.max(0.0))) as usize).min(MAX_SAMPLE_FRAMES);
+        let mut out = [Vec::with_capacity(total), Vec::with_capacity(total)];
+        if total == 0 {
+            return out;
+        }
+        let mut off = BassSynthEngine::new(sr);
+        off.import_patch(&self.export_patch());
+        std::mem::swap(&mut off.wt_lib, &mut self.wt_lib);
+        std::mem::swap(&mut off.sample_lib, &mut self.sample_lib);
+        off.set_param(9, self.get_param(9));
+        off.set_param(8, 1.0);
+        let (mut l, mut r) = ([0.0_f32; BOUNCE_BLOCK], [0.0_f32; BOUNCE_BLOCK]);
+        let mut pos = 0;
+        let mut stopped = false;
+        while pos < total {
+            if !stopped && pos >= main {
+                off.set_param(8, 0.0);
+                off.all_notes_off();
+                stopped = true;
+            }
+            let n = BOUNCE_BLOCK.min(if stopped { total } else { main } - pos);
+            off.process_block(&mut l[..n], &mut r[..n]);
+            out[0].extend_from_slice(&l[..n]);
+            out[1].extend_from_slice(&r[..n]);
+            pos += n;
+        }
+        std::mem::swap(&mut off.wt_lib, &mut self.wt_lib);
+        std::mem::swap(&mut off.sample_lib, &mut self.sample_lib);
+        out
+    }
+
     /// Freezes track 1..=7: bounces it from tick 0 to its last placement plus `tail_s`, then
     /// plays that bounce while its instrument and inserts sleep. Returns the bounce sample id.
     pub fn freeze_track(&mut self, track: usize, tail_s: f64) -> i32 {

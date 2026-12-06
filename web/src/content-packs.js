@@ -6,8 +6,6 @@ import { dawPreviewPcm, dawStopPreview } from './daw-core.js';
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 const _CP_PARAM_BASE = 2200;
 const _CP_PARAM_STRIDE = 12;
-const _CP_WT_FRAMES = 16;
-const _CP_WT_LEN = 1024;
 const _CP_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
 export function contentNoteName(midi) {
@@ -65,46 +63,6 @@ function _cpParseWav(buf) {
     pos = body + size + (size & 1);
   }
   throw new _CpError('missing', 'WAV has no audio data');
-}
-
-// Any frame count / frame length -> the engine's 16 x 1024 table (cubic resample, frames cross-faded)
-function _cpToEngineTable(pcm, frames, frameLength) {
-  const out = new Float32Array(_CP_WT_FRAMES * _CP_WT_LEN);
-  const n = Math.max(1, Math.min(frames | 0, Math.floor(pcm.length / frameLength)));
-  const read = (f, x) => {
-    const base = f * frameLength;
-    const i = Math.floor(x);
-    const t = x - i;
-    const p0 = pcm[base + ((i - 1 + frameLength) % frameLength)];
-    const p1 = pcm[base + (i % frameLength)];
-    const p2 = pcm[base + ((i + 1) % frameLength)];
-    const p3 = pcm[base + ((i + 2) % frameLength)];
-    return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
-  };
-  for (let f = 0; f < _CP_WT_FRAMES; f++) {
-    const at = n === 1 ? 0 : (f * (n - 1)) / (_CP_WT_FRAMES - 1);
-    const a = Math.min(n - 1, Math.floor(at));
-    const b = Math.min(n - 1, a + 1);
-    const mix = at - a;
-    for (let i = 0; i < _CP_WT_LEN; i++) {
-      const x = (i * frameLength) / _CP_WT_LEN;
-      const va = read(a, x);
-      out[f * _CP_WT_LEN + i] = mix > 0 ? va + (read(b, x) - va) * mix : va;
-    }
-  }
-  return out;
-}
-
-function _cpFallbackTable() {
-  const out = new Float32Array(_CP_WT_FRAMES * _CP_WT_LEN);
-  for (let f = 0; f < _CP_WT_FRAMES; f++) {
-    const m = f / (_CP_WT_FRAMES - 1);
-    for (let i = 0; i < _CP_WT_LEN; i++) {
-      const p = i / _CP_WT_LEN;
-      out[f * _CP_WT_LEN + i] = (1 - m) * Math.sin(2 * Math.PI * p) + m * (1 - 2 * p);
-    }
-  }
-  return out;
 }
 
 export function createContentLibrary(engine, baseHref) {
@@ -217,22 +175,14 @@ export function createContentLibrary(engine, baseHref) {
     if (lib.lastAudition && lib.lastAudition.played) dawStopPreview(engine);
   }
 
-  function audition(kind, item, audio) {
+  // `table`: the engine table of a wavetable item, rendered as a short note by the engine.
+  function audition(kind, item, audio, table) {
     let peak = 0;
     let pcm = audio.pcm;
     let rate = audio.sampleRate;
     if (kind === 'wavetable') {
       rate = 44100;
-      const table = _cpToEngineTable(audio.pcm, item.frames, item.frameLength);
-      pcm = new Float32Array(Math.round(rate * 0.9));
-      let ph = 0;
-      for (let i = 0; i < pcm.length; i++) {
-        const t = i / pcm.length;
-        const f = Math.min(_CP_WT_FRAMES - 1, Math.floor(t * _CP_WT_FRAMES));
-        const env = Math.min(1, i / 200) * Math.min(1, (pcm.length - i) / 2000);
-        pcm[i] = table[f * _CP_WT_LEN + Math.floor(ph * _CP_WT_LEN)] * env * 0.6;
-        ph = (ph + 82.41 / rate) % 1;
-      }
+      pcm = engine.wavetableAudition(table, rate, 82.41, 0.9);
     } else if (pcm.length > rate * 4) {
       pcm = pcm.subarray(0, Math.round(rate * 4));
     }
@@ -247,7 +197,7 @@ export function createContentLibrary(engine, baseHref) {
   function fail(slot, kind, err, o) {
     slot.state = err && err.kind === 'missing' ? 'missing' : 'offline';
     slot.error = err && err.message ? err.message : String(err);
-    if (kind === 'wt') engine.setContentWavetable(o, _cpFallbackTable());
+    if (kind === 'wt') engine.setContentWavetable(o, engine.wavetableFallback());
     else engine.setUserSamplePcm(o, new Float32Array(64), 32000);
   }
 
@@ -274,10 +224,11 @@ export function createContentLibrary(engine, baseHref) {
       if ((pack.kind === 'wavetable') !== (kind === 'wt')) throw new _CpError('missing', `Item ${id} is not a ${kind === 'wt' ? 'wavetable' : 'sample'}`);
       const audio = await loadAudio(pack, item);
       if (token !== slot.token) return false;
-      if (kind === 'wt') engine.setContentWavetable(o, _cpToEngineTable(audio.pcm, item.frames, item.frameLength));
+      const table = kind === 'wt' ? engine.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
+      if (table) engine.setContentWavetable(o, table);
       else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
       slot.state = 'ok';
-      if (opts && opts.audition) audition(pack.kind, item, audio);
+      if (opts && opts.audition) audition(pack.kind, item, audio, table);
       notify();
       return true;
     } catch (err) {

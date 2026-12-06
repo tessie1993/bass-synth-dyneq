@@ -5,7 +5,6 @@
 
 import { PARAM_META, PRESET_NAMES, LEGACY_MOD_DEST_PARAM } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
-import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
 const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
 const _AE_TELEMETRY_LEN = 904;
@@ -252,15 +251,13 @@ export class BassSynthAudioEngine {
         this._wasmModule = mod;
       }
       instance = await WebAssembly.instantiate(this._wasmModule, {});
-      this._isJsFallback = false;
       this._wasmError = null;
     } catch (wasmErr) {
       this._wasmError = wasmErr && wasmErr.message ? wasmErr.message : String(wasmErr);
-      if (typeof console !== 'undefined' && console.warn) {
-        console.warn('[BassSynth] WebAssembly blocked or unavailable, switching to JS DSP fallback:', this._wasmError);
-      }
-      instance = createJsFallbackWasmShim();
-      this._isJsFallback = true;
+      this._emit('status', this.getStatus());
+      const err = new Error(`WebAssembly required: ${this._wasmError}`);
+      err.wasmError = this._wasmError;
+      throw err;
     }
 
     if (this._shadowPtr && this._shadowExports && typeof this._shadowExports.engine_destroy === 'function') {
@@ -388,7 +385,7 @@ export class BassSynthAudioEngine {
   }
 
   async _tryStartWorklet() {
-    if (this._isJsFallback || !this._ctx || !this._ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+    if (!this._ctx || !this._ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
       return false;
     }
     try {
@@ -592,7 +589,6 @@ export class BassSynthAudioEngine {
       sampleRate: this._sampleRate,
       presetIndex: this._presetIndex,
       wasmBytes: this._wasmByteLength,
-      isJsFallback: !!this._isJsFallback,
       wasmError: this._wasmError || null,
     };
   }
@@ -844,51 +840,20 @@ export class BassSynthAudioEngine {
     return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate };
   }
 
-  // Offline render of the running pattern through a private engine copy (faster than real time)
+  // Offline render of the pattern in the Rust engine (faster than real time)
   bouncePattern(bars = 4, tailBars = 1) {
     const ex = this._shadowExports;
-    if (!ex || typeof ex.engine_import_patch !== 'function' || typeof ex.engine_destroy !== 'function') {
+    if (!ex || !this._shadowPtr || typeof ex.engine_bounce_pattern !== 'function') {
       throw new Error('Bounce needs the Rust engine');
     }
     const sr = this._ctx ? this._ctx.sampleRate : this._sampleRate || 48000;
-    const p = ex.engine_create(sr);
+    const n = ex.engine_bounce_pattern(this._shadowPtr, sr, bars, tailBars);
     try {
-      const bytes = new TextEncoder().encode(this.getPatchText());
-      new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), bytes.length).set(bytes);
-      ex.engine_import_patch(p, bytes.length);
-      const audio = this._userAudio || {};
-      Object.keys(audio).forEach((k) => {
-        const e = audio[k];
-        new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), e.pcm.length).set(e.pcm);
-        if (e.kind === 'wavetable' && e.slot > 0) ex.engine_load_user_wavetable_slot(p, e.slot);
-        else if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
-        else ex.engine_load_user_sample(p, e.slot, e.pcm.length, e.cycles);
-      });
-      const bpm = this.getParam(1) || 120;
-      const barFrames = Math.round((240 / bpm) * sr);
-      const main = barFrames * bars;
-      const total = main + barFrames * tailBars;
-      const l = new Float32Array(total);
-      const r = new Float32Array(total);
-      ex.engine_set_param(p, 9, this.getParam(9));
-      ex.engine_set_param(p, 8, 1);
-      let pos = 0;
-      let stopped = false;
-      while (pos < total) {
-        if (!stopped && pos >= main) {
-          ex.engine_set_param(p, 8, 0);
-          ex.engine_all_notes_off(p);
-          stopped = true;
-        }
-        const n = Math.min(128, (stopped ? total : main) - pos);
-        ex.engine_process(p, n);
-        l.set(new Float32Array(ex.memory.buffer, ex.engine_out_l_ptr(p), n), pos);
-        r.set(new Float32Array(ex.memory.buffer, ex.engine_out_r_ptr(p), n), pos);
-        pos += n;
-      }
+      const l = new Float32Array(ex.memory.buffer, ex.engine_bounce_ptr(this._shadowPtr, 0), n).slice();
+      const r = new Float32Array(ex.memory.buffer, ex.engine_bounce_ptr(this._shadowPtr, 1), n).slice();
       return { l, r, sampleRate: sr };
     } finally {
-      ex.engine_destroy(p);
+      ex.engine_bounce_clear(this._shadowPtr);
     }
   }
 
@@ -1233,6 +1198,56 @@ export class BassSynthAudioEngine {
     Object.keys(all).forEach((k) => this._pushUserAudio(all[k]));
   }
 
+  // Copies source PCM (any length, its own rate) into the engine's source buffer for `run(len)`.
+  _withPcmIn(pcm, run) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_pcm_in_reserve !== 'function') {
+      throw new Error('Audio import needs the Rust engine');
+    }
+    const n = Math.min(pcm.length, ex.engine_pcm_in_max());
+    const ptr = ex.engine_pcm_in_reserve(this._shadowPtr, n);
+    new Float32Array(ex.memory.buffer, ptr, n).set(n === pcm.length ? pcm : pcm.subarray(0, n));
+    try {
+      return run(n);
+    } finally {
+      ex.engine_pcm_in_free(this._shadowPtr);
+    }
+  }
+
+  _readExtPcm(n) {
+    const p = this._shadowExports.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
+    return this._bindShadowHeap().slice(p, p + n);
+  }
+
+  _writeExtPcm(data, at = 0) {
+    const p = this._shadowExports.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
+    this._bindShadowHeap().set(data, p + at);
+  }
+
+  // Content-pack wavetable (`frames` frames of `frameLength`) to the engine's 16 x 1024 table.
+  wavetableFromFrames(pcm, frames, frameLength) {
+    const ex = this._shadowExports;
+    return this._withPcmIn(pcm, (len) => this._readExtPcm(ex.engine_wavetable_from_frames(this._shadowPtr, len, frames | 0, frameLength | 0)));
+  }
+
+  wavetableFallback() {
+    return this._readExtPcm(this._shadowExports.engine_wavetable_fallback(this._shadowPtr));
+  }
+
+  // Band-limited preview of a 16 x 1024 table, rendered by the engine.
+  wavetableAudition(table, sampleRate, hz, seconds) {
+    this._writeExtPcm(table);
+    return this._readExtPcm(this._shadowExports.engine_wavetable_audition(this._shadowPtr, sampleRate, hz, seconds));
+  }
+
+  // Sampler instrument filter response from the engine: 128 dB values, log-spaced 20 Hz..20 kHz.
+  samplerFilterCurve(type, slope, freq, res) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_sampler_filter_curve_ptr !== 'function') return null;
+    const p = ex.engine_sampler_filter_curve_ptr(this._shadowPtr, type | 0, slope ? 1 : 0, freq, res, this._sampleRate) >>> 2;
+    return this._bindShadowHeap().slice(p, p + 128);
+  }
+
   supportsUserAudio() {
     return !!(this._shadowExports && typeof this._shadowExports.engine_load_user_sample === 'function');
   }
@@ -1262,23 +1277,16 @@ export class BassSynthAudioEngine {
   // Load an audio file as user sample `slot` (0..3). `rootHz` is the pitch the recording plays at.
   async loadUserSampleFile(slot, arrayBuffer, rootHz = 65.41) {
     const { mono, sampleRate } = await this._decodeMono(arrayBuffer);
-    const max = this.userPcmMax();
-    const stride = mono.length > max ? mono.length / max : 1;
-    const n = Math.min(mono.length, max);
-    const pcm = new Float32Array(n);
-    let peak = 1e-6;
-    for (let i = 0; i < n; i++) {
-      pcm[i] = mono[Math.min(mono.length - 1, Math.floor(i * stride))];
-      peak = Math.max(peak, Math.abs(pcm[i]));
-    }
-    for (let i = 0; i < n; i++) pcm[i] *= 0.95 / peak;
-    const seconds = mono.length / sampleRate;
-    const entry = { kind: 'sample', slot: slot | 0, pcm, cycles: Math.max(0.01, rootHz * seconds) };
+    const ex = this._shadowExports;
+    const entry = this._withPcmIn(mono, (len) => {
+      const n = ex.engine_shape_user_sample(this._shadowPtr, len, sampleRate, rootHz);
+      return { kind: 'sample', slot: slot | 0, pcm: this._readExtPcm(n), cycles: ex.engine_shape_cycles(this._shadowPtr) };
+    });
     this._userAudio = this._userAudio || {};
     this._userAudio['s' + (slot | 0)] = entry;
     this._pushUserAudio(entry);
     this._emit('userAudio');
-    return { seconds, samples: n };
+    return { seconds: mono.length / sampleRate, samples: entry.pcm.length };
   }
 
   userPcmMax() {
@@ -1331,35 +1339,18 @@ export class BassSynthAudioEngine {
   // Slice an audio file into 16 single-cycle frames spread across its length.
   async loadUserWavetableFile(arrayBuffer) {
     const { mono } = await this._decodeMono(arrayBuffer);
-    const pcm = new Float32Array(16 * 1024);
-    const frameSrc = Math.max(64, Math.min(2048, Math.floor(mono.length / 16)));
-    for (let f = 0; f < 16; f++) {
-      const start = Math.floor((f / 16) * Math.max(0, mono.length - frameSrc));
-      for (let i = 0; i < 1024; i++) {
-        const p = start + (i / 1024) * frameSrc;
-        const i0 = Math.min(mono.length - 1, Math.floor(p));
-        const i1 = Math.min(mono.length - 1, i0 + 1);
-        const w = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 1024);
-        pcm[f * 1024 + i] = (mono[i0] + (mono[i1] - mono[i0]) * (p - i0)) * (0.15 + 0.85 * w);
-      }
-    }
-    this.setUserWavetable(pcm);
+    const ex = this._shadowExports;
+    this.setUserWavetable(this._withPcmIn(mono, (len) => this._readExtPcm(ex.engine_wavetable_from_pcm(this._shadowPtr, len))));
   }
 
   // Additive wavetable from two harmonic magnitude sets (frame 1 morphs to frame 16).
   setUserWavetableHarmonics(harmA, harmB) {
-    const pcm = new Float32Array(16 * 1024);
-    const H = Math.min(harmA.length, harmB.length);
-    for (let f = 0; f < 16; f++) {
-      const m = f / 15;
-      for (let h = 0; h < H; h++) {
-        const a = harmA[h] + (harmB[h] - harmA[h]) * m;
-        if (a < 0.001) continue;
-        const w = (2 * Math.PI * (h + 1)) / 1024;
-        for (let i = 0; i < 1024; i++) pcm[f * 1024 + i] += a * Math.sin(w * i);
-      }
-    }
-    this.setUserWavetable(pcm);
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_wavetable_additive !== 'function') return;
+    const H = Math.min(harmA.length, harmB.length, 511);
+    this._writeExtPcm(Float32Array.from(harmA).subarray(0, H));
+    this._writeExtPcm(Float32Array.from(harmB).subarray(0, H), H);
+    this.setUserWavetable(this._readExtPcm(ex.engine_wavetable_additive(this._shadowPtr, H)));
     try {
       localStorage.setItem('bass-synth-user-wt-v1', JSON.stringify({ a: Array.from(harmA), b: Array.from(harmB) }));
     } catch (_) {}
@@ -1439,35 +1430,26 @@ export class BassSynthAudioEngine {
     try {
       const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
       const chCount = decoded.numberOfChannels || 1;
-      const totalLen = decoded.length;
-      const maxLen =
-        typeof this._shadowExports.engine_ext_pcm_max === 'function'
-          ? this._shadowExports.engine_ext_pcm_max()
-          : 65536;
-      const outLen = Math.min(totalLen, maxLen);
-      const mono = new Float32Array(outLen);
-      const invCh = 1.0 / chCount;
-      const stride = totalLen > maxLen ? totalLen / maxLen : 1;
-
+      const mono = new Float32Array(decoded.length);
       for (let ch = 0; ch < chCount; ch++) {
         const chData = decoded.getChannelData(ch);
-        for (let i = 0; i < outLen; i++) {
-          mono[i] += chData[Math.min(totalLen - 1, Math.floor(i * stride))] * invCh;
+        for (let i = 0; i < mono.length; i++) mono[i] += chData[i] / chCount;
+      }
+      // The engine resamples to each analyser's own rate (the worklet runs at the context rate).
+      const ex = this._shadowExports;
+      const srcRate = decoded.sampleRate;
+      const samples = this._withPcmIn(mono, (len) => {
+        if (this._workletNode && this._mode === 'worklet') {
+          const n = ex.engine_analysis_pcm(this._shadowPtr, len, srcRate, this._sampleRate);
+          this._workletNode.port.postMessage({ type: 'analyzeExtPcm', pcm: this._readExtPcm(n) });
         }
-      }
-
-      const dstPtr = this._shadowExports.engine_ext_pcm_ptr(this._shadowPtr);
-      const heap = this._bindShadowHeap();
-      if (dstPtr && heap) {
-        heap.set(mono, dstPtr >>> 2);
-        this._shadowExports.engine_analyze_ext_pcm(this._shadowPtr, outLen);
-        this._refreshShadowTelemetry();
-      }
-      if (this._workletNode && this._mode === 'worklet') {
-        this._workletNode.port.postMessage({ type: 'analyzeExtPcm', pcm: mono });
-      }
+        const n = ex.engine_analysis_pcm(this._shadowPtr, len, srcRate, 0);
+        ex.engine_analyze_ext_pcm(this._shadowPtr, n);
+        return n;
+      });
+      this._refreshShadowTelemetry();
       this._emit('refresh');
-      return { samples: outLen, sampleRate: decoded.sampleRate };
+      return { samples, sampleRate: srcRate };
     } finally {
       if (tempCtx && typeof tempCtx.close === 'function') {
         try {
