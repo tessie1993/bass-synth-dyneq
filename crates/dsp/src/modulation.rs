@@ -110,7 +110,8 @@ pub fn mod_slot_field(id: u32) -> (usize, u32) {
         (((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE)
     }
 }
-pub const PITCH_BEND_RANGE_ST: f32 = 12.0;
+/// Pitch bend that reads as a full-scale source: the whole range of param 4.
+pub const PITCH_BEND_RANGE_ST: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct EnvParams {
@@ -1078,6 +1079,11 @@ impl ModSource {
             n @ 36..=50 => SourceKind::Eq(n as usize - 36),
             _ => SourceKind::ActiveVoices,
         }
+    }
+
+    /// Sources that are -1..1 and rest at 0; the slot's uni/bi switch does not remap them.
+    pub fn is_bipolar(self) -> bool {
+        self == Self::PitchBend
     }
 }
 
