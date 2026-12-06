@@ -690,7 +690,7 @@ impl crate::BassSynthEngine {
         while m != 0 {
             let i = m.trailing_zeros();
             m &= m - 1;
-            if let crate::modulation::SourceKind::Lfo(l) = crate::modulation::ModSource::from_u8(i as u8).kind() {
+            if let Some(l) = crate::modulation::ModSource::from_u8(i as u8).kind().lfo() {
                 lfo_used[l] = true;
             }
         }

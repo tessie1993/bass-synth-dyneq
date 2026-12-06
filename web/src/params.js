@@ -848,12 +848,20 @@ export const LFO_SYNC_DIV_NAMES = Object.freeze([
   '1/32',
   '8 Bars',
   '1/64',
+  '16 Bars',
+  '32 Bars',
+  '1/128',
 ]);
 
 export const LFO_DIRECTION_NAMES = Object.freeze(['Forward', 'Reverse', 'Ping Pong']);
 export const LFO_TRIPDOT_NAMES = Object.freeze(['Straight', 'Triplet', 'Dotted']);
 export function lfoAuxParam(lfoIdx, k) {
   return 1700 + (lfoIdx | 0) * 8 + (k | 0);
+}
+// Point modulation busses: matrix-only destinations that move LFO graph points (bus k is 0-based here).
+export const LFO_BUSSES = 8;
+export function lfoBusParam(lfoIdx, k) {
+  return 3400 + (lfoIdx | 0) * 8 + (k | 0);
 }
 
 export const DIST_TYPE_NAMES = Object.freeze([
@@ -911,6 +919,8 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'EQ Band 1 GR', 'EQ Band 2 GR', 'EQ Band 3 GR', 'EQ Band 4 GR', 'EQ Band 5 GR', 'EQ Band 6 GR', 'EQ Band 7 GR',
   'EQ Band 1 Level', 'EQ Band 2 Level', 'EQ Band 3 Level', 'EQ Band 4 Level', 'EQ Band 5 Level', 'EQ Band 6 Level', 'EQ Band 7 Level',
   'EQ Input',
+  '', '', '', '', '', '', '', '', '', '', '',
+  'LFO 1 Y', 'LFO 2 Y', 'LFO 3 Y', 'LFO 4 Y', 'LFO 5 Y', 'LFO 6 Y', 'LFO 7 Y', 'LFO 8 Y', 'LFO 9 Y', 'LFO 10 Y',
 ]);
 
 // Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
@@ -966,6 +976,8 @@ export const MOD_SOURCE_COLORS = Object.freeze([
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
   _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
   _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C,
+  _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
+  _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C,
 ]);
 
 // Source ids in display order (envelopes, LFOs, macros, then key sources)
@@ -978,6 +990,10 @@ export function envSourceId(e) {
 }
 export function lfoSourceId(l) {
   return l < 4 ? 4 + l : 11 + l;
+}
+// Second output of LFO l: the Path curve's x, the chaos attractor's second axis
+export function lfoYSourceId(l) {
+  return 62 + l;
 }
 export function macroSourceId(m) {
   return m < 4 ? 8 + m : 17 + m;
