@@ -108,7 +108,9 @@ impl BassSynthEngine {
                 }
                 continue;
             }
-            let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
+            let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else {
+                continue;
+            };
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
             }

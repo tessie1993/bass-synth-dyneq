@@ -27,7 +27,10 @@ fn edge_filters_are_butterworth_at_every_slope() {
         for is_hp in [true, false] {
             let cas = design_edge_filter(is_hp, 1000.0, slope, SR);
             let at_fc = cas.mag_db(1000.0, SR);
-            assert!((at_fc + 3.01).abs() < 0.1, "{slope} dB/oct hp={is_hp}: {at_fc} dB at cutoff");
+            assert!(
+                (at_fc + 3.01).abs() < 0.1,
+                "{slope} dB/oct hp={is_hp}: {at_fc} dB at cutoff"
+            );
             let worst = (0..400)
                 .map(|i| cas.mag_db(20.0 * 1000f32.powf(i as f32 / 399.0), SR))
                 .fold(f32::MIN, f32::max);
@@ -84,8 +87,15 @@ fn refreshing_curves_keeps_the_running_control_state() {
     };
     let (plain, f_plain) = run(false);
     let (touched, f_touched) = run(true);
-    assert!((f_plain - 220.0).abs() < 1.0 && (f_touched - 220.0).abs() < 1.0, "{f_plain} {f_touched}");
-    let worst = plain.iter().zip(&touched).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+    assert!(
+        (f_plain - 220.0).abs() < 1.0 && (f_touched - 220.0).abs() < 1.0,
+        "{f_plain} {f_touched}"
+    );
+    let worst = plain
+        .iter()
+        .zip(&touched)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
     assert!(worst < 1e-6, "refresh changed the output by {worst}");
 }
 
@@ -109,7 +119,12 @@ fn level_keys_are_not_mid_side_encoded() {
     }
     let rt = &eq.bands[0];
     assert!(rt.smoothed_dyn_l < -3.0, "mid detector: {}", rt.smoothed_dyn_l);
-    assert!((rt.smoothed_dyn_r - rt.smoothed_dyn_l).abs() < 0.1, "side detector: {} vs {}", rt.smoothed_dyn_r, rt.smoothed_dyn_l);
+    assert!(
+        (rt.smoothed_dyn_r - rt.smoothed_dyn_l).abs() < 0.1,
+        "side detector: {} vs {}",
+        rt.smoothed_dyn_r,
+        rt.smoothed_dyn_l
+    );
 }
 
 fn bin_of(f: f32) -> usize {
@@ -137,10 +152,22 @@ fn summary_curves_follow_each_band_channel() {
     b.channel = BandChannel::Both;
     eq.refresh_eq_curves();
     let (k1, k4) = (bin_of(1000.0), bin_of(4000.0));
-    assert!(eq.static_curve_db[k1].abs() < 0.5, "L/M curve at 1 kHz: {}", eq.static_curve_db[k1]);
-    assert!(eq.dynamic_curve_db[k1].abs() < 0.5, "L/M live curve at 1 kHz: {}", eq.dynamic_curve_db[k1]);
+    assert!(
+        eq.static_curve_db[k1].abs() < 0.5,
+        "L/M curve at 1 kHz: {}",
+        eq.static_curve_db[k1]
+    );
+    assert!(
+        eq.dynamic_curve_db[k1].abs() < 0.5,
+        "L/M live curve at 1 kHz: {}",
+        eq.dynamic_curve_db[k1]
+    );
     assert!(eq.curve_rs_db[k1] > 8.0, "R/S curve at 1 kHz: {}", eq.curve_rs_db[k1]);
-    assert!(eq.curve_rs_db[SPEC_BINS + k1] > 8.0, "R/S live curve at 1 kHz: {}", eq.curve_rs_db[SPEC_BINS + k1]);
+    assert!(
+        eq.curve_rs_db[SPEC_BINS + k1] > 8.0,
+        "R/S live curve at 1 kHz: {}",
+        eq.curve_rs_db[SPEC_BINS + k1]
+    );
     assert!(eq.static_curve_db[k4] < -5.0 && eq.curve_rs_db[k4] < -5.0);
 }
 
@@ -157,7 +184,11 @@ fn noise_spectra(eq: &mut MAutoDynamicEq) -> Spectra {
         let x = rng.next_bipolar() * 0.25;
         eq.process_sample(x, x, 55.0, 0.0, &Z, &Z, &Z);
     }
-    Spectra { out: eq.analyzer.live_db, input: eq.analyzer.input_db, target: eq.analyzer.target_db }
+    Spectra {
+        out: eq.analyzer.live_db,
+        input: eq.analyzer.input_db,
+        target: eq.analyzer.target_db,
+    }
 }
 
 #[test]
@@ -171,9 +202,24 @@ fn display_shows_the_output_while_auto_eq_analyses_the_input() {
     boosted.params.bands[2].gain_db = 12.0;
     boosted.refresh_eq_curves();
     let b = noise_spectra(&mut boosted);
-    assert!(b.out[k1] - flat.out[k1] > 8.0, "display shows the boost: {} -> {}", flat.out[k1], b.out[k1]);
-    assert!((b.input[k1] - flat.input[k1]).abs() < 2.0, "boost leaks into the input analysis: {} -> {}", flat.input[k1], b.input[k1]);
-    assert!((b.target[k1] - flat.target[k1]).abs() < 2.0, "boost leaks into the target: {} -> {}", flat.target[k1], b.target[k1]);
+    assert!(
+        b.out[k1] - flat.out[k1] > 8.0,
+        "display shows the boost: {} -> {}",
+        flat.out[k1],
+        b.out[k1]
+    );
+    assert!(
+        (b.input[k1] - flat.input[k1]).abs() < 2.0,
+        "boost leaks into the input analysis: {} -> {}",
+        flat.input[k1],
+        b.input[k1]
+    );
+    assert!(
+        (b.target[k1] - flat.target[k1]).abs() < 2.0,
+        "boost leaks into the target: {} -> {}",
+        flat.target[k1],
+        b.target[k1]
+    );
 
     let mut listening = quiet_eq();
     listening.params.auto_listen_active = true;
@@ -181,25 +227,52 @@ fn display_shows_the_output_while_auto_eq_analyses_the_input() {
     listening.params.auto_listen_q = 8.0;
     listening.refresh_eq_curves();
     let l = noise_spectra(&mut listening);
-    assert!(flat.out[k4] - l.out[k4] > 8.0, "display shows the auditioned band: {} -> {}", flat.out[k4], l.out[k4]);
-    assert!((l.input[k4] - flat.input[k4]).abs() < 2.0, "auto-listen leaks into the input analysis: {} -> {}", flat.input[k4], l.input[k4]);
-    assert!((l.target[k4] - flat.target[k4]).abs() < 2.0, "auto-listen leaks into the target: {} -> {}", flat.target[k4], l.target[k4]);
+    assert!(
+        flat.out[k4] - l.out[k4] > 8.0,
+        "display shows the auditioned band: {} -> {}",
+        flat.out[k4],
+        l.out[k4]
+    );
+    assert!(
+        (l.input[k4] - flat.input[k4]).abs() < 2.0,
+        "auto-listen leaks into the input analysis: {} -> {}",
+        flat.input[k4],
+        l.input[k4]
+    );
+    assert!(
+        (l.target[k4] - flat.target[k4]).abs() < 2.0,
+        "auto-listen leaks into the target: {} -> {}",
+        flat.target[k4],
+        l.target[k4]
+    );
 }
 
 #[test]
 fn linear_and_squared_shapes_stay_proportional_at_a_0_db_threshold() {
     for shape in [TransferShape::Linear, TransferShape::Squared] {
         let just_over = map_level_to_dynamic_gain(0.5, 0.0, -12.0, shape);
-        assert!(just_over > -3.0, "{shape:?}: 0.5 dB over a 0 dB threshold gives {just_over}");
+        assert!(
+            just_over > -3.0,
+            "{shape:?}: 0.5 dB over a 0 dB threshold gives {just_over}"
+        );
         let well_over = map_level_to_dynamic_gain(9.0, 0.0, -12.0, shape);
-        assert!(well_over < just_over - 3.0, "{shape:?}: deeper overs act more: {just_over} {well_over}");
+        assert!(
+            well_over < just_over - 3.0,
+            "{shape:?}: deeper overs act more: {just_over} {well_over}"
+        );
         let near = map_level_to_dynamic_gain(0.5, -0.01, -12.0, shape);
-        assert!((near - just_over).abs() < 0.5, "{shape:?}: continuous in the threshold: {near} {just_over}");
+        assert!(
+            (near - just_over).abs() < 0.5,
+            "{shape:?}: continuous in the threshold: {near} {just_over}"
+        );
         let typical = map_level_to_dynamic_gain(-6.0, -24.0, -12.0, shape);
         let lin = |db: f32| crate::math::db_to_lin(db);
         let p = if shape == TransferShape::Linear { 1.0 } else { 0.5 };
         let expect = -12.0 * (lin(-6.0).powf(p) - lin(-24.0).powf(p)) / (1.0 - lin(-24.0).powf(p));
-        assert!((typical - expect).abs() < 1e-3, "{shape:?}: thresholds below -12 dB keep their curve: {typical} {expect}");
+        assert!(
+            (typical - expect).abs() < 1e-3,
+            "{shape:?}: thresholds below -12 dB keep their curve: {typical} {expect}"
+        );
     }
 }
 
@@ -227,7 +300,10 @@ fn pitch_track_drives_gain_targets_by_distance_from_the_band() {
     assert!(g0.abs() < 1e-3, "on the band: {g0}");
     assert!((g1 - 9.0).abs() < 0.1, "an octave above: {g1}");
     assert!((g2 + 9.0).abs() < 0.1, "an octave below: {g2}");
-    assert!((f0 - 220.0).abs() < 0.5 && (f1 - 220.0).abs() < 0.5, "frequency stays put: {f0} {f1}");
+    assert!(
+        (f0 - 220.0).abs() < 0.5 && (f1 - 220.0).abs() < 0.5,
+        "frequency stays put: {f0} {f1}"
+    );
 }
 
 #[test]

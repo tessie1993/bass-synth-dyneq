@@ -16,7 +16,10 @@ fn run(s: &mut Session, n: usize) -> Vec<f32> {
 fn stop_fades_audio_out_in_about_5_ms() {
     let mut s = Session::new(SR);
     let t = s.add_track(TrackKind::Audio) as usize;
-    let c = { let id = dc(&mut s, 0.5, 96_000); s.new_audio_clip(id) } as u32;
+    let c = {
+        let id = dc(&mut s, 0.5, 96_000);
+        s.new_audio_clip(id)
+    } as u32;
     s.add_placement(t, ClipRef::Audio(c), 0.0, 8.0 * PPQN, 0.0, false);
     s.play();
     run(&mut s, 1000);
@@ -33,14 +36,23 @@ fn stop_fades_audio_out_in_about_5_ms() {
 fn adjacent_audio_placements_crossfade() {
     let mut s = Session::new(SR);
     let t = s.add_track(TrackKind::Audio) as usize;
-    let a = { let id = dc(&mut s, 0.5, 96_000); s.new_audio_clip(id) } as u32;
-    let b = { let id = dc(&mut s, -0.5, 96_000); s.new_audio_clip(id) } as u32;
+    let a = {
+        let id = dc(&mut s, 0.5, 96_000);
+        s.new_audio_clip(id)
+    } as u32;
+    let b = {
+        let id = dc(&mut s, -0.5, 96_000);
+        s.new_audio_clip(id)
+    } as u32;
     s.add_placement(t, ClipRef::Audio(a), 0.0, PPQN, 0.0, false);
     s.add_placement(t, ClipRef::Audio(b), PPQN, PPQN, 0.0, false);
     s.play();
     let out = run(&mut s, 48_000);
     let edge = 24_000;
-    let max_step = out[edge - 1000..edge + 1000].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    let max_step = out[edge - 1000..edge + 1000]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
     assert!(max_step < 0.01, "step {max_step}");
     assert!(out[edge + 300] < -0.45);
 }
@@ -48,7 +60,10 @@ fn adjacent_audio_placements_crossfade() {
 #[test]
 fn warp_markers_keep_full_precision() {
     let mut s = Session::new(SR);
-    let c = { let id = dc(&mut s, 0.1, 480_000); s.new_audio_clip(id) } as usize;
+    let c = {
+        let id = dc(&mut s, 0.1, 480_000);
+        s.new_audio_clip(id)
+    } as usize;
     s.set_warp(c, true, 120.0);
     let clip = s.audio_clip_mut(c).unwrap();
     assert!(clip.set_marker(1, 123_456.789_012_345, 2.000_000_123_456));
@@ -63,7 +78,9 @@ fn warp_markers_keep_full_precision() {
 fn midi_track(s: &mut Session) -> (usize, u32) {
     let t = s.add_track(TrackKind::Sampler) as usize;
     let c = s.new_midi_clip(PPQN, true) as u32;
-    s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 240.0, 36.0, 1.0, 0.0, 500.0, 200.0, 38.0, 0.5, 0.0]);
+    s.midi_clip_mut(c as usize)
+        .unwrap()
+        .set_notes(&[0.0, 240.0, 36.0, 1.0, 0.0, 500.0, 200.0, 38.0, 0.5, 0.0]);
     (t, c)
 }
 
@@ -77,12 +94,18 @@ fn split_and_duplicate_placements() {
     let (_, left) = s.placement(p).unwrap();
     let (_, right) = s.placement(r as u32).unwrap();
     assert_eq!(left.length, 1000.0);
-    assert_eq!((right.start, right.length, right.offset), (1000.0, 4.0 * PPQN - 1000.0, 1000.0));
+    assert_eq!(
+        (right.start, right.length, right.offset),
+        (1000.0, 4.0 * PPQN - 1000.0, 1000.0)
+    );
     assert_eq!(s.split_placement(p, 0.0), -1);
     let d = s.duplicate_placement(r as u32, f64::NAN);
     assert_eq!(s.placement(d as u32).unwrap().1.start, 4.0 * PPQN);
     let c2 = s.duplicate_clip(ClipRef::Midi(c));
-    assert_eq!(s.midi_clips[c2 as usize].as_ref().unwrap().notes, s.midi_clips[c as usize].as_ref().unwrap().notes);
+    assert_eq!(
+        s.midi_clips[c2 as usize].as_ref().unwrap().notes,
+        s.midi_clips[c as usize].as_ref().unwrap().notes
+    );
 }
 
 #[test]
@@ -96,22 +119,49 @@ fn consolidate_midi_keeps_what_played() {
     assert_eq!(s.tracks[t].placements.len(), 1);
     let (_, p) = s.placement(id as u32).unwrap();
     let ClipRef::Midi(nc) = p.clip else { panic!() };
-    let starts: Vec<(f64, u8)> = s.midi_clips[nc as usize].as_ref().unwrap().notes.iter().map(|n| (n.start, n.pitch)).collect();
-    assert_eq!(starts, vec![(0.0, 36), (500.0, 38), (960.0, 36), (1460.0, 38), (1940.0, 38), (2400.0, 36)]);
+    let starts: Vec<(f64, u8)> = s.midi_clips[nc as usize]
+        .as_ref()
+        .unwrap()
+        .notes
+        .iter()
+        .map(|n| (n.start, n.pitch))
+        .collect();
+    assert_eq!(
+        starts,
+        vec![
+            (0.0, 36),
+            (500.0, 38),
+            (960.0, 36),
+            (1460.0, 38),
+            (1940.0, 38),
+            (2400.0, 36)
+        ]
+    );
 }
 
 #[test]
 fn quantize_and_transpose() {
     let mut s = Session::new(SR);
     let c = s.new_midi_clip(4.0 * PPQN, false) as usize;
-    s.midi_clip_mut(c).unwrap().set_notes(&[10.0, 100.0, 60.0, 1.0, 0.0, 250.0, 100.0, 62.0, 1.0, 0.0]);
+    s.midi_clip_mut(c)
+        .unwrap()
+        .set_notes(&[10.0, 100.0, 60.0, 1.0, 0.0, 250.0, 100.0, 62.0, 1.0, 0.0]);
     s.quantize_midi(c, 240.0, 1.0, 0.0);
     let n = &s.midi_clips[c].as_ref().unwrap().notes;
     assert_eq!((n[0].start, n[1].start), (0.0, 240.0));
     s.quantize_midi(c, 240.0, 1.0, 1.0);
     assert_eq!(s.midi_clips[c].as_ref().unwrap().notes[1].start, 320.0);
     s.transpose_midi(c, 70);
-    assert_eq!(s.midi_clips[c].as_ref().unwrap().notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![127, 127]);
+    assert_eq!(
+        s.midi_clips[c]
+            .as_ref()
+            .unwrap()
+            .notes
+            .iter()
+            .map(|n| n.pitch)
+            .collect::<Vec<_>>(),
+        vec![127, 127]
+    );
 }
 
 #[test]
@@ -134,7 +184,12 @@ fn bounce_engine() -> (crate::BassSynthEngine, usize) {
     let mut e = crate::BassSynthEngine::new(SR);
     let s = &mut e.session;
     let id = s.pool.alloc(4800, 1, SR);
-    s.pool.write(id as usize, 0, 0, &(0..4800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect::<Vec<_>>());
+    s.pool.write(
+        id as usize,
+        0,
+        0,
+        &(0..4800).map(|i| 0.3 * (i as f32 * 0.05).sin()).collect::<Vec<_>>(),
+    );
     let (t, c) = midi_track(s);
     s.tracks[t].kit_mut().unwrap().assign(36, 0, id);
     s.tracks[t].kit_mut().unwrap().assign(38, 0, id);

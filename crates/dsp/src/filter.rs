@@ -102,14 +102,93 @@ pub const NUM_FILTER_TYPES: usize = 87;
 const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
     use SynthFilterType::*;
     [
-        MgLow12, MgLow24, SvfLp12, SvfLp24, SvfHp12, SvfBp12, SvfNotch, SvfPeak, CombPlus, CombMinus, Phaser,
-        Formant, SvfHp24, SvfBp24, Acid18, Morph12, RingMod, SampHold, Resonator, Scream, MgLow6, MgLow18,
-        SvfLp6, SvfLp18, SvfHp6, SvfHp18, SvfNotch24, SvfPeak24, DualLh, DualLb, DualLp, DualLn, DualHb,
-        DualHp, DualHn, DualBp, DualBn, DualPp, DualPn, DualNn, MorphLph, MorphLnh, MorphBpn, CmbL, FlgL, PhsL,
-        CmbH, FlgH, PhsH, CmbHl, FlgHl, PhsHl, LowEq6, LowEq12, BandEq12, HighEq6, HighEq12, RingModX2,
-        SampHoldMinus, Combs, Allpasses, Reverb, FrenchLp, GermanLp, AddBass, Formant2, Formant3, Bandreject,
-        DistComb1Lp, DistComb1Bp, DistComb2Lp, DistComb2Bp, ScreamBp, Wsp, DjMixer, Diffusor, MgLadder,
-        EmsLadder, MgDirty, PzSvf, Comb2, ExpMm, ExpBpf, AcidLadder, FormantI, ScreamLp, RingModI,
+        MgLow12,
+        MgLow24,
+        SvfLp12,
+        SvfLp24,
+        SvfHp12,
+        SvfBp12,
+        SvfNotch,
+        SvfPeak,
+        CombPlus,
+        CombMinus,
+        Phaser,
+        Formant,
+        SvfHp24,
+        SvfBp24,
+        Acid18,
+        Morph12,
+        RingMod,
+        SampHold,
+        Resonator,
+        Scream,
+        MgLow6,
+        MgLow18,
+        SvfLp6,
+        SvfLp18,
+        SvfHp6,
+        SvfHp18,
+        SvfNotch24,
+        SvfPeak24,
+        DualLh,
+        DualLb,
+        DualLp,
+        DualLn,
+        DualHb,
+        DualHp,
+        DualHn,
+        DualBp,
+        DualBn,
+        DualPp,
+        DualPn,
+        DualNn,
+        MorphLph,
+        MorphLnh,
+        MorphBpn,
+        CmbL,
+        FlgL,
+        PhsL,
+        CmbH,
+        FlgH,
+        PhsH,
+        CmbHl,
+        FlgHl,
+        PhsHl,
+        LowEq6,
+        LowEq12,
+        BandEq12,
+        HighEq6,
+        HighEq12,
+        RingModX2,
+        SampHoldMinus,
+        Combs,
+        Allpasses,
+        Reverb,
+        FrenchLp,
+        GermanLp,
+        AddBass,
+        Formant2,
+        Formant3,
+        Bandreject,
+        DistComb1Lp,
+        DistComb1Bp,
+        DistComb2Lp,
+        DistComb2Bp,
+        ScreamBp,
+        Wsp,
+        DjMixer,
+        Diffusor,
+        MgLadder,
+        EmsLadder,
+        MgDirty,
+        PzSvf,
+        Comb2,
+        ExpMm,
+        ExpBpf,
+        AcidLadder,
+        FormantI,
+        ScreamLp,
+        RingModI,
     ]
 };
 
@@ -357,7 +436,14 @@ struct Coef {
 
 impl Coef {
     fn new(fc: f32, res: f32, var: f32, drive: f32, sr: f32) -> Self {
-        Self { fc, t: (PI * fc / sr).tan(), res, var, drive, sr }
+        Self {
+            fc,
+            t: (PI * fc / sr).tan(),
+            res,
+            var,
+            drive,
+            sr,
+        }
     }
 }
 
@@ -519,7 +605,11 @@ impl Chan {
     #[inline(always)]
     fn glide(&mut self, slot: usize, target: f32) -> f32 {
         let cur = self.dl[slot];
-        let v = if cur == 0.0 { target } else { cur + (target - cur).clamp(-DELAY_SLEW, DELAY_SLEW) };
+        let v = if cur == 0.0 {
+            target
+        } else {
+            cur + (target - cur).clamp(-DELAY_SLEW, DELAY_SLEW)
+        };
         self.dl[slot] = v;
         v
     }
@@ -639,7 +729,11 @@ impl Chan {
             let y = v + st[stage];
             st[stage] = flush_denormal(y + v);
             out[stage + 1] = y;
-            inp = if stage_drive > 0.0 { (y * (1.0 + stage_drive)).tanh() / (1.0 + stage_drive) } else { y };
+            inp = if stage_drive > 0.0 {
+                (y * (1.0 + stage_drive)).tanh() / (1.0 + stage_drive)
+            } else {
+                y
+            };
         }
         out
     }
@@ -816,7 +910,11 @@ impl Chan {
             T::SvfLp6 | T::SvfHp6 => {
                 let g = c.t.clamp(1e-4, 8.0);
                 let lp = self.svf[0].tick_one_pole(x, g);
-                if kind == T::SvfLp6 { lp } else { x - lp }
+                if kind == T::SvfLp6 {
+                    lp
+                } else {
+                    x - lp
+                }
             }
             T::SvfLp18 => {
                 let g = c.t.clamp(1e-4, 8.0);
@@ -886,7 +984,11 @@ impl Chan {
                 let k = (2.0 - 1.9 * res).max(0.08);
                 let (lp, bp, hp) = self.svf[0].tick(x, g, k);
                 let m = c.var.clamp(0.0, 1.0) * 2.0;
-                let (a, b, cc) = if m < 1.0 { (1.0 - m, m, 0.0) } else { (0.0, 2.0 - m, m - 1.0) };
+                let (a, b, cc) = if m < 1.0 {
+                    (1.0 - m, m, 0.0)
+                } else {
+                    (0.0, 2.0 - m, m - 1.0)
+                };
                 a * lp + b * bp * k.max(0.6) + cc * hp
             }
             T::RingMod => {
@@ -916,7 +1018,11 @@ impl Chan {
                 let g = c.t.clamp(1e-4, 8.0);
                 let k = (1.7 - 1.62 * res).max(0.08);
                 let push = 1.5 + res * 3.0;
-                let amt = if kind == T::ScreamLp { scream_amount(c.drive) } else { 0.0 };
+                let amt = if kind == T::ScreamLp {
+                    scream_amount(c.drive)
+                } else {
+                    0.0
+                };
                 let u = if amt > 0.0 { x + amt * self.fb } else { x };
                 let (lp1, bp1, _) = self.svf[0].tick(u, g, k);
                 let (lp2, _, _) = self.svf[1].tick((lp1 * push + bp1 * res).tanh(), g, k);
@@ -966,10 +1072,32 @@ impl Chan {
             }
             T::Formant => self.formant(x, c, &VOWELS_1, 1.0, 1.0),
             T::FormantI => self.formant(x, c, &VOWELS_1, ((c.var - 0.5) * 2.0).exp2(), 1.0),
-            T::DualLh | T::DualLb | T::DualLp | T::DualLn | T::DualHb | T::DualHp | T::DualHn | T::DualBp
-            | T::DualBn | T::DualPp | T::DualPn | T::DualNn => {
-                const SEL: [(u8, u8); 12] =
-                    [(0, 2), (0, 1), (0, 3), (0, 4), (2, 1), (2, 3), (2, 4), (1, 3), (1, 4), (3, 3), (3, 4), (4, 4)];
+            T::DualLh
+            | T::DualLb
+            | T::DualLp
+            | T::DualLn
+            | T::DualHb
+            | T::DualHp
+            | T::DualHn
+            | T::DualBp
+            | T::DualBn
+            | T::DualPp
+            | T::DualPn
+            | T::DualNn => {
+                const SEL: [(u8, u8); 12] = [
+                    (0, 2),
+                    (0, 1),
+                    (0, 3),
+                    (0, 4),
+                    (2, 1),
+                    (2, 3),
+                    (2, 4),
+                    (1, 3),
+                    (1, 4),
+                    (3, 3),
+                    (3, 4),
+                    (4, 4),
+                ];
                 let (a, b) = SEL[kind as usize - T::DualLh as usize];
                 let k = (1.6 - 1.5 * res).max(0.12);
                 let (lp, bp, hp) = self.svf[0].tick(x, c.t.clamp(1e-4, 8.0), k);
@@ -1072,8 +1200,12 @@ impl Chan {
                 // the centre, where both are open.
                 let p = ((cutoff / 20.0).log2() / 1000f32.log2()).clamp(0.0, 1.0);
                 let k = (1.414 - 1.3 * res).max(0.1);
-                let lp = self.svf[0].tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p).min(1.0)), sr), k).0;
-                let hp = self.svf[1].tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p - 1.0).max(0.0)), sr), k).2;
+                let lp = self.svf[0]
+                    .tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p).min(1.0)), sr), k)
+                    .0;
+                let hp = self.svf[1]
+                    .tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p - 1.0).max(0.0)), sr), k)
+                    .2;
                 let w = ((p - 0.47) / 0.03).clamp(0.0, 1.0);
                 lp + (hp - lp) * w
             }
@@ -1110,7 +1242,13 @@ impl Chan {
                 let pain = c.var;
                 let k = res * 3.9;
                 let h = 1.0 + pain * 4.0;
-                let out = Self::ladder_taps(&mut self.lad, x * h * (1.0 + 0.3 * k), pole_g(cutoff, sr), k, pain * 3.0)[4];
+                let out = Self::ladder_taps(
+                    &mut self.lad,
+                    x * h * (1.0 + 0.3 * k),
+                    pole_g(cutoff, sr),
+                    k,
+                    pain * 3.0,
+                )[4];
                 (out * (1.0 + pain)).tanh()
             }
             T::Comb2 => {
@@ -1134,7 +1272,12 @@ impl Chan {
                 if kind == T::ExpBpf {
                     mix([0.0, 0.0, 4.0, -8.0, 4.0])
                 } else {
-                    morph3(c.var, mix([0.0, 0.0, 0.0, 0.0, 1.0]), mix([1.0, -2.0, 2.0, 0.0, 0.0]), mix([1.0, -4.0, 6.0, -4.0, 1.0]))
+                    morph3(
+                        c.var,
+                        mix([0.0, 0.0, 0.0, 0.0, 1.0]),
+                        mix([1.0, -2.0, 2.0, 0.0, 0.0]),
+                        mix([1.0, -4.0, 6.0, -4.0, 1.0]),
+                    )
                 }
             }
         };
@@ -1151,7 +1294,10 @@ pub struct StereoSynthFilter {
 
 impl StereoSynthFilter {
     pub fn new() -> Self {
-        Self { l: Chan::new(), r: Chan::new() }
+        Self {
+            l: Chan::new(),
+            r: Chan::new(),
+        }
     }
 
     pub fn reset(&mut self) {
@@ -1170,7 +1316,16 @@ impl StereoSynthFilter {
         note_midi: f32,
         sample_rate: f32,
     ) -> (f32, f32) {
-        self.process(in_l, in_r, params, &FilterExtra::default(), cutoff_mod_oct, res_mod, note_midi, sample_rate)
+        self.process(
+            in_l,
+            in_r,
+            params,
+            &FilterExtra::default(),
+            cutoff_mod_oct,
+            res_mod,
+            note_midi,
+            sample_rate,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1192,9 +1347,17 @@ impl StereoSynthFilter {
         let kt_st = (note_midi - 48.0) * params.keytrack;
         let base = params.cutoff_hz * semitones_to_ratio(kt_st + cutoff_mod_oct * 12.0);
         let res = (params.resonance + res_mod).clamp(0.0, 0.98);
-        let fat_drive = if (params.kind as usize) < LEGACY_TYPES { params.fat } else { 0.0 };
+        let fat_drive = if (params.kind as usize) < LEGACY_TYPES {
+            params.fat
+        } else {
+            0.0
+        };
         let pre_drive = 1.0 + params.drive * 4.5 + fat_drive * 1.4;
-        let (g_in, g_out) = if extra.clean { (CLEAN_GAIN, 1.0 / CLEAN_GAIN) } else { (1.0, 1.0) };
+        let (g_in, g_out) = if extra.clean {
+            (CLEAN_GAIN, 1.0 / CLEAN_GAIN)
+        } else {
+            (1.0, 1.0)
+        };
 
         let x_l = (in_l * g_in * pre_drive).tanh();
         let x_r = (in_r * g_in * pre_drive).tanh();
@@ -1202,11 +1365,23 @@ impl StereoSynthFilter {
         let top = sample_rate * 0.44;
         let pan_oct = (extra.pan.clamp(0.0, 1.0) - 0.5) * 2.0 * PAN_RANGE_OCT;
         let var = params.fat;
-        let c_l = Coef::new((base * (-pan_oct).exp2()).clamp(22.0, top), res, var, params.drive, sample_rate);
+        let c_l = Coef::new(
+            (base * (-pan_oct).exp2()).clamp(22.0, top),
+            res,
+            var,
+            params.drive,
+            sample_rate,
+        );
         let c_r = if pan_oct == 0.0 {
             c_l
         } else {
-            Coef::new((base * pan_oct.exp2()).clamp(22.0, top), res, var, params.drive, sample_rate)
+            Coef::new(
+                (base * pan_oct.exp2()).clamp(22.0, top),
+                res,
+                var,
+                params.drive,
+                sample_rate,
+            )
         };
         let wet_l = soft_limit(self.l.tick(params.kind, x_l, &c_l, params.fat) * g_out);
         let wet_r = soft_limit(self.r.tick(params.kind, x_r, &c_r, params.fat) * g_out);
@@ -1232,7 +1407,14 @@ pub fn curve_freq(i: usize) -> f32 {
 
 /// Magnitude (dB) of the filter at `freqs`, measured from the impulse response of a fresh filter with these base
 /// settings (enabled, no modulation, keytrack neutral). Left channel into `out_l`, right into `out_r`.
-pub fn response_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, freqs: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+pub fn response_db(
+    p: &SynthFilterParams,
+    ex: &FilterExtra,
+    sr: f32,
+    freqs: &[f32],
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
     use SynthFilterType as T;
     let mut p = SynthFilterParams { enabled: true, ..*p };
     if matches!(p.kind, T::ScreamLp | T::ScreamBp) {

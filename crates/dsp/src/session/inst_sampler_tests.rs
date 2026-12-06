@@ -15,7 +15,9 @@ fn pool_with(data: &[f32]) -> (SamplePool, i32) {
 }
 
 fn sine(freq: f32, secs: f32) -> Vec<f32> {
-    (0..(secs * SR) as usize).map(|i| 0.5 * (core::f32::consts::TAU * freq * i as f32 / SR).sin()).collect()
+    (0..(secs * SR) as usize)
+        .map(|i| 0.5 * (core::f32::consts::TAU * freq * i as f32 / SR).sin())
+        .collect()
 }
 
 fn noise(secs: f32) -> Vec<f32> {
@@ -115,7 +117,9 @@ fn loop_sustains() {
     let out = run(&mut s, &pool, ms(1000.0));
     let tail = rms(&out[ms(900.0)..]);
     assert!(tail > 0.2, "loop keeps sounding while held: {tail}");
-    assert!(out.iter().all(|&(l, r)| l.is_finite() && r.is_finite() && l.abs() < 2.0));
+    assert!(out
+        .iter()
+        .all(|&(l, r)| l.is_finite() && r.is_finite() && l.abs() < 2.0));
     s.note_off(60);
     let rel = run(&mut s, &pool, ms(200.0));
     assert!(rms(&rel[ms(150.0)..]) < 1e-4, "release ends the looped voice");
@@ -132,7 +136,10 @@ fn oneshot_trigger_ignores_note_off() {
     run(&mut s, &pool, ms(10.0));
     s.note_off(60);
     let out = run(&mut s, &pool, ms(300.0));
-    assert!(rms(&out[ms(200.0)..ms(300.0)]) > 0.2, "trigger mode plays on after note-off");
+    assert!(
+        rms(&out[ms(200.0)..ms(300.0)]) > 0.2,
+        "trigger mode plays on after note-off"
+    );
     run(&mut s, &pool, ms(300.0));
     assert!(s.is_idle(), "ends at region end");
 }
@@ -293,7 +300,10 @@ fn slices_to_midi_clip_and_kit() {
     s.analyse(&pool, BPM);
     let kit = s.slices_to_kit(&pool);
     assert!(kit[0].reverse);
-    assert!((kit[0].start - 0.75).abs() < 1e-3 && (kit[0].end - 1.0).abs() < 1e-3, "first reversed slice is the physical tail");
+    assert!(
+        (kit[0].start - 0.75).abs() < 1e-3 && (kit[0].end - 1.0).abs() < 1e-3,
+        "first reversed slice is the physical tail"
+    );
 }
 
 #[test]
@@ -374,7 +384,10 @@ fn pitch_follows_key_and_transpose() {
     s.set(ROOT, 48.0);
     s.note_on(60, 1.0, &pool, BPM);
     run(&mut s, &pool, 4800);
-    assert!((position(&s) - 9600.0).abs() < 4.0, "root key below the note raises pitch");
+    assert!(
+        (position(&s) - 9600.0).abs() < 4.0,
+        "root key below the note raises pitch"
+    );
 }
 
 #[test]
@@ -388,7 +401,10 @@ fn lfo_pitch_depth() {
     s.note_on(60, 1.0, &pool, BPM);
     run(&mut s, &pool, 4800);
     let p = position(&s);
-    assert!((p - 9600.0).abs() < 8.0, "square LFO at +1 for the first half-cycle: {p}");
+    assert!(
+        (p - 9600.0).abs() < 8.0,
+        "square LFO at +1 for the first half-cycle: {p}"
+    );
     let mut s = inst(&pool, id);
     s.set(LFO_SHAPE, 1.0);
     s.set(LFO_RATE, 0.1);
@@ -408,7 +424,9 @@ fn lfo_volume_tremolo() {
     s.set(LFO_RATE, 5.0);
     s.note_on(60, 1.0, &pool, BPM);
     let out = run(&mut s, &pool, ms(400.0));
-    let (lo, hi) = out[ms(20.0)..].iter().fold((f32::MAX, 0.0f32), |(a, b), &(l, _)| (a.min(l), b.max(l)));
+    let (lo, hi) = out[ms(20.0)..]
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(a, b), &(l, _)| (a.min(l), b.max(l)));
     assert!(lo < 0.05 && hi > 0.45, "{lo} {hi}");
 }
 
@@ -557,7 +575,10 @@ fn region_flags_and_snap() {
     s.prepare(&pool, BPM);
     let x = s.get(REGION_START_FRAME) as usize;
     let d = sine(100.0, 1.0);
-    assert!(x > 0 && (d[x - 1] <= 0.0) != (d[x] <= 0.0), "start on a zero crossing: {x}");
+    assert!(
+        x > 0 && (d[x - 1] <= 0.0) != (d[x] <= 0.0),
+        "start on a zero crossing: {x}"
+    );
     s.note_on(60, 1.0, &pool, BPM);
     run(&mut s, &pool, 10);
     assert!(position(&s) >= x as f32);
@@ -628,7 +649,19 @@ fn no_sample_is_silent() {
 fn save_round_trip() {
     let (pool, id) = pool_with(&sine(220.0, 2.0));
     let mut a = inst(&pool, id);
-    for (f, v) in [(MODE, 2.0), (START, 0.1), (END, 0.9), (LOOP_ON, 1.0), (FILTER_TYPE, 2.0), (FILTER_FREQ, 1234.0), (LFO_SHAPE, 4.0), (TRANSPOSE, -7.0), (WARP, 1.0), (SLICE_PLAY, 2.0), (GLIDE_MODE, 2.0)] {
+    for (f, v) in [
+        (MODE, 2.0),
+        (START, 0.1),
+        (END, 0.9),
+        (LOOP_ON, 1.0),
+        (FILTER_TYPE, 2.0),
+        (FILTER_FREQ, 1234.0),
+        (LFO_SHAPE, 4.0),
+        (TRANSPOSE, -7.0),
+        (WARP, 1.0),
+        (SLICE_PLAY, 2.0),
+        (GLIDE_MODE, 2.0),
+    ] {
         assert!(a.set(f, v));
     }
     a.set(WARP_BEATS, 6.0);

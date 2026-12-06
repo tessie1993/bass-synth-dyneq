@@ -102,9 +102,15 @@ pub fn mod_slot_param_id(slot: usize, k: u32) -> u32 {
 /// (slot, field) of a matrix slot parameter id in 800..=1055 or 3000..=3255.
 pub fn mod_slot_field(id: u32) -> (usize, u32) {
     if id >= MOD_SLOT_PARAM_BASE_HI {
-        (32 + ((id - MOD_SLOT_PARAM_BASE_HI) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE_HI) % MOD_SLOT_PARAM_STRIDE)
+        (
+            32 + ((id - MOD_SLOT_PARAM_BASE_HI) / MOD_SLOT_PARAM_STRIDE) as usize,
+            (id - MOD_SLOT_PARAM_BASE_HI) % MOD_SLOT_PARAM_STRIDE,
+        )
     } else {
-        (((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE)
+        (
+            ((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize,
+            (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE,
+        )
     }
 }
 /// Pitch bend that reads as a full-scale source: the whole range of param 4.
@@ -358,9 +364,9 @@ pub struct LfoParams {
     pub trig: LfoTrig,
     pub rate_hz: f32, // 0.05..LFO_MAX_HZ
     pub bpm_sync: bool,
-    pub sync_div: u8, // index into rhythmic divisions
-    pub smooth: f32,  // 0..1
-    pub phase: f32,   // 0..1
+    pub sync_div: u8,  // index into rhythmic divisions
+    pub smooth: f32,   // 0..1
+    pub phase: f32,    // 0..1
     pub delay_ms: f32, // 0..2000
     pub rise_ms: f32,  // 0..4000
     pub depth: f32,    // 0..1 output scale
@@ -369,12 +375,12 @@ pub struct LfoParams {
     pub invert: bool,
     pub direction: u8, // 0 forward, 1 reverse, 2 ping-pong
     pub mono: bool,
-    pub loopback: f32, // envelope mode loop start, >= 1 = play once and hold
-    pub trip_dot: u8,  // 0 straight, 1 triplet, 2 dotted
-    pub host: bool,    // free-running phase anchored to the transport
+    pub loopback: f32,                    // envelope mode loop start, >= 1 = play once and hold
+    pub trip_dot: u8,                     // 0 straight, 1 triplet, 2 dotted
+    pub host: bool,                       // free-running phase anchored to the transport
     pub custom: [f32; LFO_CUSTOM_POINTS], // drawn shape, 0..1 per point
-    pub graph_on: bool, // Normal type plays `graph` instead of the legacy shape
-    pub rate_opts: u8,  // bit 0 TRIP, bit 1 DOT: which note values the rate control offers
+    pub graph_on: bool,                   // Normal type plays `graph` instead of the legacy shape
+    pub rate_opts: u8,                    // bit 0 TRIP, bit 1 DOT: which note values the rate control offers
     pub graph: LfoGraph,
 }
 
@@ -600,7 +606,13 @@ impl LfoGraph {
     }
 
     pub fn set_grid(&mut self, gx: f32, gy: f32) {
-        let fix = |v: f32| if v.is_finite() { v.clamp(1.0, Self::GRID_MAX as f32) as u8 } else { 8 };
+        let fix = |v: f32| {
+            if v.is_finite() {
+                v.clamp(1.0, Self::GRID_MAX as f32) as u8
+            } else {
+                8
+            }
+        };
         self.grid_x = fix(gx);
         self.grid_y = fix(gy);
     }
@@ -627,7 +639,11 @@ impl LfoGraph {
                 break;
             }
             let mut v = part.split(',').map(|v| v.trim().parse::<f32>());
-            pts[n] = (v.next()?.ok()?, v.next()?.ok()?, v.next().and_then(Result::ok).unwrap_or(0.0));
+            pts[n] = (
+                v.next()?.ok()?,
+                v.next()?.ok()?,
+                v.next().and_then(Result::ok).unwrap_or(0.0),
+            );
             n += 1;
         }
         if n < 2 {
@@ -665,7 +681,9 @@ impl crate::BassSynthEngine {
     }
 
     pub fn set_lfo_graph_blob(&mut self, lfo: usize, src: &[f32]) -> bool {
-        let (Some(p), Some((g, on))) = (self.lfo_params.get_mut(lfo), LfoGraph::from_blob(src)) else { return false };
+        let (Some(p), Some((g, on))) = (self.lfo_params.get_mut(lfo), LfoGraph::from_blob(src)) else {
+            return false;
+        };
         p.graph = g;
         p.graph_on = on;
         true
@@ -697,7 +715,20 @@ pub fn eval_custom_shape(pts: &[f32; LFO_CUSTOM_POINTS], phase: f32) -> f32 {
 }
 
 /// Beats per cycle: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 8 bars, 1/64
-const SYNC_BEATS: [f32; 12] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125, 32.0, 0.0625];
+const SYNC_BEATS: [f32; 12] = [
+    16.0,
+    8.0,
+    4.0,
+    2.0,
+    1.0,
+    0.5,
+    1.0 / 3.0,
+    0.25,
+    1.0 / 6.0,
+    0.125,
+    32.0,
+    0.0625,
+];
 pub const LFO_SYNC_DIVS: u8 = SYNC_BEATS.len() as u8;
 
 pub fn sync_beats(p: &LfoParams) -> f32 {
@@ -831,7 +862,11 @@ impl LfoState {
                 };
                 let v = graph(self.phase);
                 if !self.hold_set {
-                    self.hold = if p.direction == 2 && self.reversing { graph(1.0) } else { graph(0.0) };
+                    self.hold = if p.direction == 2 && self.reversing {
+                        graph(1.0)
+                    } else {
+                        graph(0.0)
+                    };
                     self.hold_set = true;
                 }
                 self.x_vis = if reversed { 1.0 - self.phase } else { self.phase };
@@ -928,7 +963,11 @@ impl LfoState {
                 let n = (p.steps - 1) as f32;
                 x = (x.clamp(0.0, 1.0) * n).round() / n;
             }
-            if p.invert { 1.0 - x } else { x }
+            if p.invert {
+                1.0 - x
+            } else {
+                x
+            }
         };
         let held = post(self.hold);
         let raw = (held + (post(raw) - held) * fade) * p.depth.clamp(0.0, 1.0);
@@ -957,20 +996,41 @@ pub fn skew_phase(phase: f32, skew: f32) -> f32 {
 pub fn eval_lfo_shape(shape: u8, phase: f32) -> f32 {
     let p = phase.clamp(0.0, 1.0);
     match shape {
-        0 => 1.0 - (2.0 * p - 1.0).abs(),                                  // Triangle (the reference synth default)
-        1 => 0.5 - 0.5 * (TAU * p).cos(),                                  // Sine Wobble
-        2 => (1.0 - p).powf(2.2),                                          // Pluck / Bass Stab Decay
-        3 => p.powf(1.8),                                                  // Swell / Rise
-        4 => ((TAU * p).sin().abs()).powf(0.75),                           // Double-Bump Dubstep
+        0 => 1.0 - (2.0 * p - 1.0).abs(),        // Triangle (the reference synth default)
+        1 => 0.5 - 0.5 * (TAU * p).cos(),        // Sine Wobble
+        2 => (1.0 - p).powf(2.2),                // Pluck / Bass Stab Decay
+        3 => p.powf(1.8),                        // Swell / Rise
+        4 => ((TAU * p).sin().abs()).powf(0.75), // Double-Bump Dubstep
         5 => (((p * 8.0).floor().min(7.0) / 7.0) * 0.85 + 0.15) * (1.0 - (p * 8.0).fract() * 0.4), // Step 8
-        6 => if p < 0.25 { p * 4.0 } else { (1.0 - (p - 0.25) / 0.75).powf(1.6) }, // Sharkfin Growl
-        7 => if p < 0.5 { 1.0 } else { 0.0 },                              // Gate / Square
-        8 => 1.0 - p,                                                      // Saw Down
-        9 => p,                                                            // Saw Up
-        10 => (-6.0 * p).exp(),                                            // Exp Spike
-        11 => 0.5 + 0.5 * (TAU * p).sin() * (TAU * 3.0 * p).cos(),         // Wub Triplet
-        12 => if (p * 4.0).fract() < 0.5 { 1.0 - p * 0.6 } else { 0.0 },   // Trance Gate
-        _ => { let h = (p * 2.0).fract(); (1.0 - h).powf(3.0) }            // Double Pluck
+        6 => {
+            if p < 0.25 {
+                p * 4.0
+            } else {
+                (1.0 - (p - 0.25) / 0.75).powf(1.6)
+            }
+        } // Sharkfin Growl
+        7 => {
+            if p < 0.5 {
+                1.0
+            } else {
+                0.0
+            }
+        } // Gate / Square
+        8 => 1.0 - p,                            // Saw Down
+        9 => p,                                  // Saw Up
+        10 => (-6.0 * p).exp(),                  // Exp Spike
+        11 => 0.5 + 0.5 * (TAU * p).sin() * (TAU * 3.0 * p).cos(), // Wub Triplet
+        12 => {
+            if (p * 4.0).fract() < 0.5 {
+                1.0 - p * 0.6
+            } else {
+                0.0
+            }
+        } // Trance Gate
+        _ => {
+            let h = (p * 2.0).fract();
+            (1.0 - h).powf(3.0)
+        } // Double Pluck
     }
 }
 
@@ -1203,7 +1263,9 @@ pub fn is_mod_dest(id: u32) -> bool {
         180..=199 => matches!(id % 10, 2..=6 | 8),
         230..=269 | 1100..=1159 => matches!(id % 10, 3 | 6..=9),
         200..=229 | 290..=297 => id % 10 <= 6,
-        270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
+        270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => {
+            crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some()
+        }
         402 => true,
         3700..=3702 => true,
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),
@@ -1223,24 +1285,57 @@ pub struct ModSlot {
     pub aux: ModSource,
     pub curve: f32, // -1..+1 shaping of the source
     pub aux_invert: bool,
-    pub output: f32, // 0..1 scale of the final modulation
+    pub output: f32,    // 0..1 scale of the final modulation
     pub aux_curve: f32, // -1..+1 shaping of the aux source
 }
 
 impl ModSlot {
     pub fn new(source: ModSource, dest: ModDest, amount: f32, bipolar: bool) -> Self {
-        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
+        Self {
+            source,
+            dest: dest.param_id(),
+            amount,
+            bipolar,
+            bypass: false,
+            aux: ModSource::None,
+            curve: 0.0,
+            aux_invert: false,
+            output: 1.0,
+            aux_curve: 0.0,
+        }
     }
 
     pub fn to(source: ModSource, param_id: u32, amount: f32, bipolar: bool) -> Self {
         let dest = if is_mod_dest(param_id) { param_id } else { 0 };
-        Self { source, dest, amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
+        Self {
+            source,
+            dest,
+            amount,
+            bipolar,
+            bypass: false,
+            aux: ModSource::None,
+            curve: 0.0,
+            aux_invert: false,
+            output: 1.0,
+            aux_curve: 0.0,
+        }
     }
 }
 
 impl Default for ModSlot {
     fn default() -> Self {
-        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
+        Self {
+            source: ModSource::None,
+            dest: 0,
+            amount: 0.0,
+            bipolar: false,
+            bypass: false,
+            aux: ModSource::None,
+            curve: 0.0,
+            aux_invert: false,
+            output: 1.0,
+            aux_curve: 0.0,
+        }
     }
 }
 
@@ -1289,7 +1384,11 @@ impl Default for ModTargets {
 
 /// Parameter id of field `k` of LFO `idx` (LFO 1-4 at 230.., LFO 5-10 at 1100..).
 pub fn lfo_param_id(idx: usize, k: u32) -> u32 {
-    if idx < 4 { 230 + idx as u32 * 10 + k } else { 1100 + (idx as u32 - 4) * 10 + k }
+    if idx < 4 {
+        230 + idx as u32 * 10 + k
+    } else {
+        1100 + (idx as u32 - 4) * 10 + k
+    }
 }
 
 #[cfg(test)]
@@ -1302,18 +1401,33 @@ mod lfo_tests {
         let mut st = LfoState::default();
         let mut rng = Rng::new(7);
         st.note_on(p);
-        (0..(secs / DT) as usize).map(|_| st.tick(p, 120.0, DT, 1.0, &mut rng)).collect()
+        (0..(secs / DT) as usize)
+            .map(|_| st.tick(p, 120.0, DT, 1.0, &mut rng))
+            .collect()
     }
 
     fn hz(shape: u8, rate: f32) -> LfoParams {
-        LfoParams { shape, rate_hz: rate, bpm_sync: false, smooth: 0.0, ..Default::default() }
+        LfoParams {
+            shape,
+            rate_hz: rate,
+            bpm_sync: false,
+            smooth: 0.0,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn delay_and_rise_hold_the_leftmost_graph_value() {
-        let p = LfoParams { delay_ms: 300.0, rise_ms: 400.0, ..hz(8, 10.0) };
+        let p = LfoParams {
+            delay_ms: 300.0,
+            rise_ms: 400.0,
+            ..hz(8, 10.0)
+        };
         let out = run(&p, 1.5);
-        assert!(out[..290].iter().all(|v| (v - 1.0).abs() < 1e-3), "saw-down holds 1.0 during delay");
+        assert!(
+            out[..290].iter().all(|v| (v - 1.0).abs() < 1e-3),
+            "saw-down holds 1.0 during delay"
+        );
         let mid = out[450..550].iter().cloned().fold(1.0_f32, f32::min);
         assert!(mid > 0.4, "half-risen shape stays near the held value: {mid}");
         let late = out[1200..].iter().cloned().fold(1.0_f32, f32::min);
@@ -1323,8 +1437,20 @@ mod lfo_tests {
     #[test]
     fn direction_reverse_and_ping_pong() {
         let fwd = run(&hz(9, 1.0), 2.0);
-        let rev = run(&LfoParams { direction: 1, ..hz(9, 1.0) }, 2.0);
-        let pp = run(&LfoParams { direction: 2, ..hz(9, 1.0) }, 2.0);
+        let rev = run(
+            &LfoParams {
+                direction: 1,
+                ..hz(9, 1.0)
+            },
+            2.0,
+        );
+        let pp = run(
+            &LfoParams {
+                direction: 2,
+                ..hz(9, 1.0)
+            },
+            2.0,
+        );
         assert!(fwd[250] < 0.3 && rev[250] > 0.7);
         assert!((pp[250] - fwd[250]).abs() < 0.01, "first pass forward");
         assert!((pp[1250] - rev[250]).abs() < 0.02, "second pass backward: {}", pp[1250]);
@@ -1333,18 +1459,32 @@ mod lfo_tests {
 
     #[test]
     fn envelope_mode_stops_or_loops_back() {
-        let once = LfoParams { trig: LfoTrig::Envelope, ..hz(9, 2.0) };
+        let once = LfoParams {
+            trig: LfoTrig::Envelope,
+            ..hz(9, 2.0)
+        };
         let out = run(&once, 2.0);
-        assert!(out[600..].iter().all(|v| (v - 1.0).abs() < 1e-3), "holds the last point");
+        assert!(
+            out[600..].iter().all(|v| (v - 1.0).abs() < 1e-3),
+            "holds the last point"
+        );
         let looped = LfoParams { loopback: 0.5, ..once };
         let out = run(&looped, 2.0);
-        let (lo, hi) = out[600..].iter().fold((1.0_f32, 0.0_f32), |(a, b), v| (a.min(*v), b.max(*v)));
-        assert!(lo > 0.49 && lo < 0.53 && hi > 0.97, "cycles between loopback and end: {lo}..{hi}");
+        let (lo, hi) = out[600..]
+            .iter()
+            .fold((1.0_f32, 0.0_f32), |(a, b), v| (a.min(*v), b.max(*v)));
+        assert!(
+            lo > 0.49 && lo < 0.53 && hi > 0.97,
+            "cycles between loopback and end: {lo}..{hi}"
+        );
     }
 
     #[test]
     fn triplet_and_dotted_scale_the_synced_rate() {
-        let base = LfoParams { sync_div: 4, ..Default::default() };
+        let base = LfoParams {
+            sync_div: 4,
+            ..Default::default()
+        };
         let r = LfoState::effective_rate_hz(&base, 120.0);
         assert!((r - 2.0).abs() < 1e-4);
         assert!((LfoState::effective_rate_hz(&LfoParams { trip_dot: 1, ..base }, 120.0) - 3.0).abs() < 1e-4);
@@ -1353,7 +1493,10 @@ mod lfo_tests {
 
     #[test]
     fn retrigger_starts_at_the_shape_not_a_stale_value() {
-        let p = LfoParams { smooth: 0.8, ..hz(8, 1.0) };
+        let p = LfoParams {
+            smooth: 0.8,
+            ..hz(8, 1.0)
+        };
         let mut st = LfoState::default();
         let mut rng = Rng::new(1);
         st.note_on(&p);
@@ -1362,7 +1505,10 @@ mod lfo_tests {
         }
         st.note_on(&p);
         let first = st.tick(&p, 120.0, DT, 1.0, &mut rng);
-        assert!(first > 0.95, "smoothing must not drag the restart from the old value: {first}");
+        assert!(
+            first > 0.95,
+            "smoothing must not drag the restart from the old value: {first}"
+        );
     }
 
     #[test]
@@ -1372,7 +1518,11 @@ mod lfo_tests {
         assert_eq!(eng.get_param(lfo_param_id(5, 3)), 1000.0);
         eng.set_param(lfo_param_id(5, 3), 5000.0);
         assert_eq!(eng.get_param(lfo_param_id(5, 3)), 1000.0);
-        let p = LfoParams { bpm_sync: false, rate_hz: 1000.0, ..Default::default() };
+        let p = LfoParams {
+            bpm_sync: false,
+            rate_hz: 1000.0,
+            ..Default::default()
+        };
         assert_eq!(LfoState::effective_rate_hz(&p, 120.0), 1000.0);
         let mut st = LfoState::default();
         let mut rng = Rng::new(1);
@@ -1395,7 +1545,15 @@ mod lfo_tests {
         let phase_after_restart = |host: f32| {
             let mut eng = crate::BassSynthEngine::new(48_000.0);
             eng.init_patch();
-            for (id, v) in [(232, 0.0), (234, 0.0), (233, 1.0), (1704, host), (800, 4.0), (801, 182.0), (802, 0.5)] {
+            for (id, v) in [
+                (232, 0.0),
+                (234, 0.0),
+                (233, 1.0),
+                (1704, host),
+                (800, 4.0),
+                (801, 182.0),
+                (802, 0.5),
+            ] {
                 eng.set_param(id, v);
             }
             eng.note_on(45, 1.0);
@@ -1409,7 +1567,10 @@ mod lfo_tests {
         };
         let anchored = phase_after_restart(1.0);
         let free = phase_after_restart(0.0);
-        assert!(anchored < 0.02, "HOST on: transport start puts the phase at its start: {anchored}");
+        assert!(
+            anchored < 0.02,
+            "HOST on: transport start puts the phase at its start: {anchored}"
+        );
         assert!((free - 0.31).abs() < 0.02, "HOST off: the phase keeps running: {free}");
     }
 
@@ -1432,13 +1593,20 @@ mod lfo_tests {
         };
         for mode in [LfoMode::ChaosLorenz, LfoMode::ChaosRossler] {
             let (slow, fast) = (travel(mode, 0.25), travel(mode, 2.0));
-            assert!(fast > 3.0 * slow, "{mode:?}: 8x the rate must move much faster: {slow} vs {fast}");
+            assert!(
+                fast > 3.0 * slow,
+                "{mode:?}: 8x the rate must move much faster: {slow} vs {fast}"
+            );
         }
     }
 
     #[test]
     fn sample_and_hold_draws_a_new_value_each_note() {
-        let p = LfoParams { mode: LfoMode::SampleAndHold, phase: 0.3, ..hz(0, 0.5) };
+        let p = LfoParams {
+            mode: LfoMode::SampleAndHold,
+            phase: 0.3,
+            ..hz(0, 0.5)
+        };
         let mut st = LfoState::default();
         let mut rng = Rng::new(3);
         st.note_on(&p);
@@ -1468,7 +1636,11 @@ mod lfo_tests {
     fn graph_curve_tension_bends_a_segment_without_moving_its_ends() {
         let mid = |c: f32| graph(&[(0.0, 0.0, c), (1.0, 1.0, 0.0)]).eval(0.5);
         assert!((mid(0.0) - 0.5).abs() < 1e-6);
-        assert!((mid(0.5) - 0.74).abs() < 1e-4, "midpoint follows the handle: {}", mid(0.5));
+        assert!(
+            (mid(0.5) - 0.74).abs() < 1e-4,
+            "midpoint follows the handle: {}",
+            mid(0.5)
+        );
         assert!((mid(-0.5) - 0.26).abs() < 1e-4);
         assert!(mid(1.0) > 0.97 && mid(-1.0) < 0.03);
         for c in [-1.0_f32, -0.4, 0.3, 1.0] {
@@ -1495,7 +1667,12 @@ mod lfo_tests {
 
     #[test]
     fn graph_input_is_sanitised() {
-        let g = graph(&[(0.3, 2.0, 5.0), (0.2, -1.0, f32::NAN), (0.6, 0.5, 0.0), (0.4, 0.25, 0.0)]);
+        let g = graph(&[
+            (0.3, 2.0, 5.0),
+            (0.2, -1.0, f32::NAN),
+            (0.6, 0.5, 0.0),
+            (0.4, 0.25, 0.0),
+        ]);
         assert_eq!(g.n, 4);
         assert_eq!((g.x[0], g.x[3]), (0.0, 1.0));
         assert!(g.x[..4].windows(2).all(|w| w[0] <= w[1]));
@@ -1512,19 +1689,29 @@ mod lfo_tests {
     #[test]
     fn lfo_plays_the_graph_when_it_is_on() {
         let g = graph(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.25, 0.3, 0.0), (1.0, 0.3, 0.0)]);
-        let p = LfoParams { graph_on: true, graph: g, ..hz(8, 1.0) };
+        let p = LfoParams {
+            graph_on: true,
+            graph: g,
+            ..hz(8, 1.0)
+        };
         let out = run(&p, 1.0);
         assert!((out[124] - 0.5).abs() < 0.01, "ramp half way: {}", out[124]);
         assert!((out[600] - 0.3).abs() < 1e-4, "flat part: {}", out[600]);
         let off = run(&LfoParams { graph_on: false, ..p }, 1.0);
         assert!((off[600] - 0.4).abs() < 0.01, "legacy saw-down when the graph is off");
         let rev = run(&LfoParams { direction: 1, ..p }, 1.0);
-        assert!((rev[100] - 0.3).abs() < 1e-4 && rev[900] > 0.3, "reverse reads the graph right to left");
+        assert!(
+            (rev[100] - 0.3).abs() < 1e-4 && rev[900] > 0.3,
+            "reverse reads the graph right to left"
+        );
     }
 
     #[test]
     fn playhead_position_follows_the_direction() {
-        let p = LfoParams { direction: 1, ..hz(9, 1.0) };
+        let p = LfoParams {
+            direction: 1,
+            ..hz(9, 1.0)
+        };
         let mut st = LfoState::default();
         let mut rng = Rng::new(7);
         st.note_on(&p);
@@ -1548,7 +1735,11 @@ mod lfo_tests {
                     worst = worst.max(err);
                 }
             }
-            assert!(worst < 0.08 && sum / 1000.0 < 0.025, "shape {shape}: worst {worst}, mean {}", sum / 1000.0);
+            assert!(
+                worst < 0.08 && sum / 1000.0 < 0.025,
+                "shape {shape}: worst {worst}, mean {}",
+                sum / 1000.0
+            );
             assert!((g.n as usize) <= 40, "shape {shape} uses {} points", g.n);
         }
     }
@@ -1564,13 +1755,22 @@ mod lfo_tests {
             let ph = i as f32 / 640.0;
             assert!((g.eval(ph) - eval_custom_shape(&table, ph)).abs() < 1e-4, "at {ph}");
         }
-        let p = LfoParams { mode: LfoMode::Custom, custom: table, ..Default::default() };
+        let p = LfoParams {
+            mode: LfoMode::Custom,
+            custom: table,
+            ..Default::default()
+        };
         assert_eq!(p.graph_view(), g);
     }
 
     #[test]
     fn graph_blob_and_text_round_trip() {
-        let mut g = graph(&[(0.0, 0.25, -0.5), (0.125, 1.0, 0.0), (0.125, 0.5, 0.75), (1.0, 0.0, 0.0)]);
+        let mut g = graph(&[
+            (0.0, 0.25, -0.5),
+            (0.125, 1.0, 0.0),
+            (0.125, 0.5, 0.75),
+            (1.0, 0.0, 0.0),
+        ]);
         g.set_grid(12.0, 5.0);
         let mut blob = [0.0; LFO_GRAPH_BLOB_LEN];
         let len = g.write_blob(true, &mut blob);
@@ -1624,7 +1824,10 @@ mod lfo_tests {
         let len = graph(&[(0.0, 1.0, 0.0), (1.0, 1.0, 0.0)]).write_blob(true, &mut blob);
         eng.set_lfo_graph_blob(2, &blob[..len]);
         assert!(eng.import_patch(&old));
-        assert!(!eng.lfo_params[2].graph_on, "an older patch must not inherit the previous graph");
+        assert!(
+            !eng.lfo_params[2].graph_on,
+            "an older patch must not inherit the previous graph"
+        );
         assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
         assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
 
@@ -1651,7 +1854,15 @@ mod lfo_tests {
         let mut eng = crate::BassSynthEngine::new(48_000.0);
         eng.init_patch();
         eng.mono_mode = !poly;
-        for (id, v) in [(230, 3.0), (232, 0.0), (234, 0.0), (233, 20.0), (800, 4.0), (801, 182.0), (802, 0.5)] {
+        for (id, v) in [
+            (230, 3.0),
+            (232, 0.0),
+            (234, 0.0),
+            (233, 20.0),
+            (800, 4.0),
+            (801, 182.0),
+            (802, 0.5),
+        ] {
             eng.set_param(id, v);
         }
         eng
@@ -1686,7 +1897,12 @@ mod lfo_tests {
         eng.note_on(52, 1.0);
         for _ in 0..40 {
             eng.process_block(&mut l, &mut r);
-            let ys: Vec<f32> = eng.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
+            let ys: Vec<f32> = eng
+                .voices
+                .iter()
+                .filter(|v| v.active)
+                .map(|v| v.lfos[0].y_vis)
+                .collect();
             assert_eq!(ys.len(), 2);
             assert_eq!(ys[0], ys[1]);
         }
@@ -1705,6 +1921,10 @@ mod lfo_tests {
         }
         eng.note_on(52, 1.0);
         eng.process_block(&mut l, &mut r);
-        assert!(eng.lfo_vis_x[0] < 0.05, "the dot restarts with the new note: {}", eng.lfo_vis_x[0]);
+        assert!(
+            eng.lfo_vis_x[0] < 0.05,
+            "the dot restarts with the new note: {}",
+            eng.lfo_vis_x[0]
+        );
     }
 }

@@ -19,7 +19,10 @@ fn engine_is_silent_without_notes_on_every_preset() {
         let mut eng = BassSynthEngine::new(48_000.0);
         eng.apply_preset(preset);
         let (l, r) = render(&mut eng, 9_600);
-        assert!(peak(&l) < 1e-6 && peak(&r) < 1e-6, "preset {preset} makes sound with no note held");
+        assert!(
+            peak(&l) < 1e-6 && peak(&r) < 1e-6,
+            "preset {preset} makes sound with no note held"
+        );
     }
 }
 
@@ -32,9 +35,15 @@ fn old_patches_with_kick_params_and_sidechain_bands_still_load() {
     assert!(other.import_patch(&text));
     assert_eq!(other.get_param(6), 0.0);
     assert_eq!(other.get_param(7), 0.0);
-    assert!(other.eq.params.bands[0].dynamics.input_tap, "a sidechain band keys from the EQ input");
+    assert!(
+        other.eq.params.bands[0].dynamics.input_tap,
+        "a sidechain band keys from the EQ input"
+    );
     assert_eq!(other.get_param(520), 1.0);
     let (l, _) = render(&mut other, 24_000);
     assert!(peak(&l) < 1e-6);
-    assert!(!other.export_patch().lines().any(|l| l.starts_with("6=") || l.starts_with("7=")));
+    assert!(!other
+        .export_patch()
+        .lines()
+        .any(|l| l.starts_with("6=") || l.starts_with("7=")));
 }

@@ -240,7 +240,11 @@ impl AutoEqAnalyzer {
     }
 
     fn compute_fft_frame(&mut self, input: bool) {
-        let (ring, start) = if input { (&self.in_ring, self.in_idx) } else { (&self.ring, self.ring_idx) };
+        let (ring, start) = if input {
+            (&self.in_ring, self.in_idx)
+        } else {
+            (&self.ring, self.ring_idx)
+        };
         for i in 0..FFT_SIZE {
             let idx = (start + i) & (FFT_SIZE - 1);
             self.fft_re[i] = ring[idx] * self.window[i];
@@ -335,11 +339,7 @@ impl AutoEqAnalyzer {
                 (sum_sq / cnt.max(1.0)).sqrt() * norm_scale
             };
 
-            let db = if mag > 1e-5 {
-                20.0 * mag.log10()
-            } else {
-                -96.0
-            };
+            let db = if mag > 1e-5 { 20.0 * mag.log10() } else { -96.0 };
             *slot = db.clamp(-96.0, 6.0);
         }
         out
@@ -491,7 +491,11 @@ impl AutoEqAnalyzer {
                 filter_type: ftype,
                 freq_hz: freq,
                 q,
-                gain_db: if make_dynamic { gain_clamped * 0.25 } else { gain_clamped },
+                gain_db: if make_dynamic {
+                    gain_clamped * 0.25
+                } else {
+                    gain_clamped
+                },
                 dyn_gain_db: if make_dynamic { gain_clamped * 0.85 } else { 0.0 },
                 threshold_db: -26.0,
             });

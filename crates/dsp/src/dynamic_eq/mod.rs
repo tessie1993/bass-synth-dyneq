@@ -18,13 +18,12 @@ mod tests;
 use crate::dynamic_eq::auto_eq::{AutoEqAnalyzer, SPEC_BINS};
 use crate::dynamic_eq::detector::{BandDetector, BandDynamicsParams};
 use crate::dynamic_eq::filters::{
-    design_biquad, design_edge_filter, design_masf_band, BiquadCoeffs, BiquadState, EqFilterType,
-    FilterCascade, StereoCascadeState,
+    design_biquad, design_edge_filter, design_masf_band, BiquadCoeffs, BiquadState, EqFilterType, FilterCascade,
+    StereoCascadeState,
 };
 use crate::dynamic_eq::harmonics::{BandHarmonics, HarmonicsParams};
 use crate::math::{
-    db_to_lin, flush_denormal, ms_to_coeff, norm_to_freq, sanitize, semitones_to_ratio,
-    tube_saturate, Rng,
+    db_to_lin, flush_denormal, ms_to_coeff, norm_to_freq, sanitize, semitones_to_ratio, tube_saturate, Rng,
 };
 use std::f32::consts::TAU;
 
@@ -53,10 +52,10 @@ impl BandChannel {
 pub struct EqBandParams {
     pub enabled: bool,
     pub filter_type: EqFilterType,
-    pub freq_hz: f32,      // 20..20000
-    pub gain_db: f32,      // -24..+24
-    pub q: f32,            // 0.1..16.0
-    pub slope: usize,      // 1..5 (12..60 dB/oct)
+    pub freq_hz: f32, // 20..20000
+    pub gain_db: f32, // -24..+24
+    pub q: f32,       // 0.1..16.0
+    pub slope: usize, // 1..5 (12..60 dB/oct)
     pub channel: BandChannel,
     pub dynamics: BandDynamicsParams,
     pub harmonics: HarmonicsParams,
@@ -127,8 +126,8 @@ pub struct EqModulatorParams {
     pub mode: EqModMode,
     pub target_band: usize, // 0..6
     pub target_param: EqModTarget,
-    pub rate_hz: f32,       // LFO / Random rate
-    pub depth: f32,         // -1..+1 (or for PitchTrack, 1.0 = exact 1:1 tracking)
+    pub rate_hz: f32,         // LFO / Random rate
+    pub depth: f32,           // -1..+1 (or for PitchTrack, 1.0 = exact 1:1 tracking)
     pub pitch_offset_st: f32, // -24..+36 semitones (e.g., +7 = track 5th, +12 = track octave!)
 }
 
@@ -561,8 +560,7 @@ impl MAutoDynamicEq {
             match mp.mode {
                 EqModMode::PitchTrack => {
                     // Direct Pitch Tracking: locks target band frequency to played bass pitch + semitone offset!
-                    let target_hz = (tracked_pitch_hz * semitones_to_ratio(mp.pitch_offset_st))
-                        .clamp(22.0, sr * 0.44);
+                    let target_hz = (tracked_pitch_hz * semitones_to_ratio(mp.pitch_offset_st)).clamp(22.0, sr * 0.44);
                     let base_f = self.params.bands[b_idx].freq_hz;
                     if mp.target_param == EqModTarget::BandFreq {
                         let mix = mp.depth.abs().clamp(0.0, 1.0);
@@ -572,17 +570,41 @@ impl MAutoDynamicEq {
                     } else {
                         // Key tracking: distance of the pitch from the band, full scale at two octaves.
                         let v = (0.5 * (target_hz / base_f.max(1.0)).log2()).clamp(-1.0, 1.0) * mp.depth;
-                        apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
+                        apply_mod_target(
+                            mp.target_param,
+                            b_idx,
+                            v,
+                            &mut mod_freq_st,
+                            &mut mod_gain_db,
+                            &mut mod_dyn_db,
+                            &mut mod_q_mul,
+                        );
                     }
                 }
                 EqModMode::Lfo => {
                     self.mod_phases[m] = (self.mod_phases[m] + mp.rate_hz.clamp(0.05, 25.0) * dt).fract();
                     let v = (TAU * self.mod_phases[m]).sin() * mp.depth;
-                    apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
+                    apply_mod_target(
+                        mp.target_param,
+                        b_idx,
+                        v,
+                        &mut mod_freq_st,
+                        &mut mod_gain_db,
+                        &mut mod_dyn_db,
+                        &mut mod_q_mul,
+                    );
                 }
                 EqModMode::Follower => {
                     let v = (self.mod_follower * 2.5).clamp(0.0, 1.0) * mp.depth;
-                    apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
+                    apply_mod_target(
+                        mp.target_param,
+                        b_idx,
+                        v,
+                        &mut mod_freq_st,
+                        &mut mod_gain_db,
+                        &mut mod_dyn_db,
+                        &mut mod_q_mul,
+                    );
                 }
                 EqModMode::Random => {
                     self.mod_phases[m] += mp.rate_hz.clamp(0.1, 20.0) * dt;
@@ -591,7 +613,15 @@ impl MAutoDynamicEq {
                         self.mod_rand_vals[m] = self.rng.next_bipolar();
                     }
                     let v = self.mod_rand_vals[m] * mp.depth;
-                    apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
+                    apply_mod_target(
+                        mp.target_param,
+                        b_idx,
+                        v,
+                        &mut mod_freq_st,
+                        &mut mod_gain_db,
+                        &mut mod_dyn_db,
+                        &mut mod_q_mul,
+                    );
                 }
                 EqModMode::Off => {}
             }
@@ -648,8 +678,13 @@ impl MAutoDynamicEq {
     ) -> f32 {
         let sr = self.sample_rate;
         let global_shift_ratio = semitones_to_ratio(self.params.shift_st + synth_shift_mod_st);
-        let (mod_freq_override, mod_freq_st, mod_gain_db, mod_dyn_db, mod_q_mul) =
-            (&self.eqm_freq_override, &self.eqm_freq_st, &self.eqm_gain_db, &self.eqm_dyn_db, &self.eqm_q_mul);
+        let (mod_freq_override, mod_freq_st, mod_gain_db, mod_dyn_db, mod_q_mul) = (
+            &self.eqm_freq_override,
+            &self.eqm_freq_st,
+            &self.eqm_gain_db,
+            &self.eqm_dyn_db,
+            &self.eqm_q_mul,
+        );
         let nl = self.params.nonlinear_gain;
         let dw = self.params.dry_wet.clamp(0.0, 1.0);
         if self.mod_on_mask & (1 << i) == 0 {
@@ -669,10 +704,8 @@ impl MAutoDynamicEq {
             }
 
             let base_f = mod_freq_override[i].unwrap_or(bp.freq_hz);
-            let eff_f = (base_f
-                * global_shift_ratio
-                * semitones_to_ratio(mod_freq_st[i] + synth_band_freq_st[i]))
-            .clamp(18.0, sr * 0.45);
+            let eff_f = (base_f * global_shift_ratio * semitones_to_ratio(mod_freq_st[i] + synth_band_freq_st[i]))
+                .clamp(18.0, sr * 0.45);
             let eff_q = (bp.q * mod_q_mul[i]).clamp(0.1, 18.0);
             let raw_static_g = bp.gain_db + mod_gain_db[i] + synth_band_gain_db[i];
             // Per Melda docs: Dry/Wet scales Peak & Shelf gain cleanly in normal mode!
@@ -683,7 +716,8 @@ impl MAutoDynamicEq {
                 (bp.dynamics.dynamic_gain_db + mod_dyn_db[i] + synth_band_dyn_db[i]).clamp(-24.0, 24.0);
             rt.effective_dyn = eff_dyn_p;
 
-            rt.detector.update_filters(bp.filter_type, eff_f, eff_q, &rt.effective_dyn, sr);
+            rt.detector
+                .update_filters(bp.filter_type, eff_f, eff_q, &rt.effective_dyn, sr);
 
             if fresh_dyn {
                 rt.ctl_dyn = (rt.smoothed_dyn_l, rt.smoothed_dyn_r);
@@ -763,7 +797,14 @@ impl MAutoDynamicEq {
             if self.mod_band_mask != 0 {
                 for i in 0..NUM_EQ_BANDS {
                     if self.mod_band_mask & (1 << i) != 0 {
-                        self.recompute_band(i, synth_shift_mod_st, synth_band_freq_st, synth_band_gain_db, synth_band_dyn_db, true);
+                        self.recompute_band(
+                            i,
+                            synth_shift_mod_st,
+                            synth_band_freq_st,
+                            synth_band_gain_db,
+                            synth_band_dyn_db,
+                            true,
+                        );
                     }
                 }
                 self.total_gr_db = self.band_dyn_gain_db.iter().sum::<f32>().clamp(-36.0, 36.0);
@@ -775,7 +816,11 @@ impl MAutoDynamicEq {
             for i in 0..NUM_EQ_BANDS {
                 if self.mod_on_mask & (1 << i) != 0 {
                     let f = &mut self.on_fade[i];
-                    *f = if self.params.bands[i].enabled { (*f + step).min(1.0) } else { (*f - step).max(0.0) };
+                    *f = if self.params.bands[i].enabled {
+                        (*f + step).min(1.0)
+                    } else {
+                        (*f - step).max(0.0)
+                    };
                 }
             }
         }
@@ -813,12 +858,16 @@ impl MAutoDynamicEq {
 
         // Edge High-Pass (also serves as DC blocker) & Low-Pass
         if self.hp_cascade.stages > 0 {
-            let (a, b) = self.hp_state.process_stereo(ch_a, ch_b, &self.hp_cascade, 0.0, true, true);
+            let (a, b) = self
+                .hp_state
+                .process_stereo(ch_a, ch_b, &self.hp_cascade, 0.0, true, true);
             ch_a = a;
             ch_b = b;
         }
         if self.lp_cascade.stages > 0 {
-            let (a, b) = self.lp_state.process_stereo(ch_a, ch_b, &self.lp_cascade, 0.0, true, true);
+            let (a, b) = self
+                .lp_state
+                .process_stereo(ch_a, ch_b, &self.lp_cascade, 0.0, true, true);
             ch_a = a;
             ch_b = b;
         }
@@ -840,7 +889,11 @@ impl MAutoDynamicEq {
             let level_key = self.sc_level[i] && self.sc_src[i] != 0;
             let (det_a, det_b) = if self.sc_src[i] != 0 {
                 let [kl, kr] = self.sc_key[i];
-                if self.params.ms_mode && !level_key { (0.5 * (kl + kr), 0.5 * (kl - kr)) } else { (kl, kr) }
+                if self.params.ms_mode && !level_key {
+                    (0.5 * (kl + kr), 0.5 * (kl - kr))
+                } else {
+                    (kl, kr)
+                }
             } else if bp.dynamics.input_tap {
                 (orig_a, orig_b)
             } else {
@@ -868,11 +921,15 @@ impl MAutoDynamicEq {
             let do_b = bp.channel != BandChannel::LeftOrMid;
 
             if do_a && rt.live_cascade_l.stages > 0 {
-                let (next_a, _) = rt.state.process_stereo(ch_a, 0.0, &rt.live_cascade_l, analog, true, false);
+                let (next_a, _) = rt
+                    .state
+                    .process_stereo(ch_a, 0.0, &rt.live_cascade_l, analog, true, false);
                 ch_a = next_a;
             }
             if do_b && rt.live_cascade_r.stages > 0 {
-                let (_, next_b) = rt.state.process_stereo(0.0, ch_b, &rt.live_cascade_r, analog, false, true);
+                let (_, next_b) = rt
+                    .state
+                    .process_stereo(0.0, ch_b, &rt.live_cascade_r, analog, false, true);
                 ch_b = next_b;
             }
 
@@ -919,7 +976,11 @@ impl MAutoDynamicEq {
         }
 
         if let Some((a, b)) = listen {
-            let (yl, yr) = if self.params.ms_mode && !level_listen { (a + b, a - b) } else { (a, b) };
+            let (yl, yr) = if self.params.ms_mode && !level_listen {
+                (a + b, a - b)
+            } else {
+                (a, b)
+            };
             self.analyzer.push_sample(0.5 * (yl + yr));
             self.update_meters(x0_l, x0_r, yl, yr);
             return (yl, yr);

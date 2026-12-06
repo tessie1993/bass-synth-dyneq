@@ -210,9 +210,7 @@ pub fn fft_in_place(re: &mut [f32], im: &mut [f32], inverse: bool) {
 
 pub fn hann_window(n: usize) -> Vec<f32> {
     let denom = (n.saturating_sub(1).max(1)) as f32;
-    (0..n)
-        .map(|i| 0.5 * (1.0 - (TAU * (i as f32) / denom).cos()))
-        .collect()
+    (0..n).map(|i| 0.5 * (1.0 - (TAU * (i as f32) / denom).cos())).collect()
 }
 
 /// Logarithmic frequency axis helper: maps normalized x in [0, 1] -> [20 Hz, 20000 Hz].

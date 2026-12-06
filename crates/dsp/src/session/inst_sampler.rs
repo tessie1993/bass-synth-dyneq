@@ -112,7 +112,21 @@ pub const PLAY_POLY: u32 = 1;
 pub const PLAY_THRU: u32 = 2;
 
 /// Beats per LFO cycle for LFO_DIV.
-pub const LFO_DIVS: [f32; 13] = [32.0, 16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 0.25, 0.125, 0.0625, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 6.0];
+pub const LFO_DIVS: [f32; 13] = [
+    32.0,
+    16.0,
+    8.0,
+    4.0,
+    2.0,
+    1.0,
+    0.5,
+    0.25,
+    0.125,
+    0.0625,
+    2.0 / 3.0,
+    1.0 / 3.0,
+    1.0 / 6.0,
+];
 /// Beats per slice for SLICE_DIV.
 pub const SLICE_DIVS: [f64; 7] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
 
@@ -780,7 +794,10 @@ impl InstSampler {
         }
         self.warp.markers.clear();
         self.warp.markers.push(WarpMarker { sample: 0.0, beat: 0.0 });
-        self.warp.markers.push(WarpMarker { sample: self.frames, beat: beats });
+        self.warp.markers.push(WarpMarker {
+            sample: self.frames,
+            beat: beats,
+        });
         self.warp.beat_start = 0.0;
         self.warp.beat_end = beats;
         self.warp.rebuild_slices();
@@ -849,7 +866,8 @@ impl InstSampler {
     /// Replaces the slice markers (display frames); switches to MANUAL. Returns the count kept.
     pub fn set_slices(&mut self, frames: &[f32]) -> usize {
         self.slices.clear();
-        self.slices.extend(frames.iter().take(MAX_SLICES * 2).map(|&x| x as f64));
+        self.slices
+            .extend(frames.iter().take(MAX_SLICES * 2).map(|&x| x as f64));
         self.sanitize_slices();
         self.to_manual();
         self.slices.len()
@@ -957,7 +975,9 @@ impl InstSampler {
 
     /// One DRUM KIT pad per playable slice, notes from 36 upward.
     pub fn slices_to_kit(&self, pool: &SamplePool) -> Vec<KitSlice> {
-        let Some(s) = pool.get(self.sample) else { return Vec::new() };
+        let Some(s) = pool.get(self.sample) else {
+            return Vec::new();
+        };
         let n = s.frames() as f64;
         let rev = self.on(field::REVERSE);
         let sl = self.playable();
@@ -970,14 +990,22 @@ impl InstSampler {
             }
             let b = sl.get(i + 1).copied().unwrap_or(hi);
             let (x0, x1) = if rev { (n - b, n - a) } else { (a, b) };
-            out.push(KitSlice { note: note as u8, sample: self.sample, start: (x0 / n) as f32, end: (x1 / n) as f32, reverse: rev });
+            out.push(KitSlice {
+                note: note as u8,
+                sample: self.sample,
+                start: (x0 / n) as f32,
+                end: (x1 / n) as f32,
+                reverse: rev,
+            });
         }
         out
     }
 
     /// A MIDI clip that plays the slices in order at their original timing: (notes, length in ticks).
     pub fn slices_to_midi(&self, pool: &SamplePool, bpm: f32) -> (Vec<Note>, f64) {
-        let Some(s) = pool.get(self.sample) else { return (Vec::new(), 0.0) };
+        let Some(s) = pool.get(self.sample) else {
+            return (Vec::new(), 0.0);
+        };
         let (lo, hi, _) = self.reg;
         let warped = self.on(field::WARP) && self.warp.markers.len() >= 2;
         let bpm = if bpm > 0.0 { bpm } else { self.bpm } as f64;
@@ -998,7 +1026,14 @@ impl InstSampler {
             let b = sl.get(i + 1).copied().unwrap_or(hi);
             let (t0, t1) = (beat(a) * PPQN, beat(b) * PPQN);
             if t1 > t0 {
-                notes.push(Note { start: t0, len: t1 - t0, pitch: pitch as u8, vel: 1.0, mute: false, chance: 1.0 });
+                notes.push(Note {
+                    start: t0,
+                    len: t1 - t0,
+                    pitch: pitch as u8,
+                    vel: 1.0,
+                    mute: false,
+                    chance: 1.0,
+                });
             }
         }
         (notes, beat(hi) * PPQN)
@@ -1074,7 +1109,14 @@ impl InstSampler {
             if live < limit {
                 break;
             }
-            let Some(i) = self.voices.iter().enumerate().filter(|(_, v)| v.on && !v.stealing()).min_by_key(|(_, v)| v.age).map(|(i, _)| i) else {
+            let Some(i) = self
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.on && !v.stealing())
+                .min_by_key(|(_, v)| v.age)
+                .map(|(i, _)| i)
+            else {
                 break;
             };
             self.voices[i].steal(sr);
@@ -1115,14 +1157,28 @@ impl InstSampler {
         match mode {
             MODE_SLICE => {
                 let sl = self.playable();
-                let Some(idx) = note.checked_sub(SLICE_BASE_NOTE).map(|i| i as usize).filter(|&i| i < sl.len()) else { return };
+                let Some(idx) = note
+                    .checked_sub(SLICE_BASE_NOTE)
+                    .map(|i| i as usize)
+                    .filter(|&i| i < sl.len())
+                else {
+                    return;
+                };
                 lo = sl[idx];
-                hi = if self.pi(field::SLICE_PLAY) == PLAY_THRU { rhi } else { sl.get(idx + 1).copied().unwrap_or(rhi) };
+                hi = if self.pi(field::SLICE_PLAY) == PLAY_THRU {
+                    rhi
+                } else {
+                    sl.get(idx + 1).copied().unwrap_or(rhi)
+                };
                 pitch0 = 0.0;
                 if hi - lo < 1.0 {
                     return;
                 }
-                let limit = if self.pi(field::SLICE_PLAY) == PLAY_MONO { 1 } else { self.pi(field::VOICES).max(1) as usize };
+                let limit = if self.pi(field::SLICE_PLAY) == PLAY_MONO {
+                    1
+                } else {
+                    self.pi(field::VOICES).max(1) as usize
+                };
                 if self.on(field::RETRIG) {
                     for v in &mut self.voices {
                         if v.on && v.note == note {
@@ -1146,7 +1202,11 @@ impl InstSampler {
                     if let Some(v) = self.voices.iter_mut().find(|v| v.on && v.held && !v.stealing()) {
                         v.note = note;
                         v.target = pitch0;
-                        v.glide_step = if glide_t > 0.0 { (v.target - v.pitch).abs() / (glide_t * sr) } else { f32::INFINITY };
+                        v.glide_step = if glide_t > 0.0 {
+                            (v.target - v.pitch).abs() / (glide_t * sr)
+                        } else {
+                            f32::INFINITY
+                        };
                         self.push_held(note);
                         self.last_pitch = Some(pitch0);
                         return;
@@ -1159,12 +1219,20 @@ impl InstSampler {
                         }
                     }
                 }
-                let limit = if glide_mode == 1 { 1 } else { self.pi(field::VOICES).max(1) as usize };
+                let limit = if glide_mode == 1 {
+                    1
+                } else {
+                    self.pi(field::VOICES).max(1) as usize
+                };
                 self.limit_voices(limit);
             }
         }
         self.age += 1;
-        let start_pitch = if mode == MODE_CLASSIC && glide_mode == 2 && glide_t > 0.0 { self.last_pitch.unwrap_or(pitch0) } else { pitch0 };
+        let start_pitch = if mode == MODE_CLASSIC && glide_mode == 2 && glide_t > 0.0 {
+            self.last_pitch.unwrap_or(pitch0)
+        } else {
+            pitch0
+        };
         if mode == MODE_CLASSIC {
             self.last_pitch = Some(pitch0);
         }
@@ -1173,11 +1241,23 @@ impl InstSampler {
         let classic = mode == MODE_CLASSIC;
         let loop_on = classic && self.on(field::LOOP_ON) && rhi - rll >= 2.0;
         let (ll, lh) = (rll, rhi);
-        let xf = if loop_on { (self.pf(field::LOOP_XFADE) as f64 * (lh - ll)).min(ll).min(lh - ll).max(0.0).floor() } else { 0.0 };
+        let xf = if loop_on {
+            (self.pf(field::LOOP_XFADE) as f64 * (lh - ll))
+                .min(ll)
+                .min(lh - ll)
+                .max(0.0)
+                .floor()
+        } else {
+            0.0
+        };
         self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let mut rng = self.seed | 1;
         let rnd = xorshift(&mut rng);
-        let lfo_ph = if self.on(field::LFO_RETRIG) { self.pf(field::LFO_OFFSET) } else { (self.free_ph + self.pf(field::LFO_OFFSET)).fract() };
+        let lfo_ph = if self.on(field::LFO_RETRIG) {
+            self.pf(field::LFO_OFFSET)
+        } else {
+            (self.free_ph + self.pf(field::LFO_OFFSET)).fract()
+        };
         let mut v = Voice {
             on: true,
             note,
@@ -1197,7 +1277,11 @@ impl InstSampler {
             warp,
             pitch: start_pitch,
             target: pitch0,
-            glide_step: if glide_t > 0.0 { (pitch0 - start_pitch).abs() / (glide_t * sr) } else { f32::INFINITY },
+            glide_step: if glide_t > 0.0 {
+                (pitch0 - start_pitch).abs() / (glide_t * sr)
+            } else {
+                f32::INFINITY
+            },
             spread: self.pf(field::SPREAD),
             rel: 1.0,
             kill: 1.0,
@@ -1232,10 +1316,18 @@ impl InstSampler {
             if let Some(&back) = self.held.last() {
                 let root = self.pf(field::ROOT);
                 let t = self.pf(field::GLIDE_TIME);
-                if let Some(v) = self.voices.iter_mut().find(|v| v.on && v.held && !v.stealing() && v.note == note) {
+                if let Some(v) = self
+                    .voices
+                    .iter_mut()
+                    .find(|v| v.on && v.held && !v.stealing() && v.note == note)
+                {
                     v.note = back;
                     v.target = back as f32 - root;
-                    v.glide_step = if t > 0.0 { (v.target - v.pitch).abs() / (t * sr) } else { f32::INFINITY };
+                    v.glide_step = if t > 0.0 {
+                        (v.target - v.pitch).abs() / (t * sr)
+                    } else {
+                        f32::INFINITY
+                    };
                     self.last_pitch = Some(v.target);
                     return;
                 }
@@ -1296,7 +1388,12 @@ impl InstSampler {
         let shape = g(field::LFO_SHAPE) as u32;
         let lfo_att = g(field::LFO_ATTACK) * sr;
         let lfo_key = g(field::LFO_KEY);
-        let (l_vol, l_pitch, l_pan, l_filt) = (g(field::LFO_VOL), g(field::LFO_PITCH), g(field::LFO_PAN), g(field::LFO_FILTER));
+        let (l_vol, l_pitch, l_pan, l_filt) = (
+            g(field::LFO_VOL),
+            g(field::LFO_PITCH),
+            g(field::LFO_PAN),
+            g(field::LFO_FILTER),
+        );
         let filter_on = g(field::FILTER_ON) >= 0.5;
         let fty = g(field::FILTER_TYPE) as u32;
         let f24 = g(field::FILTER_SLOPE) >= 0.5;
@@ -1340,13 +1437,22 @@ impl InstSampler {
             let fe = v.fenv.tick(fa, fd, fs, sr);
             let pe = v.penv.tick(pa, pd, ps, sr);
             // LFO.
-            let rate = lfo_hz * if lfo_key != 0.0 { (lfo_key * (v.note as f32 - 60.0) / 12.0).exp2() } else { 1.0 };
+            let rate = lfo_hz
+                * if lfo_key != 0.0 {
+                    (lfo_key * (v.note as f32 - 60.0) / 12.0).exp2()
+                } else {
+                    1.0
+                };
             v.lfo_ph += rate / sr;
             if v.lfo_ph >= 1.0 {
                 v.lfo_ph = v.lfo_ph.fract();
                 v.rnd = xorshift(&mut v.rng);
             }
-            let depth = if lfo_att > 0.0 { (v.elapsed as f32 / lfo_att).min(1.0) } else { 1.0 };
+            let depth = if lfo_att > 0.0 {
+                (v.elapsed as f32 / lfo_att).min(1.0)
+            } else {
+                1.0
+            };
             let lfo = lfo_wave(shape, v.lfo_ph, v.rnd) * depth;
             // Fades.
             let mut fade = v.kill * v.rel;
@@ -1379,9 +1485,14 @@ impl InstSampler {
                     v.on = false;
                     continue;
                 }
-                let st = if v.wslot == super::warp::NO_SLOT { None } else { wpool.get(v.wslot, v.age) };
+                let st = if v.wslot == super::warp::NO_SLOT {
+                    None
+                } else {
+                    wpool.get(v.wslot, v.age)
+                };
                 let lp = if v.loop_on { Some((v.wll, v.wend)) } else { None };
-                let Some((a, b)) = super::warp::voice_read(warp, s, st, v.age, v.wbeat, beat_step, bpm, ratio, lp, rev) else {
+                let Some((a, b)) = super::warp::voice_read(warp, s, st, v.age, v.wbeat, beat_step, bpm, ratio, lp, rev)
+                else {
                     v.wbeat += beat_step;
                     continue;
                 };
@@ -1542,7 +1653,9 @@ impl InstSampler {
             let (bs, be) = (f64_(&mut i)?, f64_(&mut i)?);
             Some((sample, fields, sl, m, bs, be))
         })();
-        let Some((sample, fields, sl, m, bs, be)) = parsed else { return false };
+        let Some((sample, fields, sl, m, bs, be)) = parsed else {
+            return false;
+        };
         self.panic();
         self.sample = sample;
         let mut p = Self::new(self.sr).p;
@@ -1554,14 +1667,19 @@ impl InstSampler {
             }
         }
         self.p = p;
-        self.slices = sl.into_iter().filter(|x| x.is_finite() && *x >= 0.0).take(MAX_SLICES).collect();
+        self.slices = sl
+            .into_iter()
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .take(MAX_SLICES)
+            .collect();
         self.slices.sort_by(f64::total_cmp);
         self.warp = AudioClip::new(sample);
         self.warp.mode = WarpMode::from_u32(self.pi(field::WARP_MODE));
         if super::stretch::is_stretch_mode(self.warp.mode) {
             self.wpool.ensure(WARP_STRETCHERS, self.sr);
         }
-        let ok = m.iter().all(|w| w.sample.is_finite() && w.beat.is_finite()) && m.windows(2).all(|w| w[1].beat > w[0].beat && w[1].sample > w[0].sample);
+        let ok = m.iter().all(|w| w.sample.is_finite() && w.beat.is_finite())
+            && m.windows(2).all(|w| w[1].beat > w[0].beat && w[1].sample > w[0].sample);
         if ok && m.len() >= 2 && bs.is_finite() && be.is_finite() {
             self.warp.markers = m;
             self.warp.beat_start = bs;
@@ -1581,7 +1699,13 @@ mod curve_tests {
     #[test]
     fn filter_curve_matches_the_svf() {
         let sr = 48_000.0;
-        for (ty, slope24, fc, res) in [(0, false, 1000.0, 0.3), (1, true, 400.0, 0.7), (2, false, 2000.0, 0.5), (3, false, 800.0, 0.2), (0, true, 15_000.0, 0.9)] {
+        for (ty, slope24, fc, res) in [
+            (0, false, 1000.0, 0.3),
+            (1, true, 400.0, 0.7),
+            (2, false, 2000.0, 0.5),
+            (3, false, 800.0, 0.2),
+            (0, true, 15_000.0, 0.9),
+        ] {
             let freqs = [100.0_f32, 700.0, 1900.0, 6000.0];
             let mut curve = [0.0; 4];
             filter_curve_db(ty, slope24, fc, res, sr, &freqs, &mut curve);
@@ -1603,7 +1727,10 @@ mod curve_tests {
                 }
                 let measured = 10.0 * (eout / ein).max(1e-12).log10();
                 let want = curve[i] as f64;
-                assert!((measured - want).abs() < 0.2 || (want < -60.0 && measured < -50.0), "type {ty} at {f} Hz: curve {want:.2} dB, svf {measured:.2} dB");
+                assert!(
+                    (measured - want).abs() < 0.2 || (want < -60.0 && measured < -50.0),
+                    "type {ty} at {f} Hz: curve {want:.2} dB, svf {measured:.2} dB"
+                );
             }
         }
     }

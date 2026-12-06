@@ -246,7 +246,9 @@ impl Layer {
         self.v.get(f as usize).copied().unwrap_or(0.0)
     }
     pub fn set(&mut self, f: u32, val: f32) -> bool {
-        let Some(d) = LAYER_DEFS.get(f as usize) else { return false };
+        let Some(d) = LAYER_DEFS.get(f as usize) else {
+            return false;
+        };
         if !val.is_finite() {
             return false;
         }
@@ -277,7 +279,13 @@ impl Default for Pad {
         for (i, d) in PAD_DEFS.iter().enumerate() {
             v[i] = d.2;
         }
-        Self { v, layers: [Layer::default(); MAX_LAYERS], n_layers: 0, name: String::new(), insert: NO_INSERT }
+        Self {
+            v,
+            layers: [Layer::default(); MAX_LAYERS],
+            n_layers: 0,
+            name: String::new(),
+            insert: NO_INSERT,
+        }
     }
 }
 
@@ -292,7 +300,9 @@ impl Pad {
         }
     }
     pub fn set(&mut self, f: u32, val: f32) -> bool {
-        let Some(d) = PAD_DEFS.get(f as usize) else { return false };
+        let Some(d) = PAD_DEFS.get(f as usize) else {
+            return false;
+        };
         if !val.is_finite() {
             return false;
         }
@@ -484,7 +494,12 @@ impl DrumKit {
 
     /// After a warp setting changed: stretchers when any layer uses a granular or spectral mode.
     pub fn warp_changed(&mut self, sr: f32) {
-        if self.warps.iter().flatten().any(|c| c.warp && super::stretch::is_stretch_mode(c.mode)) {
+        if self
+            .warps
+            .iter()
+            .flatten()
+            .any(|c| c.warp && super::stretch::is_stretch_mode(c.mode))
+        {
             self.wpool.ensure(super::inst_sampler::WARP_STRETCHERS, sr);
         }
     }
@@ -496,7 +511,9 @@ impl DrumKit {
     }
 
     pub fn set(&mut self, f: u32, val: f32) -> bool {
-        let Some(d) = KIT_DEFS.get(f as usize) else { return false };
+        let Some(d) = KIT_DEFS.get(f as usize) else {
+            return false;
+        };
         if !val.is_finite() || (6..10).contains(&f) {
             return false;
         }
@@ -538,7 +555,11 @@ impl DrumKit {
         if layer >= MAX_LAYERS || layer > p.n_layers as usize {
             return false;
         }
-        let mut l = if layer < p.n_layers as usize { p.layers[layer] } else { Layer::default() };
+        let mut l = if layer < p.n_layers as usize {
+            p.layers[layer]
+        } else {
+            Layer::default()
+        };
         if !l.set(f, val) {
             return false;
         }
@@ -689,14 +710,20 @@ impl DrumKit {
         if self.inserts.len() >= MAX_INSERTS {
             return None;
         }
-        self.inserts.push(InsertSlot { pad: pad as u8, fx: FxChain::new(self.sr), buf: [0.0; 2] });
+        self.inserts.push(InsertSlot {
+            pad: pad as u8,
+            fx: FxChain::new(self.sr),
+            buf: [0.0; 2],
+        });
         self.reindex_inserts();
         let i = self.inserts.len() - 1;
         Some(&mut self.inserts[i].fx)
     }
 
     pub fn remove_insert(&mut self, pad: usize) -> bool {
-        let Some(i) = self.inserts.iter().position(|s| s.pad as usize == pad) else { return false };
+        let Some(i) = self.inserts.iter().position(|s| s.pad as usize == pad) else {
+            return false;
+        };
         self.inserts.remove(i);
         self.reindex_inserts();
         true
@@ -747,7 +774,10 @@ impl DrumKit {
     // ---- macros ----
 
     pub fn map_macro(&mut self, m: Mapping) -> i32 {
-        if m.macro_i as usize >= NUM_MACROS || self.mappings.len() >= MAX_MAPPINGS || !(m.min.is_finite() && m.max.is_finite()) {
+        if m.macro_i as usize >= NUM_MACROS
+            || self.mappings.len() >= MAX_MAPPINGS
+            || !(m.min.is_finite() && m.max.is_finite())
+        {
             return -1;
         }
         let ok = match m.scope {
@@ -866,15 +896,17 @@ impl DrumKit {
                 best = i;
             }
         }
-        let fi = (KIT_VOICES..ALL_VOICES).find(|&i| self.voices[i].stage == Stage::Off).unwrap_or_else(|| {
-            let mut f = KIT_VOICES;
-            for i in KIT_VOICES + 1..ALL_VOICES {
-                if self.voices[i].age < self.voices[f].age {
-                    f = i;
+        let fi = (KIT_VOICES..ALL_VOICES)
+            .find(|&i| self.voices[i].stage == Stage::Off)
+            .unwrap_or_else(|| {
+                let mut f = KIT_VOICES;
+                for i in KIT_VOICES + 1..ALL_VOICES {
+                    if self.voices[i].age < self.voices[f].age {
+                        f = i;
+                    }
                 }
-            }
-            f
-        });
+                f
+            });
         let mut old = self.voices[best];
         Self::fade(&mut old, STEAL_S, self.sr);
         self.voices[fi] = old;
@@ -889,7 +921,11 @@ impl DrumKit {
         let choke = self.pads[pi].choke();
         if choke != 0 {
             for v in &mut self.voices {
-                if v.stage != Stage::Off && v.stage != Stage::Fade && v.pad as usize != pi && self.pads[v.pad as usize].choke() == choke {
+                if v.stage != Stage::Off
+                    && v.stage != Stage::Fade
+                    && v.pad as usize != pi
+                    && self.pads[v.pad as usize].choke() == choke
+                {
                     Self::fade(v, CHOKE_S, sr);
                 }
             }
@@ -906,7 +942,9 @@ impl DrumKit {
             let play_note = self.pads[pi].v[pf::PLAY_NOTE as usize];
             self.age += 1;
             self.seed = self.seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let v = Self::make_voice(&l, pi as u8, li as u8, vel, play_note, frames, s.rate, sr, self.age, self.seed);
+            let v = Self::make_voice(
+                &l, pi as u8, li as u8, vel, play_note, frames, s.rate, sr, self.age, self.seed,
+            );
             let Some(mut v) = v else { continue };
             v.wslot = super::warp::NO_SLOT;
             if let Some(c) = self.warps.get(pi * MAX_LAYERS + li).and_then(|c| c.as_deref()) {
@@ -939,7 +977,18 @@ impl DrumKit {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn make_voice(l: &Layer, pad: u8, layer: u8, vel: f32, play_note: f32, frames: f64, rate: f32, sr: f32, age: u64, seed: u32) -> Option<Voice> {
+    fn make_voice(
+        l: &Layer,
+        pad: u8,
+        layer: u8,
+        vel: f32,
+        play_note: f32,
+        frames: f64,
+        rate: f32,
+        sr: f32,
+        age: u64,
+        seed: u32,
+    ) -> Option<Voice> {
         let g = |f: u32| l.v[f as usize];
         let start = g(lf::START).clamp(0.0, 1.0) as f64;
         let length = g(lf::LENGTH).clamp(0.0, 1.0) as f64;
@@ -988,7 +1037,11 @@ impl DrumKit {
             }
             _ => 1.0,
         };
-        let fx_coef = if fx_env_s.is_finite() { (-1.0 / (fx_env_s.max(1e-4) * sr)).exp() } else { 1.0 };
+        let fx_coef = if fx_env_s.is_finite() {
+            (-1.0 / (fx_env_s.max(1e-4) * sr)).exp()
+        } else {
+            1.0
+        };
         let mut v = Voice {
             stage: Stage::Attack,
             pad,
@@ -1081,10 +1134,17 @@ impl DrumKit {
             };
             let pad = &self.pads[v.pad as usize];
             let w = if v.warp {
-                self.warps.get(v.pad as usize * MAX_LAYERS + v.layer as usize).and_then(|c| c.as_deref()).map(|c| {
-                    let st = if v.wslot == super::warp::NO_SLOT { None } else { self.wpool.get(v.wslot, v.age) };
-                    (c, st, bpm.max(1.0) as f64)
-                })
+                self.warps
+                    .get(v.pad as usize * MAX_LAYERS + v.layer as usize)
+                    .and_then(|c| c.as_deref())
+                    .map(|c| {
+                        let st = if v.wslot == super::warp::NO_SLOT {
+                            None
+                        } else {
+                            self.wpool.get(v.wslot, v.age)
+                        };
+                        (c, st, bpm.max(1.0) as f64)
+                    })
             } else {
                 None
             };
@@ -1103,7 +1163,11 @@ impl DrumKit {
             let audible = !pad.flag(pf::MUTE) && (!any_solo || pad.flag(pf::SOLO));
             let tg = if audible { pad.gains() } else { [0.0; 2] };
             for c in 0..2 {
-                v.mix[c] = if v.mix[c] < 0.0 { tg[c] } else { v.mix[c] + coef * (tg[c] - v.mix[c]) };
+                v.mix[c] = if v.mix[c] < 0.0 {
+                    tg[c]
+                } else {
+                    v.mix[c] + coef * (tg[c] - v.mix[c])
+                };
             }
             let send = [pad.v[pf::SEND_A as usize], pad.v[pf::SEND_B as usize]];
             let on = if audible { 1.0 } else { 0.0 };
@@ -1145,7 +1209,12 @@ impl DrumKit {
 
     /// Advances one voice by a sample; None when it has ended.
     #[inline]
-    fn voice_tick(v: &mut Voice, s: &super::pool::Sample, sr: f32, w: Option<(&AudioClip, Option<&mut super::stretch::Stretcher>, f64)>) -> Option<(f32, f32)> {
+    fn voice_tick(
+        v: &mut Voice,
+        s: &super::pool::Sample,
+        sr: f32,
+        w: Option<(&AudioClip, Option<&mut super::stretch::Stretcher>, f64)>,
+    ) -> Option<(f32, f32)> {
         match v.stage {
             Stage::Attack => {
                 v.env += v.atk_step;
@@ -1197,72 +1266,72 @@ impl DrumKit {
             v.wbeat += bps;
             (l, r) = out.unwrap_or((0.0, 0.0));
         } else {
-        match v.fx {
-            fx::STRETCH => {
-                let factor = fx_display(fx::STRETCH, 0, v.fx1) as f64;
-                let gl = (fx_display(fx::STRETCH, 1, v.fx2) * 0.001 * sr).max(16.0);
-                if (v.step > 0.0 && v.src >= v.hi) || (v.step < 0.0 && v.src < v.lo) {
-                    v.stage = Stage::Off;
-                    return None;
-                }
-                let ph = [v.gphase, (v.gphase + 0.5).fract()];
-                l = 0.0;
-                r = 0.0;
-                for k in 0..2 {
-                    let w = (core::f32::consts::PI * ph[k]).sin();
-                    let w = w * w;
-                    let p = v.grain[k] + (ph[k] * gl) as f64 * v.step;
-                    if p >= v.lo && p < v.hi {
-                        let (a, b) = s.read2(p);
-                        l += a * w;
-                        r += b * w;
+            match v.fx {
+                fx::STRETCH => {
+                    let factor = fx_display(fx::STRETCH, 0, v.fx1) as f64;
+                    let gl = (fx_display(fx::STRETCH, 1, v.fx2) * 0.001 * sr).max(16.0);
+                    if (v.step > 0.0 && v.src >= v.hi) || (v.step < 0.0 && v.src < v.lo) {
+                        v.stage = Stage::Off;
+                        return None;
+                    }
+                    let ph = [v.gphase, (v.gphase + 0.5).fract()];
+                    l = 0.0;
+                    r = 0.0;
+                    for k in 0..2 {
+                        let w = (core::f32::consts::PI * ph[k]).sin();
+                        let w = w * w;
+                        let p = v.grain[k] + (ph[k] * gl) as f64 * v.step;
+                        if p >= v.lo && p < v.hi {
+                            let (a, b) = s.read2(p);
+                            l += a * w;
+                            r += b * w;
+                        }
+                    }
+                    v.src += v.step / factor.max(0.01);
+                    let d = 1.0 / gl;
+                    let old = v.gphase;
+                    v.gphase += d;
+                    if v.gphase >= 1.0 {
+                        v.gphase -= 1.0;
+                        v.grain[0] = v.src;
+                    }
+                    if old < 0.5 && v.gphase >= 0.5 {
+                        v.grain[1] = v.src;
                     }
                 }
-                v.src += v.step / factor.max(0.01);
-                let d = 1.0 / gl;
-                let old = v.gphase;
-                v.gphase += d;
-                if v.gphase >= 1.0 {
-                    v.gphase -= 1.0;
-                    v.grain[0] = v.src;
-                }
-                if old < 0.5 && v.gphase >= 0.5 {
-                    v.grain[1] = v.src;
+                _ => {
+                    if v.fx == fx::LOOP && v.loop_hi - v.loop_lo >= 2.0 {
+                        let len = v.loop_hi - v.loop_lo;
+                        if v.step > 0.0 && v.pos >= v.loop_hi {
+                            v.pos -= len * ((v.pos - v.loop_lo) / len).floor();
+                        } else if v.step < 0.0 && v.pos < v.loop_lo {
+                            v.pos += len * ((v.loop_hi - v.pos) / len).floor();
+                        }
+                    }
+                    if v.pos >= v.hi || v.pos < v.lo {
+                        v.stage = Stage::Off;
+                        return None;
+                    }
+                    let (a, b) = s.read2(v.pos);
+                    l = a;
+                    r = b;
+                    let mut st = v.step;
+                    match v.fx {
+                        fx::PITCH_ENV => {
+                            let semis = fx_display(fx::PITCH_ENV, 0, v.fx1) * v.fx_env;
+                            st *= ((semis / 12.0) as f64).exp2();
+                            v.fx_env *= v.fx_coef;
+                        }
+                        fx::FM => {
+                            let f = fx_display(fx::FM, 1, v.fx2);
+                            v.phase = (v.phase + f / sr).fract();
+                            st *= 1.0 + (v.fx1 * (tau * v.phase).sin()) as f64;
+                        }
+                        _ => {}
+                    }
+                    v.pos += st;
                 }
             }
-            _ => {
-                if v.fx == fx::LOOP && v.loop_hi - v.loop_lo >= 2.0 {
-                    let len = v.loop_hi - v.loop_lo;
-                    if v.step > 0.0 && v.pos >= v.loop_hi {
-                        v.pos -= len * ((v.pos - v.loop_lo) / len).floor();
-                    } else if v.step < 0.0 && v.pos < v.loop_lo {
-                        v.pos += len * ((v.loop_hi - v.pos) / len).floor();
-                    }
-                }
-                if v.pos >= v.hi || v.pos < v.lo {
-                    v.stage = Stage::Off;
-                    return None;
-                }
-                let (a, b) = s.read2(v.pos);
-                l = a;
-                r = b;
-                let mut st = v.step;
-                match v.fx {
-                    fx::PITCH_ENV => {
-                        let semis = fx_display(fx::PITCH_ENV, 0, v.fx1) * v.fx_env;
-                        st *= ((semis / 12.0) as f64).exp2();
-                        v.fx_env *= v.fx_coef;
-                    }
-                    fx::FM => {
-                        let f = fx_display(fx::FM, 1, v.fx2);
-                        v.phase = (v.phase + f / sr).fract();
-                        st *= 1.0 + (v.fx1 * (tau * v.phase).sin()) as f64;
-                    }
-                    _ => {}
-                }
-                v.pos += st;
-            }
-        }
         }
         match v.fx {
             fx::PUNCH => {

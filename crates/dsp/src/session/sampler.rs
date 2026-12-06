@@ -20,7 +20,16 @@ pub struct Pad {
 
 impl Default for Pad {
     fn default() -> Self {
-        Self { sample: -1, gain: 1.0, pan: 0.0, pitch: 0.0, start: 0.0, end: 1.0, reverse: false, choke: 0 }
+        Self {
+            sample: -1,
+            gain: 1.0,
+            pan: 0.0,
+            pitch: 0.0,
+            start: 0.0,
+            end: 1.0,
+            reverse: false,
+            choke: 0,
+        }
     }
 }
 
@@ -170,7 +179,9 @@ impl Sampler {
                 choke: 0,
                 sample: k.sample,
                 pos: if k.reverse { n - 1.0 } else { 0.0 },
-                step: (s.rate / sr) as f64 * (((note as f32 - k.root) / 12.0) as f64).exp2() * if k.reverse { -1.0 } else { 1.0 },
+                step: (s.rate / sr) as f64
+                    * (((note as f32 - k.root) / 12.0) as f64).exp2()
+                    * if k.reverse { -1.0 } else { 1.0 },
                 lo: 0.0,
                 hi: n,
                 loop_on: k.loop_on && lh - ll >= 2.0,
@@ -184,7 +195,13 @@ impl Sampler {
                 ic: [[0.0; 2]; 2],
             }
         } else {
-            let Some(pi) = note.checked_sub(PAD_BASE_NOTE).map(|p| p as usize).filter(|&p| p < NUM_PADS) else { return };
+            let Some(pi) = note
+                .checked_sub(PAD_BASE_NOTE)
+                .map(|p| p as usize)
+                .filter(|&p| p < NUM_PADS)
+            else {
+                return;
+            };
             let p = self.pads[pi];
             let Some(s) = pool.get(p.sample) else { return };
             let n = s.frames() as f64;

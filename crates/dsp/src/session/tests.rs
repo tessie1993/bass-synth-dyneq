@@ -13,15 +13,18 @@ fn load(s: &mut Session, data: &[f32], rate: f32) -> i32 {
 }
 
 fn sine(freq: f32, secs: f32, rate: f32) -> Vec<f32> {
-    (0..(secs * rate) as usize).map(|i| 0.5 * (core::f32::consts::TAU * freq * i as f32 / rate).sin()).collect()
+    (0..(secs * rate) as usize)
+        .map(|i| 0.5 * (core::f32::consts::TAU * freq * i as f32 / rate).sin())
+        .collect()
 }
 
 fn run(s: &mut Session, n: usize, bpm: f32) -> Vec<(f32, f32)> {
-    (0..n).map(|_| {
-        let o = s.process_sample(bpm);
-        (o.l, o.r)
-    })
-    .collect()
+    (0..n)
+        .map(|_| {
+            let o = s.process_sample(bpm);
+            (o.l, o.r)
+        })
+        .collect()
 }
 
 fn run_events(s: &mut Session, n: usize, bpm: f32) -> Vec<(usize, NoteEvent)> {
@@ -34,7 +37,12 @@ fn run_events(s: &mut Session, n: usize, bpm: f32) -> Vec<(usize, NoteEvent)> {
 }
 
 fn nonzero(v: &[(f32, f32)]) -> (usize, usize, usize) {
-    let idx: Vec<usize> = v.iter().enumerate().filter(|(_, x)| x.0.abs() > 1e-6).map(|(i, _)| i).collect();
+    let idx: Vec<usize> = v
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.0.abs() > 1e-6)
+        .map(|(i, _)| i)
+        .collect();
     (idx.len(), *idx.first().unwrap_or(&0), *idx.last().unwrap_or(&0))
 }
 
@@ -155,7 +163,14 @@ fn beats_mode_keeps_slice_pitch() {
 #[test]
 fn every_mode_has_its_own_engine() {
     let mut c = AudioClip::new(0);
-    for m in [WarpMode::RePitch, WarpMode::Beats, WarpMode::Tones, WarpMode::Texture, WarpMode::Complex, WarpMode::ComplexPro] {
+    for m in [
+        WarpMode::RePitch,
+        WarpMode::Beats,
+        WarpMode::Tones,
+        WarpMode::Texture,
+        WarpMode::Complex,
+        WarpMode::ComplexPro,
+    ] {
         c.mode = m;
         assert_eq!(c.engine_mode(), m);
         assert_eq!(WarpMode::from_u32(m as u32), m);
@@ -204,7 +219,12 @@ fn seek_into_middle_of_audio_clip_matches_continuous_play() {
     b.play();
     let part = run(&mut b, 48_000 - seek, 120.0);
     for i in 0..part.len() {
-        assert!((part[i].0 - full[seek + i].0).abs() < 1e-4, "at {i}: {} vs {}", part[i].0, full[seek + i].0);
+        assert!(
+            (part[i].0 - full[seek + i].0).abs() < 1e-4,
+            "at {i}: {} vs {}",
+            part[i].0,
+            full[seek + i].0
+        );
     }
     assert!(part[0].0.abs() + part[1].0.abs() > 0.0);
 }
@@ -219,23 +239,73 @@ fn midi_session(notes: &[f32], clip_len: f64, place_len: f64, looped: bool) -> S
 
 #[test]
 fn midi_notes_fire_on_exact_samples_and_seek_chases() {
-    let notes = [0.0, 480.0, 40.0, 1.0, 0.0, 960.0, 960.0, 43.0, 0.8, 0.0, 1200.0, 100.0, 45.0, 0.5, 1.0];
+    let notes = [
+        0.0, 480.0, 40.0, 1.0, 0.0, 960.0, 960.0, 43.0, 0.8, 0.0, 1200.0, 100.0, 45.0, 0.5, 1.0,
+    ];
     let mut s = midi_session(&notes, 4.0 * PPQN, 4.0 * PPQN, false);
     s.play();
     let ev = run_events(&mut s, 96_000, 120.0);
     let want = vec![
-        (0, NoteEvent { on: true, note: 40, vel: 1.0 }),
-        (12_000, NoteEvent { on: false, note: 40, vel: 0.0 }),
-        (24_000, NoteEvent { on: true, note: 43, vel: 0.8 }),
-        (48_000, NoteEvent { on: false, note: 43, vel: 0.0 }),
+        (
+            0,
+            NoteEvent {
+                on: true,
+                note: 40,
+                vel: 1.0,
+            },
+        ),
+        (
+            12_000,
+            NoteEvent {
+                on: false,
+                note: 40,
+                vel: 0.0,
+            },
+        ),
+        (
+            24_000,
+            NoteEvent {
+                on: true,
+                note: 43,
+                vel: 0.8,
+            },
+        ),
+        (
+            48_000,
+            NoteEvent {
+                on: false,
+                note: 43,
+                vel: 0.0,
+            },
+        ),
     ];
     assert_eq!(ev, want);
     let mut s = midi_session(&notes, 4.0 * PPQN, 4.0 * PPQN, false);
     s.seek(1200.0);
     s.play();
     let ev = run_events(&mut s, 48_000, 120.0);
-    assert_eq!(ev[0], (0, NoteEvent { on: true, note: 43, vel: 0.8 }));
-    assert_eq!(ev[1], (18_000, NoteEvent { on: false, note: 43, vel: 0.0 }));
+    assert_eq!(
+        ev[0],
+        (
+            0,
+            NoteEvent {
+                on: true,
+                note: 43,
+                vel: 0.8
+            }
+        )
+    );
+    assert_eq!(
+        ev[1],
+        (
+            18_000,
+            NoteEvent {
+                on: false,
+                note: 43,
+                vel: 0.0
+            }
+        )
+    );
 }
 
 #[test]
@@ -271,7 +341,9 @@ fn looped_midi_clip_repeats_inside_placement() {
 }
 
 fn build_rich(s: &mut Session) {
-    let drum: Vec<f32> = (0..4800).map(|i| (1.0 - i as f32 / 4800.0) * (i as f32 * 0.05).sin()).collect();
+    let drum: Vec<f32> = (0..4800)
+        .map(|i| (1.0 - i as f32 / 4800.0) * (i as f32 * 0.05).sin())
+        .collect();
     let smp = load(s, &drum, 44_100.0);
     let st = s.add_track(TrackKind::Sampler) as usize;
     {
@@ -289,7 +361,28 @@ fn build_rich(s: &mut Session) {
     }
     let c = s.new_midi_clip(PPQN * 2.0, true);
     let b = PAD_BASE_NOTE as f32;
-    s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 100.0, b, 1.0, 0.0, 480.0, 100.0, b + 1.0, 0.7, 0.0, 700.0, 100.0, b + 2.0, 0.9, 0.0, 1500.0, 30.0, b, 0.4, 0.0]);
+    s.midi_clip_mut(c as usize).unwrap().set_notes(&[
+        0.0,
+        100.0,
+        b,
+        1.0,
+        0.0,
+        480.0,
+        100.0,
+        b + 1.0,
+        0.7,
+        0.0,
+        700.0,
+        100.0,
+        b + 2.0,
+        0.9,
+        0.0,
+        1500.0,
+        30.0,
+        b,
+        0.4,
+        0.0,
+    ]);
     s.add_placement(st, ClipRef::Midi(c as u32), 0.0, PPQN * 16.0, 0.0, false);
     let (tr, clip, _) = sine_track(s, 3.0 * PPQN);
     let ac = s.audio_clip_mut(clip as usize).unwrap();
@@ -298,7 +391,9 @@ fn build_rich(s: &mut Session) {
     ac.transpose = 3.0;
     s.tracks[tr as usize].strip.pan = -0.4;
     let c0 = s.new_midi_clip(PPQN * 4.0, true);
-    s.midi_clip_mut(c0 as usize).unwrap().set_notes(&[0.0, 400.0, 33.0, 0.9, 0.0, 960.0, 400.0, 36.0, 0.9, 0.0]);
+    s.midi_clip_mut(c0 as usize)
+        .unwrap()
+        .set_notes(&[0.0, 400.0, 33.0, 0.9, 0.0, 960.0, 400.0, 36.0, 0.9, 0.0]);
     s.add_placement(0, ClipRef::Midi(c0 as u32), 0.0, PPQN * 16.0, 0.0, false);
     s.metronome.on = true;
 }
@@ -347,9 +442,21 @@ fn sampler_choke_group_silences_previous_pad() {
     let mut s = Session::new(SR);
     let smp = load(&mut s, &sine(200.0, 1.0, SR), SR);
     let mut sm = sampler::Sampler::default();
-    sm.pads[0] = sampler::Pad { sample: smp, choke: 2, ..Default::default() };
-    sm.pads[1] = sampler::Pad { sample: smp, choke: 2, ..Default::default() };
-    sm.pads[2] = sampler::Pad { sample: smp, choke: 0, ..Default::default() };
+    sm.pads[0] = sampler::Pad {
+        sample: smp,
+        choke: 2,
+        ..Default::default()
+    };
+    sm.pads[1] = sampler::Pad {
+        sample: smp,
+        choke: 2,
+        ..Default::default()
+    };
+    sm.pads[2] = sampler::Pad {
+        sample: smp,
+        choke: 0,
+        ..Default::default()
+    };
     sm.note_on(PAD_BASE_NOTE, 1.0, &s.pool, SR);
     sm.note_on(PAD_BASE_NOTE + 2, 1.0, &s.pool, SR);
     for _ in 0..100 {
@@ -371,7 +478,16 @@ fn sampler_keyed_loop_sustains_and_release_ends() {
     let smp = load(&mut s, &sine(480.0, 0.02, SR), SR);
     let mut sm = sampler::Sampler::default();
     sm.keyed_mode = true;
-    sm.keyed = sampler::Keyed { sample: smp, root: 60.0, loop_on: true, loop_start: 0.5, loop_end: 1.0, sustain: 0.8, release: 0.05, ..Default::default() };
+    sm.keyed = sampler::Keyed {
+        sample: smp,
+        root: 60.0,
+        loop_on: true,
+        loop_start: 0.5,
+        loop_end: 1.0,
+        sustain: 0.8,
+        release: 0.05,
+        ..Default::default()
+    };
     sm.note_on(72, 1.0, &s.pool, SR);
     let mut peak_late = 0.0_f32;
     for i in 0..48_000 {
@@ -400,7 +516,13 @@ fn sampler_reverse_plays_backwards() {
     let ramp: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
     let smp = load(&mut s, &ramp, SR);
     let mut sm = sampler::Sampler::default();
-    sm.pads[0] = sampler::Pad { sample: smp, reverse: true, start: 0.1, end: 0.9, ..Default::default() };
+    sm.pads[0] = sampler::Pad {
+        sample: smp,
+        reverse: true,
+        start: 0.1,
+        end: 0.9,
+        ..Default::default()
+    };
     sm.note_on(PAD_BASE_NOTE, 1.0, &s.pool, SR);
     let out: Vec<f32> = (0..900).map(|_| sm.render(&s.pool, SR).0).collect();
     assert!((out[100] - 0.799).abs() < 0.002, "{}", out[100]);
@@ -445,7 +567,10 @@ fn mute_and_solo() {
     s.tracks[b as usize].strip.solo = true;
     let soloed = run(&mut s, 4_800, 120.0);
     assert!(base.iter().any(|v| v.0.abs() > 0.1));
-    assert!(soloed[4_000..].iter().all(|v| v.0.abs() < 1e-3), "other track silenced by solo");
+    assert!(
+        soloed[4_000..].iter().all(|v| v.0.abs() < 1e-3),
+        "other track silenced by solo"
+    );
     s.tracks[b as usize].strip.solo = false;
     s.tracks[a as usize].strip.mute = true;
     let muted = run(&mut s, 4_800, 120.0);
@@ -465,7 +590,9 @@ fn metronome_clicks_on_exact_samples_with_bar_accent() {
     s.seek(PPQN * 0.5);
     s.play();
     let out = run(&mut s, 24_000 * 5, 120.0);
-    let onsets: Vec<usize> = (0..out.len()).filter(|&i| out[i].0 != 0.0 && (i == 0 || out[i - 1].0 == 0.0)).collect();
+    let onsets: Vec<usize> = (0..out.len())
+        .filter(|&i| out[i].0 != 0.0 && (i == 0 || out[i - 1].0 == 0.0))
+        .collect();
     assert_eq!(onsets, vec![12_000, 36_000, 60_000, 84_000, 108_000]);
     let accent = out[84_000].0;
     assert!(accent > out[12_000].0 * 1.5, "beat 4 starts the next bar");
@@ -491,7 +618,10 @@ fn placements_move_trim_remove() {
     let tr2 = s.add_track(TrackKind::Audio);
     assert!(s.move_placement(p as u32, tr2 as usize, PPQN));
     assert_eq!(s.placement(p as u32).unwrap().0, tr2 as usize);
-    assert!(!s.move_placement(p as u32, 0, 0.0), "audio clips stay off the synth track");
+    assert!(
+        !s.move_placement(p as u32, 0, 0.0),
+        "audio clips stay off the synth track"
+    );
     assert!(s.trim_placement(p as u32, PPQN, PPQN * 0.5, 0.0, false));
     s.play();
     let out = run(&mut s, 48_000, 120.0);
@@ -555,7 +685,17 @@ fn stop_releases_held_notes() {
     s.stop();
     assert!(s.engaged());
     let ev = run_events(&mut s, 10, 120.0);
-    assert_eq!(ev, vec![(0, NoteEvent { on: false, note: 48, vel: 0.0 })]);
+    assert_eq!(
+        ev,
+        vec![(
+            0,
+            NoteEvent {
+                on: false,
+                note: 48,
+                vel: 0.0
+            }
+        )]
+    );
     assert!(!s.engaged());
 }
 

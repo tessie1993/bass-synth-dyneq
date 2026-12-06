@@ -48,16 +48,16 @@ impl TransferShape {
 #[derive(Clone, Copy, Debug)]
 pub struct BandDynamicsParams {
     pub enabled: bool,
-    pub dynamic_gain_db: f32, // -24..+24 dB
-    pub threshold_db: f32,    // -60..0 dB
-    pub level_gain_db: f32,   // -24..+24 dB (applied to level follower, balances transient mix)
-    pub attack_ms: f32,       // <= 0.0 means Auto Opto! Otherwise 0.1..500 ms
-    pub release_ms: f32,      // <= 0.0 means Auto Opto! Otherwise 1..2000 ms
-    pub transient_mix: f32,   // 0..1 (0 = level follower, 1 = pure transient detector)
-    pub rms_ms: f32,          // 0..100 ms (0 = peak detector)
-    pub peak_hold_ms: f32,    // 0..200 ms
+    pub dynamic_gain_db: f32,   // -24..+24 dB
+    pub threshold_db: f32,      // -60..0 dB
+    pub level_gain_db: f32,     // -24..+24 dB (applied to level follower, balances transient mix)
+    pub attack_ms: f32,         // <= 0.0 means Auto Opto! Otherwise 0.1..500 ms
+    pub release_ms: f32,        // <= 0.0 means Auto Opto! Otherwise 1..2000 ms
+    pub transient_mix: f32,     // 0..1 (0 = level follower, 1 = pure transient detector)
+    pub rms_ms: f32,            // 0..100 ms (0 = peak detector)
+    pub peak_hold_ms: f32,      // 0..200 ms
     pub detector_delay_ms: f32, // 0..50 ms
-    pub link_channels: f32,   // 0..1
+    pub link_channels: f32,     // 0..1
     pub mode: DetectorMode,
     pub input_tap: bool, // true = measure pre-EQ input, false = serial chain
     pub shape: TransferShape,
@@ -200,9 +200,10 @@ impl BandDetector {
             EqFilterType::LowShelf | EqFilterType::ResLowShelf | EqFilterType::LowPass | EqFilterType::LowPass1P => {
                 EqFilterType::LowPass
             }
-            EqFilterType::HighShelf | EqFilterType::ResHighShelf | EqFilterType::HighPass | EqFilterType::HighPass1P => {
-                EqFilterType::HighPass
-            }
+            EqFilterType::HighShelf
+            | EqFilterType::ResHighShelf
+            | EqFilterType::HighPass
+            | EqFilterType::HighPass1P => EqFilterType::HighPass,
             _ => EqFilterType::BandPass,
         };
         let det_q = if det_filter == EqFilterType::BandPass {
@@ -241,13 +242,7 @@ impl BandDetector {
     /// Feed stereo detector input sample and update live envelope/transient state.
     /// Returns stereo dynamic gain offsets `(dyn_db_l, dyn_db_r)`.
     #[inline(always)]
-    pub fn process_sample(
-        &mut self,
-        in_l: f32,
-        in_r: f32,
-        p: &BandDynamicsParams,
-        sample_rate: f32,
-    ) -> (f32, f32) {
+    pub fn process_sample(&mut self, in_l: f32, in_r: f32, p: &BandDynamicsParams, sample_rate: f32) -> (f32, f32) {
         if !Self::is_active(p) {
             self.current_dyn_gain_db = 0.0;
             self.last_det = (0.0, 0.0);
@@ -262,8 +257,7 @@ impl BandDetector {
     pub fn detector_input(&mut self, in_l: f32, in_r: f32, p: &BandDynamicsParams, sample_rate: f32) -> (f32, f32) {
         // Optional detector delay
         let (mut dl, mut dr) = if p.detector_delay_ms > 0.1 {
-            let d_samps = ((p.detector_delay_ms * 0.001 * sample_rate) as usize)
-                .clamp(1, DET_DELAY_BUF - 1);
+            let d_samps = ((p.detector_delay_ms * 0.001 * sample_rate) as usize).clamp(1, DET_DELAY_BUF - 1);
             self.delay_l[self.delay_idx] = in_l;
             self.delay_r[self.delay_idx] = in_r;
             let r_idx = (self.delay_idx + DET_DELAY_BUF - d_samps) % DET_DELAY_BUF;
@@ -362,18 +356,14 @@ impl BandDetector {
 
             let abs_l = dl.abs();
             let abs_r = dr.abs();
-            self.tr_fast_l = flush_denormal(
-                abs_l + (if abs_l > self.tr_fast_l { f_att } else { f_rel }) * (self.tr_fast_l - abs_l),
-            );
-            self.tr_slow_l = flush_denormal(
-                abs_l + (if abs_l > self.tr_slow_l { s_att } else { s_rel }) * (self.tr_slow_l - abs_l),
-            );
-            self.tr_fast_r = flush_denormal(
-                abs_r + (if abs_r > self.tr_fast_r { f_att } else { f_rel }) * (self.tr_fast_r - abs_r),
-            );
-            self.tr_slow_r = flush_denormal(
-                abs_r + (if abs_r > self.tr_slow_r { s_att } else { s_rel }) * (self.tr_slow_r - abs_r),
-            );
+            self.tr_fast_l =
+                flush_denormal(abs_l + (if abs_l > self.tr_fast_l { f_att } else { f_rel }) * (self.tr_fast_l - abs_l));
+            self.tr_slow_l =
+                flush_denormal(abs_l + (if abs_l > self.tr_slow_l { s_att } else { s_rel }) * (self.tr_slow_l - abs_l));
+            self.tr_fast_r =
+                flush_denormal(abs_r + (if abs_r > self.tr_fast_r { f_att } else { f_rel }) * (self.tr_fast_r - abs_r));
+            self.tr_slow_r =
+                flush_denormal(abs_r + (if abs_r > self.tr_slow_r { s_att } else { s_rel }) * (self.tr_slow_r - abs_r));
 
             let tr_l = ((self.tr_fast_l - self.tr_slow_l) * 3.2).max(0.0);
             let tr_r = ((self.tr_fast_r - self.tr_slow_r) * 3.2).max(0.0);

@@ -34,7 +34,11 @@ fn kernel() -> &'static [f32] {
                 if x >= ZC as f64 {
                     return 0.0;
                 }
-                let sinc = if k == 0 { 1.0 } else { (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x) };
+                let sinc = if k == 0 {
+                    1.0
+                } else {
+                    (std::f64::consts::PI * x).sin() / (std::f64::consts::PI * x)
+                };
                 let r = x / ZC as f64;
                 (sinc * bessel_i0(KAISER_BETA * (1.0 - r * r).sqrt()) / norm) as f32
             })
@@ -123,9 +127,13 @@ pub fn analysis_pcm(src: &[f32], src_rate: f32, dst_rate: f32, max_len: usize) -
         for j in 0..seg {
             let mut g = 1.0;
             if k > 0 && j < FADE {
-                g = (std::f32::consts::FRAC_PI_2 * (j as f32 + 0.5) / FADE as f32).sin().powi(2);
+                g = (std::f32::consts::FRAC_PI_2 * (j as f32 + 0.5) / FADE as f32)
+                    .sin()
+                    .powi(2);
             } else if k + 1 < PARTS && j >= seg - FADE {
-                g = (std::f32::consts::FRAC_PI_2 * ((seg - j) as f32 - 0.5) / FADE as f32).sin().powi(2);
+                g = (std::f32::consts::FRAC_PI_2 * ((seg - j) as f32 - 0.5) / FADE as f32)
+                    .sin()
+                    .powi(2);
             }
             out[at + j] += g * read(src, (start + j) as f64 * step, fc);
         }
@@ -138,7 +146,9 @@ mod tests {
     use super::*;
 
     fn tone(hz: f64, rate: f64, n: usize) -> Vec<f32> {
-        (0..n).map(|i| (std::f64::consts::TAU * hz * i as f64 / rate).sin() as f32).collect()
+        (0..n)
+            .map(|i| (std::f64::consts::TAU * hz * i as f64 / rate).sin() as f32)
+            .collect()
     }
 
     fn rms(x: &[f32]) -> f32 {
@@ -166,7 +176,11 @@ mod tests {
         assert!(dc.iter().all(|v| (v - 0.5).abs() < 1e-4));
         let up = resample_to_len(&tone(100.0, 8000.0, 800), 1600);
         let want = tone(50.0, 8000.0, 1600);
-        let err = up[40..1560].iter().zip(&want[40..1560]).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+        let err = up[40..1560]
+            .iter()
+            .zip(&want[40..1560])
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0_f32, f32::max);
         assert!(err < 5e-3, "upsampling error {err}");
     }
 

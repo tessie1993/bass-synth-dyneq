@@ -23,7 +23,9 @@ fn render_preset(preset: usize) -> Vec<f32> {
 #[test]
 #[ignore]
 fn dump_factory_preset_renders() {
-    let Ok(path) = std::env::var("SC_PRESET_DUMP") else { return };
+    let Ok(path) = std::env::var("SC_PRESET_DUMP") else {
+        return;
+    };
     let mut bytes = Vec::new();
     for p in 0..presets::NUM_PRESETS {
         for x in render_preset(p) {
@@ -89,7 +91,10 @@ fn gr_db(e: &BassSynthEngine, m: usize) -> f32 {
 }
 
 fn same(x: &[(f32, f32)], y: &[(f32, f32)]) -> bool {
-    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.0.to_bits() == q.0.to_bits() && p.1.to_bits() == q.1.to_bits())
+    x.len() == y.len()
+        && x.iter()
+            .zip(y)
+            .all(|(p, q)| p.0.to_bits() == q.0.to_bits() && p.1.to_bits() == q.1.to_bits())
 }
 
 /// Steady OSC A, OSC B unheard (route NONE) and switched on every other segment; returns
@@ -120,11 +125,17 @@ const COMP: [(u32, f32); 5] = [(1460, 1.0), (1461, -40.0), (1462, 20.0), (1463, 
 fn compressor_on_steady_osc_a_follows_gated_osc_b_key() {
     let mut s = COMP.to_vec();
     let (on0, off0, _) = gated_b(&s, 8);
-    assert!((on0 / off0 - 1.0).abs() < 0.02, "without a key B changes nothing: {on0} {off0}");
+    assert!(
+        (on0 / off0 - 1.0).abs() < 0.02,
+        "without a key B changes nothing: {on0} {off0}"
+    );
     s.extend([(sc(8, 0), 1.0), (sc(8, 1), SRC_OSC_B)]);
     let (on, off, gr) = gated_b(&s, 8);
     assert!(on < off * 0.4, "B on ducks A: {on} vs {off}");
-    assert!(off > off0 * 1.5, "without B the key is silent so A is not compressed: {off} vs {off0}");
+    assert!(
+        off > off0 * 1.5,
+        "without B the key is silent so A is not compressed: {off} vs {off0}"
+    );
     assert!(gr < -8.0, "GR telemetry {gr}");
 }
 
@@ -132,7 +143,14 @@ fn compressor_on_steady_osc_a_follows_gated_osc_b_key() {
 fn key_high_pass_ignores_a_50_hz_key() {
     let gr = |hp: f32| {
         let mut s = COMP.to_vec();
-        s.extend([(1461, -30.0), (160, 1.0), (161, 0.0), (162, -1.0), (163, 0.0), (165, 0.0)]);
+        s.extend([
+            (1461, -30.0),
+            (160, 1.0),
+            (161, 0.0),
+            (162, -1.0),
+            (163, 0.0),
+            (165, 0.0),
+        ]);
         s.extend([(sc(8, 0), 1.0), (sc(8, 1), SRC_SUB), (sc(8, 5), hp)]);
         let mut e = eng(&s);
         e.note_on(43, 1.0);
@@ -147,7 +165,16 @@ fn key_high_pass_ignores_a_50_hz_key() {
 #[test]
 fn listen_outputs_the_filtered_key() {
     let out = |listen: f32, hp: f32| {
-        let s = [(100, 0.0), (OSC_B_ON, 1.0), (OSC_B_ROUTE, ROUTE_NONE), (283, 1.0), (sc(3, 0), 1.0), (sc(3, 1), SRC_OSC_B), (sc(3, 8), listen), (sc(3, 5), hp)];
+        let s = [
+            (100, 0.0),
+            (OSC_B_ON, 1.0),
+            (OSC_B_ROUTE, ROUTE_NONE),
+            (283, 1.0),
+            (sc(3, 0), 1.0),
+            (sc(3, 1), SRC_OSC_B),
+            (sc(3, 8), listen),
+            (sc(3, 5), hp),
+        ];
         let mut e = eng(&s);
         e.note_on(45, 1.0);
         run(&mut e, 9600, 128)[4800..].to_vec()
@@ -155,16 +182,31 @@ fn listen_outputs_the_filtered_key() {
     let quiet = out(0.0, 20.0);
     let full = out(1.0, 20.0);
     let thin = out(1.0, 2000.0);
-    assert!(rms(&quiet) < 1e-4, "nothing reaches the rack without LISTEN: {}", rms(&quiet));
+    assert!(
+        rms(&quiet) < 1e-4,
+        "nothing reaches the rack without LISTEN: {}",
+        rms(&quiet)
+    );
     assert!(rms(&full) > 0.03, "LISTEN plays the key: {}", rms(&full));
-    assert!(rms(&thin) < rms(&full) * 0.3, "the key HP thins what LISTEN plays: {} vs {}", rms(&thin), rms(&full));
+    assert!(
+        rms(&thin) < rms(&full) * 0.3,
+        "the key HP thins what LISTEN plays: {} vs {}",
+        rms(&thin),
+        rms(&full)
+    );
 }
 
 #[test]
 fn a_muted_oscillator_still_keys() {
     let gr = |enabled: f32| {
         let mut s = COMP.to_vec();
-        s.extend([(OSC_B_ON, enabled), (OSC_B_LEVEL, 0.0), (sc(8, 0), 1.0), (sc(8, 1), SRC_OSC_B), (1461, -30.0)]);
+        s.extend([
+            (OSC_B_ON, enabled),
+            (OSC_B_LEVEL, 0.0),
+            (sc(8, 0), 1.0),
+            (sc(8, 1), SRC_OSC_B),
+            (1461, -30.0),
+        ]);
         let mut e = eng(&s);
         e.note_on(45, 1.0);
         run(&mut e, 9600, 128);
@@ -176,7 +218,14 @@ fn a_muted_oscillator_still_keys() {
 }
 
 fn lfo_pump(mode: f32) -> f32 {
-    let s = [(234, 0.0), (233, 2.0), (232, 0.0), (2054, 1.0), (sc(12, 0), mode), (sc(12, 1), SRC_LFO1)];
+    let s = [
+        (234, 0.0),
+        (233, 2.0),
+        (232, 0.0),
+        (2054, 1.0),
+        (sc(12, 0), mode),
+        (sc(12, 1), SRC_LFO1),
+    ];
     let mut e = eng(&s);
     e.note_on(45, 1.0);
     run(&mut e, 4800, 128);
@@ -198,11 +247,23 @@ fn an_lfo_as_key_pumps_without_an_audio_key() {
 fn every_source_id_gives_finite_output() {
     for src in 0..=255u32 {
         for (m, mode) in [(8u32, 1.0), (12, 3.0), (2, 1.0)] {
-            let s = [(ON[m as usize], 1.0), (OSC_B_ON, 1.0), (160, 1.0), (170, 1.0), (sc(m, 0), mode), (sc(m, 1), src as f32), (400, 1.0), (2810, src as f32)];
+            let s = [
+                (ON[m as usize], 1.0),
+                (OSC_B_ON, 1.0),
+                (160, 1.0),
+                (170, 1.0),
+                (sc(m, 0), mode),
+                (sc(m, 1), src as f32),
+                (400, 1.0),
+                (2810, src as f32),
+            ];
             let mut e = eng(&s);
             e.note_on(45, 1.0);
             let o = run(&mut e, 1024, 128);
-            assert!(o.iter().all(|(a, b)| a.is_finite() && b.is_finite()), "src {src} module {m}");
+            assert!(
+                o.iter().all(|(a, b)| a.is_finite() && b.is_finite()),
+                "src {src} module {m}"
+            );
             assert!(tele(&e)[SC_TELE_BASE..SC_TELE_BASE + 39].iter().all(|x| x.is_finite()));
         }
     }
@@ -210,11 +271,20 @@ fn every_source_id_gives_finite_output() {
         for mode in 1..=3 {
             for src in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 36, 60, 100, 200] {
                 for target in 0..=2 {
-                    let s = [(ON[m as usize], 1.0), (sc(m, 0), mode as f32), (sc(m, 1), src as f32), (sc(m, 7), target as f32), (2058, 0.5)];
+                    let s = [
+                        (ON[m as usize], 1.0),
+                        (sc(m, 0), mode as f32),
+                        (sc(m, 1), src as f32),
+                        (sc(m, 7), target as f32),
+                        (2058, 0.5),
+                    ];
                     let mut e = eng(&s);
                     e.note_on(45, 1.0);
                     let o = run(&mut e, 512, 128);
-                    assert!(o.iter().all(|(a, b)| a.is_finite() && b.is_finite()), "module {m} mode {mode} src {src} target {target}");
+                    assert!(
+                        o.iter().all(|(a, b)| a.is_finite() && b.is_finite()),
+                        "module {m} mode {mode} src {src} target {target}"
+                    );
                 }
             }
         }
@@ -223,7 +293,17 @@ fn every_source_id_gives_finite_output() {
 
 #[test]
 fn multiband_low_key_only_reduces_the_low_band() {
-    let s = [(280, 1.0), (281, 1.0), (160, 1.0), (161, 0.0), (162, -1.0), (163, 0.0), (165, 0.0), (sc(2, 0), 1.0), (sc(2, 1), SRC_SUB)];
+    let s = [
+        (280, 1.0),
+        (281, 1.0),
+        (160, 1.0),
+        (161, 0.0),
+        (162, -1.0),
+        (163, 0.0),
+        (165, 0.0),
+        (sc(2, 0), 1.0),
+        (sc(2, 1), SRC_SUB),
+    ];
     let mut e = eng(&s);
     e.note_on(43, 1.0);
     run(&mut e, 24_000, 128);
@@ -235,7 +315,16 @@ fn multiband_low_key_only_reduces_the_low_band() {
 
 #[test]
 fn dynamic_eq_band_keyed_from_another_source_reacts_only_to_it() {
-    let band = [(400, 1.0), (500, 1.0), (502, 110.0), (507, 1.0), (508, -12.0), (509, -40.0), (511, 1.0), (512, 20.0)];
+    let band = [
+        (400, 1.0),
+        (500, 1.0),
+        (502, 110.0),
+        (507, 1.0),
+        (508, -12.0),
+        (509, -40.0),
+        (511, 1.0),
+        (512, 20.0),
+    ];
     let gr = |src: f32| {
         let mut s = band.to_vec();
         s.extend([(OSC_B_ON, 0.0), (OSC_B_ROUTE, ROUTE_NONE), (2810, src)]);
@@ -250,15 +339,29 @@ fn dynamic_eq_band_keyed_from_another_source_reacts_only_to_it() {
         v
     };
     let own = gr(0.0);
-    assert!(own.iter().all(|&g| g < -3.0), "on its own input OSC A pushes the band: {own:?}");
+    assert!(
+        own.iter().all(|&g| g < -3.0),
+        "on its own input OSC A pushes the band: {own:?}"
+    );
     let keyed = gr(SRC_OSC_B);
-    assert!(keyed[0] > -0.5 && keyed[2] > -0.5, "keyed from B, A alone does nothing: {keyed:?}");
+    assert!(
+        keyed[0] > -0.5 && keyed[2] > -0.5,
+        "keyed from B, A alone does nothing: {keyed:?}"
+    );
     assert!(keyed[1] < -3.0 && keyed[3] < -3.0, "B moves the band: {keyed:?}");
 }
 
 /// Per-sample gain of utility (module 12) LOOP at 120 BPM, one-beat cycle.
 fn loop_gains(smooth: f32) -> Vec<f32> {
-    let s = [(1, 120.0), (2054, 1.0), (sc(12, 0), 2.0), (sc(12, 10), 2.0), (sc(12, 11), 0.0), (sc(12, 12), 0.75), (sc(12, 14), smooth)];
+    let s = [
+        (1, 120.0),
+        (2054, 1.0),
+        (sc(12, 0), 2.0),
+        (sc(12, 10), 2.0),
+        (sc(12, 11), 0.0),
+        (sc(12, 12), 0.75),
+        (sc(12, 14), smooth),
+    ];
     let mut e = eng(&s);
     e.note_on(45, 1.0);
     let mut g = Vec::with_capacity(96_000);
@@ -276,9 +379,15 @@ fn loop_minima_sit_on_the_beat_at_120_bpm_and_depth_matches_db() {
         let g = loop_gains(smooth);
         for beat in 1..4usize {
             let at = beat * 24_000;
-            let (i, v) = g[at - 6000..at + 6000].iter().enumerate().fold((0, f32::MAX), |b, (i, &x)| if x < b.1 { (i, x) } else { b });
+            let (i, v) = g[at - 6000..at + 6000]
+                .iter()
+                .enumerate()
+                .fold((0, f32::MAX), |b, (i, &x)| if x < b.1 { (i, x) } else { b });
             let i = at - 6000 + i;
-            assert!(i + late >= at && i <= at + late, "beat {beat}: minimum at {i}, beat at {at} (smooth {smooth})");
+            assert!(
+                i + late >= at && i <= at + late,
+                "beat {beat}: minimum at {i}, beat at {at} (smooth {smooth})"
+            );
             let db = 20.0 * v.log10();
             if smooth == 0.0 {
                 assert!((db + 12.04).abs() < 0.1, "DEPTH 75 % = {db} dB");
@@ -290,7 +399,15 @@ fn loop_minima_sit_on_the_beat_at_120_bpm_and_depth_matches_db() {
 
 #[test]
 fn trigger_fires_exactly_once_per_burst() {
-    let s = [(1, 120.0), (OSC_B_ON, 0.0), (OSC_B_ROUTE, ROUTE_NONE), (2054, 1.0), (sc(12, 0), 3.0), (sc(12, 1), SRC_OSC_B), (sc(12, 10), 0.0)];
+    let s = [
+        (1, 120.0),
+        (OSC_B_ON, 0.0),
+        (OSC_B_ROUTE, ROUTE_NONE),
+        (2054, 1.0),
+        (sc(12, 0), 3.0),
+        (sc(12, 1), SRC_OSC_B),
+        (sc(12, 10), 0.0),
+    ];
     let mut e = eng(&s);
     e.note_on(45, 1.0);
     let mut fires = 0;
@@ -311,12 +428,32 @@ fn trigger_fires_exactly_once_per_burst() {
 
 fn busy(block: usize) -> Vec<(f32, f32)> {
     let s = [
-        (1, 120.0), (OSC_B_ON, 0.0), (OSC_B_ROUTE, ROUTE_NONE), (234, 0.0), (233, 3.0), (232, 0.0),
-        (1460, 1.0), (1461, -30.0), (sc(8, 0), 1.0), (sc(8, 1), SRC_OSC_B),
-        (2054, 1.0), (sc(12, 0), 2.0), (sc(12, 10), 0.0),
-        (283, 1.0), (sc(3, 0), 3.0), (sc(3, 1), SRC_LFO1), (sc(3, 15), -6.0),
-        (280, 1.0), (sc(2, 0), 1.0), (sc(2, 1), 9.0),
-        (400, 1.0), (500, 1.0), (507, 1.0), (508, -9.0), (509, -30.0), (2810, SRC_OSC_B),
+        (1, 120.0),
+        (OSC_B_ON, 0.0),
+        (OSC_B_ROUTE, ROUTE_NONE),
+        (234, 0.0),
+        (233, 3.0),
+        (232, 0.0),
+        (1460, 1.0),
+        (1461, -30.0),
+        (sc(8, 0), 1.0),
+        (sc(8, 1), SRC_OSC_B),
+        (2054, 1.0),
+        (sc(12, 0), 2.0),
+        (sc(12, 10), 0.0),
+        (283, 1.0),
+        (sc(3, 0), 3.0),
+        (sc(3, 1), SRC_LFO1),
+        (sc(3, 15), -6.0),
+        (280, 1.0),
+        (sc(2, 0), 1.0),
+        (sc(2, 1), 9.0),
+        (400, 1.0),
+        (500, 1.0),
+        (507, 1.0),
+        (508, -9.0),
+        (509, -30.0),
+        (2810, SRC_OSC_B),
     ];
     let mut e = eng(&s);
     e.note_on(45, 1.0);
@@ -332,14 +469,33 @@ fn busy(block: usize) -> Vec<(f32, f32)> {
 fn sidechain_is_sample_accurate_across_block_sizes() {
     let a = busy(32);
     let b = busy(128);
-    let first = a.iter().zip(&b).position(|(x, y)| x.0.to_bits() != y.0.to_bits() || x.1.to_bits() != y.1.to_bits());
+    let first = a
+        .iter()
+        .zip(&b)
+        .position(|(x, y)| x.0.to_bits() != y.0.to_bits() || x.1.to_bits() != y.1.to_bits());
     assert_eq!(first, None, "32- and 128-frame blocks differ");
 }
 
 /// Every field but MODE of every module moved away from its default.
 fn scramble_but_off(e: &mut BassSynthEngine) {
     for m in 0..13u32 {
-        for (f, v) in [(1, 3.0), (2, 0.5), (3, 40.0), (4, 700.0), (5, 300.0), (6, 3000.0), (7, 1.0), (8, 1.0), (9, 6.0), (10, 4.0), (11, 2.0), (12, 0.3), (13, 0.9), (14, 9.0), (15, -40.0)] {
+        for (f, v) in [
+            (1, 3.0),
+            (2, 0.5),
+            (3, 40.0),
+            (4, 700.0),
+            (5, 300.0),
+            (6, 3000.0),
+            (7, 1.0),
+            (8, 1.0),
+            (9, 6.0),
+            (10, 4.0),
+            (11, 2.0),
+            (12, 0.3),
+            (13, 0.9),
+            (14, 9.0),
+            (15, -40.0),
+        ] {
             e.set_param(sc(m, f), v);
         }
     }
@@ -361,7 +517,11 @@ fn mode_off_is_bit_identical_for_every_module() {
 #[test]
 fn mode_off_is_bit_identical_for_every_factory_preset() {
     for p in 0..presets::NUM_PRESETS {
-        if presets::load_preset(p).params.iter().any(|&(id, v)| (2600..2808).contains(&id) && (id - 2600) % 16 == 0 && v > 0.0) {
+        if presets::load_preset(p)
+            .params
+            .iter()
+            .any(|&(id, v)| (2600..2808).contains(&id) && (id - 2600) % 16 == 0 && v > 0.0)
+        {
             continue;
         }
         let mut a = BassSynthEngine::new(SR);
@@ -422,30 +582,59 @@ fn sidechain_params_are_matrix_destinations() {
 }
 
 fn onset(x: &[(f32, f32)]) -> usize {
-    x.iter().position(|(a, b)| a.abs().max(b.abs()) > 1e-4).unwrap_or(x.len())
+    x.iter()
+        .position(|(a, b)| a.abs().max(b.abs()) > 1e-4)
+        .unwrap_or(x.len())
 }
 
 #[test]
 fn reverb_pre_delay_follows_the_tempo() {
     let rev = |sync: f32, div: f32, ms: f32| {
-        let s = [(1, 120.0), (1455, 1.0), (1459, 1.0), (2112, ms), (2150, sync), (2151, div)];
+        let s = [
+            (1, 120.0),
+            (1455, 1.0),
+            (1459, 1.0),
+            (2112, ms),
+            (2150, sync),
+            (2151, div),
+        ];
         let mut e = eng(&s);
         e.note_on(45, 1.0);
         run(&mut e, 40_000, 128)
     };
-    assert!(same(&rev(1.0, 3.0, 0.0), &rev(0.0, 3.0, 250.0)), "1/8 at 120 BPM = 250 ms");
+    assert!(
+        same(&rev(1.0, 3.0, 0.0), &rev(0.0, 3.0, 250.0)),
+        "1/8 at 120 BPM = 250 ms"
+    );
     let beat = onset(&rev(1.0, 4.0, 0.0));
-    assert!((24_000..27_000).contains(&beat), "1/4 at 120 BPM starts after 500 ms: {beat}");
+    assert!(
+        (24_000..27_000).contains(&beat),
+        "1/4 at 120 BPM starts after 500 ms: {beat}"
+    );
 }
 
 #[test]
 fn synced_mod_rates_lock_to_the_clock_and_swing() {
     assert!((fx::synced_phase(0.5, 3.0, 0.0) - 0.25).abs() < 1e-6);
     assert!((fx::synced_phase(2.75, 3.0, 0.0) - 0.375).abs() < 1e-6);
-    assert!((fx::synced_phase(1.5, 3.0, 1.0) - 0.5).abs() < 1e-6, "swing stretches the first cycle of a pair to 1.5x");
-    assert!((fx::synced_phase(3.5, 3.0, 1.0) - 0.5).abs() < 1e-6, "and squeezes the second to 0.5x");
+    assert!(
+        (fx::synced_phase(1.5, 3.0, 1.0) - 0.5).abs() < 1e-6,
+        "swing stretches the first cycle of a pair to 1.5x"
+    );
+    assert!(
+        (fx::synced_phase(3.5, 3.0, 1.0) - 0.5).abs() < 1e-6,
+        "and squeezes the second to 0.5x"
+    );
     let ch = |sync: f32, swing: f32, block: usize| {
-        let s = [(1, 120.0), (1440, 1.0), (1442, 1.0), (1443, 1.0), (2152, sync), (2153, 2.0), (2158, swing)];
+        let s = [
+            (1, 120.0),
+            (1440, 1.0),
+            (1442, 1.0),
+            (1443, 1.0),
+            (2152, sync),
+            (2153, 2.0),
+            (2158, swing),
+        ];
         let mut e = eng(&s);
         e.note_on(45, 1.0);
         run(&mut e, 48_000, block)
@@ -464,7 +653,18 @@ fn key_tracking_moves_the_fx_filter_and_distortion_filter() {
         rms(&run(&mut e, 24_000, 128)[4800..])
     };
     let flt = |kt: f32| vec![(2053, 1.0), (2126, 0.0), (2127, 300.0), (2162, kt)];
-    let dst = |kt: f32| vec![(270, 1.0), (272, 0.0), (273, 1.0), (274, 20.0), (2070, 1.0), (2071, 0.0), (2072, 300.0), (2161, kt)];
+    let dst = |kt: f32| {
+        vec![
+            (270, 1.0),
+            (272, 0.0),
+            (273, 1.0),
+            (274, 20.0),
+            (2070, 1.0),
+            (2071, 0.0),
+            (2072, 300.0),
+            (2161, kt),
+        ]
+    };
     for (name, off, on) in [("fx filter", flt(0.0), flt(1.0)), ("dist filter", dst(0.0), dst(1.0))] {
         let hi = level(&on, 84) / level(&off, 84);
         let ref_note = level(&on, 48) / level(&off, 48);
@@ -482,7 +682,10 @@ fn compensated_compressor_mix_restores_level() {
         rms(&run(&mut e, 24_000, 128)[4800..])
     };
     let gain_db = 20.0 * (lvl(1.0) / lvl(0.0)).log10();
-    assert!((gain_db - 11.25).abs() < 0.5, "auto makeup -thr * (1 - 1/ratio) / 2: {gain_db}");
+    assert!(
+        (gain_db - 11.25).abs() < 0.5,
+        "auto makeup -thr * (1 - 1/ratio) / 2: {gain_db}"
+    );
 }
 
 #[test]
@@ -494,11 +697,17 @@ fn bypass_all_on_a_bus_silences_its_modules() {
     a.note_on(45, 1.0);
     b.note_on(45, 1.0);
     let y = run(&mut b, 24_000, 128);
-    assert!(same(&run(&mut a, 24_000, 128), &y), "a bypassed MAIN rack is the dry synth");
+    assert!(
+        same(&run(&mut a, 24_000, 128), &y),
+        "a bypassed MAIN rack is the dry synth"
+    );
     let mut c = eng(&s);
     c.set_param(2165, 1.0);
     c.note_on(45, 1.0);
-    assert!(!same(&run(&mut c, 24_000, 128), &y), "bypassing BUS 1 leaves MAIN running");
+    assert!(
+        !same(&run(&mut c, 24_000, 128), &y),
+        "bypassing BUS 1 leaves MAIN running"
+    );
 }
 
 /// The owner's tutorial: an envelope with a negative amount on an EQ band gain placed after a
@@ -506,7 +715,16 @@ fn bypass_all_on_a_bus_silences_its_modules() {
 #[test]
 fn envelope_ducks_an_eq_band_after_the_reverb_on_bus_1() {
     let build = |amount: f32| {
-        let mut s = vec![(1455, 1.0), (1459, 0.7), (1470, 1.0), (1473, 0.0), (1474, 800.0), (2039, 1.0), (2041, 1.0), (2058, 1.0)];
+        let mut s = vec![
+            (1455, 1.0),
+            (1459, 0.7),
+            (1470, 1.0),
+            (1473, 0.0),
+            (1474, 800.0),
+            (2039, 1.0),
+            (2041, 1.0),
+            (2058, 1.0),
+        ];
         s.extend([(210, 0.5), (211, 0.0), (212, 300.0), (213, 0.0), (214, 200.0)]);
         let order = [7.0, 9.0, 8.0, 0.0, 4.0, 5.0, 6.0, 1.0, 2.0, 10.0, 3.0, 11.0, 12.0];
         for (i, m) in order.into_iter().enumerate() {
@@ -529,8 +747,15 @@ fn envelope_ducks_an_eq_band_after_the_reverb_on_bus_1() {
     }
     let lo = gains.iter().cloned().fold(f32::MAX, f32::min);
     assert!(lo < -12.0, "the envelope pulls the band down at its peak: {lo}");
-    assert!(*gains.last().unwrap() > lo + 6.0, "and lets it back up as it decays: {:?}", gains.last());
+    assert!(
+        *gains.last().unwrap() > lo + 6.0,
+        "and lets it back up as it decays: {:?}",
+        gains.last()
+    );
     let mut f = build(0.0);
     f.note_on(45, 1.0);
-    assert!(!same(&out, &run(&mut f, 150 * 128, 128)), "the duck is audible in the bus 1 output");
+    assert!(
+        !same(&out, &run(&mut f, 150 * 128, 128)),
+        "the duck is audible in the bus 1 output"
+    );
 }

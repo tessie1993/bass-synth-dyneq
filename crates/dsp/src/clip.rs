@@ -57,7 +57,8 @@ impl ClipNote {
         if self.len == 0 {
             return 0.0;
         }
-        let v = self.start as u32 | ((self.len as u32 - 1) << 7) | ((self.pitch as u32) << 13) | ((self.vel as u32) << 20);
+        let v =
+            self.start as u32 | ((self.len as u32 - 1) << 7) | ((self.pitch as u32) << 13) | ((self.vel as u32) << 20);
         (v + 1) as f32
     }
 
@@ -122,7 +123,12 @@ pub struct ClipOut {
 
 impl Default for ClipOut {
     fn default() -> Self {
-        Self { offs: [0; CLIP_POLY], n_off: 0, ons: [(0, 0.0); CLIP_POLY], n_on: 0 }
+        Self {
+            offs: [0; CLIP_POLY],
+            n_off: 0,
+            ons: [(0, 0.0); CLIP_POLY],
+            n_on: 0,
+        }
     }
 }
 
@@ -331,8 +337,16 @@ impl Clip {
             }
             let trans = p.trans as i32 + if p.kb_span > 0 { self.key_trans } else { 0 };
             let pitch = (n.pitch as i32 + trans).clamp(0, 127) as u8;
-            let vel = if p.velo_trig && p.kb_span > 0 { n.velocity() * self.key_vel } else { n.velocity() };
-            let gate = if hold { f32::INFINITY } else { n.len as f32 * tick_samples };
+            let vel = if p.velo_trig && p.kb_span > 0 {
+                n.velocity() * self.key_vel
+            } else {
+                n.velocity()
+            };
+            let gate = if hold {
+                f32::INFINITY
+            } else {
+                n.len as f32 * tick_samples
+            };
             if let Some(j) = self.playing[..self.n_play].iter().position(|pl| pl.0 == pitch) {
                 out.off(pitch);
                 self.playing[j].1 = gate;
@@ -471,7 +485,11 @@ impl Clip {
             let rate = CLIP_RATES[(p.rate as usize).min(CLIP_RATES.len() - 1)];
             let base = sr * 60.0 / (bpm.clamp(40.0, 240.0) * 8.0 * rate);
             let swing = p.swing.clamp(0.0, 0.75);
-            let tick_len = if self.tick.rem_euclid(4) < 2 { base * (1.0 + swing) } else { base * (1.0 - swing) };
+            let tick_len = if self.tick.rem_euclid(4) < 2 {
+                base * (1.0 + swing)
+            } else {
+                base * (1.0 - swing)
+            };
             if p.mode == MODE_STATIC {
                 if self.played_ticks == 0 {
                     self.fire(p, 0, len_t, base, true, out);
@@ -522,12 +540,20 @@ mod tests {
     }
 
     fn params(length: u8) -> ClipParams {
-        ClipParams { length, launch_quant: 0, ..Default::default() }
+        ClipParams {
+            length,
+            launch_quant: 0,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn note_packs_into_one_exact_f32() {
-        for n in [ClipNote::new(0, 1, 0, 0.07), ClipNote::new(127, 64, 127, 1.0), ClipNote::new(34, 7, 41, 0.6)] {
+        for n in [
+            ClipNote::new(0, 1, 0, 0.07),
+            ClipNote::new(127, 64, 127, 1.0),
+            ClipNote::new(34, 7, 41, 0.6),
+        ] {
             assert_eq!(ClipNote::unpack(n.pack()), n);
             assert_eq!(ClipNote::unpack(format!("{}", n.pack()).parse::<f32>().unwrap()), n);
         }
@@ -542,7 +568,16 @@ mod tests {
         let p = params(4);
         c.set_transport(true, &p, false);
         let (ons, offs) = run(&mut c, &p, TICK * 17);
-        assert_eq!(ons, [(0, 36), (TICK * 4, 43), (TICK * 8, 36), (TICK * 12, 43), (TICK * 16, 36)]);
+        assert_eq!(
+            ons,
+            [
+                (0, 36),
+                (TICK * 4, 43),
+                (TICK * 8, 36),
+                (TICK * 12, 43),
+                (TICK * 16, 36)
+            ]
+        );
         assert_eq!(offs, [(TICK * 2, 36), (TICK * 8, 43), (TICK * 10, 36), (TICK * 16, 43)]);
         c.set_transport(false, &p, false);
         let (ons, offs) = run(&mut c, &p, TICK * 8);
@@ -691,8 +726,22 @@ mod tests {
     #[test]
     fn old_step_clips_become_notes_with_ties() {
         let mut c = Clip::default();
-        c.set_from_steps(&[(26, 1.0), (26, 0.0), (26, 0.0), (-1, 0.0), (29, 0.5), (31, 0.9), (-1, 0.0), (33, 0.0)]);
-        let got: Vec<(u8, u8, u8)> = c.notes.iter().filter(|n| n.len > 0).map(|n| (n.start, n.len, n.pitch)).collect();
+        c.set_from_steps(&[
+            (26, 1.0),
+            (26, 0.0),
+            (26, 0.0),
+            (-1, 0.0),
+            (29, 0.5),
+            (31, 0.9),
+            (-1, 0.0),
+            (33, 0.0),
+        ]);
+        let got: Vec<(u8, u8, u8)> = c
+            .notes
+            .iter()
+            .filter(|n| n.len > 0)
+            .map(|n| (n.start, n.len, n.pitch))
+            .collect();
         assert_eq!(got, [(0, 6, 26), (8, 2, 29), (10, 2, 31)]);
         assert!((c.notes[1].velocity() - 0.5).abs() < 0.04);
     }

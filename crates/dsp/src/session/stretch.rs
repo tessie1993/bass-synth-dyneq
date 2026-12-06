@@ -46,7 +46,15 @@ pub struct StretchCfg {
 
 impl Default for StretchCfg {
     fn default() -> Self {
-        Self { mode: WarpMode::Complex, pitch: 1.0, quality: 1, grain_ms: 40.0, flux: 0.0, formants: 100.0, env_res: 128.0 }
+        Self {
+            mode: WarpMode::Complex,
+            pitch: 1.0,
+            quality: 1,
+            grain_ms: 40.0,
+            flux: 0.0,
+            formants: 100.0,
+            env_res: 128.0,
+        }
     }
 }
 
@@ -72,13 +80,25 @@ pub fn frame_size(cfg: &StretchCfg, sr: f32) -> FrameSize {
                 (true, _) => (4096, 8),
             };
             let n = (n * scale).min(FFT_MAX);
-            FrameSize { n, hop: n / ov, spectral: true }
+            FrameSize {
+                n,
+                hop: n / ov,
+                spectral: true,
+            }
         }
         _ => {
-            let ms = if cfg.grain_ms.is_finite() { cfg.grain_ms.clamp(10.0, 200.0) } else { 40.0 };
+            let ms = if cfg.grain_ms.is_finite() {
+                cfg.grain_ms.clamp(10.0, 200.0)
+            } else {
+                40.0
+            };
             let n = ((ms * 0.001 * sr) as usize).clamp(64, GRAIN_MAX) & !3;
             let ov = if cfg.quality >= 2 { 4 } else { 2 };
-            FrameSize { n, hop: n / ov, spectral: false }
+            FrameSize {
+                n,
+                hop: n / ov,
+                spectral: false,
+            }
         }
     }
 }
@@ -86,7 +106,10 @@ pub fn frame_size(cfg: &StretchCfg, sr: f32) -> FrameSize {
 /// Whether a mode runs through a `Stretcher` (the others are read sample by sample).
 #[inline]
 pub fn is_stretch_mode(m: WarpMode) -> bool {
-    matches!(m, WarpMode::Tones | WarpMode::Texture | WarpMode::Complex | WarpMode::ComplexPro)
+    matches!(
+        m,
+        WarpMode::Tones | WarpMode::Texture | WarpMode::Complex | WarpMode::ComplexPro
+    )
 }
 
 /// In-place radix-2 complex FFT for power-of-two sizes up to `FFT_MAX`, sharing one twiddle table.
@@ -214,7 +237,11 @@ impl Stretcher {
             tail_i: 0,
             pos: 0,
             j: 0,
-            fs: FrameSize { n: 0, hop: 1, spectral: false },
+            fs: FrameSize {
+                n: 0,
+                hop: 1,
+                spectral: false,
+            },
             key: u64::MAX,
             live: false,
             win: z(GRAIN_MAX),
@@ -323,7 +350,11 @@ impl Stretcher {
             let mut s = 0.0;
             let mut i = j;
             while i < n {
-                s += if fs.spectral { self.win[i] * self.win[i] } else { self.win[i] };
+                s += if fs.spectral {
+                    self.win[i] * self.win[i]
+                } else {
+                    self.win[i]
+                };
                 i += fs.hop;
             }
             self.norm[j] = s.max(1e-3);
@@ -355,7 +386,11 @@ impl Stretcher {
     fn locate<S: WarpSource>(&mut self, d: f64, src: &S) -> (f64, f64) {
         let x = src.at(d);
         let v = src.at(d + 0.5) - src.at(d - 0.5);
-        let v = if v.is_finite() && v.abs() < 64.0 { v } else { self.last_v };
+        let v = if v.is_finite() && v.abs() < 64.0 {
+            v
+        } else {
+            self.last_v
+        };
         self.last_v = v;
         (if x.is_finite() { x } else { 0.0 }, v)
     }
@@ -411,7 +446,11 @@ impl Stretcher {
         let n = self.fs.n;
         let (mut x, v) = self.locate(so as f64 + n as f64 * 0.5, src);
         let dir = if v < 0.0 { -1.0 } else { 1.0 };
-        let p = if cfg.pitch.is_finite() { cfg.pitch.clamp(0.0625, 16.0) } else { 1.0 };
+        let p = if cfg.pitch.is_finite() {
+            cfg.pitch.clamp(0.0625, 16.0)
+        } else {
+            1.0
+        };
         let (locked, _) = self.lock(&mut x, v, n, src.transients());
         match cfg.mode {
             WarpMode::Texture => {
@@ -460,7 +499,13 @@ impl Stretcher {
         }
         let c = n as f64 * 0.5;
         let stereo = src.stereo();
-        let mono = |xx: f64| if stereo { 0.5 * (src.read(0, xx) + src.read(1, xx)) } else { src.read(0, xx) };
+        let mono = |xx: f64| {
+            if stereo {
+                0.5 * (src.read(0, xx) + src.read(1, xx))
+            } else {
+                src.read(0, xx)
+            }
+        };
         let (mut omin, mut omax) = (i32::MAX, i32::MIN);
         for t in 0..m {
             let u = (t * stride) as f64 - c;
@@ -526,11 +571,23 @@ impl Stretcher {
         let h = n / 2;
         let (mut x, v) = self.locate(so as f64 + n as f64 * 0.5, src);
         let dir = if v < 0.0 { -1.0 } else { 1.0 };
-        let p = if cfg.pitch.is_finite() { cfg.pitch.clamp(0.0625, 16.0) } else { 1.0 };
+        let p = if cfg.pitch.is_finite() {
+            cfg.pitch.clamp(0.0625, 16.0)
+        } else {
+            1.0
+        };
         let (_, entered) = self.lock(&mut x, v, n, src.transients());
         let stereo = src.stereo();
         Self::fill(&mut self.a_re, &mut self.a_im, &self.win, n, x, dir, src);
-        Self::fill(&mut self.b_re, &mut self.b_im, &self.win, n, x - dir * hop as f64, dir, src);
+        Self::fill(
+            &mut self.b_re,
+            &mut self.b_im,
+            &self.win,
+            n,
+            x - dir * hop as f64,
+            dir,
+            src,
+        );
         self.fft.run(&mut self.a_re, &mut self.a_im, n, false);
         self.fft.run(&mut self.b_re, &mut self.b_im, n, false);
         // Split the packed stereo spectra; the mid spectrum drives the phases.
@@ -539,7 +596,11 @@ impl Stretcher {
         for k in 0..=h {
             let nk = (n - k) & (n - 1);
             let (zr, zi, cr, ci) = (self.a_re[k], self.a_im[k], self.a_re[nk], -self.a_im[nk]);
-            let (lr, li, rr, ri) = if stereo { (0.5 * (zr + cr), 0.5 * (zi + ci), 0.5 * (zi - ci), -0.5 * (zr - cr)) } else { (zr, zi, zr, zi) };
+            let (lr, li, rr, ri) = if stereo {
+                (0.5 * (zr + cr), 0.5 * (zi + ci), 0.5 * (zi - ci), -0.5 * (zr - cr))
+            } else {
+                (zr, zi, zr, zi)
+            };
             self.xl[0][k] = lr;
             self.xl[1][k] = li;
             self.xr[0][k] = rr;
@@ -550,7 +611,11 @@ impl Stretcher {
             self.ph_a[k] = mi.atan2(mr);
             peak_max = peak_max.max(m);
             let (zr, zi, cr, ci) = (self.b_re[k], self.b_im[k], self.b_re[nk], -self.b_im[nk]);
-            let (br, bi) = if stereo { (0.5 * (zr + cr) + 0.5 * (zi - ci), 0.5 * (zi + ci) - 0.5 * (zr - cr)) } else { (2.0 * zr, 2.0 * zi) };
+            let (br, bi) = if stereo {
+                (0.5 * (zr + cr) + 0.5 * (zi - ci), 0.5 * (zi + ci) - 0.5 * (zr - cr))
+            } else {
+                (2.0 * zr, 2.0 * zi)
+            };
             self.mag_b[k] = (br * br + bi * bi).sqrt();
             self.ph_b[k] = bi.atan2(br);
             sum_a += m as f64;
@@ -561,7 +626,11 @@ impl Stretcher {
         self.was_reset = reset;
         self.reset_next = false;
         // Spectral envelope of the mid spectrum (cepstral smoothing) for formant correction.
-        let fam = if cfg.mode == WarpMode::ComplexPro && (p - 1.0).abs() > 1e-3 { (cfg.formants.clamp(0.0, 100.0) * 0.01) as f64 } else { 0.0 };
+        let fam = if cfg.mode == WarpMode::ComplexPro && (p - 1.0).abs() > 1e-3 {
+            (cfg.formants.clamp(0.0, 100.0) * 0.01) as f64
+        } else {
+            0.0
+        };
         if fam > 0.0 {
             for k in 0..=h {
                 let lv = (self.mag[k].max(1e-9)).ln();
@@ -612,8 +681,16 @@ impl Stretcher {
         let w_hop = hop as f64;
         for pi in 0..np {
             let kp = self.peaks[pi] as usize;
-            let lo = if pi == 0 { 0 } else { (self.peaks[pi - 1] as usize + kp) / 2 + 1 };
-            let hi = if pi + 1 == np { h } else { (kp + self.peaks[pi + 1] as usize) / 2 };
+            let lo = if pi == 0 {
+                0
+            } else {
+                (self.peaks[pi - 1] as usize + kp) / 2 + 1
+            };
+            let hi = if pi + 1 == np {
+                h
+            } else {
+                (kp + self.peaks[pi + 1] as usize) / 2
+            };
             let jp = ((kp as f64 * p).round() as isize).clamp(0, h as isize) as usize;
             let shift = jp as isize - kp as isize;
             let theta = if reset {
