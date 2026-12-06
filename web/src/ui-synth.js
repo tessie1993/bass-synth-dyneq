@@ -50,8 +50,8 @@ import {
   freqToNorm,
   normToFreq,
   createKnob,
+  TELE,
 } from './params.js';
-import { encodeMidiClip } from './audio-engine.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountSeqUi } from './ui-seq.js';
 import { mountLibrary } from './ui-library.js';
@@ -107,19 +107,16 @@ export function mountSynthUi(container, engine) {
   }
 
   const telEnv = (t, e) => {
-    if (!t) return 0;
-    if (e < 3) return t.length >= 800 ? t[797 + e] : 0;
-    return t.length >= 825 ? t[824] : 0;
+    if (!t || t.length < TELE.len) return 0;
+    return e < 3 ? t[TELE.env + e] : t[TELE.env4];
   };
   const telLfoX = (t, l) => {
-    if (!t) return NaN;
-    if (l < 4) return t.length >= 797 ? t[789 + l] : NaN;
-    return t.length >= 824 ? t[812 + (l - 4)] : NaN;
+    if (!t || t.length < TELE.len) return NaN;
+    return l < 4 ? t[TELE.lfoX + l] : t[TELE.lfoXExt + l - 4];
   };
   const telLfoY = (t, l) => {
-    if (!t) return NaN;
-    if (l < 4) return t.length >= 797 ? t[793 + l] : NaN;
-    return t.length >= 824 ? t[818 + (l - 4)] : NaN;
+    if (!t || t.length < TELE.len) return NaN;
+    return l < 4 ? t[TELE.lfoY + l] : t[TELE.lfoYExt + l - 4];
   };
 
   function registerSync(id, fn) {
@@ -2757,10 +2754,10 @@ export function mountSynthUi(container, engine) {
     ctx.lineTo(w, h * 0.5);
     ctx.stroke();
 
-    if (!telemetry || telemetry.length < 768) return;
+    if (!telemetry || telemetry.length < TELE.len) return;
     ctx.beginPath();
     for (let i = 0; i < 128; i++) {
-      const s = Math.max(-1, Math.min(1, telemetry[640 + i]));
+      const s = Math.max(-1, Math.min(1, telemetry[TELE.scope + i]));
       const x = (i / 127) * w;
       const y = h * 0.5 - s * (h * 0.44);
       if (i === 0) ctx.moveTo(x, y);

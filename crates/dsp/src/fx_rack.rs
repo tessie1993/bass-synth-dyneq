@@ -1,0 +1,237 @@
+//! FX rack editing: processing order, add / remove / move a module, init a module or the whole rack,
+//! module presets. Every op writes params through `set_param`, so patches and undo see plain values.
+
+use crate::factory_fx::{fx_rack_default, FX_MODULE_PRESETS, FX_ON_IDS};
+use crate::fx::{FX_MODULES, X2_BUS, X2_BYPASS, X2_LEVEL};
+use crate::BassSynthEngine;
+
+/// Module params besides its on switch, bypass, bus, level and splitter.
+pub const FX_MODULE_PARAMS: [&[u32]; FX_MODULES] = [
+    &[271, 272, 273, 274, 2070, 2071, 2072, 2073, 2161],
+    &[276, 277, 278, 279, 2076, 2077, 2078],
+    &[281, 282, 2080, 2081, 2082, 2083, 2084],
+    &[284, 285, 286, 2086, 2087, 2088, 2089, 2090, 2091, 2092, 2093, 2094, 2095],
+    &[1441, 1442, 1443, 2098, 2099, 2100, 2101, 2152, 2153, 2158],
+    &[1446, 1447, 1448, 1449, 2104, 2154, 2155, 2159],
+    &[1451, 1452, 1453, 1454, 2106, 2107, 2108, 2156, 2157, 2160],
+    &[1456, 1457, 1458, 1459, 2110, 2111, 2112, 2150, 2151],
+    &[1461, 1462, 1463, 1464, 1465, 2062, 2163],
+    &[1471, 1472, 1473, 1474, 1475, 1476, 1477, 2116, 2117, 2118, 2119],
+    &[1481, 1482, 1483],
+    &[2126, 2127, 2128, 2129, 2130, 2132, 2162],
+    &[2136, 2137, 2138, 2139, 2140, 2141, 2142, 2143, 2144],
+];
+
+pub const FX_BUSES: u8 = 3;
+
+pub fn fx_order_id(slot: usize) -> u32 {
+    if slot < 11 {
+        1400 + slot as u32
+    } else {
+        2048 + slot as u32 - 11
+    }
+}
+
+pub fn fx_split_id(m: usize) -> u32 {
+    if m < 11 {
+        1420 + m as u32
+    } else {
+        2055 + m as u32 - 11
+    }
+}
+
+pub fn fx_bypass_id(m: usize) -> u32 {
+    2000 + (X2_BYPASS + m) as u32
+}
+
+pub fn fx_level_id(m: usize) -> u32 {
+    2000 + (X2_LEVEL + m) as u32
+}
+
+pub fn fx_bus_id(m: usize) -> u32 {
+    2000 + (X2_BUS + m) as u32
+}
+
+impl BassSynthEngine {
+    /// Processing order: the order slots with repeats dropped, then any module no slot names.
+    pub fn fx_rack_order(&self) -> [u8; FX_MODULES] {
+        let mut out = [0u8; FX_MODULES];
+        let mut seen = [false; FX_MODULES];
+        let mut n = 0;
+        let slots = (0..FX_MODULES).map(|i| self.get_param(fx_order_id(i)).round());
+        for m in slots.chain((0..FX_MODULES).map(|m| m as f32)) {
+            let m = m as usize;
+            if m < FX_MODULES && !seen[m] {
+                seen[m] = true;
+                out[n] = m as u8;
+                n += 1;
+            }
+        }
+        out
+    }
+
+    fn fx_write_order(&mut self, order: &[u8; FX_MODULES]) {
+        for (i, &m) in order.iter().enumerate() {
+            self.set_param(fx_order_id(i), m as f32);
+        }
+    }
+
+    pub fn fx_in_rack(&self, m: usize) -> bool {
+        m < FX_MODULES && self.get_param(FX_ON_IDS[m]) >= 0.5
+    }
+
+    pub fn fx_bus_of(&self, m: usize) -> u8 {
+        (self.get_param(fx_bus_id(m)).round().max(0.0) as u8).min(FX_BUSES - 1)
+    }
+
+    /// Modules switched on in `bus`, in processing order.
+    pub fn fx_rack_visible(&self, bus: u8) -> Vec<u8> {
+        let order = self.fx_rack_order();
+        order.into_iter().filter(|&m| self.fx_in_rack(m as usize) && self.fx_bus_of(m as usize) == bus).collect()
+    }
+
+    /// Switches module `m` on at the end of `bus`, unbypassed.
+    pub fn fx_rack_add(&mut self, m: usize, bus: u8) {
+        if m >= FX_MODULES {
+            return;
+        }
+        let mut order = self.fx_rack_order();
+        let i = order.iter().position(|&x| x as usize == m).unwrap_or(0);
+        order[i..].rotate_left(1);
+        self.fx_write_order(&order);
+        self.set_param(fx_bus_id(m), bus.min(FX_BUSES - 1) as f32);
+        self.set_param(fx_bypass_id(m), 0.0);
+        self.set_param(FX_ON_IDS[m], 1.0);
+    }
+
+    pub fn fx_rack_remove(&mut self, m: usize) {
+        if m < FX_MODULES {
+            self.set_param(FX_ON_IDS[m], 0.0);
+        }
+    }
+
+    /// Moves module `m` to position `to` of its bus's visible list; other modules keep their slots.
+    pub fn fx_rack_move_to(&mut self, m: usize, to: usize) {
+        if !self.fx_in_rack(m) {
+            return;
+        }
+        let mut vis = self.fx_rack_visible(self.fx_bus_of(m));
+        let Some(from) = vis.iter().position(|&x| x as usize == m) else { return };
+        let to = to.min(vis.len() - 1);
+        let item = vis.remove(from);
+        vis.insert(to, item);
+        let mut order = self.fx_rack_order();
+        let mut k = 0;
+        for slot in order.iter_mut() {
+            if vis.contains(slot) {
+                *slot = vis[k];
+                k += 1;
+            }
+        }
+        self.fx_write_order(&order);
+    }
+
+    /// Module params, level and splitter back to their empty-rack values.
+    pub fn fx_module_init(&mut self, m: usize) {
+        if m >= FX_MODULES {
+            return;
+        }
+        let ids = FX_MODULE_PARAMS[m].iter().copied().chain([fx_level_id(m), fx_split_id(m)]);
+        for id in ids {
+            self.set_param(id, fx_rack_default(id));
+        }
+    }
+
+    /// Empty rack: every rack-owned param at its default, every module off.
+    pub fn fx_rack_init(&mut self) {
+        self.fx_rack_reset_owned();
+    }
+
+    pub fn apply_fx_module_preset(&mut self, index: usize) {
+        let Some(p) = FX_MODULE_PRESETS.get(index) else { return };
+        for &(id, v) in p.params {
+            self.set_param(id, v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn eng() -> BassSynthEngine {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.fx_rack_init();
+        e
+    }
+
+    #[test]
+    fn init_follows_fx_rack_default() {
+        let e = eng();
+        assert_eq!(e.fx_rack_order().to_vec(), crate::fx::DEFAULT_FX_ORDER.to_vec());
+        assert!((0..FX_MODULES).all(|m| !e.fx_in_rack(m)));
+        assert_eq!(e.get_param(1461), fx_rack_default(1461));
+    }
+
+    #[test]
+    fn order_drops_repeats_and_appends_missing_modules() {
+        let mut e = eng();
+        for i in 0..FX_MODULES {
+            e.set_param(fx_order_id(i), 3.0);
+        }
+        let o = e.fx_rack_order();
+        assert_eq!(o[0], 3);
+        let mut s = o.to_vec();
+        s.sort();
+        assert_eq!(s, (0..FX_MODULES as u8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn add_puts_the_module_last_on_its_bus_and_move_reorders_it() {
+        let mut e = eng();
+        e.fx_rack_add(0, 0);
+        e.fx_rack_add(7, 0);
+        e.fx_rack_add(3, 1);
+        e.fx_rack_add(8, 0);
+        assert_eq!(e.fx_rack_visible(0), vec![0, 7, 8]);
+        assert_eq!(e.fx_rack_visible(1), vec![3]);
+        assert_eq!(e.get_param(fx_bypass_id(8)), 0.0);
+        e.fx_rack_move_to(8, 0);
+        assert_eq!(e.fx_rack_visible(0), vec![8, 0, 7]);
+        e.fx_rack_move_to(8, 9);
+        assert_eq!(e.fx_rack_visible(0), vec![0, 7, 8]);
+        assert_eq!(e.fx_rack_order()[FX_MODULES - 1], 8);
+        e.fx_rack_remove(7);
+        assert_eq!(e.fx_rack_visible(0), vec![0, 8]);
+    }
+
+    #[test]
+    fn module_init_resets_only_that_module() {
+        let mut e = eng();
+        e.set_param(1461, -40.0);
+        e.set_param(fx_level_id(8), -6.0);
+        e.set_param(272, 0.9);
+        e.fx_module_init(8);
+        assert_eq!(e.get_param(1461), fx_rack_default(1461));
+        assert_eq!(e.get_param(fx_level_id(8)), 0.0);
+        assert!((e.get_param(272) - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn module_params_are_rack_owned_and_presets_stay_in_their_module() {
+        for (m, ids) in FX_MODULE_PARAMS.iter().enumerate() {
+            for &id in ids.iter() {
+                assert!(crate::factory_fx::fx_rack_owned(id), "{m} {id}");
+                assert!(FX_MODULE_PARAMS.iter().enumerate().all(|(o, l)| o == m || !l.contains(&id)), "{id}");
+            }
+        }
+        for p in FX_MODULE_PRESETS {
+            let own = FX_MODULE_PARAMS[p.module as usize];
+            assert!(p.params.iter().all(|(id, _)| own.contains(id)), "{}", p.name);
+        }
+        let mut e = eng();
+        let i = FX_MODULE_PRESETS.iter().position(|p| p.name == "Glue 3:1").unwrap();
+        e.apply_fx_module_preset(i);
+        assert_eq!(e.get_param(1462), 3.0);
+    }
+}

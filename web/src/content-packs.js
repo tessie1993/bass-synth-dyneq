@@ -199,46 +199,25 @@ export function createContentLibrary(engine, baseHref) {
     }
   }
 
+  // Source params are set by the engine (osc_source.rs); this file loads the audio.
   function selectWavetable(o, item, opts) {
-    engine.pushUndo();
     selecting++;
     slots[o].wt.token++;
-    engine.setParam(pId(o, 10), item.id, false);
-    engine.setParam(oscId(o, 1), 0, false);
-    engine.setParam(oscId(o, 2), 9 + o, false);
-    engine.setParam(oscId(o, 0), 1, false);
+    engine.oscSelectPackWavetable(o, item.id);
     selecting--;
     return loadSlot(o, 'wt', item.id, { ...opts, name: item.name });
   }
 
   function selectSample(o, item, opts) {
-    engine.pushUndo();
     selecting++;
     slots[o].smp.token++;
-    engine.setParam(pId(o, 11), item.id, false);
-    const mode = Math.round(engine.getParam(oscId(o, 1)));
-    if (mode < 1 || mode > 3) engine.setParam(oscId(o, 1), 1, false);
-    engine.setParam(oscId(o, 2), 4 + o, false);
-    engine.setParam(oscId(o, 0), 1, false);
-    const tempo = item.bpm ? 1 : 0;
-    const vals = [0, 1, item.loop ? 2 : 1, 0, 1, 0, item.tonal ? 1 : 0, item.root == null ? 60 : item.root, tempo, item.bpm || 0];
-    for (let k = 0; k < vals.length; k++) engine.setParam(pId(o, k), vals[k], false);
+    engine.oscSelectPackSample(o, item.id, item);
     selecting--;
     return loadSlot(o, 'smp', item.id, { ...opts, name: item.name });
   }
 
   function selectFactory(o, kind, bank) {
-    engine.pushUndo();
-    if (kind === 'wavetable') {
-      engine.setParam(oscId(o, 1), 0, false);
-      engine.setParam(pId(o, 10), 0, false);
-    } else {
-      const mode = Math.round(engine.getParam(oscId(o, 1)));
-      if (mode < 1 || mode > 3) engine.setParam(oscId(o, 1), 1, false);
-      if (bank < 4 || bank !== 4 + o) engine.setParam(pId(o, 11), 0, false);
-      if (bank < 4) engine.setParam(pId(o, 2), 0, false);
-    }
-    engine.setParam(oscId(o, 2), bank, false);
+    engine.oscSelectFactory(o, kind !== 'wavetable', bank);
     reconcile();
   }
 
@@ -269,18 +248,12 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   function kindOf(o) {
-    const mode = Math.round(engine.getParam(oscId(o, 1)));
-    return mode >= 1 && mode <= 4 ? 'sample' : 'wavetable';
+    return engine.oscPlaysSample(o) ? 'sample' : 'wavetable';
   }
 
   function currentKey(o, kind) {
-    const bank = Math.round(engine.getParam(oscId(o, 2)));
-    if (kind === 'wavetable') {
-      const id = Math.round(engine.getParam(pId(o, 10)));
-      return bank === 9 + o && id ? `i${id}` : `f${Math.min(bank, 8)}`;
-    }
-    const id = Math.round(engine.getParam(pId(o, 11)));
-    return bank === 4 + o && id ? `i${id}` : `f${bank}`;
+    const k = engine.oscSourceKey(o, kind !== 'wavetable');
+    return k > 0 ? `i${k}` : `f${-k - 1}`;
   }
 
   const keyOf = (e) => (e.factory ? `f${e.bank}` : `i${e.id}`);

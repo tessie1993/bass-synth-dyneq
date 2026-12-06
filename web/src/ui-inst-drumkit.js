@@ -568,8 +568,7 @@ export function openInstDrumKitSheet(ctx, opts = {}) {
     const lenRow = ls('length', 'LENGTH', { fmt: icFmt.pct, step: 0.001, after: drawWave });
     rowOf(ltog('reverse', 'REVERSE'), icBtn('▶ PLAY', 'ikit-audition', () => {
       wake();
-      E.padNote(eid, note, 0.9);
-      setTimeout(() => E.padNote(eid, note, 0), 250);
+      E.audition(eid, note, 0.9, 0.25);
       kick();
     }, 'Play this pad'));
     requestAnimationFrame(drawWave);

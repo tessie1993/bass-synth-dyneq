@@ -852,6 +852,8 @@ pub fn ref_sync_division(rate: f64) -> (usize, bool) {
 
 /// Reference source id -> (our source, confirmed). 1 MW, 3 ENV2, 6-9 LFO1-4, 16 velocity, 17 note and
 /// 25-32 macros were confirmed from saved files; the rest follow by position or by how presets use them.
+// TODO: use `bass_synth_dsp::matrix::serum_source` (export `mod_serum_source`) once the matrix branch lands,
+// and delete this copy.
 pub const REF_MOD_SOURCES: [(u32, f64, bool); 28] = [
     (1, 25.0, true),
     (2, 1.0, true),

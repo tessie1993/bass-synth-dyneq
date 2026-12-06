@@ -144,6 +144,7 @@ const FILTER_KEYS: [&str; 43] = [
 ];
 
 /// Matrix source ids (assumed from how presets use them) -> ids of the newer format -> ours, with labels.
+// TODO: map the newer-format ids (second column) through `bass_synth_dsp::matrix::serum_source` once it lands.
 const SOURCES: [(u16, u32, f64, &str); 14] = [
     (1, 1, 25.0, "mod wheel"),
     (2, 2, 1.0, "ENV 1"),

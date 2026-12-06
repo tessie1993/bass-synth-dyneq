@@ -4,7 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub mod arp;
+pub mod audition;
 pub mod clip;
+pub mod keyboard;
 pub mod miditools;
 #[rustfmt::skip]
 pub mod factory_arps;
@@ -17,18 +19,23 @@ pub mod factory_filter;
 pub mod factory_fx;
 pub mod filter;
 pub mod fx;
+pub mod fx_rack;
 #[rustfmt::skip]
 pub mod factory_lfo;
 pub mod math;
 pub mod mixer;
 pub mod modulation;
 pub mod osc;
+pub mod osc_source;
+pub mod param_meta;
 pub mod patch;
 #[rustfmt::skip]
 pub mod presets;
+pub mod seqbank;
 pub mod session;
 pub mod sidechain;
 pub mod spectral;
+pub mod telemetry;
 pub mod wavetable;
 
 #[cfg(test)]
@@ -566,6 +573,8 @@ pub struct BassSynthEngine {
     arp: Arp,
     arp_last_note: i32,
     arp_slot: u8,
+    pub kb: keyboard::Keyboard,
+    auditions: audition::Auditions,
     pub clip_params: ClipParams,
     pub clip: Clip,
     pub clip_notes: [i8; CLIP_STEPS],
@@ -670,6 +679,8 @@ impl BassSynthEngine {
             arp: Arp::default(),
             arp_last_note: -1,
             arp_slot: 0,
+            kb: keyboard::Keyboard::default(),
+            auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
             clip: {
                 let mut c = Clip::default();
@@ -791,6 +802,9 @@ impl BassSynthEngine {
         self.porta_always = false;
         self.glide_ms = 0.0;
         self.pitch_bend_st = 0.0;
+        self.kb.bend = 0.0;
+        self.kb.bend_up = 2;
+        self.kb.bend_down = 2;
         self.reset_reference2_additions();
         self.reset_audit_additions();
         self.reset_mixer_additions();
@@ -884,7 +898,24 @@ impl BassSynthEngine {
         }
     }
 
+    /// Keyboard and MIDI input: TRANSPOSE / KEY / SCALE and HOLD apply, then the clip and the arp.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
+        match self.kb.press(note) {
+            keyboard::Press::On(n) => self.input_note_on(n, velocity),
+            keyboard::Press::Off(n) => self.input_note_off(n, 0.5),
+        }
+    }
+
+    /// HOLD on latches keys; off releases every latched key.
+    pub fn set_kb_hold(&mut self, on: bool) {
+        let mut out = [0u8; 128];
+        let n = self.kb.set_hold(on, &mut out);
+        for &note in &out[..n] {
+            self.input_note_off(note, 0.5);
+        }
+    }
+
+    fn input_note_on(&mut self, note: u8, velocity: f32) {
         let quantise = self.clip.is_active() || self.arp.held_len() > 0;
         if !self
             .clip
@@ -896,6 +927,7 @@ impl BassSynthEngine {
 
     /// Note entry after the clip player: through the arp when it is on, else straight to the voices.
     fn seq_note_on(&mut self, note: u8, velocity: f32) {
+        let note = self.kb.conform(note);
         if self.arp_params.enabled {
             self.arp.key_down(note, velocity.clamp(0.05, 1.0), &self.arp_params);
             if self.arp_params.thru {
@@ -907,6 +939,7 @@ impl BassSynthEngine {
     }
 
     fn seq_note_off(&mut self, note: u8, release_velocity: f32) {
+        let note = self.kb.conform(note);
         if self.arp_params.enabled {
             self.arp.key_up(note, &self.arp_params);
             if self.arp_params.thru {
@@ -951,6 +984,12 @@ impl BassSynthEngine {
     }
 
     pub fn note_off_velocity(&mut self, note: u8, release_velocity: f32) {
+        if let Some(n) = self.kb.release(note) {
+            self.input_note_off(n, release_velocity);
+        }
+    }
+
+    fn input_note_off(&mut self, note: u8, release_velocity: f32) {
         if !self.clip.key_up(note, &self.clip_params) {
             self.seq_note_off(note, release_velocity.clamp(0.0, 1.0));
         }
@@ -1164,6 +1203,7 @@ impl BassSynthEngine {
     /// Process a stereo block of `out_l.len()` samples.
     pub fn process_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let frames = out_l.len().min(out_r.len());
+        self.release_auditions(frames);
         let sr = self.sample_rate;
         let mut clip_out = ClipOut::default();
         let mut arp_out = ArpOut::default();
@@ -1406,10 +1446,11 @@ impl BassSynthEngine {
                 self.arp
                     .tick(&self.arp_params, self.bpm, sr, clock, &mut self.rng, &mut arp_out);
                 for k in 0..arp_out.n_off {
-                    self.trigger_note_off(arp_out.offs[k], 0.5);
+                    self.trigger_note_off(self.kb.conform(arp_out.offs[k]), 0.5);
                 }
                 for k in 0..arp_out.n_on {
                     let (n, vel) = arp_out.ons[k];
+                    let n = self.kb.conform(n);
                     self.trigger_note_on(n, vel);
                     self.arp_last_note = n as i32;
                 }
@@ -2609,6 +2650,36 @@ impl BassSynthEngine {
                     self.arp.launch(&self.arp_params);
                 }
             }
+            1507 => self.kb.transpose = v.round().clamp(-24.0, 24.0) as i8,
+            1508 | 1509 => {
+                let k = v.max(0.0).round() as u8;
+                let (key, scale) = if id == 1508 {
+                    (k.min(11), self.kb.scale)
+                } else {
+                    (self.kb.key, k.min(keyboard::CHROMATIC))
+                };
+                if (key, scale) != (self.kb.key, self.kb.scale) {
+                    self.all_notes_off();
+                    self.kb.forget();
+                    self.kb.key = key;
+                    self.kb.scale = scale;
+                }
+            }
+            1510..=1512 => {
+                match id {
+                    1510 => self.kb.bend_up = v.round().clamp(0.0, 24.0) as u8,
+                    1511 => self.kb.bend_down = v.round().clamp(0.0, 24.0) as u8,
+                    _ => self.kb.bend = v.clamp(-1.0, 1.0),
+                }
+                if id == 1512 || self.kb.bend != 0.0 {
+                    self.pitch_bend_st = self.kb.bend_st();
+                }
+            }
+            1513 => self.set_kb_hold(v >= 0.5),
+            1925 => self.clip_params.loop_start = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
+            1926 => self.clip_params.loop_end = v.round().clamp(0.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
+            1927 => self.clip_params.offset = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
+            1928 => self.clip_params.feel = (v.max(0.0).round() as u8).min(2),
             1929 => self.clip_params.enabled = v >= 0.5,
             1930 => self.clip_params.length = v.round().clamp(1.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
             1931 => self.clip_params.kb_span = (v.max(0.0).round() as u8).min(1),
@@ -3135,6 +3206,17 @@ impl BassSynthEngine {
             1922 => self.arp_params.vel_target,
             1923 => self.arp_params.launch_quant as f32,
             1924 => self.arp_slot as f32,
+            1507 => self.kb.transpose as f32,
+            1508 => self.kb.key as f32,
+            1509 => self.kb.scale as f32,
+            1510 => self.kb.bend_up as f32,
+            1511 => self.kb.bend_down as f32,
+            1512 => self.kb.bend,
+            1513 => self.kb.hold as u8 as f32,
+            1925 => self.clip_params.loop_start as f32,
+            1926 => self.clip_params.loop_end as f32,
+            1927 => self.clip_params.offset as f32,
+            1928 => self.clip_params.feel as f32,
             1929 => self.clip_params.enabled as u8 as f32,
             1930 => self.clip_params.length as f32,
             1931 => self.clip_params.kb_span as f32,
@@ -3384,58 +3466,61 @@ impl BassSynthEngine {
         }
     }
 
-    /// Packs live telemetry into `dst` (TELEMETRY_LEN = 904 floats):
-    /// - [0..768]: spectrum, static EQ curve, dynamic EQ curve, Auto-EQ source and target (dB), scope; 128 each
-    /// - [768..789]: per band dynamic gain dB, effective frequency Hz, detector level dB; 7 each
-    /// - [789..800]: LFO 1-4 X, LFO 1-4 Y, ENV 1-3
-    /// - [800..812]: meters in L/R, out L/R, total GR dB, tracked pitch Hz, unused, current step, 4 analyzer flags
-    /// - [812..832]: LFO 5-10 X, LFO 5-10 Y, ENV 4, arp held count, FX meters (2), arp note, clip position, clip note
-    /// - [832..859]: oscillator playheads and grain positions (OSC_TELE_BASE), -1 when idle
-    /// - [864..903]: sidechain per FX module (SC_TELE_BASE)
+    /// Packs live telemetry into `dst`; offsets are the half-open ranges named in `telemetry`:
+    /// - [0, 768): spectrum, static EQ curve, dynamic EQ curve, Auto-EQ source and target (dB), scope; 128 each
+    /// - [768, 789): per band dynamic gain dB, effective frequency Hz, detector level dB; 7 each
+    /// - [789, 800): LFO 1-4 X, LFO 1-4 Y, ENV 1-3
+    /// - [800, 812): meters in L/R, out L/R, total GR dB, tracked pitch Hz, unused, current step, 4 analyzer flags
+    /// - [812, 832): LFO 5-10 X, LFO 5-10 Y, ENV 4, arp held count, FX meters (2), unused, arp note, clip
+    ///   position, clip note
+    /// - [832, 859): oscillator playheads, then 8 grain positions per oscillator; -1 when idle
+    /// - [864, 903): sidechain gain dB, key level dB and cycle position per FX module; 903 unused
     pub fn write_telemetry(&self, dst: &mut [f32]) {
+        use telemetry as t;
         if dst.len() < TELEMETRY_LEN {
             return;
         }
-        dst[0..SPEC_BINS].copy_from_slice(&self.eq.analyzer.live_db);
-        dst[128..256].copy_from_slice(&self.eq.static_curve_db);
-        dst[256..384].copy_from_slice(&self.eq.dynamic_curve_db);
-        dst[384..512].copy_from_slice(&self.eq.analyzer.source_db);
-        dst[512..640].copy_from_slice(&self.eq.analyzer.target_db);
-        dst[640..768].copy_from_slice(&self.scope);
-        dst[768..775].copy_from_slice(&self.eq.band_dyn_gain_db);
-        dst[775..782].copy_from_slice(&self.eq.band_eff_freq_hz);
-        dst[782..789].copy_from_slice(&self.eq.band_det_level_db);
-        dst[789..793].copy_from_slice(&self.lfo_vis_x[..4]);
-        dst[793..797].copy_from_slice(&self.lfo_vis_y[..4]);
-        dst[797..800].copy_from_slice(&self.env_vis[..3]);
-        dst[812..818].copy_from_slice(&self.lfo_vis_x[4..]);
-        dst[818..824].copy_from_slice(&self.lfo_vis_y[4..]);
-        dst[824] = self.env_vis[3];
-        dst[825] = self.arp.held_len() as f32;
-        dst[829] = if self.arp_params.enabled && self.arp.playing().next().is_some() {
+        dst[t::SPECTRUM..t::SPECTRUM + SPEC_BINS].copy_from_slice(&self.eq.analyzer.live_db);
+        dst[t::EQ_STATIC..t::EQ_STATIC + 128].copy_from_slice(&self.eq.static_curve_db);
+        dst[t::EQ_DYNAMIC..t::EQ_DYNAMIC + 128].copy_from_slice(&self.eq.dynamic_curve_db);
+        dst[t::AUTO_SOURCE..t::AUTO_SOURCE + 128].copy_from_slice(&self.eq.analyzer.source_db);
+        dst[t::AUTO_TARGET..t::AUTO_TARGET + 128].copy_from_slice(&self.eq.analyzer.target_db);
+        dst[t::SCOPE..t::SCOPE + 128].copy_from_slice(&self.scope);
+        dst[t::BAND_DYN_GAIN..t::BAND_DYN_GAIN + 7].copy_from_slice(&self.eq.band_dyn_gain_db);
+        dst[t::BAND_EFF_FREQ..t::BAND_EFF_FREQ + 7].copy_from_slice(&self.eq.band_eff_freq_hz);
+        dst[t::BAND_DET_LEVEL..t::BAND_DET_LEVEL + 7].copy_from_slice(&self.eq.band_det_level_db);
+        dst[t::LFO_X..t::LFO_X + 4].copy_from_slice(&self.lfo_vis_x[..4]);
+        dst[t::LFO_Y..t::LFO_Y + 4].copy_from_slice(&self.lfo_vis_y[..4]);
+        dst[t::ENV..t::ENV + 3].copy_from_slice(&self.env_vis[..3]);
+        dst[t::LFO_X_EXT..t::LFO_X_EXT + 6].copy_from_slice(&self.lfo_vis_x[4..]);
+        dst[t::LFO_Y_EXT..t::LFO_Y_EXT + 6].copy_from_slice(&self.lfo_vis_y[4..]);
+        dst[t::ENV_4] = self.env_vis[3];
+        dst[t::ARP_HELD] = self.arp.held_len() as f32;
+        dst[t::ARP_NOTE] = if self.arp_params.enabled && self.arp.playing().next().is_some() {
             self.arp_last_note as f32
         } else {
             -1.0
         };
-        dst[830] = self.clip.position;
-        dst[831] = if self.clip.is_sounding() {
+        dst[t::CLIP_POS] = self.clip.position;
+        dst[t::CLIP_NOTE] = if self.clip.is_sounding() {
             self.clip.last_note as f32
         } else {
             -1.0
         };
-        (dst[826], dst[827]) = self.fx.meters();
-        dst[800] = self.eq.meter_in_l;
-        dst[801] = self.eq.meter_in_r;
-        dst[802] = self.eq.meter_out_l;
-        dst[803] = self.eq.meter_out_r;
-        dst[804] = self.eq.total_gr_db;
-        dst[805] = self.last_pitch_hz;
-        dst[806] = 0.0;
-        dst[807] = self.current_step as f32;
-        dst[808] = if self.eq.analyzer.analyzing_source { 1.0 } else { 0.0 };
-        dst[809] = if self.eq.analyzer.analyzing_target { 1.0 } else { 0.0 };
-        dst[810] = if self.eq.analyzer.source_has_data { 1.0 } else { 0.0 };
-        dst[811] = if self.eq.analyzer.target_has_data { 1.0 } else { 0.0 };
+        (dst[t::FX_COMP_GR], dst[t::FX_MULTIBAND_GAIN]) = self.fx.meters();
+        dst[t::METER_IN_L] = self.eq.meter_in_l;
+        dst[t::METER_IN_R] = self.eq.meter_in_r;
+        dst[t::METER_OUT_L] = self.eq.meter_out_l;
+        dst[t::METER_OUT_R] = self.eq.meter_out_r;
+        dst[t::TOTAL_GR] = self.eq.total_gr_db;
+        dst[t::PITCH_HZ] = self.last_pitch_hz;
+        dst[t::PITCH_HZ + 1] = 0.0;
+        dst[t::CURRENT_STEP] = self.current_step as f32;
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        dst[t::ANALYZING_SOURCE] = flag(self.eq.analyzer.analyzing_source);
+        dst[t::ANALYZING_TARGET] = flag(self.eq.analyzer.analyzing_target);
+        dst[t::SOURCE_HAS_DATA] = flag(self.eq.analyzer.source_has_data);
+        dst[t::TARGET_HAS_DATA] = flag(self.eq.analyzer.target_has_data);
         dst[OSC_TELE_BASE..TELEMETRY_LEN].fill(-1.0);
         if let Some(v) = self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
             for (o, st) in v.oscs.iter().enumerate() {

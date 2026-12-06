@@ -6,6 +6,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod clips;
 mod formats;
 
 use bass_synth_dsp::session::input::INST_STATE_LEN;
@@ -17,6 +18,8 @@ use bass_synth_dsp::session::warp::Target;
 use bass_synth_dsp::session::{ClipRef, InstKind, Session, TrackKind};
 use bass_synth_dsp::wavetable;
 use bass_synth_dsp::BassSynthEngine;
+
+mod tables;
 
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;

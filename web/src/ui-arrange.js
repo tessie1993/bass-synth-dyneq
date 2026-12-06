@@ -31,7 +31,7 @@ import {
   instApplyKit,
 } from './daw-inst.js';
 import { dawReadJson, dawWriteJson } from './daw-store.js';
-import { DAW_PPQN, dawPeaks, dawReadClipSlot } from './daw-core.js';
+import { DAW_PPQN, dawPeaks } from './daw-core.js';
 
 const ARR_LANE = 96;
 const ARR_RULER = 36;
@@ -1144,7 +1144,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   }
 
   async function saveClipSlot() {
-    const clip = dawReadClipSlot(engine);
+    const clip = engine.clipSlotTicks();
     const name = window.prompt('Name for the piano roll clip', 'Clip ' + new Date().toLocaleTimeString());
     if (!name) return null;
     const ref = await lib.addMidi(name.trim(), clip, { tags: ['Piano roll'] });
@@ -1408,7 +1408,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     }
     if (t.kind !== 'audio') {
       opt('PLACE PIANO ROLL CLIP AT PLAYHEAD', 'arr-place-slot', () => {
-        const c = dawReadClipSlot(engine);
+        const c = engine.clipSlotTicks();
         addItem(t.eid, 'midi', { name: 'Piano roll', notes: c.notes, length: c.length }, snapT(playTick()), c.length);
       });
       opt('EMPTY 1-BAR CLIP AT PLAYHEAD', 'arr-empty-clip', () => addItem(t.eid, 'midi', { name: 'Clip', notes: [], length: 3840 }, snapT(playTick()), 3840));
@@ -2113,10 +2113,7 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
         const l = p - x.start + x.offset;
         return x.looped && x.clip.length > 0 ? l % x.clip.length : l;
       },
-      audition: (pitch, vel = 0.8) => {
-        rawCall('session_inst_note', [t.eid, pitch, vel]);
-        setTimeout(() => rawCall('session_inst_note', [t.eid, pitch, 0]), 160);
-      },
+      audition: (pitch, vel = 0.8) => engine.audition(t.eid, pitch, vel, 0.16),
       notesOp: (op, recs, a = 0, b = 0, c = 0) => rawCall('session_notes_op', [op, recs.length / 7, a, b, c], { pcm: recs, readPcm: 7 }),
       undo: () => histStep(-1),
       redo: () => histStep(1),

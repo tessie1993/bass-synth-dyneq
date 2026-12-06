@@ -52,14 +52,18 @@ pub fn fx_rack_default(id: u32) -> f32 {
 const OWNED_RANGES: [(u32, u32); 6] = [(270, 286), (1400, 1410), (1420, 1430), (1440, 1484), (2000, 2166), (2600, 2807)];
 
 impl BassSynthEngine {
-    /// Empty rack, then the preset's values. Nothing outside the rack params changes.
-    pub fn apply_fx_rack_preset(&mut self, index: usize) {
-        let Some(p) = FX_RACK_PRESETS.get(index) else { return };
+    pub(crate) fn fx_rack_reset_owned(&mut self) {
         for &(a, b) in &OWNED_RANGES {
             for id in a..=b {
                 self.set_param(id, fx_rack_default(id));
             }
         }
+    }
+
+    /// Empty rack, then the preset's values. Nothing outside the rack params changes.
+    pub fn apply_fx_rack_preset(&mut self, index: usize) {
+        let Some(p) = FX_RACK_PRESETS.get(index) else { return };
+        self.fx_rack_reset_owned();
         for &(id, v) in p.params {
             if fx_rack_owned(id) {
                 self.set_param(id, v);
@@ -67,6 +71,33 @@ impl BassSynthEngine {
         }
     }
 }
+
+/// A factory preset for one rack module: the module's param values it sets.
+pub struct FxModulePreset {
+    pub module: u8,
+    pub name: &'static str,
+    pub params: &'static [(u32, f32)],
+}
+
+pub const FX_MODULE_PRESETS: &[FxModulePreset] = &[
+    FxModulePreset { module: 0, name: "Warm Tube", params: &[(271, 0.0), (272, 0.3), (273, 0.6), (274, 110.0), (2070, 0.0)] },
+    FxModulePreset { module: 0, name: "Hard Edge", params: &[(271, 2.0), (272, 0.65), (273, 0.85), (274, 140.0), (2070, 2.0), (2071, 0.0), (2072, 5000.0), (2073, 0.8)] },
+    FxModulePreset { module: 0, name: "Fold Growl", params: &[(271, 4.0), (272, 0.5), (273, 0.7), (274, 100.0), (2070, 1.0), (2071, 0.5), (2072, 800.0), (2073, 1.5)] },
+    FxModulePreset { module: 0, name: "Crushed", params: &[(271, 8.0), (272, 0.4), (273, 1.0), (274, 20.0), (2070, 0.0)] },
+    FxModulePreset { module: 2, name: "Classic OTT", params: &[(281, 0.6), (282, 0.35), (2080, 160.0), (2081, 2400.0), (2082, 0.0), (2083, 0.0), (2084, 0.0)] },
+    FxModulePreset { module: 2, name: "Bright Smash", params: &[(281, 0.85), (282, 0.2), (2080, 120.0), (2081, 3000.0), (2082, -1.0), (2083, 1.0), (2084, 4.0)] },
+    FxModulePreset { module: 3, name: "Ping-Pong 1/8", params: &[(2086, 1.0), (2091, 1.0), (2087, 1.0), (2092, 2.0), (2088, 1.0), (2089, 1.0), (285, 0.45), (286, 0.25), (2094, 700.0), (2095, 0.2)] },
+    FxModulePreset { module: 3, name: "Dotted Dub", params: &[(2086, 1.0), (2091, 1.0), (2087, 1.0), (2092, 2.0), (2088, 1.5), (2089, 1.5), (285, 0.6), (286, 0.3), (2094, 900.0), (2095, 0.25)] },
+    FxModulePreset { module: 3, name: "Slapback", params: &[(2086, 0.0), (2091, 0.0), (2087, 1.0), (284, 110.0), (2088, 1.0), (2089, 1.1), (285, 0.15), (286, 0.25), (2094, 1200.0), (2095, 0.3)] },
+    FxModulePreset { module: 7, name: "Small Room", params: &[(1456, 0.25), (1457, 0.5), (1458, 0.8), (1459, 0.15), (2110, 0.3), (2111, 0.2), (2112, 5.0)] },
+    FxModulePreset { module: 7, name: "Big Plate", params: &[(1456, 0.8), (1457, 0.3), (1458, 1.0), (1459, 0.3), (2110, 0.45), (2111, 0.1), (2112, 25.0)] },
+    FxModulePreset { module: 8, name: "Glue 3:1", params: &[(1461, -20.0), (1462, 3.0), (1463, 25.0), (1464, 160.0), (1465, 3.0), (2062, 1.0)] },
+    FxModulePreset { module: 8, name: "Peak Catch", params: &[(1461, -8.0), (1462, 12.0), (1463, 1.0), (1464, 80.0), (1465, 2.0), (2062, 1.0)] },
+    FxModulePreset { module: 8, name: "Parallel Squash", params: &[(1461, -35.0), (1462, 10.0), (1463, 2.0), (1464, 60.0), (1465, 10.0), (2062, 0.4)] },
+    FxModulePreset { module: 9, name: "Sub Lift", params: &[(2116, 0.0), (1471, 3.0), (1472, 70.0), (2117, 0.707), (1473, 0.0), (2118, 0.0), (1476, 0.0)] },
+    FxModulePreset { module: 9, name: "Mud Cut", params: &[(2116, 2.0), (1472, 30.0), (1473, -4.0), (1474, 280.0), (1475, 1.4), (2118, 0.0), (1476, 1.5), (1477, 7000.0)] },
+    FxModulePreset { module: 9, name: "Band Limit", params: &[(2116, 2.0), (1472, 400.0), (2117, 0.9), (1473, 0.0), (2118, 2.0), (1477, 3000.0), (2119, 0.9)] },
+];
 
 pub const FX_RACK_PRESETS: &[FxRackPreset] = &[
     FxRackPreset { name: "Bass Glue", category: "Bass", params: &[(1400, 9.0), (1401, 8.0), (1402, 12.0), (1403, 0.0), (1404, 1.0), (1405, 2.0), (1406, 3.0), (1407, 4.0), (1408, 5.0), (1409, 6.0), (1410, 7.0), (1460, 1.0), (1461, -20.0), (1462, 3.0), (1463, 25.0), (1464, 160.0), (1465, 3.0), (1470, 1.0), (1471, 1.5), (1472, 80.0), (1473, -2.5), (1474, 320.0), (1475, 1.2), (1476, 1.0), (1477, 6000.0), (2048, 10.0), (2049, 11.0), (2054, 1.0), (2140, 1.0), (2141, 120.0)] },

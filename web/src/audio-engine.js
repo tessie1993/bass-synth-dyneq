@@ -3,12 +3,12 @@
 // inline Blob AudioWorkletProcessor, automatic ScriptProcessorNode fallback, A-H slots,
 // Undo/Redo, Parameter Lock, JSON Patch Export/Import, and External Audio PCM Analysis.
 
-import { PARAM_META, PRESET_NAMES, LEGACY_MOD_DEST_PARAM } from './params.js';
+import { PARAM_META, PRESET_NAMES, LEGACY_MOD_DEST_PARAM, TELE, installEngineTables } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 
-const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
-const _AE_TELEMETRY_LEN = 904;
-const _AE_TELEMETRY_MIN = 812;
+// Set from the engine tables when the shadow engine first loads
+let _AE_ALL_PARAM_IDS = [];
+let _AE_TELEMETRY_LEN = 0;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
 const _AE_WT_PREVIEW_LEN = 64;
@@ -45,48 +45,6 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
-// Standard MIDI file (format 0) from 16th-note steps: [{ note, vel }] with note < 0 as a rest
-export function encodeMidiClip(steps, bpm) {
-  const ppq = 96;
-  const stepTicks = ppq / 4;
-  const ev = [];
-  const vlq = (n) => {
-    const out = [n & 0x7f];
-    while ((n >>= 7) > 0) out.unshift((n & 0x7f) | 0x80);
-    return out;
-  };
-  const us = Math.round(60000000 / Math.max(20, bpm));
-  ev.push(0, 0xff, 0x51, 3, (us >> 16) & 255, (us >> 8) & 255, us & 255);
-  let pending = 0;
-  for (let i = 0; i < steps.length; i++) {
-    const st = steps[i];
-    if (st.note < 0) {
-      pending += stepTicks;
-      continue;
-    }
-    const gate = Math.round(stepTicks * 0.8);
-    ev.push(...vlq(pending), 0x90, st.note & 127, Math.max(1, Math.min(127, Math.round(st.vel * 127))));
-    ev.push(...vlq(gate), 0x80, st.note & 127, 0);
-    pending = stepTicks - gate;
-  }
-  ev.push(...vlq(pending), 0xff, 0x2f, 0);
-  const head = [0x4d, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, (ppq >> 8) & 255, ppq & 255];
-  const trk = [0x4d, 0x54, 0x72, 0x6b, (ev.length >>> 24) & 255, (ev.length >> 16) & 255, (ev.length >> 8) & 255, ev.length & 255];
-  return new Blob([new Uint8Array([...head, ...trk, ...ev])], { type: 'audio/midi' });
-}
-
-export const KEYBOARD_SCALES = Object.freeze([
-  { name: 'Chromatic', steps: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
-  { name: 'Major', steps: [0, 2, 4, 5, 7, 9, 11] },
-  { name: 'Minor', steps: [0, 2, 3, 5, 7, 8, 10] },
-  { name: 'Dorian', steps: [0, 2, 3, 5, 7, 9, 10] },
-  { name: 'Phrygian', steps: [0, 1, 3, 5, 7, 8, 10] },
-  { name: 'Harmonic Minor', steps: [0, 2, 3, 5, 7, 8, 11] },
-  { name: 'Minor Pentatonic', steps: [0, 3, 5, 7, 10] },
-  { name: 'Major Pentatonic', steps: [0, 2, 4, 7, 9] },
-  { name: 'Blues', steps: [0, 3, 5, 6, 7, 10] },
-]);
-
 export class BassSynthAudioEngine {
   constructor() {
     this._ready = false;
@@ -113,11 +71,7 @@ export class BassSynthAudioEngine {
 
     // Authoritative parameter cache & telemetry mirrors
     this._params = {};
-    for (let i = 0; i < _AE_ALL_PARAM_IDS.length; i++) {
-      const id = _AE_ALL_PARAM_IDS[i];
-      this._params[id] = PARAM_META[id].default;
-    }
-    this._telemetry = new Float32Array(_AE_TELEMETRY_LEN);
+    this._telemetry = new Float32Array(0);
     this._bandCurves = Array.from({ length: _AE_BAND_COUNT }, () => new Float32Array(_AE_BAND_BINS));
     // Right / side EQ curves: static bins, then live bins.
     this._rsCurve = new Float32Array(2 * _AE_BAND_BINS);
@@ -239,11 +193,22 @@ export class BassSynthAudioEngine {
     if (this._shadowPtr && this._shadowExports && typeof this._shadowExports.engine_destroy === 'function') {
       this._shadowExports.engine_destroy(this._shadowPtr);
     }
+    const seqBlob = this._seqHost ? this.seqBlobSave() : null;
+    this._seqHost = 0;
     this._shadowExports = instance.exports;
     this._shadowMemory = instance.exports.memory;
+    this._installTables(instance.exports);
     this._shadowHeapF32 = null;
     this._shadowPtr = this._shadowExports.engine_create(sampleRate);
     this._bindShadowHeap();
+    if (seqBlob) this.seqBlobLoad(seqBlob);
+  }
+
+  _installTables(ex) {
+    installEngineTables(ex);
+    if (!_AE_ALL_PARAM_IDS.length) _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map(Number);
+    _AE_TELEMETRY_LEN = TELE.len;
+    if (this._telemetry.length !== TELE.len) this._telemetry = new Float32Array(TELE.len);
   }
 
   _syncParamsFromShadow() {
@@ -270,12 +235,12 @@ export class BassSynthAudioEngine {
       const count = Math.min(_AE_TELEMETRY_LEN, tLen);
       // The shadow engine never plays: keep the live arp/clip positions so the UI does not read "stopped".
       const live = this._workletNode && this._mode === 'worklet';
-      const arpPos = this._telemetry[829];
-      const clipPos = this._telemetry[830];
+      const arpNote = this._telemetry[TELE.arpNote];
+      const clipPos = this._telemetry[TELE.clipPos];
       this._telemetry.set(heap.subarray(off, off + count));
       if (live) {
-        this._telemetry[829] = arpPos;
-        this._telemetry[830] = clipPos;
+        this._telemetry[TELE.arpNote] = arpNote;
+        this._telemetry[TELE.clipPos] = clipPos;
       }
     }
     if (typeof this._shadowExports.engine_band_curve_ptr === 'function') {
@@ -419,7 +384,7 @@ export class BassSynthAudioEngine {
               resolve(false);
             }
           } else if (msg.type === 'telemetry') {
-            if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_MIN) {
+            if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_LEN) {
               this._telemetry.set(msg.telemetry.subarray(0, Math.min(msg.telemetry.length, _AE_TELEMETRY_LEN)));
             }
             if (Array.isArray(msg.bandCurves)) {
@@ -517,7 +482,7 @@ export class BassSynthAudioEngine {
           const tOff = tPtr >>> 2;
           const tLen = typeof this._shadowExports.engine_telemetry_len === 'function'
             ? this._shadowExports.engine_telemetry_len()
-            : _AE_TELEMETRY_MIN;
+            : _AE_TELEMETRY_LEN;
           this._telemetry.set(h.subarray(tOff, tOff + Math.min(tLen, _AE_TELEMETRY_LEN)));
         }
         if (typeof this._shadowExports.engine_band_curve_ptr === 'function') {
@@ -613,6 +578,87 @@ export class BassSynthAudioEngine {
     if (numId >= 400 && numId < 800) {
       this._emit('refresh');
     }
+  }
+
+  // Runs `op(exports, ptr)` on the shadow engine, then mirrors every param it changed to the cache and the worklet.
+  _shadowEdit(op, undo = true) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr) return false;
+    if (undo) this.pushUndo();
+    const result = op(ex, this._shadowPtr);
+    const changed = [];
+    for (let i = 0; i < _AE_ALL_PARAM_IDS.length; i++) {
+      const id = _AE_ALL_PARAM_IDS[i];
+      const v = ex.engine_get_param(this._shadowPtr, id);
+      if (v !== this._params[id]) {
+        this._params[id] = v;
+        changed.push(id, v);
+      }
+    }
+    if (changed.length && this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: changed });
+    }
+    let refresh = false;
+    for (let i = 0; i < changed.length; i += 2) refresh = refresh || (changed[i] >= 400 && changed[i] < 800);
+    if (refresh) this._refreshShadowTelemetry();
+    for (let i = 0; i < changed.length; i += 2) this._emit('param', changed[i], changed[i + 1]);
+    if (refresh) this._emit('refresh');
+    return result;
+  }
+
+  // FX rack edit (engine_fx_rack_op): 'init', 'add' (module, bus), 'remove', 'move' (module, index), 'initModule',
+  // 'modulePreset' (preset index).
+  fxRackOp(name, a = 0, b = 0, undo = true) {
+    const op = ['init', 'add', 'remove', 'move', 'initModule', 'modulePreset'].indexOf(name);
+    if (op < 0) return false;
+    return this._shadowEdit((ex, p) => ex.engine_fx_rack_op(p, op, a >>> 0, b >>> 0), undo);
+  }
+
+  // Modules switched on in `bus`, in processing order.
+  fxRackModules(bus) {
+    const ex = this._shadowExports;
+    const out = [];
+    if (!ex || !this._shadowPtr) return out;
+    for (let i = 0; ; i++) {
+      const m = ex.engine_fx_rack_at(this._shadowPtr, bus >>> 0, i);
+      if (m < 0) return out;
+      out.push(m);
+    }
+  }
+
+  // Preview curve of the FX rack (engine FxCurve: 0 dist shape, 1 dist filter, 2 EQ, 3 delay filter, 4 filter,
+  // 5 compressor), `n` points; a copy, or null before the engine loads.
+  fxCurve(kind, n) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr) return null;
+    const ptr = ex.engine_fx_curve_ptr(this._shadowPtr, kind >>> 0, n >>> 0);
+    return new Float32Array(ex.memory.buffer, ptr, n).slice();
+  }
+
+  // Oscillator source (engine osc_source): whether `o` plays a sample, and the selected source key of a kind,
+  // a pack item id (> 0) or -(factory bank + 1).
+  oscPlaysSample(o) {
+    const ex = this._shadowExports;
+    return !!(ex && this._shadowPtr && ex.engine_osc_plays_sample(this._shadowPtr, o >>> 0));
+  }
+
+  oscSourceKey(o, sample) {
+    const ex = this._shadowExports;
+    return ex && this._shadowPtr ? ex.engine_osc_source_key(this._shadowPtr, o >>> 0, sample ? 1 : 0) : 0;
+  }
+
+  oscSelectPackWavetable(o, id) {
+    return this._shadowEdit((ex, p) => ex.engine_osc_select_pack_wavetable(p, o >>> 0, id >>> 0));
+  }
+
+  oscSelectPackSample(o, id, item) {
+    const flags = (item.loop ? 1 : 0) | (item.tonal ? 2 : 0);
+    const root = item.root == null ? -1 : Number(item.root);
+    return this._shadowEdit((ex, p) => ex.engine_osc_select_pack_sample(p, o >>> 0, id >>> 0, flags, root, Number(item.bpm) || 0));
+  }
+
+  oscSelectFactory(o, sample, bank) {
+    return this._shadowEdit((ex, p) => ex.engine_osc_select_factory(p, o >>> 0, sample ? 1 : 0, bank >>> 0));
   }
 
   getParam(id) {
@@ -763,7 +809,7 @@ export class BassSynthAudioEngine {
     for (let i = 0; i < keys.length; i++) {
       const id = Number(keys[i]);
       if (!Number.isFinite(id)) continue;
-      if (this._locks.has(id) || id === 8) continue; // 8 = transport, never part of a snapshot
+      if (this._locks.has(id) || id === 8 || id === 1512 || id === 1513) continue; // transport, pitch wheel and HOLD are live state
       filtered[id] = Number(snapshot[keys[i]]);
     }
     this._applySnapshotToShadow(filtered);
@@ -848,28 +894,15 @@ export class BassSynthAudioEngine {
     }
   }
 
-  // Keyboard TRANSPOSE / KEY / SCALE: out-of-scale notes conform to the scale
+  // Keyboard TRANSPOSE / KEY / SCALE (engine params 1507-1509): the engine conforms keyboard, MIDI, clip and arp notes
   setKeyboardTuning(t) {
-    this._kbTuning = { transpose: 0, key: 0, scale: 0, ...(this._kbTuning || {}), ...t };
-    this.allNotesOff();
-    this._noteMap = {};
+    if (t.transpose != null) this.setParam(1507, t.transpose);
+    if (t.key != null) this.setParam(1508, t.key);
+    if (t.scale != null) this.setParam(1509, t.scale);
   }
 
   getKeyboardTuning() {
-    return { transpose: 0, key: 0, scale: 0, ...(this._kbTuning || {}) };
-  }
-
-  _mapNote(src) {
-    const t = this.getKeyboardTuning();
-    let n = src + (t.transpose | 0);
-    const sc = KEYBOARD_SCALES[t.scale | 0];
-    if (sc && sc.steps.length < 12) {
-      const rel = (((n - t.key) % 12) + 12) % 12;
-      let best = 0;
-      for (let i = 0; i < sc.steps.length; i++) if (sc.steps[i] <= rel) best = sc.steps[i];
-      n -= rel - best;
-    }
-    return Math.max(0, Math.min(127, n));
+    return { transpose: Math.round(this.getParam(1507)), key: Math.round(this.getParam(1508)), scale: Math.round(this.getParam(1509)) };
   }
 
   // Patch text of a freshly created engine (the reference synth's "Init Preset")
@@ -982,9 +1015,7 @@ export class BassSynthAudioEngine {
 
   noteOn(midiNote, velocity = 0.85) {
     const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
-    const note = this._mapNote(srcNote);
-    this._noteMap = this._noteMap || {};
-    this._noteMap[srcNote] = note;
+    const note = srcNote;
     const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.85));
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'noteOn', note, vel });
@@ -996,9 +1027,7 @@ export class BassSynthAudioEngine {
 
   noteOff(midiNote, releaseVelocity) {
     const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
-    const map = this._noteMap || {};
-    const note = map[srcNote] != null ? map[srcNote] : srcNote;
-    delete map[srcNote];
+    const note = srcNote;
     const vel = Number.isFinite(releaseVelocity) ? Math.max(0, Math.min(1, releaseVelocity)) : null;
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'noteOff', note, vel });
@@ -1249,12 +1278,6 @@ export class BassSynthAudioEngine {
       out.push({ s: heap[o], l: heap[o + 1], p: heap[o + 2], v: heap[o + 3], sel: heap[o + 4] >= 0.5 });
     }
     return out;
-  }
-
-  inScale(root, scale, pitch) {
-    const ex = this._shadowExports;
-    if (!ex || typeof ex.miditool_in_scale !== 'function') return true;
-    return ex.miditool_in_scale(root, scale, pitch) === 1;
   }
 
   // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
@@ -1795,6 +1818,128 @@ export class BassSynthAudioEngine {
     this._emit('refresh');
     return this._locks.has(numId);
   }
+
+  // BEGIN seq
+  // Clip / arp banks, MIDI files, scales, tap tempo and warp mapping, computed by the main-thread engine's SeqHost
+  // (see crates/wasm/src/clips.rs). seqCall passes the host pointer first; `nums` / `bytes` are its buffers.
+  _seqEx() {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.seq_host_create !== 'function') return null;
+    if (!this._seqHost) this._seqHost = ex.seq_host_create();
+    return ex;
+  }
+
+  seqCall(fn, ...args) {
+    const ex = this._seqEx();
+    return ex && typeof ex[fn] === 'function' ? ex[fn](this._seqHost, ...args) : 0;
+  }
+
+  seqBytesIn(bytes) {
+    const ex = this._seqEx();
+    if (!ex) return 0;
+    const p = ex.seq_bytes_reserve(this._seqHost, bytes.length);
+    new Uint8Array(ex.memory.buffer, p, bytes.length).set(bytes);
+    return bytes.length;
+  }
+
+  seqBytesOut(n) {
+    const ex = this._seqEx();
+    return ex ? new Uint8Array(ex.memory.buffer, ex.seq_bytes_ptr(this._seqHost), n).slice() : new Uint8Array(0);
+  }
+
+  seqText(n) {
+    return new TextDecoder().decode(this.seqBytesOut(n));
+  }
+
+  seqTextIn(str) {
+    return this.seqBytesIn(new TextEncoder().encode(String(str || '')));
+  }
+
+  seqNumsIn(values) {
+    const ex = this._seqEx();
+    if (!ex) return 0;
+    const p = ex.seq_nums_reserve(this._seqHost, values.length);
+    new Float64Array(ex.memory.buffer, p, values.length).set(values);
+    return values.length;
+  }
+
+  seqNumsOut(n) {
+    const ex = this._seqEx();
+    return ex ? new Float64Array(ex.memory.buffer, ex.seq_nums_ptr(this._seqHost), n).slice() : new Float64Array(0);
+  }
+
+  seqBlobSave() {
+    return this.seqBytesOut(this.seqCall('seq_blob_save'));
+  }
+
+  seqBlobLoad(bytes) {
+    return !!(bytes && bytes.length && this.seqBytesIn(bytes) && this.seqCall('seq_blob_load', bytes.length));
+  }
+
+  // Standard MIDI file -> { notes: [{ start, len, pitch, vel }], length, bpm } in ticks at 960 PPQN.
+  midiParseDaw(arrayBuffer) {
+    const n = this.seqBytesIn(new Uint8Array(arrayBuffer)) ? this.seqCall('midi_parse_daw', arrayBuffer.byteLength) : -1;
+    if (n < 0) throw new Error(n === -2 ? 'Time-code MIDI files are not supported' : 'Not a MIDI file');
+    const v = this.seqNumsOut(n * 4);
+    const notes = [];
+    for (let i = 0; i < n; i++) notes.push({ start: v[i * 4], len: v[i * 4 + 1], pitch: v[i * 4 + 2], vel: v[i * 4 + 3] });
+    return { notes, length: this.seqCall('seq_result', 0), bpm: this.seqCall('seq_result', 1) || null };
+  }
+
+  // The synth clip as { notes, length } in 960 PPQN ticks (unpacked by the engine).
+  clipSlotTicks() {
+    const vals = [this.getParam(1930)];
+    for (let i = 0; i < 60; i++) vals.push(this.getParam(1940 + i));
+    const n = this.seqNumsIn(vals) ? this.seqCall('clip_slot_ticks', vals.length) : 0;
+    const v = this.seqNumsOut(n * 4);
+    const notes = [];
+    for (let i = 0; i < n; i++) notes.push({ start: v[i * 4], len: v[i * 4 + 1], pitch: v[i * 4 + 2], vel: v[i * 4 + 3] });
+    return { notes, length: n ? this.seqCall('seq_result', 0) : Math.round(this.getParam(1930)) * 240 };
+  }
+
+  // Hands the engine's arp / clip slot parameters to the banks; true when the active slots changed.
+  seqPull() {
+    if (!this._seqPullIds) this._seqPullIds = Array.from(this.seqNumsOut(this.seqCall('seq_pull_ids')));
+    const vals = this._seqPullIds.map((id) => this.getParam(id));
+    return !!(vals.length && this.seqNumsIn(vals) && this.seqCall('seq_pull', vals.length));
+  }
+
+  // [{ name, mask }] of the engine's scales; mask bit k = pitch class k above the key.
+  scaleList() {
+    const ex = this._seqEx();
+    if (!ex) return [];
+    const out = [];
+    for (let i = 0; i < ex.scale_count(); i++) out.push({ name: this.seqText(this.seqCall('scale_name', i)), mask: ex.scale_mask(i) });
+    return out;
+  }
+
+  // One TAP TEMPO press; returns the tapped tempo or 0.
+  tapTempo() {
+    return this.seqCall('kb_tap', performance.now());
+  }
+
+  // A note released by the engine after `seconds` (track 0 = the synth).
+  audition(track, note, vel = 0.8, seconds = 0.15) {
+    if (this.ensureRunning) Promise.resolve(this.ensureRunning()).catch(() => {});
+    return this.sessionCall('session_audition', [track | 0, note | 0, vel, seconds]);
+  }
+
+  // Warp markers [{ frame, beat }] for beatToSrc / srcToBeat.
+  warpMarkers(markers) {
+    const flat = [];
+    markers.forEach((m) => flat.push(m.frame, m.beat));
+    this.seqNumsIn(flat);
+    return this.seqCall('warp_markers_set', markers.length);
+  }
+
+  beatToSrc(beat) {
+    return this.seqCall('warp_beat_to_src', beat);
+  }
+
+  srcToBeat(frame) {
+    return this.seqCall('warp_src_to_beat', frame);
+  }
+  // END seq
 
   // BEGIN session
   // Pass-through to the engine's session_* exports. Resolves to { value, pcm, text, doc }; `opts.pcm` is copied into the
