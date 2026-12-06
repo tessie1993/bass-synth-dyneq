@@ -81,10 +81,13 @@ pub const CLIP_PATTERN_INDEX: usize = 4;
 pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
 /// Time constant smoothing matrix values into FX params (voice handoffs, stepped sources).
 const FX_MOD_SMOOTH_S: f32 = 0.002;
+/// Time constant of the macro, mod wheel, aftertouch and pitch bend sources.
+const CTL_SMOOTH_S: f32 = 0.005;
 pub const DEFAULT_MASTER_GAIN: f32 = 0.78;
 pub const MAX_GLIDE_MS: f32 = 1500.0;
 
-/// Everything a matrix slot can read, all in 0..1.
+/// Everything a matrix slot can read, all in 0..1 (pitch bend centred on 0.5).
+#[derive(Clone, Copy)]
 struct SourceCtx<'a> {
     envs: &'a [f32; NUM_ENVS],
     lfos: &'a [f32; NUM_LFOS],
@@ -135,18 +138,82 @@ fn source_value(src: ModSource, c: &SourceCtx, slot: usize) -> f32 {
     }
 }
 
+/// Source value after the slot curve: 0..1, or -1..1 for bipolar sources (curved symmetrically).
+#[inline(always)]
+fn shaped_source(src: ModSource, c: &SourceCtx, idx: usize, curve: f32) -> f32 {
+    let v = source_value(src, c, idx);
+    if src.is_bipolar() {
+        let x = (v * 2.0 - 1.0).clamp(-1.0, 1.0);
+        if curve != 0.0 { x.signum() * x.abs().powf(4.0_f32.powf(-curve)) } else { x }
+    } else if curve != 0.0 {
+        v.clamp(0.0, 1.0).powf(4.0_f32.powf(-curve))
+    } else {
+        v
+    }
+}
+
+/// Macros after macro-to-macro slots. Each pass reads the previous one, starting from `base`, so a
+/// chain resolves whatever the slot order and a loop is cut after NUM_MACROS passes.
+fn resolve_macros(slots: &[ModSlot; NUM_MOD_SLOTS], mac: &[u8], base: &[f32; NUM_MACROS], c: &SourceCtx) -> [f32; NUM_MACROS] {
+    let mut cur = *base;
+    for _ in 0..NUM_MACROS {
+        let pass = SourceCtx { macros: &cur, ..*c };
+        let mut next = *base;
+        for &si in mac {
+            let slot = &slots[si as usize];
+            next[(slot.dest - 10) as usize] += slot_value(slot, si as usize, &pass);
+        }
+        for m in &mut next {
+            *m = m.clamp(0.0, 1.0);
+        }
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+/// Sources with one value for the whole engine, readable with no voice sounding.
+fn global_source(src: ModSource, lfos: &[LfoParams; NUM_LFOS], macro_glob: &[bool; NUM_MACROS]) -> bool {
+    match src.kind() {
+        SourceKind::None | SourceKind::ModWheel | SourceKind::Aftertouch | SourceKind::PitchBend | SourceKind::Fixed | SourceKind::Eq(_) => true,
+        SourceKind::Macro(i) => macro_glob[i],
+        SourceKind::Lfo(i) => lfos[i].mono,
+        _ => false,
+    }
+}
+
+/// Dynamic EQ destinations applied through the per-sample shift / band offsets.
+fn is_eq_voice_dest(id: u32) -> bool {
+    id == 402 || (500..=709).contains(&id) && matches!((id - 500) % 30, 2 | 3 | 8)
+}
+
+fn eq_voice_mod(mt: &mut ModTargets, id: u32, val: f32) {
+    if id == 402 {
+        mt.eq_shift_st += val * 48.0;
+        return;
+    }
+    let bi = ((id - 500) / 30) as usize;
+    match (id - 500) % 30 {
+        2 => mt.eq_band_freq_st[bi] += val * modulation::mod_span(502),
+        3 => mt.eq_band_gain_db[bi] += val * 48.0,
+        _ => mt.eq_band_dyn_db[bi] += val * 48.0,
+    }
+}
+
+#[inline(always)]
+fn follow(x: &mut f32, target: f32, c: f32) {
+    let d = target - *x;
+    *x = if d.abs() < 1e-7 { target } else { *x + c * d };
+}
+
 #[inline(always)]
 fn slot_value(slot: &ModSlot, idx: usize, c: &SourceCtx) -> f32 {
-    let mut src = source_value(slot.source, c, idx);
-    if slot.curve != 0.0 {
-        src = src.clamp(0.0, 1.0).powf(4.0_f32.powf(-slot.curve));
-    }
-    let mut val = if slot.bipolar { (src * 2.0 - 1.0) * slot.amount } else { src * slot.amount };
+    let src = shaped_source(slot.source, c, idx, slot.curve);
+    let mut val = if slot.bipolar && !slot.source.is_bipolar() { (src * 2.0 - 1.0) * slot.amount } else { src * slot.amount };
     if slot.aux != ModSource::None {
-        let mut aux = source_value(slot.aux, c, idx);
-        if slot.aux_curve != 0.0 {
-            aux = aux.clamp(0.0, 1.0).powf(4.0_f32.powf(-slot.aux_curve));
-        }
+        let aux = shaped_source(slot.aux, c, idx, slot.aux_curve);
         val *= if slot.aux_invert { 1.0 - aux } else { aux };
     }
     val * slot.output
@@ -393,6 +460,13 @@ pub struct BassSynthEngine {
     pub sub_route: OscRoute,
     pub mod_wheel: f32,
     pub aftertouch: f32,
+    /// Macros, mod wheel, aftertouch and pitch bend (st) as the matrix reads them, gliding to the set values.
+    ctl_macros: [f32; NUM_MACROS],
+    ctl_wheel: f32,
+    ctl_aftertouch: f32,
+    ctl_bend_st: f32,
+    /// Per matrix slot driving the dynamic EQ: value from the newest voice, held while none sounds.
+    eq_mod_hold: [f32; NUM_MOD_SLOTS],
     note_alt: bool,
 
     pub osc_params: [OscParams; 3],
@@ -493,6 +567,11 @@ impl BassSynthEngine {
             sub_route: OscRoute::DirectOut,
             mod_wheel: 0.0,
             aftertouch: 0.0,
+            ctl_macros: [0.0; NUM_MACROS],
+            ctl_wheel: 0.0,
+            ctl_aftertouch: 0.0,
+            ctl_bend_st: 0.0,
+            eq_mod_hold: [0.0; NUM_MOD_SLOTS],
             note_alt: true,
             osc_params: [OscParams::default(); 3],
             sub_params: SubParams::default(),
@@ -568,6 +647,15 @@ impl BassSynthEngine {
         }
         self.clip_params = clip_params;
         self.active_preset = idx;
+        self.snap_controls();
+    }
+
+    /// Controller sources jump to their set values (a preset load does not glide).
+    fn snap_controls(&mut self) {
+        self.ctl_macros = self.macros;
+        self.ctl_wheel = self.mod_wheel;
+        self.ctl_aftertouch = self.aftertouch;
+        self.ctl_bend_st = self.pitch_bend_st;
     }
 
     /// Defaults for controls that presets and pre-BSP3 patches do not carry.
@@ -657,6 +745,7 @@ impl BassSynthEngine {
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();
+        self.snap_controls();
     }
 
     pub fn active_voice_count(&self) -> usize {
@@ -757,6 +846,10 @@ impl BassSynthEngine {
     }
 
     fn trigger_note_on(&mut self, note: u8, velocity: f32) {
+        // A note from silence starts at the controllers' set values
+        if !self.voices.iter().any(|v| v.active) {
+            self.snap_controls();
+        }
         let vel = velocity.clamp(0.05, 1.0);
         self.note_counter += 1;
         let target_midi = note as f32;
@@ -963,10 +1056,9 @@ impl BassSynthEngine {
         let mix_g = self.mix.gains();
         let dt = 1.0 / sr;
         let mut lfo_used = [false; NUM_LFOS];
-        let mut macro_dest_used = false;
         let mut env_dest_used = false;
         let mut lfo_dest_used = false;
-        let pitch_bend_src = 0.5 + 0.5 * (self.pitch_bend_st / modulation::PITCH_BEND_RANGE_ST).clamp(-1.0, 1.0);
+        let ctl_c = 1.0 - (-1.0 / (CTL_SMOOTH_S * sr)).exp();
         // Global FX destinations: the slots driving them and the distinct params, found once per block
         const NO_FX: u8 = u8::MAX;
         let mut fx_slot_dest = [NO_FX; NUM_MOD_SLOTS];
@@ -1013,6 +1105,7 @@ impl BassSynthEngine {
         let mut eq_slot_dest = [NO_FX; NUM_MOD_SLOTS];
         let mut eq_dests = [0u32; NUM_MOD_SLOTS];
         let mut eq_n_dests = 0;
+        let mut eq_slot = [false; NUM_MOD_SLOTS];
         let (mut eq_band_mask, mut eq_on_mask, mut eq_edges, mut eq_src_used) = (0u8, 0u8, false, false);
         for (si, slot) in self.mod_slots.iter().enumerate() {
             if slot.bypass || slot.source == ModSource::None {
@@ -1046,7 +1139,14 @@ impl BassSynthEngine {
                 };
                 eq_slot_dest[si] = k as u8;
             }
+            eq_slot[si] = eq_slot_dest[si] != NO_FX || is_eq_voice_dest(slot.dest);
         }
+        for (si, &on) in eq_slot.iter().enumerate() {
+            if !on {
+                self.eq_mod_hold[si] = 0.0;
+            }
+        }
+        let eq_any = eq_slot.contains(&true);
         self.eq.mod_band_mask = eq_band_mask;
         self.eq.mod_on_mask = eq_on_mask;
         self.eq.mod_edges = eq_edges;
@@ -1068,7 +1168,6 @@ impl BassSynthEngine {
             }
         }
         self.eq_sw_n = n;
-        let mut eq_raw = [0.0_f32; NUM_MOD_SLOTS];
         // Switch states survive only while something still drives them
         let mut n = 0;
         for i in 0..self.fx_sw_n {
@@ -1079,11 +1178,16 @@ impl BassSynthEngine {
             }
         }
         self.fx_sw_n = n;
-        for slot in &self.mod_slots {
+        let mut mac_slots = [0u8; NUM_MOD_SLOTS];
+        let mut n_mac = 0;
+        for (si, slot) in self.mod_slots.iter().enumerate() {
             if slot.bypass || slot.dest == 0 {
                 continue;
             }
-            macro_dest_used |= (10..=17).contains(&slot.dest);
+            if (10..=17).contains(&slot.dest) && slot.source != ModSource::None {
+                mac_slots[n_mac] = si as u8;
+                n_mac += 1;
+            }
             env_dest_used |= matches!(slot.dest, 200..=229 | 290..=297);
             lfo_dest_used |= matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 >= 6;
             for src in [slot.source, slot.aux] {
@@ -1091,6 +1195,26 @@ impl BassSynthEngine {
                     lfo_used[i] = true;
                 }
             }
+        }
+        // Slots reading only engine-wide sources keep driving FX and EQ while no voice sounds
+        let mut macro_glob = [true; NUM_MACROS];
+        for _ in 0..NUM_MACROS {
+            let mut changed = false;
+            for &si in &mac_slots[..n_mac] {
+                let slot = &self.mod_slots[si as usize];
+                let d = (slot.dest - 10) as usize;
+                if macro_glob[d] && !(global_source(slot.source, &self.lfo_params, &macro_glob) && global_source(slot.aux, &self.lfo_params, &macro_glob)) {
+                    macro_glob[d] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut glob_slot = [false; NUM_MOD_SLOTS];
+        for (g, slot) in glob_slot.iter_mut().zip(&self.mod_slots) {
+            *g = global_source(slot.source, &self.lfo_params, &macro_glob) && global_source(slot.aux, &self.lfo_params, &macro_glob);
         }
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
         let sess_on = self.session.engaged();
@@ -1164,9 +1288,13 @@ impl BassSynthEngine {
             let mut eq_age = None;
             let mut captured_vis = false;
             let mut vis_age = 0;
-            if eq_n_dests > 0 {
-                eq_raw = [0.0; NUM_MOD_SLOTS];
+            for (m, &t) in self.ctl_macros.iter_mut().zip(&self.macros) {
+                follow(m, t, ctl_c);
             }
+            follow(&mut self.ctl_wheel, self.mod_wheel, ctl_c);
+            follow(&mut self.ctl_aftertouch, self.aftertouch, ctl_c);
+            follow(&mut self.ctl_bend_st, self.pitch_bend_st, ctl_c);
+            let pitch_bend_src = 0.5 + 0.5 * (self.ctl_bend_st / modulation::PITCH_BEND_RANGE_ST).clamp(-1.0, 1.0);
 
             self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
             self.song_secs += dt as f64;
@@ -1335,11 +1463,11 @@ impl BassSynthEngine {
                 let mut ctx = SourceCtx {
                     envs: &env_vals,
                     lfos: &lfo_vals,
-                    macros: &self.macros,
+                    macros: &self.ctl_macros,
                     velocity: v.velocity,
-                    note_norm: ((note_pos - 24.0) / 60.0).clamp(0.0, 1.0),
-                    mod_wheel: self.mod_wheel,
-                    aftertouch: self.aftertouch,
+                    note_norm: (note_pos / 127.0).clamp(0.0, 1.0),
+                    mod_wheel: self.ctl_wheel,
+                    aftertouch: self.ctl_aftertouch,
                     pitch_bend: pitch_bend_src,
                     note_rand: v.note_rand,
                     rand_seed: v.rand_seed,
@@ -1349,19 +1477,15 @@ impl BassSynthEngine {
                     eq: &self.eq.mod_src,
                 };
                 // Macros can be destinations: resolve them first so slots reading a macro see the result
-                let mut macros = self.macros;
-                if macro_dest_used {
-                    for (si, slot) in self.mod_slots.iter().enumerate() {
-                        if slot.bypass || slot.source == ModSource::None || !(10..=17).contains(&slot.dest) {
-                            continue;
-                        }
-                        let m = &mut macros[(slot.dest - 10) as usize];
-                        *m = (*m + slot_value(slot, si, &ctx)).clamp(0.0, 1.0);
-                    }
+                let macros;
+                if n_mac > 0 {
+                    macros = resolve_macros(&self.mod_slots, &mac_slots[..n_mac], &self.ctl_macros, &ctx);
                     ctx.macros = &macros;
                 }
                 let mut any_param_mod = false;
-                let eq_newest = eq_n_dests > 0 && eq_age.map_or(true, |a| v.age > a);
+                // Global destinations (EQ, mono LFOs) follow the newest voice
+                let newest = eq_age.map_or(true, |a| v.age > a);
+                let eq_newest = eq_any && newest;
                 if env_dest_used {
                     v.env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
                 }
@@ -1378,10 +1502,10 @@ impl BassSynthEngine {
                         continue;
                     }
                     let val = slot_value(slot, si, &ctx);
+                    if eq_newest && eq_slot[si] {
+                        self.eq_mod_hold[si] = val;
+                    }
                     if eq_slot_dest[si] != NO_FX {
-                        if eq_newest {
-                            eq_raw[si] = val;
-                        }
                         continue;
                     }
                     let id = slot.dest;
@@ -1437,16 +1561,7 @@ impl BassSynthEngine {
                                 *m += val;
                             }
                         }
-                        402 => mt.eq_shift_st += val * 48.0,
-                        500..=709 => {
-                            let bi = ((id - 500) / 30) as usize;
-                            match (id - 500) % 30 {
-                                2 => mt.eq_band_freq_st[bi] += val * modulation::mod_span(502),
-                                3 => mt.eq_band_gain_db[bi] += val * 48.0,
-                                8 => mt.eq_band_dyn_db[bi] += val * 48.0,
-                                _ => {}
-                            }
-                        }
+                        _ if eq_slot[si] => eq_voice_mod(&mut mt, id, val),
                         _ => {}
                     }
                 }
@@ -1459,9 +1574,11 @@ impl BassSynthEngine {
                     *st += (c + m).clamp(-64.0, 64.0);
                 }
                 v.lfo_rate_oct = mt.lfo_rate_oct;
-                self.mono_lfo_rate_oct = mt.lfo_rate_oct;
-                if lfo_dest_used {
-                    self.mono_lfo_mod = v.lfo_mod;
+                if newest {
+                    self.mono_lfo_rate_oct = mt.lfo_rate_oct;
+                    if lfo_dest_used {
+                        self.mono_lfo_mod = v.lfo_mod;
+                    }
                 }
                 if any_param_mod {
                     for o in &mut osc_p {
@@ -1482,7 +1599,7 @@ impl BassSynthEngine {
                 }
 
                 // The EQ is global: it follows the newest voice, like the FX
-                if eq_age.map_or(true, |a| v.age > a) {
+                if newest {
                     eq_age = Some(v.age);
                     eq_shift_mod = mt.eq_shift_st;
                     eq_band_freq_st = mt.eq_band_freq_st;
@@ -1673,6 +1790,55 @@ impl BassSynthEngine {
                 }
             }
 
+            // No voice: FX and EQ slots on engine-wide sources stay live, the rest hold the newest voice's value
+            let mut eq_live = eq_age.is_some();
+            if eq_age.is_none() && (fx_n_slots > 0 || eq_any) {
+                let envs = [0.0_f32; NUM_ENVS];
+                let mut ctx = SourceCtx {
+                    envs: &envs,
+                    lfos: &mono_vals,
+                    macros: &self.ctl_macros,
+                    velocity: 0.0,
+                    note_norm: 0.0,
+                    mod_wheel: self.ctl_wheel,
+                    aftertouch: self.ctl_aftertouch,
+                    pitch_bend: pitch_bend_src,
+                    note_rand: [0.0; 2],
+                    rand_seed: 0,
+                    note_alt: 0.0,
+                    release_velocity: 0.0,
+                    active_voices,
+                    eq: &self.eq.mod_src,
+                };
+                let macros;
+                if n_mac > 0 {
+                    macros = resolve_macros(&self.mod_slots, &mac_slots[..n_mac], &self.ctl_macros, &ctx);
+                    ctx.macros = &macros;
+                }
+                let mut mt = ModTargets::default();
+                for &si in &live_slots[..n_live] {
+                    let si = si as usize;
+                    let slot = &self.mod_slots[si];
+                    if fx_slot_dest[si] != NO_FX {
+                        if glob_slot[si] {
+                            self.fx_mod_raw[si] = slot_value(slot, si, &ctx);
+                        }
+                    } else if eq_slot[si] {
+                        if glob_slot[si] {
+                            self.eq_mod_hold[si] = slot_value(slot, si, &ctx);
+                        }
+                        if eq_slot_dest[si] == NO_FX {
+                            eq_voice_mod(&mut mt, slot.dest, self.eq_mod_hold[si]);
+                        }
+                    }
+                }
+                eq_shift_mod = mt.eq_shift_st;
+                eq_band_freq_st = mt.eq_band_freq_st;
+                eq_band_gain_db = mt.eq_band_gain_db;
+                eq_band_dyn_db = mt.eq_band_dyn_db;
+                eq_live = eq_any;
+            }
+
             // No voice sounding: mono and FREE LFOs keep running on the clock, so the display does too
             if !captured_vis && tick16 {
                 for li in 0..NUM_LFOS {
@@ -1780,7 +1946,7 @@ impl BassSynthEngine {
                 self.sc_eq_keys(pre_eq_l, pre_eq_r, fx_l, fx_r);
             }
 
-            if eq_age.is_some() {
+            if eq_live {
                 let eqp = &self.eq.params;
                 eq_shift_mod = (eqp.shift_st + eq_shift_mod).clamp(-24.0, 24.0) - eqp.shift_st;
                 for (bi, band) in eqp.bands.iter().enumerate() {
@@ -1791,12 +1957,12 @@ impl BassSynthEngine {
                     }
                 }
             }
-            let eq_saved = if eq_n_dests > 0 && eq_age.is_some() {
+            let eq_saved = if eq_n_dests > 0 && eq_live {
                 let saved = self.eq.params;
                 let mut off = [0.0_f32; NUM_MOD_SLOTS];
                 for si in 0..NUM_MOD_SLOTS {
                     if eq_slot_dest[si] != NO_FX {
-                        off[eq_slot_dest[si] as usize] += eq_raw[si];
+                        off[eq_slot_dest[si] as usize] += self.eq_mod_hold[si];
                     }
                 }
                 for (k, &id) in eq_dests[..eq_n_dests].iter().enumerate() {
@@ -1912,31 +2078,21 @@ impl BassSynthEngine {
         self.sample_lib.view(bank, kind, out);
     }
 
-    /// Flat numeric parameter setter for WASM/UI/Plugin automation.
-    ///
-    /// ID Map:
-    /// - 0..19: Global (0=MasterGain, 1=BPM, 2=Mono, 3=GlideMs, 4=PitchBendSt, 5=FilterSeries, 8=PatternPlay, 9=PatternIdx, 10..13=Macros 1..4)
-    /// - 100..159: OSC A (100+k), OSC B (120+k), OSC C (140+k)
-    ///   k: 0=Enabled, 1=Mode, 2=Bank, 3=Octave, 4=Semitone, 5=Fine, 6=WtPos, 7=Unison, 8=Detune, 9=Blend, 10=Spread, 11=Phase, 12=PhaseRand, 13=Warp1Mode, 14=Warp1Amt, 15=Warp2Mode, 16=Warp2Amt, 17=Pan, 18=Level, 19=Route
-    /// - 160..169: Sub (160=Enabled, 161=Shape, 162=Octave, 163=Level, 164=Pan, 165=DirectOut)
-    /// - 170..179: Noise (170=Enabled, 171=Type, 172=Level, 173=Pitch, 174=OneShot, 175=Route)
-    /// - 180..199: Filter 1 (180+k) & Filter 2 (190+k)
-    ///   k: 0=Enabled, 1=Type, 2=CutoffHz, 3=Res, 4=Drive, 5=Fat, 6=Mix, 7=Keytrack
-    /// - 200..229: Envelopes 1..3 (200+i*10 + k: 0=Atk, 1=Hold, 2=Dec, 3=Sus, 4=Rel)
-    /// - 230..269: LFOs 1..4 (230+i*10 + k: 0=Mode, 1=Shape, 2=Trig, 3=RateHz, 4=BpmSync, 5=SyncDiv, 6=Smooth, 7=Phase)
-    /// - 270..299: FX Rack (270=DistEn, 271=DistType, 272=DistDrive, 273=DistMix, 274=DistSplitHz, 275=HyperEn, 276=HyperMix, 277=HyperDetune, 278=DimSize, 279=DimMix, 280=OttEn, 281=OttDepth, 282=OttTime, 283=DelayEn, 284=DelayMs, 285=DelayFb, 286=DelayMix, 287=MonoBelowHz)
-    /// - 300..347: Mod Matrix slots 0..11 (300+i*4 + k: 0=Source, 1=Dest, 2=Amount, 3=Bipolar)
-    /// - 400..439: MAutoDynamicEq Global:
-    ///   400=Enabled, 401=DryWet, 402=ShiftSt, 403=InputGainDb, 404=OutputGainDb, 405=SoftSat, 406=Analog, 407=SmoothnessPct, 408=NonlinearGain, 409=MsMode, 410=Agc, 411=SafetyLim, 412=HpEn, 413=HpFreq, 414=HpSlopeDb, 415=LpEn, 416=LpFreq, 417=LpSlopeDb, 418=AutoListenActive, 419=AutoListenFreq, 420=AutoListenQ, 421=AutoEqMaxBands, 422=AnalyzerPaused
-    /// - 500..709: MAutoDynamicEq Bands 0..6 (500 + band*30 + k):
-    ///   0=Enabled, 1=FilterType, 2=FreqHz, 3=GainDb, 4=Q, 5=Slope, 6=Channel,
-    ///   7=DynEnabled, 8=DynGainDb, 9=ThresholdDb, 10=LevelGainDb, 11=AttackMs, 12=ReleaseMs,
-    ///   13=TransientMix, 14=RmsMs, 15=PeakHoldMs, 16=DetDelayMs, 17=LinkCh, 18=DetMode,
-    ///   19=(legacy sidechain, read as InputTap on import), 20=InputTap, 21=Shape, 22=BpEnabled, 23=BpFreq, 24=BpQ,
-    ///   25=HarmDepth, 26=HarmLinear, 27=HarmSemitones, 28=HarmMaxCount, 29=HarmGridMask
-    /// - 710..716: Band Harmonics DynamicsByFundamental (710 + band)
-    /// - 720..751: MAutoDynamicEq 4 Modulators (720 + m*8 + k):
-    ///   0=Enabled, 1=Mode, 2=TargetBand, 3=TargetParam, 4=RateHz, 5=Depth, 6=PitchOffsetSt
+    /// Flat numeric parameter setter for WASM/UI/Plugin automation. ID map (web/src/params.js names them all):
+    /// - 0..19 global: 0 master, 1 BPM, 2 mono, 3 glide ms, 4 pitch bend st, 5 filter series, 8/9 pattern play/index,
+    ///   10..17 macros 1-8, 18 legato, 19 porta always
+    /// - 100..159 OSC A/B/C (100 + 20*osc + k), 160..165 sub, 170..175 noise, 180..199 filter 1/2 (180 + 10*f + k)
+    /// - 200..229 ENV 1-3 and 290..297 ENV 4; 230..269 LFO 1-4 and 1100..1159 LFO 5-10 (10 per LFO);
+    ///   1200..1399 drawn LFO points and extras, 1700..1799 more LFO options
+    /// - 270..287, 1400..1431, 1440..1484, 2000..2199 FX rack; 2600..2823 sidechain
+    /// - 400..422 dynamic EQ global, 500..709 EQ bands (500 + 30*band + k), 710..716 harmonics, 720..751 EQ modulators
+    /// - matrix: slots 0-31 at 800 + 8*slot + k and slots 32-63 at 3000 + 8*(slot-32) + k
+    ///   (k: 0 source, 1 dest, 2 amount, 3 bipolar, 4 bypass, 5 aux, 6 curve, 7 aux invert);
+    ///   output 1820..1851 / 3256..3287, aux curve 2360..2391 / 3288..3319
+    /// - 1500..1506, 1900..1939, 3500..3535 arp and clip; 1600..1664 step clip, 1940..1999 clip notes
+    /// - 1800..1812 and 1852 performance (mod wheel, aftertouch, porta, legato inversion, stacks, FX mod smoothing),
+    ///   2200..2235 sample/wavetable slots, 2300..2345 mixer, 2400..2421 voicing and envelope curves,
+    ///   2500..2559 unison/granular/spectral, 3700..3702 coarse pitch
     pub fn set_param(&mut self, id: u32, v: f32) {
         if !v.is_finite() {
             return;
@@ -2704,22 +2860,14 @@ impl BassSynthEngine {
         }
     }
 
-    /// Pack all live telemetry into a contiguous `f32` buffer for zero-copy WASM -> UI readout!
-    /// Layout (total = 812 floats):
-    /// - [0..128]:    live FFT spectrum (dB)
-    /// - [128..256]:  static EQ curve (dB)
-    /// - [256..384]:  live dynamic EQ curve (dB)
-    /// - [384..512]:  Auto-EQ Source ("Ideal") curve (dB)
-    /// - [512..640]:  Auto-EQ Target ("This") curve (dB)
-    /// - [640..768]:  output oscilloscope waveform
-    /// - [768..775]:  band[0..7] live dynamic gain (dB)
-    /// - [775..782]:  band[0..7] effective frequency (Hz, includes pitch tracking & shift!)
-    /// - [782..789]:  band[0..7] detector level (dB)
-    /// - [789..793]:  LFO X [0..4]
-    /// - [793..797]:  LFO Y [0..4]
-    /// - [797..800]:  ENV [0..3]
-    /// - [800..808]:  meters: in_l, in_r, out_l, out_r, total_gr_db, tracked_pitch_hz, (unused), current_step
-    /// - [808..812]:  flags: analyzing_source, analyzing_target, source_has_data, target_has_data
+    /// Packs live telemetry into `dst` (TELEMETRY_LEN = 904 floats):
+    /// - [0..768]: spectrum, static EQ curve, dynamic EQ curve, Auto-EQ source and target (dB), scope; 128 each
+    /// - [768..789]: per band dynamic gain dB, effective frequency Hz, detector level dB; 7 each
+    /// - [789..800]: LFO 1-4 X, LFO 1-4 Y, ENV 1-3
+    /// - [800..812]: meters in L/R, out L/R, total GR dB, tracked pitch Hz, unused, current step, 4 analyzer flags
+    /// - [812..832]: LFO 5-10 X, LFO 5-10 Y, ENV 4, arp held count, FX meters (2), arp note, clip position, clip note
+    /// - [832..859]: oscillator playheads and grain positions (OSC_TELE_BASE), -1 when idle
+    /// - [864..903]: sidechain per FX module (SC_TELE_BASE)
     pub fn write_telemetry(&self, dst: &mut [f32]) {
         if dst.len() < TELEMETRY_LEN {
             return;
@@ -3945,8 +4093,8 @@ mod reference_fn_tests {
         assert!(level_from(25.0, &[(1800, 0.0)]) < 1e-4, "mod wheel down");
         assert!(level_from(26.0, &[(1801, 1.0)]) > 0.02, "aftertouch pressed");
         assert!(level_from(26.0, &[(1801, 0.0)]) < 1e-4, "aftertouch released");
-        let (up, rest, down) = (level_from(27.0, &[(4, 12.0)]), level_from(27.0, &[(4, 0.0)]), level_from(27.0, &[(4, -12.0)]));
-        assert!(up > 0.02 && down < 1e-4 && rest > up * 0.3 && rest < up * 0.7, "pitch bend {down} / {rest} / {up}");
+        let (up, half, rest, down) = (level_from(27.0, &[(4, 24.0)]), level_from(27.0, &[(4, 12.0)]), level_from(27.0, &[(4, 0.0)]), level_from(27.0, &[(4, -24.0)]));
+        assert!(up > 0.02 && down < 1e-4 && rest < 1e-4 && half > up * 0.3 && half < up * 0.7, "pitch bend {down} / {rest} / {half} / {up}");
         assert!(level_from(34.0, &[]) > 0.02, "fixed source is always 1");
         let mut e = init();
         e.set_param(800, 35.0);

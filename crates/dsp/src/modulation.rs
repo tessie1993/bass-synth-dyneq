@@ -1,8 +1,5 @@
-//! Modulation System:
-//! - 3 AHDSR Envelopes (ENV 1 Amp w/ quadratic sustain, ENV 2, ENV 3)
-//! - 4 LFOs with Normal (8 bass shapes), Chaos Lorenz, Chaos Rössler, S&H, and Path modes
-//! - 4 Performance Macros
-//! - 32-Slot Modulation Matrix: any continuous parameter is a destination (Synth AND MAutoDynamicEq)
+//! Modulation: 4 envelopes (ENV 1 is the amp), 10 LFOs, 8 macros and a 64-slot matrix whose
+//! destinations are parameter ids (synth, FX, sidechain and dynamic EQ).
 
 use crate::math::Rng;
 use std::f32::consts::TAU;
@@ -110,7 +107,8 @@ pub fn mod_slot_field(id: u32) -> (usize, u32) {
         (((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE)
     }
 }
-pub const PITCH_BEND_RANGE_ST: f32 = 12.0;
+/// Pitch bend that reads as a full-scale source: the whole range of param 4.
+pub const PITCH_BEND_RANGE_ST: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct EnvParams {
@@ -1078,6 +1076,11 @@ impl ModSource {
             n @ 36..=50 => SourceKind::Eq(n as usize - 36),
             _ => SourceKind::ActiveVoices,
         }
+    }
+
+    /// Sources that are -1..1 and rest at 0; the slot's uni/bi switch does not remap them.
+    pub fn is_bipolar(self) -> bool {
+        self == Self::PitchBend
     }
 }
 

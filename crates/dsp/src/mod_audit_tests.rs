@@ -343,14 +343,16 @@ fn m13_note_source_runs_over_the_keyboard() {
     let mut e = rig();
     e.set_param(118, 0.0);
     slot(&mut e, 0, 13.0, 182.0, 1.0, false);
-    let note = |e: &mut BassSynthEngine, n: u8| {
+    e.set_param(1852, 1.0);
+    e.set_param(286, 0.0);
+    slot(&mut e, 1, 13.0, 286.0, 1.0, false);
+    let mut note = |n: u8| {
         e.note_on(n, 1.0);
-        render(e, 480);
-        let v = e.voices.iter().find(|v| v.active && v.note == n).unwrap();
-        ((v.target_midi - 24.0) / 60.0).clamp(0.0, 1.0)
+        render(&mut e, 4800);
+        e.fx_eff.delay_mix
     };
-    assert_eq!(note(&mut e, 24), 0.0);
-    assert_eq!(note(&mut e, 84), 1.0);
+    assert_eq!(note(0), 0.0);
+    assert!((note(127) - 1.0).abs() < 1e-5);
 }
 
 // --- envelopes ---
@@ -1020,4 +1022,208 @@ fn modulation_is_independent_of_the_block_size() {
         let first = a.iter().zip(&b).position(|(p, q)| p != q);
         assert_eq!(first, None, "{name}: 32 vs 128 frame blocks, first difference (interleaved index)");
     }
+}
+
+// --- matrix fixes: macro chains, NOTE range, controller smoothing, global modulation without voices ---
+
+/// FX modulation applied sample by sample (Disable Smoothing) with DELAY MIX at 0 as a probe.
+fn fx_probe(sr: f32) -> BassSynthEngine {
+    let mut e = BassSynthEngine::new(sr);
+    e.init_patch();
+    for (id, v) in [(400, 0.0), (1852, 1.0), (286, 0.0)] {
+        e.set_param(id, v);
+    }
+    e
+}
+
+fn probe(e: &BassSynthEngine) -> f32 {
+    e.fx_eff.delay_mix
+}
+
+#[test]
+fn fix1_macro_reads_a_modulated_macro_whatever_the_slot_order() {
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let lvl = steady_level(|e| {
+            e.set_param(118, 0.0);
+            slot_raw(e, order[0], 34.0, 11.0, 0.8, false);
+            slot_raw(e, order[1], 9.0, 10.0, 1.0, false);
+            slot(e, order[2], 8.0, 118.0, 1.0, false);
+        });
+        assert!(near(lvl, 0.8, 0.03), "Fixed -> Macro 2 -> Macro 1 -> OSC A level, order {order:?}: {lvl}");
+    }
+    let lvl = steady_level(|e| {
+        e.set_param(118, 0.0);
+        slot_raw(e, 0, 34.0, 12.0, 1.0, false);
+        slot_raw(e, 1, 10.0, 11.0, 0.5, false);
+        slot_raw(e, 2, 9.0, 10.0, 1.0, false);
+        slot(e, 3, 8.0, 118.0, 1.0, false);
+    });
+    assert!(near(lvl, 0.5, 0.03), "three-macro chain: {lvl}");
+    // A loop between two macros stays bounded and does not feed back across samples
+    let mut e = fx_probe(SR);
+    slot_raw(&mut e, 0, 8.0, 11.0, 1.0, false);
+    slot_raw(&mut e, 1, 9.0, 10.0, 0.5, false);
+    slot_raw(&mut e, 2, 8.0, 286.0, 1.0, false);
+    e.set_param(10, 0.2);
+    e.note_on(45, 1.0);
+    render(&mut e, 4800);
+    let a = probe(&e);
+    render(&mut e, 4800);
+    assert!(a.is_finite() && (0.0..=1.0).contains(&a) && probe(&e) == a, "macro loop is stable: {a} {}", probe(&e));
+}
+
+#[test]
+fn fix2_note_source_spans_the_whole_midi_range() {
+    for n in [0u8, 12, 60, 108, 127] {
+        let mut e = fx_probe(SR);
+        slot_raw(&mut e, 0, 13.0, 286.0, 1.0, false);
+        e.note_on(n, 1.0);
+        render(&mut e, 4800);
+        let want = n as f32 / 127.0;
+        assert!(near(probe(&e), want, 1e-3), "note {n}: {} vs {want}", probe(&e));
+    }
+}
+
+#[test]
+fn fix3_controller_sources_glide_over_5_ms_at_any_rate() {
+    for sr in [44_100.0, 96_000.0] {
+        // (source, its param, value that drives the slot to 1)
+        for (src, id, on) in [(8.0, 10, 1.0), (24.0, 17, 1.0), (25.0, 1800, 1.0), (26.0, 1801, 1.0), (27.0, 4, 24.0)] {
+            let mut e = fx_probe(sr);
+            slot_raw(&mut e, 0, src, 286.0, 1.0, false);
+            e.note_on(45, 1.0);
+            render(&mut e, (0.05 * sr) as usize);
+            assert!(probe(&e) < 1e-3, "src {src} at rest");
+            e.set_param(id, on);
+            render(&mut e, 1);
+            assert!(probe(&e) < 0.05, "src {src} @ {sr}: no step on the first sample: {}", probe(&e));
+            render(&mut e, (0.005 * sr) as usize - 1);
+            assert!(near(probe(&e), 0.632, 0.04), "src {src} @ {sr}: one time constant after 5 ms: {}", probe(&e));
+            render(&mut e, (0.05 * sr) as usize);
+            assert!(near(probe(&e), 1.0, 2e-3), "src {src} @ {sr}: settles: {}", probe(&e));
+        }
+    }
+}
+
+#[test]
+fn fix4_global_sources_drive_fx_without_a_voice() {
+    for (src, id) in [(8.0, 10), (25.0, 1800), (26.0, 1801)] {
+        let mut e = fx_probe(SR);
+        slot_raw(&mut e, 0, src, 286.0, 1.0, false);
+        render(&mut e, 2400);
+        assert!(probe(&e) < 1e-3);
+        e.set_param(id, 0.7);
+        render(&mut e, 4800);
+        assert!(near(probe(&e), 0.7, 2e-3), "src {src}, no note ever played: {}", probe(&e));
+        e.note_on(45, 1.0);
+        render(&mut e, 2400);
+        e.note_off(45);
+        render(&mut e, 48_000);
+        assert_eq!(e.active_voice_count(), 0);
+        e.set_param(id, 0.2);
+        render(&mut e, 4800);
+        assert!(near(probe(&e), 0.2, 2e-3), "src {src}, after the voice ended: {}", probe(&e));
+    }
+    // Mono LFO: keeps moving the FX param with no voice
+    let mut e = fx_probe(SR);
+    hz_lfo(&mut e, 0, 0.0, 5.0);
+    e.set_param(1701, 1.0);
+    slot_raw(&mut e, 0, 4.0, 286.0, 1.0, false);
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        render(&mut e, 240);
+        seen.push(probe(&e));
+    }
+    let (lo, hi) = seen.iter().fold((1.0_f32, 0.0_f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(lo < 0.1 && hi > 0.9, "mono LFO sweeps the delay mix with no voice: {lo}..{hi}");
+    // A per-voice source holds its last value after the voice ends
+    let mut e = fx_probe(SR);
+    slot_raw(&mut e, 0, 12.0, 286.0, 1.0, false);
+    e.note_on(45, 0.6);
+    render(&mut e, 2400);
+    e.note_off(45);
+    render(&mut e, 48_000);
+    assert_eq!(e.active_voice_count(), 0);
+    assert!(near(probe(&e), 0.6, 2e-3), "velocity holds: {}", probe(&e));
+}
+
+/// RMS of the delay tail through the dynamic EQ after the only note has ended; `slot_src` drives EQ output gain.
+fn eq_tail_rms(slot_src: Option<(f32, f32)>, macro_in_tail: Option<f32>) -> f32 {
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    for (id, v) in [(400, 1.0), (283, 1.0), (284, 120.0), (285, 0.8), (286, 0.6), (204, 5.0), (0, 0.3)] {
+        e.set_param(id, v);
+    }
+    if let Some((src, amt)) = slot_src {
+        slot_raw(&mut e, 0, src, 404.0, amt, false);
+    }
+    e.note_on(45, 1.0);
+    render(&mut e, 2400);
+    e.note_off(45);
+    render(&mut e, 9600);
+    assert_eq!(e.active_voice_count(), 0);
+    if let Some(m) = macro_in_tail {
+        e.set_param(10, m);
+    }
+    render(&mut e, 2400);
+    let tail = render(&mut e, 19_200);
+    (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt()
+}
+
+#[test]
+fn fix4_dynamic_eq_modulation_holds_and_follows_global_sources_in_tails() {
+    let plain = eq_tail_rms(None, None);
+    assert!(plain > 1e-4, "delay tail audible: {plain}");
+    // Velocity -> output gain -12 dB: held through the tail instead of snapping back
+    let held = eq_tail_rms(Some((12.0, -0.25)), None) / plain;
+    assert!(held > 0.2 && held < 0.32, "per-voice EQ modulation holds after the voice: {held}");
+    // Macro 1 moved while only the tail plays still reaches the EQ
+    let moved = eq_tail_rms(Some((8.0, -0.25)), Some(1.0)) / plain;
+    assert!(moved > 0.2 && moved < 0.32, "global source drives the EQ with no voice: {moved}");
+}
+
+#[test]
+fn fix5_pitch_bend_is_bipolar_rests_at_zero_and_spans_24_semitones() {
+    let pb = |st: f32, bip: bool| {
+        let mut e = fx_probe(SR);
+        e.set_param(286, 0.5);
+        slot_raw(&mut e, 0, 27.0, 286.0, 0.5, bip);
+        e.set_param(4, st);
+        e.note_on(45, 1.0);
+        render(&mut e, 4800);
+        probe(&e)
+    };
+    for bip in [false, true] {
+        assert!(near(pb(0.0, bip), 0.5, 1e-3), "centred wheel adds nothing (bipolar {bip}): {}", pb(0.0, bip));
+        assert!(near(pb(24.0, bip), 1.0, 1e-3), "+24 st (bipolar {bip}): {}", pb(24.0, bip));
+        assert!(near(pb(-24.0, bip), 0.0, 1e-3), "-24 st (bipolar {bip}): {}", pb(-24.0, bip));
+        assert!(near(pb(12.0, bip), 0.75, 1e-3), "+12 st is half way, not saturated (bipolar {bip}): {}", pb(12.0, bip));
+        assert!(near(pb(-12.0, bip), 0.25, 1e-3), "-12 st (bipolar {bip}): {}", pb(-12.0, bip));
+    }
+}
+
+#[test]
+fn fix6_mono_lfo_rate_and_shape_follow_the_newest_voice() {
+    let mut e = rig();
+    e.set_param(2, 0.0);
+    e.set_param(204, 5.0);
+    hz_lfo(&mut e, 0, 0.0, 2.0);
+    e.set_param(1701, 1.0);
+    slot_raw(&mut e, 0, 4.0, 286.0, 0.1, false);
+    slot_raw(&mut e, 1, 12.0, 233.0, 0.5, false);
+    slot_raw(&mut e, 2, 12.0, 236.0, 0.5, false);
+    e.note_on(40, 0.5);
+    render(&mut e, 480);
+    e.note_on(52, 1.0);
+    render(&mut e, 480);
+    e.note_off(40);
+    render(&mut e, 9600);
+    e.note_on(64, 0.1);
+    render(&mut e, 480);
+    let newest = e.voices.iter().enumerate().filter(|(_, v)| v.active).max_by_key(|(_, v)| v.age).map(|(i, v)| (i, v.note)).unwrap();
+    assert_eq!(newest.1, 64);
+    assert!(e.voices[newest.0 + 1..].iter().any(|v| v.active), "an older voice is iterated after the newest one");
+    let want = 0.1 * 0.5;
+    assert!(near(e.mono_lfo_rate_oct[0], want * modulation::LFO_RATE_MOD_OCT, 1e-4), "rate from the newest voice: {}", e.mono_lfo_rate_oct[0]);
+    assert!(near(e.mono_lfo_mod[0][0], want, 1e-4), "shape mod from the newest voice: {}", e.mono_lfo_mod[0][0]);
 }

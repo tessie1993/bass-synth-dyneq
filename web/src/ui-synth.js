@@ -1,5 +1,5 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
-// Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
+// Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
 import { mountArrange } from './ui-arrange.js';
 import { createDawLibrary } from './daw-library.js';
@@ -238,10 +238,11 @@ export function mountSynthUi(container, engine) {
     return -1;
   }
 
+  // A row with only a source or only a destination is still being edited, not free
   function findFreeSlot() {
     for (let s = 0; s < MOD_SLOT_COUNT; s++) {
       if (
-        Math.round(engine.getParam(matrixParam(s, 0))) === 0 ||
+        Math.round(engine.getParam(matrixParam(s, 0))) === 0 &&
         Math.round(engine.getParam(matrixParam(s, 1))) === 0
       ) {
         return s;
@@ -280,12 +281,9 @@ export function mountSynthUi(container, engine) {
         showMapToast(`All ${MOD_SLOT_COUNT} matrix slots are in use`);
         return false;
       }
+      clearSlot(s);
       engine.setParam(matrixParam(s, 0), src, false);
       engine.setParam(matrixParam(s, 1), destId, false);
-      engine.setParam(matrixParam(s, 3), 0, false);
-      engine.setParam(matrixParam(s, 4), 0, false);
-      engine.setParam(matrixParam(s, 5), 0, false);
-      engine.setParam(matrixParam(s, 6), 0, false);
     }
     engine.setParam(matrixParam(s, 2), depth, false);
     return true;
@@ -606,6 +604,7 @@ export function mountSynthUi(container, engine) {
       oscClipboard.mods.forEach((row) => {
         const s = findFreeSlot();
         if (s < 0) return;
+        clearSlot(s);
         engine.setParam(matrixParam(s, 0), row[0], false);
         engine.setParam(matrixParam(s, 1), oscParam(o, 0) + row[1], false);
         for (let k = 2; k < 7; k++) engine.setParam(matrixParam(s, k), row[k], false);
