@@ -238,13 +238,22 @@ fn shape_input(x: f32, crv: f32, bipolar: bool, curve: &ModCurve, slew: &mut f32
     out
 }
 
+/// Whether a row swings both ways: its uni/bi switch, or a source that is -1..1 whatever the switch (pitch bend).
+#[inline(always)]
+pub fn row_bipolar(slot: &ModSlot) -> bool {
+    slot.bipolar || slot.source.is_bipolar()
+}
+
 /// A slot's modulation as a fraction of the destination knob: shaped source, polarity, amount, aux, output.
 #[inline(always)]
 pub(crate) fn slot_output(slot: &ModSlot, src: f32, aux: Option<f32>, curves: &SlotCurves, slew: &mut [f32; 2], dt: f32) -> f32 {
-    let s = shape_input(src, slot.curve, slot.bipolar, &curves[0], &mut slew[0], dt);
-    let mut val = if slot.bipolar { (s * 2.0 - 1.0) * slot.amount } else { s * slot.amount };
+    let bi = row_bipolar(slot);
+    let s = shape_input(src, slot.curve, bi, &curves[0], &mut slew[0], dt);
+    let mut val = if bi { (s * 2.0 - 1.0) * slot.amount } else { s * slot.amount };
     if let Some(a) = aux {
-        let a = shape_input(a, slot.aux_curve, false, &curves[1], &mut slew[1], dt);
+        let abi = slot.aux.is_bipolar();
+        let a = shape_input(a, slot.aux_curve, abi, &curves[1], &mut slew[1], dt);
+        let a = if abi { a * 2.0 - 1.0 } else { a };
         val *= if slot.aux_invert { 1.0 - a } else { a };
     }
     val * slot.output
@@ -725,7 +734,7 @@ impl BassSynthEngine {
             note_norm: 0.0,
             mod_wheel: self.mod_wheel,
             aftertouch: self.aftertouch,
-            pitch_bend: 0.5 + 0.5 * self.pitch_wheel,
+            pitch_bend: 0.5 + 0.5 * self.pitch_wheel.clamp(-1.0, 1.0),
             note_rand: [0.0; 2],
             rand_seed: 0,
             note_alt: 0.0,
@@ -786,7 +795,7 @@ impl BassSynthEngine {
                 continue;
             }
             let reach = m.amount * m.output;
-            if m.bipolar {
+            if row_bipolar(m) {
                 dst[o + 1] -= reach.abs();
                 dst[o + 2] += reach.abs();
             } else {
@@ -810,7 +819,7 @@ impl BassSynthEngine {
                 continue;
             }
             let d = m.amount * m.output;
-            let (lo, hi) = if m.bipolar { (-d.abs(), d.abs()) } else { (d.min(0.0), d.max(0.0)) };
+            let (lo, hi) = if row_bipolar(m) { (-d.abs(), d.abs()) } else { (d.min(0.0), d.max(0.0)) };
             let flags = m.bypass as u32 | ((d < 0.0) as u32) << 1 | ((m.source == sel) as u32) << 2 | ((m.aux != ModSource::None) as u32) << 3;
             let others = self.mod_slots.iter().enumerate().filter(|&(k, o)| k != s && Self::routed(o) && o.dest == m.dest && o.source != m.source).count();
             let o = n * KNOB_ROUTE_STRIDE;
@@ -819,7 +828,7 @@ impl BassSynthEngine {
                 s as f32,
                 m.source as u8 as f32,
                 d,
-                m.bipolar as u8 as f32,
+                row_bipolar(m) as u8 as f32,
                 lo,
                 hi,
                 flags as f32,

@@ -140,7 +140,10 @@ pub fn mod_range(id: u32) -> Option<(f32, f32, bool)> {
         return None;
     }
     let f = i % SC_STRIDE;
-    if !matches!(f, F_AMOUNT | F_ATTACK | F_RELEASE | F_HP | F_LP | F_GAIN | F_DEPTH | F_RECOVERY | F_SMOOTH | F_THRESH) {
+    if !matches!(
+        f,
+        F_AMOUNT | F_ATTACK | F_RELEASE | F_HP | F_LP | F_GAIN | F_DEPTH | F_RECOVERY | F_SMOOTH | F_THRESH
+    ) {
         return None;
     }
     let (min, max, _) = SC_DEFS[i];
@@ -245,7 +248,11 @@ pub struct KeyFilter {
 
 impl Default for KeyFilter {
     fn default() -> Self {
-        Self { hp: [Svf::default(); 2], lp: [Svf::default(); 2], g: [Memo::NEW; 2] }
+        Self {
+            hp: [Svf::default(); 2],
+            lp: [Svf::default(); 2],
+            g: [Memo::NEW; 2],
+        }
     }
 }
 
@@ -342,7 +349,11 @@ impl ScUnit {
     /// Key after KEY GAIN and the key filter, and its level (linear peak).
     #[inline(always)]
     pub fn shape_key(&mut self, key: Key, prm: &[f32], sr: f32) -> (Key, f32) {
-        let g = if prm[F_GAIN] == 0.0 { 1.0 } else { self.m_gain.get(prm[F_GAIN], |d| 10.0_f32.powf(d / 20.0)) };
+        let g = if prm[F_GAIN] == 0.0 {
+            1.0
+        } else {
+            self.m_gain.get(prm[F_GAIN], |d| 10.0_f32.powf(d / 20.0))
+        };
         let (key, level) = match key {
             Key::Audio(l, r) => {
                 let (l, r) = self.filter.process(l * g, r * g, prm[F_HP], prm[F_LP], sr);
@@ -354,7 +365,11 @@ impl ScUnit {
             }
         };
         let rel = self.m_meter.get(sr, |sr| coeff_ms(METER_RELEASE_MS, sr));
-        self.meter = if level > self.meter { level } else { flush_denormal(self.meter * rel) };
+        self.meter = if level > self.meter {
+            level
+        } else {
+            flush_denormal(self.meter * rel)
+        };
         (key, level)
     }
 
@@ -411,7 +426,11 @@ impl ScUnit {
                     f
                 }
                 Key::Audio(..) => {
-                    let c = if level > self.trig_env { 0.0 } else { self.m_trig.get(sr, |sr| coeff_ms(TRIG_RELEASE_MS, sr)) };
+                    let c = if level > self.trig_env {
+                        0.0
+                    } else {
+                        self.m_trig.get(sr, |sr| coeff_ms(TRIG_RELEASE_MS, sr))
+                    };
                     self.trig_env = flush_denormal(level + c * (self.trig_env - level));
                     let thr = self.m_thr.get(prm[F_THRESH], |db| 10.0_f32.powf(db / 20.0));
                     let f = self.armed && self.trig_env > thr && self.since_trig > TRIG_MIN_S * sr;
@@ -443,7 +462,6 @@ impl ScUnit {
         };
         self.smooth
     }
-
 }
 
 /// Everything the rack and the EQ need from the sidechain, owned by `FxRack`.
@@ -532,7 +550,11 @@ impl RackSc {
 
     pub fn get(&self, id: u32) -> f32 {
         let i = (id - SC_ID_BASE) as usize;
-        if i < SC_LEN { self.base[i] } else { 0.0 }
+        if i < SC_LEN {
+            self.base[i]
+        } else {
+            0.0
+        }
     }
 
     pub fn reset_params(&mut self) {
@@ -612,9 +634,13 @@ impl RackSc {
         match ScSource::from_u8(src) {
             ScSource::Internal => Key::Audio(own.0, own.1),
             ScSource::Previous => Key::Audio(prev.0, prev.1),
-            ScSource::Tap(t) if (t as usize) < NUM_TAPS => Key::Audio(self.taps[t as usize][0], self.taps[t as usize][1]),
+            ScSource::Tap(t) if (t as usize) < NUM_TAPS => {
+                Key::Audio(self.taps[t as usize][0], self.taps[t as usize][1])
+            }
             ScSource::Mod(i) if (i as usize) < NUM_MOD_SOURCES => Key::Level(self.mod_vals[i as usize]),
-            ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => Key::Audio(self.track_taps[i as usize][0], self.track_taps[i as usize][1]),
+            ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => {
+                Key::Audio(self.track_taps[i as usize][0], self.track_taps[i as usize][1])
+            }
             _ => Key::Audio(0.0, 0.0),
         }
     }
@@ -640,7 +666,11 @@ pub(crate) fn sc_mod_values(dst: &mut [f32; NUM_MOD_SOURCES], mask: u64, c: &cra
         m &= m - 1;
         let src = crate::modulation::ModSource::from_u8(i as u8);
         let v = crate::source_value(src, c, 0);
-        dst[i] = if src == crate::modulation::ModSource::PitchBend { (2.0 * v - 1.0).abs() } else { v.abs().min(1.0) };
+        dst[i] = if src == crate::modulation::ModSource::PitchBend {
+            (2.0 * v - 1.0).abs()
+        } else {
+            v.abs().min(1.0)
+        };
     }
 }
 

@@ -5,7 +5,9 @@ use crate::BassSynthEngine;
 const SR: f32 = 48_000.0;
 
 fn burst(s: &mut Session) -> i32 {
-    let data: Vec<f32> = (0..2400).map(|i| 0.5 * ((i as f32 * 0.37).sin() + (i as f32 * 0.011).sin())).collect();
+    let data: Vec<f32> = (0..2400)
+        .map(|i| 0.5 * ((i as f32 * 0.37).sin() + (i as f32 * 0.011).sin()))
+        .collect();
     let id = s.pool.alloc(data.len(), 1, SR);
     s.pool.write(id as usize, 0, 0, &data);
     id
@@ -23,11 +25,12 @@ fn hit(s: &mut Session, t: usize) {
 }
 
 fn render(s: &mut Session, n: usize) -> Vec<(f32, f32)> {
-    (0..n).map(|_| {
-        let o = s.process_sample(120.0);
-        (o.l, o.r)
-    })
-    .collect()
+    (0..n)
+        .map(|_| {
+            let o = s.process_sample(120.0);
+            (o.l, o.r)
+        })
+        .collect()
 }
 
 fn last_audible(v: &[(f32, f32)], thr: f32) -> usize {
@@ -104,7 +107,10 @@ fn pre_fader_send_ignores_fader() {
     }
     hit(&mut s, t);
     let out = render(&mut s, 48_000);
-    assert!(out.iter().any(|x| x.0.abs() > 1e-3), "delay return should sound with the fader down");
+    assert!(
+        out.iter().any(|x| x.0.abs() > 1e-3),
+        "delay return should sound with the fader down"
+    );
 }
 
 #[test]
@@ -154,7 +160,18 @@ fn engine_with_sends(block: usize, n: usize) -> Vec<f32> {
     let a = sampler_track(s, smp);
     let b = sampler_track(s, smp);
     let c = s.new_midi_clip(4.0 * PPQN, true);
-    s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 200.0, PAD_BASE_NOTE as f32, 1.0, 0.0, 960.0, 200.0, PAD_BASE_NOTE as f32, 0.8, 0.0]);
+    s.midi_clip_mut(c as usize).unwrap().set_notes(&[
+        0.0,
+        200.0,
+        PAD_BASE_NOTE as f32,
+        1.0,
+        0.0,
+        960.0,
+        200.0,
+        PAD_BASE_NOTE as f32,
+        0.8,
+        0.0,
+    ]);
     s.add_placement(a, ClipRef::Midi(c as u32), 0.0, 16.0 * PPQN, 0.0, false);
     s.add_placement(b, ClipRef::Midi(c as u32), 480.0, 16.0 * PPQN, 0.0, false);
     s.strip_mut(a).unwrap().send[0] = 0.5;
@@ -205,9 +222,10 @@ fn synth_rack_reads_a_track_as_sidechain() {
 fn synth_arrangement(e: &mut BassSynthEngine, tracks: usize) -> Vec<usize> {
     let s = &mut e.session;
     let c = s.new_midi_clip(4.0 * PPQN, true);
-    s.midi_clip_mut(c as usize)
-        .unwrap()
-        .set_notes(&[0.0, 400.0, 36.0, 0.9, 0.0, 0.0, 400.0, 43.0, 0.9, 0.0, 960.0, 400.0, 48.0, 0.9, 0.0, 960.0, 400.0, 55.0, 0.9, 0.0]);
+    s.midi_clip_mut(c as usize).unwrap().set_notes(&[
+        0.0, 400.0, 36.0, 0.9, 0.0, 0.0, 400.0, 43.0, 0.9, 0.0, 960.0, 400.0, 48.0, 0.9, 0.0, 960.0, 400.0, 55.0, 0.9,
+        0.0,
+    ]);
     let mut ids = Vec::new();
     for k in 0..tracks {
         let t = s.add_track(TrackKind::Synth);
@@ -295,7 +313,10 @@ fn measure_track_costs() {
             syn.set_param(2401, 4.0);
         }
         let pct = time(&mut e);
-        let voices: usize = ids.iter().map(|&t| e.session.tracks[t].synth.as_ref().unwrap().active_voice_count()).sum();
+        let voices: usize = ids
+            .iter()
+            .map(|&t| e.session.tracks[t].synth.as_ref().unwrap().active_voice_count())
+            .sum();
         println!("{n} extra synth tracks playing: {pct:.2} % (voices sounding at the end: {voices})");
         e.session.stop();
         render_engine(&mut e, 128, 48_000 * 7);
@@ -306,7 +327,18 @@ fn measure_track_costs() {
     let s = &mut e.session;
     let smp = burst(s);
     let c = s.new_midi_clip(PPQN, true);
-    s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 200.0, PAD_BASE_NOTE as f32, 1.0, 0.0, 480.0, 200.0, PAD_BASE_NOTE as f32, 1.0, 0.0]);
+    s.midi_clip_mut(c as usize).unwrap().set_notes(&[
+        0.0,
+        200.0,
+        PAD_BASE_NOTE as f32,
+        1.0,
+        0.0,
+        480.0,
+        200.0,
+        PAD_BASE_NOTE as f32,
+        1.0,
+        0.0,
+    ]);
     for k in 0..4 {
         let t = sampler_track(s, smp);
         s.add_placement(t, ClipRef::Midi(c as u32), 0.0, 1e9, 0.0, false);
@@ -319,5 +351,8 @@ fn measure_track_costs() {
         }
     }
     s.play();
-    println!("4 sampler tracks with comp+EQ inserts and 2 sends: {:.2} %", time(&mut e));
+    println!(
+        "4 sampler tracks with comp+EQ inserts and 2 sends: {:.2} %",
+        time(&mut e)
+    );
 }

@@ -30,11 +30,24 @@ fn rich(s: &mut Session) {
     let at = s.add_track(TrackKind::Audio) as usize;
     let ac = s.new_audio_clip(smp) as usize;
     s.set_warp(ac, true, 120.0);
-    s.audio_clip_mut(ac).unwrap().set_markers(&[0.0, 0.0, 4000.0, 1.0, 9600.0, 2.5]);
+    s.audio_clip_mut(ac)
+        .unwrap()
+        .set_markers(&[0.0, 0.0, 4000.0, 1.0, 9600.0, 2.5]);
     s.audio_clip_mut(ac).unwrap().fade_in = 0.01;
     s.add_placement(at, ClipRef::Audio(ac as u32), 960.0, 4.0 * PPQN, 0.0, true);
     let mc = s.new_midi_clip(2.0 * PPQN, true) as u32;
-    s.midi_clip_mut(mc as usize).unwrap().set_notes(&[0.0, 240.0, PAD_BASE_NOTE as f32, 1.0, 0.0, 480.0, 120.0, PAD_BASE_NOTE as f32, 0.5, 1.0]);
+    s.midi_clip_mut(mc as usize).unwrap().set_notes(&[
+        0.0,
+        240.0,
+        PAD_BASE_NOTE as f32,
+        1.0,
+        0.0,
+        480.0,
+        120.0,
+        PAD_BASE_NOTE as f32,
+        0.5,
+        1.0,
+    ]);
     s.add_placement(st, ClipRef::Midi(mc), 0.0, 8.0 * PPQN, 0.0, false);
     let sy = s.add_track(TrackKind::Synth) as usize;
     s.synth_mut(sy).unwrap().apply_preset(3);
@@ -44,11 +57,12 @@ fn rich(s: &mut Session) {
 
 fn render(s: &mut Session, n: usize) -> Vec<f32> {
     s.play();
-    (0..n).flat_map(|_| {
-        let o = s.process_sample(120.0);
-        [o.l, o.r]
-    })
-    .collect()
+    (0..n)
+        .flat_map(|_| {
+            let o = s.process_sample(120.0);
+            [o.l, o.r]
+        })
+        .collect()
 }
 
 #[test]

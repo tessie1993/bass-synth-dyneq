@@ -57,23 +57,38 @@ impl SamplePool {
     pub fn new() -> Self {
         let mut slots = Vec::with_capacity(MAX_SAMPLES);
         slots.resize_with(MAX_SAMPLES, || None);
-        Self { slots, names: vec![String::new(); MAX_SAMPLES] }
+        Self {
+            slots,
+            names: vec![String::new(); MAX_SAMPLES],
+        }
     }
 
     /// Reserves a zeroed sample; returns its id or -1.
     pub fn alloc(&mut self, frames: usize, channels: usize, rate: f32) -> i32 {
-        if frames == 0 || frames > MAX_SAMPLE_FRAMES || !(1..=2).contains(&channels) || !(rate >= 1000.0 && rate <= 384_000.0) {
+        if frames == 0
+            || frames > MAX_SAMPLE_FRAMES
+            || !(1..=2).contains(&channels)
+            || !(rate >= 1000.0 && rate <= 384_000.0)
+        {
             return -1;
         }
-        let Some(id) = self.slots.iter().position(|s| s.is_none()) else { return -1 };
+        let Some(id) = self.slots.iter().position(|s| s.is_none()) else {
+            return -1;
+        };
         let stereo = channels == 2;
-        self.slots[id] = Some(Sample { ch: [vec![0.0; frames], if stereo { vec![0.0; frames] } else { Vec::new() }], stereo, rate });
+        self.slots[id] = Some(Sample {
+            ch: [vec![0.0; frames], if stereo { vec![0.0; frames] } else { Vec::new() }],
+            stereo,
+            rate,
+        });
         id as i32
     }
 
     /// Copies `data` into channel `c` starting at frame `offset`; returns frames written.
     pub fn write(&mut self, id: usize, c: usize, offset: usize, data: &[f32]) -> usize {
-        let Some(Some(s)) = self.slots.get_mut(id) else { return 0 };
+        let Some(Some(s)) = self.slots.get_mut(id) else {
+            return 0;
+        };
         if c > 1 || (c == 1 && !s.stereo) {
             return 0;
         }

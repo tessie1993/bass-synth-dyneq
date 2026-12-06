@@ -28,13 +28,13 @@ const PARAM_RANGES: [(u32, u32); 38] = [
     (1420, 1431),
     (1440, 1484),
     (1500, 1506),
+    (1510, 1511),
     (1600, 1664),
     (1700, 1779),
     (1780, 1799),
     (1803, 1812),
     (1820, 1851),
-    (1900, 1924),
-    (1929, 1999),
+    (1900, 1999),
     (2000, 2199),
     (2200, 2235),
     (2300, 2345),
@@ -119,7 +119,9 @@ impl BassSynthEngine {
                 }
                 continue;
             }
-            let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
+            let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else {
+                continue;
+            };
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
             }

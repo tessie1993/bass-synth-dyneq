@@ -1,7 +1,7 @@
 // Application Bootstrap: Unites Bass Synth, Melda MAutoDynamicEq,
 // Multi-Touch Keyboard/Sequencer Dock, AudioContext Gesture Unlock & RAF Loop.
 
-import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES } from './params.js';
+import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './params.js';
 import { BassSynthAudioEngine } from './audio-engine.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -569,18 +569,14 @@ function bootstrapBassSynthApp() {
       statusPill.textContent = 'INIT WASM...';
       statusPill.classList.remove('is-active');
     } else if (st.running) {
-      statusPill.textContent = st.isJsFallback
-        ? 'AUDIO ON (CSP FALLBACK)'
-        : st.mode === 'worklet'
-          ? 'RUST WASM | AUDIO ON'
-          : 'RUST WASM | SCRIPT ON';
-      statusPill.title = st.wasmError ? `Host CSP blocked WebAssembly: ${st.wasmError}` : 'Pure Rust WebAssembly DSP running';
+      statusPill.textContent = st.mode === 'worklet' ? 'RUST WASM | AUDIO ON' : 'RUST WASM | SCRIPT ON';
+      statusPill.title = 'Pure Rust WebAssembly DSP running';
       statusPill.classList.add('is-active');
       brandDot.style.background = '#2ba6e1';
       brandDot.style.boxShadow = '0 0 8px #2ba6e1';
     } else {
-      statusPill.textContent = st.isJsFallback ? 'READY (CSP FALLBACK)' : 'RUST WASM READY';
-      statusPill.title = st.wasmError ? `Host CSP blocked WebAssembly: ${st.wasmError}` : 'Pure Rust WebAssembly DSP ready';
+      statusPill.textContent = 'RUST WASM READY';
+      statusPill.title = 'Pure Rust WebAssembly DSP ready';
       statusPill.classList.remove('is-active');
       brandDot.style.background = '#75c240';
       brandDot.style.boxShadow = '0 0 8px #75c240';
@@ -846,8 +842,8 @@ function bootstrapBassSynthApp() {
         if (synthUi) synthUi.renderFrame(telemetry);
         if (eqUi) eqUi.renderFrame(telemetry);
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
-        if (telemetry && telemetry.length >= 804) {
-          const peak = Math.max(Math.abs(telemetry[802] || 0), Math.abs(telemetry[803] || 0));
+        if (telemetry && telemetry.length > TELE.meterOutR) {
+          const peak = Math.max(Math.abs(telemetry[TELE.meterOutL] || 0), Math.abs(telemetry[TELE.meterOutR] || 0));
           const pct = Math.max(0, Math.min(100, peak * 100));
           meterFill.style.width = `${pct.toFixed(1)}%`;
         }
@@ -858,8 +854,18 @@ function bootstrapBassSynthApp() {
     })
     .catch((err) => {
       const msg = err && err.message ? err.message : String(err);
-      statusPill.textContent = `INIT ERROR: ${msg.slice(0, 64)}`;
-      statusPill.title = msg;
+      const wasmErr = engine.getStatus().wasmError;
+      const text = wasmErr ? `WebAssembly required: the audio engine failed to load (${wasmErr}).` : `Failed to start: ${msg}`;
+      statusPill.textContent = wasmErr ? 'WEBASSEMBLY REQUIRED' : `INIT ERROR: ${msg.slice(0, 64)}`;
+      statusPill.title = text;
+      brandDot.style.background = '#d0564b';
+      brandDot.style.boxShadow = '0 0 8px #d0564b';
+      const box = document.createElement('div');
+      box.id = 'engine-load-error';
+      box.setAttribute('role', 'alert');
+      box.style.cssText = 'margin:24px auto;max-width:560px;padding:16px 20px;border:1px solid #d0564b;border-radius:8px;color:#ff8a80;background:#1a1012;font:14px/1.5 system-ui,sans-serif;';
+      box.textContent = text;
+      workspaceEl.insertBefore(box, workspaceEl.firstChild);
       if (typeof console !== 'undefined' && console.error) {
         console.error('[BassSynth Init Error]', err);
       }

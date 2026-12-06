@@ -261,7 +261,8 @@ static FACTORY: [FactoryPreset; 129] = [
             m(S::Env2, PITCH, 0.125),
             m(S::Velocity, F1 + CUT, 0.12),
             m(S::Velocity, F1 + DRV, 0.15),
-            m(S::NotePitch, F1 + CUT, -0.08),
+            m(S::NotePitch, F1 + CUT, -0.169),
+            m(S::Fixed, F1 + CUT, 0.032),
             mb(S::NoteOnRand1, A + FINE, 0.03),
             m(S::Macro1, A + POS, 0.5),
             m(S::Macro2, A + W1A, 0.5),
@@ -2001,6 +2002,7 @@ static FACTORY: [FactoryPreset; 129] = [
     FactoryPreset {
         name: "Gnash Growl",
         category: "Growl / Neuro",
+        #[allow(clippy::approx_constant)]
         params: &[
             (MASTER, 0.318), (MONO, 1.0), (LEGATO, 1.0), (GLIDE, 60.0), (VELO, 0.3),
             (A + BANK, GROWL), (A + POS, 0.5), (A + LVL, 0.8), (A + W1, MIRROR), (A + W1A, 0.15),
@@ -2664,7 +2666,7 @@ static FACTORY: [FactoryPreset; 129] = [
             (MASTER, 0.677), (MONO, 1.0), (LEGATO, 0.0), (GLIDE, 180.0), (ALWAYS, 1.0), (VELO, 0.3),
             (A + POS, 0.75), (A + UNI, 2.0), (A + DET, 0.05), (A + LVL, 0.7),
             (B + ON, 1.0), (B + ROUTE, R_F1), (B + POS, 0.5), (B + OCT, 1.0), (B + LVL, 0.3),
-            (F1 + ON, 1.0), (F1 + TYPE, EXP_MM), (F1 + CUT, 800.0), (F1 + RES, 0.3), (F1 + KEY, 0.6),
+            (F1 + ON, 1.0), (F1 + TYPE, EXP_MM), (F1 + CUT, 1600.0), (F1 + RES, 0.3), (F1 + KEY, 0.6),
             (E1 + ATK, 2.0), (E1 + DEC, 500.0), (E1 + SUS, 0.7), (E1 + REL, 180.0),
             (E2 + ATK, 0.5), (E2 + DEC, 300.0), (E2 + SUS, 0.2), (E2 + REL, 100.0),
             (DLY_ON, 1.0), (DLY_SYNC, 1.0), (DLY_DIV_L, 2.0), (DLY_DIV_R, 3.0), (DLY_FB, 0.3), (DLY_MIX, 0.18),

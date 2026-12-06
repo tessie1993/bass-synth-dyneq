@@ -13,7 +13,13 @@ pub struct MtNote {
 
 impl MtNote {
     pub fn new(start: i32, len: i32, pitch: i32, vel: i32) -> Self {
-        Self { start, len, pitch, vel, sel: false }
+        Self {
+            start,
+            len,
+            pitch,
+            vel,
+            sel: false,
+        }
     }
     fn end(&self) -> i32 {
         self.start + self.len
@@ -35,8 +41,19 @@ pub const MAX_START: i32 = 127;
 pub const MAX_LEN: i32 = 64;
 
 pub const SCALE_NAMES: [&str; 13] = [
-    "Major", "Minor", "Dorian", "Phrygian", "Lydian", "Mixolydian", "Locrian", "Harmonic Minor", "Melodic Minor",
-    "Major Pent", "Minor Pent", "Blues", "Chromatic",
+    "Major",
+    "Minor",
+    "Dorian",
+    "Phrygian",
+    "Lydian",
+    "Mixolydian",
+    "Locrian",
+    "Harmonic Minor",
+    "Melodic Minor",
+    "Major Pent",
+    "Minor Pent",
+    "Blues",
+    "Chromatic",
 ];
 const SCALES: [&[i32]; 13] = [
     &[0, 2, 4, 5, 7, 9, 11],
@@ -125,6 +142,26 @@ pub fn fold_pitch(ctx: &MtCtx, pitch: i32) -> i32 {
     pitch.clamp(0, 127)
 }
 
+/// Number of scales in `SCALE_NAMES`; the last one is chromatic.
+pub const SCALE_COUNT: usize = SCALES.len();
+
+/// Pitch classes of `scale` as bits 0..=11 above the root.
+pub fn scale_mask(scale: usize) -> u16 {
+    SCALES[scale.min(SCALE_COUNT - 1)].iter().fold(0, |m, &s| m | 1 << s)
+}
+
+/// Nearest pitch of `scale` in key `root` (0..=11); ties resolve downward.
+pub fn conform(pitch: i32, root: i32, scale: usize) -> i32 {
+    let ctx = MtCtx {
+        clip_len: 1,
+        root: root.rem_euclid(12),
+        scale,
+        seed: 0,
+        max_notes: 0,
+    };
+    fold_pitch(&ctx, pitch)
+}
+
 /// Scale degree index (may be negative) of an in-scale pitch, counted from the key root at MIDI 0.
 fn degree_of(ctx: &MtCtx, pitch: i32) -> i32 {
     let s = scale_of(ctx);
@@ -177,7 +214,12 @@ fn has_sel(notes: &[MtNote]) -> bool {
 fn target_span(ctx: &MtCtx, notes: &[MtNote]) -> (i32, i32) {
     if has_sel(notes) {
         let s = notes.iter().filter(|n| n.sel).map(|n| n.start).min().unwrap_or(0);
-        let e = notes.iter().filter(|n| n.sel).map(|n| n.end()).max().unwrap_or(ctx.clip_len);
+        let e = notes
+            .iter()
+            .filter(|n| n.sel)
+            .map(|n| n.end())
+            .max()
+            .unwrap_or(ctx.clip_len);
         (s.max(0), e.min(ctx.clip_len).max(s + 1))
     } else {
         (0, ctx.clip_len.max(1))
@@ -187,7 +229,10 @@ fn target_span(ctx: &MtCtx, notes: &[MtNote]) -> (i32, i32) {
 /// Splits into (kept untouched, targets).
 fn split(notes: &[MtNote]) -> (Vec<MtNote>, Vec<MtNote>) {
     if has_sel(notes) {
-        (notes.iter().copied().filter(|n| !n.sel).collect(), notes.iter().copied().filter(|n| n.sel).collect())
+        (
+            notes.iter().copied().filter(|n| !n.sel).collect(),
+            notes.iter().copied().filter(|n| n.sel).collect(),
+        )
     } else {
         (Vec::new(), notes.to_vec())
     }
@@ -256,8 +301,16 @@ fn emit_chord(out: &mut Vec<MtNote>, tones: &[i32], start: i32, len: i32, vel: i
     }
 }
 
-const PROGRESSIONS: [[i32; 4]; 8] =
-    [[0, 5, 3, 4], [0, 4, 5, 3], [5, 3, 0, 4], [0, 3, 4, 3], [1, 4, 0, 0], [0, 6, 5, 4], [0, 3, 0, 4], [5, 4, 3, 4]];
+const PROGRESSIONS: [[i32; 4]; 8] = [
+    [0, 5, 3, 4],
+    [0, 4, 5, 3],
+    [5, 3, 0, 4],
+    [0, 3, 4, 3],
+    [1, 4, 0, 0],
+    [0, 6, 5, 4],
+    [0, 3, 0, 4],
+    [5, 4, 3, 4],
+];
 
 fn steps_in(span: (i32, i32), step: i32) -> impl Iterator<Item = i32> {
     let step = step.max(1);
@@ -271,7 +324,11 @@ fn base_pitch(ctx: &MtCtx, octave: i32) -> i32 {
 
 /// Lowest pitch sounding at tick `t` among `guide`, if any.
 fn guide_at(guide: &[MtNote], t: i32) -> Option<i32> {
-    guide.iter().filter(|n| n.start <= t && t < n.end()).map(|n| n.pitch).min()
+    guide
+        .iter()
+        .filter(|n| n.start <= t && t < n.end())
+        .map(|n| n.pitch)
+        .min()
 }
 
 /// Runs tool `tool` over `notes`. `params` meaning per tool is listed on each arm.
@@ -289,7 +346,12 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
         }
         // 0 kind, 1 inversion, 2 spread, 3 strum ticks, 4 keep root note (1)
         TOOL_CHORDS => {
-            let (kind, inv, spread, strum) = (pi(params, 0, 0), pi(params, 1, 0), pi(params, 2, 0), pi(params, 3, 0).clamp(0, 8));
+            let (kind, inv, spread, strum) = (
+                pi(params, 0, 0),
+                pi(params, 1, 0),
+                pi(params, 2, 0),
+                pi(params, 3, 0).clamp(0, 8),
+            );
             let mut out = Vec::new();
             for n in &tgt {
                 let root = fold_pitch(ctx, n.pitch);
@@ -303,11 +365,20 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
         }
         // 0 kind, 1 inversion, 2 spread, 3 strum, 4 chord length ticks, 5 octave, 6 progression (-1 random)
         TOOL_PROGRESSION => {
-            let (kind, inv, spread, strum) = (pi(params, 0, 0), pi(params, 1, 0), pi(params, 2, 0), pi(params, 3, 0).clamp(0, 8));
+            let (kind, inv, spread, strum) = (
+                pi(params, 0, 0),
+                pi(params, 1, 0),
+                pi(params, 2, 0),
+                pi(params, 3, 0).clamp(0, 8),
+            );
             let clen = pi(params, 4, 32).clamp(4, 64);
             let oct = pi(params, 5, 3).clamp(0, 8);
             let which = pi(params, 6, -1);
-            let prog = if which >= 0 { PROGRESSIONS[which as usize % PROGRESSIONS.len()] } else { PROGRESSIONS[rng.range(0, 7) as usize] };
+            let prog = if which >= 0 {
+                PROGRESSIONS[which as usize % PROGRESSIONS.len()]
+            } else {
+                PROGRESSIONS[rng.range(0, 7) as usize]
+            };
             let d0 = degree_of(ctx, base_pitch(ctx, oct));
             let mut out = Vec::new();
             for (k, t) in steps_in(span, clen).enumerate() {
@@ -317,7 +388,15 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                 }
                 let root = pitch_of_degree(ctx, d0 + deg);
                 let tones = chord_pitches(ctx, root, kind, inv, spread);
-                emit_chord(&mut out, &tones, t, clen.min(span.1 - t), rng.range(10, 13), strum, span.1);
+                emit_chord(
+                    &mut out,
+                    &tones,
+                    t,
+                    clen.min(span.1 - t),
+                    rng.range(10, 13),
+                    strum,
+                    span.1,
+                );
             }
             merge(ctx, keep, out)
         }
@@ -327,14 +406,21 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
             let pulses = pi(params, 0, 5).clamp(0, steps);
             let rot = pi(params, 2, 0);
             let st = pi(params, 3, 2).clamp(1, 16);
-            let pitch = pitch_of_degree(ctx, degree_of(ctx, base_pitch(ctx, pi(params, 4, 2))) + pi(params, 5, 0));
+            let pitch = pitch_of_degree(
+                ctx,
+                degree_of(ctx, base_pitch(ctx, pi(params, 4, 2))) + pi(params, 5, 0),
+            );
             let accent = p(params, 6, 0.5).clamp(0.0, 1.0);
             let mut out = Vec::new();
             for (k, t) in steps_in(span, st).enumerate() {
                 let i = (k as i32 + rot).rem_euclid(steps);
                 if pulses > 0 && (i * pulses) % steps < pulses {
                     let first = i * pulses < pulses;
-                    let v = if first { 15 } else { (15.0 - accent * 6.0).round() as i32 - rng.range(0, 1) };
+                    let v = if first {
+                        15
+                    } else {
+                        (15.0 - accent * 6.0).round() as i32 - rng.range(0, 1)
+                    };
                     out.push(MtNote::new(t, st.min(span.1 - t), pitch, v));
                 }
             }
@@ -355,7 +441,11 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                 let on_beat = t % 8 == 0;
                 let mut len = st;
                 if rng.chance(if on_beat { density.max(0.3) } else { density }) {
-                    let deg = if rng.chance(bias) { d0 } else { d0 + rng.range(-range, range) };
+                    let deg = if rng.chance(bias) {
+                        d0
+                    } else {
+                        d0 + rng.range(-range, range)
+                    };
                     let mut pitch = pitch_of_degree(ctx, deg);
                     if rng.chance(jump) {
                         pitch += 12;
@@ -363,7 +453,12 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                     if rng.chance(long) {
                         len = st * 2;
                     }
-                    out.push(MtNote::new(t, len.min(span.1 - t), wrap_pitch(pitch), if on_beat { rng.range(12, 15) } else { rng.range(8, 13) }));
+                    out.push(MtNote::new(
+                        t,
+                        len.min(span.1 - t),
+                        wrap_pitch(pitch),
+                        if on_beat { rng.range(12, 15) } else { rng.range(8, 13) },
+                    ));
                 }
                 t += len;
             }
@@ -389,9 +484,17 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                     continue;
                 }
                 let beat = t - t % 8;
-                let mut pitch = if follow { guide_at(&tgt, beat).or_else(|| guide_at(&tgt, t)).unwrap_or(root) } else { root };
+                let mut pitch = if follow {
+                    guide_at(&tgt, beat).or_else(|| guide_at(&tgt, t)).unwrap_or(root)
+                } else {
+                    root
+                };
                 if rng.chance(var) {
-                    pitch += if rng.chance(0.5) { 12 } else { pitch_of_degree(ctx, degree_of(ctx, pitch) + 4) - pitch };
+                    pitch += if rng.chance(0.5) {
+                        12
+                    } else {
+                        pitch_of_degree(ctx, degree_of(ctx, pitch) + 4) - pitch
+                    };
                 }
                 let v = if k == 1 { 14 } else { 11 } - rng.range(0, 1);
                 out.push(MtNote::new(t, 2.min(span.1 - t), wrap_pitch(pitch), v));
@@ -426,7 +529,12 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                         d -= 2 * step;
                     }
                     d = d.clamp(lo, hi);
-                    out.push(MtNote::new(t, len.min(span.1 - t), wrap_pitch(pitch_of_degree(ctx, d)), rng.range(9, 14)));
+                    out.push(MtNote::new(
+                        t,
+                        len.min(span.1 - t),
+                        wrap_pitch(pitch_of_degree(ctx, d)),
+                        rng.range(9, 14),
+                    ));
                 }
                 t += len;
             }
@@ -455,7 +563,10 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
             for (s, e, mut ps, vel) in chords {
                 ps.sort();
                 ps.dedup();
-                let mut seq: Vec<i32> = (0..octs).flat_map(|o| ps.iter().map(move |q| q + 12 * o)).filter(|q| *q <= 127).collect();
+                let mut seq: Vec<i32> = (0..octs)
+                    .flat_map(|o| ps.iter().map(move |q| q + 12 * o))
+                    .filter(|q| *q <= 127)
+                    .collect();
                 match dir {
                     1 => seq.reverse(),
                     2 if seq.len() > 2 => {
@@ -470,7 +581,11 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                 let mut k = 0usize;
                 let mut t = s;
                 while t < e {
-                    let q = if dir == 3 { seq[rng.range(0, seq.len() as i32 - 1) as usize] } else { seq[k % seq.len()] };
+                    let q = if dir == 3 {
+                        seq[rng.range(0, seq.len() as i32 - 1) as usize]
+                    } else {
+                        seq[k % seq.len()]
+                    };
                     let l = ((rate as f32 * gate).round() as i32).max(1).min(e - t);
                     out.push(MtNote::new(t, l, q, vel));
                     k += 1;
@@ -511,7 +626,9 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                     let d = if rng.chance(0.5) { 1 } else { -1 };
                     n.start = (n.start + d).clamp(0, ctx.clip_len - 1);
                 }
-                n.vel = (n.vel as f32 + (rng.unit() * 2.0 - 1.0) * vamt * 4.0).round().clamp(0.0, 15.0) as i32;
+                n.vel = (n.vel as f32 + (rng.unit() * 2.0 - 1.0) * vamt * 4.0)
+                    .round()
+                    .clamp(0.0, 15.0) as i32;
             }
             merge(ctx, keep, tgt)
         }
@@ -539,9 +656,18 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
                     if src.iter().any(|n| n.start <= t && t < n.end()) || !rng.chance(amt) {
                         continue;
                     }
-                    let near = src.iter().min_by_key(|n| (n.start - t).abs()).copied().unwrap_or(src[0]);
+                    let near = src
+                        .iter()
+                        .min_by_key(|n| (n.start - t).abs())
+                        .copied()
+                        .unwrap_or(src[0]);
                     let d = degree_of(ctx, near.pitch) + rng.range(-1, 1);
-                    tgt.push(MtNote::new(t, st, wrap_pitch(pitch_of_degree(ctx, d)), (near.vel - 2).max(0)));
+                    tgt.push(MtNote::new(
+                        t,
+                        st,
+                        wrap_pitch(pitch_of_degree(ctx, d)),
+                        (near.vel - 2).max(0),
+                    ));
                 }
             }
             merge(ctx, keep, tgt)
@@ -551,7 +677,11 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
             let amt = pi(params, 0, 12);
             let by_scale = pi(params, 1, 0) > 0;
             for n in tgt.iter_mut() {
-                n.pitch = if by_scale { pitch_of_degree(ctx, degree_of(ctx, n.pitch) + amt) } else { n.pitch + amt };
+                n.pitch = if by_scale {
+                    pitch_of_degree(ctx, degree_of(ctx, n.pitch) + amt)
+                } else {
+                    n.pitch + amt
+                };
                 n.pitch = wrap_pitch(n.pitch);
             }
             merge(ctx, keep, tgt)
@@ -571,7 +701,11 @@ pub fn run(tool: u32, ctx: &MtCtx, params: &[f32], notes: &[MtNote]) -> Vec<MtNo
         }
         TOOL_REVERSE => {
             if let (Some(s), Some(e)) = (tgt.iter().map(|n| n.start).min(), tgt.iter().map(|n| n.end()).max()) {
-                let (s, e) = if has_sel(notes) { (s, e) } else { (0, ctx.clip_len.max(e)) };
+                let (s, e) = if has_sel(notes) {
+                    (s, e)
+                } else {
+                    (0, ctx.clip_len.max(e))
+                };
                 for n in tgt.iter_mut() {
                     n.start = s + e - n.end();
                 }
@@ -635,10 +769,21 @@ mod tests {
     use super::*;
 
     fn ctx(seed: u32) -> MtCtx {
-        MtCtx { clip_len: 64, root: 9, scale: 1, seed, max_notes: 60 }
+        MtCtx {
+            clip_len: 64,
+            root: 9,
+            scale: 1,
+            seed,
+            max_notes: 60,
+        }
     }
     fn line() -> Vec<MtNote> {
-        vec![MtNote::new(0, 8, 45, 12), MtNote::new(8, 8, 50, 10), MtNote::new(16, 8, 52, 11), MtNote::new(24, 8, 44, 9)]
+        vec![
+            MtNote::new(0, 8, 45, 12),
+            MtNote::new(8, 8, 50, 10),
+            MtNote::new(16, 8, 52, 11),
+            MtNote::new(24, 8, 44, 9),
+        ]
     }
     fn params_for(tool: u32) -> Vec<f32> {
         match tool {
@@ -676,7 +821,14 @@ mod tests {
 
     #[test]
     fn random_tools_change_with_seed() {
-        for tool in [TOOL_PROGRESSION, TOOL_PROB_BASS, TOOL_WALKER, TOOL_RAND_PITCH, TOOL_RAND_VEL, TOOL_DENSITY] {
+        for tool in [
+            TOOL_PROGRESSION,
+            TOOL_PROB_BASS,
+            TOOL_WALKER,
+            TOOL_RAND_PITCH,
+            TOOL_RAND_VEL,
+            TOOL_DENSITY,
+        ] {
             let pr = params_for(tool);
             let outs: Vec<_> = (1..6).map(|s| run(tool, &ctx(s), &pr, &line())).collect();
             assert!(outs.iter().any(|o| *o != outs[0]), "tool {tool}");
@@ -685,7 +837,16 @@ mod tests {
 
     #[test]
     fn scale_tools_stay_in_scale() {
-        for tool in [TOOL_FOLD, TOOL_PROGRESSION, TOOL_EUCLID, TOOL_PROB_BASS, TOOL_WALKER, TOOL_RAND_PITCH, TOOL_DENSITY, TOOL_TRANSPOSE] {
+        for tool in [
+            TOOL_FOLD,
+            TOOL_PROGRESSION,
+            TOOL_EUCLID,
+            TOOL_PROB_BASS,
+            TOOL_WALKER,
+            TOOL_RAND_PITCH,
+            TOOL_DENSITY,
+            TOOL_TRANSPOSE,
+        ] {
             for seed in 0..30 {
                 for scale in 0..SCALE_NAMES.len() {
                     let c = MtCtx { scale, ..ctx(seed) };
@@ -706,8 +867,21 @@ mod tests {
     }
 
     #[test]
+    fn scale_masks_and_conform_follow_the_table() {
+        assert_eq!(scale_mask(0), 0b1010_1011_0101);
+        assert_eq!(scale_mask(SCALE_COUNT - 1), 0xFFF);
+        assert_eq!(conform(61, 0, 0), 60);
+        assert_eq!(conform(63, 2, 1), 62);
+        assert_eq!(conform(66, 9, 10), 67);
+    }
+
+    #[test]
     fn fold_picks_nearest_scale_tone() {
-        let c = MtCtx { root: 0, scale: 0, ..ctx(1) };
+        let c = MtCtx {
+            root: 0,
+            scale: 0,
+            ..ctx(1)
+        };
         assert_eq!(fold_pitch(&c, 61), 60);
         assert_eq!(fold_pitch(&c, 66), 65);
         assert_eq!(fold_pitch(&c, 64), 64);
@@ -719,19 +893,36 @@ mod tests {
 
     #[test]
     fn chords_are_diatonic_stacks() {
-        let c = MtCtx { root: 0, scale: 0, ..ctx(1) };
+        let c = MtCtx {
+            root: 0,
+            scale: 0,
+            ..ctx(1)
+        };
         assert_eq!(chord_pitches(&c, 60, 0, 0, 0), vec![60, 64, 67]);
         assert_eq!(chord_pitches(&c, 62, 1, 0, 0), vec![62, 65, 69, 72]);
         assert_eq!(chord_pitches(&c, 60, 0, 1, 0), vec![64, 67, 72]);
         assert_eq!(chord_pitches(&c, 60, 0, 0, 1), vec![60, 67, 76]);
         assert_eq!(chord_pitches(&c, 60, 2, 0, 0).len(), 5);
-        let out = run(TOOL_CHORDS, &c, &[0.0, 0.0, 0.0, 2.0, 1.0], &[MtNote::new(0, 8, 60, 12)]);
-        assert_eq!(out.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(), vec![(0, 60), (2, 64), (4, 67)]);
+        let out = run(
+            TOOL_CHORDS,
+            &c,
+            &[0.0, 0.0, 0.0, 2.0, 1.0],
+            &[MtNote::new(0, 8, 60, 12)],
+        );
+        assert_eq!(
+            out.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(),
+            vec![(0, 60), (2, 64), (4, 67)]
+        );
     }
 
     #[test]
     fn euclid_spreads_pulses_evenly() {
-        let c = MtCtx { root: 0, scale: 0, clip_len: 32, ..ctx(1) };
+        let c = MtCtx {
+            root: 0,
+            scale: 0,
+            clip_len: 32,
+            ..ctx(1)
+        };
         let out = run(TOOL_EUCLID, &c, &[4.0, 16.0, 0.0, 2.0, 2.0, 0.0, 0.5], &[]);
         assert_eq!(out.iter().map(|n| n.start).collect::<Vec<_>>(), vec![0, 8, 16, 24]);
         let out = run(TOOL_EUCLID, &c, &[3.0, 8.0, 0.0, 2.0, 2.0, 0.0, 0.0], &[]);
@@ -740,29 +931,60 @@ mod tests {
 
     #[test]
     fn rolling_bass_follows_guide_on_offbeats() {
-        let c = MtCtx { root: 0, scale: 0, clip_len: 16, ..ctx(1) };
+        let c = MtCtx {
+            root: 0,
+            scale: 0,
+            clip_len: 16,
+            ..ctx(1)
+        };
         let guide = [MtNote::new(0, 8, 36, 12), MtNote::new(8, 8, 41, 12)];
         let out = run(TOOL_ROLLING, &c, &[0.0, 1.0, 0.0, 1.0], &guide);
-        assert_eq!(out.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(), vec![(2, 36), (4, 36), (6, 36), (10, 41), (12, 41), (14, 41)]);
+        assert_eq!(
+            out.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(),
+            vec![(2, 36), (4, 36), (6, 36), (10, 41), (12, 41), (14, 41)]
+        );
     }
 
     #[test]
     fn transforms() {
-        let c = MtCtx { root: 0, scale: 0, clip_len: 32, ..ctx(1) };
-        let src = vec![MtNote::new(0, 4, 60, 12), MtNote::new(4, 2, 64, 10), MtNote::new(10, 2, 67, 8)];
+        let c = MtCtx {
+            root: 0,
+            scale: 0,
+            clip_len: 32,
+            ..ctx(1)
+        };
+        let src = vec![
+            MtNote::new(0, 4, 60, 12),
+            MtNote::new(4, 2, 64, 10),
+            MtNote::new(10, 2, 67, 8),
+        ];
         let t = run(TOOL_TRANSPOSE, &c, &[-12.0, 0.0], &src);
         assert_eq!(t.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![48, 52, 55]);
         let inv = run(TOOL_INVERT, &c, &[1.0], &src);
         assert_eq!(inv.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![67, 62, 60]);
         let rev = run(TOOL_REVERSE, &c, &[], &src);
-        assert_eq!(rev.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(), vec![(20, 67), (26, 64), (28, 60)]);
+        assert_eq!(
+            rev.iter().map(|n| (n.start, n.pitch)).collect::<Vec<_>>(),
+            vec![(20, 67), (26, 64), (28, 60)]
+        );
         let fast = run(TOOL_TIME, &c, &[0.0], &src);
-        assert_eq!(fast.iter().map(|n| (n.start, n.len)).collect::<Vec<_>>(), vec![(0, 2), (2, 1), (5, 1)]);
+        assert_eq!(
+            fast.iter().map(|n| (n.start, n.len)).collect::<Vec<_>>(),
+            vec![(0, 2), (2, 1), (5, 1)]
+        );
         let slow = run(TOOL_TIME, &c, &[1.0], &src);
-        assert_eq!(slow.iter().map(|n| (n.start, n.len)).collect::<Vec<_>>(), vec![(0, 8), (8, 4), (20, 4)]);
+        assert_eq!(
+            slow.iter().map(|n| (n.start, n.len)).collect::<Vec<_>>(),
+            vec![(0, 8), (8, 4), (20, 4)]
+        );
         let leg = run(TOOL_LEGATO, &c, &[0.0], &src);
         assert_eq!(leg.iter().map(|n| n.len).collect::<Vec<_>>(), vec![4, 6, 22]);
-        let q = run(TOOL_QUANTISE, &c, &[8.0, 1.0, 0.0], &[MtNote::new(3, 2, 60, 9), MtNote::new(13, 2, 62, 9)]);
+        let q = run(
+            TOOL_QUANTISE,
+            &c,
+            &[8.0, 1.0, 0.0],
+            &[MtNote::new(3, 2, 60, 9), MtNote::new(13, 2, 62, 9)],
+        );
         assert_eq!(q.iter().map(|n| n.start).collect::<Vec<_>>(), vec![0, 16]);
         let half = run(TOOL_QUANTISE, &c, &[8.0, 0.5, 0.0], &[MtNote::new(6, 2, 60, 9)]);
         assert_eq!(half[0].start, 7);
@@ -770,11 +992,19 @@ mod tests {
 
     #[test]
     fn selection_limits_the_edit() {
-        let c = MtCtx { root: 0, scale: 0, clip_len: 32, ..ctx(1) };
+        let c = MtCtx {
+            root: 0,
+            scale: 0,
+            clip_len: 32,
+            ..ctx(1)
+        };
         let mut src = vec![MtNote::new(0, 4, 60, 12), MtNote::new(8, 4, 62, 12)];
         src[1].sel = true;
         let out = run(TOOL_TRANSPOSE, &c, &[12.0, 0.0], &src);
-        assert_eq!(out.iter().map(|n| (n.pitch, n.sel)).collect::<Vec<_>>(), vec![(60, false), (74, true)]);
+        assert_eq!(
+            out.iter().map(|n| (n.pitch, n.sel)).collect::<Vec<_>>(),
+            vec![(60, false), (74, true)]
+        );
         let gen = run(TOOL_EUCLID, &c, &[2.0, 2.0, 0.0, 2.0, 2.0, 0.0, 0.0], &src);
         assert!(gen.iter().any(|n| n.start == 0 && n.pitch == 60));
         assert!(gen.iter().filter(|n| n.sel).all(|n| n.start >= 8 && n.start < 12));
@@ -782,7 +1012,11 @@ mod tests {
 
     #[test]
     fn note_cap_is_respected() {
-        let c = MtCtx { clip_len: 128, max_notes: 60, ..ctx(3) };
+        let c = MtCtx {
+            clip_len: 128,
+            max_notes: 60,
+            ..ctx(3)
+        };
         let out = run(TOOL_EUCLID, &c, &[64.0, 64.0, 0.0, 1.0, 2.0, 0.0, 0.0], &[]);
         assert_eq!(out.len(), 60);
         let out = run(TOOL_PROGRESSION, &c, &[2.0, 0.0, 0.0, 0.0, 4.0, 3.0, 0.0], &[]);

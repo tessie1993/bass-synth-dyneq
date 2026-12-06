@@ -1,7 +1,16 @@
 use super::*;
 
 pub(crate) fn params(kind: SynthFilterType, cutoff_hz: f32, resonance: f32, var: f32) -> SynthFilterParams {
-    SynthFilterParams { enabled: true, kind, cutoff_hz, resonance, drive: 0.0, fat: var, mix: 1.0, keytrack: 0.0 }
+    SynthFilterParams {
+        enabled: true,
+        kind,
+        cutoff_hz,
+        resonance,
+        drive: 0.0,
+        fat: var,
+        mix: 1.0,
+        keytrack: 0.0,
+    }
 }
 
 /// Complex response at `freqs` from a small impulse (the drive stage stays linear).
@@ -28,7 +37,10 @@ pub(crate) fn response(p: &SynthFilterParams, sr: f32, n: usize, freqs: &[f32]) 
 }
 
 pub(crate) fn mag_db(p: &SynthFilterParams, sr: f32, freqs: &[f32]) -> Vec<f32> {
-    response(p, sr, 32_768, freqs).iter().map(|(r, i)| 10.0 * (r * r + i * i).max(1e-30).log10()).collect()
+    response(p, sr, 32_768, freqs)
+        .iter()
+        .map(|(r, i)| 10.0 * (r * r + i * i).max(1e-30).log10())
+        .collect()
 }
 
 /// Frequency of the largest magnitude on a 1/96-octave grid between lo and hi.
@@ -36,7 +48,10 @@ pub(crate) fn peak_hz(p: &SynthFilterParams, sr: f32, lo: f32, hi: f32) -> f32 {
     let steps = ((hi / lo).log2() * 96.0) as usize;
     let freqs: Vec<f32> = (0..=steps).map(|i| lo * 2f32.powf(i as f32 / 96.0)).collect();
     let m = mag_db(p, sr, &freqs);
-    let (i, _) = m.iter().enumerate().fold((0, f32::MIN), |a, (i, &v)| if v > a.1 { (i, v) } else { a });
+    let (i, _) = m
+        .iter()
+        .enumerate()
+        .fold((0, f32::MIN), |a, (i, &v)| if v > a.1 { (i, v) } else { a });
     freqs[i]
 }
 
@@ -65,7 +80,10 @@ fn assert_peak_tracks_cutoff(kind: SynthFilterType, tol_cents: f32) {
         for fc in [100.0, 1000.0, 5000.0, 12_000.0] {
             let pk = peak_hz(&params(kind, fc, 0.9, 0.0), sr, fc / 4.0, (fc * 4.0).min(sr * 0.49));
             let c = cents(pk, fc);
-            assert!(c.abs() < tol_cents, "{kind:?} sr {sr} cutoff {fc}: resonance at {pk:.0} Hz ({c:+.0} cents)");
+            assert!(
+                c.abs() < tol_cents,
+                "{kind:?} sr {sr} cutoff {fc}: resonance at {pk:.0} Hz ({c:+.0} cents)"
+            );
         }
     }
 }
@@ -78,7 +96,10 @@ fn legacy_ladder_resonance_follows_the_cutoff() {
         for sr in [44_100.0, 48_000.0] {
             let a = peak_hz(&params(k, 200.0, 0.9, 0.0), sr, 25.0, 1600.0);
             let b = peak_hz(&params(k, 800.0, 0.9, 0.0), sr, 100.0, 6400.0);
-            assert!((cents(b, a) - 2400.0).abs() < 150.0, "{k:?} sr {sr}: {a:.0} Hz -> {b:.0} Hz");
+            assert!(
+                (cents(b, a) - 2400.0).abs() < 150.0,
+                "{k:?} sr {sr}: {a:.0} Hz -> {b:.0} Hz"
+            );
         }
     }
 }
@@ -94,8 +115,15 @@ fn new_ladders_resonate_on_the_cutoff() {
 fn peak_24_stays_within_a_few_db_of_peak_12() {
     for res in [0.3, 0.6, 0.98] {
         let p12 = mag_db(&params(SynthFilterType::SvfPeak, 1000.0, res, 0.0), 48_000.0, &[1000.0])[0];
-        let p24 = mag_db(&params(SynthFilterType::SvfPeak24, 1000.0, res, 0.0), 48_000.0, &[1000.0])[0];
-        assert!(p24 > p12 + 2.0 && p24 < p12 + 4.0, "res {res}: peak 12 {p12:.1} dB, peak 24 {p24:.1} dB");
+        let p24 = mag_db(
+            &params(SynthFilterType::SvfPeak24, 1000.0, res, 0.0),
+            48_000.0,
+            &[1000.0],
+        )[0];
+        assert!(
+            p24 > p12 + 2.0 && p24 < p12 + 4.0,
+            "res {res}: peak 12 {p12:.1} dB, peak 24 {p24:.1} dB"
+        );
     }
 }
 
@@ -115,7 +143,18 @@ pub(crate) fn tone_db(y: &[f32], freq: f32, sr: f32, amp: f32) -> f32 {
 pub(crate) fn run_sine(p: &SynthFilterParams, sr: f32, freq: f32, amp: f32, n: usize) -> Vec<f32> {
     let mut f = StereoSynthFilter::new();
     (0..n)
-        .map(|i| f.process_sample((std::f32::consts::TAU * freq * i as f32 / sr).sin() * amp, 0.0, p, 0.0, 0.0, 48.0, sr).0)
+        .map(|i| {
+            f.process_sample(
+                (std::f32::consts::TAU * freq * i as f32 / sr).sin() * amp,
+                0.0,
+                p,
+                0.0,
+                0.0,
+                48.0,
+                sr,
+            )
+            .0
+        })
         .collect()
 }
 
@@ -123,10 +162,23 @@ pub(crate) fn run_sine(p: &SynthFilterParams, sr: f32, freq: f32, amp: f32, n: u
 #[test]
 fn ring_mod_outputs_sum_and_difference_without_the_input() {
     for res in [0.0, 0.5] {
-        let y = run_sine(&params(SynthFilterType::RingModI, 1000.0, res, 0.0), 48_000.0, 300.0, 0.1, 48_000);
-        let (dry, lo, hi) = (tone_db(&y, 300.0, 48_000.0, 0.1), tone_db(&y, 700.0, 48_000.0, 0.1), tone_db(&y, 1300.0, 48_000.0, 0.1));
+        let y = run_sine(
+            &params(SynthFilterType::RingModI, 1000.0, res, 0.0),
+            48_000.0,
+            300.0,
+            0.1,
+            48_000,
+        );
+        let (dry, lo, hi) = (
+            tone_db(&y, 300.0, 48_000.0, 0.1),
+            tone_db(&y, 700.0, 48_000.0, 0.1),
+            tone_db(&y, 1300.0, 48_000.0, 0.1),
+        );
         assert!(dry < -40.0, "res {res}: input leaks at {dry:.1} dB");
-        assert!((lo - hi).abs() < 1.0 && lo > -9.0, "res {res}: sidebands {lo:.1} / {hi:.1} dB");
+        assert!(
+            (lo - hi).abs() < 1.0 && lo > -9.0,
+            "res {res}: sidebands {lo:.1} / {hi:.1} dB"
+        );
     }
 }
 
@@ -220,7 +272,11 @@ fn every_type_is_named_and_round_trips() {
         assert_eq!(k as u8, v);
         let i = k.info();
         assert!(!i.name.is_empty() && !i.var.is_empty());
-        assert!(["Normal", "Multi", "Flanges", "Misc", "New", "Legacy"].contains(&i.group), "{}", i.name);
+        assert!(
+            ["Normal", "Multi", "Flanges", "Misc", "New", "Legacy"].contains(&i.group),
+            "{}",
+            i.name
+        );
     }
     assert_eq!(T::from_u8(NUM_FILTER_TYPES as u8), T::MgLow12);
 }
@@ -229,10 +285,18 @@ fn every_type_is_named_and_round_trips() {
 fn every_type_is_bounded_finite_and_passes_signal() {
     for v in 0..NUM_FILTER_TYPES as u8 {
         let kind = T::from_u8(v);
-        for (cut, res, var) in [(40.0, 0.98, 1.0), (800.0, 0.5, 0.5), (16_000.0, 0.98, 0.0), (800.0, 0.98, 0.9)] {
+        for (cut, res, var) in [
+            (40.0, 0.98, 1.0),
+            (800.0, 0.5, 0.5),
+            (16_000.0, 0.98, 0.0),
+            (800.0, 0.98, 0.9),
+        ] {
             for sr in [44_100.0, 48_000.0] {
                 let mut f = StereoSynthFilter::new();
-                let p = SynthFilterParams { drive: 0.6, ..params(kind, cut, res, var) };
+                let p = SynthFilterParams {
+                    drive: 0.6,
+                    ..params(kind, cut, res, var)
+                };
                 let ex = FilterExtra { pan: 0.2, clean: false };
                 let mut peak = 0.0_f32;
                 for i in 0..12_000 {
@@ -253,7 +317,20 @@ fn every_type_is_bounded_finite_and_passes_signal() {
 
 #[test]
 fn dual_svf_types_put_the_second_filter_at_freq() {
-    let duals = [T::DualLh, T::DualLb, T::DualLp, T::DualLn, T::DualHb, T::DualHp, T::DualHn, T::DualBp, T::DualBn, T::DualPp, T::DualPn, T::DualNn];
+    let duals = [
+        T::DualLh,
+        T::DualLb,
+        T::DualLp,
+        T::DualLn,
+        T::DualHb,
+        T::DualHp,
+        T::DualHn,
+        T::DualBp,
+        T::DualBn,
+        T::DualPp,
+        T::DualPn,
+        T::DualNn,
+    ];
     let grid = log_grid(40.0, 16_000.0, 3.0);
     for k in duals {
         let a = db(k, 1000.0, 0.5, 0.3, &grid);
@@ -277,7 +354,10 @@ fn morph_types_travel_through_their_three_states() {
     let lph0 = db(T::MorphLph, 1000.0, 0.5, 0.0, &f);
     let lph5 = db(T::MorphLph, 1000.0, 0.5, 0.5, &f);
     let lph1 = db(T::MorphLph, 1000.0, 0.5, 1.0, &f);
-    assert!(lph0[2] < -30.0 && lph1[0] < -30.0 && lph5[1] > 6.0, "LPH {lph0:?} {lph5:?} {lph1:?}");
+    assert!(
+        lph0[2] < -30.0 && lph1[0] < -30.0 && lph5[1] > 6.0,
+        "LPH {lph0:?} {lph5:?} {lph1:?}"
+    );
     let lnh = db(T::MorphLnh, 1000.0, 0.3, 0.5, &f);
     assert!(lnh[1] < -20.0 && lnh[0] > -3.0 && lnh[2] > -3.0, "LNH {lnh:?}");
     let bpn0 = db(T::MorphBpn, 1000.0, 0.3, 0.0, &f);
@@ -289,7 +369,13 @@ fn morph_types_travel_through_their_three_states() {
 fn flanges_comb_flange_and_phase_with_a_filter_in_the_feedback() {
     // Combs ring at the cutoff and its harmonics.
     for k in [T::CmbL, T::CmbH, T::CmbHl] {
-        let var = if k == T::CmbL { 1.0 } else if k == T::CmbH { 0.0 } else { 0.5 };
+        let var = if k == T::CmbL {
+            1.0
+        } else if k == T::CmbH {
+            0.0
+        } else {
+            0.5
+        };
         let m = db(k, 500.0, 0.8, var, &[500.0, 750.0]);
         assert!(m[0] > m[1] + 10.0, "{k:?} {m:?}");
     }
@@ -303,8 +389,17 @@ fn flanges_comb_flange_and_phase_with_a_filter_in_the_feedback() {
     // Flangers and phasers notch when mixed 50 % with the dry signal (manual: "Set the MIX knob to 50%").
     let grid = log_grid(60.0, 8000.0, 24.0);
     for k in [T::FlgL, T::FlgH, T::PhsL, T::PhsH, T::FlgHl, T::PhsHl] {
-        let var = if matches!(k, T::FlgL | T::PhsL) { 1.0 } else if matches!(k, T::FlgH | T::PhsH) { 0.0 } else { 1.0 };
-        let p = SynthFilterParams { mix: 0.5, ..params(k, 500.0, 0.0, var) };
+        let var = if matches!(k, T::FlgL | T::PhsL) {
+            1.0
+        } else if matches!(k, T::FlgH | T::PhsH) {
+            0.0
+        } else {
+            1.0
+        };
+        let p = SynthFilterParams {
+            mix: 0.5,
+            ..params(k, 500.0, 0.0, var)
+        };
         let m = mag_db(&p, SR, &grid);
         let lo = m.iter().cloned().fold(f32::MAX, f32::min);
         assert!(lo < -18.0, "{k:?}: deepest notch {lo:.1} dB");
@@ -337,14 +432,23 @@ fn ring_mod_x2_spreads_two_carriers() {
     let side = tone_db(&y, 1714.2, SR, 0.1);
     assert!(side > -15.0, "sideband {side:.1}");
     let y0 = run_sine(&params(T::RingModX2, 2000.0, 0.0, 0.0), SR, 300.0, 0.1, 48_000);
-    assert!(tone_db(&y0, 1714.2, SR, 0.1) < side - 20.0, "SPREAD 0 puts both carriers together");
+    assert!(
+        tone_db(&y0, 1714.2, SR, 0.1) < side - 20.0,
+        "SPREAD 0 puts both carriers together"
+    );
 }
 
 #[test]
 fn samphold_minus_is_the_input_less_samphold() {
     let (mut a, mut b) = (StereoSynthFilter::new(), StereoSynthFilter::new());
-    let pa = SynthFilterParams { drive: 0.0, ..params(T::SampHold, 3000.0, 0.3, 0.0) };
-    let pb = SynthFilterParams { kind: T::SampHoldMinus, ..pa };
+    let pa = SynthFilterParams {
+        drive: 0.0,
+        ..params(T::SampHold, 3000.0, 0.3, 0.0)
+    };
+    let pb = SynthFilterParams {
+        kind: T::SampHoldMinus,
+        ..pa
+    };
     for i in 0..2000 {
         let x = (i as f32 * 0.031).sin() * 0.3;
         let ya = a.process_sample(x, x, &pa, 0.0, 0.0, 48.0, SR).0;
@@ -362,7 +466,9 @@ fn combs_allpasses_and_reverb_smear_and_damp() {
         let mut hf = 0.0;
         let mut prev = 0.0;
         for i in 0..24_000 {
-            let y = f.process_sample(if i == 0 { 0.5 } else { 0.0 }, 0.0, &p, 0.0, 0.0, 48.0, SR).0;
+            let y = f
+                .process_sample(if i == 0 { 0.5 } else { 0.0 }, 0.0, &p, 0.0, 0.0, 48.0, SR)
+                .0;
             if i > 2400 {
                 e += y * y;
                 hf += (y - prev) * (y - prev);
@@ -378,7 +484,10 @@ fn combs_allpasses_and_reverb_smear_and_damp() {
         assert!(dull < bright * 0.7, "{k:?}: DAMP does not soften ({bright} vs {dull})");
     }
     let flat = db(T::Allpasses, 400.0, 0.5, 0.0, &log_grid(50.0, 10_000.0, 3.0));
-    assert!(flat.iter().all(|v| v.abs() < 1.0), "undamped allpasses are flat: {flat:?}");
+    assert!(
+        flat.iter().all(|v| v.abs() < 1.0),
+        "undamped allpasses are flat: {flat:?}"
+    );
 }
 
 #[test]
@@ -436,7 +545,10 @@ fn dist_combs_put_a_comb_in_the_feedback() {
 fn scream_needs_drive_above_half() {
     for k in [T::ScreamLp, T::ScreamBp] {
         let level = |drive: f32| {
-            let p = SynthFilterParams { drive, ..params(k, 800.0, 0.5, 0.5) };
+            let p = SynthFilterParams {
+                drive,
+                ..params(k, 800.0, 0.5, 0.5)
+            };
             let y = run_sine(&p, SR, 110.0, 0.02, 24_000);
             (y[12_000..].iter().map(|v| v * v).sum::<f32>() / 12_000.0).sqrt()
         };
@@ -452,7 +564,10 @@ fn wsp_and_exp_mm_morph_lpf_notch_hpf() {
         let lp = db(k, 1000.0, 0.2, 0.0, &f);
         let notch = db(k, 1000.0, 0.0, 0.5, &f);
         let hp = db(k, 1000.0, 0.2, 1.0, &f);
-        assert!(lp[2] < lp[0] - 30.0 && hp[0] < hp[2] - 30.0 && notch[1] < notch[0] - 15.0, "{k:?} {lp:?} {notch:?} {hp:?}");
+        assert!(
+            lp[2] < lp[0] - 30.0 && hp[0] < hp[2] - 30.0 && notch[1] < notch[0] - 15.0,
+            "{k:?} {lp:?} {notch:?} {hp:?}"
+        );
     }
     let e = db(T::ExpMm, 250.0, 0.0, 0.0, &[2000.0, 4000.0]);
     assert!((e[0] - e[1] - 24.0).abs() < 2.0, "Exp MM LPF slope {e:?}");
@@ -478,13 +593,20 @@ fn diffusor_is_flat_and_stages_add_delay() {
         let p = params(T::Diffusor, 1000.0, 0.5, var);
         let (mut a, mut b) = (0.0, 0.0);
         for i in 0..4800 {
-            let y = f.process_sample(if i == 0 { 1e-3 } else { 0.0 }, 0.0, &p, 0.0, 0.0, 48.0, SR).0;
+            let y = f
+                .process_sample(if i == 0 { 1e-3 } else { 0.0 }, 0.0, &p, 0.0, 0.0, 48.0, SR)
+                .0;
             a += i as f32 * y * y;
             b += y * y;
         }
         a / b
     };
-    assert!(centroid(1.0) > centroid(0.0) * 4.0, "{} {}", centroid(0.0), centroid(1.0));
+    assert!(
+        centroid(1.0) > centroid(0.0) * 4.0,
+        "{} {}",
+        centroid(0.0),
+        centroid(1.0)
+    );
 }
 
 #[test]
@@ -504,7 +626,12 @@ fn smooth_slows_cutoff_changes() {
             }
             e
         };
-        assert!(early(1.0) < early(0.0) * 0.25, "{k:?}: {} vs {}", early(0.0), early(1.0));
+        assert!(
+            early(1.0) < early(0.0) * 0.25,
+            "{k:?}: {} vs {}",
+            early(0.0),
+            early(1.0)
+        );
     }
 }
 
@@ -558,11 +685,17 @@ fn audit_report() {
                 let pk = peak_hz(&params(k, fc, 0.9, 0.0), sr, fc / 4.0, (fc * 4.0).min(sr * 0.49));
                 errs += &format!(" {:+6.0}", cents(pk, fc));
             }
-            line += &format!(" | sr{} lp{:5.1} hp{:5.1} pk-cents{}", sr as u32, lp_slope, hp_slope, errs);
+            line += &format!(
+                " | sr{} lp{:5.1} hp{:5.1} pk-cents{}",
+                sr as u32, lp_slope, hp_slope, errs
+            );
         }
         // stability under max res and fast cutoff modulation
         let mut f = StereoSynthFilter::new();
-        let p = SynthFilterParams { drive: 1.0, ..params(k, 1000.0, 0.98, 1.0) };
+        let p = SynthFilterParams {
+            drive: 1.0,
+            ..params(k, 1000.0, 0.98, 1.0)
+        };
         let mut peak = 0.0_f32;
         let mut bad = false;
         for i in 0..48_000 {
@@ -573,8 +706,24 @@ fn audit_report() {
             peak = peak.max(yl.abs());
         }
         line += &format!(" | modpeak {peak:5.2}{}", if bad { " NaN" } else { "" });
-        let g0 = sine_gain_db(&SynthFilterParams { drive: 0.0, ..params(k, 2000.0, 0.0, 0.0) }, 48_000.0, 200.0, 0.5);
-        let g1 = sine_gain_db(&SynthFilterParams { drive: 1.0, ..params(k, 2000.0, 0.0, 0.0) }, 48_000.0, 200.0, 0.5);
+        let g0 = sine_gain_db(
+            &SynthFilterParams {
+                drive: 0.0,
+                ..params(k, 2000.0, 0.0, 0.0)
+            },
+            48_000.0,
+            200.0,
+            0.5,
+        );
+        let g1 = sine_gain_db(
+            &SynthFilterParams {
+                drive: 1.0,
+                ..params(k, 2000.0, 0.0, 0.0)
+            },
+            48_000.0,
+            200.0,
+            0.5,
+        );
         line += &format!(" | drive0 {g0:6.1} drive1 {g1:6.1}");
         println!("{line}");
     }

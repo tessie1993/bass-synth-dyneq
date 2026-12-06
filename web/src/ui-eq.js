@@ -16,6 +16,9 @@ import {
   normToFreq,
   freqToNoteName,
   createKnob,
+  TELE,
+  EQ_EDGE_SLOPES,
+  EQ_BAND_SLOPES,
 } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
 import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './params.js';
@@ -905,8 +908,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     ? EQ_BAND_CHANNELS
     : ['L+R / M+S', 'Left / Mid', 'Right / Side'];
 
-  const EDGE_SLOPES = [6, 12, 18, 24, 36, 48, 60, 72, 96, 120];
-  const BAND_SLOPES = [12, 24, 36, 48, 60];
+  // Slope choices of the engine (dynamic_eq EDGE_SLOPES_DB / BAND_SLOPES_DB)
+  const EDGE_SLOPES = EQ_EDGE_SLOPES;
+  const BAND_SLOPES = EQ_BAND_SLOPES;
 
   // ALL 28 Melda Area Guide Presets
   const AREA_PRESETS = [
@@ -3135,12 +3139,12 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
     const tel = lastTelemetry || engine.getTelemetry?.();
 
-    // 5. Live FFT Spectrum (telemetry[0..128])
-    if (analyzerOn && tel && tel.length >= 812) {
+    // 5. Live FFT Spectrum
+    if (analyzerOn && tel && tel.length >= TELE.len) {
       ctx.beginPath();
       for (let i = 0; i < 128; i++) {
         const x = plotRect.x + (i / 127) * plotRect.w;
-        const y = specDbToY(tel[i]);
+        const y = specDbToY(tel[TELE.spectrum + i]);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
@@ -3173,13 +3177,13 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       ctx.stroke();
     }
 
-    // 6. Auto-EQ Reference (telemetry[384..512]) & Input (telemetry[512..640])
-    if (tel && tel.length >= 812) {
-      if (tel[810] >= 0.5) {
+    // 6. Auto-EQ Reference & Input
+    if (tel && tel.length >= TELE.len) {
+      if (tel[TELE.sourceHasData] >= 0.5) {
         ctx.beginPath();
         for (let i = 0; i < 128; i++) {
           const x = plotRect.x + (i / 127) * plotRect.w;
-          const y = specDbToY(tel[384 + i]);
+          const y = specDbToY(tel[TELE.autoSource + i]);
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
@@ -3187,11 +3191,11 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         ctx.lineWidth = 1.6;
         ctx.stroke();
       }
-      if (tel[811] >= 0.5) {
+      if (tel[TELE.targetHasData] >= 0.5) {
         ctx.beginPath();
         for (let i = 0; i < 128; i++) {
           const x = plotRect.x + (i / 127) * plotRect.w;
-          const y = specDbToY(tel[512 + i]);
+          const y = specDbToY(tel[TELE.autoTarget + i]);
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
@@ -3220,9 +3224,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     }
 
     // 8. Shaded Dynamic EQ Ribbon + 9. Black Composite Static EQ Curve
-    if (tel && tel.length >= 812) {
-      const staticSlice = tel.subarray(128, 256);
-      const dynSlice = tel.subarray(256, 384);
+    if (tel && tel.length >= TELE.len) {
+      const staticSlice = tel.subarray(TELE.eqStatic, TELE.eqStatic + 128);
+      const dynSlice = tel.subarray(TELE.eqDynamic, TELE.eqDynamic + 128);
 
       ctx.save();
       ctx.globalAlpha = eqEnabled ? 1.0 : 0.35;
@@ -3247,6 +3251,18 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       drawCurve128(ctx, dynSlice, 'rgba(18, 30, 38, 0.72)', null, dbToY(0), 1.4);
       // Composite Static EQ Curve
       drawCurve128(ctx, staticSlice, '#10151a', null, dbToY(0), 2.3);
+      // Right / side curves once a band works on one channel only
+      let splitChannels = false;
+      for (let b = 0; b < 7; b++) {
+        if (engine.getParam(bPid(b, 0)) >= 0.5 && engine.getParam(bPid(b, 6)) >= 0.5) splitChannels = true;
+      }
+      const rs = splitChannels && typeof engine.getRsCurve === 'function' ? engine.getRsCurve() : null;
+      if (rs && rs.length >= 256) {
+        ctx.setLineDash([5, 3]);
+        drawCurve128(ctx, rs.subarray(128, 256), 'rgba(32, 84, 128, 0.6)', null, dbToY(0), 1.2);
+        drawCurve128(ctx, rs.subarray(0, 128), '#205480', null, dbToY(0), 2.0);
+        ctx.setLineDash([]);
+      }
       ctx.restore();
     }
 
@@ -3304,9 +3320,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         continue;
       }
 
-      // Pitch-tracked effective frequency tether (telemetry[775+b])
-      if (tel && tel.length >= 812) {
-        const effFreq = tel[775 + b];
+      // Pitch-tracked effective frequency tether
+      if (tel && tel.length >= TELE.len) {
+        const effFreq = tel[TELE.bandEffFreq + b];
         if (effFreq >= 20 && Math.abs(effFreq - g.freq) > 1.5) {
           const ex = freqToX(effFreq);
           ctx.save();
@@ -3350,9 +3366,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         ctx.restore();
       }
 
-      // Real-time dynamic movement dot (telemetry[768+b])
-      if (tel && tel.length >= 812) {
-        const liveDyn = tel[768 + b];
+      // Real-time dynamic movement dot
+      if (tel && tel.length >= TELE.len) {
+        const liveDyn = tel[TELE.bandDynGain + b];
         if (Math.abs(liveDyn) >= 0.08) {
           const ly = dbToY(Math.max(-24, Math.min(24, g.gain + liveDyn)));
           ctx.save();
@@ -3654,11 +3670,11 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     const maxB = Math.max(1, Math.min(7, Math.round(engine.getParam(PID.maxBands))));
     selMaxBands.value = String(maxB);
 
-    if (tel && tel.length >= 812) {
-      const anSrc = tel[808] >= 0.5;
-      const anTgt = tel[809] >= 0.5;
-      const hasSrc = tel[810] >= 0.5;
-      const hasTgt = tel[811] >= 0.5;
+    if (tel && tel.length >= TELE.len) {
+      const anSrc = tel[TELE.analyzingSource] >= 0.5;
+      const anTgt = tel[TELE.analyzingTarget] >= 0.5;
+      const hasSrc = tel[TELE.sourceHasData] >= 0.5;
+      const hasTgt = tel[TELE.targetHasData] >= 0.5;
       const ready = hasSrc && hasTgt;
 
       refLed.classList.toggle('rec-red', anSrc);
@@ -3714,7 +3730,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
   const renderFrame = (telemetry) => {
     const tel = telemetry || engine.getTelemetry?.();
-    if (!tel || tel.length < 812) return;
+    if (!tel || tel.length < TELE.len) return;
     lastTelemetry = tel;
 
     // Sonogram column update when enabled and not paused
@@ -3724,10 +3740,10 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
     // Update right-hand meters
     const dbToPct = (db) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
-    const inL = linToDb(tel[800]);
-    const inR = linToDb(tel[801]);
-    const outL = linToDb(tel[802]);
-    const outR = linToDb(tel[803]);
+    const inL = linToDb(tel[TELE.meterInL]);
+    const inR = linToDb(tel[TELE.meterInR]);
+    const outL = linToDb(tel[TELE.meterOutL]);
+    const outR = linToDb(tel[TELE.meterOutR]);
     meterIn.fills[0].style.height = `${dbToPct(inL)}%`;
     meterIn.fills[1].style.height = `${dbToPct(inR)}%`;
     meterIn.val.textContent = inL <= -60 && inR <= -60 ? '-inf' : Math.max(inL, inR).toFixed(1);
@@ -3736,12 +3752,12 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     meterOut.fills[1].style.height = `${dbToPct(outR)}%`;
     meterOut.val.textContent = outL <= -60 && outR <= -60 ? '-inf' : Math.max(outL, outR).toFixed(1);
 
-    const grDb = tel[804];
+    const grDb = tel[TELE.totalGr];
     meterGr.fills[0].style.height = `${Math.max(0, Math.min(100, (Math.abs(grDb) / 24) * 100))}%`;
     meterGr.val.textContent = `${grDb.toFixed(1)}`;
 
     // Tracked Pitch readout
-    const pitchHz = tel[805];
+    const pitchHz = tel[TELE.pitchHz];
     const pitchText = pitchHz >= 20 ? `${pitchHz.toFixed(1)} Hz (${noteName(pitchHz)})` : '-- Hz';
     pitchBadge.textContent = `Pitch: ${pitchText}`;
     if (selectedModIdx !== null) {
@@ -3750,7 +3766,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
     // Selected band Detector Level meter
     if (phoneMode || selectedInspectorTab === 'Dynamics') {
-      const detDb = tel[782 + selectedBand];
+      const detDb = tel[TELE.bandDetLevel + selectedBand];
       detMeterFill.style.width = `${dbToPct(detDb)}%`;
       detMeterBox.valEl.textContent = detDb <= -80 ? '-inf' : `${detDb.toFixed(1)} dB`;
     }
