@@ -533,6 +533,13 @@ fn arp_clip(t: &mut Table) {
     t.def(1504, "Arp Gate", 0.01, 2.0, 0.005, "%", false, Float);
     t.def(1505, "Arp Swing", 0.0, 0.75, 0.005, "%", false, Float);
     t.toggle(1506, "Arp Latch");
+    t.int(1507, "Keyboard Transpose", -24.0, 24.0, "st");
+    t.choice(1508, "Keyboard Key", 11.0);
+    t.choice(1509, "Keyboard Scale", 12.0);
+    t.int(1510, "Pitch Bend Up Range", 0.0, 24.0, "st");
+    t.int(1511, "Pitch Bend Down Range", 0.0, 24.0, "st");
+    t.def(1512, "Pitch Wheel", -1.0, 1.0, 0.001, "", false, Float);
+    t.toggle(1513, "Keyboard Hold");
     t.choice(1900, "Arp Shape", 18.0);
     t.toggle(1901, "Arp Rate Hz Mode");
     t.choice(1902, "Arp Rate", 6.0);
@@ -558,6 +565,10 @@ fn arp_clip(t: &mut Table) {
     t.pct(1922, "Arp Velocity Target", 0.005);
     t.choice(1923, "Arp Launch Quant", 7.0);
     t.int(1924, "Arp Slot", 0.0, 11.0, "");
+    t.int(1925, "Clip Loop Start", 0.0, 63.0, "");
+    t.int(1926, "Clip Loop End", 0.0, 64.0, "");
+    t.int(1927, "Clip Offset", 0.0, 63.0, "");
+    t.choice(1928, "Clip Rate Feel", 2.0);
     t.toggle(1929, "Clip On");
     t.int(1930, "Clip Length", 1.0, 64.0, "");
     t.choice(1931, "Clip KB Span", 1.0);

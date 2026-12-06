@@ -52,7 +52,7 @@ import {
   createKnob,
   TELE,
 } from './params.js';
-import { encodeWav, encodeMidiClip } from './audio-engine.js';
+import { encodeWav } from './audio-engine.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountSeqUi } from './ui-seq.js';
 import { mountLibrary } from './ui-library.js';

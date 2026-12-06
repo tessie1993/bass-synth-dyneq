@@ -1,4 +1,4 @@
-// Engine pool uploads, engine preview, file decoding and MIDI parsing for the arrangement and library.
+// Engine pool uploads, engine preview and file decoding for the arrangement and library (MIDI files: engine.midiParseDaw).
 export const DAW_PPQN = 960;
 const _DAW_CHUNK = 65536;
 
@@ -62,106 +62,6 @@ export async function dawDecodeAudio(engine, bytes) {
   const chans = [];
   for (let c = 0; c < Math.min(2, buf.numberOfChannels); c++) chans.push(new Float32Array(buf.getChannelData(c)));
   return { chans, rate: buf.sampleRate };
-}
-
-// Standard MIDI file -> { notes: [{start, len, pitch, vel}], length } in ticks at DAW_PPQN.
-export function dawParseMidi(bytes) {
-  const dv = new DataView(bytes);
-  let p = 0;
-  const str = (n) => String.fromCharCode(...new Uint8Array(bytes, p, n));
-  if (str(4) !== 'MThd') throw new Error('Not a MIDI file');
-  const hlen = dv.getUint32(4);
-  const ntracks = dv.getUint16(10);
-  const div = dv.getUint16(12);
-  if (div & 0x8000) throw new Error('Time-code MIDI files are not supported');
-  const scale = DAW_PPQN / div;
-  p = 8 + hlen;
-  const notes = [];
-  for (let t = 0; t < ntracks && p + 8 <= dv.byteLength; t++) {
-    const id = str(4);
-    const len = dv.getUint32(p + 4);
-    let q = p + 8;
-    const end = Math.min(dv.byteLength, q + len);
-    p = end;
-    if (id !== 'MTrk') continue;
-    let tick = 0;
-    let status = 0;
-    const open = new Map();
-    const vlq = () => {
-      let v = 0;
-      for (let i = 0; i < 4 && q < end; i++) {
-        const b = dv.getUint8(q++);
-        v = (v << 7) | (b & 0x7f);
-        if (!(b & 0x80)) break;
-      }
-      return v;
-    };
-    while (q < end) {
-      tick += vlq();
-      let b = dv.getUint8(q);
-      if (b & 0x80) {
-        status = b;
-        q++;
-      }
-      const hi = status & 0xf0;
-      if (status === 0xff) {
-        q++;
-        q += vlq();
-        continue;
-      }
-      if (status === 0xf0 || status === 0xf7) {
-        q += vlq();
-        continue;
-      }
-      const d1 = dv.getUint8(q++);
-      const d2 = hi === 0xc0 || hi === 0xd0 ? 0 : dv.getUint8(q++);
-      const key = (status & 15) * 128 + d1;
-      if (hi === 0x90 && d2 > 0) {
-        if (!open.has(key)) open.set(key, []);
-        open.get(key).push({ start: tick, vel: d2 / 127 });
-      } else if (hi === 0x80 || (hi === 0x90 && d2 === 0)) {
-        const s = open.get(key);
-        const on = s && s.shift();
-        if (on) notes.push({ start: on.start * scale, len: Math.max(1, (tick - on.start) * scale), pitch: d1, vel: on.vel });
-      }
-    }
-  }
-  notes.sort((a, b) => a.start - b.start || a.pitch - b.pitch);
-  const last = notes.reduce((m, n) => Math.max(m, n.start + n.len), 0);
-  const bar = DAW_PPQN * 4;
-  return { notes, length: Math.max(bar, Math.ceil(last / bar) * bar) };
-}
-
-// The synth clip slot (params 1930, 1940..1999) as ticks.
-export function dawReadClipSlot(engine) {
-  const len16 = Math.max(1, Math.round(engine.getParam(1930) || 16));
-  const notes = [];
-  for (let k = 0; k < 60; k++) {
-    const v = engine.getParam(1940 + k);
-    if (!(v >= 1)) continue;
-    const u = Math.round(v) - 1;
-    notes.push({ start: (u & 127) * 120, len: (((u >> 7) & 63) + 1) * 120, pitch: (u >> 13) & 127, vel: (((u >> 20) & 15) + 1) / 16 });
-  }
-  notes.sort((a, b) => a.start - b.start);
-  return { notes, length: len16 * 240 };
-}
-
-// Writes notes into the synth clip slot (quantised to 1/32, first 60 notes).
-export function dawWriteClipSlot(engine, clip) {
-  const len16 = Math.max(1, Math.min(128, Math.ceil(clip.length / 240)));
-  engine.setParam(1930, len16, true);
-  const fit = clip.notes.filter((n) => n.start < len16 * 240).slice(0, 60);
-  for (let k = 0; k < 60; k++) {
-    const n = fit[k];
-    if (!n) {
-      engine.setParam(1940 + k, 0);
-      continue;
-    }
-    const start = Math.max(0, Math.min(127, Math.round(n.start / 120)));
-    const len = Math.max(1, Math.min(64, Math.round(n.len / 120)));
-    const vel = Math.max(0, Math.min(15, Math.round(n.vel * 16) - 1));
-    engine.setParam(1940 + k, (start | ((len - 1) << 7) | ((n.pitch & 127) << 13) | (vel << 20)) + 1);
-  }
 }
 
 export function dawNotesPcm(notes) {

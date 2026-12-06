@@ -204,8 +204,7 @@ export function openInstSamplerSheet(ctx, opts = {}) {
 
   function audition(note, ms = 220) {
     wake();
-    E.smpNote(eid, note, 0.9);
-    setTimeout(() => E.smpNote(eid, note, 0), ms);
+    E.audition(eid, note, 0.9, ms / 1000);
     kick();
   }
 

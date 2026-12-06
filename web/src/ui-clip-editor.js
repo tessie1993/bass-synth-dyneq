@@ -51,20 +51,10 @@ export function openClipEditor(ctx, id) {
   const ratio = () => Math.pow(2, ((C().transpose || 0) + (C().detune || 0) / 100) / 12);
   const fpt = () => (rate * ratio() * 60) / (ctx.bpm() * DAW_PPQN);
   const tps = () => (ctx.bpm() / 60) * DAW_PPQN;
-  function beatToSrc(b) {
-    const n = markers.length;
-    let i = 0;
-    while (i < n - 2 && markers[i + 1].beat <= b) i++;
-    const [p, q] = [markers[i], markers[i + 1]];
-    return p.frame + ((b - p.beat) * (q.frame - p.frame)) / (q.beat - p.beat);
-  }
-  function srcToBeat(f) {
-    const n = markers.length;
-    let i = 0;
-    while (i < n - 2 && markers[i + 1].frame <= f) i++;
-    const [p, q] = [markers[i], markers[i + 1]];
-    return p.beat + ((f - p.frame) * (q.beat - p.beat)) / (q.frame - p.frame);
-  }
+  // Warp marker mapping is the engine's (AudioClip::beat_to_src / src_to_beat).
+  const warpSync = () => ctx.engine.warpMarkers(markers);
+  const beatToSrc = (b) => (warpSync(), ctx.engine.beatToSrc(b));
+  const srcToBeat = (f) => (warpSync(), ctx.engine.srcToBeat(f));
   const beat0 = () => (C().beatEnd > C().beatStart ? C().beatStart : markers[0].beat);
   const beat1 = () => (C().beatEnd > C().beatStart ? C().beatEnd : markers[markers.length - 1].beat);
   // Region in source frames.

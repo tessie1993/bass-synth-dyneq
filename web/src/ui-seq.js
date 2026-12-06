@@ -13,19 +13,13 @@ import {
   SEQ_CLIP_TIME_NAMES,
   SEQ_CLIP_RATE_NAMES,
   SEQ_KB_SPAN_NAMES,
-  SEQ_ARP_SLOT_DEFAULTS,
-  SEQ_ARP_SLOT_IDS,
-  SEQ_CLIP_SETTING_DEFAULTS,
-  SEQ_CLIP_SETTING_IDS,
-  SEQ_ARP_BANKS,
-  SEQ_CLIP_BANKS,
-  seqPackNote,
-  seqUnpackNote,
-  seqEncodeMidi,
-  seqDecodeMidi,
+  SEQ_CLIP_FEEL_NAMES,
 } from './seq-data.js';
+import { dawReadBytes, dawWriteBytes } from './daw-store.js';
 
-const SEQ_STORE_KEY = 'bass-synth-seq-v1';
+const SEQ_STORE_FILE = 'seq-banks.bin';
+const SEQ_ARP = 0;
+const SEQ_CLIP = 1;
 const SEQ_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SEQ_IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
 const seqNoteName = (n) => SEQ_NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
@@ -44,20 +38,6 @@ const seqBtn = (cls, text, title) => {
     b.setAttribute('aria-label', title);
   }
   return b;
-};
-const seqClipFromFactory = (c) => ({
-  name: c.name,
-  genre: c.genre || '',
-  bpm: c.bpm || 0,
-  notes: seqClone(c.notes),
-  set: { ...SEQ_CLIP_SETTING_DEFAULTS, 1930: c.len },
-});
-const seqEmptyClip = () => ({ name: '', genre: '', bpm: 0, notes: [], set: { ...SEQ_CLIP_SETTING_DEFAULTS } });
-const seqEmptyArp = () => ({ name: '', params: { ...SEQ_ARP_SLOT_DEFAULTS } });
-const seqFill = (slots, make) => {
-  const out = slots.slice(0, SEQ_SLOTS);
-  while (out.length < SEQ_SLOTS) out.push(make());
-  return out;
 };
 const seqSortNotes = (notes) => notes.slice().sort((a, b) => a.s - b.s || a.p - b.p);
 const seqSameNotes = (a, b) => {
@@ -92,35 +72,38 @@ export function mountSeqUi(parent, engine, kit) {
   };
   const gp = (id) => engine.getParam(id);
 
-  // ---------- persistent bank state ----------
-  let store = {};
-  try {
-    store = JSON.parse(localStorage.getItem(SEQ_STORE_KEY) || '{}') || {};
-  } catch (_) {
-    store = {};
-  }
-  const arp = store.arp && Array.isArray(store.arp.slots)
-    ? store.arp
-    : { bank: SEQ_ARP_BANKS[0].name, mod: false, active: 0, editAll: false, slots: seqClone(SEQ_ARP_BANKS[0].slots) };
-  const clip = store.clip && Array.isArray(store.clip.slots)
-    ? store.clip
-    : { bank: SEQ_CLIP_BANKS[0].name, mod: false, active: 0, editAll: false, slots: SEQ_CLIP_BANKS[0].slots.map(seqClipFromFactory) };
-  arp.slots = seqFill(arp.slots, seqEmptyArp);
-  clip.slots = seqFill(clip.slots, seqEmptyClip);
-  arp.active = Math.max(0, Math.min(SEQ_SLOTS - 1, arp.active | 0));
-  clip.active = Math.max(0, Math.min(SEQ_SLOTS - 1, clip.active | 0));
-  const user = store.user || {};
-  user.arpBanks = user.arpBanks || {};
-  user.clipBanks = user.clipBanks || {};
-  user.clips = user.clips || {};
+  // ---------- banks: held by the engine (crates/dsp/src/seqbank.rs), stored as its blob ----------
+  const sq = (fn, ...a) => engine.seqCall(fn, ...a);
+  const sqText = (fn, ...a) => engine.seqText(sq(fn, ...a));
+  const sqState = (k, f) => sq('seq_state', k, f);
+  const sqSet = (k, f, v) => sq('seq_set_state', k, f, v);
+  const active = (k) => sqState(k, 1);
+  const slotName = (k, i) => sqText('seq_slot_text', k, i, 0);
+  const slotVal = (k, i, id) => sq('seq_slot_value', k, i, id);
+  const slotOp = (k, op, name) => sq('seq_slot_op', k, op, name == null ? 0 : engine.seqTextIn(name));
+  const readNotes = (n) => {
+    const v = engine.seqNumsOut(n * 5);
+    const out = [];
+    for (let i = 0; i < n; i++) out.push({ s: v[i * 5], l: v[i * 5 + 1], p: v[i * 5 + 2], v: v[i * 5 + 3], m: v[i * 5 + 4] >= 0.5 });
+    return out;
+  };
+  const slotNotes = (i) => readNotes(sq('seq_slot_notes', i));
+  const view = {
+    notes: [],
+    get name() {
+      return slotName(SEQ_CLIP, active(SEQ_CLIP));
+    },
+    get bpm() {
+      return slotVal(SEQ_CLIP, active(SEQ_CLIP), 0);
+    },
+  };
+  const reloadView = () => (view.notes = slotNotes(active(SEQ_CLIP)));
   let saveTimer = 0;
+  let storeReady = false;
   const save = () => {
+    if (!storeReady) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      try {
-        localStorage.setItem(SEQ_STORE_KEY, JSON.stringify({ arp, clip, user }));
-      } catch (_) {}
-    }, 300);
+    saveTimer = setTimeout(() => dawWriteBytes(SEQ_STORE_FILE, engine.seqBlobSave()).catch(() => {}), 300);
   };
 
   // ---------- small bound controls ----------
@@ -258,10 +241,10 @@ export function mountSeqUi(parent, engine, kit) {
     if (gp(mode) >= 0.5) return gp(hz).toFixed(gp(hz) < 10 ? 2 : 1) + ' Hz';
     return SEQ_RATE_NAMES[Math.round(gp(idx))] + (gp(trip) >= 0.5 ? 'T' : '') + (gp(dot) >= 0.5 ? '.' : '');
   };
-  const arpSlotLabel = (s) => {
-    const p = s.params;
-    const rate = p[1901] >= 0.5 ? Number(p[1903]).toFixed(1) + ' Hz' : SEQ_RATE_NAMES[p[1902] | 0] + (p[1904] >= 0.5 ? 'T' : '') + (p[1905] >= 0.5 ? '.' : '');
-    return { name: s.name || SEQ_SHAPE_NAMES[p[1900] | 0] || 'Up', rate };
+  const arpSlotLabel = (i) => {
+    const p = (id) => slotVal(SEQ_ARP, i, id);
+    const rate = p(1901) >= 0.5 ? p(1903).toFixed(1) + ' Hz' : SEQ_RATE_NAMES[p(1902) | 0] + (p(1904) >= 0.5 ? 'T' : '') + (p(1905) >= 0.5 ? '.' : '');
+    return { name: slotName(SEQ_ARP, i) || SEQ_SHAPE_NAMES[p(1900) | 0] || 'Up', rate };
   };
 
   // GLOBAL
@@ -272,7 +255,7 @@ export function mountSeqUi(parent, engine, kit) {
   aGlobal.body.appendChild(field('LAUNCH QUANT', pSel(SEQ_ID.ARP_LAUNCH_QUANT, SEQ_QUANT_NAMES, 'Arp launch quantise')));
   const arpEditAll = seqBtn('s2-toggle is-purple sq-edit-all', 'EDIT ALL', 'Apply arp edits to all 12 slots');
   arpEditAll.addEventListener('click', () => {
-    arp.editAll = !arp.editAll;
+    sqSet(SEQ_ARP, 2, sqState(SEQ_ARP, 2) ? 0 : 1);
     syncArpBank();
     save();
   });
@@ -405,7 +388,7 @@ export function mountSeqUi(parent, engine, kit) {
     play.addEventListener('click', () => {
       engine.ensureRunning().catch(() => {});
       const on = gp(SEQ_ID.ARP_ON) >= 0.5;
-      if (on && arp.active === i) {
+      if (on && active(SEQ_ARP) === i) {
         engine.setParam(SEQ_ID.ARP_ON, 0, true);
       } else {
         selectArp(i, true);
@@ -419,7 +402,6 @@ export function mountSeqUi(parent, engine, kit) {
   }
   const arpOps = seqEl('div', 'sq-ops');
   arpEl.appendChild(arpOps);
-  let arpClipboard = null;
   const op = (parentEl, label, title, fn) => {
     const b = seqBtn('s2-toggle sq-op', label, title);
     b.addEventListener('click', fn);
@@ -427,88 +409,69 @@ export function mountSeqUi(parent, engine, kit) {
     return b;
   };
   op(arpOps, 'RENAME', 'Rename this arp', () => {
-    const cur = arp.slots[arp.active];
-    const txt = window.prompt('Arp name', arpSlotLabel(cur).name);
+    const txt = window.prompt('Arp name', arpSlotLabel(active(SEQ_ARP)).name);
     if (txt == null) return;
-    cur.name = txt.trim().slice(0, 24);
-    arp.mod = true;
+    slotOp(SEQ_ARP, 0, txt);
     syncArpBank();
     save();
   });
   op(arpOps, 'COPY', 'Copy this arp', () => {
-    arpClipboard = seqClone(arp.slots[arp.active]);
+    slotOp(SEQ_ARP, 1);
     say('Arp copied');
   });
   op(arpOps, 'PASTE', 'Paste the copied arp into this slot', () => {
-    if (!arpClipboard) return say('Copy an arp first');
-    arp.slots[arp.active] = seqClone(arpClipboard);
-    arp.mod = true;
-    pushArp(arp.active, true);
+    if (!slotOp(SEQ_ARP, 2)) return say('Copy an arp first');
+    pushArp(active(SEQ_ARP), true);
   });
   op(arpOps, 'ERASE', 'Reset this slot to the init arp', () => {
-    arp.slots[arp.active] = seqEmptyArp();
-    arp.mod = true;
-    pushArp(arp.active, true);
+    slotOp(SEQ_ARP, 3);
+    pushArp(active(SEQ_ARP), true);
   });
   const arpHint = seqEl('span', 'sq-hint', 'Hold keys to arpeggiate. LATCH keeps them going; a playing CLIP also feeds the arp.');
   arpOps.appendChild(arpHint);
 
   let arpWriting = false;
+  let clipWriting = false;
+  function applySlot(k) {
+    const n = sq('seq_slot_pairs', k);
+    const v = engine.seqNumsOut(n * 2);
+    arpWriting = k === SEQ_ARP;
+    clipWriting = k === SEQ_CLIP;
+    for (let j = 0; j < n; j++) if (gp(v[j * 2]) !== v[j * 2 + 1]) engine.setParam(v[j * 2], v[j * 2 + 1], false);
+    arpWriting = false;
+    clipWriting = false;
+  }
   function pushArp(i, undo) {
     if (undo) engine.pushUndo();
-    arpWriting = true;
-    const s = arp.slots[i];
-    SEQ_ARP_SLOT_IDS.forEach((id) => {
-      const v = s.params[id] == null ? SEQ_ARP_SLOT_DEFAULTS[id] : s.params[id];
-      if (gp(id) !== v) engine.setParam(id, v, false);
-    });
-    if (Math.round(gp(SEQ_ID.ARP_SLOT)) !== i) engine.setParam(SEQ_ID.ARP_SLOT, i, false);
-    arpWriting = false;
-    arp.active = i;
+    sq('seq_select', SEQ_ARP, i);
+    applySlot(SEQ_ARP);
     syncArpBank();
     save();
   }
   function selectArp(i, undo) {
-    if (i === arp.active) return syncArpBank();
+    if (i === active(SEQ_ARP)) return syncArpBank();
     pushArp(i, undo);
   }
-  function pullArp() {
-    const slotIdx = Math.max(0, Math.min(SEQ_SLOTS - 1, Math.round(gp(SEQ_ID.ARP_SLOT))));
-    arp.active = slotIdx;
-    const s = arp.slots[slotIdx];
-    SEQ_ARP_SLOT_IDS.forEach((id) => {
-      const v = gp(id);
-      if (Math.abs((s.params[id] == null ? NaN : s.params[id]) - v) > 1e-6) {
-        s.params[id] = v;
-        arp.mod = true;
-      }
-    });
-    syncArpBank();
-  }
-  function fillBankSel(sel, factory, userBanks, state, saveLabel) {
+  const bankNames = (k, src) => {
+    const n = src ? sq('seq_user_bank_count', k) : sq('seq_bank_count', k);
+    return Array.from({ length: n }, (_, i) => sqText('seq_bank_name', k, src, i));
+  };
+  function fillBankSel(sel, k, saveLabel) {
     sel.innerHTML = '';
-    const cur = seqEl('option', '', state.bank + (state.mod ? ' *' : ''));
+    const cur = seqEl('option', '', sqText('seq_bank_title', k) + (sqState(k, 0) ? ' *' : ''));
     cur.value = '';
     sel.appendChild(cur);
-    const fg = seqEl('optgroup');
-    fg.label = 'Factory';
-    factory.forEach((b, i) => {
-      const o = seqEl('option', '', b.name);
-      o.value = 'f:' + i;
-      fg.appendChild(o);
-    });
-    sel.appendChild(fg);
-    const names = Object.keys(userBanks).sort();
-    if (names.length) {
-      const ug = seqEl('optgroup');
-      ug.label = 'User';
-      names.forEach((n) => {
+    [['Factory', 'f:', bankNames(k, 0)], ['User', 'u:', bankNames(k, 1)]].forEach(([label, pre, names]) => {
+      if (!names.length) return;
+      const g = seqEl('optgroup');
+      g.label = label;
+      names.forEach((n, i) => {
         const o = seqEl('option', '', n);
-        o.value = 'u:' + n;
-        ug.appendChild(o);
+        o.value = pre + i;
+        g.appendChild(o);
       });
-      sel.appendChild(ug);
-    }
+      sel.appendChild(g);
+    });
     const ag = seqEl('optgroup');
     ag.label = 'Bank';
     [['init', 'Init'], ['save', saveLabel], ['delete', 'Delete User Bank…']].forEach(([v, t]) => {
@@ -520,62 +483,40 @@ export function mountSeqUi(parent, engine, kit) {
     sel.value = '';
   }
   function syncArpBank() {
-    fillBankSel(arpBankSel, SEQ_ARP_BANKS, user.arpBanks, arp, 'Save Arp Bank…');
-    arpEditAll.classList.toggle('is-active', !!arp.editAll);
-    arpEditAll.setAttribute('aria-pressed', arp.editAll ? 'true' : 'false');
+    fillBankSel(arpBankSel, SEQ_ARP, 'Save Arp Bank…');
+    const all = !!sqState(SEQ_ARP, 2);
+    arpEditAll.classList.toggle('is-active', all);
+    arpEditAll.setAttribute('aria-pressed', all ? 'true' : 'false');
     const on = gp(SEQ_ID.ARP_ON) >= 0.5;
-    arp.slots.forEach((s, i) => {
-      const lbl = arpSlotLabel(s);
-      arpSlotEls[i].name.textContent = lbl.name;
-      arpSlotEls[i].rate.textContent = lbl.rate;
-      arpSlotEls[i].el.classList.toggle('is-active', i === arp.active);
-      arpSlotEls[i].el.classList.toggle('is-playing', on && i === arp.active);
-      arpSlotEls[i].play.textContent = on && i === arp.active ? '■' : '▶';
+    const a = active(SEQ_ARP);
+    arpSlotEls.forEach((el, i) => {
+      const lbl = arpSlotLabel(i);
+      el.name.textContent = lbl.name;
+      el.rate.textContent = lbl.rate;
+      el.el.classList.toggle('is-active', i === a);
+      el.el.classList.toggle('is-playing', on && i === a);
+      el.play.textContent = on && i === a ? '■' : '▶';
     });
   }
-  function bankAction(sel, state, factory, userBanks, make, fromFactory, apply, what) {
+  function bankAction(sel, k, what) {
     const v = sel.value;
     if (!v) return;
-    if (v.startsWith('f:')) {
-      const b = factory[Number(v.slice(2))];
-      state.slots = seqFill(b.slots.map(fromFactory), make);
-      state.bank = b.name;
-      state.mod = false;
-      apply(0);
-      say(`${what} bank "${b.name}" loaded`);
-    } else if (v.startsWith('u:')) {
-      const n = v.slice(2);
-      state.slots = seqFill(seqClone(userBanks[n]), make);
-      state.bank = n;
-      state.mod = false;
-      apply(0);
-      say(`${what} bank "${n}" loaded`);
-    } else if (v === 'a:init') {
-      state.slots = seqFill([], make);
-      state.bank = 'Init';
-      state.mod = false;
-      apply(0);
+    const title = () => sqText('seq_bank_title', k);
+    if (v.startsWith('f:') || v.startsWith('u:') || v === 'a:init') {
+      const src = v === 'a:init' ? 2 : v[0] === 'f' ? 0 : 1;
+      if (!sq('seq_bank_load', k, src, src === 2 ? 0 : Number(v.slice(2)))) return;
+      (k === SEQ_ARP ? pushArp : pushClip)(0, true);
+      if (src !== 2) say(`${what} bank "${title()}" loaded`);
     } else if (v === 'a:save') {
-      const n = window.prompt(`${what} bank name`, state.mod && !factory.some((b) => b.name === state.bank) ? state.bank : 'My ' + what + ' Bank');
-      if (n && n.trim()) {
-        userBanks[n.trim()] = seqClone(state.slots);
-        state.bank = n.trim();
-        state.mod = false;
-        say(`${what} bank "${n.trim()}" saved`);
-      }
+      const n = window.prompt(`${what} bank name`, sqState(k, 0) && !bankNames(k, 0).includes(title()) ? title() : 'My ' + what + ' Bank');
+      if (n && n.trim() && sq('seq_bank_save', k, engine.seqTextIn(n.trim()))) say(`${what} bank "${n.trim()}" saved`);
     } else if (v === 'a:delete') {
-      if (userBanks[state.bank]) {
-        delete userBanks[state.bank];
-        state.mod = true;
-        say('User bank deleted');
-      } else {
-        say('Load one of your own banks first');
-      }
+      say(sq('seq_bank_delete', k) ? 'User bank deleted' : 'Load one of your own banks first');
     }
     save();
   }
   arpBankSel.addEventListener('change', () => {
-    bankAction(arpBankSel, arp, SEQ_ARP_BANKS, user.arpBanks, seqEmptyArp, seqClone, (i) => pushArp(i, true), 'Arp');
+    bankAction(arpBankSel, SEQ_ARP, 'Arp');
     syncArpBank();
   });
   reg(SEQ_ID.ARP_ON, syncArpBank);
@@ -596,7 +537,7 @@ export function mountSeqUi(parent, engine, kit) {
   cGlobal.body.appendChild(field('BANK', withArrows(clipBankSel), 'sq-wide'));
   const clipEditAll = seqBtn('s2-toggle is-green sq-edit-all', 'EDIT ALL', 'Apply clip setting edits to all 12 clips');
   clipEditAll.addEventListener('click', () => {
-    clip.editAll = !clip.editAll;
+    sqSet(SEQ_CLIP, 2, sqState(SEQ_CLIP, 2) ? 0 : 1);
     syncClipBank();
     save();
   });
@@ -619,6 +560,10 @@ export function mountSeqUi(parent, engine, kit) {
     timeField.classList.toggle('is-off', !(m >= 3 && m <= 6));
   });
   cSet.body.appendChild(field('RATE', pSel(SEQ_ID.CLIP_RATE, SEQ_CLIP_RATE_NAMES, 'Clip rate')));
+  cSet.body.appendChild(field('FEEL', pSel(SEQ_ID.CLIP_FEEL, SEQ_CLIP_FEEL_NAMES, 'Clip rate feel')));
+  cSet.body.appendChild(field('LOOP START', pStep(SEQ_ID.CLIP_LOOP_START, lenFmt, 'Loop start in 16ths')));
+  cSet.body.appendChild(field('LOOP END', pStep(SEQ_ID.CLIP_LOOP_END, (v) => (v ? lenFmt(v) : 'END'), 'Loop end in 16ths')));
+  cSet.body.appendChild(field('OFFSET', pStep(SEQ_ID.CLIP_OFFSET, lenFmt, 'Start offset in 16ths')));
   cSet.body.appendChild(field('LAUNCH QUANT', pSel(SEQ_ID.CLIP_LAUNCH_QUANT, SEQ_QUANT_NAMES, 'Clip launch quantise')));
   const cChecks = seqEl('div', 'sq-checks');
   cChecks.appendChild(pCheck(SEQ_ID.CLIP_RETRIG, 'RETRIG', 'is-green'));
@@ -709,122 +654,101 @@ export function mountSeqUi(parent, engine, kit) {
 
   let bound = null;
   const BIND_U = 120;
-  const cur = () => (bound ? bound.slot : clip.slots[clip.active]);
+  const cur = () => (bound ? bound.slot : view);
   const lenTicks = () => (bound ? bound.len : Math.round(gp(SEQ_ID.CLIP_LENGTH)) * 2);
   const maxT = () => (bound ? 1e7 : 128);
   const maxL = () => (bound ? 1e7 : 64);
   const noteCap = () => (bound ? 4096 : SEQ_CLIP_NOTES);
-  const liveNotes = (s) => s.notes.filter((n) => !n.m);
 
-  let clipWriting = false;
+  // The roll edits view.notes; the engine keeps the slot (sorted, at most 60 notes) and packs them.
   function writeClipNotes(undo) {
     if (bound) {
       if (undo) boundPush();
       return;
     }
     const s = cur();
-    s.notes = seqSortNotes(s.notes).slice(0, SEQ_CLIP_NOTES);
-    const live = liveNotes(s);
+    const flat = [];
+    s.notes.forEach((n) => flat.push(n.s, n.l, n.p, n.v, n.m ? 1 : 0));
+    engine.seqNumsIn(flat);
+    const packed = engine.seqNumsOut(sq('seq_notes_live', s.notes.length));
+    if (s.notes.length > SEQ_CLIP_NOTES) reloadView();
     if (undo) engine.pushUndo();
     clipWriting = true;
-    for (let i = 0; i < SEQ_CLIP_NOTES; i++) {
-      const v = seqPackNote(live[i]);
+    packed.forEach((v, i) => {
       if (gp(SEQ_ID.CLIP_NOTE_BASE + i) !== v) engine.setParam(SEQ_ID.CLIP_NOTE_BASE + i, v, false);
-    }
+    });
     clipWriting = false;
-    clip.mod = true;
     syncClipBank();
     save();
   }
   function pushClip(i, undo) {
     if (undo) engine.pushUndo();
-    clip.active = i;
-    const s = clip.slots[clip.active];
-    clipWriting = true;
-    SEQ_CLIP_SETTING_IDS.forEach((id) => {
-      const v = s.set[id] == null ? SEQ_CLIP_SETTING_DEFAULTS[id] : s.set[id];
-      if (gp(id) !== v) engine.setParam(id, v, false);
-    });
-    s.notes = seqSortNotes(s.notes).slice(0, SEQ_CLIP_NOTES);
-    const live = liveNotes(s);
-    for (let k = 0; k < SEQ_CLIP_NOTES; k++) {
-      const v = seqPackNote(live[k]);
-      if (gp(SEQ_ID.CLIP_NOTE_BASE + k) !== v) engine.setParam(SEQ_ID.CLIP_NOTE_BASE + k, v, false);
-    }
-    clipWriting = false;
-    hist.undo = [];
-    hist.redo = [];
+    sq('seq_select', SEQ_CLIP, i);
+    applySlot(SEQ_CLIP);
+    reloadView();
     mt.base = null;
     roll.select(-1);
     roll.fit();
     syncClipBank();
     save();
   }
-  function pullClip() {
-    const s = clip.slots[clip.active];
-    const notes = [];
-    for (let i = 0; i < SEQ_CLIP_NOTES; i++) {
-      const n = seqUnpackNote(gp(SEQ_ID.CLIP_NOTE_BASE + i));
-      if (n) notes.push(n);
-    }
-    if (!seqSameNotes(notes, liveNotes(s))) {
-      s.notes = notes;
-      clip.mod = true;
-      mt.base = null;
-      roll.select(-1);
-      roll.fit();
-    }
-    SEQ_CLIP_SETTING_IDS.forEach((id) => {
-      const v = gp(id);
-      if (s.set[id] !== v) {
-        s.set[id] = v;
-        clip.mod = true;
+  function pullBanks() {
+    if (engine.seqPull()) {
+      const fresh = slotNotes(active(SEQ_CLIP));
+      if (!seqSameNotes(fresh, view.notes)) {
+        view.notes = fresh;
+        mt.base = null;
+        roll.select(-1);
+        roll.fit();
       }
-    });
+      save();
+    }
+    syncArpBank();
     syncClipBank();
   }
 
-  // ----- note edit history -----
-  const hist = { undo: [], redo: [] };
+  // ----- note edit history (kept by the engine) -----
   const snapNotes = () => seqClone(cur().notes);
-  function commitEdit(before) {
+  function commitEdit() {
+    mt.base = null;
     if (bound) {
-      mt.base = null;
       boundPush();
       syncMt();
       return;
     }
-    if (mt.base) {
-      hist.undo.push(mt.base);
-      mt.base = null;
-    }
-    hist.undo.push(before);
-    if (hist.undo.length > 100) hist.undo.shift();
-    hist.redo = [];
     writeClipNotes(true);
+    sq('seq_notes_commit');
     syncMt();
   }
-  function stepHistory(from, to) {
+  function takeStep(op) {
+    const ok = sq('seq_notes_step', op);
+    view.notes = readNotes(sq('seq_result', 0));
+    return ok;
+  }
+  function stepHistory(redo) {
     if (bound) {
-      Promise.resolve(from === hist.undo ? bound.b.undo() : bound.b.redo()).then(() => roll.draw());
+      Promise.resolve(redo ? bound.b.redo() : bound.b.undo()).then(() => roll.draw());
       return;
     }
-    if (!from.length) return;
-    to.push(snapNotes());
-    cur().notes = from.pop();
+    if (!takeStep(redo ? 2 : 1)) return;
     mt.base = null;
     roll.select(-1);
     writeClipNotes(false);
     syncMt();
   }
-  undoBtn.addEventListener('click', () => stepHistory(hist.undo, hist.redo));
-  redoBtn.addEventListener('click', () => stepHistory(hist.redo, hist.undo));
+  undoBtn.addEventListener('click', () => stepHistory(false));
+  redoBtn.addEventListener('click', () => stepHistory(true));
 
   const newSeed = () => (Math.random() * 1e6) | 0;
+  const scaleMasks = engine.scaleList();
+  const inKey = (p) => {
+    const s = scaleMasks[mt.scale];
+    return !s || ((s.mask >> ((p - mt.root + 1200) % 12)) & 1) === 1;
+  };
   const mt = {
     tool: 3,
-    root: clip.key == null ? 9 : clip.key,
-    scale: clip.scale == null ? 1 : clip.scale,
+    root: sqState(SEQ_CLIP, 4),
+    scale: sqState(SEQ_CLIP, 5),
     seed: newSeed(),
     base: null,
     baseSel: null,
@@ -974,7 +898,7 @@ export function mountSeqUi(parent, engine, kit) {
           continue;
         }
         const black = SEQ_IS_BLACK[p % 12];
-        const out = scaled && !engine.inScale(mt.root, mt.scale, p);
+        const out = scaled && !inKey(p);
         c.fillStyle = out ? '#151f26' : black ? '#1b2a33' : '#22343e';
         c.fillRect(KEYS_W, y, g.gw, rh);
         c.fillStyle = 'rgba(0,0,0,0.28)';
@@ -1142,8 +1066,8 @@ export function mountSeqUi(parent, engine, kit) {
       countLbl.textContent = (bound ? `${ns.length}` : `${ns.length}/${SEQ_CLIP_NOTES}`) + (selSet.size ? ` · ${selSet.size} sel` : '');
       delBtn.disabled = selSet.size === 0;
       const boundHist = bound ? bound.b.hist() : null;
-      undoBtn.disabled = boundHist ? !boundHist.undo : hist.undo.length === 0;
-      redoBtn.disabled = boundHist ? !boundHist.redo : hist.redo.length === 0;
+      undoBtn.disabled = boundHist ? !boundHist.undo : !sqState(SEQ_CLIP, 6);
+      redoBtn.disabled = boundHist ? !boundHist.redo : !sqState(SEQ_CLIP, 7);
       canvas.dataset.view = JSON.stringify({ ppt: +ppt.toFixed(3), rh: +rh.toFixed(3), sx: +sx.toFixed(3), sy: +sy.toFixed(3), keys: KEYS_W, ruler: RULER_H, vel: VEL_H, rows: g.rows });
     }
 
@@ -1219,8 +1143,7 @@ export function mountSeqUi(parent, engine, kit) {
       if (gp(SEQ_ID.CLIP_PLAY) >= 0.5 || gp(SEQ_ID.CLIP_KB_SPAN) >= 0.5) return;
       const st = engine.getStatus ? engine.getStatus() : null;
       if (!st || !st.running) return;
-      engine.noteOn(p, 0.8);
-      setTimeout(() => engine.noteOff(p), 140);
+      engine.audition(0, p, 0.8, 0.14);
     };
     const posOf = (e) => {
       const r = canvas.getBoundingClientRect();
@@ -1261,7 +1184,6 @@ export function mountSeqUi(parent, engine, kit) {
       closeMenu();
       selSet.clear();
       selSet.add(n);
-      const before = snapNotes();
       let changed = false;
       const apply = () => {
         changed = true;
@@ -1315,7 +1237,7 @@ export function mountSeqUi(parent, engine, kit) {
       });
       close.addEventListener('click', () => closeMenu());
       noteMenu.onclose = () => {
-        if (changed) commitEdit(before);
+        if (changed) commitEdit();
         draw();
       };
       render();
@@ -1363,10 +1285,7 @@ export function mountSeqUi(parent, engine, kit) {
         const p = pitchAtRow(g, rowAtY(y));
         gest = { kind: 'key', id, p, y0: y, sy0: sy, moved: false };
         if (p >= 0 && bound) bound.b.audition(p, 0.85);
-        else if (p >= 0) {
-          engine.ensureRunning().catch(() => {});
-          engine.noteOn(p, 0.85);
-        }
+        else if (p >= 0) engine.audition(0, p, 0.85, 30);
         return;
       }
       const before = snapNotes();
@@ -1515,9 +1434,9 @@ export function mountSeqUi(parent, engine, kit) {
       } else if (d.kind === 'len') {
         if (bound && d.undo) bound.b.setLength(bound.len * BIND_U);
       } else if (d.kind === 'key') {
-        if (d.p >= 0 && !bound) engine.noteOff(d.p);
+        if (d.p >= 0 && !bound) engine.audition(0, d.p, 0);
       } else if (d.kind === 'vel' || d.kind === 'erase') {
-        if (d.changed) commitEdit(d.before);
+        if (d.changed) commitEdit();
       } else if (d.kind === 'box') {
         const bx0 = Math.min(d.x0, x);
         const bx1 = Math.max(d.x0, x);
@@ -1535,9 +1454,9 @@ export function mountSeqUi(parent, engine, kit) {
           });
         }
       } else if (d.kind === 'draw') {
-        if (up) commitEdit(d.before);
+        if (up) commitEdit();
       } else if (d.kind === 'move' || d.kind === 'resize') {
-        if (d.moved && up) commitEdit(d.before);
+        if (d.moved && up) commitEdit();
         else if (!d.moved && up) audition(d.n.p);
       }
       draw();
@@ -1549,9 +1468,10 @@ export function mountSeqUi(parent, engine, kit) {
       box = null;
       if (!d) return;
       clearTimeout(d.timer);
-      if (d.kind === 'key' && d.p >= 0) engine.noteOff(d.p);
+      if (d.kind === 'key' && d.p >= 0) engine.audition(0, d.p, 0);
       if (d.before && (d.kind === 'draw' || d.kind === 'erase' || d.kind === 'vel' || d.moved)) {
         cur().notes = d.before;
+        writeClipNotes(false);
         selSet.clear();
       }
       draw();
@@ -1705,18 +1625,16 @@ export function mountSeqUi(parent, engine, kit) {
   delBtn.addEventListener('click', () => {
     const sel = roll.selection();
     if (!sel.length) return;
-    const before = snapNotes();
     cur().notes = cur().notes.filter((n) => !sel.includes(n));
     roll.select(-1);
-    commitEdit(before);
+    commitEdit();
     roll.draw();
   });
   clearBtn.addEventListener('click', () => {
     if (!cur().notes.length) return;
-    const before = snapNotes();
     cur().notes = [];
     roll.select(-1);
-    commitEdit(before);
+    commitEdit();
     roll.draw();
   });
 
@@ -1927,8 +1845,7 @@ export function mountSeqUi(parent, engine, kit) {
     opBtn(g, 'oct-up', 'OCT +', 'Transpose up an octave', () => noteOp('Transpose notes', 0, 12));
     opBtn(g, 'invert', 'INVERT', 'Mirror the pitches around the middle of the selection', () => noteOp('Invert notes', 11));
     opBtn(g, 'fold', 'TO SCALE', 'Move every note to the nearest note of the key and scale', () => {
-      let mask = 0;
-      for (let i = 0; i < 12; i++) if (mt.scale === 12 || engine.inScale(mt.root, mt.scale, mt.root + i)) mask |= 1 << i;
+      const mask = scaleMasks[mt.scale] ? scaleMasks[mt.scale].mask : 0xfff;
       noteOp('Fold to scale', 13, mt.root, mask);
     });
   }
@@ -2018,7 +1935,7 @@ export function mountSeqUi(parent, engine, kit) {
     { id: 17, group: 'Transform', name: 'Quantise', params: [{ name: 'Grid', def: 2, opts: [['1/32', 1], ['1/16', 2], ['1/8', 4], ['1/4', 8], ['1/8T', 8 / 3], ['1/16T', 4 / 3]] }, MT_PCT('Strength', 1), { name: 'Lengths', def: 0, opts: [['Keep', 0], ['Quantise', 1]] }] },
     { id: 18, group: 'Transform', name: 'Legato', params: [{ name: 'Gap', def: 0, min: 0, max: 8, unit: '/32' }] },
   ];
-  const MT_SCALES = ['Major', 'Minor', 'Dorian', 'Phrygian', 'Lydian', 'Mixolydian', 'Locrian', 'Harmonic Minor', 'Melodic Minor', 'Major Pent', 'Minor Pent', 'Blues', 'Chromatic'];
+  const MT_SCALES = scaleMasks.map((s) => s.name);
   const mtTool = () => MT_TOOLS.find((t) => t.id === mt.tool) || MT_TOOLS[0];
   const mtVals = () => {
     const t = mtTool();
@@ -2098,16 +2015,16 @@ export function mountSeqUi(parent, engine, kit) {
   }
   function mtKeep() {
     if (!mt.base) return;
-    hist.undo.push(mt.base);
-    hist.redo = [];
     mt.base = null;
     if (bound) boundPush('MIDI tool');
+    else sq('seq_notes_commit');
     syncMt();
     roll.draw();
   }
   function mtRevert() {
     if (!mt.base) return;
-    cur().notes = mt.base;
+    if (bound) cur().notes = mt.base;
+    else takeStep(0);
     mt.base = null;
     roll.select(-1);
     writeClipNotes(false);
@@ -2166,14 +2083,14 @@ export function mountSeqUi(parent, engine, kit) {
   }
   keySel.addEventListener('change', () => {
     mt.root = Number(keySel.value);
-    clip.key = mt.root;
+    sqSet(SEQ_CLIP, 4, mt.root);
     save();
     if (mt.base) mtRun();
     roll.draw();
   });
   scaleSel.addEventListener('change', () => {
     mt.scale = Number(scaleSel.value);
-    clip.scale = mt.scale;
+    sqSet(SEQ_CLIP, 5, mt.scale);
     save();
     if (mt.base) mtRun();
     roll.draw();
@@ -2218,37 +2135,42 @@ export function mountSeqUi(parent, engine, kit) {
   syncMt();
 
   function exportMidi() {
-    const s = cur();
-    if (!s.notes.length) {
+    const n = sq('seq_clip_export_midi', gp(1));
+    if (!n) {
       say('The clip is empty');
       return false;
     }
-    const len16 = Math.round(gp(SEQ_ID.CLIP_LENGTH));
-    const inside = liveNotes(s).filter((n) => n.s < len16 * 2).map((n) => ({ ...n, l: Math.min(n.l, len16 * 2 - n.s) }));
-    const blob = seqEncodeMidi(inside, len16, gp(1));
+    const count = sq('seq_result', 0);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = (s.name || `clip-${clip.active + 1}`).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() + '.mid';
+    a.href = URL.createObjectURL(new Blob([engine.seqBytesOut(n)], { type: 'audio/midi' }));
+    a.download = (view.name || `clip-${active(SEQ_CLIP) + 1}`).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() + '.mid';
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    say(`Exported ${inside.length} notes as ${a.download}`);
+    say(`Exported ${count} notes as ${a.download}`);
     return true;
   }
   function importMidi(arrayBuffer, name) {
-    const res = seqDecodeMidi(arrayBuffer);
-    const s = cur();
+    const file = new Uint8Array(arrayBuffer);
+    const label = new TextEncoder().encode(name || '');
+    const both = new Uint8Array(file.length + label.length);
+    both.set(file);
+    both.set(label, file.length);
+    engine.seqBytesIn(both);
+    const n = sq('seq_clip_import_midi', file.length, label.length);
+    if (n < 0) throw new Error(n === -2 ? 'Time-code MIDI files are not supported' : n === -3 ? 'The file has no notes' : 'Not a MIDI file');
+    const res = { len: sq('seq_result', 0), bpm: sq('seq_result', 1), dropped: sq('seq_result', 2) };
     engine.pushUndo();
-    s.notes = res.notes;
-    s.name = (name || 'Imported').replace(/\.midi?$/i, '').slice(0, 24);
-    s.genre = '';
-    s.set[SEQ_ID.CLIP_LENGTH] = res.len;
-    pushClip(clip.active, false);
-    clip.mod = true;
+    applySlot(SEQ_CLIP);
+    reloadView();
+    mt.base = null;
+    roll.select(-1);
+    roll.fit();
     syncClipBank();
-    say(`Imported ${res.notes.length} notes` + (res.dropped ? `, ${res.dropped} beyond 4 bars / ${SEQ_CLIP_NOTES} notes left out` : ''));
-    return res;
+    save();
+    say(`Imported ${n} notes` + (res.dropped ? `, ${res.dropped} beyond 4 bars / ${SEQ_CLIP_NOTES} notes left out` : ''));
+    return { ...res, notes: view.notes };
   }
   expBtn.addEventListener('click', exportMidi);
   impBtn.addEventListener('click', () => midiFile.click());
@@ -2276,7 +2198,7 @@ export function mountSeqUi(parent, engine, kit) {
     pick.appendChild(prev);
     const play = seqBtn('sq-slot-play', '▶', `Play clip slot ${i + 1}`);
     pick.addEventListener('click', () => {
-      if (i !== clip.active) pushClip(i, true);
+      if (i !== active(SEQ_CLIP)) pushClip(i, true);
     });
     play.addEventListener('click', () => launchClip(i));
     s.appendChild(pick);
@@ -2287,52 +2209,52 @@ export function mountSeqUi(parent, engine, kit) {
   function launchClip(i) {
     engine.ensureRunning().catch(() => {});
     const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
-    if (playing && i === clip.active) {
+    if (playing && i === active(SEQ_CLIP)) {
       engine.setParam(SEQ_ID.CLIP_PLAY, 0, true);
       return;
     }
-    if (i !== clip.active) pushClip(i, true);
+    if (i !== active(SEQ_CLIP)) pushClip(i, true);
     if (gp(SEQ_ID.CLIP_ON) < 0.5) engine.setParam(SEQ_ID.CLIP_ON, 1, false);
     if (!playing) engine.setParam(SEQ_ID.CLIP_PLAY, 1, false);
   }
   const clipOps = seqEl('div', 'sq-ops');
   clipEl.appendChild(clipOps);
-  let clipClipboard = null;
   op(clipOps, 'RENAME', 'Rename this clip', () => {
-    const txt = window.prompt('Clip name', cur().name || `Clip ${clip.active + 1}`);
+    const txt = window.prompt('Clip name', view.name || `Clip ${active(SEQ_CLIP) + 1}`);
     if (txt == null) return;
-    cur().name = txt.trim().slice(0, 24);
-    clip.mod = true;
+    slotOp(SEQ_CLIP, 0, txt);
     syncClipBank();
     save();
   });
   op(clipOps, 'COPY', 'Copy this clip', () => {
-    clipClipboard = seqClone(cur());
+    slotOp(SEQ_CLIP, 1);
     say('Clip copied');
   });
   op(clipOps, 'PASTE', 'Paste the copied clip into this slot', () => {
-    if (!clipClipboard) return say('Copy a clip first');
-    clip.slots[clip.active] = seqClone(clipClipboard);
-    clip.mod = true;
-    pushClip(clip.active, true);
+    if (!slotOp(SEQ_CLIP, 2)) return say('Copy a clip first');
+    pushClip(active(SEQ_CLIP), true);
   });
   op(clipOps, 'ERASE', 'Erase this clip', () => {
-    clip.slots[clip.active] = seqEmptyClip();
-    clip.mod = true;
-    pushClip(clip.active, true);
+    slotOp(SEQ_CLIP, 3);
+    pushClip(active(SEQ_CLIP), true);
   });
   clipOps.appendChild(seqEl('span', 'sq-hint', 'DRAW: tap to add, drag a note to move, drag its end to resize, hold a note for its menu. SELECT: drag a box. Two fingers: pinch to zoom, drag to scroll. Drag the ruler to set the length.'));
 
+  let libCache = null;
   const clipLibrary = () => {
-    const list = [];
-    SEQ_CLIP_BANKS.forEach((b, bi) => b.slots.forEach((c, ci) => list.push({ key: `f:${bi}:${ci}`, group: b.name, label: `${c.genre} — ${c.name}`, get: () => seqClipFromFactory(c) })));
-    Object.keys(user.clips).sort().forEach((n) => list.push({ key: 'u:' + n, group: 'User', label: n, get: () => seqClone(user.clips[n]) }));
-    return list;
+    if (!libCache) {
+      libCache = [];
+      const n = sq('seq_clip_lib_count');
+      for (let i = 0; i < n; i++) {
+        const [group, label] = sqText('seq_clip_lib_entry', i).split('\n');
+        libCache.push({ key: 'l:' + i, i, group, label });
+      }
+    }
+    return libCache;
   };
   function fillClipSel() {
-    const s = cur();
     clipSel.innerHTML = '';
-    const head0 = seqEl('option', '', s.name || `Clip ${clip.active + 1}`);
+    const head0 = seqEl('option', '', view.name || `Clip ${active(SEQ_CLIP) + 1}`);
     head0.value = '';
     clipSel.appendChild(head0);
     let group = null;
@@ -2353,7 +2275,6 @@ export function mountSeqUi(parent, engine, kit) {
     [['save', 'Save Clip…'], ['delete', 'Delete User Clip…'], ['init', 'Init']].forEach(([v, t]) => {
       const o = seqEl('option', '', t);
       o.value = 'a:' + v;
-      o.disabled = false;
       ag.appendChild(o);
     });
     clipSel.appendChild(ag);
@@ -2363,55 +2284,55 @@ export function mountSeqUi(parent, engine, kit) {
     const v = clipSel.value;
     if (!v) return;
     if (v === 'a:save') {
-      const n = window.prompt('Clip name', cur().name || `Clip ${clip.active + 1}`);
-      if (n && n.trim()) {
-        cur().name = n.trim().slice(0, 24);
-        user.clips[cur().name] = seqClone(cur());
-        say(`Clip "${cur().name}" saved`);
+      const n = window.prompt('Clip name', view.name || `Clip ${active(SEQ_CLIP) + 1}`);
+      if (n && n.trim() && slotOp(SEQ_CLIP, 4, n.trim())) {
+        libCache = null;
+        say(`Clip "${view.name}" saved`);
       }
     } else if (v === 'a:delete') {
-      if (user.clips[cur().name]) {
-        delete user.clips[cur().name];
+      if (slotOp(SEQ_CLIP, 5)) {
+        libCache = null;
         say('User clip deleted');
       } else {
         say('Load one of your own clips first');
       }
     } else if (v === 'a:init') {
-      clip.slots[clip.active] = seqEmptyClip();
-      clip.mod = true;
-      pushClip(clip.active, true);
+      slotOp(SEQ_CLIP, 3);
+      pushClip(active(SEQ_CLIP), true);
     } else {
       const it = clipLibrary().find((x) => x.key === v);
-      if (it) {
-        clip.slots[clip.active] = it.get();
-        clip.mod = true;
-        pushClip(clip.active, true);
-        say(`Loaded ${it.label}` + (cur().bpm ? ` (written at ${cur().bpm} BPM)` : ''));
+      if (it && sq('seq_clip_lib_load', it.i)) {
+        const bpm = sq('seq_result', 0);
+        pushClip(active(SEQ_CLIP), true);
+        mt.root = sqState(SEQ_CLIP, 4);
+        mt.scale = sqState(SEQ_CLIP, 5);
+        syncMt();
+        say(`Loaded ${it.label}` + (bpm ? ` (written at ${bpm} BPM)` : ''));
       }
     }
     syncClipBank();
     save();
   });
   clipBankSel.addEventListener('change', () => {
-    bankAction(clipBankSel, clip, SEQ_CLIP_BANKS, user.clipBanks, seqEmptyClip, seqClipFromFactory, (i) => pushClip(i, true), 'Clip');
+    bankAction(clipBankSel, SEQ_CLIP, 'Clip');
     syncClipBank();
   });
 
-  function drawSlotPreview(cv, s) {
+  function drawSlotPreview(cv, notes, len16) {
     const c = cv.getContext('2d');
     if (!c) return;
     c.clearRect(0, 0, cv.width, cv.height);
-    if (!s.notes.length) return;
+    if (!notes.length) return;
     let lo = 127;
     let hi = 0;
-    s.notes.forEach((n) => {
+    notes.forEach((n) => {
       lo = Math.min(lo, n.p);
       hi = Math.max(hi, n.p);
     });
     const span = Math.max(4, hi - lo);
-    const len = Math.max(2, (s.set[1930] || 16) * 2);
+    const len = Math.max(2, (len16 || 16) * 2);
     c.fillStyle = '#2fc7a3';
-    s.notes.forEach((n) => {
+    notes.forEach((n) => {
       if (n.s >= len) return;
       const x = (n.s / len) * cv.width;
       const w = Math.max(2, (n.l / len) * cv.width - 1);
@@ -2420,17 +2341,19 @@ export function mountSeqUi(parent, engine, kit) {
     });
   }
   function syncClipBank() {
-    fillBankSel(clipBankSel, SEQ_CLIP_BANKS, user.clipBanks, clip, 'Save Clip Bank…');
+    fillBankSel(clipBankSel, SEQ_CLIP, 'Save Clip Bank…');
     fillClipSel();
-    clipEditAll.classList.toggle('is-active', !!clip.editAll);
-    clipEditAll.setAttribute('aria-pressed', clip.editAll ? 'true' : 'false');
+    const all = !!sqState(SEQ_CLIP, 2);
+    clipEditAll.classList.toggle('is-active', all);
+    clipEditAll.setAttribute('aria-pressed', all ? 'true' : 'false');
     const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
-    clip.slots.forEach((s, i) => {
-      clipSlotEls[i].name.textContent = s.name || String(i + 1);
-      clipSlotEls[i].el.classList.toggle('is-active', i === clip.active);
-      clipSlotEls[i].el.classList.toggle('is-playing', playing && i === clip.active);
-      clipSlotEls[i].play.textContent = playing && i === clip.active ? '■' : '▶';
-      drawSlotPreview(clipSlotEls[i].prev, s);
+    const a = active(SEQ_CLIP);
+    clipSlotEls.forEach((el, i) => {
+      el.name.textContent = slotName(SEQ_CLIP, i) || String(i + 1);
+      el.el.classList.toggle('is-active', i === a);
+      el.el.classList.toggle('is-playing', playing && i === a);
+      el.play.textContent = playing && i === a ? '■' : '▶';
+      drawSlotPreview(el.prev, i === a ? view.notes : slotNotes(i), slotVal(SEQ_CLIP, i, SEQ_ID.CLIP_LENGTH));
     });
     roll.draw();
   }
@@ -2440,34 +2363,28 @@ export function mountSeqUi(parent, engine, kit) {
   parent.appendChild(root);
 
   // ---------- engine events ----------
-  const arpIdSet = new Set(SEQ_ARP_SLOT_IDS);
-  const clipIdSet = new Set(SEQ_CLIP_SETTING_IDS);
   let pullQueued = false;
   engine.on('param', (id, val) => {
     const fns = syncers.get(id);
     if (fns) for (let i = 0; i < fns.length; i++) fns[i]();
-    if (arpIdSet.has(id) && !arpWriting) {
-      (arp.editAll ? arp.slots : [arp.slots[arp.active]]).forEach((s) => (s.params[id] = val));
-      arp.mod = true;
-      syncArpBank();
-      save();
-    } else if (clipIdSet.has(id) && !clipWriting) {
-      (clip.editAll ? clip.slots : [cur()]).forEach((s) => (s.set[id] = val));
-      clip.mod = true;
-      syncClipBank();
-      save();
-    } else if (id >= SEQ_ID.CLIP_NOTE_BASE && id < SEQ_ID.CLIP_NOTE_BASE + SEQ_CLIP_NOTES && !clipWriting && !pullQueued) {
+    if (arpWriting || clipWriting) return;
+    if (id >= SEQ_ID.CLIP_NOTE_BASE && id < SEQ_ID.CLIP_NOTE_BASE + SEQ_CLIP_NOTES) {
+      if (pullQueued) return;
       pullQueued = true;
       Promise.resolve().then(() => {
         pullQueued = false;
-        pullClip();
+        pullBanks();
       });
+      return;
     }
+    const k = sq('seq_edit', id, val);
+    if (k === 1) syncArpBank();
+    else if (k === 2) syncClipBank();
+    if (k) save();
   });
   function syncAll() {
     syncers.forEach((fns) => fns.forEach((fn) => fn()));
-    pullArp();
-    pullClip();
+    pullBanks();
   }
   engine.on('refresh', syncAll);
   engine.on('preset', syncAll);
@@ -2496,11 +2413,27 @@ export function mountSeqUi(parent, engine, kit) {
   window.addEventListener('resize', applyDensity);
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => roll.draw()).observe(canvas);
 
-  pullArp();
-  pullClip();
+  reloadView();
+  pullBanks();
   showMode('clip');
   applyDensity();
   roll.fit();
+  dawReadBytes(SEQ_STORE_FILE)
+    .then((buf) => {
+      if (!buf || !engine.seqBlobLoad(new Uint8Array(buf))) return;
+      libCache = null;
+      mt.root = sqState(SEQ_CLIP, 4);
+      mt.scale = sqState(SEQ_CLIP, 5);
+      reloadView();
+      pullBanks();
+      syncMt();
+      roll.fit();
+    })
+    .catch(() => {})
+    .then(() => {
+      storeReady = true;
+      save();
+    });
 
   return {
     el: root,
@@ -2511,6 +2444,10 @@ export function mountSeqUi(parent, engine, kit) {
     importMidi,
     launchClip,
     selectArp: (i) => selectArp(i, true),
-    getState: () => ({ arp, clip, user }),
+    renameSlot: (kind, name) => {
+      slotOp(kind === 'arp' ? SEQ_ARP : SEQ_CLIP, 0, name);
+      syncAll();
+      save();
+    },
   };
 }

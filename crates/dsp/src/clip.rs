@@ -92,6 +92,38 @@ pub struct ClipParams {
     pub velo_trig: bool,
     pub note_gate: bool,
     pub swing: f32,
+    /// Loop markers in 16ths; `loop_end` 0 is the clip end. Normal, Reverse and Pendulum loop between them.
+    pub loop_start: u8,
+    pub loop_end: u8,
+    /// Where playback starts on launch, in 16ths.
+    pub offset: u8,
+    /// RATE feel: 0 straight, 1 triplet, 2 dotted.
+    pub feel: u8,
+}
+
+impl ClipParams {
+    /// Loop region in 1/32 ticks within a clip of `len_t` ticks.
+    pub fn loop_ticks(&self, len_t: i32) -> (i32, i32) {
+        let lo = self.loop_start as i32 * 2;
+        let hi = if self.loop_end == 0 {
+            len_t
+        } else {
+            (self.loop_end as i32 * 2).min(len_t)
+        };
+        if lo < hi {
+            (lo, hi)
+        } else {
+            (0, len_t)
+        }
+    }
+
+    fn feel_mul(&self) -> f32 {
+        match self.feel {
+            1 => 2.0 / 3.0,
+            2 => 1.5,
+            _ => 1.0,
+        }
+    }
 }
 
 impl Default for ClipParams {
@@ -109,6 +141,10 @@ impl Default for ClipParams {
             velo_trig: false,
             note_gate: true,
             swing: 0.0,
+            loop_start: 0,
+            loop_end: 0,
+            offset: 0,
+            feel: 0,
         }
     }
 }
@@ -242,8 +278,14 @@ impl Clip {
 
     fn restart(&mut self, p: &ClipParams, rng: &mut Rng) {
         let len_t = p.length.clamp(1, CLIP_MAX_SIXTEENTHS) as i32 * 2;
+        let (_, hi) = p.loop_ticks(len_t);
+        let start = (p.offset as i32 * 2).min(len_t - 1);
         self.dir = if p.mode == MODE_REVERSE { -1 } else { 1 };
-        self.tick = if p.mode == MODE_REVERSE { len_t - 1 } else { 0 };
+        self.tick = match p.mode {
+            MODE_REVERSE => (hi - 1 - start).max(0),
+            MODE_NORMAL | MODE_PENDULUM | MODE_ONE_SHOT => start,
+            _ => 0,
+        };
         self.frac = 0.0;
         self.played_ticks = 0;
         self.slices_left = self.pick_slice_count(p, rng);
@@ -378,16 +420,17 @@ impl Clip {
             }
         };
         self.played_ticks += 1;
+        let (lo, hi) = p.loop_ticks(len_t);
         match p.mode {
             MODE_REVERSE => {
                 self.tick -= 1;
-                if self.tick < 0 {
-                    self.tick = len_t - 1;
+                if self.tick < lo {
+                    self.tick = hi - 1;
                 }
             }
             MODE_PENDULUM => {
-                if len_t > 1 {
-                    if self.tick + self.dir >= len_t || self.tick + self.dir < 0 {
+                if hi - lo > 1 {
+                    if self.tick + self.dir >= hi || self.tick + self.dir < lo {
                         self.dir = -self.dir;
                     }
                     self.tick += self.dir;
@@ -424,8 +467,8 @@ impl Clip {
             }
             _ => {
                 self.tick += 1;
-                if self.tick >= len_t {
-                    self.tick = 0;
+                if self.tick >= hi {
+                    self.tick = lo;
                 }
             }
         }
@@ -483,7 +526,7 @@ impl Clip {
         }
         if self.frac <= 0.0 {
             let rate = CLIP_RATES[(p.rate as usize).min(CLIP_RATES.len() - 1)];
-            let base = sr * 60.0 / (bpm.clamp(40.0, 240.0) * 8.0 * rate);
+            let base = sr * 60.0 * p.feel_mul() / (bpm.clamp(40.0, 240.0) * 8.0 * rate);
             let swing = p.swing.clamp(0.0, 0.75);
             let tick_len = if self.tick.rem_euclid(4) < 2 {
                 base * (1.0 + swing)
@@ -679,6 +722,40 @@ mod tests {
         let r = seq(MODE_RAND_END, 200);
         assert!(r.windows(2).all(|w| w[1] == w[0] + 1 || w[1] == 40));
         assert!(r.windows(2).any(|w| w[0] != 43 && w[1] == 40));
+    }
+
+    #[test]
+    fn offset_starts_late_and_loop_markers_bound_the_repeat() {
+        let notes = [(0, 1, 40), (2, 1, 41), (4, 1, 42), (6, 1, 43)];
+        let seq = |mode: u8, offset: u8, lo: u8, hi: u8, ticks: usize| -> Vec<u8> {
+            let mut c = clip(&notes);
+            let mut p = params(4);
+            p.mode = mode;
+            p.offset = offset;
+            p.loop_start = lo;
+            p.loop_end = hi;
+            c.set_transport(true, &p, false);
+            run(&mut c, &p, TICK * ticks).0.iter().map(|e| e.1).collect()
+        };
+        assert_eq!(seq(MODE_NORMAL, 3, 0, 0, 8), [43, 40, 41, 42]);
+        assert_eq!(seq(MODE_NORMAL, 0, 1, 3, 10), [40, 41, 42, 41, 42]);
+        assert_eq!(seq(MODE_REVERSE, 0, 1, 3, 8), [42, 41, 42, 41]);
+        assert_eq!(seq(MODE_NORMAL, 0, 3, 1, 8), [40, 41, 42, 43]);
+    }
+
+    #[test]
+    fn triplet_and_dotted_feel_scale_the_tick() {
+        let mut c = clip(&[(0, 1, 40), (2, 1, 41)]);
+        let mut p = params(2);
+        p.feel = 1;
+        c.set_transport(true, &p, false);
+        let (ons, _) = run(&mut c, &p, TICK * 3);
+        assert_eq!(ons, [(0, 40), (TICK * 4 / 3, 41), (TICK * 8 / 3, 40)]);
+        p.feel = 2;
+        let mut c = clip(&[(0, 1, 40), (2, 1, 41)]);
+        c.set_transport(true, &p, false);
+        let (ons, _) = run(&mut c, &p, TICK * 4);
+        assert_eq!(ons, [(0, 40), (TICK * 3, 41)]);
     }
 
     #[test]
