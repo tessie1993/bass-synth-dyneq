@@ -353,6 +353,8 @@ struct Voice {
     step: f64,
     lo: f64,
     hi: f64,
+    // Unwarped playback reverses via the sign of `step`; warped layers do not reverse yet.
+    #[allow(dead_code)]
     reverse: bool,
     env: f32,
     atk_step: f32,

@@ -928,7 +928,7 @@ impl Session {
         }
     }
 
-    fn release_all(t: &mut Track, sink: &mut Sink, pool: &SamplePool, sr: f32) {
+    fn release_all(t: &mut Track, sink: &mut Sink, pool: &SamplePool, _sr: f32) {
         for i in 0..t.n_active {
             let note = t.active[i].0;
             Self::emit(t, sink, pool, NoteEvent { on: false, note, vel: 0.0 });
@@ -936,7 +936,7 @@ impl Session {
         t.n_active = 0;
     }
 
-    fn start_note(t: &mut Track, sink: &mut Sink, pool: &SamplePool, sr: f32, note: u8, vel: f32, end: f64) {
+    fn start_note(t: &mut Track, sink: &mut Sink, pool: &SamplePool, _sr: f32, note: u8, vel: f32, end: f64) {
         if let Some(i) = t.active[..t.n_active].iter().position(|a| a.0 == note) {
             Self::emit(t, sink, pool, NoteEvent { on: false, note, vel: 0.0 });
             t.active[i] = t.active[t.n_active - 1];

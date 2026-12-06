@@ -1370,7 +1370,7 @@ impl InstSampler {
             // Pitch and read position.
             let semis = v.pitch + fixed_semis + pe * penv_amt + lfo * l_pitch;
             let ratio = ((semis / 12.0) as f64).exp2();
-            let (mut l, mut r, mut lb, mut rb);
+            let (mut l, mut r, lb, rb);
             if v.warp {
                 if v.loop_on && v.wbeat >= v.wend {
                     v.wbeat -= (v.wend - v.wll) * ((v.wbeat - v.wll) / (v.wend - v.wll)).floor();
