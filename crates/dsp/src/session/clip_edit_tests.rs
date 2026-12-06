@@ -5,7 +5,17 @@ use super::*;
 const SR: f32 = 48_000.0;
 
 fn n(start: f64, len: f64, pitch: u8, sel: bool) -> SelNote {
-    SelNote { note: Note { start, len, pitch, vel: 0.5, mute: false, chance: 1.0 }, sel }
+    SelNote {
+        note: Note {
+            start,
+            len,
+            pitch,
+            vel: 0.5,
+            mute: false,
+            chance: 1.0,
+        },
+        sel,
+    }
 }
 
 fn dc(s: &mut Session, v: f32, frames: usize) -> i32 {
@@ -48,10 +58,17 @@ fn clip_extras_survive_save_load_and_undo() {
     let mut s = Session::new(SR);
     let c = audio(&mut s, 0.5, 96_000, 4.0 * PPQN, false);
     let m = s.new_midi_clip(3840.0, false) as usize;
-    s.midi_clip_mut(m).unwrap().set_notes6(&[0.0, 240.0, 60.0, 0.8, 0.0, 0.25, 480.0, 240.0, 62.0, 0.8, 0.0, 1.0]);
+    s.midi_clip_mut(m)
+        .unwrap()
+        .set_notes6(&[0.0, 240.0, 60.0, 0.8, 0.0, 0.25, 480.0, 240.0, 62.0, 0.8, 0.0, 1.0]);
     s.midi_clip_mut(m).unwrap().set_ctl(&[0.0, 0.0, 0.5, 240.0, 1.0, 0.75]);
     s.checkpoint(0, 0);
-    assert!(s.audio_ext_set(c, 0, -0.5) && s.audio_ext_set(c, 1, 0.3) && s.audio_ext_set(c, 4, 1000.0) && s.audio_ext_set(c, 5, 1.0));
+    assert!(
+        s.audio_ext_set(c, 0, -0.5)
+            && s.audio_ext_set(c, 1, 0.3)
+            && s.audio_ext_set(c, 4, 1000.0)
+            && s.audio_ext_set(c, 5, 1.0)
+    );
     s.audio_clip_mut(c).unwrap().set_env(&[960.0, 0.5, 0.0, 1.0]);
     s.midi_mute(m, true);
     let doc = s.save();
@@ -59,12 +76,29 @@ fn clip_extras_survive_save_load_and_undo() {
     dc(&mut t, 0.5, 96_000);
     assert!(t.load(&doc));
     let ac = t.audio_clip_mut(c).unwrap().clone();
-    assert_eq!((ac.pan, ac.fade_in_curve, ac.loop_len, ac.mute), (-0.5, 0.3, 1000.0, true));
+    assert_eq!(
+        (ac.pan, ac.fade_in_curve, ac.loop_len, ac.mute),
+        (-0.5, 0.3, 1000.0, true)
+    );
     assert_eq!(ac.env, vec![(0.0, 1.0), (960.0, 0.5)]);
     let mc = t.midi_clip_mut(m).unwrap().clone();
     assert!(mc.mute);
     assert_eq!(mc.notes[0].chance, 0.25);
-    assert_eq!(mc.ctl, vec![CtlPoint { tick: 0.0, lane: CTL_BEND, val: 0.5 }, CtlPoint { tick: 240.0, lane: CTL_MOD, val: 0.75 }]);
+    assert_eq!(
+        mc.ctl,
+        vec![
+            CtlPoint {
+                tick: 0.0,
+                lane: CTL_BEND,
+                val: 0.5
+            },
+            CtlPoint {
+                tick: 240.0,
+                lane: CTL_MOD,
+                val: 0.75
+            }
+        ]
+    );
     assert!(s.undo() >= 0);
     assert_eq!(s.audio_ext_get(c, 0), 0.0);
     assert_eq!(s.audio_ext_get(c, 6), 0.0);
@@ -144,7 +178,9 @@ fn normalise_brings_the_region_peak_to_full_scale() {
 fn chance_zero_never_plays_and_chance_one_always_plays() {
     let mut s = Session::new(SR);
     let m = s.new_midi_clip(960.0, true) as usize;
-    s.midi_clip_mut(m).unwrap().set_notes6(&[0.0, 120.0, 60.0, 0.8, 0.0, 0.0, 480.0, 120.0, 64.0, 0.8, 0.0, 1.0]);
+    s.midi_clip_mut(m)
+        .unwrap()
+        .set_notes6(&[0.0, 120.0, 60.0, 0.8, 0.0, 0.0, 480.0, 120.0, 64.0, 0.8, 0.0, 1.0]);
     s.add_placement(0, ClipRef::Midi(m as u32), 0.0, 16.0 * PPQN, 0.0, true);
     s.play();
     let (mut c60, mut c64) = (0, 0);
@@ -167,7 +203,9 @@ fn chance_zero_never_plays_and_chance_one_always_plays() {
 fn half_chance_plays_some_passes() {
     let mut s = Session::new(SR);
     let m = s.new_midi_clip(240.0, true) as usize;
-    s.midi_clip_mut(m).unwrap().set_notes6(&[0.0, 60.0, 60.0, 0.8, 0.0, 0.5]);
+    s.midi_clip_mut(m)
+        .unwrap()
+        .set_notes6(&[0.0, 60.0, 60.0, 0.8, 0.0, 0.5]);
     s.add_placement(0, ClipRef::Midi(m as u32), 0.0, 64.0 * PPQN, 0.0, true);
     s.play();
     let mut on = 0;
@@ -182,7 +220,9 @@ fn half_chance_plays_some_passes() {
 fn controller_lanes_reach_the_main_synth_slot() {
     let mut s = Session::new(SR);
     let m = s.new_midi_clip(960.0, false) as usize;
-    s.midi_clip_mut(m).unwrap().set_ctl(&[0.0, 0.0, 1.0, 480.0, 0.0, -0.5, 480.0, 1.0, 0.25]);
+    s.midi_clip_mut(m)
+        .unwrap()
+        .set_ctl(&[0.0, 0.0, 1.0, 480.0, 0.0, -0.5, 480.0, 1.0, 0.25]);
     s.add_placement(0, ClipRef::Midi(m as u32), 0.0, 960.0, 0.0, false);
     s.play();
     let mut bend = Vec::new();
@@ -208,7 +248,9 @@ fn controller_lanes_reach_the_main_synth_slot() {
 fn a_muted_midi_clip_is_silent() {
     let mut s = Session::new(SR);
     let m = s.new_midi_clip(960.0, false) as usize;
-    s.midi_clip_mut(m).unwrap().set_notes6(&[0.0, 120.0, 60.0, 0.8, 0.0, 1.0]);
+    s.midi_clip_mut(m)
+        .unwrap()
+        .set_notes6(&[0.0, 120.0, 60.0, 0.8, 0.0, 1.0]);
     s.add_placement(0, ClipRef::Midi(m as u32), 0.0, 960.0, 0.0, false);
     s.midi_mute(m, true);
     s.play();
@@ -241,11 +283,17 @@ fn quantise_strength_and_swing() {
 
 #[test]
 fn legato_ramp_scale_and_chance() {
-    let mut v = vec![n(0.0, 60.0, 60, true), n(480.0, 60.0, 62, true), n(960.0, 60.0, 64, true)];
+    let mut v = vec![
+        n(0.0, 60.0, 60, true),
+        n(480.0, 60.0, 62, true),
+        n(960.0, 60.0, 64, true),
+    ];
     note_op(&mut v, OP_LEGATO, 0.0, 0.0, 0.0, 64);
     assert_eq!((v[0].note.len, v[1].note.len, v[2].note.len), (480.0, 480.0, 60.0));
     note_op(&mut v, OP_VEL_RAMP, 0.2, 1.0, 0.0, 64);
-    assert!((v[0].note.vel - 0.2).abs() < 1e-6 && (v[1].note.vel - 0.6).abs() < 1e-6 && (v[2].note.vel - 1.0).abs() < 1e-6);
+    assert!(
+        (v[0].note.vel - 0.2).abs() < 1e-6 && (v[1].note.vel - 0.6).abs() < 1e-6 && (v[2].note.vel - 1.0).abs() < 1e-6
+    );
     note_op(&mut v, OP_VEL_SCALE, 0.5, 0.0, 0.0, 64);
     assert!((v[2].note.vel - 0.5).abs() < 1e-6);
     let before: Vec<f32> = v.iter().map(|x| x.note.vel).collect();
@@ -277,7 +325,10 @@ fn split_chop_and_join() {
 fn reverse_invert_stretch_fold_mute_and_duplicate() {
     let mut v = vec![n(0.0, 120.0, 60, true), n(360.0, 120.0, 67, true)];
     note_op(&mut v, OP_REVERSE, 0.0, 0.0, 0.0, 64);
-    assert_eq!((v[0].note.pitch, v[0].note.start, v[1].note.pitch, v[1].note.start), (67, 0.0, 60, 360.0));
+    assert_eq!(
+        (v[0].note.pitch, v[0].note.start, v[1].note.pitch, v[1].note.start),
+        (67, 0.0, 60, 360.0)
+    );
     note_op(&mut v, OP_INVERT, 0.0, 0.0, 0.0, 64);
     assert_eq!((v[0].note.pitch, v[1].note.pitch), (60, 67));
     note_op(&mut v, OP_STRETCH, 2.0, 0.0, 0.0, 64);

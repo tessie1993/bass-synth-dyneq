@@ -17,11 +17,14 @@ fn preset_filter_rms_db(preset: usize, sr: f32) -> [(u8, bool, f32); 2] {
                 acc += (l * l + r * r) as f64;
             }
         }
-        out[k] = (p.kind as u8, p0.enabled, 10.0 * (acc / (n - n / 3) as f64 / 2.0).max(1e-20).log10() as f32);
+        out[k] = (
+            p.kind as u8,
+            p0.enabled,
+            10.0 * (acc / (n - n / 3) as f64 / 2.0).max(1e-20).log10() as f32,
+        );
     }
     out
 }
-
 
 // Rendered by the build before the filter type expansion (same signal, same params).
 const BEFORE: [[(u8, bool, f32); 2]; 29] = [
@@ -64,7 +67,14 @@ fn factory_preset_filters_render_as_before() {
         for k in 0..2 {
             assert_eq!(got[k].0, want[k].0, "preset {i} filter {}: type id changed", k + 1);
             let d = got[k].2 - want[k].2;
-            assert!(d.abs() < 0.01, "preset {i} filter {} type {}: {:.2} dB vs {:.2} dB", k + 1, want[k].0, got[k].2, want[k].2);
+            assert!(
+                d.abs() < 0.01,
+                "preset {i} filter {} type {}: {:.2} dB vs {:.2} dB",
+                k + 1,
+                want[k].0,
+                got[k].2,
+                want[k].2
+            );
         }
     }
 }

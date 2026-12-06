@@ -7,7 +7,12 @@ const SR: f32 = 48_000.0;
 
 fn tone(s: &mut Session, n: usize) -> i32 {
     let id = s.pool.alloc(n, 1, SR);
-    s.pool.write(id as usize, 0, 0, &(0..n).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect::<Vec<_>>());
+    s.pool.write(
+        id as usize,
+        0,
+        0,
+        &(0..n).map(|i| 0.5 * (i as f32 * 0.05).sin()).collect::<Vec<_>>(),
+    );
     id
 }
 
@@ -34,7 +39,13 @@ fn midi_tracks_hold_any_instrument_and_keep_clips_on_switch() {
     assert_eq!(s.tracks[t].kind, TrackKind::Midi);
     let c = s.new_midi_clip(PPQN, false);
     assert!(s.add_placement(t, ClipRef::Midi(c as u32), 0.0, PPQN, 0.0, false) >= 0);
-    for k in [InstKind::DrumKit, InstKind::Sampler, InstKind::Synth, InstKind::None, InstKind::DrumKit] {
+    for k in [
+        InstKind::DrumKit,
+        InstKind::Sampler,
+        InstKind::Synth,
+        InstKind::None,
+        InstKind::DrumKit,
+    ] {
         assert_eq!(s.set_instrument(t, k), 1);
         assert_eq!(s.tracks[t].inst, k);
         assert_eq!(s.tracks[t].placements.len(), 1);
@@ -71,7 +82,10 @@ fn audio_tracks_and_track_zero_take_no_instrument() {
 fn older_kinds_map_to_midi_tracks() {
     let mut s = Session::new(SR);
     let k = s.add_track(TrackKind::Sampler) as usize;
-    assert_eq!((s.tracks[k].kind, s.tracks[k].inst), (TrackKind::Midi, InstKind::DrumKit));
+    assert_eq!(
+        (s.tracks[k].kind, s.tracks[k].inst),
+        (TrackKind::Midi, InstKind::DrumKit)
+    );
     let y = s.add_track(TrackKind::Synth) as usize;
     assert_eq!((s.tracks[y].kind, s.tracks[y].inst), (TrackKind::Midi, InstKind::Synth));
 }
@@ -81,7 +95,9 @@ fn clips_play_the_kit() {
     let mut s = Session::new(SR);
     let t = kit_track(&mut s);
     let c = s.new_midi_clip(PPQN, true);
-    s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 200.0, 36.0, 1.0, 0.0]);
+    s.midi_clip_mut(c as usize)
+        .unwrap()
+        .set_notes(&[0.0, 200.0, 36.0, 1.0, 0.0]);
     s.add_placement(t, ClipRef::Midi(c as u32), 0.0, 4.0 * PPQN, 0.0, false);
     s.play();
     assert!(run(&mut s, 4800) > 0.1);
@@ -237,7 +253,15 @@ fn rich_kit(s: &mut Session) -> usize {
     k.fx_set(NUM_RETURNS + 36, 1455, 1.0);
     k.fx_set(1, 1459, 0.5);
     k.set(inst_drumkit::kf::RETURNS, 2.0);
-    k.map_macro(Mapping { macro_i: 1, scope: 0, pad: 36, layer: 0, field: lf::FREQ, min: 200.0, max: 2000.0 });
+    k.map_macro(Mapping {
+        macro_i: 1,
+        scope: 0,
+        pad: 36,
+        layer: 0,
+        field: lf::FREQ,
+        min: 200.0,
+        max: 2000.0,
+    });
     k.macro_names[1] = "TONE".into();
     t
 }
@@ -315,8 +339,20 @@ fn undo_of_a_pad_edit_keeps_voices_sounding() {
 #[test]
 fn older_documents_load_pads_as_a_kit() {
     let mut pads = [OldPad::default(); OLD_PADS];
-    pads[0] = OldPad { sample: 0, gain: 0.5, pitch: 3.0, start: 0.2, end: 0.6, choke: 2, ..Default::default() };
-    pads[5] = OldPad { sample: 1, reverse: true, ..Default::default() };
+    pads[0] = OldPad {
+        sample: 0,
+        gain: 0.5,
+        pitch: 3.0,
+        start: 0.2,
+        end: 0.6,
+        choke: 2,
+        ..Default::default()
+    };
+    pads[5] = OldPad {
+        sample: 1,
+        reverse: true,
+        ..Default::default()
+    };
     let doc = store::legacy_doc(false, &pads, &Keyed::default(), &[]);
     let mut s = Session::new(SR);
     assert!(s.load(&doc));
@@ -338,7 +374,13 @@ fn older_documents_load_pads_as_a_kit() {
 fn older_documents_load_keyed_mode_as_a_sampler() {
     let mut s0 = Session::new(SR);
     let smp = tone(&mut s0, 24_000);
-    let k = Keyed { sample: smp, root: 48.0, attack: 0.01, release: 0.3, ..Default::default() };
+    let k = Keyed {
+        sample: smp,
+        root: 48.0,
+        attack: 0.01,
+        release: 0.3,
+        ..Default::default()
+    };
     let doc = store::legacy_doc(true, &[OldPad::default(); OLD_PADS], &k, &[]);
     assert!(s0.load(&doc));
     let t = &s0.tracks[1];
@@ -365,8 +407,12 @@ fn bounce_covers_kit_tracks() {
     let mut e = crate::BassSynthEngine::new(SR);
     let t = rich_kit(&mut e.session);
     let c = e.session.new_midi_clip(PPQN, true);
-    e.session.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 200.0, 36.0, 1.0, 0.0]);
-    e.session.add_placement(t, ClipRef::Midi(c as u32), 0.0, 4.0 * PPQN, 0.0, false);
+    e.session
+        .midi_clip_mut(c as usize)
+        .unwrap()
+        .set_notes(&[0.0, 200.0, 36.0, 1.0, 0.0]);
+    e.session
+        .add_placement(t, ClipRef::Midi(c as u32), 0.0, 4.0 * PPQN, 0.0, false);
     let a = e.bounce(t as i32, 0.0, 4.0 * PPQN, 0.5);
     let b = e.bounce(t as i32, 0.0, 4.0 * PPQN, 0.5);
     let (sa, sb) = (e.session.pool.get(a).unwrap(), e.session.pool.get(b).unwrap());

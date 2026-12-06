@@ -122,7 +122,7 @@ const ENV = (e, k) => (e < 3 ? 200 + 10 * e : 290) + k;
 const LFO = (l, k) => (l < 4 ? 230 + 10 * l : 1100 + 10 * (l - 4)) + k;
 const LFOX = (l, k) => 1700 + 8 * l + k;
 // 32 slots at 800+, a further 32 at 3000+ once the engine has them.
-const MATRIX_SLOTS = PARAM_META[3000] ? 64 : 32;
+const MATRIX_SLOTS = 64;
 const MTX = (s, k) => (s < 32 ? 800 + 8 * s : 3000 + 8 * (s - 32)) + k;
 const MTX_AUX_CURVE = (s) => (s < 32 ? 2360 + s : 3288 + (s - 32));
 const MIX_CH = [1, 2, 3, 4, 0, 5, 6]; // reference routing slot (A,B,C,Noise,Sub,F1,F2) -> our mixer channel

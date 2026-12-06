@@ -43,7 +43,17 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn new() -> Self {
-        Self { state: REC_OFF, count_in_bars: 0, quant: 0, start_tick: 0.0, count_left: 0, beat_len: 1, beat_pos: 0, beat_i: 0, notes: Vec::with_capacity(MAX_REC_NOTES) }
+        Self {
+            state: REC_OFF,
+            count_in_bars: 0,
+            quant: 0,
+            start_tick: 0.0,
+            count_left: 0,
+            beat_len: 1,
+            beat_pos: 0,
+            beat_i: 0,
+            notes: Vec::with_capacity(MAX_REC_NOTES),
+        }
     }
 
     pub fn count_in_beats_left(&self) -> f32 {
@@ -64,11 +74,17 @@ impl Session {
     // ---- select / arm ----
 
     pub fn select_track(&mut self, track: i32) {
-        self.selected = if track >= 0 && (track as usize) < MAX_TRACKS && self.tracks[track as usize].used { track } else { -1 };
+        self.selected = if track >= 0 && (track as usize) < MAX_TRACKS && self.tracks[track as usize].used {
+            track
+        } else {
+            -1
+        };
     }
 
     pub fn arm_track(&mut self, track: usize, on: bool) -> bool {
-        let Some(t) = self.tracks.get_mut(track).filter(|t| t.used && t.is_midi()) else { return false };
+        let Some(t) = self.tracks.get_mut(track).filter(|t| t.used && t.is_midi()) else {
+            return false;
+        };
         t.armed = on;
         true
     }
@@ -105,7 +121,11 @@ impl Session {
     /// next sample. Returns the number of tracks reached.
     pub fn input_note(&mut self, note: u8, vel: f32) -> usize {
         let note = note & 0x7F;
-        let mask = if vel > 0.0 { self.input_targets() } else { self.input_held[note as usize] };
+        let mask = if vel > 0.0 {
+            self.input_targets()
+        } else {
+            self.input_held[note as usize]
+        };
         self.input_mask(mask, note, vel)
     }
 
@@ -115,7 +135,11 @@ impl Session {
             return false;
         }
         let note = note & 0x7F;
-        let mask = if vel > 0.0 { 1u8 << track } else { self.input_held[note as usize] & (1u8 << track) };
+        let mask = if vel > 0.0 {
+            1u8 << track
+        } else {
+            self.input_held[note as usize] & (1u8 << track)
+        };
         self.input_mask(mask, note, vel) > 0
     }
 
@@ -126,7 +150,14 @@ impl Session {
             if mask & (1 << i) == 0 {
                 continue;
             }
-            if self.queue(i, NoteEvent { on, note, vel: vel.clamp(0.0, 1.0) }) {
+            if self.queue(
+                i,
+                NoteEvent {
+                    on,
+                    note,
+                    vel: vel.clamp(0.0, 1.0),
+                },
+            ) {
                 n += 1;
                 if on {
                     self.input_held[note as usize] |= 1 << i;
@@ -154,10 +185,27 @@ impl Session {
             return false;
         }
         let bpm = if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 };
-        let Self { tracks, pool, events, n_events, .. } = self;
-        let Some(t) = tracks.get_mut(track).filter(|t| t.used && t.is_midi()) else { return false };
-        let mut sink = Sink { ev: events, n_ev: n_events, to_synth: false, bpm };
-        let e = NoteEvent { on: vel > 0.0, note: note & 0x7F, vel: vel.clamp(0.0, 1.0) };
+        let Self {
+            tracks,
+            pool,
+            events,
+            n_events,
+            ..
+        } = self;
+        let Some(t) = tracks.get_mut(track).filter(|t| t.used && t.is_midi()) else {
+            return false;
+        };
+        let mut sink = Sink {
+            ev: events,
+            n_ev: n_events,
+            to_synth: false,
+            bpm,
+        };
+        let e = NoteEvent {
+            on: vel > 0.0,
+            note: note & 0x7F,
+            vel: vel.clamp(0.0, 1.0),
+        };
         Self::emit(t, &mut sink, pool, e);
         true
     }
@@ -173,12 +221,25 @@ impl Session {
             let (ti, e) = self.input[k];
             let ti = ti as usize;
             {
-                let Self { tracks, pool, events, n_events, .. } = self;
-                let Some(t) = tracks.get_mut(ti).filter(|t| t.used) else { continue };
+                let Self {
+                    tracks,
+                    pool,
+                    events,
+                    n_events,
+                    ..
+                } = self;
+                let Some(t) = tracks.get_mut(ti).filter(|t| t.used) else {
+                    continue;
+                };
                 if t.frozen.is_some() {
                     continue;
                 }
-                let mut sink = Sink { ev: events, n_ev: n_events, to_synth: ti == 0, bpm };
+                let mut sink = Sink {
+                    ev: events,
+                    n_ev: n_events,
+                    to_synth: ti == 0,
+                    bpm,
+                };
                 Self::emit(t, &mut sink, pool, e);
             }
             if recording && self.tracks[ti].armed {
@@ -193,16 +254,32 @@ impl Session {
         let notes = &mut self.rec.notes;
         if e.on {
             if notes.len() < MAX_REC_NOTES {
-                notes.push(RecNote { track: track as u8, pitch: e.note, vel: e.vel, start: tick, len: -1.0 });
+                notes.push(RecNote {
+                    track: track as u8,
+                    pitch: e.note,
+                    vel: e.vel,
+                    start: tick,
+                    len: -1.0,
+                });
             }
-        } else if let Some(n) = notes.iter_mut().rev().find(|n| n.track as usize == track && n.pitch == e.note && n.len < 0.0) {
+        } else if let Some(n) = notes
+            .iter_mut()
+            .rev()
+            .find(|n| n.track as usize == track && n.pitch == e.note && n.len < 0.0)
+        {
             n.len = Self::span(n.start, tick, self.loop_on, self.loop_start, self.loop_end);
         }
     }
 
     /// Ticks from `a` to `b`, across one loop wrap when `b` is before `a`.
     fn span(a: f64, b: f64, loop_on: bool, ls: f64, le: f64) -> f64 {
-        let d = if b >= a { b - a } else if loop_on { (le - a) + (b - ls) } else { 0.0 };
+        let d = if b >= a {
+            b - a
+        } else if loop_on {
+            (le - a) + (b - ls)
+        } else {
+            0.0
+        };
         d.max(1.0)
     }
 
@@ -300,12 +377,27 @@ impl Session {
             let mut end: f64 = 0.0;
             for n in &mine {
                 let s = (q(n.start) - start).max(0.0);
-                out.push(Note { start: s, len: n.len, pitch: n.pitch, vel: n.vel, mute: false, chance: 1.0 });
+                out.push(Note {
+                    start: s,
+                    len: n.len,
+                    pitch: n.pitch,
+                    vel: n.vel,
+                    mute: false,
+                    chance: 1.0,
+                });
                 end = end.max(s + n.len);
             }
             out.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
             let length = ((end / bar).ceil().max(1.0)) * bar;
-            let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes: out, length, looped: false, ..Default::default() });
+            let ci = Self::free_slot(
+                &mut self.midi_clips,
+                MidiClip {
+                    notes: out,
+                    length,
+                    looped: false,
+                    ..Default::default()
+                },
+            );
             if ci < 0 {
                 continue;
             }
@@ -326,7 +418,11 @@ impl Session {
         let mut n = 0;
         for r in self.rec.notes.iter().filter(|r| r.track as usize == track) {
             let Some(o) = out.get_mut(n * 5..n * 5 + 5) else { break };
-            let len = if r.len < 0.0 { Self::span(r.start, at, self.loop_on, self.loop_start, self.loop_end) } else { r.len };
+            let len = if r.len < 0.0 {
+                Self::span(r.start, at, self.loop_on, self.loop_start, self.loop_end)
+            } else {
+                r.len
+            };
             o.copy_from_slice(&[r.start as f32, len as f32, r.pitch as f32, r.vel, 0.0]);
             n += 1;
         }
@@ -349,7 +445,11 @@ impl Session {
         let rec_state = self.rec.state;
         let beats_left = self.rec.count_in_beats_left();
         let pending = self.rec.notes.iter().filter(|r| r.track as usize == track).count();
-        let synth_ok = if track < MAX_TRACKS && self.tracks[track].kind == TrackKind::Midi { self.instrument_available(track, InstKind::Synth) } else { REASON_TRACK };
+        let synth_ok = if track < MAX_TRACKS && self.tracks[track].kind == TrackKind::Midi {
+            self.instrument_available(track, InstKind::Synth)
+        } else {
+            REASON_TRACK
+        };
         let Some(t) = self.tracks.get_mut(track).filter(|t| t.used) else {
             out[0] = -1.0;
             return INST_STATE_LEN;

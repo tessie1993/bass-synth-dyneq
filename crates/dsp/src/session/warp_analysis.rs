@@ -82,7 +82,9 @@ impl Analyzer {
         let hop = ((rate / 200.0) as usize).max(32);
         let frames = s.frames();
         let total = if frames >= n { (frames - n) / hop + 1 } else { 0 };
-        let win = (0..n).map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos()) as f32).collect();
+        let win = (0..n)
+            .map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / n as f64).cos()) as f32)
+            .collect();
         let fps = rate as f64 / hop as f64;
         let lo_hz: f64 = 40.0;
         let hi_hz = (rate as f64 * 0.5).min(16_000.0);
@@ -90,7 +92,11 @@ impl Analyzer {
         for b in 0..=BANDS {
             let f = lo_hz * (hi_hz / lo_hz).powf(b as f64 / BANDS as f64);
             let k = ((f * n as f64 / rate as f64).round() as usize).clamp(1, n / 2);
-            let k = if let Some(&l) = edges.last() { k.max(l + 1).min(n / 2) } else { k };
+            let k = if let Some(&l) = edges.last() {
+                k.max(l + 1).min(n / 2)
+            } else {
+                k
+            };
             edges.push(k);
         }
         let lag_lo = (60.0 * fps / BPM_MAX).floor().max(2.0) as usize;
@@ -153,7 +159,11 @@ impl Analyzer {
             return 1.0;
         }
         if s.frames() != self.frames {
-            self.result = Some(Analysis { frames: s.frames(), rate: s.rate, ..Default::default() });
+            self.result = Some(Analysis {
+                frames: s.frames(),
+                rate: s.rate,
+                ..Default::default()
+            });
             return 1.0;
         }
         match self.stage {
@@ -201,7 +211,11 @@ impl Analyzer {
         }
         if self.m >= self.total {
             if self.total < 8 {
-                self.result = Some(Analysis { frames: self.frames, rate: self.rate, ..Default::default() });
+                self.result = Some(Analysis {
+                    frames: self.frames,
+                    rate: self.rate,
+                    ..Default::default()
+                });
                 return;
             }
             self.normalise();
@@ -264,12 +278,24 @@ impl Analyzer {
             self.tau = self.pick_tempo();
             self.stage = 2;
             if !(self.tau > 0.0) {
-                self.result = Some(Analysis { frames: self.frames, rate: self.rate, ..Default::default() });
+                self.result = Some(Analysis {
+                    frames: self.frames,
+                    rate: self.rate,
+                    ..Default::default()
+                });
                 return;
             }
             let tp = self.tau;
             let (lo, hi) = ((tp * 0.5).round().max(1.0) as usize, (tp * 2.0).round() as usize);
-            self.cost = (0..=hi).map(|d| if d < lo { f32::NEG_INFINITY } else { -ALPHA * ((d as f64 / tp).ln().powi(2)) as f32 }).collect();
+            self.cost = (0..=hi)
+                .map(|d| {
+                    if d < lo {
+                        f32::NEG_INFINITY
+                    } else {
+                        -ALPHA * ((d as f64 / tp).ln().powi(2)) as f32
+                    }
+                })
+                .collect();
             self.score = vec![0.0; self.odf.len()];
             self.back = vec![-1; self.odf.len()];
         }
@@ -287,7 +313,8 @@ impl Analyzer {
     }
 
     fn pick_tempo(&self) -> f64 {
-        let score = |l: usize| self.tps(l) + 0.5 * self.tps(2 * l) + 0.25 * self.tps(2 * l - 1) + 0.25 * self.tps(2 * l + 1);
+        let score =
+            |l: usize| self.tps(l) + 0.5 * self.tps(2 * l) + 0.25 * self.tps(2 * l - 1) + 0.25 * self.tps(2 * l + 1);
         let (mut best, mut bv) = (0usize, 0.0);
         for l in self.lag_lo..=self.lag_hi {
             let v = score(l);
@@ -301,7 +328,11 @@ impl Analyzer {
         }
         let (a, b, c) = (score(best - 1), bv, score(best + 1));
         let d = a - 2.0 * b + c;
-        let off = if d < 0.0 { (0.5 * (a - c) / d).clamp(-0.5, 0.5) } else { 0.0 };
+        let off = if d < 0.0 {
+            (0.5 * (a - c) / d).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
         best as f64 + off
     }
 
@@ -334,7 +365,9 @@ impl Analyzer {
     fn finish(&mut self, s: &Sample) {
         let n = self.odf.len();
         let tp = self.tau.round().max(1.0) as usize;
-        let mut t = (n.saturating_sub(tp)..n).max_by(|&a, &b| self.score[a].total_cmp(&self.score[b])).unwrap_or(0) as i32;
+        let mut t = (n.saturating_sub(tp)..n)
+            .max_by(|&a, &b| self.score[a].total_cmp(&self.score[b]))
+            .unwrap_or(0) as i32;
         let mut frames_b = Vec::new();
         while t >= 0 {
             frames_b.push(t as usize);
@@ -364,7 +397,11 @@ impl Analyzer {
                 sxx += dx * dx;
             }
             let spb = sxy / sxx;
-            if spb > 0.0 { 60.0 * self.rate as f64 / spb } else { 0.0 }
+            if spb > 0.0 {
+                60.0 * self.rate as f64 / spb
+            } else {
+                0.0
+            }
         } else {
             60.0 * self.fps() / self.tau
         };
@@ -374,7 +411,8 @@ impl Analyzer {
         if bpb > 1 && frames_b.len() >= bpb {
             let mut best = f32::NEG_INFINITY;
             for ph in 0..bpb {
-                let sum: f32 = frames_b.iter().skip(ph).step_by(bpb).map(|&f| self.odf[f]).sum::<f32>() / frames_b.iter().skip(ph).step_by(bpb).count().max(1) as f32;
+                let sum: f32 = frames_b.iter().skip(ph).step_by(bpb).map(|&f| self.odf[f]).sum::<f32>()
+                    / frames_b.iter().skip(ph).step_by(bpb).count().max(1) as f32;
                 if sum > best * 1.05 || best == f32::NEG_INFINITY {
                     best = sum;
                     downbeat = ph;
@@ -382,7 +420,14 @@ impl Analyzer {
             }
         }
         let transients = self.pick_transients(s);
-        self.result = Some(Analysis { bpm: if bpm.is_finite() { bpm } else { 0.0 }, beats, downbeat: downbeat.min(frames_b.len().saturating_sub(1)), transients, frames: self.frames, rate: self.rate });
+        self.result = Some(Analysis {
+            bpm: if bpm.is_finite() { bpm } else { 0.0 },
+            beats,
+            downbeat: downbeat.min(frames_b.len().saturating_sub(1)),
+            transients,
+            frames: self.frames,
+            rate: self.rate,
+        });
     }
 
     /// Peaks of the onset strength above an adaptive threshold, at least 50 ms apart, snapped to the attack.

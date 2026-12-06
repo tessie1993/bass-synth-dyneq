@@ -25,48 +25,6 @@ const _ISMP_H = 176;
 const _ISMP_BAND = 22;
 const _ISMP_GRAB = 26;
 
-// Magnitude in dB of the sampler filter at `f` Hz.
-function _ismpFilterDb(type, slope, fc, res, f, rate = 48000) {
-  const w0 = (2 * Math.PI * Math.min(fc, rate * 0.49)) / rate;
-  const q = 0.5 + res * res * 11.5;
-  const alpha = Math.sin(w0) / (2 * q);
-  const cw = Math.cos(w0);
-  let b0;
-  let b1;
-  let b2;
-  if (type === 0) {
-    b0 = (1 - cw) / 2;
-    b1 = 1 - cw;
-    b2 = b0;
-  } else if (type === 1) {
-    b0 = (1 + cw) / 2;
-    b1 = -(1 + cw);
-    b2 = b0;
-  } else if (type === 2) {
-    b0 = alpha;
-    b1 = 0;
-    b2 = -alpha;
-  } else {
-    b0 = 1;
-    b1 = -2 * cw;
-    b2 = 1;
-  }
-  const a0 = 1 + alpha;
-  const a1 = -2 * cw;
-  const a2 = 1 - alpha;
-  const w = (2 * Math.PI * f) / rate;
-  const c1 = Math.cos(w);
-  const c2 = Math.cos(2 * w);
-  const s1 = Math.sin(w);
-  const s2 = Math.sin(2 * w);
-  const nr = b0 + b1 * c1 + b2 * c2;
-  const ni = -(b1 * s1 + b2 * s2);
-  const dr = a0 + a1 * c1 + a2 * c2;
-  const di = -(a1 * s1 + a2 * s2);
-  const mag = Math.sqrt((nr * nr + ni * ni) / Math.max(1e-12, dr * dr + di * di));
-  return 20 * Math.log10(Math.max(1e-6, mag)) * (slope ? 2 : 1);
-}
-
 // ctx: { engine, lib, E, track, dirty(), say(text), bpm(), toKit(track), toClip(track), reopen() }
 export function openInstSamplerSheet(ctx, opts = {}) {
   const { engine, lib, E, track } = ctx;
@@ -246,8 +204,7 @@ export function openInstSamplerSheet(ctx, opts = {}) {
 
   function audition(note, ms = 220) {
     wake();
-    E.smpNote(eid, note, 0.9);
-    setTimeout(() => E.smpNote(eid, note, 0), ms);
+    E.audition(eid, note, 0.9, ms / 1000);
     kick();
   }
 
@@ -676,9 +633,11 @@ export function openInstSamplerSheet(ctx, opts = {}) {
       g.lineTo(w, H * 0.4 + 0.5);
       g.stroke();
       g.beginPath();
+      const resp = s.fltOn ? engine.samplerFilterCurve(s.fltType, s.fltSlope, s.fltFreq, s.fltRes) : null;
       for (let x = 0; x <= w; x += 2) {
-        const f = 20 * Math.pow(1000, x / w);
-        const db = s.fltOn ? _ismpFilterDb(s.fltType, s.fltSlope, s.fltFreq, s.fltRes, f) : 0;
+        const t = (x / w) * 127;
+        const i = Math.min(126, Math.floor(t));
+        const db = resp ? resp[i] + (resp[i + 1] - resp[i]) * (t - i) : 0;
         const y = H * 0.4 - (Math.max(-48, Math.min(24, db)) / 24) * H * 0.4;
         if (x) g.lineTo(x, y);
         else g.moveTo(x, y);

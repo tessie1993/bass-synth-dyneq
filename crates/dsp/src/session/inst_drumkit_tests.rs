@@ -289,7 +289,9 @@ fn filter_types_attenuate() {
 
 #[test]
 fn velocity_modulates_the_filter() {
-    let data: Vec<f32> = (0..48_000).map(|i| 0.5 * (i as f32 * core::f32::consts::TAU / 8.0).sin()).collect();
+    let data: Vec<f32> = (0..48_000)
+        .map(|i| 0.5 * (i as f32 * core::f32::consts::TAU / 8.0).sin())
+        .collect();
     let (pool, id) = pool_with(&data);
     let level = |amt: f32| {
         let mut k = DrumKit::new(SR);
@@ -370,10 +372,38 @@ fn insert_and_return_chains_process_the_pad() {
 fn macros_map_targets_between_min_and_max() {
     let mut k = DrumKit::new(SR);
     k.assign(36, 0, 0);
-    let i = k.map_macro(Mapping { macro_i: 2, scope: 0, pad: 36, layer: 0, field: lf::FREQ, min: 100.0, max: 1100.0 });
+    let i = k.map_macro(Mapping {
+        macro_i: 2,
+        scope: 0,
+        pad: 36,
+        layer: 0,
+        field: lf::FREQ,
+        min: 100.0,
+        max: 1100.0,
+    });
     assert_eq!(i, 0);
-    assert!(k.map_macro(Mapping { macro_i: 2, scope: 1, pad: 36, layer: 0, field: pf::PAN, min: -1.0, max: 1.0 }) >= 0);
-    assert!(k.map_macro(Mapping { macro_i: 9, scope: 0, pad: 36, layer: 0, field: lf::FREQ, min: 0.0, max: 1.0 }) < 0);
+    assert!(
+        k.map_macro(Mapping {
+            macro_i: 2,
+            scope: 1,
+            pad: 36,
+            layer: 0,
+            field: pf::PAN,
+            min: -1.0,
+            max: 1.0
+        }) >= 0
+    );
+    assert!(
+        k.map_macro(Mapping {
+            macro_i: 9,
+            scope: 0,
+            pad: 36,
+            layer: 0,
+            field: lf::FREQ,
+            min: 0.0,
+            max: 1.0
+        }) < 0
+    );
     k.set(kf::MACRO0 + 2, 0.5);
     assert!((k.layer_get(36, 0, lf::FREQ) - 600.0).abs() < 1e-3);
     assert!(k.pad_get(36, pf::PAN).abs() < 1e-6);
@@ -420,7 +450,15 @@ fn clone_keeps_pads_chains_and_macros() {
     k.assign(36, 0, 1);
     k.fx_set(NUM_RETURNS + 36, 1455, 1.0);
     k.fx_set(1, 1455, 1.0);
-    k.map_macro(Mapping { macro_i: 0, scope: 2, pad: 0, layer: 0, field: kf::VOLUME, min: -10.0, max: 0.0 });
+    k.map_macro(Mapping {
+        macro_i: 0,
+        scope: 2,
+        pad: 0,
+        layer: 0,
+        field: kf::VOLUME,
+        min: -10.0,
+        max: 0.0,
+    });
     let c = k.clone();
     assert_eq!(c.pads, k.pads);
     assert_eq!(c.fx_get(NUM_RETURNS + 36, 1455), 1.0);

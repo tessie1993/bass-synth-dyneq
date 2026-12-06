@@ -37,7 +37,15 @@ pub fn empty_params() -> FxParams {
 
 impl FxChain {
     pub fn new(sr: f32) -> Self {
-        Self { params: empty_params(), rack: None, mask: 0, tail: 0, quiet: 0, hold: (SLEEP_S * sr) as u32, sr }
+        Self {
+            params: empty_params(),
+            rack: None,
+            mask: 0,
+            tail: 0,
+            quiet: 0,
+            hold: (SLEEP_S * sr) as u32,
+            sr,
+        }
     }
 
     /// Send A default: reverb, fully wet.

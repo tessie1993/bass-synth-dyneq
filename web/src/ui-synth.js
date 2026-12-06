@@ -1,5 +1,5 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
-// Macros 1-8, ENV 1-4, LFO 1-10, 32-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
+// Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
 import { mountArrange } from './ui-arrange.js';
 import { createDawLibrary } from './daw-library.js';
@@ -50,8 +50,9 @@ import {
   freqToNorm,
   normToFreq,
   createKnob,
+  TELE,
 } from './params.js';
-import { encodeWav, encodeMidiClip } from './audio-engine.js';
+import { encodeWav } from './audio-engine.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountSeqUi } from './ui-seq.js';
 import { mountLibrary } from './ui-library.js';
@@ -107,19 +108,16 @@ export function mountSynthUi(container, engine) {
   }
 
   const telEnv = (t, e) => {
-    if (!t) return 0;
-    if (e < 3) return t.length >= 800 ? t[797 + e] : 0;
-    return t.length >= 825 ? t[824] : 0;
+    if (!t || t.length < TELE.len) return 0;
+    return e < 3 ? t[TELE.env + e] : t[TELE.env4];
   };
   const telLfoX = (t, l) => {
-    if (!t) return NaN;
-    if (l < 4) return t.length >= 797 ? t[789 + l] : NaN;
-    return t.length >= 824 ? t[812 + (l - 4)] : NaN;
+    if (!t || t.length < TELE.len) return NaN;
+    return l < 4 ? t[TELE.lfoX + l] : t[TELE.lfoXExt + l - 4];
   };
   const telLfoY = (t, l) => {
-    if (!t) return NaN;
-    if (l < 4) return t.length >= 797 ? t[793 + l] : NaN;
-    return t.length >= 824 ? t[818 + (l - 4)] : NaN;
+    if (!t || t.length < TELE.len) return NaN;
+    return l < 4 ? t[TELE.lfoY + l] : t[TELE.lfoYExt + l - 4];
   };
 
   function registerSync(id, fn) {
@@ -238,10 +236,11 @@ export function mountSynthUi(container, engine) {
     return -1;
   }
 
+  // A row with only a source or only a destination is still being edited, not free
   function findFreeSlot() {
     for (let s = 0; s < MOD_SLOT_COUNT; s++) {
       if (
-        Math.round(engine.getParam(matrixParam(s, 0))) === 0 ||
+        Math.round(engine.getParam(matrixParam(s, 0))) === 0 &&
         Math.round(engine.getParam(matrixParam(s, 1))) === 0
       ) {
         return s;
@@ -280,12 +279,9 @@ export function mountSynthUi(container, engine) {
         showMapToast(`All ${MOD_SLOT_COUNT} matrix slots are in use`);
         return false;
       }
+      clearSlot(s);
       engine.setParam(matrixParam(s, 0), src, false);
       engine.setParam(matrixParam(s, 1), destId, false);
-      engine.setParam(matrixParam(s, 3), 0, false);
-      engine.setParam(matrixParam(s, 4), 0, false);
-      engine.setParam(matrixParam(s, 5), 0, false);
-      engine.setParam(matrixParam(s, 6), 0, false);
     }
     engine.setParam(matrixParam(s, 2), depth, false);
     return true;
@@ -606,6 +602,7 @@ export function mountSynthUi(container, engine) {
       oscClipboard.mods.forEach((row) => {
         const s = findFreeSlot();
         if (s < 0) return;
+        clearSlot(s);
         engine.setParam(matrixParam(s, 0), row[0], false);
         engine.setParam(matrixParam(s, 1), oscParam(o, 0) + row[1], false);
         for (let k = 2; k < 7; k++) engine.setParam(matrixParam(s, k), row[k], false);
@@ -2758,10 +2755,10 @@ export function mountSynthUi(container, engine) {
     ctx.lineTo(w, h * 0.5);
     ctx.stroke();
 
-    if (!telemetry || telemetry.length < 768) return;
+    if (!telemetry || telemetry.length < TELE.len) return;
     ctx.beginPath();
     for (let i = 0; i < 128; i++) {
-      const s = Math.max(-1, Math.min(1, telemetry[640 + i]));
+      const s = Math.max(-1, Math.min(1, telemetry[TELE.scope + i]));
       const x = (i / 127) * w;
       const y = h * 0.5 - s * (h * 0.44);
       if (i === 0) ctx.moveTo(x, y);

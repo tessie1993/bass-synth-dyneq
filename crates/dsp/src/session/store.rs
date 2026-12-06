@@ -3,7 +3,8 @@
 use super::clips::{AudioClip, MidiClip, Note, WarpMarker, WarpMode};
 use super::fxchain::{empty_params, FxChain};
 use super::inst_drumkit::{
-    kf, lf, lin_to_db, pf, DrumKit, Layer, Mapping, Pad as KitPad, KIT_DEFS, MAX_INSERTS, MAX_LAYERS, MAX_MAPPINGS, MAX_NAME, NUM_MACROS, NUM_PADS as KIT_PADS, NUM_RETURNS,
+    kf, lf, lin_to_db, pf, DrumKit, Layer, Mapping, Pad as KitPad, KIT_DEFS, MAX_INSERTS, MAX_LAYERS, MAX_MAPPINGS,
+    MAX_NAME, NUM_MACROS, NUM_PADS as KIT_PADS, NUM_RETURNS,
 };
 use super::inst_sampler::InstSampler;
 use super::sampler::{Keyed, Pad, NUM_PADS, PAD_BASE_NOTE};
@@ -213,7 +214,15 @@ pub(super) fn legacy_doc(keyed_mode: bool, pads: &[Pad; NUM_PADS], k: &Keyed, cl
     }
     w.u32(1);
     w.b(true);
-    put_midi(&mut w, &MidiClip { notes: clip_notes.to_vec(), length: 3840.0, looped: false, ..Default::default() });
+    put_midi(
+        &mut w,
+        &MidiClip {
+            notes: clip_notes.to_vec(),
+            length: 3840.0,
+            looped: false,
+            ..Default::default()
+        },
+    );
     w.u32(0);
     w.u32(0);
     w.0
@@ -233,7 +242,18 @@ fn put_legacy_sampler(w: &mut W, keyed_mode: bool, pads: &[Pad; NUM_PADS], k: &K
     w.i32(k.sample);
     w.f32(k.root);
     w.b(k.loop_on);
-    for v in [k.loop_start, k.loop_end, k.attack, k.decay, k.sustain, k.release, k.cutoff, k.reso, k.gain, k.pan] {
+    for v in [
+        k.loop_start,
+        k.loop_end,
+        k.attack,
+        k.decay,
+        k.sustain,
+        k.release,
+        k.cutoff,
+        k.reso,
+        k.gain,
+        k.pan,
+    ] {
         w.f32(v);
     }
     w.b(k.reverse);
@@ -284,7 +304,14 @@ pub struct KitDoc {
 impl KitDoc {
     pub fn empty() -> Self {
         let k = DrumKit::new(48_000.0);
-        Self { pads: Vec::new(), v: k.v, returns: [Vec::new(), Vec::new()], inserts: Vec::new(), mappings: Vec::new(), macro_names: Default::default() }
+        Self {
+            pads: Vec::new(),
+            v: k.v,
+            returns: [Vec::new(), Vec::new()],
+            inserts: Vec::new(),
+            mappings: Vec::new(),
+            macro_names: Default::default(),
+        }
     }
 
     /// Kit pads 36.. from the 16 pads of an older sampler track.
@@ -300,7 +327,11 @@ impl KitDoc {
                 l.set(lf::PAN, p.pan);
                 l.set(lf::TRANSPOSE, p.pitch);
                 l.set(lf::START, p.start);
-                let len = if p.start < 1.0 { ((p.end - p.start) / (1.0 - p.start)).clamp(0.0, 1.0) } else { 0.0 };
+                let len = if p.start < 1.0 {
+                    ((p.end - p.start) / (1.0 - p.start)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 l.set(lf::LENGTH, len);
                 l.set(lf::REVERSE, p.reverse as u8 as f32);
                 kp.layers[0] = l;
@@ -316,10 +347,12 @@ impl KitDoc {
 
 fn put_kit(w: &mut W, k: &DrumKit) {
     let def = KitPad::default();
-    let used: Vec<usize> = (0..KIT_PADS).filter(|&i| {
-        let p = &k.pads[i];
-        p.v != def.v || p.n_layers != 0 || !p.name.is_empty()
-    }).collect();
+    let used: Vec<usize> = (0..KIT_PADS)
+        .filter(|&i| {
+            let p = &k.pads[i];
+            p.v != def.v || p.n_layers != 0 || !p.name.is_empty()
+        })
+        .collect();
     w.u32(used.len() as u32);
     for i in used {
         let p = &k.pads[i];
@@ -415,7 +448,15 @@ fn get_kit(r: &mut R) -> Option<KitDoc> {
     }
     let nm = r.count(MAX_MAPPINGS)?;
     for _ in 0..nm {
-        let m = Mapping { macro_i: r.u8()?, scope: r.u8()?, pad: r.u8()?, layer: r.u8()?, field: r.u32()?, min: r.f32()?, max: r.f32()? };
+        let m = Mapping {
+            macro_i: r.u8()?,
+            scope: r.u8()?,
+            pad: r.u8()?,
+            layer: r.u8()?,
+            field: r.u32()?,
+            min: r.f32()?,
+            max: r.f32()?,
+        };
         if (m.macro_i as usize) < NUM_MACROS {
             d.mappings.push(m);
         }
@@ -441,7 +482,12 @@ impl DrumKit {
             self.returns[k].assign(&d.returns[k]);
         }
         let keep: Vec<u8> = d.inserts.iter().map(|x| x.0).collect();
-        let gone: Vec<usize> = self.inserts.iter().filter(|s| !keep.contains(&s.pad)).map(|s| s.pad as usize).collect();
+        let gone: Vec<usize> = self
+            .inserts
+            .iter()
+            .filter(|s| !keep.contains(&s.pad))
+            .map(|s| s.pad as usize)
+            .collect();
         for p in gone {
             self.remove_insert(p);
         }
@@ -489,7 +535,10 @@ pub fn legacy_keyed_to_sampler(k: &Keyed, s: &mut InstSampler, pool: &super::poo
     if k.loop_on && k.loop_end > k.loop_start {
         s.set(sf::END, k.loop_end);
         s.set(sf::LOOP_ON, 1.0);
-        s.set(sf::LOOP_LEN, ((k.loop_end - k.loop_start) / k.loop_end.max(1e-6)).clamp(0.0, 1.0));
+        s.set(
+            sf::LOOP_LEN,
+            ((k.loop_end - k.loop_start) / k.loop_end.max(1e-6)).clamp(0.0, 1.0),
+        );
     } else {
         s.set(sf::END, 1.0);
         s.set(sf::LOOP_ON, 0.0);
@@ -545,11 +594,23 @@ fn get_midi(r: &mut R) -> Option<MidiClip> {
         let vel = r.f32()?.clamp(0.0, 1.0);
         let mute = r.b()?;
         if start >= 0.0 && len > 0.0 {
-            notes.push(Note { start, len, pitch, vel, mute, chance: 1.0 });
+            notes.push(Note {
+                start,
+                len,
+                pitch,
+                vel,
+                mute,
+                chance: 1.0,
+            });
         }
     }
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
-    Some(MidiClip { notes, length, looped, ..Default::default() })
+    Some(MidiClip {
+        notes,
+        length,
+        looped,
+        ..Default::default()
+    })
 }
 
 fn put_audio(w: &mut W, c: &AudioClip) {
@@ -599,7 +660,10 @@ fn get_audio(r: &mut R) -> Option<AudioClip> {
         let (sample, beat) = (r.f64()?, r.f64()?);
         c.markers.push(WarpMarker { sample, beat });
     }
-    if c.markers.windows(2).any(|w| !(w[1].beat > w[0].beat && w[1].sample > w[0].sample)) {
+    if c.markers
+        .windows(2)
+        .any(|w| !(w[1].beat > w[0].beat && w[1].sample > w[0].sample))
+    {
         c.markers.clear();
     }
     c.beat_start = r.f64()?;
@@ -621,7 +685,12 @@ const EXT_TAG: &[u8; 4] = b"CEX1";
 
 fn put_ext(w: &mut W, midi: &[Option<MidiClip>], audio: &[Option<AudioClip>]) {
     w.0.extend_from_slice(EXT_TAG);
-    let m: Vec<(usize, &MidiClip)> = midi.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))).filter(|(_, c)| c.mute || !c.ctl.is_empty() || c.notes.iter().any(|n| n.chance < 1.0)).collect();
+    let m: Vec<(usize, &MidiClip)> = midi
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.as_ref().map(|c| (i, c)))
+        .filter(|(_, c)| c.mute || !c.ctl.is_empty() || c.notes.iter().any(|n| n.chance < 1.0))
+        .collect();
     w.u32(m.len() as u32);
     for (i, c) in m {
         w.u32(i as u32);
@@ -641,7 +710,14 @@ fn put_ext(w: &mut W, midi: &[Option<MidiClip>], audio: &[Option<AudioClip>]) {
         .iter()
         .enumerate()
         .filter_map(|(i, c)| c.as_ref().map(|c| (i, c)))
-        .filter(|(_, c)| c.mute || c.pan != 0.0 || c.fade_in_curve != 0.0 || c.fade_out_curve != 0.0 || c.loop_len > 0.0 || !c.env.is_empty())
+        .filter(|(_, c)| {
+            c.mute
+                || c.pan != 0.0
+                || c.fade_in_curve != 0.0
+                || c.fade_out_curve != 0.0
+                || c.loop_len > 0.0
+                || !c.env.is_empty()
+        })
         .collect();
     w.u32(a.len() as u32);
     for (i, c) in a {
@@ -678,7 +754,11 @@ fn get_ext(r: &mut R, midi: &mut [Option<MidiClip>], audio: &mut [Option<AudioCl
         let mut ctl = Vec::with_capacity(k);
         for _ in 0..k {
             let (tick, lane, val) = (r.f64()?, r.u8()? & 1, r.f32()?);
-            ctl.push(super::clips::CtlPoint { tick: tick.max(0.0), lane, val: val.clamp(-1.0, 1.0) });
+            ctl.push(super::clips::CtlPoint {
+                tick: tick.max(0.0),
+                lane,
+                val: val.clamp(-1.0, 1.0),
+            });
         }
         if let Some(Some(c)) = midi.get_mut(i) {
             c.mute = mute;
@@ -773,7 +853,12 @@ fn put_warp_clip_extra(w: &mut W, c: &AudioClip) {
 /// Warp section: every audio clip's settings, then SAMPLER and DRUM KIT layer entries.
 fn put_warp(w: &mut W, s: &Session) {
     let mut p = W(Vec::with_capacity(256));
-    let clips: Vec<(usize, &AudioClip)> = s.audio_clips.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| (i, c))).collect();
+    let clips: Vec<(usize, &AudioClip)> = s
+        .audio_clips
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| c.as_ref().map(|c| (i, c)))
+        .collect();
     p.u32(clips.len() as u32);
     for (i, c) in clips {
         p.u32(i as u32);
@@ -844,7 +929,11 @@ fn get_warp(r: &mut R, audio: &mut [Option<AudioClip>]) -> Option<Vec<WarpDoc>> 
                 let (sample, beat) = (q.f64()?, q.f64()?);
                 clip.markers.push(WarpMarker { sample, beat });
             }
-            if clip.markers.windows(2).any(|w| !(w[1].beat > w[0].beat && w[1].sample > w[0].sample)) {
+            if clip
+                .markers
+                .windows(2)
+                .any(|w| !(w[1].beat > w[0].beat && w[1].sample > w[0].sample))
+            {
                 clip.markers.clear();
             }
             clip.beat_start = q.f64()?;
@@ -944,7 +1033,17 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     for ti in 0..MAX_TRACKS {
         let used = r.b()?;
         if !used {
-            tracks.push(TrackDoc { used, kind: TrackKind::Audio, strip: Strip::default(), chain: Vec::new(), inst: InstDoc::None, armed: false, placements: Vec::new(), patch: None, frozen: None });
+            tracks.push(TrackDoc {
+                used,
+                kind: TrackKind::Audio,
+                strip: Strip::default(),
+                chain: Vec::new(),
+                inst: InstDoc::None,
+                armed: false,
+                placements: Vec::new(),
+                patch: None,
+                frozen: None,
+            });
             continue;
         }
         let mut kind = kind_from(r.u8()?)?;
@@ -984,13 +1083,30 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             let (start, length, offset) = (r.f64()?.max(0.0), r.f64()?, r.f64()?.max(0.0));
             let looped = r.b()?;
             if length > 0.0 {
-                placements.push(Placement { id, clip, start, length, offset, looped });
+                placements.push(Placement {
+                    id,
+                    clip,
+                    start,
+                    length,
+                    offset,
+                    looped,
+                });
             }
         }
         let patch = if r.b()? { Some(r.str()?) } else { None };
         let (fs, fb) = (r.i32()?, r.f64()?);
         let frozen = (fs >= 0 && ti > 0 && fb > 0.0).then_some(super::Frozen { sample: fs, bpm: fb });
-        tracks.push(TrackDoc { used, kind, strip, chain, inst, armed, placements, patch, frozen });
+        tracks.push(TrackDoc {
+            used,
+            kind,
+            strip,
+            chain,
+            inst,
+            armed,
+            placements,
+            patch,
+            frozen,
+        });
     }
     if n_place > MAX_PLACEMENTS {
         return None;
@@ -1014,7 +1130,14 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
     let n = r.count(super::pool::MAX_SAMPLES)?;
     let mut refs = Vec::with_capacity(n);
     for _ in 0..n {
-        refs.push(SampleRef { id: r.i32()?, frames: r.u32()?, channels: r.u8()?, rate: r.f32()?, hash: r.u64()?, name: r.str()? });
+        refs.push(SampleRef {
+            id: r.i32()?,
+            frames: r.u32()?,
+            channels: r.u8()?,
+            rate: r.f32()?,
+            hash: r.u64()?,
+            name: r.str()?,
+        });
     }
     get_ext(&mut r, &mut midi, &mut audio);
     let warp = get_warp(&mut r, &mut audio).unwrap_or_default();
@@ -1029,7 +1152,21 @@ fn parse(b: &[u8]) -> Option<(Doc, Vec<SampleRef>)> {
             }
         }
     }
-    Some((Doc { next_pid, loop_on, loop_start, loop_end, metro, tracks, sends, midi, audio, warp }, refs))
+    Some((
+        Doc {
+            next_pid,
+            loop_on,
+            loop_start,
+            loop_end,
+            metro,
+            tracks,
+            sends,
+            midi,
+            audio,
+            warp,
+        },
+        refs,
+    ))
 }
 
 /// One undo step: the document before an edit and the synth patches it held.
@@ -1050,7 +1187,11 @@ impl Session {
     }
 
     fn write_doc(&mut self, full: bool) -> Vec<u8> {
-        let patches: Vec<Option<Arc<str>>> = if full { (0..MAX_TRACKS).map(|i| self.patch_of(i)).collect() } else { vec![None; MAX_TRACKS] };
+        let patches: Vec<Option<Arc<str>>> = if full {
+            (0..MAX_TRACKS).map(|i| self.patch_of(i)).collect()
+        } else {
+            vec![None; MAX_TRACKS]
+        };
         let mut w = W(Vec::with_capacity(4096));
         w.0.extend_from_slice(DOC_MAGIC);
         w.u32(self.next_pid);
@@ -1294,7 +1435,9 @@ impl Session {
             }
         }
         for wd in docs {
-            let Some(t) = self.tracks.get_mut(wd.track).filter(|t| t.used) else { continue };
+            let Some(t) = self.tracks.get_mut(wd.track).filter(|t| t.used) else {
+                continue;
+            };
             match wd.pad {
                 None => {
                     if let Some(s) = t.smp_mut() {
@@ -1340,7 +1483,10 @@ impl Session {
         self.last_edit = (kind, key);
         let snap = self.snapshot(0);
         self.next_cmd = self.next_cmd.wrapping_add(1);
-        self.undo.push(Snap { id: self.next_cmd, ..snap });
+        self.undo.push(Snap {
+            id: self.next_cmd,
+            ..snap
+        });
         if self.undo.len() > UNDO_DEPTH {
             self.undo.remove(0);
         }
@@ -1349,7 +1495,11 @@ impl Session {
 
     fn snapshot(&mut self, id: u32) -> Snap {
         let patches = (0..MAX_TRACKS).map(|i| self.patch_of(i)).collect();
-        Snap { id, doc: self.write_doc(false), patches }
+        Snap {
+            id,
+            doc: self.write_doc(false),
+            patches,
+        }
     }
 
     fn restore(&mut self, s: Snap) {
@@ -1435,7 +1585,9 @@ impl FxChain {
             }),
             None => sc.is_empty(),
         };
-        let same_p = FX_IDS.iter().all(|&(a, b)| (a..=b).all(|id| p.get_id(id).map(f32::to_bits) == self.params.get_id(id).map(f32::to_bits)));
+        let same_p = FX_IDS.iter().all(|&(a, b)| {
+            (a..=b).all(|id| p.get_id(id).map(f32::to_bits) == self.params.get_id(id).map(f32::to_bits))
+        });
         if same_p && same_sc {
             return;
         }

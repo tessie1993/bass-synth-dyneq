@@ -3,7 +3,7 @@ import { contentParseWav } from './content-packs.js';
 import { openSheet } from './ui-shell.js';
 import { dawReadJson, dawWriteJson, dawWritePcm, dawReadPcm, dawRemoveFile } from './daw-store.js';
 import { analyseSample, warpCommand } from './ui-warp.js';
-import { dawUploadSample, dawPreviewPcm, dawStopPreview, dawDecodeAudio, dawParseMidi, DAW_PPQN } from './daw-core.js';
+import { dawUploadSample, dawPreviewPcm, dawStopPreview, dawDecodeAudio, DAW_PPQN } from './daw-core.js';
 
 const _DL_INDEX = 'library.json';
 const _DL_TEMPO = 'loop-tempo.json';
@@ -180,7 +180,7 @@ export function createDawLibrary(engine) {
   async function importFile(file) {
     const bytes = await file.arrayBuffer();
     const name = file.name.replace(/\.[^.]+$/, '');
-    if (/\.midi?$/i.test(file.name)) return { type: 'midi', ref: await addMidi(name, dawParseMidi(bytes)) };
+    if (/\.midi?$/i.test(file.name)) return { type: 'midi', ref: await addMidi(name, engine.midiParseDaw(bytes)) };
     const a = await dawDecodeAudio(engine, bytes);
     return { type: 'sample', ref: await addSample(name, a.chans, a.rate) };
   }

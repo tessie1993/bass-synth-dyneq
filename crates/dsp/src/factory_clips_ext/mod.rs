@@ -10,6 +10,7 @@ mod bass_c;
 #[path = "bass_d.rs"]
 mod bass_d;
 #[path = "chords.rs"]
+#[rustfmt::skip]
 mod chords;
 #[path = "melody.rs"]
 mod melody;
@@ -18,6 +19,7 @@ mod seqlead;
 #[path = "buildups.rs"]
 mod buildups;
 #[path = "drums.rs"]
+#[rustfmt::skip]
 mod drums;
 #[path = "ambient.rs"]
 mod ambient;

@@ -10,7 +10,9 @@ impl Session {
     /// "Slices to drum kit": the SAMPLER of `track` becomes a DRUM KIT with one pad per slice
     /// (notes 36 upward). Returns the pads made, or a negative reason.
     pub fn smp_to_kit(&mut self, track: usize) -> i32 {
-        let Some(t) = self.tracks.get(track).filter(|t| t.used) else { return -1 };
+        let Some(t) = self.tracks.get(track).filter(|t| t.used) else {
+            return -1;
+        };
         let Some(s) = t.smp() else { return -1 };
         let slices = s.slices_to_kit(&self.pool);
         if slices.is_empty() {
@@ -21,10 +23,18 @@ impl Session {
             let mut l = Layer::default();
             l.set(lf::SAMPLE, k.sample as f32);
             l.set(lf::START, k.start);
-            let len = if k.start < 1.0 { ((k.end - k.start) / (1.0 - k.start)).clamp(0.0, 1.0) } else { 0.0 };
+            let len = if k.start < 1.0 {
+                ((k.end - k.start) / (1.0 - k.start)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             l.set(lf::LENGTH, len);
             l.set(lf::REVERSE, k.reverse as u8 as f32);
-            let mut p = KitPad { layers: [Layer::default(); MAX_LAYERS], n_layers: 1, ..KitPad::default() };
+            let mut p = KitPad {
+                layers: [Layer::default(); MAX_LAYERS],
+                n_layers: 1,
+                ..KitPad::default()
+            };
             p.layers[0] = l;
             p.name = format!("SLICE {}", k.note as i32 - 35);
             d.pads.push((k.note, p));
@@ -43,14 +53,28 @@ impl Session {
     /// order at their original timing. Returns the placement id or -1.
     pub fn smp_to_clip(&mut self, track: usize, start: f64) -> i32 {
         let bpm = if self.bpm > 0.0 { self.bpm as f32 } else { 120.0 };
-        let Some(t) = self.tracks.get(track).filter(|t| t.used) else { return -1 };
+        let Some(t) = self.tracks.get(track).filter(|t| t.used) else {
+            return -1;
+        };
         let Some(s) = t.smp() else { return -1 };
         let (notes, length) = s.slices_to_midi(&self.pool, bpm);
         if notes.is_empty() || !(length > 0.0) {
             return -1;
         }
-        let at = if start.is_finite() { start.max(0.0) } else { self.current_tick() };
-        let ci = Self::free_slot(&mut self.midi_clips, MidiClip { notes, length, looped: false, ..Default::default() });
+        let at = if start.is_finite() {
+            start.max(0.0)
+        } else {
+            self.current_tick()
+        };
+        let ci = Self::free_slot(
+            &mut self.midi_clips,
+            MidiClip {
+                notes,
+                length,
+                looped: false,
+                ..Default::default()
+            },
+        );
         if ci < 0 {
             return -1;
         }
