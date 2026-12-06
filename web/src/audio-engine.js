@@ -45,32 +45,6 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
-export function encodeWav(l, r, sampleRate) {
-  const n = l.length;
-  const buf = new ArrayBuffer(44 + n * 4);
-  const v = new DataView(buf);
-  const str = (o, t) => {
-    for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i));
-  };
-  str(0, 'RIFF');
-  v.setUint32(4, 36 + n * 4, true);
-  str(8, 'WAVEfmt ');
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);
-  v.setUint16(22, 2, true);
-  v.setUint32(24, sampleRate, true);
-  v.setUint32(28, sampleRate * 4, true);
-  v.setUint16(32, 4, true);
-  v.setUint16(34, 16, true);
-  str(36, 'data');
-  v.setUint32(40, n * 4, true);
-  for (let i = 0; i < n; i++) {
-    v.setInt16(44 + i * 4, Math.round(Math.max(-1, Math.min(1, l[i])) * 32767), true);
-    v.setInt16(46 + i * 4, Math.round(Math.max(-1, Math.min(1, r[i])) * 32767), true);
-  }
-  return new Blob([buf], { type: 'audio/wav' });
-}
-
 export class BassSynthAudioEngine {
   constructor() {
     this._ready = false;
@@ -944,6 +918,101 @@ export class BassSynthAudioEngine {
     return text;
   }
 
+  // File formats (crates/formats): one job per wasm instance, bytes in, results read back.
+  _fmt() {
+    const ex = this._shadowExports;
+    if (!ex || typeof ex.formats_job_new !== 'function') throw new Error('Audio engine is not ready');
+    if (!this._fmtJob || this._fmtJob.ex !== ex) this._fmtJob = { ex, job: ex.formats_job_new() };
+    return this._fmtJob;
+  }
+
+  _fmtBytes(ptr, len) {
+    return new Uint8Array(this._fmtJob.ex.memory.buffer, ptr, len).slice();
+  }
+
+  _fmtText() {
+    const { ex, job } = this._fmtJob;
+    return new TextDecoder().decode(this._fmtBytes(ex.formats_job_text_ptr(job), ex.formats_job_text_len(job)));
+  }
+
+  _fmtBuf(i) {
+    const { ex, job } = this._fmtJob;
+    return new Float32Array(ex.memory.buffer, ex.formats_job_buf_ptr(job, i), ex.formats_job_buf_len(job, i)).slice();
+  }
+
+  _fmtInput(bytes) {
+    const { ex, job } = this._fmtJob;
+    const ptr = ex.formats_job_input(job, bytes.length);
+    if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+  }
+
+  // l / r: Float32Array channels (r optional) -> Blob of a 16-bit WAV file.
+  encodeWav(l, r, sampleRate, format = 16) {
+    const { ex, job } = this._fmt();
+    const chans = r ? [l, r] : [l];
+    chans.forEach((c, i) => {
+      const ptr = ex.formats_job_buf_reserve(job, i, c.length);
+      new Float32Array(ex.memory.buffer, ptr, c.length).set(c);
+    });
+    const len = ex.formats_wav_encode(job, chans.length, sampleRate, format);
+    return new Blob([this._fmtBytes(ex.formats_job_out_ptr(job), len)], { type: 'audio/wav' });
+  }
+
+  // WAV file bytes -> { pcm (mono), sampleRate, frameSize }; throws with the reason.
+  parseWav(buf) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(buf instanceof Uint8Array ? buf : new Uint8Array(buf));
+    const ok = ex.formats_wav_decode(job);
+    const text = this._fmtText();
+    if (!ok) throw new Error(text);
+    const info = JSON.parse(text);
+    return { pcm: this._fmtBuf(0), sampleRate: info.sampleRate, frameSize: info.frameSize };
+  }
+
+  presetImportMaxBytes() {
+    return this._fmt().ex.formats_import_max_bytes();
+  }
+
+  _fmtPath(path) {
+    const { ex, job } = this._fmt();
+    const p = new TextEncoder().encode(String(path || '')).subarray(0, 4096);
+    const ptr = ex.formats_job_path(job, p.length);
+    new Uint8Array(ex.memory.buffer, ptr, p.length).set(p);
+  }
+
+  // Whether a picked file (relative path, size in bytes) is worth reading for an import.
+  presetImportWants(path, size) {
+    this._fmtPath(path);
+    return !!this._fmtJob.ex.formats_import_wants(this._fmtJob.job, size);
+  }
+
+  // Queues one picked file (zip archives expand into their entries); returns the number queued.
+  presetImportAdd(bytes, path) {
+    this._fmtPath(path);
+    this._fmtInput(bytes);
+    return this._fmtJob.ex.formats_import_add(this._fmtJob.job);
+  }
+
+  // Next imported item: { info, patch, bufs } or null when the queue is empty.
+  presetImportNext() {
+    const { ex, job } = this._fmt();
+    if (!ex.formats_import_next(job)) return null;
+    const info = JSON.parse(this._fmtText());
+    const patch = new TextDecoder().decode(this._fmtBytes(ex.formats_job_patch_ptr(job), ex.formats_job_patch_len(job)));
+    const used = [...(info.wavetables || []), ...(info.samples || [])].map((x) => x.buf);
+    const bufs = [];
+    for (const i of used) bufs[i] = this._fmtBuf(i);
+    return { info, patch, bufs };
+  }
+
+  // Ends the run: { kept, lines } where lines say what was skipped.
+  presetImportFinish() {
+    const { ex, job } = this._fmt();
+    ex.formats_import_finish(job);
+    return JSON.parse(this._fmtText());
+  }
+
   noteOn(midiNote, velocity = 0.85) {
     const srcNote = Math.max(0, Math.min(127, Number(midiNote) | 0));
     const note = srcNote;
@@ -1657,11 +1726,11 @@ export class BassSynthAudioEngine {
     }
   }
 
-  saveUserPreset(name) {
+  saveUserPreset(name, category) {
     const clean = String(name || '').trim().slice(0, 48);
     if (!clean) return false;
     const list = this.listUserPresets().filter((p) => p.name !== clean);
-    list.push({ name: clean, patch: this.getPatchText() });
+    list.push(category ? { name: clean, patch: this.getPatchText(), category: String(category) } : { name: clean, patch: this.getPatchText() });
     list.sort((a, b) => a.name.localeCompare(b.name));
     if (!this._storeUserPresets(list)) return false;
     this._userPresetName = clean;
