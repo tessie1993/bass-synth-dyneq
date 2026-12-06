@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod clips;
+mod formats;
 
 use bass_synth_dsp::session::input::INST_STATE_LEN;
 use bass_synth_dsp::session::inst_drumkit::{self, DrumKit, Mapping};
