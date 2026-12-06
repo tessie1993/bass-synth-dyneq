@@ -19,6 +19,7 @@ export const PARAM_ID = Object.freeze({
   MACRO_4: 13,
   MOD_WHEEL: 1800,
   AFTERTOUCH: 1801,
+  PITCH_WHEEL: 1802,
   PORTA_CURVE: 1803,
   PORTA_SCALED: 1804,
   NOTE_FOLLOWS_PORTA: 1805,
@@ -307,17 +308,23 @@ export const NUM_LFOS = 10;
 export const NUM_MACROS = 8;
 export const CLIP_STEPS = 32;
 export const CLIP_PATTERN_INDEX = 4;
+// Matrix layout and destinations come from the engine (crates/wasm/src/matrix.rs) once it is loaded;
+// _tableSlotId only lays out the parameter table below, which is built before the engine exists.
+let _mx = null;
+function _tableSlotId(s, k) {
+  return k === 8 ? (s < 32 ? 1820 + s : 3224 + s) : k === 9 ? (s < 32 ? 2360 + s : 3256 + s) : (s < 32 ? 800 + s * 8 : 2744 + s * 8) + k;
+}
 export function matrixParam(slot, k) {
-  const s = slot | 0;
-  return (s < 32 ? 800 + s * 8 : 3000 + (s - 32) * 8) + (k | 0);
+  return _mx ? _mx.mod_slot_param_id(slot | 0, k | 0) : _tableSlotId(slot | 0, k | 0);
 }
 export function matrixOutputParam(slot) {
-  const s = slot | 0;
-  return s < 32 ? 1820 + s : 3256 + (s - 32);
+  return _mx ? _mx.mod_slot_output_id(slot | 0) : _tableSlotId(slot | 0, 8);
+}
+export function matrixSlotOf(id) {
+  return _mx ? _mx.mod_slot_of_param(Number(id) >>> 0) : -1;
 }
 export function matrixAuxCurveParam(slot) {
-  const s = slot | 0;
-  return s < 32 ? 2360 + s : 3288 + (s - 32);
+  return _mx ? _mx.mod_slot_aux_curve_id(slot | 0) : _tableSlotId(slot | 0, 9);
 }
 export function eqBandParam(bandIdx, k) {
   return 500 + (bandIdx | 0) * 30 + (k | 0);
@@ -911,6 +918,8 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'EQ Band 1 GR', 'EQ Band 2 GR', 'EQ Band 3 GR', 'EQ Band 4 GR', 'EQ Band 5 GR', 'EQ Band 6 GR', 'EQ Band 7 GR',
   'EQ Band 1 Level', 'EQ Band 2 Level', 'EQ Band 3 Level', 'EQ Band 4 Level', 'EQ Band 5 Level', 'EQ Band 6 Level', 'EQ Band 7 Level',
   'EQ Input',
+  'Poly Aftertouch', 'MPE X', 'MPE Y', 'Voice Index',
+  'OSC A', 'OSC B', 'OSC C', 'Sub', 'Noise', 'Filter 1', 'Filter 2',
 ]);
 
 // Sidechain (mirrors crates/dsp/src/sidechain.rs): [field, name, min, max, default, step, unit, log, type]
@@ -965,6 +974,7 @@ export const MOD_SOURCE_SHORT = Object.freeze([
   'E4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'M5', 'M6', 'M7', 'M8',
   'MW', 'AT', 'PB', 'RND1', 'RND2', 'RNDD', 'ALT1', 'ALT2', 'RVEL', 'FIX', 'VOX',
   'GR1', 'GR2', 'GR3', 'GR4', 'GR5', 'GR6', 'GR7', 'DL1', 'DL2', 'DL3', 'DL4', 'DL5', 'DL6', 'DL7', 'EQIN',
+  'PAT', 'MPX', 'MPY', 'VIDX', 'OA', 'OB', 'OC', 'SUB', 'NSE', 'F1', 'F2',
 ]);
 
 const _ENV_C = '#f2a33a';
@@ -972,11 +982,13 @@ const _LFO_C = '#2ba6e1';
 const _MAC_C = '#c77dff';
 const _KEY_C = '#ff6b8b';
 const _EQ_C = '#4fd1a5';
+const _OSC_C = '#e8d35a';
 export const MOD_SOURCE_COLORS = Object.freeze([
   _LFO_C, _ENV_C, _ENV_C, _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C, _KEY_C, _KEY_C,
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
   _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
   _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C,
+  _KEY_C, _KEY_C, _KEY_C, _KEY_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C,
 ]);
 
 // Source ids in display order (envelopes, LFOs, macros, then key sources)
@@ -1069,63 +1081,15 @@ export const FX2_DEFS = Object.freeze((() => {
   return d;
 })());
 
-// Continuous rack params (offsets from 2000) the matrix can drive, mirrors fx_mod_spec() in crates/dsp/src/fx.rs
-const FX2_MOD_OFFSETS = new Set([
-  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 58, 59, 60, 61, 62, 71, 72, 73, 76, 80, 81, 82, 83, 84,
-  88, 89, 90, 94, 95, 98, 99, 100, 101, 104, 107, 108, 110, 111, 112, 117, 119, 127, 128, 129, 130, 132,
-  138, 139, 141, 142, 143, 144, 158, 159, 160, 161, 162,
-]);
-
-// Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
-const FX2_SWITCH_OFFSETS = new Set([
-  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 53, 54, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
-  55, 56, 70, 77, 78, 86, 87, 91, 92, 93, 106, 116, 118, 126, 136, 137, 140,
-  150, 151, 152, 153, 154, 155, 156, 157, 163, 164, 165, 166,
-]);
-// FX buttons and selectors the matrix can drive (engine: fx_switch_spec)
-export function isFxSwitchDest(id) {
-  const n = Number(id) | 0;
-  if (n === 270 || n === 271 || n === 275 || n === 280 || n === 283) return true;
-  if (n >= 1420 && n <= 1430) return true;
-  if (n >= 1440 && n <= 1484) return (n - 1440) % 5 === 0 && !!FX_EXT_DEFS[n - 1440] && !FX_EXT_DEFS[n - 1440][6];
-  if (n >= 2000 && n <= 2199) return FX2_SWITCH_OFFSETS.has(n - 2000);
-  return false;
+// 0 not a destination, 1 continuous, 2 button or selector (engine: matrix::dest_kind)
+export function modDestKind(id) {
+  return _mx ? _mx.mod_dest_kind(Number(id) >>> 0) : 0;
 }
-// Dynamic EQ params reached through the EQ's own params (engine: eq_mod_spec); toggles flagged separately
-const EQ_BAND_MOD_FIELDS = new Set([4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 24, 25, 27]);
-const EQ_BAND_SWITCH_FIELDS = new Set([0, 7, 20, 22, 26]);
-export function isEqSwitchDest(id) {
-  const n = Number(id) | 0;
-  if (n === 410 || n === 411 || n === 412 || n === 415) return true;
-  return n >= 500 && n <= 709 && EQ_BAND_SWITCH_FIELDS.has((n - 500) % 30);
-}
-export function isEqParamDest(id) {
-  const n = Number(id) | 0;
-  if ([401, 402, 403, 404, 405, 406, 407, 408, 413, 416, 419, 420].includes(n) || isEqSwitchDest(n)) return true;
-  if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30) || EQ_BAND_MOD_FIELDS.has((n - 500) % 30);
-  return false;
-}
-export function isEnvDest(id) {
-  const n = Number(id) | 0;
-  return ((n >= 200 && n <= 229) || (n >= 290 && n <= 297)) && n % 10 <= 6;
-}
-
 export function isModDest(id) {
-  const n = Number(id) | 0;
-  if (isFxSwitchDest(n) || isEqParamDest(n) || isEnvDest(n)) return true;
-  if (n === 4 || n === 402 || (n >= 10 && n <= 17)) return true;
-  if (n >= 3700 && n <= 3702) return true;
-  if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
-  if (n === 163 || n === 164 || n === 172 || n === 173) return true;
-  if (n >= 180 && n <= 199) return (n % 10 >= 2 && n % 10 <= 6) || n % 10 === 8;
-  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return n % 10 === 3 || n % 10 >= 6;
-  if (n >= 1440 && n <= 1484) return !!(FX_EXT_DEFS[n - 1440] && FX_EXT_DEFS[n - 1440][6]);
-  if (n >= 270 && n <= 287) return [272, 273, 274, 276, 277, 278, 279, 281, 282, 284, 285, 286, 287].includes(n);
-  if (n === 1431) return true;
-  if (n >= 2000 && n <= 2199) return FX2_MOD_OFFSETS.has(n - 2000);
-  if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30);
-  if (n >= 2600 && n < 2808) return [2, 3, 4, 5, 6, 9, 12, 13, 14, 15].includes((n - 2600) % 16);
-  return false;
+  return modDestKind(id) !== 0;
+}
+export function isModSwitchDest(id) {
+  return modDestKind(id) === 2;
 }
 
 // ModDest enum values used by version 1 patch files -> parameter ids
@@ -1276,6 +1240,7 @@ export const PARAM_META = (function buildParamMeta() {
   def(3, 'Glide Time', 0, 1500, 105, 1, 'ms', false, 'float');
   def(1800, 'Mod Wheel', 0, 1, 0, 0.005, '%', false, 'float');
   def(1801, 'Aftertouch', 0, 1, 0, 0.005, '%', false, 'float');
+  def(1802, 'Pitch Wheel', -1, 1, 0, 0.005, '', false, 'float');
   def(1803, 'Porta Curve', -1, 1, 0.5, 0.01, '', false, 'float');
   def(1804, 'Porta Scaled', 0, 1, 0, 1, '', false, 'bool');
   def(1805, 'Note Source Follows Porta', 0, 1, 0, 1, '', false, 'bool');
@@ -1653,9 +1618,7 @@ export const PARAM_META = (function buildParamMeta() {
   return Object.freeze(meta);
 })();
 
-export const MOD_DEST_IDS = Object.freeze(
-  Object.keys(PARAM_META).map(Number).filter(isModDest).sort((x, y) => x - y)
-);
+export let MOD_DEST_IDS = Object.freeze([]);
 
 function modDestGroupIndex(n) {
   const fx = [
@@ -1682,12 +1645,13 @@ function modDestGroupIndex(n) {
   if (n >= 160 && n <= 179) return 2;
   if (n >= 180 && n <= 199) return 3;
   if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return 4;
-  if (isEnvDest(n)) return 6;
+  if ((n >= 200 && n <= 229) || (n >= 290 && n <= 297)) return 6;
   return 5;
 }
 
 // MOD_DEST_IDS grouped for menus: [[label, ids], ...], synth sections first, then the FX rack by module
-export const MOD_DEST_GROUPS = Object.freeze((() => {
+export let MOD_DEST_GROUPS = Object.freeze([]);
+function buildModDestGroups() {
   const synth = ['Global & Macros', 'Oscillators', 'Sub & Noise', 'Filters', 'LFOs', 'Dynamic EQ', 'Envelopes'];
   const label = (g) => (g < 100 ? synth[g] : g - 100 < FX_MODULE_NAMES.length ? `FX · ${FX_MODULE_NAMES[g - 100]}` : 'FX · Output & Buses');
   const groups = new Map();
@@ -1697,7 +1661,13 @@ export const MOD_DEST_GROUPS = Object.freeze((() => {
     groups.get(g).push(id);
   });
   return [...groups.keys()].sort((x, y) => x - y).map((g) => Object.freeze([label(g), Object.freeze(groups.get(g))]));
-})());
+}
+
+export function bindMatrixExports(ex) {
+  _mx = ex && typeof ex.mod_dest_kind === 'function' ? ex : null;
+  MOD_DEST_IDS = Object.freeze(Object.keys(PARAM_META).map(Number).filter(isModDest).sort((x, y) => x - y));
+  MOD_DEST_GROUPS = Object.freeze(buildModDestGroups());
+}
 
 export function modDestName(id) {
   const n = Number(id) | 0;
@@ -1773,8 +1743,7 @@ export function createKnob(container, opts) {
       ? options.value
       : (min + max) * 0.5;
   let currentVal = Number.isFinite(options.value) ? options.value : defaultVal;
-  let modDepth = Number.isFinite(options.modAmount) ? options.modAmount : 0;
-  let modLiveVal = null;
+  let modRange = null; // engine mod view entry: { lo, hi, cur, active } in knob fractions from the value
   const accentColor = options.color || '#2ba6e1';
   const size = options.size || 46;
   const bipolar = min < 0 && max > 0;
@@ -1915,14 +1884,13 @@ export function createKnob(container, opts) {
     pointer.setAttribute('x2', px1.toFixed(2));
     pointer.setAttribute('y2', py1.toFixed(2));
 
-    if (Math.abs(modDepth) > 0.002) {
-      const mT = Math.max(0, Math.min(1, t + modDepth));
-      const mAngle = startDeg + mT * sweepDeg;
-      modRing.setAttribute('d', arcPath(rMod, angle, mAngle));
+    if (modRange) {
+      const at = (o) => startDeg + Math.max(0, Math.min(1, t + o)) * sweepDeg;
+      modRing.setAttribute('d', arcPath(rMod, at(modRange.lo), at(modRange.hi)));
       modRing.style.display = '';
-      if (modLiveVal !== null && Number.isFinite(modLiveVal)) {
-        const lT = Math.max(0, Math.min(1, valToNorm(modLiveVal)));
-        const [dx, dy] = polar(rMod, startDeg + lT * sweepDeg);
+      modRing.style.opacity = modRange.active ? '' : '0.35';
+      if (modRange.active) {
+        const [dx, dy] = polar(rMod, at(modRange.cur));
         modDot.setAttribute('cx', dx.toFixed(2));
         modDot.setAttribute('cy', dy.toFixed(2));
         modDot.style.display = '';
@@ -2076,13 +2044,11 @@ export function createKnob(container, opts) {
         render();
       }
     },
-    setModulation(depth, liveVal, color) {
-      const d = Number.isFinite(depth) ? depth : 0;
-      const l = Number.isFinite(liveVal) ? liveVal : null;
+    setModulation(m, color) {
       const c = color || '#2ba6e1';
-      if (d === modDepth && l === modLiveVal && c === modRing.getAttribute('stroke')) return;
-      modDepth = d;
-      modLiveVal = l;
+      const same = (a, b) => (!a && !b) || (a && b && a.lo === b.lo && a.hi === b.hi && a.cur === b.cur && a.active === b.active);
+      if (same(m, modRange) && c === modRing.getAttribute('stroke')) return;
+      modRange = m ? { lo: m.lo, hi: m.hi, cur: m.cur, active: m.active } : null;
       modRing.setAttribute('stroke', c);
       render();
     },

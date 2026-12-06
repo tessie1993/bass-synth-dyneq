@@ -608,19 +608,13 @@ export function mountKeyboardBar(container, engine) {
     show(spring ? 0 : 0);
     return { el: w, show, busy: () => active !== null };
   };
-  const wheelRouted = () => {
-    for (let sl = 0; sl < MOD_SLOT_COUNT; sl++) {
-      if (engine.getParam(matrixParam(sl, 0)) === 25 || engine.getParam(matrixParam(sl, 5)) === 25) return true;
-    }
-    return false;
-  };
   const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', (v) => {
     engine.setParam(PARAM_ID.PITCH_BEND_ST, v * bendRange(v), false);
+    engine.setParam(PARAM_ID.PITCH_WHEEL, v, false);
   }, true);
+  // With no Mod Wheel routing the engine plays Macro 1 from the wheel
   const modWheel = makeWheel('kb-wheel-mod', 'Mod wheel', (v) => {
     engine.setParam(PARAM_ID.MOD_WHEEL, v, false);
-    // With no Mod Wheel routing in the matrix the wheel drives Macro 1, like a hardware wheel does here
-    if (!wheelRouted()) engine.setParam(PARAM_ID.MACRO_1, v, false);
   }, false);
   const rangeBox = document.createElement('div');
   rangeBox.className = 'kb-bend-range';
@@ -921,22 +915,19 @@ export function mountKeyboardBar(container, engine) {
                 engine.noteOff(d1, d2 / 127);
               } else if (status === 0x90 && d2 === 0) {
                 engine.noteOff(d1);
+              } else if (status === 0xa0) {
+                engine.noteExpression(d1, 0, d2 / 127);
               } else if (status === 0xd0) {
                 engine.setParam(PARAM_ID.AFTERTOUCH, d1 / 127, false);
               } else if (status === 0xe0 && data.length >= 3) {
                 const raw14 = (d2 << 7) | d1;
                 const bendNorm = (raw14 - 8192) / 8192;
                 engine.setParam(PARAM_ID.PITCH_BEND_ST, bendNorm * bendRange(bendNorm), false);
+                engine.setParam(PARAM_ID.PITCH_WHEEL, bendNorm, false);
               } else if (status === 0xb0) {
                 const used = engine.handleMidiCc(d1, d2 / 127);
                 if (d1 === 1) engine.setParam(PARAM_ID.MOD_WHEEL, d2 / 127, false);
-                // With no Mod Wheel routing in the matrix the wheel keeps driving Macro 1
-                let wheelRouted = false;
-                for (let s = 0; s < MOD_SLOT_COUNT && !wheelRouted; s++) {
-                  wheelRouted = engine.getParam(matrixParam(s, 0)) === 25 || engine.getParam(matrixParam(s, 5)) === 25;
-                }
-                if (!used && d1 === 1 && !wheelRouted) engine.setParam(PARAM_ID.MACRO_1, d2 / 127, false);
-                else if (!used && d1 === 64 && engine.getParam(1500) >= 0.5) engine.setParam(1506, d2 >= 64 ? 1 : 0, false);
+                if (!used && d1 === 64 && engine.getParam(1500) >= 0.5) engine.setParam(1506, d2 >= 64 ? 1 : 0, false);
                 else if (!used && d1 === 64 && d2 < 64) engine.allNotesOff();
               }
             };

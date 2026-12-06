@@ -47,6 +47,7 @@ import {
   envParam,
   lfoParam,
   matrixParam,
+  matrixSlotOf,
   freqToNorm,
   normToFreq,
   createKnob,
@@ -226,99 +227,38 @@ export function mountSynthUi(container, engine) {
   }
 
   // --- Modulation routing: hold a source and drag it onto a control; routings are edited in popovers ---
+  // Every matrix edit is an engine op (crates/wasm/src/matrix.rs); JS shows the result
+  const MATRIX_ERRORS = {
+    '-1': `All ${MOD_SLOT_COUNT} matrix slots are in use`,
+    '-5': 'Every LFO is already in use',
+  };
+  function matrixOp(fn, args, opts) {
+    const r = engine.matrixOp(fn, args, opts);
+    if (r === null) showMapToast('The modulation matrix needs the WebAssembly engine');
+    else if (MATRIX_ERRORS[r]) showMapToast(MATRIX_ERRORS[r]);
+    return r === null ? -1 : r;
+  }
   function findSlot(src, destId) {
-    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
-      if (
-        Math.round(engine.getParam(matrixParam(s, 0))) === src &&
-        Math.round(engine.getParam(matrixParam(s, 1))) === destId
-      ) {
-        return s;
-      }
-    }
-    return -1;
+    return engine.matrixCall('mod_find', [src, destId]);
   }
-
-  function findFreeSlot() {
-    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
-      if (
-        Math.round(engine.getParam(matrixParam(s, 0))) === 0 ||
-        Math.round(engine.getParam(matrixParam(s, 1))) === 0
-      ) {
-        return s;
-      }
-    }
-    return -1;
-  }
-
   function clearSlot(s) {
-    engine.setParam(matrixParam(s, 2), 0, false);
-    engine.setParam(matrixParam(s, 0), 0, false);
-    engine.setParam(matrixParam(s, 1), 0, false);
-    engine.setParam(matrixParam(s, 3), 0, false);
-    engine.setParam(matrixParam(s, 4), 0, false);
-    engine.setParam(matrixParam(s, 5), 0, false);
-    engine.setParam(matrixParam(s, 6), 0, false);
-    engine.setParam(matrixParam(s, 7), 0, false);
-    engine.setParam(matrixOutputParam(s), 1, false);
-    engine.setParam(matrixAuxCurveParam(s), 0, false);
+    matrixOp('mod_clear', [s], { curves: true });
   }
-
-  function getMapDepth(src, destId) {
-    const s = findSlot(src, destId);
-    return s < 0 ? 0 : engine.getParam(matrixParam(s, 2));
-  }
-
-  function setMapDepth(src, destId, depth) {
-    let s = findSlot(src, destId);
-    if (Math.abs(depth) < 0.01) {
-      if (s >= 0) clearSlot(s);
-      return true;
-    }
-    if (s < 0) {
-      s = findFreeSlot();
-      if (s < 0) {
-        showMapToast(`All ${MOD_SLOT_COUNT} matrix slots are in use`);
-        return false;
-      }
-      engine.setParam(matrixParam(s, 0), src, false);
-      engine.setParam(matrixParam(s, 1), destId, false);
-      engine.setParam(matrixParam(s, 3), 0, false);
-      engine.setParam(matrixParam(s, 4), 0, false);
-      engine.setParam(matrixParam(s, 5), 0, false);
-      engine.setParam(matrixParam(s, 6), 0, false);
-    }
-    engine.setParam(matrixParam(s, 2), depth, false);
-    return true;
-  }
-
-  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar
+  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar (engine: mod_assign)
   function routeSource(src, destId) {
-    const had = findSlot(src, destId) >= 0;
-    engine.pushUndo();
-    const cur = getMapDepth(src, destId);
-    if (!setMapDepth(src, destId, Math.abs(cur) > 0.01 ? cur : 0.5)) return false;
-    const meta = PARAM_META[destId];
-    if (!had && meta && meta.min < 0 && meta.max > 0) engine.setParam(matrixParam(findSlot(src, destId), 3), 1, false);
-    return true;
+    return matrixOp('mod_assign', [src, destId], { undo: true }) >= 0;
   }
-
-  function routedSlots(test) {
+  // [slot, other end, bypassed, amount] rows of a source or a destination
+  function matrixRows(fn, key) {
+    const b = engine.matrixRead(fn, [key], 4);
     const out = [];
-    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
-      const src = Math.round(engine.getParam(matrixParam(s, 0)));
-      const dst = Math.round(engine.getParam(matrixParam(s, 1)));
-      if (src && dst && test(src, dst)) out.push(s);
-    }
+    for (let i = 0; i < b.length; i += 4) out.push(b[i]);
     return out;
   }
 
   const sourceBadges = [];
   function syncSourceBadges() {
-    const counts = {};
-    for (let sl = 0; sl < MOD_SLOT_COUNT; sl++) {
-      const src = Math.round(engine.getParam(matrixParam(sl, 0)));
-      if (src && Math.round(engine.getParam(matrixParam(sl, 1)))) counts[src] = (counts[src] || 0) + 1;
-    }
+    const counts = engine.matrixRead('mod_source_counts');
     for (let i = 0; i < sourceBadges.length; i++) {
       const n = counts[sourceBadges[i].src] || 0;
       if (n) sourceBadges[i].el.dataset.count = String(n);
@@ -536,8 +476,7 @@ export function mountSynthUi(container, engine) {
     sourceBadges.push({ src, el });
   }
 
-  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste
-  let oscClipboard = null;
+  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste; clipboard and rows live in the engine
   function oscInitValues(o) {
     const vals = [];
     for (let k = 0; k < 20; k++) {
@@ -545,19 +484,6 @@ export function mountSynthUi(container, engine) {
       vals.push(k === 0 ? engine.getParam(oscParam(o, 0)) : m ? m.default : 0);
     }
     return vals;
-  }
-  function oscMods(o) {
-    const mods = [];
-    for (let s = 0; s < MOD_SLOT_COUNT; s++) {
-      const dest = Math.round(engine.getParam(matrixParam(s, 1)));
-      if (dest >= oscParam(o, 0) && dest <= oscParam(o, 19)) {
-        const row = [];
-        for (let k = 0; k < 7; k++) row.push(engine.getParam(matrixParam(s, k)));
-        row[1] = dest - oscParam(o, 0);
-        mods.push({ slot: s, row });
-      }
-    }
-    return mods;
   }
   function openOscMenu(o, anchor) {
     closeKnobMenu();
@@ -590,28 +516,15 @@ export function mountSynthUi(container, engine) {
       const vals = oscInitValues(o);
       for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), vals[k], false);
       engine.setParam(PARAM_ID.OSC_STACK_BASE + o, 0, false);
-      oscMods(o).forEach((m) => clearSlot(m.slot));
+      matrixOp('mod_osc_clear', [o], { curves: true });
       syncAll();
     });
-    const copy = (withMods) => {
-      const vals = [];
-      for (let k = 0; k < 20; k++) vals.push(engine.getParam(oscParam(o, k)));
-      oscClipboard = { vals, mods: withMods ? oscMods(o).map((m) => m.row) : [] };
-    };
-    item('Copy', () => copy(false));
-    item('Copy (w/mods)', () => copy(true));
+    item('Copy', () => matrixOp('mod_osc_copy', [o, 0]));
+    item('Copy (w/mods)', () => matrixOp('mod_osc_copy', [o, 1]));
     item('Paste', () => {
-      engine.pushUndo();
-      for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), oscClipboard.vals[k], false);
-      oscClipboard.mods.forEach((row) => {
-        const s = findFreeSlot();
-        if (s < 0) return;
-        engine.setParam(matrixParam(s, 0), row[0], false);
-        engine.setParam(matrixParam(s, 1), oscParam(o, 0) + row[1], false);
-        for (let k = 2; k < 7; k++) engine.setParam(matrixParam(s, k), row[k], false);
-      });
+      matrixOp('mod_osc_paste', [o], { undo: true, curves: true });
       syncAll();
-    }, !oscClipboard);
+    }, engine.matrixCall('mod_osc_clip_full') !== 1);
     document.body.appendChild(menu);
     const r = anchor.getBoundingClientRect();
     menu.style.left = Math.max(6, Math.min(window.innerWidth - menu.offsetWidth - 6, r.left)) + 'px';
@@ -819,7 +732,7 @@ export function mountSynthUi(container, engine) {
   // Source window: every destination of one source, plus bypass all / remove all
   function openSourceMenu(src, anchor) {
     showPopover(anchor, (menu, rerender) => {
-      const slots = routedSlots((s0) => s0 === src);
+      const slots = matrixRows('mod_source_rows', src);
       popHead(menu, MOD_SOURCE_NAMES[src], MOD_SOURCE_COLORS[src]);
       const sub = popEl('div', 's2-pop-sub', slots.length ? `${slots.length} destination${slots.length > 1 ? 's' : ''}` : '');
       if (slots.length) menu.appendChild(sub);
@@ -832,20 +745,30 @@ export function mountSynthUi(container, engine) {
       const byp = popEl('button', 's2-pop-btn s2-pop-wide', allByp ? 'Enable all' : 'Bypass all');
       byp.disabled = !slots.length;
       byp.addEventListener('click', () => {
-        engine.pushUndo();
-        slots.forEach((s) => engine.setParam(matrixParam(s, 4), allByp ? 0 : 1, false));
+        matrixOp('mod_source_bypass', [src, allByp ? 0 : 1], { undo: true });
         rerender();
       });
       const rem = popEl('button', 's2-pop-btn s2-pop-wide', 'Remove all');
       rem.disabled = !slots.length;
       rem.addEventListener('click', () => {
-        engine.pushUndo();
-        slots.forEach((s) => clearSlot(s));
+        matrixOp('mod_source_remove', [src], { undo: true, curves: true });
         rerender();
       });
       foot.appendChild(byp);
       foot.appendChild(rem);
       menu.appendChild(foot);
+      const macro = src >= 8 && src <= 11 ? src - 8 : src >= 21 && src <= 24 ? src - 17 : -1;
+      if (macro >= 0) {
+        popSep(menu);
+        for (let m = 0; m < 8; m++) {
+          if (m === macro) continue;
+          popItem(menu, `Swap with Macro ${m + 1}`, () => {
+            matrixOp('mod_macro_swap', [macro, m], { undo: true });
+            syncAll();
+            rerender();
+          });
+        }
+      }
     });
   }
 
@@ -888,7 +811,7 @@ export function mountSynthUi(container, engine) {
         return;
       }
       popHead(menu, modDestName(id));
-      const slots = canMod ? routedSlots((_, d) => d === id) : [];
+      const slots = canMod ? matrixRows('mod_dest_rows', id) : [];
       if (slots.indexOf(sel) < 0) sel = slots.length ? slots[0] : -1;
       for (let i = 0; i < slots.length; i++) {
         const s = slots[i];
@@ -915,8 +838,7 @@ export function mountSynthUi(container, engine) {
           rerender();
         }, { disabled: sel < 0 });
         popItem(menu, 'Remove All Modulators', () => {
-          engine.pushUndo();
-          slots.forEach((s) => clearSlot(s));
+          matrixOp('mod_dest_remove', [id], { undo: true, curves: true });
           rerender();
         }, { disabled: !slots.length });
         popSep(menu);
@@ -2594,8 +2516,7 @@ export function mountSynthUi(container, engine) {
     el.appendChild(track);
     parent.appendChild(el);
 
-    let modDepth = 0;
-    let modLive = null;
+    let modRange = null;
     const render = () => {
       const v = engine.getParam(id);
       const t = toNorm(v);
@@ -2606,14 +2527,16 @@ export function mountSynthUi(container, engine) {
       valEl.textContent = fmt(v);
       track.setAttribute('aria-valuenow', String(v));
       track.setAttribute('aria-valuetext', valEl.textContent);
-      if (Math.abs(modDepth) > 0.002) {
-        const m = clamp01(t + modDepth);
+      if (modRange) {
+        const lo = clamp01(t + modRange.lo);
+        const hi = clamp01(t + modRange.hi);
         mod.style.display = '';
-        mod.style.left = Math.min(t, m) * 100 + '%';
-        mod.style.width = Math.abs(m - t) * 100 + '%';
-        if (modLive !== null && Number.isFinite(modLive)) {
+        mod.style.opacity = modRange.active ? '' : '0.35';
+        mod.style.left = lo * 100 + '%';
+        mod.style.width = (hi - lo) * 100 + '%';
+        if (modRange.active) {
           dot.style.display = '';
-          dot.style.left = toNorm(modLive) * 100 + '%';
+          dot.style.left = clamp01(t + modRange.cur) * 100 + '%';
         } else dot.style.display = 'none';
       } else {
         mod.style.display = 'none';
@@ -2700,9 +2623,8 @@ export function mountSynthUi(container, engine) {
     const inst = {
       el,
       setValue: render,
-      setModulation: (depth, live, color) => {
-        modDepth = Number.isFinite(depth) ? depth : 0;
-        modLive = live;
+      setModulation: (m, color) => {
+        modRange = m;
         if (color) el.style.setProperty('--mod-color', color);
         render();
       },
@@ -2777,65 +2699,22 @@ export function mountSynthUi(container, engine) {
   lowerRow.appendChild(matrixPage.el);
   const syncMatrixRows = matrixPage.sync;
 
-  function sourceLevel(src, telemetry) {
-    let v = NaN;
-    if (src >= 1 && src <= 3) v = telEnv(telemetry, src - 1);
-    else if (src === 14) v = telEnv(telemetry, 3);
-    else if (src >= 4 && src <= 7) v = telLfoY(telemetry, src - 4);
-    else if (src >= 15 && src <= 20) v = telLfoY(telemetry, src - 11);
-    else if (src >= 8 && src <= 11) v = engine.getParam(macroParam(src - 8));
-    else if (src >= 21 && src <= 24) v = engine.getParam(macroParam(src - 17));
-    else if (src === 12) v = 0.85;
-    return Number.isFinite(v) ? v : 0;
-  }
-
-  function updateKnobModRings(telemetry) {
-    const accumDepth = {};
-    const accumLive = {};
-    const accumColor = {};
-
-    for (let slot = 0; slot < MOD_SLOT_COUNT; slot++) {
-      const src = Math.round(engine.getParam(matrixParam(slot, 0)));
-      const targetId = Math.round(engine.getParam(matrixParam(slot, 1)));
-      const amt = engine.getParam(matrixParam(slot, 2));
-      if (!src || !targetId || Math.abs(amt) < 0.002) continue;
-      if (engine.getParam(matrixParam(slot, 4)) >= 0.5) continue;
-      const bip = engine.getParam(matrixParam(slot, 3)) >= 0.5;
-
-      accumDepth[targetId] = (accumDepth[targetId] || 0) + amt;
-      accumColor[targetId] = accumColor[targetId] && accumColor[targetId] !== MOD_SOURCE_COLORS[src]
-        ? '#eefdff'
-        : MOD_SOURCE_COLORS[src];
-      const srcVal = sourceLevel(src, telemetry);
-      accumLive[targetId] = (accumLive[targetId] || 0) + (bip ? srcVal * 2 - 1 : srcVal) * amt;
-    }
-
+  // Rings: reach and live value per modulated control, straight from the engine's mod view
+  function updateKnobModRings() {
+    const view = new Map();
+    engine.getModView().forEach((m) => view.set(m.id, m));
+    const colorOf = (m) => (m.src < 0 ? '#eefdff' : MOD_SOURCE_COLORS[m.src] || '#2ba6e1');
     knobRegistry.forEach((knobs, pid) => {
-      const meta = PARAM_META[pid];
-      const depth = accumDepth[pid] || 0;
-      if (!meta || Math.abs(depth) <= 0.002) {
-        for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(0, null);
-        return;
-      }
-      const base = engine.getParam(pid);
-      const live = accumLive[pid];
-      let liveAbs;
-      if (meta.log && meta.min > 0) {
-        const baseNorm = Math.log(base / meta.min) / Math.log(meta.max / meta.min);
-        const modNorm = Math.max(0, Math.min(1, baseNorm + live));
-        liveAbs = meta.min * Math.pow(meta.max / meta.min, modNorm);
-      } else {
-        const span = meta.max - meta.min;
-        liveAbs = Math.max(meta.min, Math.min(meta.max, base + live * span));
-      }
-      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(depth, liveAbs, accumColor[pid]);
+      const m = view.get(pid) || null;
+      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(m, m ? colorOf(m) : null);
     });
     for (let i = 0; i < switchRegistry.length; i++) {
       const w = switchRegistry[i];
       w.apply();
       const pid = w.getId();
-      const on = Math.abs(accumDepth[pid] || 0) > 0.002;
-      const col = on ? accumColor[pid] : '';
+      const m = view.get(pid);
+      const on = !!(m && m.active);
+      const col = on ? colorOf(m) : '';
       if (w.col === col) continue;
       w.col = col;
       w.el.classList.toggle('has-mod', on);
@@ -2859,7 +2738,7 @@ export function mountSynthUi(container, engine) {
     drawLfoCanvas();
     fxRack.sync();
     syncMatrixRows();
-    updateKnobModRings(engine.getTelemetry());
+    updateKnobModRings();
   }
 
   function renderFrame(telemetry) {
@@ -2869,7 +2748,7 @@ export function mountSynthUi(container, engine) {
     drawScope(t);
     seqUi.renderFrame(t);
     fxRack.renderFrame(t);
-    updateKnobModRings(t);
+    updateKnobModRings();
   }
 
   engine.on('param', (id) => {
@@ -2877,9 +2756,9 @@ export function mountSynthUi(container, engine) {
     if (fns) {
       for (let i = 0; i < fns.length; i++) fns[i]();
     }
-    if ((id >= 800 && id <= 1055) || (id >= 3000 && id <= 3319)) {
+    if (matrixSlotOf(id) >= 0) {
       syncMatrixRows();
-      updateKnobModRings(engine.getTelemetry());
+      updateKnobModRings();
     }
   });
   engine.on('refresh', syncAll);
