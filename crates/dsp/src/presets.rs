@@ -2001,6 +2001,7 @@ static FACTORY: [FactoryPreset; 129] = [
     FactoryPreset {
         name: "Gnash Growl",
         category: "Growl / Neuro",
+        #[allow(clippy::approx_constant)]
         params: &[
             (MASTER, 0.318), (MONO, 1.0), (LEGATO, 1.0), (GLIDE, 60.0), (VELO, 0.3),
             (A + BANK, GROWL), (A + POS, 0.5), (A + LVL, 0.8), (A + W1, MIRROR), (A + W1A, 0.15),
