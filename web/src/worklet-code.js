@@ -95,6 +95,15 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     return curves;
   }
 
+  _collectRsCurve() {
+    if (typeof this.exports.engine_eq_curve_rs_ptr !== 'function') return null;
+    const ptr = this.exports.engine_eq_curve_rs_ptr(this.ptr);
+    const heap = this._bindMemory();
+    if (!ptr || !heap) return null;
+    const off = ptr >>> 2;
+    return new Float32Array(heap.subarray(off, off + 256));
+  }
+
   // BEGIN session
   _sessionState() {
     const ex = this.exports;
@@ -162,9 +171,10 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const off = tPtr >>> 2;
     const telemetry = new Float32Array(heap.subarray(off, off + tLen));
     const bandCurves = includeBands ? this._collectBandCurves() : null;
+    const rsCurve = includeBands ? this._collectRsCurve() : null;
     const session = this._sessionState();
     const inst = this._instState();
-    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, session, inst });
+    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, session, inst });
   }
 
   _postParamSync() {
