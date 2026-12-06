@@ -67,6 +67,13 @@ impl BassSynthEngine {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
         }
+        for (i, pair) in self.mod_curves.iter().enumerate() {
+            for (tag, c) in ['C', 'A'].into_iter().zip(pair) {
+                if *c != crate::matrix::ModCurve::default() {
+                    let _ = writeln!(out, "M{}{}={}", tag, i, c.to_text());
+                }
+            }
+        }
         out
     }
 
@@ -99,6 +106,10 @@ impl BassSynthEngine {
         let mut amount_seen = 0u64;
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
+            if let Some(m) = k.trim().strip_prefix('M') {
+                self.import_mod_curve_line(m, v);
+                continue;
+            }
             if let Some(lfo) = k.trim().strip_prefix('L') {
                 if let (Ok(i), Some(g)) = (lfo.parse::<usize>(), crate::modulation::LfoGraph::from_text(v)) {
                     if let Some(l) = self.lfo_params.get_mut(i) {
