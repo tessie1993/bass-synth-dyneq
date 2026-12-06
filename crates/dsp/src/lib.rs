@@ -2140,7 +2140,7 @@ impl BassSynthEngine {
             2500..=2559 => {
                 let o = &mut self.osc_params[((id - 2500) / 20) as usize];
                 match (id - 2500) % 20 {
-                    0 => o.scan = v.clamp(-8.0, 8.0),
+                    0 => o.scan = v.clamp(-2.0, 2.0),
                     1 => o.uni_mode = (v.max(0.0) as u8).min(osc::NUM_UNISON_MODES - 1),
                     2 => o.uni_range = v.clamp(0.0, 48.0),
                     3 => o.uni_wt = v.clamp(0.0, 1.0),

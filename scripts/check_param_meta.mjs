@@ -29,7 +29,6 @@ const ALLOW = [
   [span(1600, 1663), ['default'], 'step clip holds the factory bassline; Reset clears a step'],
   [named(/^Matrix \d+ Dest$/), ['max'], 'destination is an id; ids without a destination read back as 0'],
   [named(/^OSC [ABC] (Pack Wavetable|Sample Pack Item)$/), ['wider'], 'pack item ids have no upper clamp'],
-  [named(/^OSC [ABC] Scan$/), ['wider'], 'engine clamps scan to +-8, UI and reference import use +-2'],
 ];
 const allowed = (id, kind) => ALLOW.some(([list, kinds]) => kinds.includes(kind) && list.includes(id));
 
