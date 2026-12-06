@@ -10,6 +10,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
+use bass_synth_dsp::matrix::serum_source;
 use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, MOD_SLOT_AUX_CURVE_BASE, MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS,
     NUM_MACROS, NUM_MOD_SLOTS,
@@ -850,48 +851,17 @@ pub fn ref_sync_division(rate: f64) -> (usize, bool) {
 
 // ---------- matrix ----------
 
-/// Reference source id -> (our source, confirmed). 1 MW, 3 ENV2, 6-9 LFO1-4, 16 velocity, 17 note and
-/// 25-32 macros were confirmed from saved files; the rest follow by position or by how presets use them.
-// TODO: use `bass_synth_dsp::matrix::serum_source` (export `mod_serum_source`) once the matrix branch lands,
-// and delete this copy.
-pub const REF_MOD_SOURCES: [(u32, f64, bool); 28] = [
-    (1, 25.0, true),
-    (2, 1.0, true),
-    (3, 2.0, true),
-    (4, 3.0, true),
-    (5, 14.0, true),
-    (6, 4.0, true),
-    (7, 5.0, true),
-    (8, 6.0, true),
-    (9, 7.0, true),
-    (10, 15.0, true),
-    (11, 16.0, true),
-    (12, 17.0, true),
-    (13, 18.0, true),
-    (14, 19.0, true),
-    (15, 20.0, true),
-    (16, 12.0, true),
-    (17, 13.0, true),
-    (18, 26.0, false),
-    (21, 28.0, false),
-    (22, 29.0, false),
-    (25, 8.0, true),
-    (26, 9.0, true),
-    (27, 10.0, true),
-    (28, 11.0, true),
-    (29, 21.0, true),
-    (30, 22.0, true),
-    (31, 23.0, true),
-    (32, 24.0, true),
-];
-
+/// Reference source id -> (our source, confirmed) through the engine's table (`matrix::serum_source`).
+/// 1 MW, 2-5 ENV, 6-15 LFO, 16 velocity, 17 note and 25-32 macros were confirmed from saved files; the rest
+/// follow by position or by how presets use them.
 fn mod_source(v: &Value) -> Option<(f64, bool)> {
     let key = match v {
-        Value::Num(x) if x.fract() == 0.0 && *x >= 1.0 && *x <= 32.0 => *x as u32,
+        Value::Num(x) if x.fract() == 0.0 && *x >= 1.0 && *x <= 59.0 => *x as u32,
         Value::Str(s) => s.parse::<u32>().ok().filter(|n| n.to_string() == *s)?,
         _ => return None,
     };
-    REF_MOD_SOURCES.iter().find(|e| e.0 == key).map(|e| (e.1, e.2))
+    let src = serum_source(key) as u8;
+    (src != 0).then_some((src as f64, matches!(key, 1..=17 | 25..=32)))
 }
 
 struct Dest {

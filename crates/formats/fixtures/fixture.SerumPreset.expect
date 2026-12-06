@@ -28,7 +28,7 @@ A FX BUS 1 · Bode · Shift — shift Hz from shift x range
 A GLOBAL · Bus1Vol — bus level law assumed
 A MATRIX 2 · dest — WTOsc.kParamTablePos: source #18 identity assumed; aux curve scale assumed
 A MATRIX 4 · dest — FXDelay.kParamWet: effect parameter range differs
-A MATRIX 5 · dest — Oscillator.kParamVolume: aux source #19 dropped; level law differs; custom source curve ignored
+A MATRIX 5 · dest — Oscillator.kParamVolume: aux source #19 identity assumed; level law differs; custom source curve ignored
 D OSC A · Mystery — no equivalent control (3)
 D OSC B · SampleOsc1 · Start — no equivalent control (10)
 D OSC B · SampleOsc1 · LoopMode — no equivalent control ("kTailed")
@@ -233,7 +233,7 @@ P 825 172.0
 P 826 1.0
 P 827 0.0
 P 828 0.0
-P 829 0.0
+P 829 51.0
 P 830 0.0
 P 831 0.0
 P 832 0.0

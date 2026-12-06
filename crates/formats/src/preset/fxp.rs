@@ -143,27 +143,27 @@ const FILTER_KEYS: [&str; 43] = [
     "Phase48HL6P",
 ];
 
-/// Matrix source ids (assumed from how presets use them) -> ids of the newer format -> ours, with labels.
-// TODO: map the newer-format ids (second column) through `bass_synth_dsp::matrix::serum_source` once it lands.
-const SOURCES: [(u16, u32, f64, &str); 14] = [
-    (1, 1, 25.0, "mod wheel"),
-    (2, 2, 1.0, "ENV 1"),
-    (3, 3, 2.0, "ENV 2"),
-    (4, 4, 3.0, "ENV 3"),
-    (5, 6, 4.0, "LFO 1"),
-    (6, 7, 5.0, "LFO 2"),
-    (7, 8, 6.0, "LFO 3"),
-    (8, 9, 7.0, "LFO 4"),
-    (9, 16, 12.0, "velocity"),
-    (10, 17, 13.0, "note"),
-    (24, 25, 8.0, "macro 1"),
-    (25, 26, 9.0, "macro 2"),
-    (26, 27, 10.0, "macro 3"),
-    (27, 28, 11.0, "macro 4"),
+/// Matrix source ids (assumed from how presets use them) -> ids of the newer format, with labels; the newer id
+/// goes through the engine's table (`matrix::serum_source`).
+const SOURCES: [(u16, u32, &str); 14] = [
+    (1, 1, "mod wheel"),
+    (2, 2, "ENV 1"),
+    (3, 3, "ENV 2"),
+    (4, 4, "ENV 3"),
+    (5, 6, "LFO 1"),
+    (6, 7, "LFO 2"),
+    (7, 8, "LFO 3"),
+    (8, 9, "LFO 4"),
+    (9, 16, "velocity"),
+    (10, 17, "note"),
+    (24, 25, "macro 1"),
+    (25, 26, "macro 2"),
+    (26, 27, "macro 3"),
+    (27, 28, "macro 4"),
 ];
 
 fn source(id: u16) -> Option<(f64, &'static str)> {
-    SOURCES.iter().find(|s| s.0 == id).map(|s| (s.2, s.3))
+    SOURCES.iter().find(|s| s.0 == id).map(|s| (bass_synth_dsp::matrix::serum_source(s.1) as u8 as f64, s.2))
 }
 
 /// Matrix destination (blob parameter index) -> (our id, amount scale, label).
