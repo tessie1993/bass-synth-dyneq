@@ -121,6 +121,13 @@ pub unsafe extern "C" fn engine_band_curve_ptr(ptr: *mut WasmHost, band_idx: u32
     host.band_curve.as_ptr()
 }
 
+/// Right / side channel EQ curves: 128 static bins, then 128 live bins (telemetry 128..384 hold
+/// the left / mid ones).
+#[no_mangle]
+pub unsafe extern "C" fn engine_eq_curve_rs_ptr(ptr: *const WasmHost) -> *const f32 {
+    (*ptr).engine.eq.curve_rs_db.as_ptr()
+}
+
 /// Magnitude response (dB) of filter 1 or 2 for its current base settings: 128 log-spaced bins from 20 Hz to
 /// 20 kHz for the left channel, then 128 for the right.
 #[no_mangle]

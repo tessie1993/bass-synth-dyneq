@@ -145,3 +145,37 @@ fn eq_gain_reduction_level_and_input_are_sources() {
     assert!(mix > 0.2, "gain reduction drives the delay mix: {mix}");
     assert!(fb > 0.35 + 0.1, "input level drives the feedback: {fb}");
 }
+
+#[test]
+fn eq_param_writes_leave_pitch_tracked_bands_and_modulators_alone() {
+    let render = |touch: bool| {
+        let mut e = engine();
+        for (id, v) in [(530, 1.0), (531, 0.0), (532, 1000.0), (533, 12.0), (590, 1.0), (592, 3000.0), (593, 6.0)] {
+            e.set_param(id, v);
+        }
+        for (id, v) in [(720, 1.0), (721, 3.0), (722, 1.0), (723, 0.0), (725, 1.0)] {
+            e.set_param(id, v);
+        }
+        for (id, v) in [(728, 1.0), (729, 1.0), (730, 3.0), (731, 1.0), (732, 4.0), (733, 0.5)] {
+            e.set_param(id, v);
+        }
+        e.note_on(45, 1.0);
+        let (mut l, mut r) = ([0.0_f32; 64], [0.0_f32; 64]);
+        let mut out = Vec::new();
+        for _ in 0..150 {
+            if touch {
+                let q = e.get_param(544);
+                e.set_param(544, q);
+            }
+            e.process_block(&mut l, &mut r);
+            out.extend_from_slice(&l);
+        }
+        (out, e.eq.band_eff_freq_hz[1])
+    };
+    let (plain, f_plain) = render(false);
+    let (touched, f_touched) = render(true);
+    assert!((f_plain - 110.0).abs() < 1.0, "band 2 tracks A2: {f_plain}");
+    assert!((f_touched - f_plain).abs() < 0.01, "a param write moves the tracked band: {f_plain} -> {f_touched}");
+    let worst = plain.iter().zip(&touched).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+    assert!(worst < 1e-6, "a param write changes the sound by {worst}");
+}
