@@ -850,7 +850,7 @@ export function mountSynthUi(container, engine) {
   }
 
   const MOD_SOURCE_MENU = MOD_SOURCE_ORDER.concat(
-    MOD_SOURCE_NAMES.map((_, i) => i).filter((i) => i > 0 && MOD_SOURCE_ORDER.indexOf(i) < 0)
+    MOD_SOURCE_NAMES.map((_, i) => i).filter((i) => i > 0 && MOD_SOURCE_NAMES[i] && MOD_SOURCE_ORDER.indexOf(i) < 0)
   );
 
   function midiMapped(id) {

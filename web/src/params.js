@@ -919,6 +919,8 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'EQ Band 1 GR', 'EQ Band 2 GR', 'EQ Band 3 GR', 'EQ Band 4 GR', 'EQ Band 5 GR', 'EQ Band 6 GR', 'EQ Band 7 GR',
   'EQ Band 1 Level', 'EQ Band 2 Level', 'EQ Band 3 Level', 'EQ Band 4 Level', 'EQ Band 5 Level', 'EQ Band 6 Level', 'EQ Band 7 Level',
   'EQ Input',
+  '', '', '', '', '', '', '', '', '', '', '',
+  'LFO 1 Y', 'LFO 2 Y', 'LFO 3 Y', 'LFO 4 Y', 'LFO 5 Y', 'LFO 6 Y', 'LFO 7 Y', 'LFO 8 Y', 'LFO 9 Y', 'LFO 10 Y',
 ]);
 
 // Sidechain (mirrors crates/dsp/src/sidechain.rs): [field, name, min, max, default, step, unit, log, type]
@@ -985,6 +987,8 @@ export const MOD_SOURCE_COLORS = Object.freeze([
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
   _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
   _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C,
+  _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
+  _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C,
 ]);
 
 // Source ids in display order (envelopes, LFOs, macros, then key sources)
@@ -997,6 +1001,10 @@ export function envSourceId(e) {
 }
 export function lfoSourceId(l) {
   return l < 4 ? 4 + l : 11 + l;
+}
+// Second output of LFO l: the Path curve's x, the chaos attractor's second axis
+export function lfoYSourceId(l) {
+  return 62 + l;
 }
 export function macroSourceId(m) {
   return m < 4 ? 8 + m : 17 + m;
@@ -1466,7 +1474,7 @@ export const PARAM_META = (function buildParamMeta() {
     def(1707 + l * 8, `${lbl} S&H View`, 0, 3, 3, 1, '', false, 'enum');
     for (let k = 0; k < LFO_BUSSES; k++) def(lfoBusParam(l, k), `${lbl} Bus ${k + 1}`, -1, 1, 0, 0.01, '', false, 'float');
     def(1780 + l, `${lbl} Graph`, 0, 1, 0, 1, '', false, 'bool');
-    def(1790 + l, `${lbl} Rate Trip/Dot Values`, 0, 3, 0, 1, '', false, 'int');
+    def(1790 + l, `${lbl} Rate Trip/Dot Values`, 0, 7, 0, 1, '', false, 'int');
     def(b + 6, `${lbl} Smooth`, 0, 1, 0, 0.005, '%', false, 'float');
     def(b + 7, `${lbl} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
   }
@@ -1567,6 +1575,7 @@ export const PARAM_META = (function buildParamMeta() {
   for (let n = 0; n < 60; n++) def(1940 + n, `Clip Note ${n + 1}`, 0, 16777216, 0, 1, '', false, 'int');
   def(3500, 'Arp Lane On', 0, 1, 0, 1, '', false, 'bool');
   ['OSC A', 'OSC B', 'OSC C'].forEach((p, i) => def(3700 + i, `${p} Coarse`, -64, 64, 0, 0.01, 'st', false, 'float'));
+  def(3710, 'LFO Rate Scale', 0.125, 8, 1, 0.01, 'x', true, 'float');
   def(3501, 'Arp Lane Length', 1, 32, 16, 1, '', false, 'int');
   for (let n = 0; n < 32; n++) def(3504 + n, `Arp Lane Step ${n + 1}`, 0, 262143, 0, 1, '', false, 'int');
 

@@ -19,7 +19,7 @@ const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 export const LFO_OP = Object.freeze({
   Paint: 0, AddPoint: 1, RemovePoints: 2, MovePoint: 3, CurveDrag: 4, CurveReset: 5, FlipH: 6, FlipV: 7, Shift: 8,
   SnapAll: 9, Grid: 10, Select: 11, SelectRect: 12, Random: 13, Loopback: 14, LoopbackAtSelection: 15,
-  ClearLoopback: 16, StartAtSelection: 17, WavetableToLfo: 18, AssignBus: 19, Default: 20,
+  ClearLoopback: 16, StartAtSelection: 17, WavetableToLfo: 18, AssignBus: 19, Default: 20, SetSync: 21,
 });
 const LFO_VIEW_HEADER = 10;
 const LFO_VIEW_STRIDE = 11;

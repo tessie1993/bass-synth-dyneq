@@ -1037,7 +1037,7 @@ export function buildMatrixPage(ctx) {
     sync();
     return sel;
   };
-  const srcNames = MOD_SOURCE_NAMES.map((n, i) => [i, n]);
+  const srcNames = MOD_SOURCE_NAMES.map((n, i) => [i, n]).filter((e, i) => i === 0 || e[1]);
   const dstNames = [[0, 'None']].concat(...MOD_DEST_GROUPS.map(([g, ids]) => ids.map((id) => [id, modDestName(id), g])));
   const iconBtn = (cls, label, svg) => {
     const b = pgEl('button', 's2-toggle pg-mtx-btn ' + cls);

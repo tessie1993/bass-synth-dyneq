@@ -1268,7 +1268,7 @@ export function fxuiScSourceSelect(engine, registerSync, paramId, label, audio) 
     sel.appendChild(g);
   };
   group('AUDIO', audio);
-  group('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64));
+  group('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64 && x[1]));
   sel.addEventListener('change', () => engine.setParam(paramId, Number(sel.value), true));
   const sync = () => {
     const sv = String(Math.round(engine.getParam(paramId)));

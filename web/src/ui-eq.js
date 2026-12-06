@@ -2153,7 +2153,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     selScSrc.appendChild(g);
   };
   scGroup('AUDIO', SC_AUDIO_SOURCES.map(([v, n]) => [v, v === 0 ? 'Band input' : v === 1 ? 'FX rack out' : n]));
-  scGroup('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64));
+  scGroup('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64 && x[1]));
   selScSrc.addEventListener('change', () => {
     engine.pushUndo?.();
     engine.setParam(SC_EQ_SRC + selectedBand, parseInt(selScSrc.value, 10));

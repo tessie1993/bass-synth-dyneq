@@ -148,6 +148,8 @@ export function mountLfoPanel(kit) {
     head.appendChild(b);
     tabs.push(b);
   }
+  const scale = mountParamKnob(head, 3710, { label: 'LFO SCALE', ...KNOB, size: 26 });
+  scale.el.title = 'Rate scaling for every LFO';
   card.appendChild(head);
 
   function syncTabs() {
@@ -226,6 +228,16 @@ export function mountLfoPanel(kit) {
       } catch (_) {}
       gesture = { id: e.pointerId, kind: 'none', start: pos, moved: false, undone: false };
 
+      // Shift-Cmd/Ctrl-click a point: loopback point here
+      if (e.shiftKey && (e.ctrlKey || e.metaKey)) {
+        const at = hitTest(view, pos, e.pointerType !== 'mouse');
+        if (at.kind === 'point') {
+          edit(LFO_OP.Select, [at.i, 0]);
+          gestureEdit(LFO_OP.LoopbackAtSelection, []);
+          gesture.kind = 'none';
+          return;
+        }
+      }
       const tool = S.tool === 0 && e.shiftKey ? S.shiftTool : S.tool;
       if (tool !== 0) {
         gesture.kind = 'paint';
@@ -765,7 +777,7 @@ export function mountLfoPanel(kit) {
         const bus = edit(LFO_OP.AssignBus, [axis, k]);
         if (bus <= 0 || typeof routeSource !== 'function') return null;
         const dest = lfoBusParam(S.lfo, bus - 1);
-        return MOD_SOURCE_NAMES.map((name, src) => [name, () => routeSource(src, dest), src === 0]).slice(1);
+        return MOD_SOURCE_NAMES.map((name, src) => [name, () => routeSource(src, dest), src === 0]).slice(1).filter((e) => e[0]);
       },
     ]);
   }
@@ -1058,10 +1070,20 @@ export function mountLfoPanel(kit) {
       b.type = 'button';
       b.className = 's2-toggle is-cyan';
       b.textContent = name;
-      b.addEventListener('click', () => engine.setParam(lfoParam(l, 4), v, true));
+      b.addEventListener('click', () => {
+        engine.lfoEdit(l, LFO_OP.SetSync, [v]);
+        syncPane();
+      });
       unit.appendChild(b);
       return b;
     });
+    const x10 = document.createElement('button');
+    x10.type = 'button';
+    x10.className = 's2-toggle is-cyan lfo2-opt';
+    x10.textContent = 'x10';
+    x10.title = 'Ten times the Hz rate, up to 1000 Hz';
+    x10.addEventListener('click', () => engine.setParam(1790 + l, Math.round(engine.getParam(1790 + l)) ^ 4, true));
+    unit.appendChild(x10);
     rateRow.appendChild(unit);
 
     const rateBox = document.createElement('div');
@@ -1168,6 +1190,9 @@ export function mountLfoPanel(kit) {
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
         b.disabled = !bpm;
       });
+      x10.hidden = bpm;
+      x10.classList.toggle('is-active', !!(opts & 4));
+      x10.setAttribute('aria-pressed', opts & 4 ? 'true' : 'false');
       syncRateMenu();
       shView.hidden = type !== 3;
       shView.value = String(Math.round(engine.getParam(lfoAuxParam(l, 7))));
