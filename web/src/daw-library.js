@@ -1,5 +1,4 @@
 // Library of samples, MIDI clips and sampler kits: factory packs plus user items kept on the device.
-import { contentParseWav } from './content-packs.js';
 import { openSheet } from './ui-shell.js';
 import { dawReadJson, dawWriteJson, dawWritePcm, dawReadPcm, dawRemoveFile } from './daw-store.js';
 import { analyseSample, warpCommand } from './ui-warp.js';
@@ -105,7 +104,7 @@ export function createDawLibrary(engine) {
       if (ref.startsWith('pack:')) {
         const it = await find(ref);
         if (!it) throw new Error('Missing pack sample');
-        const a = contentParseWav(await (await fetch(base + it.file)).arrayBuffer());
+        const a = engine.parseWav(await (await fetch(base + it.file)).arrayBuffer());
         return { chans: [a.pcm], rate: a.sampleRate };
       }
       const pcm = await dawReadPcm('s-' + ref.replace(/^user:/, '') + '.pcm');

@@ -51,7 +51,7 @@ import {
   normToFreq,
   createKnob,
 } from './params.js';
-import { encodeWav, encodeMidiClip } from './audio-engine.js';
+import { encodeMidiClip } from './audio-engine.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountSeqUi } from './ui-seq.js';
 import { mountLibrary } from './ui-library.js';
@@ -2238,7 +2238,7 @@ export function mountSynthUi(container, engine) {
     takeCount++;
     takesEmpty.style.display = 'none';
     const sec = audio.l.length / audio.sampleRate;
-    const blob = encodeWav(audio.l, audio.r, audio.sampleRate);
+    const blob = engine.encodeWav(audio.l, audio.r, audio.sampleRate);
     const url = URL.createObjectURL(blob);
     const row = document.createElement('div');
     row.className = 's2-take';
