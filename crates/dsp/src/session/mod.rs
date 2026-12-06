@@ -14,6 +14,7 @@ mod inst_drumkit_tests;
 #[cfg(test)]
 mod inst_sampler_tests;
 pub mod pool;
+pub mod resample;
 pub mod sampler;
 pub mod store;
 pub mod stretch;

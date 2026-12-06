@@ -9,7 +9,9 @@
 use bass_synth_dsp::session::input::INST_STATE_LEN;
 use bass_synth_dsp::session::inst_drumkit::{self, DrumKit, Mapping};
 use bass_synth_dsp::session::inst_sampler::InstSampler;
-use bass_synth_dsp::session::pool::SamplePool;
+use bass_synth_dsp::session::pool::{SamplePool, MAX_SAMPLE_FRAMES};
+use bass_synth_dsp::session::resample;
+use bass_synth_dsp::wavetable;
 use bass_synth_dsp::session::warp::Target;
 use bass_synth_dsp::session::{ClipRef, InstKind, Session, TrackKind};
 use bass_synth_dsp::BassSynthEngine;
@@ -23,6 +25,7 @@ const USER_PCM_MAX: usize = 262144;
 const TEXT_BUF_LEN: usize = 32768;
 const SAMPLE_VIEW_LEN: usize = 1536;
 const FILTER_CURVE_LEN: usize = 2 * bass_synth_dsp::filter::CURVE_BINS;
+const WT_TABLE_LEN: usize = wavetable::WT_FRAMES * wavetable::WT_SIZE;
 
 pub struct WasmHost {
     engine: BassSynthEngine,
@@ -39,6 +42,8 @@ pub struct WasmHost {
     session_doc: Vec<u8>,
     inst_state: Vec<f32>,
     bounce: [Vec<f32>; 2],
+    pcm_in: Vec<f32>,
+    shape_cycles: f32,
 }
 
 #[no_mangle]
@@ -61,6 +66,8 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         session_doc: Vec::new(),
         inst_state: vec![0.0; INST_STATE_LEN],
         bounce: [Vec::new(), Vec::new()],
+        pcm_in: Vec::new(),
+        shape_cycles: 0.0,
     });
     Box::into_raw(host)
 }
@@ -192,6 +199,110 @@ pub unsafe extern "C" fn engine_load_user_wavetable_slot(ptr: *mut WasmHost, slo
 pub unsafe extern "C" fn engine_load_user_wavetable(ptr: *mut WasmHost) {
     let host = &mut *ptr;
     host.engine.load_user_wavetable(&host.ext_pcm[..16 * 1024]);
+}
+
+// Imported audio goes in at its own length and rate through the source PCM buffer
+// (`engine_pcm_in_reserve`); the shaped result comes back in the ext PCM buffer.
+
+/// Sizes the source PCM buffer for `len` floats (at most 10 minutes at 48 kHz); returns its pointer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_pcm_in_reserve(ptr: *mut WasmHost, len: usize) -> *mut f32 {
+    let host = &mut *ptr;
+    host.pcm_in.clear();
+    host.pcm_in.resize(len.min(MAX_SAMPLE_FRAMES), 0.0);
+    host.pcm_in.as_mut_ptr()
+}
+
+#[no_mangle]
+pub extern "C" fn engine_pcm_in_max() -> usize {
+    MAX_SAMPLE_FRAMES
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_pcm_in_free(ptr: *mut WasmHost) {
+    (*ptr).pcm_in = Vec::new();
+}
+
+/// User sample from `len` source floats at `src_rate`: band-limited to at most the user PCM limit,
+/// normalised, into the ext PCM buffer. Returns its length; `engine_shape_cycles` gives the
+/// fundamental cycles it holds at `root_hz`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_shape_user_sample(ptr: *mut WasmHost, len: usize, src_rate: f32, root_hz: f32) -> usize {
+    let host = &mut *ptr;
+    let n = len.min(host.pcm_in.len());
+    let (pcm, cycles) = resample::shape_user_sample(&host.pcm_in[..n], src_rate, USER_PCM_MAX, root_hz);
+    host.ext_pcm[..pcm.len()].copy_from_slice(&pcm);
+    host.shape_cycles = cycles;
+    pcm.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_shape_cycles(ptr: *const WasmHost) -> f32 {
+    (*ptr).shape_cycles
+}
+
+/// Analyser input at `dst_rate` (0: this engine's rate) from `len` source floats at `src_rate`,
+/// into the ext PCM buffer; returns its length (at most `engine_ext_pcm_max`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_analysis_pcm(ptr: *mut WasmHost, len: usize, src_rate: f32, dst_rate: f32) -> usize {
+    let host = &mut *ptr;
+    let n = len.min(host.pcm_in.len());
+    let dst = if dst_rate >= 8000.0 { dst_rate } else { host.engine.sample_rate };
+    let pcm = resample::analysis_pcm(&host.pcm_in[..n], src_rate, dst, EXT_PCM_MAX);
+    host.ext_pcm[..pcm.len()].copy_from_slice(&pcm);
+    pcm.len()
+}
+
+/// User wavetable sliced from `len` source floats (16 frames across the recording) into the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_wavetable_from_pcm(ptr: *mut WasmHost, len: usize) -> usize {
+    let host = &mut *ptr;
+    let n = len.min(host.pcm_in.len());
+    let t = wavetable::table_from_recording(&host.pcm_in[..n]);
+    host.ext_pcm[..WT_TABLE_LEN].copy_from_slice(&t);
+    WT_TABLE_LEN
+}
+
+/// Content-pack wavetable: `len` source floats as `frames` frames of `frame_len` to 16 x 1024 in the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_wavetable_from_frames(ptr: *mut WasmHost, len: usize, frames: u32, frame_len: u32) -> usize {
+    let host = &mut *ptr;
+    let n = len.min(host.pcm_in.len());
+    let t = wavetable::table_from_frames(&host.pcm_in[..n], frames as usize, frame_len as usize);
+    host.ext_pcm[..WT_TABLE_LEN].copy_from_slice(&t);
+    WT_TABLE_LEN
+}
+
+/// Additive wavetable from `harms` magnitudes for frame 1 then `harms` for frame 16, read from the
+/// ext PCM buffer; the table replaces them there.
+#[no_mangle]
+pub unsafe extern "C" fn engine_wavetable_additive(ptr: *mut WasmHost, harms: usize) -> usize {
+    let host = &mut *ptr;
+    let h = harms.min(wavetable::WT_SIZE / 2);
+    let (a, b) = (host.ext_pcm[..h].to_vec(), host.ext_pcm[h..2 * h].to_vec());
+    let t = wavetable::table_additive(&a, &b);
+    host.ext_pcm[..WT_TABLE_LEN].copy_from_slice(&t);
+    WT_TABLE_LEN
+}
+
+/// The sine-to-saw table a missing content-pack wavetable falls back to, into the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_wavetable_fallback(ptr: *mut WasmHost) -> usize {
+    let host = &mut *ptr;
+    host.ext_pcm[..WT_TABLE_LEN].copy_from_slice(&wavetable::table_sine_to_saw());
+    WT_TABLE_LEN
+}
+
+/// Band-limited preview of the 16 x 1024 table in the ext PCM buffer at `hz` for `seconds`,
+/// rendered at `sample_rate` over it; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_wavetable_audition(ptr: *mut WasmHost, sample_rate: f32, hz: f32, seconds: f32) -> usize {
+    let host = &mut *ptr;
+    let table = host.ext_pcm[..WT_TABLE_LEN].to_vec();
+    let out = wavetable::render_audition(&table, sample_rate, hz, seconds);
+    let n = out.len().min(USER_PCM_MAX);
+    host.ext_pcm[..n].copy_from_slice(&out[..n]);
+    n
 }
 
 /// Writes LFO `lfo`'s graph blob (on, grid x, grid y, n, then x/y/curve triples) to the ext PCM buffer; returns its length.
