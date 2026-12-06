@@ -840,51 +840,20 @@ export class BassSynthAudioEngine {
     return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate };
   }
 
-  // Offline render of the running pattern through a private engine copy (faster than real time)
+  // Offline render of the pattern in the Rust engine (faster than real time)
   bouncePattern(bars = 4, tailBars = 1) {
     const ex = this._shadowExports;
-    if (!ex || typeof ex.engine_import_patch !== 'function' || typeof ex.engine_destroy !== 'function') {
+    if (!ex || !this._shadowPtr || typeof ex.engine_bounce_pattern !== 'function') {
       throw new Error('Bounce needs the Rust engine');
     }
     const sr = this._ctx ? this._ctx.sampleRate : this._sampleRate || 48000;
-    const p = ex.engine_create(sr);
+    const n = ex.engine_bounce_pattern(this._shadowPtr, sr, bars, tailBars);
     try {
-      const bytes = new TextEncoder().encode(this.getPatchText());
-      new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), bytes.length).set(bytes);
-      ex.engine_import_patch(p, bytes.length);
-      const audio = this._userAudio || {};
-      Object.keys(audio).forEach((k) => {
-        const e = audio[k];
-        new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), e.pcm.length).set(e.pcm);
-        if (e.kind === 'wavetable' && e.slot > 0) ex.engine_load_user_wavetable_slot(p, e.slot);
-        else if (e.kind === 'wavetable') ex.engine_load_user_wavetable(p);
-        else ex.engine_load_user_sample(p, e.slot, e.pcm.length, e.cycles);
-      });
-      const bpm = this.getParam(1) || 120;
-      const barFrames = Math.round((240 / bpm) * sr);
-      const main = barFrames * bars;
-      const total = main + barFrames * tailBars;
-      const l = new Float32Array(total);
-      const r = new Float32Array(total);
-      ex.engine_set_param(p, 9, this.getParam(9));
-      ex.engine_set_param(p, 8, 1);
-      let pos = 0;
-      let stopped = false;
-      while (pos < total) {
-        if (!stopped && pos >= main) {
-          ex.engine_set_param(p, 8, 0);
-          ex.engine_all_notes_off(p);
-          stopped = true;
-        }
-        const n = Math.min(128, (stopped ? total : main) - pos);
-        ex.engine_process(p, n);
-        l.set(new Float32Array(ex.memory.buffer, ex.engine_out_l_ptr(p), n), pos);
-        r.set(new Float32Array(ex.memory.buffer, ex.engine_out_r_ptr(p), n), pos);
-        pos += n;
-      }
+      const l = new Float32Array(ex.memory.buffer, ex.engine_bounce_ptr(this._shadowPtr, 0), n).slice();
+      const r = new Float32Array(ex.memory.buffer, ex.engine_bounce_ptr(this._shadowPtr, 1), n).slice();
       return { l, r, sampleRate: sr };
     } finally {
-      ex.engine_destroy(p);
+      ex.engine_bounce_clear(this._shadowPtr);
     }
   }
 

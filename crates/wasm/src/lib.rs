@@ -38,6 +38,7 @@ pub struct WasmHost {
     session_state: Vec<f32>,
     session_doc: Vec<u8>,
     inst_state: Vec<f32>,
+    bounce: [Vec<f32>; 2],
 }
 
 #[no_mangle]
@@ -59,6 +60,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         session_state: vec![0.0; Session::STATE_LEN],
         session_doc: Vec::new(),
         inst_state: vec![0.0; INST_STATE_LEN],
+        bounce: [Vec::new(), Vec::new()],
     });
     Box::into_raw(host)
 }
@@ -1694,6 +1696,25 @@ pub unsafe extern "C" fn session_audio_reverse_region(ptr: *mut WasmHost, clip: 
 #[no_mangle]
 pub unsafe extern "C" fn session_bounce(ptr: *mut WasmHost, track: i32, start: f64, end: f64, tail_s: f64) -> i32 {
     (*ptr).engine.bounce(track, start, end, tail_s)
+}
+
+/// Renders the synth pattern offline at `sample_rate` for `bars` bars plus `tail_bars` bars of
+/// release; returns the frames, read per channel from `engine_bounce_ptr` until `engine_bounce_clear`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_bounce_pattern(ptr: *mut WasmHost, sample_rate: f32, bars: f64, tail_bars: f64) -> u32 {
+    let host = &mut *ptr;
+    host.bounce = host.engine.bounce_pattern(sample_rate, bars, tail_bars);
+    host.bounce[0].len() as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_bounce_ptr(ptr: *const WasmHost, ch: u32) -> *const f32 {
+    (*ptr).bounce[(ch as usize).min(1)].as_ptr()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_bounce_clear(ptr: *mut WasmHost) {
+    (*ptr).bounce = [Vec::new(), Vec::new()];
 }
 
 /// Freezes track 1..7 (plays its bounce; instrument and inserts sleep); returns the bounce sample id or -1.
