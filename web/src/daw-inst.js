@@ -361,6 +361,8 @@ export function instEngine(call) {
     },
     smpGet: (eid, key) => call('session_smp_get', [eid, INST_SMP[key].id]).then((r) => r.value),
     smpNote: (eid, note, vel) => call('session_smp_note', [eid, note, vel]),
+    // A note the engine releases after `seconds`.
+    audition: (eid, note, vel, seconds) => call('session_audition', [eid, note, vel, seconds]),
     // Slice starts in frames.
     smpSlices: async (eid) => {
       const r = await call('session_smp_slices', [eid], { readPcm: 1 });

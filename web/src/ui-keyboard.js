@@ -2,7 +2,6 @@
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
 import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT } from './params.js';
-import { KEYBOARD_SCALES } from './audio-engine.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
 export function mountKeyboardBar(container, engine) {
@@ -14,9 +13,10 @@ export function mountKeyboardBar(container, engine) {
   container.appendChild(root);
 
   let baseOctave = 1; // MIDI 24 = C1 (bass range)
-  let holdMode = false;
+  const KB_ID = { TRANSPOSE: 1507, KEY: 1508, SCALE: 1509, BEND_UP: 1510, BEND_DOWN: 1511, BEND: 1512, HOLD: 1513 };
+  const holdOn = () => engine.getParam(KB_ID.HOLD) >= 0.5;
+  const SCALES = engine.scaleList();
   const activeNotes = new Set();
-  const heldLatchNotes = new Set();
   const pointerNoteMap = new Map(); // pointerId -> midiNote
   const keyElemByMidi = new Map(); // midiNote -> DOM element
   const qwertyDown = new Map(); // code -> midiNote
@@ -173,16 +173,7 @@ export function mountKeyboardBar(container, engine) {
   holdBtn.type = 'button';
   holdBtn.className = 's2-toggle is-green kb-hold-btn';
   holdBtn.textContent = 'HOLD';
-  holdBtn.addEventListener('click', () => {
-    holdMode = !holdMode;
-    holdBtn.classList.toggle('is-active', holdMode);
-    if (!holdMode && heldLatchNotes.size > 0) {
-      heldLatchNotes.forEach((n) => {
-        engine.noteOff(n);
-      });
-      heldLatchNotes.clear();
-    }
-  });
+  holdBtn.addEventListener('click', () => engine.setParam(KB_ID.HOLD, holdOn() ? 0 : 1));
 
   const midiBadge = document.createElement('span');
   midiBadge.className = 'kb-midi-badge';
@@ -250,7 +241,7 @@ export function mountKeyboardBar(container, engine) {
   const scaleSel = document.createElement('select');
   scaleSel.className = 's2-select';
   scaleSel.setAttribute('aria-label', 'Scale');
-  KEYBOARD_SCALES.forEach((sc, i) => {
+  SCALES.forEach((sc, i) => {
     const o = document.createElement('option');
     o.value = String(i);
     o.textContent = sc.name;
@@ -446,13 +437,9 @@ export function mountKeyboardBar(container, engine) {
       steps.appendChild(b);
     });
     const tapBtn = mkBtn('s2-toggle is-cyan kb-tempo-tap', 'TAP TEMPO', 'Tap tempo');
-    let taps = [];
     tapBtn.addEventListener('click', () => {
-      const now = performance.now();
-      if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];
-      taps.push(now);
-      if (taps.length > 4) taps.shift();
-      if (taps.length >= 2) setBpm(60000 / ((taps[taps.length - 1] - taps[0]) / (taps.length - 1)));
+      const bpm = engine.tapTempo();
+      if (bpm > 0) setBpm(bpm);
     });
     num.addEventListener('change', () => setBpm(Number(num.value) || bpmNow()));
     range.addEventListener('input', () => setBpm(Number(range.value)));
@@ -540,7 +527,7 @@ export function mountKeyboardBar(container, engine) {
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
   const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
-  const kbPrefs = { keys: 25, tall: false, vel: true, names: false, bendUp: 2, bendDown: 2 };
+  const kbPrefs = { keys: 25, tall: false, vel: true, names: false };
   try {
     Object.assign(kbPrefs, JSON.parse(localStorage.getItem(KB_PREFS_KEY) || '{}'));
   } catch (_) {}
@@ -551,7 +538,7 @@ export function mountKeyboardBar(container, engine) {
   };
   const KEY_COUNTS = [13, 25, 37, 49];
   if (!KEY_COUNTS.includes(kbPrefs.keys)) kbPrefs.keys = 25;
-  const bendRange = (dir) => Math.max(0, Math.min(24, Number(dir > 0 ? kbPrefs.bendUp : kbPrefs.bendDown) || 0));
+  const bendRange = (dir) => Math.round(engine.getParam(dir > 0 ? KB_ID.BEND_UP : KB_ID.BEND_DOWN));
 
   // Pitch wheel (springs back) with up / down range, and mod wheel (stays where it is left)
   const makeWheel = (cls, label, onValue, spring) => {
@@ -614,9 +601,7 @@ export function mountKeyboardBar(container, engine) {
     }
     return false;
   };
-  const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', (v) => {
-    engine.setParam(PARAM_ID.PITCH_BEND_ST, v * bendRange(v), false);
-  }, true);
+  const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', (v) => engine.setParam(KB_ID.BEND, v, false), true);
   const modWheel = makeWheel('kb-wheel-mod', 'Mod wheel', (v) => {
     engine.setParam(PARAM_ID.MOD_WHEEL, v, false);
     // With no Mod Wheel routing in the matrix the wheel drives Macro 1, like a hardware wheel does here
@@ -624,7 +609,7 @@ export function mountKeyboardBar(container, engine) {
   }, false);
   const rangeBox = document.createElement('div');
   rangeBox.className = 'kb-bend-range';
-  const mkRange = (prop, sign, title) => {
+  const mkRange = (id, sign, title) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'kb-bend-btn';
@@ -635,15 +620,15 @@ export function mountKeyboardBar(container, engine) {
       const txt = window.prompt(title + ' (0-24 semitones)', String(bendRange(sign)));
       const v = txt == null ? NaN : Math.abs(Number(txt));
       if (!Number.isFinite(v)) return;
-      kbPrefs[prop] = Math.max(0, Math.min(24, Math.round(v)));
-      saveKbPrefs();
-      paint();
+      engine.setParam(id, v, true);
     });
     paint();
+    rangePaint.push(paint);
     return b;
   };
-  rangeBox.appendChild(mkRange('bendUp', 1, 'Pitch bend up range'));
-  rangeBox.appendChild(mkRange('bendDown', -1, 'Pitch bend down range'));
+  const rangePaint = [];
+  rangeBox.appendChild(mkRange(KB_ID.BEND_UP, 1, 'Pitch bend up range'));
+  rangeBox.appendChild(mkRange(KB_ID.BEND_DOWN, -1, 'Pitch bend down range'));
   wheelsGrp.appendChild(pitchWheel.el);
   wheelsGrp.appendChild(rangeBox);
   wheelsGrp.appendChild(modWheel.el);
@@ -688,9 +673,9 @@ export function mountKeyboardBar(container, engine) {
     sizeBtn.textContent = `${Math.round((NUM_KEYS - 1) / 12)} OCT`;
     keysOuter.classList.toggle('is-tall', !!kbPrefs.tall);
     keysOuter.dataset.keys = String(NUM_KEYS);
-    const tuning = engine.getKeyboardTuning ? engine.getKeyboardTuning() : { key: 0, scale: 0 };
-    const scaleDef = KEYBOARD_SCALES[tuning.scale | 0];
-    const scaleSteps = scaleDef && scaleDef.steps.length < 12 ? scaleDef.steps : null;
+    const tuning = engine.getKeyboardTuning();
+    const scaleDef = SCALES[tuning.scale | 0];
+    const scaleMask = scaleDef && scaleDef.mask !== 0xfff ? scaleDef.mask : 0;
 
     // Count white keys for accurate responsive percentage positioning
     let whiteCount = 0;
@@ -727,10 +712,10 @@ export function mountKeyboardBar(container, engine) {
         key.style.width = `${bw}%`;
       }
 
-      if (scaleSteps) {
+      if (scaleMask) {
         const rel = (((pc - tuning.key) % 12) + 12) % 12;
         if (rel === 0) key.classList.add('is-root');
-        else if (!scaleSteps.includes(rel)) key.classList.add('is-off-scale');
+        else if (!(scaleMask & (1 << rel))) key.classList.add('is-off-scale');
       }
       if (activeNotes.has(midi)) {
         key.classList.add('is-active');
@@ -769,23 +754,13 @@ export function mountKeyboardBar(container, engine) {
     if (el) el.classList.toggle('is-active', !!on);
   }
 
+  // HOLD latching happens in the engine: a key up is ignored and a second press releases the note.
   function triggerKeyOn(midi, velocity) {
     engine.ensureRunning().catch(() => {});
-    if (holdMode) {
-      if (heldLatchNotes.has(midi)) {
-        heldLatchNotes.delete(midi);
-        engine.noteOff(midi);
-      } else {
-        heldLatchNotes.add(midi);
-        engine.noteOn(midi, velocity);
-      }
-      return;
-    }
     engine.noteOn(midi, velocity);
   }
 
   function triggerKeyOff(midi) {
-    if (holdMode) return; // Latched until toggled or hold disabled
     engine.noteOff(midi);
   }
 
@@ -819,7 +794,7 @@ export function mountKeyboardBar(container, engine) {
   });
 
   keysOuter.addEventListener('pointermove', (e) => {
-    if (!pointerNoteMap.has(e.pointerId) || holdMode) return;
+    if (!pointerNoteMap.has(e.pointerId) || holdOn()) return;
     e.preventDefault();
     const prevMidi = pointerNoteMap.get(e.pointerId);
     const nextMidi = midiFromPoint(e.clientX, e.clientY);
@@ -924,9 +899,7 @@ export function mountKeyboardBar(container, engine) {
               } else if (status === 0xd0) {
                 engine.setParam(PARAM_ID.AFTERTOUCH, d1 / 127, false);
               } else if (status === 0xe0 && data.length >= 3) {
-                const raw14 = (d2 << 7) | d1;
-                const bendNorm = (raw14 - 8192) / 8192;
-                engine.setParam(PARAM_ID.PITCH_BEND_ST, bendNorm * bendRange(bendNorm), false);
+                engine.setParam(KB_ID.BEND, (((d2 << 7) | d1) - 8192) / 8192, false);
               } else if (status === 0xb0) {
                 const used = engine.handleMidiCc(d1, d2 / 127);
                 if (d1 === 1) engine.setParam(PARAM_ID.MOD_WHEEL, d2 / 127, false);
@@ -964,8 +937,13 @@ export function mountKeyboardBar(container, engine) {
     alwaysBtn.classList.toggle('is-active', engine.getParam(PARAM_ID.PORTA_ALWAYS) >= 0.5);
 
     glideKnob.setValue(engine.getParam(PARAM_ID.GLIDE_MS));
-    const pb = engine.getParam(PARAM_ID.PITCH_BEND_ST);
-    if (!pitchWheel.busy()) pitchWheel.show(Math.max(-1, Math.min(1, pb / (bendRange(pb) || 1))));
+    if (!pitchWheel.busy()) pitchWheel.show(engine.getParam(KB_ID.BEND));
+    rangePaint.forEach((f) => f());
+    holdBtn.classList.toggle('is-active', holdOn());
+    holdBtn.setAttribute('aria-pressed', holdOn() ? 'true' : 'false');
+    syncTune();
+    keySel.value = String(engine.getKeyboardTuning().key);
+    scaleSel.value = String(engine.getKeyboardTuning().scale);
     if (!modWheel.busy()) modWheel.show(Math.max(0, Math.min(1, engine.getParam(PARAM_ID.MOD_WHEEL))));
 
     const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
@@ -1025,6 +1003,7 @@ export function mountKeyboardBar(container, engine) {
       id === PARAM_ID.PORTA_ALWAYS ||
       id === PARAM_ID.GLIDE_MS ||
       id === PARAM_ID.PITCH_BEND_ST ||
+      (id >= KB_ID.TRANSPOSE && id <= KB_ID.HOLD) ||
       id === PARAM_ID.PATTERN_PLAY ||
       id === PARAM_ID.MOD_WHEEL ||
       id === 1929 ||

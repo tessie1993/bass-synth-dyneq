@@ -142,6 +142,26 @@ pub fn fold_pitch(ctx: &MtCtx, pitch: i32) -> i32 {
     pitch.clamp(0, 127)
 }
 
+/// Number of scales in `SCALE_NAMES`; the last one is chromatic.
+pub const SCALE_COUNT: usize = SCALES.len();
+
+/// Pitch classes of `scale` as bits 0..=11 above the root.
+pub fn scale_mask(scale: usize) -> u16 {
+    SCALES[scale.min(SCALE_COUNT - 1)].iter().fold(0, |m, &s| m | 1 << s)
+}
+
+/// Nearest pitch of `scale` in key `root` (0..=11); ties resolve downward.
+pub fn conform(pitch: i32, root: i32, scale: usize) -> i32 {
+    let ctx = MtCtx {
+        clip_len: 1,
+        root: root.rem_euclid(12),
+        scale,
+        seed: 0,
+        max_notes: 0,
+    };
+    fold_pitch(&ctx, pitch)
+}
+
 /// Scale degree index (may be negative) of an in-scale pitch, counted from the key root at MIDI 0.
 fn degree_of(ctx: &MtCtx, pitch: i32) -> i32 {
     let s = scale_of(ctx);
@@ -844,6 +864,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn scale_masks_and_conform_follow_the_table() {
+        assert_eq!(scale_mask(0), 0b1010_1011_0101);
+        assert_eq!(scale_mask(SCALE_COUNT - 1), 0xFFF);
+        assert_eq!(conform(61, 0, 0), 60);
+        assert_eq!(conform(63, 2, 1), 62);
+        assert_eq!(conform(66, 9, 10), 67);
     }
 
     #[test]

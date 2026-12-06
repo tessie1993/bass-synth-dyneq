@@ -1515,6 +1515,13 @@ export const PARAM_META = (function buildParamMeta() {
   def(1504, 'Arp Gate', 0.01, 2, 1, 0.005, '%', false, 'float');
   def(1505, 'Arp Swing', 0, 0.75, 0, 0.005, '%', false, 'float');
   def(1506, 'Arp Latch', 0, 1, 0, 1, '', false, 'bool');
+  def(1507, 'Keyboard Transpose', -24, 24, 0, 1, 'st', false, 'int');
+  def(1508, 'Keyboard Key', 0, 11, 0, 1, '', false, 'enum');
+  def(1509, 'Keyboard Scale', 0, 12, 12, 1, '', false, 'enum');
+  def(1510, 'Pitch Bend Up Range', 0, 24, 2, 1, 'st', false, 'int');
+  def(1511, 'Pitch Bend Down Range', 0, 24, 2, 1, 'st', false, 'int');
+  def(1512, 'Pitch Wheel', -1, 1, 0, 0.001, '', false, 'float');
+  def(1513, 'Keyboard Hold', 0, 1, 0, 1, '', false, 'bool');
   def(1900, 'Arp Shape', 0, 18, 0, 1, '', false, 'enum');
   def(1901, 'Arp Rate Hz Mode', 0, 1, 0, 1, '', false, 'bool');
   def(1902, 'Arp Rate', 0, 6, 4, 1, '', false, 'enum');
@@ -1540,6 +1547,10 @@ export const PARAM_META = (function buildParamMeta() {
   def(1922, 'Arp Velocity Target', 0, 1, 0.5, 0.005, '%', false, 'float');
   def(1923, 'Arp Launch Quant', 0, 7, 1, 1, '', false, 'enum');
   def(1924, 'Arp Slot', 0, 11, 0, 1, '', false, 'int');
+  def(1925, 'Clip Loop Start', 0, 63, 0, 1, '', false, 'int');
+  def(1926, 'Clip Loop End', 0, 64, 0, 1, '', false, 'int');
+  def(1927, 'Clip Offset', 0, 63, 0, 1, '', false, 'int');
+  def(1928, 'Clip Rate Feel', 0, 2, 0, 1, '', false, 'enum');
   def(1929, 'Clip On', 0, 1, 0, 1, '', false, 'bool');
   def(1930, 'Clip Length', 1, 64, 16, 1, '', false, 'int');
   def(1931, 'Clip KB Span', 0, 1, 0, 1, '', false, 'enum');

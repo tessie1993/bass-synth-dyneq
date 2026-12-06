@@ -4,7 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub mod arp;
+pub mod audition;
 pub mod clip;
+pub mod keyboard;
 pub mod miditools;
 #[rustfmt::skip]
 pub mod factory_arps;
@@ -26,6 +28,7 @@ pub mod osc;
 pub mod patch;
 #[rustfmt::skip]
 pub mod presets;
+pub mod seqbank;
 pub mod session;
 pub mod sidechain;
 pub mod spectral;
@@ -566,6 +569,8 @@ pub struct BassSynthEngine {
     arp: Arp,
     arp_last_note: i32,
     arp_slot: u8,
+    pub kb: keyboard::Keyboard,
+    auditions: audition::Auditions,
     pub clip_params: ClipParams,
     pub clip: Clip,
     pub clip_notes: [i8; CLIP_STEPS],
@@ -670,6 +675,8 @@ impl BassSynthEngine {
             arp: Arp::default(),
             arp_last_note: -1,
             arp_slot: 0,
+            kb: keyboard::Keyboard::default(),
+            auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
             clip: {
                 let mut c = Clip::default();
@@ -791,6 +798,9 @@ impl BassSynthEngine {
         self.porta_always = false;
         self.glide_ms = 0.0;
         self.pitch_bend_st = 0.0;
+        self.kb.bend = 0.0;
+        self.kb.bend_up = 2;
+        self.kb.bend_down = 2;
         self.reset_reference2_additions();
         self.reset_audit_additions();
         self.reset_mixer_additions();
@@ -884,7 +894,24 @@ impl BassSynthEngine {
         }
     }
 
+    /// Keyboard and MIDI input: TRANSPOSE / KEY / SCALE and HOLD apply, then the clip and the arp.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
+        match self.kb.press(note) {
+            keyboard::Press::On(n) => self.input_note_on(n, velocity),
+            keyboard::Press::Off(n) => self.input_note_off(n, 0.5),
+        }
+    }
+
+    /// HOLD on latches keys; off releases every latched key.
+    pub fn set_kb_hold(&mut self, on: bool) {
+        let mut out = [0u8; 128];
+        let n = self.kb.set_hold(on, &mut out);
+        for &note in &out[..n] {
+            self.input_note_off(note, 0.5);
+        }
+    }
+
+    fn input_note_on(&mut self, note: u8, velocity: f32) {
         let quantise = self.clip.is_active() || self.arp.held_len() > 0;
         if !self
             .clip
@@ -896,6 +923,7 @@ impl BassSynthEngine {
 
     /// Note entry after the clip player: through the arp when it is on, else straight to the voices.
     fn seq_note_on(&mut self, note: u8, velocity: f32) {
+        let note = self.kb.conform(note);
         if self.arp_params.enabled {
             self.arp.key_down(note, velocity.clamp(0.05, 1.0), &self.arp_params);
             if self.arp_params.thru {
@@ -907,6 +935,7 @@ impl BassSynthEngine {
     }
 
     fn seq_note_off(&mut self, note: u8, release_velocity: f32) {
+        let note = self.kb.conform(note);
         if self.arp_params.enabled {
             self.arp.key_up(note, &self.arp_params);
             if self.arp_params.thru {
@@ -951,6 +980,12 @@ impl BassSynthEngine {
     }
 
     pub fn note_off_velocity(&mut self, note: u8, release_velocity: f32) {
+        if let Some(n) = self.kb.release(note) {
+            self.input_note_off(n, release_velocity);
+        }
+    }
+
+    fn input_note_off(&mut self, note: u8, release_velocity: f32) {
         if !self.clip.key_up(note, &self.clip_params) {
             self.seq_note_off(note, release_velocity.clamp(0.0, 1.0));
         }
@@ -1164,6 +1199,7 @@ impl BassSynthEngine {
     /// Process a stereo block of `out_l.len()` samples.
     pub fn process_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let frames = out_l.len().min(out_r.len());
+        self.release_auditions(frames);
         let sr = self.sample_rate;
         let mut clip_out = ClipOut::default();
         let mut arp_out = ArpOut::default();
@@ -1406,10 +1442,11 @@ impl BassSynthEngine {
                 self.arp
                     .tick(&self.arp_params, self.bpm, sr, clock, &mut self.rng, &mut arp_out);
                 for k in 0..arp_out.n_off {
-                    self.trigger_note_off(arp_out.offs[k], 0.5);
+                    self.trigger_note_off(self.kb.conform(arp_out.offs[k]), 0.5);
                 }
                 for k in 0..arp_out.n_on {
                     let (n, vel) = arp_out.ons[k];
+                    let n = self.kb.conform(n);
                     self.trigger_note_on(n, vel);
                     self.arp_last_note = n as i32;
                 }
@@ -2609,6 +2646,36 @@ impl BassSynthEngine {
                     self.arp.launch(&self.arp_params);
                 }
             }
+            1507 => self.kb.transpose = v.round().clamp(-24.0, 24.0) as i8,
+            1508 | 1509 => {
+                let k = v.max(0.0).round() as u8;
+                let (key, scale) = if id == 1508 {
+                    (k.min(11), self.kb.scale)
+                } else {
+                    (self.kb.key, k.min(keyboard::CHROMATIC))
+                };
+                if (key, scale) != (self.kb.key, self.kb.scale) {
+                    self.all_notes_off();
+                    self.kb.forget();
+                    self.kb.key = key;
+                    self.kb.scale = scale;
+                }
+            }
+            1510..=1512 => {
+                match id {
+                    1510 => self.kb.bend_up = v.round().clamp(0.0, 24.0) as u8,
+                    1511 => self.kb.bend_down = v.round().clamp(0.0, 24.0) as u8,
+                    _ => self.kb.bend = v.clamp(-1.0, 1.0),
+                }
+                if id == 1512 || self.kb.bend != 0.0 {
+                    self.pitch_bend_st = self.kb.bend_st();
+                }
+            }
+            1513 => self.set_kb_hold(v >= 0.5),
+            1925 => self.clip_params.loop_start = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
+            1926 => self.clip_params.loop_end = v.round().clamp(0.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
+            1927 => self.clip_params.offset = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
+            1928 => self.clip_params.feel = (v.max(0.0).round() as u8).min(2),
             1929 => self.clip_params.enabled = v >= 0.5,
             1930 => self.clip_params.length = v.round().clamp(1.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
             1931 => self.clip_params.kb_span = (v.max(0.0).round() as u8).min(1),
@@ -3135,6 +3202,17 @@ impl BassSynthEngine {
             1922 => self.arp_params.vel_target,
             1923 => self.arp_params.launch_quant as f32,
             1924 => self.arp_slot as f32,
+            1507 => self.kb.transpose as f32,
+            1508 => self.kb.key as f32,
+            1509 => self.kb.scale as f32,
+            1510 => self.kb.bend_up as f32,
+            1511 => self.kb.bend_down as f32,
+            1512 => self.kb.bend,
+            1513 => self.kb.hold as u8 as f32,
+            1925 => self.clip_params.loop_start as f32,
+            1926 => self.clip_params.loop_end as f32,
+            1927 => self.clip_params.offset as f32,
+            1928 => self.clip_params.feel as f32,
             1929 => self.clip_params.enabled as u8 as f32,
             1930 => self.clip_params.length as f32,
             1931 => self.clip_params.kb_span as f32,
