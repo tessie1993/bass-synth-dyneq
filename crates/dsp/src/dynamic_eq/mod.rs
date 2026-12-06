@@ -48,6 +48,11 @@ impl BandChannel {
     }
 }
 
+/// Slopes (dB/oct) offered for the edge high pass and low pass.
+pub const EDGE_SLOPES_DB: [usize; 9] = [6, 12, 18, 24, 36, 48, 72, 96, 120];
+/// Band slope n (1-based param value) is BAND_SLOPES_DB[n - 1] dB/oct.
+pub const BAND_SLOPES_DB: [usize; 5] = [12, 24, 36, 48, 60];
+
 #[derive(Clone, Copy, Debug)]
 pub struct EqBandParams {
     pub enabled: bool,
@@ -162,7 +167,7 @@ pub struct DynamicEqParams {
     // Dedicated Edge High-Pass & Low-Pass (red vertical lines in MAutoDynamicEq!)
     pub hp_enabled: bool,
     pub hp_freq_hz: f32,
-    pub hp_slope_db: usize, // 6, 12, 18, 24, 36, 48, 72, 96, 120
+    pub hp_slope_db: usize, // EDGE_SLOPES_DB
     pub lp_enabled: bool,
     pub lp_freq_hz: f32,
     pub lp_slope_db: usize,
