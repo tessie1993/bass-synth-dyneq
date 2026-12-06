@@ -227,6 +227,14 @@ export function mountSynthUi(container, engine) {
   }
 
   // --- Modulation routing: hold a source and drag it onto a control; routings are edited in popovers ---
+  // The selected source tab owns the knob halos (the others show grey)
+  let selectedSource = 0;
+  function selectSource(src) {
+    if (selectedSource === src) return;
+    selectedSource = src;
+    invalidateHalo();
+    updateKnobModRings();
+  }
   // Every matrix edit is an engine op (crates/wasm/src/matrix.rs); JS shows the result
   const MATRIX_ERRORS = {
     '-1': `All ${MOD_SLOT_COUNT} matrix slots are in use`,
@@ -444,6 +452,7 @@ export function mountSynthUi(container, engine) {
   function bindLongPress(el, src) {
     el.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
+      selectSource(src);
       if (srcDrag) endSourceDrag(false);
       suppressClickEl = null;
       if (e.pointerType === 'touch') lastTouchDown = performance.now();
@@ -2534,7 +2543,7 @@ export function mountSynthUi(container, engine) {
         mod.style.opacity = modRange.active ? '' : '0.35';
         mod.style.left = lo * 100 + '%';
         mod.style.width = (hi - lo) * 100 + '%';
-        if (modRange.active) {
+        if (Number.isFinite(modRange.cur)) {
           dot.style.display = '';
           dot.style.left = clamp01(t + modRange.cur) * 100 + '%';
         } else dot.style.display = 'none';
@@ -2699,14 +2708,37 @@ export function mountSynthUi(container, engine) {
   lowerRow.appendChild(matrixPage.el);
   const syncMatrixRows = matrixPage.sync;
 
-  // Rings: reach and live value per modulated control, straight from the engine's mod view
+  // Rings, straight from the engine: the selected source's halo (engine: mod_knob_view, refreshed when the
+  // matrix or the selection changes), other routes as a grey ring, and the live value (engine: mod_view)
+  let haloCache = null;
+  const invalidateHalo = () => {
+    haloCache = null;
+  };
+  const lighter = (hex) => '#' + [1, 3, 5].map((i) => Math.round((parseInt(hex.substr(i, 2), 16) + 255) / 2).toString(16).padStart(2, '0')).join('');
   function updateKnobModRings() {
     const view = new Map();
     engine.getModView().forEach((m) => view.set(m.id, m));
+    if (!haloCache) {
+      haloCache = new Map();
+      engine.getKnobRoutes(selectedSource).forEach((r) => {
+        if (r.selected) haloCache.set(r.dest, r);
+      });
+    }
     const colorOf = (m) => (m.src < 0 ? '#eefdff' : MOD_SOURCE_COLORS[m.src] || '#2ba6e1');
     knobRegistry.forEach((knobs, pid) => {
       const m = view.get(pid) || null;
-      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(m, m ? colorOf(m) : null);
+      const h = haloCache.get(pid);
+      let ring = null;
+      let color = null;
+      if (h) {
+        ring = { lo: h.lo, hi: h.hi, cur: m ? m.cur : NaN, active: !h.bypassed };
+        const c = MOD_SOURCE_COLORS[h.src] || '#2ba6e1';
+        color = h.negative ? lighter(c) : c;
+      } else if (m) {
+        ring = { lo: m.lo, hi: m.hi, cur: m.cur, active: false };
+        color = '#8a9ba8';
+      }
+      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(ring, color);
     });
     for (let i = 0; i < switchRegistry.length; i++) {
       const w = switchRegistry[i];
@@ -2738,6 +2770,7 @@ export function mountSynthUi(container, engine) {
     drawLfoCanvas();
     fxRack.sync();
     syncMatrixRows();
+    invalidateHalo();
     updateKnobModRings();
   }
 
@@ -2757,6 +2790,7 @@ export function mountSynthUi(container, engine) {
       for (let i = 0; i < fns.length; i++) fns[i]();
     }
     if (matrixSlotOf(id) >= 0) {
+      invalidateHalo();
       syncMatrixRows();
       updateKnobModRings();
     }

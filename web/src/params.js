@@ -1889,7 +1889,7 @@ export function createKnob(container, opts) {
       modRing.setAttribute('d', arcPath(rMod, at(modRange.lo), at(modRange.hi)));
       modRing.style.display = '';
       modRing.style.opacity = modRange.active ? '' : '0.35';
-      if (modRange.active) {
+      if (Number.isFinite(modRange.cur)) {
         const [dx, dy] = polar(rMod, at(modRange.cur));
         modDot.setAttribute('cx', dx.toFixed(2));
         modDot.setAttribute('cy', dy.toFixed(2));

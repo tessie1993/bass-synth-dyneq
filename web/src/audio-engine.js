@@ -776,6 +776,21 @@ export class BassSynthAudioEngine {
     return out;
   }
 
+  // Halo rows for the selected source tab: one per routed matrix row (engine: mod_knob_view).
+  getKnobRoutes(selected) {
+    const st = 9;
+    const b = this.matrixRead('mod_knob_view', [selected | 0], st);
+    const out = [];
+    for (let o = 0; o < b.length; o += st) {
+      const f = b[o + 7] | 0;
+      out.push({
+        dest: b[o], slot: b[o + 1], src: b[o + 2], depth: b[o + 3], bipolar: b[o + 4] >= 0.5, lo: b[o + 5], hi: b[o + 6],
+        bypassed: !!(f & 1), negative: !!(f & 2), selected: !!(f & 4), hasAux: !!(f & 8), others: b[o + 8],
+      });
+    }
+    return out;
+  }
+
   noteExpression(note, kind, value) {
     const n = this._mapNote(Math.max(0, Math.min(127, Number(note) | 0)));
     if (this._workletNode && this._mode === 'worklet') {

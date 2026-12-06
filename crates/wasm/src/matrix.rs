@@ -230,6 +230,34 @@ pub unsafe extern "C" fn mod_view(ptr: *mut WasmHost) -> usize {
     host.engine.mod_view(&mut host.ext_pcm)
 }
 
+/// Halo rows for the selected source tab into the ext PCM buffer; returns the row count.
+#[no_mangle]
+pub unsafe extern "C" fn mod_knob_view(ptr: *mut WasmHost, selected: u32) -> usize {
+    let host = &mut *ptr;
+    host.engine.mod_knob_view(src(selected), &mut host.ext_pcm)
+}
+
+#[no_mangle]
+pub extern "C" fn mod_knob_route_stride() -> u32 {
+    matrix::KNOB_ROUTE_STRIDE as u32
+}
+
+/// Depth drag on a knob for the selected source: like `mod_set_depth`, and the row's halo row (see
+/// `mod_knob_view`) lands at the start of the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn mod_drag_depth(ptr: *mut WasmHost, source: u32, dest: u32, depth: f32) -> i32 {
+    let host = &mut *ptr;
+    let r = code(host.engine.mod_set_depth(src(source), dest, depth), |s| s.map_or(-2, |s| s as i32));
+    if r >= 0 {
+        let n = host.engine.mod_knob_view(src(source), &mut host.ext_pcm);
+        let stride = matrix::KNOB_ROUTE_STRIDE;
+        if let Some(k) = (0..n).find(|&k| host.ext_pcm[k * stride + 1] == r as f32) {
+            host.ext_pcm.copy_within(k * stride..(k + 1) * stride, 0);
+        }
+    }
+    r
+}
+
 #[no_mangle]
 pub extern "C" fn mod_view_stride() -> u32 {
     matrix::MOD_VIEW_STRIDE as u32

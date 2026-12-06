@@ -21,6 +21,9 @@ pub const MOD_VIEW_STRIDE: usize = 6;
 pub const MOD_VIEW_LEN: usize = 1 + NUM_MOD_SLOTS * MOD_VIEW_STRIDE;
 /// Rows listed per source or destination: [slot, other end, bypassed, amount].
 pub const MOD_ROW_STRIDE: usize = 4;
+/// Knob halo per routed row: [dest, slot, source, depth, bipolar, low, high, flags, other sources on the dest];
+/// flags: 1 bypassed, 2 negative depth, 4 the selected source, 8 has an aux source.
+pub const KNOB_ROUTE_STRIDE: usize = 9;
 pub const OSC_FIELDS: u32 = 20;
 /// Smallest amount that counts as a routing (the knob drag clears below it).
 pub const MIN_DEPTH: f32 = 0.01;
@@ -742,16 +745,29 @@ impl BassSynthEngine {
         }
     }
 
-    /// Knob rings: one entry per modulated control (see `MOD_VIEW_STRIDE`). Low / high is the reach of its rows,
-    /// current their value on the newest voice (or with no note playing, the global sources).
-    pub fn mod_view(&self, dst: &mut [f32]) -> usize {
-        if dst.len() < MOD_VIEW_LEN {
-            return 0;
-        }
+    /// Each slot's value now: on the newest voice, or with no note playing what the global sources give.
+    fn mod_current(&self) -> [f32; NUM_MOD_SLOTS] {
         let mut cur = self.mod_live;
         if !self.voices.iter().any(|v| v.active) {
             self.mod_idle_values(&mut cur);
         }
+        cur
+    }
+
+    /// Sum of the live rows into `dest`, in knob fractions (with no note: from the global sources).
+    pub fn mod_dest_value(&self, dest: u32) -> f32 {
+        let cur = self.mod_current();
+        self.mod_slots.iter().zip(cur).filter(|(m, _)| Self::routed(m) && !m.bypass && m.dest == dest).map(|(_, v)| v).sum()
+    }
+
+    /// Knob rings: one entry per modulated control (see `MOD_VIEW_STRIDE`). Low / high is the summed reach of
+    /// its rows; current their value on the newest voice, NaN while no note plays (nothing moves without one).
+    pub fn mod_view(&self, dst: &mut [f32]) -> usize {
+        if dst.len() < MOD_VIEW_LEN {
+            return 0;
+        }
+        let playing = self.voices.iter().any(|v| v.active);
+        let cur = self.mod_live;
         let mut n = 0;
         for (s, m) in self.mod_slots.iter().enumerate() {
             if !Self::routed(m) || m.amount.abs() < 0.002 {
@@ -777,11 +793,41 @@ impl BassSynthEngine {
                 dst[o + 1] += reach.min(0.0);
                 dst[o + 2] += reach.max(0.0);
             }
-            dst[o + 3] += cur[s];
+            dst[o + 3] += if playing { cur[s] } else { f32::NAN };
             dst[o + 5] = 1.0;
         }
         dst[0] = n as f32;
         1 + n * MOD_VIEW_STRIDE
+    }
+
+    /// One entry per routed row (see `KNOB_ROUTE_STRIDE`), for the halo of the selected source tab `sel`.
+    /// Low / high are the row's reach from the knob position before clamping: unidirectional from the knob to
+    /// knob + depth, bidirectional knob - |depth| .. knob + |depth|; depth is AMOUNT x OUTPUT.
+    pub fn mod_knob_view(&self, sel: ModSource, dst: &mut [f32]) -> usize {
+        let mut n = 0;
+        for (s, m) in self.mod_slots.iter().enumerate() {
+            if !Self::routed(m) || dst.len() < (n + 1) * KNOB_ROUTE_STRIDE {
+                continue;
+            }
+            let d = m.amount * m.output;
+            let (lo, hi) = if m.bipolar { (-d.abs(), d.abs()) } else { (d.min(0.0), d.max(0.0)) };
+            let flags = m.bypass as u32 | ((d < 0.0) as u32) << 1 | ((m.source == sel) as u32) << 2 | ((m.aux != ModSource::None) as u32) << 3;
+            let others = self.mod_slots.iter().enumerate().filter(|&(k, o)| k != s && Self::routed(o) && o.dest == m.dest && o.source != m.source).count();
+            let o = n * KNOB_ROUTE_STRIDE;
+            dst[o..o + KNOB_ROUTE_STRIDE].copy_from_slice(&[
+                m.dest as f32,
+                s as f32,
+                m.source as u8 as f32,
+                d,
+                m.bipolar as u8 as f32,
+                lo,
+                hi,
+                flags as f32,
+                others as f32,
+            ]);
+            n += 1;
+        }
+        n
     }
 
     /// Per-note expression from MIDI / MPE: 0 pressure (poly aftertouch, 0..1), 1 X (per-note bend, -1..1),

@@ -214,12 +214,40 @@ fn knob_ring_reports_reach_and_the_live_value_with_curve_and_velocity() {
 }
 
 #[test]
-fn knob_ring_with_no_note_follows_global_sources() {
+fn knob_ring_does_not_move_without_a_note() {
     let mut e = eng();
     e.mod_set_depth(src(WHEEL), 182, 0.6).unwrap();
     e.set_param(1800, 0.5);
     let v = view(&e);
-    assert!((v[0][3] - 0.3).abs() < 1e-6);
+    assert!(v[0][3].is_nan() && v[0][5] == 1.0, "reach shown, no live value");
+    assert!((e.mod_dest_value(182) - 0.3).abs() < 1e-6, "the global sources still give the value");
+    e.note_on(57, 1.0);
+    render(&mut e, 480);
+    assert!((view(&e)[0][3] - 0.3).abs() < 1e-6);
+}
+
+fn knob(e: &BassSynthEngine, sel: u8) -> Vec<[f32; KNOB_ROUTE_STRIDE]> {
+    let mut buf = [0.0; NUM_MOD_SLOTS * KNOB_ROUTE_STRIDE];
+    let n = e.mod_knob_view(src(sel), &mut buf);
+    buf[..n * KNOB_ROUTE_STRIDE].chunks(KNOB_ROUTE_STRIDE).map(|c| c.try_into().unwrap()).collect()
+}
+
+#[test]
+fn knob_halo_rows_give_range_flags_and_other_sources() {
+    let mut e = eng();
+    let a = e.mod_set_depth(src(LFO1), 118, 0.6).unwrap().unwrap();
+    let b = e.mod_set_depth(src(MACRO1), 118, -0.3).unwrap().unwrap();
+    e.mod_slots[b].bipolar = true;
+    e.mod_slots[b].aux = src(WHEEL);
+    e.set_param(1820 + b as u32, 0.5);
+    e.mod_slots[a].bypass = true;
+    let rows = knob(&e, LFO1);
+    assert_eq!(rows.len(), 2);
+    let (ra, rb) = (rows[0], rows[1]);
+    assert_eq!((ra[0], ra[1], ra[2], ra[3], ra[5], ra[6]), (118.0, a as f32, LFO1 as f32, 0.6, 0.0, 0.6), "uni: knob .. knob + depth");
+    assert_eq!((ra[7] as u32, ra[8]), (1 | 4, 1.0), "bypassed, selected, one other source");
+    assert_eq!((rb[3], rb[4], rb[5], rb[6]), (-0.15, 1.0, -0.15, 0.15), "bi: +/- depth, OUTPUT scales it");
+    assert_eq!(rb[7] as u32, 2 | 8, "negative, has aux, not selected");
 }
 
 #[test]
@@ -280,7 +308,7 @@ fn note_expression_reaches_only_its_note() {
 }
 
 fn idle_current(e: &BassSynthEngine, dest: f32) -> f32 {
-    view(e).iter().find(|r| r[0] == dest).map_or(0.0, |r| r[3])
+    e.mod_dest_value(dest as u32)
 }
 
 #[test]
