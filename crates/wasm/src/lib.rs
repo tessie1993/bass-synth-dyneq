@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod clips;
+mod formats;
 mod lfo;
 
 use bass_synth_dsp::session::input::INST_STATE_LEN;

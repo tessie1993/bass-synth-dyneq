@@ -16,6 +16,7 @@ version = "0.1.0"
 name = "bass-synth-formats"
 version = "0.1.0"
 dependencies = [
+ "bass-synth-dsp",
  "midly",
  "minicbor",
  "miniz_oxide",

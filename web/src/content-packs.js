@@ -20,51 +20,6 @@ class _CpError extends Error {
   }
 }
 
-export function contentParseWav(buf) {
-  return _cpParseWav(buf);
-}
-
-function _cpParseWav(buf) {
-  const dv = new DataView(buf);
-  if (dv.byteLength < 44 || dv.getUint32(0, false) !== 0x52494646 || dv.getUint32(8, false) !== 0x57415645) {
-    throw new _CpError('missing', 'Not a WAV file');
-  }
-  let pos = 12;
-  let fmt = null;
-  while (pos + 8 <= dv.byteLength) {
-    const id = dv.getUint32(pos, false);
-    const size = dv.getUint32(pos + 4, true);
-    const body = pos + 8;
-    if (id === 0x666d7420) {
-      fmt = {
-        format: dv.getUint16(body, true),
-        channels: dv.getUint16(body + 2, true),
-        sampleRate: dv.getUint32(body + 4, true),
-        bits: dv.getUint16(body + 14, true),
-      };
-    } else if (id === 0x64617461 && fmt) {
-      const bytes = fmt.bits >> 3;
-      const frames = Math.floor(Math.min(size, dv.byteLength - body) / (bytes * fmt.channels));
-      const pcm = new Float32Array(frames);
-      for (let i = 0; i < frames; i++) {
-        let sum = 0;
-        for (let c = 0; c < fmt.channels; c++) {
-          const at = body + (i * fmt.channels + c) * bytes;
-          if (fmt.format === 3 && bytes === 4) sum += dv.getFloat32(at, true);
-          else if (bytes === 2) sum += dv.getInt16(at, true) / 32768;
-          else if (bytes === 3) sum += ((dv.getInt8(at + 2) << 16) | dv.getUint16(at, true)) / 8388608;
-          else if (bytes === 1) sum += (dv.getUint8(at) - 128) / 128;
-          else throw new _CpError('missing', 'Unsupported WAV encoding');
-        }
-        pcm[i] = sum / fmt.channels;
-      }
-      return { pcm, sampleRate: fmt.sampleRate };
-    }
-    pos = body + size + (size & 1);
-  }
-  throw new _CpError('missing', 'WAV has no audio data');
-}
-
 export function createContentLibrary(engine, baseHref) {
   const base = new URL('packs/', baseHref || document.baseURI).href;
   const listeners = new Set();
@@ -165,7 +120,12 @@ export function createContentLibrary(engine, baseHref) {
   async function loadAudio(pack, item) {
     if (audioCache.has(item.id)) return audioCache.get(item.id);
     const res = await fetchRes(`${pack.slug}/${item.file}`, false);
-    const audio = _cpParseWav(await res.arrayBuffer());
+    let audio;
+    try {
+      audio = engine.parseWav(await res.arrayBuffer());
+    } catch (err) {
+      throw new _CpError('missing', err && err.message);
+    }
     audioCache.set(item.id, audio);
     if (audioCache.size > 48) audioCache.delete(audioCache.keys().next().value);
     return audio;
