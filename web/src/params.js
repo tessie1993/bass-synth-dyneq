@@ -1252,7 +1252,7 @@ export function freqToNoteName(hz) {
   return name + octave;
 }
 
-// Build authoritative PARAM_META map (0..=751)
+// PARAM_META: every engine param id. Defaults follow the engine's Init patch (checked by scripts/check_param_meta.mjs).
 export const PARAM_META = (function buildParamMeta() {
   const meta = {};
   const def = (id, name, min, max, dflt, step, unit, log, type) => {
@@ -1272,8 +1272,8 @@ export const PARAM_META = (function buildParamMeta() {
   // Global 0..13
   def(0, 'Master Gain', 0, 1.5, 0.78, 0.01, '%', false, 'float');
   def(1, 'BPM', 40, 240, 128, 0.5, 'BPM', false, 'float');
-  def(2, 'Mono Mode', 0, 1, 1, 1, '', false, 'bool');
-  def(3, 'Glide Time', 0, 1500, 105, 1, 'ms', false, 'float');
+  def(2, 'Mono Mode', 0, 1, 0, 1, '', false, 'bool');
+  def(3, 'Glide Time', 0, 1500, 0, 1, 'ms', false, 'float');
   def(1800, 'Mod Wheel', 0, 1, 0, 0.005, '%', false, 'float');
   def(1801, 'Aftertouch', 0, 1, 0, 0.005, '%', false, 'float');
   def(1803, 'Porta Curve', -1, 1, 0.5, 0.01, '', false, 'float');
@@ -1335,7 +1335,7 @@ export const PARAM_META = (function buildParamMeta() {
     def(2310 + c * 2, `${n} Bus 1 Send`, 0, 1, 0, 0.01, '%', false, 'float');
     def(2311 + c * 2, `${n} Bus 2 Send`, 0, 1, 0, 0.01, '%', false, 'float');
   });
-  def(2305, 'SUB Route', 0, 5, 0, 1, '', false, 'enum');
+  def(2305, 'SUB Route', 0, 5, 3, 1, '', false, 'enum');
   for (let f = 0; f < 2; f++) {
     def(2330 + f, `Filter ${f + 1} Level`, -36, 12, 0, 0.1, 'dB', false, 'float');
     def(2332 + f, `Filter ${f + 1} Output`, 0, 2, 0, 1, '', false, 'enum');
@@ -1346,9 +1346,9 @@ export const PARAM_META = (function buildParamMeta() {
   def(2345, 'Direct Level', -48, 3, 0, 0.1, 'dB', false, 'float');
   for (let s = 0; s < MOD_SLOT_COUNT; s++) def(matrixAuxCurveParam(s), `Matrix ${s + 1} Aux Curve`, -1, 1, 0, 0.01, '', false, 'float');
   def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
-  def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
+  def(19, 'Porta Always', 0, 1, 0, 1, '', false, 'bool');
   def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
-  def(5, 'Filter Series', 0, 1, 1, 1, '', false, 'bool');
+  def(5, 'Filter Series', 0, 1, 0, 1, '', false, 'bool');
   def(8, 'Pattern Play', 0, 1, 0, 1, '', false, 'bool');
   def(9, 'Pattern Index', 0, 4, 0, 1, '', false, 'enum');
   for (let m = 0; m < 8; m++) {
@@ -1379,16 +1379,16 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 16, `${p} Warp 2 Amt`, 0, 1, 0, 0.005, '%', false, 'float');
     def(b + 17, `${p} Pan`, -1, 1, 0, 0.01, '', false, 'float');
     def(b + 18, `${p} Level`, 0, 1.25, 0.8, 0.005, '%', false, 'float');
-    def(b + 19, `${p} Route`, 0, 5, 0, 1, '', false, 'enum');
+    def(b + 19, `${p} Route`, 0, 5, i === 0 ? 0 : 3, 1, '', false, 'enum');
   }
 
   // Sub (160..165)
-  def(160, 'Sub Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(160, 'Sub Enabled', 0, 1, 0, 1, '', false, 'bool');
   def(161, 'Sub Shape', 0, 5, 0, 1, '', false, 'enum');
   def(162, 'Sub Octave', -3, 2, -1, 1, 'oct', false, 'int');
   def(163, 'Sub Level', 0, 1.25, 0.75, 0.005, '%', false, 'float');
   def(164, 'Sub Pan', -1, 1, 0, 0.01, '', false, 'float');
-  def(165, 'Sub Direct Out', 0, 1, 1, 1, '', false, 'bool');
+  def(165, 'Sub Direct Out', 0, 1, 0, 1, '', false, 'bool');
 
   // Noise (170..175)
   def(170, 'Noise Enabled', 0, 1, 0, 1, '', false, 'bool');
@@ -1396,14 +1396,14 @@ export const PARAM_META = (function buildParamMeta() {
   def(172, 'Noise Level', 0, 1, 0.25, 0.005, '%', false, 'float');
   def(173, 'Noise Pitch', 0, 1, 0.55, 0.005, '%', false, 'float');
   def(174, 'Noise One-Shot', 0, 1, 1, 1, '', false, 'bool');
-  def(175, 'Noise Route', 0, 5, 0, 1, '', false, 'enum');
+  def(175, 'Noise Route', 0, 5, 3, 1, '', false, 'enum');
 
   // Filters 1 & 2 (180..199)
   for (let f = 0; f < 2; f++) {
     const b = 180 + f * 10;
     const lbl = `Filter ${f + 1}`;
-    def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${lbl} Type`, 0, 86, 1, 1, '', false, 'enum');
+    def(b + 0, `${lbl} Enabled`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 1, `${lbl} Type`, 0, 86, f === 0 ? 20 : 1, 1, '', false, 'enum');
     def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
     def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
     def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
@@ -1418,11 +1418,11 @@ export const PARAM_META = (function buildParamMeta() {
   for (let e = 0; e < 4; e++) {
     const b = e < 3 ? 200 + e * 10 : 290;
     const lbl = `ENV ${e + 1}`;
-    def(b + 0, `${lbl} Attack`, 0.5, 5000, 4, 0.5, 'ms', true, 'float');
+    def(b + 0, `${lbl} Attack`, 0.5, 5000, e === 0 ? 0.5 : 4, 0.5, 'ms', true, 'float');
     def(b + 1, `${lbl} Hold`, 0, 2000, 0, 1, 'ms', false, 'float');
-    def(b + 2, `${lbl} Decay`, 5, 8000, 350, 1, 'ms', true, 'float');
-    def(b + 3, `${lbl} Sustain`, 0, 1, 0.72, 0.005, '%', false, 'float');
-    def(b + 4, `${lbl} Release`, 5, 8000, 180, 1, 'ms', true, 'float');
+    def(b + 2, `${lbl} Decay`, 5, 8000, e === 0 ? 1000 : 350, 1, 'ms', true, 'float');
+    def(b + 3, `${lbl} Sustain`, 0, 1, e === 0 ? 1 : 0.72, 0.005, '%', false, 'float');
+    def(b + 4, `${lbl} Release`, 5, 8000, e === 0 ? 15 : 180, 1, 'ms', true, 'float');
     def(b + 5, `${lbl} Delay`, 0, 2000, 0, 1, 'ms', false, 'float');
     def(b + 6, `${lbl} Curve`, -1, 1, 0, 0.01, '', false, 'float');
     def(b + 7, `${lbl} Loop`, 0, 1, 0, 1, '', false, 'bool');
@@ -1459,17 +1459,17 @@ export const PARAM_META = (function buildParamMeta() {
   }
 
   // FX Rack (270..287)
-  def(270, 'Dist Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(270, 'Dist Enabled', 0, 1, 0, 1, '', false, 'bool');
   def(271, 'Dist Type', 0, 11, 0, 1, '', false, 'enum');
   def(272, 'Dist Drive', 0, 1, 0.35, 0.005, '%', false, 'float');
   def(273, 'Dist Mix', 0, 1, 0.65, 0.005, '%', false, 'float');
   def(274, 'Dist Split Hz', 20, 500, 110, 1, 'Hz', true, 'float');
-  def(275, 'Hyper Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(275, 'Hyper Enabled', 0, 1, 0, 1, '', false, 'bool');
   def(276, 'Hyper Mix', 0, 1, 0.28, 0.005, '%', false, 'float');
   def(277, 'Hyper Detune', 0, 1, 0.35, 0.005, '%', false, 'float');
   def(278, 'Dim Size', 0, 1, 0.3, 0.005, '%', false, 'float');
   def(279, 'Dim Mix', 0, 1, 0.22, 0.005, '%', false, 'float');
-  def(280, 'OTT Enabled', 0, 1, 1, 1, '', false, 'bool');
+  def(280, 'OTT Enabled', 0, 1, 0, 1, '', false, 'bool');
   def(281, 'OTT Depth', 0, 1, 0.35, 0.005, '%', false, 'float');
   def(282, 'OTT Time', 0, 1, 0.35, 0.005, '%', false, 'float');
   def(283, 'Delay Enabled', 0, 1, 0, 1, '', false, 'bool');
@@ -1540,7 +1540,7 @@ export const PARAM_META = (function buildParamMeta() {
   def(1922, 'Arp Velocity Target', 0, 1, 0.5, 0.005, '%', false, 'float');
   def(1923, 'Arp Launch Quant', 0, 7, 1, 1, '', false, 'enum');
   def(1924, 'Arp Slot', 0, 11, 0, 1, '', false, 'int');
-  def(1929, 'Clip On', 0, 1, 1, 1, '', false, 'bool');
+  def(1929, 'Clip On', 0, 1, 0, 1, '', false, 'bool');
   def(1930, 'Clip Length', 1, 64, 16, 1, '', false, 'int');
   def(1931, 'Clip KB Span', 0, 1, 0, 1, '', false, 'enum');
   def(1932, 'Clip Transpose', -24, 24, 0, 1, 'st', false, 'int');
@@ -1590,25 +1590,28 @@ export const PARAM_META = (function buildParamMeta() {
   def(422, 'Analyzer Paused', 0, 1, 0, 1, '', false, 'bool');
 
   // EQ Bands 0..6 (500..709) & Harmonics DynByFund (710..716)
-  const bandDefaultFreqs = [55, 120, 260, 650, 1600, 4200, 9500];
+  const bandDefaultFreqs = [60, 120, 250, 650, 1800, 4200, 9500];
+  const bandDefaultTypes = [1, 0, 0, 0, 0, 0, 2];
+  const bandDefaultQs = [0.7, 1.2, 1.2, 1.2, 1.2, 1.2, 0.7];
+  const bandDefaultThresholds = [-20, -24, -24, -24, -28, -24, -24];
   for (let band = 0; band < 7; band++) {
     const b = 500 + band * 30;
     const p = `Band ${band + 1}`;
-    def(b + 0, `${p} Enabled`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 1, `${p} Filter Type`, 0, 13, 0, 1, '', false, 'enum');
+    def(b + 0, `${p} Enabled`, 0, 1, band === 0 ? 1 : 0, 1, '', false, 'bool');
+    def(b + 1, `${p} Filter Type`, 0, 13, bandDefaultTypes[band], 1, '', false, 'enum');
     def(b + 2, `${p} Frequency`, 20, 20000, bandDefaultFreqs[band], 1, 'Hz', true, 'float');
     def(b + 3, `${p} Gain`, -24, 24, 0, 0.05, 'dB', false, 'float');
-    def(b + 4, `${p} Q`, 0.1, 16, 1.0, 0.02, 'Q', true, 'float');
+    def(b + 4, `${p} Q`, 0.1, 16, bandDefaultQs[band], 0.02, 'Q', true, 'float');
     def(b + 5, `${p} Slope`, 1, 5, 1, 1, '', false, 'int');
     def(b + 6, `${p} Channel`, 0, 2, 0, 1, '', false, 'enum');
     def(b + 7, `${p} Dyn Enabled`, 0, 1, 1, 1, '', false, 'bool');
     def(b + 8, `${p} Dynamics`, -24, 24, 0, 0.05, 'dB', false, 'float');
-    def(b + 9, `${p} Threshold`, -60, 0, -24, 0.1, 'dB', false, 'float');
+    def(b + 9, `${p} Threshold`, -60, 0, bandDefaultThresholds[band], 0.1, 'dB', false, 'float');
     def(b + 10, `${p} Level Gain`, -24, 24, 0, 0.1, 'dB', false, 'float');
     def(b + 11, `${p} Attack`, 0, 500, 0, 0.5, 'ms', false, 'float');
     def(b + 12, `${p} Release`, 0, 2000, 0, 1, 'ms', false, 'float');
     def(b + 13, `${p} Transient Mix`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 14, `${p} RMS`, 0, 100, 0, 0.5, 'ms', false, 'float');
+    def(b + 14, `${p} RMS`, 0, 100, 10, 0.5, 'ms', false, 'float');
     def(b + 15, `${p} Peak Hold`, 0, 200, 0, 1, 'ms', false, 'float');
     def(b + 16, `${p} Det Delay`, 0, 50, 0, 0.5, 'ms', false, 'float');
     def(b + 17, `${p} Channel Link`, 0, 1, 1, 0.01, '%', false, 'float');
@@ -1616,10 +1619,10 @@ export const PARAM_META = (function buildParamMeta() {
     def(b + 20, `${p} Input Tap`, 0, 1, 0, 1, '', false, 'bool');
     def(b + 21, `${p} Transfer Shape`, 0, 2, 1, 1, '', false, 'enum');
     def(b + 22, `${p} BP Enabled`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 23, `${p} BP Freq`, 20, 20000, 1000, 1, 'Hz', true, 'float');
-    def(b + 24, `${p} BP Q`, 0.2, 16, 1.5, 0.05, 'Q', true, 'float');
+    def(b + 23, `${p} BP Freq`, 20, 20000, 200, 1, 'Hz', true, 'float');
+    def(b + 24, `${p} BP Q`, 0.2, 16, 1, 0.05, 'Q', true, 'float');
     def(b + 25, `${p} Harm Depth`, -1, 1, 0, 0.01, '%', false, 'float');
-    def(b + 26, `${p} Harm Linear`, 0, 1, 0, 1, '', false, 'bool');
+    def(b + 26, `${p} Harm Linear`, 0, 1, 1, 1, '', false, 'bool');
     def(b + 27, `${p} Harm Semitones`, 1, 24, 12, 0.1, 'st', false, 'float');
     def(b + 28, `${p} Harm Max Count`, 0, 6, 4, 1, '', false, 'int');
     def(b + 29, `${p} Harm Grid Mask`, 0, 63, 63, 1, '', false, 'int');
