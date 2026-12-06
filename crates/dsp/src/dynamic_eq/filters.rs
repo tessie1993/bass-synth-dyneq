@@ -519,7 +519,9 @@ fn butterworth_stage_q(num_biquads: usize, stage: usize) -> f32 {
     butterworth_pole_q(num_biquads * 2, stage)
 }
 
+/// Q of pole pair `pair_idx`; odd orders put the pairs at kπ/n next to the real pole.
 fn butterworth_pole_q(total_poles: usize, pair_idx: usize) -> f32 {
-    let angle = PI * (2.0 * pair_idx as f32 + 1.0) / (2.0 * total_poles as f32);
+    let odd = (total_poles % 2) as f32;
+    let angle = PI * (2.0 * pair_idx as f32 + 1.0 + odd) / (2.0 * total_poles as f32);
     1.0 / (2.0 * angle.cos().max(0.05))
 }

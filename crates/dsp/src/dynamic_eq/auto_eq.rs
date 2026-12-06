@@ -32,12 +32,10 @@ pub struct AutoEqAnalyzer {
     fft_re: Vec<f32>,
     fft_im: Vec<f32>,
 
-    /// Live smoothed spectrum (128 log bins, in dB from -96 to +6)
+    /// Live smoothed spectrum of the EQ input (128 log bins, in dB from -96 to +6)
     pub live_db: [f32; SPEC_BINS],
     /// Peak hold spectrum
     pub peak_db: [f32; SPEC_BINS],
-    /// Pre-EQ live spectrum (for before/after comparison)
-    pub pre_live_db: [f32; SPEC_BINS],
 
     /// Long-term accumulated "Ideal / Source" curve
     pub source_db: [f32; SPEC_BINS],
@@ -69,7 +67,6 @@ impl AutoEqAnalyzer {
             fft_im: vec![0.0; FFT_SIZE],
             live_db: [-96.0; SPEC_BINS],
             peak_db: [-96.0; SPEC_BINS],
-            pre_live_db: [-96.0; SPEC_BINS],
             source_db: [-48.0; SPEC_BINS],
             source_has_data: false,
             analyzing_source: false,

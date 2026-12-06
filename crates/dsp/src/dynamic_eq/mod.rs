@@ -12,6 +12,8 @@ pub mod auto_eq;
 pub mod detector;
 pub mod filters;
 pub mod harmonics;
+#[cfg(test)]
+mod tests;
 
 use crate::dynamic_eq::auto_eq::{AutoEqAnalyzer, SPEC_BINS};
 use crate::dynamic_eq::detector::{BandDetector, BandDynamicsParams};
@@ -250,6 +252,7 @@ struct BandRuntime {
     effective_dyn: BandDynamicsParams,
     smoothed_dyn_l: f32,
     smoothed_dyn_r: f32,
+    ctl_dyn: (f32, f32),
     effective_freq: f32,
     effective_gain: f32,
     effective_q: f32,
@@ -267,6 +270,7 @@ impl BandRuntime {
             effective_dyn: BandDynamicsParams::default(),
             smoothed_dyn_l: 0.0,
             smoothed_dyn_r: 0.0,
+            ctl_dyn: (0.0, 0.0),
             effective_freq: 1000.0,
             effective_gain: 0.0,
             effective_q: 1.0,
@@ -279,6 +283,7 @@ impl BandRuntime {
         self.harmonics.reset();
         self.smoothed_dyn_l = 0.0;
         self.smoothed_dyn_r = 0.0;
+        self.ctl_dyn = (0.0, 0.0);
     }
 }
 
@@ -310,6 +315,8 @@ pub struct MAutoDynamicEq {
     // Live Telemetry arrays for UI
     pub static_curve_db: [f32; SPEC_BINS],
     pub dynamic_curve_db: [f32; SPEC_BINS],
+    /// Static then live curve of the right / side channel; the two above are left / mid.
+    pub curve_rs_db: [f32; 2 * SPEC_BINS],
     pub band_dyn_gain_db: [f32; NUM_EQ_BANDS],
     pub band_eff_freq_hz: [f32; NUM_EQ_BANDS],
     pub band_det_level_db: [f32; NUM_EQ_BANDS],
@@ -339,6 +346,12 @@ pub struct MAutoDynamicEq {
     eqm_gain_db: [f32; NUM_EQ_BANDS],
     eqm_dyn_db: [f32; NUM_EQ_BANDS],
     eqm_q_mul: [f32; NUM_EQ_BANDS],
+    /// Control inputs of the last control tick, reused when params change between ticks.
+    ctl_pitch_hz: f32,
+    ctl_shift_st: f32,
+    ctl_freq_st: [f32; NUM_EQ_BANDS],
+    ctl_gain_db: [f32; NUM_EQ_BANDS],
+    ctl_dyn_db: [f32; NUM_EQ_BANDS],
 }
 
 const EQ_ON_FADE_S: f32 = 0.005;
@@ -374,6 +387,7 @@ impl MAutoDynamicEq {
             analyzer: AutoEqAnalyzer::new(sample_rate),
             static_curve_db: [0.0; SPEC_BINS],
             dynamic_curve_db: [0.0; SPEC_BINS],
+            curve_rs_db: [0.0; 2 * SPEC_BINS],
             band_dyn_gain_db: [0.0; NUM_EQ_BANDS],
             band_eff_freq_hz: [55.0, 120.0, 260.0, 650.0, 1600.0, 4200.0, 9500.0],
             band_det_level_db: [-96.0; NUM_EQ_BANDS],
@@ -393,6 +407,11 @@ impl MAutoDynamicEq {
             eqm_gain_db: [0.0; NUM_EQ_BANDS],
             eqm_dyn_db: [0.0; NUM_EQ_BANDS],
             eqm_q_mul: [1.0; NUM_EQ_BANDS],
+            ctl_pitch_hz: 55.0,
+            ctl_shift_st: 0.0,
+            ctl_freq_st: [0.0; NUM_EQ_BANDS],
+            ctl_gain_db: [0.0; NUM_EQ_BANDS],
+            ctl_dyn_db: [0.0; NUM_EQ_BANDS],
         };
         eq.recompute_all_filters(55.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
         eq.update_curve_telemetry();
@@ -460,13 +479,13 @@ impl MAutoDynamicEq {
                 b.dynamics.dynamic_gain_db = 0.0;
             }
         }
-        self.recompute_all_filters(55.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
-        self.update_curve_telemetry();
+        self.refresh_eq_curves();
     }
 
-    /// Recompute all filter cascades and update static/dynamic curve telemetry immediately.
+    /// Redesigns every filter from the current params with the pitch, matrix offsets, modulator
+    /// positions and dynamic gains of the last control tick, then updates the curve telemetry.
     pub fn refresh_eq_curves(&mut self) {
-        self.recompute_all_filters(55.0, 0.0, &[0.0; 7], &[0.0; 7], &[0.0; 7]);
+        self.redesign_all(false);
         self.update_curve_telemetry();
     }
 
@@ -511,8 +530,19 @@ impl MAutoDynamicEq {
         synth_band_gain_db: &[f32; NUM_EQ_BANDS],
         synth_band_dyn_db: &[f32; NUM_EQ_BANDS],
     ) {
+        self.ctl_pitch_hz = tracked_pitch_hz;
+        self.ctl_shift_st = synth_shift_mod_st;
+        self.ctl_freq_st = *synth_band_freq_st;
+        self.ctl_gain_db = *synth_band_gain_db;
+        self.ctl_dyn_db = *synth_band_dyn_db;
+        self.redesign_all(true);
+    }
+
+    /// `tick`: a control tick that advances the modulators and takes the latest dynamic gains.
+    fn redesign_all(&mut self, tick: bool) {
         let sr = self.sample_rate;
-        let dt = 16.0 / sr;
+        let dt = if tick { 16.0 / sr } else { 0.0 };
+        let tracked_pitch_hz = self.ctl_pitch_hz;
         self.analyzer.smoothness_pct = self.params.smoothness_pct;
 
         // Tick the 4 dedicated MAutoDynamicEq modulators!
@@ -533,12 +563,16 @@ impl MAutoDynamicEq {
                     // Direct Pitch Tracking: locks target band frequency to played bass pitch + semitone offset!
                     let target_hz = (tracked_pitch_hz * semitones_to_ratio(mp.pitch_offset_st))
                         .clamp(22.0, sr * 0.44);
+                    let base_f = self.params.bands[b_idx].freq_hz;
                     if mp.target_param == EqModTarget::BandFreq {
-                        let base_f = self.params.bands[b_idx].freq_hz;
                         let mix = mp.depth.abs().clamp(0.0, 1.0);
                         // Geometric interpolation in log-frequency space
                         let log_f = base_f.log2() * (1.0 - mix) + target_hz.log2() * mix;
                         mod_freq_override[b_idx] = Some(2.0_f32.powf(log_f));
+                    } else {
+                        // Key tracking: distance of the pitch from the band, full scale at two octaves.
+                        let v = (0.5 * (target_hz / base_f.max(1.0)).log2()).clamp(-1.0, 1.0) * mp.depth;
+                        apply_mod_target(mp.target_param, b_idx, v, &mut mod_freq_st, &mut mod_gain_db, &mut mod_dyn_db, &mut mod_q_mul);
                     }
                 }
                 EqModMode::Lfo => {
@@ -569,9 +603,10 @@ impl MAutoDynamicEq {
         self.eqm_dyn_db = mod_dyn_db;
         self.eqm_q_mul = mod_q_mul;
         self.recompute_edges();
+        let (shift, f_st, g_db, d_db) = (self.ctl_shift_st, self.ctl_freq_st, self.ctl_gain_db, self.ctl_dyn_db);
         let mut total_gr = 0.0_f32;
         for i in 0..NUM_EQ_BANDS {
-            total_gr += self.recompute_band(i, synth_shift_mod_st, synth_band_freq_st, synth_band_gain_db, synth_band_dyn_db);
+            total_gr += self.recompute_band(i, shift, &f_st, &g_db, &d_db, tick);
         }
         self.total_gr_db = total_gr.clamp(-36.0, 36.0);
     }
@@ -609,6 +644,7 @@ impl MAutoDynamicEq {
         synth_band_freq_st: &[f32; NUM_EQ_BANDS],
         synth_band_gain_db: &[f32; NUM_EQ_BANDS],
         synth_band_dyn_db: &[f32; NUM_EQ_BANDS],
+        fresh_dyn: bool,
     ) -> f32 {
         let sr = self.sample_rate;
         let global_shift_ratio = semitones_to_ratio(self.params.shift_st + synth_shift_mod_st);
@@ -649,8 +685,11 @@ impl MAutoDynamicEq {
 
             rt.detector.update_filters(bp.filter_type, eff_f, eff_q, &rt.effective_dyn, sr);
 
-            let dyn_l = rt.smoothed_dyn_l * dw;
-            let dyn_r = rt.smoothed_dyn_r * dw;
+            if fresh_dyn {
+                rt.ctl_dyn = (rt.smoothed_dyn_l, rt.smoothed_dyn_r);
+            }
+            let dyn_l = rt.ctl_dyn.0 * dw;
+            let dyn_r = rt.ctl_dyn.1 * dw;
             let avg_dyn = 0.5 * (dyn_l + dyn_r);
 
             rt.effective_freq = eff_f;
@@ -723,7 +762,7 @@ impl MAutoDynamicEq {
             if self.mod_band_mask != 0 {
                 for i in 0..NUM_EQ_BANDS {
                     if self.mod_band_mask & (1 << i) != 0 {
-                        self.recompute_band(i, synth_shift_mod_st, synth_band_freq_st, synth_band_gain_db, synth_band_dyn_db);
+                        self.recompute_band(i, synth_shift_mod_st, synth_band_freq_st, synth_band_gain_db, synth_band_dyn_db, true);
                     }
                 }
                 self.total_gr_db = self.band_dyn_gain_db.iter().sum::<f32>().clamp(-36.0, 36.0);
@@ -746,6 +785,7 @@ impl MAutoDynamicEq {
         let x0_r = in_r * in_g;
 
         // Track input level for Follower modulator & AGC
+        self.analyzer.push_sample(0.5 * (x0_l + x0_r));
         let mag_in = x0_l.abs().max(x0_r.abs());
         let fol_c = ms_to_coeff(if mag_in > self.mod_follower { 8.0 } else { 90.0 }, sr);
         self.mod_follower = flush_denormal(mag_in + fol_c * (self.mod_follower - mag_in));
@@ -754,7 +794,6 @@ impl MAutoDynamicEq {
         if self.params.auto_listen_active {
             let yl = self.listen_l.process(x0_l, &self.listen_coeffs);
             let yr = self.listen_r.process(x0_r, &self.listen_coeffs);
-            self.analyzer.push_sample(0.5 * (yl + yr));
             self.update_meters(x0_l, x0_r, yl, yr);
             return (yl * 1.4, yr * 1.4);
         }
@@ -785,6 +824,7 @@ impl MAutoDynamicEq {
         // Process 7 Dynamic EQ bands serially!
         let dyn_smooth_c = ms_to_coeff(1.8, sr);
         let mut listen: Option<(f32, f32)> = None;
+        let mut level_listen = false;
         for i in 0..NUM_EQ_BANDS {
             let bp = &self.params.bands[i];
             let fade = self.on_fade[i];
@@ -795,26 +835,29 @@ impl MAutoDynamicEq {
             let rt = &mut self.bands[i];
 
             // Select detector source: Pre-EQ Input or the serial chain
+            let level_key = self.sc_level[i] && self.sc_src[i] != 0;
             let (det_a, det_b) = if self.sc_src[i] != 0 {
                 let [kl, kr] = self.sc_key[i];
-                if self.params.ms_mode { (0.5 * (kl + kr), 0.5 * (kl - kr)) } else { (kl, kr) }
+                if self.params.ms_mode && !level_key { (0.5 * (kl + kr), 0.5 * (kl - kr)) } else { (kl, kr) }
             } else if bp.dynamics.input_tap {
                 (orig_a, orig_b)
             } else {
                 (ch_a, ch_b)
             };
 
-            let (raw_dl, raw_dr) = if self.sc_level[i] && self.sc_src[i] != 0 {
-                let mut lp = rt.effective_dyn;
-                lp.mode = crate::dynamic_eq::detector::DetectorMode::EntireSpectrum;
-                lp.bp_enabled = false;
-                lp.rms_ms = 0.0;
-                rt.detector.process_sample(det_a, det_b, &lp, sr)
-            } else {
-                rt.detector.process_sample(det_a, det_b, &rt.effective_dyn, sr)
-            };
+            let mut dp = rt.effective_dyn;
+            if level_key {
+                dp.mode = crate::dynamic_eq::detector::DetectorMode::EntireSpectrum;
+                dp.bp_enabled = false;
+                dp.rms_ms = 0.0;
+            }
+            let (raw_dl, raw_dr) = rt.detector.process_sample(det_a, det_b, &dp, sr);
             if self.sc_listen & (1 << i) != 0 {
+                if !BandDetector::is_active(&dp) {
+                    rt.detector.detector_input(det_a, det_b, &dp, sr);
+                }
                 listen = Some(rt.detector.last_det);
+                level_listen = level_key;
             }
             rt.smoothed_dyn_l = flush_denormal(raw_dl + dyn_smooth_c * (rt.smoothed_dyn_l - raw_dl));
             rt.smoothed_dyn_r = flush_denormal(raw_dr + dyn_smooth_c * (rt.smoothed_dyn_r - raw_dr));
@@ -874,8 +917,7 @@ impl MAutoDynamicEq {
         }
 
         if let Some((a, b)) = listen {
-            let (yl, yr) = if self.params.ms_mode { (a + b, a - b) } else { (a, b) };
-            self.analyzer.push_sample(0.5 * (yl + yr));
+            let (yl, yr) = if self.params.ms_mode && !level_listen { (a + b, a - b) } else { (a, b) };
             self.update_meters(x0_l, x0_r, yl, yr);
             return (yl, yr);
         }
@@ -919,7 +961,6 @@ impl MAutoDynamicEq {
             out_r = soft_safety_limit(out_r);
         }
 
-        self.analyzer.push_sample(0.5 * (out_l + out_r));
         self.update_meters(x0_l, x0_r, out_l, out_r);
         (out_l, out_r)
     }
@@ -934,38 +975,45 @@ impl MAutoDynamicEq {
     }
 
     /// Recompute exact 128-point static & live-dynamic frequency response curves for the EQ Graph!
+    /// Left / mid curves go to `static_curve_db` and `dynamic_curve_db`, right / side to `curve_rs_db`.
     pub fn update_curve_telemetry(&mut self) {
         let sr = self.sample_rate;
         for bin in 0..SPEC_BINS {
             let t = bin as f32 / (SPEC_BINS - 1) as f32;
             let f = norm_to_freq(t);
-            let mut s_db = 0.0_f32;
-            let mut d_db = 0.0_f32;
-
+            let mut edge = 0.0_f32;
             if self.hp_cascade.stages > 0 {
-                let hp = self.hp_cascade.mag_db(f, sr);
-                s_db += hp;
-                d_db += hp;
+                edge += self.hp_cascade.mag_db(f, sr);
             }
             if self.lp_cascade.stages > 0 {
-                let lp = self.lp_cascade.mag_db(f, sr);
-                s_db += lp;
-                d_db += lp;
+                edge += self.lp_cascade.mag_db(f, sr);
             }
+            let (mut s_a, mut d_a, mut s_b, mut d_b) = (edge, edge, edge, edge);
             for i in 0..NUM_EQ_BANDS {
-                if !self.params.bands[i].enabled {
+                let bp = &self.params.bands[i];
+                if !bp.enabled {
                     continue;
                 }
                 let rt = &self.bands[i];
-                s_db += rt.static_cascade.mag_db(f, sr);
-                d_db += rt.live_cascade_l.mag_db(f, sr);
-                if BandHarmonics::is_active(&self.params.bands[i].harmonics) {
-                    s_db += rt.harmonics.static_mag_db(f, sr);
-                    d_db += rt.harmonics.mag_db(f, sr);
+                let st = rt.static_cascade.mag_db(f, sr);
+                let (mut h_s, mut h_d) = (0.0, 0.0);
+                if BandHarmonics::is_active(&bp.harmonics) {
+                    h_s = rt.harmonics.static_mag_db(f, sr);
+                    h_d = rt.harmonics.mag_db(f, sr);
+                }
+                if bp.channel != BandChannel::RightOrSide {
+                    s_a += st + h_s;
+                    d_a += rt.live_cascade_l.mag_db(f, sr) + h_d;
+                }
+                if bp.channel != BandChannel::LeftOrMid {
+                    s_b += st + h_s;
+                    d_b += rt.live_cascade_r.mag_db(f, sr) + h_d;
                 }
             }
-            self.static_curve_db[bin] = s_db.clamp(-36.0, 36.0);
-            self.dynamic_curve_db[bin] = d_db.clamp(-36.0, 36.0);
+            self.static_curve_db[bin] = s_a.clamp(-36.0, 36.0);
+            self.dynamic_curve_db[bin] = d_a.clamp(-36.0, 36.0);
+            self.curve_rs_db[bin] = s_b.clamp(-36.0, 36.0);
+            self.curve_rs_db[SPEC_BINS + bin] = d_b.clamp(-36.0, 36.0);
         }
     }
 
