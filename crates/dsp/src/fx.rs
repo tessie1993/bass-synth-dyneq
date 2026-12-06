@@ -10,6 +10,8 @@ use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::math::{flush_denormal, ms_to_coeff};
 use std::f32::consts::{PI, TAU};
 
+pub mod curve;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DistType {
