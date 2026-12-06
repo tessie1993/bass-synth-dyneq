@@ -14,6 +14,7 @@ pub mod factory_fx;
 pub mod filter;
 pub mod fx;
 pub mod factory_lfo;
+pub mod lfo_edit;
 pub mod math;
 pub mod mixer;
 pub mod modulation;
@@ -180,6 +181,8 @@ fn lfo_rate_mul(lp: &LfoParams, bpm: f32, oct: f32) -> f32 {
 }
 
 /// (lfo index, field) for an LFO parameter id.
+const LFO_BUS_PARAM_END: u32 = modulation::LFO_BUS_PARAM_BASE + (NUM_LFOS * 8) as u32 - 1;
+
 fn lfo_field(id: u32) -> (usize, u32) {
     if id < 1100 {
         (((id - 230) / 10) as usize, id % 10)
@@ -189,7 +192,8 @@ fn lfo_field(id: u32) -> (usize, u32) {
 }
 
 const ENV_MOD_FIELDS: usize = 7;
-const LFO_MOD_FIELDS: usize = 4;
+/// Smooth, phase, delay, rise, then the point modulation busses.
+const LFO_MOD_FIELDS: usize = 4 + modulation::LFO_BUSSES;
 
 /// Envelope params with matrix offsets (fractions of each knob: attack, hold, decay, sustain, release, delay, curve).
 fn env_with_mod(p: &EnvParams, m: &[f32; ENV_MOD_FIELDS]) -> EnvParams {
@@ -219,6 +223,11 @@ fn lfo_with_mod(p: &LfoParams, m: &[f32; LFO_MOD_FIELDS]) -> LfoParams {
     q.smooth = (p.smooth + m[0]).clamp(0.0, 1.0);
     q.delay_ms = (p.delay_ms + m[2] * 2000.0).clamp(0.0, 2000.0);
     q.rise_ms = (p.rise_ms + m[3] * 4000.0).clamp(0.0, 4000.0);
+    let mut bus = [0.0; modulation::LFO_BUSSES];
+    bus.copy_from_slice(&m[4..]);
+    if p.graph_on && bus.iter().any(|&b| b != 0.0) {
+        q.graph = p.graph.with_bus_offsets(&bus);
+    }
     q
 }
 
@@ -405,6 +414,8 @@ pub struct BassSynthEngine {
     pub mix: mixer::MixParams,
     pub env_params: [EnvParams; NUM_ENVS],
     pub lfo_params: [LfoParams; NUM_LFOS],
+    /// LFO editor point selection, one bit per point (main-thread engine only).
+    pub lfo_sel: [u64; NUM_LFOS],
     pub macros: [f32; NUM_MACROS],
     pub mod_slots: [ModSlot; NUM_MOD_SLOTS],
     pub fx_params: FxParams,
@@ -504,6 +515,7 @@ impl BassSynthEngine {
             mix: mixer::MixParams::default(),
             env_params: [EnvParams::default(); NUM_ENVS],
             lfo_params: [LfoParams::default(); NUM_LFOS],
+            lfo_sel: [0; NUM_LFOS],
             macros: [0.0; NUM_MACROS],
             mod_slots: [ModSlot::default(); NUM_MOD_SLOTS],
             fx_params: FxParams::default(),
@@ -1085,7 +1097,8 @@ impl BassSynthEngine {
             }
             macro_dest_used |= (10..=17).contains(&slot.dest);
             env_dest_used |= matches!(slot.dest, 200..=229 | 290..=297);
-            lfo_dest_used |= matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 >= 6;
+            lfo_dest_used |= matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 >= 6
+                || (modulation::LFO_BUS_PARAM_BASE..=LFO_BUS_PARAM_END).contains(&slot.dest);
             for src in [slot.source, slot.aux] {
                 if let SourceKind::Lfo(i) = src.kind() {
                     lfo_used[i] = true;
@@ -1177,12 +1190,14 @@ impl BassSynthEngine {
             for li in 0..NUM_LFOS {
                 let lp = &self.lfo_params[li];
                 let prev_phase = self.lfo_free_phase[li];
+                let swing = if lp.swing && lp.bpm_sync { self.arp_params.swing } else { 0.0 };
                 let cycles = if lp.bpm_sync && lp.host {
-                    self.song_beats / modulation::sync_beats(lp) as f64
+                    modulation::swing_beats(self.song_beats, swing) / modulation::sync_beats(lp) as f64
                 } else if lp.host {
                     self.song_secs * LfoState::effective_rate_hz(lp, self.bpm) as f64
                 } else {
-                    let next = self.lfo_free_phase[li] + LfoState::effective_rate_hz(lp, self.bpm) * dt;
+                    let next = self.lfo_free_phase[li]
+                        + LfoState::effective_rate_hz(lp, self.bpm) * modulation::swing_rate(self.song_beats, swing) * dt;
                     next as f64 + if self.lfo_free_odd[li] { 1.0 } else { 0.0 }
                 };
                 self.lfo_free_phase[li] = cycles.fract() as f32;
@@ -1196,7 +1211,8 @@ impl BassSynthEngine {
                 }
                 if lp.mono && lfo_used[li] {
                     let oct = self.mono_lfo_rate_oct[li];
-                    let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 };
+                    let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 }
+                        * modulation::swing_rate(self.song_beats, swing);
                     if lp.trig == LfoTrig::Free {
                         let p = self.lfo_free_phase[li] + self.mono_lfo_free_off[li];
                         self.mono_lfos[li].set_free_position(p.fract(), self.lfo_free_odd[li] != (p >= 1.0));
@@ -1278,7 +1294,9 @@ impl BassSynthEngine {
                     } else if lfo_used[li] {
                         let oct = v.lfo_rate_oct[li];
                         let lp = &self.lfo_params[li];
-                        let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 };
+                        let swing = if lp.swing && lp.bpm_sync { self.arp_params.swing } else { 0.0 };
+                        let rate_mul = if oct != 0.0 { lfo_rate_mul(lp, self.bpm, oct) } else { 1.0 }
+                            * modulation::swing_rate(self.song_beats, swing);
                         if lp.trig == LfoTrig::Free {
                             let p = self.lfo_free_phase[li] + v.lfo_free_off[li];
                             v.lfos[li].set_free_position(p.fract(), self.lfo_free_odd[li] != (p >= 1.0));
@@ -1430,6 +1448,10 @@ impl BassSynthEngine {
                             } else if k >= 6 {
                                 v.lfo_mod[li][(k - 6) as usize] += val;
                             }
+                        }
+                        modulation::LFO_BUS_PARAM_BASE..=LFO_BUS_PARAM_END => {
+                            let b = (id - modulation::LFO_BUS_PARAM_BASE) as usize;
+                            v.lfo_mod[b / 8][4 + b % 8] += val;
                         }
                         200..=229 | 290..=297 => {
                             let ei = if id >= 290 { 3 } else { ((id - 200) / 10) as usize };
@@ -2129,7 +2151,7 @@ impl BassSynthEngine {
                     4 => l.bpm_sync = v >= 0.5,
                     5 => l.sync_div = (v.max(0.0) as u8).min(modulation::LFO_SYNC_DIVS - 1),
                     6 => l.smooth = v.clamp(0.0, 1.0),
-                    7 => l.phase = v.clamp(0.0, 1.0),
+                    7 => l.phase = l.snapped_phase(v),
                     8 => l.delay_ms = v.clamp(0.0, 2000.0),
                     _ => l.rise_ms = v.clamp(0.0, 4000.0),
                 }
@@ -2151,7 +2173,12 @@ impl BassSynthEngine {
                     2 => l.loopback = v.clamp(0.0, 1.0),
                     3 => l.trip_dot = (v.max(0.0) as u8).min(2),
                     4 => l.host = v >= 0.5,
-                    _ => {}
+                    5 => l.swing = v >= 0.5,
+                    6 => {
+                        l.phase_snap = v >= 0.5;
+                        l.phase = l.snapped_phase(l.phase);
+                    }
+                    _ => l.sh_view = (v.max(0.0) as u8).min(3),
                 }
             }
             1780..=1789 => self.lfo_params[(id - 1780) as usize].graph_on = v >= 0.5,
@@ -2536,7 +2563,9 @@ impl BassSynthEngine {
                     2 => l.loopback,
                     3 => l.trip_dot as f32,
                     4 => if l.host { 1.0 } else { 0.0 },
-                    _ => 0.0,
+                    5 => if l.swing { 1.0 } else { 0.0 },
+                    6 => if l.phase_snap { 1.0 } else { 0.0 },
+                    _ => l.sh_view as f32,
                 }
             }
             1360..=1399 => {

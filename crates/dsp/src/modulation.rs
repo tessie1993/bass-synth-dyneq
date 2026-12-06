@@ -13,8 +13,12 @@ pub const NUM_MACROS: usize = 8;
 pub const LFO_CUSTOM_POINTS: usize = 16;
 pub const LFO_MAX_POINTS: usize = 64;
 pub const LFO_MAX_HZ: f32 = 1000.0;
-/// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point].
-pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 3 * LFO_MAX_POINTS;
+/// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point, then a bus byte per point
+/// when any point is on an LFO bus].
+pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 4 * LFO_MAX_POINTS;
+/// Point modulation busses per LFO; bus `b` of LFO `l` is the matrix destination `LFO_BUS_PARAM_BASE + 8 * l + b`.
+pub const LFO_BUSSES: usize = 8;
+pub const LFO_BUS_PARAM_BASE: u32 = 3400;
 pub const NUM_MOD_SLOTS: usize = 64;
 /// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..1000 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
@@ -377,6 +381,9 @@ pub struct LfoParams {
     pub custom: [f32; LFO_CUSTOM_POINTS], // drawn shape, 0..1 per point
     pub graph_on: bool, // Normal type plays `graph` instead of the legacy shape
     pub rate_opts: u8,  // bit 0 TRIP, bit 1 DOT: which note values the rate control offers
+    pub swing: bool,      // synced rate follows the global swing
+    pub phase_snap: bool, // PHASE snaps to the vertical grid lines
+    pub sh_view: u8,      // S&H display: 2^sh_view cycles
     pub graph: LfoGraph,
 }
 
@@ -405,6 +412,9 @@ impl Default for LfoParams {
             custom: default_custom_shape(),
             graph_on: false,
             rate_opts: 0,
+            swing: false,
+            phase_snap: false,
+            sh_view: 3,
             graph: LfoGraph::default(),
         }
     }
@@ -419,6 +429,9 @@ pub struct LfoGraph {
     pub x: [f32; LFO_MAX_POINTS],
     pub y: [f32; LFO_MAX_POINTS],
     pub curve: [f32; LFO_MAX_POINTS],
+    /// Point modulation busses per point, a nibble each (1..=LFO_BUSSES, 0 = none): bits 0-3 move X,
+    /// 4-7 move Y, 8-11 bend the curve after the point.
+    pub bus: [u16; LFO_MAX_POINTS],
 }
 
 impl Default for LfoGraph {
@@ -450,6 +463,7 @@ impl LfoGraph {
             x: [0.0; LFO_MAX_POINTS],
             y: [0.0; LFO_MAX_POINTS],
             curve: [0.0; LFO_MAX_POINTS],
+            bus: [0; LFO_MAX_POINTS],
         };
         let fin = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0) };
         let n = pts.len().min(LFO_MAX_POINTS);
@@ -565,9 +579,13 @@ impl LfoGraph {
         Self::from_points(&pts)
     }
 
+    pub fn has_bus(&self) -> bool {
+        self.bus[..self.len()].iter().any(|&b| b != 0)
+    }
+
     pub fn write_blob(&self, on: bool, dst: &mut [f32]) -> usize {
         let n = self.len();
-        let len = 4 + 3 * n;
+        let len = if self.has_bus() { 4 + 4 * n } else { 4 + 3 * n };
         if dst.len() < len {
             return 0;
         }
@@ -579,6 +597,11 @@ impl LfoGraph {
             dst[4 + 3 * i] = self.x[i];
             dst[5 + 3 * i] = self.y[i];
             dst[6 + 3 * i] = self.curve[i];
+        }
+        if len > 4 + 3 * n {
+            for i in 0..n {
+                dst[4 + 3 * n + i] = self.bus[i] as f32;
+            }
         }
         len
     }
@@ -598,6 +621,11 @@ impl LfoGraph {
         }
         let mut g = Self::from_points(&pts[..n]);
         g.set_grid(src[1], src[2]);
+        if src.len() >= 4 + 4 * n {
+            for i in 0..n {
+                g.bus[i] = bus_bits(src[4 + 3 * n + i]);
+            }
+        }
         Some((g, src[0] >= 0.5))
     }
 
@@ -607,13 +635,16 @@ impl LfoGraph {
         self.grid_y = fix(gy);
     }
 
-    /// Patch text: `gridx,gridy;x,y,curve;x,y,curve;...`
+    /// Patch text: `gridx,gridy;x,y,curve[,bus];x,y,curve[,bus];...`
     pub fn to_text(&self) -> String {
         use std::fmt::Write;
         let mut out = String::with_capacity(16 + self.len() * 20);
         let _ = write!(out, "{},{}", self.grid_x, self.grid_y);
         for i in 0..self.len() {
             let _ = write!(out, ";{},{},{}", self.x[i], self.y[i], self.curve[i]);
+            if self.bus[i] != 0 {
+                let _ = write!(out, ",{}", self.bus[i]);
+            }
         }
         out
     }
@@ -623,6 +654,7 @@ impl LfoGraph {
         let mut grid = parts.next()?.split(',').map(|v| v.trim().parse::<f32>());
         let (gx, gy) = (grid.next()?.ok()?, grid.next()?.ok()?);
         let mut pts = [(0.0_f32, 0.0_f32, 0.0_f32); LFO_MAX_POINTS];
+        let mut bus = [0u16; LFO_MAX_POINTS];
         let mut n = 0;
         for part in parts {
             if n >= LFO_MAX_POINTS {
@@ -630,6 +662,7 @@ impl LfoGraph {
             }
             let mut v = part.split(',').map(|v| v.trim().parse::<f32>());
             pts[n] = (v.next()?.ok()?, v.next()?.ok()?, v.next().and_then(Result::ok).unwrap_or(0.0));
+            bus[n] = v.next().and_then(Result::ok).map_or(0, bus_bits);
             n += 1;
         }
         if n < 2 {
@@ -637,11 +670,66 @@ impl LfoGraph {
         }
         let mut g = Self::from_points(&pts[..n]);
         g.set_grid(gx, gy);
+        g.bus = bus;
         Some(g)
+    }
+
+    /// The graph with each bus-assigned point moved by its bus offset; x stays between its neighbours.
+    pub fn with_bus_offsets(&self, off: &[f32; LFO_BUSSES]) -> Self {
+        let mut g = *self;
+        let n = self.len();
+        let at = |b: u16| if b == 0 { 0.0 } else { off[(b as usize - 1) % LFO_BUSSES] };
+        for i in 0..n {
+            let b = self.bus[i];
+            g.y[i] = (g.y[i] + at((b >> 4) & 15)).clamp(0.0, 1.0);
+            g.curve[i] = (g.curve[i] + at((b >> 8) & 15)).clamp(-1.0, 1.0);
+            if i > 0 && i + 1 < n {
+                g.x[i] = (g.x[i] + at(b & 15)).clamp(g.x[i - 1], self.x[i + 1]);
+            }
+        }
+        g
     }
 }
 
+fn bus_bits(v: f32) -> u16 {
+    let b = if v.is_finite() { v.clamp(0.0, 4095.0) as u16 } else { 0 };
+    let ok = |s: u16| ((b >> s) & 15) as usize <= LFO_BUSSES;
+    if ok(0) && ok(4) && ok(8) { b } else { 0 }
+}
+
+/// Song position in beats as the swung 16ths hear it: the first 16th of each pair lasts `1 + swing`, the second `1 - swing`.
+pub fn swing_beats(beats: f64, swing: f32) -> f64 {
+    let s = swing.clamp(0.0, 0.75) as f64;
+    if s <= 0.0 {
+        return beats;
+    }
+    let pair = (beats * 2.0).floor();
+    let t = beats * 2.0 - pair;
+    let u = if t < 0.5 * (1.0 + s) { t / (1.0 + s) } else { 0.5 + (t - 0.5 * (1.0 + s)) / (1.0 - s) };
+    (pair + u) * 0.5
+}
+
+/// Rate factor of a swung clock at `beats`: the slope of `swing_beats`.
+pub fn swing_rate(beats: f64, swing: f32) -> f32 {
+    let s = swing.clamp(0.0, 0.75);
+    if s <= 0.0 {
+        return 1.0;
+    }
+    let t = (beats * 2.0).rem_euclid(1.0) as f32;
+    if t < 0.5 * (1.0 + s) { 1.0 / (1.0 + s) } else { 1.0 / (1.0 - s) }
+}
+
 impl LfoParams {
+    /// PHASE as stored: on the vertical grid lines while `phase_snap` is on.
+    pub fn snapped_phase(&self, v: f32) -> f32 {
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        if !self.phase_snap {
+            return v;
+        }
+        let gx = self.graph.grid_x.max(1) as f32;
+        (v * gx).round() / gx
+    }
+
     /// The graph the editor shows: the stored points, or the legacy shape as points.
     pub fn graph_view(&self) -> LfoGraph {
         if self.graph_on {
@@ -698,8 +786,9 @@ pub fn eval_custom_shape(pts: &[f32; LFO_CUSTOM_POINTS], phase: f32) -> f32 {
     pts[i0] + (pts[i1] - pts[i0]) * f
 }
 
-/// Beats per cycle: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 8 bars, 1/64
-const SYNC_BEATS: [f32; 12] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125, 32.0, 0.0625];
+/// Beats per cycle: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 8 bars, 1/64, 16 bars, 32 bars, 1/128
+pub const SYNC_BEATS: [f32; 15] =
+    [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125, 32.0, 0.0625, 64.0, 128.0, 0.03125];
 pub const LFO_SYNC_DIVS: u8 = SYNC_BEATS.len() as u8;
 
 pub fn sync_beats(p: &LfoParams) -> f32 {
@@ -898,9 +987,7 @@ impl LfoState {
             LfoMode::Path => {
                 // the reference synth Path LFO: expressive 2D Lissajous curve
                 self.phase = (self.phase + rate * dt).fract();
-                let a = TAU * self.phase;
-                let px = 0.5 + 0.45 * a.sin();
-                let py = 0.5 + 0.45 * (2.0 * a + 0.5).cos();
+                let (px, py) = path_point(self.phase);
                 self.x_vis = px;
                 self.y_vis = py;
                 py
@@ -942,6 +1029,13 @@ impl LfoState {
         self.value = self.smoothed;
         self.value
     }
+}
+
+/// Point of the Path LFO's 2D curve at `phase`; the output is its y.
+#[inline(always)]
+pub fn path_point(phase: f32) -> (f32, f32) {
+    let a = TAU * phase;
+    (0.5 + 0.45 * a.sin(), 0.5 + 0.45 * (2.0 * a + 0.5).cos())
 }
 
 #[inline(always)]
@@ -1199,6 +1293,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         163 | 164 | 172 | 173 => true,
         180..=199 => matches!(id % 10, 2..=6 | 8),
         230..=269 | 1100..=1159 => matches!(id % 10, 3 | 6..=9),
+        LFO_BUS_PARAM_BASE..=3479 => (id - LFO_BUS_PARAM_BASE) % 8 < LFO_BUSSES as u32,
         200..=229 | 290..=297 => id % 10 <= 6,
         270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
         402 => true,
@@ -1563,6 +1658,46 @@ mod lfo_tests {
         }
         let p = LfoParams { mode: LfoMode::Custom, custom: table, ..Default::default() };
         assert_eq!(p.graph_view(), g);
+    }
+
+    #[test]
+    fn swing_warps_inside_each_eighth_and_keeps_the_grid() {
+        assert_eq!(swing_beats(3.3, 0.0), 3.3);
+        for k in 0..8 {
+            let b = k as f64 * 0.5;
+            assert!((swing_beats(b, 0.5) - b).abs() < 1e-9, "eighths stay on the grid");
+        }
+        // The first 16th lasts 1.5 x, so the swung clock reaches the offbeat 16th late
+        assert!((swing_beats(0.375, 0.5) - 0.25).abs() < 1e-9);
+        let mut prev = -1.0;
+        for i in 0..200 {
+            let v = swing_beats(i as f64 * 0.01, 0.4);
+            assert!(v > prev);
+            prev = v;
+        }
+        let avg: f32 = (0..1000).map(|i| swing_rate(i as f64 * 0.0005, 0.5)).sum::<f32>() / 1000.0;
+        assert!((avg - 1.0).abs() < 0.01, "same cycle length on average: {avg}");
+    }
+
+    #[test]
+    fn lfo_follows_swing_and_snaps_phase() {
+        let mut e = crate::BassSynthEngine::new(48000.0);
+        e.set_param(1505, 0.5);
+        e.set_param(lfo_param_id(0, 4), 1.0);
+        e.set_param(1704, 1.0);
+        assert_eq!(e.get_param(1705), 0.0);
+        e.set_param(1705, 1.0);
+        assert!(e.lfo_params[0].swing);
+        e.lfo_params[0].graph.set_grid(4.0, 4.0);
+        e.set_param(1706, 1.0);
+        e.set_param(lfo_param_id(0, 7), 0.3);
+        assert_eq!(e.get_param(lfo_param_id(0, 7)), 0.25);
+        e.set_param(1707, 9.0);
+        assert_eq!(e.get_param(1707), 3.0);
+        e.set_param(lfo_param_id(0, 5), 14.0);
+        assert_eq!(sync_beats(&e.lfo_params[0]), 0.03125);
+        e.set_param(lfo_param_id(0, 5), 13.0);
+        assert_eq!(sync_beats(&e.lfo_params[0]), 128.0);
     }
 
     #[test]
