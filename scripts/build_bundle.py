@@ -28,7 +28,6 @@ import os
 MODULE_ORDER = [
     "params.js",
     "worklet-code.js",
-    "js-dsp-fallback.js",
     "audio-engine.js",
     "daw-store.js",
     "daw-core.js",

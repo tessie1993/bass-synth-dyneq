@@ -5,7 +5,6 @@
 
 import { PARAM_META, PRESET_NAMES, LEGACY_MOD_DEST_PARAM } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
-import { createJsFallbackWasmShim } from './js-dsp-fallback.js';
 
 const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
 const _AE_TELEMETRY_LEN = 904;
@@ -252,15 +251,13 @@ export class BassSynthAudioEngine {
         this._wasmModule = mod;
       }
       instance = await WebAssembly.instantiate(this._wasmModule, {});
-      this._isJsFallback = false;
       this._wasmError = null;
     } catch (wasmErr) {
       this._wasmError = wasmErr && wasmErr.message ? wasmErr.message : String(wasmErr);
-      if (typeof console !== 'undefined' && console.warn) {
-        console.warn('[BassSynth] WebAssembly blocked or unavailable, switching to JS DSP fallback:', this._wasmError);
-      }
-      instance = createJsFallbackWasmShim();
-      this._isJsFallback = true;
+      this._emit('status', this.getStatus());
+      const err = new Error(`WebAssembly required: ${this._wasmError}`);
+      err.wasmError = this._wasmError;
+      throw err;
     }
 
     if (this._shadowPtr && this._shadowExports && typeof this._shadowExports.engine_destroy === 'function') {
@@ -388,7 +385,7 @@ export class BassSynthAudioEngine {
   }
 
   async _tryStartWorklet() {
-    if (this._isJsFallback || !this._ctx || !this._ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
+    if (!this._ctx || !this._ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
       return false;
     }
     try {
@@ -592,7 +589,6 @@ export class BassSynthAudioEngine {
       sampleRate: this._sampleRate,
       presetIndex: this._presetIndex,
       wasmBytes: this._wasmByteLength,
-      isJsFallback: !!this._isJsFallback,
       wasmError: this._wasmError || null,
     };
   }
