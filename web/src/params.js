@@ -850,12 +850,20 @@ export const LFO_SYNC_DIV_NAMES = Object.freeze([
   '1/32',
   '8 Bars',
   '1/64',
+  '16 Bars',
+  '32 Bars',
+  '1/128',
 ]);
 
 export const LFO_DIRECTION_NAMES = Object.freeze(['Forward', 'Reverse', 'Ping Pong']);
 export const LFO_TRIPDOT_NAMES = Object.freeze(['Straight', 'Triplet', 'Dotted']);
 export function lfoAuxParam(lfoIdx, k) {
   return 1700 + (lfoIdx | 0) * 8 + (k | 0);
+}
+// Point modulation busses: matrix-only destinations that move LFO graph points (bus k is 0-based here).
+export const LFO_BUSSES = 8;
+export function lfoBusParam(lfoIdx, k) {
+  return 3400 + (lfoIdx | 0) * 8 + (k | 0);
 }
 
 export const DIST_TYPE_NAMES = Object.freeze([
@@ -915,6 +923,7 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'EQ Input',
   'Poly Aftertouch', 'MPE X', 'MPE Y', 'Voice Index',
   'OSC A', 'OSC B', 'OSC C', 'Sub', 'Noise', 'Filter 1', 'Filter 2',
+  'LFO 1 Y', 'LFO 2 Y', 'LFO 3 Y', 'LFO 4 Y', 'LFO 5 Y', 'LFO 6 Y', 'LFO 7 Y', 'LFO 8 Y', 'LFO 9 Y', 'LFO 10 Y',
 ]);
 
 // Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
@@ -943,7 +952,7 @@ export function scSourceName(id) {
   const n = Number(id) | 0;
   const a = SC_AUDIO_SOURCES.find((x) => x[0] === n);
   if (a) return a[1];
-  if (n >= 32 && n < 96 && MOD_SOURCE_NAMES[n - 32]) return MOD_SOURCE_NAMES[n - 32];
+  if (n >= 32 && MOD_SOURCE_NAMES[n - 32]) return MOD_SOURCE_NAMES[n - 32];
   return `Source ${n}`;
 }
 
@@ -959,6 +968,7 @@ export const MOD_SOURCE_SHORT = Object.freeze([
   'MW', 'AT', 'PB', 'RND1', 'RND2', 'RNDD', 'ALT1', 'ALT2', 'RVEL', 'FIX', 'VOX',
   'GR1', 'GR2', 'GR3', 'GR4', 'GR5', 'GR6', 'GR7', 'DL1', 'DL2', 'DL3', 'DL4', 'DL5', 'DL6', 'DL7', 'EQIN',
   'PAT', 'MPX', 'MPY', 'VIDX', 'OA', 'OB', 'OC', 'SUB', 'NSE', 'F1', 'F2',
+  'LY1', 'LY2', 'LY3', 'LY4', 'LY5', 'LY6', 'LY7', 'LY8', 'LY9', 'LY10',
 ]);
 
 const _ENV_C = '#f2a33a';
@@ -973,6 +983,7 @@ export const MOD_SOURCE_COLORS = Object.freeze([
   _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
   _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C,
   _KEY_C, _KEY_C, _KEY_C, _KEY_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C,
+  _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C,
 ]);
 
 // Source ids in display order (envelopes, LFOs, macros, then key sources)
@@ -985,6 +996,10 @@ export function envSourceId(e) {
 }
 export function lfoSourceId(l) {
   return l < 4 ? 4 + l : 11 + l;
+}
+// Second output of LFO l: the Path curve's x, the chaos attractor's second axis
+export function lfoYSourceId(l) {
+  return 62 + l;
 }
 export function macroSourceId(m) {
   return m < 4 ? 8 + m : 17 + m;
@@ -1257,7 +1272,7 @@ function modDestGroupIndex(n) {
   if ((n >= 100 && n <= 159) || (n >= 3700 && n <= 3702)) return 1;
   if (n >= 160 && n <= 179) return 2;
   if (n >= 180 && n <= 199) return 3;
-  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return 4;
+  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159) || (n >= 3400 && n <= 3479)) return 4;
   if ((n >= 200 && n <= 229) || (n >= 290 && n <= 297)) return 6;
   return 5;
 }

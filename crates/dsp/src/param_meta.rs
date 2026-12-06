@@ -435,17 +435,25 @@ fn filters_envs_lfos(t: &mut Table) {
         t.choice(b + 2, format!("{p} Trig"), 2.0);
         t.def(b + 3, format!("{p} Rate"), 0.05, 1000.0, 0.05, "Hz", true, Float);
         t.toggle(b + 4, format!("{p} BPM Sync"));
-        t.choice(b + 5, format!("{p} Sync Div"), 11.0);
+        t.choice(b + 5, format!("{p} Sync Div"), (crate::modulation::LFO_SYNC_DIVS - 1) as f32);
         t.choice(1700 + l * 8, format!("{p} Direction"), 2.0);
         t.toggle(1701 + l * 8, format!("{p} Mono"));
         t.pct(1702 + l * 8, format!("{p} Loopback"), 0.005);
         t.choice(1703 + l * 8, format!("{p} Trip/Dot"), 2.0);
         t.toggle(1704 + l * 8, format!("{p} Host"));
+        t.toggle(1705 + l * 8, format!("{p} Swing"));
+        t.toggle(1706 + l * 8, format!("{p} Phase Snap"));
+        t.choice(1707 + l * 8, format!("{p} S&H View"), 3.0);
+        for k in 0..crate::modulation::LFO_BUSSES as u32 {
+            let id = crate::modulation::LFO_BUS_PARAM_BASE + l * 8 + k;
+            t.def(id, format!("{p} Bus {}", k + 1), -1.0, 1.0, 0.01, "", false, Float);
+        }
         t.toggle(1780 + l, format!("{p} Graph"));
-        t.int(1790 + l, format!("{p} Rate Trip/Dot Values"), 0.0, 3.0, "");
+        t.int(1790 + l, format!("{p} Rate Trip/Dot Values"), 0.0, 7.0, "");
         t.pct(b + 6, format!("{p} Smooth"), 0.005);
         t.def(b + 7, format!("{p} Phase"), 0.0, 1.0, 0.005, "deg", false, Float);
     }
+    t.def(3710, "LFO Rate Scale", 0.125, 8.0, 0.01, "x", true, Float);
 }
 
 fn fx(t: &mut Table) {
@@ -700,7 +708,9 @@ mod tests {
     fn allowed(m: &ParamMeta, kind: &str) -> bool {
         let dest = m.name.starts_with("Matrix ") && m.name.ends_with(" Dest");
         let pack = m.name.ends_with("Pack Wavetable") || m.name.ends_with("Sample Pack Item");
-        (kind == "max" && dest) || (kind == "wider" && pack)
+        // LFO point busses are matrix destinations only: the engine keeps no value for them
+        let bus = (crate::modulation::LFO_BUS_PARAM_BASE..crate::modulation::LFO_BUS_PARAM_BASE + 80).contains(&m.id);
+        (kind == "max" && dest) || (kind == "wider" && pack) || bus
     }
 
     #[test]

@@ -959,7 +959,9 @@ fn n03_lfo_shape_controls_are_destinations() {
     );
     assert!(lfo_level(238.0, 0.25, 0.3) < 0.02, "delay 500 ms holds the start value");
     assert!(lfo_level(239.0, 0.25, 0.3) < 0.1, "1 s rise fades the shape in");
-    let q = lfo_with_mod(&LfoParams::default(), &[1.0, 0.0, 1.0, 1.0]);
+    let mut m = [0.0; 12];
+    m[..4].copy_from_slice(&[1.0, 0.0, 1.0, 1.0]);
+    let q = lfo_with_mod(&LfoParams::default(), &m);
     assert!(
         q.smooth == 1.0 && q.delay_ms == 2000.0 && q.rise_ms == 4000.0,
         "100% spans each knob"

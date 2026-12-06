@@ -16,6 +16,14 @@ const _AE_MAX_UNDO = 50;
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 // A slot curve nobody has touched: off, no slew, link or delay, straight from (0, 0) to (1, 1).
 const _AE_PLAIN_CURVE = new Float32Array([0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0]);
+// LFO editor operations and view layout (crates/dsp/src/lfo_edit.rs: LfoEditOp, VIEW_*)
+export const LFO_OP = Object.freeze({
+  Paint: 0, AddPoint: 1, RemovePoints: 2, MovePoint: 3, CurveDrag: 4, CurveReset: 5, FlipH: 6, FlipV: 7, Shift: 8,
+  SnapAll: 9, Grid: 10, Select: 11, SelectRect: 12, Random: 13, Loopback: 14, LoopbackAtSelection: 15,
+  ClearLoopback: 16, StartAtSelection: 17, WavetableToLfo: 18, AssignBus: 19, Default: 20, SetSync: 21,
+});
+const LFO_VIEW_HEADER = 10;
+const LFO_VIEW_STRIDE = 11;
 
 // Version 1 files kept 12 matrix slots at ids 300..347 with enum destinations.
 function _aeMigrateV1Params(params) {
@@ -731,38 +739,26 @@ export class BassSynthAudioEngine {
     this._postLfoGraphs(graphs);
   }
 
-  getLfoGraph(lfoIdx) {
-    const b = this._readLfoGraphBlob(lfoIdx | 0);
-    if (!b || b.length < 10) {
-      return { on: false, gridX: 8, gridY: 8, points: [{ x: 0, y: 0, c: 0 }, { x: 0.5, y: 1, c: 0 }, { x: 1, y: 0, c: 0 }] };
-    }
-    const points = [];
-    for (let i = 0; i < b[3]; i++) points.push({ x: b[4 + 3 * i], y: b[5 + 3 * i], c: b[6 + 3 * i] });
-    return { on: b[0] >= 0.5, gridX: b[1], gridY: b[2], points };
+  // --- LFO editor: edits, views and shapes come from the engine (crates/dsp/src/lfo_edit.rs) ---
+  _lfoEx() {
+    const ex = this._shadowExports;
+    return ex && this._shadowPtr && typeof ex.engine_lfo_edit === 'function' ? ex : null;
   }
 
-  setLfoGraph(lfoIdx, graph, recordUndo = false) {
-    const l = lfoIdx | 0;
-    if (l < 0 || l > 9 || !graph || !Array.isArray(graph.points) || graph.points.length < 2) return;
-    if (recordUndo) this.pushUndo();
-    const pts = graph.points.slice(0, 64);
-    const blob = new Float32Array(4 + 3 * pts.length);
-    blob[0] = graph.on === false ? 0 : 1;
-    blob[1] = graph.gridX || 8;
-    blob[2] = graph.gridY || 8;
+  _lfoExt(len) {
+    const ex = this._shadowExports;
+    return new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), len);
+  }
+
+  // Writes [_, gridX, gridY, n, x, y, c, ...] from [[x, y, c]] to the ext buffer; returns its length.
+  _lfoPutPoints(pts, grid) {
+    const blob = this._lfoExt(4 + 3 * pts.length);
+    blob[0] = 1;
+    blob[1] = grid ? grid[0] : 0;
+    blob[2] = grid ? grid[1] : 0;
     blob[3] = pts.length;
-    for (let i = 0; i < pts.length; i++) {
-      blob[4 + 3 * i] = pts[i].x;
-      blob[5 + 3 * i] = pts[i].y;
-      blob[6 + 3 * i] = pts[i].c || 0;
-    }
-    this._writeLfoGraphBlob(l, blob);
-    if (this._workletNode && this._mode === 'worklet') {
-      const graphs = new Array(10).fill(null);
-      graphs[l] = this._readLfoGraphBlob(l) || blob;
-      this._postLfoGraphs(graphs);
-    }
-    this._emit('param', 1780 + l, blob[0]);
+    pts.forEach((p, i) => blob.set([Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0], 4 + 3 * i));
+    return blob.length;
   }
 
   // --- Modulation matrix: every edit is an engine op (crates/wasm/src/matrix.rs) on the shadow instance;
@@ -902,7 +898,163 @@ export class BassSynthAudioEngine {
     }
   }
 
-  // --- Factory LFO shapes: generated and loaded by the engine; JS only lists and draws them ---
+  // Sends LFO `l`'s graph and changed params from the shadow engine to the worklet and listeners.
+  _lfoChanged(l) {
+    const ex = this._shadowExports;
+    const p = this._shadowPtr;
+    const blob = this._readLfoGraphBlob(l);
+    if (this._lfoPending && blob) this._lfoPending[l] = blob;
+    const graphs = new Array(10).fill(null);
+    graphs[l] = blob;
+    this._postLfoGraphs(graphs);
+    const ids = Array.from(this._lfoExt(ex.engine_lfo_param_ids(p, l)));
+    const changed = [];
+    for (const id of ids) {
+      const v = ex.engine_get_param(p, id);
+      if (this._params[id] === v) continue;
+      this._params[id] = v;
+      changed.push(id);
+      if (this._workletNode && this._mode === 'worklet') this._workletNode.port.postMessage({ type: 'setParam', id, val: v });
+    }
+    for (const id of changed) this._emit('param', id, this._params[id]);
+    if (!changed.includes(1780 + l)) this._emit('param', 1780 + l, this._params[1780 + l]);
+  }
+
+  _lfoRun(l, undo, fn) {
+    const before = undo ? this.getAllParams() : null;
+    const r = fn();
+    if (r > 0) {
+      if (before) this.pushUndo(before);
+      this._lfoChanged(l);
+    }
+    return r;
+  }
+
+  // Editor operation LFO_OP.* on LFO l; -1 rejected, 0 unchanged, > 0 changed (undo pushed when asked).
+  lfoEdit(l, op, args = [], undo = false) {
+    const ex = this._lfoEx();
+    if (!ex) return -1;
+    const a = (i) => Number(args[i]) || 0;
+    if (op === LFO_OP.Select || op === LFO_OP.SelectRect) {
+      return ex.engine_lfo_edit(this._shadowPtr, l, op, a(0), a(1), a(2), a(3), a(4));
+    }
+    return this._lfoRun(l, undo, () => ex.engine_lfo_edit(this._shadowPtr, l, op, a(0), a(1), a(2), a(3), a(4)));
+  }
+
+  // Everything the LFO editor draws for a plot `width` px wide, or null.
+  lfoView(l, width) {
+    const ex = this._lfoEx();
+    if (!ex) return null;
+    const len = ex.engine_lfo_view(this._shadowPtr, l, width);
+    if (!len) return null;
+    const b = this._lfoExt(len).slice();
+    const n = b[0];
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      const o = LFO_VIEW_HEADER + i * LFO_VIEW_STRIDE;
+      pts.push({ x: b[o], y: b[o + 1], c: b[o + 2], sel: b[o + 3] > 0, bus: [b[o + 4], b[o + 5], b[o + 6]], yRange: [b[o + 7], b[o + 8]], xRange: [b[o + 9], b[o + 10]] });
+    }
+    const h0 = LFO_VIEW_HEADER + n * LFO_VIEW_STRIDE;
+    const handles = [];
+    for (let i = 0; i < n - 1; i++) handles.push(Number.isNaN(b[h0 + 2 * i]) ? null : [b[h0 + 2 * i], b[h0 + 2 * i + 1]]);
+    const l0 = h0 + 2 * (n - 1);
+    return {
+      points: pts,
+      handles,
+      line: b.subarray(l0, l0 + 2 * b[1]),
+      output: b.subarray(l0 + 2 * b[1], l0 + 2 * b[1] + b[2]),
+      on: b[3] > 0,
+      gridX: b[4],
+      gridY: b[5],
+      loopX: b[6],
+      phase: b[7],
+      type: b[8],
+      selected: b[9],
+    };
+  }
+
+  // n evenly spaced values of a user shape [[x, y, c]] or factory shape `index`.
+  lfoShapeCurve(shape, n) {
+    const ex = this._lfoEx();
+    if (!ex) return new Float32Array(n);
+    const len = typeof shape === 'number' ? ex.engine_lfo_factory_points(this._shadowPtr, shape) : this._lfoPutPoints(shape.slice(0, 64));
+    return this._lfoExt(ex.engine_lfo_blob_curve(this._shadowPtr, len, n)).slice();
+  }
+
+  // Whether LFO l plays user shape [[x, y, c]] or factory shape `index`.
+  lfoPlaysShape(l, shape) {
+    const ex = this._lfoEx();
+    if (!ex) return false;
+    const len = typeof shape === 'number' ? ex.engine_lfo_factory_points(this._shadowPtr, shape) : this._lfoPutPoints(shape.slice(0, 64));
+    return ex.engine_lfo_matches(this._shadowPtr, l, len) === 1;
+  }
+
+  lfoFactoryMatch(l) {
+    const ex = this._lfoEx();
+    return ex ? ex.engine_lfo_factory_match(this._shadowPtr, l) : -1;
+  }
+
+  // Loads user shape points [[x, y, c]] (grid [x, y] optional) into LFO l, with undo.
+  lfoLoadPoints(l, pts, grid) {
+    const ex = this._lfoEx();
+    if (!ex) return -1;
+    return this._lfoRun(l, true, () => ex.engine_lfo_load_points(this._shadowPtr, l, this._lfoPutPoints(pts, grid)));
+  }
+
+  // The current points of LFO l as [[x, y, c]] for saving a user shape.
+  lfoPoints(l) {
+    const v = this.lfoView(l, 16);
+    return v ? v.points.map((p) => [p.x, p.y, p.c]) : [];
+  }
+
+  // Beats per cycle of each LFO sync division.
+  lfoSyncBeats() {
+    const ex = this._lfoEx();
+    return ex ? Array.from(this._lfoExt(ex.engine_lfo_sync_beats(this._shadowPtr))) : [];
+  }
+
+  // Synced-rate menu of LFO l: { list: [[div, tripDot]], cur }.
+  lfoRateMenu(l) {
+    const ex = this._lfoEx();
+    if (!ex) return { list: [], cur: -1 };
+    const b = this._lfoExt(ex.engine_lfo_rate_menu(this._shadowPtr, l));
+    const list = [];
+    for (let i = 0; i < b[0]; i++) list.push([b[2 + 2 * i], b[3 + 2 * i]]);
+    return { list, cur: b[1] };
+  }
+
+  lfoCopy(src, dst) {
+    const ex = this._lfoEx();
+    return !!ex && this._lfoRun(dst, true, () => ex.engine_lfo_copy(this._shadowPtr, src, dst)) > 0;
+  }
+
+  // Turns LFO l's shape into oscillator osc's wavetable and selects it there.
+  lfoToWavetable(l, osc) {
+    const ex = this._lfoEx();
+    if (!ex) return false;
+    const bank = ex.engine_lfo_to_wavetable(this._shadowPtr, l, osc);
+    if (bank < 0) return false;
+    this.pushUndo();
+    if (!this.setContentWavetable(osc, this._lfoExt(16 * 1024).slice())) return false;
+    this.setParam(100 + osc * 20 + 2, bank, false);
+    return true;
+  }
+
+  // { counts: matrix rows per LFO, visible: LFO tabs to show }.
+  lfoAssignments() {
+    const ex = this._lfoEx();
+    if (!ex) return { counts: new Array(10).fill(0), visible: 10 };
+    const b = Array.from(this._lfoExt(ex.engine_lfo_assignments(this._shadowPtr)));
+    return { counts: b.slice(0, 10), visible: b[10] };
+  }
+
+  // Matrix destination of the (skip + 1)th bus no point of LFO l uses (0 when none is free).
+  lfoNextBusParam(l, skip = 0) {
+    const ex = this._lfoEx();
+    return ex ? ex.engine_lfo_next_bus_param(this._shadowPtr, l, skip) : 0;
+  }
+
+  // --- Factory LFO shapes: generated and loaded by the engine; JS only lists them ---
   getLfoFactoryShapes() {
     if (this._lfoFactory) return this._lfoFactory;
     const ex = this._shadowExports;
@@ -914,36 +1066,16 @@ export class BassSynthAudioEngine {
     for (let i = 0; i < n; i++) {
       const tl = ex.engine_lfo_factory_info(p, i);
       const t = dec.decode(new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(p), tl).slice()).split('\n');
-      const bl = ex.engine_lfo_factory_points(p, i);
-      const b = new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(p), bl).slice();
-      const points = [];
-      for (let k = 0; k < b[3]; k++) points.push({ x: b[4 + 3 * k], y: b[5 + 3 * k], c: b[6 + 3 * k] });
-      out.push(Object.freeze({ index: i, name: t[0], category: t[1], syncDiv: Number(t[2]), tripDot: Number(t[3]), gridX: b[1], gridY: b[2], points }));
+      out.push(Object.freeze({ index: i, name: t[0], category: t[1], syncDiv: Number(t[2]), tripDot: Number(t[3]) }));
     }
     this._lfoFactory = Object.freeze(out);
     return this._lfoFactory;
   }
 
   loadLfoFactoryShape(lfoIdx, index, withRate = false) {
-    const l = lfoIdx | 0;
     const ex = this._shadowExports;
-    const p = this._shadowPtr;
-    if (!ex || !p || typeof ex.engine_lfo_factory_load !== 'function') return false;
-    if (!ex.engine_lfo_factory_load(p, l, index | 0, withRate ? 1 : 0)) return false;
-    const blob = this._readLfoGraphBlob(l);
-    if (this._lfoPending && blob) this._lfoPending[l] = blob;
-    const base = l < 4 ? 230 + l * 10 : 1100 + (l - 4) * 10;
-    const ids = [1780 + l, base];
-    if (withRate) ids.push(base + 4, base + 5, 1700 + l * 8 + 3);
-    for (const id of ids) this._params[id] = ex.engine_get_param(p, id);
-    if (this._workletNode && this._mode === 'worklet') {
-      const graphs = new Array(10).fill(null);
-      graphs[l] = blob;
-      this._postLfoGraphs(graphs);
-      for (const id of ids.slice(1)) this._workletNode.port.postMessage({ type: 'setParam', id, val: this._params[id] });
-    }
-    for (const id of ids) this._emit('param', id, this._params[id]);
-    return true;
+    if (!ex || !this._shadowPtr || typeof ex.engine_lfo_factory_load !== 'function') return false;
+    return this._lfoRun(lfoIdx | 0, false, () => ex.engine_lfo_factory_load(this._shadowPtr, lfoIdx | 0, index | 0, withRate ? 1 : 0)) > 0;
   }
 
   applySnapshot(snapshot) {
@@ -1753,8 +1885,8 @@ export class BassSynthAudioEngine {
     return this._activeSlot;
   }
 
-  pushUndo() {
-    this._undoStack.push(this.getAllParams());
+  pushUndo(snapshot) {
+    this._undoStack.push(snapshot || this.getAllParams());
     if (this._undoStack.length > _AE_MAX_UNDO) {
       this._undoStack.shift();
     }

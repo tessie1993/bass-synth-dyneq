@@ -34,6 +34,7 @@ const ALLOW = [
   [span(1600, 1663), ['default'], 'step clip holds the factory bassline; Reset clears a step'],
   [named(/^Matrix \d+ Dest$/), ['max'], 'destination is an id; ids without a destination read back as 0'],
   [named(/^OSC [ABC] (Pack Wavetable|Sample Pack Item)$/), ['wider'], 'pack item ids have no upper clamp'],
+  [named(/^LFO \d+ Bus \d$/), ['min', 'max', 'wider'], 'LFO point busses are matrix destinations only and hold no value'],
 ];
 const allowed = (id, kind) => ALLOW.some(([list, kinds]) => kinds.includes(kind) && list.includes(id));
 

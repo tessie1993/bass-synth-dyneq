@@ -62,13 +62,14 @@ pub const SRC_FX_BUS1: u8 = 11;
 pub const SRC_FX_BUS2: u8 = 12;
 pub const NUM_TAPS: usize = 13;
 pub const SRC_MOD_BASE: u8 = 32;
-pub const SRC_EXTERNAL_BASE: u8 = 96;
+pub const SRC_EXTERNAL_BASE: u8 = SRC_MOD_BASE + NUM_MOD_SOURCES as u8;
+const _: () = assert!(SRC_MOD_BASE as usize + NUM_MOD_SOURCES <= 128);
 pub const SRC_TRACK_BASE: u8 = 128;
 /// 128 + track (0..=7) post-fader, 136 send A return, 137 send B return.
 pub const NUM_TRACK_TAPS: usize = 10;
 
 /// Source ids: 0 internal, 1 previous module, 2..=12 synth audio taps (13..=31 reserved audio),
-/// 32 + matrix source index for modulation keys, 96..=127 reserved for live inputs,
+/// 32 + matrix source index for modulation keys (every source), up to 127 reserved for live inputs,
 /// 128..=255 reserved for other tracks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScSource {
@@ -87,8 +88,8 @@ impl ScSource {
             0 => Self::Internal,
             1 => Self::Previous,
             2..=31 => Self::Tap(v),
-            32..=95 => Self::Mod(v - SRC_MOD_BASE),
-            96..=127 => Self::External(v - SRC_EXTERNAL_BASE),
+            SRC_MOD_BASE..SRC_EXTERNAL_BASE => Self::Mod(v - SRC_MOD_BASE),
+            SRC_EXTERNAL_BASE..=127 => Self::External(v - SRC_EXTERNAL_BASE),
             _ => Self::Track(v - SRC_TRACK_BASE),
         }
     }
@@ -478,7 +479,7 @@ pub struct RackSc {
     /// Modules whose sidechain is switched on.
     pub active: u16,
     pub tap_mask: u32,
-    pub mod_mask: u64,
+    pub mod_mask: u128,
     pub eq_used: bool,
     /// Key crossover state for the multiband compressor (lo, hi per channel) and its band envelopes.
     pub mb_key: [[f32; 2]; 2],
@@ -590,7 +591,7 @@ impl RackSc {
     pub fn refresh(&mut self) {
         let mut active = 0u16;
         let mut taps = 0u32;
-        let mut mods = 0u64;
+        let mut mods = 0u128;
         let mut tracks = 0u16;
         let mut want = |src: u8| match ScSource::from_u8(src) {
             ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => tracks |= 1 << i,
@@ -659,7 +660,7 @@ pub const PARAM_TARGET: [u32; SC_MODULES] = [272, 277, 281, 285, 1442, 1447, 145
 /// Matrix sources the sidechain reads, from the voice the FX matrix follows; pitch bend is
 /// folded around its centre so every key is 0..1.
 #[inline(always)]
-pub(crate) fn sc_mod_values(dst: &mut [f32; NUM_MOD_SOURCES], mask: u64, c: &crate::SourceCtx) {
+pub(crate) fn sc_mod_values(dst: &mut [f32; NUM_MOD_SOURCES], mask: u128, c: &crate::SourceCtx) {
     let mut m = mask;
     while m != 0 {
         let i = m.trailing_zeros() as usize;
@@ -678,7 +679,7 @@ impl crate::BassSynthEngine {
     /// Per-block bookkeeping (no signal): matrix-driven sidechain params start from their base
     /// value, LFOs used as keys run every sample, the dynamic EQ learns its band sources.
     /// Returns the audio taps and matrix sources to capture this block.
-    pub(crate) fn sc_begin_block(&mut self, dests: &[(u32, crate::FxDest)], lfo_used: &mut [bool]) -> (u32, u64) {
+    pub(crate) fn sc_begin_block(&mut self, dests: &[(u32, crate::FxDest)], lfo_used: &mut [bool]) -> (u32, u128) {
         let sc = &mut self.fx.sc;
         let modded = dests.iter().any(|(id, _)| (SC_ID_BASE..=SC_ID_END).contains(id));
         if modded || sc.modded {
@@ -690,7 +691,7 @@ impl crate::BassSynthEngine {
         while m != 0 {
             let i = m.trailing_zeros();
             m &= m - 1;
-            if let crate::modulation::SourceKind::Lfo(l) = crate::modulation::ModSource::from_u8(i as u8).kind() {
+            if let Some(l) = crate::modulation::ModSource::from_u8(i as u8).kind().lfo() {
                 lfo_used[l] = true;
             }
         }

@@ -816,31 +816,16 @@ const IGNORED_KEYS: [&str; 19] = [
 
 // ---------- LFO sync: stored rate = 100 * n^4, knob steps n = j/14, j = 7 is 1/4 ----------
 
-const SYNC_BEATS: [f64; 12] = [
-    16.0,
-    8.0,
-    4.0,
-    2.0,
-    1.0,
-    0.5,
-    1.0 / 3.0,
-    0.25,
-    1.0 / 6.0,
-    0.125,
-    32.0,
-    0.0625,
-];
-
 /// (division index, exact)
 pub fn ref_sync_division(rate: f64) -> (usize, bool) {
     let j = 14.0 * fm::pow(jmax(0.0, rate) / 100.0, 0.25);
     let beats = fm::pow(2.0, 7.0 - j);
     let (mut best, mut best_err) = (4, f64::INFINITY);
-    for (i, b) in SYNC_BEATS.iter().enumerate() {
+    for (i, &b) in bass_synth_dsp::modulation::SYNC_BEATS.iter().enumerate() {
         if i == 6 || i == 8 {
             continue;
         }
-        let e = (fm::log2(*b) - fm::log2(beats)).abs();
+        let e = (fm::log2(b as f64) - fm::log2(beats)).abs();
         if e < best_err {
             best_err = e;
             best = i;

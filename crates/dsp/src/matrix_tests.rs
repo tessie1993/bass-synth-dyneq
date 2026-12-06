@@ -7,7 +7,7 @@ use crate::BassSynthEngine;
 /// Centred and switch destinations of the UI's parameter table when the matrix moved to the engine.
 const CENTRED: [u32; 96] = [4, 105, 117, 125, 137, 145, 157, 164, 206, 216, 226, 296, 402, 403, 404, 503, 508, 510, 525, 533, 538, 540, 555, 563, 568, 570, 585, 593, 598, 600, 615, 623, 628, 630, 645, 653, 658, 660, 675, 683, 688, 690, 705, 1448, 1471, 1473, 1476, 1481, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027, 2028, 2059, 2061, 2082, 2083, 2084, 2143, 2602, 2609, 2618, 2625, 2634, 2641, 2650, 2657, 2666, 2673, 2682, 2689, 2698, 2705, 2714, 2721, 2730, 2737, 2746, 2753, 2762, 2769, 2778, 2785, 2794, 2801, 3700, 3701, 3702];
 const SWITCHES: [u32; 119] = [270, 271, 275, 280, 283, 410, 411, 412, 415, 500, 507, 520, 522, 526, 530, 537, 550, 552, 556, 560, 567, 580, 582, 586, 590, 597, 610, 612, 616, 620, 627, 640, 642, 646, 650, 657, 670, 672, 676, 680, 687, 700, 702, 706, 1420, 1421, 1422, 1423, 1424, 1425, 1426, 1427, 1428, 1429, 1430, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2032, 2033, 2034, 2035, 2036, 2037, 2038, 2039, 2040, 2041, 2042, 2043, 2044, 2053, 2054, 2055, 2056, 2070, 2077, 2078, 2086, 2087, 2091, 2092, 2093, 2106, 2116, 2118, 2126, 2136, 2137, 2140, 2150, 2151, 2152, 2153, 2154, 2155, 2156, 2157, 2163, 2164, 2165, 2166];
-const DEST_COUNT: usize = 617;
+const DEST_COUNT: usize = 617 + 80;
 
 const LFO1: u8 = 4;
 const MACRO1: u8 = 8;
@@ -43,7 +43,10 @@ fn destination_classes_match_the_parameter_table() {
     let dests: Vec<u32> = (0..4000).filter(|&id| dest_kind(id) != 0).collect();
     assert_eq!(dests.len(), DEST_COUNT);
     let centred: Vec<u32> = dests.iter().copied().filter(|&id| dest_centred(id)).collect();
-    assert_eq!(centred, CENTRED.to_vec());
+    let busses = crate::modulation::LFO_BUS_PARAM_BASE..crate::modulation::LFO_BUS_PARAM_BASE + 80;
+    let mut want: Vec<u32> = CENTRED.iter().copied().chain(busses).collect();
+    want.sort_unstable();
+    assert_eq!(centred, want, "LFO point busses swing both ways");
     let sw: Vec<u32> = dests.iter().copied().filter(|&id| dest_kind(id) == 2).collect();
     assert_eq!(sw, SWITCHES.to_vec());
 }
@@ -411,7 +414,7 @@ fn serum_source_ids_map_onto_ours() {
         (19, ModSource::PolyAftertouch), (20, ModSource::Noise), (21, ModSource::NoteOnRand1), (24, ModSource::NoteOnAlt2),
         (25, ModSource::Macro1), (32, ModSource::Macro8), (33, ModSource::PitchBend), (34, ModSource::NoteExprX),
         (35, ModSource::NoteExprY), (36, ModSource::PolyAftertouch), (37, ModSource::ReleaseVelocity), (38, ModSource::Fixed),
-        (39, ModSource::None), (48, ModSource::None), (49, ModSource::OscA), (51, ModSource::OscC), (52, ModSource::Sub),
+        (39, ModSource::LfoY1), (48, ModSource::LfoY10), (49, ModSource::OscA), (51, ModSource::OscC), (52, ModSource::Sub),
         (53, ModSource::Filter1), (54, ModSource::Filter2), (55, ModSource::ActiveVoices), (56, ModSource::None),
         (58, ModSource::VoiceIndex), (59, ModSource::NoteOnRandDiscrete), (60, ModSource::None),
     ];
@@ -419,7 +422,7 @@ fn serum_source_ids_map_onto_ours() {
         assert_eq!(serum_source(id), want, "Serum source {id}");
     }
     let mapped: Vec<u32> = (0..60).filter(|&i| serum_source(i) != ModSource::None).collect();
-    assert_eq!(mapped.len(), 59 - 10 - 2);
+    assert_eq!(mapped.len(), 59 - 2);
 }
 
 #[test]

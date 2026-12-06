@@ -273,7 +273,7 @@ pub fn dest_kind(id: u32) -> u32 {
 /// Destinations whose knob is centred (pan, fine, gain...): a new routing to them starts bipolar.
 pub fn dest_centred(id: u32) -> bool {
     match id {
-        4 | 164 | 402 | 3700..=3702 => true,
+        4 | 164 | 402 | 3700..=3702 | crate::modulation::LFO_BUS_PARAM_BASE..=3479 => true,
         100..=159 => matches!((id - 100) % 20, 5 | 17),
         200..=229 | 290..=297 => id % 10 == 6,
         500..=709 if matches!((id - 500) % 30, 3 | 8) => true,
@@ -293,7 +293,10 @@ pub fn dest_centred(id: u32) -> bool {
 
 /// Display order of sources: envelopes, LFOs, macros, then the rest by id.
 pub fn source_rank(src: ModSource) -> u32 {
-    const ORDER: [u8; 24] = [1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 8, 9, 10, 11, 21, 22, 23, 24, 12, 13];
+    const ORDER: [u8; 34] = [
+        1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 8, 9, 10, 11, 21, 22, 23, 24, 12,
+        13,
+    ];
     let v = src as u8;
     ORDER.iter().position(|&o| o == v).map_or(100 + v as u32, |p| p as u32)
 }
@@ -306,15 +309,15 @@ pub fn lfo_source(l: usize) -> ModSource {
     ModSource::from_u8(if l < 4 { 4 + l as u8 } else { 11 + l as u8 })
 }
 
-/// Source ids stored in Serum 2 presets (0..=59) -> ours. 0 where there is no counterpart yet: the LFO Y outputs
-/// (39..=48) and Voice Mod 1/2 (56, 57, set by a Voice panel this synth does not have). Expr Z is the note's
-/// pressure, the same value as poly aftertouch.
+/// Source ids stored in Serum 2 presets (0..=59) -> ours. 0 where there is no counterpart yet: Voice Mod 1/2 (56, 57,
+/// set by a Voice panel this synth does not have). Expr Z is the note's pressure, the same value as poly aftertouch.
+const LY: u8 = crate::modulation::LFO_Y_SOURCE_BASE;
 const SERUM_SOURCES: [u8; 60] = [
     0, 25, 1, 2, 3, 14, 4, 5, 6, 7, // none, mod wheel, env 1-4, lfo 1-4
     15, 16, 17, 18, 19, 20, 12, 13, 26, 51, // lfo 5-10, velocity, note, aftertouch, poly aftertouch
     59, 28, 29, 31, 32, 8, 9, 10, 11, 21, // noise, rand 1-2, alt 1-2, macro 1-5
-    22, 23, 24, 27, 52, 53, 51, 33, 34, 0, // macro 6-8, pitch bend, expr x/y/z, release velocity, fixed, lfo 1 y
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 55, // lfo 2-10 y, osc a
+    22, 23, 24, 27, 52, 53, 51, 33, 34, LY, // macro 6-8, pitch bend, expr x/y/z, release velocity, fixed, lfo 1 y
+    LY + 1, LY + 2, LY + 3, LY + 4, LY + 5, LY + 6, LY + 7, LY + 8, LY + 9, 55, // lfo 2-10 y, osc a
     56, 57, 58, 60, 61, 35, 0, 0, 54, 30, // osc b-c, sub, filter 1-2, active voices, voice mod 1-2, voice index, rand discrete
 ];
 
@@ -726,9 +729,11 @@ impl BassSynthEngine {
     fn mod_idle_values(&self, dst: &mut [f32; NUM_MOD_SLOTS]) {
         let envs = [0.0; NUM_ENVS];
         let lfos: [f32; NUM_LFOS] = core::array::from_fn(|i| self.mono_lfos[i].value);
+        let lfos_y: [f32; NUM_LFOS] = core::array::from_fn(|i| self.mono_lfos[i].y_out);
         let c = SourceCtx {
             envs: &envs,
             lfos: &lfos,
+            lfos_y: &lfos_y,
             macros: &self.effective_macros(),
             velocity: 0.0,
             note_norm: 0.0,

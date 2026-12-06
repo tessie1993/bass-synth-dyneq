@@ -779,7 +779,7 @@ export function mountSynthUi(container, engine) {
   }
 
   const MOD_SOURCE_MENU = MOD_SOURCE_ORDER.concat(
-    MOD_SOURCE_NAMES.map((_, i) => i).filter((i) => i > 0 && MOD_SOURCE_ORDER.indexOf(i) < 0)
+    MOD_SOURCE_NAMES.map((_, i) => i).filter((i) => i > 0 && MOD_SOURCE_NAMES[i] && MOD_SOURCE_ORDER.indexOf(i) < 0)
   );
 
   function midiMapped(id) {
@@ -1947,7 +1947,7 @@ export function mountSynthUi(container, engine) {
   drawEnvCanvas();
 
   // --- LFO 1-10 PANEL ---
-  const lfoPanel = mountLfoPanel({ engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY });
+  const lfoPanel = mountLfoPanel({ engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource });
   const lfoCard = lfoPanel.el;
   const drawLfoCanvas = lfoPanel.draw;
   modRow.appendChild(lfoCard);

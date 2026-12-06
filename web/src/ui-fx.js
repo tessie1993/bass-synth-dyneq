@@ -1092,7 +1092,7 @@ const FXSC_KNOBS = [
 
 export function fxuiScSourceName(v) {
   const a = SC_AUDIO_SOURCES.find((x) => x[0] === v);
-  return a ? a[1] : v >= 32 && v < 96 && MOD_SOURCE_NAMES[v - 32] ? MOD_SOURCE_NAMES[v - 32] : `#${v}`;
+  return a ? a[1] : v >= 32 && MOD_SOURCE_NAMES[v - 32] ? MOD_SOURCE_NAMES[v - 32] : `#${v}`;
 }
 
 // AUDIO / MOD grouped source select writing `paramId`.
@@ -1112,7 +1112,7 @@ export function fxuiScSourceSelect(engine, registerSync, paramId, label, audio) 
     sel.appendChild(g);
   };
   group('AUDIO', audio);
-  group('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64));
+  group('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && x[1]));
   sel.addEventListener('change', () => engine.setParam(paramId, Number(sel.value), true));
   const sync = () => {
     const sv = String(Math.round(engine.getParam(paramId)));
