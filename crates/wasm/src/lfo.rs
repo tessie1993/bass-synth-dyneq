@@ -159,3 +159,9 @@ pub extern "C" fn engine_lfo_bus_param(lfo: u32, bus: u32) -> u32 {
 pub extern "C" fn engine_lfo_max_points() -> usize {
     LFO_MAX_POINTS
 }
+
+/// Host song position in beats, negative before the song start; HOST LFOs anchor their phase to it.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_song_position(ptr: *mut WasmHost, beats: f64) {
+    (*ptr).engine.set_song_position(beats);
+}

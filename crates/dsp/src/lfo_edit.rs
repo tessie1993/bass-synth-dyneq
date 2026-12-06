@@ -3,8 +3,8 @@
 
 use crate::math::Rng;
 use crate::modulation::{
-    bend_segment, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoTrig, SourceKind, LFO_BUSSES, LFO_BUS_PARAM_BASE,
-    LFO_MAX_POINTS, NUM_LFOS, SYNC_BEATS,
+    bend_segment, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_BUSSES,
+    LFO_BUS_PARAM_BASE, LFO_MAX_HZ, LFO_MAX_POINTS, LFO_MIN_HZ, NUM_LFOS, SYNC_BEATS,
 };
 use crate::wavetable::{NUM_WT_BANKS, WT_FRAMES, WT_SIZE};
 use crate::BassSynthEngine;
@@ -110,15 +110,16 @@ pub enum LfoEditOp {
     WavetableToLfo = 18,
     AssignBus = 19,
     Default = 20,
+    SetSync = 21,
 }
 
 impl LfoEditOp {
     pub fn from_u32(v: u32) -> Option<Self> {
         use LfoEditOp::*;
-        const ALL: [LfoEditOp; 21] = [
+        const ALL: [LfoEditOp; 22] = [
             Paint, AddPoint, RemovePoints, MovePoint, CurveDrag, CurveReset, FlipH, FlipV, Shift, SnapAll, Grid, Select,
             SelectRect, Random, Loopback, LoopbackAtSelection, ClearLoopback, StartAtSelection, WavetableToLfo, AssignBus,
-            Default,
+            Default, SetSync,
         ];
         ALL.get(v as usize).copied()
     }
@@ -575,6 +576,24 @@ pub fn rate_menu(p: &LfoParams, out: &mut [(u8, u8)]) -> (usize, usize) {
     (n, at)
 }
 
+/// The synced rate nearest `hz` at `bpm`, among straight values and the TRIP / DOT values `rate_opts` offers.
+pub fn nearest_sync(hz: f32, bpm: f32, rate_opts: u8) -> (u8, u8) {
+    let beats = (bpm.clamp(40.0, 240.0) / 60.0) / hz.max(1e-6);
+    let mut best = (0, 0, f32::INFINITY);
+    for d in RATE_DIVS {
+        for td in 0..3u8 {
+            if td > 0 && rate_opts & td == 0 {
+                continue;
+            }
+            let err = (rate_beats(d, td) / beats).ln().abs();
+            if err < best.2 {
+                best = (d, td, err);
+            }
+        }
+    }
+    (best.0, best.1)
+}
+
 fn bus_nibble(b: u16, axis: u8) -> u16 {
     (b >> (4 * axis as u16)) & 15
 }
@@ -676,14 +695,19 @@ impl BassSynthEngine {
                 p.loopback = snap(fin(a[0], 0.0, 1.0), a[1], g.grid_x).min(0.995);
                 1
             }
+            // the last point means no loopback
             LfoEditOp::LoopbackAtSelection => match self.first_selected(lfo, &g).map(|i| g.x[i]) {
-                Some(x) if x <= 0.995 => {
+                Some(x) => {
                     let p = &mut self.lfo_params[lfo];
-                    p.loopback = x.min(0.995);
-                    p.trig = LfoTrig::Envelope;
+                    if x <= 0.995 {
+                        p.loopback = x;
+                        p.trig = LfoTrig::Envelope;
+                    } else {
+                        p.loopback = 1.0;
+                    }
                     1
                 }
-                _ => EDIT_REJECTED,
+                None => EDIT_REJECTED,
             },
             LfoEditOp::ClearLoopback => {
                 let p = &mut self.lfo_params[lfo];
@@ -704,6 +728,21 @@ impl BassSynthEngine {
                 self.lfo_store_opt(lfo, Some(o), true)
             }
             LfoEditOp::AssignBus => self.lfo_assign_bus(lfo, &g, a[0] as u8, a[1]),
+            LfoEditOp::SetSync => {
+                let bpm = self.bpm;
+                let p = &mut self.lfo_params[lfo];
+                let on = a[0] >= 0.5;
+                if p.bpm_sync == on {
+                    return EDIT_UNCHANGED;
+                }
+                if on {
+                    (p.sync_div, p.trip_dot) = nearest_sync(LfoState::effective_rate_hz(p, bpm) / p.rate_scale, bpm, p.rate_opts);
+                } else {
+                    p.rate_hz = (LfoState::effective_rate_hz(p, bpm) / (p.hz_scale() * p.rate_scale)).clamp(LFO_MIN_HZ, LFO_MAX_HZ);
+                }
+                p.bpm_sync = on;
+                1
+            }
             LfoEditOp::Default => {
                 self.lfo_sel[lfo] = 0;
                 if self.load_factory_lfo_shape(lfo, 0, false) {
@@ -868,7 +907,7 @@ impl BassSynthEngine {
         let mut c = [0; NUM_LFOS];
         for s in self.mod_slots.iter().filter(|s| s.dest != 0) {
             for src in [s.source, s.aux] {
-                if let SourceKind::Lfo(i) = src.kind() {
+                if let Some(i) = src.kind().lfo() {
                     c[i] += 1;
                 }
             }
@@ -1136,6 +1175,11 @@ mod tests {
         e.lfo_edit(0, LfoEditOp::StartAtSelection, [0.0; 5]);
         assert_eq!(e.lfo_params[0].phase, 0.5);
         assert_eq!(e.lfo_edit(0, LfoEditOp::ClearLoopback, [0.0; 5]), 1);
+        e.lfo_edit(0, LfoEditOp::Loopback, [0.5, 0.0, 0.0, 0.0, 0.0]);
+        let last = e.lfo_params[0].graph_view().len() as f32 - 1.0;
+        e.lfo_edit(0, LfoEditOp::Select, [last, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), 1);
+        assert_eq!(e.lfo_params[0].loopback, 1.0, "the last point clears the loopback");
         e.lfo_edit(0, LfoEditOp::Loopback, [0.99, 1.0, 0.0, 0.0, 0.0]);
         assert_eq!(e.lfo_params[0].loopback, 0.995);
     }
