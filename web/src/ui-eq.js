@@ -3247,6 +3247,18 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       drawCurve128(ctx, dynSlice, 'rgba(18, 30, 38, 0.72)', null, dbToY(0), 1.4);
       // Composite Static EQ Curve
       drawCurve128(ctx, staticSlice, '#10151a', null, dbToY(0), 2.3);
+      // Right / side curves once a band works on one channel only
+      let splitChannels = false;
+      for (let b = 0; b < 7; b++) {
+        if (engine.getParam(bPid(b, 0)) >= 0.5 && engine.getParam(bPid(b, 6)) >= 0.5) splitChannels = true;
+      }
+      const rs = splitChannels && typeof engine.getRsCurve === 'function' ? engine.getRsCurve() : null;
+      if (rs && rs.length >= 256) {
+        ctx.setLineDash([5, 3]);
+        drawCurve128(ctx, rs.subarray(128, 256), 'rgba(32, 84, 128, 0.6)', null, dbToY(0), 1.2);
+        drawCurve128(ctx, rs.subarray(0, 128), '#205480', null, dbToY(0), 2.0);
+        ctx.setLineDash([]);
+      }
       ctx.restore();
     }
 

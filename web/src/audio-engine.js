@@ -145,6 +145,8 @@ export class BassSynthAudioEngine {
     }
     this._telemetry = new Float32Array(_AE_TELEMETRY_LEN);
     this._bandCurves = Array.from({ length: _AE_BAND_COUNT }, () => new Float32Array(_AE_BAND_BINS));
+    // Right / side EQ curves: static bins, then live bins.
+    this._rsCurve = new Float32Array(2 * _AE_BAND_BINS);
 
     // A-H slots, A/B compare, Undo/Redo, Locks
     this._slots = new Array(8).fill(null);
@@ -318,6 +320,17 @@ export class BassSynthAudioEngine {
         this._bandCurves[b].fill(0);
       }
     }
+    this._readShadowRsCurve();
+  }
+
+  _readShadowRsCurve() {
+    if (!this._shadowExports || typeof this._shadowExports.engine_eq_curve_rs_ptr !== 'function') return;
+    const ptr = this._shadowExports.engine_eq_curve_rs_ptr(this._shadowPtr);
+    const h = this._bindShadowHeap();
+    if (ptr && h) {
+      const off = ptr >>> 2;
+      this._rsCurve.set(h.subarray(off, off + 2 * _AE_BAND_BINS));
+    }
   }
 
   async init(wasmBase64OrUrl) {
@@ -442,6 +455,9 @@ export class BassSynthAudioEngine {
                 }
               }
             }
+            if (msg.rsCurve && msg.rsCurve.length >= 2 * _AE_BAND_BINS) {
+              this._rsCurve.set(msg.rsCurve.subarray(0, 2 * _AE_BAND_BINS));
+            }
           } else if (msg.type === 'paramSync' && Array.isArray(msg.pairs)) {
             for (let i = 0; i < msg.pairs.length; i += 2) {
               const id = msg.pairs[i];
@@ -540,6 +556,7 @@ export class BassSynthAudioEngine {
             }
           }
         }
+        this._readShadowRsCurve();
       }
     };
 
@@ -1099,6 +1116,12 @@ export class BassSynthAudioEngine {
       }
     }
     return this._bandCurves[b];
+  }
+
+  /** Right / side summary EQ curves: 128 static dB bins, then 128 live dB bins. */
+  getRsCurve() {
+    if (this._mode !== 'worklet' && this._shadowExports && this._shadowPtr) this._readShadowRsCurve();
+    return this._rsCurve;
   }
 
   getScCurve(module) {

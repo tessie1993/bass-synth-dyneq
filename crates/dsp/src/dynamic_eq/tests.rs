@@ -144,37 +144,46 @@ fn summary_curves_follow_each_band_channel() {
     assert!(eq.static_curve_db[k4] < -5.0 && eq.curve_rs_db[k4] < -5.0);
 }
 
-fn tone_spectrum(eq: &mut MAutoDynamicEq) -> (f32, f32) {
+struct Spectra {
+    out: [f32; SPEC_BINS],
+    input: [f32; SPEC_BINS],
+    target: [f32; SPEC_BINS],
+}
+
+fn noise_spectra(eq: &mut MAutoDynamicEq) -> Spectra {
+    eq.analyzer.start_analyze_target(true);
     let mut rng = Rng::new(11);
     for _ in 0..48_000 {
         let x = rng.next_bipolar() * 0.25;
         eq.process_sample(x, x, 55.0, 0.0, &Z, &Z, &Z);
     }
-    let live = eq.analyzer.live_db;
-    let (k1, k4) = (bin_of(1000.0), bin_of(4000.0));
-    (live[k1], live[k4])
+    Spectra { out: eq.analyzer.live_db, input: eq.analyzer.input_db, target: eq.analyzer.target_db }
 }
 
 #[test]
-fn analyzer_sees_the_input_before_the_eq() {
-    let mut flat = quiet_eq();
-    let (ref_1k, ref_4k) = tone_spectrum(&mut flat);
+fn display_shows_the_output_while_auto_eq_analyses_the_input() {
+    let (k1, k4) = (bin_of(1000.0), bin_of(4000.0));
+    let flat = noise_spectra(&mut quiet_eq());
 
     let mut boosted = quiet_eq();
     boosted.params.bands[2].enabled = true;
     boosted.params.bands[2].freq_hz = 1000.0;
     boosted.params.bands[2].gain_db = 12.0;
     boosted.refresh_eq_curves();
-    let (b_1k, _) = tone_spectrum(&mut boosted);
-    assert!((b_1k - ref_1k).abs() < 2.0, "EQ boost leaks into the analysis: {ref_1k} -> {b_1k}");
+    let b = noise_spectra(&mut boosted);
+    assert!(b.out[k1] - flat.out[k1] > 8.0, "display shows the boost: {} -> {}", flat.out[k1], b.out[k1]);
+    assert!((b.input[k1] - flat.input[k1]).abs() < 2.0, "boost leaks into the input analysis: {} -> {}", flat.input[k1], b.input[k1]);
+    assert!((b.target[k1] - flat.target[k1]).abs() < 2.0, "boost leaks into the target: {} -> {}", flat.target[k1], b.target[k1]);
 
     let mut listening = quiet_eq();
     listening.params.auto_listen_active = true;
     listening.params.auto_listen_freq_hz = 1000.0;
     listening.params.auto_listen_q = 8.0;
     listening.refresh_eq_curves();
-    let (_, l_4k) = tone_spectrum(&mut listening);
-    assert!((l_4k - ref_4k).abs() < 2.0, "auto-listen band-pass leaks into the analysis: {ref_4k} -> {l_4k}");
+    let l = noise_spectra(&mut listening);
+    assert!(flat.out[k4] - l.out[k4] > 8.0, "display shows the auditioned band: {} -> {}", flat.out[k4], l.out[k4]);
+    assert!((l.input[k4] - flat.input[k4]).abs() < 2.0, "auto-listen leaks into the input analysis: {} -> {}", flat.input[k4], l.input[k4]);
+    assert!((l.target[k4] - flat.target[k4]).abs() < 2.0, "auto-listen leaks into the target: {} -> {}", flat.target[k4], l.target[k4]);
 }
 
 #[test]
