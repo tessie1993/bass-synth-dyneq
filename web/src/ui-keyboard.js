@@ -1,7 +1,7 @@
 // reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
-import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT } from './params.js';
+import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT, TELE } from './params.js';
 import { KEYBOARD_SCALES } from './audio-engine.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
@@ -995,10 +995,10 @@ export function mountKeyboardBar(container, engine) {
 
   function renderFrame(telemetry) {
     const t = telemetry || engine.getTelemetry();
-    if (!t || t.length < 808) return;
+    if (!t || t.length <= TELE.clipNote) return;
 
     // Keys light up for the notes the arp and the clip player generate
-    const gen = t.length >= 832 ? [Math.round(t[829]), Math.round(t[831])] : [-1, -1];
+    const gen = [Math.round(t[TELE.arpNote]), Math.round(t[TELE.clipNote])];
     if (gen[0] !== genNotes[0] || gen[1] !== genNotes[1]) {
       genNotes.forEach((n) => {
         const el = n >= 0 ? keyElemByMidi.get(n) : null;
@@ -1010,7 +1010,7 @@ export function mountKeyboardBar(container, engine) {
       });
       genNotes = gen;
     }
-    playBtn.classList.toggle('is-running', t.length >= 832 && t[830] >= 0);
+    playBtn.classList.toggle('is-running', t[TELE.clipPos] >= 0);
   }
   let genNotes = [-1, -1];
 

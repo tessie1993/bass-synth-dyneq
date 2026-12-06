@@ -3,12 +3,12 @@
 // inline Blob AudioWorkletProcessor, automatic ScriptProcessorNode fallback, A-H slots,
 // Undo/Redo, Parameter Lock, JSON Patch Export/Import, and External Audio PCM Analysis.
 
-import { PARAM_META, PRESET_NAMES, LEGACY_MOD_DEST_PARAM } from './params.js';
+import { PARAM_META, PRESET_NAMES, LEGACY_MOD_DEST_PARAM, TELE, installEngineTables } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 
-const _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map((k) => Number(k));
-const _AE_TELEMETRY_LEN = 904;
-const _AE_TELEMETRY_MIN = 812;
+// Set from the engine tables when the shadow engine first loads
+let _AE_ALL_PARAM_IDS = [];
+let _AE_TELEMETRY_LEN = 0;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
 const _AE_WT_PREVIEW_LEN = 64;
@@ -139,11 +139,7 @@ export class BassSynthAudioEngine {
 
     // Authoritative parameter cache & telemetry mirrors
     this._params = {};
-    for (let i = 0; i < _AE_ALL_PARAM_IDS.length; i++) {
-      const id = _AE_ALL_PARAM_IDS[i];
-      this._params[id] = PARAM_META[id].default;
-    }
-    this._telemetry = new Float32Array(_AE_TELEMETRY_LEN);
+    this._telemetry = new Float32Array(0);
     this._bandCurves = Array.from({ length: _AE_BAND_COUNT }, () => new Float32Array(_AE_BAND_BINS));
     // Right / side EQ curves: static bins, then live bins.
     this._rsCurve = new Float32Array(2 * _AE_BAND_BINS);
@@ -267,9 +263,17 @@ export class BassSynthAudioEngine {
     }
     this._shadowExports = instance.exports;
     this._shadowMemory = instance.exports.memory;
+    this._installTables(instance.exports);
     this._shadowHeapF32 = null;
     this._shadowPtr = this._shadowExports.engine_create(sampleRate);
     this._bindShadowHeap();
+  }
+
+  _installTables(ex) {
+    installEngineTables(ex);
+    if (!_AE_ALL_PARAM_IDS.length) _AE_ALL_PARAM_IDS = Object.keys(PARAM_META).map(Number);
+    _AE_TELEMETRY_LEN = TELE.len;
+    if (this._telemetry.length !== TELE.len) this._telemetry = new Float32Array(TELE.len);
   }
 
   _syncParamsFromShadow() {
@@ -296,12 +300,12 @@ export class BassSynthAudioEngine {
       const count = Math.min(_AE_TELEMETRY_LEN, tLen);
       // The shadow engine never plays: keep the live arp/clip positions so the UI does not read "stopped".
       const live = this._workletNode && this._mode === 'worklet';
-      const arpPos = this._telemetry[829];
-      const clipPos = this._telemetry[830];
+      const arpNote = this._telemetry[TELE.arpNote];
+      const clipPos = this._telemetry[TELE.clipPos];
       this._telemetry.set(heap.subarray(off, off + count));
       if (live) {
-        this._telemetry[829] = arpPos;
-        this._telemetry[830] = clipPos;
+        this._telemetry[TELE.arpNote] = arpNote;
+        this._telemetry[TELE.clipPos] = clipPos;
       }
     }
     if (typeof this._shadowExports.engine_band_curve_ptr === 'function') {
@@ -445,7 +449,7 @@ export class BassSynthAudioEngine {
               resolve(false);
             }
           } else if (msg.type === 'telemetry') {
-            if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_MIN) {
+            if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_LEN) {
               this._telemetry.set(msg.telemetry.subarray(0, Math.min(msg.telemetry.length, _AE_TELEMETRY_LEN)));
             }
             if (Array.isArray(msg.bandCurves)) {
@@ -543,7 +547,7 @@ export class BassSynthAudioEngine {
           const tOff = tPtr >>> 2;
           const tLen = typeof this._shadowExports.engine_telemetry_len === 'function'
             ? this._shadowExports.engine_telemetry_len()
-            : _AE_TELEMETRY_MIN;
+            : _AE_TELEMETRY_LEN;
           this._telemetry.set(h.subarray(tOff, tOff + Math.min(tLen, _AE_TELEMETRY_LEN)));
         }
         if (typeof this._shadowExports.engine_band_curve_ptr === 'function') {
@@ -639,6 +643,87 @@ export class BassSynthAudioEngine {
     if (numId >= 400 && numId < 800) {
       this._emit('refresh');
     }
+  }
+
+  // Runs `op(exports, ptr)` on the shadow engine, then mirrors every param it changed to the cache and the worklet.
+  _shadowEdit(op, undo = true) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr) return false;
+    if (undo) this.pushUndo();
+    const result = op(ex, this._shadowPtr);
+    const changed = [];
+    for (let i = 0; i < _AE_ALL_PARAM_IDS.length; i++) {
+      const id = _AE_ALL_PARAM_IDS[i];
+      const v = ex.engine_get_param(this._shadowPtr, id);
+      if (v !== this._params[id]) {
+        this._params[id] = v;
+        changed.push(id, v);
+      }
+    }
+    if (changed.length && this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: changed });
+    }
+    let refresh = false;
+    for (let i = 0; i < changed.length; i += 2) refresh = refresh || (changed[i] >= 400 && changed[i] < 800);
+    if (refresh) this._refreshShadowTelemetry();
+    for (let i = 0; i < changed.length; i += 2) this._emit('param', changed[i], changed[i + 1]);
+    if (refresh) this._emit('refresh');
+    return result;
+  }
+
+  // FX rack edit (engine_fx_rack_op): 'init', 'add' (module, bus), 'remove', 'move' (module, index), 'initModule',
+  // 'modulePreset' (preset index).
+  fxRackOp(name, a = 0, b = 0, undo = true) {
+    const op = ['init', 'add', 'remove', 'move', 'initModule', 'modulePreset'].indexOf(name);
+    if (op < 0) return false;
+    return this._shadowEdit((ex, p) => ex.engine_fx_rack_op(p, op, a >>> 0, b >>> 0), undo);
+  }
+
+  // Modules switched on in `bus`, in processing order.
+  fxRackModules(bus) {
+    const ex = this._shadowExports;
+    const out = [];
+    if (!ex || !this._shadowPtr) return out;
+    for (let i = 0; ; i++) {
+      const m = ex.engine_fx_rack_at(this._shadowPtr, bus >>> 0, i);
+      if (m < 0) return out;
+      out.push(m);
+    }
+  }
+
+  // Preview curve of the FX rack (engine FxCurve: 0 dist shape, 1 dist filter, 2 EQ, 3 delay filter, 4 filter,
+  // 5 compressor), `n` points; a copy, or null before the engine loads.
+  fxCurve(kind, n) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr) return null;
+    const ptr = ex.engine_fx_curve_ptr(this._shadowPtr, kind >>> 0, n >>> 0);
+    return new Float32Array(ex.memory.buffer, ptr, n).slice();
+  }
+
+  // Oscillator source (engine osc_source): whether `o` plays a sample, and the selected source key of a kind,
+  // a pack item id (> 0) or -(factory bank + 1).
+  oscPlaysSample(o) {
+    const ex = this._shadowExports;
+    return !!(ex && this._shadowPtr && ex.engine_osc_plays_sample(this._shadowPtr, o >>> 0));
+  }
+
+  oscSourceKey(o, sample) {
+    const ex = this._shadowExports;
+    return ex && this._shadowPtr ? ex.engine_osc_source_key(this._shadowPtr, o >>> 0, sample ? 1 : 0) : 0;
+  }
+
+  oscSelectPackWavetable(o, id) {
+    return this._shadowEdit((ex, p) => ex.engine_osc_select_pack_wavetable(p, o >>> 0, id >>> 0));
+  }
+
+  oscSelectPackSample(o, id, item) {
+    const flags = (item.loop ? 1 : 0) | (item.tonal ? 2 : 0);
+    const root = item.root == null ? -1 : Number(item.root);
+    return this._shadowEdit((ex, p) => ex.engine_osc_select_pack_sample(p, o >>> 0, id >>> 0, flags, root, Number(item.bpm) || 0));
+  }
+
+  oscSelectFactory(o, sample, bank) {
+    return this._shadowEdit((ex, p) => ex.engine_osc_select_factory(p, o >>> 0, sample ? 1 : 0, bank >>> 0));
   }
 
   getParam(id) {
