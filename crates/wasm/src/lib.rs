@@ -133,6 +133,18 @@ pub unsafe extern "C" fn engine_filter_curve_ptr(ptr: *mut WasmHost, filter_idx:
     host.filter_curve.as_ptr()
 }
 
+/// Magnitude response (dB) of the sampler instrument filter for base settings: `CURVE_BINS`
+/// log-spaced bins from 20 Hz to 20 kHz at `rate` (0: this engine's rate).
+#[no_mangle]
+pub unsafe extern "C" fn engine_sampler_filter_curve_ptr(ptr: *mut WasmHost, ty: u32, slope24: u32, freq: f32, res: f32, rate: f32) -> *const f32 {
+    let host = &mut *ptr;
+    let sr = if rate >= 8000.0 { rate } else { host.engine.sample_rate };
+    let freqs: [f32; bass_synth_dsp::filter::CURVE_BINS] = std::array::from_fn(bass_synth_dsp::filter::curve_freq);
+    let out = &mut host.filter_curve[..bass_synth_dsp::filter::CURVE_BINS];
+    bass_synth_dsp::session::inst_sampler::filter_curve_db(ty, slope24 != 0, freq, res, sr, &freqs, out);
+    host.filter_curve.as_ptr()
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn engine_sc_curve_ptr(ptr: *mut WasmHost, module: u32) -> *const f32 {
     let host = &mut *ptr;

@@ -1240,6 +1240,14 @@ export class BassSynthAudioEngine {
     return this._readExtPcm(this._shadowExports.engine_wavetable_audition(this._shadowPtr, sampleRate, hz, seconds));
   }
 
+  // Sampler instrument filter response from the engine: 128 dB values, log-spaced 20 Hz..20 kHz.
+  samplerFilterCurve(type, slope, freq, res) {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_sampler_filter_curve_ptr !== 'function') return null;
+    const p = ex.engine_sampler_filter_curve_ptr(this._shadowPtr, type | 0, slope ? 1 : 0, freq, res, this._sampleRate) >>> 2;
+    return this._bindShadowHeap().slice(p, p + 128);
+  }
+
   supportsUserAudio() {
     return !!(this._shadowExports && typeof this._shadowExports.engine_load_user_sample === 'function');
   }

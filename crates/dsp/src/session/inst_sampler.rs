@@ -526,6 +526,29 @@ fn svf(ic: &mut [f32; 2], x: f32, g: f32, k: f32, ty: u32) -> f32 {
     }
 }
 
+/// Display curve of the sampler filter at its base settings: dB at `freqs` for type `ty`
+/// (0 LP, 1 HP, 2 BP, 3 notch), one or two stages, cutoff `freq` Hz and resonance 0..1. Exact for
+/// the TPT state-variable filter `svf` (the bilinear transform of the analog prototype).
+pub fn filter_curve_db(ty: u32, slope24: bool, freq: f32, res: f32, sr: f32, freqs: &[f32], out: &mut [f32]) {
+    let hz = freq.clamp(20.0, 0.45 * sr) as f64;
+    let sr = sr as f64;
+    let g = (std::f64::consts::PI * hz / sr).tan();
+    let k = (2.0 - 1.96 * res.clamp(0.0, 1.0)) as f64;
+    for (o, &f) in out.iter_mut().zip(freqs) {
+        let w = (std::f64::consts::PI * (f as f64).min(0.4999 * sr) / sr).tan() / g;
+        let (dr, di) = (1.0 - w * w, k * w);
+        let (nr, ni) = match ty {
+            0 => (1.0, 0.0),
+            1 => (-w * w, 0.0),
+            2 => (0.0, w),
+            _ => (1.0 - w * w, 0.0),
+        };
+        let mag = ((nr * nr + ni * ni) / (dr * dr + di * di).max(1e-24)).sqrt();
+        let db = 20.0 * mag.max(1e-6).log10();
+        *o = (if slope24 { 2.0 * db } else { db }) as f32;
+    }
+}
+
 impl InstSampler {
     pub fn new(sr: f32) -> Self {
         let mut p = [0.0; NUM_FIELDS];
@@ -1548,5 +1571,40 @@ impl InstSampler {
         self.dirty = self.slices.is_empty();
         *at = i;
         true
+    }
+}
+
+#[cfg(test)]
+mod curve_tests {
+    use super::*;
+
+    #[test]
+    fn filter_curve_matches_the_svf() {
+        let sr = 48_000.0;
+        for (ty, slope24, fc, res) in [(0, false, 1000.0, 0.3), (1, true, 400.0, 0.7), (2, false, 2000.0, 0.5), (3, false, 800.0, 0.2), (0, true, 15_000.0, 0.9)] {
+            let freqs = [100.0_f32, 700.0, 1900.0, 6000.0];
+            let mut curve = [0.0; 4];
+            filter_curve_db(ty, slope24, fc, res, sr, &freqs, &mut curve);
+            let g = (PI * fc / sr).tan();
+            let k = 2.0 - 1.96 * res;
+            for (i, &f) in freqs.iter().enumerate() {
+                let mut ic = [[0.0_f32; 2]; 2];
+                let (mut ein, mut eout) = (0.0_f64, 0.0_f64);
+                for n in 0..96_000 {
+                    let x = (TAU * f * n as f32 / sr).sin();
+                    let mut y = svf(&mut ic[0], x, g, k, ty);
+                    if slope24 {
+                        y = svf(&mut ic[1], y, g, k, ty);
+                    }
+                    if n >= 48_000 {
+                        ein += (x * x) as f64;
+                        eout += (y * y) as f64;
+                    }
+                }
+                let measured = 10.0 * (eout / ein).max(1e-12).log10();
+                let want = curve[i] as f64;
+                assert!((measured - want).abs() < 0.2 || (want < -60.0 && measured < -50.0), "type {ty} at {f} Hz: curve {want:.2} dB, svf {measured:.2} dB");
+            }
+        }
     }
 }
