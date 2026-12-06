@@ -57,12 +57,7 @@ export function mountLibrary(seqUi, engine) {
   };
 
   const nameSlot = (kind, name) => {
-    const st = typeof seqUi.getState === 'function' ? seqUi.getState() : null;
-    const part = st && st[kind];
-    if (part && Array.isArray(part.slots) && part.slots[part.active]) {
-      part.slots[part.active].name = name;
-      if (typeof seqUi.syncAll === 'function') seqUi.syncAll();
-    }
+    if (typeof seqUi.renameSlot === 'function') seqUi.renameSlot(kind, name);
   };
 
   function audition(item) {

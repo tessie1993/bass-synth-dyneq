@@ -1126,12 +1126,6 @@ export class BassSynthAudioEngine {
     return out;
   }
 
-  inScale(root, scale, pitch) {
-    const ex = this._shadowExports;
-    if (!ex || typeof ex.miditool_in_scale !== 'function') return true;
-    return ex.miditool_in_scale(root, scale, pitch) === 1;
-  }
-
   // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
   getSampleView(bank, kind) {
     const out = new Float32Array(1536);
@@ -1740,13 +1734,20 @@ export class BassSynthAudioEngine {
 
   // The synth clip as { notes, length } in 960 PPQN ticks (unpacked by the engine).
   clipSlotTicks() {
-    const ex = this._seqEx();
-    if (!ex || !this._shadowPtr) return { notes: [], length: 3840 };
-    const n = ex.engine_clip_slot_ticks(this._shadowPtr, this._seqHost);
+    const vals = [this.getParam(1930)];
+    for (let i = 0; i < 60; i++) vals.push(this.getParam(1940 + i));
+    const n = this.seqNumsIn(vals) ? this.seqCall('clip_slot_ticks', vals.length) : 0;
     const v = this.seqNumsOut(n * 4);
     const notes = [];
     for (let i = 0; i < n; i++) notes.push({ start: v[i * 4], len: v[i * 4 + 1], pitch: v[i * 4 + 2], vel: v[i * 4 + 3] });
-    return { notes, length: this.seqCall('seq_result', 0) };
+    return { notes, length: n ? this.seqCall('seq_result', 0) : Math.round(this.getParam(1930)) * 240 };
+  }
+
+  // Hands the engine's arp / clip slot parameters to the banks; true when the active slots changed.
+  seqPull() {
+    if (!this._seqPullIds) this._seqPullIds = Array.from(this.seqNumsOut(this.seqCall('seq_pull_ids')));
+    const vals = this._seqPullIds.map((id) => this.getParam(id));
+    return !!(vals.length && this.seqNumsIn(vals) && this.seqCall('seq_pull', vals.length));
   }
 
   // [{ name, mask }] of the engine's scales; mask bit k = pitch class k above the key.

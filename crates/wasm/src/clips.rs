@@ -256,14 +256,25 @@ fn slot_midi_notes(c: &seqbank::ClipSlot) -> Vec<midi::Note> {
         .collect()
 }
 
-/// The synth's clip as DAW notes: nums [start, len, pitch, vel 0..1] in 960 PPQN ticks; res[0] = length.
+/// The synth's clip from nums [length in 16ths, 60 clip note parameter values] as DAW notes:
+/// nums [start, len, pitch, vel 0..1] in 960 PPQN ticks; res[0] = length.
 #[no_mangle]
-pub unsafe extern "C" fn engine_clip_slot_ticks(ptr: *mut WasmHost, h: *mut SeqHost) -> u32 {
-    let e = &(*ptr).engine;
+pub unsafe extern "C" fn clip_slot_ticks(h: *mut SeqHost, n: u32) -> u32 {
     let h = &mut *h;
-    let mut notes: Vec<ClipNote> = e.clip.notes.iter().copied().filter(|n| n.len > 0).collect();
+    let vals: Vec<f64> = h.nums.iter().take(n as usize).copied().collect();
+    let len16 = vals
+        .first()
+        .copied()
+        .unwrap_or(16.0)
+        .clamp(1.0, CLIP_MAX_SIXTEENTHS as f64);
+    let mut notes: Vec<ClipNote> = vals
+        .iter()
+        .skip(1)
+        .map(|&v| ClipNote::unpack(v as f32))
+        .filter(|n| n.len > 0)
+        .collect();
     notes.sort_by_key(|n| (n.start, n.pitch));
-    h.res[0] = e.clip_params.length as f64 * 2.0 * DAW_PER_SLOT_TICK;
+    h.res[0] = len16.round() * 2.0 * DAW_PER_SLOT_TICK;
     let v: Vec<f64> = notes
         .iter()
         .flat_map(|n| {
@@ -357,7 +368,7 @@ pub unsafe extern "C" fn warp_src_to_beat(h: *mut SeqHost, frame: f64) -> f64 {
 // ---- arp and clip banks ----
 
 #[no_mangle]
-pub extern "C" fn seq_bank_count(k: u32) -> u32 {
+pub extern "C" fn seq_bank_count(_h: *mut SeqHost, k: u32) -> u32 {
     seqbank::factory_bank_names(kind(k)).len() as u32
 }
 
@@ -537,15 +548,38 @@ pub unsafe extern "C" fn seq_slot_pairs(h: *mut SeqHost, k: u32) -> u32 {
 }
 
 /// An arp or clip setting changed on the engine; stored in the active slot or all slots (EDIT ALL).
+/// Returns 1 for an arp setting, 2 for a clip setting, 0 for other ids.
 #[no_mangle]
 pub unsafe extern "C" fn seq_edit(h: *mut SeqHost, id: u32, v: f32) -> u32 {
-    (*h).banks.edit(id, v) as u32
+    if !(*h).banks.edit(id, v) {
+        return 0;
+    }
+    if seqbank::ARP_IDS.contains(&id) {
+        1
+    } else {
+        2
+    }
 }
 
-/// Takes over slot values from the engine `ptr` (after undo, presets, MIDI); returns 1 when anything changed.
+/// The parameter ids `seq_pull` reads, into nums; returns the count.
 #[no_mangle]
-pub unsafe extern "C" fn seq_pull(h: *mut SeqHost, ptr: *mut WasmHost) -> u32 {
-    (*h).banks.pull(&(*ptr).engine) as u32
+pub unsafe extern "C" fn seq_pull_ids(h: *mut SeqHost) -> u32 {
+    (*h).put_nums(SeqBanks::pull_ids().map(|id| id as f64))
+}
+
+/// Takes over slot values from nums [value]*n in `seq_pull_ids` order (after undo, presets, MIDI);
+/// returns 1 when anything changed.
+#[no_mangle]
+pub unsafe extern "C" fn seq_pull(h: *mut SeqHost, n: u32) -> u32 {
+    let h = &mut *h;
+    if (n as usize) < SeqBanks::pull_ids().count() || h.nums.len() < n as usize {
+        return 0;
+    }
+    let vals: Vec<(u32, f32)> = SeqBanks::pull_ids()
+        .zip(h.nums.iter().take(n as usize))
+        .map(|(id, &v)| (id, v as f32))
+        .collect();
+    h.banks.pull(|id| vals.iter().find(|p| p.0 == id).map_or(0.0, |p| p.1)) as u32
 }
 
 // ---- clip notes of the active slot ----
@@ -775,6 +809,53 @@ mod tests {
             assert_eq!(seq_blob_load(h, len), 1);
             assert_eq!(hr(h).banks.active_clip().notes.len(), 1);
             assert_eq!(seq_blob_load(h, 3), 0);
+            seq_host_destroy(h);
+        }
+    }
+
+    #[test]
+    fn pull_edit_and_slot_ticks_work_from_parameter_values() {
+        unsafe {
+            let h = seq_host_create();
+            assert_eq!(seq_bank_count(h, 0), 8);
+            seq_bank_load(h, 1, 2, 0);
+            let n = seq_pull_ids(h) as usize;
+            let ids: Vec<u32> = hr(h).nums.iter().map(|&x| x as u32).collect();
+            assert_eq!(n, 1 + seqbank::ARP_N + seqbank::CLIP_SET_N + CLIP_NOTES);
+            let note = ClipNote::new(4, 6, 45, 1.0).pack();
+            let vals: Vec<f64> = ids
+                .iter()
+                .map(|&id| match id {
+                    seqbank::ARP_SLOT_PARAM => 3.0,
+                    seqbank::CLIP_NOTE_BASE => note as f64,
+                    1930 => 16.0,
+                    _ => hr(h)
+                        .banks
+                        .slot_pairs(KIND_ARP)
+                        .iter()
+                        .find(|p| p.0 == id)
+                        .map_or(0.0, |p| p.1 as f64),
+                })
+                .collect();
+            let p = seq_nums_reserve(h, n as u32);
+            core::ptr::copy_nonoverlapping(vals.as_ptr(), p, n);
+            assert_eq!(seq_pull(h, n as u32 - 1), 0);
+            assert_eq!(seq_pull(h, n as u32), 1);
+            assert_eq!(seq_state(h, 0, 1), 3.0);
+            assert_eq!(hr(h).banks.active_clip().notes[0].p, 45);
+            assert_eq!(seq_edit(h, 1900, 2.0), 1);
+            assert_eq!(seq_edit(h, 1935, 3.0), 2);
+            assert_eq!(seq_edit(h, 7, 1.0), 0);
+
+            let p = seq_nums_reserve(h, 61);
+            *p = 16.0;
+            for k in 1..61 {
+                *p.add(k) = 0.0;
+            }
+            *p.add(1) = note as f64;
+            assert_eq!(clip_slot_ticks(h, 61), 1);
+            assert_eq!(&hr(h).nums[..3], &[480.0, 720.0, 45.0]);
+            assert_eq!(seq_result(h, 0), 3840.0);
             seq_host_destroy(h);
         }
     }

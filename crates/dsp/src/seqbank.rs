@@ -5,7 +5,6 @@ use crate::clip::{ClipNote, CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
 use crate::factory_arps::{self, ARP_CATEGORIES};
 use crate::factory_clips::{self, CLIP_BANKS};
 use crate::miditools::SCALE_NAMES;
-use crate::BassSynthEngine;
 
 pub const SLOTS: usize = 12;
 pub const KIND_ARP: usize = 0;
@@ -507,13 +506,22 @@ impl SeqBanks {
         }
     }
 
-    /// Takes over slot values the engine changed by other routes (undo, presets, automation).
-    pub fn pull(&mut self, e: &BassSynthEngine) -> bool {
+    /// Every parameter `pull` reads.
+    pub fn pull_ids() -> impl Iterator<Item = u32> {
+        core::iter::once(ARP_SLOT_PARAM)
+            .chain(ARP_IDS)
+            .chain(CLIP_SET_IDS)
+            .chain((0..CLIP_NOTES as u32).map(|k| CLIP_NOTE_BASE + k))
+    }
+
+    /// Takes over slot values the engine changed by other routes (undo, presets, automation);
+    /// `get` reads a parameter.
+    pub fn pull(&mut self, get: impl Fn(u32) -> f32) -> bool {
         let mut changed = false;
-        self.arp.active = (e.get_param(ARP_SLOT_PARAM).round().max(0.0) as usize).min(SLOTS - 1);
+        self.arp.active = (get(ARP_SLOT_PARAM).round().max(0.0) as usize).min(SLOTS - 1);
         let a = self.arp.active;
         for (k, &id) in ARP_IDS.iter().enumerate() {
-            let v = e.get_param(id);
+            let v = get(id);
             if (self.arp.slots[a].vals[k] - v).abs() > 1e-6 {
                 self.arp.slots[a].vals[k] = v;
                 self.arp.modified = true;
@@ -521,7 +529,7 @@ impl SeqBanks {
             }
         }
         let live: Vec<SlotNote> = (0..CLIP_NOTES as u32)
-            .map(|k| ClipNote::unpack(e.get_param(CLIP_NOTE_BASE + k)))
+            .map(|k| ClipNote::unpack(get(CLIP_NOTE_BASE + k)))
             .filter(|n| n.len > 0)
             .map(|n| SlotNote::new(n.start as i32, n.len as i32, n.pitch as i32, n.vel as i32, false))
             .collect();
@@ -535,7 +543,7 @@ impl SeqBanks {
             changed = true;
         }
         for (k, &id) in CLIP_SET_IDS.iter().enumerate() {
-            let v = e.get_param(id);
+            let v = get(id);
             if self.clip.slots[c].set[k] != v {
                 self.clip.slots[c].set[k] = v;
                 self.clip.modified = true;
@@ -839,6 +847,7 @@ fn get_list<T>(r: &mut Rd, f: fn(&mut Rd) -> Option<T>) -> Option<Vec<(String, V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BassSynthEngine;
 
     fn note(s: i32, p: i32) -> SlotNote {
         SlotNote::new(s, 2, p, 12, false)
@@ -877,11 +886,11 @@ mod tests {
             e.set_param(id, v);
         }
         let before = (b.arp.slots[3].clone(), b.active_clip().clone());
-        assert!(!b.pull(&e));
+        assert!(!b.pull(|id| e.get_param(id)));
         assert_eq!((b.arp.slots[3].clone(), b.active_clip().clone()), before);
         e.set_param(1906, 7.0);
         e.set_param(CLIP_NOTE_BASE, ClipNote::new(0, 4, 50, 1.0).pack());
-        assert!(b.pull(&e));
+        assert!(b.pull(|id| e.get_param(id)));
         assert_eq!(
             b.arp.slots[3].vals[ARP_IDS.iter().position(|&i| i == 1906).unwrap()],
             7.0
