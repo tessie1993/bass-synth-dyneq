@@ -1,7 +1,7 @@
 // Application Bootstrap: Unites Bass Synth, Melda MAutoDynamicEq,
 // Multi-Touch Keyboard/Sequencer Dock, AudioContext Gesture Unlock & RAF Loop.
 
-import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES } from './params.js';
+import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './params.js';
 import { BassSynthAudioEngine } from './audio-engine.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -842,8 +842,8 @@ function bootstrapBassSynthApp() {
         if (synthUi) synthUi.renderFrame(telemetry);
         if (eqUi) eqUi.renderFrame(telemetry);
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
-        if (telemetry && telemetry.length >= 804) {
-          const peak = Math.max(Math.abs(telemetry[802] || 0), Math.abs(telemetry[803] || 0));
+        if (telemetry && telemetry.length > TELE.meterOutR) {
+          const peak = Math.max(Math.abs(telemetry[TELE.meterOutL] || 0), Math.abs(telemetry[TELE.meterOutR] || 0));
           const pct = Math.max(0, Math.min(100, peak * 100));
           meterFill.style.width = `${pct.toFixed(1)}%`;
         }

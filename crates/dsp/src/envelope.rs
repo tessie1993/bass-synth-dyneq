@@ -79,6 +79,18 @@ pub fn curve_progress(t: f32, c: f32, rising: bool) -> f32 {
     }
 }
 
+/// Share of a falling stage still to go when `n` (1..0) of its time remains: `n^e`, the same curve as
+/// `1 - curve_progress(1 - n, c, false)`.
+#[inline(always)]
+fn fall_remaining(n: f32, c: f32) -> f32 {
+    let n = n.clamp(0.0, 1.0);
+    if (c - 50.0).abs() < 1e-3 {
+        n
+    } else {
+        n.powf(curve_exp(c))
+    }
+}
+
 /// Stage 0 (attack) rises, 1 (decay) and 2 (release) fall.
 #[inline(always)]
 pub fn stage_progress(t: f32, c: f32, stage: usize) -> f32 {
@@ -320,7 +332,7 @@ impl EnvState {
         if self.stage != EnvStage::Idle {
             self.stage = EnvStage::Release;
             self.seg_from = self.value;
-            self.raw = 0.0;
+            self.raw = 1.0;
         }
     }
 
@@ -353,7 +365,7 @@ impl EnvState {
                 self.raw += stage_inc(p.attack_ms, sample_rate);
                 if self.raw >= 1.0 {
                     self.value = 1.0;
-                    self.raw = 0.0;
+                    self.raw = 1.0;
                     let hold = p.hold_ms.max(0.0) * 0.001 * sample_rate;
                     if hold >= 1.0 {
                         self.counter = hold;
@@ -370,12 +382,12 @@ impl EnvState {
                 self.counter -= 1.0;
                 if self.counter <= 0.0 {
                     self.stage = EnvStage::Decay;
-                    self.raw = 0.0;
+                    self.raw = 1.0;
                 }
             }
             EnvStage::Decay => {
-                self.raw += stage_inc(p.decay_ms, sample_rate);
-                if self.raw >= 1.0 {
+                self.raw -= stage_inc(p.decay_ms, sample_rate);
+                if self.raw <= 0.0 {
                     self.value = sustain;
                     self.raw = 0.0;
                     if p.looping {
@@ -385,7 +397,7 @@ impl EnvState {
                         self.stage = EnvStage::Sustain;
                     }
                 } else {
-                    self.value = 1.0 + (sustain - 1.0) * curve_progress(self.raw, p.stage_curve(1), false);
+                    self.value = sustain + (1.0 - sustain) * fall_remaining(self.raw, p.stage_curve(1));
                 }
             }
             EnvStage::Sustain => {
@@ -398,13 +410,13 @@ impl EnvState {
             }
             EnvStage::Release => {
                 let end = p.end.clamp(0.0, 1.0);
-                self.raw += stage_inc(p.release_ms, sample_rate);
-                if self.raw >= 1.0 {
+                self.raw -= stage_inc(p.release_ms, sample_rate);
+                if self.raw <= 0.0 {
                     self.value = end;
                     self.raw = 0.0;
                     self.stage = EnvStage::Idle;
                 } else {
-                    self.value = self.seg_from + (end - self.seg_from) * curve_progress(self.raw, p.stage_curve(2), false);
+                    self.value = end + (self.seg_from - end) * fall_remaining(self.raw, p.stage_curve(2));
                 }
             }
         }

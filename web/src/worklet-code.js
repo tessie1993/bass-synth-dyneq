@@ -44,6 +44,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       this.memory = this.exports.memory;
       const sr = typeof sampleRate === 'number' ? sampleRate : 44100;
       this.ptr = this.exports.engine_create(sr);
+      this._paramIds();
       this._bindMemory();
       if (this.pendingSnapshot) {
         this._applySnapshotInternal(this.pendingSnapshot);
@@ -177,27 +178,24 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, session, inst });
   }
 
+  // Every param id, from the engine's param table (rows of 8 numbers, id first)
+  _paramIds() {
+    if (!this.paramIds) {
+      const ptr = this.exports.engine_table_ptr(0);
+      const len = this.exports.engine_table_len(0);
+      const rows = new Float64Array(this.exports.memory.buffer, ptr, len);
+      this.paramIds = [];
+      for (let r = 0; r < len; r += 8) this.paramIds.push(rows[r]);
+    }
+    return this.paramIds;
+  }
+
   _postParamSync() {
     if (!this.ready || !this.exports || !this.ptr) return;
     const pairs = [];
-    const ranges = [
-      [0, 19], [100, 159], [160, 165], [170, 175], [180, 189], [190, 199],
-      [200, 229],
-      [230, 269],
-      [270, 287], [290, 297], [800, 1055], [1100, 1159], [1200, 1399], [1400, 1410], [1420, 1431], [1440, 1484], [1500, 1506], [1600, 1664], [1700, 1799], [1900, 1999], [2000, 2199], [1800, 1812], [1820, 1851], [2200, 2235], [2300, 2305], [2310, 2323], [2330, 2333], [2340, 2345], [2360, 2391], [2400, 2404], [2500, 2559], [2410, 2421], [400, 422], [500, 716], [720, 726], [728, 734], [736, 742], [744, 750],
-      [1852, 1852],
-      [3000, 3319]
-    ];
-    ranges.push([2600, 2823]);
-    ranges.push([3500, 3535]);
-    ranges.push([3700, 3702]);
-    ranges.push([4600, 4639]);
-    for (let r = 0; r < ranges.length; r++) {
-      const start = ranges[r][0];
-      const end = ranges[r][1];
-      for (let id = start; id <= end; id++) {
-        pairs.push(id, this.exports.engine_get_param(this.ptr, id));
-      }
+    const ids = this._paramIds();
+    for (let i = 0; i < ids.length; i++) {
+      pairs.push(ids[i], this.exports.engine_get_param(this.ptr, ids[i]));
     }
     this.port.postMessage({ type: 'paramSync', pairs });
   }

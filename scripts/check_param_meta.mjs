@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Checks web/src/params.js PARAM_META against the release wasm engine: each default must equal the
-// value after engine_init_patch, min and max must read back unchanged, and out-of-range sets must clamp
-// into [min, max]. Usage: node scripts/check_param_meta.mjs [--build] [path/to/bass_synth_wasm.wasm]
+// Checks PARAM_META, as web/src/params.js builds it from the engine's exported table (engine_table_ptr), against
+// the release wasm engine: each default must equal the value after engine_init_patch, min and max must read back
+// unchanged, and out-of-range sets must clamp into [min, max]. Usage: node scripts/check_param_meta.mjs [--build] [path/to/bass_synth_wasm.wasm]
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,9 +17,14 @@ if (build || !existsSync(wasmPath)) {
 }
 
 const src = readFileSync(join(root, 'web/src/params.js'), 'utf8');
-const { PARAM_META } = await import('data:text/javascript,' + encodeURIComponent(src));
+const { PARAM_META, installEngineTables } = await import('data:text/javascript,' + encodeURIComponent(src));
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
+installEngineTables(ex);
+if (Object.keys(PARAM_META).length < 2000) {
+  console.log(`engine table has ${Object.keys(PARAM_META).length} params`);
+  process.exit(1);
+}
 
 const ids = Object.keys(PARAM_META).map(Number).sort((a, b) => a - b);
 const span = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);

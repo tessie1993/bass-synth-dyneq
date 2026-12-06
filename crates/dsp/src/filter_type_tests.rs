@@ -712,3 +712,19 @@ fn every_type_renders_the_same_with_32_and_128_frame_blocks() {
         assert!(d == 0.0, "type {k}: 32 vs 128 frame blocks differ by {d}");
     }
 }
+
+#[test]
+fn menu_order_lists_every_type_once_with_groups_contiguous() {
+    let mut seen = [false; NUM_FILTER_TYPES];
+    let mut groups: Vec<&str> = Vec::new();
+    for &t in FILTER_MENU_ORDER.iter() {
+        assert!(!seen[t as usize], "{t} twice");
+        seen[t as usize] = true;
+        let g = FILTER_TYPE_INFO[t as usize].group;
+        if groups.last() != Some(&g) {
+            assert!(!groups.contains(&g), "group {g} split");
+            groups.push(g);
+        }
+    }
+    assert_eq!(groups, ["Normal", "Multi", "Flanges", "Misc", "New", "Legacy"]);
+}

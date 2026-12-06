@@ -45,12 +45,10 @@ export function mountLibrary(seqUi, engine) {
   const cache = {};
   const list = (kind) => (cache[kind] && cache[kind].length ? cache[kind] : (cache[kind] = engine.factoryList(kind)));
   const state = { kind: 'clip', bank: '', cat: '', q: '', transpose: 0, loaded: { clip: -1, arp: -1 } };
-  let auditionTimer = 0;
   let held = [];
 
   const releaseChord = () => {
-    clearTimeout(auditionTimer);
-    held.forEach((n) => engine.noteOff(n));
+    held.forEach((n) => engine.audition(0, n, 0));
     held = [];
   };
   const stopAll = () => {
@@ -59,12 +57,7 @@ export function mountLibrary(seqUi, engine) {
   };
 
   const nameSlot = (kind, name) => {
-    const st = typeof seqUi.getState === 'function' ? seqUi.getState() : null;
-    const part = st && st[kind];
-    if (part && Array.isArray(part.slots) && part.slots[part.active]) {
-      part.slots[part.active].name = name;
-      if (typeof seqUi.syncAll === 'function') seqUi.syncAll();
-    }
+    if (typeof seqUi.renameSlot === 'function') seqUi.renameSlot(kind, name);
   };
 
   function audition(item) {
@@ -81,8 +74,7 @@ export function mountLibrary(seqUi, engine) {
       releaseChord();
       if (engine.getParam(8) < 0.5) {
         held = [48, 51, 55, 58].map((n) => n + state.transpose);
-        held.forEach((n) => engine.noteOn(n, 0.85));
-        auditionTimer = setTimeout(releaseChord, 4000);
+        held.forEach((n) => engine.audition(0, n, 0.85, 4));
       }
     }
     return true;

@@ -19,12 +19,10 @@ import {
   lfoSourceId,
   normToFreq,
   freqToNorm,
-} from './params.js';
-import {
   FILTER_TYPE_GROUPS,
   FILTER_TYPE_ORDER,
   filterTypeInfo,
-} from './filter-presets.js';
+} from './params.js';
 import { openSheet } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 

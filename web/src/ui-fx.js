@@ -1,10 +1,9 @@
 // reference-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
 // per-module displays, mix and level, rack and module presets.
 
-import { PARAM_META, FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES } from './params.js';
-import { FX_MODULE_PRESETS } from './fx-presets.js';
+import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST } from './params.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
-import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES, SC_TELE_BASE, MOD_SOURCE_NAMES } from './params.js';
+import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
 
 const FXUI_COUNT = 13;
@@ -238,89 +237,14 @@ function fxuiSaveStore(key, list) {
   }
 }
 
-// --- display math -------------------------------------------------------------------------
+// --- display ------------------------------------------------------------------------------
+// Curves come from the engine (engine.fxCurve, crates/dsp/src/fx/curve.rs); this file only draws them.
 
-function fxuiShape(x, kind, drive) {
-  const gain = 1 + drive * 14;
-  switch (kind) {
-    case 0: return (Math.tanh(x * (1 + drive * 8) + 0.15 * drive) - Math.tanh(0.15 * drive)) / (1 + drive * 1.4);
-    case 1: return Math.tanh(x * gain) / (1 + drive * 1.2);
-    case 2: return Math.max(-1, Math.min(1, x * gain)) * 0.85;
-    case 3: {
-      const g = x * (1 + drive * 10);
-      return (g >= 0 ? Math.tanh(g * 1.2) : Math.tanh(g * 0.55) * 0.85) / (1 + drive * 1.1);
-    }
-    case 4: return Math.sin(x * (1 + drive * 6) * Math.PI * 0.5) * 0.85;
-    case 5: {
-      const levels = Math.max(2.5, Math.min(32, 32 - drive * 28));
-      return Math.max(-1, Math.min(1, Math.round(x * levels) / levels));
-    }
-    case 6: {
-      const t = (((x * (1 + drive * 8) * 0.25 + 0.25) % 1) + 1) % 1;
-      return (1 - 4 * Math.abs(t - 0.5)) * 0.85;
-    }
-    case 7: return Math.abs(x * gain) > 0.35 ? Math.sign(x) * 0.6 : 0;
-    case 8: {
-      const steps = Math.max(2, Math.round(40 / (1 + drive * 39)));
-      return Math.round(x * steps) / steps;
-    }
-    case 9: {
-      const g = x * (1 + drive * 10);
-      return (g >= 0 ? (1.5 * g) / (1 + g) : Math.tanh(g * 2) * 0.6) / (1 + drive * 0.8);
-    }
-    case 10: {
-      const g = Math.tanh(x * (1 + drive * 6));
-      return (g + (Math.abs(g) - g) * (0.5 + 0.5 * drive)) * 0.8;
-    }
-    default: return Math.sin(Math.PI * Math.tanh(x * (1 + drive * 8))) * 0.85;
-  }
-}
+const FXUI_CURVE = { DIST_SHAPE: 0, DIST_FILTER: 1, EQ: 2, DELAY_FILTER: 3, FILTER: 4, COMP: 5 };
+const FXUI_COMP_MIN_DB = -60;
 
-// RBJ biquad, kind: 0 low shelf, 1 peak, 2 high shelf, 3 high pass, 4 low pass (same as the engine)
-function fxuiBiquad(kind, freq, q, gainDb) {
-  const sr = 48000;
-  const a = Math.pow(10, gainDb / 40);
-  const w = 2 * Math.PI * Math.max(0.0005, Math.min(0.45, freq / sr));
-  const sn = Math.sin(w);
-  const cs = Math.cos(w);
-  const alpha = sn / (2 * Math.max(0.1, q));
-  let c;
-  if (kind === 1) c = [1 + alpha * a, -2 * cs, 1 - alpha * a, 1 + alpha / a, -2 * cs, 1 - alpha / a];
-  else if (kind === 3) c = [(1 + cs) / 2, -(1 + cs), (1 + cs) / 2, 1 + alpha, -2 * cs, 1 - alpha];
-  else if (kind === 4) c = [(1 - cs) / 2, 1 - cs, (1 - cs) / 2, 1 + alpha, -2 * cs, 1 - alpha];
-  else {
-    const k = 2 * Math.sqrt(a) * alpha;
-    c = kind === 0
-      ? [a * (a + 1 - (a - 1) * cs + k), 2 * a * (a - 1 - (a + 1) * cs), a * (a + 1 - (a - 1) * cs - k), a + 1 + (a - 1) * cs + k, -2 * (a - 1 + (a + 1) * cs), a + 1 + (a - 1) * cs - k]
-      : [a * (a + 1 + (a - 1) * cs + k), -2 * a * (a - 1 + (a + 1) * cs), a * (a + 1 + (a - 1) * cs - k), a + 1 - (a - 1) * cs + k, 2 * (a - 1 - (a + 1) * cs), a + 1 - (a - 1) * cs - k];
-  }
-  return c;
-}
-
-function fxuiBiquadDb(c, freq) {
-  const w = (2 * Math.PI * freq) / 48000;
-  const c1 = Math.cos(w);
-  const s1 = Math.sin(w);
-  const c2 = Math.cos(2 * w);
-  const s2 = Math.sin(2 * w);
-  const nr = c[0] + c[1] * c1 + c[2] * c2;
-  const ni = -(c[1] * s1 + c[2] * s2);
-  const dr = c[3] + c[4] * c1 + c[5] * c2;
-  const di = -(c[4] * s1 + c[5] * s2);
-  return 10 * Math.log10(Math.max(1e-12, (nr * nr + ni * ni) / (dr * dr + di * di)));
-}
-
-// 2-pole state-variable magnitudes (lp, bp normalised, hp) at f for cutoff fc and damping k = 1/Q
-function fxuiSvfMag(f, fc, k) {
-  const w = f / fc;
-  const den = Math.sqrt((1 - w * w) * (1 - w * w) + k * w * k * w) || 1e-9;
-  return [1 / den, (k * w) / den, (w * w) / den];
-}
-
-const fxuiXToHz = (t) => 20 * Math.pow(1000, t);
-const fxuiDb = (lin) => 20 * Math.log10(Math.max(1e-6, lin));
-
-function fxuiDrawCurve(g, w, h, color, dbAt, range) {
+// Draws dB values sampled at log-spaced frequencies 20 Hz..20 kHz across the width.
+function fxuiDrawCurve(g, w, h, color, db, range) {
   g.strokeStyle = 'rgba(255,255,255,0.08)';
   g.lineWidth = 1;
   g.beginPath();
@@ -332,12 +256,13 @@ function fxuiDrawCurve(g, w, h, color, dbAt, range) {
     g.lineTo(x, h);
   }
   g.stroke();
+  if (!db || db.length < 2) return;
   g.beginPath();
-  for (let i = 0; i <= w; i += 2) {
-    const db = Math.max(-range, Math.min(range, dbAt(fxuiXToHz(i / w))));
-    const y = h / 2 - (db / range) * (h / 2 - 3);
-    if (i === 0) g.moveTo(i, y);
-    else g.lineTo(i, y);
+  for (let i = 0; i < db.length; i++) {
+    const x = (i / (db.length - 1)) * w;
+    const y = h / 2 - (Math.max(-range, Math.min(range, db[i])) / range) * (h / 2 - 3);
+    if (i === 0) g.moveTo(x, y);
+    else g.lineTo(x, y);
   }
   g.strokeStyle = color;
   g.lineWidth = 2;
@@ -351,10 +276,10 @@ function fxuiDrawCurve(g, w, h, color, dbAt, range) {
   g.globalAlpha = 1;
 }
 
+const fxuiPoints = (w) => Math.max(2, Math.min(1024, Math.ceil(w / 2) + 1));
+
 const FXUI_DRAW = {
-  dist(g, w, h, get, color) {
-    const kind = Math.round(get(271));
-    const drive = get(272);
+  dist(g, w, h, get, color, tel, engine) {
     const half = get(2070) >= 0.5 ? w / 2 : w;
     g.strokeStyle = 'rgba(255,255,255,0.08)';
     g.lineWidth = 1;
@@ -364,58 +289,36 @@ const FXUI_DRAW = {
     g.moveTo(half / 2, 0);
     g.lineTo(half / 2, h);
     g.stroke();
+    const shape = engine.fxCurve(FXUI_CURVE.DIST_SHAPE, Math.max(2, Math.min(1024, Math.ceil(half) + 1)));
     g.beginPath();
-    for (let i = 0; i <= half; i += 1) {
-      const x = (i / half) * 2 - 1;
-      const y = h / 2 - Math.max(-1, Math.min(1, fxuiShape(x, kind, drive))) * (h / 2 - 3);
-      if (i === 0) g.moveTo(i, y);
-      else g.lineTo(i, y);
+    for (let i = 0; shape && i < shape.length; i++) {
+      const y = h / 2 - Math.max(-1, Math.min(1, shape[i])) * (h / 2 - 3);
+      const x = (i / (shape.length - 1)) * half;
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
     }
     g.strokeStyle = color;
     g.lineWidth = 2;
     g.stroke();
     if (half < w) {
-      const t = get(2071);
-      const fc = get(2072);
-      const k = 1 / Math.max(0.5, get(2073));
+      const fw = w - half - 4;
       g.save();
       g.translate(half + 4, 0);
-      fxuiDrawCurve(g, w - half - 4, h, '#ffb09c', (f) => {
-        const m = fxuiSvfMag(f, fc, k);
-        return fxuiDb(t < 0.5 ? m[0] + (m[1] - m[0]) * t * 2 : m[1] + (m[2] - m[1]) * (t * 2 - 1));
-      }, 30);
+      fxuiDrawCurve(g, fw, h, '#ffb09c', engine.fxCurve(FXUI_CURVE.DIST_FILTER, fxuiPoints(fw)), 30);
       g.restore();
     }
   },
-  eq(g, w, h, get, color) {
-    const lo = fxuiBiquad([0, 1, 3][Math.round(get(2116))] || 0, get(1472), get(2117), get(1471));
-    const mid = fxuiBiquad(1, get(1474), get(1475), get(1473));
-    const hi = fxuiBiquad([2, 1, 4][Math.round(get(2118))] || 2, get(1477), get(2119), get(1476));
-    fxuiDrawCurve(g, w, h, color, (f) => fxuiBiquadDb(lo, f) + fxuiBiquadDb(mid, f) + fxuiBiquadDb(hi, f), 20);
+  eq(g, w, h, get, color, tel, engine) {
+    fxuiDrawCurve(g, w, h, color, engine.fxCurve(FXUI_CURVE.EQ, fxuiPoints(w)), 20);
   },
-  delay(g, w, h, get, color) {
-    const fc = get(2094);
-    const width = 0.25 + get(2095) * 7;
-    const fh = fc * Math.pow(2, -width);
-    const fl = fc * Math.pow(2, width);
-    fxuiDrawCurve(g, w, h, color, (f) => fxuiDb((f / fh) / Math.sqrt(1 + (f / fh) * (f / fh)) / Math.sqrt(1 + (f / fl) * (f / fl))), 24);
+  delay(g, w, h, get, color, tel, engine) {
+    fxuiDrawCurve(g, w, h, color, engine.fxCurve(FXUI_CURVE.DELAY_FILTER, fxuiPoints(w)), 24);
   },
-  filter(g, w, h, get, color) {
-    const name = FILTER_TYPE_NAMES[Math.round(get(2126))] || '';
-    const fc = get(2127);
-    const k = 2 - get(2128) * 1.9;
-    const steep = /24|18/.test(name) ? 2 : 1;
-    const pick = /HP/.test(name) ? 2 : /BP/.test(name) ? 1 : /Notch/.test(name) ? 3 : /Peak/.test(name) ? 4 : 0;
-    fxuiDrawCurve(g, w, h, color, (f) => {
-      const m = fxuiSvfMag(f, fc, k);
-      const v = pick === 3 ? Math.abs(m[0] - m[2]) : pick === 4 ? 1 + m[1] / k : m[pick];
-      return fxuiDb(v) * steep;
-    }, 30);
+  filter(g, w, h, get, color, tel, engine) {
+    fxuiDrawCurve(g, w, h, color, engine.fxCurve(FXUI_CURVE.FILTER, fxuiPoints(w)), 30);
   },
-  comp(g, w, h, get, color, tel) {
+  comp(g, w, h, get, color, tel, engine) {
     const thr = get(1461);
-    const ratio = Math.max(1, get(1462));
-    const gain = get(1465);
     const mw = 12;
     const cw = w - mw - 4;
     const px = (db) => ((db + 60) / 60) * cw;
@@ -428,14 +331,17 @@ const FXUI_DRAW = {
     g.moveTo(px(thr), 0);
     g.lineTo(px(thr), h);
     g.stroke();
+    const curve = engine.fxCurve(FXUI_CURVE.COMP, Math.max(2, Math.min(1024, Math.ceil(cw / 2) + 1)));
     g.beginPath();
-    g.moveTo(px(-60), py(-60 + gain));
-    g.lineTo(px(thr), py(thr + gain));
-    g.lineTo(px(0), py(thr - thr / ratio + gain));
+    for (let i = 0; curve && i < curve.length; i++) {
+      const x = px(FXUI_COMP_MIN_DB * (1 - i / (curve.length - 1)));
+      if (i === 0) g.moveTo(x, py(curve[i]));
+      else g.lineTo(x, py(curve[i]));
+    }
     g.strokeStyle = color;
     g.lineWidth = 2;
     g.stroke();
-    const gr = tel && tel.length > 826 ? Math.max(0, Math.min(24, tel[826])) : 0;
+    const gr = tel && tel.length > TELE.fxCompGr ? Math.max(0, Math.min(24, tel[TELE.fxCompGr])) : 0;
     g.fillStyle = '#12171b';
     g.fillRect(w - mw, 0, mw, h);
     g.fillStyle = '#ff6b4a';
@@ -445,7 +351,7 @@ const FXUI_DRAW = {
     const xl = (Math.log(get(2080) / 20) / Math.log(1000)) * w;
     const xh = (Math.log(get(2081) / 20) / Math.log(1000)) * w;
     const edges = [0, xl, xh, w];
-    const act = tel && tel.length > 827 ? Math.max(-12, Math.min(12, tel[827])) : 0;
+    const act = tel && tel.length > TELE.fxMultibandGain ? Math.max(-12, Math.min(12, tel[TELE.fxMultibandGain])) : 0;
     for (let b = 0; b < 3; b++) {
       const db = get(2082 + b);
       const y = h / 2 - (db / 12) * (h / 2 - 4);
@@ -590,23 +496,8 @@ export function mountFxRack(parent, ctx) {
   // --- state helpers ---
   const inRack = (m) => get(FXUI_MODULES[m].on) >= 0.5;
   const busOf = (m) => Math.max(0, Math.min(2, Math.round(get(fxuiBusId(m)))));
-  function readOrder() {
-    const seen = new Set();
-    const order = [];
-    for (let i = 0; i < FXUI_COUNT; i++) {
-      const m = Math.round(get(fxuiOrderId(i)));
-      if (m >= 0 && m < FXUI_COUNT && !seen.has(m)) {
-        seen.add(m);
-        order.push(m);
-      }
-    }
-    for (let m = 0; m < FXUI_COUNT; m++) if (!seen.has(m)) order.push(m);
-    return order;
-  }
-  function writeOrder(order) {
-    for (let i = 0; i < FXUI_COUNT; i++) engine.setParam(fxuiOrderId(i), order[i], false);
-  }
-  const visibleModules = () => readOrder().filter((m) => inRack(m) && busOf(m) === curBus);
+  // Modules of `bus` in processing order, from the engine (engine_fx_rack_at)
+  const visibleModules = () => engine.fxRackModules(curBus);
 
   let applying = false;
   function markCustom() {
@@ -650,44 +541,24 @@ export function mountFxRack(parent, ctx) {
     menu = m;
   }
 
-  // --- rack operations ---
+  // --- rack operations (engine_fx_rack_op on the engine) ---
   function addModule(m) {
-    engine.pushUndo();
-    const order = readOrder().filter((x) => x !== m);
-    order.push(m);
-    writeOrder(order);
-    engine.setParam(fxuiBusId(m), curBus, false);
-    engine.setParam(fxuiBypassId(m), 0, false);
-    engine.setParam(FXUI_MODULES[m].on, 1, false);
+    engine.fxRackOp('add', m, curBus);
     syncRack(false);
     const box = boxes[m];
     if (box && box.scrollIntoView) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   function removeModule(m) {
-    engine.setParam(FXUI_MODULES[m].on, 0, true);
+    engine.fxRackOp('remove', m);
   }
   function initModule(m) {
-    engine.pushUndo();
-    const ids = fxuiModuleIds(m);
-    for (let i = 0; i < ids.length; i++) if (PARAM_META[ids[i]]) engine.setParam(ids[i], PARAM_META[ids[i]].default, false);
+    engine.fxRackOp('initModule', m);
   }
   function moveModule(m, dir) {
     const vis = visibleModules();
     const i = vis.indexOf(m);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= vis.length) return;
-    vis[i] = vis[j];
-    vis[j] = m;
-    commitVisibleOrder(vis);
-  }
-  // Rewrite the global order so the modules of this rack appear in `vis` order, others keep their slots.
-  function commitVisibleOrder(vis) {
-    const set = new Set(vis);
-    const order = readOrder();
-    let k = 0;
-    for (let i = 0; i < order.length; i++) if (set.has(order[i])) order[i] = vis[k++];
-    engine.pushUndo();
-    writeOrder(order);
+    if (i < 0 || i + dir < 0 || i + dir >= vis.length) return;
+    engine.fxRackOp('move', m, i + dir);
     syncRack(false);
   }
   function openAddMenu(anchor) {
@@ -708,44 +579,20 @@ export function mountFxRack(parent, ctx) {
     for (let i = 0; i < rackIds.length; i++) v[rackIds[i]] = get(rackIds[i]);
     return v;
   }
-  function resetRack() {
-    for (let i = 0; i < rackIds.length; i++) {
-      const meta = PARAM_META[rackIds[i]];
-      if (meta) engine.setParam(rackIds[i], meta.default, false);
-    }
-    for (let m = 0; m < FXUI_COUNT; m++) engine.setParam(FXUI_MODULES[m].on, 0, false);
-  }
-  function applyFactory(p) {
-    applying = true;
-    engine.pushUndo();
-    resetRack();
-    const order = [];
-    const chains = [p.main || [], p.bus1 || [], p.bus2 || []];
-    for (let b = 0; b < 3; b++) {
-      for (let i = 0; i < chains[b].length; i++) {
-        const m = chains[b][i][0];
-        const vals = chains[b][i][1] || {};
-        order.push(m);
-        engine.setParam(fxuiBusId(m), b, false);
-        Object.keys(vals).forEach((id) => engine.setParam(Number(id), vals[id], false));
-        engine.setParam(FXUI_MODULES[m].on, 1, false);
-      }
-    }
-    for (let m = 0; m < FXUI_COUNT; m++) if (!order.includes(m)) order.push(m);
-    writeOrder(order);
-    if (p.set) Object.keys(p.set).forEach((id) => engine.setParam(Number(id), p.set[id], false));
-    applying = false;
-    curBus = 0;
-    syncRack(true);
-  }
   function applyValues(values) {
     applying = true;
-    engine.pushUndo();
-    resetRack();
+    engine.fxRackOp('init');
     Object.keys(values).forEach((id) => {
       if (rackIds.includes(Number(id))) engine.setParam(Number(id), values[id], false);
     });
     applying = false;
+    syncRack(true);
+  }
+  function initRack() {
+    applying = true;
+    engine.fxRackOp('init');
+    applying = false;
+    curBus = 0;
     syncRack(true);
   }
   function fillPresetSelect(selected) {
@@ -769,7 +616,7 @@ export function mountFxRack(parent, ctx) {
   presetSel.addEventListener('change', () => {
     const v = presetSel.value;
     factoryBar.clear();
-    if (v === 'init') applyFactory({ main: [] });
+    if (v === 'init') initRack();
     else if (v[0] === 'u') {
       const u = fxuiLoadStore(FXUI_USER_KEY)[Number(v.slice(1))];
       if (u) applyValues(u.values);
@@ -828,9 +675,9 @@ export function mountFxRack(parent, ctx) {
         engine.pushUndo();
         Object.keys(vals).forEach((id) => engine.setParam(Number(id), vals[id], false));
       };
-      const factory = FX_MODULE_PRESETS[m] || [];
+      const factory = FX_MODULE_PRESET_LIST.filter((p) => p.module === m);
       if (factory.length) head('Factory');
-      factory.forEach((p) => item(p.name, () => apply(p.v)));
+      factory.forEach((p) => item(p.name, () => engine.fxRackOp('modulePreset', p.index)));
       const user = fxuiLoadStore(FXUI_USER_MOD_KEY).filter((u) => u.module === m);
       if (user.length) head('User');
       user.forEach((u) => item(u.name, () => apply(u.values)));
@@ -1027,7 +874,7 @@ export function mountFxRack(parent, ctx) {
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.fillStyle = '#12171b';
       g.fillRect(0, 0, w, h);
-      FXUI_DRAW[d.disp](g, w, h, get, d.color, tel || engine.getTelemetry());
+      FXUI_DRAW[d.disp](g, w, h, get, d.color, tel || engine.getTelemetry(), engine);
     };
     const ids = fxuiModuleIds(m);
     for (let i = 0; i < ids.length; i++) {
@@ -1139,13 +986,11 @@ export function mountFxRack(parent, ctx) {
       row.classList.remove('is-dragging');
       dropLine.hidden = true;
       if (!commit || idx < 0) return;
-      const vis = visibleModules();
-      const from = vis.indexOf(m);
+      const from = visibleModules().indexOf(m);
       const to = idx > from ? idx - 1 : idx;
       if (from < 0 || to === from) return;
-      vis.splice(from, 1);
-      vis.splice(to, 0, m);
-      commitVisibleOrder(vis);
+      engine.fxRackOp('move', m, to);
+      syncRack(false);
     };
     grip.addEventListener('pointerup', () => end(true));
     grip.addEventListener('pointercancel', () => end(false));
@@ -1156,8 +1001,7 @@ export function mountFxRack(parent, ctx) {
   let syncQueued = false;
   function syncRackNow() {
     syncQueued = false;
-    const order = readOrder();
-    const vis = order.filter((m) => inRack(m) && busOf(m) === curBus);
+    const vis = visibleModules();
     const counts = [0, 0, 0];
     for (let m = 0; m < FXUI_COUNT; m++) if (inRack(m)) counts[busOf(m)]++;
     for (let b = 0; b < 3; b++) {
@@ -1419,12 +1263,12 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
 
   return (tel) => {
     const md = mode();
-    if (!md || !tel || tel.length < SC_TELE_BASE + 39) {
+    if (!md || !tel || tel.length < TELE.sidechain + 39) {
       scBtn.classList.remove('is-hot');
       return;
     }
-    const gr = tel[SC_TELE_BASE + 3 * m];
-    const pos = tel[SC_TELE_BASE + 3 * m + 2];
+    const gr = tel[TELE.sidechain + 3 * m];
+    const pos = tel[TELE.sidechain + 3 * m + 2];
     scBtn.classList.toggle('is-hot', gr < -0.5);
     if (row.hidden || view.hidden || !api.isOpen() || !cv.clientWidth) return;
     readout.textContent = `${gr <= -0.05 ? gr.toFixed(1) : '0.0'} dB`;
@@ -1471,7 +1315,7 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
         g.fillRect(Math.min(w - 2, p * w), 0, 2, h);
       }
     } else {
-      const key = tel[SC_TELE_BASE + 3 * m + 1];
+      const key = tel[TELE.sidechain + 3 * m + 1];
       const kh = Math.max(0, Math.min(1, (key + 60) / 60)) * (h - 4);
       g.fillStyle = 'rgba(223,233,240,0.6)';
       g.fillRect(w - 4, h - 2 - kh, 3, kh);

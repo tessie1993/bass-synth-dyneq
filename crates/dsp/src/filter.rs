@@ -301,6 +301,13 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Ring Mod", X, "-"),
 ];
 
+/// Type menu order: groups in menu order, types in menu order within each group.
+pub const FILTER_MENU_ORDER: [u8; NUM_FILTER_TYPES] = [
+    20, 0, 21, 1, 22, 2, 23, 3, 24, 4, 25, 12, 5, 13, 7, 27, 6, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 15,
+    40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 86, 57, 17, 58, 59, 60, 61, 62, 63, 64, 84, 65,
+    66, 67, 68, 69, 70, 71, 85, 72, 73, 74, 75, 76, 83, 77, 78, 79, 80, 81, 82, 8, 9, 10, 14, 18, 11, 16, 19,
+];
+
 impl SynthFilterType {
     pub fn from_u8(v: u8) -> Self {
         ALL_TYPES.get(v as usize).copied().unwrap_or(Self::MgLow12)
