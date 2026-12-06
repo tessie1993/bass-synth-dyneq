@@ -2078,31 +2078,21 @@ impl BassSynthEngine {
         self.sample_lib.view(bank, kind, out);
     }
 
-    /// Flat numeric parameter setter for WASM/UI/Plugin automation.
-    ///
-    /// ID Map:
-    /// - 0..19: Global (0=MasterGain, 1=BPM, 2=Mono, 3=GlideMs, 4=PitchBendSt, 5=FilterSeries, 8=PatternPlay, 9=PatternIdx, 10..13=Macros 1..4)
-    /// - 100..159: OSC A (100+k), OSC B (120+k), OSC C (140+k)
-    ///   k: 0=Enabled, 1=Mode, 2=Bank, 3=Octave, 4=Semitone, 5=Fine, 6=WtPos, 7=Unison, 8=Detune, 9=Blend, 10=Spread, 11=Phase, 12=PhaseRand, 13=Warp1Mode, 14=Warp1Amt, 15=Warp2Mode, 16=Warp2Amt, 17=Pan, 18=Level, 19=Route
-    /// - 160..169: Sub (160=Enabled, 161=Shape, 162=Octave, 163=Level, 164=Pan, 165=DirectOut)
-    /// - 170..179: Noise (170=Enabled, 171=Type, 172=Level, 173=Pitch, 174=OneShot, 175=Route)
-    /// - 180..199: Filter 1 (180+k) & Filter 2 (190+k)
-    ///   k: 0=Enabled, 1=Type, 2=CutoffHz, 3=Res, 4=Drive, 5=Fat, 6=Mix, 7=Keytrack
-    /// - 200..229: Envelopes 1..3 (200+i*10 + k: 0=Atk, 1=Hold, 2=Dec, 3=Sus, 4=Rel)
-    /// - 230..269: LFOs 1..4 (230+i*10 + k: 0=Mode, 1=Shape, 2=Trig, 3=RateHz, 4=BpmSync, 5=SyncDiv, 6=Smooth, 7=Phase)
-    /// - 270..299: FX Rack (270=DistEn, 271=DistType, 272=DistDrive, 273=DistMix, 274=DistSplitHz, 275=HyperEn, 276=HyperMix, 277=HyperDetune, 278=DimSize, 279=DimMix, 280=OttEn, 281=OttDepth, 282=OttTime, 283=DelayEn, 284=DelayMs, 285=DelayFb, 286=DelayMix, 287=MonoBelowHz)
-    /// - 300..347: Mod Matrix slots 0..11 (300+i*4 + k: 0=Source, 1=Dest, 2=Amount, 3=Bipolar)
-    /// - 400..439: MAutoDynamicEq Global:
-    ///   400=Enabled, 401=DryWet, 402=ShiftSt, 403=InputGainDb, 404=OutputGainDb, 405=SoftSat, 406=Analog, 407=SmoothnessPct, 408=NonlinearGain, 409=MsMode, 410=Agc, 411=SafetyLim, 412=HpEn, 413=HpFreq, 414=HpSlopeDb, 415=LpEn, 416=LpFreq, 417=LpSlopeDb, 418=AutoListenActive, 419=AutoListenFreq, 420=AutoListenQ, 421=AutoEqMaxBands, 422=AnalyzerPaused
-    /// - 500..709: MAutoDynamicEq Bands 0..6 (500 + band*30 + k):
-    ///   0=Enabled, 1=FilterType, 2=FreqHz, 3=GainDb, 4=Q, 5=Slope, 6=Channel,
-    ///   7=DynEnabled, 8=DynGainDb, 9=ThresholdDb, 10=LevelGainDb, 11=AttackMs, 12=ReleaseMs,
-    ///   13=TransientMix, 14=RmsMs, 15=PeakHoldMs, 16=DetDelayMs, 17=LinkCh, 18=DetMode,
-    ///   19=(legacy sidechain, read as InputTap on import), 20=InputTap, 21=Shape, 22=BpEnabled, 23=BpFreq, 24=BpQ,
-    ///   25=HarmDepth, 26=HarmLinear, 27=HarmSemitones, 28=HarmMaxCount, 29=HarmGridMask
-    /// - 710..716: Band Harmonics DynamicsByFundamental (710 + band)
-    /// - 720..751: MAutoDynamicEq 4 Modulators (720 + m*8 + k):
-    ///   0=Enabled, 1=Mode, 2=TargetBand, 3=TargetParam, 4=RateHz, 5=Depth, 6=PitchOffsetSt
+    /// Flat numeric parameter setter for WASM/UI/Plugin automation. ID map (web/src/params.js names them all):
+    /// - 0..19 global: 0 master, 1 BPM, 2 mono, 3 glide ms, 4 pitch bend st, 5 filter series, 8/9 pattern play/index,
+    ///   10..17 macros 1-8, 18 legato, 19 porta always
+    /// - 100..159 OSC A/B/C (100 + 20*osc + k), 160..165 sub, 170..175 noise, 180..199 filter 1/2 (180 + 10*f + k)
+    /// - 200..229 ENV 1-3 and 290..297 ENV 4; 230..269 LFO 1-4 and 1100..1159 LFO 5-10 (10 per LFO);
+    ///   1200..1399 drawn LFO points and extras, 1700..1799 more LFO options
+    /// - 270..287, 1400..1431, 1440..1484, 2000..2199 FX rack; 2600..2823 sidechain
+    /// - 400..422 dynamic EQ global, 500..709 EQ bands (500 + 30*band + k), 710..716 harmonics, 720..751 EQ modulators
+    /// - matrix: slots 0-31 at 800 + 8*slot + k and slots 32-63 at 3000 + 8*(slot-32) + k
+    ///   (k: 0 source, 1 dest, 2 amount, 3 bipolar, 4 bypass, 5 aux, 6 curve, 7 aux invert);
+    ///   output 1820..1851 / 3256..3287, aux curve 2360..2391 / 3288..3319
+    /// - 1500..1506, 1900..1939, 3500..3535 arp and clip; 1600..1664 step clip, 1940..1999 clip notes
+    /// - 1800..1812 and 1852 performance (mod wheel, aftertouch, porta, legato inversion, stacks, FX mod smoothing),
+    ///   2200..2235 sample/wavetable slots, 2300..2345 mixer, 2400..2421 voicing and envelope curves,
+    ///   2500..2559 unison/granular/spectral, 3700..3702 coarse pitch
     pub fn set_param(&mut self, id: u32, v: f32) {
         if !v.is_finite() {
             return;
@@ -2870,22 +2860,14 @@ impl BassSynthEngine {
         }
     }
 
-    /// Pack all live telemetry into a contiguous `f32` buffer for zero-copy WASM -> UI readout!
-    /// Layout (total = 812 floats):
-    /// - [0..128]:    live FFT spectrum (dB)
-    /// - [128..256]:  static EQ curve (dB)
-    /// - [256..384]:  live dynamic EQ curve (dB)
-    /// - [384..512]:  Auto-EQ Source ("Ideal") curve (dB)
-    /// - [512..640]:  Auto-EQ Target ("This") curve (dB)
-    /// - [640..768]:  output oscilloscope waveform
-    /// - [768..775]:  band[0..7] live dynamic gain (dB)
-    /// - [775..782]:  band[0..7] effective frequency (Hz, includes pitch tracking & shift!)
-    /// - [782..789]:  band[0..7] detector level (dB)
-    /// - [789..793]:  LFO X [0..4]
-    /// - [793..797]:  LFO Y [0..4]
-    /// - [797..800]:  ENV [0..3]
-    /// - [800..808]:  meters: in_l, in_r, out_l, out_r, total_gr_db, tracked_pitch_hz, (unused), current_step
-    /// - [808..812]:  flags: analyzing_source, analyzing_target, source_has_data, target_has_data
+    /// Packs live telemetry into `dst` (TELEMETRY_LEN = 904 floats):
+    /// - [0..768]: spectrum, static EQ curve, dynamic EQ curve, Auto-EQ source and target (dB), scope; 128 each
+    /// - [768..789]: per band dynamic gain dB, effective frequency Hz, detector level dB; 7 each
+    /// - [789..800]: LFO 1-4 X, LFO 1-4 Y, ENV 1-3
+    /// - [800..812]: meters in L/R, out L/R, total GR dB, tracked pitch Hz, unused, current step, 4 analyzer flags
+    /// - [812..832]: LFO 5-10 X, LFO 5-10 Y, ENV 4, arp held count, FX meters (2), arp note, clip position, clip note
+    /// - [832..859]: oscillator playheads and grain positions (OSC_TELE_BASE), -1 when idle
+    /// - [864..903]: sidechain per FX module (SC_TELE_BASE)
     pub fn write_telemetry(&self, dst: &mut [f32]) {
         if dst.len() < TELEMETRY_LEN {
             return;

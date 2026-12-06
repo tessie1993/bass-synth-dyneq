@@ -1,8 +1,5 @@
-//! Modulation System:
-//! - 3 AHDSR Envelopes (ENV 1 Amp w/ quadratic sustain, ENV 2, ENV 3)
-//! - 4 LFOs with Normal (8 bass shapes), Chaos Lorenz, Chaos Rössler, S&H, and Path modes
-//! - 4 Performance Macros
-//! - 32-Slot Modulation Matrix: any continuous parameter is a destination (Synth AND MAutoDynamicEq)
+//! Modulation: 4 envelopes (ENV 1 is the amp), 10 LFOs, 8 macros and a 64-slot matrix whose
+//! destinations are parameter ids (synth, FX, sidechain and dynamic EQ).
 
 use crate::math::Rng;
 use std::f32::consts::TAU;
