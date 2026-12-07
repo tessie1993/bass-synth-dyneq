@@ -42,6 +42,10 @@ pub mod spectral;
 pub mod telemetry;
 pub mod wavetable;
 
+pub mod live_state;
+pub mod midi_map;
+pub mod patch_v1;
+
 #[cfg(test)]
 mod audit_engine_tests;
 #[cfg(test)]

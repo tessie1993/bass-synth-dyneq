@@ -6,7 +6,7 @@ extern crate std;
 pub mod batch;
 mod fxp;
 mod inflate;
-mod json;
+pub(crate) mod json;
 mod map;
 mod report;
 mod value;

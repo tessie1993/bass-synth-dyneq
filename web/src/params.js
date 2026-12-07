@@ -1025,11 +1025,6 @@ export function isModSwitchDest(id) {
   return modDestKind(id) === 2;
 }
 
-// ModDest enum values used by version 1 patch files -> parameter ids
-export const LEGACY_MOD_DEST_PARAM = Object.freeze([
-  0, 106, 114, 116, 126, 134, 146, 182, 183, 192, 193, 272, 4, 402, 502, 532, 562, 568, 592, 593,
-]);
-
 export const BASS_PATTERN_NAMES = Object.freeze([
   'Club Rolling Bass (F1)',
   'DnB Neuro Reese (D1)',

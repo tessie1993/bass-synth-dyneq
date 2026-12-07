@@ -119,18 +119,7 @@ impl BassSynthEngine {
         let current = magic == Some(PATCH_MAGIC);
         let pre_v7 = !current && magic != Some(PATCH_MAGIC_V7);
         let pre_serum_env = pre_v7 && magic != Some(PATCH_MAGIC_V6);
-        if !legacy
-            && !v3
-            && ![
-                PATCH_MAGIC,
-                PATCH_MAGIC_V4,
-                PATCH_MAGIC_V5,
-                PATCH_MAGIC_V6,
-                PATCH_MAGIC_V7,
-            ]
-            .map(Some)
-            .contains(&magic)
-        {
+        if !is_patch_text(text) {
             return false;
         }
         self.all_notes_off();
@@ -276,5 +265,51 @@ impl BassSynthEngine {
         self.fx.reset();
         self.eq.refresh_eq_curves();
         true
+    }
+}
+
+const PATCH_MAGICS: [&str; 8] = [
+    PATCH_MAGIC_V1,
+    PATCH_MAGIC_V2,
+    PATCH_MAGIC_V3,
+    PATCH_MAGIC_V4,
+    PATCH_MAGIC_V5,
+    PATCH_MAGIC_V6,
+    PATCH_MAGIC_V7,
+    PATCH_MAGIC,
+];
+
+/// Whether `text` opens with the header of any patch text version.
+pub fn is_patch_text(text: &str) -> bool {
+    text.lines().next().is_some_and(|m| PATCH_MAGICS.contains(&m.trim()))
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    #[test]
+    fn every_patch_version_is_recognised() {
+        for v in 1..=8 {
+            assert!(is_patch_text(&format!("BSP{v}\n0=0.5\n")), "BSP{v}");
+            assert!(
+                crate::BassSynthEngine::new(48000.0).import_patch(&format!("BSP{v}\n0=0.5\n")),
+                "BSP{v}"
+            );
+        }
+        assert!(is_patch_text("BSP8"));
+        assert!(is_patch_text("  BSP8 \r\n0=1\r\n"));
+        for bad in [
+            "",
+            "BSP9\n",
+            "BSP\n",
+            "BSP80\n",
+            "{\"patch\":\"BSP8\"}",
+            "\nBSP8\n",
+            "bsp8\n",
+        ] {
+            assert!(!is_patch_text(bad), "{bad:?}");
+            assert!(!crate::BassSynthEngine::new(48000.0).import_patch(bad), "{bad:?}");
+        }
     }
 }

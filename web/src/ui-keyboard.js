@@ -887,32 +887,7 @@ export function mountKeyboardBar(container, engine) {
           let count = 0;
           access.inputs.forEach((input) => {
             count++;
-            input.onmidimessage = (ev) => {
-              const data = ev.data;
-              if (!data || data.length < 2) return;
-              const status = data[0] & 0xf0;
-              const d1 = data[1];
-              const d2 = data.length > 2 ? data[2] : 0;
-              if (status === 0x90 && d2 > 0) {
-                engine.ensureRunning().catch(() => {});
-                engine.noteOn(d1, d2 / 127);
-              } else if (status === 0x80) {
-                engine.noteOff(d1, d2 / 127);
-              } else if (status === 0x90 && d2 === 0) {
-                engine.noteOff(d1);
-              } else if (status === 0xa0) {
-                engine.noteExpression(d1, 0, d2 / 127);
-              } else if (status === 0xd0) {
-                engine.setParam(PARAM_ID.AFTERTOUCH, d1 / 127, false);
-              } else if (status === 0xe0 && data.length >= 3) {
-                engine.setParam(KB_ID.BEND, (((d2 << 7) | d1) - 8192) / 8192, false);
-              } else if (status === 0xb0) {
-                const used = engine.handleMidiCc(d1, d2 / 127);
-                if (d1 === 1) engine.setParam(PARAM_ID.MOD_WHEEL, d2 / 127, false);
-                if (!used && d1 === 64 && engine.getParam(1500) >= 0.5) engine.setParam(1506, d2 >= 64 ? 1 : 0, false);
-                else if (!used && d1 === 64 && d2 < 64) engine.allNotesOff();
-              }
-            };
+            input.onmidimessage = (ev) => engine.handleMidiMessage(ev.data);
           });
           midiBadge.textContent = count > 0 ? `MIDI (${count})` : 'MIDI READY';
           midiBadge.classList.toggle('is-active', count > 0);

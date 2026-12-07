@@ -24,6 +24,9 @@ use bass_synth_dsp::BassSynthEngine;
 mod matrix;
 mod tables;
 
+mod midi;
+mod patch_file;
+
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
@@ -52,6 +55,8 @@ pub struct WasmHost {
     bounce: [Vec<f32>; 2],
     pcm_in: Vec<f32>,
     shape_cycles: f32,
+    patch_file: Vec<u8>,
+    midi: bass_synth_dsp::midi_map::MidiMap,
 }
 
 #[no_mangle]
@@ -76,6 +81,8 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         bounce: [Vec::new(), Vec::new()],
         pcm_in: Vec::new(),
         shape_cycles: 0.0,
+        patch_file: Vec::new(),
+        midi: bass_synth_dsp::midi_map::MidiMap::new(),
     });
     Box::into_raw(host)
 }
