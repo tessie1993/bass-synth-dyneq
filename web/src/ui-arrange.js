@@ -952,12 +952,15 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
   const routeInput = () => (R.on || parent.offsetParent !== null) && (S.selTrack !== 0 || armedTracks().length > 0);
   engine.noteOn = (note, vel = 0.85) => {
     if (!routeInput()) return baseNoteOn(note, vel);
+    const v = Math.max(0.05, Math.min(1, Number(vel) || 0.85));
     routedKeys.add(note | 0);
-    E.inputNote(note | 0, Math.max(0.05, Math.min(1, Number(vel) || 0.85)));
+    E.inputNote(note | 0, v);
+    engine._emit('note', { note: note | 0, on: true, velocity: v });
   };
   engine.noteOff = (note, vel) => {
     if (!routedKeys.delete(note | 0)) return baseNoteOff(note, vel);
     E.inputNote(note | 0, 0);
+    engine._emit('note', { note: note | 0, on: false });
   };
 
   // ---------- mixer ----------
