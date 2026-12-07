@@ -1540,6 +1540,7 @@ impl Session {
                     } else if let Some(syn) = &mut t.synth {
                         if let Some(v) = ctl[0] {
                             syn.pitch_bend_st = v * clips::CLIP_BEND_ST;
+                            syn.pitch_wheel = v.clamp(-1.0, 1.0);
                         }
                         if let Some(v) = ctl[1] {
                             syn.mod_wheel = v;

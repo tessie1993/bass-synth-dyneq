@@ -13,7 +13,10 @@ const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
 const _AE_WT_PREVIEW_LEN = 64;
 const _AE_MAX_UNDO = 50;
+const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
+// A slot curve nobody has touched: off, no slew, link or delay, straight from (0, 0) to (1, 1).
+const _AE_PLAIN_CURVE = new Float32Array([0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0]);
 // LFO editor operations and view layout (crates/dsp/src/lfo_edit.rs: LfoEditOp, VIEW_*)
 export const LFO_OP = Object.freeze({
   Paint: 0, AddPoint: 1, RemovePoints: 2, MovePoint: 3, CurveDrag: 4, CurveReset: 5, FlipH: 6, FlipV: 7, Shift: 8,
@@ -209,6 +212,7 @@ export class BassSynthAudioEngine {
     this._shadowHeapF32 = null;
     this._shadowPtr = this._shadowExports.engine_create(sampleRate);
     this._bindShadowHeap();
+    this._applyMatrixFlags();
     if (seqBlob) this.seqBlobLoad(seqBlob);
   }
 
@@ -395,6 +399,8 @@ export class BassSynthAudioEngine {
             if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_LEN) {
               this._telemetry.set(msg.telemetry.subarray(0, Math.min(msg.telemetry.length, _AE_TELEMETRY_LEN)));
             }
+            this._modView = msg.modView || null;
+            this._modViewAt = performance.now();
             if (Array.isArray(msg.bandCurves)) {
               for (let b = 0; b < _AE_BAND_COUNT; b++) {
                 if (msg.bandCurves[b]) {
@@ -435,6 +441,7 @@ export class BassSynthAudioEngine {
       this._mode = 'worklet';
       // Ensure snapshot is pushed cleanly once connected
       node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      this._applyMatrixFlags();
       this._postLfoGraphs();
       this._resendUserAudio();
       this._sessionReplay();
@@ -453,6 +460,7 @@ export class BassSynthAudioEngine {
     this._lfoPending = {};
     await this._instantiateShadow(this._sampleRate);
     this._applySnapshotToShadow(snap);
+    this._restoreModCurves(snap.__mcurve);
     const lfoPending = this._lfoPending;
     this._lfoPending = null;
     this._restoreLfoGraphs(snap.__lfo.map((b, l) => lfoPending[l] || b));
@@ -683,6 +691,7 @@ export class BassSynthAudioEngine {
   getAllParams() {
     const snap = { ...this._params };
     Object.defineProperty(snap, '__lfo', { value: this._captureLfoGraphs(), enumerable: false });
+    Object.defineProperty(snap, '__mcurve', { value: this._captureModCurves(), enumerable: false });
     return snap;
   }
 
@@ -724,6 +733,7 @@ export class BassSynthAudioEngine {
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'lfoGraphs', graphs: graphs || this._captureLfoGraphs() });
     }
+    this._postModCurves();
   }
 
   _restoreLfoGraphs(graphs) {
@@ -752,6 +762,186 @@ export class BassSynthAudioEngine {
     blob[3] = pts.length;
     pts.forEach((p, i) => blob.set([Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0], 4 + 3 * i));
     return blob.length;
+  }
+
+  // --- Modulation matrix: every edit is an engine op (crates/wasm/src/matrix.rs) on the shadow instance;
+  // the params it changed go to the worklet as one snapshot, curve blobs as their own message ---
+  hasMatrix() {
+    const ex = this._shadowExports;
+    return !!(ex && this._shadowPtr && typeof ex.mod_assign === 'function');
+  }
+
+  matrixOp(fn, args = [], opts = {}) {
+    if (!this.hasMatrix() || typeof this._shadowExports[fn] !== 'function') return null;
+    if (opts.undo) this.pushUndo();
+    const r = this._shadowExports[fn](this._shadowPtr, ...args);
+    this._pushShadowChanges();
+    if (opts.curves) this._postModCurves();
+    return r;
+  }
+
+  // Lock Matrix (this session only) and the matrix preferences (kept in localStorage) live on both engines.
+  _matrixFlags() {
+    if (!this._mtxFlags) {
+      let d = null;
+      try {
+        d = JSON.parse(globalThis.localStorage.getItem(_AE_MATRIX_PREFS_KEY) || 'null');
+      } catch (_) {
+        d = null;
+      }
+      this._mtxFlags = { lock: false, limitDepth: !!(d && d.limitDepth), exprYBi: !!(d && d.exprYBi) };
+    }
+    return this._mtxFlags;
+  }
+
+  getMatrixFlag(name) {
+    return !!this._matrixFlags()[name];
+  }
+
+  setMatrixFlag(name, on) {
+    const f = this._matrixFlags();
+    if (!(name in f)) return;
+    f[name] = !!on;
+    if (name !== 'lock') {
+      try {
+        globalThis.localStorage.setItem(_AE_MATRIX_PREFS_KEY, JSON.stringify({ limitDepth: f.limitDepth, exprYBi: f.exprYBi }));
+      } catch (_) {}
+    }
+    this._applyMatrixFlags();
+  }
+
+  _applyMatrixFlags() {
+    const f = this._matrixFlags();
+    const ex = this._shadowExports;
+    if (this.hasMatrix() && typeof ex.mod_lock_set === 'function') {
+      ex.mod_lock_set(this._shadowPtr, f.lock ? 1 : 0);
+      ex.mod_pref_set(this._shadowPtr, 0, f.limitDepth ? 1 : 0);
+      ex.mod_pref_set(this._shadowPtr, 1, f.exprYBi ? 1 : 0);
+    }
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'modFlags', lock: f.lock, limitDepth: f.limitDepth, exprYBi: f.exprYBi });
+    }
+  }
+
+  // A read-only matrix query returning one number (-1 without the engine).
+  matrixCall(fn, args = []) {
+    return this.hasMatrix() ? this._shadowExports[fn](this._shadowPtr, ...args) : -1;
+  }
+
+  // A read-only matrix export that leaves `count * stride` floats in the ext PCM buffer.
+  matrixRead(fn, args = [], stride = 1) {
+    if (!this.hasMatrix()) return new Float32Array(0);
+    const ex = this._shadowExports;
+    const n = ex[fn](this._shadowPtr, ...args);
+    return new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), Math.max(0, n * stride)).slice();
+  }
+
+  // Knob rings: [{ id, lo, hi, cur, src (-1 mixed), active }] from the playing engine, else the shadow.
+  getModView() {
+    const fresh = this._mode === 'worklet' && performance.now() - (this._modViewAt || 0) < 150;
+    let b = fresh ? this._modView : null;
+    if (!b) b = this.matrixRead('mod_view');
+    const out = [];
+    const st = 6;
+    for (let i = 0; i < (b[0] | 0); i++) {
+      const o = 1 + i * st;
+      out.push({ id: b[o], lo: b[o + 1], hi: b[o + 2], cur: b[o + 3], src: b[o + 4], active: b[o + 5] >= 0.5 });
+    }
+    return out;
+  }
+
+  // Halo rows for the selected source tab: one per routed matrix row (engine: mod_knob_view).
+  getKnobRoutes(selected) {
+    const st = 9;
+    const b = this.matrixRead('mod_knob_view', [selected | 0], st);
+    const out = [];
+    for (let o = 0; o < b.length; o += st) {
+      const f = b[o + 7] | 0;
+      out.push({
+        dest: b[o], slot: b[o + 1], src: b[o + 2], depth: b[o + 3], bipolar: b[o + 4] >= 0.5, lo: b[o + 5], hi: b[o + 6],
+        bypassed: !!(f & 1), negative: !!(f & 2), selected: !!(f & 4), hasAux: !!(f & 8), others: b[o + 8],
+      });
+    }
+    return out;
+  }
+
+  noteExpression(note, kind, value) {
+    const n = this._mapNote(Math.max(0, Math.min(127, Number(note) | 0)));
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'noteExpr', note: n, kind: kind | 0, value: Number(value) || 0 });
+    } else if (this.hasMatrix()) {
+      this._shadowExports.engine_note_expression(this._shadowPtr, n, kind | 0, Number(value) || 0);
+    }
+  }
+
+  _pushShadowChanges() {
+    const ex = this._shadowExports;
+    const p = this._shadowPtr;
+    const pairs = [];
+    for (let i = 0; i < _AE_ALL_PARAM_IDS.length; i++) {
+      const id = _AE_ALL_PARAM_IDS[i];
+      const v = ex.engine_get_param(p, id);
+      if (v !== this._params[id]) {
+        this._params[id] = v;
+        pairs.push(id, v);
+      }
+    }
+    if (pairs.length && this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: pairs });
+    }
+    for (let i = 0; i < pairs.length; i += 2) this._emit('param', pairs[i], pairs[i + 1]);
+  }
+
+  // Slot curve blob: [on, rise ms, fall ms, link, delay, delay sync, n, then x, y, tension per point].
+  // The source curve (aux false) also carries the slot's DELAY (ms, or beats when synced).
+  getModCurve(slot, aux) {
+    const b = this.matrixRead('mod_curve_get', [slot | 0, aux ? 1 : 0]);
+    if (b.length < 13) return null;
+    const points = [];
+    for (let i = 0; i < b[6]; i++) points.push({ x: b[7 + 3 * i], y: b[8 + 3 * i], c: b[9 + 3 * i] });
+    return { on: b[0] >= 0.5, rise: b[1], fall: b[2], link: b[3] >= 0.5, delay: b[4], delaySync: b[5] >= 0.5, points };
+  }
+
+  setModCurve(slot, aux, curve, recordUndo = false) {
+    if (!this.hasMatrix() || !curve || !Array.isArray(curve.points)) return false;
+    if (recordUndo) this.pushUndo();
+    const pts = curve.points;
+    const blob = new Float32Array(7 + 3 * pts.length);
+    blob.set([curve.on ? 1 : 0, curve.rise || 0, curve.fall || 0, curve.link ? 1 : 0, curve.delay || 0, curve.delaySync ? 1 : 0, pts.length]);
+    pts.forEach((q, i) => blob.set([q.x, q.y, q.c || 0], 7 + 3 * i));
+    const ok = this._writeModCurveBlob(slot * 2 + (aux ? 1 : 0), blob);
+    if (ok) this._postModCurves();
+    this._emit('param', aux ? this._shadowExports.mod_slot_aux_curve_id(slot) : this._shadowExports.mod_slot_param_id(slot, 6), 0);
+    return ok;
+  }
+
+  _writeModCurveBlob(k, blob) {
+    const ex = this._shadowExports;
+    new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), blob.length).set(blob);
+    return ex.mod_curve_set(this._shadowPtr, k >> 1, k & 1, blob.length) === 1;
+  }
+
+  // Slot curves as [slot * 2 + aux] blobs, null where a curve is the untouched default.
+  _captureModCurves() {
+    if (!this.hasMatrix()) return null;
+    const out = [];
+    const n = this._shadowExports.mod_slot_count();
+    for (let k = 0; k < n * 2; k++) {
+      const b = this.matrixRead('mod_curve_get', [k >> 1, k & 1]);
+      out.push(b.length === _AE_PLAIN_CURVE.length && b.every((v, i) => v === _AE_PLAIN_CURVE[i]) ? null : b);
+    }
+    return out;
+  }
+
+  _restoreModCurves(curves) {
+    if (!Array.isArray(curves) || !this.hasMatrix()) return;
+    for (let k = 0; k < curves.length; k++) this._writeModCurveBlob(k, curves[k] || _AE_PLAIN_CURVE);
+  }
+
+  _postModCurves() {
+    if (this._workletNode && this._mode === 'worklet' && this.hasMatrix()) {
+      this._workletNode.port.postMessage({ type: 'modCurves', curves: this._captureModCurves() });
+    }
   }
 
   // Sends LFO `l`'s graph and changed params from the shadow engine to the worklet and listeners.
@@ -948,9 +1138,11 @@ export class BassSynthAudioEngine {
     if (Array.isArray(snapshot.__lfo)) {
       for (let l = 0; l < snapshot.__lfo.length; l++) this._writeLfoGraphBlob(l, snapshot.__lfo[l]);
     }
+    this._restoreModCurves(snapshot.__mcurve);
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
       if (Array.isArray(snapshot.__lfo)) this._postLfoGraphs(snapshot.__lfo);
+      else this._postModCurves();
     }
     this._emit('refresh');
   }
@@ -1832,7 +2024,7 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP4'];
+    const lines = ['BSP7'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
       if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
@@ -1842,7 +2034,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[1-5]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-7]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -1958,7 +2150,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[1-5]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-7]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;
@@ -1979,6 +2171,7 @@ export class BassSynthAudioEngine {
     } else {
       this.pushUndo();
       this.applySnapshot(_aeMigrateV1Params(parsed.params));
+      this.matrixOp('mod_bipolar_upgrade', [], { curves: false });
     }
     this._userPresetName = null;
     this._emit('preset', this._presetIndex);

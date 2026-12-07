@@ -21,6 +21,7 @@ use bass_synth_dsp::session::{ClipRef, InstKind, Session, TrackKind};
 use bass_synth_dsp::wavetable;
 use bass_synth_dsp::BassSynthEngine;
 
+mod matrix;
 mod tables;
 
 const MAX_BLOCK: usize = 2048;
