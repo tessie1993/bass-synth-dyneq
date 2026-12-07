@@ -398,7 +398,12 @@ pub fn patch_text(m: &Mapped) -> String {
         }
         e.set_lfo_graph_blob(*lfo, &blob);
     }
-    e.export_patch()
+    let mut text = e.export_patch();
+    for line in m.curve_lines() {
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
 }
 
 /// Graph points as stored in the LFO editor's user shapes.

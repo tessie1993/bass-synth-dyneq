@@ -355,3 +355,334 @@ fn loopback_point_number_becomes_the_loop_point() {
     assert_eq!(map::map_preset(&lfo(3.0)).get(3723), Some(0.0), "the last point means none");
     assert_eq!(map::map_preset(&lfo(65.0)).get(3723), Some(0.0));
 }
+
+fn mat_row(ty: &str, p: &str, mid: f64, pp: &[(&str, Value)]) -> Value {
+    let mut row = value::Map::new()
+        .with("source", Value::Arr(vec![Value::Num(1.0), Value::Num(0.0)]))
+        .with("destModuleTypeString", Value::str_v(ty))
+        .with("destModuleParamName", Value::str_v(p))
+        .with("destModuleID", Value::Num(mid));
+    if !pp.is_empty() {
+        let mut m = value::Map::new();
+        for (k, v) in pp {
+            m = m.with(k, v.clone());
+        }
+        row = row.with("plainParams", Value::Map(m));
+    }
+    Value::Map(row)
+}
+
+fn one_slot(row: Value) -> Mapped {
+    map::map_preset(&value::Map::new().with("ModSlot0", row))
+}
+
+// ENV 1-4 stages are matrix destinations: EnvN field ids are 200/210/220/290 + stage.
+#[test]
+fn matrix_envelope_destinations_reach_the_envelope_params() {
+    let m = one_slot(mat_row(
+        "Env",
+        "kParamAttack",
+        1.0,
+        &[("kParamAmount", Value::Num(50.0))],
+    ));
+    assert_eq!((m.get(801), m.get(802)), (Some(210.0), Some(0.5)));
+    let m = one_slot(mat_row("Env", "kParamHold", 0.0, &[]));
+    assert_eq!(m.get(801), Some(201.0));
+    let m = one_slot(mat_row("Env", "kParamDecay", 2.0, &[]));
+    assert_eq!(m.get(801), Some(222.0));
+    let m = one_slot(mat_row("Env", "kParamSustain", 3.0, &[]));
+    assert_eq!(m.get(801), Some(293.0));
+    let m = one_slot(mat_row("Env", "kParamRelease", 1.0, &[]));
+    assert_eq!(m.get(801), Some(214.0));
+}
+
+// kParamPitch is the CRS knob; our moddable coarse pitch is 3700 + oscillator.
+#[test]
+fn matrix_oscillator_pitch_lands_on_the_coarse_pitch() {
+    let m = one_slot(mat_row(
+        "Oscillator",
+        "kParamPitch",
+        2.0,
+        &[("kParamAmount", Value::Num(25.0))],
+    ));
+    assert_eq!((m.get(801), m.get(802)), (Some(3702.0), Some(0.25)));
+}
+
+fn delay_preset(pp: &[(&str, Value)]) -> Mapped {
+    let mut params = value::Map::new();
+    for (k, v) in pp {
+        params = params.with(k, v.clone());
+    }
+    let delay = value::Map::new().with(
+        "FXDelay",
+        Value::Map(value::Map::new().with("plainParams", Value::Map(params))),
+    );
+    let data = value::Map::new().with(
+        "FXRack0",
+        Value::Map(value::Map::new().with("FX", Value::Arr(vec![Value::Map(delay)]))),
+    );
+    map::map_preset(&data)
+}
+
+// Delay times are seconds in the file (the BPM/MS switch is off); ours are ms.
+#[test]
+fn delay_times_import_as_milliseconds() {
+    let m = delay_preset(&[
+        ("kParamTimeL", Value::Num(0.05)),
+        ("kParamTimeR", Value::Num(0.125)),
+    ]);
+    assert_eq!(m.get(284), Some(50.0));
+    assert_eq!(m.get(2090), Some(125.0));
+}
+
+#[test]
+fn delay_times_clamp_to_the_engine_range() {
+    let m = delay_preset(&[
+        ("kParamTimeL", Value::Num(0.001)),
+        ("kParamTimeR", Value::Num(2.0)),
+    ]);
+    assert_eq!(m.get(284), Some(20.0));
+    assert_eq!(m.get(2090), Some(900.0));
+}
+
+// A synced delay's time is a note division: keep the sync switch, do not read the time as ms.
+#[test]
+fn synced_delay_time_keeps_the_divisions() {
+    let m = delay_preset(&[
+        ("kParamBeatSync", Value::Num(1.0)),
+        ("kParamTimeL", Value::Num(0.5)),
+    ]);
+    assert_eq!(m.get(2091), Some(1.0));
+    assert_eq!(m.get(284), None);
+}
+
+fn arp_data(arp0: &[(&str, Value)], clips: &[(usize, &[(&str, Value)])]) -> Mapped {
+    let mut a0 = value::Map::new();
+    for (k, v) in arp0 {
+        a0 = a0.with(k, v.clone());
+    }
+    let mut data = value::Map::new().with(
+        "Arp0",
+        Value::Map(value::Map::new().with("plainParams", Value::Map(a0))),
+    );
+    for (i, keys) in clips {
+        let mut pp = value::Map::new();
+        for (k, v) in *keys {
+            pp = pp.with(k, v.clone());
+        }
+        data = data.with(
+            &format!("ArpClip{}", i),
+            Value::Map(value::Map::new().with("plainParams", Value::Map(pp))),
+        );
+    }
+    map::map_preset(&data)
+}
+
+fn arp_preset(shape: Option<&str>, clip: &[(&str, Value)]) -> Mapped {
+    let mut keys: Vec<(&str, Value)> = Vec::new();
+    if let Some(s) = shape {
+        keys.push(("kParamShape", Value::str_v(s)));
+    }
+    keys.extend(clip.iter().cloned());
+    arp_data(&[("kParamEnabled", Value::Num(1.0))], &[(0, keys.as_slice())])
+}
+
+#[test]
+fn arp_shapes_and_settings_import() {
+    let m = arp_preset(
+        Some("UpDown"),
+        &[
+            ("kParamGate", Value::Num(52.0)),
+            ("kParamChance", Value::Num(25.0)),
+            ("kParamTransposeShift", Value::Num(12.0)),
+            ("kParamTransposeRange", Value::Num(2.0)),
+            ("kParamThru", Value::Num(1.0)),
+        ],
+    );
+    assert_eq!(m.get(1500), Some(1.0));
+    assert_eq!(m.get(1900), Some(2.0));
+    assert_eq!(m.get(1504), Some(0.52));
+    assert_eq!(m.get(1912), Some(0.25));
+    assert_eq!(m.get(1906), Some(12.0));
+    assert_eq!(m.get(1907), Some(2.0));
+    assert_eq!(m.get(1909), Some(1.0));
+}
+
+// kParamActiveClipID is the 0-based ArpClip slot index (serum-mcp schema: "ArpClip slot index",
+// default 0, max 11). ARP - Daftronic stores 1 with its only settings in ArpClip1, not ArpClip0;
+// LOOP - Apollo's Aria stores 1 with ArpClip1 shape "UpDown", rate 0.4949122965335846.
+#[test]
+fn arp_active_clip_id_selects_the_same_indexed_clip() {
+    let m = arp_data(
+        &[
+            ("kParamEnabled", Value::Num(1.0)),
+            ("kParamActiveClipID", Value::Num(1.0)),
+        ],
+        &[
+            (
+                0,
+                &[
+                    ("kParamGate", Value::Num(10.0)),
+                    ("kParamShape", Value::str_v("Down")),
+                ][..],
+            ),
+            (
+                1,
+                &[
+                    ("kParamGate", Value::Num(52.00083255767822)),
+                    ("kParamShape", Value::str_v("UpDown")),
+                    ("kParamRate", Value::Num(0.4949122965335846)),
+                ][..],
+            ),
+        ],
+    );
+    assert_eq!(m.get(1924), Some(1.0));
+    assert_eq!(m.get(1900), Some(2.0));
+    assert!((m.get(1504).unwrap() - 0.5200083255767822).abs() < 1e-9);
+}
+
+// Serum writes bare shape names; the k-prefixed spelling and a numeric index are accepted too.
+#[test]
+fn arp_shape_accepts_bare_k_prefixed_and_numeric_values() {
+    for (v, want) in [
+        (Value::str_v("UpDown"), 2.0),
+        (Value::str_v("kUpDown"), 2.0),
+        (Value::Num(2.0), 2.0),
+    ] {
+        let m = arp_data(
+            &[("kParamEnabled", Value::Num(1.0))],
+            &[(0, &[("kParamShape", v)][..])],
+        );
+        assert_eq!(m.get(1500), Some(1.0));
+        assert_eq!(m.get(1900), Some(want));
+    }
+}
+
+// A step-editor pattern is not imported: the arp stays off, its other settings still land, and the
+// report says why against the shape.
+#[test]
+fn arp_pattern_shape_leaves_the_arp_off_but_keeps_settings() {
+    let m = arp_preset(Some("Pattern"), &[("kParamGate", Value::Num(80.0))]);
+    assert_eq!(m.get(1500), Some(0.0));
+    assert_eq!(m.get(1504), Some(0.8));
+    assert!(
+        m.report
+            .unsupported
+            .iter()
+            .any(|e| e.label == "ArpClip0 · Shape" && e.note.contains("pattern")),
+        "{:?}",
+        m.report.unsupported
+    );
+}
+
+// A matrix row with a loaded source curve stores it in flex[0] (y from the top); ours keeps 16 points.
+#[test]
+fn matrix_source_curve_imports_into_the_mod_curve() {
+    let flex = Value::Arr(vec![
+        Value::Map(
+            value::Map::new()
+                .with(
+                    "xVals",
+                    Value::Arr(vec![Value::Num(0.0), Value::Num(0.5), Value::Num(1.0)]),
+                )
+                .with(
+                    "yVals",
+                    Value::Arr(vec![Value::Num(1.0), Value::Num(0.5), Value::Num(0.0)]),
+                )
+                .with(
+                    "curveVals",
+                    Value::Arr(vec![Value::Num(0.5), Value::Num(0.75), Value::Num(0.5)]),
+                )
+                .with("numPoints", Value::Num(3.0)),
+        ),
+        Value::Map(value::Map::new()),
+    ]);
+    let row = mat_row(
+        "Oscillator",
+        "kParamFine",
+        0.0,
+        &[
+            ("kParamAmount", Value::Num(10.0)),
+            ("kParamMainCurveData", Value::Num(1.0)),
+        ],
+    );
+    let Value::Map(mut r) = row else { panic!() };
+    r.insert("flex", flex);
+    let m = one_slot(Value::Map(r));
+    assert_eq!(m.curves.len(), 1);
+    let (slot, aux, pts) = &m.curves[0];
+    assert_eq!((*slot, *aux), (0, false));
+    assert_eq!(pts, &vec![[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [1.0, 1.0, 0.0]]);
+    assert_eq!(m.curve_lines(), vec!["MC0=1,0,0,0,0,0;0,0,0;0.5,0.5,0.5;1,1,0"]);
+}
+
+// More than 16 reference points are resampled evenly in x for our 16-point curve.
+#[test]
+fn long_matrix_curve_is_resampled() {
+    let n = 32usize;
+    let xs: Vec<Value> = (0..n).map(|i| Value::Num(i as f64 / (n - 1) as f64)).collect();
+    let ys: Vec<Value> = (0..n).map(|i| Value::Num(1.0 - i as f64 / (n - 1) as f64)).collect();
+    let flex = Value::Arr(vec![
+        Value::Map(
+            value::Map::new()
+                .with("xVals", Value::Arr(xs))
+                .with("yVals", Value::Arr(ys))
+                .with("numPoints", Value::Num(n as f64)),
+        ),
+        Value::Map(value::Map::new()),
+    ]);
+    let row = mat_row(
+        "Oscillator",
+        "kParamFine",
+        0.0,
+        &[("kParamMainCurveData", Value::Num(1.0))],
+    );
+    let Value::Map(mut r) = row else { panic!() };
+    r.insert("flex", flex);
+    let m = one_slot(Value::Map(r));
+    let (_, _, pts) = &m.curves[0];
+    assert_eq!(pts.len(), 16);
+    assert_eq!(pts[0][0], 0.0);
+    assert_eq!(pts[15][0], 1.0);
+    // The reference curve is a diagonal, so each resampled point keeps y == x.
+    assert!((pts[8][1] - pts[8][0]).abs() < 1e-6, "{:?}", pts[8]);
+}
+
+// Reference-format fixture (generated with serumfile.py) carrying the real arp values from
+// "LOOP - Apollo's Aria.SerumPreset" (ActiveClipID 1, ArpClip1 UpDown, gate 52.00083255767822,
+// shift 12, range 1) plus a main and an aux matrix curve.
+#[test]
+fn real_arp_fixture_imports_the_indexed_clip() {
+    let Ok(Imported::Preset(m)) = import(&fixture("fixture.arp.SerumPreset"), Kind::Preset) else {
+        panic!()
+    };
+    assert_eq!(m.get(1924), Some(1.0));
+    assert_eq!(m.get(1500), Some(1.0));
+    assert_eq!(m.get(1900), Some(2.0));
+    assert!((m.get(1504).unwrap() - 0.5200083255767822).abs() < 1e-9);
+    assert_eq!(m.get(1906), Some(12.0));
+    assert_eq!(m.get(1907), Some(1.0));
+}
+
+// The curve must survive Mapped -> patch text -> engine, not just the mapping.
+#[test]
+fn matrix_curves_survive_the_patch_round_trip() {
+    let Ok(Imported::Preset(m)) = import(&fixture("fixture.arp.SerumPreset"), Kind::Preset) else {
+        panic!()
+    };
+    assert_eq!(m.curves.len(), 2);
+    let text = patch_text(&m);
+    let mut e = BassSynthEngine::new(48_000.0);
+    assert!(e.import_patch(&text));
+    let mut blob = [0.0f32; 64];
+    let n = e.mod_curve_blob(0, false, &mut blob);
+    assert_eq!(
+        &blob[..n],
+        &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 1.0, 1.0, 0.0][..]
+    );
+    let n = e.mod_curve_blob(1, true, &mut blob);
+    assert_eq!(
+        &blob[..n],
+        &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0][..]
+    );
+}

@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::envelope;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
-use bass_synth_dsp::matrix::serum_source;
+use bass_synth_dsp::matrix::{serum_source, MOD_CURVE_POINTS};
 use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
     MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
@@ -31,6 +31,8 @@ pub type Point = [f64; 3];
 pub struct Mapped {
     pub params: Vec<(u32, f64)>,
     pub graphs: Vec<(usize, Vec<Point>)>,
+    /// (matrix slot, aux, x/y/tension points) of a row's custom source or aux curve.
+    pub curves: Vec<(usize, bool, Vec<Point>)>,
     /// (oscillator, 16 x 1024 table)
     pub wavetables: Vec<(usize, Vec<f32>)>,
     pub samples: Vec<Sample>,
@@ -66,6 +68,20 @@ impl Mapped {
 
     fn unsupported(&mut self, path: &str, note: impl Into<String>) {
         self.report.unsupported(path, note.into());
+    }
+
+    /// Patch lines (`M<C|A><slot>=...`) for the imported matrix curves, the text `import_patch` reads.
+    pub fn curve_lines(&self) -> Vec<String> {
+        self.curves
+            .iter()
+            .map(|(slot, aux, pts)| {
+                let mut s = format!("M{}{}=1,0,0,0,0,0", if *aux { 'A' } else { 'C' }, slot);
+                for p in pts {
+                    s.push_str(&format!(";{},{},{}", p[0], p[1], p[2]));
+                }
+                s
+            })
+            .collect()
     }
 }
 
@@ -123,6 +139,9 @@ fn approx(v: f64, note: &str) -> Res {
 pub fn ref_cutoff_hz(x: f64) -> f64 {
     8.1758 * fm::pow(22050.0 / 8.1758, jmin(1.0, jmax(0.0, x)))
 }
+
+/// Octaves the reference normalized cutoff spans: log2(22050 / 8.1758).
+const REF_CUTOFF_OCT: f64 = 11.397_131_130_462_9;
 
 fn level_db(v: f64, lo: f64, hi: f64) -> f64 {
     if v > 0.0 {
@@ -871,6 +890,17 @@ fn lfo_rate_id(m: f64) -> f64 {
 /// Synth destinations: `None` when the pair is unknown, `Some(None)` when it is known but has no target here.
 fn synth_dest(ty: &str, p: &str, m: f64) -> Option<Option<Dest>> {
     const OUR_CUTOFF_OCT: f64 = 9.965_784_284_662_087; // log2(20000 / 20)
+    // Envelope stages: the reference names them like the EnvN plainParams keys (kParamAttack...);
+    // destModuleID is the envelope index. Our destinations are 200/210/220/290 + field.
+    let env = |k: u32| -> Option<Dest> {
+        if !(m >= 0.0 && m < 4.0 && m.fract() == 0.0) {
+            return None;
+        }
+        match k {
+            0 | 1 | 2 | 4 => lin_note(env_id(m as usize, k) as f64, "envelope time law assumed"),
+            _ => lin(env_id(m as usize, k) as f64),
+        }
+    };
     let warp = |p: &str| match p {
         "kParamWarp" => Some(lin(oscf(m, 14))),
         "kParamWarp2" => Some(lin(oscf(m, 16))),
@@ -898,18 +928,26 @@ fn synth_dest(ty: &str, p: &str, m: f64) -> Option<Option<Dest>> {
         }
         ("Oscillator", "kParamFine") if m < 3.0 => lin(oscf(m, 5)),
         ("Oscillator", "kParamCoarsePit") if m < 3.0 => lin(3700.0 + m),
+        // kParamPitch is the continuous CRS knob (manual p.29): our moddable coarse pitch, 3700+o.
+        ("Oscillator", "kParamPitch") if m < 3.0 => lin_note(3700.0 + m, "pitch range differs"),
         ("Oscillator", "kParamDetune") if m < 3.0 => lin(oscf(m, 8)),
         ("Oscillator", "kParamDetuneWid") if m < 3.0 => lin(oscf(m, 9)),
         ("Oscillator", "kParamUnisonStereo") if m < 3.0 => lin(oscf(m, 10)),
         (
             "Oscillator",
-            "kParamFine" | "kParamCoarsePit" | "kParamDetune" | "kParamDetuneWid" | "kParamUnisonStereo",
+            "kParamFine" | "kParamCoarsePit" | "kParamPitch" | "kParamDetune" | "kParamDetuneWid"
+            | "kParamUnisonStereo",
         ) => None,
+        ("Env", "kParamAttack") => env(0),
+        ("Env", "kParamHold") => env(1),
+        ("Env", "kParamDecay") => env(2),
+        ("Env", "kParamSustain") => env(3),
+        ("Env", "kParamRelease") => env(4),
         ("WTOsc", "kParamTablePos") => lin(oscf(m, 6)),
         ("WTOsc" | "GranularOsc" | "SampleOsc" | "SpectralOsc" | "MultiSampleOsc", _) => return warp(p),
         ("VoiceFilter", "kParamFreq") => Some(Dest {
             id: 182.0 + 10.0 * m,
-            scale: fm::log2(22050.0 / 8.1758) / OUR_CUTOFF_OCT,
+            scale: REF_CUTOFF_OCT / OUR_CUTOFF_OCT,
             note: None,
         }),
         ("VoiceFilter", "kParamReso") => lin(183.0 + 10.0 * m),
@@ -922,62 +960,80 @@ fn synth_dest(ty: &str, p: &str, m: f64) -> Option<Option<Dest>> {
     })
 }
 
-/// FX matrix targets by module type -> our id (resolved through the rack placement).
-fn fx_dest(ty: &str, p: &str) -> Option<u32> {
+/// FX matrix targets by module type -> our id (resolved through the rack placement), with an
+/// explicit amount scale per parameter: 1.0 where the reference knob and ours cover the same range.
+fn fx_dest(ty: &str, p: &str) -> Option<Dest> {
+    // The reference normalized cutoff covers 8.1758..22050 Hz (`ref_cutoff_hz`), our FX filter
+    // cutoff 20..20000 Hz (fx::X2_DIST + 2 / X2_FLT + 1): 100% of the reference knob is more octaves.
+    let cutoff_scale = REF_CUTOFF_OCT / fm::log2(20_000.0 / 20.0);
+    let d = |id: u32| Dest {
+        id: id as f64,
+        scale: 1.0,
+        note: Some("effect parameter range differs"),
+    };
+    let sc = |id: u32, scale: f64| Dest {
+        id: id as f64,
+        scale,
+        note: Some("effect parameter range differs"),
+    };
     Some(match (ty, p) {
-        ("FXDistortion", "kParamDrive") => 272,
-        ("FXDistortion", "kParamWet") => 273,
-        ("FXDistortion", "kParamFreq") => 2072,
-        ("FXDistortion", "kParamLPHP") => 2071,
-        ("FXHyperD", "kParamWet") => 276,
-        ("FXHyperD", "kParamDetune") => 277,
-        ("FXHyperD", "kParamDimESize") => 278,
-        ("FXHyperD", "kParamDimEWet") => 279,
-        ("FXHyperD", "kParamRate") => 2076,
-        ("FXDelay", "kParamWet") => 286,
-        ("FXDelay", "kParamFeedback") => 285,
-        ("FXDelay", "kParamFreq") => 2094,
-        ("FXDelay", "kParamTimeL") => 284,
-        ("FXDelay", "kParamTimeR") => 2090,
-        ("FXChorus", "kParamRate") => 1441,
-        ("FXChorus", "kParamDepth") => 1442,
-        ("FXChorus", "kParamWet") => 1443,
-        ("FXChorus", "kParamDelay") => 2098,
-        ("FXChorus", "kParamDelay2") => 2099,
-        ("FXChorus", "kParamFeedback") => 2100,
-        ("FXChorus", "kParamFilt") => 2101,
-        ("FXFlanger", "kParamRate") => 1446,
-        ("FXFlanger", "kParamDepth") => 1447,
-        ("FXFlanger", "kParamFeedback") => 1448,
-        ("FXFlanger", "kParamWet") => 1449,
-        ("FXPhaser", "kParamRate") => 1451,
-        ("FXPhaser", "kParamDepth") => 1452,
-        ("FXPhaser", "kParamFeedback") => 1453,
-        ("FXPhaser", "kParamWet") => 1454,
-        ("FXPhaser", "kParamFreq") => 2107,
-        ("FXReverb", "kParamSize") => 1456,
-        ("FXReverb", "kParamWidth") => 1458,
-        ("FXReverb", "kParamWet") => 1459,
-        ("FXReverb", "kParamPreDelay") => 2112,
-        ("FXComp", "kParamThresh") => 1461,
-        ("FXComp", "kParamMakeup") => 1465,
-        ("FXComp", "kParamWet") => 2062,
-        ("FXEQ", "kParamGain1") => 1471,
-        ("FXEQ", "kParamFreq1") => 1472,
-        ("FXEQ", "kParamGain2") => 1476,
-        ("FXEQ", "kParamFreq2") => 1477,
-        ("FXBode", "kParamShift") => 1481,
-        ("FXBode", "kParamFeedback") => 1482,
-        ("FXBode", "kParamWet") => 1483,
-        ("FXFilter", "kParamFreq") => 2127,
-        ("FXFilter", "kParamReso") => 2128,
-        ("FXFilter", "kParamDrive") => 2129,
-        ("FXFilter", "kParamVar") => 2130,
-        ("FXFilter", "kParamWet") => 2132,
-        ("FXUtils", "kParamLPF") => 2138,
-        ("FXUtils", "kParamHPF") => 2139,
-        ("FXUtils", "kParamWidth") => 2142,
-        ("FXUtils", "kParamWet") => 2144,
+        ("FXDistortion", "kParamDrive") => d(272),
+        ("FXDistortion", "kParamWet") => d(273),
+        ("FXDistortion", "kParamFreq") => sc(2072, cutoff_scale),
+        ("FXDistortion", "kParamLPHP") => d(2071),
+        ("FXHyperD", "kParamWet") => d(276),
+        ("FXHyperD", "kParamDetune") => d(277),
+        ("FXHyperD", "kParamDimESize") => d(278),
+        ("FXHyperD", "kParamDimEWet") => d(279),
+        ("FXHyperD", "kParamRate") => d(2076),
+        ("FXDelay", "kParamWet") => d(286),
+        ("FXDelay", "kParamFeedback") => d(285),
+        ("FXDelay", "kParamFreq") => d(2094),
+        // Time: the reference knob span is not established, so the amount stays a plain fraction.
+        ("FXDelay", "kParamTimeL") => d(284),
+        ("FXDelay", "kParamTimeR") => d(2090),
+        ("FXChorus", "kParamRate") => d(1441),
+        ("FXChorus", "kParamDepth") => d(1442),
+        ("FXChorus", "kParamWet") => d(1443),
+        ("FXChorus", "kParamDelay") => d(2098),
+        ("FXChorus", "kParamDelay2") => d(2099),
+        ("FXChorus", "kParamFeedback") => d(2100),
+        ("FXChorus", "kParamFilt") => d(2101),
+        ("FXFlanger", "kParamRate") => d(1446),
+        ("FXFlanger", "kParamDepth") => d(1447),
+        ("FXFlanger", "kParamFeedback") => d(1448),
+        ("FXFlanger", "kParamWet") => d(1449),
+        ("FXPhaser", "kParamRate") => d(1451),
+        ("FXPhaser", "kParamDepth") => d(1452),
+        ("FXPhaser", "kParamFeedback") => d(1453),
+        ("FXPhaser", "kParamWet") => d(1454),
+        ("FXPhaser", "kParamFreq") => d(2107),
+        ("FXReverb", "kParamSize") => d(1456),
+        ("FXReverb", "kParamWidth") => d(1458),
+        ("FXReverb", "kParamWet") => d(1459),
+        ("FXReverb", "kParamPreDelay") => d(2112),
+        // FXReverb kParamDelay has no counterpart here (our reverb is size/damp/width/mix + cuts + pre-delay).
+        ("FXComp", "kParamThresh") => d(1461),
+        ("FXComp", "kParamMakeup") => d(1465),
+        ("FXComp", "kParamWet") => d(2062),
+        ("FXEQ", "kParamGain1") => d(1471),
+        ("FXEQ", "kParamFreq1") => d(1472),
+        ("FXEQ", "kParamReso1") => d(2117),
+        ("FXEQ", "kParamGain2") => d(1476),
+        ("FXEQ", "kParamFreq2") => d(1477),
+        ("FXEQ", "kParamReso2") => d(2119),
+        ("FXBode", "kParamShift") => d(1481),
+        ("FXBode", "kParamFeedback") => d(1482),
+        ("FXBode", "kParamWet") => d(1483),
+        ("FXFilter", "kParamFreq") => sc(2127, cutoff_scale),
+        ("FXFilter", "kParamReso") => d(2128),
+        ("FXFilter", "kParamDrive") => d(2129),
+        ("FXFilter", "kParamVar") => d(2130),
+        ("FXFilter", "kParamWet") => d(2132),
+        ("FXUtils", "kParamLPF") => d(2138),
+        ("FXUtils", "kParamHPF") => d(2139),
+        ("FXUtils", "kParamWidth") => d(2142),
+        ("FXUtils", "kParamWet") => d(2144),
         _ => return None,
     })
 }
@@ -1117,6 +1173,35 @@ static FX_DELAY: FxSpec = FxSpec {
             |v, _| ct(v.num(), 40.0, 12000.0, "filter Hz"),
             Def::N(1000.0),
         ),
+        // Times are seconds in the file, like envelope and pre-delay times (the BPM/MS switch is off
+        // in every preset seen); our L/R base times are milliseconds. The reference knob span is
+        // not established, so the value is only clamped to ours.
+        k(
+            "kParamTimeL",
+            |_| 284,
+            |v, m| {
+                if m.num_or("kParamBeatSync", 0.0) >= 0.5 {
+                    Res::No
+                } else {
+                    ct(v.num() * 1000.0, 20.0, 900.0, "delay ms")
+                }
+            },
+            Def::No,
+        ),
+        k(
+            "kParamTimeR",
+            |_| 2090,
+            |v, m| {
+                if m.num_or("kParamBeatSync", 0.0) >= 0.5 {
+                    Res::No
+                } else {
+                    ct(v.num() * 1000.0, 20.0, 900.0, "delay ms")
+                }
+            },
+            Def::No,
+        ),
+        // BPM/MS switch: synced times are note divisions, which the time keys above do not read.
+        k("kParamBeatSync", |_| 2091, boolv, Def::No),
         k(
             "kParamBW",
             |_| 2095,
@@ -2105,6 +2190,34 @@ pub fn curve_to_points(cd: &Curve) -> Option<Graph> {
     })
 }
 
+/// Reference curve -> at most `MOD_CURVE_POINTS` points for our editable matrix curve. Longer curves
+/// are resampled evenly in x (straight segments); the flag says that happened.
+pub fn curve_to_mod_points(cd: &Curve) -> Option<(Vec<Point>, bool)> {
+    let g = curve_to_points(cd)?;
+    if g.points.len() <= MOD_CURVE_POINTS {
+        return Some((g.points, false));
+    }
+    let src = &g.points;
+    let at = |x: f64| {
+        for w in src.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if x <= b[0] {
+                let t = if b[0] > a[0] { (x - a[0]) / (b[0] - a[0]) } else { 1.0 };
+                return a[1] + (b[1] - a[1]) * t;
+            }
+        }
+        src[src.len() - 1][1]
+    };
+    let last = (MOD_CURVE_POINTS - 1) as f64;
+    let pts = (0..MOD_CURVE_POINTS)
+        .map(|i| {
+            let x = i as f64 / last;
+            [x, jclamp(at(x), 0.0, 1.0), 0.0]
+        })
+        .collect();
+    Some((pts, true))
+}
+
 fn map_lfos(ctx: &mut Mapped, data: &Map) {
     for l in 0..NUM_LFOS {
         let path = format!("LFO{}", l);
@@ -2322,19 +2435,21 @@ fn matrix_dest(row: &Map, placed: &[Placed]) -> Option<Dest> {
     if let Some(d) = synth_dest(&ty, &p, mi) {
         return d;
     }
-    let id = fx_dest(&ty, &p)?;
-    placed
-        .iter()
-        .any(|pl| pl.ty == ty && pl.pos as f64 == mi)
-        .then_some(Dest {
-            id: id as f64,
-            scale: 1.0,
-            note: Some("effect parameter range differs"),
-        })
+    let d = fx_dest(&ty, &p)?;
+    placed.iter().any(|pl| pl.ty == ty && pl.pos as f64 == mi).then_some(d)
 }
 
 fn valid_dest(d: &Dest) -> Option<u32> {
     (d.id >= 0.0 && d.id.fract() == 0.0 && d.id <= u32::MAX as f64 && is_mod_dest(d.id as u32)).then_some(d.id as u32)
+}
+
+/// A matrix row's loaded curve `flex[i]`: i = 0 the main source curve, 1 the aux curve (reference
+/// file-format doc: flex[0]'s points matched loaded .XferShape files exactly; flex[1] is inferred).
+fn flex_curve(row: &Map, i: usize) -> Option<Curve> {
+    let Value::Arr(list) = row.get("flex")? else {
+        return None;
+    };
+    Curve::from_map(list.get(i)?.as_map()?)
 }
 
 fn map_matrix(ctx: &mut Mapped, data: &Map, placed: &[Placed]) {
@@ -2423,7 +2538,30 @@ fn map_matrix(ctx: &mut Mapped, data: &Map, placed: &[Placed]) {
         if (amt * dest.scale).abs() > 1.0 {
             notes.push("amount clamped".into());
         }
-        if pp.has("kParamMainCurveData") || pp.has("kParamCurveIn") {
+        if pp.has("kParamMainCurveData") {
+            match flex_curve(row, 0).and_then(|c| curve_to_mod_points(&c)) {
+                Some((pts, cut)) => {
+                    ctx.curves.push((slot, false, pts));
+                    if cut {
+                        notes.push("source curve resampled to 16 points (tension lost)".into());
+                    }
+                }
+                None => notes.push("custom source curve ignored".into()),
+            }
+        }
+        if pp.has("kParamAuxCurveData") {
+            match flex_curve(row, 1).and_then(|c| curve_to_mod_points(&c)) {
+                Some((pts, cut)) => {
+                    ctx.curves.push((slot, true, pts));
+                    notes.push("aux curve from flex[1] assumed".into());
+                    if cut {
+                        notes.push("aux curve resampled to 16 points (tension lost)".into());
+                    }
+                }
+                None => notes.push("aux curve data ignored".into()),
+            }
+        }
+        if pp.has("kParamCurveIn") {
             notes.push("custom source curve ignored".into());
         }
         if pp.has("kParamAuxCurve") {
@@ -2444,14 +2582,243 @@ fn map_matrix(ctx: &mut Mapped, data: &Map, placed: &[Placed]) {
     }
 }
 
-fn map_performance(ctx: &mut Mapped, data: &Map) {
-    if plain(data.obj("Arp0")).num_or("kParamEnabled", f64::NAN) >= 0.5 {
-        ctx.unsupported("Arp0.kParamEnabled", "arpeggiator pattern not imported (arp left off)");
+/// Reference arp shape names -> our shape index (the `factory_arps` name order: Up, Down, Up/Down,
+/// Down/Up, Up+Down, Down+Up, ..., As Played). "Pattern" is the step editor, which we do not import.
+const REF_ARP_SHAPES: Enum = &[
+    ("Up", 0.0, true),
+    ("Down", 1.0, true),
+    ("UpDown", 2.0, true),
+    ("DownUp", 3.0, true),
+    ("UpAndDown", 4.0, true),
+    ("DownAndUp", 5.0, true),
+    ("ThumbUp", 6.0, true),
+    ("ThumbUD", 7.0, true),
+    ("PinkyUp", 8.0, true),
+    ("PinkyUD", 9.0, true),
+    ("Converge", 10.0, true),
+    ("Diverge", 11.0, true),
+    ("ConvAndDiv", 12.0, true),
+    ("Chord", 13.0, true),
+    ("Rand", 14.0, true),
+    ("RandNoDup", 15.0, true),
+    ("RandDrift", 16.0, true),
+    ("RandOnce", 17.0, true),
+    ("Played", 18.0, true),
+];
+
+fn bool01(v: f64) -> f64 {
+    if v >= 0.5 {
+        1.0
+    } else {
+        0.0
     }
+}
+
+struct ArpK {
+    key: &'static str,
+    id: u32,
+    f: fn(f64) -> f64,
+    note: Option<&'static str>,
+}
+
+/// ArpClip settings we can carry over; the reference keys keep Serum's names (manual p.248-262).
+static ARP_KEYS: [ArpK; 16] = [
+    // GATE is a percentage of the step; ours is a fraction of the rate (0.01..2).
+    ArpK {
+        key: "kParamGate",
+        id: 1504,
+        f: |v| jclamp(v / 100.0, 0.01, 2.0),
+        note: None,
+    },
+    ArpK {
+        key: "kParamChance",
+        id: 1912,
+        f: |v| jclamp(v / 100.0, 0.0, 1.0),
+        note: None,
+    },
+    ArpK {
+        key: "kParamOffset",
+        id: 1910,
+        f: |v| v.round(),
+        note: None,
+    },
+    ArpK {
+        key: "kParamRepeats",
+        id: 1911,
+        f: |v| v.round(),
+        note: None,
+    },
+    // SHIFT and RANGE of the transpose pane (the range shape is handled below).
+    ArpK {
+        key: "kParamTransposeShift",
+        id: 1906,
+        f: |v| v.round(),
+        note: None,
+    },
+    ArpK {
+        key: "kParamTransposeRange",
+        id: 1907,
+        f: |v| v.round(),
+        note: None,
+    },
+    ArpK {
+        key: "kParamThru",
+        id: 1909,
+        f: bool01,
+        note: None,
+    },
+    ArpK {
+        key: "kParamTriplets",
+        id: 1904,
+        f: bool01,
+        note: None,
+    },
+    ArpK {
+        key: "kParamDotted",
+        id: 1905,
+        f: bool01,
+        note: None,
+    },
+    // Retrigger pane: LAUNCH, NOTE and FIRST are named; RATE enable is the beat retrigger flag.
+    ArpK {
+        key: "kParamLaunchRetrig",
+        id: 1914,
+        f: bool01,
+        note: None,
+    },
+    ArpK {
+        key: "kParamBeatRetrig",
+        id: 1915,
+        f: bool01,
+        note: Some("rate retrigger taken from kParamBeatRetrig"),
+    },
+    ArpK {
+        key: "kParamNoteRetrig",
+        id: 1917,
+        f: bool01,
+        note: None,
+    },
+    ArpK {
+        key: "kParamFirstNoteRetrig",
+        id: 1918,
+        f: bool01,
+        note: None,
+    },
+    ArpK {
+        key: "kParamVeloEnabled",
+        id: 1919,
+        f: bool01,
+        note: None,
+    },
+    ArpK {
+        key: "kParamVeloRetrig",
+        id: 1920,
+        f: bool01,
+        note: None,
+    },
+    ArpK {
+        key: "kParamVeloTarget",
+        id: 1922,
+        f: |v| jclamp(v / 100.0, 0.0, 1.0),
+        note: None,
+    },
+];
+
+/// Reference arp shape name or index -> our shape index, and whether it was an exact name.
+/// Serum writes bare names ("UpDown"); a "k" prefix is accepted too, and a number is taken as index.
+fn arp_shape(v: &Value) -> Option<(f64, bool)> {
+    match v {
+        Value::Num(x) if x.fract() == 0.0 && *x >= 0.0 && *x < REF_ARP_SHAPES.len() as f64 => Some((*x, false)),
+        _ => {
+            let s = v.as_str()?;
+            let bare = s.strip_prefix('k').unwrap_or(s);
+            REF_ARP_SHAPES.iter().find(|e| e.0 == bare).map(|e| (e.1, true))
+        }
+    }
+}
+
+fn map_arp(ctx: &mut Mapped, data: &Map) {
+    let arp0 = plain(data.obj("Arp0"));
+    if arp0.num_or("kParamEnabled", 0.0) < 0.5 {
+        ctx.set(1500, 0.0);
+        return;
+    }
+    // kParamActiveClipID is the 0-based ArpClip slot index (default 0). The serum-mcp schema
+    // documents it as an "ArpClip slot index" (default 0, max 11), and the factory presets agree:
+    // ARP - Daftronic stores 1 and its only settings live in ArpClip1, not ArpClip0.
+    let slot = match arp0.get("kParamActiveClipID") {
+        Some(v) => (v.num().round().max(0.0) as usize).min(11),
+        None => 0,
+    };
+    let path = format!("ArpClip{}", slot);
+    let cpp = plain(data.obj(&path));
+    let shape = cpp.get("kParamShape");
+    match shape.and_then(arp_shape) {
+        Some((x, exact)) => {
+            ctx.set(1900, x);
+            ctx.set(1500, 1.0);
+            if exact {
+                ctx.applied();
+            } else {
+                ctx.approx(&format!("{}.kParamShape", path), "numeric shape taken as index");
+            }
+        }
+        None => {
+            ctx.set(1500, 0.0);
+            match shape {
+                Some(v) => {
+                    let name = v.as_str().unwrap_or("");
+                    let note = if name.strip_prefix('k').unwrap_or(name) == "Pattern" {
+                        "arp pattern shape not imported (arp left off)".to_string()
+                    } else {
+                        format!("arp shape \"{}\" has no equivalent (arp left off)", v.js_string())
+                    };
+                    ctx.unsupported(&format!("{}.kParamShape", path), note);
+                }
+                None => ctx.unsupported("Arp0.kParamEnabled", "arpeggiator pattern not imported (arp left off)"),
+            }
+        }
+    }
+    if arp0.has("kParamActiveClipID") {
+        ctx.set(1924, slot as f64);
+    }
+    let mut used: Used = Vec::new();
+    if cpp.has("kParamShape") {
+        used.push("kParamShape");
+    }
+    for spec in &ARP_KEYS {
+        let Some(v) = cpp.get(spec.key) else { continue };
+        ctx.set(spec.id, (spec.f)(v.num()));
+        let p = format!("{}.{}", path, spec.key);
+        match spec.note {
+            Some(n) => ctx.approx(&p, n),
+            None => ctx.applied(),
+        }
+        used.push(spec.key);
+    }
+    // Range shape uses the same names, but our range list stops before As Played.
+    if let Some(v) = cpp.get("kParamTransposeShape") {
+        used.push("kParamTransposeShape");
+        match arp_shape(v).filter(|s| s.0 < 18.0) {
+            Some((x, _)) => {
+                ctx.set(1908, x);
+                ctx.applied();
+            }
+            None => ctx.unsupported(
+                &format!("{}.kParamTransposeShape", path),
+                format!("range shape \"{}\" has no equivalent", v.js_string()),
+            ),
+        }
+    }
+    leftovers(ctx, &path, cpp, &used);
+    leftovers(ctx, "Arp0", arp0, &["kParamEnabled", "kParamActiveClipID"]);
+}
+
+fn map_performance(ctx: &mut Mapped, data: &Map) {
+    map_arp(ctx, data);
     if plain(data.obj("ClipPlayer0")).num_or("kParamEnabled", f64::NAN) >= 0.5 {
         ctx.unsupported("ClipPlayer0.kParamEnabled", "clip player not imported");
     }
-    ctx.set(1500, 0.0);
     ctx.set(1929, 0.0);
 }
 
