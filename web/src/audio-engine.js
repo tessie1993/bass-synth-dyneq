@@ -12,7 +12,6 @@ let _AE_TELEMETRY_LEN = 0;
 const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
 const _AE_WT_PREVIEW_LEN = 64;
-const _AE_MAX_UNDO = 50;
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 // A slot curve nobody has touched: off, no slew, link or delay, straight from (0, 0) to (1, 1).
@@ -88,13 +87,8 @@ export class BassSynthAudioEngine {
     // Right / side EQ curves: static bins, then live bins.
     this._rsCurve = new Float32Array(2 * _AE_BAND_BINS);
 
-    // A-H slots, A/B compare, Undo/Redo, Locks
-    this._slots = new Array(8).fill(null);
-    this._activeSlot = 0;
-    this._abLastSlot = 1;
-    this._undoStack = [];
-    this._redoStack = [];
-    this._locks = new Set();
+    // A-H slots, A/B compare, undo / redo and locks: the engine's history host (crates/wasm/src/history.rs)
+    this._hist = 0;
 
     // Event listeners
     this._listeners = {
@@ -207,6 +201,8 @@ export class BassSynthAudioEngine {
     }
     const seqBlob = this._seqHost ? this.seqBlobSave() : null;
     this._seqHost = 0;
+    const histBlob = this._hist ? this._histBlob() : null;
+    this._hist = 0;
     this._shadowExports = instance.exports;
     this._shadowMemory = instance.exports.memory;
     this._installTables(instance.exports);
@@ -215,6 +211,7 @@ export class BassSynthAudioEngine {
     this._bindShadowHeap();
     this._applyMatrixFlags();
     if (seqBlob) this.seqBlobLoad(seqBlob);
+    if (histBlob) this._histBlobLoad(histBlob);
   }
 
   _installTables(ex) {
@@ -291,9 +288,7 @@ export class BassSynthAudioEngine {
     await this._instantiateShadow(this._sampleRate);
     this._syncParamsFromShadow();
     this._refreshShadowTelemetry();
-    const initialSnap = this.getAllParams();
-    this._slots[0] = { ...initialSnap };
-    this._slots[1] = { ...initialSnap };
+    this._histEx().hist_slots_init(this._hist, this._shadowPtr);
     this._ready = true;
     this._emit('status', this.getStatus());
     this._emit('refresh');
@@ -416,7 +411,7 @@ export class BassSynthAudioEngine {
             for (let i = 0; i < msg.pairs.length; i += 2) {
               const id = msg.pairs[i];
               const val = msg.pairs[i + 1];
-              if (!this._locks.has(id)) {
+              if (!this.isLocked(id)) {
                 this._params[id] = val;
               }
             }
@@ -968,10 +963,11 @@ export class BassSynthAudioEngine {
   }
 
   _lfoRun(l, undo, fn) {
-    const before = undo ? this.getAllParams() : null;
+    const ex = undo ? this._histEx() : null;
+    if (ex) ex.hist_mark(this._hist, this._shadowPtr);
     const r = fn();
     if (r > 0) {
-      if (before) this.pushUndo(before);
+      if (ex && ex.hist_push_mark(this._hist)) this._emit('history');
       this._lfoChanged(l);
     }
     return r;
@@ -1156,7 +1152,7 @@ export class BassSynthAudioEngine {
     for (let i = 0; i < keys.length; i++) {
       const id = Number(keys[i]);
       if (!Number.isFinite(id)) continue;
-      if (this._locks.has(id) || id === 8 || id === 1512 || id === 1513) continue; // transport, pitch wheel and HOLD are live state
+      if (this.isLocked(id) || id === 8 || id === 1512 || id === 1513) continue; // transport, pitch wheel and HOLD are live state
       filtered[id] = Number(snapshot[keys[i]]);
     }
     this._applySnapshotToShadow(filtered);
@@ -1404,18 +1400,13 @@ export class BassSynthAudioEngine {
     const idx = ((Number(index) | 0) % count + count) % count;
     this._userPresetName = null;
     this.pushUndo();
-    const lockedValues = {};
-    this._locks.forEach((id) => {
-      lockedValues[id] = this.getParam(id);
-    });
+    this._holdLocks();
+    let lockPairs = [];
 
     if (this._shadowExports && this._shadowPtr) {
       this._shadowExports.engine_load_preset(this._shadowPtr, idx);
       this._syncParamsFromShadow();
-      this._locks.forEach((id) => {
-        this._shadowExports.engine_set_param(this._shadowPtr, id, lockedValues[id]);
-        this._params[id] = lockedValues[id];
-      });
+      lockPairs = this._reapplyLocks();
       this._refreshShadowTelemetry();
     }
 
@@ -1423,11 +1414,7 @@ export class BassSynthAudioEngine {
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'loadPreset', index: idx });
       this._postLfoGraphs();
-      if (this._locks.size > 0) {
-        const lockPairs = [];
-        this._locks.forEach((id) => {
-          lockPairs.push(id, lockedValues[id]);
-        });
+      if (lockPairs.length > 0) {
         this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: lockPairs });
       }
     }
@@ -1440,28 +1427,19 @@ export class BassSynthAudioEngine {
   eqAction(actionId) {
     const act = Number(actionId) | 0;
     this.pushUndo();
-    const lockedValues = {};
-    this._locks.forEach((id) => {
-      lockedValues[id] = this.getParam(id);
-    });
+    this._holdLocks();
+    let lockPairs = [];
 
     if (this._shadowExports && this._shadowPtr) {
       this._shadowExports.engine_eq_action(this._shadowPtr, act);
       this._syncParamsFromShadow();
-      this._locks.forEach((id) => {
-        this._shadowExports.engine_set_param(this._shadowPtr, id, lockedValues[id]);
-        this._params[id] = lockedValues[id];
-      });
+      lockPairs = this._reapplyLocks();
       this._refreshShadowTelemetry();
     }
 
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'eqAction', action: act });
-      if (this._locks.size > 0) {
-        const lockPairs = [];
-        this._locks.forEach((id) => {
-          lockPairs.push(id, lockedValues[id]);
-        });
+      if (lockPairs.length > 0) {
         this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: lockPairs });
       }
     }
@@ -1488,23 +1466,15 @@ export class BassSynthAudioEngine {
     const ex = this._shadowExports;
     if (!ex || !this._shadowPtr) return;
     this.pushUndo();
-    const lockedValues = {};
-    this._locks.forEach((id) => {
-      lockedValues[id] = this.getParam(id);
-    });
+    this._holdLocks();
     if (kind === 1) ex.engine_filter_preset_apply(this._shadowPtr, index >>> 0, arg >>> 0);
     else ex.engine_fx_preset_apply(this._shadowPtr, index >>> 0);
     this._syncParamsFromShadow();
-    this._locks.forEach((id) => {
-      ex.engine_set_param(this._shadowPtr, id, lockedValues[id]);
-      this._params[id] = lockedValues[id];
-    });
+    const lockPairs = this._reapplyLocks();
     this._refreshShadowTelemetry();
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'fxFilterPreset', kind, index, arg });
-      if (this._locks.size > 0) {
-        const lockPairs = [];
-        this._locks.forEach((id) => lockPairs.push(id, lockedValues[id]));
+      if (lockPairs.length > 0) {
         this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: lockPairs });
       }
     }
@@ -1986,73 +1956,106 @@ export class BassSynthAudioEngine {
     }
   }
 
-  saveSlot(slotIdx) {
-    const idx = Math.max(0, Math.min(7, Number(slotIdx) | 0));
-    this._slots[idx] = this.getAllParams();
-    this._activeSlot = idx;
+  // --- Synth history: undo / redo, the A-H slots and A/B compare are kept and applied by the engine
+  // (crates/dsp/src/history.rs); JS mirrors the result to the param cache, the worklet and the UI ---
+  _histEx() {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.hist_create !== 'function') return null;
+    if (!this._hist) this._hist = ex.hist_create();
+    return ex;
+  }
+
+  _histBlob() {
+    const ex = this._shadowExports;
+    const n = ex.hist_blob_save(this._hist);
+    return new Float32Array(ex.memory.buffer, ex.hist_blob_ptr(this._hist), n).slice();
+  }
+
+  _histBlobLoad(blob) {
+    const ex = this._histEx();
+    if (!ex) return;
+    const ptr = ex.hist_blob_reserve(this._hist, blob.length);
+    new Float32Array(ex.memory.buffer, ptr, blob.length).set(blob);
+    ex.hist_blob_load(this._hist, blob.length);
+  }
+
+  // After the engine restored a snapshot.
+  _histRestored() {
+    const ex = this._shadowExports;
+    for (let i = 0; i < _AE_ALL_PARAM_IDS.length; i++) {
+      const id = _AE_ALL_PARAM_IDS[i];
+      if (!ex.hist_live(id)) this._params[id] = ex.engine_get_param(this._shadowPtr, id);
+    }
+    this._refreshShadowTelemetry();
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      this._postLfoGraphs();
+    }
     this._emit('refresh');
   }
 
-  loadSlot(slotIdx) {
-    const idx = Math.max(0, Math.min(7, Number(slotIdx) | 0));
-    if (this._activeSlot !== idx) {
-      this._abLastSlot = this._activeSlot;
-    }
-    this._slots[this._activeSlot] = this.getAllParams();
-    this._activeSlot = idx;
-    if (this._slots[idx]) {
-      this.pushUndo();
-      this.applySnapshot(this._slots[idx]);
+  saveSlot(slotIdx) {
+    const ex = this._histEx();
+    if (ex) ex.hist_slot_store(this._hist, this._shadowPtr, Number(slotIdx) | 0);
+    this._emit('refresh');
+  }
+
+  _slotRecalled(loaded) {
+    if (loaded) {
+      this._emit('history');
+      this._histRestored();
     } else {
-      this._slots[idx] = this.getAllParams();
       this._emit('refresh');
     }
   }
 
+  loadSlot(slotIdx) {
+    const ex = this._histEx();
+    if (ex) this._slotRecalled(ex.hist_slot_recall(this._hist, this._shadowPtr, Number(slotIdx) | 0));
+  }
+
   getActiveSlot() {
-    return this._activeSlot;
+    const ex = this._histEx();
+    return ex ? ex.hist_slot_active(this._hist) : 0;
   }
 
   toggleAB() {
-    const target = this._activeSlot === 0 ? (this._abLastSlot === 0 ? 1 : this._abLastSlot) : 0;
-    this.loadSlot(target);
-    return this._activeSlot;
+    const ex = this._histEx();
+    if (ex) this._slotRecalled(ex.hist_ab_toggle(this._hist, this._shadowPtr));
+    return this.getActiveSlot();
   }
 
-  pushUndo(snapshot) {
-    this._undoStack.push(snapshot || this.getAllParams());
-    if (this._undoStack.length > _AE_MAX_UNDO) {
-      this._undoStack.shift();
-    }
-    this._redoStack.length = 0;
+  pushUndo() {
+    const ex = this._histEx();
+    if (ex) ex.hist_push(this._hist, this._shadowPtr);
     this._emit('history');
+  }
+
+  _histStep(fn) {
+    const ex = this._histEx();
+    if (!ex || !ex[fn](this._hist, this._shadowPtr)) return false;
+    this._histRestored();
+    this._emit('history');
+    return true;
   }
 
   undo() {
-    if (this._undoStack.length === 0) return false;
-    this._redoStack.push(this.getAllParams());
-    const prev = this._undoStack.pop();
-    this.applySnapshot(prev);
-    this._emit('history');
-    return true;
+    return this._histStep('hist_undo');
   }
 
   redo() {
-    if (this._redoStack.length === 0) return false;
-    this._undoStack.push(this.getAllParams());
-    const next = this._redoStack.pop();
-    this.applySnapshot(next);
-    this._emit('history');
-    return true;
+    return this._histStep('hist_redo');
   }
 
   // Steps the synth history can go back / forward.
   undoDepth() {
-    return this._undoStack.length;
+    const ex = this._histEx();
+    return ex ? ex.hist_depth(this._hist, 0) : 0;
   }
 
   redoDepth() {
-    return this._redoStack.length;
+    const ex = this._histEx();
+    return ex ? ex.hist_depth(this._hist, 1) : 0;
   }
 
   getPatchText() {
@@ -2077,10 +2080,7 @@ export class BassSynthAudioEngine {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
-    const locked = {};
-    this._locks.forEach((id) => {
-      locked[id] = this.getParam(id);
-    });
+    this._holdLocks();
     const ex = this._shadowExports;
     let done = false;
     if (ex && this._shadowPtr && typeof ex.engine_import_patch === 'function') {
@@ -2091,10 +2091,7 @@ export class BassSynthAudioEngine {
         done = ex.engine_import_patch(this._shadowPtr, bytes.length) === 1;
         if (done) {
           this._syncParamsFromShadow();
-          this._locks.forEach((id) => {
-            ex.engine_set_param(this._shadowPtr, id, locked[id]);
-            this._params[id] = locked[id];
-          });
+          this._reapplyLocks();
           this._refreshShadowTelemetry();
           if (this._workletNode && this._mode === 'worklet') {
             this._workletNode.port.postMessage({ type: 'allNotesOff' });
@@ -2180,7 +2177,7 @@ export class BassSynthAudioEngine {
         version: 2,
         name: this._userPresetName || PRESET_NAMES[this._presetIndex] || 'Patch',
         presetIndex: this._presetIndex,
-        locks: Array.from(this._locks),
+        locks: this._lockIds(),
         patch: this.getPatchText(),
       },
       null,
@@ -2199,7 +2196,11 @@ export class BassSynthAudioEngine {
       throw new Error('Invalid Bass Synth patch JSON');
     }
     if (Array.isArray(parsed.locks)) {
-      this._locks = new Set(parsed.locks.map((x) => Number(x)));
+      const ex = this._histEx();
+      if (ex) {
+        ex.hist_locks_clear(this._hist);
+        parsed.locks.forEach((x) => ex.hist_lock_add(this._hist, Number(x)));
+      }
     }
     if (Number.isFinite(parsed.presetIndex)) {
       const count = PRESET_NAMES.length;
@@ -2218,18 +2219,43 @@ export class BassSynthAudioEngine {
   }
 
   isLocked(id) {
-    return this._locks.has(Number(id) | 0);
+    const ex = this._histEx();
+    return !!ex && ex.hist_lock_get(this._hist, Number(id) | 0) === 1;
   }
 
   toggleLock(id) {
-    const numId = Number(id) | 0;
-    if (this._locks.has(numId)) {
-      this._locks.delete(numId);
-    } else {
-      this._locks.add(numId);
-    }
+    const ex = this._histEx();
+    const on = !!ex && ex.hist_lock_toggle(this._hist, Number(id) | 0) === 1;
     this._emit('refresh');
-    return this._locks.has(numId);
+    return on;
+  }
+
+  // Locked param ids, oldest lock first.
+  _lockIds() {
+    const ex = this._histEx();
+    const out = [];
+    if (ex) for (let i = 0; i < ex.hist_lock_count(this._hist); i++) out.push(ex.hist_lock_at(this._hist, i));
+    return out;
+  }
+
+  // Around a preset, patch or EQ action: the engine holds the locked values, then puts them back.
+  _holdLocks() {
+    const ex = this._histEx();
+    if (ex) ex.hist_locks_hold(this._hist, this._shadowPtr);
+  }
+
+  // Returns the locked values now in the engine as [id, value, ...] for the worklet.
+  _reapplyLocks() {
+    const ex = this._histEx();
+    const pairs = [];
+    if (!ex) return pairs;
+    const n = ex.hist_locks_reapply(this._hist, this._shadowPtr);
+    for (let i = 0; i < n; i++) {
+      const id = ex.hist_lock_at(this._hist, i);
+      this._params[id] = ex.engine_get_param(this._shadowPtr, id);
+      pairs.push(id, this._params[id]);
+    }
+    return pairs;
   }
 
   // BEGIN seq

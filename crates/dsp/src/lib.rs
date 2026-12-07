@@ -35,6 +35,7 @@ pub mod param_meta;
 pub mod patch;
 #[rustfmt::skip]
 pub mod presets;
+pub mod history;
 pub mod seqbank;
 pub mod session;
 pub mod sidechain;

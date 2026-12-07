@@ -24,6 +24,8 @@ use bass_synth_dsp::BassSynthEngine;
 mod matrix;
 mod tables;
 
+mod history;
+
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
