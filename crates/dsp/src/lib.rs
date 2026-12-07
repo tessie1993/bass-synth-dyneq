@@ -51,13 +51,13 @@ mod eq_mod_tests;
 #[cfg(test)]
 mod fx_mod_tests;
 #[cfg(test)]
-mod mod_audit_tests;
-#[cfg(test)]
 mod lfo_mode_tests;
 #[cfg(test)]
-mod sidechain_tests;
-#[cfg(test)]
 mod matrix_tests;
+#[cfg(test)]
+mod mod_audit_tests;
+#[cfg(test)]
+mod sidechain_tests;
 
 use crate::arp::{Arp, ArpOut, ArpParams};
 use crate::clip::{Clip, ClipNote, ClipOut, ClipParams};
@@ -71,11 +71,11 @@ use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilt
 use crate::fx::FX_MODULES;
 use crate::fx::{fx_mod_spec, fx_switch_spec, FxModSpec, FxParams, FxRack, FxSwitch};
 use crate::math::{flush_denormal, midi_to_hz, sanitize, Rng};
+use crate::matrix::{ModCurve, RowRt, SlotCurves};
 use crate::modulation::{
     is_mod_dest, EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, ModTargets,
     SourceKind, LFO_CUSTOM_POINTS, NUM_ENVS, NUM_FOLLOW_SOURCES, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
-use crate::matrix::{ModCurve, RowRt, SlotCurves};
 use crate::osc::{
     NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary, SubParams, SubShape,
     SubState, WarpMode,
@@ -267,7 +267,11 @@ fn slot_value(slot: &ModSlot, rt: &RowRt, c: &SourceCtx, curves: &SlotCurves, sl
     if c.since_on < curves[0].delay_secs(c.beat_s) {
         return 0.0;
     }
-    let aux = if slot.aux != ModSource::None { Some(source_value(slot.aux, c, rt.key)) } else { None };
+    let aux = if slot.aux != ModSource::None {
+        Some(source_value(slot.aux, c, rt.key))
+    } else {
+        None
+    };
     matrix::slot_output(slot, rt, source_value(slot.source, c, rt.key), aux, curves, slew, dt)
 }
 
@@ -1116,7 +1120,13 @@ impl BassSynthEngine {
             v.note = note;
             v.velocity = vel;
             v.age = self.note_counter;
-            v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 }, 0.0, y_rest, legato);
+            v.stamp_note_on(
+                self.note_counter,
+                if self.note_alt { 1.0 } else { 0.0 },
+                0.0,
+                y_rest,
+                legato,
+            );
             // LEGATO holds an envelope on overlapping notes, Legato Inverted flips that; a retrigger of a
             // sounding voice leaves from the current level unless Voice Steal Retrigger restarts it
             for ei in 0..NUM_ENVS {
@@ -1199,7 +1209,13 @@ impl BassSynthEngine {
         v.note = note;
         v.velocity = vel;
         v.age = self.note_counter;
-        v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 }, voice_index, y_rest, false);
+        v.stamp_note_on(
+            self.note_counter,
+            if self.note_alt { 1.0 } else { 0.0 },
+            voice_index,
+            y_rest,
+            false,
+        );
         // Paraphonic LEGATO: the joining note takes over the donor's row DELAY clock and RISE/FALL state too
         if let (true, Some((since_on, slew))) = (legato_note, donor_rows) {
             v.since_on = since_on;
@@ -1255,7 +1271,10 @@ impl BassSynthEngine {
     fn trigger_note_off(&mut self, note: u8, release_velocity: f32) {
         if self.mono_like() {
             // Voices started before POLY dropped to 1 still release normally
-            for v in self.voices[1..].iter_mut().filter(|v| v.active && v.held && v.note == note) {
+            for v in self.voices[1..]
+                .iter_mut()
+                .filter(|v| v.active && v.held && v.note == note)
+            {
                 v.held = false;
                 v.release_velocity = release_velocity;
                 v.envs.iter_mut().for_each(EnvState::note_off);
@@ -1649,7 +1668,11 @@ impl BassSynthEngine {
             let mut mono_vals_y = [0.0_f32; NUM_LFOS];
             for li in 0..NUM_LFOS {
                 let lp = &self.lfo_params[li];
-                let swing = if lp.swing && lp.bpm_sync { self.arp_params.swing } else { 0.0 };
+                let swing = if lp.swing && lp.bpm_sync {
+                    self.arp_params.swing
+                } else {
+                    0.0
+                };
                 let sdiv = modulation::SWING_DIV_BEATS[self.swing_div as usize];
                 let prev_pos = (self.lfo_free_phase[li] + lp.phase as f64).fract();
                 let cycles = if lp.bpm_sync && lp.host {
@@ -1657,7 +1680,8 @@ impl BassSynthEngine {
                 } else if lp.host {
                     self.song_secs * LfoState::effective_rate_hz(lp, self.bpm) as f64
                 } else {
-                    let hz = LfoState::effective_rate_hz(lp, self.bpm) * modulation::swing_rate(self.song_beats, swing, sdiv);
+                    let hz = LfoState::effective_rate_hz(lp, self.bpm)
+                        * modulation::swing_rate(self.song_beats, swing, sdiv);
                     self.lfo_free_phase[li] + hz as f64 * dt as f64 + if self.lfo_free_odd[li] { 1.0 } else { 0.0 }
                 };
                 self.lfo_free_phase[li] = cycles - cycles.floor();
@@ -1698,7 +1722,8 @@ impl BassSynthEngine {
                     };
                     mono_vals_y[li] = self.mono_lfos[li].y_out;
                     if lp.trig == LfoTrig::Free && rate_k != 0.0 {
-                        let gain = LfoState::effective_rate_hz(lp, self.bpm) as f64 * (rate_mul - 1.0) as f64 * dt as f64;
+                        let gain =
+                            LfoState::effective_rate_hz(lp, self.bpm) as f64 * (rate_mul - 1.0) as f64 * dt as f64;
                         self.mono_lfo_free_off[li] = (self.mono_lfo_free_off[li] + gain).rem_euclid(1.0);
                     }
                 }
@@ -1808,7 +1833,8 @@ impl BassSynthEngine {
                         };
                         lfo_vals_y[li] = v.lfos[li].y_out;
                         if lp.trig == LfoTrig::Free && rate_k != 0.0 {
-                            let gain = LfoState::effective_rate_hz(lp, self.bpm) as f64 * (rate_mul - 1.0) as f64 * dt as f64;
+                            let gain =
+                                LfoState::effective_rate_hz(lp, self.bpm) as f64 * (rate_mul - 1.0) as f64 * dt as f64;
                             v.lfo_free_off[li] = (v.lfo_free_off[li] + gain).rem_euclid(1.0);
                         }
                     } else if tick16 {
@@ -1877,7 +1903,17 @@ impl BassSynthEngine {
                 let macros;
                 if n_mac > 0 {
                     let live = if is_vis { Some(&mut self.mod_live) } else { None };
-                    macros = resolve_macros(&self.mod_slots, &mac_slots[..n_mac], &self.ctl_macros, &ctx, &self.mod_curves, &self.mod_rt, &mut v.mod_slew, dt, live);
+                    macros = resolve_macros(
+                        &self.mod_slots,
+                        &mac_slots[..n_mac],
+                        &self.ctl_macros,
+                        &ctx,
+                        &self.mod_curves,
+                        &self.mod_rt,
+                        &mut v.mod_slew,
+                        dt,
+                        live,
+                    );
                     ctx.macros = &macros;
                 }
                 let mut any_param_mod = false;
@@ -1898,13 +1934,27 @@ impl BassSynthEngine {
                     }
                     if fx_slot_dest[si] != NO_FX {
                         if vi == fx_voice {
-                            let val = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut v.mod_slew[si], dt);
+                            let val = slot_value(
+                                slot,
+                                &self.mod_rt[si],
+                                &ctx,
+                                &self.mod_curves[si],
+                                &mut v.mod_slew[si],
+                                dt,
+                            );
                             self.fx_mod_raw[si] = val;
                             self.mod_live[si] = val;
                         }
                         continue;
                     }
-                    let val = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut v.mod_slew[si], dt);
+                    let val = slot_value(
+                        slot,
+                        &self.mod_rt[si],
+                        &ctx,
+                        &self.mod_curves[si],
+                        &mut v.mod_slew[si],
+                        dt,
+                    );
                     if is_vis {
                         self.mod_live[si] = val;
                     }
@@ -1923,6 +1973,8 @@ impl BassSynthEngine {
                             let oi = ((id - 100) / 20) as usize;
                             let o = &mut osc_p[oi];
                             match (id - 100) % 20 {
+                                3 => mt.osc_oct[oi] += val * 8.0,
+                                4 => mt.osc_semi[oi] += val * 24.0,
                                 5 => mt.osc_pitch_st[oi] += val * 2.0,
                                 6 => mt.osc_wt[oi] += val,
                                 8 => {
@@ -2015,6 +2067,13 @@ impl BassSynthEngine {
                 }
                 for ((st, c), m) in mt.osc_pitch_st.iter_mut().zip(self.osc_coarse_st).zip(mt.osc_coarse_st) {
                     *st += (c + m).clamp(-64.0, 64.0);
+                }
+                // OCT and SEM move in whole steps within their own ranges
+                for (i, o) in osc_p.iter().enumerate() {
+                    let (oct, semi) = (o.octave as f32, o.semitone as f32);
+                    let d_oct = (oct + mt.osc_oct[i]).round().clamp(-4.0, 4.0) - oct;
+                    let d_semi = (semi + mt.osc_semi[i]).round().clamp(-12.0, 12.0) - semi;
+                    mt.osc_pitch_st[i] += 12.0 * d_oct + d_semi;
                 }
                 v.lfo_rate_knob = mt.lfo_rate_knob;
                 if newest {
@@ -2217,7 +2276,15 @@ impl BassSynthEngine {
                 }
 
                 if follow_used {
-                    let outs = [(oa_l, oa_r), (ob_l, ob_r), (oc_l, oc_r), (sub_l, sub_r), (noi_l, noi_r), f1_key, f2_key];
+                    let outs = [
+                        (oa_l, oa_r),
+                        (ob_l, ob_r),
+                        (oc_l, oc_r),
+                        (sub_l, sub_r),
+                        (noi_l, noi_r),
+                        f1_key,
+                        f2_key,
+                    ];
                     for (f, (l, r)) in v.follow.iter_mut().zip(outs) {
                         *f = (0.5 + 0.25 * (l + r)).clamp(0.0, 1.0);
                     }
@@ -2299,11 +2366,25 @@ impl BassSynthEngine {
                     let slot = &self.mod_slots[si];
                     if fx_slot_dest[si] != NO_FX {
                         if glob_slot[si] {
-                            self.fx_mod_raw[si] = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut self.glob_slew[si], dt);
+                            self.fx_mod_raw[si] = slot_value(
+                                slot,
+                                &self.mod_rt[si],
+                                &ctx,
+                                &self.mod_curves[si],
+                                &mut self.glob_slew[si],
+                                dt,
+                            );
                         }
                     } else if eq_slot[si] {
                         if glob_slot[si] {
-                            self.eq_mod_hold[si] = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut self.glob_slew[si], dt);
+                            self.eq_mod_hold[si] = slot_value(
+                                slot,
+                                &self.mod_rt[si],
+                                &ctx,
+                                &self.mod_curves[si],
+                                &mut self.glob_slew[si],
+                                dt,
+                            );
                         }
                         if eq_slot_dest[si] == NO_FX {
                             eq_voice_mod(&mut mt, slot.dest, self.eq_mod_hold[si]);
@@ -5201,8 +5282,15 @@ mod reference_fn_tests {
         assert!(level_from(25.0, &[(1800, 0.0)]) < 1e-4, "mod wheel down");
         assert!(level_from(26.0, &[(1801, 1.0)]) > 0.02, "aftertouch pressed");
         assert!(level_from(26.0, &[(1801, 0.0)]) < 1e-4, "aftertouch released");
-        let (up, half, down) = (level_from(27.0, &[(1512, 1.0)]), level_from(27.0, &[(1512, 0.5)]), level_from(27.0, &[(1512, -1.0)]));
-        assert!(up > 0.02 && down < 1e-4 && half > up * 0.3 && half < up * 0.7, "wheel position, not the 2 st bend: {down} / {half} / {up}");
+        let (up, half, down) = (
+            level_from(27.0, &[(1512, 1.0)]),
+            level_from(27.0, &[(1512, 0.5)]),
+            level_from(27.0, &[(1512, -1.0)]),
+        );
+        assert!(
+            up > 0.02 && down < 1e-4 && half > up * 0.3 && half < up * 0.7,
+            "wheel position, not the 2 st bend: {down} / {half} / {up}"
+        );
         let (up, half, rest, down) = (
             level_from(27.0, &[(4, 24.0)]),
             level_from(27.0, &[(4, 12.0)]),
@@ -5245,6 +5333,19 @@ mod reference_fn_tests {
         assert_eq!(e.get_param(3700), 64.0);
         e.set_param(3702, -99.0);
         assert_eq!(e.get_param(3702), -64.0);
+    }
+
+    #[test]
+    fn octave_and_semitone_are_stepped_mod_destinations() {
+        let base = rising_crossings(&[]) as f32;
+        let oct = rising_crossings(&[(800, 34.0), (801, 103.0), (802, 1.0 / 8.0)]) as f32;
+        assert!((oct / base - 2.0).abs() < 0.1, "OCT mod +1 octave: {base} -> {oct}");
+        let semi = rising_crossings(&[(800, 34.0), (801, 104.0), (802, 12.0 / 24.0)]) as f32;
+        assert!((semi / base - 2.0).abs() < 0.1, "SEM mod +12: {base} -> {semi}");
+        let stepped = rising_crossings(&[(800, 34.0), (801, 104.0), (802, 0.4 / 24.0)]) as f32;
+        assert_eq!(stepped, base, "SEM moves in whole semitones");
+        let capped = rising_crossings(&[(103, 4.0), (800, 34.0), (801, 103.0), (802, 1.0)]) as f32;
+        assert_eq!(capped, rising_crossings(&[(103, 4.0)]) as f32, "OCT stays within +4");
     }
 
     fn per_note_levels(setup: &[(u32, f32)], notes: usize) -> Vec<f32> {

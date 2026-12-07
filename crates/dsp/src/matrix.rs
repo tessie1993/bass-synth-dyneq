@@ -3,7 +3,9 @@
 
 use crate::dynamic_eq::{eq_mod_spec, EqModSpec};
 use crate::fx::{fx_mod_spec, fx_switch_spec};
-use crate::modulation::{bend_segment, is_mod_dest, ModSlot, ModSource, NUM_ENVS, NUM_LFOS, NUM_MOD_SLOTS, NUM_MOD_SOURCES};
+use crate::modulation::{
+    bend_segment, is_mod_dest, ModSlot, ModSource, NUM_ENVS, NUM_LFOS, NUM_MOD_SLOTS, NUM_MOD_SOURCES,
+};
 use crate::{BassSynthEngine, SourceCtx};
 
 pub const MOD_CURVE_POINTS: usize = 16;
@@ -54,7 +56,18 @@ impl Default for ModCurve {
 impl ModCurve {
     /// Valid curve (off, no slew) from (x, y, tension): clamped, x non-decreasing, ends pinned to 0 and 1.
     pub fn from_points(pts: &[(f32, f32, f32)]) -> Self {
-        let mut g = Self { on: false, rise_ms: 0.0, fall_ms: 0.0, link: false, delay: 0.0, delay_sync: false, n: 2, x: [0.0; MOD_CURVE_POINTS], y: [0.0; MOD_CURVE_POINTS], c: [0.0; MOD_CURVE_POINTS] };
+        let mut g = Self {
+            on: false,
+            rise_ms: 0.0,
+            fall_ms: 0.0,
+            link: false,
+            delay: 0.0,
+            delay_sync: false,
+            n: 2,
+            x: [0.0; MOD_CURVE_POINTS],
+            y: [0.0; MOD_CURVE_POINTS],
+            c: [0.0; MOD_CURVE_POINTS],
+        };
         let fin = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0) };
         let n = pts.len().min(MOD_CURVE_POINTS);
         if n < 2 {
@@ -88,7 +101,11 @@ impl ModCurve {
             i += 1;
         }
         let w = self.x[i + 1] - self.x[i];
-        let t = if w > 1e-9 { ((p - self.x[i]) / w).clamp(0.0, 1.0) } else { 1.0 };
+        let t = if w > 1e-9 {
+            ((p - self.x[i]) / w).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         self.y[i] + (self.y[i + 1] - self.y[i]) * bend_segment(t, self.c[i])
     }
 
@@ -99,17 +116,31 @@ impl ModCurve {
 
     #[inline(always)]
     pub fn fall(&self) -> f32 {
-        if self.link { self.rise_ms } else { self.fall_ms }
+        if self.link {
+            self.rise_ms
+        } else {
+            self.fall_ms
+        }
     }
 
     /// Seconds from note-on before the slot outputs anything.
     #[inline(always)]
     pub fn delay_secs(&self, beat_s: f32) -> f32 {
-        if self.delay_sync { self.delay * beat_s } else { self.delay * 0.001 }
+        if self.delay_sync {
+            self.delay * beat_s
+        } else {
+            self.delay * 0.001
+        }
     }
 
     fn set_slew(&mut self, rise: f32, fall: f32) {
-        let ms = |v: f32| if v.is_finite() { v.clamp(0.0, MOD_SLEW_MAX_MS) } else { 0.0 };
+        let ms = |v: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, MOD_SLEW_MAX_MS)
+            } else {
+                0.0
+            }
+        };
         self.rise_ms = ms(rise);
         self.fall_ms = ms(fall);
     }
@@ -117,7 +148,11 @@ impl ModCurve {
     fn set_timing(&mut self, link: f32, delay: f32, sync: f32) {
         self.link = link >= 0.5;
         self.delay_sync = sync >= 0.5;
-        let max = if self.delay_sync { MOD_DELAY_MAX_BEATS } else { MOD_DELAY_MAX_MS };
+        let max = if self.delay_sync {
+            MOD_DELAY_MAX_BEATS
+        } else {
+            MOD_DELAY_MAX_MS
+        };
         self.delay = if delay.is_finite() { delay.clamp(0.0, max) } else { 0.0 };
     }
 
@@ -128,7 +163,15 @@ impl ModCurve {
             return 0;
         }
         let b = |v: bool| if v { 1.0 } else { 0.0 };
-        dst[..MOD_CURVE_HEAD].copy_from_slice(&[b(self.on), self.rise_ms, self.fall_ms, b(self.link), self.delay, b(self.delay_sync), n as f32]);
+        dst[..MOD_CURVE_HEAD].copy_from_slice(&[
+            b(self.on),
+            self.rise_ms,
+            self.fall_ms,
+            b(self.link),
+            self.delay,
+            b(self.delay_sync),
+            n as f32,
+        ]);
         for i in 0..n {
             let o = MOD_CURVE_HEAD + 3 * i;
             dst[o..o + 3].copy_from_slice(&[self.x[i], self.y[i], self.c[i]]);
@@ -160,7 +203,11 @@ impl ModCurve {
     pub fn to_text(&self) -> String {
         use std::fmt::Write;
         let mut out = String::with_capacity(16 + self.len() * 20);
-        let _ = write!(out, "{},{},{},{},{},{}", self.on as u8, self.rise_ms, self.fall_ms, self.link as u8, self.delay, self.delay_sync as u8);
+        let _ = write!(
+            out,
+            "{},{},{},{},{},{}",
+            self.on as u8, self.rise_ms, self.fall_ms, self.link as u8, self.delay, self.delay_sync as u8
+        );
         for i in 0..self.len() {
             let _ = write!(out, ";{},{},{}", self.x[i], self.y[i], self.c[i]);
         }
@@ -177,7 +224,11 @@ impl ModCurve {
         let mut n = 0;
         for part in parts.take(MOD_CURVE_POINTS) {
             let mut v = part.split(',').map(|v| v.trim().parse::<f32>());
-            pts[n] = (v.next()?.ok()?, v.next()?.ok()?, v.next().and_then(Result::ok).unwrap_or(0.0));
+            pts[n] = (
+                v.next()?.ok()?,
+                v.next()?.ok()?,
+                v.next().and_then(Result::ok).unwrap_or(0.0),
+            );
             n += 1;
         }
         if n < 2 {
@@ -255,7 +306,13 @@ pub struct RowRt {
 
 impl RowRt {
     pub(crate) fn new(key: usize) -> Self {
-        Self { gain: 0.0, exp: [1.0; 2], signed: [false; 2], key: key as u8, on: false }
+        Self {
+            gain: 0.0,
+            exp: [1.0; 2],
+            signed: [false; 2],
+            key: key as u8,
+            on: false,
+        }
     }
 
     /// The row as set, without gliding (idle readout, graphs).
@@ -286,7 +343,15 @@ pub fn row_span(slot: &ModSlot, signed: bool) -> (f32, f32) {
 /// A slot's modulation as a fraction of the destination knob: shaped source, polarity, gain (AMOUNT x OUTPUT),
 /// aux. Uni: s x A; bi: (s - 0.5) x A; a signed source x = 2s - 1: x x A uni, x x A / 2 bi.
 #[inline(always)]
-pub(crate) fn slot_output(slot: &ModSlot, rt: &RowRt, src: f32, aux: Option<f32>, curves: &SlotCurves, slew: &mut [f32; 2], dt: f32) -> f32 {
+pub(crate) fn slot_output(
+    slot: &ModSlot,
+    rt: &RowRt,
+    src: f32,
+    aux: Option<f32>,
+    curves: &SlotCurves,
+    slew: &mut [f32; 2],
+    dt: f32,
+) -> f32 {
     let signed = rt.signed[0];
     let s = shape_input(src, rt.exp[0], slot.bipolar || signed, &curves[0], &mut slew[0], dt);
     let mut val = if slot.bipolar {
@@ -337,7 +402,7 @@ pub fn slot_field_id(slot: u32, field: u32) -> u32 {
 pub fn dest_centred(id: u32) -> bool {
     match id {
         4 | 164 | 402 | 3700..=3702 | crate::modulation::LFO_BUS_PARAM_BASE..=3479 => true,
-        100..=159 => matches!((id - 100) % 20, 5 | 8 | 17),
+        100..=159 => matches!((id - 100) % 20, 3..=5 | 8 | 17),
         200..=229 | 290..=297 => id % 10 == 6,
         500..=709 if matches!((id - 500) % 30, 3 | 8) => true,
         _ => {
@@ -357,8 +422,8 @@ pub fn dest_centred(id: u32) -> bool {
 /// Display order of sources: envelopes, LFOs, macros, then the rest by id.
 pub fn source_rank(src: ModSource) -> u32 {
     const ORDER: [u8; 34] = [
-        1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 8, 9, 10, 11, 21, 22, 23, 24, 12,
-        13,
+        1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 8, 9, 10, 11, 21, 22,
+        23, 24, 12, 13,
     ];
     let v = src as u8;
     ORDER.iter().position(|&o| o == v).map_or(100 + v as u32, |p| p as u32)
@@ -376,12 +441,66 @@ pub fn lfo_source(l: usize) -> ModSource {
 /// set by a Voice panel this synth does not have). Expr Z is the note's pressure, the same value as poly aftertouch.
 const LY: u8 = crate::modulation::LFO_Y_SOURCE_BASE;
 const SERUM_SOURCES: [u8; 60] = [
-    0, 25, 1, 2, 3, 14, 4, 5, 6, 7, // none, mod wheel, env 1-4, lfo 1-4
-    15, 16, 17, 18, 19, 20, 12, 13, 26, 51, // lfo 5-10, velocity, note, aftertouch, poly aftertouch
-    59, 28, 29, 31, 32, 8, 9, 10, 11, 21, // noise, rand 1-2, alt 1-2, macro 1-5
-    22, 23, 24, 27, 52, 53, 51, 33, 34, LY, // macro 6-8, pitch bend, expr x/y/z, release velocity, fixed, lfo 1 y
-    LY + 1, LY + 2, LY + 3, LY + 4, LY + 5, LY + 6, LY + 7, LY + 8, LY + 9, 55, // lfo 2-10 y, osc a
-    56, 57, 58, 60, 61, 35, 0, 0, 54, 30, // osc b-c, sub, filter 1-2, active voices, voice mod 1-2, voice index, rand discrete
+    0,
+    25,
+    1,
+    2,
+    3,
+    14,
+    4,
+    5,
+    6,
+    7, // none, mod wheel, env 1-4, lfo 1-4
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    12,
+    13,
+    26,
+    51, // lfo 5-10, velocity, note, aftertouch, poly aftertouch
+    59,
+    28,
+    29,
+    31,
+    32,
+    8,
+    9,
+    10,
+    11,
+    21, // noise, rand 1-2, alt 1-2, macro 1-5
+    22,
+    23,
+    24,
+    27,
+    52,
+    53,
+    51,
+    33,
+    34,
+    LY, // macro 6-8, pitch bend, expr x/y/z, release velocity, fixed, lfo 1 y
+    LY + 1,
+    LY + 2,
+    LY + 3,
+    LY + 4,
+    LY + 5,
+    LY + 6,
+    LY + 7,
+    LY + 8,
+    LY + 9,
+    55, // lfo 2-10 y, osc a
+    56,
+    57,
+    58,
+    60,
+    61,
+    35,
+    0,
+    0,
+    54,
+    30, // osc b-c, sub, filter 1-2, active voices, voice mod 1-2, voice index, rand discrete
 ];
 
 pub fn serum_source(id: u32) -> ModSource {
@@ -438,7 +557,9 @@ impl MatrixError {
 impl BassSynthEngine {
     /// A row is in use once it has a source or a destination.
     pub fn mod_slot_used(&self, s: usize) -> bool {
-        self.mod_slots.get(s).is_some_and(|m| m.source != ModSource::None || m.dest != 0)
+        self.mod_slots
+            .get(s)
+            .is_some_and(|m| m.source != ModSource::None || m.dest != 0)
     }
 
     pub fn mod_find(&self, src: ModSource, dest: u32) -> Option<usize> {
@@ -478,7 +599,11 @@ impl BassSynthEngine {
     /// The row as the idle readout and the views evaluate it (no gliding).
     pub(crate) fn row_rt(&self, s: usize) -> RowRt {
         let m = &self.mod_slots[s];
-        RowRt::of(m, self.mod_rt[s].key, [self.source_signed(m.source), self.source_signed(m.aux)])
+        RowRt::of(
+            m,
+            self.mod_rt[s].key,
+            [self.source_signed(m.source), self.source_signed(m.aux)],
+        )
     }
 
     /// Per block: CRV exponents and signed flags; a row that has just been routed starts at its gain, an edit
@@ -543,7 +668,10 @@ impl BassSynthEngine {
 
     fn mod_new_row(&mut self, src: ModSource, dest: u32, amount: f32) -> Result<usize, MatrixError> {
         let s = self.mod_free_slot().ok_or(MatrixError::Full)?;
-        let slot = ModSlot { amount: amount.clamp(-1.0, 1.0), ..ModSlot::to(src, dest, 0.0, false) };
+        let slot = ModSlot {
+            amount: amount.clamp(-1.0, 1.0),
+            ..ModSlot::to(src, dest, 0.0, false)
+        };
         self.mod_write(s, slot, [ModCurve::default(); 2]);
         Ok(s)
     }
@@ -586,7 +714,11 @@ impl BassSynthEngine {
             return Ok(s);
         }
         let bipolar = dest_centred(dest);
-        let depth = if self.limit_drop_depth { self.drop_depth(dest, bipolar) } else { DEFAULT_DEPTH };
+        let depth = if self.limit_drop_depth {
+            self.drop_depth(dest, bipolar)
+        } else {
+            DEFAULT_DEPTH
+        };
         let s = self.mod_new_row(src, dest, depth)?;
         self.mod_slots[s].bipolar = bipolar;
         Ok(s)
@@ -595,7 +727,9 @@ impl BassSynthEngine {
     /// Depth a drop gets with "Limit Mod depth on drop": uni stops at the top of the knob (LEVEL at 75 % gets 25 %),
     /// bi at the nearer end; never above the default.
     fn drop_depth(&self, dest: u32, bipolar: bool) -> f32 {
-        let Some(m) = crate::param_meta::param_table().into_iter().find(|m| m.id == dest) else { return DEFAULT_DEPTH };
+        let Some(m) = crate::param_meta::param_table().into_iter().find(|m| m.id == dest) else {
+            return DEFAULT_DEPTH;
+        };
         let v = self.get_param(dest);
         let env_time = matches!(dest, 200..=229 | 290..=297) && crate::envelope::STAGE_FIELDS.contains(&(dest % 10));
         let k = if env_time {
@@ -640,7 +774,11 @@ impl BassSynthEngine {
         let key = |s: &u8| {
             let m = &self.mod_slots[*s as usize];
             let (a, b) = (source_rank(m.source), m.dest);
-            if by_dest { (b, a) } else { (a, b) }
+            if by_dest {
+                (b, a)
+            } else {
+                (a, b)
+            }
         };
         order[..n].sort_by_key(key);
         let mut k = n;
@@ -662,7 +800,10 @@ impl BassSynthEngine {
         let l = (0..NUM_LFOS)
             .find(|&l| !self.mod_slots.iter().any(|m| m.source == lfo_source(l)))
             .ok_or(MatrixError::NoUnusedLfo)?;
-        let slot = ModSlot { aux: ModSource::ModWheel, ..ModSlot::to(lfo_source(l), 4, VIBRATO_DEPTH, true) };
+        let slot = ModSlot {
+            aux: ModSource::ModWheel,
+            ..ModSlot::to(lfo_source(l), 4, VIBRATO_DEPTH, true)
+        };
         self.mod_write(s, slot, [ModCurve::default(); 2]);
         Ok((s, l))
     }
@@ -690,7 +831,12 @@ impl BassSynthEngine {
             if dst.len() < (n + 1) * MOD_ROW_STRIDE {
                 break;
             }
-            dst[n * MOD_ROW_STRIDE..(n + 1) * MOD_ROW_STRIDE].copy_from_slice(&[s as f32, other, if m.bypass { 1.0 } else { 0.0 }, m.amount]);
+            dst[n * MOD_ROW_STRIDE..(n + 1) * MOD_ROW_STRIDE].copy_from_slice(&[
+                s as f32,
+                other,
+                if m.bypass { 1.0 } else { 0.0 },
+                m.amount,
+            ]);
             n += 1;
         }
         n
@@ -703,7 +849,9 @@ impl BassSynthEngine {
 
     /// Rows that modulate a destination: [slot, source, bypassed, amount] (the control context menu).
     pub fn mod_dest_rows(&self, dest: u32, dst: &mut [f32]) -> usize {
-        self.mod_rows(dst, |m| (Self::routed(m) && m.dest == dest).then_some(m.source as u8 as f32))
+        self.mod_rows(dst, |m| {
+            (Self::routed(m) && m.dest == dest).then_some(m.source as u8 as f32)
+        })
     }
 
     fn mod_each(&mut self, pick: impl Fn(&ModSlot) -> bool, mut f: impl FnMut(&mut Self, usize)) -> usize {
@@ -752,11 +900,25 @@ impl BassSynthEngine {
         }
         let (sa, sb) = (macro_source(a), macro_source(b));
         let (da, db) = (10 + a as u32, 10 + b as u32);
-        let swap_src = |s: ModSource| if s == sa { sb } else if s == sb { sa } else { s };
+        let swap_src = |s: ModSource| {
+            if s == sa {
+                sb
+            } else if s == sb {
+                sa
+            } else {
+                s
+            }
+        };
         for m in &mut self.mod_slots {
             m.source = swap_src(m.source);
             m.aux = swap_src(m.aux);
-            m.dest = if m.dest == da { db } else if m.dest == db { da } else { m.dest };
+            m.dest = if m.dest == da {
+                db
+            } else if m.dest == db {
+                da
+            } else {
+                m.dest
+            };
         }
         self.macros.swap(a, b);
         true
@@ -774,7 +936,11 @@ impl BassSynthEngine {
         if ids.is_empty() {
             return;
         }
-        let mut clip = OscClipboard { full: true, vals: ids.iter().map(|&id| self.get_param(id)).collect(), mods: Vec::new() };
+        let mut clip = OscClipboard {
+            full: true,
+            vals: ids.iter().map(|&id| self.get_param(id)).collect(),
+            mods: Vec::new(),
+        };
         if with_mods {
             for (s, m) in self.mod_slots.iter().enumerate() {
                 if let Some(k) = ids.iter().position(|&id| id == m.dest).filter(|_| Self::routed(m)) {
@@ -806,7 +972,14 @@ impl BassSynthEngine {
         if !self.mod_locked {
             for &(row, curves) in &clip.mods {
                 let Some(s) = self.mod_free_slot() else { break };
-                self.mod_write(s, ModSlot { dest: ids[row.dest as usize], ..row }, curves);
+                self.mod_write(
+                    s,
+                    ModSlot {
+                        dest: ids[row.dest as usize],
+                        ..row
+                    },
+                    curves,
+                );
                 placed += 1;
             }
         }
@@ -855,7 +1028,15 @@ impl BassSynthEngine {
         let n = dst.len();
         for (i, y) in dst.iter_mut().enumerate() {
             let x = i as f32 / (n.max(2) - 1) as f32;
-            *y = slot_output(m, &self.row_rt(slot), x, None, &self.mod_curves[slot], &mut [f32::NAN; 2], 0.0);
+            *y = slot_output(
+                m,
+                &self.row_rt(slot),
+                x,
+                None,
+                &self.mod_curves[slot],
+                &mut [f32::NAN; 2],
+                0.0,
+            );
         }
         n
     }
@@ -863,7 +1044,11 @@ impl BassSynthEngine {
     /// CRV column: the source (or aux) transfer curve over 0..1.
     pub fn mod_curve_graph(&self, slot: usize, aux: bool, dst: &mut [f32]) -> usize {
         let Some(m) = self.mod_slots.get(slot) else { return 0 };
-        let (crv, bip) = if aux { (m.aux_curve, self.source_signed(m.aux)) } else { (m.curve, m.bipolar || self.source_signed(m.source)) };
+        let (crv, bip) = if aux {
+            (m.aux_curve, self.source_signed(m.aux))
+        } else {
+            (m.curve, m.bipolar || self.source_signed(m.source))
+        };
         let curve = &self.mod_curves[slot][aux as usize];
         let n = dst.len();
         for (i, y) in dst.iter_mut().enumerate() {
@@ -905,7 +1090,15 @@ impl BassSynthEngine {
         for (s, (m, v)) in self.mod_slots.iter().zip(dst.iter_mut()).enumerate() {
             let rt = self.row_rt(s);
             let aux = (m.aux != ModSource::None).then(|| crate::source_value(m.aux, &c, rt.key));
-            *v = slot_output(m, &rt, crate::source_value(m.source, &c, rt.key), aux, &self.mod_curves[s], &mut [f32::NAN; 2], 0.0);
+            *v = slot_output(
+                m,
+                &rt,
+                crate::source_value(m.source, &c, rt.key),
+                aux,
+                &self.mod_curves[s],
+                &mut [f32::NAN; 2],
+                0.0,
+            );
         }
     }
 
@@ -921,7 +1114,12 @@ impl BassSynthEngine {
     /// Sum of the live rows into `dest`, in knob fractions (with no note: from the global sources).
     pub fn mod_dest_value(&self, dest: u32) -> f32 {
         let cur = self.mod_current();
-        self.mod_slots.iter().zip(cur).filter(|(m, _)| Self::routed(m) && !m.bypass && m.dest == dest).map(|(_, v)| v).sum()
+        self.mod_slots
+            .iter()
+            .zip(cur)
+            .filter(|(m, _)| Self::routed(m) && !m.bypass && m.dest == dest)
+            .map(|(_, v)| v)
+            .sum()
     }
 
     /// Knob rings: one entry per modulated control (see `MOD_VIEW_STRIDE`). Low / high is the summed reach of
@@ -938,11 +1136,20 @@ impl BassSynthEngine {
             if !Self::routed(m) {
                 continue;
             }
-            let e = (0..n).find(|&k| dst[1 + k * MOD_VIEW_STRIDE] == m.dest as f32).unwrap_or_else(|| {
-                dst[1 + n * MOD_VIEW_STRIDE..1 + (n + 1) * MOD_VIEW_STRIDE].copy_from_slice(&[m.dest as f32, 0.0, 0.0, 0.0, m.source as u8 as f32, 0.0]);
-                n += 1;
-                n - 1
-            });
+            let e = (0..n)
+                .find(|&k| dst[1 + k * MOD_VIEW_STRIDE] == m.dest as f32)
+                .unwrap_or_else(|| {
+                    dst[1 + n * MOD_VIEW_STRIDE..1 + (n + 1) * MOD_VIEW_STRIDE].copy_from_slice(&[
+                        m.dest as f32,
+                        0.0,
+                        0.0,
+                        0.0,
+                        m.source as u8 as f32,
+                        0.0,
+                    ]);
+                    n += 1;
+                    n - 1
+                });
             let o = 1 + e * MOD_VIEW_STRIDE;
             if dst[o + 4] != m.source as u8 as f32 {
                 dst[o + 4] = -1.0;
@@ -970,8 +1177,16 @@ impl BassSynthEngine {
             }
             let d = m.amount * m.output;
             let (lo, hi) = row_span(m, self.source_signed(m.source));
-            let flags = m.bypass as u32 | ((d < 0.0) as u32) << 1 | ((m.source == sel) as u32) << 2 | ((m.aux != ModSource::None) as u32) << 3;
-            let others = self.mod_slots.iter().enumerate().filter(|&(k, o)| k != s && Self::routed(o) && o.dest == m.dest && o.source != m.source).count();
+            let flags = m.bypass as u32
+                | ((d < 0.0) as u32) << 1
+                | ((m.source == sel) as u32) << 2
+                | ((m.aux != ModSource::None) as u32) << 3;
+            let others = self
+                .mod_slots
+                .iter()
+                .enumerate()
+                .filter(|&(k, o)| k != s && Self::routed(o) && o.dest == m.dest && o.source != m.source)
+                .count();
             let o = n * KNOB_ROUTE_STRIDE;
             dst[o..o + KNOB_ROUTE_STRIDE].copy_from_slice(&[
                 m.dest as f32,

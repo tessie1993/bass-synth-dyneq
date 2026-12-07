@@ -275,7 +275,7 @@ export function mountSynthUi(container, engine) {
   function dropTargetAt(x, y) {
     for (let i = 0; i < switchRegistry.length; i++) switchRegistry[i].apply();
     const el = document.elementFromPoint(x, y);
-    return el && el.closest ? el.closest('.knob-widget.is-mod-dest, .s2-mod-switch.is-mod-dest') : null;
+    return el && el.closest ? el.closest('.knob-widget.is-mod-dest, .s2-mod-switch.is-mod-dest, .s2-stepper.is-mod-dest, .s2-pitch-cell.is-mod-dest') : null;
   }
 
   function navTabAt(x, y) {
@@ -1377,7 +1377,7 @@ export function mountSynthUi(container, engine) {
     registerSync(pSmp(2), syncSmpBars);
     syncSmpBars();
 
-    // Pitch row (OCT / SEM / FIN)
+    // Pitch row (OCT / SEM / FIN / CRS)
     const pitchRow = document.createElement('div');
     pitchRow.className = 's2-pitch-row';
     const octWrap = document.createElement('div');
@@ -1388,27 +1388,32 @@ export function mountSynthUi(container, engine) {
     semWrap.className = 's2-pitch-cell';
     semWrap.innerHTML = '<span class="s2-micro-lbl">SEM</span>';
     semWrap.appendChild(makeStepper(pSem, -12, 12));
-    const finWrap = document.createElement('div');
-    finWrap.className = 's2-pitch-cell';
-    finWrap.innerHTML = '<span class="s2-micro-lbl">FIN</span>';
-    const finInput = document.createElement('input');
-    finInput.type = 'number';
-    finInput.min = '-100';
-    finInput.max = '100';
-    finInput.step = '1';
-    finInput.className = 's2-num-input';
-    finInput.addEventListener('change', () => {
-      engine.setParam(pFin, Number(finInput.value) || 0, true);
-    });
-    registerSync(pFin, () => {
-      finInput.value = String(Math.round(engine.getParam(pFin)));
-    });
-    finInput.value = String(Math.round(engine.getParam(pFin)));
-    finWrap.appendChild(finInput);
+    // FIN and CRS: number fields that also take a dropped mod source
+    const numCell = (label, id, min, max, step, digits) => {
+      const cell = document.createElement('div');
+      cell.className = 's2-pitch-cell';
+      cell.innerHTML = `<span class="s2-micro-lbl">${label}</span>`;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      input.className = 's2-num-input';
+      input.addEventListener('change', () => engine.setParam(id, Number(input.value) || 0, true));
+      const sync = () => (input.value = engine.getParam(id).toFixed(digits));
+      registerSync(id, sync);
+      sync();
+      cell.appendChild(input);
+      markModDest(cell, id);
+      return cell;
+    };
+    const finWrap = numCell('FIN', pFin, -100, 100, 1, 0);
+    const crsWrap = numCell('CRS', 3700 + o, -64, 64, 0.01, 2);
 
     pitchRow.appendChild(octWrap);
     pitchRow.appendChild(semWrap);
     pitchRow.appendChild(finWrap);
+    pitchRow.appendChild(crsWrap);
     card.appendChild(pitchRow);
 
     // Wavetable Display Well (#24342f + #75c240/#c8dd40)
