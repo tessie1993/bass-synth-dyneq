@@ -314,6 +314,11 @@ pub struct MAutoDynamicEq {
     agc_gain: f32,
     // Control sub-block counter (updates filter coefficients every 16 samples -> zero zipper + fast!)
     ctrl_counter: usize,
+    // Block-constant gains and one-pole coefficients, refreshed on the control tick
+    ctl_fol_fast_c: f32,
+    ctl_fol_slow_c: f32,
+    ctl_dyn_smooth_c: f32,
+    ctl_agc_c: f32,
     // Analyzer & Automatic Equalizer
     pub analyzer: AutoEqAnalyzer,
     // Live Telemetry arrays for UI
@@ -321,6 +326,8 @@ pub struct MAutoDynamicEq {
     pub dynamic_curve_db: [f32; SPEC_BINS],
     /// Static then live curve of the right / side channel; the two above are left / mid.
     pub curve_rs_db: [f32; 2 * SPEC_BINS],
+    /// Log-spaced analysis frequencies of the 128 curve bins (20 Hz..20 kHz), computed once.
+    spec_freqs: [f32; SPEC_BINS],
     pub band_dyn_gain_db: [f32; NUM_EQ_BANDS],
     pub band_eff_freq_hz: [f32; NUM_EQ_BANDS],
     pub band_det_level_db: [f32; NUM_EQ_BANDS],
@@ -365,6 +372,10 @@ pub const EQ_SRC_FLOOR_DB: f32 = -60.0;
 
 impl MAutoDynamicEq {
     pub fn new(sample_rate: f32) -> Self {
+        let mut spec_freqs = [0.0_f32; SPEC_BINS];
+        for (bin, f) in spec_freqs.iter_mut().enumerate() {
+            *f = norm_to_freq(bin as f32 / (SPEC_BINS - 1) as f32);
+        }
         let mut eq = Self {
             sample_rate: sample_rate.max(8000.0),
             params: DynamicEqParams::default(),
@@ -388,10 +399,15 @@ impl MAutoDynamicEq {
             sc_level: [false; NUM_EQ_BANDS],
             sc_listen: 0,
             ctrl_counter: 0,
+            ctl_fol_fast_c: 0.0,
+            ctl_fol_slow_c: 0.0,
+            ctl_dyn_smooth_c: 0.0,
+            ctl_agc_c: 0.0,
             analyzer: AutoEqAnalyzer::new(sample_rate),
             static_curve_db: [0.0; SPEC_BINS],
             dynamic_curve_db: [0.0; SPEC_BINS],
             curve_rs_db: [0.0; 2 * SPEC_BINS],
+            spec_freqs,
             band_dyn_gain_db: [0.0; NUM_EQ_BANDS],
             band_eff_freq_hz: [55.0, 120.0, 260.0, 650.0, 1600.0, 4200.0, 9500.0],
             band_det_level_db: [-96.0; NUM_EQ_BANDS],
@@ -425,6 +441,7 @@ impl MAutoDynamicEq {
     pub fn set_sample_rate(&mut self, sr: f32) {
         self.sample_rate = sr.max(8000.0);
         self.analyzer.set_sample_rate(self.sample_rate);
+        self.update_control_rate();
     }
 
     pub fn reset(&mut self) {
@@ -542,9 +559,25 @@ impl MAutoDynamicEq {
         self.redesign_all(true);
     }
 
+    /// Refresh the block-constant one-pole coefficients reused by every sample.
+    /// Called from the 16-sample control tick (and whenever filters are redesigned).
+    /// Input/output gain and dry/wet stay per-sample: the mod matrix can reach them.
+    fn update_control_rate(&mut self) {
+        let sr = self.sample_rate;
+        let fol_fast_c = ms_to_coeff(8.0, sr);
+        let fol_slow_c = ms_to_coeff(90.0, sr);
+        let dyn_smooth_c = ms_to_coeff(1.8, sr);
+        let agc_c = ms_to_coeff(180.0, sr);
+        self.ctl_fol_fast_c = fol_fast_c;
+        self.ctl_fol_slow_c = fol_slow_c;
+        self.ctl_dyn_smooth_c = dyn_smooth_c;
+        self.ctl_agc_c = agc_c;
+    }
+
     /// `tick`: a control tick that advances the modulators and takes the latest dynamic gains.
     fn redesign_all(&mut self, tick: bool) {
         let sr = self.sample_rate;
+        self.update_control_rate();
         let dt = if tick { 16.0 / sr } else { 0.0 };
         let tracked_pitch_hz = self.ctl_pitch_hz;
         self.analyzer.smoothness_pct = self.params.smoothness_pct;
@@ -838,7 +871,11 @@ impl MAutoDynamicEq {
         // Track input level for Follower modulator & AGC
         self.analyzer.push_input(0.5 * (x0_l + x0_r));
         let mag_in = x0_l.abs().max(x0_r.abs());
-        let fol_c = ms_to_coeff(if mag_in > self.mod_follower { 8.0 } else { 90.0 }, sr);
+        let fol_c = if mag_in > self.mod_follower {
+            self.ctl_fol_fast_c
+        } else {
+            self.ctl_fol_slow_c
+        };
         self.mod_follower = flush_denormal(mag_in + fol_c * (self.mod_follower - mag_in));
 
         // Auto-Listen mode: solo bandpass around cursor/dragged band!
@@ -878,7 +915,7 @@ impl MAutoDynamicEq {
         }
 
         // Process 7 Dynamic EQ bands serially!
-        let dyn_smooth_c = ms_to_coeff(1.8, sr);
+        let dyn_smooth_c = self.ctl_dyn_smooth_c;
         let mut listen: Option<(f32, f32)> = None;
         let mut level_listen = false;
         for i in 0..NUM_EQ_BANDS {
@@ -1006,7 +1043,7 @@ impl MAutoDynamicEq {
 
         // Automatic Gain Compensation (AGC)
         if self.params.agc_enabled {
-            let c = ms_to_coeff(180.0, sr);
+            let c = self.ctl_agc_c;
             let in_e = 0.5 * (x0_l * x0_l + x0_r * x0_r);
             let out_e = 0.5 * (out_l * out_l + out_r * out_r);
             self.agc_in_sq = flush_denormal(in_e + c * (self.agc_in_sq - in_e));
@@ -1049,8 +1086,7 @@ impl MAutoDynamicEq {
     pub fn update_curve_telemetry(&mut self) {
         let sr = self.sample_rate;
         for bin in 0..SPEC_BINS {
-            let t = bin as f32 / (SPEC_BINS - 1) as f32;
-            let f = norm_to_freq(t);
+            let f = self.spec_freqs[bin];
             let mut edge = 0.0_f32;
             if self.hp_cascade.stages > 0 {
                 edge += self.hp_cascade.mag_db(f, sr);
@@ -1102,8 +1138,7 @@ impl MAutoDynamicEq {
         let harm_active = BandHarmonics::is_active(&self.params.bands[band_idx].harmonics);
         let avg_lr = (rt.smoothed_dyn_l - rt.smoothed_dyn_r).abs() < 0.05;
         for (bin, slot) in dst.iter_mut().take(SPEC_BINS).enumerate() {
-            let t = bin as f32 / (SPEC_BINS - 1) as f32;
-            let f = norm_to_freq(t);
+            let f = self.spec_freqs[bin];
             let mut db = match ch {
                 BandChannel::LeftOrMid => rt.live_cascade_l.mag_db(f, sr),
                 BandChannel::RightOrSide => rt.live_cascade_r.mag_db(f, sr),
