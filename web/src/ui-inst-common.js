@@ -76,40 +76,28 @@ export const icFmt = {
   num: (v) => (+v).toFixed(2),
 };
 
-// Slider row: label, range input and value text. `curve` 'log' spreads min..max logarithmically, 'pow' cubes.
-export function icSlider({ label, key, min, max, step, value, fmt = icFmt.num, curve, onInput, onChange }) {
+// Slider row: label, range input and value text.
+export function icSlider({ label, key, min, max, step, value, fmt = icFmt.num, onInput, onChange }) {
   const row = icEl('label', 'inst-field');
   if (key) row.dataset.field = key;
   const name = icEl('span', 'inst-field-name', label);
   const input = icEl('input');
   input.type = 'range';
   const val = icEl('span', 'inst-field-val');
-  const lin = !curve;
-  const toV = (u) => {
-    if (curve === 'log') return min * Math.pow(max / min, u);
-    if (curve === 'pow') return min + (max - min) * u * u * u;
-    return u;
-  };
-  const toU = (v) => {
-    if (curve === 'log') return Math.log(Math.max(min, v) / min) / Math.log(max / min);
-    if (curve === 'pow') return Math.cbrt(Math.max(0, (v - min) / (max - min)));
-    return v;
-  };
-  input.min = String(lin ? min : 0);
-  input.max = String(lin ? max : 1);
-  input.step = String(lin ? step || (max - min) / 200 : 0.001);
-  const quant = (v) => (step && !lin ? Math.round(v / step) * step : v);
-  input.value = String(toU(value));
+  input.min = String(min);
+  input.max = String(max);
+  input.step = String(step || (max - min) / 200);
+  input.value = String(value);
   val.textContent = fmt(value);
   input.addEventListener('input', () => {
-    const v = quant(toV(Number(input.value)));
+    const v = Number(input.value);
     val.textContent = fmt(v);
     onInput(v);
   });
-  if (onChange) input.addEventListener('change', () => onChange(quant(toV(Number(input.value)))));
+  if (onChange) input.addEventListener('change', () => onChange(Number(input.value)));
   row.append(name, input, val);
   row.setValue = (v) => {
-    input.value = String(toU(v));
+    input.value = String(v);
     val.textContent = fmt(v);
   };
   return row;

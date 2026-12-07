@@ -1,0 +1,148 @@
+//! Value laws for the UI: readouts, typed values, level fader positions, the EQ Q handle and harmonic fills.
+//! None needs an engine instance; text goes through a small buffer of its own.
+
+use bass_synth_dsp::param_meta::meta;
+use bass_synth_dsp::ui_law::{self, HarmonicShape, Readout, HARMONIC_BINS};
+use std::cell::RefCell;
+
+pub const UI_TEXT_MAX: usize = 96;
+
+thread_local! {
+    static UI_TEXT: RefCell<[u8; UI_TEXT_MAX]> = const { RefCell::new([0; UI_TEXT_MAX]) };
+    static HARMONICS: RefCell<[f32; HARMONIC_BINS]> = const { RefCell::new([0.0; HARMONIC_BINS]) };
+}
+
+fn put(s: &str) -> usize {
+    UI_TEXT.with(|b| {
+        let n = s.len().min(UI_TEXT_MAX);
+        b.borrow_mut()[..n].copy_from_slice(&s.as_bytes()[..n]);
+        n
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn ui_text_ptr() -> *mut u8 {
+    UI_TEXT.with(|b| b.borrow_mut().as_mut_ptr())
+}
+
+#[no_mangle]
+pub extern "C" fn ui_text_max() -> usize {
+    UI_TEXT_MAX
+}
+
+/// Readout of param `id` at `v` into the UI text buffer, as widget family `style` (`Readout`) shows it; returns
+/// the byte length, 0 for an unknown id.
+#[no_mangle]
+pub extern "C" fn param_readout(id: u32, v: f32, style: u32) -> usize {
+    let mut s = String::new();
+    if let Some(m) = meta(id) {
+        ui_law::readout(m, v, Readout::from_u32(style).unwrap_or(Readout::Knob), &mut s);
+    }
+    put(&s)
+}
+
+/// Text a typed-value prompt for param `id` starts from, into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn param_edit_text(id: u32, v: f32) -> usize {
+    let mut s = String::new();
+    if let Some(m) = meta(id) {
+        ui_law::edit_text(m, v, &mut s);
+    }
+    put(&s)
+}
+
+/// Value of the `len` bytes typed into the UI text buffer for param `id`; NaN when the text is not a number.
+#[no_mangle]
+pub extern "C" fn param_parse_text(id: u32, len: usize) -> f32 {
+    UI_TEXT.with(|b| {
+        let b = b.borrow();
+        let text = String::from_utf8_lossy(&b[..len.min(UI_TEXT_MAX)]);
+        meta(id)
+            .and_then(|m| ui_law::parse_value(m, &text))
+            .unwrap_or(f32::NAN)
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn param_fader_pos(id: u32, v: f32) -> f32 {
+    meta(id).map_or(0.0, |m| ui_law::fader_pos(m, v))
+}
+
+#[no_mangle]
+pub extern "C" fn param_fader_value(id: u32, t: f32) -> f32 {
+    meta(id).map_or(0.0, |m| ui_law::fader_value(m, t))
+}
+
+/// Position of a `db` scale tick on the level fader of param `id`.
+#[no_mangle]
+pub extern "C" fn param_fader_db_pos(id: u32, db: f32) -> f32 {
+    meta(id).map_or(0.0, |m| ui_law::fader_db_pos(m, db))
+}
+
+#[no_mangle]
+pub extern "C" fn eq_q_from_drag(dist: f32) -> f32 {
+    ui_law::eq_q_from_drag(dist)
+}
+
+#[no_mangle]
+pub extern "C" fn harmonic_fill_bins() -> usize {
+    HARMONIC_BINS
+}
+
+/// Harmonic levels of fill shape `shape` (`HarmonicShape`): `harmonic_fill_bins` floats, zeros for an unknown shape.
+#[no_mangle]
+pub extern "C" fn harmonic_fill_ptr(shape: u32, seed: u32) -> *const f32 {
+    HARMONICS.with(|h| {
+        let mut h = h.borrow_mut();
+        match HarmonicShape::from_u32(shape) {
+            Some(s) => ui_law::harmonic_fill(s, seed, &mut h[..]),
+            None => h.fill(0.0),
+        }
+        h.as_ptr()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(len: usize) -> String {
+        UI_TEXT.with(|b| String::from_utf8_lossy(&b.borrow()[..len]).into_owned())
+    }
+
+    fn typed(id: u32, s: &str) -> f32 {
+        unsafe { std::slice::from_raw_parts_mut(ui_text_ptr(), s.len()).copy_from_slice(s.as_bytes()) };
+        param_parse_text(id, s.len())
+    }
+
+    #[test]
+    fn readouts_and_typed_values_go_through_the_text_buffer() {
+        assert_eq!(text(param_readout(403, 3.25, Readout::Knob as u32)), "+3.3dB");
+        assert_eq!(text(param_readout(1803, -0.3, Readout::Fader as u32)), "30L");
+        assert_eq!(text(param_readout(2344, -48.0, Readout::Level as u32)), "-inf");
+        assert_eq!(param_readout(999_999, 1.0, 0), 0);
+        assert_eq!(text(param_edit_text(401, 0.5)), "50");
+        assert_eq!(typed(401, "37,5 %"), 0.375);
+        assert_eq!(typed(403, "99"), 24.0);
+        assert!(typed(403, "1.2.3").is_nan());
+        assert!(typed(999_999, "1").is_nan());
+    }
+
+    #[test]
+    fn lfo_rate_cc_lands_where_the_knob_does() {
+        let hz = crate::env::param_from_norm(233, 0.5);
+        assert!((hz - 6.259_375).abs() < 1e-3, "half travel gives {hz} Hz");
+        assert!((crate::env::param_to_norm(233, hz) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn faders_and_fills_reach_the_dsp_laws() {
+        assert!((param_fader_pos(163, 0.15625) - 0.5).abs() < 1e-5);
+        assert!((param_fader_value(2344, 0.5) + 15.0618).abs() < 1e-3);
+        assert!((param_fader_db_pos(2344, 0.0) - 0.891_25).abs() < 1e-4);
+        assert_eq!(eq_q_from_drag(19.0), 4.0);
+        let fill = |shape| unsafe { std::slice::from_raw_parts(harmonic_fill_ptr(shape, 1), HARMONIC_BINS).to_vec() };
+        assert_eq!(fill(2)[..2], [1.0f32, 0.0]);
+        assert!(fill(9).iter().all(|&v| v == 0.0));
+    }
+}

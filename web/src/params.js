@@ -1286,74 +1286,22 @@ export function modDestName(id) {
   return PARAM_META[n] ? PARAM_META[n].name : `Param ${n}`;
 }
 
-export function formatParamValue(id, val) {
-  const m = PARAM_META[id];
-  const v = Number(val);
-  if (!Number.isFinite(v)) return '--';
-  if (!m) return v.toFixed(2);
-
-  if (m.type === 'bool') {
-    return v >= 0.5 ? 'ON' : 'OFF';
-  }
-  if (m.unit === 'Hz') {
-    if (v >= 1000) return (v / 1000).toFixed(v >= 10000 ? 1 : 2) + ' kHz';
-    return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + ' Hz';
-  }
-  if (m.unit === 'ms') {
-    if (id >= 500 && id <= 709) {
-      const k = (id - 500) % 30;
-      if ((k === 11 || k === 12) && v <= 0.01) return 'Auto';
-    }
-    if (v >= 1000) return (v / 1000).toFixed(2) + ' s';
-    return (v >= 100 ? v.toFixed(0) : v.toFixed(1)) + ' ms';
-  }
-  if (m.unit === 'dB') {
-    if (id >= 500 && id <= 709 && (id - 500) % 30 === 9 && v <= -59.9) {
-      return 'Silence';
-    }
-    return (v > 0 ? '+' : '') + v.toFixed(2) + ' dB';
-  }
-  if (m.unit === '%') {
-    if (id === 407) return v.toFixed(1) + '%'; // Smoothness already 0..20
-    return Math.round(v * 100) + '%';
-  }
-  if (m.unit === 'deg') {
-    return Math.round(v * 360) + '°';
-  }
-  if (m.unit === 'st' || m.unit === 'oct' || m.unit === 'ct') {
-    const r = m.type === 'int' ? Math.round(v) : Number(v.toFixed(1));
-    return (r > 0 ? '+' : '') + r + ' ' + m.unit;
-  }
-  if (m.unit === 'dB/oct') {
-    return Math.round(v) + ' dB/oct';
-  }
-  if (m.unit === 'Q') {
-    return v.toFixed(2);
-  }
-  if (m.unit === 'BPM') {
-    return v.toFixed(1) + ' BPM';
-  }
-  if (m.type === 'int') {
-    return String(Math.round(v));
-  }
-  return v.toFixed(2);
-}
-
 // Shared Touch-First Rotary Knob Widget (the reference synth & Melda compatible)
 // Uses pointerdown + setPointerCapture, touch-action: none, double-tap reset, Shift fine-drag,
 // and glowing cyan (#2ba6e1) modulation ring!
 export function createKnob(container, opts) {
   const options = opts || {};
-  const min = Number.isFinite(options.min) ? options.min : 0;
-  const max = Number.isFinite(options.max) ? options.max : 1;
-  const isLog = !!options.log && min > 0 && max > min;
-  // Power taper: value = min + (max - min) * t^taper (the LFO Hz knob is 100 * t^4)
-  const taper = !isLog && options.taper > 1 ? options.taper : 1;
+  // Bound to a param (paramId), range, curve and readout come from the engine; otherwise the value is a 0..1 position
+  const meta = PARAM_META[options.paramId] || null;
+  const min = meta ? meta.min : 0;
+  const max = meta ? meta.max : 1;
   const defaultVal = Number.isFinite(options.defaultVal)
     ? options.defaultVal
-    : Number.isFinite(options.value)
-      ? options.value
-      : (min + max) * 0.5;
+    : meta
+      ? meta.default
+      : Number.isFinite(options.value)
+        ? options.value
+        : 0.5;
   let currentVal = Number.isFinite(options.value) ? options.value : defaultVal;
   let modRange = null; // engine mod view entry: { lo, hi, cur, active } in knob fractions from the value
   let modColor = null;
@@ -1362,31 +1310,12 @@ export function createKnob(container, opts) {
   const bipolar = min < 0 && max > 0;
 
   const clampVal = (v) => Math.max(min, Math.min(max, v));
-  const valToNorm = (v) => {
-    const cv = clampVal(v);
-    if (isLog) {
-      return Math.log(cv / min) / Math.log(max / min);
-    }
-    return Math.pow((cv - min) / (max - min || 1), 1 / taper);
-  };
-  const normToVal = (t) => {
-    const ct = Math.max(0, Math.min(1, t));
-    if (isLog) {
-      return min * Math.pow(max / min, ct);
-    }
-    return min + Math.pow(ct, taper) * (max - min);
-  };
+  const valToNorm = (v) => (meta ? paramToNorm(meta.id, v) : clampVal(v));
+  const normToVal = (t) => (meta ? paramFromNorm(meta.id, t) : Math.max(0, Math.min(1, t)));
 
   const defaultFormat = (v) => {
     if (typeof options.format === 'function') return options.format(v);
-    const u = options.unit || '';
-    if (u === 'Hz') return v >= 1000 ? (v / 1000).toFixed(2) + 'k' : (v >= 100 ? Math.round(v) : v.toFixed(1)) + 'Hz';
-    if (u === 'ms') return v >= 1000 ? (v / 1000).toFixed(2) + 's' : Math.round(v) + 'ms';
-    if (u === 'dB') return (v > 0 ? '+' : '') + v.toFixed(1) + 'dB';
-    if (u === '%') return Math.round(v * 100) + '%';
-    if (u === 'deg') return Math.round(v * 360) + '°';
-    if (u === 'st' || u === 'ct' || u === 'oct') return (v > 0 ? '+' : '') + (Math.round(v * 10) / 10) + u;
-    return Math.abs(max - min) >= 10 ? v.toFixed(1) : v.toFixed(2);
+    return meta ? paramReadout(meta.id, v, READOUT.KNOB) : '';
   };
 
   const root = document.createElement('div');
@@ -1671,4 +1600,57 @@ export function createKnob(container, opts) {
       return currentVal;
     },
   };
+}
+
+// Value laws from the engine (crates/wasm/src/ui_law.rs, env.rs): control positions, readouts, typed values
+export const READOUT = Object.freeze({ KNOB: 0, FADER: 1, LEVEL: 2 });
+const _pmDec = new TextDecoder();
+const _pmUiText = (len) => _pmDec.decode(new Uint8Array(_pmEx.memory.buffer, _pmEx.ui_text_ptr(), len).slice());
+
+export function paramToNorm(id, v) {
+  return _pmEx.param_to_norm(id, v);
+}
+
+export function paramFromNorm(id, t) {
+  return _pmEx.param_from_norm(id, t);
+}
+
+export function paramReadout(id, v, style) {
+  return _pmUiText(_pmEx.param_readout(id, v, style));
+}
+
+export function paramEditText(id, v) {
+  return _pmUiText(_pmEx.param_edit_text(id, v));
+}
+
+// Value of typed text, clamped to the param's range; null when it is not a number
+export function paramParseText(id, text) {
+  const bytes = new TextEncoder().encode(String(text)).subarray(0, _pmEx.ui_text_max());
+  new Uint8Array(_pmEx.memory.buffer, _pmEx.ui_text_ptr(), bytes.length).set(bytes);
+  const v = _pmEx.param_parse_text(id, bytes.length);
+  return Number.isNaN(v) ? null : v;
+}
+
+export function faderPos(id, v) {
+  return _pmEx.param_fader_pos(id, v);
+}
+
+export function faderValue(id, t) {
+  return _pmEx.param_fader_value(id, t);
+}
+
+export function faderDbPos(id, db) {
+  return _pmEx.param_fader_db_pos(id, db);
+}
+
+export function eqQFromDrag(dist) {
+  return _pmEx.eq_q_from_drag(dist);
+}
+
+export const HARMONIC_SHAPES = Object.freeze(['SAW', 'SQUARE', 'SINE', 'ORGAN', 'FORMANT', 'RANDOM']);
+
+// Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
+export function harmonicFill(shape, seed) {
+  const p = _pmEx.harmonic_fill_ptr(shape, seed >>> 0);
+  return new Float32Array(_pmEx.memory.buffer, p, _pmEx.harmonic_fill_bins()).slice();
 }
