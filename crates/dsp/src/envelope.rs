@@ -79,18 +79,6 @@ pub fn curve_progress(t: f32, c: f32, rising: bool) -> f32 {
     }
 }
 
-/// Share of a falling stage still to go when `n` (1..0) of its time remains: `n^e`, the same curve as
-/// `1 - curve_progress(1 - n, c, false)`.
-#[inline(always)]
-fn fall_remaining(n: f32, c: f32) -> f32 {
-    let n = n.clamp(0.0, 1.0);
-    if (c - 50.0).abs() < 1e-3 {
-        n
-    } else {
-        n.powf(curve_exp(c))
-    }
-}
-
 /// Stage 0 (attack) rises, 1 (decay) and 2 (release) fall.
 #[inline(always)]
 pub fn stage_progress(t: f32, c: f32, stage: usize) -> f32 {
@@ -200,14 +188,15 @@ impl Default for EnvParams {
             start: 0.0,
             end: 0.0,
             bpm_sync: false,
-            divs: [0, 0, 14, 0],
+            // 1/64T, 0, 1/2, 1/64T: BPM switched on directly never gives a 0 ms attack or release
+            divs: [1, 0, 17, 1],
             steal_restart: false,
         }
     }
 }
 
 impl EnvParams {
-    /// Serum 2 Init: ENV 1 attacks in 1.0 ms (manual p.186), the others as `default`.
+    /// Serum 2 Init: ENV 1 attacks in 1.0 ms (manual p.184, Init figure), the others as `default`.
     pub fn serum_init(env: usize) -> Self {
         Self {
             attack_ms: if env == 0 { 1.0 } else { 0.5 },
@@ -257,10 +246,11 @@ impl EnvParams {
 
     /// Params to send when the BPM|MS switch changes: MS→BPM snaps each time to its nearest note
     /// value at `bpm`, BPM→MS keeps each note value's length in ms.
+    /// The mode flag comes last, so a receiver never runs the new mode with the old times.
     pub fn bpm_switch(&self, env: usize, on: bool, bpm: f32) -> [(u32, f32); 5] {
         let mut out = [(extra_id(env, X_BPM), if on { 1.0 } else { 0.0 }); 5];
         for (k, ms) in self.times_ms().into_iter().enumerate() {
-            out[k + 1] = if on {
+            out[k] = if on {
                 (extra_id(env, X_DIV + k as u32), nearest_division(ms, bpm) as f32)
             } else {
                 (base_id(env) + STAGE_FIELDS[k], division_ms(self.divs[k], bpm))
@@ -289,14 +279,95 @@ enum EnvStage {
     Release,
 }
 
+/// Below this amp (-120 dB) a releasing ENV 1 lands on 0 and frees the voice.
+pub const AMP_FLOOR: f32 = 1e-6;
+const FALL_LUT_LEN: usize = 1024;
+
+/// `n^e` at the default decay/release curve, sampled for linear interpolation (error < 1e-6).
+fn default_fall_lut() -> &'static [f32; FALL_LUT_LEN + 1] {
+    static LUT: std::sync::OnceLock<[f32; FALL_LUT_LEN + 1]> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let e = curve_exp(CURVE_FALL_DEFAULT) as f64;
+        core::array::from_fn(|i| (i as f64 / FALL_LUT_LEN as f64).powf(e) as f32)
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShapeKind {
+    Linear,
+    Int(u8),
+    DefaultFall,
+    Pow,
+}
+
+/// One stage curve's exponent, worked out once per curve value instead of every sample.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    c: f32,
+    e: f32,
+    kind: ShapeKind,
+}
+
+impl Shape {
+    const LINEAR: Shape = Shape { c: CURVE_LINEAR, e: 1.0, kind: ShapeKind::Linear };
+
+    fn of(c: f32) -> Self {
+        if (c - CURVE_LINEAR).abs() < 1e-3 {
+            return Self::LINEAR;
+        }
+        let e = curve_exp(c);
+        let k = e.round();
+        let kind = if (c - CURVE_FALL_DEFAULT).abs() < 1e-4 {
+            ShapeKind::DefaultFall
+        } else if (e - k).abs() < 1e-4 && (2.0..=4.0).contains(&k) {
+            ShapeKind::Int(k as u8)
+        } else {
+            ShapeKind::Pow
+        };
+        Self { c, e, kind }
+    }
+
+    /// `n^e`: the share of a falling stage still to go when `n` (1..0) of its time remains.
+    #[inline(always)]
+    fn fall(&self, n: f32) -> f32 {
+        let n = n.clamp(0.0, 1.0);
+        match self.kind {
+            ShapeKind::Linear => n,
+            ShapeKind::Int(2) => n * n,
+            ShapeKind::Int(3) => n * n * n,
+            ShapeKind::Int(_) => (n * n) * (n * n),
+            ShapeKind::DefaultFall => {
+                let x = n * FALL_LUT_LEN as f32;
+                let i = (x as usize).min(FALL_LUT_LEN - 1);
+                let lut = default_fall_lut();
+                lut[i] + (lut[i + 1] - lut[i]) * (x - i as f32)
+            }
+            ShapeKind::Pow => n.powf(self.e),
+        }
+    }
+
+    /// `t^(1/e)`: progress through a rising stage.
+    #[inline(always)]
+    fn rise(&self, t: f32) -> f32 {
+        match self.kind {
+            ShapeKind::Linear => t,
+            _ => t.clamp(0.0, 1.0).powf(1.0 / self.e),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct EnvState {
     stage: EnvStage,
     pub value: f32,
-    raw: f32,
+    /// Stage progress in f64 so 32 s stages at 192 kHz keep their length: attack 0→1, decay and
+    /// release 1→0 (time still to go).
+    pos: f64,
+    /// Samples spent in Delay or Hold, compared with the (modulated) target every sample.
+    elapsed: f64,
     seg_from: f32,
-    counter: f32,
     restart: bool,
+    shape: Shape,
 }
 
 impl Default for EnvState {
@@ -304,26 +375,32 @@ impl Default for EnvState {
         Self {
             stage: EnvStage::Idle,
             value: 0.0,
-            raw: 0.0,
+            pos: 0.0,
+            elapsed: 0.0,
             seg_from: 0.0,
-            counter: 0.0,
             restart: false,
+            shape: Shape::LINEAR,
         }
     }
 }
 
 #[inline(always)]
-fn stage_inc(ms: f32, sample_rate: f32) -> f32 {
-    1.0 / (ms.max(0.0) * 0.001 * sample_rate).max(1.0)
+fn stage_samples(ms: f32, sample_rate: f32) -> f64 {
+    ms.max(0.0) as f64 * 0.001 * sample_rate as f64
+}
+
+#[inline(always)]
+fn stage_inc(ms: f32, sample_rate: f32) -> f64 {
+    1.0 / stage_samples(ms, sample_rate).max(1.0)
 }
 
 impl EnvState {
     /// `restart`: the attack leaves from START; otherwise from the current level.
     pub fn note_on(&mut self, restart: bool) {
         self.stage = EnvStage::Delay;
-        self.counter = -1.0;
+        self.elapsed = 0.0;
         self.restart = restart;
-        self.raw = 0.0;
+        self.pos = 0.0;
         self.seg_from = self.value;
     }
 
@@ -332,7 +409,7 @@ impl EnvState {
         if self.stage != EnvStage::Idle {
             self.stage = EnvStage::Release;
             self.seg_from = self.value;
-            self.raw = 1.0;
+            self.pos = 1.0;
         }
     }
 
@@ -340,6 +417,16 @@ impl EnvState {
         self.stage != EnvStage::Idle
     }
 
+    #[inline(always)]
+    fn shape_for(&mut self, c: f32) -> Shape {
+        if self.shape.c != c {
+            self.shape = Shape::of(c);
+        }
+        self.shape
+    }
+
+    /// One sample. `is_amp` (ENV 1): the release always lands on 0, as the manual's REL runs "to zero"
+    /// (p.186), so the voice ends silent; it lands early once the amp is below -120 dB.
     #[inline(always)]
     pub fn process(&mut self, p: &EnvParams, sample_rate: f32, is_amp: bool) -> f32 {
         if self.restart {
@@ -349,47 +436,44 @@ impl EnvState {
         }
         let sustain = p.sustain.clamp(0.0, 1.0);
         if self.stage == EnvStage::Delay {
-            if self.counter < 0.0 {
-                self.counter = p.delay_ms.max(0.0) * 0.001 * sample_rate;
-            }
-            self.counter -= 1.0;
-            if self.counter <= 0.0 {
+            self.elapsed += 1.0;
+            if self.elapsed >= stage_samples(p.delay_ms, sample_rate) {
                 self.stage = EnvStage::Attack;
-                self.raw = 0.0;
+                self.pos = 0.0;
                 self.seg_from = self.value;
             }
         }
         match self.stage {
             EnvStage::Idle | EnvStage::Delay => {}
             EnvStage::Attack => {
-                self.raw += stage_inc(p.attack_ms, sample_rate);
-                if self.raw >= 1.0 {
+                self.pos += stage_inc(p.attack_ms, sample_rate);
+                if self.pos >= 1.0 {
                     self.value = 1.0;
-                    self.raw = 1.0;
-                    let hold = p.hold_ms.max(0.0) * 0.001 * sample_rate;
-                    if hold >= 1.0 {
-                        self.counter = hold;
-                        self.stage = EnvStage::Hold;
+                    self.pos = 1.0;
+                    self.elapsed = 0.0;
+                    self.stage = if stage_samples(p.hold_ms, sample_rate) >= 1.0 {
+                        EnvStage::Hold
                     } else {
-                        self.stage = EnvStage::Decay;
-                    }
+                        EnvStage::Decay
+                    };
                 } else {
-                    self.value = self.seg_from + (1.0 - self.seg_from) * curve_progress(self.raw, p.stage_curve(0), true);
+                    let s = self.shape_for(p.stage_curve(0));
+                    self.value = self.seg_from + (1.0 - self.seg_from) * s.rise(self.pos as f32);
                 }
             }
             EnvStage::Hold => {
                 self.value = 1.0;
-                self.counter -= 1.0;
-                if self.counter <= 0.0 {
+                self.elapsed += 1.0;
+                if self.elapsed >= stage_samples(p.hold_ms, sample_rate) {
                     self.stage = EnvStage::Decay;
-                    self.raw = 1.0;
+                    self.pos = 1.0;
                 }
             }
             EnvStage::Decay => {
-                self.raw -= stage_inc(p.decay_ms, sample_rate);
-                if self.raw <= 0.0 {
+                self.pos -= stage_inc(p.decay_ms, sample_rate);
+                if self.pos <= 0.0 {
                     self.value = sustain;
-                    self.raw = 0.0;
+                    self.pos = 0.0;
                     if p.looping {
                         self.stage = EnvStage::Attack;
                         self.seg_from = sustain;
@@ -397,28 +481,34 @@ impl EnvState {
                         self.stage = EnvStage::Sustain;
                     }
                 } else {
-                    self.value = sustain + (1.0 - sustain) * fall_remaining(self.raw, p.stage_curve(1));
+                    let s = self.shape_for(p.stage_curve(1));
+                    self.value = sustain + (1.0 - sustain) * s.fall(self.pos as f32);
                 }
             }
             EnvStage::Sustain => {
                 self.value = sustain;
                 if p.looping {
                     self.stage = EnvStage::Attack;
-                    self.raw = 0.0;
+                    self.pos = 0.0;
                     self.seg_from = sustain;
                 }
             }
             EnvStage::Release => {
-                let end = p.end.clamp(0.0, 1.0);
-                self.raw -= stage_inc(p.release_ms, sample_rate);
-                if self.raw <= 0.0 {
+                let end = if is_amp { 0.0 } else { p.end.clamp(0.0, 1.0) };
+                self.pos -= stage_inc(p.release_ms, sample_rate);
+                let s = self.shape_for(p.stage_curve(2));
+                let v = end + (self.seg_from - end) * s.fall(self.pos.max(0.0) as f32);
+                if self.pos <= 0.0 || (is_amp && v * v < AMP_FLOOR) {
                     self.value = end;
-                    self.raw = 0.0;
+                    self.pos = 0.0;
                     self.stage = EnvStage::Idle;
                 } else {
-                    self.value = end + (self.seg_from - end) * fall_remaining(self.raw, p.stage_curve(2));
+                    self.value = v;
                 }
             }
+        }
+        if self.value.abs() < 1e-15 {
+            self.value = 0.0;
         }
         if is_amp {
             self.value * self.value
@@ -556,8 +646,12 @@ impl LegacyEnvs {
         }
     }
 
-    /// Takes an old-format envelope param; false for any other id.
+    /// Takes an old-format envelope param; false for any other id. Non-finite values are dropped.
     pub fn take(&mut self, id: u32, v: f32) -> bool {
+        let owned = env_of(id).is_some() || (CURVE_PARAM_BASE..=2421).contains(&id);
+        if owned && !v.is_finite() {
+            return true;
+        }
         if let Some((i, k)) = env_of(id) {
             if k < 8 {
                 self.base[i][k as usize] = v;
@@ -572,8 +666,9 @@ impl LegacyEnvs {
         false
     }
 
-    /// Same times, sustain, delay and loop; the curves become their nearest Serum curves.
-    pub fn apply(&self, envs: &mut [EnvParams; NUM_ENVS]) {
+    /// Same times, sustain, delay and loop; the curves become the same Serum curves. `mono`: the old
+    /// MONO retrigger continued from the current level, every other old retrigger restarted from 0.
+    pub fn apply(&self, envs: &mut [EnvParams; NUM_ENVS], mono: bool) {
         for (i, e) in envs.iter_mut().enumerate() {
             let b = &self.base[i];
             let c = |s: usize| (b[6] + self.curves[i][s]).clamp(-1.0, 1.0);
@@ -589,10 +684,51 @@ impl LegacyEnvs {
                 atk_curve: legacy_curve(c(0), true),
                 dec_curve: legacy_curve(c(1), false),
                 rel_curve: legacy_curve(c(2), false),
+                steal_restart: !mono,
                 ..EnvParams::default()
             };
         }
     }
+}
+
+/// Knob offset that reaches, at full source, where an old matrix depth `amt` took an envelope field:
+/// times moved along a log law (attack 0.5..5000 ms, decay and release 5..8000 ms), hold linearly over
+/// 0..2000 ms and the curve offset by `4^(2m)`. Sustain and delay keep their linear law. Unclamped.
+pub fn legacy_mod_offset(p: &EnvParams, field: u32, amt: f32) -> f32 {
+    if !amt.is_finite() {
+        return 0.0;
+    }
+    let log = |ms: f32, lo: f32, hi: f32| {
+        let r = (hi / lo).ln();
+        lo * ((((ms.max(lo) / lo).ln() / r) + amt).clamp(0.0, 1.0) * r).exp()
+    };
+    let to = |base: f32, end: f32| ms_to_knob(end) - ms_to_knob(base);
+    match field {
+        F_ATTACK => to(p.attack_ms, log(p.attack_ms, 0.5, 5000.0)),
+        F_HOLD => to(p.hold_ms, (p.hold_ms + amt * 2000.0).clamp(0.0, 2000.0)),
+        F_DECAY => to(p.decay_ms, log(p.decay_ms, 5.0, 8000.0)),
+        F_RELEASE => to(p.release_ms, log(p.release_ms, 5.0, 8000.0)),
+        F_CURVE => 0.5 * amt,
+        _ => amt,
+    }
+}
+
+/// Rows aimed at an envelope field in an old patch or factory preset get the depth that reaches the
+/// old law's full-scale endpoint, in the current convention (a bipolar row sweeps +/-amount/2), clamped
+/// once. `old_bipolar`: bipolar depths are still the pre-BSP7 +/-amount; otherwise they are already
+/// doubled, as factory rows are. Returns the rows converted (bit per slot).
+pub fn migrate_legacy_mods(slots: &mut [crate::modulation::ModSlot], envs: &[EnvParams; NUM_ENVS], old_bipolar: bool) -> u64 {
+    let mut rows = 0u64;
+    for (n, s) in slots.iter_mut().enumerate() {
+        let Some((i, k)) = env_of(s.dest) else { continue };
+        let reach = if s.bipolar && !old_bipolar { 0.5 * s.amount } else { s.amount };
+        let off = legacy_mod_offset(&envs[i], k, reach);
+        s.amount = (if s.bipolar { 2.0 * off } else { off }).clamp(-1.0, 1.0);
+        if n < 64 {
+            rows |= 1 << n;
+        }
+    }
+    rows
 }
 
 // ---- Panel: knobs, readouts, graph, curve handles ----
@@ -638,6 +774,25 @@ pub fn knob_value(env: usize, p: &EnvParams, field: u32, pos: f32) -> f32 {
         f if time_stage(f).is_some() => knob_to_ms(pos),
         F_DELAY => pos * DELAY_MAX_MS,
         _ => pos,
+    }
+}
+
+/// Knob position the engine runs at with matrix offset `offset` (a knob fraction) on the knob's param:
+/// times move along the knob law, BPM note values show the note nearest the modulated time.
+pub fn knob_mod_pos(env: usize, p: &EnvParams, field: u32, offset: f32, bpm: f32) -> f32 {
+    let mut envs = [EnvParams::default(); NUM_ENVS];
+    envs[env] = *p;
+    let value = get_param(&envs, knob_param(env, p, field)).unwrap_or(0.0);
+    let pos = knob_pos(env, p, field, value);
+    if !offset.is_finite() || offset == 0.0 {
+        return pos;
+    }
+    match time_stage(field) {
+        Some(s) if p.bpm_sync => {
+            let ms = knob_to_ms(ms_to_knob(division_ms(p.divs[s], bpm)) + offset);
+            nearest_division(ms, bpm) as f32 / DIV_MAX as f32
+        }
+        _ => (pos + offset).clamp(0.0, 1.0),
     }
 }
 
@@ -692,8 +847,24 @@ pub const GRAPH_MAX_GRID: usize = 64;
 pub const GRAPH_LEN: usize =
     GRAPH_HEADER + 2 * GRAPH_NODES + 3 * GRAPH_HANDLES + GRAPH_MAX_GRID + 2 * (3 * GRAPH_SEG_POINTS + 4);
 
-/// x (0..1 of the auto-zoomed width) and y (drawn level 0..1) of the envelope at `bpm`.
-pub fn graph(env: usize, p: &EnvParams, bpm: f32, beat_grid: bool, out: &mut [f32]) -> usize {
+/// Width in ms of the auto-zoomed (locked) graph.
+pub fn auto_view_ms(p: &EnvParams, bpm: f32) -> f32 {
+    let q = p.resolved(bpm);
+    let [a, h, d, r] = q.times_ms();
+    let timed = q.delay_ms + a + h + d + r;
+    (timed + (timed * 0.25).max(1.0)).max(1.0)
+}
+
+/// Unlocked zoom (manual p.185): dragging up by `dy` pixels zooms in, down zooms out. `view_ms` 0 is
+/// the locked auto-fit view.
+pub fn zoom_view(p: &EnvParams, bpm: f32, view_ms: f32, dy: f32) -> f32 {
+    let from = if view_ms > 0.0 { view_ms } else { auto_view_ms(p, bpm) };
+    (from * 2.0_f32.powf(-dy / 80.0)).clamp(1.0, 4.0 * TIME_MAX_MS)
+}
+
+/// x (0..1 of the view width) and y (drawn level 0..1) of the envelope at `bpm`. `view_ms` 0 auto-fits
+/// the whole envelope (locked); otherwise the view is that many ms wide and points past it have x > 1.
+pub fn graph(env: usize, p: &EnvParams, bpm: f32, beat_grid: bool, view_ms: f32, out: &mut [f32]) -> usize {
     if out.len() < GRAPH_LEN {
         return 0;
     }
@@ -702,9 +873,10 @@ pub fn graph(env: usize, p: &EnvParams, bpm: f32, beat_grid: bool, out: &mut [f3
     let dl = q.delay_ms;
     let timed = dl + a + h + d + r;
     let sus_w = (timed * 0.25).max(1.0);
-    let total = (timed + sus_w).max(1.0);
-    let xs = [dl, dl + a, dl + a + h, dl + a + h + d, dl + a + h + d + sus_w, total].map(|t| t / total);
-    let (s, start, end) = (q.sustain, q.start, q.end);
+    let span = (timed + sus_w).max(1.0);
+    let total = if view_ms > 0.0 { view_ms } else { span };
+    let xs = [dl, dl + a, dl + a + h, dl + a + h + d, dl + a + h + d + sus_w, span].map(|t| t / total);
+    let (s, start, end) = (q.sustain, q.start, amp_end(env, &q));
     let ys = [start, 1.0, 1.0, s, s, end];
     let mut o = GRAPH_HEADER;
     for k in 0..GRAPH_NODES {
@@ -766,9 +938,18 @@ pub fn graph(env: usize, p: &EnvParams, bpm: f32, beat_grid: bool, out: &mut [f3
     o + 2 * n
 }
 
+/// Level the release lands on: ENV 1 (the amp) always releases to 0.
+pub fn amp_end(env: usize, p: &EnvParams) -> f32 {
+    if env == 0 {
+        0.0
+    } else {
+        p.end
+    }
+}
+
 /// Curve param value that puts the `stage` handle (0 attack, 1 decay, 2 release) at drawn level `y`.
-pub fn curve_from_handle(p: &EnvParams, stage: usize, y: f32) -> f32 {
-    let (from, to) = [(p.start, 1.0), (1.0, p.sustain), (p.sustain, p.end)][stage.min(2)];
+pub fn curve_from_handle(env: usize, p: &EnvParams, stage: usize, y: f32) -> f32 {
+    let (from, to) = [(p.start, 1.0), (1.0, p.sustain), (p.sustain, amp_end(env, p))][stage.min(2)];
     let own = [p.atk_curve, p.dec_curve, p.rel_curve][stage.min(2)];
     if (to - from).abs() < 1e-4 {
         return own;

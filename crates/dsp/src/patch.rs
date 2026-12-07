@@ -165,7 +165,7 @@ impl BassSynthEngine {
             }
         }
         if pre_serum_env {
-            old_envs.apply(&mut self.env_params);
+            old_envs.apply(&mut self.env_params, self.mono_mode);
         }
         if !reference_seq {
             self.apply_legacy_seq();
@@ -201,8 +201,19 @@ impl BassSynthEngine {
                 slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
             }
         }
-        if !current {
-            self.mod_bipolar_upgrade();
+        // Rows on envelope fields get the old law's reach in the current convention in one step (bipolar
+        // rows included); every other bipolar row before BSP7 doubles its depth.
+        let env_rows = if pre_serum_env && !self.mod_locked {
+            crate::envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, true)
+        } else {
+            0
+        };
+        if !current && !self.mod_locked {
+            for (i, slot) in self.mod_slots.iter_mut().enumerate() {
+                if slot.bipolar && env_rows & (1 << i) == 0 {
+                    slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
+                }
+            }
         }
         if legacy {
             // Glide was a time constant and BLEND was the side level with the center at full.

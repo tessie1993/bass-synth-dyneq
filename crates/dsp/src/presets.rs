@@ -1101,7 +1101,7 @@ static FACTORY: [FactoryPreset; 129] = [
         name: "Round Sub House",
         category: "Organic House",
         params: &[
-            (MASTER, 0.660), (MONO, 1.0), (LEGATO, 1.0), (GLIDE, 40.0), (VELO, 0.3),
+            (MASTER, 0.658), (MONO, 1.0), (LEGATO, 1.0), (GLIDE, 40.0), (VELO, 0.3),
             (A + BANK, SUB_HARM), (A + POS, 0.18), (A + LVL, 0.9),
             (SUB + ON, 1.0), (SUB_SHAPE, 0.0), (SUB_OCT, 0.0), (SUB_LVL, 0.35), (SUB_ROUTE, R_DIRECT),
             (F1 + ON, 1.0), (F1 + TYPE, MG_LADDER), (F1 + CUT, 160.0), (F1 + RES, 0.1), (F1 + DRV, 0.35), (F1 + KEY, 0.6),

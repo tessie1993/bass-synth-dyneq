@@ -46,6 +46,55 @@ pub struct ParamMeta {
     pub unit: &'static str,
     pub log: bool,
     pub kind: Kind,
+    pub taper: Taper,
+}
+
+/// How a value maps to a 0..1 control position and how it reads, beyond `log`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taper {
+    Linear = 0,
+    /// Envelope times: position = (ms / max)^(1/5), the 32 s · knob⁵ law.
+    Time5 = 1,
+    /// Envelope levels: position = value, read as value² (dB or %), as on the ENV panel.
+    Level2 = 2,
+}
+
+/// 0..1 control position of `v` (host automation, MIDI CC, faders).
+pub fn to_norm(m: &ParamMeta, v: f32) -> f32 {
+    let v = v.clamp(m.min, m.max);
+    match m.taper {
+        Taper::Time5 => (v / m.max).powf(0.2),
+        _ if m.log && m.min > 0.0 => (v / m.min).ln() / (m.max / m.min).ln(),
+        _ => (v - m.min) / (m.max - m.min).max(1e-9),
+    }
+    .clamp(0.0, 1.0)
+}
+
+/// Value at control position `n`, the inverse of `to_norm`.
+pub fn from_norm(m: &ParamMeta, n: f32) -> f32 {
+    let n = n.clamp(0.0, 1.0);
+    match m.taper {
+        Taper::Time5 => m.max * n.powi(5),
+        _ if m.log && m.min > 0.0 => m.min * (m.max / m.min).powf(n),
+        _ => m.min + n * (m.max - m.min),
+    }
+}
+
+/// Readout for params whose taper sets the display (times, levels²); false for the others.
+pub fn format_value(m: &ParamMeta, v: f32, out: &mut String) -> bool {
+    match m.taper {
+        Taper::Time5 => envelope::format_ms(v, out),
+        Taper::Level2 => envelope::format_level(v, false, out),
+        Taper::Linear => return false,
+    }
+    true
+}
+
+/// The row for `id`, from a table built once.
+pub fn meta(id: u32) -> Option<&'static ParamMeta> {
+    static TABLE: std::sync::OnceLock<Vec<ParamMeta>> = std::sync::OnceLock::new();
+    let t = TABLE.get_or_init(param_table);
+    t.binary_search_by_key(&id, |m| m.id).ok().map(|i| &t[i])
 }
 
 use Kind::{Bool, Enum, Float, Int};
@@ -233,7 +282,13 @@ impl Table {
     #[allow(clippy::too_many_arguments)]
     fn def(&mut self, id: u32, name: impl Into<String>, min: f32, max: f32, step: f32, unit: &'static str, log: bool, kind: Kind) {
         let name = name.into();
-        self.0.insert(id, ParamMeta { id, name, min, max, default: 0.0, step, unit, log, kind });
+        let taper = Taper::Linear;
+        self.0.insert(id, ParamMeta { id, name, min, max, default: 0.0, step, unit, log, kind, taper });
+    }
+    fn taper(&mut self, id: u32, taper: Taper) {
+        if let Some(m) = self.0.get_mut(&id) {
+            m.taper = taper;
+        }
     }
     fn toggle(&mut self, id: u32, name: impl Into<String>) {
         self.def(id, name, 0.0, 1.0, 1.0, "", false, Bool);
@@ -281,6 +336,8 @@ fn global(t: &mut Table) {
         let x = envelope::extra_id(e as usize, 0);
         t.def(x, format!("ENV {} Start", e + 1), 0.0, 1.0, 0.005, "", false, Float);
         t.def(x + 1, format!("ENV {} End", e + 1), 0.0, 1.0, 0.005, "", false, Float);
+        t.taper(x, Taper::Level2);
+        t.taper(x + 1, Taper::Level2);
         t.toggle(x + 2, format!("ENV {} BPM", e + 1));
         t.toggle(x + 3, format!("ENV {} Voice Steal Retrigger", e + 1));
         for (k, n) in ["Attack", "Hold", "Decay", "Release"].iter().enumerate() {
@@ -427,6 +484,10 @@ fn filters_envs_lfos(t: &mut Table) {
         t.def(b + 5, format!("{l} Delay"), 0.0, envelope::DELAY_MAX_MS, 1.0, "ms", false, Float);
         t.def(b + 6, format!("{l} Curve Offset"), -1.0, 1.0, 0.01, "", false, Float);
         t.toggle(b + 7, format!("{l} Loop"));
+        for f in [0, 1, 2, 4] {
+            t.taper(b + f, Taper::Time5);
+        }
+        t.taper(b + 3, Taper::Level2);
     }
     for l in 0..10u32 {
         let b = if l < 4 { 230 + l * 10 } else { 1100 + (l - 4) * 10 };

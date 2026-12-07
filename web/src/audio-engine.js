@@ -1603,11 +1603,27 @@ export class BassSynthAudioEngine {
     return new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.engine_text_ptr(this._shadowPtr), len).slice());
   }
 
-  envGraph(env, beatGrid) {
+  // viewMs 0: the locked auto-fit view; otherwise the unlocked view's width in ms.
+  envGraph(env, beatGrid, viewMs = 0) {
     const x = this._envEx('env_graph');
     if (!x) return null;
-    const n = x.env_graph(this._shadowPtr, env >>> 0, beatGrid ? 1 : 0);
+    const n = x.env_graph(this._shadowPtr, env >>> 0, beatGrid ? 1 : 0, Number(viewMs) || 0);
     return new Float32Array(x.memory.buffer, x.engine_ext_pcm_ptr(this._shadowPtr), n).slice();
+  }
+
+  envKnobModPos(env, field, offset) {
+    const x = this._envEx('env_knob_mod_pos');
+    return x ? x.env_knob_mod_pos(this._shadowPtr, env >>> 0, field >>> 0, Number(offset) || 0) : 0;
+  }
+
+  envZoom(env, viewMs, dy) {
+    const x = this._envEx('env_zoom');
+    return x ? x.env_zoom(this._shadowPtr, env >>> 0, Number(viewMs) || 0, Number(dy) || 0) : 0;
+  }
+
+  paramFromNorm(id, n) {
+    const x = this._envEx('param_from_norm');
+    return x ? x.param_from_norm(id >>> 0, Number(n)) : null;
   }
 
   envCurveFromHandle(env, stage, level) {
@@ -1912,10 +1928,8 @@ export class BassSynthAudioEngine {
     if (id == null) return false;
     const meta = PARAM_META[id];
     if (!meta) return false;
-    const v = meta.log && meta.min > 0
-      ? meta.min * Math.pow(meta.max / meta.min, value01)
-      : meta.min + (meta.max - meta.min) * value01;
-    this.setParam(id, v, false);
+    const v = this.paramFromNorm(id, value01);
+    this.setParam(id, v ?? meta.min + (meta.max - meta.min) * value01, false);
     return true;
   }
 

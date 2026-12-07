@@ -424,6 +424,9 @@ struct Voice {
     lfo_free_off: [f64; NUM_LFOS],
     /// Matrix offsets on envelope times/levels and LFO smooth/phase/delay/rise, applied the next sample.
     env_mod: [[f32; ENV_MOD_FIELDS]; NUM_ENVS],
+    /// Envelopes (re)triggered since the last sample: their first sample is run again once this
+    /// sample's matrix offsets are known, so DELAY / HOLD modulation counts from note-on.
+    env_fresh: bool,
     lfo_mod: [[f32; LFO_MOD_FIELDS]; NUM_LFOS],
     lfo_phase_off: [f32; NUM_LFOS],
     glide_from: f32,
@@ -464,6 +467,7 @@ impl Voice {
             lfo_rate_oct: [0.0; NUM_LFOS],
             lfo_free_off: [0.0; NUM_LFOS],
             env_mod: [[0.0; ENV_MOD_FIELDS]; NUM_ENVS],
+            env_fresh: false,
             lfo_mod: [[0.0; LFO_MOD_FIELDS]; NUM_LFOS],
             lfo_phase_off: [0.0; NUM_LFOS],
             glide_from: 36.0,
@@ -794,12 +798,14 @@ impl BassSynthEngine {
                 self.set_param(id, v);
             }
         }
-        old_envs.apply(&mut self.env_params);
+        old_envs.apply(&mut self.env_params, self.mono_mode);
         if !self.mod_locked {
             for (slot, md) in self.mod_slots.iter_mut().zip(p.mods) {
                 *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
                 slot.aux = md.aux;
             }
+            // Factory rows store bipolar depths already doubled (`mb`): their old reach is half of that
+            envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, false);
         }
         for &(l, pts) in p.graphs {
             self.lfo_params[l].graph = LfoGraph::from_points(pts);
@@ -1120,6 +1126,7 @@ impl BassSynthEngine {
             for ei in 0..NUM_ENVS {
                 if !overlap || self.legato == self.env_legato_inv[ei] {
                     v.envs[ei].note_on(!was_active || self.env_params[ei].steal_restart);
+                    v.env_fresh = true;
                 }
             }
             if !was_active {
@@ -1219,6 +1226,7 @@ impl BassSynthEngine {
             }
         }
         v.env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
+        v.env_fresh = true;
         v.lfo_mod = [[0.0; LFO_MOD_FIELDS]; NUM_LFOS];
         if let (true, Some((lfos, phase_off, free_off))) = (legato_note, donor_lfos) {
             v.lfos = lfos;
@@ -1734,6 +1742,9 @@ impl BassSynthEngine {
                 }
 
                 // Process Envelopes
+                let env_rerun = env_dest_used && v.env_fresh;
+                let env_before = v.envs;
+                v.env_fresh = false;
                 let mut env_vals = [0.0_f32; NUM_ENVS];
                 for ei in 0..NUM_ENVS {
                     env_vals[ei] = if env_dest_used {
@@ -1742,7 +1753,7 @@ impl BassSynthEngine {
                         v.envs[ei].process(&env_run[ei], sr, ei == 0)
                     };
                 }
-                let amp_env = env_vals[0];
+                let mut amp_env = env_vals[0];
                 // The squared curve is only the amp law; as a source ENV 1 is the drawn level
                 env_vals[0] = v.envs[0].value;
                 if !v.envs[0].is_active() {
@@ -1990,6 +2001,15 @@ impl BassSynthEngine {
                         }
                         _ if eq_slot[si] => eq_voice_mod(&mut mt, id, val),
                         _ => {}
+                    }
+                }
+                if env_rerun {
+                    v.envs = env_before;
+                    for ei in 0..NUM_ENVS {
+                        let x = v.envs[ei].process(&env_with_mod(&env_run[ei], &v.env_mod[ei]), sr, ei == 0);
+                        if ei == 0 {
+                            amp_env = x;
+                        }
                     }
                 }
                 mt.pitch_st = (self.pitch_bend_st + mt.pitch_st).clamp(-24.0, 24.0) - self.pitch_bend_st;

@@ -25,7 +25,7 @@ pub const T_EQ_EDGE_SLOPES: u32 = 6;
 pub const T_EQ_BAND_SLOPES: u32 = 7;
 const TABLE_COUNT: usize = 8;
 
-/// Numbers per param row: id, min, max, default, step, unit index, flags, reserved.
+/// Numbers per param row: id, min, max, default, step, unit index, flags, taper (`param_meta::Taper`).
 pub const PARAM_ROW: usize = 8;
 pub const FLAG_LOG: f64 = 4.0;
 pub const FLAG_MOD_DEST: f64 = 8.0;
@@ -61,7 +61,7 @@ fn params() -> Table {
         if fx_switch_spec(m.id).is_some() {
             flags += FLAG_FX_SWITCH;
         }
-        nums.extend([m.id as f64, clean(m.min), clean(m.max), clean(m.default), clean(m.step), unit as f64, flags, 0.0]);
+        nums.extend([m.id as f64, clean(m.min), clean(m.max), clean(m.default), clean(m.step), unit as f64, flags, m.taper as u32 as f64]);
     }
     Table { nums, text: lines(rows.iter().map(|m| m.name.as_str())) }
 }
