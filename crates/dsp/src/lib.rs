@@ -37,6 +37,7 @@ pub mod patch;
 #[rustfmt::skip]
 pub mod presets;
 pub mod capture;
+pub mod history;
 pub mod seqapply;
 pub mod seqbank;
 pub mod session;
