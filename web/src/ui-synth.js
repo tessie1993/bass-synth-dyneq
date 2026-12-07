@@ -1805,143 +1805,297 @@ export function mountSynthUi(container, engine) {
   envCanvas.style.touchAction = 'none';
   envCard.appendChild(envCanvas);
 
+  const ENV_KNOB_LABELS = ['ATK', 'HOLD', 'DEC', 'SUS', 'REL', 'DELAY', 'START', 'END'];
+  const ENV_LEVEL_FIELDS = [3, 6, 7];
+  const envBpmId = (e) => PARAM_ID.ENV_EXTRA_BASE + e * 10 + 2;
+  const envStealId = (e) => PARAM_ID.ENV_EXTRA_BASE + e * 10 + 3;
+  const envCurveId = (e, stage) => PARAM_ID.ENV_STAGE_CURVE_BASE + e * 3 + stage;
+  const envKnobs = [];
+  let envLevelDb = true;
+  let envBeatGrid = false;
+  let envDirty = true;
+  let envDrag = -1;
+  let envHover = -1;
+  let lastEnvTelemetry = null;
+
+  // Knob position, readout and param value all come from the engine (knob law, BPM note values, dB or %)
+  function mountEnvKnob(parent, e, f) {
+    let startedUndo = false;
+    const k = createKnob(parent, {
+      label: ENV_KNOB_LABELS[f],
+      min: 0,
+      max: 1,
+      value: engine.envKnobGet(e, f),
+      size: 42,
+      color: f >= 6 ? '#8bcaf3' : '#2ba6e1',
+      format: (pos) => engine.envKnobReadout(e, f, pos, envLevelDb),
+      modAssign: {
+        onLongPress: (anchor) => openKnobMenu(engine.envKnobParam(e, f), anchor),
+        onTypeValue: () => typeParamValue(engine.envKnobParam(e, f)),
+      },
+      onStart: () => {
+        if (!startedUndo) {
+          engine.pushUndo();
+          startedUndo = true;
+        }
+      },
+      onChange: (pos) => engine.setParam(engine.envKnobParam(e, f), engine.envKnobValue(e, f, pos), false),
+      onEnd: () => {
+        startedUndo = false;
+      },
+    });
+    envKnobs.push(() => k.setValue(engine.envKnobGet(e, f)));
+    const id = envParam(e, f);
+    if (f < 6) {
+      k.el.dataset.paramId = String(id);
+      if (isModDest(id)) k.el.classList.add('is-mod-dest');
+      if (!knobRegistry.has(id)) knobRegistry.set(id, []);
+      // Mod rings arrive in param units; the engine moves times along the knob law, so shift the position
+      knobRegistry.get(id).push({
+        setModulation(depth, live, color) {
+          const m = PARAM_META[id];
+          if (live == null || !m) return k.setModulation(0, null);
+          const off = (live - engine.getParam(id)) / (m.max - m.min || 1);
+          k.setModulation(depth, Math.max(0, Math.min(1, engine.envKnobGet(e, f) + off)), color);
+        },
+      });
+    }
+    if (ENV_LEVEL_FIELDS.includes(f)) {
+      const lbl = k.el.querySelector('.knob-label');
+      if (lbl) {
+        lbl.title = 'Show levels in dB or %';
+        lbl.style.cursor = 'pointer';
+        lbl.addEventListener('click', () => {
+          envLevelDb = !envLevelDb;
+          envSyncAll();
+        });
+      }
+    }
+  }
+
   const envPanes = [];
   for (let e = 0; e < NUM_ENVS; e++) {
     const pane = document.createElement('div');
     pane.className = 's2-env-pane' + (e === 0 ? ' is-active' : '');
     const row = document.createElement('div');
     row.className = 's2-knob-row';
-    mountParamKnob(row, envParam(e, 0), { label: 'ATK', size: 42, color: '#2ba6e1' });
-    mountParamKnob(row, envParam(e, 1), { label: 'HOLD', size: 42, color: '#2ba6e1' });
-    mountParamKnob(row, envParam(e, 2), { label: 'DEC', size: 42, color: '#2ba6e1' });
-    mountParamKnob(row, envParam(e, 3), { label: 'SUS', size: 42, color: '#2ba6e1' });
-    mountParamKnob(row, envParam(e, 4), { label: 'REL', size: 42, color: '#2ba6e1' });
-    mountParamKnob(row, envParam(e, 5), { label: 'DELAY', size: 42, color: '#2ba6e1' });
-    mountParamKnob(row, envParam(e, 6), { label: 'CURVE', size: 42, color: '#2ba6e1' });
-    mountParamKnob(row, PARAM_ID.ENV_STAGE_CURVE_BASE + e * 3, { label: 'A CRV', size: 34, color: '#8bcaf3' });
-    mountParamKnob(row, PARAM_ID.ENV_STAGE_CURVE_BASE + e * 3 + 1, { label: 'D CRV', size: 34, color: '#8bcaf3' });
-    mountParamKnob(row, PARAM_ID.ENV_STAGE_CURVE_BASE + e * 3 + 2, { label: 'R CRV', size: 34, color: '#8bcaf3' });
+    for (let f = 0; f < ENV_KNOB_LABELS.length; f++) mountEnvKnob(row, e, f);
+    const bpm = document.createElement('button');
+    bpm.type = 'button';
+    bpm.className = 's2-toggle is-cyan';
+    bpm.title = 'BPM: times follow the tempo as note values; switching snaps each time to the nearest one';
+    bpm.addEventListener('click', () => {
+      engine.pushUndo();
+      engine.envSetBpm(e, engine.getParam(envBpmId(e)) < 0.5);
+    });
+    const bpmSync = () => {
+      const on = engine.getParam(envBpmId(e)) >= 0.5;
+      bpm.textContent = on ? 'BPM' : 'MS';
+      bpm.classList.toggle('is-active', on);
+      bpm.setAttribute('aria-pressed', on ? 'true' : 'false');
+    };
+    registerSync(envBpmId(e), bpmSync);
+    bpmSync();
+    row.appendChild(bpm);
     row.appendChild(makeToggle(envParam(e, 7), 'LOOP', 'is-cyan'));
     const legInv = makeToggle(PARAM_ID.ENV_LEGATO_INV_BASE + e, 'LEG INV', 'is-cyan');
     legInv.title = 'Legato Inverted: this envelope does the opposite of the LEGATO switch on overlapping notes';
     row.appendChild(legInv);
+    const steal = makeToggle(envStealId(e), 'STEAL RTRG', 'is-cyan');
+    steal.title = 'Voice Steal Retrigger: a stolen voice restarts from START instead of its current level';
+    row.appendChild(steal);
     pane.appendChild(row);
     envCard.appendChild(pane);
     envPanes.push(pane);
   }
 
-  let lastEnvTelemetry = null;
+  // envelope::graph layout: header, 6 nodes (x, y), 3 curve handles (x, y, id), grid, polyline
+  const G_NODES = 4;
+  const G_HANDLES = 16;
+  const G_GRID = 25;
+  const G_POLY = 89;
+  const envGeom = () => ({ x0: 8, span: envCanvas.width - 16, yTop: 12, yBot: envCanvas.height - 10 });
+  const envXY = (g, x, y) => [g.x0 + x * g.span, g.yBot - y * (g.yBot - g.yTop)];
   const drawEnvCanvas = (telemetry) => {
     if (telemetry) lastEnvTelemetry = telemetry;
+    if (envDirty) {
+      envDirty = false;
+      for (let i = 0; i < envKnobs.length; i++) envKnobs[i]();
+    }
     const ctx = envCanvas.getContext('2d');
-    if (!ctx) return;
+    const d = engine.envGraph(activeEnvIdx, envBeatGrid);
+    if (!ctx || !d || d.length < G_POLY) return;
+    const g = envGeom();
     const w = envCanvas.width;
     const h = envCanvas.height;
     ctx.fillStyle = '#1b2229';
     ctx.fillRect(0, 0, w, h);
-
     ctx.strokeStyle = 'rgba(139, 202, 243, 0.1)';
     ctx.lineWidth = 1;
-    for (let x = 0.25; x < 1; x += 0.25) {
+    for (let i = 0; i < d[1]; i++) {
+      const x = Math.round(g.x0 + d[G_GRID + i] * g.span) + 0.5;
       ctx.beginPath();
-      ctx.moveTo(w * x, 0);
-      ctx.lineTo(w * x, h);
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
       ctx.stroke();
     }
-
-    const atk = engine.getParam(envParam(activeEnvIdx, 0));
-    const hold = engine.getParam(envParam(activeEnvIdx, 1));
-    const dec = engine.getParam(envParam(activeEnvIdx, 2));
-    const sus = engine.getParam(envParam(activeEnvIdx, 3));
-    const rel = engine.getParam(envParam(activeEnvIdx, 4));
-    const dly = engine.getParam(envParam(activeEnvIdx, 5));
-    const curve = engine.getParam(envParam(activeEnvIdx, 6));
-    const looping = engine.getParam(envParam(activeEnvIdx, 7)) >= 0.5;
-    const stageCurve = (k) =>
-      Math.max(-1, Math.min(1, curve + engine.getParam(PARAM_ID.ENV_STAGE_CURVE_BASE + activeEnvIdx * 3 + k)));
-
-    const normTime = (ms, maxMs) => Math.sqrt(Math.max(0, ms) / maxMs);
-    const segA = 0.04 + normTime(atk, 5000) * 0.25;
-    const segH = normTime(hold, 2000) * 0.14;
-    const segD = 0.06 + normTime(dec, 8000) * 0.28;
-    const segR = 0.06 + normTime(rel, 8000) * 0.27;
-    const segDly = normTime(dly, 2000) * 0.18;
-    const total = Math.max(1, segDly + segA + segH + segD + 0.15 + segR);
-
-    const x0 = 8;
-    const yBot = h - 10;
-    const yTop = 12;
-    const span = w - 16;
-
-    const xDly = x0 + (segDly / total) * span;
-    const xA = xDly + (segA / total) * span;
-    const xH = xA + (segH / total) * span;
-    const xD = xH + (segD / total) * span;
-    const xS = xD + (0.15 / total) * span;
-    const xR = xS + (segR / total) * span;
-    const ySus = yBot - sus * (yBot - yTop);
-
-    ctx.beginPath();
-    ctx.moveTo(x0, yBot);
-    ctx.lineTo(xDly, yBot);
-    // Same stage shapes as the engine: a rising power curve, falling stages land exactly on their target
-    const seg = (xa, xb, ya, yb, stage) => {
-      const pw = Math.pow(4, -stageCurve(stage));
-      for (let i = 1; i <= 24; i++) {
-        const t = i / 24;
-        const n = stage === 0 ? Math.pow(t, pw) : 1 - Math.pow(1 - t, 3 * pw);
-        ctx.lineTo(xa + (xb - xa) * t, ya + (yb - ya) * n);
+    const poly = (src, scale) => {
+      ctx.beginPath();
+      for (let i = 0; i < src[0]; i++) {
+        const [x, y] = envXY(g, Math.min(1, src[G_POLY + 2 * i] * scale), src[G_POLY + 2 * i + 1]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
       }
     };
-    seg(xDly, xA, yBot, yTop, 0);
-    ctx.lineTo(xH, yTop);
-    seg(xH, xD, yTop, ySus, 1);
-    ctx.lineTo(xS, ySus);
-    seg(xS, xR, ySus, yBot, 2);
-    if (looping) {
-      ctx.save();
-      ctx.fillStyle = 'rgba(238, 253, 255, 0.6)';
-      ctx.font = '9px sans-serif';
-      ctx.fillText('LOOP', w - 34, 11);
-      ctx.restore();
+    if (activeEnvIdx > 0) {
+      const amp = engine.envGraph(0, envBeatGrid);
+      if (amp && amp.length >= G_POLY) {
+        poly(amp, amp[2] / d[2]);
+        ctx.strokeStyle = 'rgba(200, 210, 220, 0.25)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
     }
+    poly(d, 1);
     ctx.strokeStyle = '#2ba6e1';
     ctx.lineWidth = 2.2;
     ctx.stroke();
-
-    ctx.lineTo(x0, yBot);
+    ctx.lineTo(g.x0 + g.span, g.yBot);
+    ctx.lineTo(g.x0, g.yBot);
     ctx.closePath();
     ctx.fillStyle = 'rgba(43, 166, 225, 0.18)';
     ctx.fill();
-
-    // Breakpoint nodes
-    const pts = [
-      [xA, yTop],
-      [xH, yTop],
-      [xD, ySus],
-      [xR, yBot],
-    ];
     ctx.fillStyle = '#eefdff';
-    for (let i = 0; i < pts.length; i++) {
+    for (let i = 0; i < 6; i++) {
+      const [x, y] = envXY(g, d[G_NODES + 2 * i], d[G_NODES + 2 * i + 1]);
       ctx.beginPath();
-      ctx.arc(pts[i][0], pts[i][1], 3.2, 0, Math.PI * 2);
+      ctx.arc(x, y, 3.2, 0, Math.PI * 2);
       ctx.fill();
     }
-
-    // Live envelope level indicator from telemetry[797..800]
+    for (let i = 0; i < 3; i++) {
+      const [x, y] = envXY(g, d[G_HANDLES + 3 * i], d[G_HANDLES + 3 * i + 1]);
+      ctx.fillStyle = i === envHover || i === envDrag ? '#ff8a80' : '#e5484d';
+      ctx.fillRect(x - 3, y - 3, 6, 6);
+    }
+    const tags = [];
+    if (engine.getParam(envBpmId(activeEnvIdx)) >= 0.5) tags.push('BPM');
+    if (engine.getParam(envParam(activeEnvIdx, 7)) >= 0.5) tags.push('LOOP');
+    if (envBeatGrid) tags.push('BEATS');
+    ctx.fillStyle = 'rgba(238, 253, 255, 0.6)';
+    ctx.font = '9px sans-serif';
+    ctx.fillText(tags.join(' '), 8, 10);
     if (lastEnvTelemetry) {
       const lv = Math.max(0, Math.min(1, telEnv(lastEnvTelemetry, activeEnvIdx)));
       if (lv > 0.005) {
-        const barH = lv * (yBot - yTop);
+        const barH = lv * (g.yBot - g.yTop);
         ctx.fillStyle = 'rgba(139, 202, 243, 0.75)';
-        ctx.fillRect(w - 6, yBot - barH, 4, barH);
+        ctx.fillRect(w - 6, g.yBot - barH, 4, barH);
       }
     }
   };
+  const envSyncAll = () => {
+    envDirty = true;
+    drawEnvCanvas();
+  };
 
+  // Curve handles are mouse/pen only; the engine turns the dragged level into the stage's curve value
+  const envPointer = (ev) => {
+    const r = envCanvas.getBoundingClientRect();
+    return [((ev.clientX - r.left) * envCanvas.width) / r.width, ((ev.clientY - r.top) * envCanvas.height) / r.height];
+  };
+  const envHandleAt = (ev) => {
+    const d = engine.envGraph(activeEnvIdx, envBeatGrid);
+    if (!d || d.length < G_POLY) return -1;
+    const g = envGeom();
+    const [px, py] = envPointer(ev);
+    for (let i = 0; i < 3; i++) {
+      const [x, y] = envXY(g, d[G_HANDLES + 3 * i], d[G_HANDLES + 3 * i + 1]);
+      if (Math.abs(px - x) < 8 && Math.abs(py - y) < 8) return i;
+    }
+    return -1;
+  };
+  envCanvas.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'touch' || ev.button !== 0) return;
+    const i = envHandleAt(ev);
+    if (i < 0) return;
+    ev.preventDefault();
+    envDrag = i;
+    engine.pushUndo();
+    envCanvas.setPointerCapture(ev.pointerId);
+  });
+  envCanvas.addEventListener('pointermove', (ev) => {
+    if (ev.pointerType === 'touch') return;
+    if (envDrag < 0) {
+      const i = envHandleAt(ev);
+      envCanvas.style.cursor = i >= 0 ? 'ns-resize' : '';
+      if (i !== envHover) {
+        envHover = i;
+        drawEnvCanvas();
+      }
+      return;
+    }
+    const g = envGeom();
+    const level = (g.yBot - envPointer(ev)[1]) / (g.yBot - g.yTop);
+    engine.setParam(envCurveId(activeEnvIdx, envDrag), engine.envCurveFromHandle(activeEnvIdx, envDrag, level), false);
+    drawEnvCanvas();
+  });
+  const envDragEnd = () => {
+    if (envDrag < 0) return;
+    envDrag = -1;
+    drawEnvCanvas();
+  };
+  envCanvas.addEventListener('pointerup', envDragEnd);
+  envCanvas.addEventListener('pointercancel', envDragEnd);
+  envCanvas.addEventListener('dblclick', (ev) => {
+    const i = envHandleAt(ev);
+    if (i < 0) return;
+    const id = envCurveId(activeEnvIdx, i);
+    engine.pushUndo();
+    engine.setParam(id, PARAM_META[id].default, true);
+  });
+  envCanvas.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    const e = activeEnvIdx;
+    const inv = PARAM_ID.ENV_LEGATO_INV_BASE + e;
+    showPopover(envCanvas, (menu, rerender) => {
+      popHead(menu, `ENV ${e + 1}`, '#2ba6e1');
+      popItem(
+        menu,
+        'Legato Inverted',
+        () => {
+          engine.pushUndo();
+          engine.setParam(inv, engine.getParam(inv) >= 0.5 ? 0 : 1, true);
+          rerender();
+        },
+        { checked: engine.getParam(inv) >= 0.5 }
+      );
+      popSep(menu);
+      for (const beats of [false, true]) {
+        popItem(
+          menu,
+          beats ? 'Grid: Beats' : 'Grid: Time',
+          () => {
+            envBeatGrid = beats;
+            drawEnvCanvas();
+            rerender();
+          },
+          { checked: envBeatGrid === beats }
+        );
+      }
+    });
+  });
+
+  // Any env param can change a knob's law (BPM mode) or the graph, so each one refreshes the panel
   for (let e = 0; e < NUM_ENVS; e++) {
-    for (let k = 0; k < 8; k++) {
-      registerSync(envParam(e, k), () => drawEnvCanvas());
+    const ids = [PARAM_ID.ENV_LEGATO_INV_BASE + e];
+    for (let k = 0; k < 8; k++) ids.push(envParam(e, k));
+    for (let k = 0; k < 3; k++) ids.push(envCurveId(e, k));
+    for (let k = 0; k < 10; k++) ids.push(PARAM_ID.ENV_EXTRA_BASE + e * 10 + k);
+    for (let i = 0; i < ids.length; i++) {
+      registerSync(ids[i], () => {
+        envDirty = true;
+        if (!bulkSync) drawEnvCanvas();
+      });
     }
   }
   modRow.appendChild(envCard);

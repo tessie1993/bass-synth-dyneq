@@ -1556,6 +1556,55 @@ export class BassSynthAudioEngine {
     return out;
   }
 
+  // ENV 1-4 panel (crates/wasm/src/env.rs): knob law, readouts, graph and curve handles come from Rust.
+  _envEx(name) {
+    const x = this._shadowExports;
+    return x && this._shadowPtr && typeof x[name] === 'function' ? x : null;
+  }
+
+  envKnobParam(env, field) {
+    const x = this._envEx('env_knob_param');
+    return x ? x.env_knob_param(this._shadowPtr, env >>> 0, field >>> 0) : 0;
+  }
+
+  envKnobGet(env, field) {
+    const x = this._envEx('env_knob_get');
+    return x ? x.env_knob_get(this._shadowPtr, env >>> 0, field >>> 0) : 0;
+  }
+
+  envKnobValue(env, field, pos) {
+    const x = this._envEx('env_knob_value');
+    return x ? x.env_knob_value(this._shadowPtr, env >>> 0, field >>> 0, Number(pos)) : 0;
+  }
+
+  envKnobReadout(env, field, pos, levelDb) {
+    const x = this._envEx('env_knob_readout');
+    if (!x) return '';
+    const len = x.env_knob_readout(this._shadowPtr, env >>> 0, field >>> 0, Number(pos), levelDb ? 1 : 0);
+    return new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.engine_text_ptr(this._shadowPtr), len).slice());
+  }
+
+  envGraph(env, beatGrid) {
+    const x = this._envEx('env_graph');
+    if (!x) return null;
+    const n = x.env_graph(this._shadowPtr, env >>> 0, beatGrid ? 1 : 0);
+    return new Float32Array(x.memory.buffer, x.engine_ext_pcm_ptr(this._shadowPtr), n).slice();
+  }
+
+  envCurveFromHandle(env, stage, level) {
+    const x = this._envEx('env_curve_from_handle');
+    return x ? x.env_curve_from_handle(this._shadowPtr, env >>> 0, stage >>> 0, Number(level)) : 50;
+  }
+
+  // BPM|MS switch: Rust returns the params the switch changes; each goes out as a normal param.
+  envSetBpm(env, on) {
+    const x = this._envEx('env_bpm_switch');
+    if (!x) return;
+    const n = x.env_bpm_switch(this._shadowPtr, env >>> 0, on ? 1 : 0);
+    const pairs = new Float32Array(x.memory.buffer, x.engine_ext_pcm_ptr(this._shadowPtr), 2 * n).slice();
+    for (let i = 0; i < n; i++) this.setParam(pairs[2 * i], pairs[2 * i + 1], false);
+  }
+
   getWavetablePreview(bank, frame) {
     const out = new Float32Array(_AE_WT_PREVIEW_LEN);
     if (!this._shadowExports || !this._shadowPtr) return out;
@@ -1975,7 +2024,7 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP6'];
+    const lines = ['BSP7'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
       if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
@@ -1985,7 +2034,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[1-6]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-7]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -2101,7 +2150,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[1-6]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-7]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;

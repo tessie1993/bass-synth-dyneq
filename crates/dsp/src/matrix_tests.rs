@@ -650,9 +650,11 @@ fn lock_matrix_keeps_rows_through_edits_presets_and_patches() {
 fn patches_before_half_span_bipolar_double_their_bipolar_amounts() {
     let rows = "800=4\n801=117\n802=0.3\n803=1\n808=4\n809=118\n810=0.3\n811=0\n816=4\n817=137\n818=-0.7\n819=1\n";
     let mut e = eng();
-    assert!(e.import_patch(&format!("BSP5\n{rows}")));
-    let amounts: Vec<f32> = e.mod_slots[..3].iter().map(|m| m.amount).collect();
-    assert_eq!(amounts, [0.6, 0.3, -1.0], "bipolar doubled and clamped, unipolar kept");
+    for old in ["BSP5", "BSP6"] {
+        assert!(e.import_patch(&format!("{old}\n{rows}")));
+        let amounts: Vec<f32> = e.mod_slots[..3].iter().map(|m| m.amount).collect();
+        assert_eq!(amounts, [0.6, 0.3, -1.0], "{old}: bipolar doubled and clamped, unipolar kept");
+    }
     let mut f = eng();
     assert!(f.import_patch(&format!("{}\n{rows}", crate::patch::PATCH_MAGIC)));
     assert_eq!(f.mod_slots[0].amount, 0.3, "current patches load as saved");
@@ -680,9 +682,19 @@ fn limit_mod_depth_on_drop_stops_at_the_end_of_the_knob() {
     let b = e.mod_assign(src(LFO1), 117).unwrap();
     assert!((e.mod_slots[a].amount - 0.2).abs() < 1e-5, "uni: 1 - 0.8 of the knob: {}", e.mod_slots[a].amount);
     assert!((e.mod_slots[b].amount - 0.2).abs() < 1e-5, "bi: twice the room to the nearer end: {}", e.mod_slots[b].amount);
+    e.set_param(200, crate::envelope::knob_to_ms(0.9));
+    let t = e.mod_assign(src(LFO1), 200).unwrap();
+    assert!((e.mod_slots[t].amount - 0.1).abs() < 1e-3, "env times along their knob law: {}", e.mod_slots[t].amount);
     e.limit_drop_depth = false;
     let c = e.mod_assign(src(MACRO1), 118).unwrap();
     assert_eq!(e.mod_slots[c].amount, DEFAULT_DEPTH);
+}
+
+#[test]
+fn envelope_extras_are_not_destinations_and_stay_out_of_osc_copy() {
+    let ext = crate::envelope::EXTRA_PARAM_BASE..=crate::envelope::EXTRA_PARAM_END;
+    assert!(ext.clone().all(|id| dest_kind(id) == 0));
+    assert!((0..3).all(|o| osc_param_ids(o).iter().all(|id| !ext.contains(id))));
 }
 
 #[test]
@@ -718,4 +730,26 @@ fn signed_sources_add_x_times_a_uni_and_x_times_a_half_bi() {
         assert!((e.mod_live[0] + gain).abs() < 1e-4, "bend down: {}", e.mod_live[0]);
         assert!((e.mod_live[1] - 0.5 * gain).abs() < 1e-4, "MPE X half up: {}", e.mod_live[1]);
     }
+}
+
+#[test]
+fn legato_notes_keep_the_row_delay_clock_and_slew_running() {
+    let since = |mono: bool, legato: bool| {
+        let mut e = eng();
+        if mono {
+            e.set_param(2, 1.0);
+        }
+        e.set_param(18, if legato { 1.0 } else { 0.0 });
+        row(&mut e, 0, LFO1, 183, 0.5, false);
+        e.note_on(40, 1.0);
+        render(&mut e, 4800);
+        e.note_on(43, 1.0);
+        render(&mut e, 240);
+        let v = e.voices.iter().filter(|v| v.active && v.note == 43).max_by_key(|v| v.age).unwrap();
+        v.since_on
+    };
+    assert!(since(true, true) > 0.1, "MONO + LEGATO: the clock runs on");
+    assert!(since(true, false) < 0.01, "MONO retrigger restarts it");
+    assert!(since(false, true) > 0.1, "a paraphonic legato note joins the held voice's clock");
+    assert!(since(false, false) < 0.01);
 }

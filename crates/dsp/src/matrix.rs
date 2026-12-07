@@ -597,7 +597,10 @@ impl BassSynthEngine {
     fn drop_depth(&self, dest: u32, bipolar: bool) -> f32 {
         let Some(m) = crate::param_meta::param_table().into_iter().find(|m| m.id == dest) else { return DEFAULT_DEPTH };
         let v = self.get_param(dest);
-        let k = if m.log && m.min > 0.0 && v > 0.0 {
+        let env_time = matches!(dest, 200..=229 | 290..=297) && crate::envelope::STAGE_FIELDS.contains(&(dest % 10));
+        let k = if env_time {
+            crate::envelope::ms_to_knob(v)
+        } else if m.log && m.min > 0.0 && v > 0.0 {
             (v / m.min).ln() / (m.max / m.min).ln()
         } else {
             (v - m.min) / (m.max - m.min)

@@ -2,15 +2,16 @@
 
 use crate::BassSynthEngine;
 
-/// BSP6: a bipolar matrix row sweeps +/-AMOUNT/2 (BSP5 and older: +/-AMOUNT).
-pub const PATCH_MAGIC: &str = "BSP6";
+/// BSP7: a bipolar matrix row sweeps +/-AMOUNT/2 (older: +/-AMOUNT). BSP6: Serum 2 envelopes.
+pub const PATCH_MAGIC: &str = "BSP7";
+const PATCH_MAGIC_V6: &str = "BSP6";
 const PATCH_MAGIC_V5: &str = "BSP5";
 const PATCH_MAGIC_V4: &str = "BSP4";
 const PATCH_MAGIC_V3: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 39] = [
+const PARAM_RANGES: [(u32, u32); 40] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -50,6 +51,7 @@ const PARAM_RANGES: [(u32, u32); 39] = [
     (3500, 3535),
     (3700, 3702),
     (3710, 3710),
+    (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -80,7 +82,7 @@ impl BassSynthEngine {
         out
     }
 
-    /// Keeps the reach of bipolar rows saved before BSP6 (+/-AMOUNT) now that a bipolar row sweeps +/-AMOUNT/2.
+    /// Keeps the reach of bipolar rows saved before BSP7 (+/-AMOUNT) now that a bipolar row sweeps +/-AMOUNT/2.
     pub fn mod_bipolar_upgrade(&mut self) {
         if self.mod_locked {
             return;
@@ -98,7 +100,8 @@ impl BassSynthEngine {
         let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
         let v3 = magic == Some(PATCH_MAGIC_V3);
         let current = magic == Some(PATCH_MAGIC);
-        if !legacy && !v3 && !current && magic != Some(PATCH_MAGIC_V5) && magic != Some(PATCH_MAGIC_V4) {
+        let pre_serum_env = !current && magic != Some(PATCH_MAGIC_V6);
+        if !legacy && !v3 && ![PATCH_MAGIC, PATCH_MAGIC_V4, PATCH_MAGIC_V5, PATCH_MAGIC_V6].map(Some).contains(&magic) {
             return false;
         }
         self.all_notes_off();
@@ -120,6 +123,7 @@ impl BassSynthEngine {
         let mut legacy_sidechain = 0u32;
         let mut reference_seq = false;
         let mut amount_seen = 0u64;
+        let mut old_envs = crate::envelope::LegacyEnvs::factory_init();
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
             if let Some(m) = k.trim().strip_prefix('M') {
@@ -141,6 +145,9 @@ impl BassSynthEngine {
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
             }
+            if pre_serum_env && old_envs.take(id, val) {
+                continue;
+            }
             if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
                 reference_seq |= (1900..=1999).contains(&id);
@@ -151,6 +158,9 @@ impl BassSynthEngine {
                     amount_seen |= 1 << (32 + (id - 3000) / 8);
                 }
             }
+        }
+        if pre_serum_env {
+            old_envs.apply(&mut self.env_params);
         }
         if !reference_seq {
             self.apply_legacy_seq();

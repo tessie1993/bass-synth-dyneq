@@ -1,19 +1,7 @@
-M 85 44 54
+M 97 32 54
 A OSC A · relativePathToWT — table "Basic Shapes" is not bundled; closest built-in table used
 A NOISE · noiseSample — noise "White" replaced by our white noise
 A FILTER 1 · Type — unknown filter type "type 53" mapped to the nearest slope
-A ENV 1 · Hold — hold ms clamped to 0..2000
-A ENV 1 · Curve1 — envelope curve shape approximated
-A ENV 1 · Curve2 — envelope curve shape approximated
-A ENV 1 · Curve3 — envelope curve shape approximated
-A ENV 2 · Hold — hold ms clamped to 0..2000
-A ENV 2 · Curve1 — envelope curve shape approximated
-A ENV 2 · Curve2 — envelope curve shape approximated
-A ENV 2 · Curve3 — envelope curve shape approximated
-A ENV 3 · Hold — hold ms clamped to 0..2000
-A ENV 3 · Curve1 — envelope curve shape approximated
-A ENV 3 · Curve2 — envelope curve shape approximated
-A ENV 3 · Curve3 — envelope curve shape approximated
 A LFO 1 · Rate — synced rate between divisions; nearest division used
 A LFO 2 · Rate — synced rate between divisions; nearest division used
 A LFO 3 · Rate — synced rate between divisions; nearest division used
@@ -201,17 +189,17 @@ P 195 0.0
 P 196 1.0
 P 197 0.0
 P 200 1045.789848549487
-P 201 2000.0
+P 201 27903.38069289488
 P 202 714.8558764077831
 P 203 0.753507137298584
 P 204 18.576681540111704
 P 210 326.0085185931748
-P 211 2000.0
+P 211 5365.2073615278705
 P 212 33.92559669928534
 P 213 0.3822709321975708
 P 214 329.26597171200723
 P 220 409.28306915457165
-P 221 2000.0
+P 221 24001.590278764175
 P 222 473.32649978243103
 P 223 0.022794365882873535
 P 224 32.43287740823776
@@ -782,18 +770,18 @@ P 2391 0.0
 P 2401 8.0
 P 2402 0.0
 P 2404 0.0
-P 2410 0.8961047649383544
-P 2411 0.026627111434936523
-P 2412 0.19877772331237792
-P 2413 -0.7583876132965088
-P 2414 -0.09185070991516113
-P 2415 -0.30263657569885255
-P 2416 0.22173113822937013
-P 2417 0.12732367515563964
-P 2418 -0.6163124561309814
-P 2419 0.0
-P 2420 0.0
-P 2421 0.0
+P 2410 84.80523824691772
+P 2411 61.331355571746826
+P 2412 69.9388861656189
+P 2413 2.0806193351745605
+P 2414 55.40746450424194
+P 2415 44.86817121505737
+P 2416 51.086556911468506
+P 2417 66.36618375778198
+P 2418 29.184377193450928
+P 2419 50
+P 2420 66.5999984741211
+P 2421 66.5999984741211
 P 2500 1.0
 P 2501 0.0
 P 2503 0.0
@@ -1106,4 +1094,20 @@ P 3319 0.0
 P 3700 22.1597900390625
 P 3701 47.5272216796875
 P 3702 0.0
+P 1806 0
+P 1807 0
+P 1808 0
+P 1809 0
+P 4600 0
+P 4601 0
+P 4603 0
+P 4610 0
+P 4611 0
+P 4613 0
+P 4620 0
+P 4621 0
+P 4623 0
+P 4630 0
+P 4631 0
+P 4633 0
 W 1
