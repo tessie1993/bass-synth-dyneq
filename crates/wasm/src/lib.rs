@@ -21,13 +21,10 @@ use bass_synth_dsp::session::{ClipRef, InstKind, Session, TrackKind};
 use bass_synth_dsp::wavetable;
 use bass_synth_dsp::BassSynthEngine;
 
+mod capture;
 mod matrix;
 mod tables;
-<<<<<<< HEAD
 mod ui_law;
-=======
-mod capture;
->>>>>>> 6601a4275cc0a9c20c8b1279bb6ebb36ecf08b1c
 
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
