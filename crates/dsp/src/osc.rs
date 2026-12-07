@@ -2183,7 +2183,13 @@ mod osc_panel_tests {
             ..Default::default()
         };
         let outs: Vec<Vec<f32>> = (0..NUM_UNISON_MODES)
-            .map(|m| mono(&OscParams { uni_mode: m, ..base }, 48.0, 9600))
+            .map(|m| {
+                // rustc 1.94.1 ICEs ("broken MIR" in borrowck) on struct-update syntax here
+                // (`OscParams { uni_mode: m, ..base }`), so build a mutable copy instead.
+                let mut p = base;
+                p.uni_mode = m;
+                mono(&p, 48.0, 9600)
+            })
             .collect();
         for a in 0..outs.len() {
             for b in a + 1..outs.len() {
