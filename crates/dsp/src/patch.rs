@@ -134,7 +134,7 @@ impl BassSynthEngine {
             }
         }
         if pre_serum_env {
-            old_envs.apply(&mut self.env_params);
+            old_envs.apply(&mut self.env_params, self.mono_mode);
         }
         if !reference_seq {
             self.apply_legacy_seq();
@@ -165,6 +165,9 @@ impl BassSynthEngine {
             for o in &mut self.osc_params {
                 o.blend = o.blend.clamp(0.1, 1.0) * 0.75;
             }
+        }
+        if pre_serum_env {
+            crate::envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params);
         }
         self.eq.reset();
         self.fx.reset();

@@ -55,19 +55,19 @@ pub unsafe extern "C" fn env_knob_readout(ptr: *mut WasmHost, env: u32, field: u
 
 /// Graph of one envelope into the ext PCM buffer (layout: `envelope::graph`); returns the float count.
 #[no_mangle]
-pub unsafe extern "C" fn env_graph(ptr: *mut WasmHost, env: u32, beat_grid: u32) -> usize {
+pub unsafe extern "C" fn env_graph(ptr: *mut WasmHost, env: u32, beat_grid: u32, view_ms: f32) -> usize {
     let host = &mut *ptr;
     let i = (env as usize).min(NUM_ENVS - 1);
     let p = host.engine.env_params[i];
     let bpm = host.engine.bpm;
-    envelope::graph(i, &p, bpm, beat_grid != 0, &mut host.ext_pcm[..GRAPH_LEN])
+    envelope::graph(i, &p, bpm, beat_grid != 0, view_ms, &mut host.ext_pcm[..GRAPH_LEN])
 }
 
 /// Curve value (0..100) that puts a dragged curve handle (stage 0 A, 1 D, 2 R) at drawn level `y`.
 #[no_mangle]
 pub unsafe extern "C" fn env_curve_from_handle(ptr: *mut WasmHost, env: u32, stage: u32, y: f32) -> f32 {
     match env_params(&*ptr, env) {
-        Some((_, p)) => envelope::curve_from_handle(p, stage as usize, y),
+        Some((i, p)) => envelope::curve_from_handle(i, p, stage as usize, y),
         None => envelope::CURVE_LINEAR,
     }
 }
