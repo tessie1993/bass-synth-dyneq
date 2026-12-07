@@ -802,12 +802,7 @@ export function mountSynthUi(container, engine) {
   );
 
   function midiMapped(id) {
-    try {
-      const map = typeof engine._loadMidiMap === 'function' ? engine._loadMidiMap() : {};
-      return Object.keys(map).some((cc) => map[cc] === id);
-    } catch (_) {
-      return false;
-    }
+    return typeof engine.isMidiMapped === 'function' && engine.isMidiMapped(id);
   }
 
   // Control menu: routings on this control, modulator actions, reset / value entry, Mod Source list, MIDI learn, lock

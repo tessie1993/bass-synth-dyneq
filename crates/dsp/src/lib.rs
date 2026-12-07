@@ -52,6 +52,10 @@ pub mod labels;
 #[rustfmt::skip]
 pub mod param_ids;
 
+pub mod live_state;
+pub mod midi_map;
+pub mod patch_v1;
+
 #[cfg(test)]
 mod audit_engine_tests;
 #[cfg(test)]

@@ -28,6 +28,9 @@ mod tables;
 mod ui_law;
 mod ui_tables;
 
+mod midi;
+mod patch_file;
+
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
@@ -57,6 +60,8 @@ pub struct WasmHost {
     pcm_in: Vec<f32>,
     shape_cycles: f32,
     capture: bass_synth_dsp::capture::Capture,
+    patch_file: Vec<u8>,
+    midi: bass_synth_dsp::midi_map::MidiMap,
 }
 
 #[no_mangle]
@@ -82,6 +87,8 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         pcm_in: Vec::new(),
         shape_cycles: 0.0,
         capture: bass_synth_dsp::capture::Capture::new(MAX_BLOCK),
+        patch_file: Vec::new(),
+        midi: bass_synth_dsp::midi_map::MidiMap::new(),
     });
     Box::into_raw(host)
 }
