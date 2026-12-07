@@ -921,7 +921,11 @@ mod tests {
                     assert_eq!(seq_edit(h, id, now), 0, "id {id}");
                 }
             }
-            assert_eq!(hr(h).banks.arp.slots, slots, "EDIT ALL must not copy the loaded slot over the others");
+            assert_eq!(
+                hr(h).banks.arp.slots,
+                slots,
+                "EDIT ALL must not copy the loaded slot over the others"
+            );
             assert_eq!(seq_state(h, 0, 0), 0.0);
             assert_eq!(seq_apply_slot(h, e, 0), 0);
             let v = crate::engine_get_param(e, 1906) + 1.0;

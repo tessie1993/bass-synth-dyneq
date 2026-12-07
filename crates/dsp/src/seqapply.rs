@@ -26,7 +26,11 @@ impl SlotWriter {
             }
         }
         self.sent = pairs.iter().map(|p| (p.0, e.get_param(p.0))).collect();
-        self.sent.iter().zip(&before).filter(|(now, was)| now.1 != **was).count()
+        self.sent
+            .iter()
+            .zip(&before)
+            .filter(|(now, was)| now.1 != **was)
+            .count()
     }
 
     /// Loads the active slot of `kind` into the engine; returns how many parameters changed.
@@ -154,7 +158,11 @@ mod tests {
         assert!(!b.arp.modified);
         assert_eq!(w.param_changed(&mut b, 1906, loaded + 1.0), CHANGED_ARP);
         assert_eq!(b.arp.slots[2].vals[at], loaded + 1.0);
-        assert_eq!(w.param_changed(&mut b, 1906, loaded), CHANGED_ARP, "back to the loaded value is an edit");
+        assert_eq!(
+            w.param_changed(&mut b, 1906, loaded),
+            CHANGED_ARP,
+            "back to the loaded value is an edit"
+        );
         assert_eq!(b.arp.slots[2].vals[at], loaded);
         assert!(b.arp.modified);
         assert_eq!(w.param_changed(&mut b, CLIP_SET_IDS[6], 5.0), CHANGED_CLIP);
@@ -193,7 +201,11 @@ mod tests {
         let first = ClipNote::unpack(e.get_param(CLIP_NOTE_BASE));
         let second = ClipNote::unpack(e.get_param(CLIP_NOTE_BASE + 1));
         assert_eq!((first.start, first.pitch, second.start, second.pitch), (0, 36, 8, 48));
-        assert_eq!(e.get_param(CLIP_NOTE_BASE + 2), 0.0, "the muted note stays out of the engine");
+        assert_eq!(
+            e.get_param(CLIP_NOTE_BASE + 2),
+            0.0,
+            "the muted note stays out of the engine"
+        );
         assert_eq!(announce(&mut w, &mut b, &e, &before), Vec::<u32>::new());
         assert!(!b.pull(|id| e.get_param(id)));
         assert_eq!(b.active_clip().notes.len(), 3, "the muted note stays in the slot");
