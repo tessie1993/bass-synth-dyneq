@@ -264,11 +264,8 @@ fn m06d_older_patches_keep_their_modulation_depth() {
     let mut e = rig();
     assert!(e.import_patch("BSP3\n800=8\n801=118\n802=1\n808=8\n809=233\n810=0.5\n816=8\n817=4\n818=0.5\n"));
     assert!(near(e.get_param(802), 0.8, 1e-5));
-    assert!(near(
-        e.get_param(810) * modulation::LFO_RATE_MOD_OCT,
-        0.5 * 9.643_856,
-        1e-3
-    ));
+    let oct = 0.5 * 9.643_856 / modulation::LFO_RATE_MOD_OCT;
+    assert!(near(e.get_param(810), modulation::lfo_rate_amount_from_oct(&e.lfo_params[0], oct, 1.0), 1e-5));
     assert!(near(e.get_param(818), 0.125, 1e-5));
     assert!(e.import_patch("BSP3\n100=1\n"));
     assert!(
@@ -622,7 +619,12 @@ fn l06_envelope_mode_plays_once_and_loopback_repeats() {
     st.note_on(&p);
     let out = tick_n(&mut st, &p, 1500);
     assert!(out[600..].iter().all(|v| near(*v, 1.0, 1e-3)));
-    let lp = LfoParams { loopback: 0.5, ..p };
+    let mut lp = LfoParams {
+        graph: crate::modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.5, 0.5, 0.0), (1.0, 1.0, 0.0)]),
+        graph_on: true,
+        ..p
+    };
+    lp.set_loop_x(0.5);
     let mut st = LfoState::default();
     st.note_on(&lp);
     let out = tick_n(&mut st, &lp, 1500);
@@ -691,7 +693,7 @@ fn l09_lfo_rate_is_a_destination() {
         n
     };
     assert!((1..=2).contains(&wraps(0.0)));
-    let one_oct = 1.0 / modulation::LFO_RATE_MOD_OCT;
+    let one_oct = modulation::lfo_rate_knob(4.0) - modulation::lfo_rate_knob(2.0);
     assert!(
         (3..=4).contains(&wraps(one_oct)),
         "+1 octave doubles the rate: {}",
@@ -701,12 +703,12 @@ fn l09_lfo_rate_is_a_destination() {
 
 #[test]
 fn l10_full_amount_on_lfo_rate_spans_the_knob() {
-    let knob_oct = (modulation::LFO_MAX_HZ / 0.05).log2();
-    assert!(
-        near(modulation::LFO_RATE_MOD_OCT, knob_oct, 0.01),
-        "{} vs {knob_oct}",
-        modulation::LFO_RATE_MOD_OCT
-    );
+    let p = LfoParams { bpm_sync: false, rate_hz: modulation::LFO_MIN_HZ, ..Default::default() };
+    let top = modulation::lfo_rate_mod_mul(&p, 1.0) * p.rate_hz;
+    assert!(near(top, modulation::LFO_KNOB_MAX_HZ, 1e-3), "{top}");
+    let synced = LfoParams { sync_div: 13, trip_dot: 0, ..Default::default() };
+    let j = 7.0 - crate::modulation::sync_beats(&synced).log2();
+    assert!(near(modulation::lfo_rate_mod_mul(&synced, 1.0), (14.0 - j).exp2(), 1e-3), "synced: to the fastest value");
 }
 
 #[test]
@@ -1655,9 +1657,9 @@ fn fix6_mono_lfo_rate_and_shape_follow_the_newest_voice() {
     );
     let want = 0.1 * 0.5;
     assert!(
-        near(e.mono_lfo_rate_oct[0], want * modulation::LFO_RATE_MOD_OCT, 1e-4),
+        near(e.mono_lfo_rate_knob[0], want, 1e-4),
         "rate from the newest voice: {}",
-        e.mono_lfo_rate_oct[0]
+        e.mono_lfo_rate_knob[0]
     );
     assert!(
         near(e.mono_lfo_mod[0][0], want, 1e-4),

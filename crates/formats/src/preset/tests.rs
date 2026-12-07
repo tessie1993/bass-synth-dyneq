@@ -340,3 +340,18 @@ fn envelope_beat_sync_becomes_bpm_mode() {
     assert!(off.report.unsupported.is_empty() && off.report.approximated.is_empty());
     assert_eq!(off.params.iter().find(|p| p.0 == extra_id(2, X_BPM)).map(|p| p.1), Some(0.0));
 }
+
+#[test]
+fn loopback_point_number_becomes_the_loop_point() {
+    let nums = |v: &[f64]| Value::Arr(v.iter().map(|&x| Value::Num(x)).collect());
+    let lfo = |lb: f64| {
+        let cd = value::Map::new()
+            .with("xVals", nums(&[0.0, 0.3, 0.6, 1.0]))
+            .with("yVals", nums(&[0.0, 1.0, 0.5, 0.0]))
+            .with("loopbackPointNum", Value::Num(lb));
+        value::Map::new().with("LFO0", Value::Map(value::Map::new().with("curveData", Value::Map(cd))))
+    };
+    assert_eq!(map::map_preset(&lfo(2.0)).get(3723), Some(3.0));
+    assert_eq!(map::map_preset(&lfo(3.0)).get(3723), Some(0.0), "the last point means none");
+    assert_eq!(map::map_preset(&lfo(65.0)).get(3723), Some(0.0));
+}

@@ -916,7 +916,7 @@ fn synth_dest(ty: &str, p: &str, m: f64) -> Option<Option<Dest>> {
         ("VoiceFilter", "kParamDrive") => lin(184.0 + 10.0 * m),
         ("VoiceFilter", "kParamVar") => lin(185.0 + 10.0 * m),
         ("VoiceFilter", "kParamWet") => lin(186.0 + 10.0 * m),
-        ("LFO", "kParamRate") => lin_note(lfo_rate_id(m), "rate range differs"),
+        ("LFO", "kParamRate") => lin(lfo_rate_id(m)),
         ("Macro", "kParamValue") => lin(10.0 + m),
         _ => return None,
     })
@@ -2170,9 +2170,16 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
             }
         }
         let cd = m.obj("curveData");
+        let lb = cd.filter(|cd| !cd.undef("loopbackPointNum")).map(|cd| cd.num_or("loopbackPointNum", f64::NAN));
         match cd.and_then(Curve::from_map).as_ref().and_then(curve_to_points) {
             Some(g) => {
                 ctx.set(1780 + l as u32, 1.0);
+                // loopbackPointNum: the point the loop restarts at; the last point or past it means none
+                let lp = lb.filter(|v| v.is_finite() && *v >= 0.0 && *v + 1.0 < g.points.len() as f64);
+                ctx.set(3723 + 4 * l as u32, lp.map_or(0.0, |v| fm::floor(v) + 1.0));
+                if lb.is_some_and(f64::is_finite) {
+                    ctx.applied();
+                }
                 if g.bent || g.truncated {
                     let note = if g.truncated {
                         "shape cut to 64 points"
@@ -2186,9 +2193,6 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
                 ctx.graphs.push((l, g.points));
             }
             None => ctx.set(1780 + l as u32, 0.0),
-        }
-        if cd.is_some_and(|cd| !cd.undef("loopbackPointNum") && cd.num_or("loopbackPointNum", 0.0).is_finite()) {
-            ctx.unsupported(&format!("{}.loopbackPointNum", path), "envelope-mode loopback point");
         }
         if m.obj("pathData").is_some_and(|p| !p.is_empty()) {
             ctx.unsupported(&format!("{}.pathData", path), "path LFO trajectory");

@@ -1113,6 +1113,12 @@ export class BassSynthAudioEngine {
     return ex ? ex.engine_lfo_bus_of_param(l, id) : 0;
   }
 
+  // Weight of each point in a relative drag of point i (0 = not moving).
+  lfoDragWeights(l, i) {
+    const ex = this._lfoEx();
+    return ex && ex.engine_lfo_drag_weights ? Array.from(this._lfoExt(ex.engine_lfo_drag_weights(this._shadowPtr, l, i))) : [];
+  }
+
   // True when LFO l's depth / skew / steps / invert change its shape.
   lfoExtrasActive(l) {
     const ex = this._lfoEx();
@@ -2057,7 +2063,7 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP7'];
+    const lines = ['BSP8'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
       if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
@@ -2067,7 +2073,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[1-7]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-8]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -2183,7 +2189,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[1-7]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-8]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;
