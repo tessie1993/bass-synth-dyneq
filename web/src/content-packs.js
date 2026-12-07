@@ -1,17 +1,9 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
-import { WT_BANK_NAMES, SAMPLE_BANK_NAMES } from './params.js';
+import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName } from './params.js';
 import { dawPreviewPcm, dawStopPreview } from './daw-core.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
-const _CP_PARAM_BASE = 2200;
-const _CP_PARAM_STRIDE = 12;
-const _CP_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-
-export function contentNoteName(midi) {
-  const m = Math.round(midi);
-  return _CP_NOTE_NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
-}
 
 class _CpError extends Error {
   constructor(kind, message) {
@@ -35,7 +27,7 @@ export function createContentLibrary(engine, baseHref) {
   }));
   const lib = { previewEnabled: true, lastAudition: null, base };
 
-  const pId = (o, k) => _CP_PARAM_BASE + o * _CP_PARAM_STRIDE + k;
+  const pId = (o, k) => PARAM_ID.OSC_SAMPLE_BASE + o * PARAM_ID.OSC_SAMPLE_STRIDE + k;
   const oscId = (o, k) => 100 + o * 20 + k;
   const notify = () => listeners.forEach((fn) => fn());
 
@@ -320,7 +312,9 @@ export function createContentLibrary(engine, baseHref) {
   engine.on('refresh', reconcile);
   engine.on('preset', reconcile);
   engine.on('param', (id) => {
-    if (id >= _CP_PARAM_BASE && id < _CP_PARAM_BASE + 3 * _CP_PARAM_STRIDE && (id - _CP_PARAM_BASE) % _CP_PARAM_STRIDE >= 10) reconcile();
+    const first = PARAM_ID.OSC_SAMPLE_BASE;
+    const stride = PARAM_ID.OSC_SAMPLE_STRIDE;
+    if (id >= first && id < first + 3 * stride && (id - first) % stride >= 10) reconcile();
   });
   if (typeof window !== 'undefined') window.addEventListener('online', retry);
 
@@ -423,7 +417,7 @@ export function openContentBrowser(lib, engine, o, onClose) {
     if (kind === 'wavetable') return `${e.frames} frames`;
     const secs = e.length && e.sampleRate ? `${(e.length / e.sampleRate).toFixed(1)}s` : '';
     if (e.bpm) return `${e.bpm} BPM · ${e.bars} bars`;
-    return [e.tonal && e.root != null ? contentNoteName(e.root) : '', e.loop ? 'loop' : '', secs].filter(Boolean).join(' · ');
+    return [e.tonal && e.root != null ? noteName(e.root) : '', e.loop ? 'loop' : '', secs].filter(Boolean).join(' · ');
   };
 
   function render() {

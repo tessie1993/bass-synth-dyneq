@@ -1,7 +1,7 @@
 // reference-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
 // per-module displays, mix and level, rack and module presets.
 
-import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST } from './params.js';
+import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, engineLabels } from './params.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
@@ -10,9 +10,10 @@ const FXUI_COUNT = 13;
 const FXUI_BUS_NAMES = ['MAIN', 'BUS 1', 'BUS 2'];
 const FXUI_USER_KEY = 'bass-synth-fx-rack-presets';
 const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
-const FXUI_DIVS = ['1/32', '1/16', '1/8', '1/4', '1/2', '1 bar'];
-const FXUI_PRE_DIVS = ['1/64', '1/32', '1/16', '1/8', '1/4', '1/2'];
-const FXUI_RATE_DIVS = ['1/16', '1/8', '1/4', '1/2', '1 bar', '2 bars', '4 bars'];
+// Sync division labels of the engine (crates/dsp/src/labels.rs), filled before the rack mounts
+const FXUI_DIVS = engineLabels('FX_DELAY_DIV');
+const FXUI_PRE_DIVS = engineLabels('FX_PRE_DELAY_DIV');
+const FXUI_RATE_DIVS = engineLabels('FX_RATE_DIV');
 const fxuiFmtKt = (v) => Math.round(v * 100) + '%';
 
 const fxuiOrderId = (i) => (i < 11 ? 1400 + i : 2048 + i - 11);

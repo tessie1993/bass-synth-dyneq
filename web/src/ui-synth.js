@@ -2,7 +2,7 @@
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
 import { createDawLibrary } from './daw-library.js';
-import { createContentLibrary, openContentBrowser, contentNoteName } from './content-packs.js';
+import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import {
   PARAM_ID,
   PARAM_META,
@@ -32,8 +32,6 @@ import {
   CLIP_PATTERN_INDEX,
   FX_MODULE_NAMES,
   FX_SPLIT_NAMES,
-  ARP_MODE_NAMES,
-  ARP_RATE_NAMES,
   envSourceId,
   lfoSourceId,
   macroSourceId,
@@ -51,6 +49,7 @@ import {
   normToFreq,
   createKnob,
   TELE,
+  noteName,
 } from './params.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { createSeqContext } from './ui-seq.js';
@@ -1349,7 +1348,7 @@ export function mountSynthUi(container, engine) {
     rootWrap.appendChild(rootInc);
     smpBar.appendChild(rootWrap);
     const syncRoot = () => {
-      rootVal.textContent = contentNoteName(engine.getParam(pSmp(7)));
+      rootVal.textContent = noteName(engine.getParam(pSmp(7)));
     };
     registerSync(pSmp(7), syncRoot);
     syncRoot();

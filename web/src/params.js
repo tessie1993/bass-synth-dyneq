@@ -1,285 +1,18 @@
 // Canonical Parameter IDs, Enums, Metadata, Math Utilities, and Shared Touch-First Knob Widget
-// 100% Parity with crates/dsp/src/lib.rs (lines 749-1210) & crates/wasm/src/lib.rs
+// Ids, option labels and metadata come from the engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
 
-export const PARAM_ID = Object.freeze({
-  // Global (0..13)
-  MASTER_GAIN: 0,
-  BPM: 1,
-  MONO: 2,
-  GLIDE_MS: 3,
-  PITCH_BEND_ST: 4,
-  FILTER_SERIES: 5,
-  PATTERN_PLAY: 8,
-  PATTERN_IDX: 9,
-  LEGATO: 18,
-  PORTA_ALWAYS: 19,
-  MACRO_1: 10,
-  MACRO_2: 11,
-  MACRO_3: 12,
-  MACRO_4: 13,
-  MOD_WHEEL: 1800,
-  AFTERTOUCH: 1801,
-  PORTA_CURVE: 1803,
-  PORTA_SCALED: 1804,
-  NOTE_FOLLOWS_PORTA: 1805,
-  ENV_LEGATO_INV_BASE: 1806,
-  DISABLE_SMOOTHING: 1852,
-  OSC_STACK_BASE: 1810,
-  MOD_SLOT_OUTPUT_BASE: 1820,
-  OSC_SAMPLE_BASE: 2200,
-  OSC_SAMPLE_STRIDE: 12,
-  OSC_PANEL_BASE: 2500,
-  OSC_PANEL_STRIDE: 20,
+// Id sets and option label lists are filled from the engine tables by installEngineTables(), before any UI mounts.
+const _pmIdSets = {};
+const _pmLabelLists = {};
+export function engineIds(group) {
+  return _pmIdSets[group] || (_pmIdSets[group] = {});
+}
+export function engineLabels(key) {
+  return _pmLabelLists[key] || (_pmLabelLists[key] = []);
+}
 
-  // OSC A (100..119)
-  OSC_A_ENABLED: 100,
-  OSC_A_MODE: 101,
-  OSC_A_BANK: 102,
-  OSC_A_OCTAVE: 103,
-  OSC_A_SEMITONE: 104,
-  OSC_A_FINE: 105,
-  OSC_A_WT_POS: 106,
-  OSC_A_UNISON: 107,
-  OSC_A_DETUNE: 108,
-  OSC_A_BLEND: 109,
-  OSC_A_SPREAD: 110,
-  OSC_A_PHASE: 111,
-  OSC_A_PHASE_RAND: 112,
-  OSC_A_WARP1_MODE: 113,
-  OSC_A_WARP1_AMT: 114,
-  OSC_A_WARP2_MODE: 115,
-  OSC_A_WARP2_AMT: 116,
-  OSC_A_PAN: 117,
-  OSC_A_LEVEL: 118,
-  OSC_A_ROUTE: 119,
-
-  // OSC B (120..139)
-  OSC_B_ENABLED: 120,
-  OSC_B_MODE: 121,
-  OSC_B_BANK: 122,
-  OSC_B_OCTAVE: 123,
-  OSC_B_SEMITONE: 124,
-  OSC_B_FINE: 125,
-  OSC_B_WT_POS: 126,
-  OSC_B_UNISON: 127,
-  OSC_B_DETUNE: 128,
-  OSC_B_BLEND: 129,
-  OSC_B_SPREAD: 130,
-  OSC_B_PHASE: 131,
-  OSC_B_PHASE_RAND: 132,
-  OSC_B_WARP1_MODE: 133,
-  OSC_B_WARP1_AMT: 134,
-  OSC_B_WARP2_MODE: 135,
-  OSC_B_WARP2_AMT: 136,
-  OSC_B_PAN: 137,
-  OSC_B_LEVEL: 138,
-  OSC_B_ROUTE: 139,
-
-  // OSC C (140..159)
-  OSC_C_ENABLED: 140,
-  OSC_C_MODE: 141,
-  OSC_C_BANK: 142,
-  OSC_C_OCTAVE: 143,
-  OSC_C_SEMITONE: 144,
-  OSC_C_FINE: 145,
-  OSC_C_WT_POS: 146,
-  OSC_C_UNISON: 147,
-  OSC_C_DETUNE: 148,
-  OSC_C_BLEND: 149,
-  OSC_C_SPREAD: 150,
-  OSC_C_PHASE: 151,
-  OSC_C_PHASE_RAND: 152,
-  OSC_C_WARP1_MODE: 153,
-  OSC_C_WARP1_AMT: 154,
-  OSC_C_WARP2_MODE: 155,
-  OSC_C_WARP2_AMT: 156,
-  OSC_C_PAN: 157,
-  OSC_C_LEVEL: 158,
-  OSC_C_ROUTE: 159,
-
-  // SUB (160..165)
-  SUB_ENABLED: 160,
-  SUB_SHAPE: 161,
-  SUB_OCTAVE: 162,
-  SUB_LEVEL: 163,
-  SUB_PAN: 164,
-  SUB_DIRECT_OUT: 165,
-  VELO_AMP: 2400,
-  POLY: 2401,
-  LIMIT_SAME_NOTE: 2402,
-  STEAL_PRIORITY: 2403,
-  SUB_ROUTE: 2404,
-  ENV_STAGE_CURVE_BASE: 2410,
-  ENV_EXTRA_BASE: 4600,
-
-  // NOISE (170..175)
-  NOISE_ENABLED: 170,
-  NOISE_TYPE: 171,
-  NOISE_LEVEL: 172,
-  NOISE_PITCH: 173,
-  NOISE_ONE_SHOT: 174,
-  NOISE_ROUTE: 175,
-
-  // FILTER 1 (180..187)
-  FILTER1_ENABLED: 180,
-  FILTER1_TYPE: 181,
-  FILTER1_CUTOFF: 182,
-  FILTER1_RES: 183,
-  FILTER1_DRIVE: 184,
-  FILTER1_FAT: 185,
-  FILTER1_MIX: 186,
-  FILTER1_KEYTRACK: 187,
-  FILTER1_PAN: 188,
-  FILTER1_CLEAN: 189,
-
-  // FILTER 2 (190..197)
-  FILTER2_ENABLED: 190,
-  FILTER2_TYPE: 191,
-  FILTER2_CUTOFF: 192,
-  FILTER2_RES: 193,
-  FILTER2_DRIVE: 194,
-  FILTER2_FAT: 195,
-  FILTER2_MIX: 196,
-  FILTER2_KEYTRACK: 197,
-  FILTER2_PAN: 198,
-  FILTER2_CLEAN: 199,
-
-  // ENV 1..3 (200..224)
-  ENV1_ATK: 200,
-  ENV1_HOLD: 201,
-  ENV1_DEC: 202,
-  ENV1_SUS: 203,
-  ENV1_REL: 204,
-  ENV2_ATK: 210,
-  ENV2_HOLD: 211,
-  ENV2_DEC: 212,
-  ENV2_SUS: 213,
-  ENV2_REL: 214,
-  ENV3_ATK: 220,
-  ENV3_HOLD: 221,
-  ENV3_DEC: 222,
-  ENV3_SUS: 223,
-  ENV3_REL: 224,
-
-  // LFO 1..4 (230..267)
-  LFO1_MODE: 230,
-  LFO1_SHAPE: 231,
-  LFO1_TRIG: 232,
-  LFO1_RATE_HZ: 233,
-  LFO1_BPM_SYNC: 234,
-  LFO1_SYNC_DIV: 235,
-  LFO1_SMOOTH: 236,
-  LFO1_PHASE: 237,
-  LFO2_MODE: 240,
-  LFO2_SHAPE: 241,
-  LFO2_TRIG: 242,
-  LFO2_RATE_HZ: 243,
-  LFO2_BPM_SYNC: 244,
-  LFO2_SYNC_DIV: 245,
-  LFO2_SMOOTH: 246,
-  LFO2_PHASE: 247,
-  LFO3_MODE: 250,
-  LFO3_SHAPE: 251,
-  LFO3_TRIG: 252,
-  LFO3_RATE_HZ: 253,
-  LFO3_BPM_SYNC: 254,
-  LFO3_SYNC_DIV: 255,
-  LFO3_SMOOTH: 256,
-  LFO3_PHASE: 257,
-  LFO4_MODE: 260,
-  LFO4_SHAPE: 261,
-  LFO4_TRIG: 262,
-  LFO4_RATE_HZ: 263,
-  LFO4_BPM_SYNC: 264,
-  LFO4_SYNC_DIV: 265,
-  LFO4_SMOOTH: 266,
-  LFO4_PHASE: 267,
-
-  // FX RACK (270..287)
-  FX_DIST_EN: 270,
-  FX_DIST_TYPE: 271,
-  FX_DIST_DRIVE: 272,
-  FX_DIST_MIX: 273,
-  FX_DIST_SPLIT_HZ: 274,
-  FX_HYPER_EN: 275,
-  FX_HYPER_MIX: 276,
-  FX_HYPER_DETUNE: 277,
-  FX_DIM_SIZE: 278,
-  FX_DIM_MIX: 279,
-  FX_OTT_EN: 280,
-  FX_OTT_DEPTH: 281,
-  FX_OTT_TIME: 282,
-  FX_DELAY_EN: 283,
-  FX_DELAY_MS: 284,
-  FX_DELAY_FB: 285,
-  FX_DELAY_MIX: 286,
-  FX_MONO_BELOW_HZ: 287,
-
-  // MAutoDynamicEq Global (400..422)
-  EQ_ENABLED: 400,
-  EQ_DRY_WET: 401,
-  EQ_SHIFT_ST: 402,
-  EQ_INPUT_GAIN_DB: 403,
-  EQ_OUTPUT_GAIN_DB: 404,
-  EQ_SOFT_SAT: 405,
-  EQ_ANALOG: 406,
-  EQ_SMOOTHNESS_PCT: 407,
-  EQ_NONLINEAR_GAIN: 408,
-  EQ_MS_MODE: 409,
-  EQ_AGC: 410,
-  EQ_SAFETY_LIMITER: 411,
-  EQ_HP_ENABLED: 412,
-  EQ_HP_FREQ: 413,
-  EQ_HP_SLOPE_DB: 414,
-  EQ_LP_ENABLED: 415,
-  EQ_LP_FREQ: 416,
-  EQ_LP_SLOPE_DB: 417,
-  EQ_AUTO_LISTEN_ACTIVE: 418,
-  EQ_AUTO_LISTEN_FREQ: 419,
-  EQ_AUTO_LISTEN_Q: 420,
-  EQ_AUTO_EQ_MAX_BANDS: 421,
-  EQ_ANALYZER_PAUSED: 422,
-
-  // EQ Band Offsets (500 + band*30 + k)
-  EQ_BAND_K_ENABLED: 0,
-  EQ_BAND_K_FILTER_TYPE: 1,
-  EQ_BAND_K_FREQ_HZ: 2,
-  EQ_BAND_K_GAIN_DB: 3,
-  EQ_BAND_K_Q: 4,
-  EQ_BAND_K_SLOPE: 5,
-  EQ_BAND_K_CHANNEL: 6,
-  EQ_BAND_K_DYN_ENABLED: 7,
-  EQ_BAND_K_DYN_GAIN_DB: 8,
-  EQ_BAND_K_THRESHOLD_DB: 9,
-  EQ_BAND_K_LEVEL_GAIN_DB: 10,
-  EQ_BAND_K_ATTACK_MS: 11,
-  EQ_BAND_K_RELEASE_MS: 12,
-  EQ_BAND_K_TRANSIENT_MIX: 13,
-  EQ_BAND_K_RMS_MS: 14,
-  EQ_BAND_K_PEAK_HOLD_MS: 15,
-  EQ_BAND_K_DET_DELAY_MS: 16,
-  EQ_BAND_K_LINK_CH: 17,
-  EQ_BAND_K_DET_MODE: 18,
-  EQ_BAND_K_INPUT_TAP: 20,
-  EQ_BAND_K_SHAPE: 21,
-  EQ_BAND_K_BP_ENABLED: 22,
-  EQ_BAND_K_BP_FREQ: 23,
-  EQ_BAND_K_BP_Q: 24,
-  EQ_BAND_K_HARM_DEPTH: 25,
-  EQ_BAND_K_HARM_LINEAR: 26,
-  EQ_BAND_K_HARM_SEMITONES: 27,
-  EQ_BAND_K_HARM_MAX_COUNT: 28,
-  EQ_BAND_K_HARM_GRID_MASK: 29,
-
-  // EQ Modulator Offsets (720 + mod*8 + k)
-  EQ_MOD_K_ENABLED: 0,
-  EQ_MOD_K_MODE: 1,
-  EQ_MOD_K_TARGET_BAND: 2,
-  EQ_MOD_K_TARGET_PARAM: 3,
-  EQ_MOD_K_RATE_HZ: 4,
-  EQ_MOD_K_DEPTH: 5,
-  EQ_MOD_K_PITCH_OFFSET_ST: 6,
-});
+// Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
+export const PARAM_ID = engineIds('PARAM_ID');
 
 // Address helpers matching crates/dsp/src/lib.rs
 export function oscParam(oscIdx, k) {
@@ -333,332 +66,19 @@ export function eqModParam(modIdx, k) {
 }
 
 // Canonical Enum Lists
-export const PRESET_NAMES = Object.freeze([
-  'Floor Sine',
-  'Rounded Floor',
-  'Drop 808',
-  'Gravel Slide 808',
-  'Knock 808',
-  'Steel Reese',
-  'Tidal Reese',
-  'Drift Phase Reese',
-  'Gunshot Neuro',
-  'Yawn Growl',
-  'Circuit Talker',
-  'Twin Notch Tear',
-  'Half Note Wub',
-  'Triplet Gobble',
-  'Step Wob',
-  'Acid Slide',
-  'Square Squelch',
-  'Rubber Pluck',
-  'Wood Knock',
-  'Wow Bassline',
-  'Velvet FM House',
-  'Rumble FM',
-  'Bounce Donk',
-  'Brass Hit Bass',
-  'Swoop Hoover',
-  'Two-Step Fifth',
-  'Octave Roller Arp',
-  'Acid Run',
-  'Shuffle Pump Bass',
-  'Clay Pluck',
-  'Kalimba Tine',
-  'Hollow Mallet',
-  'Dust Pad',
-  'Breath Swell',
-  'Round Sub House',
-  'Airy Arp',
-  'Felt Keys',
-  'Glass Chord',
-  'Night Drive Bass',
-  'Rumble Floor',
-  'Acid Walker',
-  'Dub Chord Stab',
-  'Metal Hit',
-  'Hypnotic Pulse',
-  'Iron Drone',
-  'Warehouse Stab',
-  'Pipe Perc',
-  'Sample Hold Seq',
-  'Offbeat Grit',
-  'Donk Metal',
-  'Coin Bass',
-  'Shiny Chord',
-  'Bend Lead',
-  'Bounce Pluck Bass',
-  'Vowel Hit Bass',
-  'Elastic Wobble',
-  'Club Organ',
-  'Rolling Sixteenth',
-  'Gallop Roll',
-  'Squelch Lead',
-  'Laser Zap',
-  'Noise Riser',
-  'Gated Pad',
-  'Twisted Lead',
-  'Bubble Seq',
-  'Click Sub',
-  'Low Drift Reese',
-  'Gnash Growl',
-  'Comb Chew',
-  'Lucid Arp',
-  'Silk Lead',
-  'Tidal Pad',
-  'Afterglow Stab',
-  'Driving Pulse Bass',
-  'Choir Breath',
-  'String Pluck',
-  'Marimba Run',
-  'Hazy Keys',
-  'Deep Sub Pluck',
-  'Distant Clang',
-  'Modular Blip',
-  'Tunnel Drone',
-  'Rave Stab',
-  'Ghost Chord',
-  'Acid Squeal',
-  'Peak Time Bass',
-  'Bleep Seq',
-  'Rattle Perc',
-  'Saw Throb',
-  'Slap House Bass',
-  'Bright Saw Stab',
-  'Rubber Donk',
-  'Gliss Lead',
-  'Metal Pluck Bass',
-  'Chop Vox',
-  'Laser Bass',
-  'Night Roll',
-  'Forest Twitter',
-  'Acid Spiral',
-  'Psy Pluck',
-  'Downlifter',
-  'Hollow Gate Pad',
-  'Fizz Lead',
-  'Wide Reese Grind',
-  'Hollow Sub',
-  'Snarl Growl',
-  'Rubber 808',
-  'Tape Sub',
-  'Neuro Sweep',
-  'Glass EP',
-  'Drawbar Organ',
-  'Toy Bell',
-  'Warm Analog Pad',
-  'Shimmer Pad',
-  'Grain Cloud',
-  'Slow Sweep Pad',
-  'Square Lead',
-  'Sync Lead',
-  'Whistle Lead',
-  'Brass Lead',
-  'Harp Pluck',
-  'Bell Pluck',
-  'Snap Pluck',
-  'Rise Sweep',
-  'Impact Boom',
-  'Siren',
-  'Synth Kick',
-  'Synth Snare',
-  'Metal Hat',
-]);
+// Factory preset names and categories (crates/dsp/src/presets.rs), in preset index order
+export const PRESET_NAMES = [];
+export const PRESET_CATEGORIES = [];
 
-export const PRESET_CATEGORIES = Object.freeze([
-  'Sub',
-  'Sub',
-  '808',
-  '808',
-  '808',
-  'Reese',
-  'Reese',
-  'Reese',
-  'Growl / Neuro',
-  'Growl / Neuro',
-  'Growl / Neuro',
-  'Growl / Neuro',
-  'Wobble',
-  'Wobble',
-  'Wobble',
-  'Acid',
-  'Acid',
-  'Pluck',
-  'Pluck',
-  'FM',
-  'FM',
-  'FM',
-  'FM',
-  'Stab',
-  'Stab',
-  'Stab',
-  'Arp',
-  'Acid',
-  'FM',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Organic House',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Sub',
-  'Reese',
-  'Growl / Neuro',
-  'Growl / Neuro',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Melodic House',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Techno',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Future House',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Psytrance',
-  'Reese',
-  'Sub',
-  'Growl / Neuro',
-  '808',
-  'Sub',
-  'Growl / Neuro',
-  'Keys',
-  'Keys',
-  'Keys',
-  'Pad',
-  'Pad',
-  'Pad',
-  'Pad',
-  'Lead',
-  'Lead',
-  'Lead',
-  'Lead',
-  'Pluck',
-  'Pluck',
-  'Pluck',
-  'FX',
-  'FX',
-  'FX',
-  'Drums',
-  'Drums',
-  'Drums',
-]);
+export const WT_BANK_NAMES = engineLabels('WT_BANK');
 
-export const WT_BANK_NAMES = Object.freeze([
-  'Basic Shapes',
-  'Analog Bass',
-  'Monster Growl',
-  'Reese Detune',
-  'FM Metallic',
-  'Acid 303',
-  'Sub Harmonic',
-  'Digital Brutal',
-  'User',
-]);
+export const SAMPLE_BANK_NAMES = engineLabels('SAMPLE_BANK');
 
-export const SAMPLE_BANK_NAMES = Object.freeze([
-  'Reese Slab', 'Sub Pluck 808', 'Metallic Bow', 'Acid Slap', 'User 1', 'User 2', 'User 3', 'User 4', 'Reese Slab',
-]);
+export const SAMPLE_LOOP_NAMES = engineLabels('SAMPLE_LOOP');
 
-export const SAMPLE_LOOP_NAMES = Object.freeze(['Scan Loop', 'One-Shot', 'Fwd Loop', 'Rev Loop', 'Fwd/Rwd']);
+export const OSC_MODE_NAMES = engineLabels('OSC_MODE');
 
-export const OSC_MODE_NAMES = Object.freeze([
-  'Wavetable',
-  'Sample',
-  'Granular',
-  'Spectral',
-  'Multisample',
-]);
-
-export const WARP_MODE_NAMES = Object.freeze([
-  'Off',
-  'Sync',
-  'Bend +',
-  'Bend -',
-  'Bend +/-',
-  'PWM',
-  'Asym +',
-  'Asym -',
-  'Flip',
-  'Mirror',
-  'Quantize',
-  'FM (Other)',
-  'PD (Other)',
-  'AM (Other)',
-  'RM (Other)',
-  'Sine Fold',
-  'Asym +/-',
-  'Odd/Even',
-  'LPF',
-  'HPF',
-  'Tube',
-  'Soft Clip',
-  'Hard Clip',
-  'Diode 1',
-  'Diode 2',
-  'Linear Fold',
-  'Zero-Square',
-  'Asym',
-  'Rectify',
-  'Sine Shaper',
-  'Stomp Box',
-  'Tape Sat.',
-  'Soft Sat.',
-  'Remap 3',
-]);
+export const WARP_MODE_NAMES = engineLabels('WARP_MODE');
 
 // Menu order and categories from the manual's warp table; values are engine indices.
 export const WARP_MENU = Object.freeze([
@@ -679,16 +99,9 @@ export const GRAIN_WINDOW_NAMES = Object.freeze([
 export const SPEC_FILTER_NAMES = Object.freeze(['Low Pass', 'High Pass', 'Band Pass', 'Notch', 'Comb']);
 export const OSC_ROUTE_SHORT = Object.freeze(['F1', 'F2', 'F1+F2', 'MAIN', 'DIRECT', 'NONE']);
 
-export const OSC_ROUTE_NAMES = Object.freeze([
-  'Filter 1',
-  'Filter 2',
-  'F1 + F2',
-  'Main FX',
-  'Direct Out',
-  'None (Mod)',
-]);
+export const OSC_ROUTE_NAMES = engineLabels('OSC_ROUTE');
 
-export const MIX_CHANNEL_NAMES = Object.freeze(['SUB', 'OSC A', 'OSC B', 'OSC C', 'NOISE', 'FILTER 1', 'FILTER 2']);
+export const MIX_CHANNEL_NAMES = engineLabels('MIX_CHANNEL');
 export const MIX_PARAM = Object.freeze({
   BALANCE: 2300,
   SUB_ROUTE: 2305,
@@ -702,113 +115,14 @@ export const MIX_PARAM = Object.freeze({
   AUX_CURVE: 2360,
 });
 
-export const SUB_SHAPE_NAMES = Object.freeze([
-  'Sine',
-  'Triangle',
-  'Saw',
-  'Square',
-  'Pulse',
-  'RoundRect',
-]);
+export const SUB_SHAPE_NAMES = engineLabels('SUB_SHAPE');
 
-export const NOISE_TYPE_NAMES = Object.freeze([
-  'White',
-  'Pink',
-  'Crackle',
-  'SubClick',
-]);
+export const NOISE_TYPE_NAMES = engineLabels('NOISE_TYPE');
 
-export const FILTER_TYPE_NAMES = Object.freeze([
-  'MG Low 12',
-  'MG Low 24',
-  'Low 12',
-  'Low 24',
-  'High 12',
-  'Band 12',
-  'Notch 12',
-  'Peak 12',
-  'Cmb +',
-  'Cmb -',
-  'Phaser',
-  'Formant (legacy)',
-  'High 24',
-  'Band 24',
-  'Acid 18',
-  'LBH',
-  'Ring Mod (legacy)',
-  'SampHold',
-  'Resonator',
-  'Scream (legacy)',
-  'MG Low 6',
-  'MG Low 18',
-  'Low 6',
-  'Low 18',
-  'High 6',
-  'High 18',
-  'Notch 24',
-  'Peak 24',
-  'LH',
-  'LB',
-  'LP',
-  'LN',
-  'HB',
-  'HP',
-  'HN',
-  'BP',
-  'BN',
-  'PP',
-  'PN',
-  'NN',
-  'LPH',
-  'LNH',
-  'BPN',
-  'Cmb L',
-  'Flg L',
-  'Phs L',
-  'Cmb H',
-  'Flg H',
-  'Phs H',
-  'Cmb HL',
-  'Flg HL',
-  'Phs HL',
-  'Low EQ 6',
-  'Low EQ 12',
-  'Band EQ 12',
-  'High EQ 6',
-  'High EQ 12',
-  'Ring Modx2',
-  'SampHold-',
-  'Combs',
-  'Allpasses',
-  'Reverb',
-  'French LP',
-  'German LP',
-  'Add Bass',
-  'Formant-II',
-  'Formant-III',
-  'Bandreject',
-  'Dist.Comb 1 LP',
-  'Dist.Comb 1 BP',
-  'Dist.Comb 2 LP',
-  'Dist.Comb 2 BP',
-  'Scream BP',
-  'Wsp',
-  'DJ Mixer',
-  'Diffusor',
-  'MG Ladder',
-  'EMS Ladder',
-  'MG Dirty',
-  'PZ SVF',
-  'Comb 2',
-  'Exp MM',
-  'Exp BPF',
-  'Acid Ladder',
-  'Formant-I',
-  'Scream LP',
-  'Ring Mod',
-]);
+// Filter type names in type id order (engine filter::FILTER_TYPE_INFO)
+export const FILTER_TYPE_NAMES = [];
 
-export const STEAL_PRIORITY_NAMES = Object.freeze(['Newest', 'Oldest', 'Highest', 'Lowest', 'Velocity']);
+export const STEAL_PRIORITY_NAMES = engineLabels('STEAL_PRIORITY');
 
 export const LFO_MODE_NAMES = Object.freeze([
   'Normal',
@@ -838,23 +152,7 @@ export const LFO_SHAPE_NAMES = Object.freeze([
 
 export const LFO_TRIG_NAMES = Object.freeze(['Free', 'Retrig', 'Env']);
 
-export const LFO_SYNC_DIV_NAMES = Object.freeze([
-  '4 Bars',
-  '2 Bars',
-  '1 Bar',
-  '1/2',
-  '1/4',
-  '1/8',
-  '1/8T',
-  '1/16',
-  '1/16T',
-  '1/32',
-  '8 Bars',
-  '1/64',
-  '16 Bars',
-  '32 Bars',
-  '1/128',
-]);
+export const LFO_SYNC_DIV_NAMES = engineLabels('LFO_SYNC_DIV');
 
 export const LFO_DIRECTION_NAMES = Object.freeze(['Forward', 'Reverse', 'Ping Pong']);
 export const LFO_TRIPDOT_NAMES = Object.freeze(['Straight', 'Triplet', 'Dotted']);
@@ -867,65 +165,9 @@ export function lfoBusParam(lfoIdx, k) {
   return 3400 + (lfoIdx | 0) * 8 + (k | 0);
 }
 
-export const DIST_TYPE_NAMES = Object.freeze([
-  'Tube',
-  'SoftClip',
-  'HardClip',
-  'Diode',
-  'Wavefold',
-  'Bitcrush',
-  'Lin Fold',
-  'Zero-Square',
-  'Downsample',
-  'Asym',
-  'Rectify',
-  'Sine Shaper',
-]);
+export const DIST_TYPE_NAMES = engineLabels('DIST_TYPE');
 
-export const MOD_SOURCE_NAMES = Object.freeze([
-  'None',
-  'ENV 1',
-  'ENV 2',
-  'ENV 3',
-  'LFO 1',
-  'LFO 2',
-  'LFO 3',
-  'LFO 4',
-  'Macro 1',
-  'Macro 2',
-  'Macro 3',
-  'Macro 4',
-  'Velocity',
-  'Note Pitch',
-  'ENV 4',
-  'LFO 5',
-  'LFO 6',
-  'LFO 7',
-  'LFO 8',
-  'LFO 9',
-  'LFO 10',
-  'Macro 5',
-  'Macro 6',
-  'Macro 7',
-  'Macro 8',
-  'Mod Wheel',
-  'Aftertouch',
-  'Pitch Bend',
-  'Note-On Rand 1',
-  'Note-On Rand 2',
-  'Note-On Rand (Discrete)',
-  'Note-On Alt 1',
-  'Note-On Alt 2',
-  'Release Velocity',
-  'Fixed',
-  'Active Voices',
-  'EQ Band 1 GR', 'EQ Band 2 GR', 'EQ Band 3 GR', 'EQ Band 4 GR', 'EQ Band 5 GR', 'EQ Band 6 GR', 'EQ Band 7 GR',
-  'EQ Band 1 Level', 'EQ Band 2 Level', 'EQ Band 3 Level', 'EQ Band 4 Level', 'EQ Band 5 Level', 'EQ Band 6 Level', 'EQ Band 7 Level',
-  'EQ Input',
-  'Poly Aftertouch', 'MPE X', 'MPE Y', 'Voice Index',
-  'OSC A', 'OSC B', 'OSC C', 'Sub', 'Noise', 'Filter 1', 'Filter 2',
-  'LFO 1 Y', 'LFO 2 Y', 'LFO 3 Y', 'LFO 4 Y', 'LFO 5 Y', 'LFO 6 Y', 'LFO 7 Y', 'LFO 8 Y', 'LFO 9 Y', 'LFO 10 Y',
-]);
+export const MOD_SOURCE_NAMES = engineLabels('MOD_SOURCE');
 
 // Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
 export const SC_F = Object.freeze({
@@ -937,18 +179,13 @@ export function scParam(m, f) {
 }
 export const SC_EQ_SRC = 2810;
 export const SC_EQ_LISTEN = 2817;
-export const SC_MODE_NAMES = Object.freeze(['Off', 'Follow', 'Loop', 'Trigger']);
-export const SC_SHAPE_NAMES = Object.freeze(['Fast', 'Smooth', 'Round', 'Late']);
-export const SC_DURATION_NAMES = Object.freeze(['1/16', '1/8', '1/4', '1/2', '1 Bar']);
+export const SC_MODE_NAMES = engineLabels('SC_MODE');
+export const SC_SHAPE_NAMES = engineLabels('SC_SHAPE');
+export const SC_DURATION_NAMES = engineLabels('SC_DURATION');
 // TARGET per module: [main, param]; 2 is always the module output
-export const SC_TARGET_NAMES = Object.freeze([
-  ['Wet', 'Drive'], ['Wet', 'Detune'], ['Detector', 'Depth'], ['Wet', 'Feedback'], ['Wet', 'Depth'], ['Wet', 'Depth'],
-  ['Wet', 'Depth'], ['Wet', 'Size'], ['Detector', 'Threshold'], ['Wet', 'Mid Gain'], ['Wet', 'Shift'], ['Wet', 'Cutoff'], ['Gain', 'Width'],
-]);
-export const SC_AUDIO_SOURCES = Object.freeze([
-  [0, 'Own input'], [1, 'Previous module'], [2, 'OSC A'], [3, 'OSC B'], [4, 'OSC C'], [5, 'Sub'], [6, 'Noise'],
-  [7, 'Filter 1'], [8, 'Filter 2'], [9, 'Pre-FX mix'], [10, 'Main bus in'], [11, 'Bus 1 in'], [12, 'Bus 2 in'],
-]);
+export const SC_TARGET_NAMES = [];
+// [source id, name] of the audio sidechain sources
+export const SC_AUDIO_SOURCES = [];
 export function scSourceName(id) {
   const n = Number(id) | 0;
   const a = SC_AUDIO_SOURCES.find((x) => x[0] === n);
@@ -957,9 +194,7 @@ export function scSourceName(id) {
   return `Source ${n}`;
 }
 
-export const UNISON_STACK_NAMES = Object.freeze([
-  'Stack Off', '12 (1x)', '12 (2x)', '12 (3x)', '12+7 (1x)', '12+7 (2x)', '12+7 (3x)', 'Center-12', 'Center-24',
-]);
+export const UNISON_STACK_NAMES = engineLabels('UNISON_STACK');
 
 export let MOD_SLOT_COUNT = 0;
 
@@ -1008,9 +243,7 @@ export function macroSourceId(m) {
 
 // Rack module names in module id order (engine param_meta::FX_MODULE_NAMES)
 export const FX_MODULE_NAMES = [];
-export const FX_SPLIT_NAMES = Object.freeze(['All', 'Highs', 'Lows', 'Mid', 'Side']);
-export const ARP_MODE_NAMES = Object.freeze(['Up', 'Down', 'Up-Down', 'Random', 'As Played']);
-export const ARP_RATE_NAMES = Object.freeze(['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32']);
+export const FX_SPLIT_NAMES = engineLabels('FX_SPLIT');
 
 // 0 not a destination, 1 continuous, 2 button or selector (engine: matrix::dest_kind)
 export function modDestKind(id) {
@@ -1039,22 +272,7 @@ export const BASS_PATTERN_NAMES = Object.freeze([
 ]);
 
 // Melda MAutoDynamicEq Enums & Constants
-export const EQ_FILTER_TYPE_NAMES = Object.freeze([
-  'Peak',
-  'Low Shelf',
-  'High Shelf',
-  'Res Low Shelf',
-  'Res High Shelf',
-  'Band Shelf',
-  'Band Shelf Steep',
-  'High Pass',
-  'Low Pass',
-  'High Pass 1P',
-  'Low Pass 1P',
-  'Band Pass',
-  'Notch',
-  'Tilt',
-]);
+export const EQ_FILTER_TYPE_NAMES = engineLabels('EQ_FILTER_TYPE');
 
 export const EQ_BAND_COLORS = Object.freeze([
   '#8f6ce0',
@@ -1085,47 +303,18 @@ export const EQ_ACTION = Object.freeze({
   LOAD_PROFILE_5: 15,
 });
 
-export const EQ_SOURCE_PROFILES = Object.freeze([
-  'Club Sub Bass',
-  'Neuro / DnB Bass',
-  'Modern Trap 808',
-  'Warm Analog Moog',
-  'Pink Reference (-3 dB/oct)',
-]);
+export const EQ_SOURCE_PROFILES = engineLabels('EQ_SOURCE_PROFILE');
 
-export const EQ_DETECTOR_MODES = Object.freeze([
-  'Filtered Compensated',
-  'Filtered',
-  'Entire Spectrum',
-]);
+export const EQ_DETECTOR_MODES = engineLabels('EQ_DETECTOR_MODE');
 
-export const EQ_TRANSFER_SHAPES = Object.freeze([
-  'Linear',
-  'Squared',
-  'Logarithmic',
-]);
+export const EQ_TRANSFER_SHAPES = engineLabels('EQ_TRANSFER_SHAPE');
 
-export const EQ_MOD_TYPES = Object.freeze([
-  'Off',
-  'LFO',
-  'Follower',
-  'Pitch Track',
-  'Random',
-]);
+export const EQ_MOD_TYPES = engineLabels('EQ_MOD_TYPE');
 
-export const EQ_MOD_TARGETS = Object.freeze([
-  'Band Freq',
-  'Band Gain',
-  'Band Dyn Gain',
-  'Band Q',
-]);
+export const EQ_MOD_TARGETS = engineLabels('EQ_MOD_TARGET');
 
 // Matches crates/dsp/src/dynamic_eq/mod.rs BandChannel (0=Both, 1=LeftOrMid, 2=RightOrSide)
-export const EQ_BAND_CHANNELS = Object.freeze([
-  'L+R / M+S',
-  'Left / Mid',
-  'Right / Side',
-]);
+export const EQ_BAND_CHANNELS = engineLabels('EQ_BAND_CHANNEL');
 
 // Logarithmic 20 Hz..20 kHz mapping of the engine (math::norm_to_freq / freq_to_norm)
 export function normToFreq(t) {
@@ -1139,12 +328,14 @@ export function freqToNorm(hz) {
 export function freqToNoteName(hz) {
   const f = Number(hz);
   if (!Number.isFinite(f) || f <= 0) return '--';
-  const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  const midi = Math.round(69 + 12 * Math.log2(f / 440));
-  if (midi < 0 || midi > 127) return '--';
-  const name = noteNames[((midi % 12) + 12) % 12];
-  const octave = Math.floor(midi / 12) - 1;
-  return name + octave;
+  return noteName(69 + 12 * Math.log2(f / 440));
+}
+
+// Pitch class names and MIDI note names of the engine (crates/dsp/src/labels.rs)
+export const NOTE_CLASS_NAMES = engineLabels('NOTE_CLASS');
+const _pmNoteNames = engineLabels('NOTE');
+export function noteName(midi) {
+  return _pmNoteNames[Math.round(Number(midi))] || '--';
 }
 
 // Filled from the engine tables by installEngineTables(), before any UI mounts.
@@ -1162,7 +353,7 @@ export const EQ_EDGE_SLOPES = [];
 export const EQ_BAND_SLOPES = [];
 
 const _PM_KINDS = ['float', 'int', 'enum', 'bool'];
-const _PM_T = { PARAMS: 0, UNITS: 1, FX_MODULES: 2, TELEMETRY: 3, FILTER_TYPES: 4, FX_MODULE_PRESETS: 5, EQ_EDGE: 6, EQ_BAND: 7 };
+const _PM_T = { PARAMS: 0, UNITS: 1, FX_MODULES: 2, TELEMETRY: 3, FILTER_TYPES: 4, FX_MODULE_PRESETS: 5, EQ_EDGE: 6, EQ_BAND: 7, PRESETS: 16, PARAM_IDS: 17, LABELS: 18, MOD_DEST_GROUPS: 19 };
 let _pmEx = null;
 
 function _pmTable(ex, kind) {
@@ -1208,6 +399,7 @@ function _pmInstallMenus(ex) {
   });
   const ft = _pmTable(ex, _PM_T.FILTER_TYPES);
   const info = ft.text.map((line) => line.split('\t'));
+  FILTER_TYPE_NAMES.push(...info.map((row) => row[0]));
   ft.nums.forEach((id) => {
     const [name, label, v] = info[id];
     let g = FILTER_TYPE_GROUPS[FILTER_TYPE_GROUPS.length - 1];
@@ -1223,6 +415,35 @@ function _pmInstallMenus(ex) {
   [FX_MODULE_NAMES, FILTER_TYPE_GROUPS, FILTER_TYPE_ORDER, FX_MODULE_PRESET_LIST, EQ_EDGE_SLOPES, EQ_BAND_SLOPES, TELE].forEach(Object.freeze);
 }
 
+// Parameter ids, option labels, note names and factory preset names (crates/wasm/src/ui_tables.rs)
+function _pmInstallNames(ex) {
+  const ids = _pmTable(ex, _PM_T.PARAM_IDS);
+  ids.text.forEach((key, i) => {
+    const dot = key.indexOf('.');
+    engineIds(key.slice(0, dot))[key.slice(dot + 1)] = ids.nums[i];
+  });
+  const seen = new Set();
+  _pmTable(ex, _PM_T.LABELS).text.forEach((line) => {
+    const [key, ...labels] = line.split('\t');
+    seen.add(key);
+    engineLabels(key).push(...labels);
+  });
+  const missing = Object.keys(_pmLabelLists).filter((k) => !seen.has(k));
+  if (!ids.text.length) missing.push('parameter ids');
+  if (missing.length) throw new Error(`Engine tables lack ${missing.join(', ')}`);
+  _pmTable(ex, _PM_T.PRESETS).text.forEach((line) => {
+    const [name, category] = line.split('\t');
+    PRESET_NAMES.push(name);
+    PRESET_CATEGORIES.push(category);
+  });
+  const targets = engineLabels('SC_TARGET');
+  for (let m = 0; m * 2 + 1 < targets.length; m++) SC_TARGET_NAMES.push(Object.freeze([targets[m * 2], targets[m * 2 + 1]]));
+  engineLabels('SC_AUDIO_SOURCE').forEach((name, i) => SC_AUDIO_SOURCES.push(Object.freeze([i, name])));
+  Object.values(_pmIdSets).forEach(Object.freeze);
+  Object.values(_pmLabelLists).forEach(Object.freeze);
+  [PRESET_NAMES, PRESET_CATEGORIES, FILTER_TYPE_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES].forEach(Object.freeze);
+}
+
 // Reads the engine's metadata tables (any instance of the wasm module). Safe to call more than once.
 export function installEngineTables(ex) {
   if (_pmEx) return;
@@ -1231,16 +452,15 @@ export function installEngineTables(ex) {
   MOD_SLOT_COUNT = ex.mod_slot_count();
   _pmInstallParams(ex);
   _pmInstallMenus(ex);
-  MOD_DEST_IDS.push(...Object.keys(PARAM_META).map(Number).filter(isModDest).sort((x, y) => x - y));
-  const groups = new Map();
-  MOD_DEST_IDS.forEach((id) => {
-    const g = modDestGroupIndex(id);
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(id);
-  });
-  const synth = ['Global & Macros', 'Oscillators', 'Sub & Noise', 'Filters', 'LFOs', 'Dynamic EQ', 'Envelopes'];
-  const label = (g) => (g < 100 ? synth[g] : g - 100 < FX_MODULE_NAMES.length ? `FX · ${FX_MODULE_NAMES[g - 100]}` : 'FX · Output & Buses');
-  [...groups.keys()].sort((x, y) => x - y).forEach((g) => MOD_DEST_GROUPS.push(Object.freeze([label(g), Object.freeze(groups.get(g))])));
+  _pmInstallNames(ex);
+  const dg = _pmTable(ex, _PM_T.MOD_DEST_GROUPS);
+  const groups = dg.text.map(() => []);
+  for (let i = 0; i + 1 < dg.nums.length; i += 2) {
+    MOD_DEST_IDS.push(dg.nums[i]);
+    groups[dg.nums[i + 1]].push(dg.nums[i]);
+  }
+  MOD_DEST_IDS.sort((x, y) => x - y);
+  dg.text.forEach((label, g) => MOD_DEST_GROUPS.push(Object.freeze([label, Object.freeze(groups[g])])));
   Object.freeze(MOD_DEST_IDS);
   Object.freeze(MOD_DEST_GROUPS);
 }
@@ -1248,35 +468,6 @@ export function installEngineTables(ex) {
 export function filterTypeInfo(id) {
   const n = Math.round(Number(id)) || 0;
   return FILTER_TYPE_ORDER.find((t) => t.id === n) || FILTER_TYPE_ORDER[0];
-}
-
-function modDestGroupIndex(n) {
-  const fx = [
-    [[272, 274], [2070, 2073]], [[276, 279], [2076, 2078]], [[281, 282], [2080, 2084]], [[284, 286], [2086, 2095]],
-    [[1440, 1444], [2098, 2101]], [[1445, 1449], [2104, 2104]], [[1450, 1454], [2106, 2108]], [[1455, 1459], [2110, 2112]],
-    [[1460, 1469], [2062, 2062]], [[1470, 1479], [2116, 2119]], [[1480, 1484], [0, -1]], [[2126, 2132], [0, -1]], [[2136, 2144], [0, -1]],
-  ];
-  if (n >= 2016 && n < 2016 + fx.length) return 100 + n - 2016;
-  if (n >= 2600 && n < 2808) return 100 + Math.floor((n - 2600) / 16);
-  const fxPkg = { 150: 7, 151: 7, 152: 4, 153: 4, 158: 4, 154: 5, 155: 5, 159: 5, 156: 6, 157: 6, 160: 6, 161: 0, 162: 11, 163: 8 };
-  if (n >= 2150 && n <= 2163 && fxPkg[n - 2000] !== undefined) return 100 + fxPkg[n - 2000];
-  if (n >= 2164 && n <= 2166) return 100 + fx.length;
-  const swMod = { 270: 0, 271: 0, 275: 1, 280: 2, 283: 3, 2053: 11, 2054: 12, 2055: 11, 2056: 12 };
-  if (swMod[n] !== undefined) return 100 + swMod[n];
-  if (n >= 1420 && n <= 1430) return 100 + n - 1420;
-  if (n >= 2000 && n <= 2012) return 100 + n - 2000;
-  if (n >= 2032 && n <= 2044) return 100 + n - 2032;
-  for (let m = 0; m < fx.length; m++) {
-    if (fx[m].some(([a, b]) => n >= a && n <= b)) return 100 + m;
-  }
-  if (n === 287 || n === 1431 || (n >= 2058 && n <= 2061)) return 100 + fx.length;
-  if (n === 4 || (n >= 10 && n <= 17)) return 0;
-  if ((n >= 100 && n <= 159) || (n >= 3700 && n <= 3702)) return 1;
-  if (n >= 160 && n <= 179) return 2;
-  if (n >= 180 && n <= 199) return 3;
-  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159) || (n >= 3400 && n <= 3479)) return 4;
-  if ((n >= 200 && n <= 229) || (n >= 290 && n <= 297)) return 6;
-  return 5;
 }
 
 export function modDestName(id) {
