@@ -944,11 +944,12 @@ export function mountArrange(parent, engine, { lib, goTab } = {}) {
     }
   }
 
-  // The on-screen keyboard plays the armed tracks, else the selected track.
+  // On the Arrange page (or while recording) the keyboard plays the armed tracks, else the selected track;
+  // every other page edits the main synth, so the keyboard plays that.
   const baseNoteOn = engine.noteOn.bind(engine);
   const baseNoteOff = engine.noteOff.bind(engine);
   const routedKeys = new Set();
-  const routeInput = () => S.selTrack !== 0 || armedTracks().length > 0;
+  const routeInput = () => (R.on || parent.offsetParent !== null) && (S.selTrack !== 0 || armedTracks().length > 0);
   engine.noteOn = (note, vel = 0.85) => {
     if (!routeInput()) return baseNoteOn(note, vel);
     routedKeys.add(note | 0);
