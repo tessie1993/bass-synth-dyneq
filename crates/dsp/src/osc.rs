@@ -1718,6 +1718,8 @@ pub struct NoiseParams {
     pub kind: NoiseType,
     pub level: f32,
     pub pitch: f32, // 0..1 tone/filter
+    pub color: f32, // 0..1 tilt: 0 dark, 0.5 flat, 1 bright
+    pub pan: f32,   // -1..+1
     pub one_shot: bool,
     pub route: OscRoute,
 }
@@ -1729,6 +1731,8 @@ impl Default for NoiseParams {
             kind: NoiseType::SubClick,
             level: 0.25,
             pitch: 0.55,
+            color: 0.5,
+            pan: 0.0,
             one_shot: true,
             route: OscRoute::Filter1,
         }
@@ -1741,6 +1745,8 @@ pub struct NoiseState {
     b1: f32,
     b2: f32,
     lp: f32,
+    /// One-pole low band of the COLOR tilt.
+    tone: f32,
     age_samples: f32,
     pub key_tap: bool,
     pub key: (f32, f32),
@@ -1787,6 +1793,15 @@ impl NoiseState {
         let alpha = (0.04 + params.pitch * 0.92).clamp(0.02, 0.99);
         self.lp += alpha * (raw - self.lp);
 
+        // COLOR: tilt around a ~1.1 kHz pivot (the coefficient follows the sample rate); 0.5 is flat,
+        // below it darkens, above it brightens. Equal-power band gains keep the level closer to flat
+        // across the tilt than a raw 2x boost on the emphasised band.
+        let tone_a = (0.15 * sample_rate / 48_000.0).clamp(0.005, 0.9);
+        self.tone += tone_a * (self.lp - self.tone);
+        let color = params.color.clamp(0.0, 1.0);
+        let (lo, hi) = ((2.0 * (1.0 - color)).sqrt(), (2.0 * color).sqrt());
+        let tilted = self.tone * lo + (self.lp - self.tone) * hi;
+
         let env = if params.one_shot && params.kind != NoiseType::SubClick {
             (-t * 24.0).exp()
         } else {
@@ -1795,8 +1810,9 @@ impl NoiseState {
         if self.key_tap {
             self.key = (self.lp * env, self.lp * env);
         }
-        let out = self.lp * params.level * env;
-        (out, out)
+        let out = tilted * params.level * env;
+        let a = (params.pan.clamp(-1.0, 1.0) + 1.0) * PI * 0.25;
+        (out * a.cos() * 1.414, out * a.sin() * 1.414)
     }
 }
 
@@ -2817,5 +2833,59 @@ mod osc_panel_tests {
             (1.0, 0, 2.0, 1.0, 0)
         );
         assert_eq!(WarpMode::from_u8(15), WarpMode::Wavefold);
+    }
+}
+
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+
+    fn noise(color: f32, pan: f32, n: usize) -> Vec<(f32, f32)> {
+        let p = NoiseParams {
+            enabled: true,
+            kind: NoiseType::White,
+            level: 1.0,
+            pitch: 0.5,
+            color,
+            pan,
+            one_shot: false,
+            route: OscRoute::MainFx,
+        };
+        let mut st = NoiseState::default();
+        let mut rng = Rng::new(3);
+        (0..n).map(|_| st.process_sample(&p, 48_000.0, &mut rng)).collect()
+    }
+
+    fn crossings(v: &[(f32, f32)]) -> usize {
+        v.windows(2).filter(|w| w[0].0.signum() != w[1].0.signum()).count()
+    }
+
+    fn energy(v: &[(f32, f32)], ch: usize) -> f32 {
+        v.iter().map(|x| if ch == 0 { x.0.abs() } else { x.1.abs() }).sum()
+    }
+
+    #[test]
+    fn color_tilts_dark_through_flat_to_bright() {
+        let dark = noise(0.0, 0.0, 20_000);
+        let flat = noise(0.5, 0.0, 20_000);
+        let bright = noise(1.0, 0.0, 20_000);
+        assert!(
+            crossings(&bright) > crossings(&flat) && crossings(&flat) > crossings(&dark),
+            "{} {} {}",
+            crossings(&dark),
+            crossings(&flat),
+            crossings(&bright)
+        );
+    }
+
+    #[test]
+    fn pan_places_the_noise_across_the_stereo_field() {
+        let left = noise(0.5, -1.0, 2_000);
+        let centre = noise(0.5, 0.0, 2_000);
+        let right = noise(0.5, 1.0, 2_000);
+        assert!(energy(&left, 1) < energy(&left, 0) * 1e-4 && energy(&left, 0) > 0.0, "hard left");
+        assert!(energy(&right, 0) < energy(&right, 1) * 1e-4 && energy(&right, 1) > 0.0, "hard right");
+        let (cl, cr) = (energy(&centre, 0), energy(&centre, 1));
+        assert!((cl - cr).abs() <= cl.max(cr) * 1e-4, "centre is even: {cl} {cr}");
     }
 }

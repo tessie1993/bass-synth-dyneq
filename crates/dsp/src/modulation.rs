@@ -33,13 +33,26 @@ pub fn mod_span(dest: u32) -> f32 {
         4 | 402 => 48.0,
         3700..=3702 => 128.0,
         100..=159 => match (dest - 100) % 20 {
+            3 => 96.0,
             5 => 2.0,
             17 => 2.0,
             18 => 1.25,
             _ => 1.0,
         },
         163 => 1.25,
-        164 => 2.0,
+        164 | 177 => 2.0,
+        1360..=1399 => match (dest - 1360) % 4 {
+            2 => 32.0,
+            _ => 1.0,
+        },
+        1502 | 1902 => 6.0,
+        1504 => 2.0,
+        2330 | 2331 => 48.0,
+        2500..=2559 => match (dest - 2500) % 20 {
+            8 => 499.5,
+            9 => 1998.0,
+            _ => 1.0,
+        },
         230..=269 | 1100..=1159 => match dest % 10 {
             8 => 2000.0,
             9 => 4000.0,
@@ -784,8 +797,19 @@ pub fn sync_beats(p: &LfoParams) -> f32 {
     b / p.rate_scale
 }
 
-/// Matrix offsets an LFO reads each tick: smooth, phase, delay, rise (fractions of each knob), then the busses.
-pub const LFO_MOD_FIELDS: usize = 4 + LFO_BUSSES;
+/// Matrix offsets an LFO reads each tick: smooth, phase, delay, rise (fractions of each knob), then the point
+/// busses, then depth, skew, steps and invert.
+pub const LFO_MOD_SMOOTH: usize = 0;
+pub const LFO_MOD_PHASE: usize = 1;
+pub const LFO_MOD_DELAY: usize = 2;
+pub const LFO_MOD_RISE: usize = 3;
+/// First point-bus offset: bus `b` of an LFO is field `LFO_MOD_BUS + b`.
+pub const LFO_MOD_BUS: usize = 4;
+pub const LFO_MOD_DEPTH: usize = LFO_MOD_BUS + LFO_BUSSES;
+pub const LFO_MOD_SKEW: usize = LFO_MOD_DEPTH + 1;
+pub const LFO_MOD_STEPS: usize = LFO_MOD_DEPTH + 2;
+pub const LFO_MOD_INVERT: usize = LFO_MOD_DEPTH + 3;
+pub const LFO_MOD_FIELDS: usize = LFO_MOD_DEPTH + 4;
 
 /// Note values DELAY and RISE step through while BPM is on, short to long (`SYNC_BEATS` indices); knob 0 is none.
 pub const LFO_TIME_DIVS: [u8; 13] = [14, 11, 9, 7, 5, 4, 3, 2, 1, 0, 10, 12, 13];
@@ -797,7 +821,7 @@ pub const DEFAULT_SWING_DIV: u8 = 3;
 impl LfoParams {
     /// DELAY and RISE in seconds: note values at `bpm` while BPM and timing sync are on, otherwise ms.
     pub fn timing_secs(&self, bpm: f32, m: Option<&[f32; LFO_MOD_FIELDS]>) -> (f32, f32) {
-        let (md, mr) = m.map_or((0.0, 0.0), |m| (m[2], m[3]));
+        let (md, mr) = m.map_or((0.0, 0.0), |m| (m[LFO_MOD_DELAY], m[LFO_MOD_RISE]));
         if self.bpm_sync && self.timing_sync {
             let n = LFO_TIME_DIVS.len() as f32;
             let at = |div: u8, o: f32| {
@@ -970,7 +994,8 @@ impl LfoState {
         self.tick_mod(p, None, bpm, dt, rate_mul, rng)
     }
 
-    /// `tick` with matrix offsets on smooth, delay, rise and the point busses (`m`), read in place.
+    /// `tick` with matrix offsets on smooth, delay, rise, the point busses and depth / skew / steps /
+    /// invert (`m`), read in place. PHASE is applied by the caller before the tick.
     pub fn tick_mod(
         &mut self,
         p: &LfoParams,
@@ -982,11 +1007,19 @@ impl LfoState {
     ) -> f32 {
         let rate = Self::effective_rate_hz(p, bpm) * rate_mul;
         let (delay_s, rise_s) = p.timing_secs(bpm, m);
+        let md = |k: usize| m.map_or(0.0, |m| m[k]);
+        let skew = (p.skew + md(LFO_MOD_SKEW)).clamp(0.0, 1.0);
+        let steps_f = p.steps as f32 + md(LFO_MOD_STEPS) * 32.0;
+        let steps = if steps_f < 2.0 { 0 } else { steps_f.min(32.0) as u8 };
+        let invert = p.invert ^ (md(LFO_MOD_INVERT) >= 0.5);
+        let depth = (p.depth + md(LFO_MOD_DEPTH)).clamp(0.0, 1.0);
         let env = p.trig == LfoTrig::Envelope;
         // ENVELOPE waits at its start until DELAY is over
         let adv = if env && self.age_s < delay_s as f64 { 0.0 } else { rate as f64 * dt as f64 };
         let bus = match m {
-            Some(m) if p.graph_on && m[4..].iter().any(|&b| b != 0.0) => Some(&m[4..]),
+            Some(m) if p.graph_on && m[LFO_MOD_BUS..LFO_MOD_BUS + LFO_BUSSES].iter().any(|&b| b != 0.0) => {
+                Some(&m[LFO_MOD_BUS..LFO_MOD_BUS + LFO_BUSSES])
+            }
             _ => None,
         };
         let sh_ext = std::mem::take(&mut self.sh_ext);
@@ -1018,7 +1051,7 @@ impl LfoState {
                 }
                 let reversed = p.direction == 1 || (p.direction == 2 && self.reversing && !env_pp);
                 let graph = |x: f32| {
-                    let ph = skew_phase(x, p.skew);
+                    let ph = skew_phase(x, skew);
                     if p.graph_on {
                         match bus {
                             Some(b) => p.graph.eval_with_bus(ph, b),
@@ -1132,7 +1165,7 @@ impl LfoState {
             }
         };
 
-        let smooth = m.map_or(p.smooth, |m| (p.smooth + m[0]).clamp(0.0, 1.0));
+        let smooth = m.map_or(p.smooth, |m| (p.smooth + m[LFO_MOD_SMOOTH]).clamp(0.0, 1.0));
         let sm = if smooth <= 1e-4 {
             0.0
         } else {
@@ -1158,17 +1191,16 @@ impl LfoState {
             self.hold_y = aux.unwrap_or(raw);
         }
         let post = |mut x: f32| {
-            if p.steps >= 2 {
-                let n = (p.steps - 1) as f32;
+            if steps >= 2 {
+                let n = (steps - 1) as f32;
                 x = (x.clamp(0.0, 1.0) * n).round() / n;
             }
-            if p.invert {
+            if invert {
                 1.0 - x
             } else {
                 x
             }
         };
-        let depth = p.depth.clamp(0.0, 1.0);
         let held = post(self.hold);
         let raw = (held + (post(raw) - held) * fade) * depth;
         if self.snap {
@@ -1546,11 +1578,13 @@ impl ModDest {
 pub fn is_mod_dest(id: u32) -> bool {
     match id {
         4 | 10..=17 => true,
-        100..=159 => matches!((id - 100) % 20, 5 | 6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
-        163 | 164 | 172 | 173 => true,
+        100..=159 => matches!((id - 100) % 20, 3 | 5 | 6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
+        163 | 164 | 172 | 173 | 176 | 177 => true,
         180..=199 => matches!(id % 10, 2..=6 | 8),
         230..=269 | 1100..=1159 => matches!(id % 10, 3 | 6..=9),
         LFO_BUS_PARAM_BASE..=3479 => (id - LFO_BUS_PARAM_BASE) % 8 < LFO_BUSSES as u32,
+        1360..=1399 => true,
+        1502 | 1504 | 1902 => true,
         200..=229 | 290..=297 => id % 10 <= 6,
         270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => {
             crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some()
@@ -1560,6 +1594,8 @@ pub fn is_mod_dest(id: u32) -> bool {
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8) || crate::dynamic_eq::eq_mod_spec(id).is_some(),
         400..=420 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
+        2330 | 2331 => true,
+        2500..=2559 => matches!((id - 2500) % 20, 8 | 9),
         _ => false,
     }
 }
@@ -1646,6 +1682,11 @@ pub struct ModTargets {
     pub eq_band_freq_st: [f32; 7],
     pub eq_band_gain_db: [f32; 7],
     pub eq_band_dyn_db: [f32; 7],
+    /// Filter 1/2 output level offsets in dB (mixer 2330/2331).
+    pub f_level_db: [f32; 2],
+    /// Arpeggiator rate-index and gate offsets (1502/1902 and 1504), applied on the next arp tick.
+    pub arp_rate: f32,
+    pub arp_gate: f32,
 }
 
 impl Default for ModTargets {
@@ -1667,6 +1708,9 @@ impl Default for ModTargets {
             eq_band_freq_st: [0.0; 7],
             eq_band_gain_db: [0.0; 7],
             eq_band_dyn_db: [0.0; 7],
+            f_level_db: [0.0; 2],
+            arp_rate: 0.0,
+            arp_gate: 0.0,
         }
     }
 }
@@ -1703,6 +1747,56 @@ mod lfo_tests {
             smooth: 0.0,
             ..Default::default()
         }
+    }
+
+    fn run_mod(p: &LfoParams, m: &[f32; LFO_MOD_FIELDS], ticks: usize) -> f32 {
+        let mut st = LfoState::default();
+        let mut rng = Rng::new(7);
+        st.note_on(p);
+        (0..ticks).map(|_| st.tick_mod(p, Some(m), 120.0, DT, 1.0, &mut rng)).last().unwrap()
+    }
+
+    #[test]
+    fn matrix_offsets_move_depth_skew_steps_and_invert() {
+        // 100 Hz at 1 ms per tick: after three ticks the triangle sits at phase 0.3 (value 0.6)
+        let p = hz(0, 100.0);
+        let mut m = [0.0; LFO_MOD_FIELDS];
+        let base = run_mod(&p, &m, 3);
+        assert!((base - 0.6).abs() < 0.02, "{base}");
+        m[LFO_MOD_DEPTH] = -1.0;
+        assert_eq!(run_mod(&p, &m, 3), 0.0, "depth offset reaches zero");
+        m[LFO_MOD_DEPTH] = 0.0;
+        m[LFO_MOD_INVERT] = 1.0;
+        assert!((run_mod(&p, &m, 3) - (1.0 - base)).abs() < 1e-6, "invert flips the output");
+        m[LFO_MOD_INVERT] = 0.0;
+        m[LFO_MOD_SKEW] = 1.0;
+        let skewed = run_mod(&p, &m, 3);
+        // skew 0.98 maps 0.3 to 0.153: the triangle drops to 0.306
+        assert!((skewed - 0.306).abs() < 0.02, "{skewed}");
+        m[LFO_MOD_SKEW] = 0.0;
+        m[LFO_MOD_STEPS] = 0.1; // 3.2 levels -> 3 steps: 0.6 snaps to the middle step 0.5
+        assert!((run_mod(&p, &m, 3) - 0.5).abs() < 1e-6, "steps quantise 0.6 to 0.5");
+    }
+
+    #[test]
+    fn bus_offsets_do_not_leak_into_the_other_lfo_fields() {
+        // Point 1's Y follows bus 1; 25 Hz at 1 ms per tick lands on phase 0.25 (half the first segment)
+        let mut g = LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.5, 0.4, 0.0), (1.0, 0.0, 0.0)]);
+        g.bus[1] = 0x0010;
+        let p = LfoParams { graph_on: true, graph: g, ..hz(0, 25.0) };
+        let mut m = [0.0; LFO_MOD_FIELDS];
+        m[LFO_MOD_BUS] = 1.0; // point 1's Y: 0.4 -> 1.0, so half way up the segment is 0.5
+        let bus_only = run_mod(&p, &m, 10);
+        assert!((bus_only - 0.5).abs() < 0.01, "the bus moves the point: {bus_only}");
+        // DEPTH is its own field: it scales the bus-moved output instead of moving the point again
+        m[LFO_MOD_DEPTH] = -0.5;
+        let half = run_mod(&p, &m, 10);
+        assert!((half - 0.25).abs() < 0.01, "depth scales without touching the bus: {half}");
+        // On its own it only scales: no bus movement
+        let mut d = [0.0; LFO_MOD_FIELDS];
+        d[LFO_MOD_DEPTH] = -0.5;
+        let depth_only = run_mod(&p, &d, 10);
+        assert!((depth_only - 0.1).abs() < 0.01, "depth alone scales: {depth_only}");
     }
 
     #[test]

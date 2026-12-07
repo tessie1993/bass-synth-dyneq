@@ -962,7 +962,7 @@ fn n03_lfo_shape_controls_are_destinations() {
     );
     assert!(lfo_level(238.0, 0.25, 0.3) < 0.02, "delay 500 ms holds the start value");
     assert!(lfo_level(239.0, 0.25, 0.3) < 0.1, "1 s rise fades the shape in");
-    let mut m = [0.0; 12];
+    let mut m = [0.0; modulation::LFO_MOD_FIELDS];
     m[..4].copy_from_slice(&[1.0, 0.0, 1.0, 1.0]);
     let q = LfoParams { bpm_sync: false, ..LfoParams::default() };
     assert_eq!(q.timing_secs(120.0, Some(&m)), (2.0, 4.0), "100% spans each knob");

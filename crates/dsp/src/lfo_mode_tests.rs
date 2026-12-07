@@ -682,11 +682,12 @@ fn bus_offsets_are_read_without_copying_the_graph() {
     p.graph.bus[1] = 1 | (2 << 4) | (3 << 8);
     p.graph.bus[2] = 2 << 4;
     let mut m = [0.0_f32; modulation::LFO_MOD_FIELDS];
-    m[4..7].copy_from_slice(&[0.2, -0.3, 0.5]);
+    let b = modulation::LFO_MOD_BUS;
+    m[b..b + 3].copy_from_slice(&[0.2, -0.3, 0.5]);
     let moved = p.graph.with_bus_offsets(&[0.2, -0.3, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);
     for i in 0..=100 {
         let x = i as f32 / 100.0;
-        assert!((p.graph.eval_with_bus(x, &m[4..]) - moved.eval(x)).abs() < 1e-6, "{x}");
+        assert!((p.graph.eval_with_bus(x, &m[b..b + modulation::LFO_BUSSES]) - moved.eval(x)).abs() < 1e-6, "{x}");
     }
     let (mut a, mut b) = (LfoState::default(), LfoState::default());
     let mut rng = crate::math::Rng::new(1);
