@@ -23,7 +23,11 @@ use bass_synth_dsp::BassSynthEngine;
 
 mod matrix;
 mod tables;
+<<<<<<< HEAD
 mod ui_law;
+=======
+mod capture;
+>>>>>>> 6601a4275cc0a9c20c8b1279bb6ebb36ecf08b1c
 
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
@@ -53,6 +57,7 @@ pub struct WasmHost {
     bounce: [Vec<f32>; 2],
     pcm_in: Vec<f32>,
     shape_cycles: f32,
+    capture: bass_synth_dsp::capture::Capture,
 }
 
 #[no_mangle]
@@ -77,6 +82,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         bounce: [Vec::new(), Vec::new()],
         pcm_in: Vec::new(),
         shape_cycles: 0.0,
+        capture: bass_synth_dsp::capture::Capture::new(MAX_BLOCK),
     });
     Box::into_raw(host)
 }
@@ -94,6 +100,7 @@ pub unsafe extern "C" fn engine_process(ptr: *mut WasmHost, frames: usize) {
     let n = frames.min(MAX_BLOCK);
     host.engine.process_block(&mut host.out_l[..n], &mut host.out_r[..n]);
     host.engine.write_telemetry(&mut host.telemetry);
+    host.capture.push(&host.out_l[..n], &host.out_r[..n]);
 }
 
 #[no_mangle]

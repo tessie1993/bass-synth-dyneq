@@ -423,6 +423,8 @@ export class BassSynthAudioEngine {
             this._emit('refresh');
           } else if (msg.type === 'sessionResult') {
             this._sessionResolve(msg);
+          } else if (msg.type === 'capture') {
+            this._captureBlock(msg);
           }
           if (msg.type === 'telemetry' && msg.session) this._sessionStateBuf = msg.session;
           if (msg.type === 'telemetry') this._instStateBuf = msg.inst || null;
@@ -490,6 +492,7 @@ export class BassSynthAudioEngine {
         outL.set(heap.subarray(lOff, lOff + n));
         outR.set(heap.subarray(rOff, rOff + n));
       }
+      if (this._rec && this._rec.mode === 'script') this._captureDrainShadow();
       blockCount++;
       if (blockCount >= every) {
         blockCount = 0;
@@ -1181,49 +1184,88 @@ export class BassSynthAudioEngine {
     return !!this._rec;
   }
 
+  // The engine collects its own output while recording (crates/dsp capture); the thread that runs
+  // the audio callback hands the chunks over, so UI load on this thread cannot drop audio.
   async startRecording() {
     if (this._rec) return;
     await this.ensureRunning();
     if (!this._ctx || !this._outNode) throw new Error('Audio is not running');
-    const tap = this._ctx.createScriptProcessor(4096, 2, 2);
-    const rec = { tap, l: [], r: [], frames: 0 };
-    tap.onaudioprocess = (ev) => {
-      const inL = ev.inputBuffer.getChannelData(0);
-      const inR = ev.inputBuffer.numberOfChannels > 1 ? ev.inputBuffer.getChannelData(1) : inL;
-      rec.l.push(new Float32Array(inL));
-      rec.r.push(new Float32Array(inR));
-      rec.frames += inL.length;
-    };
-    this._outNode.connect(tap);
-    tap.connect(this._ctx.destination);
+    const rec = { mode: this._mode, l: [], r: [], frames: 0, dropped: 0, done: null };
+    if (rec.mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'captureStart' });
+    } else {
+      if (!this._shadowExports || typeof this._shadowExports.capture_start !== 'function') throw new Error('Recording needs the Rust engine');
+      this._shadowExports.capture_start(this._shadowPtr);
+    }
     this._rec = rec;
     this._emit('record', true);
+  }
+
+  _captureBlock(msg) {
+    const rec = this._recEnding || this._rec;
+    if (!rec) return;
+    if (msg.l && msg.l.length) {
+      rec.l.push(msg.l);
+      rec.r.push(msg.r);
+      rec.frames += msg.l.length;
+    }
+    if (msg.done) {
+      rec.dropped = msg.dropped || 0;
+      if (rec.done) rec.done();
+    }
+  }
+
+  _captureDrainShadow() {
+    const ex = this._shadowExports;
+    const n = ex.capture_take(this._shadowPtr);
+    if (!n) return;
+    const heap = this._bindShadowHeap();
+    const l = ex.capture_ptr(this._shadowPtr, 0) >>> 2;
+    const r = ex.capture_ptr(this._shadowPtr, 1) >>> 2;
+    this._captureBlock({ l: heap.slice(l, l + n), r: heap.slice(r, r + n) });
   }
 
   getRecordingSeconds() {
     return this._rec ? this._rec.frames / this._ctx.sampleRate : 0;
   }
 
+  // Resolves with the take { l, r, sampleRate, dropped } once the last chunk has arrived (null when not recording).
   stopRecording() {
     const rec = this._rec;
-    if (!rec) return null;
+    if (!rec) return Promise.resolve(null);
     this._rec = null;
-    try {
-      this._outNode.disconnect(rec.tap);
-      rec.tap.disconnect();
-    } catch (_) {}
-    rec.tap.onaudioprocess = null;
-    const join = (chunks) => {
-      const out = new Float32Array(rec.frames);
-      let o = 0;
-      for (let i = 0; i < chunks.length; i++) {
-        out.set(chunks[i], o);
-        o += chunks[i].length;
-      }
-      return out;
-    };
     this._emit('record', false);
-    return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate };
+    const finish = () => {
+      const join = (chunks) => {
+        const out = new Float32Array(rec.frames);
+        let o = 0;
+        for (let i = 0; i < chunks.length; i++) {
+          out.set(chunks[i], o);
+          o += chunks[i].length;
+        }
+        return out;
+      };
+      return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate, dropped: rec.dropped };
+    };
+    if (rec.mode !== 'worklet') {
+      this._rec = rec;
+      this._shadowExports.capture_stop(this._shadowPtr);
+      this._captureDrainShadow();
+      this._rec = null;
+      rec.dropped = this._shadowExports.capture_dropped(this._shadowPtr);
+      return Promise.resolve(finish());
+    }
+    this._recEnding = rec;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => rec.done(), 2000);
+      rec.done = () => {
+        clearTimeout(timer);
+        rec.done = null;
+        if (this._recEnding === rec) this._recEnding = null;
+        resolve(finish());
+      };
+      this._workletNode.port.postMessage({ type: 'captureStop' });
+    });
   }
 
   // Offline render of the pattern in the Rust engine (faster than real time)
@@ -1343,7 +1385,8 @@ export class BassSynthAudioEngine {
     return this._fmtJob.ex.formats_import_add(this._fmtJob.job);
   }
 
-  // Next imported item: { info, patch, bufs } or null when the queue is empty.
+  // Next imported item: { info, patch, bufs, tables } or null when the queue is empty.
+  // tables: storage text of the embedded wavetables ('' without any), read back by applyWavetableText.
   presetImportNext() {
     const { ex, job } = this._fmt();
     if (!ex.formats_import_next(job)) return null;
@@ -1352,7 +1395,8 @@ export class BassSynthAudioEngine {
     const used = [...(info.wavetables || []), ...(info.samples || [])].map((x) => x.buf);
     const bufs = [];
     for (const i of used) bufs[i] = this._fmtBuf(i);
-    return { info, patch, bufs };
+    const tables = new TextDecoder().decode(this._fmtBytes(ex.formats_job_out_ptr(job), ex.formats_job_out_len(job)));
+    return { info, patch, bufs, tables };
   }
 
   // Ends the run: { kept, lines } where lines say what was skipped.
@@ -1360,6 +1404,17 @@ export class BassSynthAudioEngine {
     const { ex, job } = this._fmt();
     ex.formats_import_finish(job);
     return JSON.parse(this._fmtText());
+  }
+
+  // Stored wavetable text of an imported preset -> the oscillators' content wavetables; returns how many loaded.
+  applyWavetableText(text) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(new TextEncoder().encode(String(text || '')));
+    const n = ex.formats_tables_unpack(job);
+    const oscs = this._fmtBytes(ex.formats_job_text_ptr(job), ex.formats_job_text_len(job));
+    let loaded = 0;
+    for (let i = 0; i < n; i++) if (this.setContentWavetable(oscs[i], this._fmtBuf(i))) loaded++;
+    return loaded;
   }
 
   noteOn(midiNote, velocity = 0.85) {

@@ -4,6 +4,7 @@
 
 use super::value::js_num;
 use super::{detect, group, import, json, shape_points, shape_report, zip, Error, Imported, Kind, MAX_IMPORT_BYTES};
+use crate::wavetable_blob;
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -15,6 +16,7 @@ pub const MAX_ITEMS: usize = 2048;
 /// Largest zip archive read.
 pub const MAX_ARCHIVE_BYTES: usize = 256 << 20;
 const NAME_LEN: usize = 48;
+const WT_TABLE_LEN: usize = bass_synth_dsp::wavetable::WT_FRAMES * bass_synth_dsp::wavetable::WT_SIZE;
 const IMPORT_EXTS: &[&str] = &["serumpreset", "fxp", "xfershape", "shp", "zip"];
 const OTHER_EXTS: &[&str] = &[
     "wav",
@@ -61,6 +63,8 @@ pub struct Output {
     pub json: String,
     pub patch: Option<String>,
     pub bufs: Vec<Vec<f32>>,
+    /// Storage text of the embedded wavetables (`wavetable_blob`); empty without any.
+    pub tables: String,
 }
 
 #[derive(Default)]
@@ -273,6 +277,7 @@ impl Batch {
             json: s,
             patch: None,
             bufs: Vec::new(),
+            tables: String::new(),
         }
     }
 
@@ -295,6 +300,7 @@ impl Batch {
                     json: s,
                     patch: None,
                     bufs: Vec::new(),
+                    tables: String::new(),
                 }
             }
             Imported::Preset(m) => {
@@ -311,13 +317,15 @@ impl Batch {
                     r.unsupported.len()
                 );
                 let mut bufs = Vec::new();
+                let mut tables = Vec::new();
                 s.push_str(",\"wavetables\":[");
                 for (i, (osc, pcm)) in m
                     .wavetables
                     .iter()
-                    .filter(|w| w.0 < 3 && w.1.len() == 16 * 1024)
+                    .filter(|w| w.0 < 3 && w.1.len() == WT_TABLE_LEN)
                     .enumerate()
                 {
+                    tables.push((*osc, pcm.as_slice()));
                     let _ = write!(
                         s,
                         "{}{{\"osc\":{},\"buf\":{}}}",
@@ -345,6 +353,7 @@ impl Batch {
                     json: s,
                     patch: Some(super::patch_text(&m)),
                     bufs,
+                    tables: wavetable_blob::pack(&tables),
                 }
             }
         }
@@ -511,6 +520,31 @@ mod tests {
         b.unique_name(&long, Kind::Preset);
         let second = b.unique_name(&long, Kind::Preset);
         assert_eq!((second.len(), second.ends_with(" 2")), (48, true));
+    }
+
+    #[test]
+    fn preset_items_carry_the_storage_text_of_their_wavetables() {
+        let path = super::super::std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("fixtures")
+            .join("fixture.SerumPreset");
+        let mut b = Batch::new();
+        b.add("fixture.SerumPreset", super::super::std::fs::read(path).unwrap());
+        let out = b.next_item().unwrap();
+        assert!(out.json.contains("\"wavetables\":[{\"osc\":"), "{}", out.json);
+        let back = wavetable_blob::unpack(&out.tables, WT_TABLE_LEN);
+        assert!(!back.is_empty());
+        for (i, (osc, pcm)) in back.iter().enumerate() {
+            assert!(
+                out.json.contains(&format!("{{\"osc\":{osc},\"buf\":{i}}}")),
+                "{}",
+                out.json
+            );
+            let src = &out.bufs[i];
+            let near = |(a, b): (&f32, &f32)| (a.clamp(-1.0, 1.0) - b).abs() <= 1.0 / 32767.0;
+            assert!(src.iter().zip(pcm).all(near));
+        }
+        b.add("shape.XferShape", b"garbage".to_vec());
+        assert!(b.next_item().unwrap().tables.is_empty());
     }
 
     #[test]
