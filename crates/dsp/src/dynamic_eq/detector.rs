@@ -93,6 +93,147 @@ impl Default for BandDynamicsParams {
 
 const DET_DELAY_BUF: usize = 2560; // >50ms @ 48kHz
 
+/// Block-constant gain-map terms of [`GainMapCoeffs::map`], cached on the control tick.
+#[derive(Clone, Copy, Debug, Default)]
+struct GainMapCoeffs {
+    threshold_db: f32,
+    span: f32,
+    /// `db_to_lin(threshold_db * p)` and `db_to_lin((threshold_db + span) * p)` for p = 1 and p = 0.5.
+    thr_lin: f32,
+    top_lin: f32,
+    thr_sq: f32,
+    top_sq: f32,
+}
+
+impl GainMapCoeffs {
+    fn new(threshold_db: f32) -> Self {
+        let span = (-threshold_db).max(12.0);
+        Self {
+            threshold_db,
+            span,
+            thr_lin: db_to_lin(threshold_db),
+            top_lin: db_to_lin(threshold_db + span),
+            thr_sq: db_to_lin(threshold_db * 0.5),
+            top_sq: db_to_lin((threshold_db + span) * 0.5),
+        }
+    }
+
+    #[inline(always)]
+    fn map(&self, level_db: f32, dynamic_gain_db: f32, shape: TransferShape) -> f32 {
+        let over_db = level_db - self.threshold_db;
+        if over_db <= 0.0 {
+            return 0.0;
+        }
+        // Span from threshold up to 0 dBFS (at least 12 dB range for responsive behavior)
+        let norm = (over_db / self.span).clamp(0.0, 1.0);
+        let response = match shape {
+            // Linear in amplitude -> gentler near threshold, steeper near the top
+            TransferShape::Linear => self.amp(level_db, 1.0, self.thr_lin, self.top_lin),
+            // Squared (Melda's default compromise between linear & logarithmic)
+            TransferShape::Squared => self.amp(level_db, 0.5, self.thr_sq, self.top_sq),
+            // Logarithmic (dB-linear, strongest & most physical response)
+            TransferShape::Logarithmic => norm,
+        };
+        dynamic_gain_db * response
+    }
+
+    #[inline(always)]
+    fn amp(&self, level_db: f32, p: f32, thr: f32, top: f32) -> f32 {
+        let lvl = db_to_lin(level_db * p);
+        ((lvl - thr) / (top - thr)).clamp(0.0, 1.0)
+    }
+}
+
+/// Params that the cached follower coefficients were computed from.
+#[derive(Clone, Copy, Debug, Default)]
+struct FollowKey {
+    rms_ms: f32,
+    peak_hold_ms: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    level_gain_db: f32,
+    transient_mix: f32,
+    threshold_db: f32,
+    sample_rate: f32,
+}
+
+impl FollowKey {
+    fn of(p: &BandDynamicsParams, sample_rate: f32) -> Self {
+        Self {
+            rms_ms: p.rms_ms,
+            peak_hold_ms: p.peak_hold_ms,
+            attack_ms: p.attack_ms,
+            release_ms: p.release_ms,
+            level_gain_db: p.level_gain_db,
+            transient_mix: p.transient_mix,
+            threshold_db: p.threshold_db,
+            sample_rate,
+        }
+    }
+
+    fn matches(&self, p: &BandDynamicsParams, sample_rate: f32) -> bool {
+        self.rms_ms == p.rms_ms
+            && self.peak_hold_ms == p.peak_hold_ms
+            && self.attack_ms == p.attack_ms
+            && self.release_ms == p.release_ms
+            && self.level_gain_db == p.level_gain_db
+            && self.transient_mix == p.transient_mix
+            && self.threshold_db == p.threshold_db
+            && self.sample_rate == sample_rate
+    }
+}
+
+/// Per-sample values that only depend on block-constant params, refreshed on the control tick.
+#[derive(Clone, Copy, Debug, Default)]
+struct FollowCoeffs {
+    key: FollowKey,
+    rms_c: f32,
+    hold_samps: f32,
+    att_c: f32,
+    /// Manual release coefficient; unused when `auto_release`.
+    rel_c: f32,
+    auto_release: bool,
+    /// Auto Opto release coefficient at its 45 ms floor (envelope >= 0.5).
+    rel_auto_floor_c: f32,
+    level_gain: f32,
+    tr_f_att: f32,
+    tr_f_rel: f32,
+    tr_s_att: f32,
+    tr_s_rel: f32,
+    transient_mix: f32,
+    gain_map: GainMapCoeffs,
+}
+
+impl FollowCoeffs {
+    fn new() -> Self {
+        let mut c = Self::default();
+        c.refresh(&BandDynamicsParams::default(), 48_000.0);
+        c
+    }
+
+    fn refresh(&mut self, p: &BandDynamicsParams, sample_rate: f32) {
+        self.key = FollowKey::of(p, sample_rate);
+        self.rms_c = ms_to_coeff(p.rms_ms, sample_rate);
+        self.hold_samps = p.peak_hold_ms * 0.001 * sample_rate;
+        let att_ms = if p.attack_ms <= 0.05 { 10.0 } else { p.attack_ms };
+        self.att_c = ms_to_coeff(att_ms, sample_rate);
+        self.auto_release = p.release_ms <= 0.05;
+        self.rel_c = if self.auto_release {
+            0.0
+        } else {
+            ms_to_coeff(p.release_ms, sample_rate)
+        };
+        self.rel_auto_floor_c = ms_to_coeff(45.0, sample_rate);
+        self.level_gain = db_to_lin(p.level_gain_db);
+        self.tr_f_att = ms_to_coeff(1.2, sample_rate);
+        self.tr_f_rel = ms_to_coeff(18.0, sample_rate);
+        self.tr_s_att = ms_to_coeff(32.0, sample_rate);
+        self.tr_s_rel = ms_to_coeff(140.0, sample_rate);
+        self.transient_mix = p.transient_mix.clamp(0.0, 1.0);
+        self.gain_map = GainMapCoeffs::new(p.threshold_db);
+    }
+}
+
 #[derive(Clone)]
 pub struct BandDetector {
     // Band-matching pre-filter
@@ -125,6 +266,8 @@ pub struct BandDetector {
     delay_idx: usize,
     // Frequency compensation gain (for FilteredCompensated mode)
     comp_gain: f32,
+    // Block-constant coefficients, refreshed on the control tick
+    coeffs: FollowCoeffs,
     // Live telemetry
     pub current_level_db: f32,
     pub current_dyn_gain_db: f32,
@@ -157,6 +300,7 @@ impl BandDetector {
             delay_r: vec![0.0; DET_DELAY_BUF],
             delay_idx: 0,
             comp_gain: 1.0,
+            coeffs: FollowCoeffs::new(),
             current_level_db: -120.0,
             current_dyn_gain_db: 0.0,
             last_det: (0.0, 0.0),
@@ -233,6 +377,11 @@ impl BandDetector {
                 sample_rate,
             );
         }
+
+        // Refresh the per-sample values that only depend on these block-constant params.
+        if !self.coeffs.key.matches(dyn_p, sample_rate) {
+            self.coeffs.refresh(dyn_p, sample_rate);
+        }
     }
 
     pub fn is_active(p: &BandDynamicsParams) -> bool {
@@ -292,11 +441,16 @@ impl BandDetector {
 
     #[inline(always)]
     fn follow(&mut self, dl: f32, dr: f32, p: &BandDynamicsParams, sample_rate: f32) -> (f32, f32) {
+        // Block-constant coefficients are cached and refreshed on the control tick.
+        if !self.coeffs.key.matches(p, sample_rate) {
+            self.coeffs.refresh(p, sample_rate);
+        }
+        let c = self.coeffs;
+
         // Peak vs RMS rectification
         let (rect_l, rect_r) = if p.rms_ms > 0.5 {
-            let c = ms_to_coeff(p.rms_ms, sample_rate);
-            self.rms_sq_l = flush_denormal(dl * dl + c * (self.rms_sq_l - dl * dl));
-            self.rms_sq_r = flush_denormal(dr * dr + c * (self.rms_sq_r - dr * dr));
+            self.rms_sq_l = flush_denormal(dl * dl + c.rms_c * (self.rms_sq_l - dl * dl));
+            self.rms_sq_r = flush_denormal(dr * dr + c.rms_c * (self.rms_sq_r - dr * dr));
             (self.rms_sq_l.max(0.0).sqrt(), self.rms_sq_r.max(0.0).sqrt())
         } else {
             (dl.abs(), dr.abs())
@@ -304,7 +458,7 @@ impl BandDetector {
 
         // Peak hold stage
         let (held_l, held_r) = if p.peak_hold_ms > 0.5 {
-            let hold_samps = p.peak_hold_ms * 0.001 * sample_rate;
+            let hold_samps = c.hold_samps;
             if rect_l >= self.hold_l {
                 self.hold_l = rect_l;
                 self.hold_cnt_l = hold_samps;
@@ -327,15 +481,19 @@ impl BandDetector {
         };
 
         // Attack & Release envelope follower (Auto = program-dependent Opto emulation!)
-        let att_ms = if p.attack_ms <= 0.05 { 10.0 } else { p.attack_ms };
-        let rel_ms_base = if p.release_ms <= 0.05 {
-            // Opto release: fast initial drop, smooth slower tail as level decays
-            45.0 + 180.0 * (1.0 - (self.env_l.max(self.env_r) * 2.0).clamp(0.0, 1.0))
+        let att_c = c.att_c;
+        let rel_c = if c.auto_release {
+            // Opto release: fast initial drop, smooth slower tail as level decays.
+            // Envelope above 0.5 always lands on the 45 ms floor, which is cached.
+            let env2 = (self.env_l.max(self.env_r) * 2.0).clamp(0.0, 1.0);
+            if env2 >= 1.0 {
+                c.rel_auto_floor_c
+            } else {
+                ms_to_coeff(45.0 + 180.0 * (1.0 - env2), sample_rate)
+            }
         } else {
-            p.release_ms
+            c.rel_c
         };
-        let att_c = ms_to_coeff(att_ms, sample_rate);
-        let rel_c = ms_to_coeff(rel_ms_base, sample_rate);
 
         let c_l = if held_l > self.env_l { att_c } else { rel_c };
         let c_r = if held_r > self.env_r { att_c } else { rel_c };
@@ -343,16 +501,13 @@ impl BandDetector {
         self.env_r = flush_denormal(held_r + c_r * (self.env_r - held_r));
 
         // Level gain applies to the level detector signal (per Melda documentation!)
-        let lvl_gain = db_to_lin(p.level_gain_db);
+        let lvl_gain = c.level_gain;
         let mut meas_l = self.env_l * lvl_gain;
         let mut meas_r = self.env_r * lvl_gain;
 
         // Transient detector blend (decouples attack transients from sustain body!)
         if p.transient_mix > 1e-4 {
-            let f_att = ms_to_coeff(1.2, sample_rate);
-            let f_rel = ms_to_coeff(18.0, sample_rate);
-            let s_att = ms_to_coeff(32.0, sample_rate);
-            let s_rel = ms_to_coeff(140.0, sample_rate);
+            let (f_att, f_rel, s_att, s_rel) = (c.tr_f_att, c.tr_f_rel, c.tr_s_att, c.tr_s_rel);
 
             let abs_l = dl.abs();
             let abs_r = dr.abs();
@@ -367,7 +522,7 @@ impl BandDetector {
 
             let tr_l = ((self.tr_fast_l - self.tr_slow_l) * 3.2).max(0.0);
             let tr_r = ((self.tr_fast_r - self.tr_slow_r) * 3.2).max(0.0);
-            let tm = p.transient_mix.clamp(0.0, 1.0);
+            let tm = c.transient_mix;
             meas_l = meas_l * (1.0 - tm) + tr_l * tm;
             meas_r = meas_r * (1.0 - tm) + tr_r * tm;
         }
@@ -382,8 +537,8 @@ impl BandDetector {
         let db_r = lin_to_db(fin_r);
         self.current_level_db = 0.5 * (db_l + db_r);
 
-        let dyn_l = map_level_to_dynamic_gain(db_l, p.threshold_db, p.dynamic_gain_db, p.shape);
-        let dyn_r = map_level_to_dynamic_gain(db_r, p.threshold_db, p.dynamic_gain_db, p.shape);
+        let dyn_l = c.gain_map.map(db_l, p.dynamic_gain_db, p.shape);
+        let dyn_r = c.gain_map.map(db_r, p.dynamic_gain_db, p.shape);
         self.current_dyn_gain_db = 0.5 * (dyn_l + dyn_r);
         (dyn_l, dyn_r)
     }
@@ -391,6 +546,8 @@ impl BandDetector {
 
 /// Maps measured detector dB level above `threshold_db` into `[0, dynamic_gain_db]`
 /// using MAutoDynamicEq's three Transfer Shapes (Linear, Squared, Logarithmic).
+/// Reference path kept for tests; the audio path uses the cached [`GainMapCoeffs`].
+#[cfg(test)]
 #[inline(always)]
 pub(crate) fn map_level_to_dynamic_gain(
     level_db: f32,
@@ -398,29 +555,7 @@ pub(crate) fn map_level_to_dynamic_gain(
     dynamic_gain_db: f32,
     shape: TransferShape,
 ) -> f32 {
-    let over_db = level_db - threshold_db;
-    if over_db <= 0.0 {
-        return 0.0;
-    }
-    // Span from threshold up to 0 dBFS (at least 12 dB range for responsive behavior)
-    let span = (-threshold_db).max(12.0);
-    let norm = (over_db / span).clamp(0.0, 1.0);
-    // Amplitude-domain shapes span the same range: threshold to threshold + span.
-    let amp = |p: f32| {
-        let lvl = db_to_lin(level_db * p);
-        let thr = db_to_lin(threshold_db * p);
-        let top = db_to_lin((threshold_db + span) * p);
-        ((lvl - thr) / (top - thr)).clamp(0.0, 1.0)
-    };
-    let response = match shape {
-        // Linear in amplitude -> gentler near threshold, steeper near the top
-        TransferShape::Linear => amp(1.0),
-        // Squared (Melda's default compromise between linear & logarithmic)
-        TransferShape::Squared => amp(0.5),
-        // Logarithmic (dB-linear, strongest & most physical response)
-        TransferShape::Logarithmic => norm,
-    };
-    dynamic_gain_db * response
+    GainMapCoeffs::new(threshold_db).map(level_db, dynamic_gain_db, shape)
 }
 
 impl Default for BandDetector {

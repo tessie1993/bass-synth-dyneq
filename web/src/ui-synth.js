@@ -1,7 +1,6 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
-import { mountArrange } from './ui-arrange.js';
 import { createDawLibrary } from './daw-library.js';
 import { createContentLibrary, openContentBrowser, contentNoteName } from './content-packs.js';
 import {
@@ -54,7 +53,9 @@ import {
   TELE,
 } from './params.js';
 import { mountLfoPanel } from './ui-lfo.js';
-import { mountSeqUi } from './ui-seq.js';
+import { createSeqContext } from './ui-seq.js';
+import { mountArpUi } from './ui-arp.js';
+import { mountClipUi } from './ui-clip.js';
 import { mountLibrary } from './ui-library.js';
 import { buildFilterPanel, buildMixPage, buildMatrixPage } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
@@ -973,10 +974,10 @@ export function mountSynthUi(container, engine) {
     { id: 'matrix', label: 'MATRIX' },
     { id: 'global', label: 'GLOBAL' },
     { id: 'mod', label: 'ENV / LFO', extra: true },
-    { id: 'seq', label: 'ARP / CLIP', extra: true },
+    { id: 'arp', label: 'ARP', extra: true, page: 'seq' },
+    { id: 'clip', label: 'CLIP', extra: true, page: 'seq' },
     { id: 'eq', label: 'DYN EQ', extra: true },
     { id: 'rec', label: 'REC', extra: true },
-    { id: 'arrange', label: 'ARRANGE', extra: true },
   ];
   const subTabBtns = {};
   for (let i = 0; i < subTabs.length; i++) {
@@ -985,7 +986,7 @@ export function mountSynthUi(container, engine) {
     b.type = 'button';
     b.className = 'synth-subtab-btn' + (t.extra ? ' is-extra' : '') + (t.id === 'osc' ? ' is-active' : '');
     b.textContent = t.label;
-    b.dataset.tab = t.id;
+    b.dataset.tab = t.page || t.id;
     b.setAttribute('role', 'tab');
     b.addEventListener('click', () => setSubTab(t.id));
     subTabBar.appendChild(b);
@@ -1000,31 +1001,45 @@ export function mountSynthUi(container, engine) {
     });
   }
 
+  // ARP and CLIP are two screens of the seq page: the nav button picks the page and its mode.
+  const SUBTAB_PAGE = { arp: 'seq', clip: 'seq' };
+  const pageOfTab = (id) => SUBTAB_PAGE[id] || id;
+  let activeSubTab = 'osc';
+  let seqUi;
+  let navSwitching = false;
+
   function currentTab() {
     const app = window.__BASS_SYNTH_APP__;
-    return app && app.getView && app.getView() === 'eq' ? 'eq' : root.dataset.subtab;
+    return app && app.getView && app.getView() === 'eq' ? 'eq' : activeSubTab;
   }
 
   function setSubTab(tab, fromHistory) {
-    let valid = subTabBtns[tab] ? tab : 'osc';
+    // '#seq' is the old ARP / CLIP page link: open it on the last used screen
+    let valid = subTabBtns[tab] ? tab : tab === 'seq' && seqUi ? (seqUi.mode() === 'arp' ? 'arp' : 'clip') : 'osc';
     // Wide layouts keep ENV / LFO on screen under every page and have no tab for it
     if (valid === 'mod' && subTabBar.isConnected && getComputedStyle(subTabBtns.mod).display === 'none') valid = 'osc';
     const app = window.__BASS_SYNTH_APP__;
     const changed = valid !== currentTab();
-    if (valid === 'eq') {
+    const page = pageOfTab(valid);
+    if (page === 'eq') {
       if (app && app.setView) app.setView('eq');
       markTab('eq');
     } else {
-      root.dataset.subtab = valid;
+      root.dataset.subtab = page;
       markTab(valid);
+      if (page === 'seq' && seqUi) {
+        navSwitching = true;
+        seqUi.showMode(valid === 'arp' ? 'arp' : 'clip');
+        navSwitching = false;
+      }
       if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
     }
-    if (app && app.onNavPage) app.onNavPage(valid, changed, !!fromHistory);
-    if (valid === 'arrange') window.dispatchEvent(new Event('arrange-show'));
+    activeSubTab = valid;
+    if (app && app.onNavPage) app.onNavPage(page, changed, !!fromHistory, valid);
   }
 
   function onViewChange(view) {
-    markTab(view === 'eq' ? 'eq' : root.dataset.subtab);
+    markTab(view === 'eq' ? 'eq' : activeSubTab);
   }
 
   // ==========================================================
@@ -2406,14 +2421,6 @@ export function mountSynthUi(container, engine) {
     dl.type = 'button';
     dl.className = 's2-toggle is-cyan s2-take-export';
     dl.textContent = 'EXPORT WAV';
-    const toTl = document.createElement('button');
-    toTl.type = 'button';
-    toTl.className = 's2-toggle s2-take-to-timeline';
-    toTl.textContent = '→ ARRANGE';
-    toTl.title = 'Save this take to the library and place it on an audio track at the playhead';
-    toTl.addEventListener('click', () => {
-      arrange.addAudio(name.value.trim() || 'Take', audio).then((it) => (recStatus.textContent = it ? 'Placed on the arrangement and saved to the library.' : 'Could not place the take.'));
-    });
     const toLib = document.createElement('button');
     toLib.type = 'button';
     toLib.className = 's2-toggle s2-take-to-library';
@@ -2438,7 +2445,6 @@ export function mountSynthUi(container, engine) {
     top.className = 's2-take-top';
     top.appendChild(name);
     top.appendChild(info);
-    top.appendChild(toTl);
     top.appendChild(toLib);
     top.appendChild(dl);
     top.appendChild(del);
@@ -2645,12 +2651,6 @@ export function mountSynthUi(container, engine) {
   globalCard.appendChild(globalNote);
   pageRow.appendChild(globalCard);
   const dawLib = createDawLibrary(engine);
-  const arrangeCard = document.createElement('section');
-  arrangeCard.className = 's2-panel s2-arrange-panel';
-  arrangeCard.dataset.section = 'arrange';
-  const arrange = mountArrange(arrangeCard, engine, { lib: dawLib, goTab: (t) => setSubTab(t) });
-  pageRow.appendChild(arrangeCard);
-  globalCard.insertBefore(arrange.projectControls(), globalNote);
 
   // --- MIXER ---
   // Horizontal fader bound to a param: drag sideways, double-tap resets, long-press opens the knob menu
@@ -2846,7 +2846,15 @@ export function mountSynthUi(container, engine) {
   pageRow.appendChild(mixPage.el);
 
   // --- ARP + CLIP (the reference synth modules) ---
-  const seqUi = mountSeqUi(pageRow, engine, { mountParamKnob });
+  seqUi = createSeqContext(pageRow, engine, { mountParamKnob });
+  mountArpUi(seqUi);
+  mountClipUi(seqUi);
+  // the page's own ARP / CLIP tabs keep the nav subtab on the same screen
+  seqUi.onModeChange = (mode) => {
+    if (navSwitching || pageOfTab(activeSubTab) !== 'seq' || mode === activeSubTab) return;
+    setSubTab(mode);
+  };
+  seqUi.start();
   mountLibrary(seqUi, engine);
 
   // ==========================================================
@@ -2999,7 +3007,6 @@ export function mountSynthUi(container, engine) {
   syncAll();
 
   return {
-    arrange,
     dawLib,
     syncAll,
     renderFrame,

@@ -324,3 +324,46 @@ fn sidechain_listen_plays_the_detector_with_dynamics_off() {
     }
     assert!(peak > 0.02, "listen is silent: {peak}");
 }
+
+/// The cache refreshed lazily inside the follower must match one refreshed eagerly by the
+/// control tick (`update_filters`) bit for bit, across randomized dynamics params.
+#[test]
+fn detector_coefficients_refresh_lazily_to_the_same_values_as_the_control_tick() {
+    use super::detector::{BandDetector, BandDynamicsParams, DetectorMode};
+
+    let mut rng = Rng::new(0xC0FF_EE01);
+    let mut lazy = BandDetector::new();
+    let mut ticked = BandDetector::new();
+    lazy.reset();
+    ticked.reset();
+
+    for block in 0..64 {
+        let mut p = BandDynamicsParams::default();
+        // Entire-spectrum mode keeps the pre-filter out of the comparison so only the
+        // follower's cached coefficients are exercised.
+        p.mode = DetectorMode::EntireSpectrum;
+        p.bp_enabled = false;
+        p.detector_delay_ms = 0.0;
+        p.rms_ms = if block % 4 == 0 { 0.0 } else { rng.next_f32() * 100.0 };
+        p.peak_hold_ms = rng.next_f32() * 200.0;
+        p.attack_ms = if block % 3 == 0 { 0.0 } else { rng.next_f32() * 500.0 };
+        p.release_ms = if block % 3 == 1 { 0.0 } else { rng.next_f32() * 2000.0 };
+        p.level_gain_db = rng.next_bipolar() * 24.0;
+        p.transient_mix = rng.next_f32();
+        p.threshold_db = -60.0 + rng.next_f32() * 60.0;
+        p.dynamic_gain_db = -24.0 + rng.next_f32() * 48.0;
+        p.link_channels = rng.next_f32();
+        p.shape = TransferShape::from_u8((rng.next_u32() % 3) as u8);
+
+        // Eager path: the control tick refreshes the cache before the block is rendered.
+        ticked.update_filters(EqFilterType::Peak, 1000.0, 1.0, &p, SR);
+        for _ in 0..37 {
+            let x = rng.next_bipolar() * 0.5;
+            let y = rng.next_bipolar() * 0.5;
+            let a = lazy.process_sample(x, y, &p, SR);
+            let b = ticked.process_sample(x, y, &p, SR);
+            assert_eq!(a.0.to_bits(), b.0.to_bits(), "left differs in block {block}");
+            assert_eq!(a.1.to_bits(), b.1.to_bits(), "right differs in block {block}");
+        }
+    }
+}

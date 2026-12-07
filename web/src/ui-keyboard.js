@@ -78,8 +78,7 @@ export function mountKeyboardBar(container, engine) {
     const app = window.__BASS_SYNTH_APP__;
     if (!app || !app.synthUi) return;
     closeActiveSheet();
-    app.synthUi.setSubTab('seq');
-    if (app.synthUi.seqUi) app.synthUi.seqUi.showMode(mode);
+    app.synthUi.setSubTab(mode === 'arp' ? 'arp' : 'clip');
   };
   const ledFor = (id, title) => {
     const b = document.createElement('button');
