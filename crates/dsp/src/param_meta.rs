@@ -504,7 +504,12 @@ fn filters_envs_lfos(t: &mut Table) {
         t.int(1362 + l * 4, format!("{p} Steps"), 0.0, 32.0, "");
         t.toggle(1363 + l * 4, format!("{p} Invert"));
         t.choice(b + 2, format!("{p} Trig"), 2.0);
-        t.def(b + 3, format!("{p} Rate"), 0.05, 1000.0, 0.05, "Hz", true, Float);
+        let m = crate::modulation::LFO_MIN_HZ;
+        t.def(b + 3, format!("{p} Rate"), m, crate::modulation::LFO_KNOB_MAX_HZ, 0.01, "Hz", false, Float);
+        let divs = crate::modulation::LFO_TIME_DIVS.len() as f32;
+        t.choice(3720 + 4 * l, format!("{p} Delay Div"), divs);
+        t.choice(3721 + 4 * l, format!("{p} Rise Div"), divs);
+        t.toggle(3722 + 4 * l, format!("{p} Timing Sync"));
         t.toggle(b + 4, format!("{p} BPM Sync"));
         t.choice(b + 5, format!("{p} Sync Div"), (crate::modulation::LFO_SYNC_DIVS - 1) as f32);
         t.choice(1700 + l * 8, format!("{p} Direction"), 2.0);
@@ -611,6 +616,7 @@ fn arp_clip(t: &mut Table) {
     t.int(1503, "Arp Octaves", 1.0, 4.0, "");
     t.def(1504, "Arp Gate", 0.01, 2.0, 0.005, "%", false, Float);
     t.def(1505, "Arp Swing", 0.0, 0.75, 0.005, "%", false, Float);
+    t.choice(3711, "Swing Division", (crate::modulation::SWING_DIV_BEATS.len() - 1) as f32);
     t.toggle(1506, "Arp Latch");
     t.int(1507, "Keyboard Transpose", -24.0, 24.0, "st");
     t.choice(1508, "Keyboard Key", 11.0);

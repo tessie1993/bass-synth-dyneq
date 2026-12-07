@@ -1347,6 +1347,8 @@ export function createKnob(container, opts) {
   const min = Number.isFinite(options.min) ? options.min : 0;
   const max = Number.isFinite(options.max) ? options.max : 1;
   const isLog = !!options.log && min > 0 && max > min;
+  // Power taper: value = min + (max - min) * t^taper (the LFO Hz knob is 100 * t^4)
+  const taper = !isLog && options.taper > 1 ? options.taper : 1;
   const defaultVal = Number.isFinite(options.defaultVal)
     ? options.defaultVal
     : Number.isFinite(options.value)
@@ -1364,14 +1366,14 @@ export function createKnob(container, opts) {
     if (isLog) {
       return Math.log(cv / min) / Math.log(max / min);
     }
-    return (cv - min) / (max - min || 1);
+    return Math.pow((cv - min) / (max - min || 1), 1 / taper);
   };
   const normToVal = (t) => {
     const ct = Math.max(0, Math.min(1, t));
     if (isLog) {
       return min * Math.pow(max / min, ct);
     }
-    return min + ct * (max - min);
+    return min + Math.pow(ct, taper) * (max - min);
   };
 
   const defaultFormat = (v) => {

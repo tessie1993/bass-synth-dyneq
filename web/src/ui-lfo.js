@@ -1,7 +1,7 @@
 // reference-style LFO section: point/curve graph editor with grid and drawing tools, shape preset browser,
 // TYPE / MODE / RATE controls for LFO 1-10. Draw and input only: edits, curves, menus and shapes come from the engine.
 
-import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_BUSSES, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES } from './params.js';
+import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES } from './params.js';
 import { LFO_OP } from './audio-engine.js';
 
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
@@ -263,8 +263,12 @@ export function mountLfoPanel(kit) {
       gesture.i = hit.i;
       const toggle = e.ctrlKey || e.metaKey;
       if (hit.kind === 'point') {
-        // A point already in the selection keeps it, so the drag moves them all
-        edit(LFO_OP.Select, [hit.i, toggle ? 1 : view.points[hit.i].sel ? 2 : 0]);
+        // A point already in the selection keeps it, so the drag moves them all; Cmd/Ctrl adds it and drags
+        // relatively (closer points move more), and a Cmd/Ctrl click without a drag deselects it
+        const sel = view.points[hit.i].sel;
+        edit(LFO_OP.Select, [hit.i, sel ? 2 : toggle ? 1 : 0]);
+        gesture.relative = toggle;
+        gesture.unselect = toggle && sel;
       } else if (hit.kind === 'none') {
         gesture.kind = 'rect';
         gesture.add = toggle;
@@ -280,7 +284,7 @@ export function mountLfoPanel(kit) {
       gesture.moved = true;
       lastDown = null;
       if (gesture.kind === 'paint') gestureEdit(LFO_OP.Paint, [pos.x, pos.y, gesture.tool, snapOn(e)]);
-      else if (gesture.kind === 'point') gestureEdit(LFO_OP.MovePoint, [gesture.i, pos.x, pos.y, snapOn(e)]);
+      else if (gesture.kind === 'point') gestureEdit(LFO_OP.MovePoint, [gesture.i, pos.x, pos.y, snapOn(e), gesture.relative ? 1 : 0]);
       else if (gesture.kind === 'curve') gestureEdit(LFO_OP.CurveDrag, [gesture.i, pos.y, e.altKey ? 1 : 0]);
       else if (gesture.kind === 'loop') gestureEdit(LFO_OP.Loopback, [pos.x, snapOn(e)]);
       else if (gesture.kind === 'rect') {
@@ -291,6 +295,7 @@ export function mountLfoPanel(kit) {
 
     function onUp(e) {
       if (!gesture || e.pointerId !== gesture.id) return;
+      if (gesture.unselect && !gesture.moved) edit(LFO_OP.Select, [gesture.i, 1]);
       gesture = null;
       requestDraw();
     }
@@ -770,7 +775,7 @@ export function mountLfoPanel(kit) {
     const view = viewOf(S.lfo);
     const used = new Set(view.points.flatMap((p) => p.bus.filter(Boolean)));
     const free = engine.lfoNextBusParam(S.lfo, 0);
-    if (free) used.add(((free - lfoBusParam(0, 0)) % LFO_BUSSES) + 1);
+    if (free) used.add(engine.lfoBusOfParam(S.lfo, free));
     return [...used].sort((a, b) => a - b).map((k) => [
       `LFO Bus ${k}`,
       () => {
@@ -1082,7 +1087,7 @@ export function mountLfoPanel(kit) {
     x10.className = 's2-toggle is-cyan lfo2-opt';
     x10.textContent = 'x10';
     x10.title = 'Ten times the Hz rate, up to 1000 Hz';
-    x10.addEventListener('click', () => engine.setParam(1790 + l, Math.round(engine.getParam(1790 + l)) ^ 4, true));
+    x10.addEventListener('click', () => engine.lfoEdit(l, LFO_OP.ToggleRateOpt, [4], true));
     unit.appendChild(x10);
     rateRow.appendChild(unit);
 
@@ -1104,7 +1109,7 @@ export function mountLfoPanel(kit) {
     rateSync.className = 'lfo2-rate-sync';
     rateSync.append(rateSel, rateLabel);
     rateBox.appendChild(rateSync);
-    const rateKnob = mountParamKnob(rateBox, lfoParam(l, 3), { label: 'RATE', ...KNOB });
+    const rateKnob = mountParamKnob(rateBox, lfoParam(l, 3), { label: 'RATE', ...KNOB, taper: 4 });
     rateRow.appendChild(rateBox);
 
     const optBtns = [['TRIP', 1], ['DOT', 2]].map(([name, bit]) => {
@@ -1113,10 +1118,7 @@ export function mountLfoPanel(kit) {
       b.className = 's2-toggle is-cyan lfo2-opt';
       b.textContent = name;
       b.title = name === 'TRIP' ? 'Offer triplet note values on RATE' : 'Offer dotted note values on RATE';
-      b.addEventListener('click', () => {
-        const cur = Math.round(engine.getParam(1790 + l));
-        engine.setParam(1790 + l, cur ^ bit, true);
-      });
+      b.addEventListener('click', () => engine.lfoEdit(l, LFO_OP.ToggleRateOpt, [bit], true));
       rateRow.appendChild(b);
       return b;
     });
@@ -1124,8 +1126,13 @@ export function mountLfoPanel(kit) {
     swing.title = 'Synced rate follows the global swing';
     rateRow.appendChild(swing);
 
-    mountParamKnob(rateRow, lfoParam(l, 9), { label: 'RISE', ...KNOB });
-    mountParamKnob(rateRow, lfoParam(l, 8), { label: 'DELAY', ...KNOB });
+    // With BPM on, RISE and DELAY are note values
+    const timeDivs = engine.lfoTimeDivs();
+    const divName = (v) => (Math.round(v) < 1 ? 'OFF' : LFO_SYNC_DIV_NAMES[timeDivs[Math.round(v) - 1]] || '');
+    const timeKnobs = [[9, 1, 'RISE'], [8, 0, 'DELAY']].map(([k, d, label]) => [
+      mountParamKnob(rateRow, lfoParam(l, k), { label, ...KNOB }),
+      mountParamKnob(rateRow, 3720 + 4 * l + d, { label, ...KNOB, format: divName }),
+    ]);
     mountParamKnob(rateRow, lfoParam(l, 6), { label: 'SMOOTH', ...KNOB });
     const phaseKnob = mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', ...KNOB });
     const phaseSnap = makeToggle(lfoAuxParam(l, 6), 'SNAP', 'is-cyan');
@@ -1191,6 +1198,11 @@ export function mountLfoPanel(kit) {
         b.disabled = !bpm;
       });
       x10.hidden = bpm;
+      const timed = bpm && engine.getParam(3722 + 4 * l) >= 0.5;
+      timeKnobs.forEach(([ms, div]) => {
+        ms.el.hidden = timed;
+        div.el.hidden = !timed;
+      });
       x10.classList.toggle('is-active', !!(opts & 4));
       x10.setAttribute('aria-pressed', opts & 4 ? 'true' : 'false');
       syncRateMenu();
@@ -1200,13 +1212,8 @@ export function mountLfoPanel(kit) {
       phaseKnob.el.classList.toggle('lfo2-dim', type === 1 || type === 2);
       phaseKnob.el.hidden = type === 3;
       phaseSnap.hidden = type !== 0;
-      const extraOn =
-        engine.getParam(lfoExtParam(l, 0)) < 0.999 ||
-        Math.abs(engine.getParam(lfoExtParam(l, 1)) - 0.5) > 1e-3 ||
-        engine.getParam(lfoExtParam(l, 2)) >= 2 ||
-        engine.getParam(lfoExtParam(l, 3)) >= 0.5;
       moreBtn.classList.toggle('is-active', pane.classList.contains('is-more'));
-      moreBtn.classList.toggle('lfo2-has-extra', extraOn);
+      moreBtn.classList.toggle('lfo2-has-extra', engine.lfoExtrasActive(l));
       if (l === S.lfo) requestDraw();
     }
 
@@ -1215,6 +1222,7 @@ export function mountLfoPanel(kit) {
     for (let k = 0; k < 4; k++) registerSync(lfoExtParam(l, k), syncPane);
     registerSync(1780 + l, syncPane);
     registerSync(1790 + l, syncPane);
+    registerSync(3722 + 4 * l, syncPane);
     syncPane();
 
     card.appendChild(pane);
@@ -1226,7 +1234,7 @@ export function mountLfoPanel(kit) {
   engine.on('param', (id, val) => {
     if (_lfoedMatrixDest(id) && val && (val === busDrop.x || val === busDrop.y)) {
       // A source dropped on a point's X / Y target: put the selected points on that bus
-      edit(LFO_OP.AssignBus, [val === busDrop.x ? 0 : 1, ((val - lfoBusParam(0, 0)) % 8) + 1], false);
+      edit(LFO_OP.AssignBus, [val === busDrop.x ? 0 : 1, engine.lfoBusOfParam(S.lfo, val)], false);
     }
     if (_lfoedMatrixDest(id) || _lfoedOwnParam(id)) requestDraw();
   });

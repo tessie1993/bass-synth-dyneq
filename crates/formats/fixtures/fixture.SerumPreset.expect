@@ -1,4 +1,4 @@
-M 66 27 16
+M 67 26 16
 A OSC A · WarpMenu2 — warp mode "kFM_OSC" mapped to the nearest one
 A OSC A · UnisonWTPos — negative value mirrored (our control is one-sided)
 A OSC B · Pitch — pitch beyond ±12 semitones clamped
@@ -12,7 +12,6 @@ A FILTER 2 · Type — unknown filter type "Weird24 High" mapped to the nearest 
 A LFO 1 · Type — LFO type "Path" mapped to the nearest one
 A LFO 1 · Rate — synced division inferred from the knob position
 A LFO 1 · curveData — segment curvature approximated
-A LFO 2 · Rate — rate below 0.05 Hz raised to 0.05 Hz
 A LFO 3 · Rate — synced rate between divisions; nearest division used
 A GLOBAL · PolyCount — polyphony clamped to 1..16
 A GLOBAL · MasterVolume — main level scaled to our default
@@ -163,7 +162,7 @@ P 238 0.0
 P 239 0.0
 P 240 0.0
 P 242 1.0
-P 243 0.05
+P 243 0.01
 P 244 0.0
 P 246 0.0
 P 247 0.0
@@ -1063,6 +1062,26 @@ P 4623 0
 P 4630 0
 P 4631 0
 P 4633 0
+P 1790 0.0
+P 1791 0.0
+P 1792 0.0
+P 1793 0.0
+P 1794 0.0
+P 1795 0.0
+P 1796 0.0
+P 1797 0.0
+P 1798 0.0
+P 1799 0.0
+P 3722 0.0
+P 3726 0.0
+P 3730 0.0
+P 3734 0.0
+P 3738 0.0
+P 3742 0.0
+P 3746 0.0
+P 3750 0.0
+P 3754 0.0
+P 3758 0.0
 G 0 0.0,0.0,0.0;0.25,1.0,0.6;0.5,0.6,0.0;1.0,0.0,0.0
 G 1 0.0,1.0,0.0;1.0,0.0,0.0
 W 0

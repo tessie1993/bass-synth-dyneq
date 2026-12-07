@@ -11,7 +11,7 @@ const PATCH_MAGIC_V3: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 40] = [
+const PARAM_RANGES: [(u32, u32); 41] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -50,7 +50,8 @@ const PARAM_RANGES: [(u32, u32); 40] = [
     (3000, 3319),
     (3500, 3535),
     (3700, 3702),
-    (3710, 3710),
+    (3710, 3711),
+    (3720, 3759),
     (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
 ];
 
@@ -123,6 +124,7 @@ impl BassSynthEngine {
         let mut legacy_sidechain = 0u32;
         let mut reference_seq = false;
         let mut amount_seen = 0u64;
+        let mut lfo_hz = [0.0_f32; crate::modulation::NUM_LFOS];
         let mut old_envs = crate::envelope::LegacyEnvs::factory_init();
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -145,6 +147,9 @@ impl BassSynthEngine {
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
             }
+            if matches!(id, 230..=269 | 1100..=1159) && id % 10 == 3 {
+                lfo_hz[if id < 1100 { (id - 230) / 10 } else { 4 + (id - 1100) / 10 } as usize] = val;
+            }
             if pre_serum_env && old_envs.take(id, val) {
                 continue;
             }
@@ -164,6 +169,17 @@ impl BassSynthEngine {
         }
         if !reference_seq {
             self.apply_legacy_seq();
+        }
+        // The Hz knob stops at 100: faster saved rates move onto x10
+        for (l, &hz) in self.lfo_params.iter_mut().zip(&lfo_hz) {
+            if hz > crate::modulation::LFO_KNOB_MAX_HZ {
+                if l.rate_opts & 4 == 0 {
+                    l.rate_hz = hz / 10.0;
+                    l.rate_opts |= 4;
+                } else {
+                    l.rate_hz = crate::modulation::LFO_KNOB_MAX_HZ;
+                }
+            }
         }
         // The external sidechain source is gone: those bands key from the EQ input instead.
         for (bi, band) in self.eq.params.bands.iter_mut().enumerate() {

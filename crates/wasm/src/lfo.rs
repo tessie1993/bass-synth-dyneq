@@ -4,7 +4,7 @@
 use crate::{WasmHost, EXT_PCM_MAX};
 use bass_synth_dsp::factory_lfo::factory_lfo_shapes;
 use bass_synth_dsp::lfo_edit::{self, LfoEditOp, EDIT_REJECTED};
-use bass_synth_dsp::modulation::{LfoGraph, LFO_MAX_POINTS, NUM_LFOS, SYNC_BEATS};
+use bass_synth_dsp::modulation::{LfoGraph, LFO_MAX_POINTS, LFO_TIME_DIVS, NUM_LFOS, SYNC_BEATS};
 use bass_synth_dsp::BassSynthEngine;
 
 fn ext(host: &WasmHost, len: usize) -> &[f32] {
@@ -85,6 +85,16 @@ pub unsafe extern "C" fn engine_lfo_sync_beats(ptr: *mut WasmHost) -> usize {
     SYNC_BEATS.len()
 }
 
+/// Writes the sync divisions DELAY and RISE step through with BPM on (`LFO_TIME_DIVS`); returns the count.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_time_divs(ptr: *mut WasmHost) -> usize {
+    let host = &mut *ptr;
+    for (o, &d) in host.ext_pcm.iter_mut().zip(&LFO_TIME_DIVS) {
+        *o = d as f32;
+    }
+    LFO_TIME_DIVS.len()
+}
+
 /// Writes LFO `lfo`'s synced-rate menu, slow to fast: [count, current index, then (div, trip/dot) per entry].
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_rate_menu(ptr: *mut WasmHost, lfo: u32) -> usize {
@@ -153,6 +163,18 @@ pub unsafe extern "C" fn engine_lfo_next_bus_param(ptr: *mut WasmHost, lfo: u32,
 #[no_mangle]
 pub extern "C" fn engine_lfo_bus_param(lfo: u32, bus: u32) -> u32 {
     BassSynthEngine::lfo_bus_param(lfo as usize, bus.min(255) as u8)
+}
+
+/// Bus number (1-based) of matrix destination `id` on LFO `lfo`, or 0 when it is not one of its busses.
+#[no_mangle]
+pub extern "C" fn engine_lfo_bus_of_param(lfo: u32, id: u32) -> u32 {
+    BassSynthEngine::lfo_bus_of_param(lfo as usize, id) as u32
+}
+
+/// 1 when LFO `lfo`'s output extras (depth, skew, steps, invert) change its shape.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_extras_active(ptr: *mut WasmHost, lfo: u32) -> u32 {
+    (*ptr).engine.lfo_params.get(lfo as usize).is_some_and(lfo_edit::extras_active) as u32
 }
 
 #[no_mangle]

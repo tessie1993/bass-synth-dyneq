@@ -35,6 +35,10 @@ pub(crate) mod fm {
     pub fn log2(a: f64) -> f64 {
         a.log2()
     }
+
+    pub fn floor(a: f64) -> f64 {
+        a.floor()
+    }
 }
 
 pub struct Limits {

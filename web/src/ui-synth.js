@@ -919,6 +919,7 @@ export function mountSynthUi(container, engine) {
       value: engine.getParam(id),
       defaultVal: meta.default,
       log: meta.log,
+      taper: overrides && overrides.taper,
       unit: meta.unit,
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || '#75c240',

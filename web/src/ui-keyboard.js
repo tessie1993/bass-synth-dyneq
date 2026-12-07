@@ -274,6 +274,18 @@ export function mountKeyboardBar(container, engine) {
   tuneGrp.appendChild(swDec);
   tuneGrp.appendChild(swVal);
   tuneGrp.appendChild(swInc);
+  // The swing division: the note length whose every second note swing delays (shown while swing is on)
+  const swDiv = document.createElement('select');
+  swDiv.className = 's2-select';
+  swDiv.setAttribute('aria-label', 'Swing division');
+  ['1/2', '1/4', '1/8', '1/16', '1/32', '1/64', '1/128'].forEach((n, i) => {
+    const o = document.createElement('option');
+    o.value = String(i);
+    o.textContent = n;
+    swDiv.appendChild(o);
+  });
+  swDiv.addEventListener('change', () => engine.setParam(3711, Number(swDiv.value), true));
+  tuneGrp.appendChild(swDiv);
   syncTune();
   topStrip.appendChild(octGrp);
   topStrip.appendChild(tuneGrp);
@@ -948,6 +960,8 @@ export function mountKeyboardBar(container, engine) {
     latchBtn.classList.toggle('is-active', engine.getParam(1506) >= 0.5);
     const sw = Math.round(engine.getParam(1505) * 100);
     swVal.textContent = sw > 0 ? sw + '%' : 'OFF';
+    swDiv.hidden = sw <= 0;
+    swDiv.value = String(Math.round(engine.getParam(3711)));
 
     bpmInput.value = String(Math.round(engine.getParam(PARAM_ID.BPM)));
 
@@ -998,6 +1012,7 @@ export function mountKeyboardBar(container, engine) {
       id === 1929 ||
       id === 1500 ||
       id === 1505 ||
+      id === 3711 ||
       id === 1506 ||
       id === PARAM_ID.BPM
     ) {
