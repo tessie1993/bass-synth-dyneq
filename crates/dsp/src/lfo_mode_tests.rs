@@ -349,14 +349,8 @@ fn rossler_free_at_a_fifth_of_a_hertz_stays_bounded() {
 #[test]
 fn envelope_loopback_works_with_every_direction() {
     let xs = |direction: u8| {
-        let p = LfoParams {
-            trig: LfoTrig::Envelope,
-            direction,
-            loopback: 0.5,
-            rate_hz: 1.0,
-            bpm_sync: false,
-            ..Default::default()
-        };
+        let mut p = LfoParams { trig: LfoTrig::Envelope, direction, rate_hz: 1.0, bpm_sync: false, ..Default::default() };
+        p.set_loop_x(0.5);
         let mut st = LfoState::default();
         let mut rng = crate::math::Rng::new(1);
         st.note_on(&p);
@@ -439,7 +433,8 @@ fn free_phase_knob_offsets_the_shared_clock_like_matrix_phase() {
 
 #[test]
 fn reverse_envelope_loops_the_drawn_region() {
-    let p = LfoParams { trig: LfoTrig::Envelope, direction: 1, loopback: 0.25, rate_hz: 1.0, bpm_sync: false, ..Default::default() };
+    let mut p = LfoParams { trig: LfoTrig::Envelope, direction: 1, shape: 1, rate_hz: 1.0, bpm_sync: false, ..Default::default() };
+    p.set_loop_x(0.25);
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
@@ -744,4 +739,102 @@ fn swing_division_is_a_global_param() {
     assert_eq!(b.get_param(3711), 2.0);
     e.set_param(3711, 99.0);
     assert_eq!(e.get_param(3711), 6.0);
+}
+
+/// Loop range of LFO `l`'s x after a few cycles in ENVELOPE mode at 1 Hz.
+fn loop_range(e: &BassSynthEngine, l: usize) -> (f32, f32) {
+    let p = e.lfo_params[l].clone();
+    let mut st = LfoState::default();
+    let mut rng = crate::math::Rng::new(1);
+    st.note_on(&p);
+    let xs: Vec<f32> = (0..4000).map(|_| (st.tick(&p, 120.0, 1e-3, 1.0, &mut rng), st.x_vis).1).collect();
+    xs[1100..].iter().fold((1.0_f32, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)))
+}
+
+#[test]
+fn moving_the_loopback_point_moves_the_loop() {
+    let mut e = eng();
+    lfo(&mut e, 0, 0.0, 2.0, 1.0, 0.0);
+    e.lfo_params[0].graph = modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
+    e.lfo_params[0].graph_on = true;
+    e.lfo_edit(0, LfoEditOp::Select, [2.0, 0.0, 0.0, 0.0, 0.0]);
+    e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]);
+    assert_eq!(e.get_param(3723), 3.0);
+    let (lo, hi) = loop_range(&e, 0);
+    assert!((lo - 0.5).abs() < 0.01 && hi > 0.99, "{lo}..{hi}");
+    e.lfo_edit(0, LfoEditOp::MovePoint, [2.0, 0.75, 0.3, 0.0, 0.0]);
+    let (lo, _) = loop_range(&e, 0);
+    assert!((lo - 0.75).abs() < 0.01, "the loop follows its point: {lo}");
+    assert_eq!(e.get_param(1702), 0.75);
+}
+
+#[test]
+fn adding_and_removing_points_keeps_the_loopback_on_its_point() {
+    let mut e = eng();
+    e.lfo_params[0].graph = modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
+    e.lfo_params[0].graph_on = true;
+    e.set_param(3723, 3.0);
+    assert_eq!(e.lfo_edit(0, LfoEditOp::AddPoint, [0.1, 0.5, 0.0, 0.0, 0.0]), 2);
+    assert_eq!((e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()), (Some(3), Some(0.5)));
+    e.lfo_edit(0, LfoEditOp::AddPoint, [0.8, 0.5, 0.0, 0.0, 0.0]);
+    assert_eq!(e.lfo_params[0].loop_index(), Some(3), "a point after it leaves the index");
+    e.lfo_edit(0, LfoEditOp::RemovePoints, [1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!((e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()), (Some(2), Some(0.5)));
+    e.lfo_edit(0, LfoEditOp::RemovePoints, [2.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(e.lfo_params[0].loop_x(), None, "removing the loopback point removes the loop");
+}
+
+#[test]
+fn old_loopback_x_lands_on_the_nearest_point() {
+    let mut e = eng();
+    e.lfo_params[1].graph = modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.3, 1.0, 0.0), (0.6, 0.3, 0.0), (1.0, 0.6, 0.0)]);
+    e.lfo_params[1].graph_on = true;
+    e.set_param(3723 + 4, 2.0);
+    let text = e.export_patch();
+    let old: String = text.lines().filter(|l| !l.starts_with("3727=")).map(|l| if l.starts_with("1710=") { "1710=0.55\n".into() } else { format!("{l}\n") }).collect();
+    let mut b = BassSynthEngine::new(SR);
+    assert!(b.import_patch(&old));
+    assert_eq!(b.lfo_params[1].loop_x(), Some(0.6), "x 0.55 lands on the point at 0.6");
+    assert!(b.import_patch(&text));
+    assert_eq!(b.lfo_params[1].loop_x(), Some(0.3), "the stored point wins");
+    // a legacy shape becomes its graph so the loop has a point to sit on
+    let legacy: String = old.lines().map(|l| if l.starts_with("1781=") { "1781=0\n".into() } else { format!("{l}\n") }).filter(|l| !l.starts_with("L1=")).collect();
+    assert!(b.import_patch(&legacy));
+    assert!(b.lfo_params[1].graph_on && b.lfo_params[1].loop_x().is_some());
+}
+
+#[test]
+fn rate_modulation_moves_the_knob_along_its_curve() {
+    let p = LfoParams { bpm_sync: false, rate_hz: 2.0, ..Default::default() };
+    let t = modulation::lfo_rate_knob(2.0);
+    for k in [-0.2_f32, 0.1, 0.3] {
+        let want = 0.01 + 99.99 * (t + k).powi(4);
+        let got = 2.0 * modulation::lfo_rate_mod_mul(&p, k);
+        assert!((got - want).abs() < 1e-3 * want, "the halo's reach t + {k} is the rate played: {got} vs {want}");
+    }
+    assert!((2.0 * modulation::lfo_rate_mod_mul(&p, -1.0) - modulation::LFO_MIN_HZ).abs() < 1e-6, "stops at the knob");
+    let synced = LfoParams { sync_div: 4, ..Default::default() };
+    assert!((modulation::lfo_rate_mod_mul(&synced, 1.0 / 14.0) - 2.0).abs() < 1e-4, "1/14 is one note value");
+}
+
+#[test]
+fn old_rate_rows_keep_their_reach() {
+    let mut e = eng();
+    lfo(&mut e, 0, 0.0, 1.0, 2.0, 0.0);
+    route(&mut e, 0, 4, 233);
+    e.set_param(802, 0.2);
+    lfo(&mut e, 1, 0.0, 1.0, 1.0, 0.0);
+    e.set_param(lfo_param_id(1, 4), 1.0);
+    route(&mut e, 1, 4, 243);
+    e.set_param(810, 0.3);
+    let old = e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP7", 1);
+    let mut b = BassSynthEngine::new(SR);
+    assert!(b.import_patch(&old));
+    let reach = 2.0 * modulation::lfo_rate_mod_mul(&b.lfo_params[0], b.get_param(802));
+    let want = 2.0 * (0.2 * modulation::LFO_RATE_MOD_OCT).exp2();
+    assert!((reach - want).abs() < 1e-3 * want, "Hz: the same rate at full source: {reach} vs {want}");
+    let synced = modulation::lfo_rate_mod_mul(&b.lfo_params[1], b.get_param(810)).log2();
+    assert!((synced - 0.3 * modulation::LFO_RATE_MOD_OCT).abs() < 1e-3, "synced: the same octaves: {synced}");
+    assert!(b.import_patch(&e.export_patch()));
+    assert_eq!(b.get_param(802), 0.2, "current patches load as saved");
 }

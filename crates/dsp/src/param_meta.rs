@@ -449,6 +449,7 @@ fn filters_envs_lfos(t: &mut Table) {
         t.choice(3720 + 4 * l, format!("{p} Delay Div"), divs);
         t.choice(3721 + 4 * l, format!("{p} Rise Div"), divs);
         t.toggle(3722 + 4 * l, format!("{p} Timing Sync"));
+        t.int(3723 + 4 * l, format!("{p} Loopback Point"), 0.0, crate::modulation::LFO_MAX_POINTS as f32, "");
         t.toggle(b + 4, format!("{p} BPM Sync"));
         t.choice(b + 5, format!("{p} Sync Div"), (crate::modulation::LFO_SYNC_DIVS - 1) as f32);
         t.choice(1700 + l * 8, format!("{p} Direction"), 2.0);

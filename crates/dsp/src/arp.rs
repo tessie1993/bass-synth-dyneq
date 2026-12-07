@@ -143,6 +143,7 @@ pub struct ArpParams {
     pub vel_target: f32,
     pub launch_quant: u8,
     pub swing: f32,
+    pub swing_div: f32, // beats: swing lengthens the first of each pair
     // Pre-the reference synth controls kept so factory presets and old patches still load
     pub mode: u8,
     pub rate_div: u8,
@@ -181,6 +182,7 @@ impl Default for ArpParams {
             vel_target: 0.5,
             launch_quant: 1,
             swing: 0.0,
+            swing_div: 0.25,
             mode: 0,
             rate_div: 3,
             octaves: 1,
@@ -610,11 +612,14 @@ impl Arp {
         }
         if self.accum <= 0.0 {
             let base = p.step_samples(bpm, sr);
-            let swing = p.swing.clamp(0.0, 0.75);
-            let step_len = if self.clock_step % 2 == 0 {
-                base * (1.0 + swing)
+            let step_len = if p.swing > 0.0 {
+                // steps fall on the swung grid of the swing division
+                let sb = (base / ((60.0 / bpm.clamp(40.0, 240.0)) * sr)) as f64;
+                let w = |m: f64| crate::modulation::swing_time(m, p.swing, p.swing_div);
+                let k = self.clock_step as f64;
+                (base as f64 * (w((k + 1.0) * sb) - w(k * sb)) / sb) as f32
             } else {
-                base * (1.0 - swing)
+                base
             };
             self.accum += step_len;
             self.clock_step += 1;
@@ -911,6 +916,15 @@ mod tests {
             ons.iter().map(|e| e.0).collect::<Vec<_>>(),
             [0, 9000, 12_000, 21_000, 24_000]
         );
+    }
+
+    #[test]
+    fn swing_division_sets_the_swung_pair() {
+        let mut p = shape(SHAPE_UP);
+        p.swing = 0.5;
+        p.swing_div = 0.5;
+        let (ons, _) = run(&mut held(&p, &[48]), &p, 25_000);
+        assert_eq!(ons.iter().map(|e| e.0).collect::<Vec<_>>(), [0, 9000, 18_000, 21_000, 24_000], "1/8 swing on 1/16 steps");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use crate::math::Rng;
 use crate::modulation::{
-    bend_segment, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_BUSSES,
+    bend_segment, nearest_loop_point, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_BUSSES,
     LFO_BUS_PARAM_BASE, LFO_KNOB_MAX_HZ, LFO_MAX_HZ, LFO_MAX_POINTS, LFO_MIN_HZ, NUM_LFOS, SYNC_BEATS,
     nearest_time_div,
 };
@@ -611,6 +611,10 @@ pub fn nearest_sync(hz: f32, bpm: f32, rate_opts: u8) -> (u8, u8) {
     (best.0, best.1)
 }
 
+fn same_loop_point(old: &LfoGraph, i: usize, new: &LfoGraph) -> Option<usize> {
+    if old.len() == new.len() { Some(i) } else { nearest_loop_point(new, old.x[i]) }
+}
+
 fn bus_nibble(b: u16, axis: u8) -> u16 {
     (b >> (4 * axis as u16)) & 15
 }
@@ -620,10 +624,20 @@ impl BassSynthEngine {
         self.lfo_params.get(lfo).map(LfoParams::graph_view)
     }
 
-    /// Stores an edited graph: the LFO plays it from now on (a drawn-table LFO becomes Normal).
+    /// Stores an edited graph: the LFO plays it from now on (a drawn-table LFO becomes Normal). The loopback
+    /// stays on its point: the same index while the count holds, else the point nearest its x.
     fn lfo_store(&mut self, lfo: usize, g: LfoGraph) -> i32 {
+        self.lfo_store_loop(lfo, g, same_loop_point)
+    }
+
+    /// `lfo_store` with `map` taking the loopback point (old graph, index, new graph) to its new index.
+    fn lfo_store_loop(&mut self, lfo: usize, g: LfoGraph, map: impl Fn(&LfoGraph, usize, &LfoGraph) -> Option<usize>) -> i32 {
         let p = &mut self.lfo_params[lfo];
-        let changed = !p.graph_on || p.graph != g || p.mode == LfoMode::Custom;
+        let lp = p.loop_pt;
+        if let Some(i) = p.loop_index() {
+            p.loop_pt = map(&p.graph, i, &g).filter(|&k| k + 1 < g.len()).map_or(0, |k| k as u8 + 1);
+        }
+        let changed = !p.graph_on || p.graph != g || p.mode == LfoMode::Custom || p.loop_pt != lp;
         p.graph = g;
         p.graph_on = true;
         if p.mode == LfoMode::Custom {
@@ -633,8 +647,18 @@ impl BassSynthEngine {
     }
 
     fn lfo_store_opt(&mut self, lfo: usize, g: Option<LfoGraph>, clear_sel: bool) -> i32 {
+        self.lfo_store_opt_loop(lfo, g, clear_sel, same_loop_point)
+    }
+
+    fn lfo_store_opt_loop(
+        &mut self,
+        lfo: usize,
+        g: Option<LfoGraph>,
+        clear_sel: bool,
+        map: impl Fn(&LfoGraph, usize, &LfoGraph) -> Option<usize>,
+    ) -> i32 {
         let Some(g) = g else { return EDIT_REJECTED };
-        let r = self.lfo_store(lfo, g);
+        let r = self.lfo_store_loop(lfo, g, map);
         if clear_sel && r > 0 {
             self.lfo_sel[lfo] = 0;
         }
@@ -669,7 +693,7 @@ impl BassSynthEngine {
                 let y = snap(fin(a[1], 0.0, 1.0), a[2], g.grid_y);
                 match add_point(&g, x, y) {
                     Some((o, at)) => {
-                        self.lfo_store(lfo, o);
+                        self.lfo_store_loop(lfo, o, |_, i, _| Some(if at <= i { i + 1 } else { i }));
                         self.lfo_sel[lfo] = 1 << at;
                         at as i32 + 1
                     }
@@ -679,7 +703,9 @@ impl BassSynthEngine {
             LfoEditOp::RemovePoints => {
                 let i = idx(a[0]);
                 let sel = if i < LFO_MAX_POINTS { 1u64 << i } else { self.lfo_sel[lfo] };
-                self.lfo_store_opt(lfo, remove_points(&g, sel), true)
+                let gone = sel & !1 & !(1u64 << (g.len() - 1));
+                let map = |_: &LfoGraph, i: usize, _: &LfoGraph| (gone >> i & 1 == 0).then(|| i - (gone & ((1u64 << i) - 1)).count_ones() as usize);
+                self.lfo_store_opt_loop(lfo, remove_points(&g, sel), true, map)
             }
             LfoEditOp::MovePoint => {
                 let x = snap(fin(a[1], 0.0, 1.0), a[3], g.grid_x);
@@ -696,9 +722,12 @@ impl BassSynthEngine {
                 o.curve[i] = 0.0;
                 self.lfo_store(lfo, o)
             }
-            LfoEditOp::FlipH => self.lfo_store_opt(lfo, flip_h(&g), true),
+            LfoEditOp::FlipH => self.lfo_store_opt_loop(lfo, flip_h(&g), true, |old, i, new| nearest_loop_point(new, 1.0 - old.x[i])),
             LfoEditOp::FlipV => self.lfo_store(lfo, flip_v(&g)),
-            LfoEditOp::Shift => self.lfo_store_opt(lfo, shift(&g, a[0] / g.grid_x.max(1) as f32), true),
+            LfoEditOp::Shift => {
+                let d = a[0] / g.grid_x.max(1) as f32;
+                self.lfo_store_opt_loop(lfo, shift(&g, d), true, |old, i, new| nearest_loop_point(new, (old.x[i] + d).rem_euclid(1.0)))
+            }
             LfoEditOp::SnapAll => self.lfo_store_opt(lfo, snap_all(&g), true),
             LfoEditOp::Grid => self.lfo_set_grid(lfo, a[0], a[1]),
             LfoEditOp::Select => self.lfo_select(lfo, idx(a[0]), a[1] as u8, g.len()),
@@ -707,20 +736,23 @@ impl BassSynthEngine {
                 let o = random_shape(&g, &mut self.rng, a[0] >= 0.5);
                 self.lfo_store_opt(lfo, Some(o), true)
             }
+            // the LOOP flag moves to the point nearest the pointer
             LfoEditOp::Loopback => {
                 let p = &mut self.lfo_params[lfo];
-                p.loopback = snap(fin(a[0], 0.0, 1.0), a[1], g.grid_x).min(0.995);
-                1
+                let lp = p.loop_index();
+                p.set_loop_x(snap(fin(a[0], 0.0, 1.0), a[1], g.grid_x).min(0.995));
+                (p.loop_index() != lp) as i32
             }
             // the last point means no loopback
-            LfoEditOp::LoopbackAtSelection => match self.first_selected(lfo, &g).map(|i| g.x[i]) {
-                Some(x) => {
-                    let p = &mut self.lfo_params[lfo];
-                    if x <= 0.995 {
-                        p.loopback = x;
+            LfoEditOp::LoopbackAtSelection => match self.first_selected(lfo, &g) {
+                Some(i) => {
+                    if i + 1 < g.len() {
+                        self.lfo_store(lfo, g);
+                        let p = &mut self.lfo_params[lfo];
+                        p.loop_pt = i as u8 + 1;
                         p.trig = LfoTrig::Envelope;
                     } else {
-                        p.loopback = 1.0;
+                        self.lfo_params[lfo].loop_pt = 0;
                     }
                     1
                 }
@@ -728,8 +760,8 @@ impl BassSynthEngine {
             },
             LfoEditOp::ClearLoopback => {
                 let p = &mut self.lfo_params[lfo];
-                let changed = p.loopback < 1.0;
-                p.loopback = 1.0;
+                let changed = p.loop_index().is_some();
+                p.loop_pt = 0;
                 changed as i32
             }
             LfoEditOp::StartAtSelection => match self.first_selected(lfo, &g).map(|i| g.x[i]) {
@@ -966,6 +998,17 @@ impl BassSynthEngine {
         self.lfo_assignment_counts().iter().enumerate().fold(0, |m, (i, &n)| if n > 0 { m | 1 << i } else { m })
     }
 
+    /// Per point weight of a relative drag of point `i` (`relative_weight`; 0 off the selection). Returns the count.
+    pub fn lfo_drag_weights(&self, lfo: usize, i: usize, out: &mut [f32]) -> usize {
+        let Some(g) = self.lfo_view_graph(lfo) else { return 0 };
+        let n = g.len().min(out.len());
+        let sel = self.lfo_sel[lfo] | if i < n { 1 << i } else { 0 };
+        for (k, o) in out[..n].iter_mut().enumerate() {
+            *o = if i < n && sel >> k & 1 != 0 { relative_weight(&g, i, k, sel) } else { 0.0 };
+        }
+        n
+    }
+
     /// LFOs the editor shows: 7-10 appear once LFO 6 (or any of them) is assigned.
     pub fn lfo_visible_count(&self) -> usize {
         if self.lfo_assigned_mask() & !0x1F != 0 { NUM_LFOS } else { 6 }
@@ -979,7 +1022,7 @@ impl BassSynthEngine {
             .chain(1360 + 4 * l..1364 + 4 * l)
             .chain(1700 + 8 * l..1708 + 8 * l)
             .chain([1780 + l, 1790 + l])
-            .chain(3720 + 4 * l..3723 + 4 * l)
+            .chain(3720 + 4 * l..3724 + 4 * l)
             .chain(1200 + 16 * l..1216 + 16 * l);
         let mut n = 0;
         for (o, id) in out.iter_mut().zip(ids) {
@@ -1033,7 +1076,7 @@ impl BassSynthEngine {
         let samples = samples.min(out.len() - out_at);
         output_curve(p, &g, &mut out[out_at..out_at + samples]);
         let ty = if p.mode == LfoMode::Custom { 0 } else { p.mode as u8 };
-        let loop_x = if p.trig == LfoTrig::Envelope && p.loopback < 0.999 { p.loopback } else { -1.0 };
+        let loop_x = p.loop_x().filter(|_| p.trig == LfoTrig::Envelope).unwrap_or(-1.0);
         out[..VIEW_HEADER].copy_from_slice(&[
             n as f32,
             pairs as f32,
@@ -1212,13 +1255,24 @@ mod tests {
     }
 
     #[test]
+    fn drag_weights_fall_with_distance_from_the_dragged_point() {
+        let mut e = engine();
+        e.lfo_params[0].graph = g(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.0, 0.0), (1.0, 1.0, 0.0)]);
+        e.lfo_params[0].graph_on = true;
+        e.lfo_sel[0] = 0b1110;
+        let mut w = [9.0; 8];
+        assert_eq!(e.lfo_drag_weights(0, 1, &mut w), 4);
+        assert_eq!(w[..4], [0.0, 1.0, 1.0 - 0.5 * 0.25 / 0.75, 0.5]);
+    }
+
+    #[test]
     fn loopback_and_start_follow_the_selection() {
         let mut e = engine();
         assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), EDIT_REJECTED);
         e.lfo_edit(0, LfoEditOp::Select, [1.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), 1);
         assert_eq!(e.lfo_params[0].trig, LfoTrig::Envelope);
-        assert_eq!(e.lfo_params[0].loopback, 0.5);
+        assert_eq!(e.lfo_params[0].loop_x(), Some(0.5));
         e.lfo_edit(0, LfoEditOp::StartAtSelection, [0.0; 5]);
         assert_eq!(e.lfo_params[0].phase, 0.5);
         assert_eq!(e.lfo_edit(0, LfoEditOp::ClearLoopback, [0.0; 5]), 1);
@@ -1226,9 +1280,9 @@ mod tests {
         let last = e.lfo_params[0].graph_view().len() as f32 - 1.0;
         e.lfo_edit(0, LfoEditOp::Select, [last, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), 1);
-        assert_eq!(e.lfo_params[0].loopback, 1.0, "the last point clears the loopback");
+        assert_eq!(e.lfo_params[0].loop_x(), None, "the last point clears the loopback");
         e.lfo_edit(0, LfoEditOp::Loopback, [0.99, 1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(e.lfo_params[0].loopback, 0.995);
+        assert_eq!(e.lfo_params[0].loop_index(), Some(last as usize - 1), "the flag lands on the nearest point but the last");
     }
 
     #[test]

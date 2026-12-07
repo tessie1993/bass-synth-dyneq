@@ -20,6 +20,7 @@ pub const LFO_BUS_PARAM_BASE: u32 = 3400;
 pub const NUM_MOD_SLOTS: usize = 64;
 /// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..1000 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
+/// RATE modulation before BSP8 moved the rate this many octaves per 100 %; it now moves the knob.
 pub const LFO_RATE_MOD_OCT: f32 = 14.287_712;
 const LFO_RATE_MOD_OCT_V3: f32 = 9.643_856;
 pub const LFO_MIN_HZ: f32 = 0.01;
@@ -39,7 +40,6 @@ pub fn mod_span(dest: u32) -> f32 {
         },
         163 => 1.25,
         164 => 2.0,
-        230..=269 | 1100..=1159 if dest % 10 == 3 => LFO_RATE_MOD_OCT,
         230..=269 | 1100..=1159 => match dest % 10 {
             8 => 2000.0,
             9 => 4000.0,
@@ -77,7 +77,7 @@ pub fn v3_amount_scale(dest: u32) -> f32 {
         4 | 402 => 12.0,
         100..=159 if matches!((dest - 100) % 20, 5 | 17 | 18) => 1.0,
         163 | 164 => 1.0,
-        230..=269 | 1100..=1159 if dest % 10 == 3 => LFO_RATE_MOD_OCT_V3,
+        230..=269 | 1100..=1159 if dest % 10 == 3 => return LFO_RATE_MOD_OCT_V3 / LFO_RATE_MOD_OCT,
         500..=709 => match (dest - 500) % 30 {
             2 => 24.0,
             3 | 8 => 18.0,
@@ -191,7 +191,7 @@ pub struct LfoParams {
     pub invert: bool,
     pub direction: u8, // 0 forward, 1 reverse, 2 ping-pong
     pub mono: bool,
-    pub loopback: f32,                    // envelope mode loop start, >= 1 = play once and hold
+    pub loop_pt: u8,                      // ENVELOPE loopback: 0 none (play once and hold), else 1 + graph point
     pub trip_dot: u8,                     // 0 straight, 1 triplet, 2 dotted
     pub host: bool,                       // free-running phase anchored to the transport
     pub custom: [f32; LFO_CUSTOM_POINTS], // drawn shape, 0..1 per point
@@ -226,7 +226,7 @@ impl Default for LfoParams {
             invert: false,
             direction: 0,
             mono: false,
-            loopback: 1.0,
+            loop_pt: 0,
             trip_dot: 0,
             host: true,
             custom: default_custom_shape(),
@@ -564,6 +564,19 @@ pub fn swing_beats(beats: f64, swing: f32, div: f32) -> f64 {
     (pair + u) / k
 }
 
+/// Clock time (in beats) at which the swung grid reaches `beats`: the inverse of `swing_beats`.
+pub fn swing_time(beats: f64, swing: f32, div: f32) -> f64 {
+    let s = swing.clamp(0.0, 0.75) as f64;
+    if s <= 0.0 {
+        return beats;
+    }
+    let k = 1.0 / (2.0 * div.max(1e-3) as f64);
+    let pair = (beats * k).floor();
+    let u = beats * k - pair;
+    let t = if u < 0.5 { u * (1.0 + s) } else { 0.5 * (1.0 + s) + (u - 0.5) * (1.0 - s) };
+    (pair + t) / k
+}
+
 /// Rate factor of a swung clock at `beats`: the slope of `swing_beats`.
 pub fn swing_rate(beats: f64, swing: f32, div: f32) -> f32 {
     let s = swing.clamp(0.0, 0.75);
@@ -617,6 +630,39 @@ impl LfoParams {
         g.grid_y = self.graph.grid_y;
         g
     }
+
+    /// The loopback point's index; the last point (or none) means no loopback.
+    pub fn loop_index(&self) -> Option<usize> {
+        let i = (self.loop_pt as usize).checked_sub(1)?;
+        (self.graph_on && i + 1 < self.graph.len()).then_some(i)
+    }
+
+    /// Where the loop restarts: the loopback point's x.
+    pub fn loop_x(&self) -> Option<f32> {
+        self.loop_index().map(|i| self.graph.x[i])
+    }
+
+    /// Loopback at the point at or nearest `x` (>= 0.999: none). The LFO plays its graph from then on.
+    pub fn set_loop_x(&mut self, x: f32) {
+        if !(x < 0.999) {
+            self.loop_pt = 0;
+            return;
+        }
+        if !self.graph_on {
+            self.graph = self.graph_view();
+            self.graph_on = true;
+            if self.mode == LfoMode::Custom {
+                self.mode = LfoMode::Normal;
+            }
+        }
+        self.loop_pt = nearest_loop_point(&self.graph, x).map_or(0, |i| i as u8 + 1);
+    }
+}
+
+/// The point at or nearest `x` that can be a loopback point (any but the last).
+pub fn nearest_loop_point(g: &LfoGraph, x: f32) -> Option<usize> {
+    let n = g.len().checked_sub(1)?;
+    (0..n).min_by(|&a, &b| (g.x[a] - x).abs().total_cmp(&(g.x[b] - x).abs()))
 }
 
 impl crate::BassSynthEngine {
@@ -636,8 +682,15 @@ impl crate::BassSynthEngine {
         true
     }
 
+    /// The keyboard's swing division: LFO swing, ARP and CLIP grids.
+    pub fn set_swing_div(&mut self, i: u8) {
+        self.swing_div = i.min(SWING_DIV_BEATS.len() as u8 - 1);
+        self.arp_params.swing_div = SWING_DIV_BEATS[self.swing_div as usize];
+        self.clip_params.swing_div = self.arp_params.swing_div;
+    }
+
     pub fn reset_lfo_graphs(&mut self) {
-        self.swing_div = DEFAULT_SWING_DIV;
+        self.set_swing_div(DEFAULT_SWING_DIV);
         for p in &mut self.lfo_params {
             p.graph = LfoGraph::default();
             p.graph_on = false;
@@ -646,6 +699,7 @@ impl crate::BassSynthEngine {
             p.timing_sync = false;
             p.delay_div = 0;
             p.rise_div = 0;
+            p.loop_pt = 0;
         }
     }
 }
@@ -685,6 +739,40 @@ pub const SYNC_BEATS: [f32; 15] = [
     0.03125,
 ];
 pub const LFO_SYNC_DIVS: u8 = SYNC_BEATS.len() as u8;
+
+/// Position of the Hz RATE knob (0.01 + 99.99 * t^4) for `hz`.
+pub fn lfo_rate_knob(hz: f32) -> f32 {
+    ((hz - LFO_MIN_HZ) / (LFO_KNOB_MAX_HZ - LFO_MIN_HZ)).clamp(0.0, 1.0).sqrt().sqrt()
+}
+
+pub fn lfo_rate_from_knob(t: f32) -> f32 {
+    LFO_MIN_HZ + (LFO_KNOB_MAX_HZ - LFO_MIN_HZ) * t.clamp(0.0, 1.0).powi(4)
+}
+
+/// Rate multiplier for a matrix offset of `k` knob fractions on RATE: the knob moves along its curve (synced,
+/// one note value per 1/14), and the modulated rate stays on the knob.
+pub fn lfo_rate_mod_mul(p: &LfoParams, k: f32) -> f32 {
+    if p.bpm_sync {
+        let j = 7.0 - (sync_beats(p) * p.rate_scale).log2();
+        ((j + 14.0 * k).clamp(j.min(0.0), j.max(14.0)) - j).exp2()
+    } else {
+        let hz = p.rate_hz.clamp(LFO_MIN_HZ, LFO_KNOB_MAX_HZ);
+        lfo_rate_from_knob(lfo_rate_knob(hz) + k) / hz
+    }
+}
+
+/// A pre-BSP8 RATE row (`amt` x `LFO_RATE_MOD_OCT` octaves) as a knob offset reaching the same rate at full source
+/// (`reach` is the source's top: 1, or 0.5 on a bipolar row).
+pub fn lfo_rate_amount_from_oct(p: &LfoParams, amt: f32, reach: f32) -> f32 {
+    let oct = amt * reach * LFO_RATE_MOD_OCT;
+    let k = if p.bpm_sync {
+        oct / 14.0
+    } else {
+        let hz = p.rate_hz.clamp(LFO_MIN_HZ, LFO_KNOB_MAX_HZ);
+        lfo_rate_knob(hz * oct.clamp(-30.0, 30.0).exp2()) - lfo_rate_knob(hz)
+    };
+    (k / reach).clamp(-1.0, 1.0)
+}
 
 pub fn sync_beats(p: &LfoParams) -> f32 {
     let b = SYNC_BEATS[(p.sync_div as usize).min(SYNC_BEATS.len() - 1)];
@@ -904,7 +992,7 @@ impl LfoState {
         let sh_ext = std::mem::take(&mut self.sh_ext);
         let raw = match p.mode {
             LfoMode::Normal | LfoMode::Custom => {
-                let lb = p.loopback.clamp(0.0, 1.0) as f64;
+                let lb = p.loop_x().map_or(1.0, |x| x.clamp(0.0, 1.0)) as f64;
                 // ENVELOPE ping-pong bounces inside the loop: lb -> 1, then 1 -> lb
                 let env_pp = env && p.direction == 2;
                 if !self.finished {
@@ -1553,7 +1641,7 @@ pub struct ModTargets {
     pub f2_cutoff_oct: f32,
     pub f2_res: f32,
     pub pitch_st: f32,
-    pub lfo_rate_oct: [f32; NUM_LFOS],
+    pub lfo_rate_knob: [f32; NUM_LFOS],
     pub eq_shift_st: f32,
     pub eq_band_freq_st: [f32; 7],
     pub eq_band_gain_db: [f32; 7],
@@ -1574,7 +1662,7 @@ impl Default for ModTargets {
             f2_cutoff_oct: 0.0,
             f2_res: 0.0,
             pitch_st: 0.0,
-            lfo_rate_oct: [0.0; NUM_LFOS],
+            lfo_rate_knob: [0.0; NUM_LFOS],
             eq_shift_st: 0.0,
             eq_band_freq_st: [0.0; 7],
             eq_band_gain_db: [0.0; 7],
@@ -1669,7 +1757,12 @@ mod lfo_tests {
             out[600..].iter().all(|v| (v - 1.0).abs() < 1e-3),
             "holds the last point"
         );
-        let looped = LfoParams { loopback: 0.5, ..once };
+        let mut looped = LfoParams {
+            graph: LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.5, 0.5, 0.0), (1.0, 1.0, 0.0)]),
+            graph_on: true,
+            ..once
+        };
+        looped.set_loop_x(0.5);
         let out = run(&looped, 2.0);
         let (lo, hi) = out[600..]
             .iter()

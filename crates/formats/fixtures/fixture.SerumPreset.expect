@@ -1,4 +1,4 @@
-M 67 26 16
+M 68 26 15
 A OSC A · WarpMenu2 — warp mode "kFM_OSC" mapped to the nearest one
 A OSC A · UnisonWTPos — negative value mirrored (our control is one-sided)
 A OSC B · Pitch — pitch beyond ±12 semitones clamped
@@ -33,7 +33,6 @@ D OSC C · GranularOsc2 · Odd — no equivalent control ("x")
 D MIX FILTER 1 · FilterBalance — filter outputs have no balance here
 D MIX FILTER 2 · RoutingDest — filter 2 into filter 1
 D LFO 1 · pathData — path LFO trajectory
-D LFO 2 · loopbackPointNum — envelope-mode loopback point
 D GLOBAL · Bus1Vol — no equivalent control (0.4)
 D FX MAIN · Unknown — effect not available
 D FX MAIN ·  — effect type "nothing"
@@ -1073,7 +1072,9 @@ P 1797 0.0
 P 1798 0.0
 P 1799 0.0
 P 3722 0.0
+P 3723 0.0
 P 3726 0.0
+P 3727 0.0
 P 3730 0.0
 P 3734 0.0
 P 3738 0.0
