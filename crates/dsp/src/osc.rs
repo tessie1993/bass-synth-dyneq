@@ -178,7 +178,8 @@ impl WarpMode {
         WARP_ALL.get(v as usize).copied().unwrap_or(Self::Off)
     }
 
-    /// Modes that reshape the cycle, so they only act on periodic sources.
+    /// Modes that reshape the source cycle (or source position), as opposed to amplitude-domain
+    /// modes that the sample-based engines handle separately.
     pub fn needs_cycle(self) -> bool {
         matches!(
             self,
@@ -346,6 +347,8 @@ struct Grain {
     rate: f64,
     gain_l: f32,
     gain_r: f32,
+    /// Unison position of the voice that spawned the grain, for the warp spread.
+    u: f32,
 }
 
 impl Default for Grain {
@@ -358,6 +361,7 @@ impl Default for Grain {
             rate: 0.0,
             gain_l: 0.0,
             gain_r: 0.0,
+            u: 0.0,
         }
     }
 }
@@ -521,10 +525,6 @@ impl SampleLibrary {
         }
     }
 
-    pub fn spec_frames_of(&self, bank: usize) -> usize {
-        self.spec_frames[bank % self.spec_frames.len()]
-    }
-
     /// Display data: kind 0 = min/max pairs across `out.len() / 2` columns,
     /// kind 1 = spectrogram, `SPEC_VIEW_COLS` columns of `SPEC_VIEW_ROWS` harmonic magnitudes.
     pub fn view(&self, bank: usize, kind: u32, out: &mut [f32]) {
@@ -571,6 +571,20 @@ fn sample_region(params: &OscParams) -> (f64, f64) {
     let start = (params.smp_start as f64).clamp(0.0, 1.0 - SAMPLE_MIN_REGION);
     let end = (params.smp_end as f64).clamp(start + SAMPLE_MIN_REGION, 1.0);
     (start, end)
+}
+
+/// The active loop bounds: the region itself for Scan/One-Shot, the loop markers otherwise.
+#[inline(always)]
+fn loop_bounds(params: &OscParams) -> (f64, f64) {
+    let (start, end) = sample_region(params);
+    match params.smp_loop {
+        SampleLoop::Scan | SampleLoop::OneShot => (start, end),
+        _ => {
+            let ls = (params.smp_loop_start as f64).clamp(start, end - SAMPLE_MIN_REGION);
+            let le = (params.smp_loop_end as f64).clamp(ls + SAMPLE_MIN_REGION, end);
+            (ls, le)
+        }
+    }
 }
 
 const SUPER_SPACING: [f32; 7] = [
@@ -940,12 +954,7 @@ impl OscState {
             let mut s = bank.sample(p2, wv, voice_freq, sample_rate);
             if odd_even {
                 let opp = bank.sample((p2 + 0.5).fract(), wv, voice_freq, sample_rate);
-                let amt = if params.warp1_mode == WarpMode::OddEven {
-                    w1v
-                } else {
-                    w2v
-                };
-                s = apply_odd_even(s, opp, amt);
+                s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
             }
             let f = &mut self.warp_filt[v];
             s = apply_amp_warp(
@@ -1001,7 +1010,9 @@ impl OscState {
         for v in 0..uni.n {
             let uv = uni.voice(params, v, self.uni_rand[v]);
             let vrate = rate * uv.detune * uv.stack;
-            let mut s = if legacy {
+            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
+            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
+            let (pos, lo, hi) = if legacy {
                 // Loop start controlled by wt_pos
                 let loop_start = wt_pos * 0.65;
                 let loop_len = (1.0 - loop_start).max(0.15);
@@ -1013,25 +1024,36 @@ impl OscState {
                 if v == 0 {
                     self.playhead = sp;
                 }
-                sample_lib.read_interp(params.bank, sp + pd as f32)
+                (Some(sp as f64), loop_start as f64, (loop_start + loop_len) as f64)
             } else {
-                match self.advance_region(v, params, vrate as f64) {
-                    Some(pos) => {
-                        if v == 0 {
-                            self.playhead = pos as f32;
-                        }
-                        sample_lib.read_region(params.bank, pos + pd)
-                    }
-                    None => {
-                        if v == 0 {
-                            self.playhead = -1.0;
-                        }
-                        0.0
-                    }
+                let (lo, hi) = loop_bounds(params);
+                let pos = self.advance_region(v, params, vrate as f64);
+                if v == 0 {
+                    self.playhead = pos.map_or(-1.0, |p| p as f32);
+                }
+                (pos, lo, hi)
+            };
+            let read = |pos: f64| {
+                if legacy {
+                    sample_lib.read_interp(params.bank, pos as f32)
+                } else {
+                    sample_lib.read_region(params.bank, pos)
                 }
             };
-            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
-            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
+            let mut s = match pos {
+                Some(pos) => {
+                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, mod_osc_val);
+                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, mod_osc_val);
+                    let dry = read(rp + pd);
+                    if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
+                        let opp = read(opposite_pos(rp, lo, hi) + pd);
+                        apply_odd_even_slots(dry, opp, params.warp1_mode, w1v, params.warp2_mode, w2v)
+                    } else {
+                        dry
+                    }
+                }
+                None => 0.0,
+            };
             let vf = freq * uv.detune * uv.stack;
             let f = &mut self.warp_filt[v];
             s = apply_amp_warp(s, params.warp1_mode, w1v, mod_osc_val, &mut f[0], vf, sample_rate);
@@ -1053,14 +1075,7 @@ impl OscState {
             return None;
         }
         let (start, end) = sample_region(params);
-        let (ls, le) = match params.smp_loop {
-            SampleLoop::Scan | SampleLoop::OneShot => (start, end),
-            _ => {
-                let ls = (params.smp_loop_start as f64).clamp(start, end - SAMPLE_MIN_REGION);
-                let le = (params.smp_loop_end as f64).clamp(ls + SAMPLE_MIN_REGION, end);
-                (ls, le)
-            }
-        };
+        let (ls, le) = loop_bounds(params);
         let len = le - ls;
         let out = self.region_pos[v];
         let mut pos = out + step * self.region_dir[v];
@@ -1166,6 +1181,7 @@ impl OscState {
                         rate: speed * (uv.detune * uv.stack * pitch) as f64 * dir,
                         gain_l: gain * (0.5 * (1.0 - pan)).sqrt(),
                         gain_r: gain * (0.5 * (1.0 + pan)).sqrt(),
+                        u: uv.u,
                     };
                 }
             }
@@ -1173,6 +1189,7 @@ impl OscState {
 
         let fm = fm_mult(params, w1, w2, mod_osc_val, 2.0) as f64;
         let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / buf_len;
+        let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         for g in &mut self.grains {
@@ -1184,7 +1201,16 @@ impl OscState {
                 g.active = false;
                 continue;
             }
-            let s = sample_lib.read_region(params.bank, g.pos + pd) * sample_lib.window(params.gran_window, u);
+            let w1v = spread_amt(w1, g.u, params.uni_warp1);
+            let w2v = spread_amt(w2, g.u, params.uni_warp2);
+            let mut rp = warp_pos(g.pos, start, end, params.warp1_mode, w1v, mod_osc_val);
+            rp = warp_pos(rp, start, end, params.warp2_mode, w2v, mod_osc_val);
+            let mut s = sample_lib.read_region(params.bank, rp + pd);
+            if odd_even {
+                let opp = sample_lib.read_region(params.bank, opposite_pos(rp, start, end) + pd);
+                s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
+            }
+            let s = s * sample_lib.window(params.gran_window, u);
             g.pos += g.rate * fm;
             g.age += 1.0;
             if g.pos < start || g.pos > end {
@@ -1225,18 +1251,7 @@ impl OscState {
         let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
         let fc = 20.0 * 1000.0_f32.powf(params.spec_cut.clamp(0.0, 1.0));
         let mix = params.spec_mix.clamp(0.0, 1.0);
-        let oe = if params.warp1_mode == WarpMode::OddEven {
-            Some(w1)
-        } else if params.warp2_mode == WarpMode::OddEven {
-            Some(w2)
-        } else {
-            None
-        };
-        let (odd_w, even_w) = match oe {
-            Some(a) if a < 0.5 => (1.0, a * 2.0),
-            Some(a) => (2.0 - a * 2.0, 1.0),
-            None => (1.0, 1.0),
-        };
+        let (odd_w, even_w) = odd_even_weights(params.warp1_mode, w1, params.warp2_mode, w2);
 
         let shared = params.uni_span <= 0.0 && params.uni_start <= 0.0 && (!manual || params.uni_wt <= 0.0);
         let mut uvs = [None; MAX_UNISON];
@@ -1362,22 +1377,27 @@ fn warp_bend(p: f32, shift: f32) -> f32 {
 
 #[inline(always)]
 fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
-    if amt <= 1e-5 {
-        return p;
-    }
     match mode {
+        // Bipolar warps are neutral at 0.5: the knob sweeps from the minus extreme at 0 to the
+        // plus extreme at 1, so they must not take the dry early-out meant for unipolar modes.
+        WarpMode::BendPlusMinus => {
+            let k = 2.0_f32.powf((amt * 2.0 - 1.0) * 2.2);
+            if k == 1.0 {
+                p
+            } else {
+                p.powf(k)
+            }
+        }
+        WarpMode::AsymPlusMinus => warp_bend(p, 0.5 + (amt * 2.0 - 1.0) * 0.42),
+        _ if amt <= 1e-5 => p,
         WarpMode::Sync => (p * (1.0 + amt * 7.0)).fract(),
         WarpMode::BendPlus => {
             let k = 1.0 + amt * 4.0;
-            p.powf(1.0 / k)
+            p.powf(k)
         }
         WarpMode::BendMinus => {
             let k = 1.0 + amt * 4.0;
-            p.powf(k)
-        }
-        WarpMode::BendPlusMinus => {
-            let k = 2.0_f32.powf((amt * 2.0 - 1.0) * 2.2);
-            p.powf(k)
+            p.powf(1.0 / k)
         }
         WarpMode::Pwm => {
             let split = (0.5 - amt * 0.44).clamp(0.05, 0.95);
@@ -1385,7 +1405,6 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         }
         WarpMode::AsymPlus => warp_bend(p, 0.5 + amt * 0.42),
         WarpMode::AsymMinus => warp_bend(p, 0.5 - amt * 0.42),
-        WarpMode::AsymPlusMinus => warp_bend(p, 0.5 + (amt * 2.0 - 1.0) * 0.42),
         WarpMode::Flip => {
             if p < amt {
                 1.0 - p
@@ -1412,6 +1431,34 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
     }
 }
 
+/// Maps a source position through the phase-warp law inside `[lo, hi]`.
+#[inline(always)]
+fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) -> f64 {
+    let len = hi - lo;
+    if len <= 0.0 || !mode.needs_cycle() {
+        return pos;
+    }
+    let u = ((pos - lo) / len).clamp(0.0, 1.0) as f32;
+    let w = apply_phase_warp(u, mode, amt, mod_val);
+    // Keep the position bit-exact when the warp is a no-op (the f32 round trip loses precision).
+    if w == u {
+        pos
+    } else {
+        lo + w as f64 * len
+    }
+}
+
+/// Position half a cycle away from `pos` inside `[lo, hi]`, for the Odd/Even warp.
+#[inline(always)]
+fn opposite_pos(pos: f64, lo: f64, hi: f64) -> f64 {
+    let len = hi - lo;
+    if len <= 0.0 {
+        pos
+    } else {
+        lo + (pos - lo + 0.5 * len).rem_euclid(len)
+    }
+}
+
 /// Mix of the odd (`s - opp`) and even (`s + opp`) parts, `opp` being the value half a cycle later.
 #[inline(always)]
 fn apply_odd_even(s: f32, opp: f32, amt: f32) -> f32 {
@@ -1422,6 +1469,37 @@ fn apply_odd_even(s: f32, opp: f32, amt: f32) -> f32 {
     } else {
         even + odd * (2.0 - amt * 2.0)
     }
+}
+
+/// Odd/Even for both warp slots, applied in order like the phase warps (`opp` follows along).
+#[inline(always)]
+fn apply_odd_even_slots(s: f32, opp: f32, m1: WarpMode, a1: f32, m2: WarpMode, a2: f32) -> f32 {
+    let (mut cur, mut alt) = (s, opp);
+    if m1 == WarpMode::OddEven {
+        let next = apply_odd_even(cur, alt, a1);
+        alt = apply_odd_even(alt, cur, a1);
+        cur = next;
+    }
+    if m2 == WarpMode::OddEven {
+        cur = apply_odd_even(cur, alt, a2);
+    }
+    cur
+}
+
+/// Per-parity harmonic weights for Odd/Even on both warp slots (the spectral form of the mix).
+#[inline(always)]
+fn odd_even_weights(m1: WarpMode, a1: f32, m2: WarpMode, a2: f32) -> (f32, f32) {
+    let (mut odd, mut even) = (1.0_f32, 1.0_f32);
+    for (m, a) in [(m1, a1), (m2, a2)] {
+        if m == WarpMode::OddEven {
+            if a < 0.5 {
+                even *= a * 2.0;
+            } else {
+                odd *= 2.0 - a * 2.0;
+            }
+        }
+    }
+    (odd, even)
 }
 
 #[inline(always)]
@@ -2149,6 +2227,216 @@ mod osc_panel_tests {
         assert!(tone(&orig, f0 * 2.0) > 0.02, "source has a 2nd harmonic");
         assert!(tone(&odd, f0 * 2.0) < 0.05 * tone(&orig, f0 * 2.0));
         assert!(tone(&even, f0) < 0.05 * tone(&orig, f0));
+    }
+
+    #[test]
+    fn bipolar_phase_warps_sweep_from_minus_to_plus_around_half() {
+        // The exponent is the reciprocal at the two ends: dark (k < 1) at 0, bright (k > 1) at 1.
+        let k_dark = 2.0_f32.powf(-2.2);
+        let k_bright = 2.0_f32.powf(2.2);
+        for p in [0.0_f32, 0.05, 0.25, 0.5, 0.75, 0.95, 1.0] {
+            // Neutral at the centre, where the bipolar knob is documented to be neutral.
+            assert!((apply_phase_warp(p, WarpMode::BendPlusMinus, 0.5, 0.0) - p).abs() < 1e-6);
+            assert!((apply_phase_warp(p, WarpMode::AsymPlusMinus, 0.5, 0.0) - p).abs() < 1e-6);
+            // The end stops follow the code's own law instead of snapping to dry.
+            let minus = apply_phase_warp(p, WarpMode::BendPlusMinus, 0.0, 0.0);
+            let plus = apply_phase_warp(p, WarpMode::BendPlusMinus, 1.0, 0.0);
+            assert!((minus - p.powf(k_dark)).abs() < 1e-6, "{p}");
+            assert!((plus - p.powf(k_bright)).abs() < 1e-6, "{p}");
+            assert!(minus >= p - 1e-6 && plus <= p + 1e-6, "{p}: {minus} {plus}");
+            // The plus end bends the same way as Bend + and the minus end as Bend -.
+            assert!(apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0) <= p + 1e-6);
+            assert!(apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0) >= p - 1e-6);
+            // No jump between the end stop and the first knob movement.
+            let first = apply_phase_warp(p, WarpMode::BendPlusMinus, 1e-3, 0.0);
+            assert!((first - minus).abs() < 5e-3, "{p}: {minus} -> {first}");
+            assert!((apply_phase_warp(p, WarpMode::AsymPlusMinus, 0.0, 0.0) - warp_bend(p, 0.08)).abs() < 1e-6);
+            assert!((apply_phase_warp(p, WarpMode::AsymPlusMinus, 1.0, 0.0) - warp_bend(p, 0.92)).abs() < 1e-6);
+        }
+        // Unipolar modes keep their dry zero point.
+        for (m, a) in [
+            (WarpMode::BendPlus, 0.8),
+            (WarpMode::BendMinus, 0.8),
+            (WarpMode::Pwm, 0.8),
+            (WarpMode::Sync, 0.8),
+            (WarpMode::Mirror, 0.8),
+        ] {
+            assert_eq!(apply_phase_warp(0.3, m, 0.0, 0.0), 0.3, "{m:?}");
+            assert_ne!(apply_phase_warp(0.3, m, a, 0.0), 0.3, "{m:?}");
+        }
+    }
+
+    #[test]
+    fn bend_plus_is_the_bright_direction() {
+        // The measured Serum calibration says Bend + brightens, and a phase exponent above 1
+        // raises the spectral centroid, so Bend + is the p^(1 + 4a) side and Bend - the p^(1/(1 + 4a)) side.
+        for p in [0.1_f32, 0.3, 0.6, 0.9] {
+            let plus = apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0);
+            let minus = apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0);
+            assert!((plus - p.powf(5.0)).abs() < 1e-6, "{p}");
+            assert!((minus - p.powf(0.2)).abs() < 1e-6, "{p}");
+        }
+    }
+
+    #[test]
+    fn odd_even_uses_both_warp_slots() {
+        let base = OscParams {
+            bank: 1,
+            level: 1.0,
+            phase_rand: 0.0,
+            wt_pos: 0.0,
+            warp1_mode: WarpMode::OddEven,
+            warp1_amt: 0.2,
+            ..Default::default()
+        };
+        let single = mono(&base, 45.0, 9600);
+        let second_neutral = mono(
+            &OscParams {
+                warp2_mode: WarpMode::OddEven,
+                warp2_amt: 0.5,
+                ..base
+            },
+            45.0,
+            9600,
+        );
+        let second_even = mono(
+            &OscParams {
+                warp2_mode: WarpMode::OddEven,
+                warp2_amt: 1.0,
+                ..base
+            },
+            45.0,
+            9600,
+        );
+        assert!(rel_diff(&single, &second_neutral) < 1e-4, "0.5 is neutral");
+        assert!(
+            rel_diff(&single, &second_even) > 0.05,
+            "warp 2's amount is ignored when warp 1 is also Odd/Even"
+        );
+        // One Odd/Even slot sounds the same whichever slot it sits in.
+        let only1 = mono(&OscParams { warp1_amt: 0.8, ..base }, 45.0, 9600);
+        let only2 = mono(
+            &OscParams {
+                warp1_mode: WarpMode::Off,
+                warp2_mode: WarpMode::OddEven,
+                warp2_amt: 0.8,
+                ..base
+            },
+            45.0,
+            9600,
+        );
+        assert!(rel_diff(&only1, &only2) < 1e-4);
+    }
+
+    #[test]
+    fn phase_warps_act_on_sample_sources() {
+        let dry = mono(&sample(0), 48.0, 9600);
+        for mode in [WarpMode::Sync, WarpMode::BendPlus, WarpMode::Pwm, WarpMode::Mirror] {
+            let wet = mono(
+                &OscParams {
+                    warp1_mode: mode,
+                    warp1_amt: 0.7,
+                    ..sample(0)
+                },
+                48.0,
+                9600,
+            );
+            assert!(rel_diff(&dry, &wet) > 0.02, "{mode:?} is inert on Sample");
+            let zero = mono(
+                &OscParams {
+                    warp1_mode: mode,
+                    warp1_amt: 0.0,
+                    ..sample(0)
+                },
+                48.0,
+                9600,
+            );
+            assert!(rel_diff(&dry, &zero) < 1e-6, "{mode:?} at zero must be dry");
+        }
+        // Odd/Even mixes in the read half a cycle away.
+        let odd = mono(
+            &OscParams {
+                warp1_mode: WarpMode::OddEven,
+                warp1_amt: 0.0,
+                ..sample(0)
+            },
+            48.0,
+            9600,
+        );
+        let orig = mono(
+            &OscParams {
+                warp1_mode: WarpMode::OddEven,
+                warp1_amt: 0.5,
+                ..sample(0)
+            },
+            48.0,
+            9600,
+        );
+        let even = mono(
+            &OscParams {
+                warp1_mode: WarpMode::OddEven,
+                warp1_amt: 1.0,
+                ..sample(0)
+            },
+            48.0,
+            9600,
+        );
+        assert!(rel_diff(&dry, &odd) > 0.02 && rel_diff(&dry, &even) > 0.02);
+        assert!(rel_diff(&dry, &orig) < 1e-4, "Odd/Even is neutral at 0.5");
+    }
+
+    #[test]
+    fn phase_warps_act_on_granular_sources() {
+        let dry = mono(&granular(3), 48.0, 9600);
+        for mode in [WarpMode::Sync, WarpMode::BendPlus, WarpMode::Pwm, WarpMode::OddEven] {
+            let wet = mono(
+                &OscParams {
+                    warp1_mode: mode,
+                    warp1_amt: 0.8,
+                    ..granular(3)
+                },
+                48.0,
+                9600,
+            );
+            assert!(rel_diff(&dry, &wet) > 0.02, "{mode:?} is inert on Granular");
+            if mode != WarpMode::OddEven {
+                let zero = mono(
+                    &OscParams {
+                        warp1_mode: mode,
+                        warp1_amt: 0.0,
+                        ..granular(3)
+                    },
+                    48.0,
+                    9600,
+                );
+                assert!(rel_diff(&dry, &zero) < 1e-6, "{mode:?} at zero must be dry");
+            }
+        }
+        // Grains carry their voice's unison position, so the warp spread still applies.
+        let warped = OscParams {
+            unison: 3,
+            spread: 1.0,
+            warp1_mode: WarpMode::BendPlus,
+            warp1_amt: 0.6,
+            ..granular(3)
+        };
+        let flat = mono(
+            &OscParams {
+                uni_warp1: 0.0,
+                ..warped
+            },
+            48.0,
+            9600,
+        );
+        let spread = mono(
+            &OscParams {
+                uni_warp1: 1.0,
+                ..warped
+            },
+            48.0,
+            9600,
+        );
+        assert!(rel_diff(&flat, &spread) > 0.02);
     }
 
     #[test]

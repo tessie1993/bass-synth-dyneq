@@ -262,6 +262,16 @@ fn follow(x: &mut f32, target: f32, c: f32) {
     *x = if d.abs() < 1e-7 { target } else { *x + c * d };
 }
 
+/// Copy-on-first-write for a per-voice parameter copy: `base` is copied only when `slot` is empty,
+/// i.e. when a matrix row actually moves one of its knobs.
+#[inline]
+fn lazy_copy<'a, T: Copy>(slot: &'a mut Option<T>, base: &T) -> &'a mut T {
+    match slot {
+        Some(v) => v,
+        None => slot.insert(*base),
+    }
+}
+
 #[inline(always)]
 fn slot_value(slot: &ModSlot, rt: &RowRt, c: &SourceCtx, curves: &SlotCurves, slew: &mut [f32; 2], dt: f32) -> f32 {
     if c.since_on < curves[0].delay_secs(c.beat_s) {
@@ -294,6 +304,81 @@ fn porta_shape(p: f32, curve: f32) -> f32 {
 enum FxDest {
     Cont(FxModSpec),
     Switch(FxSwitch),
+}
+
+/// Field groups of `ModTargets` a matrix row can write.
+const MT_OSC_WT: u8 = 0;
+const MT_OSC_W1: u8 = 1;
+const MT_OSC_W2: u8 = 2;
+const MT_OSC_LEVEL: u8 = 3;
+const MT_OSC_PITCH: u8 = 4;
+const MT_OSC_COARSE: u8 = 5;
+const MT_F1_CUTOFF: u8 = 6;
+const MT_F1_RES: u8 = 7;
+const MT_F2_CUTOFF: u8 = 8;
+const MT_F2_RES: u8 = 9;
+const MT_PITCH: u8 = 10;
+const MT_LFO_RATE: u8 = 11;
+const MT_EQ_SHIFT: u8 = 12;
+const MT_EQ_FREQ: u8 = 13;
+const MT_EQ_GAIN: u8 = 14;
+const MT_EQ_DYN: u8 = 15;
+const MT_GROUPS: u8 = 16;
+
+/// The `ModTargets` group a destination id writes, if any.
+fn mt_group(id: u32) -> Option<u8> {
+    Some(match id {
+        4 => MT_PITCH,
+        3700..=3702 => MT_OSC_COARSE,
+        100..=159 => match (id - 100) % 20 {
+            3..=5 => MT_OSC_PITCH,
+            6 => MT_OSC_WT,
+            14 => MT_OSC_W1,
+            16 => MT_OSC_W2,
+            18 => MT_OSC_LEVEL,
+            _ => return None,
+        },
+        182 => MT_F1_CUTOFF,
+        183 => MT_F1_RES,
+        192 => MT_F2_CUTOFF,
+        193 => MT_F2_RES,
+        230..=269 | 1100..=1159 if id % 10 == 3 => MT_LFO_RATE,
+        402 => MT_EQ_SHIFT,
+        500..=709 => match (id - 500) % 30 {
+            2 => MT_EQ_FREQ,
+            3 => MT_EQ_GAIN,
+            8 => MT_EQ_DYN,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// Clear one `ModTargets` group, leaving the fields no row drives untouched.
+fn mt_clear(mt: &mut ModTargets, group: u8) {
+    match group {
+        MT_OSC_WT => mt.osc_wt = [0.0; 3],
+        MT_OSC_W1 => mt.osc_w1 = [0.0; 3],
+        MT_OSC_W2 => mt.osc_w2 = [0.0; 3],
+        MT_OSC_LEVEL => mt.osc_level = [0.0; 3],
+        MT_OSC_PITCH => {
+            mt.osc_pitch_st = [0.0; 3];
+            mt.osc_oct = [0.0; 3];
+            mt.osc_semi = [0.0; 3];
+        }
+        MT_OSC_COARSE => mt.osc_coarse_st = [0.0; 3],
+        MT_F1_CUTOFF => mt.f1_cutoff_oct = 0.0,
+        MT_F1_RES => mt.f1_res = 0.0,
+        MT_F2_CUTOFF => mt.f2_cutoff_oct = 0.0,
+        MT_F2_RES => mt.f2_res = 0.0,
+        MT_PITCH => mt.pitch_st = 0.0,
+        MT_LFO_RATE => mt.lfo_rate_knob = [0.0; NUM_LFOS],
+        MT_EQ_SHIFT => mt.eq_shift_st = 0.0,
+        MT_EQ_FREQ => mt.eq_band_freq_st = [0.0; NUM_EQ_BANDS],
+        MT_EQ_GAIN => mt.eq_band_gain_db = [0.0; NUM_EQ_BANDS],
+        MT_EQ_DYN => mt.eq_band_dyn_db = [0.0; NUM_EQ_BANDS],
+        _ => {}
+    }
 }
 
 /// (lfo index, field) for an LFO parameter id.
@@ -638,6 +723,12 @@ pub struct BassSynthEngine {
     pub sample_lib: SampleLibrary,
 
     voices: Vec<Voice>,
+    /// Voices with `active` set, kept in step with note on/off and envelope end so the hot path never scans.
+    voices_active: usize,
+    /// Slot of the newest active voice (highest age), `usize::MAX` when silent.
+    newest_voice: usize,
+    /// The newest voice ended: `newest_voice` is rescanned before its next use (a voice hand-off, not per sample).
+    newest_dirty: bool,
     mono_stack: [u8; 16],
     mono_stack_len: usize,
     note_counter: u64,
@@ -759,6 +850,9 @@ impl BassSynthEngine {
             wt_lib: WavetableLibrary::new(),
             sample_lib: SampleLibrary::new(),
             voices: (0..MAX_VOICES).map(Voice::new).collect(),
+            voices_active: 0,
+            newest_voice: usize::MAX,
+            newest_dirty: false,
             mono_stack: [0; 16],
             mono_stack_len: 0,
             note_counter: 0,
@@ -869,6 +963,9 @@ impl BassSynthEngine {
         for v in &mut self.voices {
             v.active = false;
         }
+        self.voices_active = 0;
+        self.newest_voice = usize::MAX;
+        self.newest_dirty = false;
         self.master_gain = DEFAULT_MASTER_GAIN;
         self.mono_mode = false;
         self.legato = false;
@@ -937,7 +1034,19 @@ impl BassSynthEngine {
     }
 
     pub fn active_voice_count(&self) -> usize {
-        self.voices.iter().filter(|v| v.active).count()
+        self.voices_active
+    }
+
+    /// Rescan for the newest active voice after it ended: a hand-off, not a per-sample cost.
+    fn refresh_newest_voice(&mut self) {
+        self.newest_voice = self
+            .voices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.active)
+            .max_by_key(|(_, v)| v.age)
+            .map_or(usize::MAX, |(i, _)| i);
+        self.newest_dirty = false;
     }
 
     pub fn active_notes(&self) -> Vec<u8> {
@@ -1120,6 +1229,11 @@ impl BassSynthEngine {
             v.note = note;
             v.velocity = vel;
             v.age = self.note_counter;
+            if !was_active {
+                self.voices_active += 1;
+            }
+            self.newest_voice = 0;
+            self.newest_dirty = false;
             v.stamp_note_on(
                 self.note_counter,
                 if self.note_alt { 1.0 } else { 0.0 },
@@ -1209,6 +1323,11 @@ impl BassSynthEngine {
         v.note = note;
         v.velocity = vel;
         v.age = self.note_counter;
+        if !was_active {
+            self.voices_active += 1;
+        }
+        self.newest_voice = slot;
+        self.newest_dirty = false;
         v.stamp_note_on(
             self.note_counter,
             if self.note_alt { 1.0 } else { 0.0 },
@@ -1489,6 +1608,23 @@ impl BassSynthEngine {
                 n_live += 1;
             }
         }
+        // ModTargets fields a live row can write: only these are cleared between voices.
+        // OSC pitch is always cleared: the coarse-pitch pass below accumulates into it.
+        let mut mt_mask = 1 << MT_OSC_PITCH;
+        for &si in &live_slots[..n_live] {
+            if let Some(g) = mt_group(self.mod_slots[si as usize].dest) {
+                mt_mask |= 1 << g;
+            }
+        }
+        let mut mt_zero = [0u8; MT_GROUPS as usize];
+        let mut mt_n_zero = 0;
+        for g in 0..MT_GROUPS {
+            if mt_mask & (1 << g) != 0 {
+                mt_zero[mt_n_zero] = g;
+                mt_n_zero += 1;
+            }
+        }
+        let mut mt = ModTargets::default();
         let mut n = 0;
         for i in 0..self.eq_sw_n {
             let e = self.eq_sw[i];
@@ -1508,6 +1644,18 @@ impl BassSynthEngine {
             }
         }
         self.fx_sw_n = n;
+        // FX params live for the whole block: the matrix only patches the fields it drives, so the hot
+        // path restores those instead of copying the ~1 KB struct every sample.
+        let mut fx_p = self.fx_params;
+        fx_p.bpm = self.bpm;
+        let fx_keytrack = fx_p.x2[fx::X2_DIST_KEYTRK] > 0.0 || fx_p.x2[fx::X2_FLT_KEYTRK] > 0.0;
+        let mut fx_base_vals = [0.0_f32; NUM_MOD_SLOTS];
+        for (k, (id, dest)) in fx_dests[..fx_n_dests].iter().enumerate() {
+            fx_base_vals[k] = match dest {
+                FxDest::Cont(_) => self.fx_params.mod_target(*id).map_or(0.0, |t| *t),
+                FxDest::Switch(_) => self.fx_params.switch_value(*id),
+            };
+        }
         let mut mac_slots = [0u8; NUM_MOD_SLOTS];
         let mut n_mac = 0;
         for (si, slot) in self.mod_slots.iter().enumerate() {
@@ -1558,6 +1706,12 @@ impl BassSynthEngine {
         }
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
         let sess_on = self.session.engaged();
+        // Oscillator params as the voices read them: HOST BPM is stamped once per block, and a
+        // voice copies them only when a matrix row actually moves an oscillator knob.
+        let mut osc_base = self.osc_params;
+        for o in &mut osc_base {
+            o.host_bpm = self.bpm;
+        }
 
         for s in 0..frames {
             let tick16 = self.ctl_tick & 15 == 0;
@@ -1733,14 +1887,12 @@ impl BassSynthEngine {
             } else {
                 (self.active_voice_count() as f32 / self.poly.clamp(1, MAX_VOICES) as f32).min(1.0)
             };
+            if self.newest_dirty {
+                self.refresh_newest_voice();
+            }
             // FX run once on the voice sum, so per-voice sources reach them from the newest voice only
             let fx_voice = if fx_n_slots > 0 || sc_mods != 0 {
-                self.voices
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, v)| v.active)
-                    .max_by_key(|(_, v)| v.age)
-                    .map_or(usize::MAX, |(i, _)| i)
+                self.newest_voice
             } else {
                 usize::MAX
             };
@@ -1764,7 +1916,7 @@ impl BassSynthEngine {
 
                 // Process Envelopes
                 let env_rerun = env_dest_used && v.env_fresh;
-                let env_before = v.envs;
+                let env_before = if env_rerun { Some(v.envs) } else { None };
                 v.env_fresh = false;
                 let mut env_vals = [0.0_f32; NUM_ENVS];
                 for ei in 0..NUM_ENVS {
@@ -1779,6 +1931,10 @@ impl BassSynthEngine {
                 env_vals[0] = v.envs[0].value;
                 if !v.envs[0].is_active() {
                     v.active = false;
+                    self.voices_active = self.voices_active.saturating_sub(1);
+                    if vi == self.newest_voice {
+                        self.newest_dirty = true;
+                    }
                     continue;
                 }
 
@@ -1859,16 +2015,15 @@ impl BassSynthEngine {
                 }
 
                 // Evaluate Modulation Matrix: destinations are parameter ids
-                let mut mt = ModTargets::default();
-                let mut osc_p = self.osc_params;
-                for o in &mut osc_p {
-                    o.host_bpm = self.bpm;
+                for &g in &mt_zero[..mt_n_zero] {
+                    mt_clear(&mut mt, g);
                 }
-                let mut sub_p = self.sub_params;
-                let mut noise_p = self.noise_params;
-                let mut f1_p = self.filter1_params;
-                let mut f2_p = self.filter2_params;
-                let mut f_ex = self.filter_extra;
+                let mut osc_mod: Option<[OscParams; 3]> = None;
+                let mut sub_mod: Option<SubParams> = None;
+                let mut noise_mod: Option<NoiseParams> = None;
+                let mut f1_mod: Option<SynthFilterParams> = None;
+                let mut f2_mod: Option<SynthFilterParams> = None;
+                let mut f_ex_mod: Option<[FilterExtra; 2]> = None;
                 let note_pos = if self.note_follows_porta {
                     v.current_midi
                 } else {
@@ -1971,28 +2126,27 @@ impl BassSynthEngine {
                         10..=17 => {}
                         100..=159 => {
                             let oi = ((id - 100) / 20) as usize;
-                            let o = &mut osc_p[oi];
                             match (id - 100) % 20 {
                                 3 => mt.osc_oct[oi] += val * 8.0,
                                 4 => mt.osc_semi[oi] += val * 24.0,
                                 5 => mt.osc_pitch_st[oi] += val * 2.0,
                                 6 => mt.osc_wt[oi] += val,
                                 8 => {
-                                    o.detune += val;
+                                    lazy_copy(&mut osc_mod, &osc_base)[oi].detune += val;
                                     any_param_mod = true;
                                 }
                                 9 => {
-                                    o.blend += val;
+                                    lazy_copy(&mut osc_mod, &osc_base)[oi].blend += val;
                                     any_param_mod = true;
                                 }
                                 10 => {
-                                    o.spread += val;
+                                    lazy_copy(&mut osc_mod, &osc_base)[oi].spread += val;
                                     any_param_mod = true;
                                 }
                                 14 => mt.osc_w1[oi] += val,
                                 16 => mt.osc_w2[oi] += val,
                                 17 => {
-                                    o.pan += val * 2.0;
+                                    lazy_copy(&mut osc_mod, &osc_base)[oi].pan += val * 2.0;
                                     any_param_mod = true;
                                 }
                                 18 => mt.osc_level[oi] += val * 1.25,
@@ -2000,28 +2154,32 @@ impl BassSynthEngine {
                             }
                         }
                         163 => {
-                            sub_p.level += val * 1.25;
+                            lazy_copy(&mut sub_mod, &self.sub_params).level += val * 1.25;
                             any_param_mod = true;
                         }
                         164 => {
-                            sub_p.pan += val * 2.0;
+                            lazy_copy(&mut sub_mod, &self.sub_params).pan += val * 2.0;
                             any_param_mod = true;
                         }
                         172 => {
-                            noise_p.level += val;
+                            lazy_copy(&mut noise_mod, &self.noise_params).level += val;
                             any_param_mod = true;
                         }
                         173 => {
-                            noise_p.pitch += val;
+                            lazy_copy(&mut noise_mod, &self.noise_params).pitch += val;
                             any_param_mod = true;
                         }
                         182 => mt.f1_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         183 => mt.f1_res += val * 0.98,
                         192 => mt.f2_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         193 => mt.f2_res += val * 0.98,
-                        188 | 198 => f_ex[(id / 190) as usize].pan += val,
+                        188 | 198 => lazy_copy(&mut f_ex_mod, &self.filter_extra)[(id / 190) as usize].pan += val,
                         184..=186 | 194..=196 => {
-                            let f = if id < 190 { &mut f1_p } else { &mut f2_p };
+                            let f = if id < 190 {
+                                lazy_copy(&mut f1_mod, &self.filter1_params)
+                            } else {
+                                lazy_copy(&mut f2_mod, &self.filter2_params)
+                            };
                             match id % 10 {
                                 4 => f.drive += val,
                                 5 => f.fat += val,
@@ -2051,7 +2209,7 @@ impl BassSynthEngine {
                         _ => {}
                     }
                 }
-                if env_rerun {
+                if let Some(env_before) = env_before {
                     v.envs = env_before;
                     for ei in 0..NUM_ENVS {
                         let x = v.envs[ei].process(&env_with_mod(&env_run[ei], &v.env_mod[ei]), sr, ei == 0);
@@ -2061,7 +2219,12 @@ impl BassSynthEngine {
                     }
                 }
                 mt.pitch_st = (self.pitch_bend_st + mt.pitch_st).clamp(-24.0, 24.0) - self.pitch_bend_st;
-                for (o, st) in osc_p.iter().zip(mt.osc_pitch_st.iter_mut()) {
+                for (o, st) in osc_mod
+                    .as_ref()
+                    .unwrap_or(&osc_base)
+                    .iter()
+                    .zip(mt.osc_pitch_st.iter_mut())
+                {
                     let fine = o.fine_cents * 0.01;
                     *st = (fine + *st).clamp(-1.0, 1.0) - fine;
                 }
@@ -2069,7 +2232,7 @@ impl BassSynthEngine {
                     *st += (c + m).clamp(-64.0, 64.0);
                 }
                 // OCT and SEM move in whole steps within their own ranges
-                for (i, o) in osc_p.iter().enumerate() {
+                for (i, o) in osc_mod.as_ref().unwrap_or(&osc_base).iter().enumerate() {
                     let (oct, semi) = (o.octave as f32, o.semitone as f32);
                     let d_oct = (oct + mt.osc_oct[i]).round().clamp(-4.0, 4.0) - oct;
                     let d_semi = (semi + mt.osc_semi[i]).round().clamp(-12.0, 12.0) - semi;
@@ -2083,22 +2246,34 @@ impl BassSynthEngine {
                     }
                 }
                 if any_param_mod {
-                    for o in &mut osc_p {
-                        o.detune = o.detune.clamp(0.0, 1.0);
-                        o.blend = o.blend.clamp(0.0, 1.0);
-                        o.spread = o.spread.clamp(0.0, 1.0);
-                        o.pan = o.pan.clamp(-1.0, 1.0);
+                    if let Some(p) = &mut osc_mod {
+                        for o in p.iter_mut() {
+                            o.detune = o.detune.clamp(0.0, 1.0);
+                            o.blend = o.blend.clamp(0.0, 1.0);
+                            o.spread = o.spread.clamp(0.0, 1.0);
+                            o.pan = o.pan.clamp(-1.0, 1.0);
+                        }
                     }
-                    sub_p.level = sub_p.level.clamp(0.0, 1.25);
-                    sub_p.pan = sub_p.pan.clamp(-1.0, 1.0);
-                    noise_p.level = noise_p.level.clamp(0.0, 1.0);
-                    noise_p.pitch = noise_p.pitch.clamp(0.0, 1.0);
-                    for f in [&mut f1_p, &mut f2_p] {
+                    if let Some(p) = &mut sub_mod {
+                        p.level = p.level.clamp(0.0, 1.25);
+                        p.pan = p.pan.clamp(-1.0, 1.0);
+                    }
+                    if let Some(p) = &mut noise_mod {
+                        p.level = p.level.clamp(0.0, 1.0);
+                        p.pitch = p.pitch.clamp(0.0, 1.0);
+                    }
+                    for f in [&mut f1_mod, &mut f2_mod].into_iter().flatten() {
                         f.drive = f.drive.clamp(0.0, 1.0);
                         f.fat = f.fat.clamp(0.0, 1.0);
                         f.mix = f.mix.clamp(0.0, 1.0);
                     }
                 }
+                let osc_p: &[OscParams; 3] = osc_mod.as_ref().unwrap_or(&osc_base);
+                let sub_p: &SubParams = sub_mod.as_ref().unwrap_or(&self.sub_params);
+                let noise_p: &NoiseParams = noise_mod.as_ref().unwrap_or(&self.noise_params);
+                let f1_p: &SynthFilterParams = f1_mod.as_ref().unwrap_or(&self.filter1_params);
+                let f2_p: &SynthFilterParams = f2_mod.as_ref().unwrap_or(&self.filter2_params);
+                let f_ex: &[FilterExtra; 2] = f_ex_mod.as_ref().unwrap_or(&self.filter_extra);
 
                 // The EQ is global: it follows the newest voice, like the FX
                 if newest {
@@ -2166,8 +2341,8 @@ impl BassSynthEngine {
                     sr,
                     &mut self.rng,
                 );
-                let (sub_l, sub_r) = v.sub.process_sample(&sub_p, base_freq, 0.0, sr);
-                let (noi_l, noi_r) = v.noise.process_sample(&noise_p, sr, &mut self.rng);
+                let (sub_l, sub_r) = v.sub.process_sample(sub_p, base_freq, 0.0, sr);
+                let (noi_l, noi_r) = v.noise.process_sample(noise_p, sr, &mut self.rng);
 
                 // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (the reference synth routing!)
                 let mut f1_l = 0.0_f32;
@@ -2226,7 +2401,7 @@ impl BassSynthEngine {
                 let (pf1_l, pf1_r) = v.filter1.process(
                     f1_l,
                     f1_r,
-                    &f1_p,
+                    f1_p,
                     &f_ex[0],
                     mt.f1_cutoff_oct,
                     mt.f1_res,
@@ -2243,7 +2418,7 @@ impl BassSynthEngine {
                 let (pf2_l, pf2_r) = v.filter2.process(
                     f2_in_l,
                     f2_in_r,
-                    &f2_p,
+                    f2_p,
                     &f_ex[1],
                     mt.f2_cutoff_oct,
                     mt.f2_res,
@@ -2360,7 +2535,9 @@ impl BassSynthEngine {
                     );
                     ctx.macros = &macros;
                 }
-                let mut mt = ModTargets::default();
+                for &g in &mt_zero[..mt_n_zero] {
+                    mt_clear(&mut mt, g);
+                }
                 for &si in &live_slots[..n_live] {
                     let si = si as usize;
                     let slot = &self.mod_slots[si];
@@ -2433,12 +2610,29 @@ impl BassSynthEngine {
             }
 
             // the reference synth Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
-            let mut fx_p = self.fx_params;
-            fx_p.bpm = self.bpm;
-            if fx_p.x2[fx::X2_DIST_KEYTRK] > 0.0 || fx_p.x2[fx::X2_FLT_KEYTRK] > 0.0 {
-                fx_p.note = self.fx_note();
+            if fx_keytrack {
+                fx_p.note = if self.newest_dirty {
+                    let n = self.fx_note();
+                    self.refresh_newest_voice();
+                    n
+                } else if self.newest_voice != usize::MAX {
+                    self.voices[self.newest_voice].current_midi
+                } else {
+                    69.0 + 12.0 * (self.last_pitch_hz.max(1.0) / 440.0).log2()
+                };
             }
             if fx_n_slots > 0 {
+                // Back to the knob values before this sample's offsets: only the driven fields change
+                for (k, (id, dest)) in fx_dests[..fx_n_dests].iter().enumerate() {
+                    match dest {
+                        FxDest::Cont(_) => {
+                            if let Some(t) = fx_p.mod_target(*id) {
+                                *t = fx_base_vals[k];
+                            }
+                        }
+                        FxDest::Switch(_) => fx_p.set_switch(*id, fx_base_vals[k]),
+                    }
+                }
                 let mut off = [0.0_f32; NUM_MOD_SLOTS];
                 let mut fx_duck = 0u16;
                 for &si in &fx_slots[..fx_n_slots] {

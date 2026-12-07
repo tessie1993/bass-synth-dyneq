@@ -1,0 +1,1545 @@
+// CLIP module of the ARP / CLIP page: clip settings, piano roll, velocity lane and 12 clip slots.
+
+import {
+  SEQ_ID,
+  SEQ_CLIP_NOTES,
+  SEQ_SLOTS,
+  SEQ_CLIP_MODE_NAMES,
+  SEQ_CLIP_TIME_NAMES,
+  SEQ_CLIP_RATE_NAMES,
+  SEQ_KB_SPAN_NAMES,
+  SEQ_CLIP_FEEL_NAMES,
+  SEQ_QUANT_NAMES,
+} from './seq-data.js';
+import { SEQ_CLIP, seqEl, seqBtn, seqClone, seqSameNotes, seqRollPads, seqOnRollPads } from './ui-seq.js';
+
+const SEQ_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const SEQ_IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
+const seqNoteName = (n) => SEQ_NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
+
+export function mountClipUi(ctx) {
+  const {
+    engine, root, reg, gp, sq, sqText, sqState, sqSet, active, slotName, slotVal, slotOp,
+    readNotes, slotNotes, save, say, pSel, withArrows, pCheck, pStep, field, pane, op,
+    applySlot, bankAction, fillBankSel, showMode,
+  } = ctx;
+  const view = {
+    notes: [],
+    get name() {
+      return slotName(SEQ_CLIP, active(SEQ_CLIP));
+    },
+    get bpm() {
+      return slotVal(SEQ_CLIP, active(SEQ_CLIP), 0);
+    },
+  };
+  const reloadView = () => (view.notes = slotNotes(active(SEQ_CLIP)));
+
+  const clipEl = seqEl('div', 'sq-clip');
+  root.appendChild(clipEl);
+  const clipMain = seqEl('div', 'sq-clip-main');
+  clipEl.appendChild(clipMain);
+  const clipSide = seqEl('div', 'sq-clip-side');
+  clipMain.appendChild(clipSide);
+
+  const cGlobal = pane('GLOBAL', 'sq-pane-cglobal');
+  const clipBankSel = seqEl('select', 's2-select sq-sel sq-bank-sel');
+  clipBankSel.setAttribute('aria-label', 'Clip bank');
+  cGlobal.body.appendChild(field('BANK', withArrows(clipBankSel), 'sq-wide'));
+  const clipEditAll = seqBtn('s2-toggle is-green sq-edit-all', 'EDIT ALL', 'Apply clip setting edits to all 12 clips');
+  clipEditAll.addEventListener('click', () => {
+    sqSet(SEQ_CLIP, 2, sqState(SEQ_CLIP, 2) ? 0 : 1);
+    syncClipBank();
+    save();
+  });
+  cGlobal.body.appendChild(field('EDIT ALL', clipEditAll));
+  clipSide.appendChild(cGlobal.el);
+
+  const cSet = pane('CLIP SETTINGS', 'sq-pane-cset');
+  const clipSel = seqEl('select', 's2-select sq-sel sq-clip-sel');
+  clipSel.setAttribute('aria-label', 'Clip');
+  cSet.body.appendChild(field('CLIP', withArrows(clipSel), 'sq-wide'));
+  const lenFmt = (v) => `${Math.floor(v / 16)}. ${Math.floor((v % 16) / 4)}. ${v % 4}`;
+  cSet.body.appendChild(field('LENGTH', pStep(SEQ_ID.CLIP_LENGTH, lenFmt, 'Clip length in 16ths')));
+  cSet.body.appendChild(field('KB SPAN', pSel(SEQ_ID.CLIP_KB_SPAN, SEQ_KB_SPAN_NAMES, 'Keyboard span')));
+  cSet.body.appendChild(field('TRANS', pStep(SEQ_ID.CLIP_TRANS, (v) => (v > 0 ? '+' : '') + v, 'Clip transpose')));
+  cSet.body.appendChild(field('MODE', pSel(SEQ_ID.CLIP_MODE, SEQ_CLIP_MODE_NAMES, 'Clip play mode')));
+  const timeField = field('TIME', pSel(SEQ_ID.CLIP_TIME, SEQ_CLIP_TIME_NAMES, 'Random slice time'));
+  cSet.body.appendChild(timeField);
+  reg(SEQ_ID.CLIP_MODE, () => {
+    const m = Math.round(gp(SEQ_ID.CLIP_MODE));
+    timeField.classList.toggle('is-off', !(m >= 3 && m <= 6));
+  });
+  cSet.body.appendChild(field('RATE', pSel(SEQ_ID.CLIP_RATE, SEQ_CLIP_RATE_NAMES, 'Clip rate')));
+  cSet.body.appendChild(field('FEEL', pSel(SEQ_ID.CLIP_FEEL, SEQ_CLIP_FEEL_NAMES, 'Clip rate feel')));
+  cSet.body.appendChild(field('LOOP START', pStep(SEQ_ID.CLIP_LOOP_START, lenFmt, 'Loop start in 16ths')));
+  cSet.body.appendChild(field('LOOP END', pStep(SEQ_ID.CLIP_LOOP_END, (v) => (v ? lenFmt(v) : 'END'), 'Loop end in 16ths')));
+  cSet.body.appendChild(field('OFFSET', pStep(SEQ_ID.CLIP_OFFSET, lenFmt, 'Start offset in 16ths')));
+  cSet.body.appendChild(field('LAUNCH QUANT', pSel(SEQ_ID.CLIP_LAUNCH_QUANT, SEQ_QUANT_NAMES, 'Clip launch quantise')));
+  const cChecks = seqEl('div', 'sq-checks');
+  cChecks.appendChild(pCheck(SEQ_ID.CLIP_RETRIG, 'RETRIG', 'is-green'));
+  cChecks.appendChild(pCheck(SEQ_ID.CLIP_VELO_TRIG, 'VELO TRIG', 'is-green'));
+  cChecks.appendChild(pCheck(SEQ_ID.CLIP_NOTE_GATE, 'NOTE GATE', 'is-green'));
+  cSet.body.appendChild(cChecks);
+  clipSide.appendChild(cSet.el);
+
+  // piano roll
+  const rollWrap = seqEl('div', 'sq-roll-wrap');
+  clipMain.appendChild(rollWrap);
+  const viewBar = seqEl('div', 'sq-rview');
+  rollWrap.appendChild(viewBar);
+  const editViewBtn = seqBtn('sq-rview-btn is-active', 'EDIT', 'Note editor');
+  const createViewBtn = seqBtn('sq-rview-btn', 'CREATE', 'MIDI tools: chords, patterns, randomisers, transforms');
+  viewBar.appendChild(editViewBtn);
+  viewBar.appendChild(createViewBtn);
+  const undoBtn = seqBtn('s2-toggle sq-undo', 'UNDO', 'Undo the last note edit');
+  const redoBtn = seqBtn('s2-toggle sq-redo', 'REDO', 'Redo');
+  viewBar.appendChild(undoBtn);
+  viewBar.appendChild(redoBtn);
+  const countLbl = seqEl('span', 'sq-count');
+  viewBar.appendChild(countLbl);
+
+  const rollBar = seqEl('div', 'sq-roll-bar sq-edit-only');
+  rollWrap.appendChild(rollBar);
+  const toolSeg = seqEl('div', 'sq-seg sq-tools');
+  const toolBtns = {};
+  [['draw', 'DRAW', 'Tap to add a note, drag a note to move it, drag its end to resize'], ['select', 'SELECT', 'Drag a box to select notes, then drag them to move or resize'], ['erase', 'ERASE', 'Tap or swipe over notes to delete them']].forEach(([k, t, title]) => {
+    const b = seqBtn('sq-seg-btn sq-tool', t, title);
+    b.dataset.tool = k;
+    b.addEventListener('click', () => setTool(k));
+    toolSeg.appendChild(b);
+    toolBtns[k] = b;
+  });
+  rollBar.appendChild(toolSeg);
+  const gridSel = seqEl('select', 's2-select sq-sel sq-grid-sel');
+  gridSel.setAttribute('aria-label', 'Snap');
+  [['Snap off', 1], ['1/4', 8], ['1/8', 4], ['1/16', 2], ['1/32', 1], ['1/4T', 16 / 3], ['1/8T', 8 / 3], ['1/16T', 4 / 3]].forEach(([t, v], i) => {
+    const o = seqEl('option', '', t);
+    o.value = String(i);
+    o.dataset.ticks = String(v);
+    if (t === '1/16') o.selected = true;
+    gridSel.appendChild(o);
+  });
+  rollBar.appendChild(gridSel);
+  const delBtn = seqBtn('s2-toggle sq-del', 'DEL', 'Delete the selected notes');
+  rollBar.appendChild(delBtn);
+
+  const rollBar2 = seqEl('div', 'sq-roll-bar sq-roll-nav');
+  rollWrap.appendChild(rollBar2);
+  const zoomBtn = (cls, text, title, fn) => {
+    const b = seqBtn('s2-step-btn sq-zoom ' + cls, text, title);
+    b.addEventListener('click', fn);
+    rollBar2.appendChild(b);
+    return b;
+  };
+  zoomBtn('sq-zx-out', 'H−', 'Zoom out in time', () => roll.zoom(1 / 1.5, 1));
+  zoomBtn('sq-zx-in', 'H+', 'Zoom in in time', () => roll.zoom(1.5, 1));
+  zoomBtn('sq-zy-out', 'V−', 'Smaller rows', () => roll.zoom(1, 1 / 1.25));
+  zoomBtn('sq-zy-in', 'V+', 'Taller rows', () => roll.zoom(1, 1.25));
+  const fitBtn = seqBtn('s2-toggle sq-fit', 'FIT', 'Show the whole clip and its notes');
+  rollBar2.appendChild(fitBtn);
+  const foldBtn = seqBtn('s2-toggle is-green sq-fold', 'FOLD', 'Show only the notes in use');
+  rollBar2.appendChild(foldBtn);
+  const clearBtn = seqBtn('s2-toggle sq-clear', 'CLEAR', 'Erase all notes of this clip');
+  rollBar2.appendChild(clearBtn);
+  const impBtn = seqBtn('s2-toggle sq-midi-in', 'IMPORT MIDI', 'Load a .mid file into this clip');
+  const expBtn = seqBtn('s2-toggle sq-midi-out', 'EXPORT MIDI', 'Save this clip as a .mid file');
+  rollBar2.appendChild(impBtn);
+  rollBar2.appendChild(expBtn);
+  const midiFile = seqEl('input');
+  midiFile.type = 'file';
+  midiFile.accept = '.mid,.midi,audio/midi';
+  midiFile.style.display = 'none';
+  midiFile.className = 'sq-midi-file';
+  rollWrap.appendChild(midiFile);
+  const canvasBox = seqEl('div', 'sq-roll-box');
+  rollWrap.appendChild(canvasBox);
+  const canvas = seqEl('canvas', 'sq-roll');
+  canvas.style.touchAction = 'none';
+  canvas.setAttribute('role', 'application');
+  canvas.setAttribute('aria-label', 'Clip piano roll');
+  canvasBox.appendChild(canvas);
+  const noteMenu = seqEl('div', 'sq-note-menu');
+  noteMenu.hidden = true;
+  canvasBox.appendChild(noteMenu);
+
+  const cur = () => view;
+  const lenTicks = () => Math.round(gp(SEQ_ID.CLIP_LENGTH)) * 2;
+  const maxT = () => 128;
+  const maxL = () => 64;
+  const noteCap = () => SEQ_CLIP_NOTES;
+
+  // The roll edits view.notes; the engine keeps the slot (sorted, at most 60 notes) and packs them.
+  function writeClipNotes(undo) {
+    const s = cur();
+    const flat = [];
+    s.notes.forEach((n) => flat.push(n.s, n.l, n.p, n.v, n.m ? 1 : 0));
+    engine.seqNumsIn(flat);
+    const packed = engine.seqNumsOut(sq('seq_notes_live', s.notes.length));
+    if (s.notes.length > SEQ_CLIP_NOTES) reloadView();
+    if (undo) engine.pushUndo();
+    ctx.clipWriting = true;
+    packed.forEach((v, i) => {
+      if (gp(SEQ_ID.CLIP_NOTE_BASE + i) !== v) engine.setParam(SEQ_ID.CLIP_NOTE_BASE + i, v, false);
+    });
+    ctx.clipWriting = false;
+    syncClipBank();
+    save();
+  }
+  function pushClip(i, undo) {
+    if (undo) engine.pushUndo();
+    sq('seq_select', SEQ_CLIP, i);
+    applySlot(SEQ_CLIP);
+    reloadView();
+    mt.base = null;
+    roll.select(-1);
+    roll.fit();
+    syncClipBank();
+    save();
+  }
+  function pullBanks() {
+    if (engine.seqPull()) {
+      const fresh = slotNotes(active(SEQ_CLIP));
+      if (!seqSameNotes(fresh, view.notes)) {
+        view.notes = fresh;
+        mt.base = null;
+        roll.select(-1);
+        roll.fit();
+      }
+      save();
+    }
+    if (ctx.syncArpBank) ctx.syncArpBank();
+    syncClipBank();
+  }
+
+  // ----- note edit history (kept by the engine) -----
+  const snapNotes = () => seqClone(cur().notes);
+  function commitEdit() {
+    mt.base = null;
+    writeClipNotes(true);
+    sq('seq_notes_commit');
+    syncMt();
+  }
+  function takeStep(op) {
+    const ok = sq('seq_notes_step', op);
+    view.notes = readNotes(sq('seq_result', 0));
+    return ok;
+  }
+  function stepHistory(redo) {
+    if (!takeStep(redo ? 2 : 1)) return;
+    mt.base = null;
+    roll.select(-1);
+    writeClipNotes(false);
+    syncMt();
+  }
+  undoBtn.addEventListener('click', () => stepHistory(false));
+  redoBtn.addEventListener('click', () => stepHistory(true));
+
+  const newSeed = () => (Math.random() * 1e6) | 0;
+  const scaleMasks = engine.scaleList();
+  const inKey = (p) => {
+    const s = scaleMasks[mt.scale];
+    return !s || ((s.mask >> ((p - mt.root + 1200) % 12)) & 1) === 1;
+  };
+  const mt = {
+    tool: 3,
+    root: sqState(SEQ_CLIP, 4),
+    scale: sqState(SEQ_CLIP, 5),
+    seed: newSeed(),
+    base: null,
+    baseSel: null,
+    vals: {},
+  };
+  let tool = 'draw';
+  function setTool(k) {
+    tool = k;
+    Object.keys(toolBtns).forEach((n) => {
+      toolBtns[n].classList.toggle('is-active', n === k);
+      toolBtns[n].setAttribute('aria-pressed', n === k ? 'true' : 'false');
+    });
+    canvas.dataset.tool = k;
+  }
+  const snapTicks = () => Number(gridSel.options[gridSel.selectedIndex].dataset.ticks) || 2;
+
+  // ----- piano roll canvas -----
+  const roll = (() => {
+    let KEYS_W = 40;
+    const RULER_H = 24;
+    const VEL_H = 56;
+    let baseRowH = 16;
+    let rh = 16;
+    let ppt = 8;
+    let sx = 0;
+    let sy = 127 - 60;
+    const selSet = new Set();
+    let fold = false;
+    let playTick = -1;
+    let gest = null;
+    let pinch = null;
+    let blocked = false;
+    let box = null;
+    const pts = new Map();
+    let menuGuard = null;
+    noteMenu.addEventListener(
+      'click',
+      (e) => {
+        if (menuGuard && performance.now() < menuGuard.until) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      },
+      true
+    );
+    const notes = () => cur().notes;
+
+    const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p).concat(seqRollPads() ? Array.from(seqRollPads().names.keys()) : []))).sort((a, b) => b - a);
+    const geom = () => {
+      KEYS_W = seqRollPads() ? 88 : 40;
+      canvas.dataset.pads = seqRollPads() ? '1' : '0';
+      const r = canvas.getBoundingClientRect();
+      const w = r.width || 300;
+      const h = r.height || 260;
+      const rows = fold ? rowsFolded() : null;
+      return { w, h, left: r.left, top: r.top, gridH: h - RULER_H - VEL_H, gw: w - KEYS_W, rows: rows && rows.length ? rows : null, len: Math.max(2, lenTicks()) };
+    };
+    const rowCount = (g) => (g.rows ? g.rows.length : 128);
+    const pitchAtRow = (g, r) => (g.rows ? (r >= 0 && r < g.rows.length ? g.rows[r] : -1) : r >= 0 && r <= 127 ? 127 - r : -1);
+    const rowOfPitch = (g, p) => (g.rows ? g.rows.indexOf(p) : 127 - p);
+    const yOfRow = (r) => RULER_H + (r - sy) * rh;
+    const rowAtY = (y) => Math.floor(sy + (y - RULER_H) / rh);
+    const xOfTick = (t) => KEYS_W + (t - sx) * ppt;
+    const tickAtX = (x) => sx + (x - KEYS_W) / ppt;
+    const gridFloor = (t, gt) => Math.round(Math.floor(t / gt + 1e-6) * gt);
+    const gridRound = (t, gt) => Math.round(Math.round(t / gt) * gt);
+    const cellLen = (s, gt) => (gridSel.selectedIndex === 0 ? 2 : Math.max(1, Math.round((Math.floor(s / gt + 1e-6) + 1) * gt) - s));
+
+    function clampView(g) {
+      const minPpt = g.gw / g.len;
+      ppt = Math.max(minPpt, Math.min(48, ppt));
+      sx = Math.max(0, Math.min(Math.max(0, g.len - g.gw / ppt), sx));
+      rh = Math.max(10, Math.min(64, rh));
+      sy = Math.max(0, Math.min(Math.max(0, rowCount(g) - g.gridH / rh), sy));
+    }
+
+    function fit(full) {
+      const g = geom();
+      const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+      ppt = g.gw / g.len;
+      if (!full && coarse) ppt = Math.max(ppt, 11);
+      sx = 0;
+      rh = baseRowH;
+      const ns = notes();
+      if (g.rows) {
+        sy = 0;
+      } else if (!ns.length) {
+        sy = 127 - 48 - g.gridH / rh / 2;
+      } else {
+        let lo = 127;
+        let hi = 0;
+        ns.forEach((n) => {
+          lo = Math.min(lo, n.p);
+          hi = Math.max(hi, n.p);
+        });
+        if (full && (hi - lo + 2) * rh > g.gridH) rh = Math.max(10, g.gridH / (hi - lo + 2));
+        sy = 127 - (lo + hi) / 2 - g.gridH / rh / 2 + 0.5;
+      }
+      clampView(g);
+      draw();
+    }
+
+    function zoom(fx, fy) {
+      const g = geom();
+      const tc = tickAtX(KEYS_W + g.gw / 2);
+      const rc = sy + g.gridH / rh / 2;
+      ppt *= fx;
+      rh *= fy;
+      clampView(g);
+      sx = tc - g.gw / 2 / ppt;
+      sy = rc - g.gridH / rh / 2;
+      clampView(g);
+      draw();
+    }
+
+    function draw() {
+      if (!canvas.isConnected || canvas.clientWidth === 0) return;
+      const g = geom();
+      clampView(g);
+      const dpr = Math.min(3, window.devicePixelRatio || 1);
+      const bw = Math.round(g.w * dpr);
+      const bh = Math.round(g.h * dpr);
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw;
+        canvas.height = bh;
+      }
+      const c = canvas.getContext('2d');
+      if (!c) return;
+      c.setTransform(bw / g.w, 0, 0, bh / g.h, 0, 0);
+      c.fillStyle = '#18242c';
+      c.fillRect(0, 0, g.w, g.h);
+      const gt = snapTicks();
+      const y0 = RULER_H;
+      const scaled = mt.scale !== 12;
+      c.save();
+      c.beginPath();
+      c.rect(0, y0, g.w, g.gridH);
+      c.clip();
+      c.font = '10px sans-serif';
+      c.textBaseline = 'middle';
+      for (let r = Math.floor(sy); yOfRow(r) < y0 + g.gridH; r++) {
+        const p = pitchAtRow(g, r);
+        const y = yOfRow(r);
+        if (p < 0) {
+          c.fillStyle = '#141d23';
+          c.fillRect(0, y, g.w, rh);
+          continue;
+        }
+        const black = SEQ_IS_BLACK[p % 12];
+        const out = scaled && !inKey(p);
+        c.fillStyle = out ? '#151f26' : black ? '#1b2a33' : '#22343e';
+        c.fillRect(KEYS_W, y, g.gw, rh);
+        c.fillStyle = 'rgba(0,0,0,0.28)';
+        c.fillRect(KEYS_W, y + rh - 1, g.gw, 1);
+        const padName = seqRollPads() ? seqRollPads().names.get(p) : null;
+        if (seqRollPads()) {
+          c.fillStyle = padName ? '#2a4250' : '#1a2229';
+          c.fillRect(0, y, KEYS_W - 1, rh - 1);
+          c.save();
+          c.beginPath();
+          c.rect(0, y, KEYS_W - 2, rh);
+          c.clip();
+          c.fillStyle = padName ? '#eefdff' : '#6f8491';
+          if (padName || p % 12 === 0 || rh >= 18) c.fillText(padName || seqNoteName(p), 3, y + rh / 2 + 0.5);
+          c.restore();
+          continue;
+        }
+        c.fillStyle = black ? '#1a2229' : '#c3d5df';
+        c.fillRect(0, y, KEYS_W - 1, rh - 1);
+        if (p % 12 === 0 || g.rows || rh >= 18) {
+          c.fillStyle = black ? '#9fb2bd' : '#1a2229';
+          c.fillText(seqNoteName(p), 3, y + rh / 2 + 0.5);
+        }
+      }
+      c.restore();
+      c.save();
+      c.beginPath();
+      c.rect(KEYS_W, 0, g.gw, g.h);
+      c.clip();
+      const tEnd = Math.min(g.len, tickAtX(g.w) + 1);
+      const showSnap = gt * ppt >= 6;
+      for (let k = Math.floor(sx / gt); k * gt <= tEnd; k++) {
+        const t = k * gt;
+        const x = Math.round(xOfTick(t)) + 0.5;
+        const bar = Math.abs(t % 32) < 1e-6;
+        const beat = Math.abs(t % 8) < 1e-6;
+        if (!beat && !showSnap) continue;
+        c.strokeStyle = bar ? 'rgba(210,235,245,0.4)' : beat ? 'rgba(210,235,245,0.22)' : 'rgba(210,235,245,0.08)';
+        c.beginPath();
+        c.moveTo(x, bar || beat ? 0 : y0);
+        c.lineTo(x, g.h - VEL_H);
+        c.stroke();
+      }
+      for (let t = Math.ceil(sx / 8) * 8; t <= tEnd; t += 8) {
+        if (Math.abs(t / gt - Math.round(t / gt)) < 1e-6) continue;
+        const x = Math.round(xOfTick(t)) + 0.5;
+        c.strokeStyle = t % 32 === 0 ? 'rgba(210,235,245,0.4)' : 'rgba(210,235,245,0.22)';
+        c.beginPath();
+        c.moveTo(x, 0);
+        c.lineTo(x, g.h - VEL_H);
+        c.stroke();
+      }
+      if (xOfTick(g.len) < g.w) {
+        c.fillStyle = 'rgba(0,0,0,0.45)';
+        c.fillRect(xOfTick(g.len), y0, g.w, g.gridH);
+      }
+      c.restore();
+      // ruler
+      c.fillStyle = '#131b21';
+      c.fillRect(0, 0, g.w, RULER_H);
+      c.fillStyle = '#9fb6c2';
+      c.font = '10px sans-serif';
+      c.textBaseline = 'alphabetic';
+      for (let t = Math.floor(sx / 8) * 8; t < tEnd; t += 8) {
+        if (t % 32 !== 0 && ppt * 8 < 26) continue;
+        const lbl = t % 32 === 0 ? String(t / 32 + 1) : `${Math.floor(t / 32) + 1}.${(t % 32) / 8 + 1}`;
+        c.fillText(lbl, xOfTick(t) + 3, 15);
+      }
+      c.fillStyle = '#3ecfa0';
+      const xe = xOfTick(g.len);
+      c.beginPath();
+      c.moveTo(xe, 3);
+      c.lineTo(xe - 10, 3);
+      c.lineTo(xe, 16);
+      c.closePath();
+      c.fill();
+      // notes
+      const ns = notes();
+      c.beginPath();
+      c.rect(KEYS_W, y0, g.gw, g.gridH);
+      c.save();
+      c.clip();
+      c.textBaseline = 'middle';
+      ns.forEach((n) => {
+        const r = rowOfPitch(g, n.p);
+        if (r < 0) return;
+        const y = yOfRow(r);
+        if (y + rh < y0 || y > y0 + g.gridH) return;
+        const x = xOfTick(n.s);
+        const wN = Math.max(3, n.l * ppt - 1);
+        const on = selSet.has(n);
+        c.globalAlpha = n.m ? 0.35 : 0.55 + 0.45 * ((n.v + 1) / 16);
+        c.fillStyle = on ? '#f2a33a' : '#2fc7a3';
+        if (!n.m) c.fillRect(x, y + 1, wN, rh - 2);
+        c.globalAlpha = 1;
+        c.strokeStyle = n.m ? '#7f8e97' : on ? '#ffd9a0' : '#8ff0d6';
+        c.lineWidth = on ? 2 : 1;
+        c.strokeRect(x + 0.5, y + 1.5, wN - 1, rh - 3);
+        c.lineWidth = 1;
+        if (on) {
+          c.fillStyle = '#ffd9a0';
+          const hx = x + wN - 5;
+          c.fillRect(hx, y + 4, 2, rh - 8);
+          c.fillRect(hx + 3, y + 4, 2, rh - 8);
+        }
+        if (wN > 26 && rh >= 13) {
+          c.fillStyle = '#0c1a17';
+          c.fillText(seqNoteName(n.p), x + 3, y + rh / 2 + 0.5);
+        }
+      });
+      if (box) {
+        c.fillStyle = 'rgba(242,163,58,0.15)';
+        c.strokeStyle = '#f2a33a';
+        const bx = Math.min(box.x0, box.x1);
+        const by = Math.min(box.y0, box.y1);
+        c.fillRect(bx, by, Math.abs(box.x1 - box.x0), Math.abs(box.y1 - box.y0));
+        c.strokeRect(bx + 0.5, by + 0.5, Math.abs(box.x1 - box.x0), Math.abs(box.y1 - box.y0));
+      }
+      c.restore();
+      // velocity lane
+      const vy = g.h - VEL_H;
+      c.fillStyle = '#131b21';
+      c.fillRect(0, vy, g.w, VEL_H);
+      c.fillStyle = '#9fb6c2';
+      c.fillText('VEL', 6, vy + 14);
+      c.strokeStyle = 'rgba(210,235,245,0.2)';
+      c.beginPath();
+      c.moveTo(0, vy + 0.5);
+      c.lineTo(g.w, vy + 0.5);
+      c.stroke();
+      c.save();
+      c.beginPath();
+      c.rect(KEYS_W, vy, g.gw, VEL_H);
+      c.clip();
+      ns.forEach((n) => {
+        if (n.m) return;
+        const x = xOfTick(n.s);
+        const vh = ((n.v + 1) / 16) * (VEL_H - 12);
+        const on = selSet.has(n);
+        c.strokeStyle = on ? '#f2a33a' : '#2fc7a3';
+        c.fillStyle = c.strokeStyle;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(x + 1, g.h - 3);
+        c.lineTo(x + 1, g.h - 3 - vh);
+        c.lineTo(x + Math.min(n.l * ppt, 16), g.h - 3 - vh);
+        c.stroke();
+        c.beginPath();
+        c.arc(x + 1, g.h - 3 - vh, 3.5, 0, Math.PI * 2);
+        c.fill();
+      });
+      c.lineWidth = 1;
+      c.restore();
+      if (playTick >= 0 && playTick <= g.len) {
+        const x = Math.round(xOfTick(playTick)) + 0.5;
+        if (x >= KEYS_W) {
+          c.strokeStyle = '#eefdff';
+          c.beginPath();
+          c.moveTo(x, 0);
+          c.lineTo(x, g.h);
+          c.stroke();
+        }
+      }
+      countLbl.textContent = `${ns.length}/${SEQ_CLIP_NOTES}` + (selSet.size ? ` · ${selSet.size} sel` : '');
+      delBtn.disabled = selSet.size === 0;
+      undoBtn.disabled = !sqState(SEQ_CLIP, 6);
+      redoBtn.disabled = !sqState(SEQ_CLIP, 7);
+      canvas.dataset.view = JSON.stringify({ ppt: +ppt.toFixed(3), rh: +rh.toFixed(3), sx: +sx.toFixed(3), sy: +sy.toFixed(3), keys: KEYS_W, ruler: RULER_H, vel: VEL_H, rows: g.rows });
+    }
+
+    const audition = (p) => {
+      if (gp(SEQ_ID.CLIP_PLAY) >= 0.5 || gp(SEQ_ID.CLIP_KB_SPAN) >= 0.5) return;
+      const st = engine.getStatus ? engine.getStatus() : null;
+      if (!st || !st.running) return;
+      engine.audition(0, p, 0.8, 0.14);
+    };
+    const posOf = (e) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    // Note under a point; the resize zone runs from inside the right end to a thumb's width past it.
+    const hitNote = (g, x, y) => {
+      const ns = notes();
+      const p = pitchAtRow(g, rowAtY(y));
+      let found = null;
+      for (let i = ns.length - 1; i >= 0; i--) {
+        const n = ns[i];
+        if (n.p !== p) continue;
+        const xs = xOfTick(n.s);
+        const xr = xOfTick(n.s + n.l);
+        const inner = Math.min(18, (xr - xs) * 0.4);
+        if (x >= xr - inner && x <= xr + 20 && (!found || selSet.has(n))) found = { n, edge: true };
+        else if (x >= xs - 2 && x < xr - inner && (!found || !found.edge)) found = { n, edge: false };
+      }
+      return found;
+    };
+    const velNoteAt = (x) => {
+      let best = null;
+      let bestD = 20;
+      notes().forEach((n) => {
+        if (n.m) return;
+        const d = Math.abs(xOfTick(n.s) - x) - (selSet.has(n) ? 4 : 0);
+        if (d < bestD) {
+          bestD = d;
+          best = n;
+        }
+      });
+      return best;
+    };
+    const velOfY = (g, y) => Math.max(0, Math.min(15, Math.round((1 - (y - (g.h - VEL_H) - 9) / (VEL_H - 12)) * 16) - 1));
+
+    function openMenu(n, g) {
+      closeMenu();
+      selSet.clear();
+      selSet.add(n);
+      let changed = false;
+      const apply = () => {
+        changed = true;
+        writeClipNotes(false);
+        render();
+        draw();
+      };
+      noteMenu.innerHTML = '';
+      const title = seqEl('div', 'sq-nm-title', seqNoteName(n.p));
+      const close = seqBtn('s2-toggle sq-nm-close', '✕', 'Close');
+      title.appendChild(close);
+      noteMenu.appendChild(title);
+      const row = (label, get, dec, inc) => {
+        const r = seqEl('div', 'sq-nm-row');
+        r.appendChild(seqEl('span', 'sq-nm-lbl', label));
+        const m = seqBtn('s2-step-btn sq-nm-dec', '−', label + ' down');
+        const v = seqEl('span', 'sq-nm-val');
+        const pl = seqBtn('s2-step-btn sq-nm-inc', '+', label + ' up');
+        m.addEventListener('click', () => (dec(), apply()));
+        pl.addEventListener('click', () => (inc(), apply()));
+        r.appendChild(m);
+        r.appendChild(v);
+        r.appendChild(pl);
+        noteMenu.appendChild(r);
+        return () => (v.textContent = get());
+      };
+      const gt = () => Math.max(1, Math.round(snapTicks()));
+      const fVel = row('VEL', () => String(Math.round(((n.v + 1) / 16) * 127)), () => (n.v = Math.max(0, n.v - 1)), () => (n.v = Math.min(15, n.v + 1)));
+      const fLen = row('LEN', () => `${+n.l.toFixed(2)}/32`, () => (n.l = Math.max(1, n.l - gt())), () => (n.l = Math.min(maxL(), maxT() - n.s, n.l + gt())));
+      const acts = seqEl('div', 'sq-nm-row');
+      const mute = seqBtn('s2-toggle sq-nm-mute', 'MUTE', 'Mute this note');
+      const del = seqBtn('s2-toggle sq-nm-del', 'DELETE', 'Delete this note');
+      acts.appendChild(mute);
+      acts.appendChild(del);
+      noteMenu.appendChild(acts);
+      const render = () => {
+        fVel();
+        fLen();
+        mute.classList.toggle('is-active', !!n.m);
+      };
+      mute.addEventListener('click', () => {
+        n.m = !n.m;
+        apply();
+      });
+      del.addEventListener('click', () => {
+        const i = notes().indexOf(n);
+        if (i >= 0) notes().splice(i, 1);
+        selSet.delete(n);
+        changed = true;
+        closeMenu();
+      });
+      close.addEventListener('click', () => closeMenu());
+      noteMenu.onclose = () => {
+        if (changed) commitEdit();
+        draw();
+      };
+      render();
+      noteMenu.hidden = false;
+      const r = rowOfPitch(g, n.p);
+      const ny = yOfRow(r);
+      const z = g.w / (canvas.clientWidth || g.w);
+      const mh = noteMenu.offsetHeight * z;
+      const above = ny - mh - 8;
+      const below = ny + rh + 8;
+      const preferAbove = g.top + ny > window.innerHeight / 2;
+      let top = preferAbove ? (above >= 0 ? above : below) : below + mh <= g.h ? below : above;
+      if (top < 0 || top + mh > g.h) top = Math.max(0, Math.min(g.h - mh, top));
+      noteMenu.style.top = top / z + 'px';
+      draw();
+    }
+    function closeMenu() {
+      if (noteMenu.hidden) return;
+      noteMenu.hidden = true;
+      const f = noteMenu.onclose;
+      noteMenu.onclose = null;
+      if (f) f();
+    }
+
+    function begin(g, x, y, id) {
+      const gt = snapTicks();
+      if (y < RULER_H) {
+        gest = { kind: 'len', id, undo: false };
+        return;
+      }
+      if (y >= g.h - VEL_H) {
+        const n = velNoteAt(x);
+        if (!n) return;
+        const group = selSet.has(n) ? Array.from(selSet) : [n];
+        gest = { kind: 'vel', id, n, group, v0: group.map((m) => m.v), ref: n.v, before: snapNotes(), changed: false };
+        move(g, x, y);
+        return;
+      }
+      if (x < KEYS_W) {
+        const p = pitchAtRow(g, rowAtY(y));
+        gest = { kind: 'key', id, p, y0: y, sy0: sy, moved: false };
+        if (p >= 0) engine.audition(0, p, 0.85, 30);
+        return;
+      }
+      const before = snapNotes();
+      if (tool === 'erase') {
+        gest = { kind: 'erase', id, before, changed: false };
+        eraseAt(g, x, y);
+        return;
+      }
+      const h = hitNote(g, x, y);
+      if (h) {
+        const n = h.n;
+        if (!selSet.has(n)) {
+          selSet.clear();
+          selSet.add(n);
+        }
+        const group = Array.from(selSet);
+        gest = {
+          kind: h.edge ? 'resize' : 'move',
+          id,
+          n,
+          group,
+          orig: group.map((m) => ({ s: m.s, l: m.l, p: m.p })),
+          x0: x,
+          y0: y,
+          moved: false,
+          before,
+          tap: true,
+        };
+        gest.timer = setTimeout(() => {
+          if (gest && gest.n === n && !gest.moved) {
+            menuGuard = { id, until: Infinity };
+            gest = null;
+            openMenu(n, geom());
+          }
+        }, 500);
+        draw();
+        return;
+      }
+      if (tool === 'select') {
+        gest = { kind: 'box', id, x0: x, y0: y, moved: false, add: false };
+        return;
+      }
+      const p = pitchAtRow(g, rowAtY(y));
+      const s = gridFloor(tickAtX(x), gt);
+      if (p < 0 || s < 0 || s >= g.len) return;
+      if (notes().length >= noteCap()) {
+        say(`A clip holds up to ${noteCap()} notes`);
+        return;
+      }
+      const n = { s, l: Math.min(cellLen(s, gt), maxT() - s), p, v: 12 };
+      notes().push(n);
+      selSet.clear();
+      selSet.add(n);
+      gest = { kind: 'draw', id, n, x0: x, l0: n.l, before, moved: false };
+      audition(p);
+      draw();
+    }
+
+    function eraseAt(g, x, y) {
+      const h = hitNote(g, x, y);
+      if (!h) return;
+      const i = notes().indexOf(h.n);
+      if (i >= 0) notes().splice(i, 1);
+      selSet.delete(h.n);
+      gest.changed = true;
+      draw();
+    }
+
+    function move(g, x, y) {
+      const d = gest;
+      const gt = snapTicks();
+      if (d.kind === 'len') {
+        const len16 = Math.max(1, Math.min(64, Math.round(tickAtX(x) / 2)));
+        if (len16 !== Math.round(gp(SEQ_ID.CLIP_LENGTH))) {
+          if (!d.undo) engine.pushUndo();
+          d.undo = true;
+          engine.setParam(SEQ_ID.CLIP_LENGTH, len16, false);
+        }
+      } else if (d.kind === 'vel') {
+        const v = velOfY(g, y);
+        d.group.forEach((m, i) => (m.v = Math.max(0, Math.min(15, d.v0[i] + v - d.ref))));
+        d.changed = d.changed || v !== d.ref;
+      } else if (d.kind === 'key') {
+        if (Math.abs(y - d.y0) > 8) d.moved = true;
+        if (d.moved) sy = d.sy0 - (y - d.y0) / rh;
+      } else if (d.kind === 'erase') {
+        eraseAt(g, x, y);
+      } else if (d.kind === 'box') {
+        if (Math.hypot(x - d.x0, y - d.y0) > 8) d.moved = true;
+        box = { x0: d.x0, y0: d.y0, x1: x, y1: y };
+      } else if (d.kind === 'draw') {
+        if (Math.abs(x - d.x0) > 10) d.moved = true;
+        if (!d.moved) return;
+        const end = Math.max(d.n.s + d.l0, gridRound(tickAtX(x), gt));
+        d.n.l = Math.max(1, Math.min(maxL(), maxT() - d.n.s, end - d.n.s));
+      } else if (d.kind === 'move' || d.kind === 'resize') {
+        if (!d.moved && Math.hypot(x - d.x0, y - d.y0) > 9) {
+          d.moved = true;
+          clearTimeout(d.timer);
+        }
+        if (!d.moved) return;
+        if (d.kind === 'resize') {
+          const i0 = d.group.indexOf(d.n);
+          const end0 = d.orig[i0].s + d.orig[i0].l;
+          const end = gridRound(tickAtX(x), gt);
+          const dl = end - end0;
+          d.group.forEach((m, i) => (m.l = Math.max(1, Math.min(maxL(), maxT() - m.s, d.orig[i].l + dl))));
+        } else {
+          let dt = gridRound(tickAtX(x) - tickAtX(d.x0), gt);
+          const smin = Math.min(...d.orig.map((o) => o.s));
+          const smax = Math.max(...d.orig.map((o) => o.s));
+          dt = Math.max(-smin, Math.min(g.len - 1 - smax, dt));
+          let dr = Math.round((y - d.y0) / rh);
+          if (g.rows) dr = 0;
+          const pmin = Math.min(...d.orig.map((o) => o.p));
+          const pmax = Math.max(...d.orig.map((o) => o.p));
+          dr = Math.max(pmax - 127, Math.min(pmin, dr));
+          const old = d.n.p;
+          d.group.forEach((m, i) => {
+            m.s = d.orig[i].s + dt;
+            m.l = Math.min(d.orig[i].l, maxT() - m.s);
+            m.p = d.orig[i].p - dr;
+          });
+          if (d.n.p !== old) audition(d.n.p);
+        }
+      }
+      draw();
+    }
+
+    function finish(g, x, y, up) {
+      const d = gest;
+      gest = null;
+      if (!d) return;
+      clearTimeout(d.timer);
+      if (d.kind === 'key') {
+        if (d.p >= 0) engine.audition(0, d.p, 0);
+      } else if (d.kind === 'vel' || d.kind === 'erase') {
+        if (d.changed) commitEdit();
+      } else if (d.kind === 'box') {
+        const bx0 = Math.min(d.x0, x);
+        const bx1 = Math.max(d.x0, x);
+        const by0 = Math.min(d.y0, y);
+        const by1 = Math.max(d.y0, y);
+        box = null;
+        if (!d.moved) selSet.clear();
+        else {
+          selSet.clear();
+          notes().forEach((n) => {
+            const r = rowOfPitch(g, n.p);
+            if (r < 0) return;
+            const ny = yOfRow(r);
+            if (xOfTick(n.s + n.l) > bx0 && xOfTick(n.s) < bx1 && ny + rh > by0 && ny < by1) selSet.add(n);
+          });
+        }
+      } else if (d.kind === 'draw') {
+        if (up) commitEdit();
+      } else if (d.kind === 'move' || d.kind === 'resize') {
+        if (d.moved && up) commitEdit();
+        else if (!d.moved && up) audition(d.n.p);
+      }
+      draw();
+    }
+
+    function cancel() {
+      const d = gest;
+      gest = null;
+      box = null;
+      if (!d) return;
+      clearTimeout(d.timer);
+      if (d.kind === 'key' && d.p >= 0) engine.audition(0, d.p, 0);
+      if (d.before && (d.kind === 'draw' || d.kind === 'erase' || d.kind === 'vel' || d.moved)) {
+        cur().notes = d.before;
+        writeClipNotes(false);
+        selSet.clear();
+      }
+      draw();
+    }
+
+    function pinchStart() {
+      const [a, b] = Array.from(pts.values());
+      const g = geom();
+      const cx = (a.x + b.x) / 2;
+      const cy = (a.y + b.y) / 2;
+      pinch = { dx: Math.abs(a.x - b.x), dy: Math.abs(a.y - b.y), ppt, rh, t: tickAtX(cx), r: sy + (cy - RULER_H) / rh };
+      clampView(g);
+    }
+    function pinchMove() {
+      const [a, b] = Array.from(pts.values());
+      const g = geom();
+      const cx = (a.x + b.x) / 2;
+      const cy = (a.y + b.y) / 2;
+      if (pinch.dx > 40) ppt = pinch.ppt * Math.max(0.05, Math.abs(a.x - b.x) / pinch.dx);
+      if (pinch.dy > 40) rh = pinch.rh * Math.max(0.05, Math.abs(a.y - b.y) / pinch.dy);
+      clampView(g);
+      sx = pinch.t - (cx - KEYS_W) / ppt;
+      sy = pinch.r - (cy - RULER_H) / rh;
+      draw();
+    }
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      e.preventDefault();
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      const pos = posOf(e);
+      pts.set(e.pointerId, pos);
+      if (pts.size === 2) {
+        cancel();
+        closeMenu();
+        pinchStart();
+        return;
+      }
+      if (pts.size > 2 || blocked || pinch) return;
+      if (!noteMenu.hidden) {
+        closeMenu();
+        blocked = true;
+        return;
+      }
+      begin(geom(), pos.x, pos.y, e.pointerId);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!pts.has(e.pointerId)) return;
+      e.preventDefault();
+      const pos = posOf(e);
+      pts.set(e.pointerId, pos);
+      if (pinch) {
+        if (pts.size >= 2) pinchMove();
+        return;
+      }
+      if (gest && gest.id === e.pointerId) move(geom(), pos.x, pos.y);
+    });
+    const end = (e) => {
+      if (!pts.has(e.pointerId)) return;
+      const pos = posOf(e);
+      pts.delete(e.pointerId);
+      if (menuGuard && menuGuard.id === e.pointerId) menuGuard.until = performance.now() + 150;
+      if (pinch) {
+        if (pts.size < 2) {
+          pinch = null;
+          if (pts.size) blocked = true;
+        }
+        return;
+      }
+      if (gest && gest.id === e.pointerId) finish(geom(), pos.x, pos.y, e.type === 'pointerup');
+      if (!pts.size) blocked = false;
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault();
+        if (e.ctrlKey) zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2, 1);
+        else if (e.shiftKey) sx += Math.sign(e.deltaY) * 4;
+        else sy += Math.sign(e.deltaY) * 2;
+        draw();
+      },
+      { passive: false }
+    );
+
+    function reveal() {
+      const g = geom();
+      const ns = notes();
+      if (!ns.length || g.rows) return draw();
+      const topP = 127 - sy;
+      const botP = 127 - sy - g.gridH / rh;
+      if (ns.some((n) => n.p <= topP && n.p >= botP)) return draw();
+      const lo = Math.min(...ns.map((n) => n.p));
+      const hi = Math.max(...ns.map((n) => n.p));
+      sy = 127 - (lo + hi) / 2 - g.gridH / rh / 2 + 0.5;
+      clampView(g);
+      draw();
+    }
+
+    return {
+      draw,
+      fit,
+      reveal,
+      zoom,
+      closeMenu,
+      select: (i) => {
+        selSet.clear();
+        if (i >= 0 && notes()[i]) selSet.add(notes()[i]);
+      },
+      selectNotes: (list) => {
+        selSet.clear();
+        list.forEach((n) => selSet.add(n));
+      },
+      selection: () => notes().filter((n) => selSet.has(n)),
+      isSelected: (n) => selSet.has(n),
+      viewStart: () => sx,
+      setFold: (f) => {
+        fold = f;
+        fit();
+      },
+      refit: () => fit(),
+      setRowH: (h) => {
+        if (rh === baseRowH) rh = h;
+        baseRowH = h;
+      },
+      setPlayTick: (t) => {
+        if (t !== playTick) {
+          playTick = t;
+          draw();
+        }
+      },
+    };
+  })();
+
+  gridSel.addEventListener('change', () => roll.draw());
+  seqOnRollPads(() => {
+    foldBtn.title = seqRollPads() ? 'Show only the pads in use' : 'Show only the notes in use';
+    roll.refit();
+  });
+  foldBtn.addEventListener('click', () => {
+    const on = !foldBtn.classList.contains('is-active');
+    foldBtn.classList.toggle('is-active', on);
+    foldBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    roll.setFold(on);
+  });
+  fitBtn.addEventListener('click', () => roll.fit(true));
+  delBtn.addEventListener('click', () => {
+    const sel = roll.selection();
+    if (!sel.length) return;
+    cur().notes = cur().notes.filter((n) => !sel.includes(n));
+    roll.select(-1);
+    commitEdit();
+    roll.draw();
+  });
+  clearBtn.addEventListener('click', () => {
+    if (!cur().notes.length) return;
+    cur().notes = [];
+    roll.select(-1);
+    commitEdit();
+    roll.draw();
+  });
+
+  // ----- CREATE: MIDI tools computed by the engine -----
+  const MT_STEP = [['1/32', 1], ['1/16', 2], ['1/8', 4], ['1/4', 8]];
+  const MT_CHORD = { name: 'Chord', def: 0, opts: [['Triad', 0], ['7th', 1], ['9th', 2]] };
+  const MT_INV = { name: 'Inversion', def: 0, min: 0, max: 3 };
+  const MT_SPREAD = { name: 'Voicing', def: 0, opts: [['Close', 0], ['Open', 1]] };
+  const MT_STRUM = { name: 'Strum', def: 0, min: 0, max: 8, unit: '/32' };
+  const MT_PCT = (name, def, min) => ({ name, def, min: min == null ? 0 : min, max: 1, step: 0.05, pct: true });
+  const MT_TOOLS = [
+    { id: 1, group: 'Chords', name: 'Chords from notes', params: [MT_CHORD, MT_INV, MT_SPREAD, MT_STRUM, { name: 'Keep root', def: 1, opts: [['Yes', 1], ['No', 0]] }] },
+    { id: 2, group: 'Chords', name: 'Progression', params: [MT_CHORD, MT_INV, MT_SPREAD, MT_STRUM, { name: 'Chord length', def: 32, opts: [['1/4', 8], ['1/2', 16], ['1 bar', 32], ['2 bars', 64]] }, { name: 'Octave', def: 3, min: 1, max: 6 }, { name: 'Progression', def: -1, opts: [['Random', -1], ['I vi IV V', 0], ['I V vi IV', 1], ['vi IV I V', 2], ['I IV V IV', 3], ['ii V I I', 4], ['I vii vi V', 5], ['I IV I V', 6], ['vi V IV V', 7]] }] },
+    { id: 3, group: 'Patterns', name: 'Euclidean rhythm', params: [{ name: 'Pulses', def: 5, min: 0, max: 32 }, { name: 'Steps', def: 16, min: 1, max: 32 }, { name: 'Rotate', def: 0, min: 0, max: 31 }, { name: 'Step', def: 2, opts: MT_STEP }, { name: 'Octave', def: 2, min: 0, max: 6 }, { name: 'Degree', def: 0, min: -7, max: 7 }, MT_PCT('Accent', 0.5)] },
+    { id: 4, group: 'Patterns', name: 'Probability bass', params: [MT_PCT('Density', 0.6), { name: 'Step', def: 2, opts: MT_STEP }, { name: 'Octave', def: 1, min: 0, max: 5 }, { name: 'Range', def: 4, min: 0, max: 14 }, MT_PCT('Root bias', 0.5), MT_PCT('Octave jumps', 0.15), MT_PCT('Long notes', 0.2)] },
+    { id: 5, group: 'Patterns', name: 'Rolling bass', params: [{ name: 'Pattern', def: 0, opts: [['- x x x', 0], ['- x - x', 1], ['- - x x', 2], ['x - x x', 3], ['- x x -', 4]] }, { name: 'Octave', def: 1, min: 0, max: 5 }, MT_PCT('Variation', 0.15), { name: 'Follow notes', def: 1, opts: [['Yes', 1], ['No', 0]] }] },
+    { id: 6, group: 'Patterns', name: 'Melody walker', params: [{ name: 'Step', def: 2, opts: MT_STEP }, { name: 'Max leap', def: 2, min: 1, max: 7 }, { name: 'Range oct', def: 1, min: 1, max: 3 }, MT_PCT('Rests', 0.2), MT_PCT('Long notes', 0.25), { name: 'Octave', def: 3, min: 1, max: 6 }] },
+    { id: 7, group: 'Patterns', name: 'Arpeggiate', params: [{ name: 'Direction', def: 0, opts: [['Up', 0], ['Down', 1], ['Up/Down', 2], ['Random', 3]] }, { name: 'Rate', def: 2, opts: MT_STEP }, { name: 'Octaves', def: 1, min: 1, max: 3 }, MT_PCT('Gate', 0.9, 0.1)] },
+    { id: 8, group: 'Randomise', name: 'Pitch in scale', params: [MT_PCT('Amount', 0.5), { name: 'Range', def: 3, min: 1, max: 14 }] },
+    { id: 9, group: 'Randomise', name: 'Velocity', params: [MT_PCT('Amount', 0.5), { name: 'Centre', def: -1, opts: [['Keep', -1], ['Soft', 6], ['Mid', 10], ['Hard', 14]] }] },
+    { id: 10, group: 'Randomise', name: 'Humanise timing', params: [MT_PCT('Timing', 0.3), MT_PCT('Velocity', 0.2)] },
+    { id: 11, group: 'Randomise', name: 'Note length', params: [{ name: 'Min', def: 1, min: 1, max: 64, unit: '/32' }, { name: 'Max', def: 8, min: 1, max: 64, unit: '/32' }, { name: 'Step', def: 1, opts: MT_STEP }] },
+    { id: 12, group: 'Randomise', name: 'Density', params: [MT_PCT('Thin / fill', -0.3, -1), { name: 'Step', def: 2, opts: MT_STEP }] },
+    { id: 0, group: 'Transform', name: 'Fold to scale', params: [] },
+    { id: 13, group: 'Transform', name: 'Transpose', params: [{ name: 'Amount', def: 12, min: -24, max: 24 }, { name: 'Mode', def: 0, opts: [['Semitones', 0], ['Scale steps', 1]] }] },
+    { id: 14, group: 'Transform', name: 'Invert', params: [{ name: 'Fold to scale', def: 1, opts: [['Yes', 1], ['No', 0]] }] },
+    { id: 15, group: 'Transform', name: 'Reverse', params: [] },
+    { id: 16, group: 'Transform', name: 'Double / halve time', params: [{ name: 'Mode', def: 0, opts: [['Double time', 0], ['Half time', 1]] }] },
+    { id: 17, group: 'Transform', name: 'Quantise', params: [{ name: 'Grid', def: 2, opts: [['1/32', 1], ['1/16', 2], ['1/8', 4], ['1/4', 8], ['1/8T', 8 / 3], ['1/16T', 4 / 3]] }, MT_PCT('Strength', 1), { name: 'Lengths', def: 0, opts: [['Keep', 0], ['Quantise', 1]] }] },
+    { id: 18, group: 'Transform', name: 'Legato', params: [{ name: 'Gap', def: 0, min: 0, max: 8, unit: '/32' }] },
+  ];
+  const MT_SCALES = scaleMasks.map((s) => s.name);
+  const mtTool = () => MT_TOOLS.find((t) => t.id === mt.tool) || MT_TOOLS[0];
+  const mtVals = () => {
+    const t = mtTool();
+    if (!mt.vals[t.id]) mt.vals[t.id] = t.params.map((p) => p.def);
+    return mt.vals[t.id];
+  };
+
+  const createEl = seqEl('div', 'sq-create');
+  createEl.hidden = true;
+  rollWrap.insertBefore(createEl, rollBar);
+  const mtRow1 = seqEl('div', 'sq-mt-row');
+  createEl.appendChild(mtRow1);
+  const keySel = seqEl('select', 's2-select sq-sel sq-mt-key');
+  keySel.setAttribute('aria-label', 'Key');
+  SEQ_NOTE_NAMES.forEach((n, i) => {
+    const o = seqEl('option', '', n);
+    o.value = String(i);
+    keySel.appendChild(o);
+  });
+  const scaleSel = seqEl('select', 's2-select sq-sel sq-mt-scale');
+  scaleSel.setAttribute('aria-label', 'Scale');
+  MT_SCALES.forEach((n, i) => {
+    const o = seqEl('option', '', n);
+    o.value = String(i);
+    scaleSel.appendChild(o);
+  });
+  mtRow1.appendChild(field('KEY', keySel));
+  mtRow1.appendChild(field('SCALE', scaleSel));
+  const toolSel = seqEl('select', 's2-select sq-sel sq-mt-tool');
+  toolSel.setAttribute('aria-label', 'MIDI tool');
+  let og = null;
+  MT_TOOLS.forEach((t) => {
+    if (!og || og.label !== t.group) {
+      og = seqEl('optgroup');
+      og.label = t.group;
+      toolSel.appendChild(og);
+    }
+    const o = seqEl('option', '', t.name);
+    o.value = String(t.id);
+    og.appendChild(o);
+  });
+  const mtRow2 = seqEl('div', 'sq-mt-row');
+  createEl.appendChild(mtRow2);
+  mtRow2.appendChild(field('TOOL', toolSel, 'sq-wide'));
+  const mtParams = seqEl('div', 'sq-mt-params');
+  createEl.appendChild(mtParams);
+  const mtRow3 = seqEl('div', 'sq-mt-row sq-mt-actions');
+  createEl.appendChild(mtRow3);
+  const seedBtn = seqBtn('s2-toggle sq-mt-seed', '', 'Seed: tap to type one');
+  const applyBtn = seqBtn('s2-toggle is-green sq-mt-apply', 'APPLY', 'Run the tool');
+  const rerollBtn = seqBtn('s2-toggle sq-mt-reroll', 'RE-ROLL', 'Run again with a new seed');
+  const keepBtn = seqBtn('s2-toggle is-green sq-mt-keep', 'KEEP', 'Keep the result');
+  const revertBtn = seqBtn('s2-toggle sq-mt-revert', 'REVERT', 'Go back to the notes before the tool ran');
+  [seedBtn, applyBtn, rerollBtn, keepBtn, revertBtn].forEach((b) => mtRow3.appendChild(b));
+  const mtTarget = seqEl('div', 'sq-mt-target');
+  createEl.appendChild(mtTarget);
+
+  function mtRun() {
+    const s = cur();
+    if (!mt.base) {
+      mt.base = seqClone(s.notes);
+      mt.baseSel = s.notes.map((n) => roll.isSelected(n));
+    }
+    const input = mt.base.map((n, i) => ({ ...n, sel: mt.baseSel[i] }));
+    const out = engine.runMidiTool ? engine.runMidiTool(mt.tool, input, { params: mtVals(), clipLen: lenTicks(), root: mt.root, scale: mt.scale, seed: mt.seed, maxNotes: SEQ_CLIP_NOTES }) : null;
+    if (!out) {
+      say('The MIDI tools need the WebAssembly engine');
+      mt.base = null;
+      return;
+    }
+    s.notes = out.map((n) => ({ s: n.s, l: n.l, p: n.p, v: n.v }));
+    roll.selectNotes(s.notes.filter((n, i) => out[i].sel));
+    writeClipNotes(false);
+    roll.reveal();
+    if (out.length >= SEQ_CLIP_NOTES) say(`Limited to ${SEQ_CLIP_NOTES} notes`);
+    syncMt();
+  }
+  function mtKeep() {
+    if (!mt.base) return;
+    mt.base = null;
+    sq('seq_notes_commit');
+    syncMt();
+    roll.draw();
+  }
+  function mtRevert() {
+    if (!mt.base) return;
+    takeStep(0);
+    mt.base = null;
+    roll.select(-1);
+    writeClipNotes(false);
+    syncMt();
+  }
+  function buildParams() {
+    mtParams.innerHTML = '';
+    const t = mtTool();
+    const vals = mtVals();
+    t.params.forEach((p, i) => {
+      let ctl;
+      if (p.opts) {
+        ctl = seqEl('select', 's2-select sq-sel sq-mt-opt');
+        ctl.setAttribute('aria-label', p.name);
+        p.opts.forEach(([lbl, v]) => {
+          const o = seqEl('option', '', lbl);
+          o.value = String(v);
+          ctl.appendChild(o);
+        });
+        ctl.value = String(vals[i]);
+        ctl.addEventListener('change', () => {
+          vals[i] = Number(ctl.value);
+          mtRun();
+        });
+      } else {
+        ctl = seqEl('div', 's2-stepper sq-step sq-mt-num');
+        const dec = seqBtn('s2-step-btn', '−', `${p.name} down`);
+        const val = seqEl('span', 'sq-step-val sq-mt-val');
+        const inc = seqBtn('s2-step-btn', '+', `${p.name} up`);
+        const step = p.step || 1;
+        const show = () => (val.textContent = p.pct ? Math.round(vals[i] * 100) + '%' : String(vals[i]) + (p.unit || ''));
+        const bump = (d) => {
+          vals[i] = Math.max(p.min, Math.min(p.max, Math.round((vals[i] + d * step) / step) * step));
+          show();
+          mtRun();
+        };
+        dec.addEventListener('click', () => bump(-1));
+        inc.addEventListener('click', () => bump(1));
+        ctl.appendChild(dec);
+        ctl.appendChild(val);
+        ctl.appendChild(inc);
+        show();
+      }
+      mtParams.appendChild(field(p.name.toUpperCase(), ctl));
+    });
+  }
+  function syncMt() {
+    keySel.value = String(mt.root);
+    scaleSel.value = String(mt.scale);
+    toolSel.value = String(mt.tool);
+    seedBtn.textContent = 'SEED ' + mt.seed;
+    keepBtn.disabled = !mt.base;
+    revertBtn.disabled = !mt.base;
+    const n = mt.base ? mt.baseSel.filter(Boolean).length : roll.selection().length;
+    mtTarget.textContent = (n ? `Works on ${n} selected note${n > 1 ? 's' : ''}` : 'Works on the whole clip') + (mt.base ? ' · preview: KEEP or REVERT' : '');
+  }
+  keySel.addEventListener('change', () => {
+    mt.root = Number(keySel.value);
+    sqSet(SEQ_CLIP, 4, mt.root);
+    save();
+    if (mt.base) mtRun();
+    roll.draw();
+  });
+  scaleSel.addEventListener('change', () => {
+    mt.scale = Number(scaleSel.value);
+    sqSet(SEQ_CLIP, 5, mt.scale);
+    save();
+    if (mt.base) mtRun();
+    roll.draw();
+  });
+  toolSel.addEventListener('change', () => {
+    mt.tool = Number(toolSel.value);
+    buildParams();
+    if (mt.base) mtRun();
+    else syncMt();
+  });
+  seedBtn.addEventListener('click', () => {
+    const txt = window.prompt('Seed', String(mt.seed));
+    const v = txt == null ? NaN : Number(txt);
+    if (Number.isFinite(v)) {
+      mt.seed = Math.abs(Math.round(v)) % 1e9;
+      mtRun();
+    }
+  });
+  applyBtn.addEventListener('click', mtRun);
+  rerollBtn.addEventListener('click', () => {
+    mt.seed = newSeed();
+    mtRun();
+  });
+  keepBtn.addEventListener('click', mtKeep);
+  revertBtn.addEventListener('click', mtRevert);
+  function setView(v) {
+    const create = v === 'create';
+    rollWrap.dataset.view = create ? 'create' : 'edit';
+    createEl.hidden = !create;
+    rollBar.hidden = create;
+    editViewBtn.classList.toggle('is-active', !create);
+    createViewBtn.classList.toggle('is-active', create);
+    if (!create && mt.base) mtKeep();
+    syncMt();
+    roll.closeMenu();
+    roll.draw();
+  }
+  editViewBtn.addEventListener('click', () => setView('edit'));
+  createViewBtn.addEventListener('click', () => setView('create'));
+  buildParams();
+  setTool('draw');
+  syncMt();
+
+  function exportMidi() {
+    const n = sq('seq_clip_export_midi', gp(1));
+    if (!n) {
+      say('The clip is empty');
+      return false;
+    }
+    const count = sq('seq_result', 0);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([engine.seqBytesOut(n)], { type: 'audio/midi' }));
+    a.download = (view.name || `clip-${active(SEQ_CLIP) + 1}`).replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() + '.mid';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    say(`Exported ${count} notes as ${a.download}`);
+    return true;
+  }
+  function importMidi(arrayBuffer, name) {
+    const file = new Uint8Array(arrayBuffer);
+    const label = new TextEncoder().encode(name || '');
+    const both = new Uint8Array(file.length + label.length);
+    both.set(file);
+    both.set(label, file.length);
+    engine.seqBytesIn(both);
+    const n = sq('seq_clip_import_midi', file.length, label.length);
+    if (n < 0) throw new Error(n === -2 ? 'Time-code MIDI files are not supported' : n === -3 ? 'The file has no notes' : 'Not a MIDI file');
+    const res = { len: sq('seq_result', 0), bpm: sq('seq_result', 1), dropped: sq('seq_result', 2) };
+    engine.pushUndo();
+    applySlot(SEQ_CLIP);
+    reloadView();
+    mt.base = null;
+    roll.select(-1);
+    roll.fit();
+    syncClipBank();
+    save();
+    say(`Imported ${n} notes` + (res.dropped ? `, ${res.dropped} beyond 4 bars / ${SEQ_CLIP_NOTES} notes left out` : ''));
+    return { ...res, notes: view.notes };
+  }
+  expBtn.addEventListener('click', exportMidi);
+  impBtn.addEventListener('click', () => midiFile.click());
+  midiFile.addEventListener('change', () => {
+    const f = midiFile.files && midiFile.files[0];
+    if (!f) return;
+    f.arrayBuffer()
+      .then((buf) => importMidi(buf, f.name))
+      .catch((err) => say('Could not import: ' + (err && err.message ? err.message : err)));
+    midiFile.value = '';
+  });
+
+  // clip slots
+  const clipSlotsEl = seqEl('div', 'sq-slots sq-clip-slots');
+  clipEl.appendChild(clipSlotsEl);
+  const clipSlotEls = [];
+  for (let i = 0; i < SEQ_SLOTS; i++) {
+    const s = seqEl('div', 'sq-slot');
+    const pick = seqBtn('sq-slot-main', '', `Clip slot ${i + 1}`);
+    const name = seqEl('span', 'sq-slot-name');
+    const prev = seqEl('canvas', 'sq-slot-prev');
+    prev.width = 96;
+    prev.height = 28;
+    pick.appendChild(name);
+    pick.appendChild(prev);
+    const play = seqBtn('sq-slot-play', '▶', `Play clip slot ${i + 1}`);
+    pick.addEventListener('click', () => {
+      if (i !== active(SEQ_CLIP)) pushClip(i, true);
+    });
+    play.addEventListener('click', () => launchClip(i));
+    s.appendChild(pick);
+    s.appendChild(play);
+    clipSlotsEl.appendChild(s);
+    clipSlotEls.push({ el: s, name, prev, play });
+  }
+  function launchClip(i) {
+    engine.ensureRunning().catch(() => {});
+    const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
+    if (playing && i === active(SEQ_CLIP)) {
+      engine.setParam(SEQ_ID.CLIP_PLAY, 0, true);
+      return;
+    }
+    if (i !== active(SEQ_CLIP)) pushClip(i, true);
+    if (gp(SEQ_ID.CLIP_ON) < 0.5) engine.setParam(SEQ_ID.CLIP_ON, 1, false);
+    if (!playing) engine.setParam(SEQ_ID.CLIP_PLAY, 1, false);
+  }
+  const clipOps = seqEl('div', 'sq-ops');
+  clipEl.appendChild(clipOps);
+  op(clipOps, 'RENAME', 'Rename this clip', () => {
+    const txt = window.prompt('Clip name', view.name || `Clip ${active(SEQ_CLIP) + 1}`);
+    if (txt == null) return;
+    slotOp(SEQ_CLIP, 0, txt);
+    syncClipBank();
+    save();
+  });
+  op(clipOps, 'COPY', 'Copy this clip', () => {
+    slotOp(SEQ_CLIP, 1);
+    say('Clip copied');
+  });
+  op(clipOps, 'PASTE', 'Paste the copied clip into this slot', () => {
+    if (!slotOp(SEQ_CLIP, 2)) return say('Copy a clip first');
+    pushClip(active(SEQ_CLIP), true);
+  });
+  op(clipOps, 'ERASE', 'Erase this clip', () => {
+    slotOp(SEQ_CLIP, 3);
+    pushClip(active(SEQ_CLIP), true);
+  });
+  clipOps.appendChild(seqEl('span', 'sq-hint', 'DRAW: tap to add, drag a note to move, drag its end to resize, hold a note for its menu. SELECT: drag a box. Two fingers: pinch to zoom, drag to scroll. Drag the ruler to set the length.'));
+
+  let libCache = null;
+  const clipLibrary = () => {
+    if (!libCache) {
+      libCache = [];
+      const n = sq('seq_clip_lib_count');
+      for (let i = 0; i < n; i++) {
+        const [group, label] = sqText('seq_clip_lib_entry', i).split('\n');
+        libCache.push({ key: 'l:' + i, i, group, label });
+      }
+    }
+    return libCache;
+  };
+  function fillClipSel() {
+    clipSel.innerHTML = '';
+    const head0 = seqEl('option', '', view.name || `Clip ${active(SEQ_CLIP) + 1}`);
+    head0.value = '';
+    clipSel.appendChild(head0);
+    let group = null;
+    let og = null;
+    clipLibrary().forEach((it) => {
+      if (it.group !== group) {
+        group = it.group;
+        og = seqEl('optgroup');
+        og.label = group === 'User' ? 'User' : `Factory: ${group}`;
+        clipSel.appendChild(og);
+      }
+      const o = seqEl('option', '', it.label);
+      o.value = it.key;
+      og.appendChild(o);
+    });
+    const ag = seqEl('optgroup');
+    ag.label = 'Clip';
+    [['save', 'Save Clip…'], ['delete', 'Delete User Clip…'], ['init', 'Init']].forEach(([v, t]) => {
+      const o = seqEl('option', '', t);
+      o.value = 'a:' + v;
+      ag.appendChild(o);
+    });
+    clipSel.appendChild(ag);
+    clipSel.value = '';
+  }
+  clipSel.addEventListener('change', () => {
+    const v = clipSel.value;
+    if (!v) return;
+    if (v === 'a:save') {
+      const n = window.prompt('Clip name', view.name || `Clip ${active(SEQ_CLIP) + 1}`);
+      if (n && n.trim() && slotOp(SEQ_CLIP, 4, n.trim())) {
+        libCache = null;
+        say(`Clip "${view.name}" saved`);
+      }
+    } else if (v === 'a:delete') {
+      if (slotOp(SEQ_CLIP, 5)) {
+        libCache = null;
+        say('User clip deleted');
+      } else {
+        say('Load one of your own clips first');
+      }
+    } else if (v === 'a:init') {
+      slotOp(SEQ_CLIP, 3);
+      pushClip(active(SEQ_CLIP), true);
+    } else {
+      const it = clipLibrary().find((x) => x.key === v);
+      if (it && sq('seq_clip_lib_load', it.i)) {
+        const bpm = sq('seq_result', 0);
+        pushClip(active(SEQ_CLIP), true);
+        mt.root = sqState(SEQ_CLIP, 4);
+        mt.scale = sqState(SEQ_CLIP, 5);
+        syncMt();
+        say(`Loaded ${it.label}` + (bpm ? ` (written at ${bpm} BPM)` : ''));
+      }
+    }
+    syncClipBank();
+    save();
+  });
+  clipBankSel.addEventListener('change', () => {
+    bankAction(clipBankSel, SEQ_CLIP, 'Clip');
+    syncClipBank();
+  });
+
+  function drawSlotPreview(cv, notes, len16) {
+    const c = cv.getContext('2d');
+    if (!c) return;
+    c.clearRect(0, 0, cv.width, cv.height);
+    if (!notes.length) return;
+    let lo = 127;
+    let hi = 0;
+    notes.forEach((n) => {
+      lo = Math.min(lo, n.p);
+      hi = Math.max(hi, n.p);
+    });
+    const span = Math.max(4, hi - lo);
+    const len = Math.max(2, (len16 || 16) * 2);
+    c.fillStyle = '#2fc7a3';
+    notes.forEach((n) => {
+      if (n.s >= len) return;
+      const x = (n.s / len) * cv.width;
+      const w = Math.max(2, (n.l / len) * cv.width - 1);
+      const y = (1 - (n.p - lo) / span) * (cv.height - 4);
+      c.fillRect(x, y, w, 3);
+    });
+  }
+  function syncClipBank() {
+    fillBankSel(clipBankSel, SEQ_CLIP, 'Save Clip Bank…');
+    fillClipSel();
+    const all = !!sqState(SEQ_CLIP, 2);
+    clipEditAll.classList.toggle('is-active', all);
+    clipEditAll.setAttribute('aria-pressed', all ? 'true' : 'false');
+    const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
+    const a = active(SEQ_CLIP);
+    clipSlotEls.forEach((el, i) => {
+      el.name.textContent = slotName(SEQ_CLIP, i) || String(i + 1);
+      el.el.classList.toggle('is-active', i === a);
+      el.el.classList.toggle('is-playing', playing && i === a);
+      el.play.textContent = playing && i === a ? '■' : '▶';
+      drawSlotPreview(el.prev, i === a ? view.notes : slotNotes(i), slotVal(SEQ_CLIP, i, SEQ_ID.CLIP_LENGTH));
+    });
+    roll.draw();
+  }
+  reg(SEQ_ID.CLIP_PLAY, syncClipBank);
+  reg(SEQ_ID.CLIP_LENGTH, () => roll.draw());
+  let sawClipActive = false;
+  function renderFrame(t) {
+    if (!t || t.length < 832) return;
+    const pos = t[830];
+    const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
+    if (pos >= 0) sawClipActive = true;
+    if (playing && sawClipActive && pos < 0 && engine.getStatus && engine.getStatus().running) {
+      sawClipActive = false;
+      engine.setParam(SEQ_ID.CLIP_PLAY, 0, false);
+    }
+    if (!playing) sawClipActive = false;
+    if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
+      roll.setPlayTick(pos >= 0 ? pos : -1);
+    }
+  }
+
+  const applyDensity = () => {
+    roll.setRowH(window.matchMedia && window.matchMedia('(pointer: coarse)').matches ? 18 : 14);
+    roll.draw();
+  };
+  window.addEventListener('resize', applyDensity);
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => roll.draw()).observe(canvas);
+
+  ctx.pushClip = pushClip;
+  ctx.syncClipBank = syncClipBank;
+  ctx.pullBanks = pullBanks;
+  ctx.drawRoll = () => roll.draw();
+  ctx.clipRenderFrame = renderFrame;
+  ctx.exportMidi = exportMidi;
+  ctx.importMidi = importMidi;
+  ctx.launchClip = launchClip;
+  ctx.initClip = () => {
+    reloadView();
+    pullBanks();
+    showMode('clip');
+    applyDensity();
+    roll.fit();
+  };
+  ctx.onStoreLoaded = () => {
+    libCache = null;
+    mt.root = sqState(SEQ_CLIP, 4);
+    mt.scale = sqState(SEQ_CLIP, 5);
+    reloadView();
+    pullBanks();
+    syncMt();
+    roll.fit();
+  };
+  return { el: clipEl, syncClipBank, pushClip, pullBanks, roll };
+}

@@ -189,10 +189,10 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (99, "Chorus Delay 2", "ms", false, Float),
     (100, "Chorus Feedback", "%", false, Float),
     (101, "Chorus LPF", "Hz", true, Float),
-    (104, "Flanger Phase", "deg", false, Float),
+    (104, "Flanger Phase", "%", false, Float),
     (106, "Phaser Poles", "", false, Int),
     (107, "Phaser Freq", "Hz", true, Float),
-    (108, "Phaser Phase", "deg", false, Float),
+    (108, "Phaser Phase", "%", false, Float),
     (110, "Reverb Lo Cut", "%", false, Float),
     (111, "Reverb Hi Cut", "%", false, Float),
     (112, "Reverb Pre-Delay", "ms", false, Float),
@@ -523,7 +523,7 @@ fn oscillators(t: &mut Table) {
         t.pct(b + 8, format!("{p} Detune"), 0.005);
         t.pct(b + 9, format!("{p} Blend"), 0.005);
         t.pct(b + 10, format!("{p} Spread"), 0.005);
-        t.def(b + 11, format!("{p} Phase"), 0.0, 1.0, 0.005, "deg", false, Float);
+        t.def(b + 11, format!("{p} Phase"), 0.0, 1.0, 0.005, "%", false, Float);
         t.pct(b + 12, format!("{p} Phase Rand"), 0.005);
         t.choice(b + 13, format!("{p} Warp 1 Mode"), 33.0);
         t.pct(b + 14, format!("{p} Warp 1 Amt"), 0.005);
@@ -654,7 +654,7 @@ fn filters_envs_lfos(t: &mut Table) {
         t.toggle(1780 + l, format!("{p} Graph"));
         t.int(1790 + l, format!("{p} Rate Trip/Dot Values"), 0.0, 7.0, "");
         t.pct(b + 6, format!("{p} Smooth"), 0.005);
-        t.def(b + 7, format!("{p} Phase"), 0.0, 1.0, 0.005, "deg", false, Float);
+        t.def(b + 7, format!("{p} Phase"), 0.0, 1.0, 0.005, "%", false, Float);
     }
     t.def(3710, "LFO Rate Scale", 0.125, 8.0, 0.01, "x", true, Float);
 }
@@ -1021,6 +1021,16 @@ mod tests {
             assert!(ids.contains(&id), "{id}");
         }
         assert!(crate::patch::patch_param_ids().filter(|id| ids.contains(id)).count() > 2100);
+    }
+
+    #[test]
+    fn phase_params_are_labelled_in_engine_units() {
+        let table = param_table();
+        for id in [111u32, 237, 2104, 2108] {
+            let m = table.iter().find(|m| m.id == id).unwrap();
+            assert_eq!((m.min, m.max), (0.0, 1.0), "{}", m.name);
+            assert_eq!(m.unit, "%", "{} is consumed as a 0..1 cycle fraction", m.name);
+        }
     }
 
     #[test]
