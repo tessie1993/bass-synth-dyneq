@@ -2,6 +2,7 @@
 members = [
     "crates/dsp",
     "crates/wasm",
+    "crates/formats",
 ]
 resolver = "2"
 
@@ -11,3 +12,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# DSP renders in tests are far too slow unoptimised; keep debug assertions and overflow checks.
+[profile.test]
+opt-level = 2
+debug-assertions = true
+overflow-checks = true

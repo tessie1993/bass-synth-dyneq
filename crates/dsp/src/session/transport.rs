@@ -10,7 +10,9 @@ impl Session {
 
     /// Placements of `track` as (id, kind 0 MIDI / 1 audio, clip, start, length, offset, looped) records.
     pub fn write_placements(&self, track: usize, out: &mut [f32]) -> usize {
-        let Some(t) = self.tracks.get(track).filter(|t| t.used) else { return 0 };
+        let Some(t) = self.tracks.get(track).filter(|t| t.used) else {
+            return 0;
+        };
         let mut n = 0;
         for p in &t.placements {
             let Some(o) = out.get_mut(n * 7..n * 7 + 7) else { break };
@@ -18,7 +20,15 @@ impl Session {
                 ClipRef::Midi(c) => (0.0, c),
                 ClipRef::Audio(c) => (1.0, c),
             };
-            o.copy_from_slice(&[p.id as f32, kind, clip as f32, p.start as f32, p.length as f32, p.offset as f32, p.looped as u8 as f32]);
+            o.copy_from_slice(&[
+                p.id as f32,
+                kind,
+                clip as f32,
+                p.start as f32,
+                p.length as f32,
+                p.offset as f32,
+                p.looped as u8 as f32,
+            ]);
             n += 1;
         }
         n
@@ -47,7 +57,9 @@ mod tests {
         let t = s.add_track(TrackKind::Sampler) as usize;
         s.tracks[t].kit_mut().unwrap().assign(36, 0, id);
         let c = s.new_midi_clip(3840.0, false);
-        s.midi_clip_mut(c as usize).unwrap().set_notes(&[0.0, 480.0, 36.0, 1.0, 0.0]);
+        s.midi_clip_mut(c as usize)
+            .unwrap()
+            .set_notes(&[0.0, 480.0, 36.0, 1.0, 0.0]);
         assert!(s.add_placement(t, super::ClipRef::Midi(c as u32), 0.0, 3840.0, 0.0, true) >= 0);
         t
     }

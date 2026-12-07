@@ -240,7 +240,18 @@ impl WarpPool {
 /// `ratio` (tempo-independent in every mode except REPITCH). None once the warped span has ended.
 #[allow(clippy::too_many_arguments)]
 #[inline]
-pub fn voice_read(c: &AudioClip, s: &Sample, st: Option<&mut Stretcher>, key: u64, cb: f64, bps: f64, bpm: f64, ratio: f64, lp: Option<(f64, f64)>, rev: bool) -> Option<(f32, f32)> {
+pub fn voice_read(
+    c: &AudioClip,
+    s: &Sample,
+    st: Option<&mut Stretcher>,
+    key: u64,
+    cb: f64,
+    bps: f64,
+    bpm: f64,
+    ratio: f64,
+    lp: Option<(f64, f64)>,
+    rev: bool,
+) -> Option<(f32, f32)> {
     if c.markers.len() < 2 {
         return None;
     }
@@ -279,7 +290,14 @@ pub fn auto_markers(c: &mut AudioClip, an: &Analysis, lo: f64, hi: f64, bpb: u32
             let m = c.markers[i];
             out.extend_from_slice(&c.markers[..=i]);
             let k = an.beats.partition_point(|&x| x <= m.sample + spb * 0.25);
-            (k, m.beat + ((an.beats.get(k).copied().unwrap_or(m.sample) - m.sample) / spb).round().max(1.0), true)
+            (
+                k,
+                m.beat
+                    + ((an.beats.get(k).copied().unwrap_or(m.sample) - m.sample) / spb)
+                        .round()
+                        .max(1.0),
+                true,
+            )
         }
         _ => {
             let k = an.beats.partition_point(|&x| x < lo);
@@ -318,13 +336,22 @@ pub fn auto_markers(c: &mut AudioClip, an: &Analysis, lo: f64, hi: f64, bpb: u32
     if !keep_from {
         if let Some(f) = out.first().copied() {
             if f.sample > lo + 1.0 {
-                out.insert(0, WarpMarker { sample: lo, beat: f.beat - (f.sample - lo) / spb });
+                out.insert(
+                    0,
+                    WarpMarker {
+                        sample: lo,
+                        beat: f.beat - (f.sample - lo) / spb,
+                    },
+                );
             }
         }
     }
     if let Some(l) = out.last().copied() {
         if l.sample < hi - 1.0 {
-            out.push(WarpMarker { sample: hi, beat: l.beat + (hi - l.sample) / spb });
+            out.push(WarpMarker {
+                sample: hi,
+                beat: l.beat + (hi - l.sample) / spb,
+            });
         }
     }
     if out.len() < 2 {
@@ -333,7 +360,10 @@ pub fn auto_markers(c: &mut AudioClip, an: &Analysis, lo: f64, hi: f64, bpb: u32
     let keep_start = c.beat_start;
     let pairs: Vec<f32> = out.iter().flat_map(|m| [m.sample as f32, m.beat as f32]).collect();
     // Full precision: set directly once the order is checked.
-    if out.windows(2).any(|w| !(w[1].beat > w[0].beat + 1e-9 && w[1].sample > w[0].sample)) {
+    if out
+        .windows(2)
+        .any(|w| !(w[1].beat > w[0].beat + 1e-9 && w[1].sample > w[0].sample))
+    {
         if c.set_markers(&pairs) < 2 {
             return false;
         }
@@ -360,7 +390,10 @@ pub fn straight_markers(c: &mut AudioClip, lo: f64, hi: f64, beats: f64) -> bool
     }
     c.markers.clear();
     c.markers.push(WarpMarker { sample: lo, beat: 0.0 });
-    c.markers.push(WarpMarker { sample: hi, beat: beats });
+    c.markers.push(WarpMarker {
+        sample: hi,
+        beat: beats,
+    });
     c.beat_start = 0.0;
     c.beat_end = beats;
     c.rebuild_slices();
@@ -394,7 +427,13 @@ fn wants_pool(m: WarpMode) -> bool {
 impl Session {
     /// The target's warp settings and the pool.
     fn warp_parts(&mut self, t: Target) -> Option<(&mut AudioClip, &super::pool::SamplePool)> {
-        let Self { audio_clips, pool, tracks, preview, .. } = self;
+        let Self {
+            audio_clips,
+            pool,
+            tracks,
+            preview,
+            ..
+        } = self;
         let c: &mut AudioClip = match t {
             Target::Clip(i) => audio_clips.get_mut(i)?.as_mut()?,
             Target::Sampler(tr) => tracks.get_mut(tr)?.smp_mut()?.warp_clip_mut(),
@@ -424,7 +463,11 @@ impl Session {
                 let (lo, hi) = c.region(self.pool.get(c.sample)?);
                 Some((c.sample, lo, hi))
             }
-            Target::Preview => Some((self.preview.sample, 0.0, self.pool.get(self.preview.sample)?.frames() as f64)),
+            Target::Preview => Some((
+                self.preview.sample,
+                0.0,
+                self.pool.get(self.preview.sample)?.frames() as f64,
+            )),
             _ => {
                 let c = self.warp_ref(t)?;
                 let s = self.pool.get(c.sample)?;
@@ -455,7 +498,10 @@ impl Session {
     /// Cached analysis of pool sample `id`.
     pub fn analysis(&self, id: i32) -> Option<&Analysis> {
         let s = self.pool.get(id)?;
-        self.analyses.iter().find(|(i, a)| *i == id && a.frames == s.frames() && a.rate == s.rate).map(|(_, a)| a)
+        self.analyses
+            .iter()
+            .find(|(i, a)| *i == id && a.frames == s.frames() && a.rate == s.rate)
+            .map(|(_, a)| a)
     }
 
     /// Runs one chunk of the analysis of sample `id`; returns progress (1 when cached).
@@ -529,14 +575,18 @@ impl Session {
                     self.set_warp(i, on, bpm);
                 }
                 Target::Sampler(tr) => {
-                    let Some(s) = self.tracks.get_mut(tr).and_then(|t| t.smp_mut()) else { return false };
+                    let Some(s) = self.tracks.get_mut(tr).and_then(|t| t.smp_mut()) else {
+                        return false;
+                    };
                     s.set(super::inst_sampler::field::WARP, on as u8 as f32);
                 }
                 _ => {
                     if on {
                         self.warp_on_from_analysis(t);
                     }
-                    let Some((c, pool)) = self.warp_parts(t) else { return false };
+                    let Some((c, pool)) = self.warp_parts(t) else {
+                        return false;
+                    };
                     c.warp = on;
                     if on && !c.warp_valid() {
                         if let Some(s) = pool.get(c.sample) {
@@ -557,7 +607,9 @@ impl Session {
                 _ => None,
             };
             if let Some(a) = alias {
-                let Some(s) = self.tracks.get_mut(tr).and_then(|t| t.smp_mut()) else { return false };
+                let Some(s) = self.tracks.get_mut(tr).and_then(|t| t.smp_mut()) else {
+                    return false;
+                };
                 s.set(a, v as f32);
                 self.after_warp_edit(t, bpm);
                 return true;
@@ -620,16 +672,22 @@ impl Session {
         let s = self.pool.get(c.sample);
         match f {
             field::ON => match t {
-                Target::Sampler(tr) => self.tracks[tr].smp().map_or(0.0, |s| s.pf(super::inst_sampler::field::WARP) as f64),
+                Target::Sampler(tr) => self.tracks[tr]
+                    .smp()
+                    .map_or(0.0, |s| s.pf(super::inst_sampler::field::WARP) as f64),
                 _ => c.warp as u8 as f64,
             },
             field::MODE => c.mode as u32 as f64,
             field::TRANSPOSE => match t {
-                Target::Sampler(tr) => self.tracks[tr].smp().map_or(0.0, |s| s.pf(super::inst_sampler::field::TRANSPOSE) as f64),
+                Target::Sampler(tr) => self.tracks[tr]
+                    .smp()
+                    .map_or(0.0, |s| s.pf(super::inst_sampler::field::TRANSPOSE) as f64),
                 _ => c.transpose as f64,
             },
             field::DETUNE => match t {
-                Target::Sampler(tr) => self.tracks[tr].smp().map_or(0.0, |s| s.pf(super::inst_sampler::field::DETUNE) as f64),
+                Target::Sampler(tr) => self.tracks[tr]
+                    .smp()
+                    .map_or(0.0, |s| s.pf(super::inst_sampler::field::DETUNE) as f64),
                 _ => c.detune as f64,
             },
             field::PRESERVE => c.slice_grid,
@@ -663,7 +721,10 @@ impl Session {
                 if self.analysis(c.sample).is_some() {
                     1.0
                 } else {
-                    self.analyzer.as_ref().filter(|a| a.sample == c.sample).map_or(0.0, |a| a.progress())
+                    self.analyzer
+                        .as_ref()
+                        .filter(|a| a.sample == c.sample)
+                        .map_or(0.0, |a| a.progress())
                 }
             }
             field::LATENCY => {
@@ -679,7 +740,9 @@ impl Session {
 
     /// When warp turns on without markers, starts from the analysed tempo if there is one.
     fn warp_on_from_analysis(&mut self, t: Target) {
-        let Some((id, lo, hi)) = self.warp_region(t) else { return };
+        let Some((id, lo, hi)) = self.warp_region(t) else {
+            return;
+        };
         let Some(an) = self.analysis(id).cloned() else { return };
         let bpb = self.beats_per_bar();
         if let Some((c, _)) = self.warp_parts(t) {
@@ -690,7 +753,9 @@ impl Session {
     }
 
     fn fill_transients(&mut self, t: Target) {
-        let Some((id, lo, hi)) = self.warp_region(t) else { return };
+        let Some((id, lo, hi)) = self.warp_region(t) else {
+            return;
+        };
         let cached = self.analysis(id).map(|a| a.transients.clone());
         let Some((c, pool)) = self.warp_parts(t) else { return };
         if !c.transients.is_empty() {
@@ -714,7 +779,9 @@ impl Session {
         if let Target::Pad(..) = t {
             let _ = self.warp_parts(t);
         }
-        let Some((id, lo, hi)) = self.warp_region(t) else { return 0.0 };
+        let Some((id, lo, hi)) = self.warp_region(t) else {
+            return 0.0;
+        };
         if let Target::Sample(_) = t {
             return if k == cmd::AUTO { self.analyse_step(id) } else { 0.0 };
         }
@@ -729,7 +796,9 @@ impl Session {
         let rate = self.pool.get(id).map_or(48_000.0, |s| s.rate as f64);
         let sampler = matches!(t, Target::Sampler(_));
         let ok = {
-            let Some((c, pool)) = self.warp_parts(t) else { return 0.0 };
+            let Some((c, pool)) = self.warp_parts(t) else {
+                return 0.0;
+            };
             match k {
                 cmd::AUTO => match &an {
                     Some(a) if auto_markers(c, a, lo, hi, bpb, None) => true,
@@ -750,18 +819,27 @@ impl Session {
                 cmd::FROM_HERE => {
                     let i = arg.max(0.0) as usize;
                     match &an {
-                        Some(a) if i + 1 < c.markers.len() || i < c.markers.len() => auto_markers(c, a, lo, hi, bpb, Some(i)),
+                        Some(a) if i + 1 < c.markers.len() || i < c.markers.len() => {
+                            auto_markers(c, a, lo, hi, bpb, Some(i))
+                        }
                         _ => false,
                     }
                 }
                 cmd::FROM_HERE_STRAIGHT | cmd::FROM_HERE_TEMPO => {
                     let i = arg.max(0.0) as usize;
-                    let tempo = if k == cmd::FROM_HERE_TEMPO { bpm } else { an.as_ref().map_or(0.0, |a| a.bpm) };
+                    let tempo = if k == cmd::FROM_HERE_TEMPO {
+                        bpm
+                    } else {
+                        an.as_ref().map_or(0.0, |a| a.bpm)
+                    };
                     if tempo > 0.0 && i < c.markers.len() {
                         let m = c.markers[i];
                         if hi > m.sample + 1.0 {
                             c.markers.truncate(i + 1);
-                            c.markers.push(WarpMarker { sample: hi, beat: m.beat + (hi - m.sample) / rate * tempo / 60.0 });
+                            c.markers.push(WarpMarker {
+                                sample: hi,
+                                beat: m.beat + (hi - m.sample) / rate * tempo / 60.0,
+                            });
                             c.beat_start = c.beat_start.min(m.beat).max(c.markers[0].beat);
                             c.beat_end = c.markers[c.markers.len() - 1].beat;
                             c.rebuild_slices();
@@ -824,7 +902,8 @@ impl Session {
 
     /// Warp markers of a target as (source frame, beat).
     pub fn warp_markers(&self, t: Target) -> Vec<(f64, f64)> {
-        self.warp_ref(t).map_or_else(Vec::new, |c| c.markers.iter().map(|m| (m.sample, m.beat)).collect())
+        self.warp_ref(t)
+            .map_or_else(Vec::new, |c| c.markers.iter().map(|m| (m.sample, m.beat)).collect())
     }
 
     pub fn warp_transients(&self, t: Target) -> Vec<f64> {
@@ -917,7 +996,14 @@ impl Session {
                 self.set_warp(clip as usize, true, bpm);
             }
         }
-        self.add_placement(track, super::ClipRef::Audio(clip as u32), start, ticks.max(1.0), 0.0, false)
+        self.add_placement(
+            track,
+            super::ClipRef::Audio(clip as u32),
+            start,
+            ticks.max(1.0),
+            0.0,
+            false,
+        )
     }
 }
 

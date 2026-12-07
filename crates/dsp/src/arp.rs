@@ -51,7 +51,13 @@ pub struct ArpStep {
 
 impl ArpStep {
     pub fn new(kind: u8, vel: u8, gate: u8, trans: i8, ratchet: u8) -> Self {
-        Self { kind: kind.min(STEP_REST), vel: vel.min(15), gate: gate.min(15), trans: trans.clamp(-24, 24), ratchet: ratchet.clamp(1, 4) }
+        Self {
+            kind: kind.min(STEP_REST),
+            vel: vel.min(15),
+            gate: gate.min(15),
+            trans: trans.clamp(-24, 24),
+            ratchet: ratchet.clamp(1, 4),
+        }
     }
 
     pub fn pack(&self) -> f32 {
@@ -69,7 +75,13 @@ impl ArpStep {
         }
         let v = v as u32;
         let t = ((v >> 10) & 63) as i32;
-        Self::new((v & 3) as u8, 15 - ((v >> 2) & 15) as u8, ((v >> 6) & 15) as u8, (if t >= 32 { t - 64 } else { t }) as i8, ((v >> 16) & 3) as u8 + 1)
+        Self::new(
+            (v & 3) as u8,
+            15 - ((v >> 2) & 15) as u8,
+            ((v >> 6) & 15) as u8,
+            (if t >= 32 { t - 64 } else { t }) as i8,
+            ((v >> 16) & 3) as u8 + 1,
+        )
     }
 
     fn vel_mul(&self) -> f32 {
@@ -86,7 +98,11 @@ pub struct ArpLane {
 
 impl Default for ArpLane {
     fn default() -> Self {
-        Self { on: false, len: 16, steps: [ArpStep::new(STEP_ON, 15, 0, 0, 1); LANE_MAX] }
+        Self {
+            on: false,
+            len: 16,
+            steps: [ArpStep::new(STEP_ON, 15, 0, 0, 1); LANE_MAX],
+        }
     }
 }
 
@@ -235,7 +251,12 @@ pub struct ArpOut {
 
 impl Default for ArpOut {
     fn default() -> Self {
-        Self { offs: [0; ARP_POLY], n_off: 0, ons: [(0, 0.0); ARP_POLY], n_on: 0 }
+        Self {
+            offs: [0; ARP_POLY],
+            n_off: 0,
+            ons: [(0, 0.0); ARP_POLY],
+            n_on: 0,
+        }
     }
 }
 
@@ -261,12 +282,20 @@ fn up_down(pos: usize, n: usize) -> usize {
     }
     let t = n - 1;
     let k = pos % (2 * t);
-    if k <= t { k } else { 2 * t - k }
+    if k <= t {
+        k
+    } else {
+        2 * t - k
+    }
 }
 
 fn converge(pos: usize, n: usize) -> usize {
     let k = pos % n;
-    if k % 2 == 0 { k / 2 } else { n - 1 - k / 2 }
+    if k % 2 == 0 {
+        k / 2
+    } else {
+        n - 1 - k / 2
+    }
 }
 
 /// Steps in one pass of `shape` over `n` items.
@@ -291,15 +320,51 @@ pub fn shape_index(shape: u8, n: usize, pos: usize) -> usize {
         SHAPE_DOWN => t - pos,
         SHAPE_UP_DOWN => up_down(pos, n),
         SHAPE_DOWN_UP => t - up_down(pos, n),
-        SHAPE_UP_PLUS_DOWN => if pos < n { pos } else { 2 * n - 1 - pos },
+        SHAPE_UP_PLUS_DOWN => {
+            if pos < n {
+                pos
+            } else {
+                2 * n - 1 - pos
+            }
+        }
         SHAPE_DOWN_PLUS_UP => t - if pos < n { pos } else { 2 * n - 1 - pos },
-        SHAPE_THUMB_UP => if pos % 2 == 0 || t == 0 { 0 } else { (pos + 1) / 2 },
-        SHAPE_THUMB_UD => if pos % 2 == 0 || t == 0 { 0 } else { 1 + up_down(pos / 2, t) },
-        SHAPE_PINKY_UP => if pos % 2 == 0 { pos / 2 } else { t },
-        SHAPE_PINKY_UD => if pos % 2 == 0 { up_down(pos / 2, t) } else { t },
+        SHAPE_THUMB_UP => {
+            if pos % 2 == 0 || t == 0 {
+                0
+            } else {
+                (pos + 1) / 2
+            }
+        }
+        SHAPE_THUMB_UD => {
+            if pos % 2 == 0 || t == 0 {
+                0
+            } else {
+                1 + up_down(pos / 2, t)
+            }
+        }
+        SHAPE_PINKY_UP => {
+            if pos % 2 == 0 {
+                pos / 2
+            } else {
+                t
+            }
+        }
+        SHAPE_PINKY_UD => {
+            if pos % 2 == 0 {
+                up_down(pos / 2, t)
+            } else {
+                t
+            }
+        }
         SHAPE_CONVERGE => converge(pos, n),
         SHAPE_DIVERGE => converge(t - pos, n),
-        SHAPE_CON_DIVERGE => if pos < n { converge(pos, n) } else { converge(2 * t - pos, n) },
+        SHAPE_CON_DIVERGE => {
+            if pos < n {
+                converge(pos, n)
+            } else {
+                converge(2 * t - pos, n)
+            }
+        }
         _ => pos.min(t),
     }
 }
@@ -314,7 +379,11 @@ fn pick(shape: u8, n: usize, pos: usize, st: &mut RandState, rng: &mut Rng) -> u
                 0
             } else {
                 let k = rnd(rng, n - 1);
-                if k >= (st.last as usize).min(n - 1) { k + 1 } else { k }
+                if k >= (st.last as usize).min(n - 1) {
+                    k + 1
+                } else {
+                    k
+                }
             }
         }
         SHAPE_RND_DRIFT => {
@@ -529,7 +598,11 @@ impl Arp {
         if self.ratchet_left > 0 && self.ratchet_cd <= 0.0 {
             self.ratchet_left -= 1;
             self.ratchet_cd += self.ratchet_iv;
-            let g = if self.ratchet_left == 0 && self.ratchet_hold { f32::INFINITY } else { self.ratchet_gate };
+            let g = if self.ratchet_left == 0 && self.ratchet_hold {
+                f32::INFINITY
+            } else {
+                self.ratchet_gate
+            };
             for k in 0..self.n_fired {
                 let (nn, vv) = self.fired[k];
                 self.start_note(nn, vv, g, out);
@@ -538,10 +611,18 @@ impl Arp {
         if self.accum <= 0.0 {
             let base = p.step_samples(bpm, sr);
             let swing = p.swing.clamp(0.0, 0.75);
-            let step_len = if self.clock_step % 2 == 0 { base * (1.0 + swing) } else { base * (1.0 - swing) };
+            let step_len = if self.clock_step % 2 == 0 {
+                base * (1.0 + swing)
+            } else {
+                base * (1.0 - swing)
+            };
             self.accum += step_len;
             self.clock_step += 1;
-            let lane = if p.lane.on { Some(p.lane.step(self.lane_pos)) } else { None };
+            let lane = if p.lane.on {
+                Some(p.lane.step(self.lane_pos))
+            } else {
+                None
+            };
             let tie_next = p.lane.on && p.lane.step(self.lane_pos + 1).kind == STEP_TIE;
             let gate = match lane {
                 Some(st) if st.gate > 0 => st.gate as f32 / 8.0,
@@ -552,7 +633,11 @@ impl Arp {
                 self.ratchet_left = 0;
             }
             if lane.is_some_and(|st| st.kind == STEP_TIE) {
-                let end = if tie_next { f32::INFINITY } else { (gate * step_len).max(1.0) };
+                let end = if tie_next {
+                    f32::INFINITY
+                } else {
+                    (gate * step_len).max(1.0)
+                };
                 for pl in &mut self.playing[..self.n_play] {
                     if pl.1.is_infinite() {
                         pl.1 = end;
@@ -598,7 +683,11 @@ impl Arp {
                     }
                     let pos = (self.step as i64 + p.offset as i64).rem_euclid(ln as i64) as usize;
                     let pass = self.step / ln;
-                    let idx = if p.shape == SHAPE_CHORD { 0 } else { pick(p.shape, n, pos, &mut self.rs_note, rng) };
+                    let idx = if p.shape == SHAPE_CHORD {
+                        0
+                    } else {
+                        pick(p.shape, n, pos, &mut self.rs_note, rng)
+                    };
                     if self.cur_pass != Some(pass) {
                         self.cur_pass = Some(pass);
                         self.cur_trans = pick(p.range_shape, range + 1, pass % lt, &mut self.rs_trans, rng);
@@ -621,7 +710,11 @@ impl Arp {
                             }
                         }
                         let (n0, n1) = if p.shape == SHAPE_CHORD { (0, n) } else { (idx, idx + 1) };
-                        let (t0, t1) = if p.range_shape == SHAPE_CHORD { (0, range + 1) } else { (self.cur_trans, self.cur_trans + 1) };
+                        let (t0, t1) = if p.range_shape == SHAPE_CHORD {
+                            (0, range + 1)
+                        } else {
+                            (self.cur_trans, self.cur_trans + 1)
+                        };
                         for ti in t0..t1 {
                             for &(base_note, vel_in) in &notes[n0..n1] {
                                 let mut note = (base_note as i32 + ti as i32 * p.shift as i32).clamp(0, 127) as u8;
@@ -691,7 +784,12 @@ mod tests {
     }
 
     fn shape(s: u8) -> ArpParams {
-        ArpParams { enabled: true, shape: s, launch_quant: 0, ..Default::default() }
+        ArpParams {
+            enabled: true,
+            shape: s,
+            launch_quant: 0,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -749,19 +847,32 @@ mod tests {
     fn chord_shapes_play_notes_together() {
         let p = shape(SHAPE_CHORD);
         let (ons, _) = run(&mut held(&p, &[48, 52, 55]), &p, 100);
-        assert_eq!(ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(), [(0, 48), (0, 52), (0, 55)]);
+        assert_eq!(
+            ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(),
+            [(0, 48), (0, 52), (0, 55)]
+        );
         let mut p = shape(SHAPE_UP);
         p.shift = 7;
         p.range = 1;
         p.range_shape = SHAPE_CHORD;
         let (ons, _) = run(&mut held(&p, &[48, 52]), &p, 6100);
-        assert_eq!(ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(), [(0, 48), (0, 55), (6000, 52), (6000, 59)]);
+        assert_eq!(
+            ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(),
+            [(0, 48), (0, 55), (6000, 52), (6000, 59)]
+        );
     }
 
     #[test]
     fn rate_sync_triplet_dotted_and_hz() {
         let mut p = shape(SHAPE_UP);
-        let times = |p: &ArpParams| -> Vec<usize> { run(&mut held(p, &[48]), p, 48_000).0.iter().map(|e| e.0).take(3).collect() };
+        let times = |p: &ArpParams| -> Vec<usize> {
+            run(&mut held(p, &[48]), p, 48_000)
+                .0
+                .iter()
+                .map(|e| e.0)
+                .take(3)
+                .collect()
+        };
         p.rate_idx = 3;
         assert_eq!(times(&p), [0, 12_000, 24_000]);
         p.trip = true;
@@ -796,7 +907,10 @@ mod tests {
         let mut p = shape(SHAPE_UP);
         p.swing = 0.5;
         let (ons, _) = run(&mut held(&p, &[48]), &p, 25_000);
-        assert_eq!(ons.iter().map(|e| e.0).collect::<Vec<_>>(), [0, 9000, 12_000, 21_000, 24_000]);
+        assert_eq!(
+            ons.iter().map(|e| e.0).collect::<Vec<_>>(),
+            [0, 9000, 12_000, 21_000, 24_000]
+        );
     }
 
     #[test]
@@ -900,7 +1014,10 @@ mod tests {
         p.vel_target = 0.2;
         let (ons, _) = run(&mut held(&p, &[48]), &p, 20_000);
         let v: Vec<f32> = ons.iter().map(|e| e.2).collect();
-        assert!((v[0] - 1.0).abs() < 1e-4 && (v[1] - 0.6).abs() < 1e-4 && (v[2] - 0.4).abs() < 1e-4, "{v:?}");
+        assert!(
+            (v[0] - 1.0).abs() < 1e-4 && (v[1] - 0.6).abs() < 1e-4 && (v[2] - 0.4).abs() < 1e-4,
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -933,14 +1050,26 @@ mod tests {
 
     #[test]
     fn legacy_fields_map_to_reference_controls() {
-        let mut p = ArpParams { mode: 1, rate_div: 2, octaves: 3, ..Default::default() };
+        let mut p = ArpParams {
+            mode: 1,
+            rate_div: 2,
+            octaves: 3,
+            ..Default::default()
+        };
         p.apply_legacy();
-        assert_eq!((p.shape, p.range_shape, p.shift, p.range), (SHAPE_DOWN, SHAPE_DOWN, 12, 2));
+        assert_eq!(
+            (p.shape, p.range_shape, p.shift, p.range),
+            (SHAPE_DOWN, SHAPE_DOWN, 12, 2)
+        );
         assert_eq!((p.rate_idx, p.trip), (3, true));
     }
 
     fn lane(text: &[(u8, u8, u8, i8, u8)]) -> ArpLane {
-        let mut l = ArpLane { on: true, len: text.len() as u8, ..ArpLane::default() };
+        let mut l = ArpLane {
+            on: true,
+            len: text.len() as u8,
+            ..ArpLane::default()
+        };
         for (k, &(kind, vel, gate, trans, rat)) in text.iter().enumerate() {
             l.steps[k] = ArpStep::new(kind, vel, gate, trans, rat);
         }
@@ -953,7 +1082,12 @@ mod tests {
 
     #[test]
     fn lane_step_packs_into_one_f32() {
-        for st in [ArpStep::new(STEP_ON, 15, 0, 0, 1), ArpStep::new(STEP_TIE, 0, 15, -24, 4), ArpStep::new(STEP_REST, 7, 3, 24, 2), ArpStep::new(STEP_ON, 3, 8, -1, 3)] {
+        for st in [
+            ArpStep::new(STEP_ON, 15, 0, 0, 1),
+            ArpStep::new(STEP_TIE, 0, 15, -24, 4),
+            ArpStep::new(STEP_REST, 7, 3, 24, 2),
+            ArpStep::new(STEP_ON, 3, 8, -1, 3),
+        ] {
             assert_eq!(ArpStep::unpack(st.pack()), st);
         }
         assert_eq!(ArpStep::new(STEP_ON, 15, 0, 0, 1).pack(), 0.0);
@@ -978,7 +1112,10 @@ mod tests {
         let mut p = shape(SHAPE_UP);
         p.lane = lane(&[ON, REST, ON, ON]);
         let (ons, _) = run(&mut held(&p, &[48, 52, 55]), &p, 6000 * 6 - 10);
-        assert_eq!(ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(), [(0, 48), (12_000, 52), (18_000, 55), (24_000, 48)]);
+        assert_eq!(
+            ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(),
+            [(0, 48), (12_000, 52), (18_000, 55), (24_000, 48)]
+        );
     }
 
     #[test]
@@ -987,7 +1124,10 @@ mod tests {
         p.gate = 0.5;
         p.lane = lane(&[ON, TIE, TIE, ON]);
         let (ons, offs) = run(&mut held(&p, &[48, 52]), &p, 6000 * 4 + 5000);
-        assert_eq!(ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(), [(0, 48), (18_000, 52), (24_000, 48)]);
+        assert_eq!(
+            ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(),
+            [(0, 48), (18_000, 52), (24_000, 48)]
+        );
         assert_eq!(offs, [(15_000, 48), (21_000, 52)]);
         p.lane = lane(&[REST, TIE, ON, ON]);
         let (ons, _) = run(&mut held(&p, &[48, 52]), &p, 6000 * 4 - 10);
@@ -1000,12 +1140,21 @@ mod tests {
         p.gate = 0.5;
         p.lane = lane(&[(STEP_ON, 15, 0, 0, 3), ON]);
         let (ons, offs) = run(&mut held(&p, &[48, 52]), &p, 12_000 - 10);
-        assert_eq!(ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(), [(0, 48), (2000, 48), (4000, 48), (6000, 52)]);
+        assert_eq!(
+            ons.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>(),
+            [(0, 48), (2000, 48), (4000, 48), (6000, 52)]
+        );
         assert_eq!(offs, [(1000, 48), (3000, 48), (5000, 48), (9000, 52)]);
         p.lane = lane(&[(STEP_ON, 15, 0, 0, 4), TIE, ON]);
         let (ons, offs) = run(&mut held(&p, &[48, 52]), &p, 18_000 - 10);
-        assert_eq!(ons.iter().map(|e| e.0).collect::<Vec<_>>(), [0, 1500, 3000, 4500, 12_000]);
-        assert_eq!(offs.iter().map(|e| e.0).collect::<Vec<_>>(), [750, 2250, 3750, 9000, 15_000]);
+        assert_eq!(
+            ons.iter().map(|e| e.0).collect::<Vec<_>>(),
+            [0, 1500, 3000, 4500, 12_000]
+        );
+        assert_eq!(
+            offs.iter().map(|e| e.0).collect::<Vec<_>>(),
+            [750, 2250, 3750, 9000, 15_000]
+        );
     }
 
     #[test]

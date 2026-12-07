@@ -62,13 +62,14 @@ pub const SRC_FX_BUS1: u8 = 11;
 pub const SRC_FX_BUS2: u8 = 12;
 pub const NUM_TAPS: usize = 13;
 pub const SRC_MOD_BASE: u8 = 32;
-pub const SRC_EXTERNAL_BASE: u8 = 96;
+pub const SRC_EXTERNAL_BASE: u8 = SRC_MOD_BASE + NUM_MOD_SOURCES as u8;
+const _: () = assert!(SRC_MOD_BASE as usize + NUM_MOD_SOURCES <= 128);
 pub const SRC_TRACK_BASE: u8 = 128;
 /// 128 + track (0..=7) post-fader, 136 send A return, 137 send B return.
 pub const NUM_TRACK_TAPS: usize = 10;
 
 /// Source ids: 0 internal, 1 previous module, 2..=12 synth audio taps (13..=31 reserved audio),
-/// 32 + matrix source index for modulation keys, 96..=127 reserved for live inputs,
+/// 32 + matrix source index for modulation keys (every source), up to 127 reserved for live inputs,
 /// 128..=255 reserved for other tracks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScSource {
@@ -87,8 +88,8 @@ impl ScSource {
             0 => Self::Internal,
             1 => Self::Previous,
             2..=31 => Self::Tap(v),
-            32..=95 => Self::Mod(v - SRC_MOD_BASE),
-            96..=127 => Self::External(v - SRC_EXTERNAL_BASE),
+            SRC_MOD_BASE..SRC_EXTERNAL_BASE => Self::Mod(v - SRC_MOD_BASE),
+            SRC_EXTERNAL_BASE..=127 => Self::External(v - SRC_EXTERNAL_BASE),
             _ => Self::Track(v - SRC_TRACK_BASE),
         }
     }
@@ -140,7 +141,10 @@ pub fn mod_range(id: u32) -> Option<(f32, f32, bool)> {
         return None;
     }
     let f = i % SC_STRIDE;
-    if !matches!(f, F_AMOUNT | F_ATTACK | F_RELEASE | F_HP | F_LP | F_GAIN | F_DEPTH | F_RECOVERY | F_SMOOTH | F_THRESH) {
+    if !matches!(
+        f,
+        F_AMOUNT | F_ATTACK | F_RELEASE | F_HP | F_LP | F_GAIN | F_DEPTH | F_RECOVERY | F_SMOOTH | F_THRESH
+    ) {
         return None;
     }
     let (min, max, _) = SC_DEFS[i];
@@ -245,7 +249,11 @@ pub struct KeyFilter {
 
 impl Default for KeyFilter {
     fn default() -> Self {
-        Self { hp: [Svf::default(); 2], lp: [Svf::default(); 2], g: [Memo::NEW; 2] }
+        Self {
+            hp: [Svf::default(); 2],
+            lp: [Svf::default(); 2],
+            g: [Memo::NEW; 2],
+        }
     }
 }
 
@@ -342,7 +350,11 @@ impl ScUnit {
     /// Key after KEY GAIN and the key filter, and its level (linear peak).
     #[inline(always)]
     pub fn shape_key(&mut self, key: Key, prm: &[f32], sr: f32) -> (Key, f32) {
-        let g = if prm[F_GAIN] == 0.0 { 1.0 } else { self.m_gain.get(prm[F_GAIN], |d| 10.0_f32.powf(d / 20.0)) };
+        let g = if prm[F_GAIN] == 0.0 {
+            1.0
+        } else {
+            self.m_gain.get(prm[F_GAIN], |d| 10.0_f32.powf(d / 20.0))
+        };
         let (key, level) = match key {
             Key::Audio(l, r) => {
                 let (l, r) = self.filter.process(l * g, r * g, prm[F_HP], prm[F_LP], sr);
@@ -354,7 +366,11 @@ impl ScUnit {
             }
         };
         let rel = self.m_meter.get(sr, |sr| coeff_ms(METER_RELEASE_MS, sr));
-        self.meter = if level > self.meter { level } else { flush_denormal(self.meter * rel) };
+        self.meter = if level > self.meter {
+            level
+        } else {
+            flush_denormal(self.meter * rel)
+        };
         (key, level)
     }
 
@@ -411,7 +427,11 @@ impl ScUnit {
                     f
                 }
                 Key::Audio(..) => {
-                    let c = if level > self.trig_env { 0.0 } else { self.m_trig.get(sr, |sr| coeff_ms(TRIG_RELEASE_MS, sr)) };
+                    let c = if level > self.trig_env {
+                        0.0
+                    } else {
+                        self.m_trig.get(sr, |sr| coeff_ms(TRIG_RELEASE_MS, sr))
+                    };
                     self.trig_env = flush_denormal(level + c * (self.trig_env - level));
                     let thr = self.m_thr.get(prm[F_THRESH], |db| 10.0_f32.powf(db / 20.0));
                     let f = self.armed && self.trig_env > thr && self.since_trig > TRIG_MIN_S * sr;
@@ -443,7 +463,6 @@ impl ScUnit {
         };
         self.smooth
     }
-
 }
 
 /// Everything the rack and the EQ need from the sidechain, owned by `FxRack`.
@@ -460,7 +479,7 @@ pub struct RackSc {
     /// Modules whose sidechain is switched on.
     pub active: u16,
     pub tap_mask: u32,
-    pub mod_mask: u64,
+    pub mod_mask: u128,
     pub eq_used: bool,
     /// Key crossover state for the multiband compressor (lo, hi per channel) and its band envelopes.
     pub mb_key: [[f32; 2]; 2],
@@ -532,7 +551,11 @@ impl RackSc {
 
     pub fn get(&self, id: u32) -> f32 {
         let i = (id - SC_ID_BASE) as usize;
-        if i < SC_LEN { self.base[i] } else { 0.0 }
+        if i < SC_LEN {
+            self.base[i]
+        } else {
+            0.0
+        }
     }
 
     pub fn reset_params(&mut self) {
@@ -568,7 +591,7 @@ impl RackSc {
     pub fn refresh(&mut self) {
         let mut active = 0u16;
         let mut taps = 0u32;
-        let mut mods = 0u64;
+        let mut mods = 0u128;
         let mut tracks = 0u16;
         let mut want = |src: u8| match ScSource::from_u8(src) {
             ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => tracks |= 1 << i,
@@ -612,9 +635,13 @@ impl RackSc {
         match ScSource::from_u8(src) {
             ScSource::Internal => Key::Audio(own.0, own.1),
             ScSource::Previous => Key::Audio(prev.0, prev.1),
-            ScSource::Tap(t) if (t as usize) < NUM_TAPS => Key::Audio(self.taps[t as usize][0], self.taps[t as usize][1]),
+            ScSource::Tap(t) if (t as usize) < NUM_TAPS => {
+                Key::Audio(self.taps[t as usize][0], self.taps[t as usize][1])
+            }
             ScSource::Mod(i) if (i as usize) < NUM_MOD_SOURCES => Key::Level(self.mod_vals[i as usize]),
-            ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => Key::Audio(self.track_taps[i as usize][0], self.track_taps[i as usize][1]),
+            ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => {
+                Key::Audio(self.track_taps[i as usize][0], self.track_taps[i as usize][1])
+            }
             _ => Key::Audio(0.0, 0.0),
         }
     }
@@ -630,17 +657,21 @@ pub fn keys_detector(m: usize) -> bool {
 /// size, threshold, mid gain, shift, cutoff, width.
 pub const PARAM_TARGET: [u32; SC_MODULES] = [272, 277, 281, 285, 1442, 1447, 1452, 1456, 1461, 1473, 1481, 2127, 2142];
 
-/// Matrix sources the sidechain reads, from the voice the FX matrix follows; pitch bend is
-/// folded around its centre so every key is 0..1.
+/// Matrix sources the sidechain reads, from the voice the FX matrix follows; signed sources (pitch
+/// bend, MPE X, oscillator outputs) are folded around their centre so every key is 0..1.
 #[inline(always)]
-pub(crate) fn sc_mod_values(dst: &mut [f32; NUM_MOD_SOURCES], mask: u64, c: &crate::SourceCtx) {
+pub(crate) fn sc_mod_values(dst: &mut [f32; NUM_MOD_SOURCES], mask: u128, c: &crate::SourceCtx) {
     let mut m = mask;
     while m != 0 {
         let i = m.trailing_zeros() as usize;
         m &= m - 1;
         let src = crate::modulation::ModSource::from_u8(i as u8);
         let v = crate::source_value(src, c, 0);
-        dst[i] = if src == crate::modulation::ModSource::PitchBend { (2.0 * v - 1.0).abs() } else { v.abs().min(1.0) };
+        dst[i] = if src.is_bipolar() {
+            (2.0 * v - 1.0).abs()
+        } else {
+            v.abs().min(1.0)
+        };
     }
 }
 
@@ -648,7 +679,7 @@ impl crate::BassSynthEngine {
     /// Per-block bookkeeping (no signal): matrix-driven sidechain params start from their base
     /// value, LFOs used as keys run every sample, the dynamic EQ learns its band sources.
     /// Returns the audio taps and matrix sources to capture this block.
-    pub(crate) fn sc_begin_block(&mut self, dests: &[(u32, crate::FxDest)], lfo_used: &mut [bool]) -> (u32, u64) {
+    pub(crate) fn sc_begin_block(&mut self, dests: &[(u32, crate::FxDest)], lfo_used: &mut [bool]) -> (u32, u128) {
         let sc = &mut self.fx.sc;
         let modded = dests.iter().any(|(id, _)| (SC_ID_BASE..=SC_ID_END).contains(id));
         if modded || sc.modded {
@@ -660,7 +691,7 @@ impl crate::BassSynthEngine {
         while m != 0 {
             let i = m.trailing_zeros();
             m &= m - 1;
-            if let crate::modulation::SourceKind::Lfo(l) = crate::modulation::ModSource::from_u8(i as u8).kind() {
+            if let Some(l) = crate::modulation::ModSource::from_u8(i as u8).kind().lfo() {
                 lfo_used[l] = true;
             }
         }

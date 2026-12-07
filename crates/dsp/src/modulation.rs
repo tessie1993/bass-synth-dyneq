@@ -1,10 +1,8 @@
-//! Modulation System:
-//! - 3 AHDSR Envelopes (ENV 1 Amp w/ quadratic sustain, ENV 2, ENV 3)
-//! - 4 LFOs with Normal (8 bass shapes), Chaos Lorenz, Chaos Rössler, S&H, and Path modes
-//! - 4 Performance Macros
-//! - 32-Slot Modulation Matrix: any continuous parameter is a destination (Synth AND MAutoDynamicEq)
+//! Modulation: 4 envelopes (ENV 1 is the amp), 10 LFOs, 8 macros and a 64-slot matrix whose
+//! destinations are parameter ids (synth, FX, sidechain and dynamic EQ).
 
-use crate::math::Rng;
+pub use crate::envelope::{EnvParams, EnvState};
+use crate::math::{flush_denormal, Rng};
 use std::f32::consts::TAU;
 
 pub const NUM_ENVS: usize = 4;
@@ -13,14 +11,20 @@ pub const NUM_MACROS: usize = 8;
 pub const LFO_CUSTOM_POINTS: usize = 16;
 pub const LFO_MAX_POINTS: usize = 64;
 pub const LFO_MAX_HZ: f32 = 1000.0;
-/// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point].
-pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 3 * LFO_MAX_POINTS;
+/// Graph transport: [on, grid x, grid y, point count, then x, y, curve per point, then a bus byte per point
+/// when any point is on an LFO bus].
+pub const LFO_GRAPH_BLOB_LEN: usize = 4 + 4 * LFO_MAX_POINTS;
+/// Point modulation busses per LFO; bus `b` of LFO `l` is the matrix destination `LFO_BUS_PARAM_BASE + 8 * l + b`.
+pub const LFO_BUSSES: usize = 8;
+pub const LFO_BUS_PARAM_BASE: u32 = 3400;
 pub const NUM_MOD_SLOTS: usize = 64;
 /// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..1000 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
 pub const LFO_RATE_MOD_OCT: f32 = 14.287_712;
 const LFO_RATE_MOD_OCT_V3: f32 = 9.643_856;
-pub const LFO_MIN_HZ: f32 = 0.05;
+pub const LFO_MIN_HZ: f32 = 0.01;
+/// Top of the Hz rate knob (100 * knob^4); x10 reaches `LFO_MAX_HZ`.
+pub const LFO_KNOB_MAX_HZ: f32 = 100.0;
 
 /// Full knob range of a destination in the unit its modulation is applied in; 100% moves this far.
 pub fn mod_span(dest: u32) -> f32 {
@@ -102,214 +106,27 @@ pub fn mod_slot_param_id(slot: usize, k: u32) -> u32 {
     }
 }
 
+/// Any parameter of a matrix row: the 8 slot fields, OUTPUT and the aux CRV.
+pub fn is_matrix_param(id: u32) -> bool {
+    matches!(id, 800..=1055 | 1820..=1851 | 2360..=2391 | 3000..=3319)
+}
+
 /// (slot, field) of a matrix slot parameter id in 800..=1055 or 3000..=3255.
 pub fn mod_slot_field(id: u32) -> (usize, u32) {
     if id >= MOD_SLOT_PARAM_BASE_HI {
-        (32 + ((id - MOD_SLOT_PARAM_BASE_HI) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE_HI) % MOD_SLOT_PARAM_STRIDE)
+        (
+            32 + ((id - MOD_SLOT_PARAM_BASE_HI) / MOD_SLOT_PARAM_STRIDE) as usize,
+            (id - MOD_SLOT_PARAM_BASE_HI) % MOD_SLOT_PARAM_STRIDE,
+        )
     } else {
-        (((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize, (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE)
+        (
+            ((id - MOD_SLOT_PARAM_BASE) / MOD_SLOT_PARAM_STRIDE) as usize,
+            (id - MOD_SLOT_PARAM_BASE) % MOD_SLOT_PARAM_STRIDE,
+        )
     }
 }
-pub const PITCH_BEND_RANGE_ST: f32 = 12.0;
-
-#[derive(Clone, Copy, Debug)]
-pub struct EnvParams {
-    pub attack_ms: f32,  // 0.5..5000
-    pub hold_ms: f32,    // 0..2000
-    pub decay_ms: f32,   // 5..8000
-    pub sustain: f32,    // 0..1
-    pub release_ms: f32, // 5..8000
-    pub delay_ms: f32,   // 0..2000
-    pub curve: f32,      // -1 (snappy) .. 1 (bulgy), 0 = classic
-    pub looping: bool,   // restart at attack once decay lands (AHD loop)
-    pub atk_curve: f32,  // per-stage curves, added to `curve`
-    pub dec_curve: f32,
-    pub rel_curve: f32,
-}
-
-impl Default for EnvParams {
-    fn default() -> Self {
-        Self {
-            attack_ms: 4.0,
-            hold_ms: 0.0,
-            decay_ms: 350.0,
-            sustain: 0.72,
-            release_ms: 180.0,
-            delay_ms: 0.0,
-            curve: 0.0,
-            looping: false,
-            atk_curve: 0.0,
-            dec_curve: 0.0,
-            rel_curve: 0.0,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EnvStage {
-    Idle,
-    Delay,
-    Attack,
-    Hold,
-    Decay,
-    Sustain,
-    Release,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct EnvState {
-    stage: EnvStage,
-    pub value: f32,
-    raw: f32,
-    seg_from: f32,
-    hold_counter: f32,
-}
-
-impl Default for EnvState {
-    fn default() -> Self {
-        Self {
-            stage: EnvStage::Idle,
-            value: 0.0,
-            raw: 0.0,
-            seg_from: 0.0,
-            hold_counter: 0.0,
-        }
-    }
-}
-
-#[inline(always)]
-fn env_shape(n: f32, curve: f32) -> f32 {
-    if curve.abs() < 1e-3 {
-        n
-    } else {
-        n.clamp(0.0, 1.0).powf(4.0_f32.powf(-curve))
-    }
-}
-
-/// Exponent of a falling stage at curve 0: close to the exponential fall it replaces.
-pub const ENV_FALL_EXP: f32 = 3.0;
-
-/// Falling stage: `n` runs 1 -> 0 linearly over the stage time and lands exactly on 0.
-#[inline(always)]
-fn env_fall_shape(n: f32, curve: f32) -> f32 {
-    let n = n.clamp(0.0, 1.0);
-    if curve.abs() < 1e-3 {
-        n * n * n
-    } else {
-        n.powf(ENV_FALL_EXP * 4.0_f32.powf(-curve))
-    }
-}
-
-impl EnvState {
-    pub fn note_on(&mut self, retrigger_from_zero: bool) {
-        self.stage = EnvStage::Delay;
-        self.hold_counter = -1.0;
-        if retrigger_from_zero {
-            self.value = 0.0;
-        }
-        self.raw = self.value;
-        self.seg_from = self.value;
-    }
-
-    pub fn note_off(&mut self) {
-        if self.stage != EnvStage::Idle {
-            self.stage = EnvStage::Release;
-            self.seg_from = self.value.max(1e-6);
-            self.raw = 1.0;
-        }
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.stage != EnvStage::Idle
-    }
-
-    #[inline(always)]
-    pub fn process(&mut self, p: &EnvParams, sample_rate: f32, is_amp: bool) -> f32 {
-        let sustain = p.sustain.clamp(0.0, 1.0);
-        let atk_curve = (p.curve + p.atk_curve).clamp(-1.0, 1.0);
-        if self.stage == EnvStage::Delay {
-            if self.hold_counter < 0.0 {
-                self.hold_counter = p.delay_ms.max(0.0) * 0.001 * sample_rate;
-            }
-            self.hold_counter -= 1.0;
-            if self.hold_counter <= 0.0 {
-                self.stage = EnvStage::Attack;
-                self.raw = 0.0;
-                self.seg_from = self.value;
-            }
-        }
-        match self.stage {
-            EnvStage::Idle => {
-                self.value = 0.0;
-            }
-            EnvStage::Delay => {}
-            EnvStage::Attack => {
-                let inc = 1.0 / ((p.attack_ms.max(0.5) * 0.001) * sample_rate).max(1.0);
-                self.raw += inc;
-                if self.raw >= 1.0 {
-                    self.raw = 1.0;
-                    self.value = 1.0;
-                    if p.hold_ms > 0.5 {
-                        self.hold_counter = (p.hold_ms * 0.001) * sample_rate;
-                        self.stage = EnvStage::Hold;
-                    } else {
-                        self.stage = EnvStage::Decay;
-                    }
-                } else {
-                    self.value = self.seg_from + (1.0 - self.seg_from) * env_shape(self.raw, atk_curve);
-                }
-            }
-            EnvStage::Hold => {
-                self.value = 1.0;
-                self.raw = 1.0;
-                self.hold_counter -= 1.0;
-                if self.hold_counter <= 0.0 {
-                    self.stage = EnvStage::Decay;
-                }
-            }
-            EnvStage::Decay => {
-                self.raw -= 1.0 / ((p.decay_ms.max(1.0) * 0.001) * sample_rate).max(1.0);
-                if self.raw <= 0.0 {
-                    self.raw = 0.0;
-                    self.value = sustain;
-                    if p.looping {
-                        self.stage = EnvStage::Attack;
-                        self.seg_from = sustain;
-                    } else {
-                        self.stage = EnvStage::Sustain;
-                    }
-                } else {
-                    let curve = (p.curve + p.dec_curve).clamp(-1.0, 1.0);
-                    self.value = sustain + (1.0 - sustain) * env_fall_shape(self.raw, curve);
-                }
-            }
-            EnvStage::Sustain => {
-                self.value = sustain;
-                if p.looping {
-                    self.stage = EnvStage::Attack;
-                    self.raw = 0.0;
-                    self.seg_from = sustain;
-                }
-            }
-            EnvStage::Release => {
-                self.raw -= 1.0 / ((p.release_ms.max(1.0) * 0.001) * sample_rate).max(1.0);
-                if self.raw <= 0.0 {
-                    self.value = 0.0;
-                    self.raw = 0.0;
-                    self.stage = EnvStage::Idle;
-                } else {
-                    let curve = (p.curve + p.rel_curve).clamp(-1.0, 1.0);
-                    self.value = self.seg_from * env_fall_shape(self.raw, curve);
-                }
-            }
-        }
-        if is_amp {
-            self.value * self.value
-        } else {
-            self.value
-        }
-    }
-}
+/// Pitch bend that reads as a full-scale source: the whole range of param 4.
+pub const PITCH_BEND_RANGE_ST: f32 = 24.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -358,25 +175,32 @@ pub struct LfoParams {
     pub mode: LfoMode,
     pub shape: u8, // 0..7 for Normal
     pub trig: LfoTrig,
-    pub rate_hz: f32, // 0.05..LFO_MAX_HZ
+    pub rate_hz: f32, // Hz knob, LFO_MIN_HZ..LFO_KNOB_MAX_HZ; x10 (rate_opts bit 2) multiplies
     pub bpm_sync: bool,
-    pub sync_div: u8, // index into rhythmic divisions
-    pub smooth: f32,  // 0..1
-    pub phase: f32,   // 0..1
+    pub sync_div: u8,  // index into rhythmic divisions
+    pub smooth: f32,   // 0..1
+    pub phase: f32,    // 0..1
     pub delay_ms: f32, // 0..2000
     pub rise_ms: f32,  // 0..4000
+    pub delay_div: u8, // with BPM and timing_sync: 0 none, else 1 + index into LFO_TIME_DIVS
+    pub rise_div: u8,
+    pub timing_sync: bool, // DELAY / RISE follow BPM as note values
     pub depth: f32,    // 0..1 output scale
     pub skew: f32,     // 0..1 phase warp, 0.5 neutral
     pub steps: u8,     // 0 = smooth, 2..32 = quantised levels
     pub invert: bool,
     pub direction: u8, // 0 forward, 1 reverse, 2 ping-pong
     pub mono: bool,
-    pub loopback: f32, // envelope mode loop start, >= 1 = play once and hold
-    pub trip_dot: u8,  // 0 straight, 1 triplet, 2 dotted
-    pub host: bool,    // free-running phase anchored to the transport
+    pub loopback: f32,                    // envelope mode loop start, >= 1 = play once and hold
+    pub trip_dot: u8,                     // 0 straight, 1 triplet, 2 dotted
+    pub host: bool,                       // free-running phase anchored to the transport
     pub custom: [f32; LFO_CUSTOM_POINTS], // drawn shape, 0..1 per point
-    pub graph_on: bool, // Normal type plays `graph` instead of the legacy shape
-    pub rate_opts: u8,  // bit 0 TRIP, bit 1 DOT: which note values the rate control offers
+    pub graph_on: bool,                   // Normal type plays `graph` instead of the legacy shape
+    pub rate_opts: u8,                    // bit 0 TRIP, bit 1 DOT: note values the rate control offers; bit 2: Hz x10
+    pub swing: bool,                      // synced rate follows the global swing
+    pub phase_snap: bool,                 // PHASE snaps to the vertical grid lines
+    pub sh_view: u8,                      // S&H display: 2^sh_view cycles
+    pub rate_scale: f32,                  // global LFO rate scaling, the same on every LFO
     pub graph: LfoGraph,
 }
 
@@ -393,6 +217,9 @@ impl Default for LfoParams {
             phase: 0.0,
             delay_ms: 0.0,
             rise_ms: 0.0,
+            delay_div: 0,
+            rise_div: 0,
+            timing_sync: true,
             depth: 1.0,
             skew: 0.5,
             steps: 0,
@@ -405,6 +232,10 @@ impl Default for LfoParams {
             custom: default_custom_shape(),
             graph_on: false,
             rate_opts: 0,
+            swing: false,
+            phase_snap: false,
+            sh_view: 3,
+            rate_scale: 1.0,
             graph: LfoGraph::default(),
         }
     }
@@ -419,6 +250,9 @@ pub struct LfoGraph {
     pub x: [f32; LFO_MAX_POINTS],
     pub y: [f32; LFO_MAX_POINTS],
     pub curve: [f32; LFO_MAX_POINTS],
+    /// Point modulation busses per point, a nibble each (1..=LFO_BUSSES, 0 = none): bits 0-3 move X,
+    /// 4-7 move Y, 8-11 bend the curve after the point.
+    pub bus: [u16; LFO_MAX_POINTS],
 }
 
 impl Default for LfoGraph {
@@ -450,6 +284,7 @@ impl LfoGraph {
             x: [0.0; LFO_MAX_POINTS],
             y: [0.0; LFO_MAX_POINTS],
             curve: [0.0; LFO_MAX_POINTS],
+            bus: [0; LFO_MAX_POINTS],
         };
         let fin = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0) };
         let n = pts.len().min(LFO_MAX_POINTS);
@@ -565,9 +400,13 @@ impl LfoGraph {
         Self::from_points(&pts)
     }
 
+    pub fn has_bus(&self) -> bool {
+        self.bus[..self.len()].iter().any(|&b| b != 0)
+    }
+
     pub fn write_blob(&self, on: bool, dst: &mut [f32]) -> usize {
         let n = self.len();
-        let len = 4 + 3 * n;
+        let len = if self.has_bus() { 4 + 4 * n } else { 4 + 3 * n };
         if dst.len() < len {
             return 0;
         }
@@ -579,6 +418,11 @@ impl LfoGraph {
             dst[4 + 3 * i] = self.x[i];
             dst[5 + 3 * i] = self.y[i];
             dst[6 + 3 * i] = self.curve[i];
+        }
+        if len > 4 + 3 * n {
+            for i in 0..n {
+                dst[4 + 3 * n + i] = self.bus[i] as f32;
+            }
         }
         len
     }
@@ -598,22 +442,36 @@ impl LfoGraph {
         }
         let mut g = Self::from_points(&pts[..n]);
         g.set_grid(src[1], src[2]);
+        if src.len() >= 4 + 4 * n {
+            for i in 0..n {
+                g.bus[i] = bus_bits(src[4 + 3 * n + i]);
+            }
+        }
         Some((g, src[0] >= 0.5))
     }
 
     pub fn set_grid(&mut self, gx: f32, gy: f32) {
-        let fix = |v: f32| if v.is_finite() { v.clamp(1.0, Self::GRID_MAX as f32) as u8 } else { 8 };
+        let fix = |v: f32| {
+            if v.is_finite() {
+                v.clamp(1.0, Self::GRID_MAX as f32) as u8
+            } else {
+                8
+            }
+        };
         self.grid_x = fix(gx);
         self.grid_y = fix(gy);
     }
 
-    /// Patch text: `gridx,gridy;x,y,curve;x,y,curve;...`
+    /// Patch text: `gridx,gridy;x,y,curve[,bus];x,y,curve[,bus];...`
     pub fn to_text(&self) -> String {
         use std::fmt::Write;
         let mut out = String::with_capacity(16 + self.len() * 20);
         let _ = write!(out, "{},{}", self.grid_x, self.grid_y);
         for i in 0..self.len() {
             let _ = write!(out, ";{},{},{}", self.x[i], self.y[i], self.curve[i]);
+            if self.bus[i] != 0 {
+                let _ = write!(out, ",{}", self.bus[i]);
+            }
         }
         out
     }
@@ -623,13 +481,19 @@ impl LfoGraph {
         let mut grid = parts.next()?.split(',').map(|v| v.trim().parse::<f32>());
         let (gx, gy) = (grid.next()?.ok()?, grid.next()?.ok()?);
         let mut pts = [(0.0_f32, 0.0_f32, 0.0_f32); LFO_MAX_POINTS];
+        let mut bus = [0u16; LFO_MAX_POINTS];
         let mut n = 0;
         for part in parts {
             if n >= LFO_MAX_POINTS {
                 break;
             }
             let mut v = part.split(',').map(|v| v.trim().parse::<f32>());
-            pts[n] = (v.next()?.ok()?, v.next()?.ok()?, v.next().and_then(Result::ok).unwrap_or(0.0));
+            pts[n] = (
+                v.next()?.ok()?,
+                v.next()?.ok()?,
+                v.next().and_then(Result::ok).unwrap_or(0.0),
+            );
+            bus[n] = v.next().and_then(Result::ok).map_or(0, bus_bits);
             n += 1;
         }
         if n < 2 {
@@ -637,11 +501,108 @@ impl LfoGraph {
         }
         let mut g = Self::from_points(&pts[..n]);
         g.set_grid(gx, gy);
+        g.bus = bus;
         Some(g)
+    }
+
+    /// `with_bus_offsets(off).eval(phase)` without building the moved graph.
+    pub fn eval_with_bus(&self, phase: f32, off: &[f32]) -> f32 {
+        let p = phase.clamp(0.0, 1.0);
+        let n = self.len();
+        let at = |b: u16| if b == 0 { 0.0 } else { off.get((b as usize - 1) % LFO_BUSSES).copied().unwrap_or(0.0) };
+        let pt = |i: usize, xl: f32| {
+            let b = self.bus[i];
+            let x = if i > 0 && i + 1 < n { (self.x[i] + at(b & 15)).clamp(xl, self.x[i + 1]) } else { self.x[i] };
+            (x, (self.y[i] + at((b >> 4) & 15)).clamp(0.0, 1.0), (self.curve[i] + at((b >> 8) & 15)).clamp(-1.0, 1.0))
+        };
+        let mut a = pt(0, 0.0);
+        for i in 1..n {
+            let b = pt(i, a.0);
+            if b.0 > p {
+                let w = b.0 - a.0;
+                let t = if w > 1e-9 { (p - a.0) / w } else { 1.0 };
+                return a.1 + (b.1 - a.1) * bend_segment(t, a.2);
+            }
+            a = b;
+        }
+        a.1
+    }
+
+    /// The graph with each bus-assigned point moved by its bus offset; x stays between its neighbours.
+    pub fn with_bus_offsets(&self, off: &[f32; LFO_BUSSES]) -> Self {
+        let mut g = *self;
+        let n = self.len();
+        let at = |b: u16| if b == 0 { 0.0 } else { off[(b as usize - 1) % LFO_BUSSES] };
+        for i in 0..n {
+            let b = self.bus[i];
+            g.y[i] = (g.y[i] + at((b >> 4) & 15)).clamp(0.0, 1.0);
+            g.curve[i] = (g.curve[i] + at((b >> 8) & 15)).clamp(-1.0, 1.0);
+            if i > 0 && i + 1 < n {
+                g.x[i] = (g.x[i] + at(b & 15)).clamp(g.x[i - 1], self.x[i + 1]);
+            }
+        }
+        g
     }
 }
 
+fn bus_bits(v: f32) -> u16 {
+    let b = if v.is_finite() { v.clamp(0.0, 4095.0) as u16 } else { 0 };
+    let ok = |s: u16| ((b >> s) & 15) as usize <= LFO_BUSSES;
+    if ok(0) && ok(4) && ok(8) { b } else { 0 }
+}
+
+/// Song position in beats as the swung notes hear it: of each pair of `div` beat notes the first lasts `1 + swing`, the second `1 - swing`.
+pub fn swing_beats(beats: f64, swing: f32, div: f32) -> f64 {
+    let s = swing.clamp(0.0, 0.75) as f64;
+    if s <= 0.0 {
+        return beats;
+    }
+    let k = 1.0 / (2.0 * div.max(1e-3) as f64);
+    let pair = (beats * k).floor();
+    let t = beats * k - pair;
+    let u = if t < 0.5 * (1.0 + s) { t / (1.0 + s) } else { 0.5 + (t - 0.5 * (1.0 + s)) / (1.0 - s) };
+    (pair + u) / k
+}
+
+/// Rate factor of a swung clock at `beats`: the slope of `swing_beats`.
+pub fn swing_rate(beats: f64, swing: f32, div: f32) -> f32 {
+    let s = swing.clamp(0.0, 0.75);
+    if s <= 0.0 {
+        return 1.0;
+    }
+    let t = (beats / (2.0 * div.max(1e-3) as f64)).rem_euclid(1.0) as f32;
+    if t < 0.5 * (1.0 + s) { 1.0 / (1.0 + s) } else { 1.0 / (1.0 - s) }
+}
+
+/// Hz of the reference synth's free rate knob at 0..1 (x10 multiplies).
+pub fn ref_rate_hz(knob: f32, x10: bool) -> f32 {
+    100.0 * knob.clamp(0.0, 1.0).powi(4) * if x10 { 10.0 } else { 1.0 }
+}
+
+/// Sync division index of the reference synth's synced rate, stored as the knob's Hz value: the knob
+/// steps through 32 bars (128 beats) down to 1/128 (1/32 beat), halving each step.
+pub fn ref_sync_div(stored_hz: f32) -> u8 {
+    // the knob labels floor: 0.125 (j = 1.75) is still 16 bars
+    let step = (14.0 * (stored_hz.max(0.0) / 100.0).powf(0.25) + 1e-4).floor().clamp(0.0, 12.0);
+    let beats = (7.0 - step).exp2();
+    SYNC_BEATS.iter().position(|&b| (b - beats).abs() < 1e-6).unwrap_or(0) as u8
+}
+
 impl LfoParams {
+    pub fn hz_scale(&self) -> f32 {
+        if self.rate_opts & 4 != 0 { 10.0 } else { 1.0 }
+    }
+
+    /// PHASE as stored: on the vertical grid lines while `phase_snap` is on.
+    pub fn snapped_phase(&self, v: f32) -> f32 {
+        let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        if !self.phase_snap {
+            return v;
+        }
+        let gx = self.graph.grid_x.max(1) as f32;
+        (v * gx).round() / gx
+    }
+
     /// The graph the editor shows: the stored points, or the legacy shape as points.
     pub fn graph_view(&self) -> LfoGraph {
         if self.graph_on {
@@ -667,17 +628,24 @@ impl crate::BassSynthEngine {
     }
 
     pub fn set_lfo_graph_blob(&mut self, lfo: usize, src: &[f32]) -> bool {
-        let (Some(p), Some((g, on))) = (self.lfo_params.get_mut(lfo), LfoGraph::from_blob(src)) else { return false };
+        let (Some(p), Some((g, on))) = (self.lfo_params.get_mut(lfo), LfoGraph::from_blob(src)) else {
+            return false;
+        };
         p.graph = g;
         p.graph_on = on;
         true
     }
 
     pub fn reset_lfo_graphs(&mut self) {
+        self.swing_div = DEFAULT_SWING_DIV;
         for p in &mut self.lfo_params {
             p.graph = LfoGraph::default();
             p.graph_on = false;
             p.rate_opts = 0;
+            p.rate_scale = 1.0;
+            p.timing_sync = false;
+            p.delay_div = 0;
+            p.rise_div = 0;
         }
     }
 }
@@ -698,26 +666,95 @@ pub fn eval_custom_shape(pts: &[f32; LFO_CUSTOM_POINTS], phase: f32) -> f32 {
     pts[i0] + (pts[i1] - pts[i0]) * f
 }
 
-/// Beats per cycle: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 8 bars, 1/64
-const SYNC_BEATS: [f32; 12] = [16.0, 8.0, 4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125, 32.0, 0.0625];
+/// Beats per cycle: 4 bars, 2 bars, 1 bar, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 8 bars, 1/64, 16 bars, 32 bars, 1/128
+pub const SYNC_BEATS: [f32; 15] = [
+    16.0,
+    8.0,
+    4.0,
+    2.0,
+    1.0,
+    0.5,
+    1.0 / 3.0,
+    0.25,
+    1.0 / 6.0,
+    0.125,
+    32.0,
+    0.0625,
+    64.0,
+    128.0,
+    0.03125,
+];
 pub const LFO_SYNC_DIVS: u8 = SYNC_BEATS.len() as u8;
 
 pub fn sync_beats(p: &LfoParams) -> f32 {
     let b = SYNC_BEATS[(p.sync_div as usize).min(SYNC_BEATS.len() - 1)];
-    match p.trip_dot {
+    let b = match p.trip_dot {
         1 => b * 2.0 / 3.0,
         2 => b * 1.5,
         _ => b,
+    };
+    b / p.rate_scale
+}
+
+/// Matrix offsets an LFO reads each tick: smooth, phase, delay, rise (fractions of each knob), then the busses.
+pub const LFO_MOD_FIELDS: usize = 4 + LFO_BUSSES;
+
+/// Note values DELAY and RISE step through while BPM is on, short to long (`SYNC_BEATS` indices); knob 0 is none.
+pub const LFO_TIME_DIVS: [u8; 13] = [14, 11, 9, 7, 5, 4, 3, 2, 1, 0, 10, 12, 13];
+
+/// Swing division choices in beats: 1/2 .. 1/128; swing delays every second note of this length.
+pub const SWING_DIV_BEATS: [f32; 7] = [2.0, 1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125];
+pub const DEFAULT_SWING_DIV: u8 = 3;
+
+impl LfoParams {
+    /// DELAY and RISE in seconds: note values at `bpm` while BPM and timing sync are on, otherwise ms.
+    pub fn timing_secs(&self, bpm: f32, m: Option<&[f32; LFO_MOD_FIELDS]>) -> (f32, f32) {
+        let (md, mr) = m.map_or((0.0, 0.0), |m| (m[2], m[3]));
+        if self.bpm_sync && self.timing_sync {
+            let n = LFO_TIME_DIVS.len() as f32;
+            let at = |div: u8, o: f32| {
+                let i = (div as f32 + o * n).round().clamp(0.0, n) as usize;
+                if i == 0 {
+                    0.0
+                } else {
+                    SYNC_BEATS[LFO_TIME_DIVS[i - 1] as usize] * 60.0 / bpm.max(1.0)
+                }
+            };
+            (at(self.delay_div, md), at(self.rise_div, mr))
+        } else {
+            (
+                (self.delay_ms + md * 2000.0).clamp(0.0, 2000.0) * 0.001,
+                (self.rise_ms + mr * 4000.0).clamp(0.0, 4000.0) * 0.001,
+            )
+        }
     }
+}
+
+/// The DELAY / RISE note value (1 + index into `LFO_TIME_DIVS`) closest to `secs` at `bpm`; 0 when shorter than half the first.
+pub fn nearest_time_div(secs: f32, bpm: f32) -> u8 {
+    let beats = secs * bpm.max(1.0) / 60.0;
+    if beats <= 0.5 * SYNC_BEATS[LFO_TIME_DIVS[0] as usize] {
+        return 0;
+    }
+    let err = |i: u8| (SYNC_BEATS[i as usize].log2() - beats.log2()).abs();
+    let best = (0..LFO_TIME_DIVS.len()).min_by(|&a, &b| err(LFO_TIME_DIVS[a]).total_cmp(&err(LFO_TIME_DIVS[b])));
+    best.map_or(0, |k| k as u8 + 1)
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct LfoState {
-    pub phase: f32,
+    /// Position in the cycle; f64 so slow cycles keep their length.
+    pub phase: f64,
     pub value: f32,
     pub x_vis: f32,
     pub y_vis: f32,
+    /// Second output ("LFO n Y"): Path y, chaos second axis, otherwise the main output.
+    pub y_out: f32,
     smoothed: f32,
+    smoothed_y: f32,
+    hold_y: f32,
+    seed: u32,
+    notes: u32,
     sh_val: f32,
     finished: bool,
     reversing: bool,
@@ -726,7 +763,7 @@ pub struct LfoState {
     snap: bool,
     hold: f32,
     hold_set: bool,
-    age_s: f32,
+    age_s: f64,
     // Chaos ODE state
     cx: f32,
     cy: f32,
@@ -740,7 +777,12 @@ impl Default for LfoState {
             value: 0.0,
             x_vis: 0.0,
             y_vis: 0.0,
+            y_out: 0.0,
             smoothed: 0.0,
+            smoothed_y: 0.0,
+            hold_y: 0.0,
+            seed: 0,
+            notes: 0,
             sh_val: 0.0,
             finished: false,
             reversing: false,
@@ -757,21 +799,60 @@ impl Default for LfoState {
     }
 }
 
+fn seed_unit(seed: u32, k: u32) -> f32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    x = x.wrapping_mul(0x297A_2D39);
+    x ^= x >> 15;
+    (x >> 8) as f32 / 8_388_608.0 - 1.0
+}
+
+/// Splits an ODE step longer than `max` into equal sub-steps (at most 64).
+#[inline]
+fn sub_steps(step: f32, max: f32) -> (usize, f32) {
+    let n = (step / max).ceil().clamp(1.0, 64.0);
+    (n as usize, (step / n).min(max))
+}
+
 impl LfoState {
+    /// A state whose chaos attractors start and restart from points of their own, so voices drift apart.
+    pub fn with_seed(seed: u32) -> Self {
+        let mut s = Self { seed: seed.wrapping_add(1), ..Self::default() };
+        s.cx += 0.05 * seed_unit(s.seed, 0);
+        s
+    }
+
+    fn restart_chaos(&mut self, mode: LfoMode) {
+        self.notes = self.notes.wrapping_add(1);
+        let k = self.notes.wrapping_mul(3);
+        let (a, b, c) = (seed_unit(self.seed, k), seed_unit(self.seed, k + 1), seed_unit(self.seed, k + 2));
+        (self.cx, self.cy, self.cz) = if mode == LfoMode::ChaosLorenz {
+            (1.0 + 4.0 * a, 1.0 + 4.0 * b, 20.0 + 4.0 * c)
+        } else {
+            (4.0 + 2.0 * a, -4.0 + 2.0 * b, 0.05 + 0.05 * c.abs())
+        };
+    }
+
+    /// A new note: DELAY, RISE and SMOOTH start over; RETRIG and ENVELOPE also restart the cycle.
     pub fn note_on(&mut self, p: &LfoParams) {
         self.age_s = 0.0;
         self.hold_set = false;
+        self.snap = true;
         if p.trig != LfoTrig::Free {
-            self.phase = p.phase;
+            self.phase = p.phase as f64;
             self.finished = false;
             self.reversing = false;
             self.sh_fresh = true;
-            self.snap = true;
+            if matches!(p.mode, LfoMode::ChaosLorenz | LfoMode::ChaosRossler) {
+                self.restart_chaos(p.mode);
+            }
         }
     }
 
     /// FREE mode: the engine clock supplies the phase and the S&H step value.
-    pub fn sync_free(&mut self, phase: f32, sh: f32) {
+    pub fn sync_free(&mut self, phase: f64, sh: f32) {
         self.phase = phase;
         self.sh_val = sh;
         self.sh_ext = true;
@@ -783,32 +864,60 @@ impl LfoState {
     }
 
     /// FREE mode: the position the shared clock dictates, including the ping-pong pass.
-    pub fn set_free_position(&mut self, phase: f32, odd_cycle: bool) {
+    pub fn set_free_position(&mut self, phase: f64, odd_cycle: bool) {
         self.phase = phase;
         self.reversing = odd_cycle;
     }
 
     pub fn effective_rate_hz(p: &LfoParams, bpm: f32) -> f32 {
         if p.bpm_sync {
-            (bpm.clamp(40.0, 240.0) / 60.0) / sync_beats(p)
+            (bpm.max(1.0) / 60.0) / sync_beats(p)
         } else {
-            p.rate_hz.clamp(0.05, LFO_MAX_HZ)
+            (p.rate_hz * p.hz_scale() * p.rate_scale).clamp(LFO_MIN_HZ, LFO_MAX_HZ)
         }
     }
 
-    /// Tick at control rate (`dt` seconds). Returns output in [0, 1] for Normal/Path or [-1, 1] scaled to [0, 1].
+    /// Tick at control rate (`dt` seconds). Returns output in [0, 1].
     pub fn tick(&mut self, p: &LfoParams, bpm: f32, dt: f32, rate_mul: f32, rng: &mut Rng) -> f32 {
+        self.tick_mod(p, None, bpm, dt, rate_mul, rng)
+    }
+
+    /// `tick` with matrix offsets on smooth, delay, rise and the point busses (`m`), read in place.
+    pub fn tick_mod(
+        &mut self,
+        p: &LfoParams,
+        m: Option<&[f32; LFO_MOD_FIELDS]>,
+        bpm: f32,
+        dt: f32,
+        rate_mul: f32,
+        rng: &mut Rng,
+    ) -> f32 {
         let rate = Self::effective_rate_hz(p, bpm) * rate_mul;
+        let (delay_s, rise_s) = p.timing_secs(bpm, m);
+        let env = p.trig == LfoTrig::Envelope;
+        // ENVELOPE waits at its start until DELAY is over
+        let adv = if env && self.age_s < delay_s as f64 { 0.0 } else { rate as f64 * dt as f64 };
+        let bus = match m {
+            Some(m) if p.graph_on && m[4..].iter().any(|&b| b != 0.0) => Some(&m[4..]),
+            _ => None,
+        };
         let sh_ext = std::mem::take(&mut self.sh_ext);
         let raw = match p.mode {
             LfoMode::Normal | LfoMode::Custom => {
+                let lb = p.loopback.clamp(0.0, 1.0) as f64;
+                // ENVELOPE ping-pong bounces inside the loop: lb -> 1, then 1 -> lb
+                let env_pp = env && p.direction == 2;
                 if !self.finished {
-                    self.phase += rate * dt;
+                    self.phase += adv;
                     if self.phase >= 1.0 {
-                        if p.trig == LfoTrig::Envelope {
-                            let lb = p.loopback.clamp(0.0, 1.0);
-                            if lb < 0.999 {
-                                self.phase = lb + (self.phase - 1.0) % (1.0 - lb);
+                        if env {
+                            // the loop is the drawn region: x from lb to 1, or from lb down to 0 when reversed
+                            let (start, len) = if p.direction == 1 { (1.0 - lb, lb) } else { (lb, 1.0 - lb) };
+                            if lb < 0.999 && len > 1e-3 {
+                                self.phase = start + (self.phase - 1.0) % len;
+                                if env_pp {
+                                    self.reversing = !self.reversing;
+                                }
                             } else {
                                 self.phase = 1.0;
                                 self.finished = true;
@@ -819,63 +928,77 @@ impl LfoState {
                         }
                     }
                 }
-                let reversed = p.direction == 1 || (p.direction == 2 && self.reversing);
-                let graph = |pos: f32| {
-                    let pos = if reversed { 1.0 - pos } else { pos };
-                    let ph = skew_phase(pos, p.skew);
+                let reversed = p.direction == 1 || (p.direction == 2 && self.reversing && !env_pp);
+                let graph = |x: f32| {
+                    let ph = skew_phase(x, p.skew);
                     if p.graph_on {
-                        p.graph.eval(ph)
+                        match bus {
+                            Some(b) => p.graph.eval_with_bus(ph, b),
+                            None => p.graph.eval(ph),
+                        }
                     } else if p.mode == LfoMode::Custom {
                         eval_custom_shape(&p.custom, ph)
                     } else {
                         eval_lfo_shape(p.shape, ph)
                     }
                 };
-                let v = graph(self.phase);
+                let x = if env_pp && self.reversing {
+                    lb + 1.0 - self.phase
+                } else if reversed {
+                    1.0 - self.phase
+                } else {
+                    self.phase
+                } as f32;
+                let v = graph(x);
+                // before DELAY and during RISE the output holds the graph's left-most point
                 if !self.hold_set {
-                    self.hold = if p.direction == 2 && self.reversing { graph(1.0) } else { graph(0.0) };
+                    self.hold = graph(0.0);
                     self.hold_set = true;
                 }
-                self.x_vis = if reversed { 1.0 - self.phase } else { self.phase };
+                self.x_vis = x;
                 self.y_vis = v;
                 v
             }
             LfoMode::ChaosLorenz => {
                 // True Lorenz attractor (sigma=10, rho=28, beta=8/3)
-                let step = (dt * rate * 0.35).min(0.012);
+                let (n, step) = sub_steps(adv as f32 * 0.35, 0.012);
                 let sigma = 10.0_f32;
                 let rho = 28.0_f32;
                 let beta = 8.0 / 3.0_f32;
-                let dx = sigma * (self.cy - self.cx);
-                let dy = self.cx * (rho - self.cz) - self.cy;
-                let dz = self.cx * self.cy - beta * self.cz;
-                self.cx = (self.cx + dx * step).clamp(-30.0, 30.0);
-                self.cy = (self.cy + dy * step).clamp(-35.0, 35.0);
-                self.cz = (self.cz + dz * step).clamp(0.0, 55.0);
-                if !self.cx.is_finite() || (self.cx.abs() + self.cy.abs() < 1e-4) {
-                    self.cx = 0.2;
-                    self.cy = 0.1;
-                    self.cz = 1.0;
+                for _ in 0..n {
+                    let dx = sigma * (self.cy - self.cx);
+                    let dy = self.cx * (rho - self.cz) - self.cy;
+                    let dz = self.cx * self.cy - beta * self.cz;
+                    self.cx = (self.cx + dx * step).clamp(-30.0, 30.0);
+                    self.cy = (self.cy + dy * step).clamp(-35.0, 35.0);
+                    self.cz = (self.cz + dz * step).clamp(0.0, 55.0);
+                    if !self.cx.is_finite() || (self.cx.abs() + self.cy.abs() < 1e-4) {
+                        self.cx = 0.2;
+                        self.cy = 0.1;
+                        self.cz = 1.0;
+                    }
                 }
                 self.x_vis = (self.cx / 22.0) * 0.5 + 0.5;
                 self.y_vis = (self.cz / 48.0).clamp(0.0, 1.0);
                 self.x_vis.clamp(0.0, 1.0)
             }
             LfoMode::ChaosRossler => {
-                let step = (dt * rate * 2.4).min(0.03);
-                if self.cx.abs() + self.cy.abs() < 1.0 {
-                    self.cx = 4.0;
-                    self.cy = -4.0;
-                }
+                let (n, step) = sub_steps(adv as f32 * 2.4, 0.03);
                 let a = 0.2_f32;
                 let b = 0.2_f32;
                 let c = 5.7_f32;
-                let dx = -self.cy - self.cz;
-                let dy = self.cx + a * self.cy;
-                let dz = b + self.cz * (self.cx - c);
-                self.cx = (self.cx + dx * step).clamp(-20.0, 20.0);
-                self.cy = (self.cy + dy * step).clamp(-20.0, 20.0);
-                self.cz = (self.cz + dz * step).clamp(-5.0, 30.0);
+                for _ in 0..n {
+                    if self.cx.abs() + self.cy.abs() < 1.0 {
+                        self.cx = 4.0;
+                        self.cy = -4.0;
+                    }
+                    let dx = -self.cy - self.cz;
+                    let dy = self.cx + a * self.cy;
+                    let dz = b + self.cz * (self.cx - c);
+                    self.cx = (self.cx + dx * step).clamp(-20.0, 20.0);
+                    self.cy = (self.cy + dy * step).clamp(-20.0, 20.0);
+                    self.cz = (self.cz + dz * step).clamp(-5.0, 30.0);
+                }
                 self.x_vis = (self.cx / 14.0) * 0.5 + 0.5;
                 self.y_vis = (self.cy / 14.0) * 0.5 + 0.5;
                 self.x_vis.clamp(0.0, 1.0)
@@ -883,65 +1006,109 @@ impl LfoState {
             LfoMode::SampleAndHold => {
                 if sh_ext {
                     self.sh_fresh = false;
-                } else {
-                    self.phase += rate * dt;
+                } else if !self.finished {
+                    self.phase += adv;
                 }
-                if self.phase >= 1.0 || self.sh_fresh {
-                    self.phase = self.phase.fract();
-                    self.sh_val = rng.next_f32();
+                if !self.finished && (self.phase >= 1.0 || self.sh_fresh) {
+                    // ENVELOPE: one step, then hold
+                    if env && self.phase >= 1.0 {
+                        self.phase = 1.0;
+                        self.finished = true;
+                    } else {
+                        self.phase = self.phase.fract();
+                        self.sh_val = rng.next_f32();
+                    }
                     self.sh_fresh = false;
                 }
-                self.x_vis = self.phase;
+                self.x_vis = self.phase as f32;
                 self.y_vis = self.sh_val;
                 self.sh_val
             }
             LfoMode::Path => {
-                // the reference synth Path LFO: expressive 2D Lissajous curve
-                self.phase = (self.phase + rate * dt).fract();
-                let a = TAU * self.phase;
-                let px = 0.5 + 0.45 * a.sin();
-                let py = 0.5 + 0.45 * (2.0 * a + 0.5).cos();
+                // 2D Lissajous path: the main output is x, LFO Y is y
+                if !self.finished {
+                    self.phase += adv;
+                    if self.phase >= 1.0 {
+                        if env {
+                            self.phase = 1.0;
+                            self.finished = true;
+                        } else {
+                            self.phase = self.phase.fract();
+                        }
+                    }
+                }
+                let (px, py) = path_point(self.phase as f32);
                 self.x_vis = px;
                 self.y_vis = py;
-                py
+                px
             }
         };
 
-        let sm = if p.smooth <= 1e-4 {
+        let smooth = m.map_or(p.smooth, |m| (p.smooth + m[0]).clamp(0.0, 1.0));
+        let sm = if smooth <= 1e-4 {
             0.0
         } else {
-            (-dt / (p.smooth * p.smooth * 0.12 + 1e-5)).exp()
+            (-dt / (smooth * smooth * 0.12 + 1e-5)).exp()
         };
-        self.age_s += dt;
-        let since = self.age_s - p.delay_ms * 0.001;
+        self.age_s += dt as f64;
+        let since = (self.age_s - delay_s as f64) as f32;
         let fade = if since <= 0.0 {
             0.0
-        } else if p.rise_ms > 0.5 {
-            (since / (p.rise_ms * 0.001)).min(1.0)
+        } else if rise_s > 5e-4 {
+            (since / rise_s).min(1.0)
         } else {
             1.0
+        };
+        let aux = match p.mode {
+            LfoMode::ChaosLorenz | LfoMode::ChaosRossler => Some(self.y_vis.clamp(0.0, 1.0)),
+            LfoMode::Path => Some(self.y_vis),
+            _ => None,
         };
         if !self.hold_set {
             self.hold = raw;
             self.hold_set = true;
+            self.hold_y = aux.unwrap_or(raw);
         }
         let post = |mut x: f32| {
             if p.steps >= 2 {
                 let n = (p.steps - 1) as f32;
                 x = (x.clamp(0.0, 1.0) * n).round() / n;
             }
-            if p.invert { 1.0 - x } else { x }
+            if p.invert {
+                1.0 - x
+            } else {
+                x
+            }
         };
+        let depth = p.depth.clamp(0.0, 1.0);
         let held = post(self.hold);
-        let raw = (held + (post(raw) - held) * fade) * p.depth.clamp(0.0, 1.0);
+        let raw = (held + (post(raw) - held) * fade) * depth;
         if self.snap {
             self.smoothed = raw;
-            self.snap = false;
         }
-        self.smoothed = self.smoothed * sm + raw * (1.0 - sm);
+        self.smoothed = flush_denormal(self.smoothed * sm + raw * (1.0 - sm));
         self.value = self.smoothed;
+        if let Some(y) = aux {
+            let held = post(self.hold_y);
+            let y = (held + (post(y) - held) * fade) * depth;
+            if self.snap {
+                self.smoothed_y = y;
+            }
+            self.smoothed_y = flush_denormal(self.smoothed_y * sm + y * (1.0 - sm));
+            self.y_out = self.smoothed_y;
+        } else {
+            self.y_out = self.value;
+        }
+        self.snap = false;
         self.value
     }
+}
+
+/// Point of the Path LFO's 2D curve at `phase`: (main output, LFO Y).
+#[inline(always)]
+pub fn path_point(phase: f32) -> (f32, f32) {
+    let a = TAU * phase;
+    (0.5 + 0.45 * a.sin(), 0.5 + 0.45 * (2.0 * a + 0.5).cos())
 }
 
 #[inline(always)]
@@ -959,20 +1126,41 @@ pub fn skew_phase(phase: f32, skew: f32) -> f32 {
 pub fn eval_lfo_shape(shape: u8, phase: f32) -> f32 {
     let p = phase.clamp(0.0, 1.0);
     match shape {
-        0 => 1.0 - (2.0 * p - 1.0).abs(),                                  // Triangle (the reference synth default)
-        1 => 0.5 - 0.5 * (TAU * p).cos(),                                  // Sine Wobble
-        2 => (1.0 - p).powf(2.2),                                          // Pluck / Bass Stab Decay
-        3 => p.powf(1.8),                                                  // Swell / Rise
-        4 => ((TAU * p).sin().abs()).powf(0.75),                           // Double-Bump Dubstep
+        0 => 1.0 - (2.0 * p - 1.0).abs(),        // Triangle (the reference synth default)
+        1 => 0.5 - 0.5 * (TAU * p).cos(),        // Sine Wobble
+        2 => (1.0 - p).powf(2.2),                // Pluck / Bass Stab Decay
+        3 => p.powf(1.8),                        // Swell / Rise
+        4 => ((TAU * p).sin().abs()).powf(0.75), // Double-Bump Dubstep
         5 => (((p * 8.0).floor().min(7.0) / 7.0) * 0.85 + 0.15) * (1.0 - (p * 8.0).fract() * 0.4), // Step 8
-        6 => if p < 0.25 { p * 4.0 } else { (1.0 - (p - 0.25) / 0.75).powf(1.6) }, // Sharkfin Growl
-        7 => if p < 0.5 { 1.0 } else { 0.0 },                              // Gate / Square
-        8 => 1.0 - p,                                                      // Saw Down
-        9 => p,                                                            // Saw Up
-        10 => (-6.0 * p).exp(),                                            // Exp Spike
-        11 => 0.5 + 0.5 * (TAU * p).sin() * (TAU * 3.0 * p).cos(),         // Wub Triplet
-        12 => if (p * 4.0).fract() < 0.5 { 1.0 - p * 0.6 } else { 0.0 },   // Trance Gate
-        _ => { let h = (p * 2.0).fract(); (1.0 - h).powf(3.0) }            // Double Pluck
+        6 => {
+            if p < 0.25 {
+                p * 4.0
+            } else {
+                (1.0 - (p - 0.25) / 0.75).powf(1.6)
+            }
+        } // Sharkfin Growl
+        7 => {
+            if p < 0.5 {
+                1.0
+            } else {
+                0.0
+            }
+        } // Gate / Square
+        8 => 1.0 - p,                            // Saw Down
+        9 => p,                                  // Saw Up
+        10 => (-6.0 * p).exp(),                  // Exp Spike
+        11 => 0.5 + 0.5 * (TAU * p).sin() * (TAU * 3.0 * p).cos(), // Wub Triplet
+        12 => {
+            if (p * 4.0).fract() < 0.5 {
+                1.0 - p * 0.6
+            } else {
+                0.0
+            }
+        } // Trance Gate
+        _ => {
+            let h = (p * 2.0).fract();
+            (1.0 - h).powf(3.0)
+        } // Double Pluck
     }
 }
 
@@ -1030,9 +1218,34 @@ pub enum ModSource {
     EqLevel6 = 48,
     EqLevel7 = 49,
     EqInput = 50,
+    PolyAftertouch = 51,
+    NoteExprX = 52,
+    NoteExprY = 53,
+    VoiceIndex = 54,
+    OscA = 55,
+    OscB = 56,
+    OscC = 57,
+    Sub = 58,
+    Noise = 59,
+    Filter1 = 60,
+    Filter2 = 61,
+    LfoY1 = 62,
+    LfoY2 = 63,
+    LfoY3 = 64,
+    LfoY4 = 65,
+    LfoY5 = 66,
+    LfoY6 = 67,
+    LfoY7 = 68,
+    LfoY8 = 69,
+    LfoY9 = 70,
+    LfoY10 = 71,
 }
 
-pub const NUM_MOD_SOURCES: usize = 51;
+pub const NUM_MOD_SOURCES: usize = 72;
+/// Audio outputs a voice reports as sources: OSC A/B/C, SUB, NOISE, FILTER 1/2.
+pub const NUM_FOLLOW_SOURCES: usize = 7;
+/// Source id of LFO 1's second output ("LFO n Y"): the Path curve's x, the chaos attractor's second axis.
+pub const LFO_Y_SOURCE_BASE: u8 = 62;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
@@ -1053,6 +1266,23 @@ pub enum SourceKind {
     ActiveVoices,
     /// Dynamic EQ: band gain reduction 0..6, band detector level 7..13, input level 14.
     Eq(usize),
+    PolyAftertouch,
+    /// Per-note expression: 0 = X (per-note bend, centre 0.5), 1 = Y (slide).
+    NoteExpr(usize),
+    VoiceIndex,
+    /// A voice output, its last sample: OSC A/B/C, SUB, NOISE, FILTER 1/2.
+    Follow(usize),
+    LfoY(usize),
+}
+
+impl SourceKind {
+    /// The LFO either output of which this source reads.
+    pub fn lfo(self) -> Option<usize> {
+        match self {
+            SourceKind::Lfo(i) | SourceKind::LfoY(i) => Some(i),
+            _ => None,
+        }
+    }
 }
 
 impl ModSource {
@@ -1076,8 +1306,20 @@ impl ModSource {
             33 => SourceKind::ReleaseVelocity,
             34 => SourceKind::Fixed,
             n @ 36..=50 => SourceKind::Eq(n as usize - 36),
-            _ => SourceKind::ActiveVoices,
+            51 => SourceKind::PolyAftertouch,
+            n @ 52..=53 => SourceKind::NoteExpr(n as usize - 52),
+            54 => SourceKind::VoiceIndex,
+            n @ 55..=61 => SourceKind::Follow(n as usize - 55),
+            n @ 62..=71 => SourceKind::LfoY(n as usize - 62),
+            35 => SourceKind::ActiveVoices,
+            _ => SourceKind::None,
         }
+    }
+
+    /// Signed sources: -1..1 (stored as 0.5 + x / 2), resting at 0 so a row adds nothing at rest. Pitch bend,
+    /// MPE X and the oscillator / filter outputs.
+    pub fn is_bipolar(self) -> bool {
+        matches!(self.kind(), SourceKind::PitchBend | SourceKind::NoteExpr(0) | SourceKind::Follow(_))
     }
 }
 
@@ -1134,6 +1376,27 @@ impl ModSource {
             48 => Self::EqLevel6,
             49 => Self::EqLevel7,
             50 => Self::EqInput,
+            51 => Self::PolyAftertouch,
+            52 => Self::NoteExprX,
+            53 => Self::NoteExprY,
+            54 => Self::VoiceIndex,
+            55 => Self::OscA,
+            56 => Self::OscB,
+            57 => Self::OscC,
+            58 => Self::Sub,
+            59 => Self::Noise,
+            60 => Self::Filter1,
+            61 => Self::Filter2,
+            62 => Self::LfoY1,
+            63 => Self::LfoY2,
+            64 => Self::LfoY3,
+            65 => Self::LfoY4,
+            66 => Self::LfoY5,
+            67 => Self::LfoY6,
+            68 => Self::LfoY7,
+            69 => Self::LfoY8,
+            70 => Self::LfoY9,
+            71 => Self::LfoY10,
             _ => Self::None,
         }
     }
@@ -1199,8 +1462,11 @@ pub fn is_mod_dest(id: u32) -> bool {
         163 | 164 | 172 | 173 => true,
         180..=199 => matches!(id % 10, 2..=6 | 8),
         230..=269 | 1100..=1159 => matches!(id % 10, 3 | 6..=9),
+        LFO_BUS_PARAM_BASE..=3479 => (id - LFO_BUS_PARAM_BASE) % 8 < LFO_BUSSES as u32,
         200..=229 | 290..=297 => id % 10 <= 6,
-        270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some(),
+        270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => {
+            crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some()
+        }
         402 => true,
         3700..=3702 => true,
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),
@@ -1210,7 +1476,7 @@ pub fn is_mod_dest(id: u32) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModSlot {
     pub source: ModSource,
     pub dest: u32,
@@ -1220,24 +1486,57 @@ pub struct ModSlot {
     pub aux: ModSource,
     pub curve: f32, // -1..+1 shaping of the source
     pub aux_invert: bool,
-    pub output: f32, // 0..1 scale of the final modulation
+    pub output: f32,    // 0..1 scale of the final modulation
     pub aux_curve: f32, // -1..+1 shaping of the aux source
 }
 
 impl ModSlot {
     pub fn new(source: ModSource, dest: ModDest, amount: f32, bipolar: bool) -> Self {
-        Self { source, dest: dest.param_id(), amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
+        Self {
+            source,
+            dest: dest.param_id(),
+            amount,
+            bipolar,
+            bypass: false,
+            aux: ModSource::None,
+            curve: 0.0,
+            aux_invert: false,
+            output: 1.0,
+            aux_curve: 0.0,
+        }
     }
 
     pub fn to(source: ModSource, param_id: u32, amount: f32, bipolar: bool) -> Self {
         let dest = if is_mod_dest(param_id) { param_id } else { 0 };
-        Self { source, dest, amount, bipolar, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
+        Self {
+            source,
+            dest,
+            amount,
+            bipolar,
+            bypass: false,
+            aux: ModSource::None,
+            curve: 0.0,
+            aux_invert: false,
+            output: 1.0,
+            aux_curve: 0.0,
+        }
     }
 }
 
 impl Default for ModSlot {
     fn default() -> Self {
-        Self { source: ModSource::None, dest: 0, amount: 0.0, bipolar: false, bypass: false, aux: ModSource::None, curve: 0.0, aux_invert: false, output: 1.0, aux_curve: 0.0 }
+        Self {
+            source: ModSource::None,
+            dest: 0,
+            amount: 0.0,
+            bipolar: false,
+            bypass: false,
+            aux: ModSource::None,
+            curve: 0.0,
+            aux_invert: false,
+            output: 1.0,
+            aux_curve: 0.0,
+        }
     }
 }
 
@@ -1286,7 +1585,11 @@ impl Default for ModTargets {
 
 /// Parameter id of field `k` of LFO `idx` (LFO 1-4 at 230.., LFO 5-10 at 1100..).
 pub fn lfo_param_id(idx: usize, k: u32) -> u32 {
-    if idx < 4 { 230 + idx as u32 * 10 + k } else { 1100 + (idx as u32 - 4) * 10 + k }
+    if idx < 4 {
+        230 + idx as u32 * 10 + k
+    } else {
+        1100 + (idx as u32 - 4) * 10 + k
+    }
 }
 
 #[cfg(test)]
@@ -1299,18 +1602,33 @@ mod lfo_tests {
         let mut st = LfoState::default();
         let mut rng = Rng::new(7);
         st.note_on(p);
-        (0..(secs / DT) as usize).map(|_| st.tick(p, 120.0, DT, 1.0, &mut rng)).collect()
+        (0..(secs / DT) as usize)
+            .map(|_| st.tick(p, 120.0, DT, 1.0, &mut rng))
+            .collect()
     }
 
     fn hz(shape: u8, rate: f32) -> LfoParams {
-        LfoParams { shape, rate_hz: rate, bpm_sync: false, smooth: 0.0, ..Default::default() }
+        LfoParams {
+            shape,
+            rate_hz: rate,
+            bpm_sync: false,
+            smooth: 0.0,
+            ..Default::default()
+        }
     }
 
     #[test]
     fn delay_and_rise_hold_the_leftmost_graph_value() {
-        let p = LfoParams { delay_ms: 300.0, rise_ms: 400.0, ..hz(8, 10.0) };
+        let p = LfoParams {
+            delay_ms: 300.0,
+            rise_ms: 400.0,
+            ..hz(8, 10.0)
+        };
         let out = run(&p, 1.5);
-        assert!(out[..290].iter().all(|v| (v - 1.0).abs() < 1e-3), "saw-down holds 1.0 during delay");
+        assert!(
+            out[..290].iter().all(|v| (v - 1.0).abs() < 1e-3),
+            "saw-down holds 1.0 during delay"
+        );
         let mid = out[450..550].iter().cloned().fold(1.0_f32, f32::min);
         assert!(mid > 0.4, "half-risen shape stays near the held value: {mid}");
         let late = out[1200..].iter().cloned().fold(1.0_f32, f32::min);
@@ -1320,8 +1638,20 @@ mod lfo_tests {
     #[test]
     fn direction_reverse_and_ping_pong() {
         let fwd = run(&hz(9, 1.0), 2.0);
-        let rev = run(&LfoParams { direction: 1, ..hz(9, 1.0) }, 2.0);
-        let pp = run(&LfoParams { direction: 2, ..hz(9, 1.0) }, 2.0);
+        let rev = run(
+            &LfoParams {
+                direction: 1,
+                ..hz(9, 1.0)
+            },
+            2.0,
+        );
+        let pp = run(
+            &LfoParams {
+                direction: 2,
+                ..hz(9, 1.0)
+            },
+            2.0,
+        );
         assert!(fwd[250] < 0.3 && rev[250] > 0.7);
         assert!((pp[250] - fwd[250]).abs() < 0.01, "first pass forward");
         assert!((pp[1250] - rev[250]).abs() < 0.02, "second pass backward: {}", pp[1250]);
@@ -1330,18 +1660,32 @@ mod lfo_tests {
 
     #[test]
     fn envelope_mode_stops_or_loops_back() {
-        let once = LfoParams { trig: LfoTrig::Envelope, ..hz(9, 2.0) };
+        let once = LfoParams {
+            trig: LfoTrig::Envelope,
+            ..hz(9, 2.0)
+        };
         let out = run(&once, 2.0);
-        assert!(out[600..].iter().all(|v| (v - 1.0).abs() < 1e-3), "holds the last point");
+        assert!(
+            out[600..].iter().all(|v| (v - 1.0).abs() < 1e-3),
+            "holds the last point"
+        );
         let looped = LfoParams { loopback: 0.5, ..once };
         let out = run(&looped, 2.0);
-        let (lo, hi) = out[600..].iter().fold((1.0_f32, 0.0_f32), |(a, b), v| (a.min(*v), b.max(*v)));
-        assert!(lo > 0.49 && lo < 0.53 && hi > 0.97, "cycles between loopback and end: {lo}..{hi}");
+        let (lo, hi) = out[600..]
+            .iter()
+            .fold((1.0_f32, 0.0_f32), |(a, b), v| (a.min(*v), b.max(*v)));
+        assert!(
+            lo > 0.49 && lo < 0.53 && hi > 0.97,
+            "cycles between loopback and end: {lo}..{hi}"
+        );
     }
 
     #[test]
     fn triplet_and_dotted_scale_the_synced_rate() {
-        let base = LfoParams { sync_div: 4, ..Default::default() };
+        let base = LfoParams {
+            sync_div: 4,
+            ..Default::default()
+        };
         let r = LfoState::effective_rate_hz(&base, 120.0);
         assert!((r - 2.0).abs() < 1e-4);
         assert!((LfoState::effective_rate_hz(&LfoParams { trip_dot: 1, ..base }, 120.0) - 3.0).abs() < 1e-4);
@@ -1350,7 +1694,10 @@ mod lfo_tests {
 
     #[test]
     fn retrigger_starts_at_the_shape_not_a_stale_value() {
-        let p = LfoParams { smooth: 0.8, ..hz(8, 1.0) };
+        let p = LfoParams {
+            smooth: 0.8,
+            ..hz(8, 1.0)
+        };
         let mut st = LfoState::default();
         let mut rng = Rng::new(1);
         st.note_on(&p);
@@ -1359,17 +1706,26 @@ mod lfo_tests {
         }
         st.note_on(&p);
         let first = st.tick(&p, 120.0, DT, 1.0, &mut rng);
-        assert!(first > 0.95, "smoothing must not drag the restart from the old value: {first}");
+        assert!(
+            first > 0.95,
+            "smoothing must not drag the restart from the old value: {first}"
+        );
     }
 
     #[test]
     fn hz_rate_reaches_one_kilohertz() {
+        // the knob stops at 100 Hz; x10 takes it to 1 kHz
         let mut eng = crate::BassSynthEngine::new(48_000.0);
         eng.set_param(lfo_param_id(5, 3), 1000.0);
-        assert_eq!(eng.get_param(lfo_param_id(5, 3)), 1000.0);
+        assert_eq!(eng.get_param(lfo_param_id(5, 3)), 100.0);
         eng.set_param(lfo_param_id(5, 3), 5000.0);
-        assert_eq!(eng.get_param(lfo_param_id(5, 3)), 1000.0);
-        let p = LfoParams { bpm_sync: false, rate_hz: 1000.0, ..Default::default() };
+        assert_eq!(eng.get_param(lfo_param_id(5, 3)), 100.0);
+        let p = LfoParams {
+            bpm_sync: false,
+            rate_hz: 100.0,
+            rate_opts: 4,
+            ..Default::default()
+        };
         assert_eq!(LfoState::effective_rate_hz(&p, 120.0), 1000.0);
         let mut st = LfoState::default();
         let mut rng = Rng::new(1);
@@ -1392,7 +1748,15 @@ mod lfo_tests {
         let phase_after_restart = |host: f32| {
             let mut eng = crate::BassSynthEngine::new(48_000.0);
             eng.init_patch();
-            for (id, v) in [(232, 0.0), (234, 0.0), (233, 1.0), (1704, host), (800, 4.0), (801, 182.0), (802, 0.5)] {
+            for (id, v) in [
+                (232, 0.0),
+                (234, 0.0),
+                (233, 1.0),
+                (1704, host),
+                (800, 4.0),
+                (801, 182.0),
+                (802, 0.5),
+            ] {
                 eng.set_param(id, v);
             }
             eng.note_on(45, 1.0);
@@ -1406,7 +1770,10 @@ mod lfo_tests {
         };
         let anchored = phase_after_restart(1.0);
         let free = phase_after_restart(0.0);
-        assert!(anchored < 0.02, "HOST on: transport start puts the phase at its start: {anchored}");
+        assert!(
+            anchored < 0.02,
+            "HOST on: transport start puts the phase at its start: {anchored}"
+        );
         assert!((free - 0.31).abs() < 0.02, "HOST off: the phase keeps running: {free}");
     }
 
@@ -1429,13 +1796,20 @@ mod lfo_tests {
         };
         for mode in [LfoMode::ChaosLorenz, LfoMode::ChaosRossler] {
             let (slow, fast) = (travel(mode, 0.25), travel(mode, 2.0));
-            assert!(fast > 3.0 * slow, "{mode:?}: 8x the rate must move much faster: {slow} vs {fast}");
+            assert!(
+                fast > 3.0 * slow,
+                "{mode:?}: 8x the rate must move much faster: {slow} vs {fast}"
+            );
         }
     }
 
     #[test]
     fn sample_and_hold_draws_a_new_value_each_note() {
-        let p = LfoParams { mode: LfoMode::SampleAndHold, phase: 0.3, ..hz(0, 0.5) };
+        let p = LfoParams {
+            mode: LfoMode::SampleAndHold,
+            phase: 0.3,
+            ..hz(0, 0.5)
+        };
         let mut st = LfoState::default();
         let mut rng = Rng::new(3);
         st.note_on(&p);
@@ -1465,7 +1839,11 @@ mod lfo_tests {
     fn graph_curve_tension_bends_a_segment_without_moving_its_ends() {
         let mid = |c: f32| graph(&[(0.0, 0.0, c), (1.0, 1.0, 0.0)]).eval(0.5);
         assert!((mid(0.0) - 0.5).abs() < 1e-6);
-        assert!((mid(0.5) - 0.74).abs() < 1e-4, "midpoint follows the handle: {}", mid(0.5));
+        assert!(
+            (mid(0.5) - 0.74).abs() < 1e-4,
+            "midpoint follows the handle: {}",
+            mid(0.5)
+        );
         assert!((mid(-0.5) - 0.26).abs() < 1e-4);
         assert!(mid(1.0) > 0.97 && mid(-1.0) < 0.03);
         for c in [-1.0_f32, -0.4, 0.3, 1.0] {
@@ -1492,7 +1870,12 @@ mod lfo_tests {
 
     #[test]
     fn graph_input_is_sanitised() {
-        let g = graph(&[(0.3, 2.0, 5.0), (0.2, -1.0, f32::NAN), (0.6, 0.5, 0.0), (0.4, 0.25, 0.0)]);
+        let g = graph(&[
+            (0.3, 2.0, 5.0),
+            (0.2, -1.0, f32::NAN),
+            (0.6, 0.5, 0.0),
+            (0.4, 0.25, 0.0),
+        ]);
         assert_eq!(g.n, 4);
         assert_eq!((g.x[0], g.x[3]), (0.0, 1.0));
         assert!(g.x[..4].windows(2).all(|w| w[0] <= w[1]));
@@ -1509,19 +1892,29 @@ mod lfo_tests {
     #[test]
     fn lfo_plays_the_graph_when_it_is_on() {
         let g = graph(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.25, 0.3, 0.0), (1.0, 0.3, 0.0)]);
-        let p = LfoParams { graph_on: true, graph: g, ..hz(8, 1.0) };
+        let p = LfoParams {
+            graph_on: true,
+            graph: g,
+            ..hz(8, 1.0)
+        };
         let out = run(&p, 1.0);
         assert!((out[124] - 0.5).abs() < 0.01, "ramp half way: {}", out[124]);
         assert!((out[600] - 0.3).abs() < 1e-4, "flat part: {}", out[600]);
         let off = run(&LfoParams { graph_on: false, ..p }, 1.0);
         assert!((off[600] - 0.4).abs() < 0.01, "legacy saw-down when the graph is off");
         let rev = run(&LfoParams { direction: 1, ..p }, 1.0);
-        assert!((rev[100] - 0.3).abs() < 1e-4 && rev[900] > 0.3, "reverse reads the graph right to left");
+        assert!(
+            (rev[100] - 0.3).abs() < 1e-4 && rev[900] > 0.3,
+            "reverse reads the graph right to left"
+        );
     }
 
     #[test]
     fn playhead_position_follows_the_direction() {
-        let p = LfoParams { direction: 1, ..hz(9, 1.0) };
+        let p = LfoParams {
+            direction: 1,
+            ..hz(9, 1.0)
+        };
         let mut st = LfoState::default();
         let mut rng = Rng::new(7);
         st.note_on(&p);
@@ -1545,7 +1938,11 @@ mod lfo_tests {
                     worst = worst.max(err);
                 }
             }
-            assert!(worst < 0.08 && sum / 1000.0 < 0.025, "shape {shape}: worst {worst}, mean {}", sum / 1000.0);
+            assert!(
+                worst < 0.08 && sum / 1000.0 < 0.025,
+                "shape {shape}: worst {worst}, mean {}",
+                sum / 1000.0
+            );
             assert!((g.n as usize) <= 40, "shape {shape} uses {} points", g.n);
         }
     }
@@ -1561,13 +1958,78 @@ mod lfo_tests {
             let ph = i as f32 / 640.0;
             assert!((g.eval(ph) - eval_custom_shape(&table, ph)).abs() < 1e-4, "at {ph}");
         }
-        let p = LfoParams { mode: LfoMode::Custom, custom: table, ..Default::default() };
+        let p = LfoParams {
+            mode: LfoMode::Custom,
+            custom: table,
+            ..Default::default()
+        };
         assert_eq!(p.graph_view(), g);
     }
 
     #[test]
+    fn swing_warps_inside_each_eighth_and_keeps_the_grid() {
+        assert_eq!(swing_beats(3.3, 0.0, 0.25), 3.3);
+        for k in 0..8 {
+            let b = k as f64 * 0.5;
+            assert!((swing_beats(b, 0.5, 0.25) - b).abs() < 1e-9, "eighths stay on the grid");
+        }
+        // The first 16th lasts 1.5 x, so the swung clock reaches the offbeat 16th late
+        assert!((swing_beats(0.375, 0.5, 0.25) - 0.25).abs() < 1e-9);
+        let mut prev = -1.0;
+        for i in 0..200 {
+            let v = swing_beats(i as f64 * 0.01, 0.4, 0.25);
+            assert!(v > prev);
+            prev = v;
+        }
+        let avg: f32 = (0..1000).map(|i| swing_rate(i as f64 * 0.0005, 0.5, 0.25)).sum::<f32>() / 1000.0;
+        assert!((avg - 1.0).abs() < 0.01, "same cycle length on average: {avg}");
+    }
+
+    #[test]
+    fn swing_division_sets_the_swung_note_length() {
+        // 1/8 swing: quarters stay on the grid, the off-beat eighth arrives late
+        for k in 0..8 {
+            assert!((swing_beats(k as f64, 0.5, 0.5) - k as f64).abs() < 1e-9);
+        }
+        assert!((swing_beats(0.75, 0.5, 0.5) - 0.5).abs() < 1e-9);
+        // 1/32 swing: sixteenths stay on the grid
+        for k in 0..16 {
+            let b = k as f64 * 0.25;
+            assert!((swing_beats(b, 0.5, 0.125) - b).abs() < 1e-9);
+        }
+        assert!((swing_beats(0.1875, 0.5, 0.125) - 0.125).abs() < 1e-9);
+        assert_eq!(SWING_DIV_BEATS[DEFAULT_SWING_DIV as usize], 0.25, "default 1/16");
+    }
+
+    #[test]
+    fn lfo_follows_swing_and_snaps_phase() {
+        let mut e = crate::BassSynthEngine::new(48000.0);
+        e.set_param(1505, 0.5);
+        e.set_param(lfo_param_id(0, 4), 1.0);
+        e.set_param(1704, 1.0);
+        assert_eq!(e.get_param(1705), 0.0);
+        e.set_param(1705, 1.0);
+        assert!(e.lfo_params[0].swing);
+        e.lfo_params[0].graph.set_grid(4.0, 4.0);
+        e.set_param(1706, 1.0);
+        e.set_param(lfo_param_id(0, 7), 0.3);
+        assert_eq!(e.get_param(lfo_param_id(0, 7)), 0.25);
+        e.set_param(1707, 9.0);
+        assert_eq!(e.get_param(1707), 3.0);
+        e.set_param(lfo_param_id(0, 5), 14.0);
+        assert_eq!(sync_beats(&e.lfo_params[0]), 0.03125);
+        e.set_param(lfo_param_id(0, 5), 13.0);
+        assert_eq!(sync_beats(&e.lfo_params[0]), 128.0);
+    }
+
+    #[test]
     fn graph_blob_and_text_round_trip() {
-        let mut g = graph(&[(0.0, 0.25, -0.5), (0.125, 1.0, 0.0), (0.125, 0.5, 0.75), (1.0, 0.0, 0.0)]);
+        let mut g = graph(&[
+            (0.0, 0.25, -0.5),
+            (0.125, 1.0, 0.0),
+            (0.125, 0.5, 0.75),
+            (1.0, 0.0, 0.0),
+        ]);
         g.set_grid(12.0, 5.0);
         let mut blob = [0.0; LFO_GRAPH_BLOB_LEN];
         let len = g.write_blob(true, &mut blob);
@@ -1621,7 +2083,10 @@ mod lfo_tests {
         let len = graph(&[(0.0, 1.0, 0.0), (1.0, 1.0, 0.0)]).write_blob(true, &mut blob);
         eng.set_lfo_graph_blob(2, &blob[..len]);
         assert!(eng.import_patch(&old));
-        assert!(!eng.lfo_params[2].graph_on, "an older patch must not inherit the previous graph");
+        assert!(
+            !eng.lfo_params[2].graph_on,
+            "an older patch must not inherit the previous graph"
+        );
         assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
         assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
 
@@ -1648,7 +2113,15 @@ mod lfo_tests {
         let mut eng = crate::BassSynthEngine::new(48_000.0);
         eng.init_patch();
         eng.mono_mode = !poly;
-        for (id, v) in [(230, 3.0), (232, 0.0), (234, 0.0), (233, 20.0), (800, 4.0), (801, 182.0), (802, 0.5)] {
+        for (id, v) in [
+            (230, 3.0),
+            (232, 0.0),
+            (234, 0.0),
+            (233, 20.0),
+            (800, 4.0),
+            (801, 182.0),
+            (802, 0.5),
+        ] {
             eng.set_param(id, v);
         }
         eng
@@ -1683,7 +2156,12 @@ mod lfo_tests {
         eng.note_on(52, 1.0);
         for _ in 0..40 {
             eng.process_block(&mut l, &mut r);
-            let ys: Vec<f32> = eng.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
+            let ys: Vec<f32> = eng
+                .voices
+                .iter()
+                .filter(|v| v.active)
+                .map(|v| v.lfos[0].y_vis)
+                .collect();
             assert_eq!(ys.len(), 2);
             assert_eq!(ys[0], ys[1]);
         }
@@ -1702,6 +2180,10 @@ mod lfo_tests {
         }
         eng.note_on(52, 1.0);
         eng.process_block(&mut l, &mut r);
-        assert!(eng.lfo_vis_x[0] < 0.05, "the dot restarts with the new note: {}", eng.lfo_vis_x[0]);
+        assert!(
+            eng.lfo_vis_x[0] < 0.05,
+            "the dot restarts with the new note: {}",
+            eng.lfo_vis_x[0]
+        );
     }
 }

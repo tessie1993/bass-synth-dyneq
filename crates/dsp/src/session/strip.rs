@@ -20,7 +20,17 @@ pub struct Strip {
 
 impl Default for Strip {
     fn default() -> Self {
-        Self { gain: 1.0, pan: 0.0, mute: false, solo: false, send: [0.0; 2], send_pre: [false; 2], cur: [1.0, 1.0], send_cur: [0.0; 2], on: 1.0 }
+        Self {
+            gain: 1.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            send: [0.0; 2],
+            send_pre: [false; 2],
+            cur: [1.0, 1.0],
+            send_cur: [0.0; 2],
+            on: 1.0,
+        }
     }
 }
 
@@ -58,7 +68,11 @@ impl Strip {
     pub fn send_gains(&self) -> [[f32; 2]; 2] {
         let mut g = [[0.0; 2]; 2];
         for k in 0..2 {
-            g[k] = if self.send_pre[k] { [self.send_cur[k] * self.on; 2] } else { [self.send_cur[k] * self.cur[0], self.send_cur[k] * self.cur[1]] };
+            g[k] = if self.send_pre[k] {
+                [self.send_cur[k] * self.on; 2]
+            } else {
+                [self.send_cur[k] * self.cur[0], self.send_cur[k] * self.cur[1]]
+            };
         }
         g
     }
@@ -81,7 +95,11 @@ impl Strip {
 #[inline]
 fn glide(cur: f32, t: f32, coef: f32) -> f32 {
     let d = t - cur;
-    if d.abs() < 1e-6 { t } else { cur + coef * d }
+    if d.abs() < 1e-6 {
+        t
+    } else {
+        cur + coef * d
+    }
 }
 
 pub fn smooth_coef(sr: f32) -> f32 {
@@ -101,7 +119,15 @@ pub struct Metronome {
 
 impl Metronome {
     pub fn new(sr: f32) -> Self {
-        Self { on: false, gain: 0.5, beats_per_bar: 4, phase: 0.0, inc: 0.0, env: 0.0, decay: (-1.0 / (0.012 * sr)).exp() }
+        Self {
+            on: false,
+            gain: 0.5,
+            beats_per_bar: 4,
+            phase: 0.0,
+            inc: 0.0,
+            env: 0.0,
+            decay: (-1.0 / (0.012 * sr)).exp(),
+        }
     }
 
     pub fn trigger(&mut self, accent: bool, sr: f32) {
@@ -153,7 +179,16 @@ impl Default for Preview {
 
 impl Preview {
     pub fn new() -> Self {
-        Self { sample: -1, gain: 1.0, pos: 0.0, on: false, warp: AudioClip::new(-1), stretch: None, wbeat: 0.0, key: 0 }
+        Self {
+            sample: -1,
+            gain: 1.0,
+            pos: 0.0,
+            on: false,
+            warp: AudioClip::new(-1),
+            stretch: None,
+            wbeat: 0.0,
+            key: 0,
+        }
     }
 
     pub fn start(&mut self, sample: i32, gain: f32) {
@@ -202,7 +237,10 @@ impl Preview {
                 return (0.0, 0.0);
             }
             let bps = bpm.max(1.0) / 60.0 / sr as f64;
-            let st = self.stretch.as_deref_mut().filter(|_| super::stretch::is_stretch_mode(w.mode));
+            let st = self
+                .stretch
+                .as_deref_mut()
+                .filter(|_| super::stretch::is_stretch_mode(w.mode));
             let out = super::warp::voice_read(w, s, st, self.key, cb, bps, bpm, w.ratio(), None, false);
             self.pos = w.beat_to_src(cb);
             self.wbeat += bps;

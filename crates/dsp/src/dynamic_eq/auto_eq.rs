@@ -29,15 +29,19 @@ pub struct AutoEqAnalyzer {
     ring: Vec<f32>,
     ring_idx: usize,
     hop_counter: usize,
+    in_ring: Vec<f32>,
+    in_idx: usize,
+    in_hop: usize,
     fft_re: Vec<f32>,
     fft_im: Vec<f32>,
 
-    /// Live smoothed spectrum (128 log bins, in dB from -96 to +6)
+    /// Live smoothed spectrum of the EQ output (128 log bins, in dB from -96 to +6)
     pub live_db: [f32; SPEC_BINS],
-    /// Peak hold spectrum
+    /// Peak hold spectrum of the output
     pub peak_db: [f32; SPEC_BINS],
-    /// Pre-EQ live spectrum (for before/after comparison)
-    pub pre_live_db: [f32; SPEC_BINS],
+    /// Live spectrum of the EQ input: what the automatic equalizer analyses
+    pub input_db: [f32; SPEC_BINS],
+    input_peak_db: [f32; SPEC_BINS],
 
     /// Long-term accumulated "Ideal / Source" curve
     pub source_db: [f32; SPEC_BINS],
@@ -65,11 +69,15 @@ impl AutoEqAnalyzer {
             ring: vec![0.0; FFT_SIZE],
             ring_idx: 0,
             hop_counter: 0,
+            in_ring: vec![0.0; FFT_SIZE],
+            in_idx: 0,
+            in_hop: 0,
             fft_re: vec![0.0; FFT_SIZE],
             fft_im: vec![0.0; FFT_SIZE],
             live_db: [-96.0; SPEC_BINS],
             peak_db: [-96.0; SPEC_BINS],
-            pre_live_db: [-96.0; SPEC_BINS],
+            input_db: [-96.0; SPEC_BINS],
+            input_peak_db: [-96.0; SPEC_BINS],
             source_db: [-48.0; SPEC_BINS],
             source_has_data: false,
             analyzing_source: false,
@@ -93,6 +101,7 @@ impl AutoEqAnalyzer {
 
     pub fn reset_analysis(&mut self) {
         self.peak_db = [-96.0; SPEC_BINS];
+        self.input_peak_db = [-96.0; SPEC_BINS];
         self.target_frames = 0;
         self.target_has_data = false;
         self.analyzing_target = false;
@@ -202,6 +211,7 @@ impl AutoEqAnalyzer {
         }
     }
 
+    /// Output sample for the live display.
     #[inline(always)]
     pub fn push_sample(&mut self, mono: f32) {
         self.ring[self.ring_idx] = mono;
@@ -210,15 +220,34 @@ impl AutoEqAnalyzer {
         if self.hop_counter >= 512 {
             self.hop_counter = 0;
             if !self.paused {
-                self.compute_fft_frame();
+                self.compute_fft_frame(false);
             }
         }
     }
 
-    fn compute_fft_frame(&mut self) {
+    /// EQ input sample for the automatic equalizer and the source / target analysis.
+    #[inline(always)]
+    pub fn push_input(&mut self, mono: f32) {
+        self.in_ring[self.in_idx] = mono;
+        self.in_idx = (self.in_idx + 1) & (FFT_SIZE - 1);
+        self.in_hop += 1;
+        if self.in_hop >= 512 {
+            self.in_hop = 0;
+            if !self.paused {
+                self.compute_fft_frame(true);
+            }
+        }
+    }
+
+    fn compute_fft_frame(&mut self, input: bool) {
+        let (ring, start) = if input {
+            (&self.in_ring, self.in_idx)
+        } else {
+            (&self.ring, self.ring_idx)
+        };
         for i in 0..FFT_SIZE {
-            let idx = (self.ring_idx + i) & (FFT_SIZE - 1);
-            self.fft_re[i] = self.ring[idx] * self.window[i];
+            let idx = (start + i) & (FFT_SIZE - 1);
+            self.fft_re[i] = ring[idx] * self.window[i];
             self.fft_im[i] = 0.0;
         }
         fft_in_place(&mut self.fft_re, &mut self.fft_im, false);
@@ -228,22 +257,27 @@ impl AutoEqAnalyzer {
         // Energy check so silence doesn't corrupt long-term average target/source!
         let max_db = raw_bins.iter().fold(-96.0_f32, |m, &v| m.max(v));
 
+        let (live, peak) = if input {
+            (&mut self.input_db, &mut self.input_peak_db)
+        } else {
+            (&mut self.live_db, &mut self.peak_db)
+        };
         for i in 0..SPEC_BINS {
             // Smooth temporal ballistics for live display
-            let prev = self.live_db[i];
+            let prev = live[i];
             let next = smoothed[i];
             let alpha = if next > prev { 0.55 } else { 0.18 };
-            self.live_db[i] = prev + alpha * (next - prev);
+            live[i] = prev + alpha * (next - prev);
 
             // Peak hold with gentle falloff
-            if self.live_db[i] > self.peak_db[i] {
-                self.peak_db[i] = self.live_db[i];
+            if live[i] > peak[i] {
+                peak[i] = live[i];
             } else {
-                self.peak_db[i] = (self.peak_db[i] - 0.15).max(-96.0);
+                peak[i] = (peak[i] - 0.15).max(-96.0);
             }
         }
 
-        if max_db > -62.0 {
+        if input && max_db > -62.0 {
             if self.analyzing_target {
                 self.target_frames = self.target_frames.saturating_add(1);
                 let w = 1.0 / (self.target_frames.min(120) as f32);
@@ -305,11 +339,7 @@ impl AutoEqAnalyzer {
                 (sum_sq / cnt.max(1.0)).sqrt() * norm_scale
             };
 
-            let db = if mag > 1e-5 {
-                20.0 * mag.log10()
-            } else {
-                -96.0
-            };
+            let db = if mag > 1e-5 { 20.0 * mag.log10() } else { -96.0 };
             *slot = db.clamp(-96.0, 6.0);
         }
         out
@@ -321,7 +351,7 @@ impl AutoEqAnalyzer {
         let target_raw = if self.target_has_data {
             self.target_db
         } else {
-            self.live_db
+            self.input_db
         };
         let smooth_target = smooth_curve(&target_raw, self.smoothness_pct.max(3.5));
         let smooth_source = smooth_curve(&self.source_db, self.smoothness_pct.max(3.5));
@@ -344,7 +374,7 @@ impl AutoEqAnalyzer {
         let target_raw = if self.target_has_data {
             self.target_db
         } else {
-            self.live_db
+            self.input_db
         };
         let smooth_target = smooth_curve(&target_raw, self.smoothness_pct.max(4.0));
         let smooth_source = smooth_curve(&self.source_db, self.smoothness_pct.max(4.0));
@@ -369,7 +399,7 @@ impl AutoEqAnalyzer {
         let base = if self.target_has_data {
             self.target_db
         } else {
-            self.peak_db
+            self.input_peak_db
         };
         // Narrow vs wide smoothed baseline isolates ringing resonances!
         let narrow = smooth_curve(&base, 0.8);
@@ -461,7 +491,11 @@ impl AutoEqAnalyzer {
                 filter_type: ftype,
                 freq_hz: freq,
                 q,
-                gain_db: if make_dynamic { gain_clamped * 0.25 } else { gain_clamped },
+                gain_db: if make_dynamic {
+                    gain_clamped * 0.25
+                } else {
+                    gain_clamped
+                },
                 dyn_gain_db: if make_dynamic { gain_clamped * 0.85 } else { 0.0 },
                 threshold_db: -26.0,
             });

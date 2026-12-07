@@ -110,6 +110,7 @@ export const PARAM_ID = Object.freeze({
   STEAL_PRIORITY: 2403,
   SUB_ROUTE: 2404,
   ENV_STAGE_CURVE_BASE: 2410,
+  ENV_EXTRA_BASE: 4600,
 
   // NOISE (170..175)
   NOISE_ENABLED: 170,
@@ -307,17 +308,19 @@ export const NUM_LFOS = 10;
 export const NUM_MACROS = 8;
 export const CLIP_STEPS = 32;
 export const CLIP_PATTERN_INDEX = 4;
+// Matrix layout and destinations come from the engine (crates/wasm/src/matrix.rs), bound by installEngineTables
+let _mx = null;
 export function matrixParam(slot, k) {
-  const s = slot | 0;
-  return (s < 32 ? 800 + s * 8 : 3000 + (s - 32) * 8) + (k | 0);
+  return _mx.mod_slot_param_id(slot | 0, k | 0);
 }
 export function matrixOutputParam(slot) {
-  const s = slot | 0;
-  return s < 32 ? 1820 + s : 3256 + (s - 32);
+  return _mx.mod_slot_output_id(slot | 0);
+}
+export function matrixSlotOf(id) {
+  return _mx.mod_slot_of_param(Number(id) >>> 0);
 }
 export function matrixAuxCurveParam(slot) {
-  const s = slot | 0;
-  return s < 32 ? 2360 + s : 3288 + (s - 32);
+  return _mx.mod_slot_aux_curve_id(slot | 0);
 }
 export function eqBandParam(bandIdx, k) {
   return 500 + (bandIdx | 0) * 30 + (k | 0);
@@ -848,12 +851,20 @@ export const LFO_SYNC_DIV_NAMES = Object.freeze([
   '1/32',
   '8 Bars',
   '1/64',
+  '16 Bars',
+  '32 Bars',
+  '1/128',
 ]);
 
 export const LFO_DIRECTION_NAMES = Object.freeze(['Forward', 'Reverse', 'Ping Pong']);
 export const LFO_TRIPDOT_NAMES = Object.freeze(['Straight', 'Triplet', 'Dotted']);
 export function lfoAuxParam(lfoIdx, k) {
   return 1700 + (lfoIdx | 0) * 8 + (k | 0);
+}
+// Point modulation busses: matrix-only destinations that move LFO graph points (bus k is 0-based here).
+export const LFO_BUSSES = 8;
+export function lfoBusParam(lfoIdx, k) {
+  return 3400 + (lfoIdx | 0) * 8 + (k | 0);
 }
 
 export const DIST_TYPE_NAMES = Object.freeze([
@@ -911,19 +922,12 @@ export const MOD_SOURCE_NAMES = Object.freeze([
   'EQ Band 1 GR', 'EQ Band 2 GR', 'EQ Band 3 GR', 'EQ Band 4 GR', 'EQ Band 5 GR', 'EQ Band 6 GR', 'EQ Band 7 GR',
   'EQ Band 1 Level', 'EQ Band 2 Level', 'EQ Band 3 Level', 'EQ Band 4 Level', 'EQ Band 5 Level', 'EQ Band 6 Level', 'EQ Band 7 Level',
   'EQ Input',
+  'Poly Aftertouch', 'MPE X', 'MPE Y', 'Voice Index',
+  'OSC A', 'OSC B', 'OSC C', 'Sub', 'Noise', 'Filter 1', 'Filter 2',
+  'LFO 1 Y', 'LFO 2 Y', 'LFO 3 Y', 'LFO 4 Y', 'LFO 5 Y', 'LFO 6 Y', 'LFO 7 Y', 'LFO 8 Y', 'LFO 9 Y', 'LFO 10 Y',
 ]);
 
-// Sidechain (mirrors crates/dsp/src/sidechain.rs): [field, name, min, max, default, step, unit, log, type]
-export const SC_FIELD_DEFS = Object.freeze([
-  [0, 'Mode', 0, 3, 0, 1, '', false, 'enum'], [1, 'Source', 0, 255, 0, 1, '', false, 'enum'],
-  [2, 'Amount', -1, 1, -1, 0.01, '%', false, 'float'], [3, 'Attack', 0.1, 200, 5, 0.1, 'ms', true, 'float'],
-  [4, 'Release', 5, 2000, 150, 1, 'ms', true, 'float'], [5, 'Key HP', 20, 2000, 20, 1, 'Hz', true, 'float'],
-  [6, 'Key LP', 200, 20000, 20000, 1, 'Hz', true, 'float'], [7, 'Target', 0, 2, 0, 1, '', false, 'enum'],
-  [8, 'Listen', 0, 1, 0, 1, '', false, 'bool'], [9, 'Key Gain', -24, 24, 0, 0.1, 'dB', false, 'float'],
-  [10, 'Duration', 0, 4, 2, 1, '', false, 'enum'], [11, 'Shape', 0, 3, 0, 1, '', false, 'enum'],
-  [12, 'Depth', 0, 1, 0.75, 0.005, '%', false, 'float'], [13, 'Recovery', 0.1, 1, 0.6, 0.005, '%', false, 'float'],
-  [14, 'Smooth', 0, 20, 3, 0.1, 'ms', false, 'float'], [15, 'Threshold', -60, 0, -20, 0.1, 'dB', false, 'float'],
-]);
+// Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
 export const SC_F = Object.freeze({
   MODE: 0, SRC: 1, AMOUNT: 2, ATTACK: 3, RELEASE: 4, HP: 5, LP: 6, TARGET: 7,
   LISTEN: 8, GAIN: 9, DURATION: 10, SHAPE: 11, DEPTH: 12, RECOVERY: 13, SMOOTH: 14, THRESH: 15,
@@ -933,7 +937,6 @@ export function scParam(m, f) {
 }
 export const SC_EQ_SRC = 2810;
 export const SC_EQ_LISTEN = 2817;
-export const SC_TELE_BASE = 864;
 export const SC_MODE_NAMES = Object.freeze(['Off', 'Follow', 'Loop', 'Trigger']);
 export const SC_SHAPE_NAMES = Object.freeze(['Fast', 'Smooth', 'Round', 'Late']);
 export const SC_DURATION_NAMES = Object.freeze(['1/16', '1/8', '1/4', '1/2', '1 Bar']);
@@ -950,7 +953,7 @@ export function scSourceName(id) {
   const n = Number(id) | 0;
   const a = SC_AUDIO_SOURCES.find((x) => x[0] === n);
   if (a) return a[1];
-  if (n >= 32 && n < 96 && MOD_SOURCE_NAMES[n - 32]) return MOD_SOURCE_NAMES[n - 32];
+  if (n >= 32 && MOD_SOURCE_NAMES[n - 32]) return MOD_SOURCE_NAMES[n - 32];
   return `Source ${n}`;
 }
 
@@ -958,13 +961,15 @@ export const UNISON_STACK_NAMES = Object.freeze([
   'Stack Off', '12 (1x)', '12 (2x)', '12 (3x)', '12+7 (1x)', '12+7 (2x)', '12+7 (3x)', 'Center-12', 'Center-24',
 ]);
 
-export const MOD_SLOT_COUNT = 64;
+export let MOD_SLOT_COUNT = 0;
 
 export const MOD_SOURCE_SHORT = Object.freeze([
   '', 'E1', 'E2', 'E3', 'L1', 'L2', 'L3', 'L4', 'M1', 'M2', 'M3', 'M4', 'VEL', 'NOTE',
   'E4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'M5', 'M6', 'M7', 'M8',
   'MW', 'AT', 'PB', 'RND1', 'RND2', 'RNDD', 'ALT1', 'ALT2', 'RVEL', 'FIX', 'VOX',
   'GR1', 'GR2', 'GR3', 'GR4', 'GR5', 'GR6', 'GR7', 'DL1', 'DL2', 'DL3', 'DL4', 'DL5', 'DL6', 'DL7', 'EQIN',
+  'PAT', 'MPX', 'MPY', 'VIDX', 'OA', 'OB', 'OC', 'SUB', 'NSE', 'F1', 'F2',
+  'LY1', 'LY2', 'LY3', 'LY4', 'LY5', 'LY6', 'LY7', 'LY8', 'LY9', 'LY10',
 ]);
 
 const _ENV_C = '#f2a33a';
@@ -972,11 +977,14 @@ const _LFO_C = '#2ba6e1';
 const _MAC_C = '#c77dff';
 const _KEY_C = '#ff6b8b';
 const _EQ_C = '#4fd1a5';
+const _OSC_C = '#e8d35a';
 export const MOD_SOURCE_COLORS = Object.freeze([
   _LFO_C, _ENV_C, _ENV_C, _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C, _KEY_C, _KEY_C,
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
   _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C, _KEY_C,
   _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C, _EQ_C,
+  _KEY_C, _KEY_C, _KEY_C, _KEY_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C, _OSC_C,
+  _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C,
 ]);
 
 // Source ids in display order (envelopes, LFOs, macros, then key sources)
@@ -990,142 +998,31 @@ export function envSourceId(e) {
 export function lfoSourceId(l) {
   return l < 4 ? 4 + l : 11 + l;
 }
+// Second output of LFO l: the Path curve's x, the chaos attractor's second axis
+export function lfoYSourceId(l) {
+  return 62 + l;
+}
 export function macroSourceId(m) {
   return m < 4 ? 8 + m : 17 + m;
 }
 
-export const FX_MODULE_NAMES = Object.freeze([
-  'Distortion', 'Hyper / Dimension', 'OTT', 'Delay', 'Chorus', 'Flanger', 'Phaser', 'Reverb',
-  'Compressor', 'EQ', 'Freq Shifter', 'Filter', 'Utility',
-]);
+// Rack module names in module id order (engine param_meta::FX_MODULE_NAMES)
+export const FX_MODULE_NAMES = [];
 export const FX_SPLIT_NAMES = Object.freeze(['All', 'Highs', 'Lows', 'Mid', 'Side']);
 export const ARP_MODE_NAMES = Object.freeze(['Up', 'Down', 'Up-Down', 'Random', 'As Played']);
 export const ARP_RATE_NAMES = Object.freeze(['1/4', '1/8', '1/8T', '1/16', '1/16T', '1/32']);
 
-// Extended FX params from 1440: [name, min, max, default, unit, log, modulatable]
-export const FX_EXT_DEFS = Object.freeze([
-  ['Chorus On', 0, 1, 0, '', false, false], ['Chorus Rate', 0.05, 8, 0.8, 'Hz', true, true], ['Chorus Depth', 0, 1, 0.4, '%', false, true], ['Chorus Mix', 0, 1, 0.4, '%', false, true], null,
-  ['Flanger On', 0, 1, 0, '', false, false], ['Flanger Rate', 0.02, 5, 0.25, 'Hz', true, true], ['Flanger Depth', 0, 1, 0.6, '%', false, true], ['Flanger Feedback', -0.95, 0.95, 0.5, '%', false, true], ['Flanger Mix', 0, 1, 0.5, '%', false, true],
-  ['Phaser On', 0, 1, 0, '', false, false], ['Phaser Rate', 0.02, 8, 0.4, 'Hz', true, true], ['Phaser Depth', 0, 1, 0.7, '%', false, true], ['Phaser Feedback', 0, 0.95, 0.5, '%', false, true], ['Phaser Mix', 0, 1, 0.5, '%', false, true],
-  ['Reverb On', 0, 1, 0, '', false, false], ['Reverb Size', 0, 1, 0.5, '%', false, true], ['Reverb Damp', 0, 1, 0.4, '%', false, true], ['Reverb Width', 0, 1, 1, '%', false, true], ['Reverb Mix', 0, 1, 0.2, '%', false, true],
-  ['Comp On', 0, 1, 0, '', false, false], ['Comp Threshold', -60, 0, -18, 'dB', false, true], ['Comp Ratio', 1, 20, 4, '', false, true], ['Comp Attack', 0.1, 200, 10, 'ms', true, true], ['Comp Release', 5, 1000, 120, 'ms', true, true],
-  ['Comp Makeup', 0, 24, 0, 'dB', false, true], null, null, null, null,
-  ['FX EQ On', 0, 1, 0, '', false, false], ['FX EQ Low Gain', -18, 18, 0, 'dB', false, true], ['FX EQ Low Freq', 30, 600, 120, 'Hz', true, true], ['FX EQ Mid Gain', -18, 18, 0, 'dB', false, true], ['FX EQ Mid Freq', 100, 8000, 800, 'Hz', true, true],
-  ['FX EQ Mid Q', 0.3, 8, 1, '', false, true], ['FX EQ High Gain', -18, 18, 0, 'dB', false, true], ['FX EQ High Freq', 1000, 16000, 5000, 'Hz', true, true], null, null,
-  ['Shifter On', 0, 1, 0, '', false, false], ['Shifter Hz', -1000, 1000, 20, 'Hz', false, true], ['Shifter Feedback', 0, 0.9, 0, '%', false, true], ['Shifter Mix', 0, 1, 0.5, '%', false, true], null,
-]);
-export const DEFAULT_FX_ORDER = Object.freeze([9, 8, 0, 4, 5, 6, 1, 2, 10, 3, 7, 11, 12]);
-
-// the reference synth rack params from 2000 (mirrors FX2 in crates/dsp/src/fx.rs): [offset, name, min, max, default, unit, log, type]
-export const FX2_DEFS = Object.freeze((() => {
-  const d = [];
-  for (let m = 0; m < 13; m++) {
-    d.push([m, `${FX_MODULE_NAMES[m]} Bypass`, 0, 1, 0, '', false, 'bool']);
-    d.push([16 + m, `${FX_MODULE_NAMES[m]} Level`, -24, 12, 0, 'dB', false, 'float']);
-    d.push([32 + m, `${FX_MODULE_NAMES[m]} Bus`, 0, 2, 0, '', false, 'enum']);
-  }
-  d.push(
-    [48, 'FX Slot 12', 0, 12, 11, '', false, 'enum'], [49, 'FX Slot 13', 0, 12, 12, '', false, 'enum'],
-    [53, 'Filter On', 0, 1, 0, '', false, 'bool'], [54, 'Utility On', 0, 1, 0, '', false, 'bool'],
-    [55, 'Filter Split', 0, 4, 0, '', false, 'enum'], [56, 'Utility Split', 0, 4, 0, '', false, 'enum'],
-    [58, 'Bus 1 Send', 0, 1, 0, '%', false, 'float'], [59, 'Bus 1 Level', -24, 12, 0, 'dB', false, 'float'],
-    [60, 'Bus 2 Send', 0, 1, 0, '%', false, 'float'], [61, 'Bus 2 Level', -24, 12, 0, 'dB', false, 'float'],
-    [62, 'Comp Mix', 0, 1, 1, '%', false, 'float'],
-    [70, 'Dist Filter', 0, 2, 0, '', false, 'enum'], [71, 'Dist Filter Type', 0, 1, 0, '%', false, 'float'],
-    [72, 'Dist Filter Freq', 20, 20000, 425, 'Hz', true, 'float'], [73, 'Dist Filter Q', 0.5, 12, 1.9, '', true, 'float'],
-    [76, 'Hyper Rate', 0, 1, 0.5, '%', false, 'float'], [77, 'Hyper Unison', 0, 7, 4, '', false, 'int'], [78, 'Hyper Retrig', 0, 1, 0, '', false, 'bool'],
-    [80, 'Multiband X-Low', 40, 1000, 160, 'Hz', true, 'float'], [81, 'Multiband X-High', 1000, 12000, 2400, 'Hz', true, 'float'],
-    [82, 'Multiband Low Gain', -12, 12, 0, 'dB', false, 'float'], [83, 'Multiband Mid Gain', -12, 12, 0, 'dB', false, 'float'], [84, 'Multiband High Gain', -12, 12, 0, 'dB', false, 'float'],
-    [86, 'Delay Mode', 0, 2, 1, '', false, 'enum'], [87, 'Delay Link', 0, 1, 1, '', false, 'bool'],
-    [88, 'Delay L Scale', 0.5, 2, 1, '', false, 'float'], [89, 'Delay R Scale', 0.5, 2, 0.75, '', false, 'float'],
-    [90, 'Delay R Time', 20, 900, 250, 'ms', false, 'float'], [91, 'Delay BPM Sync', 0, 1, 0, '', false, 'bool'],
-    [92, 'Delay L Division', 0, 5, 2, '', false, 'enum'], [93, 'Delay R Division', 0, 5, 2, '', false, 'enum'],
-    [94, 'Delay Filter Freq', 40, 12000, 700, 'Hz', true, 'float'], [95, 'Delay Filter Q', 0, 1, 0.2, '%', false, 'float'],
-    [98, 'Chorus Delay 1', 0.5, 30, 12, 'ms', false, 'float'], [99, 'Chorus Delay 2', 0.5, 30, 17, 'ms', false, 'float'],
-    [100, 'Chorus Feedback', 0, 0.95, 0, '%', false, 'float'], [101, 'Chorus LPF', 200, 20000, 20000, 'Hz', true, 'float'],
-    [104, 'Flanger Phase', 0, 1, 0.25, 'deg', false, 'float'],
-    [106, 'Phaser Poles', 2, 12, 6, '', false, 'int'], [107, 'Phaser Freq', 20, 2000, 220, 'Hz', true, 'float'], [108, 'Phaser Phase', 0, 1, 0.2, 'deg', false, 'float'],
-    [110, 'Reverb Lo Cut', 0, 1, 0, '%', false, 'float'], [111, 'Reverb Hi Cut', 0, 1, 0, '%', false, 'float'], [112, 'Reverb Pre-Delay', 0, 250, 0, 'ms', false, 'float'],
-    [116, 'FX EQ Low Type', 0, 2, 0, '', false, 'enum'], [117, 'FX EQ Low Q', 0.3, 8, 0.707, '', true, 'float'],
-    [118, 'FX EQ High Type', 0, 2, 0, '', false, 'enum'], [119, 'FX EQ High Q', 0.3, 8, 0.707, '', true, 'float'],
-    [126, 'FX Filter Type', 0, 86, 0, '', false, 'enum'], [127, 'FX Filter Cutoff', 20, 20000, 1200, 'Hz', true, 'float'],
-    [128, 'FX Filter Res', 0, 1, 0.2, '%', false, 'float'], [129, 'FX Filter Drive', 0, 1, 0, '%', false, 'float'],
-    [130, 'FX Filter Var', 0, 1, 0, '%', false, 'float'], [132, 'FX Filter Mix', 0, 1, 1, '%', false, 'float'],
-    [136, 'Utility Invert L', 0, 1, 0, '', false, 'bool'], [137, 'Utility Invert R', 0, 1, 0, '', false, 'bool'],
-    [138, 'Utility LPF', 200, 20000, 20000, 'Hz', true, 'float'], [139, 'Utility HPF', 20, 2000, 20, 'Hz', true, 'float'],
-    [140, 'Utility Mono Bass', 0, 1, 0, '', false, 'bool'], [141, 'Utility Mono Freq', 20, 500, 120, 'Hz', true, 'float'],
-    [142, 'Utility Width', 0, 2, 1, '%', false, 'float'], [143, 'Utility Pan', -1, 1, 0, '', false, 'float'], [144, 'Utility Mix', 0, 1, 1, '%', false, 'float'],
-  );
-  d.push(
-    [150, 'Reverb Pre-Delay Sync', 0, 1, 0, '', false, 'bool'], [151, 'Reverb Pre-Delay Division', 0, 5, 3, '', false, 'enum'],
-    [152, 'Chorus Sync', 0, 1, 0, '', false, 'bool'], [153, 'Chorus Division', 0, 6, 3, '', false, 'enum'],
-    [154, 'Flanger Sync', 0, 1, 0, '', false, 'bool'], [155, 'Flanger Division', 0, 6, 3, '', false, 'enum'],
-    [156, 'Phaser Sync', 0, 1, 0, '', false, 'bool'], [157, 'Phaser Division', 0, 6, 3, '', false, 'enum'],
-    [158, 'Chorus Swing', 0, 1, 0, '%', false, 'float'], [159, 'Flanger Swing', 0, 1, 0, '%', false, 'float'], [160, 'Phaser Swing', 0, 1, 0, '%', false, 'float'],
-    [161, 'Dist Filter Key Track', 0, 1, 0, '%', false, 'float'], [162, 'FX Filter Key Track', 0, 1, 0, '%', false, 'float'],
-    [163, 'Comp Mix Compensated', 0, 1, 0, '', false, 'bool'],
-    [164, 'Bypass All MAIN', 0, 1, 0, '', false, 'bool'], [165, 'Bypass All BUS 1', 0, 1, 0, '', false, 'bool'], [166, 'Bypass All BUS 2', 0, 1, 0, '', false, 'bool'],
-  );
-  return d;
-})());
-
-// Continuous rack params (offsets from 2000) the matrix can drive, mirrors fx_mod_spec() in crates/dsp/src/fx.rs
-const FX2_MOD_OFFSETS = new Set([
-  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 58, 59, 60, 61, 62, 71, 72, 73, 76, 80, 81, 82, 83, 84,
-  88, 89, 90, 94, 95, 98, 99, 100, 101, 104, 107, 108, 110, 111, 112, 117, 119, 127, 128, 129, 130, 132,
-  138, 139, 141, 142, 143, 144, 158, 159, 160, 161, 162,
-]);
-
-// Mirrors is_mod_dest() in crates/dsp/src/modulation.rs
-const FX2_SWITCH_OFFSETS = new Set([
-  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 53, 54, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
-  55, 56, 70, 77, 78, 86, 87, 91, 92, 93, 106, 116, 118, 126, 136, 137, 140,
-  150, 151, 152, 153, 154, 155, 156, 157, 163, 164, 165, 166,
-]);
-// FX buttons and selectors the matrix can drive (engine: fx_switch_spec)
-export function isFxSwitchDest(id) {
-  const n = Number(id) | 0;
-  if (n === 270 || n === 271 || n === 275 || n === 280 || n === 283) return true;
-  if (n >= 1420 && n <= 1430) return true;
-  if (n >= 1440 && n <= 1484) return (n - 1440) % 5 === 0 && !!FX_EXT_DEFS[n - 1440] && !FX_EXT_DEFS[n - 1440][6];
-  if (n >= 2000 && n <= 2199) return FX2_SWITCH_OFFSETS.has(n - 2000);
-  return false;
+// 0 not a destination, 1 continuous, 2 button or selector (engine: matrix::dest_kind)
+export function modDestKind(id) {
+  if (_mx) return _mx.mod_dest_kind(Number(id) >>> 0);
+  const m = PARAM_META[Number(id) | 0];
+  return m && m.mod ? (m.fxSwitch ? 2 : 1) : 0;
 }
-// Dynamic EQ params reached through the EQ's own params (engine: eq_mod_spec); toggles flagged separately
-const EQ_BAND_MOD_FIELDS = new Set([4, 9, 10, 11, 12, 13, 14, 15, 16, 17, 23, 24, 25, 27]);
-const EQ_BAND_SWITCH_FIELDS = new Set([0, 7, 20, 22, 26]);
-export function isEqSwitchDest(id) {
-  const n = Number(id) | 0;
-  if (n === 410 || n === 411 || n === 412 || n === 415) return true;
-  return n >= 500 && n <= 709 && EQ_BAND_SWITCH_FIELDS.has((n - 500) % 30);
-}
-export function isEqParamDest(id) {
-  const n = Number(id) | 0;
-  if ([401, 402, 403, 404, 405, 406, 407, 408, 413, 416, 419, 420].includes(n) || isEqSwitchDest(n)) return true;
-  if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30) || EQ_BAND_MOD_FIELDS.has((n - 500) % 30);
-  return false;
-}
-export function isEnvDest(id) {
-  const n = Number(id) | 0;
-  return ((n >= 200 && n <= 229) || (n >= 290 && n <= 297)) && n % 10 <= 6;
-}
-
 export function isModDest(id) {
-  const n = Number(id) | 0;
-  if (isFxSwitchDest(n) || isEqParamDest(n) || isEnvDest(n)) return true;
-  if (n === 4 || n === 402 || (n >= 10 && n <= 17)) return true;
-  if (n >= 3700 && n <= 3702) return true;
-  if (n >= 100 && n <= 159) return [5, 6, 8, 9, 10, 14, 16, 17, 18].includes((n - 100) % 20);
-  if (n === 163 || n === 164 || n === 172 || n === 173) return true;
-  if (n >= 180 && n <= 199) return (n % 10 >= 2 && n % 10 <= 6) || n % 10 === 8;
-  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return n % 10 === 3 || n % 10 >= 6;
-  if (n >= 1440 && n <= 1484) return !!(FX_EXT_DEFS[n - 1440] && FX_EXT_DEFS[n - 1440][6]);
-  if (n >= 270 && n <= 287) return [272, 273, 274, 276, 277, 278, 279, 281, 282, 284, 285, 286, 287].includes(n);
-  if (n === 1431) return true;
-  if (n >= 2000 && n <= 2199) return FX2_MOD_OFFSETS.has(n - 2000);
-  if (n >= 500 && n <= 709) return [2, 3, 8].includes((n - 500) % 30);
-  if (n >= 2600 && n < 2808) return [2, 3, 4, 5, 6, 9, 12, 13, 14, 15].includes((n - 2600) % 16);
-  return false;
+  return modDestKind(id) !== 0;
+}
+export function isModSwitchDest(id) {
+  return modDestKind(id) === 2;
 }
 
 // ModDest enum values used by version 1 patch files -> parameter ids
@@ -1230,15 +1127,13 @@ export const EQ_BAND_CHANNELS = Object.freeze([
   'Right / Side',
 ]);
 
-// Logarithmic frequency mapping matching Rust crates/dsp/src/math.rs:220-227
+// Logarithmic 20 Hz..20 kHz mapping of the engine (math::norm_to_freq / freq_to_norm)
 export function normToFreq(t) {
-  const clamped = Math.max(0, Math.min(1, Number(t) || 0));
-  return 20.0 * Math.pow(1000.0, clamped);
+  return _pmEx.engine_norm_to_freq(Number(t) || 0);
 }
 
 export function freqToNorm(hz) {
-  const clamped = Math.max(20.0, Math.min(20000.0, Number(hz) || 20.0));
-  return Math.log10(clamped / 20.0) / 3.0;
+  return _pmEx.engine_freq_to_norm(Number(hz) || 20);
 }
 
 export function freqToNoteName(hz) {
@@ -1252,410 +1147,107 @@ export function freqToNoteName(hz) {
   return name + octave;
 }
 
-// Build authoritative PARAM_META map (0..=751)
-export const PARAM_META = (function buildParamMeta() {
-  const meta = {};
-  const def = (id, name, min, max, dflt, step, unit, log, type) => {
-    meta[id] = {
+// Filled from the engine tables by installEngineTables(), before any UI mounts.
+export const PARAM_META = {};
+export const MOD_DEST_IDS = [];
+export const MOD_DEST_GROUPS = [];
+// Named telemetry offsets (crates/dsp/src/telemetry.rs), e.g. TELE.meterOutL
+export const TELE = {};
+// Filter type menu: [{ label, types: [{ id, name, v }] }], v = label of the type's VAR knob
+export const FILTER_TYPE_GROUPS = [];
+export const FILTER_TYPE_ORDER = [];
+// Factory FX module presets: [{ index, module, name }]
+export const FX_MODULE_PRESET_LIST = [];
+export const EQ_EDGE_SLOPES = [];
+export const EQ_BAND_SLOPES = [];
+
+const _PM_KINDS = ['float', 'int', 'enum', 'bool'];
+const _PM_T = { PARAMS: 0, UNITS: 1, FX_MODULES: 2, TELEMETRY: 3, FILTER_TYPES: 4, FX_MODULE_PRESETS: 5, EQ_EDGE: 6, EQ_BAND: 7 };
+let _pmEx = null;
+
+function _pmTable(ex, kind) {
+  const p = ex.engine_table_ptr(kind);
+  const n = ex.engine_table_len(kind);
+  const tp = ex.engine_table_text_ptr(kind);
+  const tn = ex.engine_table_text_len(kind);
+  const nums = n ? new Float64Array(ex.memory.buffer, p, n).slice() : new Float64Array(0);
+  const text = tn ? new TextDecoder().decode(new Uint8Array(ex.memory.buffer, tp, tn).slice()).split('\n') : [];
+  return { nums, text };
+}
+
+function _pmInstallParams(ex) {
+  const units = _pmTable(ex, _PM_T.UNITS).text;
+  const { nums, text } = _pmTable(ex, _PM_T.PARAMS);
+  for (let i = 0; i * 8 < nums.length; i++) {
+    const r = i * 8;
+    const flags = nums[r + 6];
+    const id = nums[r];
+    PARAM_META[id] = Object.freeze({
       id,
-      name,
-      min,
-      max,
-      default: dflt,
-      step: step || 0,
-      unit: unit || '',
-      log: !!log,
-      type: type || 'float',
-    };
-  };
+      name: text[i],
+      min: nums[r + 1],
+      max: nums[r + 2],
+      default: nums[r + 3],
+      step: nums[r + 4],
+      unit: units[nums[r + 5]] || '',
+      log: !!(flags & 4),
+      type: _PM_KINDS[flags & 3],
+      mod: !!(flags & 8),
+      fxSwitch: !!(flags & 16),
+    });
+  }
+  Object.freeze(PARAM_META);
+}
 
-  // Global 0..13
-  def(0, 'Master Gain', 0, 1.5, 0.78, 0.01, '%', false, 'float');
-  def(1, 'BPM', 40, 240, 128, 0.5, 'BPM', false, 'float');
-  def(2, 'Mono Mode', 0, 1, 1, 1, '', false, 'bool');
-  def(3, 'Glide Time', 0, 1500, 105, 1, 'ms', false, 'float');
-  def(1800, 'Mod Wheel', 0, 1, 0, 0.005, '%', false, 'float');
-  def(1801, 'Aftertouch', 0, 1, 0, 0.005, '%', false, 'float');
-  def(1803, 'Porta Curve', -1, 1, 0.5, 0.01, '', false, 'float');
-  def(1804, 'Porta Scaled', 0, 1, 0, 1, '', false, 'bool');
-  def(1805, 'Note Source Follows Porta', 0, 1, 0, 1, '', false, 'bool');
-  for (let e = 0; e < 4; e++) def(1806 + e, `ENV ${e + 1} Legato Inverted`, 0, 1, 0, 1, '', false, 'bool');
-  def(1852, 'Disable Smoothing', 0, 1, 0, 1, '', false, 'bool');
-  for (let o = 0; o < 3; o++) def(1810 + o, `OSC ${'ABC'[o]} Unison Stack`, 0, 8, 0, 1, '', false, 'enum');
-  for (let s = 0; s < MOD_SLOT_COUNT; s++) def(matrixOutputParam(s), `Matrix ${s + 1} Output`, 0, 1, 1, 0.01, '%', false, 'float');
-  def(2400, 'Velocity > Amp', 0, 1, 0, 0.01, '%', false, 'float');
-  def(2401, 'Polyphony', 1, 16, 8, 1, '', false, 'int');
-  def(2402, 'Limit Same Note Poly', 0, 1, 0, 1, '', false, 'bool');
-  def(2403, 'Voice Steal Priority', 0, 4, 0, 1, '', false, 'enum');
-  def(2404, 'Sub Route', 0, 5, 3, 1, '', false, 'enum');
-  for (let e = 0; e < 4; e++) {
-    def(2410 + e * 3, `ENV ${e + 1} Attack Curve`, -1, 1, 0, 0.01, '', false, 'float');
-    def(2411 + e * 3, `ENV ${e + 1} Decay Curve`, -1, 1, 0, 0.01, '', false, 'float');
-    def(2412 + e * 3, `ENV ${e + 1} Release Curve`, -1, 1, 0, 0.01, '', false, 'float');
-  }
-  for (let o = 0; o < 3; o++) {
-    const b = 2200 + o * 12;
-    const p = `OSC ${'ABC'[o]} Sample`;
-    def(b, `${p} Start`, 0, 1, 0, 0.001, '%', false, 'float');
-    def(b + 1, `${p} End`, 0, 1, 1, 0.001, '%', false, 'float');
-    def(b + 2, `${p} Loop Mode`, 0, 4, 0, 1, '', false, 'enum');
-    def(b + 3, `${p} Loop Start`, 0, 1, 0, 0.001, '%', false, 'float');
-    def(b + 4, `${p} Loop End`, 0, 1, 1, 0.001, '%', false, 'float');
-    def(b + 5, `${p} Reverse`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 6, `${p} Key Track`, 0, 1, 1, 1, '', false, 'bool');
-    def(b + 7, `${p} Root Note`, 0, 127, 36, 1, '', false, 'int');
-    def(b + 8, `${p} Tempo Sync`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 9, `${p} Source BPM`, 0, 400, 0, 0.1, 'BPM', false, 'float');
-    def(b + 10, `OSC ${'ABC'[o]} Pack Wavetable`, 0, 999999, 0, 1, '', false, 'int');
-    def(b + 11, `${p} Pack Item`, 0, 999999, 0, 1, '', false, 'int');
-  }
-  for (let o = 0; o < 3; o++) {
-    const b = 2500 + o * 20;
-    const p = `OSC ${'ABC'[o]}`;
-    def(b, `${p} Scan`, -2, 2, 1, 0.005, 'x', false, 'float');
-    def(b + 1, `${p} Unison Mode`, 0, 4, 0, 1, '', false, 'enum');
-    def(b + 2, `${p} Unison Range`, 0, 48, 2, 0.1, 'st', false, 'float');
-    def(b + 3, `${p} Unison WT Pos`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 4, `${p} Unison Warp 1`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 5, `${p} Unison Warp 2`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 6, `${p} Unison Start`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 7, `${p} Unison Span`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 8, `${p} Grain Density`, 0.5, 500, 30, 0.5, 'Hz', true, 'float');
-    def(b + 9, `${p} Grain Length`, 2, 2000, 100, 1, 'ms', true, 'float');
-    ['Offset', 'Dir', 'Pitch', 'Length', 'Pan', 'Level'].forEach((n, k) =>
-      def(b + 10 + k, `${p} Grain Rand ${n}`, 0, 1, 0, 0.005, '%', false, 'float'));
-    def(b + 16, `${p} Grain Window`, 0, 9, 0, 1, '', false, 'enum');
-    def(b + 17, `${p} Spectral Cut`, 0, 1, 1, 0.005, '%', false, 'float');
-    def(b + 18, `${p} Spectral Filter`, 0, 4, 0, 1, '', false, 'enum');
-    def(b + 19, `${p} Spectral Mix`, 0, 1, 1, 0.005, '%', false, 'float');
-  }
-  // Mixer 2300..2345 (channel order SUB, OSC A, OSC B, OSC C, NOISE, FILTER 1, FILTER 2), matrix aux curve 2360..2391
-  MIX_CHANNEL_NAMES.forEach((n, c) => {
-    if (c < 5) def(2300 + c, `${n} Filter Balance`, 0, 1, 0.5, 0.01, '%', false, 'float');
-    def(2310 + c * 2, `${n} Bus 1 Send`, 0, 1, 0, 0.01, '%', false, 'float');
-    def(2311 + c * 2, `${n} Bus 2 Send`, 0, 1, 0, 0.01, '%', false, 'float');
+function _pmInstallMenus(ex) {
+  FX_MODULE_NAMES.push(..._pmTable(ex, _PM_T.FX_MODULES).text);
+  const tl = _pmTable(ex, _PM_T.TELEMETRY);
+  tl.text.forEach((k, i) => {
+    TELE[k] = tl.nums[i];
   });
-  def(2305, 'SUB Route', 0, 5, 0, 1, '', false, 'enum');
-  for (let f = 0; f < 2; f++) {
-    def(2330 + f, `Filter ${f + 1} Level`, -36, 12, 0, 0.1, 'dB', false, 'float');
-    def(2332 + f, `Filter ${f + 1} Output`, 0, 2, 0, 1, '', false, 'enum');
-    def(2340 + f, `Bus ${f + 1} Level`, -36, 12, 0, 0.1, 'dB', false, 'float');
-    def(2342 + f, `Bus ${f + 1} Output`, 0, 1, 0, 1, '', false, 'enum');
-  }
-  def(2344, 'Main Level', -48, 3, 0, 0.1, 'dB', false, 'float');
-  def(2345, 'Direct Level', -48, 3, 0, 0.1, 'dB', false, 'float');
-  for (let s = 0; s < MOD_SLOT_COUNT; s++) def(matrixAuxCurveParam(s), `Matrix ${s + 1} Aux Curve`, -1, 1, 0, 0.01, '', false, 'float');
-  def(18, 'Legato', 0, 1, 0, 1, '', false, 'bool');
-  def(19, 'Porta Always', 0, 1, 1, 1, '', false, 'bool');
-  def(4, 'Pitch Bend', -24, 24, 0, 0.1, 'st', false, 'float');
-  def(5, 'Filter Series', 0, 1, 1, 1, '', false, 'bool');
-  def(8, 'Pattern Play', 0, 1, 0, 1, '', false, 'bool');
-  def(9, 'Pattern Index', 0, 4, 0, 1, '', false, 'enum');
-  for (let m = 0; m < 8; m++) {
-    def(10 + m, `Macro ${m + 1}`, 0, 1, 0, 0.005, '%', false, 'float');
-  }
+  const ft = _pmTable(ex, _PM_T.FILTER_TYPES);
+  const info = ft.text.map((line) => line.split('\t'));
+  ft.nums.forEach((id) => {
+    const [name, label, v] = info[id];
+    let g = FILTER_TYPE_GROUPS[FILTER_TYPE_GROUPS.length - 1];
+    if (!g || g.label !== label) FILTER_TYPE_GROUPS.push((g = { label, types: [] }));
+    const t = Object.freeze({ id, name, v });
+    g.types.push(t);
+    FILTER_TYPE_ORDER.push(t);
+  });
+  const mp = _pmTable(ex, _PM_T.FX_MODULE_PRESETS);
+  mp.text.forEach((name, index) => FX_MODULE_PRESET_LIST.push(Object.freeze({ index, module: mp.nums[index], name })));
+  EQ_EDGE_SLOPES.push(..._pmTable(ex, _PM_T.EQ_EDGE).nums);
+  EQ_BAND_SLOPES.push(..._pmTable(ex, _PM_T.EQ_BAND).nums);
+  [FX_MODULE_NAMES, FILTER_TYPE_GROUPS, FILTER_TYPE_ORDER, FX_MODULE_PRESET_LIST, EQ_EDGE_SLOPES, EQ_BAND_SLOPES, TELE].forEach(Object.freeze);
+}
 
-  // OSC A/B/C (100..159)
-  const oscLabels = ['OSC A', 'OSC B', 'OSC C'];
-  for (let i = 0; i < 3; i++) {
-    const b = 100 + i * 20;
-    const p = oscLabels[i];
-    def(b + 0, `${p} Enabled`, 0, 1, i === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${p} Mode`, 0, 4, 0, 1, '', false, 'enum');
-    def(b + 2, `${p} Bank`, 0, 8, 0, 1, '', false, 'enum');
-    def(b + 3, `${p} Octave`, -4, 4, 0, 1, 'oct', false, 'int');
-    def(b + 4, `${p} Semitone`, -12, 12, 0, 1, 'st', false, 'int');
-    def(b + 5, `${p} Fine`, -100, 100, 0, 1, 'ct', false, 'float');
-    def(b + 6, `${p} WT Pos`, 0, 1, 0.25, 0.005, '%', false, 'float');
-    def(b + 7, `${p} Unison`, 1, 16, 1, 1, '', false, 'int');
-    def(b + 8, `${p} Detune`, 0, 1, 0.22, 0.005, '%', false, 'float');
-    def(b + 9, `${p} Blend`, 0, 1, 0.75, 0.005, '%', false, 'float');
-    def(b + 10, `${p} Spread`, 0, 1, 0.65, 0.005, '%', false, 'float');
-    def(b + 11, `${p} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
-    def(b + 12, `${p} Phase Rand`, 0, 1, 0.15, 0.005, '%', false, 'float');
-    def(b + 13, `${p} Warp 1 Mode`, 0, 33, 0, 1, '', false, 'enum');
-    def(b + 14, `${p} Warp 1 Amt`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 15, `${p} Warp 2 Mode`, 0, 33, 0, 1, '', false, 'enum');
-    def(b + 16, `${p} Warp 2 Amt`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 17, `${p} Pan`, -1, 1, 0, 0.01, '', false, 'float');
-    def(b + 18, `${p} Level`, 0, 1.25, 0.8, 0.005, '%', false, 'float');
-    def(b + 19, `${p} Route`, 0, 5, 0, 1, '', false, 'enum');
-  }
+// Reads the engine's metadata tables (any instance of the wasm module). Safe to call more than once.
+export function installEngineTables(ex) {
+  if (_pmEx) return;
+  _pmEx = ex;
+  _mx = ex;
+  MOD_SLOT_COUNT = ex.mod_slot_count();
+  _pmInstallParams(ex);
+  _pmInstallMenus(ex);
+  MOD_DEST_IDS.push(...Object.keys(PARAM_META).map(Number).filter(isModDest).sort((x, y) => x - y));
+  const groups = new Map();
+  MOD_DEST_IDS.forEach((id) => {
+    const g = modDestGroupIndex(id);
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(id);
+  });
+  const synth = ['Global & Macros', 'Oscillators', 'Sub & Noise', 'Filters', 'LFOs', 'Dynamic EQ', 'Envelopes'];
+  const label = (g) => (g < 100 ? synth[g] : g - 100 < FX_MODULE_NAMES.length ? `FX · ${FX_MODULE_NAMES[g - 100]}` : 'FX · Output & Buses');
+  [...groups.keys()].sort((x, y) => x - y).forEach((g) => MOD_DEST_GROUPS.push(Object.freeze([label(g), Object.freeze(groups.get(g))])));
+  Object.freeze(MOD_DEST_IDS);
+  Object.freeze(MOD_DEST_GROUPS);
+}
 
-  // Sub (160..165)
-  def(160, 'Sub Enabled', 0, 1, 1, 1, '', false, 'bool');
-  def(161, 'Sub Shape', 0, 5, 0, 1, '', false, 'enum');
-  def(162, 'Sub Octave', -3, 2, -1, 1, 'oct', false, 'int');
-  def(163, 'Sub Level', 0, 1.25, 0.75, 0.005, '%', false, 'float');
-  def(164, 'Sub Pan', -1, 1, 0, 0.01, '', false, 'float');
-  def(165, 'Sub Direct Out', 0, 1, 1, 1, '', false, 'bool');
-
-  // Noise (170..175)
-  def(170, 'Noise Enabled', 0, 1, 0, 1, '', false, 'bool');
-  def(171, 'Noise Type', 0, 3, 3, 1, '', false, 'enum');
-  def(172, 'Noise Level', 0, 1, 0.25, 0.005, '%', false, 'float');
-  def(173, 'Noise Pitch', 0, 1, 0.55, 0.005, '%', false, 'float');
-  def(174, 'Noise One-Shot', 0, 1, 1, 1, '', false, 'bool');
-  def(175, 'Noise Route', 0, 5, 0, 1, '', false, 'enum');
-
-  // Filters 1 & 2 (180..199)
-  for (let f = 0; f < 2; f++) {
-    const b = 180 + f * 10;
-    const lbl = `Filter ${f + 1}`;
-    def(b + 0, `${lbl} Enabled`, 0, 1, f === 0 ? 1 : 0, 1, '', false, 'bool');
-    def(b + 1, `${lbl} Type`, 0, 86, 1, 1, '', false, 'enum');
-    def(b + 2, `${lbl} Cutoff`, 20, 20000, 1400, 1, 'Hz', true, 'float');
-    def(b + 3, `${lbl} Res`, 0, 0.98, 0.25, 0.005, '%', false, 'float');
-    def(b + 4, `${lbl} Drive`, 0, 1, 0.15, 0.005, '%', false, 'float');
-    def(b + 5, `${lbl} Fat`, 0, 1, 0.2, 0.005, '%', false, 'float');
-    def(b + 6, `${lbl} Mix`, 0, 1, 1.0, 0.005, '%', false, 'float');
-    def(b + 7, `${lbl} Keytrack`, 0, 1, 0.25, 0.005, '%', false, 'float');
-    def(b + 8, `${lbl} Pan`, 0, 1, 0.5, 0.005, '%', false, 'float');
-    def(b + 9, `${lbl} Drive Clean`, 0, 1, 0, 1, '', false, 'bool');
-  }
-
-  // Envelopes 1..3 (200..224)
-  for (let e = 0; e < 4; e++) {
-    const b = e < 3 ? 200 + e * 10 : 290;
-    const lbl = `ENV ${e + 1}`;
-    def(b + 0, `${lbl} Attack`, 0.5, 5000, 4, 0.5, 'ms', true, 'float');
-    def(b + 1, `${lbl} Hold`, 0, 2000, 0, 1, 'ms', false, 'float');
-    def(b + 2, `${lbl} Decay`, 5, 8000, 350, 1, 'ms', true, 'float');
-    def(b + 3, `${lbl} Sustain`, 0, 1, 0.72, 0.005, '%', false, 'float');
-    def(b + 4, `${lbl} Release`, 5, 8000, 180, 1, 'ms', true, 'float');
-    def(b + 5, `${lbl} Delay`, 0, 2000, 0, 1, 'ms', false, 'float');
-    def(b + 6, `${lbl} Curve`, -1, 1, 0, 0.01, '', false, 'float');
-    def(b + 7, `${lbl} Loop`, 0, 1, 0, 1, '', false, 'bool');
-  }
-
-  // LFOs 1..4 (230..267)
-  for (let l = 0; l < 10; l++) {
-    const b = l < 4 ? 230 + l * 10 : 1100 + (l - 4) * 10;
-    const lbl = `LFO ${l + 1}`;
-    def(b + 8, `${lbl} Delay`, 0, 2000, 0, 1, 'ms', false, 'float');
-    def(b + 9, `${lbl} Rise`, 0, 4000, 0, 1, 'ms', false, 'float');
-    for (let i = 0; i < 16; i++) {
-      def(1200 + l * 16 + i, `${lbl} Point ${i + 1}`, 0, 1, 1 - i / 15, 0.01, '', false, 'float');
-    }
-    def(b + 0, `${lbl} Mode`, 0, 5, 0, 1, '', false, 'enum');
-    def(b + 1, `${lbl} Shape`, 0, 13, 0, 1, '', false, 'enum');
-    def(1360 + l * 4, `${lbl} Depth`, 0, 1, 1, 0.005, '%', false, 'float');
-    def(1361 + l * 4, `${lbl} Skew`, 0, 1, 0.5, 0.005, '%', false, 'float');
-    def(1362 + l * 4, `${lbl} Steps`, 0, 32, 0, 1, '', false, 'int');
-    def(1363 + l * 4, `${lbl} Invert`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 2, `${lbl} Trig`, 0, 2, 1, 1, '', false, 'enum');
-    def(b + 3, `${lbl} Rate`, 0.05, 1000, 2.0, 0.05, 'Hz', true, 'float');
-    def(b + 4, `${lbl} BPM Sync`, 0, 1, 1, 1, '', false, 'bool');
-    def(b + 5, `${lbl} Sync Div`, 0, 11, 4, 1, '', false, 'enum');
-    def(1700 + l * 8, `${lbl} Direction`, 0, 2, 0, 1, '', false, 'enum');
-    def(1701 + l * 8, `${lbl} Mono`, 0, 1, 0, 1, '', false, 'bool');
-    def(1702 + l * 8, `${lbl} Loopback`, 0, 1, 1, 0.005, '%', false, 'float');
-    def(1703 + l * 8, `${lbl} Trip/Dot`, 0, 2, 0, 1, '', false, 'enum');
-    def(1704 + l * 8, `${lbl} Host`, 0, 1, 1, 1, '', false, 'bool');
-    def(1780 + l, `${lbl} Graph`, 0, 1, 0, 1, '', false, 'bool');
-    def(1790 + l, `${lbl} Rate Trip/Dot Values`, 0, 3, 0, 1, '', false, 'int');
-    def(b + 6, `${lbl} Smooth`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 7, `${lbl} Phase`, 0, 1, 0, 0.005, 'deg', false, 'float');
-  }
-
-  // FX Rack (270..287)
-  def(270, 'Dist Enabled', 0, 1, 1, 1, '', false, 'bool');
-  def(271, 'Dist Type', 0, 11, 0, 1, '', false, 'enum');
-  def(272, 'Dist Drive', 0, 1, 0.35, 0.005, '%', false, 'float');
-  def(273, 'Dist Mix', 0, 1, 0.65, 0.005, '%', false, 'float');
-  def(274, 'Dist Split Hz', 20, 500, 110, 1, 'Hz', true, 'float');
-  def(275, 'Hyper Enabled', 0, 1, 1, 1, '', false, 'bool');
-  def(276, 'Hyper Mix', 0, 1, 0.28, 0.005, '%', false, 'float');
-  def(277, 'Hyper Detune', 0, 1, 0.35, 0.005, '%', false, 'float');
-  def(278, 'Dim Size', 0, 1, 0.3, 0.005, '%', false, 'float');
-  def(279, 'Dim Mix', 0, 1, 0.22, 0.005, '%', false, 'float');
-  def(280, 'OTT Enabled', 0, 1, 1, 1, '', false, 'bool');
-  def(281, 'OTT Depth', 0, 1, 0.35, 0.005, '%', false, 'float');
-  def(282, 'OTT Time', 0, 1, 0.35, 0.005, '%', false, 'float');
-  def(283, 'Delay Enabled', 0, 1, 0, 1, '', false, 'bool');
-  def(284, 'Delay Time', 20, 900, 250, 1, 'ms', false, 'float');
-  def(285, 'Delay Feedback', 0, 0.85, 0.35, 0.005, '%', false, 'float');
-  def(286, 'Delay Mix', 0, 1, 0.18, 0.005, '%', false, 'float');
-  def(287, 'Mono Below', 20, 300, 120, 1, 'Hz', true, 'float');
-
-  // Mod Matrix: 64 slots, 8 ids each from 800 (slots 33-64 from 3000)
-  for (let s = 0; s < MOD_SLOT_COUNT; s++) {
-    const b = matrixParam(s, 0);
-    def(b + 0, `Matrix ${s + 1} Source`, 0, MOD_SOURCE_NAMES.length - 1, 0, 1, '', false, 'enum');
-    def(b + 5, `Matrix ${s + 1} Aux`, 0, MOD_SOURCE_NAMES.length - 1, 0, 1, '', false, 'enum');
-    def(b + 7, `Matrix ${s + 1} Aux Invert`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 6, `Matrix ${s + 1} Curve`, -1, 1, 0, 0.01, '', false, 'float');
-    def(b + 1, `Matrix ${s + 1} Dest`, 0, 2199, 0, 1, '', false, 'int');
-    def(b + 2, `Matrix ${s + 1} Amount`, -1, 1, 0, 0.01, '%', false, 'float');
-    def(b + 3, `Matrix ${s + 1} Bipolar`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 4, `Matrix ${s + 1} Bypass`, 0, 1, 0, 1, '', false, 'bool');
-  }
-
-  // FX order, splitters and extended modules
-  for (let i = 0; i < 11; i++) {
-    def(1400 + i, `FX Slot ${i + 1}`, 0, 12, DEFAULT_FX_ORDER[i], 1, '', false, 'enum');
-    def(1420 + i, `${FX_MODULE_NAMES[i]} Split`, 0, 4, 0, 1, '', false, 'enum');
-  }
-  def(1431, 'FX Split Freq', 40, 2000, 200, 1, 'Hz', true, 'float');
-  for (let i = 0; i < FX_EXT_DEFS.length; i++) {
-    const d = FX_EXT_DEFS[i];
-    if (!d) continue;
-    def(1440 + i, d[0], d[1], d[2], d[3], d[2] - d[1] > 50 ? 1 : 0.005, d[4], d[5], d[0].endsWith(' On') ? 'bool' : 'float');
-  }
-  for (let i = 0; i < FX2_DEFS.length; i++) {
-    const d = FX2_DEFS[i];
-    def(2000 + d[0], d[1], d[2], d[3], d[4], d[7] === 'float' ? (d[3] - d[2] > 50 ? 1 : 0.005) : 1, d[5], d[6], d[7]);
-  }
-
-  // Arpeggiator
-  def(1500, 'Arp On', 0, 1, 0, 1, '', false, 'bool');
-  def(1501, 'Arp Mode', 0, 4, 0, 1, '', false, 'enum');
-  def(1502, 'Arp Rate', 0, 5, 3, 1, '', false, 'enum');
-  def(1503, 'Arp Octaves', 1, 4, 1, 1, '', false, 'int');
-  def(1504, 'Arp Gate', 0.01, 2, 1, 0.005, '%', false, 'float');
-  def(1505, 'Arp Swing', 0, 0.75, 0, 0.005, '%', false, 'float');
-  def(1506, 'Arp Latch', 0, 1, 0, 1, '', false, 'bool');
-  def(1900, 'Arp Shape', 0, 18, 0, 1, '', false, 'enum');
-  def(1901, 'Arp Rate Hz Mode', 0, 1, 0, 1, '', false, 'bool');
-  def(1902, 'Arp Rate', 0, 6, 4, 1, '', false, 'enum');
-  def(1903, 'Arp Rate Hz', 0.1, 50, 8, 0.01, 'Hz', true, 'float');
-  def(1904, 'Arp Triplet', 0, 1, 0, 1, '', false, 'bool');
-  def(1905, 'Arp Dotted', 0, 1, 0, 1, '', false, 'bool');
-  def(1906, 'Arp Shift', -24, 24, 0, 1, 'st', false, 'int');
-  def(1907, 'Arp Range', 0, 8, 0, 1, '', false, 'int');
-  def(1908, 'Arp Range Shape', 0, 17, 0, 1, '', false, 'enum');
-  def(1909, 'Arp Thru', 0, 1, 0, 1, '', false, 'bool');
-  def(1910, 'Arp Offset', -16, 16, 0, 1, '', false, 'int');
-  def(1911, 'Arp Repeats', 0, 16, 0, 1, '', false, 'int');
-  def(1912, 'Arp Chance', 0, 1, 1, 0.005, '%', false, 'float');
-  def(1913, 'Arp Chance Pre', 0, 1, 0, 1, '', false, 'bool');
-  def(1914, 'Arp Retrig Launch', 0, 1, 1, 1, '', false, 'bool');
-  def(1915, 'Arp Retrig Rate On', 0, 1, 0, 1, '', false, 'bool');
-  def(1916, 'Arp Retrig Rate', 0, 6, 0, 1, '', false, 'enum');
-  def(1917, 'Arp Retrig Note', 0, 1, 0, 1, '', false, 'bool');
-  def(1918, 'Arp Retrig First', 0, 1, 1, 1, '', false, 'bool');
-  def(1919, 'Arp Velocity On', 0, 1, 0, 1, '', false, 'bool');
-  def(1920, 'Arp Velocity Retrig', 0, 1, 0, 1, '', false, 'bool');
-  def(1921, 'Arp Velocity Decay', 0, 1, 0, 0.005, '%', false, 'float');
-  def(1922, 'Arp Velocity Target', 0, 1, 0.5, 0.005, '%', false, 'float');
-  def(1923, 'Arp Launch Quant', 0, 7, 1, 1, '', false, 'enum');
-  def(1924, 'Arp Slot', 0, 11, 0, 1, '', false, 'int');
-  def(1929, 'Clip On', 0, 1, 1, 1, '', false, 'bool');
-  def(1930, 'Clip Length', 1, 64, 16, 1, '', false, 'int');
-  def(1931, 'Clip KB Span', 0, 1, 0, 1, '', false, 'enum');
-  def(1932, 'Clip Transpose', -24, 24, 0, 1, 'st', false, 'int');
-  def(1933, 'Clip Mode', 0, 8, 0, 1, '', false, 'enum');
-  def(1934, 'Clip Time', 0, 6, 2, 1, '', false, 'enum');
-  def(1935, 'Clip Rate', 0, 4, 2, 1, '', false, 'enum');
-  def(1936, 'Clip Launch Quant', 0, 7, 1, 1, '', false, 'enum');
-  def(1937, 'Clip Retrig', 0, 1, 0, 1, '', false, 'bool');
-  def(1938, 'Clip Velo Trig', 0, 1, 0, 1, '', false, 'bool');
-  def(1939, 'Clip Note Gate', 0, 1, 1, 1, '', false, 'bool');
-  for (let n = 0; n < 60; n++) def(1940 + n, `Clip Note ${n + 1}`, 0, 16777216, 0, 1, '', false, 'int');
-  def(3500, 'Arp Lane On', 0, 1, 0, 1, '', false, 'bool');
-  ['OSC A', 'OSC B', 'OSC C'].forEach((p, i) => def(3700 + i, `${p} Coarse`, -64, 64, 0, 0.01, 'st', false, 'float'));
-  def(3501, 'Arp Lane Length', 1, 32, 16, 1, '', false, 'int');
-  for (let n = 0; n < 32; n++) def(3504 + n, `Arp Lane Step ${n + 1}`, 0, 262143, 0, 1, '', false, 'int');
-
-  // Clip sequencer
-  for (let st = 0; st < 32; st++) {
-    def(1600 + st * 2, `Clip ${st + 1} Note`, -1, 127, -1, 1, '', false, 'int');
-    def(1601 + st * 2, `Clip ${st + 1} Velocity`, 0, 1, 0.9, 0.01, '%', false, 'float');
-  }
-  def(1664, 'Clip Length', 1, 32, 16, 1, '', false, 'int');
-
-  // EQ Global (400..422)
-  def(400, 'EQ Enabled', 0, 1, 1, 1, '', false, 'bool');
-  def(401, 'EQ Dry/Wet', 0, 1, 1, 0.005, '%', false, 'float');
-  def(402, 'EQ Shift', -24, 24, 0, 0.1, 'st', false, 'float');
-  def(403, 'EQ Input Gain', -24, 24, 0, 0.1, 'dB', false, 'float');
-  def(404, 'EQ Output Gain', -24, 24, 0, 0.1, 'dB', false, 'float');
-  def(405, 'EQ Saturation', 0, 1, 0, 0.005, '%', false, 'float');
-  def(406, 'EQ Analog', 0, 1, 0, 0.005, '%', false, 'float');
-  def(407, 'EQ Smoothness', 0, 20, 5, 0.1, '%', false, 'float');
-  def(408, 'EQ Nonlinear Gain', 0, 1, 0, 0.005, '%', false, 'float');
-  def(409, 'EQ M/S Mode', 0, 1, 0, 1, '', false, 'bool');
-  def(410, 'EQ AGC', 0, 1, 0, 1, '', false, 'bool');
-  def(411, 'EQ Safety Limiter', 0, 1, 1, 1, '', false, 'bool');
-  def(412, 'EQ HP Enabled', 0, 1, 1, 1, '', false, 'bool');
-  def(413, 'EQ HP Freq', 16, 2000, 28, 1, 'Hz', true, 'float');
-  def(414, 'EQ HP Slope', 6, 120, 12, 6, 'dB/oct', false, 'int');
-  def(415, 'EQ LP Enabled', 0, 1, 0, 1, '', false, 'bool');
-  def(416, 'EQ LP Freq', 200, 20000, 16000, 1, 'Hz', true, 'float');
-  def(417, 'EQ LP Slope', 6, 120, 12, 6, 'dB/oct', false, 'int');
-  def(418, 'Auto-Listen Active', 0, 1, 0, 1, '', false, 'bool');
-  def(419, 'Auto-Listen Freq', 20, 20000, 1000, 1, 'Hz', true, 'float');
-  def(420, 'Auto-Listen Q', 0.5, 16, 3, 0.1, 'Q', true, 'float');
-  def(421, 'Auto-EQ Max Bands', 1, 7, 6, 1, '', false, 'int');
-  def(422, 'Analyzer Paused', 0, 1, 0, 1, '', false, 'bool');
-
-  // EQ Bands 0..6 (500..709) & Harmonics DynByFund (710..716)
-  const bandDefaultFreqs = [55, 120, 260, 650, 1600, 4200, 9500];
-  for (let band = 0; band < 7; band++) {
-    const b = 500 + band * 30;
-    const p = `Band ${band + 1}`;
-    def(b + 0, `${p} Enabled`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 1, `${p} Filter Type`, 0, 13, 0, 1, '', false, 'enum');
-    def(b + 2, `${p} Frequency`, 20, 20000, bandDefaultFreqs[band], 1, 'Hz', true, 'float');
-    def(b + 3, `${p} Gain`, -24, 24, 0, 0.05, 'dB', false, 'float');
-    def(b + 4, `${p} Q`, 0.1, 16, 1.0, 0.02, 'Q', true, 'float');
-    def(b + 5, `${p} Slope`, 1, 5, 1, 1, '', false, 'int');
-    def(b + 6, `${p} Channel`, 0, 2, 0, 1, '', false, 'enum');
-    def(b + 7, `${p} Dyn Enabled`, 0, 1, 1, 1, '', false, 'bool');
-    def(b + 8, `${p} Dynamics`, -24, 24, 0, 0.05, 'dB', false, 'float');
-    def(b + 9, `${p} Threshold`, -60, 0, -24, 0.1, 'dB', false, 'float');
-    def(b + 10, `${p} Level Gain`, -24, 24, 0, 0.1, 'dB', false, 'float');
-    def(b + 11, `${p} Attack`, 0, 500, 0, 0.5, 'ms', false, 'float');
-    def(b + 12, `${p} Release`, 0, 2000, 0, 1, 'ms', false, 'float');
-    def(b + 13, `${p} Transient Mix`, 0, 1, 0, 0.005, '%', false, 'float');
-    def(b + 14, `${p} RMS`, 0, 100, 0, 0.5, 'ms', false, 'float');
-    def(b + 15, `${p} Peak Hold`, 0, 200, 0, 1, 'ms', false, 'float');
-    def(b + 16, `${p} Det Delay`, 0, 50, 0, 0.5, 'ms', false, 'float');
-    def(b + 17, `${p} Channel Link`, 0, 1, 1, 0.01, '%', false, 'float');
-    def(b + 18, `${p} Det Mode`, 0, 2, 0, 1, '', false, 'enum');
-    def(b + 20, `${p} Input Tap`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 21, `${p} Transfer Shape`, 0, 2, 1, 1, '', false, 'enum');
-    def(b + 22, `${p} BP Enabled`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 23, `${p} BP Freq`, 20, 20000, 1000, 1, 'Hz', true, 'float');
-    def(b + 24, `${p} BP Q`, 0.2, 16, 1.5, 0.05, 'Q', true, 'float');
-    def(b + 25, `${p} Harm Depth`, -1, 1, 0, 0.01, '%', false, 'float');
-    def(b + 26, `${p} Harm Linear`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 27, `${p} Harm Semitones`, 1, 24, 12, 0.1, 'st', false, 'float');
-    def(b + 28, `${p} Harm Max Count`, 0, 6, 4, 1, '', false, 'int');
-    def(b + 29, `${p} Harm Grid Mask`, 0, 63, 63, 1, '', false, 'int');
-    def(710 + band, `${p} Harm Dyn By Fund`, 0, 1, 1, 1, '', false, 'bool');
-  }
-
-  // EQ Modulators 0..3 (720..751)
-  for (let m = 0; m < 4; m++) {
-    const b = 720 + m * 8;
-    const p = `EQ Mod ${m + 1}`;
-    def(b + 0, `${p} Enabled`, 0, 1, 0, 1, '', false, 'bool');
-    def(b + 1, `${p} Mode`, 0, 4, 3, 1, '', false, 'enum');
-    def(b + 2, `${p} Target Band`, 0, 6, 0, 1, '', false, 'int');
-    def(b + 3, `${p} Target Param`, 0, 3, 0, 1, '', false, 'enum');
-    def(b + 4, `${p} Rate`, 0.05, 25, 1.5, 0.05, 'Hz', true, 'float');
-    def(b + 5, `${p} Depth`, -1, 1, 1, 0.01, '%', false, 'float');
-    def(b + 6, `${p} Pitch Offset`, -24, 36, 0, 0.5, 'st', false, 'float');
-  }
-
-  // FX sidechain (2600..2823): 16 fields per rack module, then dynamic EQ band sources / listen
-  for (let m = 0; m < 13; m++) {
-    const b = 2600 + m * 16;
-    const p = `${FX_MODULE_NAMES[m]} SC`;
-    SC_FIELD_DEFS.forEach(([f, n, min, max, d, step, unit, log, type]) => def(b + f, `${p} ${n}`, min, max, d, step, unit, log, type));
-  }
-  for (let band = 0; band < 7; band++) {
-    def(2810 + band, `Band ${band + 1} SC Source`, 0, 255, 0, 1, '', false, 'enum');
-    def(2817 + band, `Band ${band + 1} SC Listen`, 0, 1, 0, 1, '', false, 'bool');
-  }
-
-  return Object.freeze(meta);
-})();
-
-export const MOD_DEST_IDS = Object.freeze(
-  Object.keys(PARAM_META).map(Number).filter(isModDest).sort((x, y) => x - y)
-);
+export function filterTypeInfo(id) {
+  const n = Math.round(Number(id)) || 0;
+  return FILTER_TYPE_ORDER.find((t) => t.id === n) || FILTER_TYPE_ORDER[0];
+}
 
 function modDestGroupIndex(n) {
   const fx = [
@@ -1681,23 +1273,10 @@ function modDestGroupIndex(n) {
   if ((n >= 100 && n <= 159) || (n >= 3700 && n <= 3702)) return 1;
   if (n >= 160 && n <= 179) return 2;
   if (n >= 180 && n <= 199) return 3;
-  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159)) return 4;
-  if (isEnvDest(n)) return 6;
+  if ((n >= 230 && n <= 269) || (n >= 1100 && n <= 1159) || (n >= 3400 && n <= 3479)) return 4;
+  if ((n >= 200 && n <= 229) || (n >= 290 && n <= 297)) return 6;
   return 5;
 }
-
-// MOD_DEST_IDS grouped for menus: [[label, ids], ...], synth sections first, then the FX rack by module
-export const MOD_DEST_GROUPS = Object.freeze((() => {
-  const synth = ['Global & Macros', 'Oscillators', 'Sub & Noise', 'Filters', 'LFOs', 'Dynamic EQ', 'Envelopes'];
-  const label = (g) => (g < 100 ? synth[g] : g - 100 < FX_MODULE_NAMES.length ? `FX · ${FX_MODULE_NAMES[g - 100]}` : 'FX · Output & Buses');
-  const groups = new Map();
-  MOD_DEST_IDS.forEach((id) => {
-    const g = modDestGroupIndex(id);
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(id);
-  });
-  return [...groups.keys()].sort((x, y) => x - y).map((g) => Object.freeze([label(g), Object.freeze(groups.get(g))]));
-})());
 
 export function modDestName(id) {
   const n = Number(id) | 0;
@@ -1767,14 +1346,15 @@ export function createKnob(container, opts) {
   const min = Number.isFinite(options.min) ? options.min : 0;
   const max = Number.isFinite(options.max) ? options.max : 1;
   const isLog = !!options.log && min > 0 && max > min;
+  // Power taper: value = min + (max - min) * t^taper (the LFO Hz knob is 100 * t^4)
+  const taper = !isLog && options.taper > 1 ? options.taper : 1;
   const defaultVal = Number.isFinite(options.defaultVal)
     ? options.defaultVal
     : Number.isFinite(options.value)
       ? options.value
       : (min + max) * 0.5;
   let currentVal = Number.isFinite(options.value) ? options.value : defaultVal;
-  let modDepth = Number.isFinite(options.modAmount) ? options.modAmount : 0;
-  let modLiveVal = null;
+  let modRange = null; // engine mod view entry: { lo, hi, cur, active } in knob fractions from the value
   const accentColor = options.color || '#2ba6e1';
   const size = options.size || 46;
   const bipolar = min < 0 && max > 0;
@@ -1785,14 +1365,14 @@ export function createKnob(container, opts) {
     if (isLog) {
       return Math.log(cv / min) / Math.log(max / min);
     }
-    return (cv - min) / (max - min || 1);
+    return Math.pow((cv - min) / (max - min || 1), 1 / taper);
   };
   const normToVal = (t) => {
     const ct = Math.max(0, Math.min(1, t));
     if (isLog) {
       return min * Math.pow(max / min, ct);
     }
-    return min + ct * (max - min);
+    return min + Math.pow(ct, taper) * (max - min);
   };
 
   const defaultFormat = (v) => {
@@ -1915,14 +1495,13 @@ export function createKnob(container, opts) {
     pointer.setAttribute('x2', px1.toFixed(2));
     pointer.setAttribute('y2', py1.toFixed(2));
 
-    if (Math.abs(modDepth) > 0.002) {
-      const mT = Math.max(0, Math.min(1, t + modDepth));
-      const mAngle = startDeg + mT * sweepDeg;
-      modRing.setAttribute('d', arcPath(rMod, angle, mAngle));
+    if (modRange) {
+      const at = (o) => startDeg + Math.max(0, Math.min(1, t + o)) * sweepDeg;
+      modRing.setAttribute('d', arcPath(rMod, at(modRange.lo), at(modRange.hi)));
       modRing.style.display = '';
-      if (modLiveVal !== null && Number.isFinite(modLiveVal)) {
-        const lT = Math.max(0, Math.min(1, valToNorm(modLiveVal)));
-        const [dx, dy] = polar(rMod, startDeg + lT * sweepDeg);
+      modRing.style.opacity = modRange.active ? '' : '0.35';
+      if (Number.isFinite(modRange.cur)) {
+        const [dx, dy] = polar(rMod, at(modRange.cur));
         modDot.setAttribute('cx', dx.toFixed(2));
         modDot.setAttribute('cy', dy.toFixed(2));
         modDot.style.display = '';
@@ -2076,13 +1655,11 @@ export function createKnob(container, opts) {
         render();
       }
     },
-    setModulation(depth, liveVal, color) {
-      const d = Number.isFinite(depth) ? depth : 0;
-      const l = Number.isFinite(liveVal) ? liveVal : null;
+    setModulation(m, color) {
       const c = color || '#2ba6e1';
-      if (d === modDepth && l === modLiveVal && c === modRing.getAttribute('stroke')) return;
-      modDepth = d;
-      modLiveVal = l;
+      const same = (a, b) => (!a && !b) || (a && b && a.lo === b.lo && a.hi === b.hi && a.cur === b.cur && a.active === b.active);
+      if (same(m, modRange) && c === modRing.getAttribute('stroke')) return;
+      modRange = m ? { lo: m.lo, hi: m.hi, cur: m.cur, active: m.active } : null;
       modRing.setAttribute('stroke', c);
       render();
     },

@@ -26,18 +26,35 @@ fn ms(v: f32) -> usize {
 // Manual p.186: DEC is "the time for the run-down from the attack level to the sustain level".
 #[test]
 fn decay_lands_on_sustain_after_the_decay_time() {
-    let p = EnvParams { attack_ms: 10.0, hold_ms: 20.0, decay_ms: 200.0, sustain: 0.4, release_ms: 100.0, ..EnvParams::default() };
+    let p = EnvParams {
+        attack_ms: 10.0,
+        hold_ms: 20.0,
+        decay_ms: 200.0,
+        sustain: 0.4,
+        release_ms: 100.0,
+        ..EnvParams::default()
+    };
     let out = run_env(&p, usize::MAX, ms(400.0));
     assert!((out[ms(10.0) + 2] - 1.0).abs() < 1e-3, "attack peaks after ATK");
     assert!((out[ms(29.0)] - 1.0).abs() < 1e-3, "HOLD keeps full level");
     assert!(out[ms(30.0 + 100.0)] > 0.41, "still decaying half way");
-    assert!((out[ms(30.0 + 200.0) + 4] - 0.4).abs() < 1e-3, "sustain reached at ATK+HOLD+DEC, got {}", out[ms(230.0) + 4]);
+    assert!(
+        (out[ms(30.0 + 200.0) + 4] - 0.4).abs() < 1e-3,
+        "sustain reached at ATK+HOLD+DEC, got {}",
+        out[ms(230.0) + 4]
+    );
 }
 
 // Manual p.186: REL is "the time for the level to decay from the sustain level to zero".
 #[test]
 fn release_reaches_zero_after_the_release_time_and_frees_the_envelope() {
-    let p = EnvParams { attack_ms: 1.0, decay_ms: 5.0, sustain: 1.0, release_ms: 100.0, ..EnvParams::default() };
+    let p = EnvParams {
+        attack_ms: 1.0,
+        decay_ms: 5.0,
+        sustain: 1.0,
+        release_ms: 100.0,
+        ..EnvParams::default()
+    };
     let mut st = EnvState::default();
     st.note_on(true);
     for _ in 0..ms(50.0) {
@@ -56,17 +73,27 @@ fn release_reaches_zero_after_the_release_time_and_frees_the_envelope() {
 // Manual p.186: attack, decay and release curves are separate.
 #[test]
 fn attack_decay_and_release_curves_are_independent() {
-    let base = EnvParams { attack_ms: 100.0, hold_ms: 0.0, decay_ms: 100.0, sustain: 0.0, release_ms: 100.0, ..EnvParams::default() };
+    let base = EnvParams {
+        attack_ms: 100.0,
+        hold_ms: 0.0,
+        decay_ms: 100.0,
+        sustain: 0.0,
+        release_ms: 100.0,
+        ..EnvParams::default()
+    };
     let a = run_env(&base, usize::MAX, ms(200.0));
-    let b = run_env(&EnvParams { atk_curve: 0.8, ..base }, usize::MAX, ms(200.0));
+    let b = run_env(&EnvParams { atk_curve: 90.0, ..base }, usize::MAX, ms(200.0));
     assert!(b[ms(50.0)] > a[ms(50.0)] + 0.1, "attack curve bends the attack");
-    assert!((b[ms(150.0)] - a[ms(150.0)]).abs() < 1e-4, "attack curve leaves the decay alone");
-    let c = run_env(&EnvParams { dec_curve: 0.8, ..base }, usize::MAX, ms(200.0));
+    assert!(
+        (b[ms(150.0)] - a[ms(150.0)]).abs() < 1e-4,
+        "attack curve leaves the decay alone"
+    );
+    let c = run_env(&EnvParams { dec_curve: 20.0, ..base }, usize::MAX, ms(200.0));
     assert!((c[ms(50.0)] - a[ms(50.0)]).abs() < 1e-4);
     assert!(c[ms(150.0)] > a[ms(150.0)] + 0.1, "decay curve bends the decay");
     let sus = EnvParams { sustain: 1.0, ..base };
     let d = run_env(&sus, ms(300.0), ms(400.0));
-    let e = run_env(&EnvParams { rel_curve: 0.8, ..sus }, ms(300.0), ms(400.0));
+    let e = run_env(&EnvParams { rel_curve: 20.0, ..sus }, ms(300.0), ms(400.0));
     assert!((e[ms(150.0)] - d[ms(150.0)]).abs() < 1e-4);
     assert!(e[ms(350.0)] > d[ms(350.0)] + 0.1, "release curve bends the release");
 }
@@ -95,7 +122,11 @@ fn init_patch_matches_the_reference_init_preset() {
     for id in [139, 159, 175, 2404] {
         assert_eq!(eng.get_param(id), OscRoute::MainFx as u8 as f32, "route {id}");
     }
-    assert_eq!(eng.get_param(181), SynthFilterType::MgLow6 as u8 as f32, "Init filter type is MG Low 6 (manual p.142)");
+    assert_eq!(
+        eng.get_param(181),
+        SynthFilterType::MgLow6 as u8 as f32,
+        "Init filter type is MG Low 6 (manual p.142)"
+    );
     assert!(eng.mod_slots.iter().all(|s| s.source == ModSource::None));
     assert_eq!(eng.get_param(2400), 0.0, "no velocity to amp until it is assigned");
     assert_eq!(eng.get_param(2), 0.0);
@@ -105,7 +136,11 @@ fn init_patch_matches_the_reference_init_preset() {
         other.init_patch();
         other.export_patch()
     };
-    assert_eq!(eng.export_patch(), same, "Init does not depend on the preset loaded before it");
+    assert_eq!(
+        eng.export_patch(),
+        same,
+        "Init does not depend on the preset loaded before it"
+    );
     eng.note_on(45, 0.9);
     let (l, _) = render(&mut eng, 4800);
     assert!(peak(&l) > 0.05);
@@ -124,7 +159,10 @@ fn velocity_does_not_change_level_unless_velo_amp_is_raised() {
     let (soft, hard) = (level(0.2, 0.0), level(1.0, 0.0));
     assert!((soft / hard - 1.0).abs() < 0.02, "soft {soft} vs hard {hard}");
     let (soft, hard) = (level(0.2, 1.0), level(1.0, 1.0));
-    assert!(soft / hard < 0.4, "with VELO->AMP at 100% a soft note is quieter ({soft} vs {hard})");
+    assert!(
+        soft / hard < 0.4,
+        "with VELO->AMP at 100% a soft note is quieter ({soft} vs {hard})"
+    );
 }
 
 // Manual p.216: POLY sets the number of simultaneous notes.
@@ -186,8 +224,16 @@ fn voice_steal_priority_picks_the_documented_victim() {
         notes.sort();
         notes
     };
-    assert_eq!(survivors(0.0), vec![40, 45, 60], "Newest: the earliest played note goes");
-    assert_eq!(survivors(1.0), vec![40, 45, 50], "Oldest: the most recently played note goes");
+    assert_eq!(
+        survivors(0.0),
+        vec![40, 45, 60],
+        "Newest: the earliest played note goes"
+    );
+    assert_eq!(
+        survivors(1.0),
+        vec![40, 45, 50],
+        "Oldest: the most recently played note goes"
+    );
     assert_eq!(survivors(2.0), vec![45, 50, 60], "Highest: the lowest note goes");
     assert_eq!(survivors(3.0), vec![40, 45, 50], "Lowest: the highest note goes");
     assert_eq!(survivors(4.0), vec![45, 50, 60], "Velocity: the softest note goes");
@@ -206,7 +252,10 @@ fn active_voices_source_is_relative_to_the_poly_count() {
         rms(&l[4800..])
     };
     let (two, eight) = (level(2.0), level(8.0));
-    assert!(two > eight * 3.0, "1 of 2 voices is a larger value than 1 of 8 ({two} vs {eight})");
+    assert!(
+        two > eight * 3.0,
+        "1 of 2 voices is a larger value than 1 of 8 ({two} vs {eight})"
+    );
 }
 
 // Manual p.145: SUB can be routed to Filter, Main, Direct or None like any other source.
@@ -229,12 +278,19 @@ fn sub_follows_its_route() {
     };
     let main = level(OscRoute::MainFx);
     assert!(main > 0.05, "Main bypasses the filters ({main})");
-    assert!(level(OscRoute::Filter1) < main * 0.05, "Filter 1 high-passes the sub away");
+    assert!(
+        level(OscRoute::Filter1) < main * 0.05,
+        "Filter 1 high-passes the sub away"
+    );
     assert!(level(OscRoute::DirectOut) > 0.05);
     assert!(level(OscRoute::None) < 1e-5);
     let mut eng = init_engine();
     eng.set_param(165, 1.0);
-    assert_eq!(eng.get_param(2404), OscRoute::DirectOut as u8 as f32, "the old Direct Out switch still works");
+    assert_eq!(
+        eng.get_param(2404),
+        OscRoute::DirectOut as u8 as f32,
+        "the old Direct Out switch still works"
+    );
     eng.set_param(2404, OscRoute::MainFx as u8 as f32);
     assert_eq!(eng.get_param(165), 0.0);
 }
@@ -244,7 +300,16 @@ fn filter_gain_db(kind: SynthFilterType, cutoff: f32, freq: f32) -> f32 {
 }
 
 fn filter_gain_db_res(kind: SynthFilterType, cutoff: f32, freq: f32, resonance: f32) -> f32 {
-    let p = SynthFilterParams { enabled: true, kind, cutoff_hz: cutoff, resonance, drive: 0.0, fat: 0.0, mix: 1.0, keytrack: 0.0 };
+    let p = SynthFilterParams {
+        enabled: true,
+        kind,
+        cutoff_hz: cutoff,
+        resonance,
+        drive: 0.0,
+        fat: 0.0,
+        mix: 1.0,
+        keytrack: 0.0,
+    };
     let mut f = StereoSynthFilter::new();
     let n = 24_000;
     let mut acc = 0.0_f32;
@@ -272,7 +337,10 @@ fn normal_filter_family_has_every_documented_slope() {
         (SynthFilterType::SvfLp24, 24.0),
     ] {
         let slope = filter_gain_db(kind, 100.0, 800.0) - filter_gain_db(kind, 100.0, 1600.0);
-        assert!((slope - db_per_oct).abs() < 1.5, "{kind:?}: {slope} dB/oct, expected {db_per_oct}");
+        assert!(
+            (slope - db_per_oct).abs() < 1.5,
+            "{kind:?}: {slope} dB/oct, expected {db_per_oct}"
+        );
     }
     for (kind, db_per_oct) in [
         (SynthFilterType::SvfHp6, 6.0),
@@ -281,11 +349,17 @@ fn normal_filter_family_has_every_documented_slope() {
         (SynthFilterType::SvfHp24, 24.0),
     ] {
         let slope = filter_gain_db(kind, 4000.0, 1000.0) - filter_gain_db(kind, 4000.0, 500.0);
-        assert!((slope - db_per_oct).abs() < 1.5, "{kind:?}: {slope} dB/oct, expected {db_per_oct}");
+        assert!(
+            (slope - db_per_oct).abs() < 1.5,
+            "{kind:?}: {slope} dB/oct, expected {db_per_oct}"
+        );
     }
     let n12 = filter_gain_db(SynthFilterType::SvfNotch, 1000.0, 1300.0);
     let n24 = filter_gain_db(SynthFilterType::SvfNotch24, 1000.0, 1300.0);
-    assert!(n24 < n12 - 1.0, "the 24 dB notch is deeper next to the centre ({n24} vs {n12})");
+    assert!(
+        n24 < n12 - 1.0,
+        "the 24 dB notch is deeper next to the centre ({n24} vs {n12})"
+    );
     let p12 = filter_gain_db_res(SynthFilterType::SvfPeak, 1000.0, 1000.0, 0.6);
     let p24 = filter_gain_db_res(SynthFilterType::SvfPeak24, 1000.0, 1000.0, 0.6);
     assert!(p24 > p12 + 2.0, "the 24 dB peak is taller ({p24} vs {p12})");
@@ -294,8 +368,17 @@ fn normal_filter_family_has_every_documented_slope() {
     }
 }
 
-const AUDIT_VALUES: [(u32, f32); 9] =
-    [(2400, 0.35), (2401, 5.0), (2402, 1.0), (2403, 3.0), (2404, 4.0), (2410, 0.5), (2414, -0.25), (2421, 0.75), (181, 23.0)];
+const AUDIT_VALUES: [(u32, f32); 9] = [
+    (2400, 0.35),
+    (2401, 5.0),
+    (2402, 1.0),
+    (2403, 3.0),
+    (2404, 4.0),
+    (2410, 12.5),
+    (2414, 40.0),
+    (2421, 87.5),
+    (181, 23.0),
+];
 
 #[test]
 fn patch_round_trips_the_audit_params() {
@@ -314,10 +397,18 @@ fn patch_round_trips_the_audit_params() {
 #[test]
 fn patches_without_the_audit_params_keep_their_old_response() {
     let eng = BassSynthEngine::new(SR);
-    let text: String = eng.export_patch().lines().filter(|l| !l.starts_with("24") && !l.starts_with("2305")).map(|l| format!("{l}\n")).collect();
+    let text: String = eng
+        .export_patch()
+        .lines()
+        .filter(|l| !l.starts_with("24") && !l.starts_with("2305"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     let mut other = init_engine();
     assert!(other.import_patch(&text));
     assert_eq!(other.get_param(2400), LEGACY_VELO_AMP);
     assert_eq!(other.get_param(2402), 1.0);
-    assert_eq!(other.get_param(2404), if other.get_param(165) >= 0.5 { 4.0 } else { 0.0 });
+    assert_eq!(
+        other.get_param(2404),
+        if other.get_param(165) >= 0.5 { 4.0 } else { 0.0 }
+    );
 }

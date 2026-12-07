@@ -1,0 +1,12 @@
+[package]
+name = "bass-synth-formats"
+version = "0.1.0"
+edition = "2021"
+description = "File formats for bass-synth: MIDI, WAV and preset import"
+
+[dependencies]
+bass-synth-dsp = { path = "../dsp" }
+midly = { version = "0.5", default-features = false, features = ["alloc"] }
+ruzstd = { version = "0.8", default-features = false }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+minicbor = { version = "2", default-features = false, features = ["alloc"] }

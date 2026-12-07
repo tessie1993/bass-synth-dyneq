@@ -1,22 +1,15 @@
-// "Import preset file…" entry of the preset menu: reference preset files -> user presets + report sheet.
+// "Import preset file…" / "Import preset folder…" entries of the preset menu. The engine's importer
+// (crates/formats) reads, maps, names and categorises; this module picks files, stores the results
+// as user presets / LFO shapes and draws progress and the report.
 
-import { REF_PRESET_FORMAT, isRefLegacyPreset, readRefLegacyPreset, parseRefPreset, isRefLegacyShape, readRefShape } from './ref-preset-format.js';
-import { mapRefPreset, buildRefPatchText, refCurveToPoints } from './ref-preset-map.js';
-import { mapRefLegacyPreset } from './ref-fxp-map.js';
 import { openSheet } from './ui-shell.js';
 import { dawWritePcm, dawReadPcm, dawWriteJson, dawReadJson, dawRemoveFile } from './daw-store.js';
 
-const RPI_VALUE = 'x:import';
-const RPI_MAX_FILES = 64;
-const RPI_MAX_BYTES = 64 * 1024 * 1024;
+const RPI_FILES = 'x:import';
+const RPI_FOLDER = 'x:import-folder';
 const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
 const RPI_SHAPE_KEY = 'bass-synth-lfo-shapes-v1';
 const RPI_SAMPLE_DIR = 'ref-samples/';
-
-function _rpiName(fileName) {
-  const base = String(fileName || '').split(/[\\/]/).pop().replace(/\.[^.]*$/, '');
-  return base.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 48) || 'Imported';
-}
 
 function _rpiTablesToText(tables) {
   return JSON.stringify(tables.map((t) => {
@@ -85,16 +78,8 @@ async function _rpiApplySamples(engine, name) {
   }
 }
 
-function _rpiIsShape(bytes, fileName) {
-  const lower = String(fileName || '').toLowerCase();
-  return isRefLegacyShape(bytes) || lower.endsWith(REF_PRESET_FORMAT.shapeExtension.toLowerCase());
-}
-
-// LFO shape file -> entry in the LFO editor's user shapes.
-function _rpiSaveShape(bytes, fileName) {
-  const g = refCurveToPoints(readRefShape(bytes));
-  if (!g || g.points.length < 2) throw new Error('LFO shape holds no usable points');
-  const name = _rpiName(fileName).slice(0, 32);
+// Imported LFO shape -> entry in the LFO editor's user shapes.
+function _rpiSaveShape(info) {
   let list = [];
   try {
     const raw = globalThis.localStorage.getItem(RPI_SHAPE_KEY);
@@ -103,147 +88,128 @@ function _rpiSaveShape(bytes, fileName) {
   } catch (_) {
     list = [];
   }
-  list = list.filter((s) => !s || s.name !== name);
-  list.push({ name, grid: [8, 8], pts: g.points.map((p) => [Math.round(p.x * 1e5) / 1e5, Math.round(p.y * 1e5) / 1e5, Math.round(p.c * 1e4) / 1e4]) });
+  list = list.filter((s) => !s || s.name !== info.name);
+  list.push({ name: info.name, grid: [8, 8], pts: info.points });
   list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
   if (!_rpiStore(RPI_SHAPE_KEY, JSON.stringify(list))) throw new Error('Could not store the LFO shape (storage full?)');
-  const approx = [];
-  if (g.bent) approx.push({ label: 'LFO shape', note: 'segment curvature approximated' });
-  if (g.truncated) approx.push({ label: 'LFO shape', note: 'shape cut to 64 points' });
-  return { name, mapped: g.points.length - approx.length, approx, dropped: [], notes: ['saved as a user LFO shape (LFO editor, User folder)'] };
+  return [];
 }
 
-// File bytes -> mapped preset (throws with a user-facing message).
-export function convertRefPresetFile(bytes, fileName) {
-  if (bytes.length > RPI_MAX_BYTES) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
-  if (isRefLegacyPreset(bytes)) return mapRefLegacyPreset(readRefLegacyPreset(bytes), fileName);
-  const { header, data } = parseRefPreset(bytes);
-  const mapped = mapRefPreset(data, header);
-  mapped.name = _rpiName(fileName);
-  return mapped;
-}
-
-// Loads the converted sound, stores it as a user preset and returns the report row.
-async function _rpiSave(engine, mapped, name) {
-  const text = buildRefPatchText(engine.getInitPatchText(), mapped);
-  engine.loadPatchText(text);
-  const tables = (mapped.wavetables || []).filter((w) => w.pcm && w.pcm.length === 16 * 1024 && w.osc >= 0 && w.osc < 3);
+// Loads the imported sound, stores it as a user preset and returns storage notes.
+async function _rpiSavePreset(engine, { info, patch, bufs }) {
+  engine.loadPatchText(patch);
+  const tables = info.wavetables.map((w) => ({ osc: w.osc, pcm: bufs[w.buf] }));
+  const samples = info.samples.map((s) => ({ osc: s.osc, pcm: bufs[s.buf], sampleRate: s.rate }));
   for (const w of tables) engine.setContentWavetable(w.osc, w.pcm);
-  for (const s of mapped.samples || []) {
-    if (s.pcm && typeof engine.setUserSamplePcm === 'function') engine.setUserSamplePcm(s.osc, s.pcm, s.sampleRate);
-  }
-  if (!engine.saveUserPreset(name)) throw new Error('Could not store the preset (storage full?)');
+  for (const s of samples) if (typeof engine.setUserSamplePcm === 'function') engine.setUserSamplePcm(s.osc, s.pcm, s.sampleRate);
+  if (!engine.saveUserPreset(info.name, info.category)) throw new Error('Could not store the preset (storage full?)');
   const notes = [];
   if (tables.length) {
-    if (!_rpiStore(RPI_TABLE_KEY + name, _rpiTablesToText(tables))) notes.push('embedded wavetables could not be stored; they only play until another sound is loaded');
-  } else _rpiStore(RPI_TABLE_KEY + name, null);
+    if (!_rpiStore(RPI_TABLE_KEY + info.name, _rpiTablesToText(tables))) notes.push('embedded wavetables could not be stored; they only play until another sound is loaded');
+  } else _rpiStore(RPI_TABLE_KEY + info.name, null);
   try {
-    await _rpiStoreSamples(name, mapped.samples);
+    await _rpiStoreSamples(info.name, samples);
   } catch (_) {
-    if ((mapped.samples || []).length) notes.push('embedded samples play now but could not be stored with the preset');
+    if (samples.length) notes.push('embedded samples play now but could not be stored with the preset');
   }
   return notes;
 }
 
-function _rpiGroup(list) {
-  const m = new Map();
-  for (const e of list) {
-    const k = `${e.label}\u0000${e.note}`;
-    m.set(k, (m.get(k) || 0) + 1);
-  }
-  return [...m].map(([k, n]) => {
-    const [label, note] = k.split('\u0000');
-    return `${label} — ${note}${n > 1 ? ` (×${n})` : ''}`;
-  });
-}
-
-function _rpiReport(results) {
-  const box = document.createElement('div');
-  box.className = 'rpi-report';
-  for (const r of results) {
-    const row = document.createElement('details');
-    row.className = 'rpi-row' + (r.error ? ' is-error' : '');
-    const sum = document.createElement('summary');
-    const title = document.createElement('span');
-    title.className = 'rpi-name';
-    title.textContent = r.name;
-    const stat = document.createElement('span');
-    stat.className = 'rpi-stat';
-    if (r.error) stat.textContent = `not imported: ${r.error}`;
-    else stat.textContent = `${r.mapped} mapped · ${r.approx.length} approximated · ${r.dropped.length} dropped`;
-    sum.append(title, stat);
-    row.appendChild(sum);
-    const addList = (head, items) => {
-      if (!items.length) return;
-      const h = document.createElement('div');
-      h.className = 'rpi-head';
-      h.textContent = head;
-      const ul = document.createElement('ul');
-      for (const t of items) {
-        const li = document.createElement('li');
-        li.textContent = t;
-        ul.appendChild(li);
-      }
-      row.append(h, ul);
-    };
-    if (!r.error) {
-      addList('Notes', r.notes);
-      addList('Approximated', _rpiGroup(r.approx));
-      addList('Dropped', _rpiGroup(r.dropped));
+function _rpiRow(r) {
+  const row = document.createElement('details');
+  row.className = 'rpi-row' + (r.error ? ' is-error' : '');
+  const sum = document.createElement('summary');
+  const title = document.createElement('span');
+  title.className = 'rpi-name';
+  title.textContent = r.name;
+  const stat = document.createElement('span');
+  stat.className = 'rpi-stat';
+  if (r.error) stat.textContent = `not imported: ${r.error}`;
+  else stat.textContent = `${r.category} · ${r.mapped} mapped · ${r.approxCount} approximated · ${r.droppedCount} dropped`;
+  sum.append(title, stat);
+  row.appendChild(sum);
+  const addList = (head, items) => {
+    if (!items || !items.length) return;
+    const h = document.createElement('div');
+    h.className = 'rpi-head';
+    h.textContent = head;
+    const ul = document.createElement('ul');
+    for (const t of items) {
+      const li = document.createElement('li');
+      li.textContent = t;
+      ul.appendChild(li);
     }
-    box.appendChild(row);
+    row.append(h, ul);
+  };
+  if (!r.error) {
+    addList('Notes', r.notes);
+    addList('Approximated', r.approx);
+    addList('Dropped', r.dropped);
   }
-  return box;
+  return row;
 }
 
-export async function importRefPresetFiles(engine, files) {
+async function _rpiStoreItem(engine, item) {
+  const { info } = item;
+  if (info.kind === 'error') return { name: info.name, error: info.error };
+  try {
+    const notes = info.kind === 'shape' ? _rpiSaveShape(info) : await _rpiSavePreset(engine, item);
+    const counts = { approxCount: info.approxCount ?? info.approx.length, droppedCount: info.droppedCount ?? info.dropped.length };
+    return { ...info, ...counts, notes: [...(info.notes || []), ...notes] };
+  } catch (err) {
+    return { name: info.name, error: String((err && err.message) || err).slice(0, 160) };
+  }
+}
+
+// files: File objects (relative paths from a folder pick are used for categories).
+export async function importRefPresetFiles(engine, files, onProgress = () => {}) {
   const results = [];
-  const list = Array.from(files || []).slice(0, RPI_MAX_FILES);
-  for (const file of list) {
-    const name = _rpiName(file && file.name);
+  const list = Array.from(files || []);
+  const max = engine.presetImportMaxBytes();
+  for (let i = 0; i < list.length; i++) {
+    const file = list[i];
+    const path = (file && (file.webkitRelativePath || file.name)) || '';
+    onProgress(`Reading ${i + 1} of ${list.length}`, results);
+    if (!file || !engine.presetImportWants(path, file.size)) continue;
     try {
-      if (!file || typeof file.arrayBuffer !== 'function') throw new Error('Not a file');
-      if (file.size > RPI_MAX_BYTES) throw new Error(`File is too large (${Math.round(file.size / 1048576)} MB)`);
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      if (_rpiIsShape(bytes, file.name)) {
-        results.push(_rpiSaveShape(bytes, file.name));
-        continue;
-      }
-      const mapped = convertRefPresetFile(bytes, file.name);
-      const notes = await _rpiSave(engine, mapped, name);
-      const rep = mapped.report;
-      results.push({ name, mapped: Math.max(0, rep.applied - rep.approximated.length), approx: rep.approximated, dropped: rep.unsupported, notes });
+      if (file.size > max) throw new Error(`File is too large (${Math.round(file.size / 1048576)} MB)`);
+      engine.presetImportAdd(new Uint8Array(await file.arrayBuffer()), path);
     } catch (err) {
-      results.push({ name, error: String((err && err.message) || err).slice(0, 160) });
+      results.push({ name: file.name, error: String((err && err.message) || err).slice(0, 160) });
+      continue;
     }
-    await new Promise((r) => setTimeout(r, 0));
+    for (let item = engine.presetImportNext(); item; item = engine.presetImportNext()) {
+      results.push(await _rpiStoreItem(engine, item));
+      onProgress(`Imported ${results.length} (file ${i + 1} of ${list.length})`, results);
+      await new Promise((r) => setTimeout(r, 0));
+    }
   }
-  if (files && files.length > RPI_MAX_FILES) results.push({ name: `${files.length - RPI_MAX_FILES} more files`, error: `only ${RPI_MAX_FILES} files per import` });
-  return results;
+  const summary = engine.presetImportFinish();
+  return { results, lines: summary.lines || [] };
 }
 
 export function mountRefPresetImport({ engine, presetSel, refresh }) {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.multiple = true;
-  input.accept = [
-    REF_PRESET_FORMAT.legacyExtension,
-    REF_PRESET_FORMAT.extension,
-    REF_PRESET_FORMAT.legacyShapeExtension,
-    REF_PRESET_FORMAT.shapeExtension,
-    'application/octet-stream',
-  ].join(',');
-  input.className = 'rpi-input';
-  input.hidden = true;
-  input.setAttribute('aria-label', 'Import preset files');
-  document.body.appendChild(input);
+  const makeInput = (folder) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.multiple = true;
+    if (folder) input.webkitdirectory = true;
+    input.className = 'rpi-input';
+    input.hidden = true;
+    input.setAttribute('aria-label', folder ? 'Import a preset folder' : 'Import preset files');
+    document.body.appendChild(input);
+    return input;
+  };
+  const inputs = { [RPI_FILES]: makeInput(false), [RPI_FOLDER]: makeInput(true) };
 
   const ensureOption = () => {
-    if (presetSel.querySelector(`option[value="${RPI_VALUE}"]`)) return;
-    const opt = document.createElement('option');
-    opt.value = RPI_VALUE;
-    opt.textContent = 'Import preset file…';
-    presetSel.insertBefore(opt, presetSel.firstChild);
+    for (const [value, label] of [[RPI_FOLDER, 'Import preset folder…'], [RPI_FILES, 'Import preset file…']]) {
+      if (presetSel.querySelector(`option[value="${value}"]`)) continue;
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = label;
+      presetSel.insertBefore(opt, presetSel.firstChild);
+    }
   };
   ensureOption();
   new MutationObserver(ensureOption).observe(presetSel, { childList: true });
@@ -251,9 +217,11 @@ export function mountRefPresetImport({ engine, presetSel, refresh }) {
   let before = presetSel.value;
   presetSel.addEventListener('focus', () => { before = presetSel.value; });
   presetSel.addEventListener('change', (e) => {
-    if (presetSel.value !== RPI_VALUE) { before = presetSel.value; return; }
+    const input = inputs[presetSel.value];
+    if (!input) { before = presetSel.value; return; }
     e.stopImmediatePropagation();
-    presetSel.value = before && before !== RPI_VALUE ? before : presetSel.options[1] ? presetSel.options[1].value : '';
+    const first = [...presetSel.options].find((o) => !inputs[o.value]);
+    presetSel.value = before && !inputs[before] ? before : first ? first.value : '';
     input.value = '';
     input.click();
   }, true);
@@ -277,21 +245,40 @@ export function mountRefPresetImport({ engine, presetSel, refresh }) {
     return ok;
   };
 
-  input.addEventListener('change', async () => {
-    const files = Array.from(input.files || []);
+  const run = async (files) => {
     if (!files.length) return;
-    let results;
+    const box = document.createElement('div');
+    box.className = 'rpi-report';
+    const status = document.createElement('div');
+    status.className = 'rpi-stat';
+    box.appendChild(status);
+    openSheet({ title: 'IMPORTING…', content: box });
+    let shown = 0;
+    let out;
     try {
-      results = await importRefPresetFiles(engine, files);
+      out = await importRefPresetFiles(engine, files, (text, results) => {
+        status.textContent = text;
+        for (; shown < results.length; shown++) box.appendChild(_rpiRow(results[shown]));
+      });
     } catch (err) {
-      results = [{ name: 'Import', error: String((err && err.message) || err) }];
+      out = { results: [{ name: 'Import', error: String((err && err.message) || err) }], lines: [] };
     }
     if (typeof refresh === 'function') {
       try { refresh(); } catch (_) { /* the report still opens */ }
     }
-    const ok = results.filter((r) => !r.error).length;
-    openSheet({ title: `IMPORTED ${ok} OF ${results.length}`, content: _rpiReport(results) });
-  });
+    const report = document.createElement('div');
+    report.className = 'rpi-report';
+    for (const line of out.lines) {
+      const note = document.createElement('div');
+      note.className = 'rpi-stat';
+      note.textContent = line;
+      report.appendChild(note);
+    }
+    for (const r of out.results) report.appendChild(_rpiRow(r));
+    const ok = out.results.filter((r) => !r.error).length;
+    openSheet({ title: `IMPORTED ${ok} OF ${out.results.length}`, content: report });
+  };
+  for (const input of Object.values(inputs)) input.addEventListener('change', () => run(Array.from(input.files || [])));
 
-  return { input, importFiles: (files) => importRefPresetFiles(engine, files) };
+  return { inputs, importFiles: (files) => importRefPresetFiles(engine, files) };
 }

@@ -28,10 +28,18 @@ pub fn analyze(buf: &[f32], cycles: f32) -> (Vec<f32>, usize) {
     let mut out = vec![0.0_f32; frames * SPEC_H];
     let half_win = (0.4 * f0 * n as f32).max(1.0);
     for f in 0..frames {
-        let center = if frames == 1 { len / 2 } else { f * (len - 1) / (frames - 1) };
+        let center = if frames == 1 {
+            len / 2
+        } else {
+            f * (len - 1) / (frames - 1)
+        };
         for i in 0..n {
             let idx = center as isize + i as isize - (n / 2) as isize;
-            re[i] = if idx >= 0 && (idx as usize) < len { buf[idx as usize] * win[i] } else { 0.0 };
+            re[i] = if idx >= 0 && (idx as usize) < len {
+                buf[idx as usize] * win[i]
+            } else {
+                0.0
+            };
             im[i] = 0.0;
         }
         fft_in_place(&mut re, &mut im, false);

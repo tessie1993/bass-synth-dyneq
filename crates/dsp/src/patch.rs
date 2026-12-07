@@ -2,13 +2,16 @@
 
 use crate::BassSynthEngine;
 
-pub const PATCH_MAGIC: &str = "BSP5";
+/// BSP7: a bipolar matrix row sweeps +/-AMOUNT/2 (older: +/-AMOUNT). BSP6: Serum 2 envelopes.
+pub const PATCH_MAGIC: &str = "BSP7";
+const PATCH_MAGIC_V6: &str = "BSP6";
+const PATCH_MAGIC_V5: &str = "BSP5";
 const PATCH_MAGIC_V4: &str = "BSP4";
 const PATCH_MAGIC_V3: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
 const PATCH_MAGIC_V2: &str = "BSP2";
 
-const PARAM_RANGES: [(u32, u32); 38] = [
+const PARAM_RANGES: [(u32, u32); 41] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -28,13 +31,13 @@ const PARAM_RANGES: [(u32, u32); 38] = [
     (1420, 1431),
     (1440, 1484),
     (1500, 1506),
+    (1510, 1511),
     (1600, 1664),
     (1700, 1779),
     (1780, 1799),
     (1803, 1812),
     (1820, 1851),
-    (1900, 1924),
-    (1929, 1999),
+    (1900, 1999),
     (2000, 2199),
     (2200, 2235),
     (2300, 2345),
@@ -47,6 +50,9 @@ const PARAM_RANGES: [(u32, u32); 38] = [
     (3000, 3319),
     (3500, 3535),
     (3700, 3702),
+    (3710, 3711),
+    (3720, 3759),
+    (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -67,7 +73,24 @@ impl BassSynthEngine {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
         }
+        for (i, pair) in self.mod_curves.iter().enumerate() {
+            for (tag, c) in ['C', 'A'].into_iter().zip(pair) {
+                if *c != crate::matrix::ModCurve::default() {
+                    let _ = writeln!(out, "M{}{}={}", tag, i, c.to_text());
+                }
+            }
+        }
         out
+    }
+
+    /// Keeps the reach of bipolar rows saved before BSP7 (+/-AMOUNT) now that a bipolar row sweeps +/-AMOUNT/2.
+    pub fn mod_bipolar_upgrade(&mut self) {
+        if self.mod_locked {
+            return;
+        }
+        for slot in self.mod_slots.iter_mut().filter(|s| s.bipolar) {
+            slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
+        }
     }
 
     /// Returns false (leaving the engine untouched) when the text is not a patch.
@@ -77,7 +100,9 @@ impl BassSynthEngine {
         let v1 = magic == Some(PATCH_MAGIC_V1);
         let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
         let v3 = magic == Some(PATCH_MAGIC_V3);
-        if !legacy && !v3 && magic != Some(PATCH_MAGIC) && magic != Some(PATCH_MAGIC_V4) {
+        let current = magic == Some(PATCH_MAGIC);
+        let pre_serum_env = !current && magic != Some(PATCH_MAGIC_V6);
+        if !legacy && !v3 && ![PATCH_MAGIC, PATCH_MAGIC_V4, PATCH_MAGIC_V5, PATCH_MAGIC_V6].map(Some).contains(&magic) {
             return false;
         }
         self.all_notes_off();
@@ -91,14 +116,22 @@ impl BassSynthEngine {
         self.fx.sc.reset_params();
         self.arp_params.lane = crate::arp::ArpLane::default();
         self.osc_coarse_st = [0.0; 3];
-        for slot in &mut self.mod_slots[32..] {
-            *slot = crate::modulation::ModSlot::default();
+        if !self.mod_locked {
+            for slot in &mut self.mod_slots[32..] {
+                *slot = crate::modulation::ModSlot::default();
+            }
         }
         let mut legacy_sidechain = 0u32;
         let mut reference_seq = false;
         let mut amount_seen = 0u64;
+        let mut lfo_hz = [0.0_f32; crate::modulation::NUM_LFOS];
+        let mut old_envs = crate::envelope::LegacyEnvs::factory_init();
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
+            if let Some(m) = k.trim().strip_prefix('M') {
+                self.import_mod_curve_line(m, v);
+                continue;
+            }
             if let Some(lfo) = k.trim().strip_prefix('L') {
                 if let (Ok(i), Some(g)) = (lfo.parse::<usize>(), crate::modulation::LfoGraph::from_text(v)) {
                     if let Some(l) = self.lfo_params.get_mut(i) {
@@ -108,9 +141,17 @@ impl BassSynthEngine {
                 }
                 continue;
             }
-            let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else { continue };
+            let (Ok(id), Ok(val)) = (k.trim().parse::<u32>(), v.trim().parse::<f32>()) else {
+                continue;
+            };
             if (500..=709).contains(&id) && (id - 500) % 30 == 19 && val >= 0.5 {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
+            }
+            if matches!(id, 230..=269 | 1100..=1159) && id % 10 == 3 {
+                lfo_hz[if id < 1100 { (id - 230) / 10 } else { 4 + (id - 1100) / 10 } as usize] = val;
+            }
+            if pre_serum_env && old_envs.take(id, val) {
+                continue;
             }
             if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
@@ -123,8 +164,22 @@ impl BassSynthEngine {
                 }
             }
         }
+        if pre_serum_env {
+            old_envs.apply(&mut self.env_params);
+        }
         if !reference_seq {
             self.apply_legacy_seq();
+        }
+        // The Hz knob stops at 100: faster saved rates move onto x10
+        for (l, &hz) in self.lfo_params.iter_mut().zip(&lfo_hz) {
+            if hz > crate::modulation::LFO_KNOB_MAX_HZ {
+                if l.rate_opts & 4 == 0 {
+                    l.rate_hz = hz / 10.0;
+                    l.rate_opts |= 4;
+                } else {
+                    l.rate_hz = crate::modulation::LFO_KNOB_MAX_HZ;
+                }
+            }
         }
         // The external sidechain source is gone: those bands key from the EQ input instead.
         for (bi, band) in self.eq.params.bands.iter_mut().enumerate() {
@@ -145,6 +200,9 @@ impl BassSynthEngine {
                 }
                 slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
             }
+        }
+        if !current {
+            self.mod_bipolar_upgrade();
         }
         if legacy {
             // Glide was a time constant and BLEND was the side level with the center at full.

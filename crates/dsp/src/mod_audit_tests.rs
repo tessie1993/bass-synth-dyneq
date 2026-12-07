@@ -41,7 +41,9 @@ fn render(e: &mut BassSynthEngine, samples: usize) -> Vec<f32> {
 }
 
 fn peaks(buf: &[f32]) -> Vec<f32> {
-    buf.chunks(WIN).map(|c| c.iter().fold(0.0_f32, |a, &x| a.max(x.abs()))).collect()
+    buf.chunks(WIN)
+        .map(|c| c.iter().fold(0.0_f32, |a, &x| a.max(x.abs())))
+        .collect()
 }
 
 /// Peak of OSC A at level 1 on A4: the unit for `levels`.
@@ -59,7 +61,10 @@ fn levels(setup: impl FnOnce(&mut BassSynthEngine), secs: f32) -> Vec<f32> {
     let mut e = rig();
     setup(&mut e);
     e.note_on(69, 1.0);
-    peaks(&render(&mut e, (secs * SR) as usize)).iter().map(|p| p / unit).collect()
+    peaks(&render(&mut e, (secs * SR) as usize))
+        .iter()
+        .map(|p| p / unit)
+        .collect()
 }
 
 fn at(lv: &[f32], secs: f32) -> f32 {
@@ -72,7 +77,17 @@ fn steady_level(setup: impl FnOnce(&mut BassSynthEngine)) -> f32 {
 }
 
 fn hz_lfo(e: &mut BassSynthEngine, l: usize, shape: f32, hz: f32) {
-    for (k, v) in [(0, 0.0), (1, shape), (2, 1.0), (3, hz), (4, 0.0), (6, 0.0), (7, 0.0), (8, 0.0), (9, 0.0)] {
+    for (k, v) in [
+        (0, 0.0),
+        (1, shape),
+        (2, 1.0),
+        (3, hz),
+        (4, 0.0),
+        (6, 0.0),
+        (7, 0.0),
+        (8, 0.0),
+        (9, 0.0),
+    ] {
         e.set_param(lfo_param_id(l, k), v);
     }
 }
@@ -114,16 +129,19 @@ fn m01_unipolar_lfo_moves_the_knob_from_its_value_up_by_the_amount() {
 }
 
 #[test]
-fn m02_bipolar_swings_both_ways_around_the_knob() {
+fn m02_bipolar_swings_half_the_amount_both_ways_around_the_knob() {
     let lvl = |m: f32| {
         steady_level(|e| {
             e.set_param(118, 0.5);
             e.set_param(10, m);
-            slot(e, 0, 8.0, 118.0, 0.4, true);
+            slot(e, 0, 8.0, 118.0, 0.8, true);
         })
     };
     let (lo, mid, hi) = (lvl(0.0), lvl(0.5), lvl(1.0));
-    assert!(near(lo, 0.1, 0.02) && near(mid, 0.5, 0.02) && near(hi, 0.9, 0.02), "{lo} {mid} {hi}");
+    assert!(
+        near(lo, 0.1, 0.02) && near(mid, 0.5, 0.02) && near(hi, 0.9, 0.02),
+        "{lo} {mid} {hi}"
+    );
 }
 
 #[test]
@@ -193,8 +211,14 @@ fn m06b_full_amount_spans_fine_pan_and_pitch_and_stops_at_their_ends() {
         }
         best.1
     };
-    assert!(near(pitch(&[(105, -100.0)], 1.0, 105.0), 100.0, 3.0), "fine -100 ct + 100% reaches +100 ct");
-    assert!(near(pitch(&[(105, 50.0)], 1.0, 105.0), 100.0, 3.0), "fine stops at +100 ct");
+    assert!(
+        near(pitch(&[(105, -100.0)], 1.0, 105.0), 100.0, 3.0),
+        "fine -100 ct + 100% reaches +100 ct"
+    );
+    assert!(
+        near(pitch(&[(105, 50.0)], 1.0, 105.0), 100.0, 3.0),
+        "fine stops at +100 ct"
+    );
     let pan = |base: f32, amt: f32| {
         let mut e = rig();
         e.set_param(10, 1.0);
@@ -210,8 +234,14 @@ fn m06b_full_amount_spans_fine_pan_and_pitch_and_stops_at_their_ends() {
     let ratio = |(l, r): (f32, f32)| l / r;
     let (right, left) = (ratio(pan(1.0, 0.0)), ratio(pan(-1.0, 0.0)));
     assert!(right < 0.5 * left, "{right} {left}");
-    assert!(near(ratio(pan(-1.0, 1.0)), right, 0.02 * left), "hard left + 100% is hard right");
-    assert!(near(ratio(pan(1.0, -1.0)), left, 0.02 * left), "hard right - 100% is hard left");
+    assert!(
+        near(ratio(pan(-1.0, 1.0)), right, 0.02 * left),
+        "hard left + 100% is hard right"
+    );
+    assert!(
+        near(ratio(pan(1.0, -1.0)), left, 0.02 * left),
+        "hard right - 100% is hard left"
+    );
 }
 
 #[test]
@@ -234,10 +264,17 @@ fn m06d_older_patches_keep_their_modulation_depth() {
     let mut e = rig();
     assert!(e.import_patch("BSP3\n800=8\n801=118\n802=1\n808=8\n809=233\n810=0.5\n816=8\n817=4\n818=0.5\n"));
     assert!(near(e.get_param(802), 0.8, 1e-5));
-    assert!(near(e.get_param(810) * modulation::LFO_RATE_MOD_OCT, 0.5 * 9.643_856, 1e-3));
+    assert!(near(
+        e.get_param(810) * modulation::LFO_RATE_MOD_OCT,
+        0.5 * 9.643_856,
+        1e-3
+    ));
     assert!(near(e.get_param(818), 0.125, 1e-5));
     assert!(e.import_patch("BSP3\n100=1\n"));
-    assert!(near(e.get_param(802), 0.8, 1e-5), "a slot the patch does not carry is not rescaled again");
+    assert!(
+        near(e.get_param(802), 0.8, 1e-5),
+        "a slot the patch does not carry is not rescaled again"
+    );
     let text = e.export_patch();
     let mut f = rig();
     assert!(f.import_patch(&text));
@@ -256,7 +293,10 @@ fn m07_curve_bends_the_source_and_zero_is_linear() {
     };
     let (neg, lin, pos) = (lvl(-0.5), lvl(0.0), lvl(0.5));
     assert!(near(lin, 0.5, 0.02), "{lin}");
-    assert!(near(pos, 0.5_f32.powf(0.5), 0.02) && near(neg, 0.5_f32.powf(2.0), 0.02), "{neg} {pos}");
+    assert!(
+        near(pos, 0.5_f32.powf(0.5), 0.02) && near(neg, 0.5_f32.powf(2.0), 0.02),
+        "{neg} {pos}"
+    );
 }
 
 #[test]
@@ -286,7 +326,7 @@ fn m09_output_scales_the_final_modulation() {
         slot(e, 0, 8.0, 118.0, 0.8, true);
         e.set_param(1820, 0.5);
     });
-    assert!(near(l, 0.4, 0.02), "bipolar 0.8 at source max, output 50%: {l}");
+    assert!(near(l, 0.2, 0.02), "bipolar 0.8 at source max, output 50%: (1 - 0.5) * 0.8 * 0.5 = {l}");
 }
 
 #[test]
@@ -343,14 +383,16 @@ fn m13_note_source_runs_over_the_keyboard() {
     let mut e = rig();
     e.set_param(118, 0.0);
     slot(&mut e, 0, 13.0, 182.0, 1.0, false);
-    let note = |e: &mut BassSynthEngine, n: u8| {
+    e.set_param(1852, 1.0);
+    e.set_param(286, 0.0);
+    slot(&mut e, 1, 13.0, 286.0, 1.0, false);
+    let mut note = |n: u8| {
         e.note_on(n, 1.0);
-        render(e, 480);
-        let v = e.voices.iter().find(|v| v.active && v.note == n).unwrap();
-        ((v.target_midi - 24.0) / 60.0).clamp(0.0, 1.0)
+        render(&mut e, 4800);
+        e.fx_eff.delay_mix
     };
-    assert_eq!(note(&mut e, 24), 0.0);
-    assert_eq!(note(&mut e, 84), 1.0);
+    assert_eq!(note(0), 0.0);
+    assert!((note(127) - 1.0).abs() < 1e-5);
 }
 
 // --- envelopes ---
@@ -360,15 +402,30 @@ fn e01_env2_as_source_follows_its_stages() {
     let lv = levels(
         |e| {
             e.set_param(118, 0.0);
-            for (id, v) in [(210, 100.0), (211, 0.0), (212, 200.0), (213, 0.5), (214, 100.0), (216, 0.0)] {
+            for (id, v) in [
+                (210, 100.0),
+                (211, 0.0),
+                (212, 200.0),
+                (213, 0.5),
+                (214, 100.0),
+                (216, 0.0),
+            ] {
                 e.set_param(id, v);
             }
             slot(e, 0, 2.0, 118.0, 1.0, false);
         },
         0.6,
     );
-    assert!(near(at(&lv, 0.05), 0.525, 0.03), "linear attack half way (window peak): {}", at(&lv, 0.05));
-    assert!(near(at(&lv, 0.1), 1.0, 0.04), "peak at the attack time: {}", at(&lv, 0.1));
+    assert!(
+        near(at(&lv, 0.05), 0.525, 0.03),
+        "linear attack half way (window peak): {}",
+        at(&lv, 0.05)
+    );
+    assert!(
+        near(at(&lv, 0.1), 1.0, 0.04),
+        "peak at the attack time: {}",
+        at(&lv, 0.1)
+    );
     assert!(near(at(&lv, 0.5), 0.5, 0.02), "sustain: {}", at(&lv, 0.5));
 }
 
@@ -381,7 +438,11 @@ fn e02_env1_as_a_source_outputs_the_drawn_level() {
     slot(&mut e, 0, 1.0, 118.0, 1.0, false);
     e.note_on(69, 1.0);
     render(&mut e, 14_400);
-    assert!(near(e.env_vis[0], 0.5, 0.01), "ENV 1 telemetry shows the sustain level the editor draws: {}", e.env_vis[0]);
+    assert!(
+        near(e.env_vis[0], 0.5, 0.01),
+        "ENV 1 telemetry shows the sustain level the editor draws: {}",
+        e.env_vis[0]
+    );
     let unit = unit_peak();
     let mut a = rig();
     for (id, v) in [(200, 0.5), (202, 50.0), (203, 0.5), (118, 1.0)] {
@@ -398,7 +459,11 @@ fn e02_env1_as_a_source_outputs_the_drawn_level() {
     b.note_on(69, 1.0);
     render(&mut b, 14_400);
     let modded = peaks(&render(&mut b, 4800)).iter().sum::<f32>() / 20.0 / unit;
-    assert!(near(modded / amp, 0.5, 0.02), "ENV 1 -> level at sustain 50% must be 50%: {}", modded / amp);
+    assert!(
+        near(modded / amp, 0.5, 0.02),
+        "ENV 1 -> level at sustain 50% must be 50%: {}",
+        modded / amp
+    );
 }
 
 #[test]
@@ -414,7 +479,11 @@ fn e03_release_reaches_zero_in_the_release_time() {
     e.note_off(69);
     render(&mut e, (0.19 * SR) as usize);
     let v = e.voices.iter().find(|v| v.active).unwrap();
-    assert!(v.envs[1].value > 0.0 && v.envs[1].value < 0.01, "near zero just before 200 ms: {}", v.envs[1].value);
+    assert!(
+        v.envs[1].value > 0.0 && v.envs[1].value < 0.01,
+        "near zero just before 200 ms: {}",
+        v.envs[1].value
+    );
     render(&mut e, (0.02 * SR) as usize);
     let v = e.voices.iter().find(|v| v.active).unwrap();
     assert_eq!(v.envs[1].value, 0.0);
@@ -444,12 +513,20 @@ fn tick_n(st: &mut LfoState, p: &LfoParams, n: usize) -> Vec<f32> {
 }
 
 fn plain(shape: u8, hz: f32) -> LfoParams {
-    LfoParams { shape, rate_hz: hz, bpm_sync: false, ..Default::default() }
+    LfoParams {
+        shape,
+        rate_hz: hz,
+        bpm_sync: false,
+        ..Default::default()
+    }
 }
 
 #[test]
 fn l01_retrig_restarts_at_the_phase_knob() {
-    let p = LfoParams { phase: 0.25, ..plain(9, 1.0) };
+    let p = LfoParams {
+        phase: 0.25,
+        ..plain(9, 1.0)
+    };
     let mut st = LfoState::default();
     st.note_on(&p);
     tick_n(&mut st, &p, 400);
@@ -460,7 +537,16 @@ fn l01_retrig_restarts_at_the_phase_knob() {
 
 #[test]
 fn l02_bpm_divisions_triplet_and_dotted() {
-    let rate = |div: u8, td: u8| LfoState::effective_rate_hz(&LfoParams { sync_div: div, trip_dot: td, ..Default::default() }, 120.0);
+    let rate = |div: u8, td: u8| {
+        LfoState::effective_rate_hz(
+            &LfoParams {
+                sync_div: div,
+                trip_dot: td,
+                ..Default::default()
+            },
+            120.0,
+        )
+    };
     assert!(near(rate(2, 0), 0.5, 1e-4), "1 bar at 120 = 0.5 Hz");
     assert!(near(rate(7, 0), 8.0, 1e-4), "1/16 = 8 Hz");
     assert!(near(rate(5, 1), 6.0, 1e-4), "1/8T = 6 Hz");
@@ -489,20 +575,34 @@ fn l03_engine_lfo_runs_at_the_synced_rate() {
 
 #[test]
 fn l04_delay_holds_then_rise_fades_in() {
-    let p = LfoParams { delay_ms: 200.0, rise_ms: 200.0, ..plain(9, 5.0) };
+    let p = LfoParams {
+        delay_ms: 200.0,
+        rise_ms: 200.0,
+        ..plain(9, 5.0)
+    };
     let mut st = LfoState::default();
     st.note_on(&p);
     let out = tick_n(&mut st, &p, 700);
-    assert!(out[..195].iter().all(|v| v.abs() < 1e-4), "left-most point of saw-up held during delay");
+    assert!(
+        out[..195].iter().all(|v| v.abs() < 1e-4),
+        "left-most point of saw-up held during delay"
+    );
     let span = |a: usize, b: usize| out[a..b].iter().cloned().fold(0.0_f32, f32::max);
-    assert!(span(250, 350) < 0.6 && span(250, 350) > 0.15, "rising: {}", span(250, 350));
+    assert!(
+        span(250, 350) < 0.6 && span(250, 350) > 0.15,
+        "rising: {}",
+        span(250, 350)
+    );
     assert!(span(450, 700) > 0.95, "full shape after the rise");
 }
 
 #[test]
 fn l05_smooth_softens_jumps() {
     let edge = |smooth: f32| {
-        let p = LfoParams { smooth, ..plain(7, 1.0) };
+        let p = LfoParams {
+            smooth,
+            ..plain(7, 1.0)
+        };
         let mut st = LfoState::default();
         st.note_on(&p);
         let out = tick_n(&mut st, &p, 1000);
@@ -514,7 +614,10 @@ fn l05_smooth_softens_jumps() {
 
 #[test]
 fn l06_envelope_mode_plays_once_and_loopback_repeats() {
-    let p = LfoParams { trig: LfoTrig::Envelope, ..plain(9, 2.0) };
+    let p = LfoParams {
+        trig: LfoTrig::Envelope,
+        ..plain(9, 2.0)
+    };
     let mut st = LfoState::default();
     st.note_on(&p);
     let out = tick_n(&mut st, &p, 1500);
@@ -561,7 +664,10 @@ fn l08_mono_lfo_is_shared_and_poly_lfos_are_per_voice() {
     let (a, b) = phases(1.0);
     assert!(near(a, b, 1e-6), "MONO: one LFO for all voices: {a} {b}");
     let (a, b) = phases(0.0);
-    assert!(near((a - b).abs(), 0.3, 0.02), "poly: the older voice is 0.3 cycles ahead: {a} {b}");
+    assert!(
+        near((a - b).abs(), 0.3, 0.02),
+        "poly: the older voice is 0.3 cycles ahead: {a} {b}"
+    );
 }
 
 #[test]
@@ -586,18 +692,29 @@ fn l09_lfo_rate_is_a_destination() {
     };
     assert!((1..=2).contains(&wraps(0.0)));
     let one_oct = 1.0 / modulation::LFO_RATE_MOD_OCT;
-    assert!((3..=4).contains(&wraps(one_oct)), "+1 octave doubles the rate: {}", wraps(one_oct));
+    assert!(
+        (3..=4).contains(&wraps(one_oct)),
+        "+1 octave doubles the rate: {}",
+        wraps(one_oct)
+    );
 }
 
 #[test]
 fn l10_full_amount_on_lfo_rate_spans_the_knob() {
     let knob_oct = (modulation::LFO_MAX_HZ / 0.05).log2();
-    assert!(near(modulation::LFO_RATE_MOD_OCT, knob_oct, 0.01), "{} vs {knob_oct}", modulation::LFO_RATE_MOD_OCT);
+    assert!(
+        near(modulation::LFO_RATE_MOD_OCT, knob_oct, 0.01),
+        "{} vs {knob_oct}",
+        modulation::LFO_RATE_MOD_OCT
+    );
 }
 
 #[test]
 fn l11_sample_and_hold_steps_once_per_cycle() {
-    let p = LfoParams { mode: LfoMode::SampleAndHold, ..plain(0, 4.0) };
+    let p = LfoParams {
+        mode: LfoMode::SampleAndHold,
+        ..plain(0, 4.0)
+    };
     let mut st = LfoState::default();
     st.note_on(&p);
     let out = tick_n(&mut st, &p, 1000);
@@ -622,7 +739,10 @@ fn l12_chaos_stays_in_range_and_does_not_repeat() {
 #[test]
 #[ignore = "NOT IMPLEMENTED: Path is a fixed Lissajous with one (Y) output; no drawable path, no separate X source"]
 fn l13_path_has_separate_x_and_y_sources() {
-    assert!(modulation::NUM_MOD_SOURCES > 36, "a Path X source would be a new matrix source");
+    assert!(
+        modulation::NUM_MOD_SOURCES > 36,
+        "a Path X source would be a new matrix source"
+    );
 }
 
 /// The user-reported symptom: the audible modulation must follow the drawn LFO 1 graph.
@@ -639,7 +759,9 @@ fn audio_vs_graph(pts: &[(f32, f32, f32)], cfg: impl Fn(&mut BassSynthEngine)) -
         },
         secs,
     );
-    let expect: Vec<f32> = (0..lv.len()).map(|i| g.eval((((i as f32 + 0.5) * WIN as f32 / SR) % 1.0).clamp(0.0, 1.0))).collect();
+    let expect: Vec<f32> = (0..lv.len())
+        .map(|i| g.eval((((i as f32 + 0.5) * WIN as f32 / SR) % 1.0).clamp(0.0, 1.0)))
+        .collect();
     let mut worst = 0.0_f32;
     for i in 1..lv.len() - 1 {
         let local = expect[i - 1].max(expect[i]).max(expect[i + 1]);
@@ -653,21 +775,36 @@ fn audio_vs_graph(pts: &[(f32, f32, f32)], cfg: impl Fn(&mut BassSynthEngine)) -
 
 #[test]
 fn l14_audio_follows_the_drawn_graph_in_every_trigger_and_voice_mode() {
-    let shape = [(0.0, 0.0, 0.0), (0.25, 1.0, 0.5), (0.5, 0.3, 0.0), (0.5, 0.8, 0.0), (0.75, 0.8, 0.0), (1.0, 0.1, -0.4)];
+    let shape = [
+        (0.0, 0.0, 0.0),
+        (0.25, 1.0, 0.5),
+        (0.5, 0.3, 0.0),
+        (0.5, 0.8, 0.0),
+        (0.75, 0.8, 0.0),
+        (1.0, 0.1, -0.4),
+    ];
     let cases: [(&str, Box<dyn Fn(&mut BassSynthEngine)>); 5] = [
         ("retrig", Box::new(|_| {})),
         ("free host", Box::new(|e| e.set_param(232, 0.0))),
         ("mono lfo", Box::new(|e| e.set_param(1701, 1.0))),
         ("mono voice", Box::new(|e| e.set_param(2, 1.0))),
-        ("bpm 1 bar at 240", Box::new(|e| {
-            e.set_param(1, 240.0);
-            e.set_param(234, 1.0);
-            e.set_param(235, 2.0);
-        })),
+        (
+            "bpm 1 bar at 240",
+            Box::new(|e| {
+                e.set_param(1, 240.0);
+                e.set_param(234, 1.0);
+                e.set_param(235, 2.0);
+            }),
+        ),
     ];
     for (name, cfg) in cases.iter() {
         let (worst, lv, ex) = audio_vs_graph(&shape, cfg);
-        assert!(worst < 0.04, "{name}: audio level departs from the graph by {worst}\n{:?}\n{:?}", &lv[..40], &ex[..40]);
+        assert!(
+            worst < 0.04,
+            "{name}: audio level departs from the graph by {worst}\n{:?}\n{:?}",
+            &lv[..40],
+            &ex[..40]
+        );
     }
 }
 
@@ -727,7 +864,10 @@ fn n01_matrix_has_64_slots() {
     }
     e.set_param(3256 + 31, 0.5);
     e.set_param(3288 + 31, 0.25);
-    assert_eq!((e.mod_slots[63].dest, e.mod_slots[63].output, e.mod_slots[63].aux_curve), (118, 0.5, 0.25));
+    assert_eq!(
+        (e.mod_slots[63].dest, e.mod_slots[63].output, e.mod_slots[63].aux_curve),
+        (118, 0.5, 0.25)
+    );
     e.note_on(69, 1.0);
     let lv = peaks(&render(&mut e, 4800));
     assert!(lv[10..].iter().all(|&p| p > 0.005), "slot 64 is heard: {lv:?}");
@@ -736,7 +876,17 @@ fn n01_matrix_has_64_slots() {
     let mut f = rig();
     assert!(f.import_patch(&text));
     assert_eq!(f.mod_slots[63].dest, 118);
-    assert!(f.import_patch(&text.replacen(crate::patch::PATCH_MAGIC, "BSP4", 1).lines().filter(|l| !matches!(l.split('=').next().and_then(|k| k.parse::<u32>().ok()), Some(3000..=3319))).map(|l| format!("{l}\n")).collect::<String>()));
+    assert!(f.import_patch(
+        &text
+            .replacen(crate::patch::PATCH_MAGIC, "BSP4", 1)
+            .lines()
+            .filter(|l| !matches!(
+                l.split('=').next().and_then(|k| k.parse::<u32>().ok()),
+                Some(3000..=3319)
+            ))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+    ));
     assert_eq!(f.mod_slots[63].dest, 0, "a 32-slot patch clears the upper slots");
 }
 
@@ -761,16 +911,31 @@ fn n02_envelope_times_are_destinations() {
         )
     };
     let (plain, longer, shorter) = (decay_level(0.0), decay_level(0.3), decay_level(-0.3));
-    assert!(longer > plain * 2.0 && shorter < plain * 0.3, "{shorter} {plain} {longer}");
-    let full = env_with_mod(&EnvParams { attack_ms: 0.5, decay_ms: 5.0, release_ms: 8000.0, hold_ms: 0.0, ..EnvParams::default() }, &[1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0]);
-    assert!(near(full.attack_ms, 5000.0, 1.0) && near(full.decay_ms, 8000.0, 1.0) && near(full.release_ms, 5.0, 0.01));
-    assert!(near(full.hold_ms, 2000.0, 1e-3) && full.sustain == 0.0);
+    assert!(
+        longer > plain * 2.0 && shorter < plain * 0.3,
+        "{shorter} {plain} {longer}"
+    );
+    let full = env_with_mod(
+        &EnvParams {
+            attack_ms: 0.5,
+            decay_ms: 5.0,
+            release_ms: 8000.0,
+            hold_ms: 0.0,
+            ..EnvParams::default()
+        },
+        &[1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0],
+    );
+    // Serum 2 time law: a full knob of modulation spans 0..32 s
+    assert!(near(full.attack_ms, 32_000.0, 1.0) && near(full.decay_ms, 32_000.0, 1.0) && full.release_ms == 0.0);
+    assert!(near(full.hold_ms, 32_000.0, 1e-3) && full.sustain == 0.0);
 }
 
 #[test]
 fn n03_lfo_shape_controls_are_destinations() {
     assert!(modulation::is_mod_dest(239) && modulation::is_mod_dest(237));
-    assert!([236, 237, 238, 239, 1156, 1157, 1158, 1159].into_iter().all(modulation::is_mod_dest));
+    assert!([236, 237, 238, 239, 1156, 1157, 1158, 1159]
+        .into_iter()
+        .all(modulation::is_mod_dest));
     let lfo_level = |dest: f32, amt: f32, t: f32| {
         at(
             &levels(
@@ -789,11 +954,16 @@ fn n03_lfo_shape_controls_are_destinations() {
     };
     let plain = lfo_level(237.0, 0.0, 0.2);
     assert!(near(plain, 0.2, 0.03), "saw up after 0.2 s: {plain}");
-    assert!(near(lfo_level(237.0, 0.25, 0.2), 0.45, 0.03), "phase offset by a quarter");
+    assert!(
+        near(lfo_level(237.0, 0.25, 0.2), 0.45, 0.03),
+        "phase offset by a quarter"
+    );
     assert!(lfo_level(238.0, 0.25, 0.3) < 0.02, "delay 500 ms holds the start value");
     assert!(lfo_level(239.0, 0.25, 0.3) < 0.1, "1 s rise fades the shape in");
-    let q = lfo_with_mod(&LfoParams::default(), &[1.0, 0.0, 1.0, 1.0]);
-    assert!(q.smooth == 1.0 && q.delay_ms == 2000.0 && q.rise_ms == 4000.0, "100% spans each knob");
+    let mut m = [0.0; 12];
+    m[..4].copy_from_slice(&[1.0, 0.0, 1.0, 1.0]);
+    let q = LfoParams { bpm_sync: false, ..LfoParams::default() };
+    assert_eq!(q.timing_secs(120.0, Some(&m)), (2.0, 4.0), "100% spans each knob");
 }
 
 #[test]
@@ -818,7 +988,10 @@ fn l18_free_lfo_has_no_jump_when_its_rate_modulation_ends() {
         }
         last = Some(y);
     }
-    assert!(worst < 0.05, "a 1 Hz sine moves < 0.01 per 16 samples even at 3 oct up; worst step {worst}");
+    assert!(
+        worst < 0.05,
+        "a 1 Hz sine moves < 0.01 per 16 samples even at 3 oct up; worst step {worst}"
+    );
 }
 
 #[test]
@@ -833,7 +1006,10 @@ fn l19_free_ping_pong_voices_share_the_clock_direction() {
     e.note_on(64, 1.0);
     render(&mut e, 24_000);
     let ys: Vec<f32> = e.voices.iter().filter(|v| v.active).map(|v| v.lfos[0].y_vis).collect();
-    assert!(near(ys[0], ys[1], 1e-3), "FREE ignores note timing, so both voices read the same point: {ys:?}");
+    assert!(
+        near(ys[0], ys[1], 1e-3),
+        "FREE ignores note timing, so both voices read the same point: {ys:?}"
+    );
 }
 
 // --- sources, ranges and scope ---
@@ -878,22 +1054,28 @@ fn s01_velocity_is_per_voice_and_the_mod_wheel_is_global() {
         },
         (0.3, 1.0),
     );
-    assert!(near(wheel, 1.0, 0.03), "the mod wheel is one value for every voice: {wheel}");
+    assert!(
+        near(wheel, 1.0, 0.03),
+        "the mod wheel is one value for every voice: {wheel}"
+    );
 }
 
 #[test]
-fn s02_unipolar_runs_from_the_knob_and_bipolar_around_it() {
+fn s02_unipolar_runs_from_the_knob_and_bipolar_half_the_amount_around_it() {
     let span = |bip: bool| {
         let lv = levels(
             |e| {
                 e.set_param(118, 0.5);
                 hz_lfo(e, 0, 9.0, 1.0);
-                slot(e, 0, 4.0, 118.0, 0.4, bip);
+                slot(e, 0, 4.0, 118.0, if bip { 0.8 } else { 0.4 }, bip);
             },
             1.0,
         );
         let s = &lv[4..lv.len() - 4];
-        (s.iter().cloned().fold(9.0_f32, f32::min), s.iter().cloned().fold(0.0_f32, f32::max))
+        (
+            s.iter().cloned().fold(9.0_f32, f32::min),
+            s.iter().cloned().fold(0.0_f32, f32::max),
+        )
     };
     let (lo, hi) = span(false);
     assert!(near(lo, 0.5, 0.03) && near(hi, 0.9, 0.03), "unipolar {lo}..{hi}");
@@ -928,25 +1110,139 @@ fn s04_a_global_destination_gets_one_value_however_many_voices_play() {
     };
     let (one, three) = (eff(&[57]), eff(&[57, 61, 64]));
     assert!(one > 1010.0, "the slot moves the band: {one}");
-    assert!(near(three / one, 1.0, 1e-3), "three voices must not triple a global modulation: {one} vs {three}");
+    assert!(
+        near(three / one, 1.0, 1e-3),
+        "three voices must not triple a global modulation: {one} vs {three}"
+    );
+}
+
+fn osc_a_amp(setup: impl FnOnce(&mut BassSynthEngine)) -> f32 {
+    let mut e = rig();
+    setup(&mut e);
+    e.note_on(69, 1.0);
+    render(&mut e, 4800);
+    tone_amp(&render(&mut e, 24_000), 440.0)
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: oscillator, noise, sub and filter outputs are not matrix sources"]
-fn s05_oscillator_and_filter_outputs_are_sources() {
-    assert!(modulation::NUM_MOD_SOURCES >= 36 + 7, "OSC A/B/C, NOISE, SUB, FILTER 1/2");
+fn s05_oscillator_outputs_are_audio_rate_sources() {
+    // OSC A at 440 Hz, its level driven sample by sample by OSC B (+17 st, 1174.66 Hz): amplitude modulation
+    let am = |b_on: f32| {
+        let mut e = rig();
+        e.set_param(118, 0.0);
+        for (id, v) in [(120, b_on), (123, 1.0), (124, 5.0), (138, 1.0)] {
+            e.set_param(id, v);
+        }
+        slot(&mut e, 0, 56.0, 118.0, 1.0, false);
+        e.note_on(69, 1.0);
+        render(&mut e, 4800);
+        let buf = render(&mut e, 24_000);
+        (tone_amp(&buf, 440.0), tone_amp(&buf, 440.0 + 1174.659))
+    };
+    let full = osc_a_amp(|_| {});
+    let (carrier, side) = am(1.0);
+    assert!(carrier > 0.1 * full && carrier < 0.6 * full, "the positive half of OSC B scales OSC A: {carrier} of {full}");
+    assert!(side > 0.05 * carrier, "sideband at 440 + 1174.66 Hz: {side} vs {carrier}");
+    let (off, _) = am(0.0);
+    assert!(off < 0.01 * full, "a silent OSC B gives nothing: {off}");
+
+    let mut e = rig();
+    for id in [120, 140, 160, 170, 172, 180] {
+        e.set_param(id, 1.0);
+    }
+    e.set_param(171, 0.0);
+    e.set_param(174, 0.0);
+    for k in 0..7 {
+        slot_raw(&mut e, k, 55.0 + k as f32, 183.0, 0.0, false);
+    }
+    e.note_on(57, 1.0);
+    render(&mut e, 4800);
+    let v = e.voices.iter().find(|v| v.active).unwrap();
+    assert!(v.follow.iter().all(|f| (0.0..=1.0).contains(f)), "{:?}", v.follow);
+    assert!(v.follow[..6].iter().filter(|&&f| f != 0.5).count() >= 4, "the outputs are the samples, 0.5 at rest: {:?}", v.follow);
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: poly aftertouch, voice index, voice mod 1/2 and expression X/Y/Z are not sources"]
 fn s06_voice_and_expression_sources_exist() {
-    assert!(modulation::NUM_MOD_SOURCES >= 36 + 7 + 7);
+    let pair = |src: f32, expr: &dyn Fn(&mut BassSynthEngine)| {
+        let mut e = rig();
+        e.set_param(2, 0.0);
+        e.set_param(118, 0.0);
+        slot(&mut e, 0, src, 118.0, 1.0, false);
+        e.note_on(57, 1.0);
+        e.note_on(64, 1.0);
+        expr(&mut e);
+        render(&mut e, 4800);
+        let buf = render(&mut e, 48_000);
+        (tone_amp(&buf, 220.0), tone_amp(&buf, 329.627_56))
+    };
+    let (a, b) = pair(51.0, &|e| {
+        e.set_note_expression(57, 0, 0.3);
+        e.set_note_expression(64, 0, 1.0);
+    });
+    assert!(near(a / b, 0.3, 0.03), "poly aftertouch is per note: {}", a / b);
+    let (a, b) = pair(52.0, &|e| e.set_note_expression(57, 1, 1.0));
+    assert!(b < 0.01 * a && a > 0.0, "MPE X is signed: a centred note adds nothing, full bend the whole amount");
+    let (a, b) = pair(53.0, &|e| e.set_note_expression(64, 2, 0.5));
+    assert!(a < 0.01 * b && b > 0.0, "MPE Y slide on one note only");
+    let (a, b) = pair(54.0, &|_| {});
+    assert!(a < 0.01 * b && b > 0.0, "voice index: first voice 0, second above");
 }
 
 #[test]
-#[ignore = "NOT IMPLEMENTED: CRV is a one-knob power curve; no drawable curve and no RISE/FALL slew on the source"]
 fn s07_curve_editor_has_rise_and_fall_smoothing() {
-    panic!("source curves are not drawable and have no slew");
+    let unit = unit_peak();
+    let mut e = rig();
+    e.set_param(118, 0.0);
+    e.set_param(10, 0.0);
+    slot(&mut e, 0, 8.0, 118.0, 1.0, false);
+    let mut c = crate::matrix::ModCurve::default();
+    c.on = true;
+    c.rise_ms = 200.0;
+    let mut blob = [0.0; crate::matrix::MOD_CURVE_BLOB_LEN];
+    let n = c.write_blob(&mut blob);
+    assert!(e.set_mod_curve_blob(0, false, &blob[..n]));
+    e.note_on(69, 1.0);
+    render(&mut e, 4800);
+    e.set_param(10, 1.0);
+    let lv: Vec<f32> = peaks(&render(&mut e, 19_200)).iter().map(|p| p / unit).collect();
+    assert!(near(at(&lv, 0.1), 0.5, 0.08) && near(at(&lv, 0.35), 1.0, 0.03), "RISE 200 ms: {} {}", at(&lv, 0.1), at(&lv, 0.35));
+    e.set_param(10, 0.0);
+    let lv: Vec<f32> = peaks(&render(&mut e, 2400)).iter().map(|p| p / unit).collect();
+    assert!(at(&lv, 0.03) < 0.02, "no FALL time drops within the 5 ms controller glide: {}", at(&lv, 0.03));
+}
+
+#[test]
+fn s09_pitch_bend_source_is_the_wheel_position() {
+    let lvl = |wheel: f32, range: f32| {
+        steady_level(|e| {
+            e.set_param(118, 0.5);
+            slot(e, 0, 27.0, 118.0, 0.5, false);
+            e.set_param(1510, range);
+            e.set_param(1511, range);
+            e.set_param(1512, wheel);
+        })
+    };
+    assert!(near(lvl(1.0, 2.0), 1.0, 0.02), "full wheel with a 2 semitone range: {}", lvl(1.0, 2.0));
+    assert!(near(lvl(1.0, 12.0), 1.0, 0.02), "the range does not scale the source");
+    assert!(near(lvl(0.0, 2.0), 0.5, 0.02), "centred wheel adds nothing");
+    assert!(near(lvl(-1.0, 12.0), 0.0, 0.02), "down swings below the knob");
+}
+
+#[test]
+fn m07b_crv_on_a_bipolar_slot_keeps_the_knob_in_the_middle() {
+    let lvl = |m: f32| {
+        steady_level(|e| {
+            e.set_param(118, 0.5);
+            e.set_param(10, m);
+            slot(e, 0, 8.0, 118.0, 0.8, true);
+            e.set_param(806, 0.7);
+        })
+    };
+    assert!(near(lvl(0.5), 0.5, 0.02), "centre stays at the knob: {}", lvl(0.5));
+    assert!(near(lvl(1.0), 0.9, 0.02) && near(lvl(0.0), 0.1, 0.02));
+    let bent = 0.5 + 0.4 * 0.5_f32.powf(4.0_f32.powf(-0.7));
+    assert!(near(lvl(0.75), bent, 0.02), "{} vs {bent}", lvl(0.75));
 }
 
 #[test]
@@ -1005,7 +1301,19 @@ fn modulation_is_independent_of_the_block_size() {
         }),
         ("dynamic eq", &|e| {
             hz_lfo(e, 0, 7.0, 4.3);
-            for (id, v) in [(400, 1.0), (560, 1.0), (562, 300.0), (563, 9.0), (567, 1.0), (568, -12.0), (569, -40.0), (590, 0.0), (593, 12.0), (283, 1.0), (286, 0.4)] {
+            for (id, v) in [
+                (400, 1.0),
+                (560, 1.0),
+                (562, 300.0),
+                (563, 9.0),
+                (567, 1.0),
+                (568, -12.0),
+                (569, -40.0),
+                (590, 0.0),
+                (593, 12.0),
+                (283, 1.0),
+                (286, 0.4),
+            ] {
                 e.set_param(id, v);
             }
             slot_raw(e, 0, 4.0, 564.0, 0.5, true);
@@ -1018,6 +1326,344 @@ fn modulation_is_independent_of_the_block_size() {
         let b = block_render(128, setup);
         assert!(a.iter().any(|x| x.abs() > 0.01), "{name}: audible");
         let first = a.iter().zip(&b).position(|(p, q)| p != q);
-        assert_eq!(first, None, "{name}: 32 vs 128 frame blocks, first difference (interleaved index)");
+        assert_eq!(
+            first, None,
+            "{name}: 32 vs 128 frame blocks, first difference (interleaved index)"
+        );
     }
 }
+
+#[test]
+fn m05b_slots_and_knob_are_summed_then_clamped_once() {
+    let sum = |knob: f32, a: f32, b: f32| {
+        steady_level(|e| {
+            e.set_param(118, knob);
+            slot(e, 0, 34.0, 118.0, a, false);
+            slot(e, 1, 34.0, 118.0, b, false);
+        })
+    };
+    assert!(near(sum(0.8, 0.8, -0.6), 1.0, 0.02), "past the top, then back: {}", sum(0.8, 0.8, -0.6));
+    assert!(near(sum(0.2, -0.6, 0.5), 0.1, 0.02), "below zero, then back: {}", sum(0.2, -0.6, 0.5));
+    assert!(near(sum(0.8, 0.8, 0.0), 1.25, 0.02), "the total stops at the knob maximum");
+}
+
+fn slot_timing(e: &mut BassSynthEngine, s: usize, f: impl FnOnce(&mut crate::matrix::ModCurve)) {
+    let mut c = e.mod_curves[s][0];
+    f(&mut c);
+    let mut blob = [0.0; crate::matrix::MOD_CURVE_BLOB_LEN];
+    let n = c.write_blob(&mut blob);
+    assert!(e.set_mod_curve_blob(s, false, &blob[..n]));
+}
+
+#[test]
+fn s10_slot_delay_holds_the_output_after_note_on() {
+    let lv = levels(|e| {
+        e.set_param(118, 0.0);
+        slot(e, 0, 34.0, 118.0, 1.0, false);
+        slot_timing(e, 0, |c| c.delay = 100.0);
+    }, 0.3);
+    assert!(at(&lv, 0.05) < 0.01 && near(at(&lv, 0.2), 1.0, 0.03), "100 ms: {} {}", at(&lv, 0.05), at(&lv, 0.2));
+    let lv = levels(|e| {
+        e.bpm = 120.0;
+        e.set_param(118, 0.0);
+        slot(e, 0, 34.0, 118.0, 1.0, false);
+        slot_timing(e, 0, |c| {
+            c.delay = 0.25;
+            c.delay_sync = true;
+        });
+    }, 0.3);
+    assert!(at(&lv, 0.1) < 0.01 && near(at(&lv, 0.2), 1.0, 0.03), "1/16 at 120 BPM is 125 ms: {} {}", at(&lv, 0.1), at(&lv, 0.2));
+}
+
+#[test]
+fn s11_linked_fall_follows_rise() {
+    let unit = unit_peak();
+    let drop = |link: bool| {
+        let mut e = rig();
+        e.set_param(118, 0.0);
+        e.set_param(10, 1.0);
+        slot(&mut e, 0, 8.0, 118.0, 1.0, false);
+        slot_timing(&mut e, 0, |c| {
+            c.on = true;
+            c.rise_ms = 200.0;
+            c.link = link;
+        });
+        e.note_on(69, 1.0);
+        render(&mut e, 19_200);
+        e.set_param(10, 0.0);
+        let lv: Vec<f32> = peaks(&render(&mut e, 4800)).iter().map(|p| p / unit).collect();
+        at(&lv, 0.05)
+    };
+    assert!(drop(false) < 0.02, "unlinked: no FALL time");
+    assert!(near(drop(true), 0.75, 0.06), "linked: FALL is 200 ms too: {}", drop(true));
+}
+
+// --- matrix fixes: macro chains, NOTE range, controller smoothing, global modulation without voices ---
+
+/// FX modulation applied sample by sample (Disable Smoothing) with DELAY MIX at 0 as a probe.
+fn fx_probe(sr: f32) -> BassSynthEngine {
+    let mut e = BassSynthEngine::new(sr);
+    e.init_patch();
+    for (id, v) in [(400, 0.0), (1852, 1.0), (286, 0.0)] {
+        e.set_param(id, v);
+    }
+    e
+}
+
+fn probe(e: &BassSynthEngine) -> f32 {
+    e.fx_eff.delay_mix
+}
+
+#[test]
+fn fix1_macro_reads_a_modulated_macro_whatever_the_slot_order() {
+    for order in [[0, 1, 2], [2, 1, 0]] {
+        let lvl = steady_level(|e| {
+            e.set_param(118, 0.0);
+            slot_raw(e, order[0], 34.0, 11.0, 0.8, false);
+            slot_raw(e, order[1], 9.0, 10.0, 1.0, false);
+            slot(e, order[2], 8.0, 118.0, 1.0, false);
+        });
+        assert!(
+            near(lvl, 0.8, 0.03),
+            "Fixed -> Macro 2 -> Macro 1 -> OSC A level, order {order:?}: {lvl}"
+        );
+    }
+    let lvl = steady_level(|e| {
+        e.set_param(118, 0.0);
+        slot_raw(e, 0, 34.0, 12.0, 1.0, false);
+        slot_raw(e, 1, 10.0, 11.0, 0.5, false);
+        slot_raw(e, 2, 9.0, 10.0, 1.0, false);
+        slot(e, 3, 8.0, 118.0, 1.0, false);
+    });
+    assert!(near(lvl, 0.5, 0.03), "three-macro chain: {lvl}");
+    // A loop between two macros stays bounded and does not feed back across samples
+    let mut e = fx_probe(SR);
+    slot_raw(&mut e, 0, 8.0, 11.0, 1.0, false);
+    slot_raw(&mut e, 1, 9.0, 10.0, 0.5, false);
+    slot_raw(&mut e, 2, 8.0, 286.0, 1.0, false);
+    e.set_param(10, 0.2);
+    e.note_on(45, 1.0);
+    render(&mut e, 4800);
+    let a = probe(&e);
+    render(&mut e, 4800);
+    assert!(
+        a.is_finite() && (0.0..=1.0).contains(&a) && probe(&e) == a,
+        "macro loop is stable: {a} {}",
+        probe(&e)
+    );
+}
+
+#[test]
+fn fix2_note_source_spans_the_whole_midi_range() {
+    for n in [0u8, 12, 60, 108, 127] {
+        let mut e = fx_probe(SR);
+        slot_raw(&mut e, 0, 13.0, 286.0, 1.0, false);
+        e.note_on(n, 1.0);
+        render(&mut e, 4800);
+        let want = n as f32 / 127.0;
+        assert!(near(probe(&e), want, 1e-3), "note {n}: {} vs {want}", probe(&e));
+    }
+}
+
+#[test]
+fn fix3_controller_sources_glide_over_5_ms_at_any_rate() {
+    for sr in [44_100.0, 96_000.0] {
+        // (source, its param, value that drives the slot to 1)
+        for (src, id, on) in [
+            (8.0, 10, 1.0),
+            (24.0, 17, 1.0),
+            (25.0, 1800, 1.0),
+            (26.0, 1801, 1.0),
+            (27.0, 4, 24.0),
+        ] {
+            let mut e = fx_probe(sr);
+            slot_raw(&mut e, 0, src, 286.0, 1.0, false);
+            e.note_on(45, 1.0);
+            render(&mut e, (0.05 * sr) as usize);
+            assert!(probe(&e) < 1e-3, "src {src} at rest");
+            e.set_param(id, on);
+            render(&mut e, 1);
+            assert!(
+                probe(&e) < 0.05,
+                "src {src} @ {sr}: no step on the first sample: {}",
+                probe(&e)
+            );
+            render(&mut e, (0.005 * sr) as usize - 1);
+            assert!(
+                near(probe(&e), 0.632, 0.04),
+                "src {src} @ {sr}: one time constant after 5 ms: {}",
+                probe(&e)
+            );
+            render(&mut e, (0.05 * sr) as usize);
+            assert!(near(probe(&e), 1.0, 2e-3), "src {src} @ {sr}: settles: {}", probe(&e));
+        }
+    }
+}
+
+#[test]
+fn fix4_global_sources_drive_fx_without_a_voice() {
+    for (src, id) in [(8.0, 10), (25.0, 1800), (26.0, 1801)] {
+        let mut e = fx_probe(SR);
+        slot_raw(&mut e, 0, src, 286.0, 1.0, false);
+        render(&mut e, 2400);
+        assert!(probe(&e) < 1e-3);
+        e.set_param(id, 0.7);
+        render(&mut e, 4800);
+        assert!(
+            near(probe(&e), 0.7, 2e-3),
+            "src {src}, no note ever played: {}",
+            probe(&e)
+        );
+        e.note_on(45, 1.0);
+        render(&mut e, 2400);
+        e.note_off(45);
+        render(&mut e, 48_000);
+        assert_eq!(e.active_voice_count(), 0);
+        e.set_param(id, 0.2);
+        render(&mut e, 4800);
+        assert!(
+            near(probe(&e), 0.2, 2e-3),
+            "src {src}, after the voice ended: {}",
+            probe(&e)
+        );
+    }
+    // Mono LFO: keeps moving the FX param with no voice
+    let mut e = fx_probe(SR);
+    hz_lfo(&mut e, 0, 0.0, 5.0);
+    e.set_param(1701, 1.0);
+    slot_raw(&mut e, 0, 4.0, 286.0, 1.0, false);
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        render(&mut e, 240);
+        seen.push(probe(&e));
+    }
+    let (lo, hi) = seen.iter().fold((1.0_f32, 0.0_f32), |(a, b), &v| (a.min(v), b.max(v)));
+    assert!(
+        lo < 0.1 && hi > 0.9,
+        "mono LFO sweeps the delay mix with no voice: {lo}..{hi}"
+    );
+    // A per-voice source holds its last value after the voice ends
+    let mut e = fx_probe(SR);
+    slot_raw(&mut e, 0, 12.0, 286.0, 1.0, false);
+    e.note_on(45, 0.6);
+    render(&mut e, 2400);
+    e.note_off(45);
+    render(&mut e, 48_000);
+    assert_eq!(e.active_voice_count(), 0);
+    assert!(near(probe(&e), 0.6, 2e-3), "velocity holds: {}", probe(&e));
+}
+
+/// RMS of the delay tail through the dynamic EQ after the only note has ended; `slot_src` drives EQ output gain.
+fn eq_tail_rms(slot_src: Option<(f32, f32)>, macro_in_tail: Option<f32>) -> f32 {
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    for (id, v) in [
+        (400, 1.0),
+        (283, 1.0),
+        (284, 120.0),
+        (285, 0.8),
+        (286, 0.6),
+        (204, 5.0),
+        (0, 0.3),
+    ] {
+        e.set_param(id, v);
+    }
+    if let Some((src, amt)) = slot_src {
+        slot_raw(&mut e, 0, src, 404.0, amt, false);
+    }
+    e.note_on(45, 1.0);
+    render(&mut e, 2400);
+    e.note_off(45);
+    render(&mut e, 9600);
+    assert_eq!(e.active_voice_count(), 0);
+    if let Some(m) = macro_in_tail {
+        e.set_param(10, m);
+    }
+    render(&mut e, 2400);
+    let tail = render(&mut e, 19_200);
+    (tail.iter().map(|x| x * x).sum::<f32>() / tail.len() as f32).sqrt()
+}
+
+#[test]
+fn fix4_dynamic_eq_modulation_holds_and_follows_global_sources_in_tails() {
+    let plain = eq_tail_rms(None, None);
+    assert!(plain > 1e-4, "delay tail audible: {plain}");
+    // Velocity -> output gain -12 dB: held through the tail instead of snapping back
+    let held = eq_tail_rms(Some((12.0, -0.25)), None) / plain;
+    assert!(
+        held > 0.2 && held < 0.32,
+        "per-voice EQ modulation holds after the voice: {held}"
+    );
+    // Macro 1 moved while only the tail plays still reaches the EQ
+    let moved = eq_tail_rms(Some((8.0, -0.25)), Some(1.0)) / plain;
+    assert!(
+        moved > 0.2 && moved < 0.32,
+        "global source drives the EQ with no voice: {moved}"
+    );
+}
+
+#[test]
+fn fix5_pitch_bend_is_signed_rests_at_zero_uni_adds_x_times_a_bi_x_times_a_half() {
+    let pb = |st: f32, bip: bool| {
+        let mut e = fx_probe(SR);
+        e.set_param(286, 0.5);
+        slot_raw(&mut e, 0, 27.0, 286.0, 0.5, bip);
+        e.set_param(4, st);
+        e.note_on(45, 1.0);
+        render(&mut e, 4800);
+        probe(&e)
+    };
+    for bip in [false, true] {
+        let gain = if bip { 0.25 } else { 0.5 };
+        for (st, x) in [(0.0, 0.0), (24.0, 1.0), (-24.0, -1.0), (12.0, 0.5), (-12.0, -0.5)] {
+            let want = 0.5 + gain * x;
+            assert!(near(pb(st, bip), want, 1e-3), "{st} st (bipolar {bip}): {} vs {want}", pb(st, bip));
+        }
+    }
+}
+
+#[test]
+fn fix6_mono_lfo_rate_and_shape_follow_the_newest_voice() {
+    let mut e = rig();
+    e.set_param(2, 0.0);
+    e.set_param(204, 5.0);
+    hz_lfo(&mut e, 0, 0.0, 2.0);
+    e.set_param(1701, 1.0);
+    slot_raw(&mut e, 0, 4.0, 286.0, 0.1, false);
+    slot_raw(&mut e, 1, 12.0, 233.0, 0.5, false);
+    slot_raw(&mut e, 2, 12.0, 236.0, 0.5, false);
+    e.note_on(40, 0.5);
+    render(&mut e, 480);
+    e.note_on(52, 1.0);
+    render(&mut e, 480);
+    e.note_off(40);
+    render(&mut e, 9600);
+    e.note_on(64, 0.1);
+    render(&mut e, 480);
+    let newest = e
+        .voices
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.active)
+        .max_by_key(|(_, v)| v.age)
+        .map(|(i, v)| (i, v.note))
+        .unwrap();
+    assert_eq!(newest.1, 64);
+    assert!(
+        e.voices[newest.0 + 1..].iter().any(|v| v.active),
+        "an older voice is iterated after the newest one"
+    );
+    let want = 0.1 * 0.5;
+    assert!(
+        near(e.mono_lfo_rate_oct[0], want * modulation::LFO_RATE_MOD_OCT, 1e-4),
+        "rate from the newest voice: {}",
+        e.mono_lfo_rate_oct[0]
+    );
+    assert!(
+        near(e.mono_lfo_mod[0][0], want, 1e-4),
+        "shape mod from the newest voice: {}",
+        e.mono_lfo_mod[0][0]
+    );
+}
+
+

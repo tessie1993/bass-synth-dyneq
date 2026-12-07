@@ -1,6 +1,6 @@
 use super::tests::{mag_db, params, peak_hz};
-use std::f32::consts::TAU;
 use super::*;
+use std::f32::consts::TAU;
 use SynthFilterType as T;
 
 fn all_types() -> impl Iterator<Item = T> {
@@ -18,8 +18,14 @@ fn every_type_stays_finite_and_bounded_while_the_cutoff_sweeps_the_whole_range()
         for sr in [44_100.0, 48_000.0] {
             for res in [0.0, 0.5, 0.98] {
                 for var in [0.0, 1.0] {
-                    let p = SynthFilterParams { drive: 1.0, ..params(kind, 20.0, res, var) };
-                    let ex = FilterExtra { pan: 0.35, clean: false };
+                    let p = SynthFilterParams {
+                        drive: 1.0,
+                        ..params(kind, 20.0, res, var)
+                    };
+                    let ex = FilterExtra {
+                        pan: 0.35,
+                        clean: false,
+                    };
                     let mut f = StereoSynthFilter::new();
                     let mut peak = 0.0_f32;
                     for i in 0..n {
@@ -27,7 +33,10 @@ fn every_type_stays_finite_and_bounded_while_the_cutoff_sweeps_the_whole_range()
                         let oct = (1.0 - (2.0 * t - 1.0).abs()) * 9.97;
                         let x = saw(i, 110.0, sr);
                         let (l, r) = f.process(x, x, &p, &ex, oct, 0.0, 48.0, sr);
-                        assert!(l.is_finite() && r.is_finite(), "{kind:?} sr {sr} res {res} var {var}: non-finite at {i}");
+                        assert!(
+                            l.is_finite() && r.is_finite(),
+                            "{kind:?} sr {sr} res {res} var {var}: non-finite at {i}"
+                        );
                         peak = peak.max(l.abs()).max(r.abs());
                     }
                     assert!(peak <= 4.0, "{kind:?} sr {sr} res {res} var {var}: peak {peak}");
@@ -42,7 +51,10 @@ fn every_type_is_silent_on_silence_and_its_tail_dies_away() {
     let sr = 48_000.0;
     for kind in all_types() {
         for var in [0.0, 0.5, 1.0] {
-            let p = SynthFilterParams { drive: 0.3, ..params(kind, 800.0, 0.98, var) };
+            let p = SynthFilterParams {
+                drive: 0.3,
+                ..params(kind, 800.0, 0.98, var)
+            };
             let mut f = StereoSynthFilter::new();
             for _ in 0..4800 {
                 let (l, r) = f.process_sample(0.0, 0.0, &p, 0.0, 0.0, 48.0, sr);
@@ -86,7 +98,11 @@ fn pan_offsets_the_left_and_right_cutoff() {
             (d / e.max(1e-20)).sqrt()
         };
         assert!(run(0.5) < 1e-6, "{kind:?}: centred PAN must leave L and R identical");
-        assert!(run(0.1) > 0.02, "{kind:?}: PAN does not change L against R ({})", run(0.1));
+        assert!(
+            run(0.1) > 0.02,
+            "{kind:?}: PAN does not change L against R ({})",
+            run(0.1)
+        );
     }
     // Left of centre raises the left cutoff: a low-pass lets more top end through on the left.
     for (pan, left_brighter) in [(0.0, true), (1.0, false)] {
@@ -137,7 +153,10 @@ fn pan_left_and_right_cutoffs_sit_two_octaves_either_side_at_full_pan() {
         best.0
     };
     let (l, r) = (pk(&hl), pk(&hr));
-    assert!((l / 4000.0 - 1.0).abs() < 0.08 && (r / 250.0 - 1.0).abs() < 0.08, "L {l} Hz, R {r} Hz");
+    assert!(
+        (l / 4000.0 - 1.0).abs() < 0.08 && (r / 250.0 - 1.0).abs() < 0.08,
+        "L {l} Hz, R {r} Hz"
+    );
 }
 
 /// Largest second difference of the output: a click shows up as a spike.
@@ -165,7 +184,10 @@ fn block_rate_cutoff_modulation_does_not_click() {
     for kind in all_types() {
         let smooth = roughness(kind, 1, sr);
         let stepped = roughness(kind, 128, sr);
-        assert!(stepped <= smooth * 1.5 + 0.01, "{kind:?}: second difference {stepped} with 128-sample steps vs {smooth}");
+        assert!(
+            stepped <= smooth * 1.5 + 0.01,
+            "{kind:?}: second difference {stepped} with 128-sample steps vs {smooth}"
+        );
     }
 }
 
@@ -189,7 +211,12 @@ fn normal_types_have_their_slopes_peaks_and_notches() {
         let s = slope(k, 100.0, 1600.0, 3200.0);
         assert!((s - db_oct).abs() < 1.5, "{k:?}: {s:.1} dB/oct");
     }
-    for (k, db_oct) in [(T::SvfHp6, 6.0), (T::SvfHp12, 12.0), (T::SvfHp18, 18.0), (T::SvfHp24, 24.0)] {
+    for (k, db_oct) in [
+        (T::SvfHp6, 6.0),
+        (T::SvfHp12, 12.0),
+        (T::SvfHp18, 18.0),
+        (T::SvfHp24, 24.0),
+    ] {
         let s = -slope(k, 6400.0, 200.0, 400.0);
         assert!((s - db_oct).abs() < 1.5, "{k:?}: {s:.1} dB/oct");
     }
@@ -216,7 +243,10 @@ fn legacy_combs_space_their_teeth_by_the_cutoff_and_phaser_notches() {
     let plus = mag_db(&params(T::CombPlus, 500.0, 0.5, 0.0), 48_000.0, &[500.0, 750.0, 1000.0]);
     assert!(plus[0] > plus[1] + 6.0 && plus[2] > plus[1] + 6.0, "Cmb + {plus:?}");
     let minus = mag_db(&params(T::CombMinus, 500.0, 0.5, 0.0), 48_000.0, &[250.0, 500.0, 750.0]);
-    assert!(minus[0] > minus[1] + 6.0 && minus[2] > minus[1] + 6.0, "Cmb - {minus:?}");
+    assert!(
+        minus[0] > minus[1] + 6.0 && minus[2] > minus[1] + 6.0,
+        "Cmb - {minus:?}"
+    );
     let grid: Vec<f32> = (0..=7 * 24).map(|i| 60.0 * (i as f32 / 24.0).exp2()).collect();
     let ph = mag_db(&params(T::Phaser, 800.0, 0.0, 0.0), 48_000.0, &grid);
     let lo = ph.iter().cloned().fold(f32::MAX, f32::min);
@@ -229,7 +259,10 @@ fn lbh_morphs_low_band_high() {
     let l = mag_db(&params(T::Morph12, 1000.0, 0.3, 0.0), 48_000.0, &f);
     let h = mag_db(&params(T::Morph12, 1000.0, 0.3, 1.0), 48_000.0, &f);
     let b = mag_db(&params(T::Morph12, 1000.0, 0.3, 0.5), 48_000.0, &f);
-    assert!(l[0] > l[2] + 30.0 && h[2] > h[0] + 30.0 && b[1] > b[0] + 10.0 && b[1] > b[2] + 10.0, "{l:?} {b:?} {h:?}");
+    assert!(
+        l[0] > l[2] + 30.0 && h[2] > h[0] + 30.0 && b[1] > b[0] + 10.0 && b[1] > b[2] + 10.0,
+        "{l:?} {b:?} {h:?}"
+    );
 }
 
 #[test]
@@ -245,12 +278,27 @@ fn eq_6_ignores_resonance() {
 #[test]
 fn clean_mode_lowers_saturation_but_keeps_the_level() {
     let sr = 48_000.0;
-    let p = SynthFilterParams { drive: 1.0, ..params(T::SvfLp12, 8000.0, 0.0, 0.0) };
+    let p = SynthFilterParams {
+        drive: 1.0,
+        ..params(T::SvfLp12, 8000.0, 0.0, 0.0)
+    };
     let thd = |clean: bool| {
         let ex = FilterExtra { pan: 0.5, clean };
         let mut f = StereoSynthFilter::new();
         let y: Vec<f32> = (0..24_000)
-            .map(|i| f.process((std::f32::consts::TAU * 200.0 * i as f32 / sr).sin() * 0.5, 0.0, &p, &ex, 0.0, 0.0, 48.0, sr).0)
+            .map(|i| {
+                f.process(
+                    (std::f32::consts::TAU * 200.0 * i as f32 / sr).sin() * 0.5,
+                    0.0,
+                    &p,
+                    &ex,
+                    0.0,
+                    0.0,
+                    48.0,
+                    sr,
+                )
+                .0
+            })
             .collect();
         let h1 = super::tests::tone_db(&y, 200.0, sr, 0.5);
         let h3 = super::tests::tone_db(&y, 600.0, sr, 0.5);
@@ -348,7 +396,10 @@ fn shape(k: T) -> Shape {
 }
 
 fn resp(kind: T, fc: f32, res: f32, var: f32, mix: f32, f: &[f32]) -> Vec<f32> {
-    let p = SynthFilterParams { mix, ..params(kind, fc, res, var) };
+    let p = SynthFilterParams {
+        mix,
+        ..params(kind, fc, res, var)
+    };
     let (mut l, mut r) = (vec![0.0; f.len()], vec![0.0; f.len()]);
     response_db(&p, &FilterExtra::default(), SR, f, &mut l, &mut r);
     assert_eq!(l, r, "{kind:?}: centred PAN gives two different curves");
@@ -358,7 +409,13 @@ fn resp(kind: T, fc: f32, res: f32, var: f32, mix: f32, f: &[f32]) -> Vec<f32> {
 fn check_shape(k: T) -> Result<(), String> {
     use Shape::*;
     let r1 = |fc: f32, res: f32, var: f32, f: &[f32]| resp(k, fc, res, var, 1.0, f);
-    let near = |a: f32, b: f32, tol: f32, what: &str| if (a - b).abs() <= tol { Ok(()) } else { Err(format!("{what}: {a:.1} vs {b:.1}")) };
+    let near = |a: f32, b: f32, tol: f32, what: &str| {
+        if (a - b).abs() <= tol {
+            Ok(())
+        } else {
+            Err(format!("{what}: {a:.1} vs {b:.1}"))
+        }
+    };
     let ok = |c: bool, what: String| if c { Ok(()) } else { Err(what) };
     let var = match k {
         T::CmbL | T::FlgL | T::PhsL | T::FlgHl | T::PhsHl | T::Diffusor => 1.0,
@@ -377,7 +434,10 @@ fn check_shape(k: T) -> Result<(), String> {
                 let m = r1(1000.0, 0.0, var, &log_grid(800.0, 1250.0, 96.0));
                 let around = r1(1000.0, 0.0, var, &[500.0, 2000.0]);
                 let lo = m.iter().cloned().fold(f32::MAX, f32::min);
-                ok(lo < around[0].max(around[1]) - 15.0, format!("notch {lo:.1} vs {around:?}"))?;
+                ok(
+                    lo < around[0].max(around[1]) - 15.0,
+                    format!("notch {lo:.1} vs {around:?}"),
+                )?;
             }
             Ok(())
         }
@@ -385,14 +445,21 @@ fn check_shape(k: T) -> Result<(), String> {
             let m = r1(1000.0, 0.3, var, &log_grid(800.0, 1250.0, 96.0));
             let lo = m.iter().cloned().fold(f32::MAX, f32::min);
             let e = r1(1000.0, 0.3, var, &[60.0, 16_000.0]);
-            ok(lo < -25.0 && e[0].abs() < 1.5 && e[1].abs() < 1.5, format!("notch {lo:.1}, edges {e:?}"))
+            ok(
+                lo < -25.0 && e[0].abs() < 1.5 && e[1].abs() < 1.5,
+                format!("notch {lo:.1}, edges {e:?}"),
+            )
         }
         Peak => {
             let m = r1(1000.0, 0.5, var, &[1000.0, 60.0, 16_000.0]);
             ok(m[0] > 6.0 && m[1].abs() < 1.5 && m[2].abs() < 1.5, format!("{m:?}"))
         }
         Comb(pos) => {
-            let f = if pos { [500.0, 750.0, 1000.0] } else { [250.0, 500.0, 750.0] };
+            let f = if pos {
+                [500.0, 750.0, 1000.0]
+            } else {
+                [250.0, 500.0, 750.0]
+            };
             let m = r1(500.0, 0.8, var, &f);
             ok(m[0] > m[1] + 6.0 && m[2] > m[1] + 6.0, format!("{m:?}"))
         }
@@ -403,7 +470,9 @@ fn check_shape(k: T) -> Result<(), String> {
         }
         Formant => {
             let m = r1(800.0, 0.6, var, &log_grid(150.0, 5000.0, 24.0));
-            let peaks = (1..m.len() - 1).filter(|&i| m[i] > m[i - 1] && m[i] >= m[i + 1]).count();
+            let peaks = (1..m.len() - 1)
+                .filter(|&i| m[i] > m[i - 1] && m[i] >= m[i + 1])
+                .count();
             let span = m.iter().cloned().fold(f32::MIN, f32::max) - m.iter().cloned().fold(f32::MAX, f32::min);
             ok(peaks >= 2 && span > 12.0, format!("{peaks} peaks, span {span:.1}"))
         }
@@ -416,19 +485,28 @@ fn check_shape(k: T) -> Result<(), String> {
             let cut = r1(1000.0, 0.0, 0.0, &[band])[0];
             let flat = r1(1000.0, 0.0, 0.5, &log_grid(30.0, 16_000.0, 2.0));
             let boost = r1(1000.0, 0.0, 1.0, &[band])[0];
-            ok(cut < -15.0 && flat.iter().all(|v| v.abs() < 0.5) && boost > 15.0, format!("cut {cut:.1} boost {boost:.1} flat {flat:?}"))
+            ok(
+                cut < -15.0 && flat.iter().all(|v| v.abs() < 0.5) && boost > 15.0,
+                format!("cut {cut:.1} boost {boost:.1} flat {flat:?}"),
+            )
         }
         LowToHigh => {
             let f = [125.0, 8000.0];
             let lo = r1(1000.0, 0.2, 0.0, &f);
             let hi = r1(1000.0, 0.2, 1.0, &f);
-            ok(lo[0] > lo[1] + 30.0 && hi[1] > hi[0] + 30.0, format!("VAR 0 {lo:?}, VAR 1 {hi:?}"))
+            ok(
+                lo[0] > lo[1] + 30.0 && hi[1] > hi[0] + 30.0,
+                format!("VAR 0 {lo:?}, VAR 1 {hi:?}"),
+            )
         }
         BandToNotch => {
             let f = [125.0, 1000.0, 8000.0];
             let b = r1(1000.0, 0.3, 0.0, &f);
             let n = r1(1000.0, 0.3, 1.0, &f);
-            ok(b[1] > b[0] + 15.0 && b[1] > b[2] + 15.0 && n[1] < n[0] - 20.0, format!("{b:?} {n:?}"))
+            ok(
+                b[1] > b[0] + 15.0 && b[1] > b[2] + 15.0 && n[1] < n[0] - 20.0,
+                format!("{b:?} {n:?}"),
+            )
         }
         Flat => {
             let m = r1(1000.0, 0.5, var, &log_grid(30.0, 16_000.0, 3.0));
@@ -443,7 +521,10 @@ fn check_shape(k: T) -> Result<(), String> {
             let m = r1(1000.0, 0.0, 0.0, &log_grid(1600.0, 2500.0, 96.0));
             let zero = m.iter().cloned().fold(f32::MAX, f32::min);
             let e = r1(1000.0, 0.0, 0.0, &[100.0, 16_000.0]);
-            ok(zero < -30.0 && e[0].abs() < 1.0 && (e[1] + 12.0).abs() < 3.0, format!("zero {zero:.1}, {e:?}"))
+            ok(
+                zero < -30.0 && e[0].abs() < 1.0 && (e[1] + 12.0).abs() < 3.0,
+                format!("zero {zero:.1}, {e:?}"),
+            )
         }
         Bandreject => {
             let m = r1(1000.0, 0.0, 0.5, &[1000.0, 60.0, 16_000.0]);
@@ -453,7 +534,10 @@ fn check_shape(k: T) -> Result<(), String> {
             let flat = r1(20.0 * 1000f32.sqrt(), 0.0, 0.0, &log_grid(30.0, 10_000.0, 2.0));
             let lp = r1(100.0, 0.0, 0.0, &[30.0, 5000.0]);
             let hp = r1(4000.0, 0.0, 0.0, &[100.0, 16_000.0]);
-            ok(flat.iter().all(|v| v.abs() < 1.0) && lp[1] < lp[0] - 12.0 && hp[0] < hp[1] - 12.0, format!("{lp:?} {hp:?}"))
+            ok(
+                flat.iter().all(|v| v.abs() < 1.0) && lp[1] < lp[0] - 12.0 && hp[0] < hp[1] - 12.0,
+                format!("{lp:?} {hp:?}"),
+            )
         }
         Hold(low) => {
             let m = r1(1000.0, 0.0, 0.0, &[100.0, 1950.0]);
@@ -462,14 +546,20 @@ fn check_shape(k: T) -> Result<(), String> {
         }
         Harmonics => {
             let m = r1(500.0, 0.8, var, &[500.0, 750.0, 1000.0, 1500.0, 125.0]);
-            ok(m[0] > m[1] + 6.0 && m[2] > m[1] + 3.0 && m[3] > m[4] + 3.0 && m[0] > m[4] + 6.0, format!("{m:?}"))
+            ok(
+                m[0] > m[1] + 6.0 && m[2] > m[1] + 3.0 && m[3] > m[4] + 3.0 && m[0] > m[4] + 6.0,
+                format!("{m:?}"),
+            )
         }
         Ring => {
             let y = super::tests::run_sine(&params(k, 1000.0, 0.0, 0.5), SR, 300.0, 0.1, 48_000);
             let db = |f: f32| super::tests::tone_db(&y, f, SR, 0.1);
             if k == T::RingModX2 {
                 // SPREAD 0.5: carriers at 707 and 1414 Hz; the products sit at their sum and difference +/- 300.
-                ok(db(1414.2 - 707.1 + 300.0) > -15.0 && db(300.0) < -40.0, format!("x2 {:.1} {:.1}", db(1007.1), db(300.0)))
+                ok(
+                    db(1414.2 - 707.1 + 300.0) > -15.0 && db(300.0) < -40.0,
+                    format!("x2 {:.1} {:.1}", db(1007.1), db(300.0)),
+                )
             } else {
                 let side = [db(700.0), db(1300.0)];
                 ok(side[0] > -12.0 && side[1] > -12.0, format!("sidebands {side:?}"))?;
@@ -504,7 +594,13 @@ fn display_curve_matches_the_long_impulse_response() {
         write_curve_db(&p, &FilterExtra::default(), SR, &mut curve);
         for (j, &i) in idx.iter().enumerate() {
             if want[j] > -60.0 {
-                assert!((curve[i] - want[j]).abs() < 0.5, "{k:?} at {:.0} Hz: curve {:.2} dB, impulse {:.2} dB", f[j], curve[i], want[j]);
+                assert!(
+                    (curve[i] - want[j]).abs() < 0.5,
+                    "{k:?} at {:.0} Hz: curve {:.2} dB, impulse {:.2} dB",
+                    f[j],
+                    curve[i],
+                    want[j]
+                );
             }
         }
     }
@@ -512,12 +608,19 @@ fn display_curve_matches_the_long_impulse_response() {
     let mut c = vec![0.0; 2 * CURVE_BINS];
     write_curve_db(&p, &FilterExtra { pan: 0.0, clean: false }, SR, &mut c);
     let (l, r) = (c[80], c[CURVE_BINS + 80]);
-    assert!(l > r + 20.0, "PAN left raises the left cutoff: {l} vs {r} at {} Hz", curve_freq(80));
+    assert!(
+        l > r + 20.0,
+        "PAN left raises the left cutoff: {l} vs {r} at {} Hz",
+        curve_freq(80)
+    );
 }
 
 /// High-frequency energy (fourth difference) relative to the signal, with the cutoff offset by `m(i)` octaves.
 fn hf_ratio(kind: T, m: impl Fn(usize) -> f32) -> f32 {
-    let p = SynthFilterParams { drive: 0.4, ..params(kind, 900.0, 0.6, 0.5) };
+    let p = SynthFilterParams {
+        drive: 0.4,
+        ..params(kind, 900.0, 0.6, 0.5)
+    };
     let ex = FilterExtra { pan: 0.4, clean: false };
     let mut f = StereoSynthFilter::new();
     let (mut h, mut e) = (0.0_f64, 0.0_f64);
@@ -541,10 +644,15 @@ fn per_sample_cutoff_modulation_adds_no_zipper_noise() {
     let mut fails = Vec::new();
     for k in all_types() {
         let moving = hf_ratio(k, lfo);
-        let still = [-1.5_f32, -0.75, 0.0, 0.75, 1.5].map(|o| hf_ratio(k, move |_| o)).into_iter().fold(0.0_f32, f32::max);
+        let still = [-1.5_f32, -0.75, 0.0, 0.75, 1.5]
+            .map(|o| hf_ratio(k, move |_| o))
+            .into_iter()
+            .fold(0.0_f32, f32::max);
         let stepped = hf_ratio(k, |i| lfo(i / 64 * 64));
         if !(moving.is_finite() && moving <= still * 3.0 + 1e-7 && moving <= stepped * 1.05 + 1e-9) {
-            fails.push(format!("{k:?}: HF {moving:.3e} sweeping, {still:.3e} at rest, {stepped:.3e} in 64-sample steps"));
+            fails.push(format!(
+                "{k:?}: HF {moving:.3e} sweeping, {still:.3e} at rest, {stepped:.3e} in 64-sample steps"
+            ));
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
@@ -554,8 +662,22 @@ fn render_engine(kind: u8, block: usize) -> Vec<f32> {
     let mut e = crate::BassSynthEngine::new(SR);
     e.init_patch();
     let set = [
-        (180, 1.0), (181, kind as f32), (182, 600.0), (183, 0.7), (184, 0.5), (185, 0.5), (188, 0.3),
-        (800, 4.0), (801, 182.0), (802, 0.6), (808, 4.0), (809, 188.0), (810, 0.4), (816, 4.0), (817, 183.0), (818, 0.3),
+        (180, 1.0),
+        (181, kind as f32),
+        (182, 600.0),
+        (183, 0.7),
+        (184, 0.5),
+        (185, 0.5),
+        (188, 0.3),
+        (800, 4.0),
+        (801, 182.0),
+        (802, 0.6),
+        (808, 4.0),
+        (809, 188.0),
+        (810, 0.4),
+        (816, 4.0),
+        (817, 183.0),
+        (818, 0.3),
     ];
     for (id, v) in set {
         e.set_param(id, v);
@@ -589,4 +711,20 @@ fn every_type_renders_the_same_with_32_and_128_frame_blocks() {
         let d = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
         assert!(d == 0.0, "type {k}: 32 vs 128 frame blocks differ by {d}");
     }
+}
+
+#[test]
+fn menu_order_lists_every_type_once_with_groups_contiguous() {
+    let mut seen = [false; NUM_FILTER_TYPES];
+    let mut groups: Vec<&str> = Vec::new();
+    for &t in FILTER_MENU_ORDER.iter() {
+        assert!(!seen[t as usize], "{t} twice");
+        seen[t as usize] = true;
+        let g = FILTER_TYPE_INFO[t as usize].group;
+        if groups.last() != Some(&g) {
+            assert!(!groups.contains(&g), "group {g} split");
+            groups.push(g);
+        }
+    }
+    assert_eq!(groups, ["Normal", "Multi", "Flanges", "Misc", "New", "Legacy"]);
 }

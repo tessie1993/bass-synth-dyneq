@@ -44,6 +44,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       this.memory = this.exports.memory;
       const sr = typeof sampleRate === 'number' ? sampleRate : 44100;
       this.ptr = this.exports.engine_create(sr);
+      this._paramIds();
       this._bindMemory();
       if (this.pendingSnapshot) {
         this._applySnapshotInternal(this.pendingSnapshot);
@@ -93,6 +94,15 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       }
     }
     return curves;
+  }
+
+  _collectRsCurve() {
+    if (typeof this.exports.engine_eq_curve_rs_ptr !== 'function') return null;
+    const ptr = this.exports.engine_eq_curve_rs_ptr(this.ptr);
+    const heap = this._bindMemory();
+    if (!ptr || !heap) return null;
+    const off = ptr >>> 2;
+    return new Float32Array(heap.subarray(off, off + 256));
   }
 
   // BEGIN session
@@ -162,31 +172,36 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const off = tPtr >>> 2;
     const telemetry = new Float32Array(heap.subarray(off, off + tLen));
     const bandCurves = includeBands ? this._collectBandCurves() : null;
+    const rsCurve = includeBands ? this._collectRsCurve() : null;
     const session = this._sessionState();
     const inst = this._instState();
-    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, session, inst });
+    let modView = null;
+    if (typeof this.exports.mod_view === 'function') {
+      const n = this.exports.mod_view(this.ptr);
+      const p = this.exports.engine_ext_pcm_ptr(this.ptr) >>> 2;
+      modView = this._bindMemory().slice(p, p + n);
+    }
+    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, session, inst, modView });
+  }
+
+  // Every param id, from the engine's param table (rows of 8 numbers, id first)
+  _paramIds() {
+    if (!this.paramIds) {
+      const ptr = this.exports.engine_table_ptr(0);
+      const len = this.exports.engine_table_len(0);
+      const rows = new Float64Array(this.exports.memory.buffer, ptr, len);
+      this.paramIds = [];
+      for (let r = 0; r < len; r += 8) this.paramIds.push(rows[r]);
+    }
+    return this.paramIds;
   }
 
   _postParamSync() {
     if (!this.ready || !this.exports || !this.ptr) return;
     const pairs = [];
-    const ranges = [
-      [0, 19], [100, 159], [160, 165], [170, 175], [180, 189], [190, 199],
-      [200, 229],
-      [230, 269],
-      [270, 287], [290, 297], [800, 1055], [1100, 1159], [1200, 1399], [1400, 1410], [1420, 1431], [1440, 1484], [1500, 1506], [1600, 1664], [1700, 1799], [1900, 1999], [2000, 2199], [1800, 1812], [1820, 1851], [2200, 2235], [2300, 2305], [2310, 2323], [2330, 2333], [2340, 2345], [2360, 2391], [2400, 2404], [2500, 2559], [2410, 2421], [400, 422], [500, 716], [720, 726], [728, 734], [736, 742], [744, 750],
-      [1852, 1852],
-      [3000, 3319]
-    ];
-    ranges.push([2600, 2823]);
-    ranges.push([3500, 3535]);
-    ranges.push([3700, 3702]);
-    for (let r = 0; r < ranges.length; r++) {
-      const start = ranges[r][0];
-      const end = ranges[r][1];
-      for (let id = start; id <= end; id++) {
-        pairs.push(id, this.exports.engine_get_param(this.ptr, id));
-      }
+    const ids = this._paramIds();
+    for (let i = 0; i < ids.length; i++) {
+      pairs.push(ids[i], this.exports.engine_get_param(this.ptr, ids[i]));
     }
     this.port.postMessage({ type: 'paramSync', pairs });
   }
@@ -295,6 +310,30 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         }
         break;
       }
+      case 'modCurves': {
+        const curves = msg.curves;
+        if (!Array.isArray(curves) || typeof this.exports.mod_curve_set !== 'function') break;
+        const plain = new Float32Array([0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0]);
+        const dst = this.exports.engine_ext_pcm_ptr(this.ptr) >>> 2;
+        for (let k = 0; k < curves.length; k++) {
+          const blob = curves[k] || plain;
+          this._bindMemory().set(blob, dst);
+          this.exports.mod_curve_set(this.ptr, k >> 1, k & 1, blob.length);
+        }
+        break;
+      }
+      case 'modFlags':
+        if (typeof this.exports.mod_lock_set === 'function') {
+          this.exports.mod_lock_set(this.ptr, msg.lock ? 1 : 0);
+          this.exports.mod_pref_set(this.ptr, 0, msg.limitDepth ? 1 : 0);
+          this.exports.mod_pref_set(this.ptr, 1, msg.exprYBi ? 1 : 0);
+        }
+        break;
+      case 'noteExpr':
+        if (typeof this.exports.engine_note_expression === 'function') {
+          this.exports.engine_note_expression(this.ptr, msg.note >>> 0, msg.kind >>> 0, msg.value);
+        }
+        break;
       case 'factoryLoad':
         if (msg.kind === 'clip' && typeof this.exports.engine_factory_clip_load === 'function') {
           this.exports.engine_factory_clip_load(this.ptr, msg.index >>> 0, msg.transpose | 0);

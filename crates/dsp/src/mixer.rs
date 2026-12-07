@@ -61,7 +61,11 @@ pub struct MixGains {
 
 /// Fader law: the bottom of the scale is silence.
 fn fader_gain(db: f32, floor_db: f32) -> f32 {
-    if db <= floor_db { 0.0 } else { db_to_lin(db) }
+    if db <= floor_db {
+        0.0
+    } else {
+        db_to_lin(db)
+    }
 }
 
 impl MixParams {
@@ -137,9 +141,27 @@ mod tests {
     fn init() -> BassSynthEngine {
         let mut e = BassSynthEngine::new(48_000.0);
         for (id, v) in [
-            (120, 0.0), (140, 0.0), (160, 0.0), (170, 0.0), (107, 1.0), (110, 0.0), (111, 0.0), (112, 0.0),
-            (180, 0.0), (190, 0.0), (270, 0.0), (274, 0.0), (280, 0.0), (283, 0.0), (400, 0.0), (203, 1.0),
-            (2, 1.0), (18, 0.0), (0, 0.25), (5, 0.0), (119, 0.0),
+            (120, 0.0),
+            (140, 0.0),
+            (160, 0.0),
+            (170, 0.0),
+            (107, 1.0),
+            (110, 0.0),
+            (111, 0.0),
+            (112, 0.0),
+            (180, 0.0),
+            (190, 0.0),
+            (270, 0.0),
+            (274, 0.0),
+            (280, 0.0),
+            (283, 0.0),
+            (400, 0.0),
+            (203, 1.0),
+            (2, 1.0),
+            (18, 0.0),
+            (0, 0.25),
+            (5, 0.0),
+            (119, 0.0),
         ] {
             e.set_param(id, v);
         }
@@ -167,8 +189,23 @@ mod tests {
     #[test]
     fn mixer_defaults_leave_the_signal_path_unchanged() {
         let e = init();
-        assert_eq!(e.get_param(2305), e.get_param(2404), "the mixer SUB route is the engine sub route");
-        for (id, want) in [(2300, 0.5), (2304, 0.5), (2310, 0.0), (2323, 0.0), (2330, 0.0), (2332, 0.0), (2340, 0.0), (2342, 0.0), (2344, 0.0), (2345, 0.0)] {
+        assert_eq!(
+            e.get_param(2305),
+            e.get_param(2404),
+            "the mixer SUB route is the engine sub route"
+        );
+        for (id, want) in [
+            (2300, 0.5),
+            (2304, 0.5),
+            (2310, 0.0),
+            (2323, 0.0),
+            (2330, 0.0),
+            (2332, 0.0),
+            (2340, 0.0),
+            (2342, 0.0),
+            (2344, 0.0),
+            (2345, 0.0),
+        ] {
             assert_eq!(e.get_param(id), want, "param {id}");
         }
         let base = level(&[]);
@@ -182,7 +219,10 @@ mod tests {
         assert!(to_f2(0.0) < 1e-5, "balance 0 sends everything to Filter 1");
         assert!(to_f2(1.0) > 0.02, "balance 1 sends everything to Filter 2");
         let mid = to_f2(0.5);
-        assert!(mid > 0.3 * to_f2(1.0) && mid < 0.9 * to_f2(1.0), "centre is an even split: {mid}");
+        assert!(
+            mid > 0.3 * to_f2(1.0) && mid < 0.9 * to_f2(1.0),
+            "centre is an even split: {mid}"
+        );
     }
 
     #[test]
@@ -192,8 +232,14 @@ mod tests {
         assert!(up > 1.5 * base && up < 2.2 * base, "+6 dB filter level: {base} -> {up}");
         assert!(level(&[(2332, 2.0)]) < 1e-5, "filter routed to None is silent");
         assert!(level(&[(2344, -48.0)]) < 1e-5, "main fader at the bottom is silent");
-        assert!(level(&[(2344, -48.0), (2332, 1.0)]) > 0.02, "filter routed Direct skips the main fader");
-        assert!(level(&[(2332, 1.0), (2345, -48.0)]) < 1e-5, "direct fader at the bottom is silent");
+        assert!(
+            level(&[(2344, -48.0), (2332, 1.0)]) > 0.02,
+            "filter routed Direct skips the main fader"
+        );
+        assert!(
+            level(&[(2332, 1.0), (2345, -48.0)]) < 1e-5,
+            "direct fader at the bottom is silent"
+        );
     }
 
     #[test]
@@ -203,12 +249,27 @@ mod tests {
         let full = level(&[(119, 5.0), (2312, 1.0)]);
         let half = level(&[(119, 5.0), (2312, 0.5)]);
         assert!(full > 0.02, "bus 1 send is heard: {full}");
-        assert!(half > 0.35 * full && half < 0.65 * full, "send scales linearly: {half} / {full}");
+        assert!(
+            half > 0.35 * full && half < 0.65 * full,
+            "send scales linearly: {half} / {full}"
+        );
         assert!(level(&[(119, 5.0), (2313, 1.0)]) > 0.02, "bus 2 send is heard");
-        assert!(level(&[(119, 5.0), (2312, 1.0), (2340, -36.0)]) < 1e-5, "bus 1 fader at the bottom");
-        assert!(level(&[(119, 5.0), (2313, 1.0), (2340, -36.0)]) > 0.02, "bus 2 has its own fader");
-        assert!(level(&[(119, 5.0), (2312, 1.0), (2344, -48.0)]) < 1e-5, "bus -> main follows the main fader");
-        assert!(level(&[(119, 5.0), (2312, 1.0), (2344, -48.0), (2342, 1.0)]) > 0.02, "bus -> direct does not");
+        assert!(
+            level(&[(119, 5.0), (2312, 1.0), (2340, -36.0)]) < 1e-5,
+            "bus 1 fader at the bottom"
+        );
+        assert!(
+            level(&[(119, 5.0), (2313, 1.0), (2340, -36.0)]) > 0.02,
+            "bus 2 has its own fader"
+        );
+        assert!(
+            level(&[(119, 5.0), (2312, 1.0), (2344, -48.0)]) < 1e-5,
+            "bus -> main follows the main fader"
+        );
+        assert!(
+            level(&[(119, 5.0), (2312, 1.0), (2344, -48.0), (2342, 1.0)]) > 0.02,
+            "bus -> direct does not"
+        );
         // Filter sends are post filter: with Filter 1 parked on None the send still carries it.
         assert!(level(&[(2332, 2.0), (2320, 1.0)]) > 0.02, "filter 1 -> bus 1");
     }
@@ -223,18 +284,39 @@ mod tests {
         assert!(sub(&[]) > 0.02, "sub defaults to Filter 1");
         assert!(sub(&[(2305, 5.0)]) < 1e-5, "sub routed to None");
         assert!(sub(&[(2305, 5.0), (165, 1.0)]) > 0.02, "DIRECT wins over the route");
-        assert!(sub(&[(2305, 3.0), (2332, 2.0)]) > 0.02, "sub routed to Main bypasses the filters");
+        assert!(
+            sub(&[(2305, 3.0), (2332, 2.0)]) > 0.02,
+            "sub routed to Main bypasses the filters"
+        );
         assert!(sub(&[(2305, 0.0), (2332, 2.0)]) < 1e-5);
         assert!(sub(&[(2404, 5.0)]) < 1e-5, "2404 and 2305 are the same route");
-        assert!(sub(&[(2305, 4.0)]) > 0.02 && sub(&[(2305, 4.0), (2344, -48.0)]) > 0.02, "route Direct sets DIRECT");
+        assert!(
+            sub(&[(2305, 4.0)]) > 0.02 && sub(&[(2305, 4.0), (2344, -48.0)]) > 0.02,
+            "route Direct sets DIRECT"
+        );
     }
 
     #[test]
     fn mixer_params_roundtrip_and_reset() {
         let mut a = init();
         let set = [
-            (2300, 0.25), (2303, 1.0), (2305, 3.0), (2310, 0.5), (2317, 0.75), (2323, 1.0), (2330, -12.0), (2331, 6.0),
-            (2332, 1.0), (2333, 2.0), (2340, -6.0), (2341, 3.0), (2342, 1.0), (2343, 1.0), (2344, -3.0), (2345, 1.5), (2365, -0.5),
+            (2300, 0.25),
+            (2303, 1.0),
+            (2305, 3.0),
+            (2310, 0.5),
+            (2317, 0.75),
+            (2323, 1.0),
+            (2330, -12.0),
+            (2331, 6.0),
+            (2332, 1.0),
+            (2333, 2.0),
+            (2340, -6.0),
+            (2341, 3.0),
+            (2342, 1.0),
+            (2343, 1.0),
+            (2344, -3.0),
+            (2345, 1.5),
+            (2365, -0.5),
         ];
         for (id, v) in set {
             a.set_param(id, v);
@@ -258,14 +340,27 @@ mod tests {
         b.set_param(2344, -20.0);
         b.set_param(2365, 0.5);
         b.apply_preset(1);
-        assert_eq!((b.get_param(2344), b.get_param(2365)), (0.0, 0.0), "presets reset the mixer");
+        assert_eq!(
+            (b.get_param(2344), b.get_param(2365)),
+            (0.0, 0.0),
+            "presets reset the mixer"
+        );
     }
 
     #[test]
     fn matrix_aux_curve_bends_the_aux_source() {
         // Macro 1 (source 8) at full into OSC A level, scaled by Macro 2 (aux, source 9) at 0.5.
         let with_curve = |c: f32| {
-            level(&[(118, 0.0), (10, 1.0), (11, 0.5), (800, 8.0), (801, 118.0), (802, 1.0), (805, 9.0), (2360, c)])
+            level(&[
+                (118, 0.0),
+                (10, 1.0),
+                (11, 0.5),
+                (800, 8.0),
+                (801, 118.0),
+                (802, 1.0),
+                (805, 9.0),
+                (2360, c),
+            ])
         };
         let lin = with_curve(0.0);
         let (up, down) = (with_curve(0.5), with_curve(-0.5));

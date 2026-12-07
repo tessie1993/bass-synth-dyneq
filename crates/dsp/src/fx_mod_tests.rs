@@ -11,7 +11,11 @@ const BLOCK: usize = 128;
 const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054];
 
 fn fx_ids() -> Vec<u32> {
-    (270..=287).chain(1400..=1484).chain(2000..=2199).filter(|&id| is_mod_dest(id)).collect()
+    (270..=287)
+        .chain(1400..=1484)
+        .chain(2000..=2199)
+        .filter(|&id| is_mod_dest(id))
+        .collect()
 }
 
 fn engine(setup: &[(u32, f32)]) -> BassSynthEngine {
@@ -100,7 +104,7 @@ fn every_fx_destination_moves_its_effective_value() {
     for &id in &ids {
         let mut e = engine(&setup);
         let base = *e.fx_params.mod_target(id).unwrap();
-        route(&mut e, 0, 4.0, id, 0.5);
+        route(&mut e, 0, 4.0, id, 1.0);
         e.note_on(45, 1.0);
         let (mut l, mut r) = ([0.0_f32; BLOCK], [0.0_f32; BLOCK]);
         let mut moved = 0.0_f32;
@@ -109,7 +113,12 @@ fn every_fx_destination_moves_its_effective_value() {
             e.process_block(&mut l, &mut r);
             assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()), "{id}: finite");
             let v = *e.fx_eff.mod_target(id).unwrap();
-            assert!(v >= spec.min - 1e-3 && v <= spec.max + 1e-3, "{id}: {v} inside {}..{}", spec.min, spec.max);
+            assert!(
+                v >= spec.min - 1e-3 && v <= spec.max + 1e-3,
+                "{id}: {v} inside {}..{}",
+                spec.min,
+                spec.max
+            );
             moved = moved.max((v - base).abs() / (spec.max - spec.min));
         }
         assert!(moved > 0.05, "{id}: effective value follows the LFO ({moved})");
@@ -126,7 +135,10 @@ fn fx_buttons_and_selectors_are_destinations_but_rack_order_is_not() {
     switches.extend([2106, 2116, 2118, 2126, 2136, 2137, 2140]);
     let mut e = BassSynthEngine::new(SR);
     for id in switches {
-        assert!(is_mod_dest(id) && fx_switch_spec(id).is_some(), "{id} is a switch destination");
+        assert!(
+            is_mod_dest(id) && fx_switch_spec(id).is_some(),
+            "{id} is a switch destination"
+        );
         e.set_param(801, id as f32);
         assert_eq!(e.get_param(801), id as f32, "{id} accepted by the matrix");
     }
@@ -179,7 +191,10 @@ fn square_lfo_on_a_module_bypass_toggles_it_at_the_lfo_rate() {
     }
     assert!((3..=5).contains(&edges), "2 Hz square for 1 s: {edges} switches");
     let (on_diff, off_diff) = (on_diff / n_on as f32, off_diff / n_off as f32);
-    assert!(off_diff > 20.0 * on_diff.max(1e-5), "bypassed half differs from the dist sound: {off_diff} vs {on_diff}");
+    assert!(
+        off_diff > 20.0 * on_diff.max(1e-5),
+        "bypassed half differs from the dist sound: {off_diff} vs {on_diff}"
+    );
     assert!(peak <= 1.0, "{peak}");
     assert_eq!(modded.get_param(2000), 0.0, "the stored bypass is untouched");
     assert!(!modded.export_patch().contains("\n2000=1\n"));
@@ -188,7 +203,14 @@ fn square_lfo_on_a_module_bypass_toggles_it_at_the_lfo_rate() {
 #[test]
 fn hysteresis_keeps_a_noisy_slow_ramp_from_chattering() {
     let mut e = dist_rig();
-    for (id, v) in [(231, 9.0), (233, 0.25), (240, 3.0), (242, 0.0), (244, 0.0), (243, 300.0)] {
+    for (id, v) in [
+        (231, 9.0),
+        (233, 0.25),
+        (240, 3.0),
+        (242, 0.0),
+        (244, 0.0),
+        (243, 300.0),
+    ] {
         e.set_param(id, v);
     }
     route(&mut e, 0, 4.0, 2000, 1.0);
@@ -242,7 +264,10 @@ fn ramp_on_a_selector_visits_every_step_and_leaves_the_stored_value() {
 
 /// Largest sample-to-sample step of the left channel after the first `skip` samples.
 fn max_step(out: &[(f32, f32)], skip: usize) -> f32 {
-    out.windows(2).skip(skip).map(|w| (w[1].0 - w[0].0).abs()).fold(0.0, f32::max)
+    out.windows(2)
+        .skip(skip)
+        .map(|w| (w[1].0 - w[0].0).abs())
+        .fold(0.0, f32::max)
 }
 
 /// The rack on a two-sine input while `id` follows a 0.5 Hz sine LFO through the same mapping the engine uses.
@@ -299,7 +324,14 @@ fn filter_cutoff_sweep_does_not_click() {
     let mut p = bare();
     p.x2[53] = 1.0;
     p.x2[128] = 0.6;
-    for (id, amount) in [(2127, 1.0), (2072, 1.0), (2138, 1.0), (2139, 1.0), (2101, 1.0), (1472, 1.0)] {
+    for (id, amount) in [
+        (2127, 1.0),
+        (2072, 1.0),
+        (2138, 1.0),
+        (2139, 1.0),
+        (2101, 1.0),
+        (1472, 1.0),
+    ] {
         let mut q = p;
         q.x2[54] = 1.0;
         q.x2[70] = 1.0;
@@ -328,7 +360,11 @@ fn square_lfo_steps(setup: &[(u32, f32)], dest: u32, amount: f32) -> (f32, f32) 
         e.note_on(57, 1.0);
         let out = render(&mut e, 1500);
         let frames: Vec<&[f32]> = out.chunks(2).collect();
-        frames.windows(2).skip(9600).map(|w| (w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs())).fold(0.0, f32::max)
+        frames
+            .windows(2)
+            .skip(9600)
+            .map(|w| (w[1][0] - w[0][0]).abs().max((w[1][1] - w[0][1]).abs()))
+            .fold(0.0, f32::max)
     };
     (run(amount), run(0.0))
 }
@@ -397,7 +433,10 @@ fn global_fx_follow_the_newest_voice_and_glide_on_handoff() {
     assert!((loud - 1.0).abs() < 1e-3, "{loud}");
     let base = ln_t(1200.0);
     assert!((soft - (base + 0.1)).abs() < 1e-3, "{soft} vs {}", base + 0.1);
-    let worst = track[from..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    let worst = track[from..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
     assert!(worst < 0.012, "handoff glides instead of jumping: {worst} per sample");
     // Silence holds the last value instead of snapping back
     e.all_notes_off();
@@ -459,5 +498,9 @@ fn disable_smoothing_makes_fx_modulation_sample_exact() {
     assert!((t[4799] - 1.0).abs() < 1e-6, "follows the note exactly: {}", t[4799]);
     let hand = t[4799..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
     assert!(hand < 0.012, "a new note glides in: {hand}");
-    assert!((t[4800 + 960] - 0.1).abs() < 1e-3, "and lands on its value: {}", t[4800 + 960]);
+    assert!(
+        (t[4800 + 960] - 0.1).abs() < 1e-3,
+        "and lands on its value: {}",
+        t[4800 + 960]
+    );
 }

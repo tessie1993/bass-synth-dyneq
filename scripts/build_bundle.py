@@ -7,6 +7,8 @@ concatenated ES modules wrapped in an IIFE, and outputs dist/bass-synth.html + d
 
 import argparse
 import base64
+import difflib
+import tempfile
 import time
 import pathlib
 import re
@@ -28,7 +30,6 @@ import os
 MODULE_ORDER = [
     "params.js",
     "worklet-code.js",
-    "js-dsp-fallback.js",
     "audio-engine.js",
     "daw-store.js",
     "daw-core.js",
@@ -47,18 +48,11 @@ MODULE_ORDER = [
     "ui-seq.js",
     "ui-library.js",
     "ui-preset-sheet.js",
-    "filter-presets.js",
     "ui-pages.js",
-    "fx-presets.js",
     "ui-fx.js",
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",
-    "ref-zstd.js",
-    "ref-inflate.js",
-    "ref-preset-format.js",
-    "ref-preset-map.js",
-    "ref-fxp-map.js",
     "ref-preset-import.js",
     "main.js",
 ]
@@ -104,7 +98,7 @@ def strip_esm_syntax(source: str) -> str:
     return cleaned
 
 
-def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
+def render_bundle(rebuild_wasm: bool = False) -> str:
     wasm_bytes = ensure_wasm_built(rebuild_wasm)
     wasm_b64 = base64.b64encode(wasm_bytes).decode("ascii")
 
@@ -167,7 +161,12 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
         bundled_html,
         count=1,
     )
+    print(f"WASM bytes: {len(wasm_bytes)} (base64 chars: {len(wasm_b64)})")
+    return bundled_html
 
+
+def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
+    bundled_html = render_bundle(rebuild_wasm)
     DIST_HTML_PATH.parent.mkdir(parents=True, exist_ok=True)
     DIST_HTML_PATH.write_text(bundled_html, encoding="utf-8")
 
@@ -178,10 +177,29 @@ def build_bundle(rebuild_wasm: bool = False) -> pathlib.Path:
 
     dist_size = DIST_HTML_PATH.stat().st_size
     mirror_size = PAGES_HTML_PATH.stat().st_size
-    print(f"WASM bytes: {len(wasm_bytes)} (base64 chars: {len(wasm_b64)})")
     print(f"Bundled HTML: {DIST_HTML_PATH} ({dist_size} bytes)")
     print(f"GitHub Pages copy: {PAGES_HTML_PATH} ({mirror_size} bytes)")
     return DIST_HTML_PATH
+
+
+BUILD_ID_RE = re.compile(r'window\.__BUILD_ID__ = "[^"]*";')
+
+
+def check_bundle(rebuild_wasm: bool = False) -> int:
+    """Builds into a temp file and compares it with docs/index.html, ignoring the build stamp."""
+    with tempfile.TemporaryDirectory() as tmp:
+        fresh_path = pathlib.Path(tmp) / "index.html"
+        fresh_path.write_text(render_bundle(rebuild_wasm), encoding="utf-8")
+        fresh = BUILD_ID_RE.sub("", fresh_path.read_text(encoding="utf-8"))
+    current = BUILD_ID_RE.sub("", PAGES_HTML_PATH.read_text(encoding="utf-8"))
+    if fresh == current:
+        print(f"{PAGES_HTML_PATH.relative_to(ROOT_DIR)} is up to date")
+        return 0
+    diff = difflib.unified_diff(current.splitlines(), fresh.splitlines(), "docs/index.html", "fresh build", lineterm="", n=1)
+    diff = [l if len(l) <= 160 else l[:160] + " ..." for l in diff]
+    print("\n".join(diff[:60]) + ("\n..." if len(diff) > 60 else ""))
+    print(f"{PAGES_HTML_PATH.relative_to(ROOT_DIR)} is stale: run scripts/build_bundle.py")
+    return 1
 
 
 def link_packs_into_dist() -> None:
@@ -203,7 +221,14 @@ def main() -> int:
         action="store_true",
         help="Force rebuild of wasm32-unknown-unknown release binary before bundling",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Build into a temp file and fail if docs/index.html differs (build stamp ignored); writes nothing",
+    )
     args = parser.parse_args()
+    if args.check:
+        return check_bundle(rebuild_wasm=args.rebuild_wasm)
     build_bundle(rebuild_wasm=args.rebuild_wasm)
     return 0
 

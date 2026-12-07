@@ -261,13 +261,7 @@ pub fn design_1pole(is_hp: bool, freq_hz: f32, sample_rate: f32) -> BiquadCoeffs
 }
 
 /// Design RBJ / analog-matched biquad section.
-pub fn design_biquad(
-    kind: EqFilterType,
-    freq_hz: f32,
-    q: f32,
-    gain_db: f32,
-    sample_rate: f32,
-) -> BiquadCoeffs {
+pub fn design_biquad(kind: EqFilterType, freq_hz: f32, q: f32, gain_db: f32, sample_rate: f32) -> BiquadCoeffs {
     let f = freq_hz.clamp(14.0, sample_rate * 0.47);
     let q_clamped = q.clamp(0.1, 24.0);
     let w0 = TAU * f / sample_rate;
@@ -415,7 +409,11 @@ pub fn design_masf_band(
                 order.min(3)
             };
             let per_gain = gain_db / (reps as f32);
-            let q_shelf = if kind == EqFilterType::BandShelfSteep { 0.85 } else { 0.65 };
+            let q_shelf = if kind == EqFilterType::BandShelfSteep {
+                0.85
+            } else {
+                0.65
+            };
             let mut idx = 0;
             for _ in 0..reps {
                 if idx + 1 < MAX_CASCADE_STAGES {
@@ -499,7 +497,11 @@ pub fn design_edge_filter(is_hp: bool, freq_hz: f32, slope_db: usize, sample_rat
     let poles = (slope_db / 6).clamp(1, 20);
     let biquads = poles / 2;
     let has_odd_pole = (poles % 2) == 1;
-    let kind = if is_hp { EqFilterType::HighPass } else { EqFilterType::LowPass };
+    let kind = if is_hp {
+        EqFilterType::HighPass
+    } else {
+        EqFilterType::LowPass
+    };
 
     let mut idx = 0usize;
     for s in 0..biquads.min(MAX_CASCADE_STAGES) {
@@ -519,7 +521,9 @@ fn butterworth_stage_q(num_biquads: usize, stage: usize) -> f32 {
     butterworth_pole_q(num_biquads * 2, stage)
 }
 
+/// Q of pole pair `pair_idx`; odd orders put the pairs at kπ/n next to the real pole.
 fn butterworth_pole_q(total_poles: usize, pair_idx: usize) -> f32 {
-    let angle = PI * (2.0 * pair_idx as f32 + 1.0) / (2.0 * total_poles as f32);
+    let odd = (total_poles % 2) as f32;
+    let angle = PI * (2.0 * pair_idx as f32 + 1.0 + odd) / (2.0 * total_poles as f32);
     1.0 / (2.0 * angle.cos().max(0.05))
 }

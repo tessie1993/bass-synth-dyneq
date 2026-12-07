@@ -10,6 +10,8 @@ use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::math::{flush_denormal, ms_to_coeff};
 use std::f32::consts::{PI, TAU};
 
+pub mod curve;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DistType {
@@ -116,7 +118,11 @@ pub fn synced_phase(beats: f64, div: f32, swing: f32) -> f32 {
     let cyc = MOD_SYNC_BEATS[(div.max(0.0) as usize).min(MOD_SYNC_BEATS.len() - 1)] as f64;
     let pp = (beats / cyc).rem_euclid(2.0) as f32;
     let s = swing.clamp(0.0, 1.0) * 0.5;
-    let ph = if pp < 1.0 + s { pp / (1.0 + s) } else { 1.0 + (pp - 1.0 - s) / (1.0 - s) };
+    let ph = if pp < 1.0 + s {
+        pp / (1.0 + s)
+    } else {
+        1.0 + (pp - 1.0 - s) / (1.0 - s)
+    };
     ph.fract()
 }
 
@@ -202,21 +208,57 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
 /// Extended FX params (ids 1440 + index): (min, max, default, modulatable).
 pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     // Chorus: on, rate Hz, depth, mix
-    (0.0, 1.0, 0.0, false), (0.05, 8.0, 0.8, true), (0.0, 1.0, 0.4, true), (0.0, 1.0, 0.4, true), (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
+    (0.05, 8.0, 0.8, true),
+    (0.0, 1.0, 0.4, true),
+    (0.0, 1.0, 0.4, true),
+    (0.0, 1.0, 0.0, false),
     // Flanger: on, rate Hz, depth, feedback, mix
-    (0.0, 1.0, 0.0, false), (0.02, 5.0, 0.25, true), (0.0, 1.0, 0.6, true), (-0.95, 0.95, 0.5, true), (0.0, 1.0, 0.5, true),
+    (0.0, 1.0, 0.0, false),
+    (0.02, 5.0, 0.25, true),
+    (0.0, 1.0, 0.6, true),
+    (-0.95, 0.95, 0.5, true),
+    (0.0, 1.0, 0.5, true),
     // Phaser: on, rate Hz, depth, feedback, mix
-    (0.0, 1.0, 0.0, false), (0.02, 8.0, 0.4, true), (0.0, 1.0, 0.7, true), (0.0, 0.95, 0.5, true), (0.0, 1.0, 0.5, true),
+    (0.0, 1.0, 0.0, false),
+    (0.02, 8.0, 0.4, true),
+    (0.0, 1.0, 0.7, true),
+    (0.0, 0.95, 0.5, true),
+    (0.0, 1.0, 0.5, true),
     // Reverb: on, size, damp, width, mix
-    (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.5, true), (0.0, 1.0, 0.4, true), (0.0, 1.0, 1.0, true), (0.0, 1.0, 0.2, true),
+    (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.5, true),
+    (0.0, 1.0, 0.4, true),
+    (0.0, 1.0, 1.0, true),
+    (0.0, 1.0, 0.2, true),
     // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB, then 4 unused
-    (0.0, 1.0, 0.0, false), (-60.0, 0.0, -18.0, true), (1.0, 20.0, 4.0, true), (0.1, 200.0, 10.0, true), (5.0, 1000.0, 120.0, true),
-    (0.0, 24.0, 0.0, true), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
+    (-60.0, 0.0, -18.0, true),
+    (1.0, 20.0, 4.0, true),
+    (0.1, 200.0, 10.0, true),
+    (5.0, 1000.0, 120.0, true),
+    (0.0, 24.0, 0.0, true),
+    (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
     // EQ: on, low gain dB, low Hz, mid gain dB, mid Hz, mid Q, high gain dB, high Hz, then 2 unused
-    (0.0, 1.0, 0.0, false), (-18.0, 18.0, 0.0, true), (30.0, 600.0, 120.0, true), (-18.0, 18.0, 0.0, true), (100.0, 8000.0, 800.0, true),
-    (0.3, 8.0, 1.0, true), (-18.0, 18.0, 0.0, true), (1000.0, 16000.0, 5000.0, true), (0.0, 1.0, 0.0, false), (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
+    (-18.0, 18.0, 0.0, true),
+    (30.0, 600.0, 120.0, true),
+    (-18.0, 18.0, 0.0, true),
+    (100.0, 8000.0, 800.0, true),
+    (0.3, 8.0, 1.0, true),
+    (-18.0, 18.0, 0.0, true),
+    (1000.0, 16000.0, 5000.0, true),
+    (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
     // Frequency shifter: on, shift Hz, feedback, mix, unused
-    (0.0, 1.0, 0.0, false), (-1000.0, 1000.0, 20.0, true), (0.0, 0.9, 0.0, true), (0.0, 1.0, 0.5, true), (0.0, 1.0, 0.0, false),
+    (0.0, 1.0, 0.0, false),
+    (-1000.0, 1000.0, 20.0, true),
+    (0.0, 0.9, 0.0, true),
+    (0.0, 1.0, 0.5, true),
+    (0.0, 1.0, 0.0, false),
 ];
 
 /// How the matrix drives a continuous FX param: an offset of 1.0 moves it by `span`
@@ -231,13 +273,32 @@ pub struct FxModSpec {
 
 /// Matrix scaling for FX param `id`, or None when it is not a destination (switches, selectors, routing).
 pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
-    let lin = |min: f32, max: f32| Some(FxModSpec { min, max, span: max - min, log: false });
-    let log = |min: f32, max: f32| Some(FxModSpec { min, max, span: max - min, log: true });
+    let lin = |min: f32, max: f32| {
+        Some(FxModSpec {
+            min,
+            max,
+            span: max - min,
+            log: false,
+        })
+    };
+    let log = |min: f32, max: f32| {
+        Some(FxModSpec {
+            min,
+            max,
+            span: max - min,
+            log: true,
+        })
+    };
     match id {
         272 | 273 | 276..=279 | 281 | 282 | 286 => lin(0.0, 1.0),
         274 => log(20.0, 500.0),
         284 => lin(20.0, 900.0),
-        285 => Some(FxModSpec { min: 0.0, max: 0.85, span: 1.0, log: false }),
+        285 => Some(FxModSpec {
+            min: 0.0,
+            max: 0.85,
+            span: 1.0,
+            log: false,
+        }),
         287 => log(20.0, 300.0),
         1431 => log(40.0, 2000.0),
         1440..=1484 => {
@@ -258,8 +319,21 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
             let (min, max, _) = FX2[i];
             match i {
                 72 | 73 | 80 | 81 | 94 | 101 | 107 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
-                16..=28 | 58..=62 | 71 | 76 | 82..=84 | 88..=90 | 95 | 98..=100 | 104 | 108 | 110..=112 | 128..=130
-                | 132 | 142..=144 | 158..=162 => lin(min, max),
+                16..=28
+                | 58..=62
+                | 71
+                | 76
+                | 82..=84
+                | 88..=90
+                | 95
+                | 98..=100
+                | 104
+                | 108
+                | 110..=112
+                | 128..=130
+                | 132
+                | 142..=144
+                | 158..=162 => lin(min, max),
                 _ => None,
             }
         }
@@ -279,8 +353,22 @@ pub struct FxSwitch {
 
 /// Matrix handling for FX buttons and selectors; rack order slots are not destinations.
 pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
-    let on = |dip: Option<u8>| Some(FxSwitch { min: 0.0, max: 1.0, toggle: true, dip });
-    let step = |min: f32, max: f32, dip: Option<u8>| Some(FxSwitch { min, max, toggle: false, dip });
+    let on = |dip: Option<u8>| {
+        Some(FxSwitch {
+            min: 0.0,
+            max: 1.0,
+            toggle: true,
+            dip,
+        })
+    };
+    let step = |min: f32, max: f32, dip: Option<u8>| {
+        Some(FxSwitch {
+            min,
+            max,
+            toggle: false,
+            dip,
+        })
+    };
     match id {
         270 | 275 | 280 | 283 => on(None),
         271 => step(0.0, 11.0, Some(M_DIST)),
@@ -351,7 +439,7 @@ pub struct FxParams {
 
     // Stereo Delay
     pub delay_enabled: bool,
-    pub delay_time_ms: f32, // 20..900
+    pub delay_time_ms: f32,  // 20..900
     pub delay_feedback: f32, // 0..0.85
     pub delay_mix: f32,
 
@@ -702,7 +790,14 @@ impl Biquad {
         let (sn, cs) = w.sin_cos();
         let alpha = sn / (2.0 * q.max(0.1));
         let (b0, b1, b2, a0, a1, a2) = match kind {
-            1 => (1.0 + alpha * a, -2.0 * cs, 1.0 - alpha * a, 1.0 + alpha / a, -2.0 * cs, 1.0 - alpha / a),
+            1 => (
+                1.0 + alpha * a,
+                -2.0 * cs,
+                1.0 - alpha * a,
+                1.0 + alpha / a,
+                -2.0 * cs,
+                1.0 - alpha / a,
+            ),
             0 => {
                 let k = 2.0 * a.sqrt() * alpha;
                 (
@@ -714,8 +809,22 @@ impl Biquad {
                     (a + 1.0) + (a - 1.0) * cs - k,
                 )
             }
-            3 => ((1.0 + cs) * 0.5, -(1.0 + cs), (1.0 + cs) * 0.5, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
-            4 => ((1.0 - cs) * 0.5, 1.0 - cs, (1.0 - cs) * 0.5, 1.0 + alpha, -2.0 * cs, 1.0 - alpha),
+            3 => (
+                (1.0 + cs) * 0.5,
+                -(1.0 + cs),
+                (1.0 + cs) * 0.5,
+                1.0 + alpha,
+                -2.0 * cs,
+                1.0 - alpha,
+            ),
+            4 => (
+                (1.0 - cs) * 0.5,
+                1.0 - cs,
+                (1.0 - cs) * 0.5,
+                1.0 + alpha,
+                -2.0 * cs,
+                1.0 - alpha,
+            ),
             _ => {
                 let k = 2.0 * a.sqrt() * alpha;
                 (
@@ -745,7 +854,11 @@ struct Comb {
 
 impl Comb {
     fn new(len: usize) -> Self {
-        Self { buf: vec![0.0; len.max(8)], idx: 0, store: 0.0 }
+        Self {
+            buf: vec![0.0; len.max(8)],
+            idx: 0,
+            store: 0.0,
+        }
     }
 
     #[inline(always)]
@@ -765,7 +878,10 @@ struct RevAp {
 
 impl RevAp {
     fn new(len: usize) -> Self {
-        Self { buf: vec![0.0; len.max(8)], idx: 0 }
+        Self {
+            buf: vec![0.0; len.max(8)],
+            idx: 0,
+        }
     }
 
     #[inline(always)]
@@ -806,7 +922,10 @@ struct Cached {
 }
 
 impl Cached {
-    const NEW: Self = Self { key: f32::NAN, val: 0.0 };
+    const NEW: Self = Self {
+        key: f32::NAN,
+        val: 0.0,
+    };
 
     #[inline(always)]
     fn get(&mut self, key: f32, f: impl FnOnce(f32) -> f32) -> f32 {
@@ -897,10 +1016,16 @@ impl FxRack {
         let sr = sample_rate.max(8000.0);
         let scale = sr / 44_100.0;
         let mk_combs = |spread: usize| -> Vec<Comb> {
-            COMB_TUNING.iter().map(|&n| Comb::new(((n + spread) as f32 * scale) as usize)).collect()
+            COMB_TUNING
+                .iter()
+                .map(|&n| Comb::new(((n + spread) as f32 * scale) as usize))
+                .collect()
         };
         let mk_aps = |spread: usize| -> Vec<RevAp> {
-            AP_TUNING.iter().map(|&n| RevAp::new(((n + spread) as f32 * scale) as usize)).collect()
+            AP_TUNING
+                .iter()
+                .map(|&n| RevAp::new(((n + spread) as f32 * scale) as usize))
+                .collect()
         };
         Self {
             sample_rate: sr,
@@ -1035,7 +1160,9 @@ impl FxRack {
 
     /// (compressor gain reduction dB, multiband average gain change dB)
     pub fn meters(&self) -> (f32, f32) {
-        let avg = (self.ott_gain[0] * self.ott_gain[1] * self.ott_gain[2]).max(1e-6).cbrt();
+        let avg = (self.ott_gain[0] * self.ott_gain[1] * self.ott_gain[2])
+            .max(1e-6)
+            .cbrt();
         (self.comp_gr_db, 20.0 * avg.log10())
     }
 
@@ -1095,7 +1222,10 @@ impl FxRack {
                 continue;
             }
             seen |= 1 << mi;
-            let on = p.x2[X2_BUS + mi] as u8 == bus && p.duck & (1 << mi) == 0 && p.module_active(m) && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5;
+            let on = p.x2[X2_BUS + mi] as u8 == bus
+                && p.duck & (1 << mi) == 0
+                && p.module_active(m)
+                && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5;
             let fade = &mut self.fade[bus as usize][mi];
             if *fade < 0.0 {
                 *fade = if on { 1.0 } else { 0.0 };
@@ -1104,7 +1234,11 @@ impl FxRack {
                 continue;
             }
             let step = 1.0 / (FX_SWITCH_FADE_S * sr);
-            *fade = if on { (*fade + step).min(1.0) } else { (*fade - step).max(0.0) };
+            *fade = if on {
+                (*fade + step).min(1.0)
+            } else {
+                (*fade - step).max(0.0)
+            };
             let f = *fade;
             let (wl, wr) = self.run_slot(m, l, r, p, drive_mod);
             if f >= 1.0 {
@@ -1185,7 +1319,11 @@ impl FxRack {
     fn dist_filter(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
         let sr = self.sample_rate;
         let kt = p.x2[X2_DIST_KEYTRK];
-        let f = if kt > 0.0 { (p.x2[X2_DIST + 2] * ((p.note - 48.0) * kt / 12.0).exp2()).clamp(20.0, 20_000.0) } else { p.x2[X2_DIST + 2] };
+        let f = if kt > 0.0 {
+            (p.x2[X2_DIST + 2] * ((p.note - 48.0) * kt / 12.0).exp2()).clamp(20.0, 20_000.0)
+        } else {
+            p.x2[X2_DIST + 2]
+        };
         let g = self.dist_g.get(f, |f| (PI * (f / sr).min(0.45)).tan());
         let k = 1.0 / p.x2[X2_DIST + 3].max(0.5);
         let t = p.x2[X2_DIST + 1];
@@ -1193,7 +1331,11 @@ impl FxRack {
         for (ch, o) in out.iter_mut().enumerate() {
             let (lp, bp, hp) = self.dist_svf[ch].tick(*o, g, k);
             let bp = bp * k;
-            *o = if t < 0.5 { lp + (bp - lp) * (t * 2.0) } else { bp + (hp - bp) * (t * 2.0 - 1.0) };
+            *o = if t < 0.5 {
+                lp + (bp - lp) * (t * 2.0)
+            } else {
+                bp + (hp - bp) * (t * 2.0 - 1.0)
+            };
         }
         (out[0], out[1])
     }
@@ -1207,7 +1349,12 @@ impl FxRack {
             let g = (1.0 - (-TAU * p.dist_split_hz / sr).exp()).clamp(0.001, 0.5);
             self.split_lp_l = flush_denormal(self.split_lp_l + g * (xl - self.split_lp_l));
             self.split_lp_r = flush_denormal(self.split_lp_r + g * (xr - self.split_lp_r));
-            (self.split_lp_l, xl - self.split_lp_l, self.split_lp_r, xr - self.split_lp_r)
+            (
+                self.split_lp_l,
+                xl - self.split_lp_l,
+                self.split_lp_r,
+                xr - self.split_lp_r,
+            )
         } else {
             (0.0, xl, 0.0, xr)
         };
@@ -1220,13 +1367,19 @@ impl FxRack {
             }
             (self.ds_hold[0], self.ds_hold[1])
         } else {
-            (apply_distortion(hi_l, p.dist_type, drive), apply_distortion(hi_r, p.dist_type, drive))
+            (
+                apply_distortion(hi_l, p.dist_type, drive),
+                apply_distortion(hi_r, p.dist_type, drive),
+            )
         };
         let (mut wet_l, mut wet_r) = (low_l + dl, low_r + dr);
         if fmode == 2 {
             (wet_l, wet_r) = self.dist_filter(wet_l, wet_r, p);
         }
-        (l * (1.0 - p.dist_mix) + wet_l * p.dist_mix, r * (1.0 - p.dist_mix) + wet_r * p.dist_mix)
+        (
+            l * (1.0 - p.dist_mix) + wet_l * p.dist_mix,
+            r * (1.0 - p.dist_mix) + wet_r * p.dist_mix,
+        )
     }
 
     fn fx_hyper(&mut self, mut l: f32, mut r: f32, p: &FxParams) -> (f32, f32) {
@@ -1235,7 +1388,8 @@ impl FxRack {
         self.chorus_r[self.chorus_idx] = r;
         let voices = p.x2[X2_HYP + 1].round() as usize;
         if voices > 0 && p.hyper_mix > 1e-4 {
-            let rate = (0.35 + p.hyper_detune * 2.2) * self.hyp_rate.get(p.x2[X2_HYP], |k| 2.0_f32.powf((k - 0.5) * 4.0));
+            let rate =
+                (0.35 + p.hyper_detune * 2.2) * self.hyp_rate.get(p.x2[X2_HYP], |k| 2.0_f32.powf((k - 0.5) * 4.0));
             self.chorus_phase = (self.chorus_phase + rate / sr).fract();
             let depth = (2.0 + p.hyper_detune * 12.0) * (sr * 0.001);
             let base = 7.0 * (sr * 0.001);
@@ -1322,11 +1476,23 @@ impl FxRack {
             sum_r += bands_r[b] * band_gain;
         }
         let d = p.ott_depth;
-        (l * (1.0 - d) + (sum_l * 0.85).tanh() * d, r * (1.0 - d) + (sum_r * 0.85).tanh() * d)
+        (
+            l * (1.0 - d) + (sum_l * 0.85).tanh() * d,
+            r * (1.0 - d) + (sum_r * 0.85).tanh() * d,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ott_key_duck(&mut self, key: crate::sidechain::Key, mix: f32, g_lo: f32, g_hi: f32, att: f32, rel: f32, targets: &[f32; 3]) -> [f32; 3] {
+    fn ott_key_duck(
+        &mut self,
+        key: crate::sidechain::Key,
+        mix: f32,
+        g_lo: f32,
+        g_hi: f32,
+        att: f32,
+        rel: f32,
+        targets: &[f32; 3],
+    ) -> [f32; 3] {
         let mags = match key {
             crate::sidechain::Key::Audio(kl, kr) => {
                 let st = &mut self.sc.mb_key;
@@ -1358,7 +1524,11 @@ impl FxRack {
         let mode = x[0] as u8;
         let sync = x[5] >= 0.5;
         let beat_ms = 60_000.0 / p.bpm.clamp(40.0, 240.0);
-        let base_l = if sync { DELAY_DIV_BEATS[(x[6] as usize).min(5)] * beat_ms } else { p.delay_time_ms };
+        let base_l = if sync {
+            DELAY_DIV_BEATS[(x[6] as usize).min(5)] * beat_ms
+        } else {
+            p.delay_time_ms
+        };
         let base_r = if x[1] >= 0.5 {
             base_l
         } else if sync {
@@ -1367,15 +1537,29 @@ impl FxRack {
             x[4]
         };
         let max = (DELAY_LEN - 4) as f32;
-        let target = [(base_l * x[2] * 0.001 * sr).clamp(64.0, max), (base_r * x[3] * 0.001 * sr).clamp(64.0, max)];
+        let target = [
+            (base_l * x[2] * 0.001 * sr).clamp(64.0, max),
+            (base_r * x[3] * 0.001 * sr).clamp(64.0, max),
+        ];
         for ch in 0..2 {
             // Glide to a new time like tape instead of jumping (no clicks while turning the knob)
-            self.del_cur[ch] = if self.del_cur[ch] < 1.0 { target[ch] } else { self.del_cur[ch] + 0.0008 * (target[ch] - self.del_cur[ch]) };
+            self.del_cur[ch] = if self.del_cur[ch] < 1.0 {
+                target[ch]
+            } else {
+                self.del_cur[ch] + 0.0008 * (target[ch] - self.del_cur[ch])
+            };
         }
         let width = 0.25 + x[9] * 7.0;
-        let c_hp = self.del_co[0].get(x[8] * 4096.0 + x[9], |_| lp_coeff((x[8] * 2.0_f32.powf(-width)).max(10.0), sr));
-        let c_lp = self.del_co[1].get(x[8] * 4096.0 + x[9], |_| lp_coeff((x[8] * 2.0_f32.powf(width)).min(sr * 0.45), sr));
-        let mut tap = [read_delay(&self.del_l, self.del_idx, self.del_cur[0]), read_delay(&self.del_r, self.del_idx, self.del_cur[1])];
+        let c_hp = self.del_co[0].get(x[8] * 4096.0 + x[9], |_| {
+            lp_coeff((x[8] * 2.0_f32.powf(-width)).max(10.0), sr)
+        });
+        let c_lp = self.del_co[1].get(x[8] * 4096.0 + x[9], |_| {
+            lp_coeff((x[8] * 2.0_f32.powf(width)).min(sr * 0.45), sr)
+        });
+        let mut tap = [
+            read_delay(&self.del_l, self.del_idx, self.del_cur[0]),
+            read_delay(&self.del_r, self.del_idx, self.del_cur[1]),
+        ];
         for ch in 0..2 {
             self.del_hp[ch] = flush_denormal(self.del_hp[ch] + c_hp * (tap[ch] - self.del_hp[ch]));
             self.del_lp[ch] = flush_denormal(self.del_lp[ch] + c_lp * (tap[ch] - self.del_hp[ch] - self.del_lp[ch]));
@@ -1493,7 +1677,11 @@ impl FxRack {
         let n = self.rev_pre.len();
         self.rev_pre[self.rev_pre_idx] = input;
         if pre_ms > 0.5 {
-            input = read_delay(&self.rev_pre, self.rev_pre_idx, (pre_ms * 0.001 * sr).min((n - 4) as f32));
+            input = read_delay(
+                &self.rev_pre,
+                self.rev_pre_idx,
+                (pre_ms * 0.001 * sr).min((n - 4) as f32),
+            );
         }
         self.rev_pre_idx = (self.rev_pre_idx + 1) % n;
         let mut wet = [0.0_f32; 2];
@@ -1539,21 +1727,40 @@ impl FxRack {
     #[inline(always)]
     fn comp_core(&mut self, l: f32, r: f32, p: &FxParams, det: f32) -> (f32, f32) {
         let sr = self.sample_rate;
-        let (thr, ratio, att, rel, makeup) =
-            (p.ext[X_CMP + 1], p.ext[X_CMP + 2], p.ext[X_CMP + 3], p.ext[X_CMP + 4], p.ext[X_CMP + 5]);
+        let (thr, ratio, att, rel, makeup) = (
+            p.ext[X_CMP + 1],
+            p.ext[X_CMP + 2],
+            p.ext[X_CMP + 3],
+            p.ext[X_CMP + 4],
+            p.ext[X_CMP + 5],
+        );
         let level_db = 20.0 * det.max(1e-5).log10();
-        let c = if level_db > self.comp_env_db { ms_to_coeff(att, sr) } else { ms_to_coeff(rel, sr) };
+        let c = if level_db > self.comp_env_db {
+            ms_to_coeff(att, sr)
+        } else {
+            ms_to_coeff(rel, sr)
+        };
         self.comp_env_db = level_db + c * (self.comp_env_db - level_db);
         let over = (self.comp_env_db - thr).max(0.0);
         self.comp_gr_db = over * (1.0 - 1.0 / ratio.max(1.0));
-        let auto = if p.x2[X2_COMP_COMP] >= 0.5 { -thr * (1.0 - 1.0 / ratio.max(1.0)) * 0.5 } else { 0.0 };
+        let auto = if p.x2[X2_COMP_COMP] >= 0.5 {
+            -thr * (1.0 - 1.0 / ratio.max(1.0)) * 0.5
+        } else {
+            0.0
+        };
         let g = 10.0_f32.powf((makeup + auto - self.comp_gr_db) / 20.0);
         let mix = p.x2[X2_COMP_MIX];
         (l + (l * g - l) * mix, r + (r * g - r) * mix)
     }
 
     fn fx_eq(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
-        let key: [f32; 11] = core::array::from_fn(|i| if i < 7 { p.ext[X_EQ + 1 + i] } else { p.x2[X2_EQ + i - 7] });
+        let key: [f32; 11] = core::array::from_fn(|i| {
+            if i < 7 {
+                p.ext[X_EQ + 1 + i]
+            } else {
+                p.x2[X2_EQ + i - 7]
+            }
+        });
         if key != self.eq_key {
             self.eq_key = key;
             let sr = self.sample_rate;
@@ -1667,12 +1874,20 @@ fn apply_distortion(x: f32, kind: DistType, drive: f32) -> f32 {
         }
         DistType::ZeroSquare => {
             let g = x * gain;
-            if g.abs() > 0.35 { g.signum() * 0.6 } else { 0.0 }
+            if g.abs() > 0.35 {
+                g.signum() * 0.6
+            } else {
+                0.0
+            }
         }
         DistType::Downsample => x,
         DistType::Asym => {
             let g = x * (1.0 + drive * 10.0);
-            let shaped = if g >= 0.0 { 1.5 * g / (1.0 + g) } else { (g * 2.0).tanh() * 0.6 };
+            let shaped = if g >= 0.0 {
+                1.5 * g / (1.0 + g)
+            } else {
+                (g * 2.0).tanh() * 0.6
+            };
             shaped / (1.0 + drive * 0.8)
         }
         DistType::Rectify => {
@@ -1730,7 +1945,11 @@ mod tests {
     }
 
     fn diff(a: &[(f32, f32)], b: &[(f32, f32)]) -> f32 {
-        a.iter().zip(b).map(|(x, y)| (x.0 - y.0).abs() + (x.1 - y.1).abs()).sum::<f32>() / a.len() as f32
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| (x.0 - y.0).abs() + (x.1 - y.1).abs())
+            .sum::<f32>()
+            / a.len() as f32
     }
 
     fn sine_gain(p: &FxParams, hz: f32) -> f32 {
@@ -1864,11 +2083,20 @@ mod tests {
         let mut p = delay_params();
         p.set_x2(X2_DLY, 0.0);
         let (l, r) = echo_times(&p, 30_000);
-        assert!(l.len() >= 3 && r.is_empty(), "normal keeps a left signal on the left: {l:?} {r:?}");
-        assert!((l[0] as i32 - 4800).abs() < 80 && (l[1] as i32 - 9600).abs() < 120, "{l:?}");
+        assert!(
+            l.len() >= 3 && r.is_empty(),
+            "normal keeps a left signal on the left: {l:?} {r:?}"
+        );
+        assert!(
+            (l[0] as i32 - 4800).abs() < 80 && (l[1] as i32 - 9600).abs() < 120,
+            "{l:?}"
+        );
         p.set_x2(X2_DLY, 1.0);
         let (l, r) = echo_times(&p, 30_000);
-        assert!((l[0] as i32 - 4800).abs() < 80 && (r[0] as i32 - 9600).abs() < 120, "ping-pong bounces: {l:?} {r:?}");
+        assert!(
+            (l[0] as i32 - 4800).abs() < 80 && (r[0] as i32 - 9600).abs() < 120,
+            "ping-pong bounces: {l:?} {r:?}"
+        );
         p.set_x2(X2_DLY, 2.0);
         let (l, r) = echo_times(&p, 30_000);
         assert_eq!(l, r, "tap > delay is mono");
@@ -1908,7 +2136,10 @@ mod tests {
         let mut p = bare();
         p.set_x2(X2_IN_UTIL, 1.0);
         p.set_x2(X2_UTL + 6, 0.0);
-        assert!(render(&p, 3000).iter().all(|o| (o.0 - o.1).abs() < 1e-6), "width 0 is mono");
+        assert!(
+            render(&p, 3000).iter().all(|o| (o.0 - o.1).abs() < 1e-6),
+            "width 0 is mono"
+        );
         p.set_x2(X2_UTL + 6, 1.0);
         p.set_x2(X2_UTL, 1.0);
         let out = render(&p, 100);
@@ -2147,7 +2378,11 @@ mod tests {
         }
         assert_eq!(other.get_param(271), 9.0);
         assert_eq!(other.fx_params.order[11], 3);
-        let is_rack = |l: &&str| l.split_once('=').and_then(|(k, _)| k.parse::<u32>().ok()).is_some_and(|n| (2000..2200).contains(&n));
+        let is_rack = |l: &&str| {
+            l.split_once('=')
+                .and_then(|(k, _)| k.parse::<u32>().ok())
+                .is_some_and(|n| (2000..2200).contains(&n))
+        };
         let old: String = text.lines().filter(|l| !is_rack(l)).collect::<Vec<_>>().join("\n");
         assert!(!old.contains("\n2072="));
         assert!(other.import_patch(&old));
@@ -2171,7 +2406,16 @@ impl FxRack {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn run_module_keyed(&mut self, m: u8, l: f32, r: f32, pl: f32, pr: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+    fn run_module_keyed(
+        &mut self,
+        m: u8,
+        l: f32,
+        r: f32,
+        pl: f32,
+        pr: f32,
+        p: &FxParams,
+        drive_mod: f32,
+    ) -> (f32, f32) {
         use crate::sidechain::*;
         let mi = m as usize;
         let sr = self.sample_rate;
@@ -2214,7 +2458,9 @@ impl FxRack {
         match target {
             TARGET_PARAM => {
                 let id = PARAM_TARGET[mi];
-                let Some(spec) = fx_mod_spec(id) else { return self.run_module(m, l, r, p, drive_mod) };
+                let Some(spec) = fx_mod_spec(id) else {
+                    return self.run_module(m, l, r, p, drive_mod);
+                };
                 let mut q = *p;
                 q.apply_mod(id, &spec, a * k);
                 self.run_module(m, l, r, &q, drive_mod)

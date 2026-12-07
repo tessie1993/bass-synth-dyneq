@@ -48,16 +48,16 @@ impl TransferShape {
 #[derive(Clone, Copy, Debug)]
 pub struct BandDynamicsParams {
     pub enabled: bool,
-    pub dynamic_gain_db: f32, // -24..+24 dB
-    pub threshold_db: f32,    // -60..0 dB
-    pub level_gain_db: f32,   // -24..+24 dB (applied to level follower, balances transient mix)
-    pub attack_ms: f32,       // <= 0.0 means Auto Opto! Otherwise 0.1..500 ms
-    pub release_ms: f32,      // <= 0.0 means Auto Opto! Otherwise 1..2000 ms
-    pub transient_mix: f32,   // 0..1 (0 = level follower, 1 = pure transient detector)
-    pub rms_ms: f32,          // 0..100 ms (0 = peak detector)
-    pub peak_hold_ms: f32,    // 0..200 ms
+    pub dynamic_gain_db: f32,   // -24..+24 dB
+    pub threshold_db: f32,      // -60..0 dB
+    pub level_gain_db: f32,     // -24..+24 dB (applied to level follower, balances transient mix)
+    pub attack_ms: f32,         // <= 0.0 means Auto Opto! Otherwise 0.1..500 ms
+    pub release_ms: f32,        // <= 0.0 means Auto Opto! Otherwise 1..2000 ms
+    pub transient_mix: f32,     // 0..1 (0 = level follower, 1 = pure transient detector)
+    pub rms_ms: f32,            // 0..100 ms (0 = peak detector)
+    pub peak_hold_ms: f32,      // 0..200 ms
     pub detector_delay_ms: f32, // 0..50 ms
-    pub link_channels: f32,   // 0..1
+    pub link_channels: f32,     // 0..1
     pub mode: DetectorMode,
     pub input_tap: bool, // true = measure pre-EQ input, false = serial chain
     pub shape: TransferShape,
@@ -200,9 +200,10 @@ impl BandDetector {
             EqFilterType::LowShelf | EqFilterType::ResLowShelf | EqFilterType::LowPass | EqFilterType::LowPass1P => {
                 EqFilterType::LowPass
             }
-            EqFilterType::HighShelf | EqFilterType::ResHighShelf | EqFilterType::HighPass | EqFilterType::HighPass1P => {
-                EqFilterType::HighPass
-            }
+            EqFilterType::HighShelf
+            | EqFilterType::ResHighShelf
+            | EqFilterType::HighPass
+            | EqFilterType::HighPass1P => EqFilterType::HighPass,
             _ => EqFilterType::BandPass,
         };
         let det_q = if det_filter == EqFilterType::BandPass {
@@ -234,26 +235,29 @@ impl BandDetector {
         }
     }
 
+    pub fn is_active(p: &BandDynamicsParams) -> bool {
+        p.enabled && p.dynamic_gain_db.abs() >= 1e-4
+    }
+
     /// Feed stereo detector input sample and update live envelope/transient state.
     /// Returns stereo dynamic gain offsets `(dyn_db_l, dyn_db_r)`.
     #[inline(always)]
-    pub fn process_sample(
-        &mut self,
-        in_l: f32,
-        in_r: f32,
-        p: &BandDynamicsParams,
-        sample_rate: f32,
-    ) -> (f32, f32) {
-        if !p.enabled || p.dynamic_gain_db.abs() < 1e-4 {
+    pub fn process_sample(&mut self, in_l: f32, in_r: f32, p: &BandDynamicsParams, sample_rate: f32) -> (f32, f32) {
+        if !Self::is_active(p) {
             self.current_dyn_gain_db = 0.0;
             self.last_det = (0.0, 0.0);
             return (0.0, 0.0);
         }
+        let (dl, dr) = self.detector_input(in_l, in_r, p, sample_rate);
+        self.follow(dl, dr, p, sample_rate)
+    }
 
+    /// Delay and pre-filters of the detector; the result is also kept in `last_det`.
+    #[inline(always)]
+    pub fn detector_input(&mut self, in_l: f32, in_r: f32, p: &BandDynamicsParams, sample_rate: f32) -> (f32, f32) {
         // Optional detector delay
         let (mut dl, mut dr) = if p.detector_delay_ms > 0.1 {
-            let d_samps = ((p.detector_delay_ms * 0.001 * sample_rate) as usize)
-                .clamp(1, DET_DELAY_BUF - 1);
+            let d_samps = ((p.detector_delay_ms * 0.001 * sample_rate) as usize).clamp(1, DET_DELAY_BUF - 1);
             self.delay_l[self.delay_idx] = in_l;
             self.delay_r[self.delay_idx] = in_r;
             let r_idx = (self.delay_idx + DET_DELAY_BUF - d_samps) % DET_DELAY_BUF;
@@ -283,7 +287,11 @@ impl BandDetector {
         }
 
         self.last_det = (dl, dr);
+        (dl, dr)
+    }
 
+    #[inline(always)]
+    fn follow(&mut self, dl: f32, dr: f32, p: &BandDynamicsParams, sample_rate: f32) -> (f32, f32) {
         // Peak vs RMS rectification
         let (rect_l, rect_r) = if p.rms_ms > 0.5 {
             let c = ms_to_coeff(p.rms_ms, sample_rate);
@@ -348,18 +356,14 @@ impl BandDetector {
 
             let abs_l = dl.abs();
             let abs_r = dr.abs();
-            self.tr_fast_l = flush_denormal(
-                abs_l + (if abs_l > self.tr_fast_l { f_att } else { f_rel }) * (self.tr_fast_l - abs_l),
-            );
-            self.tr_slow_l = flush_denormal(
-                abs_l + (if abs_l > self.tr_slow_l { s_att } else { s_rel }) * (self.tr_slow_l - abs_l),
-            );
-            self.tr_fast_r = flush_denormal(
-                abs_r + (if abs_r > self.tr_fast_r { f_att } else { f_rel }) * (self.tr_fast_r - abs_r),
-            );
-            self.tr_slow_r = flush_denormal(
-                abs_r + (if abs_r > self.tr_slow_r { s_att } else { s_rel }) * (self.tr_slow_r - abs_r),
-            );
+            self.tr_fast_l =
+                flush_denormal(abs_l + (if abs_l > self.tr_fast_l { f_att } else { f_rel }) * (self.tr_fast_l - abs_l));
+            self.tr_slow_l =
+                flush_denormal(abs_l + (if abs_l > self.tr_slow_l { s_att } else { s_rel }) * (self.tr_slow_l - abs_l));
+            self.tr_fast_r =
+                flush_denormal(abs_r + (if abs_r > self.tr_fast_r { f_att } else { f_rel }) * (self.tr_fast_r - abs_r));
+            self.tr_slow_r =
+                flush_denormal(abs_r + (if abs_r > self.tr_slow_r { s_att } else { s_rel }) * (self.tr_slow_r - abs_r));
 
             let tr_l = ((self.tr_fast_l - self.tr_slow_l) * 3.2).max(0.0);
             let tr_r = ((self.tr_fast_r - self.tr_slow_r) * 3.2).max(0.0);
@@ -388,7 +392,7 @@ impl BandDetector {
 /// Maps measured detector dB level above `threshold_db` into `[0, dynamic_gain_db]`
 /// using MAutoDynamicEq's three Transfer Shapes (Linear, Squared, Logarithmic).
 #[inline(always)]
-fn map_level_to_dynamic_gain(
+pub(crate) fn map_level_to_dynamic_gain(
     level_db: f32,
     threshold_db: f32,
     dynamic_gain_db: f32,
@@ -401,19 +405,18 @@ fn map_level_to_dynamic_gain(
     // Span from threshold up to 0 dBFS (at least 12 dB range for responsive behavior)
     let span = (-threshold_db).max(12.0);
     let norm = (over_db / span).clamp(0.0, 1.0);
+    // Amplitude-domain shapes span the same range: threshold to threshold + span.
+    let amp = |p: f32| {
+        let lvl = db_to_lin(level_db * p);
+        let thr = db_to_lin(threshold_db * p);
+        let top = db_to_lin((threshold_db + span) * p);
+        ((lvl - thr) / (top - thr)).clamp(0.0, 1.0)
+    };
     let response = match shape {
-        // Linear in amplitude -> gentler near threshold, steeper near 0 dB
-        TransferShape::Linear => {
-            let lin_lvl = db_to_lin(level_db);
-            let lin_thr = db_to_lin(threshold_db);
-            ((lin_lvl - lin_thr) / (1.0 - lin_thr).max(1e-4)).clamp(0.0, 1.0)
-        }
+        // Linear in amplitude -> gentler near threshold, steeper near the top
+        TransferShape::Linear => amp(1.0),
         // Squared (Melda's default compromise between linear & logarithmic)
-        TransferShape::Squared => {
-            let lin_lvl = db_to_lin(level_db).sqrt();
-            let lin_thr = db_to_lin(threshold_db).sqrt();
-            ((lin_lvl - lin_thr) / (1.0 - lin_thr).max(1e-4)).clamp(0.0, 1.0)
-        }
+        TransferShape::Squared => amp(0.5),
         // Logarithmic (dB-linear, strongest & most physical response)
         TransferShape::Logarithmic => norm,
     };

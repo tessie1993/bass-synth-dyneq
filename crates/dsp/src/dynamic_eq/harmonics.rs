@@ -5,9 +5,7 @@
 //! Dynamics-by-Fundamental toggle.
 
 use crate::dynamic_eq::detector::{BandDetector, BandDynamicsParams};
-use crate::dynamic_eq::filters::{
-    design_biquad, BiquadCoeffs, BiquadState, EqFilterType,
-};
+use crate::dynamic_eq::filters::{design_biquad, BiquadCoeffs, BiquadState, EqFilterType};
 use crate::math::semitones_to_ratio;
 
 pub const MAX_HARMONICS: usize = 6;

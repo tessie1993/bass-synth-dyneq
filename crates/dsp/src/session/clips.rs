@@ -50,9 +50,17 @@ impl MidiClip {
                 continue;
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance: 1.0 });
+            self.notes.push(Note {
+                start,
+                len,
+                pitch: r[2].clamp(0.0, 127.0) as u8,
+                vel,
+                mute: r[4] >= 0.5,
+                chance: 1.0,
+            });
         }
-        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        self.notes
+            .sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     }
 
     /// Replaces the notes from records of (start, length, pitch, velocity, mute, chance).
@@ -65,9 +73,17 @@ impl MidiClip {
             }
             let vel = if r[3].is_finite() { r[3].clamp(0.0, 1.0) } else { 0.0 };
             let chance = if r[5].is_finite() { r[5].clamp(0.0, 1.0) } else { 1.0 };
-            self.notes.push(Note { start, len, pitch: r[2].clamp(0.0, 127.0) as u8, vel, mute: r[4] >= 0.5, chance });
+            self.notes.push(Note {
+                start,
+                len,
+                pitch: r[2].clamp(0.0, 127.0) as u8,
+                vel,
+                mute: r[4] >= 0.5,
+                chance,
+            });
         }
-        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        self.notes
+            .sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     }
 
     /// Replaces the controller points from records of (tick, lane, value).
@@ -78,8 +94,16 @@ impl MidiClip {
                 continue;
             }
             let lane = if r[1] >= 0.5 { CTL_MOD } else { CTL_BEND };
-            let val = if lane == CTL_MOD { r[2].clamp(0.0, 1.0) } else { r[2].clamp(-1.0, 1.0) };
-            self.ctl.push(CtlPoint { tick: r[0] as f64, lane, val });
+            let val = if lane == CTL_MOD {
+                r[2].clamp(0.0, 1.0)
+            } else {
+                r[2].clamp(-1.0, 1.0)
+            };
+            self.ctl.push(CtlPoint {
+                tick: r[0] as f64,
+                lane,
+                val,
+            });
         }
         self.ctl.sort_by(|a, b| a.tick.total_cmp(&b.tick));
     }
@@ -340,7 +364,11 @@ impl AudioClip {
     pub fn region(&self, s: &Sample) -> (f64, f64) {
         let n = s.frames() as f64;
         let lo = self.start.clamp(0.0, n);
-        let hi = if self.length > 0.0 { (lo + self.length).min(n) } else { n };
+        let hi = if self.length > 0.0 {
+            (lo + self.length).min(n)
+        } else {
+            n
+        };
         (lo, hi)
     }
 
@@ -389,7 +417,10 @@ impl AudioClip {
             return;
         }
         self.markers.push(WarpMarker { sample: lo, beat: 0.0 });
-        self.markers.push(WarpMarker { sample: hi, beat: beats });
+        self.markers.push(WarpMarker {
+            sample: hi,
+            beat: beats,
+        });
         self.beat_start = 0.0;
         self.beat_end = beats;
         self.rebuild_slices();
@@ -400,7 +431,10 @@ impl AudioClip {
         let mut m: Vec<WarpMarker> = pairs
             .chunks_exact(2)
             .filter(|p| p[0].is_finite() && p[1].is_finite())
-            .map(|p| WarpMarker { sample: p[0] as f64, beat: p[1] as f64 })
+            .map(|p| WarpMarker {
+                sample: p[0] as f64,
+                beat: p[1] as f64,
+            })
             .collect();
         m.sort_by(|a, b| a.beat.total_cmp(&b.beat));
         let mut out: Vec<WarpMarker> = Vec::with_capacity(m.len().min(MAX_WARP_MARKERS));
@@ -437,7 +471,9 @@ impl AudioClip {
         } else {
             m[i] = w;
         }
-        if m.windows(2).any(|p| !(p[1].beat > p[0].beat + 1e-9 && p[1].sample > p[0].sample)) {
+        if m.windows(2)
+            .any(|p| !(p[1].beat > p[0].beat + 1e-9 && p[1].sample > p[0].sample))
+        {
             return false;
         }
         if m.len() >= 2 {
@@ -522,7 +558,10 @@ impl AudioClip {
             let mut beats: Vec<f64> = self.transients.iter().map(|&t| self.src_to_beat(t)).collect();
             beats.sort_by(f64::total_cmp);
             for b in beats {
-                if b > self.slice_beats[self.slice_beats.len() - 1] + 1e-6 && b < self.beat_end - 1e-6 && self.slice_beats.len() < MAX_SLICES {
+                if b > self.slice_beats[self.slice_beats.len() - 1] + 1e-6
+                    && b < self.beat_end - 1e-6
+                    && self.slice_beats.len() < MAX_SLICES
+                {
                     self.slice_beats.push(b);
                 }
             }
@@ -593,7 +632,11 @@ impl AudioClip {
         }
         let k = self.slice_beats.partition_point(|&b| b <= cb).max(1) - 1;
         let sb = self.slice_beats[k];
-        let next = if k + 1 < self.slice_beats.len() { self.slice_beats[k + 1] } else { self.beat_end };
+        let next = if k + 1 < self.slice_beats.len() {
+            self.slice_beats[k + 1]
+        } else {
+            self.beat_end
+        };
         let src0 = self.beat_to_src(sb);
         let slen = self.beat_to_src(next) - src0;
         if !(slen > 0.0) {
@@ -636,7 +679,10 @@ impl AudioClip {
                 let q = (p - mid).rem_euclid(l);
                 if q > l - xf {
                     let w = ((q - (l - xf)) / xf) as f32;
-                    Taps { x: [base + mid + q, base + mid + q - l], g: [g as f32 * (1.0 - w), g as f32 * w] }
+                    Taps {
+                        x: [base + mid + q, base + mid + q - l],
+                        g: [g as f32 * (1.0 - w), g as f32 * w],
+                    }
                 } else {
                     Taps::one(base + mid + q, g as f32)
                 }
