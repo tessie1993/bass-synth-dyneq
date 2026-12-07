@@ -6060,4 +6060,584 @@ mod reference_fn_tests {
             assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
         }
     }
+
+    fn render_blocks(e: &mut BassSynthEngine, samples: usize, block: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(samples);
+        let mut l = vec![0.0_f32; block];
+        let mut r = vec![0.0_f32; block];
+        while out.len() < samples {
+            let n = (samples - out.len()).min(block);
+            e.process_block(&mut l[..n], &mut r[..n]);
+            out.extend_from_slice(&l[..n]);
+        }
+        out
+    }
+
+    fn crossings(buf: &[f32]) -> usize {
+        buf.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count()
+    }
+
+    fn engine_with(setup: &[(u32, f32)]) -> BassSynthEngine {
+        let mut e = init();
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e
+    }
+
+    #[test]
+    fn stepped_and_coarse_pitch_mod_holds_its_pitch_through_a_long_render() {
+        let fixed = ModSource::Fixed as u8 as f32;
+        let oct = init().get_param(103);
+        let semi = init().get_param(104);
+        // (label, modulated setup, the same pitch set on the knobs)
+        let cases: [(&str, Vec<(u32, f32)>, Vec<(u32, f32)>); 5] = [
+            ("OCT +1", vec![(801, 103.0), (802, 1.0 / 8.0)], vec![(103, oct + 1.0)]),
+            ("SEM +7", vec![(801, 104.0), (802, 7.0 / 24.0)], vec![(104, semi + 7.0)]),
+            ("SEM +0.4 stays put", vec![(801, 104.0), (802, 0.4 / 24.0)], vec![]),
+            ("OCT +0.4 stays put", vec![(801, 103.0), (802, 0.4 / 8.0)], vec![]),
+            ("COARSE +7", vec![(801, 3700.0), (802, 7.0 / 128.0)], vec![(3700, 7.0)]),
+        ];
+        for (label, modded, fixed_knobs) in cases {
+            for block in [96, 4096] {
+                let mut m = engine_with(&modded);
+                m.set_param(800, fixed);
+                let mut k = engine_with(&fixed_knobs);
+                m.note_on(45, 1.0);
+                k.note_on(45, 1.0);
+                let x = render_blocks(&mut m, 144_000, block);
+                let want = crossings(&render_blocks(&mut k, 144_000, block)[4800..28_800]) as i64;
+                let early = crossings(&x[4800..28_800]) as i64;
+                let late = crossings(&x[120_000..144_000]) as i64;
+                assert!(
+                    (early - want).abs() <= 1,
+                    "{label}, block {block}: {early} cycles, knob gives {want}"
+                );
+                assert!(
+                    (late - early).abs() <= 1,
+                    "{label}, block {block}: drifted {early} -> {late}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn removing_or_retargeting_a_slot_mid_note_restores_the_destination() {
+        let fixed = ModSource::Fixed as u8 as f32;
+        let filter = [(180, 1.0), (182, 300.0), (183, 0.0), (187, 0.0)];
+        let measure = |e: &mut BassSynthEngine| {
+            render(e, 9600);
+            let x = render(e, 24_000);
+            (crossings(&x) as i64, rms(&x))
+        };
+        let close = |a: (i64, f32), b: (i64, f32)| (a.0 - b.0).abs() <= 1 && (a.1 / b.1 - 1.0).abs() < 0.02;
+
+        let mut plain = engine_with(&filter);
+        plain.note_on(45, 1.0);
+        let plain = measure(&mut plain);
+        let mut opened = engine_with(&filter);
+        for (id, v) in [(800, fixed), (801, 182.0), (802, 0.5)] {
+            opened.set_param(id, v);
+        }
+        opened.note_on(45, 1.0);
+        let opened = measure(&mut opened);
+        assert!(
+            opened.1 > plain.1 * 1.3,
+            "cutoff mod must be audible: {plain:?} vs {opened:?}"
+        );
+
+        // New destination (OCT), then re-target the row to an old one (cutoff), then silence the row
+        let mut e = engine_with(&filter);
+        for (id, v) in [(800, fixed), (801, 103.0), (802, 1.0 / 8.0)] {
+            e.set_param(id, v);
+        }
+        e.note_on(45, 1.0);
+        let up = measure(&mut e);
+        assert!((up.0 - 2 * plain.0).abs() <= 2, "OCT +1: {plain:?} -> {up:?}");
+        e.set_param(801, 182.0);
+        e.set_param(802, 0.5);
+        let got = measure(&mut e);
+        assert!(
+            close(got, opened),
+            "OCT -> cutoff: {got:?}, a cutoff-only row gives {opened:?}"
+        );
+        e.set_param(802, 0.0);
+        let got = measure(&mut e);
+        assert!(close(got, plain), "amount 0: {got:?}, no row gives {plain:?}");
+
+        // Bypass and an empty destination both drop the row
+        for (drop_id, drop_v) in [(804, 1.0), (801, 0.0)] {
+            for (dest, amount) in [
+                (104.0, 12.0 / 24.0),
+                (3700.0, 12.0 / 128.0),
+                (118.0, -0.5),
+                (182.0, 0.5),
+            ] {
+                let mut e = engine_with(&filter);
+                for (id, v) in [(800, fixed), (801, dest), (802, amount)] {
+                    e.set_param(id, v);
+                }
+                e.note_on(45, 1.0);
+                let modded = measure(&mut e);
+                assert!(!close(modded, plain), "dest {dest} must be audible: {modded:?}");
+                e.set_param(drop_id, drop_v);
+                let got = measure(&mut e);
+                assert!(
+                    close(got, plain),
+                    "dest {dest} after {drop_id}={drop_v}: {got:?}, want {plain:?}"
+                );
+            }
+        }
+    }
+
+    /// The `ModTargets` field a matrix destination adds to in `process_block`, if it adds to one.
+    fn mt_field(m: &ModTargets, id: u32) -> Option<f32> {
+        Some(match id {
+            4 => m.pitch_st,
+            3700..=3702 => m.osc_coarse_st[(id - 3700) as usize],
+            100..=159 => {
+                let oi = ((id - 100) / 20) as usize;
+                match (id - 100) % 20 {
+                    3 => m.osc_oct[oi],
+                    4 => m.osc_semi[oi],
+                    5 => m.osc_pitch_st[oi],
+                    6 => m.osc_wt[oi],
+                    14 => m.osc_w1[oi],
+                    16 => m.osc_w2[oi],
+                    18 => m.osc_level[oi],
+                    _ => return None,
+                }
+            }
+            182 => m.f1_cutoff_oct,
+            183 => m.f1_res,
+            192 => m.f2_cutoff_oct,
+            193 => m.f2_res,
+            230..=269 | 1100..=1159 if id % 10 == 3 => m.lfo_rate_knob[lfo_field(id).0],
+            1502 | 1902 => m.arp_rate,
+            1504 => m.arp_gate,
+            2330 | 2331 => m.f_level_db[(id - 2330) as usize],
+            402 => m.eq_shift_st,
+            500..=709 => {
+                let bi = ((id - 500) / 30) as usize;
+                match (id - 500) % 30 {
+                    2 => m.eq_band_freq_st[bi],
+                    3 => m.eq_band_gain_db[bi],
+                    8 => m.eq_band_dyn_db[bi],
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    #[test]
+    fn every_mod_target_field_is_cleared_by_the_group_of_the_destination_that_writes_it() {
+        let dirty = ModTargets {
+            osc_wt: [1.0; 3],
+            osc_w1: [1.0; 3],
+            osc_w2: [1.0; 3],
+            osc_level: [1.0; 3],
+            osc_pitch_st: [1.0; 3],
+            osc_coarse_st: [1.0; 3],
+            osc_oct: [1.0; 3],
+            osc_semi: [1.0; 3],
+            f1_cutoff_oct: 1.0,
+            f1_res: 1.0,
+            f2_cutoff_oct: 1.0,
+            f2_res: 1.0,
+            pitch_st: 1.0,
+            lfo_rate_knob: [1.0; NUM_LFOS],
+            eq_shift_st: 1.0,
+            eq_band_freq_st: [1.0; NUM_EQ_BANDS],
+            eq_band_gain_db: [1.0; NUM_EQ_BANDS],
+            eq_band_dyn_db: [1.0; NUM_EQ_BANDS],
+            f_level_db: [1.0; 2],
+            arp_rate: 1.0,
+            arp_gate: 1.0,
+        };
+        let mut writers = 0;
+        for id in 0..6000 {
+            let field = mt_field(&dirty, id);
+            assert_eq!(
+                field.is_some(),
+                mt_group(id).is_some(),
+                "dest {id}: field and clear group disagree"
+            );
+            if field.is_none() {
+                continue;
+            }
+            assert!(is_mod_dest(id), "dest {id} has a group but the matrix rejects it");
+            let mut m = dirty;
+            mt_clear(&mut m, mt_group(id).unwrap());
+            assert_eq!(mt_field(&m, id), Some(0.0), "dest {id}: its group leaves its field set");
+            writers += 1;
+        }
+        assert!(writers > 60, "{writers} destinations checked");
+
+        let mut m = dirty;
+        for g in 0..MT_GROUPS {
+            mt_clear(&mut m, g);
+        }
+        assert!(
+            !format!("{m:?}").contains("1.0"),
+            "a field belongs to no clear group: {m:?}"
+        );
+        assert!(MT_GROUPS as u32 <= u32::BITS, "group mask overflows");
+    }
+
+    /// Everything the voice destinations touch is switched on, so each one is audible.
+    fn busy_engine(dest: u32) -> BassSynthEngine {
+        let mut e = init();
+        for (id, v) in [
+            (2, 0.0),
+            (5, 1.0),
+            (120, 1.0),
+            (140, 1.0),
+            (180, 1.0),
+            (182, 900.0),
+            (190, 1.0),
+            (192, 2500.0),
+            (400, 1.0),
+            (800, ModSource::Fixed as u8 as f32),
+            (801, dest as f32),
+            (802, 0.03),
+        ] {
+            e.set_param(id, v);
+        }
+        for o in 0..3 {
+            e.set_param(113 + 20 * o, WarpMode::Sync as u8 as f32);
+            e.set_param(115 + 20 * o, WarpMode::Pwm as u8 as f32);
+        }
+        for li in 0..NUM_LFOS as u32 {
+            let (src, rate) = if li < 4 {
+                (4 + li, 233 + 10 * li)
+            } else {
+                (11 + li, 1063 + 10 * li)
+            };
+            e.set_param(rate, 0.5);
+            for (k, v) in [src as f32, 118.0, 0.05].into_iter().enumerate() {
+                e.set_param(808 + 8 * li + k as u32, v);
+            }
+        }
+        for b in 0..NUM_EQ_BANDS as u32 {
+            e.set_param(500 + 30 * b, 1.0);
+            e.set_param(503 + 30 * b, 6.0);
+            e.set_param(507 + 30 * b, 1.0);
+        }
+        e.note_on(40, 1.0);
+        e.note_on(47, 0.7);
+        e
+    }
+
+    #[test]
+    fn a_small_fixed_modulation_does_not_build_up_within_a_block() {
+        // The targets start clean every block, so a field that is not cleared between samples shows up as a
+        // difference between one-sample blocks and long ones.
+        let voice_dest = |id: u32| {
+            is_mod_dest(id)
+                && fx_mod_spec(id).is_none()
+                && fx_switch_spec(id).is_none()
+                && sidechain::mod_range(id).is_none()
+                && (eq_mod_spec(id).is_none() || is_eq_voice_dest(id))
+        };
+        let mut checked = 0;
+        for dest in (0..6000).filter(|&id| voice_dest(id)) {
+            let a = render_blocks(&mut busy_engine(dest), 768, 1);
+            let b = render_blocks(&mut busy_engine(dest), 768, 256);
+            let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max);
+            // an envelope delay can outlast this short render
+            let env_dest = matches!(dest, 200..=229 | 290..=297);
+            assert!(env_dest || rms(&a) > 0.05, "dest {dest}: silent render");
+            assert!(worst <= 1e-6, "dest {dest}: block size changes the output by {worst:e}");
+            checked += 1;
+        }
+        assert!(checked > 150, "{checked} destinations checked");
+    }
+
+    #[track_caller]
+    fn assert_voice_books(e: &BassSynthEngine, when: &str) {
+        let live = e.voices.iter().filter(|v| v.active).count();
+        assert_eq!(e.active_voice_count(), live, "{when}: cached voice count");
+        if !e.newest_dirty {
+            let newest = e
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.active)
+                .max_by_key(|(_, v)| v.age)
+                .map_or(usize::MAX, |(i, _)| i);
+            assert_eq!(e.newest_voice, newest, "{when}: newest voice");
+        }
+    }
+
+    fn render_checking_voices(e: &mut BassSynthEngine, samples: usize, when: &str) {
+        for _ in 0..samples / 48 {
+            render(e, 48);
+            assert_voice_books(e, when);
+        }
+    }
+
+    #[test]
+    fn voice_count_and_newest_voice_follow_steals_retriggers_and_releases() {
+        let mut e = engine_with(&[(2, 0.0), (204, 30.0), (2401, 4.0)]);
+        assert_voice_books(&e, "idle");
+        for n in [36, 40, 43, 47] {
+            e.note_on(n, 0.9);
+            assert_voice_books(&e, "poly note on");
+        }
+        assert_eq!(e.active_voice_count(), 4);
+        for (prio, n) in [(0.0, 50), (1.0, 52), (2.0, 53), (3.0, 55), (4.0, 57)] {
+            e.set_param(2403, prio);
+            e.note_on(n, 0.5);
+            assert_voice_books(&e, "steal");
+            assert_eq!(e.active_voice_count(), 4, "a steal keeps the count at POLY");
+            assert_eq!(e.voices[e.newest_voice].note, n, "the stolen voice is the newest");
+            render_checking_voices(&mut e, 480, "after steal");
+        }
+        let held = e.active_notes();
+        e.set_param(2402, 1.0);
+        e.note_on(held[0], 0.9);
+        assert_voice_books(&e, "same-note retrigger");
+        assert_eq!(e.active_voice_count(), 4);
+        assert_eq!(e.voices[e.newest_voice].note, held[0]);
+
+        // The newest voice releases first: the next newest takes over once it has ended
+        e.note_off(held[0]);
+        render_checking_voices(&mut e, 24_000, "newest released");
+        assert_eq!(e.active_voice_count(), 3);
+        assert!(!e.newest_dirty && e.voices[e.newest_voice].active && e.voices[e.newest_voice].note != held[0]);
+
+        e.all_notes_off();
+        assert_voice_books(&e, "all notes off");
+        render_checking_voices(&mut e, 24_000, "all notes off");
+        assert_eq!((e.active_voice_count(), e.newest_voice), (0, usize::MAX));
+
+        // Poly voices still releasing while mono takes over voice 0
+        for n in [36, 40, 43] {
+            e.note_on(n, 0.9);
+        }
+        render_checking_voices(&mut e, 480, "poly chord");
+        e.set_param(2, 1.0);
+        assert_voice_books(&e, "poly -> mono");
+        e.note_on(48, 0.9);
+        assert_voice_books(&e, "mono note over releasing poly voices");
+        assert_eq!(e.newest_voice, 0);
+        for legato in [0.0, 1.0] {
+            e.set_param(18, legato);
+            e.note_on(50, 0.9);
+            assert_voice_books(&e, "mono retrigger");
+            render_checking_voices(&mut e, 480, "mono retrigger");
+            e.note_on(53, 0.9);
+            e.note_off(53);
+            assert_voice_books(&e, "mono falls back to the held note");
+            render_checking_voices(&mut e, 480, "mono fallback");
+        }
+        assert_eq!(e.active_voice_count(), 1);
+        e.note_off(50);
+        e.note_off(48);
+        render_checking_voices(&mut e, 24_000, "mono release");
+        assert_eq!((e.active_voice_count(), e.newest_voice), (0, usize::MAX));
+
+        // Patch changes drop every voice at once
+        e.set_param(2, 0.0);
+        for reset in 0..3 {
+            for n in [36, 40, 43] {
+                e.note_on(n, 0.9);
+            }
+            render_checking_voices(&mut e, 480, "before reset");
+            match reset {
+                0 => e.init_patch(),
+                1 => e.apply_preset(3),
+                _ => assert!(e.import_patch(&init().export_patch())),
+            }
+            assert_voice_books(&e, "after patch change");
+            render_checking_voices(&mut e, 480, "after patch change");
+            e.all_notes_off();
+            render_checking_voices(&mut e, 96_000, "tail after patch change");
+        }
+    }
+
+    #[test]
+    fn voice_books_survive_a_random_note_stream() {
+        let mut e = engine_with(&[(204, 15.0)]);
+        let mut seed = 0x2545_f491_u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % n
+        };
+        for step in 0..3000 {
+            let note = 36 + next(10) as u8;
+            let when = format!("step {step}");
+            match next(24) {
+                0..=9 => e.note_on(note, 0.3 + next(7) as f32 * 0.1),
+                10..=17 => e.note_off(note),
+                18 => e.set_param(2401, 1.0 + next(6) as f32),
+                19 => e.set_param(2, next(2) as f32),
+                20 => e.set_param(18, next(2) as f32),
+                21 => e.set_param(2403, next(5) as f32),
+                22 => e.set_param(2402, next(2) as f32),
+                _ => e.all_notes_off(),
+            }
+            assert_voice_books(&e, &when);
+            let n = 1 + next(400) as usize;
+            render(&mut e, n);
+            assert_voice_books(&e, &when);
+        }
+        e.all_notes_off();
+        render_checking_voices(&mut e, 48_000, "end");
+        assert_eq!((e.active_voice_count(), e.newest_voice), (0, usize::MAX));
+    }
+
+    fn worst_diff(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn matrix_cutoff_mod_sounds_like_the_same_cutoff_on_the_knob() {
+        let fixed = ModSource::Fixed as u8 as f32;
+        for (on, cut, series) in [(180, 182, 0.0), (190, 192, 1.0)] {
+            let base = [
+                (180, 1.0),
+                (182, 4000.0),
+                (5, series),
+                (on, 1.0),
+                (cut, 200.0),
+                (cut + 1, 0.3),
+                (cut + 5, 0.0),
+            ];
+            let window = |extra: &[(u32, f32)]| {
+                let mut e = engine_with(&base);
+                for &(id, v) in extra {
+                    e.set_param(id, v);
+                }
+                e.note_on(45, 1.0);
+                render(&mut e, 9600);
+                render(&mut e, 24_000)
+            };
+            let closed = window(&[]);
+            for amount in [0.25, 0.5, -0.2] {
+                let hz = 200.0 * 2.0_f32.powf(amount * modulation::CUTOFF_MOD_OCT);
+                let knob = window(&[(cut, hz.max(20.0))]);
+                let modded = window(&[(800, fixed), (801, cut as f32), (802, amount)]);
+                let (d, level) = (worst_diff(&modded, &knob), rms(&knob));
+                assert!(
+                    d < level * 0.01,
+                    "filter {on} amount {amount}: off the knob sound by {d} (rms {level})"
+                );
+                assert!(
+                    worst_diff(&modded, &closed) > level * 0.1,
+                    "filter {on} amount {amount}: no effect"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slow_cutoff_movement_is_followed_all_the_way() {
+        // Per-sample steps far below the coefficient cache tolerance must still add up
+        let filter = [(180, 1.0), (182, 150.0), (183, 0.2), (187, 0.0)];
+        let fixed = ModSource::Fixed as u8 as f32;
+        let env2 = ModSource::Env2 as u8 as f32;
+        let mut swept = engine_with(&filter);
+        for (id, v) in [(210, 2500.0), (213, 1.0), (800, env2), (801, 182.0), (802, 0.5)] {
+            swept.set_param(id, v);
+        }
+        let mut still = engine_with(&filter);
+        for (id, v) in [(800, fixed), (801, 182.0), (802, 0.5)] {
+            still.set_param(id, v);
+        }
+        let mut shut = engine_with(&filter);
+        let [a, b, c] = [&mut swept, &mut still, &mut shut].map(|e| {
+            e.note_on(45, 1.0);
+            render(e, 168_000);
+            render(e, 24_000)
+        });
+        let level = rms(&b);
+        assert!(worst_diff(&b, &c) > level * 0.2, "the sweep must be audible");
+        assert!(
+            worst_diff(&a, &b) < level * 0.01,
+            "ENV 2 sweep ends {} off (rms {level})",
+            worst_diff(&a, &b)
+        );
+
+        // Keytracked cutoff rides a slow glide
+        let tracked = [
+            (180, 1.0),
+            (182, 150.0),
+            (183, 0.2),
+            (187, 1.0),
+            (18, 1.0),
+            (3, 1500.0),
+            (1803, 0.0),
+        ];
+        let mut glided = engine_with(&tracked);
+        glided.note_on(33, 1.0);
+        render(&mut glided, 9600);
+        glided.note_on(57, 1.0);
+        glided.note_off(33);
+        render(&mut glided, 96_000);
+        let mut direct = engine_with(&tracked);
+        direct.note_on(57, 1.0);
+        render(&mut direct, 9600);
+        let (g, d) = (rms(&render(&mut glided, 24_000)), rms(&render(&mut direct, 24_000)));
+        let mut untracked = engine_with(&tracked);
+        untracked.set_param(187, 0.0);
+        untracked.note_on(57, 1.0);
+        render(&mut untracked, 9600);
+        let u = rms(&render(&mut untracked, 24_000));
+        assert!(d > u * 1.3, "keytrack must be audible: {u} -> {d}");
+        assert!(
+            (g / d - 1.0).abs() < 0.02,
+            "cutoff after the glide: rms {g}, played directly {d}"
+        );
+    }
+
+    #[test]
+    fn filter_edits_mid_note_take_effect() {
+        // SVF low-pass and Morph, whose response also depends on FAT
+        for kind in [SynthFilterType::SvfLp24, SynthFilterType::Morph12] {
+            let kind = kind as u8 as f32;
+            let run = |at_start: &[(u32, f32)], mid: &[(u32, f32)]| {
+                let mut e = engine_with(&[(180, 1.0), (181, kind), (182, 400.0), (183, 0.2), (187, 0.0)]);
+                for &(id, v) in at_start {
+                    e.set_param(id, v);
+                }
+                e.note_on(45, 1.0);
+                render(&mut e, 24_000);
+                for &(id, v) in mid {
+                    e.set_param(id, v);
+                }
+                render(&mut e, 24_000);
+                render(&mut e, 24_000)
+            };
+            let unchanged = run(&[], &[]);
+            let level = rms(&unchanged);
+            for edit in [
+                (182, 2500.0),
+                (183, 0.85),
+                (184, 0.8),
+                (185, 0.9),
+                (186, 0.4),
+                (187, 1.0),
+                (188, 0.9),
+                (181, SynthFilterType::SvfHp12 as u8 as f32),
+            ] {
+                let from_start = run(&[edit], &[]);
+                let edited = run(&[], &[edit]);
+                let audible = worst_diff(&from_start, &unchanged);
+                assert!(
+                    audible > level * 0.02,
+                    "kind {kind}: param {} = {} must be audible",
+                    edit.0,
+                    edit.1
+                );
+                let d = worst_diff(&edited, &from_start);
+                assert!(
+                    d < level * 0.01,
+                    "kind {kind}: param {} edited mid-note is {d} off (rms {level})",
+                    edit.0
+                );
+            }
+        }
+    }
 }
