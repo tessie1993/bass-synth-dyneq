@@ -29,12 +29,14 @@ pub mod matrix;
 pub mod mix_route;
 pub mod mixer;
 pub mod modulation;
+pub mod notice;
 pub mod osc;
 pub mod osc_source;
 pub mod param_meta;
 pub mod patch;
 #[rustfmt::skip]
 pub mod presets;
+pub mod seqapply;
 pub mod seqbank;
 pub mod session;
 pub mod sidechain;
@@ -772,6 +774,7 @@ pub struct BassSynthEngine {
     pub session: session::Session,
     /// Voice path only: the output stops before the dynamic EQ and master stage (session synth tracks).
     pub voice_only: bool,
+    pub notices: notice::ParamNotices,
 }
 
 impl BassSynthEngine {
@@ -894,6 +897,7 @@ impl BassSynthEngine {
             current_step: 0,
             session: session::Session::new(sr),
             voice_only: false,
+            notices: notice::ParamNotices::default(),
         };
         engine.apply_preset(0);
         // A fresh engine keeps the demo bassline on the clip transport.
@@ -1789,6 +1793,7 @@ impl BassSynthEngine {
                 }
                 if self.pattern_playing && !self.clip.transport_on() && !self.session.has_arrangement() {
                     self.pattern_playing = false;
+                    self.notices.push(8);
                     self.session.stop();
                 }
             }
