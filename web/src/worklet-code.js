@@ -184,6 +184,20 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, session, inst, modView });
   }
 
+  // Recording: hands the chunk the engine has collected (if one is due) to the main thread.
+  _postCapture(done) {
+    const n = this.exports.capture_take(this.ptr);
+    if (!n && !done) return;
+    const heap = this._bindMemory();
+    const lOff = this.exports.capture_ptr(this.ptr, 0) >>> 2;
+    const rOff = this.exports.capture_ptr(this.ptr, 1) >>> 2;
+    const l = heap.slice(lOff, lOff + n);
+    const r = heap.slice(rOff, rOff + n);
+    const msg = { type: 'capture', l, r, done };
+    if (done) msg.dropped = this.exports.capture_dropped(this.ptr);
+    this.port.postMessage(msg, [l.buffer, r.buffer]);
+  }
+
   // Every param id, from the engine's param table (rows of 8 numbers, id first)
   _paramIds() {
     if (!this.paramIds) {
@@ -348,6 +362,15 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         this._postParamSync();
         this._postTelemetry(true);
         break;
+      case 'captureStart':
+        this.exports.capture_start(this.ptr);
+        this.capturing = true;
+        break;
+      case 'captureStop':
+        this.exports.capture_stop(this.ptr);
+        this.capturing = false;
+        this._postCapture(true);
+        break;
     }
   }
 
@@ -376,6 +399,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         outR.set(heap.subarray(rOff, rOff + frames));
       }
     }
+    if (this.capturing) this._postCapture(false);
 
     this.blockCounter++;
     if (this.blockCounter >= this.telemetryEvery) {

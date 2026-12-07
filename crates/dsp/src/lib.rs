@@ -41,6 +41,7 @@ pub mod sidechain;
 pub mod spectral;
 pub mod telemetry;
 pub mod wavetable;
+pub mod capture;
 
 #[cfg(test)]
 mod audit_engine_tests;
