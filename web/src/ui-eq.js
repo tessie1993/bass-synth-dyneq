@@ -19,6 +19,9 @@ import {
   TELE,
   EQ_EDGE_SLOPES,
   EQ_BAND_SLOPES,
+  paramToNorm,
+  paramFromNorm,
+  eqQFromDrag,
 } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
 import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './params.js';
@@ -1263,51 +1266,40 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     const slot = document.createElement('div');
     slot.className = 'meq-knob-slot';
     knobStrip.appendChild(slot);
-    if (typeof createKnob === 'function') {
-      return registerModKnob(pid, createKnob(slot, {
-        ...opts,
-        value: engine.getParam(pid),
-        onStart: () => engine.pushUndo?.(),
-        onChange: (v) => {
-          setEqParam(pid, v);
-          drawCanvas();
-        },
-      }));
-    }
-    // Defensive fallback if createKnob unavailable
-    const inp = document.createElement('input');
-    inp.type = 'range';
-    inp.min = String(opts.min);
-    inp.max = String(opts.max);
-    inp.step = 'any';
-    inp.value = String(engine.getParam(pid));
-    inp.addEventListener('input', () => setEqParam(pid, parseFloat(inp.value)));
-    slot.appendChild(inp);
-    return { el: slot, setValue: (v) => { inp.value = String(v); }, getValue: () => parseFloat(inp.value) };
+    return registerModKnob(pid, createKnob(slot, {
+      ...opts,
+      paramId: pid,
+      value: engine.getParam(pid),
+      onStart: () => engine.pushUndo?.(),
+      onChange: (v) => {
+        setEqParam(pid, v);
+        drawCanvas();
+      },
+    }));
   };
 
   const knobDryWet = makeTopKnob(PID.dryWet, {
-    label: 'DRY/WET', min: 0, max: 1, defaultVal: 1, unit: '%', color: '#008e1c',
+    label: 'DRY/WET', defaultVal: 1, color: '#008e1c',
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
   const knobShift = makeTopKnob(PID.shiftSt, {
-    label: 'SHIFT', min: -24, max: 24, defaultVal: 0, unit: 'st', color: '#7ab0cc',
+    label: 'SHIFT', defaultVal: 0, color: '#7ab0cc',
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} st`,
   });
   const knobInput = makeTopKnob(PID.inputGain, {
-    label: 'INPUT', min: -24, max: 24, defaultVal: 0, unit: 'dB', color: '#3ca668',
+    label: 'INPUT', defaultVal: 0, color: '#3ca668',
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
   });
   const knobOutput = makeTopKnob(PID.outputGain, {
-    label: 'OUTPUT', min: -24, max: 24, defaultVal: 0, unit: 'dB', color: '#3ca668',
+    label: 'OUTPUT', defaultVal: 0, color: '#3ca668',
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
   });
   const knobSaturation = makeTopKnob(PID.softSat, {
-    label: 'SATURATION', min: 0, max: 1, defaultVal: 0, unit: '%', color: '#dfa1a2',
+    label: 'SATURATION', defaultVal: 0, color: '#dfa1a2',
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
   const knobAnalog = makeTopKnob(PID.analog, {
-    label: 'ANALOG', min: 0, max: 1, defaultVal: 0, unit: '%', color: '#dfa1a2',
+    label: 'ANALOG', defaultVal: 0, color: '#dfa1a2',
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
 
@@ -1870,19 +1862,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         box.append(fill, txt);
         td.appendChild(box);
 
-        const valToNorm = (v) => {
-          if (spec.log) {
-            return (Math.log(Math.max(spec.min, v) / spec.min)) / Math.log(spec.max / spec.min);
-          }
-          return (v - spec.min) / (spec.max - spec.min);
-        };
-        const normToVal = (n) => {
-          const c = Math.max(0, Math.min(1, n));
-          if (spec.log) {
-            return spec.min * Math.pow(spec.max / spec.min, c);
-          }
-          return spec.min + c * (spec.max - spec.min);
-        };
+        const valToNorm = (v) => paramToNorm(pid, v);
+        const normToVal = (n) => paramFromNorm(pid, n);
 
         let dragging = false;
         let startX = 0;
@@ -2046,7 +2027,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     inp.addEventListener('pointerdown', () => engine.pushUndo?.());
     inp.addEventListener('input', () => {
       const raw = parseFloat(inp.value);
-      const val = log ? min * Math.pow(max / min, raw) : raw;
+      const val = log ? paramFromNorm(getPid(), raw) : raw;
       setEqParam(getPid(), val);
       valEl.textContent = fmt(val);
       syncBandsMatrix();
@@ -2056,9 +2037,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     return () => {
       const v = engine.getParam(getPid());
       valEl.textContent = fmt(v);
-      inp.value = log
-        ? String(Math.max(0, Math.min(1, Math.log(Math.max(min, v) / min) / Math.log(max / min))))
-        : String(v);
+      inp.value = String(log ? paramToNorm(getPid(), v) : v);
     };
   };
 
@@ -2877,8 +2856,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     const b = dragState.bandIdx;
     if (dragState.kind === 'qLeft' || dragState.kind === 'qRight') {
       const cx = freqToX(engine.getParam(bPid(b, 2)));
-      const dist = Math.max(8, dragState.kind === 'qLeft' ? cx - px : px - cx);
-      const q = Math.max(0.1, Math.min(16.0, Math.pow(38 / dist, 2)));
+      const dist = dragState.kind === 'qLeft' ? cx - px : px - cx;
+      const q = eqQFromDrag(dist);
       setEqParam(bPid(b, 4), q);
       if (listenSnapshot) engageAutoListen(engine.getParam(bPid(b, 2)), q);
     } else if (dragState.kind === 'whisker' || dragState.shiftDyn || e.shiftKey) {

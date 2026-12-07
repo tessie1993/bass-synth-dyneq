@@ -21,6 +21,13 @@ import {
   FILTER_TYPE_GROUPS,
   FILTER_TYPE_ORDER,
   filterTypeInfo,
+  READOUT,
+  paramToNorm,
+  paramFromNorm,
+  paramReadout,
+  faderPos,
+  faderValue,
+  faderDbPos,
 } from './params.js';
 import { openSheet } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
@@ -325,7 +332,7 @@ export function buildFilterPanel(ctx) {
     mountParamKnob(knobs, base + 8, { label: 'PAN', size: 40, color: '#2ba6e1', format: pgFilterPanText });
     mountParamKnob(knobs, base + 6, { label: 'MIX', size: 40, color: '#2ba6e1' });
     mountParamKnob(knobs, base + 7, { label: 'KEYTRK', size: 40, color: '#2ba6e1' });
-    mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: '#2ba6e1', format: pgFilterLevelText });
+    mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: '#2ba6e1', format: (v) => paramReadout(MIX_PARAM.FILTER_LEVEL + f, v, READOUT.LEVEL) });
     varLabels.push(vk.el.querySelector('.knob-label'));
     pane.appendChild(knobs);
     const opts = pgEl('div', 'pg-flt-opts');
@@ -396,37 +403,19 @@ export function buildFilterPanel(ctx) {
 }
 
 // ---- Level faders ----
-function pgDbText(db) {
-  return (db > 0 ? '+' : '') + (Math.abs(db) >= 10 ? db.toFixed(0) : db.toFixed(1)) + 'dB';
-}
 function pgFilterPanText(v) {
   const p = Math.round((v - 0.5) * 200);
   return p === 0 ? 'C' : p < 0 ? `L${-p}` : `R${p}`;
 }
-function pgFilterLevelText(db) {
-  return db <= -36 + 1e-6 ? '-inf' : pgDbText(db);
-}
-function pgGainText(g) {
-  if (g <= 0.0005) return '-inf';
-  const db = 20 * Math.log10(g);
-  return (db > 0 ? '+' : '') + (Math.abs(db) >= 10 ? db.toFixed(0) : db.toFixed(1)) + 'dB';
-}
 
-// Vertical fader on a dB-like law. Linear-gain params (osc levels) and dB params share one scale:
-// position t = (gain / top gain) ^ (1/3), so 0 / -6 / -12 / -24 / -48 dB are spread like the reference synth's meter ticks.
+// Vertical fader on the engine's level law (ui_law::fader_pos): linear-gain params (osc levels) and dB params share
+// one scale, so 0 / -6 / -12 / -24 / -48 dB are spread like the reference synth's meter ticks.
 function pgMountVFader(ctx, parent, id, opts) {
   const { engine, registerSync } = ctx;
   const meta = PARAM_META[id];
-  const isDb = meta.unit === 'dB';
-  const toGain = (v) => (isDb ? (v <= meta.min + 1e-6 ? 0 : Math.pow(10, v / 20)) : Math.max(0, v));
-  const gMax = toGain(meta.max);
-  const toT = (v) => Math.cbrt(Math.max(0, Math.min(1, toGain(v) / gMax)));
-  const fromT = (t) => {
-    const g = Math.pow(Math.max(0, Math.min(1, t)), 3) * gMax;
-    if (!isDb) return Math.max(meta.min, Math.min(meta.max, g));
-    return g <= 1e-6 ? meta.min : Math.max(meta.min, Math.min(meta.max, 20 * Math.log10(g)));
-  };
-  const text = (v) => (isDb ? (v <= meta.min + 1e-6 ? '-inf' : pgDbText(v)) : pgGainText(v));
+  const toT = (v) => faderPos(id, v);
+  const fromT = (t) => faderValue(id, t);
+  const text = (v) => paramReadout(id, v, READOUT.LEVEL);
   const canMod = isModDest(id);
 
   const wrap = pgEl('div', 'knob-widget pg-vfader' + (canMod ? ' is-mod-dest' : ''));
@@ -449,8 +438,7 @@ function pgMountVFader(ctx, parent, id, opts) {
   const scale = pgEl('div', 'pg-vfader-scale');
   (opts.ticks || []).forEach((db) => {
     const tk = pgEl('span', 'pg-vfader-tick', String(db));
-    const t = Math.cbrt(Math.min(1, Math.pow(10, db / 20) / gMax));
-    tk.style.bottom = (t * 100).toFixed(1) + '%';
+    tk.style.bottom = (faderDbPos(id, db) * 100).toFixed(1) + '%';
     scale.appendChild(tk);
   });
   const row = pgEl('div', 'pg-vfader-row');
@@ -474,8 +462,8 @@ function pgMountVFader(ctx, parent, id, opts) {
     track.setAttribute('aria-valuenow', String(v));
     track.setAttribute('aria-valuetext', val.textContent);
     if (modRange) {
-      const a = (v - meta.min) / (meta.max - meta.min);
-      const at = (o) => toT(meta.min + Math.max(0, Math.min(1, a + o)) * (meta.max - meta.min));
+      const a = paramToNorm(id, v);
+      const at = (o) => toT(paramFromNorm(id, a + o));
       const lo = at(modRange.lo);
       mod.style.display = '';
       mod.style.opacity = modRange.active ? '' : '0.35';
@@ -795,7 +783,7 @@ function pgMountSlider(ctx, parent, id, opts) {
   el.appendChild(thumb);
   el.appendChild(val);
   parent.appendChild(el);
-  const norm = (v) => (v - meta.min) / (meta.max - meta.min);
+  const norm = (v) => paramToNorm(id, v);
   const render = () => {
     const v = engine.getParam(id);
     const t = norm(v);
@@ -818,7 +806,7 @@ function pgMountSlider(ctx, parent, id, opts) {
       return;
     }
     lastTap = now;
-    drag = { pid: e.pointerId, x: e.clientX, w: el.clientWidth || 1, v: engine.getParam(id), moved: false };
+    drag = { pid: e.pointerId, x: e.clientX, w: el.clientWidth || 1, t: norm(engine.getParam(id)), moved: false };
   });
   el.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.pid) return;
@@ -833,8 +821,7 @@ function pgMountSlider(ctx, parent, id, opts) {
         el.setPointerCapture(e.pointerId);
       } catch (_) {}
     }
-    let v = drag.v + (dx / drag.w) * (meta.max - meta.min) * (e.shiftKey ? 0.2 : 1);
-    v = Math.max(meta.min, Math.min(meta.max, v));
+    let v = paramFromNorm(id, drag.t + (dx / drag.w) * (e.shiftKey ? 0.2 : 1));
     if (bipolar && Math.abs(v) < 0.015) v = 0;
     engine.setParam(id, Math.round(v * 200) / 200, false);
   });

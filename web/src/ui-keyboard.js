@@ -54,11 +54,9 @@ export function mountKeyboardBar(container, engine) {
 
   const glideKnob = createKnob(voiceGrp, {
     label: 'GLIDE',
-    min: 0,
-    max: 1500,
+    paramId: PARAM_ID.GLIDE_MS,
     value: engine.getParam(PARAM_ID.GLIDE_MS),
     defaultVal: 35,
-    unit: 'ms',
     size: 36,
     color: '#2ba6e1',
     onStart: () => engine.pushUndo(),

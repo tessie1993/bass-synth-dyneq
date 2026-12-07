@@ -51,6 +51,14 @@ import {
   normToFreq,
   createKnob,
   TELE,
+  READOUT,
+  paramToNorm,
+  paramFromNorm,
+  paramReadout,
+  paramEditText,
+  paramParseText,
+  HARMONIC_SHAPES,
+  harmonicFill,
 } from './params.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { createSeqContext } from './ui-seq.js';
@@ -911,27 +919,19 @@ export function mountSynthUi(container, engine) {
   function typeParamValue(id) {
     const meta = PARAM_META[id];
     if (!meta || engine.isLocked(id)) return;
-    const pct = meta.unit === '%' && meta.max <= 1.5;
-    const cur = engine.getParam(id) * (pct ? 100 : 1);
-    const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, String(Math.round(cur * 1000) / 1000));
-    const v = txt == null ? NaN : Number(String(txt).replace(',', '.').replace(/[^0-9eE+\-.]/g, ''));
-    if (!Number.isFinite(v)) return;
+    const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, paramEditText(id, engine.getParam(id)));
+    const v = txt == null ? null : paramParseText(id, txt);
+    if (v == null) return;
     engine.pushUndo();
-    engine.setParam(id, Math.max(meta.min, Math.min(meta.max, pct ? v / 100 : v)), true);
+    engine.setParam(id, v, true);
   }
 
   function mountParamKnob(parent, id, overrides) {
-    const meta = PARAM_META[id] || { name: `P${id}`, min: 0, max: 1, default: 0, unit: '', log: false };
     let startedUndo = false;
     const k = createKnob(parent, {
-      label: (overrides && overrides.label) || meta.name,
-      min: meta.min,
-      max: meta.max,
+      label: (overrides && overrides.label) || (PARAM_META[id] ? PARAM_META[id].name : `P${id}`),
+      paramId: id,
       value: engine.getParam(id),
-      defaultVal: meta.default,
-      log: meta.log,
-      taper: overrides && overrides.taper,
-      unit: meta.unit,
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
@@ -1859,8 +1859,6 @@ export function mountSynthUi(container, engine) {
     let startedUndo = false;
     const k = createKnob(parent, {
       label: ENV_KNOB_LABELS[f],
-      min: 0,
-      max: 1,
       value: engine.envKnobGet(e, f),
       size: 42,
       color: f >= 6 ? '#8bcaf3' : '#2ba6e1',
@@ -2192,9 +2190,14 @@ export function mountSynthUi(container, engine) {
   const savedHarm = engine.getUserWavetableHarmonics();
   const harmA = new Float32Array(FFT_BINS);
   const harmB = new Float32Array(FFT_BINS);
-  for (let i = 0; i < FFT_BINS; i++) {
-    harmA[i] = savedHarm ? Number(savedHarm.a[i]) || 0 : 1 / (i + 1);
-    harmB[i] = savedHarm ? Number(savedHarm.b[i]) || 0 : i % 2 === 0 ? 1 / (i + 1) : 0;
+  if (savedHarm) {
+    for (let i = 0; i < FFT_BINS; i++) {
+      harmA[i] = Number(savedHarm.a[i]) || 0;
+      harmB[i] = Number(savedHarm.b[i]) || 0;
+    }
+  } else {
+    harmA.set(harmonicFill(HARMONIC_SHAPES.indexOf('SAW'), 0));
+    harmB.set(harmonicFill(HARMONIC_SHAPES.indexOf('SQUARE'), 0));
   }
   if (savedHarm && engine.supportsUserAudio()) engine.setUserWavetableHarmonics(harmA, harmB);
   let fftOverlay = null;
@@ -2261,14 +2264,6 @@ export function mountSynthUi(container, engine) {
     mkEditor('FRAME 16 HARMONICS (WT POS 100%)', harmB);
     const btns = document.createElement('div');
     btns.className = 's2-clip-edit';
-    const shapes = {
-      SAW: (i) => 1 / (i + 1),
-      SQUARE: (i) => (i % 2 === 0 ? 1 / (i + 1) : 0),
-      SINE: (i) => (i === 0 ? 1 : 0),
-      ORGAN: (i) => ([0, 1, 2, 3, 5, 7].includes(i) ? 0.8 - i * 0.07 : 0),
-      FORMANT: (i) => Math.exp(-Math.pow((i - 9) * 0.3, 2)) + 0.4 / (i + 1),
-      RANDOM: () => Math.random() * Math.random(),
-    };
     let target = harmA;
     const tgt = document.createElement('button');
     tgt.type = 'button';
@@ -2279,13 +2274,13 @@ export function mountSynthUi(container, engine) {
       tgt.textContent = target === harmA ? 'FILL: FRAME 1' : 'FILL: FRAME 16';
     });
     btns.appendChild(tgt);
-    Object.keys(shapes).forEach((name) => {
+    HARMONIC_SHAPES.forEach((name, shape) => {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 's2-toggle';
       b.textContent = name;
       b.addEventListener('click', () => {
-        for (let i = 0; i < FFT_BINS; i++) target[i] = Math.max(0, Math.min(1, shapes[name](i)));
+        target.set(harmonicFill(shape, Math.random() * 0x100000000));
         canvases.forEach((d) => d());
         apply();
       });
@@ -2657,29 +2652,11 @@ export function mountSynthUi(container, engine) {
   function mountParamFader(parent, id, opts) {
     const o = opts || {};
     const meta = PARAM_META[id] || { name: `P${id}`, min: 0, max: 1, default: 0, unit: '', log: false };
-    const isLog = !!meta.log && meta.min > 0 && meta.max > meta.min;
     const clamp01 = (t) => Math.max(0, Math.min(1, t));
-    const toNorm = (v) => {
-      const cv = Math.max(meta.min, Math.min(meta.max, v));
-      return isLog ? Math.log(cv / meta.min) / Math.log(meta.max / meta.min) : (cv - meta.min) / (meta.max - meta.min || 1);
-    };
-    const fromNorm = (t) => {
-      const ct = clamp01(t);
-      return isLog ? meta.min * Math.pow(meta.max / meta.min, ct) : meta.min + ct * (meta.max - meta.min);
-    };
+    const toNorm = (v) => paramToNorm(id, v);
+    const fromNorm = (t) => paramFromNorm(id, t);
     const bipolar = meta.min < 0 && meta.max > 0;
-    const fmt =
-      o.format ||
-      ((v) => {
-        if (bipolar && !meta.unit) {
-          const n = Math.round(v * 100);
-          return n === 0 ? 'C' : Math.abs(n) + (n < 0 ? 'L' : 'R');
-        }
-        if (meta.unit === '%') return Math.round(v * 100) + '%';
-        if (meta.unit === 'Hz') return v >= 1000 ? (v / 1000).toFixed(2) + 'k' : Math.round(v) + 'Hz';
-        if (meta.unit === 'ms') return Math.round(v) + 'ms';
-        return Math.abs(meta.max - meta.min) >= 10 ? v.toFixed(1) : v.toFixed(2);
-      });
+    const fmt = o.format || ((v) => paramReadout(id, v, READOUT.FADER));
 
     const el = document.createElement('div');
     el.className = 'knob-widget s2-hfader';
