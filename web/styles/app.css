@@ -3477,18 +3477,3 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target { outline: 2px solid var(--dr
 .ce-note { font-size: 12px; color: #9fb6c2; }
 .ce-warp { min-width: 0; }
 
-/* Piano roll bound to an arrangement clip */
-.sq-bind { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
-.sq-bind[hidden], .sq-ops[hidden] { display: none; }
-.sq-bind-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.sq-bind-title { flex: 1 1 80px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 700; color: #eefdff; }
-.sq-bind .s2-toggle, .sq-bind .s2-step-btn, .sq-bind .sq-seg-btn, .sq-bind .s2-select { min-height: 40px; min-width: 40px; }
-.sq-bind-field { display: flex; align-items: center; gap: 2px; }
-.sq-bind-lbl, .sq-ops-lbl { font-size: 10px; font-weight: 700; letter-spacing: 0.04em; color: #9fb6c2; }
-.sq-bind-val { min-width: 52px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: #eefdff; }
-.sq-bind-lanes { flex: 1 1 150px; }
-.sq-ops { display: flex; flex-direction: column; gap: 4px; max-height: 38vh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
-.sq-ops-group { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.sq-ops-lbl { flex: 0 0 100%; }
-.sq-root[data-bound="1"] .sq-midi-in, .sq-root[data-bound="1"] .sq-midi-out, .sq-root[data-bound="1"] .sq-clear { display: none; }
-.sq-root[data-bound="1"] .sq-clip-side { display: none; }
