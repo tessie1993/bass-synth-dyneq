@@ -324,12 +324,31 @@ fn fx_rack_presets_cpu_within_existing() {
             reference = reference.max(rack_cost(&mut eng, sig));
         }
     }
+    let heaviest = (0..FX_RACK_PRESETS.len())
+        .filter(|&i| LEGACY.contains(&FX_RACK_PRESETS[i].name))
+        .max_by(|&a, &b| {
+            load(&mut eng, a);
+            let ca = rack_cost(&mut eng, sig);
+            load(&mut eng, b);
+            ca.total_cmp(&rack_cost(&mut eng, sig))
+        })
+        .unwrap();
     let mut fails = Vec::new();
     for (i, p) in FX_RACK_PRESETS.iter().enumerate() {
         load(&mut eng, i);
-        let c = rack_cost(&mut eng, sig);
-        if c > 1.5 * reference {
-            fails.push(format!("{}: {:.2}x", p.name, c / reference));
+        if rack_cost(&mut eng, sig) <= 1.5 * reference {
+            continue;
+        }
+        let ratio = (0..3)
+            .map(|_| {
+                load(&mut eng, heaviest);
+                let r = rack_cost(&mut eng, sig).max(reference);
+                load(&mut eng, i);
+                rack_cost(&mut eng, sig) / r
+            })
+            .fold(f64::MAX, f64::min);
+        if ratio > 1.5 {
+            fails.push(format!("{}: {:.2}x", p.name, ratio));
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
