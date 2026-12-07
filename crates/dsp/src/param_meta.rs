@@ -1,9 +1,9 @@
 //! Display metadata for every engine parameter id: name, range, step, unit, log scale and kind.
 //! Defaults are read from an engine after `init_patch`, so the table never holds a second copy of them.
 
+use crate::envelope;
 use crate::fx::{FX2, FX_EXT, FX_MODULES};
 use crate::sidechain::{SC_DEFS, SC_ID_BASE, SC_MODULES, SC_STRIDE};
-use crate::envelope;
 use crate::BassSynthEngine;
 use std::collections::BTreeMap;
 
@@ -15,7 +15,9 @@ pub enum Kind {
     Bool = 3,
 }
 
-pub const UNITS: [&str; 13] = ["", "%", "BPM", "ms", "Hz", "dB", "st", "oct", "ct", "x", "deg", "Q", "dB/oct"];
+pub const UNITS: [&str; 13] = [
+    "", "%", "BPM", "ms", "Hz", "dB", "st", "oct", "ct", "x", "deg", "Q", "dB/oct",
+];
 
 pub const FX_MODULE_NAMES: [&str; FX_MODULES] = [
     "Distortion",
@@ -256,7 +258,12 @@ const ABC: [&str; 3] = ["A", "B", "C"];
 const MOD_SLOTS: usize = 64;
 
 pub fn matrix_param(slot: usize, k: u32) -> u32 {
-    (if slot < 32 { 800 + slot * 8 } else { 3000 + (slot - 32) * 8 }) as u32 + k
+    (if slot < 32 {
+        800 + slot * 8
+    } else {
+        3000 + (slot - 32) * 8
+    }) as u32
+        + k
 }
 
 fn matrix_output_param(slot: usize) -> u32 {
@@ -280,10 +287,34 @@ struct Table(BTreeMap<u32, ParamMeta>);
 
 impl Table {
     #[allow(clippy::too_many_arguments)]
-    fn def(&mut self, id: u32, name: impl Into<String>, min: f32, max: f32, step: f32, unit: &'static str, log: bool, kind: Kind) {
+    fn def(
+        &mut self,
+        id: u32,
+        name: impl Into<String>,
+        min: f32,
+        max: f32,
+        step: f32,
+        unit: &'static str,
+        log: bool,
+        kind: Kind,
+    ) {
         let name = name.into();
         let taper = Taper::Linear;
-        self.0.insert(id, ParamMeta { id, name, min, max, default: 0.0, step, unit, log, kind, taper });
+        self.0.insert(
+            id,
+            ParamMeta {
+                id,
+                name,
+                min,
+                max,
+                default: 0.0,
+                step,
+                unit,
+                log,
+                kind,
+                taper,
+            },
+        );
     }
     fn taper(&mut self, id: u32, taper: Taper) {
         if let Some(m) = self.0.get_mut(&id) {
@@ -331,7 +362,16 @@ fn global(t: &mut Table) {
     t.choice(2404, "Sub Route", 5.0);
     for e in 0..4u32 {
         for (k, n) in ["Attack", "Decay", "Release"].iter().enumerate() {
-            t.def(2410 + e * 3 + k as u32, format!("ENV {} {n} Curve", e + 1), 0.0, 100.0, 0.1, "", false, Float);
+            t.def(
+                2410 + e * 3 + k as u32,
+                format!("ENV {} {n} Curve", e + 1),
+                0.0,
+                100.0,
+                0.1,
+                "",
+                false,
+                Float,
+            );
         }
         let x = envelope::extra_id(e as usize, 0);
         t.def(x, format!("ENV {} Start", e + 1), 0.0, 1.0, 0.005, "", false, Float);
@@ -341,7 +381,11 @@ fn global(t: &mut Table) {
         t.toggle(x + 2, format!("ENV {} BPM", e + 1));
         t.toggle(x + 3, format!("ENV {} Voice Steal Retrigger", e + 1));
         for (k, n) in ["Attack", "Hold", "Decay", "Release"].iter().enumerate() {
-            t.choice(x + 4 + k as u32, format!("ENV {} {n} Note", e + 1), envelope::DIV_MAX as f32);
+            t.choice(
+                x + 4 + k as u32,
+                format!("ENV {} {n} Note", e + 1),
+                envelope::DIV_MAX as f32,
+            );
         }
     }
     t.toggle(18, "Legato");
@@ -392,7 +436,16 @@ fn osc_extras(t: &mut Table) {
         t.pct(b + 19, format!("{p} Spectral Mix"), 0.005);
     }
     for (i, l) in ABC.iter().enumerate() {
-        t.def(3700 + i as u32, format!("OSC {l} Coarse"), -64.0, 64.0, 0.01, "st", false, Float);
+        t.def(
+            3700 + i as u32,
+            format!("OSC {l} Coarse"),
+            -64.0,
+            64.0,
+            0.01,
+            "st",
+            false,
+            Float,
+        );
     }
 }
 
@@ -400,22 +453,58 @@ fn mixer(t: &mut Table) {
     for (c, n) in MIX_CHANNEL_NAMES.iter().enumerate() {
         let c = c as u32;
         if c < 5 {
-            t.def(2300 + c, format!("{n} Filter Balance"), 0.0, 1.0, 0.01, "%", false, Float);
+            t.def(
+                2300 + c,
+                format!("{n} Filter Balance"),
+                0.0,
+                1.0,
+                0.01,
+                "%",
+                false,
+                Float,
+            );
         }
         t.pct(2310 + c * 2, format!("{n} Bus 1 Send"), 0.01);
         t.pct(2311 + c * 2, format!("{n} Bus 2 Send"), 0.01);
     }
     t.choice(2305, "SUB Route", 5.0);
     for f in 0..2 {
-        t.def(2330 + f, format!("Filter {} Level", f + 1), -36.0, 12.0, 0.1, "dB", false, Float);
+        t.def(
+            2330 + f,
+            format!("Filter {} Level", f + 1),
+            -36.0,
+            12.0,
+            0.1,
+            "dB",
+            false,
+            Float,
+        );
         t.choice(2332 + f, format!("Filter {} Output", f + 1), 2.0);
-        t.def(2340 + f, format!("Bus {} Level", f + 1), -36.0, 12.0, 0.1, "dB", false, Float);
+        t.def(
+            2340 + f,
+            format!("Bus {} Level", f + 1),
+            -36.0,
+            12.0,
+            0.1,
+            "dB",
+            false,
+            Float,
+        );
         t.choice(2342 + f, format!("Bus {} Output", f + 1), 1.0);
     }
     t.def(2344, "Main Level", -48.0, 3.0, 0.1, "dB", false, Float);
     t.def(2345, "Direct Level", -48.0, 3.0, 0.1, "dB", false, Float);
     for s in 0..MOD_SLOTS {
-        t.def(matrix_aux_curve_param(s), format!("Matrix {} Aux Curve", s + 1), -1.0, 1.0, 0.01, "", false, Float);
+        t.def(
+            matrix_aux_curve_param(s),
+            format!("Matrix {} Aux Curve", s + 1),
+            -1.0,
+            1.0,
+            0.01,
+            "",
+            false,
+            Float,
+        );
     }
 }
 
@@ -481,7 +570,16 @@ fn filters_envs_lfos(t: &mut Table) {
         t.def(b + 2, format!("{l} Decay"), 0.0, time, 0.1, "ms", false, Float);
         t.pct(b + 3, format!("{l} Sustain"), 0.005);
         t.def(b + 4, format!("{l} Release"), 0.0, time, 0.1, "ms", false, Float);
-        t.def(b + 5, format!("{l} Delay"), 0.0, envelope::DELAY_MAX_MS, 1.0, "ms", false, Float);
+        t.def(
+            b + 5,
+            format!("{l} Delay"),
+            0.0,
+            envelope::DELAY_MAX_MS,
+            1.0,
+            "ms",
+            false,
+            Float,
+        );
         t.def(b + 6, format!("{l} Curve Offset"), -1.0, 1.0, 0.01, "", false, Float);
         t.toggle(b + 7, format!("{l} Loop"));
         for f in [0, 1, 2, 4] {
@@ -495,7 +593,16 @@ fn filters_envs_lfos(t: &mut Table) {
         t.def(b + 8, format!("{p} Delay"), 0.0, 2000.0, 1.0, "ms", false, Float);
         t.def(b + 9, format!("{p} Rise"), 0.0, 4000.0, 1.0, "ms", false, Float);
         for i in 0..16 {
-            t.def(1200 + l * 16 + i, format!("{p} Point {}", i + 1), 0.0, 1.0, 0.01, "", false, Float);
+            t.def(
+                1200 + l * 16 + i,
+                format!("{p} Point {}", i + 1),
+                0.0,
+                1.0,
+                0.01,
+                "",
+                false,
+                Float,
+            );
         }
         t.choice(b, format!("{p} Mode"), 5.0);
         t.choice(b + 1, format!("{p} Shape"), 13.0);
@@ -505,14 +612,33 @@ fn filters_envs_lfos(t: &mut Table) {
         t.toggle(1363 + l * 4, format!("{p} Invert"));
         t.choice(b + 2, format!("{p} Trig"), 2.0);
         let m = crate::modulation::LFO_MIN_HZ;
-        t.def(b + 3, format!("{p} Rate"), m, crate::modulation::LFO_KNOB_MAX_HZ, 0.01, "Hz", false, Float);
+        t.def(
+            b + 3,
+            format!("{p} Rate"),
+            m,
+            crate::modulation::LFO_KNOB_MAX_HZ,
+            0.01,
+            "Hz",
+            false,
+            Float,
+        );
         let divs = crate::modulation::LFO_TIME_DIVS.len() as f32;
         t.choice(3720 + 4 * l, format!("{p} Delay Div"), divs);
         t.choice(3721 + 4 * l, format!("{p} Rise Div"), divs);
         t.toggle(3722 + 4 * l, format!("{p} Timing Sync"));
-        t.int(3723 + 4 * l, format!("{p} Loopback Point"), 0.0, crate::modulation::LFO_MAX_POINTS as f32, "");
+        t.int(
+            3723 + 4 * l,
+            format!("{p} Loopback Point"),
+            0.0,
+            crate::modulation::LFO_MAX_POINTS as f32,
+            "",
+        );
         t.toggle(b + 4, format!("{p} BPM Sync"));
-        t.choice(b + 5, format!("{p} Sync Div"), (crate::modulation::LFO_SYNC_DIVS - 1) as f32);
+        t.choice(
+            b + 5,
+            format!("{p} Sync Div"),
+            (crate::modulation::LFO_SYNC_DIVS - 1) as f32,
+        );
         t.choice(1700 + l * 8, format!("{p} Direction"), 2.0);
         t.toggle(1701 + l * 8, format!("{p} Mono"));
         t.pct(1702 + l * 8, format!("{p} Loopback"), 0.005);
@@ -586,7 +712,16 @@ fn fx(t: &mut Table) {
         let b = SC_ID_BASE + (m * SC_STRIDE) as u32;
         for (f, &(n, step, unit, log, kind)) in SC_FIELDS.iter().enumerate() {
             let (min, max, _) = SC_DEFS[m * SC_STRIDE + f];
-            t.def(b + f as u32, format!("{} SC {n}", FX_MODULE_NAMES[m]), min, max, step, unit, log, kind);
+            t.def(
+                b + f as u32,
+                format!("{} SC {n}", FX_MODULE_NAMES[m]),
+                min,
+                max,
+                step,
+                unit,
+                log,
+                kind,
+            );
         }
     }
     for band in 0..7u32 {
@@ -602,9 +737,27 @@ fn matrix(t: &mut Table) {
         t.choice(matrix_param(s, 0), format!("{p} Source"), last_src);
         t.choice(matrix_param(s, 5), format!("{p} Aux"), last_src);
         t.toggle(matrix_param(s, 7), format!("{p} Aux Invert"));
-        t.def(matrix_param(s, 6), format!("{p} Curve"), -1.0, 1.0, 0.01, "", false, Float);
+        t.def(
+            matrix_param(s, 6),
+            format!("{p} Curve"),
+            -1.0,
+            1.0,
+            0.01,
+            "",
+            false,
+            Float,
+        );
         t.int(matrix_param(s, 1), format!("{p} Dest"), 0.0, 2199.0, "");
-        t.def(matrix_param(s, 2), format!("{p} Amount"), -1.0, 1.0, 0.01, "%", false, Float);
+        t.def(
+            matrix_param(s, 2),
+            format!("{p} Amount"),
+            -1.0,
+            1.0,
+            0.01,
+            "%",
+            false,
+            Float,
+        );
         t.toggle(matrix_param(s, 3), format!("{p} Bipolar"));
         t.toggle(matrix_param(s, 4), format!("{p} Bypass"));
     }
@@ -617,7 +770,11 @@ fn arp_clip(t: &mut Table) {
     t.int(1503, "Arp Octaves", 1.0, 4.0, "");
     t.def(1504, "Arp Gate", 0.01, 2.0, 0.005, "%", false, Float);
     t.def(1505, "Arp Swing", 0.0, 0.75, 0.005, "%", false, Float);
-    t.choice(3711, "Swing Division", (crate::modulation::SWING_DIV_BEATS.len() - 1) as f32);
+    t.choice(
+        3711,
+        "Swing Division",
+        (crate::modulation::SWING_DIV_BEATS.len() - 1) as f32,
+    );
     t.toggle(1506, "Arp Latch");
     t.int(1507, "Keyboard Transpose", -24.0, 24.0, "st");
     t.choice(1508, "Keyboard Key", 11.0);
@@ -676,7 +833,16 @@ fn arp_clip(t: &mut Table) {
     }
     for st in 0..32u32 {
         t.int(1600 + st * 2, format!("Clip {} Note", st + 1), -1.0, 127.0, "");
-        t.def(1601 + st * 2, format!("Clip {} Velocity", st + 1), 0.0, 1.0, 0.01, "%", false, Float);
+        t.def(
+            1601 + st * 2,
+            format!("Clip {} Velocity", st + 1),
+            0.0,
+            1.0,
+            0.01,
+            "%",
+            false,
+            Float,
+        );
     }
     t.int(1664, "Clip Length", 1.0, 32.0, "");
 }
@@ -734,7 +900,16 @@ fn eq(t: &mut Table) {
         t.def(b + 24, format!("{p} BP Q"), 0.2, 16.0, 0.05, "Q", true, Float);
         t.def(b + 25, format!("{p} Harm Depth"), -1.0, 1.0, 0.01, "%", false, Float);
         t.toggle(b + 26, format!("{p} Harm Linear"));
-        t.def(b + 27, format!("{p} Harm Semitones"), 1.0, 24.0, 0.1, "st", false, Float);
+        t.def(
+            b + 27,
+            format!("{p} Harm Semitones"),
+            1.0,
+            24.0,
+            0.1,
+            "st",
+            false,
+            Float,
+        );
         t.int(b + 28, format!("{p} Harm Max Count"), 0.0, 6.0, "");
         t.int(b + 29, format!("{p} Harm Grid Mask"), 0.0, 63.0, "");
         t.toggle(710 + band, format!("{p} Harm Dyn By Fund"));
@@ -809,7 +984,10 @@ mod tests {
             let checks = [
                 ("min", near(probe(m.min), m.min, tol)),
                 ("max", near(probe(m.max), m.max, tol)),
-                ("wider", probe(m.min - w) >= m.min - tol && probe(m.max + w) <= m.max + tol),
+                (
+                    "wider",
+                    probe(m.min - w) >= m.min - tol && probe(m.max + w) <= m.max + tol,
+                ),
             ];
             for (kind, ok) in checks {
                 if !ok && !allowed(&m, kind) {

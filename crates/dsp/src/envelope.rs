@@ -88,7 +88,11 @@ pub fn stage_progress(t: f32, c: f32, stage: usize) -> f32 {
 /// The curve whose stage is at `p` of the way at its time midpoint (where the curve handle sits).
 pub fn curve_from_midpoint(p: f32, rising: bool) -> f32 {
     let p = p.clamp(1e-7, 1.0 - 1e-7);
-    let e = if rising { -(2.0_f32.ln()) / p.ln() } else { (1.0 - p).ln() / 0.5_f32.ln() };
+    let e = if rising {
+        -(2.0_f32.ln()) / p.ln()
+    } else {
+        (1.0 - p).ln() / 0.5_f32.ln()
+    };
     (50.0 + 50.0 * e.ln() / CURVE_EXP_RANGE.ln()).clamp(0.0, 100.0)
 }
 
@@ -309,7 +313,11 @@ struct Shape {
 }
 
 impl Shape {
-    const LINEAR: Shape = Shape { c: CURVE_LINEAR, e: 1.0, kind: ShapeKind::Linear };
+    const LINEAR: Shape = Shape {
+        c: CURVE_LINEAR,
+        e: 1.0,
+        kind: ShapeKind::Linear,
+    };
 
     fn of(c: f32) -> Self {
         if (c - CURVE_LINEAR).abs() < 1e-3 {
@@ -624,7 +632,11 @@ fn legacy_progress(t: f32, c: f32, rising: bool) -> f32 {
 /// The Serum curve with the same shape as an old stage curve (exact: both are power curves).
 pub fn legacy_curve(c: f32, rising: bool) -> f32 {
     let c = c.clamp(-1.0, 1.0);
-    let e = if rising { 4.0_f32.powf(c) } else { 3.0 * 4.0_f32.powf(-c) };
+    let e = if rising {
+        4.0_f32.powf(c)
+    } else {
+        3.0 * 4.0_f32.powf(-c)
+    };
     50.0 + 50.0 * e.ln() / CURVE_EXP_RANGE.ln()
 }
 
@@ -717,11 +729,19 @@ pub fn legacy_mod_offset(p: &EnvParams, field: u32, amt: f32) -> f32 {
 /// old law's full-scale endpoint, in the current convention (a bipolar row sweeps +/-amount/2), clamped
 /// once. `old_bipolar`: bipolar depths are still the pre-BSP7 +/-amount; otherwise they are already
 /// doubled, as factory rows are. Returns the rows converted (bit per slot).
-pub fn migrate_legacy_mods(slots: &mut [crate::modulation::ModSlot], envs: &[EnvParams; NUM_ENVS], old_bipolar: bool) -> u64 {
+pub fn migrate_legacy_mods(
+    slots: &mut [crate::modulation::ModSlot],
+    envs: &[EnvParams; NUM_ENVS],
+    old_bipolar: bool,
+) -> u64 {
     let mut rows = 0u64;
     for (n, s) in slots.iter_mut().enumerate() {
         let Some((i, k)) = env_of(s.dest) else { continue };
-        let reach = if s.bipolar && !old_bipolar { 0.5 * s.amount } else { s.amount };
+        let reach = if s.bipolar && !old_bipolar {
+            0.5 * s.amount
+        } else {
+            s.amount
+        };
         let off = legacy_mod_offset(&envs[i], k, reach);
         s.amount = (if s.bipolar { 2.0 * off } else { off }).clamp(-1.0, 1.0);
         if n < 64 {

@@ -924,7 +924,11 @@ mod tests {
         p.swing = 0.5;
         p.swing_div = 0.5;
         let (ons, _) = run(&mut held(&p, &[48]), &p, 25_000);
-        assert_eq!(ons.iter().map(|e| e.0).collect::<Vec<_>>(), [0, 9000, 18_000, 21_000, 24_000], "1/8 swing on 1/16 steps");
+        assert_eq!(
+            ons.iter().map(|e| e.0).collect::<Vec<_>>(),
+            [0, 9000, 18_000, 21_000, 24_000],
+            "1/8 swing on 1/16 steps"
+        );
     }
 
     #[test]

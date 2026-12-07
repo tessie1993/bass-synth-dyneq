@@ -61,9 +61,21 @@ fn params() -> Table {
         if fx_switch_spec(m.id).is_some() {
             flags += FLAG_FX_SWITCH;
         }
-        nums.extend([m.id as f64, clean(m.min), clean(m.max), clean(m.default), clean(m.step), unit as f64, flags, m.taper as u32 as f64]);
+        nums.extend([
+            m.id as f64,
+            clean(m.min),
+            clean(m.max),
+            clean(m.default),
+            clean(m.step),
+            unit as f64,
+            flags,
+            m.taper as u32 as f64,
+        ]);
     }
-    Table { nums, text: lines(rows.iter().map(|m| m.name.as_str())) }
+    Table {
+        nums,
+        text: lines(rows.iter().map(|m| m.name.as_str())),
+    }
 }
 
 fn build() -> Vec<Table> {
@@ -79,7 +91,10 @@ fn build() -> Vec<Table> {
         nums: layout.iter().map(|l| l.1 as f64).collect(),
         text: lines(layout.iter().map(|l| l.0)),
     };
-    let info: Vec<String> = FILTER_TYPE_INFO.iter().map(|i| format!("{}\t{}\t{}", i.name, i.group, i.var)).collect();
+    let info: Vec<String> = FILTER_TYPE_INFO
+        .iter()
+        .map(|i| format!("{}\t{}\t{}", i.name, i.group, i.var))
+        .collect();
     t[T_FILTER_TYPES as usize] = Table {
         nums: FILTER_MENU_ORDER.iter().map(|&i| i as f64).collect(),
         text: lines(info.iter().map(String::as_str)),
@@ -210,5 +225,7 @@ pub unsafe extern "C" fn engine_osc_select_pack_sample(
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_osc_select_factory(ptr: *mut WasmHost, osc: u32, sample: u32, bank: u32) {
-    (*ptr).engine.osc_select_factory((osc as usize).min(2), sample != 0, bank);
+    (*ptr)
+        .engine
+        .osc_select_factory((osc as usize).min(2), sample != 0, bank);
 }

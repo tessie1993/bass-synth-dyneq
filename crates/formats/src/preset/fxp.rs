@@ -163,7 +163,10 @@ const SOURCES: [(u16, u32, &str); 14] = [
 ];
 
 fn source(id: u16) -> Option<(f64, &'static str)> {
-    SOURCES.iter().find(|s| s.0 == id).map(|s| (bass_synth_dsp::matrix::serum_source(s.1) as u8 as f64, s.2))
+    SOURCES
+        .iter()
+        .find(|s| s.0 == id)
+        .map(|s| (bass_synth_dsp::matrix::serum_source(s.1) as u8 as f64, s.2))
 }
 
 /// Matrix destination (blob parameter index) -> (our id, amount scale, label).

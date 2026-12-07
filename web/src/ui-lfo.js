@@ -1,7 +1,7 @@
 // reference-style LFO section: point/curve graph editor with grid and drawing tools, shape preset browser,
 // TYPE / MODE / RATE controls for LFO 1-10. Draw and input only: edits, curves, menus and shapes come from the engine.
 
-import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES } from './params.js';
+import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob } from './params.js';
 import { LFO_OP } from './audio-engine.js';
 
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
@@ -1096,22 +1096,26 @@ export function mountLfoPanel(kit) {
 
     const rateBox = document.createElement('div');
     rateBox.className = 'lfo2-rate';
-    const rateSel = document.createElement('select');
-    rateSel.className = 's2-select lfo2-rate-sel';
-    rateSel.setAttribute('aria-label', 'Rate');
-    rateSel.addEventListener('change', () => {
-      const [div, td] = rateSel.value.split(':').map(Number);
-      engine.pushUndo();
-      engine.setParam(lfoParam(l, 5), div, false);
-      engine.setParam(lfoAuxParam(l, 3), td, false);
+    // BPM: the RATE knob steps through the note values the engine offers (TRIP / DOT add theirs)
+    let rateList = [];
+    const rateName = ([d, td]) => `${LFO_SYNC_DIV_NAMES[d] || `Div ${d}`}${td === 1 ? ' T' : td === 2 ? ' D' : ''}`;
+    const rateAt = (v) => rateList[Math.round(Math.max(0, Math.min(1, v)) * Math.max(0, rateList.length - 1))];
+    const rateSync = createKnob(rateBox, {
+      label: 'RATE',
+      ...KNOB,
+      min: 0,
+      max: 1,
+      value: 0.5,
+      format: (v) => (rateList.length ? rateName(rateAt(v)) : ''),
+      onStart: () => engine.pushUndo(),
+      onChange: (v) => {
+        const e = rateAt(v);
+        if (!e) return;
+        const [div, td] = e;
+        if (Math.round(engine.getParam(lfoParam(l, 5))) !== div) engine.setParam(lfoParam(l, 5), div, false);
+        if (Math.round(engine.getParam(lfoAuxParam(l, 3))) !== td) engine.setParam(lfoAuxParam(l, 3), td, false);
+      },
     });
-    const rateLabel = document.createElement('span');
-    rateLabel.className = 'knob-label';
-    rateLabel.textContent = 'RATE';
-    const rateSync = document.createElement('div');
-    rateSync.className = 'lfo2-rate-sync';
-    rateSync.append(rateSel, rateLabel);
-    rateBox.appendChild(rateSync);
     const rateKnob = mountParamKnob(rateBox, lfoParam(l, 3), { label: 'RATE', ...KNOB, taper: 4 });
     rateRow.appendChild(rateBox);
 
@@ -1167,18 +1171,8 @@ export function mountLfoPanel(kit) {
 
     function syncRateMenu() {
       const { list, cur } = engine.lfoRateMenu(l);
-      const sig = list.map((o) => o.join(':')).join(',');
-      if (rateSel.dataset.sig !== sig) {
-        rateSel.innerHTML = '';
-        list.forEach(([d, td]) => {
-          const o = document.createElement('option');
-          o.value = `${d}:${td}`;
-          o.textContent = `${LFO_SYNC_DIV_NAMES[d] || `Div ${d}`}${td === 1 ? ' T' : td === 2 ? ' D' : ''}`;
-          rateSel.appendChild(o);
-        });
-        rateSel.dataset.sig = sig;
-      }
-      if (cur >= 0) rateSel.value = list[cur].join(':');
+      rateList = list;
+      if (cur >= 0 && list.length > 1) rateSync.setValue(cur / (list.length - 1));
     }
 
     function syncPane() {
@@ -1194,7 +1188,7 @@ export function mountLfoPanel(kit) {
       unitBtns[1].classList.toggle('is-active', !bpm);
       unitBtns[0].setAttribute('aria-pressed', bpm ? 'true' : 'false');
       unitBtns[1].setAttribute('aria-pressed', bpm ? 'false' : 'true');
-      rateSync.hidden = !bpm;
+      rateSync.el.hidden = !bpm;
       rateKnob.el.hidden = bpm;
       const opts = Math.round(engine.getParam(1790 + l));
       optBtns.forEach((b, i) => {

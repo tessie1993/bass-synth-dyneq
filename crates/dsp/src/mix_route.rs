@@ -78,7 +78,11 @@ impl BassSynthEngine {
         if c >= NUM_MIX_SOURCES || kind > 3 {
             return;
         }
-        let r = if kind == 0 { route_for_balance(self.get_param(balance_id(c))) } else { ROUTE_BOTH + kind as f32 };
+        let r = if kind == 0 {
+            route_for_balance(self.get_param(balance_id(c)))
+        } else {
+            ROUTE_BOTH + kind as f32
+        };
         self.set_param(route_id(c), r);
     }
 

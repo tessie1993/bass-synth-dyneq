@@ -15,7 +15,11 @@ fn code<T>(r: Result<T, MatrixError>, ok: impl FnOnce(T) -> i32) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn mod_slot_param_id(slot: u32, field: u32) -> u32 {
-    if field < 8 { matrix::slot_field_id(slot, field) } else { u32::MAX }
+    if field < 8 {
+        matrix::slot_field_id(slot, field)
+    } else {
+        u32::MAX
+    }
 }
 
 #[no_mangle]
@@ -119,7 +123,9 @@ pub unsafe extern "C" fn mod_assign(ptr: *mut WasmHost, source: u32, dest: u32) 
 /// Knob drag depth: the row's slot, -2 when the row was removed, or a negative `MatrixError` code.
 #[no_mangle]
 pub unsafe extern "C" fn mod_set_depth(ptr: *mut WasmHost, source: u32, dest: u32, depth: f32) -> i32 {
-    code((*ptr).engine.mod_set_depth(src(source), dest, depth), |s| s.map_or(-2, |s| s as i32))
+    code((*ptr).engine.mod_set_depth(src(source), dest, depth), |s| {
+        s.map_or(-2, |s| s as i32)
+    })
 }
 
 #[no_mangle]
@@ -232,7 +238,8 @@ pub unsafe extern "C" fn mod_curve_get(ptr: *mut WasmHost, slot: u32, aux: u32) 
 pub unsafe extern "C" fn mod_curve_set(ptr: *mut WasmHost, slot: u32, aux: u32, len: usize) -> u32 {
     let host = &mut *ptr;
     let n = len.min(EXT_PCM_MAX);
-    host.engine.set_mod_curve_blob(slot as usize, aux != 0, &host.ext_pcm[..n]) as u32
+    host.engine
+        .set_mod_curve_blob(slot as usize, aux != 0, &host.ext_pcm[..n]) as u32
 }
 
 /// OUT column: `n` samples of the slot's output over its source range into the ext PCM buffer.
@@ -248,7 +255,8 @@ pub unsafe extern "C" fn mod_out_graph(ptr: *mut WasmHost, slot: u32, n: u32) ->
 pub unsafe extern "C" fn mod_curve_graph(ptr: *mut WasmHost, slot: u32, aux: u32, n: u32) -> usize {
     let host = &mut *ptr;
     let n = (n as usize).clamp(2, EXT_PCM_MAX);
-    host.engine.mod_curve_graph(slot as usize, aux != 0, &mut host.ext_pcm[..n])
+    host.engine
+        .mod_curve_graph(slot as usize, aux != 0, &mut host.ext_pcm[..n])
 }
 
 /// Knob rings into the ext PCM buffer: [count, then per control id, low, high, current, source, active].
@@ -275,7 +283,9 @@ pub extern "C" fn mod_knob_route_stride() -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn mod_drag_depth(ptr: *mut WasmHost, source: u32, dest: u32, depth: f32) -> i32 {
     let host = &mut *ptr;
-    let r = code(host.engine.mod_set_depth(src(source), dest, depth), |s| s.map_or(-2, |s| s as i32));
+    let r = code(host.engine.mod_set_depth(src(source), dest, depth), |s| {
+        s.map_or(-2, |s| s as i32)
+    });
     if r >= 0 {
         let n = host.engine.mod_knob_view(src(source), &mut host.ext_pcm);
         let stride = matrix::KNOB_ROUTE_STRIDE;

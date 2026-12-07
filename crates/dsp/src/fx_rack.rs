@@ -10,7 +10,9 @@ pub const FX_MODULE_PARAMS: [&[u32]; FX_MODULES] = [
     &[271, 272, 273, 274, 2070, 2071, 2072, 2073, 2161],
     &[276, 277, 278, 279, 2076, 2077, 2078],
     &[281, 282, 2080, 2081, 2082, 2083, 2084],
-    &[284, 285, 286, 2086, 2087, 2088, 2089, 2090, 2091, 2092, 2093, 2094, 2095],
+    &[
+        284, 285, 286, 2086, 2087, 2088, 2089, 2090, 2091, 2092, 2093, 2094, 2095,
+    ],
     &[1441, 1442, 1443, 2098, 2099, 2100, 2101, 2152, 2153, 2158],
     &[1446, 1447, 1448, 1449, 2104, 2154, 2155, 2159],
     &[1451, 1452, 1453, 1454, 2106, 2107, 2108, 2156, 2157, 2160],
@@ -87,7 +89,10 @@ impl BassSynthEngine {
     /// Modules switched on in `bus`, in processing order.
     pub fn fx_rack_visible(&self, bus: u8) -> Vec<u8> {
         let order = self.fx_rack_order();
-        order.into_iter().filter(|&m| self.fx_in_rack(m as usize) && self.fx_bus_of(m as usize) == bus).collect()
+        order
+            .into_iter()
+            .filter(|&m| self.fx_in_rack(m as usize) && self.fx_bus_of(m as usize) == bus)
+            .collect()
     }
 
     /// Switches module `m` on at the end of `bus`, unbypassed.
@@ -116,7 +121,9 @@ impl BassSynthEngine {
             return;
         }
         let mut vis = self.fx_rack_visible(self.fx_bus_of(m));
-        let Some(from) = vis.iter().position(|&x| x as usize == m) else { return };
+        let Some(from) = vis.iter().position(|&x| x as usize == m) else {
+            return;
+        };
         let to = to.min(vis.len() - 1);
         let item = vis.remove(from);
         vis.insert(to, item);
@@ -136,7 +143,10 @@ impl BassSynthEngine {
         if m >= FX_MODULES {
             return;
         }
-        let ids = FX_MODULE_PARAMS[m].iter().copied().chain([fx_level_id(m), fx_split_id(m)]);
+        let ids = FX_MODULE_PARAMS[m]
+            .iter()
+            .copied()
+            .chain([fx_level_id(m), fx_split_id(m)]);
         for id in ids {
             self.set_param(id, fx_rack_default(id));
         }
@@ -222,7 +232,13 @@ mod tests {
         for (m, ids) in FX_MODULE_PARAMS.iter().enumerate() {
             for &id in ids.iter() {
                 assert!(crate::factory_fx::fx_rack_owned(id), "{m} {id}");
-                assert!(FX_MODULE_PARAMS.iter().enumerate().all(|(o, l)| o == m || !l.contains(&id)), "{id}");
+                assert!(
+                    FX_MODULE_PARAMS
+                        .iter()
+                        .enumerate()
+                        .all(|(o, l)| o == m || !l.contains(&id)),
+                    "{id}"
+                );
             }
         }
         for p in FX_MODULE_PRESETS {

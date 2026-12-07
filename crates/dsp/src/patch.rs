@@ -119,7 +119,18 @@ impl BassSynthEngine {
         let current = magic == Some(PATCH_MAGIC);
         let pre_v7 = !current && magic != Some(PATCH_MAGIC_V7);
         let pre_serum_env = pre_v7 && magic != Some(PATCH_MAGIC_V6);
-        if !legacy && !v3 && ![PATCH_MAGIC, PATCH_MAGIC_V4, PATCH_MAGIC_V5, PATCH_MAGIC_V6, PATCH_MAGIC_V7].map(Some).contains(&magic) {
+        if !legacy
+            && !v3
+            && ![
+                PATCH_MAGIC,
+                PATCH_MAGIC_V4,
+                PATCH_MAGIC_V5,
+                PATCH_MAGIC_V6,
+                PATCH_MAGIC_V7,
+            ]
+            .map(Some)
+            .contains(&magic)
+        {
             return false;
         }
         self.all_notes_off();
@@ -167,7 +178,11 @@ impl BassSynthEngine {
                 legacy_sidechain |= 1 << ((id - 500) / 30);
             }
             if matches!(id, 230..=269 | 1100..=1159) && id % 10 == 3 {
-                lfo_hz[if id < 1100 { (id - 230) / 10 } else { 4 + (id - 1100) / 10 } as usize] = val;
+                lfo_hz[if id < 1100 {
+                    (id - 230) / 10
+                } else {
+                    4 + (id - 1100) / 10
+                } as usize] = val;
             }
             if pre_serum_env && old_envs.take(id, val) {
                 continue;

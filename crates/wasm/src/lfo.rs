@@ -14,7 +14,16 @@ fn ext(host: &WasmHost, len: usize) -> &[f32] {
 /// Runs editor operation `op` (see `LfoEditOp`) on LFO `lfo` with arguments a..e.
 /// Returns -1 when rejected (e.g. the 64-point limit), 0 when nothing changed, > 0 when the LFO changed.
 #[no_mangle]
-pub unsafe extern "C" fn engine_lfo_edit(ptr: *mut WasmHost, lfo: u32, op: u32, a: f32, b: f32, c: f32, d: f32, e: f32) -> i32 {
+pub unsafe extern "C" fn engine_lfo_edit(
+    ptr: *mut WasmHost,
+    lfo: u32,
+    op: u32,
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    e: f32,
+) -> i32 {
     let host = &mut *ptr;
     match LfoEditOp::from_u32(op) {
         Some(op) if (lfo as usize) < NUM_LFOS => host.engine.lfo_edit(lfo as usize, op, [a, b, c, d, e]),
@@ -28,7 +37,11 @@ pub unsafe extern "C" fn engine_lfo_edit(ptr: *mut WasmHost, lfo: u32, op: u32, 
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_view(ptr: *mut WasmHost, lfo: u32, width: f32) -> usize {
     let host = &mut *ptr;
-    host.engine.lfo_view(lfo as usize, width.clamp(16.0, 4096.0), &mut host.ext_pcm[..EXT_PCM_MAX])
+    host.engine.lfo_view(
+        lfo as usize,
+        width.clamp(16.0, 4096.0),
+        &mut host.ext_pcm[..EXT_PCM_MAX],
+    )
 }
 
 /// Loads a point blob [_, grid x, grid y, n, x, y, curve, ...] of `len` floats into LFO `lfo` as a shape:
@@ -40,7 +53,9 @@ pub unsafe extern "C" fn engine_lfo_load_points(ptr: *mut WasmHost, lfo: u32, le
     if src.len() < 4 || (lfo as usize) >= NUM_LFOS {
         return EDIT_REJECTED;
     }
-    let n = (src[3].max(0.0) as usize).min((src.len() - 4) / 3).min(4 * LFO_MAX_POINTS);
+    let n = (src[3].max(0.0) as usize)
+        .min((src.len() - 4) / 3)
+        .min(4 * LFO_MAX_POINTS);
     let mut pts = [(0.0_f32, 0.0_f32, 0.0_f32); 4 * LFO_MAX_POINTS];
     for (i, p) in pts[..n].iter_mut().enumerate() {
         *p = (src[4 + 3 * i], src[5 + 3 * i], src[6 + 3 * i]);
@@ -53,7 +68,9 @@ pub unsafe extern "C" fn engine_lfo_load_points(ptr: *mut WasmHost, lfo: u32, le
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_blob_curve(ptr: *mut WasmHost, len: usize, n: usize) -> usize {
     let host = &mut *ptr;
-    let Some((g, _)) = LfoGraph::from_blob(ext(host, len)) else { return 0 };
+    let Some((g, _)) = LfoGraph::from_blob(ext(host, len)) else {
+        return 0;
+    };
     let n = n.clamp(2, 4096);
     lfo_edit::sample(&g, &mut host.ext_pcm[..n]);
     n
@@ -63,7 +80,10 @@ pub unsafe extern "C" fn engine_lfo_blob_curve(ptr: *mut WasmHost, len: usize, n
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_matches(ptr: *mut WasmHost, lfo: u32, len: usize) -> u32 {
     let host = &*ptr;
-    let (Some((g, _)), Some(p)) = (LfoGraph::from_blob(ext(host, len)), host.engine.lfo_params.get(lfo as usize)) else {
+    let (Some((g, _)), Some(p)) = (
+        LfoGraph::from_blob(ext(host, len)),
+        host.engine.lfo_params.get(lfo as usize),
+    ) else {
         return 0;
     };
     lfo_edit::same_points(&g, &p.graph_view()) as u32
@@ -72,9 +92,14 @@ pub unsafe extern "C" fn engine_lfo_matches(ptr: *mut WasmHost, lfo: u32, len: u
 /// Index of the factory shape LFO `lfo` plays, or -1.
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_factory_match(ptr: *mut WasmHost, lfo: u32) -> i32 {
-    let Some(p) = (*ptr).engine.lfo_params.get(lfo as usize) else { return -1 };
+    let Some(p) = (*ptr).engine.lfo_params.get(lfo as usize) else {
+        return -1;
+    };
     let cur = p.graph_view();
-    factory_lfo_shapes().iter().position(|s| lfo_edit::same_points(&s.graph(), &cur)).map_or(-1, |i| i as i32)
+    factory_lfo_shapes()
+        .iter()
+        .position(|s| lfo_edit::same_points(&s.graph(), &cur))
+        .map_or(-1, |i| i as i32)
 }
 
 /// Writes the beats per cycle of each LFO sync division to the ext PCM buffer; returns the count.
@@ -99,7 +124,9 @@ pub unsafe extern "C" fn engine_lfo_time_divs(ptr: *mut WasmHost) -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_rate_menu(ptr: *mut WasmHost, lfo: u32) -> usize {
     let host = &mut *ptr;
-    let Some(p) = host.engine.lfo_params.get(lfo as usize) else { return 0 };
+    let Some(p) = host.engine.lfo_params.get(lfo as usize) else {
+        return 0;
+    };
     let mut menu = [(0u8, 0u8); 64];
     let (n, cur) = lfo_edit::rate_menu(p, &mut menu);
     host.ext_pcm[0] = n as f32;
@@ -123,7 +150,9 @@ pub unsafe extern "C" fn engine_lfo_copy(ptr: *mut WasmHost, src: u32, dst: u32)
 pub unsafe extern "C" fn engine_lfo_to_wavetable(ptr: *mut WasmHost, lfo: u32, osc: u32) -> i32 {
     let host = &mut *ptr;
     let (engine, out) = (&host.engine, &mut host.ext_pcm);
-    engine.lfo_to_wavetable(lfo as usize, osc as usize, out).map_or(-1, |b| b as i32)
+    engine
+        .lfo_to_wavetable(lfo as usize, osc as usize, out)
+        .map_or(-1, |b| b as i32)
 }
 
 /// Writes every parameter id of LFO `lfo` to the ext PCM buffer; returns the count.
@@ -156,7 +185,10 @@ pub unsafe extern "C" fn engine_lfo_assignments(ptr: *mut WasmHost) -> usize {
 /// Matrix destination id of the (`skip` + 1)th bus no point of LFO `lfo` uses, or 0 when there is none.
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_next_bus_param(ptr: *mut WasmHost, lfo: u32, skip: u32) -> u32 {
-    (*ptr).engine.lfo_next_free_bus(lfo as usize, skip as usize).map_or(0, |b| BassSynthEngine::lfo_bus_param(lfo as usize, b))
+    (*ptr)
+        .engine
+        .lfo_next_free_bus(lfo as usize, skip as usize)
+        .map_or(0, |b| BassSynthEngine::lfo_bus_param(lfo as usize, b))
 }
 
 /// Matrix destination id of bus `bus` (1-based) of LFO `lfo`.
@@ -175,13 +207,18 @@ pub extern "C" fn engine_lfo_bus_of_param(lfo: u32, id: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_drag_weights(ptr: *mut WasmHost, lfo: u32, i: u32) -> usize {
     let host = &mut *ptr;
-    host.engine.lfo_drag_weights(lfo as usize, i as usize, &mut host.ext_pcm[..EXT_PCM_MAX])
+    host.engine
+        .lfo_drag_weights(lfo as usize, i as usize, &mut host.ext_pcm[..EXT_PCM_MAX])
 }
 
 /// 1 when LFO `lfo`'s output extras (depth, skew, steps, invert) change its shape.
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_extras_active(ptr: *mut WasmHost, lfo: u32) -> u32 {
-    (*ptr).engine.lfo_params.get(lfo as usize).is_some_and(lfo_edit::extras_active) as u32
+    (*ptr)
+        .engine
+        .lfo_params
+        .get(lfo as usize)
+        .is_some_and(lfo_edit::extras_active) as u32
 }
 
 #[no_mangle]
