@@ -2386,9 +2386,7 @@ input {
 .lfo2-trig .s2-toggle.is-active, .lfo2-unit .s2-toggle.is-active { position: relative; z-index: 1; }
 .lfo2-rate-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
 .lfo2-rate { display: flex; align-items: center; justify-content: center; min-width: 66px; }
-.lfo2-rate [hidden] { display: none !important; }
-.lfo2-rate-sync { display: flex; flex-direction: column; align-items: center; gap: 4px; }
-.lfo2-rate-sel { width: 66px; padding: 3px 2px; color: var(--s2-cyan-bright); }
+.lfo2-rate [hidden], .knob-widget[hidden] { display: none !important; }
 .lfo2-opt:disabled { opacity: 0.35; }
 .lfo2-opt, .lfo2-more { padding-left: 5px; padding-right: 5px; }
 .lfo2-more.lfo2-has-extra { border-color: var(--s2-amber); color: #fde68a; }
