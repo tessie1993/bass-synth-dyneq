@@ -40,8 +40,8 @@ pub mod session;
 pub mod sidechain;
 pub mod spectral;
 pub mod telemetry;
-pub mod wavetable;
 pub mod ui_law;
+pub mod wavetable;
 
 #[cfg(test)]
 mod audit_engine_tests;

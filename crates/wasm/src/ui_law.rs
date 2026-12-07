@@ -57,9 +57,7 @@ pub extern "C" fn param_parse_text(id: u32, len: usize) -> f32 {
     UI_TEXT.with(|b| {
         let b = b.borrow();
         let text = String::from_utf8_lossy(&b[..len.min(UI_TEXT_MAX)]);
-        meta(id)
-            .and_then(|m| ui_law::parse_value(m, &text))
-            .unwrap_or(f32::NAN)
+        meta(id).and_then(|m| ui_law::parse_value(m, &text)).unwrap_or(f32::NAN)
     })
 }
 

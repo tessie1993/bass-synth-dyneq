@@ -22,10 +22,11 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
           components: rustfmt
-      - run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets
       - run: cargo check -p bass-synth-wasm --target wasm32-unknown-unknown
+      - if: always()
+        run: cargo fmt --all -- --check
 
   test:
     needs: check

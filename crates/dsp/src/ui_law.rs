@@ -15,16 +15,12 @@ fn fader_gain(m: &ParamMeta, v: f32) -> f32 {
 
 /// Level fader position of `v`: (gain / top gain)^(1/3), for linear-gain and dB params alike.
 pub fn fader_pos(m: &ParamMeta, v: f32) -> f32 {
-    (fader_gain(m, v) / fader_gain(m, m.max))
-        .clamp(0.0, 1.0)
-        .cbrt()
+    (fader_gain(m, v) / fader_gain(m, m.max)).clamp(0.0, 1.0).cbrt()
 }
 
 /// Position of a `db` scale tick on the level fader of `m`.
 pub fn fader_db_pos(m: &ParamMeta, db: f32) -> f32 {
-    (10f32.powf(db / 20.0) / fader_gain(m, m.max))
-        .min(1.0)
-        .cbrt()
+    (10f32.powf(db / 20.0) / fader_gain(m, m.max)).min(1.0).cbrt()
 }
 
 /// Value at level fader position `t`, the inverse of `fader_pos`; the bottom of a dB fader is its minimum.
@@ -133,7 +129,11 @@ pub fn readout(m: &ParamMeta, v: f32, style: Readout, out: &mut String) {
                 if x > 0.0 {
                     out.push('+');
                 }
-                let _ = if n % 10 == 0 { write!(out, "{}", n / 10) } else { write!(out, "{}", n as f64 / 10.0) };
+                let _ = if n % 10 == 0 {
+                    write!(out, "{}", n / 10)
+                } else {
+                    write!(out, "{}", n as f64 / 10.0)
+                };
                 out.push_str(m.unit);
             }
             _ => plain(m, x, out),
@@ -177,7 +177,11 @@ pub fn edit_text(m: &ParamMeta, v: f32, out: &mut String) {
     use std::fmt::Write;
     let x = v as f64 * if typed_as_percent(m) { 100.0 } else { 1.0 };
     let n = round_up(x * 1000.0);
-    let _ = if n == 0 { write!(out, "0") } else { write!(out, "{}", n as f64 / 1000.0) };
+    let _ = if n == 0 {
+        write!(out, "0")
+    } else {
+        write!(out, "{}", n as f64 / 1000.0)
+    };
 }
 
 /// Value typed into a prompt: one decimal comma and unit text are accepted, the result is clamped to the range.
@@ -188,7 +192,11 @@ pub fn parse_value(m: &ParamMeta, text: &str) -> Option<f32> {
         .chars()
         .filter(|c| c.is_ascii_digit() || "eE+-.".contains(*c))
         .collect();
-    let x = if digits.is_empty() { 0.0 } else { digits.parse::<f64>().ok().filter(|x| x.is_finite())? };
+    let x = if digits.is_empty() {
+        0.0
+    } else {
+        digits.parse::<f64>().ok().filter(|x| x.is_finite())?
+    };
     let x = if typed_as_percent(m) { x / 100.0 } else { x };
     Some((x as f32).clamp(m.min, m.max))
 }

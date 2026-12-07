@@ -1046,7 +1046,12 @@ mod tests {
         for id in [233u32, 263, 1103, 1153] {
             let m = meta(id).unwrap();
             assert!(m.name.ends_with(" Rate"), "{}", m.name);
-            assert!(near(from_norm(m, 0.5), 6.259_375, 1e-3), "{} at half travel is {}", m.name, from_norm(m, 0.5));
+            assert!(
+                near(from_norm(m, 0.5), 6.259_375, 1e-3),
+                "{} at half travel is {}",
+                m.name,
+                from_norm(m, 0.5)
+            );
             for n in [0.0, 0.1, 0.37, 0.5, 0.9, 1.0] {
                 assert!(near(from_norm(m, n), lfo_rate_from_knob(n), 1e-4));
                 assert!(near(to_norm(m, from_norm(m, n)), n, 1e-4));
