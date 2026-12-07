@@ -305,3 +305,38 @@ fn preset_corpus_parse_rate() {
     }
     assert_eq!(ok, total, "{} files failed", failures.len());
 }
+
+fn env_preset(env: usize, keys: &[(&str, f64)]) -> Mapped {
+    let mut pp = value::Map::new();
+    for &(k, v) in keys {
+        pp = pp.with(k, Value::Num(v));
+    }
+    let data = value::Map::new().with(&format!("Env{env}"), Value::Map(value::Map::new().with("plainParams", Value::Map(pp))));
+    map::map_preset(&data)
+}
+
+// An absent attack takes the reference Init: ENV 1 1.0 ms (manual p.184), ENV 2-4 0.5 ms.
+#[test]
+fn absent_envelope_attack_takes_the_init_figure() {
+    let m = env_preset(0, &[("kParamDecay", 1.0)]);
+    let get = |id| m.params.iter().find(|p| p.0 == id).map(|p| p.1);
+    assert_eq!(get(200), Some(1.0));
+    assert_eq!([get(210), get(220), get(290)], [Some(0.5); 3]);
+}
+
+// BPM sync imports as the BPM switch with the nearest note values, not as a dropped control.
+#[test]
+fn envelope_beat_sync_becomes_bpm_mode() {
+    use bass_synth_dsp::envelope::{extra_id, nearest_division, X_BPM, X_DIV};
+    let m = env_preset(1, &[("kParamBeatSync", 1.0), ("kParamAttack", 0.25), ("kParamDecay", 1.0), ("kParamRelease", 0.5)]);
+    let get = |id| m.params.iter().find(|p| p.0 == id).map(|p| p.1);
+    assert_eq!(get(extra_id(1, X_BPM)), Some(1.0));
+    let want = [250.0, 0.0, 1000.0, 500.0].map(|ms| Some(nearest_division(ms, 120.0) as f64));
+    assert_eq!((0..4).map(|k| get(extra_id(1, X_DIV + k))).collect::<Vec<_>>(), want);
+    assert_eq!(want[0], Some(11.0), "1/8 at 120 BPM");
+    assert!(!m.report.unsupported.iter().any(|e| e.label.contains("Sync") || e.note.contains("BeatSync")), "{:?}", m.report.unsupported);
+    assert_eq!(m.report.approximated.len(), 1);
+    let off = env_preset(2, &[("kParamBeatSync", 0.0)]);
+    assert!(off.report.unsupported.is_empty() && off.report.approximated.is_empty());
+    assert_eq!(off.params.iter().find(|p| p.0 == extra_id(2, X_BPM)).map(|p| p.1), Some(0.0));
+}

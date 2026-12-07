@@ -468,6 +468,8 @@ enum Def {
     S(&'static str),
     /// 1 for the first oscillator, 0 for the others.
     FirstOn,
+    /// One default per module index (the last one for the rest).
+    PerIndex(&'static [f64]),
 }
 
 struct K {
@@ -670,9 +672,14 @@ fn env_time(v: &Value, what: &str) -> Res {
     ct(v.num() * 1000.0, 0.0, ENV_TIME_MAX, what)
 }
 
+/// Envelope attack when the key is absent: the reference Init, ENV 1 1.0 ms (manual p.184), others 0.5 ms.
+const ENV_ATTACK_DEFAULT: [f64; 2] = [0.001, 0.0005];
+/// Tempo the stored times are read at when BPM sync is on.
+const ENV_SYNC_BPM: f32 = 120.0;
+
 /// Envelopes follow the reference model: seconds become ms on the same 0..32 s range, curves stay 0..100.
 static ENV_KEYS: [K; 12] = [
-    k("kParamAttack", |e| env_id(e, 0), |v, _| env_time(v, "attack ms"), Def::N(0.0005)),
+    k("kParamAttack", |e| env_id(e, 0), |v, _| env_time(v, "attack ms"), Def::PerIndex(&ENV_ATTACK_DEFAULT)),
     k("kParamHold", |e| env_id(e, 1), |v, _| env_time(v, "hold ms"), Def::N(0.0)),
     k("kParamDecay", |e| env_id(e, 2), |v, _| env_time(v, "decay ms"), Def::N(1.0)),
     k("kParamSustain", |e| env_id(e, 3), |v, _| ct(v.num(), 0.0, 1.0, "sustain"), Def::N(1.0)),
@@ -1532,6 +1539,7 @@ fn apply_keys(ctx: &mut Mapped, path: &str, pp: &Map, table: &'static [K], index
             Def::N(x) => Some(Value::Num(x)),
             Def::S(s) => Some(Value::str_v(s)),
             Def::FirstOn => Some(Value::Num(if index == 0 { 1.0 } else { 0.0 })),
+            Def::PerIndex(d) => d.get(index).or(d.last()).map(|&x| Value::Num(x)),
         };
         let raw = match (stored, &def) {
             (Some(v), _) => v,
@@ -2022,7 +2030,22 @@ fn map_envs(ctx: &mut Mapped, data: &Map) {
     for e in 0..4 {
         let path = format!("Env{}", e);
         let pp = plain(data.obj(&path));
-        let used = apply_keys(ctx, &path, pp, &ENV_KEYS, e);
+        let mut used = apply_keys(ctx, &path, pp, &ENV_KEYS, e);
+        if let Some(sync) = pp.get("kParamBeatSync") {
+            used.push("kParamBeatSync");
+            let on = sync.num() >= 0.5;
+            ctx.set(envelope::extra_id(e, envelope::X_BPM), if on { 1.0 } else { 0.0 });
+            let key = format!("{}.kParamBeatSync", path);
+            if on {
+                for (k, field) in envelope::STAGE_FIELDS.into_iter().enumerate() {
+                    let ms = ctx.get(env_id(e, field)).unwrap_or(0.0) as f32;
+                    ctx.set(envelope::extra_id(e, envelope::X_DIV + k as u32), envelope::nearest_division(ms, ENV_SYNC_BPM) as f64);
+                }
+                ctx.approx(&key, "note values: the nearest to the stored times at 120 BPM");
+            } else {
+                ctx.applied();
+            }
+        }
         leftovers(ctx, &path, pp, &used);
     }
 }

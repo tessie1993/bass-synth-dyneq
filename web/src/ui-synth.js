@@ -1813,6 +1813,11 @@ export function mountSynthUi(container, engine) {
   const envKnobs = [];
   let envLevelDb = true;
   let envBeatGrid = false;
+  // Unlocked zoom (manual p.185): a vertical drag on the graph sets the view width; 0 is the auto-fit view
+  let envZoomLocked = true;
+  let envViewMs = 0;
+  let envZoomDrag = null;
+  const envView = () => (envZoomLocked ? 0 : envViewMs);
   let envDirty = true;
   let envDrag = -1;
   let envHover = -1;
@@ -1850,13 +1855,13 @@ export function mountSynthUi(container, engine) {
       k.el.dataset.paramId = String(id);
       if (isModDest(id)) k.el.classList.add('is-mod-dest');
       if (!knobRegistry.has(id)) knobRegistry.set(id, []);
-      // Mod rings arrive in param units; the engine moves times along the knob law, so shift the position
+      // Ring offsets are knob fractions of the param; the engine places them on this knob (BPM note values too)
       knobRegistry.get(id).push({
-        setModulation(depth, live, color) {
-          const m = PARAM_META[id];
-          if (live == null || !m) return k.setModulation(0, null);
-          const off = (live - engine.getParam(id)) / (m.max - m.min || 1);
-          k.setModulation(depth, Math.max(0, Math.min(1, engine.envKnobGet(e, f) + off)), color);
+        setModulation(ring, color) {
+          if (!ring) return k.setModulation(null, color);
+          const base = engine.envKnobGet(e, f);
+          const at = (o) => (Number.isFinite(o) ? engine.envKnobModPos(e, f, o) - base : o);
+          k.setModulation({ lo: at(ring.lo), hi: at(ring.hi), cur: at(ring.cur), active: ring.active }, color);
         },
       });
     }
@@ -1923,7 +1928,7 @@ export function mountSynthUi(container, engine) {
       for (let i = 0; i < envKnobs.length; i++) envKnobs[i]();
     }
     const ctx = envCanvas.getContext('2d');
-    const d = engine.envGraph(activeEnvIdx, envBeatGrid);
+    const d = engine.envGraph(activeEnvIdx, envBeatGrid, envView());
     if (!ctx || !d || d.length < G_POLY) return;
     const g = envGeom();
     const w = envCanvas.width;
@@ -1948,7 +1953,7 @@ export function mountSynthUi(container, engine) {
       }
     };
     if (activeEnvIdx > 0) {
-      const amp = engine.envGraph(0, envBeatGrid);
+      const amp = engine.envGraph(0, envBeatGrid, envView());
       if (amp && amp.length >= G_POLY) {
         poly(amp, amp[2] / d[2]);
         ctx.strokeStyle = 'rgba(200, 210, 220, 0.25)';
@@ -2004,7 +2009,7 @@ export function mountSynthUi(container, engine) {
     return [((ev.clientX - r.left) * envCanvas.width) / r.width, ((ev.clientY - r.top) * envCanvas.height) / r.height];
   };
   const envHandleAt = (ev) => {
-    const d = engine.envGraph(activeEnvIdx, envBeatGrid);
+    const d = engine.envGraph(activeEnvIdx, envBeatGrid, envView());
     if (!d || d.length < G_POLY) return -1;
     const g = envGeom();
     const [px, py] = envPointer(ev);
@@ -2017,7 +2022,13 @@ export function mountSynthUi(container, engine) {
   envCanvas.addEventListener('pointerdown', (ev) => {
     if (ev.pointerType === 'touch' || ev.button !== 0) return;
     const i = envHandleAt(ev);
-    if (i < 0) return;
+    if (i < 0) {
+      if (envZoomLocked) return;
+      ev.preventDefault();
+      envZoomDrag = { y: ev.clientY, view: envViewMs };
+      envCanvas.setPointerCapture(ev.pointerId);
+      return;
+    }
     ev.preventDefault();
     envDrag = i;
     engine.pushUndo();
@@ -2025,6 +2036,11 @@ export function mountSynthUi(container, engine) {
   });
   envCanvas.addEventListener('pointermove', (ev) => {
     if (ev.pointerType === 'touch') return;
+    if (envZoomDrag) {
+      envViewMs = engine.envZoom(activeEnvIdx, envZoomDrag.view, envZoomDrag.y - ev.clientY);
+      drawEnvCanvas();
+      return;
+    }
     if (envDrag < 0) {
       const i = envHandleAt(ev);
       envCanvas.style.cursor = i >= 0 ? 'ns-resize' : '';
@@ -2040,6 +2056,7 @@ export function mountSynthUi(container, engine) {
     drawEnvCanvas();
   });
   const envDragEnd = () => {
+    envZoomDrag = null;
     if (envDrag < 0) return;
     envDrag = -1;
     drawEnvCanvas();
@@ -2068,6 +2085,17 @@ export function mountSynthUi(container, engine) {
           rerender();
         },
         { checked: engine.getParam(inv) >= 0.5 }
+      );
+      popItem(
+        menu,
+        'Lock Zoom',
+        () => {
+          envZoomLocked = !envZoomLocked;
+          envViewMs = 0;
+          drawEnvCanvas();
+          rerender();
+        },
+        { checked: envZoomLocked }
       );
       popSep(menu);
       for (const beats of [false, true]) {

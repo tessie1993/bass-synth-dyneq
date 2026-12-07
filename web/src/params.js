@@ -1194,6 +1194,7 @@ function _pmInstallParams(ex) {
       type: _PM_KINDS[flags & 3],
       mod: !!(flags & 8),
       fxSwitch: !!(flags & 16),
+      taper: nums[r + 7],
     });
   }
   Object.freeze(PARAM_META);

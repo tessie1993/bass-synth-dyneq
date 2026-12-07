@@ -11,6 +11,10 @@ fn ms(v: f32) -> usize {
 }
 
 fn run_env(p: &EnvParams, off_at: usize, total: usize) -> Vec<f32> {
+    render(p, SR, off_at, total, false)
+}
+
+fn render(p: &EnvParams, sr: f32, off_at: usize, total: usize, amp: bool) -> Vec<f32> {
     let mut st = EnvState::default();
     st.note_on(true);
     (0..total)
@@ -18,7 +22,7 @@ fn run_env(p: &EnvParams, off_at: usize, total: usize) -> Vec<f32> {
             if n == off_at {
                 st.note_off();
             }
-            st.process(p, SR, false)
+            st.process(p, sr, amp)
         })
         .collect()
 }
@@ -97,7 +101,7 @@ fn curves_bend_each_stage_around_a_straight_line_at_50() {
     assert!(near(r1[ms(150.0)], r2[ms(150.0)], 1e-6) && r2[ms(350.0)] > r1[ms(350.0)] + 0.2);
 }
 
-// [MAN] p.186 Init readouts ATK 1.0 ms, HOLD 0, DEC 1.00 s, SUS 0.0 dB, REL 15 ms; [RE] ENV 2-4 attack 0.5 ms.
+// [MAN] p.184 Init readouts ATK 1.0 ms, HOLD 0, DEC 1.00 s, SUS 0.0 dB, REL 15 ms; [RE] ENV 2-4 attack 0.5 ms.
 #[test]
 fn init_patch_has_the_serum_envelope_defaults() {
     let mut e = BassSynthEngine::new(SR);
@@ -189,10 +193,11 @@ fn bpm_mode_times_follow_the_tempo() {
         ..EnvParams::default()
     };
     let on = ms_mode.bpm_switch(2, true, 120.0);
-    assert_eq!(on[0], (extra_id(2, X_BPM), 1.0));
-    assert_eq!(&on[1..], &[(4624, 11.0), (4625, 0.0), (4626, 17.0), (4627, 1.0)]);
+    assert_eq!(on[4], (extra_id(2, X_BPM), 1.0), "the mode flag goes last");
+    assert_eq!(&on[..4], &[(4624, 11.0), (4625, 0.0), (4626, 17.0), (4627, 1.0)]);
     let off = p.bpm_switch(2, false, 120.0);
-    assert_eq!(&off[1..], &[(220, 500.0), (221, 0.0), (222, 250.0), (224, 2000.0)]);
+    assert_eq!(&off[..4], &[(220, 500.0), (221, 0.0), (222, 250.0), (224, 2000.0)]);
+    assert_eq!(off[4], (extra_id(2, X_BPM), 0.0));
     let mut s = String::new();
     knob_readout(0, &p, F_ATTACK, 14.0 / DIV_MAX as f32, true, &mut s);
     assert_eq!(s, "1/4");
@@ -239,7 +244,7 @@ fn graph_points_handles_and_drag() {
         ..EnvParams::default()
     };
     let mut out = vec![0.0; GRAPH_LEN];
-    let len = graph(1, &p, 120.0, false, &mut out);
+    let len = graph(1, &p, 120.0, false, 0.0, &mut out);
     let n = out[0] as usize;
     assert!(len <= GRAPH_LEN && n == 3 * GRAPH_SEG_POINTS + 4);
     let total = out[2];
@@ -250,11 +255,11 @@ fn graph_points_handles_and_drag() {
     assert!(near(out[h + 1], 0.5, 1e-6), "linear attack handle at half height");
     let dec_y = out[h + 4];
     assert!(near(dec_y, 1.0 - 0.5 * curve_progress(0.5, 66.6, false), 1e-5));
-    assert!(near(curve_from_handle(&p, 1, dec_y), 66.6, 0.05), "handle at its own place keeps the curve");
-    assert!(curve_from_handle(&p, 1, 0.52) > 75.0, "dragging the decay handle down bends it harder");
+    assert!(near(curve_from_handle(1, &p, 1, dec_y), 66.6, 0.05), "handle at its own place keeps the curve");
+    assert!(curve_from_handle(1, &p, 1, 0.52) > 75.0, "dragging the decay handle down bends it harder");
     let grid = out[1] as usize;
     assert!(grid > 2 && grid <= 12);
-    assert!(graph(1, &p, 120.0, true, &mut out) > 0 && near(out[h + 3 * GRAPH_HANDLES], 125.0 / total, 1e-5));
+    assert!(graph(1, &p, 120.0, true, 0.0, &mut out) > 0 && near(out[h + 3 * GRAPH_HANDLES], 125.0 / total, 1e-5));
 }
 
 // ---- Old patches and factory presets ----
@@ -500,5 +505,342 @@ fn mono_note_off_back_to_a_held_note_does_not_retrigger() {
         let v = &e.voices[0];
         assert!(v.active && v.note == 45, "mono {mono} poly {poly}: back to the held note");
         assert!(v.envs[1].value < 0.01, "no retrigger");
+    }
+}
+
+// ---- Review fixes ----
+
+// f64 stage position: a 32 s stage keeps its length to well under 0.1 % at any rate.
+#[test]
+fn long_stages_keep_their_length_at_high_rates() {
+    for (sr, len) in [(96_000.0_f32, 32_000.0_f32), (48_000.0, 20_000.0), (192_000.0, 20_000.0), (192_000.0, 32_000.0)] {
+        let want = len as f64 * 0.001 * sr as f64;
+        let n = (want * 1.05) as usize;
+        let a = EnvParams { attack_ms: len, atk_curve: 50.0, ..EnvParams::default() };
+        let got = render(&a, sr, usize::MAX, n, false).iter().position(|&x| x >= 1.0).unwrap() + 1;
+        assert!((got as f64 - want).abs() / want < 1e-3, "attack {len} ms at {sr}: {got} vs {want}");
+        let d = EnvParams { attack_ms: 0.0, decay_ms: len, sustain: 0.0, dec_curve: 50.0, ..EnvParams::default() };
+        let got = render(&d, sr, usize::MAX, n, false).iter().skip(1).position(|&x| x <= 0.0).unwrap() + 1;
+        assert!((got as f64 - want).abs() / want < 1e-3, "decay {len} ms at {sr}: {got} vs {want}");
+    }
+}
+
+// [MAN] p.186: REL runs "to zero". ENV 1 ignores END, so the voice ends silent rather than cut at END.
+#[test]
+fn env1_releases_to_zero_whatever_end_says() {
+    let p = EnvParams { attack_ms: 1.0, sustain: 1.0, release_ms: 20.0, end: 0.5, ..EnvParams::default() };
+    let mut st = EnvState::default();
+    st.note_on(true);
+    for _ in 0..ms(50.0) {
+        st.process(&p, SR, true);
+    }
+    st.note_off();
+    let mut last = 1.0;
+    while st.is_active() {
+        last = st.process(&p, SR, true);
+    }
+    assert_eq!(last, 0.0);
+    assert_eq!(st.value, 0.0, "ENV 1 lands on 0");
+    assert!(near(run_env(&p, ms(50.0), ms(100.0))[ms(90.0)], 0.5, 1e-6), "other envelopes still land on END");
+    let mut out = vec![0.0; GRAPH_LEN];
+    graph(0, &p, 120.0, false, 0.0, &mut out);
+    assert_eq!(out[GRAPH_HEADER + 11], 0.0, "ENV 1 graph ends at 0");
+    graph(1, &p, 120.0, false, 0.0, &mut out);
+    assert_eq!(out[GRAPH_HEADER + 11], 0.5);
+    assert!(near(curve_from_handle(0, &p, 2, 1.0 - curve_progress(0.5, 66.6, false)), 66.6, 0.05));
+
+    // In the engine: no step at the end of the voice larger than the steps it makes while sustaining.
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    e.set_param(extra_id(0, X_END), 0.5);
+    e.note_on(45, 1.0);
+    let (mut l, mut r) = (vec![0.0; ms(100.0)], vec![0.0; ms(100.0)]);
+    e.process_block(&mut l, &mut r);
+    let step = |v: &[f32]| v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0_f32, f32::max);
+    let held = step(&l);
+    let vi = voice_of(&e, 45);
+    e.note_off(45);
+    let (mut one_l, mut one_r) = ([0.0_f32; 1], [0.0_f32; 1]);
+    let mut tail = vec![l[l.len() - 1]];
+    let mut amp_at_cut = None;
+    for _ in 0..ms(60.0) {
+        let (was, amp) = (e.voices[vi].active, e.voices[vi].envs[0].value.powi(2));
+        e.process_block(&mut one_l, &mut one_r);
+        tail.push(one_l[0]);
+        if was && !e.voices[vi].active {
+            amp_at_cut = Some(amp);
+        }
+    }
+    let amp = amp_at_cut.expect("voice ended");
+    assert!(amp < 1e-4, "amp {amp} when the voice ends");
+    assert!(step(&tail) <= held, "release steps {} vs sustained {held}", step(&tail));
+}
+
+// Below -120 dB the amp lands on 0 and frees the voice; no subnormal levels on the way.
+#[test]
+fn slow_curved_release_ends_below_minus_120_db() {
+    let p = EnvParams { attack_ms: 0.0, sustain: 1.0, release_ms: 32_000.0, rel_curve: 100.0, ..EnvParams::default() };
+    let v = render(&p, SR, 10, (22.0 * SR) as usize, true);
+    let end = v.iter().rposition(|&x| x != 0.0).unwrap();
+    assert!(end < (12.0 * SR) as usize, "ended at {} s", end as f32 / SR);
+    assert!(v[end] >= AMP_FLOOR * 0.5 && v[end + 1] == 0.0);
+    assert!(v.iter().all(|x| *x == 0.0 || x.abs() >= f32::MIN_POSITIVE));
+}
+
+#[test]
+fn default_note_values_never_give_zero_attack_or_release() {
+    let p = EnvParams { bpm_sync: true, ..EnvParams::default() };
+    for bpm in [20.0, 120.0, 999.0] {
+        let q = p.resolved(bpm);
+        assert!(q.attack_ms > 0.0 && q.release_ms > 0.0 && q.decay_ms > 0.0, "{bpm} BPM: {:?}", q.times_ms());
+    }
+}
+
+// The fast paths (linear, whole exponents, the default 66.6 table) match the power curve.
+#[test]
+fn precomputed_curves_match_the_power_law() {
+    for c in [50.0, 66.6, 62.5, 69.81, 75.0, 87.5, 100.0, 62.0, 10.0] {
+        let p = EnvParams { attack_ms: 0.0, decay_ms: 100.0, sustain: 0.0, dec_curve: c, ..EnvParams::default() };
+        let v = run_env(&p, usize::MAX, ms(101.0));
+        for k in [10, 25, 50, 75, 90] {
+            let t = k as f32 / 100.0;
+            let want = 1.0 - curve_progress(t, c, false);
+            assert!(near(v[ms(k as f32)], want, 2e-4), "curve {c} at {t}: {} vs {want}", v[ms(k as f32)]);
+        }
+    }
+}
+
+fn macro_env_engine(mono: bool, dest: u32, amt: f32) -> BassSynthEngine {
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    e.set_param(2, if mono { 1.0 } else { 0.0 });
+    e.set_param(10, 1.0);
+    e.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, dest, amt, false);
+    run(&mut e, ms(50.0));
+    e
+}
+
+// DELAY modulation counts from note-on, poly and mono: the first sample already sees it.
+#[test]
+fn delay_modulation_holds_off_the_attack_from_note_on() {
+    for mono in [false, true] {
+        let mut e = macro_env_engine(mono, 215, 0.5); // ENV 2 DELAY + 1000 ms
+        e.set_param(210, 1.0);
+        e.note_on(45, 1.0);
+        run(&mut e, 1);
+        assert_eq!(e.voices[0].envs[1].value, 0.0, "mono {mono}: first sample delayed");
+        run(&mut e, ms(995.0) - 1);
+        assert_eq!(e.voices[0].envs[1].value, 0.0, "mono {mono}: still delayed at 995 ms");
+        run(&mut e, ms(10.0));
+        assert!(e.voices[0].envs[1].value > 0.99, "mono {mono}: attack done at 1005 ms");
+    }
+}
+
+// HOLD modulation applied mid-hold moves the end of the hold either way.
+#[test]
+fn hold_modulation_moves_a_running_hold() {
+    for (hold, amt, held) in [(100.0, 0.5, true), (1000.0, -0.5, false)] {
+        let mut e = BassSynthEngine::new(SR);
+        e.init_patch();
+        for (id, v) in [(220, 1.0), (221, hold), (222, 10.0), (223, 0.0)] {
+            e.set_param(id, v);
+        }
+        e.note_on(45, 1.0);
+        run(&mut e, ms(10.0));
+        assert_eq!(e.voices[0].envs[2].value, 1.0, "holding");
+        e.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, 221, amt, false);
+        e.set_param(10, 1.0);
+        run(&mut e, ms(200.0));
+        assert_eq!(e.voices[0].envs[2].value == 1.0, held, "hold {hold} ms modulated by {amt}");
+    }
+}
+
+fn old_log(ms: f32, lo: f32, hi: f32, o: f32) -> f32 {
+    let r = (hi / lo).ln();
+    lo * ((((ms.max(lo) / lo).ln() / r) + o).clamp(0.0, 1.0) * r).exp()
+}
+
+fn old_end(p: &EnvParams, field: u32, reach: f32) -> f32 {
+    match field {
+        F_ATTACK => old_log(p.attack_ms, 0.5, 5000.0, reach),
+        F_HOLD => (p.hold_ms + reach * 2000.0).clamp(0.0, 2000.0),
+        F_DECAY => old_log(p.decay_ms, 5.0, 8000.0, reach),
+        _ => old_log(p.release_ms, 5.0, 8000.0, reach),
+    }
+}
+
+fn time_of(p: &EnvParams, field: u32) -> f32 {
+    p.times_ms()[STAGE_FIELDS.iter().position(|&f| f == field).unwrap()]
+}
+
+// Matrix rows on envelope times keep the old reach: at full source they land where the old log law did.
+#[test]
+fn factory_env_time_rows_keep_their_old_reach() {
+    let mut e = BassSynthEngine::new(SR);
+    let mut rows = 0;
+    for i in 0..NUM_PRESETS {
+        let p = load_preset(i);
+        e.apply_preset(i);
+        for (n, md) in p.mods.iter().enumerate() {
+            let Some((env, k)) = env_of(md.dest).filter(|&(_, k)| STAGE_FIELDS.contains(&k)) else { continue };
+            let reach = if md.bipolar { 0.5 * md.amt } else { md.amt };
+            let ep = e.env_params[env];
+            let slot = &e.mod_slots[n];
+            let mut m = [0.0; ENV_MOD_FIELDS];
+            m[k as usize] = if slot.bipolar { 0.5 * slot.amount } else { slot.amount };
+            let (now, was) = (time_of(&ep.with_mod(&m), k), old_end(&ep, k, reach));
+            assert!((now - was).abs() <= 0.05 * was.max(1.0), "{} ENV {} field {k}: {now} ms vs old {was} ms", p.name, env + 1);
+            rows += 1;
+        }
+    }
+    assert!(rows > 0);
+    let kick = (0..NUM_PRESETS).find(|&i| load_preset(i).name == "Synth Kick").unwrap();
+    e.apply_preset(kick);
+    e.set_param(11, 1.0);
+    run(&mut e, ms(50.0));
+    e.note_on(36, 1.0);
+    run(&mut e, 64);
+    let v = &e.voices[voice_of(&e, 36)];
+    let dec = e.env_params[2].with_mod(&v.env_mod[2]).decay_ms;
+    assert!(near(dec, 412.0, 4.0), "Synth Kick ENV 3 decay at full MACRO 2: {dec} ms");
+}
+
+// A BSP5 bipolar macro→decay row keeps its old reach in one step, not doubled on top; other bipolar rows
+// double (BSP7); Lock Matrix keeps the loaded rows.
+#[test]
+fn bsp5_bipolar_env_time_row_keeps_its_reach() {
+    use crate::modulation::{ModSlot, ModSource};
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    e.mod_slots[0] = ModSlot::to(ModSource::Macro1, 212, 0.3, true);
+    e.mod_slots[1] = ModSlot::to(ModSource::Macro1, 202, 0.2, false);
+    e.mod_slots[2] = ModSlot::to(ModSource::Macro1, 118, 0.2, true);
+    let text = with_lines(&e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP5", 1), &[(212, 350.0)]);
+    let mut f = BassSynthEngine::new(SR);
+    assert!(f.import_patch(&text));
+    let ep = f.env_params[1];
+    assert_eq!(ep.decay_ms, 350.0);
+    let s = f.mod_slots[0];
+    assert!(s.bipolar && near(s.amount, 2.0 * legacy_mod_offset(&ep, F_DECAY, 0.3), 1e-6));
+    let top = ep.with_mod(&[0.0, 0.0, 0.5 * s.amount, 0.0, 0.0, 0.0, 0.0]).decay_ms;
+    assert!(near(top, old_log(350.0, 5.0, 8000.0, 0.3), 2.0), "full macro: {top} ms");
+    f.set_param(10, 1.0);
+    run(&mut f, ms(50.0));
+    f.note_on(45, 1.0);
+    run(&mut f, 64);
+    assert!(near(f.voices[0].env_mod[1][2], 0.5 * s.amount, 1e-5), "the matrix sweeps +amount/2 at full macro");
+    let uni = f.mod_slots[1].amount;
+    assert!(near(f.env_params[0].with_mod(&[0.0, 0.0, uni, 0.0, 0.0, 0.0, 0.0]).decay_ms, old_log(1000.0, 5.0, 8000.0, 0.2), 5.0));
+    assert!(near(f.mod_slots[2].amount, 0.4, 1e-6), "other bipolar rows double");
+
+    let mut g = BassSynthEngine::new(SR);
+    g.init_patch();
+    g.mod_slots[0] = ModSlot::to(ModSource::Macro2, 222, 0.7, false);
+    g.set_mod_locked(true);
+    assert!(g.import_patch(&text));
+    assert_eq!((g.mod_slots[0].dest, g.mod_slots[0].amount), (222, 0.7), "Lock Matrix keeps the rows");
+}
+
+// Old poly voices restarted from 0 on every reuse: migrated patches and presets get Voice Steal Retrigger.
+#[test]
+fn migrated_patches_restart_stolen_voices() {
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    let text = e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP5", 1);
+    for mono in [false, true] {
+        let mut f = BassSynthEngine::new(SR);
+        assert!(f.import_patch(&with_lines(&text, &[(2, if mono { 1.0 } else { 0.0 })])));
+        assert_eq!(f.get_param(extra_id(0, X_STEAL)), if mono { 0.0 } else { 1.0 }, "mono {mono}");
+        if mono {
+            continue;
+        }
+        f.set_param(2401, 2.0);
+        f.set_param(200, 20.0);
+        f.set_param(2410, 50.0);
+        for n in [45, 47] {
+            f.note_on(n, 1.0);
+            run(&mut f, ms(100.0));
+        }
+        f.note_on(49, 1.0);
+        run(&mut f, 1);
+        assert!(f.voices[voice_of(&f, 49)].envs[0].value < 0.05, "stolen voice restarts from 0");
+    }
+    for i in 0..NUM_PRESETS {
+        e.apply_preset(i);
+        assert_eq!(e.env_params.iter().all(|p| p.steal_restart), !e.mono_mode, "{}", load_preset(i).name);
+    }
+}
+
+// A NaN in an old patch's envelope line keeps the factory value and never reaches the audio.
+#[test]
+fn nan_envelope_lines_in_old_patches_are_ignored() {
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    let text = e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP5", 1);
+    for line in ["203=NaN", "2411=NaN", "206=NaN", "200=inf"] {
+        let id = line.split('=').next().unwrap();
+        let swap = |with: Option<&str>| -> String {
+            text.lines()
+                .filter_map(|l| if l.split('=').next() == Some(id) { with.map(str::to_string) } else { Some(l.to_string()) })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let mut absent = BassSynthEngine::new(SR);
+        assert!(absent.import_patch(&swap(None)));
+        let mut f = BassSynthEngine::new(SR);
+        assert!(f.import_patch(&swap(Some(line))));
+        let id: u32 = id.parse().unwrap();
+        assert_eq!(f.get_param(id), absent.get_param(id), "{line} reads as an absent line");
+        f.note_on(45, 1.0);
+        let (mut l, mut r) = (vec![0.0; ms(100.0)], vec![0.0; ms(100.0)]);
+        f.process_block(&mut l, &mut r);
+        f.note_off(45);
+        let (mut l2, mut r2) = (vec![0.0; ms(100.0)], vec![0.0; ms(100.0)]);
+        f.process_block(&mut l2, &mut r2);
+        assert!(l.iter().chain(&l2).all(|x| x.is_finite()), "{line}");
+        assert!(l.iter().any(|x| *x != 0.0), "{line}: still plays");
+    }
+}
+
+#[test]
+fn mod_ring_and_zoom_come_from_the_engine() {
+    let p = EnvParams { attack_ms: 1000.0, ..EnvParams::default() };
+    assert!(near(knob_mod_pos(1, &p, F_ATTACK, 0.0, 120.0), 0.5, 1e-5));
+    assert!(near(knob_mod_pos(1, &p, F_ATTACK, 0.25, 120.0), 0.75, 1e-5));
+    assert_eq!(knob_mod_pos(1, &p, F_ATTACK, 0.8, 120.0), 1.0);
+    assert!(near(knob_mod_pos(1, &p, F_DELAY, 0.25, 120.0), 0.25, 1e-6));
+    let b = EnvParams { bpm_sync: true, divs: [14, 0, 11, 20], ..EnvParams::default() };
+    let up = knob_mod_pos(1, &b, F_ATTACK, 0.1, 120.0);
+    let want = nearest_division(knob_to_ms(ms_to_knob(500.0) + 0.1), 120.0);
+    assert!(near(up, want as f32 / DIV_MAX as f32, 1e-6) && want > 14);
+
+    let auto = auto_view_ms(&p, 120.0);
+    assert!(near(zoom_view(&p, 120.0, 0.0, 80.0), auto * 0.5, 1e-3), "drag up zooms in");
+    assert!(near(zoom_view(&p, 120.0, 100.0, -80.0), 200.0, 1e-3), "drag down zooms out");
+    let mut out = vec![0.0; GRAPH_LEN];
+    graph(1, &p, 120.0, false, 2.0 * auto, &mut out);
+    assert!(near(out[GRAPH_HEADER + 10], 0.5, 1e-6) && out[2] == 2.0 * auto, "unlocked view keeps its width");
+}
+
+// Automation and MIDI see envelope times on the knob law and levels as drawn; readouts match the panel.
+#[test]
+fn param_meta_carries_the_envelope_taper() {
+    use crate::param_meta::{format_value, from_norm, meta, to_norm, Taper};
+    for env in 0..NUM_ENVS {
+        for f in [F_ATTACK, F_HOLD, F_DECAY, F_RELEASE] {
+            let m = meta(base_id(env) + f).unwrap();
+            assert_eq!(m.taper, Taper::Time5);
+            assert!(near(to_norm(m, 1000.0), 0.5, 1e-5) && near(from_norm(m, 0.25), 31.25, 1e-3));
+        }
+        assert_eq!(meta(base_id(env) + F_SUSTAIN).unwrap().taper, Taper::Level2);
+        assert_eq!(meta(extra_id(env, X_END)).unwrap().taper, Taper::Level2);
+    }
+    let m = meta(203).unwrap();
+    let (mut a, mut b) = (String::new(), String::new());
+    assert!(format_value(m, 0.5, &mut a));
+    knob_readout(0, &EnvParams::default(), F_SUSTAIN, 0.5, false, &mut b);
+    assert_eq!(a, b);
+    for n in [0.0, 0.3, 0.77, 1.0] {
+        assert!(near(to_norm(m, from_norm(m, n)), n, 1e-5));
     }
 }
