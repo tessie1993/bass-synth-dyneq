@@ -36,20 +36,6 @@ export const seqSameNotes = (a, b) => {
   return true;
 };
 
-// Pad names for the key column: { names: Map(pitch -> name), track } while a DRUM KIT track is the target, else null.
-let _seqRollPads = null;
-const _seqRollPadsSubs = new Set();
-export function seqSetRollPads(pads) {
-  _seqRollPads = pads && pads.names ? pads : null;
-  _seqRollPadsSubs.forEach((fn) => fn());
-}
-export function seqRollPads() {
-  return _seqRollPads;
-}
-export function seqOnRollPads(fn) {
-  _seqRollPadsSubs.add(fn);
-}
-
 export function createSeqContext(parent, engine, kit) {
   const syncers = new Map();
   const reg = (id, fn) => {
@@ -99,12 +85,21 @@ export function createSeqContext(parent, engine, kit) {
   const withArrows = (sel) => {
     const w = seqEl('div', 'sq-arrow-sel');
     const step = (d) => {
-      const n = sel.options.length;
+      const opts = Array.from(sel.options);
+      const ok = (o) => !o.disabled && o.value !== '' && !o.value.startsWith('a:');
+      const n = opts.length;
       let i = sel.selectedIndex;
+      // a bank select rests on its title row: start from the bank that title names
+      if (sel.value === '') {
+        const title = opts[0].textContent.replace(/ \*$/, '');
+        const at = opts.findIndex((o) => ok(o) && o.textContent === title);
+        if (at >= 0) i = at;
+      }
       for (let k = 0; k < n; k++) {
         i = (i + d + n) % n;
-        if (!sel.options[i].disabled && sel.options[i].value !== '') break;
+        if (ok(opts[i])) break;
       }
+      if (!ok(opts[i])) return;
       sel.selectedIndex = i;
       sel.dispatchEvent(new Event('change'));
     };
@@ -265,13 +260,16 @@ export function createSeqContext(parent, engine, kit) {
       const n = window.prompt(`${what} bank name`, sqState(k, 0) && !bankNames(k, 0).includes(title()) ? title() : 'My ' + what + ' Bank');
       if (n && n.trim() && sq('seq_bank_save', k, engine.seqTextIn(n.trim()))) say(`${what} bank "${n.trim()}" saved`);
     } else if (v === 'a:delete') {
-      say(sq('seq_bank_delete', k) ? 'User bank deleted' : 'Load one of your own banks first');
+      if (!bankNames(k, 1).includes(title())) say('Load one of your own banks first');
+      else if (window.confirm(`Delete the ${what.toLowerCase()} bank \"${title()}\"?`)) say(sq('seq_bank_delete', k) ? 'User bank deleted' : 'Load one of your own banks first');
     }
     save();
   }
 
   // ---------- engine events ----------
   let pullQueued = false;
+  let bankDirty = 0;
+  let bankSyncQueued = false;
   function syncAll() {
     syncers.forEach((fns) => fns.forEach((fn) => fn()));
     if (ctx.pullBanks) ctx.pullBanks();
@@ -296,26 +294,32 @@ export function createSeqContext(parent, engine, kit) {
         return;
       }
       const k = sq('seq_edit', id, val);
-      if (k === 1) {
-        if (ctx.syncArpBank) ctx.syncArpBank();
-      } else if (k === 2) {
-        if (ctx.syncClipBank) ctx.syncClipBank();
-      }
-      if (k) save();
+      if (!k) return;
+      bankDirty |= k;
+      save();
+      if (bankSyncQueued) return;
+      bankSyncQueued = true;
+      requestAnimationFrame(() => {
+        bankSyncQueued = false;
+        const d = bankDirty;
+        bankDirty = 0;
+        if (d & 1 && ctx.syncArpBank) ctx.syncArpBank();
+        if (d & 2 && ctx.syncClipBank) ctx.syncClipBank();
+      });
     });
     engine.on('refresh', syncAll);
     engine.on('preset', syncAll);
     if (ctx.initClip) ctx.initClip();
     dawReadBytes(SEQ_STORE_FILE)
       .then((buf) => {
-        if (!buf || !engine.seqBlobLoad(new Uint8Array(buf))) return;
-        if (ctx.onStoreLoaded) ctx.onStoreLoaded();
-      })
-      .catch(() => {})
-      .then(() => {
+        if (buf) {
+          if (!engine.seqBlobLoad(new Uint8Array(buf))) throw new Error('unreadable bank store');
+          if (ctx.onStoreLoaded) ctx.onStoreLoaded();
+        }
         storeReady = true;
         save();
-      });
+      })
+      .catch(() => say('Saved banks could not be read: changes will not be stored this session'));
   }
 
   const ctx = {

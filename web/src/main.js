@@ -512,7 +512,8 @@ function bootstrapBassSynthApp() {
   }
 
   // The open page lives in the URL hash: reload keeps it, and the browser Back button steps through pages.
-  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'rec'];
+  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'arp', 'clip', 'eq', 'rec'];
+  const navPage = (tab) => (tab === 'arp' || tab === 'clip' ? 'seq' : tab);
   function readNavHash() {
     const h = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
     return NAV_TABS.includes(h) ? h : '';
@@ -796,11 +797,11 @@ function bootstrapBassSynthApp() {
         shell: { makeCollapsible, cardStore, openSheet, setGroupExclusive },
         setView,
         getView: () => currentView,
-        onNavPage: (tab, changed, fromHistory) => {
+        onNavPage: (tab, changed, fromHistory, hashTab) => {
           // The tab bar is sticky, so its own rect cannot tell where it rests: measure from the header above it.
           const top = headerEl.getBoundingClientRect().bottom + window.scrollY;
           if (changed && window.scrollY > top) window.scrollTo(0, Math.max(0, Math.ceil(top)));
-          if (changed && !fromHistory) writeNavHash(tab, true);
+          if (changed && !fromHistory) writeNavHash(hashTab || tab, true);
           syncNavGroups(tab);
         },
       };
@@ -816,7 +817,7 @@ function bootstrapBassSynthApp() {
       window.addEventListener('popstate', () => {
         synthUi.setSubTab(readNavHash() || 'osc', true);
       });
-      syncNavGroups(readNavHash() || 'osc');
+      syncNavGroups(navPage(readNavHash() || 'osc'));
       const phoneLandscape = window.matchMedia('(max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape)');
       const phonePortrait = window.matchMedia('(max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape)))');
       const syncNavH = () => {

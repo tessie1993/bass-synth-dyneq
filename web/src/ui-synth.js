@@ -1006,6 +1006,7 @@ export function mountSynthUi(container, engine) {
   const pageOfTab = (id) => SUBTAB_PAGE[id] || id;
   let activeSubTab = 'osc';
   let seqUi;
+  let navSwitching = false;
 
   function currentTab() {
     const app = window.__BASS_SYNTH_APP__;
@@ -1026,11 +1027,15 @@ export function mountSynthUi(container, engine) {
     } else {
       root.dataset.subtab = page;
       markTab(valid);
-      if (page === 'seq' && seqUi) seqUi.showMode(valid === 'arp' ? 'arp' : 'clip');
+      if (page === 'seq' && seqUi) {
+        navSwitching = true;
+        seqUi.showMode(valid === 'arp' ? 'arp' : 'clip');
+        navSwitching = false;
+      }
       if (app && app.setView && app.getView && app.getView() === 'eq') app.setView('synth');
     }
     activeSubTab = valid;
-    if (app && app.onNavPage) app.onNavPage(page, changed, !!fromHistory);
+    if (app && app.onNavPage) app.onNavPage(page, changed, !!fromHistory, valid);
   }
 
   function onViewChange(view) {
@@ -2846,9 +2851,8 @@ export function mountSynthUi(container, engine) {
   mountClipUi(seqUi);
   // the page's own ARP / CLIP tabs keep the nav subtab on the same screen
   seqUi.onModeChange = (mode) => {
-    if (pageOfTab(activeSubTab) !== 'seq') return;
-    activeSubTab = mode;
-    markTab(mode);
+    if (navSwitching || pageOfTab(activeSubTab) !== 'seq' || mode === activeSubTab) return;
+    setSubTab(mode);
   };
   seqUi.start();
   mountLibrary(seqUi, engine);

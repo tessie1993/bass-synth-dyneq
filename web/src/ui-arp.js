@@ -14,6 +14,7 @@ export function mountArpUi(ctx) {
   const arpPanes = seqEl('div', 'sq-arp-panes');
   arpEl.appendChild(arpPanes);
 
+  const ARP_RATE_IDS = [SEQ_ID.ARP_RATE_HZ_MODE, SEQ_ID.ARP_RATE, SEQ_ID.ARP_RATE_HZ, SEQ_ID.ARP_TRIP, SEQ_ID.ARP_DOT];
   const rateText = (ids) => {
     const [mode, idx, hz, trip, dot] = ids;
     if (gp(mode) >= 0.5) return gp(hz).toFixed(gp(hz) < 10 ? 2 : 1) + ' Hz';
@@ -21,8 +22,8 @@ export function mountArpUi(ctx) {
   };
   const arpSlotLabel = (i) => {
     const p = (id) => slotVal(SEQ_ARP, i, id);
-    const rate = p(1901) >= 0.5 ? p(1903).toFixed(1) + ' Hz' : SEQ_RATE_NAMES[p(1902) | 0] + (p(1904) >= 0.5 ? 'T' : '') + (p(1905) >= 0.5 ? '.' : '');
-    return { name: slotName(SEQ_ARP, i) || SEQ_SHAPE_NAMES[p(1900) | 0] || 'Up', rate };
+    const rate = p(SEQ_ID.ARP_RATE_HZ_MODE) >= 0.5 ? p(SEQ_ID.ARP_RATE_HZ).toFixed(1) + ' Hz' : SEQ_RATE_NAMES[p(SEQ_ID.ARP_RATE) | 0] + (p(SEQ_ID.ARP_TRIP) >= 0.5 ? 'T' : '') + (p(SEQ_ID.ARP_DOT) >= 0.5 ? '.' : '');
+    return { name: slotName(SEQ_ARP, i) || SEQ_SHAPE_NAMES[p(SEQ_ID.ARP_SHAPE) | 0] || 'Up', rate };
   };
 
   // GLOBAL
@@ -86,9 +87,9 @@ export function mountArpUi(ctx) {
     dotBtn.classList.toggle('is-active', gp(SEQ_ID.ARP_DOT) >= 0.5);
     tripBtn.disabled = hz;
     dotBtn.disabled = hz;
-    rateVal.textContent = rateText([1901, 1902, 1903, 1904, 1905]);
+    rateVal.textContent = rateText(ARP_RATE_IDS);
   };
-  [1901, 1902, 1903, 1904, 1905].forEach((id) => reg(id, syncRate));
+  ARP_RATE_IDS.forEach((id) => reg(id, syncRate));
   arpPanes.appendChild(aPattern.el);
 
   // TRANSPOSE

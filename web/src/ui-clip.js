@@ -11,7 +11,7 @@ import {
   SEQ_CLIP_FEEL_NAMES,
   SEQ_QUANT_NAMES,
 } from './seq-data.js';
-import { SEQ_CLIP, seqEl, seqBtn, seqClone, seqSameNotes, seqRollPads, seqOnRollPads } from './ui-seq.js';
+import { SEQ_CLIP, seqEl, seqBtn, seqClone, seqSameNotes } from './ui-seq.js';
 
 const SEQ_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SEQ_IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
@@ -291,10 +291,8 @@ export function mountClipUi(ctx) {
     );
     const notes = () => cur().notes;
 
-    const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p).concat(seqRollPads() ? Array.from(seqRollPads().names.keys()) : []))).sort((a, b) => b - a);
+    const rowsFolded = () => Array.from(new Set(notes().map((n) => n.p))).sort((a, b) => b - a);
     const geom = () => {
-      KEYS_W = seqRollPads() ? 88 : 40;
-      canvas.dataset.pads = seqRollPads() ? '1' : '0';
       const r = canvas.getBoundingClientRect();
       const w = r.width || 300;
       const h = r.height || 260;
@@ -398,19 +396,6 @@ export function mountClipUi(ctx) {
         c.fillRect(KEYS_W, y, g.gw, rh);
         c.fillStyle = 'rgba(0,0,0,0.28)';
         c.fillRect(KEYS_W, y + rh - 1, g.gw, 1);
-        const padName = seqRollPads() ? seqRollPads().names.get(p) : null;
-        if (seqRollPads()) {
-          c.fillStyle = padName ? '#2a4250' : '#1a2229';
-          c.fillRect(0, y, KEYS_W - 1, rh - 1);
-          c.save();
-          c.beginPath();
-          c.rect(0, y, KEYS_W - 2, rh);
-          c.clip();
-          c.fillStyle = padName ? '#eefdff' : '#6f8491';
-          if (padName || p % 12 === 0 || rh >= 18) c.fillText(padName || seqNoteName(p), 3, y + rh / 2 + 0.5);
-          c.restore();
-          continue;
-        }
         c.fillStyle = black ? '#1a2229' : '#c3d5df';
         c.fillRect(0, y, KEYS_W - 1, rh - 1);
         if (p % 12 === 0 || g.rows || rh >= 18) {
@@ -1017,10 +1002,6 @@ export function mountClipUi(ctx) {
   })();
 
   gridSel.addEventListener('change', () => roll.draw());
-  seqOnRollPads(() => {
-    foldBtn.title = seqRollPads() ? 'Show only the pads in use' : 'Show only the notes in use';
-    roll.refit();
-  });
   foldBtn.addEventListener('click', () => {
     const on = !foldBtn.classList.contains('is-active');
     foldBtn.classList.toggle('is-active', on);

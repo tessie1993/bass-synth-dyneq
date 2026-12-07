@@ -38,7 +38,6 @@ MODULE_ORDER = [
     "daw-library.js",
     "ui-inst-common.js",
     "ui-warp.js",
-    "ui-clip-editor.js",
     "ui-lfo.js",
     "seq-data.js",
     "ui-seq.js",
