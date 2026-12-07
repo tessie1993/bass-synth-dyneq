@@ -173,15 +173,10 @@ export function mountClipUi(ctx) {
     const s = cur();
     const flat = [];
     s.notes.forEach((n) => flat.push(n.s, n.l, n.p, n.v, n.m ? 1 : 0));
-    engine.seqNumsIn(flat);
-    const packed = engine.seqNumsOut(sq('seq_notes_live', s.notes.length));
-    if (s.notes.length > SEQ_CLIP_NOTES) reloadView();
     if (undo) engine.pushUndo();
-    ctx.clipWriting = true;
-    packed.forEach((v, i) => {
-      if (gp(SEQ_ID.CLIP_NOTE_BASE + i) !== v) engine.setParam(SEQ_ID.CLIP_NOTE_BASE + i, v, false);
-    });
-    ctx.clipWriting = false;
+    engine.seqNumsIn(flat);
+    engine.seqApply('seq_apply_notes', s.notes.length);
+    if (s.notes.length > SEQ_CLIP_NOTES) reloadView();
     syncClipBank();
     save();
   }
@@ -1475,17 +1470,9 @@ export function mountClipUi(ctx) {
   }
   reg(SEQ_ID.CLIP_PLAY, syncClipBank);
   reg(SEQ_ID.CLIP_LENGTH, () => roll.draw());
-  let sawClipActive = false;
   function renderFrame(t) {
     if (!t || t.length < 832) return;
     const pos = t[830];
-    const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
-    if (pos >= 0) sawClipActive = true;
-    if (playing && sawClipActive && pos < 0 && engine.getStatus && engine.getStatus().running) {
-      sawClipActive = false;
-      engine.setParam(SEQ_ID.CLIP_PLAY, 0, false);
-    }
-    if (!playing) sawClipActive = false;
     if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
     }

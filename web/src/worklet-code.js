@@ -44,6 +44,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       this.memory = this.exports.memory;
       const sr = typeof sampleRate === 'number' ? sampleRate : 44100;
       this.ptr = this.exports.engine_create(sr);
+      this.hasNotices = typeof this.exports.engine_param_notice === 'function';
       this._paramIds();
       this._bindMemory();
       if (this.pendingSnapshot) {
@@ -400,6 +401,15 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       }
     }
     if (this.capturing) this._postCapture(false);
+
+    if (this.hasNotices) {
+      let pairs = null;
+      for (let id = this.exports.engine_param_notice(this.ptr); id >= 0; id = this.exports.engine_param_notice(this.ptr)) {
+        if (!pairs) pairs = [];
+        pairs.push(id, this.exports.engine_get_param(this.ptr, id));
+      }
+      if (pairs) this.port.postMessage({ type: 'paramNotice', pairs });
+    }
 
     this.blockCounter++;
     if (this.blockCounter >= this.telemetryEvery) {

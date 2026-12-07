@@ -425,6 +425,8 @@ export class BassSynthAudioEngine {
             this._sessionResolve(msg);
           } else if (msg.type === 'capture') {
             this._captureBlock(msg);
+          } else if (msg.type === 'paramNotice' && Array.isArray(msg.pairs)) {
+            this._applyParamNotices(msg.pairs);
           }
           if (msg.type === 'telemetry' && msg.session) this._sessionStateBuf = msg.session;
           if (msg.type === 'telemetry') this._instStateBuf = msg.inst || null;
@@ -493,6 +495,7 @@ export class BassSynthAudioEngine {
         outR.set(heap.subarray(rOff, rOff + n));
       }
       if (this._rec && this._rec.mode === 'script') this._captureDrainShadow();
+      this._drainParamNotices();
       blockCount++;
       if (blockCount >= every) {
         blockCount = 0;
@@ -597,6 +600,31 @@ export class BassSynthAudioEngine {
     this._emit('param', numId, finalVal);
     if (numId >= 400 && numId < 800) {
       this._emit('refresh');
+    }
+  }
+
+  // Params the playing engine changed by itself (a clip that ends stops the transport), as [id, value, ...]
+  // from the worklet: mirrored to the main-thread engine and the cache, then announced.
+  _applyParamNotices(pairs) {
+    for (let i = 0; i + 1 < pairs.length; i += 2) {
+      const id = pairs[i];
+      if (this._shadowExports && this._shadowPtr) {
+        this._shadowExports.engine_set_param(this._shadowPtr, id, pairs[i + 1]);
+        this._params[id] = this._shadowExports.engine_get_param(this._shadowPtr, id);
+      } else {
+        this._params[id] = pairs[i + 1];
+      }
+      this._emit('param', id, this._params[id]);
+    }
+  }
+
+  // The same when the main-thread engine is the one playing (ScriptProcessor fallback).
+  _drainParamNotices() {
+    const ex = this._shadowExports;
+    if (!ex || !this._shadowPtr || typeof ex.engine_param_notice !== 'function') return;
+    for (let id = ex.engine_param_notice(this._shadowPtr); id >= 0; id = ex.engine_param_notice(this._shadowPtr)) {
+      this._params[id] = ex.engine_get_param(this._shadowPtr, id);
+      this._emit('param', id, this._params[id]);
     }
   }
 
@@ -2370,6 +2398,14 @@ export class BassSynthAudioEngine {
     if (!this._seqPullIds) this._seqPullIds = Array.from(this.seqNumsOut(this.seqCall('seq_pull_ids')));
     const vals = this._seqPullIds.map((id) => this.getParam(id));
     return !!(vals.length && this.seqNumsIn(vals) && this.seqCall('seq_pull', vals.length));
+  }
+
+  // Runs a bank call that writes engine parameters (seq_apply_slot, seq_apply_notes) on the main-thread engine
+  // and mirrors what it changed to the cache, the worklet and listeners.
+  seqApply(fn, ...args) {
+    const sx = this._seqEx();
+    if (!sx || typeof sx[fn] !== 'function') return 0;
+    return this._shadowEdit((ex, p) => ex[fn](this._seqHost, p, ...args), false) || 0;
   }
 
   // [{ name, mask }] of the engine's scales; mask bit k = pitch class k above the key.

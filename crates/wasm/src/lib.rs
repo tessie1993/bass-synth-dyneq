@@ -23,6 +23,7 @@ use bass_synth_dsp::BassSynthEngine;
 
 mod capture;
 mod matrix;
+mod notices;
 mod tables;
 mod ui_law;
 
