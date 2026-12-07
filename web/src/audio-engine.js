@@ -22,6 +22,7 @@ export const LFO_OP = Object.freeze({
   Paint: 0, AddPoint: 1, RemovePoints: 2, MovePoint: 3, CurveDrag: 4, CurveReset: 5, FlipH: 6, FlipV: 7, Shift: 8,
   SnapAll: 9, Grid: 10, Select: 11, SelectRect: 12, Random: 13, Loopback: 14, LoopbackAtSelection: 15,
   ClearLoopback: 16, StartAtSelection: 17, WavetableToLfo: 18, AssignBus: 19, Default: 20, SetSync: 21,
+  ToggleRateOpt: 22,
 });
 const LFO_VIEW_HEADER = 10;
 const LFO_VIEW_STRIDE = 11;
@@ -1059,6 +1060,12 @@ export class BassSynthAudioEngine {
     return ex ? Array.from(this._lfoExt(ex.engine_lfo_sync_beats(this._shadowPtr))) : [];
   }
 
+  // Sync divisions DELAY and RISE step through with BPM on (value v > 0 is entry v - 1).
+  lfoTimeDivs() {
+    const ex = this._lfoEx();
+    return ex ? Array.from(this._lfoExt(ex.engine_lfo_time_divs(this._shadowPtr))) : [];
+  }
+
   // Synced-rate menu of LFO l: { list: [[div, tripDot]], cur }.
   lfoRateMenu(l) {
     const ex = this._lfoEx();
@@ -1098,6 +1105,18 @@ export class BassSynthAudioEngine {
   lfoNextBusParam(l, skip = 0) {
     const ex = this._lfoEx();
     return ex ? ex.engine_lfo_next_bus_param(this._shadowPtr, l, skip) : 0;
+  }
+
+  // Bus number (1-based) of matrix destination id on LFO l, or 0.
+  lfoBusOfParam(l, id) {
+    const ex = this._lfoEx();
+    return ex ? ex.engine_lfo_bus_of_param(l, id) : 0;
+  }
+
+  // True when LFO l's depth / skew / steps / invert change its shape.
+  lfoExtrasActive(l) {
+    const ex = this._lfoEx();
+    return !!ex && ex.engine_lfo_extras_active(this._shadowPtr, l) > 0;
   }
 
   // --- Factory LFO shapes: generated and loaded by the engine; JS only lists them ---

@@ -13,8 +13,8 @@ use bass_synth_dsp::envelope;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
 use bass_synth_dsp::matrix::serum_source;
 use bass_synth_dsp::modulation::{
-    is_mod_dest, lfo_param_id, mod_slot_param_id, MOD_SLOT_AUX_CURVE_BASE, MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS,
-    NUM_MACROS, NUM_MOD_SLOTS,
+    is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
+    MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use bass_synth_dsp::wavetable::table_from_frames;
 
@@ -796,7 +796,8 @@ const IGNORED_KEYS: [&str; 19] = [
 /// (division index, exact)
 pub fn ref_sync_division(rate: f64) -> (usize, bool) {
     let j = 14.0 * fm::pow(jmax(0.0, rate) / 100.0, 0.25);
-    let beats = fm::pow(2.0, 7.0 - j);
+    // between steps the knob shows the slower value (floor): 0.125 (j = 1.75) is 16 bars
+    let beats = fm::pow(2.0, 7.0 - fm::floor(j + 1e-4));
     let (mut best, mut best_err) = (4, f64::INFINITY);
     for (i, &b) in bass_synth_dsp::modulation::SYNC_BEATS.iter().enumerate() {
         if i == 6 || i == 8 {
@@ -2126,16 +2127,20 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
                 );
             }
         } else {
-            let hz = rate * if x10 { 10.0 } else { 1.0 };
-            ctx.set(lfo_param_id(l, 3), jclamp(hz, 0.05, 1000.0));
+            // the same knob law: 100 * knob^4 Hz, x10 as the switch
+            let lo = LFO_MIN_HZ as f64;
+            ctx.set(lfo_param_id(l, 3), jclamp(rate, lo, LFO_KNOB_MAX_HZ as f64));
             if pp.has("kParamRate") {
-                if hz < 0.05 {
-                    ctx.approx(&rate_path, "rate below 0.05 Hz raised to 0.05 Hz");
+                if rate < lo {
+                    ctx.approx(&rate_path, "rate below 0.01 Hz raised to 0.01 Hz");
                 } else {
                     ctx.applied();
                 }
             }
         }
+        ctx.set(1790 + l as u32, if x10 { 4.0 } else { 0.0 });
+        // DELAY and RISE arrive in seconds
+        ctx.set(3722 + 4 * l as u32, 0.0);
         for key in ["kParamBeatSync", "kParamTriplets", "kParamDotted", "kParamRate10x"] {
             if pp.has(key) {
                 ctx.applied();

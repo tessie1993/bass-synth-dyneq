@@ -4,7 +4,8 @@
 use crate::math::Rng;
 use crate::modulation::{
     bend_segment, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_BUSSES,
-    LFO_BUS_PARAM_BASE, LFO_MAX_HZ, LFO_MAX_POINTS, LFO_MIN_HZ, NUM_LFOS, SYNC_BEATS,
+    LFO_BUS_PARAM_BASE, LFO_KNOB_MAX_HZ, LFO_MAX_HZ, LFO_MAX_POINTS, LFO_MIN_HZ, NUM_LFOS, SYNC_BEATS,
+    nearest_time_div,
 };
 use crate::wavetable::{NUM_WT_BANKS, WT_FRAMES, WT_SIZE};
 use crate::BassSynthEngine;
@@ -111,15 +112,17 @@ pub enum LfoEditOp {
     AssignBus = 19,
     Default = 20,
     SetSync = 21,
+    /// Flips rate option bit a[0]: 1 TRIP values, 2 DOT values, 4 Hz x10.
+    ToggleRateOpt = 22,
 }
 
 impl LfoEditOp {
     pub fn from_u32(v: u32) -> Option<Self> {
         use LfoEditOp::*;
-        const ALL: [LfoEditOp; 22] = [
+        const ALL: [LfoEditOp; 23] = [
             Paint, AddPoint, RemovePoints, MovePoint, CurveDrag, CurveReset, FlipH, FlipV, Shift, SnapAll, Grid, Select,
             SelectRect, Random, Loopback, LoopbackAtSelection, ClearLoopback, StartAtSelection, WavetableToLfo, AssignBus,
-            Default, SetSync,
+            Default, SetSync, ToggleRateOpt,
         ];
         ALL.get(v as usize).copied()
     }
@@ -346,8 +349,21 @@ pub fn remove_points(g: &LfoGraph, sel: u64) -> Option<LfoGraph> {
     to_graph(&buf, g)
 }
 
-/// Moves point `i` to (x, y) and the other selected points by the same offset; x stays between neighbours.
-pub fn move_points(g: &LfoGraph, i: usize, x: f32, y: f32, sel: u64) -> Option<LfoGraph> {
+/// Weight of selected point `k` in a relative (Cmd/Ctrl) drag of point `i`: 1 at `i`, falling linearly
+/// with x distance to 0.5 at the farthest selected point.
+pub fn relative_weight(g: &LfoGraph, i: usize, k: usize, sel: u64) -> f32 {
+    let n = g.len();
+    let far = (0..n).filter(|&j| sel & (1 << j) != 0).map(|j| (g.x[j] - g.x[i]).abs()).fold(0.0_f32, f32::max);
+    if far <= EPS {
+        1.0
+    } else {
+        1.0 - 0.5 * (g.x[k] - g.x[i]).abs() / far
+    }
+}
+
+/// Moves point `i` to (x, y) and the other selected points by the same offset, or with `relative` by
+/// that offset times `relative_weight`; x stays between neighbours.
+pub fn move_points(g: &LfoGraph, i: usize, x: f32, y: f32, sel: u64, relative: bool) -> Option<LfoGraph> {
     let n = g.len();
     if i >= n {
         return None;
@@ -364,9 +380,10 @@ pub fn move_points(g: &LfoGraph, i: usize, x: f32, y: f32, sel: u64) -> Option<L
         if sel & (1 << k) == 0 {
             continue;
         }
-        o.y[k] = (g.y[k] + dy).clamp(0.0, 1.0);
+        let w = if relative { relative_weight(g, i, k, sel) } else { 1.0 };
+        o.y[k] = (g.y[k] + dy * w).clamp(0.0, 1.0);
         if k > 0 && k + 1 < n {
-            o.x[k] = (g.x[k] + dx).clamp(o.x[k - 1], o.x[k + 1]);
+            o.x[k] = (g.x[k] + dx * w).clamp(o.x[k - 1], o.x[k + 1]);
         }
     }
     o.x[i] = nx;
@@ -578,7 +595,7 @@ pub fn rate_menu(p: &LfoParams, out: &mut [(u8, u8)]) -> (usize, usize) {
 
 /// The synced rate nearest `hz` at `bpm`, among straight values and the TRIP / DOT values `rate_opts` offers.
 pub fn nearest_sync(hz: f32, bpm: f32, rate_opts: u8) -> (u8, u8) {
-    let beats = (bpm.clamp(40.0, 240.0) / 60.0) / hz.max(1e-6);
+    let beats = (bpm.max(1.0) / 60.0) / hz.max(1e-6);
     let mut best = (0, 0, f32::INFINITY);
     for d in RATE_DIVS {
         for td in 0..3u8 {
@@ -667,7 +684,7 @@ impl BassSynthEngine {
             LfoEditOp::MovePoint => {
                 let x = snap(fin(a[1], 0.0, 1.0), a[3], g.grid_x);
                 let y = snap(fin(a[2], 0.0, 1.0), a[3], g.grid_y);
-                self.lfo_store_opt(lfo, move_points(&g, idx(a[0]), x, y, self.lfo_sel[lfo]), false)
+                self.lfo_store_opt(lfo, move_points(&g, idx(a[0]), x, y, self.lfo_sel[lfo], a[4] >= 0.5), false)
             }
             LfoEditOp::CurveDrag => self.lfo_store_opt(lfo, curve_drag(&g, idx(a[0]), a[1], a[2] >= 0.5), false),
             LfoEditOp::CurveReset => {
@@ -735,13 +752,32 @@ impl BassSynthEngine {
                 if p.bpm_sync == on {
                     return EDIT_UNCHANGED;
                 }
+                // DELAY and RISE keep their length: note values with BPM on, ms with it off
+                let (delay_s, rise_s) = p.timing_secs(bpm, None);
                 if on {
                     (p.sync_div, p.trip_dot) = nearest_sync(LfoState::effective_rate_hz(p, bpm) / p.rate_scale, bpm, p.rate_opts);
+                    p.delay_div = nearest_time_div(delay_s, bpm);
+                    p.rise_div = nearest_time_div(rise_s, bpm);
+                    p.timing_sync = true;
                 } else {
-                    p.rate_hz = (LfoState::effective_rate_hz(p, bpm) / (p.hz_scale() * p.rate_scale)).clamp(LFO_MIN_HZ, LFO_MAX_HZ);
+                    let hz = (LfoState::effective_rate_hz(p, bpm) / p.rate_scale).clamp(LFO_MIN_HZ, LFO_MAX_HZ);
+                    let x10 = hz > LFO_KNOB_MAX_HZ;
+                    p.rate_opts = if x10 { p.rate_opts | 4 } else { p.rate_opts & !4 };
+                    p.rate_hz = if x10 { hz / 10.0 } else { hz };
+                    p.delay_ms = (delay_s * 1000.0).min(2000.0);
+                    p.rise_ms = (rise_s * 1000.0).min(4000.0);
                 }
                 p.bpm_sync = on;
                 1
+            }
+            LfoEditOp::ToggleRateOpt => {
+                let bit = a[0] as u8;
+                if !matches!(bit, 1 | 2 | 4) {
+                    return EDIT_REJECTED;
+                }
+                let p = &mut self.lfo_params[lfo];
+                p.rate_opts ^= bit;
+                p.rate_opts as i32 + 1
             }
             LfoEditOp::Default => {
                 self.lfo_sel[lfo] = 0;
@@ -839,6 +875,16 @@ impl BassSynthEngine {
         LFO_BUS_PARAM_BASE + 8 * lfo as u32 + bus.saturating_sub(1) as u32
     }
 
+    /// Bus number (1-based) of the matrix destination `id` on LFO `lfo`; 0 when `id` is not one of its busses.
+    pub fn lfo_bus_of_param(lfo: usize, id: u32) -> u8 {
+        let base = Self::lfo_bus_param(lfo, 1);
+        if lfo < NUM_LFOS && (base..base + LFO_BUSSES as u32).contains(&id) {
+            (id - base + 1) as u8
+        } else {
+            0
+        }
+    }
+
     /// Lowest and highest offset the matrix can put on each bus of `lfo`.
     pub fn lfo_bus_ranges(&self, lfo: usize) -> [(f32, f32); LFO_BUSSES] {
         let mut r = [(0.0_f32, 0.0_f32); LFO_BUSSES];
@@ -933,6 +979,7 @@ impl BassSynthEngine {
             .chain(1360 + 4 * l..1364 + 4 * l)
             .chain(1700 + 8 * l..1708 + 8 * l)
             .chain([1780 + l, 1790 + l])
+            .chain(3720 + 4 * l..3723 + 4 * l)
             .chain(1200 + 16 * l..1216 + 16 * l);
         let mut n = 0;
         for (o, id) in out.iter_mut().zip(ids) {
@@ -1099,9 +1146,9 @@ mod tests {
         let (o, at) = add_point(&tri, 0.25, 0.9).unwrap();
         assert_eq!(at, 1);
         assert_eq!(xs(&o)[1], (0.25, 0.9));
-        let m = move_points(&o, 1, 0.8, 0.1, 0).unwrap();
+        let m = move_points(&o, 1, 0.8, 0.1, 0, false).unwrap();
         assert_eq!(xs(&m)[1], (0.5, 0.1));
-        let both = move_points(&o, 1, 0.2, 0.8, 0b100).unwrap();
+        let both = move_points(&o, 1, 0.2, 0.8, 0b100, false).unwrap();
         assert!((both.x[2] - 0.45).abs() < 1e-6 && (both.y[2] - 0.9).abs() < 1e-6);
         assert_eq!(remove_points(&o, 0b10).unwrap(), tri);
         assert!(remove_points(&o, 0b1).is_none());

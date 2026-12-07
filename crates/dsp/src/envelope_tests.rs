@@ -450,7 +450,7 @@ fn lfo_after_second_note(mono: bool, legato: bool, trig: f32, lfo_mono: bool) ->
     run(&mut e, ms(30.0));
     e.note_on(52, 1.0);
     let v = voice_of(&e, 52);
-    (e.voices[v].lfos[0].phase, e.mono_lfos[0].phase, e.lfo_free_phase[0])
+    (e.voices[v].lfos[0].phase as f32, e.mono_lfos[0].phase as f32, e.lfo_free_phase[0] as f32)
 }
 
 // RETRIG restarts on a new note and not on a legato one; ENVELOPE mode is the same one-shot.
@@ -475,13 +475,14 @@ fn mono_lfo_restarts_on_new_voices_not_on_legato_notes() {
     }
 }
 
-// FREE follows the shared clock and never resets on note-on.
+// FREE follows the shared clock (offset by PHASE, here 0.25) and never resets on note-on.
 #[test]
 fn free_lfo_never_resets_on_note_on() {
     for mono in [true, false] {
         for legato in [true, false] {
             let (phase, _, clock) = lfo_after_second_note(mono, legato, 0.0, false);
-            assert!(phase != 0.25 && near(phase, clock, 2e-3), "mono {mono} legato {legato}: {phase} vs {clock}");
+            let want = (clock + 0.25).fract();
+            assert!(phase != 0.25 && near(phase, want, 2e-3), "mono {mono} legato {legato}: {phase} vs {want}");
         }
     }
 }

@@ -962,11 +962,8 @@ fn n03_lfo_shape_controls_are_destinations() {
     assert!(lfo_level(239.0, 0.25, 0.3) < 0.1, "1 s rise fades the shape in");
     let mut m = [0.0; 12];
     m[..4].copy_from_slice(&[1.0, 0.0, 1.0, 1.0]);
-    let q = lfo_with_mod(&LfoParams::default(), &m);
-    assert!(
-        q.smooth == 1.0 && q.delay_ms == 2000.0 && q.rise_ms == 4000.0,
-        "100% spans each knob"
-    );
+    let q = LfoParams { bpm_sync: false, ..LfoParams::default() };
+    assert_eq!(q.timing_secs(120.0, Some(&m)), (2.0, 4.0), "100% spans each knob");
 }
 
 #[test]
