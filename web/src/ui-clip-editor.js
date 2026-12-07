@@ -677,14 +677,14 @@ export function openClipEditor(ctx, id) {
     const it = I();
     if (!it) return;
     const c = it.clip;
-    const name = icEl('input', 'ce-name arr-menu-input');
+    const name = icEl('input', 'ce-name ce-input');
     name.type = 'text';
     name.value = c.name;
     name.setAttribute('aria-label', 'Clip name');
     name.addEventListener('change', () => name.value.trim() && ctx.renameItem(I(), name.value.trim()));
-    const sw = icEl('div', 'arr-swatches ce-swatches');
+    const sw = icEl('div', 'ce-swatches');
     [null, ...ctx.colors].forEach((col) => {
-      const b = icBtn(col ? '' : 'TRACK', 'arr-swatch' + (col ? '' : ' arr-swatch-track') + ((c.color || null) === col ? ' is-active' : ''), async () => {
+      const b = icBtn(col ? '' : 'TRACK', 'ce-swatch' + (col ? '' : ' ce-swatch-track') + ((c.color || null) === col ? ' is-active' : ''), async () => {
         await ctx.colourItems([I()], col);
         tabs.refresh();
         draw();
@@ -782,14 +782,6 @@ export function openClipEditor(ctx, id) {
   root.appendChild(tabs);
 
   // ---------- life cycle ----------
-  const onHist = () => {
-    if (closed) return;
-    if (!I()) return sheet.close();
-    syncMarkers().then(() => {
-      tabs.refresh();
-      draw();
-    });
-  };
   async function syncMarkers() {
     const it = I();
     if (!it) return;
@@ -806,14 +798,12 @@ export function openClipEditor(ctx, id) {
     if (ctx.isPlaying()) draw();
     raf = requestAnimationFrame(tick);
   };
-  window.addEventListener('arrange-history', onHist);
   const sheet = openSheet({
     title: 'AUDIO CLIP',
     content: root,
     onClose: () => {
       closed = true;
       cancelAnimationFrame(raf);
-      window.removeEventListener('arrange-history', onHist);
       if (warpPanel && warpPanel.destroy) warpPanel.destroy();
       ctx.draw();
     },

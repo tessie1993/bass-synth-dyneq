@@ -454,6 +454,42 @@ impl Coef {
     }
 }
 
+/// Cutoff tolerance for reusing cached coefficients, in semitones. 0.001 st is 0.1 cent, far below the
+/// ~5 cent pitch just-noticeable difference, so a cache hit cannot be heard as a cutoff error.
+const CUTOFF_EPS_ST: f32 = 1e-3;
+
+/// Coefficients last handed to the channels, with the inputs they were derived from. Recomputing them
+/// costs a `powf`, up to two `exp2`s and up to two `tan`s per voice per sample; a hit is a handful of
+/// compares. The cutoff input is kept in semitones (keytrack + modulation) so checking it needs no
+/// transcendental either.
+#[derive(Clone, Copy, Debug)]
+struct CoefCache {
+    mod_st: f32,
+    cutoff_hz: f32,
+    res: f32,
+    var: f32,
+    drive: f32,
+    sr: f32,
+    pan_oct: f32,
+    c_l: Coef,
+    c_r: Coef,
+}
+
+impl CoefCache {
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn matches(&self, mod_st: f32, cutoff_hz: f32, res: f32, var: f32, drive: f32, sr: f32, pan_oct: f32) -> bool {
+        // A NaN modulation never matches, so it falls back to recomputing every sample.
+        (mod_st - self.mod_st).abs() <= CUTOFF_EPS_ST
+            && cutoff_hz == self.cutoff_hz
+            && res == self.res
+            && var == self.var
+            && drive == self.drive
+            && sr == self.sr
+            && pan_oct == self.pan_oct
+    }
+}
+
 #[derive(Clone)]
 struct Chan {
     svf: [SvfCore; 8],
@@ -1297,6 +1333,7 @@ impl Chan {
 pub struct StereoSynthFilter {
     l: Chan,
     r: Chan,
+    coef: Option<CoefCache>,
 }
 
 impl StereoSynthFilter {
@@ -1304,6 +1341,7 @@ impl StereoSynthFilter {
         Self {
             l: Chan::new(),
             r: Chan::new(),
+            coef: None,
         }
     }
 
@@ -1352,7 +1390,7 @@ impl StereoSynthFilter {
         }
 
         let kt_st = (note_midi - 48.0) * params.keytrack;
-        let base = params.cutoff_hz * semitones_to_ratio(kt_st + cutoff_mod_oct * 12.0);
+        let mod_st = kt_st + cutoff_mod_oct * 12.0;
         let res = (params.resonance + res_mod).clamp(0.0, 0.98);
         let fat_drive = if (params.kind as usize) < LEGACY_TYPES {
             params.fat
@@ -1369,26 +1407,50 @@ impl StereoSynthFilter {
         let x_l = (in_l * g_in * pre_drive).tanh();
         let x_r = (in_r * g_in * pre_drive).tanh();
 
-        let top = sample_rate * 0.44;
         let pan_oct = (extra.pan.clamp(0.0, 1.0) - 0.5) * 2.0 * PAN_RANGE_OCT;
         let var = params.fat;
-        let c_l = Coef::new(
-            (base * (-pan_oct).exp2()).clamp(22.0, top),
-            res,
-            var,
-            params.drive,
-            sample_rate,
-        );
-        let c_r = if pan_oct == 0.0 {
-            c_l
-        } else {
-            Coef::new(
-                (base * pan_oct.exp2()).clamp(22.0, top),
-                res,
-                var,
-                params.drive,
-                sample_rate,
-            )
+        let cached = match &self.coef {
+            Some(c) if c.matches(mod_st, params.cutoff_hz, res, var, params.drive, sample_rate, pan_oct) => {
+                Some((c.c_l, c.c_r))
+            }
+            _ => None,
+        };
+        let (c_l, c_r) = match cached {
+            Some(pair) => pair,
+            None => {
+                let base = params.cutoff_hz * semitones_to_ratio(mod_st);
+                let top = sample_rate * 0.44;
+                let c_l = Coef::new(
+                    (base * (-pan_oct).exp2()).clamp(22.0, top),
+                    res,
+                    var,
+                    params.drive,
+                    sample_rate,
+                );
+                let c_r = if pan_oct == 0.0 {
+                    c_l
+                } else {
+                    Coef::new(
+                        (base * pan_oct.exp2()).clamp(22.0, top),
+                        res,
+                        var,
+                        params.drive,
+                        sample_rate,
+                    )
+                };
+                self.coef = Some(CoefCache {
+                    mod_st,
+                    cutoff_hz: params.cutoff_hz,
+                    res,
+                    var,
+                    drive: params.drive,
+                    sr: sample_rate,
+                    pan_oct,
+                    c_l,
+                    c_r,
+                });
+                (c_l, c_r)
+            }
         };
         let wet_l = soft_limit(self.l.tick(params.kind, x_l, &c_l, params.fat) * g_out);
         let wet_r = soft_limit(self.r.tick(params.kind, x_r, &c_r, params.fat) * g_out);
