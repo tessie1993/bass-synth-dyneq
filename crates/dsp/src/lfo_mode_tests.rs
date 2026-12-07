@@ -54,7 +54,7 @@ fn lfo_y_sources_follow_the_existing_ids() {
         assert_eq!((s as u8, s.kind()), (62 + i, SourceKind::LfoY(i as usize)));
         assert_eq!(s.kind().lfo(), Some(i as usize));
     }
-    assert_eq!(ModSource::from_u8(61), ModSource::None);
+    assert_eq!(ModSource::from_u8(61), ModSource::Filter2, "51..=61 stay the matrix sources before LFO Y");
     assert_eq!(ModSource::from_u8(72), ModSource::None);
     let mut e = eng();
     e.set_param(800, 71.0);

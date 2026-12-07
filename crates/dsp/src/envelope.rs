@@ -691,10 +691,10 @@ impl LegacyEnvs {
     }
 }
 
-/// Old matrix depth on an envelope field, as a Serum depth with the same full-scale endpoint: times
-/// moved along a log law (attack 0.5..5000 ms, decay and release 5..8000 ms), hold linearly over
-/// 0..2000 ms and the curve offset by `4^(2m)`. Sustain and delay keep their linear law.
-pub fn legacy_mod_amount(p: &EnvParams, field: u32, amt: f32) -> f32 {
+/// Knob offset that reaches, at full source, where an old matrix depth `amt` took an envelope field:
+/// times moved along a log law (attack 0.5..5000 ms, decay and release 5..8000 ms), hold linearly over
+/// 0..2000 ms and the curve offset by `4^(2m)`. Sustain and delay keep their linear law. Unclamped.
+pub fn legacy_mod_offset(p: &EnvParams, field: u32, amt: f32) -> f32 {
     if !amt.is_finite() {
         return 0.0;
     }
@@ -711,16 +711,24 @@ pub fn legacy_mod_amount(p: &EnvParams, field: u32, amt: f32) -> f32 {
         F_CURVE => 0.5 * amt,
         _ => amt,
     }
-    .clamp(-1.0, 1.0)
 }
 
-/// Converts the depth of every matrix slot aimed at an envelope field (old patches and factory presets).
-pub fn migrate_legacy_mods(slots: &mut [crate::modulation::ModSlot], envs: &[EnvParams; NUM_ENVS]) {
-    for s in slots {
-        if let Some((i, k)) = env_of(s.dest) {
-            s.amount = legacy_mod_amount(&envs[i], k, s.amount);
+/// Rows aimed at an envelope field in an old patch or factory preset get the depth that reaches the
+/// old law's full-scale endpoint, in the current convention (a bipolar row sweeps +/-amount/2), clamped
+/// once. `old_bipolar`: bipolar depths are still the pre-BSP7 +/-amount; otherwise they are already
+/// doubled, as factory rows are. Returns the rows converted (bit per slot).
+pub fn migrate_legacy_mods(slots: &mut [crate::modulation::ModSlot], envs: &[EnvParams; NUM_ENVS], old_bipolar: bool) -> u64 {
+    let mut rows = 0u64;
+    for (n, s) in slots.iter_mut().enumerate() {
+        let Some((i, k)) = env_of(s.dest) else { continue };
+        let reach = if s.bipolar && !old_bipolar { 0.5 * s.amount } else { s.amount };
+        let off = legacy_mod_offset(&envs[i], k, reach);
+        s.amount = (if s.bipolar { 2.0 * off } else { off }).clamp(-1.0, 1.0);
+        if n < 64 {
+            rows |= 1 << n;
         }
     }
+    rows
 }
 
 // ---- Panel: knobs, readouts, graph, curve handles ----

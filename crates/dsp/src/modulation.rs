@@ -104,6 +104,11 @@ pub fn mod_slot_param_id(slot: usize, k: u32) -> u32 {
     }
 }
 
+/// Any parameter of a matrix row: the 8 slot fields, OUTPUT and the aux CRV.
+pub fn is_matrix_param(id: u32) -> bool {
+    matches!(id, 800..=1055 | 1820..=1851 | 2360..=2391 | 3000..=3319)
+}
+
 /// (slot, field) of a matrix slot parameter id in 800..=1055 or 3000..=3255.
 pub fn mod_slot_field(id: u32) -> (usize, u32) {
     if id >= MOD_SLOT_PARAM_BASE_HI {
@@ -1077,6 +1082,17 @@ pub enum ModSource {
     EqLevel6 = 48,
     EqLevel7 = 49,
     EqInput = 50,
+    PolyAftertouch = 51,
+    NoteExprX = 52,
+    NoteExprY = 53,
+    VoiceIndex = 54,
+    OscA = 55,
+    OscB = 56,
+    OscC = 57,
+    Sub = 58,
+    Noise = 59,
+    Filter1 = 60,
+    Filter2 = 61,
     LfoY1 = 62,
     LfoY2 = 63,
     LfoY3 = 64,
@@ -1090,6 +1106,8 @@ pub enum ModSource {
 }
 
 pub const NUM_MOD_SOURCES: usize = 72;
+/// Audio outputs a voice reports as sources: OSC A/B/C, SUB, NOISE, FILTER 1/2.
+pub const NUM_FOLLOW_SOURCES: usize = 7;
 /// Source id of LFO 1's second output ("LFO n Y"): the Path curve's x, the chaos attractor's second axis.
 pub const LFO_Y_SOURCE_BASE: u8 = 62;
 
@@ -1112,6 +1130,12 @@ pub enum SourceKind {
     ActiveVoices,
     /// Dynamic EQ: band gain reduction 0..6, band detector level 7..13, input level 14.
     Eq(usize),
+    PolyAftertouch,
+    /// Per-note expression: 0 = X (per-note bend, centre 0.5), 1 = Y (slide).
+    NoteExpr(usize),
+    VoiceIndex,
+    /// A voice output, its last sample: OSC A/B/C, SUB, NOISE, FILTER 1/2.
+    Follow(usize),
     LfoY(usize),
 }
 
@@ -1146,15 +1170,20 @@ impl ModSource {
             33 => SourceKind::ReleaseVelocity,
             34 => SourceKind::Fixed,
             n @ 36..=50 => SourceKind::Eq(n as usize - 36),
+            51 => SourceKind::PolyAftertouch,
+            n @ 52..=53 => SourceKind::NoteExpr(n as usize - 52),
+            54 => SourceKind::VoiceIndex,
+            n @ 55..=61 => SourceKind::Follow(n as usize - 55),
             n @ 62..=71 => SourceKind::LfoY(n as usize - 62),
             35 => SourceKind::ActiveVoices,
             _ => SourceKind::None,
         }
     }
 
-    /// Sources that are -1..1 and rest at 0; the slot's uni/bi switch does not remap them.
+    /// Signed sources: -1..1 (stored as 0.5 + x / 2), resting at 0 so a row adds nothing at rest. Pitch bend,
+    /// MPE X and the oscillator / filter outputs.
     pub fn is_bipolar(self) -> bool {
-        self == Self::PitchBend
+        matches!(self.kind(), SourceKind::PitchBend | SourceKind::NoteExpr(0) | SourceKind::Follow(_))
     }
 }
 
@@ -1211,6 +1240,17 @@ impl ModSource {
             48 => Self::EqLevel6,
             49 => Self::EqLevel7,
             50 => Self::EqInput,
+            51 => Self::PolyAftertouch,
+            52 => Self::NoteExprX,
+            53 => Self::NoteExprY,
+            54 => Self::VoiceIndex,
+            55 => Self::OscA,
+            56 => Self::OscB,
+            57 => Self::OscC,
+            58 => Self::Sub,
+            59 => Self::Noise,
+            60 => Self::Filter1,
+            61 => Self::Filter2,
             62 => Self::LfoY1,
             63 => Self::LfoY2,
             64 => Self::LfoY3,
@@ -1300,7 +1340,7 @@ pub fn is_mod_dest(id: u32) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModSlot {
     pub source: ModSource,
     pub dest: u32,

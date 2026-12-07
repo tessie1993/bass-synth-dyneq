@@ -816,7 +816,8 @@ impl OscState {
             return (0.0, 0.0);
         }
         let level = (params.level + level_mod).clamp(0.0, 1.25);
-        if level <= 1e-5 && params.route != OscRoute::None && !self.key_tap {
+        // A level held at zero by modulation keeps the phase running, so audio-rate level modulation stays AM
+        if level <= 1e-5 && level_mod == 0.0 && params.route != OscRoute::None && !self.key_tap {
             self.last_mono = 0.0;
             return (0.0, 0.0);
         }

@@ -15,8 +15,9 @@ pub struct Mod {
 const fn m(src: S, dest: u32, amt: f32) -> Mod {
     Mod { src, dest, amt, bipolar: false, aux: S::None }
 }
+/// Bipolar rows were voiced when a bipolar row swept +/-amt; the sweep is now +/-amt/2, so they store twice that.
 const fn mb(src: S, dest: u32, amt: f32) -> Mod {
-    Mod { src, dest, amt, bipolar: true, aux: S::None }
+    Mod { src, dest, amt: (2.0 * amt).clamp(-1.0, 1.0), bipolar: true, aux: S::None }
 }
 const fn ma(src: S, aux: S, dest: u32, amt: f32) -> Mod {
     Mod { src, dest, amt, bipolar: false, aux }

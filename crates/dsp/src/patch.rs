@@ -2,7 +2,9 @@
 
 use crate::BassSynthEngine;
 
-pub const PATCH_MAGIC: &str = "BSP6";
+/// BSP7: a bipolar matrix row sweeps +/-AMOUNT/2 (older: +/-AMOUNT). BSP6: Serum 2 envelopes.
+pub const PATCH_MAGIC: &str = "BSP7";
+const PATCH_MAGIC_V6: &str = "BSP6";
 const PATCH_MAGIC_V5: &str = "BSP5";
 const PATCH_MAGIC_V4: &str = "BSP4";
 const PATCH_MAGIC_V3: &str = "BSP3";
@@ -70,7 +72,24 @@ impl BassSynthEngine {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
         }
+        for (i, pair) in self.mod_curves.iter().enumerate() {
+            for (tag, c) in ['C', 'A'].into_iter().zip(pair) {
+                if *c != crate::matrix::ModCurve::default() {
+                    let _ = writeln!(out, "M{}{}={}", tag, i, c.to_text());
+                }
+            }
+        }
         out
+    }
+
+    /// Keeps the reach of bipolar rows saved before BSP7 (+/-AMOUNT) now that a bipolar row sweeps +/-AMOUNT/2.
+    pub fn mod_bipolar_upgrade(&mut self) {
+        if self.mod_locked {
+            return;
+        }
+        for slot in self.mod_slots.iter_mut().filter(|s| s.bipolar) {
+            slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
+        }
     }
 
     /// Returns false (leaving the engine untouched) when the text is not a patch.
@@ -80,8 +99,9 @@ impl BassSynthEngine {
         let v1 = magic == Some(PATCH_MAGIC_V1);
         let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
         let v3 = magic == Some(PATCH_MAGIC_V3);
-        let pre_serum_env = magic != Some(PATCH_MAGIC);
-        if !legacy && !v3 && ![PATCH_MAGIC, PATCH_MAGIC_V4, PATCH_MAGIC_V5].map(Some).contains(&magic) {
+        let current = magic == Some(PATCH_MAGIC);
+        let pre_serum_env = !current && magic != Some(PATCH_MAGIC_V6);
+        if !legacy && !v3 && ![PATCH_MAGIC, PATCH_MAGIC_V4, PATCH_MAGIC_V5, PATCH_MAGIC_V6].map(Some).contains(&magic) {
             return false;
         }
         self.all_notes_off();
@@ -95,8 +115,10 @@ impl BassSynthEngine {
         self.fx.sc.reset_params();
         self.arp_params.lane = crate::arp::ArpLane::default();
         self.osc_coarse_st = [0.0; 3];
-        for slot in &mut self.mod_slots[32..] {
-            *slot = crate::modulation::ModSlot::default();
+        if !self.mod_locked {
+            for slot in &mut self.mod_slots[32..] {
+                *slot = crate::modulation::ModSlot::default();
+            }
         }
         let mut legacy_sidechain = 0u32;
         let mut reference_seq = false;
@@ -104,6 +126,10 @@ impl BassSynthEngine {
         let mut old_envs = crate::envelope::LegacyEnvs::factory_init();
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
+            if let Some(m) = k.trim().strip_prefix('M') {
+                self.import_mod_curve_line(m, v);
+                continue;
+            }
             if let Some(lfo) = k.trim().strip_prefix('L') {
                 if let (Ok(i), Some(g)) = (lfo.parse::<usize>(), crate::modulation::LfoGraph::from_text(v)) {
                     if let Some(l) = self.lfo_params.get_mut(i) {
@@ -159,15 +185,26 @@ impl BassSynthEngine {
                 slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
             }
         }
+        // Rows on envelope fields get the old law's reach in the current convention in one step (bipolar
+        // rows included); every other bipolar row before BSP7 doubles its depth.
+        let env_rows = if pre_serum_env && !self.mod_locked {
+            crate::envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, true)
+        } else {
+            0
+        };
+        if !current && !self.mod_locked {
+            for (i, slot) in self.mod_slots.iter_mut().enumerate() {
+                if slot.bipolar && env_rows & (1 << i) == 0 {
+                    slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
+                }
+            }
+        }
         if legacy {
             // Glide was a time constant and BLEND was the side level with the center at full.
             self.glide_ms = (self.glide_ms * crate::LEGACY_GLIDE_SCALE).min(crate::MAX_GLIDE_MS);
             for o in &mut self.osc_params {
                 o.blend = o.blend.clamp(0.1, 1.0) * 0.75;
             }
-        }
-        if pre_serum_env {
-            crate::envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params);
         }
         self.eq.reset();
         self.fx.reset();

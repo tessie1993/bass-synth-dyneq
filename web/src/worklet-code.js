@@ -175,7 +175,13 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const rsCurve = includeBands ? this._collectRsCurve() : null;
     const session = this._sessionState();
     const inst = this._instState();
-    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, session, inst });
+    let modView = null;
+    if (typeof this.exports.mod_view === 'function') {
+      const n = this.exports.mod_view(this.ptr);
+      const p = this.exports.engine_ext_pcm_ptr(this.ptr) >>> 2;
+      modView = this._bindMemory().slice(p, p + n);
+    }
+    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, session, inst, modView });
   }
 
   // Every param id, from the engine's param table (rows of 8 numbers, id first)
@@ -304,6 +310,30 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         }
         break;
       }
+      case 'modCurves': {
+        const curves = msg.curves;
+        if (!Array.isArray(curves) || typeof this.exports.mod_curve_set !== 'function') break;
+        const plain = new Float32Array([0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0]);
+        const dst = this.exports.engine_ext_pcm_ptr(this.ptr) >>> 2;
+        for (let k = 0; k < curves.length; k++) {
+          const blob = curves[k] || plain;
+          this._bindMemory().set(blob, dst);
+          this.exports.mod_curve_set(this.ptr, k >> 1, k & 1, blob.length);
+        }
+        break;
+      }
+      case 'modFlags':
+        if (typeof this.exports.mod_lock_set === 'function') {
+          this.exports.mod_lock_set(this.ptr, msg.lock ? 1 : 0);
+          this.exports.mod_pref_set(this.ptr, 0, msg.limitDepth ? 1 : 0);
+          this.exports.mod_pref_set(this.ptr, 1, msg.exprYBi ? 1 : 0);
+        }
+        break;
+      case 'noteExpr':
+        if (typeof this.exports.engine_note_expression === 'function') {
+          this.exports.engine_note_expression(this.ptr, msg.note >>> 0, msg.kind >>> 0, msg.value);
+        }
+        break;
       case 'factoryLoad':
         if (msg.kind === 'clip' && typeof this.exports.engine_factory_clip_load === 'function') {
           this.exports.engine_factory_clip_load(this.ptr, msg.index >>> 0, msg.transpose | 0);
