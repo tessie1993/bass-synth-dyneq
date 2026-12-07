@@ -1355,6 +1355,7 @@ export function createKnob(container, opts) {
       : (min + max) * 0.5;
   let currentVal = Number.isFinite(options.value) ? options.value : defaultVal;
   let modRange = null; // engine mod view entry: { lo, hi, cur, active } in knob fractions from the value
+  let modColor = null;
   const accentColor = options.color || '#2ba6e1';
   const size = options.size || 46;
   const bipolar = min < 0 && max > 0;
@@ -1657,10 +1658,11 @@ export function createKnob(container, opts) {
     },
     setModulation(m, color) {
       const c = color || '#2ba6e1';
-      const same = (a, b) => (!a && !b) || (a && b && a.lo === b.lo && a.hi === b.hi && a.cur === b.cur && a.active === b.active);
-      if (same(m, modRange) && c === modRing.getAttribute('stroke')) return;
+      const eq = (x, y) => x === y || (x !== x && y !== y);
+      const same = (a, b) => (!a && !b) || (a && b && eq(a.lo, b.lo) && eq(a.hi, b.hi) && eq(a.cur, b.cur) && a.active === b.active);
+      if (same(m, modRange) && c === modColor) return;
       modRange = m ? { lo: m.lo, hi: m.hi, cur: m.cur, active: m.active } : null;
-      modRing.setAttribute('stroke', c);
+      if (c !== modColor) modRing.setAttribute('stroke', (modColor = c));
       render();
     },
     dial: dialWrap,

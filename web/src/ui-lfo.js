@@ -1262,7 +1262,7 @@ export function mountLfoPanel(kit) {
     } else {
       syncShared();
     }
-    drawAll();
+    if (card.offsetParent !== null) drawAll();
   }
 
   syncShared();

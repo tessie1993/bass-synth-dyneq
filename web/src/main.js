@@ -838,16 +838,17 @@ function bootstrapBassSynthApp() {
       synthUi.onViewChange(currentView);
 
       const renderLoop = () => {
+        rafId = requestAnimationFrame(renderLoop);
+        if (document.hidden) return;
         const telemetry = engine.getTelemetry();
-        if (synthUi) synthUi.renderFrame(telemetry);
-        if (eqUi) eqUi.renderFrame(telemetry);
+        if (synthUi && currentView !== 'eq') synthUi.renderFrame(telemetry);
+        if (eqUi && currentView !== 'synth') eqUi.renderFrame(telemetry);
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
         if (telemetry && telemetry.length > TELE.meterOutR) {
           const peak = Math.max(Math.abs(telemetry[TELE.meterOutL] || 0), Math.abs(telemetry[TELE.meterOutR] || 0));
           const pct = Math.max(0, Math.min(100, peak * 100));
           meterFill.style.width = `${pct.toFixed(1)}%`;
         }
-        rafId = requestAnimationFrame(renderLoop);
       };
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(renderLoop);

@@ -1923,6 +1923,7 @@ export function mountSynthUi(container, engine) {
       envDirty = false;
       for (let i = 0; i < envKnobs.length; i++) envKnobs[i]();
     }
+    if (envCanvas.offsetParent === null) return;
     const ctx = envCanvas.getContext('2d');
     const d = engine.envGraph(activeEnvIdx, envBeatGrid);
     if (!ctx || !d || d.length < G_POLY) return;
@@ -2829,6 +2830,7 @@ export function mountSynthUi(container, engine) {
   const scopeCanvas = fxRack.scopeCanvas;
 
   const drawScope = (telemetry) => {
+    if (scopeCanvas.offsetParent === null) return;
     const ctx = scopeCanvas.getContext('2d');
     if (!ctx) return;
     const w = scopeCanvas.width;

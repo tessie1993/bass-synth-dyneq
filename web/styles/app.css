@@ -3109,7 +3109,7 @@ button.pg-strip-head { cursor: pointer; }
 /* ===== BEGIN modulation routing: source drag, control menu, source window (ui-synth.js) ===== */
 .s2-mod-source { touch-action: manipulation; }
 .knob-label.s2-mod-source[data-count]::after { right: -15px; }
-.synth-rack[data-subtab="mod"] .synth-page-area:not(:has(.s2-panel[data-section="mod"])) { display: none; }
+.synth-rack[data-subtab="mod"] .synth-page-area { display: none; }
 .s2-mod-source.is-drag-origin { outline: 2px solid var(--drag-color, #2ba6e1); outline-offset: 1px; }
 .s2-drag-ghost { transform: translate(-50%, calc(-100% - 28px)); padding: 8px 12px; font-size: 13px; white-space: nowrap; }
 .s2-drag-ghost.is-over::after { content: ' +'; }
