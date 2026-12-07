@@ -103,6 +103,11 @@ pub fn mod_slot_param_id(slot: usize, k: u32) -> u32 {
     }
 }
 
+/// Any parameter of a matrix row: the 8 slot fields, OUTPUT and the aux CRV.
+pub fn is_matrix_param(id: u32) -> bool {
+    matches!(id, 800..=1055 | 1820..=1851 | 2360..=2391 | 3000..=3319)
+}
+
 /// (slot, field) of a matrix slot parameter id in 800..=1055 or 3000..=3255.
 pub fn mod_slot_field(id: u32) -> (usize, u32) {
     if id >= MOD_SLOT_PARAM_BASE_HI {
@@ -1327,7 +1332,7 @@ pub enum SourceKind {
     /// Per-note expression: 0 = X (per-note bend, centre 0.5), 1 = Y (slide).
     NoteExpr(usize),
     VoiceIndex,
-    /// Level of a voice output, updated at control rate: OSC A/B/C, SUB, NOISE, FILTER 1/2.
+    /// A voice output, its last sample: OSC A/B/C, SUB, NOISE, FILTER 1/2.
     Follow(usize),
     LfoY(usize),
 }
@@ -1373,9 +1378,10 @@ impl ModSource {
         }
     }
 
-    /// Sources that are -1..1 and rest at 0; the slot's uni/bi switch does not remap them.
+    /// Signed sources: -1..1 (stored as 0.5 + x / 2), resting at 0 so a row adds nothing at rest. Pitch bend,
+    /// MPE X and the oscillator / filter outputs.
     pub fn is_bipolar(self) -> bool {
-        self == Self::PitchBend
+        matches!(self.kind(), SourceKind::PitchBend | SourceKind::NoteExpr(0) | SourceKind::Follow(_))
     }
 }
 
@@ -1532,7 +1538,7 @@ pub fn is_mod_dest(id: u32) -> bool {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModSlot {
     pub source: ModSource,
     pub dest: u32,

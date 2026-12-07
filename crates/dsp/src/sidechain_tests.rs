@@ -569,7 +569,7 @@ fn sidechain_params_are_matrix_destinations() {
     }
     let s = [(10, 1.0), (2054, 1.0), (sc(12, 0), 2.0), (sc(12, 12), 0.0)];
     let mut e = eng(&s);
-    for (id, v) in [(800, 8.0), (801, sc(12, 12) as f32), (802, 1.0), (803, 1.0)] {
+    for (id, v) in [(800, 8.0), (801, sc(12, 12) as f32), (802, 1.0), (803, 0.0)] {
         e.set_param(id, v);
     }
     e.note_on(45, 1.0);

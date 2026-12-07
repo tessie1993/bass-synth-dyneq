@@ -322,6 +322,13 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
         }
         break;
       }
+      case 'modFlags':
+        if (typeof this.exports.mod_lock_set === 'function') {
+          this.exports.mod_lock_set(this.ptr, msg.lock ? 1 : 0);
+          this.exports.mod_pref_set(this.ptr, 0, msg.limitDepth ? 1 : 0);
+          this.exports.mod_pref_set(this.ptr, 1, msg.exprYBi ? 1 : 0);
+        }
+        break;
       case 'noteExpr':
         if (typeof this.exports.engine_note_expression === 'function') {
           this.exports.engine_note_expression(this.ptr, msg.note >>> 0, msg.kind >>> 0, msg.value);

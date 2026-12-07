@@ -236,6 +236,7 @@ export function mountSynthUi(container, engine) {
   const MATRIX_ERRORS = {
     '-1': `All ${MOD_SLOT_COUNT} matrix slots are in use`,
     '-5': 'Every LFO is already in use',
+    '-7': 'The matrix is locked (MENU → Lock Matrix)',
   };
   function matrixOp(fn, args, opts) {
     const r = engine.matrixOp(fn, args, opts);

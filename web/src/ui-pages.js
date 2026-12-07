@@ -948,11 +948,23 @@ export function buildMatrixPage(ctx) {
   cols.forEach(([t, k]) => head.appendChild(pgEl('span', `pg-mtx-h pg-mtx-c-${k}`, t)));
   const menuSel = pgEl('select', 's2-select pg-mtx-menu');
   menuSel.setAttribute('aria-label', 'Matrix menu');
-  [['', 'MENU ▾'], ['src', 'Sort by Source'], ['dst', 'Sort by Destination'], ['vib', 'Create Vibrato (unused LFO → Pitch via Wheel)'], ['clear', 'Remove empty rows']].forEach(([v, t]) => {
+  const flagOpts = {};
+  [
+    ['', 'MENU ▾'], ['src', 'Sort by Source'], ['dst', 'Sort by Destination'], ['vib', 'Create Vibrato (unused LFO → Pitch via Wheel)'],
+    ['clear', 'Remove empty rows'], ['lock', 'Lock Matrix'], ['limitDepth', 'Limit Mod depth on drop'], ['exprYBi', 'MPE Expr Y acts bi-directional'],
+  ].forEach(([v, t]) => {
     const o = pgEl('option', '', t);
     o.value = v;
+    if (v === 'lock' || v === 'limitDepth' || v === 'exprYBi') flagOpts[v] = [o, t];
     menuSel.appendChild(o);
   });
+  const syncFlags = () => {
+    Object.keys(flagOpts).forEach((k) => {
+      const [o, t] = flagOpts[k];
+      o.textContent = `${engine.getMatrixFlag(k) ? '✓ ' : ''}${t}`;
+    });
+    card.classList.toggle('is-locked', engine.getMatrixFlag('lock'));
+  };
   const title = pgEl('span', 'pg-mtx-title');
   const bar = pgEl('div', 's2-panel-head pg-mtx-bar');
   bar.appendChild(title);
@@ -1183,7 +1195,7 @@ export function buildMatrixPage(ctx) {
   const createVibrato = () => {
     const r = engine.matrixOp('mod_vibrato', [], { undo: true, curves: true });
     if (r === null || r < 0) {
-      if (ctx.showToast) ctx.showToast(r === -5 ? 'No unused LFO' : 'No free matrix slot');
+      if (ctx.showToast) ctx.showToast(r === -5 ? 'No unused LFO' : r === -7 ? 'The matrix is locked' : 'No free matrix slot');
       return;
     }
     expanded.add(r >> 4);
@@ -1216,12 +1228,16 @@ export function buildMatrixPage(ctx) {
     menuSel.value = '';
     if (v === 'src' || v === 'dst') sortRows(v);
     else if (v === 'vib') createVibrato();
-    else if (v === 'clear') {
+    else if (flagOpts[v]) {
+      engine.setMatrixFlag(v, !engine.getMatrixFlag(v));
+      syncFlags();
+    } else if (v === 'clear') {
       added.clear();
       syncRows();
     }
   });
 
+  syncFlags();
   syncRows();
   return { el: card, sync: syncRows, redraw: () => outGraphs.forEach((fn) => fn()) };
 }

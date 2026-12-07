@@ -2,7 +2,9 @@
 
 use crate::BassSynthEngine;
 
-pub const PATCH_MAGIC: &str = "BSP5";
+/// BSP6: a bipolar matrix row sweeps +/-AMOUNT/2 (BSP5 and older: +/-AMOUNT).
+pub const PATCH_MAGIC: &str = "BSP6";
+const PATCH_MAGIC_V5: &str = "BSP5";
 const PATCH_MAGIC_V4: &str = "BSP4";
 const PATCH_MAGIC_V3: &str = "BSP3";
 const PATCH_MAGIC_V1: &str = "BSP1";
@@ -78,6 +80,16 @@ impl BassSynthEngine {
         out
     }
 
+    /// Keeps the reach of bipolar rows saved before BSP6 (+/-AMOUNT) now that a bipolar row sweeps +/-AMOUNT/2.
+    pub fn mod_bipolar_upgrade(&mut self) {
+        if self.mod_locked {
+            return;
+        }
+        for slot in self.mod_slots.iter_mut().filter(|s| s.bipolar) {
+            slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
+        }
+    }
+
     /// Returns false (leaving the engine untouched) when the text is not a patch.
     pub fn import_patch(&mut self, text: &str) -> bool {
         let mut lines = text.lines();
@@ -85,7 +97,8 @@ impl BassSynthEngine {
         let v1 = magic == Some(PATCH_MAGIC_V1);
         let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
         let v3 = magic == Some(PATCH_MAGIC_V3);
-        if !legacy && !v3 && magic != Some(PATCH_MAGIC) && magic != Some(PATCH_MAGIC_V4) {
+        let current = magic == Some(PATCH_MAGIC);
+        if !legacy && !v3 && !current && magic != Some(PATCH_MAGIC_V5) && magic != Some(PATCH_MAGIC_V4) {
             return false;
         }
         self.all_notes_off();
@@ -99,8 +112,10 @@ impl BassSynthEngine {
         self.fx.sc.reset_params();
         self.arp_params.lane = crate::arp::ArpLane::default();
         self.osc_coarse_st = [0.0; 3];
-        for slot in &mut self.mod_slots[32..] {
-            *slot = crate::modulation::ModSlot::default();
+        if !self.mod_locked {
+            for slot in &mut self.mod_slots[32..] {
+                *slot = crate::modulation::ModSlot::default();
+            }
         }
         let mut legacy_sidechain = 0u32;
         let mut reference_seq = false;
@@ -159,6 +174,9 @@ impl BassSynthEngine {
                 }
                 slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
             }
+        }
+        if !current {
+            self.mod_bipolar_upgrade();
         }
         if legacy {
             // Glide was a time constant and BLEND was the side level with the center at full.

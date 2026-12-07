@@ -657,8 +657,8 @@ pub fn keys_detector(m: usize) -> bool {
 /// size, threshold, mid gain, shift, cutoff, width.
 pub const PARAM_TARGET: [u32; SC_MODULES] = [272, 277, 281, 285, 1442, 1447, 1452, 1456, 1461, 1473, 1481, 2127, 2142];
 
-/// Matrix sources the sidechain reads, from the voice the FX matrix follows; pitch bend is
-/// folded around its centre so every key is 0..1.
+/// Matrix sources the sidechain reads, from the voice the FX matrix follows; signed sources (pitch
+/// bend, MPE X, oscillator outputs) are folded around their centre so every key is 0..1.
 #[inline(always)]
 pub(crate) fn sc_mod_values(dst: &mut [f32; NUM_MOD_SOURCES], mask: u128, c: &crate::SourceCtx) {
     let mut m = mask;
@@ -667,7 +667,7 @@ pub(crate) fn sc_mod_values(dst: &mut [f32; NUM_MOD_SOURCES], mask: u128, c: &cr
         m &= m - 1;
         let src = crate::modulation::ModSource::from_u8(i as u8);
         let v = crate::source_value(src, c, 0);
-        dst[i] = if src == crate::modulation::ModSource::PitchBend {
+        dst[i] = if src.is_bipolar() {
             (2.0 * v - 1.0).abs()
         } else {
             v.abs().min(1.0)

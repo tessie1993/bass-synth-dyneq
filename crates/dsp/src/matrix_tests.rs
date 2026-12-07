@@ -5,7 +5,7 @@ use crate::modulation::{ModSource, NUM_MOD_SLOTS};
 use crate::BassSynthEngine;
 
 /// Centred and switch destinations of the UI's parameter table when the matrix moved to the engine.
-const CENTRED: [u32; 96] = [4, 105, 117, 125, 137, 145, 157, 164, 206, 216, 226, 296, 402, 403, 404, 503, 508, 510, 525, 533, 538, 540, 555, 563, 568, 570, 585, 593, 598, 600, 615, 623, 628, 630, 645, 653, 658, 660, 675, 683, 688, 690, 705, 1448, 1471, 1473, 1476, 1481, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027, 2028, 2059, 2061, 2082, 2083, 2084, 2143, 2602, 2609, 2618, 2625, 2634, 2641, 2650, 2657, 2666, 2673, 2682, 2689, 2698, 2705, 2714, 2721, 2730, 2737, 2746, 2753, 2762, 2769, 2778, 2785, 2794, 2801, 3700, 3701, 3702];
+const CENTRED: [u32; 99] = [4, 105, 108, 117, 125, 128, 137, 145, 148, 157, 164, 206, 216, 226, 296, 402, 403, 404, 503, 508, 510, 525, 533, 538, 540, 555, 563, 568, 570, 585, 593, 598, 600, 615, 623, 628, 630, 645, 653, 658, 660, 675, 683, 688, 690, 705, 1448, 1471, 1473, 1476, 1481, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027, 2028, 2059, 2061, 2082, 2083, 2084, 2143, 2602, 2609, 2618, 2625, 2634, 2641, 2650, 2657, 2666, 2673, 2682, 2689, 2698, 2705, 2714, 2721, 2730, 2737, 2746, 2753, 2762, 2769, 2778, 2785, 2794, 2801, 3700, 3701, 3702];
 const SWITCHES: [u32; 119] = [270, 271, 275, 280, 283, 410, 411, 412, 415, 500, 507, 520, 522, 526, 530, 537, 550, 552, 556, 560, 567, 580, 582, 586, 590, 597, 610, 612, 616, 620, 627, 640, 642, 646, 650, 657, 670, 672, 676, 680, 687, 700, 702, 706, 1420, 1421, 1422, 1423, 1424, 1425, 1426, 1427, 1428, 1429, 1430, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010, 2011, 2012, 2032, 2033, 2034, 2035, 2036, 2037, 2038, 2039, 2040, 2041, 2042, 2043, 2044, 2053, 2054, 2055, 2056, 2070, 2077, 2078, 2086, 2087, 2091, 2092, 2093, 2106, 2116, 2118, 2126, 2136, 2137, 2140, 2150, 2151, 2152, 2153, 2154, 2155, 2156, 2157, 2163, 2164, 2165, 2166];
 const DEST_COUNT: usize = 617 + 80;
 
@@ -66,14 +66,20 @@ fn assign_starts_at_half_depth_and_is_bipolar_on_centred_controls() {
 }
 
 #[test]
-fn knob_drag_depth_creates_updates_and_removes_the_row() {
+fn knob_drag_depth_creates_updates_and_keeps_the_row_through_zero() {
     let mut e = eng();
     let s = e.mod_set_depth(src(MACRO1), 182, 0.4).unwrap().unwrap();
     assert_eq!(e.get_param(800 + 8 * s as u32 + 2), 0.4);
     assert_eq!(e.mod_set_depth(src(MACRO1), 182, -0.7), Ok(Some(s)));
     assert_eq!(e.mod_slots[s].amount, -0.7);
-    assert_eq!(e.mod_set_depth(src(MACRO1), 182, 0.005), Ok(None));
-    assert!(!e.mod_slot_used(s));
+    e.mod_slots[s].aux = src(WHEEL);
+    e.mod_curves[s][0].rise_ms = 30.0;
+    for d in [0.005, 0.0, -0.2] {
+        assert_eq!(e.mod_set_depth(src(MACRO1), 182, d), Ok(Some(s)), "dragging through zero keeps the row");
+        assert_eq!((e.mod_slots[s].amount, e.mod_slots[s].aux, e.mod_curves[s][0].rise_ms), (d, src(WHEEL), 30.0));
+    }
+    e.mod_clear(s);
+    assert!(!e.mod_slot_used(s), "only Remove clears it");
     for k in 0..NUM_MOD_SLOTS {
         e.mod_set_depth(src(MACRO1), [118, 138, 158, 182][k % 4], 0.2).ok();
         e.mod_slots[k] = crate::modulation::ModSlot::to(src(VELOCITY), 182, 0.1, false);
@@ -211,7 +217,7 @@ fn knob_ring_reports_reach_and_the_live_value_with_curve_and_velocity() {
     assert!((lvl[1] + 0.2).abs() < 1e-6 && (lvl[2] - 0.4).abs() < 1e-6);
     assert!((lvl[3] - 0.4 * 0.5).abs() < 1e-4, "real velocity through the curve: {}", lvl[3]);
     let pan = v[1];
-    assert!((pan[1] + 0.3).abs() < 1e-6 && (pan[2] - 0.3).abs() < 1e-6, "bipolar reaches both ways");
+    assert!((pan[1] + 0.15).abs() < 1e-6 && (pan[2] - 0.15).abs() < 1e-6, "bipolar reaches half the amount each way");
     e.mod_dest_bypass(117, true);
     assert_eq!(view(&e)[1][5], 0.0, "bypassed rows grey the ring");
 }
@@ -249,7 +255,7 @@ fn knob_halo_rows_give_range_flags_and_other_sources() {
     let (ra, rb) = (rows[0], rows[1]);
     assert_eq!((ra[0], ra[1], ra[2], ra[3], ra[5], ra[6]), (118.0, a as f32, LFO1 as f32, 0.6, 0.0, 0.6), "uni: knob .. knob + depth");
     assert_eq!((ra[7] as u32, ra[8]), (1 | 4, 1.0), "bypassed, selected, one other source");
-    assert_eq!((rb[3], rb[4], rb[5], rb[6]), (-0.15, 1.0, -0.15, 0.15), "bi: +/- depth, OUTPUT scales it");
+    assert_eq!((rb[3], rb[4], rb[5], rb[6]), (-0.15, 1.0, -0.075, 0.075), "bi: +/- depth/2, OUTPUT scales it");
     assert_eq!(rb[7] as u32, 2 | 8, "negative, has aux, not selected");
 }
 
@@ -261,7 +267,7 @@ fn out_and_curve_graphs_come_from_the_slot() {
     e.mod_slots[s].output = 0.5;
     let mut g = [0.0; 5];
     e.mod_out_graph(s, &mut g);
-    assert_eq!(g, [-0.4, -0.2, 0.0, 0.2, 0.4]);
+    assert_eq!(g, [-0.2, -0.1, 0.0, 0.1, 0.2], "bi: (x - 0.5) * amount * output");
     e.mod_slots[s].curve = 0.5;
     e.mod_curve_graph(s, false, &mut g);
     assert_eq!((g[0], g[2], g[4]), (0.0, 0.5, 1.0), "bipolar CRV keeps the centre");
@@ -339,8 +345,8 @@ fn manual_fixed_source_is_a_constant_set_by_its_amount() {
         e.mod_set_depth(ModSource::from_u8(34), 182, amt).unwrap();
         assert!((idle_current(&e, 182.0) - amt).abs() < 1e-6);
         e.note_on(57, 0.3);
-        render(&mut e, 480);
-        assert!((idle_current(&e, 182.0) - amt).abs() < 1e-6, "same with a note held");
+        render(&mut e, 4800);
+        assert!((idle_current(&e, 182.0) - amt).abs() < 1e-5, "same with a note held, once the amount step has glided");
         e.all_notes_off();
         render(&mut e, 48_000);
     }
@@ -363,29 +369,17 @@ fn manual_knob_drop_and_matrix_row_edit_share_one_slot() {
 }
 
 #[test]
-fn unrouted_mod_wheel_plays_macro_one_without_touching_the_knob() {
+fn the_mod_wheel_never_plays_macro_one() {
     let mut e = eng();
     e.mod_set_depth(src(MACRO1), 182, 1.0).unwrap();
     e.set_param(10, 0.2);
     assert!((idle_current(&e, 182.0) - 0.2).abs() < 1e-6);
     e.set_param(1800, 0.7);
-    assert!((idle_current(&e, 182.0) - 0.7).abs() < 1e-6, "the wheel plays Macro 1");
-    assert_eq!(e.get_param(10), 0.2, "the stored knob value is kept");
-    e.set_param(1800, 0.7);
-    e.set_param(10, 0.4);
-    assert!((idle_current(&e, 182.0) - 0.4).abs() < 1e-6, "turning the knob takes Macro 1 back");
-    e.set_param(1800, 0.9);
-    e.mod_set_depth(src(WHEEL), 183, 0.5).unwrap();
-    assert!((idle_current(&e, 182.0) - 0.4).abs() < 1e-6, "a routed wheel leaves Macro 1 alone");
-    e.mod_source_remove(src(WHEEL));
-    let s = e.mod_set_depth(src(LFO1), 183, 0.5).unwrap().unwrap();
-    e.mod_slots[s].aux = src(WHEEL);
-    assert!((idle_current(&e, 182.0) - 0.4).abs() < 1e-6, "so does a wheel used as aux");
-    e.mod_clear(s);
-    assert!((idle_current(&e, 182.0) - 0.9).abs() < 1e-6, "unrouted again: the wheel is back on Macro 1");
+    assert!((idle_current(&e, 182.0) - 0.2).abs() < 1e-6, "an unrouted wheel leaves Macro 1 alone");
     e.note_on(57, 1.0);
-    render(&mut e, 480);
-    assert!((idle_current(&e, 182.0) - 0.9).abs() < 1e-4, "and the voices hear it too");
+    render(&mut e, 4800);
+    assert!((idle_current(&e, 182.0) - 0.2).abs() < 1e-4, "and so do the voices");
+    assert_eq!(e.get_param(10), 0.2);
 }
 
 #[test]
@@ -448,4 +442,280 @@ fn delay_link_and_sync_travel_in_the_blob_and_patch() {
     let mut f = eng();
     assert!(f.import_patch(&e.export_patch()));
     assert_eq!(f.mod_curves[s][0], c);
+}
+
+fn row(e: &mut BassSynthEngine, s: usize, source: u8, dest: u32, amt: f32, bipolar: bool) {
+    e.mod_slots[s] = crate::modulation::ModSlot::to(src(source), dest, amt, bipolar);
+}
+
+#[test]
+fn macro_destination_sums_its_rows_then_clamps_whatever_the_order() {
+    for (a, b) in [(0, 1), (1, 0)] {
+        let mut e = eng();
+        e.set_param(10, 0.9);
+        row(&mut e, a, 34, 10, 0.5, false);
+        row(&mut e, b, 34, 10, -0.5, false);
+        row(&mut e, 2, MACRO1, 118, 1.0, false);
+        e.note_on(57, 1.0);
+        render(&mut e, 480);
+        assert!((e.mod_live[2] - 0.9).abs() < 1e-4, "rows {a},{b}: {}", e.mod_live[2]);
+    }
+}
+
+#[test]
+fn aux_scales_the_row_on_the_voice_path_and_inv_uses_one_minus_aux() {
+    let mut e = eng();
+    let s = e.mod_set_depth(src(34), 118, 0.5).unwrap().unwrap();
+    e.mod_slots[s].aux = src(WHEEL);
+    e.note_on(57, 1.0);
+    for (wheel, inv, want) in [(0.0, false, 0.0), (1.0, false, 0.5), (0.25, true, 0.375)] {
+        e.set_param(1800, wheel);
+        e.mod_slots[s].aux_invert = inv;
+        render(&mut e, 4800);
+        assert!((e.mod_live[s] - want).abs() < 1e-4, "wheel {wheel} inv {inv}: {}", e.mod_live[s]);
+    }
+}
+
+#[test]
+fn note_on_alt_one_and_two_flip_on_every_note() {
+    let mut e = eng();
+    row(&mut e, 0, 31, 118, 1.0, false);
+    row(&mut e, 1, 32, 138, 1.0, false);
+    e.note_on(40, 1.0);
+    render(&mut e, 240);
+    let first = (e.mod_live[0], e.mod_live[1]);
+    assert!((first.0 + first.1 - 1.0).abs() < 1e-6 && (first.0 == 0.0 || first.0 == 1.0), "{first:?}");
+    e.note_on(41, 1.0);
+    render(&mut e, 240);
+    assert_eq!((e.mod_live[0], e.mod_live[1]), (first.1, first.0));
+}
+
+#[test]
+fn note_on_rand_is_shared_discrete_is_per_row_and_moves_with_the_row() {
+    let mut e = eng();
+    row(&mut e, 0, 28, 118, 1.0, false);
+    row(&mut e, 1, 28, 138, 1.0, false);
+    row(&mut e, 2, 30, 158, 1.0, false);
+    row(&mut e, 3, 30, 182, 1.0, false);
+    e.note_on(40, 1.0);
+    render(&mut e, 240);
+    let a: [f32; 4] = core::array::from_fn(|s| e.mod_live[s]);
+    assert_eq!(a[0], a[1], "Rand 1 is one value per note");
+    assert_ne!(a[2], a[3], "Discrete draws per row");
+    assert!(e.mod_move(2, 5));
+    render(&mut e, 240);
+    assert_eq!((e.mod_live[5], e.mod_live[2]), (a[2], a[3]), "a moved row keeps its draw");
+    e.note_on(41, 1.0);
+    render(&mut e, 240);
+    let b = [e.mod_live[0], e.mod_live[1], e.mod_live[5], e.mod_live[2]];
+    assert!(a.iter().zip(&b).all(|(x, y)| x != y), "a new note draws again: {a:?} {b:?}");
+}
+
+#[test]
+fn release_velocity_is_zero_until_note_off() {
+    let mut e = eng();
+    row(&mut e, 0, 33, 118, 1.0, false);
+    e.note_on(40, 1.0);
+    render(&mut e, 240);
+    assert_eq!(e.mod_live[0], 0.0);
+    e.note_off_velocity(40, 0.7);
+    render(&mut e, 240);
+    assert!((e.mod_live[0] - 0.7).abs() < 1e-4, "{}", e.mod_live[0]);
+}
+
+#[test]
+fn active_voices_is_full_in_mono_and_a_fraction_of_poly() {
+    let mut e = eng();
+    e.set_param(2, 1.0);
+    row(&mut e, 0, 35, 118, 1.0, false);
+    e.note_on(40, 1.0);
+    render(&mut e, 240);
+    assert!((e.mod_live[0] - 1.0).abs() < 1e-6, "mono: {}", e.mod_live[0]);
+    let mut e = eng();
+    e.set_param(2401, 8.0);
+    row(&mut e, 0, 35, 118, 1.0, false);
+    e.note_on(40, 1.0);
+    e.note_on(45, 1.0);
+    render(&mut e, 240);
+    assert!((e.mod_live[0] - 0.25).abs() < 1e-6, "2 of 8: {}", e.mod_live[0]);
+}
+
+#[test]
+fn voice_index_follows_allocation_order_within_poly_and_stays_in_range() {
+    let mut e = eng();
+    e.set_param(2401, 4.0);
+    for n in 0..4 {
+        e.note_on(40 + n, 1.0);
+    }
+    let mut idx: Vec<f32> = e.voices.iter().filter(|v| v.active).map(|v| v.voice_index).collect();
+    idx.sort_by(f32::total_cmp);
+    assert_eq!(idx, [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]);
+    let mut e = eng();
+    e.set_param(2401, 16.0);
+    for n in 0..16 {
+        e.note_on(40 + n, 1.0);
+    }
+    e.set_param(2401, 4.0);
+    for n in 0..15 {
+        e.note_off(40 + n);
+    }
+    render(&mut e, 48_000);
+    row(&mut e, 0, 54, 118, 1.0, false);
+    e.note_on(70, 1.0);
+    render(&mut e, 240);
+    assert!(e.voices.iter().filter(|v| v.active).all(|v| (0.0..=1.0).contains(&v.voice_index)));
+    assert!((0.0..=1.0).contains(&e.mod_live[0]), "{}", e.mod_live[0]);
+}
+
+#[test]
+fn sort_and_move_carry_the_rows_slew_state() {
+    let mut e = eng();
+    row(&mut e, 3, LFO1, 183, 0.5, false);
+    row(&mut e, 7, MACRO1, 118, 1.0, false);
+    e.mod_curves[7][0].on = true;
+    e.mod_curves[7][0].rise_ms = 1000.0;
+    e.note_on(57, 1.0);
+    render(&mut e, 240);
+    e.set_param(10, 1.0);
+    render(&mut e, 4800);
+    let vi = e.voices.iter().position(|v| v.active).unwrap();
+    let before = e.voices[vi].mod_slew[7][0];
+    assert!(before > 0.05 && before < 0.2, "rising: {before}");
+    e.mod_sort(false);
+    let s = e.mod_find(src(MACRO1), 118).unwrap();
+    assert_ne!(s, 7);
+    assert_eq!(e.voices[vi].mod_slew[s][0], before, "the slew moved with its row");
+    assert!(e.mod_move(s, 9));
+    assert_eq!(e.voices[vi].mod_slew[9][0], before);
+}
+
+#[test]
+fn create_vibrato_swings_under_a_semitone_each_way() {
+    let mut e = eng();
+    let (s, _) = e.mod_vibrato().unwrap();
+    assert!(e.mod_slots[s].bipolar && e.mod_slots[s].aux == src(WHEEL));
+    let (lo, hi) = row_span(&e.mod_slots[s], false);
+    assert!((lo * 48.0 + 0.96).abs() < 1e-5 && (hi * 48.0 - 0.96).abs() < 1e-5, "+/-A/2 of 48 st: {lo} {hi}");
+}
+
+#[test]
+fn detune_is_centred_and_resonance_is_not() {
+    let mut e = eng();
+    for (dest, bi) in [(108, true), (128, true), (148, true), (183, false)] {
+        let s = e.mod_assign(src(LFO1), dest).unwrap();
+        assert_eq!(e.mod_slots[s].bipolar, bi, "{dest}");
+    }
+}
+
+#[test]
+fn slot_ids_are_bounds_checked() {
+    assert_eq!(slot_field_id(0, 0), 800);
+    assert_eq!(slot_field_id(63, 7), 3000 + 31 * 8 + 7);
+    assert_eq!((slot_field_id(0, 8), slot_field_id(63, 8)), (1820, 3256 + 31));
+    assert_eq!((slot_field_id(0, 9), slot_field_id(63, 9)), (2360, 3288 + 31));
+    for (s, f) in [(64, 0), (0, 10), (64, 8), (64, 9), (u32::MAX, 0)] {
+        assert_eq!(slot_field_id(s, f), u32::MAX, "{s} {f}");
+    }
+}
+
+#[test]
+fn lock_matrix_keeps_rows_through_edits_presets_and_patches() {
+    let mut e = eng();
+    let s = e.mod_assign(src(LFO1), 118).unwrap();
+    e.mod_curves[s][0].rise_ms = 40.0;
+    let text = {
+        let mut f = eng();
+        f.mod_assign(src(MACRO2), 138).unwrap();
+        f.export_patch()
+    };
+    e.set_mod_locked(true);
+    let (slots, curves) = (e.mod_slots, e.mod_curves);
+    assert_eq!(e.mod_assign(src(MACRO1), 182), Err(MatrixError::Locked));
+    assert_eq!(e.mod_set_depth(src(LFO1), 118, 0.1), Err(MatrixError::Locked));
+    assert_eq!(e.mod_vibrato(), Err(MatrixError::Locked));
+    assert!(!e.mod_move(s, 5));
+    e.mod_sort(true);
+    e.mod_clear(s);
+    e.set_param(800 + 8 * s as u32 + 2, -1.0);
+    e.set_param(1820 + s as u32, 0.2);
+    e.apply_preset(1);
+    assert!(e.import_patch(&text));
+    e.init_patch();
+    assert!(e.mod_slots == slots && e.mod_curves == curves, "nothing reached the matrix");
+    e.set_mod_locked(false);
+    assert_eq!(e.mod_set_depth(src(LFO1), 118, 0.1), Ok(Some(s)));
+}
+
+#[test]
+fn patches_before_half_span_bipolar_double_their_bipolar_amounts() {
+    let rows = "800=4\n801=117\n802=0.3\n803=1\n808=4\n809=118\n810=0.3\n811=0\n816=4\n817=137\n818=-0.7\n819=1\n";
+    let mut e = eng();
+    assert!(e.import_patch(&format!("BSP5\n{rows}")));
+    let amounts: Vec<f32> = e.mod_slots[..3].iter().map(|m| m.amount).collect();
+    assert_eq!(amounts, [0.6, 0.3, -1.0], "bipolar doubled and clamped, unipolar kept");
+    let mut f = eng();
+    assert!(f.import_patch(&format!("{}\n{rows}", crate::patch::PATCH_MAGIC)));
+    assert_eq!(f.mod_slots[0].amount, 0.3, "current patches load as saved");
+    let mut g = eng();
+    assert!(g.import_patch(&e.export_patch()));
+    assert_eq!(g.mod_slots[..3], e.mod_slots[..3], "round trip");
+}
+
+#[test]
+fn velocity_reaches_the_matrix_without_a_floor() {
+    let mut e = eng();
+    row(&mut e, 0, VELOCITY, 118, 1.0, false);
+    e.note_on(40, 0.01);
+    render(&mut e, 240);
+    assert!((e.mod_live[0] - 0.01).abs() < 1e-6, "{}", e.mod_live[0]);
+}
+
+#[test]
+fn limit_mod_depth_on_drop_stops_at_the_end_of_the_knob() {
+    let mut e = eng();
+    e.limit_drop_depth = true;
+    e.set_param(118, 1.0);
+    e.set_param(117, 0.8);
+    let a = e.mod_assign(src(LFO1), 118).unwrap();
+    let b = e.mod_assign(src(LFO1), 117).unwrap();
+    assert!((e.mod_slots[a].amount - 0.2).abs() < 1e-5, "uni: 1 - 0.8 of the knob: {}", e.mod_slots[a].amount);
+    assert!((e.mod_slots[b].amount - 0.2).abs() < 1e-5, "bi: twice the room to the nearer end: {}", e.mod_slots[b].amount);
+    e.limit_drop_depth = false;
+    let c = e.mod_assign(src(MACRO1), 118).unwrap();
+    assert_eq!(e.mod_slots[c].amount, DEFAULT_DEPTH);
+}
+
+#[test]
+fn mpe_y_bi_directional_rests_at_zero_and_signs_the_slide() {
+    let run = |bi: bool, y: Option<f32>| {
+        let mut e = eng();
+        e.expr_y_bipolar = bi;
+        row(&mut e, 0, 53, 118, 1.0, false);
+        e.note_on(40, 1.0);
+        if let Some(y) = y {
+            e.set_note_expression(40, 2, y);
+        }
+        render(&mut e, 240);
+        e.mod_live[0]
+    };
+    assert_eq!((run(false, None), run(false, Some(1.0))), (0.0, 1.0), "uni: x * A");
+    assert_eq!(run(true, None), 0.0, "bi-directional rests at the centre");
+    assert!((run(true, Some(0.0)) + 1.0).abs() < 1e-6 && (run(true, Some(1.0)) - 1.0).abs() < 1e-6, "(2y - 1) * A");
+}
+
+#[test]
+fn signed_sources_add_x_times_a_uni_and_x_times_a_half_bi() {
+    for (bip, gain) in [(false, 1.0), (true, 0.5)] {
+        let mut e = eng();
+        row(&mut e, 0, 27, 118, 1.0, bip);
+        row(&mut e, 1, 52, 138, 1.0, bip);
+        e.note_on(40, 1.0);
+        render(&mut e, 240);
+        assert_eq!((e.mod_live[0], e.mod_live[1]), (0.0, 0.0), "rest adds nothing (bipolar {bip})");
+        e.set_param(1512, -1.0);
+        e.set_note_expression(40, 1, 0.5);
+        render(&mut e, 4800);
+        assert!((e.mod_live[0] + gain).abs() < 1e-4, "bend down: {}", e.mod_live[0]);
+        assert!((e.mod_live[1] - 0.5 * gain).abs() < 1e-4, "MPE X half up: {}", e.mod_live[1]);
+    }
 }

@@ -129,12 +129,12 @@ fn m01_unipolar_lfo_moves_the_knob_from_its_value_up_by_the_amount() {
 }
 
 #[test]
-fn m02_bipolar_swings_both_ways_around_the_knob() {
+fn m02_bipolar_swings_half_the_amount_both_ways_around_the_knob() {
     let lvl = |m: f32| {
         steady_level(|e| {
             e.set_param(118, 0.5);
             e.set_param(10, m);
-            slot(e, 0, 8.0, 118.0, 0.4, true);
+            slot(e, 0, 8.0, 118.0, 0.8, true);
         })
     };
     let (lo, mid, hi) = (lvl(0.0), lvl(0.5), lvl(1.0));
@@ -326,7 +326,7 @@ fn m09_output_scales_the_final_modulation() {
         slot(e, 0, 8.0, 118.0, 0.8, true);
         e.set_param(1820, 0.5);
     });
-    assert!(near(l, 0.4, 0.02), "bipolar 0.8 at source max, output 50%: {l}");
+    assert!(near(l, 0.2, 0.02), "bipolar 0.8 at source max, output 50%: (1 - 0.5) * 0.8 * 0.5 = {l}");
 }
 
 #[test]
@@ -1063,13 +1063,13 @@ fn s01_velocity_is_per_voice_and_the_mod_wheel_is_global() {
 }
 
 #[test]
-fn s02_unipolar_runs_from_the_knob_and_bipolar_around_it() {
+fn s02_unipolar_runs_from_the_knob_and_bipolar_half_the_amount_around_it() {
     let span = |bip: bool| {
         let lv = levels(
             |e| {
                 e.set_param(118, 0.5);
                 hz_lfo(e, 0, 9.0, 1.0);
-                slot(e, 0, 4.0, 118.0, 0.4, bip);
+                slot(e, 0, 4.0, 118.0, if bip { 0.8 } else { 0.4 }, bip);
             },
             1.0,
         );
@@ -1127,19 +1127,25 @@ fn osc_a_amp(setup: impl FnOnce(&mut BassSynthEngine)) -> f32 {
 }
 
 #[test]
-fn s05_oscillator_and_filter_outputs_are_sources() {
-    let full = osc_a_amp(|_| {});
-    let follow = |b_on: f32| {
-        osc_a_amp(|e| {
-            e.set_param(118, 0.0);
-            for (id, v) in [(120, b_on), (123, 1.0), (138, 1.0)] {
-                e.set_param(id, v);
-            }
-            slot(e, 0, 56.0, 118.0, 1.0, false);
-        })
+fn s05_oscillator_outputs_are_audio_rate_sources() {
+    // OSC A at 440 Hz, its level driven sample by sample by OSC B (+17 st, 1174.66 Hz): amplitude modulation
+    let am = |b_on: f32| {
+        let mut e = rig();
+        e.set_param(118, 0.0);
+        for (id, v) in [(120, b_on), (123, 1.0), (124, 5.0), (138, 1.0)] {
+            e.set_param(id, v);
+        }
+        slot(&mut e, 0, 56.0, 118.0, 1.0, false);
+        e.note_on(69, 1.0);
+        render(&mut e, 4800);
+        let buf = render(&mut e, 24_000);
+        (tone_amp(&buf, 440.0), tone_amp(&buf, 440.0 + 1174.659))
     };
-    let (on, off) = (follow(1.0), follow(0.0));
-    assert!(on > 0.3 * full && on < 1.3 * full, "OSC B level drives OSC A: {on} of {full}");
+    let full = osc_a_amp(|_| {});
+    let (carrier, side) = am(1.0);
+    assert!(carrier > 0.1 * full && carrier < 0.6 * full, "the positive half of OSC B scales OSC A: {carrier} of {full}");
+    assert!(side > 0.05 * carrier, "sideband at 440 + 1174.66 Hz: {side} vs {carrier}");
+    let (off, _) = am(0.0);
     assert!(off < 0.01 * full, "a silent OSC B gives nothing: {off}");
 
     let mut e = rig();
@@ -1154,7 +1160,8 @@ fn s05_oscillator_and_filter_outputs_are_sources() {
     e.note_on(57, 1.0);
     render(&mut e, 4800);
     let v = e.voices.iter().find(|v| v.active).unwrap();
-    assert!(v.follow[..6].iter().all(|&f| f > 0.02 && f <= 1.0), "{:?}", v.follow);
+    assert!(v.follow.iter().all(|f| (0.0..=1.0).contains(f)), "{:?}", v.follow);
+    assert!(v.follow[..6].iter().filter(|&&f| f != 0.5).count() >= 4, "the outputs are the samples, 0.5 at rest: {:?}", v.follow);
 }
 
 #[test]
@@ -1177,7 +1184,7 @@ fn s06_voice_and_expression_sources_exist() {
     });
     assert!(near(a / b, 0.3, 0.03), "poly aftertouch is per note: {}", a / b);
     let (a, b) = pair(52.0, &|e| e.set_note_expression(57, 1, 1.0));
-    assert!(near(a / b, 2.0, 0.1), "MPE X: full bend vs centre: {}", a / b);
+    assert!(b < 0.01 * a && a > 0.0, "MPE X is signed: a centred note adds nothing, full bend the whole amount");
     let (a, b) = pair(53.0, &|e| e.set_note_expression(64, 2, 0.5));
     assert!(a < 0.01 * b && b > 0.0, "MPE Y slide on one note only");
     let (a, b) = pair(54.0, &|_| {});
@@ -1230,7 +1237,7 @@ fn m07b_crv_on_a_bipolar_slot_keeps_the_knob_in_the_middle() {
         steady_level(|e| {
             e.set_param(118, 0.5);
             e.set_param(10, m);
-            slot(e, 0, 8.0, 118.0, 0.4, true);
+            slot(e, 0, 8.0, 118.0, 0.8, true);
             e.set_param(806, 0.7);
         })
     };
@@ -1598,7 +1605,7 @@ fn fix4_dynamic_eq_modulation_holds_and_follows_global_sources_in_tails() {
 }
 
 #[test]
-fn fix5_pitch_bend_is_bipolar_rests_at_zero_and_spans_24_semitones() {
+fn fix5_pitch_bend_is_signed_rests_at_zero_uni_adds_x_times_a_bi_x_times_a_half() {
     let pb = |st: f32, bip: bool| {
         let mut e = fx_probe(SR);
         e.set_param(286, 0.5);
@@ -1609,31 +1616,11 @@ fn fix5_pitch_bend_is_bipolar_rests_at_zero_and_spans_24_semitones() {
         probe(&e)
     };
     for bip in [false, true] {
-        assert!(
-            near(pb(0.0, bip), 0.5, 1e-3),
-            "centred wheel adds nothing (bipolar {bip}): {}",
-            pb(0.0, bip)
-        );
-        assert!(
-            near(pb(24.0, bip), 1.0, 1e-3),
-            "+24 st (bipolar {bip}): {}",
-            pb(24.0, bip)
-        );
-        assert!(
-            near(pb(-24.0, bip), 0.0, 1e-3),
-            "-24 st (bipolar {bip}): {}",
-            pb(-24.0, bip)
-        );
-        assert!(
-            near(pb(12.0, bip), 0.75, 1e-3),
-            "+12 st is half way, not saturated (bipolar {bip}): {}",
-            pb(12.0, bip)
-        );
-        assert!(
-            near(pb(-12.0, bip), 0.25, 1e-3),
-            "-12 st (bipolar {bip}): {}",
-            pb(-12.0, bip)
-        );
+        let gain = if bip { 0.25 } else { 0.5 };
+        for (st, x) in [(0.0, 0.0), (24.0, 1.0), (-24.0, -1.0), (12.0, 0.5), (-12.0, -0.5)] {
+            let want = 0.5 + gain * x;
+            assert!(near(pb(st, bip), want, 1e-3), "{st} st (bipolar {bip}): {} vs {want}", pb(st, bip));
+        }
     }
 }
 
@@ -1680,3 +1667,5 @@ fn fix6_mono_lfo_rate_and_shape_follow_the_newest_voice() {
         e.mono_lfo_mod[0][0]
     );
 }
+
+

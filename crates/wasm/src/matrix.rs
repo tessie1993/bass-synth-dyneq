@@ -15,17 +15,45 @@ fn code<T>(r: Result<T, MatrixError>, ok: impl FnOnce(T) -> i32) -> i32 {
 
 #[no_mangle]
 pub extern "C" fn mod_slot_param_id(slot: u32, field: u32) -> u32 {
-    modulation::mod_slot_param_id(slot as usize, field)
+    if field < 8 { matrix::slot_field_id(slot, field) } else { u32::MAX }
 }
 
 #[no_mangle]
 pub extern "C" fn mod_slot_output_id(slot: u32) -> u32 {
-    if slot < 32 { modulation::MOD_SLOT_OUTPUT_BASE + slot } else { modulation::MOD_SLOT_OUTPUT_BASE_HI + slot - 32 }
+    matrix::slot_field_id(slot, 8)
 }
 
 #[no_mangle]
 pub extern "C" fn mod_slot_aux_curve_id(slot: u32) -> u32 {
-    if slot < 32 { modulation::MOD_SLOT_AUX_CURVE_BASE + slot } else { modulation::MOD_SLOT_AUX_CURVE_BASE_HI + slot - 32 }
+    matrix::slot_field_id(slot, 9)
+}
+
+/// Lock Matrix: while on, the matrix keeps its rows through edits, preset and patch loads.
+#[no_mangle]
+pub unsafe extern "C" fn mod_lock_set(ptr: *mut WasmHost, on: u32) {
+    (*ptr).engine.set_mod_locked(on != 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mod_lock_get(ptr: *mut WasmHost) -> u32 {
+    (*ptr).engine.mod_locked() as u32
+}
+
+/// Matrix preferences: 0 limit mod depth on drop, 1 MPE Expr Y acts bi-directional.
+#[no_mangle]
+pub unsafe extern "C" fn mod_pref_set(ptr: *mut WasmHost, pref: u32, on: u32) {
+    let e = &mut (*ptr).engine;
+    match pref {
+        0 => e.limit_drop_depth = on != 0,
+        1 => e.expr_y_bipolar = on != 0,
+        _ => {}
+    }
+}
+
+/// Doubles bipolar row amounts saved before a bipolar row swept +/-AMOUNT/2 (old JSON patches).
+#[no_mangle]
+pub unsafe extern "C" fn mod_bipolar_upgrade(ptr: *mut WasmHost) {
+    (*ptr).engine.mod_bipolar_upgrade()
 }
 
 /// Slot of a matrix parameter id (any of its 10 fields), or -1.

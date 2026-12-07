@@ -13,6 +13,7 @@ const _AE_BAND_COUNT = 7;
 const _AE_BAND_BINS = 128;
 const _AE_WT_PREVIEW_LEN = 64;
 const _AE_MAX_UNDO = 50;
+const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 // A slot curve nobody has touched: off, no slew, link or delay, straight from (0, 0) to (1, 1).
 const _AE_PLAIN_CURVE = new Float32Array([0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0]);
@@ -211,6 +212,7 @@ export class BassSynthAudioEngine {
     this._shadowHeapF32 = null;
     this._shadowPtr = this._shadowExports.engine_create(sampleRate);
     this._bindShadowHeap();
+    this._applyMatrixFlags();
     if (seqBlob) this.seqBlobLoad(seqBlob);
   }
 
@@ -439,6 +441,7 @@ export class BassSynthAudioEngine {
       this._mode = 'worklet';
       // Ensure snapshot is pushed cleanly once connected
       node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+      this._applyMatrixFlags();
       this._postLfoGraphs();
       this._resendUserAudio();
       this._sessionReplay();
@@ -775,6 +778,49 @@ export class BassSynthAudioEngine {
     this._pushShadowChanges();
     if (opts.curves) this._postModCurves();
     return r;
+  }
+
+  // Lock Matrix (this session only) and the matrix preferences (kept in localStorage) live on both engines.
+  _matrixFlags() {
+    if (!this._mtxFlags) {
+      let d = null;
+      try {
+        d = JSON.parse(globalThis.localStorage.getItem(_AE_MATRIX_PREFS_KEY) || 'null');
+      } catch (_) {
+        d = null;
+      }
+      this._mtxFlags = { lock: false, limitDepth: !!(d && d.limitDepth), exprYBi: !!(d && d.exprYBi) };
+    }
+    return this._mtxFlags;
+  }
+
+  getMatrixFlag(name) {
+    return !!this._matrixFlags()[name];
+  }
+
+  setMatrixFlag(name, on) {
+    const f = this._matrixFlags();
+    if (!(name in f)) return;
+    f[name] = !!on;
+    if (name !== 'lock') {
+      try {
+        globalThis.localStorage.setItem(_AE_MATRIX_PREFS_KEY, JSON.stringify({ limitDepth: f.limitDepth, exprYBi: f.exprYBi }));
+      } catch (_) {}
+    }
+    this._applyMatrixFlags();
+  }
+
+  _applyMatrixFlags() {
+    const f = this._matrixFlags();
+    const ex = this._shadowExports;
+    if (this.hasMatrix() && typeof ex.mod_lock_set === 'function') {
+      ex.mod_lock_set(this._shadowPtr, f.lock ? 1 : 0);
+      ex.mod_pref_set(this._shadowPtr, 0, f.limitDepth ? 1 : 0);
+      ex.mod_pref_set(this._shadowPtr, 1, f.exprYBi ? 1 : 0);
+    }
+    if (this._workletNode && this._mode === 'worklet') {
+      this._workletNode.port.postMessage({ type: 'modFlags', lock: f.lock, limitDepth: f.limitDepth, exprYBi: f.exprYBi });
+    }
   }
 
   // A read-only matrix query returning one number (-1 without the engine).
@@ -1929,7 +1975,7 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP4'];
+    const lines = ['BSP6'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
       if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
@@ -1939,7 +1985,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[1-5]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-6]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -2055,7 +2101,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[1-5]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-6]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;
@@ -2076,6 +2122,7 @@ export class BassSynthAudioEngine {
     } else {
       this.pushUndo();
       this.applySnapshot(_aeMigrateV1Params(parsed.params));
+      this.matrixOp('mod_bipolar_upgrade', [], { curves: false });
     }
     this._userPresetName = null;
     this._emit('preset', this._presetIndex);

@@ -74,7 +74,7 @@ use crate::modulation::{
     is_mod_dest, EnvParams, EnvState, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, ModSlot, ModSource, ModTargets,
     SourceKind, LFO_CUSTOM_POINTS, NUM_ENVS, NUM_FOLLOW_SOURCES, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
-use crate::matrix::{ModCurve, SlotCurves};
+use crate::matrix::{ModCurve, RowRt, SlotCurves};
 use crate::osc::{
     NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary, SubParams, SubShape,
     SubState, WarpMode,
@@ -144,7 +144,7 @@ fn hash_unit(seed: u32) -> f32 {
 }
 
 #[inline(always)]
-fn source_value(src: ModSource, c: &SourceCtx, slot: usize) -> f32 {
+fn source_value(src: ModSource, c: &SourceCtx, key: u8) -> f32 {
     match src.kind() {
         SourceKind::None => 0.0,
         SourceKind::Env(i) => c.envs[i],
@@ -157,7 +157,7 @@ fn source_value(src: ModSource, c: &SourceCtx, slot: usize) -> f32 {
         SourceKind::Aftertouch => c.aftertouch,
         SourceKind::PitchBend => c.pitch_bend,
         SourceKind::NoteOnRand(i) => c.note_rand[i],
-        SourceKind::NoteOnRandDiscrete => hash_unit(c.rand_seed.wrapping_add(slot as u32 * 7919 + 3)),
+        SourceKind::NoteOnRandDiscrete => hash_unit(c.rand_seed.wrapping_add(key as u32 * 7919 + 3)),
         SourceKind::NoteOnAlt(i) => {
             if i == 0 {
                 c.note_alt
@@ -185,6 +185,7 @@ fn resolve_macros(
     base: &[f32; NUM_MACROS],
     c: &SourceCtx,
     curves: &[SlotCurves; NUM_MOD_SLOTS],
+    rts: &[RowRt; NUM_MOD_SLOTS],
     slew: &mut [[f32; 2]; NUM_MOD_SLOTS],
     dt: f32,
     live: Option<&mut [f32; NUM_MOD_SLOTS]>,
@@ -199,7 +200,7 @@ fn resolve_macros(
             let si = si as usize;
             let slot = &slots[si];
             st[k] = slew[si];
-            vals[k] = slot_value(slot, si, &pass, &curves[si], &mut st[k], dt);
+            vals[k] = slot_value(slot, &rts[si], &pass, &curves[si], &mut st[k], dt);
             next[(slot.dest - 10) as usize] += vals[k];
         }
         for m in &mut next {
@@ -261,12 +262,12 @@ fn follow(x: &mut f32, target: f32, c: f32) {
 }
 
 #[inline(always)]
-fn slot_value(slot: &ModSlot, idx: usize, c: &SourceCtx, curves: &SlotCurves, slew: &mut [f32; 2], dt: f32) -> f32 {
+fn slot_value(slot: &ModSlot, rt: &RowRt, c: &SourceCtx, curves: &SlotCurves, slew: &mut [f32; 2], dt: f32) -> f32 {
     if c.since_on < curves[0].delay_secs(c.beat_s) {
         return 0.0;
     }
-    let aux = if slot.aux != ModSource::None { Some(source_value(slot.aux, c, idx)) } else { None };
-    matrix::slot_output(slot, source_value(slot.source, c, idx), aux, curves, slew, dt)
+    let aux = if slot.aux != ModSource::None { Some(source_value(slot.aux, c, rt.key)) } else { None };
+    matrix::slot_output(slot, rt, source_value(slot.source, c, rt.key), aux, curves, slew, dt)
 }
 
 /// Glide progress 0..1 -> pitch progress; curve > 0 leaves fast and settles, < 0 the reverse.
@@ -458,10 +459,10 @@ struct Voice {
     note_alt: f32,
     poly_at: f32,
     note_expr: [f32; 2],
-    /// Output levels (OSC A/B/C, SUB, NOISE, FILTER 1/2) read by the matrix, refreshed every 16 samples.
+    /// Last output sample (OSC A/B/C, SUB, NOISE, FILTER 1/2) as the matrix reads it: 0.5 + x / 2.
     follow: [f32; NUM_FOLLOW_SOURCES],
-    follow_acc: [f32; NUM_FOLLOW_SOURCES],
-    follow_n: u32,
+    /// Voice Index source, set at note-on.
+    voice_index: f32,
     since_on: f32,
     /// Slew-limited source and aux values per matrix slot (NaN until the first sample of a note).
     mod_slew: [[f32; 2]; NUM_MOD_SLOTS],
@@ -498,9 +499,8 @@ impl Voice {
             note_alt: 0.0,
             poly_at: 0.0,
             note_expr: [0.5, 0.0],
-            follow: [0.0; NUM_FOLLOW_SOURCES],
-            follow_acc: [0.0; NUM_FOLLOW_SOURCES],
-            follow_n: 0,
+            follow: [0.5; NUM_FOLLOW_SOURCES],
+            voice_index: 0.0,
             since_on: 0.0,
             mod_slew: [[f32::NAN; 2]; NUM_MOD_SLOTS],
         }
@@ -525,16 +525,22 @@ impl Voice {
         }
     }
 
-    fn stamp_note_on(&mut self, counter: u64, alt: f32) {
+    /// Per-note matrix sources at note-on. A legato note (MONO + LEGATO, a key still held) keeps the row DELAY
+    /// and RISE / FALL running, as the envelopes keep going.
+    /// `y_rest`: MPE Y before the controller sends one (0.5 with "MPE Expr Y acts bi-directional").
+    fn stamp_note_on(&mut self, counter: u64, alt: f32, voice_index: f32, y_rest: f32, legato: bool) {
         let seed = (counter as u32).wrapping_mul(0x9E37_79B9);
         self.rand_seed = seed;
         self.note_rand = [hash_unit(seed ^ 0x1111_1111), hash_unit(seed ^ 0x2222_2222)];
         self.note_alt = alt;
         self.release_velocity = 0.0;
         self.poly_at = 0.0;
-        self.note_expr = [0.5, 0.0];
-        self.since_on = 0.0;
-        self.mod_slew = [[f32::NAN; 2]; NUM_MOD_SLOTS];
+        self.note_expr = [0.5, y_rest];
+        self.voice_index = voice_index;
+        if !legato {
+            self.since_on = 0.0;
+            self.mod_slew = [[f32::NAN; 2]; NUM_MOD_SLOTS];
+        }
     }
 }
 
@@ -592,7 +598,15 @@ pub struct BassSynthEngine {
     pub aftertouch: f32,
     /// Pitch wheel position -1..1 the Pitch Bend source reads, whatever the bend range (1512, or param 4 over 24 st).
     pub(crate) pitch_wheel: f32,
-    pub(crate) wheel_macro: bool,
+    /// Per matrix row: gliding gain, CRV exponents, signed flags and the key that moves with the row.
+    pub(crate) mod_rt: [RowRt; NUM_MOD_SLOTS],
+    /// Lock Matrix (not part of a patch).
+    pub(crate) mod_locked: bool,
+    /// Preferences: "MPE Expr Y acts bi-directional", "Limit Mod depth on drop (based on knob value)".
+    pub expr_y_bipolar: bool,
+    pub limit_drop_depth: bool,
+    /// Note-ons counted for Voice Index (stands in for the Voice panel's step).
+    voice_steps: u32,
     /// Macros, mod wheel, aftertouch and pitch wheel as the matrix reads them, gliding to the set values.
     ctl_macros: [f32; NUM_MACROS],
     ctl_wheel: f32,
@@ -712,7 +726,11 @@ impl BassSynthEngine {
             mod_wheel: 0.0,
             aftertouch: 0.0,
             pitch_wheel: 0.0,
-            wheel_macro: false,
+            mod_rt: core::array::from_fn(RowRt::new),
+            mod_locked: false,
+            expr_y_bipolar: false,
+            limit_drop_depth: false,
+            voice_steps: 0,
             ctl_macros: [0.0; NUM_MACROS],
             ctl_wheel: 0.0,
             ctl_aftertouch: 0.0,
@@ -790,9 +808,11 @@ impl BassSynthEngine {
         for &(id, v) in p.params {
             self.set_param(id, v);
         }
-        for (slot, md) in self.mod_slots.iter_mut().zip(p.mods) {
-            *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
-            slot.aux = md.aux;
+        if !self.mod_locked {
+            for (slot, md) in self.mod_slots.iter_mut().zip(p.mods) {
+                *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
+                slot.aux = md.aux;
+            }
         }
         for &(l, pts) in p.graphs {
             self.lfo_params[l].graph = LfoGraph::from_points(pts);
@@ -805,7 +825,7 @@ impl BassSynthEngine {
 
     /// Controller sources jump to their set values (a preset load does not glide).
     fn snap_controls(&mut self) {
-        self.ctl_macros = self.effective_macros();
+        self.ctl_macros = self.macros;
         self.ctl_wheel = self.mod_wheel;
         self.ctl_aftertouch = self.aftertouch;
         self.ctl_bend = self.pitch_wheel;
@@ -820,9 +840,11 @@ impl BassSynthEngine {
         for o in &mut self.osc_params {
             o.stack = 0;
         }
-        for slot in &mut self.mod_slots {
-            slot.aux_invert = false;
-            slot.output = 1.0;
+        if !self.mod_locked {
+            for slot in &mut self.mod_slots {
+                slot.aux_invert = false;
+                slot.output = 1.0;
+            }
         }
     }
 
@@ -834,7 +856,9 @@ impl BassSynthEngine {
         self.steal_priority = 0;
         self.filter_extra = [FilterExtra::default(); 2];
         self.fx_mod_exact = false;
-        self.mod_curves = [[ModCurve::default(); 2]; NUM_MOD_SLOTS];
+        if !self.mod_locked {
+            self.mod_curves = [[ModCurve::default(); 2]; NUM_MOD_SLOTS];
+        }
         for e in &mut self.env_params {
             e.atk_curve = 0.0;
             e.dec_curve = 0.0;
@@ -866,7 +890,6 @@ impl BassSynthEngine {
         self.glide_ms = 0.0;
         self.pitch_bend_st = 0.0;
         self.pitch_wheel = 0.0;
-        self.wheel_macro = false;
         self.kb.bend = 0.0;
         self.kb.bend_up = 2;
         self.kb.bend_down = 2;
@@ -915,7 +938,9 @@ impl BassSynthEngine {
         };
         self.lfo_params = [LfoParams::default(); NUM_LFOS];
         self.macros = [0.0; NUM_MACROS];
-        self.mod_slots = [ModSlot::default(); NUM_MOD_SLOTS];
+        if !self.mod_locked {
+            self.mod_slots = [ModSlot::default(); NUM_MOD_SLOTS];
+        }
         self.fx_params = FxParams::default();
         self.fx.sc.reset_params();
         for id in [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480] {
@@ -984,7 +1009,7 @@ impl BassSynthEngine {
         let quantise = self.clip.is_active() || self.arp.held_len() > 0;
         if !self
             .clip
-            .key_down(note, velocity.clamp(0.05, 1.0), &self.clip_params, quantise)
+            .key_down(note, velocity.clamp(0.0, 1.0), &self.clip_params, quantise)
         {
             self.seq_note_on(note, velocity);
         }
@@ -994,7 +1019,7 @@ impl BassSynthEngine {
     fn seq_note_on(&mut self, note: u8, velocity: f32) {
         let note = self.kb.conform(note);
         if self.arp_params.enabled {
-            self.arp.key_down(note, velocity.clamp(0.05, 1.0), &self.arp_params);
+            self.arp.key_down(note, velocity.clamp(0.0, 1.0), &self.arp_params);
             if self.arp_params.thru {
                 self.trigger_note_on(note, velocity);
             }
@@ -1060,12 +1085,22 @@ impl BassSynthEngine {
         }
     }
 
+    /// Voice Index for the next poly note: note-ons counted round the current POLY, 0..1. The one place a Voice
+    /// panel step would replace.
+    fn voice_index_step(&mut self) -> f32 {
+        let poly = self.poly.clamp(1, MAX_VOICES) as u32;
+        let i = self.voice_steps % poly;
+        self.voice_steps = self.voice_steps.wrapping_add(1);
+        (i as f32 / (poly - 1).max(1) as f32).clamp(0.0, 1.0)
+    }
+
     fn trigger_note_on(&mut self, note: u8, velocity: f32) {
         // A note from silence starts at the controllers' set values
         if !self.voices.iter().any(|v| v.active) {
             self.snap_controls();
         }
-        let vel = velocity.clamp(0.05, 1.0);
+        let vel = velocity.clamp(0.0, 1.0);
+        let y_rest = if self.expr_y_bipolar { 0.5 } else { 0.0 };
         self.note_counter += 1;
         let target_midi = note as f32;
         self.last_pitch_hz = midi_to_hz(target_midi);
@@ -1104,7 +1139,7 @@ impl BassSynthEngine {
             v.note = note;
             v.velocity = vel;
             v.age = self.note_counter;
-            v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 });
+            v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 }, 0.0, y_rest, legato);
             for (env, &inv) in v.envs.iter_mut().zip(self.env_legato_inv.iter()) {
                 if !overlap || self.legato == inv {
                     env.note_on(false);
@@ -1148,6 +1183,7 @@ impl BassSynthEngine {
 
         let prev = self.last_note_midi.replace(target_midi);
         self.note_alt = !self.note_alt;
+        let voice_index = self.voice_index_step();
         let glide = self.porta_always || self.voices.iter().any(|v| v.active && v.held);
         let v = &mut self.voices[slot];
         let was_active = v.active;
@@ -1162,7 +1198,7 @@ impl BassSynthEngine {
         v.note = note;
         v.velocity = vel;
         v.age = self.note_counter;
-        v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 });
+        v.stamp_note_on(self.note_counter, if self.note_alt { 1.0 } else { 0.0 }, voice_index, y_rest, false);
         for i in 0..3 {
             v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
         }
@@ -1288,7 +1324,8 @@ impl BassSynthEngine {
         let mut lfo_dest_used = false;
         let mut follow_used = false;
         let ctl_c = 1.0 - (-1.0 / (CTL_SMOOTH_S * sr)).exp();
-        let macros_set = self.effective_macros();
+        self.mod_rows_begin();
+        let row_live: [bool; NUM_MOD_SLOTS] = core::array::from_fn(|s| self.row_live(s));
         // Global FX destinations: the slots driving them and the distinct params, found once per block
         const NO_FX: u8 = u8::MAX;
         let mut fx_slot_dest = [NO_FX; NUM_MOD_SLOTS];
@@ -1306,7 +1343,7 @@ impl BassSynthEngine {
         let mut fx_n_dests = 0;
         let mut fx_keep = 0u16;
         for (si, slot) in self.mod_slots.iter().enumerate() {
-            let spec = if slot.bypass || slot.source == ModSource::None || slot.amount.abs() < 1e-4 {
+            let spec = if !row_live[si] {
                 None
             } else {
                 fx_mod_spec(slot.dest)
@@ -1354,7 +1391,7 @@ impl BassSynthEngine {
             for src in [slot.source, slot.aux] {
                 eq_src_used |= matches!(src.kind(), SourceKind::Eq(_));
             }
-            if slot.amount.abs() < 1e-4 {
+            if !row_live[si] {
                 continue;
             }
             match slot.dest {
@@ -1393,8 +1430,8 @@ impl BassSynthEngine {
         self.eq.mod_src_used = eq_src_used;
         let mut live_slots = [0u8; NUM_MOD_SLOTS];
         let mut n_live = 0;
-        for (si, slot) in self.mod_slots.iter().enumerate() {
-            if !(slot.bypass || slot.source == ModSource::None || slot.dest == 0 || slot.amount.abs() < 1e-4) {
+        for (si, &on) in row_live.iter().enumerate() {
+            if on {
                 live_slots[n_live] = si as u8;
                 n_live += 1;
             }
@@ -1552,10 +1589,19 @@ impl BassSynthEngine {
             let mut eq_age = None;
             let mut captured_vis = false;
             let mut vis_age = 0;
-            for (m, &t) in self.ctl_macros.iter_mut().zip(&macros_set) {
+            for (m, &t) in self.ctl_macros.iter_mut().zip(&self.macros) {
                 follow(m, t, ctl_c);
             }
             follow(&mut self.ctl_wheel, self.mod_wheel, ctl_c);
+            for &si in &live_slots[..n_live] {
+                let m = &self.mod_slots[si as usize];
+                let rt = &mut self.mod_rt[si as usize];
+                if self.fx_mod_exact {
+                    rt.gain = m.amount * m.output;
+                } else {
+                    follow(&mut rt.gain, m.amount * m.output, fx_smooth_c);
+                }
+            }
             follow(&mut self.ctl_aftertouch, self.aftertouch, ctl_c);
             follow(&mut self.ctl_bend, self.pitch_wheel, ctl_c);
             let pitch_bend_src = 0.5 + 0.5 * self.ctl_bend.clamp(-1.0, 1.0);
@@ -1678,16 +1724,6 @@ impl BassSynthEngine {
                     v.active = false;
                     continue;
                 }
-                if tick16 && follow_used {
-                    if v.follow_n > 0 {
-                        let k = matrix::FOLLOW_GAIN / v.follow_n as f32;
-                        for (f, a) in v.follow.iter_mut().zip(v.follow_acc.iter()) {
-                            *f = (a * k).min(1.0);
-                        }
-                    }
-                    v.follow_acc = [0.0; NUM_FOLLOW_SOURCES];
-                    v.follow_n = 0;
-                }
 
                 // Process LFOs: unrouted ones only tick every 16th sample to feed the display
                 let mut lfo_vals = [0.0_f32; NUM_LFOS];
@@ -1792,7 +1828,7 @@ impl BassSynthEngine {
                     eq: &self.eq.mod_src,
                     poly_at: v.poly_at,
                     note_expr: v.note_expr,
-                    voice_index: vi as f32 / (self.poly.clamp(1, MAX_VOICES) - 1).max(1) as f32,
+                    voice_index: v.voice_index,
                     follow: v.follow,
                     since_on: v.since_on,
                     beat_s: 60.0 / self.bpm.clamp(20.0, 999.0),
@@ -1802,7 +1838,7 @@ impl BassSynthEngine {
                 let macros;
                 if n_mac > 0 {
                     let live = if is_vis { Some(&mut self.mod_live) } else { None };
-                    macros = resolve_macros(&self.mod_slots, &mac_slots[..n_mac], &self.ctl_macros, &ctx, &self.mod_curves, &mut v.mod_slew, dt, live);
+                    macros = resolve_macros(&self.mod_slots, &mac_slots[..n_mac], &self.ctl_macros, &ctx, &self.mod_curves, &self.mod_rt, &mut v.mod_slew, dt, live);
                     ctx.macros = &macros;
                 }
                 let mut any_param_mod = false;
@@ -1823,13 +1859,13 @@ impl BassSynthEngine {
                     }
                     if fx_slot_dest[si] != NO_FX {
                         if vi == fx_voice {
-                            let val = slot_value(slot, si, &ctx, &self.mod_curves[si], &mut v.mod_slew[si], dt);
+                            let val = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut v.mod_slew[si], dt);
                             self.fx_mod_raw[si] = val;
                             self.mod_live[si] = val;
                         }
                         continue;
                     }
-                    let val = slot_value(slot, si, &ctx, &self.mod_curves[si], &mut v.mod_slew[si], dt);
+                    let val = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut v.mod_slew[si], dt);
                     if is_vis {
                         self.mod_live[si] = val;
                     }
@@ -2134,10 +2170,9 @@ impl BassSynthEngine {
 
                 if follow_used {
                     let outs = [(oa_l, oa_r), (ob_l, ob_r), (oc_l, oc_r), (sub_l, sub_r), (noi_l, noi_r), f1_key, f2_key];
-                    for (acc, (l, r)) in v.follow_acc.iter_mut().zip(outs) {
-                        *acc += 0.5 * (l.abs() + r.abs());
+                    for (f, (l, r)) in v.follow.iter_mut().zip(outs) {
+                        *f = (0.5 + 0.25 * (l + r)).clamp(0.0, 1.0);
                     }
-                    v.follow_n += 1;
                 }
                 let v_gain = amp_env * (1.0 - self.velo_amp * (1.0 - v.velocity)) * 0.52;
                 if sc_taps & sidechain::VOICE_TAP_MASK != 0 {
@@ -2191,7 +2226,7 @@ impl BassSynthEngine {
                     poly_at: 0.0,
                     note_expr: [0.5, 0.0],
                     voice_index: 0.0,
-                    follow: [0.0; NUM_FOLLOW_SOURCES],
+                    follow: [0.5; NUM_FOLLOW_SOURCES],
                     since_on: f32::INFINITY,
                     beat_s: 60.0 / self.bpm.clamp(20.0, 999.0),
                 };
@@ -2203,6 +2238,7 @@ impl BassSynthEngine {
                         &self.ctl_macros,
                         &ctx,
                         &self.mod_curves,
+                        &self.mod_rt,
                         &mut self.glob_slew,
                         dt,
                         None,
@@ -2215,11 +2251,11 @@ impl BassSynthEngine {
                     let slot = &self.mod_slots[si];
                     if fx_slot_dest[si] != NO_FX {
                         if glob_slot[si] {
-                            self.fx_mod_raw[si] = slot_value(slot, si, &ctx, &self.mod_curves[si], &mut self.glob_slew[si], dt);
+                            self.fx_mod_raw[si] = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut self.glob_slew[si], dt);
                         }
                     } else if eq_slot[si] {
                         if glob_slot[si] {
-                            self.eq_mod_hold[si] = slot_value(slot, si, &ctx, &self.mod_curves[si], &mut self.glob_slew[si], dt);
+                            self.eq_mod_hold[si] = slot_value(slot, &self.mod_rt[si], &ctx, &self.mod_curves[si], &mut self.glob_slew[si], dt);
                         }
                         if eq_slot_dest[si] == NO_FX {
                             eq_voice_mod(&mut mt, slot.dest, self.eq_mod_hold[si]);
@@ -2511,7 +2547,7 @@ impl BassSynthEngine {
     ///   2200..2235 sample/wavetable slots, 2300..2345 mixer, 2400..2421 voicing and envelope curves,
     ///   2500..2559 unison/granular/spectral, 3700..3702 coarse pitch
     pub fn set_param(&mut self, id: u32, v: f32) {
-        if !v.is_finite() {
+        if !v.is_finite() || (self.mod_locked && modulation::is_matrix_param(id)) {
             return;
         }
         match id {
@@ -2526,11 +2562,7 @@ impl BassSynthEngine {
                 }
             }
             3 => self.glide_ms = v.clamp(0.0, MAX_GLIDE_MS),
-            1800 => {
-                let w = v.clamp(0.0, 1.0);
-                self.wheel_macro |= w != self.mod_wheel;
-                self.mod_wheel = w;
-            }
+            1800 => self.mod_wheel = v.clamp(0.0, 1.0),
             1801 => self.aftertouch = v.clamp(0.0, 1.0),
             1803 => self.porta_curve = v.clamp(-1.0, 1.0),
             1804 => self.porta_scaled = v >= 0.5,
@@ -2599,10 +2631,7 @@ impl BassSynthEngine {
             5 => self.filter_series = v >= 0.5,
             8 => self.set_pattern_playing(v >= 0.5),
             9 => self.pattern_index = (v.max(0.0) as usize) % (PATTERNS.len() + 1),
-            10..=17 => {
-                self.wheel_macro &= id != 10;
-                self.macros[(id - 10) as usize] = v.clamp(0.0, 1.0);
-            }
+            10..=17 => self.macros[(id - 10) as usize] = v.clamp(0.0, 1.0),
 
             // Oscillators A/B/C
             100..=159 => {
