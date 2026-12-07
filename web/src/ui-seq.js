@@ -1774,7 +1774,6 @@ export function mountSeqUi(parent, engine, kit) {
   }
   bindClose.addEventListener('click', () => boundClose(true));
   bindPlay.addEventListener('click', () => bound && bound.b.play && bound.b.play());
-  window.addEventListener('arrange-history', () => bound && boundPull());
   _seqBindFn = (b) => {
     if (!b || !b.get || !b.get()) return;
     bound = { b, slot: { notes: [], set: {} }, len: 32, ctl: [], looped: false, offset: 0, placed: 0, lane: 'vel' };

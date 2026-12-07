@@ -469,7 +469,6 @@ function bootstrapBassSynthApp() {
     { id: 'mod', label: 'MOD', tabs: ['mod', 'matrix'] },
     { id: 'fx', label: 'FX', tabs: ['fx', 'eq'] },
     { id: 'play', label: 'PLAY', tabs: ['seq', 'rec'] },
-    { id: 'song', label: 'SONG', tabs: ['arrange'] },
     { id: 'global', label: 'GLOBAL', tabs: ['global'] },
   ];
   const groupOfTab = (tab) => NAV_GROUPS.find((g) => g.tabs.includes(tab)) || NAV_GROUPS[0];
@@ -513,7 +512,7 @@ function bootstrapBassSynthApp() {
   }
 
   // The open page lives in the URL hash: reload keeps it, and the browser Back button steps through pages.
-  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'rec', 'arrange'];
+  const NAV_TABS = ['osc', 'mix', 'fx', 'matrix', 'global', 'mod', 'seq', 'eq', 'rec'];
   function readNavHash() {
     const h = String(window.location.hash || '').replace(/^#/, '').toLowerCase();
     return NAV_TABS.includes(h) ? h : '';
