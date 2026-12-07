@@ -3113,7 +3113,7 @@ button.pg-strip-head { cursor: pointer; }
 .s2-drag-ghost.is-over::after { content: ' +'; }
 .synth-rack.is-dragging-source .knob-widget.is-mod-dest { outline: 1px dashed var(--drag-color, #2ba6e1); outline-offset: 2px; border-radius: 6px; }
 .synth-rack.is-dragging-source .knob-widget.is-drop-target { outline: 2px solid var(--drag-color, #2ba6e1) !important; background: rgba(238, 253, 255, 0.1); }
-.app-nav .synth-subtab-btn.is-drag-hover { background: var(--drag-color, #2ba6e1); color: #10161a; }
+.app-nav .synth-subtab-btn.is-drag-hover, .app-nav .nav-group-btn.is-drag-hover, .card-head-toggle.is-drag-hover { background: var(--drag-color, #2ba6e1); color: #10161a; }
 .s2-toast {
   position: fixed; left: 50%; top: calc(var(--nav-h, 0px) + 8px); z-index: 1100;
   max-width: calc(100vw - 24px); padding: 8px 12px; border-radius: 6px;

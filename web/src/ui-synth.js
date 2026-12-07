@@ -283,6 +283,16 @@ export function mountSynthUi(container, engine) {
     return el && el.closest ? el.closest('.app-nav .synth-subtab-btn, .app-nav .nav-group-btn') : null;
   }
 
+  // Nav tabs and collapsed card heads spring open under a held source
+  function springAt(x, y) {
+    const tab = navTabAt(x, y);
+    if (tab) return tab.classList.contains('is-active') ? null : tab;
+    const el = document.elementFromPoint(x, y);
+    const head = el && el.closest ? el.closest('.card-head-toggle') : null;
+    const card = head && head.closest('.is-collapsible');
+    return card && card.classList.contains('is-collapsed') ? head : null;
+  }
+
   // Visible band between the pinned nav bar and the docked keyboard
   function viewBand() {
     let top = 0;
@@ -352,12 +362,12 @@ export function mountSynthUi(container, engine) {
       if (t) t.classList.add('is-drop-target');
       d.ghost.classList.toggle('is-over', !!t);
     }
-    const tab = navTabAt(d.x, d.y);
+    const tab = springAt(d.x, d.y);
     if (tab !== d.tab) {
       if (d.tab) d.tab.classList.remove('is-drag-hover');
       clearTimeout(d.tabTimer);
       d.tab = tab;
-      if (tab && !tab.classList.contains('is-active')) {
+      if (tab) {
         tab.classList.add('is-drag-hover');
         d.tabTimer = setTimeout(() => {
           if (srcDrag !== d || d.tab !== tab) return;
