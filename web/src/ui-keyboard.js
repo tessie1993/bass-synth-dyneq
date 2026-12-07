@@ -1,7 +1,7 @@
 // reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
-import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT, TELE } from './params.js';
+import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT, TELE, NOTE_CLASS_NAMES, noteName } from './params.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
 export function mountKeyboardBar(container, engine) {
@@ -533,7 +533,6 @@ export function mountKeyboardBar(container, engine) {
     setDockH();
   }
 
-  const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
   const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
   const kbPrefs = { keys: 25, tall: false, vel: true, names: false };
@@ -694,7 +693,7 @@ export function mountKeyboardBar(container, engine) {
       const key = document.createElement('div');
       key.dataset.midi = String(midi);
       key.setAttribute('role', 'button');
-      key.setAttribute('aria-label', `${NOTE_NAMES[pc]}${Math.floor(midi / 12) - 1}`);
+      key.setAttribute('aria-label', noteName(midi));
 
       if (!black) {
         key.className = 'kb-key kb-white';
@@ -703,7 +702,7 @@ export function mountKeyboardBar(container, engine) {
         if (pc === 0 || kbPrefs.names) {
           const lbl = document.createElement('span');
           lbl.className = 'kb-key-lbl';
-          lbl.textContent = pc === 0 ? `C${Math.floor(midi / 12) - 1}` : NOTE_NAMES[pc];
+          lbl.textContent = pc === 0 ? noteName(midi) : NOTE_CLASS_NAMES[pc];
           key.appendChild(lbl);
         }
         whiteIdx++;

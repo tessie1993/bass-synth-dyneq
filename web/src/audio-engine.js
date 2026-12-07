@@ -1483,7 +1483,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPreset(index) {
-    const count = PRESET_NAMES.length;
+    const count = (this._shadowExports && this._shadowExports.engine_preset_count()) || 1;
     const idx = ((Number(index) | 0) % count + count) % count;
     this._userPresetName = null;
     this.pushUndo();
@@ -2285,7 +2285,7 @@ export class BassSynthAudioEngine {
       this._locks = new Set(parsed.locks.map((x) => Number(x)));
     }
     if (Number.isFinite(parsed.presetIndex)) {
-      const count = PRESET_NAMES.length;
+      const count = (this._shadowExports && this._shadowExports.engine_preset_count()) || 1;
       this._presetIndex = ((parsed.presetIndex | 0) % count + count) % count;
     }
     if (typeof parsed.patch === 'string') {

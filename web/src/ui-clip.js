@@ -12,10 +12,9 @@ import {
   SEQ_QUANT_NAMES,
 } from './seq-data.js';
 import { SEQ_CLIP, seqEl, seqBtn, seqClone, seqSameNotes } from './ui-seq.js';
+import { TELE, NOTE_CLASS_NAMES, noteName } from './params.js';
 
-const SEQ_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SEQ_IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
-const seqNoteName = (n) => SEQ_NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
 
 export function mountClipUi(ctx) {
   const {
@@ -395,7 +394,7 @@ export function mountClipUi(ctx) {
         c.fillRect(0, y, KEYS_W - 1, rh - 1);
         if (p % 12 === 0 || g.rows || rh >= 18) {
           c.fillStyle = black ? '#9fb2bd' : '#1a2229';
-          c.fillText(seqNoteName(p), 3, y + rh / 2 + 0.5);
+          c.fillText(noteName(p), 3, y + rh / 2 + 0.5);
         }
       }
       c.restore();
@@ -481,7 +480,7 @@ export function mountClipUi(ctx) {
         }
         if (wN > 26 && rh >= 13) {
           c.fillStyle = '#0c1a17';
-          c.fillText(seqNoteName(n.p), x + 3, y + rh / 2 + 0.5);
+          c.fillText(noteName(n.p), x + 3, y + rh / 2 + 0.5);
         }
       });
       if (box) {
@@ -597,7 +596,7 @@ export function mountClipUi(ctx) {
         draw();
       };
       noteMenu.innerHTML = '';
-      const title = seqEl('div', 'sq-nm-title', seqNoteName(n.p));
+      const title = seqEl('div', 'sq-nm-title', noteName(n.p));
       const close = seqBtn('s2-toggle sq-nm-close', '✕', 'Close');
       title.appendChild(close);
       noteMenu.appendChild(title);
@@ -1063,7 +1062,7 @@ export function mountClipUi(ctx) {
   createEl.appendChild(mtRow1);
   const keySel = seqEl('select', 's2-select sq-sel sq-mt-key');
   keySel.setAttribute('aria-label', 'Key');
-  SEQ_NOTE_NAMES.forEach((n, i) => {
+  NOTE_CLASS_NAMES.forEach((n, i) => {
     const o = seqEl('option', '', n);
     o.value = String(i);
     keySel.appendChild(o);
@@ -1471,8 +1470,8 @@ export function mountClipUi(ctx) {
   reg(SEQ_ID.CLIP_PLAY, syncClipBank);
   reg(SEQ_ID.CLIP_LENGTH, () => roll.draw());
   function renderFrame(t) {
-    if (!t || t.length < 832) return;
-    const pos = t[830];
+    if (!t || t.length <= TELE.clipPos) return;
+    const pos = t[TELE.clipPos];
     if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
     }

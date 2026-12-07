@@ -45,6 +45,12 @@ pub mod spectral;
 pub mod telemetry;
 pub mod ui_law;
 pub mod wavetable;
+#[rustfmt::skip]
+pub mod dest_groups;
+#[rustfmt::skip]
+pub mod labels;
+#[rustfmt::skip]
+pub mod param_ids;
 
 #[cfg(test)]
 mod audit_engine_tests;

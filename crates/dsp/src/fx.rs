@@ -942,7 +942,7 @@ fn lp_coeff(hz: f32, sr: f32) -> f32 {
     (1.0 - (-TAU * hz / sr).exp()).clamp(0.0005, 0.99)
 }
 
-const DELAY_DIV_BEATS: [f32; 6] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
+pub const DELAY_DIV_BEATS: [f32; 6] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
 const PHASER_MAX_POLES: usize = 12;
 
 pub struct FxRack {

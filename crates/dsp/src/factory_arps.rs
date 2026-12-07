@@ -284,8 +284,8 @@ pub fn arp_pairs(p: &ArpParams) -> Vec<(u32, f32)> {
     v
 }
 
-const RATE_NAMES: [&str; 7] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"];
-const SHAPE_NAMES: [&str; arp::SHAPE_COUNT as usize] = [
+pub const RATE_NAMES: [&str; 7] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"];
+pub const SHAPE_NAMES: [&str; arp::SHAPE_COUNT as usize] = [
     "Up", "Down", "Up/Down", "Down/Up", "Up+Down", "Down+Up", "Thumb Up", "Thumb UD", "Pinky Up", "Pinky UD", "Converge", "Diverge",
     "Con+Diverge", "Chord", "Random", "Rnd.NoDup", "Rnd.Drift", "Rnd.Once", "As Played",
 ];

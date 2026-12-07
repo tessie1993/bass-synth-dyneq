@@ -23,7 +23,7 @@ pub const T_FILTER_TYPES: u32 = 4;
 pub const T_FX_MODULE_PRESETS: u32 = 5;
 pub const T_EQ_EDGE_SLOPES: u32 = 6;
 pub const T_EQ_BAND_SLOPES: u32 = 7;
-const TABLE_COUNT: usize = 8;
+const TABLE_COUNT: usize = super::ui_tables::TABLE_END;
 
 /// Numbers per param row: id, min, max, default, step, unit index, flags, taper (`param_meta::Taper`).
 pub const PARAM_ROW: usize = 8;
@@ -105,6 +105,9 @@ fn build() -> Vec<Table> {
     };
     t[T_EQ_EDGE_SLOPES as usize].nums = EDGE_SLOPES_DB.iter().map(|&s| s as f64).collect();
     t[T_EQ_BAND_SLOPES as usize].nums = BAND_SLOPES_DB.iter().map(|&s| s as f64).collect();
+    for (kind, (nums, text)) in super::ui_tables::tables() {
+        t[kind as usize] = Table { nums, text };
+    }
     t
 }
 
