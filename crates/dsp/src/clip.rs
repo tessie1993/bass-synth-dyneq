@@ -92,6 +92,7 @@ pub struct ClipParams {
     pub velo_trig: bool,
     pub note_gate: bool,
     pub swing: f32,
+    pub swing_div: f32, // beats: swing lengthens the first of each pair
     /// Loop markers in 16ths; `loop_end` 0 is the clip end. Normal, Reverse and Pendulum loop between them.
     pub loop_start: u8,
     pub loop_end: u8,
@@ -141,6 +142,7 @@ impl Default for ClipParams {
             velo_trig: false,
             note_gate: true,
             swing: 0.0,
+            swing_div: 0.25,
             loop_start: 0,
             loop_end: 0,
             offset: 0,
@@ -527,12 +529,9 @@ impl Clip {
         if self.frac <= 0.0 {
             let rate = CLIP_RATES[(p.rate as usize).min(CLIP_RATES.len() - 1)];
             let base = sr * 60.0 * p.feel_mul() / (bpm.clamp(40.0, 240.0) * 8.0 * rate);
-            let swing = p.swing.clamp(0.0, 0.75);
-            let tick_len = if self.tick.rem_euclid(4) < 2 {
-                base * (1.0 + swing)
-            } else {
-                base * (1.0 - swing)
-            };
+            // a tick is a 32nd: swing pairs of the swing division, in ticks
+            let w = |t: i32| crate::modulation::swing_time(t as f64, p.swing, 8.0 * p.swing_div);
+            let tick_len = base * (w(self.tick + 1) - w(self.tick)) as f32;
             if p.mode == MODE_STATIC {
                 if self.played_ticks == 0 {
                     self.fire(p, 0, len_t, base, true, out);
@@ -780,6 +779,17 @@ mod tests {
         c.set_transport(true, &p, false);
         let (ons, _) = run(&mut c, &p, TICK * 5);
         assert_eq!(ons, [(0, 40), (TICK * 3, 41), (TICK * 4, 42)]);
+    }
+
+    #[test]
+    fn swing_division_sets_the_swung_pair() {
+        let mut c = clip(&[(0, 1, 40), (2, 1, 41), (4, 1, 42)]);
+        let mut p = params(4);
+        p.swing = 0.5;
+        p.swing_div = 0.5;
+        c.set_transport(true, &p, false);
+        let (ons, _) = run(&mut c, &p, TICK * 7);
+        assert_eq!(ons, [(0, 40), (TICK * 3, 41), (TICK * 6, 42)], "1/8 swing moves the off-beat eighth");
     }
 
     #[test]

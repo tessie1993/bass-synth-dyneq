@@ -381,6 +381,8 @@ export function mountLfoPanel(kit) {
 
     function drawPoints(ctx, view) {
       ctx.lineWidth = 1.2;
+      // relative drag: selected points tinted by how far they follow, red (all the way) to violet (half)
+      const weights = gesture && gesture.relative && gesture.kind === 'point' ? engine.lfoDragWeights(S.lfo, gesture.i) : null;
       view.handles.forEach((h) => {
         if (!h) return;
         const [x, y] = toPx(h[0], h[1]);
@@ -390,7 +392,7 @@ export function mountLfoPanel(kit) {
         ctx.fill();
         stroke(ctx, '#2ba6e1', 1.2);
       });
-      view.points.forEach((pt) => {
+      view.points.forEach((pt, i) => {
         const [x, y] = toPx(pt.x, pt.y);
         ctx.beginPath();
         ctx.arc(x, y, 3.6, 0, Math.PI * 2);
@@ -399,7 +401,8 @@ export function mountLfoPanel(kit) {
         if (pt.sel) {
           ctx.beginPath();
           ctx.arc(x, y, 7.5, 0, Math.PI * 2);
-          stroke(ctx, '#fde68a', 1.6);
+          const w = weights ? weights[i] : 0;
+          stroke(ctx, w > 0 ? `hsl(${Math.round(560 * (1 - w))}, 90%, 62%)` : '#fde68a', 1.6);
         }
       });
     }
@@ -1133,6 +1136,9 @@ export function mountLfoPanel(kit) {
       mountParamKnob(rateRow, lfoParam(l, k), { label, ...KNOB }),
       mountParamKnob(rateRow, 3720 + 4 * l + d, { label, ...KNOB, format: divName }),
     ]);
+    const timeSync = makeToggle(3722 + 4 * l, 'SYNC', 'is-cyan');
+    timeSync.title = 'DELAY and RISE as note values';
+    rateRow.appendChild(timeSync);
     mountParamKnob(rateRow, lfoParam(l, 6), { label: 'SMOOTH', ...KNOB });
     const phaseKnob = mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', ...KNOB });
     const phaseSnap = makeToggle(lfoAuxParam(l, 6), 'SNAP', 'is-cyan');
@@ -1199,6 +1205,7 @@ export function mountLfoPanel(kit) {
       });
       x10.hidden = bpm;
       const timed = bpm && engine.getParam(3722 + 4 * l) >= 0.5;
+      timeSync.hidden = !bpm;
       timeKnobs.forEach(([ms, div]) => {
         ms.el.hidden = timed;
         div.el.hidden = !timed;
@@ -1262,7 +1269,7 @@ export function mountLfoPanel(kit) {
     } else {
       syncShared();
     }
-    drawAll();
+    if (card.offsetParent !== null) drawAll();
   }
 
   syncShared();

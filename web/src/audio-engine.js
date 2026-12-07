@@ -1113,6 +1113,12 @@ export class BassSynthAudioEngine {
     return ex ? ex.engine_lfo_bus_of_param(l, id) : 0;
   }
 
+  // Weight of each point in a relative drag of point i (0 = not moving).
+  lfoDragWeights(l, i) {
+    const ex = this._lfoEx();
+    return ex && ex.engine_lfo_drag_weights ? Array.from(this._lfoExt(ex.engine_lfo_drag_weights(this._shadowPtr, l, i))) : [];
+  }
+
   // True when LFO l's depth / skew / steps / invert change its shape.
   lfoExtrasActive(l) {
     const ex = this._lfoEx();
@@ -1603,11 +1609,27 @@ export class BassSynthAudioEngine {
     return new TextDecoder().decode(new Uint8Array(x.memory.buffer, x.engine_text_ptr(this._shadowPtr), len).slice());
   }
 
-  envGraph(env, beatGrid) {
+  // viewMs 0: the locked auto-fit view; otherwise the unlocked view's width in ms.
+  envGraph(env, beatGrid, viewMs = 0) {
     const x = this._envEx('env_graph');
     if (!x) return null;
-    const n = x.env_graph(this._shadowPtr, env >>> 0, beatGrid ? 1 : 0);
+    const n = x.env_graph(this._shadowPtr, env >>> 0, beatGrid ? 1 : 0, Number(viewMs) || 0);
     return new Float32Array(x.memory.buffer, x.engine_ext_pcm_ptr(this._shadowPtr), n).slice();
+  }
+
+  envKnobModPos(env, field, offset) {
+    const x = this._envEx('env_knob_mod_pos');
+    return x ? x.env_knob_mod_pos(this._shadowPtr, env >>> 0, field >>> 0, Number(offset) || 0) : 0;
+  }
+
+  envZoom(env, viewMs, dy) {
+    const x = this._envEx('env_zoom');
+    return x ? x.env_zoom(this._shadowPtr, env >>> 0, Number(viewMs) || 0, Number(dy) || 0) : 0;
+  }
+
+  paramFromNorm(id, n) {
+    const x = this._envEx('param_from_norm');
+    return x ? x.param_from_norm(id >>> 0, Number(n)) : null;
   }
 
   envCurveFromHandle(env, stage, level) {
@@ -1912,10 +1934,8 @@ export class BassSynthAudioEngine {
     if (id == null) return false;
     const meta = PARAM_META[id];
     if (!meta) return false;
-    const v = meta.log && meta.min > 0
-      ? meta.min * Math.pow(meta.max / meta.min, value01)
-      : meta.min + (meta.max - meta.min) * value01;
-    this.setParam(id, v, false);
+    const v = this.paramFromNorm(id, value01);
+    this.setParam(id, v ?? meta.min + (meta.max - meta.min) * value01, false);
     return true;
   }
 
@@ -2043,7 +2063,7 @@ export class BassSynthAudioEngine {
       const bytes = new Uint8Array(ex.memory.buffer, ptr, len);
       return new TextDecoder().decode(bytes.slice());
     }
-    const lines = ['BSP7'];
+    const lines = ['BSP8'];
     const ids = Object.keys(this._params).map(Number).sort((x, y) => x - y);
     for (let i = 0; i < ids.length; i++) {
       if (ids[i] === 4 || ids[i] === 8 || ids[i] === 422 || ids[i] === 1800 || ids[i] === 1801) continue;
@@ -2053,7 +2073,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPatchText(text) {
-    if (typeof text !== 'string' || !/^BSP[1-7]/.test(text)) {
+    if (typeof text !== 'string' || !/^BSP[1-8]/.test(text)) {
       throw new Error('Not a Bass Synth patch');
     }
     this.pushUndo();
@@ -2169,7 +2189,7 @@ export class BassSynthAudioEngine {
   }
 
   importJson(str) {
-    if (typeof str === 'string' && /^BSP[1-7]/.test(str)) {
+    if (typeof str === 'string' && /^BSP[1-8]/.test(str)) {
       this.loadPatchText(str);
       this._emit('preset', this._presetIndex);
       return;

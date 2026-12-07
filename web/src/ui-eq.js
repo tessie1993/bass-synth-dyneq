@@ -3069,6 +3069,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   };
 
   const drawCanvas = () => {
+    if (!canvas.isConnected || canvas.offsetParent === null) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;

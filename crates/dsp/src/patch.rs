@@ -2,8 +2,10 @@
 
 use crate::BassSynthEngine;
 
-/// BSP7: a bipolar matrix row sweeps +/-AMOUNT/2 (older: +/-AMOUNT). BSP6: Serum 2 envelopes.
-pub const PATCH_MAGIC: &str = "BSP7";
+/// BSP8: LFO RATE rows move the knob (older: octaves). BSP7: a bipolar matrix row sweeps +/-AMOUNT/2
+/// (older: +/-AMOUNT). BSP6: Serum 2 envelopes.
+pub const PATCH_MAGIC: &str = "BSP8";
+const PATCH_MAGIC_V7: &str = "BSP7";
 const PATCH_MAGIC_V6: &str = "BSP6";
 const PATCH_MAGIC_V5: &str = "BSP5";
 const PATCH_MAGIC_V4: &str = "BSP4";
@@ -93,6 +95,20 @@ impl BassSynthEngine {
         }
     }
 
+    /// Pre-BSP8 RATE rows moved octaves: each becomes the knob offset that reaches the same rate at full source.
+    fn lfo_rate_rows_upgrade(&mut self) {
+        if self.mod_locked {
+            return;
+        }
+        for slot in &mut self.mod_slots {
+            if matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 == 3 {
+                let (l, _) = crate::lfo_field(slot.dest);
+                let reach = if slot.bipolar { 0.5 } else { 1.0 };
+                slot.amount = crate::modulation::lfo_rate_amount_from_oct(&self.lfo_params[l], slot.amount, reach);
+            }
+        }
+    }
+
     /// Returns false (leaving the engine untouched) when the text is not a patch.
     pub fn import_patch(&mut self, text: &str) -> bool {
         let mut lines = text.lines();
@@ -101,8 +117,9 @@ impl BassSynthEngine {
         let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
         let v3 = magic == Some(PATCH_MAGIC_V3);
         let current = magic == Some(PATCH_MAGIC);
-        let pre_serum_env = !current && magic != Some(PATCH_MAGIC_V6);
-        if !legacy && !v3 && ![PATCH_MAGIC, PATCH_MAGIC_V4, PATCH_MAGIC_V5, PATCH_MAGIC_V6].map(Some).contains(&magic) {
+        let pre_v7 = !current && magic != Some(PATCH_MAGIC_V7);
+        let pre_serum_env = pre_v7 && magic != Some(PATCH_MAGIC_V6);
+        if !legacy && !v3 && ![PATCH_MAGIC, PATCH_MAGIC_V4, PATCH_MAGIC_V5, PATCH_MAGIC_V6, PATCH_MAGIC_V7].map(Some).contains(&magic) {
             return false;
         }
         self.all_notes_off();
@@ -125,6 +142,8 @@ impl BassSynthEngine {
         let mut reference_seq = false;
         let mut amount_seen = 0u64;
         let mut lfo_hz = [0.0_f32; crate::modulation::NUM_LFOS];
+        let mut loop_x = [1.0_f32; crate::modulation::NUM_LFOS];
+        let mut loop_pt_seen = 0u32;
         let mut old_envs = crate::envelope::LegacyEnvs::factory_init();
         for line in lines {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -153,6 +172,14 @@ impl BassSynthEngine {
             if pre_serum_env && old_envs.take(id, val) {
                 continue;
             }
+            // the loopback x of older patches lands on a point once the graphs are in
+            if (1700..=1779).contains(&id) && (id - 1700) % 8 == 2 {
+                loop_x[((id - 1700) / 8) as usize] = val;
+                continue;
+            }
+            if (3720..=3759).contains(&id) && id % 4 == 3 {
+                loop_pt_seen |= 1 << ((id - 3720) / 4);
+            }
             if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
                 reference_seq |= (1900..=1999).contains(&id);
@@ -165,10 +192,15 @@ impl BassSynthEngine {
             }
         }
         if pre_serum_env {
-            old_envs.apply(&mut self.env_params);
+            old_envs.apply(&mut self.env_params, self.mono_mode);
         }
         if !reference_seq {
             self.apply_legacy_seq();
+        }
+        for (l, p) in self.lfo_params.iter_mut().enumerate() {
+            if loop_pt_seen & (1 << l) == 0 && loop_x[l].is_finite() {
+                p.set_loop_x(loop_x[l]);
+            }
         }
         // The Hz knob stops at 100: faster saved rates move onto x10
         for (l, &hz) in self.lfo_params.iter_mut().zip(&lfo_hz) {
@@ -201,8 +233,22 @@ impl BassSynthEngine {
                 slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
             }
         }
+        // Rows on envelope fields get the old law's reach in the current convention in one step (bipolar
+        // rows included); every other bipolar row before BSP7 doubles its depth.
+        let env_rows = if pre_serum_env && !self.mod_locked {
+            crate::envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, true)
+        } else {
+            0
+        };
+        if pre_v7 && !self.mod_locked {
+            for (i, slot) in self.mod_slots.iter_mut().enumerate() {
+                if slot.bipolar && env_rows & (1 << i) == 0 {
+                    slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
+                }
+            }
+        }
         if !current {
-            self.mod_bipolar_upgrade();
+            self.lfo_rate_rows_upgrade();
         }
         if legacy {
             // Glide was a time constant and BLEND was the side level with the center at full.

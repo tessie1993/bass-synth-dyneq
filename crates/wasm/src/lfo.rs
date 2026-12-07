@@ -171,6 +171,13 @@ pub extern "C" fn engine_lfo_bus_of_param(lfo: u32, id: u32) -> u32 {
     BassSynthEngine::lfo_bus_of_param(lfo as usize, id) as u32
 }
 
+/// Writes the relative-drag weight of every point of LFO `lfo` for a drag of point `i` to the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_drag_weights(ptr: *mut WasmHost, lfo: u32, i: u32) -> usize {
+    let host = &mut *ptr;
+    host.engine.lfo_drag_weights(lfo as usize, i as usize, &mut host.ext_pcm[..EXT_PCM_MAX])
+}
+
 /// 1 when LFO `lfo`'s output extras (depth, skew, steps, invert) change its shape.
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_extras_active(ptr: *mut WasmHost, lfo: u32) -> u32 {

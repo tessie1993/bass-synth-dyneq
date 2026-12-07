@@ -468,6 +468,8 @@ enum Def {
     S(&'static str),
     /// 1 for the first oscillator, 0 for the others.
     FirstOn,
+    /// One default per module index (the last one for the rest).
+    PerIndex(&'static [f64]),
 }
 
 struct K {
@@ -670,9 +672,14 @@ fn env_time(v: &Value, what: &str) -> Res {
     ct(v.num() * 1000.0, 0.0, ENV_TIME_MAX, what)
 }
 
+/// Envelope attack when the key is absent: the reference Init, ENV 1 1.0 ms (manual p.184), others 0.5 ms.
+const ENV_ATTACK_DEFAULT: [f64; 2] = [0.001, 0.0005];
+/// Tempo the stored times are read at when BPM sync is on.
+const ENV_SYNC_BPM: f32 = 120.0;
+
 /// Envelopes follow the reference model: seconds become ms on the same 0..32 s range, curves stay 0..100.
 static ENV_KEYS: [K; 12] = [
-    k("kParamAttack", |e| env_id(e, 0), |v, _| env_time(v, "attack ms"), Def::N(0.0005)),
+    k("kParamAttack", |e| env_id(e, 0), |v, _| env_time(v, "attack ms"), Def::PerIndex(&ENV_ATTACK_DEFAULT)),
     k("kParamHold", |e| env_id(e, 1), |v, _| env_time(v, "hold ms"), Def::N(0.0)),
     k("kParamDecay", |e| env_id(e, 2), |v, _| env_time(v, "decay ms"), Def::N(1.0)),
     k("kParamSustain", |e| env_id(e, 3), |v, _| ct(v.num(), 0.0, 1.0, "sustain"), Def::N(1.0)),
@@ -909,7 +916,7 @@ fn synth_dest(ty: &str, p: &str, m: f64) -> Option<Option<Dest>> {
         ("VoiceFilter", "kParamDrive") => lin(184.0 + 10.0 * m),
         ("VoiceFilter", "kParamVar") => lin(185.0 + 10.0 * m),
         ("VoiceFilter", "kParamWet") => lin(186.0 + 10.0 * m),
-        ("LFO", "kParamRate") => lin_note(lfo_rate_id(m), "rate range differs"),
+        ("LFO", "kParamRate") => lin(lfo_rate_id(m)),
         ("Macro", "kParamValue") => lin(10.0 + m),
         _ => return None,
     })
@@ -1533,6 +1540,7 @@ fn apply_keys(ctx: &mut Mapped, path: &str, pp: &Map, table: &'static [K], index
             Def::N(x) => Some(Value::Num(x)),
             Def::S(s) => Some(Value::str_v(s)),
             Def::FirstOn => Some(Value::Num(if index == 0 { 1.0 } else { 0.0 })),
+            Def::PerIndex(d) => d.get(index).or(d.last()).map(|&x| Value::Num(x)),
         };
         let raw = match (stored, &def) {
             (Some(v), _) => v,
@@ -2023,7 +2031,22 @@ fn map_envs(ctx: &mut Mapped, data: &Map) {
     for e in 0..4 {
         let path = format!("Env{}", e);
         let pp = plain(data.obj(&path));
-        let used = apply_keys(ctx, &path, pp, &ENV_KEYS, e);
+        let mut used = apply_keys(ctx, &path, pp, &ENV_KEYS, e);
+        if let Some(sync) = pp.get("kParamBeatSync") {
+            used.push("kParamBeatSync");
+            let on = sync.num() >= 0.5;
+            ctx.set(envelope::extra_id(e, envelope::X_BPM), if on { 1.0 } else { 0.0 });
+            let key = format!("{}.kParamBeatSync", path);
+            if on {
+                for (k, field) in envelope::STAGE_FIELDS.into_iter().enumerate() {
+                    let ms = ctx.get(env_id(e, field)).unwrap_or(0.0) as f32;
+                    ctx.set(envelope::extra_id(e, envelope::X_DIV + k as u32), envelope::nearest_division(ms, ENV_SYNC_BPM) as f64);
+                }
+                ctx.approx(&key, "note values: the nearest to the stored times at 120 BPM");
+            } else {
+                ctx.applied();
+            }
+        }
         leftovers(ctx, &path, pp, &used);
     }
 }
@@ -2147,9 +2170,16 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
             }
         }
         let cd = m.obj("curveData");
+        let lb = cd.filter(|cd| !cd.undef("loopbackPointNum")).map(|cd| cd.num_or("loopbackPointNum", f64::NAN));
         match cd.and_then(Curve::from_map).as_ref().and_then(curve_to_points) {
             Some(g) => {
                 ctx.set(1780 + l as u32, 1.0);
+                // loopbackPointNum: the point the loop restarts at; the last point or past it means none
+                let lp = lb.filter(|v| v.is_finite() && *v >= 0.0 && *v + 1.0 < g.points.len() as f64);
+                ctx.set(3723 + 4 * l as u32, lp.map_or(0.0, |v| fm::floor(v) + 1.0));
+                if lb.is_some_and(f64::is_finite) {
+                    ctx.applied();
+                }
                 if g.bent || g.truncated {
                     let note = if g.truncated {
                         "shape cut to 64 points"
@@ -2163,9 +2193,6 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
                 ctx.graphs.push((l, g.points));
             }
             None => ctx.set(1780 + l as u32, 0.0),
-        }
-        if cd.is_some_and(|cd| !cd.undef("loopbackPointNum") && cd.num_or("loopbackPointNum", 0.0).is_finite()) {
-            ctx.unsupported(&format!("{}.loopbackPointNum", path), "envelope-mode loopback point");
         }
         if m.obj("pathData").is_some_and(|p| !p.is_empty()) {
             ctx.unsupported(&format!("{}.pathData", path), "path LFO trajectory");

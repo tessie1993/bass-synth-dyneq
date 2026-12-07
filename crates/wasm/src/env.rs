@@ -1,9 +1,11 @@
-//! ENV 1-4 panel exports: knob law and readouts, graph points with curve handles, curve-handle drag,
-//! and the BPM|MS switch. All run on the main-thread engine; results reach the worklet as params.
+//! ENV 1-4 panel exports: knob law and readouts, modulation rings, graph points with curve handles and zoom,
+//! curve-handle drag, the BPM|MS switch, and param tapers for automation and MIDI. All run on the main-thread
+//! engine; results reach the worklet as params.
 
 use crate::{write_text, WasmHost};
 use bass_synth_dsp::envelope::{self, EnvParams, GRAPH_LEN};
 use bass_synth_dsp::modulation::NUM_ENVS;
+use bass_synth_dsp::param_meta;
 
 fn env_params(host: &WasmHost, env: u32) -> Option<(usize, &EnvParams)> {
     let i = env as usize;
@@ -55,19 +57,19 @@ pub unsafe extern "C" fn env_knob_readout(ptr: *mut WasmHost, env: u32, field: u
 
 /// Graph of one envelope into the ext PCM buffer (layout: `envelope::graph`); returns the float count.
 #[no_mangle]
-pub unsafe extern "C" fn env_graph(ptr: *mut WasmHost, env: u32, beat_grid: u32) -> usize {
+pub unsafe extern "C" fn env_graph(ptr: *mut WasmHost, env: u32, beat_grid: u32, view_ms: f32) -> usize {
     let host = &mut *ptr;
     let i = (env as usize).min(NUM_ENVS - 1);
     let p = host.engine.env_params[i];
     let bpm = host.engine.bpm;
-    envelope::graph(i, &p, bpm, beat_grid != 0, &mut host.ext_pcm[..GRAPH_LEN])
+    envelope::graph(i, &p, bpm, beat_grid != 0, view_ms, &mut host.ext_pcm[..GRAPH_LEN])
 }
 
 /// Curve value (0..100) that puts a dragged curve handle (stage 0 A, 1 D, 2 R) at drawn level `y`.
 #[no_mangle]
 pub unsafe extern "C" fn env_curve_from_handle(ptr: *mut WasmHost, env: u32, stage: u32, y: f32) -> f32 {
     match env_params(&*ptr, env) {
-        Some((_, p)) => envelope::curve_from_handle(p, stage as usize, y),
+        Some((i, p)) => envelope::curve_from_handle(i, p, stage as usize, y),
         None => envelope::CURVE_LINEAR,
     }
 }
@@ -84,4 +86,48 @@ pub unsafe extern "C" fn env_bpm_switch(ptr: *mut WasmHost, env: u32, on: u32) -
         host.ext_pcm[2 * k + 1] = v;
     }
     pairs.len()
+}
+
+/// Knob position the engine runs at with matrix offset `offset` (knob fraction) on the knob: the mod ring.
+#[no_mangle]
+pub unsafe extern "C" fn env_knob_mod_pos(ptr: *mut WasmHost, env: u32, field: u32, offset: f32) -> f32 {
+    let host = &*ptr;
+    match env_params(host, env) {
+        Some((i, p)) if field < envelope::KNOB_FIELDS => envelope::knob_mod_pos(i, p, field, offset, host.engine.bpm),
+        _ => 0.0,
+    }
+}
+
+/// Graph width (ms) after a vertical drag of `dy` px on the unlocked graph; `view_ms` 0 starts from auto-fit.
+#[no_mangle]
+pub unsafe extern "C" fn env_zoom(ptr: *mut WasmHost, env: u32, view_ms: f32, dy: f32) -> f32 {
+    let host = &*ptr;
+    match env_params(host, env) {
+        Some((_, p)) => envelope::zoom_view(p, host.engine.bpm, view_ms, dy),
+        None => 0.0,
+    }
+}
+
+/// 0..1 control position of a param value (host automation, MIDI CC), on the param's taper.
+#[no_mangle]
+pub extern "C" fn param_to_norm(id: u32, v: f32) -> f32 {
+    param_meta::meta(id).map_or(0.0, |m| param_meta::to_norm(m, v))
+}
+
+/// Param value at a 0..1 control position, the inverse of `param_to_norm`.
+#[no_mangle]
+pub extern "C" fn param_from_norm(id: u32, n: f32) -> f32 {
+    param_meta::meta(id).map_or(0.0, |m| param_meta::from_norm(m, n))
+}
+
+/// Readout of a param whose taper sets its display (envelope times and levels) into the text buffer;
+/// returns the byte length, 0 for params without one.
+#[no_mangle]
+pub unsafe extern "C" fn param_text(ptr: *mut WasmHost, id: u32, v: f32) -> usize {
+    let host = &mut *ptr;
+    let mut s = String::new();
+    if !param_meta::meta(id).is_some_and(|m| param_meta::format_value(m, v, &mut s)) {
+        return 0;
+    }
+    write_text(host, &s)
 }
