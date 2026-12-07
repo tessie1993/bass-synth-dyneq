@@ -47,7 +47,11 @@ impl BassSynthEngine {
         let (item_k, own_bank, last) = if sample {
             (K_PACK_SMP, SAMPLE_FACTORY_BANKS as i32 + o as i32, i32::MAX)
         } else {
-            (K_PACK_WT, WT_FACTORY_BANKS as i32 + o as i32, WT_FACTORY_BANKS as i32 - 1)
+            (
+                K_PACK_WT,
+                WT_FACTORY_BANKS as i32 + o as i32,
+                WT_FACTORY_BANKS as i32 - 1,
+            )
         };
         let id = self.get_param(smp_id(o, item_k)).round() as i32;
         if bank == own_bank && id > 0 {
@@ -139,7 +143,12 @@ mod tests {
     fn pack_sample_keeps_granular_mode_and_sets_the_player() {
         let mut e = eng();
         e.set_param(osc_id(0, 1), 2.0);
-        let s = PackSample { looped: true, tonal: true, root: Some(48.0), bpm: 0.0 };
+        let s = PackSample {
+            looped: true,
+            tonal: true,
+            root: Some(48.0),
+            bpm: 0.0,
+        };
         e.osc_select_pack_sample(0, 77, s);
         assert_eq!(e.get_param(osc_id(0, 1)), 2.0);
         assert!(e.osc_plays_sample(0));

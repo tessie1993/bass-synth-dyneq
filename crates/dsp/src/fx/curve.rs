@@ -23,7 +23,9 @@ pub enum FxCurve {
 impl FxCurve {
     pub fn from_u32(v: u32) -> Option<Self> {
         use FxCurve::*;
-        [DistShape, DistFilter, Eq, DelayFilter, Filter, Comp].get(v as usize).copied()
+        [DistShape, DistFilter, Eq, DelayFilter, Filter, Comp]
+            .get(v as usize)
+            .copied()
     }
 }
 
@@ -80,7 +82,11 @@ fn svf_db(p: &FxParams, hz: f32, sr: f32) -> f32 {
     let bp = mul((k * sc.0, k * sc.1), inv);
     let hp = mul(s2, inv);
     let t = p.x2[X2_DIST + 1];
-    let (a, b, f) = if t < 0.5 { (lp, bp, t * 2.0) } else { (bp, hp, t * 2.0 - 1.0) };
+    let (a, b, f) = if t < 0.5 {
+        (lp, bp, t * 2.0)
+    } else {
+        (bp, hp, t * 2.0 - 1.0)
+    };
     mag_db((a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f))
 }
 
@@ -107,7 +113,11 @@ fn delay_db(p: &FxParams, hz: f32, sr: f32) -> f32 {
 fn comp_db(p: &FxParams, in_db: f32) -> f32 {
     let (thr, ratio, makeup) = (p.ext[X_CMP + 1], p.ext[X_CMP + 2].max(1.0), p.ext[X_CMP + 5]);
     let gr = (in_db - thr).max(0.0) * (1.0 - 1.0 / ratio);
-    let auto = if p.x2[X2_COMP_COMP] >= 0.5 { -thr * (1.0 - 1.0 / ratio) * 0.5 } else { 0.0 };
+    let auto = if p.x2[X2_COMP_COMP] >= 0.5 {
+        -thr * (1.0 - 1.0 / ratio) * 0.5
+    } else {
+        0.0
+    };
     let g = 10.0_f32.powf((makeup + auto - gr) / 20.0);
     let mix = p.x2[X2_COMP_MIX];
     in_db + 20.0 * (1.0 + (g - 1.0) * mix).abs().max(1e-6).log10()
@@ -193,7 +203,10 @@ mod tests {
         assert!((c[48] - apply_distortion(0.5, DistType::Wavefold, 0.6)).abs() < 1e-6);
         p.dist_type = DistType::Downsample;
         let c = curve(&p, FxCurve::DistShape, 65);
-        assert!(c.iter().enumerate().all(|(i, &y)| (y - (i as f32 / 32.0 - 1.0)).abs() < 1e-6));
+        assert!(c
+            .iter()
+            .enumerate()
+            .all(|(i, &y)| (y - (i as f32 / 32.0 - 1.0)).abs() < 1e-6));
     }
 
     #[test]
@@ -252,6 +265,11 @@ mod tests {
         p.x2[X2_FLT] = 1.0;
         p.x2[X2_FLT + 1] = 1000.0;
         let c = curve(&p, FxCurve::Filter, 128);
-        assert!(at(&c, 100.0) > -6.0 && at(&c, 10_000.0) < at(&c, 100.0) - 30.0, "{} {}", at(&c, 100.0), at(&c, 10_000.0));
+        assert!(
+            at(&c, 100.0) > -6.0 && at(&c, 10_000.0) < at(&c, 100.0) - 30.0,
+            "{} {}",
+            at(&c, 100.0),
+            at(&c, 10_000.0)
+        );
     }
 }

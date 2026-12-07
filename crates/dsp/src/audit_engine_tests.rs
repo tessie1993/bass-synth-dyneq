@@ -82,13 +82,27 @@ fn attack_decay_and_release_curves_are_independent() {
         ..EnvParams::default()
     };
     let a = run_env(&base, usize::MAX, ms(200.0));
-    let b = run_env(&EnvParams { atk_curve: 90.0, ..base }, usize::MAX, ms(200.0));
+    let b = run_env(
+        &EnvParams {
+            atk_curve: 90.0,
+            ..base
+        },
+        usize::MAX,
+        ms(200.0),
+    );
     assert!(b[ms(50.0)] > a[ms(50.0)] + 0.1, "attack curve bends the attack");
     assert!(
         (b[ms(150.0)] - a[ms(150.0)]).abs() < 1e-4,
         "attack curve leaves the decay alone"
     );
-    let c = run_env(&EnvParams { dec_curve: 20.0, ..base }, usize::MAX, ms(200.0));
+    let c = run_env(
+        &EnvParams {
+            dec_curve: 20.0,
+            ..base
+        },
+        usize::MAX,
+        ms(200.0),
+    );
     assert!((c[ms(50.0)] - a[ms(50.0)]).abs() < 1e-4);
     assert!(c[ms(150.0)] > a[ms(150.0)] + 0.1, "decay curve bends the decay");
     let sus = EnvParams { sustain: 1.0, ..base };

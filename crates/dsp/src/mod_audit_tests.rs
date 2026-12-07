@@ -265,7 +265,11 @@ fn m06d_older_patches_keep_their_modulation_depth() {
     assert!(e.import_patch("BSP3\n800=8\n801=118\n802=1\n808=8\n809=233\n810=0.5\n816=8\n817=4\n818=0.5\n"));
     assert!(near(e.get_param(802), 0.8, 1e-5));
     let oct = 0.5 * 9.643_856 / modulation::LFO_RATE_MOD_OCT;
-    assert!(near(e.get_param(810), modulation::lfo_rate_amount_from_oct(&e.lfo_params[0], oct, 1.0), 1e-5));
+    assert!(near(
+        e.get_param(810),
+        modulation::lfo_rate_amount_from_oct(&e.lfo_params[0], oct, 1.0),
+        1e-5
+    ));
     assert!(near(e.get_param(818), 0.125, 1e-5));
     assert!(e.import_patch("BSP3\n100=1\n"));
     assert!(
@@ -323,7 +327,10 @@ fn m09_output_scales_the_final_modulation() {
         slot(e, 0, 8.0, 118.0, 0.8, true);
         e.set_param(1820, 0.5);
     });
-    assert!(near(l, 0.2, 0.02), "bipolar 0.8 at source max, output 50%: (1 - 0.5) * 0.8 * 0.5 = {l}");
+    assert!(
+        near(l, 0.2, 0.02),
+        "bipolar 0.8 at source max, output 50%: (1 - 0.5) * 0.8 * 0.5 = {l}"
+    );
 }
 
 #[test]
@@ -703,12 +710,23 @@ fn l09_lfo_rate_is_a_destination() {
 
 #[test]
 fn l10_full_amount_on_lfo_rate_spans_the_knob() {
-    let p = LfoParams { bpm_sync: false, rate_hz: modulation::LFO_MIN_HZ, ..Default::default() };
+    let p = LfoParams {
+        bpm_sync: false,
+        rate_hz: modulation::LFO_MIN_HZ,
+        ..Default::default()
+    };
     let top = modulation::lfo_rate_mod_mul(&p, 1.0) * p.rate_hz;
     assert!(near(top, modulation::LFO_KNOB_MAX_HZ, 1e-3), "{top}");
-    let synced = LfoParams { sync_div: 13, trip_dot: 0, ..Default::default() };
+    let synced = LfoParams {
+        sync_div: 13,
+        trip_dot: 0,
+        ..Default::default()
+    };
     let j = 7.0 - crate::modulation::sync_beats(&synced).log2();
-    assert!(near(modulation::lfo_rate_mod_mul(&synced, 1.0), (14.0 - j).exp2(), 1e-3), "synced: to the fastest value");
+    assert!(
+        near(modulation::lfo_rate_mod_mul(&synced, 1.0), (14.0 - j).exp2(), 1e-3),
+        "synced: to the fastest value"
+    );
 }
 
 #[test]
@@ -964,7 +982,10 @@ fn n03_lfo_shape_controls_are_destinations() {
     assert!(lfo_level(239.0, 0.25, 0.3) < 0.1, "1 s rise fades the shape in");
     let mut m = [0.0; 12];
     m[..4].copy_from_slice(&[1.0, 0.0, 1.0, 1.0]);
-    let q = LfoParams { bpm_sync: false, ..LfoParams::default() };
+    let q = LfoParams {
+        bpm_sync: false,
+        ..LfoParams::default()
+    };
     assert_eq!(q.timing_secs(120.0, Some(&m)), (2.0, 4.0), "100% spans each knob");
 }
 
@@ -1143,8 +1164,14 @@ fn s05_oscillator_outputs_are_audio_rate_sources() {
     };
     let full = osc_a_amp(|_| {});
     let (carrier, side) = am(1.0);
-    assert!(carrier > 0.1 * full && carrier < 0.6 * full, "the positive half of OSC B scales OSC A: {carrier} of {full}");
-    assert!(side > 0.05 * carrier, "sideband at 440 + 1174.66 Hz: {side} vs {carrier}");
+    assert!(
+        carrier > 0.1 * full && carrier < 0.6 * full,
+        "the positive half of OSC B scales OSC A: {carrier} of {full}"
+    );
+    assert!(
+        side > 0.05 * carrier,
+        "sideband at 440 + 1174.66 Hz: {side} vs {carrier}"
+    );
     let (off, _) = am(0.0);
     assert!(off < 0.01 * full, "a silent OSC B gives nothing: {off}");
 
@@ -1161,7 +1188,11 @@ fn s05_oscillator_outputs_are_audio_rate_sources() {
     render(&mut e, 4800);
     let v = e.voices.iter().find(|v| v.active).unwrap();
     assert!(v.follow.iter().all(|f| (0.0..=1.0).contains(f)), "{:?}", v.follow);
-    assert!(v.follow[..6].iter().filter(|&&f| f != 0.5).count() >= 4, "the outputs are the samples, 0.5 at rest: {:?}", v.follow);
+    assert!(
+        v.follow[..6].iter().filter(|&&f| f != 0.5).count() >= 4,
+        "the outputs are the samples, 0.5 at rest: {:?}",
+        v.follow
+    );
 }
 
 #[test]
@@ -1184,7 +1215,10 @@ fn s06_voice_and_expression_sources_exist() {
     });
     assert!(near(a / b, 0.3, 0.03), "poly aftertouch is per note: {}", a / b);
     let (a, b) = pair(52.0, &|e| e.set_note_expression(57, 1, 1.0));
-    assert!(b < 0.01 * a && a > 0.0, "MPE X is signed: a centred note adds nothing, full bend the whole amount");
+    assert!(
+        b < 0.01 * a && a > 0.0,
+        "MPE X is signed: a centred note adds nothing, full bend the whole amount"
+    );
     let (a, b) = pair(53.0, &|e| e.set_note_expression(64, 2, 0.5));
     assert!(a < 0.01 * b && b > 0.0, "MPE Y slide on one note only");
     let (a, b) = pair(54.0, &|_| {});
@@ -1208,10 +1242,19 @@ fn s07_curve_editor_has_rise_and_fall_smoothing() {
     render(&mut e, 4800);
     e.set_param(10, 1.0);
     let lv: Vec<f32> = peaks(&render(&mut e, 19_200)).iter().map(|p| p / unit).collect();
-    assert!(near(at(&lv, 0.1), 0.5, 0.08) && near(at(&lv, 0.35), 1.0, 0.03), "RISE 200 ms: {} {}", at(&lv, 0.1), at(&lv, 0.35));
+    assert!(
+        near(at(&lv, 0.1), 0.5, 0.08) && near(at(&lv, 0.35), 1.0, 0.03),
+        "RISE 200 ms: {} {}",
+        at(&lv, 0.1),
+        at(&lv, 0.35)
+    );
     e.set_param(10, 0.0);
     let lv: Vec<f32> = peaks(&render(&mut e, 2400)).iter().map(|p| p / unit).collect();
-    assert!(at(&lv, 0.03) < 0.02, "no FALL time drops within the 5 ms controller glide: {}", at(&lv, 0.03));
+    assert!(
+        at(&lv, 0.03) < 0.02,
+        "no FALL time drops within the 5 ms controller glide: {}",
+        at(&lv, 0.03)
+    );
 }
 
 #[test]
@@ -1225,7 +1268,11 @@ fn s09_pitch_bend_source_is_the_wheel_position() {
             e.set_param(1512, wheel);
         })
     };
-    assert!(near(lvl(1.0, 2.0), 1.0, 0.02), "full wheel with a 2 semitone range: {}", lvl(1.0, 2.0));
+    assert!(
+        near(lvl(1.0, 2.0), 1.0, 0.02),
+        "full wheel with a 2 semitone range: {}",
+        lvl(1.0, 2.0)
+    );
     assert!(near(lvl(1.0, 12.0), 1.0, 0.02), "the range does not scale the source");
     assert!(near(lvl(0.0, 2.0), 0.5, 0.02), "centred wheel adds nothing");
     assert!(near(lvl(-1.0, 12.0), 0.0, 0.02), "down swings below the knob");
@@ -1344,9 +1391,20 @@ fn m05b_slots_and_knob_are_summed_then_clamped_once() {
             slot(e, 1, 34.0, 118.0, b, false);
         })
     };
-    assert!(near(sum(0.8, 0.8, -0.6), 1.0, 0.02), "past the top, then back: {}", sum(0.8, 0.8, -0.6));
-    assert!(near(sum(0.2, -0.6, 0.5), 0.1, 0.02), "below zero, then back: {}", sum(0.2, -0.6, 0.5));
-    assert!(near(sum(0.8, 0.8, 0.0), 1.25, 0.02), "the total stops at the knob maximum");
+    assert!(
+        near(sum(0.8, 0.8, -0.6), 1.0, 0.02),
+        "past the top, then back: {}",
+        sum(0.8, 0.8, -0.6)
+    );
+    assert!(
+        near(sum(0.2, -0.6, 0.5), 0.1, 0.02),
+        "below zero, then back: {}",
+        sum(0.2, -0.6, 0.5)
+    );
+    assert!(
+        near(sum(0.8, 0.8, 0.0), 1.25, 0.02),
+        "the total stops at the knob maximum"
+    );
 }
 
 fn slot_timing(e: &mut BassSynthEngine, s: usize, f: impl FnOnce(&mut crate::matrix::ModCurve)) {
@@ -1359,22 +1417,38 @@ fn slot_timing(e: &mut BassSynthEngine, s: usize, f: impl FnOnce(&mut crate::mat
 
 #[test]
 fn s10_slot_delay_holds_the_output_after_note_on() {
-    let lv = levels(|e| {
-        e.set_param(118, 0.0);
-        slot(e, 0, 34.0, 118.0, 1.0, false);
-        slot_timing(e, 0, |c| c.delay = 100.0);
-    }, 0.3);
-    assert!(at(&lv, 0.05) < 0.01 && near(at(&lv, 0.2), 1.0, 0.03), "100 ms: {} {}", at(&lv, 0.05), at(&lv, 0.2));
-    let lv = levels(|e| {
-        e.bpm = 120.0;
-        e.set_param(118, 0.0);
-        slot(e, 0, 34.0, 118.0, 1.0, false);
-        slot_timing(e, 0, |c| {
-            c.delay = 0.25;
-            c.delay_sync = true;
-        });
-    }, 0.3);
-    assert!(at(&lv, 0.1) < 0.01 && near(at(&lv, 0.2), 1.0, 0.03), "1/16 at 120 BPM is 125 ms: {} {}", at(&lv, 0.1), at(&lv, 0.2));
+    let lv = levels(
+        |e| {
+            e.set_param(118, 0.0);
+            slot(e, 0, 34.0, 118.0, 1.0, false);
+            slot_timing(e, 0, |c| c.delay = 100.0);
+        },
+        0.3,
+    );
+    assert!(
+        at(&lv, 0.05) < 0.01 && near(at(&lv, 0.2), 1.0, 0.03),
+        "100 ms: {} {}",
+        at(&lv, 0.05),
+        at(&lv, 0.2)
+    );
+    let lv = levels(
+        |e| {
+            e.bpm = 120.0;
+            e.set_param(118, 0.0);
+            slot(e, 0, 34.0, 118.0, 1.0, false);
+            slot_timing(e, 0, |c| {
+                c.delay = 0.25;
+                c.delay_sync = true;
+            });
+        },
+        0.3,
+    );
+    assert!(
+        at(&lv, 0.1) < 0.01 && near(at(&lv, 0.2), 1.0, 0.03),
+        "1/16 at 120 BPM is 125 ms: {} {}",
+        at(&lv, 0.1),
+        at(&lv, 0.2)
+    );
 }
 
 #[test]
@@ -1397,7 +1471,11 @@ fn s11_linked_fall_follows_rise() {
         at(&lv, 0.05)
     };
     assert!(drop(false) < 0.02, "unlinked: no FALL time");
-    assert!(near(drop(true), 0.75, 0.06), "linked: FALL is 200 ms too: {}", drop(true));
+    assert!(
+        near(drop(true), 0.75, 0.06),
+        "linked: FALL is 200 ms too: {}",
+        drop(true)
+    );
 }
 
 // --- matrix fixes: macro chains, NOTE range, controller smoothing, global modulation without voices ---
@@ -1619,7 +1697,11 @@ fn fix5_pitch_bend_is_signed_rests_at_zero_uni_adds_x_times_a_bi_x_times_a_half(
         let gain = if bip { 0.25 } else { 0.5 };
         for (st, x) in [(0.0, 0.0), (24.0, 1.0), (-24.0, -1.0), (12.0, 0.5), (-12.0, -0.5)] {
             let want = 0.5 + gain * x;
-            assert!(near(pb(st, bip), want, 1e-3), "{st} st (bipolar {bip}): {} vs {want}", pb(st, bip));
+            assert!(
+                near(pb(st, bip), want, 1e-3),
+                "{st} st (bipolar {bip}): {} vs {want}",
+                pb(st, bip)
+            );
         }
     }
 }
@@ -1667,5 +1749,3 @@ fn fix6_mono_lfo_rate_and_shape_follow_the_newest_voice() {
         e.mono_lfo_mod[0][0]
     );
 }
-
-

@@ -3,9 +3,9 @@
 
 use crate::math::Rng;
 use crate::modulation::{
-    bend_segment, nearest_loop_point, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoState, LfoTrig, LFO_BUSSES,
-    LFO_BUS_PARAM_BASE, LFO_KNOB_MAX_HZ, LFO_MAX_HZ, LFO_MAX_POINTS, LFO_MIN_HZ, NUM_LFOS, SYNC_BEATS,
-    nearest_time_div,
+    bend_segment, nearest_loop_point, nearest_time_div, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoState,
+    LfoTrig, LFO_BUSSES, LFO_BUS_PARAM_BASE, LFO_KNOB_MAX_HZ, LFO_MAX_HZ, LFO_MAX_POINTS, LFO_MIN_HZ, NUM_LFOS,
+    SYNC_BEATS,
 };
 use crate::wavetable::{NUM_WT_BANKS, WT_FRAMES, WT_SIZE};
 use crate::BassSynthEngine;
@@ -35,7 +35,10 @@ pub struct Pts {
 
 impl Default for Pts {
     fn default() -> Self {
-        Self { n: 0, p: [Pt::default(); BUF] }
+        Self {
+            n: 0,
+            p: [Pt::default(); BUF],
+        }
     }
 }
 
@@ -43,7 +46,12 @@ impl Pts {
     pub fn of(g: &LfoGraph) -> Self {
         let mut o = Self::default();
         for i in 0..g.len() {
-            o.push(Pt { x: g.x[i], y: g.y[i], c: g.curve[i], b: g.bus[i] });
+            o.push(Pt {
+                x: g.x[i],
+                y: g.y[i],
+                c: g.curve[i],
+                b: g.bus[i],
+            });
         }
         o
     }
@@ -120,9 +128,29 @@ impl LfoEditOp {
     pub fn from_u32(v: u32) -> Option<Self> {
         use LfoEditOp::*;
         const ALL: [LfoEditOp; 23] = [
-            Paint, AddPoint, RemovePoints, MovePoint, CurveDrag, CurveReset, FlipH, FlipV, Shift, SnapAll, Grid, Select,
-            SelectRect, Random, Loopback, LoopbackAtSelection, ClearLoopback, StartAtSelection, WavetableToLfo, AssignBus,
-            Default, SetSync, ToggleRateOpt,
+            Paint,
+            AddPoint,
+            RemovePoints,
+            MovePoint,
+            CurveDrag,
+            CurveReset,
+            FlipH,
+            FlipV,
+            Shift,
+            SnapAll,
+            Grid,
+            Select,
+            SelectRect,
+            Random,
+            Loopback,
+            LoopbackAtSelection,
+            ClearLoopback,
+            StartAtSelection,
+            WavetableToLfo,
+            AssignBus,
+            Default,
+            SetSync,
+            ToggleRateOpt,
         ];
         ALL.get(v as usize).copied()
     }
@@ -133,7 +161,11 @@ pub const EDIT_REJECTED: i32 = -1;
 pub const EDIT_UNCHANGED: i32 = 0;
 
 fn fin(v: f32, lo: f32, hi: f32) -> f32 {
-    if v.is_finite() { v.clamp(lo, hi) } else { lo.max(0.0) }
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        lo.max(0.0)
+    }
 }
 
 /// Value on segment `i` at `x`.
@@ -147,13 +179,19 @@ pub fn seg_value(p: &[Pt], i: usize, x: f32) -> f32 {
 /// Value at `x`; at a vertical edge the right-hand point wins unless `from_left`.
 pub fn eval_edge(g: &LfoGraph, x: f32, from_left: bool) -> f32 {
     let n = g.len();
-    let i = (0..n).take_while(|&k| if from_left { g.x[k] < x } else { g.x[k] <= x }).last();
+    let i = (0..n)
+        .take_while(|&k| if from_left { g.x[k] < x } else { g.x[k] <= x })
+        .last();
     match i {
         None => g.y[0],
         Some(i) if i >= n - 1 => g.y[n - 1],
         Some(i) => {
             let w = g.x[i + 1] - g.x[i];
-            let t = if w > 1e-9 { ((x - g.x[i]) / w).clamp(0.0, 1.0) } else { 1.0 };
+            let t = if w > 1e-9 {
+                ((x - g.x[i]) / w).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             g.y[i] + (g.y[i + 1] - g.y[i]) * bend_segment(t, g.curve[i])
         }
     }
@@ -178,9 +216,23 @@ pub fn slice(p: &[Pt], a: f32, b: f32, out: &mut Pts) {
         }
         let (ya, yb) = (seg_value(p, i, lo), seg_value(p, i, hi));
         let whole = lo == p[i].x && hi == p[i + 1].x;
-        let c = if whole { p[i].c } else { fit_curve(ya, seg_value(p, i, 0.5 * (lo + hi)), yb) };
-        out.push(Pt { x: lo, y: ya, c, b: if lo == p[i].x { p[i].b } else { 0 } });
-        out.push(Pt { x: hi, y: yb, c: 0.0, b: if hi == p[i + 1].x { p[i + 1].b } else { 0 } });
+        let c = if whole {
+            p[i].c
+        } else {
+            fit_curve(ya, seg_value(p, i, 0.5 * (lo + hi)), yb)
+        };
+        out.push(Pt {
+            x: lo,
+            y: ya,
+            c,
+            b: if lo == p[i].x { p[i].b } else { 0 },
+        });
+        out.push(Pt {
+            x: hi,
+            y: yb,
+            c: 0.0,
+            b: if hi == p[i + 1].x { p[i + 1].b } else { 0 },
+        });
     }
 }
 
@@ -190,7 +242,12 @@ pub fn normalize(input: &[Pt], simplify: bool) -> Pts {
     let mut last = 0.0_f32;
     for p in input {
         last = last.max(fin(p.x, 0.0, 1.0));
-        let q = Pt { x: last, y: fin(p.y, 0.0, 1.0), c: fin(p.c, -1.0, 1.0), b: p.b };
+        let q = Pt {
+            x: last,
+            y: fin(p.y, 0.0, 1.0),
+            c: fin(p.c, -1.0, 1.0),
+            b: p.b,
+        };
         let n = out.n;
         if n > 0 && (out.p[n - 1].x - q.x).abs() < EPS && (out.p[n - 1].y - q.y).abs() < EPS {
             out.p[n - 1].c = q.c;
@@ -219,8 +276,18 @@ pub fn normalize(input: &[Pt], simplify: bool) -> Pts {
     if out.n < 2 {
         let y = if out.n > 0 { out.p[0].y } else { 0.0 };
         out = Pts::default();
-        out.push(Pt { x: 0.0, y, c: 0.0, b: 0 });
-        out.push(Pt { x: 1.0, y, c: 0.0, b: 0 });
+        out.push(Pt {
+            x: 0.0,
+            y,
+            c: 0.0,
+            b: 0,
+        });
+        out.push(Pt {
+            x: 1.0,
+            y,
+            c: 0.0,
+            b: 0,
+        });
     }
     let n = out.n;
     out.p[0].x = 0.0;
@@ -252,8 +319,18 @@ pub fn paint(g: &LfoGraph, x0: f32, x1: f32, ya: f32, yb: f32) -> Option<LfoGrap
     let src = Pts::of(g);
     let mut buf = Pts::default();
     slice(src.as_slice(), 0.0, x0, &mut buf);
-    buf.push(Pt { x: x0, y: ya, c: 0.0, b: 0 });
-    buf.push(Pt { x: x1, y: yb, c: 0.0, b: 0 });
+    buf.push(Pt {
+        x: x0,
+        y: ya,
+        c: 0.0,
+        b: 0,
+    });
+    buf.push(Pt {
+        x: x1,
+        y: yb,
+        c: 0.0,
+        b: 0,
+    });
     slice(src.as_slice(), x1, 1.0, &mut buf);
     to_graph(&normalize(buf.as_slice(), true), g)
 }
@@ -262,7 +339,12 @@ pub fn flip_h(g: &LfoGraph) -> Option<LfoGraph> {
     let n = g.len();
     let mut buf = Pts::default();
     for i in (0..n).rev() {
-        buf.push(Pt { x: 1.0 - g.x[i], y: g.y[i], c: if i > 0 { -g.curve[i - 1] } else { 0.0 }, b: g.bus[i] });
+        buf.push(Pt {
+            x: 1.0 - g.x[i],
+            y: g.y[i],
+            c: if i > 0 { -g.curve[i - 1] } else { 0.0 },
+            b: g.bus[i],
+        });
     }
     to_graph(&normalize(buf.as_slice(), false), g)
 }
@@ -325,9 +407,18 @@ pub fn add_point(g: &LfoGraph, x: f32, y: f32) -> Option<(LfoGraph, usize)> {
     let mut buf = Pts::default();
     for (k, q) in src.as_slice().iter().enumerate() {
         if k == at {
-            buf.push(Pt { x, y, c: if right.is_empty() { 0.0 } else { right.p[0].c }, b: 0 });
+            buf.push(Pt {
+                x,
+                y,
+                c: if right.is_empty() { 0.0 } else { right.p[0].c },
+                b: 0,
+            });
         }
-        let c = if k == at - 1 && !left.is_empty() { left.p[0].c } else { q.c };
+        let c = if k == at - 1 && !left.is_empty() {
+            left.p[0].c
+        } else {
+            q.c
+        };
         buf.push(Pt { c, ..*q });
     }
     to_graph(&buf, g).map(|o| (o, at))
@@ -353,7 +444,10 @@ pub fn remove_points(g: &LfoGraph, sel: u64) -> Option<LfoGraph> {
 /// with x distance to 0.5 at the farthest selected point.
 pub fn relative_weight(g: &LfoGraph, i: usize, k: usize, sel: u64) -> f32 {
     let n = g.len();
-    let far = (0..n).filter(|&j| sel & (1 << j) != 0).map(|j| (g.x[j] - g.x[i]).abs()).fold(0.0_f32, f32::max);
+    let far = (0..n)
+        .filter(|&j| sel & (1 << j) != 0)
+        .map(|j| (g.x[j] - g.x[i]).abs())
+        .fold(0.0_f32, f32::max);
     if far <= EPS {
         1.0
     } else {
@@ -369,7 +463,11 @@ pub fn move_points(g: &LfoGraph, i: usize, x: f32, y: f32, sel: u64, relative: b
         return None;
     }
     let mut o = *g;
-    let nx = if i > 0 && i + 1 < n { fin(x, g.x[i - 1], g.x[i + 1]) } else { g.x[i] };
+    let nx = if i > 0 && i + 1 < n {
+        fin(x, g.x[i - 1], g.x[i + 1])
+    } else {
+        g.x[i]
+    };
     let (dx, dy) = (nx - g.x[i], fin(y, 0.0, 1.0) - g.y[i]);
     let sel = sel | (1 << i);
     let mut order = [0usize; LFO_MAX_POINTS];
@@ -420,13 +518,28 @@ pub fn random_shape(grid: &LfoGraph, rng: &mut Rng, flat: bool) -> LfoGraph {
         }
         if flat {
             buf.push(Pt { x, y, c: 0.0, b: 0 });
-            buf.push(Pt { x: (i + 1) as f32 / gx as f32, y, c: 0.0, b: 0 });
+            buf.push(Pt {
+                x: (i + 1) as f32 / gx as f32,
+                y,
+                c: 0.0,
+                b: 0,
+            });
         } else {
-            buf.push(Pt { x, y, c: (rng.next_f32() * 2.0 - 1.0) * 0.8, b: 0 });
+            buf.push(Pt {
+                x,
+                y,
+                c: (rng.next_f32() * 2.0 - 1.0) * 0.8,
+                b: 0,
+            });
         }
     }
     if !flat {
-        buf.push(Pt { x: 1.0, y: first, c: 0.0, b: 0 });
+        buf.push(Pt {
+            x: 1.0,
+            y: first,
+            c: 0.0,
+            b: 0,
+        });
     }
     to_graph(&normalize(buf.as_slice(), flat), grid).unwrap_or(*grid)
 }
@@ -435,9 +548,19 @@ pub fn random_shape(grid: &LfoGraph, rng: &mut Rng, flat: bool) -> LfoGraph {
 pub fn from_wave(frame: &[f32], grid: &LfoGraph) -> LfoGraph {
     let segs = LFO_MAX_POINTS - 1;
     let mut buf = Pts::default();
-    let at = |i: usize| frame.get((i * frame.len() / segs) % frame.len().max(1)).copied().unwrap_or(0.0);
+    let at = |i: usize| {
+        frame
+            .get((i * frame.len() / segs) % frame.len().max(1))
+            .copied()
+            .unwrap_or(0.0)
+    };
     for i in 0..=segs {
-        buf.push(Pt { x: i as f32 / segs as f32, y: 0.5 + 0.5 * at(i % segs), c: 0.0, b: 0 });
+        buf.push(Pt {
+            x: i as f32 / segs as f32,
+            y: 0.5 + 0.5 * at(i % segs),
+            c: 0.0,
+            b: 0,
+        });
     }
     to_graph(&normalize(buf.as_slice(), false), grid).unwrap_or(*grid)
 }
@@ -542,7 +665,9 @@ pub fn same_points(a: &LfoGraph, b: &LfoGraph) -> bool {
     let n = a.len();
     n == b.len()
         && (0..n).all(|i| {
-            (a.x[i] - b.x[i]).abs() <= 2e-3 && (a.y[i] - b.y[i]).abs() <= 2e-3 && (a.curve[i] - b.curve[i]).abs() <= 2e-3
+            (a.x[i] - b.x[i]).abs() <= 2e-3
+                && (a.y[i] - b.y[i]).abs() <= 2e-3
+                && (a.curve[i] - b.curve[i]).abs() <= 2e-3
         })
 }
 
@@ -612,7 +737,11 @@ pub fn nearest_sync(hz: f32, bpm: f32, rate_opts: u8) -> (u8, u8) {
 }
 
 fn same_loop_point(old: &LfoGraph, i: usize, new: &LfoGraph) -> Option<usize> {
-    if old.len() == new.len() { Some(i) } else { nearest_loop_point(new, old.x[i]) }
+    if old.len() == new.len() {
+        Some(i)
+    } else {
+        nearest_loop_point(new, old.x[i])
+    }
 }
 
 fn bus_nibble(b: u16, axis: u8) -> u16 {
@@ -631,11 +760,18 @@ impl BassSynthEngine {
     }
 
     /// `lfo_store` with `map` taking the loopback point (old graph, index, new graph) to its new index.
-    fn lfo_store_loop(&mut self, lfo: usize, g: LfoGraph, map: impl Fn(&LfoGraph, usize, &LfoGraph) -> Option<usize>) -> i32 {
+    fn lfo_store_loop(
+        &mut self,
+        lfo: usize,
+        g: LfoGraph,
+        map: impl Fn(&LfoGraph, usize, &LfoGraph) -> Option<usize>,
+    ) -> i32 {
         let p = &mut self.lfo_params[lfo];
         let lp = p.loop_pt;
         if let Some(i) = p.loop_index() {
-            p.loop_pt = map(&p.graph, i, &g).filter(|&k| k + 1 < g.len()).map_or(0, |k| k as u8 + 1);
+            p.loop_pt = map(&p.graph, i, &g)
+                .filter(|&k| k + 1 < g.len())
+                .map_or(0, |k| k as u8 + 1);
         }
         let changed = !p.graph_on || p.graph != g || p.mode == LfoMode::Custom || p.loop_pt != lp;
         p.graph = g;
@@ -673,9 +809,17 @@ impl BassSynthEngine {
     /// Runs editor operation `op` on LFO `lfo`. See `LfoEditOp` for the arguments; returns
     /// `EDIT_REJECTED`, `EDIT_UNCHANGED`, or a positive value when something changed.
     pub fn lfo_edit(&mut self, lfo: usize, op: LfoEditOp, a: [f32; 5]) -> i32 {
-        let Some(g) = self.lfo_view_graph(lfo) else { return EDIT_REJECTED };
+        let Some(g) = self.lfo_view_graph(lfo) else {
+            return EDIT_REJECTED;
+        };
         let snap = |v: f32, on: f32, grid: u8| if on >= 0.5 { snap_value(v, grid) } else { v };
-        let idx = |v: f32| if v.is_finite() && v >= 0.0 { v as usize } else { usize::MAX };
+        let idx = |v: f32| {
+            if v.is_finite() && v >= 0.0 {
+                v as usize
+            } else {
+                usize::MAX
+            }
+        };
         match op {
             LfoEditOp::Paint => {
                 let gx = g.grid_x.max(1) as f32;
@@ -702,15 +846,25 @@ impl BassSynthEngine {
             }
             LfoEditOp::RemovePoints => {
                 let i = idx(a[0]);
-                let sel = if i < LFO_MAX_POINTS { 1u64 << i } else { self.lfo_sel[lfo] };
+                let sel = if i < LFO_MAX_POINTS {
+                    1u64 << i
+                } else {
+                    self.lfo_sel[lfo]
+                };
                 let gone = sel & !1 & !(1u64 << (g.len() - 1));
-                let map = |_: &LfoGraph, i: usize, _: &LfoGraph| (gone >> i & 1 == 0).then(|| i - (gone & ((1u64 << i) - 1)).count_ones() as usize);
+                let map = |_: &LfoGraph, i: usize, _: &LfoGraph| {
+                    (gone >> i & 1 == 0).then(|| i - (gone & ((1u64 << i) - 1)).count_ones() as usize)
+                };
                 self.lfo_store_opt_loop(lfo, remove_points(&g, sel), true, map)
             }
             LfoEditOp::MovePoint => {
                 let x = snap(fin(a[1], 0.0, 1.0), a[3], g.grid_x);
                 let y = snap(fin(a[2], 0.0, 1.0), a[3], g.grid_y);
-                self.lfo_store_opt(lfo, move_points(&g, idx(a[0]), x, y, self.lfo_sel[lfo], a[4] >= 0.5), false)
+                self.lfo_store_opt(
+                    lfo,
+                    move_points(&g, idx(a[0]), x, y, self.lfo_sel[lfo], a[4] >= 0.5),
+                    false,
+                )
             }
             LfoEditOp::CurveDrag => self.lfo_store_opt(lfo, curve_drag(&g, idx(a[0]), a[1], a[2] >= 0.5), false),
             LfoEditOp::CurveReset => {
@@ -722,11 +876,15 @@ impl BassSynthEngine {
                 o.curve[i] = 0.0;
                 self.lfo_store(lfo, o)
             }
-            LfoEditOp::FlipH => self.lfo_store_opt_loop(lfo, flip_h(&g), true, |old, i, new| nearest_loop_point(new, 1.0 - old.x[i])),
+            LfoEditOp::FlipH => self.lfo_store_opt_loop(lfo, flip_h(&g), true, |old, i, new| {
+                nearest_loop_point(new, 1.0 - old.x[i])
+            }),
             LfoEditOp::FlipV => self.lfo_store(lfo, flip_v(&g)),
             LfoEditOp::Shift => {
                 let d = a[0] / g.grid_x.max(1) as f32;
-                self.lfo_store_opt_loop(lfo, shift(&g, d), true, |old, i, new| nearest_loop_point(new, (old.x[i] + d).rem_euclid(1.0)))
+                self.lfo_store_opt_loop(lfo, shift(&g, d), true, |old, i, new| {
+                    nearest_loop_point(new, (old.x[i] + d).rem_euclid(1.0))
+                })
             }
             LfoEditOp::SnapAll => self.lfo_store_opt(lfo, snap_all(&g), true),
             LfoEditOp::Grid => self.lfo_set_grid(lfo, a[0], a[1]),
@@ -787,7 +945,8 @@ impl BassSynthEngine {
                 // DELAY and RISE keep their length: note values with BPM on, ms with it off
                 let (delay_s, rise_s) = p.timing_secs(bpm, None);
                 if on {
-                    (p.sync_div, p.trip_dot) = nearest_sync(LfoState::effective_rate_hz(p, bpm) / p.rate_scale, bpm, p.rate_opts);
+                    (p.sync_div, p.trip_dot) =
+                        nearest_sync(LfoState::effective_rate_hz(p, bpm) / p.rate_scale, bpm, p.rate_opts);
                     p.delay_div = nearest_time_div(delay_s, bpm);
                     p.rise_div = nearest_time_div(rise_s, bpm);
                     p.timing_sync = true;
@@ -816,7 +975,14 @@ impl BassSynthEngine {
                 if self.load_factory_lfo_shape(lfo, 0, false) {
                     1
                 } else {
-                    self.lfo_store(lfo, LfoGraph { grid_x: g.grid_x, grid_y: g.grid_y, ..LfoGraph::default() })
+                    self.lfo_store(
+                        lfo,
+                        LfoGraph {
+                            grid_x: g.grid_x,
+                            grid_y: g.grid_y,
+                            ..LfoGraph::default()
+                        },
+                    )
                 }
             }
         }
@@ -929,7 +1095,11 @@ impl BassSynthEngine {
                 continue;
             }
             let amt = s.amount * s.output;
-            let (lo, hi) = if s.bipolar { (-amt.abs(), amt.abs()) } else { (amt.min(0.0), amt.max(0.0)) };
+            let (lo, hi) = if s.bipolar {
+                (-amt.abs(), amt.abs())
+            } else {
+                (amt.min(0.0), amt.max(0.0))
+            };
             r[k % 8].0 += lo;
             r[k % 8].1 += hi;
         }
@@ -953,7 +1123,9 @@ impl BassSynthEngine {
 
     /// Loads (x, y, curve) points, as a user shape; grid (gx, gy) >= 1 replaces the grid.
     pub fn lfo_load_points(&mut self, lfo: usize, pts: &[(f32, f32, f32)], gx: f32, gy: f32) -> i32 {
-        let Some(mut grid) = self.lfo_view_graph(lfo) else { return EDIT_REJECTED };
+        let Some(mut grid) = self.lfo_view_graph(lfo) else {
+            return EDIT_REJECTED;
+        };
         if gx >= 1.0 && gy >= 1.0 {
             grid.set_grid(gx, gy);
         }
@@ -995,7 +1167,10 @@ impl BassSynthEngine {
 
     /// Bit per LFO with at least one matrix row.
     pub fn lfo_assigned_mask(&self) -> u32 {
-        self.lfo_assignment_counts().iter().enumerate().fold(0, |m, (i, &n)| if n > 0 { m | 1 << i } else { m })
+        self.lfo_assignment_counts()
+            .iter()
+            .enumerate()
+            .fold(0, |m, (i, &n)| if n > 0 { m | 1 << i } else { m })
     }
 
     /// Per point weight of a relative drag of point `i` (`relative_weight`; 0 off the selection). Returns the count.
@@ -1004,14 +1179,22 @@ impl BassSynthEngine {
         let n = g.len().min(out.len());
         let sel = self.lfo_sel[lfo] | if i < n { 1 << i } else { 0 };
         for (k, o) in out[..n].iter_mut().enumerate() {
-            *o = if i < n && sel >> k & 1 != 0 { relative_weight(&g, i, k, sel) } else { 0.0 };
+            *o = if i < n && sel >> k & 1 != 0 {
+                relative_weight(&g, i, k, sel)
+            } else {
+                0.0
+            };
         }
         n
     }
 
     /// LFOs the editor shows: 7-10 appear once LFO 6 (or any of them) is assigned.
     pub fn lfo_visible_count(&self) -> usize {
-        if self.lfo_assigned_mask() & !0x1F != 0 { NUM_LFOS } else { 6 }
+        if self.lfo_assigned_mask() & !0x1F != 0 {
+            NUM_LFOS
+        } else {
+            6
+        }
     }
 
     /// Every parameter id that belongs to LFO `lfo`.
@@ -1036,7 +1219,9 @@ impl BassSynthEngine {
     /// Header: point count, line pairs, output samples, graph on, grid x, grid y, loop x (-1 = none),
     /// start phase, type (0 graph, 1 Lorenz, 2 Rossler, 3 S&H, 4 path), selection count.
     pub fn lfo_view(&self, lfo: usize, width: f32, out: &mut [f32]) -> usize {
-        let (Some(p), Some(g)) = (self.lfo_params.get(lfo), self.lfo_view_graph(lfo)) else { return 0 };
+        let (Some(p), Some(g)) = (self.lfo_params.get(lfo), self.lfo_view_graph(lfo)) else {
+            return 0;
+        };
         let n = g.len();
         let sel = self.lfo_sel[lfo] & ((1u128 << n) - 1) as u64;
         let pts_at = VIEW_HEADER;
@@ -1049,7 +1234,11 @@ impl BassSynthEngine {
         let range = |b: u16| if b == 0 { (0.0, 0.0) } else { ranges[b as usize - 1] };
         for i in 0..n {
             let o = &mut out[pts_at + i * VIEW_POINT_STRIDE..pts_at + (i + 1) * VIEW_POINT_STRIDE];
-            let (bx, by, bc) = (bus_nibble(g.bus[i], 0), bus_nibble(g.bus[i], 1), bus_nibble(g.bus[i], 2));
+            let (bx, by, bc) = (
+                bus_nibble(g.bus[i], 0),
+                bus_nibble(g.bus[i], 1),
+                bus_nibble(g.bus[i], 2),
+            );
             let (ry, rx) = (range(by), range(bx));
             o.copy_from_slice(&[
                 g.x[i],
@@ -1070,9 +1259,17 @@ impl BassSynthEngine {
             out[handles_at + 2 * i] = hx;
             out[handles_at + 2 * i + 1] = hy;
         }
-        let pairs = if p.mode == LfoMode::Path { path_line(&mut out[line_at..]) } else { polyline(&g, width, &mut out[line_at..]) };
+        let pairs = if p.mode == LfoMode::Path {
+            path_line(&mut out[line_at..])
+        } else {
+            polyline(&g, width, &mut out[line_at..])
+        };
         let out_at = line_at + 2 * pairs;
-        let samples = if extras_active(p) { ((width / 2.0).round() as usize).clamp(32, 2048) + 1 } else { 0 };
+        let samples = if extras_active(p) {
+            ((width / 2.0).round() as usize).clamp(32, 2048) + 1
+        } else {
+            0
+        };
         let samples = samples.min(out.len() - out_at);
         output_curve(p, &g, &mut out[out_at..out_at + samples]);
         let ty = if p.mode == LfoMode::Custom { 0 } else { p.mode as u8 };
@@ -1131,11 +1328,36 @@ mod tests {
     #[test]
     fn normalize_sorts_dedups_and_pins_the_ends() {
         let input = [
-            Pt { x: 0.2, y: 0.5, c: 0.3, b: 0 },
-            Pt { x: 0.1, y: 2.0, c: 5.0, b: 0 },
-            Pt { x: 0.2, y: 1.0, c: 0.0, b: 0 },
-            Pt { x: 0.2, y: 1.0, c: -0.4, b: 0 },
-            Pt { x: 0.9, y: f32::NAN, c: 0.0, b: 0 },
+            Pt {
+                x: 0.2,
+                y: 0.5,
+                c: 0.3,
+                b: 0,
+            },
+            Pt {
+                x: 0.1,
+                y: 2.0,
+                c: 5.0,
+                b: 0,
+            },
+            Pt {
+                x: 0.2,
+                y: 1.0,
+                c: 0.0,
+                b: 0,
+            },
+            Pt {
+                x: 0.2,
+                y: 1.0,
+                c: -0.4,
+                b: 0,
+            },
+            Pt {
+                x: 0.9,
+                y: f32::NAN,
+                c: 0.0,
+                b: 0,
+            },
         ];
         let n = normalize(&input, false);
         let v: Vec<_> = n.as_slice().iter().map(|p| (p.x, p.y, p.c)).collect();
@@ -1170,7 +1392,10 @@ mod tests {
         let sh = shift(&s, 0.25).unwrap();
         for i in 0..40 {
             let x = (i as f32 + 0.5) / 40.0;
-            assert!((sh.eval(x) - s.eval((x - 0.25).rem_euclid(1.0))).abs() < 1e-3, "shift at {x}");
+            assert!(
+                (sh.eval(x) - s.eval((x - 0.25).rem_euclid(1.0))).abs() < 1e-3,
+                "shift at {x}"
+            );
         }
         assert_eq!(shift(&s, 1.0).unwrap(), s);
     }
@@ -1238,8 +1463,14 @@ mod tests {
         let g = e.lfo_params[0].graph;
         assert!((g.eval(0.3) - 0.5).abs() < 1e-6, "flat snaps to the y grid");
         e.lfo_edit(0, LfoEditOp::Paint, [0.6, 1.0, 2.0, 0.0, 0.0]);
-        assert!((e.lfo_params[0].graph.eval(0.625) - 0.5).abs() < 1e-5, "ramp up across the cell");
-        assert_eq!(e.lfo_edit(0, LfoEditOp::Paint, [0.6, 1.0, 2.0, 0.0, 0.0]), EDIT_UNCHANGED);
+        assert!(
+            (e.lfo_params[0].graph.eval(0.625) - 0.5).abs() < 1e-5,
+            "ramp up across the cell"
+        );
+        assert_eq!(
+            e.lfo_edit(0, LfoEditOp::Paint, [0.6, 1.0, 2.0, 0.0, 0.0]),
+            EDIT_UNCHANGED
+        );
     }
 
     #[test]
@@ -1282,7 +1513,11 @@ mod tests {
         assert_eq!(e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]), 1);
         assert_eq!(e.lfo_params[0].loop_x(), None, "the last point clears the loopback");
         e.lfo_edit(0, LfoEditOp::Loopback, [0.99, 1.0, 0.0, 0.0, 0.0]);
-        assert_eq!(e.lfo_params[0].loop_index(), Some(last as usize - 1), "the flag lands on the nearest point but the last");
+        assert_eq!(
+            e.lfo_params[0].loop_index(),
+            Some(last as usize - 1),
+            "the flag lands on the nearest point but the last"
+        );
     }
 
     #[test]
@@ -1344,7 +1579,8 @@ mod tests {
         let mut e = engine();
         e.lfo_edit(0, LfoEditOp::Select, [1.0, 0.0, 0.0, 0.0, 0.0]);
         e.lfo_edit(0, LfoEditOp::AssignBus, [1.0, -1.0, 0.0, 0.0, 0.0]);
-        e.mod_slots[0] = crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, LFO_BUS_PARAM_BASE, -0.4, false);
+        e.mod_slots[0] =
+            crate::modulation::ModSlot::to(crate::modulation::ModSource::Macro1, LFO_BUS_PARAM_BASE, -0.4, false);
         let mut out = vec![0.0; 8192];
         let len = e.lfo_view(0, 200.0, &mut out);
         assert!(len > VIEW_HEADER);
@@ -1364,7 +1600,10 @@ mod tests {
 
     #[test]
     fn rate_menu_orders_and_keeps_the_current_value() {
-        let mut p = LfoParams { rate_opts: 3, ..Default::default() };
+        let mut p = LfoParams {
+            rate_opts: 3,
+            ..Default::default()
+        };
         let mut out = [(0u8, 0u8); 64];
         let (n, cur) = rate_menu(&p, &mut out);
         assert_eq!(n, 39);

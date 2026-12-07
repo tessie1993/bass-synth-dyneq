@@ -789,7 +789,11 @@ mod tests {
         p.swing_div = 0.5;
         c.set_transport(true, &p, false);
         let (ons, _) = run(&mut c, &p, TICK * 7);
-        assert_eq!(ons, [(0, 40), (TICK * 3, 41), (TICK * 6, 42)], "1/8 swing moves the off-beat eighth");
+        assert_eq!(
+            ons,
+            [(0, 40), (TICK * 3, 41), (TICK * 6, 42)],
+            "1/8 swing moves the off-beat eighth"
+        );
     }
 
     #[test]

@@ -20,7 +20,17 @@ fn eng() -> BassSynthEngine {
 
 /// LFO `l` as type `mode`, trigger `trig`, at `hz` (unsynced), legacy shape `shape`, full depth, no extras.
 fn lfo(e: &mut BassSynthEngine, l: usize, mode: f32, trig: f32, hz: f32, shape: f32) {
-    for (k, v) in [(0, mode), (1, shape), (2, trig), (3, hz), (4, 0.0), (6, 0.0), (7, 0.0), (8, 0.0), (9, 0.0)] {
+    for (k, v) in [
+        (0, mode),
+        (1, shape),
+        (2, trig),
+        (3, hz),
+        (4, 0.0),
+        (6, 0.0),
+        (7, 0.0),
+        (8, 0.0),
+        (9, 0.0),
+    ] {
         e.set_param(lfo_param_id(l, k), v);
     }
     e.set_param(1780 + l as u32, 0.0);
@@ -54,7 +64,11 @@ fn lfo_y_sources_follow_the_existing_ids() {
         assert_eq!((s as u8, s.kind()), (62 + i, SourceKind::LfoY(i as usize)));
         assert_eq!(s.kind().lfo(), Some(i as usize));
     }
-    assert_eq!(ModSource::from_u8(61), ModSource::Filter2, "51..=61 stay the matrix sources before LFO Y");
+    assert_eq!(
+        ModSource::from_u8(61),
+        ModSource::Filter2,
+        "51..=61 stay the matrix sources before LFO Y"
+    );
     assert_eq!(ModSource::from_u8(72), ModSource::None);
     let mut e = eng();
     e.set_param(800, 71.0);
@@ -75,9 +89,15 @@ fn y_output_is_the_other_axis() {
             match mode as u8 {
                 4 => {
                     let (px, py) = path_point(s.phase as f32);
-                    assert!((s.value - px).abs() < 1e-4 && (s.y_out - py).abs() < 1e-4, "Path: main is x, LFO Y is y");
+                    assert!(
+                        (s.value - px).abs() < 1e-4 && (s.y_out - py).abs() < 1e-4,
+                        "Path: main is x, LFO Y is y"
+                    );
                 }
-                1 | 2 => assert!((s.y_out - s.y_vis.clamp(0.0, 1.0)).abs() < 1e-5, "chaos Y is the second axis"),
+                1 | 2 => assert!(
+                    (s.y_out - s.y_vis.clamp(0.0, 1.0)).abs() < 1e-5,
+                    "chaos Y is the second axis"
+                ),
                 _ => assert_eq!(s.y_out, s.value, "Normal and S&H have one output"),
             }
             differs |= (s.y_out - s.value).abs() > 0.05;
@@ -114,23 +134,45 @@ fn lfo_y_moves_a_destination_end_to_end() {
 
 #[test]
 fn hz_times_ten_reaches_1000_hz_and_the_reference_taper_matches() {
-    let p = LfoParams { rate_hz: 100.0, rate_opts: 4, bpm_sync: false, ..Default::default() };
+    let p = LfoParams {
+        rate_hz: 100.0,
+        rate_opts: 4,
+        bpm_sync: false,
+        ..Default::default()
+    };
     assert_eq!(LfoState::effective_rate_hz(&p, 120.0), 1000.0);
-    assert_eq!(LfoState::effective_rate_hz(&LfoParams { rate_hz: 150.0, ..p }, 120.0), 1000.0);
-    assert_eq!(LfoState::effective_rate_hz(&LfoParams { rate_opts: 3, ..p }, 120.0), 100.0);
+    assert_eq!(
+        LfoState::effective_rate_hz(&LfoParams { rate_hz: 150.0, ..p }, 120.0),
+        1000.0
+    );
+    assert_eq!(
+        LfoState::effective_rate_hz(&LfoParams { rate_opts: 3, ..p }, 120.0),
+        100.0
+    );
     let mut e = eng();
     e.set_param(1790, 7.0);
     assert_eq!(e.get_param(1790), 7.0);
     assert_eq!(e.lfo_params[0].hz_scale(), 10.0);
 
-    assert_eq!((ref_rate_hz(1.0, false), ref_rate_hz(1.0, true), ref_rate_hz(0.5, false)), (100.0, 1000.0, 6.25));
+    assert_eq!(
+        (ref_rate_hz(1.0, false), ref_rate_hz(1.0, true), ref_rate_hz(0.5, false)),
+        (100.0, 1000.0, 6.25)
+    );
     // Synced rates stored by the reference synth (debug presets): 4 bars, 1 bar, 1/2, 1/32
-    for (stored, step, beats) in [(0.21085, 3.0, 16.0), (1.62693, 5.0, 4.0), (3.37359, 6.0, 2.0), (26.0308, 10.0, 0.125)] {
+    for (stored, step, beats) in [
+        (0.21085, 3.0, 16.0),
+        (1.62693, 5.0, 4.0),
+        (3.37359, 6.0, 2.0),
+        (26.0308, 10.0, 0.125),
+    ] {
         assert!((ref_rate_hz(step / 14.0, false) - stored).abs() < 1e-3, "step {step}");
         assert_eq!(SYNC_BEATS[ref_sync_div(stored) as usize], beats, "{stored}");
     }
     assert_eq!(SYNC_BEATS[ref_sync_div(0.0) as usize], 128.0);
-    assert_eq!(SYNC_BEATS[ref_sync_div(ref_rate_hz(12.0 / 14.0, false)) as usize], 0.03125);
+    assert_eq!(
+        SYNC_BEATS[ref_sync_div(ref_rate_hz(12.0 / 14.0, false)) as usize],
+        0.03125
+    );
 }
 
 #[test]
@@ -157,7 +199,10 @@ fn host_phase_follows_the_song_position_before_and_after_the_start() {
     e.set_param(1704, 0.0);
     let before = step(&mut e);
     e.set_param(lfo_param_id(0, 5), 4.0);
-    assert!((step(&mut e) - before).abs() < 1e-3, "without HOST a rate change keeps the phase");
+    assert!(
+        (step(&mut e) - before).abs() < 1e-3,
+        "without HOST a rate change keeps the phase"
+    );
     e.set_param(1704, 1.0);
     // HOST in Hz: the phase is song time x rate, so a rate change jumps it
     e.set_param(lfo_param_id(0, 4), 0.0);
@@ -181,14 +226,20 @@ fn bpm_switch_picks_the_nearest_division_at_the_tempo() {
         (e.lfo_params[0].sync_div, e.lfo_params[0].trip_dot)
     };
     assert_eq!(set(&mut e, 1.9, 0.0), (4, 0), "120 BPM, 1.9 Hz: a beat");
-    assert_eq!(e.lfo_edit(0, LfoEditOp::SetSync, [1.0, 0.0, 0.0, 0.0, 0.0]), EDIT_UNCHANGED);
+    assert_eq!(
+        e.lfo_edit(0, LfoEditOp::SetSync, [1.0, 0.0, 0.0, 0.0, 0.0]),
+        EDIT_UNCHANGED
+    );
     assert_eq!(set(&mut e, 3.0, 0.0), (5, 0), "2/3 beat without TRIP: 1/8");
     assert_eq!(set(&mut e, 3.0, 1.0), (4, 1), "with TRIP: 1/4T");
     assert_eq!(set(&mut e, 30.0, 4.0), (14, 0), "300 Hz: the fastest, 1/128");
     e.set_param(1, 90.0);
     assert_eq!(set(&mut e, 0.375, 0.0), (2, 0), "90 BPM, 0.375 Hz: a bar");
     assert_eq!(e.lfo_edit(0, LfoEditOp::SetSync, [0.0; 5]), 1);
-    assert!(!e.lfo_params[0].bpm_sync && (e.lfo_params[0].rate_hz - 0.375).abs() < 1e-4, "back to Hz at the synced rate");
+    assert!(
+        !e.lfo_params[0].bpm_sync && (e.lfo_params[0].rate_hz - 0.375).abs() < 1e-4,
+        "back to Hz at the synced rate"
+    );
 }
 
 #[test]
@@ -210,7 +261,13 @@ fn free_phase_is_shared_by_every_voice() {
 #[test]
 fn chaos_retriggers_drifts_per_voice_and_moves_together_in_mono() {
     // type and trigger are independent: a RETRIG chaos LFO restarts near its attractor's start on each note
-    let p = LfoParams { mode: LfoMode::ChaosLorenz, trig: LfoTrig::Retrig, rate_hz: 2.0, bpm_sync: false, ..Default::default() };
+    let p = LfoParams {
+        mode: LfoMode::ChaosLorenz,
+        trig: LfoTrig::Retrig,
+        rate_hz: 2.0,
+        bpm_sync: false,
+        ..Default::default()
+    };
     let mut st = LfoState::with_seed(3);
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
@@ -225,7 +282,10 @@ fn chaos_retriggers_drifts_per_voice_and_moves_together_in_mono() {
             st.tick(&p, 120.0, 1e-3, 1.0, &mut rng);
         }
     }
-    let free = LfoParams { trig: LfoTrig::Free, ..p };
+    let free = LfoParams {
+        trig: LfoTrig::Free,
+        ..p
+    };
     let before = st.y_vis;
     st.note_on(&free);
     st.tick(&free, 120.0, 1e-5, 1.0, &mut rng);
@@ -266,7 +326,14 @@ fn phase_sets_the_retrigger_start() {
 }
 
 fn sh_values(smooth: f32) -> Vec<f32> {
-    let p = LfoParams { mode: LfoMode::SampleAndHold, trig: LfoTrig::Retrig, rate_hz: 10.0, smooth, bpm_sync: false, ..Default::default() };
+    let p = LfoParams {
+        mode: LfoMode::SampleAndHold,
+        trig: LfoTrig::Retrig,
+        rate_hz: 10.0,
+        smooth,
+        bpm_sync: false,
+        ..Default::default()
+    };
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(7);
     st.note_on(&p);
@@ -284,7 +351,10 @@ fn sample_and_hold_holds_each_step_and_smooth_rounds_it() {
     let smooth = sh_values(0.4);
     let jump = |v: &[f32]| v.windows(2).fold(0.0_f32, |a, w| a.max((w[1] - w[0]).abs()));
     assert!(jump(&smooth) < 0.5 * jump(&raw), "{} vs {}", jump(&smooth), jump(&raw));
-    assert!(smooth.windows(2).filter(|w| w[0] != w[1]).count() > 200, "SMOOTH glides between steps");
+    assert!(
+        smooth.windows(2).filter(|w| w[0] != w[1]).count() > 200,
+        "SMOOTH glides between steps"
+    );
 }
 
 #[test]
@@ -305,7 +375,10 @@ fn delayed_vibrato_on_pitch() {
     let early = peak(&mut e, 200);
     run(&mut e, 800);
     let late = peak(&mut e, 200);
-    assert!(early < 0.25 && late > 0.95, "RISE 1/2 note at 120 BPM: {early} then {late}");
+    assert!(
+        early < 0.25 && late > 0.95,
+        "RISE 1/2 note at 120 BPM: {early} then {late}"
+    );
 }
 
 #[test]
@@ -324,7 +397,10 @@ fn eighth_note_sample_and_hold_with_smooth_on_cutoff() {
     }
     let (lo, hi) = v.iter().fold((1.0_f32, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)));
     let jump = v.windows(2).fold(0.0_f32, |a, w| a.max((w[1] - w[0]).abs()));
-    assert!(hi - lo > 0.2 && jump < 0.1, "8 smoothed steps in 2 s: range {lo}..{hi}, jump {jump}");
+    assert!(
+        hi - lo > 0.2 && jump < 0.1,
+        "8 smoothed steps in 2 s: range {lo}..{hi}, jump {jump}"
+    );
     // settled at the end of each 250 ms step
     for k in 1..8 {
         let end = k * 250 - 1;
@@ -334,7 +410,13 @@ fn eighth_note_sample_and_hold_with_smooth_on_cutoff() {
 
 #[test]
 fn rossler_free_at_a_fifth_of_a_hertz_stays_bounded() {
-    let p = LfoParams { mode: LfoMode::ChaosRossler, trig: LfoTrig::Free, rate_hz: 0.2, bpm_sync: false, ..Default::default() };
+    let p = LfoParams {
+        mode: LfoMode::ChaosRossler,
+        trig: LfoTrig::Free,
+        rate_hz: 0.2,
+        bpm_sync: false,
+        ..Default::default()
+    };
     let mut st = LfoState::with_seed(5);
     let mut rng = crate::math::Rng::new(1);
     let (mut lo, mut hi) = (1.0_f32, 0.0_f32);
@@ -349,21 +431,38 @@ fn rossler_free_at_a_fifth_of_a_hertz_stays_bounded() {
 #[test]
 fn envelope_loopback_works_with_every_direction() {
     let xs = |direction: u8| {
-        let mut p = LfoParams { trig: LfoTrig::Envelope, direction, rate_hz: 1.0, bpm_sync: false, ..Default::default() };
+        let mut p = LfoParams {
+            trig: LfoTrig::Envelope,
+            direction,
+            rate_hz: 1.0,
+            bpm_sync: false,
+            ..Default::default()
+        };
         p.set_loop_x(0.5);
         let mut st = LfoState::default();
         let mut rng = crate::math::Rng::new(1);
         st.note_on(&p);
-        (0..2000).map(|_| (st.tick(&p, 120.0, 1e-3, 1.0, &mut rng), st.x_vis).1).collect::<Vec<f32>>()
+        (0..2000)
+            .map(|_| (st.tick(&p, 120.0, 1e-3, 1.0, &mut rng), st.x_vis).1)
+            .collect::<Vec<f32>>()
     };
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     let fwd = xs(0);
     assert!(near(fwd[249], 0.25) && near(fwd[1249], 0.75) && near(fwd[1749], 0.75) && fwd[1760] > fwd[1740]);
     let rev = xs(1);
-    assert!(near(rev[249], 0.75) && near(rev[1249], 0.25) && rev[1760] < rev[1740], "reverse loops the start half");
+    assert!(
+        near(rev[249], 0.75) && near(rev[1249], 0.25) && rev[1760] < rev[1740],
+        "reverse loops the start half"
+    );
     let pp = xs(2);
-    assert!(near(pp[999], 1.0) && near(pp[1249], 0.75) && pp[1260] < pp[1240], "bounces back from the end");
-    assert!(near(pp[1499], 0.5) && near(pp[1749], 0.75) && pp[1760] > pp[1740], "and forth from the loop point");
+    assert!(
+        near(pp[999], 1.0) && near(pp[1249], 0.75) && pp[1260] < pp[1240],
+        "bounces back from the end"
+    );
+    assert!(
+        near(pp[1499], 0.5) && near(pp[1749], 0.75) && pp[1760] > pp[1740],
+        "and forth from the loop point"
+    );
 }
 
 #[test]
@@ -376,10 +475,18 @@ fn global_lfo_scale_speeds_up_every_lfo() {
     assert_eq!(LfoState::effective_rate_hz(&e.lfo_params[3], 120.0), 2.0);
     e.set_param(lfo_param_id(3, 4), 1.0);
     e.set_param(lfo_param_id(3, 5), 4.0);
-    assert_eq!(LfoState::effective_rate_hz(&e.lfo_params[3], 120.0), 4.0, "a beat at 120 BPM, twice as fast");
+    assert_eq!(
+        LfoState::effective_rate_hz(&e.lfo_params[3], 120.0),
+        4.0,
+        "a beat at 120 BPM, twice as fast"
+    );
     e.set_param(lfo_param_id(3, 4), 0.0);
     e.lfo_edit(3, LfoEditOp::SetSync, [1.0, 0.0, 0.0, 0.0, 0.0]);
-    assert_eq!((e.lfo_params[3].sync_div, e.lfo_params[3].trip_dot), (3, 0), "1 Hz knob: 1/2 note before scaling");
+    assert_eq!(
+        (e.lfo_params[3].sync_div, e.lfo_params[3].trip_dot),
+        (3, 0),
+        "1 Hz knob: 1/2 note before scaling"
+    );
     let mut b = BassSynthEngine::new(SR);
     assert!(b.import_patch(&e.export_patch()));
     assert_eq!(b.lfo_params[9].rate_scale, 2.0);
@@ -390,7 +497,14 @@ fn global_lfo_scale_speeds_up_every_lfo() {
 #[test]
 fn rise_starts_from_the_left_most_point_in_every_direction() {
     for direction in 0..3 {
-        let p = LfoParams { shape: 3, rise_ms: 1000.0, direction, bpm_sync: false, rate_hz: 1.0, ..Default::default() };
+        let p = LfoParams {
+            shape: 3,
+            rise_ms: 1000.0,
+            direction,
+            bpm_sync: false,
+            rate_hz: 1.0,
+            ..Default::default()
+        };
         let mut st = LfoState::default();
         let mut rng = crate::math::Rng::new(1);
         st.note_on(&p);
@@ -427,27 +541,48 @@ fn free_phase_knob_offsets_the_shared_clock_like_matrix_phase() {
         newest(&e, 0).value
     };
     let (a, b, c) = (val(0.0, false), val(0.25, false), val(0.0, true));
-    assert!(((b - a).rem_euclid(1.0) - 0.25).abs() < 0.01, "PHASE 0.25 moves a FREE saw a quarter on: {a} {b}");
+    assert!(
+        ((b - a).rem_euclid(1.0) - 0.25).abs() < 0.01,
+        "PHASE 0.25 moves a FREE saw a quarter on: {a} {b}"
+    );
     assert!((b - c).abs() < 1e-3, "knob and matrix PHASE agree: {b} {c}");
 }
 
 #[test]
 fn reverse_envelope_loops_the_drawn_region() {
-    let mut p = LfoParams { trig: LfoTrig::Envelope, direction: 1, shape: 1, rate_hz: 1.0, bpm_sync: false, ..Default::default() };
+    let mut p = LfoParams {
+        trig: LfoTrig::Envelope,
+        direction: 1,
+        shape: 1,
+        rate_hz: 1.0,
+        bpm_sync: false,
+        ..Default::default()
+    };
     p.set_loop_x(0.25);
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
-    let xs: Vec<f32> = (0..4000).map(|_| (st.tick(&p, 120.0, 1e-3, 1.0, &mut rng), st.x_vis).1).collect();
-    let (lo, hi) = xs[1100..].iter().fold((1.0_f32, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)));
-    assert!(lo < 0.01 && hi > 0.24 && hi <= 0.2501, "reverse plays 1 -> 0, then loops lb (0.25) -> 0: {lo}..{hi}");
+    let xs: Vec<f32> = (0..4000)
+        .map(|_| (st.tick(&p, 120.0, 1e-3, 1.0, &mut rng), st.x_vis).1)
+        .collect();
+    let (lo, hi) = xs[1100..]
+        .iter()
+        .fold((1.0_f32, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)));
+    assert!(
+        lo < 0.01 && hi > 0.24 && hi <= 0.2501,
+        "reverse plays 1 -> 0, then loops lb (0.25) -> 0: {lo}..{hi}"
+    );
 }
 
 #[test]
 fn slow_cycles_keep_their_length() {
     let dt = 1.0 / SR;
     for (div, bpm) in [(13u8, 120.0_f32), (13, 40.0)] {
-        let p = LfoParams { trig: LfoTrig::Envelope, sync_div: div, ..Default::default() };
+        let p = LfoParams {
+            trig: LfoTrig::Envelope,
+            sync_div: div,
+            ..Default::default()
+        };
         let nominal = (SYNC_BEATS[div as usize] * 60.0 / bpm) as f64;
         let mut st = LfoState::default();
         let mut rng = crate::math::Rng::new(1);
@@ -489,7 +624,10 @@ fn mono_free_lfo_keeps_delay_and_rise_through_new_notes() {
     e.note_on(52, 1.0);
     run(&mut e, 1);
     let after = e.mono_lfos[0].value;
-    assert!((before - after).abs() < 0.05, "no fade restart on a new poly note: {before} -> {after}");
+    assert!(
+        (before - after).abs() < 0.05,
+        "no fade restart on a new poly note: {before} -> {after}"
+    );
 }
 
 #[test]
@@ -527,7 +665,14 @@ fn mono_chaos_lfos_have_their_own_seeds() {
 
 #[test]
 fn envelope_waits_at_its_start_during_delay() {
-    let p = LfoParams { trig: LfoTrig::Envelope, shape: 9, rate_hz: 2.0, bpm_sync: false, delay_ms: 600.0, ..Default::default() };
+    let p = LfoParams {
+        trig: LfoTrig::Envelope,
+        shape: 9,
+        rate_hz: 2.0,
+        bpm_sync: false,
+        delay_ms: 600.0,
+        ..Default::default()
+    };
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
@@ -539,7 +684,14 @@ fn envelope_waits_at_its_start_during_delay() {
 
 #[test]
 fn free_smooth_starts_fresh_on_a_reused_voice() {
-    let p = LfoParams { trig: LfoTrig::Free, shape: 7, rate_hz: 0.5, bpm_sync: false, smooth: 1.0, ..Default::default() };
+    let p = LfoParams {
+        trig: LfoTrig::Free,
+        shape: 7,
+        rate_hz: 0.5,
+        bpm_sync: false,
+        smooth: 1.0,
+        ..Default::default()
+    };
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
@@ -556,8 +708,21 @@ fn free_smooth_starts_fresh_on_a_reused_voice() {
 
 #[test]
 fn reference_sync_decode_follows_the_knob_labels() {
-    for (knob, beats) in [(0.0, 128.0), (0.125, 64.0), (0.25, 16.0), (0.375, 4.0), (0.5, 1.0), (0.625, 0.5), (0.75, 0.125), (0.875, 0.03125)] {
-        assert_eq!(SYNC_BEATS[ref_sync_div(ref_rate_hz(knob, false)) as usize], beats, "knob {knob}");
+    for (knob, beats) in [
+        (0.0, 128.0),
+        (0.125, 64.0),
+        (0.25, 16.0),
+        (0.375, 4.0),
+        (0.5, 1.0),
+        (0.625, 0.5),
+        (0.75, 0.125),
+        (0.875, 0.03125),
+    ] {
+        assert_eq!(
+            SYNC_BEATS[ref_sync_div(ref_rate_hz(knob, false)) as usize],
+            beats,
+            "knob {knob}"
+        );
     }
 }
 
@@ -582,17 +747,38 @@ fn hz_knob_is_100_times_knob_to_the_fourth_and_old_rates_move_to_x10() {
             .collect();
         let mut b = eng();
         assert!(b.import_patch(&t));
-        (b.lfo_params[0].rate_hz, b.lfo_params[0].rate_opts & 4, LfoState::effective_rate_hz(&LfoParams { bpm_sync: false, ..b.lfo_params[0] }, 120.0))
+        (
+            b.lfo_params[0].rate_hz,
+            b.lfo_params[0].rate_opts & 4,
+            LfoState::effective_rate_hz(
+                &LfoParams {
+                    bpm_sync: false,
+                    ..b.lfo_params[0]
+                },
+                120.0,
+            ),
+        )
     };
     assert_eq!(with("500", "0"), (50.0, 4, 500.0), "a saved 500 Hz becomes 50 Hz x10");
-    assert_eq!(with("150", "4"), (100.0, 4, 1000.0), "x10 already on: the old clamp at 1 kHz stays");
+    assert_eq!(
+        with("150", "4"),
+        (100.0, 4, 1000.0),
+        "x10 already on: the old clamp at 1 kHz stays"
+    );
     assert_eq!(with("40", "0"), (40.0, 0, 40.0));
 }
 
 #[test]
 fn rossler_sub_steps_keep_speeding_up_past_600_hz() {
     let crossings = |rate: f32| {
-        let p = LfoParams { mode: LfoMode::ChaosRossler, trig: LfoTrig::Free, rate_hz: rate / 10.0, rate_opts: 4, bpm_sync: false, ..Default::default() };
+        let p = LfoParams {
+            mode: LfoMode::ChaosRossler,
+            trig: LfoTrig::Free,
+            rate_hz: rate / 10.0,
+            rate_opts: 4,
+            bpm_sync: false,
+            ..Default::default()
+        };
         let mut st = LfoState::with_seed(3);
         let mut rng = crate::math::Rng::new(1);
         let (mut n, mut was) = (0u32, false);
@@ -611,21 +797,43 @@ fn rossler_sub_steps_keep_speeding_up_past_600_hz() {
 #[test]
 fn envelope_sample_and_hold_and_path_play_one_cycle_then_hold() {
     let mut rng = crate::math::Rng::new(3);
-    let sh = LfoParams { mode: LfoMode::SampleAndHold, trig: LfoTrig::Envelope, rate_hz: 10.0, bpm_sync: false, ..Default::default() };
+    let sh = LfoParams {
+        mode: LfoMode::SampleAndHold,
+        trig: LfoTrig::Envelope,
+        rate_hz: 10.0,
+        bpm_sync: false,
+        ..Default::default()
+    };
     let mut st = LfoState::default();
     st.note_on(&sh);
     let v: Vec<f32> = (0..1000).map(|_| st.tick(&sh, 120.0, 1e-3, 1.0, &mut rng)).collect();
     assert_eq!(v.windows(2).filter(|w| w[0] != w[1]).count(), 0, "one step, held");
-    let path = LfoParams { mode: LfoMode::Path, trig: LfoTrig::Envelope, rate_hz: 10.0, bpm_sync: false, ..Default::default() };
+    let path = LfoParams {
+        mode: LfoMode::Path,
+        trig: LfoTrig::Envelope,
+        rate_hz: 10.0,
+        bpm_sync: false,
+        ..Default::default()
+    };
     let mut sp = LfoState::default();
     sp.note_on(&path);
     let pv: Vec<f32> = (0..1000).map(|_| sp.tick(&path, 120.0, 1e-3, 1.0, &mut rng)).collect();
-    assert!(pv[50] != pv[0] && pv[150..].windows(2).all(|w| w[0] == w[1]), "Path stops after one 100 ms cycle");
+    assert!(
+        pv[50] != pv[0] && pv[150..].windows(2).all(|w| w[0] == w[1]),
+        "Path stops after one 100 ms cycle"
+    );
 }
 
 #[test]
 fn smooth_flushes_subnormals() {
-    let p = LfoParams { trig: LfoTrig::Envelope, shape: 7, rate_hz: 1.0, bpm_sync: false, smooth: 1.0, ..Default::default() };
+    let p = LfoParams {
+        trig: LfoTrig::Envelope,
+        shape: 7,
+        rate_hz: 1.0,
+        bpm_sync: false,
+        smooth: 1.0,
+        ..Default::default()
+    };
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
@@ -645,13 +853,21 @@ fn delay_and_rise_are_note_values_with_bpm_and_old_patches_keep_ms() {
     let p = e.lfo_params[0];
     assert!(p.timing_sync && p.rise_div > 0);
     assert_eq!(e.get_param(3721), p.rise_div as f32);
-    assert!((p.timing_secs(120.0, None).1 - 0.5).abs() < 1e-6, "500 ms at 120 BPM is a 1/4");
+    assert!(
+        (p.timing_secs(120.0, None).1 - 0.5).abs() < 1e-6,
+        "500 ms at 120 BPM is a 1/4"
+    );
     assert!((p.timing_secs(60.0, None).1 - 1.0).abs() < 1e-6, "a 1/4 at 60 BPM");
     e.lfo_edit(0, LfoEditOp::SetSync, [0.0, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(e.lfo_params[0].rise_ms, 500.0, "back to ms");
     // A patch saved before the note values (no 3720.. lines) keeps its ms with BPM on
     e.set_param(lfo_param_id(0, 4), 1.0);
-    let old: String = e.export_patch().lines().filter(|l| !l.starts_with("372") && !l.starts_with("373")).map(|l| format!("{l}\n")).collect();
+    let old: String = e
+        .export_patch()
+        .lines()
+        .filter(|l| !l.starts_with("372") && !l.starts_with("373"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     let mut b = eng();
     assert!(b.import_patch(&old));
     assert!(b.lfo_params[0].bpm_sync && !b.lfo_params[0].timing_sync);
@@ -662,7 +878,18 @@ fn delay_and_rise_are_note_values_with_bpm_and_old_patches_keep_ms() {
 #[test]
 fn relative_drag_falls_off_linearly_to_half_at_the_farthest_point() {
     let mut e = eng();
-    e.lfo_load_points(0, &[(0.0, 0.5, 0.0), (0.25, 0.5, 0.0), (0.5, 0.5, 0.0), (0.75, 0.5, 0.0), (1.0, 0.5, 0.0)], 8.0, 8.0);
+    e.lfo_load_points(
+        0,
+        &[
+            (0.0, 0.5, 0.0),
+            (0.25, 0.5, 0.0),
+            (0.5, 0.5, 0.0),
+            (0.75, 0.5, 0.0),
+            (1.0, 0.5, 0.0),
+        ],
+        8.0,
+        8.0,
+    );
     for (i, mode) in [(1.0, 0.0), (2.0, 2.0), (3.0, 2.0)] {
         e.lfo_edit(0, LfoEditOp::Select, [i, mode, 0.0, 0.0, 0.0]);
     }
@@ -670,14 +897,26 @@ fn relative_drag_falls_off_linearly_to_half_at_the_farthest_point() {
     e.lfo_edit(0, LfoEditOp::MovePoint, [1.0, 0.25, 0.9, 0.0, 1.0]);
     let y = e.lfo_params[0].graph.y;
     let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
-    assert!(close(y[1], 0.9) && close(y[2], 0.8) && close(y[3], 0.7) && y[4] == 0.5, "{:?}", &y[..5]);
+    assert!(
+        close(y[1], 0.9) && close(y[2], 0.8) && close(y[3], 0.7) && y[4] == 0.5,
+        "{:?}",
+        &y[..5]
+    );
     plain.graph = crate::lfo_edit::move_points(&plain.graph, 1, 0.25, 0.9, 0b1110, false).unwrap();
-    assert!(plain.graph.y[1..4].iter().all(|&v| close(v, 0.9)), "a plain drag moves every selected point the same");
+    assert!(
+        plain.graph.y[1..4].iter().all(|&v| close(v, 0.9)),
+        "a plain drag moves every selected point the same"
+    );
 }
 
 #[test]
 fn bus_offsets_are_read_without_copying_the_graph() {
-    let mut p = LfoParams { graph_on: true, bpm_sync: false, rate_hz: 1.0, ..Default::default() };
+    let mut p = LfoParams {
+        graph_on: true,
+        bpm_sync: false,
+        rate_hz: 1.0,
+        ..Default::default()
+    };
     p.graph = modulation::LfoGraph::from_points(&[(0.0, 0.2, 0.0), (0.3, 0.8, 0.4), (0.6, 0.1, 0.0), (1.0, 0.5, 0.0)]);
     p.graph.bus[1] = 1 | (2 << 4) | (3 << 8);
     p.graph.bus[2] = 2 << 4;
@@ -711,7 +950,10 @@ fn idle_display_leaves_the_mono_lfos_alone() {
         seen.push(e.lfo_vis_x[0]);
     }
     assert!(seen.windows(2).any(|w| w[0] != w[1]), "the idle display still runs");
-    assert_eq!((e.mono_lfos[0].phase, e.mono_lfos[0].value), (before.phase, before.value));
+    assert_eq!(
+        (e.mono_lfos[0].phase, e.mono_lfos[0].value),
+        (before.phase, before.value)
+    );
 }
 
 #[test]
@@ -720,10 +962,19 @@ fn rate_options_bus_ids_and_extras_come_from_the_engine() {
     assert_eq!(e.lfo_edit(2, LfoEditOp::ToggleRateOpt, [4.0, 0.0, 0.0, 0.0, 0.0]), 5);
     assert_eq!(e.lfo_edit(2, LfoEditOp::ToggleRateOpt, [1.0, 0.0, 0.0, 0.0, 0.0]), 6);
     assert_eq!(e.lfo_edit(2, LfoEditOp::ToggleRateOpt, [4.0, 0.0, 0.0, 0.0, 0.0]), 2);
-    assert_eq!(e.lfo_edit(2, LfoEditOp::ToggleRateOpt, [3.0, 0.0, 0.0, 0.0, 0.0]), crate::lfo_edit::EDIT_REJECTED);
+    assert_eq!(
+        e.lfo_edit(2, LfoEditOp::ToggleRateOpt, [3.0, 0.0, 0.0, 0.0, 0.0]),
+        crate::lfo_edit::EDIT_REJECTED
+    );
     assert_eq!(e.get_param(1792), 1.0);
-    assert_eq!(BassSynthEngine::lfo_bus_of_param(2, BassSynthEngine::lfo_bus_param(2, 5)), 5);
-    assert_eq!(BassSynthEngine::lfo_bus_of_param(3, BassSynthEngine::lfo_bus_param(2, 5)), 0);
+    assert_eq!(
+        BassSynthEngine::lfo_bus_of_param(2, BassSynthEngine::lfo_bus_param(2, 5)),
+        5
+    );
+    assert_eq!(
+        BassSynthEngine::lfo_bus_of_param(3, BassSynthEngine::lfo_bus_param(2, 5)),
+        0
+    );
     assert!(!crate::lfo_edit::extras_active(&e.lfo_params[2]));
     e.set_param(1362 + 8, 4.0);
     assert!(crate::lfo_edit::extras_active(&e.lfo_params[2]));
@@ -747,15 +998,20 @@ fn loop_range(e: &BassSynthEngine, l: usize) -> (f32, f32) {
     let mut st = LfoState::default();
     let mut rng = crate::math::Rng::new(1);
     st.note_on(&p);
-    let xs: Vec<f32> = (0..4000).map(|_| (st.tick(&p, 120.0, 1e-3, 1.0, &mut rng), st.x_vis).1).collect();
-    xs[1100..].iter().fold((1.0_f32, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)))
+    let xs: Vec<f32> = (0..4000)
+        .map(|_| (st.tick(&p, 120.0, 1e-3, 1.0, &mut rng), st.x_vis).1)
+        .collect();
+    xs[1100..]
+        .iter()
+        .fold((1.0_f32, 0.0_f32), |(a, b), &x| (a.min(x), b.max(x)))
 }
 
 #[test]
 fn moving_the_loopback_point_moves_the_loop() {
     let mut e = eng();
     lfo(&mut e, 0, 0.0, 2.0, 1.0, 0.0);
-    e.lfo_params[0].graph = modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
+    e.lfo_params[0].graph =
+        modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
     e.lfo_params[0].graph_on = true;
     e.lfo_edit(0, LfoEditOp::Select, [2.0, 0.0, 0.0, 0.0, 0.0]);
     e.lfo_edit(0, LfoEditOp::LoopbackAtSelection, [0.0; 5]);
@@ -771,50 +1027,102 @@ fn moving_the_loopback_point_moves_the_loop() {
 #[test]
 fn adding_and_removing_points_keeps_the_loopback_on_its_point() {
     let mut e = eng();
-    e.lfo_params[0].graph = modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
+    e.lfo_params[0].graph =
+        modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.25, 1.0, 0.0), (0.5, 0.3, 0.0), (1.0, 0.6, 0.0)]);
     e.lfo_params[0].graph_on = true;
     e.set_param(3723, 3.0);
     assert_eq!(e.lfo_edit(0, LfoEditOp::AddPoint, [0.1, 0.5, 0.0, 0.0, 0.0]), 2);
-    assert_eq!((e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()), (Some(3), Some(0.5)));
+    assert_eq!(
+        (e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()),
+        (Some(3), Some(0.5))
+    );
     e.lfo_edit(0, LfoEditOp::AddPoint, [0.8, 0.5, 0.0, 0.0, 0.0]);
-    assert_eq!(e.lfo_params[0].loop_index(), Some(3), "a point after it leaves the index");
+    assert_eq!(
+        e.lfo_params[0].loop_index(),
+        Some(3),
+        "a point after it leaves the index"
+    );
     e.lfo_edit(0, LfoEditOp::RemovePoints, [1.0, 0.0, 0.0, 0.0, 0.0]);
-    assert_eq!((e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()), (Some(2), Some(0.5)));
+    assert_eq!(
+        (e.lfo_params[0].loop_index(), e.lfo_params[0].loop_x()),
+        (Some(2), Some(0.5))
+    );
     e.lfo_edit(0, LfoEditOp::RemovePoints, [2.0, 0.0, 0.0, 0.0, 0.0]);
-    assert_eq!(e.lfo_params[0].loop_x(), None, "removing the loopback point removes the loop");
+    assert_eq!(
+        e.lfo_params[0].loop_x(),
+        None,
+        "removing the loopback point removes the loop"
+    );
 }
 
 #[test]
 fn old_loopback_x_lands_on_the_nearest_point() {
     let mut e = eng();
-    e.lfo_params[1].graph = modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.3, 1.0, 0.0), (0.6, 0.3, 0.0), (1.0, 0.6, 0.0)]);
+    e.lfo_params[1].graph =
+        modulation::LfoGraph::from_points(&[(0.0, 0.0, 0.0), (0.3, 1.0, 0.0), (0.6, 0.3, 0.0), (1.0, 0.6, 0.0)]);
     e.lfo_params[1].graph_on = true;
     e.set_param(3723 + 4, 2.0);
     let text = e.export_patch();
-    let old: String = text.lines().filter(|l| !l.starts_with("3727=")).map(|l| if l.starts_with("1710=") { "1710=0.55\n".into() } else { format!("{l}\n") }).collect();
+    let old: String = text
+        .lines()
+        .filter(|l| !l.starts_with("3727="))
+        .map(|l| {
+            if l.starts_with("1710=") {
+                "1710=0.55\n".into()
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
     let mut b = BassSynthEngine::new(SR);
     assert!(b.import_patch(&old));
     assert_eq!(b.lfo_params[1].loop_x(), Some(0.6), "x 0.55 lands on the point at 0.6");
     assert!(b.import_patch(&text));
     assert_eq!(b.lfo_params[1].loop_x(), Some(0.3), "the stored point wins");
     // a legacy shape becomes its graph so the loop has a point to sit on
-    let legacy: String = old.lines().map(|l| if l.starts_with("1781=") { "1781=0\n".into() } else { format!("{l}\n") }).filter(|l| !l.starts_with("L1=")).collect();
+    let legacy: String = old
+        .lines()
+        .map(|l| {
+            if l.starts_with("1781=") {
+                "1781=0\n".into()
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .filter(|l| !l.starts_with("L1="))
+        .collect();
     assert!(b.import_patch(&legacy));
     assert!(b.lfo_params[1].graph_on && b.lfo_params[1].loop_x().is_some());
 }
 
 #[test]
 fn rate_modulation_moves_the_knob_along_its_curve() {
-    let p = LfoParams { bpm_sync: false, rate_hz: 2.0, ..Default::default() };
+    let p = LfoParams {
+        bpm_sync: false,
+        rate_hz: 2.0,
+        ..Default::default()
+    };
     let t = modulation::lfo_rate_knob(2.0);
     for k in [-0.2_f32, 0.1, 0.3] {
         let want = 0.01 + 99.99 * (t + k).powi(4);
         let got = 2.0 * modulation::lfo_rate_mod_mul(&p, k);
-        assert!((got - want).abs() < 1e-3 * want, "the halo's reach t + {k} is the rate played: {got} vs {want}");
+        assert!(
+            (got - want).abs() < 1e-3 * want,
+            "the halo's reach t + {k} is the rate played: {got} vs {want}"
+        );
     }
-    assert!((2.0 * modulation::lfo_rate_mod_mul(&p, -1.0) - modulation::LFO_MIN_HZ).abs() < 1e-6, "stops at the knob");
-    let synced = LfoParams { sync_div: 4, ..Default::default() };
-    assert!((modulation::lfo_rate_mod_mul(&synced, 1.0 / 14.0) - 2.0).abs() < 1e-4, "1/14 is one note value");
+    assert!(
+        (2.0 * modulation::lfo_rate_mod_mul(&p, -1.0) - modulation::LFO_MIN_HZ).abs() < 1e-6,
+        "stops at the knob"
+    );
+    let synced = LfoParams {
+        sync_div: 4,
+        ..Default::default()
+    };
+    assert!(
+        (modulation::lfo_rate_mod_mul(&synced, 1.0 / 14.0) - 2.0).abs() < 1e-4,
+        "1/14 is one note value"
+    );
 }
 
 #[test]
@@ -832,9 +1140,15 @@ fn old_rate_rows_keep_their_reach() {
     assert!(b.import_patch(&old));
     let reach = 2.0 * modulation::lfo_rate_mod_mul(&b.lfo_params[0], b.get_param(802));
     let want = 2.0 * (0.2 * modulation::LFO_RATE_MOD_OCT).exp2();
-    assert!((reach - want).abs() < 1e-3 * want, "Hz: the same rate at full source: {reach} vs {want}");
+    assert!(
+        (reach - want).abs() < 1e-3 * want,
+        "Hz: the same rate at full source: {reach} vs {want}"
+    );
     let synced = modulation::lfo_rate_mod_mul(&b.lfo_params[1], b.get_param(810)).log2();
-    assert!((synced - 0.3 * modulation::LFO_RATE_MOD_OCT).abs() < 1e-3, "synced: the same octaves: {synced}");
+    assert!(
+        (synced - 0.3 * modulation::LFO_RATE_MOD_OCT).abs() < 1e-3,
+        "synced: the same octaves: {synced}"
+    );
     assert!(b.import_patch(&e.export_patch()));
     assert_eq!(b.get_param(802), 0.2, "current patches load as saved");
 }

@@ -679,11 +679,36 @@ const ENV_SYNC_BPM: f32 = 120.0;
 
 /// Envelopes follow the reference model: seconds become ms on the same 0..32 s range, curves stay 0..100.
 static ENV_KEYS: [K; 12] = [
-    k("kParamAttack", |e| env_id(e, 0), |v, _| env_time(v, "attack ms"), Def::PerIndex(&ENV_ATTACK_DEFAULT)),
-    k("kParamHold", |e| env_id(e, 1), |v, _| env_time(v, "hold ms"), Def::N(0.0)),
-    k("kParamDecay", |e| env_id(e, 2), |v, _| env_time(v, "decay ms"), Def::N(1.0)),
-    k("kParamSustain", |e| env_id(e, 3), |v, _| ct(v.num(), 0.0, 1.0, "sustain"), Def::N(1.0)),
-    k("kParamRelease", |e| env_id(e, 4), |v, _| env_time(v, "release ms"), Def::N(0.015)),
+    k(
+        "kParamAttack",
+        |e| env_id(e, 0),
+        |v, _| env_time(v, "attack ms"),
+        Def::PerIndex(&ENV_ATTACK_DEFAULT),
+    ),
+    k(
+        "kParamHold",
+        |e| env_id(e, 1),
+        |v, _| env_time(v, "hold ms"),
+        Def::N(0.0),
+    ),
+    k(
+        "kParamDecay",
+        |e| env_id(e, 2),
+        |v, _| env_time(v, "decay ms"),
+        Def::N(1.0),
+    ),
+    k(
+        "kParamSustain",
+        |e| env_id(e, 3),
+        |v, _| ct(v.num(), 0.0, 1.0, "sustain"),
+        Def::N(1.0),
+    ),
+    k(
+        "kParamRelease",
+        |e| env_id(e, 4),
+        |v, _| env_time(v, "release ms"),
+        Def::N(0.015),
+    ),
     k(
         "kParamCurve1",
         |e| envelope::curve_id(e, 0),
@@ -702,10 +727,25 @@ static ENV_KEYS: [K; 12] = [
         |v, _| ct(v.num(), 0.0, 100.0, "release curve"),
         Def::N(envelope::CURVE_FALL_DEFAULT as f64),
     ),
-    k("kParamStart", |e| envelope::extra_id(e, envelope::X_START), |v, _| ct(v.num(), 0.0, 1.0, "start level"), Def::N(0.0)),
-    k("kParamEnd", |e| envelope::extra_id(e, envelope::X_END), |v, _| ct(v.num(), 0.0, 1.0, "end level"), Def::N(0.0)),
+    k(
+        "kParamStart",
+        |e| envelope::extra_id(e, envelope::X_START),
+        |v, _| ct(v.num(), 0.0, 1.0, "start level"),
+        Def::N(0.0),
+    ),
+    k(
+        "kParamEnd",
+        |e| envelope::extra_id(e, envelope::X_END),
+        |v, _| ct(v.num(), 0.0, 1.0, "end level"),
+        Def::N(0.0),
+    ),
     k("kParamLegatoInverted", |e| 1806 + e as u32, boolv, Def::N(0.0)),
-    k("kParamVoiceStealRestart", |e| envelope::extra_id(e, envelope::X_STEAL), boolv, Def::N(0.0)),
+    k(
+        "kParamVoiceStealRestart",
+        |e| envelope::extra_id(e, envelope::X_STEAL),
+        boolv,
+        Def::N(0.0),
+    ),
 ];
 static LFO_KEYS: [K; 8] = [
     k(
@@ -2040,7 +2080,10 @@ fn map_envs(ctx: &mut Mapped, data: &Map) {
             if on {
                 for (k, field) in envelope::STAGE_FIELDS.into_iter().enumerate() {
                     let ms = ctx.get(env_id(e, field)).unwrap_or(0.0) as f32;
-                    ctx.set(envelope::extra_id(e, envelope::X_DIV + k as u32), envelope::nearest_division(ms, ENV_SYNC_BPM) as f64);
+                    ctx.set(
+                        envelope::extra_id(e, envelope::X_DIV + k as u32),
+                        envelope::nearest_division(ms, ENV_SYNC_BPM) as f64,
+                    );
                 }
                 ctx.approx(&key, "note values: the nearest to the stored times at 120 BPM");
             } else {
@@ -2170,7 +2213,9 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
             }
         }
         let cd = m.obj("curveData");
-        let lb = cd.filter(|cd| !cd.undef("loopbackPointNum")).map(|cd| cd.num_or("loopbackPointNum", f64::NAN));
+        let lb = cd
+            .filter(|cd| !cd.undef("loopbackPointNum"))
+            .map(|cd| cd.num_or("loopbackPointNum", f64::NAN));
         match cd.and_then(Curve::from_map).as_ref().and_then(curve_to_points) {
             Some(g) => {
                 ctx.set(1780 + l as u32, 1.0);
