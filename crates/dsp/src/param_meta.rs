@@ -545,6 +545,8 @@ fn oscillators(t: &mut Table) {
     t.pct(173, "Noise Pitch", 0.005);
     t.toggle(174, "Noise One-Shot");
     t.choice(175, "Noise Route", 5.0);
+    t.pct(176, "Noise Color", 0.005);
+    t.def(177, "Noise Pan", -1.0, 1.0, 0.01, "", false, Float);
 }
 
 fn filters_envs_lfos(t: &mut Table) {

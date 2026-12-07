@@ -401,7 +401,7 @@ pub fn slot_field_id(slot: u32, field: u32) -> u32 {
 /// Destinations whose knob is centred (pan, fine, gain...): a new routing to them starts bipolar.
 pub fn dest_centred(id: u32) -> bool {
     match id {
-        4 | 164 | 402 | 3700..=3702 | crate::modulation::LFO_BUS_PARAM_BASE..=3479 => true,
+        4 | 164 | 177 | 402 | 3700..=3702 | crate::modulation::LFO_BUS_PARAM_BASE..=3479 => true,
         100..=159 => matches!((id - 100) % 20, 3..=5 | 8 | 17),
         200..=229 | 290..=297 => id % 10 == 6,
         500..=709 if matches!((id - 500) % 30, 3 | 8) => true,

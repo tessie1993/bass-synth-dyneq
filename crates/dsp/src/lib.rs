@@ -272,6 +272,17 @@ fn lazy_copy<'a, T: Copy>(slot: &'a mut Option<T>, base: &T) -> &'a mut T {
     }
 }
 
+/// Linear gain of a dB offset; exactly 1 at 0 dB so unmodulated voices skip the exponential.
+#[inline]
+fn db_gain(db: f32) -> f32 {
+    if db == 0.0 {
+        1.0
+    } else {
+        // 10^(db/20), clamped to the span a single level knob can reach
+        crate::math::db_to_lin(db.clamp(-48.0, 48.0))
+    }
+}
+
 #[inline(always)]
 fn slot_value(slot: &ModSlot, rt: &RowRt, c: &SourceCtx, curves: &SlotCurves, slew: &mut [f32; 2], dt: f32) -> f32 {
     if c.since_on < curves[0].delay_secs(c.beat_s) {
@@ -323,7 +334,10 @@ const MT_EQ_SHIFT: u8 = 12;
 const MT_EQ_FREQ: u8 = 13;
 const MT_EQ_GAIN: u8 = 14;
 const MT_EQ_DYN: u8 = 15;
-const MT_GROUPS: u8 = 16;
+const MT_F_LEVEL: u8 = 16;
+const MT_ARP_RATE: u8 = 17;
+const MT_ARP_GATE: u8 = 18;
+const MT_GROUPS: u8 = 19;
 
 /// The `ModTargets` group a destination id writes, if any.
 fn mt_group(id: u32) -> Option<u8> {
@@ -343,6 +357,9 @@ fn mt_group(id: u32) -> Option<u8> {
         192 => MT_F2_CUTOFF,
         193 => MT_F2_RES,
         230..=269 | 1100..=1159 if id % 10 == 3 => MT_LFO_RATE,
+        1502 | 1902 => MT_ARP_RATE,
+        1504 => MT_ARP_GATE,
+        2330 | 2331 => MT_F_LEVEL,
         402 => MT_EQ_SHIFT,
         500..=709 => match (id - 500) % 30 {
             2 => MT_EQ_FREQ,
@@ -377,6 +394,9 @@ fn mt_clear(mt: &mut ModTargets, group: u8) {
         MT_EQ_FREQ => mt.eq_band_freq_st = [0.0; NUM_EQ_BANDS],
         MT_EQ_GAIN => mt.eq_band_gain_db = [0.0; NUM_EQ_BANDS],
         MT_EQ_DYN => mt.eq_band_dyn_db = [0.0; NUM_EQ_BANDS],
+        MT_F_LEVEL => mt.f_level_db = [0.0; 2],
+        MT_ARP_RATE => mt.arp_rate = 0.0,
+        MT_ARP_GATE => mt.arp_gate = 0.0,
         _ => {}
     }
 }
@@ -709,6 +729,9 @@ pub struct BassSynthEngine {
     arp: Arp,
     arp_last_note: i32,
     arp_slot: u8,
+    /// Matrix offsets on the arp rate index and gate from the newest voice, applied on the next tick.
+    arp_rate_mod: f32,
+    arp_gate_mod: f32,
     pub kb: keyboard::Keyboard,
     auditions: audition::Auditions,
     pub clip_params: ClipParams,
@@ -834,6 +857,8 @@ impl BassSynthEngine {
             arp: Arp::default(),
             arp_last_note: -1,
             arp_slot: 0,
+            arp_rate_mod: 0.0,
+            arp_gate_mod: 0.0,
             kb: keyboard::Keyboard::default(),
             auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
@@ -940,6 +965,8 @@ impl BassSynthEngine {
         self.limit_same_note = true;
         self.steal_priority = 0;
         self.filter_extra = [FilterExtra::default(); 2];
+        self.noise_params.color = 0.5;
+        self.noise_params.pan = 0.0;
         self.fx_mod_exact = false;
         if !self.mod_locked {
             self.mod_curves = [[ModCurve::default(); 2]; NUM_MOD_SLOTS];
@@ -1443,6 +1470,8 @@ impl BassSynthEngine {
 
     pub fn all_notes_off(&mut self) {
         self.arp.clear();
+        self.arp_rate_mod = 0.0;
+        self.arp_gate_mod = 0.0;
         self.mono_stack_len = 0;
         for v in &mut self.voices {
             v.held = false;
@@ -1667,7 +1696,8 @@ impl BassSynthEngine {
                 n_mac += 1;
             }
             env_dest_used |= matches!(slot.dest, 200..=229 | 290..=297);
-            lfo_dest_used |= matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 >= 6
+            lfo_dest_used |= (matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 >= 6)
+                || (1360..=1399).contains(&slot.dest)
                 || (modulation::LFO_BUS_PARAM_BASE..=LFO_BUS_PARAM_END).contains(&slot.dest);
             for src in [slot.source, slot.aux] {
                 match src.kind() {
@@ -1769,8 +1799,18 @@ impl BassSynthEngine {
                 } else {
                     None
                 };
+                // Matrix offsets from the newest voice: applied for this tick only, the knobs keep their values
+                let (rate0, gate0) = (self.arp_params.rate_idx, self.arp_params.gate);
+                if self.arp_rate_mod != 0.0 {
+                    self.arp_params.rate_idx = (rate0 as f32 + self.arp_rate_mod).round().clamp(0.0, 6.0) as u8;
+                }
+                if self.arp_gate_mod != 0.0 {
+                    self.arp_params.gate = (gate0 + self.arp_gate_mod).clamp(0.01, 2.0);
+                }
                 self.arp
                     .tick(&self.arp_params, self.bpm, sr, clock, &mut self.rng, &mut arp_out);
+                self.arp_params.rate_idx = rate0;
+                self.arp_params.gate = gate0;
                 for k in 0..arp_out.n_off {
                     self.trigger_note_off(self.kb.conform(arp_out.offs[k]), 0.5);
                 }
@@ -1862,14 +1902,14 @@ impl BassSynthEngine {
                     mono_vals[li] = if lfo_dest_used {
                         let m = &self.mono_lfo_mod[li];
                         let off = if lp.trig == LfoTrig::Free {
-                            m[1]
+                            m[modulation::LFO_MOD_PHASE]
                         } else {
-                            m[1] - self.mono_lfo_phase_off[li]
+                            m[modulation::LFO_MOD_PHASE] - self.mono_lfo_phase_off[li]
                         };
                         if off != 0.0 {
                             self.mono_lfos[li].phase = (self.mono_lfos[li].phase + off as f64).rem_euclid(1.0);
                         }
-                        self.mono_lfo_phase_off[li] = m[1];
+                        self.mono_lfo_phase_off[li] = m[modulation::LFO_MOD_PHASE];
                         self.mono_lfos[li].tick_mod(lp, Some(m), self.bpm, dt, rate_mul, &mut self.rng)
                     } else {
                         self.mono_lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng)
@@ -1975,14 +2015,14 @@ impl BassSynthEngine {
                         lfo_vals[li] = if lfo_dest_used {
                             let m = &v.lfo_mod[li];
                             let off = if lp.trig == LfoTrig::Free {
-                                m[1]
+                                m[modulation::LFO_MOD_PHASE]
                             } else {
-                                m[1] - v.lfo_phase_off[li]
+                                m[modulation::LFO_MOD_PHASE] - v.lfo_phase_off[li]
                             };
                             if off != 0.0 {
                                 v.lfos[li].phase = (v.lfos[li].phase + off as f64).rem_euclid(1.0);
                             }
-                            v.lfo_phase_off[li] = m[1];
+                            v.lfo_phase_off[li] = m[modulation::LFO_MOD_PHASE];
                             v.lfos[li].tick_mod(lp, Some(m), self.bpm, dt, rate_mul, &mut self.rng)
                         } else {
                             v.lfos[li].tick(lp, self.bpm, dt, rate_mul, &mut self.rng)
@@ -2169,6 +2209,16 @@ impl BassSynthEngine {
                             lazy_copy(&mut noise_mod, &self.noise_params).pitch += val;
                             any_param_mod = true;
                         }
+                        176 => {
+                            let n = lazy_copy(&mut noise_mod, &self.noise_params);
+                            n.color = (n.color + val).clamp(0.0, 1.0);
+                            any_param_mod = true;
+                        }
+                        177 => {
+                            let n = lazy_copy(&mut noise_mod, &self.noise_params);
+                            n.pan = (n.pan + val * 2.0).clamp(-1.0, 1.0);
+                            any_param_mod = true;
+                        }
                         182 => mt.f1_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         183 => mt.f1_res += val * 0.98,
                         192 => mt.f2_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
@@ -2192,12 +2242,37 @@ impl BassSynthEngine {
                             if k == 3 {
                                 mt.lfo_rate_knob[li] += val;
                             } else if k >= 6 {
-                                v.lfo_mod[li][(k - 6) as usize] += val;
+                                v.lfo_mod[li][modulation::LFO_MOD_SMOOTH + (k - 6) as usize] += val;
                             }
                         }
                         modulation::LFO_BUS_PARAM_BASE..=LFO_BUS_PARAM_END => {
                             let b = (id - modulation::LFO_BUS_PARAM_BASE) as usize;
-                            v.lfo_mod[b / 8][4 + b % 8] += val;
+                            v.lfo_mod[b / 8][modulation::LFO_MOD_BUS + b % 8] += val;
+                        }
+                        1360..=1399 => {
+                            let li = ((id - 1360) / 4) as usize;
+                            let k = ((id - 1360) % 4) as usize;
+                            v.lfo_mod[li][modulation::LFO_MOD_DEPTH + k] += val;
+                        }
+                        2508 | 2528 | 2548 => {
+                            let o = lazy_copy(&mut osc_mod, &osc_base);
+                            let d = &mut o[((id - 2508) / 20) as usize].gran_density;
+                            *d = (*d + val * 499.5).clamp(0.5, 500.0);
+                            any_param_mod = true;
+                        }
+                        2509 | 2529 | 2549 => {
+                            let o = lazy_copy(&mut osc_mod, &osc_base);
+                            let len = &mut o[((id - 2509) / 20) as usize].gran_len_ms;
+                            *len = (*len + val * 1998.0).clamp(2.0, 2000.0);
+                            any_param_mod = true;
+                        }
+                        // 1502 is the legacy RATE DIVISION (only read by `apply_legacy`), 1902 the live
+                        // rate index: rows on either drive the index the arp actually ticks with.
+                        1502 | 1902 => mt.arp_rate += val * 6.0,
+                        1504 => mt.arp_gate += val * 2.0,
+                        2330 | 2331 => {
+                            let f = &mut mt.f_level_db[(id - 2330) as usize];
+                            *f = (*f + val * 48.0).clamp(-48.0, 48.0);
                         }
                         200..=229 | 290..=297 => {
                             let ei = if id >= 290 { 3 } else { ((id - 200) / 10) as usize };
@@ -2241,6 +2316,9 @@ impl BassSynthEngine {
                 v.lfo_rate_knob = mt.lfo_rate_knob;
                 if newest {
                     self.mono_lfo_rate_knob = mt.lfo_rate_knob;
+                    // The arp ticks before the voices: its offsets land on the next sample
+                    self.arp_rate_mod = mt.arp_rate;
+                    self.arp_gate_mod = mt.arp_gate;
                     if lfo_dest_used {
                         self.mono_lfo_mod = v.lfo_mod;
                     }
@@ -2261,6 +2339,8 @@ impl BassSynthEngine {
                     if let Some(p) = &mut noise_mod {
                         p.level = p.level.clamp(0.0, 1.0);
                         p.pitch = p.pitch.clamp(0.0, 1.0);
+                        p.color = p.color.clamp(0.0, 1.0);
+                        p.pan = p.pan.clamp(-1.0, 1.0);
                     }
                     for f in [&mut f1_mod, &mut f2_mod].into_iter().flatten() {
                         f.drive = f.drive.clamp(0.0, 1.0);
@@ -2409,7 +2489,8 @@ impl BassSynthEngine {
                     sr,
                 );
                 let f1_key = (pf1_l, pf1_r);
-                let (pf1_l, pf1_r) = (pf1_l * mix_g.filter[0], pf1_r * mix_g.filter[0]);
+                let f1_gain = mix_g.filter[0] * db_gain(mt.f_level_db[0]);
+                let (pf1_l, pf1_r) = (pf1_l * f1_gain, pf1_r * f1_gain);
                 let (f2_in_l, f2_in_r) = if self.filter_series {
                     (pf1_l + f2_l, pf1_r + f2_r)
                 } else {
@@ -2426,7 +2507,8 @@ impl BassSynthEngine {
                     sr,
                 );
                 let f2_key = (pf2_l, pf2_r);
-                let (pf2_l, pf2_r) = (pf2_l * mix_g.filter[1], pf2_r * mix_g.filter[1]);
+                let f2_gain = mix_g.filter[1] * db_gain(mt.f_level_db[1]);
+                let (pf2_l, pf2_r) = (pf2_l * f2_gain, pf2_r * f2_gain);
                 let filter_outs = [(pf1_l, pf1_r, !self.filter_series), (pf2_l, pf2_r, true)];
                 for (f, (fl, fr, to_output)) in filter_outs.into_iter().enumerate() {
                     if to_output {
@@ -3015,6 +3097,8 @@ impl BassSynthEngine {
             173 => self.noise_params.pitch = v.clamp(0.0, 1.0),
             174 => self.noise_params.one_shot = v >= 0.5,
             175 => self.noise_params.route = OscRoute::from_u8(v as u8),
+            176 => self.noise_params.color = v.clamp(0.0, 1.0),
+            177 => self.noise_params.pan = v.clamp(-1.0, 1.0),
 
             // Filter 1 & Filter 2
             180..=199 => {
@@ -3553,6 +3637,8 @@ impl BassSynthEngine {
                 }
             }
             175 => self.noise_params.route as u8 as f32,
+            176 => self.noise_params.color,
+            177 => self.noise_params.pan,
             180..=199 => {
                 let f = if id < 190 {
                     &self.filter1_params
@@ -4511,6 +4597,204 @@ mod tests {
             eng.note_on(33, 1.0);
             assert!(render_peak(&mut eng, 30) <= 1.05);
         }
+    }
+
+    /// Render `blocks` and return (peak left, peak right, zero crossings of the left channel).
+    fn render_stats(eng: &mut BassSynthEngine, blocks: usize) -> (f32, f32, usize) {
+        let mut l = vec![0.0_f32; 256];
+        let mut r = vec![0.0_f32; 256];
+        let (mut pl, mut pr, mut zc, mut prev) = (0.0_f32, 0.0_f32, 0usize, 0.0_f32);
+        for _ in 0..blocks {
+            eng.process_block(&mut l, &mut r);
+            for (&a, &b) in l.iter().zip(r.iter()) {
+                assert!(a.is_finite() && b.is_finite());
+                pl = pl.max(a.abs());
+                pr = pr.max(b.abs());
+                if a != 0.0 && prev.signum() != a.signum() {
+                    zc += 1;
+                }
+                prev = a;
+            }
+        }
+        (pl, pr, zc)
+    }
+
+    /// Macro 1 fully up drives one row onto `dest`; `setup` sets the rest of the patch.
+    fn mod_rig(setup: &[(u32, f32)], dest: u32, amount: f32) -> BassSynthEngine {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        for &(id, v) in setup {
+            eng.set_param(id, v);
+        }
+        eng.set_param(10, 1.0);
+        eng.set_param(800, 8.0);
+        eng.set_param(801, dest as f32);
+        eng.set_param(802, amount);
+        eng.note_on(45, 1.0);
+        eng
+    }
+
+    #[test]
+    fn new_destinations_move_octave_filter_level_and_noise_pan() {
+        // 103 OSC A octave: 0.1 of the row is ~9.6 st up, so the waveform crosses zero more often
+        let oct = |amount: f32| render_stats(&mut mod_rig(&[(118, 1.0)], 103, amount), 8).2;
+        let (flat, up) = (oct(0.0), oct(0.1));
+        assert!(up > flat * 3 / 2, "octave up raises the crossing rate: {flat} -> {up}");
+
+        // 2330 Filter 1 level: a positive dB offset is louder, a negative one quieter
+        let lvl = |amount: f32| render_stats(&mut mod_rig(&[(118, 0.3)], 2330, amount), 8).0;
+        let (base, louder, quieter) = (lvl(0.0), lvl(0.1), lvl(-0.1));
+        assert!(
+            louder > base * 1.15 && quieter < base * 0.87,
+            "{quieter} {base} {louder}"
+        );
+
+        // 177 NOISE pan: OSC A off, only the noise sounds and the row pushes it hard right
+        let (pl, pr, _) = render_stats(
+            &mut mod_rig(&[(100, 0.0), (170, 1.0), (172, 1.0), (174, 0.0), (175, 3.0)], 177, 1.0),
+            8,
+        );
+        assert!(pr > pl * 20.0, "noise pans right: {pl} {pr}");
+    }
+
+    #[test]
+    fn db_gain_is_twenty_log10_per_db() {
+        assert_eq!(db_gain(0.0), 1.0);
+        assert!((db_gain(20.0) - 10.0).abs() < 1e-4, "20 dB is x10: {}", db_gain(20.0));
+        assert!(
+            (db_gain(-6.0) - 0.501_187).abs() < 1e-4,
+            "-6 dB is about half: {}",
+            db_gain(-6.0)
+        );
+        assert_eq!(db_gain(1_000.0), db_gain(48.0), "stacks clamp at the knob span");
+    }
+
+    /// Render `blocks` and return the left channel.
+    fn render_buf(eng: &mut BassSynthEngine, blocks: usize) -> Vec<f32> {
+        let mut out = Vec::with_capacity(blocks * 256);
+        let mut l = vec![0.0_f32; 256];
+        let mut r = vec![0.0_f32; 256];
+        for _ in 0..blocks {
+            eng.process_block(&mut l, &mut r);
+            out.extend_from_slice(&l);
+        }
+        out
+    }
+
+    /// Distinct attacks in a buffer: loud after a quiet stretch.
+    fn count_bursts(buf: &[f32]) -> usize {
+        let (mut n, mut armed, mut quiet) = (0, true, 0);
+        for &x in buf {
+            if armed && x.abs() > 1e-3 {
+                n += 1;
+                armed = false;
+                quiet = 0;
+            } else if !armed {
+                if x.abs() < 1e-4 {
+                    quiet += 1;
+                    if quiet > 256 {
+                        armed = true;
+                    }
+                } else {
+                    quiet = 0;
+                }
+            }
+        }
+        n
+    }
+
+    /// Mean absolute difference well above what two renders of the same texture show.
+    fn texture_changed(a: &[f32], b: &[f32]) -> bool {
+        let n = a.len().min(b.len()) as f32;
+        let diff = a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / n;
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / n).sqrt();
+        diff > 0.25 * (rms(a) + rms(b))
+    }
+
+    #[test]
+    fn granular_grain_controls_are_destinations() {
+        // One oscillator in granular mode, a macro row on its density or length. The granular engine
+        // normalises by grain overlap, so the level stays put and the *texture* is what must change.
+        let grain = |o: u32, field: u32, amount: f32| {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            for k in 0..3 {
+                eng.set_param(100 + k * 20, if k == o { 1.0 } else { 0.0 });
+            }
+            eng.set_param(100 + o * 20 + 1, 2.0); // Granular
+            eng.set_param(100 + o * 20 + 18, 0.8);
+            eng.set_param(100 + o * 20 + 19, 3.0); // Main FX, so no filter is in the way
+            eng.set_param(10, 1.0);
+            eng.set_param(800, 8.0);
+            eng.set_param(801, (2500 + o * 20 + field) as f32);
+            eng.set_param(802, amount);
+            eng.note_on(45, 1.0);
+            render_buf(&mut eng, 40)
+        };
+        for o in 0..3u32 {
+            let (low, high) = (grain(o, 8, -1.0), grain(o, 8, 1.0));
+            assert!(
+                texture_changed(&low, &high),
+                "osc {o} grain density changes the texture"
+            );
+            let (short, long) = (grain(o, 9, -1.0), grain(o, 9, 1.0));
+            assert!(
+                texture_changed(&short, &long),
+                "osc {o} grain length changes the texture"
+            );
+        }
+    }
+
+    #[test]
+    fn arp_gate_and_rate_are_destinations() {
+        // `pluck`: short percussive envelope, one burst per arp step; otherwise a sustained envelope
+        let arp_rig = |dest: u32, amount: f32, pluck: bool| {
+            let mut eng = BassSynthEngine::new(48_000.0);
+            for (id, v) in [
+                (1500, 1.0), // arp on
+                (1900, 0.0), // shape UP
+                (1901, 0.0), // BPM rate
+                (1902, 4.0), // 1/4-note steps
+                (1504, 0.1), // gate knob
+                (118, 1.0),
+                (10, 1.0), // Macro 1 fully up
+                (800, 8.0),
+                (801, dest as f32),
+                (802, amount),
+            ] {
+                eng.set_param(id, v);
+            }
+            let (decay, sustain) = if pluck { (15.0, 0.0) } else { (300.0, 1.0) };
+            for (id, v) in [(200, 0.5), (202, decay), (203, sustain), (204, 10.0)] {
+                eng.set_param(id, v);
+            }
+            eng.note_on(45, 1.0);
+            eng
+        };
+        let bursts = |dest: u32, amount: f32| {
+            let mut eng = arp_rig(dest, amount, true);
+            count_bursts(&render_buf(&mut eng, 200))
+        };
+        let slow = bursts(1902, -1.0); // rate index 4 -> 0: four beats per step
+        let fast = bursts(1902, 0.0);
+        assert!(
+            fast > slow * 3,
+            "rate modulation changes the step timing: {slow} vs {fast}"
+        );
+        assert_eq!(
+            bursts(1502, -1.0),
+            slow,
+            "1502 is the legacy alias for the same rate index"
+        );
+
+        let active = |amount: f32| {
+            let mut eng = arp_rig(1504, amount, false);
+            let buf = render_buf(&mut eng, 200);
+            buf.iter().filter(|x| x.abs() > 1e-3).count() as f32 / buf.len() as f32
+        };
+        let (short, long) = (active(0.0), active(0.45)); // gate 0.1 vs 1.0
+        assert!(
+            long > short * 2.0,
+            "gate modulation lengthens the notes: {short} vs {long}"
+        );
     }
 
     #[test]
