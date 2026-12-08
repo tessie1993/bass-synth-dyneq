@@ -134,6 +134,29 @@ async function runView(browser, view) {
     check(Math.abs(moved.value - moved.target) < 1e-4, `param ${moved.id} set to ${moved.target} reads back ${moved.value}`)
     clean()
 
+    // The engine answers before any tap: the page was only loaded, no audio has started
+    step = 'preset switch before audio'
+    const pre = await page.evaluate(async () => {
+      const engine = window.__BASS_SYNTH_APP__.engine
+      const st = engine.getStatus()
+      if (!st.ready || st.running) return { error: `expected a ready engine with audio not started: ${JSON.stringify(st)}` }
+      const read = () => {
+        const v = []
+        for (let id = 0; id < 4000; id++) v.push(engine.getParam(id))
+        return v
+      }
+      const before = read()
+      await engine.loadPreset((st.presetIndex || 0) + 1)
+      const after = read()
+      const now = engine.getStatus()
+      return { from: st.presetIndex || 0, to: now.presetIndex, running: now.running, changed: after.filter((v, id) => v !== before[id]).length }
+    })
+    check(!pre.error, pre.error)
+    check(pre.to !== pre.from, `preset index stayed ${pre.from} after loadPreset before audio`)
+    check(pre.changed > 0, `no param read differently after switching preset ${pre.from} -> ${pre.to} before audio`)
+    check(!pre.running, 'audio started without a tap')
+    clean()
+
     step = 'start audio'
     if (view.hasTouch) await page.touchscreen.tap(3, 3)
     else await page.mouse.click(3, 3)
@@ -187,15 +210,15 @@ async function runView(browser, view) {
     clean()
 
     step = 'undo / redo'
-    const hist = await page.evaluate((id) => {
+    const hist = await page.evaluate(async (id) => {
       const engine = window.__BASS_SYNTH_APP__.engine
       const before = engine.getParam(id)
       const target = before > 0.5 ? 0.25 : 0.75
       engine.setParam(id, target, true)
       const set = engine.getParam(id)
-      const undone = engine.undo()
+      const undone = await engine.undo()
       const afterUndo = engine.getParam(id)
-      const redone = engine.redo()
+      const redone = await engine.redo()
       const afterRedo = engine.getParam(id)
       return { before, target, set, undone, afterUndo, redone, afterRedo }
     }, moved.id)
@@ -203,6 +226,32 @@ async function runView(browser, view) {
     check(near(hist.set, hist.target), `undo test: param ${moved.id} set to ${hist.target} reads ${hist.set}`)
     check(hist.undone && near(hist.afterUndo, hist.before), `undo did not restore param ${moved.id}: ${JSON.stringify(hist)}`)
     check(hist.redone && near(hist.afterRedo, hist.target), `redo did not reapply param ${moved.id}: ${JSON.stringify(hist)}`)
+    await page.waitForTimeout(300)
+    clean()
+
+    step = 'export / import patch'
+    const trip = await page.evaluate(async () => {
+      const engine = window.__BASS_SYNTH_APP__.engine
+      const read = () => {
+        const v = []
+        for (let id = 0; id < 4000; id++) v.push(engine.getParam(id))
+        return v
+      }
+      const saved = read()
+      const text = await engine.exportJson()
+      await engine.loadPreset((engine.getStatus().presetIndex || 0) + 1)
+      const other = read()
+      // An oscillator or filter param the two presets disagree on, else any param
+      const differs = (id) => other[id] !== saved[id]
+      let id = -1
+      for (let i = 100; i < 200 && id < 0; i++) if (differs(i)) id = i
+      for (let i = 0; i < 4000 && id < 0; i++) if (differs(i)) id = i
+      if (id < 0) return { error: 'the next preset changed no param, nothing to compare' }
+      await engine.importJson(text)
+      return { id, bytes: text.length, saved: saved[id], other: other[id], back: engine.getParam(id) }
+    })
+    check(!trip.error, trip.error)
+    check(near(trip.back, trip.saved), `import did not bring back param ${trip.id}: ${JSON.stringify(trip)}`)
     await page.waitForTimeout(300)
     clean()
 
