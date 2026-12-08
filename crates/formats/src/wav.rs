@@ -518,13 +518,7 @@ mod tests {
             .collect()
     }
 
-    fn streamed(
-        l: &[f32],
-        r: &[f32],
-        sizes: &[usize],
-        f: SampleFormat,
-        seed: Option<u32>,
-    ) -> Vec<u8> {
+    fn streamed(l: &[f32], r: &[f32], sizes: &[usize], f: SampleFormat, seed: Option<u32>) -> Vec<u8> {
         let mut dither = seed.map_or_else(DitherState::off, DitherState::new);
         let mut data = Vec::new();
         let (mut at, mut k) = (0, 0);
