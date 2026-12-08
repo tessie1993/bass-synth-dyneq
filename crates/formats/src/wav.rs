@@ -203,16 +203,16 @@ fn put_int(out: &mut Vec<u8>, v: f32, f: SampleFormat) {
     out.extend_from_slice(&x.to_le_bytes()[..f.bytes()]);
 }
 
-/// Channels (the first one sets the length; missing samples are silence) -> WAV file bytes.
-pub fn encode(channels: &[&[f32]], sample_rate: u32, f: SampleFormat) -> Vec<u8> {
-    let n = channels.first().map_or(0, |c| c.len());
-    let ch = channels.len().max(1);
-    let data_len = n * ch * f.bytes();
+/// Header of the file `encode` writes for `frames` frames; the data bytes follow it, then one
+/// zero byte when the data length is odd. Written last at offset 0 once the frame count is known.
+pub fn header(channels: u16, sample_rate: u32, f: SampleFormat, frames: u64) -> Vec<u8> {
+    let ch = channels.max(1) as u64;
+    let data_len = frames * ch * f.bytes() as u64;
     let float = f == SampleFormat::Float32;
     let fmt_len: u32 = if float { 18 } else { 16 };
     let fact_len = if float { 12 } else { 0 };
-    let riff_len = 4 + (8 + fmt_len as usize) + fact_len + 8 + data_len + (data_len & 1);
-    let mut out = Vec::with_capacity(8 + riff_len);
+    let riff_len = 4 + (8 + fmt_len as u64) + fact_len + 8 + data_len + (data_len & 1);
+    let mut out = Vec::with_capacity(if float { 58 } else { 44 });
     let u16s = |o: &mut Vec<u8>, v: u16| o.extend_from_slice(&v.to_le_bytes());
     let u32s = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
     out.extend_from_slice(b"RIFF");
@@ -222,17 +222,28 @@ pub fn encode(channels: &[&[f32]], sample_rate: u32, f: SampleFormat) -> Vec<u8>
     u16s(&mut out, if float { 3 } else { 1 });
     u16s(&mut out, ch as u16);
     u32s(&mut out, sample_rate);
-    u32s(&mut out, sample_rate * (ch * f.bytes()) as u32);
-    u16s(&mut out, (ch * f.bytes()) as u16);
+    u32s(&mut out, sample_rate * (ch as usize * f.bytes()) as u32);
+    u16s(&mut out, (ch as usize * f.bytes()) as u16);
     u16s(&mut out, 8 * f.bytes() as u16);
     if float {
         u16s(&mut out, 0);
         out.extend_from_slice(b"fact");
         u32s(&mut out, 4);
-        u32s(&mut out, n as u32);
+        u32s(&mut out, frames as u32);
     }
     out.extend_from_slice(b"data");
     u32s(&mut out, data_len as u32);
+    out
+}
+
+/// Channels (the first one sets the length; missing samples are silence) -> WAV file bytes.
+pub fn encode(channels: &[&[f32]], sample_rate: u32, f: SampleFormat) -> Vec<u8> {
+    let n = channels.first().map_or(0, |c| c.len());
+    let ch = channels.len().max(1);
+    let data_len = n * ch * f.bytes();
+    let mut out = header(ch as u16, sample_rate, f, n as u64);
+    out.reserve(data_len + (data_len & 1));
+    let float = f == SampleFormat::Float32;
     for i in 0..n {
         for c in 0..ch {
             let v = channels.get(c).and_then(|s| s.get(i)).copied().unwrap_or(0.0);
@@ -247,6 +258,80 @@ pub fn encode(channels: &[&[f32]], sample_rate: u32, f: SampleFormat) -> Vec<u8>
         out.push(0);
     }
     out
+}
+
+/// Seeded xorshift generator for TPDF dither, carried across `append` calls so chunked and
+/// one-shot output are identical.
+#[derive(Clone, Debug)]
+pub struct DitherState {
+    state: u32,
+    enabled: bool,
+}
+
+impl DitherState {
+    /// Dither of +-1 LSB (triangular) on integer formats.
+    pub fn new(seed: u32) -> Self {
+        Self {
+            state: if seed == 0 { 0x9e37_79b9 } else { seed },
+            enabled: true,
+        }
+    }
+
+    /// Plain rounding, exactly what `encode` does.
+    pub fn off() -> Self {
+        Self {
+            state: 1,
+            enabled: false,
+        }
+    }
+
+    fn next_unit(&mut self) -> f64 {
+        let mut x = self.state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.state = x;
+        (x >> 8) as f64 / 16_777_216.0
+    }
+
+    /// Triangular noise in (-1, 1) LSB.
+    fn tpdf(&mut self) -> f64 {
+        let a = self.next_unit();
+        a - self.next_unit()
+    }
+}
+
+fn put_int_dithered(out: &mut Vec<u8>, v: f32, f: SampleFormat, dither: &mut DitherState) {
+    if !dither.enabled || f == SampleFormat::Float32 {
+        return put_int(out, v, f);
+    }
+    let scale = match f {
+        SampleFormat::Int16 => 32767.0,
+        SampleFormat::Int24 => 8_388_607.0,
+        _ => 2_147_483_647.0,
+    };
+    let v = if v.is_nan() { 0.0 } else { v as f64 };
+    let x = js_round(v.clamp(-1.0, 1.0) * scale + dither.tpdf()).clamp(-scale, scale) as i32;
+    out.extend_from_slice(&x.to_le_bytes()[..f.bytes()]);
+}
+
+/// Appends one chunk of planar float as interleaved bytes (no header, no odd-length pad byte).
+/// Integer formats get TPDF dither when `dither` is enabled; float is written exactly.
+pub fn append(out: &mut Vec<u8>, channels: &[&[f32]], f: SampleFormat, dither: &mut DitherState) {
+    let n = channels.first().map_or(0, |c| c.len());
+    let ch = channels.len().max(1);
+    out.reserve(n * ch * f.bytes());
+    let float = f == SampleFormat::Float32;
+    for i in 0..n {
+        for c in 0..ch {
+            let v = channels.get(c).and_then(|s| s.get(i)).copied().unwrap_or(0.0);
+            if float {
+                out.extend_from_slice(&(if v.is_nan() { 0.0 } else { v }).to_le_bytes());
+            } else {
+                put_int_dithered(out, v, f, dither);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -425,5 +510,136 @@ mod tests {
             }
         }
         std::println!("decoded {count} WAV files, {tables} with a clm chunk");
+    }
+
+    fn sine(n: usize, hz: f64, amp: f64) -> Vec<f32> {
+        (0..n)
+            .map(|i| (amp * (core::f64::consts::TAU * hz * i as f64 / 48_000.0).sin()) as f32)
+            .collect()
+    }
+
+    fn streamed(l: &[f32], r: &[f32], sizes: &[usize], f: SampleFormat, seed: Option<u32>) -> Vec<u8> {
+        let mut dither = seed.map_or_else(DitherState::off, DitherState::new);
+        let mut data = Vec::new();
+        let (mut at, mut k) = (0, 0);
+        while at < l.len() {
+            let end = (at + sizes[k % sizes.len()]).min(l.len());
+            append(&mut data, &[&l[at..end], &r[at..end]], f, &mut dither);
+            at = end;
+            k += 1;
+        }
+        if data.len() & 1 == 1 {
+            data.push(0);
+        }
+        let mut file = header(2, 48_000, f, l.len() as u64);
+        file.extend_from_slice(&data);
+        file
+    }
+
+    #[test]
+    fn streamed_chunks_equal_the_one_shot_encode_byte_for_byte() {
+        let l = sine(3001, 441.0, 0.8);
+        let r = sine(3001, 1234.0, 0.3);
+        for f in [SampleFormat::Float32, SampleFormat::Int24, SampleFormat::Int16] {
+            let one = encode(&[&l, &r], 48_000, f);
+            for sizes in [&[1usize][..], &[7], &[127, 3, 1000], &[2999], &[5000]] {
+                assert_eq!(streamed(&l, &r, sizes, f, None), one, "{f:?} {sizes:?}");
+            }
+        }
+        let mono = sine(1001, 300.0, 0.5);
+        let one = encode(&[&mono], 44_100, SampleFormat::Int24);
+        let mut data = Vec::new();
+        for c in mono.chunks(333) {
+            append(&mut data, &[c], SampleFormat::Int24, &mut DitherState::off());
+        }
+        data.push(0);
+        let mut file = header(1, 44_100, SampleFormat::Int24, 1001);
+        file.extend_from_slice(&data);
+        assert_eq!(file, one);
+    }
+
+    #[test]
+    fn dithered_chunks_equal_the_one_shot_for_the_same_seed() {
+        let l = sine(4000, 997.0, 0.5);
+        let one = streamed(&l, &l, &[4000], SampleFormat::Int16, Some(7));
+        for sizes in [&[1usize][..], &[127], &[13, 1000, 3]] {
+            assert_eq!(streamed(&l, &l, sizes, SampleFormat::Int16, Some(7)), one);
+        }
+        assert_ne!(streamed(&l, &l, &[4000], SampleFormat::Int16, Some(8)), one);
+        assert_ne!(encode(&[&l, &l], 48_000, SampleFormat::Int16), one);
+    }
+
+    #[test]
+    fn streamed_files_decode_float_exactly_and_24_bit_within_one_lsb() {
+        let l = sine(5000, 523.0, 0.4);
+        let float = decode(&streamed(&l, &l, &[127, 1], SampleFormat::Float32, None)).unwrap();
+        assert_eq!(float.pcm, l);
+        let lsb = 1.0 / 8_388_608.0;
+        let worst = |pcm: &[f32]| {
+            pcm.iter()
+                .zip(&l)
+                .fold(0.0f64, |m, (a, b)| m.max((*a as f64 - *b as f64).abs()))
+        };
+        let plain = decode(&streamed(&l, &l, &[999], SampleFormat::Int24, None)).unwrap();
+        assert!(worst(&plain.pcm) <= lsb, "worst {}", worst(&plain.pcm));
+        let dithered = decode(&streamed(&l, &l, &[999], SampleFormat::Int24, Some(3))).unwrap();
+        assert!(worst(&dithered.pcm) <= 2.0 * lsb);
+    }
+
+    #[test]
+    fn sixteen_bit_dither_error_is_bounded_and_uncorrelated_with_the_signal() {
+        let x = sine(48_000, 997.0, 0.5);
+        let mut dither = DitherState::new(12345);
+        let mut bytes = Vec::new();
+        for c in x.chunks(1000) {
+            append(&mut bytes, &[c], SampleFormat::Int16, &mut dither);
+        }
+        assert_eq!(bytes.len(), 96_000);
+        let err: Vec<f64> = x
+            .iter()
+            .zip(bytes.chunks_exact(2))
+            .map(|(v, b)| i16::from_le_bytes([b[0], b[1]]) as f64 - *v as f64 * 32767.0)
+            .collect();
+        let worst = err.iter().fold(0.0f64, |m, e| m.max(e.abs()));
+        assert!(worst <= 1.5 + 1e-6, "worst error {worst} LSB");
+        let n = x.len() as f64;
+        let mean_e = err.iter().sum::<f64>() / n;
+        let mean_x = x.iter().map(|v| *v as f64).sum::<f64>() / n;
+        let (mut cov, mut var_e, mut var_x) = (0.0, 0.0, 0.0);
+        for (e, v) in err.iter().zip(&x) {
+            let (de, dx) = (e - mean_e, *v as f64 - mean_x);
+            cov += de * dx;
+            var_e += de * de;
+            var_x += dx * dx;
+        }
+        let corr = cov / (var_e * var_x).sqrt();
+        assert!(corr.abs() < 0.02, "correlation {corr}");
+        assert!(var_e / n > 0.15, "dither noise missing");
+    }
+
+    #[test]
+    fn a_header_written_last_carries_the_right_fields() {
+        let l = sine(1001, 100.0, 0.5);
+        let mut data = Vec::new();
+        append(&mut data, &[&l], SampleFormat::Int24, &mut DitherState::off());
+        data.push(0);
+        let mut file = vec![0u8; 44];
+        file.extend_from_slice(&data);
+        let h = header(1, 44_100, SampleFormat::Int24, 1001);
+        assert_eq!(h.len(), 44);
+        file[..44].copy_from_slice(&h);
+        assert_eq!(&file[..4], b"RIFF");
+        assert_eq!(u32_at(&file, 4), Some(file.len() as u32 - 8));
+        assert_eq!(u32_at(&file, 24), Some(44_100));
+        assert_eq!(u32_at(&file, 28), Some(44_100 * 3));
+        assert_eq!((u16_at(&file, 20), u16_at(&file, 22)), (Some(1), Some(1)));
+        assert_eq!((u16_at(&file, 32), u16_at(&file, 34)), (Some(3), Some(24)));
+        assert_eq!(u32_at(&file, 40), Some(3003));
+        assert_eq!(decode(&file).unwrap().pcm.len(), 1001);
+        let f = header(2, 48_000, SampleFormat::Float32, 10);
+        assert_eq!(f.len(), 58);
+        assert_eq!(u32_at(&f, 46), Some(10));
+        assert_eq!(u32_at(&f, 54), Some(80));
+        assert_eq!(u32_at(&f, 4), Some(50 + 80));
     }
 }
