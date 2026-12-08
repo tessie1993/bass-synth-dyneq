@@ -51,9 +51,10 @@ pub struct LanePoint {
     pub on: bool,
 }
 
-/// Launch grid line the song position is on; a hair of slack keeps a line from landing a sample late.
+/// Launch grid line the song position is on. The song position sums single-precision steps, so it can sit
+/// two units in the last place short of a line the clip's own counter has reached; the slack covers that.
 fn grid_line(song_beats: f64, q: f64) -> i64 {
-    (song_beats / q + 1e-9).floor() as i64
+    (song_beats * (1.0 + 2.0 * f32::EPSILON as f64) / q).floor() as i64
 }
 
 impl LanePoint {

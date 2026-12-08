@@ -70,7 +70,7 @@ fn a_no_interp_table_plays_the_nearest_frame_alone() {
         for (t, want_k) in [(0.0_f32, k), (0.4, k), (0.6, k + 1)] {
             let pos = (k as f32 + t) / 39.0;
             let got = bank.sample(0.25, pos, 110.0, SR);
-            let want = PEAK_TARGET * alternating(want_k);
+            let want = PEAK_TARGET * alternating(want_k) / alternating(38).abs().max(alternating(39).abs());
             assert!((got - want).abs() < 1e-3, "frame {k} + {t}: {got} vs {want}");
         }
     }

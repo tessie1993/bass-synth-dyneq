@@ -1667,12 +1667,12 @@ fn the_clip_trigger_octave_moves_and_turns_off() {
     let t0 = mark(&mut e);
     e.note_on(38, 1.0);
     e.note_on(2, 1.0);
-    run(&mut e, 10);
-    assert_eq!(ons(&e, t0, SRC_CLIP), [(0, 70)], "C1 and up: the third note is 38");
     assert!(
         e.voices.iter().any(|v| v.active && v.held && v.note == 2),
         "note 2 plays as a note"
     );
+    run(&mut e, 10);
+    assert_eq!(ons(&e, t0, SRC_CLIP), [(0, 70)], "C1 and up: the third note is 38");
     e.note_off(38);
     e.note_off(2);
     e.set_param(1516, 0.0);
