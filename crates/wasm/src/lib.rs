@@ -37,6 +37,13 @@ mod history;
 mod snapshot;
 mod ui;
 
+#[cfg(feature = "rec")]
+mod rec;
+#[cfg(feature = "rec")]
+mod rec_doc;
+#[cfg(feature = "rec")]
+mod rec_job;
+
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;

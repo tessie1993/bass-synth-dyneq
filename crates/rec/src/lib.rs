@@ -5,9 +5,13 @@ pub mod master;
 pub mod meter;
 pub mod mixer;
 pub mod model;
+pub mod persist;
 pub mod playlist;
 pub mod pool;
+pub mod render;
 pub mod resample;
+pub mod transport;
+pub mod view;
 
 pub const BLOCK_FRAMES: usize = 16_384;
 pub const MAX_TRACKS: usize = 8;
