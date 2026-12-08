@@ -585,7 +585,7 @@ impl Transport {
         if !self.pool.source_new(source, 2, blocks) {
             return false;
         }
-        let count = if rolling || !(count_in_beats > 0.0) {
+        let count = if rolling || count_in_beats.is_nan() || count_in_beats <= 0.0 {
             0
         } else {
             beat_frame(count_in_beats.min(64.0), self.bpm, self.rate).max(0)
@@ -1081,5 +1081,555 @@ impl Transport {
         for (o, x) in out.iter_mut().zip(v.iter()) {
             *o = *x;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pool::SLAB_BLOCKS;
+    use crate::{EDGE_FADE, SEG_BYTES, STOP_RAMP};
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static ALLOCS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn count() {
+        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
+    }
+
+    fn allocs() -> usize {
+        ALLOCS.with(|c| c.get())
+    }
+
+    struct Counting;
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            count();
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            count();
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    // Counts per thread, so the other tests of this binary running alongside do not disturb it.
+    #[global_allocator]
+    static GLOBAL: Counting = Counting;
+
+    fn transport(rate: f64, blocks: usize) -> Transport {
+        let mut t = Transport::new(rate, blocks);
+        for _ in 0..blocks.div_ceil(SLAB_BLOCKS) {
+            t.pool_reserve(blocks);
+        }
+        t.set_option(OPT_SYNC, 0.0);
+        t
+    }
+
+    fn seg(start: i64, len: i64, src_off: i64, source: u32) -> Segment {
+        live_segment(source, start, src_off, len)
+    }
+
+    fn bytes(segs: &[Segment]) -> Vec<u8> {
+        let mut b = vec![0u8; segs.len() * SEG_BYTES];
+        for (s, out) in segs.iter().zip(b.chunks_exact_mut(SEG_BYTES)) {
+            s.write(out);
+        }
+        b
+    }
+
+    fn load_mono(t: &mut Transport, id: u32, x: &[f32]) {
+        let blocks = x.len().div_ceil(BLOCK_FRAMES);
+        assert!(t.pool_mut().source_new(id, 1, blocks));
+        for b in 0..blocks {
+            let a = b * BLOCK_FRAMES;
+            let e = (a + BLOCK_FRAMES).min(x.len());
+            assert!(t.pool_mut().block_load(id, b, 1, e - a, &x[a..e]));
+        }
+    }
+
+    fn wave(n: usize, period: f64, amp: f32) -> Vec<f32> {
+        (0..n)
+            .map(|i| amp * (std::f64::consts::TAU * i as f64 / period).sin() as f32)
+            .collect()
+    }
+
+    // Plays l / r as the synth through the transport in calls of `block` frames.
+    fn run(t: &mut Transport, l: &[f32], r: &[f32], block: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut out_l = Vec::with_capacity(l.len());
+        let mut out_r = Vec::with_capacity(l.len());
+        for (a, b) in l.chunks(block).zip(r.chunks(block)) {
+            if t.process(a, b, None, a.len()) & OUT_AUDIO != 0 {
+                out_l.extend_from_slice(&t.out(0)[..a.len()]);
+                out_r.extend_from_slice(&t.out(1)[..a.len()]);
+            } else {
+                out_l.extend_from_slice(a);
+                out_r.extend_from_slice(b);
+            }
+        }
+        (out_l, out_r)
+    }
+
+    fn drain(t: &mut Transport) -> Vec<Event> {
+        let mut out = Vec::new();
+        while t.event_take() != EV_NONE {
+            out.push(t.taken);
+        }
+        out
+    }
+
+    fn settle(t: &mut Transport) {
+        let z = [0.0f32; 128];
+        for _ in 0..64 {
+            if t.state() == State::Idle {
+                break;
+            }
+            t.process(&z, &z, None, 128);
+        }
+        assert_eq!(t.state(), State::Idle);
+    }
+
+    fn same_bits(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    fn max_step(x: &[f32]) -> f32 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    fn max_second_diff(x: &[f32]) -> f32 {
+        x.windows(3)
+            .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn targets_are_read_low_nibble_first_and_end_at_the_first_track_that_does_not_ascend() {
+        let list = |v: u32| {
+            let (l, n) = parse_targets(v);
+            l[..n].to_vec()
+        };
+        assert_eq!(list(0xFFFF_F520), vec![0, 2, 5]);
+        assert_eq!(list(0x0000_0031), vec![1, 3]);
+        assert_eq!(list(0x7654_3210), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(list(0), vec![0]);
+        assert_eq!(list(0xF), Vec::<usize>::new());
+
+        let mut t = transport(48_000.0, 16);
+        assert!(!t.record(0, 1, 0.0, 0xF));
+        assert!(t.record(0, 1, 0.0, 0x1));
+        assert!(!t.record(0, 2, 0.0, 0x1), "one take at a time");
+        assert!(!t.record(0, 3, 0.0, 0x2) && t.recording());
+    }
+
+    #[test]
+    fn a_fractional_loop_wraps_a_hundred_times_without_drift_gap_or_repeated_frame() {
+        // one beat at 128 BPM and 44.1 kHz
+        let rate = 44_100.0;
+        let len = 60.0 / 128.0 * rate;
+        assert_eq!(len, 20_671.875);
+        let s = 3_000i64;
+        let clip = 20_671usize;
+        // every frame of the clip is distinct, so a skipped or repeated frame shows
+        let x: Vec<f32> = (0..clip).map(|i| (i + 1) as f32 * 1e-5).collect();
+        let mut t = transport(rate, 32);
+        load_mono(&mut t, 1, &x);
+        assert!(t.set_playlist(0, &bytes(&[seg(s, clip as i64, 0, 1)])));
+        t.set_loop(s as f64, len);
+
+        let mut expect = Vec::new();
+        let mut total = 0i64;
+        for k in 0..100 {
+            let a = (s as f64 + k as f64 * len).round() as i64;
+            let b = (s as f64 + (k + 1) as f64 * len).round() as i64;
+            assert!(b - a == 20_671 || b - a == 20_672);
+            expect.extend((0..(b - a) as usize).map(|i| x.get(i).copied().unwrap_or(0.0)));
+            total += b - a;
+        }
+        assert!(
+            (total as f64 - 100.0 * len).abs() <= 0.5,
+            "{total} frames in 100 passes"
+        );
+        expect.extend_from_slice(&x[..1_000]);
+
+        let z = vec![0.0f32; expect.len()];
+        t.play(s);
+        let (l, r) = run(&mut t, &z, &z, 128);
+        assert_eq!(t.loop_pass(), 100);
+        assert_eq!(t.pos(), s + 1_000);
+        if let Some(i) = (0..expect.len()).find(|&i| l[i] != expect[i]) {
+            panic!("frame {i}: {} instead of {}", l[i], expect[i]);
+        }
+        assert!(l == r);
+    }
+
+    #[test]
+    fn a_loop_of_whole_sine_periods_wraps_a_hundred_times_without_a_seam() {
+        let n = 9_600usize;
+        let sig = wave(n, 480.0, 0.5);
+        let mut t = transport(48_000.0, 16);
+        load_mono(&mut t, 1, &sig);
+        let s = 4_800i64;
+        assert!(t.set_playlist(0, &bytes(&[seg(s, n as i64, 0, 1)])));
+        t.set_loop(s as f64, n as f64);
+        t.play(s);
+        let z = vec![0.0f32; 100 * n + 50];
+        let (l, _) = run(&mut t, &z, &z, 441);
+        assert_eq!(t.loop_pass(), 100);
+        for (i, v) in l.iter().enumerate() {
+            assert_eq!(*v, sig[i % n], "frame {i}");
+        }
+        let sine = max_second_diff(&sig);
+        let at_wraps = (1..=100)
+            .map(|k| max_second_diff(&l[k * n - 2..k * n + 2]))
+            .fold(0.0, f32::max);
+        assert!(at_wraps <= sine + 1e-6, "{at_wraps} against {sine}");
+    }
+
+    #[test]
+    fn a_recorded_take_is_bit_identical_across_block_and_slab_boundaries_and_plays_back_exact() {
+        let n = 9 * BLOCK_FRAMES + 1_000;
+        let l: Vec<f32> = (0..n).map(|i| ((i as f64 * 0.013).sin() * 0.7) as f32).collect();
+        let r: Vec<f32> = (0..n).map(|i| (i % 997) as f32 / 997.0 - 0.5).collect();
+        let z = vec![0.0f32; n];
+        let start = 5_000i64;
+        for &block in &[128usize, 441, 2_048, 1] {
+            let mut t = transport(48_000.0, 64);
+            assert!(t.record(start, 7, 0.0, 0xFFFF_FFF0));
+            assert_eq!(t.state_code(), STATE_RECORDING);
+            run(&mut t, &l, &r, block);
+            t.stop();
+            let mut blocks = Vec::new();
+            let mut stopped = None;
+            loop {
+                match t.event_take() {
+                    EV_NONE => break,
+                    EV_BLOCK => {
+                        let i = t.event_field(1) as usize;
+                        let f = t.event_field(2) as usize;
+                        let a = i * BLOCK_FRAMES;
+                        assert_eq!(t.event_field(3), 3.0);
+                        assert!(same_bits(t.event_pcm(0), &l[a..a + f]), "block {i} left");
+                        assert!(same_bits(t.event_pcm(1), &r[a..a + f]), "block {i} right");
+                        blocks.push(i);
+                    }
+                    EV_STOPPED => stopped = Some(t.taken),
+                    _ => {}
+                }
+            }
+            assert_eq!(blocks, (0..10).collect::<Vec<usize>>(), "block size {block}");
+            let st = stopped.expect("a stopped event");
+            assert_eq!(st.f[..5], [7.0, n as f64, STOP_USER as f64, start as f64, 0.0]);
+            // ten stereo blocks hold twenty slots: more than the sixteen of one slab
+            let used = (t.pool().stat(STAT_TOTAL) - t.pool().stat(STAT_FREE)) as usize;
+            assert_eq!(used, 20);
+            assert!(used > SLAB_BLOCKS);
+            for i in 0..n {
+                let (a, b) = (t.pool().read_frame(7, i as i64, 0), t.pool().read_frame(7, i as i64, 1));
+                assert!(
+                    a.to_bits() == l[i].to_bits() && b.to_bits() == r[i].to_bits(),
+                    "frame {i}"
+                );
+            }
+
+            settle(&mut t);
+            assert!(t.set_playlist(0, &bytes(&[seg(start, n as i64, 0, 7)])));
+            t.play(start);
+            let (pl, pr) = run(&mut t, &z, &z, block);
+            assert!(pl == l, "left differs at block size {block}");
+            assert!(pr == r, "right differs at block size {block}");
+        }
+    }
+
+    #[test]
+    fn recording_while_playing_starts_on_the_next_block_and_silences_the_first_target() {
+        let block = 441;
+        let mut t = transport(48_000.0, 32);
+        load_mono(&mut t, 1, &vec![0.5; 40_000]);
+        assert!(t.set_playlist(0, &bytes(&[seg(0, 40_000, 0, 1)])));
+        let total = 30 * block;
+        let x: Vec<f32> = (0..total).map(|i| (i + 1) as f32 / 65_536.0).collect();
+        t.play(0);
+        let mut out = Vec::new();
+        for (k, c) in x.chunks(block).enumerate() {
+            if k == 10 {
+                // position and count-in do not apply while playing
+                assert!(t.record(999_999, 3, 4.0, 0xF0));
+                assert_eq!(t.state(), State::Rolling);
+            }
+            assert_eq!(t.process(c, c, None, c.len()) & OUT_AUDIO, OUT_AUDIO);
+            out.extend_from_slice(&t.out(0)[..c.len()]);
+        }
+        t.stop();
+        let ev = drain(&mut t);
+        let st = ev.iter().find(|e| e.kind == EV_STOPPED).expect("a stopped event");
+        let at = 10 * block;
+        assert_eq!(st.f[..5], [3.0, (20 * block) as f64, STOP_USER as f64, at as f64, 0.0]);
+        for i in 0..20 * block {
+            let v = t.pool().read_frame(3, i as i64, 0);
+            assert_eq!(v.to_bits(), x[at + i].to_bits(), "take frame {i}");
+        }
+        for i in 0..at {
+            assert_eq!(out[i], 0.5 + x[i], "frame {i}");
+        }
+        // the clip under the first target fades out over EDGE_FADE from the take's first frame
+        for i in at + EDGE_FADE as usize..total {
+            assert_eq!(out[i], x[i], "frame {i}");
+        }
+        assert!(out[at - 1] > out[at + EDGE_FADE as usize]);
+    }
+
+    #[test]
+    fn a_count_in_clicks_each_beat_then_starts_take_and_synth_on_the_next_block() {
+        let (rate, bpm, block) = (48_000.0, 120.0, 441usize);
+        let mut t = transport(rate, 32);
+        t.set_option(OPT_SYNC, 1.0);
+        t.set_synth(bpm, false);
+        let count = beat_frame(4.0, bpm, rate) as usize;
+        assert_eq!(count, 96_000);
+        let blocks_in = count.div_ceil(block);
+        let lengthened = blocks_in * block;
+        assert!(lengthened > count && lengthened - count < block);
+        let total = lengthened + 10 * block;
+        let x: Vec<f32> = (0..total).map(|i| (i + 1) as f32 / 1_048_576.0).collect();
+
+        assert!(t.record(1_000, 5, 4.0, 0xFFFF_FFF1));
+        assert_eq!(t.state(), State::CountIn);
+        assert_eq!(t.take_synth_cmd(), None);
+        let mut out = Vec::new();
+        let mut started = None;
+        for (k, c) in x.chunks(block).enumerate() {
+            t.set_synth(bpm, started.is_some());
+            t.process(c, c, None, c.len());
+            out.extend_from_slice(&t.out(0)[..c.len()]);
+            if let Some(on) = t.take_synth_cmd() {
+                assert!(on && started.is_none());
+                started = Some(k);
+            }
+        }
+        // the synth is started at the end of the last count-in block, the take on the next one
+        assert_eq!(started, Some(blocks_in - 1));
+        t.stop();
+        assert_eq!(t.take_synth_cmd(), Some(false));
+        let ev = drain(&mut t);
+        let st = ev.iter().find(|e| e.kind == EV_STOPPED).expect("a stopped event");
+        assert_eq!(st.f[..5], [5.0, (10 * block) as f64, STOP_USER as f64, 1_000.0, 1.0]);
+        for i in 0..10 * block {
+            let v = t.pool().read_frame(5, i as i64, 0);
+            assert_eq!(v.to_bits(), x[lengthened + i].to_bits(), "take frame {i}");
+        }
+
+        let mut click = vec![0.0f32; lengthened];
+        for b in 0..4 {
+            let at = beat_frame(b as f64, bpm, rate) as usize;
+            let tab = if b == 0 { &t.click_hi } else { &t.click_lo };
+            for (k, v) in tab.iter().enumerate() {
+                click[at + k] += *v * t.click_level;
+            }
+        }
+        assert!(click.iter().any(|v| *v != 0.0));
+        for i in 0..total {
+            let want = if i < lengthened { x[i] + click[i] } else { x[i] };
+            assert_eq!(out[i], want, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn a_seek_crossfades_the_old_and_new_position_over_the_edge_fade() {
+        let mut t = transport(48_000.0, 16);
+        load_mono(&mut t, 1, &vec![0.5; 20_000]);
+        load_mono(&mut t, 2, &vec![-0.3; 20_000]);
+        assert!(t.set_playlist(0, &bytes(&[seg(0, 20_000, 0, 1), seg(30_000, 20_000, 0, 2)])));
+        let z = [0.0f32; 128];
+        let mut out = Vec::new();
+        t.play(1_000);
+        for _ in 0..20 {
+            t.process(&z, &z, None, 128);
+            out.extend_from_slice(&t.out(0)[..128]);
+        }
+        assert_eq!(out[out.len() - 1], 0.5);
+        let at = out.len();
+        t.seek(35_000);
+        for _ in 0..10 {
+            t.process(&z, &z, None, 128);
+            out.extend_from_slice(&t.out(0)[..128]);
+        }
+        assert_eq!(t.pos(), 35_000 + 10 * 128);
+        for k in 0..EDGE_FADE {
+            let want = 0.5 * fade_gain(EDGE_FADE - 1 - k, EDGE_FADE) - 0.3 * fade_gain(k, EDGE_FADE);
+            let v = out[at + k as usize];
+            assert!((v - want).abs() < 1e-6, "fade frame {k}: {v} instead of {want}");
+        }
+        assert!(out[at + EDGE_FADE as usize..].iter().all(|v| *v == -0.3));
+        let bound = 0.8 * std::f32::consts::PI / (2.0 * EDGE_FADE as f32) + 1e-6;
+        assert!(max_step(&out) <= bound);
+    }
+
+    #[test]
+    fn stop_ramps_the_tracks_out_and_leaves_the_playhead_where_it_stopped() {
+        let mut t = transport(48_000.0, 16);
+        load_mono(&mut t, 1, &vec![0.5; 40_000]);
+        assert!(t.set_playlist(0, &bytes(&[seg(0, 40_000, 0, 1)])));
+        let z = vec![0.0f32; 10 * 128];
+        t.play(0);
+        let (mut out, _) = run(&mut t, &z, &z, 128);
+        t.stop();
+        assert_eq!(t.state_code(), STATE_STOPPING);
+        assert_eq!(t.pos(), 1_280);
+        let at = out.len();
+        let (more, _) = run(&mut t, &z[..512], &z[..512], 128);
+        out.extend_from_slice(&more);
+        assert_eq!(t.state(), State::Idle);
+        assert_eq!(t.pos(), 1_280);
+        assert!(!t.live());
+        assert_eq!(out[at - 1], 0.5);
+        assert_eq!(out[at + STOP_RAMP - 1], 0.0);
+        assert!(out[at + STOP_RAMP..].iter().all(|v| *v == 0.0));
+        assert!(max_step(&out[at - 1..]) <= 0.5 / STOP_RAMP as f32 + 1e-6);
+    }
+
+    #[test]
+    fn loop_record_puts_each_pass_on_the_next_target_and_live_clips_sound_like_placed_ones() {
+        let mut t = transport(48_000.0, 64);
+        let (s, len) = (1_000i64, 5_000.5);
+        t.set_loop(s as f64, len);
+        let lens: Vec<i64> = (0..4)
+            .map(|k| ((s as f64 + (k + 1) as f64 * len).round() - (s as f64 + k as f64 * len).round()) as i64)
+            .collect();
+        assert_eq!(lens, vec![5_001, 5_000, 5_001, 5_000]);
+        let total = lens.iter().sum::<i64>() as usize;
+        let n = total + 3_000;
+        let l = wave(n, 123.4, 0.6);
+        let r: Vec<f32> = (0..n).map(|i| (i % 641) as f32 / 641.0 - 0.5).collect();
+
+        assert!(t.record(s, 9, 0.0, 0xFFFF_6420));
+        run(&mut t, &l, &r, 128);
+        // four targets, four passes: recording ends at the fourth wrap and playback goes on
+        assert!(!t.recording());
+        assert_eq!(t.state(), State::Rolling);
+        assert_eq!(t.mixer().live_count(), 4);
+        let ev = drain(&mut t);
+        let passes: Vec<Event> = ev.iter().filter(|e| e.kind == EV_PASS).copied().collect();
+        assert_eq!(passes.len(), 4);
+        let mut off = 0;
+        for (k, p) in passes.iter().enumerate() {
+            let want = [9.0, (2 * k) as f64, s as f64, off as f64, lens[k] as f64, k as f64];
+            assert_eq!(p.f[..6], want, "pass {k}");
+            off += lens[k];
+        }
+        let st = ev.iter().find(|e| e.kind == EV_STOPPED).expect("a stopped event");
+        assert_eq!(st.f[..6], [9.0, total as f64, STOP_TARGETS as f64, s as f64, 0.0, 4.0]);
+        for i in 0..total {
+            let (a, b) = (t.pool().read_frame(9, i as i64, 0), t.pool().read_frame(9, i as i64, 1));
+            assert!(
+                a.to_bits() == l[i].to_bits() && b.to_bits() == r[i].to_bits(),
+                "take frame {i}"
+            );
+        }
+
+        t.stop();
+        settle(&mut t);
+        let z = vec![0.0f32; lens[0] as usize];
+        t.play(s);
+        let (al, ar) = run(&mut t, &z, &z, 128);
+        t.stop();
+        settle(&mut t);
+        for p in &passes {
+            let clip = seg(p.f[2] as i64, p.f[4] as i64, p.f[3] as i64, 9);
+            assert!(t.set_playlist(p.f[1] as usize, &bytes(&[clip])));
+        }
+        t.live_clear();
+        assert_eq!(t.mixer().live_count(), 0);
+        t.play(s);
+        let (bl, br) = run(&mut t, &z, &z, 128);
+        assert!(same_bits(&al, &bl) && same_bits(&ar, &br));
+        assert!(al.iter().any(|v| *v != 0.0));
+    }
+
+    #[test]
+    fn an_exhausted_pool_ends_the_take_with_its_reason_and_playback_goes_on() {
+        let mut t = transport(48_000.0, 3);
+        let n = 3 * BLOCK_FRAMES;
+        let l = wave(n, 100.0, 0.5);
+        let r = wave(n, 77.0, 0.4);
+        assert!(t.record(0, 2, 0.0, 0xFFFF_FFF0));
+        run(&mut t, &l, &r, 128);
+        assert!(!t.recording());
+        assert_eq!(t.state(), State::Rolling);
+        assert_eq!(t.pos(), n as i64);
+        let ev = drain(&mut t);
+        let kinds: Vec<u32> = ev.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![EV_LOW, EV_BLOCK, EV_STOPPED]);
+        assert_eq!(ev[0].f[..3], [1.0, 3.0, 3.0]);
+        assert_eq!(ev[1].f[..4], [2.0, 0.0, BLOCK_FRAMES as f64, 3.0]);
+        assert_eq!(ev[2].f[..3], [2.0, BLOCK_FRAMES as f64, STOP_POOL as f64]);
+        for i in 0..BLOCK_FRAMES {
+            let (a, b) = (t.pool().read_frame(2, i as i64, 0), t.pool().read_frame(2, i as i64, 1));
+            assert!(
+                a.to_bits() == l[i].to_bits() && b.to_bits() == r[i].to_bits(),
+                "frame {i}"
+            );
+        }
+        assert_eq!(t.pool().read_frame(2, BLOCK_FRAMES as i64, 0), 0.0);
+    }
+
+    #[test]
+    fn nothing_on_the_audio_path_allocates_across_record_play_wrap_and_stop() {
+        let mut t = transport(48_000.0, 64);
+        load_mono(&mut t, 1, &vec![0.25; 30_000]);
+        assert!(t.set_playlist(1, &bytes(&[seg(0, 30_000, 0, 1)])));
+        t.set_loop(2_000.0, 6_000.5);
+        t.set_option(OPT_MASTER, 1.0);
+        t.set_option(OPT_METRONOME, 1.0);
+        let x = wave(128, 37.0, 0.5);
+        let block = |t: &mut Transport| -> usize {
+            let before = allocs();
+            t.process(&x, &x, None, 128);
+            while t.event_take() != EV_NONE {}
+            let seen = t.event_pcm(1).len() + t.event_sum().len();
+            let used = allocs() - before;
+            assert!(seen >= SUM_LEN);
+            used
+        };
+        let mut used = 0;
+        assert!(t.record(2_000, 4, 1.0, 0xFFFF_F210));
+        for _ in 0..800 {
+            used += block(&mut t);
+        }
+        assert!(!t.recording());
+        assert_eq!(t.mixer().live_count(), 3);
+        assert!(t.loop_pass() > 3);
+        t.seek(500);
+        for _ in 0..100 {
+            used += block(&mut t);
+        }
+        t.stop();
+        for _ in 0..10 {
+            used += block(&mut t);
+        }
+        assert_eq!(t.state(), State::Idle);
+        t.play(0);
+        for _ in 0..50 {
+            used += block(&mut t);
+        }
+        t.stop();
+        for _ in 0..10 {
+            used += block(&mut t);
+        }
+        assert_eq!(used, 0);
     }
 }
