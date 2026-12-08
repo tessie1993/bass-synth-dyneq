@@ -28,6 +28,7 @@ PAGES_HTML_PATH = ROOT_DIR / "docs" / "index.html"
 import os
 
 MODULE_ORDER = [
+    "ui-theme.js",
     "params.js",
     "worklet-code.js",
     "web-audio.js",

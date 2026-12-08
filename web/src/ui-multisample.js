@@ -3,13 +3,21 @@
 // the green progress bar and the label all come from the Rust side (crates/dsp/src/multisample.rs,
 // ms_view / ms_label) as rectangles and text; this module paints them and forwards taps and choices.
 
+import { UI_THEME, uiTint } from './ui-theme.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
 import { ASSET_ACCEPT, ASSET_TARGET, importAndReport, onAssetChange, pickFiles, removeUserItem, userInstrumentPack, useInstrument } from './asset-import.js';
 
 const _MS_MODE = 4;
 // Fill of each rectangle style (multisample::STYLE_*): waiting zone, loaded zone, lit zone, waveform
 // column, progress track, progress fill.
-const _MS_FILL = ['rgba(142, 158, 173, 0.25)', 'rgba(117, 194, 64, 0.35)', 'rgba(200, 221, 64, 0.85)', '#75c240', 'rgba(36, 52, 47, 0.9)', '#75c240'];
+const _MS_FILL = [
+  uiTint(UI_THEME.ink3, 0.25),
+  uiTint(UI_THEME.sig, 0.35),
+  uiTint(UI_THEME.sigHi, 0.85),
+  UI_THEME.sig,
+  uiTint(UI_THEME.surface, 0.9),
+  UI_THEME.sig,
+];
 
 // The source label of oscillator `o`: { text, state }.
 export function instrumentLabel(synth, o) {
@@ -135,7 +143,7 @@ export function createInstrumentView(synth, o, w, h, redraw, isShown) {
     }
     if (view.label && view.label.text) {
       ctx.font = '600 10px ui-monospace, monospace';
-      ctx.fillStyle = view.label.state === 'missing' ? '#e0605a' : 'rgba(220, 230, 220, 0.85)';
+      ctx.fillStyle = view.label.state === 'missing' ? UI_THEME.alert : uiTint(UI_THEME.ink, 0.85);
       ctx.fillText(view.label.text.slice(0, 32), 6, 12);
     }
   };

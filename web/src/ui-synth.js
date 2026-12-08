@@ -1,6 +1,7 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import { MULTISAMPLE_MODE, createInstrumentView, instrumentLabel, openInstrumentMenu } from './ui-multisample.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
@@ -753,7 +754,7 @@ export function mountSynthUi(container, host) {
       paramId: id,
       value: host.getParam(id),
       size: (overrides && overrides.size) || 44,
-      color: (overrides && overrides.color) || '#75c240',
+      color: (overrides && overrides.color) || UI_THEME.sig,
       format: overrides && overrides.format,
       modAssign: {
         onTypeValue: (anchor) => typeParamValue(id, anchor),
@@ -924,8 +925,8 @@ export function mountSynthUi(container, host) {
 
   const subKnobs = document.createElement('div');
   subKnobs.className = 's2-knob-row';
-  mountParamKnob(subKnobs, PARAM_ID.SUB_PAN, { label: 'PAN', size: 42, color: '#75c240' });
-  mountParamKnob(subKnobs, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', size: 46, color: '#75c240' });
+  mountParamKnob(subKnobs, PARAM_ID.SUB_PAN, { label: 'PAN', size: 42, color: UI_THEME.sig });
+  mountParamKnob(subKnobs, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', size: 46, color: UI_THEME.sig });
   subBody.appendChild(subKnobs);
   subCard.appendChild(subBody);
   upperRow.appendChild(subCard);
@@ -1309,10 +1310,10 @@ export function mountSynthUi(container, host) {
     msBar.append(msOverride, msSync, msDiv);
     const msEnv = document.createElement('div');
     msEnv.className = 's2-knob-grid s2-ms-env';
-    [[1, 'DELAY'], [4, 'A'], [5, 'H'], [6, 'D'], [7, 'S'], [8, 'R']].forEach(([k, label]) => mountParamKnob(msEnv, pMs(k), { label, size: 34, color: '#c8dd40' }));
+    [[1, 'DELAY'], [4, 'A'], [5, 'H'], [6, 'D'], [7, 'S'], [8, 'R']].forEach(([k, label]) => mountParamKnob(msEnv, pMs(k), { label, size: 34, color: UI_THEME.sigHi }));
     const msKnobs = document.createElement('div');
     msKnobs.className = 's2-knob-grid s2-ms-knobs';
-    [[9, 'VEL TRACK'], [10, 'RAND'], [11, 'TIMBRE']].forEach(([k, label]) => mountParamKnob(msKnobs, pMs(k), { label, size: 38, color: '#75c240' }));
+    [[9, 'VEL TRACK'], [10, 'RAND'], [11, 'TIMBRE']].forEach(([k, label]) => mountParamKnob(msKnobs, pMs(k), { label, size: 38, color: UI_THEME.sig }));
     src.append(msBar, msEnv, msKnobs);
     const syncMs = () => {
       const on = Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE;
@@ -1363,7 +1364,7 @@ export function mountSynthUi(container, host) {
     pitchRow.appendChild(crsWrap);
     src.appendChild(pitchRow);
 
-    // Wavetable Display Well (#24342f + #75c240/#c8dd40)
+    // Wavetable display well
     const wtWrap = document.createElement('div');
     wtWrap.className = 's2-wt-well';
     const wtCanvas = document.createElement('canvas');
@@ -1404,11 +1405,10 @@ export function mountSynthUi(container, host) {
         }
       }
       ctx.setTransform(wtCanvas.width / w, 0, 0, wtCanvas.height / h, 0, 0);
-      ctx.fillStyle = '#24342f';
-      ctx.fillRect(0, 0, w, h);
+      uiPaintWell(ctx, w, h, 'sig');
 
       // Subtle grid
-      ctx.strokeStyle = 'rgba(117, 194, 64, 0.12)';
+      ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, h * 0.5);
@@ -1431,7 +1431,7 @@ export function mountSynthUi(container, host) {
           : `${OSC_MODE_NAMES[mode].toUpperCase()} · ${Math.round(wtPos * 100)}%`;
 
       if (!enabled) {
-        ctx.fillStyle = 'rgba(142, 158, 173, 0.45)';
+        ctx.fillStyle = uiTint(UI_THEME.ink3, 0.45);
         ctx.font = '600 11px ui-monospace, monospace';
         ctx.fillText('BYPASSED', 10, 20);
         return;
@@ -1443,7 +1443,7 @@ export function mountSynthUi(container, host) {
 
       const userPcm = (mode === 1 || mode === 2) && bank >= 4 && bank <= 7 ? host.getUserSample(bank - 4) : null;
       if (userPcm) {
-        ctx.strokeStyle = '#75c240';
+        ctx.strokeStyle = UI_THEME.sig;
         ctx.lineWidth = 1;
         ctx.beginPath();
         const step = userPcm.length / (w - 16);
@@ -1474,22 +1474,22 @@ export function mountSynthUi(container, host) {
             ctx.font = '9px sans-serif';
             ctx.fillText(text, Math.max(2, Math.min(w - 14, mx + (k === 1 || k === 4 ? -12 : 3))), top);
           };
-          mark(0, '#c8dd40', 'S', 12);
-          mark(1, '#c8dd40', 'E', 12);
+          mark(0, UI_THEME.ink, 'S', 12);
+          mark(1, UI_THEME.ink, 'E', 12);
           if (loopMode >= 2) {
-            mark(3, '#8bcaf3', 'L', h - 6);
-            mark(4, '#8bcaf3', 'L', h - 6);
+            mark(3, UI_THEME.modHi, 'L', h - 6);
+            mark(4, UI_THEME.modHi, 'L', h - 6);
           }
           return;
         }
         const sx = 8 + (mode === 1 ? wtPos * 0.65 : wtPos) * (w - 16);
-        ctx.strokeStyle = '#c8dd40';
+        ctx.strokeStyle = UI_THEME.ink;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.moveTo(sx, 4);
         ctx.lineTo(sx, h - 4);
         ctx.stroke();
-        ctx.fillStyle = '#c8dd40';
+        ctx.fillStyle = UI_THEME.ink;
         ctx.font = '9px sans-serif';
         ctx.fillText(mode === 1 ? 'LOOP START' : 'SCAN', Math.min(w - 64, sx + 4), 12);
         return;
@@ -1505,7 +1505,7 @@ export function mountSynthUi(container, host) {
           const formant = Math.exp(-Math.pow((harm - center) * 0.35, 2));
           const mag = Math.min(1, 0.35 / Math.pow(harm, 0.75) + 0.65 * formant);
           const bh = mag * (h - 20);
-          ctx.fillStyle = i < 4 ? '#c8dd40' : '#75c240';
+          ctx.fillStyle = i < 4 ? UI_THEME.ink : UI_THEME.sig;
           ctx.fillRect(8 + i * barW, h - 8 - bh, Math.max(2, barW - 2), bh);
         }
         return;
@@ -1532,9 +1532,11 @@ export function mountSynthUi(container, host) {
             if (i === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
-          ctx.strokeStyle = isCur ? '#c8dd40' : 'rgba(117, 194, 64, 0.38)';
-          ctx.lineWidth = isCur ? 2.2 : 1;
+          ctx.strokeStyle = isCur ? UI_THEME.ink : uiTint(UI_THEME.sig, 0.38);
+          ctx.lineWidth = isCur ? UI_THEME.trace : 1;
+          if (isCur) uiBloom(ctx, UI_THEME.sig);
           ctx.stroke();
+          if (isCur) uiBloomOff(ctx);
         }
       } else {
         // 2D crisp waveform
@@ -1546,12 +1548,14 @@ export function mountSynthUi(container, host) {
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = '#75c240';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = UI_THEME.sig;
+        ctx.lineWidth = UI_THEME.trace;
+        uiBloom(ctx, UI_THEME.sig);
         ctx.stroke();
+        uiBloomOff(ctx);
         if (mode === 2) {
           // Granular grain envelope markers
-          ctx.strokeStyle = 'rgba(200, 221, 64, 0.55)';
+          ctx.strokeStyle = uiTint(UI_THEME.ink, 0.55);
           ctx.lineWidth = 1;
           const gx = 6 + wtPos * (w - 12);
           ctx.beginPath();
@@ -1636,12 +1640,12 @@ export function mountSynthUi(container, host) {
 
     const kGrid1 = document.createElement('div');
     kGrid1.className = 's2-knob-grid';
-    mountParamKnob(kGrid1, pWtPos, { label: 'WT POS', size: 44, color: '#75c240' });
-    mountParamKnob(kGrid1, pDet, { label: 'DETUNE', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pBlend, { label: 'BLEND', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pSpread, { label: 'SPREAD', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pPhase, { label: 'PHASE', size: 38, color: '#75c240' });
-    mountParamKnob(kGrid1, pRand, { label: 'RAND', size: 38, color: '#75c240' });
+    mountParamKnob(kGrid1, pWtPos, { label: 'WT POS', size: 44, color: UI_THEME.sig });
+    mountParamKnob(kGrid1, pDet, { label: 'DETUNE', size: 40, color: UI_THEME.sig });
+    mountParamKnob(kGrid1, pBlend, { label: 'BLEND', size: 40, color: UI_THEME.sig });
+    mountParamKnob(kGrid1, pSpread, { label: 'SPREAD', size: 40, color: UI_THEME.sig });
+    mountParamKnob(kGrid1, pPhase, { label: 'PHASE', size: 38, color: UI_THEME.sig });
+    mountParamKnob(kGrid1, pRand, { label: 'RAND', size: 38, color: UI_THEME.sig });
     chassis.appendChild(kGrid1);
 
     // Dual Serial Warp Row + Pan + Level
@@ -1651,17 +1655,17 @@ export function mountSynthUi(container, host) {
     const w1Box = document.createElement('div');
     w1Box.className = 's2-warp-slot';
     w1Box.appendChild(makeSelect(pW1Mode, WARP_MODE_NAMES, 's2-warp-sel'));
-    mountParamKnob(w1Box, pW1Amt, { label: 'WARP 1', size: 38, color: '#c8dd40' });
+    mountParamKnob(w1Box, pW1Amt, { label: 'WARP 1', size: 38, color: UI_THEME.sigHi });
 
     const w2Box = document.createElement('div');
     w2Box.className = 's2-warp-slot';
     w2Box.appendChild(makeSelect(pW2Mode, WARP_MODE_NAMES, 's2-warp-sel'));
-    mountParamKnob(w2Box, pW2Amt, { label: 'WARP 2', size: 38, color: '#c8dd40' });
+    mountParamKnob(w2Box, pW2Amt, { label: 'WARP 2', size: 38, color: UI_THEME.sigHi });
 
     const outBox = document.createElement('div');
     outBox.className = 's2-warp-slot s2-out-slot';
-    mountParamKnob(outBox, pPan, { label: 'PAN', size: 38, color: '#2ba6e1' });
-    mountParamKnob(outBox, pLvl, { label: 'LEVEL', size: 44, color: '#75c240' });
+    mountParamKnob(outBox, pPan, { label: 'PAN', size: 38, color: UI_THEME.sig });
+    mountParamKnob(outBox, pLvl, { label: 'LEVEL', size: 44, color: UI_THEME.sig });
 
     warpRow.appendChild(w1Box);
     warpRow.appendChild(w2Box);
@@ -1767,8 +1771,8 @@ export function mountSynthUi(container, host) {
   noiseBody.appendChild(makeSelect(PARAM_ID.NOISE_ROUTE, OSC_ROUTE_NAMES, 's2-full-sel'));
   const noiseKnobs = document.createElement('div');
   noiseKnobs.className = 's2-knob-row';
-  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_PITCH, { label: 'PITCH', size: 42, color: '#75c240' });
-  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: '#75c240' });
+  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_PITCH, { label: 'PITCH', size: 42, color: UI_THEME.sig });
+  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: UI_THEME.sig });
   noiseBody.appendChild(noiseKnobs);
   noiseCard.appendChild(noiseBody);
   upperRow.appendChild(noiseCard);
@@ -1849,7 +1853,7 @@ export function mountSynthUi(container, host) {
     const mk = mountParamKnob(macroGrid, macroParam(m), {
       label: `M${m + 1}`,
       size: 42,
-      color: '#c77dff',
+      color: UI_THEME.mod,
     });
     const mLabel = mk.el.querySelector('.knob-label');
     if (mLabel) bindLongPress(mLabel, macroSourceId(m));
@@ -1920,7 +1924,7 @@ export function mountSynthUi(container, host) {
       label: ENV_KNOB_LABELS[f],
       value: host.envKnobGet(e, f),
       size: 42,
-      color: f >= 6 ? '#8bcaf3' : '#2ba6e1',
+      color: f >= 6 ? UI_THEME.modHi : UI_THEME.mod,
       format: (pos) => host.envKnobReadout(e, f, pos, envLevelDb),
       modAssign: {
         onLongPress: (anchor) => openKnobMenu(host.envKnobParam(e, f), anchor),
@@ -2023,9 +2027,8 @@ export function mountSynthUi(container, host) {
     const g = envGeom();
     const w = envCanvas.width;
     const h = envCanvas.height;
-    ctx.fillStyle = '#1b2229';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(139, 202, 243, 0.1)';
+    uiPaintWell(ctx, w, h, 'mod');
+    ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     ctx.lineWidth = 1;
     for (let i = 0; i < d[1]; i++) {
       const x = Math.round(g.x0 + d[G_GRID + i] * g.span) + 0.5;
@@ -2046,21 +2049,23 @@ export function mountSynthUi(container, host) {
       const amp = host.envGraph(0, envBeatGrid, envView());
       if (amp && amp.length >= G_POLY) {
         poly(amp, amp[2] / d[2]);
-        ctx.strokeStyle = 'rgba(200, 210, 220, 0.25)';
+        ctx.strokeStyle = uiTint(UI_THEME.ink3, 0.25);
         ctx.lineWidth = 1.2;
         ctx.stroke();
       }
     }
     poly(d, 1);
-    ctx.strokeStyle = '#2ba6e1';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = UI_THEME.mod;
+    ctx.lineWidth = UI_THEME.trace;
+    uiBloom(ctx, UI_THEME.mod);
     ctx.stroke();
+    uiBloomOff(ctx);
     ctx.lineTo(g.x0 + g.span, g.yBot);
     ctx.lineTo(g.x0, g.yBot);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(43, 166, 225, 0.18)';
+    ctx.fillStyle = uiFade(ctx, UI_THEME.mod, 0.22, 0, g.yBot);
     ctx.fill();
-    ctx.fillStyle = '#eefdff';
+    ctx.fillStyle = UI_THEME.modGlint;
     for (let i = 0; i < 6; i++) {
       const [x, y] = envXY(g, d[G_NODES + 2 * i], d[G_NODES + 2 * i + 1]);
       ctx.beginPath();
@@ -2069,21 +2074,24 @@ export function mountSynthUi(container, host) {
     }
     for (let i = 0; i < 3; i++) {
       const [x, y] = envXY(g, d[G_HANDLES + 3 * i], d[G_HANDLES + 3 * i + 1]);
-      ctx.fillStyle = i === envHover || i === envDrag ? '#ff8a80' : '#e5484d';
+      const on = i === envHover || i === envDrag;
+      if (on) uiBloom(ctx, UI_THEME.mod);
+      ctx.fillStyle = on ? UI_THEME.mod : UI_THEME.chrome;
       ctx.fillRect(x - 3, y - 3, 6, 6);
+      if (on) uiBloomOff(ctx);
     }
     const tags = [];
     if (host.getParam(envBpmId(activeEnvIdx)) >= 0.5) tags.push('BPM');
     if (host.getParam(envParam(activeEnvIdx, 7)) >= 0.5) tags.push('LOOP');
     if (envBeatGrid) tags.push('BEATS');
-    ctx.fillStyle = 'rgba(238, 253, 255, 0.6)';
+    ctx.fillStyle = uiTint(UI_THEME.ink, 0.6);
     ctx.font = '9px sans-serif';
     ctx.fillText(tags.join(' '), 8, 10);
     if (lastEnvTelemetry) {
       const lv = Math.max(0, Math.min(1, telEnv(lastEnvTelemetry, activeEnvIdx)));
       if (lv > 0.005) {
         const barH = lv * (g.yBot - g.yTop);
-        ctx.fillStyle = 'rgba(139, 202, 243, 0.75)';
+        ctx.fillStyle = uiTint(UI_THEME.modHi, 0.75);
         ctx.fillRect(w - 6, g.yBot - barH, 4, barH);
       }
     }
@@ -2167,7 +2175,7 @@ export function mountSynthUi(container, host) {
     const e = activeEnvIdx;
     const inv = PARAM_ID.ENV_LEGATO_INV_BASE + e;
     showPopover(envCanvas, (menu, rerender) => {
-      popHead(menu, `ENV ${e + 1}`, '#2ba6e1');
+      popHead(menu, `ENV ${e + 1}`, UI_THEME.mod);
       popItem(
         menu,
         'Legato Inverted',
@@ -2235,8 +2243,8 @@ export function mountSynthUi(container, host) {
   voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan s2-v-mode'));
   voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan s2-v-mode'));
   voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan s2-v-glide'));
-  mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
-  mountParamKnob(voiceBody, PARAM_ID.PORTA_CURVE, { label: 'CURVE', size: 40, color: '#2ba6e1' });
+  mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: UI_THEME.sig });
+  mountParamKnob(voiceBody, PARAM_ID.PORTA_CURVE, { label: 'CURVE', size: 40, color: UI_THEME.sig });
   const scaledBtn = makeToggle(PARAM_ID.PORTA_SCALED, 'SCALED', 'is-cyan s2-v-glide');
   scaledBtn.title = 'Glide time follows the interval: one octave takes the PORTA time';
   voiceBody.appendChild(scaledBtn);
@@ -2287,12 +2295,12 @@ export function mountSynthUi(container, host) {
       cv.style.touchAction = 'none';
       const draw = () => {
         const c = cv.getContext('2d');
-        c.fillStyle = '#1b2229';
+        c.fillStyle = UI_THEME.well;
         c.fillRect(0, 0, cv.width, cv.height);
         const bw = cv.width / FFT_BINS;
         for (let i = 0; i < FFT_BINS; i++) {
           const bh = arr[i] * (cv.height - 6);
-          c.fillStyle = i === 0 ? '#c8dd40' : '#75c240';
+          c.fillStyle = i === 0 ? UI_THEME.ink : UI_THEME.sig;
           c.fillRect(i * bw + 1, cv.height - bh, bw - 2, bh);
         }
       };
@@ -2439,9 +2447,9 @@ export function mountSynthUi(container, host) {
     cv.height = 40;
     cv.className = 's2-take-wave';
     const c = cv.getContext('2d');
-    c.fillStyle = '#1b2229';
+    c.fillStyle = UI_THEME.well;
     c.fillRect(0, 0, cv.width, cv.height);
-    c.strokeStyle = '#75c240';
+    c.strokeStyle = UI_THEME.sig;
     c.beginPath();
     const step = audio.l.length / cv.width;
     const hop = Math.max(1, Math.floor(step / 64));
@@ -2560,9 +2568,9 @@ export function mountSynthUi(container, host) {
   glPref(glVoicing, PARAM_ID.MONO, 'MONO');
   glPref(glVoicing, PARAM_ID.LEGATO, 'LEGATO');
   glPref(glVoicing, PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS');
-  mountParamFader(glVoicing, PARAM_ID.GLIDE_MS, { label: 'PORTA', color: '#2ba6e1' });
-  mountParamFader(glVoicing, PARAM_ID.POLY, { label: 'POLY', color: '#2ba6e1' });
-  mountParamFader(glVoicing, PARAM_ID.VELO_AMP, { label: 'VELO > AMP', color: '#2ba6e1' });
+  mountParamFader(glVoicing, PARAM_ID.GLIDE_MS, { label: 'PORTA', color: UI_THEME.sig });
+  mountParamFader(glVoicing, PARAM_ID.POLY, { label: 'POLY', color: UI_THEME.sig });
+  mountParamFader(glVoicing, PARAM_ID.VELO_AMP, { label: 'VELO > AMP', color: UI_THEME.sig });
   glPref(glVoicing, PARAM_ID.LIMIT_SAME_NOTE, 'LIMIT SAME NOTE POLY TO 1');
   const glStealSel = makeSelect(PARAM_ID.STEAL_PRIORITY, STEAL_PRIORITY_NAMES, 's2-full-sel');
   glStealSel.setAttribute('aria-label', 'Voice steal priority');
@@ -2658,17 +2666,17 @@ export function mountSynthUi(container, host) {
     row.appendChild(step);
     const faders = document.createElement('div');
     faders.className = 's2-gl-uni-faders';
-    mountParamFader(faders, oscParam(o, 8), { label: 'DETUNE', color: '#75c240' });
-    mountParamFader(faders, oscParam(o, 9), { label: 'BLEND', color: '#75c240' });
-    mountParamFader(faders, oscParam(o, 10), { label: 'WIDTH', color: '#75c240' });
+    mountParamFader(faders, oscParam(o, 8), { label: 'DETUNE', color: UI_THEME.sig });
+    mountParamFader(faders, oscParam(o, 9), { label: 'BLEND', color: UI_THEME.sig });
+    mountParamFader(faders, oscParam(o, 10), { label: 'WIDTH', color: UI_THEME.sig });
     row.appendChild(faders);
     glUnison.appendChild(row);
   }
 
   const glMaster = glPane('MASTER', 'master');
-  mountParamFader(glMaster, PARAM_ID.MASTER_GAIN, { label: 'MAIN', color: '#2ba6e1' });
-  mountParamFader(glMaster, PARAM_ID.BPM, { label: 'BPM', color: '#2ba6e1' });
-  mountParamFader(glMaster, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', color: '#2ba6e1' });
+  mountParamFader(glMaster, PARAM_ID.MASTER_GAIN, { label: 'MAIN', color: UI_THEME.sig });
+  mountParamFader(glMaster, PARAM_ID.BPM, { label: 'BPM', color: UI_THEME.sig });
+  mountParamFader(glMaster, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', color: UI_THEME.sig });
   glPref(glMaster, PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES');
   glPref(glMaster, PARAM_ID.DISABLE_SMOOTHING, 'DISABLE SMOOTHING');
 
@@ -2693,7 +2701,7 @@ export function mountSynthUi(container, host) {
     const el = document.createElement('div');
     el.className = 'knob-widget s2-hfader';
     el.dataset.paramId = String(id);
-    el.style.setProperty('--knob-accent', o.color || '#75c240');
+    el.style.setProperty('--knob-accent', o.color || UI_THEME.sig);
     const canMod = isModDest(id);
     if (canMod) el.classList.add('is-mod-dest');
     const label = o.label || meta.name;
@@ -2892,9 +2900,8 @@ export function mountSynthUi(container, host) {
     if (!ctx) return;
     const w = scopeCanvas.width;
     const h = scopeCanvas.height;
-    ctx.fillStyle = '#141a1e';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(117, 194, 64, 0.15)';
+    uiPaintWell(ctx, w, h, 'sig');
+    ctx.strokeStyle = uiTint(UI_THEME.ink, 0.1);
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, h * 0.5);
@@ -2910,9 +2917,11 @@ export function mountSynthUi(container, host) {
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#75c240';
+    ctx.strokeStyle = UI_THEME.sig;
     ctx.lineWidth = 1.6;
+    uiBloom(ctx, UI_THEME.sig);
     ctx.stroke();
+    uiBloomOff(ctx);
   };
   drawScope(null);
 

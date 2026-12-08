@@ -2,6 +2,7 @@
 // per-module displays, mix and level, rack and module presets.
 
 import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, rustLabels, freqToNorm } from './params.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible, mountCardsWhenPhone, knobReadouts } from './ui-shell.js';
@@ -30,7 +31,7 @@ const FXUI_P = { ON: 0, BYPASS: 1, LEVEL: 2, BUS: 3, SPLIT: 4, ORDER: 5 };
 // visibility from the current values.
 const FXUI_MODULES = [
   {
-    name: 'DISTORTION', color: '#ff6b4a', mix: 273, disp: 'dist',
+    name: 'DISTORTION', color: UI_THEME.alert, mix: 273, disp: 'dist',
     ctl: [
       ['m', 271, DIST_TYPE_NAMES, 'MODE'],
       ['g', 2070, ['OFF', 'PRE', 'POST'], 'FILTER'],
@@ -43,7 +44,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'HYPER / DIMENSION', color: '#f5d400', mix: 0,
+    name: 'HYPER / DIMENSION', color: UI_THEME.sigHi, mix: 0,
     ctl: [
       ['h', 'HYPER'],
       ['k', 2076, 'RATE'],
@@ -57,7 +58,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'COMPRESSOR · MULTIBAND', color: '#75c240', mix: 281, disp: 'ott',
+    name: 'COMPRESSOR · MULTIBAND', color: UI_THEME.sig, mix: 281, disp: 'ott',
     ctl: [
       ['s', 2170, FXUI_MB_MODES, 'MODE'],
       ['k', 2171, 'THRESH', (g) => g(2170) >= 0.5],
@@ -72,7 +73,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'DELAY', color: '#b25efc', mix: 286, disp: 'delay',
+    name: 'DELAY', color: UI_THEME.mod, mix: 286, disp: 'delay',
     ctl: [
       ['g', 2086, ['NORMAL', 'PING-PONG', 'TAP>DELAY'], 'MODE'],
       ['t', 2091, 'BPM'],
@@ -89,7 +90,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'CHORUS', color: '#2ba6e1', mix: 1443,
+    name: 'CHORUS', color: UI_THEME.sig, mix: 1443,
     ctl: [
       ['t', 2152, 'BPM'],
       ['k', 1441, 'RATE', (g) => g(2152) < 0.5],
@@ -103,7 +104,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'FLANGER', color: '#2ba6e1', mix: 1449,
+    name: 'FLANGER', color: UI_THEME.sig, mix: 1449,
     ctl: [
       ['t', 2154, 'BPM'],
       ['k', 1446, 'RATE', (g) => g(2154) < 0.5],
@@ -113,7 +114,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'PHASER', color: '#3fd0c9', mix: 1454,
+    name: 'PHASER', color: UI_THEME.modHi, mix: 1454,
     ctl: [
       ['t', 2156, 'BPM'],
       ['k', 1451, 'RATE', (g) => g(2156) < 0.5],
@@ -127,7 +128,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'REVERB', color: '#b25efc', mix: 1459,
+    name: 'REVERB', color: UI_THEME.mod, mix: 1459,
     ctl: [
       ['s', 2113, FXUI_REV_TYPES, 'TYPE'],
       ['k', 2114, 'DECAY', (g) => g(2113) >= 0.5],
@@ -142,7 +143,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'COMPRESSOR', color: '#75c240', mix: 2062, disp: 'comp',
+    name: 'COMPRESSOR', color: UI_THEME.sig, mix: 2062, disp: 'comp',
     ctl: [
       ['s', 2167, FXUI_COMP_MODES, 'MODE'],
       ['k', 1461, 'THRESH'],
@@ -155,7 +156,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'EQUALIZER', color: '#eab308', mix: 0, disp: 'eq',
+    name: 'EQUALIZER', color: UI_THEME.sigHi, mix: 0, disp: 'eq',
     ctl: [
       ['g', 2116, ['SHELF', 'PEAK', 'HP'], 'LOW'],
       ['k', 1472, 'FREQ'],
@@ -172,11 +173,11 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'BODE', color: '#ff6b8b', mix: 1483,
+    name: 'BODE', color: UI_THEME.alert, mix: 1483,
     ctl: [['k', 1481, 'SHIFT'], ['k', 1482, 'FEED']],
   },
   {
-    name: 'FILTER', color: '#2ba6e1', mix: 2132, disp: 'filter',
+    name: 'FILTER', color: UI_THEME.sig, mix: 2132, disp: 'filter',
     ctl: [
       ['m', 2126, FILTER_TYPE_NAMES, 'TYPE'],
       ['k', 2127, 'CUTOFF'],
@@ -187,7 +188,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'UTILITY', color: '#9aa9b5', mix: 2144,
+    name: 'UTILITY', color: UI_THEME.ink3, mix: 2144,
     ctl: [
       ['t', 2136, 'INV L'],
       ['t', 2137, 'INV R'],
@@ -200,7 +201,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'CONVOLVE', color: '#c48bff', mix: 2188, noSc: true,
+    name: 'CONVOLVE', color: UI_THEME.modHi, mix: 2188, noSc: true,
     ctl: [
       ['ir', 2177, 'IMPULSE'],
       ['k', 2178, 'SIZE'],
@@ -243,7 +244,7 @@ const FXUI_COMP_MIN_DB = -60;
 
 // Draws dB values sampled at log-spaced frequencies 20 Hz..20 kHz across the width.
 function fxuiDrawCurve(g, w, h, color, db, range) {
-  g.strokeStyle = 'rgba(255,255,255,0.08)';
+  g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
   g.lineWidth = 1;
   g.beginPath();
   g.moveTo(0, h / 2);
@@ -263,15 +264,15 @@ function fxuiDrawCurve(g, w, h, color, db, range) {
     else g.lineTo(x, y);
   }
   g.strokeStyle = color;
-  g.lineWidth = 2;
+  g.lineWidth = UI_THEME.trace;
+  uiBloom(g, color);
   g.stroke();
+  uiBloomOff(g);
   g.lineTo(w, h);
   g.lineTo(0, h);
   g.closePath();
-  g.globalAlpha = 0.14;
-  g.fillStyle = color;
+  g.fillStyle = uiFade(g, color, 0.22, 0, h);
   g.fill();
-  g.globalAlpha = 1;
 }
 
 const fxuiPoints = (w) => Math.max(2, Math.min(1024, Math.ceil(w / 2) + 1));
@@ -279,7 +280,7 @@ const fxuiPoints = (w) => Math.max(2, Math.min(1024, Math.ceil(w / 2) + 1));
 const FXUI_DRAW = {
   dist(g, w, h, get, color, tel, host) {
     const half = get(2070) >= 0.5 ? w / 2 : w;
-    g.strokeStyle = 'rgba(255,255,255,0.08)';
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(0, h / 2);
@@ -296,13 +297,15 @@ const FXUI_DRAW = {
       else g.lineTo(x, y);
     }
     g.strokeStyle = color;
-    g.lineWidth = 2;
+    g.lineWidth = UI_THEME.trace;
+    uiBloom(g, color);
     g.stroke();
+    uiBloomOff(g);
     if (half < w) {
       const fw = w - half - 4;
       g.save();
       g.translate(half + 4, 0);
-      fxuiDrawCurve(g, fw, h, '#ffb09c', host.fxCurve(FXUI_CURVE.DIST_FILTER, fxuiPoints(fw)), 30);
+      fxuiDrawCurve(g, fw, h, UI_THEME.alertHi, host.fxCurve(FXUI_CURVE.DIST_FILTER, fxuiPoints(fw)), 30);
       g.restore();
     }
   },
@@ -321,7 +324,7 @@ const FXUI_DRAW = {
     const cw = w - mw - 4;
     const px = (db) => ((db + 60) / 60) * cw;
     const py = (db) => h - ((Math.max(-60, Math.min(6, db)) + 60) / 66) * h;
-    g.strokeStyle = 'rgba(255,255,255,0.08)';
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(px(-60), py(-60));
@@ -337,12 +340,14 @@ const FXUI_DRAW = {
       else g.lineTo(x, py(curve[i]));
     }
     g.strokeStyle = color;
-    g.lineWidth = 2;
+    g.lineWidth = UI_THEME.trace;
+    uiBloom(g, color);
     g.stroke();
+    uiBloomOff(g);
     const gr = tel && tel.length > TELE.fxCompGr ? Math.max(0, Math.min(24, tel[TELE.fxCompGr])) : 0;
-    g.fillStyle = '#12171b';
+    g.fillStyle = UI_THEME.well;
     g.fillRect(w - mw, 0, mw, h);
-    g.fillStyle = '#ff6b4a';
+    g.fillStyle = UI_THEME.mod;
     g.fillRect(w - mw, 0, mw, (gr / 24) * h);
   },
   ott(g, w, h, get, color, tel) {
@@ -359,12 +364,12 @@ const FXUI_DRAW = {
       g.globalAlpha = 1;
       g.fillRect(edges[b] + 1, y - 1, edges[b + 1] - edges[b] - 2, 2);
     }
-    g.strokeStyle = 'rgba(255,255,255,0.1)';
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.1);
     g.beginPath();
     g.moveTo(0, h / 2);
     g.lineTo(w, h / 2);
     g.stroke();
-    g.fillStyle = act >= 0 ? '#c8dd40' : '#ff6b4a';
+    g.fillStyle = act >= 0 ? UI_THEME.sig : UI_THEME.mod;
     const ay = h / 2 - (act / 12) * (h / 2 - 2);
     g.fillRect(w - 5, Math.min(ay, h / 2), 4, Math.abs(ay - h / 2) || 1);
   },
@@ -465,8 +470,8 @@ export function mountFxRack(parent, ctx) {
   const busCtl = el('div', 's2-fxr-busctl');
   const busCtlKnobs = [el('div', 's2-fxr-busknobs'), el('div', 's2-fxr-busknobs')];
   for (let b = 0; b < 2; b++) {
-    mountParamKnob(busCtlKnobs[b], 2058 + b * 2, { label: 'SEND', size: 46, color: '#2ba6e1' });
-    mountParamKnob(busCtlKnobs[b], 2059 + b * 2, { label: 'LEVEL', size: 46, color: '#9aa9b5' });
+    mountParamKnob(busCtlKnobs[b], 2058 + b * 2, { label: 'SEND', size: 46, color: UI_THEME.sig });
+    mountParamKnob(busCtlKnobs[b], 2059 + b * 2, { label: 'LEVEL', size: 46, color: UI_THEME.ink3 });
     busCtl.appendChild(busCtlKnobs[b]);
   }
   busCtl.appendChild(el('div', 's2-fxr-hint', 'SEND feeds this bus from the synth mix. The bus runs beside MAIN and is summed at the output.'));
@@ -486,8 +491,8 @@ export function mountFxRack(parent, ctx) {
   const foot = el('div', 's2-fxr-foot');
   foot.appendChild(el('div', 's2-fxr-foot-title', 'OUTPUT'));
   const footKnobs = el('div', 's2-fxr-busknobs');
-  mountParamKnob(footKnobs, 287, { label: 'MONO <', size: 46, color: '#2ba6e1', format: fxuiFmt(host, 287) });
-  mountParamKnob(footKnobs, 1431, { label: 'BAND X', size: 46, color: '#2ba6e1' });
+  mountParamKnob(footKnobs, 287, { label: 'MONO <', size: 46, color: UI_THEME.sig, format: fxuiFmt(host, 287) });
+  mountParamKnob(footKnobs, 1431, { label: 'BAND X', size: 46, color: UI_THEME.sig });
   foot.appendChild(footKnobs);
   const eqBtn = btn('s2-toggle is-cyan s2-fxr-eq', 'DYNAMIC EQ →', 'Open Dynamic EQ editor');
   eqBtn.addEventListener('click', () => ctx.openEq && ctx.openEq());
@@ -852,8 +857,8 @@ export function mountFxRack(parent, ctx) {
     }
     mbody.appendChild(grid);
     const out = el('div', 's2-fxr-out');
-    if (d.mix) mountParamKnob(out, d.mix, { label: 'MIX', size: 46, color: '#dfe9f0' });
-    mountParamKnob(out, levelIds[m], { label: 'LEVEL', size: 46, color: '#9aa9b5' });
+    if (d.mix) mountParamKnob(out, d.mix, { label: 'MIX', size: 46, color: UI_THEME.ink2 });
+    mountParamKnob(out, levelIds[m], { label: 'LEVEL', size: 46, color: UI_THEME.ink3 });
     mbody.appendChild(out);
     box.appendChild(mbody);
     // CONVOLVE has no sidechain (the Rust engine's sidechain units cover the first thirteen modules)
@@ -876,8 +881,7 @@ export function mountFxRack(parent, ctx) {
       const g = canvas.getContext('2d');
       if (!g) return;
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.fillStyle = '#12171b';
-      g.fillRect(0, 0, w, h);
+      uiPaintWell(g, w, h, 'sig');
       FXUI_DRAW[d.disp](g, w, h, get, d.color, tel || host.getTelemetry(), host);
     };
     const ids = host.ruleIds('fx_module_ids', m);
@@ -1304,11 +1308,10 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
     const g = cv.getContext('2d');
     if (!g) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g.fillStyle = '#12171b';
-    g.fillRect(0, 0, w, h);
+    uiPaintWell(g, w, h, 'mod');
     const floor = -24;
     const yOf = (db) => 2 + (Math.max(floor, Math.min(0, db)) / floor) * (h - 4);
-    g.strokeStyle = 'rgba(255,255,255,0.08)';
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     for (const db of [-6, -12, -18]) {
@@ -1333,13 +1336,13 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
     if (series === curve) {
       const p = pos >= 2 ? pos - 2 : pos;
       if (p >= 0) {
-        g.fillStyle = pos >= 2 ? '#ffd24a' : '#dfe9f0';
+        g.fillStyle = pos >= 2 ? UI_THEME.modGlint : UI_THEME.ink;
         g.fillRect(Math.min(w - 2, p * w), 0, 2, h);
       }
     } else {
       const key = tel[TELE.sidechain + 3 * m + 1];
       const kh = Math.max(0, Math.min(1, (key + 60) / 60)) * (h - 4);
-      g.fillStyle = 'rgba(223,233,240,0.6)';
+      g.fillStyle = uiTint(UI_THEME.ink, 0.6);
       g.fillRect(w - 4, h - 2 - kh, 3, kh);
     }
   };

@@ -1,3 +1,4 @@
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
 import {
   PARAM_ID,
   eqBandParam,
@@ -41,29 +42,29 @@ export function mountDynamicEqUi(container, host, modHooks) {
     styleEl.id = 'meq-styles';
     styleEl.textContent = `
       .meq-root {
-        --meq-header: #171717;
-        --meq-red: #b83b39;
-        --meq-knob-bar: #15262e;
-        --meq-well: #132028;
-        --meq-panel-hdr: #243c48;
-        --meq-panel-bg: #182730;
-        --meq-btn: #22333d;
-        --meq-btn-hover: #2c4350;
-        --meq-border: #2f4b59;
-        --meq-green: #008e1c;
-        --meq-green-dark: #13792f;
-        --meq-sky: #7ab0cc;
-        --meq-sky-dark: #367598;
-        --meq-coral: #dfa1a2;
-        --meq-crimson: #98373e;
-        --meq-text: #dde8ee;
-        --meq-muted: #8ea4b0;
-        background: #141f26;
+        --meq-header: var(--ng-surface-1);
+        --meq-red: var(--ng-alert);
+        --meq-knob-bar: transparent;
+        --meq-well: rgba(4, 2, 10, 0.45);
+        --meq-panel-hdr: transparent;
+        --meq-panel-bg: var(--ng-surface-2);
+        --meq-btn: var(--ng-surface-3);
+        --meq-btn-hover: var(--ng-surface-4);
+        --meq-border: var(--glass-border);
+        --meq-green: var(--ng-leaf-lo);
+        --meq-green-dark: var(--ng-leaf-lo);
+        --meq-sky: var(--ng-gold);
+        --meq-sky-dark: var(--ng-gold);
+        --meq-coral: var(--ng-ink-2);
+        --meq-crimson: var(--ng-alert);
+        --meq-text: var(--ng-ink-2);
+        --meq-muted: var(--ng-ink-3);
+        background: var(--ng-surface-1);
         color: var(--meq-text);
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
         font-size: 11px;
         line-height: 1.25;
-        border: 1px solid #2b3e49;
+        border: 1px solid var(--ng-surface-4);
         border-radius: 6px;
         overflow: hidden;
         user-select: none;
@@ -92,24 +93,24 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       .meq-btn:hover { background: var(--meq-btn-hover); }
       .meq-btn.active-green {
-        background: var(--meq-green);
-        border-color: #20b83c;
-        color: #ffffff;
+        background: var(--on-sig-bg);
+        border-color: var(--on-sig-line);
+        color: var(--ng-leaf-glint);
       }
       .meq-btn.active-sky {
         background: var(--meq-sky);
-        border-color: #a9d3e8;
-        color: #0e1a21;
+        border-color: var(--ng-leaf-hi);
+        color: var(--ng-surface-1);
       }
       .meq-btn.active-red {
         background: var(--meq-red);
-        border-color: #e05c5a;
-        color: #ffffff;
+        border-color: var(--ng-alert);
+        color: var(--ng-aub-1);
       }
       .meq-btn.active-amber {
-        background: #b57b24;
-        border-color: #e0a448;
-        color: #ffffff;
+        background: var(--ng-gold);
+        border-color: var(--ng-gold);
+        color: var(--ng-aub-1);
       }
       .meq-btn.dimmed {
         opacity: 0.48;
@@ -128,7 +129,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       /* Row 1: Titlebar */
       .meq-titlebar {
         background: var(--meq-header);
-        border-bottom: 1px solid #2b2b2b;
+        border-bottom: 1px solid var(--ng-surface-3);
         padding: 6px 10px;
         display: flex;
         align-items: center;
@@ -149,7 +150,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         width: 24px;
         height: 20px;
         background: var(--meq-red);
-        color: #fff;
+        color: var(--ng-aub-1);
         font-weight: 900;
         font-size: 13px;
         clip-path: polygon(8% 100%, 0% 15%, 24% 0%, 50% 62%, 76% 0%, 100% 15%, 92% 100%, 76% 100%, 72% 44%, 50% 90%, 28% 44%, 24% 100%);
@@ -159,7 +160,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         font-size: 13px;
         font-weight: 700;
         letter-spacing: 0.2px;
-        color: #f0f4f7;
+        color: var(--ng-ink);
       }
       .meq-ver-tag {
         font-size: 10px;
@@ -193,7 +194,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       .meq-slot-btn:last-child { border-right: none; }
       .meq-slot-btn.active {
         background: var(--meq-sky-dark);
-        color: #fff;
+        color: var(--ng-aub-1);
       }
       /* Row 2: 6 Knobs + 2 Horizontal Bars */
       .meq-knob-strip {
@@ -211,7 +212,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         align-items: center;
       }
       .meq-bar-strip {
-        background: #132129;
+        background: var(--ng-surface-2);
         border-bottom: 1px solid var(--meq-border);
         padding: 5px 10px;
         display: grid;
@@ -245,11 +246,11 @@ export function mountDynamicEqUi(container, host, modHooks) {
         z-index: 1;
         font-size: 11px;
         font-weight: 600;
-        text-shadow: 0 1px 2px rgba(0,0,0,0.75);
+        text-shadow: 0 1px 2px rgba(3, 1, 8, 0.75);
       }
       /* Row 3: Graph Header Toolbar */
       .meq-graph-bar {
-        background: #1b2d37;
+        background: var(--ng-surface-3);
         border-bottom: 1px solid var(--meq-border);
         padding: 5px 8px;
         display: flex;
@@ -270,7 +271,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       .meq-edge-freq {
         font-size: 11px;
         font-weight: 700;
-        color: #dce9f0;
+        color: var(--ng-ink);
         min-width: 56px;
         text-align: center;
         cursor: ew-resize;
@@ -296,10 +297,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
         width: 220px;
         max-height: 300px;
         overflow-y: auto;
-        background: #172730;
+        background: var(--ng-surface-2);
         border: 1px solid var(--meq-sky-dark);
         border-radius: 4px;
-        box-shadow: 0 10px 28px rgba(0,0,0,0.65);
+        box-shadow: 0 10px 28px rgba(3, 1, 8, 0.65);
         padding: 4px;
         display: none;
       }
@@ -318,24 +319,24 @@ export function mountDynamicEqUi(container, host, modHooks) {
         border-radius: 3px;
         cursor: pointer;
       }
-      .meq-area-item:hover { background: #263f4d; }
+      .meq-area-item:hover { background: var(--ng-surface-4); }
       .meq-area-item.active {
         background: var(--meq-green);
-        color: #fff;
+        color: var(--ng-aub-1);
         font-weight: 700;
       }
       /* Row 4: EQ Canvas + Right Meters/Utilities */
       .meq-stage {
         display: grid;
         grid-template-columns: 1fr 164px;
-        background: #142129;
+        background: var(--ng-surface-2);
         border-bottom: 1px solid var(--meq-border);
       }
       .meq-canvas-wrap {
         position: relative;
         min-height: 310px;
         height: 340px;
-        background: #7f95a1;
+        background: var(--ng-ink-4);
         overflow: hidden;
       }
       .meq-canvas {
@@ -350,9 +351,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
         top: 8px;
         left: 46px;
         pointer-events: none;
-        background: rgba(18, 28, 36, 0.78);
-        color: #e9f3f8;
-        border: 1px solid rgba(122, 176, 204, 0.4);
+        background: color-mix(in srgb, var(--ng-surface-1) 78%, transparent);
+        color: var(--ng-ink);
+        border: 1px solid color-mix(in srgb, var(--ng-leaf) 40%, transparent);
         border-radius: 3px;
         padding: 3px 7px;
         font-size: 10px;
@@ -361,7 +362,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       /* Right Side Meters + Mod 1-4 */
       .meq-side-panel {
-        background: #15252e;
+        background: var(--ng-surface-2);
         border-left: 1px solid var(--meq-border);
         padding: 6px;
         display: flex;
@@ -396,7 +397,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         display: flex;
         justify-content: center;
         gap: 2px;
-        background: #0c161c;
+        background: var(--ng-surface-0);
         border-radius: 2px;
         padding: 2px;
         position: relative;
@@ -405,7 +406,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       .meq-meter-bar {
         width: 7px;
         height: 100%;
-        background: #16262f;
+        background: var(--ng-surface-2);
         position: relative;
         border-radius: 1px;
         overflow: hidden;
@@ -416,17 +417,17 @@ export function mountDynamicEqUi(container, host, modHooks) {
         right: 0;
         bottom: 0;
         height: 0%;
-        background: linear-gradient(to top, #13792f 0%, #52b838 68%, #e2a43b 86%, #d94c4c 100%);
+        background: linear-gradient(to top, var(--ng-leaf-lo) 0%, var(--ng-leaf) 68%, var(--ng-gold) 86%, var(--ng-alert) 100%);
       }
       .meq-meter-fill.gr {
         top: 0;
         bottom: auto;
-        background: linear-gradient(to bottom, #dfa1a2, #d4793b);
+        background: linear-gradient(to bottom, var(--ng-ink-2), var(--ng-gold));
       }
       .meq-meter-val {
         font-size: 9px;
         font-variant-numeric: tabular-nums;
-        color: #cfe0ea;
+        color: var(--ng-ink-2);
       }
       .meq-utils-hdr {
         font-size: 10px;
@@ -459,31 +460,31 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       .meq-mod-btn.selected {
         border-color: var(--meq-sky);
-        background: #274352;
+        background: var(--ng-surface-4);
       }
       .meq-led {
         width: 9px;
         height: 9px;
         border-radius: 50%;
-        background: #2a3b44;
-        border: 1px solid #48616e;
+        background: var(--ng-surface-4);
+        border: 1px solid var(--ng-line);
         flex-shrink: 0;
         cursor: pointer;
       }
       .meq-led.on {
-        background: #14c93b;
-        border-color: #82f799;
-        box-shadow: 0 0 6px rgba(20, 201, 59, 0.75);
+        background: var(--ng-leaf);
+        border-color: var(--ng-leaf-hi);
+        box-shadow: 0 0 6px color-mix(in srgb, var(--ng-leaf) 75%, transparent);
       }
       .meq-led.rec-red {
-        background: #e03c3c;
-        border-color: #ff9c9c;
-        box-shadow: 0 0 6px rgba(224, 60, 60, 0.85);
+        background: var(--ng-alert);
+        border-color: var(--ng-alert-hi);
+        box-shadow: 0 0 6px color-mix(in srgb, var(--ng-alert) 85%, transparent);
       }
       .meq-led.rec-green {
-        background: #18cf4a;
-        border-color: #9cffb4;
-        box-shadow: 0 0 6px rgba(24, 207, 74, 0.85);
+        background: var(--ng-leaf);
+        border-color: var(--ng-leaf-hi);
+        box-shadow: 0 0 6px color-mix(in srgb, var(--ng-leaf) 85%, transparent);
       }
       .meq-pitch-badge {
         background: var(--meq-well);
@@ -498,7 +499,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       /* Modulator Inspector */
       .meq-mod-inspector {
-        background: #192b35;
+        background: var(--ng-surface-3);
         border-bottom: 1px solid var(--meq-border);
         padding: 8px 10px;
         display: none;
@@ -544,7 +545,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         font-size: 11px;
         font-weight: 800;
         letter-spacing: 0.6px;
-        color: #eef5f8;
+        color: var(--ng-ink);
         cursor: pointer;
         background: none;
         border: none;
@@ -554,7 +555,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       /* Row 5: 8x7 BANDS Matrix */
       .meq-matrix-scroll {
         overflow-x: auto;
-        background: #132028;
+        background: var(--ng-surface-2);
         padding: 6px 8px;
       }
       .meq-matrix {
@@ -564,7 +565,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         table-layout: fixed;
       }
       .meq-matrix th, .meq-matrix td {
-        border: 1px solid #243945;
+        border: 1px solid var(--ng-surface-4);
         padding: 2px 3px;
         text-align: center;
         vertical-align: middle;
@@ -573,8 +574,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
         width: 78px;
         text-align: left;
         padding-left: 6px;
-        background: #192b35;
-        color: #b7cad4;
+        background: var(--ng-surface-3);
+        color: var(--ng-ink-2);
         font-size: 10px;
         font-weight: 700;
       }
@@ -588,7 +589,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         cursor: pointer;
         font-weight: 800;
         font-size: 11px;
-        color: #fff;
+        color: var(--ng-aub-1);
         border: 1px solid transparent;
       }
       .meq-band-hdr.disabled {
@@ -603,7 +604,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         height: 14px;
         border-radius: 50%;
         border: 1px solid rgba(255,255,255,0.65);
-        background: rgba(0,0,0,0.35);
+        background: rgba(3, 1, 8, 0.35);
         color: #fff;
         font-size: 9px;
         display: inline-flex;
@@ -613,13 +614,13 @@ export function mountDynamicEqUi(container, host, modHooks) {
         padding: 0;
       }
       .meq-band-pwr.on {
-        background: #008e1c;
-        border-color: #a9f5b8;
+        background: var(--ng-leaf-lo);
+        border-color: var(--ng-leaf-hi);
       }
       .meq-mcell-bar {
         position: relative;
         height: 20px;
-        background: #0f1a20;
+        background: var(--ng-surface-1);
         border-radius: 2px;
         overflow: hidden;
         cursor: ns-resize;
@@ -642,13 +643,13 @@ export function mountDynamicEqUi(container, host, modHooks) {
         font-size: 10px;
         font-weight: 600;
         font-variant-numeric: tabular-nums;
-        color: #eef5f8;
-        text-shadow: 0 1px 2px rgba(0,0,0,0.9);
+        color: var(--ng-ink);
+        text-shadow: 0 1px 2px rgba(3, 1, 8, 0.9);
       }
       .meq-mcell-select {
         width: 100%;
-        background: #0f1a20;
-        color: #e4eff5;
+        background: var(--ng-surface-1);
+        color: var(--ng-ink);
         border: none;
         font-size: 10px;
         font-weight: 600;
@@ -658,7 +659,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       /* Deep Band Inspector */
       .meq-inspector {
-        background: #172731;
+        background: var(--ng-surface-2);
         border-top: 1px solid var(--meq-border);
         padding: 8px 10px;
         display: flex;
@@ -715,7 +716,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       .meq-det-meter {
         height: 12px;
-        background: #0c151a;
+        background: var(--ng-surface-0);
         border: 1px solid var(--meq-border);
         border-radius: 2px;
         overflow: hidden;
@@ -724,7 +725,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       .meq-det-meter-fill {
         height: 100%;
         width: 0%;
-        background: linear-gradient(to right, #13792f, #7ab0cc, #dfa1a2);
+        background: linear-gradient(to right, var(--ng-leaf-lo), var(--ng-leaf), var(--ng-ink-2));
       }
       /* Row 6: Automatic Equalizer */
       .meq-autoeq-body {
@@ -732,7 +733,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         display: flex;
         flex-direction: column;
         gap: 6px;
-        background: #15242c;
+        background: var(--ng-surface-2);
       }
       .meq-autoeq-row {
         display: flex;
@@ -792,7 +793,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       }
       .meq-root .knob-track-bg {
         fill: none;
-        stroke: #243844;
+        stroke: var(--ng-surface-4);
         stroke-width: 4;
         stroke-linecap: round;
       }
@@ -807,21 +808,21 @@ export function mountDynamicEqUi(container, host, modHooks) {
         stroke-linecap: round;
       }
       .meq-root .knob-cap {
-        fill: #1b2d37;
-        stroke: #365263;
+        fill: var(--ng-surface-3);
+        stroke: var(--ng-line);
         stroke-width: 1.5;
       }
       .meq-root .knob-label {
         font-size: 9px;
         font-weight: 700;
-        color: #9db4c0;
+        color: var(--ng-ink-3);
         letter-spacing: 0.4px;
         text-transform: uppercase;
       }
       .meq-root .knob-value {
         font-size: 10px;
         font-weight: 600;
-        color: #e4eff5;
+        color: var(--ng-ink);
         font-variant-numeric: tabular-nums;
       }
     `;
@@ -1113,27 +1114,27 @@ export function mountDynamicEqUi(container, host, modHooks) {
   };
 
   const knobDryWet = makeTopKnob(PID.dryWet, {
-    label: 'DRY/WET', color: '#008e1c',
+    label: 'DRY/WET', color: UI_THEME.sig,
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
   const knobShift = makeTopKnob(PID.shiftSt, {
-    label: 'SHIFT', color: '#7ab0cc',
+    label: 'SHIFT', color: UI_THEME.mod,
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} st`,
   });
   const knobInput = makeTopKnob(PID.inputGain, {
-    label: 'INPUT', color: '#3ca668',
+    label: 'INPUT', color: UI_THEME.sig,
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
   });
   const knobOutput = makeTopKnob(PID.outputGain, {
-    label: 'OUTPUT', color: '#3ca668',
+    label: 'OUTPUT', color: UI_THEME.sig,
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
   });
   const knobSaturation = makeTopKnob(PID.softSat, {
-    label: 'SATURATION', color: '#dfa1a2',
+    label: 'SATURATION', color: UI_THEME.modHi,
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
   const knobAnalog = makeTopKnob(PID.analog, {
-    label: 'ANALOG', color: '#dfa1a2',
+    label: 'ANALOG', color: UI_THEME.modHi,
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
 
@@ -1192,8 +1193,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
     return { sync: () => render(host.getParam(pid)) };
   };
 
-  const barSmoothness = createHorizBar('Smoothness', PID.smoothness, 0, 20, 5.0, '#008e1c', (v) => `${v.toFixed(1)}%`);
-  const barNonlinear = createHorizBar('Nonlinear gain', PID.nonlinearGain, 0, 1, 0.0, '#367598', (v) => `${(v * 100).toFixed(1)}%`);
+  const barSmoothness = createHorizBar('Smoothness', PID.smoothness, 0, 20, 5.0, UI_THEME.sig, (v) => `${v.toFixed(1)}%`);
+  const barNonlinear = createHorizBar('Nonlinear gain', PID.nonlinearGain, 0, 1, 0.0, UI_THEME.mod, (v) => `${(v * 100).toFixed(1)}%`);
 
   // --- Row 3: Graph Header Toolbar ---
   const graphBar = document.createElement('div');
@@ -1428,7 +1429,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   const modInspHeader = document.createElement('div');
   modInspHeader.className = 'meq-mod-row';
   const modInspTitle = document.createElement('strong');
-  modInspTitle.style.color = '#7ab0cc';
+  modInspTitle.style.color = UI_THEME.mod;
   const btnModEnable = document.createElement('button');
   btnModEnable.type = 'button';
   btnModEnable.className = 'meq-btn';
@@ -1522,7 +1523,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
   const modTrackedPitchReadout = document.createElement('span');
   modTrackedPitchReadout.className = 'meq-ctrl-grp';
-  modTrackedPitchReadout.style.color = '#7ab0cc';
+  modTrackedPitchReadout.style.color = UI_THEME.mod;
   modTrackedPitchReadout.textContent = 'Tracked Pitch: -- Hz';
   modInspControls.appendChild(modTrackedPitchReadout);
 
@@ -2126,7 +2127,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   btnCollapseAutoEq.textContent = '▾ AUTOMATIC EQUALIZER';
   const autoEqStatus = document.createElement('span');
   autoEqStatus.style.fontSize = '10px';
-  autoEqStatus.style.color = '#8ea4b0';
+  autoEqStatus.style.color = UI_THEME.ink3;
   autoEqHdr.append(btnCollapseAutoEq, autoEqStatus);
   autoEqPanel.appendChild(autoEqHdr);
 
@@ -2739,13 +2740,13 @@ export function mountDynamicEqUi(container, host, modHooks) {
         const x0 = freqToX(Number(lo));
         const x1 = freqToX(Number(hi));
         const isBlack = mark === '1';
-        ctx.fillStyle = isBlack ? 'rgba(20, 28, 34, 0.72)' : 'rgba(235, 243, 248, 0.52)';
+        ctx.fillStyle = isBlack ? uiTint(UI_THEME.well, 0.72) : uiTint(UI_THEME.ink, 0.42);
         ctx.fillRect(x0, ky, Math.max(1, x1 - x0), isBlack ? stripH * 0.65 : stripH);
-        ctx.strokeStyle = 'rgba(20, 34, 42, 0.45)';
+        ctx.strokeStyle = uiTint(UI_THEME.well, 0.45);
         ctx.lineWidth = 0.7;
         ctx.strokeRect(x0, ky, Math.max(1, x1 - x0), stripH);
         if (label && (x1 - x0) >= 6) {
-          ctx.fillStyle = '#0e1820';
+          ctx.fillStyle = UI_THEME.well;
           ctx.font = 'bold 9px sans-serif';
           ctx.fillText(label, x0 + 2, ky + stripH - 4);
         }
@@ -2754,9 +2755,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
       area.rows.forEach(([lo, hi, label], idx) => {
         const x0 = freqToX(Number(lo));
         const x1 = freqToX(Number(hi));
-        ctx.fillStyle = idx % 2 === 0 ? 'rgba(49, 80, 111, 0.14)' : 'rgba(122, 176, 204, 0.12)';
+        ctx.fillStyle = idx % 2 === 0 ? uiTint(UI_THEME.lav, 0.08) : uiTint(UI_THEME.mod, 0.07);
         ctx.fillRect(x0, plotRect.y, x1 - x0, plotRect.h);
-        ctx.fillStyle = 'rgba(16, 28, 36, 0.72)';
+        ctx.fillStyle = uiTint(UI_THEME.ink, 0.72);
         ctx.font = 'bold 10px sans-serif';
         ctx.fillText(label, x0 + 4, plotRect.y + 16);
       });
@@ -2767,10 +2768,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
         const w = Math.max(2, x1 - x0);
         ctx.fillStyle = `rgba(${mark})`;
         ctx.fillRect(x0, plotRect.y, w, plotRect.h);
-        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.strokeStyle = uiTint(UI_THEME.ink, 0.22);
         ctx.lineWidth = 1;
         ctx.strokeRect(x0, plotRect.y, w, plotRect.h);
-        ctx.fillStyle = 'rgba(15, 24, 30, 0.86)';
+        ctx.fillStyle = uiTint(UI_THEME.ink, 0.86);
         ctx.font = 'bold 10px sans-serif';
         const labelY = plotRect.y + 14 + (idx % 2) * 14;
         if (w > 26) {
@@ -2865,15 +2866,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
     ctx.scale(dpr, dpr);
 
     // Outer ruler bezel
-    ctx.fillStyle = '#1b2b34';
+    ctx.fillStyle = UI_THEME.surface;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // 1. Cool Steel-Blue EQ Canvas
-    const bgGrad = ctx.createLinearGradient(0, plotRect.y, 0, plotRect.y + plotRect.h);
-    bgGrad.addColorStop(0, '#8aa4b1');
-    bgGrad.addColorStop(1, '#7a7d84');
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(plotRect.x, plotRect.y, plotRect.w, plotRect.h);
+    // 1. Plot well
+    ctx.save();
+    ctx.translate(plotRect.x, plotRect.y);
+    uiPaintWell(ctx, plotRect.w, plotRect.h, 'sig');
+    ctx.restore();
 
     ctx.save();
     ctx.beginPath();
@@ -2899,7 +2899,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       ctx.beginPath();
       ctx.moveTo(plotRect.x, y);
       ctx.lineTo(plotRect.x + plotRect.w, y);
-      ctx.strokeStyle = db === 0 ? 'rgba(18, 28, 36, 0.65)' : 'rgba(22, 36, 46, 0.22)';
+      ctx.strokeStyle = db === 0 ? uiTint(UI_THEME.ink, 0.1) : uiTint(UI_THEME.ink, 0.06);
       ctx.lineWidth = db === 0 ? 1.4 : 1;
       ctx.stroke();
     });
@@ -2910,7 +2910,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       ctx.beginPath();
       ctx.moveTo(x, plotRect.y);
       ctx.lineTo(x, plotRect.y + plotRect.h);
-      ctx.strokeStyle = 'rgba(22, 36, 46, 0.22)';
+      ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
       ctx.lineWidth = 1;
       ctx.stroke();
     });
@@ -2943,14 +2943,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
           ctx.fillStyle = rb;
         } else {
           const fb = ctx.createLinearGradient(0, plotRect.y, 0, plotRect.y + plotRect.h);
-          fb.addColorStop(0, 'rgba(49, 80, 111, 0.84)');
-          fb.addColorStop(1, 'rgba(49, 80, 111, 0.32)');
+          fb.addColorStop(0, uiTint(UI_THEME.mod, 0.3));
+          fb.addColorStop(1, uiTint(UI_THEME.mod, 0.04));
           ctx.fillStyle = fb;
         }
         ctx.fill();
         ctx.restore();
       }
-      ctx.strokeStyle = rainbowOn ? 'rgba(255,255,255,0.65)' : '#1e354d';
+      ctx.strokeStyle = rainbowOn ? uiTint(UI_THEME.ink, 0.65) : uiTint(UI_THEME.mod, 0.85);
       ctx.lineWidth = 1.3;
       ctx.stroke();
     }
@@ -2965,7 +2965,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = '#c42b2b';
+        ctx.strokeStyle = UI_THEME.mod;
         ctx.lineWidth = 1.6;
         ctx.stroke();
       }
@@ -2977,7 +2977,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = '#15a846';
+        ctx.strokeStyle = UI_THEME.sig;
         ctx.lineWidth = 1.6;
         ctx.stroke();
       }
@@ -3022,13 +3022,15 @@ export function mountDynamicEqUi(container, host, modHooks) {
         ctx.lineTo(x, y);
       }
       ctx.closePath();
-      ctx.fillStyle = 'rgba(21, 38, 46, 0.32)';
+      ctx.fillStyle = uiTint(UI_THEME.ink, 0.1);
       ctx.fill();
 
       // Dynamic EQ outline
-      drawCurve128(ctx, dynSlice, 'rgba(18, 30, 38, 0.72)', null, dbToY(0), 1.4);
+      drawCurve128(ctx, dynSlice, uiTint(UI_THEME.ink3, 0.72), null, dbToY(0), 1.4);
       // Composite Static EQ Curve
-      drawCurve128(ctx, staticSlice, '#10151a', null, dbToY(0), 2.3);
+      uiBloom(ctx, UI_THEME.ink);
+      drawCurve128(ctx, staticSlice, UI_THEME.ink, null, dbToY(0), UI_THEME.trace);
+      uiBloomOff(ctx);
       // Right / side curves once a band works on one channel only
       let splitChannels = false;
       for (let b = 0; b < 7; b++) {
@@ -3037,8 +3039,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
       const rs = splitChannels && typeof host.getRsCurve === 'function' ? host.getRsCurve() : null;
       if (rs && rs.length >= 256) {
         ctx.setLineDash([5, 3]);
-        drawCurve128(ctx, rs.subarray(128, 256), 'rgba(32, 84, 128, 0.6)', null, dbToY(0), 1.2);
-        drawCurve128(ctx, rs.subarray(0, 128), '#205480', null, dbToY(0), 2.0);
+        drawCurve128(ctx, rs.subarray(128, 256), uiTint(UI_THEME.lav, 0.6), null, dbToY(0), 1.2);
+        drawCurve128(ctx, rs.subarray(0, 128), UI_THEME.lav, null, dbToY(0), 2.0);
         ctx.setLineDash([]);
       }
       ctx.restore();
@@ -3048,7 +3050,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const drawEdgeLine = (enabled, freq, tag) => {
       const x = freqToX(freq);
       ctx.save();
-      ctx.strokeStyle = enabled ? '#98373e' : 'rgba(152, 55, 62, 0.42)';
+      ctx.strokeStyle = enabled ? UI_THEME.alert : uiTint(UI_THEME.modLo, 0.6);
       ctx.lineWidth = enabled ? 2 : 1.2;
       if (!enabled) ctx.setLineDash([4, 4]);
       ctx.beginPath();
@@ -3059,9 +3061,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
       const bw = 26;
       const bh = 15;
       const bx = Math.max(plotRect.x + 2, Math.min(plotRect.x + plotRect.w - bw - 2, x - bw / 2));
-      ctx.fillStyle = enabled ? '#98373e' : 'rgba(152, 55, 62, 0.5)';
+      ctx.fillStyle = enabled ? UI_THEME.alert : uiTint(UI_THEME.modLo, 0.6);
       ctx.fillRect(bx, plotRect.y + 3, bw, bh);
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = UI_THEME.well;
       ctx.font = 'bold 9px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -3082,14 +3084,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
         ctx.globalAlpha = isSel ? 0.8 : 0.45;
         ctx.beginPath();
         ctx.arc(g.cx, g.cy, 8, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(20, 32, 40, 0.55)';
+        ctx.fillStyle = uiTint(UI_THEME.well, 0.55);
         ctx.fill();
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.6;
         ctx.setLineDash([2, 2]);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = '#e5eff5';
+        ctx.fillStyle = UI_THEME.ink;
         ctx.font = 'bold 9px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -3130,7 +3132,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         ctx.stroke();
 
         // Whisker tip diamond handle
-        ctx.fillStyle = '#ffffff';
+        ctx.fillStyle = UI_THEME.ink;
         ctx.strokeStyle = col;
         ctx.lineWidth = 1.6;
         ctx.beginPath();
@@ -3150,7 +3152,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         if (Math.abs(liveDyn) >= 0.08) {
           const ly = dbToY(Math.max(-24, Math.min(24, g.gain + liveDyn)));
           ctx.save();
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = UI_THEME.ink;
           ctx.shadowColor = col;
           ctx.shadowBlur = 7;
           ctx.beginPath();
@@ -3163,15 +3165,15 @@ export function mountDynamicEqUi(container, host, modHooks) {
       // Horizontal Q handlebars on selected band
       if (isSel) {
         ctx.save();
-        ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+        ctx.strokeStyle = uiTint(UI_THEME.ink, 0.82);
         ctx.lineWidth = 1.4;
         ctx.beginPath();
         ctx.moveTo(g.cx - g.qHalfSpan, g.cy);
         ctx.lineTo(g.cx + g.qHalfSpan, g.cy);
         ctx.stroke();
         [g.cx - g.qHalfSpan, g.cx + g.qHalfSpan].forEach((qx) => {
-          ctx.fillStyle = '#ffffff';
-          ctx.strokeStyle = '#15262e';
+          ctx.fillStyle = UI_THEME.ink;
+          ctx.strokeStyle = UI_THEME.well;
           ctx.lineWidth = 1.2;
           ctx.beginPath();
           ctx.arc(qx, g.cy, 4.2, 0, Math.PI * 2);
@@ -3188,9 +3190,11 @@ export function mountDynamicEqUi(container, host, modHooks) {
       ctx.fillStyle = col;
       ctx.fill();
       ctx.lineWidth = isSel ? 2.4 : 1.5;
-      ctx.strokeStyle = isSel ? '#ffffff' : '#11191f';
+      ctx.strokeStyle = isSel ? UI_THEME.mod : UI_THEME.night;
+      if (isSel) uiBloom(ctx, UI_THEME.mod);
       ctx.stroke();
-      ctx.fillStyle = '#ffffff';
+      if (isSel) uiBloomOff(ctx);
+      ctx.fillStyle = UI_THEME.well;
       ctx.font = 'bold 10px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -3201,7 +3205,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     ctx.restore(); // end plotRect clip
 
     // Axis Labels (outside plotRect)
-    ctx.fillStyle = '#b4c7d1';
+    ctx.fillStyle = UI_THEME.ink3;
     ctx.font = '10px sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
@@ -3308,7 +3312,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       bandHdrEls[b].classList.toggle('selected', b === selectedBand);
       bandPwrEls[b].classList.toggle('on', en);
       inspBandBtns[b].style.background = b === selectedBand ? BAND_COLORS[b] : '';
-      inspBandBtns[b].style.color = b === selectedBand ? '#ffffff' : '';
+      inspBandBtns[b].style.color = b === selectedBand ? UI_THEME.well : '';
       inspBandBtns[b].classList.toggle('dimmed', !en && b !== selectedBand);
     }
     if (phoneSyncHook) phoneSyncHook();

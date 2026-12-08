@@ -1,6 +1,7 @@
 // reference-style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
 // widget helpers in `ctx` so every control shares the same undo / mod-ring / sync plumbing.
 
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import {
   PARAM_ID,
   PARAM_META,
@@ -93,10 +94,9 @@ function pgDrawFilter(canvas, host, base, opts) {
   }
   const g = canvas.getContext('2d');
   if (!g) return;
-  g.fillStyle = '#1b2229';
-  g.fillRect(0, 0, w, h);
+  uiPaintWell(g, w, h, o.mini ? '' : 'sig');
   if (!o.mini) {
-    g.strokeStyle = 'rgba(139, 202, 243, 0.12)';
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(0, h * 0.5);
@@ -129,28 +129,30 @@ function pgDrawFilter(canvas, host, base, opts) {
       if (Math.abs(curve[k] - curve[PG_CURVE_BINS + k]) > 0.05) stereo = true;
     }
   }
-  g.lineWidth = (o.mini ? 1.4 : 2.2) * dpr;
+  g.lineWidth = (o.mini ? 1.4 : UI_THEME.trace) * dpr;
   if (stereo) {
     trace(PG_CURVE_BINS);
-    g.strokeStyle = enabled ? 'rgba(255, 176, 92, 0.85)' : 'rgba(138, 155, 168, 0.35)';
+    g.strokeStyle = enabled ? uiTint(UI_THEME.modHi, 0.85) : uiTint(UI_THEME.ink3, 0.35);
     g.stroke();
   }
   trace(0);
-  g.strokeStyle = enabled ? '#2ba6e1' : 'rgba(138, 155, 168, 0.45)';
+  g.strokeStyle = enabled ? UI_THEME.sig : uiTint(UI_THEME.ink3, 0.45);
+  if (enabled) uiBloom(g, UI_THEME.sig);
   g.stroke();
+  uiBloomOff(g);
   g.lineTo(w, h);
   g.lineTo(0, h);
   g.closePath();
-  g.fillStyle = enabled ? 'rgba(43, 166, 225, 0.16)' : 'rgba(138, 155, 168, 0.06)';
+  g.fillStyle = enabled ? uiFade(g, UI_THEME.sig, 0.22, 0, h) : uiTint(UI_THEME.ink3, 0.06);
   g.fill();
   if (!o.mini) {
     const hx = freqToNorm(cutoff) * w;
     const hy = h - (res / 0.98) * (h - 16 * dpr) - 8 * dpr;
     g.beginPath();
     g.arc(hx, hy, 5.5 * dpr, 0, Math.PI * 2);
-    g.fillStyle = '#eefdff';
+    g.fillStyle = UI_THEME.chrome;
     g.fill();
-    g.strokeStyle = '#2ba6e1';
+    g.strokeStyle = UI_THEME.night;
     g.lineWidth = 2 * dpr;
     g.stroke();
   }
@@ -337,14 +339,14 @@ export function buildFilterPanel(ctx, opts) {
     fltBar.el.classList.add('pg-flt-presets');
 
     const knobs = pgEl('div', 's2-knob-grid pg-flt-knobs');
-    mountParamKnob(knobs, base + 2, { label: 'CUTOFF', size: 46, color: '#2ba6e1' });
-    mountParamKnob(knobs, base + 3, { label: 'RES', size: 42, color: '#2ba6e1' });
-    const dk = mountParamKnob(knobs, base + 4, { label: 'DRIVE', size: 40, color: '#2ba6e1' });
-    const vk = mountParamKnob(knobs, base + 5, { label: 'FAT', size: 40, color: '#2ba6e1' });
-    mountParamKnob(knobs, base + 8, { label: 'PAN', size: 40, color: '#2ba6e1', format: pgFilterPanText });
-    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 40, color: '#2ba6e1' });
-    mountParamKnob(knobs, base + 7, { label: 'KEYTRK', size: 40, color: '#2ba6e1' });
-    mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: '#2ba6e1', format: (v) => paramReadout(MIX_PARAM.FILTER_LEVEL + f, v, READOUT.LEVEL) });
+    mountParamKnob(knobs, base + 2, { label: 'CUTOFF', size: 46, color: UI_THEME.sig });
+    mountParamKnob(knobs, base + 3, { label: 'RES', size: 42, color: UI_THEME.sig });
+    const dk = mountParamKnob(knobs, base + 4, { label: 'DRIVE', size: 40, color: UI_THEME.sig });
+    const vk = mountParamKnob(knobs, base + 5, { label: 'FAT', size: 40, color: UI_THEME.sig });
+    mountParamKnob(knobs, base + 8, { label: 'PAN', size: 40, color: UI_THEME.sig, format: pgFilterPanText });
+    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 40, color: UI_THEME.sig });
+    mountParamKnob(knobs, base + 7, { label: 'KEYTRK', size: 40, color: UI_THEME.sig });
+    mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: UI_THEME.sig, format: (v) => paramReadout(MIX_PARAM.FILTER_LEVEL + f, v, READOUT.LEVEL) });
     varLabels[f] = vk.el.querySelector('.knob-label');
     pane.appendChild(knobs);
     const opts = pgEl('div', 'pg-flt-opts');
@@ -493,7 +495,7 @@ function pgMountVFader(ctx, parent, id, opts) {
 
   const wrap = pgEl('div', 'knob-widget pg-vfader' + (canMod ? ' is-mod-dest' : ''));
   wrap.dataset.paramId = String(id);
-  wrap.style.setProperty('--knob-accent', opts.color || '#75c240');
+  wrap.style.setProperty('--knob-accent', opts.color || UI_THEME.sig);
   const track = pgEl('div', 'pg-vfader-track');
   track.tabIndex = 0;
   track.setAttribute('role', 'slider');
@@ -706,9 +708,9 @@ export function buildMixPage(ctx) {
   };
   const makeSends = (strip, c) => {
     const box = pgEl('div', 'pg-strip-sends');
-    mountParamKnob(box, MIX_PARAM.SEND + c * 2, { label: '1', size: 32, color: '#c9d4dc', format: pctFmt });
+    mountParamKnob(box, MIX_PARAM.SEND + c * 2, { label: '1', size: 32, color: UI_THEME.ink2, format: pctFmt });
     box.appendChild(pgEl('span', 'pg-strip-cap', 'BUS'));
-    mountParamKnob(box, MIX_PARAM.SEND + c * 2 + 1, { label: '2', size: 32, color: '#c9d4dc', format: pctFmt });
+    mountParamKnob(box, MIX_PARAM.SEND + c * 2 + 1, { label: '2', size: 32, color: UI_THEME.ink2, format: pctFmt });
     strip.appendChild(box);
   };
   const makeBottom = (strip) => {
@@ -741,7 +743,7 @@ export function buildMixPage(ctx) {
     mountParamKnob(bal, balId, {
       label: 'FILTER',
       size: 34,
-      color: '#2ba6e1',
+      color: UI_THEME.sig,
       format: (v) => (v < 0.001 ? 'F1' : v > 0.999 ? 'F2' : `${Math.round((1 - v) * 100)}:${Math.round(v * 100)}`),
     });
     bal.appendChild(pgEl('span', 'pg-strip-cap', '2'));
@@ -763,10 +765,10 @@ export function buildMixPage(ctx) {
     makeSends(strip, c);
     const { bottom, knobs } = makeBottom(strip);
     const panId = c === 0 ? PARAM_ID.SUB_PAN : c === 4 ? 0 : oscParam(c - 1, 17);
-    if (panId) mountParamKnob(knobs, panId, { label: 'PAN', size: 34, color: '#c9d4dc', format: panFmt });
+    if (panId) mountParamKnob(knobs, panId, { label: 'PAN', size: 34, color: UI_THEME.ink2, format: panFmt });
     else knobs.appendChild(pgEl('span', 'pg-strip-na', 'NO PAN'));
     const levelId = c === 0 ? PARAM_ID.SUB_LEVEL : c === 4 ? PARAM_ID.NOISE_LEVEL : oscParam(c - 1, 18);
-    pgMountVFader(ctx, bottom, levelId, { ticks: SRC_TICKS, color: '#75c240' });
+    pgMountVFader(ctx, bottom, levelId, { ticks: SRC_TICKS, color: UI_THEME.sig });
   }
 
   // FILTER 1 / FILTER 2
@@ -797,8 +799,8 @@ export function buildMixPage(ctx) {
     filterCanvases.push({ cv, base, strip, f });
     makeSends(strip, 5 + f);
     const { bottom, knobs } = makeBottom(strip);
-    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 34, color: '#2ba6e1', format: pctFmt });
-    pgMountVFader(ctx, bottom, MIX_PARAM.FILTER_LEVEL + f, { ticks: AUX_TICKS, color: '#2ba6e1' });
+    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 34, color: UI_THEME.sig, format: pctFmt });
+    pgMountVFader(ctx, bottom, MIX_PARAM.FILTER_LEVEL + f, { ticks: AUX_TICKS, color: UI_THEME.sig });
   }
 
   // BUS 1 / BUS 2
@@ -810,19 +812,19 @@ export function buildMixPage(ctx) {
     makeRouteSelect(strip, name, ['MAIN', 'DIRECT'], () => Math.round(host.getParam(outId)), (i) => host.setParam(outId, i, false), [outId]);
     strip.appendChild(pgEl('div', 'pg-strip-note', 'No bus FX chain: a send joins MAIN before the FX rack, or DIRECT after it.'));
     const { bottom } = makeBottom(strip);
-    pgMountVFader(ctx, bottom, MIX_PARAM.BUS_LEVEL + b, { ticks: AUX_TICKS, color: '#c9d4dc' });
+    pgMountVFader(ctx, bottom, MIX_PARAM.BUS_LEVEL + b, { ticks: AUX_TICKS, color: UI_THEME.ink2 });
   }
   {
     const strip = makeStrip('MAIN', 'out', null);
     strip.appendChild(pgEl('div', 'pg-strip-note', 'Through the FX rack, then this fader.'));
     const { bottom } = makeBottom(strip);
-    pgMountVFader(ctx, bottom, MIX_PARAM.MAIN_LEVEL, { ticks: OUT_TICKS, color: '#ff6b8b' });
+    pgMountVFader(ctx, bottom, MIX_PARAM.MAIN_LEVEL, { ticks: OUT_TICKS, color: UI_THEME.alert });
   }
   {
     const strip = makeStrip('DIRECT', 'out', null);
     strip.appendChild(pgEl('div', 'pg-strip-note', 'Skips filters and FX.'));
     const { bottom } = makeBottom(strip);
-    pgMountVFader(ctx, bottom, MIX_PARAM.DIRECT_LEVEL, { ticks: OUT_TICKS, color: '#ff6b8b' });
+    pgMountVFader(ctx, bottom, MIX_PARAM.DIRECT_LEVEL, { ticks: OUT_TICKS, color: UI_THEME.alert });
   }
 
   // A filter nothing is routed to stays dimmed, as in the reference synth
@@ -1205,7 +1207,7 @@ export function buildMatrixPage(ctx) {
       const w = graph.width;
       const h = graph.height;
       g.clearRect(0, 0, w, h);
-      g.strokeStyle = 'rgba(139, 202, 243, 0.25)';
+      g.strokeStyle = uiTint(UI_THEME.ink, 0.18);
       g.lineWidth = 1;
       g.beginPath();
       g.moveTo(0, h / 2);
@@ -1220,7 +1222,7 @@ export function buildMatrixPage(ctx) {
         if (i === 0) g.moveTo(1 + x * (w - 2), py);
         else g.lineTo(1 + x * (w - 2), py);
       }
-      g.strokeStyle = host.getParam(pByp) >= 0.5 || !src ? 'rgba(138, 155, 168, 0.5)' : MOD_SOURCE_COLORS[src] || '#2ba6e1';
+      g.strokeStyle = host.getParam(pByp) >= 0.5 || !src ? uiTint(UI_THEME.ink3, 0.5) : MOD_SOURCE_COLORS[src] || UI_THEME.mod;
       g.lineWidth = 2;
       g.stroke();
     };

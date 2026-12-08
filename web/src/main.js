@@ -1,5 +1,6 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
+import { UI_THEME } from './ui-theme.js';
 import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './params.js';
 import { WebAudioHost } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
@@ -630,14 +631,14 @@ function bootstrapBassSynthApp() {
       statusPill.textContent = 'RUST WASM | AUDIO ON';
       statusPill.title = 'Pure Rust WebAssembly DSP running';
       statusPill.classList.add('is-active');
-      brandDot.style.background = '#2ba6e1';
-      brandDot.style.boxShadow = '0 0 8px #2ba6e1';
+      brandDot.style.background = UI_THEME.sigGlint;
+      brandDot.style.boxShadow = `0 0 8px ${UI_THEME.sig}`;
     } else {
       statusPill.textContent = 'RUST WASM READY';
       statusPill.title = 'Pure Rust WebAssembly DSP ready';
       statusPill.classList.remove('is-active');
-      brandDot.style.background = '#75c240';
-      brandDot.style.boxShadow = '0 0 8px #75c240';
+      brandDot.style.background = UI_THEME.sig;
+      brandDot.style.boxShadow = `0 0 8px ${UI_THEME.sig}`;
     }
 
     const playing = host.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
@@ -939,12 +940,12 @@ function bootstrapBassSynthApp() {
       const text = wasmErr ? `WebAssembly required: the synth failed to load (${wasmErr}).` : `Failed to start: ${msg}`;
       statusPill.textContent = wasmErr ? 'WEBASSEMBLY REQUIRED' : `INIT ERROR: ${msg.slice(0, 64)}`;
       statusPill.title = text;
-      brandDot.style.background = '#d0564b';
-      brandDot.style.boxShadow = '0 0 8px #d0564b';
+      brandDot.style.background = UI_THEME.alert;
+      brandDot.style.boxShadow = `0 0 8px ${UI_THEME.alert}`;
       const box = document.createElement('div');
       box.id = 'load-error';
       box.setAttribute('role', 'alert');
-      box.style.cssText = 'margin:24px auto;max-width:560px;padding:16px 20px;border:1px solid #d0564b;border-radius:8px;color:#ff8a80;background:#1a1012;font:14px/1.5 system-ui,sans-serif;';
+      box.style.cssText = 'margin:24px auto;max-width:560px;padding:16px 20px;border:1px solid var(--ng-alert);border-radius:8px;color:var(--ng-alert-hi);background:var(--glass-solid);font:14px/1.5 system-ui,sans-serif;';
       box.textContent = text;
       workspaceEl.insertBefore(box, workspaceEl.firstChild);
       if (typeof console !== 'undefined' && console.error) {

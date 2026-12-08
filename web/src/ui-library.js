@@ -8,15 +8,15 @@ const LIB_CSS = `
 .sq-root[data-mode="clip"] .lib-open-arp,.sq-root[data-mode="arp"] .lib-open-clip{display:none}
 .lib-wrap{display:flex;flex-direction:column;gap:8px;min-height:0}
 .lib-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.lib-row input,.lib-row select{min-height:44px;flex:1 1 140px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.3);color:inherit;font:inherit;padding:0 10px}
+.lib-row input,.lib-row select{min-height:44px;flex:1 1 140px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(3, 1, 8, .3);color:inherit;font:inherit;padding:0 10px}
 .lib-tab,.lib-chip,.lib-stop{min-height:44px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.05);color:inherit;font:inherit;font-size:13px;cursor:pointer}
-.lib-tab.is-active,.lib-chip.is-active{background:rgba(120,190,255,.25);border-color:rgba(120,190,255,.7)}
+.lib-tab.is-active,.lib-chip.is-active{background:color-mix(in srgb, var(--ng-leaf-hi) 25%, transparent);border-color:color-mix(in srgb, var(--ng-leaf-hi) 70%, transparent)}
 .lib-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
 .lib-chip{flex:0 0 auto}
 .lib-bank{font-weight:600;letter-spacing:.04em}
 .lib-list{display:flex;flex-direction:column;gap:4px;overflow-y:auto;max-height:52vh}
 .lib-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:48px;padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03);color:inherit;font:inherit;text-align:left;cursor:pointer}
-.lib-item.is-loaded{border-color:rgba(120,255,170,.7);background:rgba(120,255,170,.1)}
+.lib-item.is-loaded{border-color:color-mix(in srgb, var(--ng-leaf-hi) 70%, transparent);background:color-mix(in srgb, var(--ng-leaf-hi) 10%, transparent)}
 .lib-name{font-size:14px}
 .lib-meta{font-size:11px;opacity:.7}
 .lib-status{font-size:12px;opacity:.8;min-height:16px}
