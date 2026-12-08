@@ -1919,6 +1919,8 @@ pub struct StereoSynthFilter {
     old_kind: SynthFilterType,
     /// Crossfade progress from the old type to `kind`, 0..1; 1 when no switch is under way.
     fade: f32,
+    /// Weight of the filter over the input while it is switched on or off; below 0 until the first sample.
+    on: f32,
     coef: Option<CoefCache>,
 }
 
@@ -1931,6 +1933,7 @@ impl StereoSynthFilter {
             old: [Chan::new(), Chan::new()],
             old_kind: SynthFilterType::MgLow12,
             fade: 1.0,
+            on: -1.0,
             coef: None,
         }
     }
@@ -1940,6 +1943,7 @@ impl StereoSynthFilter {
         self.r.reset();
         self.kind = None;
         self.fade = 1.0;
+        self.on = -1.0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1966,7 +1970,8 @@ impl StereoSynthFilter {
     }
 
     /// A type change starts a `TYPE_FADE_S` crossfade from the old type, which keeps running, to the new one,
-    /// which starts from rest on a faded-in input. A change during a crossfade waits for it to end.
+    /// which starts from rest on a faded-in input. A change during a crossfade waits for it to end. Switching the
+    /// filter off or on crossfades with the input over the same time; it comes back on from rest.
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
@@ -1979,11 +1984,60 @@ impl StereoSynthFilter {
         note_midi: f32,
         sample_rate: f32,
     ) -> (f32, f32) {
-        if !params.enabled {
+        let target = if params.enabled { 1.0 } else { 0.0 };
+        let was = self.on;
+        self.on = if was < 0.0 {
+            target
+        } else if target > was {
+            (was + 1.0 / (TYPE_FADE_S * sample_rate)).min(1.0)
+        } else if target < was {
+            (was - 1.0 / (TYPE_FADE_S * sample_rate)).max(0.0)
+        } else {
+            was
+        };
+        if self.on <= 0.0 {
             self.kind = None;
             self.fade = 1.0;
             return (in_l, in_r);
         }
+        if self.kind.is_none() && was >= 0.0 {
+            // Back from off: what was left in the states would play out.
+            self.l.reset();
+            self.r.reset();
+            for c in &mut self.old {
+                c.reset();
+            }
+        }
+        let y = self.filtered(
+            in_l,
+            in_r,
+            params,
+            extra,
+            cutoff_mod_oct,
+            res_mod,
+            note_midi,
+            sample_rate,
+        );
+        if self.on >= 1.0 {
+            return y;
+        }
+        let w = 0.5 - 0.5 * (PI * self.on).cos();
+        (in_l + (y.0 - in_l) * w, in_r + (y.1 - in_r) * w)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn filtered(
+        &mut self,
+        in_l: f32,
+        in_r: f32,
+        params: &SynthFilterParams,
+        extra: &FilterExtra,
+        cutoff_mod_oct: f32,
+        res_mod: f32,
+        note_midi: f32,
+        sample_rate: f32,
+    ) -> (f32, f32) {
         let kind = match self.kind {
             Some(k) if k != params.kind && self.fade >= 1.0 => {
                 core::mem::swap(&mut self.l, &mut self.old[0]);

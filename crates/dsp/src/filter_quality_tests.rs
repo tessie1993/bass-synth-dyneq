@@ -354,3 +354,62 @@ fn mix_gliding_through_zero_does_not_click() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+#[test]
+fn re_enabling_the_filter_starts_it_from_rest() {
+    let mut fails = Vec::new();
+    for (kind, res) in [
+        (T::Ladder24, 0.98),
+        (T::AcidLadder, 0.98),
+        (T::Combs, 0.9),
+        (T::Reverb, 0.9),
+        (T::CmbL, 0.95),
+    ] {
+        let mut f = StereoSynthFilter::new();
+        let mut p = params(kind, 800.0, res, 0.5);
+        let mut rng = 12_345_u32;
+        for _ in 0..24_000 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            let x = rng as f32 / u32::MAX as f32 - 0.5;
+            f.process_sample(x, x, &p, 0.0, 0.0, 48.0, SR);
+        }
+        p.enabled = false;
+        for _ in 0..48_000 {
+            f.process_sample(0.0, 0.0, &p, 0.0, 0.0, 48.0, SR);
+        }
+        p.enabled = true;
+        let peak = (0..9600)
+            .map(|_| f.process_sample(0.0, 0.0, &p, 0.0, 0.0, 48.0, SR).0.abs())
+            .fold(0.0, f32::max);
+        if !(peak < 1e-6) {
+            fails.push(format!("{kind:?}: peak {peak:.4} on silence after re-enabling"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+#[test]
+fn switching_the_filter_off_and_on_under_a_note_does_not_click() {
+    let mut fails = Vec::new();
+    for kind in [T::Low24, T::Ladder24, T::High12, T::LowEq12] {
+        let mut f = StereoSynthFilter::new();
+        let y: Vec<f32> = (0..36_000)
+            .map(|i| {
+                let p = SynthFilterParams {
+                    enabled: !(12_000..24_000).contains(&i),
+                    drive: 0.3,
+                    ..params(kind, 300.0, 0.5, 0.5)
+                };
+                f.process_sample(two_tones(i), two_tones(i), &p, 0.0, 0.0, 48.0, SR).0
+            })
+            .collect();
+        let steady = bend(&y, 6000..11_900).max(bend(&y, 18_000..23_900));
+        let edge = bend(&y, 11_900..12_600).max(bend(&y, 23_900..24_600));
+        if !(edge <= 1.5 * steady) {
+            fails.push(format!("{kind:?}: bend {edge:.4} at the switch, {steady:.4} steady"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
