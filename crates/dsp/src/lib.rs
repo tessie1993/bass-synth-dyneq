@@ -2075,6 +2075,7 @@ impl BassSynthEngine {
         let dc_a = 1.0 - (-core::f64::consts::TAU * DC_SERVO_POLE_HZ / sr as f64).exp();
         let dc_k = core::f64::consts::TAU * DC_SERVO_HZ / sr as f64;
         let mut blk_peak = 0.0_f32;
+        let x_taps = osc::cross_mod_taps(&osc_base);
 
         for s in 0..frames {
             let tick16 = self.ctl_tick & 15 == 0;
@@ -2770,15 +2771,15 @@ impl BassSynthEngine {
                 }
                 for (k, o) in v.oscs.iter_mut().enumerate() {
                     o.key_tap = sc_taps & (1 << (sidechain::SRC_OSC_A as usize + k)) != 0;
+                    o.mod_tap = x_taps[k];
                 }
                 v.sub.key_tap = sc_taps & (1 << sidechain::SRC_SUB) != 0;
                 v.noise.key_tap = sc_taps & (1 << sidechain::SRC_NOISE) != 0;
 
                 let base_freq = midi_to_hz(v.current_midi + self.pitch_bend_st + mt.pitch_st);
+                // B reads A one sample late (A is rendered after it); A and C read this sample's B
                 let prev_a = v.oscs[0].last_mono;
-                let prev_b = v.oscs[1].last_mono;
 
-                // Render OSC B first so OSC A FM-from-B gets fresh audio-rate signal!
                 let (ob_l, ob_r) = v.oscs[1].process_sample(
                     &osc_p[1],
                     base_freq,
@@ -2816,7 +2817,7 @@ impl BassSynthEngine {
                     mt.osc_w1[2],
                     mt.osc_w2[2],
                     mt.osc_level[2],
-                    prev_b,
+                    cur_b,
                     &self.wt_lib,
                     &self.sample_lib,
                     sr,

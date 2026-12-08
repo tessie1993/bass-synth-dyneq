@@ -738,10 +738,13 @@ pub struct OscState {
     spec_tick: u32,
     spec_fresh: bool,
     pub playhead: f32,
+    /// Mono output before LEVEL and PAN: what a partner oscillator's FM / PD / AM / RM reads.
     pub last_mono: f32,
     /// Sidechain: keep rendering at LEVEL 0 and store the output before LEVEL in `key`.
     pub key_tap: bool,
     pub key: (f32, f32),
+    /// A partner oscillator reads `last_mono`: keep rendering at LEVEL 0.
+    pub mod_tap: bool,
     /// PHASE and RAND the running phases were set from, and each unison voice's RAND draw.
     phase_ref: (f32, f32),
     phase_draw: [f32; MAX_UNISON],
@@ -752,6 +755,21 @@ pub struct OscState {
 
 /// The knobs a note's start placement depends on.
 type PlaceKey = (f32, f32, f32, f32, bool);
+
+/// Which of OSC A / B / C a partner reads through an FM / PD / AM / RM warp: B reads A, A and C read B.
+/// A modulator still has to be switched on; its LEVEL, PAN and route do not matter.
+pub fn cross_mod_taps(p: &[OscParams; 3]) -> [bool; 3] {
+    let reads = |o: &OscParams| {
+        o.enabled
+            && [o.warp1_mode, o.warp2_mode].iter().any(|m| {
+                matches!(
+                    m,
+                    WarpMode::FmFromOther | WarpMode::PdFromOther | WarpMode::AmFromOther | WarpMode::RmFromOther
+                )
+            })
+    };
+    [reads(&p[1]), reads(&p[0]) || reads(&p[2]), false]
+}
 
 fn place_key(params: &OscParams) -> PlaceKey {
     (
@@ -782,6 +800,7 @@ impl OscState {
             last_mono: 0.0,
             key_tap: false,
             key: (0.0, 0.0),
+            mod_tap: false,
             phase_ref: (f32::NAN, f32::NAN),
             phase_draw: [0.0; MAX_UNISON],
             placed: (0.0, 1.0, 0.0, 0.0, false),
@@ -863,8 +882,7 @@ impl OscState {
     }
 
     /// Process one stereo sample for this oscillator.
-    /// `mod_osc_val` is the previous-sample mono output of the cross-modulation partner oscillator
-    /// (for FM / PD / AM / RM warps).
+    /// `mod_osc_val` is the partner oscillator's `last_mono` (for FM / PD / AM / RM warps).
     #[allow(clippy::too_many_arguments)]
     pub fn process_sample(
         &mut self,
@@ -889,7 +907,7 @@ impl OscState {
         self.follow_knobs(params, rng);
         let level = (params.level + level_mod).clamp(0.0, 1.25);
         // A level held at zero by modulation keeps the phase running, so audio-rate level modulation stays AM
-        if level <= 1e-5 && level_mod == 0.0 && params.route != OscRoute::None && !self.key_tap {
+        if level <= 1e-5 && level_mod == 0.0 && params.route != OscRoute::None && !self.key_tap && !self.mod_tap {
             self.last_mono = 0.0;
             return (0.0, 0.0);
         }
@@ -961,12 +979,12 @@ impl OscState {
         let pan_l = pan_angle.cos() * std::f32::consts::SQRT_2;
         let pan_r = pan_angle.sin() * std::f32::consts::SQRT_2;
 
+        self.last_mono = 0.5 * (out_l + out_r);
         if self.key_tap {
             self.key = (out_l * pan_l, out_r * pan_r);
         }
         out_l *= level * pan_l;
         out_r *= level * pan_r;
-        self.last_mono = 0.5 * (out_l + out_r);
 
         // Route None is resolved by the mixer so bus sends still carry the signal.
         (out_l, out_r)
@@ -3015,5 +3033,67 @@ mod noise_tests {
         );
         let (cl, cr) = (energy(&centre, 0), energy(&centre, 1));
         assert!((cl - cr).abs() <= cl.max(cr) * 1e-4, "centre is even: {cl} {cr}");
+    }
+}
+
+#[cfg(test)]
+mod cross_mod_tests {
+    use crate::BassSynthEngine;
+
+    /// OSC A with WARP 1 FM from B at full depth, OSC B set by `b`, one held note.
+    fn fm_a_from_b(b: &[(u32, f32)]) -> Vec<f32> {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.init_patch();
+        for &(id, v) in [(113, 11.0), (114, 1.0), (120, 1.0)].iter().chain(b) {
+            e.set_param(id, v);
+        }
+        e.note_on(40, 1.0);
+        let (mut l, mut r) = ([0.0_f32; 256], [0.0_f32; 256]);
+        let mut out = Vec::new();
+        for _ in 0..24 {
+            e.process_block(&mut l, &mut r);
+            out.extend_from_slice(&l);
+        }
+        out
+    }
+
+    fn diff(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).fold(0.0, |m, (x, y)| m.max((x - y).abs()))
+    }
+
+    #[test]
+    fn a_silent_partner_still_modulates() {
+        let heard_off = fm_a_from_b(&[(138, 1.0), (139, 5.0)]);
+        let level_zero = fm_a_from_b(&[(138, 0.0)]);
+        let disabled = fm_a_from_b(&[(120, 0.0)]);
+        assert!(level_zero.iter().any(|x| x.abs() > 1e-3));
+        assert!(
+            diff(&level_zero, &heard_off) < 1e-6,
+            "B's LEVEL does not change what A reads: {}",
+            diff(&level_zero, &heard_off)
+        );
+        assert!(diff(&level_zero, &disabled) > 1e-2, "B at LEVEL 0 still drives A's FM");
+    }
+
+    #[test]
+    fn the_partner_tap_is_before_pan() {
+        let left = fm_a_from_b(&[(137, -1.0), (139, 5.0)]);
+        let right = fm_a_from_b(&[(137, 1.0), (139, 5.0)]);
+        assert!(diff(&left, &right) < 1e-6, "B's PAN does not change what A reads");
+    }
+
+    #[test]
+    fn b_is_tapped_for_a_and_c_and_a_for_b() {
+        let mut p = BassSynthEngine::new(48_000.0).osc_params;
+        for o in &mut p {
+            o.enabled = true;
+        }
+        assert_eq!(super::cross_mod_taps(&p), [false; 3]);
+        p[2].warp2_mode = super::WarpMode::RmFromOther;
+        assert_eq!(super::cross_mod_taps(&p), [false, true, false]);
+        p[1].warp1_mode = super::WarpMode::PdFromOther;
+        assert_eq!(super::cross_mod_taps(&p), [true, true, false]);
+        p[1].enabled = false;
+        assert_eq!(super::cross_mod_taps(&p), [false, true, false]);
     }
 }
