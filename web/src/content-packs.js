@@ -1,6 +1,6 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
-import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName } from './params.js';
+import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './params.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 
@@ -27,7 +27,6 @@ export function createContentLibrary(engine, baseHref) {
   const lib = { previewEnabled: true, lastAudition: null, base };
 
   const pId = (o, k) => PARAM_ID.OSC_SAMPLE_BASE + o * PARAM_ID.OSC_SAMPLE_STRIDE + k;
-  const oscId = (o, k) => 100 + o * 20 + k;
   const notify = () => listeners.forEach((fn) => fn());
 
   async function fetchRes(path, fresh) {
@@ -281,7 +280,7 @@ export function createContentLibrary(engine, baseHref) {
 
   function label(o) {
     const kind = kindOf(o);
-    const bank = Math.round(engine.getParam(oscId(o, 2)));
+    const bank = Math.round(engine.getParam(oscParam(o, 2)));
     const key = currentKey(o, kind);
     if (key[0] === 'f') {
       const names = kind === 'wavetable' ? WT_BANK_NAMES : SAMPLE_BANK_NAMES;

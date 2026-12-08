@@ -1,7 +1,7 @@
 // reference-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
 // per-module displays, mix and level, rack and module presets.
 
-import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, engineLabels } from './params.js';
+import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, engineLabels, freqToNorm } from './params.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
@@ -14,43 +14,30 @@ const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
 const FXUI_DIVS = engineLabels('FX_DELAY_DIV');
 const FXUI_PRE_DIVS = engineLabels('FX_PRE_DELAY_DIV');
 const FXUI_RATE_DIVS = engineLabels('FX_RATE_DIV');
-const fxuiFmtKt = (v) => Math.round(v * 100) + '%';
+// Readout of an FX knob, from the engine (fx_readout)
+const fxuiFmt = (engine, id) => (v) => engine.ruleText('fx_readout', id, v);
+// fx_rack_param kinds
+const FXUI_P = { ON: 0, BYPASS: 1, LEVEL: 2, BUS: 3, SPLIT: 4, ORDER: 5 };
 
-const fxuiOrderId = (i) => (i < 11 ? 1400 + i : 2048 + i - 11);
-const fxuiSplitId = (m) => (m < 11 ? 1420 + m : 2055 + m - 11);
-const fxuiBypassId = (m) => 2000 + m;
-const fxuiLevelId = (m) => 2016 + m;
-const fxuiBusId = (m) => 2032 + m;
-
-const fxuiFmtMorph = (v) => (v < 0.03 ? 'LP' : v > 0.97 ? 'HP' : Math.abs(v - 0.5) < 0.03 ? 'BP' : v < 0.5 ? 'LP>BP' : 'BP>HP');
-const fxuiFmtScale = (v) => (Math.abs(v - 4 / 3) < 0.012 ? 'Trip' : Math.abs(v - 1.5) < 0.012 ? 'Dot' : 'x' + v.toFixed(2));
-const fxuiFmtPan = (v) => (Math.abs(v) < 0.01 ? 'C' : v < 0 ? Math.round(-v * 100) + 'L' : Math.round(v * 100) + 'R');
-const fxuiFmtRatio = (v) => v.toFixed(1) + ':1';
-const fxuiFmtHz = (v) => (v >= 1000 ? (v / 1000).toFixed(2) + 'k' : (v >= 100 ? Math.round(v) : v.toFixed(1)) + 'Hz');
-const fxuiFmtLpf = (v) => (v >= 19900 ? 'OFF' : fxuiFmtHz(v));
-const fxuiFmtHpf = (v) => (v <= 20.5 ? 'OFF' : fxuiFmtHz(v));
-const fxuiFmtQ = (v) => v.toFixed(2);
-const fxuiFmtMs1 = (v) => v.toFixed(1) + 'ms';
-
-// Control rows: ['k', id, label, format] knob · ['t', id, label] toggle · ['g', id, names, label] segmented ·
+// Control rows: ['k', id, label] knob · ['t', id, label] toggle · ['g', id, names, label] segmented ·
 // ['m', id, names, label] menu with < > · ['s', id, names, label] select · ['n', id, min, max, label] stepper ·
 // ['h', text] group heading. A trailing function decides visibility from the current values.
 const FXUI_MODULES = [
   {
-    name: 'DISTORTION', color: '#ff6b4a', on: 270, mix: 273, disp: 'dist',
+    name: 'DISTORTION', color: '#ff6b4a', mix: 273, disp: 'dist',
     ctl: [
       ['m', 271, DIST_TYPE_NAMES, 'MODE'],
       ['g', 2070, ['OFF', 'PRE', 'POST'], 'FILTER'],
-      ['k', 2071, 'TYPE', fxuiFmtMorph, (g) => g(2070) >= 0.5],
-      ['k', 2072, 'FREQ', null, (g) => g(2070) >= 0.5],
-      ['k', 2073, 'Q', fxuiFmtQ, (g) => g(2070) >= 0.5],
-      ['k', 2161, 'KEY TRK', fxuiFmtKt, (g) => g(2070) >= 0.5],
+      ['k', 2071, 'TYPE', (g) => g(2070) >= 0.5],
+      ['k', 2072, 'FREQ', (g) => g(2070) >= 0.5],
+      ['k', 2073, 'Q', (g) => g(2070) >= 0.5],
+      ['k', 2161, 'KEY TRK', (g) => g(2070) >= 0.5],
       ['k', 272, 'DRIVE'],
-      ['k', 274, 'SUB SAFE', (v) => (v <= 25 ? 'OFF' : fxuiFmtHz(v))],
+      ['k', 274, 'SUB SAFE'],
     ],
   },
   {
-    name: 'HYPER / DIMENSION', color: '#f5d400', on: 275, mix: 0,
+    name: 'HYPER / DIMENSION', color: '#f5d400', mix: 0,
     ctl: [
       ['h', 'HYPER'],
       ['k', 2076, 'RATE'],
@@ -64,7 +51,7 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'COMPRESSOR · MULTIBAND', color: '#75c240', on: 280, mix: 281, disp: 'ott',
+    name: 'COMPRESSOR · MULTIBAND', color: '#75c240', mix: 281, disp: 'ott',
     ctl: [
       ['k', 282, 'TIME'],
       ['k', 2080, 'X-LOW'],
@@ -75,53 +62,53 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'DELAY', color: '#b25efc', on: 283, mix: 286, disp: 'delay',
+    name: 'DELAY', color: '#b25efc', mix: 286, disp: 'delay',
     ctl: [
       ['g', 2086, ['NORMAL', 'PING-PONG', 'TAP>DELAY'], 'MODE'],
       ['t', 2091, 'BPM'],
       ['t', 2087, 'LINK'],
-      ['k', 284, 'TIME L', null, (g) => g(2091) < 0.5],
+      ['k', 284, 'TIME L', (g) => g(2091) < 0.5],
       ['s', 2092, FXUI_DIVS, 'TIME L', (g) => g(2091) >= 0.5],
-      ['k', 2088, 'L SCALE', fxuiFmtScale],
-      ['k', 2090, 'TIME R', null, (g) => g(2091) < 0.5 && g(2087) < 0.5],
+      ['k', 2088, 'L SCALE'],
+      ['k', 2090, 'TIME R', (g) => g(2091) < 0.5 && g(2087) < 0.5],
       ['s', 2093, FXUI_DIVS, 'TIME R', (g) => g(2091) >= 0.5 && g(2087) < 0.5],
-      ['k', 2089, 'R SCALE', fxuiFmtScale],
+      ['k', 2089, 'R SCALE'],
       ['k', 285, 'FEEDBACK'],
       ['k', 2094, 'FREQ'],
       ['k', 2095, 'Q'],
     ],
   },
   {
-    name: 'CHORUS', color: '#2ba6e1', on: 1440, mix: 1443,
+    name: 'CHORUS', color: '#2ba6e1', mix: 1443,
     ctl: [
       ['t', 2152, 'BPM'],
-      ['k', 1441, 'RATE', null, (g) => g(2152) < 0.5],
+      ['k', 1441, 'RATE', (g) => g(2152) < 0.5],
       ['s', 2153, FXUI_RATE_DIVS, 'RATE', (g) => g(2152) >= 0.5],
-      ['k', 2158, 'SWING', fxuiFmtKt, (g) => g(2152) >= 0.5],
-      ['k', 2098, 'DELAY 1', fxuiFmtMs1],
-      ['k', 2099, 'DELAY 2', fxuiFmtMs1],
+      ['k', 2158, 'SWING', (g) => g(2152) >= 0.5],
+      ['k', 2098, 'DELAY 1'],
+      ['k', 2099, 'DELAY 2'],
       ['k', 1442, 'DEPTH'],
       ['k', 2100, 'FEEDBACK'],
-      ['k', 2101, 'LPF', fxuiFmtLpf],
+      ['k', 2101, 'LPF'],
     ],
   },
   {
-    name: 'FLANGER', color: '#2ba6e1', on: 1445, mix: 1449,
+    name: 'FLANGER', color: '#2ba6e1', mix: 1449,
     ctl: [
       ['t', 2154, 'BPM'],
-      ['k', 1446, 'RATE', null, (g) => g(2154) < 0.5],
+      ['k', 1446, 'RATE', (g) => g(2154) < 0.5],
       ['s', 2155, FXUI_RATE_DIVS, 'RATE', (g) => g(2154) >= 0.5],
-      ['k', 2159, 'SWING', fxuiFmtKt, (g) => g(2154) >= 0.5],
+      ['k', 2159, 'SWING', (g) => g(2154) >= 0.5],
       ['k', 1447, 'DEPTH'], ['k', 1448, 'FEEDBACK'], ['k', 2104, 'PHASE'],
     ],
   },
   {
-    name: 'PHASER', color: '#3fd0c9', on: 1450, mix: 1454,
+    name: 'PHASER', color: '#3fd0c9', mix: 1454,
     ctl: [
       ['t', 2156, 'BPM'],
-      ['k', 1451, 'RATE', null, (g) => g(2156) < 0.5],
+      ['k', 1451, 'RATE', (g) => g(2156) < 0.5],
       ['s', 2157, FXUI_RATE_DIVS, 'RATE', (g) => g(2156) >= 0.5],
-      ['k', 2160, 'SWING', fxuiFmtKt, (g) => g(2156) >= 0.5],
+      ['k', 2160, 'SWING', (g) => g(2156) >= 0.5],
       ['n', 2106, 2, 12, 'POLES'],
       ['k', 1452, 'DEPTH'],
       ['k', 2107, 'FREQ'],
@@ -130,95 +117,75 @@ const FXUI_MODULES = [
     ],
   },
   {
-    name: 'REVERB', color: '#b25efc', on: 1455, mix: 1459,
+    name: 'REVERB', color: '#b25efc', mix: 1459,
     ctl: [
       ['k', 2110, 'LO CUT'],
       ['k', 2111, 'HI CUT'],
       ['k', 1456, 'SIZE'],
       ['t', 2150, 'BPM'],
-      ['k', 2112, 'PRE-DLY', null, (g) => g(2150) < 0.5],
+      ['k', 2112, 'PRE-DLY', (g) => g(2150) < 0.5],
       ['s', 2151, FXUI_PRE_DIVS, 'PRE-DLY', (g) => g(2150) >= 0.5],
       ['k', 1457, 'DAMP'],
       ['k', 1458, 'WIDTH'],
     ],
   },
   {
-    name: 'COMPRESSOR', color: '#75c240', on: 1460, mix: 2062, disp: 'comp',
+    name: 'COMPRESSOR', color: '#75c240', mix: 2062, disp: 'comp',
     ctl: [
       ['k', 1461, 'THRESH'],
-      ['k', 1462, 'RATIO', fxuiFmtRatio],
-      ['k', 1463, 'ATTACK', (v) => (v < 10 ? v.toFixed(1) : Math.round(v)) + 'ms'],
+      ['k', 1462, 'RATIO'],
+      ['k', 1463, 'ATTACK'],
       ['k', 1464, 'RELEASE'],
       ['k', 1465, 'GAIN'],
       ['t', 2163, 'COMP MIX'],
     ],
   },
   {
-    name: 'EQUALIZER', color: '#eab308', on: 1470, mix: 0, disp: 'eq',
+    name: 'EQUALIZER', color: '#eab308', mix: 0, disp: 'eq',
     ctl: [
       ['g', 2116, ['SHELF', 'PEAK', 'HP'], 'LOW'],
       ['k', 1472, 'FREQ'],
-      ['k', 2117, 'Q', fxuiFmtQ],
-      ['k', 1471, 'GAIN', null, (g) => g(2116) < 1.5],
+      ['k', 2117, 'Q'],
+      ['k', 1471, 'GAIN', (g) => g(2116) < 1.5],
       ['h', 'MID'],
       ['k', 1474, 'FREQ'],
-      ['k', 1475, 'Q', fxuiFmtQ],
+      ['k', 1475, 'Q'],
       ['k', 1473, 'GAIN'],
       ['g', 2118, ['SHELF', 'PEAK', 'LP'], 'HIGH'],
       ['k', 1477, 'FREQ'],
-      ['k', 2119, 'Q', fxuiFmtQ],
-      ['k', 1476, 'GAIN', null, (g) => g(2118) < 1.5],
+      ['k', 2119, 'Q'],
+      ['k', 1476, 'GAIN', (g) => g(2118) < 1.5],
     ],
   },
   {
-    name: 'BODE', color: '#ff6b8b', on: 1480, mix: 1483,
-    ctl: [['k', 1481, 'SHIFT', (v) => (v > 0 ? '+' : '') + Math.round(v) + 'Hz'], ['k', 1482, 'FEED']],
+    name: 'BODE', color: '#ff6b8b', mix: 1483,
+    ctl: [['k', 1481, 'SHIFT'], ['k', 1482, 'FEED']],
   },
   {
-    name: 'FILTER', color: '#2ba6e1', on: 2053, mix: 2132, disp: 'filter',
+    name: 'FILTER', color: '#2ba6e1', mix: 2132, disp: 'filter',
     ctl: [
       ['m', 2126, FILTER_TYPE_NAMES, 'TYPE'],
       ['k', 2127, 'CUTOFF'],
       ['k', 2128, 'RES'],
       ['k', 2129, 'DRIVE'],
       ['k', 2130, 'VAR'],
-      ['k', 2162, 'KEY TRK', fxuiFmtKt],
+      ['k', 2162, 'KEY TRK'],
     ],
   },
   {
-    name: 'UTILITY', color: '#9aa9b5', on: 2054, mix: 2144,
+    name: 'UTILITY', color: '#9aa9b5', mix: 2144,
     ctl: [
       ['t', 2136, 'INV L'],
       ['t', 2137, 'INV R'],
-      ['k', 2138, 'LPF', fxuiFmtLpf],
-      ['k', 2139, 'HPF', fxuiFmtHpf],
+      ['k', 2138, 'LPF'],
+      ['k', 2139, 'HPF'],
       ['t', 2140, 'MONO BASS'],
-      ['k', 2141, 'FREQ', null, (g) => g(2140) >= 0.5],
+      ['k', 2141, 'FREQ', (g) => g(2140) >= 0.5],
       ['k', 2142, 'WIDTH'],
-      ['k', 2143, 'PAN', fxuiFmtPan],
+      ['k', 2143, 'PAN'],
     ],
   },
 ];
-
-function fxuiModuleIds(m) {
-  const d = FXUI_MODULES[m];
-  const ids = [];
-  for (let i = 0; i < d.ctl.length; i++) if (d.ctl[i][0] !== 'h') ids.push(d.ctl[i][1]);
-  if (d.mix) ids.push(d.mix);
-  ids.push(fxuiLevelId(m), fxuiSplitId(m));
-  return ids;
-}
-
-// Every id a rack preset owns (not the fixed output stage: mono-below 287 and splitter crossover 1431).
-function fxuiRackIds() {
-  const ids = [];
-  for (let m = 0; m < FXUI_COUNT; m++) {
-    ids.push(FXUI_MODULES[m].on, fxuiBypassId(m), fxuiBusId(m), ...fxuiModuleIds(m));
-  }
-  for (let i = 0; i < FXUI_COUNT; i++) ids.push(fxuiOrderId(i));
-  ids.push(2058, 2059, 2060, 2061);
-  return ids;
-}
 
 function fxuiLoadStore(key) {
   try {
@@ -252,7 +219,7 @@ function fxuiDrawCurve(g, w, h, color, db, range) {
   g.moveTo(0, h / 2);
   g.lineTo(w, h / 2);
   for (const f of [100, 1000, 10000]) {
-    const x = (Math.log(f / 20) / Math.log(1000)) * w;
+    const x = freqToNorm(f) * w;
     g.moveTo(x, 0);
     g.lineTo(x, h);
   }
@@ -349,8 +316,8 @@ const FXUI_DRAW = {
     g.fillRect(w - mw, 0, mw, (gr / 24) * h);
   },
   ott(g, w, h, get, color, tel) {
-    const xl = (Math.log(get(2080) / 20) / Math.log(1000)) * w;
-    const xh = (Math.log(get(2081) / 20) / Math.log(1000)) * w;
+    const xl = freqToNorm(get(2080)) * w;
+    const xh = freqToNorm(get(2081)) * w;
     const edges = [0, xl, xh, w];
     const act = tel && tel.length > TELE.fxMultibandGain ? Math.max(-12, Math.min(12, tel[TELE.fxMultibandGain])) : 0;
     for (let b = 0; b < 3; b++) {
@@ -378,6 +345,13 @@ export function mountFxRack(parent, ctx) {
   const { engine, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper } = ctx;
   const markModDest = ctx.markModDest || ((e) => e);
   const get = (id) => engine.getParam(id);
+  const rackParams = (kind) => Array.from({ length: FXUI_COUNT }, (_, m) => engine.rule('fx_rack_param', kind, m));
+  const onIds = rackParams(FXUI_P.ON);
+  const bypassIds = rackParams(FXUI_P.BYPASS);
+  const levelIds = rackParams(FXUI_P.LEVEL);
+  const busIds = rackParams(FXUI_P.BUS);
+  const splitIds = rackParams(FXUI_P.SPLIT);
+  const orderIds = rackParams(FXUI_P.ORDER);
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -482,7 +456,7 @@ export function mountFxRack(parent, ctx) {
   const foot = el('div', 's2-fxr-foot');
   foot.appendChild(el('div', 's2-fxr-foot-title', 'OUTPUT'));
   const footKnobs = el('div', 's2-fxr-busknobs');
-  mountParamKnob(footKnobs, 287, { label: 'MONO <', size: 46, color: '#2ba6e1', format: (v) => (v <= 25 ? 'OFF' : fxuiFmtHz(v)) });
+  mountParamKnob(footKnobs, 287, { label: 'MONO <', size: 46, color: '#2ba6e1', format: fxuiFmt(engine, 287) });
   mountParamKnob(footKnobs, 1431, { label: 'BAND X', size: 46, color: '#2ba6e1' });
   foot.appendChild(footKnobs);
   const eqBtn = btn('s2-toggle is-cyan s2-fxr-eq', 'DYNAMIC EQ →', 'Open Dynamic EQ editor');
@@ -496,8 +470,8 @@ export function mountFxRack(parent, ctx) {
   parent.appendChild(card);
 
   // --- state helpers ---
-  const inRack = (m) => get(FXUI_MODULES[m].on) >= 0.5;
-  const busOf = (m) => Math.max(0, Math.min(2, Math.round(get(fxuiBusId(m)))));
+  const inRack = (m) => get(onIds[m]) >= 0.5;
+  const busOf = (m) => Math.max(0, Math.min(2, Math.round(get(busIds[m]))));
   // Modules of `bus` in processing order, from the engine (engine_fx_rack_at)
   const visibleModules = () => engine.fxRackModules(curBus);
 
@@ -557,10 +531,7 @@ export function mountFxRack(parent, ctx) {
     engine.fxRackOp('initModule', m);
   }
   function moveModule(m, dir) {
-    const vis = visibleModules();
-    const i = vis.indexOf(m);
-    if (i < 0 || i + dir < 0 || i + dir >= vis.length) return;
-    engine.fxRackOp('move', m, i + dir);
+    engine.fxBusOp(2, m, dir > 0 ? 1 : 0);
     syncRack(false);
   }
   function openAddMenu(anchor) {
@@ -575,7 +546,7 @@ export function mountFxRack(parent, ctx) {
   rackEmptyAdd.addEventListener('click', () => openAddMenu(rackEmptyAdd));
 
   // --- presets ---
-  const rackIds = fxuiRackIds();
+  const rackIds = engine.ruleIds('fx_rack_ids');
   function snapshotRack() {
     const v = {};
     for (let i = 0; i < rackIds.length; i++) v[rackIds[i]] = get(rackIds[i]);
@@ -644,24 +615,17 @@ export function mountFxRack(parent, ctx) {
     openMenu(rackMenuBtn, `${FXUI_BUS_NAMES[curBus]} rack`, (item, head) => {
       const vis = visibleModules();
       item('Save FX Rack Preset', saveRackPreset);
-      item('Bypass All On / Off', () => {
-        engine.pushUndo();
-        const anyOn = vis.some((m) => get(fxuiBypassId(m)) < 0.5);
-        vis.forEach((m) => engine.setParam(fxuiBypassId(m), anyOn ? 1 : 0, false));
-      }, { disabled: !vis.length });
+      item('Bypass All On / Off', () => engine.fxBusOp(0, curBus), { disabled: !vis.length });
       item('Cut FX Bus', () => {
         busClipboard = vis.slice();
       }, { disabled: !vis.length });
       item(`Paste FX Bus${busClipboard ? ` (${busClipboard.length})` : ''}`, () => {
         engine.pushUndo();
-        busClipboard.forEach((m) => engine.setParam(fxuiBusId(m), curBus, false));
+        busClipboard.forEach((m) => engine.setParam(busIds[m], curBus, false));
         busClipboard = null;
         syncRack(false);
       }, { disabled: !busClipboard });
-      item('Clear FX Bus', () => {
-        engine.pushUndo();
-        vis.forEach((m) => engine.setParam(FXUI_MODULES[m].on, 0, false));
-      }, { disabled: !vis.length });
+      item('Clear FX Bus', () => engine.fxBusOp(1, curBus), { disabled: !vis.length });
       const user = fxuiLoadStore(FXUI_USER_KEY);
       if (user.length) head('Delete user preset');
       user.forEach((u, i) => item('× ' + u.name, () => {
@@ -693,7 +657,7 @@ export function mountFxRack(parent, ctx) {
         if (!name) return;
         const all = fxuiLoadStore(FXUI_USER_MOD_KEY).filter((u) => !(u.module === m && u.name === name));
         const values = {};
-        fxuiModuleIds(m).forEach((id) => {
+        engine.ruleIds('fx_module_ids', m).forEach((id) => {
           values[id] = get(id);
         });
         all.push({ module: m, name, values });
@@ -706,13 +670,13 @@ export function mountFxRack(parent, ctx) {
         const t = btn('s2-toggle' + (busOf(m) === b ? ' is-active' : ''), FXUI_BUS_NAMES[b]);
         t.addEventListener('click', () => {
           closeMenu();
-          engine.setParam(fxuiBusId(m), b, true);
+          engine.setParam(busIds[m], b, true);
         });
         row.appendChild(t);
       }
       root.appendChild(row);
       head('Process band (crossover: BAND X)');
-      const band = makeSelect(fxuiSplitId(m), FX_SPLIT_NAMES, 's2-fxr-band');
+      const band = makeSelect(splitIds[m], FX_SPLIT_NAMES, 's2-fxr-band');
       band.setAttribute('aria-label', `${FX_MODULE_NAMES[m]} splitter`);
       root.appendChild(band);
       item('Remove FX Module', () => removeModule(m));
@@ -741,9 +705,9 @@ export function mountFxRack(parent, ctx) {
     const b = btn('s2-fxr-byp ' + cls, '', `Bypass ${FX_MODULE_NAMES[m]}`);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
-      engine.setParam(fxuiBypassId(m), get(fxuiBypassId(m)) >= 0.5 ? 0 : 1, true);
+      engine.setParam(bypassIds[m], get(bypassIds[m]) >= 0.5 ? 0 : 1, true);
     });
-    return markModDest(b, fxuiBypassId(m));
+    return markModDest(b, bypassIds[m]);
   }
 
   function buildControl(m, c, grid) {
@@ -753,7 +717,7 @@ export function mountFxRack(parent, ctx) {
     if (kind === 'h') {
       node = el('div', 's2-fxr-group', c[1]);
     } else if (kind === 'k') {
-      const k = mountParamKnob(grid, c[1], { label: c[2], size: 46, color: d.color, format: c[3] || undefined });
+      const k = mountParamKnob(grid, c[1], { label: c[2], size: 46, color: d.color, format: fxuiFmt(engine, c[1]) });
       node = k.el;
     } else if (kind === 't') {
       node = el('div', 's2-fxr-cell');
@@ -849,14 +813,14 @@ export function mountFxRack(parent, ctx) {
     const visFns = [];
     for (let i = 0; i < d.ctl.length; i++) {
       const c = d.ctl[i];
-      const hasVis = c[0] !== 'h' && typeof c[c.length - 1] === 'function' && (c[0] !== 'k' || c.length === 5);
+      const hasVis = c[0] !== 'h' && typeof c[c.length - 1] === 'function';
       const node = buildControl(m, hasVis ? c.slice(0, -1) : c, grid);
       if (hasVis) visFns.push([node, c[c.length - 1]]);
     }
     mbody.appendChild(grid);
     const out = el('div', 's2-fxr-out');
     if (d.mix) mountParamKnob(out, d.mix, { label: 'MIX', size: 46, color: '#dfe9f0' });
-    mountParamKnob(out, fxuiLevelId(m), { label: 'LEVEL', size: 46, color: '#9aa9b5' });
+    mountParamKnob(out, levelIds[m], { label: 'LEVEL', size: 46, color: '#9aa9b5' });
     mbody.appendChild(out);
     box.appendChild(mbody);
     scDraws[m] = fxuiMountSc(ctx, m, d.color, box, head, mbody, el, btn);
@@ -882,7 +846,7 @@ export function mountFxRack(parent, ctx) {
       g.fillRect(0, 0, w, h);
       FXUI_DRAW[d.disp](g, w, h, get, d.color, tel || engine.getTelemetry(), engine);
     };
-    const ids = fxuiModuleIds(m);
+    const ids = engine.ruleIds('fx_module_ids', m);
     for (let i = 0; i < ids.length; i++) {
       registerSync(ids[i], () => {
         syncVis();
@@ -915,27 +879,27 @@ export function mountFxRack(parent, ctx) {
     rows.push(row);
 
     const syncBypass = () => {
-      const off = get(fxuiBypassId(m)) >= 0.5;
+      const off = get(bypassIds[m]) >= 0.5;
       box.classList.toggle('is-bypassed', off);
       row.classList.toggle('is-bypassed', off);
       box.querySelectorAll('.s2-fxr-byp').forEach((b) => b.setAttribute('aria-pressed', off ? 'true' : 'false'));
       row.querySelectorAll('.s2-fxr-byp').forEach((b) => b.setAttribute('aria-pressed', off ? 'true' : 'false'));
     };
-    registerSync(fxuiBypassId(m), () => {
+    registerSync(bypassIds[m], () => {
       syncBypass();
       markCustom();
     });
     syncBypass();
-    registerSync(d.on, () => {
+    registerSync(onIds[m], () => {
       syncRack(false);
       markCustom();
     });
-    registerSync(fxuiBusId(m), () => {
+    registerSync(busIds[m], () => {
       syncRack(false);
       markCustom();
     });
   }
-  for (let i = 0; i < FXUI_COUNT; i++) registerSync(fxuiOrderId(i), () => syncRack(false));
+  for (let i = 0; i < FXUI_COUNT; i++) registerSync(orderIds[i], () => syncRack(false));
   for (let b = 0; b < 3; b++) registerSync(2164 + b, () => syncRackNow());
 
   function bindListDrag(grip, row, m) {
@@ -1076,24 +1040,18 @@ export function mountFxRack(parent, ctx) {
   };
 }
 
-const FXSC_FMT = {
-  pct: (v) => (v > 0 ? '+' : '') + Math.round(v * 100) + '%',
-  ms: (v) => (v >= 100 ? Math.round(v) : v.toFixed(1)) + 'ms',
-  db: (v) => (v > 0 ? '+' : '') + v.toFixed(1) + 'dB',
-  pc: (v) => Math.round(v * 100) + '%',
-};
-// [field, label, modes it shows in (1 follow, 2 loop, 3 trigger), format]
+// [field, label, modes it shows in (1 follow, 2 loop, 3 trigger)]
 const FXSC_KNOBS = [
-  [SC_F.AMOUNT, 'AMOUNT', [1, 2, 3], FXSC_FMT.pct],
-  [SC_F.THRESH, 'THRESH', [3], FXSC_FMT.db],
-  [SC_F.ATTACK, 'ATTACK', [1], FXSC_FMT.ms],
-  [SC_F.RELEASE, 'RELEASE', [1], FXSC_FMT.ms],
-  [SC_F.HP, 'KEY HP', [1, 3], (v) => (v <= 20.5 ? 'OFF' : fxuiFmtHz(v))],
-  [SC_F.LP, 'KEY LP', [1, 3], fxuiFmtLpf],
-  [SC_F.GAIN, 'KEY GAIN', [1, 3], FXSC_FMT.db],
-  [SC_F.DEPTH, 'DEPTH', [2, 3], FXSC_FMT.pc],
-  [SC_F.RECOVERY, 'RECOVER', [2, 3], FXSC_FMT.pc],
-  [SC_F.SMOOTH, 'SMOOTH', [2, 3], fxuiFmtMs1],
+  [SC_F.AMOUNT, 'AMOUNT', [1, 2, 3]],
+  [SC_F.THRESH, 'THRESH', [3]],
+  [SC_F.ATTACK, 'ATTACK', [1]],
+  [SC_F.RELEASE, 'RELEASE', [1]],
+  [SC_F.HP, 'KEY HP', [1, 3]],
+  [SC_F.LP, 'KEY LP', [1, 3]],
+  [SC_F.GAIN, 'KEY GAIN', [1, 3]],
+  [SC_F.DEPTH, 'DEPTH', [2, 3]],
+  [SC_F.RECOVERY, 'RECOVER', [2, 3]],
+  [SC_F.SMOOTH, 'SMOOTH', [2, 3]],
 ];
 
 export function fxuiScSourceName(v) {
@@ -1222,8 +1180,8 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
   };
   selCell(SC_F.DURATION, SC_DURATION_NAMES, 'LENGTH');
   selCell(SC_F.SHAPE, SC_SHAPE_NAMES, 'SHAPE');
-  FXSC_KNOBS.forEach(([f, label, modes, fmt]) => {
-    const k = mountParamKnob(grid, id(f), { label, size: 46, color, format: fmt });
+  FXSC_KNOBS.forEach(([f, label, modes]) => {
+    const k = mountParamKnob(grid, id(f), { label, size: 46, color, format: fxuiFmt(engine, id(f)) });
     vis.push([k.el, modes]);
   });
   body.appendChild(grid);

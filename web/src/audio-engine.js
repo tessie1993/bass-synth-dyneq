@@ -1656,4 +1656,24 @@ export class BassSynthAudioEngine {
   stopPreview() {
     this._call([_aeCall('engine_preview_stop')], { quiet: true });
   }
+
+  // Rules the engine keeps for the page (crates/wasm/src/rules.rs, eq_areas.rs); `ui_` ones read the shown values.
+  rule(fn, ...args) {
+    return fn.startsWith('ui_') ? this._ex[fn](this._model, ...args) : this._ex[fn](...args);
+  }
+
+  ruleText(fn, ...args) {
+    const len = this._ex[fn](...args);
+    return _aeText(new Uint8Array(this._ex.memory.buffer, this._ex.rules_text_ptr(), len).slice());
+  }
+
+  ruleIds(fn, ...args) {
+    const n = this._ex[fn](...args);
+    return Array.from(new Uint32Array(this._ex.memory.buffer, this._ex.rules_ids_ptr(), n));
+  }
+
+  // Whole-bus FX rack edit (engine_fx_bus_op): 0 bypass toggle of bus `a`, 1 clear bus `a`, 2 step module `a` (`b` 1 down).
+  fxBusOp(op, a = 0, b = 0) {
+    return this._edit('engine_fx_bus_op', [op >>> 0, a >>> 0, b >>> 0]);
+  }
 }
