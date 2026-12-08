@@ -127,13 +127,13 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   // `table`: the engine table of a wavetable item, rendered as a short note by the engine.
-  function audition(kind, item, audio, table) {
+  async function audition(kind, item, audio, table) {
     let peak = 0;
     let pcm = audio.pcm;
     let rate = audio.sampleRate;
     if (kind === 'wavetable') {
       rate = 44100;
-      pcm = engine.wavetableAudition(table, rate, 82.41, 0.9);
+      pcm = await engine.wavetableAudition(table, rate, 82.41, 0.9);
     } else if (pcm.length > rate * 4) {
       pcm = pcm.subarray(0, Math.round(rate * 4));
     }
@@ -148,7 +148,7 @@ export function createContentLibrary(engine, baseHref) {
   function fail(slot, kind, err, o) {
     slot.state = err && err.kind === 'missing' ? 'missing' : 'offline';
     slot.error = err && err.message ? err.message : String(err);
-    if (kind === 'wt') engine.setContentWavetable(o, engine.wavetableFallback());
+    if (kind === 'wt') engine.wavetableFallback().then((table) => engine.setContentWavetable(o, table));
     else engine.setUserSamplePcm(o, new Float32Array(64), 32000);
   }
 
@@ -175,11 +175,12 @@ export function createContentLibrary(engine, baseHref) {
       if ((pack.kind === 'wavetable') !== (kind === 'wt')) throw new _CpError('missing', `Item ${id} is not a ${kind === 'wt' ? 'wavetable' : 'sample'}`);
       const audio = await loadAudio(pack, item);
       if (token !== slot.token) return false;
-      const table = kind === 'wt' ? engine.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
+      const table = kind === 'wt' ? await engine.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
+      if (token !== slot.token) return false;
       if (table) engine.setContentWavetable(o, table);
       else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
       slot.state = 'ok';
-      if (opts && opts.audition) audition(pack.kind, item, audio, table);
+      if (opts && opts.audition) audition(pack.kind, item, audio, table).catch(() => {});
       notify();
       return true;
     } catch (err) {
@@ -191,25 +192,28 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   // Source params are set by the engine (osc_source.rs); this file loads the audio.
-  function selectWavetable(o, item, opts) {
+  // No reconcile until the engine's params are on the page: it would reload the slot the patch still names.
+  function hold(edit) {
     selecting++;
+    return edit.finally(() => {
+      selecting--;
+    });
+  }
+
+  function selectWavetable(o, item, opts) {
     slots[o].wt.token++;
-    engine.oscSelectPackWavetable(o, item.id);
-    selecting--;
+    hold(engine.oscSelectPackWavetable(o, item.id));
     return loadSlot(o, 'wt', item.id, { ...opts, name: item.name });
   }
 
   function selectSample(o, item, opts) {
-    selecting++;
     slots[o].smp.token++;
-    engine.oscSelectPackSample(o, item.id, item);
-    selecting--;
+    hold(engine.oscSelectPackSample(o, item.id, item));
     return loadSlot(o, 'smp', item.id, { ...opts, name: item.name });
   }
 
   function selectFactory(o, kind, bank) {
-    engine.oscSelectFactory(o, kind !== 'wavetable', bank);
-    reconcile();
+    return engine.oscSelectFactory(o, kind !== 'wavetable', bank).then(reconcile);
   }
 
   function factoryEntries(o, kind) {
@@ -251,8 +255,7 @@ export function createContentLibrary(engine, baseHref) {
 
   function select(o, kind, entry, opts) {
     if (entry.factory) {
-      selectFactory(o, kind, entry.bank);
-      return Promise.resolve(true);
+      return selectFactory(o, kind, entry.bank).then(() => true);
     }
     return kind === 'wavetable' ? selectWavetable(o, entry, opts) : selectSample(o, entry, opts);
   }
@@ -310,6 +313,8 @@ export function createContentLibrary(engine, baseHref) {
 
   engine.on('refresh', reconcile);
   engine.on('preset', reconcile);
+  // Which source an oscillator plays is an engine read: labels follow its answer
+  engine.on('view', notify);
   engine.on('param', (id) => {
     const first = PARAM_ID.OSC_SAMPLE_BASE;
     const stride = PARAM_ID.OSC_SAMPLE_STRIDE;

@@ -82,6 +82,7 @@ export function mountLfoPanel(kit) {
   const editors = [];
   const toolSyncs = [];
   const sharedSyncs = [];
+  const paneSyncs = [];
   const busDrop = { x: 0, y: 0 };
 
   const viewOf = (l, w = 16) => engine.lfoView(l, w);
@@ -99,11 +100,14 @@ export function mountLfoPanel(kit) {
   }
 
   // One engine edit of the current LFO; flashes when the engine refuses it (64-point limit and the like).
+  // Resolves with the engine's result; the redraw asked for here already reads the edited shape.
   function edit(op, args, undo = true) {
-    const r = engine.lfoEdit(S.lfo, op, args, undo);
-    if (r < 0) flash();
+    const done = engine.lfoEdit(S.lfo, op, args, undo).then((r) => {
+      if (r < 0) flash();
+      return r;
+    });
     requestDraw();
-    return r;
+    return done;
   }
 
   let drawQueued = false;
@@ -141,7 +145,7 @@ export function mountLfoPanel(kit) {
       copyFrom = e.altKey ? l : -1;
     });
     b.addEventListener('pointerup', () => {
-      if (copyFrom >= 0 && copyFrom !== l && engine.lfoCopy(copyFrom, l)) selectLfo(l);
+      if (copyFrom >= 0 && copyFrom !== l) engine.lfoCopy(copyFrom, l).then((ok) => ok && selectLfo(l));
       copyFrom = -1;
     });
     bindLongPress(b, lfoSourceId(l));
@@ -183,11 +187,8 @@ export function mountLfoPanel(kit) {
       return { px, py, x: _lfoedClamp((px - p.x) / p.w, 0, 1), y: _lfoedClamp(1 - (py - p.y) / p.h, 0, 1) };
     };
     const snapOn = (e) => ((e.altKey ? !S.snap : S.snap) ? 1 : 0);
-    const gestureEdit = (op, args) => {
-      const r = edit(op, args, !gesture.undone);
-      if (r > 0) gesture.undone = true;
-      return r;
-    };
+    // One undo step per drag: the engine keeps the state marked at pointer down and pushes it with the first edit that takes
+    const gestureEdit = (op, args) => edit(op, args, 'mark');
 
     function hitTest(view, pos, touch) {
       const tol = touch ? 18 : 10;
@@ -226,7 +227,8 @@ export function mountLfoPanel(kit) {
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch (_) {}
-      gesture = { id: e.pointerId, kind: 'none', start: pos, moved: false, undone: false };
+      gesture = { id: e.pointerId, kind: 'none', start: pos, moved: false };
+      engine.lfoMark();
 
       // Shift-Cmd/Ctrl-click a point: loopback point here
       if (e.shiftKey && (e.ctrlKey || e.metaKey)) {
@@ -254,8 +256,10 @@ export function mountLfoPanel(kit) {
         if (hit.kind === 'point') gestureEdit(LFO_OP.RemovePoints, [hit.i]);
         else if (hit.kind === 'curve') gestureEdit(LFO_OP.CurveReset, [hit.i]);
         else {
-          const at = gestureEdit(LFO_OP.AddPoint, [pos.x, pos.y, snapOn(e)]);
-          if (at > 0) Object.assign(gesture, { kind: 'point', i: at - 1 });
+          const g = gesture;
+          gestureEdit(LFO_OP.AddPoint, [pos.x, pos.y, snapOn(e)]).then((at) => {
+            if (at > 0 && gesture === g) Object.assign(g, { kind: 'point', i: at - 1 });
+          });
         }
         return;
       }
@@ -576,6 +580,7 @@ export function mountLfoPanel(kit) {
     const name = String(window.prompt('Save LFO shape as', 'My Shape') || '').trim().slice(0, 32);
     if (!name) return false;
     const view = viewOf(S.lfo);
+    if (!view) return false;
     const list = _lfoedLoadUserShapes().filter((s) => s.name !== name);
     list.push({ name, grid: [view.gridX, view.gridY], pts: engine.lfoPoints(S.lfo) });
     list.sort((a, b) => a.name.localeCompare(b.name));
@@ -701,10 +706,10 @@ export function mountLfoPanel(kit) {
       b.className = 'lfo2-shape' + (idx === cur ? ' is-active' : '');
       b.dataset.shape = e.name;
       b.dataset.index = String(idx);
-      b.innerHTML = _lfoedThumb(engine.lfoShapeCurve(entryShape(e), 61));
       const label = document.createElement('span');
       label.textContent = e.name;
       b.appendChild(label);
+      engine.lfoShapeCurve(entryShape(e), 61).then((curve) => b.insertAdjacentHTML('afterbegin', _lfoedThumb(curve)));
       b.addEventListener('click', () => {
         loadEntry(e, idx);
         closeOverlay();
@@ -776,15 +781,16 @@ export function mountLfoPanel(kit) {
   // the source that drives the bus
   function busItems(axis) {
     const view = viewOf(S.lfo);
+    if (!view) return [];
     const used = new Set(view.points.flatMap((p) => p.bus.filter(Boolean)));
     const free = engine.lfoNextBusParam(S.lfo, 0);
     if (free) used.add(engine.lfoBusOfParam(S.lfo, free));
     return [...used].sort((a, b) => a - b).map((k) => [
       `LFO Bus ${k}`,
       () => {
-        const bus = edit(LFO_OP.AssignBus, [axis, k]);
-        if (bus <= 0 || typeof routeSource !== 'function') return null;
-        const dest = lfoBusParam(S.lfo, bus - 1);
+        edit(LFO_OP.AssignBus, [axis, k]);
+        if (typeof routeSource !== 'function') return null;
+        const dest = lfoBusParam(S.lfo, k - 1);
         return MOD_SOURCE_NAMES.map((name, src) => [name, () => routeSource(src, dest), src === 0]).slice(1).filter((e) => e[0]);
       },
     ]);
@@ -792,6 +798,7 @@ export function mountLfoPanel(kit) {
 
   function openShapeMenu() {
     const view = viewOf(S.lfo);
+    if (!view) return;
     const l = S.lfo;
     const sel = view.selected > 0;
     const loopSet = engine.getParam(lfoAuxParam(l, 2)) < 0.999;
@@ -813,7 +820,9 @@ export function mountLfoPanel(kit) {
       ['Shift Left (1 grid)', () => edit(LFO_OP.Shift, [-1])],
       ['Shift Right (1 grid)', () => edit(LFO_OP.Shift, [1])],
       ['Snap All Points to Grid', () => edit(LFO_OP.SnapAll, [])],
-      ['Copy Settings to LFO...', () => tabs.map((_, d) => [`LFO ${d + 1}`, () => engine.lfoCopy(l, d) && selectLfo(d), d === l])],
+      ['Copy Settings to LFO...', () => tabs.map((_, d) => [`LFO ${d + 1}`, () => {
+        engine.lfoCopy(l, d).then((ok) => ok && selectLfo(d));
+      }, d === l])],
       ...LFOED_OSCS.map((o, i) => [`LFO to Wavetable ${o}`, () => engine.lfoToWavetable(l, i)]),
     ]);
   }
@@ -1079,8 +1088,7 @@ export function mountLfoPanel(kit) {
       b.className = 's2-toggle is-cyan';
       b.textContent = name;
       b.addEventListener('click', () => {
-        engine.lfoEdit(l, LFO_OP.SetSync, [v]);
-        syncPane();
+        engine.lfoEdit(l, LFO_OP.SetSync, [v]).then(syncPane);
       });
       unit.appendChild(b);
       return b;
@@ -1098,6 +1106,8 @@ export function mountLfoPanel(kit) {
     rateBox.className = 'lfo2-rate';
     // BPM: the RATE knob steps through the note values the engine offers (TRIP / DOT add theirs)
     let rateList = [];
+    // The engine's answer lags a drag by a round trip: the knob stays under the finger until release
+    let rateDrag = false;
     const rateName = ([d, td]) => `${LFO_SYNC_DIV_NAMES[d] || `Div ${d}`}${td === 1 ? ' T' : td === 2 ? ' D' : ''}`;
     const rateAt = (v) => rateList[Math.round(Math.max(0, Math.min(1, v)) * Math.max(0, rateList.length - 1))];
     const rateSync = createKnob(rateBox, {
@@ -1105,13 +1115,19 @@ export function mountLfoPanel(kit) {
       ...KNOB,
       value: 0.5,
       format: (v) => (rateList.length ? rateName(rateAt(v)) : ''),
-      onStart: () => engine.pushUndo(),
+      onStart: () => {
+        rateDrag = true;
+        engine.pushUndo();
+      },
       onChange: (v) => {
         const e = rateAt(v);
         if (!e) return;
         const [div, td] = e;
         if (Math.round(engine.getParam(lfoParam(l, 5))) !== div) engine.setParam(lfoParam(l, 5), div, false);
         if (Math.round(engine.getParam(lfoAuxParam(l, 3))) !== td) engine.setParam(lfoAuxParam(l, 3), td, false);
+      },
+      onEnd: () => {
+        rateDrag = false;
       },
     });
     const rateKnob = mountParamKnob(rateBox, lfoParam(l, 3), { label: 'RATE', ...KNOB });
@@ -1170,7 +1186,7 @@ export function mountLfoPanel(kit) {
     function syncRateMenu() {
       const { list, cur } = engine.lfoRateMenu(l);
       rateList = list;
-      if (cur >= 0 && list.length > 1) rateSync.setValue(cur / (list.length - 1));
+      if (cur >= 0 && list.length > 1 && !rateDrag) rateSync.setValue(cur / (list.length - 1));
     }
 
     function syncPane() {
@@ -1223,6 +1239,7 @@ export function mountLfoPanel(kit) {
     registerSync(1790 + l, syncPane);
     registerSync(3722 + 4 * l, syncPane);
     syncPane();
+    paneSyncs.push(syncPane);
 
     card.appendChild(pane);
     panes.push(pane);
@@ -1230,6 +1247,11 @@ export function mountLfoPanel(kit) {
 
   engine.on('refresh', requestDraw);
   engine.on('preset', requestDraw);
+  // The shape, rate menu and tab counts are engine reads
+  engine.on('view', () => {
+    paneSyncs.forEach((fn) => fn());
+    requestDraw();
+  });
   engine.on('param', (id, val) => {
     if (_lfoedMatrixDest(id) && val && (val === busDrop.x || val === busDrop.y)) {
       // A source dropped on a point's X / Y target: put the selected points on that bus

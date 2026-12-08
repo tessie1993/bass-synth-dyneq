@@ -126,7 +126,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       error = String(err && err.message ? err.message : err);
     }
     if (msg.seq) this.ack = msg.seq;
-    if (msg.tick || msg.id) this._tick(true);
+    if (msg.tick) this._tick(true);
     if (msg.id) this.port.postMessage({ id: msg.id, results, error });
   }
 
