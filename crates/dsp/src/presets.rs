@@ -395,7 +395,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Dub Cushion",
         category: "Bass",
         params: &[
-            (MASTER, 0.881), (MONO, 1.0), (GLIDE, 70.0), (LEGATO, 1.0), (VELO, 0.2),
+            (MASTER, 0.845), (MONO, 1.0), (GLIDE, 70.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + LVL, 0.9),
             (B + ON, 1.0), (B + POS, 0.75), (B + LVL, 0.3), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 36.2), (F1 + RES, 0.05), (F1 + DRV, 0.25), (F1 + FAT, 0.4),
@@ -480,7 +480,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Pillow Tone",
         category: "Bass",
         params: &[
-            (MASTER, 1.084), (MONO, 1.0), (GLIDE, 120.0), (LEGATO, 1.0), (VELO, 0.2),
+            (MASTER, 1.004), (MONO, 1.0), (GLIDE, 120.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + POS, 0.3),
             (B + ON, 1.0), (B + BANK, 4.0), (B + OCT, 1.0), (B + POS, 0.15), (B + LVL, 0.3), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 20.0), (F1 + CUT, 171.5), (F1 + RES, 0.0), (F1 + DRV, 0.05), (F1 + KEY, 0.4),
@@ -1992,7 +1992,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Night Bell Lead",
         category: "Lead",
         params: &[
-            (MASTER, 0.918), (VELO, 0.4), (POLY, 4.0),
+            (MASTER, 0.856), (VELO, 0.4), (POLY, 4.0),
             (A + BANK, 4.0), (A + OCT, 1.0), (A + POS, 0.3),
             (B + ON, 1.0), (B + OCT, 2.0), (B + FINE, 7.0), (B + POS, 0.0), (B + LVL, 0.3), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 311.3), (F1 + RES, 0.1), (F1 + DRV, 0.1), (F1 + KEY, 0.6),
@@ -3482,7 +3482,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Soft Focus",
         category: "Pad",
         params: &[
-            (MASTER, 0.661), (VELO, 0.2), (POLY, 8.0),
+            (MASTER, 0.641), (VELO, 0.2), (POLY, 8.0),
             (A + POS, 0.3),
             (B + ON, 1.0), (B + FINE, 9.0), (B + POS, 0.3), (B + LVL, 0.6), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 168.8), (F1 + RES, 0.05), (F1 + DRV, 0.05),
@@ -4122,7 +4122,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Tide Glass",
         category: "Atmos",
         params: &[
-            (MASTER, 1.5), (VELO, 0.1), (POLY, 6.0),
+            (MASTER, 1.379), (VELO, 0.1), (POLY, 6.0),
             (A + OMODE, 2.0), (A + BANK, 2.0), (A + OCT, 1.0), (A + POS, 0.5), (A + LVL, 0.7), (XA + GR_DENS, 12.0),
             (XA + GR_LEN, 600.0), (XA + GR_R_OFS, 0.6), (XA + GR_R_DIR, 0.5), (XA + GR_R_LEN, 0.4),
             (XA + GR_R_PAN, 1.0), (XA + GR_WIN, 2.0),
@@ -5071,7 +5071,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Swirl Ensemble",
         category: "Strings",
         params: &[
-            (MASTER, 1.015), (VELO, 0.15), (POLY, 6.0),
+            (MASTER, 0.957), (VELO, 0.15), (POLY, 6.0),
             (A + POS, 0.5), (A + LVL, 0.7),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.5), (B + LVL, 0.5), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 22.0), (F1 + CUT, 191.9), (F1 + RES, 0.0), (F1 + DRV, 0.05), (F1 + KEY, 0.3),
@@ -6855,7 +6855,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Zap Dive",
         category: "FX",
         params: &[
-            (MASTER, 1.5), (VELO, 0.2), (POLY, 4.0),
+            (MASTER, 1.419), (VELO, 0.2), (POLY, 4.0),
             (A + OCT, 2.0), (A + POS, 0.5), (A + W1, 1.0), (A + W1A, 0.5),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.75), (B + LVL, 0.3), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 430.5), (F1 + RES, 0.3), (F1 + DRV, 0.2), (F1 + KEY, 0.3),
