@@ -471,4 +471,23 @@ mod tests {
         e.apply_fx_module_preset(i);
         assert_eq!(e.get_param(1462), 3.0);
     }
+
+    #[test]
+    fn every_module_has_factory_presets_with_values_in_range() {
+        for m in 0..FX_MODULES as u8 {
+            let own: Vec<_> = FX_MODULE_PRESETS.iter().filter(|p| p.module == m).collect();
+            assert!(own.len() >= 2, "module {m}");
+            for p in own {
+                let mut q = crate::fx::FxParams::default();
+                for &(id, v) in p.params {
+                    assert!(q.set_id(id, v), "{} {id}", p.name);
+                    assert_eq!(q.get_id(id), Some(v), "{} {id} out of range", p.name);
+                }
+            }
+        }
+        let names: Vec<_> = FX_MODULE_PRESETS.iter().map(|p| (p.module, p.name)).collect();
+        for (i, n) in names.iter().enumerate() {
+            assert!(!names[..i].contains(n), "{n:?} twice");
+        }
+    }
 }
