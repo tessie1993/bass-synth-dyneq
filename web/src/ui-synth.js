@@ -57,8 +57,7 @@ import {
   paramToNorm,
   paramFromNorm,
   paramReadout,
-  paramEditText,
-  paramParseText,
+  openValueEditor,
   HARMONIC_SHAPES,
   WT_MORPH_NAMES,
   harmonicFill,
@@ -688,12 +687,12 @@ export function mountSynthUi(container, host) {
       }
       const meta = PARAM_META[id];
       popItem(menu, 'Reset Control', () => {
-        if (meta) host.setParam(id, meta.default, true);
+        host.resetParam(id);
         closeKnobMenu();
       }, { disabled: !meta || host.isLocked(id) });
       popItem(menu, 'Enter Value…', () => {
         closeKnobMenu();
-        typeParamValue(id);
+        typeParamValue(id, readoutOf(anchor));
       }, { disabled: !meta || host.isLocked(id) });
       // WT POS: frames of an imported table step as the knob moves unless the oscillator smooths between them
       const wtOsc = [oscParam(0, 6), oscParam(1, 6), oscParam(2, 6)].indexOf(id);
@@ -736,18 +735,19 @@ export function mountSynthUi(container, host) {
     if (e.key === 'Escape' && knobMenu) closeKnobMenu();
   });
 
-  function typeParamValue(id) {
-    const meta = PARAM_META[id];
-    if (!meta || host.isLocked(id)) return;
-    const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, paramEditText(id, host.getParam(id)));
-    const v = txt == null ? null : paramParseText(id, txt);
-    if (v == null) return;
-    host.pushUndo();
-    host.setParam(id, v, true);
+  // Typed entry in place over `anchor` (a readout); the Rust engine parses the text
+  function typeParamValue(id, anchor) {
+    if (!PARAM_META[id] || host.isLocked(id) || !anchor) return;
+    openValueEditor(anchor, id, host.getParam(id), (v) => host.setParam(id, v, true));
   }
 
+  // The value readout of the knob that `anchor` belongs to, else `anchor`
+  const readoutOf = (anchor) => {
+    const w = anchor && anchor.closest ? anchor.closest('.knob-widget') : null;
+    return (w && w.querySelector(':scope > .knob-value')) || anchor;
+  };
+
   function mountParamKnob(parent, id, overrides) {
-    let startedUndo = false;
     const k = createKnob(parent, {
       label: (overrides && overrides.label) || (PARAM_META[id] ? PARAM_META[id].name : `P${id}`),
       paramId: id,
@@ -756,20 +756,14 @@ export function mountSynthUi(container, host) {
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
       modAssign: {
-        onTypeValue: () => typeParamValue(id),
+        onTypeValue: (anchor) => typeParamValue(id, anchor),
       },
-      onStart: () => {
-        if (!startedUndo) {
-          host.pushUndo();
-          startedUndo = true;
-        }
-      },
+      onReset: () => host.resetParam(id),
+      onStart: () => host.editBegin(),
       onChange: (val) => {
         host.setParam(id, val, false);
       },
-      onEnd: () => {
-        startedUndo = false;
-      },
+      onEnd: () => host.editEnd(),
     });
     registerSync(id, () => {
       k.setValue(host.getParam(id));
@@ -1920,7 +1914,6 @@ export function mountSynthUi(container, host) {
 
   // Knob position, readout and param value all come from the Rust engine (knob law, BPM note values, dB or %)
   function mountEnvKnob(parent, e, f) {
-    let startedUndo = false;
     // While the knob is dragged it keeps the position under the finger; the Rust engine's answer follows on release
     let dragPos = null;
     const k = createKnob(parent, {
@@ -1931,20 +1924,16 @@ export function mountSynthUi(container, host) {
       format: (pos) => host.envKnobReadout(e, f, pos, envLevelDb),
       modAssign: {
         onLongPress: (anchor) => openKnobMenu(host.envKnobParam(e, f), anchor),
-        onTypeValue: () => typeParamValue(host.envKnobParam(e, f)),
+        onTypeValue: (anchor) => typeParamValue(host.envKnobParam(e, f), anchor),
       },
-      onStart: () => {
-        if (!startedUndo) {
-          host.pushUndo();
-          startedUndo = true;
-        }
-      },
+      onReset: () => host.resetParam(host.envKnobParam(e, f)),
+      onStart: () => host.editBegin(),
       onChange: (pos) => {
         dragPos = pos;
         host.envKnobSet(e, f, pos);
       },
       onEnd: () => {
-        startedUndo = false;
+        host.editEnd();
         dragPos = null;
       },
     });
@@ -2791,9 +2780,7 @@ export function mountSynthUi(container, host) {
         e.preventDefault();
         endDrag();
         lastTap = 0;
-        host.pushUndo();
-        host.setParam(id, meta.default, false);
-        render();
+        host.resetParam(id);
         return;
       }
       drag = {

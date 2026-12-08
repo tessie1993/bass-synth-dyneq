@@ -61,11 +61,12 @@ export function mountKeyboardBar(container, host) {
     label: 'GLIDE',
     paramId: PARAM_ID.GLIDE_MS,
     value: host.getParam(PARAM_ID.GLIDE_MS),
-    defaultVal: 35,
     size: 36,
     color: '#2ba6e1',
-    onStart: () => host.pushUndo(),
+    onReset: () => host.resetParam(PARAM_ID.GLIDE_MS),
+    onStart: () => host.editBegin(),
     onChange: (v) => host.setParam(PARAM_ID.GLIDE_MS, v, false),
+    onEnd: () => host.editEnd(),
   });
 
 

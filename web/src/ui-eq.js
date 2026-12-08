@@ -1102,36 +1102,38 @@ export function mountDynamicEqUi(container, host, modHooks) {
       ...opts,
       paramId: pid,
       value: host.getParam(pid),
-      onStart: () => host.pushUndo?.(),
+      onReset: () => host.resetParam(pid),
+      onStart: () => host.editBegin(),
       onChange: (v) => {
         setEqParam(pid, v);
         drawCanvas();
       },
+      onEnd: () => host.editEnd(),
     }));
   };
 
   const knobDryWet = makeTopKnob(PID.dryWet, {
-    label: 'DRY/WET', defaultVal: 1, color: '#008e1c',
+    label: 'DRY/WET', color: '#008e1c',
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
   const knobShift = makeTopKnob(PID.shiftSt, {
-    label: 'SHIFT', defaultVal: 0, color: '#7ab0cc',
+    label: 'SHIFT', color: '#7ab0cc',
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)} st`,
   });
   const knobInput = makeTopKnob(PID.inputGain, {
-    label: 'INPUT', defaultVal: 0, color: '#3ca668',
+    label: 'INPUT', color: '#3ca668',
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
   });
   const knobOutput = makeTopKnob(PID.outputGain, {
-    label: 'OUTPUT', defaultVal: 0, color: '#3ca668',
+    label: 'OUTPUT', color: '#3ca668',
     format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} dB`,
   });
   const knobSaturation = makeTopKnob(PID.softSat, {
-    label: 'SATURATION', defaultVal: 0, color: '#dfa1a2',
+    label: 'SATURATION', color: '#dfa1a2',
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
   const knobAnalog = makeTopKnob(PID.analog, {
-    label: 'ANALOG', defaultVal: 0, color: '#dfa1a2',
+    label: 'ANALOG', color: '#dfa1a2',
     format: (v) => `${(v * 100).toFixed(1)}%`,
   });
 

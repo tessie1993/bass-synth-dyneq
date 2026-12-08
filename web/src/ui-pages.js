@@ -520,7 +520,7 @@ function pgMountVFader(ctx, parent, id, opts) {
   const val = pgEl('button', 'pg-vfader-val');
   val.type = 'button';
   val.title = 'Type a value';
-  val.addEventListener('click', () => ctx.typeParamValue(id));
+  val.addEventListener('click', () => ctx.typeParamValue(id, val));
   wrap.appendChild(row);
   wrap.appendChild(val);
   parent.appendChild(wrap);

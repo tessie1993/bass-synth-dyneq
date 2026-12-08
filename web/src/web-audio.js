@@ -319,7 +319,7 @@ export class WebAudioHost {
       running: !!this._ctx && this._ctx.state === 'running',
       mode: this._port ? 'worklet' : 'idle',
       sampleRate: this._sampleRate,
-      presetIndex: this._presetIndex,
+      presetIndex: this._ex ? this._ex.ui_preset_index(this._model) : this._presetIndex,
       wasmBytes: this._wasmByteLength,
       wasmError: this._wasmError || null,
     };
@@ -372,7 +372,7 @@ export class WebAudioHost {
     const m = this._model;
     const n = Math.min(msg.snap.length, ex.ui_snapshot_max(m));
     new Float32Array(ex.memory.buffer, ex.ui_snapshot_ptr(m), n).set(msg.snap.subarray(0, n));
-    const head = () => [ex.ui_graphs_version(m), ex.ui_undo_depth(m), ex.ui_redo_depth(m), ex.ui_active_slot(m)];
+    const head = () => [ex.ui_graphs_version(m), ex.ui_undo_depth(m), ex.ui_redo_depth(m), ex.ui_active_slot(m), ex.ui_preset_edited(m)];
     const was = head();
     if (!ex.ui_snapshot_commit(m, n, msg.ack)) return;
     const now = head();
@@ -384,7 +384,7 @@ export class WebAudioHost {
       this._rev++;
       this._viewSoon();
     }
-    if (now[1] !== was[1] || now[2] !== was[2]) this._emit('history');
+    if (now[1] !== was[1] || now[2] !== was[2] || now[4] !== was[4]) this._emit('history');
     if (bulk) {
       this._emit('refresh');
       return;
@@ -1367,7 +1367,7 @@ export class WebAudioHost {
     const idx = this._ex.engine_preset_wrap(index);
     this._userPresetName = null;
     this._presetIndex = idx;
-    return this._replace('engine_load_preset', [idx]).then(() => {
+    return this._bulk([_aeCall('hist_preset_load', ['E', idx])]).then(() => {
       this._emit('preset', idx);
       this._emit('status', this.getStatus());
     });
@@ -1755,6 +1755,51 @@ export class WebAudioHost {
     this._call([_aeCall('hist_push', ['E'])], { quiet: true });
   }
 
+  // One undo step around a control press: marked at the press, kept at release only if the sound changed.
+  editBegin() {
+    this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
+  }
+
+  editEnd() {
+    this._call([_aeCall('hist_push_mark_changed', ['E'])], { ask: true }).catch(() => {});
+  }
+
+  // Param `id` back to its default as one undo step (Rust: hist_reset_param).
+  resetParam(id) {
+    return this._edit('hist_reset_param', ['E', Number(id) >>> 0], false);
+  }
+
+  // True when the sound differs from the loaded preset (Rust: hist_dirty).
+  presetEdited() {
+    return this._ex ? this._ex.ui_preset_edited(this._model) > 0 : false;
+  }
+
+  // History action of a key press: 0 none, 1 undo, 2 redo (Rust: ui_history_key).
+  historyKey(key, mods) {
+    const ex = this._ex;
+    if (!ex) return 0;
+    const bytes = _aeBytes(key).subarray(0, ex.ui_text_max());
+    new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), bytes.length).set(bytes);
+    return ex.ui_history_key(bytes.length, mods);
+  }
+
+  // The preset name as the header shows it, marked once the sound was edited (Rust: ui_preset_label).
+  presetLabel(name) {
+    const ex = this._ex;
+    if (!ex) return String(name || '');
+    const bytes = _aeBytes(name).subarray(0, ex.ui_text_max());
+    new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), bytes.length).set(bytes);
+    const n = ex.ui_preset_label(bytes.length, this.presetEdited() ? 1 : 0);
+    return _aeText(new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), n).slice());
+  }
+
+  // What the header START / PLAY button does when audio was `running` before the press: 0 audio on only,
+  // 1 play, 2 stop (Rust: ui_start_action).
+  startAction(running) {
+    const playing = this.getParam(_AE_PARAM_ID.PATTERN_PLAY) >= 0.5;
+    return this._ex ? this._ex.ui_start_action(running ? 1 : 0, playing ? 1 : 0) : 0;
+  }
+
   // Resolve true when the history stepped; the page has the restored state by then.
   undo() {
     return this._bulk([_aeCall('hist_undo', ['E'])]).then((r) => r[0] > 0);
@@ -1804,7 +1849,7 @@ export class WebAudioHost {
     }
     calls.push(_aeCall('hist_locks_hold', ['E']));
     const at = calls.push(_aeCall('patch_file_load', [], { put: [{ to: 'file', data: _aeBytes(text) }] })) - 1;
-    calls.push(_aeCall('hist_locks_reapply', ['E']), _aeCall('engine_all_notes_off'));
+    calls.push(_aeCall('hist_locks_reapply', ['E']), _aeCall('hist_set_clean', ['E']), _aeCall('engine_all_notes_off'));
     const r = await this._bulk(calls);
     if (r[at] !== 1) throw new Error('Not a Bass Synth patch');
     // Assets the patch names by hash are found in the device store (asset-import.js)
@@ -1874,6 +1919,7 @@ export class WebAudioHost {
     if (!ex.formats_user_presets_put(job)) return false;
     const stored = this._fmtText();
     if (!(await this._storeUserPresets())) return false;
+    this._call([_aeCall('hist_set_clean', ['E'])]);
     this._userPresetName = stored;
     this._emit('preset', this._presetIndex);
     return true;

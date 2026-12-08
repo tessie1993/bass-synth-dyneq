@@ -371,6 +371,8 @@ export function modDestName(id) {
 
 // Shared rotary knob: pointer capture, double-tap reset, Shift fine-drag. A knob bound to a param (paramId) is a
 // modulation destination when the Rust engine says so: ring, depth handle and menu come from mod-assign.js.
+// onReset: the Rust engine puts the param back to its default (else the knob commits defaultVal); modAssign.onTypeValue
+// (anchor) opens typed entry from a click on the readout or Enter on the dial.
 export function createKnob(container, opts) {
   const options = opts || {};
   // Bound to a param (paramId), range, curve and readout come from the Rust engine; otherwise the value is a 0..1 position
@@ -559,6 +561,7 @@ export function createKnob(container, opts) {
   let pressTimer = null;
   let pressMoved = false;
   const assign = options.modAssign || null;
+  const typed = () => !!assign && typeof assign.onTypeValue === 'function';
   const ownMenu = !!assign && typeof assign.onLongPress === 'function';
   // Its own menu, or the control menu mod-assign.js opens for any control that carries a param id
   const hasMenu = () => ownMenu || !!root.dataset.paramId;
@@ -567,6 +570,17 @@ export function createKnob(container, opts) {
       clearTimeout(pressTimer);
       pressTimer = null;
     }
+  };
+
+  // One undo step: the Rust engine's reset, or onStart / onEnd around the local default
+  const resetToDefault = () => {
+    if (typeof options.onReset === 'function') {
+      options.onReset();
+      return;
+    }
+    if (typeof options.onStart === 'function') options.onStart();
+    commitValue(defaultVal, true);
+    if (typeof options.onEnd === 'function') options.onEnd();
   };
 
   const commitValue = (nextVal, emit) => {
@@ -582,10 +596,10 @@ export function createKnob(container, opts) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     const now = performance.now();
-    // A mouse or pen held still opens the menu; a finger never does (its menu is the name label)
+    // Held still, any pointer opens the menu; once it moves it drags instead
     pressMoved = false;
     clearPress();
-    if (hasMenu() && e.pointerType !== 'touch') {
+    if (hasMenu()) {
       const at = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY };
       pressTimer = setTimeout(() => {
         pressTimer = null;
@@ -600,13 +614,7 @@ export function createKnob(container, opts) {
     if (now - lastTapTime < 280 || resetClick) {
       lastTapTime = 0;
       clearPress();
-      if (!resetClick && assign && typeof assign.onTypeValue === 'function') {
-        setTimeout(() => assign.onTypeValue(), 0);
-        return;
-      }
-      if (typeof options.onStart === 'function') options.onStart();
-      commitValue(defaultVal, true);
-      if (typeof options.onEnd === 'function') options.onEnd();
+      resetToDefault();
       return;
     }
     lastTapTime = now;
@@ -628,7 +636,7 @@ export function createKnob(container, opts) {
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
     const dy = startY - e.clientY + (e.clientX - startX);
-    if (!pressMoved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
+    if (!pressMoved && Math.hypot(e.clientX - startX, e.clientY - startY) > (e.pointerType === 'touch' ? 8 : 4)) {
       pressMoved = true;
       clearPress();
     }
@@ -657,13 +665,14 @@ export function createKnob(container, opts) {
     e.stopPropagation();
     assign.onLongPress(dialWrap);
   });
-  dialWrap.addEventListener('dblclick', (e) => {
-    e.preventDefault();
-    if (assign && typeof assign.onTypeValue === 'function') return;
-    if (typeof options.onStart === 'function') options.onStart();
-    commitValue(defaultVal, true);
-    if (typeof options.onEnd === 'function') options.onEnd();
-  });
+  // pointerdown already reset on the second press; the dblclick that follows only must not select text
+  dialWrap.addEventListener('dblclick', (e) => e.preventDefault());
+
+  if (typed()) {
+    valEl.classList.add('is-typable');
+    valEl.title = 'Type a value';
+    valEl.addEventListener('click', () => assign.onTypeValue(valEl));
+  }
 
   dialWrap.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -674,7 +683,10 @@ export function createKnob(container, opts) {
 
   dialWrap.addEventListener('keydown', (e) => {
     const step = e.shiftKey ? 0.01 : 0.05;
-    if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
+    if (e.key === 'Enter' && typed()) {
+      e.preventDefault();
+      assign.onTypeValue(valEl);
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
       commitValue(normToVal(valToNorm(currentVal) + step), true);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
@@ -775,6 +787,51 @@ export function paramParseText(id, text) {
   new Uint8Array(_pmEx.memory.buffer, _pmEx.ui_text_ptr(), bytes.length).set(bytes);
   const v = _pmEx.param_parse_text(id, bytes.length);
   return Number.isNaN(v) ? null : v;
+}
+
+// Typed entry over `anchor`, starting from the Rust engine's edit text of param `id` at `value`; the Rust engine parses
+// the text. Enter or leaving the field commits through onValue, Escape cancels.
+export function openValueEditor(anchor, id, value, onValue) {
+  const meta = PARAM_META[id];
+  if (!anchor || !meta) return null;
+  const back = document.activeElement;
+  const r = anchor.getBoundingClientRect();
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 's2-num-input knob-value-edit';
+  input.inputMode = 'decimal';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', `${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`);
+  input.value = paramEditText(id, value);
+  input.style.left = r.left + r.width / 2 + 'px';
+  input.style.top = r.top + r.height / 2 + 'px';
+  input.style.setProperty('--edit-w', r.width + 'px');
+  document.body.appendChild(input);
+  let done = false;
+  const finish = (commit) => {
+    if (done) return;
+    done = true;
+    const v = commit ? paramParseText(id, input.value) : null;
+    const hadFocus = document.activeElement === input;
+    input.remove();
+    if (hadFocus && back && typeof back.focus === 'function') back.focus();
+    if (v != null) onValue(v);
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+  input.focus();
+  input.select();
+  return input;
 }
 
 export function faderPos(id, v) {

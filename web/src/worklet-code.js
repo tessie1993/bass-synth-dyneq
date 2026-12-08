@@ -34,6 +34,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       ex.engine_load_preset(ptr, 0);
       this.hist = ex.hist_create();
       ex.hist_slots_init(this.hist, ptr);
+      ex.hist_set_clean(this.hist, ptr);
       this.ex = ex;
       this.ptr = ptr;
       this._tick(true);

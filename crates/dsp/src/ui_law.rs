@@ -415,6 +415,65 @@ pub fn harmonic_fill(shape: HarmonicShape, seed: u32, out: &mut [f32]) {
     }
 }
 
+/// What a key press does to the synth history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum HistoryKey {
+    None = 0,
+    Undo = 1,
+    Redo = 2,
+}
+
+/// Modifier bits of a key press for `history_key`.
+pub const KEY_CTRL: u32 = 1;
+pub const KEY_META: u32 = 2;
+pub const KEY_SHIFT: u32 = 4;
+pub const KEY_ALT: u32 = 8;
+/// The press went to a text field, which keeps its own undo.
+pub const KEY_IN_TEXT: u32 = 16;
+
+/// Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z and Ctrl+Y redo; `key` is the key's character.
+pub fn history_key(key: &str, mods: u32) -> HistoryKey {
+    let cmd = mods & (KEY_CTRL | KEY_META) != 0;
+    if !cmd || mods & (KEY_ALT | KEY_IN_TEXT) != 0 {
+        return HistoryKey::None;
+    }
+    let shift = mods & KEY_SHIFT != 0;
+    match key.to_ascii_lowercase().as_str() {
+        "z" if shift => HistoryKey::Redo,
+        "z" => HistoryKey::Undo,
+        "y" if !shift && mods & KEY_CTRL != 0 => HistoryKey::Redo,
+        _ => HistoryKey::None,
+    }
+}
+
+/// A preset name as the header shows it: " *" after it once the sound was edited.
+pub fn preset_label(name: &str, edited: bool, out: &mut String) {
+    out.push_str(name);
+    if edited {
+        out.push_str(" *");
+    }
+}
+
+/// What the header START / PLAY button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum StartAction {
+    /// Turns audio on and leaves the transport as it is.
+    AudioOnly = 0,
+    Play = 1,
+    Stop = 2,
+}
+
+/// Audio that is off only starts: the transport waits for a press once audio runs.
+pub fn start_action(audio_running: bool, playing: bool) -> StartAction {
+    match (audio_running, playing) {
+        (false, _) => StartAction::AudioOnly,
+        (true, false) => StartAction::Play,
+        (true, true) => StartAction::Stop,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -626,5 +685,38 @@ mod tests {
             (19.0, 54.0, 14.0)
         );
         assert_eq!(eq_q_from_drag(eq_q_handle_dist(4.0)), 4.0);
+    }
+
+    #[test]
+    fn history_keys_need_ctrl_or_cmd_and_stay_out_of_text_fields() {
+        assert_eq!(history_key("z", KEY_CTRL), HistoryKey::Undo);
+        assert_eq!(history_key("Z", KEY_META), HistoryKey::Undo);
+        assert_eq!(history_key("Z", KEY_CTRL | KEY_SHIFT), HistoryKey::Redo);
+        assert_eq!(history_key("z", KEY_META | KEY_SHIFT), HistoryKey::Redo);
+        assert_eq!(history_key("y", KEY_CTRL), HistoryKey::Redo);
+        assert_eq!(history_key("y", KEY_META), HistoryKey::None);
+        assert_eq!(history_key("z", 0), HistoryKey::None);
+        assert_eq!(history_key("z", KEY_SHIFT), HistoryKey::None);
+        assert_eq!(history_key("z", KEY_CTRL | KEY_ALT), HistoryKey::None);
+        assert_eq!(history_key("z", KEY_CTRL | KEY_IN_TEXT), HistoryKey::None);
+        assert_eq!(history_key("x", KEY_CTRL), HistoryKey::None);
+    }
+
+    #[test]
+    fn an_edited_preset_name_ends_in_a_star() {
+        let mut s = String::new();
+        preset_label("Copper Line", true, &mut s);
+        assert_eq!(s, "Copper Line *");
+        s.clear();
+        preset_label("Copper Line", false, &mut s);
+        assert_eq!(s, "Copper Line");
+    }
+
+    #[test]
+    fn starting_audio_does_not_start_the_transport() {
+        assert_eq!(start_action(false, false), StartAction::AudioOnly);
+        assert_eq!(start_action(false, true), StartAction::AudioOnly);
+        assert_eq!(start_action(true, false), StartAction::Play);
+        assert_eq!(start_action(true, true), StartAction::Stop);
     }
 }
