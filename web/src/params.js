@@ -1,6 +1,8 @@
 // Page-side names for parameter ids and options, plus the shared knob widget. Nothing here is the source of truth:
 // Ids, option labels and metadata come from the engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
 
+import { UI_THEME } from './ui-theme.js';
+
 // Id sets, option label lists and record layouts are filled from the engine tables by installEngineTables(),
 // before any UI mounts.
 const _pmIdSets = {};
@@ -107,12 +109,12 @@ export const UNISON_STACK_NAMES = engineLabels('UNISON_STACK');
 
 export let MOD_SLOT_COUNT = 0;
 
-const _ENV_C = '#f2a33a';
-const _LFO_C = '#2ba6e1';
-const _MAC_C = '#c77dff';
-const _KEY_C = '#ff6b8b';
-const _EQ_C = '#4fd1a5';
-const _OSC_C = '#e8d35a';
+const _ENV_C = UI_THEME.srcEnv;
+const _LFO_C = UI_THEME.srcLfo;
+const _MAC_C = UI_THEME.srcMacro;
+const _KEY_C = UI_THEME.srcKey;
+const _EQ_C = UI_THEME.srcEq;
+const _OSC_C = UI_THEME.srcOsc;
 export const MOD_SOURCE_COLORS = Object.freeze([
   _LFO_C, _ENV_C, _ENV_C, _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C, _KEY_C, _KEY_C,
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
@@ -188,13 +190,13 @@ export function registerModKnob(id, inst) {
 export const EQ_FILTER_TYPE_NAMES = engineLabels('EQ_FILTER_TYPE');
 
 export const EQ_BAND_COLORS = Object.freeze([
-  '#8f6ce0',
-  '#4f7be6',
-  '#2fa3c4',
-  '#3ca668',
-  '#89b842',
-  '#c99c3c',
-  '#cf5955',
+  UI_THEME.band1,
+  UI_THEME.band2,
+  UI_THEME.band3,
+  UI_THEME.band4,
+  UI_THEME.band5,
+  UI_THEME.band6,
+  UI_THEME.band7,
 ]);
 
 // Actions of engine_eq_action, by name
@@ -469,7 +471,7 @@ export function createKnob(container, opts) {
 
   const pointer = document.createElementNS(svgNS, 'line');
   pointer.setAttribute('class', 'knob-pointer');
-  pointer.setAttribute('stroke', '#eefdff');
+  pointer.setAttribute('stroke', UI_THEME.ink);
   pointer.setAttribute('stroke-width', '2.4');
   pointer.setAttribute('stroke-linecap', 'round');
 
