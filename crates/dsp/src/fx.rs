@@ -12,6 +12,7 @@ use std::f32::consts::{PI, TAU};
 
 pub mod curve;
 pub mod delay_line;
+pub mod oversample;
 pub mod reverb;
 
 use delay_line::DelayLine;
@@ -713,6 +714,7 @@ const FLANGER_MAX_S: f32 = 0.01;
 const COMB_TUNING: [usize; 6] = [1116, 1188, 1277, 1356, 1422, 1491];
 const AP_TUNING: [usize; 3] = [556, 441, 341];
 const REV_STEREO_SPREAD: usize = 23;
+const DIST_DC_HZ: f32 = 5.0;
 
 /// Hilbert pair coefficients (two 4-section allpass chains, ~90 degrees apart).
 const HILBERT_A: [f32; 4] = [0.479_400_86, 0.876_218_5, 0.976_597_9, 0.997_499_26];
@@ -966,6 +968,11 @@ pub struct FxRack {
     dist_svf: [Svf; 2],
     dist_g: Cached,
     ds_hold: [f32; 2],
+    dist_os: [oversample::Oversampler4; 2],
+    /// Delays matching the oversampler: crushed wet L/R, sub band L/R, dry L/R.
+    dist_lag: [oversample::Lag; 6],
+    /// DC blocker after the asymmetric shapers: last input and output per side.
+    dist_dc: [[f32; 2]; 2],
     ds_count: f32,
     band_lp: [[f32; 2]; FX_MODULES],
     cho_dl: [DelayLine; 2],
@@ -1048,6 +1055,9 @@ impl FxRack {
             dist_svf: [Svf::default(); 2],
             dist_g: Cached::NEW,
             ds_hold: [0.0; 2],
+            dist_os: [oversample::Oversampler4::NEW; 2],
+            dist_lag: [oversample::Lag::NEW; 6],
+            dist_dc: [[0.0; 2]; 2],
             ds_count: 0.0,
             band_lp: [[0.0; 2]; FX_MODULES],
             cho_dl: [
@@ -1115,6 +1125,9 @@ impl FxRack {
         self.band_lp = [[0.0; 2]; FX_MODULES];
         self.dist_svf = [Svf::default(); 2];
         self.ds_hold = [0.0; 2];
+        self.dist_os = [oversample::Oversampler4::NEW; 2];
+        self.dist_lag = [oversample::Lag::NEW; 6];
+        self.dist_dc = [[0.0; 2]; 2];
         for ch in 0..2 {
             self.hyp_dl[ch].clear();
             self.del_dl[ch].clear();
@@ -1360,27 +1373,54 @@ impl FxRack {
         } else {
             (0.0, xl, 0.0, xr)
         };
-        let (dl, dr) = if p.dist_type == DistType::Downsample {
-            let period = 1.0 + drive * 39.0;
-            self.ds_count += 1.0;
-            if self.ds_count >= period {
-                self.ds_count -= period;
-                self.ds_hold = [hi_l, hi_r];
+        let kind = p.dist_type;
+        let mut wet = match kind {
+            DistType::Downsample => {
+                let period = 1.0 + drive * 39.0;
+                self.ds_count += 1.0;
+                if self.ds_count >= period {
+                    self.ds_count -= period;
+                    self.ds_hold = [hi_l, hi_r];
+                }
+                [
+                    self.dist_lag[0].tick(self.ds_hold[0]),
+                    self.dist_lag[1].tick(self.ds_hold[1]),
+                ]
             }
-            (self.ds_hold[0], self.ds_hold[1])
-        } else {
-            (
-                apply_distortion(hi_l, p.dist_type, drive),
-                apply_distortion(hi_r, p.dist_type, drive),
-            )
+            // The crusher is meant to alias; it only takes the delay of the oversampled shapers.
+            DistType::Bitcrush => [
+                self.dist_lag[0].tick(apply_distortion(hi_l, kind, drive)),
+                self.dist_lag[1].tick(apply_distortion(hi_r, kind, drive)),
+            ],
+            _ => [
+                self.dist_os[0].process(hi_l, |v| apply_distortion(v, kind, drive)),
+                self.dist_os[1].process(hi_r, |v| apply_distortion(v, kind, drive)),
+            ],
         };
-        let (mut wet_l, mut wet_r) = (low_l + dl, low_r + dr);
+        let lopsided = matches!(
+            kind,
+            DistType::Tube | DistType::Diode | DistType::Asym | DistType::Rectify
+        );
+        let pole = 1.0 - TAU * DIST_DC_HZ / sr;
+        for ch in 0..2 {
+            let [x1, y1] = self.dist_dc[ch];
+            let y = if lopsided {
+                flush_denormal(wet[ch] - x1 + pole * y1)
+            } else {
+                wet[ch]
+            };
+            self.dist_dc[ch] = [wet[ch], y];
+            wet[ch] = y;
+        }
+        let (low_l, low_r) = (self.dist_lag[2].tick(low_l), self.dist_lag[3].tick(low_r));
+        let (dry_l, dry_r) = (self.dist_lag[4].tick(l), self.dist_lag[5].tick(r));
+        let (mut wet_l, mut wet_r) = (low_l + wet[0], low_r + wet[1]);
         if fmode == 2 {
             (wet_l, wet_r) = self.dist_filter(wet_l, wet_r, p);
         }
         (
-            l * (1.0 - p.dist_mix) + wet_l * p.dist_mix,
-            r * (1.0 - p.dist_mix) + wet_r * p.dist_mix,
+            dry_l * (1.0 - p.dist_mix) + wet_l * p.dist_mix,
+            dry_r * (1.0 - p.dist_mix) + wet_r * p.dist_mix,
         )
     }
 
@@ -2585,6 +2625,101 @@ mod tests {
         let mut p = FxParams::default();
         assert!(p.set_id(2113, 7.0) && p.get_id(2113) == Some(2.0));
         assert!(p.set_id(2114, 0.0) && p.get_id(2114) == Some(reverb::DECAY_MIN_S));
+    }
+
+    /// Power below 16 kHz that is not a harmonic of a 0.8 sine on bin 107 of 4096, and power at DC,
+    /// both in dB relative to the whole spectrum, measured on the twelfth window through `shape`.
+    fn alias_and_dc_db(mut shape: impl FnMut(f32) -> f32) -> (f32, f32) {
+        const N: usize = 4096;
+        const BIN: usize = 107;
+        let mut re = vec![0.0f32; N];
+        let mut im = vec![0.0f32; N];
+        for i in 0..N * 12 {
+            let x = 0.8 * (TAU * (BIN * i % N) as f32 / N as f32).sin();
+            let y = shape(x);
+            if i >= N * 11 {
+                let k = i - N * 11;
+                re[k] = y * (0.5 - 0.5 * (TAU * k as f32 / N as f32).cos());
+            }
+        }
+        crate::math::fft_in_place(&mut re, &mut im, false);
+        let pw: Vec<f64> = (0..=N / 2)
+            .map(|k| (re[k] as f64).powi(2) + (im[k] as f64).powi(2))
+            .collect();
+        let total: f64 = pw.iter().sum();
+        let harmonic = |k: usize| k < 4 || (1..20).any(|m| k.abs_diff(BIN * m) <= 3);
+        let top = (16_000.0 / SR * N as f32) as usize;
+        let alias: f64 = (0..top).filter(|&k| !harmonic(k)).map(|k| pw[k]).sum();
+        let dc: f64 = pw[..4].iter().sum();
+        let db = |v: f64| 10.0 * (v / total).max(1e-20).log10() as f32;
+        (db(alias), db(dc))
+    }
+
+    fn dist_rack(kind: DistType, drive: f32) -> impl FnMut(f32) -> f32 {
+        let mut p = bare();
+        p.dist_enabled = true;
+        p.dist_mix = 1.0;
+        p.dist_drive = drive;
+        p.dist_type = kind;
+        p.dist_split_hz = 20.0;
+        let mut rack = FxRack::new(SR);
+        move |x| rack.process_sample(x, x, &p, 0.0).0
+    }
+
+    #[test]
+    fn driven_shapers_alias_far_less_than_the_bare_curve() {
+        let (bare_hard, _) = alias_and_dc_db(|x| apply_distortion(x, DistType::HardClip, 0.8));
+        let (hard, _) = alias_and_dc_db(dist_rack(DistType::HardClip, 0.8));
+        assert!(bare_hard > -45.0, "bare hard clip aliases at {bare_hard:.1} dB");
+        assert!(hard < -55.0, "hard clip aliases at {hard:.1} dB");
+        assert!(hard < bare_hard - 18.0, "{hard:.1} dB against {bare_hard:.1} dB");
+        let (soft, _) = alias_and_dc_db(dist_rack(DistType::SoftClip, 0.8));
+        assert!(soft < -80.0, "soft clip aliases at {soft:.1} dB");
+        let (asym, _) = alias_and_dc_db(dist_rack(DistType::Asym, 0.8));
+        assert!(asym < -65.0, "asym aliases at {asym:.1} dB");
+    }
+
+    #[test]
+    fn asymmetric_shapers_leave_no_dc() {
+        for kind in [DistType::Tube, DistType::Diode, DistType::Asym, DistType::Rectify] {
+            let (_, dc) = alias_and_dc_db(dist_rack(kind, 0.8));
+            assert!(dc < -50.0, "{kind:?}: DC at {dc:.1} dB");
+        }
+        let (_, bare_dc) = alias_and_dc_db(|x| apply_distortion(x, DistType::Asym, 0.8));
+        assert!(bare_dc > -20.0, "the bare asym curve has DC at {bare_dc:.1} dB");
+    }
+
+    #[test]
+    fn distortion_keeps_dry_sub_and_wet_time_aligned() {
+        let lag = oversample::LATENCY;
+        let mut p = bare();
+        p.dist_enabled = true;
+        p.dist_type = DistType::Downsample;
+        p.dist_drive = 0.0;
+        p.dist_split_hz = 200.0;
+        for mix in [0.0, 0.5, 1.0] {
+            p.dist_mix = mix;
+            let out = render(&p, 4000);
+            for i in lag..4000 {
+                let want = input(i - lag);
+                assert!(
+                    (out[i].0 - want.0).abs() < 1e-5 && (out[i].1 - want.1).abs() < 1e-5,
+                    "mix {mix} sample {i}"
+                );
+            }
+        }
+        p.dist_type = DistType::HardClip;
+        p.dist_mix = 0.5;
+        p.dist_split_hz = 20.0;
+        let mut rack = FxRack::new(SR);
+        let sine = |k: f32| 0.5 * (TAU * 1000.0 * k / SR).sin();
+        for i in 0..4000 {
+            let (l, _) = rack.process_sample(sine(i as f32), sine(i as f32), &p, 0.0);
+            if i > 200 {
+                let want = 0.925 * sine((i - lag) as f32);
+                assert!((l - want).abs() < 1e-3, "sample {i}: {l} against {want}");
+            }
+        }
     }
 
     #[test]
