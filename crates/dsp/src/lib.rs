@@ -3609,7 +3609,13 @@ impl BassSynthEngine {
             return 0;
         };
         osc::cycle_preview(p, &self.wt_lib, out);
-        ((p.phase * out.len() as f32) as usize).min(out.len().saturating_sub(1))
+        self.osc_phase_mark(o, out.len())
+    }
+
+    /// Sample index of oscillator `o`'s note-start phase in a `len`-point cycle view.
+    pub fn osc_phase_mark(&self, o: usize, len: usize) -> usize {
+        let phase = self.osc_params.get(o).map_or(0.0, |p| p.phase);
+        ((phase * len as f32) as usize).min(len.saturating_sub(1))
     }
 
     /// Whether oscillator `o` shows its WARP Var fader: a warp slot is on Sync.

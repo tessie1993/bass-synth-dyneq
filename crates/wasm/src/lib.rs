@@ -210,6 +210,38 @@ pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, fr
     host.wt_preview.as_ptr()
 }
 
+/// The cycle oscillator `osc` plays through its warps at WT POS, `WT_PREVIEW` floats, for the 2D view.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_cycle_ptr(ptr: *mut WasmHost, osc: u32) -> *const f32 {
+    let host = &mut *ptr;
+    host.engine.osc_cycle_preview(osc as usize, &mut host.wt_preview);
+    host.wt_preview.as_ptr()
+}
+
+/// Point of that cycle where a note starts (PHASE).
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_phase_mark(ptr: *mut WasmHost, osc: u32) -> u32 {
+    (*ptr).engine.osc_phase_mark(osc as usize, WT_PREVIEW_LEN) as u32
+}
+
+/// 1 while oscillator `osc` shows its WARP Var fader.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_warp_var_shown(ptr: *mut WasmHost, osc: u32) -> u32 {
+    (*ptr).engine.warp_var_shown(osc as usize) as u32
+}
+
+/// SWAP WARPS on oscillator `osc`: (id, value) pairs into the ext buffer; returns the pair count.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_warp_swap(ptr: *mut WasmHost, osc: u32) -> usize {
+    let host = &mut *ptr;
+    let pairs = host.engine.warp_swap_changes(osc as usize);
+    for (k, &(id, v)) in pairs.iter().enumerate() {
+        host.ext_pcm[2 * k] = id as f32;
+        host.ext_pcm[2 * k + 1] = v;
+    }
+    pairs.len()
+}
+
 /// kind 0: 768 min/max pairs; kind 1: 64 x 24 spectrogram.
 #[no_mangle]
 pub unsafe extern "C" fn engine_sample_view_ptr(ptr: *mut WasmHost, bank: u32, kind: u32) -> *const f32 {

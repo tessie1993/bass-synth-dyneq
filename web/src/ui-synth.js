@@ -1543,18 +1543,29 @@ export function mountSynthUi(container, host) {
           ctx.stroke();
         }
       } else {
-        // 2D crisp waveform
-        const samples = host.getWavetablePreview(bank, activeFrame);
+        // 2D crisp waveform: a wavetable shows the cycle as it plays (warps included) and where a note starts
+        const samples = mode === 0 ? host.getOscCycle(o) : host.getWavetablePreview(bank, activeFrame);
+        const mark = mode === 0 ? host.oscPhaseMark(o) : -1;
+        let markX = -1;
         ctx.beginPath();
         for (let i = 0; i < samples.length; i++) {
           const x = 6 + (i / (samples.length - 1)) * (w - 12);
           const y = h * 0.5 - samples[i] * (h * 0.38);
+          if (i === mark) markX = x;
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
         ctx.strokeStyle = '#75c240';
         ctx.lineWidth = 2;
         ctx.stroke();
+        if (markX >= 0) {
+          ctx.strokeStyle = 'rgba(43, 166, 225, 0.6)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(markX, 0);
+          ctx.lineTo(markX, h);
+          ctx.stroke();
+        }
         if (mode === 2) {
           // Granular grain envelope markers
           ctx.strokeStyle = 'rgba(200, 221, 64, 0.55)';
@@ -1615,6 +1626,7 @@ export function mountSynthUi(container, host) {
       drawOscDisplay();
     });
     [pMode, pBank].forEach((id) => registerSync(id, syncMorph));
+    [pW1Mode, pW1Amt, pW2Mode, pW2Amt, pPhase, PARAM_ID.OSC_SYNC_VAR_BASE + o].forEach((id) => registerSync(id, drawOscDisplay));
     syncSource();
     syncMorph();
     oscDisplays.push(drawOscDisplay);
@@ -1664,12 +1676,33 @@ export function mountSynthUi(container, host) {
     w2Box.appendChild(makeSelect(pW2Mode, WARP_MODE_NAMES, 's2-warp-sel'));
     mountParamKnob(w2Box, pW2Amt, { label: 'WARP 2', size: 38, color: '#c8dd40' });
 
+    // SWAP WARPS and the Sync softness fader (shown while a slot is on Sync, as Rust decides)
+    const midBox = document.createElement('div');
+    midBox.className = 's2-warp-slot';
+    const swapBtn = document.createElement('button');
+    swapBtn.className = 's2-mini-btn';
+    swapBtn.textContent = 'SWAP';
+    swapBtn.title = 'Swap WARP 1 and WARP 2';
+    swapBtn.setAttribute('aria-label', `OSC ${'ABC'[o]} swap warps`);
+    swapBtn.addEventListener('click', () => host.oscWarpSwap(o));
+    midBox.appendChild(swapBtn);
+    const varBox = document.createElement('div');
+    mountParamKnob(varBox, PARAM_ID.OSC_SYNC_VAR_BASE + o, { label: 'VAR', size: 30, color: '#c8dd40' });
+    midBox.appendChild(varBox);
+    const syncWarpVar = () => {
+      varBox.hidden = !host.oscWarpVarShown(o);
+    };
+    [pW1Mode, pW2Mode].forEach((id) => registerSync(id, syncWarpVar));
+    oscDisplays.push(syncWarpVar);
+    syncWarpVar();
+
     const outBox = document.createElement('div');
     outBox.className = 's2-warp-slot s2-out-slot';
     mountParamKnob(outBox, pPan, { label: 'PAN', size: 38, color: '#2ba6e1' });
     mountParamKnob(outBox, pLvl, { label: 'LEVEL', size: 44, color: '#75c240' });
 
     warpRow.appendChild(w1Box);
+    warpRow.appendChild(midBox);
     warpRow.appendChild(w2Box);
     warpRow.appendChild(outBox);
     chassis.appendChild(warpRow);
