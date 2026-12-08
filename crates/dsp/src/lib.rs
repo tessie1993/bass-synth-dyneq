@@ -1275,6 +1275,7 @@ impl BassSynthEngine {
         };
         self.clip.panic();
         self.clip.clear_notes();
+        self.clip.clear_lanes();
     }
 
     /// Init minus the clip: what a factory preset starts from.
@@ -3843,6 +3844,7 @@ impl BassSynthEngine {
             1938 => self.clip_params.velo_trig = v >= 0.5,
             1939 => self.clip_params.note_gate = v >= 0.5,
             1940..=1999 => self.clip.notes[(id - 1940) as usize] = ClipNote::unpack(v),
+            5400..=5463 => self.clip.lanes[(id - 5400) as usize] = clip::LanePoint::unpack(v),
             5000 => {
                 self.clip_params.offset_quant = (v.max(0.0).round() as u8).min(clip::CLIP_OFFSET_TICKS.len() as u8 - 1)
             }
@@ -4402,6 +4404,7 @@ impl BassSynthEngine {
             1938 => self.clip_params.velo_trig as u8 as f32,
             1939 => self.clip_params.note_gate as u8 as f32,
             1940..=1999 => self.clip.notes[(id - 1940) as usize].pack(),
+            5400..=5463 => self.clip.lanes[(id - 5400) as usize].pack(),
             5000 => self.clip_params.offset_quant as f32,
             5010 => self.arp_params.pat.length as f32,
             5011 => self.arp_params.pat.mode as f32,

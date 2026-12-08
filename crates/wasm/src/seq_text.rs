@@ -2,7 +2,7 @@
 
 use crate::clips::SeqHost;
 use bass_synth_dsp::arp::PatAuto;
-use bass_synth_dsp::clip::{MODE_RANDOM, MODE_RAND_END};
+use bass_synth_dsp::clip::{LanePoint, MODE_RANDOM, MODE_RAND_END};
 use bass_synth_dsp::factory_arps::{RATE_NAMES, SHAPE_NAMES};
 use bass_synth_dsp::labels::{
     note_name, SEQ_CLIP_TIME, SEQ_KB_SPAN, SEQ_OFFSET_QUANT, SEQ_PAT_MODE, SEQ_STEP_MODE, SEQ_WRAP,
@@ -72,6 +72,18 @@ fn param_text(id: u32, v: f32) -> String {
                 0 => format!("{}%", a.vel),
                 s => format!("{}% strum {s:+}", a.vel),
             }
+        }
+        _ if (seq::CLIP_LANE_BASE..seq::CLIP_LANE_BASE + seq::CLIP_LANE_POINTS).contains(&id) => {
+            let p = LanePoint::unpack(v);
+            if !p.on {
+                return "-".to_string();
+            }
+            let at = position(p.tick as i32 / 2);
+            format!(
+                "Macro {} {at} {}",
+                p.lane + 1,
+                crate::lanes::lane_value_text(p.value as f32)
+            )
         }
         seq::ARP_SHIFT | seq::CLIP_TRANS | seq::KB_TRANSPOSE if n > 0 => format!("+{n}"),
         seq::BEND_DOWN => format!("-{n}"),
@@ -251,6 +263,11 @@ mod tests {
             "80% strum -3"
         );
         assert_eq!(param_text(seq::ARP_ACCENT, 0.5), "50");
+        assert_eq!(
+            param_text(seq::CLIP_LANE_BASE, LanePoint::new(18, 1, 127).pack()),
+            "Macro 2 0. 2. 1 100%"
+        );
+        assert_eq!(param_text(seq::CLIP_LANE_BASE + 3, 0.0), "-");
         assert_eq!(param_step(seq::ARP_ACCENT, 0.5, 1), 0.55);
     }
 

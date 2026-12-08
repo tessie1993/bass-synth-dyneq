@@ -1,7 +1,7 @@
 //! ARP and CLIP slot banks: 12 slots per bank, factory banks built from the factory arp and clip
 //! libraries, user banks and clips, the slot clipboard, clip note undo and a binary blob for storage.
 
-use crate::clip::{ClipNote, CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
+use crate::clip::{ClipNote, LanePoint, CLIP_MAX_SIXTEENTHS, CLIP_NOTES, LANE_MACROS, LANE_POINTS};
 use crate::factory_arps::{self, ARP_CATEGORIES};
 use crate::factory_clips::{self, CLIP_BANKS};
 use crate::miditools::SCALE_NAMES;
@@ -14,8 +14,11 @@ pub const CLIP_NOTE_BASE: u32 = 1940;
 /// Clip slot the clip parameters edit, and the clip module's TRIGGER MODE.
 pub const CLIP_SLOT_PARAM: u32 = 1514;
 pub const CLIP_TRIGGER_PARAM: u32 = 1515;
+/// First of the clip's macro lane point parameters.
+pub const CLIP_LANE_BASE: u32 = 5400;
 const HISTORY_MAX: usize = 100;
-/// The third layout: the clip TRIGGER MODE after the key, scale and preview slot.
+/// The third layout: clip slots carry their macro lane points; the clip TRIGGER MODE after the key, scale and
+/// preview slot.
 const BLOB_MAGIC: &[u8; 4] = b"SQB3";
 /// The second layout: no TRIGGER MODE.
 const BLOB_MAGIC_V2: &[u8; 4] = b"SQB2";
@@ -70,8 +73,8 @@ pub const CLIP_SET_DEFAULTS: [f32; CLIP_SET_N] = [
 ];
 const CLIP_LENGTH_AT: usize = 4;
 
-/// What the engine's rack holds of a clip slot that is not the selected one: settings, then notes.
-pub const CLIP_RACK_N: usize = CLIP_SET_N + CLIP_NOTES;
+/// What the engine's rack holds of a clip slot that is not the selected one: settings, notes, lane points.
+pub const CLIP_RACK_N: usize = CLIP_SET_N + CLIP_NOTES + LANE_POINTS;
 pub const CLIP_RACK_IDS: [u32; CLIP_RACK_N] = {
     let mut a = [0u32; CLIP_RACK_N];
     let mut i = 0;
@@ -82,6 +85,11 @@ pub const CLIP_RACK_IDS: [u32; CLIP_RACK_N] = {
     let mut k = 0;
     while k < CLIP_NOTES {
         a[CLIP_SET_N + k] = CLIP_NOTE_BASE + k as u32;
+        k += 1;
+    }
+    let mut k = 0;
+    while k < LANE_POINTS {
+        a[CLIP_SET_N + CLIP_NOTES + k] = CLIP_LANE_BASE + k as u32;
         k += 1;
     }
     a
@@ -146,6 +154,8 @@ pub struct ClipSlot {
     pub bpm: u16,
     pub set: [f32; CLIP_SET_N],
     pub notes: Vec<SlotNote>,
+    /// Macro lane points, by lane then tick.
+    pub lanes: Vec<LanePoint>,
 }
 
 impl Default for ClipSlot {
@@ -156,6 +166,7 @@ impl Default for ClipSlot {
             bpm: 0,
             set: CLIP_SET_DEFAULTS,
             notes: Vec::new(),
+            lanes: Vec::new(),
         }
     }
 }
@@ -182,8 +193,46 @@ impl ClipSlot {
     pub fn rack_values(&self) -> Vec<f32> {
         let mut v = self.set.to_vec();
         v.extend_from_slice(&self.packed());
+        v.extend_from_slice(&self.lane_packed());
         v
     }
+
+    /// The 64 lane point parameters.
+    pub fn lane_packed(&self) -> [f32; LANE_POINTS] {
+        let mut out = [0.0; LANE_POINTS];
+        for (o, p) in out.iter_mut().zip(&self.lanes) {
+            *o = p.pack();
+        }
+        out
+    }
+
+    /// Points of macro lane `lane` in tick order.
+    pub fn lane_points(&self, lane: u8) -> Vec<LanePoint> {
+        self.lanes.iter().filter(|p| p.lane == lane).copied().collect()
+    }
+
+    /// Replaces the points of macro lane `lane` with (tick, value) pairs, one point per tick (the first given
+    /// for a tick). Returns false, changing nothing, when the slot's lanes would need more than `LANE_POINTS`.
+    pub fn set_lane(&mut self, lane: u8, pts: &[(i32, i32)]) -> bool {
+        let lane = lane.min(LANE_MACROS as u8 - 1);
+        let mut mine: Vec<LanePoint> = pts.iter().map(|&(t, v)| LanePoint::new(t, lane as i32, v)).collect();
+        mine.sort_by_key(|p| p.tick);
+        mine.dedup_by_key(|p| p.tick);
+        if self.lanes.iter().filter(|p| p.lane != lane).count() + mine.len() > LANE_POINTS {
+            return false;
+        }
+        self.lanes.retain(|p| p.lane != lane);
+        self.lanes.extend(mine);
+        self.lanes = sorted_lanes(&self.lanes);
+        true
+    }
+}
+
+fn sorted_lanes(pts: &[LanePoint]) -> Vec<LanePoint> {
+    let mut v: Vec<LanePoint> = pts.iter().filter(|p| p.on).copied().collect();
+    v.sort_by_key(|p| (p.lane, p.tick));
+    v.truncate(LANE_POINTS);
+    v
 }
 
 fn sorted(notes: &[SlotNote]) -> Vec<SlotNote> {
@@ -313,6 +362,7 @@ fn clip_slot_of(c: &factory_clips::FactoryClip) -> ClipSlot {
         bpm: c.bpm.0,
         set,
         notes: sorted(&notes),
+        lanes: Vec::new(),
     }
 }
 
@@ -565,6 +615,12 @@ impl SeqBanks {
                     .enumerate()
                     .map(|(k, &x)| (CLIP_NOTE_BASE + k as u32, x)),
             );
+            v.extend(
+                s.lane_packed()
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &x)| (CLIP_LANE_BASE + k as u32, x)),
+            );
             v
         }
     }
@@ -580,12 +636,13 @@ impl SeqBanks {
         }
     }
 
-    /// Every parameter `pull` reads.
+    /// Every parameter `pull` reads; the clip notes come last.
     pub fn pull_ids() -> impl Iterator<Item = u32> {
         [ARP_SLOT_PARAM, CLIP_SLOT_PARAM, CLIP_TRIGGER_PARAM]
             .into_iter()
             .chain(ARP_IDS)
             .chain(CLIP_SET_IDS)
+            .chain((0..LANE_POINTS as u32).map(|k| CLIP_LANE_BASE + k))
             .chain((0..CLIP_NOTES as u32).map(|k| CLIP_NOTE_BASE + k))
     }
 
@@ -626,6 +683,15 @@ impl SeqBanks {
             self.clip.slots[c].notes = live;
             self.clip.modified = true;
             self.reset_history();
+            changed = true;
+        }
+        let lanes: Vec<LanePoint> = (0..LANE_POINTS as u32)
+            .map(|k| LanePoint::unpack(get(CLIP_LANE_BASE + k)))
+            .collect();
+        let lanes = sorted_lanes(&lanes);
+        if lanes != self.clip.slots[c].lanes {
+            self.clip.slots[c].lanes = lanes;
+            self.clip.modified = true;
             changed = true;
         }
         for (k, &id) in CLIP_SET_IDS.iter().enumerate() {
@@ -697,6 +763,29 @@ impl SeqBanks {
         c.set_notes(notes);
         self.clip.modified = true;
         self.commit();
+    }
+
+    // ---- macro lanes of the active clip ----
+
+    /// Replaces macro lane `lane` of the active clip with (tick, value) points; false when they do not fit.
+    pub fn set_lane(&mut self, lane: u8, pts: &[(i32, i32)]) -> bool {
+        let ok = self.active_clip_mut().set_lane(lane, pts);
+        self.clip.modified |= ok;
+        ok
+    }
+
+    /// A macro move recorded at `tick`: the lane's point on that tick is replaced, or one is added.
+    pub fn record_lane(&mut self, lane: u8, tick: i32, value: i32) -> bool {
+        let at = tick.clamp(0, 255);
+        let mut pts: Vec<(i32, i32)> = self
+            .active_clip()
+            .lane_points(lane)
+            .iter()
+            .filter(|p| p.tick as i32 != at)
+            .map(|p| (p.tick as i32, p.value as i32))
+            .collect();
+        pts.insert(0, (at, value));
+        self.set_lane(lane, &pts)
     }
 
     // ---- single user clips ----
@@ -829,6 +918,10 @@ fn put_clip(w: &mut Vec<u8>, s: &ClipSlot) {
     for n in &s.notes {
         w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
     }
+    w.push(s.lanes.len() as u8);
+    for p in &s.lanes {
+        w.extend_from_slice(&[p.tick, p.lane, p.value]);
+    }
 }
 fn put_bank<T>(w: &mut Vec<u8>, b: &Bank<T>, f: fn(&mut Vec<u8>, &T)) {
     put_str(w, &b.name);
@@ -915,12 +1008,21 @@ fn get_clip(r: &mut Rd) -> Option<ClipSlot> {
             q[3] & 128 != 0,
         ));
     }
+    let mut lanes = Vec::new();
+    if r.ver >= 3 {
+        let n = r.u8()? as usize;
+        for _ in 0..n {
+            let q = r.take(3)?;
+            lanes.push(LanePoint::new(q[0] as i32, q[1] as i32, q[2] as i32));
+        }
+    }
     Some(ClipSlot {
         name,
         genre,
         bpm,
         set,
         notes: sorted(&notes),
+        lanes: sorted_lanes(&lanes),
     })
 }
 fn get_bank<T: Clone + Default>(r: &mut Rd, f: fn(&mut Rd) -> Option<T>) -> Option<Bank<T>> {
@@ -1039,6 +1141,26 @@ mod tests {
     }
 
     #[test]
+    fn lanes_fit_sixty_four_points_and_pack_by_lane_then_tick() {
+        let mut c = ClipSlot::default();
+        assert!(c.set_lane(3, &[(16, 127), (0, 0), (16, 5)]));
+        assert!(c.set_lane(1, &[(4, 64)]));
+        let order: Vec<(u8, u8, u8)> = c.lanes.iter().map(|p| (p.lane, p.tick, p.value)).collect();
+        assert_eq!(order, [(1, 4, 64), (3, 0, 0), (3, 16, 127)]);
+        let packed = c.lane_packed();
+        assert_eq!(LanePoint::unpack(packed[1]), LanePoint::new(0, 3, 0));
+        assert_eq!(packed[3], 0.0);
+        let many: Vec<(i32, i32)> = (0..62).map(|t| (t, t)).collect();
+        assert!(!c.set_lane(5, &many), "65 points do not fit");
+        assert_eq!(c.lanes.len(), 3, "a refused lane changes nothing");
+        assert!(c.set_lane(5, &many[..61]));
+        assert_eq!(c.lanes.len(), LANE_POINTS);
+        assert!(c.set_lane(3, &[]));
+        assert!(c.lane_points(3).is_empty());
+        assert_eq!(c.rack_values().len(), CLIP_RACK_N);
+    }
+
+    #[test]
     fn muted_notes_stay_in_the_slot_but_not_in_the_engine() {
         let mut c = ClipSlot::default();
         c.set_notes(&[note(4, 40), SlotNote { m: true, ..note(0, 30) }, note(8, 41)]);
@@ -1105,6 +1227,10 @@ mod tests {
         b.clip_key = 4;
         b.clip_scale = 7;
         b.clip_trigger = 1;
+        assert!(b.record_lane(2, 8, 100));
+        assert!(b.record_lane(2, 24, 10));
+        assert!(b.record_lane(2, 8, 90), "a second move on a tick replaces the first");
+        assert_eq!(b.active_clip().lane_points(2).len(), 2);
         let blob = b.to_blob();
         assert_eq!(&blob[..4], b"SQB3");
         let c = SeqBanks::from_blob(&blob).unwrap();
@@ -1148,16 +1274,27 @@ mod tests {
         w
     }
 
-    /// The second layout, written the way it was before the clip TRIGGER MODE was stored.
+    /// The second layout, written the way it was before clip slots held macro lanes and the clip TRIGGER
+    /// MODE was stored.
     fn v2_blob(b: &SeqBanks) -> Vec<u8> {
+        fn clip(w: &mut Vec<u8>, s: &ClipSlot) {
+            put_str(w, &s.name);
+            put_str(w, &s.genre);
+            put_u16(w, s.bpm);
+            put_f32s(w, &s.set);
+            w.push(s.notes.len() as u8);
+            for n in &s.notes {
+                w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
+            }
+        }
         let mut w = b"SQB2".to_vec();
         put_bank(&mut w, &b.arp, put_arp);
-        put_bank(&mut w, &b.clip, put_clip);
+        put_bank(&mut w, &b.clip, clip);
         put_list(&mut w, &b.user_arp, put_arp);
-        put_list(&mut w, &b.user_clip, put_clip);
+        put_list(&mut w, &b.user_clip, clip);
         put_u16(&mut w, b.user_clips.len() as u16);
         for c in &b.user_clips {
-            put_clip(&mut w, c);
+            clip(&mut w, c);
         }
         w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
         w

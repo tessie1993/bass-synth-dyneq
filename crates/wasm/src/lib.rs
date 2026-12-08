@@ -11,6 +11,7 @@ mod env;
 mod formats;
 mod ids;
 mod keys;
+mod lanes;
 mod lfo;
 mod library;
 

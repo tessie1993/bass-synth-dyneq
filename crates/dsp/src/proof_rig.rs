@@ -398,6 +398,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
         1934 => Some(29),
         3500..=3535 => Some(30),
         1514 | 1515 => Some(31),
+        5400..=5463 => Some(12),
         _ => None,
     }
 }

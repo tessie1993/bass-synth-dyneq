@@ -1,15 +1,15 @@
 //! Loads bank slots into the engine. The writer remembers what it wrote, so the engine's change
 //! notifications for those values are not mistaken for edits made on the engine.
 
-use crate::clip::CLIP_NOTES;
-use crate::seqbank::{SeqBanks, SlotNote, ARP_IDS, CLIP_NOTE_BASE};
+use crate::clip::{CLIP_NOTES, LANE_POINTS};
+use crate::seqbank::{SeqBanks, SlotNote, ARP_IDS, CLIP_LANE_BASE, CLIP_NOTE_BASE};
 use crate::BassSynthEngine;
 
 /// `SlotWriter::param_changed`: an arp setting went to the bank.
 pub const CHANGED_ARP: u32 = 1;
 /// A clip setting went to the bank.
 pub const CHANGED_CLIP: u32 = 2;
-/// A clip note parameter changed on the engine: the bank has to pull the notes.
+/// A clip note or macro lane parameter changed on the engine: the bank has to pull them.
 pub const CHANGED_NOTES: u32 = 3;
 
 #[derive(Clone, Debug, Default)]
@@ -60,7 +60,9 @@ impl SlotWriter {
                 return 0;
             }
         }
-        if (CLIP_NOTE_BASE..CLIP_NOTE_BASE + CLIP_NOTES as u32).contains(&id) {
+        if (CLIP_NOTE_BASE..CLIP_NOTE_BASE + CLIP_NOTES as u32).contains(&id)
+            || (CLIP_LANE_BASE..CLIP_LANE_BASE + LANE_POINTS as u32).contains(&id)
+        {
             return CHANGED_NOTES;
         }
         if !banks.edit(id, v) {

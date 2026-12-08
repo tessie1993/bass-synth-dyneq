@@ -1466,3 +1466,82 @@ fn under_poly_a_slot_selected_away_plays_on_until_stop_ends_every_slot() {
     run(&mut e, TICK);
     assert_eq!(ons(&e, t1, SRC_CLIP), [(0, 60)], "slot 1 comes back with its notes");
 }
+
+// ---- clip macro lanes ----
+
+fn lane_point(e: &mut BassSynthEngine, k: u32, tick: i32, lane: i32, value: i32) {
+    e.set_param(5400 + k, clip::LanePoint::new(tick, lane, value).pack());
+}
+
+#[test]
+fn a_macro_lane_ramps_between_points_jumps_back_on_the_loop_and_holds_after_stop() {
+    let mut e = eng();
+    set_clip(&mut e, 8, &[(0, 1, 60)]);
+    lane_point(&mut e, 0, 0, 1, 0);
+    lane_point(&mut e, 1, 16, 1, 127);
+    e.set_param(11, 0.9);
+    let t0 = play(&mut e);
+    run(&mut e, 1);
+    let mut got = vec![e.get_param(11)];
+    for _ in 1..20 {
+        run(&mut e, TICK);
+        got.push(e.get_param(11));
+    }
+    for (t, v) in got.iter().enumerate() {
+        let want = (t % 16) as f32 / 16.0;
+        assert!((v - want).abs() < 1e-5, "tick {t}: macro 2 at {v}, want {want}");
+    }
+    assert_eq!(
+        ons(&e, t0, SRC_CLIP),
+        [(0, 60), (TICK * 16, 60)],
+        "the notes play as before"
+    );
+    let last = e.get_param(11);
+    e.set_param(8, 0.0);
+    run(&mut e, TICK * 4);
+    assert_eq!(e.get_param(11), last, "stop leaves the macro where the lane put it");
+    e.set_param(11, 0.25);
+    run(&mut e, TICK);
+    assert_eq!(e.get_param(11), 0.25, "the knob takes over once the clip is stopped");
+}
+
+#[test]
+fn a_static_clip_sends_its_lane_values_once_and_other_lanes_stay_untouched() {
+    let mut e = eng();
+    set_clip(&mut e, 4, &[(0, 1, 60)]);
+    lane_point(&mut e, 0, 0, 2, 100);
+    lane_point(&mut e, 1, 6, 2, 20);
+    e.set_param(1933, clip::MODE_STATIC as f32);
+    e.set_param(10, 0.4);
+    play(&mut e);
+    run(&mut e, TICK * 7);
+    assert!((e.get_param(12) - 100.0 / 127.0).abs() < 1e-6);
+    assert_eq!(e.get_param(10), 0.4, "a lane without points leaves its macro alone");
+    e.set_param(12, 0.1);
+    run(&mut e, TICK * 4);
+    assert_eq!(e.get_param(12), 0.1, "static sends once per launch");
+}
+
+#[test]
+fn slots_playing_together_each_drive_their_own_macro_lanes() {
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(1515, 1.0);
+    lane_point(&mut e, 0, 0, 0, 127);
+    let at = |id: u32| crate::seqbank::CLIP_RACK_IDS.iter().position(|&x| x == id).unwrap();
+    let mut v = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+    v.resize(crate::seqbank::CLIP_RACK_N, 0.0);
+    v[at(1930)] = 4.0;
+    v[at(1936)] = 0.0;
+    v[at(1940)] = ClipNote::new(0, 1, 70, 1.0).pack();
+    v[at(5400)] = clip::LanePoint::new(0, 3, 0).pack();
+    v[at(5401)] = clip::LanePoint::new(8, 3, 127).pack();
+    assert!(e.clip_rack_write(2, &v));
+    e.set_param(10, 0.2);
+    e.set_param(13, 0.2);
+    play(&mut e);
+    assert!(e.clip_launch(2, true));
+    run(&mut e, TICK * 4 + 1);
+    assert_eq!(e.get_param(10), 1.0, "the selected slot's lane holds MACRO 1 up");
+    assert!((e.get_param(13) - 0.5).abs() < 1e-6, "slot 3 ramps MACRO 4");
+}

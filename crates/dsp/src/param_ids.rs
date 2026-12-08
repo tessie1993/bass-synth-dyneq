@@ -368,12 +368,16 @@ pub mod seq {
         ARP_VEL_HI = 5021 => "Arp Velocity High",
         ARP_PAT_NOTE_BASE = 5100 => "Arp Pattern Note 1",
         ARP_PAT_LANE_BASE = 5200 => "Arp Pattern Lane 1",
+        CLIP_LANE_BASE = 5400 => "Clip Macro Point 1",
         CLIP_PLAY = 8 => "Pattern Play",
     }
 
     // Sizes the pages lay out by.
     offsets! { LIMITS:
         CLIP_NOTES = 60,
+        CLIP_LANE_POINTS = 64,
+        CLIP_LANE_MACROS = 8,
+        CLIP_LANE_VALUE_MAX = 127,
         SLOTS = 12,
         ARP_PAT_NOTES = 64,
         ARP_PAT_STEPS = 64,
@@ -439,6 +443,11 @@ mod tests {
         assert_eq!(seq::CLIP_NOTE_BASE, crate::seqbank::CLIP_NOTE_BASE);
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
         assert_eq!(seq::CLIP_NOTES as usize, crate::clip::CLIP_NOTES);
+        assert_eq!(seq::CLIP_LANE_BASE, crate::seqbank::CLIP_LANE_BASE);
+        assert_eq!(seq::CLIP_LANE_POINTS as usize, crate::clip::LANE_POINTS);
+        assert_eq!(seq::CLIP_LANE_MACROS as usize, crate::clip::LANE_MACROS);
+        assert_eq!(seq::CLIP_LANE_VALUE_MAX, crate::clip::LANE_VALUE_MAX as u32);
+        assert_eq!(crate::clip::LANE_MACROS, crate::modulation::NUM_MACROS);
         assert_eq!(seq::SLOTS as usize, crate::seqbank::SLOTS);
         assert_eq!(seq::ARP_PAT_NOTES as usize, crate::arp::PAT_NOTES);
         assert_eq!(seq::ARP_PAT_STEPS as usize, crate::arp::PAT_STEPS);

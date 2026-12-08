@@ -872,6 +872,10 @@ fn arp_clip(t: &mut Table) {
         let (lo, hi) = (-crate::arp::PAT_AUTO_MAX, crate::arp::PAT_AUTO_MAX);
         t.int(5200 + n, format!("Arp Pattern Lane {}", n + 1), lo, hi, "");
     }
+    for n in 0..crate::clip::LANE_POINTS as u32 {
+        let max = crate::clip::LANE_POINT_MAX;
+        t.int(5400 + n, format!("Clip Macro Point {}", n + 1), 0.0, max, "");
+    }
     t.toggle(3500, "Arp Lane On");
     t.int(3501, "Arp Lane Length", 1.0, 32.0, "");
     for n in 0..32 {

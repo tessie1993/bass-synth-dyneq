@@ -5,7 +5,7 @@ use crate::BassSynthEngine;
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 46] = [
+const PARAM_RANGES: [(u32, u32); 47] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -52,6 +52,7 @@ const PARAM_RANGES: [(u32, u32); 46] = [
     (5010, 5021),
     (5100, 5163),
     (5200, 5263),
+    (5400, 5463),
     (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
 ];
 
@@ -99,6 +100,7 @@ impl BassSynthEngine {
         (self.arp_params.key_lo, self.arp_params.key_hi) = (0, 127);
         (self.arp_params.vel_lo, self.arp_params.vel_hi) = (1, 127);
         self.clip_params.offset_quant = crate::clip::ClipParams::default().offset_quant;
+        self.clip.clear_lanes();
         self.osc_coarse_st = [0.0; 3];
         if !self.mod_locked {
             for slot in &mut self.mod_slots[32..] {

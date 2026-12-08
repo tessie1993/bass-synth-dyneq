@@ -2,7 +2,8 @@
 //! other slots. The host writes each slot's notes and settings into the rack; the selected slot plays from
 //! the clip parameters as before.
 
-use crate::clip::{Clip, ClipOut, ClipParams};
+use crate::clip::{Clip, ClipOut, ClipParams, LANE_MACROS};
+use crate::modulation::NUM_MACROS;
 use crate::seqbank::{self, SLOTS};
 use crate::{seqlog, BassSynthEngine};
 
@@ -58,11 +59,13 @@ impl BassSynthEngine {
         let p = self.clip_params;
         let mut parked = Clip::default();
         parked.notes = self.clip.notes;
+        parked.lanes = self.clip.lanes;
         if self.clip_trigger == TRIGGER_POLY || self.clip_rack[k].is_active() {
             self.clip.drop_keys(&p);
             parked = self.clip;
             let mut next = self.clip_rack[k];
             next.notes = self.clip.notes;
+            next.lanes = self.clip.lanes;
             self.clip = next;
         }
         self.clip_rack[a] = parked;
@@ -111,7 +114,7 @@ impl BassSynthEngine {
         }
     }
 
-    /// Notes of one clip player to the voices (through the arp when it is on).
+    /// Notes of one clip player to the voices (through the arp when it is on), and its macro lanes.
     pub(crate) fn clip_events(&mut self, out: &ClipOut) {
         for k in 0..out.n_off {
             self.clip_note_off(out.offs[k]);
@@ -119,6 +122,25 @@ impl BassSynthEngine {
         for k in 0..out.n_on {
             let (n, vel) = out.ons[k];
             self.clip_note_on(n, vel);
+        }
+        self.lane_macros(out.macro_mask, &out.macros);
+    }
+
+    /// Automation moves a macro as its knob would: the value is the macro's until the knob or a lane moves it
+    /// again, and every matrix row from the macro follows it.
+    pub(crate) fn lane_macros(&mut self, mask: u8, vals: &[f32; LANE_MACROS]) {
+        if mask == 0 {
+            return;
+        }
+        for (i, &v) in vals.iter().enumerate().take(NUM_MACROS) {
+            if mask & (1u8 << i) == 0 {
+                continue;
+            }
+            let v = v.clamp(0.0, 1.0);
+            if self.macros[i] != v {
+                self.macros[i] = v;
+                self.notices.push(10 + i as u32);
+            }
         }
     }
 

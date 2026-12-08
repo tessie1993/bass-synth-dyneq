@@ -33,6 +33,85 @@ pub const SPAN_OFFSET: u8 = 3;
 /// KB SPAN Offset step per key in 1/32 ticks: 1/32, 1/16, 1/8, 1/4, 1/2, 1 bar.
 pub const CLIP_OFFSET_TICKS: [i32; 6] = [1, 2, 4, 8, 16, 32];
 
+/// Breakpoints a clip's macro lanes share, the lanes (MACRO 1-8) and the top of a point's value.
+pub const LANE_POINTS: usize = 64;
+pub const LANE_MACROS: usize = 8;
+pub const LANE_VALUE_MAX: u8 = 127;
+/// Largest packed lane point.
+pub const LANE_POINT_MAX: f32 = 262_144.0;
+
+/// A breakpoint of a clip's macro lanes: MACRO `lane + 1` at `value` / 127 on 1/32 tick `tick`. A lane ramps
+/// from point to point and holds its first value before the first point and its last after the last.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LanePoint {
+    pub tick: u8,
+    pub lane: u8,
+    pub value: u8,
+    /// false marks an empty slot.
+    pub on: bool,
+}
+
+impl LanePoint {
+    pub fn new(tick: i32, lane: i32, value: i32) -> Self {
+        Self {
+            tick: tick.clamp(0, 255) as u8,
+            lane: lane.clamp(0, LANE_MACROS as i32 - 1) as u8,
+            value: value.clamp(0, LANE_VALUE_MAX as i32) as u8,
+            on: true,
+        }
+    }
+
+    /// 0 = empty, otherwise 1 + tick | lane<<8 | value<<11; the largest is 2^18, exact in an f32.
+    pub fn pack(&self) -> f32 {
+        if !self.on {
+            return 0.0;
+        }
+        let v = self.tick as u32
+            | ((self.lane.min(LANE_MACROS as u8 - 1) as u32) << 8)
+            | ((self.value.min(LANE_VALUE_MAX) as u32) << 11);
+        (v + 1) as f32
+    }
+
+    pub fn unpack(v: f32) -> Self {
+        if !(v >= 1.0) || v > LANE_POINT_MAX {
+            return Self::default();
+        }
+        let v = v as u32 - 1;
+        Self {
+            tick: (v & 255) as u8,
+            lane: ((v >> 8) & 7) as u8,
+            value: ((v >> 11) & 127) as u8,
+            on: true,
+        }
+    }
+}
+
+/// Value (0..=1) of macro lane `lane` at tick `t`, or None when the lane has no points. Of two points on one
+/// tick the later in the list wins.
+pub fn lane_value(points: &[LanePoint], lane: u8, t: f32) -> Option<f32> {
+    let mut before: Option<LanePoint> = None;
+    let mut after: Option<LanePoint> = None;
+    for p in points.iter().filter(|p| p.on && p.lane == lane) {
+        if p.tick as f32 <= t {
+            if before.map_or(true, |b| p.tick >= b.tick) {
+                before = Some(*p);
+            }
+        } else if after.map_or(true, |a| p.tick < a.tick) {
+            after = Some(*p);
+        }
+    }
+    let v = match (before, after) {
+        (Some(b), Some(a)) => {
+            let k = (t - b.tick as f32) / (a.tick as f32 - b.tick as f32);
+            b.value as f32 + (a.value as f32 - b.value as f32) * k
+        }
+        (Some(b), None) => b.value as f32,
+        (None, Some(a)) => a.value as f32,
+        (None, None) => return None,
+    };
+    Some(v / LANE_VALUE_MAX as f32)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipNote {
     /// Start in 1/32 notes from the clip start (0..=127).
@@ -168,6 +247,9 @@ pub struct ClipOut {
     pub n_off: usize,
     pub ons: [(u8, f32); CLIP_POLY],
     pub n_on: usize,
+    /// Macros the lanes moved on this tick (bit per MACRO) and their values.
+    pub macro_mask: u8,
+    pub macros: [f32; LANE_MACROS],
 }
 
 impl Default for ClipOut {
@@ -177,6 +259,8 @@ impl Default for ClipOut {
             n_off: 0,
             ons: [(0, 0.0); CLIP_POLY],
             n_on: 0,
+            macro_mask: 0,
+            macros: [0.0; LANE_MACROS],
         }
     }
 }
@@ -366,6 +450,10 @@ impl Default for Head {
 #[derive(Clone, Copy, Debug)]
 pub struct Clip {
     pub notes: [ClipNote; CLIP_NOTES],
+    /// Macro lane breakpoints; the lead copy of the clip plays them.
+    pub lanes: [LanePoint; LANE_POINTS],
+    /// Value each lane last sent, -1 before the first.
+    lane_sent: [f32; LANE_MACROS],
     heads: [Head; CLIP_KEYS],
     lead: usize,
     transport: bool,
@@ -387,6 +475,8 @@ impl Default for Clip {
     fn default() -> Self {
         Self {
             notes: [ClipNote::default(); CLIP_NOTES],
+            lanes: [LanePoint::default(); LANE_POINTS],
+            lane_sent: [-1.0; LANE_MACROS],
             heads: [Head::default(); CLIP_KEYS],
             lead: 0,
             transport: false,
@@ -433,6 +523,26 @@ impl Clip {
 
     pub fn clear_notes(&mut self) {
         self.notes = [ClipNote::default(); CLIP_NOTES];
+    }
+
+    pub fn clear_lanes(&mut self) {
+        self.lanes = [LanePoint::default(); LANE_POINTS];
+    }
+
+    /// Lane values at tick `t` that differ from what the lanes last sent.
+    fn send_lanes(&mut self, t: i32, out: &mut ClipOut) {
+        if !self.lanes.iter().any(|p| p.on) {
+            return;
+        }
+        for lane in 0..LANE_MACROS {
+            if let Some(v) = lane_value(&self.lanes, lane as u8, t as f32) {
+                if v != self.lane_sent[lane] {
+                    self.lane_sent[lane] = v;
+                    out.macro_mask |= 1u8 << lane;
+                    out.macros[lane] = v;
+                }
+            }
+        }
     }
 
     /// Build notes from the old 16th-step format: note < 0 is a rest, velocity 0 ties the previous note.
@@ -732,6 +842,7 @@ impl Clip {
     pub fn tick(&mut self, p: &ClipParams, bpm: f32, sr: f32, song_beats: f64, rng: &mut Rng, out: &mut ClipOut) {
         out.n_off = 0;
         out.n_on = 0;
+        out.macro_mask = 0;
         let mut i = 0;
         while i < self.n_play {
             self.playing[i].1 -= 1.0;
@@ -793,6 +904,9 @@ impl Clip {
             if self.heads[h].restart_pending && !self.heads[h].waiting {
                 self.heads[h].restart_pending = false;
                 self.heads[h].started = true;
+                if h == self.lead {
+                    self.lane_sent = [-1.0; LANE_MACROS];
+                }
                 self.release_head(h, out);
                 let mut start = (p.offset as i32 * 2).min(len_t - 1);
                 if self.heads[h].start != 0 {
@@ -812,6 +926,9 @@ impl Clip {
                 if p.mode == MODE_STATIC {
                     if self.heads[h].ph.played_ticks == 0 {
                         self.fire(p, h, 0, len_t, base, true, out);
+                        if h == self.lead {
+                            self.send_lanes(0, out);
+                        }
                         self.heads[h].ph.played_ticks = 1;
                     }
                     if h == self.lead {
@@ -821,6 +938,7 @@ impl Clip {
                 } else {
                     if h == self.lead {
                         self.position = t as f32;
+                        self.send_lanes(t, out);
                     }
                     self.fire(p, h, t, len_t, base, false, out);
                     self.heads[h].frac += tick_len;
@@ -894,6 +1012,30 @@ mod tests {
         assert_eq!(ClipNote::new(127, 64, 127, 1.0).pack(), 16_777_216.0);
         assert_eq!(ClipNote::unpack(0.0).len, 0);
         assert_eq!(ClipNote::default().pack(), 0.0);
+    }
+
+    #[test]
+    fn lane_points_pack_exactly_and_ramp_between_points() {
+        for p in [
+            LanePoint::new(0, 0, 0),
+            LanePoint::new(255, 7, 127),
+            LanePoint::new(37, 3, 64),
+        ] {
+            assert_eq!(LanePoint::unpack(p.pack()), p);
+        }
+        assert_eq!(LanePoint::new(255, 7, 127).pack(), LANE_POINT_MAX);
+        assert!(!LanePoint::unpack(0.0).on);
+        assert!(!LanePoint::unpack(LANE_POINT_MAX + 1.0).on);
+        let pts = [
+            LanePoint::new(4, 1, 0),
+            LanePoint::new(12, 1, 127),
+            LanePoint::new(0, 2, 50),
+        ];
+        assert_eq!(lane_value(&pts, 1, 0.0), Some(0.0), "held before the first point");
+        assert_eq!(lane_value(&pts, 1, 8.0), Some(0.5));
+        assert_eq!(lane_value(&pts, 1, 20.0), Some(1.0), "held after the last point");
+        assert_eq!(lane_value(&pts, 2, 99.0), Some(50.0 / 127.0));
+        assert_eq!(lane_value(&pts, 0, 3.0), None);
     }
 
     #[test]
