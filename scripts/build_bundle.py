@@ -47,6 +47,7 @@ MODULE_ORDER = [
     "ui-pages.js",
     "conv-ir.js",
     "ui-fx.js",
+    "ui-multisample.js",
     "ui-synth.js",
     "ui-eq.js",
     "ui-keyboard.js",
