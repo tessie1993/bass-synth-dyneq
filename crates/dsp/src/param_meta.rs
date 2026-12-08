@@ -238,6 +238,12 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (164, "Bypass All MAIN", "", false, Bool),
     (165, "Bypass All BUS 1", "", false, Bool),
     (166, "Bypass All BUS 2", "", false, Bool),
+    (167, "Comp Mode", "", false, Enum),
+    (168, "Comp Knee", "dB", false, Float),
+    (170, "Multiband Mode", "", false, Enum),
+    (171, "Multiband Threshold", "dB", false, Float),
+    (172, "Multiband Down Ratio", "", false, Float),
+    (173, "Multiband Up Ratio", "", false, Float),
 ];
 
 /// Sidechain fields per module: (name, step, unit, log, kind); ranges come from `SC_DEFS`.

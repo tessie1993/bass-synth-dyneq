@@ -21,7 +21,7 @@ pub const FX_ON_IDS: [u32; 13] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 14
 /// The output stage (mono-below 287, splitter crossover 1431) and the dynamic EQ keys are not part of it.
 pub fn fx_rack_owned(id: u32) -> bool {
     let sc_end = SC_ID_BASE + (SC_MODULES * SC_STRIDE) as u32 - 1;
-    matches!(id, 270..=286 | 1400..=1410 | 1420..=1430 | 1440..=1484 | 2000..=2166) || (SC_ID_BASE..=sc_end).contains(&id)
+    matches!(id, 270..=286 | 1400..=1410 | 1420..=1430 | 1440..=1484 | 2000..=2173) || (SC_ID_BASE..=sc_end).contains(&id)
 }
 
 /// Value of an owned rack param in an empty rack (every module off).
@@ -49,7 +49,7 @@ pub fn fx_rack_default(id: u32) -> f32 {
     }
 }
 
-const OWNED_RANGES: [(u32, u32); 6] = [(270, 286), (1400, 1410), (1420, 1430), (1440, 1484), (2000, 2166), (2600, 2807)];
+const OWNED_RANGES: [(u32, u32); 6] = [(270, 286), (1400, 1410), (1420, 1430), (1440, 1484), (2000, 2173), (2600, 2807)];
 
 impl BassSynthEngine {
     pub(crate) fn fx_rack_reset_owned(&mut self) {

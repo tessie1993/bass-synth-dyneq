@@ -135,6 +135,8 @@ pub const FX_PRE_DELAY_DIV: [&str; 6] = [
     "1/64", "1/32", "1/16", "1/8", "1/4", "1/2",
 ];
 pub const FX_REVERB_TYPE: [&str; 3] = ["Room", "Plate", "Hall"];
+pub const FX_COMP_MODE: [&str; 3] = ["Classic", "Modern", "Limiter"];
+pub const FX_MULTIBAND_MODE: [&str; 2] = ["Classic", "Modern"];
 pub const FX_RATE_DIV: [&str; 7] = [
     "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars",
 ];
@@ -198,6 +200,8 @@ pub const LISTS: &[LabelList] = &[
     list("FX_PRE_DELAY_DIV", 2151, &FX_PRE_DELAY_DIV),
     list("FX_RATE_DIV", 2153, &FX_RATE_DIV),
     list("FX_REVERB_TYPE", 2113, &FX_REVERB_TYPE),
+    list("FX_COMP_MODE", 2167, &FX_COMP_MODE),
+    list("FX_MULTIBAND_MODE", 2170, &FX_MULTIBAND_MODE),
     list("MIX_CHANNEL", 0, &MIX_CHANNEL_NAMES),
     list("SEQ_SHAPE", 1900, &SHAPE_NAMES),
     list("SEQ_RANGE_SHAPE", 1908, &SEQ_RANGE_SHAPE),
