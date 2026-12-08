@@ -94,10 +94,11 @@ pub unsafe extern "C" fn formats_bundle_write(job: *mut FormatsJob) -> usize {
     let mut tables = Vec::new();
     for (i, line) in meta.lines().enumerate().take(j.bufs.len()) {
         let f: Vec<&str> = line.splitn(6, ',').collect();
-        let [osc, frames, cycle, sized, interp, name] = f[..] else {
+        let &[osc, frames, cycle, sized, interp, name] = f.as_slice() else {
             continue;
         };
-        let (Ok(osc), Ok(frames), Ok(cycle)) = (osc.parse(), frames.parse(), cycle.parse()) else {
+        let (Ok(osc), Ok(frames), Ok(cycle)) = (osc.parse::<usize>(), frames.parse::<usize>(), cycle.parse::<usize>())
+        else {
             continue;
         };
         tables.push(Carried {

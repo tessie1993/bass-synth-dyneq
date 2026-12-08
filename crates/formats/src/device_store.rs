@@ -41,7 +41,7 @@ fn item_param(o: usize) -> u32 {
 }
 
 fn whole(v: f32) -> Option<u32> {
-    (v >= 0.0 && v < 4_294_967_040.0).then(|| (v + 0.5) as u32)
+    (0.0..4_294_967_040.0).contains(&v).then(|| (v + 0.5) as u32)
 }
 
 /// The patch text of bare patch text or a patch file.
