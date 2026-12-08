@@ -848,7 +848,7 @@ fn uni_offset(mode: u8, u: f32, rand: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct UniVoice {
     u: f32,
     detune: f32,
@@ -858,7 +858,7 @@ struct UniVoice {
     power: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Unison {
     n: usize,
     center: (usize, usize),
@@ -1209,6 +1209,10 @@ impl Corners {
 pub struct OscState {
     phases: [f32; MAX_UNISON],
     uni_rand: [f32; MAX_UNISON],
+    uni_key: [u32; 8],
+    uni_gen: u32,
+    uni: Unison,
+    uni_v: [UniVoice; MAX_UNISON],
     sample_pos: [f32; MAX_UNISON],
     region_pos: [f64; MAX_UNISON],
     region_dir: [f64; MAX_UNISON],
@@ -1285,6 +1289,10 @@ impl OscState {
         Self {
             phases: [0.0; MAX_UNISON],
             uni_rand: [0.0; MAX_UNISON],
+            uni_key: [u32::MAX; 8],
+            uni_gen: 0,
+            uni: Unison::default(),
+            uni_v: [UniVoice::default(); MAX_UNISON],
             sample_pos: [0.0; MAX_UNISON],
             region_pos: [0.0; MAX_UNISON],
             region_dir: [1.0; MAX_UNISON],
@@ -1345,6 +1353,7 @@ impl OscState {
             for r in self.uni_rand.iter_mut().take(n) {
                 *r = rng.next_bipolar();
             }
+            self.uni_gen = self.uni_gen.wrapping_add(1);
         }
         self.place(params, rng);
         self.placed = place_key(params);
@@ -1373,6 +1382,29 @@ impl OscState {
     }
 
     /// Where each unison voice starts in the sample region.
+    /// Unison layout (detune ratios, pans, gains) rebuilt only when a setting it depends on changes.
+    #[inline(always)]
+    fn unison(&mut self, params: &OscParams) -> Unison {
+        let key = [
+            params.unison as u32,
+            params.uni_mode as u32 | (params.stack as u32) << 8,
+            params.detune.to_bits(),
+            params.blend.to_bits(),
+            params.spread.to_bits(),
+            params.uni_range.to_bits(),
+            self.uni_gen,
+            0,
+        ];
+        if key != self.uni_key {
+            self.uni_key = key;
+            self.uni = Unison::new(params);
+            for v in 0..self.uni.n {
+                self.uni_v[v] = self.uni.voice(params, v, self.uni_rand[v]);
+            }
+        }
+        self.uni
+    }
+
     fn place(&mut self, params: &OscParams, rng: &mut Rng) {
         let n = params.unison.clamp(1, MAX_UNISON);
         let (start, end) = sample_region(params);
@@ -1593,21 +1625,22 @@ impl OscState {
             (self.wt_smooth - step).max(goal)
         };
         let smooth = self.wt_smooth;
-        let uni = Unison::new(params);
+        let uni = self.unison(params);
         // True FM modulates instantaneous frequency before phase integration
         let fm = fm_mult(params, w1, w2, xm, 3.5);
 
         let mut taps = [VoiceTap::default(); MAX_UNISON];
         let mut norm = 0.0_f32;
         for (v, tap) in taps.iter_mut().enumerate().take(uni.n) {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let uv = self.uni_v[v];
             let mut voice_freq = freq * uv.detune * fm;
             if params.stack != 0 {
                 voice_freq = (voice_freq * uv.stack).min(sample_rate * 0.45);
             }
             let inc = voice_freq / sample_rate;
             let raw_p = self.phases[v];
-            self.phases[v] = (raw_p + inc).rem_euclid(1.0);
+            let next = raw_p + inc;
+            self.phases[v] = next - next.floor();
             *tap = VoiceTap {
                 p: raw_p,
                 inc,
@@ -1687,12 +1720,12 @@ impl OscState {
         let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / len as f64;
         let legacy = params.smp_loop == SampleLoop::Scan && !params.smp_reverse && params.scan >= 0.0;
         let xfade = if legacy { None } else { self.xfade_of(params) };
-        let uni = Unison::new(params);
+        let uni = self.unison(params);
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         let mut norm = 0.0_f32;
         for v in 0..uni.n {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let uv = self.uni_v[v];
             let vrate = rate * uv.detune * uv.stack;
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
@@ -1873,12 +1906,12 @@ impl OscState {
             };
             step[li] = (pitch_hz / midi_to_hz(z.root_pitch()) * smp.rate * dt * fm) as f64;
         }
-        let uni = Unison::new(params);
+        let uni = self.unison(params);
         let (mut sum_l, mut sum_r, mut norm) = (0.0_f32, 0.0_f32, 0.0_f32);
         let mut sounding = false;
         let released = self.ms.released;
         for v in 0..uni.n {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let uv = self.uni_v[v];
             norm += uv.power;
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
@@ -2169,7 +2202,7 @@ impl OscState {
         };
         self.playhead = playhead.map_or(-1.0, |p| p as f32);
         let (period, len_base) = Self::grain_timing(params, sample_rate);
-        let uni = Unison::new(params);
+        let uni = self.unison(params);
         // Grain pitch follows the note; the tempo lock moves the playhead only
         let speed = sample_speed(params, freq, base_freq, sample_lib, sample_rate) as f64;
 
@@ -2179,7 +2212,7 @@ impl OscState {
                 let mut age = period;
                 while age < len_base {
                     for v in 0..uni.n {
-                        let uv = uni.voice(params, v, self.uni_rand[v]);
+                        let uv = self.uni_v[v];
                         self.spawn_grain(params, &uv, ph, speed, len_base, age, rng);
                     }
                     age += period;
@@ -2211,7 +2244,7 @@ impl OscState {
                 }
                 if self.grain_pending[v] < 1.0 {
                     self.grain_pending[v] = -1.0;
-                    let uv = uni.voice(params, v, self.uni_rand[v]);
+                    let uv = self.uni_v[v];
                     self.spawn_grain(params, &uv, ph, speed, len_base, 0.0, rng);
                 } else {
                     self.grain_pending[v] -= 1.0;
@@ -2298,7 +2331,7 @@ impl OscState {
         let manual = params.smp_loop == SampleLoop::Scan;
         let step = scan_step(params, freq, buf_len, sample_rate);
         let xfade = if manual { None } else { self.xfade_of(params) };
-        let uni = Unison::new(params);
+        let uni = self.unison(params);
         let fm = fm_mult(params, w1, w2, xm, 3.5).abs();
         let fc = 20.0 * 1000.0_f32.powf(params.spec_cut.clamp(0.0, 1.0));
         let mix = params.spec_mix.clamp(0.0, 1.0);
@@ -2310,7 +2343,7 @@ impl OscState {
         let mut max_freq = 0.0_f32;
         let mut norm = 0.0_f32;
         for v in 0..uni.n {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let uv = self.uni_v[v];
             norm += uv.power;
             let pos = if manual {
                 let off = (self.region_pos[v] - if self.region_dir[v] < 0.0 { end } else { start }).abs();
