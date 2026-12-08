@@ -1103,6 +1103,81 @@ export class BassSynthAudioEngine {
     return true;
   }
 
+  // --- Multisample instruments (crates/dsp/src/multisample.rs) and patch assets (asset_ref.rs) ---
+  // Starts instrument `osc` from its zone records (21 floats each); resolves with the zones kept.
+  msBegin(osc, zones, samples, hash, name) {
+    const h = String(hash || '').padStart(16, '0');
+    const hi = parseInt(h.slice(0, 8), 16) >>> 0;
+    const lo = parseInt(h.slice(8, 16), 16) >>> 0;
+    const nameBytes = _aeBytes(name).subarray(0, 256);
+    const data = Float32Array.from(zones || []);
+    const call = _aeCall('engine_ms_begin', [osc | 0, data.length, samples | 0, hi, lo, nameBytes.length], {
+      put: [{ to: 'ext', data }, { to: 'text', data: nameBytes }],
+    });
+    return this._call([call], { ask: true }).then((r) => r[0]);
+  }
+
+  // Room for sample `index`: resolves false when the instrument's memory cap would be passed.
+  msSampleBegin(osc, index, frames, channels, rate, int16) {
+    const call = _aeCall('engine_ms_sample_begin', [osc | 0, index | 0, frames | 0, channels | 0, Number(rate) || 0, int16 ? 1 : 0]);
+    return this._call([call], { ask: true, quiet: true }).then((r) => r[0] > 0);
+  }
+
+  // One chunk of interleaved frames from frame `at`; resolves with the frames the sample holds.
+  msSampleData(osc, index, at, chunk) {
+    const call = _aeCall('engine_ms_sample_data', [osc | 0, index | 0, at | 0, chunk.length], { put: [{ to: 'ext', data: chunk }] });
+    return this._call([call], { ask: true, quiet: true }).then((r) => r[0]);
+  }
+
+  msProgress(osc) {
+    return this._call([_aeCall('engine_ms_progress', [osc | 0])], { ask: true, quiet: true }).then((r) => r[0]);
+  }
+
+  msLastZone(osc) {
+    return this._call([_aeCall('engine_ms_last_zone', [osc | 0])], { ask: true, quiet: true }).then((r) => r[0]);
+  }
+
+  // [{ lokey, hikey, lovel, hivel, loaded }] of the instrument of `osc`.
+  msZoneView(osc) {
+    const call = _aeCall('engine_ms_zone_view', [osc | 0], { out: 'ext', mul: 5 });
+    return this._call([call], { ask: true, quiet: true }).then((r) => {
+      const d = r[0].data;
+      const out = [];
+      for (let i = 0; i + 5 <= d.length; i += 5) out.push({ lokey: d[i], hikey: d[i + 1], lovel: d[i + 2], hivel: d[i + 3], loaded: d[i + 4] > 0 });
+      return out;
+    });
+  }
+
+  // Min / max pairs of a zone's playback region, or null while its sample has not arrived.
+  msZoneWave(osc, zone, cols) {
+    const call = _aeCall('engine_ms_zone_wave', [osc | 0, zone | 0, cols | 0], { out: 'ext', len: 2 * (cols | 0) });
+    return this._call([call], { ask: true, quiet: true }).then((r) => (r[0].r > 0 ? r[0].data : null));
+  }
+
+  // Switch to Single Sample: the last zone played becomes the oscillator's sample.
+  msToSingleSample(osc) {
+    return this._bulk([_aeCall('hist_push', ['E']), _aeCall('engine_ms_to_single_sample', [osc | 0])]).then((r) => r[1] > 0);
+  }
+
+  // [{ slot, kind, hash, state, name }] for every asset slot the engine holds or a patch named.
+  assetReport() {
+    return this._call([_aeCall('engine_asset_report', [], { out: 'text' })], { ask: true, quiet: true }).then((r) =>
+      _aeText(r[0].data)
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [slot, kind, hash, state, name] = line.split('\t');
+          return { slot, kind, hash, state, name };
+        })
+    );
+  }
+
+  // Names the asset in a slot ('tun', 'noise', 'wt0'..'wt3', 'ms0'..'ms2').
+  nameAsset(slot, name) {
+    const data = _aeBytes(`${slot}\t${String(name || '').slice(0, 96)}`);
+    this._call([_aeCall('engine_asset_name', [data.length], { put: [{ to: 'text', data }] })], { quiet: true });
+  }
+
   // Tuning-file offsets (128 semitone values) or null to clear.
   setTuning(offsets) {
     if (!this._port) return false;
@@ -1535,6 +1610,8 @@ export class BassSynthAudioEngine {
     calls.push(_aeCall('hist_locks_reapply', ['E']), _aeCall('engine_all_notes_off'));
     const r = await this._bulk(calls);
     if (r[at] !== 1) throw new Error('Not a Bass Synth patch');
+    // Assets the patch names by hash are found in the device store (asset-import.js)
+    this._emit('patch-assets');
   }
 
   async loadPatchText(text) {
@@ -1618,7 +1695,12 @@ export class BassSynthAudioEngine {
     const put = [{ to: 'file', data: name }, { to: 'ext', data: locks }];
     const call = _aeCall('patch_file_write', [name.length, this._presetIndex >>> 0, locks.length], { put, out: 'file' });
     const r = await this._call([call], { ask: true, quiet: true });
-    return _aeText(r[0].data);
+    const text = _aeText(r[0].data);
+    try {
+      const head = JSON.parse(text);
+      if (typeof head.selfContained === 'boolean') this._emit('patch-exported', { selfContained: head.selfContained, needs: head.needs || [] });
+    } catch (_) { /* the file is written either way */ }
+    return text;
   }
 
   async importJson(str) {

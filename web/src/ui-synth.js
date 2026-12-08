@@ -2,6 +2,7 @@
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
+import { MULTISAMPLE_MODE, createInstrumentView, instrumentLabel, openInstrumentMenu } from './ui-multisample.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
 import {
   ASSET_ACCEPT,
@@ -20,6 +21,7 @@ import {
 import {
   PARAM_ID,
   PARAM_META,
+  engineLabels,
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
@@ -984,7 +986,9 @@ export function mountSynthUi(container, engine) {
     sourceBtn.className = 's2-source-btn';
     sourceBtn.title = 'Open the content browser';
     sourceBtn.setAttribute('aria-label', `${oscLabels[o]} source browser`);
-    sourceBtn.addEventListener('click', () => openContentBrowser(content, engine, o));
+    sourceBtn.addEventListener('click', () =>
+      Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE ? openInstrumentMenu(engine, o) : openContentBrowser(content, engine, o)
+    );
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 's2-mini-btn';
@@ -1012,17 +1016,27 @@ export function mountSynthUi(container, engine) {
       const names = m === 1 || m === 2 ? SAMPLE_BANK_NAMES : WT_BANK_NAMES;
       for (let i = 0; i < bankSel.options.length; i++) bankSel.options[i].textContent = names[i];
       // A file dropped on the oscillator becomes what it plays: a sample in sample modes, else a wavetable
-      card.dataset.assetTarget = String(m === 1 || m === 2 ? ASSET_TARGET.SAMPLE : ASSET_TARGET.WAVETABLE);
+      card.dataset.assetTarget = String(m === 1 || m === 2 ? ASSET_TARGET.SAMPLE : m === MULTISAMPLE_MODE ? ASSET_TARGET.PAGE : ASSET_TARGET.WAVETABLE);
     };
     registerSync(pMode, syncBankNames);
     syncBankNames();
 
     const pSmp = (k) => PARAM_ID.OSC_SAMPLE_BASE + o * PARAM_ID.OSC_SAMPLE_STRIDE + k;
     const syncSource = () => {
+      if (Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE) {
+        instrumentLabel(engine, o).then((lab) => {
+          sourceBtn.textContent = lab.text;
+          sourceBtn.dataset.state = lab.state;
+        });
+        return;
+      }
       const lab = content.label(o);
       sourceBtn.textContent = lab.text;
       sourceBtn.dataset.state = lab.state;
     };
+    onAssetChange((kind) => {
+      if (kind === 'instrument-progress' || kind === 'instrument') syncSource();
+    });
     [pMode, pBank, pSmp(10), pSmp(11)].forEach((id) => registerSync(id, syncSource));
 
     const importBar = document.createElement('div');
@@ -1225,7 +1239,7 @@ export function mountSynthUi(container, engine) {
     const syncSmpBars = () => {
       const m = Math.round(engine.getParam(pMode));
       const loop = Math.round(engine.getParam(pSmp(2)));
-      smpBar.hidden = !(m === 1 || m === 4);
+      smpBar.hidden = m !== 1;
       smpRange.hidden = smpBar.hidden || loop === 0;
       rangeInputs.forEach(({ k, cell }) => {
         cell.hidden = (k === 3 || k === 4) && loop < 2;
@@ -1234,6 +1248,34 @@ export function mountSynthUi(container, engine) {
     registerSync(pMode, syncSmpBars);
     registerSync(pSmp(2), syncSmpBars);
     syncSmpBars();
+
+    // Multisample: envelope OVERRIDE, DELAY (tempo SYNC and division), A H D S R, VEL TRACK, RAND, TIMBRE
+    const pMs = (k) => PARAM_ID.OSC_MS_BASE + o * PARAM_ID.OSC_MS_STRIDE + k;
+    const msBar = document.createElement('div');
+    msBar.className = 's2-smp-bar s2-ms-bar';
+    const msOverride = makeToggle(pMs(0), 'OVERRIDE', 's2-smp-toggle');
+    msOverride.title = 'Use these envelope knobs instead of the envelopes in the SFZ file';
+    const msSync = makeToggle(pMs(2), 'SYNC', 's2-smp-toggle');
+    msSync.title = 'DELAY in tempo divisions';
+    const msDiv = makeSelect(pMs(3), engineLabels('FX_DELAY_DIV'), 's2-smp-loop');
+    msDiv.setAttribute('aria-label', `${oscLabels[o]} multisample delay division`);
+    msBar.append(msOverride, msSync, msDiv);
+    const msEnv = document.createElement('div');
+    msEnv.className = 's2-knob-grid s2-ms-env';
+    [[1, 'DELAY'], [4, 'A'], [5, 'H'], [6, 'D'], [7, 'S'], [8, 'R']].forEach(([k, label]) => mountParamKnob(msEnv, pMs(k), { label, size: 34, color: '#c8dd40' }));
+    const msKnobs = document.createElement('div');
+    msKnobs.className = 's2-knob-grid s2-ms-knobs';
+    [[9, 'VEL TRACK'], [10, 'RAND'], [11, 'TIMBRE']].forEach(([k, label]) => mountParamKnob(msKnobs, pMs(k), { label, size: 38, color: '#75c240' }));
+    card.append(msBar, msEnv, msKnobs);
+    const syncMs = () => {
+      const on = Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE;
+      msBar.hidden = !on;
+      msEnv.hidden = !on || engine.getParam(pMs(0)) < 0.5;
+      msKnobs.hidden = !on;
+      msDiv.hidden = engine.getParam(pMs(2)) < 0.5;
+    };
+    [pMode, pMs(0), pMs(2)].forEach((id) => registerSync(id, syncMs));
+    syncMs();
 
     // Pitch row (OCT / SEM / FIN / CRS)
     const pitchRow = document.createElement('div');
@@ -1288,6 +1330,15 @@ export function mountSynthUi(container, engine) {
     wtBadge.className = 's2-wt-badge';
     wtWrap.appendChild(wtBadge);
     card.appendChild(wtWrap);
+    // Multisample: the zone map (last note's zone lit), a tap shows that zone's waveform
+    const isMs = () => Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE;
+    const msView = createInstrumentView(engine, o, () => drawOscDisplay(), () => isMs() && card.isConnected);
+    wtCanvas.addEventListener('click', () => {
+      if (isMs()) msView.toggleWave();
+    });
+    registerSync(pMode, () => {
+      if (isMs()) msView.refresh();
+    });
 
     const drawOscDisplay = () => {
       const ctx = wtCanvas.getContext('2d');
@@ -1322,6 +1373,10 @@ export function mountSynthUi(container, engine) {
         ctx.fillStyle = 'rgba(142, 158, 173, 0.45)';
         ctx.font = '600 11px ui-monospace, monospace';
         ctx.fillText('BYPASSED', 10, 20);
+        return;
+      }
+      if (mode === MULTISAMPLE_MODE) {
+        msView.draw(ctx, w, h);
         return;
       }
 

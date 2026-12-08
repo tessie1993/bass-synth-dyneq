@@ -5,7 +5,7 @@
 
 import { openSheet } from './ui-shell.js';
 import { PARAM_ID } from './params.js';
-import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile } from './file-store.js';
+import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile, storeWriteBytes, storeReadBytes } from './file-store.js';
 import { storeImportedItem } from './ref-preset-import.js';
 
 // Where audio goes (the engine's Target codes).
@@ -29,6 +29,7 @@ export const WT_MODE_SPLIT = 10;
 
 export const ASSET_ACCEPT = Object.freeze({
   audio: 'audio/*,.wav,.aif,.aiff,.aifc,.flac,.zip',
+  instrument: '.sfz,.sfzh,.wav,.aif,.aiff,.aifc,.flac,.zip',
   table: 'audio/*,image/png,.wav,.aif,.aiff,.aifc,.flac,.png,.txt,.zip',
 });
 
@@ -36,6 +37,7 @@ const _AI_LIBS = {
   wavetable: { dir: 'user-tables/', base: 900000, max: 949999 },
   sample: { dir: 'user-samples/', base: 950000, max: 999999 },
   noise: { dir: 'user-noises/', base: 0, max: 1e9 },
+  instrument: { dir: 'user-instruments/', base: 0, max: 1e9 },
 };
 const _AI_NOISE_KEY = 'bass-synth-noise-sample-v1';
 const _AI_TUNING_KEY = 'bass-synth-tuning-v1';
@@ -98,8 +100,14 @@ async function _aiAdd(kind, entry, chans, rate) {
 export async function removeUserItem(kind, id) {
   const lib = _AI_LIBS[kind];
   if (!lib) return;
-  const list = (await userLibrary(kind)).filter((e) => e.id !== id);
+  const all = await userLibrary(kind);
+  const gone = all.find((e) => e.id === id);
+  const list = all.filter((e) => e.id !== id);
   await storeRemoveFile(`${lib.dir}${id}`).catch(() => {});
+  if (kind === 'instrument' && gone) {
+    await storeRemoveFile(`${lib.dir}${id}.zones`).catch(() => {});
+    for (let k = 0; k < (gone.samples || []).length; k++) await storeRemoveFile(`${lib.dir}${id}.${k}`).catch(() => {});
+  }
   await _aiSaveList(kind, list);
 }
 
@@ -140,6 +148,8 @@ export function currentNoiseId() {
 export async function selectNoise(engine, id) {
   const r = await readUserPcm('noise', id);
   if (!r || !r.chans.length || !engine.loadNoiseSample(r.chans, r.rate)) return false;
+  const entry = (await userLibrary('noise')).find((e) => e.id === id);
+  if (entry) engine.nameAsset('noise', entry.name);
   try {
     globalThis.localStorage.setItem(_AI_NOISE_KEY, String(id));
   } catch (_) { /* the noise still plays */ }
@@ -169,11 +179,205 @@ export function currentTuning() {
 // rec: { name, offsets } or null for equal temperament.
 export function useTuning(engine, rec) {
   engine.setTuning(rec ? rec.offsets : null);
+  if (rec) engine.nameAsset('tun', rec.name || 'Tuning');
   try {
     if (rec) globalThis.localStorage.setItem(_AI_TUNING_KEY, JSON.stringify({ name: rec.name, offsets: Array.from(rec.offsets) }));
     else globalThis.localStorage.removeItem(_AI_TUNING_KEY);
   } catch (_) { /* the tuning still applies */ }
   _aiNotify('tuning');
+}
+
+// --- Multisample instruments: stored per device, loaded into an oscillator a chunk at a time ---
+const _AI_CHUNK = 32768;
+let _aiInst = null;
+const _aiLoading = new Map();
+
+// The imported instruments as a "User imports" pack: [{ id, name, category, zones, samples, ... }].
+export async function userInstrumentPack() {
+  const items = (await userLibrary('instrument')).filter((e) => e.complete);
+  return { id: 980, slug: 'user-instruments', kind: 'instrument', name: 'User imports', user: true, licence: 'your own files', source: 'imported', items };
+}
+
+async function _aiInstrumentHead(info, zones) {
+  const lib = _AI_LIBS.instrument;
+  const list = (await userLibrary('instrument')).slice();
+  const same = list.find((e) => e.hash === info.hash && e.complete);
+  const result = { ...info, stored: { kind: 'instrument', id: same ? same.id : 0 } };
+  if (same) {
+    _aiInst = null;
+    result.notes = [...(info.notes || []), 'already imported on this device: the stored copy is used'];
+    return result;
+  }
+  const id = list.reduce((m, e) => Math.max(m, e.id), lib.base) + 1;
+  await storeWritePcm(`${lib.dir}${id}.zones`, [zones], 0);
+  const entry = { id, name: info.name, category: info.category, hash: info.hash, zones: info.zones, bytes: info.bytes, seconds: info.seconds, samples: [], complete: false };
+  list.push(entry);
+  await _aiSaveList('instrument', list);
+  result.stored.id = id;
+  _aiInst = { info, entry, metas: [], result };
+  if (!info.samples) await _aiInstrumentDone();
+  return result;
+}
+
+async function _aiInstrumentDone() {
+  const run = _aiInst;
+  _aiInst = null;
+  const list = (await userLibrary('instrument')).map((e) => (e.id === run.entry.id ? { ...run.entry, samples: run.metas, complete: true } : e));
+  await _aiSaveList('instrument', list);
+}
+
+// One sample of the instrument being stored: 16-bit where the source was, else float.
+async function _aiInstrumentSample(info, pcm) {
+  const run = _aiInst;
+  if (!run || info.instrument !== run.info.hash) return;
+  const meta = { rate: info.rate, channels: info.channels, frames: info.frames, int16: !!info.int16 };
+  if (info.error || !pcm) {
+    meta.frames = 0;
+    run.result.dropped = [...(run.result.dropped || []), `${info.path}: ${info.error || 'not read'}`];
+  } else {
+    const data = meta.int16 ? Int16Array.from(pcm, (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32768)))) : pcm;
+    await storeWriteBytes(`${_AI_LIBS.instrument.dir}${run.entry.id}.${info.index}`, data);
+  }
+  run.metas[info.index] = meta;
+  if (info.index + 1 >= info.of) await _aiInstrumentDone();
+}
+
+// Loading progress of the instrument of oscillator `osc` (0..1), or null when none is loading.
+export function instrumentProgress(osc) {
+  return _aiLoading.has(osc) ? _aiLoading.get(osc) : null;
+}
+
+// Loads a stored instrument into oscillator `osc` and switches it to Multisample: the zone table at
+// once, then each sample in chunks, one message each, so the audio thread never copies much at a
+// time; zones play as their samples complete. Resolves with what was left out.
+export async function useInstrument(engine, osc, id) {
+  const lib = _AI_LIBS.instrument;
+  const entry = (await userLibrary('instrument')).find((e) => e.id === id && e.complete);
+  if (!entry) return false;
+  const z = await storeReadPcm(`${lib.dir}${id}.zones`);
+  if (!z || !z.chans.length) return false;
+  const left = [];
+  _aiLoading.set(osc, 0);
+  _aiNotify('instrument-progress');
+  try {
+    await engine.msBegin(osc, z.chans[0], entry.samples.length, entry.hash, entry.name);
+    engine.setParam(PARAM_ID.OSC_A_MODE + 20 * osc, 4, false);
+    const total = entry.samples.reduce((a, m) => a + (m.frames || 0) * (m.channels || 1), 0) || 1;
+    let done = 0;
+    for (let k = 0; k < entry.samples.length; k++) {
+      const m = entry.samples[k];
+      if (!m || !m.frames) continue;
+      const buf = await storeReadBytes(`${lib.dir}${id}.${k}`);
+      if (!buf || !(await engine.msSampleBegin(osc, k, m.frames, m.channels, m.rate, m.int16))) {
+        left.push(k);
+        done += m.frames * m.channels;
+        continue;
+      }
+      const src = m.int16 ? new Int16Array(buf) : new Float32Array(buf);
+      const step = _AI_CHUNK - (_AI_CHUNK % m.channels);
+      for (let at = 0; at < src.length; at += step) {
+        const part = src.subarray(at, at + step);
+        await engine.msSampleData(osc, k, at / m.channels, m.int16 ? Float32Array.from(part, (v) => v / 32768) : part);
+        done += part.length;
+        _aiLoading.set(osc, done / total);
+        _aiNotify('instrument-progress');
+      }
+    }
+  } finally {
+    _aiLoading.delete(osc);
+    _aiNotify('instrument-progress');
+  }
+  return { left };
+}
+
+// Resolvers other modules register for asset kinds they own (e.g. 'impulse'): fn(engine, entry) -> bool.
+const _aiResolvers = {};
+export function registerAssetResolver(kind, fn) {
+  _aiResolvers[kind] = fn;
+}
+
+const _AI_FALLBACK = {
+  instrument: 'the built-in multisample banks play instead',
+  noise: 'the NOISE Sample type is silent',
+  wavetable: 'a saw table plays instead',
+  tuning: 'equal temperament',
+  impulse: 'the module passes the signal dry',
+};
+
+async function _aiFind(kind, ref) {
+  const list = await userLibrary(kind);
+  return list.find((e) => e.hash === ref.hash && e.complete !== false) || list.find((e) => !e.hash && e.name === ref.name) || null;
+}
+
+// After a patch loads: every asset it names by hash that the engine does not hold is looked up in the
+// device store and loaded; what is not there stays missing and is listed by name. Resolves with those.
+export async function resolvePatchAssets(engine) {
+  const missing = (await engine.assetReport()).filter((r) => r.state === 'missing');
+  const still = [];
+  for (const r of missing) {
+    let ok = false;
+    try {
+      if (r.kind === 'instrument') {
+        const e = await _aiFind('instrument', r);
+        if (e) ok = !!(await useInstrument(engine, Number(r.slot.slice(2)), e.id));
+      } else if (r.kind === 'noise') {
+        const e = await _aiFind('noise', r);
+        if (e) ok = await selectNoise(engine, e.id);
+      } else if (r.kind === 'wavetable') {
+        const s = Number(r.slot.slice(2));
+        const e = await _aiFind('wavetable', r);
+        if (e && s === 0) {
+          const p = await readUserPcm('wavetable', e.id);
+          if (p && p.chans.length) {
+            engine.setUserWavetable(p.chans[0]);
+            ok = true;
+          }
+        } else if (e && _aiHandlers.wavetable) {
+          await _aiHandlers.wavetable(s - 1, { id: e.id, name: e.name, category: e.category, frames: 16, frameLength: 1024 });
+          ok = true;
+        }
+      } else if (_aiResolvers[r.kind]) {
+        ok = !!(await _aiResolvers[r.kind](engine, r));
+      }
+    } catch (_) {
+      ok = false;
+    }
+    if (ok) engine.nameAsset(r.slot, r.name);
+    else still.push(r);
+  }
+  if (still.length) {
+    const box = document.createElement('div');
+    box.className = 'rpi-report';
+    const head = document.createElement('div');
+    head.className = 'rpi-stat';
+    head.textContent = 'This patch names imported files this device does not have. Import them (same files) and load the patch again.';
+    box.appendChild(head);
+    for (const r of still) {
+      const line = document.createElement('div');
+      line.className = 'rpi-stat is-error';
+      line.textContent = `${r.name} (${r.kind}): missing, ${_AI_FALLBACK[r.kind] || 'nothing plays in its place'}`;
+      box.appendChild(line);
+    }
+    openSheet({ title: 'MISSING ASSETS', content: box });
+  }
+  return still;
+}
+
+// After a patch file export that is not self-contained: what the file needs from the device it is loaded on.
+export function showPatchNeeds(needs) {
+  const box = document.createElement('div');
+  box.className = 'rpi-report';
+  const head = document.createElement('div');
+  head.className = 'rpi-stat';
+  head.textContent = 'This patch file is not self-contained: it names these imported files by content, and the device that loads it needs them imported too.';
+  box.appendChild(head);
+  for (const n of needs || []) {
+    const line = document.createElement('div');
+    line.className = 'rpi-stat';
+    line.textContent = `${n.name} (${n.kind})`;
+    box.appendChild(line);
+  }
+  openSheet({ title: 'PATCH FILE SAVED', content: box });
 }
 
 // --- Picking and dropping files ---
@@ -257,8 +461,13 @@ async function _aiStore(engine, item) {
   const { info, bufs } = item;
   try {
     switch (info.kind) {
+      case 'instrument':
+        return await _aiInstrumentHead(info, bufs[0]);
+      case 'instrument-sample':
+        await _aiInstrumentSample(info, bufs[0]);
+        return null;
       case 'wavetable': {
-        const id = await _aiAdd('wavetable', { name: info.name, category: info.category, frames: info.frames, mode: info.mode }, [bufs[0]], 44100);
+        const id = await _aiAdd('wavetable', { name: info.name, category: info.category, frames: info.frames, mode: info.mode, hash: info.hash }, [bufs[0]], 44100);
         return { ...info, stored: { kind: 'wavetable', id } };
       }
       case 'sample': {
@@ -267,7 +476,7 @@ async function _aiStore(engine, item) {
         return { ...info, stored: { kind: 'sample', id, root: info.root } };
       }
       case 'noise': {
-        const entry = { name: info.name, category: info.category, rate: info.rate, channels: info.channels };
+        const entry = { name: info.name, category: info.category, rate: info.rate, channels: info.channels, hash: info.hash };
         const id = await _aiAdd('noise', entry, bufs.slice(0, 2), info.rate);
         return { ...info, stored: { kind: 'noise', id } };
       }
@@ -294,14 +503,16 @@ export async function runAssetImport(engine, files, opts = {}, onProgress = () =
   const list = Array.from(files || []).map(_aiItem).filter((it) => it.file);
   // Cycle-length text files first, so the audio after them finds them
   list.sort((a, b) => Number(_aiIsText(b)) - Number(_aiIsText(a)));
-  // Single-cycle files make one table together: queue them all before reading
-  const together = Number(opts.mode) === 9;
+  // Single-cycle files make one table together, and an SFZ file needs the audio it names: queue them
+  // all before reading
+  const together = Number(opts.mode) === 9 || list.some((it) => /\.sfzh?$/i.test(it.path));
   engine.assetsBegin(opts);
   const results = [];
   const drain = async () => {
     for (let item = engine.assetsNext(); item; item = engine.assetsNext()) {
-      results.push(await _aiStore(engine, item));
-      onProgress(`Imported ${results.length}`, results);
+      const r = await _aiStore(engine, item);
+      if (r) results.push(r);
+      onProgress(_aiInst ? `Storing ${_aiInst.info.name}: sample ${_aiInst.metas.length} of ${_aiInst.info.samples}` : `Imported ${results.length}`, results);
       await new Promise((r) => setTimeout(r, 0));
     }
   };
@@ -339,6 +550,11 @@ export async function applyImported(engine, out, opts = {}) {
   }
   const noise = first('noise');
   if (noise && (await useNoise(engine, noise.stored.id))) noise.placed = 'playing in the NOISE oscillator (Sample type)';
+  const inst = first('instrument');
+  if (inst) {
+    useInstrument(engine, osc, inst.stored.id).catch(() => {});
+    inst.placed = `loading into OSC ${'ABC'[osc]} (Multisample)`;
+  }
   const tuning = out.results.filter((r) => r.stored && r.stored.kind === 'tuning').pop();
   if (tuning) {
     useTuning(engine, { name: tuning.name, offsets: tuning.stored.offsets });
@@ -360,6 +576,7 @@ export async function applyImported(engine, out, opts = {}) {
 const _AI_WHERE = {
   wavetable: 'User imports in the oscillator browser',
   sample: 'User imports in the oscillator sample browser',
+  instrument: 'User imports in the Multisample instrument menu',
   noise: 'NOISE sample list',
   shape: 'LFO shape browser, User folder',
   preset: 'user presets',
@@ -376,6 +593,8 @@ function _aiStat(r) {
       return `sample · root MIDI ${r.root} · ${secs(r.seconds)}`;
     case 'noise':
       return `noise · ${r.channels === 2 ? 'stereo' : 'mono'} · ${secs(r.seconds)}`;
+    case 'instrument':
+      return `instrument · ${r.zones} zones · ${r.samples} samples · ${(Number(r.bytes || 0) / 1048576).toFixed(1)} MB`;
     case 'tuning':
       return 'tuning file';
     case 'midi':
@@ -472,14 +691,23 @@ export async function importAndReport(engine, files, opts = {}) {
 // wavetable with data-asset-osc, 2 oscillator sample, 3 noise), and the stored noise and tuning.
 export function mountAssetImport({ engine }) {
   const tuning = currentTuning();
-  if (tuning) engine.setTuning(tuning.offsets);
+  if (tuning) {
+    engine.setTuning(tuning.offsets);
+    engine.nameAsset('tun', tuning.name || 'Tuning');
+  }
+  engine.on('patch-assets', () => {
+    resolvePatchAssets(engine).catch(() => {});
+  });
+  engine.on('patch-exported', (info) => {
+    if (info && !info.selfContained) showPatchNeeds(info.needs);
+  });
   const noise = currentNoiseId();
   if (noise) selectNoise(engine, noise).catch(() => {});
 
   const veil = document.createElement('div');
   veil.className = 'ai-drop';
   veil.hidden = true;
-  veil.textContent = 'Drop to import: wavetables, samples, noises, LFO shapes, tunings, MIDI, presets, folders, zips';
+  veil.textContent = 'Drop to import: wavetables, samples, noises, SFZ instruments, LFO shapes, tunings, MIDI, presets, folders, zips';
   document.body.appendChild(veil);
   let depth = 0;
   const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
