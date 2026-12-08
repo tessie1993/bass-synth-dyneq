@@ -1094,6 +1094,9 @@ export function createModAssign(opts) {
     closeMenus();
     hideTip();
     liftHush = { h: d.h, until: Infinity };
+    try {
+      d.h.setPointerCapture(d.pid);
+    } catch (_) {}
     const g = _maEl('div', 's2-drag-ghost mod-lift-ghost', modDestName(d.id));
     body.appendChild(g);
     d.ghost = g;
@@ -1139,6 +1142,9 @@ export function createModAssign(opts) {
     clearTimeout(d.timer);
     cancelAnimationFrame(d.raf);
     if (!d.picked) return;
+    try {
+      d.h.releasePointerCapture(d.pid);
+    } catch (_) {}
     liftHush = { h: d.h, until: performance.now() + 400 };
     if (d.ghost) d.ghost.remove();
     d.w.classList.remove('is-lifted');
@@ -1152,9 +1158,10 @@ export function createModAssign(opts) {
 
   document.addEventListener('pointerdown', (e) => {
     if (lift) {
-      // a second finger puts the control back
-      if (e.pointerId !== lift.pid) endLift(false);
-      return;
+      // a second finger puts the control back (as does a press after a lost release)
+      const second = e.pointerId !== lift.pid;
+      endLift(false);
+      if (second) return;
     }
     if (arming || depthDrag || srcDrag) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
