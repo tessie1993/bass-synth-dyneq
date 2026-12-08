@@ -1,17 +1,9 @@
-//! Text patch format owned by the engine: `BSP1` header, then one `id=value` line per parameter.
+//! Text patch format owned by the engine: the `BSP8` header, then one `id=value` line per parameter.
 
 use crate::BassSynthEngine;
 
-/// BSP8: LFO RATE rows move the knob (older: octaves). BSP7: a bipolar matrix row sweeps +/-AMOUNT/2
-/// (older: +/-AMOUNT). BSP6: Serum 2 envelopes.
+/// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
-const PATCH_MAGIC_V7: &str = "BSP7";
-const PATCH_MAGIC_V6: &str = "BSP6";
-const PATCH_MAGIC_V5: &str = "BSP5";
-const PATCH_MAGIC_V4: &str = "BSP4";
-const PATCH_MAGIC_V3: &str = "BSP3";
-const PATCH_MAGIC_V1: &str = "BSP1";
-const PATCH_MAGIC_V2: &str = "BSP2";
 
 const PARAM_RANGES: [(u32, u32); 41] = [
     (0, 3),
@@ -85,47 +77,12 @@ impl BassSynthEngine {
         out
     }
 
-    /// Keeps the reach of bipolar rows saved before BSP7 (+/-AMOUNT) now that a bipolar row sweeps +/-AMOUNT/2.
-    pub fn mod_bipolar_upgrade(&mut self) {
-        if self.mod_locked {
-            return;
-        }
-        for slot in self.mod_slots.iter_mut().filter(|s| s.bipolar) {
-            slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
-        }
-    }
-
-    /// Pre-BSP8 RATE rows moved octaves: each becomes the knob offset that reaches the same rate at full source.
-    fn lfo_rate_rows_upgrade(&mut self) {
-        if self.mod_locked {
-            return;
-        }
-        for slot in &mut self.mod_slots {
-            if matches!(slot.dest, 230..=269 | 1100..=1159) && slot.dest % 10 == 3 {
-                let (l, _) = crate::lfo_field(slot.dest);
-                let reach = if slot.bipolar { 0.5 } else { 1.0 };
-                slot.amount = crate::modulation::lfo_rate_amount_from_oct(&self.lfo_params[l], slot.amount, reach);
-            }
-        }
-    }
-
     /// Returns false (leaving the engine untouched) when the text is not a patch.
     pub fn import_patch(&mut self, text: &str) -> bool {
-        let mut lines = text.lines();
-        let magic = lines.next().map(str::trim);
-        let v1 = magic == Some(PATCH_MAGIC_V1);
-        let legacy = v1 || magic == Some(PATCH_MAGIC_V2);
-        let v3 = magic == Some(PATCH_MAGIC_V3);
-        let current = magic == Some(PATCH_MAGIC);
-        let pre_v7 = !current && magic != Some(PATCH_MAGIC_V7);
-        let pre_serum_env = pre_v7 && magic != Some(PATCH_MAGIC_V6);
         if !is_patch_text(text) {
             return false;
         }
         self.all_notes_off();
-        if legacy {
-            self.reset_reference2_additions();
-        }
         self.reset_audit_additions();
         self.reset_mixer_additions();
         self.reset_lfo_graphs();
@@ -140,12 +97,10 @@ impl BassSynthEngine {
         }
         let mut legacy_sidechain = 0u32;
         let mut reference_seq = false;
-        let mut amount_seen = 0u64;
         let mut lfo_hz = [0.0_f32; crate::modulation::NUM_LFOS];
         let mut loop_x = [1.0_f32; crate::modulation::NUM_LFOS];
         let mut loop_pt_seen = 0u32;
-        let mut old_envs = crate::envelope::LegacyEnvs::factory_init();
-        for line in lines {
+        for line in text.lines().skip(1) {
             let Some((k, v)) = line.split_once('=') else { continue };
             if let Some(m) = k.trim().strip_prefix('M') {
                 self.import_mod_curve_line(m, v);
@@ -173,10 +128,7 @@ impl BassSynthEngine {
                     4 + (id - 1100) / 10
                 } as usize] = val;
             }
-            if pre_serum_env && old_envs.take(id, val) {
-                continue;
-            }
-            // the loopback x of older patches lands on a point once the graphs are in
+            // a loopback x without a loop point lands on a point once the graphs are in
             if (1700..=1779).contains(&id) && (id - 1700) % 8 == 2 {
                 loop_x[((id - 1700) / 8) as usize] = val;
                 continue;
@@ -187,16 +139,7 @@ impl BassSynthEngine {
             if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
                 reference_seq |= (1900..=1999).contains(&id);
-                if (800..=1055).contains(&id) && (id - 800) % 8 == 2 {
-                    amount_seen |= 1 << ((id - 800) / 8);
-                }
-                if (3000..=3255).contains(&id) && (id - 3000) % 8 == 2 {
-                    amount_seen |= 1 << (32 + (id - 3000) / 8);
-                }
             }
-        }
-        if pre_serum_env {
-            old_envs.apply(&mut self.env_params, self.mono_mode);
         }
         if !reference_seq {
             self.apply_legacy_seq();
@@ -223,44 +166,6 @@ impl BassSynthEngine {
                 band.dynamics.input_tap = true;
             }
         }
-        if v1 {
-            self.legato = true;
-            for slot in &mut self.mod_slots {
-                slot.amount *= crate::modulation::legacy_amount_scale(slot.dest);
-            }
-        }
-        if legacy || v3 {
-            for (i, slot) in self.mod_slots.iter_mut().enumerate() {
-                if amount_seen & (1 << i) == 0 {
-                    continue;
-                }
-                slot.amount = (slot.amount * crate::modulation::v3_amount_scale(slot.dest)).clamp(-1.0, 1.0);
-            }
-        }
-        // Rows on envelope fields get the old law's reach in the current convention in one step (bipolar
-        // rows included); every other bipolar row before BSP7 doubles its depth.
-        let env_rows = if pre_serum_env && !self.mod_locked {
-            crate::envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, true)
-        } else {
-            0
-        };
-        if pre_v7 && !self.mod_locked {
-            for (i, slot) in self.mod_slots.iter_mut().enumerate() {
-                if slot.bipolar && env_rows & (1 << i) == 0 {
-                    slot.amount = (slot.amount * 2.0).clamp(-1.0, 1.0);
-                }
-            }
-        }
-        if !current {
-            self.lfo_rate_rows_upgrade();
-        }
-        if legacy {
-            // Glide was a time constant and BLEND was the side level with the center at full.
-            self.glide_ms = (self.glide_ms * crate::LEGACY_GLIDE_SCALE).min(crate::MAX_GLIDE_MS);
-            for o in &mut self.osc_params {
-                o.blend = o.blend.clamp(0.1, 1.0) * 0.75;
-            }
-        }
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();
@@ -268,20 +173,9 @@ impl BassSynthEngine {
     }
 }
 
-const PATCH_MAGICS: [&str; 8] = [
-    PATCH_MAGIC_V1,
-    PATCH_MAGIC_V2,
-    PATCH_MAGIC_V3,
-    PATCH_MAGIC_V4,
-    PATCH_MAGIC_V5,
-    PATCH_MAGIC_V6,
-    PATCH_MAGIC_V7,
-    PATCH_MAGIC,
-];
-
-/// Whether `text` opens with the header of any patch text version.
+/// Whether `text` opens with the patch header.
 pub fn is_patch_text(text: &str) -> bool {
-    text.lines().next().is_some_and(|m| PATCH_MAGICS.contains(&m.trim()))
+    text.lines().next().is_some_and(|m| m.trim() == PATCH_MAGIC)
 }
 
 #[cfg(test)]
@@ -289,18 +183,20 @@ mod header_tests {
     use super::*;
 
     #[test]
-    fn every_patch_version_is_recognised() {
-        for v in 1..=8 {
-            assert!(is_patch_text(&format!("BSP{v}\n0=0.5\n")), "BSP{v}");
-            assert!(
-                crate::BassSynthEngine::new(48000.0).import_patch(&format!("BSP{v}\n0=0.5\n")),
-                "BSP{v}"
-            );
-        }
+    fn only_the_current_patch_version_is_recognised() {
         assert!(is_patch_text("BSP8"));
+        assert!(is_patch_text("BSP8\n0=0.5\n"));
         assert!(is_patch_text("  BSP8 \r\n0=1\r\n"));
+        assert!(crate::BassSynthEngine::new(48000.0).import_patch("BSP8\n0=0.5\n"));
         for bad in [
             "",
+            "BSP1\n0=0.5\n",
+            "BSP2\n0=0.5\n",
+            "BSP3\n0=0.5\n",
+            "BSP4\n0=0.5\n",
+            "BSP5\n0=0.5\n",
+            "BSP6\n0=0.5\n",
+            "BSP7\n0=0.5\n",
             "BSP9\n",
             "BSP\n",
             "BSP80\n",
@@ -309,7 +205,10 @@ mod header_tests {
             "bsp8\n",
         ] {
             assert!(!is_patch_text(bad), "{bad:?}");
-            assert!(!crate::BassSynthEngine::new(48000.0).import_patch(bad), "{bad:?}");
+            let mut e = crate::BassSynthEngine::new(48000.0);
+            e.set_param(0, 0.25);
+            assert!(!e.import_patch(bad), "{bad:?}");
+            assert_eq!(e.get_param(0), 0.25, "{bad:?} leaves the engine alone");
         }
     }
 }

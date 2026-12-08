@@ -54,12 +54,6 @@ pub unsafe extern "C" fn mod_pref_set(ptr: *mut WasmHost, pref: u32, on: u32) {
     }
 }
 
-/// Doubles bipolar row amounts saved before a bipolar row swept +/-AMOUNT/2 (old JSON patches).
-#[no_mangle]
-pub unsafe extern "C" fn mod_bipolar_upgrade(ptr: *mut WasmHost) {
-    (*ptr).engine.mod_bipolar_upgrade()
-}
-
 /// Slot of a matrix parameter id (any of its 10 fields), or -1.
 #[no_mangle]
 pub extern "C" fn mod_slot_of_param(id: u32) -> i32 {

@@ -1065,23 +1065,6 @@ export class BassSynthAudioEngine {
     });
   }
 
-  // Offline render of the pattern in the Rust engine (faster than real time)
-  bouncePattern(bars = 4, tailBars = 1) {
-    const ex = this._shadowExports;
-    if (!ex || !this._shadowPtr || typeof ex.engine_bounce_pattern !== 'function') {
-      throw new Error('Bounce needs the Rust engine');
-    }
-    const sr = this._ctx ? this._ctx.sampleRate : this._sampleRate || 48000;
-    const n = ex.engine_bounce_pattern(this._shadowPtr, sr, bars, tailBars);
-    try {
-      const l = new Float32Array(ex.memory.buffer, ex.engine_bounce_ptr(this._shadowPtr, 0), n).slice();
-      const r = new Float32Array(ex.memory.buffer, ex.engine_bounce_ptr(this._shadowPtr, 1), n).slice();
-      return { l, r, sampleRate: sr };
-    } finally {
-      ex.engine_bounce_clear(this._shadowPtr);
-    }
-  }
-
   // Keyboard TRANSPOSE / KEY / SCALE (engine params 1507-1509): the engine conforms keyboard, MIDI, clip and arp notes
   setKeyboardTuning(t) {
     if (t.transpose != null) this.setParam(1507, t.transpose);
@@ -1938,8 +1921,8 @@ export class BassSynthAudioEngine {
     return new TextDecoder().decode(bytes.slice());
   }
 
-  // Patch files (crates/formats/src/patch_file.rs): the engine reads and writes every form, old versions
-  // included; text goes in and out through its file buffer.
+  // Patch files (crates/formats/src/patch_file.rs): the engine reads and writes them; text goes in and out
+  // through its file buffer. Only the current patch text version loads.
   _putPatchFile(x, text) {
     const bytes = new TextEncoder().encode(text);
     const ptr = x.patch_file_buf(this._shadowPtr, bytes.length);
@@ -1948,7 +1931,7 @@ export class BassSynthAudioEngine {
     return true;
   }
 
-  // kind: 0 not a patch file, 1 patch text, 2 patch text in the JSON wrapper, 3 version 1 JSON.
+  // kind: 0 not a patch file, 1 patch text, 2 patch text in the JSON wrapper.
   _inspectPatchFile(text) {
     const x = this._envEx('patch_file_inspect');
     const none = { kind: 0, presetIndex: -1, locks: null };

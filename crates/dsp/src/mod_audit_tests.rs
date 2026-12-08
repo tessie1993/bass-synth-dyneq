@@ -260,29 +260,6 @@ fn m06c_every_span_matches_the_parameter_range() {
 }
 
 #[test]
-fn m06d_older_patches_keep_their_modulation_depth() {
-    let mut e = rig();
-    assert!(e.import_patch("BSP3\n800=8\n801=118\n802=1\n808=8\n809=233\n810=0.5\n816=8\n817=4\n818=0.5\n"));
-    assert!(near(e.get_param(802), 0.8, 1e-5));
-    let oct = 0.5 * 9.643_856 / modulation::LFO_RATE_MOD_OCT;
-    assert!(near(
-        e.get_param(810),
-        modulation::lfo_rate_amount_from_oct(&e.lfo_params[0], oct, 1.0),
-        1e-5
-    ));
-    assert!(near(e.get_param(818), 0.125, 1e-5));
-    assert!(e.import_patch("BSP3\n100=1\n"));
-    assert!(
-        near(e.get_param(802), 0.8, 1e-5),
-        "a slot the patch does not carry is not rescaled again"
-    );
-    let text = e.export_patch();
-    let mut f = rig();
-    assert!(f.import_patch(&text));
-    assert!(near(f.get_param(802), 0.8, 1e-5));
-}
-
-#[test]
 fn m07_curve_bends_the_source_and_zero_is_linear() {
     let lvl = |c: f32| {
         steady_level(|e| {
@@ -898,7 +875,6 @@ fn n01_matrix_has_64_slots() {
     assert_eq!(f.mod_slots[63].dest, 118);
     assert!(f.import_patch(
         &text
-            .replacen(crate::patch::PATCH_MAGIC, "BSP4", 1)
             .lines()
             .filter(|l| !matches!(
                 l.split('=').next().and_then(|k| k.parse::<u32>().ok()),
@@ -907,7 +883,7 @@ fn n01_matrix_has_64_slots() {
             .map(|l| format!("{l}\n"))
             .collect::<String>()
     ));
-    assert_eq!(f.mod_slots[63].dest, 0, "a 32-slot patch clears the upper slots");
+    assert_eq!(f.mod_slots[63].dest, 0, "a patch without the upper slots clears them");
 }
 
 #[test]

@@ -49,7 +49,6 @@ pub struct WasmHost {
     ext_pcm: Vec<f32>,
     text: Vec<u8>,
     filter_curve: Vec<f32>,
-    bounce: [Vec<f32>; 2],
     pcm_in: Vec<f32>,
     shape_cycles: f32,
     capture: bass_synth_dsp::capture::Capture,
@@ -73,7 +72,6 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         ext_pcm: vec![0.0; USER_PCM_MAX],
         text: vec![0; TEXT_BUF_LEN],
         filter_curve: vec![0.0; FILTER_CURVE_LEN],
-        bounce: [Vec::new(), Vec::new()],
         pcm_in: Vec::new(),
         shape_cycles: 0.0,
         capture: bass_synth_dsp::capture::Capture::new(MAX_BLOCK),
@@ -644,25 +642,6 @@ pub unsafe extern "C" fn engine_preview_start(ptr: *mut WasmHost, gain: f32) {
 #[no_mangle]
 pub unsafe extern "C" fn engine_preview_stop(ptr: *mut WasmHost) {
     (*ptr).engine.preview.stop();
-}
-
-/// Renders the synth pattern offline at `sample_rate` for `bars` bars plus `tail_bars` bars of
-/// release; returns the frames, read per channel from `engine_bounce_ptr` until `engine_bounce_clear`.
-#[no_mangle]
-pub unsafe extern "C" fn engine_bounce_pattern(ptr: *mut WasmHost, sample_rate: f32, bars: f64, tail_bars: f64) -> u32 {
-    let host = &mut *ptr;
-    host.bounce = host.engine.bounce_pattern(sample_rate, bars, tail_bars);
-    host.bounce[0].len() as u32
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn engine_bounce_ptr(ptr: *const WasmHost, ch: u32) -> *const f32 {
-    (*ptr).bounce[(ch as usize).min(1)].as_ptr()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn engine_bounce_clear(ptr: *mut WasmHost) {
-    (*ptr).bounce = [Vec::new(), Vec::new()];
 }
 
 #[no_mangle]

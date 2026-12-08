@@ -2314,31 +2314,14 @@ export function mountSynthUi(container, engine) {
   recBar.appendChild(makeToggle(PARAM_ID.PATTERN_PLAY, 'PLAY PATTERN', 'is-cyan'));
   recCard.appendChild(recBar);
 
-  const bounceBar = document.createElement('div');
-  bounceBar.className = 's2-clip-edit s2-rec-bar';
-  const barsSel = document.createElement('select');
-  barsSel.className = 's2-select';
-  barsSel.setAttribute('aria-label', 'Bounce length');
-  [1, 2, 4, 8, 16].forEach((n) => {
-    const o = document.createElement('option');
-    o.value = String(n);
-    o.textContent = `${n} bar${n > 1 ? 's' : ''}`;
-    if (n === 4) o.selected = true;
-    barsSel.appendChild(o);
-  });
-  const bounceBtn = document.createElement('button');
-  bounceBtn.type = 'button';
-  bounceBtn.className = 's2-toggle s2-bounce-btn';
-  bounceBtn.textContent = 'BOUNCE PATTERN → WAV';
-  bounceBtn.title = 'Render the current pattern offline, with a one-bar tail';
+  const midiBar = document.createElement('div');
+  midiBar.className = 's2-clip-edit s2-rec-bar';
   const midiBtn = document.createElement('button');
   midiBtn.type = 'button';
   midiBtn.className = 's2-toggle s2-midi-btn';
   midiBtn.textContent = 'EXPORT CLIP → MIDI';
-  bounceBar.appendChild(barsSel);
-  bounceBar.appendChild(bounceBtn);
-  bounceBar.appendChild(midiBtn);
-  recCard.appendChild(bounceBar);
+  midiBar.appendChild(midiBtn);
+  recCard.appendChild(midiBar);
 
   const recStatus = document.createElement('div');
   recStatus.className = 's2-import-status';
@@ -2348,7 +2331,7 @@ export function mountSynthUi(container, engine) {
   recCard.appendChild(takeList);
   const takesEmpty = document.createElement('div');
   takesEmpty.className = 's2-knob-menu-empty';
-  takesEmpty.textContent = 'No takes yet. Record what you play, or bounce the pattern.';
+  takesEmpty.textContent = 'No takes yet. Record what you play.';
   takeList.appendChild(takesEmpty);
 
   const fmtTime = (sec) => `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
@@ -2462,16 +2445,6 @@ export function mountSynthUi(container, engine) {
       .catch((err) => {
         recStatus.textContent = 'Could not record: ' + (err && err.message ? err.message : err);
       });
-  });
-  bounceBtn.addEventListener('click', () => {
-    recStatus.textContent = 'Bouncing…';
-    setTimeout(() => {
-      try {
-        addTake('Bounce', engine.bouncePattern(Number(barsSel.value), 1));
-      } catch (err) {
-        recStatus.textContent = 'Could not bounce: ' + (err && err.message ? err.message : err);
-      }
-    }, 30);
   });
   midiBtn.addEventListener('click', () => {
     recStatus.textContent = seqUi.exportMidi() ? 'Exported the clip as a MIDI file' : 'The clip is empty. Add notes on the ARP / CLIP page first.';

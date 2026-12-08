@@ -116,8 +116,18 @@ function bootstrapBassSynthApp() {
   }
 
   function loadPresetValue(val) {
-    if (val.startsWith('u:')) engine.loadUserPreset(val.slice(2));
-    else engine.loadPreset(Number(val.slice(2)) || 0);
+    if (!val.startsWith('u:')) {
+      engine.loadPreset(Number(val.slice(2)) || 0);
+      return;
+    }
+    try {
+      engine.loadUserPreset(val.slice(2));
+    } catch (err) {
+      syncHeaderControls();
+      const msg = err && err.message ? err.message : String(err);
+      statusPill.textContent = msg.toUpperCase().slice(0, 64);
+      statusPill.title = 'This preset was saved by an older version and can no longer be loaded';
+    }
   }
 
   function stepPreset(dir) {

@@ -779,24 +779,15 @@ fn lock_matrix_keeps_rows_through_edits_presets_and_patches() {
 }
 
 #[test]
-fn patches_before_half_span_bipolar_double_their_bipolar_amounts() {
+fn bipolar_amounts_load_as_saved() {
     let rows = "800=4\n801=117\n802=0.3\n803=1\n808=4\n809=118\n810=0.3\n811=0\n816=4\n817=137\n818=-0.7\n819=1\n";
-    let mut e = eng();
-    for old in ["BSP5", "BSP6"] {
-        assert!(e.import_patch(&format!("{old}\n{rows}")));
-        let amounts: Vec<f32> = e.mod_slots[..3].iter().map(|m| m.amount).collect();
-        assert_eq!(
-            amounts,
-            [0.6, 0.3, -1.0],
-            "{old}: bipolar doubled and clamped, unipolar kept"
-        );
-    }
     let mut f = eng();
     assert!(f.import_patch(&format!("{}\n{rows}", crate::patch::PATCH_MAGIC)));
-    assert_eq!(f.mod_slots[0].amount, 0.3, "current patches load as saved");
+    let amounts: Vec<f32> = f.mod_slots[..3].iter().map(|m| m.amount).collect();
+    assert_eq!(amounts, [0.3, 0.3, -0.7]);
     let mut g = eng();
-    assert!(g.import_patch(&e.export_patch()));
-    assert_eq!(g.mod_slots[..3], e.mod_slots[..3], "round trip");
+    assert!(g.import_patch(&f.export_patch()));
+    assert_eq!(g.mod_slots[..3], f.mod_slots[..3], "round trip");
 }
 
 #[test]

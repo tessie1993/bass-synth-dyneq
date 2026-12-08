@@ -615,7 +615,7 @@ pub fn get_param(envs: &[EnvParams; NUM_ENVS], id: u32) -> Option<f32> {
     }
 }
 
-// ---- Patches saved before the Serum 2 envelope (BSP5 and older) and the factory presets ----
+// ---- The factory presets, voiced on the envelope before the Serum 2 one ----
 
 /// Pre-Serum stage shapes: attack `t^(4^-c)`, decay/release `1 - (1-t)^(3·4^-c)`, with `c` the
 /// global plus stage curve in -1..1.
