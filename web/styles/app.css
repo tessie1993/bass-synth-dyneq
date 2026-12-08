@@ -21,6 +21,16 @@
   --text-secondary: #d7e2ec;
   --text-muted: #8a9ba8;
 
+  /* Modulation source families (engine: mod_source_group) */
+  --mod-env: var(--s2-amber);
+  --mod-lfo: var(--s2-cyan);
+  --mod-macro: var(--s2-purple);
+  --mod-key: var(--eqc-coral);
+  --mod-eq: var(--eqc-sky);
+  --mod-osc: var(--osc-lime);
+  --mod-off: var(--text-muted);
+  --mod-mixed: var(--text-primary);
+
   /* EQ Tokens */
   --eqc-header: #171717;
   --eqc-red: #b83b39;
@@ -297,9 +307,10 @@ input {
 
 .knob-mod-ring {
   fill: none;
+  stroke: var(--mod-color, var(--mod-lfo));
   stroke-width: 2.5;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 3px rgba(43, 166, 225, 0.8));
+  filter: drop-shadow(0 0 3px var(--mod-color, var(--mod-lfo)));
 }
 
 .knob-cap {
@@ -1371,21 +1382,6 @@ input {
 }
 .s2-mod-source {
   position: relative;
-}
-.s2-mod-source[data-count]::after {
-  content: attr(data-count);
-  position: absolute;
-  top: -5px;
-  right: -4px;
-  min-width: 13px;
-  height: 13px;
-  line-height: 13px;
-  border-radius: 7px;
-  font-size: 8px;
-  text-align: center;
-  background: #eefdff;
-  color: #10161a;
-  pointer-events: none;
 }
 .s2-drag-ghost {
   position: fixed;
@@ -3106,14 +3102,13 @@ button.pg-strip-head { cursor: pointer; }
 
 /* ===== BEGIN modulation routing: source drag, control menu, source window (ui-synth.js) ===== */
 .s2-mod-source { touch-action: manipulation; }
-.knob-label.s2-mod-source[data-count]::after { right: -15px; }
 .synth-rack[data-subtab="mod"] .synth-page-area { display: none; }
-.s2-mod-source.is-drag-origin { outline: 2px solid var(--drag-color, #2ba6e1); outline-offset: 1px; }
+.s2-mod-source.is-drag-origin { outline: 2px solid var(--drag-color, var(--mod-lfo)); outline-offset: 1px; }
 .s2-drag-ghost { transform: translate(-50%, calc(-100% - 28px)); padding: 8px 12px; font-size: 13px; white-space: nowrap; }
 .s2-drag-ghost.is-over::after { content: ' +'; }
-.synth-rack.is-dragging-source .knob-widget.is-mod-dest { outline: 1px dashed var(--drag-color, #2ba6e1); outline-offset: 2px; border-radius: 6px; }
-.synth-rack.is-dragging-source .knob-widget.is-drop-target { outline: 2px solid var(--drag-color, #2ba6e1) !important; background: rgba(238, 253, 255, 0.1); }
-.app-nav .synth-subtab-btn.is-drag-hover, .app-nav .nav-group-btn.is-drag-hover, .card-head-toggle.is-drag-hover { background: var(--drag-color, #2ba6e1); color: #10161a; }
+.synth-rack.is-dragging-source .knob-widget.is-mod-dest { outline: 1px dashed var(--drag-color, var(--mod-lfo)); outline-offset: 2px; border-radius: 6px; }
+.synth-rack.is-dragging-source .knob-widget.is-drop-target { outline: 2px solid var(--drag-color, var(--mod-lfo)) !important; background: rgba(238, 253, 255, 0.1); }
+.app-nav .synth-subtab-btn.is-drag-hover, .app-nav .nav-group-btn.is-drag-hover, .card-head-toggle.is-drag-hover { background: var(--drag-color, var(--mod-lfo)); color: var(--bg-deep); }
 .s2-toast {
   position: fixed; left: 50%; top: calc(var(--nav-h, 0px) + 8px); z-index: 1100;
   max-width: calc(100vw - 24px); padding: 8px 12px; border-radius: 6px;
@@ -3221,11 +3216,89 @@ button.pg-strip-head { cursor: pointer; }
 .meq-sc-row .meq-btn { min-height: 44px; min-width: 64px; }
 /* END FX */
 /* BEGIN MOD */
-.s2-mod-switch.has-mod { box-shadow: inset 0 -3px 0 var(--mod-color, #2ba6e1); }
-.s2-led-btn.s2-mod-switch.has-mod, .s2-fxr-byp.s2-mod-switch.has-mod { box-shadow: 0 0 0 2px var(--mod-color, #2ba6e1); }
-.meq-param-box.s2-mod-switch.has-mod { box-shadow: inset 3px 0 0 var(--mod-color, #2ba6e1); }
-body.s2-dragging-mod .s2-mod-switch.is-mod-dest { outline: 1px dashed var(--drag-color, #2ba6e1); outline-offset: 2px; }
-body.s2-dragging-mod .s2-mod-switch.is-drop-target, body.s2-dragging-mod .s2-stepper.is-drop-target, body.s2-dragging-mod .s2-pitch-cell.is-drop-target { outline: 2px solid var(--drag-color, #2ba6e1) !important; background: rgba(238, 253, 255, 0.1); }
+.s2-mod-switch.has-mod { box-shadow: inset 0 -3px 0 var(--mod-color, var(--mod-lfo)); }
+.s2-led-btn.s2-mod-switch.has-mod, .s2-fxr-byp.s2-mod-switch.has-mod { box-shadow: 0 0 0 2px var(--mod-color, var(--mod-lfo)); }
+.meq-param-box.s2-mod-switch.has-mod { box-shadow: inset 3px 0 0 var(--mod-color, var(--mod-lfo)); }
+body.s2-dragging-mod [data-param-id].is-mod-dest { outline: 1px dashed var(--drag-color, var(--mod-lfo)); outline-offset: 2px; }
+body.s2-dragging-mod [data-param-id].is-drop-target { outline: 2px solid var(--drag-color, var(--mod-lfo)) !important; background: rgba(238, 253, 255, 0.1); }
+body.mod-drop-ok, body.mod-drop-ok * { cursor: copy !important; }
+body.s2-dragging-mod, body.s2-dragging-mod * { -webkit-user-select: none; user-select: none; }
+
+/* Rings: the selected source in its colour, the other sources as a thin grey ring, bypassed grey */
+.knob-mod-ring-other { stroke: var(--mod-off); stroke-width: 1.5; filter: none; opacity: 0.75; }
+.knob-widget.is-mod-off .knob-mod-ring:not(.knob-mod-ring-other) { stroke: var(--mod-off); filter: none; }
+.knob-widget.is-mod-neg .knob-mod-ring:not(.knob-mod-ring-other) { stroke-dasharray: 3 2; }
+.knob-mod-dot { fill: var(--text-primary); }
+
+/* Depth handle at the top left of a modulated knob; 44 px to a finger */
+.knob-widget.has-mod-handle { position: relative; }
+.knob-mod-handle {
+  position: absolute; z-index: 2; width: 10px; height: 10px; margin: -2px 0 0 -2px; border-radius: 50%;
+  background: var(--mod-color, var(--mod-lfo)); border: 1.5px solid var(--bg-deep);
+  cursor: ns-resize; touch-action: none; outline: none;
+}
+.knob-mod-handle::before { content: ''; position: absolute; inset: -7px; border-radius: 50%; }
+.knob-mod-handle.is-other { background: var(--mod-off); cursor: context-menu; }
+.knob-mod-handle.is-off { background: var(--mod-off); }
+.knob-mod-handle:focus-visible { box-shadow: 0 0 0 2px var(--text-primary); }
+.knob-mod-handle[hidden] { display: none; }
+@media (pointer: coarse) {
+  .knob-mod-handle { width: 12px; height: 12px; }
+  .knob-mod-handle::before { inset: -16px; }
+}
+body.mod-depth-dragging, body.mod-depth-dragging * { cursor: ns-resize !important; -webkit-user-select: none; user-select: none; }
+.knob-widget.is-mod-new .knob-dial { animation: mod-new 0.9s ease-out; }
+@keyframes mod-new { from { box-shadow: 0 0 0 6px var(--mod-color, var(--mod-lfo)); } to { box-shadow: 0 0 0 0 transparent; } }
+
+/* Sources: destination count badge (a "+" to a finger while there are none), selected tab underline */
+.s2-mod-source[data-mod-badge]::after {
+  content: attr(data-mod-badge); position: absolute; top: -7px; right: -7px; z-index: 1;
+  min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px;
+  font-size: 9px; font-weight: 800; line-height: 15px; text-align: center;
+  background: var(--src-color, var(--mod-lfo)); color: var(--bg-deep); pointer-events: none;
+}
+.s2-mod-source:not(.has-dests)[data-mod-badge]::after { background: transparent; color: var(--src-color, var(--mod-lfo)); box-shadow: inset 0 0 0 1px var(--src-color, var(--mod-lfo)); }
+@media (pointer: fine) { .s2-mod-source:not(.has-dests)[data-mod-badge]::after { display: none; } }
+.knob-label.s2-mod-source[data-mod-badge]::after { right: -17px; }
+@media (pointer: coarse) { .s2-mod-source[data-mod-badge]::after { min-width: 18px; height: 18px; line-height: 18px; border-radius: 9px; } }
+.s2-mod-source.is-mod-selected { box-shadow: inset 0 -2px 0 var(--src-color, var(--mod-lfo)); }
+.s2-mod-source:focus-visible { outline: 2px solid var(--src-color, var(--mod-lfo)); outline-offset: 1px; }
+.s2-drag-ghost { background: var(--chip-color, var(--mod-lfo)); color: var(--bg-deep); }
+
+/* Destination list of a source */
+.mod-tip, .mod-depth-tip {
+  position: fixed; z-index: 1100; max-width: min(280px, calc(100vw - 12px)); padding: 6px 8px; border-radius: 6px;
+  background: var(--bg-frame); border: 1px solid var(--border-bevel); border-top: 2px solid var(--src-color, var(--mod-lfo));
+  color: var(--text-secondary); font-size: 11px; pointer-events: none; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+}
+.mod-tip[hidden], .mod-depth-tip[hidden], .mod-assign-bar[hidden], .mod-assign-list[hidden] { display: none; }
+.mod-tip-head, .mod-depth-head { font-weight: 800; color: var(--src-color, var(--mod-lfo)); margin-bottom: 3px; }
+.mod-tip-row { display: flex; justify-content: space-between; gap: 10px; }
+.mod-tip-row.is-off { opacity: 0.45; text-decoration: line-through; }
+.mod-tip-val { font-family: var(--font-mono); color: var(--text-primary); }
+.mod-tip-empty { color: var(--text-muted); }
+.mod-depth-val { font-family: var(--font-mono); font-size: 14px; font-weight: 800; color: var(--text-primary); }
+.mod-depth-range { font-family: var(--font-mono); color: var(--text-secondary); white-space: nowrap; }
+
+/* Assign mode: arm a source, tap a highlighted control */
+.mod-assign-bar {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 1050;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  width: max-content; max-width: calc(100vw - 12px); padding: 6px 6px 6px 10px; border-radius: 8px;
+  background: var(--bg-frame); border: 1px solid var(--src-color, var(--mod-lfo)); color: var(--text-primary);
+  font-size: 12px; font-weight: 700; box-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
+}
+.mod-assign-text { flex: 1 1 auto; }
+.mod-assign-cancel { min-height: 44px; min-width: 64px; border-radius: 6px; border: 1px solid var(--border-bevel); background: var(--bg-mod); font-weight: 700; }
+.mod-assign-list { flex: 1 1 100%; max-height: 30vh; overflow-y: auto; font-size: 11px; font-weight: 400; color: var(--text-secondary); }
+body.mod-assigning .synth-rack .knob-widget:not(.is-mod-dest),
+body.mod-assigning .s2-mod-switch:not(.is-mod-dest) { opacity: 0.35; }
+body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-color, var(--mod-lfo)); outline-offset: 2px; border-radius: 6px; cursor: copy; }
+.s2-pop-assign { border-color: var(--mod-lfo); }
+.pg-mtx-row.is-revealed { outline: 2px solid var(--mod-lfo); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .knob-widget.is-mod-new .knob-dial { animation: none; }
+}
 /* END MOD */
 
 /* BEGIN HEADER */
