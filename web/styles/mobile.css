@@ -477,7 +477,7 @@
   #eq-pane .meq-root.meq-phone .meq-chip-n { font-size: 16px; font-weight: 800; }
   #eq-pane .meq-root.meq-phone .meq-chip-s { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; }
   #eq-pane .meq-root.meq-phone .meq-chip.is-off { opacity: 0.6; border-style: dashed; }
-  #eq-pane .meq-root.meq-phone .meq-chip.is-selected { background: var(--chip-c); color: #fff; opacity: 1; border-style: solid; }
+  #eq-pane .meq-root.meq-phone .meq-chip.is-selected { background: var(--chip-c); color: var(--ng-aub-1); opacity: 1; border-style: solid; }
 
   #eq-pane .meq-root.meq-phone .meq-mob { display: flex; flex-direction: column; gap: 6px; padding: 6px; }
   #eq-pane .meq-root.meq-phone .meq-mcard { background: var(--meq-panel-bg); border: 1px solid var(--meq-border); border-radius: 8px; overflow: hidden; }
