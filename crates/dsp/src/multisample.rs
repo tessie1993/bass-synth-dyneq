@@ -219,6 +219,16 @@ impl MsSample {
         a + (self.at(i1, ch) - a) * frac
     }
 
+    /// Band-limited read of both channels (a mono sample gives the same value twice) at frame `pos`,
+    /// moving `stretch` frames per output sample; `map` turns a kernel tap into a frame in range.
+    #[inline(always)]
+    pub fn read(&self, pos: f64, stretch: f32, map: impl Fn(i64) -> usize) -> (f32, f32) {
+        match &self.pcm {
+            Pcm::I16(v) => read_frames(v, self.channels, pos, stretch, map, |s| s as f32 * (1.0 / 32768.0)),
+            Pcm::F32(v) => read_frames(v, self.channels, pos, stretch, map, |s| s),
+        }
+    }
+
     /// One channel as floats (for Switch to Single Sample and the display).
     pub fn channel_mix(&self, from: usize, to: usize) -> Vec<f32> {
         let to = to.min(self.frames);
@@ -228,6 +238,30 @@ impl MsSample {
                 s / self.channels as f32
             })
             .collect()
+    }
+}
+
+#[inline(always)]
+fn read_frames<T: Copy>(
+    v: &[T],
+    ch: usize,
+    pos: f64,
+    stretch: f32,
+    map: impl Fn(i64) -> usize,
+    conv: impl Fn(T) -> f32,
+) -> (f32, f32) {
+    let (mut l, mut r) = (0.0_f32, 0.0_f32);
+    let sum = crate::sample_read::taps(pos, stretch, |i, w| {
+        let f = map(i) * ch;
+        l += conv(v[f]) * w;
+        if ch > 1 {
+            r += conv(v[f + 1]) * w;
+        }
+    });
+    if ch > 1 {
+        (l / sum, r / sum)
+    } else {
+        (l / sum, l / sum)
     }
 }
 

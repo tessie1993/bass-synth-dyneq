@@ -47,6 +47,7 @@ pub mod history;
 pub mod preview;
 pub mod resample;
 pub mod roll;
+pub mod sample_read;
 pub mod seq_rack;
 pub mod seqapply;
 pub mod seqbank;
@@ -97,6 +98,8 @@ mod proof_rig;
 mod proof_source_tests;
 #[cfg(test)]
 mod quality_tests;
+#[cfg(test)]
+mod sample_quality_tests;
 #[cfg(test)]
 mod seq_engine_tests;
 #[cfg(test)]

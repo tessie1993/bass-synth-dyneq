@@ -8,6 +8,7 @@
 
 use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
 use crate::multisample::{self, Instrument, LoopMode, MsParams, MsVoice, MAX_LAYERS};
+use crate::sample_read;
 use crate::spectral::{self, SPEC_H};
 use crate::wavetable::{WavetableLibrary, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
@@ -379,6 +380,8 @@ pub struct SampleLibrary {
     pub samples: Vec<Vec<f32>>,
     /// Fundamental cycles contained in each sample (sets the playback pitch)
     pub cycles: Vec<f32>,
+    /// Octave-decimated copies of each sample for band-limited fast reads (`sample_read`).
+    mips: Vec<Vec<Vec<f32>>>,
     spec: Vec<Vec<f32>>,
     spec_frames: Vec<usize>,
     windows: Vec<f32>,
@@ -447,6 +450,8 @@ impl SampleLibrary {
             samples.push(vec![0.0; 64]);
         }
         let cycles = vec![16.0; samples.len()];
+        sample_read::warm();
+        let mips = samples.iter().map(|s| sample_read::build_mips(s)).collect();
         let mut spec = Vec::with_capacity(samples.len());
         let mut spec_frames = Vec::with_capacity(samples.len());
         for (s, c) in samples.iter().zip(cycles.iter()) {
@@ -457,6 +462,7 @@ impl SampleLibrary {
         Self {
             samples,
             cycles,
+            mips,
             spec,
             spec_frames,
             windows: spectral::build_window_tables(),
@@ -474,6 +480,7 @@ impl SampleLibrary {
             .map(|v| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 })
             .collect();
         self.cycles[idx] = cycles.max(0.01);
+        self.mips[idx] = sample_read::build_mips(&self.samples[idx]);
         let (a, f) = spectral::analyze(&self.samples[idx], self.cycles[idx]);
         self.spec[idx] = a;
         self.spec_frames[idx] = f;
@@ -489,26 +496,35 @@ impl SampleLibrary {
         self.samples[bank % self.samples.len()].len()
     }
 
+    /// Wrapping read at the recorded speed.
     #[inline(always)]
     pub fn read_interp(&self, bank: usize, pos_norm: f32) -> f32 {
-        let buf = &self.samples[bank % self.samples.len()];
-        let p = pos_norm.rem_euclid(1.0) * (buf.len() as f32);
-        let i0 = (p as usize) % buf.len();
-        let i1 = (i0 + 1) % buf.len();
-        let frac = p - p.floor();
-        buf[i0] + (buf[i1] - buf[i0]) * frac
+        self.read_bl(bank, pos_norm as f64, 1.0, true)
     }
 
-    /// Non-wrapping read for region playback; `pos_norm` is clamped to the buffer.
+    /// Non-wrapping read at the recorded speed; `pos_norm` is clamped to the buffer.
     #[inline(always)]
     pub fn read_region(&self, bank: usize, pos_norm: f64) -> f32 {
-        let buf = &self.samples[bank % self.samples.len()];
-        let last = buf.len() - 1;
-        let p = (pos_norm.clamp(0.0, 1.0) * buf.len() as f64).min(last as f64);
-        let i0 = p as usize;
-        let i1 = (i0 + 1).min(last);
-        let frac = (p - i0 as f64) as f32;
-        buf[i0] + (buf[i1] - buf[i0]) * frac
+        self.read_bl(bank, pos_norm, 1.0, false)
+    }
+
+    /// Band-limited read at normalised `pos_norm` for playback moving `ratio` recorded frames per output
+    /// sample: wrapping around the buffer, or holding its first and last frames.
+    #[inline(always)]
+    pub fn read_bl(&self, bank: usize, pos_norm: f64, ratio: f32, wrap: bool) -> f32 {
+        let b = bank % self.samples.len();
+        let mips = &self.mips[b];
+        let (level, stretch) = sample_read::level_for(ratio, mips.len());
+        let buf: &[f32] = if level == 0 { &self.samples[b] } else { &mips[level - 1] };
+        let n = buf.len();
+        let last = n as i64 - 1;
+        if wrap {
+            let p = pos_norm.rem_euclid(1.0) * n as f64;
+            sample_read::read(p, stretch, |i| buf[i.rem_euclid(n as i64) as usize])
+        } else {
+            let p = (pos_norm.clamp(0.0, 1.0) * n as f64).min(last as f64);
+            sample_read::read(p, stretch, |i| buf[i.clamp(0, last) as usize])
+        }
     }
 
     #[inline(always)]
@@ -1151,7 +1167,8 @@ impl OscState {
         let rate = sample_speed(params, freq, base_freq, sample_lib, sample_rate)
             * params.scan.abs()
             * fm_mult(params, w1, w2, mod_osc_val, 2.0);
-        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / sample_lib.len_of(params.bank) as f64;
+        let len = sample_lib.len_of(params.bank) as f32;
+        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / len as f64;
         let legacy = params.smp_loop == SampleLoop::Scan && !params.smp_reverse && params.scan >= 0.0;
         let uni = Unison::new(params);
         let mut sum_l = 0.0_f32;
@@ -1183,11 +1200,12 @@ impl OscState {
                 }
                 (pos, lo, hi)
             };
+            let ratio = vrate * len;
             let read = |pos: f64| {
                 if legacy {
-                    sample_lib.read_interp(params.bank, pos as f32)
+                    sample_lib.read_bl(params.bank, pos as f32 as f64, ratio, true)
                 } else {
-                    sample_lib.read_region(params.bank, pos)
+                    sample_lib.read_bl(params.bank, pos, ratio, false)
                 }
             };
             let mut s = match pos {
@@ -1262,7 +1280,7 @@ impl OscState {
     }
 
     /// Multisample mode with a loaded instrument: every zone the note picked, each unison voice reading
-    /// it at the zone's pitch (root key, transpose, tune) with linear interpolation like Sample mode,
+    /// it at the zone's pitch (root key, transpose, tune) with the band-limited read of Sample mode,
     /// looping per the zone's loop mode, shaped by the zone's envelope (or the override knobs).
     #[allow(clippy::too_many_arguments)]
     fn process_multisample(
@@ -1356,14 +1374,17 @@ impl OscState {
                 let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, mod_osc_val);
                 rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, mod_osc_val);
                 let rp = rp.clamp(start as f64, (end - 1) as f64);
-                let i0 = rp as usize;
-                let frac = (rp - i0 as f64) as f32;
-                let i1 = match looping {
-                    Some((ls, le)) if i0 + 1 >= le => ls,
-                    _ => (i0 + 1).min(end - 1),
-                };
-                l += smp.lerp(i0, i1, frac, 0) * amp[li].0;
-                r += smp.lerp(i0, i1, frac, 1) * amp[li].1;
+                let last = (end - 1) as i64;
+                // Past the zone's end a loop reaching it continues from its start; otherwise the frames read on
+                let wrap = looping
+                    .filter(|&(_, le)| le >= end)
+                    .map(|(ls, le)| (ls as i64, (le - ls) as i64));
+                let (sl, sr) = smp.read(rp, (step[li] * vstep) as f32, |i| match wrap {
+                    Some((ls, n)) if i > last => (ls + (i - last - 1) % n) as usize,
+                    _ => i.clamp(0, last) as usize,
+                });
+                l += sl * amp[li].0;
+                r += sr * amp[li].1;
                 if v == 0 && li == 0 {
                     self.playhead = (pos / smp.frames.max(1) as f64) as f32;
                 }
@@ -1533,9 +1554,10 @@ impl OscState {
             let w2v = spread_amt(w2, g.u, params.uni_warp2);
             let mut rp = warp_pos(g.pos, start, end, params.warp1_mode, w1v, mod_osc_val);
             rp = warp_pos(rp, start, end, params.warp2_mode, w2v, mod_osc_val);
-            let mut s = sample_lib.read_region(params.bank, rp + pd);
+            let ratio = (g.rate * fm * buf_len) as f32;
+            let mut s = sample_lib.read_bl(params.bank, rp + pd, ratio, false);
             if odd_even {
-                let opp = sample_lib.read_region(params.bank, opposite_pos(rp, start, end) + pd);
+                let opp = sample_lib.read_bl(params.bank, opposite_pos(rp, start, end) + pd, ratio, false);
                 s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
             }
             let s = s * sample_lib.window(params.gran_window, u);
