@@ -183,8 +183,10 @@ mod tests {
         assert!(!rack.contains(&287) && !rack.contains(&1431));
         assert_eq!(fx_rack_param(1, 2), 2002);
         assert_eq!(fx_rack_param(5, 12), fx_order_id(12));
-        assert_eq!(fx_rack_param(0, 13), 0);
-        assert!(module_ids(13).is_empty());
+        assert_eq!(fx_rack_param(0, 13), 2176);
+        assert_eq!(fx_rack_param(5, 13), 2050);
+        assert_eq!(fx_rack_param(0, 14), 0);
+        assert!(module_ids(14).is_empty());
     }
 
     #[test]
