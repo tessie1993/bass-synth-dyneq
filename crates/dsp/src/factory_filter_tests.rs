@@ -137,12 +137,14 @@ fn filter_presets_render_stable_and_distinct() {
     let ref_db = db(rms(&dry.note));
     let mut fails = Vec::new();
     let mut feats = Vec::new();
+    let mut rows = Vec::new();
     for (i, p) in FILTER_PRESETS.iter().enumerate() {
         let r = render(&mut eng, Some(i));
         let finite = r.note.iter().chain(&r.sweep).all(|&(l, r)| l.is_finite() && r.is_finite());
         if !finite {
             fails.push(format!("{}: not finite", p.name));
             feats.push(vec![vec![0.0]]);
+            rows.push(format!("FILTER|{i}|{}|{}|not finite", p.name, p.category));
             continue;
         }
         let lvl = db(rms(&r.note)) - ref_db;
@@ -155,22 +157,43 @@ fn filter_presets_render_stable_and_distinct() {
         }
         let q = r.sweep.len() / 6;
         let late = db(rms(&r.sweep[5 * q..]));
+        let rise = late - db(rms(&r.sweep));
         if late > db(rms(&r.sweep)) + 12.0 {
             fails.push(format!("{}: sweep grows to {late:.1} dB at the top", p.name));
         }
         feats.push(vec![features(&r.note)]);
+        rows.push(format!(
+            "FILTER|{i}|{}|{}|rms {:.2}|level {lvl:+.2} (-30..+9)|peak {pk:+.2} (<= +6)|sweep rise {rise:+.2} (<= +12)",
+            p.name,
+            p.category,
+            db(rms(&r.note))
+        ));
     }
+    let mut nearest = vec![(f32::MAX, usize::MAX); FILTER_PRESETS.len()];
     for i in 0..FILTER_PRESETS.len() {
         for j in i + 1..FILTER_PRESETS.len() {
             if FILTER_PRESETS[i].category == FILTER_PRESETS[j].category {
                 let d = distance(&feats[i], &feats[j]);
+                if d < nearest[i].0 {
+                    nearest[i] = (d, j);
+                }
+                if d < nearest[j].0 {
+                    nearest[j] = (d, i);
+                }
                 if d < 1.0 {
                     fails.push(format!("{} ~ {}: distance {d:.2} dB", FILTER_PRESETS[i].name, FILTER_PRESETS[j].name));
                 }
             }
         }
     }
-    assert!(fails.is_empty(), "{} failures:\n{}", fails.len(), fails.join("\n"));
+    if !fails.is_empty() {
+        for (row, &(d, j)) in rows.iter_mut().zip(&nearest) {
+            if let Some(n) = FILTER_PRESETS.get(j) {
+                row.push_str(&format!("|nearest {} {d:.2} (>= 1.00)", n.name));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} failures:\n{}\n{}", fails.len(), fails.join("\n"), rows.join("\n"));
 }
 
 #[test]
