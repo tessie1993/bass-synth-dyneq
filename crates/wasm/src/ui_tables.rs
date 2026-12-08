@@ -115,6 +115,20 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .iter()
         .zip(0u32..)
         .map(|(&n, i)| ("FX_RACK_OP", n, i));
+    let slot = crate::tables::FX_SLOT_OPS
+        .iter()
+        .zip(0u32..)
+        .map(|(&n, i)| ("FX_SLOT_OP", n, i))
+        .chain([
+            ("FX_SLOT", "KIND", 255),
+            ("FX_SLOT", "COPY", bass_synth_dsp::fx_rack::SLOT_COPY as u32),
+            ("FX_SLOT", "BYPASSED", bass_synth_dsp::fx_rack::SLOT_BYPASSED as u32),
+            (
+                "COUNT",
+                "FX_SLOTS_MAX",
+                (bass_synth_dsp::fx::FX_MODULES + bass_synth_dsp::fx::slots::MAX_COPIES) as u32,
+            ),
+        ]);
     let eq = crate::EQ_ACTIONS.iter().zip(0u32..).map(|(&n, i)| ("EQ_ACTION", n, i));
     let midi = crate::midi::ROW_KINDS
         .iter()
@@ -151,6 +165,7 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     ];
     let sizes = sizes.into_iter().map(|(g, n, v)| (g, n, v as u32));
     lfo.chain(rack)
+        .chain(slot)
         .chain(eq)
         .chain(midi)
         .chain(flags)
@@ -248,6 +263,10 @@ mod tests {
         let code = |group: &str, name: &str| op_ids().into_iter().find(|e| e.0 == group && e.1 == name).unwrap().2;
         assert_eq!(code("LFO_OP", "ToggleRateOpt"), 22);
         assert_eq!(code("FX_RACK_OP", "modulePreset"), 5);
+        assert_eq!(code("FX_SLOT_OP", "duplicate"), 3);
+        assert_eq!(code("FX_SLOT_OP", "edit"), 6);
+        assert_eq!(code("FX_SLOT", "COPY"), 256);
+        assert_eq!(code("FX_SLOT", "BYPASSED"), 512);
         assert_eq!(code("EQ_ACTION", "RESET_BANDS"), 9);
         assert_eq!(code("EQ_ACTION", "LOAD_PROFILE_4"), 14);
         assert_eq!(code("MIDI_EVENT", "NOTE_ON"), 1);

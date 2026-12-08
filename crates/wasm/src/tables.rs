@@ -195,6 +195,41 @@ pub unsafe extern "C" fn engine_fx_rack_op(ptr: *mut WasmHost, op: u32, a: u32, 
     1
 }
 
+/// Names of the `engine_fx_slot_op` ops, in op order.
+pub const FX_SLOT_OPS: [&str; 7] = ["add", "remove", "move", "duplicate", "toBus", "bypass", "edit"];
+
+/// FX slot edit on `bus`: 0 add module `a` at its end (a copy when it is already in the rack), 1 remove slot
+/// `a`, 2 move slot `a` to position `b`, 3 duplicate slot `a`, 4 send slot `a` to bus `b`, 5 toggle the bypass of
+/// slot `a`, 6 let the rack params edit copy slot `a`. Returns 1 when the edit was made.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_slot_op(ptr: *mut WasmHost, op: u32, bus: u32, a: u32, b: u32) -> u32 {
+    let e = &mut (*ptr).engine;
+    let bus = bus.min(2) as u8;
+    let (a, b) = (a as usize, b as usize);
+    (match op {
+        0 => e.fx_slot_add(a, bus),
+        1 => e.fx_slot_remove(bus, a),
+        2 => e.fx_slot_move(bus, a, b),
+        3 => e.fx_slot_duplicate(bus, a),
+        4 => e.fx_slot_set_bus(bus, a, b.min(2) as u8),
+        5 => e.fx_slot_bypass(bus, a),
+        6 => e.fx_slot_focus(bus, a),
+        _ => false,
+    }) as u32
+}
+
+/// Slot `index` of `bus` (`fx_slot_code`: module + 256 for a copy + 512 when bypassed), or -1 past the end.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_slot_at(ptr: *const WasmHost, bus: u32, index: u32) -> i32 {
+    (*ptr).engine.fx_slot_code(bus.min(2) as u8, index as usize)
+}
+
+/// 1 when the add menu offers module `kind`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_slot_can_add(ptr: *const WasmHost, kind: u32) -> u32 {
+    (*ptr).engine.fx_slot_can_add(kind as usize) as u32
+}
+
 /// Module at position `index` of `bus` in processing order (only modules switched on), or -1.
 #[no_mangle]
 pub unsafe extern "C" fn engine_fx_rack_at(ptr: *const WasmHost, bus: u32, index: u32) -> i32 {
@@ -242,4 +277,46 @@ pub unsafe extern "C" fn engine_osc_select_factory(ptr: *mut WasmHost, osc: u32,
     (*ptr)
         .engine
         .osc_select_factory((osc as usize).min(2), sample != 0, bank);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine_create, engine_destroy};
+    use bass_synth_dsp::fx::{M_DELAY, M_EQ};
+    use bass_synth_dsp::fx_rack::{SLOT_BYPASSED, SLOT_COPY};
+
+    #[test]
+    fn slot_ops_edit_the_list_the_shell_draws() {
+        unsafe {
+            let h = engine_create(48_000.0);
+            engine_fx_rack_op(h, 0, 0, 0);
+            let list = |h: *mut WasmHost, bus: u32| -> Vec<i32> {
+                (0..)
+                    .map(|i| engine_fx_slot_at(h, bus, i))
+                    .take_while(|&c| c >= 0)
+                    .collect()
+            };
+            assert!(list(h, 0).is_empty());
+            assert_eq!(engine_fx_slot_op(h, 0, 0, M_DELAY as u32, 0), 1);
+            assert_eq!(engine_fx_slot_op(h, 0, 0, M_EQ as u32, 0), 1);
+            assert_eq!(engine_fx_slot_op(h, 3, 0, 0, 0), 1);
+            let delay = M_DELAY as i32;
+            assert_eq!(list(h, 0), vec![delay, delay + SLOT_COPY, M_EQ as i32]);
+            assert_eq!(engine_fx_slot_op(h, 2, 0, 1, 2), 1);
+            assert_eq!(engine_fx_slot_op(h, 5, 0, 2, 0), 1);
+            assert_eq!(list(h, 0), vec![delay, M_EQ as i32, delay + SLOT_COPY + SLOT_BYPASSED]);
+            assert_eq!(engine_fx_slot_op(h, 4, 0, 2, 1), 1);
+            assert_eq!(list(h, 1), vec![delay + SLOT_COPY + SLOT_BYPASSED]);
+            assert_eq!(engine_fx_slot_op(h, 6, 1, 0, 0), 1);
+            assert_eq!(list(h, 1), vec![delay + SLOT_BYPASSED]);
+            assert_eq!(list(h, 0), vec![delay + SLOT_COPY, M_EQ as i32]);
+            assert_eq!(engine_fx_slot_op(h, 1, 0, 0, 0), 1);
+            assert_eq!(list(h, 0), vec![M_EQ as i32]);
+            assert_eq!(engine_fx_slot_can_add(h, M_DELAY as u32), 1);
+            assert_eq!(engine_fx_slot_op(h, 9, 0, 0, 0), 0);
+            assert_eq!(FX_SLOT_OPS[6], "edit");
+            engine_destroy(h);
+        }
+    }
 }
