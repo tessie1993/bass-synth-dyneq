@@ -24,11 +24,12 @@ pub const WT_BANK: [&str; 9] = [
 pub const SAMPLE_BANK: [&str; 9] = [
     "Reese Slab", "Sub Pluck 808", "Metallic Bow", "Acid Slap", "User 1", "User 2", "User 3", "User 4", "Reese Slab",
 ];
-pub const SAMPLE_LOOP: [&str; 6] = [
+pub const SAMPLE_LOOP: [&str; crate::osc::SampleLoop::COUNT] = [
     "Scan Loop", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd", "Tailed",
 ];
 /// Loop menu of Granular and Spectral: mode 0 holds the playhead where the position knob puts it.
-pub const GRAIN_LOOP: [&str; 5] = ["Manual", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd"];
+pub const GRAIN_LOOP: [&str; crate::osc::SampleLoop::COUNT] =
+    ["Manual", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd", "Tailed"];
 /// Grain windows in `spectral::grain_window` order.
 pub const GRAIN_WINDOW: [&str; crate::spectral::NUM_GRAIN_WINDOWS] = [
     "Hann", "Welch", "Gaussian", "Blackman-Harris", "Sinc", "Tukey", "Triangle", "Trapezoid", "Exp Dec", "Exp Dec Rev",
