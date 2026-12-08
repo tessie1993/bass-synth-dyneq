@@ -547,7 +547,7 @@ export function mountClipUi(ctx) {
       if (gp(SEQ_ID.CLIP_PLAY) >= 0.5 || gp(SEQ_ID.CLIP_KB_SPAN) >= 0.5) return;
       const st = engine.getStatus ? engine.getStatus() : null;
       if (!st || !st.running) return;
-      engine.audition(0, p, 0.8, 0.14);
+      engine.audition(p, 0.8, 0.14);
     };
     const posOf = (e) => {
       const r = canvas.getBoundingClientRect();
@@ -683,7 +683,7 @@ export function mountClipUi(ctx) {
       if (x < KEYS_W) {
         const p = pitchAtRow(g, rowAtY(y));
         gest = { kind: 'key', id, p, y0: y, sy0: sy, moved: false };
-        if (p >= 0) engine.audition(0, p, 0.85, 30);
+        if (p >= 0) engine.audition(p, 0.85, 30);
         return;
       }
       const before = snapNotes();
@@ -819,7 +819,7 @@ export function mountClipUi(ctx) {
       if (!d) return;
       clearTimeout(d.timer);
       if (d.kind === 'key') {
-        if (d.p >= 0) engine.audition(0, d.p, 0);
+        if (d.p >= 0) engine.audition(d.p, 0);
       } else if (d.kind === 'vel' || d.kind === 'erase') {
         if (d.changed) commitEdit();
       } else if (d.kind === 'box') {
@@ -853,7 +853,7 @@ export function mountClipUi(ctx) {
       box = null;
       if (!d) return;
       clearTimeout(d.timer);
-      if (d.kind === 'key' && d.p >= 0) engine.audition(0, d.p, 0);
+      if (d.kind === 'key' && d.p >= 0) engine.audition(d.p, 0);
       if (d.before && (d.kind === 'draw' || d.kind === 'erase' || d.kind === 'vel' || d.moved)) {
         cur().notes = d.before;
         writeClipNotes(false);

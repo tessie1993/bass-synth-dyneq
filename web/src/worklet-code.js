@@ -106,61 +106,20 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     return new Float32Array(heap.subarray(off, off + 256));
   }
 
-  // BEGIN session
-  _sessionState() {
+  _preview(msg) {
     const ex = this.exports;
-    if (!ex || typeof ex.session_state_ptr !== 'function') return null;
-    const p = ex.session_state_ptr(this.ptr) >>> 2;
-    const heap = this._bindMemory();
-    return heap ? heap.slice(p, p + ex.session_state_len()) : null;
-  }
-
-  _instState() {
-    const ex = this.exports;
-    if (!ex || typeof ex.session_inst_state_ptr !== 'function' || typeof ex.session_selected_track !== 'function') return null;
-    const track = ex.session_selected_track(this.ptr);
-    if (track < 0) return null;
-    const p = ex.session_inst_state_ptr(this.ptr, track) >>> 2;
-    const heap = this._bindMemory();
-    return heap ? { track, state: heap.slice(p, p + ex.session_inst_state_len()) } : null;
-  }
-
-  _sessionCall(msg) {
-    const ex = this.exports;
-    const fn = typeof msg.fn === 'string' && msg.fn.indexOf('session_') === 0 ? ex[msg.fn] : null;
-    let value = -1;
-    let pcm = null;
-    let text = null;
-    let doc = null;
-    if (typeof fn === 'function') {
-      if (msg.pcm) {
-        const p = ex.engine_ext_pcm_ptr(this.ptr) >>> 2;
-        const n = Math.min(msg.pcm.length, ex.engine_user_pcm_max());
-        this._bindMemory().set(msg.pcm.subarray(0, n), p);
-      }
-      if (msg.text instanceof Uint8Array) {
-        const bytes = msg.text.subarray(0, ex.engine_text_max());
-        new Uint8Array(this.memory.buffer, ex.engine_text_ptr(this.ptr), bytes.length).set(bytes);
-      }
-      if (msg.doc instanceof Uint8Array && ex.session_doc_reserve) {
-        const d = ex.session_doc_reserve(this.ptr, msg.doc.length);
-        new Uint8Array(this.memory.buffer, d, msg.doc.length).set(msg.doc);
-      }
-      value = fn(this.ptr, ...(Array.isArray(msg.args) ? msg.args : []));
-      if (msg.readPcm > 0 && value > 0) {
-        const p = ex.engine_ext_pcm_ptr(this.ptr) >>> 2;
-        pcm = this._bindMemory().slice(p, p + value * msg.readPcm);
-      }
-      if (msg.readText && value > 0) {
-        text = new Uint8Array(this.memory.buffer, ex.engine_text_ptr(this.ptr), value).slice();
-      }
-      if (msg.readDoc && value > 0 && ex.session_doc_ptr) {
-        doc = new Uint8Array(this.memory.buffer, ex.session_doc_ptr(this.ptr), value).slice();
-      }
+    if (typeof ex.engine_preview_load !== 'function') return;
+    ex.engine_preview_stop(this.ptr);
+    const pcm = msg.pcm;
+    if (!(pcm instanceof Float32Array) || !ex.engine_preview_load(this.ptr, pcm.length, msg.rate)) return;
+    const max = ex.engine_user_pcm_max();
+    for (let off = 0; off < pcm.length; off += max) {
+      const part = pcm.subarray(off, Math.min(pcm.length, off + max));
+      this._bindMemory().set(part, ex.engine_ext_pcm_ptr(this.ptr) >>> 2);
+      ex.engine_preview_write(this.ptr, off, part.length);
     }
-    if (msg.rid) this.port.postMessage({ type: 'sessionResult', rid: msg.rid, value, pcm, text, doc });
+    ex.engine_preview_start(this.ptr, msg.gain);
   }
-  // END session
 
   _postTelemetry(includeBands) {
     if (!this.ready || !this.exports || !this.ptr) return;
@@ -174,15 +133,13 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const telemetry = new Float32Array(heap.subarray(off, off + tLen));
     const bandCurves = includeBands ? this._collectBandCurves() : null;
     const rsCurve = includeBands ? this._collectRsCurve() : null;
-    const session = this._sessionState();
-    const inst = this._instState();
     let modView = null;
     if (typeof this.exports.mod_view === 'function') {
       const n = this.exports.mod_view(this.ptr);
       const p = this.exports.engine_ext_pcm_ptr(this.ptr) >>> 2;
       modView = this._bindMemory().slice(p, p + n);
     }
-    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, session, inst, modView });
+    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, modView });
   }
 
   // Recording: hands the chunk the engine has collected (if one is due) to the main thread.
@@ -356,8 +313,13 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
           this.exports.engine_factory_arp_load(this.ptr, msg.index >>> 0);
         }
         break;
-      case 'session':
-        this._sessionCall(msg);
+      case 'audition':
+        if (typeof this.exports.engine_audition === 'function') {
+          this.exports.engine_audition(this.ptr, msg.note >>> 0, msg.vel, msg.seconds);
+        }
+        break;
+      case 'preview':
+        this._preview(msg);
         break;
       case 'requestSync':
         this._postParamSync();

@@ -5,6 +5,7 @@
 
 pub mod arp;
 pub mod audition;
+pub mod bounce;
 pub mod clip;
 pub mod keyboard;
 pub mod miditools;
@@ -38,9 +39,10 @@ pub mod patch;
 pub mod presets;
 pub mod capture;
 pub mod history;
+pub mod preview;
+pub mod resample;
 pub mod seqapply;
 pub mod seqbank;
-pub mod session;
 pub mod sidechain;
 pub mod spectral;
 pub mod telemetry;
@@ -784,9 +786,7 @@ pub struct BassSynthEngine {
     pub env_vis: [f32; NUM_ENVS],
     pub active_preset: usize,
     pub current_step: usize,
-    pub session: session::Session,
-    /// Voice path only: the output stops before the dynamic EQ and master stage (session synth tracks).
-    pub voice_only: bool,
+    pub preview: preview::Preview,
     pub notices: notice::ParamNotices,
 }
 
@@ -908,8 +908,7 @@ impl BassSynthEngine {
             env_vis: [0.0; NUM_ENVS],
             active_preset: 0,
             current_step: 0,
-            session: session::Session::new(sr),
-            voice_only: false,
+            preview: preview::Preview::default(),
             notices: notice::ParamNotices::default(),
         };
         engine.apply_preset(0);
@@ -1518,12 +1517,6 @@ impl BassSynthEngine {
         self.pattern_playing = play;
         self.clip
             .set_transport(play, &self.clip_params, self.arp.held_len() > 0);
-        if play {
-            self.session.play();
-        } else {
-            self.session.stop();
-        }
-        if play {}
     }
 
     /// Process a stereo block of `out_l.len()` samples.
@@ -1752,7 +1745,6 @@ impl BassSynthEngine {
                 && global_source(slot.aux, &self.lfo_params, &macro_glob);
         }
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
-        let sess_on = self.session.engaged();
         // Oscillator params as the voices read them: HOST BPM is stamped once per block, and a
         // voice copies them only when a matrix row actually moves an oscillator knob.
         let mut osc_base = self.osc_params;
@@ -1763,28 +1755,6 @@ impl BassSynthEngine {
         for s in 0..frames {
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
-            let sess = if sess_on {
-                let o = self.session.render(self.bpm);
-                for k in 0..self.session.events().len() {
-                    let e = self.session.events()[k];
-                    if e.on {
-                        self.seq_note_on(e.note, e.vel);
-                    } else {
-                        self.seq_note_off(e.note, 0.5);
-                    }
-                }
-                let ctl = self.session.ctl0();
-                if let Some(v) = ctl[0] {
-                    self.pitch_bend_st = v;
-                    self.pitch_wheel = (v / session::clips::CLIP_BEND_ST).clamp(-1.0, 1.0);
-                }
-                if let Some(v) = ctl[1] {
-                    self.mod_wheel = v;
-                }
-                Some(o)
-            } else {
-                None
-            };
             if self.clip.needs_tick() {
                 self.clip.tick(
                     &self.clip_params,
@@ -1804,10 +1774,9 @@ impl BassSynthEngine {
                 if self.clip.position >= 0.0 {
                     self.current_step = (self.clip.position * 0.5) as usize;
                 }
-                if self.pattern_playing && !self.clip.transport_on() && !self.session.has_arrangement() {
+                if self.pattern_playing && !self.clip.transport_on() {
                     self.pattern_playing = false;
                     self.notices.push(8);
-                    self.session.stop();
                 }
             }
 
@@ -2775,9 +2744,6 @@ impl BassSynthEngine {
             if sc_taps & (1 << sidechain::SRC_PRE_FX) != 0 {
                 self.fx.sc.taps[sidechain::SRC_PRE_FX as usize] = [synth_l + direct_l, synth_r + direct_r];
             }
-            if sess_on && self.fx.sc.track_mask != 0 {
-                self.fx.sc.track_taps = *self.session.taps();
-            }
             self.fx.sc.beats = self.song_beats;
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
@@ -2785,18 +2751,12 @@ impl BassSynthEngine {
             // can dynamically sculpt & sidechain-duck the complete bass signal!
             let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
-            let (pre_eq_l, pre_eq_r) = match &sess {
-                Some(o) => {
-                    let (l, r) = self.session.mix(pre_eq_l, pre_eq_r);
-                    (l + o.l, r + o.r)
-                }
-                None => (pre_eq_l, pre_eq_r),
+            let (pre_eq_l, pre_eq_r) = if self.preview.active() {
+                let p = self.preview.tick(sr);
+                (pre_eq_l + p, pre_eq_r + p)
+            } else {
+                (pre_eq_l, pre_eq_r)
             };
-            if self.voice_only {
-                out_l[s] = pre_eq_l;
-                out_r[s] = pre_eq_r;
-                continue;
-            }
 
             if self.fx.sc.eq_used {
                 self.sc_eq_keys(pre_eq_l, pre_eq_r, fx_l, fx_r);
@@ -2858,9 +2818,7 @@ impl BassSynthEngine {
         }
 
         // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
-        if !self.voice_only {
-            self.eq.update_curve_telemetry();
-        }
+        self.eq.update_curve_telemetry();
     }
 
     /// Moves a modulated FX button or selector toward base + offset, with hysteresis; returns the

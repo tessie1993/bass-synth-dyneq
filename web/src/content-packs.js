@@ -1,7 +1,6 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
 import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName } from './params.js';
-import { dawPreviewPcm, dawStopPreview } from './daw-core.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 
@@ -124,7 +123,7 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   function stopAudition() {
-    if (lib.lastAudition && lib.lastAudition.played) dawStopPreview(engine);
+    if (lib.lastAudition && lib.lastAudition.played) engine.stopPreview();
   }
 
   // `table`: the engine table of a wavetable item, rendered as a short note by the engine.
@@ -143,7 +142,7 @@ export function createContentLibrary(engine, baseHref) {
     if (!lib.previewEnabled) return;
     const entry = lib.lastAudition;
     entry.played = true;
-    dawPreviewPcm(engine, [pcm], rate, 0.5);
+    engine.previewPcm(pcm, rate, 0.5);
   }
 
   function fail(slot, kind, err, o) {

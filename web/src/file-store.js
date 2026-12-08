@@ -1,4 +1,4 @@
-// Device storage for the library and projects: origin private file system, IndexedDB when it is missing.
+// Device storage for sequencer banks and imported samples: origin private file system, IndexedDB when it is missing.
 const _DS_DIR = 'daw';
 const _DS_IDB = 'bass-synth-daw';
 
@@ -94,15 +94,11 @@ function _dsMemory() {
   };
 }
 
-export async function dawStoreKind() {
-  return (await _dsBackend()).kind;
-}
-
-export async function dawWriteJson(name, obj) {
+export async function storeWriteJson(name, obj) {
   await (await _dsBackend()).write(name, new Blob([JSON.stringify(obj)], { type: 'application/json' }));
 }
 
-export async function dawReadJson(name, fallback = null) {
+export async function storeReadJson(name, fallback = null) {
   const buf = await (await _dsBackend()).read(name);
   if (!buf) return fallback;
   try {
@@ -113,13 +109,13 @@ export async function dawReadJson(name, fallback = null) {
 }
 
 // Channels of PCM as one float32 file: [channels, rate, frames, ...ch0, ...ch1]
-export async function dawWritePcm(name, chans, rate) {
+export async function storeWritePcm(name, chans, rate) {
   const frames = chans[0].length;
   const head = new Float32Array([chans.length, rate, frames]);
   await (await _dsBackend()).write(name, new Blob([head, ...chans]));
 }
 
-export async function dawReadPcm(name) {
+export async function storeReadPcm(name) {
   const buf = await (await _dsBackend()).read(name);
   if (!buf || buf.byteLength < 12) return null;
   const head = new Float32Array(buf, 0, 3);
@@ -130,14 +126,14 @@ export async function dawReadPcm(name) {
   return { chans, rate: head[1] };
 }
 
-export async function dawWriteBytes(name, bytes) {
+export async function storeWriteBytes(name, bytes) {
   await (await _dsBackend()).write(name, new Blob([bytes]));
 }
 
-export async function dawReadBytes(name) {
+export async function storeReadBytes(name) {
   return (await _dsBackend()).read(name);
 }
 
-export async function dawRemoveFile(name) {
+export async function storeRemoveFile(name) {
   await (await _dsBackend()).remove(name);
 }

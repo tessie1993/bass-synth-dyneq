@@ -1,7 +1,6 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
-import { createDawLibrary } from './daw-library.js';
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import {
   PARAM_ID,
@@ -2410,15 +2409,6 @@ export function mountSynthUi(container, engine) {
     dl.type = 'button';
     dl.className = 's2-toggle is-cyan s2-take-export';
     dl.textContent = 'EXPORT WAV';
-    const toLib = document.createElement('button');
-    toLib.type = 'button';
-    toLib.className = 's2-toggle s2-take-to-library';
-    toLib.textContent = 'SAVE';
-    toLib.title = 'Save this take to the library';
-    toLib.addEventListener('click', () => {
-      const chans = audio.r ? [audio.l, audio.r] : [audio.l];
-      dawLib.addSample(name.value.trim() || 'Take', chans, audio.sampleRate, { tags: ['Recording'] }).then(() => (recStatus.textContent = 'Saved to the library.'));
-    });
     dl.addEventListener('click', () => saveBlob(blob, (name.value.trim() || 'take').replace(/[^A-Za-z0-9_\- ]+/g, '_') + '.wav'));
     const del = document.createElement('button');
     del.type = 'button';
@@ -2434,7 +2424,6 @@ export function mountSynthUi(container, engine) {
     top.className = 's2-take-top';
     top.appendChild(name);
     top.appendChild(info);
-    top.appendChild(toLib);
     top.appendChild(dl);
     top.appendChild(del);
     row.appendChild(top);
@@ -2647,7 +2636,6 @@ export function mountSynthUi(container, engine) {
   globalNote.textContent = 'Patch save, init, import and export are under MENU.';
   globalCard.appendChild(globalNote);
   pageRow.appendChild(globalCard);
-  const dawLib = createDawLibrary(engine);
 
   // --- MIXER ---
   // Horizontal fader bound to a param: drag sideways, double-tap resets, long-press opens the knob menu
@@ -2986,7 +2974,6 @@ export function mountSynthUi(container, engine) {
   syncAll();
 
   return {
-    dawLib,
     syncAll,
     renderFrame,
     setSubTab,

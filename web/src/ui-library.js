@@ -48,7 +48,7 @@ export function mountLibrary(seqUi, engine) {
   let held = [];
 
   const releaseChord = () => {
-    held.forEach((n) => engine.audition(0, n, 0));
+    held.forEach((n) => engine.audition(n, 0));
     held = [];
   };
   const stopAll = () => {
@@ -74,7 +74,7 @@ export function mountLibrary(seqUi, engine) {
       releaseChord();
       if (engine.getParam(8) < 0.5) {
         held = [48, 51, 55, 58].map((n) => n + state.transpose);
-        held.forEach((n) => engine.audition(0, n, 0.85, 4));
+        held.forEach((n) => engine.audition(n, 0.85, 4));
       }
     }
     return true;

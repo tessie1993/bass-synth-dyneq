@@ -667,20 +667,6 @@ impl FxParams {
         })
     }
 
-    /// Bit mask of modules that are in the rack and not bypassed, plus bit 15 when the mono utility runs.
-    pub fn active_mask(&self) -> u16 {
-        let mut m = 0u16;
-        for i in 0..FX_MODULES as u8 {
-            if self.module_active(i) {
-                m |= 1 << i;
-            }
-        }
-        if self.mono_below_hz > 25.0 {
-            m |= 1 << 15;
-        }
-        m
-    }
-
     /// In the rack and not bypassed.
     fn module_active(&self, m: u8) -> bool {
         self.module_enabled(m) && self.x2[X2_BYPASS + m as usize] < 0.5
