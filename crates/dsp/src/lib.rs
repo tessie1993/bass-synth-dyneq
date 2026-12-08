@@ -48,6 +48,7 @@ pub mod smooth;
 pub mod spectral;
 pub mod telemetry;
 pub mod tool_table;
+pub mod tuning;
 pub mod ui_law;
 pub mod wavetable;
 #[rustfmt::skip]
@@ -107,8 +108,8 @@ use crate::modulation::{
     SourceKind, LFO_CUSTOM_POINTS, NUM_ENVS, NUM_FOLLOW_SOURCES, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
-    NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary, SubParams, SubShape,
-    SubState, WarpMode,
+    NoiseParams, NoiseSample, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary, SubParams,
+    SubShape, SubState, WarpMode,
 };
 use crate::presets::{load_preset, NUM_PRESETS};
 use crate::smooth::{Ramp, Smoother};
@@ -839,6 +840,10 @@ pub struct BassSynthEngine {
     pub osc_params: [OscParams; 3],
     pub sub_params: SubParams,
     pub noise_params: NoiseParams,
+    /// Audio of the NOISE oscillator's Sample type.
+    pub noise_sample: NoiseSample,
+    /// Tuning-file offsets (per instance, not part of the patch).
+    pub tuning: tuning::Tuning,
     pub filter1_params: SynthFilterParams,
     pub filter2_params: SynthFilterParams,
     pub filter_extra: [FilterExtra; 2],
@@ -987,6 +992,8 @@ impl BassSynthEngine {
             osc_params: [OscParams::default(); 3],
             sub_params: SubParams::default(),
             noise_params: NoiseParams::default(),
+            noise_sample: NoiseSample::default(),
+            tuning: tuning::Tuning::default(),
             filter1_params: SynthFilterParams::default(),
             filter2_params: SynthFilterParams::default(),
             filter_extra: [FilterExtra::default(); 2],
@@ -2391,7 +2398,8 @@ impl BassSynthEngine {
                 if !captured_vis || v.age > vis_age {
                     captured_vis = true;
                     vis_age = v.age;
-                    self.last_pitch_hz = midi_to_hz(v.current_midi + self.pitch_bend_st);
+                    self.last_pitch_hz =
+                        midi_to_hz(v.current_midi + self.tuning.offset(v.current_midi) + self.pitch_bend_st);
                     self.env_vis = env_vals;
                     for li in 0..NUM_LFOS {
                         self.lfo_vis_x[li] = v.lfos[li].x_vis;
@@ -2718,7 +2726,8 @@ impl BassSynthEngine {
                 v.sub.key_tap = sc_taps & (1 << sidechain::SRC_SUB) != 0;
                 v.noise.key_tap = sc_taps & (1 << sidechain::SRC_NOISE) != 0;
 
-                let base_freq = midi_to_hz(v.current_midi + self.pitch_bend_st + mt.pitch_st);
+                let tuned = v.current_midi + self.tuning.offset(v.current_midi);
+                let base_freq = midi_to_hz(tuned + self.pitch_bend_st + mt.pitch_st);
                 let prev_a = v.oscs[0].last_mono;
                 let prev_b = v.oscs[1].last_mono;
 
@@ -2767,7 +2776,7 @@ impl BassSynthEngine {
                     &mut self.rng,
                 );
                 let (sub_l, sub_r) = v.sub.process_sample(sub_p, base_freq, 0.0, sr);
-                let (noi_l, noi_r) = v.noise.process_sample(noise_p, sr, &mut self.rng);
+                let (noi_l, noi_r) = v.noise.process_sample(noise_p, &self.noise_sample, sr, &mut self.rng);
 
                 // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (the reference synth routing!)
                 let mut f1_l = 0.0_f32;
@@ -3289,6 +3298,26 @@ impl BassSynthEngine {
 
     pub fn load_user_wavetable(&mut self, data: &[f32]) {
         self.wt_lib.set_user(data);
+    }
+
+    /// Audio for the NOISE oscillator's Sample type; `right` empty (or another length) plays `left`
+    /// on both sides. Called between blocks, like the other loaders.
+    pub fn load_noise_sample(&mut self, left: &[f32], right: &[f32], rate: f32) {
+        let right = if right.len() == left.len() {
+            right.to_vec()
+        } else {
+            Vec::new()
+        };
+        self.noise_sample = NoiseSample {
+            left: left.to_vec(),
+            right,
+            rate: if rate.is_finite() { rate.max(0.0) } else { 0.0 },
+        };
+    }
+
+    /// Per-note tuning offsets in semitones (128 values); fewer clear the tuning.
+    pub fn set_tuning(&mut self, offsets: &[f32]) {
+        self.tuning.set(offsets);
     }
 
     pub fn load_user_wavetable_slot(&mut self, slot: usize, data: &[f32]) {
