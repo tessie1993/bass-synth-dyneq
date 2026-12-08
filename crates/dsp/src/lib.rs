@@ -1020,7 +1020,7 @@ impl BassSynthEngine {
             clip_len: 16,
             eq: DynamicEq::new(sr),
             fx: FxRack::new(sr),
-            wt_lib: WavetableLibrary::new(),
+            wt_lib: WavetableLibrary::for_engine(),
             sample_lib: SampleLibrary::new(),
             voices: (0..MAX_VOICES).map(Voice::new).collect(),
             steal_tails: (0..STEAL_TAILS).map(|i| Voice::new(MAX_VOICES + i)).collect(),
@@ -2025,11 +2025,23 @@ impl BassSynthEngine {
                 && global_source(slot.aux, &self.lfo_params, &macro_glob);
         }
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
+        if !self.tail_render {
+            let want = core::array::from_fn(|i| {
+                let o = &self.osc_params[i];
+                (o.enabled && o.mode == OscMode::Wavetable).then_some(o.bank)
+            });
+            let idle = self.voices_active == 0 && self.out_quiet;
+            self.wt_lib.begin_block(want, frames, sr, idle);
+        }
         // Oscillator params as the voices read them: HOST BPM is stamped once per block, and a
         // voice copies them only when a matrix row actually moves an oscillator knob.
         let mut osc_base = self.osc_params;
-        for o in &mut osc_base {
+        for (i, o) in osc_base.iter_mut().enumerate() {
             o.host_bpm = self.bpm;
+            // Wavetable reads go through the oscillator's lane: its bank, or two while it crossfades
+            if o.mode == OscMode::Wavetable {
+                o.bank = wavetable::lane_index(i);
+            }
         }
         let mut sub_base = self.sub_params;
         let mut noise_base = self.noise_params;
@@ -2064,6 +2076,9 @@ impl BassSynthEngine {
         let mut blk_peak = 0.0_f32;
 
         for s in 0..frames {
+            if !self.tail_render {
+                self.wt_lib.tick();
+            }
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
             if self.clip.needs_tick() && !self.tail_render {
