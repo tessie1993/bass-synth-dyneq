@@ -966,6 +966,8 @@ pub struct BassSynthEngine {
     scope_idx: usize,
     pub lfo_vis_x: [f32; NUM_LFOS],
     pub lfo_vis_y: [f32; NUM_LFOS],
+    /// The display's recent LFO positions, recorded on the audio clock.
+    pub lfo_tails: [modulation::LfoTail; NUM_LFOS],
     pub env_vis: [f32; NUM_ENVS],
     pub active_preset: usize,
     pub current_step: usize,
@@ -1126,6 +1128,7 @@ impl BassSynthEngine {
             scope_idx: 0,
             lfo_vis_x: [0.0; NUM_LFOS],
             lfo_vis_y: [0.0; NUM_LFOS],
+            lfo_tails: [modulation::LfoTail::default(); NUM_LFOS],
             env_vis: [0.0; NUM_ENVS],
             active_preset: 0,
             current_step: 0,
@@ -2209,6 +2212,9 @@ impl BassSynthEngine {
         let dc_k = core::f64::consts::TAU * DC_SERVO_HZ / sr as f64;
         let mut blk_peak = 0.0_f32;
         let x_taps = osc::cross_mod_taps(&osc_base);
+        let tail_mode: [LfoMode; NUM_LFOS] = core::array::from_fn(|li| self.lfo_params[li].mode);
+        let tail_adv: [f32; NUM_LFOS] =
+            core::array::from_fn(|li| LfoState::effective_rate_hz(&self.lfo_params[li], self.bpm) * dt);
 
         for s in 0..frames {
             if !self.tail_render {
@@ -3298,6 +3304,9 @@ impl BassSynthEngine {
                     self.lfo_vis_x[li] = m.x_vis;
                     self.lfo_vis_y[li] = m.y_vis;
                 }
+            }
+            for li in 0..NUM_LFOS {
+                self.lfo_tails[li].record(tail_mode[li], self.lfo_vis_x[li], self.lfo_vis_y[li], tail_adv[li]);
             }
 
             // Busses have no FX chain of their own: level, then into Main (pre FX) or Direct

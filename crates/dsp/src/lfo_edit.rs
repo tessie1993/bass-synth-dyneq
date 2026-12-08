@@ -2,9 +2,9 @@
 
 use crate::math::Rng;
 use crate::modulation::{
-    bend_segment, nearest_loop_point, nearest_time_div, path_point, skew_phase, LfoGraph, LfoMode, LfoParams, LfoState,
-    LfoTrig, LFO_BUSSES, LFO_BUS_PARAM_BASE, LFO_KNOB_MAX_HZ, LFO_MAX_HZ, LFO_MAX_POINTS, LFO_MIN_HZ, NUM_LFOS,
-    SYNC_BEATS,
+    bend_segment, chaos_figure, nearest_loop_point, nearest_time_div, path_point, skew_phase, LfoGraph, LfoMode,
+    LfoParams, LfoState, LfoTrig, LFO_BUSSES, LFO_BUS_PARAM_BASE, LFO_KNOB_MAX_HZ, LFO_MAX_HZ, LFO_MAX_POINTS,
+    LFO_MIN_HZ, NUM_LFOS, SYNC_BEATS,
 };
 use crate::wavetable::{NUM_WT_BANKS, WT_FRAMES, WT_SIZE};
 use crate::BassSynthEngine;
@@ -608,6 +608,16 @@ pub fn polyline(g: &LfoGraph, width: f32, out: &mut [f32]) -> usize {
 }
 
 /// One cycle of the Path LFO's 2D curve as 121 (x, y) pairs.
+/// The chaos attractor's figure (`chaos_figure`) as (x, y) pairs; returns the pair count.
+pub fn chaos_line(mode: LfoMode, out: &mut [f32]) -> usize {
+    let fig = chaos_figure(mode);
+    let n = fig.len().min(out.len() / 2);
+    for (o, &(x, y)) in out.chunks_exact_mut(2).zip(&fig[..n]) {
+        o.copy_from_slice(&[x, y]);
+    }
+    n
+}
+
 pub fn path_line(out: &mut [f32]) -> usize {
     let n = (out.len() / 2).min(121);
     for i in 0..n {
@@ -1215,7 +1225,28 @@ impl BassSynthEngine {
         n
     }
 
-    /// Editor view of LFO `lfo`: header, points, handles, line and output curve (see `VIEW_*`).
+    /// Live traces of every LFO for the display: `NUM_LFOS + 1` offsets into `out` (LFO l spans offset l to l + 1),
+    /// then per LFO its live dot (x, y) and its tail (`LfoTail::write`) as (x, y) pairs, all in 0..1.
+    pub fn lfo_traces(&self, out: &mut [f32]) -> usize {
+        if out.len() <= NUM_LFOS {
+            return 0;
+        }
+        let mut at = NUM_LFOS + 1;
+        for l in 0..NUM_LFOS {
+            out[l] = at as f32;
+            at += self.lfo_tails[l].write(
+                &self.lfo_params[l],
+                self.lfo_vis_x[l],
+                self.lfo_vis_y[l],
+                &mut out[at..],
+            );
+        }
+        out[NUM_LFOS] = at as f32;
+        at
+    }
+
+    /// Editor view of LFO `lfo`: header, points, handles, line (the path, the chaos figure or the graph) and output
+    /// curve (see `VIEW_*`).
     /// Header: point count, line pairs, output samples, graph on, grid x, grid y, loop x (-1 = none),
     /// start phase, type (0 graph, 1 Lorenz, 2 Rossler, 3 S&H, 4 path), selection count.
     pub fn lfo_view(&self, lfo: usize, width: f32, out: &mut [f32]) -> usize {
@@ -1261,6 +1292,8 @@ impl BassSynthEngine {
         }
         let pairs = if p.mode == LfoMode::Path {
             path_line(&mut out[line_at..])
+        } else if matches!(p.mode, LfoMode::ChaosLorenz | LfoMode::ChaosRossler) {
+            chaos_line(p.mode, &mut out[line_at..])
         } else {
             polyline(&g, width, &mut out[line_at..])
         };

@@ -46,6 +46,13 @@ pub unsafe extern "C" fn engine_lfo_view(ptr: *mut WasmHost, lfo: u32, width: f3
     )
 }
 
+/// Writes every LFO's live dot and tail (`BassSynthEngine::lfo_traces`) to the ext PCM buffer; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_traces(ptr: *mut WasmHost) -> usize {
+    let host = &mut *ptr;
+    host.engine.lfo_traces(&mut host.ext_pcm[..EXT_PCM_MAX])
+}
+
 /// Loads a point blob [_, grid x, grid y, n, x, y, curve, ...] of `len` floats into LFO `lfo` as a shape:
 /// normalised, cut to the point limit, grid kept when the blob's is 0.
 #[no_mangle]
