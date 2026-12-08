@@ -225,7 +225,12 @@ fn new_presets_render_clean_level_matched_and_end() {
         if !(l - median <= upper && median - l <= 2.0) {
             errs.push(format!("{}: {l:.2} dB vs bank median {median:.2} dB", p.name));
         }
-        table.push(format!("LEVEL|{idx}|{}|peak {pk:.2}|loud {l:.2}|crest {:.2}|ref {median:.2}", p.name, pk - l));
+        table.push(format!(
+            "LEVEL|{idx}|{}|peak {pk:.2}|loud {l:.2}|delta {:+.2}|window -2.00..+{upper:.2}|crest {:.2}|ref {median:.2}",
+            p.name,
+            l - median,
+            pk - l
+        ));
     }
     assert!(errs.is_empty(), "{}\n{}", errs.join("\n"), table.join("\n"));
 }

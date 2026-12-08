@@ -44,6 +44,10 @@ pub(crate) mod fm {
     pub fn floor(a: f64) -> f64 {
         a.floor()
     }
+
+    pub fn exp(a: f64) -> f64 {
+        a.exp()
+    }
 }
 
 pub struct Limits {
