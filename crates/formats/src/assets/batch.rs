@@ -6,6 +6,7 @@
 
 use super::audio::{self, Audio, KEEP_CHANNELS};
 use super::instrument::{self, SamplePlan};
+use super::instrument_store;
 use super::sfz;
 use super::wavetable::{self, Frames, Mode, MAX_FRAMES};
 use super::{ext_of, is_compressed_refusal, note, num, png, shape, sniff, tuning, Kind};
@@ -137,6 +138,10 @@ pub struct Batch {
     sfz_parts: Vec<(String, Vec<u8>)>,
     ms_used: Vec<String>,
     ms_pending: VecDeque<(String, String, usize, usize, SamplePlan)>,
+    /// Results wait until every picked file is in (`input_done`): set by `read_order` when an SFZ file
+    /// needs the audio after it or single cycles make one table together.
+    hold: bool,
+    input_done: bool,
 }
 
 fn fnv1a(b: &[u8]) -> u64 {
@@ -236,7 +241,26 @@ impl Batch {
             sfz_parts: Vec::new(),
             ms_used: Vec::new(),
             ms_pending: VecDeque::new(),
+            hold: false,
+            input_done: false,
         }
+    }
+
+    /// The order to read the picked files in (indices into `paths`): cycle-length text files first, so
+    /// the audio after them finds them. Holds the results until `input_done` when an SFZ file is among
+    /// them (it needs the audio it names) or single cycles make one table.
+    pub fn read_order(&mut self, paths: &[&str]) -> Vec<usize> {
+        let text = |p: &str| ext_of(p) == "txt";
+        self.hold =
+            self.opts.mode == Mode::SingleCycle || paths.iter().any(|p| matches!(ext_of(p).as_str(), "sfz" | "sfzh"));
+        let mut order: Vec<usize> = (0..paths.len()).filter(|&i| text(paths[i])).collect();
+        order.extend((0..paths.len()).filter(|&i| !text(paths[i])));
+        order
+    }
+
+    /// Every picked file has been added: held results come out.
+    pub fn input_done(&mut self) {
+        self.input_done = true;
     }
 
     pub fn options(&self) -> Options {
@@ -324,6 +348,9 @@ impl Batch {
 
     /// The next result; `None` once everything queued is done.
     pub fn next_item(&mut self) -> Option<Output> {
+        if self.hold && !self.input_done {
+            return None;
+        }
         loop {
             if let Some(o) = self.presets.next_item() {
                 self.from_presets += 1;
@@ -620,7 +647,14 @@ impl Batch {
             num(plan.seconds())
         );
         Self::lists(&mut s, &plan.notes, &plan.dropped);
-        s.push_str(",\"buf\":0}");
+        // the head file to store; with no samples the instrument is complete already
+        let _ = write!(
+            s,
+            ",\"files\":{},\"complete\":{}}}",
+            plan.samples.len(),
+            plan.samples.is_empty()
+        );
+        let head = instrument_store::encode_head(&name, &plan);
         let of = plan.samples.len();
         for (k, sp) in plan.samples.into_iter().enumerate() {
             self.ms_used.push(sp.path.clone());
@@ -629,12 +663,14 @@ impl Batch {
         Some(Output {
             json: s,
             patch: None,
-            bytes: Vec::new(),
-            bufs: vec![plan.zones],
+            bytes: head,
+            bufs: Vec::new(),
         })
     }
 
-    /// The next sample of the instrument last read: interleaved frames, one at a time.
+    /// The next sample file of the instrument last read, one at a time; `last` marks the one that
+    /// completes the instrument. A sample that cannot be read gives an empty file (its zones stay
+    /// silent when the instrument loads).
     fn instrument_sample(&mut self) -> Option<Output> {
         let (name, hash, index, of, sp) = self.ms_pending.pop_front()?;
         let mut s = String::from("{\"kind\":\"instrument-sample\",\"name\":");
@@ -643,8 +679,11 @@ impl Batch {
         push_json_str(&mut s, &sp.path);
         let _ = write!(
             s,
-            ",\"instrument\":\"{}\",\"index\":{},\"of\":{},\"rate\":{},\"channels\":{},\"frames\":{},\"int16\":{}",
-            hash, index, of, sp.rate, sp.channels, sp.frames, sp.int16
+            ",\"instrument\":\"{}\",\"index\":{},\"of\":{},\"last\":{}",
+            hash,
+            index,
+            of,
+            index + 1 == of
         );
         let pcm = self
             .open_path(&sp.path)
@@ -652,12 +691,12 @@ impl Batch {
             .and_then(|b| instrument::sample_pcm(&b, &sp));
         Some(match pcm {
             Ok(pcm) => {
-                s.push_str(",\"buf\":0}");
+                s.push('}');
                 Output {
                     json: s,
                     patch: None,
-                    bytes: Vec::new(),
-                    bufs: vec![pcm],
+                    bytes: instrument_store::encode_sample(index, &sp, &pcm),
+                    bufs: Vec::new(),
                 }
             }
             Err(e) => {
@@ -1114,12 +1153,27 @@ mod tests {
             "reported once per file: {head}"
         );
         assert!(head.contains("outside the imported folder"), "{head}");
-        assert_eq!(out[0].bufs[0].len(), 2 * bass_synth_dsp::multisample::ZONE_FLOATS);
-        assert!(out[1]
-            .json
-            .contains("\"index\":0,\"of\":2,\"rate\":44100,\"channels\":1,\"frames\":64,\"int16\":true"));
-        assert!(out[2].json.contains("\"channels\":2,\"frames\":32,\"int16\":true"));
-        assert_eq!(out[2].bufs[0].len(), 64);
+        let head = instrument_store::decode_head(&out[0].bytes).unwrap();
+        assert_eq!(head.zones.len(), 2 * bass_synth_dsp::multisample::ZONE_FLOATS);
+        assert_eq!(
+            (head.samples[0].channels, head.samples[0].frames, head.samples[0].int16),
+            (1, 64, true)
+        );
+        assert_eq!(
+            (head.samples[1].channels, head.samples[1].frames, head.samples[1].int16),
+            (2, 32, true)
+        );
+        assert!(
+            out[1].json.contains("\"index\":0,\"of\":2,\"last\":false"),
+            "{}",
+            out[1].json
+        );
+        assert!(
+            out[2].json.contains("\"index\":1,\"of\":2,\"last\":true"),
+            "{}",
+            out[2].json
+        );
+        assert_eq!(out[2].bytes.len(), 24 + 32 * 2 * 2, "16-bit frames after the file head");
         assert!(b.summary_json().starts_with("{\"kept\":2,"), "{}", b.summary_json());
     }
 
@@ -1141,7 +1195,7 @@ mod tests {
             "{}",
             out[1].json
         );
-        let z = &out[0].bufs[0];
+        let z = instrument_store::decode_head(&out[0].bytes).unwrap().zones;
         assert_eq!(&z[12..15], &[2.0, 8.0, 48.0], "the file's loop, continuous by default");
     }
 
@@ -1155,5 +1209,24 @@ mod tests {
         let out = drain(&mut b);
         assert_eq!(out.len(), 1);
         assert_eq!(kind_of(&out[0]), "error");
+    }
+
+    #[test]
+    fn text_files_are_read_first_and_results_wait_for_every_file_when_an_sfz_is_picked() {
+        let mut b = Batch::new(Options::default());
+        let order = b.read_order(&["Keys/a.wav", "Keys/a.txt", "Keys/keys.sfz", "x.TXT"]);
+        assert_eq!(order, [1, 3, 0, 2]);
+        b.add("Keys/keys.sfz", b"<region> sample=a.wav".to_vec());
+        assert!(b.next_item().is_none(), "held until the audio is in");
+        b.add(
+            "Keys/a.wav",
+            crate::assets::instrument::tests::wav16(&[&[0.25; 16]], 44_100, None, None),
+        );
+        b.input_done();
+        assert_eq!(kind_of(&b.next_item().unwrap()), "instrument");
+        let mut plain = Batch::new(Options::default());
+        plain.read_order(&["a.wav"]);
+        plain.add("a.wav", wav_bytes(&[&cycle(512).repeat(4)], 44_100, None, None));
+        assert!(plain.next_item().is_some(), "nothing to wait for");
     }
 }
