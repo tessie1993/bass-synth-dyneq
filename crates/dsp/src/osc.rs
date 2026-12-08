@@ -951,9 +951,11 @@ impl OscState {
             let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
             let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
 
-            let mut s = bank.sample(p2, wv, voice_freq, sample_rate);
+            let read_inc = inc * warp_read_rate(params.warp1_mode, w1v) * warp_read_rate(params.warp2_mode, w2v);
+            let cur = bank.cursor(wv, read_inc);
+            let mut s = bank.read(&cur, p2);
             if odd_even {
-                let opp = bank.sample((p2 + 0.5).fract(), wv, voice_freq, sample_rate);
+                let opp = bank.read(&cur, (p2 + 0.5).fract());
                 s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
             }
             let f = &mut self.warp_filt[v];
@@ -1372,6 +1374,19 @@ fn warp_bend(p: f32, shift: f32) -> f32 {
         0.5 * (p / shift)
     } else {
         0.5 + 0.5 * ((p - shift) / (1.0 - shift))
+    }
+}
+
+/// How many times faster than the oscillator phase a phase warp reads the table.
+#[inline(always)]
+fn warp_read_rate(mode: WarpMode, amt: f32) -> f32 {
+    if amt <= 1e-5 {
+        return 1.0;
+    }
+    match mode {
+        WarpMode::Sync => 1.0 + amt * 7.0,
+        WarpMode::Mirror => 1.0 + amt * 3.0,
+        _ => 1.0,
     }
 }
 
@@ -2292,6 +2307,41 @@ mod osc_panel_tests {
             assert!((plus - p.powf(5.0)).abs() < 1e-6, "{p}");
             assert!((minus - p.powf(0.2)).abs() < 1e-6, "{p}");
         }
+    }
+
+    #[test]
+    fn wavetable_stays_harmonic_under_eightfold_fm() {
+        const N: usize = 32768;
+        let p = OscParams {
+            warp1_mode: WarpMode::FmFromOther,
+            warp1_amt: 1.0,
+            phase_rand: 0.0,
+            ..Default::default()
+        };
+        let wt = WavetableLibrary::new();
+        let lib = SampleLibrary::new();
+        let mut rng = Rng::new(7);
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        // 880 Hz carried to 7043 Hz: the table's fourth harmonic and up would fold back.
+        let base = SR * 601.0 / N as f32;
+        let x: Vec<f32> = (0..N)
+            .map(|_| {
+                osc.process_sample(&p, base, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, &wt, &lib, SR, &mut rng)
+                    .0
+            })
+            .collect();
+        assert!(rms(&x) > 0.1);
+        let d = crate::wavetable::quality_tests::off_harmonic_db(&x, 8.0 * 601.0);
+        assert!(d < -70.0, "{d:.1} dBc off the harmonics");
+    }
+
+    #[test]
+    fn warps_that_read_the_table_faster_report_their_rate() {
+        assert_eq!(warp_read_rate(WarpMode::Off, 1.0), 1.0);
+        assert_eq!(warp_read_rate(WarpMode::Sync, 0.0), 1.0);
+        assert_eq!(warp_read_rate(WarpMode::Sync, 1.0), 8.0);
+        assert_eq!(warp_read_rate(WarpMode::Mirror, 1.0), 4.0);
     }
 
     #[test]
