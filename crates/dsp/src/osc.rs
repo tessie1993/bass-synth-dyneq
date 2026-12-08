@@ -2973,6 +2973,26 @@ impl PanGains {
     }
 }
 
+/// tanh(1.1): the softened sub saw's value at each end of its cycle.
+const SUB_SAW_EDGE: f32 = 0.800_499;
+
+/// Two-sample polynomial band-limited step residual at phase `p` moving `dt` per sample, for a unit
+/// fall of 2 at phase 0 (Valimaki and Huovilainen, PolyBLEP).
+#[inline(always)]
+fn poly_blep(p: f32, dt: f32) -> f32 {
+    if dt <= 0.0 {
+        0.0
+    } else if p < dt {
+        let x = p / dt;
+        2.0 * x - x * x - 1.0
+    } else if p > 1.0 - dt {
+        let x = (p - 1.0) / dt;
+        x * x + 2.0 * x + 1.0
+    } else {
+        0.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SubState {
     pan: PanGains,
@@ -3001,15 +3021,16 @@ impl SubState {
         let freq = (base_freq * semitones_to_ratio((params.octave * 12) as f32 + pitch_mod_st))
             .clamp(16.0, sample_rate * 0.45);
         let p = self.phase;
-        self.phase = (p + freq / sample_rate).rem_euclid(1.0);
+        let dt = freq / sample_rate;
+        self.phase = (p + dt).rem_euclid(1.0);
 
         let raw = match params.shape {
             SubShape::Sine => (TAU * p).sin(),
             SubShape::Triangle => 1.0 - 4.0 * (p - 0.5).abs(),
             SubShape::Saw => {
-                // Softened bass saw to avoid harsh clicks
+                // Softened bass saw; PolyBLEP at the wrap, where it falls by 2 tanh(1.1)
                 let s = 2.0 * p - 1.0;
-                (s * 1.1).tanh()
+                (s * 1.1).tanh() - SUB_SAW_EDGE * poly_blep(p, dt)
             }
             SubShape::Square => ((TAU * p).sin() * 4.5).tanh(),
             SubShape::Pulse => (((TAU * p).sin() + 0.45) * 5.0).tanh() - 0.35,
@@ -4655,6 +4676,30 @@ mod osc_panel_tests {
         }
         assert!(b.import_patch("BSP8\n101=0\n"));
         assert!(b.osc_params.iter().all(|o| o.sync_var == 0.0));
+    }
+}
+
+#[cfg(test)]
+mod sub_tests {
+    use super::*;
+    use crate::wavetable::quality_tests::off_harmonic_db_below;
+
+    #[test]
+    fn sub_saw_is_band_limited() {
+        const N: usize = 32_768;
+        let p = SubParams {
+            shape: SubShape::Saw,
+            octave: 0,
+            level: 1.0,
+            ..Default::default()
+        };
+        for hz in [220.0_f32, 880.0] {
+            let mut st = SubState::default();
+            st.note_on();
+            let out: Vec<f32> = (0..N).map(|_| st.process_sample(&p, hz, 0.0, 48_000.0).0).collect();
+            let off = off_harmonic_db_below(&out, hz as f64 * N as f64 / 48_000.0, N * 18 / 48);
+            assert!(off < -36.0, "{hz} Hz: aliases at {off} dB");
+        }
     }
 }
 
