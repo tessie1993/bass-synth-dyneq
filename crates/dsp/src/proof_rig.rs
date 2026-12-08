@@ -350,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 31] = [
+pub const VARIANTS: [&str; 32] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -371,7 +371,7 @@ pub const VARIANTS: [&str; 31] = [
     "envelopes in note values",
     "filters in series, sources direct",
     "mixer: sources on both filters, bus sends, bus 2 direct",
-    "eq audition and pitch-tracking modulators",
+    "eq audition",
     "short looping envelopes",
     "arp pattern",
     "clip launched from keys",
@@ -382,6 +382,7 @@ pub const VARIANTS: [&str; 31] = [
     "clip looped from keys",
     "clip random slices",
     "arp step lane",
+    "eq pitch-tracking modulators",
 ];
 
 /// Rig a parameter belongs to, tried right after the base rig.
@@ -396,6 +397,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
         1925 | 1926 | 1936..=1939 => Some(28),
         1934 => Some(29),
         3500..=3535 => Some(30),
+        720..=751 if (id - 720) % 8 == 6 => Some(31),
         _ => None,
     }
 }
@@ -581,12 +583,7 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
                 e.set_param(id, 0.4);
             }
         }
-        20 => {
-            set_all(e, &[(418, 1.0), (419, 800.0), (420, 2.0)]);
-            for m in 0..4u32 {
-                e.set_param(721 + 8 * m, 3.0);
-            }
-        }
+        20 => set_all(e, &[(418, 1.0), (419, 800.0), (420, 2.0)]),
         21 => {
             for base in [200u32, 210, 220, 290] {
                 set_all(e, &[(base, 5.0), (base + 2, 30.0), (base + 3, 0.2)]);
@@ -686,6 +683,12 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             set_all(e, &[(1500, 1.0), (1901, 1.0), (1903, 50.0), (3500, 1.0), (3501, 32.0)]);
             for k in 0..32u32 {
                 e.set_param(3504 + k, ArpStep::new(STEP_ON, 15, 0, (k % 7) as i8 + 1, 1).pack());
+            }
+        }
+        31 => {
+            // the audition rig solos its band-pass and skips the bands these modulators move
+            for m in 0..4u32 {
+                e.set_param(721 + 8 * m, 3.0);
             }
         }
         _ => {}
