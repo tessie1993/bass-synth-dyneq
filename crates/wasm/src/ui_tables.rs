@@ -1,18 +1,23 @@
 //! Engine tables that name things for the UI: factory presets, parameter ids, option labels, note names and the
 //! modulation destination menu. `tables.rs` serves them through `engine_table_ptr` and friends.
 
-use bass_synth_dsp::labels::{note_name, LISTS};
+use bass_synth_dsp::dynamic_eq::NUM_EQ_BANDS;
+use bass_synth_dsp::labels::{note_name, LISTS, MOD_SOURCE};
+use bass_synth_dsp::lfo_edit::LfoEditOp as Op;
+use bass_synth_dsp::modulation::{NUM_ENVS, NUM_LFOS, NUM_MACROS};
 use bass_synth_dsp::{dest_groups, param_ids, presets};
 
 /// Text: "name\tcategory" per factory preset, in preset index order.
 pub const T_PRESETS: u32 = 16;
-/// Text: "GROUP.NAME" per id (`PARAM_ID.BPM`, `SEQ_ID.ARP_ON`); numbers: the ids.
+/// Text: "GROUP.NAME" per id (`PARAM_ID.BPM`, `SEQ_ID.ARP_ON`) or op code (`LFO_OP.Paint`); numbers: the ids.
 pub const T_PARAM_IDS: u32 = 17;
 /// Text: "KEY\tlabel\tlabel..." per option list; "NOTE" holds the names of MIDI notes 0..127.
 pub const T_LABELS: u32 = 18;
 /// Text: group labels in menu order; numbers: (destination id, group index) pairs.
 pub const T_MOD_DEST_GROUPS: u32 = 19;
-pub const TABLE_END: usize = 20;
+/// Text: "NAME\tfield\tfield..." per float record the engine hands the page, fields in buffer order.
+pub const T_LAYOUTS: u32 = 20;
+pub const TABLE_END: usize = 21;
 
 pub type TableData = (Vec<f64>, String);
 
@@ -24,11 +29,152 @@ fn presets_table() -> TableData {
     (Vec::new(), rows.join("\n"))
 }
 
+const LFO_OPS: [(&str, Op); 23] = [
+    ("Paint", Op::Paint),
+    ("AddPoint", Op::AddPoint),
+    ("RemovePoints", Op::RemovePoints),
+    ("MovePoint", Op::MovePoint),
+    ("CurveDrag", Op::CurveDrag),
+    ("CurveReset", Op::CurveReset),
+    ("FlipH", Op::FlipH),
+    ("FlipV", Op::FlipV),
+    ("Shift", Op::Shift),
+    ("SnapAll", Op::SnapAll),
+    ("Grid", Op::Grid),
+    ("Select", Op::Select),
+    ("SelectRect", Op::SelectRect),
+    ("Random", Op::Random),
+    ("Loopback", Op::Loopback),
+    ("LoopbackAtSelection", Op::LoopbackAtSelection),
+    ("ClearLoopback", Op::ClearLoopback),
+    ("StartAtSelection", Op::StartAtSelection),
+    ("WavetableToLfo", Op::WavetableToLfo),
+    ("AssignBus", Op::AssignBus),
+    ("Default", Op::Default),
+    ("SetSync", Op::SetSync),
+    ("ToggleRateOpt", Op::ToggleRateOpt),
+];
+
+/// Float records in the buffers the page reads and writes; a record is as long as its field list.
+/// LFO view (`lfo_edit::lfo_view`): one LFO_VIEW, `points` LFO_POINTs, `points - 1` handle (x, y) pairs,
+/// `linePairs` (x, y) pairs, `outputLen` samples. LFO shape blob: one LFO_SHAPE, `points` CURVE_POINTs.
+/// Slot curve blob: one MOD_CURVE, `points` CURVE_POINTs. Rate menu: one LFO_RATE_MENU, `count` LFO_RATEs.
+/// KNOB_ROUTE `flags` holds the ROUTE_FLAG bits. Patch inspection: one PATCH_HEAD, `locks` lock ids.
+const LAYOUTS: [(&str, &[&str]); 14] = [
+    (
+        "LFO_VIEW",
+        &[
+            "points",
+            "linePairs",
+            "outputLen",
+            "on",
+            "gridX",
+            "gridY",
+            "loopX",
+            "phase",
+            "type",
+            "selected",
+        ],
+    ),
+    (
+        "LFO_POINT",
+        &["x", "y", "c", "sel", "busX", "busY", "busC", "yLo", "yHi", "xLo", "xHi"],
+    ),
+    ("LFO_SHAPE", &["version", "gridX", "gridY", "points"]),
+    ("LFO_RATE_MENU", &["count", "cur"]),
+    ("LFO_RATE", &["div", "tripDot"]),
+    ("CURVE_POINT", &["x", "y", "c"]),
+    (
+        "MOD_CURVE",
+        &["on", "rise", "fall", "link", "delay", "delaySync", "points"],
+    ),
+    ("MOD_RING", &["id", "lo", "hi", "cur", "src", "active"]),
+    (
+        "KNOB_ROUTE",
+        &["dest", "slot", "src", "depth", "bipolar", "lo", "hi", "flags", "others"],
+    ),
+    ("MIDI_ROW", &["kind", "a", "b", "c"]),
+    ("PARAM_VALUE", &["id", "value"]),
+    ("PATCH_HEAD", &["presetIndex", "hasLocks", "locks"]),
+    ("CLIP_NOTE", &["s", "l", "p", "v", "sel"]),
+    (
+        "PARAM_ROW",
+        &["id", "min", "max", "default", "step", "unit", "flags", "taper"],
+    ),
+];
+const ROUTE_FLAGS: [&str; 4] = ["bypassed", "negative", "selected", "hasAux"];
+/// Source ids the source menu lists first: envelopes, LFOs, macros, then the key sources.
+const SOURCE_MENU: [u32; 27] = [
+    1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 8, 9, 10, 11, 21, 22, 23, 24, 12, 13, 25, 26, 27,
+];
+
+/// (group, name, number) of the op codes, flags, counts and buffer sizes the page uses by name.
+fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
+    let lfo = LFO_OPS.iter().map(|&(n, op)| ("LFO_OP", n, op as u32));
+    let rack = crate::tables::FX_RACK_OPS
+        .iter()
+        .zip(0u32..)
+        .map(|(&n, i)| ("FX_RACK_OP", n, i));
+    let eq = crate::EQ_ACTIONS.iter().zip(0u32..).map(|(&n, i)| ("EQ_ACTION", n, i));
+    let midi = crate::midi::ROW_KINDS
+        .iter()
+        .zip(1u32..)
+        .map(|(&n, i)| ("MIDI_EVENT", n, i));
+    let flags = ROUTE_FLAGS
+        .iter()
+        .zip(0u32..)
+        .map(|(&n, bit)| ("ROUTE_FLAG", n, 1u32 << bit));
+    let kinds = crate::tables::PARAM_KINDS
+        .iter()
+        .zip(0u32..)
+        .map(|(&n, i)| ("PARAM_KIND", n, i));
+    let row_flags = crate::tables::PARAM_FLAGS
+        .iter()
+        .map(|&(n, bits)| ("PARAM_FLAG", n, bits as u32));
+    let menu = SOURCE_MENU
+        .iter()
+        .map(|&id| ("MOD_SOURCE_MENU", MOD_SOURCE[id as usize], id));
+    let sizes = [
+        ("COUNT", "ENVS", NUM_ENVS),
+        ("COUNT", "LFOS", NUM_LFOS),
+        ("COUNT", "MACROS", NUM_MACROS),
+        ("SIZE", "EQ_BANDS", NUM_EQ_BANDS),
+        ("SIZE", "CURVE_BINS", crate::BAND_CURVE_LEN),
+        ("SIZE", "FILTER_CURVE", crate::FILTER_CURVE_LEN),
+        ("SIZE", "WT_PREVIEW", crate::WT_PREVIEW_LEN),
+        ("SIZE", "WT_TABLE", crate::WT_TABLE_LEN),
+        ("SIZE", "WT_HARMONICS", crate::WT_HARMONICS),
+        ("SIZE", "PATCH_HEAD", crate::patch_file::INSPECT_LEN),
+        ("SIZE", "PATH_MAX", crate::formats::MAX_PATH),
+        ("SIZE", "MIDITOOL_PARAMS", crate::MT_PARAMS),
+        ("SIZE", "MIDITOOL_NOTES", crate::MT_MAX_NOTES),
+    ];
+    let sizes = sizes.into_iter().map(|(g, n, v)| (g, n, v as u32));
+    lfo.chain(rack)
+        .chain(eq)
+        .chain(midi)
+        .chain(flags)
+        .chain(kinds)
+        .chain(row_flags)
+        .chain(menu)
+        .chain(sizes)
+        .collect()
+}
+
 fn param_ids_table() -> TableData {
-    let all = param_ids::exported();
+    let mut all = param_ids::exported();
+    all.extend(op_ids());
     let nums = all.iter().map(|e| e.2 as f64).collect();
     let rows: Vec<String> = all.iter().map(|e| format!("{}.{}", e.0, e.1)).collect();
     (nums, rows.join("\n"))
+}
+
+fn layouts_table() -> TableData {
+    let rows: Vec<String> = LAYOUTS
+        .iter()
+        .map(|(name, fields)| format!("{name}\t{}", fields.join("\t")))
+        .collect();
+    (Vec::new(), rows.join("\n"))
 }
 
 fn labels_table() -> TableData {
@@ -60,6 +206,7 @@ pub fn tables() -> Vec<(u32, TableData)> {
         (T_PARAM_IDS, param_ids_table()),
         (T_LABELS, labels_table()),
         (T_MOD_DEST_GROUPS, mod_dest_groups_table()),
+        (T_LAYOUTS, layouts_table()),
     ]
 }
 
@@ -88,6 +235,50 @@ mod tests {
         assert_eq!(id("PARAM_ID.OSC_SAMPLE_STRIDE"), 12.0);
         assert_eq!(id("SEQ_ID.CLIP_NOTE_BASE"), 1940.0);
         assert_eq!(id("SEQ_ID.CLIP_PLAY"), 8.0);
+        assert_eq!(id("MIX_PARAM.MAIN_LEVEL"), 2344.0);
+        assert_eq!(id("COUNT.LFOS"), 10.0);
+        assert_eq!(id("SIZE.WT_TABLE"), 16384.0);
+    }
+
+    #[test]
+    fn op_names_carry_the_codes_the_engine_reads() {
+        for (_, name, code) in op_ids().into_iter().filter(|e| e.0 == "LFO_OP") {
+            assert_eq!(format!("{:?}", Op::from_u32(code).unwrap()), name);
+        }
+        let code = |group: &str, name: &str| op_ids().into_iter().find(|e| e.0 == group && e.1 == name).unwrap().2;
+        assert_eq!(code("LFO_OP", "ToggleRateOpt"), 22);
+        assert_eq!(code("FX_RACK_OP", "modulePreset"), 5);
+        assert_eq!(code("EQ_ACTION", "RESET_BANDS"), 9);
+        assert_eq!(code("EQ_ACTION", "LOAD_PROFILE_4"), 14);
+        assert_eq!(code("MIDI_EVENT", "NOTE_ON"), 1);
+        assert_eq!(code("MIDI_EVENT", "LEARNED"), 6);
+        assert_eq!(code("ROUTE_FLAG", "hasAux"), 8);
+        assert_eq!(
+            code("PARAM_KIND", "bool"),
+            bass_synth_dsp::param_meta::Kind::Bool as u32
+        );
+        assert_eq!(code("PARAM_FLAG", "kind"), 3);
+        assert_eq!(code("MOD_SOURCE_MENU", "ENV 4"), 14);
+        assert_eq!(code("MOD_SOURCE_MENU", "Pitch Bend"), 27);
+        assert_eq!(code("PARAM_FLAG", "fxSwitch"), 16);
+    }
+
+    #[test]
+    fn layouts_are_as_long_as_the_records_the_engine_writes() {
+        use bass_synth_dsp::lfo_edit::{VIEW_HEADER, VIEW_POINT_STRIDE};
+        use bass_synth_dsp::matrix::{KNOB_ROUTE_STRIDE, MOD_CURVE_HEAD, MOD_VIEW_STRIDE};
+        let len = |name: &str| LAYOUTS.iter().find(|l| l.0 == name).unwrap().1.len();
+        assert_eq!(len("LFO_VIEW"), VIEW_HEADER);
+        assert_eq!(len("LFO_POINT"), VIEW_POINT_STRIDE);
+        assert_eq!(len("MOD_CURVE"), MOD_CURVE_HEAD);
+        assert_eq!(len("MOD_RING"), MOD_VIEW_STRIDE);
+        assert_eq!(len("KNOB_ROUTE"), KNOB_ROUTE_STRIDE);
+        assert_eq!(len("CLIP_NOTE"), crate::MT_NOTE);
+        assert_eq!(len("PARAM_ROW"), crate::tables::PARAM_ROW);
+        let (nums, text) = layouts_table();
+        assert!(nums.is_empty());
+        assert_eq!(text.split('\n').count(), LAYOUTS.len());
+        assert!(text.contains("CURVE_POINT\tx\ty\tc"));
     }
 
     #[test]
@@ -125,7 +316,7 @@ mod tests {
     #[test]
     fn tables_use_distinct_kinds_below_the_end() {
         let kinds: Vec<u32> = tables().iter().map(|t| t.0).collect();
-        assert_eq!(kinds, [T_PRESETS, T_PARAM_IDS, T_LABELS, T_MOD_DEST_GROUPS]);
+        assert_eq!(kinds, [T_PRESETS, T_PARAM_IDS, T_LABELS, T_MOD_DEST_GROUPS, T_LAYOUTS]);
         assert!(kinds.iter().all(|&k| (k as usize) < TABLE_END));
     }
 }

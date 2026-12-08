@@ -1,38 +1,43 @@
 // Page-side names for parameter ids and options, plus the shared knob widget. Nothing here is the source of truth:
 // Ids, option labels and metadata come from the engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
 
-// Id sets and option label lists are filled from the engine tables by installEngineTables(), before any UI mounts.
+// Id sets, option label lists and record layouts are filled from the engine tables by installEngineTables(),
+// before any UI mounts.
 const _pmIdSets = {};
 const _pmLabelLists = {};
+const _pmLayouts = {};
 export function engineIds(group) {
   return _pmIdSets[group] || (_pmIdSets[group] = {});
 }
 export function engineLabels(key) {
   return _pmLabelLists[key] || (_pmLabelLists[key] = []);
 }
+// Field names of float record `name`, in buffer order
+export function engineLayout(name) {
+  return _pmLayouts[name] || (_pmLayouts[name] = []);
+}
 
 // Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
 export const PARAM_ID = engineIds('PARAM_ID');
 
-// Address helpers matching crates/dsp/src/lib.rs
-export function oscParam(oscIdx, k) {
-  return 100 + (oscIdx | 0) * 20 + (k | 0);
-}
-export function envParam(envIdx, k) {
-  return (envIdx | 0) < 3 ? 200 + (envIdx | 0) * 10 + (k | 0) : 290 + (k | 0);
-}
-export function lfoParam(lfoIdx, k) {
-  return (lfoIdx | 0) < 4 ? 230 + (lfoIdx | 0) * 10 + (k | 0) : 1100 + ((lfoIdx | 0) - 4) * 10 + (k | 0);
-}
-export function lfoExtParam(lfoIdx, k) {
-  return 1360 + (lfoIdx | 0) * 4 + (k | 0);
-}
-export function macroParam(m) {
-  return 10 + (m | 0);
-}
-export const NUM_ENVS = 4;
-export const NUM_LFOS = 10;
-export const NUM_MACROS = 8;
+// Parameter addresses of the engine (crates/wasm/src/ids.rs)
+export const oscParam = (osc, k) => _pmEx.param_id_osc(osc, k);
+export const envParam = (env, k) => _pmEx.param_id_env(env, k);
+export const lfoParam = (lfo, k) => _pmEx.param_id_lfo(lfo, k);
+export const lfoExtParam = (lfo, k) => _pmEx.param_id_lfo_ext(lfo, k);
+export const lfoAuxParam = (lfo, k) => _pmEx.param_id_lfo_aux(lfo, k);
+export const lfoBusParam = (lfo, k) => _pmEx.param_id_lfo_bus(lfo, k);
+export const macroParam = (m) => _pmEx.param_id_macro(m);
+export const eqBandParam = (band, k) => _pmEx.param_id_eq_band(band, k);
+export const eqHarmDynFundParam = (band) => _pmEx.param_id_eq_harm_fund(band);
+export const eqModParam = (mod, k) => _pmEx.param_id_eq_mod(mod, k);
+export const scParam = (m, f) => _pmEx.param_id_sc(m, f);
+export const envSourceId = (e) => _pmEx.source_id_env(e);
+export const lfoSourceId = (l) => _pmEx.source_id_lfo(l);
+export const macroSourceId = (m) => _pmEx.source_id_macro(m);
+export let NUM_ENVS = 0;
+export let NUM_LFOS = 0;
+export let NUM_MACROS = 0;
 // Matrix layout and destinations come from the engine (crates/wasm/src/matrix.rs), bound by installEngineTables
 let _mx = null;
 export function matrixParam(slot, k) {
@@ -46,15 +51,6 @@ export function matrixSlotOf(id) {
 }
 export function matrixAuxCurveParam(slot) {
   return _mx.mod_slot_aux_curve_id(slot | 0);
-}
-export function eqBandParam(bandIdx, k) {
-  return 500 + (bandIdx | 0) * 30 + (k | 0);
-}
-export function eqHarmDynFundParam(bandIdx) {
-  return 710 + (bandIdx | 0);
-}
-export function eqModParam(modIdx, k) {
-  return 720 + (modIdx | 0) * 8 + (k | 0);
 }
 
 // Canonical Enum Lists
@@ -75,18 +71,7 @@ export const WARP_MODE_NAMES = engineLabels('WARP_MODE');
 export const OSC_ROUTE_NAMES = engineLabels('OSC_ROUTE');
 
 export const MIX_CHANNEL_NAMES = engineLabels('MIX_CHANNEL');
-export const MIX_PARAM = Object.freeze({
-  BALANCE: 2300,
-  SUB_ROUTE: 2305,
-  SEND: 2310,
-  FILTER_LEVEL: 2330,
-  FILTER_OUT: 2332,
-  BUS_LEVEL: 2340,
-  BUS_OUT: 2342,
-  MAIN_LEVEL: 2344,
-  DIRECT_LEVEL: 2345,
-  AUX_CURVE: 2360,
-});
+export const MIX_PARAM = engineIds('MIX_PARAM');
 
 export const SUB_SHAPE_NAMES = engineLabels('SUB_SHAPE');
 
@@ -99,13 +84,6 @@ export const STEAL_PRIORITY_NAMES = engineLabels('STEAL_PRIORITY');
 
 export const LFO_SYNC_DIV_NAMES = engineLabels('LFO_SYNC_DIV');
 
-export function lfoAuxParam(lfoIdx, k) {
-  return 1700 + (lfoIdx | 0) * 8 + (k | 0);
-}
-export function lfoBusParam(lfoIdx, k) {
-  return 3400 + (lfoIdx | 0) * 8 + (k | 0);
-}
-
 export const DIST_TYPE_NAMES = engineLabels('DIST_TYPE');
 
 export const MOD_SOURCE_NAMES = engineLabels('MOD_SOURCE');
@@ -115,11 +93,8 @@ export const SC_F = Object.freeze({
   MODE: 0, SRC: 1, AMOUNT: 2, ATTACK: 3, RELEASE: 4, HP: 5, LP: 6, TARGET: 7,
   LISTEN: 8, GAIN: 9, DURATION: 10, SHAPE: 11, DEPTH: 12, RECOVERY: 13, SMOOTH: 14, THRESH: 15,
 });
-export function scParam(m, f) {
-  return 2600 + m * 16 + f;
-}
-export const SC_EQ_SRC = 2810;
-export const SC_EQ_LISTEN = 2817;
+export let SC_EQ_SRC = 0;
+export let SC_EQ_LISTEN = 0;
 export const SC_MODE_NAMES = engineLabels('SC_MODE');
 export const SC_SHAPE_NAMES = engineLabels('SC_SHAPE');
 export const SC_DURATION_NAMES = engineLabels('SC_DURATION');
@@ -147,33 +122,16 @@ export const MOD_SOURCE_COLORS = Object.freeze([
   _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C,
 ]);
 
-// Source ids in display order (envelopes, LFOs, macros, then key sources)
-export const MOD_SOURCE_ORDER = Object.freeze([
-  1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 8, 9, 10, 11, 21, 22, 23, 24, 12, 13, 25, 26, 27,
-]);
-
-export function envSourceId(e) {
-  return e < 3 ? 1 + e : 14;
-}
-export function lfoSourceId(l) {
-  return l < 4 ? 4 + l : 11 + l;
-}
-export function macroSourceId(m) {
-  return m < 4 ? 8 + m : 17 + m;
-}
+// Source ids the source menu lists first (crates/wasm/src/ui_tables.rs SOURCE_MENU)
+export const MOD_SOURCE_ORDER = [];
 
 // Rack module names in module id order (engine param_meta::FX_MODULE_NAMES)
 export const FX_MODULE_NAMES = [];
 export const FX_SPLIT_NAMES = engineLabels('FX_SPLIT');
 
 // 0 not a destination, 1 continuous, 2 button or selector (engine: matrix::dest_kind)
-export function modDestKind(id) {
-  if (_mx) return _mx.mod_dest_kind(Number(id) >>> 0);
-  const m = PARAM_META[Number(id) | 0];
-  return m && m.mod ? (m.fxSwitch ? 2 : 1) : 0;
-}
 export function isModDest(id) {
-  return modDestKind(id) !== 0;
+  return _mx.mod_dest_kind(Number(id) >>> 0) !== 0;
 }
 
 // Dynamic EQ Enums & Constants
@@ -189,24 +147,8 @@ export const EQ_BAND_COLORS = Object.freeze([
   '#cf5955',
 ]);
 
-export const EQ_ACTION = Object.freeze({
-  EQUALIZE: 0,
-  SEPARATE: 1,
-  REMOVE_RESONANCES: 2,
-  TOGGLE_ANALYZE_SOURCE: 3,
-  TOGGLE_ANALYZE_TARGET: 4,
-  SWAP_SOURCE_TARGET: 5,
-  RESET_ANALYSIS: 6,
-  SWAP_GAINS: 7,
-  INVERT_GAINS: 8,
-  RESET_BANDS: 9,
-  LOAD_PROFILE_0: 10,
-  LOAD_PROFILE_1: 11,
-  LOAD_PROFILE_2: 12,
-  LOAD_PROFILE_3: 13,
-  LOAD_PROFILE_4: 14,
-  LOAD_PROFILE_5: 15,
-});
+// Actions of engine_eq_action, by name
+export const EQ_ACTION = engineIds('EQ_ACTION');
 
 export const EQ_SOURCE_PROFILES = engineLabels('EQ_SOURCE_PROFILE');
 
@@ -231,9 +173,7 @@ export function freqToNorm(hz) {
 }
 
 export function freqToNoteName(hz) {
-  const f = Number(hz);
-  if (!Number.isFinite(f) || f <= 0) return '--';
-  return noteName(69 + 12 * Math.log2(f / 440));
+  return _pmUiText(_pmEx.freq_note_name(Number(hz)));
 }
 
 // Pitch class names and MIDI note names of the engine (crates/dsp/src/labels.rs)
@@ -245,7 +185,6 @@ export function noteName(midi) {
 
 // Filled from the engine tables by installEngineTables(), before any UI mounts.
 export const PARAM_META = {};
-export const MOD_DEST_IDS = [];
 export const MOD_DEST_GROUPS = [];
 // Named telemetry offsets (crates/dsp/src/telemetry.rs), e.g. TELE.meterOutL
 export const TELE = {};
@@ -257,8 +196,7 @@ export const FX_MODULE_PRESET_LIST = [];
 export const EQ_EDGE_SLOPES = [];
 export const EQ_BAND_SLOPES = [];
 
-const _PM_KINDS = ['float', 'int', 'enum', 'bool'];
-const _PM_T = { PARAMS: 0, UNITS: 1, FX_MODULES: 2, TELEMETRY: 3, FILTER_TYPES: 4, FX_MODULE_PRESETS: 5, EQ_EDGE: 6, EQ_BAND: 7, PRESETS: 16, PARAM_IDS: 17, LABELS: 18, MOD_DEST_GROUPS: 19 };
+const _PM_T = { PARAMS: 0, UNITS: 1, FX_MODULES: 2, TELEMETRY: 3, FILTER_TYPES: 4, FX_MODULE_PRESETS: 5, EQ_EDGE: 6, EQ_BAND: 7, PRESETS: 16, PARAM_IDS: 17, LABELS: 18, MOD_DEST_GROUPS: 19, LAYOUTS: 20 };
 let _pmEx = null;
 
 function _pmTable(ex, kind) {
@@ -274,25 +212,25 @@ function _pmTable(ex, kind) {
 function _pmInstallParams(ex) {
   const units = _pmTable(ex, _PM_T.UNITS).text;
   const { nums, text } = _pmTable(ex, _PM_T.PARAMS);
-  for (let i = 0; i * 8 < nums.length; i++) {
-    const r = i * 8;
-    const flags = nums[r + 6];
-    const id = nums[r];
-    PARAM_META[id] = Object.freeze({
-      id,
-      name: text[i],
-      min: nums[r + 1],
-      max: nums[r + 2],
-      default: nums[r + 3],
-      step: nums[r + 4],
-      unit: units[nums[r + 5]] || '',
-      log: !!(flags & 4),
-      type: _PM_KINDS[flags & 3],
-      mod: !!(flags & 8),
-      fxSwitch: !!(flags & 16),
-      taper: nums[r + 7],
+  const fields = engineLayout('PARAM_ROW');
+  const bit = engineIds('PARAM_FLAG');
+  const kinds = Object.entries(engineIds('PARAM_KIND'));
+  text.forEach((name, i) => {
+    const row = {};
+    fields.forEach((f, k) => {
+      row[f] = nums[i * fields.length + k];
     });
-  }
+    const { flags, unit, ...m } = row;
+    PARAM_META[m.id] = Object.freeze({
+      ...m,
+      name,
+      unit: units[unit] || '',
+      type: kinds.find((k) => k[1] === (flags & bit.kind))[0],
+      log: !!(flags & bit.log),
+      mod: !!(flags & bit.mod),
+      fxSwitch: !!(flags & bit.fxSwitch),
+    });
+  });
   Object.freeze(PARAM_META);
 }
 
@@ -328,12 +266,14 @@ function _pmInstallNames(ex) {
     engineIds(key.slice(0, dot))[key.slice(dot + 1)] = ids.nums[i];
   });
   const seen = new Set();
-  _pmTable(ex, _PM_T.LABELS).text.forEach((line) => {
-    const [key, ...labels] = line.split('\t');
-    seen.add(key);
-    engineLabels(key).push(...labels);
+  [[_PM_T.LABELS, engineLabels], [_PM_T.LAYOUTS, engineLayout]].forEach(([kind, list]) => {
+    _pmTable(ex, kind).text.forEach((line) => {
+      const [key, ...names] = line.split('\t');
+      seen.add(key);
+      list(key).push(...names);
+    });
   });
-  const missing = Object.keys(_pmLabelLists).filter((k) => !seen.has(k));
+  const missing = Object.keys({ ..._pmLabelLists, ..._pmLayouts }).filter((k) => !seen.has(k));
   if (!ids.text.length) missing.push('parameter ids');
   if (missing.length) throw new Error(`Engine tables lack ${missing.join(', ')}`);
   _pmTable(ex, _PM_T.PRESETS).text.forEach((line) => {
@@ -346,6 +286,7 @@ function _pmInstallNames(ex) {
   engineLabels('SC_AUDIO_SOURCE').forEach((name, i) => SC_AUDIO_SOURCES.push(Object.freeze([i, name])));
   Object.values(_pmIdSets).forEach(Object.freeze);
   Object.values(_pmLabelLists).forEach(Object.freeze);
+  Object.values(_pmLayouts).forEach(Object.freeze);
   [PRESET_NAMES, PRESET_CATEGORIES, FILTER_TYPE_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES].forEach(Object.freeze);
 }
 
@@ -355,18 +296,17 @@ export function installEngineTables(ex) {
   _pmEx = ex;
   _mx = ex;
   MOD_SLOT_COUNT = ex.mod_slot_count();
+  _pmInstallNames(ex);
   _pmInstallParams(ex);
   _pmInstallMenus(ex);
-  _pmInstallNames(ex);
+  ({ ENVS: NUM_ENVS, LFOS: NUM_LFOS, MACROS: NUM_MACROS } = engineIds('COUNT'));
+  ({ SC_EQ_SRC, SC_EQ_LISTEN } = PARAM_ID);
+  MOD_SOURCE_ORDER.push(...Object.values(engineIds('MOD_SOURCE_MENU')));
+  Object.freeze(MOD_SOURCE_ORDER);
   const dg = _pmTable(ex, _PM_T.MOD_DEST_GROUPS);
   const groups = dg.text.map(() => []);
-  for (let i = 0; i + 1 < dg.nums.length; i += 2) {
-    MOD_DEST_IDS.push(dg.nums[i]);
-    groups[dg.nums[i + 1]].push(dg.nums[i]);
-  }
-  MOD_DEST_IDS.sort((x, y) => x - y);
+  for (let i = 0; i + 1 < dg.nums.length; i += 2) groups[dg.nums[i + 1]].push(dg.nums[i]);
   dg.text.forEach((label, g) => MOD_DEST_GROUPS.push(Object.freeze([label, Object.freeze(groups[g])])));
-  Object.freeze(MOD_DEST_IDS);
   Object.freeze(MOD_DEST_GROUPS);
 }
 
@@ -376,10 +316,7 @@ export function filterTypeInfo(id) {
 }
 
 export function modDestName(id) {
-  const n = Number(id) | 0;
-  if (!n) return 'None';
-  if (n === 4) return 'Pitch (All)';
-  return PARAM_META[n] ? PARAM_META[n].name : `Param ${n}`;
+  return _pmUiText(_pmEx.param_dest_name(Number(id) >>> 0));
 }
 
 // Shared Touch-First Rotary Knob Widget (touch-first)
@@ -743,7 +680,7 @@ export function eqQFromDrag(dist) {
   return _pmEx.eq_q_from_drag(dist);
 }
 
-export const HARMONIC_SHAPES = Object.freeze(['SAW', 'SQUARE', 'SINE', 'ORGAN', 'FORMANT', 'RANDOM']);
+export const HARMONIC_SHAPES = engineLabels('HARMONIC_SHAPE');
 
 // Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
 export function harmonicFill(shape, seed) {

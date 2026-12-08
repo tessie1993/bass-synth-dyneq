@@ -157,6 +157,9 @@ pub fn note_name(midi: u8) -> String {
     format!("{}{}", NOTE_CLASS[midi as usize % 12], midi as i32 / 12 - 1)
 }
 
+/// Fill shapes of the harmonic editor, in `ui_law::HarmonicShape` order.
+pub const HARMONIC_SHAPE: [&str; 6] = ["SAW", "SQUARE", "SINE", "ORGAN", "FORMANT", "RANDOM"];
+
 pub const LISTS: &[LabelList] = &[
     list("WT_BANK", 102, &WT_BANK),
     list("SAMPLE_BANK", 102, &SAMPLE_BANK),
@@ -198,6 +201,7 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_RANGE_SHAPE", 1908, &SEQ_RANGE_SHAPE),
     list("SEQ_RATE", 1902, &RATE_NAMES),
     list("NOTE_CLASS", 0, &NOTE_CLASS),
+    list("HARMONIC_SHAPE", 0, &HARMONIC_SHAPE),
 ];
 
 #[cfg(test)]

@@ -76,7 +76,7 @@ impl UiModel {
 
     fn set_echo(&mut self, id: u32, value: f32, seq: u32) {
         if let (Some(row), true) = (self.row(id), value.is_finite()) {
-            self.echo[row] = value;
+            self.echo[row] = meta(id).map_or(value, |m| value.clamp(m.min, m.max));
             self.echo_seq[row] = seq;
             self.echo_on[row] = true;
         }
@@ -121,7 +121,7 @@ pub unsafe extern "C" fn ui_param(m: *const UiModel, id: u32) -> f32 {
     m.row(id).map_or(0.0, |row| m.shown(row))
 }
 
-/// Shows `value` for param `id` until a snapshot is committed with `ack_seq >= seq`.
+/// Shows `value` (clamped to the param's range) for param `id` until a snapshot is committed with `ack_seq >= seq`.
 #[no_mangle]
 pub unsafe extern "C" fn ui_echo(m: *mut UiModel, id: u32, value: f32, seq: u32) {
     (&mut *m).set_echo(id, value, seq);
@@ -264,6 +264,8 @@ mod tests {
             engine_set_param(e, 0, 0.2);
             sync(e, none, m, 4);
 
+            ui_echo(m, 0, 99.0, 6);
+            assert_eq!(ui_param(m, 0), meta(0).unwrap().max);
             ui_echo(m, 0, 0.9, 6);
             ui_echo(m, 0, f32::NAN, 9);
             ui_echo(m, 4_000_000, 1.0, 9);

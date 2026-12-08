@@ -1,6 +1,7 @@
 //! Value laws for the UI: readouts, typed values, level fader positions, the EQ Q handle and harmonic fills.
 //! None needs an engine instance; text goes through a small buffer of its own.
 
+use bass_synth_dsp::labels::note_name;
 use bass_synth_dsp::param_meta::meta;
 use bass_synth_dsp::ui_law::{self, HarmonicShape, Readout, HARMONIC_BINS};
 use std::cell::RefCell;
@@ -59,6 +60,28 @@ pub extern "C" fn param_parse_text(id: u32, len: usize) -> f32 {
         let text = String::from_utf8_lossy(&b[..len.min(UI_TEXT_MAX)]);
         meta(id).and_then(|m| ui_law::parse_value(m, &text)).unwrap_or(f32::NAN)
     })
+}
+
+/// Name of matrix destination `id` into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn param_dest_name(id: u32) -> usize {
+    match (id, meta(id)) {
+        (0, _) => put("None"),
+        (4, _) => put("Pitch (All)"),
+        (_, Some(m)) => put(&m.name),
+        (_, None) => put(&format!("Param {id}")),
+    }
+}
+
+/// Name of the note nearest to `hz` ("--" outside the MIDI range) into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn freq_note_name(hz: f32) -> usize {
+    let midi = (69.0 + 12.0 * (hz / 440.0).log2()).round();
+    if hz > 0.0 && (0.0..=127.0).contains(&midi) {
+        put(&note_name(midi as u8))
+    } else {
+        put("--")
+    }
 }
 
 #[no_mangle]
@@ -124,6 +147,19 @@ mod tests {
         assert_eq!(typed(403, "99"), 24.0);
         assert!(typed(403, "1.2.3").is_nan());
         assert!(typed(999_999, "1").is_nan());
+    }
+
+    #[test]
+    fn destinations_and_frequencies_have_names() {
+        assert_eq!(text(param_dest_name(0)), "None");
+        assert_eq!(text(param_dest_name(4)), "Pitch (All)");
+        assert_eq!(text(param_dest_name(182)), "Filter 1 Cutoff");
+        assert_eq!(text(param_dest_name(999_999)), "Param 999999");
+        assert_eq!(text(freq_note_name(440.0)), "A4");
+        assert_eq!(text(freq_note_name(65.4)), "C2");
+        assert_eq!(text(freq_note_name(0.0)), "--");
+        assert_eq!(text(freq_note_name(f32::NAN)), "--");
+        assert_eq!(text(freq_note_name(40_000.0)), "--");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! MIDI exports: the page hands over raw messages and gets back what to do; the engine side owns the CC
-//! map, MIDI learn and the tapers. The map travels as text the page stores without reading it.
+//! MIDI exports: the page hands over raw messages, the engine plays them and reports what it did; the engine
+//! side owns the CC map, MIDI learn and the tapers. The map travels as text the page stores without reading it.
 //!
 //! Safety: `ptr` must be a pointer returned by `engine_create` and not yet destroyed.
 
@@ -8,9 +8,18 @@ use bass_synth_dsp::midi_map::MidiAction;
 
 const ROW: usize = 4;
 const PARAM_ARP_ON: u32 = 1500;
+/// Names of the `midi_message` row kinds; kind 1 is the first.
+pub const ROW_KINDS: [&str; 6] = [
+    "NOTE_ON",
+    "NOTE_OFF",
+    "NOTE_EXPRESSION",
+    "PARAM",
+    "ALL_NOTES_OFF",
+    "LEARNED",
+];
 
-/// One raw MIDI message of `len` bytes. Writes what it does as [kind, a, b, c] rows into the ext PCM buffer
-/// and returns the row count: 1 note on (note, velocity), 2 note off (note, release velocity or -1),
+/// One raw MIDI message of `len` bytes: plays it, writes what it did as [kind, a, b, c] rows into the ext PCM
+/// buffer and returns the row count: 1 note on (note, velocity), 2 note off (note, release velocity or -1),
 /// 3 note expression (note, kind, value), 4 set param (id, value), 5 all notes off, 6 MIDI learn finished
 /// (store `midi_map_export`).
 #[no_mangle]
@@ -20,6 +29,22 @@ pub unsafe extern "C" fn midi_message(ptr: *mut WasmHost, b0: u32, b1: u32, b2: 
     let arp_on = host.engine.get_param(PARAM_ARP_ON) >= 0.5;
     let mut actions = Vec::new();
     host.midi.handle(&bytes[..len.min(3)], arp_on, &mut actions);
+    for action in &actions {
+        let e = &mut host.engine;
+        match *action {
+            MidiAction::NoteOn { note, velocity } => e.note_on(note & 0x7F, velocity),
+            MidiAction::NoteOff {
+                note,
+                velocity: Some(v),
+            } => e.note_off_velocity(note & 0x7F, v),
+            MidiAction::NoteOff { note, velocity: None } => e.note_off(note & 0x7F),
+            MidiAction::NoteExpression { note, kind, value } => e.set_note_expression(note & 0x7F, kind, value),
+            MidiAction::Param { id, value } => e.set_param(id, value),
+            MidiAction::AllNotesOff => e.all_notes_off(),
+            MidiAction::Learned => {}
+        }
+    }
+    host.engine.write_telemetry(&mut host.telemetry);
     for (row, action) in host.ext_pcm.chunks_exact_mut(ROW).zip(&actions) {
         let values = match *action {
             MidiAction::NoteOn { note, velocity } => [1.0, note as f32, velocity, 0.0],
@@ -82,7 +107,7 @@ pub unsafe extern "C" fn midi_map_import(ptr: *mut WasmHost, len: usize) {
 mod tests {
     use super::*;
     use crate::env::param_from_norm;
-    use crate::{engine_create, engine_destroy, engine_set_param};
+    use crate::{engine_create, engine_destroy, engine_get_param, engine_set_param};
 
     fn hr<'a>(h: *mut WasmHost) -> &'a mut WasmHost {
         unsafe { &mut *h }
@@ -104,6 +129,11 @@ mod tests {
             assert_eq!(midi_message(h, 0xb0, 74, 64, 3), 1);
             let half = (64.0_f64 / 127.0) as f32;
             assert_eq!(&hr(h).ext_pcm[..3], &[4.0, 182.0, param_from_norm(182, half)]);
+            let played = engine_get_param(h, 182);
+            assert!(
+                (played / param_from_norm(182, half) - 1.0).abs() < 1e-3,
+                "cutoff {played}"
+            );
 
             let n = midi_map_export(h);
             let stored = hr(h).text[..n].to_vec();

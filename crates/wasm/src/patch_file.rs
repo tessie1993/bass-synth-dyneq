@@ -31,6 +31,9 @@ fn parsed(host: &WasmHost) -> Option<PatchFile> {
     core::str::from_utf8(&host.patch_file).ok().and_then(patch_file::parse)
 }
 
+/// Most floats `patch_file_inspect` writes.
+pub const INSPECT_LEN: usize = 4096;
+
 /// What the file buffer holds: 0 not a patch file, 1 bare patch text, 2 patch text in the JSON wrapper.
 /// For 2 the ext PCM buffer gets [preset index or -1, 1 when the file lists its locks, lock count, lock ids...].
 #[no_mangle]
@@ -39,7 +42,7 @@ pub unsafe extern "C" fn patch_file_inspect(ptr: *mut WasmHost) -> u32 {
     let Some(file) = parsed(host) else { return 0 };
     let presets = bass_synth_dsp::presets::NUM_PRESETS as i64;
     let locks = file.locks.as_deref().unwrap_or(&[]);
-    let n = locks.len().min(host.ext_pcm.len() - 3);
+    let n = locks.len().min(INSPECT_LEN - 3);
     host.ext_pcm[0] = file.preset_index.map_or(-1.0, |i| i.rem_euclid(presets) as f32);
     host.ext_pcm[1] = file.locks.is_some() as u32 as f32;
     host.ext_pcm[2] = n as f32;

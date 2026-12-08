@@ -9,6 +9,7 @@
 mod clips;
 mod env;
 mod formats;
+mod ids;
 mod lfo;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
@@ -39,6 +40,8 @@ const TEXT_BUF_LEN: usize = 32768;
 const SAMPLE_VIEW_LEN: usize = 1536;
 const FILTER_CURVE_LEN: usize = 2 * bass_synth_dsp::filter::CURVE_BINS;
 const WT_TABLE_LEN: usize = wavetable::WT_FRAMES * wavetable::WT_SIZE;
+/// Most harmonics per frame `engine_wavetable_additive` reads.
+const WT_HARMONICS: usize = wavetable::WT_SIZE / 2;
 
 pub struct WasmHost {
     engine: BassSynthEngine,
@@ -201,6 +204,18 @@ pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, 
     host.engine.load_user_sample(slot as usize, &host.ext_pcm[..n], cycles);
 }
 
+/// Copy `len` samples recorded at `rate` Hz from the ext PCM buffer into user sample `slot`; MIDI 36 plays it
+/// at its own speed.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_user_sample_at(ptr: *mut WasmHost, slot: u32, len: usize, rate: f32) {
+    engine_load_user_sample(ptr, slot, len, sample_cycles(len.min(USER_PCM_MAX), rate));
+}
+
+/// Periods of C2 (MIDI 36) in `len` samples at `rate` Hz.
+fn sample_cycles(len: usize, rate: f32) -> f32 {
+    65.40639 * len as f32 / rate.max(1.0)
+}
+
 /// Longest user sample the PCM buffer can carry (the analyzer limit stays `engine_ext_pcm_max`).
 #[no_mangle]
 pub extern "C" fn engine_user_pcm_max() -> usize {
@@ -213,6 +228,12 @@ pub unsafe extern "C" fn engine_load_user_wavetable_slot(ptr: *mut WasmHost, slo
     let host = &mut *ptr;
     host.engine
         .load_user_wavetable_slot(slot as usize, &host.ext_pcm[..16 * 1024]);
+}
+
+/// Build the content wavetable of OSC A/B/C (`osc` 0..2) from 16 x 1024 samples in the ext PCM buffer.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_content_wavetable(ptr: *mut WasmHost, osc: u32) {
+    engine_load_user_wavetable_slot(ptr, 1 + osc.min(2));
 }
 
 /// Build the user wavetable bank from 16 x 1024 samples in the ext PCM buffer.
@@ -313,7 +334,7 @@ pub unsafe extern "C" fn engine_wavetable_from_frames(
 #[no_mangle]
 pub unsafe extern "C" fn engine_wavetable_additive(ptr: *mut WasmHost, harms: usize) -> usize {
     let host = &mut *ptr;
-    let h = harms.min(wavetable::WT_SIZE / 2);
+    let h = harms.min(WT_HARMONICS);
     let (a, b) = (host.ext_pcm[..h].to_vec(), host.ext_pcm[h..2 * h].to_vec());
     let t = wavetable::table_additive(&a, &b);
     host.ext_pcm[..WT_TABLE_LEN].copy_from_slice(&t);
@@ -362,7 +383,16 @@ pub unsafe extern "C" fn engine_set_lfo_graph(ptr: *mut WasmHost, lfo: u32, len:
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_note_on(ptr: *mut WasmHost, note: u32, vel: f32) {
-    (*ptr).engine.note_on((note & 0x7F) as u8, vel);
+    (*ptr).engine.note_on((note & 0x7F) as u8, key_velocity(vel));
+}
+
+/// Velocity of a note played on the page: 0.85 unless one is given, never below 0.05.
+fn key_velocity(vel: f32) -> f32 {
+    if vel > 0.0 {
+        vel.clamp(0.05, 1.0)
+    } else {
+        0.85
+    }
 }
 
 #[no_mangle]
@@ -408,6 +438,25 @@ pub unsafe extern "C" fn engine_init_patch(ptr: *mut WasmHost) {
     host.engine.init_patch();
     host.engine.write_telemetry(&mut host.telemetry);
 }
+
+/// Names of the `engine_eq_action` actions, in action order.
+pub const EQ_ACTIONS: [&str; 15] = [
+    "EQUALIZE",
+    "SEPARATE",
+    "REMOVE_RESONANCES",
+    "TOGGLE_ANALYZE_SOURCE",
+    "TOGGLE_ANALYZE_TARGET",
+    "SWAP_SOURCE_TARGET",
+    "RESET_ANALYSIS",
+    "SWAP_GAINS",
+    "INVERT_GAINS",
+    "RESET_BANDS",
+    "LOAD_PROFILE_0",
+    "LOAD_PROFILE_1",
+    "LOAD_PROFILE_2",
+    "LOAD_PROFILE_3",
+    "LOAD_PROFILE_4",
+];
 
 /// Dynamic EQ Auto-EQ & Utility actions:
 /// 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES,
@@ -462,6 +511,12 @@ pub extern "C" fn engine_text_max() -> usize {
 #[no_mangle]
 pub extern "C" fn engine_preset_count() -> usize {
     bass_synth_dsp::presets::NUM_PRESETS
+}
+
+/// Factory preset `index` wrapped into the list: one past the end is the first, -1 the last.
+#[no_mangle]
+pub extern "C" fn engine_preset_wrap(index: i32) -> u32 {
+    index.rem_euclid(bass_synth_dsp::presets::NUM_PRESETS as i32) as u32
 }
 
 /// Writes "name\ncategory" into the text buffer and returns its byte length.
@@ -541,7 +596,8 @@ pub unsafe extern "C" fn engine_factory_arp_load(ptr: *mut WasmHost, index: u32)
 // ---- clip MIDI tools: params at [0, 16), then notes as (start, len, pitch, vel, selected) quintuples ----
 const MT_PARAMS: usize = 16;
 const MT_MAX_NOTES: usize = 256;
-static mut MT_BUF: [f32; MT_PARAMS + 5 * MT_MAX_NOTES] = [0.0; MT_PARAMS + 5 * MT_MAX_NOTES];
+const MT_NOTE: usize = 5;
+static mut MT_BUF: [f32; MT_PARAMS + MT_NOTE * MT_MAX_NOTES] = [0.0; MT_PARAMS + MT_NOTE * MT_MAX_NOTES];
 
 #[no_mangle]
 pub extern "C" fn miditool_buf_ptr() -> *mut f32 {
@@ -564,7 +620,7 @@ pub unsafe extern "C" fn miditool_run(
     let n = (n as usize).min(MT_MAX_NOTES);
     let notes: Vec<MtNote> = (0..n)
         .map(|i| {
-            let q = &buf[MT_PARAMS + 5 * i..MT_PARAMS + 5 * i + 5];
+            let q = &buf[MT_PARAMS + MT_NOTE * i..MT_PARAMS + MT_NOTE * (i + 1)];
             MtNote {
                 start: q[0] as i32,
                 len: q[1] as i32,
@@ -584,7 +640,7 @@ pub unsafe extern "C" fn miditool_run(
     };
     let out = run(tool, &ctx, &params, &notes);
     for (i, m) in out.iter().enumerate().take(MT_MAX_NOTES) {
-        let q = &mut buf[MT_PARAMS + 5 * i..MT_PARAMS + 5 * i + 5];
+        let q = &mut buf[MT_PARAMS + MT_NOTE * i..MT_PARAMS + MT_NOTE * (i + 1)];
         q.copy_from_slice(&[
             m.start as f32,
             m.len as f32,
@@ -720,4 +776,33 @@ pub unsafe extern "C" fn engine_filter_preset_apply(ptr: *mut WasmHost, index: u
     let host = &mut *ptr;
     host.engine.apply_filter_preset(index as usize, filter as usize);
     host.engine.write_telemetry(&mut host.telemetry);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_notes_get_a_playable_velocity() {
+        assert_eq!(key_velocity(0.0), 0.85);
+        assert_eq!(key_velocity(f32::NAN), 0.85);
+        assert_eq!(key_velocity(0.01), 0.05);
+        assert_eq!(key_velocity(0.6), 0.6);
+        assert_eq!(key_velocity(3.0), 1.0);
+    }
+
+    #[test]
+    fn preset_indices_wrap_both_ways() {
+        let n = engine_preset_count() as i32;
+        assert_eq!(engine_preset_wrap(0), 0);
+        assert_eq!(engine_preset_wrap(n + 2), 2);
+        assert_eq!(engine_preset_wrap(-1), n as u32 - 1);
+    }
+
+    #[test]
+    fn a_sample_counts_its_c2_periods() {
+        assert!((sample_cycles(48_000, 48_000.0) - 65.40639).abs() < 1e-4);
+        assert!((sample_cycles(24_000, 48_000.0) - 32.703195).abs() < 1e-4);
+        assert!(sample_cycles(64, 0.0).is_finite());
+    }
 }

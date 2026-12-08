@@ -6,13 +6,14 @@
 
 use bass_synth_dsp::wavetable::{WT_FRAMES, WT_SIZE};
 use bass_synth_formats::preset::batch::{Batch, MAX_ARCHIVE_BYTES};
+use bass_synth_formats::user_presets::{self, UserPreset};
 use bass_synth_formats::wav::{self, SampleFormat};
 use bass_synth_formats::wavetable_blob;
 use core::fmt::Write;
 use core::mem::take;
 
 const BUFS: usize = 8;
-const MAX_PATH: usize = 4096;
+pub const MAX_PATH: usize = 4096;
 const MAX_PCM: usize = 1 << 28;
 
 pub struct FormatsJob {
@@ -210,6 +211,65 @@ pub unsafe extern "C" fn formats_wav_encode(job: *mut FormatsJob, channels: usiz
     j.out.len()
 }
 
+/// Buffers 0..channels (one decoded channel each) -> their average in buffer 0; returns its length.
+#[no_mangle]
+pub unsafe extern "C" fn formats_downmix(job: *mut FormatsJob, channels: usize) -> usize {
+    let j = &mut *job;
+    let n = channels.clamp(1, BUFS);
+    let (mono, rest) = j.bufs.split_at_mut(1);
+    let mono = &mut mono[0];
+    for ch in &rest[..n - 1] {
+        mono.iter_mut().zip(ch).for_each(|(m, s)| *m += *s);
+    }
+    mono.iter_mut().for_each(|m| *m /= n as f32);
+    mono.len()
+}
+
+/// Stored user preset list in input -> out = the list as clean stored text; returns the number of presets.
+#[no_mangle]
+pub unsafe extern "C" fn formats_user_presets_open(job: *mut FormatsJob) -> usize {
+    let j = &mut *job;
+    let list = user_presets::parse(&String::from_utf8_lossy(&take(&mut j.input)));
+    j.out = user_presets::write(&list).into_bytes();
+    list.len()
+}
+
+/// Adds the patch text in input to the open list under path = "name\ncategory" (category may be empty):
+/// out = the new list, text = the name it is stored under; returns that name's byte length, 0 for no name.
+#[no_mangle]
+pub unsafe extern "C" fn formats_user_presets_put(job: *mut FormatsJob) -> usize {
+    let j = &mut *job;
+    let path = String::from_utf8_lossy(&j.path).into_owned();
+    let (name, category) = path.split_once('\n').unwrap_or((path.as_str(), ""));
+    let name = user_presets::clean_name(name);
+    if !name.is_empty() {
+        let mut list = user_presets::parse(&String::from_utf8_lossy(&j.out));
+        let patch = String::from_utf8_lossy(&take(&mut j.input)).into_owned();
+        let category = Some(String::from(category)).filter(|c| !c.is_empty());
+        user_presets::put(
+            &mut list,
+            UserPreset {
+                name: name.clone(),
+                patch,
+                category,
+            },
+        );
+        j.out = user_presets::write(&list).into_bytes();
+    }
+    j.text = name.into_bytes();
+    j.text.len()
+}
+
+/// Removes the preset called path from the open list: out = the new list; returns 1 when there was one.
+#[no_mangle]
+pub unsafe extern "C" fn formats_user_presets_remove(job: *mut FormatsJob) -> u32 {
+    let j = &mut *job;
+    let mut list = user_presets::parse(&String::from_utf8_lossy(&j.out));
+    let removed = user_presets::remove(&mut list, &String::from_utf8_lossy(&j.path));
+    j.out = user_presets::write(&list).into_bytes();
+    removed as u32
+}
+
 /// Stored wavetable text in input -> buffers 0..n = the tables, text = n bytes, the oscillator of each.
 #[no_mangle]
 pub unsafe extern "C" fn formats_tables_unpack(job: *mut FormatsJob) -> usize {
@@ -222,4 +282,61 @@ pub unsafe extern "C" fn formats_tables_unpack(job: *mut FormatsJob) -> usize {
         *slot = t.1;
     }
     n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    unsafe fn fill(ptr: *mut u8, s: &str) {
+        core::slice::from_raw_parts_mut(ptr, s.len()).copy_from_slice(s.as_bytes());
+    }
+
+    unsafe fn out(job: *const FormatsJob) -> String {
+        String::from_utf8((&*job).out.clone()).unwrap()
+    }
+
+    #[test]
+    fn channels_mix_down_to_their_average() {
+        unsafe {
+            let job = formats_job_new();
+            for (i, ch) in [[1.0f32, 0.0, -1.0], [0.0, 0.5, -1.0]].iter().enumerate() {
+                core::slice::from_raw_parts_mut(formats_job_buf_reserve(job, i, 3), 3).copy_from_slice(ch);
+            }
+            assert_eq!(formats_downmix(job, 2), 3);
+            assert_eq!((&*job).bufs[0], [0.5, 0.25, -1.0]);
+            assert_eq!(formats_downmix(job, 0), 3);
+            assert_eq!((&*job).bufs[0], [0.5, 0.25, -1.0]);
+            formats_job_free(job);
+        }
+    }
+
+    #[test]
+    fn user_presets_are_put_and_removed_in_the_open_list() {
+        unsafe {
+            let job = formats_job_new();
+            let stored = r#"[{"name":"Zed","patch":"z"},{"junk":1}]"#;
+            fill(formats_job_input(job, stored.len()), stored);
+            assert_eq!(formats_user_presets_open(job), 1);
+            assert_eq!(out(job), r#"[{"name":"Zed","patch":"z"}]"#);
+
+            let path = "  Acid \nBass";
+            fill(formats_job_path(job, path.len()), path);
+            fill(formats_job_input(job, 1), "a");
+            assert_eq!(formats_user_presets_put(job), 4);
+            assert_eq!((&*job).text, b"Acid");
+            assert_eq!(
+                out(job),
+                r#"[{"name":"Acid","patch":"a","category":"Bass"},{"name":"Zed","patch":"z"}]"#
+            );
+
+            fill(formats_job_path(job, 2), "  ");
+            assert_eq!(formats_user_presets_put(job), 0);
+            fill(formats_job_path(job, 3), "Zed");
+            assert_eq!(formats_user_presets_remove(job), 1);
+            assert_eq!(formats_user_presets_remove(job), 0);
+            assert_eq!(out(job), r#"[{"name":"Acid","patch":"a","category":"Bass"}]"#);
+            formats_job_free(job);
+        }
+    }
 }
