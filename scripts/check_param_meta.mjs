@@ -16,7 +16,8 @@ if (build || !existsSync(wasmPath)) {
   if (r.status !== 0) process.exit(r.status || 1);
 }
 
-const src = readFileSync(join(root, 'web/src/params.js'), 'utf8');
+const asModule = (name) => 'data:text/javascript,' + encodeURIComponent(readFileSync(join(root, 'web/src', name), 'utf8'));
+const src = readFileSync(join(root, 'web/src/params.js'), 'utf8').replace("'./ui-theme.js'", JSON.stringify(asModule('ui-theme.js')));
 const { PARAM_META, installEngineTables } = await import('data:text/javascript,' + encodeURIComponent(src));
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
