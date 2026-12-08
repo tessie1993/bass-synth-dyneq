@@ -86,6 +86,11 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
         2171..=2173 => vec![(2170, 1.0)],
         2177 => vec![(2177, 2.0)],
         2183 => vec![(2182, 1.0)],
+        crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END
+            if (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE == 3 =>
+        {
+            vec![(id - 1, 1.0)]
+        }
         SC_ID_BASE..=2807 => {
             let (unit, field) = (
                 ((id - SC_ID_BASE) as usize) / SC_STRIDE,
