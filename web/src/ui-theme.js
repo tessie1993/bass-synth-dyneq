@@ -10,6 +10,8 @@ const UI_THEME_VARS = {
   ink4: '--ng-ink-4',
   line: '--ng-line',
   surface: '--ng-surface-2',
+  night: '--ng-night-0',
+  chrome: '--chrome-hi',
   sig: '--ng-leaf',
   sigMid: '--ng-leaf-mid',
   sigLo: '--ng-leaf-lo',
@@ -47,6 +49,8 @@ function uiReadTheme() {
   }
   const bloom = cs ? parseFloat(cs.getPropertyValue('--plot-bloom')) : NaN;
   out.bloom = Number.isFinite(bloom) ? bloom : 0;
+  const trace = cs ? parseFloat(cs.getPropertyValue('--plot-trace')) : NaN;
+  out.trace = Number.isFinite(trace) ? trace : 2;
   return Object.freeze(out);
 }
 
@@ -97,6 +101,27 @@ export function uiBloom(ctx, hex) {
   if (!UI_THEME.bloom) return;
   ctx.shadowColor = uiTint(hex, 0.55);
   ctx.shadowBlur = UI_THEME.bloom * (window.devicePixelRatio || 1);
+}
+
+const _uiFadeCache = new WeakMap();
+
+// Vertical fill under a trace: its colour at a0 on y0 fading to clear on y1; cached per context
+export function uiFade(ctx, hex, a0, y0, y1) {
+  let byCtx = _uiFadeCache.get(ctx);
+  if (!byCtx) {
+    byCtx = new Map();
+    _uiFadeCache.set(ctx, byCtx);
+  }
+  const key = `${hex}|${a0}|${y0}|${y1}`;
+  let g = byCtx.get(key);
+  if (!g) {
+    if (byCtx.size > 32) byCtx.clear();
+    g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0, uiTint(hex, a0));
+    g.addColorStop(1, uiTint(hex, 0));
+    byCtx.set(key, g);
+  }
+  return g;
 }
 
 export function uiBloomOff(ctx) {
