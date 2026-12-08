@@ -292,7 +292,14 @@ pub fn ref_filter_type(v: &Value) -> Res {
     }
     let key = alnum_lower(&s);
     if !key.is_empty() {
-        if let Some(i) = FILTER_TYPE_INFO.iter().position(|t| alnum_lower(t.name) == key) {
+        // A name the current menu and the Legacy group share picks the current type
+        let hit = FILTER_TYPE_INFO
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| alnum_lower(t.name) == key)
+            .min_by_key(|(_, t)| t.group == "Legacy")
+            .map(|(i, _)| i);
+        if let Some(i) = hit {
             return Res::A(i as f64, format!("filter type \"{}\" matched by name", s));
         }
     }

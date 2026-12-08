@@ -850,7 +850,7 @@ input {
 
 .s2-warp-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) min-content minmax(0, 1fr) minmax(0, 1.3fr);
   gap: 4px;
   padding-top: 4px;
   border-top: 1px solid rgba(255, 255, 255, 0.14);
@@ -874,6 +874,9 @@ input {
   justify-content: space-around;
   align-items: flex-end;
 }
+
+.s2-warp-mid { justify-content: center; }
+.s2-warp-mid .s2-mini-btn { padding: 2px 4px; font-size: 9px; }
 
 /* Sub & Noise Panels */
 .s2-sub-body,
@@ -1786,7 +1789,7 @@ input {
 .s2-global-flags { padding: 4px 12px 10px; flex-wrap: wrap; }
 .s2-voicing-body { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px; align-items: center; justify-items: stretch; }
 .s2-voicing-body .knob-widget { justify-self: center; }
-.s2-keycurve { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 8px; }
+.s2-overlay-box.s2-keycurve { width: min(460px, 100%); }
 .s2-keycurve-bar { display: flex; gap: 4px; flex-wrap: wrap; }
 .s2-curve-edit { display: block; width: 100%; height: 110px; color: #2ba6e1; background: #1b2229; border: 1px solid #33404c; border-radius: 4px; cursor: crosshair; }
 .s2-overlay .s2-curve-edit { height: 220px; }
@@ -1986,7 +1989,7 @@ input {
   .app-nav .synth-subtab-btn { padding: 0 8px; letter-spacing: 0.06em; }
   .synth-upper-row { grid-template-columns: 92px repeat(3, minmax(0, 1fr)) 104px minmax(0, 0.8fr); }
   .s2-osc-panel .knob-widget { min-width: 0; }
-  .s2-osc-panel .s2-knob-grid .knob-label { font-size: 8px; letter-spacing: 0; }
+  .s2-osc-panel .s2-knob-grid .knob-label, .s2-osc-knob-row .knob-label { font-size: 8px; letter-spacing: 0; }
 }
 @media (min-width: 1100px) and (max-width: 1299px) {
   .brand-badge .kb-oct-badge { display: none; }
@@ -2808,6 +2811,9 @@ ul.sq-hint { padding-left: 14px; }
 .s2-osc-panel-cell .s2-smp-loop { flex: 1 1 auto; min-width: 0; min-height: 28px; }
 .s2-osc-panel-row .s2-smp-toggle { min-height: 28px; padding: 2px 7px; font-size: 9px; }
 .s2-osc-panel-row .is-disabled { opacity: 0.4; pointer-events: none; }
+.s2-osc-panel-row.s2-osc-knob-row { gap: 4px; padding: 0; }
+.s2-osc-knob-row > .s2-osc-panel-knob { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; }
+.s2-osc-knob-row .knob-widget { min-width: 0; }
 .s2-ms-env-graph {
   flex: 1 1 100%;
   width: 100%;

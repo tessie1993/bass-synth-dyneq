@@ -12,7 +12,7 @@ use crate::multisample::{self, Instrument, LoopMode, MsParams, MsVoice, MAX_LAYE
 use crate::sample_play::{self, SmpExtras};
 use crate::sample_read;
 use crate::spectral::{self, SPEC_H};
-use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WT_SMOOTH_S};
+use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WT_FRAMES, WT_SIZE, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
 pub const MAX_UNISON: usize = 16;
@@ -1093,11 +1093,17 @@ impl WarpSet {
     /// The table through both phase warps, Odd/Even, the flips and the sync window, at phase `p`.
     #[inline(always)]
     fn read(&self, bank: &WtView, cur: &WtViewCursor, p: f32) -> f32 {
+        self.read_with(p, |q| bank.read(cur, q))
+    }
+
+    /// `read` from any table: `table` gives the unwarped table at a phase.
+    #[inline(always)]
+    fn read_with(&self, p: f32, table: impl Fn(f32) -> f32) -> f32 {
         let p1 = apply_phase_warp(p, self.m1, self.a1, self.xm[0]);
         let p2 = apply_phase_warp(p1, self.m2, self.a2, self.xm[1]);
-        let mut s = bank.read(cur, p2);
+        let mut s = table(p2);
         if self.odd_even {
-            let opp = bank.read(cur, (p2 + 0.5).fract());
+            let opp = table((p2 + 0.5).fract());
             s = apply_odd_even_slots(s, opp, self.m1, self.a1, self.m2, self.a2);
         }
         s * slot_gain(p, self.m1, self.a1, self.var) * slot_gain(p1, self.m2, self.a2, self.var)
@@ -2425,11 +2431,24 @@ pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f
     let rate = warp_read_rate(m1, a1) * warp_read_rate(m2, a2);
     let smooth = if params.wt_smooth { 1.0 } else { 0.0 };
     let cur = bank.cursor_smooth(params.wt_pos, inc * rate, smooth);
+    // Until the audio thread has built the bank's levels (no block has run yet), its full-bandwidth frames
+    let table = if bank.is_empty() {
+        preview_table(wt_lib, params.bank, params.wt_pos, params.wt_smooth)
+    } else {
+        Vec::new()
+    };
+    let read = |p: f32| {
+        if table.is_empty() {
+            ws.read(&bank, &cur, p)
+        } else {
+            ws.read_with(p, |q| table_read(&table, q))
+        }
+    };
     let mut filt = [[0.0_f32; 2]; 2];
     // The warp filters run one cycle ahead so the shown one is settled
     for pass in 0..2 {
         for (i, slot) in out.iter_mut().enumerate() {
-            let mut s = ws.read(&bank, &cur, i as f32 * inc);
+            let mut s = read(i as f32 * inc);
             s = apply_amp_warp(s, m1, a1, 0.0, &mut filt[0], 1.0, n as f32);
             s = apply_amp_warp(s, m2, a2, 0.0, &mut filt[1], 1.0, n as f32);
             if pass == 1 {
@@ -2437,6 +2456,37 @@ pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f
             }
         }
     }
+}
+
+/// Frame position `wt_pos` of bank `bank` at `WT_SIZE` phases, full bandwidth: neighbouring frames crossfade,
+/// except in a table kept at its own frame count without WT POS smoothing, which shows the nearest frame.
+fn preview_table(wt_lib: &WavetableLibrary, bank: usize, wt_pos: f32, smooth: bool) -> Vec<f32> {
+    let frames = wt_lib.frames(bank).max(1);
+    let fp = wt_pos.clamp(0.0, 1.0) * (frames - 1) as f32;
+    let f = (fp as usize).min(frames - 1);
+    let mut t = fp - f as f32;
+    if frames != WT_FRAMES && !smooth {
+        t = if t >= 0.5 { 1.0 } else { 0.0 };
+    }
+    let mut a = vec![0.0_f32; WT_SIZE];
+    wt_lib.preview_frame(bank, f, &mut a);
+    if t > 0.0 {
+        let mut b = vec![0.0_f32; WT_SIZE];
+        wt_lib.preview_frame(bank, (f + 1).min(frames - 1), &mut b);
+        for (x, y) in a.iter_mut().zip(&b) {
+            *x += (y - *x) * t;
+        }
+    }
+    a
+}
+
+/// `table` (one cycle) at phase `p`, linearly interpolated.
+fn table_read(table: &[f32], p: f32) -> f32 {
+    let n = table.len();
+    let x = (p - p.floor()) * n as f32;
+    let i = (x as usize).min(n - 1);
+    let t = x - i as f32;
+    table[i] + (table[(i + 1) % n] - table[i]) * t
 }
 
 #[inline(always)]
