@@ -1,6 +1,6 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
-import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './params.js';
+import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './web-audio.js';
 import { userPacks, readUserPcm, onAssetChange, isUserItemId, userItemKind, setUserTableMorph } from './asset-import.js';
 import { storeNotice } from './device-store.js';
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks PARAM_META, as web/src/params.js builds it from the Rust engine's exported table (engine_table_ptr), against
+// Checks PARAM_META, as the web shell reads it from the Rust engine's JSON tables (shell_tables_ptr), against
 // the release wasm build of the Rust engine: each default must equal the value after engine_init_patch, min and max must read back
 // unchanged, and out-of-range sets must clamp into [min, max]. Usage: node scripts/check_param_meta.mjs [--build] [path/to/bass_synth_wasm.wasm]
 import { spawnSync } from 'node:child_process';
@@ -16,11 +16,10 @@ if (build || !existsSync(wasmPath)) {
   if (r.status !== 0) process.exit(r.status || 1);
 }
 
-const src = readFileSync(join(root, 'web/src/params.js'), 'utf8');
-const { PARAM_META, installRustTables } = await import('data:text/javascript,' + encodeURIComponent(src));
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
-installRustTables(ex);
+const tables = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.shell_tables_ptr(), ex.shell_tables_len()));
+const PARAM_META = JSON.parse(tables).paramMeta;
 if (Object.keys(PARAM_META).length < 2000) {
   console.log(`Rust table has ${Object.keys(PARAM_META).length} params`);
   process.exit(1);

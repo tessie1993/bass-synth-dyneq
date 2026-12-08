@@ -3,8 +3,225 @@
 // This thread holds a wasm instance without a Rust engine for the stateless tables, file formats, clip banks and the
 // page model (crates/wasm/src/ui.rs), which the worklet's param snapshot feeds.
 
-import { FX_MODULE_NAMES, PRESET_NAMES, TELE, rustIds, rustLayout, installRustTables } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
+
+// Names, ids, option lists, record layouts and param rows of the Rust tables (crates/wasm/src/shell.rs), filled by
+// installRustTables before any UI mounts.
+const _aeIdSets = {};
+const _aeLabelLists = {};
+const _aeLayouts = {};
+export function rustIds(group) {
+  return _aeIdSets[group] || (_aeIdSets[group] = {});
+}
+export function rustLabels(key) {
+  return _aeLabelLists[key] || (_aeLabelLists[key] = []);
+}
+// Field names of float record `name`, in buffer order
+export function rustLayout(name) {
+  return _aeLayouts[name] || (_aeLayouts[name] = []);
+}
+
+// Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
+export const PARAM_ID = rustIds('PARAM_ID');
+export const MIX_PARAM = rustIds('MIX_PARAM');
+export const EQ_ACTION = rustIds('EQ_ACTION');
+// Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
+export const SC_F = rustIds('SC_F');
+// Readout styles of paramReadout (crates/dsp/src/ui_law.rs Readout)
+export const READOUT = rustIds('READOUT');
+export const KNOB = rustIds('KNOB');
+export const KNOB_FLAG = rustIds('KNOB_FLAG');
+export const KNOB_PRESS = rustIds('KNOB_PRESS');
+export const KNOB_MOVE = rustIds('KNOB_MOVE');
+export const KNOB_KEY = rustIds('KNOB_KEY');
+export let NUM_ENVS = 0;
+export let NUM_LFOS = 0;
+export let NUM_MACROS = 0;
+export let MOD_SLOT_COUNT = 0;
+export let SC_EQ_SRC = 0;
+export let SC_EQ_LISTEN = 0;
+
+export const WT_BANK_NAMES = rustLabels('WT_BANK');
+export const SAMPLE_BANK_NAMES = rustLabels('SAMPLE_BANK');
+export const SAMPLE_LOOP_NAMES = rustLabels('SAMPLE_LOOP');
+export const OSC_MODE_NAMES = rustLabels('OSC_MODE');
+export const WARP_MODE_NAMES = rustLabels('WARP_MODE');
+export const OSC_ROUTE_NAMES = rustLabels('OSC_ROUTE');
+export const MIX_CHANNEL_NAMES = rustLabels('MIX_CHANNEL');
+export const SUB_SHAPE_NAMES = rustLabels('SUB_SHAPE');
+export const NOISE_TYPE_NAMES = rustLabels('NOISE_TYPE');
+export const STEAL_PRIORITY_NAMES = rustLabels('STEAL_PRIORITY');
+export const LFO_SYNC_DIV_NAMES = rustLabels('LFO_SYNC_DIV');
+export const DIST_TYPE_NAMES = rustLabels('DIST_TYPE');
+export const MOD_SOURCE_NAMES = rustLabels('MOD_SOURCE');
+// Canvas colour of each mod source's family, by source id
+export const MOD_SOURCE_COLORS = rustLabels('MOD_SOURCE_COLOR');
+export const SC_MODE_NAMES = rustLabels('SC_MODE');
+export const SC_SHAPE_NAMES = rustLabels('SC_SHAPE');
+export const SC_DURATION_NAMES = rustLabels('SC_DURATION');
+export const UNISON_STACK_NAMES = rustLabels('UNISON_STACK');
+export const FX_SPLIT_NAMES = rustLabels('FX_SPLIT');
+export const EQ_FILTER_TYPE_NAMES = rustLabels('EQ_FILTER_TYPE');
+export const EQ_BAND_COLORS = rustLabels('EQ_BAND_COLOR');
+export const EQ_SOURCE_PROFILES = rustLabels('EQ_SOURCE_PROFILE');
+export const EQ_DETECTOR_MODES = rustLabels('EQ_DETECTOR_MODE');
+export const EQ_TRANSFER_SHAPES = rustLabels('EQ_TRANSFER_SHAPE');
+export const EQ_MOD_TYPES = rustLabels('EQ_MOD_TYPE');
+export const EQ_MOD_TARGETS = rustLabels('EQ_MOD_TARGET');
+// crates/dsp/src/dynamic_eq/mod.rs BandChannel (0=Both, 1=LeftOrMid, 2=RightOrSide)
+export const EQ_BAND_CHANNELS = rustLabels('EQ_BAND_CHANNEL');
+// Pitch class names (crates/dsp/src/labels.rs)
+export const NOTE_CLASS_NAMES = rustLabels('NOTE_CLASS');
+export const HARMONIC_SHAPES = rustLabels('HARMONIC_SHAPE');
+// Morphs of an imported wavetable, by Rust morph code (crates/dsp/src/labels.rs WT_MORPH)
+export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
+
+// { id: { id, min, max, default, step, taper, name, unit, type, log, mod, fxSwitch } }
+export const PARAM_META = {};
+// Named telemetry offsets (crates/dsp/src/telemetry.rs), e.g. TELE.meterOutL
+export const TELE = {};
+// Factory preset names and categories (crates/dsp/src/presets.rs), in preset index order
+export const PRESET_NAMES = [];
+export const PRESET_CATEGORIES = [];
+// Rack module names in module id order (Rust param_meta::FX_MODULE_NAMES)
+export const FX_MODULE_NAMES = [];
+// Filter type names in type id order (Rust filter::FILTER_TYPE_INFO)
+export const FILTER_TYPE_NAMES = [];
+// Filter type menu: [{ label, types: [{ id, name, v }] }], v = label of the type's VAR knob; and its types in order
+export const FILTER_TYPE_GROUPS = [];
+export const FILTER_TYPE_ORDER = [];
+// Factory FX module presets: [{ index, module, name }]
+export const FX_MODULE_PRESET_LIST = [];
+export const EQ_EDGE_SLOPES = [];
+export const EQ_BAND_SLOPES = [];
+// [label, [destination ids]] per menu group
+export const MOD_DEST_GROUPS = [];
+// TARGET per sidechain module: [main, param]; 2 is always the module output
+export const SC_TARGET_NAMES = [];
+// [source id, name] of the audio sidechain sources
+export const SC_AUDIO_SOURCES = [];
+// Source ids the source menu lists first (crates/wasm/src/ui_tables.rs SOURCE_MENU)
+export const MOD_SOURCE_ORDER = [];
+
+// The page's own wasm instance (no Rust engine in it): stateless tables, value laws and knobs, read synchronously
+let _aeEx = null;
+const _aeFreeze = (key, value) => Object.freeze(value);
+
+// Reads the Rust tables (any instance of the wasm module). Safe to call more than once.
+export function installRustTables(ex) {
+  if (_aeEx) return;
+  _aeEx = ex;
+  const doc = JSON.parse(_aeText(new Uint8Array(ex.memory.buffer, ex.shell_tables_ptr(), ex.shell_tables_len())), _aeFreeze);
+  const missing = [...Object.keys(_aeLabelLists), ...Object.keys(_aeLayouts)].filter((k) => !doc.labels[k] && !doc.layouts[k]);
+  if (missing.length) throw new Error(`Rust tables lack ${missing.join(', ')}`);
+  Object.entries(doc.ids).forEach(([group, ids]) => Object.assign(rustIds(group), ids));
+  Object.entries(doc.labels).forEach(([key, list]) => rustLabels(key).push(...list));
+  Object.entries(doc.layouts).forEach(([name, list]) => rustLayout(name).push(...list));
+  Object.assign(PARAM_META, doc.paramMeta);
+  Object.assign(TELE, doc.tele);
+  PRESET_NAMES.push(...doc.presetNames);
+  PRESET_CATEGORIES.push(...doc.presetCategories);
+  FX_MODULE_NAMES.push(...doc.fxModuleNames);
+  FILTER_TYPE_NAMES.push(...doc.filterTypeNames);
+  FILTER_TYPE_GROUPS.push(...doc.filterTypeGroups);
+  FILTER_TYPE_ORDER.push(...doc.filterTypeOrder);
+  FX_MODULE_PRESET_LIST.push(...doc.fxModulePresets);
+  EQ_EDGE_SLOPES.push(...doc.eqEdgeSlopes);
+  EQ_BAND_SLOPES.push(...doc.eqBandSlopes);
+  MOD_DEST_GROUPS.push(...doc.modDestGroups);
+  SC_TARGET_NAMES.push(...doc.scTargetNames);
+  SC_AUDIO_SOURCES.push(...doc.scAudioSources);
+  MOD_SOURCE_ORDER.push(...doc.modSourceOrder);
+  ({ ENVS: NUM_ENVS, LFOS: NUM_LFOS, MACROS: NUM_MACROS } = doc.ids.COUNT);
+  ({ SC_EQ_SRC, SC_EQ_LISTEN } = doc.ids.PARAM_ID);
+  MOD_SLOT_COUNT = doc.modSlotCount;
+  [_aeIdSets, _aeLabelLists, _aeLayouts].forEach((set) => Object.values(set).forEach(Object.freeze));
+  [PARAM_META, TELE, PRESET_NAMES, PRESET_CATEGORIES, FX_MODULE_NAMES, FILTER_TYPE_NAMES, FILTER_TYPE_GROUPS,
+    FILTER_TYPE_ORDER, FX_MODULE_PRESET_LIST, EQ_EDGE_SLOPES, EQ_BAND_SLOPES, MOD_DEST_GROUPS, SC_TARGET_NAMES,
+    SC_AUDIO_SOURCES, MOD_SOURCE_ORDER].forEach(Object.freeze);
+}
+
+const _aeView = (ptrFn, len) => _aeText(new Uint8Array(_aeEx.memory.buffer, _aeEx[ptrFn](), len).slice());
+const _aeUiText = (len) => _aeView('ui_text_ptr', len);
+const _aeShellJson = (len) => JSON.parse(_aeView('shell_text_ptr', len));
+// Puts `text` into the UI text buffer, cut to its size; returns the byte count
+function _aePutUiText(text) {
+  const bytes = new TextEncoder().encode(String(text)).subarray(0, _aeEx.ui_text_max());
+  new Uint8Array(_aeEx.memory.buffer, _aeEx.ui_text_ptr(), bytes.length).set(bytes);
+  return bytes.length;
+}
+
+// Parameter and source addresses (crates/wasm/src/ids.rs, matrix.rs, mod_assign.rs)
+export const oscParam = (osc, k) => _aeEx.param_id_osc(osc, k);
+export const envParam = (env, k) => _aeEx.param_id_env(env, k);
+export const lfoParam = (lfo, k) => _aeEx.param_id_lfo(lfo, k);
+export const lfoExtParam = (lfo, k) => _aeEx.param_id_lfo_ext(lfo, k);
+export const lfoAuxParam = (lfo, k) => _aeEx.param_id_lfo_aux(lfo, k);
+export const lfoBusParam = (lfo, k) => _aeEx.param_id_lfo_bus(lfo, k);
+export const macroParam = (m) => _aeEx.param_id_macro(m);
+export const eqBandParam = (band, k) => _aeEx.param_id_eq_band(band, k);
+export const eqHarmDynFundParam = (band) => _aeEx.param_id_eq_harm_fund(band);
+export const eqModParam = (mod, k) => _aeEx.param_id_eq_mod(mod, k);
+export const scParam = (m, f) => _aeEx.param_id_sc(m, f);
+export const envSourceId = (e) => _aeEx.source_id_env(e);
+export const lfoSourceId = (l) => _aeEx.source_id_lfo(l);
+export const macroSourceId = (m) => _aeEx.source_id_macro(m);
+export const matrixParam = (slot, k) => _aeEx.mod_slot_param_id(slot, k);
+export const matrixOutputParam = (slot) => _aeEx.mod_slot_output_id(slot);
+export const matrixSlotOf = (id) => _aeEx.mod_slot_of_param(id);
+export const matrixAuxCurveParam = (slot) => _aeEx.mod_slot_aux_curve_id(slot);
+// 0 not a destination, 1 continuous, 2 button or selector (Rust: matrix::dest_kind)
+export const isModDest = (id) => _aeEx.mod_dest_kind(id) !== 0;
+// Colour family of a source (Rust: mod_source_group) and its CSS colour (styles/app.css tokens)
+export const modSourceGroup = (src) => _aeEx.mod_source_group(src);
+export const modSourceColor = (src) => _aeUiText(_aeEx.mod_source_color(src));
+// Macro index of a source, -1 for any other source
+export const macroOfSource = (src) => _aeEx.mod_macro_of(src);
+// Source a module label carries: kind 0 OSC, 1 SUB, 2 NOISE, 3 FILTER
+export const moduleSourceId = (kind, index) => _aeEx.mod_module_source(kind, index);
+// Source of macro m, 0 when there is none
+export const macroSource = (m) => _aeEx.mod_macro_source(m);
+// Index of a source within its family (envelope, LFO or macro number from 0), -1 otherwise
+export const modSourceIndex = (src) => _aeEx.mod_source_index(src);
+// A tap while one end of a link is armed: kinds 1 source, 2 control; 0 ignore, 1 link, 2 re-arm
+export const modArmTap = (armedKind, armedId, tapKind, tapId) => _aeEx.mod_arm_tap(armedKind, armedId, tapKind, tapId);
+// Floats per row of mod_source_rows / mod_dest_rows
+export const modRowStride = () => _aeEx.mod_row_stride();
+export const modDestName = (id) => _aeUiText(_aeEx.param_dest_name(id));
+export const filterTypeInfo = (id) => FILTER_TYPE_ORDER[_aeEx.filter_type_menu_pos(id)];
+
+// Value laws (crates/wasm/src/ui_law.rs, env.rs, tables.rs): control positions, readouts, typed values, names
+export const normToFreq = (t) => _aeEx.engine_norm_to_freq(t);
+export const freqToNorm = (hz) => _aeEx.engine_freq_to_norm(hz);
+export const freqToNoteName = (hz) => _aeUiText(_aeEx.freq_note_name(hz));
+export const noteName = (midi) => _aeUiText(_aeEx.note_name_at(midi));
+export const paramToNorm = (id, v) => _aeEx.param_to_norm(id, v);
+export const paramFromNorm = (id, t) => _aeEx.param_from_norm(id, t);
+export const paramReadout = (id, v, style) => _aeUiText(_aeEx.param_readout(id, v, style));
+export const paramEditText = (id, v) => _aeUiText(_aeEx.param_edit_text(id, v));
+export const paramEditLabel = (id) => _aeUiText(_aeEx.param_edit_label(id));
+// Value of typed text, clamped to the param's range; null when it is not a number
+export function paramParseText(id, text) {
+  const v = _aeEx.param_parse_text(id, _aePutUiText(text));
+  return Number.isNaN(v) ? null : v;
+}
+export const faderPos = (id, v) => _aeEx.param_fader_pos(id, v);
+export const faderValue = (id, t) => _aeEx.param_fader_value(id, t);
+export const faderDbPos = (id, db) => _aeEx.param_fader_db_pos(id, db);
+export const eqQFromDrag = (dist) => _aeEx.eq_q_from_drag(dist);
+// Controls of oscillator `osc` in mode `mode` (crates/dsp/src/osc_panel.rs), in display order:
+// [{ kind, id, size, accent, pane, label, options }]
+export const oscPanelLayout = (osc, mode) => _aeShellJson(_aeEx.osc_panel_json(osc, mode));
+// Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
+export function harmonicFill(shape, seed) {
+  const p = _aeEx.harmonic_fill_ptr(shape, seed);
+  return new Float32Array(_aeEx.memory.buffer, p, _aeEx.harmonic_fill_bins()).slice();
+}
+
+// Rotary knobs the Rust side holds by handle (crates/wasm/src/knob.rs): rustKnob(op, handle, ...) calls knob_<op>
+export const rustKnob = (op, ...args) => _aeEx[`knob_${op}`](...args);
+export const rustKnobView = (h) => _aeShellJson(_aeEx.knob_view(h));
+export const rustKnobKey = (h, key, flags) => _aeEx.knob_key(h, _aePutUiText(key), flags);
 
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';

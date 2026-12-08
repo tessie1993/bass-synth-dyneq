@@ -16,16 +16,16 @@ import {
   freqToNorm,
   normToFreq,
   freqToNoteName,
-  createKnob,
   TELE,
   EQ_EDGE_SLOPES,
   EQ_BAND_SLOPES,
   paramToNorm,
   paramFromNorm,
   eqQFromDrag,
-} from './params.js';
+} from './web-audio.js';
+import { createKnob } from './ui-knob.js';
 import { makeCollapsible } from './ui-shell.js';
-import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './params.js';
+import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './web-audio.js';
 
 export function mountDynamicEqUi(container, host, modHooks) {
   const markModDest = (modHooks && modHooks.markModDest) || ((e) => e);

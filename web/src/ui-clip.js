@@ -10,7 +10,7 @@ import {
   SEQ_QUANT_NAMES,
 } from './seq-data.js';
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
-import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './params.js';
+import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './web-audio.js';
 import { setAssetHandler } from './asset-import.js';
 
 // Display list layout and sizes of crates/dsp/src/roll.rs (VIEW_HEAD, READOUT_W / _H, TOUCH_TAB_W / _H)

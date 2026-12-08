@@ -3,7 +3,7 @@
 // for on this thread (crates/wasm/src/conv.rs) and hands it over. What to prepare, the fallback for a missing
 // import and every number come from the Rust engine; this file reads files and moves buffers.
 
-import { rustLabels } from './params.js';
+import { rustLabels } from './web-audio.js';
 import { ASSET_ACCEPT, ASSET_TARGET, importAndReport, onAssetChange, pickFiles, readUserPcm, setAssetHandler, userLibrary } from './asset-import.js';
 
 const CI_ON = 2176;

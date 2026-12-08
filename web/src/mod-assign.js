@@ -7,7 +7,6 @@
 
 import {
   MOD_DEST_GROUPS,
-  MOD_KNOBS,
   MOD_SOURCE_NAMES,
   MOD_SOURCE_ORDER,
   NUM_MACROS,
@@ -22,7 +21,8 @@ import {
   modSourceColor,
   modSourceGroup,
   modSourceIndex,
-} from './params.js';
+} from './web-audio.js';
+import { MOD_KNOBS } from './ui-knob.js';
 import { cardStore } from './ui-shell.js';
 
 const _MA_HOLD_MS = 350;

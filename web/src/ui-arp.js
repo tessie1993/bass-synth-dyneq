@@ -2,7 +2,7 @@
 
 import { SEQ_ID, SEQ_SHAPE_NAMES, SEQ_RANGE_SHAPE_NAMES, SEQ_RATE_NAMES, SEQ_QUANT_NAMES } from './seq-data.js';
 import { SEQ_ARP, seqEl, seqBtn } from './ui-seq.js';
-import { TELE } from './params.js';
+import { TELE } from './web-audio.js';
 import { CURVE_GESTURE, CURVE_FLAG } from './web-audio.js';
 
 export function mountArpUi(ctx) {

@@ -1,7 +1,19 @@
 // reference-style LFO section: point/curve graph editor with grid and drawing tools, shape preset browser,
 // TYPE / MODE / RATE controls for LFO 1-10. Draw and input only: edits, curves, menus and shapes come from the Rust engine.
 
-import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
+import {
+  NUM_LFOS,
+  lfoParam,
+  lfoExtParam,
+  lfoAuxParam,
+  lfoBusParam,
+  lfoSourceId,
+  LFO_SYNC_DIV_NAMES,
+  MOD_SOURCE_NAMES,
+  matrixSlotOf,
+  matrixParam,
+} from './web-audio.js';
+import { createKnob } from './ui-knob.js';
 import { LFO_OP } from './web-audio.js';
 import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
 import { hscrollStrip, setCardSummary } from './ui-shell.js';

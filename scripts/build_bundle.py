@@ -29,9 +29,9 @@ import os
 
 MODULE_ORDER = [
     "ui-theme.js",
-    "params.js",
     "worklet-code.js",
     "web-audio.js",
+    "ui-knob.js",
     "file-store.js",
     "asset-import.js",
     "device-store.js",

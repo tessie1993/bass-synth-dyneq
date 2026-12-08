@@ -1,7 +1,7 @@
 // Shared core for the ARP and CLIP modules: bank access, the saved bank store, parameter-bound controls and the page frame.
 // The ARP module lives in ui-arp.js and the CLIP module in ui-clip.js; both mount into this context.
 
-import { PARAM_META, paramEditText, paramParseText } from './params.js';
+import { PARAM_META, paramEditText, paramParseText } from './web-audio.js';
 import { SEQ_ID } from './seq-data.js';
 import { storeReadBytes, storeWriteBytes } from './file-store.js';
 

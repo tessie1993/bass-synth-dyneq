@@ -1,10 +1,29 @@
 // reference-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
 // per-module displays, mix and level, rack and module presets.
 
-import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, rustLabels, rustIds, freqToNorm } from './params.js';
+import {
+  FX_MODULE_NAMES,
+  FX_SPLIT_NAMES,
+  DIST_TYPE_NAMES,
+  FILTER_TYPE_NAMES,
+  TELE,
+  FX_MODULE_PRESET_LIST,
+  rustLabels,
+  rustIds,
+  freqToNorm,
+} from './web-audio.js';
 import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
-import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, SC_TARGET_NAMES, MOD_SOURCE_NAMES } from './params.js';
+import {
+  SC_F,
+  scParam,
+  SC_MODE_NAMES,
+  SC_SHAPE_NAMES,
+  SC_DURATION_NAMES,
+  SC_AUDIO_SOURCES,
+  SC_TARGET_NAMES,
+  MOD_SOURCE_NAMES,
+} from './web-audio.js';
 import { makeCollapsible, mountCardsWhenPhone, knobReadouts } from './ui-shell.js';
 import { mountConvImpulse } from './conv-ir.js';
 
