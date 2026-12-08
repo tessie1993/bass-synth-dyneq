@@ -60,6 +60,11 @@ pub fn scope(id: u32) -> Option<Scope> {
         {
             Scope::Osc
         }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END
+            if crate::sample_play::param_slot(id).is_some_and(|(_, k)| crate::sample_play::is_mod_key(k)) =>
+        {
+            Scope::Osc
+        }
         2300..=2304 | 2310..=2323 => Scope::Mix,
         2340 | 2341 | 2344 | 2345 => Scope::Out,
         envelope::CURVE_PARAM_BASE..=2421 => Scope::Env,
@@ -90,6 +95,7 @@ pub fn centred(id: u32) -> bool {
     matches!(id, 1803 | 2500 | 2520 | 2540)
         || (crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END).contains(&id)
             && (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE == 11
+        || crate::sample_play::param_slot(id).is_some_and(|(_, k)| k == crate::sample_play::K_WIN_SKEW)
 }
 
 /// `base` moved by `off` knob travels along the parameter's law, kept inside its range; exactly `base` at zero.
@@ -154,6 +160,10 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 11 => &mut m.timbre,
                 _ => return None,
             }
+        }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END => {
+            let (oi, k) = crate::sample_play::param_slot(id)?;
+            return crate::sample_play::mod_field(&mut o[oi].sx, k);
         }
         _ => return None,
     })
@@ -532,7 +542,7 @@ mod tests {
             };
             assert!(reached, "{id} {} has no field", m.name);
         }
-        assert_eq!(n, 141);
+        assert_eq!(n, 162);
     }
 
     #[test]

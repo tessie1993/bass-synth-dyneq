@@ -203,6 +203,29 @@ impl SmpExtras {
 
 /// Parameter `id` -> (oscillator, k) when it is one of this block's knobs.
 #[inline]
+/// The continuous knob `k` as a matrix destination moves it, `None` for switches, menus and counts.
+pub fn mod_field(x: &mut SmpExtras, k: u32) -> Option<&mut f32> {
+    Some(match k {
+        K_XFADE => &mut x.xfade,
+        K_EDGE_FADE => &mut x.edge_fade_ms,
+        K_LENGTH_PCT => &mut x.length_pct,
+        K_WIN_AMOUNT => &mut x.win_amount,
+        K_WIN_AMOUNT_RAND => &mut x.win_amount_rand,
+        K_WIN_SKEW => &mut x.win_skew,
+        K_WIN_SKEW_RAND => &mut x.win_skew_rand,
+        _ => return None,
+    })
+}
+
+/// Knob `k` is a matrix destination.
+#[inline]
+pub fn is_mod_key(k: u32) -> bool {
+    matches!(
+        k,
+        K_XFADE | K_EDGE_FADE | K_LENGTH_PCT | K_WIN_AMOUNT | K_WIN_AMOUNT_RAND | K_WIN_SKEW | K_WIN_SKEW_RAND
+    )
+}
+
 pub fn param_slot(id: u32) -> Option<(usize, u32)> {
     let off = id.checked_sub(PARAM_BASE)?;
     let (o, k) = ((off / PARAM_STRIDE) as usize, off % PARAM_STRIDE);
