@@ -97,7 +97,8 @@ pub unsafe extern "C" fn roll_edit(h: *mut SeqHost, op: u32) -> u32 {
     (if op == 0 { r.delete_selected() } else { r.clear() }) as u32
 }
 
-/// Keyboard edit of the selection (`Roll::key_op`): 0 nothing, 1 selection changed, 2 notes changed.
+/// Edit of the selection from the keys or the selection bar (`Roll::key_op`): 0 nothing, 1 selection changed,
+/// 2 notes changed.
 #[no_mangle]
 pub unsafe extern "C" fn roll_key(h: *mut SeqHost, op: u32) -> u32 {
     let h = &mut *h;
@@ -187,10 +188,21 @@ pub unsafe extern "C" fn roll_fold(h: *mut SeqHost, on: u32, coarse: u32) {
     (*h).roll.roll.set_fold(on != 0, coarse != 0);
 }
 
-/// Default row height for a touch screen (`coarse`) or a mouse.
+/// Touch screen (`coarse`) or mouse: the default row height, the fingertip hit areas and gesture slop.
 #[no_mangle]
 pub unsafe extern "C" fn roll_density(h: *mut SeqHost, coarse: u32) {
-    (*h).roll.roll.set_row_h(if coarse != 0 { 18.0 } else { 14.0 });
+    let r = &mut (*h).roll.roll;
+    r.set_coarse(coarse != 0);
+    r.set_row_h(if coarse != 0 { 18.0 } else { 14.0 });
+}
+
+/// Once per frame while a pointer is held: scrolls when the edit is held near a grid edge. Returns the `FX_*` flags
+/// (`FX_SCROLL` while it scrolls) with res as for the pointer calls.
+#[no_mangle]
+pub unsafe extern "C" fn roll_edge(h: *mut SeqHost) -> u32 {
+    let h = &mut *h;
+    let fx = h.roll.roll.edge_scroll();
+    effects(h, fx)
 }
 
 #[no_mangle]

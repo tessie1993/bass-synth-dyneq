@@ -49,9 +49,28 @@ pub const FX_LEN_FIRST: u32 = 64;
 pub const FX_HOLD: u32 = 128;
 /// Close the note menu.
 pub const FX_CLOSE_MENU: u32 = 256;
+/// The view scrolled under a held gesture (`edge_scroll`): ask again next frame.
+pub const FX_SCROLL: u32 = 512;
 
 /// Number of values before the lists of `Roll::view`.
-pub const VIEW_HEAD: usize = 20;
+pub const VIEW_HEAD: usize = 26;
+/// Size the page gives the readout of the note being edited.
+pub const READOUT_W: f64 = 132.0;
+pub const READOUT_H: f64 = 24.0;
+
+// Touch screens: a fingertip covers more than a row, so notes are found by their nearest edge within a pad; a long
+// note keeps a resize zone at its end, a short one moves from anywhere on it and, once selected, resizes from a tab
+// hanging under its end. Gestures start after a larger slop.
+const TOUCH_PAD_X: f64 = 8.0;
+const TOUCH_PAD_Y: f64 = 6.0;
+const TOUCH_EDGE: f64 = 16.0;
+const TOUCH_TAB_W: f64 = 22.0;
+const TOUCH_TAB_H: f64 = 16.0;
+const TOUCH_SLOP: f64 = 12.0;
+/// A held edit near a grid edge scrolls: band width, and pixels and rows per frame at full speed.
+const EDGE_ZONE: f64 = 28.0;
+const EDGE_PX: f64 = 12.0;
+const EDGE_ROWS: f64 = 0.6;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fx {
@@ -118,6 +137,7 @@ enum Gest {
         undo: bool,
     },
     Vel {
+        i: usize,
         group: Vec<(usize, i32)>,
         refv: i32,
         changed: bool,
@@ -148,6 +168,8 @@ enum Gest {
         group: Vec<(usize, RollNote)>,
         x0: f64,
         y0: f64,
+        t0: f64,
+        r0: f64,
         moved: bool,
     },
 }
@@ -186,6 +208,7 @@ pub struct Roll {
     blocked: bool,
     menu: Option<usize>,
     menu_changed: bool,
+    coarse: bool,
 }
 
 impl Default for Roll {
@@ -211,6 +234,7 @@ impl Default for Roll {
             blocked: false,
             menu: None,
             menu_changed: false,
+            coarse: false,
         }
     }
 }
@@ -315,7 +339,8 @@ impl Roll {
 
     /// Keyboard edit `op`: 0 select all, 1 select none, 2 / 3 selection one grid step earlier / later,
     /// 4 / 5 a semitone up / down, 6 / 7 an octave up / down, 8 / 9 one grid step shorter / longer,
-    /// 10 a copy of the selection right after it. Returns 0 nothing, 1 the selection changed, 2 notes changed.
+    /// 10 a copy of the selection right after it, 11 / 12 one velocity step softer / louder. Returns 0 nothing,
+    /// 1 the selection changed, 2 notes changed.
     pub fn key_op(&mut self, op: u32) -> u32 {
         if self.gest.is_some() {
             return 0;
@@ -336,7 +361,7 @@ impl Roll {
         let lo_p = sel().map(|n| n.p).min().unwrap_or(0);
         let hi_p = sel().map(|n| n.p).max().unwrap_or(0);
         let last = (self.len - 1).min(MAX_START).max(0);
-        let (mut dt, mut dp, mut dl) = (0, 0, 0);
+        let (mut dt, mut dp, mut dl, mut dv) = (0, 0, 0, 0);
         match op {
             2 => dt = -gt.min(lo_s),
             3 => dt = gt.min(last - hi_s).max(0),
@@ -346,6 +371,8 @@ impl Roll {
             7 => dp = if lo_p >= 12 { -12 } else { 0 },
             8 => dl = -gt,
             9 => dl = gt,
+            11 => dv = -1,
+            12 => dv = 1,
             10 => {
                 let span = (((end - lo_s) as f64 / gt as f64).ceil() as i32).max(1) * gt;
                 let copies: Vec<RollNote> = sel()
@@ -368,6 +395,7 @@ impl Roll {
             n.s += dt;
             n.p += dp;
             n.l = (n.l + dl).max(1).min(MAX_T - n.s).min(MAX_LEN);
+            n.v = (n.v + dv).clamp(0, 15);
             changed |= *n != was;
         }
         if changed {
@@ -400,6 +428,23 @@ impl Roll {
     pub fn set_fold(&mut self, on: bool, coarse: bool) {
         self.fold = on;
         self.fit(false, coarse);
+    }
+
+    /// Touch screen (`coarse`): fingertip hit areas, larger gesture slop, sound on release when drawing.
+    pub fn set_coarse(&mut self, on: bool) {
+        self.coarse = on;
+    }
+
+    pub fn coarse(&self) -> bool {
+        self.coarse
+    }
+
+    fn slop(&self, mouse: f64) -> f64 {
+        if self.coarse {
+            mouse.max(TOUCH_SLOP)
+        } else {
+            mouse
+        }
     }
 
     /// Default row height; a view still at the old default follows it.
@@ -551,7 +596,9 @@ impl Roll {
 
     /// Display list. Head: 0 w, 1 h, 2 keys width, 3 ruler height, 4 velocity lane height, 5 row height,
     /// 6 x of the clip end, 7 playhead x or -1, 8 rows, 9 lines, 10 labels, 11 notes, 12 velocity stems,
-    /// 13 selection box shown, 14..17 its x, y, w, h, 18 note count, 19 selected count. Then the lists:
+    /// 13 selection box shown, 14..17 its x, y, w, h, 18 note count, 19 selected count, 20 readout (0 none, 1 note,
+    /// 2 velocity), 21 its pitch, 22 start tick, 23 length in ticks or velocity 1..127, 24 / 25 its top left corner
+    /// (`READOUT_W` x `READOUT_H`, in the grid's top corner away from the finger). Then the lists:
     /// rows [y, pitch or -1, 1 black | 2 out of scale | 4 named], lines [x, 0 snap / 1 beat / 2 bar],
     /// labels [x, bar, beat or 0], notes [x, y, w, pitch, alpha, 1 selected | 2 muted | 4 named] and
     /// stems [x, height, w, selected].
@@ -676,12 +723,35 @@ impl Roll {
             (b[3] - b[1]).abs(),
             self.notes.len() as f64,
             self.selected() as f64,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
         ];
         out[..VIEW_HEAD].copy_from_slice(&head);
+        if let Some((info, fx, fy)) = self.readout() {
+            let left = fx > KEYS_W + self.gw() / 2.0;
+            let rx = if left {
+                KEYS_W + 4.0
+            } else {
+                (w - READOUT_W - 4.0).max(KEYS_W)
+            };
+            let ry = if fy < RULER_H + gh / 3.0 {
+                (RULER_H + gh - READOUT_H - 4.0).max(RULER_H)
+            } else {
+                RULER_H + 4.0
+            };
+            out[20..26].copy_from_slice(&[info[0], info[1], info[2], info[3], rx, ry]);
+        }
     }
 
     // The resize zone runs from inside the right end of a note to a thumb's width past it.
     fn hit_note(&self, rows: &Rows, x: f64, y: f64) -> Option<(usize, bool)> {
+        if self.coarse {
+            return self.hit_note_touch(rows, x, y);
+        }
         let p = pitch_at_row(rows, self.row_at_y(y));
         let mut found: Option<(usize, bool)> = None;
         for (i, n) in self.notes.iter().enumerate().rev() {
@@ -700,9 +770,65 @@ impl Roll {
         found
     }
 
+    // A fingertip: a note under it first, then the resize tab of a selected short note, then the nearest note within
+    // the pad. Ties go to the selected note, then to the later one (drawn on top). Returns (note, resize).
+    fn hit_note_touch(&self, rows: &Rows, x: f64, y: f64) -> Option<(usize, bool)> {
+        let rh = self.rh;
+        let mut best: Option<(usize, bool, f64)> = None;
+        for (i, n) in self.notes.iter().enumerate() {
+            let r = row_of_pitch(rows, n.p);
+            if r < 0 {
+                continue;
+            }
+            let top = self.y_of_row(r as f64);
+            let xs = self.x_of_tick(n.s as f64);
+            let xr = self.x_of_tick((n.s + n.l) as f64);
+            let long = xr - xs >= 3.0 * TOUCH_EDGE;
+            let at_end = |x: f64| long && x >= xr - TOUCH_EDGE;
+            let dy = if y < top {
+                top - y
+            } else if y >= top + rh {
+                y - top - rh
+            } else {
+                0.0
+            };
+            let dx = if x < xs {
+                xs - x
+            } else if x >= xr {
+                x - xr
+            } else {
+                0.0
+            };
+            let (edge, tier) = if dy == 0.0 && dx == 0.0 {
+                (at_end(x), 0.0)
+            } else if n.sel
+                && !long
+                && x >= xr - 4.0
+                && x <= xr + TOUCH_TAB_W
+                && y >= top + rh
+                && y <= top + rh + TOUCH_TAB_H
+            {
+                (true, 1.0)
+            } else if dy <= TOUCH_PAD_Y && dx <= TOUCH_PAD_X {
+                (at_end(x), 2.0 + (dx + dy) / 100.0)
+            } else {
+                continue;
+            };
+            let score = tier - if n.sel { 0.001 } else { 0.0 };
+            let better = match best {
+                None => true,
+                Some(b) => score <= b.2,
+            };
+            if better {
+                best = Some((i, edge, score));
+            }
+        }
+        best.map(|b| (b.0, b.1))
+    }
+
     fn vel_note_at(&self, x: f64) -> Option<usize> {
         let mut best = None;
-        let mut best_d = 20.0;
+        let mut best_d = if self.coarse { 24.0 } else { 20.0 };
         for (i, n) in self.notes.iter().enumerate().filter(|(_, n)| !n.m) {
             let d = (self.x_of_tick(n.s as f64) - x).abs() - if n.sel { 4.0 } else { 0.0 };
             if d < best_d {
@@ -746,6 +872,7 @@ impl Roll {
             self.gest = Some((
                 id,
                 Gest::Vel {
+                    i,
                     group,
                     refv,
                     changed: false,
@@ -788,6 +915,8 @@ impl Roll {
                     group,
                     x0: x,
                     y0: y,
+                    t0: self.tick_at_x(x),
+                    r0: self.row_pos(y),
                     moved: false,
                 },
             ));
@@ -835,7 +964,17 @@ impl Roll {
                 moved: false,
             },
         ));
-        Fx::audition(p)
+        // A finger may be the first of a pinch: the new note sounds when it is released
+        if self.coarse {
+            Fx::default()
+        } else {
+            Fx::audition(p)
+        }
+    }
+
+    // Row coordinate (fractional) under `y`; it follows the view as it scrolls.
+    fn row_pos(&self, y: f64) -> f64 {
+        self.sy + (y - RULER_H) / self.rh
     }
 
     fn drag(&mut self, x: f64, y: f64) -> Fx {
@@ -856,7 +995,9 @@ impl Roll {
                     self.len = len16 * 2;
                 }
             }
-            Gest::Vel { group, refv, changed } => {
+            Gest::Vel {
+                group, refv, changed, ..
+            } => {
                 let v = self.vel_of_y(y);
                 for &(k, v0) in group.iter() {
                     if let Some(n) = self.notes.get_mut(k) {
@@ -865,19 +1006,25 @@ impl Roll {
                 }
                 *changed |= v != *refv;
             }
-            Gest::Key { y0, sy0, moved, .. } => {
-                *moved |= (y - *y0).abs() > 8.0;
+            Gest::Key { p, y0, sy0, moved } => {
+                // sliding on the keys scrolls the rows and lets the key go
+                if !*moved && (y - *y0).abs() > self.slop(8.0) {
+                    *moved = true;
+                    if *p >= 0 {
+                        fx = Fx::key(*p, false);
+                    }
+                }
                 if *moved {
                     self.sy = *sy0 - (y - *y0) / self.rh;
                 }
             }
             Gest::Erase { changed } => *changed |= self.erase_at(&rows, x, y),
             Gest::Box { x0, y0, moved } => {
-                *moved |= (x - *x0).hypot(y - *y0) > 8.0;
+                *moved |= (x - *x0).hypot(y - *y0) > self.slop(8.0);
                 self.boxr = Some([*x0, *y0, x, y]);
             }
             Gest::Draw { i, x0, l0, moved } => {
-                *moved |= (x - *x0).abs() > 10.0;
+                *moved |= (x - *x0).abs() > self.slop(10.0);
                 if let Some(n) = self.notes.get_mut(*i).filter(|_| *moved) {
                     let end = (n.s + *l0).max(grid_round(tx, gt));
                     n.l = (end - n.s).min(MAX_T - n.s).min(MAX_LEN).max(1);
@@ -889,9 +1036,11 @@ impl Roll {
                 group,
                 x0,
                 y0,
+                t0,
+                r0,
                 moved,
             } => {
-                *moved |= (x - *x0).hypot(y - *y0) > 9.0;
+                *moved |= (x - *x0).hypot(y - *y0) > self.slop(9.0);
                 if *moved && *resize {
                     let end0 = group.iter().find(|o| o.0 == *i).map_or(0, |o| o.1.s + o.1.l);
                     let dl = grid_round(tx, gt) - end0;
@@ -905,12 +1054,12 @@ impl Roll {
                     let smax = group.iter().map(|o| o.1.s).max().unwrap_or(0);
                     let pmin = group.iter().map(|o| o.1.p).min().unwrap_or(0);
                     let pmax = group.iter().map(|o| o.1.p).max().unwrap_or(0);
-                    let dt = grid_round(tx - self.tick_at_x(*x0), gt);
+                    let dt = grid_round(tx - *t0, gt);
                     let dt = dt.min(self.len - 1 - smax).max(-smin);
                     let dr = if rows.is_some() {
                         0
                     } else {
-                        ((y - *y0) / self.rh).round() as i32
+                        (self.row_pos(y) - *r0).round() as i32
                     };
                     let dr = dr.min(pmin).max(pmax - 127);
                     let old = self.notes.get(*i).map(|n| n.p);
@@ -958,7 +1107,14 @@ impl Roll {
                 }
                 Fx::default()
             }
-            Gest::Draw { .. } if up => Fx::flag(FX_COMMIT),
+            Gest::Draw { i, .. } if up => {
+                let mut fx = Fx::flag(FX_COMMIT);
+                if let Some(n) = self.notes.get(i).filter(|_| self.coarse) {
+                    fx = Fx::audition(n.p);
+                    fx.flags |= FX_COMMIT;
+                }
+                fx
+            }
             Gest::Drag { moved: true, .. } if up => Fx::flag(FX_COMMIT),
             Gest::Drag { moved: false, i, .. } if up => self.notes.get(i).map_or(Fx::default(), |n| Fx::audition(n.p)),
             _ => Fx::default(),
@@ -986,6 +1142,73 @@ impl Roll {
             fx.flags |= FX_WRITE;
         }
         fx
+    }
+
+    /// Called every frame while a pointer is held: a note being moved, resized or drawn near a grid edge scrolls the
+    /// view that way, faster the further in, and stays under the finger. `FX_SCROLL` is set while it scrolls.
+    pub fn edge_scroll(&mut self) -> Fx {
+        let Some((id, g)) = &self.gest else {
+            return Fx::default();
+        };
+        let follows = matches!(g, Gest::Drag { moved: true, .. } | Gest::Draw { moved: true, .. });
+        let id = *id;
+        let Some(&(_, x, y)) = self
+            .pts
+            .iter()
+            .find(|p| p.0 == id)
+            .filter(|_| follows && self.pinch.is_none())
+        else {
+            return Fx::default();
+        };
+        let ramp = |over: f64| (over / EDGE_ZONE).clamp(0.0, 1.5);
+        let (x0, x1, y0, y1) = (KEYS_W, self.w, RULER_H, self.h - VEL_H);
+        let vx = if x > x1 - EDGE_ZONE {
+            ramp(x - (x1 - EDGE_ZONE))
+        } else if x < x0 + EDGE_ZONE {
+            -ramp(x0 + EDGE_ZONE - x)
+        } else {
+            0.0
+        };
+        let vy = if y > y1 - EDGE_ZONE {
+            ramp(y - (y1 - EDGE_ZONE))
+        } else if y < y0 + EDGE_ZONE {
+            -ramp(y0 + EDGE_ZONE - y)
+        } else {
+            0.0
+        };
+        if vx == 0.0 && vy == 0.0 {
+            return Fx::default();
+        }
+        let (sx, sy) = (self.sx, self.sy);
+        self.sx += vx * EDGE_PX / self.ppt;
+        self.sy += vy * EDGE_ROWS;
+        let rows = self.rows();
+        self.clamp_view(&rows);
+        if self.sx == sx && self.sy == sy {
+            return Fx::default();
+        }
+        let mut fx = self.drag(x, y);
+        fx.flags |= FX_SCROLL;
+        fx
+    }
+
+    /// What the readout shows while a note is edited: (1 note or 2 velocity, pitch, start tick, length in ticks or
+    /// velocity 1..127), with the note's row top and the finger, to place it away from both.
+    fn readout(&self) -> Option<([f64; 4], f64, f64)> {
+        let (id, g) = self.gest.as_ref()?;
+        let (i, vel) = match g {
+            Gest::Drag { i, moved: true, .. } | Gest::Draw { i, .. } => (*i, false),
+            Gest::Vel { i, .. } => (*i, true),
+            _ => return None,
+        };
+        let n = self.notes.get(i)?;
+        let p = self.pts.iter().find(|p| p.0 == *id)?;
+        let value = if vel {
+            ((n.v + 1) as f64 / 16.0 * 127.0).round()
+        } else {
+            n.l as f64
+        };
+        Some(([1.0 + vel as u8 as f64, n.p as f64, n.s as f64, value], p.1, p.2))
     }
 
     fn point(&mut self, id: i32, x: f64, y: f64) -> bool {
@@ -1394,6 +1617,216 @@ mod tests {
         assert!(r.same_notes(&other));
         other[0].v = 1;
         assert!(!r.same_notes(&other));
+    }
+
+    // A phone: touch screen, 390 px wide canvas, the touch row height and the default fit
+    fn touch_roll(len16: f64) -> Roll {
+        let mut r = Roll::default();
+        r.set_coarse(true);
+        r.set_row_h(18.0);
+        r.set_size(390.0, 420.0, len16);
+        r.fit(false, true);
+        r
+    }
+
+    fn top_of(r: &Roll, p: i32) -> f64 {
+        r.y_of_row((127 - p) as f64)
+    }
+
+    #[test]
+    fn a_fingertip_can_grab_a_sixteenth_note_at_default_zoom() {
+        let mut r = touch_roll(16.0);
+        assert!((r.ppt - 11.0).abs() < 1e-9);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false)];
+        let x = r.x_of_tick(9.0);
+        let y = top_of(&r, 48) - 4.0;
+        assert_eq!(
+            r.down(1, x, y, false).flags,
+            FX_HOLD,
+            "a touch just above the row still finds the note"
+        );
+        r.moved(1, x + 22.0, y);
+        assert_eq!((r.notes.len(), r.notes[0].s, r.notes[0].l), (1, 10, 2));
+        assert_eq!(r.up(1, x + 22.0, y, true).flags, FX_COMMIT);
+    }
+
+    #[test]
+    fn a_short_note_on_a_touch_screen_moves_from_anywhere_on_it() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 1, 48, 8, false)];
+        let x = r.x_of_tick(9.0) - 1.0;
+        let y = top_of(&r, 48) + 9.0;
+        r.down(1, x, y, false);
+        r.moved(1, x + 22.0, y);
+        assert_eq!(
+            (r.notes[0].s, r.notes[0].l),
+            (10, 1),
+            "its right end moves it, never resizes it"
+        );
+    }
+
+    #[test]
+    fn a_long_note_keeps_a_resize_end_under_a_finger() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(0, 8, 48, 8, false)];
+        let x = r.x_of_tick(8.0) - 6.0;
+        let y = top_of(&r, 48) + 9.0;
+        r.down(1, x, y, false);
+        r.moved(1, r.x_of_tick(10.0), y);
+        assert_eq!((r.notes[0].s, r.notes[0].l), (0, 10));
+    }
+
+    #[test]
+    fn a_selected_short_note_resizes_from_the_tab_under_its_end() {
+        let mut r = touch_roll(16.0);
+        let mut n = RollNote::new(8, 2, 48, 8, false);
+        n.sel = true;
+        r.notes = vec![n];
+        let x = r.x_of_tick(10.0) + 6.0;
+        let y = top_of(&r, 48) + r.rh + 6.0;
+        assert_eq!(r.down(1, x, y, false).flags, FX_HOLD);
+        r.moved(1, r.x_of_tick(14.0), y);
+        assert_eq!((r.notes.len(), r.notes[0].s, r.notes[0].l), (1, 8, 6));
+    }
+
+    #[test]
+    fn a_finger_on_an_empty_cell_beside_a_note_draws_and_sounds_on_release() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false)];
+        let x = r.x_of_tick(11.0);
+        let y = top_of(&r, 48) + 9.0;
+        assert_eq!(
+            r.down(1, x, y, false).flags,
+            0,
+            "no sound yet: this may be the first finger of a pinch"
+        );
+        assert_eq!(r.notes.len(), 2);
+        assert_eq!(r.notes[1].s, 10);
+        let fx = r.up(1, x, y, true);
+        assert_eq!((fx.flags, fx.pitch), (FX_COMMIT | FX_AUDITION, 48));
+    }
+
+    #[test]
+    fn a_second_finger_cancels_a_pending_note_without_an_undo_step() {
+        let mut r = touch_roll(16.0);
+        let (x, y) = (r.x_of_tick(5.0), top_of(&r, 48) + 9.0);
+        r.down(1, x, y, false);
+        assert_eq!(r.notes.len(), 1);
+        let fx = r.down(2, x + 120.0, y + 60.0, false);
+        assert_eq!(fx.flags & (FX_COMMIT | FX_AUDITION | FX_HOLD), 0);
+        assert!(r.notes.is_empty() && r.gest.is_none() && r.before.is_none());
+        r.moved(2, x + 160.0, y + 90.0);
+        for (id, up) in [(2, true), (1, false)] {
+            assert_eq!(r.up(id, x, y, up).flags & FX_COMMIT, 0);
+        }
+        assert!(r.notes.is_empty());
+    }
+
+    #[test]
+    fn a_second_finger_cancels_a_note_drag_and_puts_it_back() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false)];
+        let (x, y) = (r.x_of_tick(9.0), top_of(&r, 48) + 9.0);
+        r.down(1, x, y, false);
+        r.moved(1, x + 44.0, y - 36.0);
+        assert_ne!((r.notes[0].s, r.notes[0].p), (8, 48));
+        r.down(2, x + 150.0, y + 80.0, false);
+        assert_eq!((r.notes[0].s, r.notes[0].p), (8, 48));
+        assert_eq!(r.up(1, x, y, true).flags & FX_COMMIT, 0);
+        assert_eq!(r.up(2, x, y, true).flags & FX_COMMIT, 0);
+    }
+
+    #[test]
+    fn pinching_zooms_both_axes_and_leaves_the_notes_alone() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 2, 60, 8, false)];
+        let before = r.notes.clone();
+        let (ppt, rh) = (r.ppt, r.rh);
+        r.down(1, 120.0, 150.0, false);
+        r.down(2, 220.0, 250.0, false);
+        r.moved(2, 300.0, 330.0);
+        assert!(r.ppt > ppt && r.rh > rh, "{} {}", r.ppt, r.rh);
+        r.up(2, 300.0, 330.0, true);
+        r.moved(1, 60.0, 90.0);
+        assert_eq!(
+            r.up(1, 60.0, 90.0, true),
+            Fx::default(),
+            "the finger left behind does nothing"
+        );
+        assert_eq!(r.notes, before);
+    }
+
+    #[test]
+    fn a_long_press_survives_a_small_tremor_on_a_touch_screen() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(8, 2, 48, 8, false)];
+        let (x, y) = (r.x_of_tick(9.0), top_of(&r, 48) + 9.0);
+        r.down(1, x, y, false);
+        r.moved(1, x + 7.0, y + 6.0);
+        assert_eq!((r.notes[0].s, r.notes[0].p), (8, 48));
+        assert!(r.hold(1));
+    }
+
+    #[test]
+    fn sliding_on_the_keys_scrolls_the_rows_and_lets_the_key_go() {
+        let mut r = touch_roll(16.0);
+        let y = top_of(&r, 48) + 9.0;
+        assert_eq!(r.down(1, 10.0, y, false).flags, FX_KEY);
+        let sy = r.sy;
+        let fx = r.moved(1, 10.0, y + 40.0);
+        assert_eq!((fx.flags, fx.vel), (FX_KEY, 0.0));
+        assert!(r.sy < sy);
+        assert_eq!(r.moved(1, 10.0, y + 50.0).flags, 0);
+    }
+
+    #[test]
+    fn dragging_a_note_into_the_right_edge_scrolls_and_carries_it() {
+        let mut r = touch_roll(64.0);
+        r.notes = vec![RollNote::new(4, 2, 48, 8, false)];
+        let y = top_of(&r, 48) + 9.0;
+        r.down(1, r.x_of_tick(5.0), y, false);
+        let x = r.w - 4.0;
+        r.moved(1, x, y);
+        let s0 = r.notes[0].s;
+        assert_eq!(r.edge_scroll().flags & FX_SCROLL, FX_SCROLL);
+        for _ in 0..20 {
+            r.edge_scroll();
+        }
+        assert!(r.sx > 0.0);
+        assert!(r.notes[0].s > s0 + 4, "{} {}", s0, r.notes[0].s);
+        assert_eq!(r.up(1, x, y, true).flags, FX_COMMIT);
+        assert_eq!(r.edge_scroll(), Fx::default(), "nothing held, nothing scrolls");
+    }
+
+    #[test]
+    fn the_readout_names_the_dragged_note_away_from_the_finger() {
+        let mut r = touch_roll(16.0);
+        r.notes = vec![RollNote::new(2, 2, 48, 8, false)];
+        let (x, y) = (r.x_of_tick(3.0), top_of(&r, 48) + 9.0);
+        r.down(1, x, y, false);
+        r.moved(1, x + 22.0, y);
+        let mut out = Vec::new();
+        r.view(0, 0, -1.0, &mut out);
+        assert_eq!(&out[20..24], &[1.0, 48.0, 4.0, 2.0]);
+        assert!(
+            out[24] > KEYS_W + r.gw() / 2.0,
+            "the finger is on the left: the readout goes right"
+        );
+        r.up(1, x + 22.0, y, true);
+        r.view(0, 0, -1.0, &mut out);
+        assert_eq!(out[20], 0.0);
+    }
+
+    #[test]
+    fn velocity_steps_reach_the_whole_selection() {
+        let mut r = roll();
+        r.notes = vec![RollNote::new(0, 2, 48, 8, false), RollNote::new(4, 2, 50, 15, false)];
+        assert_eq!(r.key_op(12), 0, "nothing selected");
+        r.key_op(0);
+        assert_eq!(r.key_op(12), 2);
+        assert_eq!((r.notes[0].v, r.notes[1].v), (9, 15));
+        assert_eq!(r.key_op(11), 2);
+        assert_eq!((r.notes[0].v, r.notes[1].v), (8, 14));
     }
 
     #[test]
