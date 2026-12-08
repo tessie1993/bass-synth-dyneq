@@ -97,7 +97,7 @@ async function _aiAdd(kind, entry, chans, rate) {
 }
 
 // A table embedded in a preset or carried by a patch file -> the imported-table library; a table already
-// there (same content key, crates/formats device_store.rs) is reused. t: { pcm, frames, cycle, sized, interp, name }.
+// there (same content key, crates/formats device_store.rs) is reused. t: { pcm, frames, cycle, sized, morph, name }.
 // Resolves with its item id.
 export async function storeEmbeddedTable(engine, t) {
   const sized = t.sized !== false;
@@ -106,18 +106,18 @@ export async function storeEmbeddedTable(engine, t) {
   const same = (await userLibrary('wavetable')).find((e) => e.key === key);
   if (same) return same.id;
   const entry = { name: t.name || 'Preset table', category: 'Preset tables', frames: t.frames, key, origin: 'preset' };
-  if (sized) Object.assign(entry, { cycle: t.cycle, interp: t.interp !== false, mode: 'From a preset' });
+  if (sized) Object.assign(entry, { cycle: t.cycle, morph: t.morph >>> 0, mode: 'From a preset' });
   return _aiAdd('wavetable', entry, [t.pcm], 44100);
 }
 
-// { entry, pcm, shape: { frames, cycle, sized, interp } } of a stored table, or null.
+// { entry, pcm, shape: { frames, cycle, sized, morph } } of a stored table, or null.
 export async function readUserTable(id) {
   const entry = (await userLibrary('wavetable')).find((e) => e.id === id);
   if (!entry) return null;
   const r = await readUserPcm('wavetable', id);
   if (!r || !r.chans.length) return null;
   const s = _aiTableShape(entry);
-  return { entry, pcm: r.chans[0], shape: { frames: s.frames, cycle: s.frameLength, sized: !!s.sized, interp: !s.discrete } };
+  return { entry, pcm: r.chans[0], shape: { frames: s.frames, cycle: s.frameLength, sized: !!s.sized, morph: s.morph >>> 0 } };
 }
 
 // Removes the tables `ids` that came with presets (never a table the user imported on its own).
@@ -149,12 +149,22 @@ export function userItemKind(id) {
   return Number(id) >= _AI_LIBS.sample.base ? 'sample' : 'wavetable';
 }
 
-// How a stored table loads: entries with a cycle length hold their own frames; older ones hold the
-// 16 x 1024 engine table.
+// How a stored table loads: entries with a cycle length hold their own frames and the morph the engine
+// fills them with (crates/dsp/src/wavetable/morph.rs codes); older ones hold the 16 x 1024 engine table.
 function _aiTableShape(e) {
   return e && e.cycle > 0 && e.frames > 0
-    ? { frames: e.frames, frameLength: e.cycle, sized: true, discrete: e.interp === false }
+    ? { frames: e.frames, frameLength: e.cycle, sized: true, morph: e.morph >>> 0 }
     : { frames: 16, frameLength: 1024 };
+}
+
+// Keeps `morph` as the stored table's own morph, so it loads with it everywhere.
+export async function setUserTableMorph(id, morph) {
+  const list = (await userLibrary('wavetable')).slice();
+  const at = list.findIndex((e) => e.id === id);
+  if (at < 0 || !(list[at].cycle > 0)) return false;
+  list[at] = { ...list[at], morph: morph >>> 0 };
+  await _aiSaveList('wavetable', list);
+  return true;
 }
 
 // The imported tables and samples as content packs for the oscillator browser.
@@ -297,7 +307,7 @@ async function _aiStore(engine, item) {
   try {
     switch (info.kind) {
       case 'wavetable': {
-        const entry = { name: info.name, category: info.category, frames: info.frames, cycle: info.cycle, interp: info.interp !== false, mode: info.mode };
+        const entry = { name: info.name, category: info.category, frames: info.frames, cycle: info.cycle, morph: info.morph >>> 0, mode: info.mode };
         const id = await _aiAdd('wavetable', entry, [bufs[0]], 44100);
         return { ...info, stored: { kind: 'wavetable', id } };
       }
@@ -414,7 +424,7 @@ function _aiStat(r) {
     case 'error':
       return `not imported: ${r.error}`;
     case 'wavetable':
-      return `wavetable · ${r.frames} frame${r.frames === 1 ? '' : 's'}${r.interp === false ? ' (no blending)' : ''} · ${r.mode}`;
+      return `wavetable · ${r.frames} frame${r.frames === 1 ? '' : 's'}${r.morph > 0 ? ' + morph frames' : ''} · ${r.mode}`;
     case 'sample':
       return `sample · root MIDI ${r.root} · ${secs(r.seconds)}`;
     case 'noise':

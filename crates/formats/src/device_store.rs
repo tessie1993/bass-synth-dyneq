@@ -15,7 +15,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use bass_synth_dsp::osc_source::WT_FACTORY_BANKS;
 use bass_synth_dsp::patch::is_patch_text;
-use bass_synth_dsp::wavetable::{WT_FRAMES, WT_MAX_FRAMES, WT_SIZE};
+use bass_synth_dsp::wavetable::{WT_FRAMES, WT_MAX_FRAMES, WT_MORPHS, WT_MORPH_NONE, WT_SIZE};
 use core::fmt::Write;
 use core::ops::RangeInclusive;
 
@@ -196,7 +196,8 @@ pub fn table_key(pcm: &[f32], shape: TableShape) -> String {
 pub struct Carried {
     pub osc: usize,
     pub shape: TableShape,
-    pub interp: bool,
+    /// The table's `WT_MORPH_*`.
+    pub morph: u32,
     pub name: String,
     pub pcm: Vec<f32>,
 }
@@ -271,7 +272,10 @@ fn parse_carried(obj: &str) -> Option<Carried> {
     let c = Carried {
         osc,
         shape,
-        interp: flag("interp", true),
+        morph: count(obj, "morph")
+            .map(|m| m as u32)
+            .filter(|&m| m < WT_MORPHS)
+            .unwrap_or(WT_MORPH_NONE),
         name,
         pcm,
     };
@@ -362,8 +366,8 @@ pub fn bundle_write(text: &str, tables: &[Carried]) -> Option<String> {
         out.push_str(if i == 0 { "\n    " } else { ",\n    " });
         let _ = write!(
             out,
-            "{{\"osc\":{},\"frames\":{},\"cycle\":{},\"sized\":{},\"interp\":{},\"name\":",
-            t.osc, t.shape.frames, t.shape.cycle, t.shape.sized, t.interp
+            "{{\"osc\":{},\"frames\":{},\"cycle\":{},\"sized\":{},\"morph\":{},\"name\":",
+            t.osc, t.shape.frames, t.shape.cycle, t.shape.sized, t.morph
         );
         json::push_str(&mut out, &t.name);
         out.push_str(",\"d\":\"");
@@ -545,14 +549,14 @@ mod tests {
         let a = Carried {
             osc: 0,
             shape: sized(3),
-            interp: false,
+            morph: 2,
             name: "Growl \"A\"".to_string(),
             pcm: table(sized(3), 0.0),
         };
         let b = Carried {
             osc: 1,
             shape: TableShape::LEGACY,
-            interp: true,
+            morph: 0,
             name: String::new(),
             pcm: table(TableShape::LEGACY, 2.0),
         };
@@ -568,14 +572,19 @@ mod tests {
         assert_eq!(split.tables.len(), 2);
         for (src, got) in [(&a, &split.tables[0]), (&b, &split.tables[1])] {
             assert_eq!(
-                (got.osc, got.shape, got.interp, &got.name),
-                (src.osc, src.shape, src.interp, &src.name)
+                (got.osc, got.shape, got.morph, &got.name),
+                (src.osc, src.shape, src.morph, &src.name)
             );
             // int16 storage: every sample within half a step
             let near = |(x, y): (&f32, &f32)| (x - y).abs() <= 0.5 / 32767.0 + 1e-6;
             assert!(src.pcm.iter().zip(&got.pcm).all(near));
         }
         assert_eq!(bundle_write(&split.file, &split.tables).unwrap(), text);
+        for older in ["\"interp\":false", "\"morph\":9"] {
+            let split = bundle_split(&text.replace("\"morph\":2", older));
+            assert_eq!(split.tables.len(), 2, "{older}");
+            assert_eq!(split.tables[0].morph, 0, "{older}");
+        }
     }
 
     #[test]
@@ -600,7 +609,7 @@ mod tests {
         let good = Carried {
             osc: 2,
             shape: sized(1),
-            interp: true,
+            morph: 0,
             name: "x".to_string(),
             pcm: table(sized(1), 0.0),
         };
@@ -632,7 +641,7 @@ mod tests {
         let one = Carried {
             osc: 1,
             shape: sized(2),
-            interp: true,
+            morph: 0,
             name: String::new(),
             pcm: table(sized(2), 0.5),
         };

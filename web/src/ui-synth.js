@@ -58,6 +58,7 @@ import {
   paramEditText,
   paramParseText,
   HARMONIC_SHAPES,
+  WT_MORPH_NAMES,
   harmonicFill,
   noteName,
 } from './params.js';
@@ -294,6 +295,7 @@ export function mountSynthUi(container, engine) {
       const vals = oscInitValues(o);
       for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), vals[k], false);
       engine.setParam(PARAM_ID.OSC_STACK_BASE + o, 0, false);
+      engine.setParam(PARAM_ID.OSC_WT_SMOOTH_BASE + o, 0, false);
       matrixOp('mod_osc_clear', [o], { curves: true });
       syncAll();
     });
@@ -691,6 +693,17 @@ export function mountSynthUi(container, engine) {
         closeKnobMenu();
         typeParamValue(id);
       }, { disabled: !meta || engine.isLocked(id) });
+      // WT POS: frames of an imported table step as the knob moves unless the oscillator smooths between them
+      const wtOsc = [oscParam(0, 6), oscParam(1, 6), oscParam(2, 6)].indexOf(id);
+      if (wtOsc >= 0) {
+        const smoothId = PARAM_ID.OSC_WT_SMOOTH_BASE + wtOsc;
+        const smoothOn = engine.getParam(smoothId) >= 0.5;
+        const b = popItem(menu, 'Smooth position', () => {
+          engine.setParam(smoothId, smoothOn ? 0 : 1, true);
+          rerender();
+        }, { checked: smoothOn, disabled: engine.isLocked(smoothId) });
+        b.title = 'Blend neighbouring frames of an imported table as WT POS moves, without changing the table';
+      }
       popSep(menu);
       popItem(menu, 'MIDI Learn', () => {
         engine.startMidiLearn(id);
@@ -1011,10 +1024,38 @@ export function mountSynthUi(container, engine) {
     viewToggle.className = 's2-mini-btn s2-view-btn' + (is3D ? ' is-active' : '');
     viewToggle.textContent = is3D ? '3D' : '2D';
 
+    // Morph frames of an imported table: a property of the table, stored with it and built into it
+    const morphBtn = document.createElement('button');
+    morphBtn.type = 'button';
+    morphBtn.className = 's2-mini-btn s2-morph-btn';
+    morphBtn.textContent = 'MORPH';
+    morphBtn.title = 'Fill the table to 256 frames with frames morphed between its own';
+    morphBtn.setAttribute('aria-label', `${oscLabels[o]} morph frames`);
+    morphBtn.hidden = true;
+    morphBtn.addEventListener('click', () => {
+      showPopover(morphBtn, (menu) => {
+        const bank = Math.round(engine.getParam(pBank));
+        const cur = engine.getWavetableMorph(bank);
+        popHead(menu, 'Morph frames');
+        const real = engine.getWavetableRealFrames(bank);
+        menu.appendChild(popEl('div', 's2-pop-sub', `${real} frame${real === 1 ? '' : 's'} of its own${cur ? `, played as ${engine.getWavetableView(bank, 0).frames}` : ''}`));
+        WT_MORPH_NAMES.forEach((name, m) => {
+          popItem(menu, name, () => {
+            closeKnobMenu();
+            if (m !== cur) content.setMorph(o, m);
+          }, { checked: m === cur });
+        });
+      });
+    });
+    const syncMorph = () => {
+      morphBtn.hidden = !content.morphable(o);
+    };
+
     bankBar.appendChild(prevBtn);
     bankBar.appendChild(bankSel);
     bankBar.appendChild(sourceBtn);
     bankBar.appendChild(nextBtn);
+    bankBar.appendChild(morphBtn);
     bankBar.appendChild(viewToggle);
     src.appendChild(bankBar);
 
@@ -1515,9 +1556,12 @@ export function mountSynthUi(container, engine) {
     [0, 1, 2, 3, 4].forEach((k) => registerSync(pSmp(k), drawOscDisplay));
     content.on(() => {
       syncSource();
+      syncMorph();
       drawOscDisplay();
     });
+    [pMode, pBank].forEach((id) => registerSync(id, syncMorph));
     syncSource();
+    syncMorph();
     oscDisplays.push(drawOscDisplay);
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => drawOscDisplay()).observe(wtCanvas);
 

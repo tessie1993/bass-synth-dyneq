@@ -8,7 +8,7 @@
 
 use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
 use crate::spectral::{self, SPEC_H};
-use crate::wavetable::WavetableLibrary;
+use crate::wavetable::{WavetableLibrary, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
 pub const MAX_UNISON: usize = 16;
@@ -237,6 +237,8 @@ pub struct OscParams {
     pub semitone: i32,   // -12..+12
     pub fine_cents: f32, // -100..+100
     pub wt_pos: f32,     // 0..1 (position for Manual / Scan loop on sample sources)
+    /// WT POS blends neighbouring frames of a table kept at its own frame count instead of stepping.
+    pub wt_smooth: bool,
     pub unison: usize,   // 1..MAX_UNISON
     pub detune: f32,     // 0..1 (quadratic up to uni_range semitones)
     pub blend: f32,      // 0..1 (center only .. 0.75 even .. unison voices only)
@@ -292,6 +294,7 @@ impl Default for OscParams {
             semitone: 0,
             fine_cents: 0.0,
             wt_pos: 0.25,
+            wt_smooth: false,
             unison: 1,
             detune: 0.22,
             blend: 0.75,
@@ -737,6 +740,9 @@ pub struct OscState {
     spec_tab: [[[f32; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
     spec_tick: u32,
     spec_fresh: bool,
+    /// Frame weighting between stepped (0) and smooth (1), moving to the oscillator's WT POS
+    /// smoothing switch; NaN until the first wavetable sample of a note.
+    wt_smooth: f32,
     pub playhead: f32,
     /// Mono output before LEVEL and PAN: what a partner oscillator's FM / PD / AM / RM reads.
     pub last_mono: f32,
@@ -796,6 +802,7 @@ impl OscState {
             spec_tab: [[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
             spec_tick: 0,
             spec_fresh: true,
+            wt_smooth: f32::NAN,
             playhead: -1.0,
             last_mono: 0.0,
             key_tap: false,
@@ -816,6 +823,7 @@ impl OscState {
                 *p = (params.phase + *d * params.phase_rand).rem_euclid(1.0);
             }
             self.phase_ref = (params.phase, params.phase_rand);
+            self.wt_smooth = f32::NAN;
         }
         let n = params.unison.clamp(1, MAX_UNISON);
         if params.uni_mode == 4 {
@@ -1003,6 +1011,16 @@ impl OscState {
         sample_rate: f32,
     ) -> (f32, f32) {
         let bank = wt_lib.view(params.bank);
+        let goal = if params.wt_smooth { 1.0 } else { 0.0 };
+        let step = 1.0 / (WT_SMOOTH_S * sample_rate).max(1.0);
+        self.wt_smooth = if self.wt_smooth.is_nan() {
+            goal
+        } else if self.wt_smooth < goal {
+            (self.wt_smooth + step).min(goal)
+        } else {
+            (self.wt_smooth - step).max(goal)
+        };
+        let smooth = self.wt_smooth;
         let uni = Unison::new(params);
         // True FM modulates instantaneous frequency before phase integration
         let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
@@ -1028,7 +1046,7 @@ impl OscState {
             let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
 
             let read_inc = inc * warp_read_rate(params.warp1_mode, w1v) * warp_read_rate(params.warp2_mode, w2v);
-            let cur = bank.cursor(wv, read_inc);
+            let cur = bank.cursor_smooth(wv, read_inc, smooth);
             let mut s = bank.read(&cur, p2);
             if odd_even {
                 let opp = bank.read(&cur, (p2 + 0.5).fract());

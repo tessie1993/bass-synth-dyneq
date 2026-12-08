@@ -82,7 +82,7 @@ pub unsafe extern "C" fn formats_table_relink(job: *mut FormatsJob) -> usize {
     j.out.len()
 }
 
-/// Patch file in input, path = one `osc,frames,cycle,sized,interp,name` line per table in buffers
+/// Patch file in input, path = one `osc,frames,cycle,sized,morph,name` line per table in buffers
 /// 0.. -> out = the file carrying those tables; returns its length, 0 when the input is not a
 /// patch file in the JSON wrapper.
 #[no_mangle]
@@ -94,7 +94,7 @@ pub unsafe extern "C" fn formats_bundle_write(job: *mut FormatsJob) -> usize {
     let mut tables = Vec::new();
     for (i, line) in meta.lines().enumerate().take(j.bufs.len()) {
         let f: Vec<&str> = line.splitn(6, ',').collect();
-        let &[osc, frames, cycle, sized, interp, name] = f.as_slice() else {
+        let &[osc, frames, cycle, sized, morph, name] = f.as_slice() else {
             continue;
         };
         let (Ok(osc), Ok(frames), Ok(cycle)) = (osc.parse::<usize>(), frames.parse::<usize>(), cycle.parse::<usize>())
@@ -108,7 +108,7 @@ pub unsafe extern "C" fn formats_bundle_write(job: *mut FormatsJob) -> usize {
                 cycle,
                 sized: flag(sized),
             },
-            interp: flag(interp),
+            morph: morph.trim().parse().unwrap_or(0),
             name: name.to_string(),
             pcm: take(&mut j.bufs[i]),
         });
@@ -118,7 +118,7 @@ pub unsafe extern "C" fn formats_bundle_write(job: *mut FormatsJob) -> usize {
 }
 
 /// Patch file in input -> out = the file without its tables, buffers 0..n = the tables it carries,
-/// text = {"tables":[{"osc","frames","cycle","sized","interp","name"}],"skipped":k}; returns n.
+/// text = {"tables":[{"osc","frames","cycle","sized","morph","name"}],"skipped":k}; returns n.
 #[no_mangle]
 pub unsafe extern "C" fn formats_bundle_split(job: *mut FormatsJob) -> usize {
     let j = &mut *job;
@@ -128,13 +128,13 @@ pub unsafe extern "C" fn formats_bundle_split(job: *mut FormatsJob) -> usize {
     for (i, t) in split.tables.into_iter().take(n).enumerate() {
         let _ = write!(
             s,
-            "{}{{\"osc\":{},\"frames\":{},\"cycle\":{},\"sized\":{},\"interp\":{},\"name\":",
+            "{}{{\"osc\":{},\"frames\":{},\"cycle\":{},\"sized\":{},\"morph\":{},\"name\":",
             if i == 0 { "" } else { "," },
             t.osc,
             t.shape.frames,
             t.shape.cycle,
             t.shape.sized,
-            t.interp
+            t.morph
         );
         push_json_str(&mut s, &t.name);
         s.push('}');
@@ -233,7 +233,7 @@ mod tests {
             assert!(text(job).starts_with("2x2048-"));
             assert_eq!(formats_table_key(job, 3, 2048, 1), 0);
 
-            let meta = "1,2,2048,1,0,Growl, B";
+            let meta = "1,2,2048,1,3,Growl, B";
             fill(formats_job_path(job, meta.len()), meta);
             put(job, &file);
             let n = formats_bundle_write(job);
@@ -245,7 +245,7 @@ mod tests {
             assert_eq!(formats_bundle_split(job), 1);
             assert_eq!(
                 text(job),
-                r#"{"tables":[{"osc":1,"frames":2,"cycle":2048,"sized":true,"interp":false,"name":"Growl, B"}],"skipped":0}"#
+                r#"{"tables":[{"osc":1,"frames":2,"cycle":2048,"sized":true,"morph":3,"name":"Growl, B"}],"skipped":0}"#
             );
             assert_eq!(out(job), file);
             assert_eq!((&*job).bufs[0].len(), pcm.len());

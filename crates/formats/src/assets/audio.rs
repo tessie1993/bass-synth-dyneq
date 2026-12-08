@@ -1,7 +1,7 @@
 //! Audio files in: WAV (8/16/24/32-bit integer, 32/64-bit float, extensible), AIFF / AIFC
 //! (big- and little-endian integer, 32/64-bit float) and FLAC. Keeps the first two channels apart
-//! (the stereo rules need them), the wavetable `clm ` frame size and the root note of a sampler
-//! chunk. At most `MAX_FRAMES` frames are decoded; the rest is reported as cut.
+//! (the stereo rules need them), the wavetable `clm ` frame size and interpolation code and the
+//! root note of a sampler chunk. At most `MAX_FRAMES` frames are decoded; the rest is reported as cut.
 
 use super::flac;
 use alloc::vec::Vec;
@@ -27,6 +27,8 @@ pub struct Audio {
     pub data: Vec<Vec<f32>>,
     /// Frame size from a wavetable `clm ` chunk.
     pub clm: Option<usize>,
+    /// The digit after the frame size in a `clm ` chunk: how the file's frames are interpolated.
+    pub clm_interp: Option<u8>,
     /// MIDI root note from a sampler or instrument chunk.
     pub root: Option<u8>,
     /// Longer than `MAX_FRAMES`: only the start was decoded.
@@ -162,11 +164,24 @@ pub fn clm_frame_size(text: &[u8]) -> Option<usize> {
     (1..=65536).contains(&n).then_some(n)
 }
 
+/// First digit of the field after the frame size in a `clm ` chunk ("<!>2048 01000000 ..." gives 0).
+pub fn clm_interp(text: &[u8]) -> Option<u8> {
+    let at = text.windows(3).position(|w| w == b"<!>")? + 3;
+    let rest = text.get(at..)?;
+    let size = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+    let rest = &rest[size..];
+    let gap = rest.iter().take_while(|&&c| c == b' ').count();
+    if size == 0 || gap == 0 {
+        return None;
+    }
+    rest.get(gap).filter(|c| c.is_ascii_digit()).map(|c| c - b'0')
+}
+
 fn wav(b: &[u8], max: usize) -> Result<Audio, &'static str> {
     let mut pos = 12;
     let mut fmt: Option<(Enc, usize, u32)> = None;
     let mut data: Option<&[u8]> = None;
-    let (mut clm, mut root) = (None, None);
+    let (mut clm, mut clm_mode, mut root) = (None, None, None);
     while pos + 8 <= b.len() {
         let id = &b[pos..pos + 4];
         let size = le32(b, pos + 4) as usize;
@@ -175,7 +190,10 @@ fn wav(b: &[u8], max: usize) -> Result<Audio, &'static str> {
         match id {
             b"fmt " => fmt = Some(wav_fmt(chunk)?),
             b"data" if data.is_none() => data = Some(chunk),
-            b"clm " => clm = clm_frame_size(chunk),
+            b"clm " => {
+                clm = clm_frame_size(chunk);
+                clm_mode = clm_interp(chunk);
+            }
             b"smpl" if chunk.len() >= 16 => {
                 let n = le32(chunk, 12);
                 if n < 128 {
@@ -204,6 +222,7 @@ fn wav(b: &[u8], max: usize) -> Result<Audio, &'static str> {
         channels,
         data,
         clm,
+        clm_interp: clm_mode,
         root,
         truncated,
     })
@@ -294,6 +313,7 @@ fn aiff(b: &[u8], max: usize) -> Result<Audio, &'static str> {
         channels,
         data,
         clm: None,
+        clm_interp: None,
         root,
         truncated,
     })
@@ -354,6 +374,7 @@ pub fn decode_max(b: &[u8], max: usize) -> Result<Audio, &'static str> {
             channels: f.channels,
             data: f.data,
             clm: None,
+            clm_interp: None,
             root: None,
             truncated: f.truncated,
         });
@@ -368,6 +389,12 @@ pub(crate) mod tests {
 
     /// 32-bit float WAV of the given channels, with an optional `clm ` frame size and root note.
     pub(crate) fn wav_bytes(chans: &[&[f32]], rate: u32, clm: Option<usize>, root: Option<u8>) -> Vec<u8> {
+        let text = clm.map(|n| alloc::format!("<!>{} 01000000 wavetable", n));
+        wav_bytes_clm(chans, rate, text.as_deref(), root)
+    }
+
+    /// `wav_bytes` with the `clm ` chunk's text as given.
+    pub(crate) fn wav_bytes_clm(chans: &[&[f32]], rate: u32, clm: Option<&str>, root: Option<u8>) -> Vec<u8> {
         let ch = chans.len();
         let frames = chans[0].len();
         let mut body = Vec::new();
@@ -387,8 +414,7 @@ pub(crate) mod tests {
         fmt.extend_from_slice(&((4 * ch) as u16).to_le_bytes());
         fmt.extend_from_slice(&32u16.to_le_bytes());
         chunk(&mut body, b"fmt ", &fmt);
-        if let Some(n) = clm {
-            let text = alloc::format!("<!>{} 01000000 wavetable", n);
+        if let Some(text) = clm {
             chunk(&mut body, b"clm ", text.as_bytes());
         }
         if let Some(r) = root {
@@ -454,8 +480,27 @@ pub(crate) mod tests {
         assert_eq!(a.channel(true), r);
         assert_eq!(a.mono(), [0.0, 0.0, 0.5]);
         assert_eq!(a.clm, Some(1024));
+        assert_eq!(a.clm_interp, Some(0));
         assert_eq!(a.root, Some(53));
         assert!(!a.truncated);
+    }
+
+    #[test]
+    fn the_clm_interpolation_code_is_the_first_digit_after_the_frame_size() {
+        assert_eq!(clm_interp(b"<!>2048 01000000 wavetable (x)"), Some(0));
+        assert_eq!(clm_interp(b"<!>2048 10000000 wavetable"), Some(1));
+        assert_eq!(clm_interp(b"<!>256 40000000"), Some(4));
+        assert_eq!(clm_interp(b"<!>2048"), None);
+        assert_eq!(clm_interp(b"<!>2048 x"), None);
+        assert_eq!(clm_interp(b"<!> 1"), None);
+        let a = decode(&wav_bytes_clm(
+            &[&[0.0f32; 4]],
+            44_100,
+            Some("<!>2048 20000000 wavetable"),
+            None,
+        ))
+        .unwrap();
+        assert_eq!((a.clm, a.clm_interp), (Some(2048), Some(2)));
     }
 
     #[test]
