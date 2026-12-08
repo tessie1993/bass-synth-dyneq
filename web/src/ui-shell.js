@@ -60,7 +60,9 @@ export function knobReadouts(root, labels, max) {
   const want = labels ? labels.map((l) => String(l).toUpperCase()) : null;
   root.querySelectorAll('.knob-widget').forEach((k) => {
     if (max && out.length >= max) return;
-    if (k.hidden || k.closest('[hidden]')) return;
+    // Controls hidden inside root (an unused mode) are skipped; a folded body around root is not
+    const h = k.closest('[hidden]');
+    if (h && h !== root && root.contains(h)) return;
     const l = k.querySelector('.knob-label');
     const v = k.querySelector('.knob-value');
     const name = l ? l.textContent.trim() : '';
