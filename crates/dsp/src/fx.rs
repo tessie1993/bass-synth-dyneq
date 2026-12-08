@@ -16,6 +16,7 @@ pub mod dynamics;
 pub mod mix;
 pub mod oversample;
 pub mod reverb;
+pub mod sync;
 
 use delay_line::DelayLine;
 use mix::dry_wet;
@@ -106,9 +107,9 @@ pub const X2_REV_DECAY: usize = 114;
 pub const X2_EQ: usize = 116;
 pub const X2_FLT: usize = 126;
 pub const X2_UTL: usize = 136;
-/// Reverb pre-delay BPM sync, division (`PRE_DELAY_BEATS`).
+/// Reverb pre-delay BPM sync, division (`sync::SYNC_BEATS`).
 pub const X2_REV_SYNC: usize = 150;
-/// Chorus / flanger / phaser rate BPM sync and division (`MOD_SYNC_BEATS`), pairs from 152.
+/// Chorus / flanger / phaser rate BPM sync and division (`sync::SYNC_BEATS`), pairs from 152.
 pub const X2_MOD_SYNC: usize = 152;
 /// Chorus / flanger / phaser swing of the synced rate.
 pub const X2_SWING: usize = 158;
@@ -126,20 +127,22 @@ pub const X2_OTT_MODE: usize = 170;
 pub const X2_OTT_THR: usize = 171;
 pub const X2_OTT_DOWN: usize = 172;
 pub const X2_OTT_UP: usize = 173;
-/// 1 once the mixes follow the shared dry/wet law (`mix`); stored patches without it hold old-law mixes.
-pub const X2_MIX_LAW: usize = 174;
+/// Revision of the stored FX values: below 1 the mixes follow the old laws (`mix`), below 2 the
+/// divisions index the old lists (`sync`). Patches without it are revision 0.
+pub const X2_FX_REV: usize = 174;
+pub const FX_REV: f32 = 2.0;
 /// Span the matrix moves the compressor threshold by at full depth: its range before it reached -120 dB.
 pub const COMP_THR_MOD_SPAN: f32 = 60.0;
 const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
-pub const PRE_DELAY_BEATS: [f32; 6] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0];
-pub const MOD_SYNC_BEATS: [f32; 7] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+pub const PRE_DELAY_BEATS: [f32; 20] = sync::SYNC_BEATS;
+pub const MOD_SYNC_BEATS: [f32; 20] = sync::SYNC_BEATS;
 const REV_PRE_MAX_S: f32 = 1.0;
 
 /// LFO phase of a tempo-synced rate locked to the song clock; `swing` 0..1 lengthens every
 /// first cycle of a pair (up to 3:1) and shortens the second.
 #[inline(always)]
 pub fn synced_phase(beats: f64, div: f32, swing: f32) -> f32 {
-    let cyc = MOD_SYNC_BEATS[(div.max(0.0) as usize).min(MOD_SYNC_BEATS.len() - 1)] as f64;
+    let cyc = sync::sync_beats(div) as f64;
     let pp = (beats / cyc).rem_euclid(2.0) as f32;
     let s = swing.clamp(0.0, 1.0) * 0.5;
     let ph = if pp < 1.0 + s {
@@ -187,8 +190,8 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_DLY + 2] = (0.5, 2.0, 1.0);
     t[X2_DLY + 3] = (0.5, 2.0, 0.75);
     t[X2_DLY + 4] = (20.0, 900.0, 250.0);
-    t[X2_DLY + 6] = (0.0, 5.0, 2.0);
-    t[X2_DLY + 7] = (0.0, 5.0, 2.0);
+    t[X2_DLY + 6] = (0.0, sync::SYNC_LAST, sync::DIV_EIGHTH);
+    t[X2_DLY + 7] = (0.0, sync::SYNC_LAST, sync::DIV_EIGHTH);
     t[X2_DLY + 8] = (40.0, 12000.0, 700.0);
     t[X2_DLY + 9] = (0.0, 1.0, 0.2);
     // Chorus: delay 1 ms, delay 2 ms, feedback, low pass Hz
@@ -222,39 +225,44 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_UTL + 6] = (0.0, 2.0, 1.0);
     t[X2_UTL + 7] = (-1.0, 1.0, 0.0);
     t[X2_UTL + 8] = (0.0, 1.0, 1.0);
-    t[X2_REV_SYNC + 1] = (0.0, 5.0, 3.0);
+    t[X2_REV_SYNC + 1] = (0.0, sync::SYNC_LAST, sync::DIV_EIGHTH);
     t[X2_COMP_MODE] = (0.0, 2.0, 0.0);
     t[X2_COMP_KNEE] = (0.0, 24.0, 6.0);
     t[X2_OTT_MODE] = (0.0, 1.0, 0.0);
     t[X2_OTT_THR] = (-60.0, 0.0, -24.0);
     t[X2_OTT_DOWN] = (1.0, 20.0, 4.0);
     t[X2_OTT_UP] = (1.0, 10.0, 2.0);
-    t[X2_MIX_LAW] = (0.0, 1.0, 1.0);
+    t[X2_FX_REV] = (0.0, FX_REV, FX_REV);
     let mut k = 0;
     while k < 3 {
-        t[X2_MOD_SYNC + 2 * k + 1] = (0.0, 6.0, 3.0);
+        t[X2_MOD_SYNC + 2 * k + 1] = (0.0, sync::SYNC_LAST, sync::DIV_HALF);
         k += 1;
     }
     t
 }
 
+/// Top of the free rate of the chorus, flanger and phaser.
+pub const RATE_MAX_HZ: f32 = 20.0;
+/// Rate ceilings before they reached `RATE_MAX_HZ`: a full matrix offset still spans their old log range.
+const RATE_MOD_TOP_HZ: [(u32, f32); 3] = [(1441, 8.0), (1446, 5.0), (1451, 8.0)];
+
 /// Extended FX params (ids 1440 + index): (min, max, default, modulatable).
 pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     // Chorus: on, rate Hz, depth, mix
     (0.0, 1.0, 0.0, false),
-    (0.05, 8.0, 0.8, true),
+    (0.05, RATE_MAX_HZ, 0.8, true),
     (0.0, 1.0, 0.4, true),
     (0.0, 1.0, 0.4, true),
     (0.0, 1.0, 0.0, false),
     // Flanger: on, rate Hz, depth, feedback, mix
     (0.0, 1.0, 0.0, false),
-    (0.02, 5.0, 0.25, true),
+    (0.02, RATE_MAX_HZ, 0.25, true),
     (0.0, 1.0, 0.6, true),
     (-0.95, 0.95, 0.5, true),
     (0.0, 1.0, 0.5, true),
     // Phaser: on, rate Hz, depth, feedback, mix
     (0.0, 1.0, 0.0, false),
-    (0.02, 8.0, 0.4, true),
+    (0.02, RATE_MAX_HZ, 0.4, true),
     (0.0, 1.0, 0.7, true),
     (0.0, 0.95, 0.5, true),
     (0.0, 1.0, 0.5, true),
@@ -294,8 +302,8 @@ pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     (0.0, 1.0, 0.0, false),
 ];
 
-/// How the matrix drives a continuous FX param: an offset of 1.0 moves it by `span`
-/// (or across the whole range in log space), clamped to `min..=max`.
+/// How the matrix drives a continuous FX param: an offset of 1.0 moves it by `span`, or in log
+/// space by `span` nepers (the whole range unless stated), clamped to `min..=max`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FxModSpec {
     pub min: f32,
@@ -318,7 +326,7 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
         Some(FxModSpec {
             min,
             max,
-            span: max - min,
+            span: (max / min).ln(),
             log: true,
         })
     };
@@ -344,7 +352,16 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                     span: COMP_THR_MOD_SPAN,
                     log: false,
                 }),
-                (_, 1441 | 1446 | 1451 | 1463 | 1464 | 1472 | 1474 | 1477) => log(min, max),
+                (_, 1441 | 1446 | 1451) => {
+                    let top = RATE_MOD_TOP_HZ.iter().find(|r| r.0 == id).map_or(max, |r| r.1);
+                    Some(FxModSpec {
+                        min,
+                        max,
+                        span: (top / min).ln(),
+                        log: true,
+                    })
+                }
+                (_, 1463 | 1464 | 1472 | 1474 | 1477) => log(min, max),
                 _ => lin(min, max),
             }
         }
@@ -636,9 +653,8 @@ impl FxParams {
             lo = 26.0;
         }
         *v = if s.log {
-            let r = (s.max / s.min).ln();
-            let t = ((base.max(s.min) / s.min).ln() / r + off).clamp(0.0, 1.0);
-            (s.min * (t * r).exp()).max(lo)
+            let t = ((base.max(s.min) / s.min).ln() + off * s.span).clamp(0.0, (s.max / s.min).ln());
+            (s.min * t.exp()).max(lo)
         } else {
             (base + off * s.span).clamp(lo, s.max)
         };
@@ -969,7 +985,7 @@ fn lp_coeff(hz: f32, sr: f32) -> f32 {
     (1.0 - (-TAU * hz / sr).exp()).clamp(0.0005, 0.99)
 }
 
-pub const DELAY_DIV_BEATS: [f32; 6] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
+pub const DELAY_DIV_BEATS: [f32; 20] = sync::SYNC_BEATS;
 const PHASER_MAX_POLES: usize = 12;
 
 pub struct FxRack {
@@ -1685,16 +1701,16 @@ impl FxRack {
         let x = &p.x2[X2_DLY..X2_DLY + 10];
         let mode = x[0] as u8;
         let sync = x[5] >= 0.5;
-        let beat_ms = 60_000.0 / p.bpm.clamp(40.0, 240.0);
+        let beat_ms = sync::beat_ms(p.bpm);
         let base_l = if sync {
-            DELAY_DIV_BEATS[(x[6] as usize).min(5)] * beat_ms
+            sync::sync_beats(x[6]) * beat_ms
         } else {
             p.delay_time_ms
         };
         let base_r = if x[1] >= 0.5 {
             base_l
         } else if sync {
-            DELAY_DIV_BEATS[(x[7] as usize).min(5)] * beat_ms
+            sync::sync_beats(x[7]) * beat_ms
         } else {
             x[4]
         };
@@ -1858,8 +1874,8 @@ impl FxRack {
         let (size, damp, width, mix) = (p.ext[X_REV + 1], p.ext[X_REV + 2], p.ext[X_REV + 3], p.ext[X_REV + 4]);
         let (lo_cut, hi_cut, mut pre_ms) = (p.x2[X2_REV], p.x2[X2_REV + 1], p.x2[X2_REV + 2]);
         if p.x2[X2_REV_SYNC] >= 0.5 {
-            let beats = PRE_DELAY_BEATS[(p.x2[X2_REV_SYNC + 1] as usize).min(PRE_DELAY_BEATS.len() - 1)];
-            pre_ms = (beats * 60_000.0 / p.bpm.clamp(20.0, 300.0)).min(REV_PRE_MAX_S * 1000.0);
+            let beats = sync::sync_beats(p.x2[X2_REV_SYNC + 1]);
+            pre_ms = (beats * sync::beat_ms(p.bpm)).min(REV_PRE_MAX_S * 1000.0);
         }
         let mut wet = if p.x2[X2_REV_TYPE] >= 0.5 {
             let c = reverb::SpaceIn {
@@ -2318,7 +2334,7 @@ mod tests {
         let mut p = delay_params();
         p.set_x2(X2_DLY, 0.0);
         p.set_x2(X2_DLY + 5, 1.0);
-        p.set_x2(X2_DLY + 6, 1.0);
+        p.set_x2(X2_DLY + 6, 5.0);
         p.bpm = 150.0;
         let (l, _) = echo_times(&p, 30_000);
         assert!((l[0] as i32 - 4800).abs() < 80, "1/16 at 150 bpm is 100 ms: {l:?}");

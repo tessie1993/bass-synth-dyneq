@@ -1080,9 +1080,10 @@ impl BassSynthEngine {
         self.init_sound();
         // Presets were voiced on the earlier envelope: same times, nearest curves
         let mut old_envs = envelope::LegacyEnvs::factory_init();
+        // FX divisions and mixes were stored in the lists and laws the rack had before
         for &(id, v) in params {
             if !old_envs.take(id, v) {
-                self.set_param(id, v);
+                self.set_param(id, fx::sync::legacy_division(id, v).unwrap_or(v));
             }
         }
         old_envs.apply(&mut self.env_params, self.mono_mode);

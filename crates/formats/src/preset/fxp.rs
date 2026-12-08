@@ -566,13 +566,19 @@ fn fx_division(v: f64) -> f64 {
     jclamp(js_round(v * 6.0), 0.0, 6.0)
 }
 
+/// `old`, an index into the division list param `id` had before the FX shared one, in the shared list.
+fn synced(id: u32, old: f64) -> f64 {
+    bass_synth_dsp::fx::sync::legacy_division(id, old as f32).map_or(old, f64::from)
+}
+
 fn fx_module(id: usize, prm: &[f64; COUNT], short: bool) -> FxOut {
     let p = |i: usize| prm[i];
     let changed = |i: usize| (prm[i] - FX_DEFAULTS[i - 81]).abs() > 1e-3;
     let mut out = FxOut::default();
     let sync_rate = |out: &mut FxOut, sync: usize, rate: usize, ids: (u32, u32), what: &'static str| {
         if p(sync) >= 0.5 {
-            out.ids.extend([(ids.0, 1.0), (ids.1, fx_division(p(rate)))]);
+            out.ids
+                .extend([(ids.0, 1.0), (ids.1, synced(ids.1, fx_division(p(rate))))]);
             out.approx
                 .push((what, "synced division: knob position to division law assumed"));
         } else {
@@ -652,7 +658,11 @@ fn fx_module(id: usize, prm: &[f64; COUNT], short: bool) -> FxOut {
             out.ids.push((2095, p(126)));
             if p(127) >= 0.5 {
                 let div = |v: f64| jclamp(js_round(v * 8.0) - 3.0, 0.0, 5.0);
-                out.ids.extend([(2091, 1.0), (2092, div(p(129))), (2093, div(p(130)))]);
+                out.ids.extend([
+                    (2091, 1.0),
+                    (2092, synced(2092, div(p(129)))),
+                    (2093, synced(2093, div(p(130)))),
+                ]);
             } else {
                 let ms = |v: f64| jclamp(1000.0 * v * v, 20.0, 900.0);
                 out.ids.extend([(284, ms(p(129))), (2090, ms(p(130)))]);

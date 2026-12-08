@@ -128,18 +128,14 @@ pub const SEQ_CLIP_FEEL: [&str; 3] = [
 pub const SEQ_KB_SPAN: [&str; 2] = [
     "Off", "Mono",
 ];
-pub const FX_DELAY_DIV: [&str; 6] = [
-    "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar",
-];
-pub const FX_PRE_DELAY_DIV: [&str; 6] = [
-    "1/64", "1/32", "1/16", "1/8", "1/4", "1/2",
+/// The divisions of every synced FX time and rate (`fx::sync::SYNC_BEATS`).
+pub const FX_SYNC_DIV: [&str; 20] = [
+    "1/64", "1/32T", "1/32", "1/32D", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T",
+    "1/2", "1/2D", "1 bar", "2 bars", "4 bars", "8 bars",
 ];
 pub const FX_REVERB_TYPE: [&str; 3] = ["Room", "Plate", "Hall"];
 pub const FX_COMP_MODE: [&str; 3] = ["Classic", "Modern", "Limiter"];
 pub const FX_MULTIBAND_MODE: [&str; 2] = ["Classic", "Modern"];
-pub const FX_RATE_DIV: [&str; 7] = [
-    "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars",
-];
 pub const NOTE_CLASS: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 pub const ARP_RANGE_SHAPES: usize = 18;
 /// The arp shapes a transpose range can take: every shape but "As Played".
@@ -196,9 +192,9 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_CLIP_RATE", 1935, &SEQ_CLIP_RATE),
     list("SEQ_CLIP_FEEL", 1928, &SEQ_CLIP_FEEL),
     list("SEQ_KB_SPAN", 1931, &SEQ_KB_SPAN),
-    list("FX_DELAY_DIV", 2092, &FX_DELAY_DIV),
-    list("FX_PRE_DELAY_DIV", 2151, &FX_PRE_DELAY_DIV),
-    list("FX_RATE_DIV", 2153, &FX_RATE_DIV),
+    list("FX_DELAY_DIV", 2092, &FX_SYNC_DIV),
+    list("FX_PRE_DELAY_DIV", 2151, &FX_SYNC_DIV),
+    list("FX_RATE_DIV", 2153, &FX_SYNC_DIV),
     list("FX_REVERB_TYPE", 2113, &FX_REVERB_TYPE),
     list("FX_COMP_MODE", 2167, &FX_COMP_MODE),
     list("FX_MULTIBAND_MODE", 2170, &FX_MULTIBAND_MODE),
@@ -234,6 +230,9 @@ mod tests {
         }
         if let Some((n, _)) = s.split_once(" bar") {
             return 4.0 * ratio(n);
+        }
+        if let Some(d) = s.strip_suffix('d') {
+            return 4.0 * ratio(d) * 1.5;
         }
         match s.strip_suffix('t') {
             Some(t) => 4.0 * ratio(t) * 2.0 / 3.0,

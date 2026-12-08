@@ -100,7 +100,6 @@ impl FxParams {
                 self.set_x2(i, self.x2[i] + 20.0 * gain.log10());
             }
         }
-        self.x2[X2_MIX_LAW] = 1.0;
     }
 }
 
@@ -210,7 +209,6 @@ mod tests {
                 set_mix(&mut q, m, old);
                 q.set_x2(X2_LEVEL + m as usize, -3.0);
                 q.upgrade_mix_law(1 << m);
-                assert_eq!(q.x2[X2_MIX_LAW], 1.0);
                 let got = render(&q, n);
                 let g = 10.0_f32.powf(-3.0 / 20.0);
                 let mut err = 0.0_f32;
@@ -277,7 +275,7 @@ mod tests {
         e.set_param(1449, 0.5);
         e.set_param(2021, 0.0);
         let text = e.export_patch();
-        assert!(text.contains("\n2174=1\n"));
+        assert!(text.contains("\n2174=2\n"));
         let mut other = crate::BassSynthEngine::new(SR);
         assert!(other.import_patch(&text));
         assert_eq!(other.get_param(1443), 0.6);
@@ -291,7 +289,7 @@ mod tests {
         assert!((other.get_param(1443) - 0.3).abs() < 1e-6);
         assert!((other.get_param(1449) - 1.0 / 3.0).abs() < 1e-6);
         assert!((other.get_param(2021) - 20.0 * 1.5_f32.log10()).abs() < 1e-5);
-        assert_eq!(other.get_param(2174), 1.0);
+        assert_eq!(other.get_param(2174), 2.0);
         let again = other.export_patch();
         let mut third = crate::BassSynthEngine::new(SR);
         assert!(third.import_patch(&again));
