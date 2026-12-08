@@ -190,7 +190,7 @@ fn macros_routed(p: &FactoryPreset) -> Vec<(u32, S)> {
 #[test]
 fn new_presets_render_clean_level_matched_and_end() {
     let median = reference_loudness();
-    let mut errs = Vec::new();
+    let (mut errs, mut table) = (Vec::new(), Vec::new());
     for idx in new_presets() {
         let p = load_preset(idx);
         let t = render_take(idx, &[]);
@@ -225,21 +225,26 @@ fn new_presets_render_clean_level_matched_and_end() {
         if !(l - median <= upper && median - l <= 2.0) {
             errs.push(format!("{}: {l:.2} dB vs bank median {median:.2} dB", p.name));
         }
+        table.push(format!("LEVEL|{idx}|{}|peak {pk:.2}|loud {l:.2}|crest {:.2}|ref {median:.2}", p.name, pk - l));
     }
-    assert!(errs.is_empty(), "{}", errs.join("\n"));
+    assert!(errs.is_empty(), "{}\n{}", errs.join("\n"), table.join("\n"));
 }
 
 #[test]
 fn new_presets_differ_within_their_category() {
     let feats: Vec<(usize, Vec<f32>)> = new_presets().map(|i| (i, features(&render_take(i, &[])))).collect();
+    let mut errs = Vec::new();
     for (a, fa) in &feats {
         for (b, fb) in &feats {
             if a < b && preset_category(*a) == preset_category(*b) {
                 let d = dist(fa, fb);
-                assert!(d > 0.6, "{} and {} are too close: {d:.2}", preset_name(*a), preset_name(*b));
+                if !(d > 0.6) {
+                    errs.push(format!("{} and {} are too close: {d:.2}", preset_name(*a), preset_name(*b)));
+                }
             }
         }
     }
+    assert!(errs.is_empty(), "{}", errs.join("\n"));
 }
 
 #[test]
