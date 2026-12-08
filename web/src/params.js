@@ -6,19 +6,19 @@
 const _pmIdSets = {};
 const _pmLabelLists = {};
 const _pmLayouts = {};
-export function engineIds(group) {
+export function rustIds(group) {
   return _pmIdSets[group] || (_pmIdSets[group] = {});
 }
-export function engineLabels(key) {
+export function rustLabels(key) {
   return _pmLabelLists[key] || (_pmLabelLists[key] = []);
 }
 // Field names of float record `name`, in buffer order
-export function engineLayout(name) {
+export function rustLayout(name) {
   return _pmLayouts[name] || (_pmLayouts[name] = []);
 }
 
 // Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
-export const PARAM_ID = engineIds('PARAM_ID');
+export const PARAM_ID = rustIds('PARAM_ID');
 
 // Parameter addresses of the engine (crates/wasm/src/ids.rs)
 export const oscParam = (osc, k) => _pmEx.param_id_osc(osc, k);
@@ -58,35 +58,35 @@ export function matrixAuxCurveParam(slot) {
 export const PRESET_NAMES = [];
 export const PRESET_CATEGORIES = [];
 
-export const WT_BANK_NAMES = engineLabels('WT_BANK');
+export const WT_BANK_NAMES = rustLabels('WT_BANK');
 
-export const SAMPLE_BANK_NAMES = engineLabels('SAMPLE_BANK');
+export const SAMPLE_BANK_NAMES = rustLabels('SAMPLE_BANK');
 
-export const SAMPLE_LOOP_NAMES = engineLabels('SAMPLE_LOOP');
+export const SAMPLE_LOOP_NAMES = rustLabels('SAMPLE_LOOP');
 
-export const OSC_MODE_NAMES = engineLabels('OSC_MODE');
+export const OSC_MODE_NAMES = rustLabels('OSC_MODE');
 
-export const WARP_MODE_NAMES = engineLabels('WARP_MODE');
+export const WARP_MODE_NAMES = rustLabels('WARP_MODE');
 
-export const OSC_ROUTE_NAMES = engineLabels('OSC_ROUTE');
+export const OSC_ROUTE_NAMES = rustLabels('OSC_ROUTE');
 
-export const MIX_CHANNEL_NAMES = engineLabels('MIX_CHANNEL');
-export const MIX_PARAM = engineIds('MIX_PARAM');
+export const MIX_CHANNEL_NAMES = rustLabels('MIX_CHANNEL');
+export const MIX_PARAM = rustIds('MIX_PARAM');
 
-export const SUB_SHAPE_NAMES = engineLabels('SUB_SHAPE');
+export const SUB_SHAPE_NAMES = rustLabels('SUB_SHAPE');
 
-export const NOISE_TYPE_NAMES = engineLabels('NOISE_TYPE');
+export const NOISE_TYPE_NAMES = rustLabels('NOISE_TYPE');
 
 // Filter type names in type id order (engine filter::FILTER_TYPE_INFO)
 export const FILTER_TYPE_NAMES = [];
 
-export const STEAL_PRIORITY_NAMES = engineLabels('STEAL_PRIORITY');
+export const STEAL_PRIORITY_NAMES = rustLabels('STEAL_PRIORITY');
 
-export const LFO_SYNC_DIV_NAMES = engineLabels('LFO_SYNC_DIV');
+export const LFO_SYNC_DIV_NAMES = rustLabels('LFO_SYNC_DIV');
 
-export const DIST_TYPE_NAMES = engineLabels('DIST_TYPE');
+export const DIST_TYPE_NAMES = rustLabels('DIST_TYPE');
 
-export const MOD_SOURCE_NAMES = engineLabels('MOD_SOURCE');
+export const MOD_SOURCE_NAMES = rustLabels('MOD_SOURCE');
 
 // Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
 export const SC_F = Object.freeze({
@@ -95,15 +95,15 @@ export const SC_F = Object.freeze({
 });
 export let SC_EQ_SRC = 0;
 export let SC_EQ_LISTEN = 0;
-export const SC_MODE_NAMES = engineLabels('SC_MODE');
-export const SC_SHAPE_NAMES = engineLabels('SC_SHAPE');
-export const SC_DURATION_NAMES = engineLabels('SC_DURATION');
+export const SC_MODE_NAMES = rustLabels('SC_MODE');
+export const SC_SHAPE_NAMES = rustLabels('SC_SHAPE');
+export const SC_DURATION_NAMES = rustLabels('SC_DURATION');
 // TARGET per module: [main, param]; 2 is always the module output
 export const SC_TARGET_NAMES = [];
 // [source id, name] of the audio sidechain sources
 export const SC_AUDIO_SOURCES = [];
 
-export const UNISON_STACK_NAMES = engineLabels('UNISON_STACK');
+export const UNISON_STACK_NAMES = rustLabels('UNISON_STACK');
 
 export let MOD_SLOT_COUNT = 0;
 
@@ -127,7 +127,7 @@ export const MOD_SOURCE_ORDER = [];
 
 // Rack module names in module id order (engine param_meta::FX_MODULE_NAMES)
 export const FX_MODULE_NAMES = [];
-export const FX_SPLIT_NAMES = engineLabels('FX_SPLIT');
+export const FX_SPLIT_NAMES = rustLabels('FX_SPLIT');
 
 // 0 not a destination, 1 continuous, 2 button or selector (engine: matrix::dest_kind)
 export function isModDest(id) {
@@ -185,7 +185,7 @@ export function registerModKnob(id, inst) {
 }
 
 // Dynamic EQ Enums & Constants
-export const EQ_FILTER_TYPE_NAMES = engineLabels('EQ_FILTER_TYPE');
+export const EQ_FILTER_TYPE_NAMES = rustLabels('EQ_FILTER_TYPE');
 
 export const EQ_BAND_COLORS = Object.freeze([
   '#8f6ce0',
@@ -198,20 +198,20 @@ export const EQ_BAND_COLORS = Object.freeze([
 ]);
 
 // Actions of engine_eq_action, by name
-export const EQ_ACTION = engineIds('EQ_ACTION');
+export const EQ_ACTION = rustIds('EQ_ACTION');
 
-export const EQ_SOURCE_PROFILES = engineLabels('EQ_SOURCE_PROFILE');
+export const EQ_SOURCE_PROFILES = rustLabels('EQ_SOURCE_PROFILE');
 
-export const EQ_DETECTOR_MODES = engineLabels('EQ_DETECTOR_MODE');
+export const EQ_DETECTOR_MODES = rustLabels('EQ_DETECTOR_MODE');
 
-export const EQ_TRANSFER_SHAPES = engineLabels('EQ_TRANSFER_SHAPE');
+export const EQ_TRANSFER_SHAPES = rustLabels('EQ_TRANSFER_SHAPE');
 
-export const EQ_MOD_TYPES = engineLabels('EQ_MOD_TYPE');
+export const EQ_MOD_TYPES = rustLabels('EQ_MOD_TYPE');
 
-export const EQ_MOD_TARGETS = engineLabels('EQ_MOD_TARGET');
+export const EQ_MOD_TARGETS = rustLabels('EQ_MOD_TARGET');
 
 // Matches crates/dsp/src/dynamic_eq/mod.rs BandChannel (0=Both, 1=LeftOrMid, 2=RightOrSide)
-export const EQ_BAND_CHANNELS = engineLabels('EQ_BAND_CHANNEL');
+export const EQ_BAND_CHANNELS = rustLabels('EQ_BAND_CHANNEL');
 
 // Logarithmic 20 Hz..20 kHz mapping of the engine (math::norm_to_freq / freq_to_norm)
 export function normToFreq(t) {
@@ -227,8 +227,8 @@ export function freqToNoteName(hz) {
 }
 
 // Pitch class names and MIDI note names of the engine (crates/dsp/src/labels.rs)
-export const NOTE_CLASS_NAMES = engineLabels('NOTE_CLASS');
-const _pmNoteNames = engineLabels('NOTE');
+export const NOTE_CLASS_NAMES = rustLabels('NOTE_CLASS');
+const _pmNoteNames = rustLabels('NOTE');
 export function noteName(midi) {
   return _pmNoteNames[Math.round(Number(midi))] || '--';
 }
@@ -262,9 +262,9 @@ function _pmTable(ex, kind) {
 function _pmInstallParams(ex) {
   const units = _pmTable(ex, _PM_T.UNITS).text;
   const { nums, text } = _pmTable(ex, _PM_T.PARAMS);
-  const fields = engineLayout('PARAM_ROW');
-  const bit = engineIds('PARAM_FLAG');
-  const kinds = Object.entries(engineIds('PARAM_KIND'));
+  const fields = rustLayout('PARAM_ROW');
+  const bit = rustIds('PARAM_FLAG');
+  const kinds = Object.entries(rustIds('PARAM_KIND'));
   text.forEach((name, i) => {
     const row = {};
     fields.forEach((f, k) => {
@@ -313,10 +313,10 @@ function _pmInstallNames(ex) {
   const ids = _pmTable(ex, _PM_T.PARAM_IDS);
   ids.text.forEach((key, i) => {
     const dot = key.indexOf('.');
-    engineIds(key.slice(0, dot))[key.slice(dot + 1)] = ids.nums[i];
+    rustIds(key.slice(0, dot))[key.slice(dot + 1)] = ids.nums[i];
   });
   const seen = new Set();
-  [[_PM_T.LABELS, engineLabels], [_PM_T.LAYOUTS, engineLayout]].forEach(([kind, list]) => {
+  [[_PM_T.LABELS, rustLabels], [_PM_T.LAYOUTS, rustLayout]].forEach(([kind, list]) => {
     _pmTable(ex, kind).text.forEach((line) => {
       const [key, ...names] = line.split('\t');
       seen.add(key);
@@ -331,9 +331,9 @@ function _pmInstallNames(ex) {
     PRESET_NAMES.push(name);
     PRESET_CATEGORIES.push(category);
   });
-  const targets = engineLabels('SC_TARGET');
+  const targets = rustLabels('SC_TARGET');
   for (let m = 0; m * 2 + 1 < targets.length; m++) SC_TARGET_NAMES.push(Object.freeze([targets[m * 2], targets[m * 2 + 1]]));
-  engineLabels('SC_AUDIO_SOURCE').forEach((name, i) => SC_AUDIO_SOURCES.push(Object.freeze([i, name])));
+  rustLabels('SC_AUDIO_SOURCE').forEach((name, i) => SC_AUDIO_SOURCES.push(Object.freeze([i, name])));
   Object.values(_pmIdSets).forEach(Object.freeze);
   Object.values(_pmLabelLists).forEach(Object.freeze);
   Object.values(_pmLayouts).forEach(Object.freeze);
@@ -341,7 +341,7 @@ function _pmInstallNames(ex) {
 }
 
 // Reads the engine's metadata tables (any instance of the wasm module). Safe to call more than once.
-export function installEngineTables(ex) {
+export function installRustTables(ex) {
   if (_pmEx) return;
   _pmEx = ex;
   _mx = ex;
@@ -349,9 +349,9 @@ export function installEngineTables(ex) {
   _pmInstallNames(ex);
   _pmInstallParams(ex);
   _pmInstallMenus(ex);
-  ({ ENVS: NUM_ENVS, LFOS: NUM_LFOS, MACROS: NUM_MACROS } = engineIds('COUNT'));
+  ({ ENVS: NUM_ENVS, LFOS: NUM_LFOS, MACROS: NUM_MACROS } = rustIds('COUNT'));
   ({ SC_EQ_SRC, SC_EQ_LISTEN } = PARAM_ID);
-  MOD_SOURCE_ORDER.push(...Object.values(engineIds('MOD_SOURCE_MENU')));
+  MOD_SOURCE_ORDER.push(...Object.values(rustIds('MOD_SOURCE_MENU')));
   Object.freeze(MOD_SOURCE_ORDER);
   const dg = _pmTable(ex, _PM_T.MOD_DEST_GROUPS);
   const groups = dg.text.map(() => []);
@@ -793,9 +793,9 @@ export function eqQFromDrag(dist) {
   return _pmEx.eq_q_from_drag(dist);
 }
 
-export const HARMONIC_SHAPES = engineLabels('HARMONIC_SHAPE');
+export const HARMONIC_SHAPES = rustLabels('HARMONIC_SHAPE');
 // Morphs of an imported wavetable, by engine morph code (crates/dsp/src/labels.rs WT_MORPH)
-export const WT_MORPH_NAMES = engineLabels('WT_MORPH');
+export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
 
 // Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
 export function harmonicFill(shape, seed) {

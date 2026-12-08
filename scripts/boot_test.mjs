@@ -85,7 +85,7 @@ async function runView(browser, view) {
   const clean = () => check(problems.length === 0, `problems after "${step}": ${problems.join(' | ')}`)
   const status = () => page.evaluate(() => {
     const app = window.__BASS_SYNTH_APP__
-    return app ? app.engine.getStatus() : null
+    return app ? app.host.getStatus() : null
   })
   const pill = () => page.evaluate(() => {
     const el = document.querySelector('.kb-oct-badge')
@@ -101,7 +101,7 @@ async function runView(browser, view) {
       .waitForFunction(
         () => {
           const app = window.__BASS_SYNTH_APP__
-          return !!(app && app.engine && app.engine.getStatus().ready) || !!document.getElementById('engine-load-error')
+          return !!(app && app.host && app.host.getStatus().ready) || !!document.getElementById('engine-load-error')
         },
         null,
         { timeout: READY_MS }
@@ -118,17 +118,17 @@ async function runView(browser, view) {
 
     step = 'move main volume'
     const moved = await page.evaluate(() => {
-      const engine = window.__BASS_SYNTH_APP__.engine
+      const host = window.__BASS_SYNTH_APP__.host
       const slider = document.querySelector('input[aria-label="Main Volume"]')
       if (!slider) return { error: 'main volume slider not found' }
       const ids = []
-      const off = engine.on('param', (id) => ids.push(id))
+      const off = host.on('param', (id) => ids.push(id))
       const target = Math.abs(Number(slider.value) - 0.37) < 0.05 ? 0.61 : 0.37
       slider.value = String(target)
       slider.dispatchEvent(new Event('input', { bubbles: true }))
       off()
       if (ids.length !== 1) return { error: `expected one param change from the slider, saw ids [${ids.join(', ')}]` }
-      return { id: ids[0], target, value: engine.getParam(ids[0]) }
+      return { id: ids[0], target, value: host.getParam(ids[0]) }
     })
     check(!moved.error, moved.error)
     check(Math.abs(moved.value - moved.target) < 1e-4, `param ${moved.id} set to ${moved.target} reads back ${moved.value}`)
@@ -137,18 +137,18 @@ async function runView(browser, view) {
     // The engine answers before any tap: the page was only loaded, no audio has started
     step = 'preset switch before audio'
     const pre = await page.evaluate(async () => {
-      const engine = window.__BASS_SYNTH_APP__.engine
-      const st = engine.getStatus()
+      const host = window.__BASS_SYNTH_APP__.host
+      const st = host.getStatus()
       if (!st.ready || st.running) return { error: `expected a ready engine with audio not started: ${JSON.stringify(st)}` }
       const read = () => {
         const v = []
-        for (let id = 0; id < 4000; id++) v.push(engine.getParam(id))
+        for (let id = 0; id < 4000; id++) v.push(host.getParam(id))
         return v
       }
       const before = read()
-      await engine.loadPreset((st.presetIndex || 0) + 1)
+      await host.loadPreset((st.presetIndex || 0) + 1)
       const after = read()
-      const now = engine.getStatus()
+      const now = host.getStatus()
       return { from: st.presetIndex || 0, to: now.presetIndex, running: now.running, changed: after.filter((v, id) => v !== before[id]).length }
     })
     check(!pre.error, pre.error)
@@ -163,7 +163,7 @@ async function runView(browser, view) {
     await page
       .waitForFunction(
         () => {
-          const st = window.__BASS_SYNTH_APP__.engine.getStatus()
+          const st = window.__BASS_SYNTH_APP__.host.getStatus()
           return st.running && st.mode === 'worklet'
         },
         null,
@@ -175,12 +175,12 @@ async function runView(browser, view) {
     clean()
 
     step = 'note on / off'
-    await page.evaluate(() => window.__BASS_SYNTH_APP__.engine.noteOn(36, 0.9))
+    await page.evaluate(() => window.__BASS_SYNTH_APP__.host.noteOn(36, 0.9))
     await page.waitForTimeout(400)
-    await page.evaluate(() => window.__BASS_SYNTH_APP__.engine.noteOff(36))
+    await page.evaluate(() => window.__BASS_SYNTH_APP__.host.noteOff(36))
     await page.waitForTimeout(300)
     const tele = await page.evaluate(() => {
-      const t = window.__BASS_SYNTH_APP__.engine.getTelemetry()
+      const t = window.__BASS_SYNTH_APP__.host.getTelemetry()
       return { len: t.length, finite: Array.from(t).every((v) => Number.isFinite(v)) }
     })
     check(tele.len > 0 && tele.finite, `telemetry after a note is not finite (length ${tele.len})`)
@@ -190,10 +190,10 @@ async function runView(browser, view) {
 
     step = 'load factory preset'
     const want = await page.evaluate(() => {
-      const engine = window.__BASS_SYNTH_APP__.engine
+      const host = window.__BASS_SYNTH_APP__.host
       const sel = document.querySelector('select[aria-label="Preset Selector"]')
       if (!sel) return { error: 'preset selector not found' }
-      const now = 'f:' + (engine.getStatus().presetIndex || 0)
+      const now = 'f:' + (host.getStatus().presetIndex || 0)
       const opt = Array.from(sel.options).find((o) => o.value.startsWith('f:') && o.value !== now)
       if (!opt) return { error: `no second factory preset among ${sel.options.length} options` }
       sel.value = opt.value
@@ -202,7 +202,7 @@ async function runView(browser, view) {
     })
     check(!want.error, want.error)
     await page
-      .waitForFunction((i) => window.__BASS_SYNTH_APP__.engine.getStatus().presetIndex === i, want.index, { timeout: STEP_MS })
+      .waitForFunction((i) => window.__BASS_SYNTH_APP__.host.getStatus().presetIndex === i, want.index, { timeout: STEP_MS })
       .catch(async () => {
         throw new Error(`factory preset ${want.index} "${want.name}" did not load: status ${JSON.stringify(await status())}`)
       })
@@ -211,15 +211,15 @@ async function runView(browser, view) {
 
     step = 'undo / redo'
     const hist = await page.evaluate(async (id) => {
-      const engine = window.__BASS_SYNTH_APP__.engine
-      const before = engine.getParam(id)
+      const host = window.__BASS_SYNTH_APP__.host
+      const before = host.getParam(id)
       const target = before > 0.5 ? 0.25 : 0.75
-      engine.setParam(id, target, true)
-      const set = engine.getParam(id)
-      const undone = await engine.undo()
-      const afterUndo = engine.getParam(id)
-      const redone = await engine.redo()
-      const afterRedo = engine.getParam(id)
+      host.setParam(id, target, true)
+      const set = host.getParam(id)
+      const undone = await host.undo()
+      const afterUndo = host.getParam(id)
+      const redone = await host.redo()
+      const afterRedo = host.getParam(id)
       return { before, target, set, undone, afterUndo, redone, afterRedo }
     }, moved.id)
     const near = (a, b) => Math.abs(a - b) < 1e-4
@@ -231,15 +231,15 @@ async function runView(browser, view) {
 
     step = 'export / import patch'
     const trip = await page.evaluate(async () => {
-      const engine = window.__BASS_SYNTH_APP__.engine
+      const host = window.__BASS_SYNTH_APP__.host
       const read = () => {
         const v = []
-        for (let id = 0; id < 4000; id++) v.push(engine.getParam(id))
+        for (let id = 0; id < 4000; id++) v.push(host.getParam(id))
         return v
       }
       const saved = read()
-      const text = await engine.exportJson()
-      await engine.loadPreset((engine.getStatus().presetIndex || 0) + 1)
+      const text = await host.exportJson()
+      await host.loadPreset((host.getStatus().presetIndex || 0) + 1)
       const other = read()
       // An oscillator or filter param the two presets disagree on, else any param
       const differs = (id) => other[id] !== saved[id]
@@ -247,8 +247,8 @@ async function runView(browser, view) {
       for (let i = 100; i < 200 && id < 0; i++) if (differs(i)) id = i
       for (let i = 0; i < 4000 && id < 0; i++) if (differs(i)) id = i
       if (id < 0) return { error: 'the next preset changed no param, nothing to compare' }
-      await engine.importJson(text)
-      return { id, bytes: text.length, saved: saved[id], other: other[id], back: engine.getParam(id) }
+      await host.importJson(text)
+      return { id, bytes: text.length, saved: saved[id], other: other[id], back: host.getParam(id) }
     })
     check(!trip.error, trip.error)
     check(near(trip.back, trip.saved), `import did not bring back param ${trip.id}: ${JSON.stringify(trip)}`)

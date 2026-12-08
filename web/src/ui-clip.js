@@ -22,7 +22,7 @@ const TAB_H = 16;
 
 export function mountClipUi(ctx) {
   const {
-    engine, root, reg, gp, sq, sqText, sqState, sqSet, active, slotName, slotOp,
+    host, root, reg, gp, sq, sqText, sqState, sqSet, active, slotName, slotOp,
     save, say, pSel, withArrows, pCheck, pStep, field, pane, op, dropIns, slotRail,
     applySlot, bankAction, fillBankSel, showMode,
   } = ctx;
@@ -257,8 +257,8 @@ export function mountClipUi(ctx) {
 
   // The engine's roll holds the notes being edited; this writes them to the slot and its note parameters.
   function writeClipNotes(undo) {
-    if (undo) engine.pushUndo();
-    engine.seqApply('seq_apply_notes', sq('roll_notes_out'));
+    if (undo) host.pushUndo();
+    host.seqApply('seq_apply_notes', sq('roll_notes_out'));
     syncClipBank();
     save();
   }
@@ -267,7 +267,7 @@ export function mountClipUi(ctx) {
     rc('roll_fit', 0, coarse());
   }
   function pushClip(i, undo) {
-    if (undo) engine.pushUndo();
+    if (undo) host.pushUndo();
     sq('seq_select', SEQ_CLIP, i);
     applySlot(SEQ_CLIP);
     showSlot();
@@ -275,7 +275,7 @@ export function mountClipUi(ctx) {
     save();
   }
   function pullBanks() {
-    if (engine.seqPull()) {
+    if (host.seqPull()) {
       if (sq('roll_pulled')) rc('roll_fit', 0, coarse());
       save();
     }
@@ -362,9 +362,9 @@ export function mountClipUi(ctx) {
     function draw() {
       if (!canvas.isConnected || canvas.clientWidth === 0) return;
       if (!pal) theme();
-      const v = engine.seqNumsOut(rc('roll_view', playTick));
+      const v = host.seqNumsOut(rc('roll_view', playTick));
       if (v.length < VIEW_HEAD) return;
-      countLbl.textContent = engine.seqText(sq('seq_result', 0));
+      countLbl.textContent = host.seqText(sq('seq_result', 0));
       const [w, h, keysW, rulerH, velH, rh, xEnd, playX, nRows, nLines, nLabels, nNotes, nVel, hasBox, bx, by, bw, bh, , nSel, rdKind, rdPitch, rdStart, rdVal, rdX, rdY] = v;
       delBtn.disabled = !nSel;
       if (selGrp.hidden === !!nSel) {
@@ -553,7 +553,7 @@ export function mountClipUi(ctx) {
     }
 
     function openMenu() {
-      const info = () => engine.seqNumsOut(rc('roll_menu_info'));
+      const info = () => host.seqNumsOut(rc('roll_menu_info'));
       const first = info();
       if (!first.length) return;
       noteMenu.innerHTML = '';
@@ -624,7 +624,7 @@ export function mountClipUi(ctx) {
     }
 
     const audible = () => {
-      const st = engine.getStatus ? engine.getStatus() : null;
+      const st = host.getStatus ? host.getStatus() : null;
       return gp(SEQ_ID.CLIP_PLAY) < 0.5 && gp(SEQ_ID.CLIP_KB_SPAN) < 0.5 && !!(st && st.running);
     };
     // Carries out what the roll asks for after a pointer call.
@@ -633,11 +633,11 @@ export function mountClipUi(ctx) {
       if (fx & FX.WRITE) writeClipNotes(false);
       if (fx & FX.CLOSE_MENU) closeMenu();
       if (fx & FX.COMMIT) commitEdit();
-      if (fx & FX.KEY || (fx & FX.AUDITION && audible())) engine.audition(pitch, vel, secs);
+      if (fx & FX.KEY || (fx & FX.AUDITION && audible())) host.audition(pitch, vel, secs);
       if (fx & FX.FULL) say(`A clip holds up to ${value} notes`);
       if (fx & FX.LEN) {
-        if (fx & FX.LEN_FIRST) engine.pushUndo();
-        engine.setParam(SEQ_ID.CLIP_LENGTH, value, false);
+        if (fx & FX.LEN_FIRST) host.pushUndo();
+        host.setParam(SEQ_ID.CLIP_LENGTH, value, false);
       }
       if (fx & FX.HOLD) {
         holdTimer = setTimeout(() => {
@@ -788,7 +788,7 @@ export function mountClipUi(ctx) {
   optionList(keySel, NOTE_CLASS_NAMES);
   const scaleSel = seqEl('select', 's2-select sq-sel sq-mt-scale');
   scaleSel.setAttribute('aria-label', 'Scale');
-  optionList(scaleSel, engine.scaleList().map((s) => s.name));
+  optionList(scaleSel, host.scaleList().map((s) => s.name));
   mtRow1.appendChild(field('KEY', keySel));
   mtRow1.appendChild(field('SCALE', scaleSel));
   const toolSel = seqEl('select', 's2-select sq-sel sq-mt-tool');
@@ -896,7 +896,7 @@ export function mountClipUi(ctx) {
   });
   seedBtn.addEventListener('click', () => {
     const txt = window.prompt('Seed', String(sq('mt_seed', 0, 0)));
-    if (txt != null && sq('mt_seed', 1, engine.seqTextIn(txt)) >= 0) mtRun();
+    if (txt != null && sq('mt_seed', 1, host.seqTextIn(txt)) >= 0) mtRun();
   });
   applyBtn.addEventListener('click', () => mtRun());
   rerollBtn.addEventListener('click', () => {
@@ -998,7 +998,7 @@ export function mountClipUi(ctx) {
     }
     const count = sq('seq_result', 0);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([engine.seqBytesOut(n)], { type: 'audio/midi' }));
+    a.href = URL.createObjectURL(new Blob([host.seqBytesOut(n)], { type: 'audio/midi' }));
     a.download = sqText('roll_clip_file');
     document.body.appendChild(a);
     a.click();
@@ -1013,11 +1013,11 @@ export function mountClipUi(ctx) {
     const both = new Uint8Array(file.length + label.length);
     both.set(file);
     both.set(label, file.length);
-    engine.seqBytesIn(both);
+    host.seqBytesIn(both);
     const n = sq('seq_clip_import_midi', file.length, label.length);
     if (n < 0) throw new Error(sqText('seq_import_error', n));
     const dropped = sq('seq_result', 2);
-    engine.pushUndo();
+    host.pushUndo();
     applySlot(SEQ_CLIP);
     showSlot();
     syncClipBank();
@@ -1038,15 +1038,15 @@ export function mountClipUi(ctx) {
   });
 
   function launchClip(i) {
-    engine.ensureRunning().catch(() => {});
+    host.ensureRunning().catch(() => {});
     const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
     if (playing && i === active(SEQ_CLIP)) {
-      engine.setParam(SEQ_ID.CLIP_PLAY, 0, true);
+      host.setParam(SEQ_ID.CLIP_PLAY, 0, true);
       return;
     }
     if (i !== active(SEQ_CLIP)) pushClip(i, true);
-    if (gp(SEQ_ID.CLIP_ON) < 0.5) engine.setParam(SEQ_ID.CLIP_ON, 1, false);
-    if (!playing) engine.setParam(SEQ_ID.CLIP_PLAY, 1, false);
+    if (gp(SEQ_ID.CLIP_ON) < 0.5) host.setParam(SEQ_ID.CLIP_ON, 1, false);
+    if (!playing) host.setParam(SEQ_ID.CLIP_PLAY, 1, false);
   }
   const clipOps = rail.ops;
   op(clipOps, 'RENAME', 'Rename this clip', () => {
@@ -1151,7 +1151,7 @@ export function mountClipUi(ctx) {
     const c = cv.getContext('2d');
     if (!c) return n;
     c.clearRect(0, 0, cv.width, cv.height);
-    const bars = engine.seqNumsOut(3 * n);
+    const bars = host.seqNumsOut(3 * n);
     c.fillStyle = getComputedStyle(cv).color;
     for (let o = 0; o < bars.length; o += 3) c.fillRect(bars[o], bars[o + 1], bars[o + 2], 3);
     return n;

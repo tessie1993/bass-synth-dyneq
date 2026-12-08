@@ -104,9 +104,9 @@ async function _aiAdd(kind, entry, chans, rate) {
 // A table embedded in a preset or carried by a patch file -> the imported-table library; a table already
 // there (same content key, crates/formats device_store.rs) is reused. t: { pcm, frames, cycle, sized, morph, name }.
 // Resolves with its item id.
-export async function storeEmbeddedTable(engine, t) {
+export async function storeEmbeddedTable(host, t) {
   const sized = t.sized !== false;
-  const key = engine.tableKey(t.pcm, t.frames, t.cycle, sized);
+  const key = host.tableKey(t.pcm, t.frames, t.cycle, sized);
   if (!key) throw new Error('The table has no shape a wavetable can have');
   const same = (await userLibrary('wavetable')).find((e) => e.key === key);
   if (same) return same.id;
@@ -196,11 +196,11 @@ export function currentNoiseId() {
   }
 }
 
-export async function selectNoise(engine, id) {
+export async function selectNoise(host, id) {
   const r = await readUserPcm('noise', id);
-  if (!r || !r.chans.length || !engine.loadNoiseSample(r.chans, r.rate)) return false;
+  if (!r || !r.chans.length || !host.loadNoiseSample(r.chans, r.rate)) return false;
   const entry = (await userLibrary('noise')).find((e) => e.id === id);
-  if (entry) engine.nameAsset(1, 0, entry.name);
+  if (entry) host.nameAsset(1, 0, entry.name);
   try {
     globalThis.localStorage.setItem(_AI_NOISE_KEY, String(id));
   } catch (_) { /* the noise still plays */ }
@@ -209,12 +209,12 @@ export async function selectNoise(engine, id) {
 }
 
 // Selects a stored noise and switches the NOISE oscillator to its Sample type.
-export async function useNoise(engine, id) {
-  if (!(await selectNoise(engine, id))) return false;
-  engine.pushUndo();
-  if (Math.round(engine.getParam(PARAM_ID.NOISE_TYPE)) !== 4) engine.setParam(PARAM_ID.NOISE_PITCH, 0.5, false);
-  engine.setParam(PARAM_ID.NOISE_TYPE, 4, false);
-  engine.setParam(PARAM_ID.NOISE_ENABLED, 1, false);
+export async function useNoise(host, id) {
+  if (!(await selectNoise(host, id))) return false;
+  host.pushUndo();
+  if (Math.round(host.getParam(PARAM_ID.NOISE_TYPE)) !== 4) host.setParam(PARAM_ID.NOISE_PITCH, 0.5, false);
+  host.setParam(PARAM_ID.NOISE_TYPE, 4, false);
+  host.setParam(PARAM_ID.NOISE_ENABLED, 1, false);
   return true;
 }
 
@@ -228,9 +228,9 @@ export function currentTuning() {
 }
 
 // rec: { name, offsets } or null for equal temperament.
-export function useTuning(engine, rec) {
-  engine.setTuning(rec ? rec.offsets : null);
-  if (rec) engine.nameAsset(0, 0, rec.name || 'Tuning');
+export function useTuning(host, rec) {
+  host.setTuning(rec ? rec.offsets : null);
+  if (rec) host.nameAsset(0, 0, rec.name || 'Tuning');
   try {
     if (rec) globalThis.localStorage.setItem(_AI_TUNING_KEY, JSON.stringify({ name: rec.name, offsets: Array.from(rec.offsets) }));
     else globalThis.localStorage.removeItem(_AI_TUNING_KEY);
@@ -461,12 +461,12 @@ export function droppedFiles(dt) {
 // --- Running an import ---
 const _aiItem = (f) => (f && f.file ? f : { file: f, path: (f && (f.webkitRelativePath || f.name)) || '' });
 
-async function _aiStore(engine, item) {
+async function _aiStore(host, item) {
   const { info, bufs } = item;
   try {
     switch (info.kind) {
       case 'instrument':
-        return await _aiInstrumentHead(engine, info, item.bytes);
+        return await _aiInstrumentHead(host, info, item.bytes);
       case 'instrument-sample':
         await _aiInstrumentSample(info, item.bytes);
         return null;
@@ -498,7 +498,7 @@ async function _aiStore(engine, item) {
         return { ...info };
       default: {
         // Presets, LFO shapes and errors: the preset importer's storage and report fields
-        const r = await storeImportedItem(engine, { info, patch: item.patch, bufs });
+        const r = await storeImportedItem(host, { info, patch: item.patch, bufs });
         return { ...r, kind: r.error ? 'error' : info.kind, code: info.code };
       }
     }
@@ -508,16 +508,16 @@ async function _aiStore(engine, item) {
 }
 
 // files: File objects or { file, path }. opts: { target, osc, mode, split } (ASSET_TARGET, WT_IMPORT_MODES).
-export async function runAssetImport(engine, files, opts = {}, onProgress = () => {}) {
+export async function runAssetImport(host, files, opts = {}, onProgress = () => {}) {
   const picked = Array.from(files || []).map(_aiItem).filter((it) => it.file);
   askPersistence();
-  engine.assetsBegin(opts);
+  host.assetsBegin(opts);
   // The Rust side orders the reads and holds results until every file is in when it needs them all
-  const list = engine.assetsReadOrder(picked.map((it) => it.path)).map((i) => picked[i]);
+  const list = host.assetsReadOrder(picked.map((it) => it.path)).map((i) => picked[i]);
   const results = [];
   const drain = async () => {
-    for (let item = engine.assetsNext(); item; item = engine.assetsNext()) {
-      const r = await _aiStore(engine, item);
+    for (let item = host.assetsNext(); item; item = host.assetsNext()) {
+      const r = await _aiStore(host, item);
       if (r) results.push(r);
       onProgress(`Imported ${results.length}`, results);
       await new Promise((r) => setTimeout(r, 0));
@@ -526,24 +526,24 @@ export async function runAssetImport(engine, files, opts = {}, onProgress = () =
   for (let i = 0; i < list.length; i++) {
     const { file, path } = list[i];
     onProgress(`Reading ${i + 1} of ${list.length}`, results);
-    if (!engine.assetsWants(path, file.size)) continue;
+    if (!host.assetsWants(path, file.size)) continue;
     try {
-      engine.assetsAdd(new Uint8Array(await file.arrayBuffer()), path);
+      host.assetsAdd(new Uint8Array(await file.arrayBuffer()), path);
     } catch (err) {
       results.push({ kind: 'error', name: file.name, path, error: _aiMsg(err) });
       continue;
     }
     await drain();
   }
-  engine.assetsInputDone();
+  host.assetsInputDone();
   await drain();
-  const summary = engine.assetsFinish();
+  const summary = host.assetsFinish();
   return { results, lines: summary.lines || [] };
 }
 
 // Puts the first imported item of each kind where it belongs: tables and samples into the oscillator,
 // the noise into the NOISE oscillator, the tuning into the engine, a MIDI file into the clip.
-export async function applyImported(engine, out, opts = {}) {
+export async function applyImported(host, out, opts = {}) {
   const first = (kind) => out.results.find((r) => r.stored && r.stored.kind === kind);
   const osc = Math.min(2, Math.max(0, Number(opts.osc) || 0));
   const table = first('wavetable');
@@ -560,7 +560,7 @@ export async function applyImported(engine, out, opts = {}) {
     sample.placed = `loaded into OSC ${'ABC'[osc]}`;
   }
   const noise = first('noise');
-  if (noise && (await useNoise(engine, noise.stored.id))) noise.placed = 'playing in the NOISE oscillator (Sample type)';
+  if (noise && (await useNoise(host, noise.stored.id))) noise.placed = 'playing in the NOISE oscillator (Sample type)';
   const impulse = first('impulse');
   if (impulse && _aiHandlers.impulse) {
     await _aiHandlers.impulse(impulse.stored.entry);
@@ -568,12 +568,12 @@ export async function applyImported(engine, out, opts = {}) {
   }
   const inst = first('instrument');
   if (inst) {
-    useInstrument(engine, osc, inst.stored.id).catch(() => {});
+    useInstrument(host, osc, inst.stored.id).catch(() => {});
     inst.placed = `loading into OSC ${'ABC'[osc]} (Multisample)`;
   }
   const tuning = out.results.filter((r) => r.stored && r.stored.kind === 'tuning').pop();
   if (tuning) {
-    useTuning(engine, { name: tuning.name, offsets: tuning.stored.offsets });
+    useTuning(host, { name: tuning.name, offsets: tuning.stored.offsets });
     tuning.placed = 'tuning applied (keyboard TUNING menu clears it)';
   }
   const midi = first('midi');
@@ -686,7 +686,7 @@ export function showAssetReport(out, title) {
 }
 
 // Imports, places what came in and shows the report; resolves with { results, lines }.
-export async function importAndReport(engine, files, opts = {}) {
+export async function importAndReport(host, files, opts = {}) {
   const box = document.createElement('div');
   box.className = 'rpi-report';
   const status = document.createElement('div');
@@ -696,10 +696,10 @@ export async function importAndReport(engine, files, opts = {}) {
   openSheet({ title: 'IMPORTING…', content: box });
   let out;
   try {
-    out = await runAssetImport(engine, files, opts, (text) => {
+    out = await runAssetImport(host, files, opts, (text) => {
       status.textContent = text;
     });
-    await applyImported(engine, out, opts);
+    await applyImported(host, out, opts);
   } catch (err) {
     out = { results: [{ kind: 'error', name: 'Import', error: _aiMsg(err) }], lines: [] };
   }
@@ -709,20 +709,20 @@ export async function importAndReport(engine, files, opts = {}) {
 
 // Page-wide drop (a drop on an element with data-asset-target goes to that place: 1 oscillator
 // wavetable with data-asset-osc, 2 oscillator sample, 3 noise, 4 CONVOLVE impulse), and the stored noise and tuning.
-export function mountAssetImport({ engine }) {
+export function mountAssetImport({ host }) {
   const tuning = currentTuning();
   if (tuning) {
-    engine.setTuning(tuning.offsets);
-    engine.nameAsset(0, 0, tuning.name || 'Tuning');
+    host.setTuning(tuning.offsets);
+    host.nameAsset(0, 0, tuning.name || 'Tuning');
   }
-  engine.on('patch-assets', () => {
-    resolvePatchAssets(engine).catch(() => {});
+  host.on('patch-assets', () => {
+    resolvePatchAssets(host).catch(() => {});
   });
-  engine.on('patch-exported', (info) => {
+  host.on('patch-exported', (info) => {
     if (info && !info.selfContained) showPatchNeeds(info.needs);
   });
   const noise = currentNoiseId();
-  if (noise) selectNoise(engine, noise).catch(() => {});
+  if (noise) selectNoise(host, noise).catch(() => {});
 
   const veil = document.createElement('div');
   veil.className = 'ai-drop';
@@ -754,13 +754,13 @@ export function mountAssetImport({ engine }) {
     e.preventDefault();
     depth = 0;
     veil.hidden = true;
-    if (!engine.getStatus().ready) return;
+    if (!host.getStatus().ready) return;
     const place = e.target && e.target.closest ? e.target.closest('[data-asset-target]') : null;
     const opts = place
       ? { target: Number(place.dataset.assetTarget) || 0, osc: Number(place.dataset.assetOsc) || 0 }
       : { target: ASSET_TARGET.PAGE, osc: 0 };
     droppedFiles(e.dataTransfer).then((files) => {
-      if (files.length) importAndReport(engine, files, opts);
+      if (files.length) importAndReport(host, files, opts);
     });
   });
 }

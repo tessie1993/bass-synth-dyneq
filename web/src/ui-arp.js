@@ -5,7 +5,7 @@ import { SEQ_ARP, seqEl, seqBtn } from './ui-seq.js';
 
 export function mountArpUi(ctx) {
   const {
-    engine, root, reg, gp, sq, sqText, sqState, sqSet, active, slotOp,
+    host, root, reg, gp, sq, sqText, sqState, sqSet, active, slotOp,
     save, say, pSel, withArrows, pCheck, pStep, field, pane, knob, dropIns, slotRail, op, applySlot, bankAction, fillBankSel,
   } = ctx;
 
@@ -28,13 +28,13 @@ export function mountArpUi(ctx) {
     sl.pick.appendChild(sl.rate);
     sl.pick.addEventListener('click', () => selectArp(i, true));
     sl.play.addEventListener('click', () => {
-      engine.ensureRunning().catch(() => {});
+      host.ensureRunning().catch(() => {});
       const on = gp(SEQ_ID.ARP_ON) >= 0.5;
       if (on && active(SEQ_ARP) === i) {
-        engine.setParam(SEQ_ID.ARP_ON, 0, true);
+        host.setParam(SEQ_ID.ARP_ON, 0, true);
       } else {
         selectArp(i, true);
-        if (!on) engine.setParam(SEQ_ID.ARP_ON, 1, false);
+        if (!on) host.setParam(SEQ_ID.ARP_ON, 1, false);
       }
     });
   });
@@ -80,8 +80,8 @@ export function mountArpUi(ctx) {
   const rateMode = seqEl('div', 'sq-seg');
   const bpmBtn = seqBtn('sq-seg-btn', 'BPM', 'Rate synced to tempo');
   const hzBtn = seqBtn('sq-seg-btn', 'HZ', 'Rate in Hertz');
-  bpmBtn.addEventListener('click', () => engine.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 0, true));
-  hzBtn.addEventListener('click', () => engine.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 1, true));
+  bpmBtn.addEventListener('click', () => host.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 0, true));
+  hzBtn.addEventListener('click', () => host.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 1, true));
   rateMode.appendChild(bpmBtn);
   rateMode.appendChild(hzBtn);
   rateRow.appendChild(rateMode);
@@ -96,9 +96,9 @@ export function mountArpUi(ctx) {
   const dotBtn = seqBtn('s2-toggle is-purple sq-dot', 'DOT', 'Dotted rate');
   const feel = (which) => {
     const next = sq('seq_feel_toggle', gp(SEQ_ID.ARP_TRIP), gp(SEQ_ID.ARP_DOT), which);
-    engine.pushUndo();
-    engine.setParam(SEQ_ID.ARP_TRIP, next & 1, false);
-    engine.setParam(SEQ_ID.ARP_DOT, next >> 1, false);
+    host.pushUndo();
+    host.setParam(SEQ_ID.ARP_TRIP, next & 1, false);
+    host.setParam(SEQ_ID.ARP_DOT, next >> 1, false);
   };
   tripBtn.addEventListener('click', () => feel(0));
   dotBtn.addEventListener('click', () => feel(1));
@@ -140,7 +140,7 @@ export function mountArpUi(ctx) {
   const playBtns = seqEl('div', 'sq-play-btns');
   const mkParamToggle = (id, label, title) => {
     const b = seqBtn('s2-toggle is-purple', label, title);
-    b.addEventListener('click', () => engine.setParam(id, gp(id) >= 0.5 ? 0 : 1, true));
+    b.addEventListener('click', () => host.setParam(id, gp(id) >= 0.5 ? 0 : 1, true));
     reg(id, () => {
       b.classList.toggle('is-active', gp(id) >= 0.5);
       b.setAttribute('aria-pressed', gp(id) >= 0.5 ? 'true' : 'false');
@@ -203,7 +203,7 @@ export function mountArpUi(ctx) {
   arpMain.appendChild(seqEl('p', 'sq-hint', 'Hold keys to arpeggiate. LATCH keeps them going; a playing CLIP also feeds the arp.'));
 
   function pushArp(i, undo) {
-    if (undo) engine.pushUndo();
+    if (undo) host.pushUndo();
     sq('seq_select', SEQ_ARP, i);
     applySlot(SEQ_ARP);
     syncArpBank();

@@ -17,10 +17,10 @@ if (build || !existsSync(wasmPath)) {
 }
 
 const src = readFileSync(join(root, 'web/src/params.js'), 'utf8');
-const { PARAM_META, installEngineTables } = await import('data:text/javascript,' + encodeURIComponent(src));
+const { PARAM_META, installRustTables } = await import('data:text/javascript,' + encodeURIComponent(src));
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
-installEngineTables(ex);
+installRustTables(ex);
 if (Object.keys(PARAM_META).length < 2000) {
   console.log(`engine table has ${Object.keys(PARAM_META).length} params`);
   process.exit(1);

@@ -2,7 +2,7 @@
 // TYPE / MODE / RATE controls for LFO 1-10. Draw and input only: edits, curves, menus and shapes come from the engine.
 
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
-import { LFO_OP } from './audio-engine.js';
+import { LFO_OP } from './web-audio.js';
 import { hscrollStrip, setCardSummary } from './ui-shell.js';
 import { ASSET_TARGET, importAndReport, pickFiles } from './asset-import.js';
 
@@ -71,7 +71,7 @@ function _lfoedToolIcon(tool) {
 }
 
 export function mountLfoPanel(kit) {
-  const { engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource } = kit;
+  const { host, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource } = kit;
   const KNOB = { size: 38, color: '#2ba6e1' };
 
   const card = document.createElement('section');
@@ -89,13 +89,13 @@ export function mountLfoPanel(kit) {
   const paneSyncs = [];
   const busDrop = { x: 0, y: 0 };
 
-  const viewOf = (l, w = 16) => engine.lfoView(l, w);
+  const viewOf = (l, w = 16) => host.lfoView(l, w);
   const lfoType = (l) => {
     const v = viewOf(l);
     return v ? v.type : 0;
   };
   const isGraphType = () => lfoType(S.lfo) === 0;
-  const shViewSteps = (l) => 1 << Math.round(engine.getParam(lfoAuxParam(l, 7)));
+  const shViewSteps = (l) => 1 << Math.round(host.getParam(lfoAuxParam(l, 7)));
 
   function flash() {
     card.classList.remove('lfo2-flash');
@@ -106,7 +106,7 @@ export function mountLfoPanel(kit) {
   // One engine edit of the current LFO; flashes when the engine refuses it (64-point limit and the like).
   // Resolves with the engine's result; the redraw asked for here already reads the edited shape.
   function edit(op, args, undo = true) {
-    const done = engine.lfoEdit(S.lfo, op, args, undo).then((r) => {
+    const done = host.lfoEdit(S.lfo, op, args, undo).then((r) => {
       if (r < 0) flash();
       return r;
     });
@@ -162,7 +162,7 @@ export function mountLfoPanel(kit) {
       copyFrom = e.altKey ? l : -1;
     });
     b.addEventListener('pointerup', () => {
-      if (copyFrom >= 0 && copyFrom !== l) engine.lfoCopy(copyFrom, l).then((ok) => ok && selectLfo(l));
+      if (copyFrom >= 0 && copyFrom !== l) host.lfoCopy(copyFrom, l).then((ok) => ok && selectLfo(l));
       copyFrom = -1;
     });
     bindLongPress(b, lfoSourceId(l));
@@ -176,7 +176,7 @@ export function mountLfoPanel(kit) {
   card.appendChild(head);
 
   function syncTabs() {
-    const a = engine.lfoAssignments();
+    const a = host.lfoAssignments();
     tabs.forEach((b, l) => {
       b.hidden = l >= a.visible && l !== S.lfo;
       b.textContent = `LFO ${l + 1}` + (a.counts[l] ? ` (${a.counts[l]})` : '');
@@ -247,7 +247,7 @@ export function mountLfoPanel(kit) {
         canvas.setPointerCapture(e.pointerId);
       } catch (_) {}
       gesture = { id: e.pointerId, kind: 'none', start: pos, moved: false };
-      engine.lfoMark();
+      host.lfoMark();
 
       // Shift-Cmd/Ctrl-click a point: loopback point here
       if (e.shiftKey && (e.ctrlKey || e.metaKey)) {
@@ -405,7 +405,7 @@ export function mountLfoPanel(kit) {
     function drawPoints(ctx, view) {
       ctx.lineWidth = 1.2;
       // relative drag: selected points tinted by how far they follow, red (all the way) to violet (half)
-      const weights = gesture && gesture.relative && gesture.kind === 'point' ? engine.lfoDragWeights(S.lfo, gesture.i) : null;
+      const weights = gesture && gesture.relative && gesture.kind === 'point' ? host.lfoDragWeights(S.lfo, gesture.i) : null;
       view.handles.forEach((h) => {
         if (!h) return;
         const [x, y] = toPx(h[0], h[1]);
@@ -560,7 +560,7 @@ export function mountLfoPanel(kit) {
 
   function allShapes() {
     const out = [];
-    const factory = typeof engine.getLfoFactoryShapes === 'function' ? engine.getLfoFactoryShapes() : [];
+    const factory = typeof host.getLfoFactoryShapes === 'function' ? host.getLfoFactoryShapes() : [];
     factory.forEach((f) => out.push({ folder: f.category, name: f.name, factory: f, user: false }));
     _lfoedLoadUserShapes().forEach((s) => out.push({ folder: 'User', name: s.name, shape: s, user: true }));
     return out;
@@ -570,19 +570,19 @@ export function mountLfoPanel(kit) {
 
   function currentShapeIndex(list) {
     const last = browse.last[S.lfo];
-    if (last >= 0 && last < list.length && engine.lfoPlaysShape(S.lfo, entryShape(list[last]))) return last;
-    const fi = engine.lfoFactoryMatch(S.lfo);
+    if (last >= 0 && last < list.length && host.lfoPlaysShape(S.lfo, entryShape(list[last]))) return last;
+    const fi = host.lfoFactoryMatch(S.lfo);
     if (fi >= 0) return list.findIndex((e) => e.factory && e.factory.index === fi);
-    return list.findIndex((e) => e.user && engine.lfoPlaysShape(S.lfo, e.shape.pts));
+    return list.findIndex((e) => e.user && host.lfoPlaysShape(S.lfo, e.shape.pts));
   }
 
   function loadEntry(e, idx) {
     browse.last[S.lfo] = idx;
     if (e.factory) {
-      engine.pushUndo();
-      engine.loadLfoFactoryShape(S.lfo, e.factory.index, browse.withRate);
+      host.pushUndo();
+      host.loadLfoFactoryShape(S.lfo, e.factory.index, browse.withRate);
     } else {
-      engine.lfoLoadPoints(S.lfo, e.shape.pts, Array.isArray(e.shape.grid) ? e.shape.grid : null);
+      host.lfoLoadPoints(S.lfo, e.shape.pts, Array.isArray(e.shape.grid) ? e.shape.grid : null);
     }
     requestDraw();
   }
@@ -601,7 +601,7 @@ export function mountLfoPanel(kit) {
     const view = viewOf(S.lfo);
     if (!view) return false;
     const list = _lfoedLoadUserShapes().filter((s) => s.name !== name);
-    list.push({ name, grid: [view.gridX, view.gridY], pts: engine.lfoPoints(S.lfo) });
+    list.push({ name, grid: [view.gridX, view.gridY], pts: host.lfoPoints(S.lfo) });
     list.sort((a, b) => a.name.localeCompare(b.name));
     return _lfoedStoreUserShapes(list);
   }
@@ -698,7 +698,7 @@ export function mountLfoPanel(kit) {
     imp.addEventListener('click', () => {
       closeOverlay();
       pickFiles({ multiple: true }).then((files) => {
-        if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.PAGE }).then(syncShared);
+        if (files.length) importAndReport(host, files, { target: ASSET_TARGET.PAGE }).then(syncShared);
       });
     });
     tools.append(search, rate, save, imp);
@@ -741,7 +741,7 @@ export function mountLfoPanel(kit) {
       const label = document.createElement('span');
       label.textContent = e.name;
       b.appendChild(label);
-      engine.lfoShapeCurve(entryShape(e), 61).then((curve) => b.insertAdjacentHTML('afterbegin', _lfoedThumb(curve)));
+      host.lfoShapeCurve(entryShape(e), 61).then((curve) => b.insertAdjacentHTML('afterbegin', _lfoedThumb(curve)));
       b.addEventListener('click', () => {
         loadEntry(e, idx);
         closeOverlay();
@@ -815,8 +815,8 @@ export function mountLfoPanel(kit) {
     const view = viewOf(S.lfo);
     if (!view) return [];
     const used = new Set(view.points.flatMap((p) => p.bus.filter(Boolean)));
-    const free = engine.lfoNextBusParam(S.lfo, 0);
-    if (free) used.add(engine.lfoBusOfParam(S.lfo, free));
+    const free = host.lfoNextBusParam(S.lfo, 0);
+    if (free) used.add(host.lfoBusOfParam(S.lfo, free));
     return [...used].sort((a, b) => a - b).map((k) => [
       `LFO Bus ${k}`,
       () => {
@@ -833,7 +833,7 @@ export function mountLfoPanel(kit) {
     if (!view) return;
     const l = S.lfo;
     const sel = view.selected > 0;
-    const loopSet = engine.getParam(lfoAuxParam(l, 2)) < 0.999;
+    const loopSet = host.getParam(lfoAuxParam(l, 2)) < 0.999;
     openMenu(`LFO ${l + 1} GRAPH`, [
       ['Default', () => edit(LFO_OP.Default, [])],
       ['Random (Curved)', () => edit(LFO_OP.Random, [0])],
@@ -853,9 +853,9 @@ export function mountLfoPanel(kit) {
       ['Shift Right (1 grid)', () => edit(LFO_OP.Shift, [1])],
       ['Snap All Points to Grid', () => edit(LFO_OP.SnapAll, [])],
       ['Copy Settings to LFO...', () => tabs.map((_, d) => [`LFO ${d + 1}`, () => {
-        engine.lfoCopy(l, d).then((ok) => ok && selectLfo(d));
+        host.lfoCopy(l, d).then((ok) => ok && selectLfo(d));
       }, d === l])],
-      ...LFOED_OSCS.map((o, i) => [`LFO to Wavetable ${o}`, () => engine.lfoToWavetable(l, i)]),
+      ...LFOED_OSCS.map((o, i) => [`LFO to Wavetable ${o}`, () => host.lfoToWavetable(l, i)]),
     ]);
   }
 
@@ -909,8 +909,8 @@ export function mountLfoPanel(kit) {
     sharedSyncs.push(() => {
       const view = viewOf(S.lfo);
       const show = !!view && view.type === 0 && view.selected > 0;
-      busDrop.x = show ? engine.lfoNextBusParam(S.lfo, 0) : 0;
-      busDrop.y = show ? engine.lfoNextBusParam(S.lfo, 1) : 0;
+      busDrop.x = show ? host.lfoNextBusParam(S.lfo, 0) : 0;
+      busDrop.y = show ? host.lfoNextBusParam(S.lfo, 1) : 0;
       [busDrop.x, busDrop.y].forEach((id, axis) => {
         btns[axis].hidden = !id;
         btns[axis].dataset.paramId = String(id);
@@ -954,7 +954,7 @@ export function mountLfoPanel(kit) {
       o.textContent = n;
       dir.appendChild(o);
     });
-    dir.addEventListener('change', () => engine.setParam(lfoAuxParam(S.lfo, 0), Number(dir.value), true));
+    dir.addEventListener('change', () => host.setParam(lfoAuxParam(S.lfo, 0), Number(dir.value), true));
     bar.appendChild(dir);
 
     const mkGrid = (axis, icon, label) => {
@@ -1008,7 +1008,7 @@ export function mountLfoPanel(kit) {
       const list = allShapes();
       const idx = currentShapeIndex(list);
       shapeBtn.textContent = idx >= 0 ? list[idx].name : 'Custom';
-      dir.value = String(Math.round(engine.getParam(lfoAuxParam(S.lfo, 0))));
+      dir.value = String(Math.round(host.getParam(lfoAuxParam(S.lfo, 0))));
       gx.value = String(view.gridX);
       gy.value = String(view.gridY);
       snap.classList.toggle('is-active', S.snap);
@@ -1073,7 +1073,7 @@ export function mountLfoPanel(kit) {
       o.textContent = name;
       typeSel.appendChild(o);
     });
-    typeSel.addEventListener('change', () => engine.setParam(lfoParam(l, 0), Number(typeSel.value), true));
+    typeSel.addEventListener('change', () => host.setParam(lfoParam(l, 0), Number(typeSel.value), true));
     modeRow.appendChild(typeSel);
 
     const trigBox = document.createElement('div');
@@ -1086,7 +1086,7 @@ export function mountLfoPanel(kit) {
       b.className = 's2-toggle is-cyan';
       b.textContent = name;
       b.setAttribute('role', 'radio');
-      b.addEventListener('click', () => engine.setParam(lfoParam(l, 2), v, true));
+      b.addEventListener('click', () => host.setParam(lfoParam(l, 2), v, true));
       trigBox.appendChild(b);
       return b;
     });
@@ -1102,16 +1102,16 @@ export function mountLfoPanel(kit) {
       o.textContent = n;
       shView.appendChild(o);
     });
-    shView.addEventListener('change', () => engine.setParam(lfoAuxParam(l, 7), Number(shView.value), true));
+    shView.addEventListener('change', () => host.setParam(lfoAuxParam(l, 7), Number(shView.value), true));
     modeRow.appendChild(shView);
     pane.appendChild(modeRow);
 
     const rateRow = document.createElement('div');
     rateRow.className = 'lfo2-rate-row';
-    const host = makeToggle(lfoAuxParam(l, 4), 'HOST', 'is-cyan');
-    host.title = 'Anchor the LFO phase to the song position';
-    host.classList.add('lfo2-host');
-    rateRow.appendChild(host);
+    const syncToggle = makeToggle(lfoAuxParam(l, 4), 'HOST', 'is-cyan');
+    syncToggle.title = 'Anchor the LFO phase to the song position';
+    syncToggle.classList.add('lfo2-host');
+    rateRow.appendChild(syncToggle);
 
     const unit = document.createElement('div');
     unit.className = 'lfo2-unit';
@@ -1121,7 +1121,7 @@ export function mountLfoPanel(kit) {
       b.className = 's2-toggle is-cyan';
       b.textContent = name;
       b.addEventListener('click', () => {
-        engine.lfoEdit(l, LFO_OP.SetSync, [v]).then(syncPane);
+        host.lfoEdit(l, LFO_OP.SetSync, [v]).then(syncPane);
       });
       unit.appendChild(b);
       return b;
@@ -1131,7 +1131,7 @@ export function mountLfoPanel(kit) {
     x10.className = 's2-toggle is-cyan lfo2-opt';
     x10.textContent = 'x10';
     x10.title = 'Ten times the Hz rate, up to 1000 Hz';
-    x10.addEventListener('click', () => engine.lfoEdit(l, LFO_OP.ToggleRateOpt, [4], true));
+    x10.addEventListener('click', () => host.lfoEdit(l, LFO_OP.ToggleRateOpt, [4], true));
     unit.appendChild(x10);
     rateRow.appendChild(unit);
 
@@ -1150,14 +1150,14 @@ export function mountLfoPanel(kit) {
       format: (v) => (rateList.length ? rateName(rateAt(v)) : ''),
       onStart: () => {
         rateDrag = true;
-        engine.pushUndo();
+        host.pushUndo();
       },
       onChange: (v) => {
         const e = rateAt(v);
         if (!e) return;
         const [div, td] = e;
-        if (Math.round(engine.getParam(lfoParam(l, 5))) !== div) engine.setParam(lfoParam(l, 5), div, false);
-        if (Math.round(engine.getParam(lfoAuxParam(l, 3))) !== td) engine.setParam(lfoAuxParam(l, 3), td, false);
+        if (Math.round(host.getParam(lfoParam(l, 5))) !== div) host.setParam(lfoParam(l, 5), div, false);
+        if (Math.round(host.getParam(lfoAuxParam(l, 3))) !== td) host.setParam(lfoAuxParam(l, 3), td, false);
       },
       onEnd: () => {
         rateDrag = false;
@@ -1172,7 +1172,7 @@ export function mountLfoPanel(kit) {
       b.className = 's2-toggle is-cyan lfo2-opt';
       b.textContent = name;
       b.title = name === 'TRIP' ? 'Offer triplet note values on RATE' : 'Offer dotted note values on RATE';
-      b.addEventListener('click', () => engine.lfoEdit(l, LFO_OP.ToggleRateOpt, [bit], true));
+      b.addEventListener('click', () => host.lfoEdit(l, LFO_OP.ToggleRateOpt, [bit], true));
       rateRow.appendChild(b);
       return b;
     });
@@ -1182,7 +1182,7 @@ export function mountLfoPanel(kit) {
     rateRow.appendChild(swing);
 
     // With BPM on, RISE and DELAY are note values
-    const timeDivs = engine.lfoTimeDivs();
+    const timeDivs = host.lfoTimeDivs();
     const divName = (v) => (Math.round(v) < 1 ? 'OFF' : LFO_SYNC_DIV_NAMES[timeDivs[Math.round(v) - 1]] || '');
     const timeKnobs = [[9, 1, 'RISE'], [8, 0, 'DELAY']].map(([k, d, label]) => [
       mountParamKnob(rateRow, lfoParam(l, k), { label, ...KNOB }),
@@ -1220,7 +1220,7 @@ export function mountLfoPanel(kit) {
     });
 
     function syncRateMenu() {
-      const { list, cur } = engine.lfoRateMenu(l);
+      const { list, cur } = host.lfoRateMenu(l);
       rateList = list;
       if (cur >= 0 && list.length > 1 && !rateDrag) rateSync.setValue(cur / (list.length - 1));
     }
@@ -1228,19 +1228,19 @@ export function mountLfoPanel(kit) {
     function syncPane() {
       const type = lfoType(l);
       typeSel.value = String(type);
-      const trig = Math.round(engine.getParam(lfoParam(l, 2)));
+      const trig = Math.round(host.getParam(lfoParam(l, 2)));
       trigBtns.forEach((b, v) => {
         b.classList.toggle('is-active', v === trig);
         b.setAttribute('aria-checked', v === trig ? 'true' : 'false');
       });
-      const bpm = engine.getParam(lfoParam(l, 4)) >= 0.5;
+      const bpm = host.getParam(lfoParam(l, 4)) >= 0.5;
       unitBtns[0].classList.toggle('is-active', bpm);
       unitBtns[1].classList.toggle('is-active', !bpm);
       unitBtns[0].setAttribute('aria-pressed', bpm ? 'true' : 'false');
       unitBtns[1].setAttribute('aria-pressed', bpm ? 'false' : 'true');
       rateSync.el.hidden = !bpm;
       rateKnob.el.hidden = bpm;
-      const opts = Math.round(engine.getParam(1790 + l));
+      const opts = Math.round(host.getParam(1790 + l));
       optBtns.forEach((b, i) => {
         const on = !!(opts & (i + 1));
         b.classList.toggle('is-active', on);
@@ -1248,7 +1248,7 @@ export function mountLfoPanel(kit) {
         b.disabled = !bpm;
       });
       x10.hidden = bpm;
-      const timed = bpm && engine.getParam(3722 + 4 * l) >= 0.5;
+      const timed = bpm && host.getParam(3722 + 4 * l) >= 0.5;
       timeSync.hidden = !bpm;
       timeKnobs.forEach(([ms, div]) => {
         ms.el.hidden = timed;
@@ -1258,13 +1258,13 @@ export function mountLfoPanel(kit) {
       x10.setAttribute('aria-pressed', opts & 4 ? 'true' : 'false');
       syncRateMenu();
       shView.hidden = type !== 3;
-      shView.value = String(Math.round(engine.getParam(lfoAuxParam(l, 7))));
+      shView.value = String(Math.round(host.getParam(lfoAuxParam(l, 7))));
       // PHASE has no effect on the chaos types and is hidden for S&H
       phaseKnob.el.classList.toggle('lfo2-dim', type === 1 || type === 2);
       phaseKnob.el.hidden = type === 3;
       phaseSnap.hidden = type !== 0;
       moreBtn.classList.toggle('is-active', pane.classList.contains('is-more'));
-      moreBtn.classList.toggle('lfo2-has-extra', engine.lfoExtrasActive(l));
+      moreBtn.classList.toggle('lfo2-has-extra', host.lfoExtrasActive(l));
       if (l === S.lfo) requestDraw();
     }
 
@@ -1281,19 +1281,19 @@ export function mountLfoPanel(kit) {
     panes.push(pane);
   }
 
-  engine.on('refresh', requestDraw);
-  engine.on('preset', requestDraw);
+  host.on('refresh', requestDraw);
+  host.on('preset', requestDraw);
   // The shape, rate menu and tab counts are engine reads
-  engine.on('view', () => {
+  host.on('view', () => {
     paneSyncs.forEach((fn) => fn());
     requestDraw();
   });
-  engine.on('param', (id, val) => {
+  host.on('param', (id, val) => {
     if (_lfoedMatrixDest(id) && val && (val === busDrop.x || val === busDrop.y)) {
       // A source dropped on a point's X / Y target: put the selected points on that bus
-      edit(LFO_OP.AssignBus, [val === busDrop.x ? 0 : 1, engine.lfoBusOfParam(S.lfo, val)], false);
+      edit(LFO_OP.AssignBus, [val === busDrop.x ? 0 : 1, host.lfoBusOfParam(S.lfo, val)], false);
     }
-    if (_lfoedMatrixDest(id) || engine.rule('lfo_owns_param', id)) requestDraw();
+    if (_lfoedMatrixDest(id) || host.rule('lfo_owns_param', id)) requestDraw();
   });
 
   function draw(telemetry) {
@@ -1332,7 +1332,7 @@ export function mountLfoPanel(kit) {
       const idx = currentShapeIndex(list);
       shape = idx >= 0 ? list[idx].name : 'Custom';
     }
-    const trig = ['FREE', 'RETRIG', 'ENVELOPE'][Math.round(engine.getParam(lfoParam(l, 2)))] || '';
+    const trig = ['FREE', 'RETRIG', 'ENVELOPE'][Math.round(host.getParam(lfoParam(l, 2)))] || '';
     const rate = panes[l] && panes[l].querySelector('.lfo2-rate .knob-widget:not([hidden]) .knob-value');
     return [`LFO ${l + 1}`, shape, trig, rate ? rate.textContent.trim() : ''].filter(Boolean).join(' · ');
   });

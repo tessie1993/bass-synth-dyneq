@@ -26,7 +26,7 @@ import {
 import { makeCollapsible } from './ui-shell.js';
 import { SC_AUDIO_SOURCES, SC_EQ_SRC, SC_EQ_LISTEN, MOD_SOURCE_NAMES } from './params.js';
 
-export function mountDynamicEqUi(container, engine, modHooks) {
+export function mountDynamicEqUi(container, host, modHooks) {
   const markModDest = (modHooks && modHooks.markModDest) || ((e) => e);
   const registerModKnob = (modHooks && modHooks.registerModKnob) || ((id, k) => k);
   if (!container) {
@@ -896,19 +896,19 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   const BAND_SLOPES = EQ_BAND_SLOPES;
 
   // Area guides of the engine (eq_area_text): rows are [low Hz, high Hz, label, mark]
-  const AREAS = Array.from({ length: engine.rule('eq_area_count') }, (_, i) => {
-    const [head, ...rows] = engine.ruleText('eq_area_text', i).split('\n');
+  const AREAS = Array.from({ length: host.rule('eq_area_count') }, (_, i) => {
+    const [head, ...rows] = host.ruleText('eq_area_text', i).split('\n');
     const [name, kind, size, top] = head.split('\t');
     return { name, kind: Number(kind), size: Number(size), top: top === '1', rows: rows.map((r) => r.split('\t')) };
   });
 
   // Readouts of the engine (eq_readout kinds)
-  const eqText = (kind) => (v) => engine.ruleText('eq_readout', kind, v);
+  const eqText = (kind) => (v) => host.ruleText('eq_readout', kind, v);
   const fmtFreq = eqText(0);
   const fmtDb = eqText(1);
   const fmtThresh = eqText(2);
   const fmtMs = eqText(3);
-  const linToDb = (v) => engine.rule('eq_meter_db', v);
+  const linToDb = (v) => host.rule('eq_meter_db', v);
   const noteName = (hz) => (typeof freqToNoteName === 'function' ? freqToNoteName(hz) : `${Math.round(hz)}Hz`);
 
   // ---------------------------------------------------------------------------
@@ -936,7 +936,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   const setEqParam = (id, val) => {
     suppressRefresh = true;
     try {
-      engine.setParam(id, val);
+      host.setParam(id, val);
     } finally {
       suppressRefresh = false;
     }
@@ -1027,11 +1027,11 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     sb.title = `Slot ${letter} (Click to load, Shift+Click or Store to save)`;
     sb.addEventListener('click', (ev) => {
       if (storeSlotArmed || ev.shiftKey) {
-        engine.saveSlot?.(idx);
+        host.saveSlot?.(idx);
         storeSlotArmed = false;
         btnStoreSlot.classList.remove('active-amber');
       } else {
-        engine.loadSlot?.(idx);
+        host.loadSlot?.(idx);
       }
       syncAll();
     });
@@ -1057,7 +1057,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnAB.textContent = 'A/B';
   btnAB.title = 'Compare A/B slots';
   btnAB.addEventListener('click', () => {
-    engine.toggleAB?.();
+    host.toggleAB?.();
     syncAll();
   });
   utilsGroup.appendChild(btnAB);
@@ -1067,7 +1067,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnUndo.className = 'meq-btn';
   btnUndo.textContent = 'Undo';
   btnUndo.addEventListener('click', () => {
-    engine.undo?.();
+    host.undo?.();
     syncAll();
   });
   utilsGroup.appendChild(btnUndo);
@@ -1077,7 +1077,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnRedo.className = 'meq-btn';
   btnRedo.textContent = 'Redo';
   btnRedo.addEventListener('click', () => {
-    engine.redo?.();
+    host.redo?.();
     syncAll();
   });
   utilsGroup.appendChild(btnRedo);
@@ -1101,8 +1101,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     return registerModKnob(pid, createKnob(slot, {
       ...opts,
       paramId: pid,
-      value: engine.getParam(pid),
-      onStart: () => engine.pushUndo?.(),
+      value: host.getParam(pid),
+      onStart: () => host.pushUndo?.(),
       onChange: (v) => {
         setEqParam(pid, v);
         drawCanvas();
@@ -1170,7 +1170,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       e.preventDefault();
       bar.setPointerCapture(e.pointerId);
       dragging = true;
-      engine.pushUndo?.();
+      host.pushUndo?.();
       const r = bar.getBoundingClientRect();
       updateFromNorm((e.clientX - r.left) / Math.max(1, r.width));
     });
@@ -1183,11 +1183,11 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     bar.addEventListener('pointerup', endDrag);
     bar.addEventListener('pointercancel', endDrag);
     bar.addEventListener('dblclick', () => {
-      engine.pushUndo?.();
+      host.pushUndo?.();
       setEqParam(pid, defVal);
       render(defVal);
     });
-    return { sync: () => render(engine.getParam(pid)) };
+    return { sync: () => render(host.getParam(pid)) };
   };
 
   const barSmoothness = createHorizBar('Smoothness', PID.smoothness, 0, 20, 5.0, '#008e1c', (v) => `${v.toFixed(1)}%`);
@@ -1399,9 +1399,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     mb.append(led, txt);
     led.addEventListener('click', (e) => {
       e.stopPropagation();
-      engine.pushUndo?.();
-      const cur = engine.getParam(mPid(m, 0)) >= 0.5;
-      engine.setParam(mPid(m, 0), cur ? 0 : 1);
+      host.pushUndo?.();
+      const cur = host.getParam(mPid(m, 0)) >= 0.5;
+      host.setParam(mPid(m, 0), cur ? 0 : 1);
       syncModsUi();
     });
     mb.addEventListener('click', () => {
@@ -1440,8 +1440,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     b.textContent = name;
     b.addEventListener('click', () => {
       if (selectedModIdx === null) return;
-      engine.pushUndo?.();
-      engine.setParam(mPid(selectedModIdx, 1), idx);
+      host.pushUndo?.();
+      host.setParam(mPid(selectedModIdx, 1), idx);
       syncModsUi();
     });
     modModeWrap.appendChild(b);
@@ -1476,8 +1476,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     });
     sel.addEventListener('change', () => {
       if (selectedModIdx === null) return;
-      engine.pushUndo?.();
-      engine.setParam(mPid(selectedModIdx, k), parseInt(sel.value, 10));
+      host.pushUndo?.();
+      host.setParam(mPid(selectedModIdx, k), parseInt(sel.value, 10));
       syncModsUi();
     });
     grp.append(sp, sel);
@@ -1502,7 +1502,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     const val = document.createElement('span');
     val.className = 'meq-param-val';
     val.style.minWidth = '54px';
-    inp.addEventListener('pointerdown', () => engine.pushUndo?.());
+    inp.addEventListener('pointerdown', () => host.pushUndo?.());
     inp.addEventListener('input', () => {
       if (selectedModIdx === null) return;
       const v = parseFloat(inp.value);
@@ -1547,8 +1547,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnBandsReset.className = 'meq-btn';
   btnBandsReset.textContent = 'Reset';
   btnBandsReset.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.eqAction(ACT.resetBands);
+    host.pushUndo?.();
+    host.eqAction(ACT.resetBands);
     syncAll();
   });
   const btnBandsInvert = document.createElement('button');
@@ -1556,8 +1556,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnBandsInvert.className = 'meq-btn';
   btnBandsInvert.textContent = 'Invert';
   btnBandsInvert.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.eqAction(ACT.invertGains);
+    host.pushUndo?.();
+    host.eqAction(ACT.invertGains);
     syncAll();
   });
   const btnBandsSwap = document.createElement('button');
@@ -1565,8 +1565,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnBandsSwap.className = 'meq-btn';
   btnBandsSwap.textContent = 'Swap gains';
   btnBandsSwap.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.eqAction(ACT.swapGains);
+    host.pushUndo?.();
+    host.eqAction(ACT.swapGains);
     syncAll();
   });
   const btnBandGraphsMatrix = document.createElement('button');
@@ -1617,9 +1617,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     pwr.title = `Enable / Disable Band ${b + 1}`;
     pwr.addEventListener('click', (e) => {
       e.stopPropagation();
-      engine.pushUndo?.();
-      const on = engine.getParam(bPid(b, 0)) >= 0.5;
-      engine.setParam(bPid(b, 0), on ? 0 : 1);
+      host.pushUndo?.();
+      const on = host.getParam(bPid(b, 0)) >= 0.5;
+      host.setParam(bPid(b, 0), on ? 0 : 1);
       selectedBand = b;
       syncAll();
     });
@@ -1672,15 +1672,15 @@ export function mountDynamicEqUi(container, engine, modHooks) {
           sel.appendChild(o);
         });
         sel.addEventListener('change', () => {
-          engine.pushUndo?.();
-          engine.setParam(pid, parseInt(sel.value, 10));
+          host.pushUndo?.();
+          host.setParam(pid, parseInt(sel.value, 10));
           selectedBand = b;
           syncAll();
         });
         td.appendChild(sel);
         matrixCellUpdaters.push(() => {
-          const en = engine.getParam(bPid(b, 0)) >= 0.5;
-          sel.value = String(Math.round(engine.getParam(pid)));
+          const en = host.getParam(bPid(b, 0)) >= 0.5;
+          sel.value = String(Math.round(host.getParam(pid)));
           sel.style.opacity = en ? '1' : '0.42';
         });
       } else {
@@ -1707,9 +1707,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
           dragging = true;
           startX = e.clientX;
           startY = e.clientY;
-          startNorm = valToNorm(engine.getParam(pid));
+          startNorm = valToNorm(host.getParam(pid));
           selectedBand = b;
-          engine.pushUndo?.();
+          host.pushUndo?.();
           syncBandHeadersAndInspector();
         });
         box.addEventListener('pointermove', (e) => {
@@ -1725,15 +1725,15 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         box.addEventListener('pointerup', stop);
         box.addEventListener('pointercancel', stop);
         box.addEventListener('dblclick', () => {
-          engine.pushUndo?.();
+          host.pushUndo?.();
           setEqParam(pid, spec.def);
           selectedBand = b;
           syncAll();
         });
 
         matrixCellUpdaters.push(() => {
-          const v = engine.getParam(pid);
-          const en = engine.getParam(bPid(b, 0)) >= 0.5;
+          const v = host.getParam(pid);
+          const en = host.getParam(bPid(b, 0)) >= 0.5;
           box.classList.toggle('dimmed', !en);
           const norm = Math.max(0, Math.min(1, valToNorm(v)));
           if (spec.bipolar) {
@@ -1782,9 +1782,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnInspBandEnable.type = 'button';
   btnInspBandEnable.className = 'meq-btn';
   btnInspBandEnable.addEventListener('click', () => {
-    engine.pushUndo?.();
-    const on = engine.getParam(bPid(selectedBand, 0)) >= 0.5;
-    engine.setParam(bPid(selectedBand, 0), on ? 0 : 1);
+    host.pushUndo?.();
+    const on = host.getParam(bPid(selectedBand, 0)) >= 0.5;
+    host.setParam(bPid(selectedBand, 0), on ? 0 : 1);
     syncAll();
   });
   markModDest(btnInspBandEnable, () => bPid(selectedBand, 0));
@@ -1840,8 +1840,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     selInspFilterType.appendChild(o);
   });
   selInspFilterType.addEventListener('change', () => {
-    engine.pushUndo?.();
-    engine.setParam(bPid(selectedBand, 1), parseInt(selInspFilterType.value, 10));
+    host.pushUndo?.();
+    host.setParam(bPid(selectedBand, 1), parseInt(selInspFilterType.value, 10));
     syncAll();
   });
   fTypeBox.box.appendChild(selInspFilterType);
@@ -1856,7 +1856,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     inp.step = log ? '0.001' : String(step);
     const getPid = () => (customPidFn ? customPidFn(selectedBand) : bPid(selectedBand, k));
     markModDest(box, getPid);
-    inp.addEventListener('pointerdown', () => engine.pushUndo?.());
+    inp.addEventListener('pointerdown', () => host.pushUndo?.());
     inp.addEventListener('input', () => {
       const raw = parseFloat(inp.value);
       const val = log ? paramFromNorm(getPid(), raw) : raw;
@@ -1867,7 +1867,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     });
     box.appendChild(inp);
     return () => {
-      const v = engine.getParam(getPid());
+      const v = host.getParam(getPid());
       valEl.textContent = fmt(v);
       inp.value = String(log ? paramToNorm(getPid(), v) : v);
     };
@@ -1887,8 +1887,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     selInspSlope.appendChild(o);
   });
   selInspSlope.addEventListener('change', () => {
-    engine.pushUndo?.();
-    engine.setParam(bPid(selectedBand, 5), parseInt(selInspSlope.value, 10));
+    host.pushUndo?.();
+    host.setParam(bPid(selectedBand, 5), parseInt(selInspSlope.value, 10));
     drawCanvas();
   });
   fSlopeBox.box.appendChild(selInspSlope);
@@ -1897,21 +1897,21 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   const selInspChannel = document.createElement('select');
   selInspChannel.className = 'meq-select';
   selInspChannel.addEventListener('change', () => {
-    engine.pushUndo?.();
+    host.pushUndo?.();
     const idx = parseInt(selInspChannel.value, 10);
     if (BAND_CHANNELS_BASE.length >= 5) {
       // Map 5-option list ['L+R', 'L', 'R', 'M', 'S'] cleanly to DSP BandChannel (0,1,2) + ms_mode (409)
       if (idx === 3) {
-        engine.setParam(PID.msMode, 1);
-        engine.setParam(bPid(selectedBand, 6), 1);
+        host.setParam(PID.msMode, 1);
+        host.setParam(bPid(selectedBand, 6), 1);
       } else if (idx === 4) {
-        engine.setParam(PID.msMode, 1);
-        engine.setParam(bPid(selectedBand, 6), 2);
+        host.setParam(PID.msMode, 1);
+        host.setParam(bPid(selectedBand, 6), 2);
       } else {
-        engine.setParam(bPid(selectedBand, 6), Math.min(2, idx));
+        host.setParam(bPid(selectedBand, 6), Math.min(2, idx));
       }
     } else {
-      engine.setParam(bPid(selectedBand, 6), idx);
+      host.setParam(bPid(selectedBand, 6), idx);
     }
     syncAll();
   });
@@ -1934,14 +1934,14 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     const getPid = () => (customPidFn ? customPidFn(selectedBand) : bPid(selectedBand, k));
     markModDest(b, getPid);
     b.addEventListener('click', () => {
-      engine.pushUndo?.();
-      const on = engine.getParam(getPid()) >= 0.5;
-      engine.setParam(getPid(), on ? 0 : 1);
+      host.pushUndo?.();
+      const on = host.getParam(getPid()) >= 0.5;
+      host.setParam(getPid(), on ? 0 : 1);
       syncAll();
     });
     parent.appendChild(b);
     return () => {
-      const on = engine.getParam(getPid()) >= 0.5;
+      const on = host.getParam(getPid()) >= 0.5;
       b.classList.toggle('active-green', on);
     };
   };
@@ -1970,15 +1970,15 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   scGroup('AUDIO', SC_AUDIO_SOURCES.map(([v, n]) => [v, v === 0 ? 'Band input' : v === 1 ? 'FX rack out' : n]));
   scGroup('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64 && x[1]));
   selScSrc.addEventListener('change', () => {
-    engine.pushUndo?.();
-    engine.setParam(SC_EQ_SRC + selectedBand, parseInt(selScSrc.value, 10));
+    host.pushUndo?.();
+    host.setParam(SC_EQ_SRC + selectedBand, parseInt(selScSrc.value, 10));
     syncAll();
   });
   scRow.appendChild(selScSrc);
   const syncScListen = makeInspToggle(scRow, 'Listen', 0, (b) => SC_EQ_LISTEN + b);
   scBox.box.appendChild(scRow);
   const syncScKey = () => {
-    const v = String(Math.round(engine.getParam(SC_EQ_SRC + selectedBand)));
+    const v = String(Math.round(host.getParam(SC_EQ_SRC + selectedBand)));
     if (![...selScSrc.options].some((o) => o.value === v)) {
       const o = document.createElement('option');
       o.value = v;
@@ -2000,8 +2000,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     selDetMode.appendChild(o);
   });
   selDetMode.addEventListener('change', () => {
-    engine.pushUndo?.();
-    engine.setParam(bPid(selectedBand, 18), parseInt(selDetMode.value, 10));
+    host.pushUndo?.();
+    host.setParam(bPid(selectedBand, 18), parseInt(selDetMode.value, 10));
   });
   detModeBox.box.appendChild(selDetMode);
 
@@ -2015,8 +2015,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     selShape.appendChild(o);
   });
   selShape.addEventListener('change', () => {
-    engine.pushUndo?.();
-    engine.setParam(bPid(selectedBand, 21), parseInt(selShape.value, 10));
+    host.pushUndo?.();
+    host.setParam(bPid(selectedBand, 21), parseInt(selShape.value, 10));
   });
   shapeBox.box.appendChild(selShape);
 
@@ -2042,9 +2042,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnAutoOpto.textContent = 'Auto-Opto';
   btnAutoOpto.title = 'Set Attack & Release to Auto Opto (0 ms)';
   btnAutoOpto.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.setParam(bPid(selectedBand, 11), 0);
-    engine.setParam(bPid(selectedBand, 12), 0);
+    host.pushUndo?.();
+    host.setParam(bPid(selectedBand, 11), 0);
+    host.setParam(bPid(selectedBand, 12), 0);
     syncAll();
   });
   bpRow.appendChild(btnAutoOpto);
@@ -2076,9 +2076,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnHarmLin.type = 'button';
   btnHarmLin.className = 'meq-btn';
   btnHarmLin.addEventListener('click', () => {
-    engine.pushUndo?.();
-    const isLin = engine.getParam(bPid(selectedBand, 26)) >= 0.5;
-    engine.setParam(bPid(selectedBand, 26), isLin ? 0 : 1);
+    host.pushUndo?.();
+    const isLin = host.getParam(bPid(selectedBand, 26)) >= 0.5;
+    host.setParam(bPid(selectedBand, 26), isLin ? 0 : 1);
     syncBandInspector();
     drawCanvas();
   });
@@ -2097,10 +2097,10 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     hb.style.padding = '3px 6px';
     hb.textContent = `H${bit + 1}`;
     hb.addEventListener('click', () => {
-      engine.pushUndo?.();
-      const mask = Math.round(engine.getParam(bPid(selectedBand, 29))) & 0x3F;
+      host.pushUndo?.();
+      const mask = Math.round(host.getParam(bPid(selectedBand, 29))) & 0x3F;
       const next = mask ^ (1 << bit);
-      engine.setParam(bPid(selectedBand, 29), next);
+      host.setParam(bPid(selectedBand, 29), next);
       syncBandInspector();
       drawCanvas();
     });
@@ -2151,7 +2151,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   refLed.className = 'meq-led';
   btnAnalyseRef.append(refLed, document.createTextNode('ANALYSE reference'));
   btnAnalyseRef.addEventListener('click', () => {
-    engine.eqAction(ACT.toggleAnalyzeSource);
+    host.eqAction(ACT.toggleAnalyzeSource);
     syncAutoEqUi();
   });
 
@@ -2165,7 +2165,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   });
   selProfile.addEventListener('change', () => {
     const idx = parseInt(selProfile.value, 10);
-    engine.eqAction(ACT.profileBase + idx);
+    host.eqAction(ACT.profileBase + idx);
     uploadStatusText = `Profile: ${SOURCE_PROFILES[idx]}`;
     syncAll();
   });
@@ -2183,7 +2183,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     syncAutoEqUi();
     try {
       const buf = await file.arrayBuffer();
-      await engine.analyzeAudioFile(buf);
+      await host.analyzeAudioFile(buf);
       uploadStatusText = `Loaded ref: ${file.name}`;
     } catch (err) {
       uploadStatusText = `File error: ${err && err.message ? err.message : 'decode failed'}`;
@@ -2200,7 +2200,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   inputLed.className = 'meq-led';
   btnAnalyseInput.append(inputLed, document.createTextNode('ANALYSE input'));
   btnAnalyseInput.addEventListener('click', () => {
-    engine.eqAction(ACT.toggleAnalyzeTarget);
+    host.eqAction(ACT.toggleAnalyzeTarget);
     syncAutoEqUi();
   });
 
@@ -2209,8 +2209,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnEqualize.className = 'meq-btn';
   btnEqualize.textContent = 'EQUALIZE';
   btnEqualize.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.eqAction(ACT.equalize);
+    host.pushUndo?.();
+    host.eqAction(ACT.equalize);
     syncAll();
   });
 
@@ -2219,8 +2219,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnSeparate.className = 'meq-btn';
   btnSeparate.textContent = 'SEPARATE';
   btnSeparate.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.eqAction(ACT.separate);
+    host.pushUndo?.();
+    host.eqAction(ACT.separate);
     syncAll();
   });
 
@@ -2231,7 +2231,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnAutoReset.className = 'meq-btn';
   btnAutoReset.textContent = 'Reset';
   btnAutoReset.addEventListener('click', () => {
-    engine.eqAction(ACT.resetAnalysis);
+    host.eqAction(ACT.resetAnalysis);
     uploadStatusText = '';
     syncAll();
   });
@@ -2241,8 +2241,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnRemoveRes.className = 'meq-btn';
   btnRemoveRes.textContent = 'Remove resonances';
   btnRemoveRes.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.eqAction(ACT.removeResonances);
+    host.pushUndo?.();
+    host.eqAction(ACT.removeResonances);
     syncAll();
   });
 
@@ -2251,7 +2251,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnSwapRefInput.className = 'meq-btn';
   btnSwapRefInput.textContent = 'Swap ref/input';
   btnSwapRefInput.addEventListener('click', () => {
-    engine.eqAction(ACT.swapSourceTarget);
+    host.eqAction(ACT.swapSourceTarget);
     syncAll();
   });
 
@@ -2267,7 +2267,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     selMaxBands.appendChild(o);
   }
   selMaxBands.addEventListener('change', () => {
-    engine.setParam(PID.maxBands, parseInt(selMaxBands.value, 10));
+    host.setParam(PID.maxBands, parseInt(selMaxBands.value, 10));
   });
   maxBandsWrap.appendChild(selMaxBands);
 
@@ -2277,38 +2277,38 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   // 5. Button Event Wiring (Header, Edge HP/LP, Graph Toolbar)
   // ---------------------------------------------------------------------------
   btnBypass.addEventListener('click', () => {
-    engine.pushUndo?.();
-    const active = engine.getParam(PID.enabled) >= 0.5;
-    engine.setParam(PID.enabled, active ? 0 : 1);
+    host.pushUndo?.();
+    const active = host.getParam(PID.enabled) >= 0.5;
+    host.setParam(PID.enabled, active ? 0 : 1);
     syncAll();
   });
   btnAgc.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.setParam(PID.agc, engine.getParam(PID.agc) >= 0.5 ? 0 : 1);
+    host.pushUndo?.();
+    host.setParam(PID.agc, host.getParam(PID.agc) >= 0.5 ? 0 : 1);
     syncTopButtons();
   });
   btnLimiter.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.setParam(PID.safetyLimiter, engine.getParam(PID.safetyLimiter) >= 0.5 ? 0 : 1);
+    host.pushUndo?.();
+    host.setParam(PID.safetyLimiter, host.getParam(PID.safetyLimiter) >= 0.5 ? 0 : 1);
     syncTopButtons();
   });
   btnMs.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.setParam(PID.msMode, engine.getParam(PID.msMode) >= 0.5 ? 0 : 1);
+    host.pushUndo?.();
+    host.setParam(PID.msMode, host.getParam(PID.msMode) >= 0.5 ? 0 : 1);
     syncAll();
   });
 
-  const EQ_LOCK_IDS = engine.ruleIds('eq_param_ids');
+  const EQ_LOCK_IDS = host.ruleIds('eq_param_ids');
 
   btnLockTop.addEventListener('click', () => {
-    if (typeof engine.toggleLock !== 'function') return;
-    const currentlyLocked = engine.isLocked?.(PID.enabled) || false;
+    if (typeof host.toggleLock !== 'function') return;
+    const currentlyLocked = host.isLocked?.(PID.enabled) || false;
     suppressRefresh = true;
     try {
       for (let i = 0; i < EQ_LOCK_IDS.length; i++) {
         const id = EQ_LOCK_IDS[i];
-        if ((engine.isLocked?.(id) || false) === currentlyLocked) {
-          engine.toggleLock(id);
+        if ((host.isLocked?.(id) || false) === currentlyLocked) {
+          host.toggleLock(id);
         }
       }
     } finally {
@@ -2318,25 +2318,25 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   });
 
   btnHp.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.setParam(PID.hpEnabled, engine.getParam(PID.hpEnabled) >= 0.5 ? 0 : 1);
+    host.pushUndo?.();
+    host.setParam(PID.hpEnabled, host.getParam(PID.hpEnabled) >= 0.5 ? 0 : 1);
     syncGraphToolbar();
     drawCanvas();
   });
   selHpSlope.addEventListener('change', () => {
-    engine.pushUndo?.();
-    engine.setParam(PID.hpSlope, parseInt(selHpSlope.value, 10));
+    host.pushUndo?.();
+    host.setParam(PID.hpSlope, parseInt(selHpSlope.value, 10));
     drawCanvas();
   });
   btnLp.addEventListener('click', () => {
-    engine.pushUndo?.();
-    engine.setParam(PID.lpEnabled, engine.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
+    host.pushUndo?.();
+    host.setParam(PID.lpEnabled, host.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
     syncGraphToolbar();
     drawCanvas();
   });
   selLpSlope.addEventListener('change', () => {
-    engine.pushUndo?.();
-    engine.setParam(PID.lpSlope, parseInt(selLpSlope.value, 10));
+    host.pushUndo?.();
+    host.setParam(PID.lpSlope, parseInt(selLpSlope.value, 10));
     drawCanvas();
   });
 
@@ -2349,8 +2349,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       el.setPointerCapture(e.pointerId);
       drag = true;
       startX = e.clientX;
-      startFreq = engine.getParam(pid);
-      engine.pushUndo?.();
+      startFreq = host.getParam(pid);
+      host.pushUndo?.();
     });
     el.addEventListener('pointermove', (e) => {
       if (!drag) return;
@@ -2373,7 +2373,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   btnAutoListen.addEventListener('click', () => {
     autoListenArmed = !autoListenArmed;
     if (!autoListenArmed) {
-      engine.setParam(PID.autoListenActive, 0);
+      host.setParam(PID.autoListenActive, 0);
     }
     syncGraphToolbar();
   });
@@ -2398,8 +2398,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     drawCanvas();
   });
   btnPause.addEventListener('click', () => {
-    const paused = engine.getParam(PID.analyzerPaused) >= 0.5;
-    engine.setParam(PID.analyzerPaused, paused ? 0 : 1);
+    const paused = host.getParam(PID.analyzerPaused) >= 0.5;
+    host.setParam(PID.analyzerPaused, paused ? 0 : 1);
     syncGraphToolbar();
   });
   const toggleBandGraphs = () => {
@@ -2444,22 +2444,22 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   };
 
   const getBandGeometry = (b) => {
-    const enabled = engine.getParam(bPid(b, 0)) >= 0.5;
-    const freq = engine.getParam(bPid(b, 2));
-    const gain = engine.getParam(bPid(b, 3));
-    const q = engine.getParam(bPid(b, 4));
-    const dynGain = engine.getParam(bPid(b, 8));
+    const enabled = host.getParam(bPid(b, 0)) >= 0.5;
+    const freq = host.getParam(bPid(b, 2));
+    const gain = host.getParam(bPid(b, 3));
+    const q = host.getParam(bPid(b, 4));
+    const dynGain = host.getParam(bPid(b, 8));
     const cx = freqToX(freq);
     const cy = enabled ? dbToY(gain) : dbToY(0);
     const tipDb = Math.max(-24, Math.min(24, gain + dynGain));
     const wy = dbToY(tipDb);
-    const qHalfSpan = engine.rule('eq_q_handle_dist', q);
+    const qHalfSpan = host.rule('eq_q_handle_dist', q);
     return { enabled, freq, gain, q, dynGain, cx, cy, wy, qHalfSpan };
   };
 
   const engageAutoListen = (freq, q) => {
     if (!listenSnapshot) {
-      listenSnapshot = { prevActive: engine.getParam(PID.autoListenActive) };
+      listenSnapshot = { prevActive: host.getParam(PID.autoListenActive) };
     }
     setEqParam(PID.autoListenFreq, Math.max(20, Math.min(20000, freq)));
     setEqParam(PID.autoListenQ, Math.max(0.5, Math.min(16.0, q)));
@@ -2524,8 +2524,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     order.sort((a, b) => {
       if (a === selectedBand) return -1;
       if (b === selectedBand) return 1;
-      const ae = engine.getParam(bPid(a, 0)) >= 0.5 ? 0 : 1;
-      const be = engine.getParam(bPid(b, 0)) >= 0.5 ? 0 : 1;
+      const ae = host.getParam(bPid(a, 0)) >= 0.5 ? 0 : 1;
+      const be = host.getParam(bPid(b, 0)) >= 0.5 ? 0 : 1;
       return ae - be;
     });
     let bestBand = null;
@@ -2544,10 +2544,10 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     }
 
     // 4. Crimson [HP] and [LP] vertical cut lines
-    const hpOn = engine.getParam(PID.hpEnabled) >= 0.5;
-    const lpOn = engine.getParam(PID.lpEnabled) >= 0.5;
-    const hpX = freqToX(engine.getParam(PID.hpFreq));
-    const lpX = freqToX(engine.getParam(PID.lpFreq));
+    const hpOn = host.getParam(PID.hpEnabled) >= 0.5;
+    const lpOn = host.getParam(PID.lpEnabled) >= 0.5;
+    const hpX = freqToX(host.getParam(PID.hpFreq));
+    const lpX = freqToX(host.getParam(PID.lpFreq));
     if (hpOn && Math.abs(px - hpX) <= 16) return { kind: 'hp' };
     if (lpOn && Math.abs(px - lpX) <= 16) return { kind: 'lp' };
     if (!hpOn && Math.abs(px - hpX) <= 16 && py <= plotRect.y + 26) return { kind: 'hp' };
@@ -2568,19 +2568,19 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     lastTapKey = tapKey;
 
     if (isDoubleTap) {
-      engine.pushUndo?.();
+      host.pushUndo?.();
       if (hit && hit.kind === 'band') {
         const b = hit.bandIdx;
-        const on = engine.getParam(bPid(b, 0)) >= 0.5;
+        const on = host.getParam(bPid(b, 0)) >= 0.5;
         setEqParam(bPid(b, 0), on ? 0 : 1);
         selectedBand = b;
       } else if (hit && hit.kind === 'hp') {
-        setEqParam(PID.hpEnabled, engine.getParam(PID.hpEnabled) >= 0.5 ? 0 : 1);
+        setEqParam(PID.hpEnabled, host.getParam(PID.hpEnabled) >= 0.5 ? 0 : 1);
       } else if (hit && hit.kind === 'lp') {
-        setEqParam(PID.lpEnabled, engine.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
+        setEqParam(PID.lpEnabled, host.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
       } else if (!hit) {
         // Double-tap empty canvas -> enable a free band (or the selected one) at the pointer
-        const targetB = engine.rule('ui_eq_free_band', selectedBand);
+        const targetB = host.rule('ui_eq_free_band', selectedBand);
         setEqParam(bPid(targetB, 0), 1);
         setEqParam(bPid(targetB, 2), xToFreq(px));
         setEqParam(bPid(targetB, 3), yToDb(py));
@@ -2597,7 +2597,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       return;
     }
 
-    engine.pushUndo?.();
+    host.pushUndo?.();
     if (hit.kind === 'hp') {
       dragState = { kind: 'hp', startX: px };
       setEqParam(PID.hpEnabled, 1);
@@ -2615,7 +2615,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
     const b = hit.bandIdx;
     selectedBand = b;
-    if (engine.getParam(bPid(b, 0)) < 0.5) {
+    if (host.getParam(bPid(b, 0)) < 0.5) {
       setEqParam(bPid(b, 0), 1);
     }
     const g = getBandGeometry(b);
@@ -2673,24 +2673,24 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
     const b = dragState.bandIdx;
     if (dragState.kind === 'qLeft' || dragState.kind === 'qRight') {
-      const cx = freqToX(engine.getParam(bPid(b, 2)));
+      const cx = freqToX(host.getParam(bPid(b, 2)));
       const dist = dragState.kind === 'qLeft' ? cx - px : px - cx;
       const q = eqQFromDrag(dist);
       setEqParam(bPid(b, 4), q);
-      if (listenSnapshot) engageAutoListen(engine.getParam(bPid(b, 2)), q);
+      if (listenSnapshot) engageAutoListen(host.getParam(bPid(b, 2)), q);
     } else if (dragState.kind === 'whisker' || dragState.shiftDyn || e.shiftKey) {
-      const gain = engine.getParam(bPid(b, 3));
+      const gain = host.getParam(bPid(b, 3));
       const targetDb = yToDb(py);
       const dyn = Math.max(-24, Math.min(24, targetDb - gain));
       setEqParam(bPid(b, 8), dyn);
-      if (listenSnapshot) engageAutoListen(engine.getParam(bPid(b, 2)), engine.getParam(bPid(b, 4)));
+      if (listenSnapshot) engageAutoListen(host.getParam(bPid(b, 2)), host.getParam(bPid(b, 4)));
     } else if (dragState.kind === 'band') {
       const freq = xToFreq(px);
       const gain = yToDb(py);
       setEqParam(bPid(b, 2), freq);
       setEqParam(bPid(b, 3), gain);
       if (autoListenArmed || e.shiftKey || listenSnapshot) {
-        engageAutoListen(freq, engine.getParam(bPid(b, 4)));
+        engageAutoListen(freq, host.getParam(bPid(b, 4)));
       }
     }
     syncBandsMatrix();
@@ -2711,12 +2711,12 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     const { px, py } = getCanvasLocalPos(e);
     const hit = hitTest(px, py, false);
     const b = hit && hit.bandIdx !== undefined ? hit.bandIdx : selectedBand;
-    if (engine.getParam(bPid(b, 0)) < 0.5) return;
+    if (host.getParam(bPid(b, 0)) < 0.5) return;
     e.preventDefault();
     selectedBand = b;
-    const q = engine.getParam(bPid(b, 4));
+    const q = host.getParam(bPid(b, 4));
     const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-    engine.setParam(bPid(b, 4), Math.max(0.1, Math.min(16.0, q * factor)));
+    host.setParam(bPid(b, 4), Math.max(0.1, Math.min(16.0, q * factor)));
     syncBandsMatrix();
     syncBandInspector();
     updateHud();
@@ -2913,7 +2913,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       ctx.stroke();
     });
 
-    const tel = lastTelemetry || engine.getTelemetry?.();
+    const tel = lastTelemetry || host.getTelemetry?.();
 
     // 5. Live FFT Spectrum
     if (analyzerOn && tel && tel.length >= TELE.len) {
@@ -2982,12 +2982,12 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     }
 
     // 7. Per-Band Translucent Colored Curves (Band graphs)
-    const eqEnabled = engine.getParam(PID.enabled) >= 0.5;
-    if (bandGraphsOn && eqEnabled && typeof engine.getBandCurve === 'function') {
+    const eqEnabled = host.getParam(PID.enabled) >= 0.5;
+    if (bandGraphsOn && eqEnabled && typeof host.getBandCurve === 'function') {
       const zeroY = dbToY(0);
       for (let b = 0; b < 7; b++) {
-        if (engine.getParam(bPid(b, 0)) < 0.5) continue;
-        const bCurve = engine.getBandCurve(b);
+        if (host.getParam(bPid(b, 0)) < 0.5) continue;
+        const bCurve = host.getBandCurve(b);
         if (!bCurve || bCurve.length < 128) continue;
         const col = BAND_COLORS[b];
         ctx.save();
@@ -3030,9 +3030,9 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       // Right / side curves once a band works on one channel only
       let splitChannels = false;
       for (let b = 0; b < 7; b++) {
-        if (engine.getParam(bPid(b, 0)) >= 0.5 && engine.getParam(bPid(b, 6)) >= 0.5) splitChannels = true;
+        if (host.getParam(bPid(b, 0)) >= 0.5 && host.getParam(bPid(b, 6)) >= 0.5) splitChannels = true;
       }
-      const rs = splitChannels && typeof engine.getRsCurve === 'function' ? engine.getRsCurve() : null;
+      const rs = splitChannels && typeof host.getRsCurve === 'function' ? host.getRsCurve() : null;
       if (rs && rs.length >= 256) {
         ctx.setLineDash([5, 3]);
         drawCurve128(ctx, rs.subarray(128, 256), 'rgba(32, 84, 128, 0.6)', null, dbToY(0), 1.2);
@@ -3066,8 +3066,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       ctx.fillText(tag, bx + bw / 2, plotRect.y + 3 + bh / 2);
       ctx.restore();
     };
-    drawEdgeLine(engine.getParam(PID.hpEnabled) >= 0.5, engine.getParam(PID.hpFreq), 'HP');
-    drawEdgeLine(engine.getParam(PID.lpEnabled) >= 0.5, engine.getParam(PID.lpFreq), 'LP');
+    drawEdgeLine(host.getParam(PID.hpEnabled) >= 0.5, host.getParam(PID.hpFreq), 'HP');
+    drawEdgeLine(host.getParam(PID.lpEnabled) >= 0.5, host.getParam(PID.lpFreq), 'LP');
 
     // 11. 7 Draggable Band Nodes + Whiskers + Q Handlebars + Live Dynamic Dots + Pitch Tracking
     for (let b = 0; b < 7; b++) {
@@ -3224,10 +3224,10 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
   const updateHud = () => {
     const b = dragState && dragState.bandIdx !== undefined ? dragState.bandIdx : selectedBand;
-    const freq = engine.getParam(bPid(b, 2));
-    const gain = engine.getParam(bPid(b, 3));
-    const q = engine.getParam(bPid(b, 4));
-    const dyn = engine.getParam(bPid(b, 8));
+    const freq = host.getParam(bPid(b, 2));
+    const gain = host.getParam(bPid(b, 3));
+    const q = host.getParam(bPid(b, 4));
+    const dyn = host.getParam(bPid(b, 8));
     let txt = `Band ${b + 1}: ${fmtFreq(freq)} (${noteName(freq)}) | ${fmtDb(gain)} | Q ${q.toFixed(2)} | Dyn ${fmtDb(dyn)}`;
     if (hoverInfo && !dragState) {
       txt += `   ·   Cursor: ${fmtFreq(hoverInfo.freq)} (${noteName(hoverInfo.freq)}) ${fmtDb(hoverInfo.db)}`;
@@ -3239,30 +3239,30 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   // 8. Sync Functions
   // ---------------------------------------------------------------------------
   const syncTopButtons = () => {
-    const eqOn = engine.getParam(PID.enabled) >= 0.5;
+    const eqOn = host.getParam(PID.enabled) >= 0.5;
     btnBypass.textContent = eqOn ? 'ACTIVE' : 'BYPASS';
     btnBypass.classList.toggle('active-green', eqOn);
     btnBypass.classList.toggle('active-red', !eqOn);
 
-    btnAgc.classList.toggle('active-green', engine.getParam(PID.agc) >= 0.5);
-    btnLimiter.classList.toggle('active-green', engine.getParam(PID.safetyLimiter) >= 0.5);
-    btnMs.classList.toggle('active-sky', engine.getParam(PID.msMode) >= 0.5);
+    btnAgc.classList.toggle('active-green', host.getParam(PID.agc) >= 0.5);
+    btnLimiter.classList.toggle('active-green', host.getParam(PID.safetyLimiter) >= 0.5);
+    btnMs.classList.toggle('active-sky', host.getParam(PID.msMode) >= 0.5);
 
-    const activeSlot = engine.getActiveSlot ? engine.getActiveSlot() : 0;
+    const activeSlot = host.getActiveSlot ? host.getActiveSlot() : 0;
     slotBtns.forEach((sb, idx) => sb.classList.toggle('active', idx === activeSlot));
 
-    const locked = engine.isLocked ? engine.isLocked(PID.enabled) : false;
+    const locked = host.isLocked ? host.isLocked(PID.enabled) : false;
     btnLockTop.classList.toggle('active-red', locked);
     btnLockTop.textContent = locked ? 'Locked' : 'Lock';
   };
 
   const syncGlobalKnobsAndBars = () => {
-    knobDryWet.setValue?.(engine.getParam(PID.dryWet));
-    knobShift.setValue?.(engine.getParam(PID.shiftSt));
-    knobInput.setValue?.(engine.getParam(PID.inputGain));
-    knobOutput.setValue?.(engine.getParam(PID.outputGain));
-    knobSaturation.setValue?.(engine.getParam(PID.softSat));
-    knobAnalog.setValue?.(engine.getParam(PID.analog));
+    knobDryWet.setValue?.(host.getParam(PID.dryWet));
+    knobShift.setValue?.(host.getParam(PID.shiftSt));
+    knobInput.setValue?.(host.getParam(PID.inputGain));
+    knobOutput.setValue?.(host.getParam(PID.outputGain));
+    knobSaturation.setValue?.(host.getParam(PID.softSat));
+    knobAnalog.setValue?.(host.getParam(PID.analog));
     barSmoothness.sync();
     barNonlinear.sync();
   };
@@ -3276,24 +3276,24 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   };
 
   const syncGraphToolbar = () => {
-    const hpOn = engine.getParam(PID.hpEnabled) >= 0.5;
-    const lpOn = engine.getParam(PID.lpEnabled) >= 0.5;
+    const hpOn = host.getParam(PID.hpEnabled) >= 0.5;
+    const lpOn = host.getParam(PID.lpEnabled) >= 0.5;
     btnHp.classList.toggle('active-green', hpOn);
     btnLp.classList.toggle('active-green', lpOn);
-    hpFreqLbl.textContent = fmtFreq(engine.getParam(PID.hpFreq));
-    lpFreqLbl.textContent = fmtFreq(engine.getParam(PID.lpFreq));
+    hpFreqLbl.textContent = fmtFreq(host.getParam(PID.hpFreq));
+    lpFreqLbl.textContent = fmtFreq(host.getParam(PID.lpFreq));
 
-    const hpSlopeVal = Math.round(engine.getParam(PID.hpSlope));
-    const lpSlopeVal = Math.round(engine.getParam(PID.lpSlope));
+    const hpSlopeVal = Math.round(host.getParam(PID.hpSlope));
+    const lpSlopeVal = Math.round(host.getParam(PID.lpSlope));
     selHpSlope.value = String(EDGE_SLOPES.reduce((a, c) => (Math.abs(c - hpSlopeVal) < Math.abs(a - hpSlopeVal) ? c : a), 12));
     selLpSlope.value = String(EDGE_SLOPES.reduce((a, c) => (Math.abs(c - lpSlopeVal) < Math.abs(a - lpSlopeVal) ? c : a), 12));
 
-    btnAutoListen.classList.toggle('active-amber', autoListenArmed || engine.getParam(PID.autoListenActive) >= 0.5);
+    btnAutoListen.classList.toggle('active-amber', autoListenArmed || host.getParam(PID.autoListenActive) >= 0.5);
     btnAnalyzer.classList.toggle('active-sky', analyzerOn);
     btnFill.classList.toggle('active-sky', fillOn);
     btnRainbow.classList.toggle('active-sky', rainbowOn);
     btnSonogram.classList.toggle('active-sky', sonogramOn);
-    btnPause.classList.toggle('active-amber', engine.getParam(PID.analyzerPaused) >= 0.5);
+    btnPause.classList.toggle('active-amber', host.getParam(PID.analyzerPaused) >= 0.5);
     btnBandGraphsTop.classList.toggle('active-green', bandGraphsOn);
     btnBandGraphsMatrix.classList.toggle('active-green', bandGraphsOn);
     syncAreasUi();
@@ -3301,7 +3301,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
   const syncBandHeadersAndInspector = () => {
     for (let b = 0; b < 7; b++) {
-      const en = engine.getParam(bPid(b, 0)) >= 0.5;
+      const en = host.getParam(bPid(b, 0)) >= 0.5;
       bandHdrEls[b].classList.toggle('disabled', !en);
       bandHdrEls[b].classList.toggle('selected', b === selectedBand);
       bandPwrEls[b].classList.toggle('on', en);
@@ -3321,7 +3321,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
   const syncBandInspector = () => {
     syncBandHeadersAndInspector();
-    const en = engine.getParam(bPid(selectedBand, 0)) >= 0.5;
+    const en = host.getParam(bPid(selectedBand, 0)) >= 0.5;
     btnInspBandEnable.textContent = en ? `Band ${selectedBand + 1}: ON` : `Band ${selectedBand + 1}: OFF`;
     btnInspBandEnable.classList.toggle('active-green', en);
 
@@ -3333,15 +3333,15 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     paneHarm.style.display = phoneMode || selectedInspectorTab === 'Harmonics' ? 'grid' : 'none';
 
     // Filter pane
-    selInspFilterType.value = String(Math.round(engine.getParam(bPid(selectedBand, 1))));
+    selInspFilterType.value = String(Math.round(host.getParam(bPid(selectedBand, 1))));
     syncInspFreq();
     syncInspGain();
     syncInspQ();
-    selInspSlope.value = String(Math.max(1, Math.min(5, Math.round(engine.getParam(bPid(selectedBand, 5))))));
+    selInspSlope.value = String(Math.max(1, Math.min(5, Math.round(host.getParam(bPid(selectedBand, 5))))));
 
     // Channel selector labels adapt to M/S mode
-    const msActive = engine.getParam(PID.msMode) >= 0.5;
-    const chVal = Math.round(engine.getParam(bPid(selectedBand, 6)));
+    const msActive = host.getParam(PID.msMode) >= 0.5;
+    const chVal = Math.round(host.getParam(bPid(selectedBand, 6)));
     if (lastMsModeForChannel !== msActive) {
       lastMsModeForChannel = msActive;
       selInspChannel.innerHTML = '';
@@ -3372,8 +3372,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     syncDynEn();
     syncDynTap();
     syncScKey();
-    selDetMode.value = String(Math.round(engine.getParam(bPid(selectedBand, 18))));
-    selShape.value = String(Math.round(engine.getParam(bPid(selectedBand, 21))));
+    selDetMode.value = String(Math.round(host.getParam(bPid(selectedBand, 18))));
+    selShape.value = String(Math.round(host.getParam(bPid(selectedBand, 21))));
     syncDynGain();
     syncDynThresh();
     syncDynLvlGain();
@@ -3392,11 +3392,11 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     syncHarmDepth();
     syncHarmSemi();
     syncHarmCount();
-    const isLin = engine.getParam(bPid(selectedBand, 26)) >= 0.5;
+    const isLin = host.getParam(bPid(selectedBand, 26)) >= 0.5;
     btnHarmLin.textContent = isLin ? 'Linear (2f,3f..)' : 'Log (Semitones)';
     btnHarmLin.classList.toggle('active-sky', isLin);
     syncHarmDynFund();
-    const gridMask = Math.round(engine.getParam(bPid(selectedBand, 29))) & 0x3F;
+    const gridMask = Math.round(host.getParam(bPid(selectedBand, 29))) & 0x3F;
     harmBitBtns.forEach((hb, bit) => {
       hb.classList.toggle('active-green', (gridMask & (1 << bit)) !== 0);
     });
@@ -3404,8 +3404,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
   const syncModsUi = () => {
     for (let m = 0; m < 4; m++) {
-      const en = engine.getParam(mPid(m, 0)) >= 0.5;
-      const mode = Math.round(engine.getParam(mPid(m, 1)));
+      const en = host.getParam(mPid(m, 0)) >= 0.5;
+      const mode = Math.round(host.getParam(mPid(m, 1)));
       modLedEls[m].classList.toggle('on', en && mode > 0);
       modBtnEls[m].classList.toggle('selected', selectedModIdx === m);
     }
@@ -3415,35 +3415,35 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
     const m = selectedModIdx;
     modInspTitle.textContent = `MODULATOR ${m + 1}`;
-    const en = engine.getParam(mPid(m, 0)) >= 0.5;
+    const en = host.getParam(mPid(m, 0)) >= 0.5;
     btnModEnable.textContent = en ? 'Enabled' : 'Disabled';
     btnModEnable.classList.toggle('active-green', en);
     btnModEnable.onclick = () => {
-      engine.pushUndo?.();
-      engine.setParam(mPid(m, 0), engine.getParam(mPid(m, 0)) >= 0.5 ? 0 : 1);
+      host.pushUndo?.();
+      host.setParam(mPid(m, 0), host.getParam(mPid(m, 0)) >= 0.5 ? 0 : 1);
       syncModsUi();
     };
-    const mode = Math.round(engine.getParam(mPid(m, 1)));
+    const mode = Math.round(host.getParam(mPid(m, 1)));
     modModeBtns.forEach((b, idx) => b.classList.toggle('active-green', idx === mode));
-    selModTargetBand.value = String(Math.round(engine.getParam(mPid(m, 2))));
-    selModTargetParam.value = String(Math.round(engine.getParam(mPid(m, 3))));
+    selModTargetBand.value = String(Math.round(host.getParam(mPid(m, 2))));
+    selModTargetParam.value = String(Math.round(host.getParam(mPid(m, 3))));
 
-    const dVal = engine.getParam(mPid(m, 5));
+    const dVal = host.getParam(mPid(m, 5));
     modDepthCtrl.inp.value = String(dVal);
     modDepthCtrl.val.textContent = modDepthCtrl.fmt(dVal);
 
-    const rVal = engine.getParam(mPid(m, 4));
+    const rVal = host.getParam(mPid(m, 4));
     modRateCtrl.inp.value = String(rVal);
     modRateCtrl.val.textContent = modRateCtrl.fmt(rVal);
 
-    const pVal = engine.getParam(mPid(m, 6));
+    const pVal = host.getParam(mPid(m, 6));
     modPitchCtrl.inp.value = String(pVal);
     modPitchCtrl.val.textContent = modPitchCtrl.fmt(pVal);
   };
 
   const syncAutoEqUi = () => {
-    const tel = lastTelemetry || engine.getTelemetry?.();
-    const maxB = Math.max(1, Math.min(7, Math.round(engine.getParam(PID.maxBands))));
+    const tel = lastTelemetry || host.getTelemetry?.();
+    const maxB = Math.max(1, Math.min(7, Math.round(host.getParam(PID.maxBands))));
     selMaxBands.value = String(maxB);
 
     if (tel && tel.length >= TELE.len) {
@@ -3505,12 +3505,12 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   }
 
   const renderFrame = (telemetry) => {
-    const tel = telemetry || engine.getTelemetry?.();
+    const tel = telemetry || host.getTelemetry?.();
     if (!tel || tel.length < TELE.len) return;
     lastTelemetry = tel;
 
     // Sonogram column update when enabled and not paused
-    if (sonogramOn && engine.getParam(PID.analyzerPaused) < 0.5) {
+    if (sonogramOn && host.getParam(PID.analyzerPaused) < 0.5) {
       pushSonogramColumn(tel);
     }
 
@@ -3555,11 +3555,11 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   };
 
   // Subscribe to engine refresh events
-  engine.on?.('preset', () => syncAll());
-  engine.on?.('refresh', () => {
+  host.on?.('preset', () => syncAll());
+  host.on?.('refresh', () => {
     if (!suppressRefresh) syncAll();
   });
-  engine.on?.('param', (id) => {
+  host.on?.('param', (id) => {
     if (id >= 400) {
       if (phoneSyncHook) phoneSyncHook(true);
       drawCanvas();
@@ -3605,7 +3605,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       return { card, body, api };
     };
     const bandName = () => `Band ${selectedBand + 1}`;
-    const pv = (k) => engine.getParam(bPid(selectedBand, k));
+    const pv = (k) => host.getParam(bPid(selectedBand, k));
 
     const cBand = mkCard('eq-band', 'Band', true, () => {
       const type = FILTER_NAMES[Math.round(pv(1))] || '';
@@ -3618,14 +3618,14 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       `${bandName()} · depth ${(pv(25) * 100).toFixed(0)}% · ${Math.round(pv(28))} harm`
     ));
     const cGlobal = mkCard('eq-global', 'Global / Output', false, () => (
-      `${engine.getParam(PID.enabled) >= 0.5 ? 'Active' : 'Bypassed'} · mix ${(engine.getParam(PID.dryWet) * 100).toFixed(0)}% · in ${fmtDb(engine.getParam(PID.inputGain))} · out ${fmtDb(engine.getParam(PID.outputGain))}`
+      `${host.getParam(PID.enabled) >= 0.5 ? 'Active' : 'Bypassed'} · mix ${(host.getParam(PID.dryWet) * 100).toFixed(0)}% · in ${fmtDb(host.getParam(PID.inputGain))} · out ${fmtDb(host.getParam(PID.outputGain))}`
     ));
     const cView = mkCard('eq-view', 'Graph & tools', false, () => (
       `${analyzerOn ? 'Analyzer on' : 'Analyzer off'} · ${activeAreaPreset}`
     ));
     const cMods = mkCard('eq-mods', 'Meters & modulators', false, () => {
       let n = 0;
-      for (let m = 0; m < 4; m++) if (engine.getParam(mPid(m, 0)) >= 0.5) n++;
+      for (let m = 0; m < 4; m++) if (host.getParam(mPid(m, 0)) >= 0.5) n++;
       return `${n} of 4 mods on`;
     });
     const cAuto = mkCard('eq-auto', 'Automatic EQ', false, () => (autoEqStatus.textContent || 'Idle'));
@@ -3661,7 +3661,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
     const syncChips = () => {
       for (let b = 0; b < 7; b++) {
-        const en = engine.getParam(bPid(b, 0)) >= 0.5;
+        const en = host.getParam(bPid(b, 0)) >= 0.5;
         const c = chipEls[b];
         c.classList.toggle('is-selected', b === selectedBand);
         c.classList.toggle('is-off', !en);

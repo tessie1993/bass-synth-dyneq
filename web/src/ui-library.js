@@ -36,26 +36,26 @@ function libBtn(cls, text, label) {
   return b;
 }
 
-export function mountLibrary(seqUi, engine) {
-  if (!seqUi || !seqUi.el || !engine) return null;
+export function mountLibrary(seqUi, host) {
+  if (!seqUi || !seqUi.el || !host) return null;
   if (!document.getElementById('lib-style')) {
     const st = libEl('style');
     st.id = 'lib-style';
     st.textContent = LIB_CSS;
     document.head.appendChild(st);
   }
-  const sq = (fn, ...a) => engine.seqCall(fn, ...a);
-  const sqText = (fn, ...a) => engine.seqText(sq(fn, ...a));
+  const sq = (fn, ...a) => host.seqCall(fn, ...a);
+  const sqText = (fn, ...a) => host.seqText(sq(fn, ...a));
   const state = { kind: 'clip', bank: '', cat: '', q: '', transpose: 0, loaded: { clip: -1, arp: -1 } };
   let held = [];
 
   const releaseChord = () => {
-    held.forEach((n) => engine.audition(n, 0));
+    held.forEach((n) => host.audition(n, 0));
     held = [];
   };
   const stopAll = () => {
     releaseChord();
-    if (engine.getParam(SEQ_ID.CLIP_PLAY) >= 0.5) engine.setParam(SEQ_ID.CLIP_PLAY, 0, false);
+    if (host.getParam(SEQ_ID.CLIP_PLAY) >= 0.5) host.setParam(SEQ_ID.CLIP_PLAY, 0, false);
   };
 
   const nameSlot = (kind, name) => {
@@ -64,18 +64,18 @@ export function mountLibrary(seqUi, engine) {
 
   async function audition(item) {
     const kind = state.kind;
-    if (!(await engine.loadFactory(kind, item.index, state.transpose))) return false;
+    if (!(await host.loadFactory(kind, item.index, state.transpose))) return false;
     state.loaded[kind] = item.index;
     nameSlot(kind, item.name);
-    if (engine.ensureRunning) engine.ensureRunning().catch(() => {});
+    if (host.ensureRunning) host.ensureRunning().catch(() => {});
     releaseChord();
-    const playing = engine.getParam(SEQ_ID.CLIP_PLAY) >= 0.5;
+    const playing = host.getParam(SEQ_ID.CLIP_PLAY) >= 0.5;
     if (kind === 'clip') {
-      if (engine.getParam(SEQ_ID.CLIP_ON) < 0.5) engine.setParam(SEQ_ID.CLIP_ON, 1, false);
-      if (!playing) engine.setParam(SEQ_ID.CLIP_PLAY, 1, false);
+      if (host.getParam(SEQ_ID.CLIP_ON) < 0.5) host.setParam(SEQ_ID.CLIP_ON, 1, false);
+      if (!playing) host.setParam(SEQ_ID.CLIP_PLAY, 1, false);
     } else if (!playing) {
-      held = Array.from(engine.seqNumsOut(sq('lib_chord', state.transpose)));
-      held.forEach((n) => engine.audition(n, sq('seq_result', 0), sq('seq_result', 1)));
+      held = Array.from(host.seqNumsOut(sq('lib_chord', state.transpose)));
+      held.forEach((n) => host.audition(n, sq('seq_result', 0), sq('seq_result', 1)));
     }
     return true;
   }
@@ -118,7 +118,7 @@ export function mountLibrary(seqUi, engine) {
       tabClip.classList.toggle('is-active', state.kind === 'clip');
       tabArp.classList.toggle('is-active', state.kind === 'arp');
       trans.style.display = state.kind === 'clip' ? '' : 'none';
-      const query = engine.seqTextIn([state.bank, state.cat, state.q].join('\n'));
+      const query = host.seqTextIn([state.bank, state.cat, state.q].join('\n'));
       const [bankLine, catLine, note, ...rows] = sqText('lib_query', state.kind === 'arp' ? SEQ_ARP : SEQ_CLIP, query).split('\n');
       const chipRow = (el, names, all, cur, pick) => {
         el.innerHTML = '';

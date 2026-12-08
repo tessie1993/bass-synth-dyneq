@@ -1,7 +1,7 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './params.js';
-import { BassSynthAudioEngine } from './audio-engine.js';
+import { WebAudioHost } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
@@ -82,7 +82,7 @@ function bootstrapBassSynthApp() {
   // Option values: "f:<index>" factory, "u:<name>" user
   function rebuildPresetOptions() {
     presetSel.innerHTML = '';
-    const users = engine.listUserPresets();
+    const users = host.listUserPresets();
     if (users.length) {
       const g = document.createElement('optgroup');
       g.label = 'User';
@@ -118,10 +118,10 @@ function bootstrapBassSynthApp() {
 
   function loadPresetValue(val) {
     if (!val.startsWith('u:')) {
-      engine.loadPreset(Number(val.slice(2)) || 0);
+      host.loadPreset(Number(val.slice(2)) || 0);
       return;
     }
-    engine.loadUserPreset(val.slice(2)).catch((err) => {
+    host.loadUserPreset(val.slice(2)).catch((err) => {
       syncHeaderControls();
       const msg = err && err.message ? err.message : String(err);
       statusPill.textContent = msg.toUpperCase().slice(0, 64);
@@ -166,7 +166,7 @@ function bootstrapBassSynthApp() {
   initPresetBtn.textContent = 'INIT';
   initPresetBtn.title = 'Init Preset: reset everything to defaults';
   initPresetBtn.addEventListener('click', () => {
-    engine.loadInitPatch();
+    host.loadInitPatch();
   });
   presetBar.appendChild(initPresetBtn);
   headerEl.appendChild(presetBar);
@@ -315,8 +315,8 @@ function bootstrapBassSynthApp() {
   const hdrUndo = mkHdrBtn('hdr-btn hdr-hist hdr-undo', '\u21B6', 'Undo the last synth edit');
   const hdrRedo = mkHdrBtn('hdr-btn hdr-hist hdr-redo', '\u21B7', 'Redo the synth edit');
   const syncHist = () => {
-    const u = engine.undoDepth ? engine.undoDepth() : 0;
-    const r = engine.redoDepth ? engine.redoDepth() : 0;
+    const u = host.undoDepth ? host.undoDepth() : 0;
+    const r = host.redoDepth ? host.redoDepth() : 0;
     hdrUndo.disabled = u === 0;
     hdrRedo.disabled = r === 0;
     hdrUndo.title = u ? 'Undo: ' + u + (u === 1 ? ' synth step' : ' synth steps') : 'Nothing to undo';
@@ -344,8 +344,8 @@ function bootstrapBassSynthApp() {
     b.addEventListener('pointerleave', end);
     b.addEventListener('contextmenu', (e) => e.preventDefault());
   };
-  hdrUndo.addEventListener('click', () => engine.undo());
-  hdrRedo.addEventListener('click', () => engine.redo());
+  hdrUndo.addEventListener('click', () => host.undo());
+  hdrRedo.addEventListener('click', () => host.redo());
   holdTip(hdrUndo);
   holdTip(hdrRedo);
   presetSwitch.append(hdrUndo, hdrRedo);
@@ -384,10 +384,10 @@ function bootstrapBassSynthApp() {
   }
 
   // Instantiate Engine and wire UI
-  const engine = new BassSynthAudioEngine();
-  engine.on('history', syncHist);
-  engine.on('refresh', syncHist);
-  engine.on('preset', syncHist);
+  const host = new WebAudioHost();
+  host.on('history', syncHist);
+  host.on('refresh', syncHist);
+  host.on('preset', syncHist);
   syncHist();
   let synthUi = null;
   let eqUi = null;
@@ -592,7 +592,7 @@ function bootstrapBassSynthApp() {
   });
 
   function syncHeaderStatus(status) {
-    const st = status || engine.getStatus();
+    const st = status || host.getStatus();
     if (st.ready && Date.now() < noticeUntil) {
       statusPill.classList.toggle('is-active', !!st.running);
     } else if (!st.ready) {
@@ -612,13 +612,13 @@ function bootstrapBassSynthApp() {
       brandDot.style.boxShadow = '0 0 8px #75c240';
     }
 
-    const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
+    const playing = host.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
     audioBtn.classList.toggle('is-running', st.running);
     const playingNow = st.running && playing;
     hdrPlay.textContent = playingNow ? '\u25A0' : '\u25B6';
     hdrPlay.setAttribute('aria-label', playingNow ? 'Stop' : 'Play');
     hdrPlay.classList.toggle('is-active', playingNow);
-    const bv = engine.getParam(PARAM_ID.BPM);
+    const bv = host.getParam(PARAM_ID.BPM);
     hdrBpm.textContent = deskBpm.textContent = String(Number.isInteger(bv) ? bv : Math.round(bv * 10) / 10);
     if (!st.running) {
       audioBtn.textContent = '▶ START';
@@ -628,32 +628,32 @@ function bootstrapBassSynthApp() {
   }
 
   function syncHeaderControls() {
-    const st = engine.getStatus();
+    const st = host.getStatus();
     rebuildPresetOptions();
-    const userName = engine.getUserPresetName();
+    const userName = host.getUserPresetName();
     presetSel.value = userName ? 'u:' + userName : 'f:' + (st.presetIndex || 0);
     delPresetBtn.disabled = !userName;
     const selOpt = presetSel.options[presetSel.selectedIndex];
     hdrName.textContent = selOpt ? selOpt.textContent : '';
     hdrName.title = hdrName.textContent;
-    mainSlider.value = String(engine.getParam(PARAM_ID.MASTER_GAIN));
+    mainSlider.value = String(host.getParam(PARAM_ID.MASTER_GAIN));
     syncHeaderStatus(st);
   }
 
   // Header Event Wiring
   prevPresetBtn.addEventListener('click', () => {
-    if (engine.getStatus().ready) stepPreset(-1);
+    if (host.getStatus().ready) stepPreset(-1);
   });
 
   nextPresetBtn.addEventListener('click', () => {
-    if (engine.getStatus().ready) stepPreset(1);
+    if (host.getStatus().ready) stepPreset(1);
   });
 
   hdrPlay.addEventListener('click', () => audioBtn.click());
   hdrPrev.addEventListener('click', () => prevPresetBtn.click());
   hdrNext.addEventListener('click', () => nextPresetBtn.click());
   hdrName.addEventListener('click', () => {
-    if (engine.getStatus().ready) openPresetList();
+    if (host.getStatus().ready) openPresetList();
   });
   [hdrBpm, deskBpm].forEach((b) =>
     b.addEventListener('click', () => {
@@ -662,7 +662,7 @@ function bootstrapBassSynthApp() {
   );
 
   mountRefPresetImport({
-    engine,
+    host,
     presetSel,
     refresh: () => {
       syncHeaderControls();
@@ -671,37 +671,37 @@ function bootstrapBassSynthApp() {
   });
 
   presetSel.addEventListener('change', () => {
-    if (engine.getStatus().ready) loadPresetValue(presetSel.value);
+    if (host.getStatus().ready) loadPresetValue(presetSel.value);
   });
 
   savePresetBtn.addEventListener('click', async () => {
-    if (!engine.getStatus().ready) return;
-    const current = engine.getUserPresetName() || '';
+    if (!host.getStatus().ready) return;
+    const current = host.getUserPresetName() || '';
     const name = window.prompt('Preset name', current || 'My Bass');
     if (name === null) return;
     const clean = name.trim();
     if (!clean) return;
-    const exists = engine.listUserPresets().some((p) => p.name === clean);
+    const exists = host.listUserPresets().some((p) => p.name === clean);
     if (exists && clean !== current && !window.confirm(`Overwrite "${clean}"?`)) return;
     askPersistence();
-    if (!(await engine.saveUserPreset(clean))) {
+    if (!(await host.saveUserPreset(clean))) {
       statusPill.textContent = 'COULD NOT SAVE PRESET';
     }
     syncHeaderControls();
   });
 
   delPresetBtn.addEventListener('click', async () => {
-    const name = engine.getUserPresetName();
+    const name = host.getUserPresetName();
     if (!name || !window.confirm(`Delete user preset "${name}"?`)) return;
-    if (!(await engine.deleteUserPreset(name))) statusPill.textContent = 'COULD NOT DELETE PRESET';
+    if (!(await host.deleteUserPreset(name))) statusPill.textContent = 'COULD NOT DELETE PRESET';
     syncHeaderControls();
   });
 
   audioBtn.addEventListener('click', async () => {
-    if (!engine.getStatus().ready) return;
-    const wasRunning = engine.getStatus().running;
+    if (!host.getStatus().ready) return;
+    const wasRunning = host.getStatus().running;
     try {
-      await engine.ensureRunning();
+      await host.ensureRunning();
     } catch (err) {
       const msg = err && err.message ? err.message : String(err);
       statusPill.textContent = `AUDIO ERROR: ${msg.slice(0, 64)}`;
@@ -710,32 +710,32 @@ function bootstrapBassSynthApp() {
       return;
     }
     if (!wasRunning) {
-      if (engine.getParam(PARAM_ID.PATTERN_PLAY) < 0.5) {
-        engine.setParam(PARAM_ID.PATTERN_PLAY, 1, false);
+      if (host.getParam(PARAM_ID.PATTERN_PLAY) < 0.5) {
+        host.setParam(PARAM_ID.PATTERN_PLAY, 1, false);
       }
     } else {
-      const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
-      engine.setParam(PARAM_ID.PATTERN_PLAY, playing ? 0 : 1, true);
+      const playing = host.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
+      host.setParam(PARAM_ID.PATTERN_PLAY, playing ? 0 : 1, true);
     }
     syncHeaderStatus();
   });
 
   panicBtn.addEventListener('click', () => {
-    engine.allNotesOff();
+    host.allNotesOff();
     if (keyboardUi) keyboardUi.syncAll();
   });
 
   mainSlider.addEventListener('input', () => {
-    engine.setParam(PARAM_ID.MASTER_GAIN, Number(mainSlider.value), false);
+    host.setParam(PARAM_ID.MASTER_GAIN, Number(mainSlider.value), false);
   });
 
   exportBtn.addEventListener('click', async () => {
-    const jsonText = await exportPatchFile(engine);
+    const jsonText = await exportPatchFile(host);
     const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const label = engine.getUserPresetName() || PRESET_NAMES[engine.getStatus().presetIndex || 0] || 'patch';
+    const label = host.getUserPresetName() || PRESET_NAMES[host.getStatus().presetIndex || 0] || 'patch';
     a.download = `${label.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.bass-synth.json`;
     document.body.appendChild(a);
     a.click();
@@ -753,7 +753,7 @@ function bootstrapBassSynthApp() {
     if (!file) return;
     try {
       const text = await file.text();
-      await importPatchFile(engine, text);
+      await importPatchFile(host, text);
     } catch (err) {
       statusPill.textContent = 'INVALID PATCH JSON';
       if (typeof console !== 'undefined' && console.error) {
@@ -766,13 +766,13 @@ function bootstrapBassSynthApp() {
   // Only events that grant user activation can resume an AudioContext (not pointerdown/touchstart on touch).
   const unlockEvents = ['pointerup', 'touchend', 'click', 'keydown'];
   function handleGestureUnlock() {
-    const st = engine.getStatus();
+    const st = host.getStatus();
     if (!st.ready || st.running) return;
-    engine
+    host
       .ensureRunning()
       .then(() => {
         syncHeaderStatus();
-        if (engine.getStatus().running) {
+        if (host.getStatus().running) {
           unlockEvents.forEach((ev) => document.removeEventListener(ev, handleGestureUnlock, true));
         }
       })
@@ -790,21 +790,21 @@ function bootstrapBassSynthApp() {
     (typeof window !== 'undefined' && window.__BASS_SYNTH_WASM_B64__) ||
     '../target/wasm32-unknown-unknown/release/bass_synth_wasm.wasm';
 
-  engine
+  host
     .init(wasmSource)
-    .then(() => openDeviceStore(engine))
+    .then(() => openDeviceStore(host))
     .then(() => {
-      synthUi = mountSynthUi(synthPane, engine);
-      eqUi = mountDynamicEqUi(eqPane, engine, synthUi.modHooks);
-      keyboardUi = mountKeyboardBar(keyboardDock, engine);
-      mountAssetImport({ engine });
+      synthUi = mountSynthUi(synthPane, host);
+      eqUi = mountDynamicEqUi(eqPane, host, synthUi.modHooks);
+      keyboardUi = mountKeyboardBar(keyboardDock, host);
+      mountAssetImport({ host });
       setAssetHandler('refresh', () => {
         syncHeaderControls();
         if (synthUi) synthUi.syncAll();
       });
       const importAssets = (folder) =>
         pickFiles({ multiple: true, folder }).then((files) => {
-          if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.PAGE });
+          if (files.length) importAndReport(host, files, { target: ASSET_TARGET.PAGE });
         });
       assetFilesBtn.addEventListener('click', () => importAssets(false));
       assetFolderBtn.addEventListener('click', () => importAssets(true));
@@ -813,18 +813,18 @@ function bootstrapBassSynthApp() {
       syncHeaderControls();
       mountCardsWhenPhone(() => decoratePhoneCards(synthPane));
 
-      engine.on('preset', () => {
+      host.on('preset', () => {
         syncHeaderControls();
         refreshCardSummaries();
       });
-      engine.on('refresh', () => {
+      host.on('refresh', () => {
         syncHeaderControls();
         refreshCardSummaries();
       });
-      engine.on('status', (st) => {
+      host.on('status', (st) => {
         syncHeaderStatus(st);
       });
-      engine.on('param', (id) => {
+      host.on('param', (id) => {
         scheduleCardSummaries();
         if (id === PARAM_ID.BPM) syncHeaderStatus();
         if (id === PARAM_ID.MASTER_GAIN || id === PARAM_ID.PATTERN_PLAY) {
@@ -837,7 +837,7 @@ function bootstrapBassSynthApp() {
       });
 
       window.__BASS_SYNTH_APP__ = {
-        engine,
+        host,
         synthUi,
         eqUi,
         keyboardUi,
@@ -887,7 +887,7 @@ function bootstrapBassSynthApp() {
       const renderLoop = () => {
         rafId = requestAnimationFrame(renderLoop);
         if (document.hidden) return;
-        const telemetry = engine.getTelemetry();
+        const telemetry = host.getTelemetry();
         if (synthUi && currentView !== 'eq') synthUi.renderFrame(telemetry);
         if (eqUi && currentView !== 'synth') eqUi.renderFrame(telemetry);
         if (keyboardUi) keyboardUi.renderFrame(telemetry);
@@ -902,7 +902,7 @@ function bootstrapBassSynthApp() {
     })
     .catch((err) => {
       const msg = err && err.message ? err.message : String(err);
-      const wasmErr = engine.getStatus().wasmError;
+      const wasmErr = host.getStatus().wasmError;
       const text = wasmErr ? `WebAssembly required: the audio engine failed to load (${wasmErr}).` : `Failed to start: ${msg}`;
       statusPill.textContent = wasmErr ? 'WEBASSEMBLY REQUIRED' : `INIT ERROR: ${msg.slice(0, 64)}`;
       statusPill.title = text;

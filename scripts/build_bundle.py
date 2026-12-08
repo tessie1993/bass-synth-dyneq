@@ -30,7 +30,7 @@ import os
 MODULE_ORDER = [
     "params.js",
     "worklet-code.js",
-    "audio-engine.js",
+    "web-audio.js",
     "file-store.js",
     "asset-import.js",
     "device-store.js",

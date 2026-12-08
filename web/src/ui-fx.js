@@ -1,7 +1,7 @@
 // reference-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
 // per-module displays, mix and level, rack and module presets.
 
-import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, engineLabels, freqToNorm } from './params.js';
+import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, rustLabels, freqToNorm } from './params.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible, mountCardsWhenPhone, knobReadouts } from './ui-shell.js';
@@ -12,15 +12,15 @@ const FXUI_BUS_NAMES = ['MAIN', 'BUS 1', 'BUS 2'];
 const FXUI_USER_KEY = 'bass-synth-fx-rack-presets';
 const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
 // Sync division labels of the engine (crates/dsp/src/labels.rs), filled before the rack mounts
-const FXUI_DIVS = engineLabels('FX_DELAY_DIV');
-const FXUI_PRE_DIVS = engineLabels('FX_PRE_DELAY_DIV');
-const FXUI_RATE_DIVS = engineLabels('FX_RATE_DIV');
-const FXUI_REV_TYPES = engineLabels('FX_REVERB_TYPE');
-const FXUI_COMP_MODES = engineLabels('FX_COMP_MODE');
-const FXUI_MB_MODES = engineLabels('FX_MULTIBAND_MODE');
-const FXUI_CONV_DIVS = engineLabels('FX_CONV_PRE_DELAY_DIV');
+const FXUI_DIVS = rustLabels('FX_DELAY_DIV');
+const FXUI_PRE_DIVS = rustLabels('FX_PRE_DELAY_DIV');
+const FXUI_RATE_DIVS = rustLabels('FX_RATE_DIV');
+const FXUI_REV_TYPES = rustLabels('FX_REVERB_TYPE');
+const FXUI_COMP_MODES = rustLabels('FX_COMP_MODE');
+const FXUI_MB_MODES = rustLabels('FX_MULTIBAND_MODE');
+const FXUI_CONV_DIVS = rustLabels('FX_CONV_PRE_DELAY_DIV');
 // Readout of an FX knob, from the engine (fx_readout)
-const fxuiFmt = (engine, id) => (v) => engine.ruleText('fx_readout', id, v);
+const fxuiFmt = (host, id) => (v) => host.ruleText('fx_readout', id, v);
 // fx_rack_param kinds
 const FXUI_P = { ON: 0, BYPASS: 1, LEVEL: 2, BUS: 3, SPLIT: 4, ORDER: 5 };
 
@@ -277,7 +277,7 @@ function fxuiDrawCurve(g, w, h, color, db, range) {
 const fxuiPoints = (w) => Math.max(2, Math.min(1024, Math.ceil(w / 2) + 1));
 
 const FXUI_DRAW = {
-  dist(g, w, h, get, color, tel, engine) {
+  dist(g, w, h, get, color, tel, host) {
     const half = get(2070) >= 0.5 ? w / 2 : w;
     g.strokeStyle = 'rgba(255,255,255,0.08)';
     g.lineWidth = 1;
@@ -287,7 +287,7 @@ const FXUI_DRAW = {
     g.moveTo(half / 2, 0);
     g.lineTo(half / 2, h);
     g.stroke();
-    const shape = engine.fxCurve(FXUI_CURVE.DIST_SHAPE, Math.max(2, Math.min(1024, Math.ceil(half) + 1)));
+    const shape = host.fxCurve(FXUI_CURVE.DIST_SHAPE, Math.max(2, Math.min(1024, Math.ceil(half) + 1)));
     g.beginPath();
     for (let i = 0; shape && i < shape.length; i++) {
       const y = h / 2 - Math.max(-1, Math.min(1, shape[i])) * (h / 2 - 3);
@@ -302,20 +302,20 @@ const FXUI_DRAW = {
       const fw = w - half - 4;
       g.save();
       g.translate(half + 4, 0);
-      fxuiDrawCurve(g, fw, h, '#ffb09c', engine.fxCurve(FXUI_CURVE.DIST_FILTER, fxuiPoints(fw)), 30);
+      fxuiDrawCurve(g, fw, h, '#ffb09c', host.fxCurve(FXUI_CURVE.DIST_FILTER, fxuiPoints(fw)), 30);
       g.restore();
     }
   },
-  eq(g, w, h, get, color, tel, engine) {
-    fxuiDrawCurve(g, w, h, color, engine.fxCurve(FXUI_CURVE.EQ, fxuiPoints(w)), 20);
+  eq(g, w, h, get, color, tel, host) {
+    fxuiDrawCurve(g, w, h, color, host.fxCurve(FXUI_CURVE.EQ, fxuiPoints(w)), 20);
   },
-  delay(g, w, h, get, color, tel, engine) {
-    fxuiDrawCurve(g, w, h, color, engine.fxCurve(FXUI_CURVE.DELAY_FILTER, fxuiPoints(w)), 24);
+  delay(g, w, h, get, color, tel, host) {
+    fxuiDrawCurve(g, w, h, color, host.fxCurve(FXUI_CURVE.DELAY_FILTER, fxuiPoints(w)), 24);
   },
-  filter(g, w, h, get, color, tel, engine) {
-    fxuiDrawCurve(g, w, h, color, engine.fxCurve(FXUI_CURVE.FILTER, fxuiPoints(w)), 30);
+  filter(g, w, h, get, color, tel, host) {
+    fxuiDrawCurve(g, w, h, color, host.fxCurve(FXUI_CURVE.FILTER, fxuiPoints(w)), 30);
   },
-  comp(g, w, h, get, color, tel, engine) {
+  comp(g, w, h, get, color, tel, host) {
     const thr = get(1461);
     const mw = 12;
     const cw = w - mw - 4;
@@ -329,7 +329,7 @@ const FXUI_DRAW = {
     g.moveTo(px(Math.max(-60, thr)), 0);
     g.lineTo(px(Math.max(-60, thr)), h);
     g.stroke();
-    const curve = engine.fxCurve(FXUI_CURVE.COMP, Math.max(2, Math.min(1024, Math.ceil(cw / 2) + 1)));
+    const curve = host.fxCurve(FXUI_CURVE.COMP, Math.max(2, Math.min(1024, Math.ceil(cw / 2) + 1)));
     g.beginPath();
     for (let i = 0; curve && i < curve.length; i++) {
       const x = px(FXUI_COMP_MIN_DB * (1 - i / (curve.length - 1)));
@@ -372,10 +372,10 @@ const FXUI_DRAW = {
 
 // ctx: { engine, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper, openEq }
 export function mountFxRack(parent, ctx) {
-  const { engine, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper } = ctx;
+  const { host, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper } = ctx;
   const markModDest = ctx.markModDest || ((e) => e);
-  const get = (id) => engine.getParam(id);
-  const rackParams = (kind) => Array.from({ length: FXUI_COUNT }, (_, m) => engine.rule('fx_rack_param', kind, m));
+  const get = (id) => host.getParam(id);
+  const rackParams = (kind) => Array.from({ length: FXUI_COUNT }, (_, m) => host.rule('fx_rack_param', kind, m));
   const onIds = rackParams(FXUI_P.ON);
   const bypassIds = rackParams(FXUI_P.BYPASS);
   const levelIds = rackParams(FXUI_P.LEVEL);
@@ -434,16 +434,16 @@ export function mountFxRack(parent, ctx) {
   bar.appendChild(saveBtn);
   bar.appendChild(rackMenuBtn);
   const bypAll = btn('s2-toggle s2-fxr-bypall', 'BYP ALL', 'Bypass every module of this rack');
-  bypAll.addEventListener('click', () => engine.setParam(2164 + curBus, get(2164 + curBus) >= 0.5 ? 0 : 1, true));
+  bypAll.addEventListener('click', () => host.setParam(2164 + curBus, get(2164 + curBus) >= 0.5 ? 0 : 1, true));
   bar.appendChild(bypAll);
   side.appendChild(bar);
   const factoryBar = mountPresetBar(side, {
     label: 'FACTORY RACKS',
     title: 'FX RACK PRESETS',
-    list: () => engine.listFactoryPresets(0),
+    list: () => host.listFactoryPresets(0),
     apply: (i) => {
       applying = true;
-      engine.applyFactoryPreset(0, i).finally(() => {
+      host.applyFactoryPreset(0, i).finally(() => {
         applying = false;
         curBus = 0;
         presetSel.value = 'custom';
@@ -486,7 +486,7 @@ export function mountFxRack(parent, ctx) {
   const foot = el('div', 's2-fxr-foot');
   foot.appendChild(el('div', 's2-fxr-foot-title', 'OUTPUT'));
   const footKnobs = el('div', 's2-fxr-busknobs');
-  mountParamKnob(footKnobs, 287, { label: 'MONO <', size: 46, color: '#2ba6e1', format: fxuiFmt(engine, 287) });
+  mountParamKnob(footKnobs, 287, { label: 'MONO <', size: 46, color: '#2ba6e1', format: fxuiFmt(host, 287) });
   mountParamKnob(footKnobs, 1431, { label: 'BAND X', size: 46, color: '#2ba6e1' });
   foot.appendChild(footKnobs);
   const eqBtn = btn('s2-toggle is-cyan s2-fxr-eq', 'DYNAMIC EQ →', 'Open Dynamic EQ editor');
@@ -503,7 +503,7 @@ export function mountFxRack(parent, ctx) {
   const inRack = (m) => get(onIds[m]) >= 0.5;
   const busOf = (m) => Math.max(0, Math.min(2, Math.round(get(busIds[m]))));
   // Modules of `bus` in processing order, from the engine (engine_fx_rack_at)
-  const visibleModules = () => engine.fxRackModules(curBus);
+  const visibleModules = () => host.fxRackModules(curBus);
 
   let applying = false;
   function markCustom() {
@@ -549,19 +549,19 @@ export function mountFxRack(parent, ctx) {
 
   // --- rack operations (engine_fx_rack_op on the engine) ---
   function addModule(m) {
-    engine.fxRackOp('add', m, curBus);
+    host.fxRackOp('add', m, curBus);
     syncRack(false);
     const box = boxes[m];
     if (box && box.scrollIntoView) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   function removeModule(m) {
-    engine.fxRackOp('remove', m);
+    host.fxRackOp('remove', m);
   }
   function initModule(m) {
-    engine.fxRackOp('initModule', m);
+    host.fxRackOp('initModule', m);
   }
   function moveModule(m, dir) {
-    engine.fxBusOp(2, m, dir > 0 ? 1 : 0);
+    host.fxBusOp(2, m, dir > 0 ? 1 : 0);
     syncRack(false);
   }
   function openAddMenu(anchor) {
@@ -576,7 +576,7 @@ export function mountFxRack(parent, ctx) {
   rackEmptyAdd.addEventListener('click', () => openAddMenu(rackEmptyAdd));
 
   // --- presets ---
-  const rackIds = engine.ruleIds('fx_rack_ids');
+  const rackIds = host.ruleIds('fx_rack_ids');
   function snapshotRack() {
     const v = {};
     for (let i = 0; i < rackIds.length; i++) v[rackIds[i]] = get(rackIds[i]);
@@ -585,9 +585,9 @@ export function mountFxRack(parent, ctx) {
   function applyValues(values) {
     // The engine's answer to the init arrives after these writes; `applying` covers it
     applying = true;
-    const done = engine.fxRackOp('init');
+    const done = host.fxRackOp('init');
     Object.keys(values).forEach((id) => {
-      if (rackIds.includes(Number(id))) engine.setParam(Number(id), values[id], false);
+      if (rackIds.includes(Number(id))) host.setParam(Number(id), values[id], false);
     });
     done.finally(() => {
       applying = false;
@@ -596,7 +596,7 @@ export function mountFxRack(parent, ctx) {
   }
   function initRack() {
     applying = true;
-    engine.fxRackOp('init').finally(() => {
+    host.fxRackOp('init').finally(() => {
       applying = false;
       curBus = 0;
       syncRack(true);
@@ -645,17 +645,17 @@ export function mountFxRack(parent, ctx) {
     openMenu(rackMenuBtn, `${FXUI_BUS_NAMES[curBus]} rack`, (item, head) => {
       const vis = visibleModules();
       item('Save FX Rack Preset', saveRackPreset);
-      item('Bypass All On / Off', () => engine.fxBusOp(0, curBus), { disabled: !vis.length });
+      item('Bypass All On / Off', () => host.fxBusOp(0, curBus), { disabled: !vis.length });
       item('Cut FX Bus', () => {
         busClipboard = vis.slice();
       }, { disabled: !vis.length });
       item(`Paste FX Bus${busClipboard ? ` (${busClipboard.length})` : ''}`, () => {
-        engine.pushUndo();
-        busClipboard.forEach((m) => engine.setParam(busIds[m], curBus, false));
+        host.pushUndo();
+        busClipboard.forEach((m) => host.setParam(busIds[m], curBus, false));
         busClipboard = null;
         syncRack(false);
       }, { disabled: !busClipboard });
-      item('Clear FX Bus', () => engine.fxBusOp(1, curBus), { disabled: !vis.length });
+      item('Clear FX Bus', () => host.fxBusOp(1, curBus), { disabled: !vis.length });
       const user = fxuiLoadStore(FXUI_USER_KEY);
       if (user.length) head('Delete user preset');
       user.forEach((u, i) => item('× ' + u.name, () => {
@@ -672,12 +672,12 @@ export function mountFxRack(parent, ctx) {
     const d = FXUI_MODULES[m];
     openMenu(anchor, d.name, (item, head, root) => {
       const apply = (vals) => {
-        engine.pushUndo();
-        Object.keys(vals).forEach((id) => engine.setParam(Number(id), vals[id], false));
+        host.pushUndo();
+        Object.keys(vals).forEach((id) => host.setParam(Number(id), vals[id], false));
       };
       const factory = FX_MODULE_PRESET_LIST.filter((p) => p.module === m);
       if (factory.length) head('Factory');
-      factory.forEach((p) => item(p.name, () => engine.fxRackOp('modulePreset', p.index)));
+      factory.forEach((p) => item(p.name, () => host.fxRackOp('modulePreset', p.index)));
       const user = fxuiLoadStore(FXUI_USER_MOD_KEY).filter((u) => u.module === m);
       if (user.length) head('User');
       user.forEach((u) => item(u.name, () => apply(u.values)));
@@ -687,7 +687,7 @@ export function mountFxRack(parent, ctx) {
         if (!name) return;
         const all = fxuiLoadStore(FXUI_USER_MOD_KEY).filter((u) => !(u.module === m && u.name === name));
         const values = {};
-        engine.ruleIds('fx_module_ids', m).forEach((id) => {
+        host.ruleIds('fx_module_ids', m).forEach((id) => {
           values[id] = get(id);
         });
         all.push({ module: m, name, values });
@@ -700,7 +700,7 @@ export function mountFxRack(parent, ctx) {
         const t = btn('s2-toggle' + (busOf(m) === b ? ' is-active' : ''), FXUI_BUS_NAMES[b]);
         t.addEventListener('click', () => {
           closeMenu();
-          engine.setParam(busIds[m], b, true);
+          host.setParam(busIds[m], b, true);
         });
         row.appendChild(t);
       }
@@ -736,7 +736,7 @@ export function mountFxRack(parent, ctx) {
     const b = btn('s2-fxr-byp ' + cls, '', `Bypass ${FX_MODULE_NAMES[m]}`);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
-      engine.setParam(bypassIds[m], get(bypassIds[m]) >= 0.5 ? 0 : 1, true);
+      host.setParam(bypassIds[m], get(bypassIds[m]) >= 0.5 ? 0 : 1, true);
     });
     return markModDest(b, bypassIds[m]);
   }
@@ -748,7 +748,7 @@ export function mountFxRack(parent, ctx) {
     if (kind === 'h') {
       node = el('div', 's2-fxr-group', c[1]);
     } else if (kind === 'k') {
-      const k = mountParamKnob(grid, c[1], { label: c[2], size: 46, color: d.color, format: fxuiFmt(engine, c[1]) });
+      const k = mountParamKnob(grid, c[1], { label: c[2], size: 46, color: d.color, format: fxuiFmt(host, c[1]) });
       node = k.el;
     } else if (kind === 't') {
       node = el('div', 's2-fxr-cell');
@@ -773,7 +773,7 @@ export function mountFxRack(parent, ctx) {
       const seg = el('div', 's2-fxr-seg');
       const bs = c[2].map((name, i) => {
         const b = btn('s2-toggle', name, `${FX_MODULE_NAMES[m]} ${c[3]} ${name}`);
-        b.addEventListener('click', () => engine.setParam(c[1], i, true));
+        b.addEventListener('click', () => host.setParam(c[1], i, true));
         seg.appendChild(b);
         return b;
       });
@@ -795,7 +795,7 @@ export function mountFxRack(parent, ctx) {
       const line = el('div', 's2-fxr-modeline');
       const step = (dir) => {
         const n = c[2].length;
-        engine.setParam(c[1], (Math.round(get(c[1])) + dir + n) % n, true);
+        host.setParam(c[1], (Math.round(get(c[1])) + dir + n) % n, true);
       };
       const prev = btn('s2-step-btn', '◀', `Previous ${FX_MODULE_NAMES[m]} ${c[3].toLowerCase()}`);
       prev.addEventListener('click', () => step(-1));
@@ -878,9 +878,9 @@ export function mountFxRack(parent, ctx) {
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       g.fillStyle = '#12171b';
       g.fillRect(0, 0, w, h);
-      FXUI_DRAW[d.disp](g, w, h, get, d.color, tel || engine.getTelemetry(), engine);
+      FXUI_DRAW[d.disp](g, w, h, get, d.color, tel || host.getTelemetry(), host);
     };
-    const ids = engine.ruleIds('fx_module_ids', m);
+    const ids = host.ruleIds('fx_module_ids', m);
     for (let i = 0; i < ids.length; i++) {
       registerSync(ids[i], () => {
         syncVis();
@@ -1017,7 +1017,7 @@ export function mountFxRack(parent, ctx) {
       const from = visibleModules().indexOf(m);
       const to = idx > from ? idx - 1 : idx;
       if (from < 0 || to === from) return;
-      engine.fxRackOp('move', m, to);
+      host.fxRackOp('move', m, to);
       syncRack(false);
     };
     grip.addEventListener('pointerup', () => end(true));
@@ -1118,7 +1118,7 @@ export function fxuiScSourceName(v) {
 }
 
 // AUDIO / MOD grouped source select writing `paramId`.
-export function fxuiScSourceSelect(engine, registerSync, paramId, label, audio) {
+export function fxuiScSourceSelect(host, registerSync, paramId, label, audio) {
   const sel = document.createElement('select');
   sel.className = 's2-select s2-fxsc-src';
   sel.setAttribute('aria-label', label);
@@ -1135,9 +1135,9 @@ export function fxuiScSourceSelect(engine, registerSync, paramId, label, audio) 
   };
   group('AUDIO', audio);
   group('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && x[1]));
-  sel.addEventListener('change', () => engine.setParam(paramId, Number(sel.value), true));
+  sel.addEventListener('change', () => host.setParam(paramId, Number(sel.value), true));
   const sync = () => {
-    const sv = String(Math.round(engine.getParam(paramId)));
+    const sv = String(Math.round(host.getParam(paramId)));
     if (![...sel.options].some((o) => o.value === sv)) {
       const o = document.createElement('option');
       o.value = sv;
@@ -1154,9 +1154,9 @@ export function fxuiScSourceSelect(engine, registerSync, paramId, label, audio) 
 // Sidechain row of one rack module: SC button with lamp in the module header, collapsible controls
 // and a preview drawn from the engine (curve export + telemetry).
 function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
-  const { engine, registerSync, mountParamKnob, makeSelect, makeToggle } = ctx;
+  const { host, registerSync, mountParamKnob, makeSelect, makeToggle } = ctx;
   const id = (f) => scParam(m, f);
-  const val = (f) => engine.getParam(id(f));
+  const val = (f) => host.getParam(id(f));
   const mode = () => Math.round(val(SC_F.MODE));
   const name = FX_MODULE_NAMES[m];
 
@@ -1187,14 +1187,14 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
   const modeSeg = el('div', 's2-fxr-seg s2-fxsc-mode');
   const modeBtns = SC_MODE_NAMES.map((n, i) => {
     const b = btn('s2-toggle', n.toUpperCase(), `${name} sidechain ${n}`);
-    b.addEventListener('click', () => engine.setParam(id(SC_F.MODE), i, true));
+    b.addEventListener('click', () => host.setParam(id(SC_F.MODE), i, true));
     modeSeg.appendChild(b);
     return b;
   });
   top.appendChild(modeSeg);
   const srcCell = el('label', 's2-fxsc-cell s2-fxsc-srccell');
   srcCell.appendChild(el('span', 'knob-label', 'SOURCE'));
-  srcCell.appendChild(fxuiScSourceSelect(engine, registerSync, id(SC_F.SRC), `${name} sidechain source`, SC_AUDIO_SOURCES));
+  srcCell.appendChild(fxuiScSourceSelect(host, registerSync, id(SC_F.SRC), `${name} sidechain source`, SC_AUDIO_SOURCES));
   top.appendChild(srcCell);
   body.appendChild(top);
 
@@ -1202,7 +1202,7 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
   const tgtSeg = el('div', 's2-fxr-seg s2-fxsc-target');
   const tgtBtns = [...SC_TARGET_NAMES[m], 'Output'].map((n, i) => {
     const b = btn('s2-toggle', n.toUpperCase(), `${name} sidechain target ${n}`);
-    b.addEventListener('click', () => engine.setParam(id(SC_F.TARGET), i, true));
+    b.addEventListener('click', () => host.setParam(id(SC_F.TARGET), i, true));
     tgtSeg.appendChild(b);
     return b;
   });
@@ -1239,7 +1239,7 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
   selCell(SC_F.DURATION, SC_DURATION_NAMES, 'LENGTH');
   selCell(SC_F.SHAPE, SC_SHAPE_NAMES, 'SHAPE');
   FXSC_KNOBS.forEach(([f, label, modes]) => {
-    const k = mountParamKnob(grid, id(f), { label, size: 46, color, format: fxuiFmt(engine, id(f)) });
+    const k = mountParamKnob(grid, id(f), { label, size: 46, color, format: fxuiFmt(host, id(f)) });
     vis.push([k.el, modes]);
   });
   body.appendChild(grid);
@@ -1270,7 +1270,7 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
     vis.forEach(([n, modes]) => {
       n.hidden = !modes.includes(md);
     });
-    curve = md >= 2 && typeof engine.getScCurve === 'function' ? engine.getScCurve(m) : null;
+    curve = md >= 2 && typeof host.getScCurve === 'function' ? host.getScCurve(m) : null;
     api.refreshSummary();
   };
   for (let f = 0; f < 16; f++) registerSync(id(f), sync);

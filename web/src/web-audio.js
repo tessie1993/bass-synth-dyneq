@@ -3,7 +3,7 @@
 // This thread holds a wasm instance without an engine for the stateless tables, file formats, clip banks and the
 // page model (crates/wasm/src/ui.rs), which the worklet's param snapshot feeds.
 
-import { FX_MODULE_NAMES, PRESET_NAMES, TELE, engineIds, engineLayout, installEngineTables } from './params.js';
+import { FX_MODULE_NAMES, PRESET_NAMES, TELE, rustIds, rustLayout, installRustTables } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
@@ -11,17 +11,17 @@ const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 const _AE_USER_WT_KEY = 'bass-synth-user-wt-v1';
 const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
 // Engine op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
-export const LFO_OP = engineIds('LFO_OP');
-const _AE_FX_RACK_OP = engineIds('FX_RACK_OP');
-const _AE_MIDI_EVENT = engineIds('MIDI_EVENT');
-const _AE_COUNT = engineIds('COUNT');
-const _AE_SIZE = engineIds('SIZE');
-const _AE_PARAM_ID = engineIds('PARAM_ID');
+export const LFO_OP = rustIds('LFO_OP');
+const _AE_FX_RACK_OP = rustIds('FX_RACK_OP');
+const _AE_MIDI_EVENT = rustIds('MIDI_EVENT');
+const _AE_COUNT = rustIds('COUNT');
+const _AE_SIZE = rustIds('SIZE');
+const _AE_PARAM_ID = rustIds('PARAM_ID');
 
 // Float records of the engine's buffers, read and written by the field names of their layout (ui_tables.rs).
-const _aeStride = (layout) => engineLayout(layout).length;
+const _aeStride = (layout) => rustLayout(layout).length;
 function _aeRecords(layout, buf, at, count) {
-  const fields = engineLayout(layout);
+  const fields = rustLayout(layout);
   const out = [];
   for (let i = 0; i < count; i++) {
     const rec = {};
@@ -32,7 +32,7 @@ function _aeRecords(layout, buf, at, count) {
   }
   return out;
 }
-const _aeFloats = (layout, rec) => engineLayout(layout).map((f) => Number(rec[f]) || 0);
+const _aeFloats = (layout, rec) => rustLayout(layout).map((f) => Number(rec[f]) || 0);
 
 function _aeDecodeBase64ToBytes(b64Input) {
   const clean = b64Input.includes(',') ? b64Input.split(',').pop() : b64Input;
@@ -86,7 +86,7 @@ function _aeSame(a, b) {
   return true;
 }
 
-export class BassSynthAudioEngine {
+export class WebAudioHost {
   constructor() {
     this._ready = false;
     this._sampleRate = 44100;
@@ -213,7 +213,7 @@ export class BassSynthAudioEngine {
       err.wasmError = this._wasmError;
       throw err;
     }
-    installEngineTables(this._ex);
+    installRustTables(this._ex);
     this._telemetry = new Float32Array(TELE.len);
     this._bandCurves = Array.from({ length: _AE_SIZE.EQ_BANDS }, () => new Float32Array(_AE_SIZE.CURVE_BINS));
     this._rsCurve = new Float32Array(2 * _AE_SIZE.CURVE_BINS);

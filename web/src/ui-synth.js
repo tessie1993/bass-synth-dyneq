@@ -21,7 +21,7 @@ import {
 import {
   PARAM_ID,
   PARAM_META,
-  engineLabels,
+  rustLabels,
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
@@ -74,7 +74,7 @@ import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage }
 import { mountFxRack } from './ui-fx.js';
 import { setCardSummary, knobReadouts, mountBook, mountCardsWhenPhone } from './ui-shell.js';
 
-export function mountSynthUi(container, engine) {
+export function mountSynthUi(container, host) {
   if (!container) throw new Error('mountSynthUi requires a container element');
 
   const root = document.createElement('div');
@@ -84,14 +84,14 @@ export function mountSynthUi(container, engine) {
   container.appendChild(root);
 
   const paramControls = new Map(); // paramId -> Array<() => void> sync callbacks
-  const content = createContentLibrary(engine);
+  const content = createContentLibrary(host);
   window.__BASS_SYNTH_CONTENT__ = content;
   // Imported tables and samples go into an oscillator through the content library
   setAssetHandler('wavetable', (o, entry) => content.select(o, 'wavetable', entry, { audition: false }));
   setAssetHandler('sample', (o, entry) => content.select(o, 'sample', entry, { audition: false }));
   // Sources, destinations, rings and depth handles of the whole page (mod-assign.js)
   const mod = createModAssign({
-    engine,
+    host,
     root,
     matrixOp: (fn, args, opts) => matrixOp(fn, args, opts),
     matrixError: (code) => {
@@ -135,10 +135,10 @@ export function mountSynthUi(container, engine) {
       sel.appendChild(opt);
     }
     sel.addEventListener('change', () => {
-      engine.setParam(id, Number(sel.value), true);
+      host.setParam(id, Number(sel.value), true);
     });
     const sync = () => {
-      sel.value = String(Math.round(engine.getParam(id)));
+      sel.value = String(Math.round(host.getParam(id)));
     };
     registerSync(id, sync);
     sync();
@@ -152,11 +152,11 @@ export function mountSynthUi(container, engine) {
     btn.className = 's2-toggle' + (accentClass ? ' ' + accentClass : '');
     btn.textContent = label;
     btn.addEventListener('click', () => {
-      const cur = engine.getParam(id) >= 0.5 ? 1 : 0;
-      engine.setParam(id, cur ? 0 : 1, true);
+      const cur = host.getParam(id) >= 0.5 ? 1 : 0;
+      host.setParam(id, cur ? 0 : 1, true);
     });
     const sync = () => {
-      const on = engine.getParam(id) >= 0.5;
+      const on = host.getParam(id) >= 0.5;
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     };
@@ -173,11 +173,11 @@ export function mountSynthUi(container, engine) {
     btn.title = title || 'Toggle';
     btn.setAttribute('aria-label', title || 'Toggle');
     btn.addEventListener('click', () => {
-      const cur = engine.getParam(id) >= 0.5 ? 1 : 0;
-      engine.setParam(id, cur ? 0 : 1, true);
+      const cur = host.getParam(id) >= 0.5 ? 1 : 0;
+      host.setParam(id, cur ? 0 : 1, true);
     });
     const sync = () => {
-      const on = engine.getParam(id) >= 0.5;
+      const on = host.getParam(id) >= 0.5;
       btn.classList.toggle('is-on', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     };
@@ -202,15 +202,15 @@ export function mountSynthUi(container, engine) {
     inc.textContent = '+';
 
     dec.addEventListener('click', () => {
-      const cur = Math.round(engine.getParam(id));
-      engine.setParam(id, Math.max(min, cur - 1), true);
+      const cur = Math.round(host.getParam(id));
+      host.setParam(id, Math.max(min, cur - 1), true);
     });
     inc.addEventListener('click', () => {
-      const cur = Math.round(engine.getParam(id));
-      engine.setParam(id, Math.min(max, cur + 1), true);
+      const cur = Math.round(host.getParam(id));
+      host.setParam(id, Math.min(max, cur + 1), true);
     });
     const sync = () => {
-      const v = Math.round(engine.getParam(id));
+      const v = Math.round(host.getParam(id));
       valEl.textContent = (prefix ? prefix + ' ' : '') + v;
     };
     registerSync(id, sync);
@@ -232,13 +232,13 @@ export function mountSynthUi(container, engine) {
   };
   // Resolves with the engine's result once the page has the changed params
   function matrixOp(fn, args, opts) {
-    return engine.matrixOp(fn, args, opts).then((r) => {
+    return host.matrixOp(fn, args, opts).then((r) => {
       if (MATRIX_ERRORS[r]) showMapToast(MATRIX_ERRORS[r]);
       return r;
     });
   }
   function findSlot(src, destId) {
-    return engine.matrixCall('mod_find', [src, destId]);
+    return host.matrixCall('mod_find', [src, destId]);
   }
   function clearSlot(s) {
     matrixOp('mod_clear', [s], { curves: true });
@@ -251,7 +251,7 @@ export function mountSynthUi(container, engine) {
   // Slots of the [slot, other end, bypassed, amount, ...] rows of a source or a destination
   function matrixRows(fn, key) {
     const stride = modRowStride();
-    const b = engine.matrixRead(fn, [key], stride);
+    const b = host.matrixRead(fn, [key], stride);
     const out = [];
     for (let i = 0; i + stride <= b.length; i += stride) out.push(b[i]);
     return out;
@@ -262,7 +262,7 @@ export function mountSynthUi(container, engine) {
     const vals = [];
     for (let k = 0; k < 20; k++) {
       const m = PARAM_META[oscParam(0, k)];
-      vals.push(k === 0 ? engine.getParam(oscParam(o, 0)) : m ? m.default : 0);
+      vals.push(k === 0 ? host.getParam(oscParam(o, 0)) : m ? m.default : 0);
     }
     return vals;
   }
@@ -274,7 +274,7 @@ export function mountSynthUi(container, engine) {
     t.className = 's2-knob-menu-title';
     t.textContent = ['OSC A', 'OSC B', 'OSC C'][o];
     menu.appendChild(t);
-    const locked = engine.isLocked(oscParam(o, 1));
+    const locked = host.isLocked(oscParam(o, 1));
     const item = (label, fn, disabled) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -289,25 +289,25 @@ export function mountSynthUi(container, engine) {
     };
     item(locked ? 'Unlock Module' : 'Lock Module', () => {
       for (let k = 0; k < 20; k++) {
-        if (engine.isLocked(oscParam(o, k)) === locked) engine.toggleLock(oscParam(o, k));
+        if (host.isLocked(oscParam(o, k)) === locked) host.toggleLock(oscParam(o, k));
       }
     });
     item('Init Module', () => {
-      engine.pushUndo();
+      host.pushUndo();
       const vals = oscInitValues(o);
-      for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), vals[k], false);
-      engine.setParam(PARAM_ID.OSC_STACK_BASE + o, 0, false);
-      engine.setParam(PARAM_ID.OSC_WT_SMOOTH_BASE + o, 0, false);
+      for (let k = 1; k < 20; k++) host.setParam(oscParam(o, k), vals[k], false);
+      host.setParam(PARAM_ID.OSC_STACK_BASE + o, 0, false);
+      host.setParam(PARAM_ID.OSC_WT_SMOOTH_BASE + o, 0, false);
       matrixOp('mod_osc_clear', [o], { curves: true });
       syncAll();
     });
     // Asking again right after a copy keeps the Paste item's answer fresh for the next time the menu opens
-    const copy = (mods) => matrixOp('mod_osc_copy', [o, mods]).then(() => engine.matrixCall('mod_osc_clip_full'));
+    const copy = (mods) => matrixOp('mod_osc_copy', [o, mods]).then(() => host.matrixCall('mod_osc_clip_full'));
     item('Copy', () => copy(0));
     item('Copy (w/mods)', () => copy(1));
     item('Paste', () => {
       matrixOp('mod_osc_paste', [o], { undo: true, curves: true });
-    }, engine.matrixCall('mod_osc_clip_full') !== 1);
+    }, host.matrixCall('mod_osc_clip_full') !== 1);
     document.body.appendChild(menu);
     const r = anchor.getBoundingClientRect();
     menu.style.left = Math.max(6, Math.min(window.innerWidth - menu.offsetWidth - 6, r.left)) + 'px';
@@ -447,7 +447,7 @@ export function mountSynthUi(container, engine) {
     const bypId = matrixParam(s, 4);
     const row = popEl('div', 's2-pop-route');
     const sync = () => {
-      row.classList.toggle('is-bypassed', engine.getParam(bypId) >= 0.5);
+      row.classList.toggle('is-bypassed', host.getParam(bypId) >= 0.5);
       row.classList.toggle('is-selected', !!selected);
     };
     row.style.setProperty('--chip-color', color);
@@ -456,7 +456,7 @@ export function mountSynthUi(container, engine) {
     const name = popEl('span', 's2-pop-route-name', label);
     const val = popEl('span', 's2-pop-route-val');
     const showVal = () => {
-      val.textContent = Math.round(engine.getParam(amtId) * 100) + '%';
+      val.textContent = Math.round(host.getParam(amtId) * 100) + '%';
     };
     top.appendChild(dot);
     top.appendChild(name);
@@ -468,13 +468,13 @@ export function mountSynthUi(container, engine) {
     slider.min = '-100';
     slider.max = '100';
     slider.step = '1';
-    slider.value = String(Math.round(engine.getParam(amtId) * 100));
+    slider.value = String(Math.round(host.getParam(amtId) * 100));
     slider.setAttribute('aria-label', `${label} depth`);
     let undoPushed = false;
     slider.addEventListener('input', () => {
-      if (!undoPushed) engine.pushUndo();
+      if (!undoPushed) host.pushUndo();
       undoPushed = true;
-      engine.setParam(amtId, Number(slider.value) / 100, false);
+      host.setParam(amtId, Number(slider.value) / 100, false);
       showVal();
     });
     slider.addEventListener('change', () => {
@@ -483,7 +483,7 @@ export function mountSynthUi(container, engine) {
     const tog = (paramId, onText, offText, aria) => {
       const b = popEl('button', 's2-pop-btn');
       const paint = () => {
-        const on = engine.getParam(paramId) >= 0.5;
+        const on = host.getParam(paramId) >= 0.5;
         b.textContent = on ? onText : offText;
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -491,7 +491,7 @@ export function mountSynthUi(container, engine) {
       b.setAttribute('aria-label', aria);
       b.title = aria;
       b.addEventListener('click', () => {
-        engine.setParam(paramId, engine.getParam(paramId) >= 0.5 ? 0 : 1, true);
+        host.setParam(paramId, host.getParam(paramId) >= 0.5 ? 0 : 1, true);
         paint();
         sync();
       });
@@ -502,7 +502,7 @@ export function mountSynthUi(container, engine) {
     del.setAttribute('aria-label', `Remove ${label}`);
     del.title = `Remove ${label}`;
     del.addEventListener('click', () => {
-      engine.pushUndo();
+      host.pushUndo();
       clearSlot(s);
       rerender();
     });
@@ -518,10 +518,10 @@ export function mountSynthUi(container, engine) {
   }
 
   function slotSrc(s) {
-    return Math.round(engine.getParam(matrixParam(s, 0)));
+    return Math.round(host.getParam(matrixParam(s, 0)));
   }
   function slotDst(s) {
-    return Math.round(engine.getParam(matrixParam(s, 1)));
+    return Math.round(host.getParam(matrixParam(s, 1)));
   }
 
   // Source window: every destination of one source, plus bypass all / remove all
@@ -543,7 +543,7 @@ export function mountSynthUi(container, engine) {
       const dests = popEl('button', 's2-pop-btn s2-pop-wide', 'Destinations…');
       dests.addEventListener('click', () => mod.openDestPicker(src, anchor));
       foot.appendChild(dests);
-      const allByp = slots.length > 0 && slots.every((s) => engine.getParam(matrixParam(s, 4)) >= 0.5);
+      const allByp = slots.length > 0 && slots.every((s) => host.getParam(matrixParam(s, 4)) >= 0.5);
       const byp = popEl('button', 's2-pop-btn s2-pop-wide', allByp ? 'Enable all' : 'Bypass all');
       byp.disabled = !slots.length;
       byp.addEventListener('click', () => {
@@ -579,7 +579,7 @@ export function mountSynthUi(container, engine) {
   );
 
   function midiMapped(id) {
-    return typeof engine.isMidiMapped === 'function' && engine.isMidiMapped(id);
+    return typeof host.isMidiMapped === 'function' && host.isMidiMapped(id);
   }
 
   // Control menu: routings on this control, Mod Source / Aux Source lists, modulator actions, reset, MIDI learn, lock.
@@ -617,10 +617,10 @@ export function mountSynthUi(container, engine) {
       }
       if (view === 'aux' && sel >= 0) {
         const pAux = matrixParam(sel, 5);
-        const cur = Math.round(engine.getParam(pAux));
+        const cur = Math.round(host.getParam(pAux));
         popHead(menu, `Aux Source (${MOD_SOURCE_NAMES[slotSrc(sel)]})`, null, back);
         const set = (src) => {
-          engine.setParam(pAux, src, true);
+          host.setParam(pAux, src, true);
           back();
         };
         popItem(menu, 'None', () => set(0), { checked: cur === 0 });
@@ -666,16 +666,16 @@ export function mountSynthUi(container, engine) {
           matrixPage.reveal(sel);
         }, { disabled: sel < 0 });
         popSep(menu);
-        const selByp = sel >= 0 && engine.getParam(matrixParam(sel, 4)) >= 0.5;
+        const selByp = sel >= 0 && host.getParam(matrixParam(sel, 4)) >= 0.5;
         popItem(menu, 'Bypass Modulator' + selName, () => {
-          engine.setParam(matrixParam(sel, 4), selByp ? 0 : 1, true);
+          host.setParam(matrixParam(sel, 4), selByp ? 0 : 1, true);
           rerender();
         }, { disabled: sel < 0, checked: selByp });
         popItem(menu, 'Reset Depth' + selName, () => {
           matrixOp('mod_depth_reset', [selSrc, id], { undo: true }).then(() => rerender());
         }, { disabled: sel < 0 });
         popItem(menu, 'Remove Modulator' + selName, () => {
-          engine.pushUndo();
+          host.pushUndo();
           clearSlot(sel);
           sel = -1;
           rerender();
@@ -688,40 +688,40 @@ export function mountSynthUi(container, engine) {
       }
       const meta = PARAM_META[id];
       popItem(menu, 'Reset Control', () => {
-        if (meta) engine.setParam(id, meta.default, true);
+        if (meta) host.setParam(id, meta.default, true);
         closeKnobMenu();
-      }, { disabled: !meta || engine.isLocked(id) });
+      }, { disabled: !meta || host.isLocked(id) });
       popItem(menu, 'Enter Value…', () => {
         closeKnobMenu();
         typeParamValue(id);
-      }, { disabled: !meta || engine.isLocked(id) });
+      }, { disabled: !meta || host.isLocked(id) });
       // WT POS: frames of an imported table step as the knob moves unless the oscillator smooths between them
       const wtOsc = [oscParam(0, 6), oscParam(1, 6), oscParam(2, 6)].indexOf(id);
       if (wtOsc >= 0) {
         const smoothId = PARAM_ID.OSC_WT_SMOOTH_BASE + wtOsc;
-        const smoothOn = engine.getParam(smoothId) >= 0.5;
+        const smoothOn = host.getParam(smoothId) >= 0.5;
         const b = popItem(menu, 'Smooth position', () => {
-          engine.setParam(smoothId, smoothOn ? 0 : 1, true);
+          host.setParam(smoothId, smoothOn ? 0 : 1, true);
           rerender();
-        }, { checked: smoothOn, disabled: engine.isLocked(smoothId) });
+        }, { checked: smoothOn, disabled: host.isLocked(smoothId) });
         b.title = 'Blend neighbouring frames of an imported table as WT POS moves, without changing the table';
       }
       popSep(menu);
       popItem(menu, 'MIDI Learn', () => {
-        engine.startMidiLearn(id);
+        host.startMidiLearn(id);
         closeKnobMenu();
         showMapToast(`Move a MIDI knob to control ${modDestName(id)}`);
       });
       if (midiMapped(id)) {
         popItem(menu, 'Clear MIDI Learn', () => {
-          engine.clearMidiLearn(id);
+          host.clearMidiLearn(id);
           closeKnobMenu();
         });
       }
       popItem(menu, 'Lock Parameter', () => {
-        engine.toggleLock(id);
+        host.toggleLock(id);
         rerender();
-      }, { checked: engine.isLocked(id) });
+      }, { checked: host.isLocked(id) });
     });
   }
 
@@ -738,12 +738,12 @@ export function mountSynthUi(container, engine) {
 
   function typeParamValue(id) {
     const meta = PARAM_META[id];
-    if (!meta || engine.isLocked(id)) return;
-    const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, paramEditText(id, engine.getParam(id)));
+    if (!meta || host.isLocked(id)) return;
+    const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, paramEditText(id, host.getParam(id)));
     const v = txt == null ? null : paramParseText(id, txt);
     if (v == null) return;
-    engine.pushUndo();
-    engine.setParam(id, v, true);
+    host.pushUndo();
+    host.setParam(id, v, true);
   }
 
   function mountParamKnob(parent, id, overrides) {
@@ -751,7 +751,7 @@ export function mountSynthUi(container, engine) {
     const k = createKnob(parent, {
       label: (overrides && overrides.label) || (PARAM_META[id] ? PARAM_META[id].name : `P${id}`),
       paramId: id,
-      value: engine.getParam(id),
+      value: host.getParam(id),
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
@@ -760,19 +760,19 @@ export function mountSynthUi(container, engine) {
       },
       onStart: () => {
         if (!startedUndo) {
-          engine.pushUndo();
+          host.pushUndo();
           startedUndo = true;
         }
       },
       onChange: (val) => {
-        engine.setParam(id, val, false);
+        host.setParam(id, val, false);
       },
       onEnd: () => {
         startedUndo = false;
       },
     });
     registerSync(id, () => {
-      k.setValue(engine.getParam(id));
+      k.setValue(host.getParam(id));
     });
     return k;
   }
@@ -917,15 +917,15 @@ export function mountSynthUi(container, engine) {
     sb.className = 's2-shape-btn';
     sb.title = SUB_SHAPE_NAMES[s];
     sb.innerHTML = `<svg viewBox="0 0 24 20" class="s2-shape-svg"><path d="${subSvgPaths[s]}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    sb.addEventListener('click', () => engine.setParam(PARAM_ID.SUB_SHAPE, s, true));
+    sb.addEventListener('click', () => host.setParam(PARAM_ID.SUB_SHAPE, s, true));
     subShapesGrid.appendChild(sb);
     subShapeBtns.push(sb);
   }
   registerSync(PARAM_ID.SUB_SHAPE, () => {
-    const cur = Math.round(engine.getParam(PARAM_ID.SUB_SHAPE));
+    const cur = Math.round(host.getParam(PARAM_ID.SUB_SHAPE));
     subShapeBtns.forEach((b, idx) => b.classList.toggle('is-active', idx === cur));
   });
-  subShapeBtns[Math.round(engine.getParam(PARAM_ID.SUB_SHAPE))]?.classList.add('is-active');
+  subShapeBtns[Math.round(host.getParam(PARAM_ID.SUB_SHAPE))]?.classList.add('is-active');
   subBody.appendChild(subShapesGrid);
 
   const subKnobs = document.createElement('div');
@@ -1012,7 +1012,7 @@ export function mountSynthUi(container, engine) {
     sourceBtn.title = 'Open the content browser';
     sourceBtn.setAttribute('aria-label', `${oscLabels[o]} source browser`);
     sourceBtn.addEventListener('click', () =>
-      Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE ? openInstrumentMenu(engine, o) : openContentBrowser(content, engine, o)
+      Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE ? openInstrumentMenu(host, o) : openContentBrowser(content, host, o)
     );
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
@@ -1038,11 +1038,11 @@ export function mountSynthUi(container, engine) {
     morphBtn.hidden = true;
     morphBtn.addEventListener('click', () => {
       showPopover(morphBtn, (menu) => {
-        const bank = Math.round(engine.getParam(pBank));
-        const cur = engine.getWavetableMorph(bank);
+        const bank = Math.round(host.getParam(pBank));
+        const cur = host.getWavetableMorph(bank);
         popHead(menu, 'Morph frames');
-        const real = engine.getWavetableRealFrames(bank);
-        menu.appendChild(popEl('div', 's2-pop-sub', `${real} frame${real === 1 ? '' : 's'} of its own${cur ? `, played as ${engine.getWavetableView(bank, 0).frames}` : ''}`));
+        const real = host.getWavetableRealFrames(bank);
+        menu.appendChild(popEl('div', 's2-pop-sub', `${real} frame${real === 1 ? '' : 's'} of its own${cur ? `, played as ${host.getWavetableView(bank, 0).frames}` : ''}`));
         WT_MORPH_NAMES.forEach((name, m) => {
           popItem(menu, name, () => {
             closeKnobMenu();
@@ -1065,7 +1065,7 @@ export function mountSynthUi(container, engine) {
 
     card.dataset.assetOsc = String(o);
     const syncBankNames = () => {
-      const m = Math.round(engine.getParam(pMode));
+      const m = Math.round(host.getParam(pMode));
       const names = m === 1 || m === 2 ? SAMPLE_BANK_NAMES : WT_BANK_NAMES;
       for (let i = 0; i < bankSel.options.length; i++) bankSel.options[i].textContent = names[i];
       // A file dropped on the oscillator becomes what it plays: a sample in sample modes, else a wavetable
@@ -1076,8 +1076,8 @@ export function mountSynthUi(container, engine) {
 
     const pSmp = (k) => PARAM_ID.OSC_SAMPLE_BASE + o * PARAM_ID.OSC_SAMPLE_STRIDE + k;
     const syncSource = () => {
-      if (Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE) {
-        instrumentLabel(engine, o).then((lab) => {
+      if (Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE) {
+        instrumentLabel(host, o).then((lab) => {
           sourceBtn.textContent = lab.text;
           sourceBtn.dataset.state = lab.state;
         });
@@ -1107,7 +1107,7 @@ export function mountSynthUi(container, engine) {
       b.textContent = label;
       b.title = title;
       b.addEventListener('click', () => {
-        if (!engine.supportsUserAudio()) {
+        if (!host.supportsUserAudio()) {
           setImportStatus('Audio import is unavailable: the Rust engine did not load', true);
           return;
         }
@@ -1118,13 +1118,13 @@ export function mountSynthUi(container, engine) {
     // Compressed audio the engine does not decode: the browser decodes it into the user sample slot
     const legacySample = (file) =>
       file.arrayBuffer().then((buf) =>
-        engine.loadUserSampleFile(o, buf).then((info) => {
-          engine.pushUndo();
-          const m = Math.round(engine.getParam(pMode));
-          if (m !== 1 && m !== 2) engine.setParam(pMode, 1, false);
-          engine.setParam(pSmp(11), 0, false);
-          engine.setParam(pBank, 4 + o, false);
-          engine.setParam(pEn, 1, false);
+        host.loadUserSampleFile(o, buf).then((info) => {
+          host.pushUndo();
+          const m = Math.round(host.getParam(pMode));
+          if (m !== 1 && m !== 2) host.setParam(pMode, 1, false);
+          host.setParam(pSmp(11), 0, false);
+          host.setParam(pBank, 4 + o, false);
+          host.setParam(pEn, 1, false);
           setImportStatus(`${file.name} · ${info.seconds.toFixed(2)}s loaded as User ${o + 1}`);
           drawOscDisplay();
         })
@@ -1132,7 +1132,7 @@ export function mountSynthUi(container, engine) {
     const runImport = async (files, opts) => {
       if (!files.length) return;
       setImportStatus(`Importing ${files.length === 1 ? files[0].name : `${files.length} files`}…`);
-      const out = await importAndReport(engine, files, { osc: o, ...opts });
+      const out = await importAndReport(host, files, { osc: o, ...opts });
       const compressed = out.results.filter((r) => r.code === 'compressed');
       for (const r of compressed) {
         const file = files.find((f) => f.name === r.path || f.name === r.name);
@@ -1178,7 +1178,7 @@ export function mountSynthUi(container, engine) {
         b.addEventListener('click', () => {
           let split = 0;
           if (mode === WT_MODE_SPLIT) {
-            const parsed = engine.assetsSplitParse(splitInput.value);
+            const parsed = host.assetsSplitParse(splitInput.value);
             if (!parsed.samples) {
               hint.textContent = `"${splitInput.value}" is neither a cycle length from 32 to 9999 samples nor a note name (C3 = MIDI 60)`;
               hint.classList.add('is-error');
@@ -1206,9 +1206,9 @@ export function mountSynthUi(container, engine) {
     };
     impBtn('IMPORT WT', 'Import audio or an image as a wavetable for this oscillator: choose how it is cut into cycles', openTableImport);
     impBtn('FFT', 'Draw the harmonics of the user wavetable', () => {
-      engine.pushUndo();
-      engine.setParam(pMode, 0, false);
-      engine.setParam(pBank, 8, false);
+      host.pushUndo();
+      host.setParam(pMode, 0, false);
+      host.setParam(pBank, 8, false);
       openFftEditor();
     });
     src.appendChild(importBar);
@@ -1241,7 +1241,7 @@ export function mountSynthUi(container, engine) {
     rootInc.className = 's2-step-btn';
     rootInc.textContent = '+';
     rootInc.setAttribute('aria-label', `${oscLabels[o]} sample root up`);
-    const bumpRoot = (d) => engine.setParam(pSmp(7), Math.max(0, Math.min(127, Math.round(engine.getParam(pSmp(7))) + d)), true);
+    const bumpRoot = (d) => host.setParam(pSmp(7), Math.max(0, Math.min(127, Math.round(host.getParam(pSmp(7))) + d)), true);
     rootDec.addEventListener('click', () => bumpRoot(-1));
     rootInc.addEventListener('click', () => bumpRoot(1));
     rootWrap.appendChild(rootDec);
@@ -1249,7 +1249,7 @@ export function mountSynthUi(container, engine) {
     rootWrap.appendChild(rootInc);
     smpBar.appendChild(rootWrap);
     const syncRoot = () => {
-      rootVal.textContent = noteName(engine.getParam(pSmp(7)));
+      rootVal.textContent = noteName(host.getParam(pSmp(7)));
     };
     registerSync(pSmp(7), syncRoot);
     syncRoot();
@@ -1275,11 +1275,11 @@ export function mountSynthUi(container, engine) {
         armed = true;
       });
       inp.addEventListener('input', () => {
-        engine.setParam(pSmp(k), Number(inp.value) / 1000, armed);
+        host.setParam(pSmp(k), Number(inp.value) / 1000, armed);
         armed = false;
       });
       const sync = () => {
-        inp.value = String(Math.round(engine.getParam(pSmp(k)) * 1000));
+        inp.value = String(Math.round(host.getParam(pSmp(k)) * 1000));
       };
       registerSync(pSmp(k), sync);
       sync();
@@ -1290,8 +1290,8 @@ export function mountSynthUi(container, engine) {
     });
     src.appendChild(smpRange);
     const syncSmpBars = () => {
-      const m = Math.round(engine.getParam(pMode));
-      const loop = Math.round(engine.getParam(pSmp(2)));
+      const m = Math.round(host.getParam(pMode));
+      const loop = Math.round(host.getParam(pSmp(2)));
       smpBar.hidden = m !== 1;
       smpRange.hidden = smpBar.hidden || loop === 0;
       rangeInputs.forEach(({ k, cell }) => {
@@ -1310,7 +1310,7 @@ export function mountSynthUi(container, engine) {
     msOverride.title = 'Use these envelope knobs instead of the envelopes in the SFZ file';
     const msSync = makeToggle(pMs(2), 'SYNC', 's2-smp-toggle');
     msSync.title = 'DELAY in tempo divisions';
-    const msDiv = makeSelect(pMs(3), engineLabels('FX_DELAY_DIV'), 's2-smp-loop');
+    const msDiv = makeSelect(pMs(3), rustLabels('FX_DELAY_DIV'), 's2-smp-loop');
     msDiv.setAttribute('aria-label', `${oscLabels[o]} multisample delay division`);
     msBar.append(msOverride, msSync, msDiv);
     const msEnv = document.createElement('div');
@@ -1321,11 +1321,11 @@ export function mountSynthUi(container, engine) {
     [[9, 'VEL TRACK'], [10, 'RAND'], [11, 'TIMBRE']].forEach(([k, label]) => mountParamKnob(msKnobs, pMs(k), { label, size: 38, color: '#75c240' }));
     src.append(msBar, msEnv, msKnobs);
     const syncMs = () => {
-      const on = Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE;
+      const on = Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE;
       msBar.hidden = !on;
-      msEnv.hidden = !on || engine.getParam(pMs(0)) < 0.5;
+      msEnv.hidden = !on || host.getParam(pMs(0)) < 0.5;
       msKnobs.hidden = !on;
-      msDiv.hidden = engine.getParam(pMs(2)) < 0.5;
+      msDiv.hidden = host.getParam(pMs(2)) < 0.5;
     };
     [pMode, pMs(0), pMs(2)].forEach((id) => registerSync(id, syncMs));
     syncMs();
@@ -1352,8 +1352,8 @@ export function mountSynthUi(container, engine) {
       input.max = String(max);
       input.step = String(step);
       input.className = 's2-num-input';
-      input.addEventListener('change', () => engine.setParam(id, Number(input.value) || 0, true));
-      const sync = () => (input.value = engine.getParam(id).toFixed(digits));
+      input.addEventListener('change', () => host.setParam(id, Number(input.value) || 0, true));
+      const sync = () => (input.value = host.getParam(id).toFixed(digits));
       registerSync(id, sync);
       sync();
       cell.appendChild(input);
@@ -1384,8 +1384,8 @@ export function mountSynthUi(container, engine) {
     wtWrap.appendChild(wtBadge);
     src.appendChild(wtWrap);
     // Multisample: the display the Rust side lays out; a tap switches between zone map and waveform
-    const isMs = () => Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE;
-    const msView = createInstrumentView(engine, o, wtCanvas.width, wtCanvas.height, () => drawOscDisplay(), () => isMs() && card.isConnected);
+    const isMs = () => Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE;
+    const msView = createInstrumentView(host, o, wtCanvas.width, wtCanvas.height, () => drawOscDisplay(), () => isMs() && card.isConnected);
     wtCanvas.addEventListener('click', () => {
       if (isMs()) msView.toggleWave();
     });
@@ -1423,11 +1423,11 @@ export function mountSynthUi(container, engine) {
       ctx.lineTo(w * 0.5, h);
       ctx.stroke();
 
-      const mode = Math.round(engine.getParam(pMode));
-      const bank = Math.round(engine.getParam(pBank));
-      const wtPos = engine.getParam(pWtPos);
-      const enabled = engine.getParam(pEn) >= 0.5;
-      const view = engine.getWavetableView(bank, wtPos);
+      const mode = Math.round(host.getParam(pMode));
+      const bank = Math.round(host.getParam(pBank));
+      const wtPos = host.getParam(pWtPos);
+      const enabled = host.getParam(pEn) >= 0.5;
+      const view = host.getWavetableView(bank, wtPos);
       const frameCount = view.frames;
       const activeFrame = view.current;
 
@@ -1447,7 +1447,7 @@ export function mountSynthUi(container, engine) {
         return;
       }
 
-      const userPcm = (mode === 1 || mode === 2) && bank >= 4 && bank <= 7 ? engine.getUserSample(bank - 4) : null;
+      const userPcm = (mode === 1 || mode === 2) && bank >= 4 && bank <= 7 ? host.getUserSample(bank - 4) : null;
       if (userPcm) {
         ctx.strokeStyle = '#75c240';
         ctx.lineWidth = 1;
@@ -1466,10 +1466,10 @@ export function mountSynthUi(container, engine) {
           ctx.lineTo(8 + x, h * 0.5 - lo * (h * 0.42) + 1);
         }
         ctx.stroke();
-        const loopMode = Math.round(engine.getParam(pSmp(2)));
+        const loopMode = Math.round(host.getParam(pSmp(2)));
         if (mode === 1 && loopMode !== 0) {
           const mark = (k, color, text, top) => {
-            const mx = 8 + engine.getParam(pSmp(k)) * (w - 16);
+            const mx = 8 + host.getParam(pSmp(k)) * (w - 16);
             ctx.strokeStyle = color;
             ctx.lineWidth = 2;
             ctx.beginPath();
@@ -1523,7 +1523,7 @@ export function mountSynthUi(container, engine) {
         const slices = view.draw.length;
         for (let i = slices - 1; i >= 0; i--) {
           const f = view.draw[i];
-          const samples = engine.getWavetablePreview(bank, f);
+          const samples = host.getWavetablePreview(bank, f);
           const depth = slices > 1 ? i / (slices - 1) : 0;
           const xOff = 12 + depth * 28;
           const yBase = h * 0.64 - depth * 32;
@@ -1544,7 +1544,7 @@ export function mountSynthUi(container, engine) {
         }
       } else {
         // 2D crisp waveform
-        const samples = engine.getWavetablePreview(bank, activeFrame);
+        const samples = host.getWavetablePreview(bank, activeFrame);
         ctx.beginPath();
         for (let i = 0; i < samples.length; i++) {
           const x = 6 + (i / (samples.length - 1)) * (w - 12);
@@ -1583,8 +1583,8 @@ export function mountSynthUi(container, engine) {
       e.preventDefault();
       wtDrag = true;
       wtStartY = e.clientY;
-      wtStartPos = engine.getParam(pWtPos);
-      engine.pushUndo();
+      wtStartPos = host.getParam(pWtPos);
+      host.pushUndo();
       try {
         wtCanvas.setPointerCapture(e.pointerId);
       } catch (_) {}
@@ -1592,7 +1592,7 @@ export function mountSynthUi(container, engine) {
     wtCanvas.addEventListener('pointermove', (e) => {
       if (!wtDrag) return;
       const next = Math.max(0, Math.min(1, wtStartPos + (wtStartY - e.clientY) / 100));
-      engine.setParam(pWtPos, next, false);
+      host.setParam(pWtPos, next, false);
     });
     const endWtDrag = (e) => {
       if (!wtDrag) return;
@@ -1722,7 +1722,7 @@ export function mountSynthUi(container, engine) {
     imp.addEventListener('click', () => {
       closeActiveSheet();
       pickFiles({ accept: ASSET_ACCEPT.audio, multiple: true }).then((files) => {
-        if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.NOISE });
+        if (files.length) importAndReport(host, files, { target: ASSET_TARGET.NOISE });
       });
     });
     box.appendChild(imp);
@@ -1742,7 +1742,7 @@ export function mountSynthUi(container, engine) {
       pick.textContent = `${e.name} · ${e.channels === 2 ? 'stereo' : 'mono'}`;
       pick.addEventListener('click', () => {
         closeActiveSheet();
-        useNoise(engine, e.id);
+        useNoise(host, e.id);
       });
       const del = document.createElement('button');
       del.type = 'button';
@@ -1762,7 +1762,7 @@ export function mountSynthUi(container, engine) {
     openSheet({ title: 'NOISE SAMPLES', content: box });
   };
   noiseSmpBtn.addEventListener('click', () => {
-    if (!engine.supportsUserAudio()) return;
+    if (!host.supportsUserAudio()) return;
     openNoiseSamples();
   });
   onAssetChange((kind) => {
@@ -1782,7 +1782,7 @@ export function mountSynthUi(container, engine) {
   // --- FILTER PANEL, MIX PAGE, MATRIX PAGE (ui-pages.js) ---
   let bulkSync = false;
   const pageCtx = {
-    engine,
+    host,
     registerSync,
     makeSelect,
     makeToggle,
@@ -1806,7 +1806,7 @@ export function mountSynthUi(container, engine) {
   let soundBook = null;
   mountCardsWhenPhone(() => {
     if (soundBook) return;
-    const on = (id) => () => engine.getParam(id) >= 0.5;
+    const on = (id) => () => host.getParam(id) >= 0.5;
     const f1 = buildFilterPanel(pageCtx, { only: 0 });
     const f2 = buildFilterPanel(pageCtx, { only: 1 });
     const route = buildFilterRoutePage(pageCtx);
@@ -1925,32 +1925,32 @@ export function mountSynthUi(container, engine) {
     let dragPos = null;
     const k = createKnob(parent, {
       label: ENV_KNOB_LABELS[f],
-      value: engine.envKnobGet(e, f),
+      value: host.envKnobGet(e, f),
       size: 42,
       color: f >= 6 ? '#8bcaf3' : '#2ba6e1',
-      format: (pos) => engine.envKnobReadout(e, f, pos, envLevelDb),
+      format: (pos) => host.envKnobReadout(e, f, pos, envLevelDb),
       modAssign: {
-        onLongPress: (anchor) => openKnobMenu(engine.envKnobParam(e, f), anchor),
-        onTypeValue: () => typeParamValue(engine.envKnobParam(e, f)),
+        onLongPress: (anchor) => openKnobMenu(host.envKnobParam(e, f), anchor),
+        onTypeValue: () => typeParamValue(host.envKnobParam(e, f)),
       },
       onStart: () => {
         if (!startedUndo) {
-          engine.pushUndo();
+          host.pushUndo();
           startedUndo = true;
         }
       },
       onChange: (pos) => {
         dragPos = pos;
-        engine.envKnobSet(e, f, pos);
+        host.envKnobSet(e, f, pos);
       },
       onEnd: () => {
         startedUndo = false;
         dragPos = null;
       },
     });
-    envKnobs.push(() => k.setValue(dragPos == null ? engine.envKnobGet(e, f) : dragPos));
+    envKnobs.push(() => k.setValue(dragPos == null ? host.envKnobGet(e, f) : dragPos));
     // Asked now so the first drag already knows which param the knob writes
-    engine.envKnobParam(e, f);
+    host.envKnobParam(e, f);
     const id = envParam(e, f);
     if (f < 6) {
       // Ring offsets are knob fractions of the param; the engine places them on this knob (BPM note values too)
@@ -1958,8 +1958,8 @@ export function mountSynthUi(container, engine) {
         el: k.el,
         setModulation(ring, color) {
           if (!ring) return k.setModulation(null, color);
-          const base = engine.envKnobGet(e, f);
-          const at = (o) => (Number.isFinite(o) && o !== 0 ? engine.envKnobModPos(e, f, o) - base : o);
+          const base = host.envKnobGet(e, f);
+          const at = (o) => (Number.isFinite(o) && o !== 0 ? host.envKnobModPos(e, f, o) - base : o);
           k.setModulation({ ...ring, lo: at(ring.lo), hi: at(ring.hi), cur: at(ring.cur), olo: at(ring.olo), ohi: at(ring.ohi) }, color);
         },
         setModHandle: k.setModHandle,
@@ -1990,11 +1990,11 @@ export function mountSynthUi(container, engine) {
     bpm.className = 's2-toggle is-cyan';
     bpm.title = 'BPM: times follow the tempo as note values; switching snaps each time to the nearest one';
     bpm.addEventListener('click', () => {
-      engine.pushUndo();
-      engine.envSetBpm(e, engine.getParam(envBpmId(e)) < 0.5);
+      host.pushUndo();
+      host.envSetBpm(e, host.getParam(envBpmId(e)) < 0.5);
     });
     const bpmSync = () => {
-      const on = engine.getParam(envBpmId(e)) >= 0.5;
+      const on = host.getParam(envBpmId(e)) >= 0.5;
       bpm.textContent = on ? 'BPM' : 'MS';
       bpm.classList.toggle('is-active', on);
       bpm.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -2029,7 +2029,7 @@ export function mountSynthUi(container, engine) {
     }
     if (envCanvas.offsetParent === null) return;
     const ctx = envCanvas.getContext('2d');
-    const d = engine.envGraph(activeEnvIdx, envBeatGrid, envView());
+    const d = host.envGraph(activeEnvIdx, envBeatGrid, envView());
     if (!ctx || !d || d.length < G_POLY) return;
     const g = envGeom();
     const w = envCanvas.width;
@@ -2054,7 +2054,7 @@ export function mountSynthUi(container, engine) {
       }
     };
     if (activeEnvIdx > 0) {
-      const amp = engine.envGraph(0, envBeatGrid, envView());
+      const amp = host.envGraph(0, envBeatGrid, envView());
       if (amp && amp.length >= G_POLY) {
         poly(amp, amp[2] / d[2]);
         ctx.strokeStyle = 'rgba(200, 210, 220, 0.25)';
@@ -2084,8 +2084,8 @@ export function mountSynthUi(container, engine) {
       ctx.fillRect(x - 3, y - 3, 6, 6);
     }
     const tags = [];
-    if (engine.getParam(envBpmId(activeEnvIdx)) >= 0.5) tags.push('BPM');
-    if (engine.getParam(envParam(activeEnvIdx, 7)) >= 0.5) tags.push('LOOP');
+    if (host.getParam(envBpmId(activeEnvIdx)) >= 0.5) tags.push('BPM');
+    if (host.getParam(envParam(activeEnvIdx, 7)) >= 0.5) tags.push('LOOP');
     if (envBeatGrid) tags.push('BEATS');
     ctx.fillStyle = 'rgba(238, 253, 255, 0.6)';
     ctx.font = '9px sans-serif';
@@ -2110,7 +2110,7 @@ export function mountSynthUi(container, engine) {
     return [((ev.clientX - r.left) * envCanvas.width) / r.width, ((ev.clientY - r.top) * envCanvas.height) / r.height];
   };
   const envHandleAt = (ev) => {
-    const d = engine.envGraph(activeEnvIdx, envBeatGrid, envView());
+    const d = host.envGraph(activeEnvIdx, envBeatGrid, envView());
     if (!d || d.length < G_POLY) return -1;
     const g = envGeom();
     const [px, py] = envPointer(ev);
@@ -2132,13 +2132,13 @@ export function mountSynthUi(container, engine) {
     }
     ev.preventDefault();
     envDrag = i;
-    engine.pushUndo();
+    host.pushUndo();
     envCanvas.setPointerCapture(ev.pointerId);
   });
   envCanvas.addEventListener('pointermove', (ev) => {
     if (ev.pointerType === 'touch') return;
     if (envZoomDrag) {
-      engine.envZoom(activeEnvIdx, envZoomDrag.view, envZoomDrag.y - ev.clientY).then((ms) => {
+      host.envZoom(activeEnvIdx, envZoomDrag.view, envZoomDrag.y - ev.clientY).then((ms) => {
         envViewMs = ms;
         drawEnvCanvas();
       });
@@ -2155,7 +2155,7 @@ export function mountSynthUi(container, engine) {
     }
     const g = envGeom();
     const level = (g.yBot - envPointer(ev)[1]) / (g.yBot - g.yTop);
-    engine.envCurveSet(envCurveId(activeEnvIdx, envDrag), activeEnvIdx, envDrag, level);
+    host.envCurveSet(envCurveId(activeEnvIdx, envDrag), activeEnvIdx, envDrag, level);
     drawEnvCanvas();
   });
   const envDragEnd = () => {
@@ -2170,8 +2170,8 @@ export function mountSynthUi(container, engine) {
     const i = envHandleAt(ev);
     if (i < 0) return;
     const id = envCurveId(activeEnvIdx, i);
-    engine.pushUndo();
-    engine.setParam(id, PARAM_META[id].default, true);
+    host.pushUndo();
+    host.setParam(id, PARAM_META[id].default, true);
   });
   envCanvas.addEventListener('contextmenu', (ev) => {
     ev.preventDefault();
@@ -2183,11 +2183,11 @@ export function mountSynthUi(container, engine) {
         menu,
         'Legato Inverted',
         () => {
-          engine.pushUndo();
-          engine.setParam(inv, engine.getParam(inv) >= 0.5 ? 0 : 1, true);
+          host.pushUndo();
+          host.setParam(inv, host.getParam(inv) >= 0.5 ? 0 : 1, true);
           rerender();
         },
-        { checked: engine.getParam(inv) >= 0.5 }
+        { checked: host.getParam(inv) >= 0.5 }
       );
       popItem(
         menu,
@@ -2233,7 +2233,7 @@ export function mountSynthUi(container, engine) {
   drawEnvCanvas();
 
   // --- LFO 1-10 PANEL ---
-  const lfoPanel = mountLfoPanel({ engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource });
+  const lfoPanel = mountLfoPanel({ host, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource });
   const lfoCard = lfoPanel.el;
   const drawLfoCanvas = lfoPanel.draw;
   modRow.appendChild(lfoCard);
@@ -2260,7 +2260,7 @@ export function mountSynthUi(container, engine) {
 
   // --- FFT / HARMONIC WAVETABLE EDITOR ---
   const FFT_BINS = 32;
-  const savedHarm = engine.getUserWavetableHarmonics();
+  const savedHarm = host.getUserWavetableHarmonics();
   const harmA = new Float32Array(FFT_BINS);
   const harmB = new Float32Array(FFT_BINS);
   if (savedHarm) {
@@ -2272,7 +2272,7 @@ export function mountSynthUi(container, engine) {
     harmA.set(harmonicFill(HARMONIC_SHAPES.indexOf('SAW'), 0));
     harmB.set(harmonicFill(HARMONIC_SHAPES.indexOf('SQUARE'), 0));
   }
-  if (savedHarm && engine.supportsUserAudio()) engine.setUserWavetableHarmonics(harmA, harmB);
+  if (savedHarm && host.supportsUserAudio()) host.setUserWavetableHarmonics(harmA, harmB);
   let fftOverlay = null;
   function openFftEditor() {
     if (fftOverlay) fftOverlay.remove();
@@ -2282,7 +2282,7 @@ export function mountSynthUi(container, engine) {
     box.className = 's2-overlay-box';
     box.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">WAVETABLE FFT EDITOR · USER BANK</span></div>';
     const apply = () => {
-      engine.setUserWavetableHarmonics(harmA, harmB);
+      host.setUserWavetableHarmonics(harmA, harmB);
       for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     };
     const canvases = [];
@@ -2433,7 +2433,7 @@ export function mountSynthUi(container, engine) {
     takeCount++;
     takesEmpty.style.display = 'none';
     const sec = audio.l.length / audio.sampleRate;
-    const blob = engine.encodeWav(audio.l, audio.r, audio.sampleRate);
+    const blob = host.encodeWav(audio.l, audio.r, audio.sampleRate);
     const url = URL.createObjectURL(blob);
     const row = document.createElement('div');
     row.className = 's2-take';
@@ -2497,11 +2497,11 @@ export function mountSynthUi(container, engine) {
   }
   let recTimer = null;
   recBtn.addEventListener('click', () => {
-    if (engine.isRecording()) {
+    if (host.isRecording()) {
       clearInterval(recTimer);
       recBtn.classList.remove('is-active');
       recBtn.textContent = '● REC';
-      engine
+      host
         .stopRecording()
         .then((take) => {
           addTake('Take', take);
@@ -2512,14 +2512,14 @@ export function mountSynthUi(container, engine) {
         });
       return;
     }
-    engine
+    host
       .startRecording()
       .then(() => {
         recBtn.classList.add('is-active');
         recBtn.textContent = '■ STOP';
         recStatus.textContent = 'Recording the synth output…';
         recTimer = setInterval(() => {
-          recTime.textContent = fmtTime(engine.getRecordingSeconds());
+          recTime.textContent = fmtTime(host.getRecordingSeconds());
         }, 100);
       })
       .catch((err) => {
@@ -2599,8 +2599,8 @@ export function mountSynthUi(container, engine) {
       const dockBtn = glTuneDock(`[aria-label="Transpose ${dir > 0 ? 'up' : 'down'}"]`);
       if (dockBtn) dockBtn.click();
       else {
-        const cur = engine.getKeyboardTuning().transpose;
-        engine.setKeyboardTuning({ transpose: Math.max(-24, Math.min(24, cur + dir)) });
+        const cur = host.getKeyboardTuning().transpose;
+        host.setKeyboardTuning({ transpose: Math.max(-24, Math.min(24, cur + dir)) });
       }
       syncGlTune();
     });
@@ -2620,7 +2620,7 @@ export function mountSynthUi(container, engine) {
         dockSel.value = sel.value;
         dockSel.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
-        engine.setKeyboardTuning({ [prop]: Number(sel.value) });
+        host.setKeyboardTuning({ [prop]: Number(sel.value) });
       }
       syncGlTune();
     });
@@ -2631,7 +2631,7 @@ export function mountSynthUi(container, engine) {
   glField(glTuning, 'KEY', glKeySel);
   glField(glTuning, 'SCALE', glScaleSel);
   function syncGlTune() {
-    const t = engine.getKeyboardTuning();
+    const t = host.getKeyboardTuning();
     glTrVal.textContent = (t.transpose > 0 ? '+' : '') + t.transpose;
     const pairs = [[glKeySel, 'Key', t.key], [glScaleSel, 'Scale', t.scale]];
     for (let i = 0; i < pairs.length; i++) {
@@ -2744,7 +2744,7 @@ export function mountSynthUi(container, engine) {
 
     let modRange = null;
     const render = () => {
-      const v = engine.getParam(id);
+      const v = host.getParam(id);
       const t = toNorm(v);
       const anchor = bipolar ? toNorm(0) : 0;
       fill.style.left = Math.min(anchor, t) * 100 + '%';
@@ -2791,8 +2791,8 @@ export function mountSynthUi(container, engine) {
         e.preventDefault();
         endDrag();
         lastTap = 0;
-        engine.pushUndo();
-        engine.setParam(id, meta.default, false);
+        host.pushUndo();
+        host.setParam(id, meta.default, false);
         render();
         return;
       }
@@ -2800,7 +2800,7 @@ export function mountSynthUi(container, engine) {
         pid: e.pointerId,
         x: e.clientX,
         w: track.clientWidth || 1,
-        norm: toNorm(engine.getParam(id)),
+        norm: toNorm(host.getParam(id)),
         moved: false,
       };
       try {
@@ -2822,12 +2822,12 @@ export function mountSynthUi(container, engine) {
         if (Math.abs(dx) < 4) return;
         drag.moved = true;
         clearPress();
-        engine.pushUndo();
+        host.pushUndo();
         track.classList.add('is-dragging');
       }
       e.preventDefault();
       const d = dx / (drag.w * (e.shiftKey ? 5 : 1));
-      engine.setParam(id, fromNorm(drag.norm + d), false);
+      host.setParam(id, fromNorm(drag.norm + d), false);
       render();
     });
     track.addEventListener('pointerup', endDrag);
@@ -2842,7 +2842,7 @@ export function mountSynthUi(container, engine) {
       const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
       if (!dir) return;
       e.preventDefault();
-      engine.setParam(id, fromNorm(toNorm(engine.getParam(id)) + dir * (e.shiftKey ? 0.002 : 0.02)), true);
+      host.setParam(id, fromNorm(toNorm(host.getParam(id)) + dir * (e.shiftKey ? 0.002 : 0.02)), true);
       render();
     });
 
@@ -2865,7 +2865,7 @@ export function mountSynthUi(container, engine) {
   pageRow.appendChild(mixPage.el);
 
   // --- ARP + CLIP (the reference synth modules) ---
-  seqUi = createSeqContext(pageRow, engine, { mountParamKnob });
+  seqUi = createSeqContext(pageRow, host, { mountParamKnob });
   mountArpUi(seqUi);
   mountClipUi(seqUi);
   // the page's own ARP / CLIP tabs keep the nav subtab on the same screen
@@ -2874,7 +2874,7 @@ export function mountSynthUi(container, engine) {
     setSubTab(mode);
   };
   seqUi.start();
-  mountLibrary(seqUi, engine);
+  mountLibrary(seqUi, host);
 
   // ==========================================================
   // ROW 3: FX RACK + LIVE OSCILLOSCOPE + 12-SLOT MOD MATRIX
@@ -2885,7 +2885,7 @@ export function mountSynthUi(container, engine) {
 
   // --- FX RACK + SCOPE (see ui-fx.js) ---
   const fxRack = mountFxRack(lowerRow, {
-    engine,
+    host,
     registerSync,
     mountParamKnob,
     makeSelect,
@@ -2938,12 +2938,12 @@ export function mountSynthUi(container, engine) {
   const updateKnobModRings = mod.refresh;
 
   // Folded-header summaries: on/off, the engine's names for the chosen modes and the engine's readouts
-  const onOff = (id) => (engine.getParam(id) >= 0.5 ? 'ON' : 'OFF');
-  const nameOf = (names, id) => names[Math.round(engine.getParam(id))] || '';
-  const ro = (id, style) => paramReadout(id, engine.getParam(id), style == null ? READOUT.KNOB : style);
+  const onOff = (id) => (host.getParam(id) >= 0.5 ? 'ON' : 'OFF');
+  const nameOf = (names, id) => names[Math.round(host.getParam(id))] || '';
+  const ro = (id, style) => paramReadout(id, host.getParam(id), style == null ? READOUT.KNOB : style);
   const join = (parts) => parts.filter(Boolean).join(' · ');
   setCardSummary(subCard, () =>
-    join([onOff(PARAM_ID.SUB_ENABLED), nameOf(OSC_ROUTE_NAMES, PARAM_ID.SUB_ROUTE), `OCT ${Math.round(engine.getParam(PARAM_ID.SUB_OCTAVE))}`, nameOf(SUB_SHAPE_NAMES, PARAM_ID.SUB_SHAPE), `LVL ${ro(PARAM_ID.SUB_LEVEL)}`])
+    join([onOff(PARAM_ID.SUB_ENABLED), nameOf(OSC_ROUTE_NAMES, PARAM_ID.SUB_ROUTE), `OCT ${Math.round(host.getParam(PARAM_ID.SUB_OCTAVE))}`, nameOf(SUB_SHAPE_NAMES, PARAM_ID.SUB_SHAPE), `LVL ${ro(PARAM_ID.SUB_LEVEL)}`])
   );
   oscCards.forEach((card, o) =>
     setCardSummary(card, () =>
@@ -2955,19 +2955,19 @@ export function mountSynthUi(container, engine) {
   );
   setCardSummary(macroCard, () => join(knobReadouts(macroGrid)));
   setCardSummary(envCard, () =>
-    join([`ENV ${activeEnvIdx + 1}`].concat([0, 2, 3, 4].map((f) => `${ENV_KNOB_LABELS[f]} ${engine.envKnobReadout(activeEnvIdx, f, engine.envKnobGet(activeEnvIdx, f), envLevelDb)}`)))
+    join([`ENV ${activeEnvIdx + 1}`].concat([0, 2, 3, 4].map((f) => `${ENV_KNOB_LABELS[f]} ${host.envKnobReadout(activeEnvIdx, f, host.envKnobGet(activeEnvIdx, f), envLevelDb)}`)))
   );
   setCardSummary(voiceCard, () =>
-    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : 'POLY', engine.getParam(PARAM_ID.LEGATO) >= 0.5 ? 'LEGATO' : '', `PORTA ${ro(PARAM_ID.GLIDE_MS)}`])
+    join([host.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : 'POLY', host.getParam(PARAM_ID.LEGATO) >= 0.5 ? 'LEGATO' : '', `PORTA ${ro(PARAM_ID.GLIDE_MS)}`])
   );
   setCardSummary(glVoicing.parentNode, () =>
-    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : `POLY ${ro(PARAM_ID.POLY, READOUT.FADER)}`, `PORTA ${ro(PARAM_ID.GLIDE_MS, READOUT.FADER)}`, nameOf(STEAL_PRIORITY_NAMES, PARAM_ID.STEAL_PRIORITY)])
+    join([host.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : `POLY ${ro(PARAM_ID.POLY, READOUT.FADER)}`, `PORTA ${ro(PARAM_ID.GLIDE_MS, READOUT.FADER)}`, nameOf(STEAL_PRIORITY_NAMES, PARAM_ID.STEAL_PRIORITY)])
   );
   setCardSummary(glTuning.parentNode, () => {
     const opt = (sel) => (sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : '');
     return join([`TRANSPOSE ${glTrVal.textContent}`, opt(glKeySel), opt(glScaleSel)]);
   });
-  setCardSummary(glUnison.parentNode, () => join([0, 1, 2].map((o) => `${'ABC'[o]} ×${Math.round(engine.getParam(oscParam(o, 7)))}`)));
+  setCardSummary(glUnison.parentNode, () => join([0, 1, 2].map((o) => `${'ABC'[o]} ×${Math.round(host.getParam(oscParam(o, 7)))}`)));
   setCardSummary(glMaster.parentNode, () => join([`MAIN ${ro(PARAM_ID.MASTER_GAIN, READOUT.FADER)}`, ro(PARAM_ID.BPM, READOUT.FADER)]));
 
   function syncAll() {
@@ -2990,7 +2990,7 @@ export function mountSynthUi(container, engine) {
   }
 
   function renderFrame(telemetry) {
-    const t = telemetry || engine.getTelemetry();
+    const t = telemetry || host.getTelemetry();
     drawEnvCanvas(t);
     drawLfoCanvas(t);
     drawScope(t);
@@ -2999,7 +2999,7 @@ export function mountSynthUi(container, engine) {
     updateKnobModRings();
   }
 
-  engine.on('param', (id) => {
+  host.on('param', (id) => {
     const fns = paramControls.get(id);
     if (fns) {
       for (let i = 0; i < fns.length; i++) fns[i]();
@@ -3010,10 +3010,10 @@ export function mountSynthUi(container, engine) {
       updateKnobModRings();
     }
   });
-  engine.on('refresh', syncAll);
-  engine.on('preset', syncAll);
+  host.on('refresh', syncAll);
+  host.on('preset', syncAll);
   // An engine read (curve, matrix rows, envelope graph) has a new answer: redraw what shows them
-  engine.on('view', () => {
+  host.on('view', () => {
     for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     envSyncAll();
     fxRack.sync();
