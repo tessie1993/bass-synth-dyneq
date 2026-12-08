@@ -350,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 33] = [
+pub const VARIANTS: [&str; 34] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -384,6 +384,7 @@ pub const VARIANTS: [&str; 33] = [
     "arp step lane",
     "clip slots playing together from the rack",
     "arp pattern under automation lanes",
+    "trigger notes launch a clip slot and pick an arp slot",
 ];
 
 /// Rig a parameter belongs to, tried right after the base rig.
@@ -401,6 +402,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
         1514 | 1515 => Some(31),
         5400..=5463 => Some(12),
         5026..=5028 | 5300..=5363 => Some(32),
+        1516 | 1517 => Some(33),
         _ => None,
     }
 }
@@ -721,6 +723,42 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
                 };
                 e.set_param(5300 + k, step.pack());
             }
+        }
+        33 => {
+            // the clip octave from C2 (note 45 launches slot 10), the arp octave from C3 (note 52 picks slot 5);
+            // the clip's notes run through the arp
+            let set: [(u32, f32); 6] = [
+                (1, 240.0),
+                (1929, 1.0),
+                (1516, 4.0),
+                (1500, 1.0),
+                (1517, 5.0),
+                (1902, 5.0),
+            ];
+            set_all(e, &set);
+            let mut vals = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+            vals[10] = 0.0;
+            vals.extend((0..crate::clip::CLIP_NOTES as u32).map(|n| {
+                if n < 8 {
+                    ClipNote::new((4 * n) as u8, 2, 40 + 3 * (n % 4) as u8, 0.9).pack()
+                } else {
+                    0.0
+                }
+            }));
+            assert!(e.clip_rack_write(9, &vals));
+            let p = crate::arp::ArpParams {
+                shape: crate::arp::SHAPE_DOWN,
+                rate_idx: 6,
+                range: 1,
+                shift: 12,
+                ..Default::default()
+            };
+            let pairs = crate::factory_arps::arp_pairs(&p);
+            let vals: Vec<f32> = crate::seqbank::ARP_IDS
+                .iter()
+                .map(|id| pairs.iter().find(|q| q.0 == *id).map_or(0.0, |q| q.1))
+                .collect();
+            assert!(e.arp_rack_write(4, &vals));
         }
         _ => {}
     }

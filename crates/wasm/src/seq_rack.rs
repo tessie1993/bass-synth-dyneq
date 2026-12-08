@@ -1,6 +1,6 @@
-//! The engine's clip slot rack and slot launches. The host writes every clip slot into the rack (after a bank
-//! load and whenever a slot changes) so slots other than the selected one can play: TRIGGER MODE Poly, the
-//! slot play buttons and MIDI trigger notes.
+//! The engine's racks of clip and arp slots and slot launches. The host writes every slot into the racks
+//! (after a bank load and whenever a slot changes) so slots other than the selected one can play: TRIGGER
+//! MODE Poly, the clip slot play buttons and MIDI trigger notes for clips and arps.
 
 use crate::clips::SeqHost;
 use crate::WasmHost;
@@ -28,13 +28,15 @@ pub unsafe extern "C" fn seq_rack_values(h: *mut SeqHost, k: u32, slot: u32) -> 
 pub unsafe extern "C" fn seq_apply_rack(h: *mut SeqHost, ptr: *mut WasmHost, k: u32) -> u32 {
     let h = &mut *h;
     let host = &mut *ptr;
-    if kind(k) == KIND_ARP {
-        return 0;
-    }
     let mut n = 0;
     for slot in 0..SLOTS {
-        let v = h.banks.rack_values(KIND_CLIP, slot);
-        n += host.engine.clip_rack_write(slot, &v) as u32;
+        let v = h.banks.rack_values(kind(k), slot);
+        let ok = if kind(k) == KIND_ARP {
+            host.engine.arp_rack_write(slot, &v)
+        } else {
+            host.engine.clip_rack_write(slot, &v)
+        };
+        n += ok as u32;
     }
     n
 }
@@ -46,6 +48,23 @@ pub unsafe extern "C" fn engine_clip_rack_write(ptr: *mut WasmHost, slot: u32, l
     let host = &mut *ptr;
     let n = len.min(crate::EXT_PCM_MAX);
     host.engine.clip_rack_write(slot as usize, &host.ext_pcm[..n]) as u32
+}
+
+/// Writes the first `len` floats of the ext buffer, as `seq_rack_values` gave them for an arp slot, into rack
+/// slot `slot`. Returns 0 for the selected slot.
+#[no_mangle]
+pub unsafe extern "C" fn engine_arp_rack_write(ptr: *mut WasmHost, slot: u32, len: usize) -> u32 {
+    let host = &mut *ptr;
+    let n = len.min(crate::EXT_PCM_MAX);
+    host.engine.arp_rack_write(slot as usize, &host.ext_pcm[..n]) as u32
+}
+
+/// Arp slot the arp plays (the selected one, or the one a trigger note picked; also in the telemetry at
+/// `arpSlotPlaying`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_arp_slot_playing(ptr: *const WasmHost) -> u32 {
+    let host = &*ptr;
+    host.engine.arp_slot_playing() as u32
 }
 
 /// Launches (`on` 1) or stops (0) clip slot `slot` as its play button does. Returns 0 for a slot the rack has
@@ -95,6 +114,18 @@ mod tests {
             assert_eq!(engine_clip_launch(e, 4, 0), 1);
             engine_process(e, 256);
             assert_eq!(engine_clip_slots_playing(e), 1);
+            assert_eq!(
+                seq_apply_rack(h, e, 0),
+                (SLOTS - 1) as u32,
+                "every arp slot but the selected"
+            );
+            engine_set_param(e, 1500, 1.0);
+            crate::engine_note_on(e, 5, 1.0);
+            assert_eq!(
+                engine_arp_slot_playing(e),
+                5,
+                "the sixth note of the lowest octave picks arp slot 6"
+            );
             engine_destroy(e);
             seq_host_destroy(h);
         }

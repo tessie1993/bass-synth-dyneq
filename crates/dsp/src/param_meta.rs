@@ -803,6 +803,8 @@ fn arp_clip(t: &mut Table) {
     t.toggle(1513, "Keyboard Hold");
     t.int(1514, "Clip Slot", 0.0, 11.0, "");
     t.choice(1515, "Clip Trigger Mode", 1.0);
+    t.choice(1516, "Clip Trigger Octave", crate::seq_rack::TRIG_OCT_MAX as f32);
+    t.choice(1517, "Arp Trigger Octave", crate::seq_rack::TRIG_OCT_MAX as f32);
     t.choice(1900, "Arp Shape", (crate::arp::SHAPE_COUNT - 1) as f32);
     t.toggle(1901, "Arp Rate Hz Mode");
     t.choice(1902, "Arp Rate", 6.0);

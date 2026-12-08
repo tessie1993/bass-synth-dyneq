@@ -463,6 +463,23 @@ impl ArpParams {
         (self.key_lo..=self.key_hi).contains(&note) && (self.vel_lo..=self.vel_hi).contains(&v.max(1))
     }
 
+    /// Takes the settings an arp slot does not hold (on/off, latch, swing, launch quantise, key and velocity
+    /// ranges, the old pre-slot controls) from `g`.
+    pub fn copy_globals(&mut self, g: &ArpParams) {
+        self.enabled = g.enabled;
+        self.latch = g.latch;
+        self.swing = g.swing;
+        self.swing_div = g.swing_div;
+        self.launch_quant = g.launch_quant;
+        self.mode = g.mode;
+        self.rate_div = g.rate_div;
+        self.octaves = g.octaves;
+        self.key_lo = g.key_lo;
+        self.key_hi = g.key_hi;
+        self.vel_lo = g.vel_lo;
+        self.vel_hi = g.vel_hi;
+    }
+
     /// Beats per step in BPM mode.
     pub fn step_beats(&self) -> f32 {
         let mut b = ARP_SYNC_BEATS[(self.rate_idx as usize).min(ARP_SYNC_BEATS.len() - 1)];

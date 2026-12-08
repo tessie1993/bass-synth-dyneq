@@ -18,6 +18,8 @@ pub const METER_OUT_L: usize = 802;
 pub const METER_OUT_R: usize = 803;
 pub const TOTAL_GR: usize = 804;
 pub const PITCH_HZ: usize = 805;
+/// Arp slot the arp plays: the selected one, or the one a trigger note picked.
+pub const ARP_SLOT_PLAYING: usize = 806;
 pub const CURRENT_STEP: usize = 807;
 pub const ANALYZING_SOURCE: usize = 808;
 pub const ANALYZING_TARGET: usize = 809;
@@ -39,7 +41,7 @@ pub const SIDECHAIN: usize = crate::sidechain::SC_TELE_BASE;
 pub const LEN: usize = crate::TELEMETRY_LEN;
 
 /// Named offsets for the UI, in buffer order.
-pub const LAYOUT: [(&str, usize); 38] = [
+pub const LAYOUT: [(&str, usize); 39] = [
     ("spectrum", SPECTRUM),
     ("eqStatic", EQ_STATIC),
     ("eqDynamic", EQ_DYNAMIC),
@@ -58,6 +60,7 @@ pub const LAYOUT: [(&str, usize); 38] = [
     ("meterOutR", METER_OUT_R),
     ("totalGr", TOTAL_GR),
     ("pitchHz", PITCH_HZ),
+    ("arpSlotPlaying", ARP_SLOT_PLAYING),
     ("currentStep", CURRENT_STEP),
     ("analyzingSource", ANALYZING_SOURCE),
     ("analyzingTarget", ANALYZING_TARGET),

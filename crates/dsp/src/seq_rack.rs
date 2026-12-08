@@ -2,6 +2,7 @@
 //! other slots. The host writes each slot's notes and settings into the rack; the selected slot plays from
 //! the clip parameters as before.
 
+use crate::arp::ArpParams;
 use crate::clip::{Clip, ClipOut, ClipParams, LANE_MACROS};
 use crate::modulation::NUM_MACROS;
 use crate::seqbank::{self, SLOTS};
@@ -10,6 +11,19 @@ use crate::{seqlog, BassSynthEngine};
 /// TRIGGER MODE values.
 pub const TRIGGER_MONO: u8 = 0;
 pub const TRIGGER_POLY: u8 = 1;
+/// MIDI Input Trigger Octave: 0 Off, 1 the lowest MIDI octave (notes 0-11) .. 11 (notes 120-127).
+pub const TRIG_OCT_MAX: u8 = 11;
+pub const TRIG_OCT_DEFAULT: u8 = 1;
+
+/// Slot a note of trigger octave `oct` picks, or None for a note outside it (or the octave Off).
+pub fn trigger_slot(oct: u8, note: u8) -> Option<usize> {
+    if oct == 0 {
+        return None;
+    }
+    let base = (oct.min(TRIG_OCT_MAX) as usize - 1) * 12;
+    let n = note as usize;
+    (n >= base && n < base + SLOTS).then(|| n - base)
+}
 
 impl BassSynthEngine {
     /// The selected slot or any slot of the rack is playing.
@@ -166,6 +180,111 @@ impl BassSynthEngine {
         }
         self.clip_held[c as usize] = 0;
         self.seq_note_off(c, 0.5);
+    }
+
+    /// A note of a trigger octave (clip or arp, module on) launches a slot and does not sound; returns true
+    /// for such a note.
+    pub(crate) fn trigger_note(&mut self, note: u8, down: bool) -> bool {
+        let clip = self.clip_trigger_note(note, down);
+        let arp = self.arp_trigger_note(note, down);
+        clip || arp
+    }
+
+    /// Clip slot k for the k-th note of the octave: with NOTE GATE the slot plays while the note is held;
+    /// without it a note launches the slot and the next one stops it, as the CLIP keyboard does.
+    fn clip_trigger_note(&mut self, note: u8, down: bool) -> bool {
+        let Some(k) = trigger_slot(self.clip_trig_oct, note) else {
+            return false;
+        };
+        if !self.clip_params.enabled {
+            return false;
+        }
+        let a = self.clip_slot as usize;
+        if k != a && !self.clip_rack_ok[k] {
+            return true;
+        }
+        let p = if k == a {
+            self.clip_params
+        } else {
+            self.rack_clip_params(k)
+        };
+        let quantise = self.any_clip_active() || self.arp.held_len() > 0;
+        let c = if k == a { &mut self.clip } else { &mut self.clip_rack[k] };
+        if !down {
+            c.release_gate(note, &p);
+        } else if c.is_active() && !p.note_gate {
+            c.halt(&p);
+        } else {
+            c.launch(&p, quantise, note as i16);
+        }
+        if down && k == a && !self.pattern_playing && self.clip.transport_on() {
+            self.pattern_playing = true;
+            self.notices.push(8);
+        }
+        true
+    }
+
+    /// Arp slot k for the k-th note of the octave: the arp plays that slot's settings from the next launch
+    /// (RETRIGGER LAUNCH on the LAUNCH QUANT grid); a note of the selected slot returns to it.
+    fn arp_trigger_note(&mut self, note: u8, down: bool) -> bool {
+        let Some(k) = trigger_slot(self.arp_trig_oct, note) else {
+            return false;
+        };
+        if !self.arp_params.enabled {
+            return false;
+        }
+        if down && (k == self.arp_slot as usize || self.arp_rack_ok[k]) {
+            self.arp_play_slot = (k != self.arp_slot as usize).then_some(k);
+            self.arp.launch();
+        }
+        true
+    }
+
+    /// Rack slot the arp plays instead of the selected one.
+    pub(crate) fn arp_rack_playing(&self) -> Option<usize> {
+        self.arp_play_slot
+            .filter(|&k| k != self.arp_slot as usize && k < SLOTS && self.arp_rack_ok[k])
+    }
+
+    /// Arp slot the arp plays: the selected one, or the one a trigger note picked.
+    pub fn arp_slot_playing(&self) -> usize {
+        self.arp_rack_playing().unwrap_or(self.arp_slot as usize)
+    }
+
+    /// Puts rack slot `k` in the arp's place for a block (`into`), or back.
+    pub(crate) fn swap_arp_rack(&mut self, k: usize, into: bool) {
+        core::mem::swap(&mut self.arp_params, &mut self.arp_rack[k]);
+        if into {
+            self.arp_params.copy_globals(&self.arp_rack[k]);
+        }
+        self.arp_swapped = into;
+    }
+
+    /// The arp settings notes are taken with.
+    pub(crate) fn arp_live(&self) -> ArpParams {
+        match self.arp_rack_playing() {
+            Some(k) if !self.arp_swapped => {
+                let mut q = self.arp_rack[k];
+                q.copy_globals(&self.arp_params);
+                q
+            }
+            _ => self.arp_params,
+        }
+    }
+
+    /// Settings of arp slot `slot` in `seqbank::ARP_IDS` order, for trigger notes to pick. The selected slot
+    /// plays from the arp parameters and is not written: returns false for it.
+    pub fn arp_rack_write(&mut self, slot: usize, vals: &[f32]) -> bool {
+        if slot >= SLOTS || slot == self.arp_slot as usize {
+            return false;
+        }
+        core::mem::swap(&mut self.arp_params, &mut self.arp_rack[slot]);
+        for (&id, &v) in seqbank::ARP_IDS.iter().zip(vals) {
+            self.set_param(id, v);
+        }
+        core::mem::swap(&mut self.arp_params, &mut self.arp_rack[slot]);
+        self.arp_rack_ok[slot] = true;
+        true
     }
 
     /// Notes and settings of clip slot `slot`, in `seqbank::CLIP_RACK_IDS` order, for the rack. The

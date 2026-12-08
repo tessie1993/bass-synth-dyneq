@@ -1608,3 +1608,122 @@ fn a_pattern_lane_on_a_macro_sets_it_on_each_step_with_a_value() {
         "a lane on a macro leaves the notes alone"
     );
 }
+
+// ---- MIDI input trigger octaves ----
+
+#[test]
+fn trigger_octave_notes_launch_clip_slots_with_note_gate_or_as_toggles() {
+    let mut e = eng();
+    four(&mut e);
+    let notes = [(0, 1, 70), (2, 1, 71), (4, 1, 72), (6, 1, 73)];
+    rack(&mut e, 2, 4, &[(1936, 0.0)], &notes);
+    let t0 = mark(&mut e);
+    e.note_on(2, 1.0);
+    run(&mut e, STEP * 2 - 10);
+    e.note_off(2);
+    run(&mut e, STEP * 2);
+    assert_eq!(
+        ons(&e, t0, SRC_CLIP),
+        [(0, 70), (STEP, 71)],
+        "the third note of the octave plays slot 3"
+    );
+    assert_eq!(e.clip_slots_playing(), 0, "NOTE GATE: the release stops it");
+    assert!(
+        e.voices.iter().all(|v| !v.active || v.note != 2),
+        "a trigger note does not sound"
+    );
+
+    rack(&mut e, 2, 4, &[(1936, 0.0), (1939, 0.0)], &notes);
+    let t1 = mark(&mut e);
+    e.note_on(2, 1.0);
+    e.note_off(2);
+    run(&mut e, STEP * 2 - 10);
+    assert_eq!(ons(&e, t1, SRC_CLIP), [(0, 70), (STEP, 71)]);
+    assert_eq!(e.clip_slots_playing(), 1 << 2, "without NOTE GATE the slot plays on");
+    e.note_on(2, 1.0);
+    e.note_off(2);
+    run(&mut e, 10);
+    assert_eq!(e.clip_slots_playing(), 0, "the next press stops it");
+
+    let t2 = mark(&mut e);
+    e.note_on(0, 1.0);
+    run(&mut e, 10);
+    assert_eq!(
+        ons(&e, t2, SRC_CLIP),
+        [(0, 60)],
+        "the first note plays the selected slot"
+    );
+    assert_eq!(e.get_param(8), 1.0, "and shows on its transport");
+    e.note_off(0);
+    run(&mut e, 10);
+    assert_eq!(e.get_param(8), 0.0);
+}
+
+#[test]
+fn the_clip_trigger_octave_moves_and_turns_off() {
+    let mut e = eng();
+    rack(&mut e, 2, 4, &[(1936, 0.0)], &[(0, 1, 70)]);
+    e.set_param(1516, 4.0);
+    let t0 = mark(&mut e);
+    e.note_on(38, 1.0);
+    e.note_on(2, 1.0);
+    run(&mut e, 10);
+    assert_eq!(ons(&e, t0, SRC_CLIP), [(0, 70)], "C1 and up: the third note is 38");
+    assert!(
+        e.voices.iter().any(|v| v.active && v.held && v.note == 2),
+        "note 2 plays as a note"
+    );
+    e.note_off(38);
+    e.note_off(2);
+    e.set_param(1516, 0.0);
+    let t1 = mark(&mut e);
+    e.note_on(38, 1.0);
+    run(&mut e, 10);
+    assert!(ons(&e, t1, SRC_CLIP).is_empty(), "Off: no note triggers");
+    e.set_param(1929, 0.0);
+    e.set_param(1516, 1.0);
+    e.note_on(2, 1.0);
+    assert!(
+        e.voices.iter().any(|v| v.active && v.held && v.note == 2),
+        "with the clip module off its octave plays notes"
+    );
+}
+
+#[test]
+fn trigger_octave_notes_pick_the_arp_slot_the_arp_plays() {
+    let mut e = arp_eng(arp::SHAPE_UP);
+    let down = arp::ArpParams {
+        shape: arp::SHAPE_DOWN,
+        ..Default::default()
+    };
+    let pairs = crate::factory_arps::arp_pairs(&down);
+    let vals: Vec<f32> = crate::seqbank::ARP_IDS
+        .iter()
+        .map(|id| pairs.iter().find(|q| q.0 == *id).map_or(0.0, |q| q.1))
+        .collect();
+    assert!(e.arp_rack_write(5, &vals));
+    assert!(
+        !e.arp_rack_write(0, &vals),
+        "the selected slot plays from its parameters"
+    );
+    hold(&mut e, &[A, B, C]);
+    run(&mut e, STEP * 3 - 10);
+    e.note_on(5, 1.0);
+    assert_eq!(e.arp_slot_playing(), 5);
+    run(&mut e, STEP * 3);
+    assert_eq!(
+        pitches(&e, SRC_ARP),
+        [A, B, C, C, B, A],
+        "the arp restarts on slot 6's shape"
+    );
+    assert_eq!(
+        e.get_param(1900),
+        arp::SHAPE_UP as f32,
+        "the selected slot's settings stay"
+    );
+    e.note_on(0, 1.0);
+    assert_eq!(e.arp_slot_playing(), 0, "the selected slot's note brings it back");
+    e.set_param(1517, 0.0);
+    e.note_on(5, 1.0);
+    assert_eq!(e.arp_slot_playing(), 0, "Off: no note picks a slot");
+}

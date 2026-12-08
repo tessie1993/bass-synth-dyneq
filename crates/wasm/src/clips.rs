@@ -718,7 +718,7 @@ mod tests {
             let ids: Vec<u32> = hr(h).nums.iter().map(|&x| x as u32).collect();
             assert_eq!(
                 n,
-                3 + seqbank::ARP_N + seqbank::CLIP_SET_N + bass_synth_dsp::clip::LANE_POINTS + CLIP_NOTES
+                5 + seqbank::ARP_N + seqbank::CLIP_SET_N + bass_synth_dsp::clip::LANE_POINTS + CLIP_NOTES
             );
             let note = ClipNote::new(4, 6, 45, 1.0).pack();
             let vals: Vec<f64> = ids

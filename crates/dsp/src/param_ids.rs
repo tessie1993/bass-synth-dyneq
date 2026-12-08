@@ -311,6 +311,8 @@ pub mod seq {
         KB_HOLD = 1513 => "Keyboard Hold",
         CLIP_SLOT = 1514 => "Clip Slot",
         CLIP_TRIGGER_MODE = 1515 => "Clip Trigger Mode",
+        CLIP_TRIG_OCTAVE = 1516 => "Clip Trigger Octave",
+        ARP_TRIG_OCTAVE = 1517 => "Arp Trigger Octave",
         SWING_DIV = 3711 => "Swing Division",
         ARP_SHAPE = 1900 => "Arp Shape",
         ARP_RATE_HZ_MODE = 1901 => "Arp Rate Hz Mode",
@@ -444,6 +446,8 @@ mod tests {
         assert_eq!(seq::ARP_SLOT, crate::seqbank::ARP_SLOT_PARAM);
         assert_eq!(seq::CLIP_SLOT, crate::seqbank::CLIP_SLOT_PARAM);
         assert_eq!(seq::CLIP_TRIGGER_MODE, crate::seqbank::CLIP_TRIGGER_PARAM);
+        assert_eq!(seq::CLIP_TRIG_OCTAVE, crate::seqbank::CLIP_TRIG_OCT_PARAM);
+        assert_eq!(seq::ARP_TRIG_OCTAVE, crate::seqbank::ARP_TRIG_OCT_PARAM);
         assert_eq!(seq::CLIP_NOTE_BASE, crate::seqbank::CLIP_NOTE_BASE);
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
         assert_eq!(seq::CLIP_NOTES as usize, crate::clip::CLIP_NOTES);

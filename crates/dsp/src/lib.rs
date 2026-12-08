@@ -896,6 +896,16 @@ pub struct BassSynthEngine {
     clip_rack_ok: [bool; seqbank::SLOTS],
     /// Clip players holding each note, so one slot's note off does not end another slot's note.
     clip_held: [u8; 128],
+    /// MIDI Input Trigger Octave of the clip and the arp: 0 Off, k the octave from MIDI note 12 (k - 1).
+    clip_trig_oct: u8,
+    arp_trig_oct: u8,
+    /// Settings of the other arp slots, for trigger notes; entry `arp_slot` is unused.
+    arp_rack: [ArpParams; seqbank::SLOTS],
+    arp_rack_ok: [bool; seqbank::SLOTS],
+    /// Arp slot a trigger note picked to play instead of the selected one.
+    arp_play_slot: Option<usize>,
+    /// `process_block` holds that slot's settings in `arp_params` (the selected slot's wait in the rack).
+    arp_swapped: bool,
     pub clip_notes: [i8; CLIP_STEPS],
     pub clip_vels: [f32; CLIP_STEPS],
     pub clip_len: usize,
@@ -1056,6 +1066,12 @@ impl BassSynthEngine {
             clip_rack_params: [ClipParams::default(); seqbank::SLOTS],
             clip_rack_ok: [false; seqbank::SLOTS],
             clip_held: [0; 128],
+            clip_trig_oct: 1,
+            arp_trig_oct: 1,
+            arp_rack: [ArpParams::default(); seqbank::SLOTS],
+            arp_rack_ok: [false; seqbank::SLOTS],
+            arp_play_slot: None,
+            arp_swapped: false,
             clip_notes: core::array::from_fn(|i| PATTERNS[0][i & 15].0),
             clip_vels: core::array::from_fn(|i| PATTERNS[0][i & 15].1),
             clip_len: 16,
@@ -1418,8 +1434,12 @@ impl BassSynthEngine {
         }
     }
 
-    /// Keyboard and MIDI input: TRANSPOSE / KEY / SCALE and HOLD apply, then the clip and the arp.
+    /// Keyboard and MIDI input: notes of the trigger octaves launch clip and arp slots; the rest go through
+    /// TRANSPOSE / KEY / SCALE and HOLD, then the clip and the arp.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
+        if self.trigger_note(note, true) {
+            return;
+        }
         match self.kb.press(note) {
             keyboard::Press::On(n) => self.input_note_on(n, velocity),
             keyboard::Press::Off(n) => self.input_note_off(n, 0.5),
@@ -1450,14 +1470,15 @@ impl BassSynthEngine {
         let note = self.kb.conform(note);
         let bit = 1u64 << (note & 63);
         let word = (note as usize >> 6) & 1;
-        if self.arp_params.enabled && self.arp_params.takes(note, velocity) {
+        let p = self.arp_live();
+        if p.enabled && p.takes(note, velocity) {
             self.arp_bypass[word] &= !bit;
-            self.arp.key_down(note, velocity.clamp(0.0, 1.0), &self.arp_params);
-            if self.arp_params.thru {
+            self.arp.key_down(note, velocity.clamp(0.0, 1.0), &p);
+            if p.thru {
                 self.trigger_note_on(note, velocity);
             }
         } else {
-            if self.arp_params.enabled {
+            if p.enabled {
                 self.arp_bypass[word] |= bit;
             }
             self.trigger_note_on(note, velocity);
@@ -1468,12 +1489,13 @@ impl BassSynthEngine {
         let note = self.kb.conform(note);
         let bit = 1u64 << (note & 63);
         let word = (note as usize >> 6) & 1;
+        let p = self.arp_live();
         if self.arp_bypass[word] & bit != 0 {
             self.arp_bypass[word] &= !bit;
             self.trigger_note_off(note, release_velocity);
-        } else if self.arp_params.enabled {
-            self.arp.key_up(note, &self.arp_params);
-            if self.arp_params.thru {
+        } else if p.enabled {
+            self.arp.key_up(note, &p);
+            if p.thru {
                 self.trigger_note_off(note, release_velocity);
             }
         } else {
@@ -1517,6 +1539,9 @@ impl BassSynthEngine {
     }
 
     pub fn note_off_velocity(&mut self, note: u8, release_velocity: f32) {
+        if self.trigger_note(note, false) {
+            return;
+        }
         if let Some(n) = self.kb.release(note) {
             self.input_note_off(n, release_velocity);
         }
@@ -1869,6 +1894,17 @@ impl BassSynthEngine {
 
     /// Process a stereo block of `out_l.len()` samples.
     pub fn process_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        let slot = self.arp_rack_playing();
+        if let Some(k) = slot {
+            self.swap_arp_rack(k, true);
+        }
+        self.render_block(out_l, out_r);
+        if let Some(k) = slot {
+            self.swap_arp_rack(k, false);
+        }
+    }
+
+    fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
         let frames = out_l.len().min(out_r.len());
         self.release_auditions(frames);
         let sr = self.sample_rate;
@@ -3797,6 +3833,7 @@ impl BassSynthEngine {
                 let slot = v.round().clamp(0.0, 11.0) as u8;
                 if slot != self.arp_slot {
                     self.arp_slot = slot;
+                    self.arp_play_slot = None;
                     self.arp.launch();
                 }
             }
@@ -3829,6 +3866,8 @@ impl BassSynthEngine {
             1513 => self.set_kb_hold(v >= 0.5),
             1514 => self.select_clip_slot(v.round().clamp(0.0, (seqbank::SLOTS - 1) as f32) as usize),
             1515 => self.clip_trigger = (v.max(0.0).round() as u8).min(seq_rack::TRIGGER_POLY),
+            1516 => self.clip_trig_oct = (v.max(0.0).round() as u8).min(seq_rack::TRIG_OCT_MAX),
+            1517 => self.arp_trig_oct = (v.max(0.0).round() as u8).min(seq_rack::TRIG_OCT_MAX),
             1925 => self.clip_params.loop_start = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
             1926 => self.clip_params.loop_end = v.round().clamp(0.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
             1927 => self.clip_params.offset = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
@@ -4394,6 +4433,8 @@ impl BassSynthEngine {
             1513 => self.kb.hold as u8 as f32,
             1514 => self.clip_slot as f32,
             1515 => self.clip_trigger as f32,
+            1516 => self.clip_trig_oct as f32,
+            1517 => self.arp_trig_oct as f32,
             1925 => self.clip_params.loop_start as f32,
             1926 => self.clip_params.loop_end as f32,
             1927 => self.clip_params.offset as f32,
@@ -4669,7 +4710,8 @@ impl BassSynthEngine {
     /// - [0, 768): spectrum, static EQ curve, dynamic EQ curve, Auto-EQ source and target (dB), scope; 128 each
     /// - [768, 789): per band dynamic gain dB, effective frequency Hz, detector level dB; 7 each
     /// - [789, 800): LFO 1-4 X, LFO 1-4 Y, ENV 1-3
-    /// - [800, 812): meters in L/R, out L/R, total GR dB, tracked pitch Hz, unused, current step, 4 analyzer flags
+    /// - [800, 812): meters in L/R, out L/R, total GR dB, tracked pitch Hz, arp slot playing, current step, 4
+    ///   analyzer flags
     /// - [812, 832): LFO 5-10 X, LFO 5-10 Y, ENV 4, arp held count, FX meters (2), playing clip slots (bit per
     ///   slot), arp note, clip position, clip note
     /// - [832, 859): oscillator playheads, then 8 grain positions per oscillator; -1 when idle
@@ -4714,7 +4756,7 @@ impl BassSynthEngine {
         dst[t::METER_OUT_R] = self.eq.meter_out_r;
         dst[t::TOTAL_GR] = self.eq.total_gr_db;
         dst[t::PITCH_HZ] = self.last_pitch_hz;
-        dst[t::PITCH_HZ + 1] = 0.0;
+        dst[t::ARP_SLOT_PLAYING] = self.arp_rack_playing().unwrap_or(self.arp_slot as usize) as f32;
         dst[t::CURRENT_STEP] = self.current_step as f32;
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         dst[t::ANALYZING_SOURCE] = flag(self.eq.analyzer.analyzing_source);

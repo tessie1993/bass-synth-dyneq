@@ -2,7 +2,7 @@
 //! notifications for those values are not mistaken for edits made on the engine.
 
 use crate::clip::{CLIP_NOTES, LANE_POINTS};
-use crate::seqbank::{SeqBanks, SlotNote, ARP_IDS, CLIP_LANE_BASE, CLIP_NOTE_BASE};
+use crate::seqbank::{SeqBanks, SlotNote, ARP_IDS, ARP_TRIG_OCT_PARAM, CLIP_LANE_BASE, CLIP_NOTE_BASE};
 use crate::BassSynthEngine;
 
 /// `SlotWriter::param_changed`: an arp setting went to the bank.
@@ -68,7 +68,7 @@ impl SlotWriter {
         if !banks.edit(id, v) {
             return 0;
         }
-        if ARP_IDS.contains(&id) {
+        if ARP_IDS.contains(&id) || id == ARP_TRIG_OCT_PARAM {
             CHANGED_ARP
         } else {
             CHANGED_CLIP
