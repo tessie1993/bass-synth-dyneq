@@ -120,6 +120,9 @@
   --led-off: radial-gradient(circle at 38% 30%, #3b3460, #0d0a1c 75%);
   --led-on: radial-gradient(circle at 38% 30%, #f4ffe6 0, var(--ng-leaf-hi) 30%, var(--ng-leaf) 55%, var(--ng-leaf-deep) 100%);
   --backdrop: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(4, 2, 10, 0.55) 100%), radial-gradient(900px 620px at 10% -10%, rgba(126, 96, 214, 0.65), transparent 64%), radial-gradient(860px 640px at 98% 106%, rgba(71, 79, 154, 0.55), transparent 62%), radial-gradient(620px 380px at 52% 112%, rgba(230, 190, 114, 0.13), transparent 70%), radial-gradient(560px 420px at 72% 14%, rgba(151, 201, 102, 0.08), transparent 70%), radial-gradient(700px 500px at 32% 62%, rgba(66, 62, 123, 0.45), transparent 70%), radial-gradient(640px 420px at 62% 28%, rgba(98, 86, 196, 0.38), transparent 70%), linear-gradient(180deg, #160e2b 0, #0d0820 60%, var(--ng-night-0) 100%);
+  /* --backdrop as seen through saturate(170%) brightness(1.05): panels paint it instead of a live backdrop-filter */
+  --glass-under: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(5, 1, 16, 0.55) 100%), radial-gradient(900px 620px at 10% -10%, rgba(143, 90, 255, 0.65), transparent 64%), radial-gradient(860px 640px at 98% 106%, rgba(66, 80, 214, 0.55), transparent 62%), radial-gradient(620px 380px at 52% 112%, rgba(255, 197, 62, 0.13), transparent 70%), radial-gradient(560px 420px at 72% 14%, rgba(135, 224, 47, 0.08), transparent 70%), radial-gradient(700px 500px at 32% 62%, rgba(68, 61, 170, 0.45), transparent 70%), radial-gradient(640px 420px at 62% 28%, rgba(104, 83, 255, 0.38), transparent 70%), linear-gradient(180deg, #1a0c40 0, #0f0631 60%, #0c0521 100%);
+  --glass-under-fixed: fixed, fixed, fixed, fixed, fixed, fixed, fixed, fixed;
 
   /* app tokens, mapped onto the palette */
   --bg-deep: var(--ng-surface-0);
@@ -4092,14 +4095,13 @@ body {
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 10px 24px -10px rgba(4, 2, 10, 0.7);
 }
 
-/* panels: real backdrop blur on top-level glass only */
+/* panels: the filtered backdrop is baked in; a live backdrop-filter re-composited every animated frame */
 .app-shell .s2-panel,
 .app-shell .meq-root,
 .app-shell .s2-fx-mod,
 .app-shell .s2-fxr-foot {
-  background: var(--glass-fill);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
+  background: var(--glass-fill), var(--glass-under);
+  background-attachment: scroll, scroll, var(--glass-under-fixed);
   border: 1px solid var(--glass-border);
   border-radius: 10px;
   box-shadow: var(--glass-edge), var(--glass-drop);
@@ -4111,7 +4113,8 @@ body {
 .app-shell .s2-noise-panel,
 .app-shell .s2-filter-panel,
 .app-shell .s2-fx-mod {
-  background: var(--glass-light-sig), var(--glass-fill);
+  background: var(--glass-light-sig), var(--glass-fill), var(--glass-under);
+  background-attachment: scroll, scroll, scroll, var(--glass-under-fixed);
   box-shadow: var(--glass-rim-sig), var(--glass-edge), var(--glass-drop);
 }
 
@@ -4120,8 +4123,20 @@ body {
 .app-shell .s2-macro-panel,
 .app-shell .pg-mtx-panel {
   --knob-accent: var(--ng-gold);
-  background: var(--glass-light-mod), var(--glass-fill);
+  background: var(--glass-light-mod), var(--glass-fill), var(--glass-under);
+  background-attachment: scroll, scroll, scroll, var(--glass-under-fixed);
   box-shadow: var(--glass-rim-mod), var(--glass-edge), var(--glass-drop);
+}
+
+/* glass nested in a panel shows the panel through it, not the backdrop again */
+@media (min-width: 600px) {
+  .app-shell .s2-panel .s2-fxr-foot {
+    background: var(--glass-fill);
+  }
+
+  .app-shell .s2-panel .s2-fx-mod {
+    background: var(--glass-light-sig), var(--glass-fill);
+  }
 }
 
 .app-shell .s2-panel.is-off,
@@ -4163,10 +4178,6 @@ body {
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .app-shell .s2-panel,
-  .app-shell .meq-root,
-  .app-shell .s2-fx-mod,
-  .app-shell .s2-fxr-foot,
   .app-shell .app-header,
   .app-shell .keyboard-dock {
     background: var(--glass-solid);
