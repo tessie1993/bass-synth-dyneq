@@ -3551,6 +3551,7 @@ impl BassSynthEngine {
             1810..=1812 => {
                 self.osc_params[(id - 1810) as usize].stack = (v.max(0.0) as u8).min(osc::NUM_STACK_MODES - 1)
             }
+            1813..=1815 => self.osc_params[(id - 1813) as usize].wt_smooth = v >= 0.5,
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output = v.clamp(0.0, 1.0),
             3256..=3287 => self.mod_slots[(id - 3256) as usize + 32].output = v.clamp(0.0, 1.0),
             3288..=3319 => self.mod_slots[(id - 3288) as usize + 32].aux_curve = v.clamp(-1.0, 1.0),
@@ -4056,6 +4057,13 @@ impl BassSynthEngine {
                 }
             }
             1810..=1812 => self.osc_params[(id - 1810) as usize].stack as f32,
+            1813..=1815 => {
+                if self.osc_params[(id - 1813) as usize].wt_smooth {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output,
             3256..=3287 => self.mod_slots[(id - 3256) as usize + 32].output,
             3288..=3319 => self.mod_slots[(id - 3288) as usize + 32].aux_curve,

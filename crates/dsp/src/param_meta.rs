@@ -363,6 +363,7 @@ fn global(t: &mut Table) {
     t.toggle(1852, "Disable Smoothing");
     for (o, l) in ABC.iter().enumerate() {
         t.choice(1810 + o as u32, format!("OSC {l} Unison Stack"), 8.0);
+        t.toggle(1813 + o as u32, format!("OSC {l} WT Pos Smooth"));
     }
     for s in 0..MOD_SLOTS {
         t.pct(matrix_output_param(s), format!("Matrix {} Output", s + 1), 0.01);

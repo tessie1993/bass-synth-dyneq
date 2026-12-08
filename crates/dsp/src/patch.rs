@@ -29,7 +29,7 @@ const PARAM_RANGES: [(u32, u32); 45] = [
     (1600, 1664),
     (1700, 1779),
     (1780, 1799),
-    (1803, 1812),
+    (1803, 1815),
     (1820, 1851),
     (1900, 1999),
     (2000, 2199),
@@ -99,6 +99,9 @@ impl BassSynthEngine {
         (self.arp_params.vel_lo, self.arp_params.vel_hi) = (1, 127);
         self.clip_params.offset_quant = crate::clip::ClipParams::default().offset_quant;
         self.osc_coarse_st = [0.0; 3];
+        for o in &mut self.osc_params {
+            o.wt_smooth = false;
+        }
         if !self.mod_locked {
             for slot in &mut self.mod_slots[32..] {
                 *slot = crate::modulation::ModSlot::default();

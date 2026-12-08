@@ -40,6 +40,7 @@ pub mod param {
         ENV_LEGATO_INV_BASE = 1806 => "ENV 1 Legato Inverted",
         DISABLE_SMOOTHING = 1852 => "Disable Smoothing",
         OSC_STACK_BASE = 1810 => "OSC A Unison Stack",
+        OSC_WT_SMOOTH_BASE = 1813 => "OSC A WT Pos Smooth",
         MOD_SLOT_OUTPUT_BASE = 1820 => "Matrix 1 Output",
         OSC_SAMPLE_BASE = 2200 => "OSC A Sample Start",
         OSC_PANEL_BASE = 2500 => "OSC A Scan",

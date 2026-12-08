@@ -43,13 +43,28 @@ pub unsafe extern "C" fn wt_build_input(b: *mut WtBuild, len: usize) -> *mut f32
     w.input.as_mut_ptr()
 }
 
-/// Builds the pyramid of the source; returns the frames it holds (0 when the source holds no cycle).
+/// Builds the pyramid of the source, filled to 256 frames by `morph` (`WT_MORPH_*`) when that
+/// applies; returns the frames it holds (0 when the source holds no cycle).
 #[no_mangle]
-pub unsafe extern "C" fn wt_build_run(b: *mut WtBuild, frames: u32, cycle: u32, flags: u32) -> u32 {
+pub unsafe extern "C" fn wt_build_run(b: *mut WtBuild, frames: u32, cycle: u32, morph: u32) -> u32 {
     let w = &mut *b;
-    w.table = SizedTable::build(&w.input, frames as usize, cycle as usize, flags);
+    w.table = SizedTable::build(&w.input, frames as usize, cycle as usize, morph);
     w.input = Vec::new();
     w.table.as_ref().map_or(0, |t| t.frames as u32)
+}
+
+/// The morph the built table took (0 none: one frame, a full table or no morph asked).
+#[no_mangle]
+pub unsafe extern "C" fn wt_build_morph(b: *const WtBuild) -> u32 {
+    let w = &*b;
+    w.table.as_ref().map_or(0, |t| t.morph)
+}
+
+/// Frames of the source the built table was made from.
+#[no_mangle]
+pub unsafe extern "C" fn wt_build_real(b: *const WtBuild) -> u32 {
+    let w = &*b;
+    w.table.as_ref().map_or(0, |t| t.real as u32)
 }
 
 #[no_mangle]
@@ -82,7 +97,8 @@ pub unsafe extern "C" fn wt_build_scale_len(b: *const WtBuild) -> usize {
     w.table.as_ref().map_or(0, |t| t.scale.len())
 }
 
-/// Starts a table for user slot `slot` (0 the User bank, 1 + osc the content slot of OSC A/B/C):
+/// Starts a table for user slot `slot` (0 the User bank, 1 + osc the content slot of OSC A/B/C)
+/// as `wt_build_run`, `wt_build_harm`, `wt_build_morph` and `wt_build_real` describe it:
 /// 1 ok, 0 over the engine's budget for such tables, 2 invalid.
 #[no_mangle]
 pub unsafe extern "C" fn engine_wt_sized_begin(
@@ -90,12 +106,13 @@ pub unsafe extern "C" fn engine_wt_sized_begin(
     slot: u32,
     frames: u32,
     harm: u32,
-    flags: u32,
+    morph: u32,
+    real: u32,
 ) -> u32 {
     let host = &mut *ptr;
     host.engine
         .wt_lib
-        .sized_begin(slot as usize, frames as usize, harm as usize, flags)
+        .sized_begin(slot as usize, frames as usize, harm as usize, morph, real as usize)
 }
 
 /// Samples in the arriving pyramid.
@@ -143,4 +160,18 @@ pub unsafe extern "C" fn engine_wt_sized_commit(ptr: *mut WasmHost) -> u32 {
 pub unsafe extern "C" fn engine_wt_frames(ptr: *mut WasmHost, bank: u32) -> u32 {
     let host = &*ptr;
     host.engine.wavetable_frames(bank as usize) as u32
+}
+
+/// The `WT_MORPH_*` that filled wavetable bank `bank` as it plays now (0 none).
+#[no_mangle]
+pub unsafe extern "C" fn engine_wt_morph(ptr: *mut WasmHost, bank: u32) -> u32 {
+    let host = &*ptr;
+    host.engine.wt_lib.morph(bank as usize)
+}
+
+/// Frames wavetable bank `bank` was made from (fewer than it plays when a morph filled it).
+#[no_mangle]
+pub unsafe extern "C" fn engine_wt_real_frames(ptr: *mut WasmHost, bank: u32) -> u32 {
+    let host = &*ptr;
+    host.engine.wt_lib.real_frames(bank as usize) as u32
 }

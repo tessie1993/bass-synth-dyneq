@@ -73,6 +73,10 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
         1431 => vec![(1420, 1.0)],
         1474 | 1475 => vec![(1473, 9.0)],
         2114 => vec![(2113, 1.0)],
+        1813..=1815 => {
+            let o = id - 1813;
+            vec![(102 + 20 * o, (WT_CONTENT_BANK + o) as f32), (106 + 20 * o, 0.3)]
+        }
         2168 => vec![(2167, 1.0)],
         2171..=2173 => vec![(2170, 1.0)],
         SC_ID_BASE..=2807 => {
@@ -110,8 +114,33 @@ fn fx_hold(id: u32) -> usize {
     }
 }
 
+/// Bank of OSC A's content slot; B and C follow.
+const WT_CONTENT_BANK: u32 = crate::wavetable::NUM_WT_BANKS as u32 + 1;
+
+/// WT POS smoothing only acts on a table kept at its own frame count: the oscillator plays two
+/// frames (a sine, then its third harmonic) between which its WT POS sits.
+fn load_two_frame_table(e: &mut BassSynthEngine, osc: usize) {
+    use crate::wavetable::{SizedTable, SIZED_OK, WT_MORPH_NONE};
+    const CYCLE: usize = 2048;
+    let pcm: Vec<f32> = (0..2 * CYCLE)
+        .map(|i| {
+            let x = std::f32::consts::TAU * (i % CYCLE) as f32 / CYCLE as f32;
+            if i < CYCLE {
+                x.sin()
+            } else {
+                (3.0 * x).sin()
+            }
+        })
+        .collect();
+    let t = SizedTable::build(&pcm, 2, CYCLE, WT_MORPH_NONE).unwrap();
+    assert_eq!(e.wt_lib.set_user_sized(1 + osc, &t), SIZED_OK);
+}
+
 /// A row parameter is probed on a live row: Macro 1 onto OSC A level, scaled by Macro 2.
 fn arm(e: &mut BassSynthEngine, id: u32) {
+    if (1813..=1815).contains(&id) {
+        load_two_frame_table(e, (id - 1813) as usize);
+    }
     set_all(e, &fx_setup(id));
     if let Some(s) = slot_of(id) {
         row(e, s, macro_src(0), 118, 0.5, false);
