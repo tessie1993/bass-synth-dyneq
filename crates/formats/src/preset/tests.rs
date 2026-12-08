@@ -985,3 +985,91 @@ fn reverb_cuts_read_zero_as_off() {
     assert_eq!(m.get(2111), Some(0.37));
     assert_eq!(m.get(2110), Some(0.1));
 }
+
+// The comb, flange and phase types pair P (positive feedback) with N (negative): N plays the P type.
+#[test]
+fn negative_feedback_comb_plays_the_positive_type() {
+    let map::Res::A(t, note) = map::ref_filter_type(&Value::str_v("CombL6N")) else {
+        panic!()
+    };
+    assert_eq!(t, 43.0);
+    assert!(note.contains("negative feedback"));
+}
+
+// SHIFT is a percentage of RANGE (manual): 50 % of 200 Hz is 100 Hz, exactly.
+#[test]
+fn shifter_shift_is_a_share_of_the_range() {
+    let m = fx_preset(
+        "FXBode",
+        &[
+            ("kParamShift", Value::Num(50.0)),
+            ("kParamRange", Value::Num(200.0)),
+            ("kParamOutputMix", Value::Num(100.0)),
+        ],
+    );
+    assert_eq!(m.get(1481), Some(100.0));
+    assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+    assert_eq!(m.report.unsupported.len(), 1);
+    assert!(m.report.unsupported[0].note.contains("up/down"));
+}
+
+// Compressor THRESH is the 0..1 knob of the older format (0.5 = -18.06 dB); "Limit" is our limiter mode.
+#[test]
+fn compressor_threshold_and_limit_follow_the_read_outs() {
+    let m = fx_preset(
+        "FXComp",
+        &[("kParamThresh", Value::Num(0.5)), ("kParamRatio", Value::Num(1e6))],
+    );
+    assert!(near(m.get(1461).unwrap(), 60.0 * 0.5f64.log10(), 1e-9));
+    assert_eq!(m.get(1462), Some(20.0));
+    assert_eq!(m.get(2167), Some(2.0));
+    let m = fx_preset("FXComp", &[("kParamRatio", Value::Num(6.0))]);
+    assert_eq!(m.get(1462), Some(6.0));
+    assert_eq!(m.get(2167), None);
+}
+
+// Chorus DEPTH is stored in ms (0..26): 4 ms is two thirds of our 6 ms sweep.
+#[test]
+fn chorus_depth_reads_milliseconds() {
+    let m = fx_preset("FXChorus", &[("kParamDepth", Value::Num(4.0))]);
+    assert!(near(m.get(1442).unwrap(), 4.0 / 6.0, 1e-12));
+}
+
+// Effect LEVEL: 40 log10(2v) dB with no note; 0.25 is -12.04 dB.
+#[test]
+fn effect_level_follows_the_read_out() {
+    let m = fx_preset("FXReverb", &[("kParamLevelOut", Value::Num(0.25))]);
+    assert!(near(m.get(2023).unwrap(), 40.0 * 0.5f64.log10(), 1e-9));
+    assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+}
+
+// Distortion BW is in octaves: one octave is Q 1.414.
+#[test]
+fn distortion_bandwidth_is_octaves() {
+    let m = fx_preset("FXDistortion", &[("kParamBW", Value::Num(1.0))]);
+    assert!(near(m.get(2073).unwrap(), 2.0f64.sqrt(), 1e-9));
+}
+
+// A matrix amount on a knob read as a plain percentage of the same range moves ours alike: no note.
+#[test]
+fn matrix_amount_on_percentage_effect_knobs_is_exact() {
+    for (fx, p, id) in [
+        ("FXFilter", "kParamWet", 2132.0),
+        ("FXReverb", "kParamSize", 1456.0),
+        ("FXDistortion", "kParamDrive", 272.0),
+    ] {
+        let rack = value::Map::new().with(
+            "FX",
+            Value::Arr(vec![Value::Map(value::Map::new().with(
+                fx,
+                Value::Map(value::Map::new().with("plainParams", Value::Map(value::Map::new()))),
+            ))]),
+        );
+        let data = value::Map::new()
+            .with("FXRack0", Value::Map(rack))
+            .with("ModSlot0", mat_row(fx, p, 0.0, &[("kParamAmount", Value::Num(40.0))]));
+        let m = map::map_preset(&data);
+        assert_eq!((m.get(801), m.get(802)), (Some(id), Some(0.4)), "{fx}");
+        assert!(m.report.approximated.is_empty(), "{fx}: {:?}", m.report.approximated);
+    }
+}
