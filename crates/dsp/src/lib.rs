@@ -728,7 +728,7 @@ pub struct BassSynthEngine {
     pub mix: mixer::MixParams,
     pub env_params: [EnvParams; NUM_ENVS],
     pub lfo_params: [LfoParams; NUM_LFOS],
-    /// LFO editor point selection, one bit per point (main-thread engine only).
+    /// LFO editor point selection, one bit per point.
     pub lfo_sel: [u64; NUM_LFOS],
     pub macros: [f32; NUM_MACROS],
     pub mod_slots: [ModSlot; NUM_MOD_SLOTS],

@@ -1,4 +1,4 @@
-//! Synth undo / redo, the A-H slots and parameter locks of the main-thread engine (`bass_synth_dsp::history`).
+//! Synth undo / redo, the A-H slots and parameter locks (`bass_synth_dsp::history`).
 //!
 //! The history is its own host object next to the engine: `hist_create`, then every call takes it first and the
 //! engine second.

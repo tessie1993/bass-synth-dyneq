@@ -1,4 +1,4 @@
-//! LFO editor exports: graph edits, drawing views and LFO utilities, run on the main-thread engine.
+//! LFO editor exports: graph edits, drawing views and LFO utilities.
 //! Buffers travel through the ext PCM buffer like the other blob exports.
 
 use crate::{WasmHost, EXT_PCM_MAX};
