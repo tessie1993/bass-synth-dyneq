@@ -60,7 +60,7 @@ pub fn mod_dest_group(id: u32) -> Option<u32> {
         2136..=2144 => fx(12),
         287 | 1431 | 2058..=2061 => Some(G_FX_OUT),
         3 | 4 | 10..=17 | 1803 | 2400 => Some(G_GLOBAL),
-        100..=159 | 3700..=3702 | 2200..=2235 | 2500..=2559 => Some(G_OSC),
+        100..=159 | 3700..=3702 | 1816..=1818 | 2200..=2235 | 2500..=2559 => Some(G_OSC),
         crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END => Some(G_OSC),
         160..=179 => Some(G_SUB_NOISE),
         180..=199 | 2330 | 2331 => Some(G_FILTER),
