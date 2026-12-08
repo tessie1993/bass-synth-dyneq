@@ -1729,6 +1729,9 @@ const REF_WAVETABLE_BANKS: [(&[&str], f64); 8] = [
     ),
 ];
 
+/// Name of our factory bank 0 (`wavetable::build_basic_shapes`).
+const OUR_BASIC_SHAPES: &str = "Basic Shapes";
+
 fn factory_bank(name: &str) -> f64 {
     REF_WAVETABLE_BANKS
         .iter()
@@ -1842,14 +1845,18 @@ fn map_wavetable(ctx: &mut Mapped, spath: &str, sub: &Map, spp: &Map, o: usize, 
         }
     } else if sub.truthy("relativePathToWT") || sub.truthy("tableDisplayName") {
         let base = basename(&name);
+        let shown = strip_suffix_ci(base, &[".wav"]);
         ctx.set(osc_id(o, 2), factory_bank(base));
-        ctx.approx(
-            &format!("{}.relativePathToWT", spath),
+        let note = if shown.eq_ignore_ascii_case(OUR_BASIC_SHAPES) {
             format!(
-                "table \"{}\" is not bundled; closest built-in table used",
-                strip_suffix_ci(base, &[".wav"])
-            ),
-        );
+                "table \"{}\" played by our table of the same name (sine, triangle, saw, square, pulse); \
+                 the original's frame order is not published, so positions may land on other shapes",
+                shown
+            )
+        } else {
+            format!("table \"{}\" is not bundled; closest built-in table used", shown)
+        };
+        ctx.approx(&format!("{}.relativePathToWT", spath), note);
     } else {
         ctx.set(osc_id(o, 2), 0.0);
     }
