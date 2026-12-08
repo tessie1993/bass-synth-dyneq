@@ -234,24 +234,37 @@ pub unsafe extern "C" fn formats_user_presets_open(job: *mut FormatsJob) -> usiz
     list.len()
 }
 
-/// Adds the patch text in input to the open list under path = "name\ncategory" (category may be empty):
-/// out = the new list, text = the name it is stored under; returns that name's byte length, 0 for no name.
+/// Adds the patch text in input to the open list under path = "name\ncategory\nauthor\ndescription\ntags\norigin"
+/// (lines after the name may be left out or empty; tags tab separated; origin "imported" for the importer), saved
+/// at `now` ms: out = the new list, text = the name it is stored under; returns that name's byte length, 0 for no
+/// name. Metadata left empty is kept from a preset of the same name.
 #[no_mangle]
-pub unsafe extern "C" fn formats_user_presets_put(job: *mut FormatsJob) -> usize {
+pub unsafe extern "C" fn formats_user_presets_put(job: *mut FormatsJob, now: f64) -> usize {
     let j = &mut *job;
     let path = String::from_utf8_lossy(&j.path).into_owned();
-    let (name, category) = path.split_once('\n').unwrap_or((path.as_str(), ""));
-    let name = user_presets::clean_name(name);
+    let mut lines = path.split('\n');
+    let mut next = || lines.next().unwrap_or("");
+    let name = user_presets::clean_name(next());
     if !name.is_empty() {
         let mut list = user_presets::parse(&String::from_utf8_lossy(&j.out));
         let patch = String::from_utf8_lossy(&take(&mut j.input)).into_owned();
-        let category = Some(String::from(category)).filter(|c| !c.is_empty());
-        user_presets::put(
+        let category = Some(user_presets::clean_text(next())).filter(|c| !c.is_empty());
+        let (author, description) = (user_presets::clean_text(next()), user_presets::clean_text(next()));
+        let tags = user_presets::clean_tags(next().split('\t').map(String::from));
+        let imported = next() == "imported";
+        let modified = if now.is_finite() { now.max(0.0) } else { 0.0 };
+        user_presets::put_keeping(
             &mut list,
             UserPreset {
                 name: name.clone(),
                 patch,
                 category,
+                author,
+                description,
+                tags,
+                modified,
+                imported,
+                ..UserPreset::default()
             },
         );
         j.out = user_presets::write(&list).into_bytes();
@@ -323,19 +336,29 @@ mod tests {
             let path = "  Acid \nBass";
             fill(formats_job_path(job, path.len()), path);
             fill(formats_job_input(job, 1), "a");
-            assert_eq!(formats_user_presets_put(job), 4);
+            assert_eq!(formats_user_presets_put(job, 0.0), 4);
             assert_eq!((&*job).text, b"Acid");
             assert_eq!(
                 out(job),
                 r#"[{"name":"Acid","patch":"a","category":"Bass"},{"name":"Zed","patch":"z"}]"#
             );
 
+            let path = "Acid\n\nMe\nA line\nWarm\tdark \t\nimported";
+            fill(formats_job_path(job, path.len()), path);
+            fill(formats_job_input(job, 1), "b");
+            assert_eq!(formats_user_presets_put(job, 1234.5), 4);
+            assert_eq!(
+                out(job),
+                r#"[{"name":"Acid","patch":"b","category":"Bass","author":"Me","description":"A line","tags":["Warm","dark"],"modified":1234,"origin":"imported"},{"name":"Zed","patch":"z"}]"#
+            );
+
             fill(formats_job_path(job, 2), "  ");
-            assert_eq!(formats_user_presets_put(job), 0);
+            assert_eq!(formats_user_presets_put(job, 0.0), 0);
             fill(formats_job_path(job, 3), "Zed");
             assert_eq!(formats_user_presets_remove(job), 1);
             assert_eq!(formats_user_presets_remove(job), 0);
-            assert_eq!(out(job), r#"[{"name":"Acid","patch":"a","category":"Bass"}]"#);
+            assert!(out(job).starts_with(r#"[{"name":"Acid","patch":"b","category":"Bass","author":"Me","#));
+            assert!(!out(job).contains("Zed"));
             formats_job_free(job);
         }
     }

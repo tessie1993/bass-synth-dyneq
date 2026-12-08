@@ -35,15 +35,16 @@ fn parsed(host: &WasmHost) -> Option<PatchFile> {
 pub const INSPECT_LEN: usize = 4096;
 
 /// What the file buffer holds: 0 not a patch file, 1 bare patch text, 2 patch text in the JSON wrapper.
-/// For 2 the ext PCM buffer gets [preset index or -1, 1 when the file lists its locks, lock count, lock ids...].
+/// For 2 the ext PCM buffer gets [factory preset index or -1 (none in the bank), 1 when the file lists its locks, lock count, lock ids...].
 #[no_mangle]
 pub unsafe extern "C" fn patch_file_inspect(ptr: *mut WasmHost) -> u32 {
     let host = &mut *ptr;
     let Some(file) = parsed(host) else { return 0 };
     let presets = bass_synth_dsp::presets::NUM_PRESETS as i64;
+    let index = file.preset_index.filter(|&i| (0..presets).contains(&i));
     let locks = file.locks.as_deref().unwrap_or(&[]);
     let n = locks.len().min(INSPECT_LEN - 3);
-    host.ext_pcm[0] = file.preset_index.map_or(-1.0, |i| i.rem_euclid(presets) as f32);
+    host.ext_pcm[0] = index.map_or(-1.0, |i| i as f32);
     host.ext_pcm[1] = file.locks.is_some() as u32 as f32;
     host.ext_pcm[2] = n as f32;
     for (slot, &id) in host.ext_pcm[3..3 + n].iter_mut().zip(locks) {
@@ -144,7 +145,11 @@ mod tests {
             assert_eq!(patch_file_ptr(h), hr(h).patch_file.as_ptr());
             assert!(text.contains("\"name\": \"My Patch\""), "{text}");
             assert_eq!(patch_file_inspect(h), 2);
-            assert_eq!(&hr(h).ext_pcm[..4], &[2.0, 1.0, 1.0, 182.0]);
+            assert_eq!(
+                &hr(h).ext_pcm[..4],
+                &[-1.0, 1.0, 1.0, 182.0],
+                "index 2 is outside the bank"
+            );
             assert_eq!(patch_file_load(h), 1);
             assert_eq!(engine_get_param(h, 0), 0.25);
 

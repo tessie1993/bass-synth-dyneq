@@ -1131,3 +1131,14 @@ fn legacy_effect_rows_swing_the_same_real_span() {
     assert!(fxp::fx_amount(2111, fxp::fx_law(86).unwrap(), 0.5, 1.0).1.is_some());
     assert!(fxp::fx_law(45).is_none());
 }
+
+#[test]
+fn header_metadata_is_read_for_the_browser() {
+    let header = r#"{"fileType":"X","presetAuthor":" Someone ","presetDescription":"Warm keys","tags":["Warm"," warm",7,"Soft"]}"#;
+    let m = header_meta(&crate::preset::survey::tests::container(header, b"x"));
+    assert_eq!((m.author.as_str(), m.description.as_str()), ("Someone", "Warm keys"));
+    assert_eq!(m.tags, ["Warm", "Soft"]);
+    assert_eq!(header_meta(b"nonsense"), HeaderMeta::default());
+    let bare = header_meta(&crate::preset::survey::tests::container(r#"{"fileType":"X"}"#, b"x"));
+    assert_eq!(bare, HeaderMeta::default());
+}

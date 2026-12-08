@@ -201,7 +201,7 @@ mod tests {
     use super::*;
     use crate::history::{hist_create, hist_destroy, hist_lock_toggle, hist_push, hist_undo, HistHost};
     use crate::snapshot::{engine_params_snapshot, engine_params_snapshot_ptr};
-    use crate::{engine_create, engine_destroy, engine_get_param, engine_load_preset, engine_set_param, WasmHost};
+    use crate::{engine_create, engine_destroy, engine_get_param, engine_init_patch, engine_set_param, WasmHost};
 
     unsafe fn sync(e: *const WasmHost, h: *const HistHost, m: *mut UiModel, ack: u32) -> Vec<u32> {
         let n = engine_params_snapshot(e, h);
@@ -241,12 +241,12 @@ mod tests {
             assert_eq!((ui_param(m, 3), ui_ack_seq(m)), (123.0, 1));
 
             hist_push(h, e);
-            engine_load_preset(e, 4);
+            engine_init_patch(e);
             let changed = sync(e, h, m, 2);
             assert!(!changed.is_empty());
             assert!(changed.windows(2).all(|w| w[0] < w[1]));
             assert_mirrors(e, m);
-            assert_eq!((ui_undo_depth(m), ui_redo_depth(m), ui_preset_index(m)), (1, 0, 4));
+            assert_eq!((ui_undo_depth(m), ui_redo_depth(m), ui_preset_index(m)), (1, 0, 0));
 
             assert_eq!(hist_undo(h, e), 1);
             assert!(sync(e, h, m, 3).contains(&3));

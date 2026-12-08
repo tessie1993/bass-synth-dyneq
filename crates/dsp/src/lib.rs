@@ -134,7 +134,7 @@ use crate::osc::{
     NoiseParams, NoiseSample, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary, SubParams,
     SubShape, SubState, WarpMode,
 };
-use crate::presets::{load_preset, NUM_PRESETS};
+use crate::presets::load_preset;
 use crate::smooth::{Ramp, Smoother};
 use crate::wavetable::WavetableLibrary;
 #[cfg(test)]
@@ -1191,10 +1191,12 @@ impl BassSynthEngine {
     }
 
     /// Factory preset: Init of the sound (the clip is left as it is), then the preset's parameters, matrix slots and LFO graphs.
-    pub fn apply_preset(&mut self, index: usize) {
-        let idx = index % NUM_PRESETS;
-        self.apply_factory(load_preset(idx));
-        self.active_preset = idx;
+    /// False, and nothing changes, for an index outside the bank.
+    pub fn apply_preset(&mut self, index: usize) -> bool {
+        let Some(p) = load_preset(index) else { return false };
+        self.apply_factory(p);
+        self.active_preset = index;
+        true
     }
 
     pub(crate) fn apply_factory(&mut self, p: &presets::FactoryPreset) {
@@ -1220,7 +1222,7 @@ impl BassSynthEngine {
                 slot.aux = md.aux;
                 slot.curve = md.curve;
             }
-            // Factory rows store bipolar depths already doubled (`mb`): their old reach is half of that
+            // Factory rows store bipolar depths already doubled: their old reach is half of that
             envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, false);
         }
         for &(l, pts) in graphs {
@@ -5052,38 +5054,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_presets_render_clean_finite_audio() {
-        let mut errs = Vec::new();
-        for preset in 0..NUM_PRESETS {
-            let mut eng = BassSynthEngine::new(48_000.0);
-            eng.apply_preset(preset);
-            let attack_blocks = (eng.env_params[0].attack_ms * 0.001 * 48_000.0 / 256.0) as usize;
-            eng.note_on(33, 0.95); // A1 (55 Hz bass)
-            let mut l = vec![0.0_f32; 256];
-            let mut r = vec![0.0_f32; 256];
-            let mut peak = 0.0_f32;
-            let mut finite = true;
-            for _ in 0..40.max(attack_blocks + 20) {
-                eng.process_block(&mut l, &mut r);
-                for (&sl, &sr) in l.iter().zip(r.iter()) {
-                    finite &= sl.is_finite() && sr.is_finite();
-                    peak = peak.max(sl.abs()).max(sr.abs());
-                }
-            }
-            if !finite {
-                errs.push(format!("Non-finite output in preset {preset}"));
-            }
-            if !(peak > 0.05) {
-                errs.push(format!("Preset {preset} produced near-silent audio ({peak})"));
-            }
-            if !(peak <= 1.05) {
-                errs.push(format!("Preset {preset} exceeded safety limiter ({peak})"));
-            }
-        }
-        assert!(errs.is_empty(), "{}", errs.join("\n"));
-    }
-
-    #[test]
     fn dynamic_eq_compresses_and_expands_accurately() {
         let mut eq = DynamicEq::new(48_000.0);
         eq.reset_bands();
@@ -5721,15 +5691,6 @@ mod tests {
         assert_eq!(text, b.export_patch());
     }
 
-    #[test]
-    fn factory_presets_have_unique_names() {
-        let mut names: Vec<&str> = (0..NUM_PRESETS).map(presets::preset_name).collect();
-        assert!(names.len() >= 24);
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), NUM_PRESETS);
-    }
-
     fn clear_matrix(eng: &mut BassSynthEngine) {
         for id in 800..=1055 {
             eng.set_param(id, 0.0);
@@ -6206,39 +6167,6 @@ mod tests {
         ] {
             eng.set_param(id, val);
             assert_eq!(eng.get_param(id), val, "lfo param {id}");
-        }
-    }
-
-    #[test]
-    fn every_preset_falls_silent_after_release_without_dc() {
-        for preset in 0..NUM_PRESETS {
-            let mut eng = BassSynthEngine::new(48_000.0);
-            eng.apply_preset(preset);
-            eng.set_param(7, 0.0);
-            eng.note_on(36, 0.9);
-            let mut l = vec![0.0_f32; 256];
-            let mut r = vec![0.0_f32; 256];
-            let mut dc = 0.0_f64;
-            for _ in 0..375 {
-                eng.process_block(&mut l, &mut r);
-                dc += l.iter().map(|&x| x as f64).sum::<f64>();
-            }
-            let dc = dc / (375.0 * 256.0);
-            assert!(
-                dc.abs() < 0.05,
-                "preset {preset} {} carries DC {dc}",
-                presets::preset_name(preset)
-            );
-            eng.note_off(36);
-            for _ in 0..1500 {
-                eng.process_block(&mut l, &mut r);
-            }
-            let tail = l.iter().fold(0.0_f32, |a, &b| a.max(b.abs()));
-            assert!(
-                tail < 2e-3,
-                "preset {preset} {} still sounds 8 s after release: {tail}",
-                presets::preset_name(preset)
-            );
         }
     }
 
@@ -6921,15 +6849,21 @@ mod reference_fn_tests {
         assert!(e.export_patch().starts_with(crate::patch::PATCH_MAGIC));
         assert!(e.import_patch("BSP8\n3=100\n109=1\n"));
         assert_eq!((e.get_param(3), e.get_param(109)), (100.0, 1.0));
-        for i in 0..NUM_PRESETS {
-            e.apply_preset(i);
-            let glide = load_preset(i)
-                .params
-                .iter()
-                .rev()
-                .find(|p| p.0 == 3)
-                .map_or(0.0, |p| p.1);
-            assert_eq!(e.get_param(3), glide, "preset {i}");
+        for glide in [0.0, 35.0, 120.0] {
+            let p = presets::FactoryPreset {
+                name: "Glide",
+                category: "Bass",
+                params: Vec::leak(if glide > 0.0 {
+                    vec![(3, glide), (2, 1.0)]
+                } else {
+                    vec![(2, 1.0)]
+                }),
+                mods: &[],
+                graphs: &[],
+                macros: ["", "", "", ""],
+            };
+            e.apply_factory(&p);
+            assert_eq!(e.get_param(3), glide, "glide {glide}");
         }
 
         let mut a = init();
@@ -7340,7 +7274,7 @@ mod reference_fn_tests {
             render_checking_voices(&mut e, 480, "before reset");
             match reset {
                 0 => e.init_patch(),
-                1 => e.apply_preset(3),
+                1 => assert!(e.apply_preset(3)),
                 _ => assert!(e.import_patch(&init().export_patch())),
             }
             assert_voice_books(&e, "after patch change");

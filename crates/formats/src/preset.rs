@@ -129,6 +129,7 @@ pub enum Imported {
 
 struct Container<'a> {
     file_type: json::Member,
+    header: String,
     body_len: usize,
     compressed: &'a [u8],
 }
@@ -152,7 +153,7 @@ fn read_container<'a>(b: &'a [u8], limits: &Limits) -> Result<Container<'a>, Err
     if o + head_len + 8 > b.len() {
         return fail("truncated", "Preset file is truncated (header)");
     }
-    let text = String::from_utf8_lossy(&b[o..o + head_len]);
+    let text = String::from_utf8_lossy(&b[o..o + head_len]).into_owned();
     let file_type = match json::object_member(&text, "fileType") {
         Ok(m) => m,
         Err(()) if json::object_member(&format!("{{\"v\":{}}}", text), "v").is_ok() => {
@@ -178,6 +179,7 @@ fn read_container<'a>(b: &'a [u8], limits: &Limits) -> Result<Container<'a>, Err
     }
     Ok(Container {
         file_type,
+        header: text,
         body_len,
         compressed: &b[o..],
     })
@@ -213,6 +215,34 @@ fn inflate_body(z: &[u8], length: usize) -> Result<Vec<u8>, Error> {
         Ok(n) if n == length => Ok(out),
         Ok(_) => fail("body", "Preset body is corrupt (size)"),
         Err(e) => fail("body", format!("Preset body is corrupt ({})", e)),
+    }
+}
+
+/// Author, description and tags a newer container's header names (all empty for other files).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeaderMeta {
+    pub author: String,
+    pub description: String,
+    pub tags: Vec<String>,
+}
+
+pub fn header_meta(b: &[u8]) -> HeaderMeta {
+    let Ok(c) = read_container(b, &PRESET_LIMITS) else {
+        return HeaderMeta::default();
+    };
+    let text = c.header.as_str();
+    let str_of = |key: &str| match json::object_member(text, key) {
+        Ok(json::Member::Str(s)) => crate::user_presets::clean_text(&s),
+        _ => String::new(),
+    };
+    let tags = match json::object_member(text, "tags") {
+        Ok(json::Member::Other(list)) => crate::user_presets::clean_tags(crate::user_presets::string_list(&list)),
+        _ => Vec::new(),
+    };
+    HeaderMeta {
+        author: str_of("presetAuthor"),
+        description: str_of("presetDescription"),
+        tags,
     }
 }
 

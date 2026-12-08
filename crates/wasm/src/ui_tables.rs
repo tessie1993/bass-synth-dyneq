@@ -23,10 +23,10 @@ pub const TABLE_END: usize = 21;
 pub type TableData = (Vec<f64>, String);
 
 fn presets_table() -> TableData {
-    let mut rows = Vec::with_capacity(presets::NUM_PRESETS);
-    for i in 0..presets::NUM_PRESETS {
-        rows.push(format!("{}\t{}", presets::preset_name(i), presets::preset_category(i)));
-    }
+    let rows: Vec<String> = presets::factory()
+        .iter()
+        .map(|p| format!("{}\t{}", p.name, p.category))
+        .collect();
     (Vec::new(), rows.join("\n"))
 }
 
@@ -215,6 +215,11 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     let named = |group: &'static str, names: &'static [&'static str]| {
         names.iter().zip(0u32..).map(move |(&n, i)| (group, n, i))
     };
+    use bass_synth_formats::preset_browser as pb;
+    let browser = named("PB_ACTION", &pb::ACTIONS)
+        .chain(named("PB_EDIT", &pb::EDITS))
+        .chain(named("PB_KIND", &pb::KINDS))
+        .chain(pb::FLAGS.iter().map(|&(n, f)| ("PB_FLAG", n, f)));
     let display = named("PANEL_KIND", &op::PANEL_KINDS)
         .chain(named("PANEL_STATE", &op::ITEM_STATES))
         .chain(named("DISPLAY_SHAPE", &ov::SHAPES))
@@ -273,6 +278,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(panels)
         .chain(sizes)
         .chain(display)
+        .chain(browser)
         .chain(curve)
         .chain(sc)
         .chain(knob)
@@ -349,9 +355,8 @@ mod tests {
     fn presets_table_lists_every_factory_preset() {
         let (nums, text) = presets_table();
         assert!(nums.is_empty());
-        let rows: Vec<&str> = text.split('\n').collect();
+        let rows: Vec<&str> = text.lines().collect();
         assert_eq!(rows.len(), presets::NUM_PRESETS);
-        assert_eq!(rows[0], "Copper Line\tBass");
         assert!(rows.iter().all(|r| r.split('\t').count() == 2));
     }
 

@@ -36,7 +36,7 @@
   "main.js": {
     "Math.abs": 2,
     "Math.ceil": 1,
-    "Math.max": 5,
+    "Math.max": 4,
     "Math.min": 2,
     "Math.round": 1,
     "num 10": 2,

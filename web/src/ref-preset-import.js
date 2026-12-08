@@ -1,4 +1,4 @@
-// "Import preset file…" / "Import preset folder…" entries of the preset menu. The Rust engine's importer
+// "Import preset file…" / "Import preset folder…" entries of the preset browser menu. The Rust engine's importer
 // (crates/formats) reads, maps, names and categorises; this module picks files, stores the results
 // as user presets / LFO shapes and draws progress and the report. Embedded tables go to the device's
 // imported-table library and the preset refers to them (crates/formats/src/device_store.rs).
@@ -8,8 +8,6 @@ import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemove
 import { storeEmbeddedTable, removePresetTables } from './asset-import.js';
 import { askPersistence, deviceStoreKind } from './device-store.js';
 
-const RPI_FILES = 'x:import';
-const RPI_FOLDER = 'x:import-folder';
 // Tables of older imports, by preset name, in browser storage until device-store.js moves them
 export const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
 const RPI_SHAPE_KEY = 'bass-synth-lfo-shapes-v1';
@@ -100,7 +98,8 @@ async function _rpiSavePreset(host, { info, patch, bufs }) {
   for (const w of unstored) await host.setSizedWavetable(w.osc, bufs[w.buf], w.frames, w.cycle);
   const samples = info.samples.map((s) => ({ osc: s.osc, pcm: bufs[s.buf], sampleRate: s.rate }));
   for (const s of samples) if (typeof host.setUserSamplePcm === 'function') host.setUserSamplePcm(s.osc, s.pcm, s.sampleRate);
-  if (!(await host.saveUserPreset(info.name, info.category))) throw new Error('Could not store the preset (device storage full?)');
+  const meta = { author: info.author, description: info.description, tags: info.tags, imported: true };
+  if (!(await host.saveUserPreset(info.name, info.category, meta))) throw new Error('Could not store the preset (device storage full?)');
   _rpiStore(RPI_TABLE_KEY + info.name, null);
   try {
     await _rpiStoreSamples(info.name, samples);
@@ -195,7 +194,21 @@ export async function importRefPresetFiles(host, files, onProgress = () => {}) {
   return { results, lines: summary.lines || [] };
 }
 
-export function mountRefPresetImport({ host, presetSel, refresh }) {
+// Moves the stored samples of user preset `from` to `to`.
+async function _rpiRenameSamples(from, to) {
+  const idx = await storeReadJson(RPI_SAMPLE_DIR + from + '/index', null);
+  if (!idx || !Array.isArray(idx.osc)) return;
+  const samples = [];
+  for (const o of idx.osc) {
+    const r = await storeReadPcm(`${RPI_SAMPLE_DIR}${from}/${o | 0}`);
+    if (r && r.chans.length) samples.push({ osc: o | 0, pcm: r.chans[0], sampleRate: r.rate });
+  }
+  await _rpiStoreSamples(to, samples);
+  await _rpiStoreSamples(from, []);
+}
+
+// Returns { pickFiles(), pickFolder() }: each opens a file picker and imports what is chosen.
+export function mountRefPresetImport({ host, refresh }) {
   const makeInput = (folder) => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -207,31 +220,11 @@ export function mountRefPresetImport({ host, presetSel, refresh }) {
     document.body.appendChild(input);
     return input;
   };
-  const inputs = { [RPI_FILES]: makeInput(false), [RPI_FOLDER]: makeInput(true) };
-
-  const ensureOption = () => {
-    for (const [value, label] of [[RPI_FOLDER, 'Import preset folder…'], [RPI_FILES, 'Import preset file…']]) {
-      if (presetSel.querySelector(`option[value="${value}"]`)) continue;
-      const opt = document.createElement('option');
-      opt.value = value;
-      opt.textContent = label;
-      presetSel.insertBefore(opt, presetSel.firstChild);
-    }
-  };
-  ensureOption();
-  new MutationObserver(ensureOption).observe(presetSel, { childList: true });
-
-  let before = presetSel.value;
-  presetSel.addEventListener('focus', () => { before = presetSel.value; });
-  presetSel.addEventListener('change', (e) => {
-    const input = inputs[presetSel.value];
-    if (!input) { before = presetSel.value; return; }
-    e.stopImmediatePropagation();
-    const first = [...presetSel.options].find((o) => !inputs[o.value]);
-    presetSel.value = before && !inputs[before] ? before : first ? first.value : '';
+  const inputs = { files: makeInput(false), folder: makeInput(true) };
+  const pick = (input) => {
     input.value = '';
     input.click();
-  }, true);
+  };
 
   const origLoad = host.loadUserPreset.bind(host);
   host.loadUserPreset = async (name) => {
@@ -253,6 +246,11 @@ export function mountRefPresetImport({ host, presetSel, refresh }) {
       if (hit) host.orphanTables(hit.patch).then(removePresetTables).catch(() => {});
     }
     return ok;
+  };
+  const origRenamed = host.renamedUserPreset.bind(host);
+  host.renamedUserPreset = (from, to) => {
+    origRenamed(from, to);
+    _rpiRenameSamples(from, to).catch(() => {});
   };
 
   const run = async (files) => {
@@ -290,5 +288,9 @@ export function mountRefPresetImport({ host, presetSel, refresh }) {
   };
   for (const input of Object.values(inputs)) input.addEventListener('change', () => run(Array.from(input.files || [])));
 
-  return { inputs, importFiles: (files) => importRefPresetFiles(host, files) };
+  return {
+    pickFiles: () => pick(inputs.files),
+    pickFolder: () => pick(inputs.folder),
+    importFiles: (files) => importRefPresetFiles(host, files),
+  };
 }

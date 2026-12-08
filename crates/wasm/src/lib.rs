@@ -22,6 +22,7 @@ mod library;
 mod multisample;
 mod osc_panel;
 mod osc_view;
+mod preset_browser;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
 use bass_synth_dsp::wavetable;
@@ -531,6 +532,7 @@ pub unsafe extern "C" fn engine_get_param(ptr: *const WasmHost, id: u32) -> f32 
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
     let host = &mut *ptr;
+    // An index outside the bank keeps the sound the engine holds.
     host.engine.apply_preset(index as usize);
     host.engine.write_telemetry(&mut host.telemetry);
 }
@@ -610,27 +612,6 @@ pub unsafe extern "C" fn engine_text_ptr(ptr: *mut WasmHost) -> *mut u8 {
 #[no_mangle]
 pub extern "C" fn engine_text_max() -> usize {
     TEXT_BUF_LEN
-}
-
-#[no_mangle]
-pub extern "C" fn engine_preset_count() -> usize {
-    bass_synth_dsp::presets::NUM_PRESETS
-}
-
-/// Factory preset `index` wrapped into the list: one past the end is the first, -1 the last.
-#[no_mangle]
-pub extern "C" fn engine_preset_wrap(index: i32) -> u32 {
-    index.rem_euclid(bass_synth_dsp::presets::NUM_PRESETS as i32) as u32
-}
-
-/// Writes "name\ncategory" into the text buffer and returns its byte length.
-#[no_mangle]
-pub unsafe extern "C" fn engine_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
-    let p = bass_synth_dsp::presets::load_preset(index as usize);
-    let mut text = String::from(p.name);
-    text.push('\n');
-    text.push_str(p.category);
-    write_text(&mut *ptr, &text)
 }
 
 #[no_mangle]
@@ -898,14 +879,6 @@ mod tests {
         assert_eq!(key_velocity(0.01), 0.05);
         assert_eq!(key_velocity(0.6), 0.6);
         assert_eq!(key_velocity(3.0), 1.0);
-    }
-
-    #[test]
-    fn preset_indices_wrap_both_ways() {
-        let n = engine_preset_count() as i32;
-        assert_eq!(engine_preset_wrap(0), 0);
-        assert_eq!(engine_preset_wrap(n + 2), 2);
-        assert_eq!(engine_preset_wrap(-1), n as u32 - 1);
     }
 
     #[test]
