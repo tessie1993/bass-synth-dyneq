@@ -268,6 +268,11 @@ fn record(
         e[3],
         e[4],
         e[5],
+        r.seq_length as f32,
+        r.seq_position as f32,
+        r.lorand,
+        r.hirand,
+        r.amp_veltrack,
     ]
 }
 
@@ -357,5 +362,80 @@ pub(crate) mod tests {
         let again = plan("Inst/i.sfz", text, &mut open).unwrap();
         assert_eq!(again.hash, p.hash, "the same files are the same instrument");
         assert!(plan("Inst/i.sfz", "<region> sample=gone.wav", &mut open).is_err());
+    }
+
+    fn instrument(text: &str) -> bass_synth_dsp::multisample::Instruments {
+        let w = |v: f32| wav16(&[&[v; 100]], 48_000, None, None);
+        let (a, b, c) = (w(0.1), w(0.2), w(0.3));
+        let mut open = |p: &str| match p {
+            "RR/a.wav" => Some(a.clone()),
+            "RR/b.wav" => Some(b.clone()),
+            "RR/c.wav" => Some(c.clone()),
+            _ => None,
+        };
+        let p = plan("RR/rr.sfz", text, &mut open).unwrap();
+        let mut ins = bass_synth_dsp::multisample::Instruments::default();
+        assert_eq!(ins.begin(0, &p.zones, p.samples.len(), "RR", p.hash), p.zone_count());
+        ins
+    }
+
+    #[test]
+    fn round_robins_play_one_alternate_per_note_in_order() {
+        let ins = instrument(
+            "<group> seq_length=3 key=60\n<region> sample=a.wav seq_position=1\n\
+             <region> sample=b.wav seq_position=2\n<region> sample=c.wav seq_position=3\n\
+             <group> key=62\n<region> sample=a.wav",
+        );
+        let inst = ins.get(0).unwrap();
+        let mut out = [0u16; bass_synth_dsp::multisample::MAX_LAYERS];
+        let picked: Vec<u16> = (0..7)
+            .map(|_| {
+                assert_eq!(inst.pick_note(60, 100, 0.3, &mut out), 1, "one alternate per note");
+                out[0]
+            })
+            .collect();
+        assert_eq!(picked, [0, 1, 2, 0, 1, 2, 0]);
+        assert_eq!(
+            inst.pick_note(62, 100, 0.3, &mut out),
+            1,
+            "a region without a sequence plays every note"
+        );
+        assert_eq!(out[0], 3);
+    }
+
+    #[test]
+    fn lorand_and_hirand_choose_one_region_per_draw() {
+        let ins = instrument("<region> sample=a.wav lorand=0 hirand=0.5\n<region> sample=b.wav lorand=0.5 hirand=1");
+        let inst = ins.get(0).unwrap();
+        let mut out = [0u16; bass_synth_dsp::multisample::MAX_LAYERS];
+        for (rand, zone) in [(0.0, 0), (0.49, 0), (0.5, 1), (0.99, 1)] {
+            assert_eq!(inst.pick_note(60, 100, rand, &mut out), 1, "draw {rand}");
+            assert_eq!(out[0], zone, "draw {rand}");
+        }
+    }
+
+    #[test]
+    fn sfz_velocity_tracking_reaches_the_zones_and_the_knob_overrides_it() {
+        use bass_synth_dsp::multisample::MsParams;
+        let ins = instrument(
+            "<region> sample=a.wav\n<region> sample=b.wav amp_veltrack=0\n<region> sample=c.wav amp_veltrack=-100",
+        );
+        let z = &ins.get(0).unwrap().zones;
+        assert!(
+            (z[0].vel_gain(0.5) - 0.25).abs() < 1e-6,
+            "SFZ default: velocity squared"
+        );
+        assert_eq!(z[0].vel_gain(1.0), 1.0);
+        assert_eq!(z[1].vel_gain(0.2), 1.0);
+        assert!(z[2].vel_gain(1.0) < 1e-6 && z[2].vel_gain(0.0) == 1.0, "inverted");
+        let knob = MsParams {
+            vel_track: 0.5,
+            ..MsParams::default()
+        };
+        assert!(
+            (knob.zone_vel_gain(&z[1], 0.5) - 0.625).abs() < 1e-6,
+            "VEL TRACK up overrides the zone"
+        );
+        assert!((MsParams::default().zone_vel_gain(&z[0], 0.5) - 0.25).abs() < 1e-6);
     }
 }

@@ -1419,9 +1419,10 @@ impl OscState {
         let ms = &params.ms;
         let key = if params.smp_keytrack { self.ms.key } else { 60 };
         let mut picked = [0u16; MAX_LAYERS];
-        let found = inst.pick(
+        let found = inst.pick_note(
             multisample::lookup_key(key, ms.timbre),
             multisample::midi_vel(self.ms.vel),
+            rng.next_f32(),
             &mut picked,
         );
         let n_uni = params.unison.clamp(1, MAX_UNISON);
@@ -1441,6 +1442,7 @@ impl OscState {
             let layer = &mut self.ms.layers[self.ms.n];
             layer.zone = zi;
             layer.env = ms.envelope(&z.eg, params.host_bpm);
+            layer.vel_gain = ms.zone_vel_gain(z, self.ms.vel);
             layer.eg.start();
             for v in 0..MAX_UNISON {
                 let r = if v < n_uni && ms.rand > 0.0 {
@@ -1505,7 +1507,7 @@ impl OscState {
         for (li, l) in self.ms.layers[..n].iter_mut().enumerate() {
             let z = &inst.zones[l.zone as usize];
             let smp = &inst.samples[z.sample as usize];
-            let g = l.eg.next(&l.env, dt) * z.gain * self.ms.vel_gain;
+            let g = l.eg.next(&l.env, dt) * z.gain * l.vel_gain;
             if l.eg.done() {
                 l.done = [true; MAX_UNISON];
             }

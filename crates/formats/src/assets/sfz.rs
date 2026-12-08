@@ -6,8 +6,9 @@
 //!
 //! Opcodes read: `default_path` (control); per region `sample`, `key`, `lokey`, `hikey`, `lovel`,
 //! `hivel`, `pitch_keycenter` (a note or `sample`), `tune`, `transpose`, `volume`, `pan`, `offset`,
-//! `end`, `loop_mode`, `loop_start`, `loop_end` and `ampeg_delay` / `attack` / `hold` / `decay` /
-//! `sustain` / `release`. Every other opcode and header is listed once per file as not supported.
+//! `end`, `loop_mode`, `loop_start`, `loop_end`, `ampeg_delay` / `attack` / `hold` / `decay` /
+//! `sustain` / `release`, the round robin opcodes `seq_length`, `seq_position`, `lorand`, `hirand`
+//! and `amp_veltrack`. Every other opcode and header is listed once per file as not supported.
 
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -59,6 +60,14 @@ pub struct Region {
     pub loop_end: Option<u32>,
     /// ampeg delay, attack, hold, decay (s), sustain (%), release (s).
     pub ampeg: [f32; 6],
+    /// Round robin: plays on note `seq_position` of every `seq_length` that matches the region.
+    pub seq_length: u32,
+    pub seq_position: u32,
+    /// Plays when the note's random draw (0..1) falls in `lorand..hirand`.
+    pub lorand: f32,
+    pub hirand: f32,
+    /// Velocity tracking, %: 100 makes the level follow velocity squared.
+    pub amp_veltrack: f32,
 }
 
 #[derive(Debug, Default)]
@@ -123,6 +132,11 @@ const SUPPORTED: &[&str] = &[
     "ampeg_decay",
     "ampeg_sustain",
     "ampeg_release",
+    "seq_length",
+    "seq_position",
+    "lorand",
+    "hirand",
+    "amp_veltrack",
 ];
 
 /// Directory part of a path, with its trailing slash ("" at the root).
@@ -432,6 +446,11 @@ impl Reader<'_> {
             loop_start: None,
             loop_end: None,
             ampeg: [0.0, 0.0, 0.0, 0.0, 100.0, 0.001],
+            seq_length: 1,
+            seq_position: 1,
+            lorand: 0.0,
+            hirand: 1.0,
+            amp_veltrack: 100.0,
         };
         let mut sample = None;
         let mut silent = false;
@@ -569,6 +588,30 @@ impl Reader<'_> {
                 Some(x) => r.loop_end = Some(x),
                 None => return false,
             },
+            "seq_length" | "seq_position" => {
+                let Some(x) = int().filter(|x| (1..=100).contains(x)) else {
+                    return false;
+                };
+                if name == "seq_length" {
+                    r.seq_length = x as u32;
+                } else {
+                    r.seq_position = x as u32;
+                }
+            }
+            "lorand" | "hirand" => {
+                let Some(x) = num().filter(|x| (0.0..=1.0).contains(x)) else {
+                    return false;
+                };
+                if name == "lorand" {
+                    r.lorand = x;
+                } else {
+                    r.hirand = x;
+                }
+            }
+            "amp_veltrack" => match num() {
+                Some(x) => r.amp_veltrack = x.clamp(-100.0, 100.0),
+                None => return false,
+            },
             _ => {
                 let i = match name {
                     "ampeg_delay" => 0,
@@ -666,16 +709,32 @@ mod tests {
     }
 
     #[test]
+    fn round_robin_random_and_velocity_opcodes_are_read() {
+        let text = "<group> seq_length=3 amp_veltrack=50\n<region> sample=a.wav seq_position=1\n\
+                    <region> sample=b.wav seq_position=3 amp_veltrack=-20\n\
+                    <group> lorand=0.5 hirand=0.75\n<region> sample=c.wav\n<region> sample=d.wav seq_length=0";
+        let mut open = no_files;
+        let s = read("x.sfz", text, &mut open);
+        assert!(s.unsupported.is_empty(), "{:?}", s.unsupported);
+        let r = &s.regions;
+        assert_eq!((r[0].seq_length, r[0].seq_position, r[0].amp_veltrack), (3, 1, 50.0));
+        assert_eq!((r[1].seq_length, r[1].seq_position, r[1].amp_veltrack), (3, 3, -20.0));
+        assert_eq!(
+            (r[2].seq_length, r[2].lorand, r[2].hirand, r[2].amp_veltrack),
+            (1, 0.5, 0.75, 100.0)
+        );
+        assert_eq!(r[3].seq_length, 1, "out of range: ignored");
+        assert!(s.notes.iter().any(|n| n.contains("seq_length=0")), "{:?}", s.notes);
+    }
+
+    #[test]
     fn an_unsupported_opcode_is_reported_once_per_file() {
-        let text = "<group> amp_veltrack=50 seq_length=2\n<region> sample=a.wav seq_position=1 amp_veltrack=80\n\
-                    <region> sample=b.wav seq_position=2\n<curve> curve_index=1 v000=0\n<region> sample=c.wav";
+        let text = "<group> fil_type=lpf_2p cutoff=500\n<region> sample=a.wav resonance=3 fil_type=hpf_2p\n\
+                    <region> sample=b.wav resonance=2\n<curve> curve_index=1 v000=0\n<region> sample=c.wav";
         let mut open = no_files;
         let s = read("x.sfz", text, &mut open);
         assert_eq!(s.regions.len(), 3);
-        assert_eq!(
-            s.unsupported,
-            vec!["amp_veltrack", "seq_length", "seq_position", "<curve>"]
-        );
+        assert_eq!(s.unsupported, vec!["fil_type", "cutoff", "resonance", "<curve>"]);
     }
 
     #[test]
