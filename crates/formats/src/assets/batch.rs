@@ -519,7 +519,11 @@ impl Batch {
             dropped.push(format!("audio after {:.1} s not read", a.seconds()));
         }
         if let Some(r) = a.root {
-            notes.push(format!("file names its root note: {}", note::note_name(r)));
+            notes.push(format!(
+                "the file's sampler chunk gives root {} (MIDI {})",
+                note::note_name(r),
+                r
+            ));
         }
     }
 
@@ -628,12 +632,12 @@ impl Batch {
         }
         let root = match (note::root_from_name(path), a.root) {
             (Some(r), _) => {
-                notes.push(format!("root {} from the file name", note::note_name(r)));
+                notes.push(format!("root {} (MIDI {}) from the file name", note::note_name(r), r));
                 r
             }
             (None, Some(r)) => r,
             (None, None) => {
-                notes.push("root C3 (no note in the file name)".to_string());
+                notes.push("root C3 (MIDI 60): no note in the file name".to_string());
                 60
             }
         };
