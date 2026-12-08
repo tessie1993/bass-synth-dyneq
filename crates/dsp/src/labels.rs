@@ -2,6 +2,9 @@
 
 use crate::factory_arps::{RATE_NAMES, SHAPE_NAMES};
 use crate::param_meta::MIX_CHANNEL_NAMES;
+use crate::sample_play as sp;
+
+const SX: u32 = sp::PARAM_BASE;
 
 pub struct LabelList {
     pub key: &'static str,
@@ -21,9 +24,13 @@ pub const WT_BANK: [&str; 9] = [
 pub const SAMPLE_BANK: [&str; 9] = [
     "Reese Slab", "Sub Pluck 808", "Metallic Bow", "Acid Slap", "User 1", "User 2", "User 3", "User 4", "Reese Slab",
 ];
-pub const SAMPLE_LOOP: [&str; 5] = [
-    "Scan Loop", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd",
+pub const SAMPLE_LOOP: [&str; 6] = [
+    "Scan Loop", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd", "Tailed",
 ];
+pub const SCAN_RANGE: [&str; 3] = ["+/-200%", "+/-400%", "+/-800%"];
+pub const GRAIN_DENSITY_MODE: [&str; 3] = ["Free", "Sync", "Grains"];
+pub const GRAIN_LENGTH_MODE: [&str; 3] = ["Free", "Sync", "Percent"];
+pub const GRAIN_SPAWN: [&str; 4] = ["Together", "Even", "Exp", "Random"];
 pub const OSC_MODE: [&str; 5] = [
     "Wavetable", "Sample", "Granular", "Spectral", "Multisample",
 ];
@@ -193,6 +200,13 @@ pub const LISTS: &[LabelList] = &[
     list("WT_BANK", 102, &WT_BANK),
     list("SAMPLE_BANK", 102, &SAMPLE_BANK),
     list("SAMPLE_LOOP", 2202, &SAMPLE_LOOP),
+    list("SCAN_RANGE", SX + sp::K_SCAN_RANGE, &SCAN_RANGE),
+    list("SAMPLE_LENGTH_DIV", SX + sp::K_LEN_BEATS, &FX_SYNC_DIV),
+    list("GRAIN_DENSITY_MODE", SX + sp::K_DENSITY_MODE, &GRAIN_DENSITY_MODE),
+    list("GRAIN_DENSITY_DIV", SX + sp::K_DENSITY_DIV, &FX_SYNC_DIV),
+    list("GRAIN_LENGTH_MODE", SX + sp::K_LENGTH_MODE, &GRAIN_LENGTH_MODE),
+    list("GRAIN_LENGTH_DIV", SX + sp::K_LENGTH_DIV, &FX_SYNC_DIV),
+    list("GRAIN_SPAWN", SX + sp::K_SPAWN, &GRAIN_SPAWN),
     list("OSC_MODE", 101, &OSC_MODE),
     list("WARP_MODE", 113, &WARP_MODE),
     list("OSC_ROUTE", 119, &OSC_ROUTE),

@@ -47,6 +47,7 @@ pub mod history;
 pub mod preview;
 pub mod resample;
 pub mod roll;
+pub mod sample_play;
 pub mod sample_read;
 pub mod seq_rack;
 pub mod seqapply;
@@ -3653,8 +3654,19 @@ impl BassSynthEngine {
                     0 => o.smp_start = v.clamp(0.0, 1.0),
                     1 => o.smp_end = v.clamp(0.0, 1.0),
                     2 => o.smp_loop = osc::SampleLoop::from_u8(v.max(0.0) as u8),
-                    3 => o.smp_loop_start = v.clamp(0.0, 1.0),
-                    4 => o.smp_loop_end = v.clamp(0.0, 1.0),
+                    3 => {
+                        o.smp_loop_start = v.clamp(0.0, 1.0);
+                        // with LINK on, moving the loop start keeps the length and carries the end along
+                        if o.sx.link {
+                            o.smp_loop_end = (o.smp_loop_start + o.sx.link_len).clamp(0.0, 1.0);
+                        } else {
+                            o.sx.link_len = o.smp_loop_end - o.smp_loop_start;
+                        }
+                    }
+                    4 => {
+                        o.smp_loop_end = v.clamp(0.0, 1.0);
+                        o.sx.link_len = o.smp_loop_end - o.smp_loop_start;
+                    }
                     5 => o.smp_reverse = v >= 0.5,
                     6 => o.smp_keytrack = v >= 0.5,
                     7 => o.smp_root = v.round().clamp(0.0, 127.0),
@@ -3667,6 +3679,11 @@ impl BassSynthEngine {
             multisample::PARAM_BASE..=multisample::PARAM_END => {
                 let (o, k) = multisample::param_slot(id);
                 self.osc_params[o].ms.set(k, v);
+            }
+            sample_play::PARAM_BASE..=sample_play::PARAM_END => {
+                if let Some((o, k)) = sample_play::param_slot(id) {
+                    self.osc_params[o].sx.set(k, v);
+                }
             }
             2500..=2559 => {
                 let o = &mut self.osc_params[((id - 2500) / 20) as usize];
@@ -4212,6 +4229,9 @@ impl BassSynthEngine {
             multisample::PARAM_BASE..=multisample::PARAM_END => {
                 let (o, k) = multisample::param_slot(id);
                 self.osc_params[o].ms.get(k)
+            }
+            sample_play::PARAM_BASE..=sample_play::PARAM_END => {
+                sample_play::param_slot(id).map_or(0.0, |(o, k)| self.osc_params[o].sx.get(k))
             }
             2500..=2559 => {
                 let o = &self.osc_params[((id - 2500) / 20) as usize];
