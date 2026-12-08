@@ -597,6 +597,7 @@ impl Batch {
                 if right { "right" } else { "left" }
             ));
         }
+        let mut discrete = false;
         let mode = match (self.opts.mode, self.override_for(path)) {
             (Mode::Auto, Some(ov)) if a.clm.is_none() => {
                 notes.push(format!(
@@ -604,14 +605,17 @@ impl Batch {
                     note::split_label(ov.split)
                 ));
                 if !ov.interp {
-                    notes.push("[no interp] ignored: the engine always blends between frames".to_string());
+                    notes.push(
+                        "[no interp]: no blending between frames, WT POS plays the nearest frame alone".to_string(),
+                    );
+                    discrete = true;
                 }
                 Mode::Split(ov.split)
             }
             (m, _) => m,
         };
         match wavetable::from_audio(a.channel(right), a.rate, mode, a.clm) {
-            Ok(f) => self.table_output(path, f, notes, dropped),
+            Ok(f) => self.table_output(path, f, notes, dropped, discrete),
             Err(e) => self.failed(path, e.to_string()),
         }
     }
@@ -642,32 +646,44 @@ impl Batch {
             }
         }
         match wavetable::from_single_cycles(&sources) {
-            Ok(f) => self.table_output(path, f, Vec::new(), dropped),
+            Ok(f) => self.table_output(path, f, Vec::new(), dropped, false),
             Err(e) => self.failed(path, e.to_string()),
         }
     }
 
-    fn table_output(&mut self, path: &str, f: Frames, notes: Vec<String>, mut dropped: Vec<String>) -> Output {
+    /// The frames as they are (`count` x `FRAME` samples in buffer 0); `discrete` tables play one
+    /// frame at a time.
+    fn table_output(
+        &mut self,
+        path: &str,
+        f: Frames,
+        notes: Vec<String>,
+        mut dropped: Vec<String>,
+        discrete: bool,
+    ) -> Output {
         let mut s = self.head(path, "wavetable");
-        let _ = write!(s, ",\"osc\":{},\"frames\":{},\"mode\":", self.opts.osc.min(2), f.count);
+        let _ = write!(
+            s,
+            ",\"osc\":{},\"frames\":{},\"cycle\":{},\"interp\":{},\"mode\":",
+            self.opts.osc.min(2),
+            f.count,
+            wavetable::FRAME,
+            !discrete
+        );
         push_json_str(&mut s, &f.mode.label());
         let mut all = f.notes.clone();
         all.extend(notes);
+        all.push(wavetable::memory_note(f.count));
         dropped.extend(f.dropped.iter().cloned());
-        if f.count > bass_synth_dsp::wavetable::WT_FRAMES {
-            dropped.push(format!(
-                "{} frames blended into the engine's {} table frames",
-                f.count,
-                bass_synth_dsp::wavetable::WT_FRAMES
-            ));
-        }
         Self::lists(&mut s, &all, &dropped);
         s.push_str(",\"buf\":0}");
+        let mut data = f.data;
+        data.truncate(f.count * wavetable::FRAME);
         Output {
             json: s,
             patch: None,
             bytes: Vec::new(),
-            bufs: vec![f.engine_table()],
+            bufs: vec![data],
         }
     }
 
@@ -749,7 +765,7 @@ impl Batch {
 
     fn image(&mut self, path: &str, bytes: &[u8]) -> Output {
         match png::decode(bytes).and_then(|img| wavetable::from_image(&img)) {
-            Ok(f) => self.table_output(path, f, Vec::new(), Vec::new()),
+            Ok(f) => self.table_output(path, f, Vec::new(), Vec::new(), false),
             Err(e) => self.failed(path, e.to_string()),
         }
     }
@@ -849,7 +865,13 @@ mod tests {
         assert_eq!(out[0].bufs[0].len(), long.len());
         assert!(out[1].json.contains("\"root\":53"));
         assert!(out[2].json.contains("\"frames\":4"));
-        assert_eq!(out[2].bufs[0].len(), 16 * 1024);
+        assert!(
+            out[2].json.contains("\"cycle\":2048,\"interp\":true"),
+            "{}",
+            out[2].json
+        );
+        assert_eq!(out[2].bufs[0].len(), 4 * 2048);
+        assert!(!out[2].json.contains("blended"));
         assert!(b.summary_json().starts_with("{\"kept\":4,"));
     }
 
@@ -869,7 +891,9 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(out[0].json.contains("right channel used"), "{}", out[0].json);
         assert!(out[0].json.contains("\"frames\":8"), "{}", out[0].json);
-        assert!(out[0].json.contains("[no interp] ignored"));
+        assert!(out[0].json.contains("\"interp\":false"), "{}", out[0].json);
+        assert!(out[0].json.contains("[no interp]: no blending"), "{}", out[0].json);
+        assert_eq!(out[0].bufs[0].len(), 8 * 2048);
 
         let mut b = Batch::new(Options {
             target: Target::Wavetable,

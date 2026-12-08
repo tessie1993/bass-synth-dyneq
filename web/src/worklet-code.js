@@ -57,6 +57,10 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       this._f32(ex.engine_ext_pcm_ptr(this.ptr) + 4 * (p.at || 0), d.length).set(d);
     } else if (p.to === 'pcm') {
       this._f32(ex.engine_pcm_in_reserve(this.ptr, d.length), d.length).set(d);
+    } else if (p.to === 'wt') {
+      // A wavetable transfer message; the engine answers it in engine_wt_transfer_apply (null: refused there)
+      const at = ex.engine_wt_transfer_buf(this.ptr, d.length);
+      if (at) new Uint8Array(ex.memory.buffer, at, d.length).set(d);
     } else {
       const ptr = p.to === 'file' ? ex.patch_file_buf(this.ptr, d.length) : ex.engine_text_ptr(this.ptr);
       if (!ptr) throw new Error('File is too large');

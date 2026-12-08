@@ -1357,6 +1357,42 @@ export class BassSynthAudioEngine {
     return true;
   }
 
+  // Frames x cycle samples (a table kept at its own frame count) into the content wavetable slot of
+  // oscillator `osc`. The engine (crates/dsp wavetable::transfer) builds it here and plans its messages;
+  // this only carries each message to the worklet and its answer back. Resolves with { ok, frames } or
+  // { ok: false, reason }. Loads run one after another.
+  setSizedWavetable(osc, pcm, frames, cycle, discrete = false) {
+    const run = () => this._sizedTable(osc, pcm, frames, cycle, discrete).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
+    this._wtQueue = (this._wtQueue || Promise.resolve()).then(run);
+    return this._wtQueue;
+  }
+
+  async _sizedTable(osc, pcm, frames, cycle, discrete) {
+    const ex = this._ex;
+    if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio engine is not ready' };
+    if (!this._wtBuild || this._wtBuild.ex !== ex) this._wtBuild = { ex, b: ex.wt_build_new() };
+    const b = this._wtBuild.b;
+    const at = ex.wt_build_input(b, pcm.length);
+    if (!at) return { ok: false, reason: 'The table is too large' };
+    new Float32Array(ex.memory.buffer, at, pcm.length).set(pcm);
+    const built = ex.wt_build_run(b, osc >>> 0, frames >>> 0, cycle >>> 0, discrete ? 1 : 0);
+    if (!built) return { ok: false, reason: 'The table holds no whole cycle' };
+    for (let len = ex.wt_build_next(b); len; len = ex.wt_build_next(b)) {
+      const bytes = new Uint8Array(ex.memory.buffer, ex.wt_build_msg_ptr(b), len).slice();
+      const r = await this._call([_aeCall('engine_wt_transfer_apply', [], { put: [{ to: 'wt', data: bytes }] })], { ask: true });
+      ex.wt_build_ack(b, r[0]);
+    }
+    const code = ex.wt_build_result(b);
+    const reason = _aeText(new Uint8Array(ex.memory.buffer, ex.wt_build_reason_ptr(code), ex.wt_build_reason_len(code)).slice());
+    return reason ? { ok: false, reason } : { ok: true, frames: built };
+  }
+
+  // Wavetable view of bank `bank` at position `pos`: { frames, current, draw: frame indices, ascending }.
+  getWavetableView(bank, pos) {
+    const v = this._buf('engine_wt_view', [bank >>> 0, Number(pos) || 0], { out: 'ext', mul: 1 }, null);
+    return v && v.length >= 3 ? { frames: v[0], current: v[1], draw: Array.from(v.subarray(2)) } : { frames: 16, current: 0, draw: [] };
+  }
+
   getUserSample(slot) {
     return this._userSamples[slot | 0] || null;
   }

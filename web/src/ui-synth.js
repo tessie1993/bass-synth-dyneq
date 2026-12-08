@@ -1330,11 +1330,13 @@ export function mountSynthUi(container, engine) {
       const bank = Math.round(engine.getParam(pBank));
       const wtPos = engine.getParam(pWtPos);
       const enabled = engine.getParam(pEn) >= 0.5;
-      const activeFrame = Math.min(15, Math.round(wtPos * 15));
+      const view = engine.getWavetableView(bank, wtPos);
+      const frameCount = view.frames;
+      const activeFrame = view.current;
 
       wtBadge.textContent =
         mode === 0
-          ? `F ${activeFrame + 1}/16`
+          ? `F ${activeFrame + 1}/${frameCount}`
           : `${OSC_MODE_NAMES[mode].toUpperCase()} · ${Math.round(wtPos * 100)}%`;
 
       if (!enabled) {
@@ -1415,11 +1417,13 @@ export function mountSynthUi(container, engine) {
       }
 
       if (is3D && mode === 0) {
-        // 3D 16-slice waterfall mesh
-        const slices = 16;
-        for (let f = slices - 1; f >= 0; f--) {
+        // 3D waterfall: every frame up to 32, else 32 frames spread evenly with the current one drawn
+        // 3D waterfall of the frames the engine picks (view.draw), back to front
+        const slices = view.draw.length;
+        for (let i = slices - 1; i >= 0; i--) {
+          const f = view.draw[i];
           const samples = engine.getWavetablePreview(bank, f);
-          const depth = f / (slices - 1);
+          const depth = slices > 1 ? i / (slices - 1) : 0;
           const xOff = 12 + depth * 28;
           const yBase = h * 0.64 - depth * 32;
           const xSpan = w - 48;
