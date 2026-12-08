@@ -812,7 +812,6 @@ export function buildMixPage(ctx) {
     const strip = makeStrip(name, 'bus', null);
     const outId = MIX_PARAM.BUS_OUT + b;
     makeRouteSelect(strip, name, ['MAIN', 'DIRECT'], () => Math.round(host.getParam(outId)), (i) => host.setParam(outId, i, false), [outId]);
-    strip.appendChild(pgEl('div', 'pg-strip-note', 'No bus FX chain: a send joins MAIN before the FX rack, or DIRECT after it.'));
     const { bottom } = makeBottom(strip);
     pgMountVFader(ctx, bottom, MIX_PARAM.BUS_LEVEL + b, { ticks: AUX_TICKS, color: UI_THEME.ink2 });
   }

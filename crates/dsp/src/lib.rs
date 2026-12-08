@@ -3385,19 +3385,15 @@ impl BassSynthEngine {
                 self.lfo_tails[li].record(tail_mode[li], self.lfo_vis_x[li], self.lfo_vis_y[li], tail_adv[li]);
             }
 
-            // Busses have no FX chain of their own: level, then into Main (pre FX) or Direct
-            if mix_g.any_send || td.sends {
-                for b in 0..2 {
-                    let (bl, br) = (bus[b][0] * mix_g.bus[b], bus[b][1] * mix_g.bus[b]);
-                    if self.mix.bus_route[b] == mixer::OUT_DIRECT {
-                        direct_l += bl;
-                        direct_r += br;
-                    } else {
-                        synth_l += bl;
-                        synth_r += br;
-                    }
+            let bus_feed = {
+                let live = |b: usize| td.sends || mix_g.send.iter().any(|s| s[b] > 0.0);
+                fx::BusFeed {
+                    input: bus,
+                    gain: mix_g.bus,
+                    direct: [0, 1].map(|b| self.mix.bus_route[b] == mixer::OUT_DIRECT),
+                    live: [live(0), live(1)],
                 }
-            }
+            };
 
             // the reference synth Bass FX Rack (processes main synth path while keeping Direct Sub clean!)
             if fx_keytrack {
@@ -3463,10 +3459,19 @@ impl BassSynthEngine {
                 self.fx_eff = fx_p;
             }
             if sc_taps & (1 << sidechain::SRC_PRE_FX) != 0 {
-                self.fx.sc.taps[sidechain::SRC_PRE_FX as usize] = [synth_l + direct_l, synth_r + direct_r];
+                let mut t = [synth_l + direct_l, synth_r + direct_r];
+                for b in 0..2 {
+                    t[0] += bus[b][0] * mix_g.bus[b];
+                    t[1] += bus[b][1] * mix_g.bus[b];
+                }
+                self.fx.sc.taps[sidechain::SRC_PRE_FX as usize] = t;
             }
             self.fx.sc.beats = self.song_beats;
-            let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
+            let mut direct = [direct_l, direct_r];
+            let (fx_l, fx_r) = self
+                .fx
+                .process_routed(synth_l, synth_r, &bus_feed, &mut direct, &fx_p, 0.0);
+            let [direct_l, direct_r] = direct;
 
             // Recombine clean Direct Sub + FX Synth BEFORE the Dynamic EQ so the Dynamic EQ
             // can dynamically sculpt & sidechain-duck the complete bass signal!

@@ -237,6 +237,9 @@ impl BassSynthEngine {
                 }
             }
         }
+        if rev < 3.0 {
+            self.upgrade_bus_law();
+        }
         self.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
         if self.fx_params.x2[crate::fx::X2_CONV_REV] < 1.0 {
             self.fx_params.reset_conv();
@@ -246,6 +249,32 @@ impl BassSynthEngine {
         self.fx.reset();
         self.eq.refresh_eq_curves();
         true
+    }
+}
+
+impl BassSynthEngine {
+    /// Before revision 3 the mixer busses skipped the bus racks and only the MAIN send fed them, after
+    /// the MAIN rack at the rack's own level. Keeps such patches sounding as they did where it can.
+    fn upgrade_bus_law(&mut self) {
+        use crate::fx::{FX_MODULES, X2_BUS, X2_BUS_BYPASS, X2_BUS_LEVEL, X2_BUS_SEND};
+        for b in 0..2 {
+            let x2 = &self.fx_params.x2;
+            let fed = self.mix.send.iter().any(|s| s[b] > 0.0);
+            let main = x2[X2_BUS_SEND + 2 * b] > 1e-4;
+            let racked = (0..FX_MODULES).any(|m| x2[X2_BUS + m] as usize == b + 1);
+            if fed && !main {
+                if racked {
+                    self.set_param(2000 + (X2_BUS_BYPASS + 1 + b) as u32, 1.0);
+                }
+                self.set_param(2000 + (X2_BUS_LEVEL + 2 * b) as u32, 0.0);
+            } else if main && !fed {
+                self.set_param(crate::mixer::MIX_PARAM_BASE + 40 + b as u32, 0.0);
+                self.set_param(
+                    crate::mixer::MIX_PARAM_BASE + 42 + b as u32,
+                    crate::mixer::OUT_MAIN as f32,
+                );
+            }
+        }
     }
 }
 
