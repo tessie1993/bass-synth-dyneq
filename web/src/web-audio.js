@@ -122,6 +122,7 @@ export class WebAudioHost {
     this._bandCurves = [];
     this._rsCurve = new Float32Array(0);
     this._modView = new Float32Array(1);
+    this._lfoTraces = new Float32Array(0);
 
     // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw
     this._listeners = {
@@ -368,6 +369,7 @@ export class WebAudioHost {
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
+    this._lfoTraces = msg.lfoTraces;
     const ex = this._ex;
     const m = this._model;
     const n = Math.min(msg.snap.length, ex.ui_snapshot_max(m));
@@ -606,6 +608,14 @@ export class WebAudioHost {
         selected: head.selected,
       };
     }, null);
+  }
+
+  // LFO l's live dot and tail from the Rust engine's last tick (engine_lfo_traces), or null before the first.
+  lfoTrace(l) {
+    const b = this._lfoTraces;
+    if (b.length <= l) return null;
+    const t = b.subarray(b[l], b[l + 1]);
+    return { dot: t.subarray(0, 2), line: t.subarray(2) };
   }
 
   // Resolves with n evenly spaced values of a user shape [[x, y, c]] or factory shape `index`.

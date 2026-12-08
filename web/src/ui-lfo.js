@@ -81,9 +81,6 @@ export function mountLfoPanel(kit) {
 
   // Input preferences only; the graph, its selection and every edit live in the Rust engine
   const S = { lfo: 0, tool: 0, shiftTool: 1, snap: true, telemetry: null };
-  const trails = Array.from({ length: NUM_LFOS }, () => []);
-  // S&H: the values the Rust engine actually held, newest last
-  const shHist = Array.from({ length: NUM_LFOS }, () => ({ v: [], x: 0 }));
   const editors = [];
   const toolSyncs = [];
   const sharedSyncs = [];
@@ -96,7 +93,6 @@ export function mountLfoPanel(kit) {
     return v ? v.type : 0;
   };
   const isGraphType = () => lfoType(S.lfo) === 0;
-  const shViewSteps = (l) => 1 << Math.round(host.getParam(lfoAuxParam(l, 7)));
 
   function flash() {
     card.classList.remove('lfo2-flash');
@@ -526,32 +522,19 @@ export function mountLfoPanel(kit) {
         uiBloom(ctx, UI_THEME.mod);
         stroke(ctx, uiTint(UI_THEME.mod, 0.65), UI_THEME.trace);
         uiBloomOff(ctx);
-      } else if (type === 3) {
-        const steps = shViewSteps(l);
-        const levels = shHist[l].v.slice(-steps);
-        ctx.beginPath();
-        levels.forEach((v, s) => {
-          const a = toPx(s / steps, v);
-          const b = toPx((s + 1) / steps, v);
-          if (s === 0) ctx.moveTo(a[0], a[1]);
-          else ctx.lineTo(a[0], a[1]);
-          ctx.lineTo(b[0], b[1]);
-        });
-        stroke(ctx, uiTint(UI_THEME.mod, 0.5), 2);
+      } else if (type === 1 || type === 2) {
+        path(ctx, pairs(view.line));
+        stroke(ctx, uiTint(UI_THEME.mod, 0.3), 1);
       }
 
-      const trail = trails[l];
-      if ((type === 1 || type === 2 || type === 4) && trail.length > 1) {
-        path(ctx, trail.map(([x, y]) => [_lfoedClamp(x, 0, 1), _lfoedClamp(y, 0, 1)]));
-        stroke(ctx, UI_THEME.modHi, 1.8);
+      // Rust's live tail (S&H: its held levels) and dot, in display units
+      const trace = host.lfoTrace(l);
+      if (trace && type !== 0 && trace.line.length > 2) {
+        path(ctx, pairs(trace.line));
+        stroke(ctx, type === 3 ? uiTint(UI_THEME.mod, 0.5) : UI_THEME.modHi, type === 3 ? 2 : 1.8);
       }
-      if (live) {
-        let dotX = _lfoedClamp(liveX, 0, 1);
-        if (type === 3) {
-          const steps = shViewSteps(l);
-          dotX = (Math.max(0, Math.min(steps, shHist[l].v.length) - 1) + dotX) / steps;
-        }
-        const q = toPx(dotX, _lfoedClamp(liveY, 0, 1));
+      if (trace && live) {
+        const q = toPx(trace.dot[0], trace.dot[1]);
         ctx.beginPath();
         ctx.arc(q[0], q[1], 4, 0, Math.PI * 2);
         ctx.fillStyle = UI_THEME.modGlint;
@@ -1313,23 +1296,6 @@ export function mountLfoPanel(kit) {
   function draw(telemetry) {
     if (telemetry) {
       S.telemetry = telemetry;
-      for (let l = 0; l < NUM_LFOS; l++) {
-        const lx = telLfoX(telemetry, l);
-        const ly = telLfoY(telemetry, l);
-        if (Number.isFinite(lx) && Number.isFinite(ly)) {
-          const trail = trails[l];
-          trail.push([lx, ly]);
-          if (trail.length > 72) trail.shift();
-          const h = shHist[l];
-          if (lfoType(l) !== 3) {
-            h.v.length = 0;
-          } else if (!h.v.length || ly !== h.v[h.v.length - 1] || lx < h.x - 0.5) {
-            h.v.push(ly);
-            if (h.v.length > 8) h.v.shift();
-          }
-          h.x = lx;
-        }
-      }
     } else {
       syncShared();
     }
