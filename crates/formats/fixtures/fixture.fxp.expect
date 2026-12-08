@@ -27,8 +27,7 @@ A FX · Filter · Type — stored value 0.246 lies between menu entries; nearest
 A FX · Filter · Mix — mix copied straight: both ends match ours, the curve between them is not published
 D NOISE · Fine — noise fine tuning has no equivalent
 D NOISE · Phase — noise start phase is not adjustable here
-D CHAOS 1 · Rate — the chaos generators have no equivalent here
-D CHAOS 2 · Rate — the chaos generators have no equivalent here
+D CHAOS 1, 2 · Rate — the chaos generators have no equivalent here
 D GLOBAL · Pitch wheel — the stored wheel position is performance state; it starts centred here
 D FX · Filter · Pan — the effect filter has no stereo spread here
 D MATRIX 4 — macro 1 → parameter #999: not a parameter of the reference
@@ -128,7 +127,7 @@ P 186 0.09212517738342285
 P 187 0.0
 P 188 0.690942108631134
 P 190 0.0
-P 191 0.0
+P 191 88.0
 P 192 424.5896725074693
 P 193 0.1
 P 194 0.0
