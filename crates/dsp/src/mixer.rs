@@ -59,6 +59,50 @@ pub struct MixGains {
     pub direct: f32,
 }
 
+/// Scalar gains in a `MixGains`, in `to_array` order.
+pub const MIX_GAIN_COUNT: usize = 2 * NUM_MIX_SOURCES + 2 * NUM_MIX_CHANNELS + 6;
+
+impl MixGains {
+    /// Every gain as one flat run, so they can be smoothed alike.
+    pub fn to_array(&self) -> [f32; MIX_GAIN_COUNT] {
+        let mut a = [0.0_f32; MIX_GAIN_COUNT];
+        let mut n = 0;
+        for b in &self.balance {
+            a[n] = b.0;
+            a[n + 1] = b.1;
+            n += 2;
+        }
+        for s in &self.send {
+            a[n] = s[0];
+            a[n + 1] = s[1];
+            n += 2;
+        }
+        a[n] = self.filter[0];
+        a[n + 1] = self.filter[1];
+        a[n + 2] = self.bus[0];
+        a[n + 3] = self.bus[1];
+        a[n + 4] = self.main;
+        a[n + 5] = self.direct;
+        a
+    }
+
+    /// Inverse of `to_array`; `a` holds at least `MIX_GAIN_COUNT` values.
+    pub fn from_slice(a: &[f32]) -> Self {
+        let s0 = 2 * NUM_MIX_SOURCES;
+        let n = s0 + 2 * NUM_MIX_CHANNELS;
+        let send: [[f32; 2]; NUM_MIX_CHANNELS] = core::array::from_fn(|i| [a[s0 + 2 * i], a[s0 + 2 * i + 1]]);
+        Self {
+            balance: core::array::from_fn(|i| (a[2 * i], a[2 * i + 1])),
+            send,
+            any_send: send.iter().any(|s| s[0] > 0.0 || s[1] > 0.0),
+            filter: [a[n], a[n + 1]],
+            bus: [a[n + 2], a[n + 3]],
+            main: a[n + 4],
+            direct: a[n + 5],
+        }
+    }
+}
+
 /// Fader law: the bottom of the scale is silence.
 fn fader_gain(db: f32, floor_db: f32) -> f32 {
     if db <= floor_db {

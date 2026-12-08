@@ -950,6 +950,9 @@ pub struct FxRack {
     del_l: Vec<f32>,
     del_r: Vec<f32>,
     del_idx: usize,
+    /// Samples written since the last reset, up to the line length: older ones read as silence, so a
+    /// reset never has to clear the line.
+    del_fill: usize,
     del_cur: [f32; 2],
     del_hp: [f32; 2],
     del_lp: [f32; 2],
@@ -1032,6 +1035,7 @@ impl FxRack {
             del_l: vec![0.0; DELAY_LEN],
             del_r: vec![0.0; DELAY_LEN],
             del_idx: 0,
+            del_fill: 0,
             del_cur: [0.0; 2],
             del_hp: [0.0; 2],
             del_lp: [0.0; 2],
@@ -1087,8 +1091,7 @@ impl FxRack {
         self.split_lp_r = 0.0;
         self.chorus_l.fill(0.0);
         self.chorus_r.fill(0.0);
-        self.del_l.fill(0.0);
-        self.del_r.fill(0.0);
+        self.del_fill = 0;
         self.del_cur = [0.0; 2];
         self.del_hp = [0.0; 2];
         self.del_lp = [0.0; 2];
@@ -1543,8 +1546,8 @@ impl FxRack {
             lp_coeff((x[8] * 2.0_f32.powf(width)).min(sr * 0.45), sr)
         });
         let mut tap = [
-            read_delay(&self.del_l, self.del_idx, self.del_cur[0]),
-            read_delay(&self.del_r, self.del_idx, self.del_cur[1]),
+            read_delay_filled(&self.del_l, self.del_idx, self.del_cur[0], self.del_fill),
+            read_delay_filled(&self.del_r, self.del_idx, self.del_cur[1], self.del_fill),
         ];
         for ch in 0..2 {
             self.del_hp[ch] = flush_denormal(self.del_hp[ch] + c_hp * (tap[ch] - self.del_hp[ch]));
@@ -1563,6 +1566,7 @@ impl FxRack {
         self.del_l[self.del_idx] = in_l.clamp(-4.0, 4.0);
         self.del_r[self.del_idx] = in_r.clamp(-4.0, 4.0);
         self.del_idx = (self.del_idx + 1) % DELAY_LEN;
+        self.del_fill = (self.del_fill + 1).min(DELAY_LEN);
         // Dry stays at unity up to 50% so the echoes sit on top of the bass, then fades out to 100% wet
         let dry = (2.0 - 2.0 * p.delay_mix).min(1.0);
         (l * dry + wet_l * p.delay_mix, r * dry + wet_r * p.delay_mix)
@@ -1892,6 +1896,27 @@ fn read_delay(buf: &[f32], write_idx: usize, delay_samples: f32) -> f32 {
     let i1 = (i0 + 1) % len;
     let frac = pos - pos.floor();
     buf[i0] + (buf[i1] - buf[i0]) * frac
+}
+
+/// `read_delay` over a line that is cleared lazily: only the newest `fill` samples exist, anything
+/// older reads as the silence a cleared line would hold.
+#[inline(always)]
+fn read_delay_filled(buf: &[f32], write_idx: usize, delay_samples: f32, fill: usize) -> f32 {
+    let len = buf.len();
+    let pos = (write_idx as f32 - delay_samples).rem_euclid(len as f32);
+    let i0 = pos as usize % len;
+    let i1 = (i0 + 1) % len;
+    let frac = pos - pos.floor();
+    let live = |i: usize| {
+        let age = (write_idx + len - i) % len;
+        if fill >= len || (1..=fill).contains(&age) {
+            buf[i]
+        } else {
+            0.0
+        }
+    };
+    let (a, b) = (live(i0), live(i1));
+    a + (b - a) * frac
 }
 
 #[cfg(test)]
