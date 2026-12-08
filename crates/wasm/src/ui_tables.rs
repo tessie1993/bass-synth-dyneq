@@ -251,7 +251,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
             ("KNOB_FLAG", "touch", kb::FLAG_TOUCH),
             ("KNOB_FLAG", "secondary", kb::FLAG_SECONDARY),
             ("KNOB_FLAG", "typed", kb::FLAG_TYPED),
-            ("KNOB", "HOLD_MS", kb::HOLD_MS),
+            ("KNOB_TIME", "HOLD_MS", kb::HOLD_MS),
         ]);
     use bass_synth_dsp::ui_law::Readout;
     let readout = [
@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(code("KNOB_MOVE", "MOVED"), knob::Move::ValueMoved as u32);
         assert_eq!(code("KNOB_KEY", "STEP"), knob::Key::Step as u32);
         assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);
-        assert_eq!(code("KNOB", "HOLD_MS"), 520);
+        assert_eq!(code("KNOB_TIME", "HOLD_MS"), 520);
         assert_eq!(code("READOUT", "LEVEL"), bass_synth_dsp::ui_law::Readout::Level as u32);
     }
 

@@ -29,7 +29,7 @@ export const EQ_ACTION = rustIds('EQ_ACTION');
 export const SC_F = rustIds('SC_F');
 // Readout styles of paramReadout (crates/dsp/src/ui_law.rs Readout)
 export const READOUT = rustIds('READOUT');
-export const KNOB = rustIds('KNOB');
+export const KNOB_TIME = rustIds('KNOB_TIME');
 export const KNOB_FLAG = rustIds('KNOB_FLAG');
 export const KNOB_PRESS = rustIds('KNOB_PRESS');
 export const KNOB_MOVE = rustIds('KNOB_MOVE');

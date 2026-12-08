@@ -335,7 +335,7 @@ mod tests {
             "\"scAudioSources\":[[0,\"Own input\"],[1,\"Previous module\"],",
             "\"modSourceOrder\":[1,2,3,14,4,",
             "\"SC_F\":{\"MODE\":0,",
-            "\"KNOB\":{\"HOLD_MS\":520}",
+            "\"KNOB_TIME\":{\"HOLD_MS\":520}",
         ] {
             assert!(d.contains(key), "{key}");
         }

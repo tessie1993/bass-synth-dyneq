@@ -6,7 +6,7 @@
 
 import {
   PARAM_META,
-  KNOB,
+  KNOB_TIME,
   KNOB_FLAG,
   KNOB_PRESS,
   KNOB_MOVE,
@@ -178,7 +178,7 @@ export function createKnob(container, opts) {
         dialWrap.classList.remove('is-dragging');
         if (typeof options.onEnd === 'function') options.onEnd();
         dialWrap.dispatchEvent(new MouseEvent('contextmenu', at));
-      }, KNOB.HOLD_MS);
+      }, KNOB_TIME.HOLD_MS);
     }
     try {
       dialWrap.setPointerCapture(e.pointerId);
