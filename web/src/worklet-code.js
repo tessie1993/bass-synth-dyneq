@@ -1,340 +1,160 @@
-// Inline AudioWorkletProcessor source string for zero-server Blob URL loading
-// Runs bass-synth-wasm off the main thread in 128-sample audio quanta.
+// Inline AudioWorkletProcessor source string for zero-server Blob URL loading.
+// Holds the one engine. The page sends { calls: [{ call, args, put, out, len, mul, need, midi }], id, seq, tick }:
+// each call runs exports[call](host, ...args), where host is the history host for hist_* and the engine otherwise
+// ('E' in args is the engine, '$' the previous call's result). put copies bytes in before the call, out copies a
+// result buffer back. Every tick carries telemetry and the full param snapshot.
 
 export const WORKLET_PROCESSOR_SOURCE = `
+const CALLABLE = /^(engine|hist|mod|mix|midi|env|patch_file|capture)_/;
+const BLOCKED = /^(engine_create|engine_destroy|engine_process|hist_create|hist_destroy)$/;
+
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
-    this.exports = null;
-    this.memory = null;
-    this.heapF32 = null;
+    this.ex = null;
     this.ptr = 0;
-    this.ready = false;
+    this.hist = 0;
+    this.ack = 0;
+    this.pending = [];
+    this.capturing = false;
     this.blockCounter = 0;
-    this.telemetryEvery = Math.max(1, Math.round((typeof sampleRate === 'number' ? sampleRate : 44100) / (128 * 30)));
-    this.pendingSnapshot = null;
-
-    this.port.onmessage = (ev) => {
-      const msg = ev.data;
-      if (!msg || !msg.type) return;
-      this._handleMessage(msg);
-    };
-
-    const opts = options && options.processorOptions ? options.processorOptions : null;
-    if (opts && opts.wasmBytes) {
-      if (opts.snapshot) this.pendingSnapshot = opts.snapshot;
-      this._initWasm(opts.wasmBytes);
-    }
-  }
-
-  _bindMemory() {
-    if (!this.memory) return null;
-    if (!this.heapF32 || this.heapF32.buffer !== this.memory.buffer) {
-      this.heapF32 = new Float32Array(this.memory.buffer);
-    }
-    return this.heapF32;
+    this.telemetryEvery = Math.max(1, Math.round(sampleRate / (128 * 30)));
+    this.port.onmessage = (ev) => this._message(ev.data);
+    const opts = options && options.processorOptions;
+    if (opts && opts.wasmBytes) this._initWasm(opts.wasmBytes);
   }
 
   async _initWasm(wasmBytes) {
     try {
-      const buf = wasmBytes instanceof ArrayBuffer ? wasmBytes : wasmBytes.buffer;
-      const result = await WebAssembly.instantiate(buf, {});
-      const instance = result.instance || result;
-      this.exports = instance.exports;
-      this.memory = this.exports.memory;
-      const sr = typeof sampleRate === 'number' ? sampleRate : 44100;
-      this.ptr = this.exports.engine_create(sr);
-      this.hasNotices = typeof this.exports.engine_param_notice === 'function';
-      this._paramIds();
-      this._bindMemory();
-      if (this.pendingSnapshot) {
-        this._applySnapshotInternal(this.pendingSnapshot);
-        this.pendingSnapshot = null;
-      }
-      this.ready = true;
-      this._postTelemetry(true);
-      this.port.postMessage({ type: 'ready', sampleRate: sr });
+      const result = await WebAssembly.instantiate(wasmBytes, {});
+      const ex = (result.instance || result).exports;
+      const ptr = ex.engine_create(sampleRate);
+      this.hist = ex.hist_create();
+      ex.hist_slots_init(this.hist, ptr);
+      this.ex = ex;
+      this.ptr = ptr;
+      this._tick(true);
+      this.port.postMessage({ type: 'ready', sampleRate });
+      const pending = this.pending;
+      this.pending = [];
+      pending.forEach((msg) => this._message(msg));
     } catch (err) {
       this.port.postMessage({ type: 'error', message: String(err && err.message ? err.message : err) });
     }
   }
 
-  _applySnapshotInternal(snap) {
-    if (!this.exports || !this.ptr || !snap) return;
-    if (Array.isArray(snap)) {
-      for (let i = 0; i < snap.length; i += 2) {
-        this.exports.engine_set_param(this.ptr, snap[i] >>> 0, snap[i + 1]);
-      }
+  _f32(ptr, n) {
+    return ptr ? new Float32Array(this.ex.memory.buffer, ptr, n) : new Float32Array(n);
+  }
+
+  _put(p) {
+    const ex = this.ex;
+    const d = p.data;
+    if (p.to === 'ext') {
+      this._f32(ex.engine_ext_pcm_ptr(this.ptr) + 4 * (p.at || 0), d.length).set(d);
+    } else if (p.to === 'pcm') {
+      this._f32(ex.engine_pcm_in_reserve(this.ptr, d.length), d.length).set(d);
     } else {
-      const keys = Object.keys(snap);
-      for (let i = 0; i < keys.length; i++) {
-        const id = Number(keys[i]);
-        const val = Number(snap[keys[i]]);
-        if (Number.isFinite(id) && Number.isFinite(val)) {
-          this.exports.engine_set_param(this.ptr, id >>> 0, val);
-        }
+      const ptr = p.to === 'file' ? ex.patch_file_buf(this.ptr, d.length) : ex.engine_text_ptr(this.ptr);
+      if (!ptr) throw new Error('File is too large');
+      new Uint8Array(ex.memory.buffer, ptr, d.length).set(d);
+    }
+  }
+
+  _out(c, r) {
+    const ex = this.ex;
+    const n = Math.max(0, c.len != null ? c.len : r * (c.mul || 1));
+    if (c.out === 'text') return new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this.ptr), n).slice();
+    if (c.out === 'file') return new Uint8Array(ex.memory.buffer, ex.patch_file_ptr(this.ptr), n).slice();
+    return this._f32(c.out === 'ptr' ? r : ex.engine_ext_pcm_ptr(this.ptr), n).slice();
+  }
+
+  // Applies the [kind, a, b, c] rows midi_message left for one MIDI message and returns them.
+  _midi(n) {
+    const ex = this.ex;
+    const rows = this._f32(ex.engine_ext_pcm_ptr(this.ptr), 4 * n).slice();
+    for (let i = 0; i < rows.length; i += 4) {
+      const a = rows[i + 1];
+      const b = rows[i + 2];
+      if (rows[i] === 1) ex.engine_note_on(this.ptr, a, b);
+      else if (rows[i] === 2 && b < 0) ex.engine_note_off(this.ptr, a);
+      else if (rows[i] === 2) ex.engine_note_off_vel(this.ptr, a, b);
+      else if (rows[i] === 3) ex.engine_note_expression(this.ptr, a, b, rows[i + 3]);
+      else if (rows[i] === 4) ex.engine_set_param(this.ptr, a, b);
+      else if (rows[i] === 5) ex.engine_all_notes_off(this.ptr);
+    }
+    return rows;
+  }
+
+  _run(calls) {
+    const ex = this.ex;
+    const results = [];
+    let prev = 0;
+    for (const c of calls) {
+      const fn = ex[c.call];
+      if (typeof fn !== 'function' || !CALLABLE.test(c.call) || BLOCKED.test(c.call)) {
+        throw new Error('Unknown engine call ' + c.call);
       }
-    }
-    if (typeof this.exports.engine_refresh_telemetry === 'function') {
-      this.exports.engine_refresh_telemetry(this.ptr);
-    }
-  }
-
-  _collectBandCurves() {
-    if (typeof this.exports.engine_band_curve_ptr !== 'function') return null;
-    const curves = new Array(7);
-    const heap = this._bindMemory();
-    for (let b = 0; b < 7; b++) {
-      const cPtr = this.exports.engine_band_curve_ptr(this.ptr, b);
-      const h = this._bindMemory();
-      if (cPtr && h) {
-        const off = cPtr >>> 2;
-        curves[b] = new Float32Array(h.subarray(off, off + 128));
-      } else {
-        curves[b] = new Float32Array(128);
+      if (c.put) c.put.forEach((p) => this._put(p));
+      const args = (c.args || []).map((a) => (a === 'E' ? this.ptr : a === '$' ? prev : a));
+      const r = fn(c.call.startsWith('hist_') ? this.hist : this.ptr, ...args);
+      prev = r;
+      if (c.midi) results.push({ r, data: this._midi(r) });
+      else if (c.out) results.push({ r, data: this._out(c, r) });
+      else results.push(r);
+      if (c.call === 'capture_start') this.capturing = true;
+      if (c.call === 'capture_stop') {
+        this.capturing = false;
+        this._postCapture(true);
       }
+      if (c.need && !(r > 0)) break;
     }
-    return curves;
+    return results;
   }
 
-  _collectRsCurve() {
-    if (typeof this.exports.engine_eq_curve_rs_ptr !== 'function') return null;
-    const ptr = this.exports.engine_eq_curve_rs_ptr(this.ptr);
-    const heap = this._bindMemory();
-    if (!ptr || !heap) return null;
-    const off = ptr >>> 2;
-    return new Float32Array(heap.subarray(off, off + 256));
+  _message(msg) {
+    if (!msg || !Array.isArray(msg.calls)) return;
+    if (!this.ptr) {
+      this.pending.push(msg);
+      return;
+    }
+    let results = null;
+    let error = null;
+    try {
+      results = this._run(msg.calls);
+    } catch (err) {
+      error = String(err && err.message ? err.message : err);
+    }
+    if (msg.seq) this.ack = msg.seq;
+    if (msg.tick) this._tick(true);
+    if (msg.id) this.port.postMessage({ id: msg.id, results, error });
   }
 
-  _preview(msg) {
-    const ex = this.exports;
-    if (typeof ex.engine_preview_load !== 'function') return;
-    ex.engine_preview_stop(this.ptr);
-    const pcm = msg.pcm;
-    if (!(pcm instanceof Float32Array) || !ex.engine_preview_load(this.ptr, pcm.length, msg.rate)) return;
-    const max = ex.engine_user_pcm_max();
-    for (let off = 0; off < pcm.length; off += max) {
-      const part = pcm.subarray(off, Math.min(pcm.length, off + max));
-      this._bindMemory().set(part, ex.engine_ext_pcm_ptr(this.ptr) >>> 2);
-      ex.engine_preview_write(this.ptr, off, part.length);
-    }
-    ex.engine_preview_start(this.ptr, msg.gain);
-  }
-
-  _postTelemetry(includeBands) {
-    if (!this.ready || !this.exports || !this.ptr) return;
-    const tPtr = this.exports.engine_telemetry_ptr(this.ptr);
-    const tLen = typeof this.exports.engine_telemetry_len === 'function'
-      ? this.exports.engine_telemetry_len()
-      : 812;
-    const heap = this._bindMemory();
-    if (!heap || !tPtr) return;
-    const off = tPtr >>> 2;
-    const telemetry = new Float32Array(heap.subarray(off, off + tLen));
-    const bandCurves = includeBands ? this._collectBandCurves() : null;
-    const rsCurve = includeBands ? this._collectRsCurve() : null;
-    let modView = null;
-    if (typeof this.exports.mod_view === 'function') {
-      const n = this.exports.mod_view(this.ptr);
-      const p = this.exports.engine_ext_pcm_ptr(this.ptr) >>> 2;
-      modView = this._bindMemory().slice(p, p + n);
-    }
-    this.port.postMessage({ type: 'telemetry', telemetry, bandCurves, rsCurve, modView });
+  _tick(refresh) {
+    const ex = this.ex;
+    const p = this.ptr;
+    if (refresh) ex.engine_refresh_telemetry(p);
+    const telemetry = this._f32(ex.engine_telemetry_ptr(p), ex.engine_telemetry_len()).slice();
+    const bandCurves = [];
+    for (let b = 0; b < 7; b++) bandCurves.push(this._f32(ex.engine_band_curve_ptr(p, b), 128).slice());
+    const rsCurve = this._f32(ex.engine_eq_curve_rs_ptr(p), 256).slice();
+    const views = ex.mod_view(p);
+    const modView = this._f32(ex.engine_ext_pcm_ptr(p), views).slice();
+    const len = ex.engine_params_snapshot(p, this.hist);
+    const snap = this._f32(ex.engine_params_snapshot_ptr(p), len).slice();
+    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, snap, ack: this.ack });
   }
 
   // Recording: hands the chunk the engine has collected (if one is due) to the main thread.
   _postCapture(done) {
-    const n = this.exports.capture_take(this.ptr);
+    const ex = this.ex;
+    const n = ex.capture_take(this.ptr);
     if (!n && !done) return;
-    const heap = this._bindMemory();
-    const lOff = this.exports.capture_ptr(this.ptr, 0) >>> 2;
-    const rOff = this.exports.capture_ptr(this.ptr, 1) >>> 2;
-    const l = heap.slice(lOff, lOff + n);
-    const r = heap.slice(rOff, rOff + n);
+    const l = this._f32(ex.capture_ptr(this.ptr, 0), n).slice();
+    const r = this._f32(ex.capture_ptr(this.ptr, 1), n).slice();
     const msg = { type: 'capture', l, r, done };
-    if (done) msg.dropped = this.exports.capture_dropped(this.ptr);
+    if (done) msg.dropped = ex.capture_dropped(this.ptr);
     this.port.postMessage(msg, [l.buffer, r.buffer]);
-  }
-
-  // Every param id, from the engine's param table (rows of 8 numbers, id first)
-  _paramIds() {
-    if (!this.paramIds) {
-      const ptr = this.exports.engine_table_ptr(0);
-      const len = this.exports.engine_table_len(0);
-      const rows = new Float64Array(this.exports.memory.buffer, ptr, len);
-      this.paramIds = [];
-      for (let r = 0; r < len; r += 8) this.paramIds.push(rows[r]);
-    }
-    return this.paramIds;
-  }
-
-  _postParamSync() {
-    if (!this.ready || !this.exports || !this.ptr) return;
-    const pairs = [];
-    const ids = this._paramIds();
-    for (let i = 0; i < ids.length; i++) {
-      pairs.push(ids[i], this.exports.engine_get_param(this.ptr, ids[i]));
-    }
-    this.port.postMessage({ type: 'paramSync', pairs });
-  }
-
-  _handleMessage(msg) {
-    if (msg.type === 'init') {
-      if (msg.snapshot) this.pendingSnapshot = msg.snapshot;
-      if (msg.wasmBytes && !this.ready) {
-        this._initWasm(msg.wasmBytes);
-      }
-      return;
-    }
-    if (!this.ready || !this.exports || !this.ptr) {
-      if (msg.type === 'applySnapshot' && msg.snapshot) {
-        this.pendingSnapshot = msg.snapshot;
-      }
-      return;
-    }
-
-    switch (msg.type) {
-      case 'setParam':
-        this.exports.engine_set_param(this.ptr, msg.id >>> 0, msg.val);
-        if (msg.id >= 400 && typeof this.exports.engine_refresh_telemetry === 'function') {
-          this.exports.engine_refresh_telemetry(this.ptr);
-        }
-        break;
-      case 'applySnapshot':
-        this._applySnapshotInternal(msg.snapshot);
-        this._postTelemetry(true);
-        break;
-      case 'noteOn':
-        this.exports.engine_note_on(this.ptr, msg.note >>> 0, msg.vel);
-        break;
-      case 'noteOff':
-        if (msg.vel != null && typeof this.exports.engine_note_off_vel === 'function') {
-          this.exports.engine_note_off_vel(this.ptr, msg.note >>> 0, msg.vel);
-        } else {
-          this.exports.engine_note_off(this.ptr, msg.note >>> 0);
-        }
-        break;
-      case 'allNotesOff':
-        this.exports.engine_all_notes_off(this.ptr);
-        break;
-      case 'loadPreset':
-        this.exports.engine_load_preset(this.ptr, msg.index >>> 0);
-        this._postParamSync();
-        this._postTelemetry(true);
-        break;
-      case 'eqAction':
-        this.exports.engine_eq_action(this.ptr, msg.action >>> 0);
-        this._postParamSync();
-        this._postTelemetry(true);
-        break;
-      case 'fxFilterPreset':
-        if (msg.kind === 0 && typeof this.exports.engine_fx_preset_apply === 'function') {
-          this.exports.engine_fx_preset_apply(this.ptr, msg.index >>> 0);
-        } else if (msg.kind === 1 && typeof this.exports.engine_filter_preset_apply === 'function') {
-          this.exports.engine_filter_preset_apply(this.ptr, msg.index >>> 0, msg.arg >>> 0);
-        }
-        this._postParamSync();
-        this._postTelemetry(true);
-        break;
-      case 'analyzeExtPcm': {
-        const pcm = msg.pcm;
-        if (pcm && pcm.length > 0) {
-          const maxLen = typeof this.exports.engine_ext_pcm_max === 'function'
-            ? this.exports.engine_ext_pcm_max()
-            : 65536;
-          const n = Math.min(pcm.length, maxLen);
-          const dstPtr = this.exports.engine_ext_pcm_ptr(this.ptr);
-          const heap = this._bindMemory();
-          if (dstPtr && heap) {
-            heap.set(pcm.subarray(0, n), dstPtr >>> 2);
-            this.exports.engine_analyze_ext_pcm(this.ptr, n);
-            this._postTelemetry(true);
-          }
-        }
-        break;
-      }
-      case 'userAudio': {
-        const pcm = msg.pcm;
-        const dstPtr = this.exports.engine_ext_pcm_ptr(this.ptr);
-        const heap = this._bindMemory();
-        if (pcm && dstPtr && heap && typeof this.exports.engine_load_user_sample === 'function') {
-          const cap = typeof this.exports.engine_user_pcm_max === 'function' ? this.exports.engine_user_pcm_max() : 65536;
-          const n = Math.min(pcm.length, cap);
-          heap.set(pcm.subarray(0, n), dstPtr >>> 2);
-          if (msg.kind === 'wavetable' && msg.slot > 0 && typeof this.exports.engine_load_user_wavetable_slot === 'function') {
-            this.exports.engine_load_user_wavetable_slot(this.ptr, msg.slot >>> 0);
-          } else if (msg.kind === 'wavetable') this.exports.engine_load_user_wavetable(this.ptr);
-          else this.exports.engine_load_user_sample(this.ptr, msg.slot >>> 0, n, msg.cycles);
-        }
-        break;
-      }
-      case 'lfoGraphs': {
-        const graphs = msg.graphs;
-        if (Array.isArray(graphs) && typeof this.exports.engine_set_lfo_graph === 'function') {
-          for (let l = 0; l < graphs.length; l++) {
-            const blob = graphs[l];
-            const dstPtr = this.exports.engine_ext_pcm_ptr(this.ptr);
-            const heap = this._bindMemory();
-            if (!blob || !dstPtr || !heap) continue;
-            heap.set(blob, dstPtr >>> 2);
-            this.exports.engine_set_lfo_graph(this.ptr, l, blob.length);
-          }
-        }
-        break;
-      }
-      case 'modCurves': {
-        const curves = msg.curves;
-        if (!Array.isArray(curves) || typeof this.exports.mod_curve_set !== 'function') break;
-        const plain = new Float32Array([0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 1, 0]);
-        const dst = this.exports.engine_ext_pcm_ptr(this.ptr) >>> 2;
-        for (let k = 0; k < curves.length; k++) {
-          const blob = curves[k] || plain;
-          this._bindMemory().set(blob, dst);
-          this.exports.mod_curve_set(this.ptr, k >> 1, k & 1, blob.length);
-        }
-        break;
-      }
-      case 'modFlags':
-        if (typeof this.exports.mod_lock_set === 'function') {
-          this.exports.mod_lock_set(this.ptr, msg.lock ? 1 : 0);
-          this.exports.mod_pref_set(this.ptr, 0, msg.limitDepth ? 1 : 0);
-          this.exports.mod_pref_set(this.ptr, 1, msg.exprYBi ? 1 : 0);
-        }
-        break;
-      case 'noteExpr':
-        if (typeof this.exports.engine_note_expression === 'function') {
-          this.exports.engine_note_expression(this.ptr, msg.note >>> 0, msg.kind >>> 0, msg.value);
-        }
-        break;
-      case 'factoryLoad':
-        if (msg.kind === 'clip' && typeof this.exports.engine_factory_clip_load === 'function') {
-          this.exports.engine_factory_clip_load(this.ptr, msg.index >>> 0, msg.transpose | 0);
-        } else if (msg.kind === 'arp' && typeof this.exports.engine_factory_arp_load === 'function') {
-          this.exports.engine_factory_arp_load(this.ptr, msg.index >>> 0);
-        }
-        break;
-      case 'audition':
-        if (typeof this.exports.engine_audition === 'function') {
-          this.exports.engine_audition(this.ptr, msg.note >>> 0, msg.vel, msg.seconds);
-        }
-        break;
-      case 'preview':
-        this._preview(msg);
-        break;
-      case 'requestSync':
-        this._postParamSync();
-        this._postTelemetry(true);
-        break;
-      case 'captureStart':
-        this.exports.capture_start(this.ptr);
-        this.capturing = true;
-        break;
-      case 'captureStop':
-        this.exports.capture_stop(this.ptr);
-        this.capturing = false;
-        this._postCapture(true);
-        break;
-    }
   }
 
   process(inputs, outputs) {
@@ -343,42 +163,23 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const outL = out[0];
     const outR = out[1] || out[0];
     const frames = outL.length;
+    if (!this.ptr) return true;
 
-    if (!this.ready || !this.exports || !this.ptr) {
-      outL.fill(0);
-      if (outR !== outL) outR.fill(0);
-      return true;
-    }
-
-    this.exports.engine_process(this.ptr, frames);
-    const lPtr = this.exports.engine_out_l_ptr(this.ptr);
-    const rPtr = this.exports.engine_out_r_ptr(this.ptr);
-    const heap = this._bindMemory();
-    if (heap && lPtr && rPtr) {
-      const lOff = lPtr >>> 2;
-      const rOff = rPtr >>> 2;
-      outL.set(heap.subarray(lOff, lOff + frames));
-      if (outR !== outL) {
-        outR.set(heap.subarray(rOff, rOff + frames));
-      }
-    }
+    const ex = this.ex;
+    ex.engine_process(this.ptr, frames);
+    if (!this.heap || this.heap.buffer !== ex.memory.buffer) this.heap = new Float32Array(ex.memory.buffer);
+    const l = ex.engine_out_l_ptr(this.ptr) >>> 2;
+    const r = ex.engine_out_r_ptr(this.ptr) >>> 2;
+    outL.set(this.heap.subarray(l, l + frames));
+    if (outR !== outL) outR.set(this.heap.subarray(r, r + frames));
     if (this.capturing) this._postCapture(false);
-
-    if (this.hasNotices) {
-      let pairs = null;
-      for (let id = this.exports.engine_param_notice(this.ptr); id >= 0; id = this.exports.engine_param_notice(this.ptr)) {
-        if (!pairs) pairs = [];
-        pairs.push(id, this.exports.engine_get_param(this.ptr, id));
-      }
-      if (pairs) this.port.postMessage({ type: 'paramNotice', pairs });
-    }
+    while (ex.engine_param_notice(this.ptr) >= 0) {}
 
     this.blockCounter++;
     if (this.blockCounter >= this.telemetryEvery) {
       this.blockCounter = 0;
-      this._postTelemetry(true);
+      this._tick(false);
     }
-
     return true;
   }
 }

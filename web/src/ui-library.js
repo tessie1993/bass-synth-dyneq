@@ -60,9 +60,9 @@ export function mountLibrary(seqUi, engine) {
     if (typeof seqUi.renameSlot === 'function') seqUi.renameSlot(kind, name);
   };
 
-  function audition(item) {
+  async function audition(item) {
     const kind = state.kind;
-    if (!engine.loadFactory(kind, item.index, state.transpose)) return false;
+    if (!(await engine.loadFactory(kind, item.index, state.transpose))) return false;
     state.loaded[kind] = item.index;
     nameSlot(kind, item.name);
     if (engine.ensureRunning) engine.ensureRunning().catch(() => {});
@@ -160,8 +160,8 @@ export function mountLibrary(seqUi, engine) {
           ? `${x.bank ? x.bank + ' › ' : ''}${x.category} · ${x.key} · ${x.len16 / 16} bar${x.len16 > 16 ? 's' : ''} · ${x.bpm} bpm${x.tags ? ' · ' + x.tags : ''}`
           : `${x.category} · ${x.info}`;
         b.append(libEl('span', 'lib-meta', meta));
-        b.addEventListener('click', () => {
-          if (audition(x)) {
+        b.addEventListener('click', async () => {
+          if (await audition(x)) {
             render();
             status.textContent = `Loaded ${x.name}` + (state.kind === 'clip' ? ' into the current clip slot' : ' into the arp');
           }

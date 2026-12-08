@@ -442,6 +442,14 @@ pub unsafe extern "C" fn seq_apply_slot(h: *mut SeqHost, ptr: *mut WasmHost, k: 
     h.writer.apply_slot(&h.banks, kind(k), &mut (*ptr).engine) as u32
 }
 
+/// The parameter values that load the active slot into an engine, as nums [id, value]*n; returns n.
+#[no_mangle]
+pub unsafe extern "C" fn seq_slot_pairs(h: *mut SeqHost, k: u32) -> u32 {
+    let h = &mut *h;
+    let pairs = h.banks.slot_pairs(kind(k));
+    h.put_nums(pairs.iter().flat_map(|&(id, v)| [id as f64, v as f64])) / 2
+}
+
 /// The engine announced a parameter change. An arp or clip setting is stored in the active slot or all
 /// slots (EDIT ALL). Returns 1 for an arp setting, 2 for a clip setting, 3 for a clip note parameter
 /// (`seq_pull` takes the notes over), 0 for other ids and for values `seq_apply_slot` /

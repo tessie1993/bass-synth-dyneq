@@ -439,11 +439,12 @@ export function mountFxRack(parent, ctx) {
     list: () => engine.listFactoryPresets(0),
     apply: (i) => {
       applying = true;
-      engine.applyFactoryPreset(0, i);
-      applying = false;
-      curBus = 0;
-      presetSel.value = 'custom';
-      syncRack(true);
+      engine.applyFactoryPreset(0, i).finally(() => {
+        applying = false;
+        curBus = 0;
+        presetSel.value = 'custom';
+        syncRack(true);
+      });
     },
   });
   factoryBar.el.classList.add('s2-fxr-factory');
@@ -581,20 +582,24 @@ export function mountFxRack(parent, ctx) {
     return v;
   }
   function applyValues(values) {
+    // The engine's answer to the init arrives after these writes; `applying` covers it
     applying = true;
-    engine.fxRackOp('init');
+    const done = engine.fxRackOp('init');
     Object.keys(values).forEach((id) => {
       if (rackIds.includes(Number(id))) engine.setParam(Number(id), values[id], false);
     });
-    applying = false;
-    syncRack(true);
+    done.finally(() => {
+      applying = false;
+      syncRack(true);
+    });
   }
   function initRack() {
     applying = true;
-    engine.fxRackOp('init');
-    applying = false;
-    curBus = 0;
-    syncRack(true);
+    engine.fxRackOp('init').finally(() => {
+      applying = false;
+      curBus = 0;
+      syncRack(true);
+    });
   }
   function fillPresetSelect(selected) {
     presetSel.innerHTML = '';
