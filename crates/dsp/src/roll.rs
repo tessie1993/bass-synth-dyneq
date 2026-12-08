@@ -64,8 +64,8 @@ pub const READOUT_H: f64 = 24.0;
 const TOUCH_PAD_X: f64 = 8.0;
 const TOUCH_PAD_Y: f64 = 6.0;
 const TOUCH_EDGE: f64 = 16.0;
-const TOUCH_TAB_W: f64 = 22.0;
-const TOUCH_TAB_H: f64 = 16.0;
+pub const TOUCH_TAB_W: f64 = 22.0;
+pub const TOUCH_TAB_H: f64 = 16.0;
 const TOUCH_SLOP: f64 = 12.0;
 /// A held edit near a grid edge scrolls: band width, and pixels and rows per frame at full speed.
 const EDGE_ZONE: f64 = 28.0;
@@ -600,7 +600,8 @@ impl Roll {
     /// 2 velocity), 21 its pitch, 22 start tick, 23 length in ticks or velocity 1..127, 24 / 25 its top left corner
     /// (`READOUT_W` x `READOUT_H`, in the grid's top corner away from the finger). Then the lists:
     /// rows [y, pitch or -1, 1 black | 2 out of scale | 4 named], lines [x, 0 snap / 1 beat / 2 bar],
-    /// labels [x, bar, beat or 0], notes [x, y, w, pitch, alpha, 1 selected | 2 muted | 4 named] and
+    /// labels [x, bar, beat or 0], notes [x, y, w, pitch, alpha, 1 selected | 2 muted | 4 named | 8 resize tab hanging
+    /// under its end, `TOUCH_TAB_W` x `TOUCH_TAB_H` from 4 px inside it] and
     /// stems [x, height, w, selected].
     pub fn view(&mut self, root: i32, scale: usize, play: f64, out: &mut Vec<f64>) {
         let rows = self.rows();
@@ -681,7 +682,8 @@ impl Roll {
             } else {
                 0.55 + 0.45 * ((n.v + 1) as f64 / 16.0)
             };
-            let flags = n.sel as u32 | (n.m as u32) << 1 | ((wn > 26.0 && rh >= 13.0) as u32) << 2;
+            let tab = self.coarse && n.sel && (n.l as f64 * ppt) < 3.0 * TOUCH_EDGE;
+            let flags = n.sel as u32 | (n.m as u32) << 1 | ((wn > 26.0 && rh >= 13.0) as u32) << 2 | (tab as u32) << 3;
             out.extend([self.x_of_tick(n.s as f64), y, wn, n.p as f64, alpha, flags as f64]);
             n_notes += 1;
         }
