@@ -1914,6 +1914,11 @@ pub(crate) mod quality_tests {
     /// The same for a tone whose fundamental sits near the fractional bin `bin`: the render is
     /// windowed and everything within 8 bins of a harmonic counts as that harmonic.
     pub(crate) fn off_harmonic_db(x: &[f32], bin: f64) -> f64 {
+        off_harmonic_db_below(x, bin, usize::MAX)
+    }
+
+    /// `off_harmonic_db` over the bins under `top` only.
+    pub(crate) fn off_harmonic_db_below(x: &[f32], bin: f64, top: usize) -> f64 {
         let n = x.len();
         let windowed: Vec<f64> = x
             .iter()
@@ -1925,7 +1930,7 @@ pub(crate) mod quality_tests {
             })
             .collect();
         let (mut harm, mut other) = (0.0_f64, 0.0_f64);
-        for (k, a) in spectrum(windowed).iter().enumerate().skip(8) {
+        for (k, a) in spectrum(windowed).iter().enumerate().take(top).skip(8) {
             let h = (k as f64 / bin).round();
             if h >= 1.0 && (k as f64 - h * bin).abs() <= 8.0 {
                 harm += a * a;

@@ -212,6 +212,67 @@ fn filter_cutoff_sweep_has_no_zipper() {
     );
 }
 
+/// WARP amounts, DETUNE, BLEND and FINE move under a held note along the knob ramp instead of jumping
+/// at the block edge where the host set them.
+#[test]
+fn warp_amounts_detune_blend_and_fine_glide_with_the_knob_ramp() {
+    for (id, slot, from, to) in [
+        (114, 3, 0.0, 1.0),
+        (116, 4, 0.0, 1.0),
+        (108, 5, 0.1, 0.9),
+        (109, 6, 0.1, 0.9),
+        (105, 7, -50.0, 50.0),
+    ] {
+        let mut e = engine(&[(id, from), (107, 3.0)]);
+        e.note_on(60, 1.0);
+        run(&mut e, 4800, BLOCK);
+        e.set_param(id, to);
+        run(&mut e, BLOCK, BLOCK);
+        let k = &e.knobs[crate::KS_OSC + slot];
+        let v = k.value();
+        let done = (BLOCK as f32 / (KNOB_SMOOTH_S * SR)).min(1.0);
+        let want = from + (to - from) * done;
+        assert!(
+            (v - want).abs() < 0.02 * (to - from).abs(),
+            "param {id}: {v} after one block, the ramp is at {want}"
+        );
+        run(&mut e, 960, BLOCK);
+        assert_eq!(e.knobs[crate::KS_OSC + slot].value(), to, "param {id} lands");
+    }
+}
+
+/// A warp amount swept in host blocks bends the output no more sharply than the same sweep moved
+/// every sample: no staircase at the block edges.
+#[test]
+fn warp_amount_sweep_has_no_zipper() {
+    let sweep = (0.05 * SR) as usize;
+    let render = |block: usize| -> Vec<f32> {
+        let mut e = engine(&SINE_A);
+        e.set_param(113, 2.0);
+        e.set_param(114, 0.0);
+        e.note_on(60, 1.0);
+        run(&mut e, 4800, BLOCK);
+        let total = 2 * sweep;
+        let (mut l, mut r) = (vec![0.0_f32; total], vec![0.0_f32; total]);
+        let mut n = 0;
+        while n < total {
+            let len = block.min(total - n);
+            let t = ((n + len) as f32 / sweep as f32).min(1.0);
+            e.set_param(114, 0.3 * t);
+            e.process_block(&mut l[n..n + len], &mut r[n..n + len]);
+            n += len;
+        }
+        l
+    };
+    let (fine, coarse) = (render(1), render(BLOCK));
+    assert!(peak(&fine) > 0.01, "the tone sounds");
+    let (fine_kink, coarse_kink) = (max_kink(&fine), max_kink(&coarse));
+    assert!(
+        coarse_kink <= 1.5 * fine_kink,
+        "warp amount stepped in blocks bends the output by {coarse_kink}, moved every sample by {fine_kink}"
+    );
+}
+
 // ---- Clicks ----
 
 #[test]

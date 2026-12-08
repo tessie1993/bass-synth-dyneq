@@ -168,10 +168,11 @@ const DC_SERVO_POLE_HZ: f64 = 6.0;
 
 /// Smoothed knobs, as indices into the engine's smoother bank.
 const KS_MASTER: usize = 0;
-/// Per oscillator: level, pan, wavetable position.
+/// Per oscillator: level, pan, wavetable position, warp 1 and 2 amounts, detune, blend, fine.
 const KS_OSC: usize = 1;
+const OSC_KS: usize = 8;
 /// Level, pan.
-const KS_SUB: usize = KS_OSC + 9;
+const KS_SUB: usize = KS_OSC + 3 * OSC_KS;
 const KS_NOISE: usize = KS_SUB + 2;
 /// Per filter: cutoff, resonance, drive, mix.
 const KS_FILT: usize = KS_NOISE + 2;
@@ -205,9 +206,15 @@ fn spread_knobs(
     mix: &mut mixer::MixGains,
 ) {
     for (i, o) in osc.iter_mut().enumerate() {
-        o.level = k[KS_OSC + 3 * i];
-        o.pan = k[KS_OSC + 3 * i + 1];
-        o.wt_pos = k[KS_OSC + 3 * i + 2];
+        let k = &k[KS_OSC + OSC_KS * i..][..OSC_KS];
+        o.level = k[0];
+        o.pan = k[1];
+        o.wt_pos = k[2];
+        o.warp1_amt = k[3];
+        o.warp2_amt = k[4];
+        o.detune = k[5];
+        o.blend = k[6];
+        o.fine_cents = k[7];
     }
     sub.level = k[KS_SUB];
     sub.pan = k[KS_SUB + 1];
@@ -1197,9 +1204,16 @@ impl BassSynthEngine {
         let mut t = [0.0_f32; KS_COUNT];
         t[KS_MASTER] = self.master_gain;
         for (i, o) in self.osc_params.iter().enumerate() {
-            t[KS_OSC + 3 * i] = o.level;
-            t[KS_OSC + 3 * i + 1] = o.pan;
-            t[KS_OSC + 3 * i + 2] = o.wt_pos;
+            t[KS_OSC + OSC_KS * i..][..OSC_KS].copy_from_slice(&[
+                o.level,
+                o.pan,
+                o.wt_pos,
+                o.warp1_amt,
+                o.warp2_amt,
+                o.detune,
+                o.blend,
+                o.fine_cents,
+            ]);
         }
         t[KS_SUB] = self.sub_params.level;
         t[KS_SUB + 1] = self.sub_params.pan;
@@ -2162,7 +2176,9 @@ impl BassSynthEngine {
         if !self.tail_render {
             let want = core::array::from_fn(|i| {
                 let o = &self.osc_params[i];
-                (o.enabled && o.mode == OscMode::Wavetable).then_some(o.bank)
+                // An oscillator switched off keeps its table while its voices fade it out
+                let on = o.enabled || self.voices.iter().any(|v| v.active && v.oscs[i].fading_out());
+                (on && o.mode == OscMode::Wavetable).then_some(o.bank)
             });
             let idle = self.voices_active == 0 && self.out_quiet;
             self.wt_lib.begin_block(want, frames, sr, idle);

@@ -6,10 +6,11 @@
 //! - Phase-locked Sub Oscillator (Sine/Tri/Saw/Square/Pulse/RoundRect + Direct Out)
 //! - Noise / Attack Transient Oscillator
 
+use crate::fx::oversample::Decimator4;
 use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
 use crate::multisample::{self, Instrument, LoopMode, MsParams, MsVoice, MAX_LAYERS};
 use crate::spectral::{self, SPEC_H};
-use crate::wavetable::{WavetableLibrary, WT_SMOOTH_S};
+use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
 pub const MAX_UNISON: usize = 16;
@@ -199,7 +200,49 @@ impl WarpMode {
                 | Self::Remap3
         )
     }
+
+    /// Modes whose output has corners, steps or harmonics past the table's band limit: the
+    /// wavetable oscillator renders them oversampled.
+    pub fn needs_oversampling(self) -> bool {
+        !matches!(
+            self,
+            Self::Off
+                | Self::FmFromOther
+                | Self::PdFromOther
+                | Self::AmFromOther
+                | Self::RmFromOther
+                | Self::OddEven
+                | Self::Lpf
+                | Self::Hpf
+        )
+    }
+
+    /// Modes that move the read position.
+    fn moves_phase(self) -> bool {
+        matches!(
+            self,
+            Self::Sync
+                | Self::BendPlus
+                | Self::BendMinus
+                | Self::BendPlusMinus
+                | Self::Pwm
+                | Self::AsymPlus
+                | Self::AsymMinus
+                | Self::AsymPlusMinus
+                | Self::Mirror
+                | Self::Quantize
+                | Self::Remap3
+                | Self::PdFromOther
+        )
+    }
 }
+
+/// Oversampling of the wavetable warp stage for the modes that need it.
+const WARP_OS: usize = 4;
+/// Crossfade from the old warp modes to the new ones when a mode changes under a note.
+const WARP_XFADE_S: f32 = 0.010;
+/// Ramp of an oscillator switched on or off under a note.
+const OSC_SWITCH_S: f32 = 0.005;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -251,8 +294,10 @@ pub struct OscParams {
     pub warp1_amt: f32, // 0..1
     pub warp2_mode: WarpMode,
     pub warp2_amt: f32, // 0..1
-    pub pan: f32,       // -1..+1
-    pub level: f32,     // 0..1
+    /// Sync softness: 0 hard sync, 1 the slave cycle fades to silence at each reset.
+    pub sync_var: f32,
+    pub pan: f32,   // -1..+1
+    pub level: f32, // 0..1
     pub route: OscRoute,
     pub smp_start: f32, // 0..1
     pub smp_end: f32,   // 0..1
@@ -309,6 +354,7 @@ impl Default for OscParams {
             warp1_amt: 0.0,
             warp2_mode: WarpMode::Off,
             warp2_amt: 0.0,
+            sync_var: 0.0,
             pan: 0.0,
             level: 0.8,
             route: OscRoute::Filter1,
@@ -751,6 +797,160 @@ fn sample_speed(params: &OscParams, freq: f32, base_freq: f32, lib: &SampleLibra
     rate
 }
 
+/// One set of warp modes as the wavetable oscillator renders them: filter states and, for the modes
+/// that need it, the decimators back from the oversampled rate.
+#[derive(Clone, Copy)]
+struct WarpPath {
+    modes: (WarpMode, WarpMode),
+    os: bool,
+    filt: [[[f32; 2]; 2]; MAX_UNISON],
+    dec: [Decimator4; 2],
+}
+
+impl WarpPath {
+    fn new(modes: (WarpMode, WarpMode)) -> Self {
+        Self {
+            modes,
+            os: modes.0.needs_oversampling() || modes.1.needs_oversampling(),
+            filt: [[[0.0; 2]; 2]; MAX_UNISON],
+            dec: [Decimator4::NEW; 2],
+        }
+    }
+}
+
+/// What every warp path of a wavetable oscillator shares for one sample.
+struct WarpRun<'a, 'b> {
+    bank: &'a WtView<'b>,
+    smooth: f32,
+    mod_val: f32,
+    var: f32,
+    sample_rate: f32,
+}
+
+impl WarpPath {
+    /// Sum of `taps` through this path's warps, at four times the rate with the steps corrected and
+    /// decimated back when the modes need it.
+    #[inline(always)]
+    fn render(&mut self, taps: &[VoiceTap], r: &WarpRun) -> (f32, f32) {
+        let (m1, m2) = self.modes;
+        let subs = if self.os { WARP_OS } else { 1 };
+        let run_rate = r.sample_rate * subs as f32;
+        let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
+        let mut acc = [[0.0_f32; 2]; WARP_OS];
+        for (t, f) in taps.iter().zip(self.filt.iter_mut()) {
+            let ws = WarpSet {
+                m1,
+                a1: t.w1,
+                m2,
+                a2: t.w2,
+                mod_val: r.mod_val,
+                var: r.var,
+                odd_even,
+            };
+            let rate = warp_read_rate(m1, t.w1) * warp_read_rate(m2, t.w2);
+            let cur = r.bank.cursor_smooth(t.wt, t.inc * rate / subs as f32, r.smooth);
+            let dt = t.inc / subs as f32;
+            let blep = self.os && dt > 0.0 && dt < 0.25;
+            let flip = if blep { ws.flip_edge() } else { None };
+            for (j, out) in acc.iter_mut().enumerate().take(subs) {
+                let ph = if j == 0 {
+                    t.p
+                } else {
+                    (t.p + dt * j as f32).rem_euclid(1.0)
+                };
+                let mut s = ws.read(r.bank, &cur, ph);
+                if blep {
+                    s += ws.blep(r.bank, &cur, ph, 0.0, dt);
+                    if let Some(e) = flip {
+                        s += ws.blep(r.bank, &cur, ph, e, dt);
+                    }
+                }
+                s = apply_amp_warp(s, m1, t.w1, r.mod_val, &mut f[0], t.freq, run_rate);
+                s = apply_amp_warp(s, m2, t.w2, r.mod_val, &mut f[1], t.freq, run_rate);
+                out[0] += s * t.gain_l;
+                out[1] += s * t.gain_r;
+            }
+        }
+        if self.os {
+            (
+                self.dec[0].process(acc.map(|a| a[0])),
+                self.dec[1].process(acc.map(|a| a[1])),
+            )
+        } else {
+            (acc[0][0], acc[0][1])
+        }
+    }
+}
+
+/// What a wavetable unison voice reads this sample, whatever warp path renders it.
+#[derive(Clone, Copy, Default)]
+struct VoiceTap {
+    p: f32,
+    inc: f32,
+    freq: f32,
+    wt: f32,
+    w1: f32,
+    w2: f32,
+    gain_l: f32,
+    gain_r: f32,
+}
+
+/// Both warp slots of one unison voice, as one function of the oscillator phase.
+#[derive(Clone, Copy)]
+struct WarpSet {
+    m1: WarpMode,
+    a1: f32,
+    m2: WarpMode,
+    a2: f32,
+    mod_val: f32,
+    var: f32,
+    odd_even: bool,
+}
+
+impl WarpSet {
+    /// The table through both phase warps, Odd/Even, the flips and the sync window, at phase `p`.
+    #[inline(always)]
+    fn read(&self, bank: &WtView, cur: &WtViewCursor, p: f32) -> f32 {
+        let p1 = apply_phase_warp(p, self.m1, self.a1, self.mod_val);
+        let p2 = apply_phase_warp(p1, self.m2, self.a2, self.mod_val);
+        let mut s = bank.read(cur, p2);
+        if self.odd_even {
+            let opp = bank.read(cur, (p2 + 0.5).fract());
+            s = apply_odd_even_slots(s, opp, self.m1, self.a1, self.m2, self.a2);
+        }
+        s * slot_gain(p, self.m1, self.a1, self.var) * slot_gain(p1, self.m2, self.a2, self.var)
+    }
+
+    /// Where in the oscillator cycle Flip steps, when that is known without inverting a phase warp.
+    #[inline(always)]
+    fn flip_edge(&self) -> Option<f32> {
+        if self.m1 == WarpMode::Flip && self.a1 > 1e-5 && self.a1 < 1.0 {
+            Some(self.a1)
+        } else if self.m2 == WarpMode::Flip && self.a2 > 1e-5 && self.a2 < 1.0 && !self.m1.moves_phase() {
+            Some(self.a2)
+        } else {
+            None
+        }
+    }
+
+    /// PolyBLEP correction at phase `p` (step `dt` per sample) for the step the warped cycle makes at `edge`.
+    #[inline(always)]
+    fn blep(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
+        let d = (p - edge).rem_euclid(1.0);
+        let pb = if d < dt {
+            let x = d / dt;
+            2.0 * x - x * x - 1.0
+        } else if d > 1.0 - dt {
+            let x = (d - 1.0) / dt;
+            x * x + 2.0 * x + 1.0
+        } else {
+            return 0.0;
+        };
+        let jump = self.read(bank, cur, edge) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
+        0.5 * jump * pb
+    }
+}
+
 #[derive(Clone)]
 pub struct OscState {
     phases: [f32; MAX_UNISON],
@@ -787,6 +987,15 @@ pub struct OscState {
     pub ms: MsVoice,
     /// Right-channel warp filter state for stereo zones.
     ms_filt_r: [[[f32; 2]; 2]; MAX_UNISON],
+    /// Wavetable warp paths: `path` renders the current modes, the other fades out over `xfade`.
+    paths: [WarpPath; 2],
+    path: usize,
+    xfade: f32,
+    /// Output gain ramping with the oscillator's on switch.
+    on_gain: f32,
+    /// Tests: render every warp at the plain rate, without band-limiting.
+    #[cfg(test)]
+    plain_warps: bool,
 }
 
 /// The knobs a note's start placement depends on.
@@ -845,7 +1054,18 @@ impl OscState {
             ms_slot: 0,
             ms: MsVoice::default(),
             ms_filt_r: [[[0.0; 2]; 2]; MAX_UNISON],
+            paths: [WarpPath::new((WarpMode::Off, WarpMode::Off)); 2],
+            path: 0,
+            xfade: 0.0,
+            on_gain: 1.0,
+            #[cfg(test)]
+            plain_warps: false,
         }
+    }
+
+    /// Still sounding while its oscillator is switched off: the switch ramp is under way.
+    pub fn fading_out(&self) -> bool {
+        self.on_gain > 0.0
     }
 
     /// `keep_phase`: the voice was still sounding, so the wavetable phase carries on.
@@ -857,6 +1077,10 @@ impl OscState {
             }
             self.phase_ref = (params.phase, params.phase_rand);
             self.wt_smooth = f32::NAN;
+            self.paths[0] = self.warp_path((params.warp1_mode, params.warp2_mode));
+            self.path = 0;
+            self.xfade = 0.0;
+            self.on_gain = if params.enabled { 1.0 } else { 0.0 };
         }
         let n = params.unison.clamp(1, MAX_UNISON);
         if params.uni_mode == 4 {
@@ -942,10 +1166,15 @@ impl OscState {
         sample_rate: f32,
         rng: &mut Rng,
     ) -> (f32, f32) {
-        if !params.enabled {
-            self.last_mono = 0.0;
-            self.key = (0.0, 0.0);
-            return (0.0, 0.0);
+        if params.enabled {
+            self.on_gain = (self.on_gain + 1.0 / (OSC_SWITCH_S * sample_rate).max(1.0)).min(1.0);
+        } else {
+            self.on_gain = (self.on_gain - 1.0 / (OSC_SWITCH_S * sample_rate).max(1.0)).max(0.0);
+            if self.on_gain <= 0.0 {
+                self.last_mono = 0.0;
+                self.key = (0.0, 0.0);
+                return (0.0, 0.0);
+            }
         }
         self.follow_knobs(params, rng);
         let level = (params.level + level_mod).clamp(0.0, 1.25);
@@ -1036,6 +1265,9 @@ impl OscState {
             }
         };
 
+        out_l *= self.on_gain;
+        out_r *= self.on_gain;
+
         // Constant-power pan
         let pan_angle = (params.pan.clamp(-1.0, 1.0) * 0.5 + 0.5) * (PI * 0.5);
         let pan_l = pan_angle.cos() * std::f32::consts::SQRT_2;
@@ -1064,7 +1296,6 @@ impl OscState {
         wt_lib: &WavetableLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        let bank = wt_lib.view(params.bank);
         let goal = if params.wt_smooth { 1.0 } else { 0.0 };
         let step = 1.0 / (WT_SMOOTH_S * sample_rate).max(1.0);
         self.wt_smooth = if self.wt_smooth.is_nan() {
@@ -1078,12 +1309,10 @@ impl OscState {
         let uni = Unison::new(params);
         // True FM modulates instantaneous frequency before phase integration
         let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
-        let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
 
-        let mut sum_l = 0.0_f32;
-        let mut sum_r = 0.0_f32;
+        let mut taps = [VoiceTap::default(); MAX_UNISON];
         let mut norm = 0.0_f32;
-        for v in 0..uni.n {
+        for (v, tap) in taps.iter_mut().enumerate().take(uni.n) {
             let uv = uni.voice(params, v, self.uni_rand[v]);
             let mut voice_freq = freq * uv.detune * fm;
             if params.stack != 0 {
@@ -1092,47 +1321,55 @@ impl OscState {
             let inc = voice_freq / sample_rate;
             let raw_p = self.phases[v];
             self.phases[v] = (raw_p + inc).rem_euclid(1.0);
-
-            let wv = spread_amt(wt_pos, uv.u, params.uni_wt);
-            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
-            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
-
-            let read_inc = inc * warp_read_rate(params.warp1_mode, w1v) * warp_read_rate(params.warp2_mode, w2v);
-            let cur = bank.cursor_smooth(wv, read_inc, smooth);
-            let mut s = bank.read(&cur, p2);
-            if odd_even {
-                let opp = bank.read(&cur, (p2 + 0.5).fract());
-                s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
-            }
-            let f = &mut self.warp_filt[v];
-            s = apply_amp_warp(
-                s,
-                params.warp1_mode,
-                w1v,
-                mod_osc_val,
-                &mut f[0],
-                voice_freq,
-                sample_rate,
-            );
-            s = apply_amp_warp(
-                s,
-                params.warp2_mode,
-                w2v,
-                mod_osc_val,
-                &mut f[1],
-                voice_freq,
-                sample_rate,
-            );
-
-            sum_l += s * uv.gain_l;
-            sum_r += s * uv.gain_r;
+            *tap = VoiceTap {
+                p: raw_p,
+                inc,
+                freq: voice_freq,
+                wt: spread_amt(wt_pos, uv.u, params.uni_wt),
+                w1: spread_amt(w1, uv.u, params.uni_warp1),
+                w2: spread_amt(w2, uv.u, params.uni_warp2),
+                gain_l: uv.gain_l,
+                gain_r: uv.gain_r,
+            };
             norm += uv.power;
+        }
+        let taps = &taps[..uni.n];
+
+        let modes = (params.warp1_mode, params.warp2_mode);
+        if modes != self.paths[self.path].modes {
+            self.path ^= 1;
+            self.paths[self.path] = self.warp_path(modes);
+            self.xfade = 1.0;
+        }
+        let bank = wt_lib.view(params.bank);
+        let r = WarpRun {
+            bank: &bank,
+            smooth,
+            mod_val: mod_osc_val,
+            var: params.sync_var,
+            sample_rate,
+        };
+        let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r);
+        if self.xfade > 0.0 {
+            let (old_l, old_r) = self.paths[self.path ^ 1].render(taps, &r);
+            let x = self.xfade;
+            sum_l += (old_l - sum_l) * x;
+            sum_r += (old_r - sum_r) * x;
+            self.xfade = (x - 1.0 / (WARP_XFADE_S * sample_rate).max(1.0)).max(0.0);
         }
 
         let inv = 1.0 / norm.sqrt().max(1.0);
         (sum_l * inv * 1.414, sum_r * inv * 1.414)
+    }
+
+    fn warp_path(&self, modes: (WarpMode, WarpMode)) -> WarpPath {
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut p = WarpPath::new(modes);
+        #[cfg(test)]
+        {
+            p.os &= !self.plain_warps;
+        }
+        p
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1660,7 +1897,9 @@ impl OscState {
             let f = x - i as f32;
             let a = tab[0][i] + (tab[0][i + 1] - tab[0][i]) * f;
             let b = tab[1][i] + (tab[1][i + 1] - tab[1][i]) * f;
-            let mut s = a + (b - a) * xf;
+            let mut s = (a + (b - a) * xf)
+                * slot_gain(raw_p, params.warp1_mode, w1v, params.sync_var)
+                * slot_gain(p1, params.warp2_mode, w2v, params.sync_var);
             let filt = &mut self.warp_filt[v];
             s = apply_amp_warp(
                 s,
@@ -1703,15 +1942,99 @@ fn warp_bend(p: f32, shift: f32) -> f32 {
     }
 }
 
-/// How many times faster than the oscillator phase a phase warp reads the table.
+/// Steepest slope of `warp_bend` at split `shift`.
+#[inline(always)]
+fn warp_bend_rate(shift: f32) -> f32 {
+    0.5 / shift.min(1.0 - shift)
+}
+
+/// One half-cycle `h` in [0, 1] bent by `k`: above 1 the start is held back and the end rushed,
+/// below 1 the reverse. The steepest slope is `max(k, 1 / k)`.
+#[inline(always)]
+fn bend_half(h: f32, k: f32) -> f32 {
+    if k >= 1.0 {
+        h / (k - (k - 1.0) * h)
+    } else {
+        let k = 1.0 / k;
+        k * h / (1.0 + (k - 1.0) * h)
+    }
+}
+
+/// Both halves of the cycle bent toward the middle (`k > 1`) or the edges (`k < 1`), mirror
+/// symmetric about half a cycle.
+#[inline(always)]
+fn warp_bend_halves(p: f32, k: f32) -> f32 {
+    if p < 0.5 {
+        0.5 * bend_half(2.0 * p, k)
+    } else {
+        1.0 - 0.5 * bend_half(2.0 - 2.0 * p, k)
+    }
+}
+
+/// Bend factor of the Bend modes (1 is dry).
+#[inline(always)]
+fn bend_k(mode: WarpMode, amt: f32) -> f32 {
+    match mode {
+        WarpMode::BendPlus => 1.0 + amt * 4.0,
+        WarpMode::BendMinus => 1.0 / (1.0 + amt * 4.0),
+        WarpMode::BendPlusMinus => 2.0_f32.powf((amt * 2.0 - 1.0) * 2.2),
+        _ => 1.0,
+    }
+}
+
+/// Share of the cycle PWM squeezes the whole wave into.
+#[inline(always)]
+fn pwm_width(amt: f32) -> f32 {
+    1.0 - 0.88 * amt
+}
+
+/// Split of the Asym law each half of Mirror runs through.
+#[inline(always)]
+fn mirror_shift(amt: f32) -> f32 {
+    0.5 + (amt * 2.0 - 1.0) * 0.42
+}
+
+/// Sync softness window at the sync slot's phase `p`: raised-cosine fades into and out of each reset,
+/// each `var / 2` of the cycle long.
+#[inline(always)]
+fn sync_window(p: f32, var: f32) -> f32 {
+    let t = 0.5 * var;
+    let d = p.min(1.0 - p);
+    if d >= t {
+        1.0
+    } else {
+        0.5 - 0.5 * (PI * d / t).cos()
+    }
+}
+
+/// Gain a slot puts on the read at its input phase `p`: Flip inverts the cycle before the knob's
+/// point, soft Sync fades each slave cycle in and out.
+#[inline(always)]
+fn slot_gain(p: f32, mode: WarpMode, amt: f32, var: f32) -> f32 {
+    match mode {
+        WarpMode::Flip if amt > 1e-5 && p < amt => -1.0,
+        WarpMode::Sync if amt > 1e-5 && var > 0.0 => sync_window(p, var),
+        _ => 1.0,
+    }
+}
+
+/// How many times faster than the oscillator phase a phase warp reads the table at its steepest.
 #[inline(always)]
 fn warp_read_rate(mode: WarpMode, amt: f32) -> f32 {
-    if amt <= 1e-5 {
-        return 1.0;
-    }
     match mode {
+        WarpMode::BendPlusMinus => {
+            let k = bend_k(mode, amt);
+            k.max(1.0 / k)
+        }
+        WarpMode::AsymPlusMinus => warp_bend_rate(0.5 + (amt * 2.0 - 1.0) * 0.42),
+        WarpMode::Mirror => 2.0 * warp_bend_rate(mirror_shift(amt)),
+        _ if amt <= 1e-5 => 1.0,
         WarpMode::Sync => 1.0 + amt * 7.0,
-        WarpMode::Mirror => 1.0 + amt * 3.0,
+        WarpMode::BendPlus | WarpMode::BendMinus => 1.0 + amt * 4.0,
+        WarpMode::Pwm => 1.0 / pwm_width(amt),
+        WarpMode::AsymPlus => warp_bend_rate(0.5 + amt * 0.42),
+        WarpMode::AsymMinus => warp_bend_rate(0.5 - amt * 0.42),
+        WarpMode::Remap3 => 1.0 + amt * (0.5 * PI - 1.0),
         _ => 1.0,
     }
 }
@@ -1722,46 +2045,29 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         // Bipolar warps are neutral at 0.5: the knob sweeps from the minus extreme at 0 to the
         // plus extreme at 1, so they must not take the dry early-out meant for unipolar modes.
         WarpMode::BendPlusMinus => {
-            let k = 2.0_f32.powf((amt * 2.0 - 1.0) * 2.2);
+            let k = bend_k(mode, amt);
             if k == 1.0 {
                 p
             } else {
-                p.powf(k)
+                warp_bend_halves(p, k)
             }
         }
         WarpMode::AsymPlusMinus => warp_bend(p, 0.5 + (amt * 2.0 - 1.0) * 0.42),
+        // The second half plays the first backwards, so Mirror is never dry; the knob bends each half like Asym +/-.
+        WarpMode::Mirror => {
+            let m = if p < 0.5 { 2.0 * p } else { 2.0 - 2.0 * p };
+            warp_bend(m.min(1.0), mirror_shift(amt))
+        }
         _ if amt <= 1e-5 => p,
         WarpMode::Sync => (p * (1.0 + amt * 7.0)).fract(),
-        WarpMode::BendPlus => {
-            let k = 1.0 + amt * 4.0;
-            p.powf(k)
-        }
-        WarpMode::BendMinus => {
-            let k = 1.0 + amt * 4.0;
-            p.powf(1.0 / k)
-        }
+        WarpMode::BendPlus | WarpMode::BendMinus => warp_bend_halves(p, bend_k(mode, amt)),
+        // The wave squeezed toward the start; the rest of the cycle holds a point just short of its end.
         WarpMode::Pwm => {
-            let split = (0.5 - amt * 0.44).clamp(0.05, 0.95);
-            warp_bend(p, split)
+            let c = pwm_width(amt);
+            (p / c).min(1.0 - (0.5 * (1.0 - c)).min(1.0 / 32.0))
         }
         WarpMode::AsymPlus => warp_bend(p, 0.5 + amt * 0.42),
         WarpMode::AsymMinus => warp_bend(p, 0.5 - amt * 0.42),
-        WarpMode::Flip => {
-            if p < amt {
-                1.0 - p
-            } else {
-                p
-            }
-        }
-        WarpMode::Mirror => {
-            let s = p * (1.0 + amt * 3.0);
-            let frac = s.fract();
-            if (s.floor() as i32) & 1 == 1 {
-                1.0 - frac
-            } else {
-                frac
-            }
-        }
         WarpMode::Quantize => {
             let steps = (32.0 - amt * 28.0).clamp(3.0, 32.0);
             (p * steps).floor() / steps
@@ -1769,6 +2075,32 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         WarpMode::Remap3 => p + (0.5 - 0.5 * (PI * p).cos() - p) * amt,
         WarpMode::PdFromOther => (p + mod_val * amt * 0.75).rem_euclid(1.0),
         _ => p,
+    }
+}
+
+/// Phase warp of a sample region read as one cycle. Flip and Mirror keep their region laws: Flip
+/// plays the start of the region backwards, Mirror folds it back and forth.
+#[inline(always)]
+fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
+    match mode {
+        WarpMode::Flip | WarpMode::Mirror if amt <= 1e-5 => u,
+        WarpMode::Flip => {
+            if u < amt {
+                1.0 - u
+            } else {
+                u
+            }
+        }
+        WarpMode::Mirror => {
+            let s = u * (1.0 + amt * 3.0);
+            let frac = s.fract();
+            if (s.floor() as i32) & 1 == 1 {
+                1.0 - frac
+            } else {
+                frac
+            }
+        }
+        _ => apply_phase_warp(u, mode, amt, mod_val),
     }
 }
 
@@ -1780,7 +2112,7 @@ fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) 
         return pos;
     }
     let u = ((pos - lo) / len).clamp(0.0, 1.0) as f32;
-    let w = apply_phase_warp(u, mode, amt, mod_val);
+    let w = region_warp(u, mode, amt, mod_val);
     // Keep the position bit-exact when the warp is a no-op (the f32 round trip loses precision).
     if w == u {
         pos
@@ -2676,9 +3008,9 @@ mod osc_panel_tests {
 
     #[test]
     fn bipolar_phase_warps_sweep_from_minus_to_plus_around_half() {
-        // The exponent is the reciprocal at the two ends: dark (k < 1) at 0, bright (k > 1) at 1.
-        let k_dark = 2.0_f32.powf(-2.2);
-        let k_bright = 2.0_f32.powf(2.2);
+        // The bend factor is the reciprocal at the two ends: Bend - (k < 1) at 0, Bend + (k > 1) at 1.
+        let k_minus = 2.0_f32.powf(-2.2);
+        let k_plus = 2.0_f32.powf(2.2);
         for p in [0.0_f32, 0.05, 0.25, 0.5, 0.75, 0.95, 1.0] {
             // Neutral at the centre, where the bipolar knob is documented to be neutral.
             assert!((apply_phase_warp(p, WarpMode::BendPlusMinus, 0.5, 0.0) - p).abs() < 1e-6);
@@ -2686,12 +3018,15 @@ mod osc_panel_tests {
             // The end stops follow the code's own law instead of snapping to dry.
             let minus = apply_phase_warp(p, WarpMode::BendPlusMinus, 0.0, 0.0);
             let plus = apply_phase_warp(p, WarpMode::BendPlusMinus, 1.0, 0.0);
-            assert!((minus - p.powf(k_dark)).abs() < 1e-6, "{p}");
-            assert!((plus - p.powf(k_bright)).abs() < 1e-6, "{p}");
-            assert!(minus >= p - 1e-6 && plus <= p + 1e-6, "{p}: {minus} {plus}");
+            assert!((minus - warp_bend_halves(p, k_minus)).abs() < 1e-6, "{p}");
+            assert!((plus - warp_bend_halves(p, k_plus)).abs() < 1e-6, "{p}");
+            // In the first half Bend + holds the read back and Bend - pushes it ahead; the second half mirrors that.
+            let (lo, hi) = if p <= 0.5 { (plus, minus) } else { (minus, plus) };
+            assert!(lo <= p + 1e-6 && hi >= p - 1e-6, "{p}: {minus} {plus}");
             // The plus end bends the same way as Bend + and the minus end as Bend -.
-            assert!(apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0) <= p + 1e-6);
-            assert!(apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0) >= p - 1e-6);
+            let bp = apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0);
+            let bm = apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0);
+            assert!((bp - p) * (plus - p) >= 0.0 && (bm - p) * (minus - p) >= 0.0, "{p}");
             // No jump between the end stop and the first knob movement.
             let first = apply_phase_warp(p, WarpMode::BendPlusMinus, 1e-3, 0.0);
             assert!((first - minus).abs() < 5e-3, "{p}: {minus} -> {first}");
@@ -2704,7 +3039,6 @@ mod osc_panel_tests {
             (WarpMode::BendMinus, 0.8),
             (WarpMode::Pwm, 0.8),
             (WarpMode::Sync, 0.8),
-            (WarpMode::Mirror, 0.8),
         ] {
             assert_eq!(apply_phase_warp(0.3, m, 0.0, 0.0), 0.3, "{m:?}");
             assert_ne!(apply_phase_warp(0.3, m, a, 0.0), 0.3, "{m:?}");
@@ -2712,14 +3046,38 @@ mod osc_panel_tests {
     }
 
     #[test]
-    fn bend_plus_is_the_bright_direction() {
-        // The measured calibration says Bend + brightens, and a phase exponent above 1
-        // raises the spectral centroid, so Bend + is the p^(1 + 4a) side and Bend - the p^(1/(1 + 4a)) side.
-        for p in [0.1_f32, 0.3, 0.6, 0.9] {
+    fn bend_plus_pinches_each_half_toward_the_middle_and_bend_minus_pulls_to_the_edges() {
+        for p in [0.05_f32, 0.1, 0.2, 0.3, 0.45] {
             let plus = apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0);
             let minus = apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0);
-            assert!((plus - p.powf(5.0)).abs() < 1e-6, "{p}");
-            assert!((minus - p.powf(0.2)).abs() < 1e-6, "{p}");
+            // Bend +: the read lags in the first half, so the wave's features arrive nearer the middle
+            assert!(plus < p - 0.01, "{p}: {plus}");
+            assert!(minus > p + 0.01, "{p}: {minus}");
+            // Symmetric about half a cycle: the second half is the first turned round
+            for m in [WarpMode::BendPlus, WarpMode::BendMinus, WarpMode::BendPlusMinus] {
+                for a in [0.0, 0.3, 1.0] {
+                    let w = apply_phase_warp(p, m, a, 0.0);
+                    let back = apply_phase_warp(1.0 - p, m, a, 0.0);
+                    assert!((w + back - 1.0).abs() < 1e-5, "{m:?} {a} at {p}");
+                }
+            }
+            // The two are each other's inverse at the same amount
+            let round = apply_phase_warp(plus, WarpMode::BendMinus, 1.0, 0.0);
+            assert!((round - p).abs() < 1e-5, "{p}: {round}");
+        }
+        for m in [WarpMode::BendPlus, WarpMode::BendMinus] {
+            for p in [0.0_f32, 0.5, 1.0] {
+                assert!((apply_phase_warp(p, m, 0.7, 0.0) - p).abs() < 1e-6, "{m:?} keeps {p}");
+            }
+            // Both reach the same steepest slope, which the table read is told about
+            let k = warp_read_rate(m, 1.0);
+            let slope = (0..2000)
+                .map(|i| {
+                    let p = i as f32 / 2000.0;
+                    (apply_phase_warp(p + 5e-4, m, 1.0, 0.0) - apply_phase_warp(p, m, 1.0, 0.0)) / 5e-4
+                })
+                .fold(0.0_f32, f32::max);
+            assert!(slope <= k * 1.01 && slope > 0.9 * k, "{m:?}: slope {slope}, rate {k}");
         }
     }
 
@@ -2755,7 +3113,258 @@ mod osc_panel_tests {
         assert_eq!(warp_read_rate(WarpMode::Off, 1.0), 1.0);
         assert_eq!(warp_read_rate(WarpMode::Sync, 0.0), 1.0);
         assert_eq!(warp_read_rate(WarpMode::Sync, 1.0), 8.0);
-        assert_eq!(warp_read_rate(WarpMode::Mirror, 1.0), 4.0);
+        // Mirror plays the cycle twice; at the knob's ends each half bends like Asym +/-
+        assert_eq!(warp_read_rate(WarpMode::Mirror, 0.5), 2.0);
+        assert!((warp_read_rate(WarpMode::Mirror, 1.0) - 2.0 * 0.5 / 0.08).abs() < 1e-3);
+        assert!((warp_read_rate(WarpMode::Pwm, 1.0) - 1.0 / 0.12).abs() < 1e-3);
+        assert_eq!(warp_read_rate(WarpMode::BendPlus, 1.0), 5.0);
+    }
+
+    /// One oscillator at `hz`, rendered directly; `plain` renders every warp at the plain rate
+    /// without band-limiting. `change` may edit the params at a sample index.
+    fn render_hz_with(
+        p: &OscParams,
+        hz: f32,
+        n: usize,
+        plain: bool,
+        change: impl Fn(usize, &mut OscParams),
+    ) -> Vec<f32> {
+        let wt = WavetableLibrary::new();
+        let lib = SampleLibrary::new();
+        let mut rng = Rng::new(7);
+        let mut osc = OscState::new();
+        osc.plain_warps = plain;
+        osc.note_on(p, &mut rng, false);
+        let mut cur = *p;
+        (0..n)
+            .map(|i| {
+                change(i, &mut cur);
+                osc.process_sample(&cur, hz, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng)
+                    .0
+            })
+            .collect()
+    }
+
+    fn render_hz(p: &OscParams, hz: f32, n: usize, plain: bool) -> Vec<f32> {
+        render_hz_with(p, hz, n, plain, |_, _| {})
+    }
+
+    fn max_step(x: &[f32]) -> f32 {
+        x.windows(2).fold(0.0_f32, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0.0_f32, |m, v| m.max(v.abs()))
+    }
+
+    /// A clean one-voice oscillator at frame position `pos` of the basic shapes.
+    fn shape(pos: f32) -> OscParams {
+        OscParams {
+            level: 1.0,
+            phase: 0.0,
+            phase_rand: 0.0,
+            wt_pos: pos,
+            ..Default::default()
+        }
+    }
+
+    const SQUARE: f32 = 11.0 / 15.0;
+    const SAW: f32 = 8.0 / 15.0;
+    /// 100 Hz: 480 samples a cycle.
+    const LOW_HZ: f32 = SR / 480.0;
+
+    /// Warps that put steps or corners in the cycle, or harmonics past the table's limit, at a 3.5 kHz
+    /// note: the power off the harmonics under 18 kHz, against the same render without the
+    /// oversampling and step correction.
+    #[test]
+    fn warp_steps_corners_and_shapers_are_band_limited_at_high_notes() {
+        use crate::wavetable::quality_tests::off_harmonic_db_below;
+        const N: usize = 32768;
+        let bin = 2389.0;
+        let hz = SR * bin as f32 / N as f32;
+        let top = (18_000.0 / SR * N as f32) as usize;
+        for (mode, amt, pos, limit) in [
+            (WarpMode::Sync, 0.3214, 0.0, -45.0),
+            (WarpMode::Flip, 0.3, 0.0, -45.0),
+            (WarpMode::Pwm, 0.5, SQUARE, -45.0),
+            (WarpMode::AsymPlus, 0.8, SAW, -45.0),
+            (WarpMode::SoftClip, 0.6, 0.0, -50.0),
+        ] {
+            let p = OscParams {
+                warp1_mode: mode,
+                warp1_amt: amt,
+                ..shape(pos)
+            };
+            let before = off_harmonic_db_below(&render_hz(&p, hz, N, true), bin, top);
+            let after = off_harmonic_db_below(&render_hz(&p, hz, N, false), bin, top);
+            assert!(
+                after < limit && after < before - 15.0,
+                "{mode:?}: {before:.1} dBc off the harmonics unfiltered, {after:.1} band-limited"
+            );
+        }
+    }
+
+    #[test]
+    fn sync_var_fades_the_reset_step_from_hard_to_none() {
+        let p = OscParams {
+            warp1_mode: WarpMode::Sync,
+            warp1_amt: 0.3214,
+            ..shape(0.0)
+        };
+        let dry = render_hz(&shape(0.0), LOW_HZ, 4800, true);
+        let amp = peak(&dry);
+        let step = |var: f32| max_step(&render_hz(&OscParams { sync_var: var, ..p }, LOW_HZ, 4800, true)[480..]);
+        // Hard: the slave sine is near its peak (3.25 cycles in) when the reset drops it to zero
+        let hard = step(0.0);
+        assert!(hard > 0.8 * amp, "hard sync steps {hard} of {amp}");
+        for p in [0.0_f32, 0.1, 0.5, 0.9, 0.999] {
+            assert_eq!(slot_gain(p, WarpMode::Sync, 0.3, 0.0), 1.0, "Var 0 is plain hard sync");
+        }
+        let half = step(0.5);
+        let soft = step(1.0);
+        assert!(half < 0.5 * hard, "half soft {half} against hard {hard}");
+        assert!(soft < 0.1 * amp, "full soft sync still steps {soft}");
+    }
+
+    #[test]
+    fn pwm_on_square_changes_duty_cycle_linearly() {
+        for a in [0.0_f32, 0.2, 0.4, 0.6, 0.8, 1.0] {
+            let out = render_hz(
+                &OscParams {
+                    warp1_mode: WarpMode::Pwm,
+                    warp1_amt: a,
+                    ..shape(SQUARE)
+                },
+                LOW_HZ,
+                480 * 12,
+                true,
+            );
+            let tail = &out[480 * 2..];
+            let duty = tail.iter().filter(|&&v| v > 0.0).count() as f32 / tail.len() as f32;
+            let want = 0.5 - 0.44 * a;
+            assert!((duty - want).abs() < 0.01, "PWM {a}: duty {duty}, want {want}");
+            // The rest of the cycle holds low rather than drifting back toward zero
+            let lows: Vec<f32> = tail.iter().copied().filter(|&v| v < 0.0).collect();
+            assert!(peak(&lows) > 0.8 * peak(tail), "PWM {a}");
+        }
+    }
+
+    #[test]
+    fn flip_inverts_polarity_before_the_knob_point() {
+        let dry = render_hz(&shape(SAW), LOW_HZ, 4800, true);
+        for a in [0.3_f32, 0.7] {
+            let wet = render_hz(
+                &OscParams {
+                    warp1_mode: WarpMode::Flip,
+                    warp1_amt: a,
+                    ..shape(SAW)
+                },
+                LOW_HZ,
+                4800,
+                true,
+            );
+            let mut p = 0.0_f32;
+            let inc = LOW_HZ / SR;
+            for (i, (&d, &w)) in dry.iter().zip(&wet).enumerate() {
+                let near_edge = (p - a).abs() < 0.01 || !(0.01..=0.99).contains(&p);
+                if !near_edge {
+                    let want = if p < a { -d } else { d };
+                    assert!(
+                        (w - want).abs() < 1e-5,
+                        "Flip {a} at sample {i}, phase {p}: {w} against {want}"
+                    );
+                }
+                p = (p + inc).rem_euclid(1.0);
+            }
+        }
+        // At the top of the knob the whole cycle is inverted, at zero none of it
+        assert_eq!(slot_gain(0.99, WarpMode::Flip, 1.0, 0.0), -1.0);
+        assert_eq!(slot_gain(0.0, WarpMode::Flip, 0.0, 0.0), 1.0);
+        // A flip is a polarity change, not a time reversal: the read position is untouched
+        assert_eq!(apply_phase_warp(0.2, WarpMode::Flip, 0.5, 0.0), 0.2);
+    }
+
+    #[test]
+    fn mirror_is_symmetric_at_any_amount_and_audible_at_zero() {
+        for a in [0.0_f32, 0.25, 0.5, 0.8, 1.0] {
+            for i in 1..100 {
+                let p = i as f32 / 200.0;
+                let w = apply_phase_warp(p, WarpMode::Mirror, a, 0.0);
+                let back = apply_phase_warp(1.0 - p, WarpMode::Mirror, a, 0.0);
+                assert!((w - back).abs() < 1e-5, "Mirror {a} at {p}: {w} / {back}");
+            }
+        }
+        // At 12 o'clock each half plays the whole cycle once, forwards then backwards
+        for p in [0.1_f32, 0.3, 0.45] {
+            assert!((apply_phase_warp(p, WarpMode::Mirror, 0.5, 0.0) - 2.0 * p).abs() < 1e-6);
+        }
+        // Either side of it the halves bend like Asym +/-
+        let q = 0.2;
+        assert!((apply_phase_warp(q / 2.0, WarpMode::Mirror, 1.0, 0.0) - warp_bend(q, 0.92)).abs() < 1e-6);
+        let dry = render_hz(&shape(SAW), LOW_HZ, 4800, true);
+        let zero = render_hz(
+            &OscParams {
+                warp1_mode: WarpMode::Mirror,
+                warp1_amt: 0.0,
+                ..shape(SAW)
+            },
+            LOW_HZ,
+            4800,
+            true,
+        );
+        assert!(rel_diff(&dry, &zero) > 0.3, "Mirror at zero is audible");
+    }
+
+    #[test]
+    fn warp_mode_switch_mid_note_crossfades_without_a_click() {
+        // A sine switched to Flip 0.5 at its peak: unfaded, the output jumps from +peak to -peak
+        let base = shape(0.0);
+        let flipped = OscParams {
+            warp1_mode: WarpMode::Flip,
+            warp1_amt: 0.5,
+            ..base
+        };
+        let at = 480 * 5 + 120;
+        let out = render_hz_with(&base, LOW_HZ, 4800, false, |i, p| {
+            if i == at {
+                *p = flipped;
+            }
+        });
+        let amp = peak(&out[..at]);
+        let step = max_step(&out[at - 1..at + 960]);
+        let own = max_step(&out[..at]);
+        assert!(
+            step < own + 0.02 * amp,
+            "the switch steps {step}; the sine alone {own}, peak {amp}"
+        );
+        // Once the fade is over it plays the new mode
+        let fresh = render_hz(&flipped, LOW_HZ, 4800, false);
+        assert!(rel_diff(&fresh[at + 960..], &out[at + 960..]) < 1e-4);
+    }
+
+    #[test]
+    fn switching_an_oscillator_off_and_on_ramps_without_a_click() {
+        let base = shape(0.0);
+        let (off, on) = (480 * 4 + 120, 480 * 7 + 120);
+        let out = render_hz_with(&base, LOW_HZ, 4800, false, |i, p| {
+            if i == off {
+                p.enabled = false;
+            } else if i == on {
+                p.enabled = true;
+            }
+        });
+        let amp = peak(&out[..off]);
+        let own = max_step(&out[..off]);
+        for at in [off, on] {
+            let step = max_step(&out[at - 1..at + 480]);
+            assert!(
+                step < own + 0.01 * amp,
+                "switch at {at} steps {step}; the sine alone {own}"
+            );
+        }
+        let ramp = (OSC_SWITCH_S * SR) as usize + 2;
+        assert!(out[off + ramp..on].iter().all(|&v| v == 0.0), "off after the ramp");
+        assert!(peak(&out[on + ramp..]) > 0.95 * amp, "back on after the ramp");
     }
 
     #[test]

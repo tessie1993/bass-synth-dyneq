@@ -103,6 +103,32 @@ impl Oversampler4 {
     }
 }
 
+/// Four samples at four times the rate down to one, through the oversampler's two half-band stages.
+#[derive(Clone, Copy)]
+pub struct Decimator4 {
+    a: Half<24>,
+    b: Half<10>,
+    hold: f32,
+}
+
+impl Decimator4 {
+    pub const NEW: Self = Self {
+        a: Half::NEW,
+        b: Half::NEW,
+        hold: 0.0,
+    };
+
+    /// `x` in time order, one output sample.
+    #[inline(always)]
+    pub fn process(&mut self, x: [f32; 4]) -> f32 {
+        let e = self.b.down(&TAPS_B, x[0], x[1]);
+        let o = self.b.down(&TAPS_B, x[2], x[3]);
+        let y = self.a.down(&TAPS_A, self.hold, e);
+        self.hold = o;
+        y
+    }
+}
+
 /// A fixed delay of `LATENCY` samples for the paths that run beside the oversampler.
 #[derive(Clone, Copy)]
 pub struct Lag {
@@ -172,6 +198,31 @@ mod tests {
         }
         let sum: f32 = ir.iter().sum();
         assert!((sum - 1.0).abs() < 1e-4, "{sum}");
+    }
+
+    fn decimated_rms(hz: f64) -> f64 {
+        let mut d = Decimator4::NEW;
+        let w = TAU * hz / (4.0 * SR);
+        let out: Vec<f64> = (0..8192)
+            .map(|i| {
+                let x = core::array::from_fn(|j| (w * (4 * i + j) as f64).sin() as f32);
+                d.process(x) as f64
+            })
+            .collect();
+        (out[256..].iter().map(|v| v * v).sum::<f64>() / (out.len() - 256) as f64).sqrt()
+    }
+
+    #[test]
+    fn decimator_keeps_the_band_and_removes_what_would_fold_into_it() {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        for hz in [100.0, 5000.0, 16_000.0] {
+            let r = decimated_rms(hz);
+            assert!((r / half - 1.0).abs() < 0.01, "{hz} Hz passes at {r}");
+        }
+        for hz in [30_000.0, 45_000.0, 80_000.0, 95_000.0] {
+            let db = 20.0 * (decimated_rms(hz) / half).log10();
+            assert!(db < -60.0, "{hz} Hz is only {db:.1} dB down");
+        }
     }
 
     #[test]
