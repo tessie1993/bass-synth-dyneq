@@ -1956,7 +1956,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Whine Glide",
         category: "Lead",
         params: &[
-            (MASTER, 0.88), (MONO, 1.0), (GLIDE, 130.0), (LEGATO, 1.0), (ALWAYS, 1.0), (PORTA_CURVE, 0.4),
+            (MASTER, 0.897), (MONO, 1.0), (GLIDE, 130.0), (LEGATO, 1.0), (ALWAYS, 1.0), (PORTA_CURVE, 0.4),
             (VELO, 0.15),
             (A + OCT, 1.0), (A + POS, 0.0), (A + W2, 28.0), (A + W2A, 0.15), (A + LVL, 0.6),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.5), (B + LVL, 0.25), (B + ROUTE, 0.0),
@@ -2322,7 +2322,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Glass Flute",
         category: "Lead",
         params: &[
-            (MASTER, 0.646), (MONO, 1.0), (GLIDE, 50.0), (LEGATO, 1.0), (VELO, 0.3),
+            (MASTER, 0.654), (MONO, 1.0), (GLIDE, 50.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + OCT, 1.0), (A + POS, 0.2), (A + LVL, 0.6),
             (NOISE_ON, 1.0), (NOISE_TYPE, 0.0), (NOISE_LVL, 0.2), (NOISE_SHOT, 0.0), (NOISE_ROUTE, 1.0),
             (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 289.1), (F1 + RES, 0.05), (F1 + DRV, 0.15), (F1 + KEY, 0.6),
@@ -2395,7 +2395,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Melodica Skank",
         category: "Lead",
         params: &[
-            (MASTER, 0.563), (VELO, 0.3), (POLY, 4.0),
+            (MASTER, 0.582), (VELO, 0.3), (POLY, 4.0),
             (A + BANK, 1.0), (A + POS, 0.75),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.75), (B + LVL, 0.2), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 244.6), (F1 + RES, 0.15), (F1 + DRV, 0.15), (F1 + KEY, 0.5),
@@ -2595,7 +2595,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Liquid Tines",
         category: "Keys",
         params: &[
-            (MASTER, 1.014), (VELO, 0.45), (POLY, 6.0),
+            (MASTER, 1.071), (VELO, 0.45), (POLY, 6.0),
             (A + BANK, 4.0), (A + POS, 0.2),
             (B + ON, 1.0), (B + OCT, 2.0), (B + POS, 0.0), (B + LVL, 0.2), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 0.0), (F1 + CUT, 318.2), (F1 + RES, 0.05), (F1 + DRV, 0.2), (F1 + KEY, 0.6),
@@ -2689,7 +2689,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Dusty Keys",
         category: "Keys",
         params: &[
-            (MASTER, 0.573), (VELO, 0.45), (POLY, 6.0),
+            (MASTER, 0.608), (VELO, 0.45), (POLY, 6.0),
             (A + BANK, 4.0), (A + POS, 0.2), (A + W1, 31.0), (A + W1A, 0.4),
             (NOISE_ON, 1.0), (NOISE_TYPE, 2.0), (NOISE_LVL, 0.35), (NOISE_SHOT, 0.0), (NOISE_ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 285.8), (F1 + RES, 0.1), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
@@ -2977,7 +2977,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Overdrive Organ",
         category: "Keys",
         params: &[
-            (MASTER, 0.466), (VELO, 0.15), (POLY, 6.0),
+            (MASTER, 0.487), (VELO, 0.15), (POLY, 6.0),
             (A + BANK, 6.0), (A + POS, 0.6), (A + W1, 30.0), (A + W1A, 0.3),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.0), (B + LVL, 0.6), (B + ROUTE, 0.0),
             (C + ON, 1.0), (C + OCT, 2.0), (C + POS, 0.0), (C + LVL, 0.4), (C + ROUTE, 0.0),
@@ -3042,7 +3042,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Smoky Tines",
         category: "Keys",
         params: &[
-            (MASTER, 0.696), (VELO, 0.55), (POLY, 8.0),
+            (MASTER, 0.733), (VELO, 0.55), (POLY, 8.0),
             (A + BANK, 4.0), (A + POS, 0.18), (A + LVL, 0.55),
             (B + ON, 1.0), (B + BANK, 4.0), (B + OCT, 1.0), (B + POS, 0.3), (B + LVL, 0.0), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 381.1), (F1 + RES, 0.05), (F1 + DRV, 0.2), (F1 + KEY, 0.6),
