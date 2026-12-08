@@ -2,8 +2,6 @@ name: ci
 
 on:
   push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -11,10 +9,27 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: node scripts/check_js.mjs
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --all-targets
+      - run: cargo check -p bass-synth-wasm --target wasm32-unknown-unknown
+      - if: always()
+        run: cargo fmt --all -- --check
+
   test:
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -24,6 +39,7 @@ jobs:
       - run: cargo test --release --workspace --no-fail-fast
 
   build:
+    needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -39,7 +55,7 @@ jobs:
           path: docs
 
   deploy:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main'
     needs: [test, build]
     runs-on: ubuntu-latest
     permissions:

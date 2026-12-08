@@ -59,6 +59,8 @@ pub enum Taper {
     Time5 = 1,
     /// Envelope levels: position = value, read as value² (dB or %), as on the ENV panel.
     Level2 = 2,
+    /// LFO rates: value = min + (max - min) · position⁴, the RATE knob curve.
+    Pow4 = 3,
 }
 
 /// 0..1 control position of `v` (host automation, MIDI CC, faders).
@@ -66,6 +68,7 @@ pub fn to_norm(m: &ParamMeta, v: f32) -> f32 {
     let v = v.clamp(m.min, m.max);
     match m.taper {
         Taper::Time5 => (v / m.max).powf(0.2),
+        Taper::Pow4 => ((v - m.min) / (m.max - m.min)).sqrt().sqrt(),
         _ if m.log && m.min > 0.0 => (v / m.min).ln() / (m.max / m.min).ln(),
         _ => (v - m.min) / (m.max - m.min).max(1e-9),
     }
@@ -77,6 +80,7 @@ pub fn from_norm(m: &ParamMeta, n: f32) -> f32 {
     let n = n.clamp(0.0, 1.0);
     match m.taper {
         Taper::Time5 => m.max * n.powi(5),
+        Taper::Pow4 => m.min + (m.max - m.min) * n.powi(4),
         _ if m.log && m.min > 0.0 => m.min * (m.max / m.min).powf(n),
         _ => m.min + n * (m.max - m.min),
     }
@@ -87,7 +91,7 @@ pub fn format_value(m: &ParamMeta, v: f32, out: &mut String) -> bool {
     match m.taper {
         Taper::Time5 => envelope::format_ms(v, out),
         Taper::Level2 => envelope::format_level(v, false, out),
-        Taper::Linear => return false,
+        Taper::Linear | Taper::Pow4 => return false,
     }
     true
 }
@@ -624,6 +628,7 @@ fn filters_envs_lfos(t: &mut Table) {
             false,
             Float,
         );
+        t.taper(b + 3, Taper::Pow4);
         let divs = crate::modulation::LFO_TIME_DIVS.len() as f32;
         t.choice(3720 + 4 * l, format!("{p} Delay Div"), divs);
         t.choice(3721 + 4 * l, format!("{p} Rise Div"), divs);
@@ -1032,6 +1037,28 @@ mod tests {
             let m = table.iter().find(|m| m.id == id).unwrap();
             assert_eq!((m.min, m.max), (0.0, 1.0), "{}", m.name);
             assert_eq!(m.unit, "%", "{} is consumed as a 0..1 cycle fraction", m.name);
+        }
+    }
+
+    #[test]
+    fn lfo_rate_follows_the_knob_curve() {
+        use crate::modulation::{lfo_rate_from_knob, lfo_rate_knob};
+        for id in [233u32, 263, 1103, 1153] {
+            let m = meta(id).unwrap();
+            assert!(m.name.ends_with(" Rate"), "{}", m.name);
+            assert!(
+                near(from_norm(m, 0.5), 6.259_375, 1e-3),
+                "{} at half travel is {}",
+                m.name,
+                from_norm(m, 0.5)
+            );
+            for n in [0.0, 0.1, 0.37, 0.5, 0.9, 1.0] {
+                assert!(near(from_norm(m, n), lfo_rate_from_knob(n), 1e-4));
+                assert!(near(to_norm(m, from_norm(m, n)), n, 1e-4));
+            }
+            for hz in [0.01, 0.5, 6.0, 50.0, 100.0] {
+                assert!(near(to_norm(m, hz), lfo_rate_knob(hz), 1e-5));
+            }
         }
     }
 

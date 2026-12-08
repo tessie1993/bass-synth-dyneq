@@ -47,11 +47,6 @@ pub fn midi_to_hz(note: f32) -> f32 {
 }
 
 #[inline(always)]
-pub fn hz_to_midi(hz: f32) -> f32 {
-    69.0 + 12.0 * (hz.max(1.0) / 440.0).log2()
-}
-
-#[inline(always)]
 pub fn semitones_to_ratio(st: f32) -> f32 {
     2.0_f32.powf(st / 12.0)
 }

@@ -3,5 +3,7 @@
 extern crate alloc;
 
 pub mod midi;
+pub mod patch_file;
 pub mod preset;
 pub mod wav;
+pub mod wavetable_blob;

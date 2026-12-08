@@ -3,6 +3,9 @@
 
 use std::sync::OnceLock;
 
+/// Longest recording taken in: ten minutes at 48 kHz.
+pub const MAX_SAMPLE_FRAMES: usize = 48_000 * 60 * 10;
+
 /// Zero crossings of the sinc on each side.
 const ZC: usize = 8;
 /// Table points per zero crossing.

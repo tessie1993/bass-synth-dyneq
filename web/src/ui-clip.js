@@ -12,10 +12,9 @@ import {
   SEQ_QUANT_NAMES,
 } from './seq-data.js';
 import { SEQ_CLIP, seqEl, seqBtn, seqClone, seqSameNotes } from './ui-seq.js';
+import { TELE, NOTE_CLASS_NAMES, noteName } from './params.js';
 
-const SEQ_NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const SEQ_IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
-const seqNoteName = (n) => SEQ_NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1);
 
 export function mountClipUi(ctx) {
   const {
@@ -173,15 +172,10 @@ export function mountClipUi(ctx) {
     const s = cur();
     const flat = [];
     s.notes.forEach((n) => flat.push(n.s, n.l, n.p, n.v, n.m ? 1 : 0));
-    engine.seqNumsIn(flat);
-    const packed = engine.seqNumsOut(sq('seq_notes_live', s.notes.length));
-    if (s.notes.length > SEQ_CLIP_NOTES) reloadView();
     if (undo) engine.pushUndo();
-    ctx.clipWriting = true;
-    packed.forEach((v, i) => {
-      if (gp(SEQ_ID.CLIP_NOTE_BASE + i) !== v) engine.setParam(SEQ_ID.CLIP_NOTE_BASE + i, v, false);
-    });
-    ctx.clipWriting = false;
+    engine.seqNumsIn(flat);
+    engine.seqApply('seq_apply_notes', s.notes.length);
+    if (s.notes.length > SEQ_CLIP_NOTES) reloadView();
     syncClipBank();
     save();
   }
@@ -400,7 +394,7 @@ export function mountClipUi(ctx) {
         c.fillRect(0, y, KEYS_W - 1, rh - 1);
         if (p % 12 === 0 || g.rows || rh >= 18) {
           c.fillStyle = black ? '#9fb2bd' : '#1a2229';
-          c.fillText(seqNoteName(p), 3, y + rh / 2 + 0.5);
+          c.fillText(noteName(p), 3, y + rh / 2 + 0.5);
         }
       }
       c.restore();
@@ -486,7 +480,7 @@ export function mountClipUi(ctx) {
         }
         if (wN > 26 && rh >= 13) {
           c.fillStyle = '#0c1a17';
-          c.fillText(seqNoteName(n.p), x + 3, y + rh / 2 + 0.5);
+          c.fillText(noteName(n.p), x + 3, y + rh / 2 + 0.5);
         }
       });
       if (box) {
@@ -553,7 +547,7 @@ export function mountClipUi(ctx) {
       if (gp(SEQ_ID.CLIP_PLAY) >= 0.5 || gp(SEQ_ID.CLIP_KB_SPAN) >= 0.5) return;
       const st = engine.getStatus ? engine.getStatus() : null;
       if (!st || !st.running) return;
-      engine.audition(0, p, 0.8, 0.14);
+      engine.audition(p, 0.8, 0.14);
     };
     const posOf = (e) => {
       const r = canvas.getBoundingClientRect();
@@ -602,7 +596,7 @@ export function mountClipUi(ctx) {
         draw();
       };
       noteMenu.innerHTML = '';
-      const title = seqEl('div', 'sq-nm-title', seqNoteName(n.p));
+      const title = seqEl('div', 'sq-nm-title', noteName(n.p));
       const close = seqBtn('s2-toggle sq-nm-close', '✕', 'Close');
       title.appendChild(close);
       noteMenu.appendChild(title);
@@ -689,7 +683,7 @@ export function mountClipUi(ctx) {
       if (x < KEYS_W) {
         const p = pitchAtRow(g, rowAtY(y));
         gest = { kind: 'key', id, p, y0: y, sy0: sy, moved: false };
-        if (p >= 0) engine.audition(0, p, 0.85, 30);
+        if (p >= 0) engine.audition(p, 0.85, 30);
         return;
       }
       const before = snapNotes();
@@ -825,7 +819,7 @@ export function mountClipUi(ctx) {
       if (!d) return;
       clearTimeout(d.timer);
       if (d.kind === 'key') {
-        if (d.p >= 0) engine.audition(0, d.p, 0);
+        if (d.p >= 0) engine.audition(d.p, 0);
       } else if (d.kind === 'vel' || d.kind === 'erase') {
         if (d.changed) commitEdit();
       } else if (d.kind === 'box') {
@@ -859,7 +853,7 @@ export function mountClipUi(ctx) {
       box = null;
       if (!d) return;
       clearTimeout(d.timer);
-      if (d.kind === 'key' && d.p >= 0) engine.audition(0, d.p, 0);
+      if (d.kind === 'key' && d.p >= 0) engine.audition(d.p, 0);
       if (d.before && (d.kind === 'draw' || d.kind === 'erase' || d.kind === 'vel' || d.moved)) {
         cur().notes = d.before;
         writeClipNotes(false);
@@ -1068,7 +1062,7 @@ export function mountClipUi(ctx) {
   createEl.appendChild(mtRow1);
   const keySel = seqEl('select', 's2-select sq-sel sq-mt-key');
   keySel.setAttribute('aria-label', 'Key');
-  SEQ_NOTE_NAMES.forEach((n, i) => {
+  NOTE_CLASS_NAMES.forEach((n, i) => {
     const o = seqEl('option', '', n);
     o.value = String(i);
     keySel.appendChild(o);
@@ -1475,17 +1469,9 @@ export function mountClipUi(ctx) {
   }
   reg(SEQ_ID.CLIP_PLAY, syncClipBank);
   reg(SEQ_ID.CLIP_LENGTH, () => roll.draw());
-  let sawClipActive = false;
   function renderFrame(t) {
-    if (!t || t.length < 832) return;
-    const pos = t[830];
-    const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
-    if (pos >= 0) sawClipActive = true;
-    if (playing && sawClipActive && pos < 0 && engine.getStatus && engine.getStatus().running) {
-      sawClipActive = false;
-      engine.setParam(SEQ_ID.CLIP_PLAY, 0, false);
-    }
-    if (!playing) sawClipActive = false;
+    if (!t || t.length <= TELE.clipPos) return;
+    const pos = t[TELE.clipPos];
     if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
     }

@@ -3,27 +3,25 @@
 //! `bytes` buffers carry lists and files; `res` holds extra results of the last call.
 
 use crate::WasmHost;
-use bass_synth_dsp::clip::{ClipNote, CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
+use bass_synth_dsp::clip::{CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
 use bass_synth_dsp::factory_clips::{self, CLIP_BANKS};
 use bass_synth_dsp::keyboard::TapTempo;
 use bass_synth_dsp::miditools::{self, SCALE_COUNT, SCALE_NAMES};
+use bass_synth_dsp::seqapply::SlotWriter;
 use bass_synth_dsp::seqbank::{self, SeqBanks, SlotNote, KIND_ARP, KIND_CLIP, SLOTS};
-use bass_synth_dsp::session::clips::{AudioClip, WarpMarker};
 use bass_synth_formats::midi;
 
-const DAW_PPQN: u32 = 960;
 const SLOT_TICKS: u32 = 8;
-const DAW_PER_SLOT_TICK: f64 = 120.0;
 const EXPORT_PPQ: u16 = 96;
 
 pub struct SeqHost {
     banks: SeqBanks,
     tap: TapTempo,
-    warp: AudioClip,
     lib: Vec<usize>,
     bytes: Vec<u8>,
     nums: Vec<f64>,
     res: [f64; 4],
+    writer: SlotWriter,
 }
 
 fn kind(k: u32) -> usize {
@@ -78,11 +76,11 @@ pub extern "C" fn seq_host_create() -> *mut SeqHost {
     Box::into_raw(Box::new(SeqHost {
         banks: SeqBanks::default(),
         tap: TapTempo::default(),
-        warp: AudioClip::new(-1),
         lib,
         bytes: Vec::new(),
         nums: Vec::new(),
         res: [0.0; 4],
+        writer: SlotWriter::default(),
     }))
 }
 
@@ -145,30 +143,6 @@ fn midi_error(e: midi::Error) -> i32 {
     }
 }
 
-/// Parses the `len` file bytes into DAW notes: nums [start, len, pitch, vel 0..1] in ticks at 960 PPQN.
-/// res: [length rounded up to whole bars (at least one), bpm or 0]. Returns the count, -1 not MIDI, -2 SMPTE time.
-#[no_mangle]
-pub unsafe extern "C" fn midi_parse_daw(h: *mut SeqHost, len: u32) -> i32 {
-    let h = &mut *h;
-    let song = match midi::parse(&h.bytes[..(len as usize).min(h.bytes.len())], DAW_PPQN) {
-        Ok(s) => s,
-        Err(e) => return midi_error(e),
-    };
-    let bar = DAW_PPQN as u64 * 4;
-    h.res = [
-        (song.end().div_ceil(bar).max(1) * bar) as f64,
-        song.bpm.unwrap_or(0.0) as f64,
-        0.0,
-        0.0,
-    ];
-    let v: Vec<f64> = song
-        .notes
-        .iter()
-        .flat_map(|n| [n.start as f64, n.len as f64, n.pitch as f64, n.vel as f64 / 127.0])
-        .collect();
-    (h.put_nums(v) / 4) as i32
-}
-
 /// Notes of a file fitted to a clip slot: 1/32 ticks from the bar of the first note, at most 4 bars
 /// and 60 notes. Returns (notes, length in 16ths, notes left out).
 pub fn fit_to_slot(song: &midi::Song) -> (Vec<SlotNote>, u8, u32) {
@@ -196,7 +170,7 @@ pub fn fit_to_slot(song: &midi::Song) -> (Vec<SlotNote>, u8, u32) {
 }
 
 /// Imports the `len` file bytes into the active clip slot, named by the `name_len` bytes after them.
-/// res: [length in 16ths, bpm or 0, notes left out]. Returns the note count, -1 / -2 as `midi_parse_daw`, -3 no notes.
+/// res: [length in 16ths, bpm or 0, notes left out]. Returns the note count, -1 not MIDI, -2 SMPTE time, -3 no notes.
 #[no_mangle]
 pub unsafe extern "C" fn seq_clip_import_midi(h: *mut SeqHost, len: u32, name_len: u32) -> i32 {
     let h = &mut *h;
@@ -256,39 +230,6 @@ fn slot_midi_notes(c: &seqbank::ClipSlot) -> Vec<midi::Note> {
         .collect()
 }
 
-/// The synth's clip from nums [length in 16ths, 60 clip note parameter values] as DAW notes:
-/// nums [start, len, pitch, vel 0..1] in 960 PPQN ticks; res[0] = length.
-#[no_mangle]
-pub unsafe extern "C" fn clip_slot_ticks(h: *mut SeqHost, n: u32) -> u32 {
-    let h = &mut *h;
-    let vals: Vec<f64> = h.nums.iter().take(n as usize).copied().collect();
-    let len16 = vals
-        .first()
-        .copied()
-        .unwrap_or(16.0)
-        .clamp(1.0, CLIP_MAX_SIXTEENTHS as f64);
-    let mut notes: Vec<ClipNote> = vals
-        .iter()
-        .skip(1)
-        .map(|&v| ClipNote::unpack(v as f32))
-        .filter(|n| n.len > 0)
-        .collect();
-    notes.sort_by_key(|n| (n.start, n.pitch));
-    h.res[0] = len16.round() * 2.0 * DAW_PER_SLOT_TICK;
-    let v: Vec<f64> = notes
-        .iter()
-        .flat_map(|n| {
-            [
-                n.start as f64 * DAW_PER_SLOT_TICK,
-                n.len as f64 * DAW_PER_SLOT_TICK,
-                n.pitch as f64,
-                n.velocity() as f64,
-            ]
-        })
-        .collect();
-    h.put_nums(v) / 4
-}
-
 // ---- scales ----
 
 #[no_mangle]
@@ -318,51 +259,6 @@ pub extern "C" fn scale_conform(pitch: u32, key: u32, scale: u32) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn kb_tap(h: *mut SeqHost, now_ms: f64) -> f32 {
     (*h).tap.tap(now_ms).unwrap_or(0.0)
-}
-
-/// Plays `note` on `track` (0 = synth) for `seconds`; the engine releases it.
-#[no_mangle]
-pub unsafe extern "C" fn session_audition(ptr: *mut WasmHost, track: u32, note: u32, vel: f32, seconds: f32) -> u32 {
-    let e = &mut (*ptr).engine;
-    let samples = (seconds.clamp(0.0, 30.0) * e.sample_rate) as u32;
-    let v = if vel.is_finite() { vel } else { 0.8 };
-    e.audition(track, (note & 0x7F) as u8, v, samples) as u32
-}
-
-// ---- warp marker mapping for the audio clip editor ----
-
-/// Markers from nums [frame, beat]*n; returns how many were kept.
-#[no_mangle]
-pub unsafe extern "C" fn warp_markers_set(h: *mut SeqHost, n: u32) -> u32 {
-    let h = &mut *h;
-    h.warp.markers = h
-        .nums
-        .chunks_exact(2)
-        .take(n as usize)
-        .map(|q| WarpMarker {
-            sample: q[0],
-            beat: q[1],
-        })
-        .collect();
-    h.warp.markers.len() as u32
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn warp_beat_to_src(h: *mut SeqHost, beat: f64) -> f64 {
-    let w = &(*h).warp;
-    if w.markers.len() < 2 {
-        return 0.0;
-    }
-    w.beat_to_src(beat)
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn warp_src_to_beat(h: *mut SeqHost, frame: f64) -> f64 {
-    let w = &(*h).warp;
-    if w.markers.len() < 2 {
-        return 0.0;
-    }
-    w.src_to_beat(frame)
 }
 
 // ---- arp and clip banks ----
@@ -539,26 +435,21 @@ pub unsafe extern "C" fn seq_slot_op(h: *mut SeqHost, k: u32, op: u32, name_len:
     1
 }
 
-/// Parameter (id, value) pairs that load the active slot: nums [id, value]*n.
+/// Loads the active slot into the engine `ptr`; returns how many parameters changed.
 #[no_mangle]
-pub unsafe extern "C" fn seq_slot_pairs(h: *mut SeqHost, k: u32) -> u32 {
+pub unsafe extern "C" fn seq_apply_slot(h: *mut SeqHost, ptr: *mut WasmHost, k: u32) -> u32 {
     let h = &mut *h;
-    let pairs = h.banks.slot_pairs(kind(k));
-    h.put_nums(pairs.iter().flat_map(|&(id, v)| [id as f64, v as f64])) / 2
+    h.writer.apply_slot(&h.banks, kind(k), &mut (*ptr).engine) as u32
 }
 
-/// An arp or clip setting changed on the engine; stored in the active slot or all slots (EDIT ALL).
-/// Returns 1 for an arp setting, 2 for a clip setting, 0 for other ids.
+/// The engine announced a parameter change. An arp or clip setting is stored in the active slot or all
+/// slots (EDIT ALL). Returns 1 for an arp setting, 2 for a clip setting, 3 for a clip note parameter
+/// (`seq_pull` takes the notes over), 0 for other ids and for values `seq_apply_slot` /
+/// `seq_apply_notes` wrote themselves.
 #[no_mangle]
 pub unsafe extern "C" fn seq_edit(h: *mut SeqHost, id: u32, v: f32) -> u32 {
-    if !(*h).banks.edit(id, v) {
-        return 0;
-    }
-    if seqbank::ARP_IDS.contains(&id) {
-        1
-    } else {
-        2
-    }
+    let h = &mut *h;
+    h.writer.param_changed(&mut h.banks, id, v)
 }
 
 /// The parameter ids `seq_pull` reads, into nums; returns the count.
@@ -579,6 +470,7 @@ pub unsafe extern "C" fn seq_pull(h: *mut SeqHost, n: u32) -> u32 {
         .zip(h.nums.iter().take(n as usize))
         .map(|(id, &v)| (id, v as f32))
         .collect();
+    h.writer.forget();
     h.banks.pull(|id| vals.iter().find(|p| p.0 == id).map_or(0.0, |p| p.1)) as u32
 }
 
@@ -701,9 +593,19 @@ pub unsafe extern "C" fn seq_blob_load(h: *mut SeqHost, len: u32) -> u32 {
     }
 }
 
+/// Notes from nums [start, len, pitch, vel, muted]*n while an edit is in progress: into the active clip
+/// slot and its note parameters on the engine `ptr`. Returns how many parameters changed.
+#[no_mangle]
+pub unsafe extern "C" fn seq_apply_notes(h: *mut SeqHost, ptr: *mut WasmHost, n: u32) -> u32 {
+    let h = &mut *h;
+    let notes = h.notes_in(n);
+    h.writer.apply_notes(&mut h.banks, &notes, &mut (*ptr).engine) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bass_synth_dsp::clip::ClipNote;
 
     fn hr<'a>(h: *mut SeqHost) -> &'a mut SeqHost {
         unsafe { &mut *h }
@@ -715,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn slot_midi_round_trip_and_daw_parse() {
+    fn slot_midi_round_trip() {
         unsafe {
             let h = seq_host_create();
             seq_bank_load(h, 1, 2, 0);
@@ -728,10 +630,6 @@ mod tests {
             let n = seq_clip_export_midi(h, 128.0);
             assert!(n > 20);
             let file = hr(h).bytes.clone();
-            assert_eq!(midi_parse_daw(h, n), 2);
-            assert_eq!(&hr(h).nums[..4], &[480.0, 720.0, 36.0, 127.0 / 127.0]);
-            assert_eq!(seq_result(h, 0), 3840.0);
-            assert!((seq_result(h, 1) - 128.0).abs() < 0.01);
             seq_select(h, 1, 3);
             let mut with_name = file.clone();
             with_name.extend_from_slice(b"Groove.mid");
@@ -771,23 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn warp_mapping_matches_the_clip_segments() {
-        unsafe {
-            let h = seq_host_create();
-            let p = seq_nums_reserve(h, 6);
-            for (k, v) in [0.0, 0.0, 48_000.0, 4.0, 72_000.0, 8.0].iter().enumerate() {
-                *p.add(k) = *v;
-            }
-            assert_eq!(warp_markers_set(h, 3), 3);
-            assert_eq!(warp_beat_to_src(h, 2.0), 24_000.0);
-            assert_eq!(warp_beat_to_src(h, 6.0), 60_000.0);
-            assert_eq!(warp_beat_to_src(h, 10.0), 84_000.0);
-            assert_eq!(warp_src_to_beat(h, 60_000.0), 6.0);
-            seq_host_destroy(h);
-        }
-    }
-
-    #[test]
     fn notes_live_commit_and_undo_through_the_exports() {
         unsafe {
             let h = seq_host_create();
@@ -814,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn pull_edit_and_slot_ticks_work_from_parameter_values() {
+    fn pull_and_edit_work_from_parameter_values() {
         unsafe {
             let h = seq_host_create();
             assert_eq!(seq_bank_count(h, 0), 8);
@@ -846,16 +727,6 @@ mod tests {
             assert_eq!(seq_edit(h, 1900, 2.0), 1);
             assert_eq!(seq_edit(h, 1935, 3.0), 2);
             assert_eq!(seq_edit(h, 7, 1.0), 0);
-
-            let p = seq_nums_reserve(h, 61);
-            *p = 16.0;
-            for k in 1..61 {
-                *p.add(k) = 0.0;
-            }
-            *p.add(1) = note as f64;
-            assert_eq!(clip_slot_ticks(h, 61), 1);
-            assert_eq!(&hr(h).nums[..3], &[480.0, 720.0, 45.0]);
-            assert_eq!(seq_result(h, 0), 3840.0);
             seq_host_destroy(h);
         }
     }
@@ -889,6 +760,65 @@ mod tests {
             let t = seq_clip_lib_entry(h, n);
             assert_eq!(&hr(h).bytes[..t as usize], b"User\nMine");
             assert_eq!(seq_clip_lib_load(h, n), 1);
+            seq_host_destroy(h);
+        }
+    }
+
+    #[test]
+    fn applying_a_slot_loads_the_engine_and_its_echo_is_not_an_edit() {
+        unsafe {
+            let h = seq_host_create();
+            let e = crate::engine_create(48_000.0);
+            seq_set_state(h, 0, 2, 1.0);
+            seq_select(h, 0, 4);
+            let before: Vec<f32> = seqbank::ARP_IDS
+                .iter()
+                .map(|&id| crate::engine_get_param(e, id))
+                .collect();
+            assert!(seq_apply_slot(h, e, 0) > 0);
+            assert_eq!(crate::engine_get_param(e, seqbank::ARP_SLOT_PARAM), 4.0);
+            let slots = hr(h).banks.arp.slots.clone();
+            for (&id, &was) in seqbank::ARP_IDS.iter().zip(&before) {
+                let now = crate::engine_get_param(e, id);
+                if now != was {
+                    assert_eq!(seq_edit(h, id, now), 0, "id {id}");
+                }
+            }
+            assert_eq!(
+                hr(h).banks.arp.slots,
+                slots,
+                "EDIT ALL must not copy the loaded slot over the others"
+            );
+            assert_eq!(seq_state(h, 0, 0), 0.0);
+            assert_eq!(seq_apply_slot(h, e, 0), 0);
+            let v = crate::engine_get_param(e, 1906) + 1.0;
+            assert_eq!(seq_edit(h, 1906, v), 1);
+            assert_eq!(seq_state(h, 0, 0), 1.0);
+            crate::engine_destroy(e);
+            seq_host_destroy(h);
+        }
+    }
+
+    #[test]
+    fn applying_live_notes_writes_the_engine_note_parameters() {
+        unsafe {
+            let h = seq_host_create();
+            let e = crate::engine_create(48_000.0);
+            seq_bank_load(h, 1, 2, 0);
+            seq_apply_slot(h, e, 1);
+            assert_eq!(crate::engine_get_param(e, seqbank::CLIP_NOTE_BASE), 0.0);
+            let p = seq_nums_reserve(h, 5);
+            for (k, v) in [2.0, 4.0, 40.0, 15.0, 0.0].iter().enumerate() {
+                *p.add(k) = *v;
+            }
+            assert_eq!(seq_apply_notes(h, e, 1), 1);
+            let packed = crate::engine_get_param(e, seqbank::CLIP_NOTE_BASE);
+            let note = ClipNote::unpack(packed);
+            assert_eq!((note.start, note.len, note.pitch), (2, 4, 40));
+            assert_eq!(hr(h).banks.active_clip().notes.len(), 1);
+            assert_eq!(seq_edit(h, seqbank::CLIP_NOTE_BASE, packed), 0);
+            assert_eq!(seq_edit(h, seqbank::CLIP_NOTE_BASE, 0.0), 3);
+            crate::engine_destroy(e);
             seq_host_destroy(h);
         }
     }

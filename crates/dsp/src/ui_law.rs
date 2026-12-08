@@ -1,0 +1,412 @@
+//! Laws the UI applies before a value reaches the engine: level fader positions, value readouts, typed values,
+//! the EQ Q handle and harmonic fill shapes.
+
+use crate::param_meta::{format_value, ParamMeta};
+
+fn fader_gain(m: &ParamMeta, v: f32) -> f32 {
+    if m.unit != "dB" {
+        v.max(0.0)
+    } else if v <= m.min + 1e-6 {
+        0.0
+    } else {
+        10f32.powf(v / 20.0)
+    }
+}
+
+/// Level fader position of `v`: (gain / top gain)^(1/3), for linear-gain and dB params alike.
+pub fn fader_pos(m: &ParamMeta, v: f32) -> f32 {
+    (fader_gain(m, v) / fader_gain(m, m.max)).clamp(0.0, 1.0).cbrt()
+}
+
+/// Position of a `db` scale tick on the level fader of `m`.
+pub fn fader_db_pos(m: &ParamMeta, db: f32) -> f32 {
+    (10f32.powf(db / 20.0) / fader_gain(m, m.max)).min(1.0).cbrt()
+}
+
+/// Value at level fader position `t`, the inverse of `fader_pos`; the bottom of a dB fader is its minimum.
+pub fn fader_value(m: &ParamMeta, t: f32) -> f32 {
+    let g = t.clamp(0.0, 1.0).powi(3) * fader_gain(m, m.max);
+    if m.unit != "dB" {
+        g.clamp(m.min, m.max)
+    } else if g <= 1e-6 {
+        m.min
+    } else {
+        (20.0 * g.log10()).clamp(m.min, m.max)
+    }
+}
+
+/// Where a readout is shown; each widget family keeps its own short form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readout {
+    Knob = 0,
+    Fader = 1,
+    Level = 2,
+}
+
+impl Readout {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        [Self::Knob, Self::Fader, Self::Level]
+            .into_iter()
+            .find(|s| *s as u32 == v)
+    }
+}
+
+/// Nearest integer, halves upward.
+fn round_up(x: f64) -> i64 {
+    (x + 0.5).floor() as i64
+}
+
+/// `v` with `digits` decimals, halves away from zero.
+fn fixed(v: f64, digits: usize, out: &mut String) {
+    use std::fmt::Write;
+    let scale = 10f64.powi(digits as i32);
+    let n = (v.abs() * scale).round() as u64;
+    let scale = scale as u64;
+    if v < 0.0 {
+        out.push('-');
+    }
+    let _ = write!(out, "{}", n / scale);
+    if digits > 0 {
+        let _ = write!(out, ".{:0digits$}", n % scale);
+    }
+}
+
+fn signed_fixed(v: f64, digits: usize, out: &mut String) {
+    if v > 0.0 {
+        out.push('+');
+    }
+    fixed(v, digits, out);
+}
+
+fn plain(m: &ParamMeta, v: f64, out: &mut String) {
+    fixed(v, if (m.max - m.min).abs() >= 10.0 { 1 } else { 2 }, out);
+}
+
+fn gain_db(db: f64, out: &mut String) {
+    signed_fixed(db, if db.abs() >= 10.0 { 0 } else { 1 }, out);
+    out.push_str("dB");
+}
+
+/// Readout of `v` as the widget family `style` shows it.
+pub fn readout(m: &ParamMeta, v: f32, style: Readout, out: &mut String) {
+    use std::fmt::Write;
+    if !v.is_finite() {
+        out.push_str("--");
+        return;
+    }
+    let x = v as f64;
+    let khz = |out: &mut String| {
+        fixed(x / 1000.0, 2, out);
+        out.push('k');
+    };
+    match style {
+        Readout::Knob if format_value(m, v, out) => {}
+        Readout::Knob => match m.unit {
+            "Hz" if x >= 1000.0 => khz(out),
+            "Hz" => {
+                fixed(x, if x >= 100.0 { 0 } else { 1 }, out);
+                out.push_str("Hz");
+            }
+            "ms" if x >= 1000.0 => {
+                fixed(x / 1000.0, 2, out);
+                out.push('s');
+            }
+            "ms" => {
+                let _ = write!(out, "{}ms", round_up(x));
+            }
+            "dB" => {
+                signed_fixed(x, 1, out);
+                out.push_str("dB");
+            }
+            "%" => {
+                let _ = write!(out, "{}%", round_up(x * 100.0));
+            }
+            "deg" => {
+                let _ = write!(out, "{}°", round_up(x * 360.0));
+            }
+            "st" | "ct" | "oct" => {
+                let n = round_up(x * 10.0);
+                if x > 0.0 {
+                    out.push('+');
+                }
+                let _ = if n % 10 == 0 {
+                    write!(out, "{}", n / 10)
+                } else {
+                    write!(out, "{}", n as f64 / 10.0)
+                };
+                out.push_str(m.unit);
+            }
+            _ => plain(m, x, out),
+        },
+        Readout::Fader => match m.unit {
+            "" if m.min < 0.0 && m.max > 0.0 => {
+                let n = round_up(x * 100.0);
+                let _ = match n {
+                    0 => write!(out, "C"),
+                    _ => write!(out, "{}{}", n.abs(), if n < 0 { 'L' } else { 'R' }),
+                };
+            }
+            "%" => {
+                let _ = write!(out, "{}%", round_up(x * 100.0));
+            }
+            "Hz" if x >= 1000.0 => khz(out),
+            "Hz" | "ms" => {
+                let _ = write!(out, "{}{}", round_up(x), m.unit);
+            }
+            _ => plain(m, x, out),
+        },
+        Readout::Level if m.unit == "dB" => {
+            if v <= m.min + 1e-6 {
+                out.push_str("-inf");
+            } else {
+                gain_db(x, out);
+            }
+        }
+        Readout::Level if x <= 0.0005 => out.push_str("-inf"),
+        Readout::Level => gain_db(20.0 * x.log10(), out),
+    }
+}
+
+/// True for 0..1 params typed and shown as 0..100.
+fn typed_as_percent(m: &ParamMeta) -> bool {
+    m.unit == "%" && m.max <= 1.5
+}
+
+/// Text a typed-value prompt starts from: the value to three decimals, percent params as 0..100.
+pub fn edit_text(m: &ParamMeta, v: f32, out: &mut String) {
+    use std::fmt::Write;
+    let x = v as f64 * if typed_as_percent(m) { 100.0 } else { 1.0 };
+    let n = round_up(x * 1000.0);
+    let _ = if n == 0 {
+        write!(out, "0")
+    } else {
+        write!(out, "{}", n as f64 / 1000.0)
+    };
+}
+
+/// Value typed into a prompt: one decimal comma and unit text are accepted, the result is clamped to the range.
+/// Text with no digits at all reads as 0; malformed numbers are rejected.
+pub fn parse_value(m: &ParamMeta, text: &str) -> Option<f32> {
+    let digits: String = text
+        .replacen(',', ".", 1)
+        .chars()
+        .filter(|c| c.is_ascii_digit() || "eE+-.".contains(*c))
+        .collect();
+    let x = if digits.is_empty() {
+        0.0
+    } else {
+        digits.parse::<f64>().ok().filter(|x| x.is_finite())?
+    };
+    let x = if typed_as_percent(m) { x / 100.0 } else { x };
+    Some((x as f32).clamp(m.min, m.max))
+}
+
+pub const EQ_Q_HANDLE_PX: f32 = 38.0;
+
+/// Band Q for a Q handle dragged `dist` px from the band's centre on the EQ graph.
+pub fn eq_q_from_drag(dist: f32) -> f32 {
+    (EQ_Q_HANDLE_PX / dist.max(8.0)).powi(2).clamp(0.1, 16.0)
+}
+
+pub const HARMONIC_BINS: usize = 32;
+
+/// Harmonic editor fill shapes, in button order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HarmonicShape {
+    Saw = 0,
+    Square = 1,
+    Sine = 2,
+    Organ = 3,
+    Formant = 4,
+    Random = 5,
+}
+
+impl HarmonicShape {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        use HarmonicShape::*;
+        [Saw, Square, Sine, Organ, Formant, Random]
+            .into_iter()
+            .find(|s| *s as u32 == v)
+    }
+}
+
+fn unit_rand(s: &mut u32) -> f32 {
+    *s ^= *s << 13;
+    *s ^= *s >> 17;
+    *s ^= *s << 5;
+    (*s >> 8) as f32 / 16_777_216.0
+}
+
+/// Harmonic levels (0..1, bin 0 the fundamental) of a fill shape; `seed` drives the random one.
+pub fn harmonic_fill(shape: HarmonicShape, seed: u32, out: &mut [f32]) {
+    let mut s = seed | 1;
+    for (i, o) in out.iter_mut().enumerate() {
+        let n = i as f32;
+        let v = match shape {
+            HarmonicShape::Saw => 1.0 / (n + 1.0),
+            HarmonicShape::Square if i % 2 == 0 => 1.0 / (n + 1.0),
+            HarmonicShape::Sine if i == 0 => 1.0,
+            HarmonicShape::Organ if [0, 1, 2, 3, 5, 7].contains(&i) => 0.8 - n * 0.07,
+            HarmonicShape::Formant => (-((n - 9.0) * 0.3).powi(2)).exp() + 0.4 / (n + 1.0),
+            HarmonicShape::Random => unit_rand(&mut s) * unit_rand(&mut s),
+            _ => 0.0,
+        };
+        *o = v.clamp(0.0, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::param_meta::meta;
+
+    fn near(a: f32, b: f32, tol: f32) -> bool {
+        (a - b).abs() <= tol.max(b.abs() * 1e-5)
+    }
+
+    fn text(id: u32, v: f32, style: Readout) -> String {
+        let mut s = String::new();
+        readout(meta(id).unwrap(), v, style, &mut s);
+        s
+    }
+
+    #[test]
+    fn level_faders_follow_the_cube_root_gain_law() {
+        let osc = meta(163).unwrap();
+        assert_eq!((osc.min, osc.max, osc.unit), (0.0, 1.25, "%"));
+        assert!(near(fader_pos(osc, 1.25), 1.0, 1e-6) && fader_pos(osc, 0.0) == 0.0);
+        assert!(near(fader_pos(osc, 0.15625), 0.5, 1e-5));
+        assert!(near(fader_value(osc, 0.5), 0.15625, 1e-6));
+        let main = meta(2344).unwrap();
+        assert_eq!((main.min, main.max, main.unit), (-48.0, 3.0, "dB"));
+        assert_eq!(fader_pos(main, -48.0), 0.0);
+        assert!(near(fader_pos(main, 3.0), 1.0, 1e-6));
+        assert!(near(fader_pos(main, -15.0618), 0.5, 1e-4));
+        assert!(near(fader_value(main, 0.5), -15.0618, 1e-3));
+        assert_eq!(fader_value(main, 0.0), -48.0);
+        assert_eq!(fader_value(main, 0.001), -48.0);
+        assert!(near(fader_db_pos(main, 0.0), 0.891_25, 1e-4));
+        assert!(near(fader_db_pos(osc, -6.0), 0.737_43, 1e-4));
+        assert_eq!(fader_db_pos(osc, 6.0), 1.0);
+        for m in [osc, main] {
+            for t in [0.2, 0.5, 0.8, 1.0] {
+                assert!(near(fader_pos(m, fader_value(m, t)), t, 1e-4), "{} at {t}", m.name);
+            }
+        }
+    }
+
+    #[test]
+    fn knob_readouts_follow_the_unit() {
+        use Readout::Knob;
+        assert_eq!(text(182, 440.0, Knob), "440Hz");
+        assert_eq!(text(182, 99.94, Knob), "99.9Hz");
+        assert_eq!(text(182, 1234.0, Knob), "1.23k");
+        assert_eq!(text(3, 35.5, Knob), "36ms");
+        assert_eq!(text(3, 1500.0, Knob), "1.50s");
+        assert_eq!(text(403, 3.25, Knob), "+3.3dB");
+        assert_eq!(text(403, -3.25, Knob), "-3.3dB");
+        assert_eq!(text(403, 0.0, Knob), "0.0dB");
+        assert_eq!(text(401, 0.506, Knob), "51%");
+        assert_eq!(text(402, 2.0, Knob), "+2st");
+        assert_eq!(text(402, -0.04, Knob), "0st");
+        assert_eq!(text(402, -7.25, Knob), "-7.2st");
+        assert_eq!(text(1803, 0.125, Knob), "0.13");
+        assert_eq!(text(1803, -0.001, Knob), "-0.00");
+        assert_eq!(text(1362, 12.25, Knob), "12.3");
+        for (id, v) in [(203u32, 0.5), (200, 1000.0)] {
+            let mut s = String::new();
+            assert!(format_value(meta(id).unwrap(), v, &mut s));
+            assert_eq!(text(id, v, Knob), s);
+        }
+        assert_eq!(text(403, f32::NAN, Knob), "--");
+    }
+
+    #[test]
+    fn fader_and_level_readouts() {
+        use Readout::{Fader, Level};
+        assert_eq!(text(1803, 0.0, Fader), "C");
+        assert_eq!(text(1803, -0.3, Fader), "30L");
+        assert_eq!(text(1803, 0.5, Fader), "50R");
+        assert_eq!(text(401, 0.25, Fader), "25%");
+        assert_eq!(text(287, 80.4, Fader), "80Hz");
+        assert_eq!(text(182, 2500.0, Fader), "2.50k");
+        assert_eq!(text(3, 35.5, Fader), "36ms");
+        assert_eq!(text(1, 120.0, Fader), "120.0");
+        assert_eq!(text(2344, -48.0, Level), "-inf");
+        assert_eq!(text(2344, 3.0, Level), "+3.0dB");
+        assert_eq!(text(2344, -12.4, Level), "-12dB");
+        assert_eq!(text(2344, 0.0, Level), "0.0dB");
+        assert_eq!(text(163, 0.0, Level), "-inf");
+        assert_eq!(text(163, 1.0, Level), "0.0dB");
+        assert_eq!(text(163, 1.25, Level), "+1.9dB");
+        assert_eq!(text(163, 0.1, Level), "-20dB");
+    }
+
+    #[test]
+    fn typed_values_parse_and_clamp() {
+        let pct = meta(401).unwrap();
+        let db = meta(403).unwrap();
+        let res = meta(183).unwrap();
+        let edit = |m: &ParamMeta, v: f32| {
+            let mut s = String::new();
+            edit_text(m, v, &mut s);
+            s
+        };
+        assert_eq!(edit(pct, 0.5), "50");
+        assert_eq!(edit(pct, 0.12345), "12.345");
+        assert_eq!(edit(db, -3.25), "-3.25");
+        assert_eq!(edit(db, -0.0001), "0");
+        assert_eq!(edit(meta(3).unwrap(), 35.0), "35");
+        assert_eq!(parse_value(pct, "50"), Some(0.5));
+        assert_eq!(parse_value(pct, "37,5 %"), Some(0.375));
+        assert_eq!(parse_value(pct, "250"), Some(1.0));
+        assert_eq!(parse_value(res, "50"), Some(0.5));
+        assert_eq!(parse_value(db, "-6 dB"), Some(-6.0));
+        assert_eq!(parse_value(db, "+1e1"), Some(10.0));
+        assert_eq!(parse_value(db, "99"), Some(24.0));
+        assert_eq!(parse_value(db, "abc"), Some(0.0));
+        assert_eq!(parse_value(db, "1,5,5"), Some(1.55));
+        assert_eq!(parse_value(db, "1.2.3"), None);
+        assert_eq!(parse_value(db, "--5"), None);
+        assert_eq!(parse_value(db, "1e999"), None);
+    }
+
+    #[test]
+    fn eq_q_handle_follows_the_drag_distance() {
+        assert!(near(eq_q_from_drag(38.0), 1.0, 1e-6));
+        assert!(near(eq_q_from_drag(19.0), 4.0, 1e-5));
+        assert!(near(eq_q_from_drag(76.0), 0.25, 1e-6));
+        assert_eq!(eq_q_from_drag(1.0), 16.0);
+        assert_eq!(eq_q_from_drag(-50.0), 16.0);
+        assert!(near(eq_q_from_drag(9.5), 16.0, 1e-4));
+        assert_eq!(eq_q_from_drag(500.0), 0.1);
+    }
+
+    #[test]
+    fn harmonic_fills_match_the_editor_shapes() {
+        let fill = |shape, seed| {
+            let mut h = [0.0f32; HARMONIC_BINS];
+            harmonic_fill(shape, seed, &mut h);
+            h
+        };
+        let saw = fill(HarmonicShape::Saw, 0);
+        assert!(near(saw[0], 1.0, 0.0) && near(saw[1], 0.5, 0.0) && near(saw[31], 1.0 / 32.0, 1e-7));
+        let sq = fill(HarmonicShape::Square, 0);
+        assert!(near(sq[0], 1.0, 0.0) && sq[1] == 0.0 && near(sq[2], 1.0 / 3.0, 1e-7) && sq[31] == 0.0);
+        let sine = fill(HarmonicShape::Sine, 0);
+        assert!(sine[0] == 1.0 && sine[1..].iter().all(|&v| v == 0.0));
+        let organ = fill(HarmonicShape::Organ, 0);
+        assert!(near(organ[0], 0.8, 1e-6) && near(organ[3], 0.59, 1e-6) && organ[4] == 0.0);
+        assert!(near(organ[5], 0.45, 1e-6) && organ[6] == 0.0 && near(organ[7], 0.31, 1e-6) && organ[8] == 0.0);
+        let formant = fill(HarmonicShape::Formant, 0);
+        assert!(near(formant[0], 0.400_68, 1e-4) && near(formant[8], 0.958_38, 1e-4));
+        assert_eq!(formant[9], 1.0);
+        let (a, b) = (fill(HarmonicShape::Random, 7), fill(HarmonicShape::Random, 99));
+        assert_eq!(a, fill(HarmonicShape::Random, 7));
+        assert_ne!(a, b);
+        assert!(a.iter().chain(&b).all(|v| (0.0..1.0).contains(v)));
+        assert!(a.iter().any(|&v| v > 0.2) && a.iter().any(|&v| v < 0.2));
+        assert_eq!(HarmonicShape::from_u32(5), Some(HarmonicShape::Random));
+        assert_eq!(HarmonicShape::from_u32(6), None);
+    }
+}

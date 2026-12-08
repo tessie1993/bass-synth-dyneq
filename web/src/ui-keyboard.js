@@ -1,7 +1,7 @@
 // reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
-import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT, TELE } from './params.js';
+import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT, TELE, NOTE_CLASS_NAMES, noteName } from './params.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
 export function mountKeyboardBar(container, engine) {
@@ -54,11 +54,9 @@ export function mountKeyboardBar(container, engine) {
 
   const glideKnob = createKnob(voiceGrp, {
     label: 'GLIDE',
-    min: 0,
-    max: 1500,
+    paramId: PARAM_ID.GLIDE_MS,
     value: engine.getParam(PARAM_ID.GLIDE_MS),
     defaultVal: 35,
-    unit: 'ms',
     size: 36,
     color: '#2ba6e1',
     onStart: () => engine.pushUndo(),
@@ -535,7 +533,6 @@ export function mountKeyboardBar(container, engine) {
     setDockH();
   }
 
-  const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
   const IS_BLACK = [false, true, false, true, false, false, true, false, true, false, true, false];
   const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
   const kbPrefs = { keys: 25, tall: false, vel: true, names: false };
@@ -696,7 +693,7 @@ export function mountKeyboardBar(container, engine) {
       const key = document.createElement('div');
       key.dataset.midi = String(midi);
       key.setAttribute('role', 'button');
-      key.setAttribute('aria-label', `${NOTE_NAMES[pc]}${Math.floor(midi / 12) - 1}`);
+      key.setAttribute('aria-label', noteName(midi));
 
       if (!black) {
         key.className = 'kb-key kb-white';
@@ -705,7 +702,7 @@ export function mountKeyboardBar(container, engine) {
         if (pc === 0 || kbPrefs.names) {
           const lbl = document.createElement('span');
           lbl.className = 'kb-key-lbl';
-          lbl.textContent = pc === 0 ? `C${Math.floor(midi / 12) - 1}` : NOTE_NAMES[pc];
+          lbl.textContent = pc === 0 ? noteName(midi) : NOTE_CLASS_NAMES[pc];
           key.appendChild(lbl);
         }
         whiteIdx++;
@@ -887,32 +884,7 @@ export function mountKeyboardBar(container, engine) {
           let count = 0;
           access.inputs.forEach((input) => {
             count++;
-            input.onmidimessage = (ev) => {
-              const data = ev.data;
-              if (!data || data.length < 2) return;
-              const status = data[0] & 0xf0;
-              const d1 = data[1];
-              const d2 = data.length > 2 ? data[2] : 0;
-              if (status === 0x90 && d2 > 0) {
-                engine.ensureRunning().catch(() => {});
-                engine.noteOn(d1, d2 / 127);
-              } else if (status === 0x80) {
-                engine.noteOff(d1, d2 / 127);
-              } else if (status === 0x90 && d2 === 0) {
-                engine.noteOff(d1);
-              } else if (status === 0xa0) {
-                engine.noteExpression(d1, 0, d2 / 127);
-              } else if (status === 0xd0) {
-                engine.setParam(PARAM_ID.AFTERTOUCH, d1 / 127, false);
-              } else if (status === 0xe0 && data.length >= 3) {
-                engine.setParam(KB_ID.BEND, (((d2 << 7) | d1) - 8192) / 8192, false);
-              } else if (status === 0xb0) {
-                const used = engine.handleMidiCc(d1, d2 / 127);
-                if (d1 === 1) engine.setParam(PARAM_ID.MOD_WHEEL, d2 / 127, false);
-                if (!used && d1 === 64 && engine.getParam(1500) >= 0.5) engine.setParam(1506, d2 >= 64 ? 1 : 0, false);
-                else if (!used && d1 === 64 && d2 < 64) engine.allNotesOff();
-              }
-            };
+            input.onmidimessage = (ev) => engine.handleMidiMessage(ev.data);
           });
           midiBadge.textContent = count > 0 ? `MIDI (${count})` : 'MIDI READY';
           midiBadge.classList.toggle('is-active', count > 0);

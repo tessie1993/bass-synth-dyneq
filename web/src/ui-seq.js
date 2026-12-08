@@ -2,8 +2,8 @@
 // The ARP module lives in ui-arp.js and the CLIP module in ui-clip.js; both mount into this context.
 
 import { PARAM_META } from './params.js';
-import { SEQ_ID, SEQ_CLIP_NOTES } from './seq-data.js';
-import { dawReadBytes, dawWriteBytes } from './daw-store.js';
+import { SEQ_ID } from './seq-data.js';
+import { storeReadBytes, storeWriteBytes } from './file-store.js';
 
 const SEQ_STORE_FILE = 'seq-banks.bin';
 export const SEQ_ARP = 0;
@@ -66,7 +66,7 @@ export function createSeqContext(parent, engine, kit) {
   const save = () => {
     if (!storeReady) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => dawWriteBytes(SEQ_STORE_FILE, engine.seqBlobSave()).catch(() => {}), 300);
+    saveTimer = setTimeout(() => storeWriteBytes(SEQ_STORE_FILE, engine.seqBlobSave()).catch(() => {}), 300);
   };
 
   // ---------- small parameter-bound controls ----------
@@ -208,15 +208,7 @@ export function createSeqContext(parent, engine, kit) {
     parentEl.appendChild(b);
     return b;
   };
-  function applySlot(k) {
-    const n = sq('seq_slot_pairs', k);
-    const v = engine.seqNumsOut(n * 2);
-    ctx.arpWriting = k === SEQ_ARP;
-    ctx.clipWriting = k === SEQ_CLIP;
-    for (let j = 0; j < n; j++) if (gp(v[j * 2]) !== v[j * 2 + 1]) engine.setParam(v[j * 2], v[j * 2 + 1], false);
-    ctx.arpWriting = false;
-    ctx.clipWriting = false;
-  }
+  const applySlot = (k) => engine.seqApply('seq_apply_slot', k);
   const bankNames = (k, src) => {
     const n = src ? sq('seq_user_bank_count', k) : sq('seq_bank_count', k);
     return Array.from({ length: n }, (_, i) => sqText('seq_bank_name', k, src, i));
@@ -283,8 +275,9 @@ export function createSeqContext(parent, engine, kit) {
     engine.on('param', (id, val) => {
       const fns = syncers.get(id);
       if (fns) for (let i = 0; i < fns.length; i++) fns[i]();
-      if (ctx.arpWriting || ctx.clipWriting) return;
-      if (id >= SEQ_ID.CLIP_NOTE_BASE && id < SEQ_ID.CLIP_NOTE_BASE + SEQ_CLIP_NOTES) {
+      const k = sq('seq_edit', id, val);
+      if (!k) return;
+      if (k === 3) {
         if (pullQueued) return;
         pullQueued = true;
         Promise.resolve().then(() => {
@@ -293,8 +286,6 @@ export function createSeqContext(parent, engine, kit) {
         });
         return;
       }
-      const k = sq('seq_edit', id, val);
-      if (!k) return;
       bankDirty |= k;
       save();
       if (bankSyncQueued) return;
@@ -310,7 +301,7 @@ export function createSeqContext(parent, engine, kit) {
     engine.on('refresh', syncAll);
     engine.on('preset', syncAll);
     if (ctx.initClip) ctx.initClip();
-    dawReadBytes(SEQ_STORE_FILE)
+    storeReadBytes(SEQ_STORE_FILE)
       .then((buf) => {
         if (buf) {
           if (!engine.seqBlobLoad(new Uint8Array(buf))) throw new Error('unreadable bank store');

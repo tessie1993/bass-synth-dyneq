@@ -1103,8 +1103,6 @@ export function mountLfoPanel(kit) {
     const rateSync = createKnob(rateBox, {
       label: 'RATE',
       ...KNOB,
-      min: 0,
-      max: 1,
       value: 0.5,
       format: (v) => (rateList.length ? rateName(rateAt(v)) : ''),
       onStart: () => engine.pushUndo(),
@@ -1116,7 +1114,7 @@ export function mountLfoPanel(kit) {
         if (Math.round(engine.getParam(lfoAuxParam(l, 3))) !== td) engine.setParam(lfoAuxParam(l, 3), td, false);
       },
     });
-    const rateKnob = mountParamKnob(rateBox, lfoParam(l, 3), { label: 'RATE', ...KNOB, taper: 4 });
+    const rateKnob = mountParamKnob(rateBox, lfoParam(l, 3), { label: 'RATE', ...KNOB });
     rateRow.appendChild(rateBox);
 
     const optBtns = [['TRIP', 1], ['DOT', 2]].map(([name, bit]) => {

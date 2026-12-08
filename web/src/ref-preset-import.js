@@ -3,39 +3,13 @@
 // as user presets / LFO shapes and draws progress and the report.
 
 import { openSheet } from './ui-shell.js';
-import { dawWritePcm, dawReadPcm, dawWriteJson, dawReadJson, dawRemoveFile } from './daw-store.js';
+import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile } from './file-store.js';
 
 const RPI_FILES = 'x:import';
 const RPI_FOLDER = 'x:import-folder';
 const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
 const RPI_SHAPE_KEY = 'bass-synth-lfo-shapes-v1';
 const RPI_SAMPLE_DIR = 'ref-samples/';
-
-function _rpiTablesToText(tables) {
-  return JSON.stringify(tables.map((t) => {
-    const q = new Int16Array(t.pcm.length);
-    for (let i = 0; i < q.length; i++) q[i] = Math.round(Math.max(-1, Math.min(1, t.pcm[i])) * 32767);
-    const bytes = new Uint8Array(q.buffer);
-    let s = '';
-    for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-    return { osc: t.osc, d: btoa(s) };
-  }));
-}
-
-function _rpiTablesFromText(text) {
-  const list = JSON.parse(text);
-  if (!Array.isArray(list)) return [];
-  return list.slice(0, 3).map((t) => {
-    const raw = atob(String(t.d || ''));
-    if (raw.length !== 16 * 1024 * 2) return null;
-    const bytes = new Uint8Array(raw.length);
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    const q = new Int16Array(bytes.buffer);
-    const pcm = new Float32Array(q.length);
-    for (let i = 0; i < q.length; i++) pcm[i] = q[i] / 32767;
-    return { osc: Math.max(0, Math.min(2, t.osc | 0)), pcm };
-  }).filter(Boolean);
-}
 
 function _rpiStore(key, value) {
   try {
@@ -52,28 +26,28 @@ function _rpiApplyTables(engine, name) {
   try { text = globalThis.localStorage.getItem(RPI_TABLE_KEY + name); } catch (_) { text = null; }
   if (!text) return;
   try {
-    for (const t of _rpiTablesFromText(text)) engine.setContentWavetable(t.osc, t.pcm);
+    engine.applyWavetableText(text);
   } catch (_) { /* a damaged entry only loses its tables */ }
 }
 
 // Embedded samples live in the app's file store: an index per preset plus one PCM file per oscillator.
 async function _rpiStoreSamples(name, samples) {
   const list = (samples || []).filter((s) => s.pcm && s.pcm.length);
-  const old = await dawReadJson(RPI_SAMPLE_DIR + name + '/index', null);
-  if (old && Array.isArray(old.osc)) for (const o of old.osc) await dawRemoveFile(`${RPI_SAMPLE_DIR}${name}/${o | 0}`).catch(() => {});
+  const old = await storeReadJson(RPI_SAMPLE_DIR + name + '/index', null);
+  if (old && Array.isArray(old.osc)) for (const o of old.osc) await storeRemoveFile(`${RPI_SAMPLE_DIR}${name}/${o | 0}`).catch(() => {});
   if (!list.length) {
-    if (old) await dawRemoveFile(RPI_SAMPLE_DIR + name + '/index').catch(() => {});
+    if (old) await storeRemoveFile(RPI_SAMPLE_DIR + name + '/index').catch(() => {});
     return;
   }
-  for (const s of list) await dawWritePcm(`${RPI_SAMPLE_DIR}${name}/${s.osc | 0}`, [s.pcm], s.sampleRate);
-  await dawWriteJson(RPI_SAMPLE_DIR + name + '/index', { osc: list.map((s) => s.osc | 0) });
+  for (const s of list) await storeWritePcm(`${RPI_SAMPLE_DIR}${name}/${s.osc | 0}`, [s.pcm], s.sampleRate);
+  await storeWriteJson(RPI_SAMPLE_DIR + name + '/index', { osc: list.map((s) => s.osc | 0) });
 }
 
 async function _rpiApplySamples(engine, name) {
-  const idx = await dawReadJson(RPI_SAMPLE_DIR + name + '/index', null);
+  const idx = await storeReadJson(RPI_SAMPLE_DIR + name + '/index', null);
   if (!idx || !Array.isArray(idx.osc) || typeof engine.setUserSamplePcm !== 'function') return;
   for (const o of idx.osc.slice(0, 3)) {
-    const r = await dawReadPcm(`${RPI_SAMPLE_DIR}${name}/${o | 0}`);
+    const r = await storeReadPcm(`${RPI_SAMPLE_DIR}${name}/${o | 0}`);
     if (r && r.chans.length) engine.setUserSamplePcm(o | 0, r.chans[0], r.rate);
   }
 }
@@ -95,24 +69,24 @@ function _rpiSaveShape(info) {
   return [];
 }
 
-// Loads the imported sound, stores it as a user preset and returns storage notes.
-async function _rpiSavePreset(engine, { info, patch, bufs }) {
+// Loads the imported sound, stores it as a user preset and returns what could not be stored.
+async function _rpiSavePreset(engine, { info, patch, bufs, tables: tableText }) {
   engine.loadPatchText(patch);
   const tables = info.wavetables.map((w) => ({ osc: w.osc, pcm: bufs[w.buf] }));
   const samples = info.samples.map((s) => ({ osc: s.osc, pcm: bufs[s.buf], sampleRate: s.rate }));
   for (const w of tables) engine.setContentWavetable(w.osc, w.pcm);
   for (const s of samples) if (typeof engine.setUserSamplePcm === 'function') engine.setUserSamplePcm(s.osc, s.pcm, s.sampleRate);
   if (!engine.saveUserPreset(info.name, info.category)) throw new Error('Could not store the preset (storage full?)');
-  const notes = [];
-  if (tables.length) {
-    if (!_rpiStore(RPI_TABLE_KEY + info.name, _rpiTablesToText(tables))) notes.push('embedded wavetables could not be stored; they only play until another sound is loaded');
+  const failed = [];
+  if (tableText) {
+    if (!_rpiStore(RPI_TABLE_KEY + info.name, tableText)) failed.push('embedded wavetables could not be stored; they only play until another sound is loaded');
   } else _rpiStore(RPI_TABLE_KEY + info.name, null);
   try {
     await _rpiStoreSamples(info.name, samples);
   } catch (_) {
-    if (samples.length) notes.push('embedded samples play now but could not be stored with the preset');
+    if (samples.length) failed.push('embedded samples play now but could not be stored with the preset');
   }
-  return notes;
+  return failed;
 }
 
 function _rpiRow(r) {
@@ -126,6 +100,11 @@ function _rpiRow(r) {
   stat.className = 'rpi-stat';
   if (r.error) stat.textContent = `not imported: ${r.error}`;
   else stat.textContent = `${r.category} · ${r.mapped} mapped · ${r.approxCount} approximated · ${r.droppedCount} dropped`;
+  if (!r.error && r.notStored && r.notStored.length) {
+    row.classList.add('is-error');
+    row.open = true;
+    stat.textContent += ' · not fully stored';
+  }
   sum.append(title, stat);
   row.appendChild(sum);
   const addList = (head, items) => {
@@ -142,6 +121,7 @@ function _rpiRow(r) {
     row.append(h, ul);
   };
   if (!r.error) {
+    addList('Not stored', r.notStored);
     addList('Notes', r.notes);
     addList('Approximated', r.approx);
     addList('Dropped', r.dropped);
@@ -153,9 +133,9 @@ async function _rpiStoreItem(engine, item) {
   const { info } = item;
   if (info.kind === 'error') return { name: info.name, error: info.error };
   try {
-    const notes = info.kind === 'shape' ? _rpiSaveShape(info) : await _rpiSavePreset(engine, item);
+    const notStored = info.kind === 'shape' ? _rpiSaveShape(info) : await _rpiSavePreset(engine, item);
     const counts = { approxCount: info.approxCount ?? info.approx.length, droppedCount: info.droppedCount ?? info.dropped.length };
-    return { ...info, ...counts, notes: [...(info.notes || []), ...notes] };
+    return { ...info, ...counts, notes: info.notes || [], notStored };
   } catch (err) {
     return { name: info.name, error: String((err && err.message) || err).slice(0, 160) };
   }

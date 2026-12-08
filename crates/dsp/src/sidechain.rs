@@ -64,13 +64,9 @@ pub const NUM_TAPS: usize = 13;
 pub const SRC_MOD_BASE: u8 = 32;
 pub const SRC_EXTERNAL_BASE: u8 = SRC_MOD_BASE + NUM_MOD_SOURCES as u8;
 const _: () = assert!(SRC_MOD_BASE as usize + NUM_MOD_SOURCES <= 128);
-pub const SRC_TRACK_BASE: u8 = 128;
-/// 128 + track (0..=7) post-fader, 136 send A return, 137 send B return.
-pub const NUM_TRACK_TAPS: usize = 10;
 
 /// Source ids: 0 internal, 1 previous module, 2..=12 synth audio taps (13..=31 reserved audio),
-/// 32 + matrix source index for modulation keys (every source), up to 127 reserved for live inputs,
-/// 128..=255 reserved for other tracks.
+/// 32 + matrix source index for modulation keys (every source), the rest reserved for live inputs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScSource {
     Internal,
@@ -78,7 +74,6 @@ pub enum ScSource {
     Tap(u8),
     Mod(u8),
     External(u8),
-    Track(u8),
 }
 
 impl ScSource {
@@ -89,8 +84,7 @@ impl ScSource {
             1 => Self::Previous,
             2..=31 => Self::Tap(v),
             SRC_MOD_BASE..SRC_EXTERNAL_BASE => Self::Mod(v - SRC_MOD_BASE),
-            SRC_EXTERNAL_BASE..=127 => Self::External(v - SRC_EXTERNAL_BASE),
-            _ => Self::Track(v - SRC_TRACK_BASE),
+            _ => Self::External(v - SRC_EXTERNAL_BASE),
         }
     }
 }
@@ -487,10 +481,6 @@ pub struct RackSc {
     pub mb_duck: [f32; 3],
     /// The matrix drove a sidechain param last block.
     pub modded: bool,
-    /// Session sources by `src - SRC_TRACK_BASE`: tracks post-fader, then the send returns.
-    pub track_taps: [[f32; 2]; NUM_TRACK_TAPS],
-    /// Session sources some key reads (bit = `src - SRC_TRACK_BASE`).
-    pub track_mask: u16,
 }
 
 impl Default for RackSc {
@@ -521,8 +511,6 @@ impl RackSc {
             mb_env: [0.0; 3],
             mb_duck: [1.0; 3],
             modded: false,
-            track_taps: [[0.0; 2]; NUM_TRACK_TAPS],
-            track_mask: 0,
         }
     }
 
@@ -532,7 +520,6 @@ impl RackSc {
         self.mb_key = [[0.0; 2]; 2];
         self.mb_env = [0.0; 3];
         self.mb_duck = [1.0; 3];
-        self.track_taps = [[0.0; 2]; NUM_TRACK_TAPS];
     }
 
     pub fn set(&mut self, id: u32, v: f32) {
@@ -592,9 +579,7 @@ impl RackSc {
         let mut active = 0u16;
         let mut taps = 0u32;
         let mut mods = 0u128;
-        let mut tracks = 0u16;
         let mut want = |src: u8| match ScSource::from_u8(src) {
-            ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => tracks |= 1 << i,
             ScSource::Tap(t) if (t as usize) < NUM_TAPS => taps |= 1 << t,
             ScSource::Mod(i) if (i as usize) < NUM_MOD_SOURCES => mods |= 1 << i,
             _ => {}
@@ -621,7 +606,6 @@ impl RackSc {
         self.tap_mask = taps;
         self.mod_mask = mods;
         self.eq_used = eq;
-        self.track_mask = tracks;
     }
 
     #[inline(always)]
@@ -639,9 +623,6 @@ impl RackSc {
                 Key::Audio(self.taps[t as usize][0], self.taps[t as usize][1])
             }
             ScSource::Mod(i) if (i as usize) < NUM_MOD_SOURCES => Key::Level(self.mod_vals[i as usize]),
-            ScSource::Track(i) if (i as usize) < NUM_TRACK_TAPS => {
-                Key::Audio(self.track_taps[i as usize][0], self.track_taps[i as usize][1])
-            }
             _ => Key::Audio(0.0, 0.0),
         }
     }
