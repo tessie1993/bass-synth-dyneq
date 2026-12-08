@@ -614,7 +614,18 @@ mod tests {
         let other = entry.replace("\"osc\":2", "\"osc\":7");
         text.insert_str(close, &format!(",{entry},{short},{bad},{other},1"));
         let split = bundle_split(&text);
-        assert_eq!(split.tables, [good]);
+        assert_eq!(split.tables.len(), 1);
+        let got = &split.tables[0];
+        assert_eq!(
+            (got.osc, got.shape, got.interp, &got.name),
+            (good.osc, good.shape, good.interp, &good.name)
+        );
+        let near = |(x, y): (&f32, &f32)| (x - y).abs() <= 0.5 / 32767.0 + 1e-6;
+        assert_eq!(got.pcm.len(), good.pcm.len());
+        assert!(
+            good.pcm.iter().zip(&got.pcm).all(near),
+            "int16 storage: every sample within half a step"
+        );
         assert_eq!(split.skipped, 5);
         let not_a_list = file(PATCH).replace("\"patch\"", "\"tables\": 3,\n  \"patch\"");
         let split = bundle_split(&not_a_list);
