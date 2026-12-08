@@ -138,7 +138,7 @@ fn init_patch_matches_the_reference_init_preset() {
     }
     assert_eq!(
         eng.get_param(181),
-        SynthFilterType::MgLow6 as u8 as f32,
+        SynthFilterType::Ladder6 as u8 as f32,
         "Init filter type is MG Low 6 (manual p.142)"
     );
     assert!(eng.mod_slots.iter().all(|s| s.source == ModSource::None));
@@ -345,6 +345,10 @@ fn normal_filter_family_has_every_documented_slope() {
         (SynthFilterType::MgLow12, 12.0),
         (SynthFilterType::MgLow18, 18.0),
         (SynthFilterType::MgLow24, 24.0),
+        (SynthFilterType::Ladder6, 6.0),
+        (SynthFilterType::Ladder12, 12.0),
+        (SynthFilterType::Ladder18, 18.0),
+        (SynthFilterType::Ladder24, 24.0),
         (SynthFilterType::SvfLp6, 6.0),
         (SynthFilterType::SvfLp12, 12.0),
         (SynthFilterType::SvfLp18, 18.0),

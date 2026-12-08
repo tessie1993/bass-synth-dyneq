@@ -203,6 +203,10 @@ fn normal_types_have_their_slopes_peaks_and_notches() {
         (T::MgLow12, 12.0),
         (T::MgLow18, 18.0),
         (T::MgLow24, 24.0),
+        (T::Ladder6, 6.0),
+        (T::Ladder12, 12.0),
+        (T::Ladder18, 18.0),
+        (T::Ladder24, 24.0),
         (T::SvfLp6, 6.0),
         (T::SvfLp12, 12.0),
         (T::SvfLp18, 18.0),
@@ -352,7 +356,10 @@ enum Shape {
 fn shape(k: T) -> Shape {
     use Shape::*;
     match k {
-        T::MgLow6 | T::SvfLp6 => Slopes(0.0, 6.0),
+        T::MgLow6 | T::Ladder6 | T::SvfLp6 => Slopes(0.0, 6.0),
+        T::Ladder12 => Slopes(0.0, 12.0),
+        T::Ladder18 => Slopes(0.0, 18.0),
+        T::Ladder24 => Slopes(0.0, 24.0),
         T::MgLow12 | T::SvfLp12 | T::FrenchLp | T::AddBass | T::DistComb1Lp | T::DistComb2Lp => Slopes(0.0, 12.0),
         T::MgLow18 | T::SvfLp18 | T::Acid18 | T::EmsLadder | T::AcidLadder => Slopes(0.0, 18.0),
         T::MgLow24 | T::SvfLp24 | T::GermanLp | T::MgLadder | T::MgDirty | T::Scream | T::ScreamLp => Slopes(0.0, 24.0),
