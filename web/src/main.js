@@ -314,13 +314,26 @@ function bootstrapBassSynthApp() {
   presetSwitch.append(hdrPrev, hdrName, hdrNext);
   const hdrUndo = mkHdrBtn('hdr-btn hdr-hist hdr-undo', '\u21B6', 'Undo the last synth edit');
   const hdrRedo = mkHdrBtn('hdr-btn hdr-hist hdr-redo', '\u21B7', 'Redo the synth edit');
+  // The same history buttons in the desktop header, next to the preset switch
+  const deskHist = document.createElement('div');
+  deskHist.className = 'hdr-hist-desk';
+  const deskUndo = mkHdrBtn('hdr-btn hdr-hist hdr-undo', '\u21B6', 'Undo the last synth edit');
+  const deskRedo = mkHdrBtn('hdr-btn hdr-hist hdr-redo', '\u21B7', 'Redo the synth edit');
+  deskHist.append(deskUndo, deskRedo);
+  presetBar.appendChild(deskHist);
   const syncHist = () => {
     const u = engine.undoDepth ? engine.undoDepth() : 0;
     const r = engine.redoDepth ? engine.redoDepth() : 0;
-    hdrUndo.disabled = u === 0;
-    hdrRedo.disabled = r === 0;
-    hdrUndo.title = u ? 'Undo: ' + u + (u === 1 ? ' synth step' : ' synth steps') : 'Nothing to undo';
-    hdrRedo.title = r ? 'Redo: ' + r + (r === 1 ? ' synth step' : ' synth steps') : 'Nothing to redo';
+    const undoTitle = u ? 'Undo: ' + u + (u === 1 ? ' synth step' : ' synth steps') : 'Nothing to undo';
+    const redoTitle = r ? 'Redo: ' + r + (r === 1 ? ' synth step' : ' synth steps') : 'Nothing to redo';
+    [hdrUndo, deskUndo].forEach((b) => {
+      b.disabled = u === 0;
+      b.title = undoTitle;
+    });
+    [hdrRedo, deskRedo].forEach((b) => {
+      b.disabled = r === 0;
+      b.title = redoTitle;
+    });
   };
   const holdTip = (b) => {
     let t = 0;
@@ -344,8 +357,20 @@ function bootstrapBassSynthApp() {
     b.addEventListener('pointerleave', end);
     b.addEventListener('contextmenu', (e) => e.preventDefault());
   };
-  hdrUndo.addEventListener('click', () => engine.undo());
-  hdrRedo.addEventListener('click', () => engine.redo());
+  [hdrUndo, deskUndo].forEach((b) => b.addEventListener('click', () => engine.undo()));
+  [hdrRedo, deskRedo].forEach((b) => b.addEventListener('click', () => engine.redo()));
+  // Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl+Y: the engine says which key is which; text fields keep their own undo
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.repeat) return;
+    const t = e.target;
+    const inText = !!t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+    const mods = (e.ctrlKey ? 1 : 0) | (e.metaKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.altKey ? 8 : 0) | (inText ? 16 : 0);
+    const act = engine.historyKey ? engine.historyKey(e.key, mods) : 0;
+    if (!act) return;
+    e.preventDefault();
+    if (act === 1) engine.undo();
+    else engine.redo();
+  });
   holdTip(hdrUndo);
   holdTip(hdrRedo);
   presetSwitch.append(hdrUndo, hdrRedo);

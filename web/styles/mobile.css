@@ -242,7 +242,7 @@
 }
 
 @media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
-  .hdr-bpm-desk { display: none; }
+  .hdr-bpm-desk, .hdr-hist-desk { display: none; }
   .hdr-quick .hdr-btn { box-sizing: border-box; min-width: 44px; height: 44px; min-height: 44px; padding: 0 4px; margin: 0; font-size: 13px; line-height: 1; touch-action: manipulation; }
   .hdr-quick-play { flex: 0 0 44px; font-size: 18px; }
   .hdr-quick-play.is-active { background: #17362e; border-color: #3ecfa0; color: var(--text-primary); }

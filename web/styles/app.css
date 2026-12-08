@@ -3317,6 +3317,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
 .hdr-plist-item { min-height: 44px; padding: 0 12px; text-align: left; font: inherit; font-size: 14px; color: var(--text-primary); background: #1f252c; border: 1px solid var(--border-bevel); border-radius: 5px; }
 .hdr-plist-item.is-current { background: #17362e; border-color: #3ecfa0; }
 .hdr-bpm-desk { font-family: var(--font-mono); min-width: 52px; }
+.hdr-hist-desk { display: inline-flex; align-items: center; gap: 4px; }
 /* END HEADER */
 /* BEGIN CLIP ROLL */
 /* stage: toolbar, roll, lanes */
