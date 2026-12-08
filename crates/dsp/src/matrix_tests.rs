@@ -921,3 +921,91 @@ fn legato_notes_keep_the_row_delay_clock_and_slew_running() {
     );
     assert!(since(false, false) < 0.01);
 }
+
+#[test]
+fn warp_swap_moves_modes_amounts_spreads_and_rows() {
+    use crate::modulation::ModSlot;
+    use crate::osc::WarpMode;
+    let mut e = eng();
+    for (id, v) in [
+        (133, 1.0),
+        (134, 0.4),
+        (135, 22.0),
+        (136, 0.7),
+        (2524, 0.2),
+        (2525, 0.9),
+    ] {
+        e.set_param(id, v);
+    }
+    let rows = [(0, 134), (1, 136), (2, 2525), (40, 134), (3, 114)];
+    for (s, dest) in rows {
+        e.mod_slots[s] = ModSlot::to(src(LFO1), dest, 0.5, false);
+    }
+    for (id, v) in e.warp_swap_changes(1) {
+        e.set_param(id, v);
+    }
+    let o = e.osc_params[1];
+    assert_eq!((o.warp1_mode, o.warp2_mode), (WarpMode::HardClip, WarpMode::Sync));
+    assert_eq!((o.warp1_amt, o.warp2_amt), (0.7, 0.4));
+    assert_eq!((o.uni_warp1, o.uni_warp2), (0.9, 0.2));
+    let dests: Vec<u32> = rows.iter().map(|&(s, _)| e.mod_slots[s].dest).collect();
+    assert_eq!(
+        dests,
+        [136, 134, 2524, 136, 114],
+        "rows follow their warp; OSC A's row stays"
+    );
+    assert!(e.mod_slots.iter().all(|m| m.amount == 0.0 || m.amount == 0.5));
+    // Swapping twice is a no-op
+    for (id, v) in e.warp_swap_changes(1) {
+        e.set_param(id, v);
+    }
+    assert_eq!(e.osc_params[1].warp1_mode, WarpMode::Sync);
+    assert_eq!(e.mod_slots[0].dest, 134);
+}
+
+#[test]
+fn warp_swap_moves_each_slot_cross_mod_source_and_fm_law() {
+    use crate::osc_opts::{opt_id, FM_EXP, K_FM2, K_SRC1, K_SRC2, XSRC_NOISE};
+    let mut e = eng();
+    e.set_param(opt_id(1, K_SRC1), XSRC_NOISE as f32);
+    e.set_param(opt_id(1, K_FM2), FM_EXP as f32);
+    for (id, v) in e.warp_swap_changes(1) {
+        e.set_param(id, v);
+    }
+    let o = e.osc_params[1].opts;
+    assert_eq!(o.src, [0, XSRC_NOISE]);
+    assert_eq!(o.fm_law, [FM_EXP, 0]);
+    assert_eq!(e.get_param(opt_id(1, K_SRC2)), XSRC_NOISE as f32);
+}
+
+#[test]
+fn warp_var_fader_shows_only_while_a_slot_is_on_sync() {
+    let mut e = eng();
+    assert!(!e.warp_var_shown(0));
+    e.set_param(115, 1.0);
+    assert!(e.warp_var_shown(0) && !e.warp_var_shown(1));
+    e.set_param(115, 2.0);
+    e.set_param(113, 1.0);
+    assert!(e.warp_var_shown(0));
+    assert!(!e.warp_var_shown(3));
+}
+
+#[test]
+fn osc_cycle_preview_shows_the_warp_and_marks_the_phase() {
+    let mut e = eng();
+    e.set_param(106, 0.0);
+    // The engine builds the playing table's levels at the start of a block
+    let (mut l, mut r) = ([0.0_f32; 128], [0.0_f32; 128]);
+    e.process_block(&mut l, &mut r);
+    let mut dry = vec![0.0_f32; 256];
+    let mut wet = vec![0.0_f32; 256];
+    e.osc_cycle_preview(0, &mut dry);
+    e.set_param(113, 1.0);
+    e.set_param(114, 0.5);
+    e.set_param(111, 0.25);
+    let mark = e.osc_cycle_preview(0, &mut wet);
+    assert_eq!(mark, 64);
+    let d: f32 = dry.iter().zip(&wet).map(|(a, b)| (a - b).abs()).sum::<f32>() / 256.0;
+    assert!(d > 0.1, "the 2D view follows the warp: {d}");
+    assert!(dry.iter().any(|v| v.abs() > 0.5), "the table is drawn");
+}

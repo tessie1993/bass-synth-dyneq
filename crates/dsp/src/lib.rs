@@ -171,10 +171,11 @@ const DC_SERVO_POLE_HZ: f64 = 6.0;
 
 /// Smoothed knobs, as indices into the engine's smoother bank.
 const KS_MASTER: usize = 0;
-/// Per oscillator: level, pan, wavetable position.
+/// Per oscillator: level, pan, wavetable position, warp 1 and 2 amounts, detune, blend, fine.
 const KS_OSC: usize = 1;
+const OSC_KS: usize = 8;
 /// Level, pan.
-const KS_SUB: usize = KS_OSC + 9;
+const KS_SUB: usize = KS_OSC + 3 * OSC_KS;
 const KS_NOISE: usize = KS_SUB + 2;
 /// Per filter: cutoff, resonance, drive, mix.
 const KS_FILT: usize = KS_NOISE + 2;
@@ -208,9 +209,15 @@ fn spread_knobs(
     mix: &mut mixer::MixGains,
 ) {
     for (i, o) in osc.iter_mut().enumerate() {
-        o.level = k[KS_OSC + 3 * i];
-        o.pan = k[KS_OSC + 3 * i + 1];
-        o.wt_pos = k[KS_OSC + 3 * i + 2];
+        let k = &k[KS_OSC + OSC_KS * i..][..OSC_KS];
+        o.level = k[0];
+        o.pan = k[1];
+        o.wt_pos = k[2];
+        o.warp1_amt = k[3];
+        o.warp2_amt = k[4];
+        o.detune = k[5];
+        o.blend = k[6];
+        o.fine_cents = k[7];
     }
     sub.level = k[KS_SUB];
     sub.pan = k[KS_SUB + 1];
@@ -1220,9 +1227,16 @@ impl BassSynthEngine {
         let mut t = [0.0_f32; KS_COUNT];
         t[KS_MASTER] = self.master_gain;
         for (i, o) in self.osc_params.iter().enumerate() {
-            t[KS_OSC + 3 * i] = o.level;
-            t[KS_OSC + 3 * i + 1] = o.pan;
-            t[KS_OSC + 3 * i + 2] = o.wt_pos;
+            t[KS_OSC + OSC_KS * i..][..OSC_KS].copy_from_slice(&[
+                o.level,
+                o.pan,
+                o.wt_pos,
+                o.warp1_amt,
+                o.warp2_amt,
+                o.detune,
+                o.blend,
+                o.fine_cents,
+            ]);
         }
         t[KS_SUB] = self.sub_params.level;
         t[KS_SUB + 1] = self.sub_params.pan;
@@ -2217,7 +2231,9 @@ impl BassSynthEngine {
         if !self.tail_render {
             let want = core::array::from_fn(|i| {
                 let o = &self.osc_params[i];
-                (o.enabled && o.mode == OscMode::Wavetable).then_some(o.bank)
+                // An oscillator switched off keeps its table while its voices fade it out
+                let on = o.enabled || self.voices.iter().any(|v| v.active && v.oscs[i].fading_out());
+                (on && o.mode == OscMode::Wavetable).then_some(o.bank)
             });
             let idle = self.voices_active == 0 && self.out_quiet;
             self.wt_lib.begin_block(want, frames, sr, idle);
@@ -3625,6 +3641,65 @@ impl BassSynthEngine {
     }
 
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
+    /// The cycle oscillator `o` plays, warped, for the 2D display (`osc::cycle_preview`). Returns
+    /// the note-start phase (PHASE) as a sample index into `out`.
+    pub fn osc_cycle_preview(&self, o: usize, out: &mut [f32]) -> usize {
+        let Some(p) = self.osc_params.get(o) else {
+            out.fill(0.0);
+            return 0;
+        };
+        osc::cycle_preview(p, &self.wt_lib, out);
+        self.osc_phase_mark(o, out.len())
+    }
+
+    /// Sample index of oscillator `o`'s note-start phase in a `len`-point cycle view.
+    pub fn osc_phase_mark(&self, o: usize, len: usize) -> usize {
+        let phase = self.osc_params.get(o).map_or(0.0, |p| p.phase);
+        ((phase * len as f32) as usize).min(len.saturating_sub(1))
+    }
+
+    /// Whether oscillator `o` shows its WARP Var fader: a warp slot is on Sync.
+    pub fn warp_var_shown(&self, o: usize) -> bool {
+        self.osc_params
+            .get(o)
+            .is_some_and(|p| p.warp1_mode == WarpMode::Sync || p.warp2_mode == WarpMode::Sync)
+    }
+
+    /// Parameter writes that swap WARP 1 and WARP 2 of oscillator `o`: modes, amounts, unison warp
+    /// spreads, cross-mod sources and FM laws, and the destination of every matrix row on one of those amounts.
+    pub fn warp_swap_changes(&self, o: usize) -> Vec<(u32, f32)> {
+        let Some(p) = self.osc_params.get(o) else {
+            return Vec::new();
+        };
+        let (b, u) = (100 + 20 * o as u32, 2500 + 20 * o as u32);
+        let mut out = vec![
+            (b + 13, p.warp2_mode as u8 as f32),
+            (b + 15, p.warp1_mode as u8 as f32),
+            (b + 14, p.warp2_amt),
+            (b + 16, p.warp1_amt),
+            (u + 4, p.uni_warp2),
+            (u + 5, p.uni_warp1),
+        ];
+        let opt = |k| osc_opts::opt_id(o, k);
+        out.extend([
+            (opt(osc_opts::K_SRC1), p.opts.src[1] as f32),
+            (opt(osc_opts::K_SRC2), p.opts.src[0] as f32),
+            (opt(osc_opts::K_FM1), p.opts.fm_law[1] as f32),
+            (opt(osc_opts::K_FM2), p.opts.fm_law[0] as f32),
+        ]);
+        for (s, slot) in self.mod_slots.iter().enumerate() {
+            let to = match slot.dest {
+                d if d == b + 14 => b + 16,
+                d if d == b + 16 => b + 14,
+                d if d == u + 4 => u + 5,
+                d if d == u + 5 => u + 4,
+                _ => continue,
+            };
+            out.push((modulation::mod_slot_param_id(s, 1), to as f32));
+        }
+        out
+    }
+
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
         self.wt_lib
             .preview_frame(bank, frame.min(self.wt_lib.frames(bank) - 1), out);
@@ -3681,6 +3756,7 @@ impl BassSynthEngine {
                 self.osc_params[(id - 1810) as usize].stack = (v.max(0.0) as u8).min(osc::NUM_STACK_MODES - 1)
             }
             1813..=1815 => self.osc_params[(id - 1813) as usize].wt_smooth = v >= 0.5,
+            1816..=1818 => self.osc_params[(id - 1816) as usize].sync_var = v.clamp(0.0, 1.0),
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output = v.clamp(0.0, 1.0),
             3256..=3287 => self.mod_slots[(id - 3256) as usize + 32].output = v.clamp(0.0, 1.0),
             3288..=3319 => self.mod_slots[(id - 3288) as usize + 32].aux_curve = v.clamp(-1.0, 1.0),
@@ -4209,6 +4285,7 @@ impl BassSynthEngine {
                     0.0
                 }
             }
+            1816..=1818 => self.osc_params[(id - 1816) as usize].sync_var,
             1820..=1851 => self.mod_slots[(id - modulation::MOD_SLOT_OUTPUT_BASE) as usize].output,
             3256..=3287 => self.mod_slots[(id - 3256) as usize + 32].output,
             3288..=3319 => self.mod_slots[(id - 3288) as usize + 32].aux_curve,

@@ -1502,6 +1502,27 @@ export class WebAudioHost {
     _aeRecords('PARAM_VALUE', r[0].data, 0, r[0].r).forEach((p) => this.setParam(p.id, p.value, false));
   }
 
+  // The cycle oscillator `osc` plays through its warps, computed by the Rust engine, for the 2D view.
+  getOscCycle(osc) {
+    return this._buf('engine_osc_cycle_ptr', [osc >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
+  }
+
+  // Point of that cycle where a note starts.
+  oscPhaseMark(osc) {
+    return this._num('engine_osc_phase_mark', [osc >>> 0], 0);
+  }
+
+  oscWarpVarShown(osc) {
+    return this._num('engine_osc_warp_var_shown', [osc >>> 0], 0) === 1;
+  }
+
+  // SWAP WARPS: Rust returns the params the swap changes; they go out as one undo step.
+  async oscWarpSwap(osc) {
+    const r = await this._call([_aeCall('engine_osc_warp_swap', [osc >>> 0], { out: 'ext', mul: _aeStride('PARAM_VALUE') })], { ask: true, quiet: true });
+    this.pushUndo();
+    _aeRecords('PARAM_VALUE', r[0].data, 0, r[0].r).forEach((p) => this.setParam(p.id, p.value, false));
+  }
+
   getWavetablePreview(bank, frame) {
     return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
   }

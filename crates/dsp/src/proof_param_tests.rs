@@ -82,6 +82,11 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
             let o = id - 1813;
             vec![(102 + 20 * o, (WT_CONTENT_BANK + o) as f32), (106 + 20 * o, 0.3)]
         }
+        // Warp Var softens Sync: the oscillator plays hard sync to start from
+        1816..=1818 => {
+            let o = id - 1816;
+            vec![(100 + 20 * o, 1.0), (113 + 20 * o, 1.0), (114 + 20 * o, 0.3214)]
+        }
         2168 => vec![(2167, 1.0)],
         2171..=2173 => vec![(2170, 1.0)],
         2177 => vec![(2177, 2.0)],

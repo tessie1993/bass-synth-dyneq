@@ -115,6 +115,7 @@ impl BassSynthEngine {
         self.osc_coarse_st = [0.0; 3];
         for o in &mut self.osc_params {
             o.wt_smooth = false;
+            o.sync_var = 0.0;
             o.ms = crate::multisample::MsParams::default();
         }
         let mut asset_lines: Vec<(String, String)> = Vec::new();

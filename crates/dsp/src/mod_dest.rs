@@ -49,6 +49,7 @@ pub fn scope(id: u32) -> Option<Scope> {
     Some(match id {
         3 | 1803 | 2400 => Scope::Voice,
         100..=159 if matches!((id - 100) % 20, 11 | 12) => Scope::Osc,
+        1816..=1818 => Scope::Osc,
         187 | 197 => Scope::Filter,
         2200..=2235 if matches!((id - 2200) % 12, 0 | 1 | 3 | 4 | 9) => Scope::Osc,
         2500..=2559 if matches!((id - 2500) % 20, 0 | 2..=7 | 10..=15 | 17 | 19) => Scope::Osc,
@@ -117,6 +118,7 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 _ => return None,
             }
         }
+        1816..=1818 => &mut o[(id - 1816) as usize].sync_var,
         2200..=2235 => {
             let p = &mut o[((id - 2200) / 12) as usize];
             match (id - 2200) % 12 {
@@ -517,7 +519,7 @@ mod tests {
     fn every_table_destination_is_a_continuous_knob_the_gate_accepts() {
         let table = param_table();
         let mut n = 0;
-        for id in 0..6000 {
+        for id in 0..10_000 {
             let Some(sc) = scope(id) else { continue };
             let m = table
                 .iter()
@@ -544,7 +546,7 @@ mod tests {
             };
             assert!(reached, "{id} {} has no field", m.name);
         }
-        assert_eq!(n, 141);
+        assert_eq!(n, 147);
     }
 
     #[test]
