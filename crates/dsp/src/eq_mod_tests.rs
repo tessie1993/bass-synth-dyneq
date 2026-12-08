@@ -58,11 +58,12 @@ fn every_dynamic_eq_parameter_is_a_destination() {
         }
     }
     for id in [
-        401, 402, 403, 404, 405, 406, 407, 408, 410, 411, 412, 413, 415, 416, 419, 420,
+        401, 402, 403, 404, 405, 406, 408, 410, 411, 412, 413, 415, 416, 419, 420,
     ] {
         assert!(is_mod_dest(id), "{id}");
     }
-    for id in [400, 409, 414, 417, 418, 421, 422] {
+    // 407 smooths the analyzer curve only: nothing audible to modulate
+    for id in [400, 407, 409, 414, 417, 418, 421, 422] {
         assert!(!is_mod_dest(id), "{id}");
     }
     assert!(eq_mod_spec(502).is_none() && eq_mod_spec(503).is_none() && eq_mod_spec(508).is_none());

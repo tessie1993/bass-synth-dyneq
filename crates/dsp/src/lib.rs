@@ -2710,6 +2710,13 @@ impl BassSynthEngine {
                     let d_semi = (semi + mt.osc_semi[i]).round().clamp(-12.0, 12.0) - semi;
                     mt.osc_pitch_st[i] += 12.0 * d_oct + d_semi;
                 }
+                if lfo_dest_used {
+                    // PHASE moves inside its knob's 0..1 travel: a full row is not a whole cycle back to the start
+                    for (m, lp) in v.lfo_mod.iter_mut().zip(&self.lfo_params) {
+                        let p = &mut m[modulation::LFO_MOD_PHASE];
+                        *p = (lp.phase + *p).clamp(0.0, 1.0) - lp.phase;
+                    }
+                }
                 v.lfo_rate_knob = mt.lfo_rate_knob;
                 if newest {
                     self.mono_lfo_rate_knob = mt.lfo_rate_knob;

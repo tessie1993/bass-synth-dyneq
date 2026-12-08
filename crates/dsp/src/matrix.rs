@@ -374,7 +374,10 @@ pub(crate) fn slot_output(
 pub fn dest_kind(id: u32) -> u32 {
     if !is_mod_dest(id) {
         0
-    } else if fx_switch_spec(id).is_some() || eq_mod_spec(id) == Some(EqModSpec::Toggle) {
+    } else if fx_switch_spec(id).is_some()
+        || eq_mod_spec(id) == Some(EqModSpec::Toggle)
+        || matches!(id, 1360..=1399 if (id - 1360) % 4 == 3)
+    {
         2
     } else {
         1

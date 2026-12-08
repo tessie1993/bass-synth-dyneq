@@ -1021,7 +1021,8 @@ impl LfoState {
         let skew = (p.skew + md(LFO_MOD_SKEW)).clamp(0.0, 1.0);
         let steps_f = p.steps as f32 + md(LFO_MOD_STEPS) * 32.0;
         let steps = if steps_f < 2.0 { 0 } else { steps_f.min(32.0) as u8 };
-        let invert = p.invert ^ (md(LFO_MOD_INVERT) >= 0.5);
+        // A switch destination: knob plus row, on from the middle up, so either polarity can flip it
+        let invert = (p.invert as u8 as f32 + md(LFO_MOD_INVERT)) >= 0.5;
         let depth = (p.depth + md(LFO_MOD_DEPTH)).clamp(0.0, 1.0);
         let env = p.trig == LfoTrig::Envelope;
         // ENVELOPE waits at its start until DELAY is over
@@ -1801,6 +1802,13 @@ mod lfo_tests {
         assert!(
             (run_mod(&p, &m, 3) - (1.0 - base)).abs() < 1e-6,
             "invert flips the output"
+        );
+        let mut inverted = p;
+        inverted.invert = true;
+        m[LFO_MOD_INVERT] = -1.0;
+        assert!(
+            (run_mod(&inverted, &m, 3) - base).abs() < 1e-6,
+            "a negative row switches INVERT off"
         );
         m[LFO_MOD_INVERT] = 0.0;
         m[LFO_MOD_SKEW] = 1.0;

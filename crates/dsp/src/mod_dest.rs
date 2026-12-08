@@ -15,6 +15,8 @@ pub const NO_DEST: u8 = u8::MAX;
 /// First `env_mod` field of the stage curves (attack, decay, release), then START and END.
 pub const ENV_MOD_CURVES: usize = 7;
 pub const ENV_MOD_START: usize = 10;
+/// END of ENV 1: the amp always releases to zero, so it is no destination.
+const AMP_END: u32 = envelope::EXTRA_PARAM_BASE + envelope::X_END;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
@@ -57,7 +59,7 @@ pub fn scope(id: u32) -> Option<Scope> {
             if matches!(
                 (id - envelope::EXTRA_PARAM_BASE) % 10,
                 envelope::X_START | envelope::X_END
-            ) =>
+            ) && id != AMP_END =>
         {
             Scope::Env
         }
@@ -501,7 +503,7 @@ mod tests {
             };
             assert!(reached, "{id} {} has no field", m.name);
         }
-        assert_eq!(n, 120);
+        assert_eq!(n, 119);
     }
 
     #[test]
