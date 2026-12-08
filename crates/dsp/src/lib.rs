@@ -2366,7 +2366,7 @@ impl BassSynthEngine {
             follow(&mut self.ctl_bend, self.pitch_wheel, ctl_c);
             let pitch_bend_src = 0.5 + 0.5 * self.ctl_bend.clamp(-1.0, 1.0);
 
-            self.song_beats += (self.bpm.clamp(40.0, 240.0) / 60.0 * dt) as f64;
+            self.song_beats += self.bpm.clamp(40.0, 240.0) as f64 / (60.0 * sr as f64);
             self.song_secs += dt as f64;
             if sc_taps != 0 {
                 self.fx.sc.taps = [[0.0; 2]; sidechain::NUM_TAPS];

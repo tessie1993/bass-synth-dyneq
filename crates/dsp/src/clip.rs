@@ -51,6 +51,11 @@ pub struct LanePoint {
     pub on: bool,
 }
 
+/// Launch grid line the song position is on; a hair of slack keeps a line from landing a sample late.
+fn grid_line(song_beats: f64, q: f64) -> i64 {
+    (song_beats / q + 1e-9).floor() as i64
+}
+
 impl LanePoint {
     pub fn new(tick: i32, lane: i32, value: i32) -> Self {
         Self {
@@ -652,7 +657,7 @@ impl Clip {
             hd.on
                 && !hd.stop
                 && hd.restart_pending
-                && (!hd.waiting || q <= 0.0 || hd.launch_grid.is_some_and(|g| g != (song_beats / q).floor() as i64))
+                && (!hd.waiting || q <= 0.0 || hd.launch_grid.is_some_and(|g| g != grid_line(song_beats, q)))
         })
     }
 
@@ -890,7 +895,7 @@ impl Clip {
                 if q <= 0.0 {
                     self.heads[h].waiting = false;
                 } else {
-                    let now = (song_beats / q).floor() as i64;
+                    let now = grid_line(song_beats, q);
                     match self.heads[h].launch_grid {
                         Some(g) if g != now => self.heads[h].waiting = false,
                         Some(_) => {}
