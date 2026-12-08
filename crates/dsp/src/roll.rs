@@ -313,6 +313,70 @@ impl Roll {
         had
     }
 
+    /// Keyboard edit `op`: 0 select all, 1 select none, 2 / 3 selection one grid step earlier / later,
+    /// 4 / 5 a semitone up / down, 6 / 7 an octave up / down, 8 / 9 one grid step shorter / longer,
+    /// 10 a copy of the selection right after it. Returns 0 nothing, 1 the selection changed, 2 notes changed.
+    pub fn key_op(&mut self, op: u32) -> u32 {
+        if self.gest.is_some() {
+            return 0;
+        }
+        if op < 2 {
+            let on = op == 0;
+            let changed = self.notes.iter().any(|n| n.sel != on);
+            self.notes.iter_mut().for_each(|n| n.sel = on);
+            return changed as u32;
+        }
+        let gt = (self.gt().round() as i32).max(1);
+        let sel = || self.notes.iter().filter(|n| n.sel);
+        let Some(lo_s) = sel().map(|n| n.s).min() else {
+            return 0;
+        };
+        let hi_s = sel().map(|n| n.s).max().unwrap_or(lo_s);
+        let end = sel().map(|n| n.s + n.l).max().unwrap_or(lo_s);
+        let lo_p = sel().map(|n| n.p).min().unwrap_or(0);
+        let hi_p = sel().map(|n| n.p).max().unwrap_or(0);
+        let last = (self.len - 1).min(MAX_START).max(0);
+        let (mut dt, mut dp, mut dl) = (0, 0, 0);
+        match op {
+            2 => dt = -gt.min(lo_s),
+            3 => dt = gt.min(last - hi_s).max(0),
+            4 => dp = (127 - hi_p).min(1),
+            5 => dp = -lo_p.min(1),
+            6 => dp = if hi_p + 12 <= 127 { 12 } else { 0 },
+            7 => dp = if lo_p >= 12 { -12 } else { 0 },
+            8 => dl = -gt,
+            9 => dl = gt,
+            10 => {
+                let span = (((end - lo_s) as f64 / gt as f64).ceil() as i32).max(1) * gt;
+                let copies: Vec<RollNote> = sel()
+                    .filter(|n| n.s + span <= last)
+                    .map(|n| RollNote { s: n.s + span, ..*n })
+                    .collect();
+                if copies.is_empty() || self.notes.len() + copies.len() > CLIP_NOTES {
+                    return 0;
+                }
+                self.select_none();
+                self.notes.extend(copies);
+                self.menu = None;
+                return 2;
+            }
+            _ => return 0,
+        }
+        let mut changed = false;
+        for n in self.notes.iter_mut().filter(|n| n.sel) {
+            let was = *n;
+            n.s += dt;
+            n.p += dp;
+            n.l = (n.l + dl).max(1).min(MAX_T - n.s).min(MAX_LEN);
+            changed |= *n != was;
+        }
+        if changed {
+            2
+        } else {
+            0
+        }
+    }
+
     pub fn len_ticks(&self) -> i32 {
         self.len
     }
@@ -1216,6 +1280,29 @@ mod tests {
         assert!(r.notes[1].sel);
         assert!(r.delete_selected());
         assert_eq!(r.notes.len(), 1);
+    }
+
+    #[test]
+    fn keys_select_move_resize_and_duplicate() {
+        let mut r = roll();
+        r.notes = vec![RollNote::new(0, 2, 48, 8, false), RollNote::new(4, 2, 50, 8, false)];
+        assert_eq!(r.key_op(3), 0);
+        assert_eq!(r.key_op(0), 1);
+        assert_eq!(r.key_op(0), 0);
+        assert_eq!(r.key_op(2), 0);
+        assert_eq!(r.key_op(3), 2);
+        assert_eq!((r.notes[0].s, r.notes[1].s), (2, 6));
+        assert_eq!(r.key_op(4), 2);
+        assert_eq!(r.key_op(7), 2);
+        assert_eq!((r.notes[0].p, r.notes[1].p), (37, 39));
+        assert_eq!(r.key_op(9), 2);
+        assert_eq!(r.notes[0].l, 4);
+        assert_eq!(r.key_op(10), 2);
+        assert_eq!(r.notes.len(), 4);
+        assert_eq!(r.selected(), 2);
+        assert_eq!((r.notes[2].s, r.notes[3].s), (10, 14));
+        assert_eq!(r.key_op(1), 1);
+        assert_eq!(r.key_op(5), 0);
     }
 
     #[test]
