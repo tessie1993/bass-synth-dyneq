@@ -255,7 +255,7 @@ function _pmInstallMenus(ex) {
   mp.text.forEach((name, index) => FX_MODULE_PRESET_LIST.push(Object.freeze({ index, module: mp.nums[index], name })));
   EQ_EDGE_SLOPES.push(..._pmTable(ex, _PM_T.EQ_EDGE).nums);
   EQ_BAND_SLOPES.push(..._pmTable(ex, _PM_T.EQ_BAND).nums);
-  [FX_MODULE_NAMES, FILTER_TYPE_GROUPS, FILTER_TYPE_ORDER, FX_MODULE_PRESET_LIST, EQ_EDGE_SLOPES, EQ_BAND_SLOPES, TELE].forEach(Object.freeze);
+  [FX_MODULE_NAMES, FILTER_TYPE_NAMES, FILTER_TYPE_GROUPS, FILTER_TYPE_ORDER, FX_MODULE_PRESET_LIST, EQ_EDGE_SLOPES, EQ_BAND_SLOPES, TELE].forEach(Object.freeze);
 }
 
 // Parameter ids, option labels, note names and factory preset names (crates/wasm/src/ui_tables.rs)
@@ -287,7 +287,7 @@ function _pmInstallNames(ex) {
   Object.values(_pmIdSets).forEach(Object.freeze);
   Object.values(_pmLabelLists).forEach(Object.freeze);
   Object.values(_pmLayouts).forEach(Object.freeze);
-  [PRESET_NAMES, PRESET_CATEGORIES, FILTER_TYPE_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES].forEach(Object.freeze);
+  [PRESET_NAMES, PRESET_CATEGORIES, SC_TARGET_NAMES, SC_AUDIO_SOURCES].forEach(Object.freeze);
 }
 
 // Reads the engine's metadata tables (any instance of the wasm module). Safe to call more than once.
