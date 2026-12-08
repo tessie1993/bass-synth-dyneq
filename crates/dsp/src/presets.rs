@@ -5469,7 +5469,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Gate Runner",
         category: "Sequence",
         params: &[
-            (MASTER, 0.662), (VELO, 0.15), (POLY, 6.0),
+            (MASTER, 0.853), (VELO, 0.15), (POLY, 6.0),
             (A + POS, 0.5), (A + UNI, 5.0), (A + DET, 0.25), (A + SPREAD, 0.9), (A + LVL, 0.7),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.5), (B + UNI, 2.0), (B + DET, 0.3), (B + LVL, 0.35),
             (B + ROUTE, 0.0),
@@ -5608,7 +5608,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Shuffle Stabs",
         category: "Sequence",
         params: &[
-            (MASTER, 0.695), (VELO, 0.25), (POLY, 4.0),
+            (MASTER, 0.959), (VELO, 0.25), (POLY, 4.0),
             (A + BANK, 6.0), (A + POS, 0.6),
             (B + ON, 1.0), (B + SEMI, 4.0), (B + POS, 0.75), (B + LVL, 0.6), (B + ROUTE, 0.0),
             (C + ON, 1.0), (C + SEMI, 7.0), (C + POS, 0.5), (C + LVL, 0.5), (C + ROUTE, 0.0),
