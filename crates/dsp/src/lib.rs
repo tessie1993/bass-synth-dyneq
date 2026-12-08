@@ -921,7 +921,11 @@ impl BassSynthEngine {
     /// Factory preset: Init of the sound (the clip is left as it is), then the preset's parameters, matrix slots and LFO graphs.
     pub fn apply_preset(&mut self, index: usize) {
         let idx = index % NUM_PRESETS;
-        let p = load_preset(idx);
+        self.apply_factory(load_preset(idx));
+        self.active_preset = idx;
+    }
+
+    pub(crate) fn apply_factory(&mut self, p: &presets::FactoryPreset) {
         let clip_params = self.clip_params;
         self.init_sound();
         // Presets were voiced on the pre-Serum envelope: same times, nearest Serum curves
@@ -945,7 +949,6 @@ impl BassSynthEngine {
             self.lfo_params[l].graph_on = true;
         }
         self.clip_params = clip_params;
-        self.active_preset = idx;
         self.snap_controls();
     }
 

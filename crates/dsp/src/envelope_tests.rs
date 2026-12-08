@@ -855,7 +855,7 @@ fn factory_env_time_rows_keep_their_old_reach() {
         }
     }
     assert!(rows > 0);
-    let kick = (0..NUM_PRESETS).find(|&i| load_preset(i).name == "Synth Kick").unwrap();
+    let kick = (0..NUM_PRESETS).find(|&i| load_preset(i).name == "Thud Kick").unwrap();
     e.apply_preset(kick);
     e.set_param(11, 1.0);
     run(&mut e, ms(50.0));
@@ -863,10 +863,7 @@ fn factory_env_time_rows_keep_their_old_reach() {
     run(&mut e, 64);
     let v = &e.voices[voice_of(&e, 36)];
     let dec = e.env_params[2].with_mod(&v.env_mod[2]).decay_ms;
-    assert!(
-        near(dec, 412.0, 4.0),
-        "Synth Kick ENV 3 decay at full MACRO 2: {dec} ms"
-    );
+    assert!(near(dec, 379.5, 4.0), "Thud Kick ENV 3 decay at full MACRO 2: {dec} ms");
 }
 
 // A BSP5 bipolar macro→decay row keeps its old reach in one step, not doubled on top; other bipolar rows
