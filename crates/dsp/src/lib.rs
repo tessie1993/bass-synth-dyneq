@@ -462,7 +462,8 @@ const MT_EQ_DYN: u8 = 15;
 const MT_F_LEVEL: u8 = 16;
 const MT_ARP_RATE: u8 = 17;
 const MT_ARP_GATE: u8 = 18;
-const MT_GROUPS: u8 = 19;
+const MT_ARP_EXTRA: u8 = 19;
+const MT_GROUPS: u8 = 20;
 
 /// The `ModTargets` group a destination id writes, if any.
 fn mt_group(id: u32) -> Option<u8> {
@@ -484,6 +485,7 @@ fn mt_group(id: u32) -> Option<u8> {
         230..=269 | 1100..=1159 if id % 10 == 3 => MT_LFO_RATE,
         1502 | 1902 => MT_ARP_RATE,
         1504 => MT_ARP_GATE,
+        1505 | 1903 | 1912 | 1921 | 1922 | 5017 => MT_ARP_EXTRA,
         2330 | 2331 => MT_F_LEVEL,
         402 => MT_EQ_SHIFT,
         500..=709 => match (id - 500) % 30 {
@@ -522,6 +524,7 @@ fn mt_clear(mt: &mut ModTargets, group: u8) {
         MT_F_LEVEL => mt.f_level_db = [0.0; 2],
         MT_ARP_RATE => mt.arp_rate = 0.0,
         MT_ARP_GATE => mt.arp_gate = 0.0,
+        MT_ARP_EXTRA => mt.arp_extra = [0.0; modulation::ARP_EXTRA],
         _ => {}
     }
 }
@@ -866,6 +869,8 @@ pub struct BassSynthEngine {
     /// Matrix offsets on the arp rate index and gate from the newest voice, applied on the next tick.
     arp_rate_mod: f32,
     arp_gate_mod: f32,
+    /// Matrix offsets of SWING, RATE Hz, CHANCE, velocity DECAY / TARGET and ACCENT from the newest voice.
+    arp_extra_mod: [f32; modulation::ARP_EXTRA],
     pub kb: keyboard::Keyboard,
     auditions: audition::Auditions,
     pub clip_params: ClipParams,
@@ -1014,6 +1019,7 @@ impl BassSynthEngine {
             arp_slot: 0,
             arp_rate_mod: 0.0,
             arp_gate_mod: 0.0,
+            arp_extra_mod: [0.0; modulation::ARP_EXTRA],
             kb: keyboard::Keyboard::default(),
             auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
@@ -1789,6 +1795,7 @@ impl BassSynthEngine {
         self.arp_bypass = [0; 2];
         self.arp_rate_mod = 0.0;
         self.arp_gate_mod = 0.0;
+        self.arp_extra_mod = [0.0; modulation::ARP_EXTRA];
         self.mono_stack_len = 0;
         for v in &mut self.voices {
             v.held = false;
@@ -2093,6 +2100,8 @@ impl BassSynthEngine {
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
             self.seq_log.advance();
             if self.clip.needs_tick() && !self.tail_render {
+                let swing0 = self.clip_params.swing;
+                self.clip_params.swing = (swing0 + self.arp_extra_mod[0]).clamp(0.0, 0.75);
                 self.clip.tick(
                     &self.clip_params,
                     self.bpm,
@@ -2101,6 +2110,7 @@ impl BassSynthEngine {
                     &mut self.rng,
                     &mut clip_out,
                 );
+                self.clip_params.swing = swing0;
                 for k in 0..clip_out.n_off {
                     let n = clip_out.offs[k];
                     self.seq_log.push(seqlog::SRC_CLIP, self.kb.conform(n), 0.0);
@@ -2134,8 +2144,35 @@ impl BassSynthEngine {
                 if self.arp_gate_mod != 0.0 {
                     self.arp_params.gate = (gate0 + self.arp_gate_mod).clamp(0.01, 2.0);
                 }
+                let ap = &mut self.arp_params;
+                let extra0 = [
+                    ap.swing,
+                    ap.rate_hz,
+                    ap.chance,
+                    ap.vel_decay,
+                    ap.vel_target,
+                    ap.pat.accent,
+                ];
+                if self.arp_extra_mod != [0.0; modulation::ARP_EXTRA] {
+                    let m = &self.arp_extra_mod;
+                    ap.swing = (extra0[0] + m[0]).clamp(0.0, 0.75);
+                    ap.rate_hz = (extra0[1] + m[1]).clamp(0.1, 50.0);
+                    ap.chance = (extra0[2] + m[2]).clamp(0.0, 1.0);
+                    ap.vel_decay = (extra0[3] + m[3]).clamp(0.0, 1.0);
+                    ap.vel_target = (extra0[4] + m[4]).clamp(0.0, 1.0);
+                    ap.pat.accent = (extra0[5] + m[5]).clamp(0.0, 1.0);
+                }
                 self.arp
                     .tick(&self.arp_params, self.bpm, sr, clock, &mut self.rng, &mut arp_out);
+                let ap = &mut self.arp_params;
+                [
+                    ap.swing,
+                    ap.rate_hz,
+                    ap.chance,
+                    ap.vel_decay,
+                    ap.vel_target,
+                    ap.pat.accent,
+                ] = extra0;
                 self.arp_params.rate_idx = rate0;
                 self.arp_params.gate = gate0;
                 for k in 0..arp_out.n_off {
@@ -2647,6 +2684,11 @@ impl BassSynthEngine {
                         // rate index: rows on either drive the index the arp actually ticks with.
                         1502 | 1902 => mt.arp_rate += val * 6.0,
                         1504 => mt.arp_gate += val * 2.0,
+                        1505 | 1903 | 1912 | 1921 | 1922 | 5017 => {
+                            if let Some(k) = modulation::arp_extra_slot(id) {
+                                mt.arp_extra[k] += val * modulation::ARP_EXTRA_SPAN[k];
+                            }
+                        }
                         2330 | 2331 => {
                             let f = &mut mt.f_level_db[(id - 2330) as usize];
                             *f = (*f + val * 48.0).clamp(-48.0, 48.0);
@@ -2696,6 +2738,7 @@ impl BassSynthEngine {
                     // The arp ticks before the voices: its offsets land on the next sample
                     self.arp_rate_mod = mt.arp_rate;
                     self.arp_gate_mod = mt.arp_gate;
+                    self.arp_extra_mod = mt.arp_extra;
                     if lfo_dest_used {
                         self.mono_lfo_mod = v.lfo_mod;
                     }
@@ -3642,7 +3685,7 @@ impl BassSynthEngine {
                 let slot = v.round().clamp(0.0, 11.0) as u8;
                 if slot != self.arp_slot {
                     self.arp_slot = slot;
-                    self.arp.launch(&self.arp_params);
+                    self.arp.launch();
                 }
             }
             1507 => self.kb.transpose = v.round().clamp(-24.0, 24.0) as i8,
@@ -6623,6 +6666,7 @@ mod reference_fn_tests {
             230..=269 | 1100..=1159 if id % 10 == 3 => m.lfo_rate_knob[lfo_field(id).0],
             1502 | 1902 => m.arp_rate,
             1504 => m.arp_gate,
+            1505 | 1903 | 1912 | 1921 | 1922 | 5017 => m.arp_extra[modulation::arp_extra_slot(id)?],
             2330 | 2331 => m.f_level_db[(id - 2330) as usize],
             402 => m.eq_shift_st,
             500..=709 => {
@@ -6662,6 +6706,7 @@ mod reference_fn_tests {
             f_level_db: [1.0; 2],
             arp_rate: 1.0,
             arp_gate: 1.0,
+            arp_extra: [1.0; modulation::ARP_EXTRA],
         };
         let mut writers = 0;
         for id in 0..6000 {

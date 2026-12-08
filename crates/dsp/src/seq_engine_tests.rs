@@ -875,21 +875,30 @@ fn arp_retrigger_first_note_rate_and_launch() {
 }
 
 #[test]
-fn arp_launch_quant_waits_for_the_clip_clock() {
+fn arp_launch_quant_restarts_on_the_clip_clock() {
     let mut e = arp_eng(arp::SHAPE_UP);
-    set_clip(&mut e, 16, &[(0, 64, A)]);
+    set_clip(&mut e, 16, &[]);
     e.set_param(1923, 3.0);
     let t0 = play(&mut e);
-    run(&mut e, STEP * 2 + 100);
-    assert_eq!(ons(&e, t0, SRC_ARP), every(STEP, &[A, A, A]));
+    hold(&mut e, &[A, B, C]);
+    run(&mut e, STEP + 100);
     e.set_param(1924, 5.0);
-    run(&mut e, 48_000);
+    run(&mut e, 24_000);
     let got = ons(&e, t0, SRC_ARP);
-    let next = got[3].0;
-    assert!(
-        (next as i64 - 24_000).abs() <= 2,
-        "the launched slot starts on the next beat: {next}"
+    assert_eq!(
+        got[..4],
+        every(STEP, &[A, B, C, A])[..],
+        "the arp plays on until the grid line"
     );
+    // the grid line can fall a sample after the regular step at 24000
+    let i = 4 + got[4..].iter().position(|o| o.1 == A).unwrap();
+    let at = got[i].0;
+    assert!(
+        (at as i64 - 24_000).abs() <= 2,
+        "the launched slot restarts on the next beat: {got:?}"
+    );
+    assert!(got[4..i].iter().all(|o| (o.0 as i64 - 24_000).abs() <= 2), "{got:?}");
+    assert_eq!(got[i + 1], (at + STEP, B));
 }
 
 #[test]

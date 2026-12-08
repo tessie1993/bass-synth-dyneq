@@ -45,6 +45,7 @@ pub fn mod_span(dest: u32) -> f32 {
         },
         1502 | 1902 => 6.0,
         1504 => 2.0,
+        1505 | 1903 | 1912 | 1921 | 1922 | 5017 => ARP_EXTRA_SPAN[arp_extra_slot(dest).unwrap_or(0)],
         2330 | 2331 => 48.0,
         2500..=2559 => match (dest - 2500) % 20 {
             8 => 499.5,
@@ -70,6 +71,24 @@ pub fn mod_span(dest: u32) -> f32 {
         },
         _ => 1.0,
     }
+}
+
+/// Continuous arp knobs the matrix moves besides RATE and GATE: SWING, RATE Hz, CHANCE, velocity DECAY and
+/// TARGET, pattern ACCENT.
+pub const ARP_EXTRA: usize = 6;
+/// Full range of each, as `mod_span` reports it.
+pub const ARP_EXTRA_SPAN: [f32; ARP_EXTRA] = [0.75, 49.9, 1.0, 1.0, 1.0, 1.0];
+
+pub fn arp_extra_slot(dest: u32) -> Option<usize> {
+    Some(match dest {
+        1505 => 0,
+        1903 => 1,
+        1912 => 2,
+        1921 => 3,
+        1922 => 4,
+        5017 => 5,
+        _ => return None,
+    })
 }
 
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
@@ -1606,6 +1625,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         LFO_BUS_PARAM_BASE..=3479 => (id - LFO_BUS_PARAM_BASE) % 8 < LFO_BUSSES as u32,
         1360..=1399 => true,
         1502 | 1504 | 1902 => true,
+        1505 | 1903 | 1912 | 1921 | 1922 | 5017 => true,
         200..=229 | 290..=297 => id % 10 <= 6,
         270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => {
             crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some()
@@ -1710,6 +1730,8 @@ pub struct ModTargets {
     /// Arpeggiator rate-index and gate offsets (1502/1902 and 1504), applied on the next arp tick.
     pub arp_rate: f32,
     pub arp_gate: f32,
+    /// Offsets of the other continuous arp knobs, in `arp_extra_slot` order, in the knobs' own units.
+    pub arp_extra: [f32; ARP_EXTRA],
 }
 
 impl Default for ModTargets {
@@ -1736,6 +1758,7 @@ impl Default for ModTargets {
             f_level_db: [0.0; 2],
             arp_rate: 0.0,
             arp_gate: 0.0,
+            arp_extra: [0.0; ARP_EXTRA],
         }
     }
 }

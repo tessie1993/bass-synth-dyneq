@@ -640,7 +640,9 @@ pub struct Arp {
     retrig_accum: f32,
     playing: [(u8, f32); ARP_POLY],
     n_play: usize,
-    waiting: bool,
+    launch_pending: bool,
+    /// RATE step length the step in progress was timed with.
+    last_step_len: f32,
     launch_grid: Option<i64>,
     cur_pass: Option<usize>,
     cur_trans: usize,
@@ -720,7 +722,7 @@ impl Arp {
             self.vel_step = 0;
             self.lane_pos = 0;
             self.ratchet_left = 0;
-            self.waiting = false;
+            self.launch_pending = false;
             self.n_pend = 0;
             if p.retrig_first || p.retrig_note {
                 self.step = 0;
@@ -732,15 +734,13 @@ impl Arp {
         }
     }
 
-    /// A slot was launched: restart (RETRIGGER LAUNCH) on the next LAUNCH QUANT grid line.
-    pub fn launch(&mut self, p: &ArpParams) {
+    /// A slot was launched: the arp plays on and restarts (RETRIGGER LAUNCH) on the next LAUNCH QUANT grid
+    /// line of the running clock, or at once without one.
+    pub fn launch(&mut self) {
         if self.len == 0 {
             return;
         }
-        if p.retrig_launch {
-            self.retrigger(p);
-        }
-        self.waiting = p.launch_quant > 0;
+        self.launch_pending = true;
         self.launch_grid = None;
     }
 
@@ -818,23 +818,34 @@ impl Arp {
             self.n_pend = 0;
             return;
         }
-        if self.waiting {
+        if self.launch_pending {
             let q = LAUNCH_QUANT_BEATS[(p.launch_quant as usize).min(LAUNCH_QUANT_BEATS.len() - 1)] as f64;
-            match song_beats {
+            let land = match song_beats {
                 Some(b) if q > 0.0 => {
                     let grid = (b / q).floor() as i64;
                     match self.launch_grid {
-                        Some(g) if g != grid => self.waiting = false,
-                        Some(_) => return,
+                        Some(g) => g != grid,
                         None => {
                             self.launch_grid = Some(grid);
-                            return;
+                            false
                         }
                     }
                 }
-                _ => self.waiting = false,
+                _ => true,
+            };
+            if land {
+                self.launch_pending = false;
+                if p.retrig_launch {
+                    self.retrigger(p);
+                }
             }
         }
+        // a rate change (knob, matrix, tempo) stretches the step in progress instead of waiting for its end
+        let step_len = p.step_samples(bpm, sr);
+        if self.last_step_len > 0.0 && step_len != self.last_step_len && self.accum > 0.0 {
+            self.accum *= step_len / self.last_step_len;
+        }
+        self.last_step_len = step_len;
         if p.retrig_rate_on {
             if self.retrig_accum <= 0.0 {
                 self.retrigger(p);
@@ -1451,31 +1462,85 @@ mod tests {
     }
 
     #[test]
-    fn launch_quant_waits_for_grid() {
+    fn a_launch_plays_on_and_restarts_on_the_next_grid_line() {
         let mut p = shape(SHAPE_UP);
         p.launch_quant = 3;
-        let mut arp = held(&p, &[48]);
-        arp.launch(&p);
+        let mut arp = held(&p, &[48, 52, 55]);
         let mut rng = Rng::new(1);
         let mut out = ArpOut::default();
-        let mut first = None;
+        let mut ons = Vec::new();
         let mut beats = 0.3_f64;
-        for s in 0..48_000 {
+        for s in 0..30_000usize {
+            if s == 100 {
+                arp.launch();
+            }
             arp.tick(&p, 120.0, SR, Some(beats), &mut rng, &mut out);
-            if out.n_on > 0 && first.is_none() {
-                first = Some(s);
+            for &(n, _) in &out.ons[..out.n_on] {
+                ons.push((s, n));
             }
             beats += 2.0 / 48_000.0;
         }
-        let at = first.unwrap() as f32;
-        assert!((at - 0.7 * 24_000.0).abs() < 4.0, "{at}");
-        let mut arp = held(&p, &[48]);
-        arp.launch(&p);
+        assert_eq!(ons[..3], [(0, 48), (6000, 52), (12_000, 55)], "the old pass plays on");
+        let (at, note) = ons[3];
+        assert_eq!(note, 48, "the launch restarts the shape");
+        assert!((at as f32 - 0.7 * 24_000.0).abs() < 4.0, "on the beat: {at}");
+        assert_eq!(ons[4], (at + 6000, 52));
+
+        p.retrig_launch = false;
+        let mut arp = held(&p, &[48, 52, 55]);
+        let mut ons = Vec::new();
+        let mut beats = 0.3_f64;
+        for s in 0..30_000usize {
+            if s == 100 {
+                arp.launch();
+            }
+            arp.tick(&p, 120.0, SR, Some(beats), &mut rng, &mut out);
+            for &(n, _) in &out.ons[..out.n_on] {
+                ons.push((s, n));
+            }
+            beats += 2.0 / 48_000.0;
+        }
+        assert_eq!(ons[3], (18_000, 48), "RETRIGGER LAUNCH off: the launch changes nothing");
+
+        p.retrig_launch = true;
+        let mut arp = held(&p, &[48, 52]);
         arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
-        assert_eq!(out.n_on, 1);
+        for _ in 0..3000 {
+            arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
+        }
+        arp.launch();
+        arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
+        assert_eq!(
+            out.ons[..out.n_on],
+            [(48, 1.0)],
+            "without a clock the launch restarts at once"
+        );
         let mut arp = held(&p, &[48]);
         arp.tick(&p, 120.0, SR, Some(0.3), &mut rng, &mut out);
         assert_eq!(out.n_on, 1, "held keys are not quantised");
+    }
+
+    #[test]
+    fn a_rate_change_stretches_the_step_in_progress() {
+        let mut p = shape(SHAPE_UP);
+        let mut arp = held(&p, &[48, 52]);
+        let mut rng = Rng::new(1);
+        let mut out = ArpOut::default();
+        let mut ons = Vec::new();
+        for s in 0..9000usize {
+            if s == 1500 {
+                p.rate_idx = 6;
+            }
+            arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
+            for &(n, _) in &out.ons[..out.n_on] {
+                ons.push((s, n));
+            }
+        }
+        assert_eq!(
+            ons[..3],
+            [(0, 48), (2625, 52), (4125, 48)],
+            "a quarter of the step was left: 1125 samples"
+        );
     }
 
     #[test]

@@ -526,6 +526,11 @@ impl Clip {
             return false;
         }
         let quantise = quantise || self.is_active();
+        // a key pressed again while held moves to the top instead of counting twice
+        if let Some(pos) = self.keys[..self.n_keys].iter().position(|k| k.0 == note) {
+            self.keys.copy_within(pos + 1..self.n_keys, pos);
+            self.n_keys -= 1;
+        }
         let mut dropped = -1_i16;
         if self.n_keys == CLIP_KEYS {
             dropped = self.keys[0].0 as i16;
