@@ -449,3 +449,22 @@ fn fat_svf_solves_its_loop_near_the_top_of_the_range() {
         assert!(err < -80.0, "{fc} Hz FAT {fat}: {err:.1} dB from the converged loop");
     }
 }
+
+#[test]
+fn mg_dirty_pain_does_not_alias() {
+    // At twice the rate the 13th harmonic of 7.1 kHz folded to 3.7 kHz at -40 dB, at four times the 27th folds to
+    // 300 Hz.
+    let mut fails = Vec::new();
+    for (kind, var) in [(T::MgDirty, 0.5), (T::MgDirty, 0.25), (T::MgDirty, 1.0)] {
+        let amp = if var > 0.5 { 0.35 } else { 1.0 };
+        let y = run_sine(&params(kind, 8000.0, 0.3, var), SR, 7100.0, amp, 24_000);
+        let h1 = tone_db(&y, 7100.0, SR, amp);
+        for f in [3700.0, 300.0] {
+            let alias = tone_db(&y, f, SR, amp) - h1;
+            if !(alias < -80.0) {
+                fails.push(format!("{kind:?} VAR {var}: {alias:.1} dB at {f} Hz"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}

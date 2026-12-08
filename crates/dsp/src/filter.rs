@@ -1309,7 +1309,10 @@ impl Chan {
         out
     }
 
-    /// The zero-delay ladder types, run at twice the sample rate between two half-band filters. Past the resonance
+    /// The zero-delay ladder types, run at twice the sample rate between two half-band filters; MG Dirty, whose PAIN
+    /// drives saturators between the stages, at four times (a saturator inside the loop is band-limited only by
+    /// oversampling the whole loop; at twice the rate a 7.1 kHz tone folded back at -28 dBc). The input stage of the
+    /// others runs at four times the rate on its own. Past the resonance
     /// knee the loop gain rises above the oscillation threshold and the ladder sustains a sine at the cutoff, its
     /// level held by the saturators; CLEAN keeps it just under the threshold.
     #[inline(always)]
@@ -1321,7 +1324,9 @@ impl Chan {
         } else {
             c.fc
         };
-        let g = (tan_pi((0.5 * fc / c.sr).min(0.24)) * ladder_tune(k, k_osc, poles, zeros)) as f64;
+        let quad = kind == T::MgDirty;
+        let os = if quad { 0.25 } else { 0.5 };
+        let g = (tan_pi((os * fc / c.sr).min(0.24)) * ladder_tune(k, k_osc, poles, zeros)) as f64;
         let gg = g / (1.0 + g);
         let var = c.var;
         let (gain_in, gain_out, model) = match kind {
@@ -1358,19 +1363,30 @@ impl Chan {
             ],
             _ => [0.0, 0.0, 0.0, 0.0, 1.0],
         };
+        let core = |zdf: &mut [f64; 4], xi: f32| {
+            let t = Self::ladder_sub(zdf, (gain_in * xi) as f64, gg, k as f64, poles, model);
+            let v = w.iter().zip(t).map(|(&w, t)| w as f64 * t).sum::<f64>() as f32;
+            if kind == T::MgDirty {
+                sat(v * (1.0 + var))
+            } else {
+                v
+            }
+        };
         let (x0, x1) = self.hb_up.up(x);
         let mut y = [0.0_f32; 2];
         for (o, xi) in y.iter_mut().zip([x0, x1]) {
-            let xi = if pre {
+            *o = if quad {
+                let (a, b) = self.hb_up4.up(xi);
+                let (a, b) = (core(&mut self.zdf, sat(a)), core(&mut self.zdf, sat(b)));
+                self.hb_down4.down(a, b)
+            } else if pre {
                 // The input stage takes the full drive, so it runs at four times the rate.
                 let (a, b) = self.hb_up4.up(xi);
-                self.hb_down4.down(sat(a), sat(b))
+                let xi = self.hb_down4.down(sat(a), sat(b));
+                core(&mut self.zdf, xi)
             } else {
-                xi
+                core(&mut self.zdf, xi)
             };
-            let t = Self::ladder_sub(&mut self.zdf, (gain_in * xi) as f64, gg, k as f64, poles, model);
-            let v = w.iter().zip(t).map(|(&w, t)| w as f64 * t).sum::<f64>() as f32;
-            *o = if kind == T::MgDirty { sat(v * (1.0 + var)) } else { v };
         }
         self.hb_down.down(y[0], y[1]) * gain_out
     }
