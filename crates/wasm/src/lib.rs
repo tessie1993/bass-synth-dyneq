@@ -6,6 +6,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod assets;
 mod clips;
 mod env;
 mod formats;
@@ -216,6 +217,28 @@ pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, 
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_sample_at(ptr: *mut WasmHost, slot: u32, len: usize, rate: f32) {
     engine_load_user_sample(ptr, slot, len, sample_cycles(len.min(USER_PCM_MAX), rate));
+}
+
+/// Noise sample for the NOISE oscillator's Sample type from the source PCM buffer
+/// (`engine_pcm_in_reserve`): `frames` left samples, then `frames` right ones when `channels` is 2.
+#[no_mangle]
+pub unsafe extern "C" fn engine_load_noise_sample(ptr: *mut WasmHost, frames: usize, channels: u32, rate: f32) {
+    let host = &mut *ptr;
+    let chans = channels.clamp(1, 2) as usize;
+    let n = frames
+        .min(bass_synth_formats::assets::batch::NOISE_MAX_FRAMES)
+        .min(host.pcm_in.len() / chans);
+    let (left, rest) = host.pcm_in.split_at(n);
+    let right = if chans == 2 { &rest[..n] } else { &[][..] };
+    host.engine.load_noise_sample(left, right, rate);
+}
+
+/// Tuning-file offsets (semitones, MIDI notes 0..127) from the ext PCM buffer; `len` below 128 clears.
+#[no_mangle]
+pub unsafe extern "C" fn engine_set_tuning(ptr: *mut WasmHost, len: usize) {
+    let host = &mut *ptr;
+    let n = len.min(bass_synth_dsp::tuning::TUNING_NOTES);
+    host.engine.set_tuning(&host.ext_pcm[..n]);
 }
 
 /// Periods of C2 (MIDI 36) in `len` samples at `rate` Hz.
