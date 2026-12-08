@@ -6950,8 +6950,15 @@ mod reference_fn_tests {
     #[test]
     fn removing_or_retargeting_a_slot_mid_note_restores_the_destination() {
         let fixed = ModSource::Fixed as u8 as f32;
-        // OSC A on the saw of Basic Shapes, so the filter has harmonics to cut
-        let filter = [(106, 0.5), (180, 1.0), (182, 300.0), (183, 0.0), (187, 0.0)];
+        // OSC A on the saw of Basic Shapes through its own 24 dB ladder, so the cutoff has harmonics to cut
+        let filter = [
+            (106, 0.5),
+            (180, 1.0),
+            (181, 90.0),
+            (182, 300.0),
+            (183, 0.0),
+            (187, 0.0),
+        ];
         let measure = |e: &mut BassSynthEngine| {
             render(e, 9600);
             let x = render(e, 24_000);
