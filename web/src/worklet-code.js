@@ -29,6 +29,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       const result = await WebAssembly.instantiate(wasmBytes, {});
       const ex = (result.instance || result).exports;
       const ptr = ex.engine_create(sampleRate);
+      ex.engine_load_preset(ptr, 0);
       this.hist = ex.hist_create();
       ex.hist_slots_init(this.hist, ptr);
       this.ex = ex;

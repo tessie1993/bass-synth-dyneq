@@ -31,6 +31,24 @@ pub struct FactoryPreset {
     pub graphs: &'static [(usize, &'static [(f32, f32, f32)])],
 }
 
+/// The sound a freshly built engine holds before any preset is loaded. It is not part of the bank.
+pub(crate) const BOOT_PARAMS: &[(u32, f32)] = &[
+    (0, 0.55), (2, 1.0), (3, 45.0), (18, 1.0), (19, 1.0), (2400, 0.25),
+    (106, 0.03), (113, 6.0), (118, 0.95),
+    (180, 1.0), (181, 0.0), (182, 300.0), (183, 0.0), (184, 0.1), (187, 1.0),
+    (200, 1.0), (203, 1.0), (204, 30.0),
+    (230, 0.0), (231, 1.0), (232, 0.0), (233, 3.6), (234, 0.0),
+    (10, 0.0), (12, 0.45), (13, 0.2),
+];
+pub(crate) static BOOT_MODS: [Mod; 6] = [
+    m(S::Lfo1, 106, 0.05),
+    m(S::Macro1, 106, 0.3),
+    m(S::Macro2, 114, 0.5),
+    m(S::Macro3, 182, 0.4),
+    m(S::Macro4, 183, 0.6),
+    m(S::Macro5, 184, 0.6),
+];
+
 pub const NUM_PRESETS: usize = FACTORY.len();
 
 pub fn load_preset(index: usize) -> &'static FactoryPreset {
@@ -86,14 +104,12 @@ const BLEND: u32 = 9;
 const GR_LEN: u32 = 9;
 const RISE: u32 = 9;
 const GR_R_OFS: u32 = 10;
-const M1: u32 = 10;
 const SPREAD: u32 = 10;
 const GR_R_DIR: u32 = 11;
 const GR_R_PITCH: u32 = 12;
 const M3: u32 = 12;
 const PHASE_RAND: u32 = 12;
 const GR_R_LEN: u32 = 13;
-const M4: u32 = 13;
 const W1: u32 = 13;
 const GR_R_PAN: u32 = 14;
 const W1A: u32 = 14;
@@ -318,23 +334,32 @@ const G_THUMB_PATTERN_1: &[(f32, f32, f32)] = &[
 static FACTORY: [FactoryPreset; 200] = [
     // Bass
     FactoryPreset {
-        name: "Deep Floor",
+        name: "Copper Line",
         category: "Bass",
         params: &[
-            (MASTER, 0.55), (MONO, 1.0), (GLIDE, 45.0), (LEGATO, 1.0), (ALWAYS, 1.0), (VELO, 0.25),
-            (A + POS, 0.03), (A + W1, 6.0), (A + LVL, 0.95),
-            (F1 + ON, 1.0), (F1 + TYPE, 0.0), (F1 + CUT, 300.0), (F1 + RES, 0.0), (F1 + DRV, 0.1), (F1 + KEY, 1.0),
-            (E1 + ATK, 1.0), (E1 + SUS, 1.0), (E1 + REL, 30.0),
-            (L1 + MODE, 0.0), (L1 + SHAPE, 1.0), (L1 + TRIG, 0.0), (L1 + RATE, 3.6), (L1 + SYNC, 0.0),
-            (M1, 0.0), (M3, 0.45), (M4, 0.2),
+            (MASTER, 0.61), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.3),
+            (A + BANK, 5.0), (A + POS, 0.4), (A + W1, 12.0), (A + W1A, 0.2), (A + LVL, 0.75),
+            (B + ON, 1.0), (B + BANK, 6.0), (B + POS, 0.45), (B + LVL, 0.45), (B + ROUTE, 0.0),
+            (SUB_ON, 1.0), (SUB_LVL, 0.4), (SUB_ROUTE, 4.0),
+            (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 188.4), (F1 + RES, 0.3), (F1 + DRV, 0.3), (F1 + KEY, 0.4),
+            (E1 + ATK, 2.0), (E1 + DEC, 700.0), (E1 + SUS, 0.8), (E1 + REL, 140.0),
+            (E2 + ATK, 1.0), (E2 + DEC, 320.0), (E2 + SUS, 0.15), (E2 + REL, 140.0),
+            (L2 + SHAPE, 1.0), (L2 + TRIG, 0.0), (L2 + RATE, 0.25), (L2 + SYNC, 0.0),
+            (HYP_ON, 1.0), (HYP_MIX, 0.0), (DIM_SIZE, 0.4), (DIM_MIX, 0.25),
+            (CMP_ON, 1.0), (CMP_THR, -16.0), (CMP_RATIO, 3.0), (CMP_ATK, 15.0), (CMP_REL, 120.0), (CMP_MAKEUP, 1.0),
+            (M3, 0.5),
         ],
         mods: &[
-            m(S::Lfo1, A + POS, 0.05),
-            m(S::Macro1, A + POS, 0.3),
+            m(S::Env2, F1 + CUT, 0.22),
+            m(S::Velocity, F1 + CUT, 0.08),
+            m(S::Lfo2, A + POS, 0.08),
+            m(S::Macro1, A + POS, 0.35),
             m(S::Macro2, A + W1A, 0.5),
+            m(S::Macro5, F1 + DRV, 0.5),
+            m(S::Macro7, E2 + DEC, 0.2),
+            m(S::Macro8, DIM_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.4),
-            m(S::Macro4, F1 + RES, 0.6),
-            m(S::Macro5, F1 + DRV, 0.6),
+            m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
     },

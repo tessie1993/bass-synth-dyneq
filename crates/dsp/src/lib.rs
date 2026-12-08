@@ -907,7 +907,7 @@ impl BassSynthEngine {
             preview: preview::Preview::default(),
             notices: notice::ParamNotices::default(),
         };
-        engine.apply_preset(0);
+        engine.apply_sound(presets::BOOT_PARAMS, &presets::BOOT_MODS, &[]);
         // A fresh engine keeps the demo bassline on the clip transport.
         engine.clip_params = ClipParams::default();
         engine.clip.set_from_steps(&PATTERNS[0]);
@@ -922,25 +922,29 @@ impl BassSynthEngine {
     }
 
     pub(crate) fn apply_factory(&mut self, p: &presets::FactoryPreset) {
+        self.apply_sound(p.params, p.mods, p.graphs);
+    }
+
+    fn apply_sound(&mut self, params: &[(u32, f32)], mods: &[presets::Mod], graphs: &[(usize, &[(f32, f32, f32)])]) {
         let clip_params = self.clip_params;
         self.init_sound();
         // Presets were voiced on the pre-Serum envelope: same times, nearest Serum curves
         let mut old_envs = envelope::LegacyEnvs::factory_init();
-        for &(id, v) in p.params {
+        for &(id, v) in params {
             if !old_envs.take(id, v) {
                 self.set_param(id, v);
             }
         }
         old_envs.apply(&mut self.env_params, self.mono_mode);
         if !self.mod_locked {
-            for (slot, md) in self.mod_slots.iter_mut().zip(p.mods) {
+            for (slot, md) in self.mod_slots.iter_mut().zip(mods) {
                 *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
                 slot.aux = md.aux;
             }
             // Factory rows store bipolar depths already doubled (`mb`): their old reach is half of that
             envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, false);
         }
-        for &(l, pts) in p.graphs {
+        for &(l, pts) in graphs {
             self.lfo_params[l].graph = LfoGraph::from_points(pts);
             self.lfo_params[l].graph_on = true;
         }
@@ -4207,7 +4211,6 @@ mod tests {
     #[test]
     fn auto_eq_equalize_separate_and_remove_resonances_work() {
         let mut eng = BassSynthEngine::new(48_000.0);
-        eng.apply_preset(0);
         eng.note_on(33, 1.0);
         eng.eq.analyzer.start_analyze_target(true);
         let mut l = vec![0.0_f32; 512];
@@ -4534,7 +4537,6 @@ mod tests {
     fn macro_mapped_to_osc_level_changes_loudness() {
         let run = |macro_val: f32, bypass: bool| {
             let mut eng = BassSynthEngine::new(48_000.0);
-            eng.apply_preset(0);
             for id in patch::patch_param_ids().filter(|id| (800..=1055).contains(id)) {
                 eng.set_param(id, 0.0);
             }
