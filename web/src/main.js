@@ -734,14 +734,9 @@ function bootstrapBassSynthApp() {
       console.error('[BassSynth Start Audio]', err);
       return;
     }
-    if (!wasRunning) {
-      if (engine.getParam(PARAM_ID.PATTERN_PLAY) < 0.5) {
-        engine.setParam(PARAM_ID.PATTERN_PLAY, 1, false);
-      }
-    } else {
-      const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
-      engine.setParam(PARAM_ID.PATTERN_PLAY, playing ? 0 : 1, true);
-    }
+    const action = engine.startAction(wasRunning);
+    if (action === 1) engine.setParam(PARAM_ID.PATTERN_PLAY, 1, true);
+    else if (action === 2) engine.setParam(PARAM_ID.PATTERN_PLAY, 0, true);
     syncHeaderStatus();
   });
 
