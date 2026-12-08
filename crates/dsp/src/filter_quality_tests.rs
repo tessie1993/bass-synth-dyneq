@@ -81,3 +81,113 @@ fn drive_saturates_like_before_from_a_tenth_of_the_knob() {
 }
 
 const TAU_F: f32 = core::f32::consts::TAU;
+
+fn sine(i: usize) -> f32 {
+    (TAU_F * 220.0 * i as f32 / SR).sin() * 0.5
+}
+
+fn typed(kind: T) -> SynthFilterParams {
+    SynthFilterParams {
+        drive: 0.2,
+        ..params(kind, 1200.0, 0.5, 0.5)
+    }
+}
+
+/// Largest sample-to-sample move and the peak of `y`.
+fn step_peak(y: &[f32]) -> (f32, f32) {
+    let step = y.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+    (step, y.iter().fold(0.0_f32, |a, v| a.max(v.abs())))
+}
+
+const SETTLE: usize = 9600;
+const WATCH: usize = 1440;
+
+/// Steady output of `kind` on the test sine: the last quarter of a settled run.
+fn steady(kind: T) -> (f32, f32) {
+    let mut f = StereoSynthFilter::new();
+    let p = typed(kind);
+    let y: Vec<f32> = (0..SETTLE)
+        .map(|i| f.process_sample(sine(i), sine(i), &p, 0.0, 0.0, 48.0, SR).0)
+        .collect();
+    step_peak(&y[SETTLE * 3 / 4..])
+}
+
+/// Switching `a` to `b` mid-note moves no faster than either type does on its own, give or take what the
+/// crossfade itself adds.
+fn switch_is_click_free(a: T, b: T, steady_b: (f32, f32)) -> Result<(), String> {
+    let mut f = StereoSynthFilter::new();
+    let (pa, pb) = (typed(a), typed(b));
+    let mut y = Vec::with_capacity(SETTLE + WATCH);
+    for i in 0..SETTLE + WATCH {
+        let p = if i < SETTLE { &pa } else { &pb };
+        y.push(f.process_sample(sine(i), sine(i), p, 0.0, 0.0, 48.0, SR).0);
+    }
+    let steady_a = step_peak(&y[SETTLE * 3 / 4..SETTLE]);
+    let (jump, _) = step_peak(&y[SETTLE - 1..]);
+    let limit = 1.25 * steady_a.0.max(steady_b.0) + 0.01 * (steady_a.1 + steady_b.1) + 1e-4;
+    if jump.is_finite() && jump <= limit {
+        Ok(())
+    } else {
+        Err(format!("{a:?} -> {b:?}: step {jump:.4}, limit {limit:.4}"))
+    }
+}
+
+#[test]
+fn stepping_filter_types_under_a_held_note_does_not_click() {
+    let order: Vec<T> = FILTER_MENU_ORDER.iter().map(|&t| T::from_u8(t)).collect();
+    let steadies: Vec<(f32, f32)> = order.iter().map(|&k| steady(k)).collect();
+    let mut fails = Vec::new();
+    for i in 0..order.len() {
+        let j = (i + 1) % order.len();
+        for (a, b, sb) in [(order[i], order[j], steadies[j]), (order[j], order[i], steadies[i])] {
+            if let Err(e) = switch_is_click_free(a, b, sb) {
+                fails.push(e);
+            }
+        }
+    }
+    for (a, b) in [
+        (T::Ladder24, T::SvfHp24),
+        (T::SvfLp24, T::Combs),
+        (T::Reverb, T::Ladder12),
+        (T::MgLow24, T::SvfBp12),
+        (T::Wsp, T::DistComb1Lp),
+    ] {
+        if let Err(e) = switch_is_click_free(a, b, steady(b)) {
+            fails.push(e);
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+#[test]
+fn a_type_change_crossfades_over_ten_milliseconds() {
+    let mut f = StereoSynthFilter::new();
+    let lp = typed(T::SvfLp24);
+    let hp = typed(T::SvfHp24);
+    for i in 0..SETTLE {
+        f.process_sample(sine(i), sine(i), &lp, 0.0, 0.0, 48.0, SR);
+    }
+    let mut g = f.clone();
+    let fade = (TYPE_FADE_S * SR) as usize;
+    // A second change during the crossfade waits for it to end.
+    for i in SETTLE..SETTLE + fade / 2 {
+        f.process_sample(sine(i), sine(i), &hp, 0.0, 0.0, 48.0, SR);
+        g.process_sample(sine(i), sine(i), &hp, 0.0, 0.0, 48.0, SR);
+    }
+    for i in SETTLE + fade / 2..SETTLE + fade {
+        let a = f.process_sample(sine(i), sine(i), &hp, 0.0, 0.0, 48.0, SR);
+        let b = g.process_sample(sine(i), sine(i), &lp, 0.0, 0.0, 48.0, SR);
+        assert_eq!(a, b, "sample {i}: still fading to High 24");
+    }
+    // After the crossfade the filter is the new type alone.
+    let mut fresh = StereoSynthFilter::new();
+    let mut d = 0.0_f32;
+    for i in SETTLE + fade..SETTLE + 4 * SETTLE {
+        let a = f.process_sample(sine(i), sine(i), &hp, 0.0, 0.0, 48.0, SR).0;
+        let b = fresh.process_sample(sine(i), sine(i), &hp, 0.0, 0.0, 48.0, SR).0;
+        if i > 3 * SETTLE {
+            d = d.max((a - b).abs());
+        }
+    }
+    assert!(d < 1e-4, "settles on High 24: {d}");
+}

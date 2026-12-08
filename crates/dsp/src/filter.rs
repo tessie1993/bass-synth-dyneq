@@ -1687,10 +1687,20 @@ impl Chan {
     }
 }
 
+/// Length of the crossfade from the old filter type to the new one.
+pub const TYPE_FADE_S: f32 = 0.01;
+
 #[derive(Clone)]
 pub struct StereoSynthFilter {
     l: Chan,
     r: Chan,
+    /// The type `l` and `r` run, once the filter has run.
+    kind: Option<SynthFilterType>,
+    /// The type before the last switch and its state, sounding while `fade` > 0.
+    old: [Chan; 2],
+    old_kind: SynthFilterType,
+    /// Crossfade progress from the old type to `kind`, 0..1; 1 when no switch is under way.
+    fade: f32,
     coef: Option<CoefCache>,
 }
 
@@ -1699,6 +1709,10 @@ impl StereoSynthFilter {
         Self {
             l: Chan::new(),
             r: Chan::new(),
+            kind: None,
+            old: [Chan::new(), Chan::new()],
+            old_kind: SynthFilterType::MgLow12,
+            fade: 1.0,
             coef: None,
         }
     }
@@ -1706,6 +1720,8 @@ impl StereoSynthFilter {
     pub fn reset(&mut self) {
         self.l.reset();
         self.r.reset();
+        self.kind = None;
+        self.fade = 1.0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1731,6 +1747,8 @@ impl StereoSynthFilter {
         )
     }
 
+    /// A type change starts a `TYPE_FADE_S` crossfade from the old type, which keeps running, to the new one,
+    /// which starts from rest on a faded-in input. A change during a crossfade waits for it to end.
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
@@ -1744,39 +1762,28 @@ impl StereoSynthFilter {
         sample_rate: f32,
     ) -> (f32, f32) {
         if !params.enabled || params.mix <= 1e-5 {
+            self.kind = None;
+            self.fade = 1.0;
             return (in_l, in_r);
         }
+        let kind = match self.kind {
+            Some(k) if k != params.kind && self.fade >= 1.0 => {
+                core::mem::swap(&mut self.l, &mut self.old[0]);
+                core::mem::swap(&mut self.r, &mut self.old[1]);
+                self.l.reset();
+                self.r.reset();
+                self.old_kind = k;
+                self.fade = 0.0;
+                params.kind
+            }
+            Some(k) => k,
+            None => params.kind,
+        };
+        self.kind = Some(kind);
 
         let kt_st = (note_midi - 48.0) * params.keytrack;
         let mod_st = kt_st + cutoff_mod_oct * 12.0;
         let res = (params.resonance + res_mod).clamp(0.0, 0.98);
-        let fat_drive = if (params.kind as usize) < LEGACY_TYPES {
-            params.fat
-        } else {
-            0.0
-        };
-        let pre_drive = 1.0 + params.drive * 4.5 + fat_drive * 1.4;
-        let (g_in, g_out) = if extra.clean {
-            (CLEAN_GAIN, 1.0 / CLEAN_GAIN)
-        } else {
-            (1.0, 1.0)
-        };
-
-        // The ladder types saturate inside their oversampled core; the legacy ones keep their plain input tanh.
-        let ladder = params.kind.is_ladder();
-        let legacy = (params.kind as usize) < LEGACY_TYPES;
-        let (x_l, x_r) = if ladder {
-            (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
-        } else if legacy {
-            ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
-        } else {
-            let d = params.drive.clamp(0.0, 1.0);
-            (
-                self.l.drive_stage(in_l * g_in, pre_drive, d),
-                self.r.drive_stage(in_r * g_in, pre_drive, d),
-            )
-        };
-
         let pan_oct = (extra.pan.clamp(0.0, 1.0) - 0.5) * 2.0 * PAN_RANGE_OCT;
         let var = params.fat;
         let cached = match &self.coef {
@@ -1836,14 +1843,72 @@ impl StereoSynthFilter {
                 (c_l, c_r)
             }
         };
-        let wet_l = soft_limit(self.l.tick(params.kind, x_l, &c_l, params.fat) * g_out);
-        let wet_r = soft_limit(self.r.tick(params.kind, x_r, &c_r, params.fat) * g_out);
+        if self.fade >= 1.0 {
+            return Self::run(&mut self.l, &mut self.r, kind, in_l, in_r, params, extra, &c_l, &c_r);
+        }
+        // The new type takes the input faded in, so its own delays and resonances start smoothly too.
+        self.fade = (self.fade + 1.0 / (TYPE_FADE_S * sample_rate)).min(1.0);
+        let w = 0.5 - 0.5 * (PI * self.fade).cos();
+        let new = Self::run(
+            &mut self.l,
+            &mut self.r,
+            kind,
+            in_l * w,
+            in_r * w,
+            params,
+            extra,
+            &c_l,
+            &c_r,
+        );
+        let [ol, or] = &mut self.old;
+        let old = Self::run(ol, or, self.old_kind, in_l, in_r, params, extra, &c_l, &c_r);
+        (old.0 * (1.0 - w) + new.0, old.1 * (1.0 - w) + new.1)
+    }
+
+    /// One type on one pair of channel states: input stage, filter, output gain and MIX.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn run(
+        l: &mut Chan,
+        r: &mut Chan,
+        kind: SynthFilterType,
+        in_l: f32,
+        in_r: f32,
+        params: &SynthFilterParams,
+        extra: &FilterExtra,
+        c_l: &Coef,
+        c_r: &Coef,
+    ) -> (f32, f32) {
+        let legacy = (kind as usize) < LEGACY_TYPES;
+        let fat_drive = if legacy { params.fat } else { 0.0 };
+        let pre_drive = 1.0 + params.drive * 4.5 + fat_drive * 1.4;
+        let (g_in, g_out) = if extra.clean {
+            (CLEAN_GAIN, 1.0 / CLEAN_GAIN)
+        } else {
+            (1.0, 1.0)
+        };
+
+        // The ladder types saturate inside their oversampled core; the legacy ones keep their plain input tanh.
+        let ladder = kind.is_ladder();
+        let (x_l, x_r) = if ladder {
+            (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
+        } else if legacy {
+            ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
+        } else {
+            let d = params.drive.clamp(0.0, 1.0);
+            (
+                l.drive_stage(in_l * g_in, pre_drive, d),
+                r.drive_stage(in_r * g_in, pre_drive, d),
+            )
+        };
+        let wet_l = soft_limit(l.tick(kind, x_l, c_l, params.fat) * g_out);
+        let wet_r = soft_limit(r.tick(kind, x_r, c_r, params.fat) * g_out);
 
         let comp = 1.0 / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
         let m = params.mix;
         let (dry_l, dry_r) = if (ladder || !legacy) && m < 1.0 {
-            let pre = params.kind.ladder_input_stage();
-            (self.l.dry(in_l, pre), self.r.dry(in_r, pre))
+            let pre = kind.ladder_input_stage();
+            (l.dry(in_l, pre), r.dry(in_r, pre))
         } else {
             (in_l, in_r)
         };
