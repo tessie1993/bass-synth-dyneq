@@ -2126,7 +2126,7 @@ static FACTORY: [FactoryPreset; 200] = [
         category: "Lead",
         params: &[
             (MASTER, 0.752), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.3),
-            (A + POS, 0.5), (A + W1, 1.0), (A + W1A, 0.6), (A + W2, 9.0), (A + W2A, 0.2),
+            (A + POS, 0.5), (A + W1, 1.0), (A + W1A, 0.6), (A + W2, 9.0), (A + W2A, 0.5),
             (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 287.8), (F1 + RES, 0.2), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 700.0), (E1 + SUS, 0.3), (E1 + REL, 250.0),
             (E2 + ATK, 1.0), (E2 + DEC, 600.0), (E2 + SUS, 0.0), (E2 + REL, 250.0),
