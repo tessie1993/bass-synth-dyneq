@@ -1228,6 +1228,7 @@ impl BassSynthEngine {
             self.lfo_params[l].graph_on = true;
         }
         self.clip_params = clip_params;
+        self.mix_routes_settle();
         self.snap_controls();
     }
 
@@ -1384,6 +1385,7 @@ impl BassSynthEngine {
     /// the reference synth's Init preset: one plain oscillator into a disabled FILTER 1, everything else off and routed to Main.
     pub fn init_patch(&mut self) {
         self.init_sound();
+        self.mix_routes_settle();
         self.clip_params = ClipParams {
             enabled: false,
             ..ClipParams::default()

@@ -254,6 +254,7 @@ impl BassSynthEngine {
             self.fx_params.reset_conv();
         }
         self.apply_asset_lines(&asset_lines);
+        self.mix_routes_settle();
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();
