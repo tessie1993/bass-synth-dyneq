@@ -206,6 +206,26 @@ export function createContentLibrary(engine, baseHref) {
       if ((pack.kind === 'wavetable') !== (kind === 'wt')) throw new _CpError('missing', `Item ${id} is not a ${kind === 'wt' ? 'wavetable' : 'sample'}`);
       const audio = await loadAudio(pack, item);
       if (token !== slot.token) return false;
+      if (kind === 'wt' && item.sized) {
+        // Imported tables keep their own frame count (older stored ones are 16 x 1024, below)
+        const r = await engine.setSizedWavetable(o, audio.pcm, item.frames, item.frameLength, !!item.discrete);
+        if (token !== slot.token) return false;
+        if (!r.ok) {
+          slot.state = 'missing';
+          slot.error = r.reason;
+          notify();
+          return false;
+        }
+        slot.state = 'ok';
+        if (opts && opts.audition) {
+          engine
+            .wavetableFromFrames(audio.pcm, item.frames, item.frameLength)
+            .then((t) => audition(pack.kind, item, audio, t))
+            .catch(() => {});
+        }
+        notify();
+        return true;
+      }
       const table = kind === 'wt' ? await engine.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
       if (token !== slot.token) return false;
       if (table) engine.setContentWavetable(o, table);

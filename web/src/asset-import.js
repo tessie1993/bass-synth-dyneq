@@ -118,12 +118,20 @@ export function userItemKind(id) {
   return Number(id) >= _AI_LIBS.sample.base ? 'sample' : 'wavetable';
 }
 
+// How a stored table loads: entries with a cycle length hold their own frames; older ones hold the
+// 16 x 1024 engine table.
+function _aiTableShape(e) {
+  return e && e.cycle > 0 && e.frames > 0
+    ? { frames: e.frames, frameLength: e.cycle, sized: true, discrete: e.interp === false }
+    : { frames: 16, frameLength: 1024 };
+}
+
 // The imported tables and samples as content packs for the oscillator browser.
 export async function userPacks() {
   const [tables, samples] = await Promise.all([userLibrary('wavetable'), userLibrary('sample')]);
   const pack = (id, slug, kind, items) => ({ id, slug, kind, items, name: 'User imports', user: true, licence: 'your own files', source: 'imported' });
   return [
-    pack(900, 'user-tables', 'wavetable', tables.map((e) => ({ id: e.id, name: e.name, category: e.category || 'Imported', frames: 16, frameLength: 1024 }))),
+    pack(900, 'user-tables', 'wavetable', tables.map((e) => ({ id: e.id, name: e.name, category: e.category || 'Imported', ..._aiTableShape(e) }))),
     pack(950, 'user-samples', 'sample', samples.map((e) => ({ id: e.id, name: e.name, category: e.category || 'Imported', tonal: true, root: e.root, loop: false, length: e.frames, sampleRate: e.rate }))),
   ];
 }
@@ -258,7 +266,8 @@ async function _aiStore(engine, item) {
   try {
     switch (info.kind) {
       case 'wavetable': {
-        const id = await _aiAdd('wavetable', { name: info.name, category: info.category, frames: info.frames, mode: info.mode }, [bufs[0]], 44100);
+        const entry = { name: info.name, category: info.category, frames: info.frames, cycle: info.cycle, interp: info.interp !== false, mode: info.mode };
+        const id = await _aiAdd('wavetable', entry, [bufs[0]], 44100);
         return { ...info, stored: { kind: 'wavetable', id } };
       }
       case 'sample': {
@@ -329,8 +338,11 @@ export async function applyImported(engine, out, opts = {}) {
   const osc = Math.min(2, Math.max(0, Number(opts.osc) || 0));
   const table = first('wavetable');
   if (table && _aiHandlers.wavetable) {
-    await _aiHandlers.wavetable(osc, { id: table.stored.id, name: table.name, category: table.category, frames: 16, frameLength: 1024 });
-    table.placed = `loaded into OSC ${'ABC'[osc]}`;
+    const ok = await _aiHandlers.wavetable(osc, { id: table.stored.id, name: table.name, category: table.category, ..._aiTableShape(table) });
+    table.placed =
+      ok === false
+        ? `kept, but not loaded into OSC ${'ABC'[osc]}: imported tables share 16 MB of engine memory (a 256-frame table takes 5 MB); the oscillator says why`
+        : `loaded into OSC ${'ABC'[osc]}`;
   }
   const sample = first('sample');
   if (sample && _aiHandlers.sample && !(table && opts.target !== ASSET_TARGET.SAMPLE)) {
@@ -371,7 +383,7 @@ function _aiStat(r) {
     case 'error':
       return `not imported: ${r.error}`;
     case 'wavetable':
-      return `wavetable · ${r.frames} frame${r.frames === 1 ? '' : 's'} · ${r.mode}`;
+      return `wavetable · ${r.frames} frame${r.frames === 1 ? '' : 's'}${r.interp === false ? ' (no blending)' : ''} · ${r.mode}`;
     case 'sample':
       return `sample · root MIDI ${r.root} · ${secs(r.seconds)}`;
     case 'noise':
