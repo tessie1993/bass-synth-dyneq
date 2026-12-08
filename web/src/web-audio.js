@@ -651,9 +651,18 @@ export class WebAudioHost {
     return this._ex.engine_curve_target_of_row(slot >>> 0, aux ? 1 : 0);
   }
 
-  // Sets CURVE_FIELD `field` of a matrix row curve from knob position `pos` (0..1), as one undo step.
-  curveFieldSet(target, field, pos) {
-    this._call([_aeCall('hist_mark', ['E']), _aeCall('engine_curve_field_set', [target, field, Number(pos) || 0], { need: true }), _aeCall('hist_push_mark')]);
+  // Marks the undo state a curve field drag starts from (see curveFieldSet).
+  curveFieldMark() {
+    this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
+  }
+
+  // Sets CURVE_FIELD `field` of a matrix row curve from knob position `pos` (0..1). undo: true for one undo
+  // step, 'mark' inside a drag (the first change pushes the state curveFieldMark kept).
+  curveFieldSet(target, field, pos, undo = true) {
+    const set = _aeCall('engine_curve_field_set', [target, field, Number(pos) || 0], { need: true });
+    const calls = [set, _aeCall('hist_push_mark')];
+    if (undo === true) calls.unshift(_aeCall('hist_mark', ['E']));
+    this._call(calls);
   }
 
   // [value, knob position] per CURVE_FIELD of a matrix row curve.

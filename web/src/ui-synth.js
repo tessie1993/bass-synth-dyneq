@@ -662,10 +662,10 @@ export function mountSynthUi(container, host) {
           menu.scrollTop = 0;
           rerender();
         }, { sub: true, disabled: sel < 0 });
-        popItem(menu, 'Edit Curve' + selName, () => {
+        popItem(menu, 'Edit Custom Curve' + selName, () => {
           closeKnobMenu();
           setSubTab('matrix');
-          matrixPage.reveal(sel);
+          matrixPage.editCurve(sel);
         }, { disabled: sel < 0 });
         popSep(menu);
         const selByp = sel >= 0 && host.getParam(matrixParam(sel, 4)) >= 0.5;

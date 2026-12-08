@@ -1653,6 +1653,11 @@ input {
 .s2-keycurve-bar { display: flex; gap: 4px; flex-wrap: wrap; }
 .s2-curve-edit { display: block; width: 100%; height: 110px; color: #2ba6e1; background: #1b2229; border: 1px solid #33404c; border-radius: 4px; cursor: crosshair; }
 .s2-overlay .s2-curve-edit { height: 220px; }
+.pg-curve-box { width: min(460px, 100%); }
+.pg-curve-fields, .pg-curve-btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 0 0; }
+.pg-curve-field { display: flex; align-items: center; gap: 6px; flex: 1 1 180px; }
+.pg-curve-field input { flex: 1; min-width: 80px; }
+.pg-curve-val { min-width: 64px; font-variant-numeric: tabular-nums; text-align: right; }
 .app-header { padding: 4px 8px; gap: 6px; }
 .app-nav .synth-subtab-btn {
   background: transparent;

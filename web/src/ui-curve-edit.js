@@ -77,8 +77,7 @@ export function mountCurveEditor(parent, host, target, { label = 'Curve', cls = 
       g.stroke();
     });
   }
-  host.on('view', draw);
-  host.on('refresh', draw);
+  const subs = [host.on('view', draw), host.on('refresh', draw)];
 
   return {
     el: cv,
@@ -88,6 +87,9 @@ export function mountCurveEditor(parent, host, target, { label = 'Curve', cls = 
       draw();
     },
     target: () => tgt,
+    destroy() {
+      subs.forEach((off) => off());
+    },
     init() {
       host.curveGesture(tgt, CURVE_GESTURE.init, 0, 0, ...size(), 0);
     },
