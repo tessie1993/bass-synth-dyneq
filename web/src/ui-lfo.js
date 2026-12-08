@@ -3,6 +3,7 @@
 
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
 import { LFO_OP } from './audio-engine.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
 import { hscrollStrip, setCardSummary } from './ui-shell.js';
 import { ASSET_TARGET, importAndReport, pickFiles } from './asset-import.js';
 
@@ -72,7 +73,7 @@ function _lfoedToolIcon(tool) {
 
 export function mountLfoPanel(kit) {
   const { engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource } = kit;
-  const KNOB = { size: 38, color: '#2ba6e1' };
+  const KNOB = { size: 38, color: UI_THEME.mod };
 
   const card = document.createElement('section');
   card.className = 's2-panel s2-lfo-panel';
@@ -340,6 +341,18 @@ export function mountLfoPanel(kit) {
       ctx.stroke();
       if (dash) ctx.setLineDash([]);
     };
+    let shapeGrad = null;
+    let shapeGradKey = -1;
+    const shapeFill = (ctx, p) => {
+      const key = p.y * 65536 + p.h;
+      if (!shapeGrad || shapeGradKey !== key) {
+        shapeGrad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+        shapeGrad.addColorStop(0, uiTint(UI_THEME.mod, 0.26));
+        shapeGrad.addColorStop(1, uiTint(UI_THEME.mod, 0.03));
+        shapeGradKey = key;
+      }
+      return shapeGrad;
+    };
     const path = (ctx, pts) => {
       ctx.beginPath();
       pts.forEach(([x, y], i) => {
@@ -362,7 +375,7 @@ export function mountLfoPanel(kit) {
         ctx.moveTo(p.x, y);
         ctx.lineTo(p.x + p.w, y);
       }
-      stroke(ctx, 'rgba(139, 202, 243, 0.11)', 1);
+      stroke(ctx, uiTint(UI_THEME.ink, 0.08), 1);
     }
 
     function drawShape(ctx, p, view) {
@@ -371,25 +384,24 @@ export function mountLfoPanel(kit) {
       ctx.lineTo(p.x + p.w, p.y + p.h);
       ctx.lineTo(p.x, p.y + p.h);
       ctx.closePath();
-      const grad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
-      grad.addColorStop(0, 'rgba(43, 166, 225, 0.30)');
-      grad.addColorStop(1, 'rgba(43, 166, 225, 0.06)');
-      ctx.fillStyle = grad;
+      ctx.fillStyle = shapeFill(ctx, p);
       ctx.fill();
       path(ctx, line);
       ctx.lineJoin = 'round';
-      stroke(ctx, '#2ba6e1', 2);
+      uiBloom(ctx, UI_THEME.mod);
+      stroke(ctx, UI_THEME.mod, 2);
+      uiBloomOff(ctx);
       // Output after the DEPTH / SKEW / STEPS / INV extras, when any is in use
       const out = view.output;
       if (out.length > 1) {
         path(ctx, Array.from(out, (v, i) => [i / (out.length - 1), v]));
-        stroke(ctx, 'rgba(253, 230, 138, 0.75)', 1.2, [3, 3]);
+        stroke(ctx, uiTint(UI_THEME.sigHi, 0.75), 1.2, [3, 3]);
       }
     }
 
     // Shaded bars: how far the LFO busses can move each modulated point
     function drawBusRanges(ctx, view) {
-      ctx.fillStyle = 'rgba(253, 230, 138, 0.22)';
+      ctx.fillStyle = uiTint(UI_THEME.sigHi, 0.22);
       view.points.forEach((pt) => {
         if (pt.bus[1] && pt.yRange[1] > pt.yRange[0]) {
           const [x, y0] = toPx(pt.x, pt.yRange[1]);
@@ -411,21 +423,21 @@ export function mountLfoPanel(kit) {
         const [x, y] = toPx(h[0], h[1]);
         ctx.beginPath();
         ctx.arc(x, y, 3, 0, Math.PI * 2);
-        ctx.fillStyle = '#1b2229';
+        ctx.fillStyle = UI_THEME.well;
         ctx.fill();
-        stroke(ctx, '#2ba6e1', 1.2);
+        stroke(ctx, UI_THEME.mod, 1.2);
       });
       view.points.forEach((pt, i) => {
         const [x, y] = toPx(pt.x, pt.y);
         ctx.beginPath();
         ctx.arc(x, y, 3.6, 0, Math.PI * 2);
-        ctx.fillStyle = pt.bus.some(Boolean) ? '#fde68a' : '#eefdff';
+        ctx.fillStyle = pt.bus.some(Boolean) ? UI_THEME.sigHi : UI_THEME.modGlint;
         ctx.fill();
         if (pt.sel) {
           ctx.beginPath();
           ctx.arc(x, y, 7.5, 0, Math.PI * 2);
           const w = weights ? weights[i] : 0;
-          stroke(ctx, w > 0 ? `hsl(${Math.round(560 * (1 - w))}, 90%, 62%)` : '#fde68a', 1.6);
+          stroke(ctx, w > 0 ? `hsl(${Math.round(560 * (1 - w))}, 90%, 62%)` : UI_THEME.sigHi, 1.6);
         }
       });
     }
@@ -436,11 +448,11 @@ export function mountLfoPanel(kit) {
         ctx.beginPath();
         ctx.moveTo(x, p.y);
         ctx.lineTo(x, p.y + p.h);
-        stroke(ctx, '#fde68a', 1.2, [4, 3]);
-        ctx.fillStyle = '#fde68a';
+        stroke(ctx, UI_THEME.sigHi, 1.2, [4, 3]);
+        ctx.fillStyle = UI_THEME.sigHi;
         ctx.font = '700 8px sans-serif';
         ctx.fillRect(x - 0.5, 1, 26, 10);
-        ctx.fillStyle = '#1b2229';
+        ctx.fillStyle = UI_THEME.well;
         ctx.fillText('LOOP', x + 2, 9);
       }
       if (view.phase > 0.001) {
@@ -450,7 +462,7 @@ export function mountLfoPanel(kit) {
         ctx.lineTo(x - 4, cssH - 1);
         ctx.lineTo(x + 4, cssH - 1);
         ctx.closePath();
-        ctx.fillStyle = '#8bcaf3';
+        ctx.fillStyle = UI_THEME.modHi;
         ctx.fill();
       }
       if (liveX !== null) {
@@ -458,11 +470,11 @@ export function mountLfoPanel(kit) {
         ctx.beginPath();
         ctx.moveTo(x, p.y);
         ctx.lineTo(x, p.y + p.h);
-        stroke(ctx, 'rgba(238, 253, 255, 0.55)', 1);
+        stroke(ctx, uiTint(UI_THEME.ink, 0.55), 1);
       }
       if (gesture && gesture.rect) {
         const [a, b] = gesture.rect.map((q) => toPx(q.x, q.y));
-        ctx.strokeStyle = '#fde68a';
+        ctx.strokeStyle = UI_THEME.sigHi;
         ctx.setLineDash([3, 2]);
         ctx.strokeRect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]));
         ctx.setLineDash([]);
@@ -490,15 +502,14 @@ export function mountLfoPanel(kit) {
       if (!view) return;
       const type = view.type;
 
-      ctx.fillStyle = '#1b2229';
-      ctx.fillRect(0, 0, cssW, cssH);
+      uiPaintWell(ctx, cssW, cssH, 'mod');
       if (type === 0) drawGrid(ctx, p, view);
       ctx.beginPath();
       ctx.moveTo(p.x, Math.round(p.y + p.h / 2) + 0.5);
       ctx.lineTo(p.x + p.w, Math.round(p.y + p.h / 2) + 0.5);
       ctx.moveTo(Math.round(p.x + p.w / 2) + 0.5, p.y);
       ctx.lineTo(Math.round(p.x + p.w / 2) + 0.5, p.y + p.h);
-      stroke(ctx, 'rgba(139, 202, 243, 0.2)', 1);
+      stroke(ctx, uiTint(UI_THEME.ink, 0.14), 1);
 
       const liveX = telLfoX(S.telemetry, l);
       const liveY = telLfoY(S.telemetry, l);
@@ -511,7 +522,9 @@ export function mountLfoPanel(kit) {
         drawMarkers(ctx, p, view, live ? _lfoedClamp(liveX, 0, 1) : null);
       } else if (type === 4) {
         path(ctx, pairs(view.line));
-        stroke(ctx, 'rgba(43, 166, 225, 0.65)', 2);
+        uiBloom(ctx, UI_THEME.mod);
+        stroke(ctx, uiTint(UI_THEME.mod, 0.65), 2);
+        uiBloomOff(ctx);
       } else if (type === 3) {
         const steps = shViewSteps(l);
         const levels = shHist[l].v.slice(-steps);
@@ -523,13 +536,13 @@ export function mountLfoPanel(kit) {
           else ctx.lineTo(a[0], a[1]);
           ctx.lineTo(b[0], b[1]);
         });
-        stroke(ctx, 'rgba(43, 166, 225, 0.5)', 2);
+        stroke(ctx, uiTint(UI_THEME.mod, 0.5), 2);
       }
 
       const trail = trails[l];
       if ((type === 1 || type === 2 || type === 4) && trail.length > 1) {
         path(ctx, trail.map(([x, y]) => [_lfoedClamp(x, 0, 1), _lfoedClamp(y, 0, 1)]));
-        stroke(ctx, '#8bcaf3', 1.8);
+        stroke(ctx, UI_THEME.modHi, 1.8);
       }
       if (live) {
         let dotX = _lfoedClamp(liveX, 0, 1);
@@ -540,9 +553,9 @@ export function mountLfoPanel(kit) {
         const q = toPx(dotX, _lfoedClamp(liveY, 0, 1));
         ctx.beginPath();
         ctx.arc(q[0], q[1], 4, 0, Math.PI * 2);
-        ctx.fillStyle = '#eefdff';
+        ctx.fillStyle = UI_THEME.modGlint;
         ctx.fill();
-        stroke(ctx, '#2ba6e1', 1.8);
+        stroke(ctx, UI_THEME.mod, 1.8);
       }
     }
 
