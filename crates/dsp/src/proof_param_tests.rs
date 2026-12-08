@@ -38,6 +38,10 @@ fn not_a_knob(id: u32) -> Option<&'static str> {
         1 => "tempo",
         1800 | 1801 | 1512 => "controller position, available as a source",
         1200..=1359 => "drawn LFO point; the point busses are its destinations",
+        1700..=1779 if (id - 1700) % 8 == 2 => "loopback marker of the drawn LFO shape; it snaps to a drawn point",
+        0 => {
+            "id 0 is the matrix row's empty destination; MAIN and DIRECT level (2344, 2345) are the output destinations"
+        }
         1600..=1663 => "legacy step velocity",
         _ => return None,
     })

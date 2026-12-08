@@ -28,6 +28,7 @@ pub mod math;
 pub mod matrix;
 pub mod mix_route;
 pub mod mixer;
+pub mod mod_dest;
 pub mod modulation;
 pub mod notice;
 pub mod osc;
@@ -394,8 +395,8 @@ fn lazy_copy<'a, T: Copy>(slot: &'a mut Option<T>, base: &T) -> &'a mut T {
     }
 }
 
-/// Linear gain of a dB offset; exactly 1 at 0 dB so unmodulated voices skip the exponential.
-#[inline]
+/// Linear gain of a dB offset; exactly 1 at 0 dB.
+#[cfg(test)]
 fn db_gain(db: f32) -> f32 {
     if db == 0.0 {
         1.0
@@ -657,6 +658,7 @@ struct Voice {
     glide_from: f32,
     glide_pos: f32,
     glide_inc: f32,
+    glide: mod_dest::Glide,
     release_velocity: f32,
     note_rand: [f32; 2],
     rand_seed: u32,
@@ -704,6 +706,7 @@ impl Voice {
             glide_from: 36.0,
             glide_pos: 1.0,
             glide_inc: 0.0,
+            glide: mod_dest::Glide::default(),
             release_velocity: 0.0,
             note_rand: [0.0; 2],
             rand_seed: 0,
@@ -728,6 +731,10 @@ impl Voice {
         } else {
             glide_ms
         };
+        self.glide.scaled = scaled;
+        self.glide.interval = (to - from).abs();
+        self.glide.fresh = true;
+        self.glide_from = from;
         if ms <= 0.5 || from == to {
             self.current_midi = to;
             self.glide_pos = 1.0;
@@ -832,6 +839,8 @@ pub struct BassSynthEngine {
     ctl_bend: f32,
     /// Per matrix slot driving the dynamic EQ: value from the newest voice, held while none sounds.
     eq_mod_hold: [f32; NUM_MOD_SLOTS],
+    /// Per matrix slot driving an engine-wide table destination (`mod_dest`): value from the newest voice.
+    td_hold: [f32; NUM_MOD_SLOTS],
     /// RISE / FALL state of slots evaluated with no voice sounding.
     glob_slew: [[f32; 2]; NUM_MOD_SLOTS],
     note_alt: bool,
@@ -982,6 +991,7 @@ impl BassSynthEngine {
             ctl_aftertouch: 0.0,
             ctl_bend: 0.0,
             eq_mod_hold: [0.0; NUM_MOD_SLOTS],
+            td_hold: [0.0; NUM_MOD_SLOTS],
             glob_slew: [[f32::NAN; 2]; NUM_MOD_SLOTS],
             note_alt: true,
             osc_params: [OscParams::default(); 3],
@@ -1817,6 +1827,9 @@ impl BassSynthEngine {
         let ctl_c = 1.0 - (-1.0 / (CTL_SMOOTH_S * sr)).exp();
         self.mod_rows_begin();
         let row_live: [bool; NUM_MOD_SLOTS] = core::array::from_fn(|s| self.row_live(s));
+        let mut td = mod_dest::Plan::new(&self.mod_slots, &row_live);
+        self.td_begin(&mut td);
+        env_dest_used |= td.env;
         // Global FX destinations: the slots driving them and the distinct params, found once per block
         const NO_FX: u8 = u8::MAX;
         let mut fx_slot_dest = [NO_FX; NUM_MOD_SLOTS];
@@ -2066,6 +2079,9 @@ impl BassSynthEngine {
         for s in 0..frames {
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
+            if td.fields {
+                self.td_tick(&td);
+            }
             if self.clip.needs_tick() && !self.tail_render {
                 self.clip.tick(
                     &self.clip_params,
@@ -2147,6 +2163,12 @@ impl BassSynthEngine {
                     }
                 }
             }
+            // Bus, MAIN and DIRECT level rows ride the smoothed faders for this sample
+            let mix_g = if td.out {
+                td.out_gains(&self.td_hold, mix_g)
+            } else {
+                mix_g
+            };
 
             let mut synth_l = 0.0_f32;
             let mut synth_r = 0.0_f32;
@@ -2289,7 +2311,9 @@ impl BassSynthEngine {
                     v.current_midi = if v.glide_pos >= 1.0 {
                         v.target_midi
                     } else {
-                        v.glide_from + (v.target_midi - v.glide_from) * porta_shape(v.glide_pos, porta_curve)
+                        v.glide_from
+                            + (v.target_midi - v.glide_from)
+                                * porta_shape(v.glide_pos, v.glide.curve.unwrap_or(porta_curve))
                     };
                 }
 
@@ -2457,6 +2481,7 @@ impl BassSynthEngine {
                     ctx.macros = &macros;
                 }
                 let mut any_param_mod = false;
+                let mut td_off = [0.0_f32; NUM_MOD_SLOTS];
                 // Global destinations (EQ, mono LFOs) follow the newest voice
                 let newest = eq_age.map_or(true, |a| v.age > a);
                 let eq_newest = eq_any && newest;
@@ -2502,6 +2527,15 @@ impl BassSynthEngine {
                         self.eq_mod_hold[si] = val;
                     }
                     if eq_slot_dest[si] != NO_FX {
+                        continue;
+                    }
+                    let tk = td.dest_of(si);
+                    if tk != mod_dest::NO_DEST {
+                        if !td.is_global(tk) {
+                            td_off[tk as usize] += val;
+                        } else if newest {
+                            self.td_hold[si] = val;
+                        }
                         continue;
                     }
                     let id = slot.dest;
@@ -2568,7 +2602,10 @@ impl BassSynthEngine {
                         183 => mt.f1_res += val * 0.98,
                         192 => mt.f2_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         193 => mt.f2_res += val * 0.98,
-                        188 | 198 => lazy_copy(&mut f_ex_mod, &self.filter_extra)[(id / 190) as usize].pan += val,
+                        188 | 198 => {
+                            lazy_copy(&mut f_ex_mod, &self.filter_extra)[(id / 190) as usize].pan += val;
+                            any_param_mod = true;
+                        }
                         184..=186 | 194..=196 => {
                             let f = if id < 190 {
                                 lazy_copy(&mut f1_mod, &f1_base)
@@ -2629,6 +2666,20 @@ impl BassSynthEngine {
                         _ => {}
                     }
                 }
+                let mut vk = mod_dest::VoiceKnobs::new(self.glide_ms, porta_curve, self.velo_amp);
+                if td.voice {
+                    td.apply_voice(
+                        &td_off,
+                        &mut osc_mod,
+                        &osc_base,
+                        [(&mut f1_mod, &f1_base), (&mut f2_mod, &f2_base)],
+                        &mut v.env_mod,
+                        &mix_g,
+                        &mut vk,
+                    );
+                }
+                td.glide(v, &vk, sr);
+                let mix_g = vk.mix.as_ref().unwrap_or(&mix_g);
                 if let Some(env_before) = env_before {
                     v.envs = env_before;
                     for ei in 0..NUM_ENVS {
@@ -2691,6 +2742,11 @@ impl BassSynthEngine {
                         f.drive = f.drive.clamp(0.0, 1.0);
                         f.fat = f.fat.clamp(0.0, 1.0);
                         f.mix = f.mix.clamp(0.0, 1.0);
+                    }
+                    if let Some(p) = &mut f_ex_mod {
+                        for e in p.iter_mut() {
+                            e.pan = e.pan.clamp(0.0, 1.0);
+                        }
                     }
                 }
                 let osc_p: &[OscParams; 3] = osc_mod.as_ref().unwrap_or(&osc_base);
@@ -2834,7 +2890,7 @@ impl BassSynthEngine {
                     sr,
                 );
                 let f1_key = (pf1_l, pf1_r);
-                let f1_gain = mix_g.filter[0] * db_gain(mt.f_level_db[0]);
+                let f1_gain = mixer::fader_offset(mix_g.filter[0], mt.f_level_db[0], mixer::FILTER_LEVEL_MIN_DB, 12.0);
                 let (pf1_l, pf1_r) = (pf1_l * f1_gain, pf1_r * f1_gain);
                 let (f2_in_l, f2_in_r) = if self.filter_series {
                     (pf1_l + f2_l, pf1_r + f2_r)
@@ -2852,7 +2908,7 @@ impl BassSynthEngine {
                     sr,
                 );
                 let f2_key = (pf2_l, pf2_r);
-                let f2_gain = mix_g.filter[1] * db_gain(mt.f_level_db[1]);
+                let f2_gain = mixer::fader_offset(mix_g.filter[1], mt.f_level_db[1], mixer::FILTER_LEVEL_MIN_DB, 12.0);
                 let (pf2_l, pf2_r) = (pf2_l * f2_gain, pf2_r * f2_gain);
                 let filter_outs = [(pf1_l, pf1_r, !self.filter_series), (pf2_l, pf2_r, true)];
                 for (f, (fl, fr, to_output)) in filter_outs.into_iter().enumerate() {
@@ -2903,7 +2959,7 @@ impl BassSynthEngine {
                 } else {
                     1.0
                 };
-                let v_gain = v.amp_slew * fade * (1.0 - self.velo_amp * (1.0 - v.velocity)) * 0.52;
+                let v_gain = v.amp_slew * fade * (1.0 - vk.velo_amp * (1.0 - v.velocity)) * 0.52;
                 if sc_taps & sidechain::VOICE_TAP_MASK != 0 {
                     let keys = [
                         v.oscs[0].key,
@@ -2934,7 +2990,7 @@ impl BassSynthEngine {
 
             // No voice: FX and EQ slots on engine-wide sources stay live, the rest hold the newest voice's value
             let mut eq_live = eq_age.is_some();
-            if eq_age.is_none() && (fx_n_slots > 0 || eq_any) {
+            if eq_age.is_none() && (fx_n_slots > 0 || eq_any || td.global) {
                 let envs = [0.0_f32; NUM_ENVS];
                 let mut ctx = SourceCtx {
                     envs: &envs,
@@ -2991,6 +3047,17 @@ impl BassSynthEngine {
                                 dt,
                             );
                         }
+                    } else if td.global_slot(si) {
+                        if glob_slot[si] {
+                            self.td_hold[si] = slot_value(
+                                slot,
+                                &self.mod_rt[si],
+                                &ctx,
+                                &self.mod_curves[si],
+                                &mut self.glob_slew[si],
+                                dt,
+                            );
+                        }
                     } else if eq_slot[si] {
                         if glob_slot[si] {
                             self.eq_mod_hold[si] = slot_value(
@@ -3035,7 +3102,7 @@ impl BassSynthEngine {
             }
 
             // Busses have no FX chain of their own: level, then into Main (pre FX) or Direct
-            if mix_g.any_send {
+            if mix_g.any_send || td.sends {
                 for b in 0..2 {
                     let (bl, br) = (bus[b][0] * mix_g.bus[b], bus[b][1] * mix_g.bus[b]);
                     if self.mix.bus_route[b] == mixer::OUT_DIRECT {
@@ -3203,6 +3270,9 @@ impl BassSynthEngine {
             self.scope_idx = (self.scope_idx + 1) & (SCOPE_LEN - 1);
         }
 
+        if td.fields {
+            self.td_end(&td);
+        }
         if frames > 0 {
             self.out_quiet = blk_peak < 1e-6;
         }

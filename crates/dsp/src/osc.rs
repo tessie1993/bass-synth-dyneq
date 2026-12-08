@@ -742,6 +742,25 @@ pub struct OscState {
     /// Sidechain: keep rendering at LEVEL 0 and store the output before LEVEL in `key`.
     pub key_tap: bool,
     pub key: (f32, f32),
+    /// PHASE and RAND the running phases were set from, and each unison voice's RAND draw.
+    phase_ref: (f32, f32),
+    phase_draw: [f32; MAX_UNISON],
+    /// Start placement of the note, and whether its first sample is still to come.
+    placed: PlaceKey,
+    fresh: bool,
+}
+
+/// The knobs a note's start placement depends on.
+type PlaceKey = (f32, f32, f32, f32, bool);
+
+fn place_key(params: &OscParams) -> PlaceKey {
+    (
+        params.smp_start,
+        params.smp_end,
+        params.uni_start,
+        params.uni_span,
+        params.scan < 0.0,
+    )
 }
 
 impl OscState {
@@ -763,15 +782,21 @@ impl OscState {
             last_mono: 0.0,
             key_tap: false,
             key: (0.0, 0.0),
+            phase_ref: (f32::NAN, f32::NAN),
+            phase_draw: [0.0; MAX_UNISON],
+            placed: (0.0, 1.0, 0.0, 0.0, false),
+            fresh: false,
         }
     }
 
     /// `keep_phase`: the voice was still sounding, so the wavetable phase carries on.
     pub fn note_on(&mut self, params: &OscParams, rng: &mut Rng, keep_phase: bool) {
         if !keep_phase {
-            for p in &mut self.phases {
-                *p = (params.phase + rng.next_f32() * params.phase_rand).rem_euclid(1.0);
+            for (p, d) in self.phases.iter_mut().zip(&mut self.phase_draw) {
+                *d = rng.next_f32();
+                *p = (params.phase + *d * params.phase_rand).rem_euclid(1.0);
             }
+            self.phase_ref = (params.phase, params.phase_rand);
         }
         let n = params.unison.clamp(1, MAX_UNISON);
         if params.uni_mode == 4 {
@@ -779,6 +804,21 @@ impl OscState {
                 *r = rng.next_bipolar();
             }
         }
+        self.place(params, rng);
+        self.placed = place_key(params);
+        self.fresh = true;
+        self.warp_filt = [[[0.0; 2]; 2]; MAX_UNISON];
+        self.grain_timer = 0.0;
+        self.spec_tick = 0;
+        self.spec_fresh = true;
+        for g in &mut self.grains {
+            g.active = false;
+        }
+    }
+
+    /// Where each unison voice starts in the sample region.
+    fn place(&mut self, params: &OscParams, rng: &mut Rng) {
+        let n = params.unison.clamp(1, MAX_UNISON);
         let (start, end) = sample_region(params);
         let rev = params.smp_reverse ^ (params.scan < 0.0);
         for v in 0..MAX_UNISON {
@@ -796,12 +836,29 @@ impl OscState {
             self.region_done[v] = false;
             self.sample_pos[v] = params.wt_pos * 0.5 + off;
         }
-        self.warp_filt = [[[0.0; 2]; 2]; MAX_UNISON];
-        self.grain_timer = 0.0;
-        self.spec_tick = 0;
-        self.spec_fresh = true;
-        for g in &mut self.grains {
-            g.active = false;
+    }
+
+    /// Catches up with PHASE, RAND and the start knobs as the matrix moved them: the phases shift by
+    /// the change, and a note places itself again on its first sample when its start knobs differ.
+    fn follow_knobs(&mut self, params: &OscParams, rng: &mut Rng) {
+        let now = (params.phase, params.phase_rand);
+        if now != self.phase_ref {
+            // NaN: no note has set the phases yet, there is nothing to shift
+            if !self.phase_ref.0.is_nan() {
+                let (dp, dr) = (now.0 - self.phase_ref.0, now.1 - self.phase_ref.1);
+                for (p, d) in self.phases.iter_mut().zip(&self.phase_draw) {
+                    *p = (*p + dp + d * dr).rem_euclid(1.0);
+                }
+            }
+            self.phase_ref = now;
+        }
+        if self.fresh {
+            self.fresh = false;
+            let key = place_key(params);
+            if key != self.placed {
+                self.place(params, rng);
+                self.placed = key;
+            }
         }
     }
 
@@ -829,6 +886,7 @@ impl OscState {
             self.key = (0.0, 0.0);
             return (0.0, 0.0);
         }
+        self.follow_knobs(params, rng);
         let level = (params.level + level_mod).clamp(0.0, 1.25);
         // A level held at zero by modulation keeps the phase running, so audio-rate level modulation stays AM
         if level <= 1e-5 && level_mod == 0.0 && params.route != OscRoute::None && !self.key_tap {

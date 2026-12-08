@@ -104,7 +104,7 @@ impl MixGains {
 }
 
 /// Fader law: the bottom of the scale is silence.
-fn fader_gain(db: f32, floor_db: f32) -> f32 {
+pub fn fader_gain(db: f32, floor_db: f32) -> f32 {
     if db <= floor_db {
         0.0
     } else {
@@ -112,17 +112,42 @@ fn fader_gain(db: f32, floor_db: f32) -> f32 {
     }
 }
 
+/// Fader position in dB of gain `g`, the inverse of `fader_gain`.
+pub fn fader_db(g: f32, floor_db: f32) -> f32 {
+    if g <= 0.0 {
+        floor_db
+    } else {
+        (20.0 * g.log10()).max(floor_db)
+    }
+}
+
+/// Gain `g` of a fader with `floor_db..max_db` travel moved by `off_db`, staying on the fader; exactly `g` at 0 dB.
+pub fn fader_offset(g: f32, off_db: f32, floor_db: f32, max_db: f32) -> f32 {
+    if off_db == 0.0 {
+        g
+    } else {
+        fader_gain((fader_db(g, floor_db) + off_db).min(max_db), floor_db)
+    }
+}
+
+/// Filter 1 / Filter 2 gains of BALANCE `b`: equal power, 0.7 each in the middle.
+pub fn balance_gains(b: f32) -> (f32, f32) {
+    if b == 0.5 {
+        (0.7, 0.7)
+    } else {
+        let a = b * core::f32::consts::FRAC_PI_2;
+        (a.cos(), a.sin())
+    }
+}
+
+/// BALANCE that gives the gains `g`, the inverse of `balance_gains`.
+pub fn balance_of(g: (f32, f32)) -> f32 {
+    (g.1.atan2(g.0) / core::f32::consts::FRAC_PI_2).clamp(0.0, 1.0)
+}
+
 impl MixParams {
     pub fn gains(&self) -> MixGains {
-        let balance = core::array::from_fn(|i| {
-            let b = self.balance[i];
-            if b == 0.5 {
-                (0.7, 0.7)
-            } else {
-                let a = b * core::f32::consts::FRAC_PI_2;
-                (a.cos(), a.sin())
-            }
-        });
+        let balance = core::array::from_fn(|i| balance_gains(self.balance[i]));
         MixGains {
             balance,
             send: self.send,

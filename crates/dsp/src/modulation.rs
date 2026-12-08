@@ -1597,6 +1597,9 @@ impl ModDest {
 
 /// True when a parameter id can be driven by the modulation matrix.
 pub fn is_mod_dest(id: u32) -> bool {
+    if crate::mod_dest::scope(id).is_some() {
+        return true;
+    }
     match id {
         4 | 10..=17 => true,
         100..=159 => matches!((id - 100) % 20, 3..=6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
@@ -1614,7 +1617,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         3700..=3702 => true,
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8) || crate::dynamic_eq::eq_mod_spec(id).is_some(),
-        400..=420 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
+        400..=420 | 720..=751 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
         2330 | 2331 => true,
         2500..=2559 => matches!((id - 2500) % 20, 8 | 9),
         _ => false,

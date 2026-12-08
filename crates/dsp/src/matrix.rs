@@ -405,6 +405,7 @@ pub fn dest_centred(id: u32) -> bool {
         100..=159 => matches!((id - 100) % 20, 3..=5 | 8 | 17),
         200..=229 | 290..=297 => id % 10 == 6,
         500..=709 if matches!((id - 500) % 30, 3 | 8) => true,
+        _ if crate::mod_dest::scope(id).is_some() => crate::mod_dest::centred(id),
         _ => {
             if let Some(s) = fx_mod_spec(id) {
                 s.min < 0.0 && s.max > 0.0

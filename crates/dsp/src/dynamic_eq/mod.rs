@@ -1223,6 +1223,12 @@ pub fn eq_mod_spec(id: u32) -> Option<EqModSpec> {
             0 | 7 | 20 | 22 | 26 => Toggle,
             _ => return None,
         },
+        720..=751 => match (id - 720) % 8 {
+            4 => Log(0.05, 25.0),
+            5 => Lin(-1.0, 1.0),
+            6 => Lin(-24.0, 36.0),
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -1259,6 +1265,15 @@ impl DynamicEqParams {
                     24 => &mut b.dynamics.bp_q,
                     25 => &mut b.harmonics.depth,
                     27 => &mut b.harmonics.semitones,
+                    _ => return None,
+                }
+            }
+            720..=751 => {
+                let m = &mut self.mods[((id - 720) / 8) as usize];
+                match (id - 720) % 8 {
+                    4 => &mut m.rate_hz,
+                    5 => &mut m.depth,
+                    6 => &mut m.pitch_offset_st,
                     _ => return None,
                 }
             }
