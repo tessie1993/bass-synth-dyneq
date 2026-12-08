@@ -1,0 +1,466 @@
+//! Every parameter of the table changes the sound, every matrix destination responds, and no
+//! parameter value or patch makes the output non-finite or louder than full scale.
+
+use crate::matrix::dest_kind;
+use crate::midi_map::{MidiAction, MidiMap};
+use crate::modulation::{is_mod_dest, mod_slot_field, mod_slot_param_id, LFO_BUS_PARAM_BASE};
+use crate::param_meta::{param_table, Kind, ParamMeta};
+use crate::proof_rig::*;
+use crate::BassSynthEngine;
+use std::collections::HashMap;
+
+const AUDIBLE: f32 = 1e-5;
+const FULL_SCALE: f32 = 1.0001;
+
+/// Parameters that are not expected to change the sound: they must hold their value instead.
+fn state_only(id: u32) -> Option<&'static str> {
+    Some(match id {
+        422 => "freezes the analyzer display",
+        421 => "band budget of the auto-EQ action",
+        1700..=1779 if (id - 1700) % 8 == 7 => "zoom of the S&H display",
+        2200..=2235 if (id - 2200) % 12 >= 10 => "which pack item the host loaded into the oscillator",
+        9 | 1501 | 1502 | 1503 | 1600..=1664 => {
+            "read only when a patch from before the arp and clip rework is imported"
+        }
+        _ => return None,
+    })
+}
+
+/// LFO point busses keep no value of their own: they exist as matrix destinations only.
+fn is_lfo_bus(id: u32) -> bool {
+    (LFO_BUS_PARAM_BASE..LFO_BUS_PARAM_BASE + 80).contains(&id)
+}
+
+/// Float parameters that are not knobs a row could move.
+fn not_a_knob(id: u32) -> Option<&'static str> {
+    Some(match id {
+        _ if slot_of(id).is_some() => "field of a matrix row",
+        1 => "tempo",
+        1800 | 1801 | 1512 => "controller position, available as a source",
+        1200..=1359 => "drawn LFO point; the point busses are its destinations",
+        1600..=1663 => "legacy step velocity",
+        _ => return None,
+    })
+}
+
+fn slot_of(id: u32) -> Option<usize> {
+    match id {
+        800..=1055 | 3000..=3255 => Some(mod_slot_field(id).0),
+        1820..=1851 => Some((id - 1820) as usize),
+        3256..=3287 => Some(32 + (id - 3256) as usize),
+        2360..=2391 => Some((id - 2360) as usize),
+        3288..=3319 => Some(32 + (id - 3288) as usize),
+        _ => None,
+    }
+}
+
+/// A row parameter is probed on a live row: Macro 1 onto OSC A level, scaled by Macro 2.
+fn arm(e: &mut BassSynthEngine, id: u32) {
+    if let Some(s) = slot_of(id) {
+        row(e, s, macro_src(0), 118, 0.5, false);
+        e.set_param(mod_slot_param_id(s, 5), macro_src(1) as f32);
+    }
+}
+
+fn ends(m: &ParamMeta) -> [f32; 2] {
+    match m.id {
+        1940..=1999 => [0.0, clip_note(52)],
+        _ => [m.min, m.max],
+    }
+}
+
+fn unstable(out: &[f32]) -> Option<String> {
+    if let Some(i) = out.iter().position(|v| !v.is_finite()) {
+        return Some(format!("not finite at sample {}", i / 2));
+    }
+    let p = peak(out);
+    (p > FULL_SCALE).then(|| format!("peak {p}"))
+}
+
+/// Largest output change the parameter makes and the rig that showed it (`VARIANTS.len()` if none).
+/// In the base rig both ends of the range are rendered and checked for stability.
+fn probe_param(m: &ParamMeta, cache: &mut HashMap<usize, Vec<f32>>, lines: &mut Vec<String>) -> (f32, usize) {
+    let hold = hold_for(m.id);
+    let plain = slot_of(m.id).is_none() && hold == 0;
+    let mut best = 0.0_f32;
+    for v in 0..VARIANTS.len() {
+        let base = if plain {
+            cache.entry(v).or_insert_with(|| perform(&mut build(v), 0)).clone()
+        } else {
+            let mut e = build(v);
+            arm(&mut e, m.id);
+            perform(&mut e, hold)
+        };
+        for end in ends(m) {
+            let mut e = build(v);
+            arm(&mut e, m.id);
+            let cur = e.get_param(m.id);
+            if (end - cur).abs() <= 1e-6 * (m.max - m.min).abs().max(1.0) {
+                continue;
+            }
+            e.set_param(m.id, end);
+            let out = perform(&mut e, hold);
+            if v == 0 {
+                if let Some(why) = unstable(&out) {
+                    lines.push(format!("UNSTABLE|{}|{}|at {end}|{why}", m.id, m.name));
+                }
+            }
+            best = best.max(max_diff(&base, &out));
+            if v > 0 && best > AUDIBLE {
+                break;
+            }
+        }
+        if best > AUDIBLE {
+            return (best, v);
+        }
+    }
+    (best, VARIANTS.len())
+}
+
+fn run_params(label: &str, pick: impl Fn(u32) -> bool) {
+    let table = param_table();
+    let mut cache = HashMap::new();
+    let mut lines = Vec::new();
+    let mut n = 0;
+    for m in table.iter().filter(|m| pick(m.id)) {
+        if state_only(m.id).is_some() || is_lfo_bus(m.id) {
+            continue;
+        }
+        n += 1;
+        let (diff, _) = probe_param(m, &mut cache, &mut lines);
+        if diff <= AUDIBLE {
+            lines.push(format!(
+                "DEAD|{}|{}|{:?}|{}..{}|largest output change {diff:e} over {} rigs",
+                m.id,
+                m.name,
+                m.kind,
+                m.min,
+                m.max,
+                VARIANTS.len()
+            ));
+        }
+    }
+    assert!(n > 0, "{label}: no parameters picked");
+    assert!(
+        lines.is_empty(),
+        "{label}: {} lines for {n} parameters (DEAD: min to max never changes the output; UNSTABLE: the value breaks it)\n{}",
+        lines.len(),
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn a1_voice_parameters_change_the_sound() {
+    run_params("ids 0..399", |id| id < 400);
+}
+
+#[test]
+fn a2_eq_parameters_change_the_sound() {
+    run_params("ids 400..799", |id| (400..800).contains(&id));
+}
+
+#[test]
+fn a3_matrix_row_parameters_change_the_sound() {
+    run_params("matrix rows", |id| slot_of(id).is_some());
+}
+
+#[test]
+fn a4_lfo_fx_arp_and_clip_parameters_change_the_sound() {
+    run_params("ids 800..1999", |id| (800..2000).contains(&id) && slot_of(id).is_none());
+}
+
+#[test]
+fn a5_rack_parameters_change_the_sound() {
+    run_params("ids 2000..2199", |id| (2000..2200).contains(&id));
+}
+
+#[test]
+fn a6_oscillator_extras_and_mixer_parameters_change_the_sound() {
+    run_params("ids 2200..2599", |id| {
+        (2200..2600).contains(&id) && slot_of(id).is_none()
+    });
+}
+
+#[test]
+fn a7_sidechain_parameters_change_the_sound() {
+    run_params("ids 2600..2999", |id| (2600..3000).contains(&id));
+}
+
+#[test]
+fn a8_late_parameters_change_the_sound() {
+    run_params("ids 3000 and up", |id| id >= 3000 && slot_of(id).is_none());
+}
+
+#[test]
+fn a9_display_and_legacy_parameters_hold_their_value() {
+    let mut lines = Vec::new();
+    let mut n = 0;
+    for m in &param_table() {
+        let Some(why) = state_only(m.id) else {
+            continue;
+        };
+        n += 1;
+        let mut e = fresh();
+        for want in [m.max, m.min] {
+            e.set_param(m.id, want);
+            let got = e.get_param(m.id);
+            if (got - want).abs() > 1e-4 * (m.max - m.min).abs().max(1.0) {
+                lines.push(format!("LOST|{}|{}|set {want}|read {got}|{why}", m.id, m.name));
+            }
+        }
+    }
+    assert!(n > 0);
+    assert!(
+        lines.is_empty(),
+        "{} of {n} do not hold their value\n{}",
+        lines.len(),
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn a10_every_parameter_can_be_midi_learned_and_follows_its_cc() {
+    let mut lines = Vec::new();
+    for m in &param_table() {
+        let mut map = MidiMap::new();
+        let mut out = Vec::new();
+        map.start_learn(m.id);
+        map.handle(&[0xB0, 20, 127], false, &mut out);
+        map.handle(&[0xB0, 20, 0], false, &mut out);
+        let vals: Vec<f32> = out
+            .iter()
+            .filter_map(|a| match a {
+                MidiAction::Param { id, value } if *id == m.id => Some(*value),
+                _ => None,
+            })
+            .collect();
+        let tol = 1e-3 * (m.max - m.min).abs().max(1e-6);
+        if vals.len() != 2 || (vals[0] - m.max).abs() > tol || (vals[1] - m.min).abs() > tol {
+            lines.push(format!(
+                "LEARN|{}|{}|range {}..{}|cc 127 and 0 gave {vals:?}",
+                m.id, m.name, m.min, m.max
+            ));
+        }
+    }
+    assert!(lines.is_empty(), "{} parameters\n{}", lines.len(), lines.join("\n"));
+}
+
+/// A bus destination moves a drawn point, so the LFO plays its graph with point 2 on that bus.
+fn arm_dest(e: &mut BassSynthEngine, id: u32) {
+    if is_lfo_bus(id) {
+        let l = (id - LFO_BUS_PARAM_BASE) / 8;
+        let bus = (id - LFO_BUS_PARAM_BASE) % 8 + 1;
+        e.set_param(1780 + l, 1.0);
+        e.lfo_params[l as usize].graph.bus[1] = (bus << 4) as u16;
+    }
+}
+
+/// Output change of a full-depth row from a constant source, up and down, in the first rig that responds.
+fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
+    let continuous = dest_kind(m.id) == 1 && !is_lfo_bus(m.id);
+    let (mut up, mut down) = (0.0_f32, 0.0_f32);
+    for v in 0..VARIANTS.len() {
+        let mut run = |amount: f32| -> Vec<f32> {
+            let mut e = build(v);
+            arm_dest(&mut e, m.id);
+            if continuous {
+                e.set_param(m.id, mid_value(m));
+            }
+            row(&mut e, RIG_ROWS + 2, SRC_FIXED, m.id, amount, false);
+            let dest = e.get_param(mod_slot_param_id(RIG_ROWS + 2, 1));
+            if dest != m.id as f32 && amount == 0.0 && v == 0 {
+                lines.push(format!("REJECTED|{}|{}|row destination reads {dest}", m.id, m.name));
+            }
+            let out = perform(&mut e, 0);
+            if let Some(why) = unstable(&out) {
+                lines.push(format!(
+                    "UNSTABLE|{}|{}|amount {amount} in rig '{}'|{why}",
+                    m.id, m.name, VARIANTS[v]
+                ));
+            }
+            out
+        };
+        let zero = run(0.0);
+        up = up.max(max_diff(&zero, &run(1.0)));
+        down = down.max(max_diff(&zero, &run(-1.0)));
+        let done = if continuous {
+            up > AUDIBLE && down > AUDIBLE
+        } else {
+            up > AUDIBLE || down > AUDIBLE
+        };
+        if done {
+            break;
+        }
+    }
+    (up, down)
+}
+
+fn run_dests(label: &str, pick: impl Fn(u32) -> bool) {
+    let mut lines = Vec::new();
+    let mut n = 0;
+    for m in param_table().iter().filter(|m| pick(m.id) && is_mod_dest(m.id)) {
+        n += 1;
+        let (up, down) = probe_dest(m, &mut lines);
+        let continuous = dest_kind(m.id) == 1 && !is_lfo_bus(m.id);
+        let tag = match (up > AUDIBLE, down > AUDIBLE) {
+            (false, false) => "DEAD",
+            (true, true) => continue,
+            _ if continuous => "ONE-SIDED",
+            _ => continue,
+        };
+        lines.push(format!(
+            "{tag}|{}|{}|knob at {}|output change +100%: {up:e}, -100%: {down:e}",
+            m.id,
+            m.name,
+            if continuous { mid_value(m) } else { m.default }
+        ));
+    }
+    assert!(n > 0, "{label}: no destinations picked");
+    assert!(
+        lines.is_empty(),
+        "{label}: {} lines for {n} destinations (DEAD: accepted but a full row changes nothing; ONE-SIDED: only one polarity moves it from mid range)\n{}",
+        lines.len(),
+        lines.join("\n")
+    );
+}
+
+#[test]
+fn b1_voice_destinations_respond() {
+    run_dests("ids 0..399", |id| id < 400);
+}
+
+#[test]
+fn b2_eq_destinations_respond() {
+    run_dests("ids 400..799", |id| (400..800).contains(&id));
+}
+
+#[test]
+fn b3_lfo_fx_and_arp_destinations_respond() {
+    run_dests("ids 800..1999", |id| (800..2000).contains(&id));
+}
+
+#[test]
+fn b4_rack_destinations_respond() {
+    run_dests("ids 2000..2599", |id| (2000..2600).contains(&id));
+}
+
+#[test]
+fn b5_sidechain_destinations_respond() {
+    run_dests("ids 2600..2999", |id| (2600..3000).contains(&id));
+}
+
+#[test]
+fn b6_late_and_lfo_bus_destinations_respond() {
+    run_dests("ids 3000 and up", |id| id >= 3000);
+}
+
+#[test]
+fn b7_every_table_destination_is_accepted_and_nothing_else_is() {
+    let mut lines = Vec::new();
+    let mut e = fresh();
+    for m in &param_table() {
+        row(&mut e, 0, SRC_FIXED, m.id, 0.5, false);
+        let stored = e.get_param(mod_slot_param_id(0, 1));
+        let accepted = stored == m.id as f32 && m.id != 0;
+        if accepted != is_mod_dest(m.id) {
+            lines.push(format!(
+                "MISMATCH|{}|{}|is_mod_dest {}|row stores {stored}",
+                m.id,
+                m.name,
+                is_mod_dest(m.id)
+            ));
+        }
+    }
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+#[test]
+fn b8_every_continuous_knob_is_a_destination() {
+    let mut lines = Vec::new();
+    for m in &param_table() {
+        if m.kind == Kind::Float && !is_mod_dest(m.id) && not_a_knob(m.id).is_none() && state_only(m.id).is_none() {
+            lines.push(format!(
+                "UNMAPPABLE|{}|{}|{}..{} {}",
+                m.id, m.name, m.min, m.max, m.unit
+            ));
+        }
+    }
+    assert!(
+        lines.is_empty(),
+        "{} continuous knobs are refused as a matrix destination\n{}",
+        lines.len(),
+        lines.join("\n")
+    );
+}
+
+fn chord(e: &mut BassSynthEngine, rng: &mut Lcg) -> Vec<f32> {
+    for n in 0..16u8 {
+        e.note_on(36 + n, 0.2 + 0.8 * rng.unit());
+    }
+    let mut out = take(e, 12_000);
+    for n in 0..16u8 {
+        e.note_off(36 + n);
+    }
+    render(e, 4800, &mut out);
+    out
+}
+
+#[test]
+fn f1_extreme_and_random_patches_stay_finite_and_bounded() {
+    let table = param_table();
+    let mut lines = Vec::new();
+    for seed in 0..24u64 {
+        let mut rng = Lcg(0x5EED_0000 + seed);
+        let mut e = fresh();
+        for m in &table {
+            let t = if seed < 2 {
+                seed as f32
+            } else if rng.unit() < 0.35 {
+                continue;
+            } else {
+                rng.unit()
+            };
+            e.set_param(m.id, value_at(m, t));
+        }
+        if seed % 2 == 0 {
+            e.set_param(2401, 16.0);
+        }
+        if seed % 3 == 0 {
+            e.set_param(8, 1.0);
+        }
+        let out = chord(&mut e, &mut rng);
+        if let Some(why) = unstable(&out) {
+            let kind = match seed {
+                0 => "every parameter at min",
+                1 => "every parameter at max",
+                _ => "random patch",
+            };
+            lines.push(format!("UNSTABLE|seed {seed}|{kind}|{why}"));
+        }
+    }
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+#[test]
+fn f2_sixteen_held_notes_with_sixteen_unison_voices_stay_bounded() {
+    let mut lines = Vec::new();
+    for v in [0usize, 5, 6, 7] {
+        let mut e = build(v);
+        set_all(&mut e, &[(2401, 16.0), (107, 16.0), (127, 16.0), (147, 16.0), (0, 1.5)]);
+        for n in 0..16u8 {
+            e.note_on(30 + 3 * n, 1.0);
+        }
+        let out = take(&mut e, 9600);
+        let voices = e.active_voice_count();
+        if voices != 16 {
+            lines.push(format!("VOICES|rig '{}'|{voices} of 16 notes sound", VARIANTS[v]));
+        }
+        if let Some(why) = unstable(&out) {
+            lines.push(format!("UNSTABLE|rig '{}'|{why}", VARIANTS[v]));
+        }
+        if rms(&out) < 1e-3 {
+            lines.push(format!("SILENT|rig '{}'|rms {}", VARIANTS[v], rms(&out)));
+        }
+    }
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}

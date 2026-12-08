@@ -72,6 +72,14 @@ mod matrix_tests;
 #[cfg(test)]
 mod mod_audit_tests;
 #[cfg(test)]
+mod proof_osc_tests;
+#[cfg(test)]
+mod proof_param_tests;
+#[cfg(test)]
+mod proof_rig;
+#[cfg(test)]
+mod proof_source_tests;
+#[cfg(test)]
 mod sidechain_tests;
 
 use crate::arp::{Arp, ArpOut, ArpParams};
