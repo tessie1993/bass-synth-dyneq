@@ -80,7 +80,14 @@
   --field-line: rgba(125, 113, 163, 0.95);
   --header-glass: linear-gradient(180deg, rgba(20, 14, 34, 0.72), rgba(12, 8, 21, 0.55));
   --dock-glass: linear-gradient(180deg, rgba(34, 25, 58, 0.7), rgba(12, 8, 21, 0.86));
-  --chrome: linear-gradient(180deg, #ffffff 0, #dad4d4 35%, #878288 60%, #e6e1ea 100%);
+  --chrome-0: #ffffff;
+  --chrome-1: #dad4d4;
+  --chrome-2: #878288;
+  --chrome-3: #e6e1ea;
+  --knob-cap-0: #ffffff;
+  --knob-cap-1: #b5abe6;
+  --knob-cap-2: #6e62b4;
+  --knob-cap-3: #2e2660;
   --backdrop: radial-gradient(1100px 700px at 8% -12%, rgba(123, 96, 186, 0.3), transparent 62%), radial-gradient(900px 640px at 100% 108%, rgba(96, 108, 196, 0.22), transparent 60%), radial-gradient(640px 380px at 62% 46%, rgba(66, 58, 140, 0.22), transparent 70%), linear-gradient(180deg, var(--ng-aub-2) 0, var(--ng-aub-1) 55%, var(--ng-aub-0) 100%);
 
   /* app tokens, mapped onto the palette */
@@ -4143,9 +4150,18 @@ body,
 }
 
 /* knobs: glass cap with a chrome collar, lit thin arc */
+.knob-def-cap0 { stop-color: var(--knob-cap-0); }
+.knob-def-cap1 { stop-color: var(--knob-cap-1); }
+.knob-def-cap2 { stop-color: var(--knob-cap-2); }
+.knob-def-cap3 { stop-color: var(--knob-cap-3); }
+.knob-def-rim0 { stop-color: var(--chrome-0); }
+.knob-def-rim1 { stop-color: var(--chrome-1); }
+.knob-def-rim2 { stop-color: var(--chrome-2); }
+.knob-def-rim3 { stop-color: var(--chrome-3); }
+
 .knob-cap {
-  fill: var(--ng-violet-3);
-  stroke: #c9c3d6;
+  fill: url(#knob-cap-fill);
+  stroke: url(#knob-cap-rim);
   filter: drop-shadow(0 3px 3px rgba(3, 1, 8, 0.6));
 }
 

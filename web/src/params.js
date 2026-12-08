@@ -373,7 +373,28 @@ export function modDestName(id) {
 
 // Shared rotary knob: pointer capture, double-tap reset, Shift fine-drag. A knob bound to a param (paramId) is a
 // modulation destination when the engine says so: ring, depth handle and menu come from mod-assign.js.
+// Shared knob cap gradients; stop colours come from the stylesheet (.knob-def-*)
+function ensureKnobDefs() {
+  if (document.getElementById('knob-defs')) return;
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.id = 'knob-defs';
+  svg.setAttribute('width', '0');
+  svg.setAttribute('height', '0');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.style.position = 'absolute';
+  svg.innerHTML =
+    '<defs><radialGradient id="knob-cap-fill" cx=".5" cy=".55" r=".6" fx=".34" fy=".24">' +
+    '<stop offset="0" class="knob-def-cap0"/><stop offset=".1" class="knob-def-cap1"/>' +
+    '<stop offset=".55" class="knob-def-cap2"/><stop offset="1" class="knob-def-cap3"/></radialGradient>' +
+    '<linearGradient id="knob-cap-rim" x1="0" y1="0" x2="0" y2="1">' +
+    '<stop offset="0" class="knob-def-rim0"/><stop offset=".35" class="knob-def-rim1"/>' +
+    '<stop offset=".6" class="knob-def-rim2"/><stop offset="1" class="knob-def-rim3"/></linearGradient></defs>';
+  document.body.appendChild(svg);
+}
+
 export function createKnob(container, opts) {
+  ensureKnobDefs();
   const options = opts || {};
   // Bound to a param (paramId), range, curve and readout come from the engine; otherwise the value is a 0..1 position
   const meta = PARAM_META[options.paramId] || null;
