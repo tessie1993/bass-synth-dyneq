@@ -309,28 +309,137 @@ pub fn pitch_offsets(p: &[OscParams; 3], bases: &[f32; 3], pitch_st: &[f32; 3]) 
     })
 }
 
-/// Unison settings panel: (param id, label index into `UNISON_ROW_LABELS`), in display order. START and SPAN
-/// only place sample-type sources.
-pub fn unison_rows(o: usize, plays_sample: bool) -> Vec<(u32, u32)> {
+/// How a settings row is drawn: a knob, a menu of `ROW_LISTS[list]`, or an on/off switch.
+pub const W_KNOB: u8 = 0;
+pub const W_SELECT: u8 = 1;
+pub const W_TOGGLE: u8 = 2;
+
+/// Settings panels of an oscillator: the unison settings, and the cross-mod / phase / pitch options.
+pub const PANEL_UNISON: u32 = 0;
+pub const PANEL_OPTIONS: u32 = 1;
+
+/// One control of a settings panel: param id, label (`ROW_LABELS`), widget (`W_*`), option list (`ROW_LISTS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: u32,
+    pub label: u8,
+    pub widget: u8,
+    pub list: u8,
+}
+
+pub const ROW_FIELDS: usize = 4;
+
+pub const ROW_LABELS: [&str; 20] = [
+    "MODE",
+    "STACK",
+    "WIDTH",
+    "RANGE",
+    "WT POS",
+    "WARP 1",
+    "WARP 2",
+    "START",
+    "SPAN",
+    "WARP 1 SOURCE",
+    "WARP 1 FM TYPE",
+    "WARP 2 SOURCE",
+    "WARP 2 FM TYPE",
+    "PHASE MEMORY",
+    "PHASE LEGATO",
+    "PITCH TRACKING",
+    "PITCH BEND TRACKING",
+    "OCT / SEM MODE",
+    "RATIO SOURCE",
+    "RATIO",
+];
+
+/// Label lists (`labels::LISTS` keys) the menus of the rows offer.
+pub const ROW_LISTS: [&str; 9] = [
+    "UNISON_MODE",
+    "UNISON_STACK",
+    "XMOD_SOURCE_A",
+    "XMOD_SOURCE_B",
+    "XMOD_SOURCE_C",
+    "FM_TYPE",
+    "PHASE_MEMORY",
+    "PITCH_MODE",
+    "RATIO_SOURCE",
+];
+
+const fn knob(id: u32, label: u8) -> Row {
+    Row {
+        id,
+        label,
+        widget: W_KNOB,
+        list: 0,
+    }
+}
+
+const fn select(id: u32, label: u8, list: u8) -> Row {
+    Row {
+        id,
+        label,
+        widget: W_SELECT,
+        list,
+    }
+}
+
+const fn toggle(id: u32, label: u8) -> Row {
+    Row {
+        id,
+        label,
+        widget: W_TOGGLE,
+        list: 0,
+    }
+}
+
+/// Unison settings: MODE, STACK, WIDTH, RANGE and the WT POS / WARP spreads; START and SPAN only place
+/// sample-type sources.
+pub fn unison_rows(o: usize, plays_sample: bool) -> Vec<Row> {
     let b = 2500 + 20 * o as u32;
     let mut rows = vec![
-        (b + 1, 0),
-        (1810 + o as u32, 1),
-        (110 + 20 * o as u32, 2),
-        (b + 2, 3),
-        (b + 3, 4),
-        (b + 4, 5),
-        (b + 5, 6),
+        select(b + 1, 0, 0),
+        select(1810 + o as u32, 1, 1),
+        knob(110 + 20 * o as u32, 2),
+        knob(b + 2, 3),
+        knob(b + 3, 4),
+        knob(b + 4, 5),
+        knob(b + 5, 6),
     ];
     if plays_sample {
-        rows.extend([(b + 6, 7), (b + 7, 8)]);
+        rows.extend([knob(b + 6, 7), knob(b + 7, 8)]);
     }
     rows
 }
 
-pub const UNISON_ROW_LABELS: [&str; 9] = [
-    "MODE", "STACK", "WIDTH", "RANGE", "WT POS", "WARP 1", "WARP 2", "START", "SPAN",
-];
+/// Options of oscillator `o` as its params stand: a warp slot's source only while it is a cross-mod warp and its
+/// FM type only while it is FM; pitch-bend tracking only for an untracked sample, granular or spectral source;
+/// ratio source and RATIO only in Ratio mode.
+pub fn option_rows(p: &OscParams, o: usize) -> Vec<Row> {
+    let id = |k| opt_id(o, k);
+    let mut rows = Vec::new();
+    for (slot, mode) in [p.warp1_mode, p.warp2_mode].into_iter().enumerate() {
+        let k = slot as u32;
+        if is_cross_mod(mode) {
+            rows.push(select(id(K_SRC1 + k), 9 + 2 * slot as u8, 2 + o.min(2) as u8));
+        }
+        if mode == WarpMode::FmFromOther {
+            rows.push(select(id(K_FM1 + k), 10 + 2 * slot as u8, 5));
+        }
+    }
+    rows.push(select(id(K_PHASE_MEM), 13, 6));
+    rows.push(toggle(id(K_PHASE_LEGATO), 14));
+    rows.push(toggle(id(K_PITCH_TRACK), 15));
+    let sample_type = matches!(p.mode, OscMode::Sample | OscMode::Granular | OscMode::Spectral);
+    if !p.opts.pitch_track && sample_type {
+        rows.push(toggle(id(K_BEND_TRACK), 16));
+    }
+    rows.push(select(id(K_PITCH_MODE), 17, 7));
+    if p.opts.pitch_mode == PITCH_RATIO {
+        rows.push(select(id(K_RATIO_SRC), 18, 8));
+        rows.push(knob(id(K_RATIO), 19));
+    }
+    rows
+}
 
 impl crate::BassSynthEngine {
     /// OSC "Init Module": every parameter of oscillator `o` but its enable back to the default, and the matrix rows
@@ -349,14 +458,17 @@ impl crate::BassSynthEngine {
         self.osc_mods_clear(o)
     }
 
-    /// Unison settings panel of oscillator `o` into `out` as (param id, `UNISON_ROW_LABELS` index) pairs; returns
-    /// the number of pairs.
-    pub fn osc_unison_view(&self, o: usize, out: &mut [f32]) -> usize {
-        let rows = unison_rows(o.min(2), self.osc_plays_sample(o.min(2)));
-        let n = rows.len().min(out.len() / 2);
-        for (k, &(id, label)) in rows.iter().take(n).enumerate() {
-            out[2 * k] = id as f32;
-            out[2 * k + 1] = label as f32;
+    /// Settings panel `panel` (`PANEL_*`) of oscillator `o` into `out` as `Row`s of `ROW_FIELDS` numbers; returns
+    /// the number of rows.
+    pub fn osc_panel_view(&self, o: usize, panel: u32, out: &mut [f32]) -> usize {
+        let o = o.min(2);
+        let rows = match panel {
+            PANEL_UNISON => unison_rows(o, self.osc_plays_sample(o)),
+            _ => option_rows(&self.osc_params[o], o),
+        };
+        let n = rows.len().min(out.len() / ROW_FIELDS);
+        for (r, dst) in rows.iter().zip(out.chunks_exact_mut(ROW_FIELDS)).take(n) {
+            dst.copy_from_slice(&[r.id as f32, r.label as f32, r.widget as f32, r.list as f32]);
         }
         n
     }
@@ -602,16 +714,15 @@ mod tests {
     #[test]
     fn unison_panel_lists_mode_stack_width_range_and_spreads() {
         let rows = unison_rows(1, false);
-        let labels: Vec<&str> = rows.iter().map(|r| UNISON_ROW_LABELS[r.1 as usize]).collect();
+        let labels: Vec<&str> = rows.iter().map(|r| ROW_LABELS[r.label as usize]).collect();
         assert_eq!(
             labels,
             ["MODE", "STACK", "WIDTH", "RANGE", "WT POS", "WARP 1", "WARP 2"]
         );
         let table = crate::param_meta::param_table();
         let name = |id| table.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap();
-        let ids: Vec<u32> = rows.iter().map(|r| r.0).collect();
         assert_eq!(
-            ids.iter().map(|&id| name(id)).collect::<Vec<_>>(),
+            rows.iter().map(|r| name(r.id)).collect::<Vec<_>>(),
             [
                 "OSC B Unison Mode",
                 "OSC B Unison Stack",
@@ -622,9 +733,77 @@ mod tests {
                 "OSC B Unison Warp 2"
             ]
         );
+        assert_eq!(
+            (ROW_LISTS[rows[0].list as usize], ROW_LISTS[rows[1].list as usize]),
+            ("UNISON_MODE", "UNISON_STACK")
+        );
         let s = unison_rows(2, true);
         assert_eq!(s.len(), 9);
-        assert_eq!(name(s[8].0), "OSC C Unison Span");
+        assert_eq!(name(s[8].id), "OSC C Unison Span");
+    }
+
+    /// Every menu row offers exactly the values its param takes, every switch is a bool param.
+    fn check_rows(rows: &[Row]) {
+        use crate::labels::LISTS;
+        for r in rows {
+            let m = crate::param_meta::meta(r.id).unwrap();
+            match r.widget {
+                W_SELECT => {
+                    let key = ROW_LISTS[r.list as usize];
+                    let list = LISTS.iter().find(|l| l.key == key).unwrap();
+                    assert_eq!(m.max as usize + 1, list.labels.len(), "{} {key}", m.name);
+                }
+                W_TOGGLE => assert_eq!(m.kind, crate::param_meta::Kind::Bool, "{}", m.name),
+                _ => assert_eq!(m.kind, crate::param_meta::Kind::Float, "{}", m.name),
+            }
+        }
+    }
+
+    #[test]
+    fn option_rows_follow_the_warp_modes_tracking_and_pitch_mode() {
+        let mut p = OscParams::default();
+        let labels = |p: &OscParams, o| {
+            option_rows(p, o)
+                .iter()
+                .map(|r| ROW_LABELS[r.label as usize])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(&p, 0),
+            ["PHASE MEMORY", "PHASE LEGATO", "PITCH TRACKING", "OCT / SEM MODE"]
+        );
+        p.warp1_mode = WarpMode::FmFromOther;
+        p.warp2_mode = WarpMode::PdFromOther;
+        p.mode = OscMode::Granular;
+        p.opts.pitch_track = false;
+        p.opts.pitch_mode = PITCH_RATIO;
+        let rows = option_rows(&p, 2);
+        assert_eq!(
+            labels(&p, 2),
+            [
+                "WARP 1 SOURCE",
+                "WARP 1 FM TYPE",
+                "WARP 2 SOURCE",
+                "PHASE MEMORY",
+                "PHASE LEGATO",
+                "PITCH TRACKING",
+                "PITCH BEND TRACKING",
+                "OCT / SEM MODE",
+                "RATIO SOURCE",
+                "RATIO"
+            ]
+        );
+        assert_eq!(rows[0].id, opt_id(2, K_SRC1));
+        assert_eq!(ROW_LISTS[rows[0].list as usize], "XMOD_SOURCE_C");
+        check_rows(&rows);
+        for o in 0..3 {
+            check_rows(&unison_rows(o, true));
+        }
+        p.mode = OscMode::Wavetable;
+        assert!(
+            !labels(&p, 0).contains(&"PITCH BEND TRACKING"),
+            "wavetables always follow the bend"
+        );
     }
 
     fn engine(setup: &[(u32, f32)]) -> BassSynthEngine {
@@ -817,13 +996,16 @@ mod tests {
     }
 
     #[test]
-    fn unison_view_lists_start_and_span_for_sample_sources() {
+    fn panel_view_lists_start_and_span_for_sample_sources() {
         let mut e = engine(&[]);
-        let mut buf = [0.0_f32; 32];
-        assert_eq!(e.osc_unison_view(0, &mut buf), 7);
-        assert_eq!((buf[0], buf[1]), (2501.0, 0.0));
+        let mut buf = [0.0_f32; 64];
+        assert_eq!(e.osc_panel_view(0, PANEL_UNISON, &mut buf), 7);
+        assert_eq!(&buf[..4], &[2501.0, 0.0, W_SELECT as f32, 0.0]);
         e.set_param(101, 1.0);
-        assert_eq!(e.osc_unison_view(0, &mut buf), 9);
-        assert_eq!((buf[16], buf[17]), (2507.0, 8.0));
+        assert_eq!(e.osc_panel_view(0, PANEL_UNISON, &mut buf), 9);
+        assert_eq!(buf[8 * ROW_FIELDS], 2507.0);
+        e.set_param(113, 11.0);
+        assert_eq!(e.osc_panel_view(0, PANEL_OPTIONS, &mut buf), 6);
+        assert_eq!(buf[0], opt_id(0, K_SRC1) as f32);
     }
 }

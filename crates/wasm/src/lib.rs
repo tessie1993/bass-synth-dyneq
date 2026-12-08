@@ -878,9 +878,10 @@ mod tests {
     fn osc_unison_rows_and_init_module_through_the_exports() {
         unsafe {
             let e = engine_create(48_000.0);
-            let n = crate::tables::engine_osc_unison_rows(e, 1) as usize;
+            let n = crate::tables::engine_osc_panel_rows(e, 1, 0) as usize;
             assert_eq!(n, 7);
-            assert_eq!(&(&(*e).ext_pcm)[..4], &[2521.0, 0.0, 1811.0, 1.0]);
+            assert_eq!(&(&(*e).ext_pcm)[..8], &[2521.0, 0.0, 1.0, 0.0, 1811.0, 1.0, 1.0, 1.0]);
+            assert_eq!(crate::tables::engine_osc_panel_rows(e, 1, 1), 4);
             engine_set_param(e, 2522, 20.0);
             engine_set_param(e, 120, 1.0);
             crate::matrix::mod_osc_init(e, 1);
