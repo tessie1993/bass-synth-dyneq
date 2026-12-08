@@ -35,6 +35,7 @@ pub mod modulation;
 pub mod multisample;
 pub mod notice;
 pub mod osc;
+pub mod osc_opts;
 pub mod osc_source;
 pub mod param_meta;
 pub mod patch;
@@ -691,6 +692,8 @@ struct Voice {
     /// carries its envelopes on.
     fade: f32,
     fade_step: f32,
+    /// FILTER 1 / 2 output of the last sample, mono: what a cross-mod warp reads from a filter.
+    xmod_filt: [f32; 2],
 }
 
 impl Voice {
@@ -733,7 +736,22 @@ impl Voice {
             amp_slew: 0.0,
             fade: 1.0,
             fade_step: 0.0,
+            xmod_filt: [0.0; 2],
         }
+    }
+
+    /// Last output of every cross-mod source, in `osc_opts` source order, before LEVEL and PAN.
+    fn xmod_bus(&self) -> [f32; osc_opts::NUM_XSRC] {
+        let mono = |k: (f32, f32)| 0.5 * (k.0 + k.1);
+        [
+            self.oscs[0].last_mono,
+            self.oscs[1].last_mono,
+            self.oscs[2].last_mono,
+            mono(self.noise.key),
+            mono(self.sub.key),
+            self.xmod_filt[0],
+            self.xmod_filt[1],
+        ]
     }
 
     /// Start a fixed-time glide from `from` to `to`; jumps when the time is zero.
@@ -1042,7 +1060,7 @@ impl BassSynthEngine {
             td_hold: [0.0; NUM_MOD_SLOTS],
             glob_slew: [[f32::NAN; 2]; NUM_MOD_SLOTS],
             note_alt: true,
-            osc_params: [OscParams::default(); 3],
+            osc_params: osc_opts::default_osc_params(),
             sub_params: SubParams::default(),
             noise_params: NoiseParams::default(),
             noise_sample: NoiseSample::default(),
@@ -1299,8 +1317,24 @@ impl BassSynthEngine {
         self.noise_params.color = 0.5;
         self.noise_params.pan = 0.0;
         self.fx_mod_exact = false;
+        for (o, p) in self.osc_params.iter_mut().enumerate() {
+            p.opts = osc_opts::OscOpts::for_osc(o);
+        }
         if !self.mod_locked {
             self.mod_curves = [[ModCurve::default(); 2]; NUM_MOD_SLOTS];
+        }
+    }
+
+    /// An oscillator option (`osc_opts`); Per Voice phase memory captures the phases of the sounding note.
+    fn set_osc_opt(&mut self, id: u32, v: f32) {
+        let Some((o, k)) = osc_opts::opt_slot(id) else { return };
+        let was = self.osc_params[o].opts.phase_mem;
+        self.osc_params[o].opts.set(k, v);
+        let p = &mut self.osc_params[o];
+        if k == osc_opts::K_PHASE_MEM && p.opts.phase_mem == osc_opts::PHASE_PER_VOICE && was != p.opts.phase_mem {
+            if let Some(newest) = self.voices.get(self.newest_voice).filter(|v| v.active) {
+                p.opts.captured = osc_opts::capture_offsets(p.phase, &newest.oscs[o].phases());
+            }
         }
     }
 
@@ -1347,7 +1381,7 @@ impl BassSynthEngine {
         self.clear_instruments();
         self.velo_amp = 0.0;
         self.limit_same_note = false;
-        self.osc_params = [OscParams::default(); 3];
+        self.osc_params = osc_opts::default_osc_params();
         for (i, o) in self.osc_params.iter_mut().enumerate() {
             o.enabled = i == 0;
             o.mode = OscMode::from_u8(0);
@@ -1586,6 +1620,12 @@ impl BassSynthEngine {
         (i as f32 / (poly - 1).max(1) as f32).clamp(0.0, 1.0)
     }
 
+    /// Phase Memory start phases of OSC A-C for the next note (`osc_opts::note_phases`), from the newest voice.
+    fn osc_note_phases(&self) -> [Option<[f32; osc::MAX_UNISON]>; 3] {
+        let prev = self.voices.get(self.newest_voice);
+        core::array::from_fn(|i| osc_opts::note_phases(&self.osc_params[i], prev.map(|v| v.oscs[i].phases())))
+    }
+
     fn trigger_note_on(&mut self, note: u8, velocity: f32) {
         // A note from silence starts at the controllers' set values
         if !self.voices.iter().any(|v| v.active) {
@@ -1615,6 +1655,7 @@ impl BassSynthEngine {
 
             let prev = self.last_note_midi.replace(target_midi);
             self.note_alt = !self.note_alt;
+            let starts = self.osc_note_phases();
             let v = &mut self.voices[0];
             let was_active = v.active;
             let overlap = v.active && v.held;
@@ -1659,7 +1700,11 @@ impl BassSynthEngine {
             }
             if !legato {
                 for i in 0..3 {
-                    v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
+                    let keep = osc_opts::keep_phase(&self.osc_params[i].opts, was_active, self.legato);
+                    v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, keep);
+                    if let Some(p) = starts[i] {
+                        v.oscs[i].set_phases(p);
+                    }
                 }
                 // A sounding voice keeps its sub phase, as the oscillators do: a reset would click
                 if !was_active {
@@ -1718,6 +1763,7 @@ impl BassSynthEngine {
         let glide = self.porta_always || self.voices.iter().any(|v| v.active && v.held);
         // A FREE MONO LFO ignores note timing while any other voice sounds: DELAY and RISE do not restart
         let sounding = self.voices.iter().enumerate().any(|(j, o)| j != slot && o.active);
+        let starts = self.osc_note_phases();
         // A sounding voice is never cut or restarted in place: it fades out in the steal pool
         let stolen = self.voices[slot].active;
         if stolen {
@@ -1754,7 +1800,11 @@ impl BassSynthEngine {
             v.mod_slew = slew;
         }
         for i in 0..3 {
-            v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
+            let keep = osc_opts::keep_phase(&self.osc_params[i].opts, was_active, self.legato);
+            v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, keep);
+            if let Some(p) = starts[i] {
+                v.oscs[i].set_phases(p);
+            }
         }
         v.sub.note_on();
         v.noise.note_on();
@@ -2208,7 +2258,7 @@ impl BassSynthEngine {
         let dc_a = 1.0 - (-core::f64::consts::TAU * DC_SERVO_POLE_HZ / sr as f64).exp();
         let dc_k = core::f64::consts::TAU * DC_SERVO_HZ / sr as f64;
         let mut blk_peak = 0.0_f32;
-        let x_taps = osc::cross_mod_taps(&osc_base);
+        let x_taps = osc_opts::xmod_taps(&osc_base);
 
         for s in 0..frames {
             if !self.tail_render {
@@ -2966,61 +3016,39 @@ impl BassSynthEngine {
                 }
                 for (k, o) in v.oscs.iter_mut().enumerate() {
                     o.key_tap = sc_taps & (1 << (sidechain::SRC_OSC_A as usize + k)) != 0;
-                    o.mod_tap = x_taps[k];
+                    o.mod_tap = x_taps & (1 << k) != 0;
                     o.ms_slot = k as u8;
                     (o.ms.key, o.ms.vel, o.ms.held) = (v.note, v.velocity, v.held);
                 }
-                v.sub.key_tap = sc_taps & (1 << sidechain::SRC_SUB) != 0;
-                v.noise.key_tap = sc_taps & (1 << sidechain::SRC_NOISE) != 0;
+                v.sub.key_tap = sc_taps & (1 << sidechain::SRC_SUB) != 0 || x_taps & (1 << osc_opts::XSRC_SUB) != 0;
+                v.noise.key_tap =
+                    sc_taps & (1 << sidechain::SRC_NOISE) != 0 || x_taps & (1 << osc_opts::XSRC_NOISE) != 0;
 
                 let tuned = v.current_midi + self.tuning.offset(v.current_midi);
                 let base_freq = midi_to_hz(tuned + self.pitch_bend_st + mt.pitch_st);
-                // B reads A one sample late (A is rendered after it); A and C read this sample's B
-                let prev_a = v.oscs[0].last_mono;
-
-                let (ob_l, ob_r) = v.oscs[1].process_sample(
-                    &osc_p[1],
-                    base_freq,
-                    mt.osc_pitch_st[1],
-                    mt.osc_wt[1],
-                    mt.osc_w1[1],
-                    mt.osc_w2[1],
-                    mt.osc_level[1],
-                    prev_a,
-                    &self.wt_lib,
-                    &self.sample_lib,
-                    sr,
-                    &mut self.rng,
-                );
-                let cur_b = v.oscs[1].last_mono;
-                let (oa_l, oa_r) = v.oscs[0].process_sample(
-                    &osc_p[0],
-                    base_freq,
-                    mt.osc_pitch_st[0],
-                    mt.osc_wt[0],
-                    mt.osc_w1[0],
-                    mt.osc_w2[0],
-                    mt.osc_level[0],
-                    cur_b,
-                    &self.wt_lib,
-                    &self.sample_lib,
-                    sr,
-                    &mut self.rng,
-                );
-                let (oc_l, oc_r) = v.oscs[2].process_sample(
-                    &osc_p[2],
-                    base_freq,
-                    mt.osc_pitch_st[2],
-                    mt.osc_wt[2],
-                    mt.osc_w1[2],
-                    mt.osc_w2[2],
-                    mt.osc_level[2],
-                    cur_b,
-                    &self.wt_lib,
-                    &self.sample_lib,
-                    sr,
-                    &mut self.rng,
-                );
+                let bases: [f32; 3] =
+                    core::array::from_fn(|k| osc_opts::base_freq(&osc_p[k], tuned, self.pitch_bend_st, mt.pitch_st));
+                let pitch_off = osc_opts::pitch_offsets(osc_p, &bases, &mt.osc_pitch_st);
+                // B, then A, then C: a source rendered earlier this sample is read now, any other one sample late
+                let mut osc_out = [(0.0_f32, 0.0_f32); 3];
+                for k in [1, 0, 2] {
+                    let xm = osc_opts::slot_inputs(&osc_p[k].opts, &v.xmod_bus());
+                    osc_out[k] = v.oscs[k].process_sample_x(
+                        &osc_p[k],
+                        bases[k],
+                        mt.osc_pitch_st[k] + pitch_off[k],
+                        mt.osc_wt[k],
+                        mt.osc_w1[k],
+                        mt.osc_w2[k],
+                        mt.osc_level[k],
+                        xm,
+                        &self.wt_lib,
+                        &self.sample_lib,
+                        sr,
+                        &mut self.rng,
+                    );
+                }
+                let [(oa_l, oa_r), (ob_l, ob_r), (oc_l, oc_r)] = osc_out;
                 let (sub_l, sub_r) = v.sub.process_sample(sub_p, base_freq, 0.0, sr);
                 let (noi_l, noi_r) = v.noise.process_sample(noise_p, &self.noise_sample, sr, &mut self.rng);
 
@@ -3107,6 +3135,7 @@ impl BassSynthEngine {
                     sr,
                 );
                 let f2_key = (pf2_l, pf2_r);
+                v.xmod_filt = [0.5 * (f1_key.0 + f1_key.1), 0.5 * (f2_key.0 + f2_key.1)];
                 let f2_gain = mixer::fader_offset(mix_g.filter[1], mt.f_level_db[1], mixer::FILTER_LEVEL_MIN_DB, 12.0);
                 let (pf2_l, pf2_r) = (pf2_l * f2_gain, pf2_r * f2_gain);
                 let filter_outs = [(pf1_l, pf1_r, !self.filter_series), (pf2_l, pf2_r, true)];
@@ -3665,6 +3694,7 @@ impl BassSynthEngine {
                 let (o, k) = multisample::param_slot(id);
                 self.osc_params[o].ms.set(k, v);
             }
+            osc_opts::OPT_BASE..=osc_opts::OPT_END => self.set_osc_opt(id, v),
             2500..=2559 => {
                 let o = &mut self.osc_params[((id - 2500) / 20) as usize];
                 match (id - 2500) % 20 {
@@ -4210,6 +4240,10 @@ impl BassSynthEngine {
                 let (o, k) = multisample::param_slot(id);
                 self.osc_params[o].ms.get(k)
             }
+            osc_opts::OPT_BASE..=osc_opts::OPT_END => match osc_opts::opt_slot(id) {
+                Some((o, k)) => self.osc_params[o].opts.get(k),
+                None => 0.0,
+            },
             2500..=2559 => {
                 let o = &self.osc_params[((id - 2500) / 20) as usize];
                 match (id - 2500) % 20 {

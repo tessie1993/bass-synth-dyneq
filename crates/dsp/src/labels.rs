@@ -85,6 +85,15 @@ pub const SC_AUDIO_SOURCE: [&str; 13] = [
 pub const UNISON_STACK: [&str; 9] = [
     "Stack Off", "12 (1x)", "12 (2x)", "12 (3x)", "12+7 (1x)", "12+7 (2x)", "12+7 (3x)", "Center-12", "Center-24",
 ];
+pub const UNISON_MODE: [&str; 5] = ["Linear", "Super", "Exp", "Inv", "Random"];
+/// Cross-mod sources per oscillator: its own entry is Self.
+pub const XMOD_SOURCE_A: [&str; 7] = ["Self", "OSC B", "OSC C", "Noise", "Sub", "Filter 1", "Filter 2"];
+pub const XMOD_SOURCE_B: [&str; 7] = ["OSC A", "Self", "OSC C", "Noise", "Sub", "Filter 1", "Filter 2"];
+pub const XMOD_SOURCE_C: [&str; 7] = ["OSC A", "OSC B", "Self", "Noise", "Sub", "Filter 1", "Filter 2"];
+pub const FM_TYPE: [&str; 3] = ["Linear", "Thru-Zero", "Exp"];
+pub const PHASE_MEMORY: [&str; 3] = ["All Voices", "Contiguous", "Per Voice"];
+pub const PITCH_MODE: [&str; 3] = ["Semitones", "Harmonics", "Ratio"];
+pub const RATIO_SOURCE: [&str; 3] = ["OSC A", "OSC B", "OSC C"];
 pub const FX_SPLIT: [&str; 5] = [
     "All", "Highs", "Lows", "Mid", "Side",
 ];
@@ -208,6 +217,15 @@ pub const LISTS: &[LabelList] = &[
     list("SC_TARGET", 0, &SC_TARGET),
     list("SC_AUDIO_SOURCE", 0, &SC_AUDIO_SOURCE),
     list("UNISON_STACK", 1810, &UNISON_STACK),
+    list("UNISON_MODE", 2501, &UNISON_MODE),
+    list("UNISON_ROW", 0, &crate::osc_opts::UNISON_ROW_LABELS),
+    list("XMOD_SOURCE_A", 6200, &XMOD_SOURCE_A),
+    list("XMOD_SOURCE_B", 6211, &XMOD_SOURCE_B),
+    list("XMOD_SOURCE_C", 6222, &XMOD_SOURCE_C),
+    list("FM_TYPE", 6202, &FM_TYPE),
+    list("PHASE_MEMORY", 6204, &PHASE_MEMORY),
+    list("PITCH_MODE", 6208, &PITCH_MODE),
+    list("RATIO_SOURCE", 6209, &RATIO_SOURCE),
     list("FX_SPLIT", 1420, &FX_SPLIT),
     list("EQ_FILTER_TYPE", 501, &EQ_FILTER_TYPE),
     list("EQ_SOURCE_PROFILE", 0, &EQ_SOURCE_PROFILE),
@@ -345,6 +363,11 @@ mod tests {
         assert_eq!(labels("SEQ_ARP_LANE_TARGET").len(), crate::arp::LANE_TARGETS as usize);
         assert_eq!(labels("WT_BANK").len(), crate::osc_source::WT_FACTORY_BANKS as usize);
         assert_eq!(labels("EQ_BAND_CHANNEL").len(), 3);
+        assert_eq!(labels("UNISON_MODE").len(), crate::osc::NUM_UNISON_MODES as usize);
+        for (o, key) in ["XMOD_SOURCE_A", "XMOD_SOURCE_B", "XMOD_SOURCE_C"].into_iter().enumerate() {
+            assert_eq!(labels(key)[o], "Self");
+            assert_eq!(LISTS.iter().find(|l| l.key == key).unwrap().param, crate::osc_opts::opt_id(o, 0));
+        }
     }
 
     #[test]
