@@ -2,7 +2,7 @@
 //! (`engine_params_snapshot`) plus, per param, the value a control was just set to until the engine has answered.
 
 use crate::snapshot::{
-    H_COUNT, H_GRAPHS, H_LEARN, H_LOCKS, H_MAGIC, H_PRESET, H_REDO, H_SLOT, H_UNDO, SNAP_HEAD, SNAP_MAGIC,
+    H_COUNT, H_DIRTY, H_GRAPHS, H_LEARN, H_LOCKS, H_MAGIC, H_PRESET, H_REDO, H_SLOT, H_UNDO, SNAP_HEAD, SNAP_MAGIC,
 };
 use bass_synth_dsp::history::param_ids;
 use bass_synth_dsp::param_meta::meta;
@@ -167,6 +167,12 @@ pub unsafe extern "C" fn ui_active_slot(m: *const UiModel) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn ui_preset_index(m: *const UiModel) -> u32 {
     (&*m).head[H_PRESET] as u32
+}
+
+/// 1 when the sound differs from the loaded preset.
+#[no_mangle]
+pub unsafe extern "C" fn ui_preset_edited(m: *const UiModel) -> u32 {
+    (&*m).head[H_DIRTY] as u32
 }
 
 /// The param waiting for a MIDI CC, or -1.
