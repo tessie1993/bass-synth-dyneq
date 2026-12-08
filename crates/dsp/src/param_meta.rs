@@ -200,6 +200,8 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (110, "Reverb Lo Cut", "%", false, Float),
     (111, "Reverb Hi Cut", "%", false, Float),
     (112, "Reverb Pre-Delay", "ms", false, Float),
+    (113, "Reverb Type", "", false, Enum),
+    (114, "Reverb Decay", "s", true, Float),
     (116, "FX EQ Low Type", "", false, Enum),
     (117, "FX EQ Low Q", "", true, Float),
     (118, "FX EQ High Type", "", false, Enum),
