@@ -3,6 +3,7 @@ members = [
     "crates/dsp",
     "crates/wasm",
     "crates/formats",
+    "crates/rec",
 ]
 resolver = "2"
 

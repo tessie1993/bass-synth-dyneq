@@ -267,6 +267,10 @@ pub fn fx_readout(m: &ParamMeta, v: f32, out: &mut String) {
         (274 | 287, _) if x <= 25.0 => out.push_str("OFF"),
         (274 | 287 | 2101 | 2138 | 2139, _) | (_, sc::F_LP | sc::F_HP) => hz_short(x, out),
         (2073 | 2117 | 1475 | 2119, _) => fixed(x, 2, out),
+        (2114, _) => {
+            fixed(x, if x < 10.0 { 2 } else { 1 }, out);
+            out.push('s');
+        }
         (2098 | 2099, _) | (_, sc::F_SMOOTH) => {
             fixed(x, 1, out);
             out.push_str("ms");

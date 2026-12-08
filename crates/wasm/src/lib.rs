@@ -21,6 +21,7 @@ use bass_synth_dsp::BassSynthEngine;
 mod capture;
 mod eq_areas;
 mod matrix;
+mod mod_assign;
 mod notices;
 mod rules;
 mod tables;

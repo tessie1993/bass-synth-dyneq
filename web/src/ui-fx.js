@@ -14,6 +14,7 @@ const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
 const FXUI_DIVS = engineLabels('FX_DELAY_DIV');
 const FXUI_PRE_DIVS = engineLabels('FX_PRE_DELAY_DIV');
 const FXUI_RATE_DIVS = engineLabels('FX_RATE_DIV');
+const FXUI_REV_TYPES = engineLabels('FX_REVERB_TYPE');
 // Readout of an FX knob, from the engine (fx_readout)
 const fxuiFmt = (engine, id) => (v) => engine.ruleText('fx_readout', id, v);
 // fx_rack_param kinds
@@ -119,6 +120,8 @@ const FXUI_MODULES = [
   {
     name: 'REVERB', color: '#b25efc', mix: 1459,
     ctl: [
+      ['s', 2113, FXUI_REV_TYPES, 'TYPE'],
+      ['k', 2114, 'DECAY', (g) => g(2113) >= 0.5],
       ['k', 2110, 'LO CUT'],
       ['k', 2111, 'HI CUT'],
       ['k', 1456, 'SIZE'],
