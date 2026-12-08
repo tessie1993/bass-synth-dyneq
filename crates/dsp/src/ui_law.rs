@@ -258,7 +258,7 @@ pub fn fx_readout(m: &ParamMeta, v: f32, out: &mut String) {
         (2143, _) => {
             let _ = write!(out, "{}{}", round_up(x.abs() * 100.0), if x < 0.0 { 'L' } else { 'R' });
         }
-        (1462, _) => {
+        (1462 | 2172 | 2173, _) => {
             fixed(x, 1, out);
             out.push_str(":1");
         }

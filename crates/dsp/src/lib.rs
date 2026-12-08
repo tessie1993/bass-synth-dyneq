@@ -169,10 +169,8 @@ const KS_FILT: usize = KS_NOISE + 2;
 const KS_SUSTAIN: usize = KS_FILT + 8;
 const KS_MIX: usize = KS_SUSTAIN + NUM_ENVS;
 const KS_FX: usize = KS_MIX + mixer::MIX_GAIN_COUNT;
-/// FX mixes, bus sends and levels by param id; the module levels follow them.
-const FX_KNOBS: [u32; 14] = [
-    273, 276, 279, 286, 1443, 1449, 1454, 1459, 1483, 2058, 2059, 2060, 2061, 2062,
-];
+/// FX knobs by param id (`fx::SMOOTHED_KNOBS`); the module levels follow them.
+const FX_KNOBS: &[u32] = &fx::SMOOTHED_KNOBS;
 const KS_FX_N: usize = FX_KNOBS.len() + fx::FX_MODULES;
 const KS_COUNT: usize = KS_FX + KS_FX_N;
 
@@ -1048,7 +1046,8 @@ impl BassSynthEngine {
             voices: (0..MAX_VOICES).map(Voice::new).collect(),
             steal_tails: (0..STEAL_TAILS).map(|i| Voice::new(MAX_VOICES + i)).collect(),
             knobs: core::array::from_fn(|i| {
-                let cutoff = (KS_FILT..KS_SUSTAIN).contains(&i) && (i - KS_FILT) % 4 == 0;
+                let cutoff = ((KS_FILT..KS_SUSTAIN).contains(&i) && (i - KS_FILT) % 4 == 0)
+                    || ((KS_FX..KS_FX + FX_KNOBS.len()).contains(&i) && fx::smoothed_knob_is_hz(FX_KNOBS[i - KS_FX]));
                 Smoother::new(if cutoff { Ramp::Exp } else { Ramp::Linear }, 0.0)
             }),
             knob_snap: true,
@@ -1105,12 +1104,14 @@ impl BassSynthEngine {
         self.init_sound();
         // Presets were voiced on the earlier envelope: same times, nearest curves
         let mut old_envs = envelope::LegacyEnvs::factory_init();
+        // FX divisions and mixes were stored in the lists and laws the rack had before
         for &(id, v) in params {
             if !old_envs.take(id, v) {
-                self.set_param(id, v);
+                self.set_param(id, fx::sync::legacy_division(id, v).unwrap_or(v));
             }
         }
         old_envs.apply(&mut self.env_params, self.mono_mode);
+        self.fx_params.upgrade_mix_law(self.fx_params.legacy_mix_modules_on());
         if !self.mod_locked {
             for (slot, md) in self.mod_slots.iter_mut().zip(mods) {
                 *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);

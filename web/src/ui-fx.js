@@ -15,6 +15,8 @@ const FXUI_DIVS = engineLabels('FX_DELAY_DIV');
 const FXUI_PRE_DIVS = engineLabels('FX_PRE_DELAY_DIV');
 const FXUI_RATE_DIVS = engineLabels('FX_RATE_DIV');
 const FXUI_REV_TYPES = engineLabels('FX_REVERB_TYPE');
+const FXUI_COMP_MODES = engineLabels('FX_COMP_MODE');
+const FXUI_MB_MODES = engineLabels('FX_MULTIBAND_MODE');
 // Readout of an FX knob, from the engine (fx_readout)
 const fxuiFmt = (engine, id) => (v) => engine.ruleText('fx_readout', id, v);
 // fx_rack_param kinds
@@ -54,6 +56,10 @@ const FXUI_MODULES = [
   {
     name: 'COMPRESSOR · MULTIBAND', color: '#75c240', mix: 281, disp: 'ott',
     ctl: [
+      ['s', 2170, FXUI_MB_MODES, 'MODE'],
+      ['k', 2171, 'THRESH', (g) => g(2170) >= 0.5],
+      ['k', 2172, 'DOWN', (g) => g(2170) >= 0.5],
+      ['k', 2173, 'UP', (g) => g(2170) >= 0.5],
       ['k', 282, 'TIME'],
       ['k', 2080, 'X-LOW'],
       ['k', 2081, 'X-HIGH'],
@@ -135,9 +141,11 @@ const FXUI_MODULES = [
   {
     name: 'COMPRESSOR', color: '#75c240', mix: 2062, disp: 'comp',
     ctl: [
+      ['s', 2167, FXUI_COMP_MODES, 'MODE'],
       ['k', 1461, 'THRESH'],
-      ['k', 1462, 'RATIO'],
-      ['k', 1463, 'ATTACK'],
+      ['k', 1462, 'RATIO', (g) => g(2167) < 1.5],
+      ['k', 2168, 'KNEE', (g) => g(2167) >= 0.5 && g(2167) < 1.5],
+      ['k', 1463, 'ATTACK', (g) => g(2167) < 1.5],
       ['k', 1464, 'RELEASE'],
       ['k', 1465, 'GAIN'],
       ['t', 2163, 'COMP MIX'],
@@ -299,8 +307,8 @@ const FXUI_DRAW = {
     g.beginPath();
     g.moveTo(px(-60), py(-60));
     g.lineTo(px(0), py(0));
-    g.moveTo(px(thr), 0);
-    g.lineTo(px(thr), h);
+    g.moveTo(px(Math.max(-60, thr)), 0);
+    g.lineTo(px(Math.max(-60, thr)), h);
     g.stroke();
     const curve = engine.fxCurve(FXUI_CURVE.COMP, Math.max(2, Math.min(1024, Math.ceil(cw / 2) + 1)));
     g.beginPath();
