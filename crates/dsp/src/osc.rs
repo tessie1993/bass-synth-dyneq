@@ -2844,6 +2844,12 @@ fn warp_svf(x: f32, s: &mut [f32; 2], fc: f32, sample_rate: f32, high: bool) -> 
     let v2 = s[1] + a2 * s[0] + a3 * v3;
     s[0] = 2.0 * v1 - s[0];
     s[1] = 2.0 * v2 - s[1];
+    // after silence the states would decay into subnormals and stay there, each sample many times slower
+    for v in s.iter_mut() {
+        if v.abs() < 1e-20 {
+            *v = 0.0;
+        }
+    }
     if high {
         x - k * v1 - v2
     } else {
@@ -4138,6 +4144,22 @@ mod osc_panel_tests {
                 rel_diff(&fresh[at + 1500..], &out[at + 1500..]) < 1e-4,
                 "{name}: lands on the last modes"
             );
+        }
+    }
+
+    #[test]
+    fn warp_filters_settle_to_zero_after_silence_without_subnormals() {
+        for (fc, high) in [(30.0, false), (440.0, false), (8000.0, true)] {
+            let mut s = [0.0_f32; 2];
+            for i in 0..200_000 {
+                let x = if i < 4800 { (i as f32 * 0.05).sin() } else { 0.0 };
+                warp_svf(x, &mut s, fc, SR, high);
+                assert!(
+                    !s.iter().any(|v| v.is_subnormal()),
+                    "{fc} Hz: subnormal state {s:?} at {i}"
+                );
+            }
+            assert_eq!(s, [0.0; 2], "{fc} Hz");
         }
     }
 
