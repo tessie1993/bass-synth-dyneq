@@ -1,8 +1,6 @@
 // Page-side names for parameter ids and options, plus the shared knob widget. Nothing here is the source of truth:
 // Ids, option labels and metadata come from the engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
 
-import { UI_THEME } from './ui-theme.js';
-
 // Id sets, option label lists and record layouts are filled from the engine tables by installEngineTables(),
 // before any UI mounts.
 const _pmIdSets = {};
@@ -109,12 +107,12 @@ export const UNISON_STACK_NAMES = engineLabels('UNISON_STACK');
 
 export let MOD_SLOT_COUNT = 0;
 
-const _ENV_C = UI_THEME.srcEnv;
-const _LFO_C = UI_THEME.srcLfo;
-const _MAC_C = UI_THEME.srcMacro;
-const _KEY_C = UI_THEME.srcKey;
-const _EQ_C = UI_THEME.srcEq;
-const _OSC_C = UI_THEME.srcOsc;
+const _ENV_C = '#f2a33a';
+const _LFO_C = '#2ba6e1';
+const _MAC_C = '#c77dff';
+const _KEY_C = '#ff6b8b';
+const _EQ_C = '#4fd1a5';
+const _OSC_C = '#e8d35a';
 export const MOD_SOURCE_COLORS = Object.freeze([
   _LFO_C, _ENV_C, _ENV_C, _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C, _KEY_C, _KEY_C,
   _ENV_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _LFO_C, _MAC_C, _MAC_C, _MAC_C, _MAC_C,
@@ -190,13 +188,13 @@ export function registerModKnob(id, inst) {
 export const EQ_FILTER_TYPE_NAMES = engineLabels('EQ_FILTER_TYPE');
 
 export const EQ_BAND_COLORS = Object.freeze([
-  UI_THEME.band1,
-  UI_THEME.band2,
-  UI_THEME.band3,
-  UI_THEME.band4,
-  UI_THEME.band5,
-  UI_THEME.band6,
-  UI_THEME.band7,
+  '#8f6ce0',
+  '#4f7be6',
+  '#2fa3c4',
+  '#3ca668',
+  '#89b842',
+  '#c99c3c',
+  '#cf5955',
 ]);
 
 // Actions of engine_eq_action, by name
@@ -373,28 +371,7 @@ export function modDestName(id) {
 
 // Shared rotary knob: pointer capture, double-tap reset, Shift fine-drag. A knob bound to a param (paramId) is a
 // modulation destination when the engine says so: ring, depth handle and menu come from mod-assign.js.
-// Shared knob cap gradients; stop colours come from the stylesheet (.knob-def-*)
-function ensureKnobDefs() {
-  if (document.getElementById('knob-defs')) return;
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(svgNS, 'svg');
-  svg.id = 'knob-defs';
-  svg.setAttribute('width', '0');
-  svg.setAttribute('height', '0');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.style.position = 'absolute';
-  svg.innerHTML =
-    '<defs><radialGradient id="knob-cap-fill" cx=".5" cy=".55" r=".6" fx=".34" fy=".24">' +
-    '<stop offset="0" class="knob-def-cap0"/><stop offset=".1" class="knob-def-cap1"/>' +
-    '<stop offset=".55" class="knob-def-cap2"/><stop offset="1" class="knob-def-cap3"/></radialGradient>' +
-    '<linearGradient id="knob-cap-rim" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0" class="knob-def-rim0"/><stop offset=".35" class="knob-def-rim1"/>' +
-    '<stop offset=".6" class="knob-def-rim2"/><stop offset="1" class="knob-def-rim3"/></linearGradient></defs>';
-  document.body.appendChild(svg);
-}
-
 export function createKnob(container, opts) {
-  ensureKnobDefs();
   const options = opts || {};
   // Bound to a param (paramId), range, curve and readout come from the engine; otherwise the value is a 0..1 position
   const meta = PARAM_META[options.paramId] || null;
@@ -492,7 +469,7 @@ export function createKnob(container, opts) {
 
   const pointer = document.createElementNS(svgNS, 'line');
   pointer.setAttribute('class', 'knob-pointer');
-  pointer.setAttribute('stroke', UI_THEME.ink);
+  pointer.setAttribute('stroke', '#eefdff');
   pointer.setAttribute('stroke-width', '2.4');
   pointer.setAttribute('stroke-linecap', 'round');
 
