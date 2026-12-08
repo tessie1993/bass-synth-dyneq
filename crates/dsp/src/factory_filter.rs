@@ -153,7 +153,7 @@ pub const FILTER_PRESETS: &[FilterPreset] = &[
     FilterPreset { name: "Soft High-Pass", category: "Clean", params: &[(1, 24.0), (2, 250.0), (3, 0.1), (4, 0.0), (5, 0.0), (6, 1.0), (7, 0.3)], env: None, lfo: None },
     FilterPreset { name: "Steep High-Pass", category: "Clean", params: &[(1, 25.0), (2, 600.0), (3, 0.25), (4, 0.0), (5, 0.0), (6, 1.0), (7, 0.5)], env: None, lfo: None },
     FilterPreset { name: "Narrow Band", category: "Clean", params: &[(1, 35.0), (2, 1000.0), (3, 0.6), (4, 0.1), (5, 0.4), (6, 1.0), (7, 0.5)], env: None, lfo: None },
-    FilterPreset { name: "Acid Squelch", category: "Acid", params: &[(1, 83.0), (2, 300.0), (3, 0.88), (4, 0.5), (5, 0.1), (6, 1.0), (7, 0.4)], env: Some(FilterEnv { a: 1.0, d: 180.0, s: 0.0, r: 120.0, amount: 0.45 }), lfo: None },
+    FilterPreset { name: "Acid Squelch", category: "Acid", params: &[(1, 83.0), (2, 260.0), (3, 0.93), (4, 0.5), (5, 0.1), (6, 1.0), (7, 0.4)], env: Some(FilterEnv { a: 1.0, d: 320.0, s: 0.0, r: 160.0, amount: 0.7 }), lfo: None },
     FilterPreset { name: "Acid Pluck", category: "Acid", params: &[(1, 83.0), (2, 250.0), (3, 0.75), (4, 0.35), (5, 0.2), (6, 1.0), (7, 0.5)], env: Some(FilterEnv { a: 1.0, d: 90.0, s: 0.0, r: 60.0, amount: 0.55 }), lfo: None },
     FilterPreset { name: "Acid Slow Decay", category: "Acid", params: &[(1, 83.0), (2, 350.0), (3, 0.8), (4, 0.4), (5, 0.05), (6, 1.0), (7, 0.35)], env: Some(FilterEnv { a: 1.0, d: 600.0, s: 0.1, r: 300.0, amount: 0.35 }), lfo: None },
     FilterPreset { name: "Acid Bright", category: "Acid", params: &[(1, 83.0), (2, 900.0), (3, 0.7), (4, 0.3), (5, 0.1), (6, 1.0), (7, 0.5)], env: Some(FilterEnv { a: 1.0, d: 250.0, s: 0.2, r: 150.0, amount: 0.25 }), lfo: None },
