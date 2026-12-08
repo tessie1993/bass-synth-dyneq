@@ -1,10 +1,9 @@
-M 74 20 14
+M 75 19 14
 A OSC A · WarpMenu2 — warp mode "kFM_OSC" mapped to the nearest one
 A OSC A · UnisonWTPos — negative value mirrored (our control is one-sided)
 A OSC B · Pitch — pitch beyond ±12 semitones clamped
 A OSC B · SampleOsc1 · embedded_audio — embedded sample loaded into the user sample slot (long samples are cut)
 A OSC C · Octave — octave clamped to -4..4
-A NOISE · noiseSample — noise "Vinyl Crackle" replaced by our crackle noise
 A NOISE · RandomPhase — noise start phase is not adjustable here
 A FILTER 1 · Reso — resonance clamped to 0..0.98
 A FILTER 1 · LevelOut — level read with the effects' 40·log10(2v) dB law

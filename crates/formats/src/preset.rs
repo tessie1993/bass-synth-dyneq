@@ -36,6 +36,10 @@ pub(crate) mod fm {
         a.log2()
     }
 
+    pub fn ln(a: f64) -> f64 {
+        a.ln()
+    }
+
     pub fn floor(a: f64) -> f64 {
         a.floor()
     }

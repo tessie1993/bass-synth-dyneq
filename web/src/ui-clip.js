@@ -11,6 +11,7 @@ import {
 } from './seq-data.js';
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
 import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './params.js';
+import { setAssetHandler } from './asset-import.js';
 
 export function mountClipUi(ctx) {
   const {
@@ -946,6 +947,8 @@ export function mountClipUi(ctx) {
     save();
     say(`Imported ${n} notes` + (dropped ? `, ${dropped} beyond 4 bars / ${SEQ_ID.CLIP_NOTES} notes left out` : ''));
   }
+  // A MIDI file dropped on the page or picked with the other imports lands in the selected clip
+  setAssetHandler('midi', (bytes, name) => importMidi(bytes.buffer, name));
   expBtn.addEventListener('click', exportMidi);
   impBtn.addEventListener('click', () => midiFile.click());
   midiFile.addEventListener('change', () => {
