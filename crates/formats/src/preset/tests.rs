@@ -768,6 +768,7 @@ fn legacy_knob_laws_match_the_plugin_read_outs() {
     assert!(near(fxp::delay_ms(1.0), 501.0, 1e-12));
     assert!(near(fxp::comp_threshold_db(0.5), -18.06, 0.01));
     assert!(near(fxp::comp_threshold_db(0.25), -7.5, 0.05));
+    assert!(near(fxp::comp_threshold_db(0.999), -120.0, 1e-9));
     assert!(near(fxp::comp_ratio(0.25), 1.5, 1e-12));
     assert!(near(fxp::comp_ratio(0.75), 4.0, 1e-12));
     assert!(near(fxp::comp_attack_ms(0.5), 250.1, 1e-9));
@@ -779,10 +780,28 @@ fn legacy_knob_laws_match_the_plugin_read_outs() {
     assert_eq!(fxp::lfo_division(112.0 / 228.0), (4, None));
     assert_eq!(fxp::lfo_division(144.0 / 228.0), (7, None));
     assert!(fxp::lfo_division(1.0).1.unwrap().contains("fast"));
-    assert_eq!(fxp::delay_division(135.0 / 228.0), (3, true));
-    assert_eq!(fxp::delay_division(1.0), (5, false));
-    assert_eq!(fxp::fx_sync_division(156.0 / 228.0), (2, 1.0, true));
-    assert!(!fxp::fx_sync_division(164.0 / 228.0).2);
+    use bass_synth_dsp::fx::sync::SYNC_BEATS;
+    let beats = |d: usize| SYNC_BEATS[d] as f64;
+    let (d, exact) = fxp::delay_division(135.0 / 228.0);
+    assert!(exact && near(beats(d), 1.0, 1e-6));
+    let (d, exact) = fxp::delay_division(1.0);
+    assert!(exact && near(beats(d), 16.0, 1e-6));
+    assert_eq!(fxp::delay_division(0.0), (0, false));
+    for (step, want) in [
+        (156.0, 1.0),
+        (164.0, 0.75),
+        (171.0, 2.0 / 3.0),
+        (209.0, 0.1875),
+        (42.0, 32.0),
+    ] {
+        let (d, b, exact) = fxp::fx_sync_division(step / 228.0);
+        assert!(
+            exact && near(b, want, 1e-9) && near(beats(d), want, 1e-6),
+            "step {step}"
+        );
+    }
+    assert!(!fxp::fx_sync_division(12.0 / 228.0).2);
+    assert_eq!(fxp::fx_sync_division(0.0).0, SYNC_BEATS.len() - 1);
 }
 
 /// Notes that still name something unresolved; each needs a reason here.
@@ -790,6 +809,19 @@ const LEGACY_OPEN_NOTES: [(&str, &str); 1] = [(
     "remap curve is not decoded",
     "the drawn warp remap curves sit in blocks whose layout no public source establishes",
 )];
+
+#[test]
+fn legacy_import_marks_mixes_and_divisions_as_current() {
+    let Ok(Imported::Preset(m)) = import(&fixture("fixture.fxp"), Kind::Preset) else {
+        panic!()
+    };
+    let rev = 2000 + bass_synth_dsp::fx::X2_FX_REV as u32;
+    assert_eq!(m.get(rev), Some(bass_synth_dsp::fx::FX_REV as f64));
+    let mut e = BassSynthEngine::new(48_000.0);
+    assert!(e.import_patch(&patch_text(&m)));
+    assert!((e.get_param(286) as f64 - m.get(286).unwrap()).abs() < 1e-6);
+    assert_eq!(e.get_param(2092) as f64, m.get(2092).unwrap());
+}
 
 #[test]
 fn legacy_fixture_report_has_no_guesses() {

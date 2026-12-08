@@ -11,6 +11,8 @@ use super::value::{jclamp, js_num, js_num3, js_round, Map, Value};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use bass_synth_dsp::fx::sync::SYNC_BEATS;
+use bass_synth_dsp::fx::{FX_REV, RATE_MAX_HZ, X2_FX_REV};
 use bass_synth_dsp::modulation::{is_mod_dest, lfo_param_id, mod_slot_param_id, MOD_SLOT_OUTPUT_BASE};
 
 const LOW_PARAMS: usize = 0x3460;
@@ -495,14 +497,14 @@ const DELAY_SYNC_STEPS: [(usize, f64); 12] = [
     (197, 8.0),
     (218, 16.0),
 ];
-/// Our delay divisions in beats (`fx::DELAY_DIV_BEATS`).
-const OUR_DELAY_BEATS: [f64; 6] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
-
 /// Synced delay knob -> (our division, exact).
 pub(super) fn delay_division(v: f64) -> (usize, bool) {
     let step = jclamp(js_round(v * 228.0), 0.0, 228.0) as usize;
     let beats = DELAY_SYNC_STEPS.iter().rev().find(|s| s.0 <= step).map_or(0.0, |s| s.1);
-    nearest_beats(beats, &OUR_DELAY_BEATS)
+    if beats <= 0.0 {
+        return (0, false);
+    }
+    nearest_beats(beats)
 }
 
 /// Synced rate knob of chorus, flanger and phaser (229 steps): first step and cycle length in beats of each
@@ -540,24 +542,22 @@ const FX_SYNC_STEPS: [(usize, f64); 31] = [
     (217, 1.0 / 6.0),
     (225, 0.125),
 ];
-/// Our modulation-effect sync cycles in beats (`fx::MOD_SYNC_BEATS`).
-const OUR_FX_SYNC_BEATS: [f64; 7] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
-
 /// Synced rate knob -> (our division, cycle in beats, exact).
 pub(super) fn fx_sync_division(v: f64) -> (usize, f64, bool) {
     let step = jclamp(js_round(v * 228.0), 0.0, 228.0) as usize;
     let beats = FX_SYNC_STEPS.iter().rev().find(|s| s.0 <= step).map_or(0.0, |s| s.1);
-    let (d, exact) = nearest_beats(beats, &OUR_FX_SYNC_BEATS);
+    if beats <= 0.0 {
+        return (SYNC_BEATS.len() - 1, beats, false);
+    }
+    let (d, exact) = nearest_beats(beats);
     (d, beats, exact)
 }
 
-fn nearest_beats(beats: f64, ours: &[f64]) -> (usize, bool) {
-    if beats <= 0.0 {
-        return (0, false);
-    }
+/// Nearest division of the rack's shared tempo table (`fx::sync::SYNC_BEATS`) to `beats`.
+fn nearest_beats(beats: f64) -> (usize, bool) {
     let mut best = (0, f64::INFINITY);
-    for (i, &b) in ours.iter().enumerate() {
-        let e = (fm::log2(b) - fm::log2(beats)).abs();
+    for (i, &b) in SYNC_BEATS.iter().enumerate() {
+        let e = (fm::log2(b as f64) - fm::log2(beats)).abs();
         if e < best.1 {
             best = (i, e);
         }
@@ -1543,6 +1543,8 @@ const FX_LEVEL_MODULES: [Option<u32>; 10] = [
     Some(11),
     Some(1),
 ];
+/// Wet knob of each effect (the EQ has none).
+const FX_WET: [usize; 10] = [96, 103, 109, 116, 124, P_COMP_WET, 81, 0, 141, 147];
 /// Our rack module of each effect (the compressor in multiband mode is our module 2).
 const FX_MODULES: [u32; 10] = [0, 5, 6, 4, 3, 8, 7, 9, 11, 1];
 
@@ -1620,7 +1622,7 @@ fn fx_module(fx: usize, prm: &[f64; COUNT], blob: &[u8], notes: &mut Notes) -> V
             ]
         }
         1 => {
-            sync_rate(notes, 104, 105, (1446, 2154, 2155), 0.02, 5.0);
+            sync_rate(notes, 104, 105, (1446, 2154, 2155), 0.02, RATE_MAX_HZ as f64);
             alloc::vec![
                 ("kParamWet", n(pct(p(103)))),
                 ("kParamDepth", n(pct(p(106)))),
@@ -1629,7 +1631,7 @@ fn fx_module(fx: usize, prm: &[f64; COUNT], blob: &[u8], notes: &mut Notes) -> V
             ]
         }
         2 => {
-            sync_rate(notes, 110, 111, (1451, 2156, 2157), 0.02, 8.0);
+            sync_rate(notes, 110, 111, (1451, 2156, 2157), 0.02, RATE_MAX_HZ as f64);
             alloc::vec![
                 ("kParamWet", n(pct(p(109)))),
                 ("kParamDepth", n(pct(p(112)))),
@@ -1639,7 +1641,7 @@ fn fx_module(fx: usize, prm: &[f64; COUNT], blob: &[u8], notes: &mut Notes) -> V
             ]
         }
         3 => {
-            sync_rate(notes, 117, 118, (1441, 2152, 2153), 0.05, 8.0);
+            sync_rate(notes, 117, 118, (1441, 2152, 2153), 0.05, RATE_MAX_HZ as f64);
             let depth = chorus_depth_ms(p(121));
             notes.put(
                 1442,
@@ -1708,10 +1710,27 @@ fn fx_module(fx: usize, prm: &[f64; COUNT], blob: &[u8], notes: &mut Notes) -> V
                     let note = changed(prm, i).then(|| "band knob law measured by render, not published".to_string());
                     notes.put(id, jclamp(db, -12.0, 12.0), &lab(["Low", "Mid", "High"][b]), note);
                 }
-                if [135, 136, 137, 138, 139].into_iter().any(|i| changed(prm, i)) {
+                if changed(prm, 135) || changed(prm, 136) {
+                    notes.ids.push((2170, 1.0));
+                    notes.put_range(
+                        2171,
+                        comp_threshold_db(p(135)),
+                        -60.0,
+                        0.0,
+                        &lab("Multiband threshold"),
+                        "threshold dB",
+                    );
+                    notes.put(
+                        2172,
+                        jclamp(comp_ratio(p(136)), 1.0, 20.0),
+                        &lab("Multiband ratio"),
+                        Some("played by our modern multiband; the reference's upward ratio is not published".into()),
+                    );
+                }
+                if [137, 138, 139].into_iter().any(|i| changed(prm, i)) {
                     notes.drop(
                         &lab("Multiband"),
-                        "threshold, ratio, times and gain have no equivalent on our multiband",
+                        "attack, release and gain have no equivalent on our multiband",
                     );
                 }
                 return alloc::vec![("kParamMultiband", n(1.0)), ("kParamWet", n(pct(p(P_COMP_WET))))];
@@ -1719,16 +1738,25 @@ fn fx_module(fx: usize, prm: &[f64; COUNT], blob: &[u8], notes: &mut Notes) -> V
             notes.put_range(
                 1461,
                 comp_threshold_db(p(135)),
-                -60.0,
+                -120.0,
                 0.0,
                 &lab("Threshold"),
                 "threshold dB",
             );
             let r = comp_ratio(p(136));
-            let ratio_note = (p(136) > 0.9035).then(|| "ratio above 10:1 read from coarse labels".to_string());
-            match ratio_note {
-                Some(note) => notes.put(1462, jclamp(r, 1.0, 20.0), &lab("Ratio"), Some(note)),
-                None => notes.put_range(1462, r, 1.0, 20.0, &lab("Ratio"), "ratio"),
+            if p(136) * 228.0 >= 223.99 {
+                notes.put(1462, 20.0, &lab("Ratio"), None);
+                notes.put(
+                    2167,
+                    2.0,
+                    &lab("Mode"),
+                    Some("ratio \"Limit\" played by our limiter mode".into()),
+                );
+            } else if p(136) > 0.9035 {
+                let note = "ratio above 10:1 read from coarse labels".to_string();
+                notes.put(1462, jclamp(r, 1.0, 20.0), &lab("Ratio"), Some(note));
+            } else {
+                notes.put_range(1462, r, 1.0, 20.0, &lab("Ratio"), "ratio");
             }
             notes.put_range(1463, comp_attack_ms(p(137)), 0.1, 200.0, &lab("Attack"), "attack ms");
             notes.put_range(
@@ -1833,6 +1861,19 @@ fn build_fx(data: &mut Map, blob: &[u8], prm: &[f64; COUNT], notes: &mut Notes) 
             continue;
         }
         let pp = fx_module(fxi, prm, blob, notes);
+        let wets: Vec<(usize, &str)> = match fxi {
+            7 => Vec::new(),
+            9 => alloc::vec![(147, "Mix"), (153, "Dimension mix")],
+            _ => alloc::vec![(FX_WET[fxi], "Mix")],
+        };
+        for &(i, what) in &wets {
+            if prm[i] > 1e-6 && prm[i] < 1.0 - 1e-6 {
+                notes.approx(
+                    &format!("FX · {} · {}", FX_NAMES[fxi], what),
+                    "mix copied straight: both ends match ours, the curve between them is not published",
+                );
+            }
+        }
         let key = FX_KEYS[fxi];
         fx.push(Value::Map(Map::new().with(key, plain(&pp))));
         let multiband = fxi == 5 && prm[140] >= 0.5;
@@ -1944,6 +1985,7 @@ pub fn map_legacy(blob: &[u8], extra: Option<&[u8]>) -> Option<Mapped> {
         mapped.put(id, v);
     }
     map_matrix(&read_matrix(blob, &prm), &mut mapped, &mut notes);
+    mapped.put(2000 + X2_FX_REV as u32, FX_REV as f64);
     for (l, shape) in lfo_shapes(blob).iter().enumerate() {
         let Some(g) = shape.as_ref().and_then(curve_to_points) else {
             continue;

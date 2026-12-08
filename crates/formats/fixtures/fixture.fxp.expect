@@ -1,4 +1,4 @@
-M 176 27 7
+M 173 30 7
 A OSC A · UnisonWarp — negative value mirrored (our control is one-sided)
 A OSC A · UnisonWTPos — negative value mirrored (our control is one-sided)
 A OSC A · relativePathToWT — table "Basic Shapes" played by our table of the same name (sine, triangle, saw, square, pulse); the original's frame order is not published, so positions may land on other shapes
@@ -17,15 +17,18 @@ A LFO 1 · Rate — rate between knob steps; nearest step used
 A LFO 2 · Rate — rate between knob steps; nearest step used
 A LFO 3 · Rate — rate between knob steps; nearest step used
 A LFO 4 · Rate — rate between knob steps; nearest step used
-A FX · Phaser · Rate — rate Hz 8.384 clamped to 0.02..8
+A FX · Flanger · Mix — mix copied straight: both ends match ours, the curve between them is not published
+A FX · Phaser · Mix — mix copied straight: both ends match ours, the curve between them is not published
 A FX · Delay · Mode — stored value between menu entries; nearest used
 A FX · Delay · Width — filter width to Q law not published
+A FX · Delay · Mix — mix copied straight: both ends match ours, the curve between them is not published
 A FX · EQ · Low freq — Hz 1815.826 clamped to 30..600
 A FX · EQ · Low Q — Q knob law not published
 A FX · EQ · High freq — Hz 329.129 clamped to 1000..16000
 A FX · EQ · High Q — Q knob law not published
 A FX · EQ · High type — stored value between menu entries; nearest used
 A FX · Filter · Type — stored value 0.246 lies between menu entries; nearest used
+A FX · Filter · Mix — mix copied straight: both ends match ours, the curve between them is not published
 D NOISE · Fine — noise fine tuning has no equivalent
 D NOISE · Phase — noise start phase is not adjustable here
 D CHAOS 1 · Rate — the chaos generators have no equivalent here
@@ -516,7 +519,7 @@ P 1447 0.4532245993614197
 P 1448 0.8043496012687683
 P 1449 0.9341985583305359
 P 1450 1.0
-P 1451 8.0
+P 1451 8.384265562934077
 P 1452 0.4089711904525757
 P 1453 0.008949637413024902
 P 1454 0.8608474731445312
@@ -623,8 +626,8 @@ P 2087 1.0
 P 2088 0.6303858757019043
 P 2089 1.0697322487831116
 P 2091 1.0
-P 2092 1.0
-P 2093 3.0
+P 2092 5.0
+P 2093 11.0
 P 2094 1009.6460577490562
 P 2095 0.6814414582601409
 P 2104 0.30976295471191406
@@ -1088,4 +1091,5 @@ P 1823 0.0
 P 1824 0.0
 P 2154 0.0
 P 2156 0.0
+P 2174 2.0
 W 1
