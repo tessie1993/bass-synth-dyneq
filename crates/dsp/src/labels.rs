@@ -125,19 +125,29 @@ pub const SEQ_CLIP_RATE: [&str; 5] = [
 pub const SEQ_CLIP_FEEL: [&str; 3] = [
     "Straight", "Triplet", "Dotted",
 ];
-pub const SEQ_KB_SPAN: [&str; 2] = [
-    "Off", "Mono",
+pub const SEQ_KB_SPAN: [&str; 4] = [
+    "Off", "Mono", "Poly", "Offset",
 ];
-pub const FX_DELAY_DIV: [&str; 6] = [
+pub const SEQ_OFFSET_QUANT: [&str; 6] = [
     "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar",
 ];
-pub const FX_PRE_DELAY_DIV: [&str; 6] = [
-    "1/64", "1/32", "1/16", "1/8", "1/4", "1/2",
+pub const SEQ_PAT_MODE: [&str; 8] = [
+    "Normal", "Reverse", "Pendulum", "Random", "Rand.Start", "Rand.End", "One Shot", "Static",
+];
+pub const SEQ_STEP_MODE: [&str; 4] = [
+    "Normal", "New Only", "Chord", "Chord (new)",
+];
+pub const SEQ_WRAP: [&str; 4] = [
+    "Normal", "Clamp", "Fold", "Mute",
+];
+/// The divisions of every synced FX time and rate (`fx::sync::SYNC_BEATS`).
+pub const FX_SYNC_DIV: [&str; 20] = [
+    "1/64", "1/32T", "1/32", "1/32D", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T",
+    "1/2", "1/2D", "1 bar", "2 bars", "4 bars", "8 bars",
 ];
 pub const FX_REVERB_TYPE: [&str; 3] = ["Room", "Plate", "Hall"];
-pub const FX_RATE_DIV: [&str; 7] = [
-    "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars",
-];
+pub const FX_COMP_MODE: [&str; 3] = ["Classic", "Modern", "Limiter"];
+pub const FX_MULTIBAND_MODE: [&str; 2] = ["Classic", "Modern"];
 pub const NOTE_CLASS: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 pub const ARP_RANGE_SHAPES: usize = 18;
 /// The arp shapes a transpose range can take: every shape but "As Played".
@@ -194,10 +204,17 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_CLIP_RATE", 1935, &SEQ_CLIP_RATE),
     list("SEQ_CLIP_FEEL", 1928, &SEQ_CLIP_FEEL),
     list("SEQ_KB_SPAN", 1931, &SEQ_KB_SPAN),
-    list("FX_DELAY_DIV", 2092, &FX_DELAY_DIV),
-    list("FX_PRE_DELAY_DIV", 2151, &FX_PRE_DELAY_DIV),
-    list("FX_RATE_DIV", 2153, &FX_RATE_DIV),
+    list("SEQ_OFFSET_QUANT", 5000, &SEQ_OFFSET_QUANT),
+    list("SEQ_PAT_MODE", 5011, &SEQ_PAT_MODE),
+    list("SEQ_PAT_TIME", 5012, &SEQ_CLIP_TIME),
+    list("SEQ_STEP_MODE", 5013, &SEQ_STEP_MODE),
+    list("SEQ_WRAP", 5014, &SEQ_WRAP),
+    list("FX_DELAY_DIV", 2092, &FX_SYNC_DIV),
+    list("FX_PRE_DELAY_DIV", 2151, &FX_SYNC_DIV),
+    list("FX_RATE_DIV", 2153, &FX_SYNC_DIV),
     list("FX_REVERB_TYPE", 2113, &FX_REVERB_TYPE),
+    list("FX_COMP_MODE", 2167, &FX_COMP_MODE),
+    list("FX_MULTIBAND_MODE", 2170, &FX_MULTIBAND_MODE),
     list("MIX_CHANNEL", 0, &MIX_CHANNEL_NAMES),
     list("SEQ_SHAPE", 1900, &SHAPE_NAMES),
     list("SEQ_RANGE_SHAPE", 1908, &SEQ_RANGE_SHAPE),
@@ -230,6 +247,9 @@ mod tests {
         }
         if let Some((n, _)) = s.split_once(" bar") {
             return 4.0 * ratio(n);
+        }
+        if let Some(d) = s.strip_suffix('d') {
+            return 4.0 * ratio(d) * 1.5;
         }
         match s.strip_suffix('t') {
             Some(t) => 4.0 * ratio(t) * 2.0 / 3.0,
@@ -279,6 +299,9 @@ mod tests {
         assert_beats("SC_DURATION", &crate::sidechain::DURATION_BEATS);
         let ticks: Vec<f32> = crate::clip::CLIP_SLICE_TICKS.iter().map(|&t| t as f32 / 8.0).collect();
         assert_beats("SEQ_CLIP_TIME", &ticks);
+        assert_beats("SEQ_PAT_TIME", &ticks);
+        let offs: Vec<f32> = crate::clip::CLIP_OFFSET_TICKS.iter().map(|&t| t as f32 / 8.0).collect();
+        assert_beats("SEQ_OFFSET_QUANT", &offs);
     }
 
     #[test]
@@ -287,6 +310,10 @@ mod tests {
         assert_eq!(labels("SC_TARGET").len(), 2 * crate::param_meta::FX_MODULE_NAMES.len());
         assert_eq!(labels("SEQ_SHAPE").len(), crate::arp::SHAPE_COUNT as usize);
         assert_eq!(labels("SEQ_RANGE_SHAPE").last(), Some(&"Rnd.Once"));
+        assert_eq!(labels("SEQ_PAT_MODE").len(), crate::arp::PAT_MODES.len());
+        assert_eq!(labels("SEQ_STEP_MODE").len(), crate::arp::STEP_MODE_CHORD_NEW as usize + 1);
+        assert_eq!(labels("SEQ_WRAP").len(), crate::arp::WRAP_MUTE as usize + 1);
+        assert_eq!(labels("SEQ_KB_SPAN").len(), crate::clip::SPAN_OFFSET as usize + 1);
         assert_eq!(labels("WT_BANK").len(), crate::osc_source::WT_FACTORY_BANKS as usize);
         assert_eq!(labels("EQ_BAND_CHANNEL").len(), 3);
     }

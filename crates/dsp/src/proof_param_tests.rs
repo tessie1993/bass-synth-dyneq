@@ -16,6 +16,8 @@ const FULL_SCALE: f32 = 1.0001;
 fn state_only(id: u32) -> Option<&'static str> {
     Some(match id {
         422 => "freezes the analyzer display",
+        407 => "smoothing of the analyzer curve the auto-EQ actions read; no audio passes through it",
+        4601 => "END of ENV 1: the amp release always runs to zero (manual p.186); END acts on ENV 2-4",
         421 => "band budget of the auto-EQ action",
         1700..=1779 if (id - 1700) % 8 == 7 => "zoom of the S&H display",
         2200..=2235 if (id - 2200) % 12 >= 10 => "which pack item the host loaded into the oscillator",
@@ -38,6 +40,10 @@ fn not_a_knob(id: u32) -> Option<&'static str> {
         1 => "tempo",
         1800 | 1801 | 1512 => "controller position, available as a source",
         1200..=1359 => "drawn LFO point; the point busses are its destinations",
+        1700..=1779 if (id - 1700) % 8 == 2 => "loopback marker of the drawn LFO shape; it snaps to a drawn point",
+        0 => {
+            "id 0 is the matrix row's empty destination; MAIN and DIRECT level (2344, 2345) are the output destinations"
+        }
         1600..=1663 => "legacy step velocity",
         _ => return None,
     })
@@ -54,8 +60,59 @@ fn slot_of(id: u32) -> Option<usize> {
     }
 }
 
+/// FX parameters the full rig leaves inaudible, with the state that brings each into play: the
+/// delay's repeats inside the rendered window and its right side unlinked (synced for its division),
+/// a module processing highs only for the splitter crossover, a mid band with gain for its frequency
+/// and Q, the reverb, compressor and multiband modes whose controls these are, a sidechain unit in TRIGGER mode on OSC A for its threshold and smoothing, and the
+/// utility's sidechain on its WIDTH target, the one setting that differs from its gain targets.
+fn fx_setup(id: u32) -> Vec<(u32, f32)> {
+    use crate::sidechain::*;
+    match id {
+        284 | 285 | 2090 => vec![(284, 40.0), (2087, 0.0)],
+        2093 => vec![(284, 40.0), (2087, 0.0), (2091, 1.0)],
+        1431 => vec![(1420, 1.0)],
+        1474 | 1475 => vec![(1473, 9.0)],
+        2114 => vec![(2113, 1.0)],
+        2168 => vec![(2167, 1.0)],
+        2171..=2173 => vec![(2170, 1.0)],
+        SC_ID_BASE..=2807 => {
+            let (unit, field) = (
+                ((id - SC_ID_BASE) as usize) / SC_STRIDE,
+                ((id - SC_ID_BASE) as usize) % SC_STRIDE,
+            );
+            let b = SC_ID_BASE + (unit * SC_STRIDE) as u32;
+            let f = |k: usize| b + k as u32;
+            match field {
+                F_SMOOTH | F_THRESH => vec![
+                    (f(F_MODE), MODE_TRIGGER as f32),
+                    (f(F_SRC), SRC_OSC_A as f32),
+                    (f(F_TARGET), TARGET_LEVEL as f32),
+                    (f(F_AMOUNT), 1.0),
+                ],
+                F_TARGET if unit == crate::fx::M_UTIL as usize => vec![
+                    (f(F_MODE), MODE_FOLLOW as f32),
+                    (f(F_SRC), SRC_OSC_A as f32),
+                    (f(F_AMOUNT), 1.0),
+                    (f(F_TARGET), TARGET_PARAM as f32),
+                ],
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Extra samples the delay parameters need: their echoes land up to 900 ms after the note.
+fn fx_hold(id: u32) -> usize {
+    match id {
+        284 | 285 | 2090 | 2093 => 48_000,
+        _ => 0,
+    }
+}
+
 /// A row parameter is probed on a live row: Macro 1 onto OSC A level, scaled by Macro 2.
 fn arm(e: &mut BassSynthEngine, id: u32) {
+    set_all(e, &fx_setup(id));
     if let Some(s) = slot_of(id) {
         row(e, s, macro_src(0), 118, 0.5, false);
         e.set_param(mod_slot_param_id(s, 5), macro_src(1) as f32);
@@ -65,6 +122,9 @@ fn arm(e: &mut BassSynthEngine, id: u32) {
 fn ends(m: &ParamMeta) -> [f32; 2] {
     match m.id {
         1940..=1999 => [0.0, clip_note(52)],
+        5100..=5163 => [0.0, crate::arp::PatNote::new(0, 1, 2, false).pack()],
+        // Both ends are "no loopback": point 2 of the rig's drawn shape is a real one
+        3720..=3759 if (m.id - 3720) % 4 == 3 => [0.0, 2.0],
         _ => [m.min, m.max],
     }
 }
@@ -80,10 +140,14 @@ fn unstable(out: &[f32]) -> Option<String> {
 /// Largest output change the parameter makes and the rig that showed it (`VARIANTS.len()` if none).
 /// In the base rig both ends of the range are rendered and checked for stability.
 fn probe_param(m: &ParamMeta, cache: &mut HashMap<usize, Vec<f32>>, lines: &mut Vec<String>) -> (f32, usize) {
-    let hold = hold_for(m.id);
-    let plain = slot_of(m.id).is_none() && hold == 0;
+    let hold = hold_for(m.id).max(fx_hold(m.id));
+    let plain = slot_of(m.id).is_none() && hold == 0 && fx_setup(m.id).is_empty();
     let mut best = 0.0_f32;
-    for v in 0..VARIANTS.len() {
+    let home = home_variant(m.id);
+    let order = core::iter::once(0)
+        .chain(home)
+        .chain((1..VARIANTS.len()).filter(|&v| Some(v) != home));
+    for v in order {
         let base = if plain {
             cache.entry(v).or_insert_with(|| perform(&mut build(v), 0)).clone()
         } else {
@@ -247,11 +311,20 @@ fn a10_every_parameter_can_be_midi_learned_and_follows_its_cc() {
 
 /// A bus destination moves a drawn point, so the LFO plays its graph with point 2 on that bus.
 fn arm_dest(e: &mut BassSynthEngine, id: u32) {
+    set_all(e, &fx_setup(id));
     if is_lfo_bus(id) {
         let l = (id - LFO_BUS_PARAM_BASE) / 8;
         let bus = (id - LFO_BUS_PARAM_BASE) % 8 + 1;
         e.set_param(1780 + l, 1.0);
         e.lfo_params[l as usize].graph.bus[1] = (bus << 4) as u16;
+    }
+}
+
+/// An envelope DELAY from mid travel (1 s) to its top (2 s) only shows once the note is held past 2 s.
+fn dest_hold(id: u32) -> usize {
+    match id {
+        205 | 215 | 225 | 295 => 96_000,
+        _ => 0,
     }
 }
 
@@ -271,7 +344,7 @@ fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
             if dest != m.id as f32 && amount == 0.0 && v == 0 {
                 lines.push(format!("REJECTED|{}|{}|row destination reads {dest}", m.id, m.name));
             }
-            let out = perform(&mut e, 0);
+            let out = perform(&mut e, dest_hold(m.id).max(fx_hold(m.id)));
             if let Some(why) = unstable(&out) {
                 lines.push(format!(
                     "UNSTABLE|{}|{}|amount {amount} in rig '{}'|{why}",

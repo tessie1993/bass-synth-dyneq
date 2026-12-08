@@ -38,6 +38,13 @@ mod history;
 mod snapshot;
 mod ui;
 
+#[cfg(feature = "rec")]
+mod rec;
+#[cfg(feature = "rec")]
+mod rec_doc;
+#[cfg(feature = "rec")]
+mod rec_job;
+
 const MAX_BLOCK: usize = 2048;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
@@ -50,6 +57,7 @@ const FILTER_CURVE_LEN: usize = 2 * bass_synth_dsp::filter::CURVE_BINS;
 const WT_TABLE_LEN: usize = wavetable::WT_FRAMES * wavetable::WT_SIZE;
 /// Most harmonics per frame `engine_wavetable_additive` reads.
 const WT_HARMONICS: usize = wavetable::WT_SIZE / 2;
+const SEQ_LOG_FLOATS: usize = bass_synth_dsp::seqlog::SEQ_LOG_LEN * bass_synth_dsp::seqlog::SEQ_EVENT_FLOATS;
 
 pub struct WasmHost {
     engine: BassSynthEngine,
@@ -67,6 +75,7 @@ pub struct WasmHost {
     capture: bass_synth_dsp::capture::Capture,
     patch_file: Vec<u8>,
     midi: bass_synth_dsp::midi_map::MidiMap,
+    seq_log: Vec<f32>,
 }
 
 #[no_mangle]
@@ -90,6 +99,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         capture: bass_synth_dsp::capture::Capture::new(MAX_BLOCK),
         patch_file: Vec::new(),
         midi: bass_synth_dsp::midi_map::MidiMap::new(),
+        seq_log: vec![0.0; SEQ_LOG_FLOATS],
     });
     Box::into_raw(host)
 }
@@ -135,6 +145,20 @@ pub unsafe extern "C" fn engine_refresh_telemetry(ptr: *mut WasmHost) {
     let host = &mut *ptr;
     host.engine.eq.refresh_eq_curves();
     host.engine.write_telemetry(&mut host.telemetry);
+}
+
+/// Moves the notes the clip player and the arp sent to the voices since the last call into the buffer at
+/// `engine_seq_log_ptr`, oldest first, four floats each: age in samples, note, velocity (0 = note off),
+/// source (1 clip, 2 arp). Returns how many events it wrote.
+#[no_mangle]
+pub unsafe extern "C" fn engine_seq_log_drain(ptr: *mut WasmHost) -> usize {
+    let host = &mut *ptr;
+    host.engine.seq_log.drain(&mut host.seq_log)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn engine_seq_log_ptr(ptr: *const WasmHost) -> *const f32 {
+    (*ptr).seq_log.as_ptr()
 }
 
 #[no_mangle]

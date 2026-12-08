@@ -696,3 +696,202 @@ fn matrix_curves_survive_the_patch_round_trip() {
         &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0][..]
     );
 }
+
+fn near(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+#[test]
+fn legacy_host_parameters_land_on_their_controls() {
+    use bass_synth_dsp::modulation::lfo_param_id;
+    assert_eq!(fxp::DEFAULTS.len(), fxp::COUNT);
+    let id = |i: usize| fxp::dest(i).map(|d| d.id);
+    assert_eq!(id(4), Some(104));
+    assert_eq!(id(5), Some(105));
+    assert_eq!(id(10), Some(3700));
+    assert_eq!(id(13), Some(111));
+    assert_eq!(id(23), Some(3701));
+    assert_eq!(id(30), Some(177));
+    assert_eq!(id(45), Some(182));
+    assert_eq!(id(61), Some(lfo_param_id(0, 3)));
+    assert_eq!(id(218), Some(10));
+    assert_eq!(id(221), Some(13));
+    assert_eq!(id(147), Some(276));
+    assert_eq!(id(148), Some(2076));
+    assert_eq!(id(273), Some(lfo_param_id(0, 9)));
+    assert_eq!(id(281), Some(lfo_param_id(0, 8)));
+    assert_eq!(id(217), None);
+    assert!(near(fxp::dest(45).unwrap().scale, 1.1436, 1e-3));
+    assert_eq!(fxp::trusted_params(20_000), 228);
+    assert_eq!(fxp::trusted_params(28_232), 273);
+    assert_eq!(fxp::trusted_params(172_736), 299);
+}
+
+#[test]
+fn legacy_menus_follow_the_plugin_order() {
+    let ft = |i: f64, d: f64| fxp::filter_type(i / d);
+    assert_eq!(ft(0.0, 95.0).0, 20);
+    assert_eq!(ft(1.0, 95.0).0, 0);
+    assert_eq!(ft(11.0, 95.0).0, 12);
+    assert_eq!(ft(31.0, 95.0), (15, 31, None));
+    assert_eq!(ft(79.0, 95.0), (58, 79, None));
+    assert_eq!(ft(79.0, 89.0), (58, 79, None));
+    assert_eq!(ft(95.0, 95.0).0, 72);
+    assert!(ft(57.0, 95.0).2.is_some());
+    assert!(fxp::filter_type(0.2456).2.unwrap().contains("between menu entries"));
+    assert_eq!(fxp::WARP_MENU[1].0, 1);
+    assert_eq!(fxp::WARP_MENU[10].0, 16);
+    assert_eq!(fxp::WARP_MENU[11].0, 8);
+    assert_eq!(fxp::WARP_MENU[17].0, 10);
+    assert_eq!(fxp::WARP_MENU[18].0, 11);
+    assert_eq!(fxp::WARP_MENU[20].0, 14);
+    assert!(fxp::WARP_MENU[13].1.starts_with('-'));
+    assert_eq!(fxp::menu_index(3.0 / 8.0, &[8.0], 9), (3, true));
+    assert_eq!(fxp::menu_index(0.3, &[8.0], 9), (2, false));
+    assert_eq!(fxp::source(5).map(|s| s.1), Some("LFO 1"));
+    assert_eq!(fxp::source(13).map(|s| s.1), Some("velocity"));
+    assert_eq!(fxp::source(24).map(|s| s.1), Some("macro 1"));
+    assert_eq!(fxp::source(33).map(|s| s.1), Some("fixed"));
+    assert!(fxp::source(17).is_none());
+}
+
+#[test]
+fn legacy_knob_laws_match_the_plugin_read_outs() {
+    assert!(near(fxp::env_seconds(0.5), 1.0, 1e-12));
+    assert!(near(fxp::portamento_seconds(0.5), 0.25, 1e-12));
+    assert!(near(fxp::lfo_hz(0.5), 6.25, 1e-12));
+    assert!(near(fxp::fx_rate_hz(0.5), 1.25, 1e-12));
+    assert!(near(fxp::chorus_delay_ms(0.5), 5.0, 1e-12));
+    assert!(near(fxp::chorus_depth_ms(1.0), 26.0, 1e-12));
+    assert!(near(fxp::log_hz(0.5, 50.0, 20_000.0), 1000.0, 1e-9));
+    assert!(near(fxp::log_hz(0.5, 40.0, 18_000.0), 848.53, 0.01));
+    assert!(near(fxp::delay_ms(1.0), 501.0, 1e-12));
+    assert!(near(fxp::comp_threshold_db(0.5), -18.06, 0.01));
+    assert!(near(fxp::comp_threshold_db(0.25), -7.5, 0.05));
+    assert!(near(fxp::comp_threshold_db(0.999), -120.0, 1e-9));
+    assert!(near(fxp::comp_ratio(0.25), 1.5, 1e-12));
+    assert!(near(fxp::comp_ratio(0.75), 4.0, 1e-12));
+    assert!(near(fxp::comp_attack_ms(0.5), 250.1, 1e-9));
+    assert!(near(fxp::comp_release_ms(1.0), 999.1, 1e-9));
+    assert!(near(fxp::comp_gain_db(0.5), 18.8, 0.05));
+    assert!(near(fxp::comp_gain_db(1.0), 30.1, 0.05));
+    assert!(near(fxp::fx_level_db(0.5), 0.0, 1e-12));
+    assert_eq!(fxp::lfo_division(0.0), (13, None));
+    assert_eq!(fxp::lfo_division(112.0 / 228.0), (4, None));
+    assert_eq!(fxp::lfo_division(144.0 / 228.0), (7, None));
+    assert!(fxp::lfo_division(1.0).1.unwrap().contains("fast"));
+    use bass_synth_dsp::fx::sync::SYNC_BEATS;
+    let beats = |d: usize| SYNC_BEATS[d] as f64;
+    let (d, exact) = fxp::delay_division(135.0 / 228.0);
+    assert!(exact && near(beats(d), 1.0, 1e-6));
+    let (d, exact) = fxp::delay_division(1.0);
+    assert!(exact && near(beats(d), 16.0, 1e-6));
+    assert_eq!(fxp::delay_division(0.0), (0, false));
+    for (step, want) in [
+        (156.0, 1.0),
+        (164.0, 0.75),
+        (171.0, 2.0 / 3.0),
+        (209.0, 0.1875),
+        (42.0, 32.0),
+    ] {
+        let (d, b, exact) = fxp::fx_sync_division(step / 228.0);
+        assert!(
+            exact && near(b, want, 1e-9) && near(beats(d), want, 1e-6),
+            "step {step}"
+        );
+    }
+    assert!(!fxp::fx_sync_division(12.0 / 228.0).2);
+    assert_eq!(fxp::fx_sync_division(0.0).0, SYNC_BEATS.len() - 1);
+}
+
+/// Notes that still name something unresolved; each needs a reason here.
+const LEGACY_OPEN_NOTES: [(&str, &str); 1] = [(
+    "remap curve is not decoded",
+    "the drawn warp remap curves sit in blocks whose layout no public source establishes",
+)];
+
+#[test]
+fn legacy_import_marks_mixes_and_divisions_as_current() {
+    let Ok(Imported::Preset(m)) = import(&fixture("fixture.fxp"), Kind::Preset) else {
+        panic!()
+    };
+    let rev = 2000 + bass_synth_dsp::fx::X2_FX_REV as u32;
+    assert_eq!(m.get(rev), Some(bass_synth_dsp::fx::FX_REV as f64));
+    let mut e = BassSynthEngine::new(48_000.0);
+    assert!(e.import_patch(&patch_text(&m)));
+    assert!((e.get_param(286) as f64 - m.get(286).unwrap()).abs() < 1e-6);
+    assert_eq!(e.get_param(2092) as f64, m.get(2092).unwrap());
+}
+
+#[test]
+fn legacy_fixture_report_has_no_guesses() {
+    let Ok(Imported::Preset(m)) = import(&fixture("fixture.fxp"), Kind::Preset) else {
+        panic!()
+    };
+    for e in m.report.approximated.iter().chain(&m.report.unsupported) {
+        let open = LEGACY_OPEN_NOTES
+            .iter()
+            .any(|(n, why)| !why.is_empty() && e.note.contains(n));
+        for word in ["assumed", "inferred", "not decoded", "verified only"] {
+            assert!(open || !e.note.contains(word), "{}: {}", e.label, e.note);
+        }
+    }
+}
+
+#[test]
+fn noise_names_of_our_own_kinds_are_not_substitutions() {
+    use map::{noise_kind, NoiseMatch};
+    assert_eq!(noise_kind("White"), (0, NoiseMatch::Same));
+    assert_eq!(noise_kind("ARP white"), (0, NoiseMatch::Same));
+    assert_eq!(noise_kind("Pink Noise"), (1, NoiseMatch::Same));
+    assert_eq!(noise_kind("Vinyl Crackle"), (2, NoiseMatch::Same));
+    assert_eq!(noise_kind("AC hum1"), (2, NoiseMatch::Similar));
+    assert_eq!(noise_kind("Seashore"), (0, NoiseMatch::Other));
+}
+
+fn noise_preset(file: &str) -> Mapped {
+    let noise = value::Map::new().with("relativePathToNoiseSample", Value::str_v(file));
+    let osc = value::Map::new()
+        .with(
+            "plainParams",
+            Value::Map(value::Map::new().with("kParamEnable", Value::Num(1.0))),
+        )
+        .with("NoiseOsc3", Value::Map(noise));
+    map::map_preset(&value::Map::new().with("Oscillator3", Value::Map(osc)))
+}
+
+#[test]
+fn a_sample_noise_is_reported_once_in_plain_words() {
+    let m = noise_preset("Noise/AC hum1.wav");
+    let lines: Vec<&Entry> = m
+        .report
+        .approximated
+        .iter()
+        .chain(&m.report.unsupported)
+        .filter(|e| e.label.starts_with("NOISE"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].note,
+        "noise sample \"AC hum1\" cannot be played here yet; our crackle noise, the closest kind, plays instead"
+    );
+    let m = noise_preset("Noise/ARP white.wav");
+    assert!(m.report.approximated.iter().all(|e| !e.label.starts_with("NOISE")));
+    assert_eq!(m.get(171), Some(0.0));
+}
+
+#[test]
+fn legacy_effect_rows_swing_the_same_real_span() {
+    let (a, note) = fxp::fx_amount(272, fxp::fx_law(97).unwrap(), 0.3, 1.0);
+    assert!(near(a, 1.0, 1e-12) && note.is_none());
+    let (a, note) = fxp::fx_amount(1476, fxp::fx_law(93).unwrap(), 0.5, 0.5);
+    assert!(near(a, 0.5 * 48.0 / 36.0, 1e-9) && note.is_none());
+    let (a, note) = fxp::fx_amount(2107, fxp::fx_law(113).unwrap(), 0.2, 1.0);
+    assert!(near(a, (900.0_f64).ln() / (100.0_f64).ln(), 1e-6) && note.is_none());
+    let (a, note) = fxp::fx_amount(1446, fxp::fx_law(105).unwrap(), 0.5, 0.5);
+    assert!(near(a, (16.0_f64).ln() / (250.0_f64).ln(), 1e-6) && note.is_some());
+    let (a, _) = fxp::fx_amount(2016, fxp::fx_law(289).unwrap(), 0.5, 0.25);
+    assert!(near(a, 40.0 * (1.5_f64).log10() / 36.0, 1e-6));
+    assert!(fxp::fx_amount(2111, fxp::fx_law(86).unwrap(), 0.5, 1.0).1.is_some());
+    assert!(fxp::fx_law(45).is_none());
+}

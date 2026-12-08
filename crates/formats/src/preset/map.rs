@@ -174,10 +174,10 @@ fn en(table: Enum, what: &str, v: &Value) -> Res {
 
 /// Filter types: (reference name, our filter type index, exact).
 pub const REF_FILTER_TYPES: &[(&str, u8, bool)] = &[
-    ("MgL6", 20, true),
-    ("MgL12", 0, true),
-    ("MgL18", 21, true),
-    ("MgL24", 1, true),
+    ("MgL6", 87, true),
+    ("MgL12", 88, true),
+    ("MgL18", 89, true),
+    ("MgL24", 90, true),
     ("L6", 22, true),
     ("L12", 2, true),
     ("L18", 23, true),
@@ -304,7 +304,7 @@ pub fn ref_filter_type(v: &Value) -> Res {
     } else if s.starts_with(['B', 'b']) || contains_ci(&s, &["band"]) {
         [5, 5, 13, 13]
     } else {
-        [20, 0, 21, 1]
+        [87, 88, 89, 90]
     };
     Res::A(
         kind[col] as f64,
@@ -1259,7 +1259,7 @@ static FX_CHORUS: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1441,
-            |v, _| ct(v.num(), 0.05, 8.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.05, 20.0, "rate Hz"),
             Def::No,
         ),
         k(
@@ -1304,7 +1304,7 @@ static FX_FLANGER: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1446,
-            |v, _| ct(v.num(), 0.02, 5.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.02, 20.0, "rate Hz"),
             Def::No,
         ),
         k("kParamDepth", |_| 1447, pct, Def::No),
@@ -1332,7 +1332,7 @@ static FX_PHASER: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1451,
-            |v, _| ct(v.num(), 0.02, 8.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.02, 20.0, "rate Hz"),
             Def::No,
         ),
         k("kParamDepth", |_| 1452, pct, Def::No),
@@ -1729,6 +1729,9 @@ const REF_WAVETABLE_BANKS: [(&[&str], f64); 8] = [
     ),
 ];
 
+/// Name of our factory bank 0 (`wavetable::build_basic_shapes`).
+const OUR_BASIC_SHAPES: &str = "Basic Shapes";
+
 fn factory_bank(name: &str) -> f64 {
     REF_WAVETABLE_BANKS
         .iter()
@@ -1842,14 +1845,18 @@ fn map_wavetable(ctx: &mut Mapped, spath: &str, sub: &Map, spp: &Map, o: usize, 
         }
     } else if sub.truthy("relativePathToWT") || sub.truthy("tableDisplayName") {
         let base = basename(&name);
+        let shown = strip_suffix_ci(base, &[".wav"]);
         ctx.set(osc_id(o, 2), factory_bank(base));
-        ctx.approx(
-            &format!("{}.relativePathToWT", spath),
+        let note = if shown.eq_ignore_ascii_case(OUR_BASIC_SHAPES) {
             format!(
-                "table \"{}\" is not bundled; closest built-in table used",
-                strip_suffix_ci(base, &[".wav"])
-            ),
-        );
+                "table \"{}\" played by our table of the same name (sine, triangle, saw, square, pulse); \
+                 the original's frame order is not published, so positions may land on other shapes",
+                shown
+            )
+        } else {
+            format!("table \"{}\" is not bundled; closest built-in table used", shown)
+        };
+        ctx.approx(&format!("{}.relativePathToWT", spath), note);
     } else {
         ctx.set(osc_id(o, 2), 0.0);
     }
@@ -1960,6 +1967,36 @@ fn map_oscillator(ctx: &mut Mapped, data: &Map, o: usize) {
     leftovers(ctx, &spath, spp, &sub_used);
 }
 
+/// Our noise types (`osc::NoiseType` 0..2: white, pink, crackle), named as the user sees them.
+const NOISE_NAMES: [&str; 3] = ["white", "pink", "crackle"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoiseMatch {
+    /// The name says it is a noise we generate ourselves.
+    Same,
+    /// A recording of a kind we only approximate.
+    Similar,
+    /// A recording we cannot play; white noise stands in.
+    Other,
+}
+
+/// A noise file or type name -> our noise type. A name containing white, pink or crackle names a noise we
+/// generate (the factory files are named after the colour, e.g. "White", "ARP white"); other crackle-like
+/// recordings get our crackle as the closest kind.
+pub fn noise_kind(name: &str) -> (usize, NoiseMatch) {
+    if contains_ci(name, &["white"]) {
+        (0, NoiseMatch::Same)
+    } else if contains_ci(name, &["pink"]) {
+        (1, NoiseMatch::Same)
+    } else if contains_ci(name, &["crackle"]) {
+        (2, NoiseMatch::Same)
+    } else if contains_ci(name, &["vinyl", "geiger", "rain", "hum", "crackl"]) {
+        (2, NoiseMatch::Similar)
+    } else {
+        (0, NoiseMatch::Other)
+    }
+}
+
 fn map_noise(ctx: &mut Mapped, data: &Map) {
     let m = data.obj("Oscillator3");
     let pp = plain(m);
@@ -1971,29 +2008,30 @@ fn map_noise(ctx: &mut Mapped, data: &Map) {
     let file_path = n.first_string(&["relativePathToNoiseSample", "pathToNoiseSample"]);
     let file = basename(&file_path);
     let probe = if type_name.is_empty() { file } else { type_name.as_str() };
-    let (ty, exact) = if contains_ci(probe, &["pink"]) {
-        (1, !type_name.is_empty())
-    } else if contains_ci(probe, &["white"]) {
-        (0, !type_name.is_empty())
-    } else if contains_ci(probe, &["crackle", "vinyl", "geiger", "rain", "hum"]) {
-        (2, false)
-    } else {
-        (0, false)
-    };
+    let (ty, kind) = noise_kind(probe);
     ctx.set(171, ty as f64);
     if !type_name.is_empty() {
         n_used.push("kParamNoiseType");
     }
     if !file.is_empty() || !type_name.is_empty() {
-        if exact {
-            ctx.applied();
-        } else {
-            let shown = strip_suffix_ci(if file.is_empty() { &type_name } else { file }, &[".wav", ".flac"]);
-            let ours = ["white", "pink", "crackle"][ty];
-            ctx.approx(
+        let shown = strip_suffix_ci(if file.is_empty() { &type_name } else { file }, &[".wav", ".flac"]);
+        let ours = NOISE_NAMES[ty];
+        match kind {
+            NoiseMatch::Same => ctx.applied(),
+            NoiseMatch::Similar => ctx.approx(
                 "Oscillator3.NoiseOsc3.noiseSample",
-                format!("noise \"{}\" replaced by our {} noise", shown, ours),
-            );
+                format!(
+                    "noise sample \"{}\" cannot be played here yet; our {} noise, the closest kind, plays instead",
+                    shown, ours
+                ),
+            ),
+            NoiseMatch::Other => ctx.approx(
+                "Oscillator3.NoiseOsc3.noiseSample",
+                format!(
+                    "noise sample \"{}\" cannot be played here yet; our {} noise plays instead",
+                    shown, ours
+                ),
+            ),
         }
     }
     if npp.has("kParamOneShot") {

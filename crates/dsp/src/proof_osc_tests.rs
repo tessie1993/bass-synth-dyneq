@@ -381,14 +381,16 @@ fn e7_sub_shapes_octaves_level_pan_and_routes() {
             "SUB|level|rms {off} at 0 (expected silence), {half} at 0.4, {full} at 0.8 (expected twice)"
         ));
     }
-    let (ll, lr) = sides(&held(&mut sub_rig(&[(164, -1.0)]), 57, 9600));
-    let (rl, rr) = sides(&held(&mut sub_rig(&[(164, 1.0)]), 57, 9600));
+    // MONO BELOW (on at 120 Hz by default) folds the low sub's sides together: off here, so the pan law shows
+    let (ll, lr) = sides(&held(&mut sub_rig(&[(287, 20.0), (164, -1.0)]), 57, 9600));
+    let (rl, rr) = sides(&held(&mut sub_rig(&[(287, 20.0), (164, 1.0)]), 57, 9600));
     if !(ll > 4.0 * lr && rr > 4.0 * rl) {
         lines.push(format!(
             "SUB|pan|pan -1 gives left {ll} right {lr}, pan +1 gives left {rl} right {rr}"
         ));
     }
-    let filtered: [(u32, f32); 3] = [(161, 2.0), (180, 1.0), (182, 100.0)];
+    // The sub goes through FILTER 1 (the Init patch routes it to MAIN), which is nearly closed
+    let filtered: [(u32, f32); 4] = [(161, 2.0), (180, 1.0), (182, 100.0), (2404, 0.0)];
     for route in 0..=5u32 {
         let mut setup = filtered.to_vec();
         setup.push((2404, route as f32));
@@ -454,7 +456,8 @@ fn e8_noise_types_level_pitch_color_one_shot_pan_and_routes() {
             lines.push(format!("NOISE|{name} 0 / 1|output change per type {by_type:?}"));
         }
     }
-    let tail = |one_shot: f32| rms(&held(&mut noise_rig(&[(174, one_shot)]), 57, 19_200)[28_800..]);
+    // White noise: the default SUB CLICK type decays on its own whatever ONE-SHOT says
+    let tail = |one_shot: f32| rms(&held(&mut noise_rig(&[(171, 0.0), (174, one_shot)]), 57, 19_200)[28_800..]);
     let (sustained, shot) = (tail(0.0), tail(1.0));
     if !(sustained > 1e-3 && shot < 0.1 * sustained) {
         lines.push(format!(

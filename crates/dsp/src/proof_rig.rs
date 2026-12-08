@@ -1,6 +1,7 @@
 //! Shared rig for the feature proof tests: a patch with every section switched on, rig variants
 //! for the modes a section can be in, a short performance and a few measurements.
 
+use crate::arp::{ArpStep, PatNote, STEP_ON};
 use crate::clip::ClipNote;
 use crate::factory_fx::FX_ON_IDS;
 use crate::modulation::{lfo_param_id, mod_slot_param_id, LfoGraph, LFO_GRAPH_BLOB_LEN};
@@ -227,7 +228,8 @@ pub fn full_rig(e: &mut BassSynthEngine) {
             &[
                 (b, 1.0),
                 (b + 1, 0.0),
-                (b + 2, o as f32),
+                // Banks 1-3: the USER bank past the factory ones starts as a copy of bank 0
+                (b + 2, o as f32 + 1.0),
                 (b + 6, 0.3),
                 (b + 7, 3.0),
                 (b + 8, 0.3),
@@ -348,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 19] = [
+pub const VARIANTS: [&str; 31] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -368,12 +370,41 @@ pub const VARIANTS: [&str; 19] = [
     "eq alternate",
     "envelopes in note values",
     "filters in series, sources direct",
+    "mixer: sources on both filters, bus sends, bus 2 direct",
+    "eq audition and pitch-tracking modulators",
+    "short looping envelopes",
+    "arp pattern",
+    "clip launched from keys",
+    "arp on a held key",
+    "arp after a released chord",
+    "arp launch waiting on the clip clock",
+    "keys in C major with the wheel down",
+    "clip looped from keys",
+    "clip random slices",
+    "arp step lane",
 ];
+
+/// Rig a parameter belongs to, tried right after the base rig.
+pub fn home_variant(id: u32) -> Option<usize> {
+    match id {
+        5010..=5017 | 5100..=5163 | 5200..=5263 => Some(22),
+        5000 => Some(23),
+        1900 | 1910 | 1911 | 1913 | 1915 | 1924 => Some(24),
+        1918 => Some(25),
+        1914 | 1920 | 1923 => Some(26),
+        1508 | 1511 => Some(27),
+        1925 | 1926 | 1936..=1939 => Some(28),
+        1934 => Some(29),
+        3500..=3535 => Some(30),
+        _ => None,
+    }
+}
 
 /// Arp lane steps and clip notes sit late in their pattern and need a longer hold.
 pub fn hold_for(id: u32) -> usize {
     match id {
         3504..=3535 | 1925..=1927 | 1930 => 33_600,
+        5100..=5163 | 5200..=5263 => 42_000,
         _ => 0,
     }
 }
@@ -439,7 +470,16 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
         5 => each_osc(
             e,
             1.0,
-            &[(0, 0.1), (1, 0.8), (2, 1.0), (3, 0.2), (4, 0.6), (6, 1.0), (8, 1.0)],
+            &[
+                (0, 0.1),
+                (1, 0.8),
+                (2, 2.0),
+                (3, 0.2),
+                (4, 0.6),
+                (6, 1.0),
+                (8, 1.0),
+                (9, 100.0),
+            ],
             &[(0, 1.0)],
         ),
         6 => each_osc(
@@ -532,6 +572,122 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             e.set_param(1, 240.0);
         }
         18 => set_all(e, &[(5, 1.0), (165, 1.0), (119, 4.0), (139, 3.0), (175, 4.0)]),
+        19 => {
+            set_all(
+                e,
+                &[(119, 2.0), (139, 2.0), (159, 2.0), (2305, 2.0), (175, 2.0), (2343, 1.0)],
+            );
+            for id in 2310..=2323 {
+                e.set_param(id, 0.4);
+            }
+        }
+        20 => {
+            set_all(e, &[(418, 1.0), (419, 800.0), (420, 2.0)]);
+            for m in 0..4u32 {
+                e.set_param(721 + 8 * m, 3.0);
+            }
+        }
+        21 => {
+            for base in [200u32, 210, 220, 290] {
+                set_all(e, &[(base, 5.0), (base + 2, 30.0), (base + 3, 0.2)]);
+            }
+        }
+        22 => {
+            // a 64-step pattern at 1/64: Random over one whole-pattern slice plays it straight
+            set_all(
+                e,
+                &[
+                    (1, 240.0),
+                    (1500, 1.0),
+                    (1900, 19.0),
+                    (1902, 6.0),
+                    (5010, 64.0),
+                    (5011, 3.0),
+                    (5012, 6.0),
+                ],
+            );
+            for k in 0..64u32 {
+                let row = if k % 8 == 3 { 12 } else { (k % 4) as i8 + 1 };
+                e.set_param(5100 + k, PatNote::new((2 * k) as u8, 2, row, k % 4 == 0).pack());
+            }
+        }
+        23 => {
+            set_all(e, &[(1, 240.0), (1929, 1.0), (1930, 16.0), (1931, 3.0)]);
+            for n in 0..8u32 {
+                e.set_param(1940 + n, ClipNote::new((4 * n) as u8, 2, 40 + n as u8, 0.9).pack());
+            }
+        }
+        24 => {
+            // 1/64 steps, half of them dropped, two passes; the arp has run a little on its first key
+            let arp: [(u32, f32); 6] = [
+                (1, 240.0),
+                (1500, 1.0),
+                (1902, 6.0),
+                (1912, 0.5),
+                (1911, 2.0),
+                (1916, 4.0),
+            ];
+            set_all(e, &arp);
+            e.note_on(60, 1.0);
+            render(e, 1000, &mut Vec::new());
+        }
+        25 => {
+            set_all(e, &[(1, 240.0), (1500, 1.0), (1902, 5.0)]);
+            e.note_on(60, 1.0);
+            e.note_on(64, 1.0);
+            render(e, 4500, &mut Vec::new());
+            e.note_off(60);
+            e.note_off(64);
+            render(e, 200, &mut Vec::new());
+        }
+        26 => {
+            // an empty clip runs the clock; a slot launch waits for the next half beat, 4000 samples in
+            set_all(e, &[(1, 240.0), (1929, 1.0), (1930, 16.0)]);
+            for n in 0..60u32 {
+                e.set_param(1940 + n, 0.0);
+            }
+            e.set_param(8, 1.0);
+            let arp: [(u32, f32); 5] = [(1500, 1.0), (1902, 5.0), (1919, 1.0), (1921, 0.3), (1922, 0.1)];
+            set_all(e, &arp);
+            for k in [60, 64, 67] {
+                e.note_on(k, 1.0);
+            }
+            render(e, 2000, &mut Vec::new());
+            set_all(e, &[(1923, 2.0), (1924, 5.0)]);
+        }
+        27 => set_all(e, &[(1509, 0.0), (1508, 0.0), (1512, -0.5)]),
+        28 => {
+            // keys relaunch a four-bar clip that loops its first half bar until the loop markers move
+            let set: [(u32, f32); 7] = [
+                (1, 240.0),
+                (1929, 1.0),
+                (1930, 64.0),
+                (1935, 4.0),
+                (1931, 1.0),
+                (1937, 1.0),
+                (1926, 8.0),
+            ];
+            set_all(e, &set);
+            for n in 0..32u32 {
+                e.set_param(
+                    1940 + n,
+                    ClipNote::new((4 * n) as u8, 2, 40 + (n % 12) as u8, 0.9).pack(),
+                );
+            }
+        }
+        29 => {
+            set_all(e, &[(1, 240.0), (1929, 1.0), (1930, 16.0), (1935, 4.0), (1933, 3.0)]);
+            for n in 0..32u32 {
+                e.set_param(1940 + n, ClipNote::new(n as u8, 1, 40 + (n % 16) as u8, 0.9).pack());
+            }
+            e.set_param(8, 1.0);
+        }
+        30 => {
+            set_all(e, &[(1500, 1.0), (1901, 1.0), (1903, 50.0), (3500, 1.0), (3501, 32.0)]);
+            for k in 0..32u32 {
+                e.set_param(3504 + k, ArpStep::new(STEP_ON, 15, 0, (k % 7) as i8 + 1, 1).pack());
+            }
+        }
         _ => {}
     }
 }

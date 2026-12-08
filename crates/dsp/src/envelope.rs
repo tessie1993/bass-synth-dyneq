@@ -14,7 +14,8 @@ pub const CURVE_FALL_DEFAULT: f32 = 66.6;
 pub const CURVE_PARAM_BASE: u32 = 2410;
 pub const EXTRA_PARAM_BASE: u32 = 4600;
 pub const EXTRA_PARAM_END: u32 = EXTRA_PARAM_BASE + 10 * NUM_ENVS as u32 - 1;
-pub const ENV_MOD_FIELDS: usize = 7;
+/// Matrix offsets per envelope: the seven knobs from attack to curve offset, the three stage curves, START, END.
+pub const ENV_MOD_FIELDS: usize = 12;
 
 /// Offsets from `base_id`.
 pub const F_ATTACK: u32 = 0;
@@ -244,6 +245,11 @@ impl EnvParams {
             release_ms: time(self.release_ms, m[4]),
             delay_ms: (self.delay_ms + m[5] * DELAY_MAX_MS).clamp(0.0, DELAY_MAX_MS),
             curve: (self.curve + 2.0 * m[6]).clamp(-1.0, 1.0),
+            atk_curve: (self.atk_curve + 100.0 * m[7]).clamp(0.0, 100.0),
+            dec_curve: (self.dec_curve + 100.0 * m[8]).clamp(0.0, 100.0),
+            rel_curve: (self.rel_curve + 100.0 * m[9]).clamp(0.0, 100.0),
+            start: (self.start + m[10]).clamp(0.0, 1.0),
+            end: (self.end + m[11]).clamp(0.0, 1.0),
             ..*self
         }
     }
