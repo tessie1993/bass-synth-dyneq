@@ -20,8 +20,9 @@ pub struct SlotWriter {
 impl SlotWriter {
     fn write(&mut self, e: &mut BassSynthEngine, pairs: &[(u32, f32)]) -> usize {
         let before: Vec<f32> = pairs.iter().map(|p| e.get_param(p.0)).collect();
-        for (&(id, v), &was) in pairs.iter().zip(&before) {
-            if was != v {
+        // read again before each write: selecting a slot can change what the engine holds
+        for &(id, v) in pairs {
+            if e.get_param(id) != v {
                 e.set_param(id, v);
             }
         }

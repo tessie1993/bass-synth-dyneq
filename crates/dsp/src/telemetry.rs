@@ -29,6 +29,8 @@ pub const ENV_4: usize = 824;
 pub const ARP_HELD: usize = 825;
 pub const FX_COMP_GR: usize = 826;
 pub const FX_MULTIBAND_GAIN: usize = 827;
+/// Playing clip slots, bit k for slot k.
+pub const CLIP_SLOTS: usize = 828;
 pub const ARP_NOTE: usize = 829;
 pub const CLIP_POS: usize = 830;
 pub const CLIP_NOTE: usize = 831;
@@ -37,7 +39,7 @@ pub const SIDECHAIN: usize = crate::sidechain::SC_TELE_BASE;
 pub const LEN: usize = crate::TELEMETRY_LEN;
 
 /// Named offsets for the UI, in buffer order.
-pub const LAYOUT: [(&str, usize); 37] = [
+pub const LAYOUT: [(&str, usize); 38] = [
     ("spectrum", SPECTRUM),
     ("eqStatic", EQ_STATIC),
     ("eqDynamic", EQ_DYNAMIC),
@@ -67,6 +69,7 @@ pub const LAYOUT: [(&str, usize); 37] = [
     ("arpHeld", ARP_HELD),
     ("fxCompGr", FX_COMP_GR),
     ("fxMultibandGain", FX_MULTIBAND_GAIN),
+    ("clipSlots", CLIP_SLOTS),
     ("arpNote", ARP_NOTE),
     ("clipPos", CLIP_POS),
     ("clipNote", CLIP_NOTE),

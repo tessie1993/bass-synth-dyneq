@@ -350,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 31] = [
+pub const VARIANTS: [&str; 32] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -382,6 +382,7 @@ pub const VARIANTS: [&str; 31] = [
     "clip looped from keys",
     "clip random slices",
     "arp step lane",
+    "clip slots playing together from the rack",
 ];
 
 /// Rig a parameter belongs to, tried right after the base rig.
@@ -396,6 +397,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
         1925 | 1926 | 1936..=1939 => Some(28),
         1934 => Some(29),
         3500..=3535 => Some(30),
+        1514 | 1515 => Some(31),
         _ => None,
     }
 }
@@ -687,6 +689,24 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             for k in 0..32u32 {
                 e.set_param(3504 + k, ArpStep::new(STEP_ON, 15, 0, (k % 7) as i8 + 1, 1).pack());
             }
+        }
+        31 => {
+            // the selected slot on the transport and slot 12 launched from the rack, TRIGGER MODE Poly
+            set_all(e, &[(1, 240.0), (1929, 1.0), (1930, 16.0), (1936, 0.0), (1515, 1.0)]);
+            for n in 0..8u32 {
+                e.set_param(1940 + n, ClipNote::new((4 * n) as u8, 2, 40 + n as u8, 0.9).pack());
+            }
+            e.set_param(8, 1.0);
+            let mut vals = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+            vals.extend((0..crate::clip::CLIP_NOTES as u32).map(|n| {
+                if n < 8 {
+                    ClipNote::new((4 * n + 2) as u8, 2, 55 + n as u8, 0.9).pack()
+                } else {
+                    0.0
+                }
+            }));
+            assert!(e.clip_rack_write(11, &vals));
+            assert!(e.clip_launch(11, true));
         }
         _ => {}
     }

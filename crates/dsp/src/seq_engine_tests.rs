@@ -1335,3 +1335,134 @@ fn new_sequencer_params_round_trip_through_a_patch_and_old_patches_get_defaults(
     assert_eq!(fresh.get_param(5100), PatNote::new(0, 2, 1, true).pack());
     assert_eq!((fresh.get_param(5015), fresh.get_param(5200)), (12.0, 0.0));
 }
+
+// ---- clip slots: TRIGGER MODE, the rack and launches ----
+
+/// Writes clip slot `slot` into the engine's rack: a `len16` clip of (start tick, length, pitch) notes, the
+/// slot settings at their defaults but for `set`.
+fn rack(e: &mut BassSynthEngine, slot: usize, len16: u32, set: &[(u32, f32)], notes: &[(u8, u8, u8)]) {
+    let at = |id: u32| crate::seqbank::CLIP_SET_IDS.iter().position(|&x| x == id).unwrap();
+    let mut v = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+    v[at(1930)] = len16 as f32;
+    for &(id, x) in set {
+        v[at(id)] = x;
+    }
+    let mut packed = [0.0_f32; 60];
+    for (i, &(s, l, p)) in notes.iter().enumerate() {
+        packed[i] = ClipNote::new(s, l, p, 1.0).pack();
+    }
+    v.extend_from_slice(&packed);
+    assert!(e.clip_rack_write(slot, &v));
+}
+
+#[test]
+fn trigger_mode_poly_plays_slots_together() {
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(1515, 1.0);
+    rack(&mut e, 3, 4, &[(1936, 0.0)], &[(0, 1, 70), (4, 1, 72)]);
+    let t0 = play(&mut e);
+    assert!(e.clip_launch(3, true));
+    run(&mut e, STEP * 4 - 10);
+    assert_eq!(
+        ons(&e, t0, SRC_CLIP),
+        [
+            (0, 60),
+            (0, 70),
+            (STEP, 61),
+            (STEP * 2, 62),
+            (STEP * 2, 72),
+            (STEP * 3, 63)
+        ]
+    );
+    assert_eq!(e.clip_slots_playing(), 1 | 1 << 3);
+    assert!(!e.clip_launch(7, true), "a slot the rack was never given");
+}
+
+#[test]
+fn trigger_mode_mono_stops_the_playing_slot_where_the_next_one_lands() {
+    let mut e = eng();
+    four(&mut e);
+    rack(&mut e, 3, 4, &[(1936, 3.0)], &[(0, 1, 70), (2, 1, 71)]);
+    let t0 = play(&mut e);
+    run(&mut e, STEP + 100);
+    assert!(e.clip_launch(3, true));
+    run(&mut e, STEP * 5);
+    let got = ons(&e, t0, SRC_CLIP);
+    assert_eq!(got[..4].to_vec(), every(STEP, &[60, 61, 62, 63]));
+    let (at, note) = got[4];
+    assert_eq!(note, 70);
+    assert!((at as i64 - 24_000).abs() <= 2, "slot 4 waits for the beat, got {at}");
+    assert_eq!(got[5].1, 71);
+    assert_eq!(got.len(), 6, "slot 1 plays nothing once slot 4 is in: {got:?}");
+    assert_eq!(e.clip_slots_playing(), 1 << 3);
+    assert_eq!(e.get_param(8), 0.0, "the selected slot stopped");
+    assert!(e.clip_held.iter().all(|&h| h <= 1));
+}
+
+#[test]
+fn a_rack_slot_relaunch_restarts_only_with_its_retrig() {
+    for retrig in [false, true] {
+        let mut e = eng();
+        e.set_param(1515, 1.0);
+        let set = [(1936, 0.0), (1937, retrig as u8 as f32)];
+        rack(&mut e, 4, 4, &set, &[(0, 1, 60), (2, 1, 61), (4, 1, 62), (6, 1, 63)]);
+        let t0 = mark(&mut e);
+        assert!(e.clip_launch(4, true));
+        run(&mut e, STEP + 100);
+        assert!(e.clip_launch(4, true));
+        run(&mut e, STEP * 2);
+        let want = if retrig {
+            vec![(0, 60), (STEP, 61), (STEP + 100, 60), (STEP * 2 + 100, 61)]
+        } else {
+            every(STEP, &[60, 61, 62, 63])
+        };
+        assert_eq!(ons(&e, t0, SRC_CLIP), want, "retrig {retrig}");
+    }
+}
+
+#[test]
+fn a_note_two_clip_slots_hold_ends_with_the_last_of_them() {
+    let mut e = eng();
+    set_clip(&mut e, 4, &[(0, 6, 60)]);
+    e.set_param(1515, 1.0);
+    rack(&mut e, 5, 4, &[(1936, 0.0)], &[(2, 2, 60)]);
+    let held = |e: &BassSynthEngine| e.voices.iter().any(|v| v.active && v.held && v.note == 60);
+    let t0 = play(&mut e);
+    assert!(e.clip_launch(5, true));
+    run(&mut e, TICK * 3);
+    assert_eq!(e.clip_held[60], 2);
+    run(&mut e, TICK * 2);
+    assert_eq!(e.clip_held[60], 1);
+    assert!(held(&e), "slot 6 letting go leaves slot 1's note sounding");
+    run(&mut e, TICK * 2);
+    assert_eq!(e.clip_held[60], 0);
+    assert!(!held(&e), "the last slot letting go ends it");
+    assert_eq!(ons(&e, t0, SRC_CLIP), [(0, 60), (TICK * 2, 60)]);
+    assert_eq!(offs(&e, t0, SRC_CLIP), [(TICK * 4, 60), (TICK * 6, 60)]);
+}
+
+#[test]
+fn under_poly_a_slot_selected_away_plays_on_until_stop_ends_every_slot() {
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(1515, 1.0);
+    let t0 = play(&mut e);
+    run(&mut e, STEP + 100);
+    e.set_param(1514, 2.0);
+    assert_eq!(e.get_param(1514), 2.0);
+    run(&mut e, STEP * 2);
+    assert_eq!(ons(&e, t0, SRC_CLIP), every(STEP, &[60, 61, 62, 63]));
+    assert_eq!(e.clip_slots_playing(), 1, "slot 1 plays on from the rack");
+    assert_eq!(e.get_param(8), 0.0, "the selected slot 3 is not playing");
+    e.set_param(8, 0.0);
+    run(&mut e, 10);
+    assert_eq!(e.clip_slots_playing(), 0);
+    assert_eq!(ons(&e, t0, SRC_CLIP).len(), offs(&e, t0, SRC_CLIP).len());
+    assert!(e.clip_held.iter().all(|&h| h == 0));
+    e.set_param(1514, 0.0);
+    assert!(e.clip_launch(0, true));
+    let t1 = mark(&mut e);
+    run(&mut e, TICK);
+    assert_eq!(ons(&e, t1, SRC_CLIP), [(0, 60)], "slot 1 comes back with its notes");
+}

@@ -5,7 +5,7 @@ use crate::BassSynthEngine;
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 45] = [
+const PARAM_RANGES: [(u32, u32); 46] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -31,6 +31,8 @@ const PARAM_RANGES: [(u32, u32); 45] = [
     (1780, 1799),
     (1803, 1812),
     (1820, 1851),
+    // the clip slot before the clip's values, so a slot change does not take them along
+    (1514, 1515),
     (1900, 1999),
     (2000, 2199),
     (2200, 2235),

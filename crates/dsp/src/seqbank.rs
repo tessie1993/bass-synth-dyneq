@@ -11,8 +11,14 @@ pub const KIND_ARP: usize = 0;
 pub const KIND_CLIP: usize = 1;
 pub const ARP_SLOT_PARAM: u32 = 1924;
 pub const CLIP_NOTE_BASE: u32 = 1940;
+/// Clip slot the clip parameters edit, and the clip module's TRIGGER MODE.
+pub const CLIP_SLOT_PARAM: u32 = 1514;
+pub const CLIP_TRIGGER_PARAM: u32 = 1515;
 const HISTORY_MAX: usize = 100;
-const BLOB_MAGIC: &[u8; 4] = b"SQB2";
+/// The third layout: the clip TRIGGER MODE after the key, scale and preview slot.
+const BLOB_MAGIC: &[u8; 4] = b"SQB3";
+/// The second layout: no TRIGGER MODE.
+const BLOB_MAGIC_V2: &[u8; 4] = b"SQB2";
 /// The first layout: arp slots without the pattern, clip slots without the offset quantise.
 const BLOB_MAGIC_V1: &[u8; 4] = b"SQB1";
 const ARP_V1_N: usize = 58;
@@ -63,6 +69,23 @@ pub const CLIP_SET_DEFAULTS: [f32; CLIP_SET_N] = [
     0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 0.0, 0.0, 2.0, 2.0, 1.0, 0.0, 0.0, 1.0, 3.0,
 ];
 const CLIP_LENGTH_AT: usize = 4;
+
+/// What the engine's rack holds of a clip slot that is not the selected one: settings, then notes.
+pub const CLIP_RACK_N: usize = CLIP_SET_N + CLIP_NOTES;
+pub const CLIP_RACK_IDS: [u32; CLIP_RACK_N] = {
+    let mut a = [0u32; CLIP_RACK_N];
+    let mut i = 0;
+    while i < CLIP_SET_N {
+        a[i] = CLIP_SET_IDS[i];
+        i += 1;
+    }
+    let mut k = 0;
+    while k < CLIP_NOTES {
+        a[CLIP_SET_N + k] = CLIP_NOTE_BASE + k as u32;
+        k += 1;
+    }
+    a
+};
 
 /// A clip slot note in 1/32 ticks; muted notes stay in the slot but do not play.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,6 +177,13 @@ impl ClipSlot {
     pub fn set_notes(&mut self, notes: &[SlotNote]) {
         self.notes = sorted(notes);
     }
+
+    /// The slot as the engine's rack takes it, in `CLIP_RACK_IDS` order.
+    pub fn rack_values(&self) -> Vec<f32> {
+        let mut v = self.set.to_vec();
+        v.extend_from_slice(&self.packed());
+        v
+    }
 }
 
 fn sorted(notes: &[SlotNote]) -> Vec<SlotNote> {
@@ -215,6 +245,8 @@ pub struct SeqBanks {
     pub clip_key: u8,
     pub clip_scale: u8,
     pub preview: usize,
+    /// TRIGGER MODE: 0 Mono, 1 Poly.
+    pub clip_trigger: u8,
     arp_board: Option<ArpSlot>,
     clip_board: Option<ClipSlot>,
     pub hist: NoteHistory,
@@ -231,6 +263,7 @@ impl Default for SeqBanks {
             clip_key: 9,
             clip_scale: 1,
             preview: 0,
+            clip_trigger: 0,
             arp_board: None,
             clip_board: None,
             hist: NoteHistory::default(),
@@ -494,6 +527,10 @@ impl SeqBanks {
             self.arp.modified = true;
             return true;
         }
+        if id == CLIP_TRIGGER_PARAM {
+            self.clip_trigger = (v.max(0.0).round() as u8).min(1);
+            return true;
+        }
         if let Some(k) = CLIP_SET_IDS.iter().position(|&x| x == id) {
             let all = self.clip.edit_all;
             for (i, s) in self.clip.slots.iter_mut().enumerate() {
@@ -511,12 +548,17 @@ impl SeqBanks {
     pub fn slot_pairs(&self, kind: usize) -> Vec<(u32, f32)> {
         if kind == KIND_ARP {
             let s = &self.arp.slots[self.arp.active];
-            let mut v: Vec<(u32, f32)> = ARP_IDS.iter().copied().zip(s.vals).collect();
-            v.push((ARP_SLOT_PARAM, self.arp.active as f32));
+            let mut v = vec![(ARP_SLOT_PARAM, self.arp.active as f32)];
+            v.extend(ARP_IDS.iter().copied().zip(s.vals));
             v
         } else {
             let s = self.active_clip();
-            let mut v: Vec<(u32, f32)> = CLIP_SET_IDS.iter().copied().zip(s.set).collect();
+            // the slot first: the engine moves the playing slot aside before the new values arrive
+            let mut v = vec![
+                (CLIP_SLOT_PARAM, self.clip.active as f32),
+                (CLIP_TRIGGER_PARAM, self.clip_trigger as f32),
+            ];
+            v.extend(CLIP_SET_IDS.iter().copied().zip(s.set));
             v.extend(
                 s.packed()
                     .iter()
@@ -527,9 +569,21 @@ impl SeqBanks {
         }
     }
 
+    /// Values of slot `slot` of `kind` for the engine's rack (`BassSynthEngine::clip_rack_write` /
+    /// `arp_rack_write`).
+    pub fn rack_values(&self, kind: usize, slot: usize) -> Vec<f32> {
+        let slot = slot.min(SLOTS - 1);
+        if kind == KIND_ARP {
+            self.arp.slots[slot].vals.to_vec()
+        } else {
+            self.clip.slots[slot].rack_values()
+        }
+    }
+
     /// Every parameter `pull` reads.
     pub fn pull_ids() -> impl Iterator<Item = u32> {
-        core::iter::once(ARP_SLOT_PARAM)
+        [ARP_SLOT_PARAM, CLIP_SLOT_PARAM, CLIP_TRIGGER_PARAM]
+            .into_iter()
             .chain(ARP_IDS)
             .chain(CLIP_SET_IDS)
             .chain((0..CLIP_NOTES as u32).map(|k| CLIP_NOTE_BASE + k))
@@ -548,6 +602,17 @@ impl SeqBanks {
                 self.arp.modified = true;
                 changed = true;
             }
+        }
+        let slot = (get(CLIP_SLOT_PARAM).round().max(0.0) as usize).min(SLOTS - 1);
+        if slot != self.clip.active {
+            self.clip.active = slot;
+            self.reset_history();
+            changed = true;
+        }
+        let trigger = (get(CLIP_TRIGGER_PARAM).round().max(0.0) as u8).min(1);
+        if trigger != self.clip_trigger {
+            self.clip_trigger = trigger;
+            changed = true;
         }
         let live: Vec<SlotNote> = (0..CLIP_NOTES as u32)
             .map(|k| ClipNote::unpack(get(CLIP_NOTE_BASE + k)))
@@ -695,16 +760,18 @@ impl SeqBanks {
             put_clip(&mut w, c);
         }
         w.extend_from_slice(&[self.clip_key, self.clip_scale, self.preview as u8]);
+        w.push(self.clip_trigger);
         w
     }
 
     pub fn from_blob(b: &[u8]) -> Option<Self> {
-        let v1 = match b.get(..4)? {
-            m if m == BLOB_MAGIC => false,
-            m if m == BLOB_MAGIC_V1 => true,
+        let ver = match b.get(..4)? {
+            m if m == BLOB_MAGIC => 3,
+            m if m == BLOB_MAGIC_V2 => 2,
+            m if m == BLOB_MAGIC_V1 => 1,
             _ => return None,
         };
-        let mut r = Rd { b, i: 4, v1 };
+        let mut r = Rd { b, i: 4, ver };
         let arp = get_bank(&mut r, get_arp)?;
         let clip = get_bank(&mut r, get_clip)?;
         let user_arp = get_list(&mut r, get_arp)?;
@@ -716,6 +783,7 @@ impl SeqBanks {
         }
         let (clip_key, clip_scale, preview) =
             (r.u8()? % 12, r.u8()?.min(SCALE_NAMES.len() as u8 - 1), r.u8()? as usize);
+        let clip_trigger = if ver >= 3 { r.u8()?.min(1) } else { 0 };
         let mut s = Self {
             arp,
             clip,
@@ -725,6 +793,7 @@ impl SeqBanks {
             clip_key,
             clip_scale,
             preview: preview.min(SLOTS - 1),
+            clip_trigger,
             ..Self::default()
         };
         s.reset_history();
@@ -781,8 +850,8 @@ fn put_list<T>(w: &mut Vec<u8>, l: &[(String, Vec<T>)], f: fn(&mut Vec<u8>, &T))
 struct Rd<'a> {
     b: &'a [u8],
     i: usize,
-    /// Reading the first layout: values it did not store take their defaults.
-    v1: bool,
+    /// Layout version: values an older layout did not store take their defaults.
+    ver: u8,
 }
 
 impl Rd<'_> {
@@ -814,7 +883,7 @@ impl Rd<'_> {
 
 fn get_arp(r: &mut Rd) -> Option<ArpSlot> {
     let name = r.str()?;
-    let vals = if r.v1 {
+    let vals = if r.ver == 1 {
         let old: [f32; ARP_V1_N] = r.f32s()?;
         let mut vals = ArpSlot::default().vals;
         vals[..ARP_V1_N].copy_from_slice(&old);
@@ -826,7 +895,7 @@ fn get_arp(r: &mut Rd) -> Option<ArpSlot> {
 }
 fn get_clip(r: &mut Rd) -> Option<ClipSlot> {
     let (name, genre, bpm) = (r.str()?, r.str()?, r.u16()?);
-    let set = if r.v1 {
+    let set = if r.ver == 1 {
         let old: [f32; CLIP_SET_V1_N] = r.f32s()?;
         let mut set = CLIP_SET_DEFAULTS;
         set[..CLIP_SET_V1_N].copy_from_slice(&old);
@@ -938,6 +1007,27 @@ mod tests {
     }
 
     #[test]
+    fn clip_pairs_lead_with_the_slot_and_pull_follows_the_engine_slot() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_CLIP, 4);
+        b.clip_trigger = 1;
+        let pairs = b.slot_pairs(KIND_CLIP);
+        assert_eq!(pairs[0], (CLIP_SLOT_PARAM, 4.0));
+        assert_eq!(b.slot_pairs(KIND_ARP)[0].0, ARP_SLOT_PARAM);
+        let mut e = BassSynthEngine::new(48_000.0);
+        for (id, v) in pairs.iter().copied().chain(b.slot_pairs(KIND_ARP)) {
+            e.set_param(id, v);
+        }
+        assert!(!b.pull(|id| e.get_param(id)));
+        e.set_param(CLIP_SLOT_PARAM, 2.0);
+        e.set_param(CLIP_TRIGGER_PARAM, 0.0);
+        assert!(b.pull(|id| e.get_param(id)));
+        assert_eq!((b.clip.active, b.clip_trigger), (2, 0));
+        assert_eq!(b.rack_values(KIND_CLIP, 2).len(), CLIP_RACK_N);
+        assert_eq!(b.rack_values(KIND_ARP, 2).len(), ARP_N);
+    }
+
+    #[test]
     fn edit_all_writes_every_slot() {
         let mut b = SeqBanks::default();
         assert!(b.edit(1932, 5.0));
@@ -1014,8 +1104,11 @@ mod tests {
         b.save_user_clip("Solo");
         b.clip_key = 4;
         b.clip_scale = 7;
+        b.clip_trigger = 1;
         let blob = b.to_blob();
+        assert_eq!(&blob[..4], b"SQB3");
         let c = SeqBanks::from_blob(&blob).unwrap();
+        assert_eq!(c.clip_trigger, 1);
         assert_eq!(c.arp, b.arp);
         assert_eq!(c.clip, b.clip);
         assert_eq!(c.user_arp, b.user_arp);
@@ -1053,6 +1146,43 @@ mod tests {
         }
         w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
         w
+    }
+
+    /// The second layout, written the way it was before the clip TRIGGER MODE was stored.
+    fn v2_blob(b: &SeqBanks) -> Vec<u8> {
+        let mut w = b"SQB2".to_vec();
+        put_bank(&mut w, &b.arp, put_arp);
+        put_bank(&mut w, &b.clip, put_clip);
+        put_list(&mut w, &b.user_arp, put_arp);
+        put_list(&mut w, &b.user_clip, put_clip);
+        put_u16(&mut w, b.user_clips.len() as u16);
+        for c in &b.user_clips {
+            put_clip(&mut w, c);
+        }
+        w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
+        w
+    }
+
+    #[test]
+    fn second_layout_blobs_load_with_trigger_mode_mono() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_CLIP, 3);
+        b.edit(1932, 5.0);
+        b.live_notes(&[note(0, 30), note(6, 34)]);
+        b.save_user(KIND_CLIP, "Kept");
+        b.save_user_clip("Riff");
+        b.clip_key = 2;
+        b.preview = 5;
+        b.clip_trigger = 1;
+        let old = v2_blob(&b);
+        let c = SeqBanks::from_blob(&old).unwrap();
+        assert_eq!(c.arp, b.arp);
+        assert_eq!(c.clip, b.clip);
+        assert_eq!(c.user_clip, b.user_clip);
+        assert_eq!(c.user_clips, b.user_clips);
+        assert_eq!((c.clip_key, c.clip_scale, c.preview), (2, b.clip_scale, 5));
+        assert_eq!(c.clip_trigger, 0, "TRIGGER MODE at its default");
+        assert!(SeqBanks::from_blob(&old[..old.len() - 1]).is_none());
     }
 
     #[test]

@@ -379,6 +379,8 @@ pub struct Clip {
     pub position: f32,
     /// Most recent pitch started by the clip, or -1.
     pub last_note: i32,
+    /// Trigger note that launched the clip (MIDI input trigger octave), or -1.
+    gate_key: i16,
 }
 
 impl Default for Clip {
@@ -396,6 +398,7 @@ impl Default for Clip {
             n_play: 0,
             position: -1.0,
             last_note: -1,
+            gate_key: -1,
         }
     }
 }
@@ -518,6 +521,57 @@ impl Clip {
     pub fn stop(&mut self) {
         self.stop_pending = true;
         self.n_keys = 0;
+    }
+
+    /// A slot launch (play button or trigger note): starts the clip as the transport does; a clip already
+    /// running restarts only with RETRIG. `gate_key` is the trigger note, or -1.
+    pub fn launch(&mut self, p: &ClipParams, quantise: bool, gate_key: i16) {
+        if self.transport {
+            let h = self.transport_head(p);
+            self.launch_head(h, p, quantise, false);
+        } else {
+            self.set_transport(true, p, quantise);
+        }
+        self.gate_key = gate_key;
+    }
+
+    /// A launch of the clip lands on the coming tick (its LAUNCH QUANT grid line has come).
+    pub fn lands(&self, p: &ClipParams, song_beats: f64) -> bool {
+        let q = LAUNCH_QUANT_BEATS[(p.launch_quant as usize).min(LAUNCH_QUANT_BEATS.len() - 1)] as f64;
+        self.heads.iter().any(|hd| {
+            hd.on
+                && !hd.stop
+                && hd.restart_pending
+                && (!hd.waiting || q <= 0.0 || hd.launch_grid.is_some_and(|g| g != (song_beats / q).floor() as i64))
+        })
+    }
+
+    /// Stops the clip whichever way it was launched.
+    pub fn halt(&mut self, p: &ClipParams) {
+        self.set_transport(false, p, false);
+        if self.is_active() {
+            self.stop();
+        }
+    }
+
+    /// The clip stops taking keys: copies the held keys launched end as their release would end them.
+    pub fn drop_keys(&mut self, p: &ClipParams) {
+        let (keys, n) = (self.keys, self.n_keys);
+        for &(k, _) in &keys[..n] {
+            self.key_up(k, p);
+        }
+    }
+
+    /// Trigger note `key` released: with NOTE GATE the clip it launched stops. Returns true for that note.
+    pub fn release_gate(&mut self, key: u8, p: &ClipParams) -> bool {
+        if self.gate_key != key as i16 {
+            return false;
+        }
+        self.gate_key = -1;
+        if p.note_gate {
+            self.set_transport(false, p, false);
+        }
+        true
     }
 
     /// Returns true when the key was taken as a clip trigger (KB SPAN) and must not sound itself.

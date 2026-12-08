@@ -801,6 +801,8 @@ fn arp_clip(t: &mut Table) {
     t.int(1511, "Pitch Bend Down Range", 0.0, 24.0, "st");
     t.def(1512, "Pitch Wheel", -1.0, 1.0, 0.001, "", false, Float);
     t.toggle(1513, "Keyboard Hold");
+    t.int(1514, "Clip Slot", 0.0, 11.0, "");
+    t.choice(1515, "Clip Trigger Mode", 1.0);
     t.choice(1900, "Arp Shape", (crate::arp::SHAPE_COUNT - 1) as f32);
     t.toggle(1901, "Arp Rate Hz Mode");
     t.choice(1902, "Arp Rate", 6.0);

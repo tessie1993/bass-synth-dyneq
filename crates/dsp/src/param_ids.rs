@@ -309,6 +309,8 @@ pub mod seq {
         BEND_DOWN = 1511 => "Pitch Bend Down Range",
         PITCH_WHEEL = 1512 => "Pitch Wheel",
         KB_HOLD = 1513 => "Keyboard Hold",
+        CLIP_SLOT = 1514 => "Clip Slot",
+        CLIP_TRIGGER_MODE = 1515 => "Clip Trigger Mode",
         SWING_DIV = 3711 => "Swing Division",
         ARP_SHAPE = 1900 => "Arp Shape",
         ARP_RATE_HZ_MODE = 1901 => "Arp Rate Hz Mode",
@@ -432,6 +434,8 @@ mod tests {
     #[test]
     fn ids_agree_with_the_engine_constants() {
         assert_eq!(seq::ARP_SLOT, crate::seqbank::ARP_SLOT_PARAM);
+        assert_eq!(seq::CLIP_SLOT, crate::seqbank::CLIP_SLOT_PARAM);
+        assert_eq!(seq::CLIP_TRIGGER_MODE, crate::seqbank::CLIP_TRIGGER_PARAM);
         assert_eq!(seq::CLIP_NOTE_BASE, crate::seqbank::CLIP_NOTE_BASE);
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
         assert_eq!(seq::CLIP_NOTES as usize, crate::clip::CLIP_NOTES);
