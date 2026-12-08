@@ -747,6 +747,9 @@ impl CoefCache {
 struct Chan {
     svf: [SvfCore; 8],
     lad: [f32; 4],
+    /// Zero-delay ladder stages, in f64: the high-pass and band-pass taps are differences of stages that track the
+    /// input closely below the cutoff, and f32 states put their rounding within 0.1 dB of a -60 dB response.
+    zdf: [f64; 4],
     op: [f32; 8],
     ap: [f32; 4],
     ap_out: f32,
@@ -872,6 +875,7 @@ impl Chan {
         Self {
             svf: [SvfCore::default(); 8],
             lad: [0.0; 4],
+            zdf: [0.0; 4],
             op: [0.0; 8],
             ap: [0.0; 4],
             ap_out: 0.0,
@@ -900,6 +904,7 @@ impl Chan {
             s.reset();
         }
         self.lad = [0.0; 4];
+        self.zdf = [0.0; 4];
         self.op = [0.0; 8];
         self.ap = [0.0; 4];
         self.ap_out = 0.0;
@@ -1060,7 +1065,16 @@ impl Chan {
     /// from the linear solution with one Newton step (the step's slope is never below 1). Returns the stage input
     /// and the stage outputs.
     #[inline(always)]
-    fn ladder_sub(st: &mut [f32; 4], x: f32, gg: f32, k: f32, poles: usize, model: LadderModel) -> [f32; 5] {
+    fn ladder_sub(st: &mut [f64; 4], x: f64, gg: f64, k: f64, poles: usize, model: LadderModel) -> [f64; 5] {
+        let sat_d = |v: f64| {
+            let (s, d) = sat_d(v as f32);
+            (s as f64, d as f64)
+        };
+        let sat = |v: f64| sat_d(v).0;
+        let fat_path = |y: f64, fat: f32| {
+            let (f, d) = fat_path(y as f32, fat);
+            (y + (f - y as f32) as f64, d as f64)
+        };
         let mut acc = 0.0;
         let mut gn = 1.0;
         for s in st.iter().take(poles) {
@@ -1089,7 +1103,7 @@ impl Chan {
             }
         };
         let (shaped, drive, inv) = match model {
-            LadderModel::Stage(drive, inv) => (true, drive, inv),
+            LadderModel::Stage(drive, inv) => (true, drive as f64, inv as f64),
             _ => (false, 1.0, 1.0),
         };
         let mut out = [u, 0.0, 0.0, 0.0, 0.0];
@@ -1100,7 +1114,8 @@ impl Chan {
             }
             let v = (inp - *s) * gg;
             let y = v + *s;
-            *s = flush_denormal(y + v);
+            let s1 = y + v;
+            *s = if s1.is_finite() && s1.abs() >= 1e-24 { s1 } else { 0.0 };
             out[i + 1] = y;
             inp = y;
         }
@@ -1119,7 +1134,7 @@ impl Chan {
         } else {
             c.fc
         };
-        let g = tan_pi((0.5 * fc / c.sr).min(0.24)) * ladder_tune(k, k_osc, poles, zeros);
+        let g = (tan_pi((0.5 * fc / c.sr).min(0.24)) * ladder_tune(k, k_osc, poles, zeros)) as f64;
         let gg = g / (1.0 + g);
         let var = c.var;
         let (gain_in, gain_out, model) = match kind {
@@ -1166,8 +1181,8 @@ impl Chan {
             } else {
                 xi
             };
-            let t = Self::ladder_sub(&mut self.lad, gain_in * xi, gg, k, poles, model);
-            let v = w[0] * t[0] + w[1] * t[1] + w[2] * t[2] + w[3] * t[3] + w[4] * t[4];
+            let t = Self::ladder_sub(&mut self.zdf, (gain_in * xi) as f64, gg, k as f64, poles, model);
+            let v = w.iter().zip(t).map(|(&w, t)| w as f64 * t).sum::<f64>() as f32;
             *o = if kind == T::MgDirty { sat(v * (1.0 + var)) } else { v };
         }
         self.hb_down.down(y[0], y[1]) * gain_out
