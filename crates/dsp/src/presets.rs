@@ -475,7 +475,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Slide Boom",
         category: "Bass",
         params: &[
-            (MASTER, 1.091), (MONO, 1.0), (GLIDE, 140.0), (LEGATO, 1.0), (ALWAYS, 1.0), (PORTA_CURVE, 0.3),
+            (MASTER, 0.833), (MONO, 1.0), (GLIDE, 140.0), (LEGATO, 1.0), (ALWAYS, 1.0), (PORTA_CURVE, 0.3),
             (VELO, 0.25),
             (A + POS, 0.2), (A + W1, 20.0), (A + W1A, 0.5), (A + LVL, 0.65),
             (F1 + ON, 1.0), (F1 + TYPE, 21.0), (F1 + CUT, 163.3), (F1 + RES, 0.05), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
@@ -1393,7 +1393,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Slow Jam Glide",
         category: "Bass",
         params: &[
-            (MASTER, 0.643), (MONO, 1.0), (GLIDE, 160.0), (LEGATO, 1.0), (ALWAYS, 1.0), (VELO, 0.3),
+            (MASTER, 0.989), (MONO, 1.0), (GLIDE, 160.0), (LEGATO, 1.0), (ALWAYS, 1.0), (VELO, 0.3),
             (A + POS, 0.1), (A + LVL, 0.7),
             (B + ON, 1.0), (B + BANK, 1.0), (B + OCT, 1.0), (B + POS, 0.05), (B + LVL, 0.6), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 0.0), (F1 + CUT, 276.3), (F1 + RES, 0.25), (F1 + DRV, 0.1), (F1 + KEY, 0.5),
@@ -1896,7 +1896,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Glass Flute",
         category: "Lead",
         params: &[
-            (MASTER, 0.665), (MONO, 1.0), (GLIDE, 50.0), (LEGATO, 1.0), (VELO, 0.3),
+            (MASTER, 0.646), (MONO, 1.0), (GLIDE, 50.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + OCT, 1.0), (A + POS, 0.2), (A + LVL, 0.6),
             (NOISE_ON, 1.0), (NOISE_TYPE, 0.0), (NOISE_LVL, 0.2), (NOISE_SHOT, 0.0), (NOISE_ROUTE, 1.0),
             (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 402.7), (F1 + RES, 0.05), (F1 + DRV, 0.15), (F1 + KEY, 0.6),
@@ -2434,7 +2434,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Overdrive Organ",
         category: "Keys",
         params: &[
-            (MASTER, 0.492), (VELO, 0.15), (POLY, 6.0),
+            (MASTER, 0.466), (VELO, 0.15), (POLY, 6.0),
             (A + BANK, 6.0), (A + POS, 0.6), (A + W1, 30.0), (A + W1A, 0.3),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.0), (B + LVL, 0.6), (B + ROUTE, 0.0),
             (C + ON, 1.0), (C + OCT, 2.0), (C + POS, 0.0), (C + LVL, 0.4), (C + ROUTE, 0.0),
@@ -2486,7 +2486,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Smoky Tines",
         category: "Keys",
         params: &[
-            (MASTER, 0.742), (VELO, 0.55), (POLY, 8.0),
+            (MASTER, 0.696), (VELO, 0.55), (POLY, 8.0),
             (A + BANK, 4.0), (A + POS, 0.18), (A + LVL, 0.55),
             (B + ON, 1.0), (B + BANK, 4.0), (B + OCT, 1.0), (B + POS, 0.3), (B + LVL, 0.0), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 381.1), (F1 + RES, 0.05), (F1 + DRV, 0.2), (F1 + KEY, 0.6),
@@ -2701,7 +2701,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Liquid Canopy",
         category: "Pad",
         params: &[
-            (MASTER, 0.626), (VELO, 0.15), (POLY, 6.0),
+            (MASTER, 0.958), (VELO, 0.15), (POLY, 6.0),
             (A + BANK, 1.0), (A + POS, 0.3), (A + UNI, 3.0), (A + DET, 0.22), (A + SPREAD, 0.9),
             (B + ON, 1.0), (B + BANK, 4.0), (B + OCT, 1.0), (B + POS, 0.35), (B + LVL, 0.35), (B + ROUTE, 0.0),
             (SUB_ON, 1.0), (SUB_OCT, 0.0), (SUB_LVL, 0.3), (SUB_ROUTE, 0.0),
@@ -2916,7 +2916,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Silk Sheet",
         category: "Pad",
         params: &[
-            (MASTER, 1.186), (VELO, 0.3), (POLY, 8.0),
+            (MASTER, 1.104), (VELO, 0.3), (POLY, 8.0),
             (A + BANK, 4.0), (A + POS, 0.12), (A + LVL, 0.5),
             (B + ON, 1.0), (B + OCT, 1.0), (B + FINE, 5.0), (B + POS, 0.3), (B + LVL, 0.25), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 263.3), (F1 + RES, 0.05), (F1 + DRV, 0.05), (F1 + KEY, 0.5),
@@ -3896,7 +3896,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Epic Low Brass",
         category: "Brass",
         params: &[
-            (MASTER, 0.596), (VELO, 0.4), (POLY, 4.0),
+            (MASTER, 0.521), (VELO, 0.4), (POLY, 4.0),
             (A + BANK, 1.0), (A + OCT, -1.0), (A + POS, 0.0), (A + UNI, 3.0), (A + DET, 0.14), (A + SPREAD, 0.6),
             (A + PHASE_RAND, 1.0), (A + LVL, 0.55),
             (B + ON, 1.0), (B + BANK, 7.0), (B + OCT, -1.0), (B + POS, 0.0), (B + LVL, 0.25), (B + ROUTE, 0.0),
