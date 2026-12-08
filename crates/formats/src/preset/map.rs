@@ -174,10 +174,10 @@ fn en(table: Enum, what: &str, v: &Value) -> Res {
 
 /// Filter types: (reference name, our filter type index, exact).
 pub const REF_FILTER_TYPES: &[(&str, u8, bool)] = &[
-    ("MgL6", 20, true),
-    ("MgL12", 0, true),
-    ("MgL18", 21, true),
-    ("MgL24", 1, true),
+    ("MgL6", 87, true),
+    ("MgL12", 88, true),
+    ("MgL18", 89, true),
+    ("MgL24", 90, true),
     ("L6", 22, true),
     ("L12", 2, true),
     ("L18", 23, true),
@@ -304,7 +304,7 @@ pub fn ref_filter_type(v: &Value) -> Res {
     } else if s.starts_with(['B', 'b']) || contains_ci(&s, &["band"]) {
         [5, 5, 13, 13]
     } else {
-        [20, 0, 21, 1]
+        [87, 88, 89, 90]
     };
     Res::A(
         kind[col] as f64,
