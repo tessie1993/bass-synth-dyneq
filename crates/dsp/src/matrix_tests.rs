@@ -1009,3 +1009,21 @@ fn osc_cycle_preview_shows_the_warp_and_marks_the_phase() {
     assert!(d > 0.1, "the 2D view follows the warp: {d}");
     assert!(dry.iter().any(|v| v.abs() > 0.5), "the table is drawn");
 }
+
+#[test]
+fn osc_cycle_preview_draws_the_table_before_any_block() {
+    let mut e = eng();
+    e.set_param(120, 1.0);
+    e.set_param(121, 0.0);
+    e.set_param(122, 6.0);
+    let mut cold = vec![0.0_f32; 64];
+    e.osc_cycle_preview(1, &mut cold);
+    assert!(cold.iter().any(|v| v.abs() > 0.3), "the 2D view needs no built levels");
+    let (mut l, mut r) = ([0.0_f32; 128], [0.0_f32; 128]);
+    e.process_block(&mut l, &mut r);
+    let mut warm = vec![0.0_f32; 64];
+    e.osc_cycle_preview(1, &mut warm);
+    let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+    let corr = dot(&cold, &warm) / (dot(&cold, &cold) * dot(&warm, &warm)).sqrt();
+    assert!(corr > 0.9, "the same shape once the levels are built: {corr}");
+}

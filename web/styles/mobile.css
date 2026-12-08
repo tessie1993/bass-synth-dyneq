@@ -637,6 +637,7 @@
   .s2-voicing-body > .s2-v-mode { grid-row: 1; grid-column: span 3; min-width: 0; }
   .s2-voicing-body > .knob-widget { grid-row: 2; grid-column: span 3; }
   .s2-voicing-body > .s2-v-glide { grid-row: 3; grid-column: span 2; min-width: 0; padding-left: 2px; padding-right: 2px; }
+  .s2-voicing-body > .s2-v-curves { grid-column: 1 / -1; }
 
   /* SUB: octave beside the two knobs, the six shapes on one line */
   .s2-sub-body { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 4px; align-items: end; }
@@ -758,7 +759,7 @@
   .bk-page .s2-osc-src .s2-wt-canvas { flex: 1 1 0; height: 0; min-height: 0; }
   .bk-page .s2-osc-chassis { flex: 0 0 auto; }
   .bk-page .s2-osc-panel .s2-knob-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .bk-page .s2-osc-panel .s2-knob-grid .knob-dial { width: 48px !important; height: 48px !important; }
+  .bk-page .s2-osc-panel .s2-knob-grid .knob-dial, .bk-page .s2-osc-knob-row .knob-dial { width: 48px !important; height: 48px !important; }
   .bk-page > .s2-filter-panel > .s2-flt-canvas { flex: 1 1 96px; height: auto; min-height: 80px; max-height: 260px; }
   .bk-page > .s2-filter-panel > .s2-flt-pane { display: flex; flex-direction: column; flex: 0 0 auto; }
   .bk-page > .s2-sub-panel > .s2-sub-body, .bk-page > .s2-noise-panel > .s2-noise-body { flex: 0 0 auto; justify-content: flex-start; }
@@ -779,6 +780,7 @@
   .bk-page .s2-osc-src > .s2-wt-well { order: -1; flex: 0 0 auto; height: 104px; max-height: none; }
   .bk-page > .s2-osc-panel > .s2-osc-chassis { grid-column: 2; grid-row: 2; overflow-y: auto; }
   .bk-page .s2-osc-panel .s2-knob-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .bk-page .s2-osc-knob-row > .s2-osc-panel-knob { flex: 1 1 30%; }
   .bk-page > .s2-filter-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); height: 100%; min-height: 0; }
   .bk-page > .s2-filter-panel > .s2-panel-head { grid-column: 1 / -1; grid-row: 1; }
   .bk-page > .s2-filter-panel > .pg-flt-route { grid-column: 1; grid-row: 2; }

@@ -180,7 +180,7 @@ pub fn osc_panel(osc: usize, mode: OscMode) -> Vec<PanelItem> {
     }
     b.knob(osc_id(osc, 8), "DETUNE", 40, 0, Show::Always);
     b.knob(osc_id(osc, 9), "BLEND", 40, 0, Show::Always);
-    b.knob(osc_id(osc, 10), "WIDTH", 40, 0, Show::Always);
+    b.knob(osc_id(osc, 10), "SPREAD", 40, 0, Show::Always);
     if mode != OscMode::Multisample {
         b.knob(osc_id(osc, 11), "PHASE", 38, 0, Show::Always);
         b.knob(osc_id(osc, 12), "RAND", 38, 0, Show::Always);
@@ -200,20 +200,6 @@ pub fn osc_panel(osc: usize, mode: OscMode) -> Vec<PanelItem> {
         b.select(panel_id(osc, 18), "FILTER", "SPECTRAL_FILTER", Show::Always);
         b.knob(panel_id(osc, 17), "CUT", 40, 0, Show::Always);
         b.knob(panel_id(osc, 19), "MIX", 40, 0, Show::Always);
-    }
-    b.row("UNISON");
-    b.select(panel_id(osc, 1), "MODE", "UNISON_MODE", Show::Always);
-    b.knob(panel_id(osc, 2), "RANGE", 34, 0, Show::Always);
-    match mode {
-        OscMode::Wavetable => b.knob(panel_id(osc, 3), "WT POS", 34, 0, Show::Always),
-        OscMode::Granular | OscMode::Spectral => b.knob(panel_id(osc, 3), "POS", 34, 0, Show::Manual),
-        _ => {}
-    }
-    b.knob(panel_id(osc, 4), "WARP 1", 34, 1, Show::Always);
-    b.knob(panel_id(osc, 5), "WARP 2", 34, 1, Show::Always);
-    if sample_based(mode) {
-        b.knob(panel_id(osc, 6), "START", 34, 0, Show::Always);
-        b.knob(panel_id(osc, 7), "SPAN", 34, 0, Show::Always);
     }
     b.items
 }
@@ -393,13 +379,27 @@ mod tests {
 
     #[test]
     fn panel_unison_row_lists_mode_range_start_span_warps() {
-        let p = ids(0, OscMode::Granular);
+        // The unison row lives in the SET popover
+        let rows =
+            |sample: bool| -> Vec<u32> { crate::osc_opts::unison_rows(0, sample).iter().map(|r| r.id).collect() };
+        let p = rows(true);
         for k in 1..=7 {
             assert!(p.contains(&panel_id(0, k)), "unison field {k}");
         }
-        let w = ids(0, OscMode::Wavetable);
+        let w = rows(false);
         assert!(w.contains(&panel_id(0, 1)) && w.contains(&panel_id(0, 2)));
         assert!(!w.contains(&panel_id(0, 6)));
+    }
+
+    #[test]
+    fn unison_settings_stay_out_of_the_panel() {
+        for mode in MODES {
+            let p = ids(0, mode);
+            for k in 1..=7 {
+                assert!(!p.contains(&panel_id(0, k)), "{mode:?} unison field {k}");
+            }
+        }
+        assert_eq!(label_of(0, OscMode::Wavetable, osc_id(0, 10)), "SPREAD");
     }
 
     #[test]

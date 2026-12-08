@@ -397,6 +397,11 @@ export function mountSynthUi(container, host) {
         controls.push({ el: c, kind: it.kind });
         if (it.id) registerSync(it.id, () => current && current.el === el && syncStates());
       });
+      // A row of knobs only spreads them over equal columns, one line wide
+      el.querySelectorAll('.s2-osc-panel-row').forEach((r) => {
+        const kids = [...r.children].filter((k) => !k.classList.contains('s2-osc-panel-caption'));
+        r.classList.toggle('s2-osc-knob-row', kids.length > 0 && kids.every((k) => k.classList.contains('s2-osc-panel-knob')));
+      });
       return { mode, el, controls, graphs };
     };
     const showMode = () => {
@@ -1726,7 +1731,7 @@ export function mountSynthUi(container, host) {
 
     // SWAP WARPS and the Sync softness fader (shown while a slot is on Sync, as Rust decides)
     const midBox = document.createElement('div');
-    midBox.className = 's2-warp-slot';
+    midBox.className = 's2-warp-slot s2-warp-mid';
     const swapBtn = document.createElement('button');
     swapBtn.className = 's2-mini-btn';
     swapBtn.textContent = 'SWAP';
@@ -2334,15 +2339,24 @@ export function mountSynthUi(container, host) {
   const noteGlideBtn = makeToggle(PARAM_ID.NOTE_FOLLOWS_PORTA, 'NOTE GLIDE', 'is-cyan s2-v-glide');
   noteGlideBtn.title = 'NOTE mod source follows the portamento instead of jumping to the new note';
   voiceBody.appendChild(noteGlideBtn);
+  const curvesBtn = popEl('button', 's2-toggle is-cyan s2-v-curves', 'CURVES');
+  curvesBtn.title = 'VELO and NOTE response curves';
+  curvesBtn.setAttribute('aria-haspopup', 'dialog');
+  curvesBtn.addEventListener('click', openKeyCurves);
+  voiceBody.appendChild(curvesBtn);
   voiceCard.appendChild(voiceBody);
-  voiceCard.appendChild(mountKeyCurves());
   modRow.appendChild(voiceCard);
   drawLfoCanvas();
 
   // VELO / NOTE response curves: the Rust engine edits and draws them (crates/dsp/src/key_curves.rs)
-  function mountKeyCurves() {
-    const box = document.createElement('div');
-    box.className = 's2-keycurve';
+  let keyCurvesOverlay = null;
+  function openKeyCurves() {
+    if (keyCurvesOverlay) keyCurvesOverlay.close();
+    const ov = popEl('div', 's2-overlay');
+    const box = popEl('div', 's2-overlay-box s2-keycurve');
+    const head = popEl('div', 's2-panel-head');
+    head.appendChild(popEl('span', 's2-panel-title', 'KEY CURVES'));
+    box.appendChild(head);
     const bar = document.createElement('div');
     bar.className = 's2-keycurve-bar';
     box.appendChild(bar);
@@ -2388,10 +2402,30 @@ export function mountSynthUi(container, host) {
       legBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
       legBtn.hidden = editor.target() !== CURVE_TARGET.velo;
     }
-    host.on('view', sync);
-    host.on('refresh', sync);
+    const doneBtn = popEl('button', 's2-toggle s2-map-done', 'DONE');
+    doneBtn.title = 'Close the curve editor';
+    tools.appendChild(doneBtn);
+    const subs = [host.on('view', sync), host.on('refresh', sync)];
+    const close = () => {
+      subs.forEach((off) => off());
+      editor.destroy();
+      ov.remove();
+      keyCurvesOverlay = null;
+      curvesBtn.focus();
+    };
+    doneBtn.addEventListener('click', close);
+    ov.addEventListener('click', (e) => {
+      if (e.target === ov) close();
+    });
+    ov.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') close();
+    });
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    keyCurvesOverlay = { close };
     sync();
-    return box;
+    editor.draw();
+    doneBtn.focus();
   }
 
   // --- FFT / HARMONIC WAVETABLE EDITOR ---

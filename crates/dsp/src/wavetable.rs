@@ -778,6 +778,11 @@ impl<'a> WtView<'a> {
         Self { a, b: None, wb: 0.0 }
     }
 
+    /// Nothing in view: the library holds no levels of the bank yet.
+    pub fn is_empty(&self) -> bool {
+        self.a.is_none() && self.b.is_none()
+    }
+
     /// `WavetableBank::cursor` for every bank in view.
     #[inline(always)]
     pub fn cursor(&self, wt_pos: f32, inc: f32) -> WtViewCursor {
