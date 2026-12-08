@@ -13,6 +13,7 @@ pub struct Mod {
     pub curve: f32,
 }
 
+#[cfg(test)]
 pub(crate) const fn m(src: S, dest: u32, amt: f32) -> Mod {
     Mod { src, dest, amt, bipolar: false, aux: S::None, curve: 0.0 }
 }
@@ -26,24 +27,6 @@ pub struct FactoryPreset {
     /// Names of MACRO 1-4.
     pub macros: [&'static str; 4],
 }
-
-/// The sound a freshly built engine holds before any preset is loaded. It is not part of the bank.
-pub(crate) const BOOT_PARAMS: &[(u32, f32)] = &[
-    (0, 0.55), (2, 1.0), (3, 45.0), (18, 1.0), (19, 1.0), (2400, 0.25),
-    (106, 0.03), (113, 6.0), (118, 0.95),
-    (180, 1.0), (181, 0.0), (182, 300.0), (183, 0.0), (184, 0.1), (187, 1.0),
-    (200, 1.0), (203, 1.0), (204, 30.0),
-    (230, 0.0), (231, 1.0), (232, 0.0), (233, 3.6), (234, 0.0),
-    (10, 0.0), (12, 0.45), (13, 0.2),
-];
-pub(crate) static BOOT_MODS: [Mod; 6] = [
-    m(S::Lfo1, 106, 0.05),
-    m(S::Macro1, 106, 0.3),
-    m(S::Macro2, 114, 0.5),
-    m(S::Macro3, 182, 0.4),
-    m(S::Macro4, 183, 0.6),
-    m(S::Macro5, 184, 0.6),
-];
 
 /// Category folders of the factory location, in browser order.
 pub const CATEGORIES: [&str; 16] = [

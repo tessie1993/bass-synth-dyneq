@@ -1183,7 +1183,8 @@ impl BassSynthEngine {
             arp_bypass: [0; 2],
             conv: conv_host::ConvHost::new(),
         };
-        engine.apply_sound(presets::BOOT_PARAMS, &presets::BOOT_MODS, &[]);
+        engine.init_sound();
+        engine.mix_routes_settle();
         // A fresh engine keeps the demo bassline on the clip transport.
         engine.clip_params = ClipParams::default();
         engine.clip.set_from_steps(&PATTERNS[0]);
