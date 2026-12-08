@@ -62,6 +62,31 @@ pub extern "C" fn param_parse_text(id: u32, len: usize) -> f32 {
     })
 }
 
+fn typed_text(len: usize) -> String {
+    UI_TEXT.with(|b| String::from_utf8_lossy(&b.borrow()[..len.min(UI_TEXT_MAX)]).into_owned())
+}
+
+/// History action (`ui_law::HistoryKey`) of the key whose character is the `len` bytes in the UI text buffer,
+/// with modifier bits `mods` (`ui_law::KEY_*`).
+#[no_mangle]
+pub extern "C" fn ui_history_key(len: usize, mods: u32) -> u32 {
+    ui_law::history_key(&typed_text(len), mods) as u32
+}
+
+/// The preset name in the first `len` bytes of the UI text buffer as the header shows it; returns the byte length.
+#[no_mangle]
+pub extern "C" fn ui_preset_label(len: usize, edited: u32) -> usize {
+    let mut s = String::new();
+    ui_law::preset_label(&typed_text(len), edited != 0, &mut s);
+    put(&s)
+}
+
+/// What the header START / PLAY button does (`ui_law::StartAction`).
+#[no_mangle]
+pub extern "C" fn ui_start_action(audio_running: u32, playing: u32) -> u32 {
+    ui_law::start_action(audio_running != 0, playing != 0) as u32
+}
+
 /// Name of matrix destination `id` into the UI text buffer; returns the byte length.
 #[no_mangle]
 pub extern "C" fn param_dest_name(id: u32) -> usize {
@@ -147,6 +172,22 @@ mod tests {
         assert_eq!(typed(403, "99"), 24.0);
         assert!(typed(403, "1.2.3").is_nan());
         assert!(typed(999_999, "1").is_nan());
+    }
+
+    #[test]
+    fn history_keys_preset_labels_and_start_go_through_the_exports() {
+        let put_text = |s: &str| {
+            unsafe { std::slice::from_raw_parts_mut(ui_text_ptr(), s.len()).copy_from_slice(s.as_bytes()) };
+            s.len()
+        };
+        assert_eq!(ui_history_key(put_text("z"), ui_law::KEY_CTRL), 1);
+        assert_eq!(ui_history_key(put_text("Z"), ui_law::KEY_META | ui_law::KEY_SHIFT), 2);
+        assert_eq!(ui_history_key(put_text("z"), ui_law::KEY_CTRL | ui_law::KEY_IN_TEXT), 0);
+        assert_eq!(text(ui_preset_label(put_text("Copper Line"), 1)), "Copper Line *");
+        assert_eq!(text(ui_preset_label(put_text("Copper Line"), 0)), "Copper Line");
+        assert_eq!(ui_start_action(0, 0), 0);
+        assert_eq!(ui_start_action(1, 0), 1);
+        assert_eq!(ui_start_action(1, 1), 2);
     }
 
     #[test]
