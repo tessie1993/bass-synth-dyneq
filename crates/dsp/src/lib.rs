@@ -2918,7 +2918,7 @@ impl BassSynthEngine {
         self.sample_lib.view(bank, kind, out);
     }
 
-    /// Flat numeric parameter setter for WASM/UI/Plugin automation. ID map (web/src/params.js names them all):
+    /// Flat numeric parameter setter for WASM/UI/Plugin automation. ID map (`param_ids.rs` names them all):
     /// - 0..19 global: 0 master, 1 BPM, 2 mono, 3 glide ms, 4 pitch bend st, 5 filter series, 8/9 pattern play/index,
     ///   10..17 macros 1-8, 18 legato, 19 porta always
     /// - 100..159 OSC A/B/C (100 + 20*osc + k), 160..165 sub, 170..175 noise, 180..199 filter 1/2 (180 + 10*f + k)

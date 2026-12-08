@@ -1,4 +1,4 @@
-// Canonical Parameter IDs, Enums, Metadata, Math Utilities, and Shared Touch-First Knob Widget
+// Page-side names for parameter ids and options, plus the shared knob widget. Nothing here is the source of truth:
 // Ids, option labels and metadata come from the engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
 
 // Id sets and option label lists are filled from the engine tables by installEngineTables(), before any UI mounts.

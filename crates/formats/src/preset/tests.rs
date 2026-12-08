@@ -91,7 +91,7 @@ fn check_preset_against_js(name: &str) {
     }
 }
 
-/// `PRESET_JS_EXPECT`: a folder of `*.expect` files written from the JS importer, each starting
+/// `PRESET_JS_EXPECT`: a folder of `*.expect` files recorded from the earlier importer, each starting
 /// with `F <path of the preset>`.
 #[test]
 fn preset_corpus_matches_js() {

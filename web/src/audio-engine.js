@@ -1,4 +1,4 @@
-// Web Audio + WASM bridge for BassSynthEngine + MAutoDynamicEq.
+// Web Audio + wasm bridge to the engine.
 // The one engine runs in the AudioWorklet (worklet-code.js) from page load; audio starts on the first gesture.
 // This thread holds a wasm instance without an engine for the stateless tables, file formats, clip banks and the
 // page model (crates/wasm/src/ui.rs), which the worklet's param snapshot feeds.

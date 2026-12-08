@@ -15,9 +15,10 @@ CI runs everything on every push; a pushed branch is the usual way to verify.
 ## Rules
 
 - One engine only, in the worklet. Never create an engine on the main thread.
-- Logic belongs in Rust. JS is for DOM, canvas drawing, browser APIs and forwarding calls.
+- Engine logic never goes in JS: no DSP, parameter maths, value formatting, tables, id lists, patch or preset handling, undo, sequencing or MIDI mapping. Those live in Rust and the page asks for the result. JS is only for DOM, canvas drawing, browser APIs and forwarding calls.
+- If something engine-like is still in JS, move it to Rust; do not extend it or copy its pattern.
 - New engine entry points are plain `#[no_mangle] extern "C"` functions in `crates/wasm/src`; the page reaches them through the generic call message. The worklet only runs exports that match its `CALLABLE` pattern and not `BLOCKED` (`web/src/worklet-code.js`).
-- A new JS module must be added to `MODULE_ORDER` in `scripts/build_bundle.py`; the bundler strips imports and concatenates.
+- The bundler concatenates `web/src` in `MODULE_ORDER` (`scripts/build_bundle.py`) and strips imports.
 - Never renumber parameter ids or telemetry slots; patches and the snapshot depend on them.
 - Do not commit `dist/` or `docs/index.html`. Do not commit third-party preset, sample or MIDI files; `docs/packs` is CC0 only and every pack is listed in `docs/packs/LICENSES.md`.
 - No third-party product names in code, UI text or preset names.

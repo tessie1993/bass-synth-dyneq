@@ -2,7 +2,7 @@
 
 Live app: **https://tessie1993.github.io/bass-synth-dyneq/**
 
-A browser synthesizer with a 7-band dynamic equalizer. The sound engine is Rust compiled to WebAssembly (`wasm32-unknown-unknown`, no imports) and runs inside an AudioWorklet; the page is plain JavaScript with no framework and no npm dependencies.
+A browser synthesizer with a 7-band dynamic equalizer. The sound engine is Rust compiled to WebAssembly (`wasm32-unknown-unknown`, no imports) and runs inside an AudioWorklet; the page is plain JavaScript with no framework and no npm dependencies, and holds no engine logic: it draws, handles input and forwards calls.
 
 ## Layout
 

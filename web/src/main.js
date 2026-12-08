@@ -1,5 +1,4 @@
-// Application Bootstrap: Unites Bass Synth, Melda MAutoDynamicEq,
-// Multi-Touch Keyboard/Sequencer Dock, AudioContext Gesture Unlock & RAF Loop.
+// Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './params.js';
 import { BassSynthAudioEngine } from './audio-engine.js';
