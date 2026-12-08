@@ -42,6 +42,31 @@ pub extern "C" fn mod_source_group(source: u32) -> u32 {
     source_group(src(source))
 }
 
+/// CSS colour token of each family (styles/app.css), by `source_group`.
+const GROUP_TOKENS: [&str; 7] = [
+    "--mod-off",
+    "--mod-env",
+    "--mod-lfo",
+    "--mod-macro",
+    "--mod-key",
+    "--mod-eq",
+    "--mod-osc",
+];
+/// Fixed colour of each family for canvas drawing, by `source_group`; no source draws as an LFO.
+const GROUP_HEX: [&str; 7] = [
+    "#2ba6e1", "#f2a33a", "#2ba6e1", "#c77dff", "#ff6b8b", "#4fd1a5", "#e8d35a",
+];
+
+pub(crate) fn source_hex(source: u32) -> &'static str {
+    GROUP_HEX[source_group(src(source)) as usize]
+}
+
+/// CSS colour of a source's family (`var(--mod-...)`) into the UI text buffer; returns the byte length.
+#[no_mangle]
+pub extern "C" fn mod_source_color(source: u32) -> usize {
+    crate::ui_law::put(&format!("var({})", GROUP_TOKENS[source_group(src(source)) as usize]))
+}
+
 /// Macro a source is (0-based), or -1 when it is not a macro.
 #[no_mangle]
 pub extern "C" fn mod_macro_of(source: u32) -> i32 {
@@ -275,6 +300,28 @@ mod tests {
         for s in 1..NUM_MOD_SOURCES as u32 {
             assert!((1..=6).contains(&mod_source_group(s)), "{s}");
         }
+    }
+
+    #[test]
+    fn families_have_a_css_token_and_a_canvas_colour() {
+        let text = |n: usize| unsafe {
+            String::from_utf8_lossy(std::slice::from_raw_parts(crate::ui_law::ui_text_ptr(), n)).into_owned()
+        };
+        assert_eq!(text(mod_source_color(ENV2)), "var(--mod-env)");
+        assert_eq!(text(mod_source_color(0)), "var(--mod-off)");
+        assert_eq!(text(mod_source_color(ModSource::Filter2 as u32)), "var(--mod-osc)");
+        assert_eq!(text(mod_source_color(9999)), "var(--mod-off)");
+        let page = [
+            "#2ba6e1", "#f2a33a", "#f2a33a", "#f2a33a", "#2ba6e1", "#2ba6e1", "#2ba6e1", "#2ba6e1", "#c77dff",
+            "#c77dff", "#c77dff", "#c77dff", "#ff6b8b", "#ff6b8b", "#f2a33a",
+        ];
+        for (s, hex) in page.iter().enumerate() {
+            assert_eq!(source_hex(s as u32), *hex, "{s}");
+        }
+        assert_eq!(source_hex(ModSource::EqInput as u32), "#4fd1a5");
+        assert_eq!(source_hex(ModSource::OscA as u32), "#e8d35a");
+        assert_eq!(source_hex(ModSource::LfoY3 as u32), "#2ba6e1");
+        assert_eq!(source_hex(ModSource::PitchBend as u32), "#ff6b8b");
     }
 
     #[test]
