@@ -278,9 +278,30 @@ fn parse_carried(obj: &str) -> Option<Carried> {
     c.valid().then_some(c)
 }
 
-/// The tables a patch file carries, and the file without them. Text that is not a patch file
-/// in the JSON wrapper comes back as it is, with no tables.
+/// The tables a patch file carries, and the file without them. A file with a `tables` member
+/// refers only to what it carries: its other references, ids of the device that wrote it, are
+/// cleared so they cannot pick an unrelated table here. Older files without the member keep
+/// theirs (written on this device, they still name its tables). Text that is not a patch file in
+/// the JSON wrapper comes back as it is, with no tables.
 pub fn bundle_split(text: &str) -> Split {
+    let (mut out, carries) = split_raw(text);
+    if carries {
+        let stray: Vec<TableRef> = table_refs(&out.file)
+            .into_iter()
+            .filter(|r| !out.tables.iter().any(|t| t.osc == r.osc))
+            .map(|r| TableRef { osc: r.osc, id: 0 })
+            .collect();
+        if !stray.is_empty() {
+            if let Some(file) = relink(&out.file, &stray) {
+                out.file = file;
+            }
+        }
+    }
+    out
+}
+
+/// The split, and whether the file had a `tables` member.
+fn split_raw(text: &str) -> (Split, bool) {
     let src = text.trim();
     let member = match patch_file::parse(text).filter(|f| f.wrapped) {
         Some(_) => json::object_member(src, "tables").ok(),
@@ -290,17 +311,19 @@ pub fn bundle_split(text: &str) -> Split {
     let list = match member {
         Some(Member::Other(list)) => list,
         Some(Member::Str(_)) => {
-            return Split {
+            let out = Split {
                 file: plain(),
                 tables: Vec::new(),
                 skipped: 1,
-            }
+            };
+            return (out, true);
         }
         _ => {
-            return Split {
+            let out = Split {
                 file: text.into(),
                 ..Split::default()
-            }
+            };
+            return (out, false);
         }
     };
     let mut out = Split {
@@ -309,7 +332,7 @@ pub fn bundle_split(text: &str) -> Split {
     };
     if !list.starts_with('[') {
         out.skipped = 1;
-        return out;
+        return (out, true);
     }
     for item in items(&list) {
         match parse_carried(item) {
@@ -317,14 +340,14 @@ pub fn bundle_split(text: &str) -> Split {
             _ => out.skipped += 1,
         }
     }
-    out
+    (out, true)
 }
 
 /// The patch file with `tables` in it (any it carried before replaced); `None` when the text is
 /// not a patch file in the JSON wrapper. Tables of no valid shape are left out.
 pub fn bundle_write(text: &str, tables: &[Carried]) -> Option<String> {
     patch_file::parse(text).filter(|f| f.wrapped)?;
-    let plain = bundle_split(text).file;
+    let plain = split_raw(text).0.file;
     let keep: Vec<&Carried> = tables.iter().filter(|t| t.valid()).collect();
     if keep.is_empty() {
         return Some(plain);
@@ -596,7 +619,30 @@ mod tests {
         let not_a_list = file(PATCH).replace("\"patch\"", "\"tables\": 3,\n  \"patch\"");
         let split = bundle_split(&not_a_list);
         assert_eq!((split.tables.len(), split.skipped), (0, 1));
-        assert_eq!(patch_file::parse(&split.file).unwrap().patch, PATCH);
+        let patch = patch_file::parse(&split.file).unwrap().patch;
+        assert!(
+            patch.starts_with("BSP8\n0=0.5\n102=9\n2210=0\n122=10\n2222=0\n"),
+            "{patch}"
+        );
+        assert!(table_refs(&patch).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_carries_tables_refers_only_to_what_it_carries() {
+        let one = Carried {
+            osc: 1,
+            shape: sized(2),
+            interp: true,
+            name: String::new(),
+            pcm: table(sized(2), 0.5),
+        };
+        let text = bundle_write(&file(PATCH), &[one]).unwrap();
+        let split = bundle_split(&text);
+        assert_eq!(split.tables.len(), 1);
+        // osc A named a table of the device that wrote the file; osc B's is carried and relinked on import
+        assert_eq!(table_refs(&split.file), [TableRef { osc: 1, id: 900_005 }]);
+        let f = patch_file::parse(&split.file).unwrap();
+        assert_eq!(f.locks, Some(vec![182]));
     }
 
     #[test]
