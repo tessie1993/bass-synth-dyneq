@@ -303,3 +303,54 @@ fn legacy_svf_fat_still_drives_the_input() {
         assert!((b - a - want).abs() < 0.05, "{k:?}: FAT 1 adds {:.2} dB", b - a);
     }
 }
+
+/// Largest second difference of `y` over `range`.
+fn bend(y: &[f32], range: core::ops::Range<usize>) -> f32 {
+    range
+        .map(|i| (y[i] - 2.0 * y[i - 1] + y[i - 2]).abs())
+        .fold(0.0, f32::max)
+}
+
+fn two_tones(i: usize) -> f32 {
+    0.5 * (TAU_F * 100.0 * i as f32 / SR).sin() + 0.2 * (TAU_F * 1234.0 * i as f32 / SR).sin()
+}
+
+#[test]
+fn mix_gliding_through_zero_does_not_click() {
+    // MIX glides 1 -> 0 over 50 ms, rests at 0, glides back: reaching and leaving 0 bends the output no more
+    // than the glide does.
+    const G: usize = 2400;
+    let mix = |i: usize| match i {
+        ..12_000 => 1.0,
+        12_000..14_400 => (14_400 - i) as f32 / G as f32,
+        14_400..16_800 => 0.0,
+        16_800..19_200 => (i - 16_800) as f32 / G as f32,
+        _ => 1.0,
+    };
+    let mut fails = Vec::new();
+    for (kind, drive) in [
+        (T::Ladder24, 0.0),
+        (T::MgLadder, 0.3),
+        (T::AcidLadder, 0.0),
+        (T::LowEq12, 0.4),
+        (T::Low24, 0.6),
+    ] {
+        let mut f = StereoSynthFilter::new();
+        let y: Vec<f32> = (0..21_600)
+            .map(|i| {
+                let p = SynthFilterParams {
+                    drive,
+                    mix: mix(i),
+                    ..params(kind, 2000.0, 0.3, 0.5)
+                };
+                f.process_sample(two_tones(i), two_tones(i), &p, 0.0, 0.0, 48.0, SR).0
+            })
+            .collect();
+        let glide = bend(&y, 12_100..14_300).max(bend(&y, 16_900..19_100));
+        let edge = bend(&y, 14_300..14_500).max(bend(&y, 16_700..16_900));
+        if !(edge <= 1.5 * glide) {
+            fails.push(format!("{kind:?}: bend {edge:.4} at MIX 0, {glide:.4} while it glides"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}

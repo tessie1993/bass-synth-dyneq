@@ -629,6 +629,13 @@ impl Halfband {
     fn down(&mut self, first: f32, second: f32) -> f32 {
         0.5 * (Self::path(&mut self.a, &HB_A, second) + Self::path(&mut self.b, &HB_B, first))
     }
+
+    /// `up` then `down` with nothing between: (A B + B A) / 2 of the two all-pass paths, which commute, so it is
+    /// their cascade at half the cost.
+    #[inline(always)]
+    fn through(&mut self, x: f32) -> f32 {
+        Self::path(&mut self.b, &HB_B, Self::path(&mut self.a, &HB_A, x))
+    }
 }
 
 /// Resonance at which the ladder feedback leaves its straight line and climbs into self-oscillation.
@@ -849,8 +856,7 @@ struct Chan {
     hb_down4: Halfband,
     dry_up: Halfband,
     dry_down: Halfband,
-    dry_up4: Halfband,
-    dry_down4: Halfband,
+    dry4: Halfband,
     drv_up: Halfband,
     drv_down: Halfband,
     drv_up4: Halfband,
@@ -858,6 +864,8 @@ struct Chan {
     /// Weight of the resampled drive stage over the direct input: 1 while DRIVE is up, 0 at DRIVE 0; below 0 until
     /// the first sample, which takes the target at once.
     drv_w: f32,
+    /// The filter has stood still at MIX 0 and starts again from rest; the dry path ran throughout.
+    wet_idle: bool,
 }
 
 const VOWELS_1: [[f32; 3]; 5] = [
@@ -982,13 +990,13 @@ impl Chan {
             hb_down4: Halfband::default(),
             dry_up: Halfband::default(),
             dry_down: Halfband::default(),
-            dry_up4: Halfband::default(),
-            dry_down4: Halfband::default(),
+            dry4: Halfband::default(),
             drv_up: Halfband::default(),
             drv_down: Halfband::default(),
             drv_up4: Halfband::default(),
             drv_down4: Halfband::default(),
             drv_w: -1.0,
+            wet_idle: false,
         }
     }
 
@@ -1015,28 +1023,32 @@ impl Chan {
         self.hb_down4 = Halfband::default();
         self.dry_up = Halfband::default();
         self.dry_down = Halfband::default();
-        self.dry_up4 = Halfband::default();
-        self.dry_down4 = Halfband::default();
+        self.dry4 = Halfband::default();
         self.drv_up = Halfband::default();
         self.drv_down = Halfband::default();
         self.drv_up4 = Halfband::default();
         self.drv_down4 = Halfband::default();
         self.drv_w = -1.0;
+        self.wet_idle = false;
+    }
+
+    /// Back to rest, except the dry path and the drive stage's weight, which keep running at MIX 0.
+    fn reset_wet(&mut self) {
+        let dry = (self.dry_up, self.dry_down, self.dry4, self.drv_w);
+        self.reset();
+        (self.dry_up, self.dry_down, self.dry4, self.drv_w) = dry;
     }
 
     /// The dry signal through the same resampling as the ladder types (`pre`: with the 4x input stage), so a MIX
     /// below 100 % stays in phase.
     #[inline(always)]
     fn dry(&mut self, x: f32, pre: bool) -> f32 {
+        if !pre {
+            return self.dry_up.through(x);
+        }
         let (a, b) = self.dry_up.up(x);
-        let (a, b) = if pre { (self.dry_4x(a), self.dry_4x(b)) } else { (a, b) };
+        let (a, b) = (self.dry4.through(a), self.dry4.through(b));
         self.dry_down.down(a, b)
-    }
-
-    #[inline(always)]
-    fn dry_4x(&mut self, x: f32) -> f32 {
-        let (a, b) = self.dry_up4.up(x);
-        self.dry_down4.down(a, b)
     }
 
     /// Input stage of the non-ladder types at four times the rate, so the shaper does not alias: `tanh(k * pre * x) / k`,
@@ -1045,28 +1057,8 @@ impl Chan {
     /// without the resampler's delay; leaving or reaching DRIVE 0 crossfades over `DRIVE_OS_FADE`.
     #[inline(always)]
     fn drive_stage(&mut self, x: f32, pre: f32, drive: f32) -> f32 {
-        let target = if drive > 0.0 { 1.0 } else { 0.0 };
-        let was = self.drv_w;
-        self.drv_w = if was < 0.0 {
-            target
-        } else if target > was {
-            (was + DRIVE_OS_FADE).min(1.0)
-        } else if target < was {
-            (was - DRIVE_OS_FADE).max(0.0)
-        } else {
-            was
-        };
+        self.drive_weight(drive);
         if self.drv_w <= 0.0 {
-            if was > 0.0 {
-                self.drv_up = Halfband::default();
-                self.drv_down = Halfband::default();
-                self.drv_up4 = Halfband::default();
-                self.drv_down4 = Halfband::default();
-                self.dry_up = Halfband::default();
-                self.dry_down = Halfband::default();
-                self.dry_up4 = Halfband::default();
-                self.dry_down4 = Halfband::default();
-            }
             return x;
         }
         let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
@@ -1087,6 +1079,31 @@ impl Chan {
             y
         } else {
             x + (y - x) * self.drv_w
+        }
+    }
+
+    /// Moves the weight of the resampled drive stage towards DRIVE's; at 0 the resamplers start again from rest.
+    #[inline(always)]
+    fn drive_weight(&mut self, drive: f32) {
+        let target = if drive > 0.0 { 1.0 } else { 0.0 };
+        let was = self.drv_w;
+        self.drv_w = if was < 0.0 {
+            target
+        } else if target > was {
+            (was + DRIVE_OS_FADE).min(1.0)
+        } else if target < was {
+            (was - DRIVE_OS_FADE).max(0.0)
+        } else {
+            was
+        };
+        if self.drv_w <= 0.0 && was > 0.0 {
+            self.drv_up = Halfband::default();
+            self.drv_down = Halfband::default();
+            self.drv_up4 = Halfband::default();
+            self.drv_down4 = Halfband::default();
+            self.dry_up = Halfband::default();
+            self.dry_down = Halfband::default();
+            self.dry4 = Halfband::default();
         }
     }
 
@@ -1885,6 +1902,9 @@ impl Chan {
     }
 }
 
+/// MIX at and under which the filter itself stands still and only the dry path runs.
+const MIX_OFF: f32 = 1e-5;
+
 /// Length of the crossfade from the old filter type to the new one.
 pub const TYPE_FADE_S: f32 = 0.01;
 
@@ -1959,7 +1979,7 @@ impl StereoSynthFilter {
         note_midi: f32,
         sample_rate: f32,
     ) -> (f32, f32) {
-        if !params.enabled || params.mix <= 1e-5 {
+        if !params.enabled {
             self.kind = None;
             self.fade = 1.0;
             return (in_l, in_r);
@@ -2090,12 +2110,27 @@ impl StereoSynthFilter {
         // so does SampHold-, which must stay the input less (legacy) SampHold.
         let ladder = kind.is_ladder();
         let plain = legacy || kind == SynthFilterType::SampHoldMinus;
+        let m = params.mix;
+        let d = params.drive.clamp(0.0, 1.0);
+        // The dry path always runs through the resampling that delays the wet one, so it is the same at every MIX.
+        if m <= MIX_OFF {
+            if !ladder && !plain {
+                l.drive_weight(d);
+                r.drive_weight(d);
+            }
+            l.wet_idle = true;
+            r.wet_idle = true;
+            return Self::dry(l, r, kind, ladder, plain, in_l, in_r);
+        }
+        if l.wet_idle {
+            l.reset_wet();
+            r.reset_wet();
+        }
         let (x_l, x_r) = if ladder {
             (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
         } else if plain {
             ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
         } else {
-            let d = params.drive.clamp(0.0, 1.0);
             (
                 l.drive_stage(in_l * g_in, pre_drive, d),
                 r.drive_stage(in_r * g_in, pre_drive, d),
@@ -2105,19 +2140,33 @@ impl StereoSynthFilter {
         let wet_r = soft_limit(r.tick(kind, x_r, c_r, params.fat) * g_out);
 
         let comp = 1.0 / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
-        let m = params.mix;
-        let (dry_l, dry_r) = if ladder && m < 1.0 {
-            let pre = kind.ladder_input_stage();
-            (l.dry(in_l, pre), r.dry(in_r, pre))
-        } else if !plain && m < 1.0 {
-            (l.drive_dry(in_l), r.drive_dry(in_r))
-        } else {
-            (in_l, in_r)
-        };
+        let (dry_l, dry_r) = Self::dry(l, r, kind, ladder, plain, in_l, in_r);
         (
             dry_l * (1.0 - m) + wet_l * comp * m,
             dry_r * (1.0 - m) + wet_r * comp * m,
         )
+    }
+
+    /// The input delayed as the wet path delays it: by the ladders' resampling, or by the drive stage's.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn dry(
+        l: &mut Chan,
+        r: &mut Chan,
+        kind: SynthFilterType,
+        ladder: bool,
+        plain: bool,
+        in_l: f32,
+        in_r: f32,
+    ) -> (f32, f32) {
+        if ladder {
+            let pre = kind.ladder_input_stage();
+            (l.dry(in_l, pre), r.dry(in_r, pre))
+        } else if !plain {
+            (l.drive_dry(in_l), r.drive_dry(in_r))
+        } else {
+            (in_l, in_r)
+        }
     }
 }
 
