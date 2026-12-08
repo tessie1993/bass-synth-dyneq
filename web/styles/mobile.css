@@ -527,6 +527,9 @@
   .lfo2-pane .lfo2-mode-row > .lfo2-type { flex: 1 1 120px; }
 
   .pg-vfader-scale { width: 22px; }
+  .s2-fxr-li-name { min-height: 44px; }
+  .s2-fxr-rm, .s2-fxr-byp, .s2-fxr-byp.is-list { flex: 0 0 44px; width: 44px; height: 44px; }
+  .s2-fxr .s2-step-btn, .s2-fxr .s2-fx-tools .s2-step-btn { min-width: 44px; min-height: 44px; }
 }
 
 @media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
