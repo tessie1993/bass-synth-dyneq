@@ -1021,7 +1021,8 @@ impl LfoState {
         let skew = (p.skew + md(LFO_MOD_SKEW)).clamp(0.0, 1.0);
         let steps_f = p.steps as f32 + md(LFO_MOD_STEPS) * 32.0;
         let steps = if steps_f < 2.0 { 0 } else { steps_f.min(32.0) as u8 };
-        let invert = p.invert ^ (md(LFO_MOD_INVERT) >= 0.5);
+        // A switch destination: knob plus row, on from the middle up, so either polarity can flip it
+        let invert = (p.invert as u8 as f32 + md(LFO_MOD_INVERT)) >= 0.5;
         let depth = (p.depth + md(LFO_MOD_DEPTH)).clamp(0.0, 1.0);
         let env = p.trig == LfoTrig::Envelope;
         // ENVELOPE waits at its start until DELAY is over
@@ -1597,6 +1598,9 @@ impl ModDest {
 
 /// True when a parameter id can be driven by the modulation matrix.
 pub fn is_mod_dest(id: u32) -> bool {
+    if crate::mod_dest::scope(id).is_some() {
+        return true;
+    }
     match id {
         4 | 10..=17 => true,
         100..=159 => matches!((id - 100) % 20, 3..=6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
@@ -1614,7 +1618,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         3700..=3702 => true,
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8) || crate::dynamic_eq::eq_mod_spec(id).is_some(),
-        400..=420 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
+        400..=420 | 720..=751 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
         2330 | 2331 => true,
         2500..=2559 => matches!((id - 2500) % 20, 8 | 9),
         _ => false,
@@ -1798,6 +1802,13 @@ mod lfo_tests {
         assert!(
             (run_mod(&p, &m, 3) - (1.0 - base)).abs() < 1e-6,
             "invert flips the output"
+        );
+        let mut inverted = p;
+        inverted.invert = true;
+        m[LFO_MOD_INVERT] = -1.0;
+        assert!(
+            (run_mod(&inverted, &m, 3) - base).abs() < 1e-6,
+            "a negative row switches INVERT off"
         );
         m[LFO_MOD_INVERT] = 0.0;
         m[LFO_MOD_SKEW] = 1.0;

@@ -227,7 +227,8 @@ pub fn full_rig(e: &mut BassSynthEngine) {
             &[
                 (b, 1.0),
                 (b + 1, 0.0),
-                (b + 2, o as f32),
+                // Banks 1-3: the USER bank past the factory ones starts as a copy of bank 0
+                (b + 2, o as f32 + 1.0),
                 (b + 6, 0.3),
                 (b + 7, 3.0),
                 (b + 8, 0.3),
@@ -348,7 +349,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 19] = [
+pub const VARIANTS: [&str; 22] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -368,6 +369,9 @@ pub const VARIANTS: [&str; 19] = [
     "eq alternate",
     "envelopes in note values",
     "filters in series, sources direct",
+    "mixer: sources on both filters, bus sends, bus 2 direct",
+    "eq audition and pitch-tracking modulators",
+    "short looping envelopes",
 ];
 
 /// Arp lane steps and clip notes sit late in their pattern and need a longer hold.
@@ -439,7 +443,16 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
         5 => each_osc(
             e,
             1.0,
-            &[(0, 0.1), (1, 0.8), (2, 1.0), (3, 0.2), (4, 0.6), (6, 1.0), (8, 1.0)],
+            &[
+                (0, 0.1),
+                (1, 0.8),
+                (2, 2.0),
+                (3, 0.2),
+                (4, 0.6),
+                (6, 1.0),
+                (8, 1.0),
+                (9, 100.0),
+            ],
             &[(0, 1.0)],
         ),
         6 => each_osc(
@@ -532,6 +545,26 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             e.set_param(1, 240.0);
         }
         18 => set_all(e, &[(5, 1.0), (165, 1.0), (119, 4.0), (139, 3.0), (175, 4.0)]),
+        19 => {
+            set_all(
+                e,
+                &[(119, 2.0), (139, 2.0), (159, 2.0), (2305, 2.0), (175, 2.0), (2343, 1.0)],
+            );
+            for id in 2310..=2323 {
+                e.set_param(id, 0.4);
+            }
+        }
+        20 => {
+            set_all(e, &[(418, 1.0), (419, 800.0), (420, 2.0)]);
+            for m in 0..4u32 {
+                e.set_param(721 + 8 * m, 3.0);
+            }
+        }
+        21 => {
+            for base in [200u32, 210, 220, 290] {
+                set_all(e, &[(base, 5.0), (base + 2, 30.0), (base + 3, 0.2)]);
+            }
+        }
         _ => {}
     }
 }

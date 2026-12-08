@@ -4,8 +4,8 @@
 use crate::param_meta::{param_table, FX_MODULE_NAMES};
 use std::collections::BTreeMap;
 
-pub const SYNTH_GROUPS: [&str; 8] =
-    ["Global & Macros", "Oscillators", "Sub & Noise", "Filters", "LFOs", "Dynamic EQ", "Envelopes", "Arp"];
+pub const SYNTH_GROUPS: [&str; 9] =
+    ["Global & Macros", "Oscillators", "Sub & Noise", "Filters", "LFOs", "Dynamic EQ", "Envelopes", "Arp", "Mixer"];
 pub const G_GLOBAL: u32 = 0;
 pub const G_OSC: u32 = 1;
 pub const G_SUB_NOISE: u32 = 2;
@@ -14,6 +14,7 @@ pub const G_LFO: u32 = 4;
 pub const G_EQ: u32 = 5;
 pub const G_ENV: u32 = 6;
 pub const G_ARP: u32 = 7;
+pub const G_MIXER: u32 = 8;
 /// Group of FX rack module `m` is `G_FX + m`; `G_FX_OUT` is the rack output and buses.
 pub const G_FX: u32 = 100;
 pub const G_FX_OUT: u32 = G_FX + FX_MODULE_NAMES.len() as u32;
@@ -56,12 +57,13 @@ pub fn mod_dest_group(id: u32) -> Option<u32> {
         2126..=2132 => fx(11),
         2136..=2144 => fx(12),
         287 | 1431 | 2058..=2061 => Some(G_FX_OUT),
-        4 | 10..=17 => Some(G_GLOBAL),
-        100..=159 | 3700..=3702 | 2500..=2559 => Some(G_OSC),
+        3 | 4 | 10..=17 | 1803 | 2400 => Some(G_GLOBAL),
+        100..=159 | 3700..=3702 | 2200..=2235 | 2500..=2559 => Some(G_OSC),
         160..=179 => Some(G_SUB_NOISE),
         180..=199 | 2330 | 2331 => Some(G_FILTER),
-        230..=269 | 1100..=1159 | 3400..=3479 | 1360..=1399 => Some(G_LFO),
-        200..=229 | 290..=297 => Some(G_ENV),
+        2300..=2304 | 2310..=2323 | 2340 | 2341 | 2344 | 2345 => Some(G_MIXER),
+        230..=269 | 1100..=1159 | 3400..=3479 | 1360..=1399 | 3710 => Some(G_LFO),
+        200..=229 | 290..=297 | 2410..=2421 | 4600..=4639 => Some(G_ENV),
         1500..=1506 | 1900..=1924 => Some(G_ARP),
         400..=422 | 500..=799 => Some(G_EQ),
         _ => None,
@@ -186,11 +188,36 @@ mod tests {
     }
 
     #[test]
+    fn table_destinations_sit_with_their_panels() {
+        let want: [(&[u32], u32); 9] = [
+            (&[3, 1803, 2400], G_GLOBAL),
+            (&[111, 112, 151, 2200, 2204, 2233, 2500, 2507, 2559], G_OSC),
+            (&[187, 197], G_FILTER),
+            (&[2300, 2304, 2310, 2323, 2340, 2341, 2344, 2345], G_MIXER),
+            (&[3710], G_LFO),
+            (&[2410, 2421, 4600, 4611, 4630, 4631], G_ENV),
+            (&[1505, 1903, 1912, 1921, 1922], G_ARP),
+            (&[724, 725, 726, 748, 749, 750], G_EQ),
+            (&[2330, 2331], G_FILTER),
+        ];
+        let listed = dests();
+        for (ids, g) in want {
+            for &id in ids {
+                assert!(listed.contains(&id), "{id} is missing from the menu");
+                assert_eq!(mod_dest_group(id), Some(g), "destination {id}");
+            }
+        }
+        let groups = mod_dest_groups();
+        let mixer = &groups.iter().find(|g| g.0 == "Mixer").unwrap().1;
+        assert_eq!(mixer.len(), 5 + 14 + 4);
+    }
+
+    #[test]
     fn menu_lists_every_destination_once_in_order() {
         let groups = mod_dest_groups();
         let labels: Vec<&str> = groups.iter().map(|g| g.0.as_str()).collect();
-        assert_eq!(&labels[..8], &SYNTH_GROUPS[..]);
-        assert_eq!(labels[8], "FX · Distortion");
+        assert_eq!(&labels[..9], &SYNTH_GROUPS[..]);
+        assert_eq!(labels[9], "FX · Distortion");
         assert_eq!(labels.last(), Some(&"FX · Output & Buses"));
         let mut all: Vec<u32> = groups.iter().flat_map(|g| g.1.iter().copied()).collect();
         assert!(groups.iter().all(|g| g.1.windows(2).all(|w| w[0] < w[1])));

@@ -328,7 +328,7 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
             let i = (id - 2000) as usize;
             let (min, max, _) = FX2[i];
             match i {
-                72 | 73 | 80 | 81 | 94 | 101 | 107 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
+                72 | 73 | 80 | 81 | 94 | 101 | 107 | 114 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
                 16..=28
                 | 58..=62
                 | 71
