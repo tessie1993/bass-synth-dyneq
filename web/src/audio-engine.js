@@ -1111,6 +1111,85 @@ export class BassSynthAudioEngine {
     return true;
   }
 
+  // --- CONVOLVE impulses (crates/wasm/src/conv.rs): the worklet engine says what it needs, this thread's
+  // engine-less instance prepares it, the kernel goes back in chunks ---
+  // Resolves with null or { token, ir, size, minPhase, attack, decay, damp, sampleRate, fallback }.
+  convRequest() {
+    if (!this._port) return Promise.resolve(null);
+    return this._call([_aeCall('engine_conv_request', [], { out: 'ext', len: 9 })], { ask: true, quiet: true }).then((r) => {
+      const { r: token, data } = r[0];
+      if (!token) return null;
+      const [, ir, size, minPhase, attack, decay, damp, sampleRate, fallback] = data;
+      return { token, ir, size, minPhase: minPhase >= 0.5, attack, decay, damp, sampleRate, fallback };
+    });
+  }
+
+  // { blob, report } for a request, prepared here; pcm { chans, rate } for an imported impulse, null for a
+  // built-in or for the built-in that stands in for a missing import.
+  convPrepare(req, pcm) {
+    const ex = this._ex;
+    if (!ex || typeof ex.conv_job_new !== 'function') return null;
+    if (!this._convJob || this._convJob.ex !== ex) this._convJob = { ex, job: ex.conv_job_new() };
+    const { job } = this._convJob;
+    let ir = req.ir;
+    if (pcm && pcm.chans && pcm.chans.length) {
+      const frames = pcm.chans[0].length;
+      const two = pcm.chans.length > 1 && pcm.chans[1].length === frames;
+      const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate) || 44100);
+      if (!ptr) return null;
+      const dst = new Float32Array(ex.memory.buffer, ptr, frames * (two ? 2 : 1));
+      dst.set(pcm.chans[0]);
+      if (two) dst.set(pcm.chans[1], frames);
+    } else if (ir >= 16) {
+      ir = req.fallback;
+    }
+    const n = ex.conv_job_prepare(job, ir, req.sampleRate, req.size, req.minPhase ? 1 : 0, req.attack, req.decay, req.damp);
+    if (!n) return null;
+    const blob = new Float32Array(ex.memory.buffer, ex.conv_job_blob_ptr(job), n).slice();
+    const report = JSON.parse(_aeText(new Uint8Array(ex.memory.buffer, ex.conv_job_text_ptr(job), ex.conv_job_text_len(job))));
+    ex.conv_job_clear(job);
+    return { blob, report };
+  }
+
+  // Sends a prepared kernel to the worklet; `missing` is the imported impulse id it stands in for (0 none).
+  async convInstall(token, blob, report, missing = 0) {
+    if (!this._port) return false;
+    const chunk = 262144;
+    const staged = await this._call([_aeCall('engine_conv_stage', [token >>> 0, blob.length])], { ask: true, quiet: true });
+    if (!staged[0]) return false;
+    for (let at = 0; at < blob.length; at += chunk) {
+      const data = blob.slice(at, Math.min(blob.length, at + chunk));
+      this._call([_aeCall('engine_conv_stage_write', [at, data.length], { put: [{ to: 'pcm', data }] })], { quiet: true });
+    }
+    const r = await this._call(
+      [
+        _aeCall('engine_conv_stage_install', [report.seconds || 0, report.channels || 1, report.cut || 0, report.gainDb || 0, missing >>> 0]),
+        _aeCall('engine_pcm_in_free'),
+      ],
+      { ask: true, quiet: true },
+    );
+    return !!r[0];
+  }
+
+  // The patch's reference to the imported impulse in use ('id TAB hash TAB seconds TAB channels TAB name').
+  convRef() {
+    if (!this._port) return Promise.resolve('');
+    return this._call([_aeCall('engine_conv_ref', [], { out: 'text' })], { ask: true, quiet: true }).then((r) => _aeText(r[0].data));
+  }
+
+  convSetRef(text) {
+    const data = _aeBytes(text);
+    this._call([_aeCall('engine_conv_set_ref', [data.length], { put: [{ to: 'text', data }] })]);
+  }
+
+  // { state, seconds, channels, cut, maxSeconds, notice } of the impulse playing.
+  convStatus() {
+    if (!this._port) return Promise.resolve(null);
+    return this._call([_aeCall('engine_conv_status', [], { out: 'text' })], { ask: true, quiet: true }).then((r) =>
+      JSON.parse(_aeText(r[0].data)),
+    );
+  }
+
   // The engine picks the velocity when none is given.
   noteOn(midiNote, velocity = 0) {
     const note = midiNote & 127;
