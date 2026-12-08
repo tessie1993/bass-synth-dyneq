@@ -1008,4 +1008,34 @@ mod tests {
         assert_eq!(e.osc_panel_view(0, PANEL_OPTIONS, &mut buf), 6);
         assert_eq!(buf[0], opt_id(0, K_SRC1) as f32);
     }
+
+    fn crossings(x: &[f32]) -> usize {
+        x.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count()
+    }
+
+    #[test]
+    fn ratio_is_a_per_voice_matrix_destination() {
+        use crate::modulation::{is_mod_dest, ModSource};
+        for o in 0..3 {
+            assert!(is_mod_dest(opt_id(o, K_RATIO)));
+            assert_eq!(crate::matrix::dest_kind(opt_id(o, K_RATIO)), 1);
+            assert!(!is_mod_dest(opt_id(o, K_RATIO_SRC)));
+        }
+        let ratio_mode = [
+            (opt_id(0, K_PITCH_MODE), PITCH_RATIO as f32),
+            (opt_id(0, K_RATIO_SRC), 0.0),
+        ];
+        let count = |row: bool, vel: f32| {
+            let mut e = engine(&ratio_mode);
+            if row {
+                assert!(e.mod_set_depth(ModSource::Velocity, opt_id(0, K_RATIO), 1.0).is_ok());
+            }
+            e.note_on(60, vel);
+            crossings(&render(&mut e, 16)[2048..])
+        };
+        let (lo, hi) = (count(false, 0.1), count(false, 1.0));
+        assert!(lo.abs_diff(hi) * 10 <= hi, "velocity alone keeps the pitch: {lo} {hi}");
+        let (lo, hi) = (count(true, 0.1), count(true, 1.0));
+        assert!(hi > 3 * lo, "a louder note gets a higher ratio: {lo} {hi}");
+    }
 }

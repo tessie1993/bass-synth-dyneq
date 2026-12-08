@@ -407,6 +407,11 @@ pub fn home_variant(id: u32) -> Option<usize> {
         5026..=5028 | 5300..=5363 => Some(33),
         1516 | 1517 => Some(34),
         crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END => Some(35),
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END
+            if (id - crate::osc_opts::OPT_BASE) % crate::osc_opts::OPT_STRIDE == crate::osc_opts::K_BEND_TRACK =>
+        {
+            Some(5)
+        }
         _ => None,
     }
 }
