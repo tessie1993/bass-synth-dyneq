@@ -278,8 +278,10 @@ fn a_sustain_jump_does_not_click() {
         );
     }
     for k in 0..8 {
-        // The SUSTAIN knob itself, turned down in one move under a held note
+        // The SUSTAIN knob itself, turned down in one move under a note held at its sustain: the Init
+        // decay (1 s) would still be running and only part of the move would show by the end
         let mut e = engine(&SINE_A);
+        e.set_param(202, 0.0);
         e.note_on(60, 1.0);
         let (held, _) = run(&mut e, 9600 + 23 * k, BLOCK);
         let amp = peak(&held[4800..]);
