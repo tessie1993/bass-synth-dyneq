@@ -603,8 +603,9 @@ mod tests {
         assert!(e.set_lfo_graph_blob(0, &STEPPED));
         let drawn = lfo_blob(&e, 0);
         assert!(h.toggle_ab(&mut e));
-        assert_eq!(lfo_blob(&e, 0)[1..], drawn[1..]);
         assert_eq!(e.get_param(1780), 0.0);
+        e.set_param(1780, 1.0);
+        assert_eq!(lfo_blob(&e, 0), drawn);
         assert!(e.set_lfo_graph_blob(0, &plain));
         assert!(h.toggle_ab(&mut e));
         assert_eq!(lfo_blob(&e, 0), drawn);
