@@ -12,6 +12,7 @@ use std::f32::consts::{PI, TAU};
 
 pub mod curve;
 pub mod delay_line;
+pub mod reverb;
 
 use delay_line::DelayLine;
 
@@ -95,6 +96,9 @@ pub const X2_CHO: usize = 98;
 pub const X2_FLA_PHASE: usize = 104;
 pub const X2_PHA: usize = 106;
 pub const X2_REV: usize = 110;
+/// Reverb type (room, plate, hall), then the decay time in seconds of the plate and hall.
+pub const X2_REV_TYPE: usize = 113;
+pub const X2_REV_DECAY: usize = 114;
 pub const X2_EQ: usize = 116;
 pub const X2_FLT: usize = 126;
 pub const X2_UTL: usize = 136;
@@ -182,6 +186,8 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_PHA + 2] = (0.0, 1.0, 0.2);
     // Reverb: lo cut, hi cut, pre-delay ms
     t[X2_REV + 2] = (0.0, 250.0, 0.0);
+    t[X2_REV_TYPE] = (0.0, 2.0, 0.0);
+    t[X2_REV_DECAY] = (reverb::DECAY_MIN_S, reverb::DECAY_MAX_S, 2.0);
     // EQ: low band type (shelf/peak/high pass), low Q, high band type (shelf/peak/low pass), high Q
     t[X2_EQ] = (0.0, 2.0, 0.0);
     t[X2_EQ + 1] = (0.3, 8.0, 0.707);
@@ -978,6 +984,7 @@ pub struct FxRack {
     rev_hp: [f32; 2],
     rev_lp: [f32; 2],
     rev_co: [Cached; 2],
+    rev_space: reverb::SpaceReverb,
     comp_env_db: f32,
     comp_gr_db: f32,
     eq: [Biquad; 3],
@@ -1065,6 +1072,7 @@ impl FxRack {
             rev_hp: [0.0; 2],
             rev_lp: [0.0; 2],
             rev_co: [Cached::NEW; 2],
+            rev_space: reverb::SpaceReverb::new(sr),
             comp_env_db: -90.0,
             comp_gr_db: 0.0,
             eq: [Biquad::default(); 3],
@@ -1124,6 +1132,7 @@ impl FxRack {
         self.pha_z = [[0.0; PHASER_MAX_POLES]; 2];
         self.pha_fb = [0.0; 2];
         self.rev_pre.fill(0.0);
+        self.rev_space.clear();
         self.rev_hp = [0.0; 2];
         self.rev_lp = [0.0; 2];
         self.comp_env_db = -90.0;
@@ -1657,14 +1666,9 @@ impl FxRack {
         (out[0], out[1])
     }
 
-    fn fx_reverb(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
+    /// The room type: mono-summed input into parallel combs and series allpasses per side.
+    fn reverb_room(&mut self, l: f32, r: f32, size: f32, damp: f32, pre_ms: f32) -> [f32; 2] {
         let sr = self.sample_rate;
-        let (size, damp, width, mix) = (p.ext[X_REV + 1], p.ext[X_REV + 2], p.ext[X_REV + 3], p.ext[X_REV + 4]);
-        let (lo_cut, hi_cut, mut pre_ms) = (p.x2[X2_REV], p.x2[X2_REV + 1], p.x2[X2_REV + 2]);
-        if p.x2[X2_REV_SYNC] >= 0.5 {
-            let beats = PRE_DELAY_BEATS[(p.x2[X2_REV_SYNC + 1] as usize).min(PRE_DELAY_BEATS.len() - 1)];
-            pre_ms = (beats * 60_000.0 / p.bpm.clamp(20.0, 300.0)).min(REV_PRE_MAX_S * 1000.0);
-        }
         let feedback = 0.7 + size * 0.28;
         let damp = damp * 0.6;
         let mut input = (l + r) * 0.03;
@@ -1687,6 +1691,33 @@ impl FxRack {
             for a in &mut self.rev_aps[ch] {
                 acc = a.tick(acc);
             }
+            wet[ch] = acc;
+        }
+        wet
+    }
+
+    fn fx_reverb(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
+        let sr = self.sample_rate;
+        let (size, damp, width, mix) = (p.ext[X_REV + 1], p.ext[X_REV + 2], p.ext[X_REV + 3], p.ext[X_REV + 4]);
+        let (lo_cut, hi_cut, mut pre_ms) = (p.x2[X2_REV], p.x2[X2_REV + 1], p.x2[X2_REV + 2]);
+        if p.x2[X2_REV_SYNC] >= 0.5 {
+            let beats = PRE_DELAY_BEATS[(p.x2[X2_REV_SYNC + 1] as usize).min(PRE_DELAY_BEATS.len() - 1)];
+            pre_ms = (beats * 60_000.0 / p.bpm.clamp(20.0, 300.0)).min(REV_PRE_MAX_S * 1000.0);
+        }
+        let mut wet = if p.x2[X2_REV_TYPE] >= 0.5 {
+            let c = reverb::SpaceIn {
+                pre_ms,
+                size,
+                decay_s: p.x2[X2_REV_DECAY],
+                damp,
+            };
+            let (wl, wr) = self.rev_space.process(p.x2[X2_REV_TYPE] >= 1.5, l, r, &c);
+            [wl, wr]
+        } else {
+            self.reverb_room(l, r, size, damp, pre_ms)
+        };
+        for ch in 0..2 {
+            let mut acc = wet[ch];
             if lo_cut > 0.001 {
                 let c = self.rev_co[0].get(lo_cut, |v| lp_coeff(20.0 * 2.0_f32.powf(v * 6.64), sr));
                 self.rev_hp[ch] = flush_denormal(self.rev_hp[ch] + c * (acc - self.rev_hp[ch]));
@@ -2373,6 +2404,187 @@ mod tests {
         }
         let want = (1.8 * 192_000.0) as usize;
         assert!(first.is_some_and(|i| i.abs_diff(want) < 200), "{first:?}");
+    }
+
+    /// The room reverb as it stood before the plate and hall types were added, kept as the reference
+    /// the room type must match bit for bit.
+    #[allow(clippy::too_many_arguments)]
+    fn frozen_room(
+        input: &[(f32, f32)],
+        size: f32,
+        damp: f32,
+        width: f32,
+        mix: f32,
+        lo_cut: f32,
+        hi_cut: f32,
+        pre_ms: f32,
+    ) -> Vec<(f32, f32)> {
+        let sr = SR;
+        let scale = sr / 44_100.0;
+        let bufs = |tuning: &[usize], spread: usize| -> Vec<Vec<f32>> {
+            tuning
+                .iter()
+                .map(|&n| vec![0.0f32; (((n + spread) as f32 * scale) as usize).max(8)])
+                .collect()
+        };
+        let mut comb = [bufs(&COMB_TUNING, 0), bufs(&COMB_TUNING, REV_STEREO_SPREAD)];
+        let mut comb_idx = [[0usize; 6]; 2];
+        let mut store = [[0.0f32; 6]; 2];
+        let mut ap = [bufs(&AP_TUNING, 0), bufs(&AP_TUNING, REV_STEREO_SPREAD)];
+        let mut ap_idx = [[0usize; 3]; 2];
+        let mut pre = vec![0.0f32; (sr * REV_PRE_MAX_S) as usize + 8];
+        let mut pre_idx = 0usize;
+        let (mut hp, mut lp) = ([0.0f32; 2], [0.0f32; 2]);
+        let feedback = 0.7 + size * 0.28;
+        let damp = damp * 0.6;
+        let c_lo = lp_coeff(20.0 * 2.0_f32.powf(lo_cut * 6.64), sr);
+        let c_hi = lp_coeff(20_000.0 * 2.0_f32.powf(-hi_cut * 6.64), sr);
+        let mut out = Vec::with_capacity(input.len());
+        for &(l, r) in input {
+            let mut x = (l + r) * 0.03;
+            let n = pre.len();
+            pre[pre_idx] = x;
+            if pre_ms > 0.5 {
+                let d = (pre_ms * 0.001 * sr).min((n - 4) as f32);
+                let pos = (pre_idx as f32 - d).rem_euclid(n as f32);
+                let i0 = pos as usize % n;
+                let i1 = (i0 + 1) % n;
+                let frac = pos - pos.floor();
+                x = pre[i0] + (pre[i1] - pre[i0]) * frac;
+            }
+            pre_idx = (pre_idx + 1) % n;
+            let mut wet = [0.0f32; 2];
+            for ch in 0..2 {
+                let mut acc = 0.0f32;
+                for k in 0..6 {
+                    let buf = &mut comb[ch][k];
+                    let i = comb_idx[ch][k];
+                    let o = buf[i];
+                    store[ch][k] = flush_denormal(o * (1.0 - damp) + store[ch][k] * damp);
+                    buf[i] = x + store[ch][k] * feedback;
+                    comb_idx[ch][k] = (i + 1) % buf.len();
+                    acc += o;
+                }
+                for k in 0..3 {
+                    let buf = &mut ap[ch][k];
+                    let i = ap_idx[ch][k];
+                    let b = buf[i];
+                    buf[i] = flush_denormal(acc + b * 0.5);
+                    ap_idx[ch][k] = (i + 1) % buf.len();
+                    acc = b - acc;
+                }
+                if lo_cut > 0.001 {
+                    hp[ch] = flush_denormal(hp[ch] + c_lo * (acc - hp[ch]));
+                    acc -= hp[ch];
+                } else {
+                    hp[ch] = 0.0;
+                }
+                if hi_cut > 0.001 {
+                    lp[ch] = flush_denormal(lp[ch] + c_hi * (acc - lp[ch]));
+                    acc = lp[ch];
+                } else {
+                    lp[ch] = acc;
+                }
+                wet[ch] = acc;
+            }
+            let w1 = 0.5 + width * 0.5;
+            let w2 = 0.5 - width * 0.5;
+            let dry = if mix <= 0.5 { 1.0 - mix * 0.5 } else { 1.5 * (1.0 - mix) };
+            out.push((
+                l * dry + (wet[0] * w1 + wet[1] * w2) * mix * 2.0,
+                r * dry + (wet[1] * w1 + wet[0] * w2) * mix * 2.0,
+            ));
+        }
+        out
+    }
+
+    fn reverb_params(kind: f32) -> FxParams {
+        let mut p = bare();
+        p.set_ext(X_REV, 1.0);
+        p.set_x2(X2_REV_TYPE, kind);
+        p
+    }
+
+    #[test]
+    fn room_reverb_is_bit_identical_to_the_frozen_original() {
+        let n = 30_000;
+        let dry: Vec<(f32, f32)> = (0..n).map(input).collect();
+        for (size, damp, width, mix, lo, hi, pre) in [
+            (0.5, 0.4, 1.0, 0.2, 0.0, 0.0, 0.0),
+            (0.9, 0.1, 0.3, 0.7, 0.3, 0.4, 37.5),
+            (0.0, 1.0, 0.0, 1.0, 0.0, 0.6, 250.0),
+        ] {
+            let mut p = reverb_params(0.0);
+            p.set_ext(X_REV + 1, size);
+            p.set_ext(X_REV + 2, damp);
+            p.set_ext(X_REV + 3, width);
+            p.set_ext(X_REV + 4, mix);
+            p.set_x2(X2_REV, lo);
+            p.set_x2(X2_REV + 1, hi);
+            p.set_x2(X2_REV + 2, pre);
+            // The decay control belongs to the other types and must not reach the room.
+            p.set_x2(X2_REV_DECAY, 9.0);
+            let got = render(&p, n);
+            let want = frozen_room(&dry, size, damp, width, mix, lo, hi, pre);
+            for i in 0..n {
+                assert_eq!(
+                    (got[i].0.to_bits(), got[i].1.to_bits()),
+                    (want[i].0.to_bits(), want[i].1.to_bits()),
+                    "sample {i} at size {size}"
+                );
+            }
+        }
+        assert_eq!(FxParams::default().x2[X2_REV_TYPE], 0.0);
+    }
+
+    #[test]
+    fn reverb_types_sound_different_and_obey_the_shared_controls() {
+        let n = 48_000;
+        let outs: Vec<Vec<(f32, f32)>> = (0..3)
+            .map(|k| {
+                let mut p = reverb_params(k as f32);
+                p.set_ext(X_REV + 4, 0.5);
+                render(&p, n)
+            })
+            .collect();
+        assert!(diff(&outs[0], &outs[1]) > 1e-3);
+        assert!(diff(&outs[0], &outs[2]) > 1e-3);
+        assert!(diff(&outs[1], &outs[2]) > 1e-3);
+        for k in 1..3 {
+            let base = {
+                let mut p = reverb_params(k as f32);
+                p.set_ext(X_REV + 4, 1.0);
+                p
+            };
+            let a = render(&base, n);
+            // Fully wet: nothing of the click at sample 0 arrives before the first reflection.
+            assert!(a[0].0.abs() < 1e-3 && a[0].1.abs() < 1e-3, "type {k}: {:?}", a[0]);
+            for (idx, v) in [
+                (X2_REV_DECAY, 8.0),
+                (X2_REV, 0.5),
+                (X2_REV + 1, 0.5),
+                (X2_REV + 2, 80.0),
+            ] {
+                let mut p = base;
+                p.set_x2(idx, v);
+                assert!(diff(&a, &render(&p, n)) > 1e-4, "type {k}: x2 {idx} is dead");
+            }
+            for (idx, v) in [(X_REV + 1, 0.9), (X_REV + 2, 0.95), (X_REV + 3, 0.0)] {
+                let mut p = base;
+                p.set_ext(idx, v);
+                assert!(diff(&a, &render(&p, n)) > 1e-4, "type {k}: ext {idx} is dead");
+            }
+            let mut mono = base;
+            mono.set_ext(X_REV + 3, 0.0);
+            let m = render(&mono, n);
+            assert!(
+                m.iter().all(|&(l, r)| (l - r).abs() < 1e-6),
+                "type {k}: width 0 is not mono"
+            );
+        }
+        let mut p = FxParams::default();
+        assert!(p.set_id(2113, 7.0) && p.get_id(2113) == Some(2.0));
+        assert!(p.set_id(2114, 0.0) && p.get_id(2114) == Some(reverb::DECAY_MIN_S));
     }
 
     #[test]
