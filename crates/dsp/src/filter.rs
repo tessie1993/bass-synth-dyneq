@@ -95,9 +95,13 @@ pub enum SynthFilterType {
     FormantI = 84,
     ScreamLp = 85,
     RingModI = 86,
+    Ladder6 = 87,
+    Ladder12 = 88,
+    Ladder18 = 89,
+    Ladder24 = 90,
 }
 
-pub const NUM_FILTER_TYPES: usize = 87;
+pub const NUM_FILTER_TYPES: usize = 91;
 
 const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
     use SynthFilterType::*;
@@ -189,6 +193,10 @@ const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
         FormantI,
         ScreamLp,
         RingModI,
+        Ladder6,
+        Ladder12,
+        Ladder18,
+        Ladder24,
     ]
 };
 
@@ -212,8 +220,8 @@ const NEW: &str = "New";
 const L: &str = "Legacy";
 
 pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
-    ti("MG Low 12", N, "FAT"),
-    ti("MG Low 24", N, "FAT"),
+    ti("MG Low 12 (legacy)", L, "FAT"),
+    ti("MG Low 24 (legacy)", L, "FAT"),
     ti("Low 12", N, "FAT"),
     ti("Low 24", N, "FAT"),
     ti("High 12", N, "FAT"),
@@ -232,8 +240,8 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("SampHold", X, "FAT"),
     ti("Resonator", L, "FAT"),
     ti("Scream (legacy)", L, "FAT"),
-    ti("MG Low 6", N, "FAT"),
-    ti("MG Low 18", N, "FAT"),
+    ti("MG Low 6 (legacy)", L, "FAT"),
+    ti("MG Low 18 (legacy)", L, "FAT"),
     ti("Low 6", N, "FAT"),
     ti("Low 18", N, "FAT"),
     ti("High 6", N, "FAT"),
@@ -299,13 +307,18 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Formant-I", X, "FORMNT"),
     ti("Scream LP", X, "SCREAM"),
     ti("Ring Mod", X, "-"),
+    ti("MG Low 6", N, "FAT"),
+    ti("MG Low 12", N, "FAT"),
+    ti("MG Low 18", N, "FAT"),
+    ti("MG Low 24", N, "FAT"),
 ];
 
 /// Type menu order: groups in menu order, types in menu order within each group.
 pub const FILTER_MENU_ORDER: [u8; NUM_FILTER_TYPES] = [
-    20, 0, 21, 1, 22, 2, 23, 3, 24, 4, 25, 12, 5, 13, 7, 27, 6, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 15,
-    40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 86, 57, 17, 58, 59, 60, 61, 62, 63, 64, 84, 65,
-    66, 67, 68, 69, 70, 71, 85, 72, 73, 74, 75, 76, 83, 77, 78, 79, 80, 81, 82, 8, 9, 10, 14, 18, 11, 16, 19,
+    87, 88, 89, 90, 22, 2, 23, 3, 24, 4, 25, 12, 5, 13, 7, 27, 6, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+    15, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 86, 57, 17, 58, 59, 60, 61, 62, 63, 64, 84,
+    65, 66, 67, 68, 69, 70, 71, 85, 72, 73, 74, 75, 76, 83, 77, 78, 79, 80, 81, 82, 20, 0, 21, 1, 8, 9, 10, 14, 18, 11,
+    16, 19,
 ];
 
 impl SynthFilterType {
@@ -315,6 +328,29 @@ impl SynthFilterType {
 
     pub fn info(self) -> &'static FilterTypeInfo {
         &FILTER_TYPE_INFO[self as usize]
+    }
+
+    /// Types built on the oversampled zero-delay ladder: they saturate inside it, not before it.
+    pub fn is_ladder(self) -> bool {
+        matches!(
+            self,
+            Self::Ladder6
+                | Self::Ladder12
+                | Self::Ladder18
+                | Self::Ladder24
+                | Self::MgLadder
+                | Self::EmsLadder
+                | Self::MgDirty
+                | Self::GermanLp
+                | Self::ExpMm
+                | Self::ExpBpf
+                | Self::AcidLadder
+        )
+    }
+
+    /// Ladder types with a saturating input stage ahead of the loop (all but the MG Low ones).
+    fn ladder_input_stage(self) -> bool {
+        self.is_ladder() && !matches!(self, Self::Ladder6 | Self::Ladder12 | Self::Ladder18 | Self::Ladder24)
     }
 }
 
@@ -362,6 +398,8 @@ impl Default for FilterExtra {
 
 /// Types 0..27 predate the full type list and render exactly as before: their FAT knob feeds the input drive.
 /// Formant, Ring Mod and Scream keep their old voicing there; ids 84..86 are the versions with the new controls.
+/// The MG Low ladders there keep their unit-delay loop, whose resonance sits under the set cutoff; ids 87..90 are the
+/// zero-delay ladders that replace them in the menu.
 const LEGACY_TYPES: usize = 28;
 
 /// Cutoff offset per channel at full PAN.
@@ -463,6 +501,161 @@ fn tan_g(fc: f32, sr: f32) -> f32 {
     tan_pi(fc.clamp(10.0, sr * 0.45) / sr)
 }
 
+/// Odd saturator shaped like tanh: unity slope at zero, exactly +-1 from |v| = 3 with a continuous second
+/// derivative there. Returns the value and the slope.
+#[inline(always)]
+fn sat_d(v: f32) -> (f32, f32) {
+    let v = v.clamp(-3.0, 3.0);
+    let v2 = v * v;
+    let r = 1.0 / (3.0 + v2);
+    let d = (9.0 - v2) * r * (1.0 / 3.0);
+    (v * (27.0 + v2) * r * (1.0 / 9.0), d * d)
+}
+
+#[inline(always)]
+fn sat(v: f32) -> f32 {
+    sat_d(v).0
+}
+
+const HB_A: [f32; 3] = [0.062_683_19, 0.437_556_74, 0.879_600_6];
+const HB_B: [f32; 2] = [0.225_951_39, 0.657_504_86];
+
+/// Half-band low-pass as two all-pass paths, used as a 2x interpolator or decimator. The stop band (from 0.29 of
+/// the doubled rate) is 79 dB down; the pass band is flat to 1e-6 dB.
+#[derive(Clone, Copy, Debug, Default)]
+struct Halfband {
+    a: [(f32, f32); 3],
+    b: [(f32, f32); 2],
+}
+
+impl Halfband {
+    #[inline(always)]
+    fn path(st: &mut [(f32, f32)], coef: &[f32], mut v: f32) -> f32 {
+        for (s, &c) in st.iter_mut().zip(coef) {
+            let y = flush_denormal(c * (v - s.1) + s.0);
+            *s = (v, y);
+            v = y;
+        }
+        v
+    }
+
+    #[inline(always)]
+    fn up(&mut self, x: f32) -> (f32, f32) {
+        (Self::path(&mut self.a, &HB_A, x), Self::path(&mut self.b, &HB_B, x))
+    }
+
+    #[inline(always)]
+    fn down(&mut self, first: f32, second: f32) -> f32 {
+        0.5 * (Self::path(&mut self.a, &HB_A, second) + Self::path(&mut self.b, &HB_B, first))
+    }
+}
+
+/// Resonance at which the ladder feedback leaves its straight line and climbs into self-oscillation.
+const RES_KNEE: f32 = 0.94;
+const RES_TOP: f32 = 0.98;
+/// Loop gain at full resonance over the gain at which a ladder starts to oscillate.
+const LADDER_OVERDRIVE: f32 = 1.125;
+const INV_SQRT_3: f32 = 0.577_350_26;
+/// Level at which FAT's saturator in the MG Low resonance path starts to bend.
+const FAT_DRIVE: f32 = 3.0;
+
+/// Loop gain of a ladder: `slope * res` up to the knee (as before self-oscillation existed), then up to `k_top` at
+/// full resonance.
+#[inline(always)]
+fn ladder_k(res: f32, slope: f32, k_top: f32) -> f32 {
+    if res <= RES_KNEE {
+        slope * res
+    } else {
+        let k0 = slope * RES_KNEE;
+        k0 + (k_top - k0) * ((res - RES_KNEE) / (RES_TOP - RES_KNEE)).min(1.0)
+    }
+}
+
+/// Stage frequency over cutoff for an n-pole ladder (n = 3 or 4) with loop gain `k` that oscillates at `k_osc`, read
+/// at a tap with `zeros` stages to go (a response of (1 + s)^zeros / ((1 + s)^n + k)). Above 75 % of `k_osc` it puts
+/// the magnitude peak exactly on the cutoff. With w = 1 - s^2 at the peak, n = 4 solves
+/// (4 - j) w^4 + (4 - 2j) k w^2 + 16 (j - 1) k w - j (16 + k) k = 0 (j = zeros; for j = 0 it is w^3 + k w - 4 k = 0),
+/// n = 3 (last stage only) has w^2 = 2 k. Below 62.5 % the resonance is too broad to have a pitch and the stages stay
+/// where the oscillation will be; the two meet in between.
+#[inline(always)]
+fn ladder_tune(k: f32, k_osc: f32, poles: usize, zeros: f32) -> f32 {
+    let base = if poles == 3 { INV_SQRT_3 } else { 1.0 };
+    let kk = k.min(k_osc);
+    let t = ((kk - 0.625 * k_osc) / (0.125 * k_osc)).clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return base;
+    }
+    let t = t * t * (3.0 - 2.0 * t);
+    let peak_sq = if poles == 3 {
+        (2.0 * kk).sqrt() - 1.0
+    } else {
+        // Newton from the resonant pole's frequency, then from the last-stage peak to the tap's; two steps each
+        // reach f32 precision for k >= 2.5.
+        let mut w = 1.0 + 0.5 * kk.sqrt();
+        for _ in 0..2 {
+            w -= (w * w * w + kk * w - 4.0 * kk) / (3.0 * w * w + kk);
+        }
+        if zeros > 0.0 {
+            let j = zeros;
+            let (a4, a2, a1, a0) = (
+                4.0 - j,
+                (4.0 - 2.0 * j) * kk,
+                16.0 * (j - 1.0) * kk,
+                j * (16.0 + kk) * kk,
+            );
+            for _ in 0..2 {
+                let w2 = w * w;
+                w -= (a4 * w2 * w2 + a2 * w2 + a1 * w - a0) / (4.0 * a4 * w2 * w + 2.0 * a2 * w + a1);
+            }
+        }
+        w - 1.0
+    };
+    base + t * (1.0 / peak_sq.sqrt() - base)
+}
+
+/// Loop of a ladder type at resonance `res`: poles, the loop gain at which it oscillates, the loop gain, and the
+/// stages after the tap that is read (see `ladder_tune`).
+#[inline(always)]
+fn ladder_loop(kind: SynthFilterType, res: f32, clean: bool) -> (usize, f32, f32, f32) {
+    use SynthFilterType as T;
+    let (poles, k_osc) = if kind == T::AcidLadder { (3, 8.0) } else { (4, 4.0) };
+    let slope = match kind {
+        T::AcidLadder => 7.8,
+        T::EmsLadder | T::MgDirty | T::ExpMm | T::ExpBpf => 3.9,
+        _ => 3.95,
+    };
+    let k = ladder_k(res, slope, LADDER_OVERDRIVE * k_osc);
+    let k = if clean { k.min(0.975 * k_osc) } else { k };
+    let zeros = match kind {
+        T::Ladder6 => 3.0,
+        T::Ladder12 => 2.0,
+        T::Ladder18 | T::EmsLadder => 1.0,
+        _ => 0.0,
+    };
+    (poles, k_osc, k, zeros)
+}
+
+/// The MG Low resonance path: FAT blends in a saturator, which tames the resonance as it grows. Returns the value
+/// and the slope.
+#[inline(always)]
+fn fat_path(y: f32, fat: f32) -> (f32, f32) {
+    if fat <= 0.0 {
+        return (y, 1.0);
+    }
+    let (s, d) = sat_d(FAT_DRIVE * y);
+    (y + fat * (s * (1.0 / FAT_DRIVE) - y), 1.0 + fat * (d - 1.0))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LadderModel {
+    /// One saturator where the input meets the feedback; the feedback itself through `fat_path`.
+    Input(f32),
+    /// `Input` without FAT, plus a saturator of this drive (and its reciprocal) between the stages.
+    Stage(f32, f32),
+    /// Linear input, saturated feedback.
+    Feedback,
+}
+
 #[inline(always)]
 fn pole_g(fc: f32, sr: f32) -> f32 {
     let g = tan_g(fc, sr);
@@ -486,10 +679,11 @@ struct Coef {
     var: f32,
     drive: f32,
     sr: f32,
+    clean: bool,
 }
 
 impl Coef {
-    fn new(fc: f32, res: f32, var: f32, drive: f32, sr: f32) -> Self {
+    fn new(fc: f32, res: f32, var: f32, drive: f32, sr: f32, clean: bool) -> Self {
         Self {
             fc,
             t: tan_pi(fc / sr),
@@ -497,6 +691,7 @@ impl Coef {
             var,
             drive,
             sr,
+            clean,
         }
     }
 }
@@ -517,6 +712,7 @@ struct CoefCache {
     drive: f32,
     sr: f32,
     pan_oct: f32,
+    clean: bool,
     c_l: Coef,
     c_r: Coef,
 }
@@ -524,7 +720,17 @@ struct CoefCache {
 impl CoefCache {
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    fn matches(&self, mod_st: f32, cutoff_hz: f32, res: f32, var: f32, drive: f32, sr: f32, pan_oct: f32) -> bool {
+    fn matches(
+        &self,
+        mod_st: f32,
+        cutoff_hz: f32,
+        res: f32,
+        var: f32,
+        drive: f32,
+        sr: f32,
+        pan_oct: f32,
+        clean: bool,
+    ) -> bool {
         // A NaN modulation never matches, so it falls back to recomputing every sample.
         (mod_st - self.mod_st).abs() <= CUTOFF_EPS_ST
             && cutoff_hz == self.cutoff_hz
@@ -533,6 +739,7 @@ impl CoefCache {
             && drive == self.drive
             && sr == self.sr
             && pan_oct == self.pan_oct
+            && clean == self.clean
     }
 }
 
@@ -552,6 +759,14 @@ struct Chan {
     smooth: f32,
     dl: [f32; 8],
     xf: [(f32, f32, f32); 8],
+    hb_up: Halfband,
+    hb_down: Halfband,
+    hb_up4: Halfband,
+    hb_down4: Halfband,
+    dry_up: Halfband,
+    dry_down: Halfband,
+    dry_up4: Halfband,
+    dry_down4: Halfband,
 }
 
 const VOWELS_1: [[f32; 3]; 5] = [
@@ -669,6 +884,14 @@ impl Chan {
             smooth: f32::NAN,
             dl: [0.0; 8],
             xf: [(0.0, 0.0, 0.0); 8],
+            hb_up: Halfband::default(),
+            hb_down: Halfband::default(),
+            hb_up4: Halfband::default(),
+            hb_down4: Halfband::default(),
+            dry_up: Halfband::default(),
+            dry_down: Halfband::default(),
+            dry_up4: Halfband::default(),
+            dry_down4: Halfband::default(),
         }
     }
 
@@ -688,6 +911,29 @@ impl Chan {
         self.smooth = f32::NAN;
         self.dl = [0.0; 8];
         self.xf = [(0.0, 0.0, 0.0); 8];
+        self.hb_up = Halfband::default();
+        self.hb_down = Halfband::default();
+        self.hb_up4 = Halfband::default();
+        self.hb_down4 = Halfband::default();
+        self.dry_up = Halfband::default();
+        self.dry_down = Halfband::default();
+        self.dry_up4 = Halfband::default();
+        self.dry_down4 = Halfband::default();
+    }
+
+    /// The dry signal through the same resampling as the ladder types (`pre`: with the 4x input stage), so a MIX
+    /// below 100 % stays in phase.
+    #[inline(always)]
+    fn dry(&mut self, x: f32, pre: bool) -> f32 {
+        let (a, b) = self.dry_up.up(x);
+        let (a, b) = if pre { (self.dry_4x(a), self.dry_4x(b)) } else { (a, b) };
+        self.dry_down.down(a, b)
+    }
+
+    #[inline(always)]
+    fn dry_4x(&mut self, x: f32) -> f32 {
+        let (a, b) = self.dry_up4.up(x);
+        self.dry_down4.down(a, b)
     }
 
     /// Delay length in samples, slewed so stepped cutoff changes do not jump the read point.
@@ -809,46 +1055,122 @@ impl Chan {
         }
     }
 
-    /// Four TPT one-poles with the feedback solved for the linear estimate, then saturated.
-    /// Returns the saturated input and the four stage outputs.
+    /// One sample of an n-pole ladder of TPT one-poles (`gg = g / (1 + g)`) with feedback `k` from the last stage.
+    /// The last stage is `gn * u + s_sum` for stage input `u`; the delay-free loop through the saturators is solved
+    /// from the linear solution with one Newton step (the step's slope is never below 1). Returns the stage input
+    /// and the stage outputs.
     #[inline(always)]
-    fn ladder_taps(st: &mut [f32; 4], x: f32, g: f32, k: f32, stage_drive: f32) -> [f32; 5] {
-        let (g2, g3) = (g * g, g * g * g);
-        let b = 1.0 - g;
-        let est = (g3 * g * x + b * (g3 * st[0] + g2 * st[1] + g * st[2] + st[3])) / (1.0 + k * g3 * g);
-        let u = (x - k * est).tanh();
-        let mut inp = u;
+    fn ladder_sub(st: &mut [f32; 4], x: f32, gg: f32, k: f32, poles: usize, model: LadderModel) -> [f32; 5] {
+        let mut acc = 0.0;
+        let mut gn = 1.0;
+        for s in st.iter().take(poles) {
+            acc = acc * gg + *s;
+            gn *= gg;
+        }
+        let s_sum = (1.0 - gg) * acc;
+        let u = match model {
+            LadderModel::Feedback => {
+                // u = x - 2 sat(w), w = k y / 2: solved for w.
+                let b = k * gn;
+                let a = 0.5 * k * (gn * x + s_sum);
+                let w = a / (1.0 + b);
+                let (t, d) = sat_d(w);
+                let w = w - (w - a + b * t) / (1.0 + b * d);
+                x - 2.0 * sat(w)
+            }
+            _ => {
+                // u = sat(x - k fat(y)): solved for y.
+                let fat = if let LadderModel::Input(f) = model { f } else { 0.0 };
+                let y = (gn * x + s_sum) / (1.0 + k * gn);
+                let (f, df) = fat_path(y, fat);
+                let (t, d) = sat_d(x - k * f);
+                let y = y - (y - gn * t - s_sum) / (1.0 + gn * d * k * df);
+                sat(x - k * fat_path(y, fat).0)
+            }
+        };
+        let (shaped, drive, inv) = match model {
+            LadderModel::Stage(drive, inv) => (true, drive, inv),
+            _ => (false, 1.0, 1.0),
+        };
         let mut out = [u, 0.0, 0.0, 0.0, 0.0];
-        for stage in 0..4 {
-            let v = (inp - st[stage]) * g;
-            let y = v + st[stage];
-            st[stage] = flush_denormal(y + v);
-            out[stage + 1] = y;
-            inp = if stage_drive > 0.0 {
-                (y * (1.0 + stage_drive)).tanh() / (1.0 + stage_drive)
-            } else {
-                y
-            };
+        let mut inp = u;
+        for (i, s) in st.iter_mut().take(poles).enumerate() {
+            if shaped && i > 0 {
+                inp = sat(inp * drive) * inv;
+            }
+            let v = (inp - *s) * gg;
+            let y = v + *s;
+            *s = flush_denormal(y + v);
+            out[i + 1] = y;
+            inp = y;
         }
         out
     }
 
-    /// Four TPT one-poles, the feedback solved exactly and soft-clipped on its own path; the pass band keeps its
-    /// level as the resonance rises.
+    /// The zero-delay ladder types, run at twice the sample rate between two half-band filters. Past the resonance
+    /// knee the loop gain rises above the oscillation threshold and the ladder sustains a sine at the cutoff, its
+    /// level held by the saturators; CLEAN keeps it just under the threshold.
     #[inline(always)]
-    fn zdf_ladder(st: &mut [f32; 4], x: f32, g: f32, k: f32) -> f32 {
-        let (g2, g3) = (g * g, g * g * g);
-        let b = 1.0 - g;
-        let x = x * (1.0 + k);
-        let est = (g3 * g * x + b * (g3 * st[0] + g2 * st[1] + g * st[2] + st[3])) / (1.0 + k * g3 * g);
-        let mut inp = x - 2.0 * (0.5 * k * est).tanh();
-        for s in st.iter_mut() {
-            let v = (inp - *s) * g;
-            let y = v + *s;
-            *s = flush_denormal(y + v);
-            inp = y;
+    fn ladder(&mut self, kind: SynthFilterType, x: f32, c: &Coef) -> f32 {
+        use SynthFilterType as T;
+        let (poles, k_osc, k, zeros) = ladder_loop(kind, c.res, c.clean);
+        let fc = if matches!(kind, T::MgLadder | T::EmsLadder | T::AcidLadder) {
+            self.smoothed(c.fc, c.var, c.sr)
+        } else {
+            c.fc
+        };
+        let g = tan_pi((0.5 * fc / c.sr).min(0.24)) * ladder_tune(k, k_osc, poles, zeros);
+        let gg = g / (1.0 + g);
+        let var = c.var;
+        let (gain_in, gain_out, model) = match kind {
+            T::Ladder6 | T::Ladder12 | T::Ladder18 | T::Ladder24 => {
+                (0.4 * (1.0 + 0.5 * k), 2.5, LadderModel::Input(var))
+            }
+            T::MgLadder => (0.5 * (1.0 + 0.5 * k), 2.0, LadderModel::Input(0.0)),
+            T::EmsLadder => (0.5 * (1.0 + 0.4 * k), 2.0, LadderModel::Input(0.0)),
+            T::MgDirty => {
+                let d = 4.0 * var;
+                let model = if d > 1e-3 {
+                    LadderModel::Stage(d, 1.0 / d)
+                } else {
+                    LadderModel::Input(0.0)
+                };
+                ((1.0 + 4.0 * var) * (1.0 + 0.3 * k), 1.0, model)
+            }
+            T::GermanLp => (1.0 + k, 1.0, LadderModel::Feedback),
+            T::AcidLadder => (1.0 + 2.6 * c.res, 1.0, LadderModel::Stage(1.0, 1.0)),
+            _ => (1.0 + 0.5 * k, 1.0, LadderModel::Input(0.0)),
+        };
+        let pre = kind.ladder_input_stage();
+        let w: [f32; 5] = match kind {
+            T::Ladder6 => [0.0, 1.0, 0.0, 0.0, 0.0],
+            T::Ladder12 => [0.0, 0.0, 1.0, 0.0, 0.0],
+            T::Ladder18 | T::EmsLadder | T::AcidLadder => [0.0, 0.0, 0.0, 1.0, 0.0],
+            T::ExpBpf => [0.0, 0.0, 4.0, -8.0, 4.0],
+            T::ExpMm => [
+                morph3(var, 0.0, 1.0, 1.0),
+                morph3(var, 0.0, -2.0, -4.0),
+                morph3(var, 0.0, 2.0, 6.0),
+                morph3(var, 0.0, 0.0, -4.0),
+                morph3(var, 1.0, 0.0, 1.0),
+            ],
+            _ => [0.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let (x0, x1) = self.hb_up.up(x);
+        let mut y = [0.0_f32; 2];
+        for (o, xi) in y.iter_mut().zip([x0, x1]) {
+            let xi = if pre {
+                // The input stage takes the full drive, so it runs at four times the rate.
+                let (a, b) = self.hb_up4.up(xi);
+                self.hb_down4.down(sat(a), sat(b))
+            } else {
+                xi
+            };
+            let t = Self::ladder_sub(&mut self.lad, gain_in * xi, gg, k, poles, model);
+            let v = w[0] * t[0] + w[1] * t[1] + w[2] * t[2] + w[3] * t[3] + w[4] * t[4];
+            *o = if kind == T::MgDirty { sat(v * (1.0 + var)) } else { v };
         }
-        inp
+        self.hb_down.down(y[0], y[1]) * gain_out
     }
 
     #[inline(always)]
@@ -869,25 +1191,6 @@ impl Chan {
             st[stage] = flush_denormal(st[stage] + (inp - st[stage]) * g);
         }
         st[2]
-    }
-
-    /// Three TPT one-poles (saturating between stages), feedback solved for the linear estimate.
-    #[inline(always)]
-    fn acid_tick(st: &mut [f32; 4], x: f32, g: f32, k: f32) -> f32 {
-        let b = 1.0 - g;
-        let est = (g * g * g * x + b * (g * g * st[0] + g * st[1] + st[2])) / (1.0 + k * g * g * g);
-        let mut inp = (x - k * est.clamp(-1.5, 1.5)).tanh();
-        let mut y = 0.0;
-        for (stage, s) in st.iter_mut().take(3).enumerate() {
-            if stage > 0 {
-                inp = inp.tanh();
-            }
-            let v = (inp - *s) * g;
-            y = v + *s;
-            *s = flush_denormal(y + v);
-            inp = y;
-        }
-        y
     }
 
     #[inline(always)]
@@ -1069,11 +1372,17 @@ impl Chan {
                 let g = c.t.clamp(1e-4, 4.0);
                 Self::legacy_acid_tick(&mut self.lad, x * (1.0 + res * 1.6), g / (1.0 + g), res * 5.2)
             }
-            T::AcidLadder => {
-                let fc = self.smoothed(cutoff, c.var, sr);
-                let g = (tan_g(fc, sr) / 3f32.sqrt()).clamp(1e-4, 4.0);
-                Self::acid_tick(&mut self.lad, x * (1.0 + res * 2.6), g / (1.0 + g), res * 7.8)
-            }
+            T::Ladder6
+            | T::Ladder12
+            | T::Ladder18
+            | T::Ladder24
+            | T::MgLadder
+            | T::EmsLadder
+            | T::MgDirty
+            | T::GermanLp
+            | T::ExpMm
+            | T::ExpBpf
+            | T::AcidLadder => self.ladder(kind, x, c),
             T::Morph12 => {
                 let g = c.t.clamp(1e-4, 8.0);
                 let k = (2.0 - 1.9 * res).max(0.08);
@@ -1258,7 +1567,6 @@ impl Chan {
                 self.lad[3] = y2;
                 y2
             }
-            T::GermanLp => Self::zdf_ladder(&mut self.lad, x, pole_g(cutoff, sr), res * 3.95),
             T::AddBass => {
                 let k = (2.0 - 1.9 * res).max(0.1);
                 let (lp, bp, hp) = self.svf[0].tick((x * 1.5).tanh(), c.t.clamp(1e-4, 8.0), k);
@@ -1315,36 +1623,11 @@ impl Chan {
                 }
                 y
             }
-            T::MgLadder | T::EmsLadder | T::PzSvf => {
+            T::PzSvf => {
                 let fc = self.smoothed(cutoff, c.var, sr);
-                match kind {
-                    T::MgLadder => {
-                        let k = res * 3.95;
-                        Self::ladder_taps(&mut self.lad, x * 0.5 * (1.0 + 0.5 * k), pole_g(fc, sr), k, 0.0)[4] * 2.0
-                    }
-                    T::EmsLadder => {
-                        let k = res * 3.9;
-                        Self::ladder_taps(&mut self.lad, x * 0.5 * (1.0 + 0.4 * k), pole_g(fc, sr), k, 0.0)[3] * 2.0
-                    }
-                    _ => {
-                        let k = (2.0 - 1.92 * res).max(0.06);
-                        let (lp, _, hp) = self.svf[0].tick(x, tan_g(fc, sr), k);
-                        lp + 0.25 * hp
-                    }
-                }
-            }
-            T::MgDirty => {
-                let pain = c.var;
-                let k = res * 3.9;
-                let h = 1.0 + pain * 4.0;
-                let out = Self::ladder_taps(
-                    &mut self.lad,
-                    x * h * (1.0 + 0.3 * k),
-                    pole_g(cutoff, sr),
-                    k,
-                    pain * 3.0,
-                )[4];
-                (out * (1.0 + pain)).tanh()
+                let k = (2.0 - 1.92 * res).max(0.06);
+                let (lp, _, hp) = self.svf[0].tick(x, tan_g(fc, sr), k);
+                lp + 0.25 * hp
             }
             T::Comb2 => {
                 let fb = res * 0.98;
@@ -1359,21 +1642,6 @@ impl Chan {
                 let s2 = (s1 + fb * b).tanh();
                 self.dwrite(4096, 4095, s2);
                 s2 * 0.6
-            }
-            T::ExpMm | T::ExpBpf => {
-                let k = res * 3.9;
-                let t = Self::ladder_taps(&mut self.lad, x * (1.0 + 0.5 * k), pole_g(cutoff, sr), k, 0.0);
-                let mix = |w: [f32; 5]| w.iter().zip(t.iter()).map(|(a, b)| a * b).sum::<f32>();
-                if kind == T::ExpBpf {
-                    mix([0.0, 0.0, 4.0, -8.0, 4.0])
-                } else {
-                    morph3(
-                        c.var,
-                        mix([0.0, 0.0, 0.0, 0.0, 1.0]),
-                        mix([1.0, -2.0, 2.0, 0.0, 0.0]),
-                        mix([1.0, -4.0, 6.0, -4.0, 1.0]),
-                    )
-                }
             }
         };
         self.idx = (self.idx + 1) & BUF_MASK;
@@ -1456,13 +1724,29 @@ impl StereoSynthFilter {
             (1.0, 1.0)
         };
 
-        let x_l = (in_l * g_in * pre_drive).tanh();
-        let x_r = (in_r * g_in * pre_drive).tanh();
+        // The ladder types saturate inside their oversampled core.
+        let ladder = params.kind.is_ladder();
+        let (x_l, x_r) = if ladder {
+            (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
+        } else {
+            ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
+        };
 
         let pan_oct = (extra.pan.clamp(0.0, 1.0) - 0.5) * 2.0 * PAN_RANGE_OCT;
         let var = params.fat;
         let cached = match &self.coef {
-            Some(c) if c.matches(mod_st, params.cutoff_hz, res, var, params.drive, sample_rate, pan_oct) => {
+            Some(c)
+                if c.matches(
+                    mod_st,
+                    params.cutoff_hz,
+                    res,
+                    var,
+                    params.drive,
+                    sample_rate,
+                    pan_oct,
+                    extra.clean,
+                ) =>
+            {
                 Some((c.c_l, c.c_r))
             }
             _ => None,
@@ -1478,6 +1762,7 @@ impl StereoSynthFilter {
                     var,
                     params.drive,
                     sample_rate,
+                    extra.clean,
                 );
                 let c_r = if pan_oct == 0.0 {
                     c_l
@@ -1488,6 +1773,7 @@ impl StereoSynthFilter {
                         var,
                         params.drive,
                         sample_rate,
+                        extra.clean,
                     )
                 };
                 self.coef = Some(CoefCache {
@@ -1498,6 +1784,7 @@ impl StereoSynthFilter {
                     drive: params.drive,
                     sr: sample_rate,
                     pan_oct,
+                    clean: extra.clean,
                     c_l,
                     c_r,
                 });
@@ -1509,7 +1796,16 @@ impl StereoSynthFilter {
 
         let comp = 1.0 / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
         let m = params.mix;
-        (in_l * (1.0 - m) + wet_l * comp * m, in_r * (1.0 - m) + wet_r * comp * m)
+        let (dry_l, dry_r) = if ladder && m < 1.0 {
+            let pre = params.kind.ladder_input_stage();
+            (self.l.dry(in_l, pre), self.r.dry(in_r, pre))
+        } else {
+            (in_l, in_r)
+        };
+        (
+            dry_l * (1.0 - m) + wet_l * comp * m,
+            dry_r * (1.0 - m) + wet_r * comp * m,
+        )
     }
 }
 
@@ -1541,6 +1837,10 @@ pub fn response_db(
     if matches!(p.kind, T::ScreamLp | T::ScreamBp) {
         // Above half DRIVE the scream loop oscillates on its own; the curve shows the filter under it.
         p.drive = p.drive.min(0.5);
+    }
+    if p.kind.is_ladder() {
+        // Past this the ladders oscillate on their own; the curve shows the filter just under it.
+        p.resonance = p.resonance.min(0.95);
     }
     let hold = matches!(p.kind, T::SampHold | T::SampHoldMinus);
     let amp = if hold { 0.25 } else { 1e-3 };

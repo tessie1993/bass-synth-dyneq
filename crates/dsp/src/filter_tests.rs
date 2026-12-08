@@ -104,10 +104,22 @@ fn legacy_ladder_resonance_follows_the_cutoff() {
     }
 }
 
+// The search grid steps 1/96 octave (12.5 cents) from fc / 4, so the cutoff is a grid point: a peak tuned to the
+// cutoff is found exactly on it, and one more than about 6 cents off lands on a neighbouring point. The fine
+// measurement is in the ladder tests.
 #[test]
 fn new_ladders_resonate_on_the_cutoff() {
-    for k in [T::MgLadder, T::AcidLadder, T::GermanLp] {
-        assert_peak_tracks_cutoff(k, 100.0);
+    for k in [
+        T::Ladder6,
+        T::Ladder12,
+        T::Ladder18,
+        T::Ladder24,
+        T::MgLadder,
+        T::EmsLadder,
+        T::AcidLadder,
+        T::GermanLp,
+    ] {
+        assert_peak_tracks_cutoff(k, 1.0);
     }
 }
 
