@@ -148,6 +148,8 @@ const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
 pub const PRE_DELAY_BEATS: [f32; 20] = sync::SYNC_BEATS;
 pub const MOD_SYNC_BEATS: [f32; 20] = sync::SYNC_BEATS;
 const REV_PRE_MAX_S: f32 = 1.0;
+/// Crossfade between the delay's old and new read heads when its time changes.
+const DELAY_XFADE_S: f32 = 0.05;
 /// Modules with latency one bus can hold, for the size of its compensating delay.
 pub const LATENT_MODULES_PER_BUS: usize = 2 + slots::MAX_COPIES;
 
@@ -1103,7 +1105,7 @@ pub struct FxRack {
     ott_co: [Cached; 2],
     ott_gain: [f32; 3],
     del_dl: [DelayLine; 2],
-    del_cur: [f64; 2],
+    del_head: [delay_line::TwoHeads; 2],
     del_hp: [f32; 2],
     del_lp: [f32; 2],
     del_co: [Cached2; 2],
@@ -1210,7 +1212,7 @@ impl FxRack {
                 DelayLine::for_seconds(DELAY_MAX_S, sr),
                 DelayLine::for_seconds(DELAY_MAX_S, sr),
             ],
-            del_cur: [0.0; 2],
+            del_head: [delay_line::TwoHeads::NEW; 2],
             del_hp: [0.0; 2],
             del_lp: [0.0; 2],
             del_co: [Cached2::NEW; 2],
@@ -1295,7 +1297,7 @@ impl FxRack {
     pub fn reset(&mut self) {
         self.split_lp_l = 0.0;
         self.split_lp_r = 0.0;
-        self.del_cur = [0.0; 2];
+        self.del_head = [delay_line::TwoHeads::NEW; 2];
         self.del_hp = [0.0; 2];
         self.del_lp = [0.0; 2];
         self.ott_lo_l = 0.0;
@@ -1969,20 +1971,13 @@ impl FxRack {
             ((base_l * x[2]) as f64 * 0.001 * sr as f64).clamp(64.0, max),
             ((base_r * x[3]) as f64 * 0.001 * sr as f64).clamp(64.0, max),
         ];
-        for ch in 0..2 {
-            // Glide to a new time like tape instead of jumping (no clicks while turning the knob)
-            self.del_cur[ch] = if self.del_cur[ch] < 1.0 {
-                target[ch]
-            } else {
-                self.del_cur[ch] + 0.0008 * (target[ch] - self.del_cur[ch])
-            };
-        }
         let width = 0.25 + x[9] * 7.0;
         let c_hp = self.del_co[0].get(x[8], x[9], || lp_coeff((x[8] * 2.0_f32.powf(-width)).max(10.0), sr));
         let c_lp = self.del_co[1].get(x[8], x[9], || lp_coeff((x[8] * 2.0_f32.powf(width)).min(sr * 0.45), sr));
+        let inc = 1.0 / (DELAY_XFADE_S * sr);
         let mut tap = [
-            self.del_dl[0].read(self.del_cur[0]),
-            self.del_dl[1].read(self.del_cur[1]),
+            self.del_head[0].read(&self.del_dl[0], target[0], inc),
+            self.del_head[1].read(&self.del_dl[1], target[1], inc),
         ];
         for ch in 0..2 {
             self.del_hp[ch] = flush_denormal(self.del_hp[ch] + c_hp * (tap[ch] - self.del_hp[ch]));
@@ -2590,6 +2585,37 @@ mod tests {
         fresh.fx_delay(0.0, 0.0, &p);
         assert_eq!(rack.del_co[0].val, fresh.del_co[0].val, "high pass follows WIDTH");
         assert_eq!(rack.del_co[1].val, fresh.del_co[1].val, "low pass follows WIDTH");
+    }
+
+    #[test]
+    fn delay_time_change_crossfades_without_racing_the_read_head() {
+        for sr in [48_000.0_f32, 96_000.0] {
+            let mut p = delay_params();
+            p.set_x2(X2_DLY, 0.0);
+            p.delay_feedback = 0.0;
+            p.delay_mix = 1.0;
+            let mut rack = FxRack::new(sr);
+            let (mut steady, mut moving, mut prev) = (0.0_f32, 0.0_f32, 0.0_f32);
+            for i in 0..(1.6 * sr) as usize {
+                let t = i as f32 / sr;
+                if t >= 1.0 {
+                    p.delay_time_ms = 400.0;
+                }
+                let x = 0.5 * (TAU * 440.0 * t).sin();
+                let (l, _) = rack.process_sample(x, x, &p, 0.0);
+                let step = (l - prev).abs();
+                prev = l;
+                if t > 0.5 && t < 1.0 {
+                    steady = steady.max(step);
+                } else if t >= 1.0 {
+                    moving = moving.max(step);
+                }
+            }
+            assert!(
+                moving < steady * 1.6,
+                "{sr} Hz: step {moving} while the time moves, {steady} steady"
+            );
+        }
     }
 
     #[test]

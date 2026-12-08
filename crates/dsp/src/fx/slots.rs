@@ -555,7 +555,7 @@ impl FxRack {
             }
             M_DELAY => {
                 swap(&mut self.del_dl, &mut o.del_dl);
-                swap(&mut self.del_cur, &mut o.del_cur);
+                swap(&mut self.del_head, &mut o.del_head);
                 swap(&mut self.del_hp, &mut o.del_hp);
                 swap(&mut self.del_lp, &mut o.del_lp);
                 swap(&mut self.del_co, &mut o.del_co);

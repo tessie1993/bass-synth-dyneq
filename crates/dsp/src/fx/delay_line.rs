@@ -68,6 +68,46 @@ impl DelayLine {
     }
 }
 
+/// Two read heads on one line: a new delay time opens the second head there and the two crossfade
+/// with equal power, so a time change never pitches the echoes. A time that changes during a fade
+/// is taken when the fade lands.
+#[derive(Clone, Copy, Debug)]
+pub struct TwoHeads {
+    cur: f64,
+    next: f64,
+    x: f32,
+}
+
+impl TwoHeads {
+    pub const NEW: Self = Self {
+        cur: 0.0,
+        next: 0.0,
+        x: 1.0,
+    };
+
+    /// `dl` read for one sample with the delay heading for `target`; `inc` is 1 / fade length in samples.
+    #[inline(always)]
+    pub fn read(&mut self, dl: &DelayLine, target: f64, inc: f32) -> f32 {
+        if self.cur < 1.0 {
+            self.cur = target;
+        }
+        if self.x >= 1.0 {
+            if (target - self.cur).abs() < 1e-3 {
+                return dl.read(self.cur);
+            }
+            self.next = target;
+            self.x = 0.0;
+        }
+        self.x = (self.x + inc).min(1.0);
+        let (s, c) = (self.x * core::f32::consts::FRAC_PI_2).sin_cos();
+        let y = dl.read(self.cur) * c + dl.read(self.next) * s;
+        if self.x >= 1.0 {
+            self.cur = self.next;
+        }
+        y
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
