@@ -1,4 +1,4 @@
-// Serum 2 envelope model. Tags: [MAN] Serum 2 manual, [RE] measured from presets / the hosted plugin,
+// Envelope model. Tags: [MAN] reference manual, [RE] measured from presets / the hosted plugin,
 // [CL] changelog, [INF] inferred here.
 use super::*;
 use crate::presets::{load_preset, NUM_PRESETS};
@@ -127,7 +127,7 @@ fn curves_bend_each_stage_around_a_straight_line_at_50() {
 
 // [MAN] p.184 Init readouts ATK 1.0 ms, HOLD 0, DEC 1.00 s, SUS 0.0 dB, REL 15 ms; [RE] ENV 2-4 attack 0.5 ms.
 #[test]
-fn init_patch_has_the_serum_envelope_defaults() {
+fn init_patch_has_the_envelope_defaults() {
     let mut e = BassSynthEngine::new(SR);
     e.init_patch();
     let got: Vec<f32> = [200, 201, 202, 203, 204, 205, 2410, 2411, 2412]
@@ -316,7 +316,7 @@ fn graph_points_handles_and_drag() {
 // ---- Old patches and factory presets ----
 
 #[test]
-fn legacy_curves_map_to_the_same_serum_shape() {
+fn legacy_curves_map_to_the_same_shape() {
     assert_eq!(legacy_curve(0.0, true), 50.0);
     assert!(near(legacy_curve(0.0, false), 69.8, 0.3));
     assert!(legacy_curve(-0.4, false) > legacy_curve(0.0, false));
@@ -353,62 +353,6 @@ fn factory_presets_keep_their_envelope_times_and_shapes() {
                 assert!(worst < 1e-4, "{} ENV {} stage {k}: {worst}", p.name, env + 1);
             }
         }
-    }
-}
-
-fn with_lines(text: &str, set: &[(u32, f32)]) -> String {
-    text.lines()
-        .map(|l| match l.split_once('=').and_then(|(k, _)| k.parse::<u32>().ok()) {
-            Some(id) => match set.iter().find(|(i, _)| *i == id) {
-                Some((_, v)) => format!("{id}={v}"),
-                None => l.to_string(),
-            },
-            None => l.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-#[test]
-fn bsp5_patches_migrate_their_envelopes() {
-    let mut e = BassSynthEngine::new(SR);
-    e.init_patch();
-    let text = e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP5", 1);
-    let old = with_lines(
-        &text,
-        &[
-            (212, 350.0),
-            (213, 0.72),
-            (216, 0.2),
-            (2410, 0.0),
-            (2411, 0.0),
-            (2412, 0.0),
-            (2413, 0.0),
-            (2414, -0.6),
-            (2415, 0.0),
-        ],
-    );
-    let mut f = BassSynthEngine::new(SR);
-    assert!(f.import_patch(&old));
-    assert_eq!(
-        (f.get_param(212), f.get_param(213), f.get_param(216)),
-        (350.0, 0.72, 0.0)
-    );
-    assert_eq!(f.get_param(2410), 50.0);
-    assert_eq!(f.get_param(2413), legacy_curve(0.2, true));
-    assert_eq!(
-        f.get_param(2414),
-        legacy_curve(-0.4, false),
-        "global curve folds into each stage"
-    );
-    let mut g = BassSynthEngine::new(SR);
-    assert!(g.import_patch(&f.export_patch()));
-    for id in env_time_ids()
-        .into_iter()
-        .chain(2410..=2421)
-        .chain(EXTRA_PARAM_BASE..=EXTRA_PARAM_END)
-    {
-        assert_eq!(g.get_param(id), f.get_param(id), "BSP6 round trip {id}");
     }
 }
 
@@ -855,7 +799,7 @@ fn factory_env_time_rows_keep_their_old_reach() {
         }
     }
     assert!(rows > 0);
-    let kick = (0..NUM_PRESETS).find(|&i| load_preset(i).name == "Synth Kick").unwrap();
+    let kick = (0..NUM_PRESETS).find(|&i| load_preset(i).name == "Thud Kick").unwrap();
     e.apply_preset(kick);
     e.set_param(11, 1.0);
     run(&mut e, ms(50.0));
@@ -863,93 +807,13 @@ fn factory_env_time_rows_keep_their_old_reach() {
     run(&mut e, 64);
     let v = &e.voices[voice_of(&e, 36)];
     let dec = e.env_params[2].with_mod(&v.env_mod[2]).decay_ms;
-    assert!(
-        near(dec, 412.0, 4.0),
-        "Synth Kick ENV 3 decay at full MACRO 2: {dec} ms"
-    );
+    assert!(near(dec, 379.5, 4.0), "Thud Kick ENV 3 decay at full MACRO 2: {dec} ms");
 }
 
-// A BSP5 bipolar macro→decay row keeps its old reach in one step, not doubled on top; other bipolar rows
-// double (BSP7); Lock Matrix keeps the loaded rows.
+// Old poly voices restarted from 0 on every reuse: the factory presets get Voice Steal Retrigger.
 #[test]
-fn bsp5_bipolar_env_time_row_keeps_its_reach() {
-    use crate::modulation::{ModSlot, ModSource};
+fn factory_presets_restart_stolen_voices() {
     let mut e = BassSynthEngine::new(SR);
-    e.init_patch();
-    e.mod_slots[0] = ModSlot::to(ModSource::Macro1, 212, 0.3, true);
-    e.mod_slots[1] = ModSlot::to(ModSource::Macro1, 202, 0.2, false);
-    e.mod_slots[2] = ModSlot::to(ModSource::Macro1, 118, 0.2, true);
-    let text = with_lines(
-        &e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP5", 1),
-        &[(212, 350.0)],
-    );
-    let mut f = BassSynthEngine::new(SR);
-    assert!(f.import_patch(&text));
-    let ep = f.env_params[1];
-    assert_eq!(ep.decay_ms, 350.0);
-    let s = f.mod_slots[0];
-    assert!(s.bipolar && near(s.amount, 2.0 * legacy_mod_offset(&ep, F_DECAY, 0.3), 1e-6));
-    let top = ep.with_mod(&[0.0, 0.0, 0.5 * s.amount, 0.0, 0.0, 0.0, 0.0]).decay_ms;
-    assert!(near(top, old_log(350.0, 5.0, 8000.0, 0.3), 2.0), "full macro: {top} ms");
-    f.set_param(10, 1.0);
-    run(&mut f, ms(50.0));
-    f.note_on(45, 1.0);
-    run(&mut f, 64);
-    assert!(
-        near(f.voices[0].env_mod[1][2], 0.5 * s.amount, 1e-5),
-        "the matrix sweeps +amount/2 at full macro"
-    );
-    let uni = f.mod_slots[1].amount;
-    assert!(near(
-        f.env_params[0].with_mod(&[0.0, 0.0, uni, 0.0, 0.0, 0.0, 0.0]).decay_ms,
-        old_log(1000.0, 5.0, 8000.0, 0.2),
-        5.0
-    ));
-    assert!(near(f.mod_slots[2].amount, 0.4, 1e-6), "other bipolar rows double");
-
-    let mut g = BassSynthEngine::new(SR);
-    g.init_patch();
-    g.mod_slots[0] = ModSlot::to(ModSource::Macro2, 222, 0.7, false);
-    g.set_mod_locked(true);
-    assert!(g.import_patch(&text));
-    assert_eq!(
-        (g.mod_slots[0].dest, g.mod_slots[0].amount),
-        (222, 0.7),
-        "Lock Matrix keeps the rows"
-    );
-}
-
-// Old poly voices restarted from 0 on every reuse: migrated patches and presets get Voice Steal Retrigger.
-#[test]
-fn migrated_patches_restart_stolen_voices() {
-    let mut e = BassSynthEngine::new(SR);
-    e.init_patch();
-    let text = e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP5", 1);
-    for mono in [false, true] {
-        let mut f = BassSynthEngine::new(SR);
-        assert!(f.import_patch(&with_lines(&text, &[(2, if mono { 1.0 } else { 0.0 })])));
-        assert_eq!(
-            f.get_param(extra_id(0, X_STEAL)),
-            if mono { 0.0 } else { 1.0 },
-            "mono {mono}"
-        );
-        if mono {
-            continue;
-        }
-        f.set_param(2401, 2.0);
-        f.set_param(200, 20.0);
-        f.set_param(2410, 50.0);
-        for n in [45, 47] {
-            f.note_on(n, 1.0);
-            run(&mut f, ms(100.0));
-        }
-        f.note_on(49, 1.0);
-        run(&mut f, 1);
-        assert!(
-            f.voices[voice_of(&f, 49)].envs[0].value < 0.05,
-            "stolen voice restarts from 0"
-        );
-    }
     for i in 0..NUM_PRESETS {
         e.apply_preset(i);
         assert_eq!(
@@ -961,12 +825,12 @@ fn migrated_patches_restart_stolen_voices() {
     }
 }
 
-// A NaN in an old patch's envelope line keeps the factory value and never reaches the audio.
+// A NaN in a patch's envelope line reads as an absent line and never reaches the audio.
 #[test]
-fn nan_envelope_lines_in_old_patches_are_ignored() {
+fn nan_envelope_lines_in_patches_are_ignored() {
     let mut e = BassSynthEngine::new(SR);
     e.init_patch();
-    let text = e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP5", 1);
+    let text = e.export_patch();
     for line in ["203=NaN", "2411=NaN", "206=NaN", "200=inf"] {
         let id = line.split('=').next().unwrap();
         let swap = |with: Option<&str>| -> String {

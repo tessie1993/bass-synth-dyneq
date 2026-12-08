@@ -1,4 +1,4 @@
-//! Complete MAutoDynamicEq Clone Engine:
+//! Complete Dynamic EQ Engine:
 //! - 7 Dynamic Parametric Bands (14 MASF filter types each + Per-Band Dynamics + Harmonics Cloning)
 //! - Dedicated Edge High-Pass (DC blocker) & Low-Pass filters (6 dB/oct to 120 dB/oct)
 //! - Global Dry/Wet, Shift (-24..+24 st), Input/Output Gain, Soft Saturation, Analog, Nonlinear Gain
@@ -124,7 +124,7 @@ impl EqModTarget {
     }
 }
 
-/// One of MAutoDynamicEq's 4 Modulators (capable of LFO, Level Follower, Random, or Pitch Tracking!)
+/// One of the 4 Modulators (capable of LFO, Level Follower, Random, or Pitch Tracking!)
 #[derive(Clone, Copy, Debug)]
 pub struct EqModulatorParams {
     pub enabled: bool,
@@ -164,7 +164,7 @@ pub struct DynamicEqParams {
     pub ms_mode: bool,        // false = L/R, true = Mid/Side
     pub agc_enabled: bool,
     pub safety_limiter: bool,
-    // Dedicated Edge High-Pass & Low-Pass (red vertical lines in MAutoDynamicEq!)
+    // Dedicated Edge High-Pass & Low-Pass
     pub hp_enabled: bool,
     pub hp_freq_hz: f32,
     pub hp_slope_db: usize, // EDGE_SLOPES_DB
@@ -291,7 +291,7 @@ impl BandRuntime {
     }
 }
 
-pub struct MAutoDynamicEq {
+pub struct DynamicEq {
     sample_rate: f32,
     pub params: DynamicEqParams,
     bands: Vec<BandRuntime>,
@@ -370,7 +370,7 @@ pub const EQ_MOD_SOURCES: usize = 2 * NUM_EQ_BANDS + 1;
 /// Detector level source: -60 dB maps to 0, 0 dB to 1.
 pub const EQ_SRC_FLOOR_DB: f32 = -60.0;
 
-impl MAutoDynamicEq {
+impl DynamicEq {
     pub fn new(sample_rate: f32) -> Self {
         let mut spec_freqs = [0.0_f32; SPEC_BINS];
         for (bin, f) in spec_freqs.iter_mut().enumerate() {
@@ -457,7 +457,7 @@ impl MAutoDynamicEq {
         self.agc_gain = 1.0;
     }
 
-    /// Apply Melda's Nonlinear Gain curve (emphasizes fine mastering tweaks near 0 dB).
+    /// Apply the Nonlinear Gain curve (emphasizes fine mastering tweaks near 0 dB).
     #[inline(always)]
     fn apply_nonlinear_gain(gain_db: f32, nl_amt: f32) -> f32 {
         if nl_amt <= 1e-4 {
@@ -510,7 +510,7 @@ impl MAutoDynamicEq {
         self.update_curve_telemetry();
     }
 
-    /// Swap static Gain and Dynamic Gain across all bands (matches Melda's "Swap gains" button).
+    /// Swap static Gain and Dynamic Gain across all bands.
     pub fn swap_all_gains(&mut self) {
         for b in &mut self.params.bands {
             std::mem::swap(&mut b.gain_db, &mut b.dynamics.dynamic_gain_db);
@@ -518,7 +518,7 @@ impl MAutoDynamicEq {
         self.refresh_eq_curves();
     }
 
-    /// Invert static Gain across all bands (matches Melda's "Invert" button).
+    /// Invert static Gain across all bands.
     pub fn invert_all_gains(&mut self) {
         for b in &mut self.params.bands {
             b.gain_db = -b.gain_db;
@@ -582,7 +582,7 @@ impl MAutoDynamicEq {
         let tracked_pitch_hz = self.ctl_pitch_hz;
         self.analyzer.smoothness_pct = self.params.smoothness_pct;
 
-        // Tick the 4 dedicated MAutoDynamicEq modulators!
+        // Tick the 4 dedicated modulators!
         let mut mod_freq_override = [None::<f32>; NUM_EQ_BANDS];
         let mut mod_freq_st = [0.0_f32; NUM_EQ_BANDS];
         let mut mod_gain_db = [0.0_f32; NUM_EQ_BANDS];
@@ -746,7 +746,7 @@ impl MAutoDynamicEq {
                 .clamp(18.0, sr * 0.45);
             let eff_q = (bp.q * mod_q_mul[i]).clamp(0.1, 18.0);
             let raw_static_g = bp.gain_db + mod_gain_db[i] + synth_band_gain_db[i];
-            // Per Melda docs: Dry/Wet scales Peak & Shelf gain cleanly in normal mode!
+            // Dry/Wet scales Peak & Shelf gain cleanly in normal mode!
             let eff_static_g = Self::apply_nonlinear_gain(raw_static_g, nl) * dw;
 
             let mut eff_dyn_p = bp.dynamics;
@@ -794,7 +794,7 @@ impl MAutoDynamicEq {
         }
     }
 
-    /// Process a stereo sample through the full MAutoDynamicEq signal chain.
+    /// Process a stereo sample through the full signal chain.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub fn process_sample(
@@ -863,7 +863,7 @@ impl MAutoDynamicEq {
             }
         }
 
-        // Input gain (affects dynamics detectors just like MAutoDynamicEq!)
+        // Input gain (affects dynamics detectors)
         let in_g = db_to_lin(self.params.input_gain_db);
         let x0_l = in_l * in_g;
         let x0_r = in_r * in_g;
@@ -1056,7 +1056,7 @@ impl MAutoDynamicEq {
             out_r *= self.agc_gain;
         }
 
-        // Output Gain (scaled by dry/wet just like MAutoDynamicEq docs!)
+        // Output Gain (scaled by dry/wet)
         let out_g = db_to_lin(self.params.output_gain_db * self.params.dry_wet);
         out_l = sanitize(out_l * out_g);
         out_r = sanitize(out_r * out_g);

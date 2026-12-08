@@ -331,11 +331,11 @@ mod tests {
         for id in patch::patch_param_ids() {
             assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
         }
-        // A patch saved before the mixer existed gets mixer defaults, not leftovers.
-        assert!(b.import_patch("BSP3\n100=1\n"));
+        // A patch without mixer lines gets mixer defaults, not leftovers.
+        assert!(b.import_patch("BSP8\n100=1\n"));
         for (id, _) in set {
             let want = if (2300..=2304).contains(&id) { 0.5 } else { 0.0 };
-            assert_eq!(b.get_param(id), want, "param {id} after an old patch");
+            assert_eq!(b.get_param(id), want, "param {id} after a patch without it");
         }
         b.set_param(2344, -20.0);
         b.set_param(2365, 0.5);

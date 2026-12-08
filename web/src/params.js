@@ -1,4 +1,4 @@
-// Canonical Parameter IDs, Enums, Metadata, Math Utilities, and Shared Touch-First Knob Widget
+// Page-side names for parameter ids and options, plus the shared knob widget. Nothing here is the source of truth:
 // Ids, option labels and metadata come from the engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
 
 // Id sets and option label lists are filled from the engine tables by installEngineTables(), before any UI mounts.
@@ -27,20 +27,12 @@ export function lfoParam(lfoIdx, k) {
 export function lfoExtParam(lfoIdx, k) {
   return 1360 + (lfoIdx | 0) * 4 + (k | 0);
 }
-export function lfoPointParam(lfoIdx, point) {
-  return 1200 + (lfoIdx | 0) * 16 + (point | 0);
-}
-export function clipParam(step, k) {
-  return 1600 + (step | 0) * 2 + (k | 0);
-}
 export function macroParam(m) {
   return 10 + (m | 0);
 }
 export const NUM_ENVS = 4;
 export const NUM_LFOS = 10;
 export const NUM_MACROS = 8;
-export const CLIP_STEPS = 32;
-export const CLIP_PATTERN_INDEX = 4;
 // Matrix layout and destinations come from the engine (crates/wasm/src/matrix.rs), bound by installEngineTables
 let _mx = null;
 export function matrixParam(slot, k) {
@@ -80,25 +72,6 @@ export const OSC_MODE_NAMES = engineLabels('OSC_MODE');
 
 export const WARP_MODE_NAMES = engineLabels('WARP_MODE');
 
-// Menu order and categories from the manual's warp table; values are engine indices.
-export const WARP_MENU = Object.freeze([
-  ['', [0, 1]],
-  ['Alt Warp', [2, 3, 4, 5, 6, 7, 16, 8, 9, 33, 10, 17]],
-  ['Filter', [18, 19]],
-  ['Distortion', [20, 21, 22, 23, 24, 25, 15, 26, 27, 28, 29, 30, 31, 32]],
-  ['FM / PD / AM / RM', [11, 12, 13, 14]],
-]);
-
-// Modes that reshape the waveform cycle; sample-based sources skip them.
-export const WARP_CYCLE_MODES = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 33]);
-
-export const UNISON_MODE_NAMES = Object.freeze(['Linear', 'Super', 'Exp', 'Inv', 'Random']);
-export const GRAIN_WINDOW_NAMES = Object.freeze([
-  'Hann', 'Welch', 'Gaussian', 'Blackman-Harris', 'Sinc', 'Tukey', 'Triangle', 'Trapezoid', 'ExpDec', 'Exp Dec Rev',
-]);
-export const SPEC_FILTER_NAMES = Object.freeze(['Low Pass', 'High Pass', 'Band Pass', 'Notch', 'Comb']);
-export const OSC_ROUTE_SHORT = Object.freeze(['F1', 'F2', 'F1+F2', 'MAIN', 'DIRECT', 'NONE']);
-
 export const OSC_ROUTE_NAMES = engineLabels('OSC_ROUTE');
 
 export const MIX_CHANNEL_NAMES = engineLabels('MIX_CHANNEL');
@@ -124,43 +97,11 @@ export const FILTER_TYPE_NAMES = [];
 
 export const STEAL_PRIORITY_NAMES = engineLabels('STEAL_PRIORITY');
 
-export const LFO_MODE_NAMES = Object.freeze([
-  'Normal',
-  'Chaos Lorenz',
-  'Chaos Rossler',
-  'S&H',
-  'Path',
-  'Custom (Draw)',
-]);
-
-export const LFO_SHAPE_NAMES = Object.freeze([
-  'Triangle',
-  'Sine Wobble',
-  'Pluck Decay',
-  'Swell Rise',
-  'Double Bump',
-  'Step 8',
-  'Sharkfin Growl',
-  'Gate Square',
-  'Saw Down',
-  'Saw Up',
-  'Exp Spike',
-  'Wub Triplet',
-  'Trance Gate',
-  'Double Pluck',
-]);
-
-export const LFO_TRIG_NAMES = Object.freeze(['Free', 'Retrig', 'Env']);
-
 export const LFO_SYNC_DIV_NAMES = engineLabels('LFO_SYNC_DIV');
 
-export const LFO_DIRECTION_NAMES = Object.freeze(['Forward', 'Reverse', 'Ping Pong']);
-export const LFO_TRIPDOT_NAMES = Object.freeze(['Straight', 'Triplet', 'Dotted']);
 export function lfoAuxParam(lfoIdx, k) {
   return 1700 + (lfoIdx | 0) * 8 + (k | 0);
 }
-// Point modulation busses: matrix-only destinations that move LFO graph points (bus k is 0-based here).
-export const LFO_BUSSES = 8;
 export function lfoBusParam(lfoIdx, k) {
   return 3400 + (lfoIdx | 0) * 8 + (k | 0);
 }
@@ -186,26 +127,10 @@ export const SC_DURATION_NAMES = engineLabels('SC_DURATION');
 export const SC_TARGET_NAMES = [];
 // [source id, name] of the audio sidechain sources
 export const SC_AUDIO_SOURCES = [];
-export function scSourceName(id) {
-  const n = Number(id) | 0;
-  const a = SC_AUDIO_SOURCES.find((x) => x[0] === n);
-  if (a) return a[1];
-  if (n >= 32 && MOD_SOURCE_NAMES[n - 32]) return MOD_SOURCE_NAMES[n - 32];
-  return `Source ${n}`;
-}
 
 export const UNISON_STACK_NAMES = engineLabels('UNISON_STACK');
 
 export let MOD_SLOT_COUNT = 0;
-
-export const MOD_SOURCE_SHORT = Object.freeze([
-  '', 'E1', 'E2', 'E3', 'L1', 'L2', 'L3', 'L4', 'M1', 'M2', 'M3', 'M4', 'VEL', 'NOTE',
-  'E4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'M5', 'M6', 'M7', 'M8',
-  'MW', 'AT', 'PB', 'RND1', 'RND2', 'RNDD', 'ALT1', 'ALT2', 'RVEL', 'FIX', 'VOX',
-  'GR1', 'GR2', 'GR3', 'GR4', 'GR5', 'GR6', 'GR7', 'DL1', 'DL2', 'DL3', 'DL4', 'DL5', 'DL6', 'DL7', 'EQIN',
-  'PAT', 'MPX', 'MPY', 'VIDX', 'OA', 'OB', 'OC', 'SUB', 'NSE', 'F1', 'F2',
-  'LY1', 'LY2', 'LY3', 'LY4', 'LY5', 'LY6', 'LY7', 'LY8', 'LY9', 'LY10',
-]);
 
 const _ENV_C = '#f2a33a';
 const _LFO_C = '#2ba6e1';
@@ -233,10 +158,6 @@ export function envSourceId(e) {
 export function lfoSourceId(l) {
   return l < 4 ? 4 + l : 11 + l;
 }
-// Second output of LFO l: the Path curve's x, the chaos attractor's second axis
-export function lfoYSourceId(l) {
-  return 62 + l;
-}
 export function macroSourceId(m) {
   return m < 4 ? 8 + m : 17 + m;
 }
@@ -254,19 +175,8 @@ export function modDestKind(id) {
 export function isModDest(id) {
   return modDestKind(id) !== 0;
 }
-export function isModSwitchDest(id) {
-  return modDestKind(id) === 2;
-}
 
-export const BASS_PATTERN_NAMES = Object.freeze([
-  'Club Rolling Bass (F1)',
-  'DnB Neuro Reese (D1)',
-  'Dubstep Wobble (E1)',
-  'Acid 303 Line (G1)',
-  'User Clip',
-]);
-
-// Melda MAutoDynamicEq Enums & Constants
+// Dynamic EQ Enums & Constants
 export const EQ_FILTER_TYPE_NAMES = engineLabels('EQ_FILTER_TYPE');
 
 export const EQ_BAND_COLORS = Object.freeze([
@@ -472,7 +382,7 @@ export function modDestName(id) {
   return PARAM_META[n] ? PARAM_META[n].name : `Param ${n}`;
 }
 
-// Shared Touch-First Rotary Knob Widget (the reference synth & Melda compatible)
+// Shared Touch-First Rotary Knob Widget (touch-first)
 // Uses pointerdown + setPointerCapture, touch-action: none, double-tap reset, Shift fine-drag,
 // and glowing cyan (#2ba6e1) modulation ring!
 export function createKnob(container, opts) {

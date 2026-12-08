@@ -9,7 +9,6 @@ import {
   MOD_SOURCE_NAMES,
   MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
-  MOD_DEST_GROUPS,
   modDestName,
   matrixParam,
   matrixOutputParam,
@@ -399,6 +398,10 @@ export function buildFilterPanel(ctx) {
   }
   registerSync(PARAM_ID.SUB_DIRECT_OUT, syncRoutes);
   syncRoutes();
+  engine.on('view', () => {
+    syncRoutes();
+    draw();
+  });
   return { el: card, draw };
 }
 
@@ -758,6 +761,7 @@ export function buildMixPage(ctx) {
   }
   registerSync(PARAM_ID.SUB_DIRECT_OUT, drawFilters);
   registerSync(PARAM_ID.FILTER_SERIES, drawFilters);
+  engine.on('view', drawFilters);
   drawFilters();
   return { el: card, draw: drawFilters };
 }
@@ -914,7 +918,7 @@ function pgMountCurve(ctx, parent, id, label, slot, aux) {
   });
   registerSync(id, render);
   render();
-  return el;
+  return render;
 }
 
 export function buildMatrixPage(ctx) {
@@ -961,7 +965,6 @@ export function buildMatrixPage(ctx) {
 
   const list = pgEl('div', 's2-matrix-list pg-mtx-list');
   const rows = [];
-  const outGraphs = [];
 
   const makeSel = (id, names, label, noneText) => {
     const sel = pgEl('select', 's2-select pg-mtx-sel');
@@ -1013,7 +1016,7 @@ export function buildMatrixPage(ctx) {
     num.style.cursor = 'grab';
     num.style.touchAction = 'none';
     cell(row, 'src', makeSel(pSrc, srcNames, `Matrix ${n} source`, '— source —'));
-    pgMountCurve(ctx, cell(row, 'crv'), pCrv, `Matrix ${n} source curve`, s, false);
+    const drawCurve = pgMountCurve(ctx, cell(row, 'crv'), pCrv, `Matrix ${n} source curve`, s, false);
     pgMountSlider(ctx, cell(row, 'amt'), pAmt, { label: `Matrix ${n} amount`, reset: 0 });
 
     const pol = iconBtn('pg-mtx-pol', 'Polarity', '');
@@ -1062,7 +1065,7 @@ export function buildMatrixPage(ctx) {
     registerSync(pInv, syncInv);
     syncInv();
     cell(row, 'inv', inv);
-    pgMountCurve(ctx, cell(row, 'acrv'), pAuxCrv, `Matrix ${n} aux curve`, s, true);
+    const drawAuxCurve = pgMountCurve(ctx, cell(row, 'acrv'), pAuxCrv, `Matrix ${n} aux curve`, s, true);
     pgMountSlider(ctx, cell(row, 'outp'), pOut, { label: `Matrix ${n} output`, reset: 1 });
 
     const byp = iconBtn('pg-mtx-byp', `Bypass matrix row ${n}`, '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16c4 0 4-8 8-8s4 8 8 8M5 5l14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>');
@@ -1114,11 +1117,15 @@ export function buildMatrixPage(ctx) {
       g.stroke();
     };
     [pSrc, pAmt, pBip, pByp, pCrv, pOut].forEach((id) => registerSync(id, drawGraph));
-    outGraphs.push(drawGraph);
     drawGraph();
 
     list.appendChild(row);
-    rows.push({ row, more, pAux, pOut, pAuxCrv, pInv });
+    const draw = () => {
+      drawGraph();
+      drawCurve();
+      drawAuxCurve();
+    };
+    rows.push({ row, more, pAux, pOut, pAuxCrv, pInv, draw });
   }
   card.appendChild(list);
 
@@ -1180,14 +1187,15 @@ export function buildMatrixPage(ctx) {
     syncRows();
   };
   const createVibrato = () => {
-    const r = engine.matrixOp('mod_vibrato', [], { undo: true, curves: true });
-    if (r === null || r < 0) {
-      if (ctx.showToast) ctx.showToast(r === -5 ? 'No unused LFO' : r === -7 ? 'The matrix is locked' : 'No free matrix slot');
-      return;
-    }
-    expanded.add(r >> 4);
-    syncRows();
-    if (ctx.showToast) ctx.showToast(`LFO ${(r & 15) + 1} → Pitch (All), scaled by the Mod Wheel`);
+    engine.matrixOp('mod_vibrato', [], { undo: true, curves: true }).then((r) => {
+      if (r < 0) {
+        if (ctx.showToast) ctx.showToast(r === -5 ? 'No unused LFO' : r === -7 ? 'The matrix is locked' : 'No free matrix slot');
+        return;
+      }
+      expanded.add(r >> 4);
+      syncRows();
+      if (ctx.showToast) ctx.showToast(`LFO ${(r & 15) + 1} → Pitch (All), scaled by the Mod Wheel`);
+    });
   };
   // Drag a row by its number onto another row to move it there (engine: mod_move)
   let rowDrag = null;
@@ -1226,5 +1234,12 @@ export function buildMatrixPage(ctx) {
 
   syncFlags();
   syncRows();
-  return { el: card, sync: syncRows, redraw: () => outGraphs.forEach((fn) => fn()) };
+  // Which rows are used and what their graphs show are engine reads
+  engine.on('view', () => {
+    syncRows();
+    rows.forEach((r) => {
+      if (r.row.style.display !== 'none') r.draw();
+    });
+  });
+  return { el: card, sync: syncRows };
 }

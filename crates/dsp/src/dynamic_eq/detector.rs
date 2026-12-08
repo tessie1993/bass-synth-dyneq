@@ -1,4 +1,4 @@
-//! Per-band MAutoDynamicEq Dynamics Processor:
+//! Per-band Dynamics Processor:
 //! - Source selection: Band Signal / Pre-EQ Input
 //! - Pre-filtering Mode: Filtered Compensated (pink-weighted), Filtered (raw band), Entire Spectrum
 //! - Advanced Detector Band-Pass pre-filter
@@ -74,8 +74,8 @@ impl Default for BandDynamicsParams {
             dynamic_gain_db: 0.0,
             threshold_db: -24.0,
             level_gain_db: 0.0,
-            attack_ms: 0.0,  // Auto Opto default just like Melda!
-            release_ms: 0.0, // Auto Opto default just like Melda!
+            attack_ms: 0.0,  // Auto Opto default
+            release_ms: 0.0, // Auto Opto default
             transient_mix: 0.0,
             rms_ms: 10.0,
             peak_hold_ms: 0.0,
@@ -129,7 +129,7 @@ impl GainMapCoeffs {
         let response = match shape {
             // Linear in amplitude -> gentler near threshold, steeper near the top
             TransferShape::Linear => self.amp(level_db, 1.0, self.thr_lin, self.top_lin),
-            // Squared (Melda's default compromise between linear & logarithmic)
+            // Squared (default compromise between linear & logarithmic)
             TransferShape::Squared => self.amp(level_db, 0.5, self.thr_sq, self.top_sq),
             // Logarithmic (dB-linear, strongest & most physical response)
             TransferShape::Logarithmic => norm,
@@ -339,7 +339,7 @@ impl BandDetector {
         dyn_p: &BandDynamicsParams,
         sample_rate: f32,
     ) {
-        // Choose detector filter matching the band's region of action (per Melda docs!)
+        // Choose detector filter matching the band's region of action
         let det_filter = match band_type {
             EqFilterType::LowShelf | EqFilterType::ResLowShelf | EqFilterType::LowPass | EqFilterType::LowPass1P => {
                 EqFilterType::LowPass
@@ -500,7 +500,7 @@ impl BandDetector {
         self.env_l = flush_denormal(held_l + c_l * (self.env_l - held_l));
         self.env_r = flush_denormal(held_r + c_r * (self.env_r - held_r));
 
-        // Level gain applies to the level detector signal (per Melda documentation!)
+        // Level gain applies to the level detector signal
         let lvl_gain = c.level_gain;
         let mut meas_l = self.env_l * lvl_gain;
         let mut meas_r = self.env_r * lvl_gain;
@@ -545,7 +545,7 @@ impl BandDetector {
 }
 
 /// Maps measured detector dB level above `threshold_db` into `[0, dynamic_gain_db]`
-/// using MAutoDynamicEq's three Transfer Shapes (Linear, Squared, Logarithmic).
+/// using the three Transfer Shapes (Linear, Squared, Logarithmic).
 /// Reference path kept for tests; the audio path uses the cached [`GainMapCoeffs`].
 #[cfg(test)]
 #[inline(always)]

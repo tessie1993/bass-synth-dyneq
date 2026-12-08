@@ -1,6 +1,6 @@
 fn preset_filter_rms_db(preset: usize, sr: f32) -> [(u8, bool, f32); 2] {
     let mut eng = crate::BassSynthEngine::new(sr);
-    eng.apply_preset(preset);
+    eng.apply_factory(&crate::presets::legacy::LEGACY[preset]);
     let ps = [eng.filter1_params, eng.filter2_params];
     let mut out = [(0u8, false, 0.0f32); 2];
     for (k, p0) in ps.iter().enumerate() {
@@ -61,7 +61,7 @@ const BEFORE: [[(u8, bool, f32); 2]; 29] = [
 
 #[test]
 fn factory_preset_filters_render_as_before() {
-    assert!(BEFORE.len() <= crate::presets::NUM_PRESETS);
+    assert_eq!(BEFORE.len(), crate::presets::legacy::LEGACY.len());
     for (i, want) in BEFORE.iter().enumerate() {
         let got = preset_filter_rms_db(i, 48_000.0);
         for k in 0..2 {
@@ -89,7 +89,7 @@ const ENGINE_BEFORE: [f32; 29] = [
 
 fn preset_engine_rms_db(preset: usize, sr: f32) -> f32 {
     let mut e = crate::BassSynthEngine::new(sr);
-    e.apply_preset(preset);
+    e.apply_factory(&crate::presets::legacy::LEGACY[preset]);
     let (mut l, mut r) = ([0.0_f32; 128], [0.0_f32; 128]);
     let total = (sr * 1.2) as usize;
     let (mut acc, mut cnt, mut done) = (0.0_f64, 0usize, 0usize);
@@ -112,7 +112,7 @@ fn preset_engine_rms_db(preset: usize, sr: f32) -> f32 {
 
 #[test]
 fn factory_presets_sound_as_before_through_the_whole_engine() {
-    assert!(ENGINE_BEFORE.len() <= crate::presets::NUM_PRESETS);
+    assert_eq!(ENGINE_BEFORE.len(), crate::presets::legacy::LEGACY.len());
     for (i, &want) in ENGINE_BEFORE.iter().enumerate() {
         let got = preset_engine_rms_db(i, 48_000.0);
         assert!((got - want).abs() < 0.5, "preset {i}: {got:.2} dB, was {want:.2} dB");

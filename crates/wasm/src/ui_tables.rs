@@ -73,7 +73,7 @@ mod tests {
         assert!(nums.is_empty());
         let rows: Vec<&str> = text.split('\n').collect();
         assert_eq!(rows.len(), presets::NUM_PRESETS);
-        assert_eq!(rows[0], "Floor Sine\tSub");
+        assert_eq!(rows[0], "Copper Line\tBass");
         assert!(rows.iter().all(|r| r.split('\t').count() == 2));
     }
 

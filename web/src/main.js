@@ -1,5 +1,4 @@
-// Application Bootstrap: Unites Bass Synth, Melda MAutoDynamicEq,
-// Multi-Touch Keyboard/Sequencer Dock, AudioContext Gesture Unlock & RAF Loop.
+// Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './params.js';
 import { BassSynthAudioEngine } from './audio-engine.js';
@@ -116,8 +115,16 @@ function bootstrapBassSynthApp() {
   }
 
   function loadPresetValue(val) {
-    if (val.startsWith('u:')) engine.loadUserPreset(val.slice(2));
-    else engine.loadPreset(Number(val.slice(2)) || 0);
+    if (!val.startsWith('u:')) {
+      engine.loadPreset(Number(val.slice(2)) || 0);
+      return;
+    }
+    engine.loadUserPreset(val.slice(2)).catch((err) => {
+      syncHeaderControls();
+      const msg = err && err.message ? err.message : String(err);
+      statusPill.textContent = msg.toUpperCase().slice(0, 64);
+      statusPill.title = 'This preset was saved by an older version and can no longer be loaded';
+    });
   }
 
   function stepPreset(dir) {
@@ -157,11 +164,7 @@ function bootstrapBassSynthApp() {
   initPresetBtn.textContent = 'INIT';
   initPresetBtn.title = 'Init Preset: reset everything to defaults';
   initPresetBtn.addEventListener('click', () => {
-    const text = engine.getInitPatchText();
-    if (!text) return;
-    engine.pushUndo();
-    engine.loadPatchText(text);
-    if (synthUi) synthUi.syncAll();
+    engine.loadInitPatch();
   });
   presetBar.appendChild(initPresetBtn);
   headerEl.appendChild(presetBar);
@@ -569,7 +572,7 @@ function bootstrapBassSynthApp() {
       statusPill.textContent = 'INIT WASM...';
       statusPill.classList.remove('is-active');
     } else if (st.running) {
-      statusPill.textContent = st.mode === 'worklet' ? 'RUST WASM | AUDIO ON' : 'RUST WASM | SCRIPT ON';
+      statusPill.textContent = 'RUST WASM | AUDIO ON';
       statusPill.title = 'Pure Rust WebAssembly DSP running';
       statusPill.classList.add('is-active');
       brandDot.style.background = '#2ba6e1';
@@ -644,7 +647,7 @@ function bootstrapBassSynthApp() {
     if (engine.getStatus().ready) loadPresetValue(presetSel.value);
   });
 
-  savePresetBtn.addEventListener('click', () => {
+  savePresetBtn.addEventListener('click', async () => {
     if (!engine.getStatus().ready) return;
     const current = engine.getUserPresetName() || '';
     const name = window.prompt('Preset name', current || 'My Bass');
@@ -653,7 +656,7 @@ function bootstrapBassSynthApp() {
     if (!clean) return;
     const exists = engine.listUserPresets().some((p) => p.name === clean);
     if (exists && clean !== current && !window.confirm(`Overwrite "${clean}"?`)) return;
-    if (!engine.saveUserPreset(clean)) {
+    if (!(await engine.saveUserPreset(clean))) {
       statusPill.textContent = 'COULD NOT SAVE PRESET';
     }
     syncHeaderControls();
@@ -698,8 +701,8 @@ function bootstrapBassSynthApp() {
     engine.setParam(PARAM_ID.MASTER_GAIN, Number(mainSlider.value), false);
   });
 
-  exportBtn.addEventListener('click', () => {
-    const jsonText = engine.exportJson();
+  exportBtn.addEventListener('click', async () => {
+    const jsonText = await engine.exportJson();
     const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -722,7 +725,7 @@ function bootstrapBassSynthApp() {
     if (!file) return;
     try {
       const text = await file.text();
-      engine.importJson(text);
+      await engine.importJson(text);
     } catch (err) {
       statusPill.textContent = 'INVALID PATCH JSON';
       if (typeof console !== 'undefined' && console.error) {
@@ -746,6 +749,9 @@ function bootstrapBassSynthApp() {
         }
       })
       .catch((err) => {
+        const msg = err && err.message ? err.message : String(err);
+        statusPill.textContent = `AUDIO ERROR: ${msg.slice(0, 64)}`;
+        statusPill.title = msg;
         console.warn('[BassSynth gesture unlock]', err);
       });
   }

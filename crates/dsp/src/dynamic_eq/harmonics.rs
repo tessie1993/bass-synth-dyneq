@@ -1,4 +1,4 @@
-//! Per-band MAutoDynamicEq Harmonics Cloning Engine:
+//! Per-band Harmonics Cloning Engine:
 //! Creates dynamic harmonic filter clones above the fundamental band frequency using
 //! either Linear harmonic series (f, 2f, 3f, 4f...) or Logarithmic semitone spacing
 //! (f * 2^(k * semitones / 12)), with an individual Harmonics Grid mask and
@@ -132,7 +132,7 @@ impl BandHarmonics {
 
             self.slot_enabled[i] = true;
 
-            // Higher harmonics attenuate gently when |depth| < 1.0 (matches Melda's Harmonics rolloff)
+            // Higher harmonics attenuate gently when |depth| < 1.0
             let atten = depth_abs.powf(0.5 + 0.5 * k);
             let sign = if alt_sign && (i % 2 == 0) { -1.0 } else { 1.0 };
 

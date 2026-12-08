@@ -144,7 +144,7 @@ const FILTER_KEYS: [&str; 43] = [
 ];
 
 /// Matrix source ids (assumed from how presets use them) -> ids of the newer format, with labels; the newer id
-/// goes through the engine's table (`matrix::serum_source`).
+/// goes through the engine's table (`matrix::import_source`).
 const SOURCES: [(u16, u32, &str); 14] = [
     (1, 1, "mod wheel"),
     (2, 2, "ENV 1"),
@@ -166,7 +166,7 @@ fn source(id: u16) -> Option<(f64, &'static str)> {
     SOURCES
         .iter()
         .find(|s| s.0 == id)
-        .map(|s| (bass_synth_dsp::matrix::serum_source(s.1) as u8 as f64, s.2))
+        .map(|s| (bass_synth_dsp::matrix::import_source(s.1) as u8 as f64, s.2))
 }
 
 /// Matrix destination (blob parameter index) -> (our id, amount scale, label).

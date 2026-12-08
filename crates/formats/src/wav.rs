@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_bundled_and_serum_wav_files() {
+    fn reads_bundled_and_imported_wav_files() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/packs");
         let mut stack = vec![root];
         stack.extend(std::env::var_os("WAV_CORPUS").map(std::path::PathBuf::from));

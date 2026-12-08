@@ -1,11 +1,10 @@
-//! Pure-Rust Bass Synthesizer + MeldaProduction MAutoDynamicEq Clone.
+//! Pure-Rust Bass Synthesizer + Dynamic EQ.
 //! Zero unsafe code, zero heap allocations inside `process_block`.
 
 #![forbid(unsafe_code)]
 
 pub mod arp;
 pub mod audition;
-pub mod bounce;
 pub mod clip;
 pub mod keyboard;
 pub mod miditools;
@@ -57,7 +56,6 @@ pub mod param_ids;
 
 pub mod live_state;
 pub mod midi_map;
-pub mod patch_v1;
 
 #[cfg(test)]
 mod audit_engine_tests;
@@ -82,7 +80,7 @@ use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
 use crate::dynamic_eq::filters::EqFilterType;
 use crate::dynamic_eq::{eq_mod_spec, EqModSpec, EQ_MOD_SOURCES};
-use crate::dynamic_eq::{BandChannel, EqModMode, EqModTarget, MAutoDynamicEq, NUM_EQ_BANDS, NUM_EQ_MODS};
+use crate::dynamic_eq::{BandChannel, DynamicEq, EqModMode, EqModTarget, NUM_EQ_BANDS, NUM_EQ_MODS};
 use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilterType};
 #[cfg(test)]
 use crate::fx::FX_MODULES;
@@ -114,8 +112,6 @@ pub const OSC_TELE_GRAINS: usize = 8;
 pub const CLIP_STEPS: usize = 32;
 /// Pattern index that plays the editable clip instead of a factory pattern.
 pub const CLIP_PATTERN_INDEX: usize = 4;
-/// Converts a one-pole glide time constant to the equivalent fixed glide time.
-pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
 /// Time constant smoothing matrix values into FX params (voice handoffs, stepped sources).
 const FX_MOD_SMOOTH_S: f32 = 0.002;
 /// Time constant of the macro, mod wheel, aftertouch and pitch bend sources.
@@ -644,7 +640,7 @@ impl Voice {
     }
 }
 
-/// Complete real-time Bass Synthesizer + MAutoDynamicEq engine.
+/// Complete real-time Bass Synthesizer + Dynamic EQ engine.
 pub struct BassSynthEngine {
     pub sample_rate: f32,
     pub bpm: f32,
@@ -732,7 +728,7 @@ pub struct BassSynthEngine {
     pub mix: mixer::MixParams,
     pub env_params: [EnvParams; NUM_ENVS],
     pub lfo_params: [LfoParams; NUM_LFOS],
-    /// LFO editor point selection, one bit per point (main-thread engine only).
+    /// LFO editor point selection, one bit per point.
     pub lfo_sel: [u64; NUM_LFOS],
     pub macros: [f32; NUM_MACROS],
     pub mod_slots: [ModSlot; NUM_MOD_SLOTS],
@@ -757,7 +753,7 @@ pub struct BassSynthEngine {
     pub clip_vels: [f32; CLIP_STEPS],
     pub clip_len: usize,
 
-    pub eq: MAutoDynamicEq,
+    pub eq: DynamicEq,
     pub fx: FxRack,
     pub wt_lib: WavetableLibrary,
     pub sample_lib: SampleLibrary,
@@ -886,7 +882,7 @@ impl BassSynthEngine {
             clip_notes: core::array::from_fn(|i| PATTERNS[0][i & 15].0),
             clip_vels: core::array::from_fn(|i| PATTERNS[0][i & 15].1),
             clip_len: 16,
-            eq: MAutoDynamicEq::new(sr),
+            eq: DynamicEq::new(sr),
             fx: FxRack::new(sr),
             wt_lib: WavetableLibrary::new(),
             sample_lib: SampleLibrary::new(),
@@ -911,7 +907,7 @@ impl BassSynthEngine {
             preview: preview::Preview::default(),
             notices: notice::ParamNotices::default(),
         };
-        engine.apply_preset(0);
+        engine.apply_sound(presets::BOOT_PARAMS, &presets::BOOT_MODS, &[]);
         // A fresh engine keeps the demo bassline on the clip transport.
         engine.clip_params = ClipParams::default();
         engine.clip.set_from_steps(&PATTERNS[0]);
@@ -921,31 +917,38 @@ impl BassSynthEngine {
     /// Factory preset: Init of the sound (the clip is left as it is), then the preset's parameters, matrix slots and LFO graphs.
     pub fn apply_preset(&mut self, index: usize) {
         let idx = index % NUM_PRESETS;
-        let p = load_preset(idx);
+        self.apply_factory(load_preset(idx));
+        self.active_preset = idx;
+    }
+
+    pub(crate) fn apply_factory(&mut self, p: &presets::FactoryPreset) {
+        self.apply_sound(p.params, p.mods, p.graphs);
+    }
+
+    fn apply_sound(&mut self, params: &[(u32, f32)], mods: &[presets::Mod], graphs: &[(usize, &[(f32, f32, f32)])]) {
         let clip_params = self.clip_params;
         self.init_sound();
-        // Presets were voiced on the pre-Serum envelope: same times, nearest Serum curves
+        // Presets were voiced on the earlier envelope: same times, nearest curves
         let mut old_envs = envelope::LegacyEnvs::factory_init();
-        for &(id, v) in p.params {
+        for &(id, v) in params {
             if !old_envs.take(id, v) {
                 self.set_param(id, v);
             }
         }
         old_envs.apply(&mut self.env_params, self.mono_mode);
         if !self.mod_locked {
-            for (slot, md) in self.mod_slots.iter_mut().zip(p.mods) {
+            for (slot, md) in self.mod_slots.iter_mut().zip(mods) {
                 *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
                 slot.aux = md.aux;
             }
             // Factory rows store bipolar depths already doubled (`mb`): their old reach is half of that
             envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, false);
         }
-        for &(l, pts) in p.graphs {
+        for &(l, pts) in graphs {
             self.lfo_params[l].graph = LfoGraph::from_points(pts);
             self.lfo_params[l].graph_on = true;
         }
         self.clip_params = clip_params;
-        self.active_preset = idx;
         self.snap_controls();
     }
 
@@ -957,7 +960,7 @@ impl BassSynthEngine {
         self.ctl_bend = self.pitch_wheel;
     }
 
-    /// Defaults for controls that presets and pre-BSP3 patches do not carry.
+    /// Defaults for controls that presets do not carry.
     pub fn reset_reference2_additions(&mut self) {
         self.porta_curve = 0.5;
         self.porta_scaled = false;
@@ -1053,7 +1056,7 @@ impl BassSynthEngine {
             ..SynthFilterParams::default()
         };
         self.filter_series = false;
-        self.env_params = core::array::from_fn(EnvParams::serum_init);
+        self.env_params = core::array::from_fn(EnvParams::init_patch);
         self.lfo_params = [LfoParams::default(); NUM_LFOS];
         self.set_swing_div(modulation::DEFAULT_SWING_DIV);
         self.macros = [0.0; NUM_MACROS];
@@ -2747,7 +2750,7 @@ impl BassSynthEngine {
             self.fx.sc.beats = self.song_beats;
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
-            // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
+            // Recombine clean Direct Sub + FX Synth BEFORE the Dynamic EQ so the Dynamic EQ
             // can dynamically sculpt & sidechain-duck the complete bass signal!
             let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
@@ -2915,7 +2918,7 @@ impl BassSynthEngine {
         self.sample_lib.view(bank, kind, out);
     }
 
-    /// Flat numeric parameter setter for WASM/UI/Plugin automation. ID map (web/src/params.js names them all):
+    /// Flat numeric parameter setter for WASM/UI/Plugin automation. ID map (`param_ids.rs` names them all):
     /// - 0..19 global: 0 master, 1 BPM, 2 mono, 3 glide ms, 4 pitch bend st, 5 filter series, 8/9 pattern play/index,
     ///   10..17 macros 1-8, 18 legato, 19 porta always
     /// - 100..159 OSC A/B/C (100 + 20*osc + k), 160..165 sub, 170..175 noise, 180..199 filter 1/2 (180 + 10*f + k)
@@ -3305,7 +3308,7 @@ impl BassSynthEngine {
                 }
             }
 
-            // MAutoDynamicEq Global
+            // Dynamic EQ Global
             400 => self.eq.params.enabled = v >= 0.5,
             401 => self.eq.params.dry_wet = v.clamp(0.0, 1.0),
             402 => self.eq.params.shift_st = v.clamp(-24.0, 24.0),
@@ -3330,7 +3333,7 @@ impl BassSynthEngine {
             421 => self.eq.analyzer.max_bands = (v.round() as usize).clamp(1, 7),
             422 => self.eq.analyzer.paused = v >= 0.5,
 
-            // MAutoDynamicEq Bands 0..6
+            // Dynamic EQ Bands 0..6
             500..=709 => {
                 let b_idx = ((id - 500) / 30) as usize;
                 let k = (id - 500) % 30;
@@ -4150,7 +4153,7 @@ mod tests {
 
     #[test]
     fn dynamic_eq_compresses_and_expands_accurately() {
-        let mut eq = MAutoDynamicEq::new(48_000.0);
+        let mut eq = DynamicEq::new(48_000.0);
         eq.reset_bands();
         // Band 0: Peak at 200 Hz, static 0 dB, dynamic -12 dB
         eq.params.bands[0].enabled = true;
@@ -4208,7 +4211,6 @@ mod tests {
     #[test]
     fn auto_eq_equalize_separate_and_remove_resonances_work() {
         let mut eng = BassSynthEngine::new(48_000.0);
-        eng.apply_preset(0);
         eng.note_on(33, 1.0);
         eng.eq.analyzer.start_analyze_target(true);
         let mut l = vec![0.0_f32; 512];
@@ -4340,7 +4342,7 @@ mod tests {
 
     #[test]
     fn modulated_eq_dynamic_gain_drives_detector() {
-        let mut eq = MAutoDynamicEq::new(48_000.0);
+        let mut eq = DynamicEq::new(48_000.0);
         eq.reset_bands();
         eq.params.bands[0].enabled = true;
         eq.params.bands[0].freq_hz = 200.0;
@@ -4367,7 +4369,7 @@ mod tests {
 
     #[test]
     fn independent_harmonics_detector_runs_with_zero_static_gain() {
-        let mut eq = MAutoDynamicEq::new(48_000.0);
+        let mut eq = DynamicEq::new(48_000.0);
         eq.reset_bands();
         eq.params.bands[0].enabled = true;
         eq.params.bands[0].filter_type = EqFilterType::Peak;
@@ -4535,7 +4537,6 @@ mod tests {
     fn macro_mapped_to_osc_level_changes_loudness() {
         let run = |macro_val: f32, bypass: bool| {
             let mut eng = BassSynthEngine::new(48_000.0);
-            eng.apply_preset(0);
             for id in patch::patch_param_ids().filter(|id| (800..=1055).contains(id)) {
                 eng.set_param(id, 0.0);
             }
@@ -5006,11 +5007,11 @@ mod tests {
     }
 
     #[test]
-    fn old_patches_get_their_arp_and_clip_back() {
+    fn patches_without_sequencer_lines_get_their_arp_and_clip_back() {
         let mut eng = BassSynthEngine::new(48_000.0);
         eng.set_param(1912, 0.2);
         eng.set_param(1940, 0.0);
-        let old = "BSP3\n9=4\n1500=0\n1501=1\n1502=5\n1503=3\n1504=0.4\n1600=33\n1601=0.8\n1602=33\n1603=0\n1604=-1\n1664=4\n";
+        let old = "BSP8\n9=4\n1500=0\n1501=1\n1502=5\n1503=3\n1504=0.4\n1600=33\n1601=0.8\n1602=33\n1603=0\n1604=-1\n1664=4\n";
         assert!(eng.import_patch(old));
         assert_eq!(eng.get_param(1900), crate::arp::SHAPE_DOWN as f32);
         assert_eq!(
@@ -5022,7 +5023,7 @@ mod tests {
         assert_eq!((n.start, n.len, n.pitch), (0, 4, 33));
         assert_eq!(eng.get_param(1942), 0.0);
         assert_eq!(eng.get_param(1930), 4.0);
-        let factory = "BSP3\n9=1\n";
+        let factory = "BSP8\n9=1\n";
         assert!(eng.import_patch(factory));
         assert_eq!(crate::clip::ClipNote::unpack(eng.get_param(1940)).pitch, 26);
         assert_eq!(eng.get_param(1930), 16.0);
@@ -5449,20 +5450,6 @@ mod tests {
             modded > wide * 0.9,
             "cutoff 20 Hz + 100% macro should open like 20 kHz: {modded} vs {wide}"
         );
-    }
-
-    #[test]
-    fn version_1_patches_keep_their_mod_depth() {
-        let mut e = reference_init();
-        assert!(e.export_patch().starts_with(crate::patch::PATCH_MAGIC));
-        assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
-        assert!(
-            (e.get_param(802) - 0.4).abs() < 0.01,
-            "5-octave scale converts to full range: {}",
-            e.get_param(802)
-        );
-        assert!(e.import_patch("BSP2\n800=8\n801=182\n802=0.8\n"));
-        assert!((e.get_param(802) - 0.8).abs() < 1e-6);
     }
 }
 
@@ -5996,15 +5983,10 @@ mod reference_fn_tests {
     }
 
     #[test]
-    fn reference_old_patches_and_presets_keep_their_glide_and_blend() {
+    fn reference_patches_and_presets_keep_their_glide_and_blend() {
         let mut e = init();
         assert!(e.export_patch().starts_with(crate::patch::PATCH_MAGIC));
-        e.set_param(1804, 1.0);
-        assert!(e.import_patch("BSP2\n3=100\n109=1\n"));
-        assert_eq!(e.get_param(3), 300.0, "a 100 ms time constant is a 300 ms glide");
-        assert!((e.get_param(109) - 0.75).abs() < 1e-6, "old 100% blend was an even mix");
-        assert_eq!(e.get_param(1804), 0.0, "controls an old patch does not carry are reset");
-        assert!(e.import_patch("BSP3\n3=100\n109=1\n"));
+        assert!(e.import_patch("BSP8\n3=100\n109=1\n"));
         assert_eq!((e.get_param(3), e.get_param(109)), (100.0, 1.0));
         for i in 0..NUM_PRESETS {
             e.apply_preset(i);

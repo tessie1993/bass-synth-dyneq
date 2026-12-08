@@ -93,7 +93,7 @@ pub const EQ_FILTER_TYPE: [&str; 14] = [
     "High Pass", "Low Pass", "High Pass 1P", "Low Pass 1P", "Band Pass", "Notch", "Tilt",
 ];
 pub const EQ_SOURCE_PROFILE: [&str; 5] = [
-    "Club Sub Bass", "Neuro / DnB Bass", "Modern Trap 808", "Warm Analog Moog", "Pink Reference (-3 dB/oct)",
+    "Club Sub Bass", "Neuro / DnB Bass", "Modern Trap 808", "Warm Analog Ladder", "Pink Reference (-3 dB/oct)",
 ];
 pub const EQ_DETECTOR_MODE: [&str; 3] = [
     "Filtered Compensated", "Filtered", "Entire Spectrum",

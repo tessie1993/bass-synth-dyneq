@@ -91,7 +91,7 @@ fn check_preset_against_js(name: &str) {
     }
 }
 
-/// `PRESET_JS_EXPECT`: a folder of `*.expect` files written from the JS importer, each starting
+/// `PRESET_JS_EXPECT`: a folder of `*.expect` files recorded from the earlier importer, each starting
 /// with `F <path of the preset>`.
 #[test]
 fn preset_corpus_matches_js() {
@@ -524,7 +524,7 @@ fn arp_shapes_and_settings_import() {
     assert_eq!(m.get(1909), Some(1.0));
 }
 
-// kParamActiveClipID is the 0-based ArpClip slot index (serum-mcp schema: "ArpClip slot index",
+// kParamActiveClipID is the 0-based ArpClip slot index (schema: "ArpClip slot index",
 // default 0, max 11). ARP - Daftronic stores 1 with its only settings in ArpClip1, not ArpClip0;
 // LOOP - Apollo's Aria stores 1 with ArpClip1 shape "UpDown", rate 0.4949122965335846.
 #[test]
@@ -554,7 +554,7 @@ fn arp_active_clip_id_selects_the_same_indexed_clip() {
     assert!((m.get(1504).unwrap() - 0.5200083255767822).abs() < 1e-9);
 }
 
-// Serum writes bare shape names; the k-prefixed spelling and a numeric index are accepted too.
+// The format writes bare shape names; the k-prefixed spelling and a numeric index are accepted too.
 #[test]
 fn arp_shape_accepts_bare_k_prefixed_and_numeric_values() {
     for (v, want) in [
@@ -658,8 +658,8 @@ fn long_matrix_curve_is_resampled() {
     assert!((pts[8][1] - pts[8][0]).abs() < 1e-6, "{:?}", pts[8]);
 }
 
-// Reference-format fixture (generated with serumfile.py) carrying the real arp values from
-// "LOOP - Apollo's Aria.SerumPreset" (ActiveClipID 1, ArpClip1 UpDown, gate 52.00083255767822,
+// Reference-format fixture carrying the real arp values from
+// a reference arp preset (ActiveClipID 1, ArpClip1 UpDown, gate 52.00083255767822,
 // shift 12, range 1) plus a main and an aux matrix curve.
 #[test]
 fn real_arp_fixture_imports_the_indexed_clip() {

@@ -1,5 +1,4 @@
-//! LFO graph editor: point edits, selection, shape generators and drawing samples. Runs on the
-//! main-thread engine; the results reach the audio engine as graph blobs and parameters.
+//! LFO graph editor: point edits, selection, shape generators and drawing samples.
 
 use crate::math::Rng;
 use crate::modulation::{

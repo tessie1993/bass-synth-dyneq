@@ -1,7 +1,7 @@
 // reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
-import { PARAM_ID, createKnob, matrixParam, MOD_SLOT_COUNT, TELE, NOTE_CLASS_NAMES, noteName } from './params.js';
+import { PARAM_ID, createKnob, TELE, NOTE_CLASS_NAMES, noteName } from './params.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 
 export function mountKeyboardBar(container, engine) {

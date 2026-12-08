@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Self-contained single-file HTML bundler for Bass Synth + Melda MAutoDynamicEq.
+Self-contained single-file HTML bundler for Bass Synth.
 Reads compiled wasm32-unknown-unknown release binary, inlines CSS + base64 WASM +
 concatenated ES modules wrapped in an IIFE, and outputs dist/bass-synth.html + docs/index.html (GitHub Pages).
 """

@@ -6,8 +6,8 @@ use crate::math::{norm_to_freq, Rng};
 
 const SR: f32 = 48_000.0;
 
-fn quiet_eq() -> MAutoDynamicEq {
-    let mut eq = MAutoDynamicEq::new(SR);
+fn quiet_eq() -> DynamicEq {
+    let mut eq = DynamicEq::new(SR);
     eq.params.hp_enabled = false;
     eq.params.safety_limiter = false;
     for b in &mut eq.params.bands {
@@ -39,7 +39,7 @@ fn edge_filters_are_butterworth_at_every_slope() {
     }
 }
 
-fn pitch_tracked_eq() -> MAutoDynamicEq {
+fn pitch_tracked_eq() -> DynamicEq {
     let mut eq = quiet_eq();
     eq.params.bands[1].enabled = true;
     eq.params.bands[1].freq_hz = 1000.0;
@@ -177,7 +177,7 @@ struct Spectra {
     target: [f32; SPEC_BINS],
 }
 
-fn noise_spectra(eq: &mut MAutoDynamicEq) -> Spectra {
+fn noise_spectra(eq: &mut DynamicEq) -> Spectra {
     eq.analyzer.start_analyze_target(true);
     let mut rng = Rng::new(11);
     for _ in 0..48_000 {

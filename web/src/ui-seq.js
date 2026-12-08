@@ -275,7 +275,7 @@ export function createSeqContext(parent, engine, kit) {
     engine.on('param', (id, val) => {
       const fns = syncers.get(id);
       if (fns) for (let i = 0; i < fns.length; i++) fns[i]();
-      const k = sq('seq_edit', id, val);
+      const k = engine.seqWriting ? 0 : sq('seq_edit', id, val);
       if (!k) return;
       if (k === 3) {
         if (pullQueued) return;

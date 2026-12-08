@@ -1130,7 +1130,7 @@ fn rate_modulation_moves_the_knob_along_its_curve() {
 }
 
 #[test]
-fn old_rate_rows_keep_their_reach() {
+fn rate_rows_load_as_saved() {
     let mut e = eng();
     lfo(&mut e, 0, 0.0, 1.0, 2.0, 0.0);
     route(&mut e, 0, 4, 233);
@@ -1139,20 +1139,7 @@ fn old_rate_rows_keep_their_reach() {
     e.set_param(lfo_param_id(1, 4), 1.0);
     route(&mut e, 1, 4, 243);
     e.set_param(810, 0.3);
-    let old = e.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP7", 1);
     let mut b = BassSynthEngine::new(SR);
-    assert!(b.import_patch(&old));
-    let reach = 2.0 * modulation::lfo_rate_mod_mul(&b.lfo_params[0], b.get_param(802));
-    let want = 2.0 * (0.2 * modulation::LFO_RATE_MOD_OCT).exp2();
-    assert!(
-        (reach - want).abs() < 1e-3 * want,
-        "Hz: the same rate at full source: {reach} vs {want}"
-    );
-    let synced = modulation::lfo_rate_mod_mul(&b.lfo_params[1], b.get_param(810)).log2();
-    assert!(
-        (synced - 0.3 * modulation::LFO_RATE_MOD_OCT).abs() < 1e-3,
-        "synced: the same octaves: {synced}"
-    );
     assert!(b.import_patch(&e.export_patch()));
-    assert_eq!(b.get_param(802), 0.2, "current patches load as saved");
+    assert_eq!(b.get_param(802), 0.2);
 }

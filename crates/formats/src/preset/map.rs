@@ -11,7 +11,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::envelope;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
-use bass_synth_dsp::matrix::{serum_source, MOD_CURVE_POINTS};
+use bass_synth_dsp::matrix::{import_source, MOD_CURVE_POINTS};
 use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
     MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
@@ -880,7 +880,7 @@ pub fn ref_sync_division(rate: f64) -> (usize, bool) {
 
 // ---------- matrix ----------
 
-/// Reference source id -> (our source, confirmed) through the engine's table (`matrix::serum_source`).
+/// Reference source id -> (our source, confirmed) through the engine's table (`matrix::import_source`).
 /// 1 MW, 2-5 ENV, 6-15 LFO, 16 velocity, 17 note and 25-32 macros were confirmed from saved files; the rest
 /// follow by position or by how presets use them.
 fn mod_source(v: &Value) -> Option<(f64, bool)> {
@@ -889,7 +889,7 @@ fn mod_source(v: &Value) -> Option<(f64, bool)> {
         Value::Str(s) => s.parse::<u32>().ok().filter(|n| n.to_string() == *s)?,
         _ => return None,
     };
-    let src = serum_source(key) as u8;
+    let src = import_source(key) as u8;
     (src != 0).then_some((src as f64, matches!(key, 1..=17 | 25..=32)))
 }
 
@@ -2666,7 +2666,7 @@ struct ArpK {
     note: Option<&'static str>,
 }
 
-/// ArpClip settings we can carry over; the reference keys keep Serum's names (manual p.248-262).
+/// ArpClip settings we can carry over; the reference keys keep their names (manual p.248-262).
 static ARP_KEYS: [ArpK; 16] = [
     // GATE is a percentage of the step; ours is a fraction of the rate (0.01..2).
     ArpK {
@@ -2770,7 +2770,7 @@ static ARP_KEYS: [ArpK; 16] = [
 ];
 
 /// Reference arp shape name or index -> our shape index, and whether it was an exact name.
-/// Serum writes bare names ("UpDown"); a "k" prefix is accepted too, and a number is taken as index.
+/// The format writes bare names ("UpDown"); a "k" prefix is accepted too, and a number is taken as index.
 fn arp_shape(v: &Value) -> Option<(f64, bool)> {
     match v {
         Value::Num(x) if x.fract() == 0.0 && *x >= 0.0 && *x < REF_ARP_SHAPES.len() as f64 => Some((*x, false)),
@@ -2788,7 +2788,7 @@ fn map_arp(ctx: &mut Mapped, data: &Map) {
         ctx.set(1500, 0.0);
         return;
     }
-    // kParamActiveClipID is the 0-based ArpClip slot index (default 0). The serum-mcp schema
+    // kParamActiveClipID is the 0-based ArpClip slot index (default 0). The schema
     // documents it as an "ArpClip slot index" (default 0, max 11), and the factory presets agree:
     // ARP - Daftronic stores 1 and its only settings live in ArpClip1, not ArpClip0.
     let slot = match arp0.get("kParamActiveClipID") {

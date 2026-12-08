@@ -71,12 +71,12 @@ function _rpiSaveShape(info) {
 
 // Loads the imported sound, stores it as a user preset and returns what could not be stored.
 async function _rpiSavePreset(engine, { info, patch, bufs, tables: tableText }) {
-  engine.loadPatchText(patch);
+  await engine.loadPatchText(patch);
   const tables = info.wavetables.map((w) => ({ osc: w.osc, pcm: bufs[w.buf] }));
   const samples = info.samples.map((s) => ({ osc: s.osc, pcm: bufs[s.buf], sampleRate: s.rate }));
   for (const w of tables) engine.setContentWavetable(w.osc, w.pcm);
   for (const s of samples) if (typeof engine.setUserSamplePcm === 'function') engine.setUserSamplePcm(s.osc, s.pcm, s.sampleRate);
-  if (!engine.saveUserPreset(info.name, info.category)) throw new Error('Could not store the preset (storage full?)');
+  if (!(await engine.saveUserPreset(info.name, info.category))) throw new Error('Could not store the preset (storage full?)');
   const failed = [];
   if (tableText) {
     if (!_rpiStore(RPI_TABLE_KEY + info.name, tableText)) failed.push('embedded wavetables could not be stored; they only play until another sound is loaded');
@@ -207,8 +207,8 @@ export function mountRefPresetImport({ engine, presetSel, refresh }) {
   }, true);
 
   const origLoad = engine.loadUserPreset.bind(engine);
-  engine.loadUserPreset = (name) => {
-    const ok = origLoad(name);
+  engine.loadUserPreset = async (name) => {
+    const ok = await origLoad(name);
     if (ok) {
       _rpiApplyTables(engine, name);
       _rpiApplySamples(engine, name).catch(() => {});

@@ -5,7 +5,6 @@ import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import {
   PARAM_ID,
   PARAM_META,
-  MIX_PARAM,
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
@@ -15,37 +14,22 @@ import {
   OSC_ROUTE_NAMES,
   SUB_SHAPE_NAMES,
   NOISE_TYPE_NAMES,
-  FILTER_TYPE_NAMES,
   STEAL_PRIORITY_NAMES,
-  DIST_TYPE_NAMES,
   MOD_SOURCE_NAMES,
   MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
   MOD_SOURCE_ORDER,
-  matrixOutputParam,
-  matrixAuxCurveParam,
   NUM_ENVS,
-  NUM_LFOS,
   NUM_MACROS,
-  CLIP_STEPS,
-  CLIP_PATTERN_INDEX,
-  FX_MODULE_NAMES,
-  FX_SPLIT_NAMES,
   envSourceId,
-  lfoSourceId,
   macroSourceId,
   macroParam,
-  clipParam,
-  MOD_DEST_IDS,
   modDestName,
   isModDest,
   oscParam,
   envParam,
-  lfoParam,
   matrixParam,
   matrixSlotOf,
-  freqToNorm,
-  normToFreq,
   createKnob,
   TELE,
   READOUT,
@@ -245,11 +229,12 @@ export function mountSynthUi(container, engine) {
     '-5': 'Every LFO is already in use',
     '-7': 'The matrix is locked (MENU → Lock Matrix)',
   };
+  // Resolves with the engine's result once the page has the changed params
   function matrixOp(fn, args, opts) {
-    const r = engine.matrixOp(fn, args, opts);
-    if (r === null) showMapToast('The modulation matrix needs the WebAssembly engine');
-    else if (MATRIX_ERRORS[r]) showMapToast(MATRIX_ERRORS[r]);
-    return r === null ? -1 : r;
+    return engine.matrixOp(fn, args, opts).then((r) => {
+      if (MATRIX_ERRORS[r]) showMapToast(MATRIX_ERRORS[r]);
+      return r;
+    });
   }
   function findSlot(src, destId) {
     return engine.matrixCall('mod_find', [src, destId]);
@@ -257,9 +242,10 @@ export function mountSynthUi(container, engine) {
   function clearSlot(s) {
     matrixOp('mod_clear', [s], { curves: true });
   }
-  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar (engine: mod_assign)
+  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar (engine: mod_assign).
+  // Resolves with the routing's slot, negative when the engine refused it.
   function routeSource(src, destId) {
-    return matrixOp('mod_assign', [src, destId], { undo: true }) >= 0;
+    return matrixOp('mod_assign', [src, destId], { undo: true });
   }
   // [slot, other end, bypassed, amount] rows of a source or a destination
   function matrixRows(fn, key) {
@@ -422,9 +408,10 @@ export function mountSynthUi(container, engine) {
     }
     const t = dropTargetAt(d.x, d.y);
     const destId = t ? Number(t.dataset.paramId) : 0;
-    if (destId && routeSource(d.src, destId)) {
-      openKnobMenu(destId, t.querySelector('.knob-dial, .s2-hfader-track, .pg-vfader-track') || t, findSlot(d.src, destId));
-    }
+    if (!destId) return;
+    routeSource(d.src, destId).then((slot) => {
+      if (slot >= 0) openKnobMenu(destId, t.querySelector('.knob-dial, .s2-hfader-track, .pg-vfader-track') || t, slot);
+    });
   }
 
   document.addEventListener('pointermove', (e) => {
@@ -543,11 +530,12 @@ export function mountSynthUi(container, engine) {
       matrixOp('mod_osc_clear', [o], { curves: true });
       syncAll();
     });
-    item('Copy', () => matrixOp('mod_osc_copy', [o, 0]));
-    item('Copy (w/mods)', () => matrixOp('mod_osc_copy', [o, 1]));
+    // Asking again right after a copy keeps the Paste item's answer fresh for the next time the menu opens
+    const copy = (mods) => matrixOp('mod_osc_copy', [o, mods]).then(() => engine.matrixCall('mod_osc_clip_full'));
+    item('Copy', () => copy(0));
+    item('Copy (w/mods)', () => copy(1));
     item('Paste', () => {
       matrixOp('mod_osc_paste', [o], { undo: true, curves: true });
-      syncAll();
     }, engine.matrixCall('mod_osc_clip_full') !== 1);
     document.body.appendChild(menu);
     const r = anchor.getBoundingClientRect();
@@ -585,6 +573,7 @@ export function mountSynthUi(container, engine) {
   }
 
   // Popover kept between the nav bar and the docked keyboard; build(menu, rerender) fills it
+  let popSettle = { menu: null, until: 0, again: null };
   function showPopover(anchor, build) {
     closeKnobMenu();
     const menu = popEl('div', 's2-knob-menu s2-pop');
@@ -624,11 +613,22 @@ export function mountSynthUi(container, engine) {
       build(menu, rerender);
       place();
       menu.scrollTop = scroll;
+      popSettle.until = performance.now() + 500;
     };
     document.body.appendChild(menu);
     knobMenu = menu;
     build(menu, rerender);
     place();
+    // Engine answers that arrive just after the menu was built (or after one of its actions) rebuild it
+    popSettle = {
+      menu,
+      until: performance.now() + 500,
+      again: () => {
+        const until = popSettle.until;
+        rerender();
+        popSettle.until = until;
+      },
+    };
     return menu;
   }
 
@@ -817,10 +817,12 @@ export function mountSynthUi(container, engine) {
         });
         for (let i = 0; i < MOD_SOURCE_MENU.length; i++) {
           const src = MOD_SOURCE_MENU[i];
-          const has = findSlot(src, id) >= 0;
-          const b = popItem(menu, MOD_SOURCE_NAMES[src], () => {
-            if (!has && !routeSource(src, id)) return;
-            sel = findSlot(src, id);
+          const at = findSlot(src, id);
+          const has = at >= 0;
+          const b = popItem(menu, MOD_SOURCE_NAMES[src], async () => {
+            const slot = has ? at : await routeSource(src, id);
+            if (slot < 0) return;
+            sel = slot;
             view = 'main';
             rerender();
           }, { checked: has });
@@ -1649,7 +1651,6 @@ export function mountSynthUi(container, engine) {
       syncSource();
       drawOscDisplay();
     });
-    engine.on('userAudio', drawOscDisplay);
     syncSource();
     oscDisplays.push(drawOscDisplay);
 
@@ -1850,6 +1851,8 @@ export function mountSynthUi(container, engine) {
   // Knob position, readout and param value all come from the engine (knob law, BPM note values, dB or %)
   function mountEnvKnob(parent, e, f) {
     let startedUndo = false;
+    // While the knob is dragged it keeps the position under the finger; the engine's answer follows on release
+    let dragPos = null;
     const k = createKnob(parent, {
       label: ENV_KNOB_LABELS[f],
       value: engine.envKnobGet(e, f),
@@ -1866,12 +1869,18 @@ export function mountSynthUi(container, engine) {
           startedUndo = true;
         }
       },
-      onChange: (pos) => engine.setParam(engine.envKnobParam(e, f), engine.envKnobValue(e, f, pos), false),
+      onChange: (pos) => {
+        dragPos = pos;
+        engine.envKnobSet(e, f, pos);
+      },
       onEnd: () => {
         startedUndo = false;
+        dragPos = null;
       },
     });
-    envKnobs.push(() => k.setValue(engine.envKnobGet(e, f)));
+    envKnobs.push(() => k.setValue(dragPos == null ? engine.envKnobGet(e, f) : dragPos));
+    // Asked now so the first drag already knows which param the knob writes
+    engine.envKnobParam(e, f);
     const id = envParam(e, f);
     if (f < 6) {
       k.el.dataset.paramId = String(id);
@@ -2060,8 +2069,10 @@ export function mountSynthUi(container, engine) {
   envCanvas.addEventListener('pointermove', (ev) => {
     if (ev.pointerType === 'touch') return;
     if (envZoomDrag) {
-      envViewMs = engine.envZoom(activeEnvIdx, envZoomDrag.view, envZoomDrag.y - ev.clientY);
-      drawEnvCanvas();
+      engine.envZoom(activeEnvIdx, envZoomDrag.view, envZoomDrag.y - ev.clientY).then((ms) => {
+        envViewMs = ms;
+        drawEnvCanvas();
+      });
       return;
     }
     if (envDrag < 0) {
@@ -2075,7 +2086,7 @@ export function mountSynthUi(container, engine) {
     }
     const g = envGeom();
     const level = (g.yBot - envPointer(ev)[1]) / (g.yBot - g.yTop);
-    engine.setParam(envCurveId(activeEnvIdx, envDrag), engine.envCurveFromHandle(activeEnvIdx, envDrag, level), false);
+    engine.envCurveSet(envCurveId(activeEnvIdx, envDrag), activeEnvIdx, envDrag, level);
     drawEnvCanvas();
   });
   const envDragEnd = () => {
@@ -2314,31 +2325,14 @@ export function mountSynthUi(container, engine) {
   recBar.appendChild(makeToggle(PARAM_ID.PATTERN_PLAY, 'PLAY PATTERN', 'is-cyan'));
   recCard.appendChild(recBar);
 
-  const bounceBar = document.createElement('div');
-  bounceBar.className = 's2-clip-edit s2-rec-bar';
-  const barsSel = document.createElement('select');
-  barsSel.className = 's2-select';
-  barsSel.setAttribute('aria-label', 'Bounce length');
-  [1, 2, 4, 8, 16].forEach((n) => {
-    const o = document.createElement('option');
-    o.value = String(n);
-    o.textContent = `${n} bar${n > 1 ? 's' : ''}`;
-    if (n === 4) o.selected = true;
-    barsSel.appendChild(o);
-  });
-  const bounceBtn = document.createElement('button');
-  bounceBtn.type = 'button';
-  bounceBtn.className = 's2-toggle s2-bounce-btn';
-  bounceBtn.textContent = 'BOUNCE PATTERN → WAV';
-  bounceBtn.title = 'Render the current pattern offline, with a one-bar tail';
+  const midiBar = document.createElement('div');
+  midiBar.className = 's2-clip-edit s2-rec-bar';
   const midiBtn = document.createElement('button');
   midiBtn.type = 'button';
   midiBtn.className = 's2-toggle s2-midi-btn';
   midiBtn.textContent = 'EXPORT CLIP → MIDI';
-  bounceBar.appendChild(barsSel);
-  bounceBar.appendChild(bounceBtn);
-  bounceBar.appendChild(midiBtn);
-  recCard.appendChild(bounceBar);
+  midiBar.appendChild(midiBtn);
+  recCard.appendChild(midiBar);
 
   const recStatus = document.createElement('div');
   recStatus.className = 's2-import-status';
@@ -2348,7 +2342,7 @@ export function mountSynthUi(container, engine) {
   recCard.appendChild(takeList);
   const takesEmpty = document.createElement('div');
   takesEmpty.className = 's2-knob-menu-empty';
-  takesEmpty.textContent = 'No takes yet. Record what you play, or bounce the pattern.';
+  takesEmpty.textContent = 'No takes yet. Record what you play.';
   takeList.appendChild(takesEmpty);
 
   const fmtTime = (sec) => `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, '0')}`;
@@ -2462,16 +2456,6 @@ export function mountSynthUi(container, engine) {
       .catch((err) => {
         recStatus.textContent = 'Could not record: ' + (err && err.message ? err.message : err);
       });
-  });
-  bounceBtn.addEventListener('click', () => {
-    recStatus.textContent = 'Bouncing…';
-    setTimeout(() => {
-      try {
-        addTake('Bounce', engine.bouncePattern(Number(barsSel.value), 1));
-      } catch (err) {
-        recStatus.textContent = 'Could not bounce: ' + (err && err.message ? err.message : err);
-      }
-    }, 30);
   });
   midiBtn.addEventListener('click', () => {
     recStatus.textContent = seqUi.exportMidi() ? 'Exported the clip as a MIDI file' : 'The clip is empty. Add notes on the ARP / CLIP page first.';
@@ -2970,6 +2954,15 @@ export function mountSynthUi(container, engine) {
   });
   engine.on('refresh', syncAll);
   engine.on('preset', syncAll);
+  // An engine read (curve, matrix rows, envelope graph) has a new answer: redraw what shows them
+  engine.on('view', () => {
+    for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
+    envSyncAll();
+    fxRack.sync();
+    invalidateHalo();
+    updateKnobModRings();
+    if (knobMenu && popSettle.menu === knobMenu && performance.now() < popSettle.until && !knobMenu.matches(':active')) popSettle.again();
+  });
 
   syncAll();
 
