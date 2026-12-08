@@ -281,13 +281,29 @@ pub fn arp_pairs(p: &ArpParams) -> Vec<(u32, f32)> {
     for (k, s) in p.lane.steps.iter().enumerate() {
         v.push((3504 + k as u32, s.pack()));
     }
+    v.extend([
+        (5010, p.pat.length as f32),
+        (5011, p.pat.mode as f32),
+        (5012, p.pat.time as f32),
+        (5013, p.pat.step_mode as f32),
+        (5014, p.pat.wrap as f32),
+        (5015, p.pat.pitch as f32),
+        (5016, p.pat.range as f32),
+        (5017, p.pat.accent),
+    ]);
+    for (k, n) in p.pat.notes.iter().enumerate() {
+        v.push((5100 + k as u32, n.pack()));
+    }
+    for (k, a) in p.pat.auto.iter().enumerate() {
+        v.push((5200 + k as u32, a.pack()));
+    }
     v
 }
 
 pub const RATE_NAMES: [&str; 7] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"];
 pub const SHAPE_NAMES: [&str; arp::SHAPE_COUNT as usize] = [
     "Up", "Down", "Up/Down", "Down/Up", "Up+Down", "Down+Up", "Thumb Up", "Thumb UD", "Pinky Up", "Pinky UD", "Converge", "Diverge",
-    "Con+Diverge", "Chord", "Random", "Rnd.NoDup", "Rnd.Drift", "Rnd.Once", "As Played",
+    "Con+Diverge", "Chord", "Random", "Rnd.NoDup", "Rnd.Drift", "Rnd.Once", "As Played", "Pattern",
 ];
 
 /// "name\ncategory\nshape rate gate[ steps]".

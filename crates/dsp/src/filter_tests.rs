@@ -104,10 +104,22 @@ fn legacy_ladder_resonance_follows_the_cutoff() {
     }
 }
 
+// The search grid steps 1/96 octave (12.5 cents) from fc / 4, so the cutoff is a grid point: a peak tuned to the
+// cutoff is found exactly on it, and one more than about 6 cents off lands on a neighbouring point. The fine
+// measurement is in the ladder tests.
 #[test]
 fn new_ladders_resonate_on_the_cutoff() {
-    for k in [T::MgLadder, T::AcidLadder, T::GermanLp] {
-        assert_peak_tracks_cutoff(k, 100.0);
+    for k in [
+        T::Ladder6,
+        T::Ladder12,
+        T::Ladder18,
+        T::Ladder24,
+        T::MgLadder,
+        T::EmsLadder,
+        T::AcidLadder,
+        T::GermanLp,
+    ] {
+        assert_peak_tracks_cutoff(k, 1.0);
     }
 }
 
@@ -726,5 +738,28 @@ fn audit_report() {
         );
         line += &format!(" | drive0 {g0:6.1} drive1 {g1:6.1}");
         println!("{line}");
+    }
+}
+
+// The fast approximations behind the coefficients, against f64: relative error under 2e-6 for 2^x and tan(pi x)
+// (0.0035 cent of cutoff), absolute error under 2e-6 for log2 (0.0024 cent).
+#[test]
+fn coefficient_approximations_are_accurate() {
+    for i in 0..=40_000 {
+        let x = -20.0 + i as f32 * 1e-3;
+        let want = (x as f64).exp2();
+        let e = (fast_exp2(x) as f64 / want - 1.0).abs();
+        assert!(e < 2e-6, "exp2({x}): {e:e}");
+    }
+    for i in 0..=40_000 {
+        let x = 1e-3 * (i as f32 * 5e-4).exp2();
+        let e = (fast_log2(x) as f64 - (x as f64).log2()).abs();
+        assert!(e < 2e-6, "log2({x}): {e:e}");
+    }
+    for i in 1..=45_000 {
+        let x = i as f32 * 1e-5;
+        let want = (std::f64::consts::PI * x as f64).tan();
+        let e = (tan_pi(x) as f64 / want - 1.0).abs();
+        assert!(e < 2e-6, "tan(pi {x}): {e:e}");
     }
 }

@@ -26,7 +26,10 @@ export const seqBtn = (cls, text, title) => {
 };
 export function createSeqContext(parent, engine, kit) {
   const syncers = new Map();
+  const placed = new Set();
+  const narrow = window.matchMedia('(max-width: 759.98px), (max-height: 520px)');
   const reg = (id, fn) => {
+    placed.add(id);
     if (!syncers.has(id)) syncers.set(id, []);
     syncers.get(id).push(fn);
     fn();
@@ -122,7 +125,10 @@ export function createSeqContext(parent, engine, kit) {
     w.appendChild(dec);
     w.appendChild(val);
     w.appendChild(inc);
-    reg(id, () => (val.textContent = ptext(id, gp(id))));
+    reg(id, () => {
+      val.textContent = ptext(id, gp(id));
+      val.setAttribute('aria-label', `${aria}: ${val.textContent}`);
+    });
     return w;
   };
   const field = (label, control, cls) => {
@@ -131,18 +137,115 @@ export function createSeqContext(parent, engine, kit) {
     f.appendChild(control);
     return f;
   };
-  const pane = (title, cls) => {
-    const p = seqEl('div', 'sq-pane ' + cls);
-    p.appendChild(seqEl('div', 'sq-pane-title', title));
+  // A titled group of controls. Its title folds it; `shut` starts it folded on small screens.
+  const pane = (title, cls, shut) => {
+    const p = seqEl('section', 'sq-pane ' + cls);
+    const head = seqBtn('sq-pane-title', title);
     const body = seqEl('div', 'sq-pane-body');
+    const set = (open) => {
+      p.classList.toggle('is-shut', !open);
+      head.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    head.addEventListener('click', () => set(p.classList.contains('is-shut')));
+    set(!(shut && narrow.matches));
+    p.appendChild(head);
     p.appendChild(body);
-    return { el: p, body };
+    return { el: p, body, set };
+  };
+  const knob = (el, id, label, size, color) => {
+    placed.add(id);
+    return kit.mountParamKnob(el, id, { label, size, color, format: (v) => ptext(id, v) });
+  };
+  // A control for parameter `id` picked from its engine metadata: switch, menu, stepper or knob.
+  const auto = (id, label, color) => {
+    const meta = PARAM_META[id];
+    if (!meta) return null;
+    if (meta.type === 'bool') return pCheck(id, label);
+    if (meta.type === 'enum') {
+      const names = Array.from({ length: Math.round(meta.max) + 1 }, (_, v) => ptext(id, v));
+      return field(label, pSel(id, names, meta.name));
+    }
+    if (meta.type === 'int') return field(label, pStep(id, meta.name));
+    const host = seqEl('div', 'sq-auto-knob');
+    knob(host, id, label, 40, color);
+    return host;
+  };
+  // Gives every engine parameter named `prefix`... that the page has not placed yet a control in the pane
+  // whose key prefix matches first (`routes`: [key prefix, pane]); panes left empty stay hidden.
+  const dropIns = (prefix, routes, color) => {
+    Object.keys(SEQ_ID).forEach((key) => {
+      const id = SEQ_ID[key];
+      const meta = PARAM_META[id];
+      if (!key.startsWith(prefix + '_') || /_(ON|SLOT|PLAY|BASE|NOTES)$/.test(key) || placed.has(id) || !meta) return;
+      const word = prefix[0] + prefix.slice(1).toLowerCase() + ' ';
+      if (!meta.name.startsWith(word)) return;
+      const route = routes.find(([p]) => key.startsWith(p));
+      const ctl = route && auto(id, meta.name.slice(word.length).toUpperCase(), color);
+      if (ctl) route[1].body.appendChild(ctl);
+    });
+    routes.forEach(([, p]) => (p.el.hidden = !p.body.children.length));
+  };
+
+  // The slot rail of a module: bank menu, 12 slots with their launch buttons, slot actions.
+  const slotRail = (kind, what, bankSel) => {
+    const lower = what.toLowerCase();
+    const el = seqEl('aside', `sq-rail sq-rail-${lower}`);
+    el.setAttribute('aria-label', `${what} slots`);
+    const list = seqEl('div', `sq-slots sq-${lower}-slots`);
+    list.setAttribute('role', 'list');
+    const more = seqBtn('sq-rail-more', 'BANK', `${what} bank and slot actions`);
+    const extra = seqEl('div', 'sq-rail-extra');
+    const head = seqEl('div', 'sq-rail-head');
+    head.appendChild(field('BANK', withArrows(bankSel), 'sq-wide'));
+    const ops = seqEl('div', 'sq-ops');
+    extra.appendChild(head);
+    extra.appendChild(ops);
+    const open = (on) => {
+      el.classList.toggle('is-open', on);
+      more.setAttribute('aria-expanded', on ? 'true' : 'false');
+    };
+    more.addEventListener('click', () => open(!el.classList.contains('is-open')));
+    open(false);
+    el.appendChild(list);
+    el.appendChild(more);
+    el.appendChild(extra);
+    const slots = [];
+    for (let i = 0; i < SEQ_ID.SLOTS; i++) {
+      const s = seqEl('div', 'sq-slot');
+      s.setAttribute('role', 'listitem');
+      const pick = seqBtn('sq-slot-main', '', `${what} slot ${i + 1}`);
+      pick.appendChild(seqEl('span', 'sq-slot-num', String(i + 1)));
+      const name = seqEl('span', 'sq-slot-name');
+      pick.appendChild(name);
+      const play = seqBtn('sq-slot-play', '', `Play ${lower} slot ${i + 1}`);
+      s.appendChild(pick);
+      s.appendChild(play);
+      list.appendChild(s);
+      slots.push({ el: s, pick, name, play });
+    }
+    // Marks the selected and the sounding slot and keeps the selected one in view.
+    const mark = (activeSlot, playing) => {
+      slots.forEach((sl, i) => {
+        const on = i === activeSlot;
+        const run = playing && on;
+        const was = sl.el.classList.contains('is-active');
+        sl.el.classList.toggle('is-active', on);
+        sl.el.classList.toggle('is-playing', run);
+        sl.pick.setAttribute('aria-current', on ? 'true' : 'false');
+        sl.play.textContent = run ? '■' : '▶';
+        sl.play.setAttribute('aria-label', `${run ? 'Stop' : 'Play'} ${lower} slot ${i + 1}`);
+        sl.play.title = sl.play.getAttribute('aria-label');
+        if (on && !was && list.scrollWidth > list.clientWidth) list.scrollTo({ left: sl.el.offsetLeft - (list.clientWidth - sl.el.offsetWidth) / 2 });
+      });
+    };
+    return { el, list, ops, slots, mark, kind };
   };
 
   // ---------- frame ----------
   const root = seqEl('section', 's2-panel sq-root');
   root.dataset.section = 'seq';
   root.dataset.mode = 'clip';
+  root.setAttribute('aria-label', 'Clip and arpeggiator');
   const head = seqEl('div', 's2-panel-head sq-head');
   const tabBtns = {};
   const mkTab = (mode, label, onId) => {
@@ -155,7 +258,7 @@ export function createSeqContext(parent, engine, kit) {
       led.setAttribute('aria-pressed', on ? 'true' : 'false');
       w.classList.toggle('is-enabled', on);
     });
-    const b = seqBtn('sq-tab-btn', label);
+    const b = seqBtn('sq-tab-btn', label, `${label} page`);
     b.addEventListener('click', () => showMode(mode));
     w.appendChild(led);
     w.appendChild(b);
@@ -167,6 +270,8 @@ export function createSeqContext(parent, engine, kit) {
   const status = seqEl('span', 'sq-status');
   status.setAttribute('role', 'status');
   head.appendChild(status);
+  const modsBtn = seqBtn('s2-toggle sq-mods', 'ENV / LFO', 'Show the macros, envelopes and LFOs under this page');
+  head.appendChild(modsBtn);
   root.appendChild(head);
   let statusTimer = 0;
   const say = (text) => {
@@ -175,9 +280,48 @@ export function createSeqContext(parent, engine, kit) {
     statusTimer = setTimeout(() => (status.textContent = ''), 4000);
   };
 
+  // Wide screens: the modulator row under the page gives its height to the clip editor unless asked for.
+  const modsOn = { clip: false, arp: true };
+  const syncMods = () => {
+    const on = modsOn[root.dataset.mode];
+    modsBtn.classList.toggle('is-active', on);
+    modsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const rack = root.closest('.synth-rack');
+    if (!rack) return;
+    rack.toggleAttribute('data-seq-mods', on);
+    rack.setAttribute('data-seq-mode', root.dataset.mode);
+  };
+  modsBtn.addEventListener('click', () => {
+    modsOn[root.dataset.mode] = !modsOn[root.dataset.mode];
+    syncMods();
+    fitStage();
+  });
+
+  // Small screens: the clip editor takes the height between the page top and the keyboard, so the
+  // roll and its toolbar are in reach without scrolling the page.
+  function fitStage() {
+    if (!root.isConnected || root.offsetParent === null) return;
+    const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-zoom')) || 1;
+    let floor = window.innerHeight;
+    document.querySelectorAll('.keyboard-dock, .kb-play-area, .nav-groups').forEach((el) => {
+      const pos = getComputedStyle(el).position;
+      const r = el.getBoundingClientRect();
+      if ((pos === 'fixed' || pos === 'sticky') && r.height > 0) floor = Math.min(floor, r.top);
+    });
+    const top = root.getBoundingClientRect().top + window.scrollY;
+    root.style.setProperty('--sq-h', Math.max(220, Math.round((floor - top - 6) / zoom)) + 'px');
+    if (ctx.drawRoll) ctx.drawRoll();
+  }
+
   function showMode(mode) {
     root.dataset.mode = mode === 'arp' ? 'arp' : 'clip';
-    Object.keys(tabBtns).forEach((k) => tabBtns[k].classList.toggle('is-active', k === root.dataset.mode));
+    Object.keys(tabBtns).forEach((k) => {
+      const on = k === root.dataset.mode;
+      tabBtns[k].classList.toggle('is-active', on);
+      tabBtns[k].querySelector('.sq-tab-btn').setAttribute('aria-current', on ? 'page' : 'false');
+    });
+    syncMods();
+    fitStage();
     if (root.dataset.mode === 'clip' && ctx.drawRoll) ctx.drawRoll();
     if (ctx.onModeChange) ctx.onModeChange(root.dataset.mode);
   }
@@ -282,6 +426,13 @@ export function createSeqContext(parent, engine, kit) {
     engine.on('refresh', syncAll);
     engine.on('preset', syncAll);
     if (ctx.initClip) ctx.initClip();
+    window.addEventListener('resize', fitStage);
+    window.addEventListener('load', fitStage);
+    if (typeof ResizeObserver === 'function') {
+      const ro = new ResizeObserver(fitStage);
+      document.querySelectorAll('.keyboard-dock, .kb-play-area, .app-header, .app-nav').forEach((el) => ro.observe(el));
+    }
+    requestAnimationFrame(fitStage);
     storeReadBytes(SEQ_STORE_FILE)
       .then((buf) => {
         if (buf) {
@@ -318,6 +469,11 @@ export function createSeqContext(parent, engine, kit) {
     pStep,
     field,
     pane,
+    knob,
+    dropIns,
+    slotRail,
+    narrow,
+    fitStage,
     op,
     applySlot,
     bankNames,

@@ -13,7 +13,6 @@ const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
 export const LFO_OP = engineIds('LFO_OP');
 const _AE_FX_RACK_OP = engineIds('FX_RACK_OP');
 const _AE_MIDI_EVENT = engineIds('MIDI_EVENT');
-const _AE_ROUTE_FLAG = engineIds('ROUTE_FLAG');
 const _AE_COUNT = engineIds('COUNT');
 const _AE_SIZE = engineIds('SIZE');
 const _AE_PARAM_ID = engineIds('PARAM_ID');
@@ -49,6 +48,32 @@ function _aeDecodeBase64ToBytes(b64Input) {
 const _aeCall = (call, args = [], extra) => ({ call, args, ...extra });
 const _aeText = (bytes) => new TextDecoder().decode(bytes);
 const _aeBytes = (text) => new TextEncoder().encode(String(text || ''));
+
+// mod_knob_state records (crates/wasm/src/mod_assign.rs): dest, slot, depth, lo, hi, other lo, other hi, flags, others
+const _AE_NO_STATES = Object.freeze([]);
+function _aeKnobStates(buf, stride) {
+  const out = [];
+  for (let i = 0; i + stride <= buf.length; i += stride) {
+    const flags = buf[i + 7] | 0;
+    out.push({
+      dest: buf[i],
+      slot: buf[i + 1],
+      depth: buf[i + 2],
+      lo: buf[i + 3],
+      hi: buf[i + 4],
+      otherLo: buf[i + 5],
+      otherHi: buf[i + 6],
+      bypassed: !!(flags & 1),
+      negative: !!(flags & 2),
+      own: !!(flags & 4),
+      hasAux: !!(flags & 8),
+      othersLive: !!(flags & 16),
+      bipolar: !!(flags & 32),
+      others: buf[i + 8],
+    });
+  }
+  return out;
+}
 
 function _aeSame(a, b) {
   if (a === b) return true;
@@ -739,17 +764,51 @@ export class BassSynthAudioEngine {
     return _aeRecords('MOD_RING', b, 1, b[0] | 0).map((ring) => ({ ...ring, active: ring.active >= 0.5 }));
   }
 
-  // Halo rows for the selected source tab: one per routed matrix row (engine: mod_knob_view).
-  getKnobRoutes(selected) {
-    const st = _aeStride('KNOB_ROUTE');
-    const b = this.matrixRead('mod_knob_view', [selected | 0], st);
-    return _aeRecords('KNOB_ROUTE', b, 0, b.length / st).map((route) => {
-      const out = { ...route, bipolar: route.bipolar >= 0.5 };
-      Object.entries(_AE_ROUTE_FLAG).forEach(([name, bit]) => {
-        out[name] = !!(route.flags & bit);
-      });
-      return out;
-    });
+  // The last tick's knob rings as the engine wrote them: [count, then MOD_RING records].
+  getModViewBuffer() {
+    return this._modView;
+  }
+
+  // What each modulated control shows while source `selected` is open (engine: mod_knob_state). The same
+  // array until the engine's answer changes.
+  getKnobStates(selected) {
+    const st = this._ex.mod_knob_state_stride();
+    const key = `knobStates:${selected | 0}`;
+    return this._read(key, [_aeCall('mod_knob_state', [selected | 0], { out: 'ext', mul: st })], (r) => _aeKnobStates(r[0].data, st), _AE_NO_STATES);
+  }
+
+  // Depth drag of `source` on `dest` (engine: mod_drag_depth, mod_depth_text). Resolves with the row's slot
+  // (negative when refused), what the knob shows now and the readout ("+50.0 %", then the reach after a tab).
+  modDepthDrag(source, dest, depth) {
+    const args = [source | 0, Number(dest) >>> 0];
+    const st = this._ex.mod_knob_state_stride();
+    return this._call(
+      [
+        _aeCall('mod_drag_depth', [...args, Number(depth) || 0]),
+        _aeCall('mod_knob_state', [source | 0], { out: 'ext', mul: st }),
+        _aeCall('mod_depth_text', args, { out: 'text' }),
+      ],
+      { ask: true },
+    ).then((r) => ({
+      slot: r[0],
+      state: _aeKnobStates(r[1].data, st).find((k) => k.dest === args[1]) || null,
+      text: _aeText(r[2].data),
+    }));
+  }
+
+  // Readout of the row from `source` into `dest`; '' until the engine has answered or when there is none.
+  modDepthText(source, dest) {
+    const args = [source | 0, Number(dest) >>> 0];
+    return this._read(`depthText:${args}`, [_aeCall('mod_depth_text', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
+  }
+
+  // One undo step around a drag: mark before the first edit, push once it ends.
+  gestureBegin() {
+    this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
+  }
+
+  gestureEnd() {
+    this._call([_aeCall('hist_push_mark')], { ask: true }).catch(() => {});
   }
 
   // Slot curve blob: [on, rise ms, fall ms, link, delay, delay sync, n, then x, y, tension per point].
@@ -954,6 +1013,102 @@ export class BassSynthAudioEngine {
     let loaded = 0;
     for (let i = 0; i < n; i++) if (this.setContentWavetable(oscs[i], this._fmtBuf(i))) loaded++;
     return loaded;
+  }
+
+  // Asset import (crates/formats/src/assets): one run per import; the engine reads, routes and reports.
+  _assets() {
+    const ex = this._ex;
+    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio engine is not ready');
+    if (!this._assetJob || this._assetJob.ex !== ex) this._assetJob = { ex, job: ex.assets_job_new() };
+    return this._assetJob;
+  }
+
+  _assetBytes(ptr, len) {
+    return new Uint8Array(this._assetJob.ex.memory.buffer, ptr, len).slice();
+  }
+
+  _assetText() {
+    const { ex, job } = this._assetJob;
+    return _aeText(this._assetBytes(ex.assets_text_ptr(job), ex.assets_text_len(job)));
+  }
+
+  _assetPath(text) {
+    const { ex, job } = this._assets();
+    const p = _aeBytes(text).subarray(0, _AE_SIZE.PATH_MAX);
+    new Uint8Array(ex.memory.buffer, ex.assets_job_path(job, p.length), p.length).set(p);
+  }
+
+  // opts: { target: 0 page / 1 wavetable / 2 sample / 3 noise, osc, mode (import mode code), split (samples) }
+  assetsBegin(opts = {}) {
+    const { ex, job } = this._assets();
+    ex.assets_begin(job, opts.target >>> 0, opts.osc >>> 0, opts.mode >>> 0, opts.split >>> 0);
+  }
+
+  assetsWants(path, size) {
+    this._assetPath(path);
+    return !!this._assetJob.ex.assets_wants(this._assetJob.job, size);
+  }
+
+  assetsAdd(bytes, path) {
+    this._assetPath(path);
+    const { ex, job } = this._assetJob;
+    const ptr = ex.assets_job_input(job, bytes.length);
+    if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+    return ex.assets_add(job);
+  }
+
+  // Next item: { info, patch, bytes, bufs } or null when the run is done.
+  assetsNext() {
+    const { ex, job } = this._assets();
+    if (!ex.assets_next(job)) return null;
+    const info = JSON.parse(this._assetText());
+    const patch = _aeText(this._assetBytes(ex.assets_patch_ptr(job), ex.assets_patch_len(job)));
+    const bytes = this._assetBytes(ex.assets_out_ptr(job), ex.assets_out_len(job));
+    const bufs = [];
+    for (let i = 0; ; i++) {
+      const len = ex.assets_buf_len(job, i);
+      if (!len) break;
+      bufs.push(new Float32Array(ex.memory.buffer, ex.assets_buf_ptr(job, i), len).slice());
+    }
+    return { info, patch, bytes, bufs };
+  }
+
+  // Ends the run: { kept, lines } where lines say what was left out.
+  assetsFinish() {
+    const { ex, job } = this._assets();
+    ex.assets_finish(job);
+    return JSON.parse(this._assetText());
+  }
+
+  // The cycle-length field: { samples (0 when invalid), label }.
+  assetsSplitParse(text) {
+    this._assetPath(text);
+    const samples = this._assetJob.ex.assets_split_parse(this._assetJob.job);
+    return { samples, label: samples ? this._assetText() : '' };
+  }
+
+  // Noise oscillator Sample type: chans = [left] or [left, right] Float32Arrays at `rate`.
+  loadNoiseSample(chans, rate) {
+    if (!this._port || !chans || !chans.length || !chans[0].length) return false;
+    const frames = chans[0].length;
+    const two = chans.length > 1 && chans[1].length === frames;
+    const data = new Float32Array(two ? 2 * frames : frames);
+    data.set(chans[0]);
+    if (two) data.set(chans[1], frames);
+    this._call([
+      _aeCall('engine_load_noise_sample', [frames, two ? 2 : 1, Number(rate) || 44100], { put: [{ to: 'pcm', data }] }),
+      _aeCall('engine_pcm_in_free'),
+    ]);
+    return true;
+  }
+
+  // Tuning-file offsets (128 semitone values) or null to clear.
+  setTuning(offsets) {
+    if (!this._port) return false;
+    const data = offsets && offsets.length >= 128 ? Float32Array.from(offsets).subarray(0, 128) : new Float32Array(0);
+    this._call([_aeCall('engine_set_tuning', [data.length], { put: [{ to: 'ext', data }] })]);
+    return true;
   }
 
   // The engine picks the velocity when none is given.

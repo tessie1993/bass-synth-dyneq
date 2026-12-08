@@ -1,6 +1,7 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
 import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './params.js';
+import { userPacks, readUserPcm, onAssetChange, isUserItemId, userItemKind } from './asset-import.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 
@@ -19,6 +20,8 @@ export function createContentLibrary(engine, baseHref) {
   let indexPromise = null;
   let allPromise = null;
   let listed = [];
+  // Imported tables and samples (asset-import.js), listed whether or not the packs are reachable
+  let userListed = [];
   let selecting = 0;
   const slots = [0, 1, 2].map(() => ({
     wt: { id: 0, state: 'none', name: '', token: 0 },
@@ -97,7 +100,26 @@ export function createContentLibrary(engine, baseHref) {
     return allPromise;
   }
 
+  async function refreshUser() {
+    try {
+      userListed = await userPacks();
+    } catch (_) {
+      userListed = [];
+    }
+    return userListed;
+  }
+
   async function resolve(id) {
+    if (isUserItemId(id)) {
+      const find = (packs) => {
+        const pack = packs.find((p) => (p.kind === 'wavetable') === (userItemKind(id) === 'wavetable'));
+        const item = pack && pack.items.find((it) => it.id === id);
+        return item ? { pack, item } : null;
+      };
+      const hit = find(userListed) || find(await refreshUser());
+      if (!hit) throw new _CpError('missing', `Imported item ${id} is no longer on this device`);
+      return hit;
+    }
     const index = await loadIndex();
     const pack = index.packs.find((p) => p.id === Math.floor(id / 1000));
     if (!pack) throw new _CpError('missing', `No pack holds item ${id}`);
@@ -109,6 +131,11 @@ export function createContentLibrary(engine, baseHref) {
 
   async function loadAudio(pack, item) {
     if (audioCache.has(item.id)) return audioCache.get(item.id);
+    if (pack.user) {
+      const r = await readUserPcm(pack.kind === 'wavetable' ? 'wavetable' : 'sample', item.id);
+      if (!r || !r.chans.length) throw new _CpError('missing', `${item.name} is no longer on this device`);
+      return { pcm: r.chans[0], sampleRate: r.rate };
+    }
     const res = await fetchRes(`${pack.slug}/${item.file}`, false);
     let audio;
     try {
@@ -234,7 +261,7 @@ export function createContentLibrary(engine, baseHref) {
   // Factory sources first, then every pack item of that kind ('wavetable' or 'sample', which includes loops)
   function entries(o, kind) {
     const out = factoryEntries(o, kind).map((e) => ({ ...e, pack: { id: 0, slug: 'factory', name: 'Factory', kind } }));
-    listed.forEach((man) => {
+    userListed.concat(listed).forEach((man) => {
       if ((man.kind === 'wavetable') !== (kind === 'wavetable')) return;
       for (let i = 0; i < man.items.length; i++) out.push({ ...man.items[i], pack: man });
     });
@@ -242,6 +269,7 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   async function ensureListed() {
+    await refreshUser();
     const all = await loadAll();
     listed = all.slice().sort((x, y) => x.id - y.id);
   }
@@ -315,6 +343,10 @@ export function createContentLibrary(engine, baseHref) {
     }
   }
 
+  refreshUser().then(notify);
+  onAssetChange((kind) => {
+    if (kind === 'wavetable' || kind === 'sample') refreshUser().then(notify);
+  });
   engine.on('refresh', reconcile);
   engine.on('preset', reconcile);
   // Which source an oscillator plays is an engine read: labels follow its answer
@@ -558,7 +590,8 @@ export function openContentBrowser(lib, engine, o, onClose) {
       render();
     },
     (err) => {
-      loadError = `Packs are unavailable (${err && err.kind === 'missing' ? 'not found' : 'offline'}): only the built-in sources are listed`;
+      loadError = `Packs are unavailable (${err && err.kind === 'missing' ? 'not found' : 'offline'}): only the built-in sources and your imports are listed`;
+      all = lib.entries(o, kind);
       render();
     }
   );

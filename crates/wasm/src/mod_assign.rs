@@ -41,6 +41,15 @@ pub extern "C" fn mod_source_group(source: u32) -> u32 {
     source_group(src(source))
 }
 
+/// Macro a source is (0-based), or -1 when it is not a macro.
+#[no_mangle]
+pub extern "C" fn mod_macro_of(source: u32) -> i32 {
+    match src(source).kind() {
+        SourceKind::Macro(m) => m as i32,
+        _ => -1,
+    }
+}
+
 /// Source a module label carries: `kind` 0 OSC A/B/C (`index` 0..3), 1 SUB, 2 NOISE, 3 FILTER 1/2 (`index` 0..2).
 /// 0 when there is none.
 #[no_mangle]
@@ -150,7 +159,8 @@ pub unsafe extern "C" fn mod_depth_text(ptr: *mut WasmHost, source: u32, dest: u
 /// row's slot or a negative `MatrixError` code (no such row: `Empty`).
 #[no_mangle]
 pub unsafe extern "C" fn mod_depth_reset(ptr: *mut WasmHost, source: u32, dest: u32) -> i32 {
-    let e = &mut (*ptr).engine;
+    let host = &mut *ptr;
+    let e = &mut host.engine;
     if e.mod_find(src(source), dest).is_none() {
         return MatrixError::Empty.code();
     }
@@ -179,14 +189,16 @@ mod tests {
 
     unsafe fn state(e: *mut WasmHost, selected: u32, dest: u32) -> Option<[f32; S]> {
         let n = mod_knob_state(e, selected);
-        (&(*e).ext_pcm)[..n * S]
+        let host = &*e;
+        host.ext_pcm[..n * S]
             .chunks_exact(S)
             .find(|r| r[0] == dest as f32)
             .map(|r| r.try_into().unwrap())
     }
 
     unsafe fn text(e: *mut WasmHost, n: usize) -> String {
-        String::from_utf8_lossy(&(&(*e).text)[..n]).into_owned()
+        let host = &*e;
+        String::from_utf8_lossy(&host.text[..n]).into_owned()
     }
 
     #[test]
@@ -204,6 +216,15 @@ mod tests {
         for s in 1..NUM_MOD_SOURCES as u32 {
             assert!((1..=6).contains(&mod_source_group(s)), "{s}");
         }
+    }
+
+    #[test]
+    fn macros_know_their_index() {
+        assert_eq!(mod_macro_of(MACRO1), 0);
+        assert_eq!(mod_macro_of(ModSource::Macro8 as u32), 7);
+        assert_eq!(mod_macro_of(LFO1), -1);
+        assert_eq!(mod_macro_of(0), -1);
+        assert_eq!(mod_macro_of(9999), -1);
     }
 
     #[test]

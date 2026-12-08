@@ -291,7 +291,7 @@ mod tests {
             row("SEQ_RATE")[1..],
             ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"]
         );
-        assert_eq!(row("SEQ_SHAPE").len(), 20);
+        assert_eq!(row("SEQ_SHAPE").len(), 21);
         assert_eq!(row("SEQ_RANGE_SHAPE").len(), 19);
         let notes = row("NOTE");
         assert_eq!(notes.len(), 129);

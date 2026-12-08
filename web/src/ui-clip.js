@@ -1,4 +1,4 @@
-// CLIP module of the ARP / CLIP page: clip settings, piano roll, velocity lane and 12 clip slots.
+// CLIP module of the ARP / CLIP page: slot rail, piano roll with its toolbar and lanes, clip inspector.
 
 import {
   SEQ_ID,
@@ -11,11 +11,12 @@ import {
 } from './seq-data.js';
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
 import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './params.js';
+import { setAssetHandler } from './asset-import.js';
 
 export function mountClipUi(ctx) {
   const {
     engine, root, reg, gp, sq, sqText, sqState, sqSet, active, slotName, slotOp,
-    save, say, pSel, withArrows, pCheck, pStep, field, pane, op,
+    save, say, pSel, withArrows, pCheck, pStep, field, pane, op, dropIns, slotRail,
     applySlot, bankAction, fillBankSel, showMode,
   } = ctx;
   // Name of the active clip, or "Clip N" for an unnamed slot.
@@ -23,90 +24,71 @@ export function mountClipUi(ctx) {
 
   const clipEl = seqEl('div', 'sq-clip');
   root.appendChild(clipEl);
-  const clipMain = seqEl('div', 'sq-clip-main');
-  clipEl.appendChild(clipMain);
-  const clipSide = seqEl('div', 'sq-clip-side');
-  clipMain.appendChild(clipSide);
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--sq-clip').trim() || '#3ecfa0';
 
-  const cGlobal = pane('GLOBAL', 'sq-pane-cglobal');
+  // slot rail: bank, 12 clip slots, slot actions
   const clipBankSel = seqEl('select', 's2-select sq-sel sq-bank-sel');
   clipBankSel.setAttribute('aria-label', 'Clip bank');
-  cGlobal.body.appendChild(field('BANK', withArrows(clipBankSel), 'sq-wide'));
-  const clipEditAll = seqBtn('s2-toggle is-green sq-edit-all', 'EDIT ALL', 'Apply clip setting edits to all 12 clips');
-  clipEditAll.addEventListener('click', () => {
-    sqSet(SEQ_CLIP, 2, sqState(SEQ_CLIP, 2) ? 0 : 1);
-    syncClipBank();
-    save();
+  const rail = slotRail(SEQ_CLIP, 'Clip', clipBankSel);
+  clipEl.appendChild(rail.el);
+  rail.slots.forEach((sl, i) => {
+    sl.prev = seqEl('canvas', 'sq-slot-prev');
+    sl.prev.width = 96;
+    sl.prev.height = 28;
+    sl.prev.setAttribute('aria-hidden', 'true');
+    sl.pick.appendChild(sl.prev);
+    sl.pick.addEventListener('click', () => {
+      if (i !== active(SEQ_CLIP)) pushClip(i, true);
+    });
+    sl.play.addEventListener('click', () => launchClip(i));
   });
-  cGlobal.body.appendChild(field('EDIT ALL', clipEditAll));
-  clipSide.appendChild(cGlobal.el);
 
-  const cSet = pane('CLIP SETTINGS', 'sq-pane-cset');
-  const clipSel = seqEl('select', 's2-select sq-sel sq-clip-sel');
-  clipSel.setAttribute('aria-label', 'Clip');
-  cSet.body.appendChild(field('CLIP', withArrows(clipSel), 'sq-wide'));
-  cSet.body.appendChild(field('LENGTH', pStep(SEQ_ID.CLIP_LENGTH, 'Clip length in 16ths')));
-  cSet.body.appendChild(field('KB SPAN', pSel(SEQ_ID.CLIP_KB_SPAN, SEQ_KB_SPAN_NAMES, 'Keyboard span')));
-  cSet.body.appendChild(field('TRANS', pStep(SEQ_ID.CLIP_TRANS, 'Clip transpose')));
-  cSet.body.appendChild(field('MODE', pSel(SEQ_ID.CLIP_MODE, SEQ_CLIP_MODE_NAMES, 'Clip play mode')));
-  const timeField = field('TIME', pSel(SEQ_ID.CLIP_TIME, SEQ_CLIP_TIME_NAMES, 'Random slice time'));
-  cSet.body.appendChild(timeField);
-  reg(SEQ_ID.CLIP_MODE, () => timeField.classList.toggle('is-off', !sq('seq_clip_time_used', gp(SEQ_ID.CLIP_MODE))));
-  cSet.body.appendChild(field('RATE', pSel(SEQ_ID.CLIP_RATE, SEQ_CLIP_RATE_NAMES, 'Clip rate')));
-  cSet.body.appendChild(field('FEEL', pSel(SEQ_ID.CLIP_FEEL, SEQ_CLIP_FEEL_NAMES, 'Clip rate feel')));
-  cSet.body.appendChild(field('LOOP START', pStep(SEQ_ID.CLIP_LOOP_START, 'Loop start in 16ths')));
-  cSet.body.appendChild(field('LOOP END', pStep(SEQ_ID.CLIP_LOOP_END, 'Loop end in 16ths')));
-  cSet.body.appendChild(field('OFFSET', pStep(SEQ_ID.CLIP_OFFSET, 'Start offset in 16ths')));
-  cSet.body.appendChild(field('LAUNCH QUANT', pSel(SEQ_ID.CLIP_LAUNCH_QUANT, SEQ_QUANT_NAMES, 'Clip launch quantise')));
-  const cChecks = seqEl('div', 'sq-checks');
-  cChecks.appendChild(pCheck(SEQ_ID.CLIP_RETRIG, 'RETRIG', 'is-green'));
-  cChecks.appendChild(pCheck(SEQ_ID.CLIP_VELO_TRIG, 'VELO TRIG', 'is-green'));
-  cChecks.appendChild(pCheck(SEQ_ID.CLIP_NOTE_GATE, 'NOTE GATE', 'is-green'));
-  cSet.body.appendChild(cChecks);
-  clipSide.appendChild(cSet.el);
-
-  // piano roll
-  const rollWrap = seqEl('div', 'sq-roll-wrap');
-  clipMain.appendChild(rollWrap);
-  const viewBar = seqEl('div', 'sq-rview');
-  rollWrap.appendChild(viewBar);
-  const editViewBtn = seqBtn('sq-rview-btn is-active', 'EDIT', 'Note editor');
-  const createViewBtn = seqBtn('sq-rview-btn', 'CREATE', 'MIDI tools: chords, patterns, randomisers, transforms');
-  viewBar.appendChild(editViewBtn);
-  viewBar.appendChild(createViewBtn);
-  const undoBtn = seqBtn('s2-toggle sq-undo', 'UNDO', 'Undo the last note edit');
-  const redoBtn = seqBtn('s2-toggle sq-redo', 'REDO', 'Redo');
-  viewBar.appendChild(undoBtn);
-  viewBar.appendChild(redoBtn);
-  const countLbl = seqEl('span', 'sq-count');
-  viewBar.appendChild(countLbl);
-
-  const rollBar = seqEl('div', 'sq-roll-bar sq-edit-only');
+  // stage: toolbar, piano roll, lanes
+  const rollWrap = seqEl('div', 'sq-roll-wrap sq-stage');
+  clipEl.appendChild(rollWrap);
+  const rollBar = seqEl('div', 'sq-toolbar');
+  rollBar.setAttribute('role', 'toolbar');
+  rollBar.setAttribute('aria-label', 'Piano roll tools');
   rollWrap.appendChild(rollBar);
-  const toolSeg = seqEl('div', 'sq-seg sq-tools');
+  const group = (cls, label) => {
+    const g = seqEl('div', 'sq-tb-group ' + cls);
+    g.setAttribute('role', 'group');
+    g.setAttribute('aria-label', label);
+    rollBar.appendChild(g);
+    return g;
+  };
+  const toolSeg = group('sq-seg sq-tools', 'Edit tool');
   // in the order of the engine's roll tools
-  const toolBtns = [['draw', 'DRAW', 'Tap to add a note, drag a note to move it, drag its end to resize'], ['select', 'SELECT', 'Drag a box to select notes, then drag them to move or resize'], ['erase', 'ERASE', 'Tap or swipe over notes to delete them']].map(([k, t, title], i) => {
+  const toolBtns = [['draw', 'DRAW', 'Draw: tap to add a note, drag a note to move it, drag its end to resize'], ['select', 'SELECT', 'Select: drag a box around notes, then drag them to move or resize'], ['erase', 'ERASE', 'Erase: tap or swipe over notes to delete them']].map(([k, t, title], i) => {
     const b = seqBtn('sq-seg-btn sq-tool', t, title);
     b.dataset.tool = k;
     b.addEventListener('click', () => setTool(i));
     toolSeg.appendChild(b);
     return b;
   });
-  rollBar.appendChild(toolSeg);
+  const gridGrp = group('sq-tb-grid', 'Grid');
   const gridSel = seqEl('select', 's2-select sq-sel sq-grid-sel');
-  gridSel.setAttribute('aria-label', 'Snap');
+  gridSel.setAttribute('aria-label', 'Grid size');
+  gridSel.title = 'Grid size: notes snap to it';
   sqText('roll_snaps').split('\n').forEach((t) => gridSel.appendChild(seqEl('option', '', t)));
   gridSel.selectedIndex = sq('roll_snap', -1);
-  rollBar.appendChild(gridSel);
+  gridGrp.appendChild(seqEl('span', 's2-micro-lbl sq-tb-lbl', 'GRID'));
+  gridGrp.appendChild(gridSel);
   const delBtn = seqBtn('s2-toggle sq-del', 'DEL', 'Delete the selected notes');
-  rollBar.appendChild(delBtn);
-
-  const rollBar2 = seqEl('div', 'sq-roll-bar sq-roll-nav');
-  rollWrap.appendChild(rollBar2);
+  gridGrp.appendChild(delBtn);
+  const histGrp = group('sq-tb-hist', 'History');
+  const undoBtn = seqBtn('s2-toggle sq-undo', 'UNDO', 'Undo the last note edit');
+  const redoBtn = seqBtn('s2-toggle sq-redo', 'REDO', 'Redo the note edit');
+  histGrp.appendChild(undoBtn);
+  histGrp.appendChild(redoBtn);
+  const countLbl = seqEl('span', 'sq-count');
+  countLbl.title = 'Notes in this clip';
+  rollBar.appendChild(countLbl);
+  const viewGrp = group('sq-tb-view', 'View');
   const zoomBtn = (cls, text, title, fn) => {
     const b = seqBtn('s2-step-btn sq-zoom ' + cls, text, title);
     b.addEventListener('click', fn);
-    rollBar2.appendChild(b);
+    viewGrp.appendChild(b);
     return b;
   };
   zoomBtn('sq-zx-out', 'H−', 'Zoom out in time', () => roll.zoom(1 / 1.5, 1));
@@ -114,31 +96,123 @@ export function mountClipUi(ctx) {
   zoomBtn('sq-zy-out', 'V−', 'Smaller rows', () => roll.zoom(1, 1 / 1.25));
   zoomBtn('sq-zy-in', 'V+', 'Taller rows', () => roll.zoom(1, 1.25));
   const fitBtn = seqBtn('s2-toggle sq-fit', 'FIT', 'Show the whole clip and its notes');
-  rollBar2.appendChild(fitBtn);
+  viewGrp.appendChild(fitBtn);
   const foldBtn = seqBtn('s2-toggle is-green sq-fold', 'FOLD', 'Show only the notes in use');
-  rollBar2.appendChild(foldBtn);
+  foldBtn.setAttribute('aria-pressed', 'false');
+  viewGrp.appendChild(foldBtn);
+  // openers of the inspector where it is a drawer over the roll
+  const panelGrp = group('sq-tb-panels', 'Panels');
+  const setBtn = seqBtn('s2-toggle is-green sq-tb-panel sq-open-settings', 'CLIP', 'Clip settings');
+  const toolsBtn = seqBtn('s2-toggle is-green sq-tb-panel sq-open-tools', 'TOOLS', 'MIDI tools: chords, patterns, randomisers, transforms');
+  panelGrp.appendChild(setBtn);
+  panelGrp.appendChild(toolsBtn);
+
+  const canvasBox = seqEl('div', 'sq-roll-box');
+  rollWrap.appendChild(canvasBox);
+  const canvas = seqEl('canvas', 'sq-roll');
+  canvas.style.touchAction = 'none';
+  canvas.tabIndex = 0;
+  canvas.setAttribute('role', 'application');
+  canvas.setAttribute('aria-label', 'Clip piano roll');
+  canvas.setAttribute('aria-roledescription', 'piano roll');
+  canvasBox.appendChild(canvas);
+  const noteMenu = seqEl('div', 'sq-note-menu');
+  noteMenu.setAttribute('role', 'dialog');
+  noteMenu.setAttribute('aria-label', 'Note');
+  noteMenu.hidden = true;
+  canvasBox.appendChild(noteMenu);
+  // Lane picker under the roll: the engine lists the lanes it can paint below the notes.
+  const lanesEl = seqEl('div', 'sq-lanes sq-clip-lanes');
+  lanesEl.setAttribute('role', 'tablist');
+  lanesEl.setAttribute('aria-label', 'Lane');
+  rollWrap.appendChild(lanesEl);
+
+  // inspector: clip settings and MIDI tools
+  const insp = seqEl('aside', 'sq-insp');
+  insp.setAttribute('aria-label', 'Clip inspector');
+  clipEl.appendChild(insp);
+  const inspTabs = seqEl('div', 'sq-insp-tabs');
+  insp.appendChild(inspTabs);
+  const editViewBtn = seqBtn('sq-insp-tab is-active', 'CLIP', 'Clip settings');
+  const createViewBtn = seqBtn('sq-insp-tab', 'MIDI TOOLS', 'MIDI tools: chords, patterns, randomisers, transforms');
+  const inspClose = seqBtn('s2-toggle sq-insp-close', '✕', 'Close the panel');
+  inspTabs.appendChild(editViewBtn);
+  inspTabs.appendChild(createViewBtn);
+  inspTabs.appendChild(inspClose);
+  const settingsEl = seqEl('div', 'sq-insp-page sq-settings');
+  insp.appendChild(settingsEl);
+
+  const cSet = pane('LIBRARY', 'sq-pane-cset');
+  const clipSel = seqEl('select', 's2-select sq-sel sq-clip-sel');
+  clipSel.setAttribute('aria-label', 'Clip: load, save or reset');
+  cSet.body.appendChild(field('CLIP', withArrows(clipSel), 'sq-wide'));
+  const clipEditAll = seqBtn('s2-toggle is-green sq-edit-all', 'EDIT ALL', 'Apply clip setting edits to all 12 clips');
+  clipEditAll.addEventListener('click', () => {
+    sqSet(SEQ_CLIP, 2, sqState(SEQ_CLIP, 2) ? 0 : 1);
+    syncClipBank();
+    save();
+  });
+  const fileRow = seqEl('div', 'sq-file-row');
+  fileRow.appendChild(clipEditAll);
+  const impBtn = seqBtn('s2-toggle sq-midi-in', 'IMPORT', 'Load a .mid file into this clip');
+  const expBtn = seqBtn('s2-toggle sq-midi-out', 'EXPORT', 'Save this clip as a .mid file');
   const clearBtn = seqBtn('s2-toggle sq-clear', 'CLEAR', 'Erase all notes of this clip');
-  rollBar2.appendChild(clearBtn);
-  const impBtn = seqBtn('s2-toggle sq-midi-in', 'IMPORT MIDI', 'Load a .mid file into this clip');
-  const expBtn = seqBtn('s2-toggle sq-midi-out', 'EXPORT MIDI', 'Save this clip as a .mid file');
-  rollBar2.appendChild(impBtn);
-  rollBar2.appendChild(expBtn);
+  fileRow.appendChild(impBtn);
+  fileRow.appendChild(expBtn);
+  fileRow.appendChild(clearBtn);
+  cSet.body.appendChild(fileRow);
+  settingsEl.appendChild(cSet.el);
   const midiFile = seqEl('input');
   midiFile.type = 'file';
   midiFile.accept = '.mid,.midi,audio/midi';
   midiFile.style.display = 'none';
   midiFile.className = 'sq-midi-file';
+  midiFile.tabIndex = -1;
+  midiFile.setAttribute('aria-hidden', 'true');
   rollWrap.appendChild(midiFile);
-  const canvasBox = seqEl('div', 'sq-roll-box');
-  rollWrap.appendChild(canvasBox);
-  const canvas = seqEl('canvas', 'sq-roll');
-  canvas.style.touchAction = 'none';
-  canvas.setAttribute('role', 'application');
-  canvas.setAttribute('aria-label', 'Clip piano roll');
-  canvasBox.appendChild(canvas);
-  const noteMenu = seqEl('div', 'sq-note-menu');
-  noteMenu.hidden = true;
-  canvasBox.appendChild(noteMenu);
+
+  const cTime = pane('TIMING', 'sq-pane-ctime');
+  cTime.body.appendChild(field('LENGTH', pStep(SEQ_ID.CLIP_LENGTH, 'Clip length in 16ths')));
+  cTime.body.appendChild(field('RATE', pSel(SEQ_ID.CLIP_RATE, SEQ_CLIP_RATE_NAMES, 'Clip rate')));
+  cTime.body.appendChild(field('FEEL', pSel(SEQ_ID.CLIP_FEEL, SEQ_CLIP_FEEL_NAMES, 'Clip rate feel')));
+  cTime.body.appendChild(field('LOOP START', pStep(SEQ_ID.CLIP_LOOP_START, 'Loop start in 16ths')));
+  cTime.body.appendChild(field('LOOP END', pStep(SEQ_ID.CLIP_LOOP_END, 'Loop end in 16ths')));
+  cTime.body.appendChild(field('OFFSET', pStep(SEQ_ID.CLIP_OFFSET, 'Start offset in 16ths')));
+  settingsEl.appendChild(cTime.el);
+
+  const cPlay = pane('PLAYBACK', 'sq-pane-cplay');
+  cPlay.body.appendChild(field('MODE', pSel(SEQ_ID.CLIP_MODE, SEQ_CLIP_MODE_NAMES, 'Clip play mode')));
+  const timeField = field('SLICE', pSel(SEQ_ID.CLIP_TIME, SEQ_CLIP_TIME_NAMES, 'Random slice time'));
+  cPlay.body.appendChild(timeField);
+  reg(SEQ_ID.CLIP_MODE, () => timeField.classList.toggle('is-off', !sq('seq_clip_time_used', gp(SEQ_ID.CLIP_MODE))));
+  cPlay.body.appendChild(field('LAUNCH QUANT', pSel(SEQ_ID.CLIP_LAUNCH_QUANT, SEQ_QUANT_NAMES, 'Clip launch quantise')));
+  cPlay.body.appendChild(pCheck(SEQ_ID.CLIP_RETRIG, 'RETRIG', 'is-green'));
+  settingsEl.appendChild(cPlay.el);
+
+  const cKeys = pane('KEYBOARD', 'sq-pane-ckeys', true);
+  cKeys.body.appendChild(field('KB SPAN', pSel(SEQ_ID.CLIP_KB_SPAN, SEQ_KB_SPAN_NAMES, 'Keyboard span')));
+  cKeys.body.appendChild(field('TRANSPOSE', pStep(SEQ_ID.CLIP_TRANS, 'Clip transpose')));
+  cKeys.body.appendChild(pCheck(SEQ_ID.CLIP_VELO_TRIG, 'VELO TRIG', 'is-green'));
+  cKeys.body.appendChild(pCheck(SEQ_ID.CLIP_NOTE_GATE, 'NOTE GATE', 'is-green'));
+  settingsEl.appendChild(cKeys.el);
+
+  // Engine parameters without a fixed place land in the pane their name points at.
+  const cMore = pane('MORE', 'sq-pane-more', true);
+  settingsEl.appendChild(cMore.el);
+  dropIns('CLIP', [['CLIP_LOOP', cTime], ['CLIP_OFFSET', cTime], ['CLIP_TRIG', cPlay], ['CLIP_LAUNCH', cPlay], ['CLIP_KB', cKeys], ['CLIP_', cMore]], accent);
+
+  const cHelp = pane('GESTURES', 'sq-pane-help', true);
+  const helpList = seqEl('ul', 'sq-hint');
+  [
+    'DRAW: tap to add a note, drag a note to move it, drag its end to resize it.',
+    'SELECT: drag a box, then drag the notes. ERASE: tap or swipe over notes.',
+    'Hold a note for its menu: velocity, length, mute, delete.',
+    'Two fingers: pinch to zoom, drag to scroll. Wheel: scroll, Shift across, Ctrl zoom.',
+    'Drag the ruler to set the clip length; drag in the VEL lane for velocity.',
+    'Keys: arrows move, Shift + arrows octave or length, Delete, Ctrl + A, Ctrl + D, Esc.',
+  ].forEach((t) => helpList.appendChild(seqEl('li', '', t)));
+  cHelp.body.appendChild(helpList);
+  settingsEl.appendChild(cHelp.el);
 
   const coarse = () => (window.matchMedia && window.matchMedia('(pointer: coarse)').matches ? 1 : 0);
   // A piano-roll call (crates/wasm/src/roll.rs) with the canvas size and clip length up to date.
@@ -217,8 +291,37 @@ export function mountClipUi(ctx) {
       true
     );
 
+    // Roll colours come from the page theme (--sq-roll-* in app.css).
+    let pal = null;
+    const theme = () => {
+      const cs = getComputedStyle(canvas);
+      const col = (name, fallback) => cs.getPropertyValue('--sq-roll-' + name).trim() || fallback;
+      pal = {
+        bg: col('bg', '#18242c'),
+        gap: col('gap', '#141d23'),
+        off: col('row-off', '#151f26'),
+        dark: col('row-dark', '#1b2a33'),
+        row: col('row', '#22343e'),
+        keyDark: col('key-dark', '#1a2229'),
+        key: col('key', '#c3d5df'),
+        keyText: col('key-text', '#9fb2bd'),
+        bar: col('bar', '#131b21'),
+        text: col('text', '#9fb6c2'),
+        line: col('line', '210,235,245'),
+        note: col('note', '#2fc7a3'),
+        noteEdge: col('note-edge', '#8ff0d6'),
+        noteText: col('note-text', '#0c1a17'),
+        sel: col('sel', '#f2a33a'),
+        selEdge: col('sel-edge', '#ffd9a0'),
+        muted: col('muted', '#7f8e97'),
+        end: col('end', '#3ecfa0'),
+        play: col('play', '#eefdff'),
+      };
+    };
+
     function draw() {
       if (!canvas.isConnected || canvas.clientWidth === 0) return;
+      if (!pal) theme();
       const v = engine.seqNumsOut(rc('roll_view', playTick));
       if (v.length < 20) return;
       countLbl.textContent = engine.seqText(sq('seq_result', 0));
@@ -238,7 +341,7 @@ export function mountClipUi(ctx) {
       const c = canvas.getContext('2d');
       if (!c) return;
       c.setTransform(bwPx / w, 0, 0, bhPx / h, 0, 0);
-      c.fillStyle = '#18242c';
+      c.fillStyle = pal.bg;
       c.fillRect(0, 0, w, h);
       let o = 20;
       // rows: [y, pitch, 1 black | 2 out of scale | 4 named]
@@ -253,19 +356,19 @@ export function mountClipUi(ctx) {
         const p = v[o + 1];
         const f = v[o + 2];
         if (p < 0) {
-          c.fillStyle = '#141d23';
+          c.fillStyle = pal.gap;
           c.fillRect(0, y, w, rh);
           continue;
         }
         const black = f & 1;
-        c.fillStyle = f & 2 ? '#151f26' : black ? '#1b2a33' : '#22343e';
+        c.fillStyle = f & 2 ? pal.off : black ? pal.dark : pal.row;
         c.fillRect(keysW, y, gw, rh);
         c.fillStyle = 'rgba(0,0,0,0.28)';
         c.fillRect(keysW, y + rh - 1, gw, 1);
-        c.fillStyle = black ? '#1a2229' : '#c3d5df';
+        c.fillStyle = black ? pal.keyDark : pal.key;
         c.fillRect(0, y, keysW - 1, rh - 1);
         if (f & 4) {
-          c.fillStyle = black ? '#9fb2bd' : '#1a2229';
+          c.fillStyle = black ? pal.keyText : pal.keyDark;
           c.fillText(noteName(p), 3, y + rh / 2 + 0.5);
         }
       }
@@ -277,7 +380,7 @@ export function mountClipUi(ctx) {
       c.clip();
       for (let i = 0; i < nLines; i++, o += 2) {
         const kind = v[o + 1];
-        c.strokeStyle = kind === 2 ? 'rgba(210,235,245,0.4)' : kind ? 'rgba(210,235,245,0.22)' : 'rgba(210,235,245,0.08)';
+        c.strokeStyle = `rgba(${pal.line},${kind === 2 ? 0.4 : kind ? 0.22 : 0.08})`;
         c.beginPath();
         c.moveTo(v[o], kind ? 0 : rulerH);
         c.lineTo(v[o], h - velH);
@@ -289,13 +392,13 @@ export function mountClipUi(ctx) {
       }
       c.restore();
       // ruler labels: [x, bar, beat or 0]
-      c.fillStyle = '#131b21';
+      c.fillStyle = pal.bar;
       c.fillRect(0, 0, w, rulerH);
-      c.fillStyle = '#9fb6c2';
+      c.fillStyle = pal.text;
       c.font = '10px sans-serif';
       c.textBaseline = 'alphabetic';
       for (let i = 0; i < nLabels; i++, o += 3) c.fillText(v[o + 2] ? `${v[o + 1]}.${v[o + 2]}` : String(v[o + 1]), v[o], 15);
-      c.fillStyle = '#3ecfa0';
+      c.fillStyle = pal.end;
       c.beginPath();
       c.moveTo(xEnd, 3);
       c.lineTo(xEnd - 10, 3);
@@ -316,38 +419,40 @@ export function mountClipUi(ctx) {
         const on = f & 1;
         const muted = f & 2;
         c.globalAlpha = v[o + 4];
-        c.fillStyle = on ? '#f2a33a' : '#2fc7a3';
+        c.fillStyle = on ? pal.sel : pal.note;
         if (!muted) c.fillRect(x, y + 1, wN, rh - 2);
         c.globalAlpha = 1;
-        c.strokeStyle = muted ? '#7f8e97' : on ? '#ffd9a0' : '#8ff0d6';
+        c.strokeStyle = muted ? pal.muted : on ? pal.selEdge : pal.noteEdge;
         c.lineWidth = on ? 2 : 1;
         c.strokeRect(x + 0.5, y + 1.5, wN - 1, rh - 3);
         c.lineWidth = 1;
         if (on) {
-          c.fillStyle = '#ffd9a0';
+          c.fillStyle = pal.selEdge;
           const hx = x + wN - 5;
           c.fillRect(hx, y + 4, 2, rh - 8);
           c.fillRect(hx + 3, y + 4, 2, rh - 8);
         }
         if (f & 4) {
-          c.fillStyle = '#0c1a17';
+          c.fillStyle = pal.noteText;
           c.fillText(noteName(v[o + 3]), x + 3, y + rh / 2 + 0.5);
         }
       }
       if (hasBox) {
-        c.fillStyle = 'rgba(242,163,58,0.15)';
-        c.strokeStyle = '#f2a33a';
+        c.globalAlpha = 0.15;
+        c.fillStyle = pal.sel;
+        c.strokeStyle = pal.sel;
         c.fillRect(bx, by, bw, bh);
+        c.globalAlpha = 1;
         c.strokeRect(bx + 0.5, by + 0.5, bw, bh);
       }
       c.restore();
       // velocity lane: [x, height, stem width, selected]
       const vy = h - velH;
-      c.fillStyle = '#131b21';
+      c.fillStyle = pal.bar;
       c.fillRect(0, vy, w, velH);
-      c.fillStyle = '#9fb6c2';
+      c.fillStyle = pal.text;
       c.fillText('VEL', 6, vy + 14);
-      c.strokeStyle = 'rgba(210,235,245,0.2)';
+      c.strokeStyle = `rgba(${pal.line},0.2)`;
       c.beginPath();
       c.moveTo(0, vy + 0.5);
       c.lineTo(w, vy + 0.5);
@@ -359,7 +464,7 @@ export function mountClipUi(ctx) {
       for (let i = 0; i < nVel; i++, o += 4) {
         const x = v[o];
         const top = h - 3 - v[o + 1];
-        c.strokeStyle = v[o + 3] ? '#f2a33a' : '#2fc7a3';
+        c.strokeStyle = v[o + 3] ? pal.sel : pal.note;
         c.fillStyle = c.strokeStyle;
         c.lineWidth = 2;
         c.beginPath();
@@ -374,7 +479,7 @@ export function mountClipUi(ctx) {
       c.lineWidth = 1;
       c.restore();
       if (playX >= 0) {
-        c.strokeStyle = '#eefdff';
+        c.strokeStyle = pal.play;
         c.beginPath();
         c.moveTo(playX, 0);
         c.lineTo(playX, h);
@@ -506,6 +611,36 @@ export function mountClipUi(ctx) {
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Keys on the focused roll map to engine edit operations (roll_key in crates/wasm/src/roll.rs).
+    const KEY = { all: 0, none: 1, earlier: 2, later: 3, up: 4, down: 5, octUp: 6, octDown: 7, shorter: 8, longer: 9, duplicate: 10 };
+    canvas.addEventListener('keydown', (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      let op = -1;
+      if (mod && k === 'z') stepHistory(e.shiftKey ? 2 : 1);
+      else if (mod && k === 'y') stepHistory(2);
+      else if (mod && k === 'a') op = KEY.all;
+      else if (mod && k === 'd') op = KEY.duplicate;
+      else if (mod || e.altKey) return;
+      else if (k === 'Escape') {
+        if (noteMenu.hidden) op = KEY.none;
+        else closeMenu();
+      } else if (k === 'Delete' || k === 'Backspace') {
+        if (sq('roll_edit', 0)) commitEdit();
+      } else if (k === 'ArrowLeft') op = e.shiftKey ? KEY.shorter : KEY.earlier;
+      else if (k === 'ArrowRight') op = e.shiftKey ? KEY.longer : KEY.later;
+      else if (k === 'ArrowUp') op = e.shiftKey ? KEY.octUp : KEY.up;
+      else if (k === 'ArrowDown') op = e.shiftKey ? KEY.octDown : KEY.down;
+      else if (k === '1' || k === '2' || k === '3') setTool(Number(k) - 1);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (op >= 0) {
+        const r = rc('roll_key', op);
+        if (r > 1) commitEdit();
+      }
+      draw();
+    });
     canvas.addEventListener(
       'wheel',
       (e) => {
@@ -519,6 +654,7 @@ export function mountClipUi(ctx) {
     return {
       draw,
       closeMenu,
+      theme,
       fit: (full) => {
         rc('roll_fit', full ? 1 : 0, coarse());
         draw();
@@ -559,8 +695,9 @@ export function mountClipUi(ctx) {
 
   // ----- CREATE: MIDI tools, listed and run by the engine (crates/dsp/src/tool_table.rs) -----
   const createEl = seqEl('div', 'sq-create');
+  createEl.className = 'sq-insp-page sq-create';
   createEl.hidden = true;
-  rollWrap.insertBefore(createEl, rollBar);
+  insp.appendChild(createEl);
   const mtRow1 = seqEl('div', 'sq-mt-row');
   createEl.appendChild(mtRow1);
   const optionList = (sel, names) =>
@@ -694,17 +831,83 @@ export function mountClipUi(ctx) {
   function setView(v) {
     const create = v === 'create';
     rollWrap.dataset.view = create ? 'create' : 'edit';
+    insp.dataset.page = create ? 'tools' : 'settings';
     createEl.hidden = !create;
-    rollBar.hidden = create;
-    editViewBtn.classList.toggle('is-active', !create);
-    createViewBtn.classList.toggle('is-active', create);
+    settingsEl.hidden = create;
+    [[editViewBtn, !create], [createViewBtn, create]].forEach(([b, on]) => {
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    syncDrawer();
     if (!create) mtKeep();
     syncMt();
     roll.closeMenu();
     roll.draw();
   }
+  // Where the inspector is a drawer over the roll, the toolbar opens it and Escape or its ✕ closes it.
+  let drawer = false;
+  function syncDrawer() {
+    const page = rollWrap.dataset.view === 'create' ? 'tools' : 'settings';
+    clipEl.dataset.insp = drawer ? page : '';
+    [[setBtn, 'settings'], [toolsBtn, 'tools']].forEach(([b, k]) => {
+      const on = drawer && page === k;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-expanded', on ? 'true' : 'false');
+    });
+  }
+  function openDrawer(page) {
+    const want = page === 'tools' ? 'create' : 'edit';
+    const same = drawer && rollWrap.dataset.view === want;
+    drawer = !same;
+    setView(drawer ? want : 'edit');
+    if (drawer) (page === 'tools' ? createViewBtn : editViewBtn).focus({ preventScroll: true });
+    requestAnimationFrame(() => roll.draw());
+  }
+  const closeDrawer = () => {
+    if (!drawer) return;
+    const back = rollWrap.dataset.view === 'create' ? toolsBtn : setBtn;
+    drawer = false;
+    setView('edit');
+    back.focus({ preventScroll: true });
+  };
+  setBtn.addEventListener('click', () => openDrawer('settings'));
+  toolsBtn.addEventListener('click', () => openDrawer('tools'));
+  inspClose.addEventListener('click', closeDrawer);
+  insp.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !drawer) return;
+    e.stopPropagation();
+    closeDrawer();
+  });
+  inspTabs.setAttribute('role', 'tablist');
+  editViewBtn.setAttribute('role', 'tab');
+  createViewBtn.setAttribute('role', 'tab');
   editViewBtn.addEventListener('click', () => setView('edit'));
   createViewBtn.addEventListener('click', () => setView('create'));
+  rollWrap.dataset.view = 'edit';
+  insp.dataset.page = 'settings';
+  syncDrawer();
+
+  // Lanes the engine can paint under the notes ("id<TAB>name" per line); the picker stays away while there is one.
+  function fillLanes() {
+    const lanes = sqText('roll_lanes').split('\n').filter(Boolean).map((l) => l.split('\t'));
+    lanesEl.innerHTML = '';
+    lanesEl.hidden = lanes.length < 2;
+    const cur = sq('roll_lane', -1);
+    lanes.forEach(([id, name]) => {
+      const b = seqBtn('sq-lane-tab', name.toUpperCase(), `${name} lane`);
+      const on = Number(id) === cur;
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.classList.toggle('is-active', on);
+      b.addEventListener('click', () => {
+        sq('roll_lane', Number(id));
+        fillLanes();
+        roll.draw();
+      });
+      lanesEl.appendChild(b);
+    });
+  }
+  fillLanes();
   sq('mt_seed', 2, Math.random());
   buildParams();
   setTool(sq('roll_tool', -1));
@@ -744,6 +947,8 @@ export function mountClipUi(ctx) {
     save();
     say(`Imported ${n} notes` + (dropped ? `, ${dropped} beyond 4 bars / ${SEQ_ID.CLIP_NOTES} notes left out` : ''));
   }
+  // A MIDI file dropped on the page or picked with the other imports lands in the selected clip
+  setAssetHandler('midi', (bytes, name) => importMidi(bytes.buffer, name));
   expBtn.addEventListener('click', exportMidi);
   impBtn.addEventListener('click', () => midiFile.click());
   midiFile.addEventListener('change', () => {
@@ -755,29 +960,6 @@ export function mountClipUi(ctx) {
     midiFile.value = '';
   });
 
-  // clip slots
-  const clipSlotsEl = seqEl('div', 'sq-slots sq-clip-slots');
-  clipEl.appendChild(clipSlotsEl);
-  const clipSlotEls = [];
-  for (let i = 0; i < SEQ_ID.SLOTS; i++) {
-    const s = seqEl('div', 'sq-slot');
-    const pick = seqBtn('sq-slot-main', '', `Clip slot ${i + 1}`);
-    const name = seqEl('span', 'sq-slot-name');
-    const prev = seqEl('canvas', 'sq-slot-prev');
-    prev.width = 96;
-    prev.height = 28;
-    pick.appendChild(name);
-    pick.appendChild(prev);
-    const play = seqBtn('sq-slot-play', '▶', `Play clip slot ${i + 1}`);
-    pick.addEventListener('click', () => {
-      if (i !== active(SEQ_CLIP)) pushClip(i, true);
-    });
-    play.addEventListener('click', () => launchClip(i));
-    s.appendChild(pick);
-    s.appendChild(play);
-    clipSlotsEl.appendChild(s);
-    clipSlotEls.push({ el: s, name, prev, play });
-  }
   function launchClip(i) {
     engine.ensureRunning().catch(() => {});
     const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
@@ -789,8 +971,7 @@ export function mountClipUi(ctx) {
     if (gp(SEQ_ID.CLIP_ON) < 0.5) engine.setParam(SEQ_ID.CLIP_ON, 1, false);
     if (!playing) engine.setParam(SEQ_ID.CLIP_PLAY, 1, false);
   }
-  const clipOps = seqEl('div', 'sq-ops');
-  clipEl.appendChild(clipOps);
+  const clipOps = rail.ops;
   op(clipOps, 'RENAME', 'Rename this clip', () => {
     const txt = window.prompt('Clip name', clipTitle());
     if (txt == null) return;
@@ -810,7 +991,6 @@ export function mountClipUi(ctx) {
     slotOp(SEQ_CLIP, 3);
     pushClip(active(SEQ_CLIP), true);
   });
-  clipOps.appendChild(seqEl('span', 'sq-hint', 'DRAW: tap to add, drag a note to move, drag its end to resize, hold a note for its menu. SELECT: drag a box. Two fingers: pinch to zoom, drag to scroll. Drag the ruler to set the length.'));
 
   let libCache = null;
   const clipLibrary = () => {
@@ -893,7 +1073,7 @@ export function mountClipUi(ctx) {
     if (!c) return;
     c.clearRect(0, 0, cv.width, cv.height);
     const bars = engine.seqNumsOut(3 * sq('roll_preview', slot, cv.width, cv.height));
-    c.fillStyle = '#2fc7a3';
+    c.fillStyle = getComputedStyle(cv).color;
     for (let o = 0; o < bars.length; o += 3) c.fillRect(bars[o], bars[o + 1], bars[o + 2], 3);
   }
   function syncClipBank() {
@@ -904,13 +1084,13 @@ export function mountClipUi(ctx) {
     clipEditAll.setAttribute('aria-pressed', all ? 'true' : 'false');
     const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
     const a = active(SEQ_CLIP);
-    clipSlotEls.forEach((el, i) => {
-      el.name.textContent = slotName(SEQ_CLIP, i) || String(i + 1);
-      el.el.classList.toggle('is-active', i === a);
-      el.el.classList.toggle('is-playing', playing && i === a);
-      el.play.textContent = playing && i === a ? '■' : '▶';
-      drawSlotPreview(el.prev, i);
+    rail.slots.forEach((sl, i) => {
+      const name = slotName(SEQ_CLIP, i);
+      sl.name.textContent = name || `Clip ${i + 1}`;
+      sl.el.classList.toggle('is-unnamed', !name);
+      drawSlotPreview(sl.prev, i);
     });
+    rail.mark(a, playing);
     roll.draw();
   }
   reg(SEQ_ID.CLIP_PLAY, syncClipBank);
@@ -925,6 +1105,7 @@ export function mountClipUi(ctx) {
 
   const applyDensity = () => {
     sq('roll_density', coarse());
+    roll.theme();
     roll.draw();
   };
   window.addEventListener('resize', applyDensity);

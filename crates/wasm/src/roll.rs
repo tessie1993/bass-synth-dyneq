@@ -97,6 +97,13 @@ pub unsafe extern "C" fn roll_edit(h: *mut SeqHost, op: u32) -> u32 {
     (if op == 0 { r.delete_selected() } else { r.clear() }) as u32
 }
 
+/// Keyboard edit of the selection (`Roll::key_op`): 0 nothing, 1 selection changed, 2 notes changed.
+#[no_mangle]
+pub unsafe extern "C" fn roll_key(h: *mut SeqHost, op: u32) -> u32 {
+    let h = &mut *h;
+    h.roll.roll.key_op(op)
+}
+
 /// Display list (`Roll::view`) into nums with the playhead at tick `play` (negative: none); the note
 /// count readout goes to bytes and its length to res[0].
 #[no_mangle]

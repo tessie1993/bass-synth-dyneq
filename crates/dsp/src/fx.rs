@@ -12,10 +12,14 @@ use std::f32::consts::{PI, TAU};
 
 pub mod curve;
 pub mod delay_line;
+pub mod dynamics;
+pub mod mix;
 pub mod oversample;
 pub mod reverb;
+pub mod sync;
 
 use delay_line::DelayLine;
+use mix::dry_wet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -103,9 +107,9 @@ pub const X2_REV_DECAY: usize = 114;
 pub const X2_EQ: usize = 116;
 pub const X2_FLT: usize = 126;
 pub const X2_UTL: usize = 136;
-/// Reverb pre-delay BPM sync, division (`PRE_DELAY_BEATS`).
+/// Reverb pre-delay BPM sync, division (`sync::SYNC_BEATS`).
 pub const X2_REV_SYNC: usize = 150;
-/// Chorus / flanger / phaser rate BPM sync and division (`MOD_SYNC_BEATS`), pairs from 152.
+/// Chorus / flanger / phaser rate BPM sync and division (`sync::SYNC_BEATS`), pairs from 152.
 pub const X2_MOD_SYNC: usize = 152;
 /// Chorus / flanger / phaser swing of the synced rate.
 pub const X2_SWING: usize = 158;
@@ -115,15 +119,30 @@ pub const X2_FLT_KEYTRK: usize = 162;
 pub const X2_COMP_COMP: usize = 163;
 /// Bypass every module of MAIN, BUS 1, BUS 2.
 pub const X2_BUS_BYPASS: usize = 164;
-pub const PRE_DELAY_BEATS: [f32; 6] = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0];
-pub const MOD_SYNC_BEATS: [f32; 7] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
+/// Compressor mode (classic, modern, limiter) and the knee width in dB of the modern mode.
+pub const X2_COMP_MODE: usize = 167;
+pub const X2_COMP_KNEE: usize = 168;
+/// Multiband mode (classic, modern), then threshold dB, downward ratio and upward ratio of the modern mode.
+pub const X2_OTT_MODE: usize = 170;
+pub const X2_OTT_THR: usize = 171;
+pub const X2_OTT_DOWN: usize = 172;
+pub const X2_OTT_UP: usize = 173;
+/// Revision of the stored FX values: below 1 the mixes follow the old laws (`mix`), below 2 the
+/// divisions index the old lists (`sync`). Patches without it are revision 0.
+pub const X2_FX_REV: usize = 174;
+pub const FX_REV: f32 = 2.0;
+/// Span the matrix moves the compressor threshold by at full depth: its range before it reached -120 dB.
+pub const COMP_THR_MOD_SPAN: f32 = 60.0;
+const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
+pub const PRE_DELAY_BEATS: [f32; 20] = sync::SYNC_BEATS;
+pub const MOD_SYNC_BEATS: [f32; 20] = sync::SYNC_BEATS;
 const REV_PRE_MAX_S: f32 = 1.0;
 
 /// LFO phase of a tempo-synced rate locked to the song clock; `swing` 0..1 lengthens every
 /// first cycle of a pair (up to 3:1) and shortens the second.
 #[inline(always)]
 pub fn synced_phase(beats: f64, div: f32, swing: f32) -> f32 {
-    let cyc = MOD_SYNC_BEATS[(div.max(0.0) as usize).min(MOD_SYNC_BEATS.len() - 1)] as f64;
+    let cyc = sync::sync_beats(div) as f64;
     let pp = (beats / cyc).rem_euclid(2.0) as f32;
     let s = swing.clamp(0.0, 1.0) * 0.5;
     let ph = if pp < 1.0 + s {
@@ -171,8 +190,8 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_DLY + 2] = (0.5, 2.0, 1.0);
     t[X2_DLY + 3] = (0.5, 2.0, 0.75);
     t[X2_DLY + 4] = (20.0, 900.0, 250.0);
-    t[X2_DLY + 6] = (0.0, 5.0, 2.0);
-    t[X2_DLY + 7] = (0.0, 5.0, 2.0);
+    t[X2_DLY + 6] = (0.0, sync::SYNC_LAST, sync::DIV_EIGHTH);
+    t[X2_DLY + 7] = (0.0, sync::SYNC_LAST, sync::DIV_EIGHTH);
     t[X2_DLY + 8] = (40.0, 12000.0, 700.0);
     t[X2_DLY + 9] = (0.0, 1.0, 0.2);
     // Chorus: delay 1 ms, delay 2 ms, feedback, low pass Hz
@@ -206,32 +225,60 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_UTL + 6] = (0.0, 2.0, 1.0);
     t[X2_UTL + 7] = (-1.0, 1.0, 0.0);
     t[X2_UTL + 8] = (0.0, 1.0, 1.0);
-    t[X2_REV_SYNC + 1] = (0.0, 5.0, 3.0);
+    t[X2_REV_SYNC + 1] = (0.0, sync::SYNC_LAST, sync::DIV_EIGHTH);
+    t[X2_COMP_MODE] = (0.0, 2.0, 0.0);
+    t[X2_COMP_KNEE] = (0.0, 24.0, 6.0);
+    t[X2_OTT_MODE] = (0.0, 1.0, 0.0);
+    t[X2_OTT_THR] = (-60.0, 0.0, -24.0);
+    t[X2_OTT_DOWN] = (1.0, 20.0, 4.0);
+    t[X2_OTT_UP] = (1.0, 10.0, 2.0);
+    t[X2_FX_REV] = (0.0, FX_REV, FX_REV);
     let mut k = 0;
     while k < 3 {
-        t[X2_MOD_SYNC + 2 * k + 1] = (0.0, 6.0, 3.0);
+        t[X2_MOD_SYNC + 2 * k + 1] = (0.0, sync::SYNC_LAST, sync::DIV_HALF);
         k += 1;
     }
     t
 }
 
+/// FX knobs the engine ramps sample by sample (its knob smoother bank) so a move or an automation
+/// step never zippers: every mix, send and level first, then drives, depths, feedbacks, gains,
+/// frequencies, Q, widths and pans. Delay and pre-delay times are left out: the delay glides on
+/// its own and a ramped pre-delay would pitch the reverb.
+pub const SMOOTHED_KNOBS: [u32; 63] = [
+    273, 276, 279, 286, 1443, 1449, 1454, 1459, 1483, 2058, 2059, 2060, 2061, 2062, 281, 2132, 2144, 272, 277, 278,
+    285, 1442, 1447, 1448, 1452, 1453, 1456, 1457, 1458, 1461, 1465, 1471, 1472, 1473, 1474, 1475, 1476, 1477, 1481,
+    1482, 2071, 2072, 2073, 2082, 2083, 2084, 2094, 2095, 2100, 2101, 2104, 2107, 2108, 2110, 2111, 2127, 2128, 2129,
+    2130, 2138, 2139, 2142, 2143,
+];
+
+/// The smoothed knobs in Hz, which ramp in equal ratios.
+pub fn smoothed_knob_is_hz(id: u32) -> bool {
+    matches!(id, 1472 | 1474 | 1477 | 2072 | 2094 | 2101 | 2107 | 2127 | 2138 | 2139)
+}
+
+/// Top of the free rate of the chorus, flanger and phaser.
+pub const RATE_MAX_HZ: f32 = 20.0;
+/// Rate ceilings before they reached `RATE_MAX_HZ`: a full matrix offset still spans their old log range.
+const RATE_MOD_TOP_HZ: [(u32, f32); 3] = [(1441, 8.0), (1446, 5.0), (1451, 8.0)];
+
 /// Extended FX params (ids 1440 + index): (min, max, default, modulatable).
 pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     // Chorus: on, rate Hz, depth, mix
     (0.0, 1.0, 0.0, false),
-    (0.05, 8.0, 0.8, true),
+    (0.05, RATE_MAX_HZ, 0.8, true),
     (0.0, 1.0, 0.4, true),
     (0.0, 1.0, 0.4, true),
     (0.0, 1.0, 0.0, false),
     // Flanger: on, rate Hz, depth, feedback, mix
     (0.0, 1.0, 0.0, false),
-    (0.02, 5.0, 0.25, true),
+    (0.02, RATE_MAX_HZ, 0.25, true),
     (0.0, 1.0, 0.6, true),
     (-0.95, 0.95, 0.5, true),
     (0.0, 1.0, 0.5, true),
     // Phaser: on, rate Hz, depth, feedback, mix
     (0.0, 1.0, 0.0, false),
-    (0.02, 8.0, 0.4, true),
+    (0.02, RATE_MAX_HZ, 0.4, true),
     (0.0, 1.0, 0.7, true),
     (0.0, 0.95, 0.5, true),
     (0.0, 1.0, 0.5, true),
@@ -243,7 +290,7 @@ pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     (0.0, 1.0, 0.2, true),
     // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB, then 4 unused
     (0.0, 1.0, 0.0, false),
-    (-60.0, 0.0, -18.0, true),
+    (-120.0, 0.0, -18.0, true),
     (1.0, 20.0, 4.0, true),
     (0.1, 200.0, 10.0, true),
     (5.0, 1000.0, 120.0, true),
@@ -271,8 +318,8 @@ pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     (0.0, 1.0, 0.0, false),
 ];
 
-/// How the matrix drives a continuous FX param: an offset of 1.0 moves it by `span`
-/// (or across the whole range in log space), clamped to `min..=max`.
+/// How the matrix drives a continuous FX param: an offset of 1.0 moves it by `span`, or in log
+/// space by `span` nepers (the whole range unless stated), clamped to `min..=max`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FxModSpec {
     pub min: f32,
@@ -295,7 +342,7 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
         Some(FxModSpec {
             min,
             max,
-            span: max - min,
+            span: (max / min).ln(),
             log: true,
         })
     };
@@ -315,7 +362,22 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
             let (min, max, _, on) = FX_EXT[(id - 1440) as usize];
             match (on, id) {
                 (false, _) => None,
-                (_, 1441 | 1446 | 1451 | 1463 | 1464 | 1472 | 1474 | 1477) => log(min, max),
+                (_, 1461) => Some(FxModSpec {
+                    min,
+                    max,
+                    span: COMP_THR_MOD_SPAN,
+                    log: false,
+                }),
+                (_, 1441 | 1446 | 1451) => {
+                    let top = RATE_MOD_TOP_HZ.iter().find(|r| r.0 == id).map_or(max, |r| r.1);
+                    Some(FxModSpec {
+                        min,
+                        max,
+                        span: (top / min).ln(),
+                        log: true,
+                    })
+                }
+                (_, 1463 | 1464 | 1472 | 1474 | 1477) => log(min, max),
                 _ => lin(min, max),
             }
         }
@@ -328,7 +390,7 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
             let i = (id - 2000) as usize;
             let (min, max, _) = FX2[i];
             match i {
-                72 | 73 | 80 | 81 | 94 | 101 | 107 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
+                72 | 73 | 80 | 81 | 94 | 101 | 107 | 114 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
                 16..=28
                 | 58..=62
                 | 71
@@ -343,7 +405,9 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 | 128..=130
                 | 132
                 | 142..=144
-                | 158..=162 => lin(min, max),
+                | 158..=162
+                | 168
+                | 171..=173 => lin(min, max),
                 _ => None,
             }
         }
@@ -607,9 +671,8 @@ impl FxParams {
             lo = 26.0;
         }
         *v = if s.log {
-            let r = (s.max / s.min).ln();
-            let t = ((base.max(s.min) / s.min).ln() / r + off).clamp(0.0, 1.0);
-            (s.min * (t * r).exp()).max(lo)
+            let t = ((base.max(s.min) / s.min).ln() + off * s.span).clamp(0.0, (s.max / s.min).ln());
+            (s.min * t.exp()).max(lo)
         } else {
             (base + off * s.span).clamp(lo, s.max)
         };
@@ -689,7 +752,8 @@ impl FxParams {
 
     fn module_enabled(&self, m: u8) -> bool {
         match m {
-            M_DIST => self.dist_enabled && (self.dist_mix > 1e-4 || self.kept(m)),
+            // the oversampler's latency must not come and go with the mix: at zero it still delays the dry
+            M_DIST => self.dist_enabled,
             M_HYPER => self.hyper_enabled && (self.hyper_mix > 1e-4 || self.dim_mix > 1e-4 || self.kept(m)),
             M_OTT => self.ott_enabled && (self.ott_depth > 1e-4 || self.kept(m)),
             M_DELAY => self.delay_enabled && (self.delay_mix > 1e-4 || self.kept(m)),
@@ -940,7 +1004,7 @@ fn lp_coeff(hz: f32, sr: f32) -> f32 {
     (1.0 - (-TAU * hz / sr).exp()).clamp(0.0005, 0.99)
 }
 
-pub const DELAY_DIV_BEATS: [f32; 6] = [0.125, 0.25, 0.5, 1.0, 2.0, 4.0];
+pub const DELAY_DIV_BEATS: [f32; 20] = sync::SYNC_BEATS;
 const PHASER_MAX_POLES: usize = 12;
 
 pub struct FxRack {
@@ -994,6 +1058,16 @@ pub struct FxRack {
     rev_space: reverb::SpaceReverb,
     comp_env_db: f32,
     comp_gr_db: f32,
+    comp_dyn: dynamics::Compressor,
+    comp_lim: dynamics::Limiter,
+    comp_lin: [Cached; 2],
+    comp_mode: u8,
+    mb_xo: dynamics::Crossover3,
+    mb_dyn: [dynamics::BandDyn; 3],
+    mb_key_xo: dynamics::Crossover3,
+    mb_key_dyn: [dynamics::BandDyn; 3],
+    mb_co: [Cached; 2],
+    mb_mode: u8,
     eq: [Biquad; 3],
     eq_key: [f32; 11],
     hilbert: [Hilbert; 2],
@@ -1085,6 +1159,16 @@ impl FxRack {
             rev_space: reverb::SpaceReverb::new(sr),
             comp_env_db: -90.0,
             comp_gr_db: 0.0,
+            comp_dyn: dynamics::Compressor::NEW,
+            comp_lim: dynamics::Limiter::new(sr),
+            comp_lin: [Cached::NEW; 2],
+            comp_mode: 0,
+            mb_xo: dynamics::Crossover3::NEW,
+            mb_dyn: [dynamics::BandDyn::NEW; 3],
+            mb_key_xo: dynamics::Crossover3::NEW,
+            mb_key_dyn: [dynamics::BandDyn::NEW; 3],
+            mb_co: [Cached::NEW; 2],
+            mb_mode: 0,
             eq: [Biquad::default(); 3],
             eq_key: [f32::NAN; 11],
             hilbert: [Hilbert::default(); 2],
@@ -1150,6 +1234,9 @@ impl FxRack {
         self.rev_lp = [0.0; 2];
         self.comp_env_db = -90.0;
         self.comp_gr_db = 0.0;
+        self.comp_dyn.clear();
+        self.comp_lim.clear();
+        self.clear_multiband();
         for b in &mut self.eq {
             b.z = [[0.0; 2]; 2];
         }
@@ -1418,10 +1505,7 @@ impl FxRack {
         if fmode == 2 {
             (wet_l, wet_r) = self.dist_filter(wet_l, wet_r, p);
         }
-        (
-            dry_l * (1.0 - p.dist_mix) + wet_l * p.dist_mix,
-            dry_r * (1.0 - p.dist_mix) + wet_r * p.dist_mix,
-        )
+        (dry_wet(dry_l, wet_l, p.dist_mix), dry_wet(dry_r, wet_r, p.dist_mix))
     }
 
     fn fx_hyper(&mut self, mut l: f32, mut r: f32, p: &FxParams) -> (f32, f32) {
@@ -1457,8 +1541,8 @@ impl FxRack {
                 h_l *= norm;
                 h_r *= norm;
             }
-            l = l * (1.0 - p.hyper_mix * 0.5) + h_l * (p.hyper_mix * 0.65);
-            r = r * (1.0 - p.hyper_mix * 0.5) + h_r * (p.hyper_mix * 0.65);
+            l = dry_wet(l, h_l, p.hyper_mix);
+            r = dry_wet(r, h_r, p.hyper_mix);
         }
 
         if p.dim_mix > 1e-4 {
@@ -1482,6 +1566,14 @@ impl FxRack {
     /// split at the same crossovers, blended in by `mix`.
     #[inline(always)]
     fn ott_core(&mut self, l: f32, r: f32, p: &FxParams, key: Option<(crate::sidechain::Key, f32)>) -> (f32, f32) {
+        let mode = (p.x2[X2_OTT_MODE] >= 0.5) as u8;
+        if mode != self.mb_mode {
+            self.mb_mode = mode;
+            self.clear_multiband();
+        }
+        if mode == 1 {
+            return self.ott_modern(l, r, p, key);
+        }
         let sr = self.sample_rate;
         let g_lo = self.ott_co[0].get(p.x2[X2_OTT], |f| lp_coeff(f, sr)).min(0.5);
         let g_hi = self.ott_co[1].get(p.x2[X2_OTT + 1], |f| lp_coeff(f, sr)).min(0.5);
@@ -1495,7 +1587,7 @@ impl FxRack {
 
         let att = ms_to_coeff(3.0 + p.ott_time * 35.0, sr);
         let rel = ms_to_coeff(35.0 + p.ott_time * 220.0, sr);
-        let targets = [0.22_f32, 0.16_f32, 0.12_f32];
+        let targets = OTT_TARGETS;
 
         let duck = match key {
             Some((k, mix)) => self.ott_key_duck(k, mix, g_lo, g_hi, att, rel, &targets),
@@ -1523,6 +1615,68 @@ impl FxRack {
             l * (1.0 - d) + (sum_l * 0.85).tanh() * d,
             r * (1.0 - d) + (sum_r * 0.85).tanh() * d,
         )
+    }
+
+    fn clear_multiband(&mut self) {
+        self.mb_xo.clear();
+        self.mb_key_xo.clear();
+        self.mb_dyn = [dynamics::BandDyn::NEW; 3];
+        self.mb_key_dyn = [dynamics::BandDyn::NEW; 3];
+    }
+
+    /// Three bands on a crossover that sums flat, each turned down above the threshold and up below
+    /// it; DEPTH scales the gain change, so no dry signal with a different phase is mixed in. A key is
+    /// split at the same crossovers and turns each band down (never up) by the same curve.
+    #[inline(always)]
+    fn ott_modern(&mut self, l: f32, r: f32, p: &FxParams, key: Option<(crate::sidechain::Key, f32)>) -> (f32, f32) {
+        let sr = self.sample_rate;
+        let (lo, hi) = (p.x2[X2_OTT], p.x2[X2_OTT + 1]);
+        self.mb_xo.set(lo, hi, sr);
+        let bands_l = self.mb_xo.split(0, l);
+        let bands_r = self.mb_xo.split(1, r);
+        let att = self.mb_co[0].get(p.ott_time, |t| ms_to_coeff(3.0 + t * 35.0, sr));
+        let rel = self.mb_co[1].get(p.ott_time, |t| ms_to_coeff(35.0 + t * 220.0, sr));
+        let c = dynamics::BandIn {
+            thr: p.x2[X2_OTT_THR],
+            down: p.x2[X2_OTT_DOWN],
+            up: p.x2[X2_OTT_UP],
+            att,
+            rel,
+        };
+        let duck = match key {
+            Some((k, mix)) => {
+                let mags = match k {
+                    crate::sidechain::Key::Audio(kl, kr) => {
+                        self.mb_key_xo.set(lo, hi, sr);
+                        let a = self.mb_key_xo.split(0, kl);
+                        let b = self.mb_key_xo.split(1, kr);
+                        [0, 1, 2].map(|i| a[i].abs().max(b[i].abs()))
+                    }
+                    crate::sidechain::Key::Level(v) => [v; 3],
+                };
+                let mut duck = [1.0_f32; 3];
+                for (b, d) in duck.iter_mut().enumerate() {
+                    let db = self.mb_key_dyn[b].tick(mags[b], &c).min(0.0);
+                    *d = dynamics::from_db(db * mix);
+                }
+                self.sc.mb_duck = duck;
+                duck
+            }
+            None => [1.0; 3],
+        };
+        let d = p.ott_depth;
+        let mut sum_l = 0.0_f32;
+        let mut sum_r = 0.0_f32;
+        for b in 0..3 {
+            let db = self.mb_dyn[b].tick(bands_l[b].abs().max(bands_r[b].abs()), &c);
+            let own = if db == 0.0 { 1.0 } else { dynamics::from_db(db) };
+            self.ott_gain[b] = own;
+            let trim = self.gain(FX_SLOTS + 2 + b, p.x2[X2_OTT + 2 + b]);
+            let g = 1.0 + d * (own * trim * duck[b] - 1.0);
+            sum_l += bands_l[b] * g;
+            sum_r += bands_r[b] * g;
+        }
+        (sum_l, sum_r)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1566,16 +1720,16 @@ impl FxRack {
         let x = &p.x2[X2_DLY..X2_DLY + 10];
         let mode = x[0] as u8;
         let sync = x[5] >= 0.5;
-        let beat_ms = 60_000.0 / p.bpm.clamp(40.0, 240.0);
+        let beat_ms = sync::beat_ms(p.bpm);
         let base_l = if sync {
-            DELAY_DIV_BEATS[(x[6] as usize).min(5)] * beat_ms
+            sync::sync_beats(x[6]) * beat_ms
         } else {
             p.delay_time_ms
         };
         let base_r = if x[1] >= 0.5 {
             base_l
         } else if sync {
-            DELAY_DIV_BEATS[(x[7] as usize).min(5)] * beat_ms
+            sync::sync_beats(x[7]) * beat_ms
         } else {
             x[4]
         };
@@ -1621,9 +1775,7 @@ impl FxRack {
         self.del_dl[1].set(in_r.clamp(-4.0, 4.0));
         self.del_dl[0].advance();
         self.del_dl[1].advance();
-        // Dry stays at unity up to 50% so the echoes sit on top of the bass, then fades out to 100% wet
-        let dry = (2.0 - 2.0 * p.delay_mix).min(1.0);
-        (l * dry + wet_l * p.delay_mix, r * dry + wet_r * p.delay_mix)
+        (dry_wet(l, wet_l, p.delay_mix), dry_wet(r, wet_r, p.delay_mix))
     }
 
     fn fx_chorus(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1655,7 +1807,7 @@ impl FxRack {
         self.cho_dl[1].set((r + wr * fb).clamp(-4.0, 4.0));
         self.cho_dl[0].advance();
         self.cho_dl[1].advance();
-        (l + (wl - l) * mix * 0.5, r + (wr - r) * mix * 0.5)
+        (dry_wet(l, wl, mix), dry_wet(r, wr, mix))
     }
 
     fn fx_flanger(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1675,7 +1827,7 @@ impl FxRack {
         self.fla_dl[1].set((r + wr * fb).clamp(-4.0, 4.0));
         self.fla_dl[0].advance();
         self.fla_dl[1].advance();
-        (l + wl * mix, r + wr * mix)
+        (dry_wet(l, wl, mix), dry_wet(r, wr, mix))
     }
 
     fn fx_phaser(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1701,7 +1853,7 @@ impl FxRack {
                 x = y;
             }
             self.pha_fb[ch] = x.clamp(-4.0, 4.0);
-            out[ch] += (x - out[ch]) * mix * 0.5;
+            out[ch] = dry_wet(out[ch], x, mix);
         }
         (out[0], out[1])
     }
@@ -1741,8 +1893,8 @@ impl FxRack {
         let (size, damp, width, mix) = (p.ext[X_REV + 1], p.ext[X_REV + 2], p.ext[X_REV + 3], p.ext[X_REV + 4]);
         let (lo_cut, hi_cut, mut pre_ms) = (p.x2[X2_REV], p.x2[X2_REV + 1], p.x2[X2_REV + 2]);
         if p.x2[X2_REV_SYNC] >= 0.5 {
-            let beats = PRE_DELAY_BEATS[(p.x2[X2_REV_SYNC + 1] as usize).min(PRE_DELAY_BEATS.len() - 1)];
-            pre_ms = (beats * 60_000.0 / p.bpm.clamp(20.0, 300.0)).min(REV_PRE_MAX_S * 1000.0);
+            let beats = sync::sync_beats(p.x2[X2_REV_SYNC + 1]);
+            pre_ms = (beats * sync::beat_ms(p.bpm)).min(REV_PRE_MAX_S * 1000.0);
         }
         let mut wet = if p.x2[X2_REV_TYPE] >= 0.5 {
             let c = reverb::SpaceIn {
@@ -1776,11 +1928,9 @@ impl FxRack {
         }
         let w1 = 0.5 + width * 0.5;
         let w2 = 0.5 - width * 0.5;
-        // Dry dips to 75% by the middle of the knob, then fades out so 100% is wet only (send use)
-        let dry = if mix <= 0.5 { 1.0 - mix * 0.5 } else { 1.5 * (1.0 - mix) };
         (
-            l * dry + (wet[0] * w1 + wet[1] * w2) * mix * 2.0,
-            r * dry + (wet[1] * w1 + wet[0] * w2) * mix * 2.0,
+            dry_wet(l, (wet[0] * w1 + wet[1] * w2) * 2.0, mix),
+            dry_wet(r, (wet[1] * w1 + wet[0] * w2) * 2.0, mix),
         )
     }
 
@@ -1788,7 +1938,7 @@ impl FxRack {
         self.comp_core(l, r, p, l.abs().max(r.abs()))
     }
 
-    /// Compressor whose level detector reads `det` (linear peak).
+    /// Compressor whose level detector reads `det` (linear peak); the limiter mode reads its own input.
     #[inline(always)]
     fn comp_core(&mut self, l: f32, r: f32, p: &FxParams, det: f32) -> (f32, f32) {
         let sr = self.sample_rate;
@@ -1799,15 +1949,41 @@ impl FxRack {
             p.ext[X_CMP + 4],
             p.ext[X_CMP + 5],
         );
-        let level_db = 20.0 * det.max(1e-5).log10();
-        let c = if level_db > self.comp_env_db {
-            ms_to_coeff(att, sr)
+        let mode = p.x2[X2_COMP_MODE].round().clamp(0.0, 2.0) as u8;
+        if mode != self.comp_mode {
+            self.comp_mode = mode;
+            self.comp_env_db = -90.0;
+            self.comp_dyn.clear();
+            self.comp_lim.clear();
+        }
+        if mode == 2 {
+            let mix = p.x2[X2_COMP_MIX];
+            let drive = self.comp_lin[0].get(makeup, dynamics::from_db);
+            let ceil = self.comp_lin[1].get(thr, dynamics::from_db);
+            let (dry, wet) = self.comp_lim.process(l, r, drive, ceil, rel, sr);
+            self.comp_gr_db = -20.0 * self.comp_lim.gain().max(1e-6).log10();
+            return (dry_wet(dry[0], wet[0], mix), dry_wet(dry[1], wet[1], mix));
+        }
+        if mode == 1 {
+            let c = dynamics::CompIn {
+                thr,
+                ratio,
+                knee: p.x2[X2_COMP_KNEE],
+                att_ms: att,
+                rel_ms: rel,
+            };
+            self.comp_gr_db = self.comp_dyn.tick(det, &c, sr);
         } else {
-            ms_to_coeff(rel, sr)
-        };
-        self.comp_env_db = level_db + c * (self.comp_env_db - level_db);
-        let over = (self.comp_env_db - thr).max(0.0);
-        self.comp_gr_db = over * (1.0 - 1.0 / ratio.max(1.0));
+            let level_db = 20.0 * det.max(1e-5).log10();
+            let c = if level_db > self.comp_env_db {
+                ms_to_coeff(att, sr)
+            } else {
+                ms_to_coeff(rel, sr)
+            };
+            self.comp_env_db = level_db + c * (self.comp_env_db - level_db);
+            let over = (self.comp_env_db - thr).max(0.0);
+            self.comp_gr_db = over * (1.0 - 1.0 / ratio.max(1.0));
+        }
         let auto = if p.x2[X2_COMP_COMP] >= 0.5 {
             -thr * (1.0 - 1.0 / ratio.max(1.0)) * 0.5
         } else {
@@ -1815,7 +1991,7 @@ impl FxRack {
         };
         let g = 10.0_f32.powf((makeup + auto - self.comp_gr_db) / 20.0);
         let mix = p.x2[X2_COMP_MIX];
-        (l + (l * g - l) * mix, r + (r * g - r) * mix)
+        (dry_wet(l, l * g, mix), dry_wet(r, r * g, mix))
     }
 
     fn fx_eq(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1852,7 +2028,7 @@ impl FxRack {
             let (i, q) = self.hilbert[ch].tick(out[ch] + self.shift_fb[ch] * fb);
             let shifted = i * cs + q * sn;
             self.shift_fb[ch] = shifted.clamp(-4.0, 4.0);
-            out[ch] += (shifted - out[ch]) * mix;
+            out[ch] = dry_wet(out[ch], shifted, mix);
         }
         (out[0], out[1])
     }
@@ -1905,7 +2081,7 @@ impl FxRack {
         side *= x[6];
         let wl = (mid + side) * (1.0 - x[7]).min(1.0);
         let wr = (mid - side) * (1.0 + x[7]).min(1.0);
-        (l + (wl - l) * x[8], r + (wr - r) * x[8])
+        (dry_wet(l, wl, x[8]), dry_wet(r, wr, x[8]))
     }
 }
 
@@ -2018,16 +2194,20 @@ mod tests {
     }
 
     fn sine_gain(p: &FxParams, hz: f32) -> f32 {
+        sine_gain_at(p, hz, 0.25)
+    }
+
+    fn sine_gain_at(p: &FxParams, hz: f32, amp: f32) -> f32 {
         let mut rack = FxRack::new(SR);
         let mut peak = 0.0_f32;
         for i in 0..24_000 {
-            let x = (TAU * hz * i as f32 / SR).sin() * 0.25;
+            let x = (TAU * hz * i as f32 / SR).sin() * amp;
             let (l, _) = rack.process_sample(x, x, p, 0.0);
             if i > 12_000 {
                 peak = peak.max(l.abs());
             }
         }
-        peak / 0.25
+        peak / amp
     }
 
     #[test]
@@ -2173,7 +2353,7 @@ mod tests {
         let mut p = delay_params();
         p.set_x2(X2_DLY, 0.0);
         p.set_x2(X2_DLY + 5, 1.0);
-        p.set_x2(X2_DLY + 6, 1.0);
+        p.set_x2(X2_DLY + 6, 5.0);
         p.bpm = 150.0;
         let (l, _) = echo_times(&p, 30_000);
         assert!((l[0] as i32 - 4800).abs() < 80, "1/16 at 150 bpm is 100 ms: {l:?}");
@@ -2529,10 +2709,9 @@ mod tests {
             }
             let w1 = 0.5 + width * 0.5;
             let w2 = 0.5 - width * 0.5;
-            let dry = if mix <= 0.5 { 1.0 - mix * 0.5 } else { 1.5 * (1.0 - mix) };
             out.push((
-                l * dry + (wet[0] * w1 + wet[1] * w2) * mix * 2.0,
-                r * dry + (wet[1] * w1 + wet[0] * w2) * mix * 2.0,
+                l + ((wet[0] * w1 + wet[1] * w2) * 2.0 - l) * mix,
+                r + ((wet[1] * w1 + wet[0] * w2) * 2.0 - r) * mix,
             ));
         }
         out
@@ -2752,6 +2931,108 @@ mod tests {
         assert_eq!(other.fx_params.order[11], 11);
         other.set_param(2199, 5.0);
         assert_eq!(other.get_param(2199), 1.0);
+    }
+
+    fn comp_params(mode: f32) -> FxParams {
+        let mut p = bare();
+        p.set_ext(X_CMP, 1.0);
+        p.set_ext(X_CMP + 1, -30.0);
+        p.set_ext(X_CMP + 2, 4.0);
+        p.set_ext(X_CMP + 3, 1.0);
+        p.set_ext(X_CMP + 4, 1000.0);
+        p.set_x2(X2_COMP_KNEE, 0.0);
+        p.set_x2(X2_COMP_MODE, mode);
+        p
+    }
+
+    #[test]
+    fn modern_compressor_follows_its_static_curve_in_the_rack() {
+        let p = comp_params(1.0);
+        let over = 20.0 * 0.25_f32.log10() + 30.0;
+        let want = 10.0_f32.powf(-over * 0.75 / 20.0);
+        let g = sine_gain(&p, 200.0);
+        assert!((g - want).abs() / want < 0.02, "{g} against {want}");
+        let mut rack = FxRack::new(SR);
+        for i in 0..24_000 {
+            let x = (TAU * 200.0 * i as f32 / SR).sin() * 0.25;
+            rack.process_sample(x, x, &p, 0.0);
+        }
+        assert!((rack.meters().0 - over * 0.75).abs() < 0.2, "{}", rack.meters().0);
+    }
+
+    #[test]
+    fn limiter_mode_drives_into_the_threshold_as_a_ceiling() {
+        let mut p = comp_params(2.0);
+        p.set_ext(X_CMP + 1, -6.0);
+        p.set_ext(X_CMP + 5, 12.0);
+        let ceil = 10.0_f32.powf(-6.0 / 20.0);
+        let g = sine_gain(&p, 200.0);
+        assert!(g * 0.25 <= ceil + 1e-6, "{}", g * 0.25);
+        assert!(g * 0.25 > ceil * 0.99, "{}", g * 0.25);
+        assert!((sine_gain_at(&p, 200.0, 0.02) - 10.0_f32.powf(12.0 / 20.0)).abs() < 0.01);
+    }
+
+    /// Output RMS over input RMS of the left channel, once settled.
+    fn sine_rms_gain(p: &FxParams, hz: f32, amp: f32) -> f32 {
+        let mut rack = FxRack::new(SR);
+        let (mut ei, mut eo) = (0.0_f64, 0.0_f64);
+        for i in 0..36_000 {
+            let x = (TAU * hz * i as f32 / SR).sin() * amp;
+            let (l, _) = rack.process_sample(x, x, p, 0.0);
+            if i >= 12_000 {
+                ei += (x as f64).powi(2);
+                eo += (l as f64).powi(2);
+            }
+        }
+        (eo / ei).sqrt() as f32
+    }
+
+    fn multiband_params(depth: f32) -> FxParams {
+        let mut p = bare();
+        p.ott_enabled = true;
+        p.ott_depth = depth;
+        p.set_x2(X2_OTT_MODE, 1.0);
+        p.set_x2(X2_OTT_THR, -24.0);
+        p.set_x2(X2_OTT_DOWN, 4.0);
+        p.set_x2(X2_OTT_UP, 2.0);
+        p
+    }
+
+    #[test]
+    fn modern_multiband_is_flat_at_zero_depth_and_compresses_both_ways() {
+        let p = multiband_params(0.0);
+        for hz in [60.0, 160.0, 1000.0, 2400.0, 8000.0] {
+            let g = sine_rms_gain(&p, hz, 0.25);
+            assert!((g - 1.0).abs() < 0.005, "{hz} Hz: {g}");
+        }
+        let mut p = multiband_params(1.0);
+        p.set_x2(X2_OTT_UP, 1.0);
+        let loud = sine_rms_gain(&p, 620.0, 0.25);
+        assert!((loud - 0.364).abs() < 0.006, "{loud}");
+        p.set_x2(X2_OTT_UP, 2.0);
+        let quiet = sine_rms_gain(&p, 620.0, 0.01);
+        assert!((quiet - 2.51).abs() < 0.03, "{quiet}");
+        let wet = render(&p, 4000);
+        let mut q = p;
+        q.ott_enabled = false;
+        assert!(diff(&wet, &render(&q, 4000)) > 1e-4);
+        let mut rack = FxRack::new(SR);
+        for _ in 0..4800 {
+            let o = rack.process_sample(0.0, 0.0, &p, 0.0);
+            assert_eq!(o, (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn dynamics_modes_default_to_the_classic_circuits() {
+        let p = FxParams::default();
+        assert_eq!(p.x2[X2_COMP_MODE], 0.0);
+        assert_eq!(p.x2[X2_OTT_MODE], 0.0);
+        let mut a = comp_params(0.0);
+        a.set_ext(X_CMP + 4, 120.0);
+        let mut b = a;
+        b.set_x2(X2_COMP_MODE, 1.0);
+        assert!(diff(&render(&a, 6000), &render(&b, 6000)) > 1e-5);
     }
 }
 

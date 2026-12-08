@@ -4,6 +4,7 @@
 import { PARAM_ID, PARAM_META, createKnob, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText } from './params.js';
 import { SEQ_ID } from './seq-data.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
+import { ASSET_TARGET, currentTuning, importAndReport, onAssetChange, pickFiles, useTuning } from './asset-import.js';
 
 export function mountKeyboardBar(container, engine) {
   if (!container) throw new Error('mountKeyboardBar requires a container element');
@@ -243,6 +244,45 @@ export function mountKeyboardBar(container, engine) {
     buildKeyboardKeys();
   });
   tuneGrp.appendChild(scaleSel);
+  // Tuning file (.tun / .scl) for this device, not the patch
+  tuneLbl('TUNING');
+  const tunBtn = document.createElement('button');
+  tunBtn.type = 'button';
+  tunBtn.className = 's2-step-btn kb-tun-btn';
+  tunBtn.setAttribute('aria-label', 'Tuning file');
+  const syncTunBtn = () => {
+    const t = currentTuning();
+    tunBtn.textContent = t ? t.name : '12-TET';
+    tunBtn.title = t ? `Tuning file: ${t.name}` : 'Equal temperament: load a .tun or .scl tuning file';
+  };
+  tunBtn.addEventListener('click', () => {
+    const box = document.createElement('div');
+    box.className = 'ai-menu';
+    const item = (label, fn, disabled) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle s2-menu-item ai-menu-item';
+      b.textContent = label;
+      b.disabled = !!disabled;
+      b.addEventListener('click', () => {
+        closeActiveSheet();
+        fn();
+      });
+      box.appendChild(b);
+    };
+    item('LOAD TUNING (.tun / .scl)…', () =>
+      pickFiles({ multiple: false }).then((files) => {
+        if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.PAGE });
+      })
+    );
+    item('CLEAR TUNING', () => useTuning(engine, null), !currentTuning());
+    openSheet({ title: 'TUNING', content: box });
+  });
+  onAssetChange((kind) => {
+    if (kind === 'tuning') syncTunBtn();
+  });
+  syncTunBtn();
+  tuneGrp.appendChild(tunBtn);
   tuneLbl('SWING');
   const swDec = document.createElement('button');
   swDec.type = 'button';
@@ -525,7 +565,7 @@ export function mountKeyboardBar(container, engine) {
   }
 
   const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
-  const kbPrefs = { keys: 25, tall: false, vel: true, names: false };
+  const kbPrefs = { keys: window.innerWidth < 600 ? 13 : 25, tall: false, vel: true, names: false };
   try {
     Object.assign(kbPrefs, JSON.parse(localStorage.getItem(KB_PREFS_KEY) || '{}'));
   } catch (_) {}
