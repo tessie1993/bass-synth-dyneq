@@ -34,6 +34,7 @@ MODULE_ORDER = [
     "file-store.js",
     "content-packs.js",
     "ui-shell.js",
+    "mod-assign.js",
     "ui-lfo.js",
     "seq-data.js",
     "ui-seq.js",

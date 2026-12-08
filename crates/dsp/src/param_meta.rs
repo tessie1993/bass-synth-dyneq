@@ -162,10 +162,10 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (54, "Utility On", "", false, Bool),
     (55, "Filter Split", "", false, Enum),
     (56, "Utility Split", "", false, Enum),
-    (58, "Bus 1 Send", "%", false, Float),
-    (59, "Bus 1 Level", "dB", false, Float),
-    (60, "Bus 2 Send", "%", false, Float),
-    (61, "Bus 2 Level", "dB", false, Float),
+    (58, "FX Bus 1 Send", "%", false, Float),
+    (59, "FX Bus 1 Level", "dB", false, Float),
+    (60, "FX Bus 2 Send", "%", false, Float),
+    (61, "FX Bus 2 Level", "dB", false, Float),
     (62, "Comp Mix", "%", false, Float),
     (70, "Dist Filter", "", false, Enum),
     (71, "Dist Filter Type", "%", false, Float),
@@ -238,6 +238,12 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (164, "Bypass All MAIN", "", false, Bool),
     (165, "Bypass All BUS 1", "", false, Bool),
     (166, "Bypass All BUS 2", "", false, Bool),
+    (167, "Comp Mode", "", false, Enum),
+    (168, "Comp Knee", "dB", false, Float),
+    (170, "Multiband Mode", "", false, Enum),
+    (171, "Multiband Threshold", "dB", false, Float),
+    (172, "Multiband Down Ratio", "", false, Float),
+    (173, "Multiband Up Ratio", "", false, Float),
 ];
 
 /// Sidechain fields per module: (name, step, unit, log, kind); ranges come from `SC_DEFS`.
@@ -365,7 +371,7 @@ fn global(t: &mut Table) {
     t.int(2401, "Polyphony", 1.0, 16.0, "");
     t.toggle(2402, "Limit Same Note Poly");
     t.choice(2403, "Voice Steal Priority", 4.0);
-    t.choice(2404, "Sub Route", 5.0);
+    t.choice(2404, "Sub Output Route", 5.0);
     for e in 0..4u32 {
         for (k, n) in ["Attack", "Decay", "Release"].iter().enumerate() {
             t.def(
@@ -739,8 +745,17 @@ fn fx(t: &mut Table) {
     }
 }
 
+/// Highest parameter id a matrix row can drive: the top of a row's DEST range.
+pub fn last_mod_dest() -> u32 {
+    (0..10_000)
+        .rev()
+        .find(|&id| crate::modulation::is_mod_dest(id))
+        .unwrap_or(0)
+}
+
 fn matrix(t: &mut Table) {
     let last_src = (crate::modulation::NUM_MOD_SOURCES - 1) as f32;
+    let last_dest = last_mod_dest() as f32;
     for s in 0..MOD_SLOTS {
         let p = format!("Matrix {}", s + 1);
         t.choice(matrix_param(s, 0), format!("{p} Source"), last_src);
@@ -756,7 +771,7 @@ fn matrix(t: &mut Table) {
             false,
             Float,
         );
-        t.int(matrix_param(s, 1), format!("{p} Dest"), 0.0, 2199.0, "");
+        t.int(matrix_param(s, 1), format!("{p} Dest"), 0.0, last_dest, "");
         t.def(
             matrix_param(s, 2),
             format!("{p} Amount"),
@@ -775,7 +790,7 @@ fn matrix(t: &mut Table) {
 fn arp_clip(t: &mut Table) {
     t.toggle(1500, "Arp On");
     t.choice(1501, "Arp Mode", 4.0);
-    t.choice(1502, "Arp Rate", 5.0);
+    t.choice(1502, "Arp Rate Division (Legacy)", 5.0);
     t.int(1503, "Arp Octaves", 1.0, 4.0, "");
     t.def(1504, "Arp Gate", 0.01, 2.0, 0.005, "%", false, Float);
     t.def(1505, "Arp Swing", 0.0, 0.75, 0.005, "%", false, Float);
@@ -792,7 +807,7 @@ fn arp_clip(t: &mut Table) {
     t.int(1511, "Pitch Bend Down Range", 0.0, 24.0, "st");
     t.def(1512, "Pitch Wheel", -1.0, 1.0, 0.001, "", false, Float);
     t.toggle(1513, "Keyboard Hold");
-    t.choice(1900, "Arp Shape", 18.0);
+    t.choice(1900, "Arp Shape", (crate::arp::SHAPE_COUNT - 1) as f32);
     t.toggle(1901, "Arp Rate Hz Mode");
     t.choice(1902, "Arp Rate", 6.0);
     t.def(1903, "Arp Rate Hz", 0.1, 50.0, 0.01, "Hz", true, Float);
@@ -823,7 +838,7 @@ fn arp_clip(t: &mut Table) {
     t.choice(1928, "Clip Rate Feel", 2.0);
     t.toggle(1929, "Clip On");
     t.int(1930, "Clip Length", 1.0, 64.0, "");
-    t.choice(1931, "Clip KB Span", 1.0);
+    t.choice(1931, "Clip KB Span", 3.0);
     t.int(1932, "Clip Transpose", -24.0, 24.0, "st");
     t.choice(1933, "Clip Mode", 8.0);
     t.choice(1934, "Clip Time", 6.0);
@@ -834,6 +849,32 @@ fn arp_clip(t: &mut Table) {
     t.toggle(1939, "Clip Note Gate");
     for n in 0..60 {
         t.int(1940 + n, format!("Clip Note {}", n + 1), 0.0, 16777216.0, "");
+    }
+    t.choice(5000, "Clip Offset Quant", 5.0);
+    t.int(5010, "Arp Pattern Length", 1.0, 64.0, "");
+    t.choice(5011, "Arp Pattern Mode", 7.0);
+    t.choice(5012, "Arp Pattern Time", 6.0);
+    t.choice(5013, "Arp Step Mode", 3.0);
+    t.choice(5014, "Arp Wrap", 3.0);
+    t.int(5015, "Arp Wrap Pitch", 0.0, 24.0, "st");
+    t.int(5016, "Arp Wrap Range", 0.0, 4.0, "");
+    t.pct(5017, "Arp Accent", 0.005);
+    t.int(5018, "Arp Key Low", 0.0, 127.0, "");
+    t.int(5019, "Arp Key High", 0.0, 127.0, "");
+    t.int(5020, "Arp Velocity Low", 1.0, 127.0, "");
+    t.int(5021, "Arp Velocity High", 1.0, 127.0, "");
+    for n in 0..crate::arp::PAT_NOTES as u32 {
+        t.int(
+            5100 + n,
+            format!("Arp Pattern Note {}", n + 1),
+            0.0,
+            crate::arp::PAT_NOTE_MAX,
+            "",
+        );
+    }
+    for n in 0..crate::arp::PAT_STEPS as u32 {
+        let (lo, hi) = (-crate::arp::PAT_AUTO_MAX, crate::arp::PAT_AUTO_MAX);
+        t.int(5200 + n, format!("Arp Pattern Lane {}", n + 1), lo, hi, "");
     }
     t.toggle(3500, "Arp Lane On");
     t.int(3501, "Arp Lane Length", 1.0, 32.0, "");
@@ -853,7 +894,7 @@ fn arp_clip(t: &mut Table) {
             Float,
         );
     }
-    t.int(1664, "Clip Length", 1.0, 32.0, "");
+    t.int(1664, "Clip Length (Legacy)", 1.0, 32.0, "");
 }
 
 fn eq(t: &mut Table) {
@@ -1060,6 +1101,41 @@ mod tests {
             }
             for hz in [0.01, 0.5, 6.0, 50.0, 100.0] {
                 assert!(near(to_norm(m, hz), lfo_rate_knob(hz), 1e-5));
+            }
+        }
+    }
+
+    #[test]
+    fn matrix_dest_range_reaches_and_round_trips_every_destination() {
+        let table = param_table();
+        let dest = meta(matrix_param(0, 1)).unwrap();
+        let mut e = BassSynthEngine::new(48_000.0);
+        let mut n = 0;
+        for m in table.iter().filter(|m| crate::modulation::is_mod_dest(m.id)) {
+            assert!(
+                (m.id as f32) <= dest.max,
+                "{} {} is past the DEST range {}",
+                m.id,
+                m.name,
+                dest.max
+            );
+            for s in [0, 40] {
+                e.set_param(matrix_param(s, 1), m.id as f32);
+                assert_eq!(e.get_param(matrix_param(s, 1)), m.id as f32, "{} {}", m.id, m.name);
+            }
+            n += 1;
+        }
+        assert!(n > 500, "{n}");
+        assert_eq!(dest.max as u32, last_mod_dest());
+        assert!(last_mod_dest() >= crate::envelope::extra_id(3, crate::envelope::X_END));
+    }
+
+    #[test]
+    fn parameter_names_are_unique() {
+        let mut seen = std::collections::HashMap::new();
+        for m in param_table() {
+            if let Some(other) = seen.insert(m.name.to_lowercase(), m.id) {
+                panic!("{} and {other} are both called {}", m.id, m.name);
             }
         }
     }

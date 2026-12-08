@@ -12,10 +12,15 @@ pub const KIND_CLIP: usize = 1;
 pub const ARP_SLOT_PARAM: u32 = 1924;
 pub const CLIP_NOTE_BASE: u32 = 1940;
 const HISTORY_MAX: usize = 100;
-const BLOB_MAGIC: &[u8; 4] = b"SQB1";
+const BLOB_MAGIC: &[u8; 4] = b"SQB2";
+/// The first layout: arp slots without the pattern, clip slots without the offset quantise.
+const BLOB_MAGIC_V1: &[u8; 4] = b"SQB1";
+const ARP_V1_N: usize = 58;
+const CLIP_SET_V1_N: usize = 14;
 
-/// Every arp parameter a slot holds: GATE, 1900..=1922 and the step lane.
-pub const ARP_N: usize = 58;
+/// Every arp parameter a slot holds: GATE, 1900..=1922, the step lane, then the pattern settings, its note
+/// events and its lanes.
+pub const ARP_N: usize = 58 + 8 + crate::arp::PAT_NOTES + crate::arp::PAT_STEPS;
 pub const ARP_IDS: [u32; ARP_N] = {
     let mut a = [0u32; ARP_N];
     a[0] = 1504;
@@ -31,16 +36,32 @@ pub const ARP_IDS: [u32; ARP_N] = {
         a[26 + k] = 3504 + k as u32;
         k += 1;
     }
+    let mut k = 0;
+    while k < 8 {
+        a[ARP_V1_N + k] = 5010 + k as u32;
+        k += 1;
+    }
+    let mut k = 0;
+    while k < crate::arp::PAT_NOTES {
+        a[ARP_V1_N + 8 + k] = 5100 + k as u32;
+        k += 1;
+    }
+    let mut k = 0;
+    while k < crate::arp::PAT_STEPS {
+        a[ARP_V1_N + 8 + crate::arp::PAT_NOTES + k] = 5200 + k as u32;
+        k += 1;
+    }
     a
 };
 
-/// Clip settings a slot holds: loop start / end, offset, rate feel, LENGTH .. NOTE GATE.
-pub const CLIP_SET_N: usize = 14;
+/// Clip settings a slot holds: loop start / end, offset, rate feel, LENGTH .. NOTE GATE, offset quantise.
+pub const CLIP_SET_N: usize = 15;
 pub const CLIP_SET_IDS: [u32; CLIP_SET_N] = [
-    1925, 1926, 1927, 1928, 1930, 1931, 1932, 1933, 1934, 1935, 1936, 1937, 1938, 1939,
+    1925, 1926, 1927, 1928, 1930, 1931, 1932, 1933, 1934, 1935, 1936, 1937, 1938, 1939, 5000,
 ];
-pub const CLIP_SET_DEFAULTS: [f32; CLIP_SET_N] =
-    [0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 0.0, 0.0, 2.0, 2.0, 1.0, 0.0, 0.0, 1.0];
+pub const CLIP_SET_DEFAULTS: [f32; CLIP_SET_N] = [
+    0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 0.0, 0.0, 2.0, 2.0, 1.0, 0.0, 0.0, 1.0, 3.0,
+];
 const CLIP_LENGTH_AT: usize = 4;
 
 /// A clip slot note in 1/32 ticks; muted notes stay in the slot but do not play.
@@ -678,10 +699,12 @@ impl SeqBanks {
     }
 
     pub fn from_blob(b: &[u8]) -> Option<Self> {
-        let mut r = Rd { b, i: 0 };
-        if r.take(4)? != BLOB_MAGIC {
-            return None;
-        }
+        let v1 = match b.get(..4)? {
+            m if m == BLOB_MAGIC => false,
+            m if m == BLOB_MAGIC_V1 => true,
+            _ => return None,
+        };
+        let mut r = Rd { b, i: 4, v1 };
         let arp = get_bank(&mut r, get_arp)?;
         let clip = get_bank(&mut r, get_clip)?;
         let user_arp = get_list(&mut r, get_arp)?;
@@ -758,6 +781,8 @@ fn put_list<T>(w: &mut Vec<u8>, l: &[(String, Vec<T>)], f: fn(&mut Vec<u8>, &T))
 struct Rd<'a> {
     b: &'a [u8],
     i: usize,
+    /// Reading the first layout: values it did not store take their defaults.
+    v1: bool,
 }
 
 impl Rd<'_> {
@@ -788,13 +813,27 @@ impl Rd<'_> {
 }
 
 fn get_arp(r: &mut Rd) -> Option<ArpSlot> {
-    Some(ArpSlot {
-        name: r.str()?,
-        vals: r.f32s()?,
-    })
+    let name = r.str()?;
+    let vals = if r.v1 {
+        let old: [f32; ARP_V1_N] = r.f32s()?;
+        let mut vals = ArpSlot::default().vals;
+        vals[..ARP_V1_N].copy_from_slice(&old);
+        vals
+    } else {
+        r.f32s()?
+    };
+    Some(ArpSlot { name, vals })
 }
 fn get_clip(r: &mut Rd) -> Option<ClipSlot> {
-    let (name, genre, bpm, set) = (r.str()?, r.str()?, r.u16()?, r.f32s()?);
+    let (name, genre, bpm) = (r.str()?, r.str()?, r.u16()?);
+    let set = if r.v1 {
+        let old: [f32; CLIP_SET_V1_N] = r.f32s()?;
+        let mut set = CLIP_SET_DEFAULTS;
+        set[..CLIP_SET_V1_N].copy_from_slice(&old);
+        set
+    } else {
+        r.f32s()?
+    };
     let n = r.u8()? as usize;
     let mut notes = Vec::with_capacity(n);
     for _ in 0..n {
@@ -984,5 +1023,76 @@ mod tests {
         assert_eq!((c.clip_key, c.clip_scale), (4, 7));
         assert!(SeqBanks::from_blob(&blob[..blob.len() - 2]).is_none());
         assert!(SeqBanks::from_blob(b"nope").is_none());
+    }
+
+    /// The first blob layout, written the way it was before arp slots held the pattern and clip slots the
+    /// offset quantise.
+    fn v1_blob(b: &SeqBanks) -> Vec<u8> {
+        fn arp(w: &mut Vec<u8>, s: &ArpSlot) {
+            put_str(w, &s.name);
+            put_f32s(w, &s.vals[..ARP_V1_N]);
+        }
+        fn clip(w: &mut Vec<u8>, s: &ClipSlot) {
+            put_str(w, &s.name);
+            put_str(w, &s.genre);
+            put_u16(w, s.bpm);
+            put_f32s(w, &s.set[..CLIP_SET_V1_N]);
+            w.push(s.notes.len() as u8);
+            for n in &s.notes {
+                w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
+            }
+        }
+        let mut w = b"SQB1".to_vec();
+        put_bank(&mut w, &b.arp, arp);
+        put_bank(&mut w, &b.clip, clip);
+        put_list(&mut w, &b.user_arp, arp);
+        put_list(&mut w, &b.user_clip, clip);
+        put_u16(&mut w, b.user_clips.len() as u16);
+        for c in &b.user_clips {
+            clip(&mut w, c);
+        }
+        w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
+        w
+    }
+
+    #[test]
+    fn first_layout_blobs_load_as_before_with_the_new_settings_at_their_defaults() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_ARP, 4);
+        b.edit(1906, 7.0);
+        b.edit(1902, 2.0);
+        b.rename(KIND_ARP, "Old Arp");
+        b.live_notes(&[note(0, 30), note(5, 33)]);
+        b.select(KIND_CLIP, 2);
+        b.edit(1932, -3.0);
+        b.save_user(KIND_ARP, "Kept");
+        b.save_user_clip("Riff");
+        b.clip_key = 4;
+        let old = v1_blob(&b);
+        assert_eq!(&old[..4], b"SQB1");
+        assert!(old.len() < b.to_blob().len());
+        let c = SeqBanks::from_blob(&old).unwrap();
+        assert_eq!(c.arp, b.arp);
+        assert_eq!(c.clip, b.clip);
+        assert_eq!(c.user_arp, b.user_arp);
+        assert_eq!(c.user_clip, b.user_clip);
+        assert_eq!(c.user_clips, b.user_clips);
+        assert_eq!((c.clip_key, c.clip_scale, c.preview), (4, b.clip_scale, b.preview));
+        let at = |id: u32| ARP_IDS.iter().position(|&x| x == id).unwrap();
+        assert_eq!(c.arp.slots[4].vals[at(1906)], 7.0);
+        assert_eq!(c.arp.slots[4].vals[at(5010)], 16.0, "pattern length at its default");
+        assert_eq!(
+            c.arp.slots[4].vals[at(5100)],
+            crate::arp::ArpPattern::default().notes[0].pack()
+        );
+        assert_eq!(
+            c.clip.slots[2].set[CLIP_SET_N - 1],
+            3.0,
+            "offset quantise at its default"
+        );
+        assert!(SeqBanks::from_blob(&old[..old.len() - 1]).is_none());
+        let mut bad = old.clone();
+        bad[3] = b'9';
+        assert!(SeqBanks::from_blob(&bad).is_none());
     }
 }

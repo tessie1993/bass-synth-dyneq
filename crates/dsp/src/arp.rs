@@ -1,6 +1,7 @@
 //! Arpeggiator modelled on the the reference synth ARP module: SHAPE over the held notes, TRANSPOSE shift/range
 //! with its own range shape, PLAYBACK (latch, offset, repeats, gate, chance), RETRIGGER and VELOCITY.
 
+use crate::clip::{PlayGrid, Playhead};
 use crate::math::Rng;
 
 pub const ARP_MAX_NOTES: usize = 16;
@@ -29,7 +30,197 @@ pub const SHAPE_RND_NODUP: u8 = 15;
 pub const SHAPE_RND_DRIFT: u8 = 16;
 pub const SHAPE_RND_ONCE: u8 = 17;
 pub const SHAPE_AS_PLAYED: u8 = 18;
-pub const SHAPE_COUNT: u8 = 19;
+/// Plays the pattern editor's note events instead of a fixed order.
+pub const SHAPE_PATTERN: u8 = 19;
+pub const SHAPE_COUNT: u8 = 20;
+/// Last shape a transpose range can take.
+pub const RANGE_SHAPE_MAX: u8 = SHAPE_RND_ONCE;
+
+pub const PAT_NOTES: usize = 64;
+pub const PAT_MAX_SIXTEENTHS: u8 = 64;
+pub const PAT_STEPS: usize = PAT_MAX_SIXTEENTHS as usize;
+/// Pattern rows are step numbers: 1 is the lowest held note, numbers outside the held notes WRAP.
+pub const PAT_ROW_MIN: i8 = -12;
+pub const PAT_ROW_MAX: i8 = 24;
+/// Pattern MODE menu in clip play-mode terms: Normal, Reverse, Pendulum, Random, Rand Start, Rand End,
+/// One Shot, Static.
+pub const PAT_MODES: [u8; 8] = [
+    crate::clip::MODE_NORMAL,
+    crate::clip::MODE_REVERSE,
+    crate::clip::MODE_PENDULUM,
+    crate::clip::MODE_RANDOM,
+    crate::clip::MODE_RAND_START,
+    crate::clip::MODE_RAND_END,
+    crate::clip::MODE_ONE_SHOT,
+    crate::clip::MODE_STATIC,
+];
+pub const STEP_MODE_NORMAL: u8 = 0;
+pub const STEP_MODE_NEW: u8 = 1;
+pub const STEP_MODE_CHORD: u8 = 2;
+pub const STEP_MODE_CHORD_NEW: u8 = 3;
+pub const WRAP_NORMAL: u8 = 0;
+pub const WRAP_CLAMP: u8 = 1;
+pub const WRAP_FOLD: u8 = 2;
+pub const WRAP_MUTE: u8 = 3;
+pub const STRUM_MAX: i8 = 8;
+/// STEP MODE New: a note counts as arriving with a step when it came at most this long before it.
+pub const NEW_NOTE_WINDOW_S: f32 = 0.01;
+
+/// One note event of the arp pattern: a step number played for a length of time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PatNote {
+    /// Start in pattern ticks (half a RATE step) from the pattern start, 0..=127.
+    pub start: u8,
+    /// Length in pattern ticks (1..=64); 0 marks an empty slot.
+    pub len: u8,
+    pub row: i8,
+    pub accent: bool,
+}
+
+impl PatNote {
+    pub fn new(start: u8, len: u8, row: i8, accent: bool) -> Self {
+        Self {
+            start: start.min(127),
+            len: len.clamp(1, 64),
+            row: row.clamp(PAT_ROW_MIN, PAT_ROW_MAX),
+            accent,
+        }
+    }
+
+    /// 0 = empty, otherwise 1 + start | (len-1)<<7 | (row - PAT_ROW_MIN)<<13 | accent<<19.
+    pub fn pack(&self) -> f32 {
+        if self.len == 0 {
+            return 0.0;
+        }
+        let row = (self.row.clamp(PAT_ROW_MIN, PAT_ROW_MAX) - PAT_ROW_MIN) as u32;
+        let v = self.start as u32 | ((self.len as u32 - 1) << 7) | (row << 13) | ((self.accent as u32) << 19);
+        (v + 1) as f32
+    }
+
+    pub fn unpack(v: f32) -> Self {
+        if !(v >= 1.0) || v > PAT_NOTE_MAX {
+            return Self::default();
+        }
+        let v = v as u32 - 1;
+        Self {
+            start: (v & 127) as u8,
+            len: ((v >> 7) & 63) as u8 + 1,
+            row: (((v >> 13) & 63) as i32 + PAT_ROW_MIN as i32).min(PAT_ROW_MAX as i32) as i8,
+            accent: (v >> 19) & 1 == 1,
+        }
+    }
+}
+
+/// Largest packed pattern note.
+pub const PAT_NOTE_MAX: f32 = 827_392.0;
+/// Range of a packed pattern lane step.
+pub const PAT_AUTO_MAX: f32 = 2148.0;
+
+/// Lanes under the pattern, one value per 16th: note velocity in percent and chord strum.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatAuto {
+    /// 0..=200 percent of the note's velocity.
+    pub vel: u8,
+    /// -8..=8: chord notes starting in this step are spread low to high (positive) or high to low.
+    pub strum: i8,
+}
+
+impl Default for PatAuto {
+    fn default() -> Self {
+        Self { vel: 100, strum: 0 }
+    }
+}
+
+impl PatAuto {
+    pub fn new(vel: i32, strum: i32) -> Self {
+        Self {
+            vel: vel.clamp(0, 200) as u8,
+            strum: strum.clamp(-(STRUM_MAX as i32), STRUM_MAX as i32) as i8,
+        }
+    }
+
+    /// (vel - 100) + 256 * strum, so 0 is the neutral step.
+    pub fn pack(&self) -> f32 {
+        (self.vel as i32 - 100 + 256 * self.strum as i32) as f32
+    }
+
+    pub fn unpack(v: f32) -> Self {
+        if !v.is_finite() {
+            return Self::default();
+        }
+        let v = v.round().clamp(-PAT_AUTO_MAX, PAT_AUTO_MAX) as i32;
+        let strum = (v + 128).div_euclid(256);
+        Self::new(v - 256 * strum + 100, strum)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ArpPattern {
+    /// Pattern length in 16ths (1..=64).
+    pub length: u8,
+    /// Index into `PAT_MODES`.
+    pub mode: u8,
+    /// Slice length for the random modes, as the clip TIME menu.
+    pub time: u8,
+    pub step_mode: u8,
+    pub wrap: u8,
+    /// Semitones a wrapped step is transposed by, 0..=24.
+    pub pitch: u8,
+    /// Most wraps that still transpose (0 = no limit).
+    pub range: u8,
+    /// How far an accented note is pushed towards full velocity.
+    pub accent: f32,
+    pub notes: [PatNote; PAT_NOTES],
+    pub auto: [PatAuto; PAT_STEPS],
+}
+
+impl Default for ArpPattern {
+    fn default() -> Self {
+        let mut notes = [PatNote::default(); PAT_NOTES];
+        for (i, n) in notes.iter_mut().take(16).enumerate() {
+            *n = PatNote::new(i as u8 * 2, 2, (i % 4) as i8 + 1, i % 4 == 0);
+        }
+        Self {
+            length: 16,
+            mode: 0,
+            time: 4,
+            step_mode: STEP_MODE_NORMAL,
+            wrap: WRAP_NORMAL,
+            pitch: 12,
+            range: 0,
+            accent: 0.5,
+            notes,
+            auto: [PatAuto::default(); PAT_STEPS],
+        }
+    }
+}
+
+impl ArpPattern {
+    /// Held note (index into the sorted held notes) and semitone offset step `k` (0 = lowest) plays with
+    /// `n` notes held, or None when WRAP mutes it.
+    pub fn resolve(&self, k: i32, n: usize) -> Option<(usize, i32)> {
+        let n = n.max(1) as i32;
+        if (0..n).contains(&k) {
+            return Some((k as usize, 0));
+        }
+        match self.wrap {
+            WRAP_CLAMP => Some((k.clamp(0, n - 1) as usize, 0)),
+            WRAP_FOLD => {
+                let span = (2 * (n - 1)).max(1);
+                let m = k.rem_euclid(span);
+                Some(((if m < n { m } else { span - m }) as usize, 0))
+            }
+            WRAP_MUTE => None,
+            _ => {
+                let mut wraps = k.div_euclid(n);
+                if self.range > 0 {
+                    wraps = wraps.clamp(-(self.range as i32), self.range as i32);
+                }
+                Some((k.rem_euclid(n) as usize, wraps * self.pitch.min(24) as i32))
+            }
+        }
+    }
+}
 
 pub const LANE_MAX: usize = 32;
 pub const STEP_ON: u8 = 0;
@@ -149,6 +340,12 @@ pub struct ArpParams {
     pub rate_div: u8,
     pub octaves: u8,
     pub lane: ArpLane,
+    pub pat: ArpPattern,
+    /// Notes and velocities (MIDI 1..=127) the arp takes; anything outside plays straight through.
+    pub key_lo: u8,
+    pub key_hi: u8,
+    pub vel_lo: u8,
+    pub vel_hi: u8,
 }
 
 impl Default for ArpParams {
@@ -187,11 +384,22 @@ impl Default for ArpParams {
             rate_div: 3,
             octaves: 1,
             lane: ArpLane::default(),
+            pat: ArpPattern::default(),
+            key_lo: 0,
+            key_hi: 127,
+            vel_lo: 1,
+            vel_hi: 127,
         }
     }
 }
 
 impl ArpParams {
+    /// True when the arp takes this input note; false sends it straight to the voices.
+    pub fn takes(&self, note: u8, vel: f32) -> bool {
+        let v = (vel.clamp(0.0, 1.0) * 127.0).round() as u8;
+        (self.key_lo..=self.key_hi).contains(&note) && (self.vel_lo..=self.vel_hi).contains(&v.max(1))
+    }
+
     /// Beats per step in BPM mode.
     pub fn step_beats(&self) -> f32 {
         let mut b = ARP_SYNC_BEATS[(self.rate_idx as usize).min(ARP_SYNC_BEATS.len() - 1)];
@@ -432,7 +640,9 @@ pub struct Arp {
     retrig_accum: f32,
     playing: [(u8, f32); ARP_POLY],
     n_play: usize,
-    waiting: bool,
+    launch_pending: bool,
+    /// RATE step length the step in progress was timed with.
+    last_step_len: f32,
     launch_grid: Option<i64>,
     cur_pass: Option<usize>,
     cur_trans: usize,
@@ -446,6 +656,18 @@ pub struct Arp {
     ratchet_hold: bool,
     fired: [(u8, f32); ARP_POLY],
     n_fired: usize,
+    pat_ph: Playhead,
+    pat_live: bool,
+    pat_restart: bool,
+    pat_done: bool,
+    pat_ticks: i32,
+    /// Notes that arrived together with the coming step (STEP MODE New), one bit per MIDI note.
+    fresh: [u64; 2],
+    /// Samples since the newest of them arrived.
+    fresh_age: u32,
+    /// Strummed notes waiting for their turn: note, velocity, gate, samples left.
+    pend: [(u8, f32, f32, f32); ARP_POLY],
+    n_pend: usize,
 }
 
 impl Arp {
@@ -467,6 +689,7 @@ impl Arp {
         self.step = 0;
         self.lane_pos = 0;
         self.cur_pass = None;
+        self.pat_restart = true;
         if self.accum >= 2.0 {
             self.accum = 0.0;
             self.clock_step = 0;
@@ -490,6 +713,8 @@ impl Arp {
             self.held[self.len] = (note, vel);
             self.len += 1;
         }
+        self.fresh[(note as usize >> 6) & 1] |= 1 << (note & 63);
+        self.fresh_age = 0;
         if was_empty {
             self.accum = 0.0;
             self.clock_step = 0;
@@ -497,25 +722,25 @@ impl Arp {
             self.vel_step = 0;
             self.lane_pos = 0;
             self.ratchet_left = 0;
-            self.waiting = false;
+            self.launch_pending = false;
+            self.n_pend = 0;
             if p.retrig_first || p.retrig_note {
                 self.step = 0;
                 self.cur_pass = None;
+                self.pat_restart = true;
             }
         } else if p.retrig_note {
             self.retrigger(p);
         }
     }
 
-    /// A slot was launched: restart (RETRIGGER LAUNCH) on the next LAUNCH QUANT grid line.
-    pub fn launch(&mut self, p: &ArpParams) {
+    /// A slot was launched: the arp plays on and restarts (RETRIGGER LAUNCH) on the next LAUNCH QUANT grid
+    /// line of the running clock, or at once without one.
+    pub fn launch(&mut self) {
         if self.len == 0 {
             return;
         }
-        if p.retrig_launch {
-            self.retrigger(p);
-        }
-        self.waiting = p.launch_quant > 0;
+        self.launch_pending = true;
         self.launch_grid = None;
     }
 
@@ -558,6 +783,12 @@ impl Arp {
     pub fn tick(&mut self, p: &ArpParams, bpm: f32, sr: f32, song_beats: Option<f64>, rng: &mut Rng, out: &mut ArpOut) {
         out.n_off = 0;
         out.n_on = 0;
+        if self.fresh != [0, 0] {
+            self.fresh_age += 1;
+            if self.fresh_age as f32 > NEW_NOTE_WINDOW_S * sr {
+                self.fresh = [0, 0];
+            }
+        }
         let mut i = 0;
         while i < self.n_play {
             self.playing[i].1 -= 1.0;
@@ -569,26 +800,52 @@ impl Arp {
                 i += 1;
             }
         }
+        let mut i = 0;
+        while i < self.n_pend {
+            self.pend[i].3 -= 1.0;
+            if self.pend[i].3 <= 0.0 {
+                let (note, vel, gate, _) = self.pend[i];
+                self.n_pend -= 1;
+                self.pend[i] = self.pend[self.n_pend];
+                if self.len > 0 {
+                    self.start_note(note, vel, gate, out);
+                }
+            } else {
+                i += 1;
+            }
+        }
         if self.len == 0 {
+            self.n_pend = 0;
             return;
         }
-        if self.waiting {
+        if self.launch_pending {
             let q = LAUNCH_QUANT_BEATS[(p.launch_quant as usize).min(LAUNCH_QUANT_BEATS.len() - 1)] as f64;
-            match song_beats {
+            let land = match song_beats {
                 Some(b) if q > 0.0 => {
                     let grid = (b / q).floor() as i64;
                     match self.launch_grid {
-                        Some(g) if g != grid => self.waiting = false,
-                        Some(_) => return,
+                        Some(g) => g != grid,
                         None => {
                             self.launch_grid = Some(grid);
-                            return;
+                            false
                         }
                     }
                 }
-                _ => self.waiting = false,
+                _ => true,
+            };
+            if land {
+                self.launch_pending = false;
+                if p.retrig_launch {
+                    self.retrigger(p);
+                }
             }
         }
+        // a rate change (knob, matrix, tempo) stretches the step in progress instead of waiting for its end
+        let step_len = p.step_samples(bpm, sr);
+        if self.last_step_len > 0.0 && step_len != self.last_step_len && self.accum > 0.0 {
+            self.accum *= step_len / self.last_step_len;
+        }
+        self.last_step_len = step_len;
         if p.retrig_rate_on {
             if self.retrig_accum <= 0.0 {
                 self.retrigger(p);
@@ -609,6 +866,10 @@ impl Arp {
                 let (nn, vv) = self.fired[k];
                 self.start_note(nn, vv, g, out);
             }
+        }
+        if p.shape == SHAPE_PATTERN {
+            self.tick_pattern(p, bpm, sr, rng, out);
+            return;
         }
         if self.accum <= 0.0 {
             let base = p.step_samples(bpm, sr);
@@ -745,11 +1006,173 @@ impl Arp {
                     self.step += 1;
                 }
             }
+            self.fresh = [0; 2];
         }
         if self.ratchet_left > 0 {
             self.ratchet_cd -= 1.0;
         }
         self.accum -= 1.0;
+    }
+
+    fn is_fresh(&self, note: u8) -> bool {
+        self.fresh[(note as usize >> 6) & 1] & (1 << (note & 63)) != 0
+    }
+
+    /// One sample of the Pattern shape: the pattern's note events pick held notes by step number.
+    fn tick_pattern(&mut self, p: &ArpParams, bpm: f32, sr: f32, rng: &mut Rng, out: &mut ArpOut) {
+        if self.accum <= 0.0 {
+            let len_t = p.pat.length.clamp(1, PAT_MAX_SIXTEENTHS) as i32 * 2;
+            let grid = PlayGrid::new(len_t, 0, len_t, p.pat.time);
+            let mode = PAT_MODES[(p.pat.mode as usize).min(PAT_MODES.len() - 1)];
+            // a pattern tick is half a RATE step
+            let base = p.step_samples(bpm, sr) * 0.5;
+            let tick_len = if p.swing > 0.0 {
+                let sb = (base / ((60.0 / bpm.clamp(40.0, 240.0)) * sr)) as f64;
+                let w = |m: f64| crate::modulation::swing_time(m, p.swing, p.swing_div);
+                let k = self.clock_step as f64;
+                (base as f64 * (w((k + 1.0) * sb) - w(k * sb)) / sb) as f32
+            } else {
+                base
+            };
+            self.accum += tick_len;
+            self.clock_step += 1;
+            self.ratchet_left = 0;
+            if self.pat_restart || !self.pat_live {
+                self.pat_restart = false;
+                self.pat_live = true;
+                self.pat_done = false;
+                self.pat_ticks = 0;
+                self.cur_pass = None;
+                let start = (p.offset as i32 * 2).rem_euclid(len_t);
+                self.pat_ph.restart(mode, &grid, start, rng);
+            }
+            if self.pat_ph.tick >= len_t {
+                self.pat_ph.tick = 0;
+            }
+            if mode != crate::clip::MODE_STATIC {
+                let mut i = 0;
+                while i < self.n_play {
+                    if self.playing[i].1.is_infinite() {
+                        out.off(self.playing[i].0);
+                        self.n_play -= 1;
+                        self.playing[i] = self.playing[self.n_play];
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            let range = (p.range as usize).min(ARP_MAX_NOTES - 1);
+            let lt = shape_len(p.range_shape, range + 1);
+            let pass = (self.pat_ticks / len_t) as usize;
+            let finished = self.pat_done || (p.repeats > 0 && pass >= p.repeats as usize * lt);
+            let hold = mode == crate::clip::MODE_STATIC;
+            let t = if hold { 0 } else { self.pat_ph.tick };
+            let has_notes = !finished
+                && (!hold || self.pat_ph.played_ticks == 0)
+                && p.pat
+                    .notes
+                    .iter()
+                    .any(|e| e.len > 0 && e.start as i32 == t && (e.start as i32) < len_t);
+            if !finished {
+                let chance = p.chance.clamp(0.0, 1.0);
+                let play = !has_notes || chance >= 1.0 || rng.next_f32() < chance;
+                if play || !p.chance_pre {
+                    if self.cur_pass != Some(pass) {
+                        self.cur_pass = Some(pass);
+                        self.cur_trans = pick(p.range_shape, range + 1, pass % lt, &mut self.rs_trans, rng);
+                    }
+                    if has_notes && play {
+                        self.fire_pattern(p, t, len_t, base, hold, out);
+                    }
+                    if hold {
+                        self.pat_ph.played_ticks = 1;
+                    } else {
+                        if !self.pat_ph.advance(mode, &grid, rng) {
+                            self.pat_done = true;
+                        }
+                        self.pat_ticks += 1;
+                    }
+                }
+            }
+            if has_notes {
+                self.fresh = [0; 2];
+            }
+        }
+        self.accum -= 1.0;
+    }
+
+    fn fire_pattern(&mut self, p: &ArpParams, t: i32, len_t: i32, tick_samples: f32, hold: bool, out: &mut ArpOut) {
+        let n = self.len;
+        let mut held = self.held;
+        held[..n].sort_unstable_by_key(|h| h.0);
+        let range = (p.range as usize).min(ARP_MAX_NOTES - 1);
+        let (t0, t1) = if p.range_shape == SHAPE_CHORD {
+            (0, range + 1)
+        } else {
+            (self.cur_trans, self.cur_trans + 1)
+        };
+        let auto = p.pat.auto[((t / 2).max(0) as usize).min(PAT_STEPS - 1)];
+        let any_fresh = self.fresh != [0, 0];
+        let vel_k = (1.0 - p.vel_decay.clamp(0.0, 1.0)).powi(self.vel_step as i32);
+        let mut batch = [(0u8, 0.0_f32, 0.0_f32); ARP_POLY];
+        let mut nb = 0;
+        for &ev in &p.pat.notes {
+            if ev.len == 0 || ev.start as i32 != t || ev.start as i32 >= len_t {
+                continue;
+            }
+            let k = ev.row as i32 - 1;
+            let chord = p.pat.step_mode == STEP_MODE_CHORD || p.pat.step_mode == STEP_MODE_CHORD_NEW;
+            if p.pat.step_mode == STEP_MODE_CHORD_NEW && !any_fresh {
+                continue;
+            }
+            let voices = if chord { n } else { 1 };
+            for j in 0..voices {
+                let Some((idx, semis)) = p.pat.resolve(k + j as i32, n) else {
+                    continue;
+                };
+                let (base_note, vel_in) = held[idx.min(n - 1)];
+                if p.pat.step_mode == STEP_MODE_NEW && !self.is_fresh(base_note) {
+                    continue;
+                }
+                let mut vel = if p.vel_on {
+                    (p.vel_target + (vel_in - p.vel_target) * vel_k).clamp(0.02, 1.0)
+                } else {
+                    vel_in
+                };
+                if ev.accent {
+                    vel += (1.0 - vel) * p.pat.accent.clamp(0.0, 1.0);
+                }
+                vel = (vel * auto.vel as f32 / 100.0).clamp(0.02, 1.0);
+                let gate = if hold {
+                    f32::INFINITY
+                } else {
+                    (ev.len as f32 * tick_samples * p.gate.clamp(0.01, 2.0)).max(1.0)
+                };
+                for ti in t0..t1 {
+                    let note = (base_note as i32 + semis + ti as i32 * p.shift as i32).clamp(0, 127) as u8;
+                    if nb < ARP_POLY && !batch[..nb].iter().any(|b| b.0 == note) {
+                        batch[nb] = (note, vel, gate);
+                        nb += 1;
+                    }
+                }
+            }
+        }
+        if nb == 0 {
+            return;
+        }
+        self.vel_step = self.vel_step.saturating_add(1);
+        batch[..nb].sort_unstable_by_key(|b| b.0);
+        let spread = auto.strum.unsigned_abs() as f32 / STRUM_MAX as f32 * tick_samples * 0.5;
+        for (rank, &(note, vel, gate)) in batch[..nb].iter().enumerate() {
+            let order = if auto.strum < 0 { nb - 1 - rank } else { rank };
+            let delay = spread * order as f32;
+            if delay < 1.0 {
+                self.start_note(note, vel, gate, out);
+            } else if self.n_pend < ARP_POLY {
+                self.pend[self.n_pend] = (note, vel, gate, delay);
+                self.n_pend += 1;
+            }
+        }
     }
 }
 
@@ -1039,31 +1462,85 @@ mod tests {
     }
 
     #[test]
-    fn launch_quant_waits_for_grid() {
+    fn a_launch_plays_on_and_restarts_on_the_next_grid_line() {
         let mut p = shape(SHAPE_UP);
         p.launch_quant = 3;
-        let mut arp = held(&p, &[48]);
-        arp.launch(&p);
+        let mut arp = held(&p, &[48, 52, 55]);
         let mut rng = Rng::new(1);
         let mut out = ArpOut::default();
-        let mut first = None;
+        let mut ons = Vec::new();
         let mut beats = 0.3_f64;
-        for s in 0..48_000 {
+        for s in 0..30_000usize {
+            if s == 100 {
+                arp.launch();
+            }
             arp.tick(&p, 120.0, SR, Some(beats), &mut rng, &mut out);
-            if out.n_on > 0 && first.is_none() {
-                first = Some(s);
+            for &(n, _) in &out.ons[..out.n_on] {
+                ons.push((s, n));
             }
             beats += 2.0 / 48_000.0;
         }
-        let at = first.unwrap() as f32;
-        assert!((at - 0.7 * 24_000.0).abs() < 4.0, "{at}");
-        let mut arp = held(&p, &[48]);
-        arp.launch(&p);
+        assert_eq!(ons[..3], [(0, 48), (6000, 52), (12_000, 55)], "the old pass plays on");
+        let (at, note) = ons[3];
+        assert_eq!(note, 48, "the launch restarts the shape");
+        assert!((at as f32 - 0.7 * 24_000.0).abs() < 4.0, "on the beat: {at}");
+        assert_eq!(ons[4], (at + 6000, 52));
+
+        p.retrig_launch = false;
+        let mut arp = held(&p, &[48, 52, 55]);
+        let mut ons = Vec::new();
+        let mut beats = 0.3_f64;
+        for s in 0..30_000usize {
+            if s == 100 {
+                arp.launch();
+            }
+            arp.tick(&p, 120.0, SR, Some(beats), &mut rng, &mut out);
+            for &(n, _) in &out.ons[..out.n_on] {
+                ons.push((s, n));
+            }
+            beats += 2.0 / 48_000.0;
+        }
+        assert_eq!(ons[3], (18_000, 48), "RETRIGGER LAUNCH off: the launch changes nothing");
+
+        p.retrig_launch = true;
+        let mut arp = held(&p, &[48, 52]);
         arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
-        assert_eq!(out.n_on, 1);
+        for _ in 0..3000 {
+            arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
+        }
+        arp.launch();
+        arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
+        assert_eq!(
+            out.ons[..out.n_on],
+            [(48, 1.0)],
+            "without a clock the launch restarts at once"
+        );
         let mut arp = held(&p, &[48]);
         arp.tick(&p, 120.0, SR, Some(0.3), &mut rng, &mut out);
         assert_eq!(out.n_on, 1, "held keys are not quantised");
+    }
+
+    #[test]
+    fn a_rate_change_stretches_the_step_in_progress() {
+        let mut p = shape(SHAPE_UP);
+        let mut arp = held(&p, &[48, 52]);
+        let mut rng = Rng::new(1);
+        let mut out = ArpOut::default();
+        let mut ons = Vec::new();
+        for s in 0..9000usize {
+            if s == 1500 {
+                p.rate_idx = 6;
+            }
+            arp.tick(&p, 120.0, SR, None, &mut rng, &mut out);
+            for &(n, _) in &out.ons[..out.n_on] {
+                ons.push((s, n));
+            }
+        }
+        assert_eq!(
+            ons[..3],
+            [(0, 48), (2625, 52), (4125, 48)],
+            "a quarter of the step was left: 1125 samples"
+        );
     }
 
     #[test]

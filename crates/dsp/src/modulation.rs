@@ -45,6 +45,7 @@ pub fn mod_span(dest: u32) -> f32 {
         },
         1502 | 1902 => 6.0,
         1504 => 2.0,
+        1505 | 1903 | 1912 | 1921 | 1922 | 5017 => ARP_EXTRA_SPAN[arp_extra_slot(dest).unwrap_or(0)],
         2330 | 2331 => 48.0,
         2500..=2559 => match (dest - 2500) % 20 {
             8 => 499.5,
@@ -70,6 +71,24 @@ pub fn mod_span(dest: u32) -> f32 {
         },
         _ => 1.0,
     }
+}
+
+/// Continuous arp knobs the matrix moves besides RATE and GATE: SWING, RATE Hz, CHANCE, velocity DECAY and
+/// TARGET, pattern ACCENT.
+pub const ARP_EXTRA: usize = 6;
+/// Full range of each, as `mod_span` reports it.
+pub const ARP_EXTRA_SPAN: [f32; ARP_EXTRA] = [0.75, 49.9, 1.0, 1.0, 1.0, 1.0];
+
+pub fn arp_extra_slot(dest: u32) -> Option<usize> {
+    Some(match dest {
+        1505 => 0,
+        1903 => 1,
+        1912 => 2,
+        1921 => 3,
+        1922 => 4,
+        5017 => 5,
+        _ => return None,
+    })
 }
 
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
@@ -1021,7 +1040,8 @@ impl LfoState {
         let skew = (p.skew + md(LFO_MOD_SKEW)).clamp(0.0, 1.0);
         let steps_f = p.steps as f32 + md(LFO_MOD_STEPS) * 32.0;
         let steps = if steps_f < 2.0 { 0 } else { steps_f.min(32.0) as u8 };
-        let invert = p.invert ^ (md(LFO_MOD_INVERT) >= 0.5);
+        // A switch destination: knob plus row, on from the middle up, so either polarity can flip it
+        let invert = (p.invert as u8 as f32 + md(LFO_MOD_INVERT)) >= 0.5;
         let depth = (p.depth + md(LFO_MOD_DEPTH)).clamp(0.0, 1.0);
         let env = p.trig == LfoTrig::Envelope;
         // ENVELOPE waits at its start until DELAY is over
@@ -1597,6 +1617,9 @@ impl ModDest {
 
 /// True when a parameter id can be driven by the modulation matrix.
 pub fn is_mod_dest(id: u32) -> bool {
+    if crate::mod_dest::scope(id).is_some() {
+        return true;
+    }
     match id {
         4 | 10..=17 => true,
         100..=159 => matches!((id - 100) % 20, 3..=6 | 8 | 9 | 10 | 14 | 16 | 17 | 18),
@@ -1606,6 +1629,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         LFO_BUS_PARAM_BASE..=3479 => (id - LFO_BUS_PARAM_BASE) % 8 < LFO_BUSSES as u32,
         1360..=1399 => true,
         1502 | 1504 | 1902 => true,
+        1505 | 1903 | 1912 | 1921 | 1922 | 5017 => true,
         200..=229 | 290..=297 => id % 10 <= 6,
         270..=287 | 1420..=1431 | 1440..=1484 | 2000..=2199 => {
             crate::fx::fx_mod_spec(id).is_some() || crate::fx::fx_switch_spec(id).is_some()
@@ -1614,7 +1638,7 @@ pub fn is_mod_dest(id: u32) -> bool {
         3700..=3702 => true,
         2600..=2823 => crate::sidechain::mod_range(id).is_some(),
         500..=709 => matches!((id - 500) % 30, 2 | 3 | 8) || crate::dynamic_eq::eq_mod_spec(id).is_some(),
-        400..=420 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
+        400..=420 | 720..=751 => crate::dynamic_eq::eq_mod_spec(id).is_some(),
         2330 | 2331 => true,
         2500..=2559 => matches!((id - 2500) % 20, 8 | 9),
         _ => false,
@@ -1710,6 +1734,8 @@ pub struct ModTargets {
     /// Arpeggiator rate-index and gate offsets (1502/1902 and 1504), applied on the next arp tick.
     pub arp_rate: f32,
     pub arp_gate: f32,
+    /// Offsets of the other continuous arp knobs, in `arp_extra_slot` order, in the knobs' own units.
+    pub arp_extra: [f32; ARP_EXTRA],
 }
 
 impl Default for ModTargets {
@@ -1736,6 +1762,7 @@ impl Default for ModTargets {
             f_level_db: [0.0; 2],
             arp_rate: 0.0,
             arp_gate: 0.0,
+            arp_extra: [0.0; ARP_EXTRA],
         }
     }
 }
@@ -1798,6 +1825,13 @@ mod lfo_tests {
         assert!(
             (run_mod(&p, &m, 3) - (1.0 - base)).abs() < 1e-6,
             "invert flips the output"
+        );
+        let mut inverted = p;
+        inverted.invert = true;
+        m[LFO_MOD_INVERT] = -1.0;
+        assert!(
+            (run_mod(&inverted, &m, 3) - base).abs() < 1e-6,
+            "a negative row switches INVERT off"
         );
         m[LFO_MOD_INVERT] = 0.0;
         m[LFO_MOD_SKEW] = 1.0;

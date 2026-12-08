@@ -603,10 +603,10 @@ fn reverb_pre_delay_follows_the_tempo() {
         run(&mut e, 40_000, 128)
     };
     assert!(
-        same(&rev(1.0, 3.0, 0.0), &rev(0.0, 3.0, 250.0)),
+        same(&rev(1.0, 8.0, 0.0), &rev(0.0, 8.0, 250.0)),
         "1/8 at 120 BPM = 250 ms"
     );
-    let beat = onset(&rev(1.0, 4.0, 0.0));
+    let beat = onset(&rev(1.0, 11.0, 0.0));
     assert!(
         (24_000..27_000).contains(&beat),
         "1/4 at 120 BPM starts after 500 ms: {beat}"
@@ -615,14 +615,14 @@ fn reverb_pre_delay_follows_the_tempo() {
 
 #[test]
 fn synced_mod_rates_lock_to_the_clock_and_swing() {
-    assert!((fx::synced_phase(0.5, 3.0, 0.0) - 0.25).abs() < 1e-6);
-    assert!((fx::synced_phase(2.75, 3.0, 0.0) - 0.375).abs() < 1e-6);
+    assert!((fx::synced_phase(0.5, 14.0, 0.0) - 0.25).abs() < 1e-6);
+    assert!((fx::synced_phase(2.75, 14.0, 0.0) - 0.375).abs() < 1e-6);
     assert!(
-        (fx::synced_phase(1.5, 3.0, 1.0) - 0.5).abs() < 1e-6,
+        (fx::synced_phase(1.5, 14.0, 1.0) - 0.5).abs() < 1e-6,
         "swing stretches the first cycle of a pair to 1.5x"
     );
     assert!(
-        (fx::synced_phase(3.5, 3.0, 1.0) - 0.5).abs() < 1e-6,
+        (fx::synced_phase(3.5, 14.0, 1.0) - 0.5).abs() < 1e-6,
         "and squeezes the second to 0.5x"
     );
     let ch = |sync: f32, swing: f32, block: usize| {
@@ -632,7 +632,7 @@ fn synced_mod_rates_lock_to_the_clock_and_swing() {
             (1442, 1.0),
             (1443, 1.0),
             (2152, sync),
-            (2153, 2.0),
+            (2153, 11.0),
             (2158, swing),
         ];
         let mut e = eng(&s);

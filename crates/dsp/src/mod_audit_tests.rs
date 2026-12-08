@@ -919,7 +919,7 @@ fn n02_envelope_times_are_destinations() {
             hold_ms: 0.0,
             ..EnvParams::default()
         },
-        &[1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0],
+        &[1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     );
     // Time law: a full knob of modulation spans 0..32 s
     assert!(near(full.attack_ms, 32_000.0, 1.0) && near(full.decay_ms, 32_000.0, 1.0) && full.release_ms == 0.0);

@@ -134,6 +134,43 @@ export function isModDest(id) {
   return _mx.mod_dest_kind(Number(id) >>> 0) !== 0;
 }
 
+// Colour token of a source's family (engine: mod_source_group); styles/app.css defines the tokens
+const _PM_SOURCE_TOKENS = ['--mod-off', '--mod-env', '--mod-lfo', '--mod-macro', '--mod-key', '--mod-eq', '--mod-osc'];
+export function modSourceGroup(src) {
+  return _mx.mod_source_group(Number(src) >>> 0);
+}
+export function modSourceColor(src) {
+  return `var(${_PM_SOURCE_TOKENS[modSourceGroup(src)] || '--mod-key'})`;
+}
+// Macro index of a source, -1 for any other source (engine: mod_macro_of)
+export function macroOfSource(src) {
+  return _mx.mod_macro_of(Number(src) >>> 0);
+}
+// Source a module label carries (engine: mod_module_source): kind 0 OSC, 1 SUB, 2 NOISE, 3 FILTER
+export function moduleSourceId(kind, index) {
+  return _mx.mod_module_source(kind >>> 0, index >>> 0);
+}
+
+// Floats per row of mod_source_rows / mod_dest_rows
+export function modRowStride() {
+  return _mx.mod_row_stride();
+}
+
+// Controls that show modulation, by destination param id: { el, setModulation(ring, color), setModHandle? }
+export const MOD_KNOBS = new Map();
+export function registerModKnob(id, inst) {
+  const pid = Number(id);
+  if (!MOD_KNOBS.has(pid)) MOD_KNOBS.set(pid, []);
+  const list = MOD_KNOBS.get(pid);
+  if (list.indexOf(inst) >= 0) return inst;
+  list.push(inst);
+  if (inst.el) {
+    inst.el.dataset.paramId = String(pid);
+    inst.el.classList.toggle('is-mod-dest', isModDest(pid));
+  }
+  return inst;
+}
+
 // Dynamic EQ Enums & Constants
 export const EQ_FILTER_TYPE_NAMES = engineLabels('EQ_FILTER_TYPE');
 
@@ -319,9 +356,8 @@ export function modDestName(id) {
   return _pmUiText(_pmEx.param_dest_name(Number(id) >>> 0));
 }
 
-// Shared Touch-First Rotary Knob Widget (touch-first)
-// Uses pointerdown + setPointerCapture, touch-action: none, double-tap reset, Shift fine-drag,
-// and glowing cyan (#2ba6e1) modulation ring!
+// Shared rotary knob: pointer capture, double-tap reset, Shift fine-drag. A knob bound to a param (paramId) is a
+// modulation destination when the engine says so: ring, depth handle and menu come from mod-assign.js.
 export function createKnob(container, opts) {
   const options = opts || {};
   // Bound to a param (paramId), range, curve and readout come from the engine; otherwise the value is a 0..1 position
@@ -336,9 +372,11 @@ export function createKnob(container, opts) {
         ? options.value
         : 0.5;
   let currentVal = Number.isFinite(options.value) ? options.value : defaultVal;
-  let modRange = null; // engine mod view entry: { lo, hi, cur, active } in knob fractions from the value
+  let modRange = null; // { lo, hi, cur, active, neg, sel, olo, ohi } in knob fractions from the value
   let modColor = null;
-  const accentColor = options.color || '#2ba6e1';
+  let modHandle = null;
+  let handleEl = null;
+  const accentColor = options.color || 'var(--s2-cyan)';
   const size = options.size || 46;
   const bipolar = min < 0 && max > 0;
 
@@ -400,11 +438,15 @@ export function createKnob(container, opts) {
 
   const trackVal = document.createElementNS(svgNS, 'path');
   trackVal.setAttribute('class', 'knob-track-val');
-  trackVal.setAttribute('stroke', accentColor);
+  trackVal.style.stroke = accentColor;
+
+  const modOther = document.createElementNS(svgNS, 'path');
+  modOther.setAttribute('class', 'knob-mod-ring knob-mod-ring-other');
+  modOther.style.display = 'none';
 
   const modRing = document.createElementNS(svgNS, 'path');
   modRing.setAttribute('class', 'knob-mod-ring');
-  modRing.setAttribute('stroke', '#2ba6e1');
+  modRing.style.display = 'none';
 
   const capBg = document.createElementNS(svgNS, 'circle');
   capBg.setAttribute('cx', '30');
@@ -420,12 +462,12 @@ export function createKnob(container, opts) {
 
   const modDot = document.createElementNS(svgNS, 'circle');
   modDot.setAttribute('r', '2.5');
-  modDot.setAttribute('fill', '#8bcaf3');
   modDot.setAttribute('class', 'knob-mod-dot');
   modDot.style.display = 'none';
 
   svg.appendChild(trackBg);
   svg.appendChild(trackVal);
+  svg.appendChild(modOther);
   svg.appendChild(modRing);
   svg.appendChild(capBg);
   svg.appendChild(pointer);
@@ -461,9 +503,18 @@ export function createKnob(container, opts) {
 
     if (modRange) {
       const at = (o) => startDeg + Math.max(0, Math.min(1, t + o)) * sweepDeg;
-      modRing.setAttribute('d', arcPath(rMod, at(modRange.lo), at(modRange.hi)));
-      modRing.style.display = '';
-      modRing.style.opacity = modRange.active ? '' : '0.35';
+      const arc = (path, lo, hi) => {
+        const d = arcPath(rMod, at(lo), at(hi));
+        path.setAttribute('d', d);
+        path.style.display = d ? '' : 'none';
+      };
+      if (modRange.sel === false) {
+        arc(modOther, modRange.lo, modRange.hi);
+        arc(modRing, 0, 0);
+      } else {
+        arc(modOther, modRange.olo || 0, modRange.ohi || 0);
+        arc(modRing, modRange.lo, modRange.hi);
+      }
       if (Number.isFinite(modRange.cur)) {
         const [dx, dy] = polar(rMod, at(modRange.cur));
         modDot.setAttribute('cx', dx.toFixed(2));
@@ -473,8 +524,8 @@ export function createKnob(container, opts) {
         modDot.style.display = 'none';
       }
     } else {
-      modRing.setAttribute('d', '');
       modRing.style.display = 'none';
+      modOther.style.display = 'none';
       modDot.style.display = 'none';
     }
 
@@ -490,6 +541,9 @@ export function createKnob(container, opts) {
   let pressTimer = null;
   let pressMoved = false;
   const assign = options.modAssign || null;
+  const ownMenu = !!assign && typeof assign.onLongPress === 'function';
+  // Its own menu, or the control menu mod-assign.js opens for any control that carries a param id
+  const hasMenu = () => ownMenu || !!root.dataset.paramId;
   const clearPress = () => {
     if (pressTimer) {
       clearTimeout(pressTimer);
@@ -510,16 +564,17 @@ export function createKnob(container, opts) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     const now = performance.now();
-    if (assign && typeof assign.onLongPress === 'function') {
+    if (hasMenu()) {
       pressMoved = false;
       clearPress();
+      const at = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY };
       pressTimer = setTimeout(() => {
         pressTimer = null;
         if (pressMoved) return;
         dragging = false;
         dialWrap.classList.remove('is-dragging');
         if (typeof options.onEnd === 'function') options.onEnd();
-        assign.onLongPress(dialWrap);
+        dialWrap.dispatchEvent(new MouseEvent('contextmenu', at));
       }, 520);
     }
     const resetClick = e.ctrlKey || e.metaKey || e.altKey;
@@ -578,10 +633,10 @@ export function createKnob(container, opts) {
   dialWrap.addEventListener('pointerup', endDrag);
   dialWrap.addEventListener('pointercancel', endDrag);
   dialWrap.addEventListener('contextmenu', (e) => {
-    if (assign && typeof assign.onLongPress === 'function') {
-      e.preventDefault();
-      assign.onLongPress(dialWrap);
-    }
+    if (!ownMenu) return;
+    e.preventDefault();
+    e.stopPropagation();
+    assign.onLongPress(dialWrap);
   });
   dialWrap.addEventListener('dblclick', (e) => {
     e.preventDefault();
@@ -611,7 +666,7 @@ export function createKnob(container, opts) {
 
   render();
 
-  return {
+  const api = {
     el: root,
     setValue(v) {
       if (Number.isFinite(v)) {
@@ -620,19 +675,58 @@ export function createKnob(container, opts) {
       }
     },
     setModulation(m, color) {
-      const c = color || '#2ba6e1';
+      const c = color || '';
       const eq = (x, y) => x === y || (x !== x && y !== y);
-      const same = (a, b) => (!a && !b) || (a && b && eq(a.lo, b.lo) && eq(a.hi, b.hi) && eq(a.cur, b.cur) && a.active === b.active);
+      const keys = ['lo', 'hi', 'cur', 'active', 'neg', 'sel', 'olo', 'ohi'];
+      const same = (a, b) => (!a && !b) || (!!a && !!b && keys.every((k) => eq(a[k], b[k])));
       if (same(m, modRange) && c === modColor) return;
-      modRange = m ? { lo: m.lo, hi: m.hi, cur: m.cur, active: m.active } : null;
-      if (c !== modColor) modRing.setAttribute('stroke', (modColor = c));
+      modRange = m ? { ...m } : null;
+      if (c !== modColor) {
+        modColor = c;
+        if (c) root.style.setProperty('--mod-color', c);
+        else root.style.removeProperty('--mod-color');
+      }
+      root.classList.toggle('is-mod-off', !!m && m.active === false);
+      root.classList.toggle('is-mod-neg', !!m && !!m.neg);
       render();
+    },
+    // Depth handle at the top left of the dial: null, or { own, off, label, value, text, rev }; rev re-places it
+    setModHandle(h) {
+      const sig = h ? `${h.own}|${h.off}|${h.label}|${h.value}|${h.text}|${h.rev}` : '';
+      if (sig === (modHandle || '')) return;
+      modHandle = sig;
+      if (!h) {
+        if (handleEl) handleEl.hidden = true;
+        return;
+      }
+      if (!handleEl) {
+        handleEl = document.createElement('div');
+        handleEl.className = 'knob-mod-handle';
+        handleEl.setAttribute('role', 'slider');
+        handleEl.setAttribute('aria-orientation', 'vertical');
+        handleEl.setAttribute('aria-valuemin', '-100');
+        handleEl.setAttribute('aria-valuemax', '100');
+        handleEl.tabIndex = 0;
+        root.classList.add('has-mod-handle');
+        root.appendChild(handleEl);
+      }
+      handleEl.hidden = false;
+      handleEl.style.left = dialWrap.offsetLeft + 'px';
+      handleEl.style.top = dialWrap.offsetTop + 'px';
+      handleEl.classList.toggle('is-other', !h.own);
+      handleEl.classList.toggle('is-off', !!h.off);
+      handleEl.setAttribute('aria-label', h.label);
+      handleEl.setAttribute('aria-valuenow', String(h.value));
+      handleEl.setAttribute('aria-valuetext', h.text);
+      handleEl.setAttribute('aria-disabled', h.own ? 'false' : 'true');
     },
     dial: dialWrap,
     getValue() {
       return currentVal;
     },
   };
+  if (meta) registerModKnob(meta.id, api);
+  return api;
 }
 
 // Value laws from the engine (crates/wasm/src/ui_law.rs, env.rs): control positions, readouts, typed values

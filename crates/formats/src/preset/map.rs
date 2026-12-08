@@ -1259,7 +1259,7 @@ static FX_CHORUS: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1441,
-            |v, _| ct(v.num(), 0.05, 8.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.05, 20.0, "rate Hz"),
             Def::No,
         ),
         k(
@@ -1304,7 +1304,7 @@ static FX_FLANGER: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1446,
-            |v, _| ct(v.num(), 0.02, 5.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.02, 20.0, "rate Hz"),
             Def::No,
         ),
         k("kParamDepth", |_| 1447, pct, Def::No),
@@ -1332,7 +1332,7 @@ static FX_PHASER: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1451,
-            |v, _| ct(v.num(), 0.02, 8.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.02, 20.0, "rate Hz"),
             Def::No,
         ),
         k("kParamDepth", |_| 1452, pct, Def::No),
