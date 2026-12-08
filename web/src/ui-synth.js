@@ -67,8 +67,9 @@ import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
 import { mountClipUi } from './ui-clip.js';
 import { mountLibrary } from './ui-library.js';
-import { buildFilterPanel, buildMixPage, buildMatrixPage } from './ui-pages.js';
+import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
+import { setCardSummary, knobReadouts, mountBook, mountCardsWhenPhone } from './ui-shell.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -870,7 +871,7 @@ export function mountSynthUi(container, engine) {
   subBody.className = 's2-sub-body';
 
   const subOctRow = document.createElement('div');
-  subOctRow.className = 's2-inline-row';
+  subOctRow.className = 's2-inline-row s2-sub-oct';
   const subOctLbl = document.createElement('span');
   subOctLbl.className = 's2-micro-lbl';
   subOctLbl.textContent = 'OCT';
@@ -917,6 +918,7 @@ export function mountSynthUi(container, engine) {
 
   // --- OSC A, OSC B, OSC C CARDS ---
   const oscDisplays = []; // for redrawing 2D/3D wavetables
+  const oscCards = [];
   const oscLabels = ['OSC A', 'OSC B', 'OSC C'];
 
   for (let o = 0; o < 3; o++) {
@@ -924,6 +926,7 @@ export function mountSynthUi(container, engine) {
     card.className = 's2-panel s2-osc-panel';
     card.dataset.section = 'osc';
     card.dataset.osc = String(o);
+    oscCards.push(card);
 
     const pEn = oscParam(o, 0);
     const pMode = oscParam(o, 1);
@@ -966,6 +969,10 @@ export function mountSynthUi(container, engine) {
     head.appendChild(makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel'));
     head.appendChild(makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel'));
     card.appendChild(head);
+    // Source, pitch and display; the chassis follows. Transparent except where a phone page lays them in two columns.
+    const src = document.createElement('div');
+    src.className = 's2-osc-src';
+    card.appendChild(src);
 
     // Bank + Pitch strip
     const bankBar = document.createElement('div');
@@ -1004,7 +1011,7 @@ export function mountSynthUi(container, engine) {
     bankBar.appendChild(sourceBtn);
     bankBar.appendChild(nextBtn);
     bankBar.appendChild(viewToggle);
-    card.appendChild(bankBar);
+    src.appendChild(bankBar);
 
     card.dataset.assetOsc = String(o);
     const syncBankNames = () => {
@@ -1144,8 +1151,8 @@ export function mountSynthUi(container, engine) {
       engine.setParam(pBank, 8, false);
       openFftEditor();
     });
-    card.appendChild(importBar);
-    card.appendChild(importStatus);
+    src.appendChild(importBar);
+    src.appendChild(importStatus);
 
     // Sample playback: loop mode, reverse, key track, tempo sync, root note, start/end and loop markers
     const smpBar = document.createElement('div');
@@ -1186,7 +1193,7 @@ export function mountSynthUi(container, engine) {
     };
     registerSync(pSmp(7), syncRoot);
     syncRoot();
-    card.appendChild(smpBar);
+    src.appendChild(smpBar);
 
     const smpRange = document.createElement('div');
     smpRange.className = 's2-smp-range';
@@ -1221,7 +1228,7 @@ export function mountSynthUi(container, engine) {
       smpRange.appendChild(cell);
       return { k, cell };
     });
-    card.appendChild(smpRange);
+    src.appendChild(smpRange);
     const syncSmpBars = () => {
       const m = Math.round(engine.getParam(pMode));
       const loop = Math.round(engine.getParam(pSmp(2)));
@@ -1272,7 +1279,7 @@ export function mountSynthUi(container, engine) {
     pitchRow.appendChild(semWrap);
     pitchRow.appendChild(finWrap);
     pitchRow.appendChild(crsWrap);
-    card.appendChild(pitchRow);
+    src.appendChild(pitchRow);
 
     // Wavetable Display Well (#24342f + #75c240/#c8dd40)
     const wtWrap = document.createElement('div');
@@ -1287,13 +1294,25 @@ export function mountSynthUi(container, engine) {
     const wtBadge = document.createElement('span');
     wtBadge.className = 's2-wt-badge';
     wtWrap.appendChild(wtBadge);
-    card.appendChild(wtWrap);
+    src.appendChild(wtWrap);
 
     const drawOscDisplay = () => {
       const ctx = wtCanvas.getContext('2d');
       if (!ctx) return;
-      const w = wtCanvas.width;
-      const h = wtCanvas.height;
+      // Drawn in a 240 x 104 space scaled to the shown size (crisp at any height); a hidden canvas keeps its backing
+      const w = 240;
+      const h = 104;
+      const r = wtCanvas.getBoundingClientRect();
+      if (r.width >= 2 && r.height >= 2) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const bw = Math.round(r.width * dpr);
+        const bh = Math.round(r.height * dpr);
+        if (wtCanvas.width !== bw || wtCanvas.height !== bh) {
+          wtCanvas.width = bw;
+          wtCanvas.height = bh;
+        }
+      }
+      ctx.setTransform(wtCanvas.width / w, 0, 0, wtCanvas.height / h, 0, 0);
       ctx.fillStyle = '#24342f';
       ctx.fillRect(0, 0, w, h);
 
@@ -1491,6 +1510,7 @@ export function mountSynthUi(container, engine) {
     });
     syncSource();
     oscDisplays.push(drawOscDisplay);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => drawOscDisplay()).observe(wtCanvas);
 
     // Metallic Lower Chassis Controls
     const chassis = document.createElement('div');
@@ -1673,6 +1693,35 @@ export function mountSynthUi(container, engine) {
   const drawFilterCanvas = filterPanel.draw;
   upperRow.appendChild(filterPanel.el);
 
+  // Phone: the sound modules become a book, one module per page (SUB, OSC A-C, NOISE, then the two filters and
+  // their routing); the desktop filter card stays in the row for wider layouts
+  let soundBook = null;
+  mountCardsWhenPhone(() => {
+    if (soundBook) return;
+    const on = (id) => () => engine.getParam(id) >= 0.5;
+    const f1 = buildFilterPanel(pageCtx, { only: 0 });
+    const f2 = buildFilterPanel(pageCtx, { only: 1 });
+    const route = buildFilterRoutePage(pageCtx);
+    soundBook = mountBook({
+      id: 'sound',
+      label: 'Sound modules',
+      pages: [
+        { key: 'sub', label: 'Sub oscillator', short: 'SUB', el: subCard, group: 'osc', isOn: on(PARAM_ID.SUB_ENABLED) },
+        ...oscCards.map((card, o) => ({ key: `osc-${'abc'[o]}`, label: oscLabels[o], short: 'ABC'[o], el: card, group: 'osc', isOn: on(oscParam(o, 0)) })),
+        { key: 'noise', label: 'Noise', short: 'NOISE', el: noiseCard, group: 'osc', isOn: on(PARAM_ID.NOISE_ENABLED) },
+        { key: 'filter-1', label: 'Filter 1', short: 'F1', el: f1.el, group: 'flt', phoneOnly: true, isOn: on(180) },
+        { key: 'filter-2', label: 'Filter 2', short: 'F2', el: f2.el, group: 'flt', phoneOnly: true, isOn: on(190) },
+        { key: 'route', label: 'Filter routing', short: 'ROUTE', el: route.el, group: 'flt', phoneOnly: true },
+      ],
+    });
+    upperRow.classList.add('has-book');
+    upperRow.insertBefore(soundBook.el, upperRow.firstChild);
+    [PARAM_ID.SUB_ENABLED, PARAM_ID.NOISE_ENABLED, oscParam(0, 0), oscParam(1, 0), oscParam(2, 0), 180, 190].forEach((id) => registerSync(id, soundBook.sync));
+    soundBook.sync();
+    f1.draw();
+    f2.draw();
+  });
+
   // ==========================================================
   // ROW 2: MODULATION ENGINE (MACROS 1-4 + ENV 1-3 + LFO 1-4)
   // ==========================================================
@@ -1714,6 +1763,10 @@ export function mountSynthUi(container, engine) {
 
   const envHead = document.createElement('div');
   envHead.className = 's2-panel-head';
+  const envFoldTitle = document.createElement('span');
+  envFoldTitle.className = 's2-panel-title s2-fold-title';
+  envFoldTitle.textContent = 'ENV';
+  envHead.appendChild(envFoldTitle);
   const envTabs = [];
   for (let e = 0; e < NUM_ENVS; e++) {
     const b = document.createElement('button');
@@ -2082,15 +2135,15 @@ export function mountSynthUi(container, engine) {
   voiceCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">VOICING</span></div>';
   const voiceBody = document.createElement('div');
   voiceBody.className = 's2-voicing-body';
-  voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
-  voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
-  voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan s2-v-mode'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan s2-v-mode'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan s2-v-glide'));
   mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
   mountParamKnob(voiceBody, PARAM_ID.PORTA_CURVE, { label: 'CURVE', size: 40, color: '#2ba6e1' });
-  const scaledBtn = makeToggle(PARAM_ID.PORTA_SCALED, 'SCALED', 'is-cyan');
+  const scaledBtn = makeToggle(PARAM_ID.PORTA_SCALED, 'SCALED', 'is-cyan s2-v-glide');
   scaledBtn.title = 'Glide time follows the interval: one octave takes the PORTA time';
   voiceBody.appendChild(scaledBtn);
-  const noteGlideBtn = makeToggle(PARAM_ID.NOTE_FOLLOWS_PORTA, 'NOTE GLIDE', 'is-cyan');
+  const noteGlideBtn = makeToggle(PARAM_ID.NOTE_FOLLOWS_PORTA, 'NOTE GLIDE', 'is-cyan s2-v-glide');
   noteGlideBtn.title = 'NOTE mod source follows the portamento instead of jumping to the new note';
   voiceBody.appendChild(noteGlideBtn);
   voiceCard.appendChild(voiceBody);
@@ -2775,6 +2828,39 @@ export function mountSynthUi(container, engine) {
   // Rings and depth handles come from the engine through mod-assign.js
   const invalidateHalo = mod.invalidate;
   const updateKnobModRings = mod.refresh;
+
+  // Folded-header summaries: on/off, the engine's names for the chosen modes and the engine's readouts
+  const onOff = (id) => (engine.getParam(id) >= 0.5 ? 'ON' : 'OFF');
+  const nameOf = (names, id) => names[Math.round(engine.getParam(id))] || '';
+  const ro = (id, style) => paramReadout(id, engine.getParam(id), style == null ? READOUT.KNOB : style);
+  const join = (parts) => parts.filter(Boolean).join(' · ');
+  setCardSummary(subCard, () =>
+    join([onOff(PARAM_ID.SUB_ENABLED), nameOf(OSC_ROUTE_NAMES, PARAM_ID.SUB_ROUTE), `OCT ${Math.round(engine.getParam(PARAM_ID.SUB_OCTAVE))}`, nameOf(SUB_SHAPE_NAMES, PARAM_ID.SUB_SHAPE), `LVL ${ro(PARAM_ID.SUB_LEVEL)}`])
+  );
+  oscCards.forEach((card, o) =>
+    setCardSummary(card, () =>
+      join([onOff(oscParam(o, 0)), nameOf(OSC_MODE_NAMES, oscParam(o, 1)), content.label(o).text, nameOf(OSC_ROUTE_NAMES, oscParam(o, 19)), `LVL ${ro(oscParam(o, 18))}`])
+    )
+  );
+  setCardSummary(noiseCard, () =>
+    join([onOff(PARAM_ID.NOISE_ENABLED), nameOf(NOISE_TYPE_NAMES, PARAM_ID.NOISE_TYPE), nameOf(OSC_ROUTE_NAMES, PARAM_ID.NOISE_ROUTE), `LVL ${ro(PARAM_ID.NOISE_LEVEL)}`])
+  );
+  setCardSummary(macroCard, () => join(knobReadouts(macroGrid)));
+  setCardSummary(envCard, () =>
+    join([`ENV ${activeEnvIdx + 1}`].concat([0, 2, 3, 4].map((f) => `${ENV_KNOB_LABELS[f]} ${engine.envKnobReadout(activeEnvIdx, f, engine.envKnobGet(activeEnvIdx, f), envLevelDb)}`)))
+  );
+  setCardSummary(voiceCard, () =>
+    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : 'POLY', engine.getParam(PARAM_ID.LEGATO) >= 0.5 ? 'LEGATO' : '', `PORTA ${ro(PARAM_ID.GLIDE_MS)}`])
+  );
+  setCardSummary(glVoicing.parentNode, () =>
+    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : `POLY ${ro(PARAM_ID.POLY, READOUT.FADER)}`, `PORTA ${ro(PARAM_ID.GLIDE_MS, READOUT.FADER)}`, nameOf(STEAL_PRIORITY_NAMES, PARAM_ID.STEAL_PRIORITY)])
+  );
+  setCardSummary(glTuning.parentNode, () => {
+    const opt = (sel) => (sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : '');
+    return join([`TRANSPOSE ${glTrVal.textContent}`, opt(glKeySel), opt(glScaleSel)]);
+  });
+  setCardSummary(glUnison.parentNode, () => join([0, 1, 2].map((o) => `${'ABC'[o]} ×${Math.round(engine.getParam(oscParam(o, 7)))}`)));
+  setCardSummary(glMaster.parentNode, () => join([`MAIN ${ro(PARAM_ID.MASTER_GAIN, READOUT.FADER)}`, ro(PARAM_ID.BPM, READOUT.FADER)]));
 
   function syncAll() {
     bulkSync = true;

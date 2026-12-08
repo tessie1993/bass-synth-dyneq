@@ -29,7 +29,7 @@ import {
   faderDbPos,
   moduleSourceId,
 } from './params.js';
-import { openSheet } from './ui-shell.js';
+import { openSheet, makeCollapsible, mountCardsWhenPhone, hscrollStrip } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 
 const PG_ROUTE_BOTH = 2;
@@ -236,24 +236,35 @@ function pgOpenTypeSheet(engine, base, f) {
 }
 
 // ---- Filter panel (OSC page) ----
-export function buildFilterPanel(ctx) {
+// opts.only = 0 | 1 builds one filter on its own (a phone book page): its header, inputs, curve and controls.
+export function buildFilterPanel(ctx, opts) {
   const { engine, registerSync, makeToggle, makeLedButton, mountParamKnob } = ctx;
-  const card = pgEl('section', 's2-panel s2-filter-panel');
+  const only = opts && (opts.only === 0 || opts.only === 1) ? opts.only : -1;
+  const filters = only < 0 ? [0, 1] : [only];
+  const card = pgEl('section', 's2-panel s2-filter-panel' + (only < 0 ? '' : ' is-single'));
   card.dataset.section = 'osc';
-  let active = 0;
+  let active = only < 0 ? 0 : only;
 
   const head = pgEl('div', 's2-panel-head');
-  const tabs = [0, 1].map((f) => {
-    const b = pgEl('button', 's2-flt-tab' + (f === 0 ? ' is-active' : ''), `FILTER ${f + 1}`);
-    b.type = 'button';
-    if (ctx.registerModSource) ctx.registerModSource(b, moduleSourceId(3, f), true);
-    head.appendChild(makeLedButton(180 + f * 10, `Enable Filter ${f + 1}`));
-    head.appendChild(b);
-    return b;
-  });
-  const seriesBtn = makeToggle(PARAM_ID.FILTER_SERIES, 'F1→F2', 'is-cyan');
-  seriesBtn.title = 'Route Filter 1 into Filter 2 (series)';
-  head.appendChild(seriesBtn);
+  const tabs = [];
+  if (only < 0) {
+    [0, 1].forEach((f) => {
+      const b = pgEl('button', 's2-flt-tab' + (f === 0 ? ' is-active' : ''), `FILTER ${f + 1}`);
+      b.type = 'button';
+      if (ctx.registerModSource) ctx.registerModSource(b, moduleSourceId(3, f), true);
+      head.appendChild(makeLedButton(180 + f * 10, `Enable Filter ${f + 1}`));
+      head.appendChild(b);
+      tabs.push(b);
+    });
+    const seriesBtn = makeToggle(PARAM_ID.FILTER_SERIES, 'F1→F2', 'is-cyan');
+    seriesBtn.title = 'Route Filter 1 into Filter 2 (series)';
+    head.appendChild(seriesBtn);
+  } else {
+    head.appendChild(makeLedButton(180 + only * 10, `Enable Filter ${only + 1}`));
+    const title = pgEl('span', 's2-panel-title', `FILTER ${only + 1}`);
+    if (ctx.registerModSource) ctx.registerModSource(title, moduleSourceId(3, only), true);
+    head.appendChild(title);
+  }
   card.appendChild(head);
 
   // Routing switches: which sources feed the shown filter
@@ -280,9 +291,9 @@ export function buildFilterPanel(ctx) {
 
   const panes = [];
   const varLabels = [];
-  for (let f = 0; f < 2; f++) {
+  for (const f of filters) {
     const base = 180 + f * 10;
-    const pane = pgEl('div', 's2-flt-pane' + (f === 0 ? ' is-active' : ''));
+    const pane = pgEl('div', 's2-flt-pane' + (f === active ? ' is-active' : ''));
 
     const typeRow = pgEl('div', 'pg-flt-typerow');
     const prev = pgEl('button', 's2-step-btn', '<');
@@ -334,7 +345,7 @@ export function buildFilterPanel(ctx) {
     mountParamKnob(knobs, base + 6, { label: 'MIX', size: 40, color: '#2ba6e1' });
     mountParamKnob(knobs, base + 7, { label: 'KEYTRK', size: 40, color: '#2ba6e1' });
     mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: '#2ba6e1', format: (v) => paramReadout(MIX_PARAM.FILTER_LEVEL + f, v, READOUT.LEVEL) });
-    varLabels.push(vk.el.querySelector('.knob-label'));
+    varLabels[f] = vk.el.querySelector('.knob-label');
     pane.appendChild(knobs);
     const opts = pgEl('div', 'pg-flt-opts');
     const clean = makeToggle(base + 9, 'CLEAN', 'is-cyan');
@@ -385,7 +396,7 @@ export function buildFilterPanel(ctx) {
   const setActive = (f) => {
     active = f;
     tabs.forEach((b, i) => b.classList.toggle('is-active', i === f));
-    panes.forEach((p, i) => p.classList.toggle('is-active', i === f));
+    panes.forEach((p, i) => p.classList.toggle('is-active', filters[i] === f));
     syncRoutes();
     draw();
   };
@@ -404,7 +415,64 @@ export function buildFilterPanel(ctx) {
     syncRoutes();
     draw();
   });
+  // A canvas that was hidden (folded, another page, another tab) is drawn at its real size once it shows
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => draw()).observe(canvas);
   return { el: card, draw };
+}
+
+// ---- Filter routing (phone book page): which sources feed each filter, and Filter 1 into Filter 2 ----
+export function buildFilterRoutePage(ctx) {
+  const { engine, registerSync, makeToggle } = ctx;
+  const card = pgEl('section', 's2-panel pg-route-panel');
+  card.dataset.section = 'osc';
+  const head = pgEl('div', 's2-panel-head');
+  head.appendChild(pgEl('span', 's2-panel-title', 'FILTER ROUTING'));
+  card.appendChild(head);
+  const grid = pgEl('div', 'pg-route-grid');
+  grid.setAttribute('role', 'group');
+  grid.setAttribute('aria-label', 'Sources into the filters');
+  grid.append(pgEl('span', 's2-micro-lbl', 'SOURCE'), pgEl('span', 's2-micro-lbl', 'FILTER 1'), pgEl('span', 's2-micro-lbl', 'FILTER 2'));
+  const rows = [];
+  for (let c = 0; c < 5; c++) {
+    const name = pgEl('span', 'pg-route-name', MIX_CHANNEL_NAMES[c]);
+    grid.appendChild(name);
+    const btns = [0, 1].map((f) => {
+      const b = pgEl('button', 's2-toggle pg-flt-src', `F${f + 1}`);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        const split = pgFilterSplit(engine, c);
+        split[f] = !split[f];
+        engine.matrixOp('mix_set_filter_split', [c, split[0] ? 1 : 0, split[1] ? 1 : 0], { undo: true });
+      });
+      grid.appendChild(b);
+      return b;
+    });
+    rows.push({ name, btns });
+  }
+  card.appendChild(grid);
+  const series = makeToggle(PARAM_ID.FILTER_SERIES, 'FILTER 1 → FILTER 2', 'is-cyan pg-route-series');
+  series.title = 'Route Filter 1 into Filter 2 (series)';
+  card.appendChild(series);
+  const sync = () => {
+    rows.forEach(({ name, btns }, c) => {
+      const split = pgFilterSplit(engine, c);
+      name.classList.toggle('is-off', engine.getParam(pgEnableParam(c)) < 0.5);
+      btns.forEach((b, f) => {
+        b.classList.toggle('is-active', split[f]);
+        b.setAttribute('aria-pressed', split[f] ? 'true' : 'false');
+        b.setAttribute('aria-label', `${MIX_CHANNEL_NAMES[c]} into Filter ${f + 1}`);
+      });
+    });
+  };
+  for (let c = 0; c < 5; c++) {
+    registerSync(pgRouteParam(c), sync);
+    registerSync(MIX_PARAM.BALANCE + c, sync);
+    registerSync(pgEnableParam(c), sync);
+  }
+  registerSync(PARAM_ID.SUB_DIRECT_OUT, sync);
+  engine.on('view', sync);
+  sync();
+  return { el: card, sync };
 }
 
 // ---- Level faders ----
@@ -567,6 +635,20 @@ export function buildMixPage(ctx) {
   card.dataset.section = 'mix';
   const grid = pgEl('div', 'pg-mix');
   card.appendChild(grid);
+  // Strips in groups; the groups only show (and fold) on phones, elsewhere they lay out as one row of strips
+  const groups = [];
+  let groupBody = grid;
+  const beginGroup = (key, title, open) => {
+    const g = pgEl('section', 'pg-mix-group');
+    g.dataset.group = key;
+    const head = pgEl('div', 'pg-mix-group-head');
+    head.appendChild(pgEl('span', 's2-panel-title', title));
+    const body = pgEl('div', 'pg-mix-group-body');
+    g.append(head, body);
+    grid.appendChild(g);
+    groupBody = body;
+    groups.push({ g, head, body, key, title, open });
+  };
   const panFmt = (v) => {
     const n = Math.round(v * 100);
     return n === 0 ? 'C' : (n > 0 ? '+' : '') + n;
@@ -598,7 +680,7 @@ export function buildMixPage(ctx) {
     }
     head.appendChild(pgEl('span', 'pg-strip-name', name));
     strip.appendChild(head);
-    grid.appendChild(strip);
+    groupBody.appendChild(strip);
     return strip;
   };
   const makeRouteSelect = (strip, name, labels, read, write, syncIds) => {
@@ -638,6 +720,7 @@ export function buildMixPage(ctx) {
   };
 
   // SUB, OSC A-C, NOISE
+  beginGroup('src', 'SOURCES', true);
   for (let c = 0; c < 5; c++) {
     const name = MIX_CHANNEL_NAMES[c];
     const strip = makeStrip(name, 'src', pgEnableParam(c));
@@ -687,6 +770,7 @@ export function buildMixPage(ctx) {
   }
 
   // FILTER 1 / FILTER 2
+  beginGroup('flt', 'FILTERS', false);
   for (let f = 0; f < 2; f++) {
     const base = 180 + f * 10;
     const name = MIX_CHANNEL_NAMES[5 + f];
@@ -718,6 +802,7 @@ export function buildMixPage(ctx) {
   }
 
   // BUS 1 / BUS 2
+  beginGroup('out', 'BUSES & OUTPUTS', false);
   for (let b = 0; b < 2; b++) {
     const name = `BUS ${b + 1}`;
     const strip = makeStrip(name, 'bus', null);
@@ -765,6 +850,27 @@ export function buildMixPage(ctx) {
   registerSync(PARAM_ID.FILTER_SERIES, drawFilters);
   engine.on('view', drawFilters);
   drawFilters();
+  // Folded group header: each strip's name and level readout, or OFF
+  const stripLine = (strip) => {
+    const v = strip.querySelector('.pg-vfader-val');
+    const name = strip.dataset.channel || '';
+    return strip.classList.contains('is-off') ? `${name} OFF` : `${name} ${v ? v.textContent.trim() : ''}`;
+  };
+  mountCardsWhenPhone(() => {
+    groups.forEach(({ g, head, body, key, title, open }) => {
+      if (g.classList.contains('is-collapsible')) return;
+      hscrollStrip(body, '.pg-strip.is-focus');
+      makeCollapsible(g, head, body, {
+        id: `mix-${key}`,
+        title,
+        defaultOpen: open,
+        summary: () => [...body.querySelectorAll('.pg-strip')].map(stripLine).join(' · '),
+      });
+      g.addEventListener('card-toggle', (e) => {
+        if (e.target === g && e.detail && e.detail.open) drawFilters();
+      });
+    });
+  });
   return { el: card, draw: drawFilters };
 }
 

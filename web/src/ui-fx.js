@@ -4,7 +4,7 @@
 import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, engineLabels, freqToNorm } from './params.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
-import { makeCollapsible } from './ui-shell.js';
+import { makeCollapsible, mountCardsWhenPhone, knobReadouts } from './ui-shell.js';
 
 const FXUI_COUNT = 13;
 const FXUI_BUS_NAMES = ['MAIN', 'BUS 1', 'BUS 2'];
@@ -697,6 +697,7 @@ export function mountFxRack(parent, ctx) {
   // --- module strips ---
   const boxes = [];
   const rows = [];
+  const folds = [];
   const redraws = [];
   const scDraws = [];
   let dirty = new Set();
@@ -877,6 +878,7 @@ export function mountFxRack(parent, ctx) {
     row.appendChild(grip);
     const nameBtn = btn('s2-fxr-li-name', d.name, `Show ${d.name}`);
     nameBtn.addEventListener('click', () => {
+      if (folds[m]) folds[m].open();
       box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       boxes.forEach((b) => b.classList.toggle('is-focus', b === box));
     });
@@ -911,6 +913,29 @@ export function mountFxRack(parent, ctx) {
     });
   }
   for (let i = 0; i < FXUI_COUNT; i++) registerSync(orderIds[i], () => syncRack(false));
+
+  // Phone: each module folds to its header; the first module of the shown chain starts open
+  mountCardsWhenPhone(() => {
+    const first = visibleModules()[0];
+    boxes.forEach((box, m) => {
+      const head = box.querySelector(':scope > .s2-fx-mod-head');
+      const mbody = box.querySelector(':scope > .s2-fxr-modbody');
+      if (!head || !mbody || box.classList.contains('is-collapsible')) return;
+      box.classList.add('card-flat');
+      folds[m] = makeCollapsible(box, head, mbody, {
+        id: `fx-${m}`,
+        title: FX_MODULE_NAMES[m],
+        defaultOpen: m === first,
+        summary: () =>
+          [get(bypassIds[m]) >= 0.5 ? 'BYPASSED' : 'ON']
+            .concat(knobReadouts(mbody.querySelector('.s2-fxr-ctl'), null, 2), knobReadouts(mbody.querySelector('.s2-fxr-out'), ['MIX']))
+            .join(' · '),
+      });
+      box.addEventListener('card-toggle', (e) => {
+        if (e.target === box && e.detail && e.detail.open) scheduleDraw(m);
+      });
+    });
+  });
   for (let b = 0; b < 3; b++) registerSync(2164 + b, () => syncRackNow());
 
   function bindListDrag(grip, row, m) {

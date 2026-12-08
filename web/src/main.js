@@ -7,7 +7,7 @@ import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
 import { mountRefPresetImport } from './ref-preset-import.js';
 import { ASSET_TARGET, importAndReport, mountAssetImport, pickFiles, setAssetHandler } from './asset-import.js';
-import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
+import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries, scheduleCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
   const headerEl = document.getElementById('app-header');
@@ -811,6 +811,7 @@ function bootstrapBassSynthApp() {
         syncHeaderStatus(st);
       });
       engine.on('param', (id) => {
+        scheduleCardSummaries();
         if (id === PARAM_ID.BPM) syncHeaderStatus();
         if (id === PARAM_ID.MASTER_GAIN || id === PARAM_ID.PATTERN_PLAY) {
           syncHeaderControls();
