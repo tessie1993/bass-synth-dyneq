@@ -1755,6 +1755,15 @@ export class BassSynthAudioEngine {
     this._call([_aeCall('hist_push', ['E'])], { quiet: true });
   }
 
+  // One undo step around a control press: marked at the press, kept at release only if the sound changed.
+  editBegin() {
+    this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
+  }
+
+  editEnd() {
+    this._call([_aeCall('hist_push_mark_changed', ['E'])], { ask: true }).catch(() => {});
+  }
+
   // Param `id` back to its default as one undo step (engine: hist_reset_param).
   resetParam(id) {
     return this._edit('hist_reset_param', ['E', Number(id) >>> 0], false);
