@@ -17,12 +17,12 @@ pub const MAX_PATH: usize = 4096;
 const MAX_PCM: usize = 1 << 28;
 
 pub struct FormatsJob {
-    input: Vec<u8>,
-    path: Vec<u8>,
-    text: Vec<u8>,
+    pub(crate) input: Vec<u8>,
+    pub(crate) path: Vec<u8>,
+    pub(crate) text: Vec<u8>,
     patch: Vec<u8>,
-    out: Vec<u8>,
-    bufs: Vec<Vec<f32>>,
+    pub(crate) out: Vec<u8>,
+    pub(crate) bufs: Vec<Vec<f32>>,
     batch: Batch,
 }
 
@@ -139,9 +139,9 @@ pub unsafe extern "C" fn formats_import_add(job: *mut FormatsJob) -> usize {
     j.batch.add(&path, take(&mut j.input))
 }
 
-/// Imports the next queued preset or shape: 1 with the report JSON in text, the patch text, the PCM
-/// buffers (wavetables, samples) the JSON refers to and the wavetables' storage text in out; 0 when
-/// the run is done.
+/// Imports the next queued preset or shape: 1 with the report JSON in text, the patch text and the
+/// PCM buffers (wavetables at their own frame count, samples) the JSON refers to; 0 when the run is
+/// done.
 #[no_mangle]
 pub unsafe extern "C" fn formats_import_next(job: *mut FormatsJob) -> u32 {
     let j = &mut *job;
@@ -150,7 +150,7 @@ pub unsafe extern "C" fn formats_import_next(job: *mut FormatsJob) -> u32 {
     let Some(out) = j.batch.next_item() else { return 0 };
     j.text = out.json.into_bytes();
     j.patch = out.patch.unwrap_or_default().into_bytes();
-    j.out = out.tables.into_bytes();
+    j.out.clear();
     let mut pcm = out.bufs.into_iter();
     for slot in j.bufs.iter_mut() {
         *slot = pcm.next().unwrap_or_default();

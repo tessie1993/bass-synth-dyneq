@@ -87,8 +87,8 @@ impl Default for Options {
     }
 }
 
-/// One result: the report JSON, the patch text of a preset, bytes (a preset's embedded wavetable
-/// storage text, a MIDI file) and the PCM buffers the JSON names.
+/// One result: the report JSON, the patch text of a preset, bytes (a MIDI file) and the PCM buffers
+/// the JSON names.
 pub struct Output {
     pub json: String,
     pub patch: Option<String>,
@@ -316,7 +316,7 @@ impl Batch {
                 return Some(Output {
                     json: o.json,
                     patch: o.patch,
-                    bytes: o.tables.into_bytes(),
+                    bytes: Vec::new(),
                     bufs: o.bufs,
                 });
             }

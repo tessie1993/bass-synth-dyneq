@@ -8,6 +8,7 @@
 
 mod assets;
 mod clips;
+mod device_store;
 mod env;
 mod formats;
 mod ids;
