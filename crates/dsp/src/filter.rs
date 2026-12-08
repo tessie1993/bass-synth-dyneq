@@ -446,6 +446,8 @@ const LEGACY_TYPES: usize = 28;
 
 /// DRIVE over which the input saturator of the non-ladder types fades in from linear.
 pub const DRIVE_SAT_SPAN: f32 = 0.1;
+/// Per-sample step of the crossfade between the direct input at DRIVE 0 and the resampled drive stage.
+const DRIVE_OS_FADE: f32 = 1.0 / 256.0;
 
 /// Cutoff offset per channel at full PAN.
 pub const PAN_RANGE_OCT: f32 = 2.0;
@@ -837,6 +839,9 @@ struct Chan {
     dry_down4: Halfband,
     drv_up: Halfband,
     drv_down: Halfband,
+    /// Weight of the resampled drive stage over the direct input: 1 while DRIVE is up, 0 at DRIVE 0; below 0 until
+    /// the first sample, which takes the target at once.
+    drv_w: f32,
 }
 
 const VOWELS_1: [[f32; 3]; 5] = [
@@ -965,6 +970,7 @@ impl Chan {
             dry_down4: Halfband::default(),
             drv_up: Halfband::default(),
             drv_down: Halfband::default(),
+            drv_w: -1.0,
         }
     }
 
@@ -995,6 +1001,7 @@ impl Chan {
         self.dry_down4 = Halfband::default();
         self.drv_up = Halfband::default();
         self.drv_down = Halfband::default();
+        self.drv_w = -1.0;
     }
 
     /// The dry signal through the same resampling as the ladder types (`pre`: with the 4x input stage), so a MIX
@@ -1014,16 +1021,55 @@ impl Chan {
 
     /// Input stage of the non-ladder types at twice the rate, so the shaper does not alias: `tanh(k * pre * x) / k`,
     /// where `k` rises from 0 (linear) at DRIVE 0 to 1 (the plain tanh) at `DRIVE_SAT_SPAN`. The resampling is an
-    /// all-pass, matched by `dry`.
+    /// all-pass, matched by `drive_dry`. At DRIVE 0 there is nothing to alias, so the input passes straight through
+    /// without the resampler's delay; leaving or reaching DRIVE 0 crossfades over `DRIVE_OS_FADE`.
     #[inline(always)]
     fn drive_stage(&mut self, x: f32, pre: f32, drive: f32) -> f32 {
-        let (a, b) = self.drv_up.up(x);
-        if drive <= 0.0 {
-            return self.drv_down.down(a, b);
+        let target = if drive > 0.0 { 1.0 } else { 0.0 };
+        let was = self.drv_w;
+        self.drv_w = if was < 0.0 {
+            target
+        } else if target > was {
+            (was + DRIVE_OS_FADE).min(1.0)
+        } else {
+            (was - DRIVE_OS_FADE).max(0.0)
+        };
+        if self.drv_w <= 0.0 {
+            if was > 0.0 {
+                self.drv_up = Halfband::default();
+                self.drv_down = Halfband::default();
+                self.dry_up = Halfband::default();
+                self.dry_down = Halfband::default();
+            }
+            return x;
         }
-        let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
-        let (pk, ik) = (pre * k, 1.0 / k);
-        self.drv_down.down((pk * a).tanh() * ik, (pk * b).tanh() * ik)
+        let (a, b) = self.drv_up.up(x);
+        let y = if drive <= 0.0 {
+            self.drv_down.down(a, b)
+        } else {
+            let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
+            let (pk, ik) = (pre * k, 1.0 / k);
+            self.drv_down.down((pk * a).tanh() * ik, (pk * b).tanh() * ik)
+        };
+        if self.drv_w >= 1.0 {
+            y
+        } else {
+            x + (y - x) * self.drv_w
+        }
+    }
+
+    /// The dry signal of a `drive_stage` type, delayed and crossfaded as its input.
+    #[inline(always)]
+    fn drive_dry(&mut self, x: f32) -> f32 {
+        if self.drv_w <= 0.0 {
+            return x;
+        }
+        let y = self.dry(x, false);
+        if self.drv_w >= 1.0 {
+            y
+        } else {
+            x + (y - x) * self.drv_w
+        }
     }
 
     /// Delay length in samples, slewed so stepped cutoff changes do not jump the read point.
@@ -2008,11 +2054,13 @@ impl StereoSynthFilter {
             (1.0, 1.0)
         };
 
-        // The ladder types saturate inside their oversampled core; the legacy ones keep their plain input tanh.
+        // The ladder types saturate inside their oversampled core; the legacy ones keep their plain input tanh, and
+        // so does SampHold-, which must stay the input less (legacy) SampHold.
         let ladder = kind.is_ladder();
+        let plain = legacy || kind == SynthFilterType::SampHoldMinus;
         let (x_l, x_r) = if ladder {
             (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
-        } else if legacy {
+        } else if plain {
             ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
         } else {
             let d = params.drive.clamp(0.0, 1.0);
@@ -2026,9 +2074,11 @@ impl StereoSynthFilter {
 
         let comp = 1.0 / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
         let m = params.mix;
-        let (dry_l, dry_r) = if (ladder || !legacy) && m < 1.0 {
+        let (dry_l, dry_r) = if ladder && m < 1.0 {
             let pre = kind.ladder_input_stage();
             (l.dry(in_l, pre), r.dry(in_r, pre))
+        } else if !plain && m < 1.0 {
+            (l.drive_dry(in_l), r.drive_dry(in_r))
         } else {
             (in_l, in_r)
         };

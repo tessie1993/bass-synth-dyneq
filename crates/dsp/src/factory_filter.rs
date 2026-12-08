@@ -194,7 +194,7 @@ pub const FILTER_PRESETS: &[FilterPreset] = &[
     FilterPreset { name: "German Fat", category: "Dirty", params: &[(1, 63.0), (2, 1500.0), (3, 0.55), (4, 0.4), (5, 0.0), (6, 1.0), (7, 0.3)], env: None, lfo: None },
     FilterPreset { name: "Ring Double", category: "Dirty", params: &[(1, 57.0), (2, 400.0), (3, 0.3), (4, 0.3), (5, 0.4), (6, 0.5), (7, 1.0)], env: None, lfo: None },
     FilterPreset { name: "Hold Crush", category: "Dirty", params: &[(1, 58.0), (2, 2000.0), (3, 0.2), (4, 0.4), (5, 0.0), (6, 1.0), (7, 0.0)], env: None, lfo: None },
-    FilterPreset { name: "Low Shelf Boost", category: "EQ", params: &[(1, 53.0), (2, 120.0), (3, 0.3), (4, 0.0), (5, 0.72), (6, 1.0), (7, 0.0)], env: None, lfo: None },
+    FilterPreset { name: "Low Shelf Boost", category: "EQ", params: &[(1, 53.0), (2, 220.0), (3, 0.3), (4, 0.0), (5, 0.65), (6, 1.0), (7, 0.0)], env: None, lfo: None },
     FilterPreset { name: "Low Shelf Cut", category: "EQ", params: &[(1, 52.0), (2, 200.0), (3, 0.3), (4, 0.0), (5, 0.3), (6, 1.0), (7, 0.0)], env: None, lfo: None },
     FilterPreset { name: "Mid Presence", category: "EQ", params: &[(1, 54.0), (2, 1500.0), (3, 0.4), (4, 0.0), (5, 0.7), (6, 1.0), (7, 0.0)], env: None, lfo: None },
     FilterPreset { name: "Mid Honk Cut", category: "EQ", params: &[(1, 54.0), (2, 700.0), (3, 0.5), (4, 0.0), (5, 0.3), (6, 1.0), (7, 0.0)], env: None, lfo: None },
