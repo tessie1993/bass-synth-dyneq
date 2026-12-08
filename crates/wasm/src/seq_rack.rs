@@ -123,6 +123,13 @@ pub unsafe extern "C" fn engine_clip_slot_play(ptr: *mut WasmHost, slot: u32) ->
     host.engine.clip_slot_play(slot as usize)
 }
 
+/// An arp slot's play button (`BassSynthEngine::arp_slot_play`): 1 launched, 2 stopped, 0 refused.
+#[no_mangle]
+pub unsafe extern "C" fn engine_arp_slot_play(ptr: *mut WasmHost, slot: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.arp_slot_play(slot as usize)
+}
+
 /// Playing clip slots, bit k for slot k (also in the telemetry at `clipSlots`).
 #[no_mangle]
 pub unsafe extern "C" fn engine_clip_slots_playing(ptr: *const WasmHost) -> u32 {

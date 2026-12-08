@@ -150,6 +150,29 @@ impl BassSynthEngine {
         1
     }
 
+    /// An arp slot's play button: the slot the arp plays turns the arp off; any other slot plays from the next
+    /// launch (RETRIGGER LAUNCH on the LAUNCH QUANT grid), the arp turning on, while the selected slot stays the
+    /// one the panes edit. Returns 1 launched, 2 stopped, 0 for a rack slot the host has not written.
+    pub fn arp_slot_play(&mut self, slot: usize) -> u32 {
+        if slot >= SLOTS {
+            return 0;
+        }
+        if self.arp_params.enabled && self.arp_slot_playing() == slot {
+            self.set_param(crate::param_ids::seq::ARP_ON, 0.0);
+            return 2;
+        }
+        let selected = slot == self.arp_slot as usize;
+        if !selected && !self.arp_rack_ok[slot] {
+            return 0;
+        }
+        if !self.arp_params.enabled {
+            self.set_param(crate::param_ids::seq::ARP_ON, 1.0);
+        }
+        self.arp_play_slot = (!selected).then_some(slot);
+        self.arp.launch();
+        1
+    }
+
     /// The selected slot or any slot of the rack is playing.
     pub fn any_clip_active(&self) -> bool {
         self.clip.is_active()

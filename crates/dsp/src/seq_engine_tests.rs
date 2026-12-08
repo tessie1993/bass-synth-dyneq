@@ -1551,6 +1551,26 @@ fn a_rail_play_of_a_slot_the_racks_never_got_does_nothing() {
 }
 
 #[test]
+fn an_arp_rail_play_picks_a_rack_slot_without_selecting_it_and_a_second_press_stops() {
+    use crate::seq_rack::RackSync;
+    let mut e = eng();
+    let recs = RackSync::default().delta(&SeqBanks::default());
+    e.rack_load(&recs);
+    assert_eq!(e.get_param(1500), 0.0);
+    assert_eq!(e.arp_slot_play(4), 1);
+    assert_eq!(e.get_param(1500), 1.0, "the arp turns on");
+    assert_eq!(e.arp_slot_playing(), 4);
+    assert_eq!(e.get_param(1924), 0.0, "the selected slot stays");
+    assert_eq!(e.arp_slot_play(0), 1, "back to the selected slot");
+    assert_eq!(e.arp_slot_playing(), 0);
+    assert_eq!(e.arp_slot_play(0), 2);
+    assert_eq!(e.get_param(1500), 0.0);
+    let mut f = eng();
+    assert_eq!(f.arp_slot_play(4), 0, "a slot the rack never got");
+    assert_eq!(f.get_param(1500), 0.0);
+}
+
+#[test]
 fn rail_marks_follow_the_transport_the_slot_mask_and_the_arp_slot() {
     use crate::seq_rack::rail_playing;
     use crate::seqbank::KIND_ARP;

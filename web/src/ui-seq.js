@@ -395,6 +395,7 @@ export function createSeqContext(parent, host, kit) {
   }
   function renderFrame(t) {
     if (ctx.clipRenderFrame) ctx.clipRenderFrame(t);
+    if (ctx.arpRenderFrame) ctx.arpRenderFrame(t);
   }
 
   function start() {

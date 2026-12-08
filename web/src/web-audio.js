@@ -2241,6 +2241,12 @@ export class WebAudioHost {
     this._call([_aeCall('engine_rack_load', [n], { put: [{ to: 'ext', data }] })], { quiet: true });
   }
 
+  // An arp slot's play button; the Rust engine decides whether it launches or stops.
+  arpSlotPlay(slot) {
+    this.seqRackSync();
+    this._call([_aeCall('engine_arp_slot_play', [Number(slot) | 0])]);
+  }
+
   // A clip slot's play button; the Rust engine decides whether it launches or stops.
   clipSlotPlay(slot) {
     this.seqRackSync();

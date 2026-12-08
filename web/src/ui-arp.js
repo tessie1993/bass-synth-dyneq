@@ -30,13 +30,7 @@ export function mountArpUi(ctx) {
     sl.pick.addEventListener('click', () => selectArp(i, true));
     sl.play.addEventListener('click', () => {
       host.ensureRunning().catch(() => {});
-      const on = gp(SEQ_ID.ARP_ON) >= 0.5;
-      if (on && active(SEQ_ARP) === i) {
-        host.setParam(SEQ_ID.ARP_ON, 0, true);
-      } else {
-        selectArp(i, true);
-        if (!on) host.setParam(SEQ_ID.ARP_ON, 1, false);
-      }
+      host.arpSlotPlay(i);
     });
   });
   op(rail.ops, 'RENAME', 'Rename this arp', () => {
@@ -225,8 +219,13 @@ export function mountArpUi(ctx) {
       sl.rate.textContent = lbl.rate;
     });
     const tele = host.getTelemetry();
-    rail.mark(active(SEQ_ARP), host.seqNumsOut(sq('seq_rail_playing', SEQ_ARP, gp(SEQ_ID.ARP_ON) >= 0.5 ? 1 : 0, tele ? tele[TELE.arpSlotPlaying] : 0)));
+    arpPlaying = tele ? tele[TELE.arpSlotPlaying] : 0;
+    rail.mark(active(SEQ_ARP), host.seqNumsOut(sq('seq_rail_playing', SEQ_ARP, gp(SEQ_ID.ARP_ON) >= 0.5 ? 1 : 0, arpPlaying)));
   }
+  let arpPlaying = 0;
+  ctx.arpRenderFrame = (t) => {
+    if (t && t[TELE.arpSlotPlaying] !== arpPlaying) syncArpBank();
+  };
   arpBankSel.addEventListener('change', () => {
     bankAction(arpBankSel, SEQ_ARP, 'Arp');
     syncArpBank();
