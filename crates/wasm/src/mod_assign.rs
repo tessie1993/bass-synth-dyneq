@@ -179,14 +179,14 @@ mod tests {
 
     unsafe fn state(e: *mut WasmHost, selected: u32, dest: u32) -> Option<[f32; S]> {
         let n = mod_knob_state(e, selected);
-        (*e).ext_pcm[..n * S]
+        (&(*e).ext_pcm)[..n * S]
             .chunks_exact(S)
             .find(|r| r[0] == dest as f32)
             .map(|r| r.try_into().unwrap())
     }
 
     unsafe fn text(e: *mut WasmHost, n: usize) -> String {
-        String::from_utf8_lossy(&(*e).text[..n]).into_owned()
+        String::from_utf8_lossy(&(&(*e).text)[..n]).into_owned()
     }
 
     #[test]
