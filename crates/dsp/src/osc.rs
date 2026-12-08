@@ -1298,6 +1298,20 @@ pub struct OscState {
     plain_warps: bool,
 }
 
+/// PHASE RAND from which unison voices other than the first start anywhere in the cycle: voices
+/// starting nearly in phase sum to a loud, comb-filtered onset. RAND 0 keeps them all at PHASE.
+const UNI_RAND_FULL: f32 = 0.15;
+
+/// How far into the cycle RAND lets voice `v` of `n` start.
+#[inline(always)]
+fn rand_span(rand: f32, v: usize, n: usize) -> f32 {
+    if n > 1 && v > 0 {
+        (rand / UNI_RAND_FULL).min(1.0)
+    } else {
+        rand
+    }
+}
+
 /// The knobs a note's start placement depends on.
 type PlaceKey = (f32, f32, f32, f32, bool);
 
@@ -1372,9 +1386,10 @@ impl OscState {
     /// `keep_phase`: the voice was still sounding, so the wavetable phase carries on.
     pub fn note_on(&mut self, params: &OscParams, rng: &mut Rng, keep_phase: bool) {
         if !keep_phase {
-            for (p, d) in self.phases.iter_mut().zip(&mut self.phase_draw) {
+            let n = params.unison.clamp(1, MAX_UNISON);
+            for (v, (p, d)) in self.phases.iter_mut().zip(&mut self.phase_draw).enumerate() {
                 *d = rng.next_f32();
-                *p = (params.phase + *d * params.phase_rand).rem_euclid(1.0);
+                *p = (params.phase + *d * rand_span(params.phase_rand, v, n)).rem_euclid(1.0);
             }
             self.phase_ref = (params.phase, params.phase_rand);
             self.wt_smooth = f32::NAN;
@@ -1470,8 +1485,10 @@ impl OscState {
         if now != self.phase_ref {
             // NaN: no note has set the phases yet, there is nothing to shift
             if !self.phase_ref.0.is_nan() {
-                let (dp, dr) = (now.0 - self.phase_ref.0, now.1 - self.phase_ref.1);
-                for (p, d) in self.phases.iter_mut().zip(&self.phase_draw) {
+                let n = params.unison.clamp(1, MAX_UNISON);
+                let dp = now.0 - self.phase_ref.0;
+                for (v, (p, d)) in self.phases.iter_mut().zip(&self.phase_draw).enumerate() {
+                    let dr = rand_span(now.1, v, n) - rand_span(self.phase_ref.1, v, n);
                     *p = (*p + dp + d * dr).rem_euclid(1.0);
                 }
             }
@@ -4358,6 +4375,31 @@ mod osc_panel_tests {
         let no_range = mono(&OscParams { uni_range: 0.0, ..base }, 48.0, 4800);
         let no_detune = mono(&OscParams { detune: 0.0, ..base }, 48.0, 4800);
         assert!(rel_diff(&no_range, &no_detune) < 1e-6);
+    }
+
+    #[test]
+    fn unison_starts_at_its_steady_level_with_the_default_phase_rand() {
+        let p = OscParams {
+            unison: 16,
+            level: 1.0,
+            ..Default::default()
+        };
+        let lib = SampleLibrary::new();
+        let wt = WavetableLibrary::new();
+        let mut rng = Rng::new(1);
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        let out: Vec<f32> = (0..4 * 48_000)
+            .map(|_| {
+                osc.process_sample(&p, 55.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, 48_000.0, &mut rng)
+                    .0
+            })
+            .collect();
+        let onset = 20.0 * (rms(&out[..2400]) / rms(&out[96_000..])).log10();
+        assert!(
+            onset.abs() < 6.0,
+            "the first 50 ms are {onset} dB from the steady level"
+        );
     }
 
     #[test]
