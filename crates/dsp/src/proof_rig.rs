@@ -783,6 +783,13 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
     }
 }
 
+/// Multisample DELAY, HOLD and RELEASE: probed from mid travel of their taper (1 s). From mid range (16 s) a
+/// longer release hardly moves within the note's release window.
+pub fn ms_time_at_taper_mid(id: u32) -> bool {
+    use crate::multisample::{PARAM_BASE, PARAM_END, PARAM_STRIDE};
+    (PARAM_BASE..=PARAM_END).contains(&id) && matches!((id - PARAM_BASE) % PARAM_STRIDE, 1 | 5 | 8)
+}
+
 /// A DELAY or HOLD from mid travel (1 s) only shows once the note is held past it.
 pub fn ms_hold(id: u32) -> usize {
     use crate::multisample::{PARAM_BASE, PARAM_END, PARAM_STRIDE};

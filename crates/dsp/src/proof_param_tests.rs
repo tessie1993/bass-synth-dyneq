@@ -421,7 +421,7 @@ fn dest_hold(id: u32) -> usize {
 
 /// Multisample stage times sit at mid travel of their taper (1 s), so a longer time still shows within the hold.
 fn dest_mid(m: &ParamMeta) -> f32 {
-    if crate::proof_rig::ms_hold(m.id) > 0 {
+    if crate::proof_rig::ms_time_at_taper_mid(m.id) {
         crate::param_meta::from_norm(m, 0.5)
     } else {
         mid_value(m)
