@@ -2153,7 +2153,24 @@ export class WebAudioHost {
     } finally {
       this.seqWriting = false;
     }
+    this.seqRackSync();
     return changed;
+  }
+
+  // Hands the slots the Rust banks changed since the last call to the Rust engine's racks, so slots other
+  // than the selected one can play (TRIGGER MODE Poly, slot play buttons, trigger octaves).
+  seqRackSync() {
+    if (!this._port || !this._seqEx()) return;
+    const n = this.seqCall('seq_rack_sync');
+    if (!n) return;
+    const data = Float32Array.from(this.seqNumsOut(n));
+    this._call([_aeCall('engine_rack_load', [n], { put: [{ to: 'ext', data }] })], { quiet: true });
+  }
+
+  // A clip slot's play button; the Rust engine decides whether it launches or stops.
+  clipSlotPlay(slot) {
+    this.seqRackSync();
+    this._call([_aeCall('engine_clip_slot_play', [Number(slot) | 0])]);
   }
 
   // [{ name, mask }] of the Rust engine's scales; mask bit k = pitch class k above the key.

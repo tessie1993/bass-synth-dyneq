@@ -2,6 +2,7 @@
 
 import { SEQ_ID, SEQ_SHAPE_NAMES, SEQ_RANGE_SHAPE_NAMES, SEQ_RATE_NAMES, SEQ_QUANT_NAMES } from './seq-data.js';
 import { SEQ_ARP, seqEl, seqBtn } from './ui-seq.js';
+import { TELE } from './params.js';
 
 export function mountArpUi(ctx) {
   const {
@@ -223,7 +224,8 @@ export function mountArpUi(ctx) {
       sl.name.textContent = lbl.name;
       sl.rate.textContent = lbl.rate;
     });
-    rail.mark(active(SEQ_ARP), gp(SEQ_ID.ARP_ON) >= 0.5);
+    const tele = host.getTelemetry();
+    rail.mark(active(SEQ_ARP), host.seqNumsOut(sq('seq_rail_playing', SEQ_ARP, gp(SEQ_ID.ARP_ON) >= 0.5 ? 1 : 0, tele ? tele[TELE.arpSlotPlaying] : 0)));
   }
   arpBankSel.addEventListener('change', () => {
     bankAction(arpBankSel, SEQ_ARP, 'Arp');

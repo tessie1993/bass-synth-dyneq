@@ -5,7 +5,7 @@
 use crate::arp::ArpParams;
 use crate::clip::{Clip, ClipOut, ClipParams, LANE_MACROS};
 use crate::modulation::NUM_MACROS;
-use crate::seqbank::{self, SLOTS};
+use crate::seqbank::{self, SeqBanks, KIND_ARP, KIND_CLIP, SLOTS};
 use crate::{seqlog, BassSynthEngine};
 
 /// TRIGGER MODE values.
@@ -25,7 +25,131 @@ pub fn trigger_slot(oct: u8, note: u8) -> Option<usize> {
     (n >= base && n < base + SLOTS).then(|| n - base)
 }
 
+/// What the host last sent to the engine's racks, so a bank change sends only the slots it touched. A rack
+/// record is `[kind, slot, count, values..]`; the selected slot of each kind plays from the parameters and is
+/// never sent (it is sent again once another slot is selected).
+pub struct RackSync {
+    sent: Vec<Vec<f32>>,
+}
+
+impl Default for RackSync {
+    fn default() -> Self {
+        Self {
+            sent: vec![Vec::new(); 2 * SLOTS],
+        }
+    }
+}
+
+impl RackSync {
+    /// Records of the slots that differ from what was sent last; empty when the racks are up to date.
+    pub fn delta(&mut self, banks: &SeqBanks) -> Vec<f32> {
+        let mut out = Vec::new();
+        for kind in [KIND_ARP, KIND_CLIP] {
+            let active = if kind == KIND_ARP {
+                banks.arp.active
+            } else {
+                banks.clip.active
+            };
+            for slot in 0..SLOTS {
+                let at = kind * SLOTS + slot;
+                if slot == active {
+                    self.sent[at].clear();
+                    continue;
+                }
+                let v = banks.rack_values(kind, slot);
+                if v == self.sent[at] {
+                    continue;
+                }
+                out.extend([kind as f32, slot as f32, v.len() as f32]);
+                out.extend_from_slice(&v);
+                self.sent[at] = v;
+            }
+        }
+        out
+    }
+
+    /// The engine lost its racks: the next delta sends every slot.
+    pub fn forget(&mut self) {
+        self.sent.iter_mut().for_each(Vec::clear);
+    }
+}
+
+/// Which slots of a rail show as playing. Clips: `active_on` is the selected slot's transport and `tele` the
+/// engine's playing-slot mask; arps: `active_on` is ARP on and `tele` the slot the arp plays.
+pub fn rail_playing(kind: usize, active: usize, active_on: bool, tele: u32) -> [bool; SLOTS] {
+    let mut out = [false; SLOTS];
+    for (k, o) in out.iter_mut().enumerate() {
+        *o = if kind == KIND_ARP {
+            active_on && k == tele as usize
+        } else if k == active {
+            active_on
+        } else {
+            tele & (1 << k) != 0
+        };
+    }
+    out
+}
+
 impl BassSynthEngine {
+    /// Writes the records of `RackSync::delta` into the racks; returns how many slots were written.
+    pub fn rack_load(&mut self, data: &[f32]) -> u32 {
+        let mut n = 0;
+        let mut at = 0;
+        while at + 3 <= data.len() {
+            let (kind, slot, len) = (data[at] as usize, data[at + 1] as usize, data[at + 2] as usize);
+            let end = (at + 3 + len).min(data.len());
+            let vals = &data[at + 3..end];
+            let ok = if kind == KIND_ARP {
+                self.arp_rack_write(slot, vals)
+            } else {
+                self.clip_rack_write(slot, vals)
+            };
+            n += ok as u32;
+            at = end;
+        }
+        n
+    }
+
+    /// A clip slot's play button: a playing slot stops, any other launches (CLIP turns on). The selected slot
+    /// alone starts and stops the transport as before; beside other slots it launches and stops on its own.
+    /// Returns 1 launched, 2 stopped, 0 for a rack slot the host has not written.
+    pub fn clip_slot_play(&mut self, slot: usize) -> u32 {
+        if slot >= SLOTS {
+            return 0;
+        }
+        let a = self.clip_slot as usize;
+        let others = (0..SLOTS).any(|k| k != a && self.clip_rack[k].is_active());
+        let playing = if slot == a {
+            self.pattern_playing || self.clip.is_active()
+        } else {
+            self.clip_rack[slot].is_active()
+        };
+        if playing {
+            if slot == a && !others {
+                self.set_pattern_playing(false);
+            } else {
+                self.clip_launch(slot, false);
+                if slot == a && self.pattern_playing {
+                    self.pattern_playing = false;
+                    self.notices.push(8);
+                }
+            }
+            return 2;
+        }
+        if slot != a && !self.clip_rack_ok[slot] {
+            return 0;
+        }
+        if !self.clip_params.enabled {
+            self.set_param(crate::param_ids::seq::CLIP_ON, 1.0);
+        }
+        if slot == a && !others {
+            self.set_pattern_playing(true);
+        } else {
+            self.clip_launch(slot, true);
+        }
+        1
+    }
+
     /// The selected slot or any slot of the rack is playing.
     pub fn any_clip_active(&self) -> bool {
         self.clip.is_active()

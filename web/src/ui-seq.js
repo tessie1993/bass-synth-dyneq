@@ -47,6 +47,7 @@ export function createSeqContext(parent, host, kit) {
   let saveTimer = 0;
   let storeReady = false;
   const save = () => {
+    host.seqRackSync();
     if (!storeReady) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => storeWriteBytes(SEQ_STORE_FILE, host.seqBlobSave()).catch(() => {}), 300);
@@ -224,10 +225,11 @@ export function createSeqContext(parent, host, kit) {
       slots.push({ el: s, pick, name, play });
     }
     // Marks the selected and the sounding slot and keeps the selected one in view.
-    const mark = (activeSlot, playing) => {
+    // `runs`: per slot, 1 when it plays (seq_rail_playing).
+    const mark = (activeSlot, runs) => {
       slots.forEach((sl, i) => {
         const on = i === activeSlot;
-        const run = playing && on;
+        const run = runs[i] > 0;
         const was = sl.el.classList.contains('is-active');
         sl.el.classList.toggle('is-active', on);
         sl.el.classList.toggle('is-playing', run);
