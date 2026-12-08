@@ -15,8 +15,8 @@ pub enum Kind {
     Bool = 3,
 }
 
-pub const UNITS: [&str; 13] = [
-    "", "%", "BPM", "ms", "Hz", "dB", "st", "oct", "ct", "x", "deg", "Q", "dB/oct",
+pub const UNITS: [&str; 14] = [
+    "", "%", "BPM", "ms", "Hz", "dB", "st", "oct", "ct", "x", "deg", "Q", "dB/oct", "s",
 ];
 
 pub const FX_MODULE_NAMES: [&str; FX_MODULES] = [
