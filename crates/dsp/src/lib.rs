@@ -117,7 +117,7 @@ use crate::osc::{
 };
 use crate::presets::{load_preset, NUM_PRESETS};
 use crate::smooth::{Ramp, Smoother};
-use crate::wavetable::{WavetableLibrary, WT_FRAMES};
+use crate::wavetable::WavetableLibrary;
 #[cfg(test)]
 use std::f32::consts::TAU;
 
@@ -3497,7 +3497,13 @@ impl BassSynthEngine {
 
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
-        self.wt_lib.preview_frame(bank, frame.min(WT_FRAMES - 1), out);
+        self.wt_lib
+            .preview_frame(bank, frame.min(self.wt_lib.frames(bank) - 1), out);
+    }
+
+    /// Frames of wavetable bank `bank` as it plays now (16, or an imported table's own count).
+    pub fn wavetable_frames(&self, bank: usize) -> usize {
+        self.wt_lib.frames(bank)
     }
 
     pub fn sample_view(&self, bank: usize, kind: u32, out: &mut [f32]) {
