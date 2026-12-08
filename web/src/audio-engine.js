@@ -1160,35 +1160,6 @@ export class BassSynthAudioEngine {
     return this._lfoRun(lfoIdx | 0, false, () => ex.engine_lfo_factory_load(this._shadowPtr, lfoIdx | 0, index | 0, withRate ? 1 : 0)) > 0;
   }
 
-  // Performance state (wheels, transport, HOLD, analyzer pause) is listed by the engine; snapshots leave it alone.
-  _isLiveParam(id) {
-    const ex = this._shadowExports;
-    return !!(ex && typeof ex.param_is_live === 'function' && ex.param_is_live(id >>> 0));
-  }
-
-  applySnapshot(snapshot) {
-    if (!snapshot || typeof snapshot !== 'object') return;
-    const filtered = {};
-    const keys = Object.keys(snapshot);
-    for (let i = 0; i < keys.length; i++) {
-      const id = Number(keys[i]);
-      if (!Number.isFinite(id)) continue;
-      if (this.isLocked(id) || this._isLiveParam(id)) continue;
-      filtered[id] = Number(snapshot[keys[i]]);
-    }
-    this._applySnapshotToShadow(filtered);
-    if (Array.isArray(snapshot.__lfo)) {
-      for (let l = 0; l < snapshot.__lfo.length; l++) this._writeLfoGraphBlob(l, snapshot.__lfo[l]);
-    }
-    this._restoreModCurves(snapshot.__mcurve);
-    if (this._workletNode && this._mode === 'worklet') {
-      this._workletNode.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
-      if (Array.isArray(snapshot.__lfo)) this._postLfoGraphs(snapshot.__lfo);
-      else this._postModCurves();
-    }
-    this._emit('refresh');
-  }
-
   // --- Recording and export ---
   getAudioContext() {
     return this._ctx || null;
@@ -2204,9 +2175,11 @@ export class BassSynthAudioEngine {
   // Loads a patch file the engine recognised, keeping the locked params.
   _loadPatchFile(text) {
     const x = this._envEx('patch_file_load');
+    if (!x || !this._inspectPatchFile(text).kind) throw new Error('Not a Bass Synth patch');
     this.pushUndo();
     this._holdLocks();
-    if (!x || !this._putPatchFile(x, text) || x.patch_file_load(this._shadowPtr) !== 1) {
+    if (x.patch_file_load(this._shadowPtr) !== 1) {
+      this._reapplyLocks();
       throw new Error('Not a Bass Synth patch');
     }
     this._syncParamsFromShadow();

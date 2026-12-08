@@ -2449,10 +2449,15 @@ export function mountSynthUi(container, engine) {
       clearInterval(recTimer);
       recBtn.classList.remove('is-active');
       recBtn.textContent = '● REC';
-      engine.stopRecording().then((take) => {
-        addTake('Take', take);
-        if (take && take.dropped) recStatus.textContent += ` ${take.dropped} frames were lost.`;
-      });
+      engine
+        .stopRecording()
+        .then((take) => {
+          addTake('Take', take);
+          if (take && take.dropped) recStatus.textContent += ` ${take.dropped} frames were lost.`;
+        })
+        .catch(() => {
+          recStatus.textContent = 'Recording failed.';
+        });
       return;
     }
     engine
