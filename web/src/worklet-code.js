@@ -130,9 +130,11 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const rsCurve = this._f32(ex.engine_eq_curve_rs_ptr(p), 2 * bins).slice();
     const views = ex.mod_view(p);
     const modView = this._f32(ex.engine_ext_pcm_ptr(p), views).slice();
+    const traces = ex.engine_lfo_traces(p);
+    const lfoTraces = this._f32(ex.engine_ext_pcm_ptr(p), traces).slice();
     const len = ex.engine_params_snapshot(p, this.hist);
     const snap = this._f32(ex.engine_params_snapshot_ptr(p), len).slice();
-    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, snap, ack: this.ack });
+    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, snap, ack: this.ack });
   }
 
   // Recording: hands the chunk the Rust engine has collected (if one is due) to the main thread.
