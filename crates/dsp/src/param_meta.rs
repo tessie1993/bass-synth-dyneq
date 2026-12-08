@@ -162,10 +162,10 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (54, "Utility On", "", false, Bool),
     (55, "Filter Split", "", false, Enum),
     (56, "Utility Split", "", false, Enum),
-    (58, "Bus 1 Send", "%", false, Float),
-    (59, "Bus 1 Level", "dB", false, Float),
-    (60, "Bus 2 Send", "%", false, Float),
-    (61, "Bus 2 Level", "dB", false, Float),
+    (58, "FX Bus 1 Send", "%", false, Float),
+    (59, "FX Bus 1 Level", "dB", false, Float),
+    (60, "FX Bus 2 Send", "%", false, Float),
+    (61, "FX Bus 2 Level", "dB", false, Float),
     (62, "Comp Mix", "%", false, Float),
     (70, "Dist Filter", "", false, Enum),
     (71, "Dist Filter Type", "%", false, Float),
@@ -365,7 +365,7 @@ fn global(t: &mut Table) {
     t.int(2401, "Polyphony", 1.0, 16.0, "");
     t.toggle(2402, "Limit Same Note Poly");
     t.choice(2403, "Voice Steal Priority", 4.0);
-    t.choice(2404, "Sub Route", 5.0);
+    t.choice(2404, "Sub Output Route", 5.0);
     for e in 0..4u32 {
         for (k, n) in ["Attack", "Decay", "Release"].iter().enumerate() {
             t.def(
@@ -784,7 +784,7 @@ fn matrix(t: &mut Table) {
 fn arp_clip(t: &mut Table) {
     t.toggle(1500, "Arp On");
     t.choice(1501, "Arp Mode", 4.0);
-    t.choice(1502, "Arp Rate", 5.0);
+    t.choice(1502, "Arp Rate Division (Legacy)", 5.0);
     t.int(1503, "Arp Octaves", 1.0, 4.0, "");
     t.def(1504, "Arp Gate", 0.01, 2.0, 0.005, "%", false, Float);
     t.def(1505, "Arp Swing", 0.0, 0.75, 0.005, "%", false, Float);
@@ -862,7 +862,7 @@ fn arp_clip(t: &mut Table) {
             Float,
         );
     }
-    t.int(1664, "Clip Length", 1.0, 32.0, "");
+    t.int(1664, "Clip Length (Legacy)", 1.0, 32.0, "");
 }
 
 fn eq(t: &mut Table) {
@@ -1096,6 +1096,16 @@ mod tests {
         assert!(n > 500, "{n}");
         assert_eq!(dest.max as u32, last_mod_dest());
         assert!(last_mod_dest() >= crate::envelope::extra_id(3, crate::envelope::X_END));
+    }
+
+    #[test]
+    fn parameter_names_are_unique() {
+        let mut seen = std::collections::HashMap::new();
+        for m in param_table() {
+            if let Some(other) = seen.insert(m.name.to_lowercase(), m.id) {
+                panic!("{} and {other} are both called {}", m.id, m.name);
+            }
+        }
     }
 
     #[test]

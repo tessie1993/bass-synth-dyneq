@@ -113,7 +113,7 @@ pub mod param {
         POLY = 2401 => "Polyphony",
         LIMIT_SAME_NOTE = 2402 => "Limit Same Note Poly",
         STEAL_PRIORITY = 2403 => "Voice Steal Priority",
-        SUB_ROUTE = 2404 => "Sub Route",
+        SUB_ROUTE = 2404 => "Sub Output Route",
         ENV_STAGE_CURVE_BASE = 2410 => "ENV 1 Attack Curve",
         ENV_EXTRA_BASE = 4600 => "ENV 1 Start",
         NOISE_ENABLED = 170 => "Noise Enabled",
