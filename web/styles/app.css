@@ -29,7 +29,7 @@
   --ng-ink: #f5f2fb;
   --ng-ink-2: #cec8e4;
   --ng-ink-3: #ada6cb;
-  --ng-ink-4: #7d74a3;
+  --ng-ink-4: #a097c6;
 
   --ng-leaf-lo: #5e8a34;
   --ng-leaf-mid: #86ae5c;
@@ -75,9 +75,9 @@
   --on-mod-line: rgba(242, 218, 92, 0.85);
   --on-mod-shine: rgba(255, 245, 200, 0.22);
   --ctl-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.02));
-  --ctl-line: rgba(125, 113, 163, 1) rgba(125, 113, 163, 0.9) rgba(100, 90, 135, 0.9);
+  --ctl-line: rgba(149, 141, 196, 1) rgba(149, 141, 196, 0.9) rgba(120, 110, 160, 0.9);
   --field-fill: rgba(4, 2, 10, 0.5);
-  --field-line: rgba(125, 113, 163, 0.95);
+  --field-line: rgba(149, 141, 196, 0.95);
   --header-glass: linear-gradient(180deg, rgba(20, 14, 34, 0.72), rgba(12, 8, 21, 0.55));
   --dock-glass: linear-gradient(180deg, rgba(34, 25, 58, 0.7), rgba(12, 8, 21, 0.86));
   --chrome-0: #ffffff;
