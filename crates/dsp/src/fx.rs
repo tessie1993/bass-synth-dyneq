@@ -241,6 +241,22 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t
 }
 
+/// FX knobs the engine ramps sample by sample (its knob smoother bank) so a move or an automation
+/// step never zippers: every mix, send and level first, then drives, depths, feedbacks, gains,
+/// frequencies, Q, widths and pans. Delay and pre-delay times are left out: the delay glides on
+/// its own and a ramped pre-delay would pitch the reverb.
+pub const SMOOTHED_KNOBS: [u32; 63] = [
+    273, 276, 279, 286, 1443, 1449, 1454, 1459, 1483, 2058, 2059, 2060, 2061, 2062, 281, 2132, 2144, 272, 277, 278,
+    285, 1442, 1447, 1448, 1452, 1453, 1456, 1457, 1458, 1461, 1465, 1471, 1472, 1473, 1474, 1475, 1476, 1477, 1481,
+    1482, 2071, 2072, 2073, 2082, 2083, 2084, 2094, 2095, 2100, 2101, 2104, 2107, 2108, 2110, 2111, 2127, 2128, 2129,
+    2130, 2138, 2139, 2142, 2143,
+];
+
+/// The smoothed knobs in Hz, which ramp in equal ratios.
+pub fn smoothed_knob_is_hz(id: u32) -> bool {
+    matches!(id, 1472 | 1474 | 1477 | 2072 | 2094 | 2101 | 2107 | 2127 | 2138 | 2139)
+}
+
 /// Top of the free rate of the chorus, flanger and phaser.
 pub const RATE_MAX_HZ: f32 = 20.0;
 /// Rate ceilings before they reached `RATE_MAX_HZ`: a full matrix offset still spans their old log range.
