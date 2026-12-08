@@ -6965,7 +6965,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Distant Storm",
         category: "FX",
         params: &[
-            (MASTER, 1.5), (SERIES, 1.0), (VELO, 0.1), (POLY, 2.0),
+            (MASTER, 0.807), (SERIES, 1.0), (VELO, 0.1), (POLY, 2.0),
             (A + BANK, 7.0), (A + OCT, -2.0), (A + POS, 0.1), (A + LVL, 0.5),
             (NOISE_ON, 1.0), (NOISE_TYPE, 0.0), (NOISE_LVL, 0.9), (NOISE_SHOT, 0.0), (NOISE_ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 1.0), (F1 + CUT, 74.9), (F1 + RES, 0.2), (F1 + DRV, 0.5), (F1 + KEY, 0.0),
