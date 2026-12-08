@@ -437,10 +437,10 @@ pub fn lfo_source(l: usize) -> ModSource {
     ModSource::from_u8(if l < 4 { 4 + l as u8 } else { 11 + l as u8 })
 }
 
-/// Source ids stored in Serum 2 presets (0..=59) -> ours. 0 where there is no counterpart yet: Voice Mod 1/2 (56, 57,
+/// Source ids stored in imported presets (0..=59) -> ours. 0 where there is no counterpart yet: Voice Mod 1/2 (56, 57,
 /// set by a Voice panel this synth does not have). Expr Z is the note's pressure, the same value as poly aftertouch.
 const LY: u8 = crate::modulation::LFO_Y_SOURCE_BASE;
-const SERUM_SOURCES: [u8; 60] = [
+const IMPORT_SOURCES: [u8; 60] = [
     0,
     25,
     1,
@@ -503,8 +503,8 @@ const SERUM_SOURCES: [u8; 60] = [
     30, // osc b-c, sub, filter 1-2, active voices, voice mod 1-2, voice index, rand discrete
 ];
 
-pub fn serum_source(id: u32) -> ModSource {
-    ModSource::from_u8(SERUM_SOURCES.get(id as usize).copied().unwrap_or(0))
+pub fn import_source(id: u32) -> ModSource {
+    ModSource::from_u8(IMPORT_SOURCES.get(id as usize).copied().unwrap_or(0))
 }
 
 /// Every parameter of oscillator `o`, from the parameter table: the ids named after it (OSC A ...), except its

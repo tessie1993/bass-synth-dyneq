@@ -544,7 +544,7 @@ fn build_basic_shapes(plan: &WtFftPlan) -> WavetableBank {
 }
 
 fn build_analog_bass(plan: &WtFftPlan) -> WavetableBank {
-    // Moog-style warm rounded saw -> saturated Juno pulse -> thick sub-rich brass bass
+    // Warm rounded saw -> saturated pulse -> thick sub-rich brass bass
     let frames = gen_harmonic_frames(
         plan,
         |m, out| {
@@ -615,7 +615,7 @@ fn build_fm_metallic(plan: &WtFftPlan) -> WavetableBank {
 }
 
 fn build_acid_303(plan: &WtFftPlan) -> WavetableBank {
-    // TB-303 diode-shaped saw -> squelchy resonant square hybrid
+    // Diode-shaped saw -> squelchy resonant square hybrid
     let frames = gen_frames(|_, p, m| {
         let saw = 2.0 * p - 1.0;
         let sq = if p < (0.5 - 0.28 * m) { 1.0 } else { -1.0 };

@@ -1,4 +1,4 @@
-//! MeldaProduction MAutoDynamicEq Automatic Equalizer (MFA — Melda Filter Adaptation)
+//! Automatic Equalizer
 //! & Real-Time 2048-pt FFT Spectrum Analyzer / Sonogram Engine:
 //! - Live FFT analyzer mapped to 128 logarithmic bins (20 Hz - 20 kHz)
 //! - Fractional-octave Smoothness (0% - 20%, default 5%)
@@ -55,7 +55,7 @@ pub struct AutoEqAnalyzer {
     pub analyzing_target: bool,
     target_frames: u32,
 
-    /// Smoothness percentage (0..20%, default 5.0% matching MAutoDynamicEq)
+    /// Smoothness percentage (0..20%, default 5.0%)
     pub smoothness_pct: f32,
     pub max_bands: usize,
     pub paused: bool,
@@ -133,7 +133,7 @@ impl AutoEqAnalyzer {
 
     /// Load factory "Ideal / Source" reference profiles for instant EQ Matching or Masking Separation!
     /// 0 = Club Sub Bass, 1 = Neuro / DnB Bass, 2 = Modern Trap 808,
-    /// 3 = Warm Analog Moog, 4 = Pink Reference (-3 dB/oct)
+    /// 3 = Warm Analog Ladder, 4 = Pink Reference (-3 dB/oct)
     pub fn load_source_profile(&mut self, profile: u8) {
         for (i, slot) in self.source_db.iter_mut().enumerate() {
             let t = i as f32 / (SPEC_BINS - 1) as f32;
@@ -519,7 +519,7 @@ impl AutoEqAnalyzer {
             }
         }
 
-        // Sort bands nicely left-to-right by frequency just like MAutoDynamicEq!
+        // Sort bands nicely left-to-right by frequency
         solved.sort_by(|a, b| a.freq_hz.partial_cmp(&b.freq_hz).unwrap_or(std::cmp::Ordering::Equal));
         solved
     }

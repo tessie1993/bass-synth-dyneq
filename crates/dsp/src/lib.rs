@@ -1,4 +1,4 @@
-//! Pure-Rust Bass Synthesizer + MeldaProduction MAutoDynamicEq Clone.
+//! Pure-Rust Bass Synthesizer + Dynamic EQ.
 //! Zero unsafe code, zero heap allocations inside `process_block`.
 
 #![forbid(unsafe_code)]
@@ -80,7 +80,7 @@ use crate::dynamic_eq::auto_eq::SPEC_BINS;
 use crate::dynamic_eq::detector::{DetectorMode, TransferShape};
 use crate::dynamic_eq::filters::EqFilterType;
 use crate::dynamic_eq::{eq_mod_spec, EqModSpec, EQ_MOD_SOURCES};
-use crate::dynamic_eq::{BandChannel, EqModMode, EqModTarget, MAutoDynamicEq, NUM_EQ_BANDS, NUM_EQ_MODS};
+use crate::dynamic_eq::{BandChannel, DynamicEq, EqModMode, EqModTarget, NUM_EQ_BANDS, NUM_EQ_MODS};
 use crate::filter::{FilterExtra, StereoSynthFilter, SynthFilterParams, SynthFilterType};
 #[cfg(test)]
 use crate::fx::FX_MODULES;
@@ -640,7 +640,7 @@ impl Voice {
     }
 }
 
-/// Complete real-time Bass Synthesizer + MAutoDynamicEq engine.
+/// Complete real-time Bass Synthesizer + Dynamic EQ engine.
 pub struct BassSynthEngine {
     pub sample_rate: f32,
     pub bpm: f32,
@@ -753,7 +753,7 @@ pub struct BassSynthEngine {
     pub clip_vels: [f32; CLIP_STEPS],
     pub clip_len: usize,
 
-    pub eq: MAutoDynamicEq,
+    pub eq: DynamicEq,
     pub fx: FxRack,
     pub wt_lib: WavetableLibrary,
     pub sample_lib: SampleLibrary,
@@ -882,7 +882,7 @@ impl BassSynthEngine {
             clip_notes: core::array::from_fn(|i| PATTERNS[0][i & 15].0),
             clip_vels: core::array::from_fn(|i| PATTERNS[0][i & 15].1),
             clip_len: 16,
-            eq: MAutoDynamicEq::new(sr),
+            eq: DynamicEq::new(sr),
             fx: FxRack::new(sr),
             wt_lib: WavetableLibrary::new(),
             sample_lib: SampleLibrary::new(),
@@ -928,7 +928,7 @@ impl BassSynthEngine {
     fn apply_sound(&mut self, params: &[(u32, f32)], mods: &[presets::Mod], graphs: &[(usize, &[(f32, f32, f32)])]) {
         let clip_params = self.clip_params;
         self.init_sound();
-        // Presets were voiced on the pre-Serum envelope: same times, nearest Serum curves
+        // Presets were voiced on the earlier envelope: same times, nearest curves
         let mut old_envs = envelope::LegacyEnvs::factory_init();
         for &(id, v) in params {
             if !old_envs.take(id, v) {
@@ -1056,7 +1056,7 @@ impl BassSynthEngine {
             ..SynthFilterParams::default()
         };
         self.filter_series = false;
-        self.env_params = core::array::from_fn(EnvParams::serum_init);
+        self.env_params = core::array::from_fn(EnvParams::init_patch);
         self.lfo_params = [LfoParams::default(); NUM_LFOS];
         self.set_swing_div(modulation::DEFAULT_SWING_DIV);
         self.macros = [0.0; NUM_MACROS];
@@ -2750,7 +2750,7 @@ impl BassSynthEngine {
             self.fx.sc.beats = self.song_beats;
             let (fx_l, fx_r) = self.fx.process_sample(synth_l, synth_r, &fx_p, 0.0);
 
-            // Recombine clean Direct Sub + FX Synth BEFORE MAutoDynamicEq so the Dynamic EQ
+            // Recombine clean Direct Sub + FX Synth BEFORE the Dynamic EQ so the Dynamic EQ
             // can dynamically sculpt & sidechain-duck the complete bass signal!
             let pre_eq_l = fx_l * mix_g.main + direct_l * mix_g.direct;
             let pre_eq_r = fx_r * mix_g.main + direct_r * mix_g.direct;
@@ -3308,7 +3308,7 @@ impl BassSynthEngine {
                 }
             }
 
-            // MAutoDynamicEq Global
+            // Dynamic EQ Global
             400 => self.eq.params.enabled = v >= 0.5,
             401 => self.eq.params.dry_wet = v.clamp(0.0, 1.0),
             402 => self.eq.params.shift_st = v.clamp(-24.0, 24.0),
@@ -3333,7 +3333,7 @@ impl BassSynthEngine {
             421 => self.eq.analyzer.max_bands = (v.round() as usize).clamp(1, 7),
             422 => self.eq.analyzer.paused = v >= 0.5,
 
-            // MAutoDynamicEq Bands 0..6
+            // Dynamic EQ Bands 0..6
             500..=709 => {
                 let b_idx = ((id - 500) / 30) as usize;
                 let k = (id - 500) % 30;
@@ -4153,7 +4153,7 @@ mod tests {
 
     #[test]
     fn dynamic_eq_compresses_and_expands_accurately() {
-        let mut eq = MAutoDynamicEq::new(48_000.0);
+        let mut eq = DynamicEq::new(48_000.0);
         eq.reset_bands();
         // Band 0: Peak at 200 Hz, static 0 dB, dynamic -12 dB
         eq.params.bands[0].enabled = true;
@@ -4342,7 +4342,7 @@ mod tests {
 
     #[test]
     fn modulated_eq_dynamic_gain_drives_detector() {
-        let mut eq = MAutoDynamicEq::new(48_000.0);
+        let mut eq = DynamicEq::new(48_000.0);
         eq.reset_bands();
         eq.params.bands[0].enabled = true;
         eq.params.bands[0].freq_hz = 200.0;
@@ -4369,7 +4369,7 @@ mod tests {
 
     #[test]
     fn independent_harmonics_detector_runs_with_zero_static_gain() {
-        let mut eq = MAutoDynamicEq::new(48_000.0);
+        let mut eq = DynamicEq::new(48_000.0);
         eq.reset_bands();
         eq.params.bands[0].enabled = true;
         eq.params.bands[0].filter_type = EqFilterType::Peak;

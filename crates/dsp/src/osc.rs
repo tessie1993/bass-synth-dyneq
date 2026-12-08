@@ -2284,7 +2284,7 @@ mod osc_panel_tests {
 
     #[test]
     fn bend_plus_is_the_bright_direction() {
-        // The measured Serum calibration says Bend + brightens, and a phase exponent above 1
+        // The measured calibration says Bend + brightens, and a phase exponent above 1
         // raises the spectral centroid, so Bend + is the p^(1 + 4a) side and Bend - the p^(1/(1 + 4a)) side.
         for p in [0.1_f32, 0.3, 0.6, 0.9] {
             let plus = apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0);

@@ -921,7 +921,7 @@ fn n02_envelope_times_are_destinations() {
         },
         &[1.0, 1.0, 1.0, -1.0, -1.0, 0.0, 0.0],
     );
-    // Serum 2 time law: a full knob of modulation spans 0..32 s
+    // Time law: a full knob of modulation spans 0..32 s
     assert!(near(full.attack_ms, 32_000.0, 1.0) && near(full.decay_ms, 32_000.0, 1.0) && full.release_ms == 0.0);
     assert!(near(full.hold_ms, 32_000.0, 1e-3) && full.sustain == 0.0);
 }

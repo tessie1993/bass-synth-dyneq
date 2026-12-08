@@ -1,4 +1,4 @@
-// Serum 2 envelope model. Tags: [MAN] Serum 2 manual, [RE] measured from presets / the hosted plugin,
+// Envelope model. Tags: [MAN] reference manual, [RE] measured from presets / the hosted plugin,
 // [CL] changelog, [INF] inferred here.
 use super::*;
 use crate::presets::{load_preset, NUM_PRESETS};
@@ -127,7 +127,7 @@ fn curves_bend_each_stage_around_a_straight_line_at_50() {
 
 // [MAN] p.184 Init readouts ATK 1.0 ms, HOLD 0, DEC 1.00 s, SUS 0.0 dB, REL 15 ms; [RE] ENV 2-4 attack 0.5 ms.
 #[test]
-fn init_patch_has_the_serum_envelope_defaults() {
+fn init_patch_has_the_envelope_defaults() {
     let mut e = BassSynthEngine::new(SR);
     e.init_patch();
     let got: Vec<f32> = [200, 201, 202, 203, 204, 205, 2410, 2411, 2412]
@@ -316,7 +316,7 @@ fn graph_points_handles_and_drag() {
 // ---- Old patches and factory presets ----
 
 #[test]
-fn legacy_curves_map_to_the_same_serum_shape() {
+fn legacy_curves_map_to_the_same_shape() {
     assert_eq!(legacy_curve(0.0, true), 50.0);
     assert!(near(legacy_curve(0.0, false), 69.8, 0.3));
     assert!(legacy_curve(-0.4, false) > legacy_curve(0.0, false));

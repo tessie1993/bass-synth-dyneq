@@ -174,10 +174,10 @@ pub unsafe extern "C" fn mod_route_bypass(ptr: *mut WasmHost, source: u32, dest:
     (*ptr).engine.mod_route_bypass(src(source), dest, on != 0) as u32
 }
 
-/// Our source id for a Serum 2 preset source id (0 when there is none).
+/// Our source id for an imported preset source id (0 when there is none).
 #[no_mangle]
-pub extern "C" fn mod_serum_source(id: u32) -> u32 {
-    matrix::serum_source(id) as u32
+pub extern "C" fn mod_import_source(id: u32) -> u32 {
+    matrix::import_source(id) as u32
 }
 
 #[no_mangle]

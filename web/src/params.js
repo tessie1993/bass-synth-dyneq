@@ -176,7 +176,7 @@ export function isModDest(id) {
   return modDestKind(id) !== 0;
 }
 
-// Melda MAutoDynamicEq Enums & Constants
+// Dynamic EQ Enums & Constants
 export const EQ_FILTER_TYPE_NAMES = engineLabels('EQ_FILTER_TYPE');
 
 export const EQ_BAND_COLORS = Object.freeze([
@@ -382,7 +382,7 @@ export function modDestName(id) {
   return PARAM_META[n] ? PARAM_META[n].name : `Param ${n}`;
 }
 
-// Shared Touch-First Rotary Knob Widget (the reference synth & Melda compatible)
+// Shared Touch-First Rotary Knob Widget (touch-first)
 // Uses pointerdown + setPointerCapture, touch-action: none, double-tap reset, Shift fine-drag,
 // and glowing cyan (#2ba6e1) modulation ring!
 export function createKnob(container, opts) {

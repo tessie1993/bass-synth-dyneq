@@ -409,7 +409,7 @@ pub unsafe extern "C" fn engine_init_patch(ptr: *mut WasmHost) {
     host.engine.write_telemetry(&mut host.telemetry);
 }
 
-/// MAutoDynamicEq Auto-EQ & Utility actions:
+/// Dynamic EQ Auto-EQ & Utility actions:
 /// 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES,
 /// 3 = Toggle Analyze Source, 4 = Toggle Analyze Target,
 /// 5 = Swap Source & Target, 6 = Reset Analysis,

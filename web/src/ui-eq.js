@@ -34,15 +34,15 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   }
 
   // ---------------------------------------------------------------------------
-  // 1. Idempotent Melda UraniumDark / Steel-Blue Style Injection
+  // 1. Idempotent Steel-Blue Style Injection
   // ---------------------------------------------------------------------------
-  if (typeof document !== 'undefined' && !document.getElementById('melda-eq-styles')) {
+  if (typeof document !== 'undefined' && !document.getElementById('meq-styles')) {
     const styleEl = document.createElement('style');
-    styleEl.id = 'melda-eq-styles';
+    styleEl.id = 'meq-styles';
     styleEl.textContent = `
       .meq-root {
         --meq-header: #171717;
-        --meq-melda-red: #b83b39;
+        --meq-red: #b83b39;
         --meq-knob-bar: #15262e;
         --meq-well: #132028;
         --meq-panel-hdr: #243c48;
@@ -102,7 +102,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         color: #0e1a21;
       }
       .meq-btn.active-red {
-        background: var(--meq-melda-red);
+        background: var(--meq-red);
         border-color: #e05c5a;
         color: #ffffff;
       }
@@ -148,7 +148,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         justify-content: center;
         width: 24px;
         height: 20px;
-        background: var(--meq-melda-red);
+        background: var(--meq-red);
         color: #fff;
         font-weight: 900;
         font-size: 13px;
@@ -895,7 +895,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   const EDGE_SLOPES = EQ_EDGE_SLOPES;
   const BAND_SLOPES = EQ_BAND_SLOPES;
 
-  // ALL 28 Melda Area Guide Presets
+  // ALL 28 Area Guide Presets
   const AREA_PRESETS = [
     'Empty',
     'Drums',
@@ -1130,7 +1130,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
 
   const brand = document.createElement('div');
   brand.className = 'meq-brand';
-  brand.innerHTML = `<span class="meq-logo-m" aria-hidden="true"></span><span class="meq-title-txt">MAutoDynamicEq</span><span class="meq-ver-tag">v17</span>`;
+  brand.innerHTML = `<span class="meq-logo-m" aria-hidden="true"></span><span class="meq-title-txt">Dynamic EQ</span><span class="meq-ver-tag">v17</span>`;
   titlebar.appendChild(brand);
 
   const btnBypass = document.createElement('button');
@@ -1372,7 +1372,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   graphCtrls.className = 'meq-graph-ctrls';
   graphBar.appendChild(graphCtrls);
 
-  // Areas dropdown (ALL 28 Melda Area Guide Presets)
+  // Areas dropdown (ALL 28 Area Guide Presets)
   const areasWrap = document.createElement('div');
   areasWrap.className = 'meq-areas-wrap';
   const btnAreas = document.createElement('button');
@@ -3050,7 +3050,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     ctx.fillStyle = '#1b2b34';
     ctx.fillRect(0, 0, cssW, cssH);
 
-    // 1. Signature Melda Cool Steel-Blue EQ Canvas
+    // 1. Cool Steel-Blue EQ Canvas
     const bgGrad = ctx.createLinearGradient(0, plotRect.y, 0, plotRect.y + plotRect.h);
     bgGrad.addColorStop(0, '#8aa4b1');
     bgGrad.addColorStop(1, '#7a7d84');

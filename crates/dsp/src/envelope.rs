@@ -1,4 +1,4 @@
-//! Serum 2 envelopes (ENV 1-4): A/H/D/R times on the `32 s · knob⁵` law, one 0..100 curve each for
+//! Envelopes (ENV 1-4): A/H/D/R times on the `32 s · knob⁵` law, one 0..100 curve each for
 //! attack, decay and release, START and END levels, BPM-synced times and Voice Steal Retrigger, plus
 //! the DELAY and LOOP extras. The drawn level is linear; ENV 1 drives the amp with its square.
 
@@ -175,7 +175,7 @@ pub struct EnvParams {
 }
 
 impl Default for EnvParams {
-    /// Serum 2 Init for ENV 2-4: 0.5 ms, 0, 1.00 s, 0.0 dB, 15 ms.
+    /// Init for ENV 2-4: 0.5 ms, 0, 1.00 s, 0.0 dB, 15 ms.
     fn default() -> Self {
         Self {
             attack_ms: 0.5,
@@ -200,8 +200,8 @@ impl Default for EnvParams {
 }
 
 impl EnvParams {
-    /// Serum 2 Init: ENV 1 attacks in 1.0 ms (manual p.184, Init figure), the others as `default`.
-    pub fn serum_init(env: usize) -> Self {
+    /// Init: ENV 1 attacks in 1.0 ms (manual p.184, Init figure), the others as `default`.
+    pub fn init_patch(env: usize) -> Self {
         Self {
             attack_ms: if env == 0 { 1.0 } else { 0.5 },
             ..Self::default()
@@ -615,9 +615,9 @@ pub fn get_param(envs: &[EnvParams; NUM_ENVS], id: u32) -> Option<f32> {
     }
 }
 
-// ---- The factory presets, voiced on the envelope before the Serum 2 one ----
+// ---- The factory presets, voiced on the envelope before the current one ----
 
-/// Pre-Serum stage shapes: attack `t^(4^-c)`, decay/release `1 - (1-t)^(3·4^-c)`, with `c` the
+/// Earlier stage shapes: attack `t^(4^-c)`, decay/release `1 - (1-t)^(3·4^-c)`, with `c` the
 /// global plus stage curve in -1..1.
 #[cfg(test)]
 fn legacy_progress(t: f32, c: f32, rising: bool) -> f32 {
@@ -629,7 +629,7 @@ fn legacy_progress(t: f32, c: f32, rising: bool) -> f32 {
     }
 }
 
-/// The Serum curve with the same shape as an old stage curve (exact: both are power curves).
+/// The curve with the same shape as an old stage curve (exact: both are power curves).
 pub fn legacy_curve(c: f32, rising: bool) -> f32 {
     let c = c.clamp(-1.0, 1.0);
     let e = if rising {
@@ -647,7 +647,7 @@ pub struct LegacyEnvs {
 }
 
 impl LegacyEnvs {
-    /// The pre-Serum Init the factory presets were voiced on: ENV 1 0.5/0/1000/1.0/15, ENV 2-4 4/0/350/0.72/180.
+    /// The earlier Init the factory presets were voiced on: ENV 1 0.5/0/1000/1.0/15, ENV 2-4 4/0/350/0.72/180.
     pub fn factory_init() -> Self {
         let old2 = [4.0, 0.0, 350.0, 0.72, 180.0, 0.0, 0.0, 0.0];
         let mut base = [old2; NUM_ENVS];
@@ -678,7 +678,7 @@ impl LegacyEnvs {
         false
     }
 
-    /// Same times, sustain, delay and loop; the curves become the same Serum curves. `mono`: the old
+    /// Same times, sustain, delay and loop; the curves become the same curves. `mono`: the old
     /// MONO retrigger continued from the current level, every other old retrigger restarted from 0.
     pub fn apply(&self, envs: &mut [EnvParams; NUM_ENVS], mono: bool) {
         for (i, e) in envs.iter_mut().enumerate() {

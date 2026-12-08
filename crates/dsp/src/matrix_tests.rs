@@ -480,7 +480,7 @@ fn source_tab_bypasses_one_destination() {
 }
 
 #[test]
-fn serum_source_ids_map_onto_ours() {
+fn import_source_ids_map_onto_ours() {
     let names = [
         (0, ModSource::None),
         (1, ModSource::ModWheel),
@@ -517,9 +517,9 @@ fn serum_source_ids_map_onto_ours() {
         (60, ModSource::None),
     ];
     for (id, want) in names {
-        assert_eq!(serum_source(id), want, "Serum source {id}");
+        assert_eq!(import_source(id), want, "import source {id}");
     }
-    let mapped: Vec<u32> = (0..60).filter(|&i| serum_source(i) != ModSource::None).collect();
+    let mapped: Vec<u32> = (0..60).filter(|&i| import_source(i) != ModSource::None).collect();
     assert_eq!(mapped.len(), 59 - 2);
 }
 

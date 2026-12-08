@@ -1,4 +1,4 @@
-//! MeldaProduction MAutoDynamicEq-faithful MASF (Adjustable Slope Filter) Engine:
+//! MASF (Adjustable Slope Filter) Engine:
 //! - All 14 filter types per band
 //! - Cascaded adjustable slopes (Slope 1..5 -> 12..60 dB/oct, HP/LP up to 120 dB/oct!)
 //! - Optional Analog per-filter nonlinearity
@@ -381,7 +381,7 @@ pub fn design_biquad(kind: EqFilterType, freq_hz: f32, q: f32, gain_db: f32, sam
     }
 }
 
-/// Design a full MASF multi-stage cascade for any of the 14 MAutoDynamicEq filter types!
+/// Design a full MASF multi-stage cascade for any of the 14 filter types!
 /// `slope` in 1..=5 controls filter order (1 = 12 dB/oct, 2 = 24 dB/oct, ..., 5 = 60 dB/oct).
 pub fn design_masf_band(
     kind: EqFilterType,
@@ -396,7 +396,7 @@ pub fn design_masf_band(
 
     match kind {
         EqFilterType::BandShelf | EqFilterType::BandShelfSteep => {
-            // Melda Band-Shelf: flat-topped band built from paired LowShelf + HighShelf around center freq!
+            // Band-Shelf: flat-topped band built from paired LowShelf + HighShelf around center freq!
             if gain_db.abs() < 1e-4 {
                 return cas;
             }
@@ -468,7 +468,7 @@ pub fn design_masf_band(
             if gain_db.abs() < 1e-4 {
                 return cas;
             }
-            // Melda Adjustable Slope divides total gain across `order` cascaded stages
+            // Adjustable Slope divides total gain across `order` cascaded stages
             let per_gain = gain_db / (order as f32);
             for slot in cas.coeffs.iter_mut().take(order) {
                 *slot = design_biquad(kind, freq_hz, q, per_gain, sample_rate);
@@ -487,7 +487,7 @@ pub fn design_masf_band(
     }
 }
 
-/// Design MAutoDynamicEq's dedicated Edge High-Pass / Low-Pass filters (6 dB/oct to 120 dB/oct!).
+/// Design the dedicated Edge High-Pass / Low-Pass filters (6 dB/oct to 120 dB/oct!).
 /// `slope_db`: 6, 12, 18, 24, 36, 48, 72, 96, or 120 dB/oct.
 pub fn design_edge_filter(is_hp: bool, freq_hz: f32, slope_db: usize, sample_rate: f32) -> FilterCascade {
     let mut cas = FilterCascade::default();

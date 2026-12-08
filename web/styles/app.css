@@ -1,5 +1,5 @@
-/* Bass Synth + MAutoDynamicEq Theme & Responsive Layout CSS
- * Zero external URLs. Melda MAutoDynamicEq palette.
+/* Bass Synth + Dynamic EQ Theme & Responsive Layout CSS
+ * Zero external URLs. Dynamic EQ palette.
  */
 
 :root {
@@ -21,18 +21,18 @@
   --text-secondary: #d7e2ec;
   --text-muted: #8a9ba8;
 
-  /* Melda Tokens */
-  --melda-header: #171717;
-  --melda-red: #b83b39;
-  --melda-strip: #15262e;
-  --melda-panel-head: #243c48;
-  --melda-btn: #22333d;
-  --melda-green: #008e1c;
-  --melda-sky: #7ab0cc;
-  --melda-coral: #dfa1a2;
-  --melda-canvas: #8aa4b1;
-  --melda-fft: #31506f;
-  --melda-hplp: #98373e;
+  /* EQ Tokens */
+  --eqc-header: #171717;
+  --eqc-red: #b83b39;
+  --eqc-strip: #15262e;
+  --eqc-panel-head: #243c48;
+  --eqc-btn: #22333d;
+  --eqc-green: #008e1c;
+  --eqc-sky: #7ab0cc;
+  --eqc-coral: #dfa1a2;
+  --eqc-canvas: #8aa4b1;
+  --eqc-fft: #31506f;
+  --eqc-hplp: #98373e;
 
   --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
