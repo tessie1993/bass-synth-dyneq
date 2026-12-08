@@ -1928,3 +1928,7 @@ mod compat_tests;
 #[cfg(test)]
 #[path = "filter_type_tests.rs"]
 mod type_tests;
+
+#[cfg(test)]
+#[path = "filter_ladder_tests.rs"]
+mod ladder_tests;
