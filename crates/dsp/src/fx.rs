@@ -135,9 +135,10 @@ pub const X2_OTT_THR: usize = 171;
 pub const X2_OTT_DOWN: usize = 172;
 pub const X2_OTT_UP: usize = 173;
 /// Revision of the stored FX values: below 1 the mixes follow the old laws (`mix`), below 2 the
-/// divisions index the old lists (`sync`). Patches without it are revision 0.
+/// divisions index the old lists (`sync`), below 3 the mixer busses skip the bus racks
+/// (`patch::upgrade_bus_law`). Patches without it are revision 0.
 pub const X2_FX_REV: usize = 174;
-pub const FX_REV: f32 = 2.0;
+pub const FX_REV: f32 = 3.0;
 /// Span the matrix moves the compressor threshold by at full depth: its range before it reached -120 dB.
 pub const COMP_THR_MOD_SPAN: f32 = 60.0;
 const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
@@ -496,6 +497,30 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
             }
         }
         _ => None,
+    }
+}
+
+/// What the mixer hands the two bus racks for one sample.
+#[derive(Clone, Copy, Debug)]
+pub struct BusFeed {
+    /// Sum of the mixer sends into each bus.
+    pub input: [[f32; 2]; 2],
+    /// Mixer bus fader gains, applied after the rack.
+    pub gain: [f32; 2],
+    /// Bus routed to Direct instead of Main.
+    pub direct: [bool; 2],
+    /// A mixer send into the bus is set or driven, so its rack runs.
+    pub live: [bool; 2],
+}
+
+impl Default for BusFeed {
+    fn default() -> Self {
+        Self {
+            input: [[0.0; 2]; 2],
+            gain: [1.0; 2],
+            direct: [false; 2],
+            live: [false; 2],
+        }
     }
 }
 
@@ -1303,26 +1328,72 @@ impl FxRack {
         }
     }
 
-    /// MAIN rack in series, then BUS 1 and BUS 2 fed by their sends and summed at the output.
+    /// MAIN rack alone, BUS 1 and BUS 2 fed only by the MAIN send.
     #[inline(always)]
     pub fn process_sample(&mut self, in_l: f32, in_r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        self.process_routed(in_l, in_r, &BusFeed::default(), &mut [0.0; 2], p, drive_mod)
+    }
+
+    /// Whether BUS `b` (0 or 1) takes a send from MAIN, which puts its output after the MAIN rack.
+    #[inline(always)]
+    pub fn main_sends_to_bus(p: &FxParams, b: usize) -> bool {
+        p.x2[X2_BUS_SEND + b * 2] > 1e-4 || p.keep_alive & (KEEP_BUS1 << b) != 0
+    }
+
+    /// Whole rack for one sample. Each bus rack runs on its mixer sends plus the MAIN send, then its
+    /// rack level and mixer fader; a bus routed to Direct is added to `direct`, one routed to
+    /// Main joins MAIN before the MAIN rack, or after it when MAIN sends into that bus.
+    #[inline(always)]
+    pub fn process_routed(
+        &mut self,
+        mut in_l: f32,
+        mut in_r: f32,
+        feed: &BusFeed,
+        direct: &mut [f32; 2],
+        p: &FxParams,
+        drive_mod: f32,
+    ) -> (f32, f32) {
         let sr = self.sample_rate;
-        if self.sc.tap_mask & crate::sidechain::FX_TAP_MASK != 0 {
-            let t = &mut self.sc.taps;
-            t[crate::sidechain::SRC_FX_MAIN as usize] = [in_l, in_r];
-            for b in 0..2 {
-                let send = p.x2[X2_BUS_SEND + b * 2];
-                t[crate::sidechain::SRC_FX_BUS1 as usize + b] = [in_l * send, in_r * send];
+        let taps = self.sc.tap_mask & crate::sidechain::FX_TAP_MASK != 0;
+        let post: [bool; 2] = core::array::from_fn(|b| Self::main_sends_to_bus(p, b));
+        for (b, &after) in post.iter().enumerate() {
+            if after {
+                continue;
+            }
+            if taps {
+                self.sc.taps[crate::sidechain::SRC_FX_BUS1 as usize + b] = feed.input[b];
+            }
+            if feed.live[b] {
+                let (bl, br) = self.run_bus_out(b, feed.input[b], feed.gain[b], p, drive_mod);
+                if feed.direct[b] {
+                    direct[0] += bl;
+                    direct[1] += br;
+                } else {
+                    in_l += bl;
+                    in_r += br;
+                }
             }
         }
+        if taps {
+            self.sc.taps[crate::sidechain::SRC_FX_MAIN as usize] = [in_l, in_r];
+        }
         let (mut l, mut r) = self.run_bus(0, in_l, in_r, p, drive_mod);
-        for b in 0..2 {
+        for (b, &after) in post.iter().enumerate() {
+            if !after {
+                continue;
+            }
             let send = p.x2[X2_BUS_SEND + b * 2];
-            if send > 1e-4 || p.keep_alive & (KEEP_BUS1 << b) != 0 {
-                let (bl, br) = self.run_bus(b as u8 + 1, in_l * send, in_r * send, p, drive_mod);
-                let g = self.gain(FX_SLOTS + b, p.x2[X2_BUS_LEVEL + b * 2]);
-                l += bl * g;
-                r += br * g;
+            let x = [in_l * send + feed.input[b][0], in_r * send + feed.input[b][1]];
+            if taps {
+                self.sc.taps[crate::sidechain::SRC_FX_BUS1 as usize + b] = x;
+            }
+            let (bl, br) = self.run_bus_out(b, x, feed.gain[b], p, drive_mod);
+            if feed.direct[b] {
+                direct[0] += bl;
+                direct[1] += br;
+            } else {
+                l += bl;
+                r += br;
             }
         }
 
@@ -1338,6 +1409,14 @@ impl FxRack {
         }
 
         (l, r)
+    }
+
+    /// BUS `b` rack on `x`, then its rack level and mixer fader `fader`.
+    #[inline(always)]
+    fn run_bus_out(&mut self, b: usize, x: [f32; 2], fader: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        let (bl, br) = self.run_bus(b as u8 + 1, x[0], x[1], p, drive_mod);
+        let g = self.gain(FX_SLOTS + b, p.x2[X2_BUS_LEVEL + b * 2]) * fader;
+        (bl * g, br * g)
     }
 
     #[inline(always)]
