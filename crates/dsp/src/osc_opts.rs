@@ -332,6 +332,36 @@ pub const UNISON_ROW_LABELS: [&str; 9] = [
     "MODE", "STACK", "WIDTH", "RANGE", "WT POS", "WARP 1", "WARP 2", "START", "SPAN",
 ];
 
+impl crate::BassSynthEngine {
+    /// OSC "Init Module": every parameter of oscillator `o` but its enable back to the default, and the matrix rows
+    /// that modulate it removed. Returns the rows removed.
+    pub fn osc_init(&mut self, o: usize) -> usize {
+        let ids = crate::matrix::osc_param_ids(o);
+        let enable = 100 + 20 * o as u32;
+        for &id in ids.iter().filter(|&&id| id != enable) {
+            if let Some(m) = crate::param_meta::meta(id) {
+                self.set_param(id, m.default);
+            }
+        }
+        if let Some(p) = self.osc_params.get_mut(o) {
+            p.opts.captured = [0.0; MAX_UNISON];
+        }
+        self.osc_mods_clear(o)
+    }
+
+    /// Unison settings panel of oscillator `o` into `out` as (param id, `UNISON_ROW_LABELS` index) pairs; returns
+    /// the number of pairs.
+    pub fn osc_unison_view(&self, o: usize, out: &mut [f32]) -> usize {
+        let rows = unison_rows(o.min(2), self.osc_plays_sample(o.min(2)));
+        let n = rows.len().min(out.len() / 2);
+        for (k, &(id, label)) in rows.iter().take(n).enumerate() {
+            out[2 * k] = id as f32;
+            out[2 * k + 1] = label as f32;
+        }
+        n
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,5 +786,44 @@ mod tests {
         for o in 0..3 {
             assert_eq!(e.osc_params[o].opts, OscOpts::for_osc(o));
         }
+    }
+
+    #[test]
+    fn osc_init_resets_every_osc_param_and_drops_its_rows() {
+        let mut e = engine(&[(120, 1.0)]);
+        let fresh = engine(&[(120, 1.0)]);
+        let ids = crate::matrix::osc_param_ids(1);
+        for (id, v) in [
+            (2522, 12.0),
+            (2521, 3.0),
+            (1811, 4.0),
+            (3701, 5.0),
+            (opt_id(1, K_SRC1), 4.0),
+            (124, 7.0),
+        ] {
+            assert!(ids.contains(&id));
+            e.set_param(id, v);
+        }
+        e.set_param(103, 3.0);
+        assert!(e.mod_assign(crate::modulation::ModSource::Lfo1, 126).is_ok());
+        assert!(e.mod_assign(crate::modulation::ModSource::Lfo1, 106).is_ok());
+        assert_eq!(e.osc_init(1), 1);
+        for &id in &ids {
+            assert_eq!(e.get_param(id), fresh.get_param(id), "{id}");
+        }
+        assert_eq!(e.get_param(120), 1.0, "the enable stays");
+        assert_eq!(e.get_param(103), 3.0, "OSC A is untouched");
+        assert!(e.mod_find(crate::modulation::ModSource::Lfo1, 106).is_some());
+    }
+
+    #[test]
+    fn unison_view_lists_start_and_span_for_sample_sources() {
+        let mut e = engine(&[]);
+        let mut buf = [0.0_f32; 32];
+        assert_eq!(e.osc_unison_view(0, &mut buf), 7);
+        assert_eq!((buf[0], buf[1]), (2501.0, 0.0));
+        e.set_param(101, 1.0);
+        assert_eq!(e.osc_unison_view(0, &mut buf), 9);
+        assert_eq!((buf[16], buf[17]), (2507.0, 8.0));
     }
 }

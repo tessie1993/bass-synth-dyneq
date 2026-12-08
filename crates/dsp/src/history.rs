@@ -112,6 +112,8 @@ pub struct ParamHistory {
     ab_last: usize,
     locks: Vec<u32>,
     held: Vec<(u32, f32)>,
+    /// The param the last stepped edit (wheel, arrow key) went to: more steps on it join that undo step.
+    touched: Option<u32>,
 }
 
 impl Default for ParamHistory {
@@ -125,12 +127,14 @@ impl Default for ParamHistory {
             ab_last: 1,
             locks: Vec::new(),
             held: Vec::new(),
+            touched: None,
         }
     }
 }
 
 impl ParamHistory {
     fn push_snapshot(&mut self, s: Snapshot) {
+        self.touched = None;
         self.undo.push_back(s);
         if self.undo.len() > MAX_UNDO {
             self.undo.pop_front();
@@ -160,6 +164,7 @@ impl ParamHistory {
     }
 
     pub fn undo(&mut self, engine: &mut BassSynthEngine) -> bool {
+        self.touched = None;
         let Some(prev) = self.undo.pop_back() else { return false };
         self.redo.push(Snapshot::capture(engine, true));
         prev.apply(engine, &self.locks);
@@ -167,6 +172,7 @@ impl ParamHistory {
     }
 
     pub fn redo(&mut self, engine: &mut BassSynthEngine) -> bool {
+        self.touched = None;
         let Some(next) = self.redo.pop() else { return false };
         self.undo.push_back(Snapshot::capture(engine, true));
         next.apply(engine, &self.locks);
@@ -341,6 +347,49 @@ impl ParamHistory {
             }
         }
         Some(h)
+    }
+}
+
+impl ParamHistory {
+    /// A stepped edit of `id` (mouse wheel, arrow key) is about to change the engine: the first step on a param
+    /// records an undo step, further steps on the same param join it until another edit or history action.
+    pub fn touch(&mut self, engine: &BassSynthEngine, id: u32) -> bool {
+        if self.touched == Some(id) {
+            return false;
+        }
+        self.push(engine);
+        self.touched = Some(id);
+        true
+    }
+
+    /// Whether every param of oscillator `o` is locked ("Unlock Module" is offered).
+    pub fn osc_locked(&self, o: usize) -> bool {
+        let ids = crate::matrix::osc_param_ids(o);
+        !ids.is_empty() && ids.iter().all(|id| self.is_locked(*id))
+    }
+
+    /// Lock Module: locks every param of oscillator `o`, or unlocks them all when the module is locked. Single
+    /// params can be unlocked afterwards. Returns whether the module is locked now.
+    pub fn osc_lock_toggle(&mut self, o: usize) -> bool {
+        let ids = crate::matrix::osc_param_ids(o);
+        if self.osc_locked(o) {
+            self.locks.retain(|id| !ids.contains(id));
+            return false;
+        }
+        for id in ids {
+            if !self.is_locked(id) {
+                self.locks.push(id);
+            }
+        }
+        true
+    }
+
+    /// Init Preset: one undo step, then the engine's init patch with every lock removed.
+    pub fn init_patch(&mut self, engine: &mut BassSynthEngine) {
+        self.push(engine);
+        self.clear_locks();
+        self.held.clear();
+        engine.init_patch();
     }
 }
 
@@ -649,5 +698,87 @@ mod tests {
         other[1] += 1.0;
         assert!(!copy.load_blob(&other));
         assert_eq!(copy, before);
+    }
+
+    #[test]
+    fn wheel_steps_on_one_param_coalesce_into_one_undo_step() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        e.set_param(GLIDE, 10.0);
+        for k in 1..=5 {
+            h.touch(&e, GLIDE);
+            e.set_param(GLIDE, 10.0 + k as f32);
+        }
+        assert_eq!(h.depth(), (1, 0));
+        h.touch(&e, GAIN);
+        e.set_param(GAIN, 0.3);
+        assert_eq!(h.depth(), (2, 0), "a step on another param is a new undo step");
+        h.touch(&e, GLIDE);
+        e.set_param(GLIDE, 50.0);
+        assert_eq!(h.depth(), (3, 0));
+        assert!(h.undo(&mut e));
+        assert_eq!(e.get_param(GLIDE), 15.0);
+        assert!(h.undo(&mut e));
+        assert!(h.undo(&mut e));
+        assert_eq!(e.get_param(GLIDE), 10.0, "undo goes back past the wheel steps");
+        h.push(&e);
+        assert!(
+            h.touch(&e, GLIDE),
+            "after another history action the next step is its own"
+        );
+    }
+
+    #[test]
+    fn lock_module_covers_every_osc_param_id() {
+        let mut h = ParamHistory::default();
+        assert!(h.osc_lock_toggle(1));
+        let ids = crate::matrix::osc_param_ids(1);
+        for id in [
+            1811,
+            1814,
+            2521,
+            2527,
+            3701,
+            crate::osc_opts::opt_id(1, 0),
+            crate::osc_opts::opt_id(1, 10),
+        ] {
+            assert!(ids.contains(&id), "{id} belongs to OSC B");
+        }
+        assert!(ids.iter().all(|&id| h.is_locked(id)));
+        assert!(!h.is_locked(100) && !h.is_locked(140));
+        assert!(h.osc_locked(1));
+        h.toggle_lock(126);
+        assert!(!h.osc_locked(1), "a single control unlocked after locking the module");
+        assert!(h.osc_lock_toggle(1));
+        assert!(!h.osc_lock_toggle(1));
+        assert!(h.locks().is_empty());
+    }
+
+    #[test]
+    fn locked_module_survives_a_preset_but_not_init_preset() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        e.set_param(103, 2.0);
+        h.osc_lock_toggle(0);
+        h.hold_locks(&e);
+        e.apply_preset(1);
+        h.reapply_locks(&mut e);
+        assert_eq!(e.get_param(103), 2.0);
+        h.init_patch(&mut e);
+        assert!(h.locks().is_empty(), "Init Preset removes every lock");
+        assert_eq!(e.get_param(103), 0.0);
+        assert!(h.undo(&mut e));
+        assert_eq!(e.get_param(103), 2.0);
+    }
+
+    #[test]
+    fn locked_param_still_accepts_manual_reset() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        h.toggle_lock(GLIDE);
+        e.set_param(GLIDE, 40.0);
+        e.set_param(GLIDE, crate::param_meta::meta(GLIDE).unwrap().default);
+        assert_eq!(e.get_param(GLIDE), 0.0);
+        assert!(h.is_locked(GLIDE));
     }
 }

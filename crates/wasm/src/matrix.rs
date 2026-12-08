@@ -216,6 +216,12 @@ pub unsafe extern "C" fn mod_osc_clip_full(ptr: *mut WasmHost) -> u32 {
     (*ptr).engine.osc_clip_full() as u32
 }
 
+/// OSC "Init Module": every param but the enable to its default and its rows removed; returns the rows removed.
+#[no_mangle]
+pub unsafe extern "C" fn mod_osc_init(ptr: *mut WasmHost, osc: u32) -> u32 {
+    (*ptr).engine.osc_init((osc as usize).min(2)) as u32
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn mod_osc_clear(ptr: *mut WasmHost, osc: u32) -> u32 {
     (*ptr).engine.osc_mods_clear(osc as usize) as u32

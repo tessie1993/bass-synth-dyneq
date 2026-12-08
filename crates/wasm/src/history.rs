@@ -153,6 +153,45 @@ pub unsafe extern "C" fn hist_locks_reapply(h: *mut HistHost, e: *mut WasmHost) 
     n as u32
 }
 
+/// A mouse-wheel or arrow-key step on param `id` is about to change the engine: an undo step unless the last
+/// stepped edit was on the same param (`ParamHistory::touch`). Returns 1 when a step was recorded.
+#[no_mangle]
+pub unsafe extern "C" fn hist_touch(h: *mut HistHost, e: *const WasmHost, id: u32) -> u32 {
+    (*h).hist.touch(&(*e).engine, id) as u32
+}
+
+/// OSC module "Lock Module" / "Unlock Module"; returns 1 when the module is locked now.
+#[no_mangle]
+pub unsafe extern "C" fn hist_osc_lock_toggle(h: *mut HistHost, osc: u32) -> u32 {
+    (*h).hist.osc_lock_toggle(osc as usize) as u32
+}
+
+/// 1 when every param of the oscillator is locked.
+#[no_mangle]
+pub unsafe extern "C" fn hist_osc_locked(h: *const HistHost, osc: u32) -> u32 {
+    (*h).hist.osc_locked(osc as usize) as u32
+}
+
+/// Init Preset: an undo step, then the init patch with every lock removed.
+#[no_mangle]
+pub unsafe extern "C" fn hist_init_patch(h: *mut HistHost, e: *mut WasmHost) {
+    let host = &mut *e;
+    (*h).hist.init_patch(&mut host.engine);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+/// The locked ids into the ext PCM buffer, oldest lock first; returns how many.
+#[no_mangle]
+pub unsafe extern "C" fn hist_locks_list(h: *const HistHost, e: *mut WasmHost) -> u32 {
+    let host = &mut *e;
+    let locks = (*h).hist.locks();
+    let n = locks.len().min(host.ext_pcm.len());
+    for (d, &id) in host.ext_pcm.iter_mut().zip(&locks[..n]) {
+        *d = id as f32;
+    }
+    n as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,6 +245,41 @@ mod tests {
                 (hist_live(8), hist_live(1512), hist_live(1513), hist_live(0)),
                 (1, 1, 1, 0)
             );
+
+            hist_destroy(h);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn module_locks_init_preset_and_stepped_edits_through_the_exports() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let h = hist_create();
+            assert_eq!(hist_osc_locked(h, 2), 0);
+            assert_eq!(hist_osc_lock_toggle(h, 2), 1);
+            assert_eq!(hist_osc_locked(h, 2), 1);
+            let n = hist_locks_list(h, e) as usize;
+            assert_eq!(n, hist_lock_count(h) as usize);
+            let listed = &(&(*e).ext_pcm)[..n];
+            assert!(listed.contains(&140.0) && listed.contains(&2547.0));
+            assert_eq!(hist_osc_lock_toggle(h, 2), 0);
+            assert_eq!(hist_lock_count(h), 0);
+
+            hist_osc_lock_toggle(h, 0);
+            engine_set_param(e, 103, 2.0);
+            hist_init_patch(h, e);
+            assert_eq!(hist_lock_count(h), 0);
+            assert_eq!(engine_get_param(e, 103), 0.0);
+            assert_eq!(hist_depth(h, 0), 1);
+
+            assert_eq!(hist_touch(h, e, 3), 1);
+            engine_set_param(e, 3, 5.0);
+            assert_eq!(hist_touch(h, e, 3), 0);
+            engine_set_param(e, 3, 9.0);
+            assert_eq!(hist_depth(h, 0), 2);
+            assert_eq!(hist_undo(h, e), 1);
+            assert_eq!(engine_get_param(e, 3), 0.0);
 
             hist_destroy(h);
             engine_destroy(e);
