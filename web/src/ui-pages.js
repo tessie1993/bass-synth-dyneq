@@ -56,13 +56,13 @@ function pgEnableParam(c) {
 function pgRouteEnum(host, c) {
   return Math.round(host.getParam(pgRouteParam(c)));
 }
-// Route / balance rules live in the engine (crates/dsp/src/mix_route.rs): [feeds filter 1, feeds filter 2]
+// Route / balance rules live in the Rust engine (crates/dsp/src/mix_route.rs): [feeds filter 1, feeds filter 2]
 function pgFilterSplit(host, c) {
   const m = host.matrixCall('mix_filter_split', [c]);
   return [m >= 0 && (m & 1) !== 0, m >= 0 && (m & 2) !== 0];
 }
 
-// ---- Filter response curve: 2 x 128 dB bins (left, right) computed by the engine from the real filter ----
+// ---- Filter response curve: 2 x 128 dB bins (left, right) computed by the Rust engine from the real filter ----
 const PG_CURVE_BINS = 128;
 
 // Runs fn once on the next animation frame however often it is requested (the curve costs a few ms).
@@ -481,7 +481,7 @@ function pgFilterPanText(v) {
   return p === 0 ? 'C' : p < 0 ? `L${-p}` : `R${p}`;
 }
 
-// Vertical fader on the engine's level law (ui_law::fader_pos): linear-gain params (osc levels) and dB params share
+// Vertical fader on the Rust engine's level law (ui_law::fader_pos): linear-gain params (osc levels) and dB params share
 // one scale, so 0 / -6 / -12 / -24 / -48 dB are spread like the reference synth's meter ticks.
 function pgMountVFader(ctx, parent, id, opts) {
   const { host, registerSync } = ctx;
@@ -874,7 +874,7 @@ export function buildMixPage(ctx) {
   return { el: card, draw: drawFilters };
 }
 
-// ---- MATRIX page: rows are engine params; edits, curves and graphs are engine ops (crates/wasm/src/matrix.rs) ----
+// ---- MATRIX page: rows are Rust params; edits, curves and graphs are Rust ops (crates/wasm/src/matrix.rs) ----
 
 // Horizontal slider with relative drag; vertical swipes still scroll the page.
 function pgMountSlider(ctx, parent, id, opts) {
@@ -954,7 +954,7 @@ function pgMountSlider(ctx, parent, id, opts) {
   return el;
 }
 
-// Curve thumbnail (samples from the engine): drag up / down to bend, double-tap for linear. Grey = linear (bypassed).
+// Curve thumbnail (samples from the Rust engine): drag up / down to bend, double-tap for linear. Grey = linear (bypassed).
 function pgMountCurve(ctx, parent, id, label, slot, aux) {
   const { host, registerSync } = ctx;
   const el = pgEl('div', 'pg-curve');
@@ -1305,7 +1305,7 @@ export function buildMatrixPage(ctx) {
       if (ctx.showToast) ctx.showToast(`LFO ${(r & 15) + 1} → Pitch (All), scaled by the Mod Wheel`);
     });
   };
-  // Drag a row by its number onto another row to move it there (engine: mod_move)
+  // Drag a row by its number onto another row to move it there (Rust: mod_move)
   let rowDrag = null;
   list.addEventListener('pointerdown', (e) => {
     const num = e.target.closest && e.target.closest('.pg-mtx-num');
@@ -1356,7 +1356,7 @@ export function buildMatrixPage(ctx) {
 
   syncFlags();
   syncRows();
-  // Which rows are used and what their graphs show are engine reads
+  // Which rows are used and what their graphs show are Rust reads
   host.on('view', () => {
     syncRows();
     rows.forEach((r) => {

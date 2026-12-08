@@ -1,4 +1,4 @@
-// "Import preset file…" / "Import preset folder…" entries of the preset menu. The engine's importer
+// "Import preset file…" / "Import preset folder…" entries of the preset menu. The Rust engine's importer
 // (crates/formats) reads, maps, names and categorises; this module picks files, stores the results
 // as user presets / LFO shapes and draws progress and the report. Embedded tables go to the device's
 // imported-table library and the preset refers to them (crates/formats/src/device_store.rs).

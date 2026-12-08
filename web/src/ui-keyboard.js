@@ -667,7 +667,7 @@ export function mountKeyboardBar(container, host) {
     show(spring ? 0 : 0);
     return { el: w, show, busy: () => active !== null };
   };
-  // With no Mod Wheel routing the engine plays Macro 1 from the wheel
+  // With no Mod Wheel routing the Rust engine plays Macro 1 from the wheel
   const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', (v) => host.setParam(SEQ_ID.PITCH_WHEEL, v, false), true);
   const modWheel = makeWheel('kb-wheel-mod', 'Mod wheel', (v) => {
     host.setParam(PARAM_ID.MOD_WHEEL, v, false);
@@ -786,7 +786,7 @@ export function mountKeyboardBar(container, host) {
     if (el) el.classList.toggle('is-active', !!on);
   }
 
-  // HOLD latching happens in the engine: a key up is ignored and a second press releases the note.
+  // HOLD latching happens in the Rust engine: a key up is ignored and a second press releases the note.
   function triggerKeyOn(midi, velocity) {
     host.ensureRunning().catch(() => {});
     host.noteOn(midi, velocity);

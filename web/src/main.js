@@ -221,7 +221,7 @@ function bootstrapBassSynthApp() {
   importBtn.className = 'hdr-btn';
   importBtn.textContent = 'IMPORT JSON';
 
-  // Any user content: the engine sorts out what each file is and where it goes
+  // Any user content: the Rust engine sorts out what each file is and where it goes
   const assetFilesBtn = document.createElement('button');
   assetFilesBtn.type = 'button';
   assetFilesBtn.className = 'hdr-btn';
@@ -383,7 +383,7 @@ function bootstrapBassSynthApp() {
     if (cur) cur.scrollIntoView({ block: 'center' });
   }
 
-  // Instantiate Engine and wire UI
+  // Create the host and wire UI
   const host = new WebAudioHost();
   host.on('history', syncHist);
   host.on('refresh', syncHist);
@@ -903,13 +903,13 @@ function bootstrapBassSynthApp() {
     .catch((err) => {
       const msg = err && err.message ? err.message : String(err);
       const wasmErr = host.getStatus().wasmError;
-      const text = wasmErr ? `WebAssembly required: the audio engine failed to load (${wasmErr}).` : `Failed to start: ${msg}`;
+      const text = wasmErr ? `WebAssembly required: the synth failed to load (${wasmErr}).` : `Failed to start: ${msg}`;
       statusPill.textContent = wasmErr ? 'WEBASSEMBLY REQUIRED' : `INIT ERROR: ${msg.slice(0, 64)}`;
       statusPill.title = text;
       brandDot.style.background = '#d0564b';
       brandDot.style.boxShadow = '0 0 8px #d0564b';
       const box = document.createElement('div');
-      box.id = 'engine-load-error';
+      box.id = 'load-error';
       box.setAttribute('role', 'alert');
       box.style.cssText = 'margin:24px auto;max-width:560px;padding:16px 20px;border:1px solid #d0564b;border-radius:8px;color:#ff8a80;background:#1a1012;font:14px/1.5 system-ui,sans-serif;';
       box.textContent = text;

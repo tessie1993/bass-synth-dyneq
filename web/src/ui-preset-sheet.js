@@ -1,5 +1,5 @@
 // Factory preset picker: a < name > bar and a bottom sheet with category chips and search.
-// The list and the apply both come from the engine (listFactoryPresets / applyFactoryPreset).
+// The list and the apply both come from the Rust engine (listFactoryPresets / applyFactoryPreset).
 
 import { openSheet } from './ui-shell.js';
 
@@ -72,7 +72,7 @@ export function openPresetSheet({ title, items, current, onPick }) {
   return sheet;
 }
 
-// Bar with < name > for one factory library. `apply(index)` sends the choice to the engine.
+// Bar with < name > for one factory library. `apply(index)` sends the choice to the Rust engine.
 export function mountPresetBar(parent, { label, title, list, apply }) {
   const bar = psEl('div', 'ps-bar');
   const prev = psBtn('ps-step', '<', `Previous ${label}`);

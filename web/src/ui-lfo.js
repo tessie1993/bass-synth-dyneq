@@ -1,5 +1,5 @@
 // reference-style LFO section: point/curve graph editor with grid and drawing tools, shape preset browser,
-// TYPE / MODE / RATE controls for LFO 1-10. Draw and input only: edits, curves, menus and shapes come from the engine.
+// TYPE / MODE / RATE controls for LFO 1-10. Draw and input only: edits, curves, menus and shapes come from the Rust engine.
 
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
 import { LFO_OP } from './web-audio.js';
@@ -15,7 +15,7 @@ const LFOED_TYPES = [
   [2, 'Chaos: Rossler'],
   [3, 'S&H'],
 ];
-// [name, engine tool, title]
+// [name, Rust tool, title]
 const LFOED_TOOLS = [
   ['point', 0, 'Point: drag points and curves, drag empty space to select, double-tap to add or remove'],
   ['flat', 1, 'Flat: draw flat steps at the grid size'],
@@ -78,10 +78,10 @@ export function mountLfoPanel(kit) {
   card.className = 's2-panel s2-lfo-panel';
   card.dataset.section = 'mod';
 
-  // Input preferences only; the graph, its selection and every edit live in the engine
+  // Input preferences only; the graph, its selection and every edit live in the Rust engine
   const S = { lfo: 0, tool: 0, shiftTool: 1, snap: true, telemetry: null };
   const trails = Array.from({ length: NUM_LFOS }, () => []);
-  // S&H: the values the engine actually held, newest last
+  // S&H: the values the Rust engine actually held, newest last
   const shHist = Array.from({ length: NUM_LFOS }, () => ({ v: [], x: 0 }));
   const editors = [];
   const toolSyncs = [];
@@ -103,8 +103,8 @@ export function mountLfoPanel(kit) {
     card.classList.add('lfo2-flash');
   }
 
-  // One engine edit of the current LFO; flashes when the engine refuses it (64-point limit and the like).
-  // Resolves with the engine's result; the redraw asked for here already reads the edited shape.
+  // One Rust edit of the current LFO; flashes when the Rust engine refuses it (64-point limit and the like).
+  // Resolves with the Rust engine's result; the redraw asked for here already reads the edited shape.
   function edit(op, args, undo = true) {
     const done = host.lfoEdit(S.lfo, op, args, undo).then((r) => {
       if (r < 0) flash();
@@ -206,7 +206,7 @@ export function mountLfoPanel(kit) {
       return { px, py, x: _lfoedClamp((px - p.x) / p.w, 0, 1), y: _lfoedClamp(1 - (py - p.y) / p.h, 0, 1) };
     };
     const snapOn = (e) => ((e.altKey ? !S.snap : S.snap) ? 1 : 0);
-    // One undo step per drag: the engine keeps the state marked at pointer down and pushes it with the first edit that takes
+    // One undo step per drag: the Rust engine keeps the state marked at pointer down and pushes it with the first edit that takes
     const gestureEdit = (op, args) => edit(op, args, 'mark');
 
     function hitTest(view, pos, touch) {
@@ -555,7 +555,7 @@ export function mountLfoPanel(kit) {
     for (let i = 0; i < editors.length; i++) editors[i].draw();
   }
 
-  // --- shape presets: factory shapes come from the engine, user shapes from localStorage ---
+  // --- shape presets: factory shapes come from the Rust engine, user shapes from localStorage ---
   const browse = { cat: 'All', query: '', withRate: false, last: new Array(NUM_LFOS).fill(-1) };
 
   function allShapes() {
@@ -1137,9 +1137,9 @@ export function mountLfoPanel(kit) {
 
     const rateBox = document.createElement('div');
     rateBox.className = 'lfo2-rate';
-    // BPM: the RATE knob steps through the note values the engine offers (TRIP / DOT add theirs)
+    // BPM: the RATE knob steps through the note values the Rust engine offers (TRIP / DOT add theirs)
     let rateList = [];
-    // The engine's answer lags a drag by a round trip: the knob stays under the finger until release
+    // The Rust engine's answer lags a drag by a round trip: the knob stays under the finger until release
     let rateDrag = false;
     const rateName = ([d, td]) => `${LFO_SYNC_DIV_NAMES[d] || `Div ${d}`}${td === 1 ? ' T' : td === 2 ? ' D' : ''}`;
     const rateAt = (v) => rateList[Math.round(Math.max(0, Math.min(1, v)) * Math.max(0, rateList.length - 1))];
@@ -1283,7 +1283,7 @@ export function mountLfoPanel(kit) {
 
   host.on('refresh', requestDraw);
   host.on('preset', requestDraw);
-  // The shape, rate menu and tab counts are engine reads
+  // The shape, rate menu and tab counts are Rust reads
   host.on('view', () => {
     paneSyncs.forEach((fn) => fn());
     requestDraw();

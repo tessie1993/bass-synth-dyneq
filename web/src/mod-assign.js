@@ -2,7 +2,7 @@
 // onto a control, or armed and the control tapped; a control is lifted by its name and dropped on a macro; either
 // end can be armed and stays armed across pages; the control and source sheets pick the other end from a list. A
 // modulated control shows the selected source's ring and a depth handle. What is a destination, what a tap or a
-// drop links, the depth a link starts at, the ranges and the rows are the engine's (crates/wasm/src/matrix.rs,
+// drop links, the depth a link starts at, the ranges and the rows are the Rust engine's (crates/wasm/src/matrix.rs,
 // mod_assign.rs, crates/dsp/src/mod_link.rs): this file moves pointers and paints the answers.
 
 import {
@@ -50,8 +50,8 @@ function _maSameBuf(a, b) {
 
 const _maPct = (depth) => `${depth > 0 ? '+' : ''}${Math.round(depth * 100)} %`;
 
-// opts: engine, root (the synth rack), matrixOp(fn, args, opts) resolving with the engine's result,
-// matrixError(code) telling the user why the engine refused an edit, openKnobMenu(id, anchor),
+// opts: host, root (the synth rack), matrixOp(fn, args, opts) resolving with the Rust engine's result,
+// matrixError(code) telling the user why the Rust engine refused an edit, openKnobMenu(id, anchor),
 // openSourceMenu(src, anchor), closeMenus(), toast(text), showPopover(anchor, build(menu, rerender)) for the pickers
 export function createModAssign(opts) {
   const { host, root, matrixOp, matrixError, openKnobMenu, openSourceMenu, closeMenus, toast, showPopover } = opts;
@@ -222,7 +222,7 @@ export function createModAssign(opts) {
     return { own: true, off: st.bypassed, label: `${nameOf(selected)} depth on ${dest}`, value: Math.round(st.depth * 100), text: _maPct(st.depth), rev: layoutRev };
   }
 
-  // Called every frame: does nothing unless the engine's rings, the rows or the selection changed
+  // Called every frame: does nothing unless the Rust engine's rings, the rows or the selection changed
   function refresh() {
     tray.tick();
     const buf = host.getModViewBuffer();
@@ -429,7 +429,7 @@ export function createModAssign(opts) {
     }
   }
 
-  // A link from either end through the engine (`fn` mod_link, mod_macro_drop, or mod_assign where the engine has no
+  // A link from either end through the Rust engine (`fn` mod_link, mod_macro_drop, or mod_assign where the Rust engine has no
   // link call): one undo step only when a row was made. Resolves with the row's slot, negative when refused.
   function link(fn, args, src, dest) {
     const done = typeof host.modLink === 'function' ? host.modLink(fn, args, src, dest) : matrixOp('mod_assign', [src, dest], { undo: true }).then((slot) => ({ code: slot < 0 ? slot : slot + 1, slot, text: '' }));
@@ -450,7 +450,7 @@ export function createModAssign(opts) {
     });
   }
 
-  // Resolves with the row's slot, negative when the engine refused it
+  // Resolves with the row's slot, negative when the Rust engine refused it
   function assign(src, dest) {
     return link('mod_link', [src, dest], src, dest);
   }
@@ -749,7 +749,7 @@ export function createModAssign(opts) {
     return id > 0 ? { kind: ARM_CONTROL, id } : null;
   }
 
-  // The engine says whether the tap links, re-arms or does nothing; the armed end stays armed after a link
+  // The Rust engine says whether the tap links, re-arms or does nothing; the armed end stays armed after a link
   function armTap(tap) {
     if (!arming || !tap) return;
     const r = modArmTap(arming.kind, arming.id, tap.kind, tap.id);
@@ -1255,7 +1255,7 @@ export function createModAssign(opts) {
     }
   }
 
-  // Destinations of a source by module (the engine's destination groups); a pick links and stays in the list
+  // Destinations of a source by module (the Rust engine's destination groups); a pick links and stays in the list
   function openDestPicker(src, anchor) {
     if (typeof showPopover !== 'function') return;
     let group = -1;

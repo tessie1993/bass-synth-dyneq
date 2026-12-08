@@ -1,4 +1,4 @@
-// Factory clip / arp library browser: lists what the engine reports and asks it to load an index.
+// Factory clip / arp library browser: lists what the Rust engine reports and asks it to load an index.
 import { openSheet } from './ui-shell.js';
 import { SEQ_ID } from './seq-data.js';
 import { SEQ_ARP, SEQ_CLIP } from './ui-seq.js';

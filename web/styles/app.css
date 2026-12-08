@@ -21,7 +21,7 @@
   --text-secondary: #d7e2ec;
   --text-muted: #8a9ba8;
 
-  /* Modulation source families (engine: mod_source_group) */
+  /* Modulation source families (Rust: mod_source_group) */
   --mod-env: var(--s2-amber);
   --mod-lfo: var(--s2-cyan);
   --mod-macro: var(--s2-purple);

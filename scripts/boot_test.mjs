@@ -96,12 +96,12 @@ async function runView(browser, view) {
     step = 'load page'
     await page.goto(url, { waitUntil: 'load', timeout: READY_MS })
 
-    step = 'engine ready'
+    step = 'host ready'
     await page
       .waitForFunction(
         () => {
           const app = window.__BASS_SYNTH_APP__
-          return !!(app && app.host && app.host.getStatus().ready) || !!document.getElementById('engine-load-error')
+          return !!(app && app.host && app.host.getStatus().ready) || !!document.getElementById('load-error')
         },
         null,
         { timeout: READY_MS }
@@ -110,10 +110,10 @@ async function runView(browser, view) {
         throw new Error(`app never reported ready within ${READY_MS} ms, status pill: "${await pill()}"`)
       })
     const loadError = await page.evaluate(() => {
-      const el = document.getElementById('engine-load-error')
+      const el = document.getElementById('load-error')
       return el ? el.textContent : null
     })
-    check(!loadError, `engine failed to load: ${loadError}`)
+    check(!loadError, `synth failed to load: ${loadError}`)
     clean()
 
     step = 'move main volume'
@@ -134,12 +134,12 @@ async function runView(browser, view) {
     check(Math.abs(moved.value - moved.target) < 1e-4, `param ${moved.id} set to ${moved.target} reads back ${moved.value}`)
     clean()
 
-    // The engine answers before any tap: the page was only loaded, no audio has started
+    // The Rust engine answers before any tap: the page was only loaded, no audio has started
     step = 'preset switch before audio'
     const pre = await page.evaluate(async () => {
       const host = window.__BASS_SYNTH_APP__.host
       const st = host.getStatus()
-      if (!st.ready || st.running) return { error: `expected a ready engine with audio not started: ${JSON.stringify(st)}` }
+      if (!st.ready || st.running) return { error: `expected a ready host with audio not started: ${JSON.stringify(st)}` }
       const read = () => {
         const v = []
         for (let id = 0; id < 4000; id++) v.push(host.getParam(id))
@@ -170,7 +170,7 @@ async function runView(browser, view) {
         { timeout: AUDIO_MS }
       )
       .catch(async () => {
-        throw new Error(`engine did not reach worklet mode within ${AUDIO_MS} ms: status ${JSON.stringify(await status())}, pill "${await pill()}"`)
+        throw new Error(`host did not reach worklet mode within ${AUDIO_MS} ms: status ${JSON.stringify(await status())}, pill "${await pill()}"`)
       })
     clean()
 
@@ -185,7 +185,7 @@ async function runView(browser, view) {
     })
     check(tele.len > 0 && tele.finite, `telemetry after a note is not finite (length ${tele.len})`)
     const st = await status()
-    check(st.running && st.mode === 'worklet', `engine left worklet mode after a note: ${JSON.stringify(st)}`)
+    check(st.running && st.mode === 'worklet', `host left worklet mode after a note: ${JSON.stringify(st)}`)
     clean()
 
     step = 'load factory preset'

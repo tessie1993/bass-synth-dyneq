@@ -1,5 +1,5 @@
 // User content import: wavetables from audio or images, samples, noises, impulse responses, LFO shapes, tunings, MIDI
-// clips, presets, folders and zips, by picker or by drop on the page. The engine
+// clips, presets, folders and zips, by picker or by drop on the page. The Rust engine
 // (crates/formats/src/assets) reads, routes and reports each file; this module reads the bytes, keeps
 // what came back in the matching library (device file store) and shows the report.
 
@@ -9,10 +9,10 @@ import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemove
 import { storeImportedItem } from './ref-preset-import.js';
 import { askPersistence } from './device-store.js';
 
-// Where audio goes (the engine's Target codes).
+// Where audio goes (the Rust engine's Target codes).
 export const ASSET_TARGET = Object.freeze({ PAGE: 0, WAVETABLE: 1, SAMPLE: 2, NOISE: 3, IMPULSE: 4 });
 
-// [engine mode code, label, hint] (crates/formats/src/assets/wavetable.rs Mode::from_code)
+// [Rust mode code, label, hint] (crates/formats/src/assets/wavetable.rs Mode::from_code)
 export const WT_IMPORT_MODES = Object.freeze([
   [0, 'Auto', 'Wavetable files keep their frame size, short files are one cycle, others use a constant frame size'],
   [1, 'Constant frame size (pitch average)', 'Steady-pitch sounds such as synth one-shots: try this first'],
@@ -38,7 +38,7 @@ const _AI_LIBS = {
   wavetable: { dir: 'user-tables/', base: 900000, max: 949999 },
   sample: { dir: 'user-samples/', base: 950000, max: 999999 },
   noise: { dir: 'user-noises/', base: 0, max: 1e9 },
-  // CONVOLVE impulses: ids from 17, the engine's first imported-impulse value (crates/dsp/src/fx/convolve.rs)
+  // CONVOLVE impulses: ids from 17, the Rust engine's first imported-impulse value (crates/dsp/src/fx/convolve.rs)
   ir: { dir: 'user-irs/', base: 16, max: 4095 },
   instrument: { dir: 'user-instruments/', base: 0, max: 1e9 },
 };
@@ -159,8 +159,8 @@ export function userItemKind(id) {
   return Number(id) >= _AI_LIBS.sample.base ? 'sample' : 'wavetable';
 }
 
-// How a stored table loads: entries with a cycle length hold their own frames and the morph the engine
-// fills them with (crates/dsp/src/wavetable/morph.rs codes); older ones hold the 16 x 1024 engine table.
+// How a stored table loads: entries with a cycle length hold their own frames and the morph the Rust engine
+// fills them with (crates/dsp/src/wavetable/morph.rs codes); older ones hold the 16 x 1024 Rust table.
 function _aiTableShape(e) {
   return e && e.cycle > 0 && e.frames > 0
     ? { frames: e.frames, frameLength: e.cycle, sized: true, morph: e.morph >>> 0 }
@@ -542,7 +542,7 @@ export async function runAssetImport(host, files, opts = {}, onProgress = () => 
 }
 
 // Puts the first imported item of each kind where it belongs: tables and samples into the oscillator,
-// the noise into the NOISE oscillator, the tuning into the engine, a MIDI file into the clip.
+// the noise into the NOISE oscillator, the tuning into the Rust engine, a MIDI file into the clip.
 export async function applyImported(host, out, opts = {}) {
   const first = (kind) => out.results.find((r) => r.stored && r.stored.kind === kind);
   const osc = Math.min(2, Math.max(0, Number(opts.osc) || 0));
@@ -551,7 +551,7 @@ export async function applyImported(host, out, opts = {}) {
     const ok = await _aiHandlers.wavetable(osc, { id: table.stored.id, name: table.name, category: table.category, ..._aiTableShape(table) });
     table.placed =
       ok === false
-        ? `kept, but not loaded into OSC ${'ABC'[osc]}: imported tables share 16 MB of engine memory (a 256-frame table takes 5 MB); the oscillator says why`
+        ? `kept, but not loaded into OSC ${'ABC'[osc]}: imported tables share 16 MB of synth memory (a 256-frame table takes 5 MB); the oscillator says why`
         : `loaded into OSC ${'ABC'[osc]}`;
   }
   const sample = first('sample');

@@ -1,11 +1,11 @@
 // Inline AudioWorkletProcessor source string for zero-server Blob URL loading.
-// Holds the one engine. The page sends { calls: [{ call, args, put, out, len, mul, need }], id, seq, tick }:
-// each call runs exports[call](host, ...args), where host is the history host for hist_* and the engine otherwise
-// ('E' in args is the engine, '$' the previous call's result). put copies bytes in before the call, out copies a
+// Holds the one Rust engine. The page sends { calls: [{ call, args, put, out, len, mul, need }], id, seq, tick }:
+// each call runs exports[call](host, ...args), where host is the history host for hist_* and the Rust engine otherwise
+// ('E' in args is the Rust engine, '$' the previous call's result). put copies bytes in before the call, out copies a
 // result buffer back. Every tick carries telemetry and the full param snapshot.
 
 export const WORKLET_PROCESSOR_SOURCE = `
-const CALLABLE = /^(engine|hist|mod|mix|midi|env|patch_file|capture)_/;
+const CALLABLE = /^(?:engine_|hist_|mod_|mix_|midi_|env_|patch_file_|capture_)/;
 const BLOCKED = /^(engine_create|engine_destroy|engine_process|hist_create|hist_destroy)$/;
 
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
@@ -58,7 +58,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     } else if (p.to === 'pcm') {
       this._f32(ex.engine_pcm_in_reserve(this.ptr, d.length), d.length).set(d);
     } else if (p.to === 'wt') {
-      // A wavetable transfer message; the engine answers it in engine_wt_transfer_apply (null: refused there)
+      // A wavetable transfer message; the Rust engine answers it in engine_wt_transfer_apply (null: refused there)
       const at = ex.engine_wt_transfer_buf(this.ptr, d.length);
       if (at) new Uint8Array(ex.memory.buffer, at, d.length).set(d);
     } else {
@@ -83,7 +83,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     for (const c of calls) {
       const fn = ex[c.call];
       if (typeof fn !== 'function' || !CALLABLE.test(c.call) || BLOCKED.test(c.call)) {
-        throw new Error('Unknown engine call ' + c.call);
+        throw new Error('Unknown wasm call ' + c.call);
       }
       if (c.put) c.put.forEach((p) => this._put(p));
       const args = (c.args || []).map((a) => (a === 'E' ? this.ptr : a === '$' ? prev : a));
@@ -135,7 +135,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, snap, ack: this.ack });
   }
 
-  // Recording: hands the chunk the engine has collected (if one is due) to the main thread.
+  // Recording: hands the chunk the Rust engine has collected (if one is due) to the main thread.
   _postCapture(done) {
     const ex = this.ex;
     const n = ex.capture_take(this.ptr);

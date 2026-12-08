@@ -77,7 +77,7 @@ def main():
                     err(f"{label}: {n} samples, expected {it['frames']}x{it['frameLength']}")
             else:
                 if n > RUST_MAX_SAMPLES:
-                    err(f"{label}: {n} samples exceeds the engine buffer")
+                    err(f"{label}: {n} samples exceeds the Rust sample buffer")
                 if n != it["length"] or sr != it["sampleRate"]:
                     err(f"{label}: length or sample rate differs from the manifest")
                 if it["root"] is not None and not 0 <= it["root"] <= 127:

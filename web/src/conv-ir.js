@@ -1,7 +1,7 @@
-// CONVOLVE impulse responses on the page: the IMPULSE control (built-ins named by the engine, imports from the
-// device library), its IMPORT button and drop target, and the loop that prepares what the worklet engine asks
+// CONVOLVE impulse responses on the page: the IMPULSE control (built-ins named by the Rust engine, imports from the
+// device library), its IMPORT button and drop target, and the loop that prepares what the Rust engine in the worklet asks
 // for on this thread (crates/wasm/src/conv.rs) and hands it over. What to prepare, the fallback for a missing
-// import and every number come from the engine; this file reads files and moves buffers.
+// import and every number come from the Rust engine; this file reads files and moves buffers.
 
 import { rustLabels } from './params.js';
 import { ASSET_ACCEPT, ASSET_TARGET, importAndReport, onAssetChange, pickFiles, readUserPcm, setAssetHandler, userLibrary } from './asset-import.js';

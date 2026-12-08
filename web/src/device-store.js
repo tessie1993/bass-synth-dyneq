@@ -1,6 +1,6 @@
 // User presets, the tables they refer to and the user wavetable bank on device storage (file-store.js),
 // moved once out of browser storage; persistence asked for at the first save or import; patch files that
-// carry their tables. What a reference is, the move's steps and the checks are the engine's
+// carry their tables. What a reference is, the move's steps and the checks are the Rust engine's
 // (crates/formats/src/device_store.rs); this module moves bytes.
 
 import { storeBackendKind, storeReadBytes, storeWriteBytes } from './file-store.js';
@@ -195,7 +195,7 @@ async function _dvOpen(host) {
   return 'device';
 }
 
-// The store the engine keeps its lists in; writes run one after another. harmonicsOnDevice false: the user
+// The store the Rust engine keeps its lists in; writes run one after another. harmonicsOnDevice false: the user
 // wavetable keeps being written to browser storage, where its move failed.
 function _dvStore(presetText, harmonics, harmonicsOnDevice) {
   let queue = Promise.resolve();

@@ -891,18 +891,18 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
   const BAND_CHANNELS_BASE = EQ_BAND_CHANNELS;
 
-  // Slope choices of the engine (dynamic_eq EDGE_SLOPES_DB / BAND_SLOPES_DB)
+  // Slope choices of the Rust engine (dynamic_eq EDGE_SLOPES_DB / BAND_SLOPES_DB)
   const EDGE_SLOPES = EQ_EDGE_SLOPES;
   const BAND_SLOPES = EQ_BAND_SLOPES;
 
-  // Area guides of the engine (eq_area_text): rows are [low Hz, high Hz, label, mark]
+  // Area guides of the Rust engine (eq_area_text): rows are [low Hz, high Hz, label, mark]
   const AREAS = Array.from({ length: host.rule('eq_area_count') }, (_, i) => {
     const [head, ...rows] = host.ruleText('eq_area_text', i).split('\n');
     const [name, kind, size, top] = head.split('\t');
     return { name, kind: Number(kind), size: Number(size), top: top === '1', rows: rows.map((r) => r.split('\t')) };
   });
 
-  // Readouts of the engine (eq_readout kinds)
+  // Readouts of the Rust engine (eq_readout kinds)
   const eqText = (kind) => (v) => host.ruleText('eq_readout', kind, v);
   const fmtFreq = eqText(0);
   const fmtDb = eqText(1);
@@ -3554,7 +3554,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     drawCanvas();
   };
 
-  // Subscribe to engine refresh events
+  // Subscribe to host refresh events
   host.on?.('preset', () => syncAll());
   host.on?.('refresh', () => {
     if (!suppressRefresh) syncAll();

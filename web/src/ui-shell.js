@@ -53,7 +53,7 @@ export function setCardSummary(card, fn) {
   if (card && typeof fn === 'function') summaries.set(card, fn);
 }
 
-// "LABEL readout" of knobs inside root, in DOM order; the readout text is what the engine formatted for the knob
+// "LABEL readout" of knobs inside root, in DOM order; the readout text is what the Rust engine formatted for the knob
 export function knobReadouts(root, labels, max) {
   if (!root) return [];
   const out = [];

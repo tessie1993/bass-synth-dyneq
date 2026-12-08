@@ -1,6 +1,6 @@
-// Web Audio + wasm bridge to the engine.
-// The one engine runs in the AudioWorklet (worklet-code.js) from page load; audio starts on the first gesture.
-// This thread holds a wasm instance without an engine for the stateless tables, file formats, clip banks and the
+// Web Audio + wasm bridge to the Rust engine.
+// The one Rust engine runs in the AudioWorklet (worklet-code.js) from page load; audio starts on the first gesture.
+// This thread holds a wasm instance without a Rust engine for the stateless tables, file formats, clip banks and the
 // page model (crates/wasm/src/ui.rs), which the worklet's param snapshot feeds.
 
 import { FX_MODULE_NAMES, PRESET_NAMES, TELE, rustIds, rustLayout, installRustTables } from './params.js';
@@ -10,7 +10,7 @@ const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 const _AE_USER_WT_KEY = 'bass-synth-user-wt-v1';
 const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
-// Engine op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
+// Rust op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
 export const LFO_OP = rustIds('LFO_OP');
 const _AE_FX_RACK_OP = rustIds('FX_RACK_OP');
 const _AE_MIDI_EVENT = rustIds('MIDI_EVENT');
@@ -18,7 +18,7 @@ const _AE_COUNT = rustIds('COUNT');
 const _AE_SIZE = rustIds('SIZE');
 const _AE_PARAM_ID = rustIds('PARAM_ID');
 
-// Float records of the engine's buffers, read and written by the field names of their layout (ui_tables.rs).
+// Float records of the Rust engine's buffers, read and written by the field names of their layout (ui_tables.rs).
 const _aeStride = (layout) => rustLayout(layout).length;
 function _aeRecords(layout, buf, at, count) {
   const fields = rustLayout(layout);
@@ -45,7 +45,7 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
-// One extern call for the worklet: exports[call](host, ...args). 'E' in args is the engine, '$' the previous result.
+// One extern call for the worklet: exports[call](host, ...args). 'E' in args is the Rust engine, '$' the previous result.
 const _aeCall = (call, args = [], extra) => ({ call, args, ...extra });
 const _aeText = (bytes) => new TextDecoder().decode(bytes);
 const _aeBytes = (text) => new TextEncoder().encode(String(text || ''));
@@ -95,7 +95,7 @@ export class WebAudioHost {
     this._wasmByteLength = 0;
     this._wasmBytes = null;
 
-    // Main-thread wasm exports (no engine here) and the page model
+    // Main-thread wasm exports (no Rust engine here) and the page model
     this._ex = null;
     this._model = 0;
 
@@ -103,8 +103,8 @@ export class WebAudioHost {
     this._node = null;
     this._port = null;
 
-    // Calls to the worklet engine: seq counts the ones that change it, asks wait for a reply, and the cache
-    // keeps the last answer of each engine read until rev moves on
+    // Calls to the Rust engine in the worklet: seq counts the ones that change it, asks wait for a reply, and the cache
+    // keeps the last answer of each Rust read until rev moves on
     this._seq = 0;
     this._rev = 0;
     this._bulkSeq = 0;
@@ -123,7 +123,7 @@ export class WebAudioHost {
     this._rsCurve = new Float32Array(0);
     this._modView = new Float32Array(1);
 
-    // 'view' fires when an engine read (curves, LFO view, matrix rows) has a new answer to draw
+    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw
     this._listeners = {
       param: new Set(),
       preset: new Set(),
@@ -152,7 +152,7 @@ export class WebAudioHost {
       } catch (err) {
         // Isolate UI listener exceptions from audio control path
         if (typeof console !== 'undefined' && console.error) {
-          console.error('[BassSynthAudioEngine listener]', eventName, err);
+          console.error('[WebAudioHost listener]', eventName, err);
         }
       }
     });
@@ -235,7 +235,7 @@ export class WebAudioHost {
     if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
       throw new Error('AudioWorklet is not available in this browser');
     }
-    // Sound starts with startAudio() in a user gesture; until then the engine only answers calls.
+    // Sound starts with startAudio() in a user gesture; until then the Rust engine only answers calls.
     ctx.suspend().catch(() => {});
     ctx.addEventListener('statechange', () => this._emit('status', this.getStatus()));
     this._ctx = ctx;
@@ -251,7 +251,7 @@ export class WebAudioHost {
     });
     await new Promise((resolve, reject) => {
       const fail = (why) => reject(new Error(`AudioWorklet failed to start: ${why}`));
-      const timer = setTimeout(() => fail('the audio engine never reported ready'), 10000);
+      const timer = setTimeout(() => fail('the audio worklet never reported ready'), 10000);
       node.port.onmessage = (ev) => {
         const msg = ev.data;
         if (!msg) return;
@@ -263,7 +263,7 @@ export class WebAudioHost {
           resolve();
         } else if (msg.type === 'error') {
           clearTimeout(timer);
-          fail(String(msg.message || 'the audio engine failed to load'));
+          fail(String(msg.message || 'the audio worklet failed to load'));
         }
       };
     });
@@ -272,7 +272,7 @@ export class WebAudioHost {
     this._port = node.port;
   }
 
-  // Name lists the engine owns, read once: factory FX / filter presets, clips, arps, LFO shapes, LFO sync divisions.
+  // Name lists the Rust engine owns, read once: factory FX / filter presets, clips, arps, LFO shapes, LFO sync divisions.
   async _loadLists() {
     const ex = this._ex;
     const groups = [
@@ -302,7 +302,7 @@ export class WebAudioHost {
 
   async startAudio() {
     if (!this._ready) {
-      throw new Error('BassSynthAudioEngine.init() must complete before startAudio()');
+      throw new Error('WebAudioHost.init() must complete before startAudio()');
     }
     // resume() must run synchronously inside every caller's gesture: a call made without
     // user activation stays pending, so it is never shared with later callers.
@@ -325,12 +325,12 @@ export class WebAudioHost {
     };
   }
 
-  // --- Calls to the worklet engine ---
+  // --- Calls to the Rust engine in the worklet ---
   // Posts extern calls, run back to back. ask: resolves with their results, after the page model has the
-  // engine's state from after the calls. quiet: the calls change no engine state the page shows. bulk: the
+  // Rust engine's state from after the calls. quiet: the calls change no Rust state the page shows. bulk: the
   // change is announced as one 'refresh' instead of a 'param' per id (presets, history, patch loads).
   _call(calls, { ask = false, quiet = false, bulk = false } = {}) {
-    if (!this._port) return ask ? Promise.reject(new Error('Audio engine is not ready')) : undefined;
+    if (!this._port) return ask ? Promise.reject(new Error('Audio is not ready')) : undefined;
     const msg = { calls };
     if (!quiet) {
       msg.seq = ++this._seq;
@@ -362,7 +362,7 @@ export class WebAudioHost {
     else ask.resolve(msg.results);
   }
 
-  // Telemetry plus the engine's param snapshot: committed to the page model, which says what changed.
+  // Telemetry plus the Rust engine's param snapshot: committed to the page model, which says what changed.
   _onTick(msg) {
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
     this._bandCurves = msg.bandCurves;
@@ -423,8 +423,8 @@ export class WebAudioHost {
     return new Promise((resolve, reject) => this._askQueue.push({ calls, resolve, reject }));
   }
 
-  // A value only the engine can compute, for code that draws synchronously: returns the last answer (`fallback`
-  // before the first), asks again once engine state has moved on, and fires 'view' when the answer changes.
+  // A value only the Rust engine can compute, for code that draws synchronously: returns the last answer (`fallback`
+  // before the first), asks again once Rust state has moved on, and fires 'view' when the answer changes.
   _read(key, calls, decode, fallback) {
     let e = this._cache.get(key);
     if (!e) {
@@ -455,12 +455,12 @@ export class WebAudioHost {
     return e.value;
   }
 
-  // An engine extern that returns one number.
+  // A Rust extern that returns one number.
   _num(call, args, fallback) {
     return this._read(`${call}:${args}`, [_aeCall(call, args)], (r) => r[0], fallback);
   }
 
-  // An engine extern that leaves floats in the ext buffer (count * mul) or returns a pointer to `len` floats.
+  // A Rust extern that leaves floats in the ext buffer (count * mul) or returns a pointer to `len` floats.
   _buf(call, args, extra, fallback) {
     return this._read(`${call}:${args}:${extra.len || extra.mul || 1}`, [_aeCall(call, args, extra)], (r) => r[0].data, fallback);
   }
@@ -481,12 +481,12 @@ export class WebAudioHost {
     return this._ex ? this._ex.ui_param(this._model, Number(id) | 0) : 0;
   }
 
-  // Sets param `id` to the number an engine call returns (a knob law only the engine can evaluate).
+  // Sets param `id` to the number a Rust call returns (a knob law only the Rust engine can evaluate).
   _setParamFrom(id, call, args) {
     if (id > 0) this._call([_aeCall(call, args), _aeCall('engine_set_param', [id, '$'])]);
   }
 
-  // An engine edit that changes params, with an undo step first; the changes arrive as 'param' events.
+  // A Rust edit that changes params, with an undo step first; the changes arrive as 'param' events.
   _edit(call, args, undo = true) {
     const calls = [_aeCall(call, args)];
     if (undo) calls.unshift(_aeCall('hist_push', ['E']));
@@ -509,13 +509,13 @@ export class WebAudioHost {
     }, []);
   }
 
-  // Preview curve of the FX rack (engine FxCurve: 0 dist shape, 1 dist filter, 2 EQ, 3 delay filter, 4 filter,
-  // 5 compressor), `n` points; null until the engine has answered.
+  // Preview curve of the FX rack (Rust FxCurve: 0 dist shape, 1 dist filter, 2 EQ, 3 delay filter, 4 filter,
+  // 5 compressor), `n` points; null until the Rust engine has answered.
   fxCurve(kind, n) {
     return this._buf('engine_fx_curve_ptr', [kind >>> 0, n >>> 0], { out: 'ptr', len: n >>> 0 }, null);
   }
 
-  // Oscillator source (engine osc_source): whether `o` plays a sample, and the selected source key of a kind,
+  // Oscillator source (Rust osc_source): whether `o` plays a sample, and the selected source key of a kind,
   // a pack item id (> 0) or -(factory bank + 1).
   oscPlaysSample(o) {
     return !!this._num('engine_osc_plays_sample', [o >>> 0], 0);
@@ -539,8 +539,8 @@ export class WebAudioHost {
     return this._edit('engine_osc_select_factory', [o >>> 0, sample ? 1 : 0, bank >>> 0]);
   }
 
-  // --- LFO editor: edits, views and shapes come from the engine (crates/dsp/src/lfo_edit.rs) ---
-  // The shape blob the engine reads from its ext buffer (LFO_SHAPE, then CURVE_POINTs) from [[x, y, c]].
+  // --- LFO editor: edits, views and shapes come from the Rust engine (crates/dsp/src/lfo_edit.rs) ---
+  // The shape blob the Rust engine reads from its ext buffer (LFO_SHAPE, then CURVE_POINTs) from [[x, y, c]].
   _lfoBlob(pts, grid) {
     const head = { version: 1, gridX: grid ? grid[0] : 0, gridY: grid ? grid[1] : 0, points: pts.length };
     const point = ([x, y, c]) => _aeFloats('CURVE_POINT', { x, y, c });
@@ -556,7 +556,7 @@ export class WebAudioHost {
     return [_aeCall(call, args.map((a) => (a === 'len' ? blob.length : a)), { ...extra, put: [{ to: 'ext', data: blob }] })];
   }
 
-  // Marks the engine state an LFO drag starts from; lfoEdit(..., 'mark') pushes it as the undo step on the
+  // Marks the Rust engine state an LFO drag starts from; lfoEdit(..., 'mark') pushes it as the undo step on the
   // first edit of the drag that changes something.
   lfoMark() {
     this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
@@ -692,7 +692,7 @@ export class WebAudioHost {
     return this._num('engine_lfo_extras_active', [l], 0) > 0;
   }
 
-  // --- Factory LFO shapes: generated and loaded by the engine; JS only lists them ---
+  // --- Factory LFO shapes: generated and loaded by the Rust engine; JS only lists them ---
   getLfoFactoryShapes() {
     if (!this._lfoFactory) {
       this._lfoFactory = Object.freeze(this._lists.lfo.map((t, i) => Object.freeze({ index: i, name: t[0], category: t[1], syncDiv: Number(t[2]), tripDot: Number(t[3]) })));
@@ -704,7 +704,7 @@ export class WebAudioHost {
     return this._lfoRun(_aeCall('engine_lfo_factory_load', [lfoIdx | 0, index | 0, withRate ? 1 : 0]), false).then((r) => r > 0);
   }
 
-  // --- Modulation matrix: every edit is an engine op (crates/wasm/src/matrix.rs) ---
+  // --- Modulation matrix: every edit is a Rust op (crates/wasm/src/matrix.rs) ---
   // Resolves with the op's result; the params it changed arrive as 'param' events.
   matrixOp(fn, args = [], opts = {}) {
     return this._edit(fn, args, !!opts.undo);
@@ -749,7 +749,7 @@ export class WebAudioHost {
     ]);
   }
 
-  // A read-only matrix query returning one number (-1 until the engine has answered).
+  // A read-only matrix query returning one number (-1 until the Rust engine has answered).
   matrixCall(fn, args = []) {
     return this._num(fn, args, -1);
   }
@@ -759,26 +759,26 @@ export class WebAudioHost {
     return this._buf(fn, args, { out: 'ext', mul: stride }, new Float32Array(0));
   }
 
-  // Knob rings: [{ id, lo, hi, cur, src (-1 mixed), active }] from the engine's last tick.
+  // Knob rings: [{ id, lo, hi, cur, src (-1 mixed), active }] from the Rust engine's last tick.
   getModView() {
     const b = this._modView;
     return _aeRecords('MOD_RING', b, 1, b[0] | 0).map((ring) => ({ ...ring, active: ring.active >= 0.5 }));
   }
 
-  // The last tick's knob rings as the engine wrote them: [count, then MOD_RING records].
+  // The last tick's knob rings as the Rust engine wrote them: [count, then MOD_RING records].
   getModViewBuffer() {
     return this._modView;
   }
 
-  // What each modulated control shows while source `selected` is open (engine: mod_knob_state). The same
-  // array until the engine's answer changes.
+  // What each modulated control shows while source `selected` is open (Rust: mod_knob_state). The same
+  // array until the Rust engine's answer changes.
   getKnobStates(selected) {
     const st = this._ex.mod_knob_state_stride();
     const key = `knobStates:${selected | 0}`;
     return this._read(key, [_aeCall('mod_knob_state', [selected | 0], { out: 'ext', mul: st })], (r) => _aeKnobStates(r[0].data, st), _AE_NO_STATES);
   }
 
-  // Depth drag of `source` on `dest` (engine: mod_drag_depth, mod_depth_text). Resolves with the row's slot
+  // Depth drag of `source` on `dest` (Rust: mod_drag_depth, mod_depth_text). Resolves with the row's slot
   // (negative when refused), what the knob shows now and the readout ("+50.0 %", then the reach after a tab).
   modDepthDrag(source, dest, depth) {
     const args = [source | 0, Number(dest) >>> 0];
@@ -797,7 +797,7 @@ export class WebAudioHost {
     }));
   }
 
-  // Readout of the row from `source` into `dest`; '' until the engine has answered or when there is none.
+  // Readout of the row from `source` into `dest`; '' until the Rust engine has answered or when there is none.
   modDepthText(source, dest) {
     const args = [source | 0, Number(dest) >>> 0];
     return this._read(`depthText:${args}`, [_aeCall('mod_depth_text', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
@@ -846,7 +846,7 @@ export class WebAudioHost {
     return !!this._rec;
   }
 
-  // The engine collects its own output while recording (crates/dsp capture); the thread that runs
+  // The Rust engine collects its own output while recording (crates/dsp capture); the thread that runs
   // the audio callback hands the chunks over, so UI load on this thread cannot drop audio.
   async startRecording() {
     if (this._rec) return;
@@ -904,7 +904,7 @@ export class WebAudioHost {
     });
   }
 
-  // Keyboard TRANSPOSE / KEY / SCALE: the engine conforms keyboard, MIDI, clip and arp notes
+  // Keyboard TRANSPOSE / KEY / SCALE: the Rust engine conforms keyboard, MIDI, clip and arp notes
   setKeyboardTuning(t) {
     if (t.transpose != null) this.setParam(_AE_PARAM_ID.KB_TRANSPOSE, t.transpose);
     if (t.key != null) this.setParam(_AE_PARAM_ID.KB_KEY, t.key);
@@ -916,7 +916,7 @@ export class WebAudioHost {
     return { transpose: at(_AE_PARAM_ID.KB_TRANSPOSE), key: at(_AE_PARAM_ID.KB_KEY), scale: at(_AE_PARAM_ID.KB_SCALE) };
   }
 
-  // Loads the engine's init patch (the reference synth's "Init Preset"), keeping the locked params.
+  // Loads the Rust engine's init patch (the reference synth's "Init Preset"), keeping the locked params.
   loadInitPatch() {
     return this._bulk([
       _aeCall('hist_push', ['E']),
@@ -930,7 +930,7 @@ export class WebAudioHost {
   // File formats (crates/formats): one job per wasm instance, bytes in, results read back.
   _fmt() {
     const ex = this._ex;
-    if (!ex || typeof ex.formats_job_new !== 'function') throw new Error('Audio engine is not ready');
+    if (!ex || typeof ex.formats_job_new !== 'function') throw new Error('Audio is not ready');
     if (!this._fmtJob || this._fmtJob.ex !== ex) this._fmtJob = { ex, job: ex.formats_job_new() };
     return this._fmtJob;
   }
@@ -1031,10 +1031,10 @@ export class WebAudioHost {
     return loaded;
   }
 
-  // Asset import (crates/formats/src/assets): one run per import; the engine reads, routes and reports.
+  // Asset import (crates/formats/src/assets): one run per import; the Rust engine reads, routes and reports.
   _assets() {
     const ex = this._ex;
-    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio engine is not ready');
+    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio is not ready');
     if (!this._assetJob || this._assetJob.ex !== ex) this._assetJob = { ex, job: ex.assets_job_new() };
     return this._assetJob;
   }
@@ -1253,8 +1253,8 @@ export class WebAudioHost {
     return true;
   }
 
-  // --- CONVOLVE impulses (crates/wasm/src/conv.rs): the worklet engine says what it needs, this thread's
-  // engine-less instance prepares it, the kernel goes back in chunks ---
+  // --- CONVOLVE impulses (crates/wasm/src/conv.rs): the Rust engine in the worklet says what it needs, this thread's
+  // instance without a Rust engine prepares it, the kernel goes back in chunks ---
   // Resolves with null or { token, ir, size, minPhase, attack, decay, damp, sampleRate, fallback }.
   convRequest() {
     if (!this._port) return Promise.resolve(null);
@@ -1332,7 +1332,7 @@ export class WebAudioHost {
     );
   }
 
-  // The engine picks the velocity when none is given.
+  // The Rust engine picks the velocity when none is given.
   noteOn(midiNote, velocity = 0) {
     const note = midiNote & 127;
     this._call([_aeCall('engine_note_on', [note, Number(velocity) || 0])], { quiet: true });
@@ -1353,7 +1353,7 @@ export class WebAudioHost {
     this._emit('note', { note: -1, on: false, velocity: 0 });
   }
 
-  // An engine call that replaces many params at once, with an undo step; the locked params keep their values.
+  // A Rust call that replaces many params at once, with an undo step; the locked params keep their values.
   _replace(call, args) {
     return this._bulk([
       _aeCall('hist_push', ['E']),
@@ -1377,7 +1377,7 @@ export class WebAudioHost {
     return this._replace('engine_eq_action', [Number(actionId) | 0]);
   }
 
-  // Factory FX rack (kind 0) and filter (kind 1) presets, listed and applied by the engine.
+  // Factory FX rack (kind 0) and filter (kind 1) presets, listed and applied by the Rust engine.
   listFactoryPresets(kind) {
     return this._lists[kind === 1 ? 'filter' : 'fx'].map(([name, category], index) => ({ index, name, category }));
   }
@@ -1466,13 +1466,13 @@ export class WebAudioHost {
     return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
   }
 
-  // Magnitude response (dB) of filter 0/1 computed by the engine: log-spaced bins 20 Hz..20 kHz for the left
-  // channel, then as many for the right. null until the engine has answered.
+  // Magnitude response (dB) of filter 0/1 computed by the Rust engine: log-spaced bins 20 Hz..20 kHz for the left
+  // channel, then as many for the right. null until the Rust engine has answered.
   getFilterCurve(filterIdx) {
     return this._buf('engine_filter_curve_ptr', [filterIdx ? 1 : 0], { out: 'ptr', len: _AE_SIZE.FILTER_CURVE }, null);
   }
 
-  // Clip MIDI tool computed by the engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
+  // Clip MIDI tool computed by the Rust engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
   runMidiTool(tool, notes, opt) {
     const ex = this._ex;
     if (!ex || typeof ex.miditool_run !== 'function') return null;
@@ -1488,7 +1488,7 @@ export class WebAudioHost {
     return _aeRecords('CLIP_NOTE', heap, notesAt, count).map((q) => ({ ...q, sel: q.sel >= 0.5 }));
   }
 
-  // --- User audio: the engine shapes source PCM; the result goes back into its sample / wavetable slots ---
+  // --- User audio: the Rust engine shapes source PCM; the result goes back into its sample / wavetable slots ---
   // Runs a loader extern on PCM handed over in the ext buffer.
   _loadPcm(call, args, pcm) {
     this._call([_aeCall(call, args, { put: [{ to: 'ext', data: pcm }] })]);
@@ -1502,7 +1502,7 @@ export class WebAudioHost {
     return this._call([first, ...more, _aeCall('engine_pcm_in_free')], opts);
   }
 
-  // Content-pack wavetable (`frames` frames of `frameLength`) to the engine's 16 x 1024 table.
+  // Content-pack wavetable (`frames` frames of `frameLength`) to the Rust engine's 16 x 1024 table.
   async wavetableFromFrames(pcm, frames, frameLength) {
     const r = await this._withPcmIn(pcm, 'engine_wavetable_from_frames', [frames | 0, frameLength | 0]);
     return r[0].data;
@@ -1513,7 +1513,7 @@ export class WebAudioHost {
     return r[0].data;
   }
 
-  // Band-limited preview of a 16 x 1024 table, rendered by the engine.
+  // Band-limited preview of a 16 x 1024 table, rendered by the Rust engine.
   async wavetableAudition(table, sampleRate, hz, seconds) {
     const call = _aeCall('engine_wavetable_audition', [sampleRate, hz, seconds], { put: [{ to: 'ext', data: table }], out: 'ext' });
     const r = await this._call([call], { ask: true, quiet: true });
@@ -1579,7 +1579,7 @@ export class WebAudioHost {
   }
 
   // Frames x cycle samples (a table kept at its own frame count) into the content wavetable slot of
-  // oscillator `osc`; morph: the table's morph code (crates/dsp wavetable::morph). The engine
+  // oscillator `osc`; morph: the table's morph code (crates/dsp wavetable::morph). The Rust engine
   // (crates/dsp wavetable::transfer) builds it here, fills it by the morph and plans its messages; this
   // only carries each message to the worklet and its answer back. Resolves with { ok, frames, morph }
   // or { ok: false, reason }. Loads run one after another.
@@ -1591,7 +1591,7 @@ export class WebAudioHost {
 
   async _sizedTable(osc, pcm, frames, cycle, morph) {
     const ex = this._ex;
-    if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio engine is not ready' };
+    if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio is not ready' };
     if (!this._wtBuild || this._wtBuild.ex !== ex) this._wtBuild = { ex, b: ex.wt_build_new() };
     const b = this._wtBuild.b;
     const at = ex.wt_build_input(b, pcm.length);
@@ -1667,8 +1667,8 @@ export class WebAudioHost {
     return d && Array.isArray(d.a) && Array.isArray(d.b) ? d : null;
   }
 
-  // MIDI (crates/dsp/src/midi_map.rs): the engine decodes messages and owns the CC map, MIDI learn and the
-  // tapers; the map is kept in localStorage as text only the engine reads.
+  // MIDI (crates/dsp/src/midi_map.rs): the Rust engine decodes messages and owns the CC map, MIDI learn and the
+  // tapers; the map is kept in localStorage as text only the Rust engine reads.
   _midiRestore() {
     let text = null;
     try {
@@ -1699,7 +1699,7 @@ export class WebAudioHost {
     return !!this._num('midi_param_mapped', [Number(paramId) >>> 0], 0);
   }
 
-  // One raw MIDI message (Uint8Array): the engine decodes and plays it, and returns [kind, a, b, c] rows for
+  // One raw MIDI message (Uint8Array): the Rust engine decodes and plays it, and returns [kind, a, b, c] rows for
   // the page (1 note on, 2 note off, 4 param, 5 all notes off, 6 a control was learned).
   async handleMidiMessage(data) {
     if (!data || !this._port) return;
@@ -1724,16 +1724,16 @@ export class WebAudioHost {
 
   async analyzeAudioFile(arrayBuffer) {
     if (!this._ready) {
-      throw new Error('Engine not initialized');
+      throw new Error('Audio host not initialized');
     }
     const { mono, sampleRate } = await this._decodeMono(arrayBuffer);
-    // The engine resamples the file to its own rate, then analyses it.
+    // The Rust engine resamples the file to its own rate, then analyses it.
     const more = [_aeCall('engine_analyze_ext_pcm', ['$'])];
     const r = await this._withPcmIn(mono, 'engine_analysis_pcm', [sampleRate, this._sampleRate], more, { ask: true, bulk: true });
     return { samples: r[0].r, sampleRate };
   }
 
-  // --- Synth history: undo / redo, the A-H slots and A/B compare are kept and applied by the engine
+  // --- Synth history: undo / redo, the A-H slots and A/B compare are kept and applied by the Rust engine
   // (crates/dsp/src/history.rs); their state reaches the page with the param snapshot ---
   saveSlot(slotIdx) {
     return this._bulk([_aeCall('hist_slot_store', ['E', Number(slotIdx) | 0])]);
@@ -1778,7 +1778,7 @@ export class WebAudioHost {
     return _aeText(r[0].data);
   }
 
-  // Patch files (crates/formats/src/patch_file.rs): the engine reads and writes them; text goes in and out
+  // Patch files (crates/formats/src/patch_file.rs): the Rust engine reads and writes them; text goes in and out
   // through its file buffer. Only the current patch text version loads.
   // kind: 0 not a patch file, 1 patch text, 2 patch text in the JSON wrapper.
   async _inspectPatchFile(text) {
@@ -1794,7 +1794,7 @@ export class WebAudioHost {
     return { kind, presetIndex: head.presetIndex, locks: head.hasLocks ? Array.from(ids) : null };
   }
 
-  // Loads a patch file the engine recognised, keeping the locked params (`locks` replaces them first).
+  // Loads a patch file the Rust engine recognised, keeping the locked params (`locks` replaces them first).
   async _loadPatchFile(text, locks) {
     const calls = [_aeCall('hist_push', ['E'])];
     if (locks) {
@@ -2048,7 +2048,7 @@ export class WebAudioHost {
     this._emit('status', this.getStatus());
   }
 
-  // Param locks: the engine's history host keeps them; only this page changes them, so it mirrors the set.
+  // Param locks: the Rust engine's history host keeps them; only this page changes them, so it mirrors the set.
   isLocked(id) {
     return this._locks.has(Number(id) | 0);
   }
@@ -2119,7 +2119,7 @@ export class WebAudioHost {
     return !!(bytes && bytes.length && this.seqBytesIn(bytes) && this.seqCall('seq_blob_load', bytes.length));
   }
 
-  // Hands the engine's arp / clip slot parameters to the banks; true when the active slots changed.
+  // Hands the Rust engine's arp / clip slot parameters to the banks; true when the active slots changed.
   seqPull() {
     if (!this._seqPullIds) this._seqPullIds = Array.from(this.seqNumsOut(this.seqCall('seq_pull_ids')));
     const vals = this._seqPullIds.map((id) => this.getParam(id));
@@ -2127,7 +2127,7 @@ export class WebAudioHost {
   }
 
   // Writes the active slot (seq_apply_slot, kind) or the notes of an edit in progress (seq_apply_notes, count,
-  // notes in nums) to the engine's parameters; returns how many changed. seqWriting is set meanwhile so the
+  // notes in nums) to the Rust engine's parameters; returns how many changed. seqWriting is set meanwhile so the
   // 'param' events are not taken for edits of the slot.
   seqApply(fn, arg) {
     if (!this._seqEx()) return 0;
@@ -2156,7 +2156,7 @@ export class WebAudioHost {
     return changed;
   }
 
-  // [{ name, mask }] of the engine's scales; mask bit k = pitch class k above the key.
+  // [{ name, mask }] of the Rust engine's scales; mask bit k = pitch class k above the key.
   scaleList() {
     const ex = this._seqEx();
     if (!ex) return [];
@@ -2172,13 +2172,13 @@ export class WebAudioHost {
 
   // END seq
 
-  // A note on the synth released by the engine after `seconds`; `vel` 0 releases it now.
+  // A note on the synth released by the Rust engine after `seconds`; `vel` 0 releases it now.
   audition(note, vel = 0.8, seconds = 0.15) {
     Promise.resolve(this.ensureRunning()).catch(() => {});
     this._call([_aeCall('engine_audition', [note & 127, Number(vel) || 0, Number(seconds) || 0])], { quiet: true });
   }
 
-  // Plays mono PCM once through the engine's preview voice.
+  // Plays mono PCM once through the Rust engine's preview voice.
   previewPcm(pcm, rate, gain = 0.5) {
     Promise.resolve(this.ensureRunning()).catch(() => {});
     const data = Float32Array.from(pcm);
@@ -2196,7 +2196,7 @@ export class WebAudioHost {
     this._call([_aeCall('engine_preview_stop')], { quiet: true });
   }
 
-  // Rules the engine keeps for the page (crates/wasm/src/rules.rs, eq_areas.rs); `ui_` ones read the shown values.
+  // Rules the Rust engine keeps for the page (crates/wasm/src/rules.rs, eq_areas.rs); `ui_` ones read the shown values.
   rule(fn, ...args) {
     return fn.startsWith('ui_') ? this._ex[fn](this._model, ...args) : this._ex[fn](...args);
   }

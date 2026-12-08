@@ -153,7 +153,7 @@ export function createContentLibrary(host, baseHref) {
     if (lib.lastAudition && lib.lastAudition.played) host.stopPreview();
   }
 
-  // `table`: the engine table of a wavetable item, rendered as a short note by the engine.
+  // `table`: the Rust engine table of a wavetable item, rendered as a short note by the Rust engine.
   async function audition(kind, item, audio, table) {
     let peak = 0;
     let pcm = audio.pcm;
@@ -250,8 +250,8 @@ export function createContentLibrary(host, baseHref) {
     }
   }
 
-  // Source params are set by the engine (osc_source.rs); this file loads the audio.
-  // No reconcile until the engine's params are on the page: it would reload the slot the patch still names.
+  // Source params are set by the Rust engine (osc_source.rs); this file loads the audio.
+  // No reconcile until the Rust engine's params are on the page: it would reload the slot the patch still names.
   function hold(edit) {
     selecting++;
     return edit.finally(() => {
@@ -352,7 +352,7 @@ export function createContentLibrary(host, baseHref) {
     return { text: name, state: 'ok', kind };
   }
 
-  // Bring the engine slots in line with the patch (after load, preset, undo, INIT)
+  // Bring the Rust engine slots in line with the patch (after load, preset, undo, INIT)
   function reconcile() {
     if (selecting || !host.supportsUserAudio || !host.supportsUserAudio()) return;
     for (let o = 0; o < 3; o++) {
@@ -392,7 +392,7 @@ export function createContentLibrary(host, baseHref) {
   });
   host.on('refresh', reconcile);
   host.on('preset', reconcile);
-  // Which source an oscillator plays is an engine read: labels follow its answer
+  // Which source an oscillator plays is a Rust read: labels follow its answer
   host.on('view', notify);
   host.on('param', (id) => {
     const first = PARAM_ID.OSC_SAMPLE_BASE;

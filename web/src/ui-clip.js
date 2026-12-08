@@ -65,7 +65,7 @@ export function mountClipUi(ctx) {
     return g;
   };
   const toolSeg = group('sq-seg sq-tools', 'Edit tool');
-  // in the order of the engine's roll tools
+  // in the order of the Rust engine's roll tools
   const toolBtns = [['draw', 'DRAW', 'Draw: tap to add a note, drag a note to move it, drag its end to resize'], ['select', 'SELECT', 'Select: drag a box around notes, then drag them to move or resize'], ['erase', 'ERASE', 'Erase: tap or swipe over notes to delete them']].map(([k, t, title], i) => {
     const b = seqBtn('sq-seg-btn sq-tool', t, title);
     b.dataset.tool = k;
@@ -152,7 +152,7 @@ export function mountClipUi(ctx) {
   noteMenu.setAttribute('aria-label', 'Note');
   noteMenu.hidden = true;
   canvasBox.appendChild(noteMenu);
-  // Lane picker under the roll: the engine lists the lanes it can paint below the notes.
+  // Lane picker under the roll: the Rust engine lists the lanes it can paint below the notes.
   const lanesEl = seqEl('div', 'sq-lanes sq-clip-lanes');
   lanesEl.setAttribute('role', 'tablist');
   lanesEl.setAttribute('aria-label', 'Lane');
@@ -227,7 +227,7 @@ export function mountClipUi(ctx) {
   cKeys.body.appendChild(pCheck(SEQ_ID.CLIP_NOTE_GATE, 'NOTE GATE', 'is-green'));
   settingsEl.appendChild(cKeys.el);
 
-  // Engine parameters without a fixed place land in the pane their name points at.
+  // Rust engine parameters without a fixed place land in the pane their name points at.
   const cMore = pane('MORE', 'sq-pane-more', true);
   settingsEl.appendChild(cMore.el);
   dropIns('CLIP', [['CLIP_LOOP', cTime], ['CLIP_OFFSET', cTime], ['CLIP_TRIG', cPlay], ['CLIP_LAUNCH', cPlay], ['CLIP_KB', cKeys], ['CLIP_', cMore]], accent);
@@ -255,7 +255,7 @@ export function mountClipUi(ctx) {
     return sq(fn, ...args);
   };
 
-  // The engine's roll holds the notes being edited; this writes them to the slot and its note parameters.
+  // The Rust engine's roll holds the notes being edited; this writes them to the slot and its note parameters.
   function writeClipNotes(undo) {
     if (undo) host.pushUndo();
     host.seqApply('seq_apply_notes', sq('roll_notes_out'));
@@ -310,7 +310,7 @@ export function mountClipUi(ctx) {
     canvas.dataset.tool = toolBtns[i].dataset.tool;
   }
 
-  // ----- piano roll canvas: the engine keeps notes, view and gestures; this paints and forwards pointers -----
+  // ----- piano roll canvas: the Rust engine keeps notes, view and gestures; this paints and forwards pointers -----
   const roll = (() => {
     // What a pointer call asks for (FX_* in crates/dsp/src/roll.rs).
     const FX = { COMMIT: 1, WRITE: 2, AUDITION: 4, KEY: 8, FULL: 16, LEN: 32, LEN_FIRST: 64, HOLD: 128, CLOSE_MENU: 256, SCROLL: 512 };
@@ -535,7 +535,7 @@ export function mountClipUi(ctx) {
         c.lineTo(playX, h);
         c.stroke();
       }
-      // readout of the note being edited, placed by the engine away from the finger
+      // readout of the note being edited, placed by the Rust engine away from the finger
       if (rdKind) {
         const pos = `${Math.floor(rdStart / 32) + 1}.${Math.floor((rdStart % 32) / 8) + 1}.${Math.floor((rdStart % 8) / 2) + 1}`;
         const text = rdKind === 2 ? `${noteName(rdPitch)}  VEL ${rdVal}` : `${noteName(rdPitch)}  ${pos}  ${rdVal}/32`;
@@ -689,7 +689,7 @@ export function mountClipUi(ctx) {
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-    // Keys on the focused roll map to engine edit operations (roll_key in crates/wasm/src/roll.rs).
+    // Keys on the focused roll map to Rust edit operations (roll_key in crates/wasm/src/roll.rs).
     canvas.addEventListener('keydown', (e) => {
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -770,7 +770,7 @@ export function mountClipUi(ctx) {
     if (sq('roll_edit', 1)) commitEdit();
   });
 
-  // ----- CREATE: MIDI tools, listed and run by the engine (crates/dsp/src/tool_table.rs) -----
+  // ----- CREATE: MIDI tools, listed and run by the Rust engine (crates/dsp/src/tool_table.rs) -----
   const createEl = seqEl('div', 'sq-create');
   createEl.className = 'sq-insp-page sq-create';
   createEl.hidden = true;
@@ -964,7 +964,7 @@ export function mountClipUi(ctx) {
   insp.dataset.page = 'settings';
   syncDrawer();
 
-  // Lanes the engine can paint under the notes ("id<TAB>name" per line); the picker stays away while there is one.
+  // Lanes the Rust engine can paint under the notes ("id<TAB>name" per line); the picker stays away while there is one.
   function fillLanes() {
     const lanes = sqText('roll_lanes').split('\n').filter(Boolean).map((l) => l.split('\t'));
     lanesEl.innerHTML = '';

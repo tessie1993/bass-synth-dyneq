@@ -11,7 +11,7 @@ const FXUI_COUNT = 14;
 const FXUI_BUS_NAMES = ['MAIN', 'BUS 1', 'BUS 2'];
 const FXUI_USER_KEY = 'bass-synth-fx-rack-presets';
 const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
-// Sync division labels of the engine (crates/dsp/src/labels.rs), filled before the rack mounts
+// Sync division labels of the Rust engine (crates/dsp/src/labels.rs), filled before the rack mounts
 const FXUI_DIVS = rustLabels('FX_DELAY_DIV');
 const FXUI_PRE_DIVS = rustLabels('FX_PRE_DELAY_DIV');
 const FXUI_RATE_DIVS = rustLabels('FX_RATE_DIV');
@@ -19,7 +19,7 @@ const FXUI_REV_TYPES = rustLabels('FX_REVERB_TYPE');
 const FXUI_COMP_MODES = rustLabels('FX_COMP_MODE');
 const FXUI_MB_MODES = rustLabels('FX_MULTIBAND_MODE');
 const FXUI_CONV_DIVS = rustLabels('FX_CONV_PRE_DELAY_DIV');
-// Readout of an FX knob, from the engine (fx_readout)
+// Readout of an FX knob, from the Rust engine (fx_readout)
 const fxuiFmt = (host, id) => (v) => host.ruleText('fx_readout', id, v);
 // fx_rack_param kinds
 const FXUI_P = { ON: 0, BYPASS: 1, LEVEL: 2, BUS: 3, SPLIT: 4, ORDER: 5 };
@@ -236,7 +236,7 @@ function fxuiSaveStore(key, list) {
 }
 
 // --- display ------------------------------------------------------------------------------
-// Curves come from the engine (engine.fxCurve, crates/dsp/src/fx/curve.rs); this file only draws them.
+// Curves come from the Rust engine (host.fxCurve, crates/dsp/src/fx/curve.rs); this file only draws them.
 
 const FXUI_CURVE = { DIST_SHAPE: 0, DIST_FILTER: 1, EQ: 2, DELAY_FILTER: 3, FILTER: 4, COMP: 5 };
 const FXUI_COMP_MIN_DB = -60;
@@ -370,7 +370,7 @@ const FXUI_DRAW = {
   },
 };
 
-// ctx: { engine, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper, openEq }
+// ctx: { host, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper, openEq }
 export function mountFxRack(parent, ctx) {
   const { host, registerSync, mountParamKnob, makeSelect, makeToggle, makeStepper } = ctx;
   const markModDest = ctx.markModDest || ((e) => e);
@@ -502,7 +502,7 @@ export function mountFxRack(parent, ctx) {
   // --- state helpers ---
   const inRack = (m) => get(onIds[m]) >= 0.5;
   const busOf = (m) => Math.max(0, Math.min(2, Math.round(get(busIds[m]))));
-  // Modules of `bus` in processing order, from the engine (engine_fx_rack_at)
+  // Modules of `bus` in processing order, from the Rust engine (engine_fx_rack_at)
   const visibleModules = () => host.fxRackModules(curBus);
 
   let applying = false;
@@ -547,7 +547,7 @@ export function mountFxRack(parent, ctx) {
     menu = m;
   }
 
-  // --- rack operations (engine_fx_rack_op on the engine) ---
+  // --- rack operations (engine_fx_rack_op on the Rust engine) ---
   function addModule(m) {
     host.fxRackOp('add', m, curBus);
     syncRack(false);
@@ -583,7 +583,7 @@ export function mountFxRack(parent, ctx) {
     return v;
   }
   function applyValues(values) {
-    // The engine's answer to the init arrives after these writes; `applying` covers it
+    // The Rust engine's answer to the init arrives after these writes; `applying` covers it
     applying = true;
     const done = host.fxRackOp('init');
     Object.keys(values).forEach((id) => {
@@ -856,7 +856,7 @@ export function mountFxRack(parent, ctx) {
     mountParamKnob(out, levelIds[m], { label: 'LEVEL', size: 46, color: '#9aa9b5' });
     mbody.appendChild(out);
     box.appendChild(mbody);
-    // CONVOLVE has no sidechain (the engine's sidechain units cover the first thirteen modules)
+    // CONVOLVE has no sidechain (the Rust engine's sidechain units cover the first thirteen modules)
     scDraws[m] = d.noSc ? null : fxuiMountSc(ctx, m, d.color, box, head, mbody, el, btn);
     rack.appendChild(box);
     boxes.push(box);
@@ -1152,7 +1152,7 @@ export function fxuiScSourceSelect(host, registerSync, paramId, label, audio) {
 }
 
 // Sidechain row of one rack module: SC button with lamp in the module header, collapsible controls
-// and a preview drawn from the engine (curve export + telemetry).
+// and a preview drawn from the Rust engine (curve export + telemetry).
 function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
   const { host, registerSync, mountParamKnob, makeSelect, makeToggle } = ctx;
   const id = (f) => scParam(m, f);

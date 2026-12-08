@@ -195,7 +195,7 @@ export function mountArpUi(ctx) {
   aGlobal.body.appendChild(arpEditAll);
   arpPanes.appendChild(aGlobal.el);
 
-  // Engine parameters without a fixed place land in the pane their name points at.
+  // Rust engine parameters without a fixed place land in the pane their name points at.
   const aMore = pane('MORE', 'sq-pane-more', true);
   arpPanes.appendChild(aMore.el);
   dropIns('ARP', [['ARP_PAT', aPattern], ['ARP_STEP', aPattern], ['ARP_WRAP', aPattern], ['ARP_RT_', aRetrig], ['ARP_VEL_', aVel], ['ARP_LAUNCH', aGlobal], ['ARP_', aMore]], accent);

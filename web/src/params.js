@@ -1,7 +1,7 @@
 // Page-side names for parameter ids and options, plus the shared knob widget. Nothing here is the source of truth:
-// Ids, option labels and metadata come from the engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
+// Ids, option labels and metadata come from the Rust engine tables (crates/wasm/src/tables.rs, ui_tables.rs)
 
-// Id sets, option label lists and record layouts are filled from the engine tables by installEngineTables(),
+// Id sets, option label lists and record layouts are filled from the Rust engine tables by installRustTables(),
 // before any UI mounts.
 const _pmIdSets = {};
 const _pmLabelLists = {};
@@ -20,7 +20,7 @@ export function rustLayout(name) {
 // Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
 export const PARAM_ID = rustIds('PARAM_ID');
 
-// Parameter addresses of the engine (crates/wasm/src/ids.rs)
+// Parameter addresses of the Rust engine (crates/wasm/src/ids.rs)
 export const oscParam = (osc, k) => _pmEx.param_id_osc(osc, k);
 export const envParam = (env, k) => _pmEx.param_id_env(env, k);
 export const lfoParam = (lfo, k) => _pmEx.param_id_lfo(lfo, k);
@@ -38,7 +38,7 @@ export const macroSourceId = (m) => _pmEx.source_id_macro(m);
 export let NUM_ENVS = 0;
 export let NUM_LFOS = 0;
 export let NUM_MACROS = 0;
-// Matrix layout and destinations come from the engine (crates/wasm/src/matrix.rs), bound by installEngineTables
+// Matrix layout and destinations come from the Rust engine (crates/wasm/src/matrix.rs), bound by installRustTables
 let _mx = null;
 export function matrixParam(slot, k) {
   return _mx.mod_slot_param_id(slot | 0, k | 0);
@@ -77,7 +77,7 @@ export const SUB_SHAPE_NAMES = rustLabels('SUB_SHAPE');
 
 export const NOISE_TYPE_NAMES = rustLabels('NOISE_TYPE');
 
-// Filter type names in type id order (engine filter::FILTER_TYPE_INFO)
+// Filter type names in type id order (Rust filter::FILTER_TYPE_INFO)
 export const FILTER_TYPE_NAMES = [];
 
 export const STEAL_PRIORITY_NAMES = rustLabels('STEAL_PRIORITY');
@@ -125,16 +125,16 @@ export const MOD_SOURCE_COLORS = Object.freeze([
 // Source ids the source menu lists first (crates/wasm/src/ui_tables.rs SOURCE_MENU)
 export const MOD_SOURCE_ORDER = [];
 
-// Rack module names in module id order (engine param_meta::FX_MODULE_NAMES)
+// Rack module names in module id order (Rust param_meta::FX_MODULE_NAMES)
 export const FX_MODULE_NAMES = [];
 export const FX_SPLIT_NAMES = rustLabels('FX_SPLIT');
 
-// 0 not a destination, 1 continuous, 2 button or selector (engine: matrix::dest_kind)
+// 0 not a destination, 1 continuous, 2 button or selector (Rust: matrix::dest_kind)
 export function isModDest(id) {
   return _mx.mod_dest_kind(Number(id) >>> 0) !== 0;
 }
 
-// Colour token of a source's family (engine: mod_source_group); styles/app.css defines the tokens
+// Colour token of a source's family (Rust: mod_source_group); styles/app.css defines the tokens
 const _PM_SOURCE_TOKENS = ['--mod-off', '--mod-env', '--mod-lfo', '--mod-macro', '--mod-key', '--mod-eq', '--mod-osc'];
 export function modSourceGroup(src) {
   return _mx.mod_source_group(Number(src) >>> 0);
@@ -142,24 +142,24 @@ export function modSourceGroup(src) {
 export function modSourceColor(src) {
   return `var(${_PM_SOURCE_TOKENS[modSourceGroup(src)] || '--mod-key'})`;
 }
-// Macro index of a source, -1 for any other source (engine: mod_macro_of)
+// Macro index of a source, -1 for any other source (Rust: mod_macro_of)
 export function macroOfSource(src) {
   return _mx.mod_macro_of(Number(src) >>> 0);
 }
-// Source a module label carries (engine: mod_module_source): kind 0 OSC, 1 SUB, 2 NOISE, 3 FILTER
+// Source a module label carries (Rust: mod_module_source): kind 0 OSC, 1 SUB, 2 NOISE, 3 FILTER
 export function moduleSourceId(kind, index) {
   return _mx.mod_module_source(kind >>> 0, index >>> 0);
 }
 
-// Source of macro m (engine: mod_macro_source), 0 when there is none
+// Source of macro m (Rust: mod_macro_source), 0 when there is none
 export function macroSource(m) {
   return _mx.mod_macro_source(Number(m) >>> 0);
 }
-// Index of a source within its family (envelope, LFO or macro number from 0), -1 otherwise (engine: mod_source_index)
+// Index of a source within its family (envelope, LFO or macro number from 0), -1 otherwise (Rust: mod_source_index)
 export function modSourceIndex(src) {
   return _mx.mod_source_index(Number(src) >>> 0);
 }
-// A tap while one end of a link is armed (engine: mod_arm_tap): kinds 1 source, 2 control; 0 ignore, 1 link, 2 re-arm
+// A tap while one end of a link is armed (Rust: mod_arm_tap): kinds 1 source, 2 control; 0 ignore, 1 link, 2 re-arm
 export function modArmTap(armedKind, armedId, tapKind, tapId) {
   return _mx.mod_arm_tap(armedKind >>> 0, Number(armedId) >>> 0, tapKind >>> 0, Number(tapId) >>> 0);
 }
@@ -213,7 +213,7 @@ export const EQ_MOD_TARGETS = rustLabels('EQ_MOD_TARGET');
 // Matches crates/dsp/src/dynamic_eq/mod.rs BandChannel (0=Both, 1=LeftOrMid, 2=RightOrSide)
 export const EQ_BAND_CHANNELS = rustLabels('EQ_BAND_CHANNEL');
 
-// Logarithmic 20 Hz..20 kHz mapping of the engine (math::norm_to_freq / freq_to_norm)
+// Logarithmic 20 Hz..20 kHz mapping of the Rust engine (math::norm_to_freq / freq_to_norm)
 export function normToFreq(t) {
   return _pmEx.engine_norm_to_freq(Number(t) || 0);
 }
@@ -226,14 +226,14 @@ export function freqToNoteName(hz) {
   return _pmUiText(_pmEx.freq_note_name(Number(hz)));
 }
 
-// Pitch class names and MIDI note names of the engine (crates/dsp/src/labels.rs)
+// Pitch class names and MIDI note names of the Rust engine (crates/dsp/src/labels.rs)
 export const NOTE_CLASS_NAMES = rustLabels('NOTE_CLASS');
 const _pmNoteNames = rustLabels('NOTE');
 export function noteName(midi) {
   return _pmNoteNames[Math.round(Number(midi))] || '--';
 }
 
-// Filled from the engine tables by installEngineTables(), before any UI mounts.
+// Filled from the Rust engine tables by installRustTables(), before any UI mounts.
 export const PARAM_META = {};
 export const MOD_DEST_GROUPS = [];
 // Named telemetry offsets (crates/dsp/src/telemetry.rs), e.g. TELE.meterOutL
@@ -325,7 +325,7 @@ function _pmInstallNames(ex) {
   });
   const missing = Object.keys({ ..._pmLabelLists, ..._pmLayouts }).filter((k) => !seen.has(k));
   if (!ids.text.length) missing.push('parameter ids');
-  if (missing.length) throw new Error(`Engine tables lack ${missing.join(', ')}`);
+  if (missing.length) throw new Error(`Rust tables lack ${missing.join(', ')}`);
   _pmTable(ex, _PM_T.PRESETS).text.forEach((line) => {
     const [name, category] = line.split('\t');
     PRESET_NAMES.push(name);
@@ -340,7 +340,7 @@ function _pmInstallNames(ex) {
   [PRESET_NAMES, PRESET_CATEGORIES, SC_TARGET_NAMES, SC_AUDIO_SOURCES].forEach(Object.freeze);
 }
 
-// Reads the engine's metadata tables (any instance of the wasm module). Safe to call more than once.
+// Reads the Rust engine's metadata tables (any instance of the wasm module). Safe to call more than once.
 export function installRustTables(ex) {
   if (_pmEx) return;
   _pmEx = ex;
@@ -370,10 +370,10 @@ export function modDestName(id) {
 }
 
 // Shared rotary knob: pointer capture, double-tap reset, Shift fine-drag. A knob bound to a param (paramId) is a
-// modulation destination when the engine says so: ring, depth handle and menu come from mod-assign.js.
+// modulation destination when the Rust engine says so: ring, depth handle and menu come from mod-assign.js.
 export function createKnob(container, opts) {
   const options = opts || {};
-  // Bound to a param (paramId), range, curve and readout come from the engine; otherwise the value is a 0..1 position
+  // Bound to a param (paramId), range, curve and readout come from the Rust engine; otherwise the value is a 0..1 position
   const meta = PARAM_META[options.paramId] || null;
   const min = meta ? meta.min : 0;
   const max = meta ? meta.max : 1;
@@ -748,7 +748,7 @@ export function createKnob(container, opts) {
   return api;
 }
 
-// Value laws from the engine (crates/wasm/src/ui_law.rs, env.rs): control positions, readouts, typed values
+// Value laws from the Rust engine (crates/wasm/src/ui_law.rs, env.rs): control positions, readouts, typed values
 export const READOUT = Object.freeze({ KNOB: 0, FADER: 1, LEVEL: 2 });
 const _pmDec = new TextDecoder();
 const _pmUiText = (len) => _pmDec.decode(new Uint8Array(_pmEx.memory.buffer, _pmEx.ui_text_ptr(), len).slice());
@@ -794,7 +794,7 @@ export function eqQFromDrag(dist) {
 }
 
 export const HARMONIC_SHAPES = rustLabels('HARMONIC_SHAPE');
-// Morphs of an imported wavetable, by engine morph code (crates/dsp/src/labels.rs WT_MORPH)
+// Morphs of an imported wavetable, by Rust morph code (crates/dsp/src/labels.rs WT_MORPH)
 export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
 
 // Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one

@@ -36,7 +36,7 @@ export function createSeqContext(parent, host, kit) {
   };
   const gp = (id) => host.getParam(id);
 
-  // ---------- banks: held by the engine (crates/dsp/src/seqbank.rs), stored as its blob ----------
+  // ---------- banks: held by the Rust engine (crates/dsp/src/seqbank.rs), stored as its blob ----------
   const sq = (fn, ...a) => host.seqCall(fn, ...a);
   const sqText = (fn, ...a) => host.seqText(sq(fn, ...a));
   const sqState = (k, f) => sq('seq_state', k, f);
@@ -156,7 +156,7 @@ export function createSeqContext(parent, host, kit) {
     placed.add(id);
     return kit.mountParamKnob(el, id, { label, size, color, format: (v) => ptext(id, v) });
   };
-  // A control for parameter `id` picked from its engine metadata: switch, menu, stepper or knob.
+  // A control for parameter `id` picked from its Rust metadata: switch, menu, stepper or knob.
   const auto = (id, label, color) => {
     const meta = PARAM_META[id];
     if (!meta) return null;
@@ -170,7 +170,7 @@ export function createSeqContext(parent, host, kit) {
     knob(cell, id, label, 40, color);
     return cell;
   };
-  // Gives every engine parameter named `prefix`... that the page has not placed yet a control in the pane
+  // Gives every Rust parameter named `prefix`... that the page has not placed yet a control in the pane
   // whose key prefix matches first (`routes`: [key prefix, pane]); panes left empty stay hidden.
   const dropIns = (prefix, routes, color) => {
     Object.keys(SEQ_ID).forEach((key) => {
@@ -383,7 +383,7 @@ export function createSeqContext(parent, host, kit) {
     save();
   }
 
-  // ---------- engine events ----------
+  // ---------- host events ----------
   let pullQueued = false;
   let bankDirty = 0;
   let bankSyncQueued = false;

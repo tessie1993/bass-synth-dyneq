@@ -223,14 +223,14 @@ export function mountSynthUi(container, host) {
     return wrap;
   }
 
-  // Every matrix edit is an engine op (crates/wasm/src/matrix.rs); JS shows the result
+  // Every matrix edit is a Rust op (crates/wasm/src/matrix.rs); JS shows the result
   const MATRIX_ERRORS = {
     '-1': `All ${MOD_SLOT_COUNT} matrix slots are in use`,
     '-4': 'This control cannot be modulated',
     '-5': 'Every LFO is already in use',
     '-7': 'The matrix is locked (MENU → Lock Matrix)',
   };
-  // Resolves with the engine's result once the page has the changed params
+  // Resolves with the Rust engine's result once the page has the changed params
   function matrixOp(fn, args, opts) {
     return host.matrixOp(fn, args, opts).then((r) => {
       if (MATRIX_ERRORS[r]) showMapToast(MATRIX_ERRORS[r]);
@@ -243,8 +243,8 @@ export function mountSynthUi(container, host) {
   function clearSlot(s) {
     matrixOp('mod_clear', [s], { curves: true });
   }
-  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar (engine: mod_assign).
-  // Resolves with the routing's slot, negative when the engine refused it.
+  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar (Rust: mod_assign).
+  // Resolves with the routing's slot, negative when the Rust engine refused it.
   function routeSource(src, destId) {
     return matrixOp('mod_assign', [src, destId], { undo: true });
   }
@@ -257,7 +257,7 @@ export function mountSynthUi(container, host) {
     return out;
   }
 
-  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste; clipboard and rows live in the engine
+  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste; clipboard and rows live in the Rust engine
   function oscInitValues(o) {
     const vals = [];
     for (let k = 0; k < 20; k++) {
@@ -390,7 +390,7 @@ export function mountSynthUi(container, host) {
     knobMenu = menu;
     build(menu, rerender);
     place();
-    // Engine answers that arrive just after the menu was built (or after one of its actions) rebuild it
+    // Rust engine answers that arrive just after the menu was built (or after one of its actions) rebuild it
     popSettle = {
       menu,
       until: performance.now() + 500,
@@ -1108,14 +1108,14 @@ export function mountSynthUi(container, host) {
       b.title = title;
       b.addEventListener('click', () => {
         if (!host.supportsUserAudio()) {
-          setImportStatus('Audio import is unavailable: the Rust engine did not load', true);
+          setImportStatus('Audio import is unavailable: the synth did not load', true);
           return;
         }
         fn();
       });
       importBar.appendChild(b);
     };
-    // Compressed audio the engine does not decode: the browser decodes it into the user sample slot
+    // Compressed audio the Rust engine does not decode: the browser decodes it into the user sample slot
     const legacySample = (file) =>
       file.arrayBuffer().then((buf) =>
         host.loadUserSampleFile(o, buf).then((info) => {
@@ -1156,7 +1156,7 @@ export function mountSynthUi(container, host) {
       hint.className = 'rpi-stat';
       hint.textContent = 'Audio (WAV, AIFF, FLAC), a PNG image, several single cycles, or a zip; a stereo file gives OSC A and C its left channel, OSC B its right.';
       menu.appendChild(hint);
-      // The cycle length typed for "Split at…": samples (32-9999) or a note name, read by the engine
+      // The cycle length typed for "Split at…": samples (32-9999) or a note name, read by the Rust engine
       const splitInput = document.createElement('input');
       splitInput.type = 'text';
       splitInput.className = 's2-num-input ai-split-input';
@@ -1519,7 +1519,7 @@ export function mountSynthUi(container, host) {
 
       if (is3D && mode === 0) {
         // 3D waterfall: every frame up to 32, else 32 frames spread evenly with the current one drawn
-        // 3D waterfall of the frames the engine picks (view.draw), back to front
+        // 3D waterfall of the frames the Rust engine picks (view.draw), back to front
         const slices = view.draw.length;
         for (let i = slices - 1; i >= 0; i--) {
           const f = view.draw[i];
@@ -1831,7 +1831,7 @@ export function mountSynthUi(container, host) {
   });
 
   // ==========================================================
-  // ROW 2: MODULATION ENGINE (MACROS 1-4 + ENV 1-3 + LFO 1-4)
+  // ROW 2: MODULATION SECTION (MACROS 1-4 + ENV 1-3 + LFO 1-4)
   // ==========================================================
   const pageRow = document.createElement('div');
   pageRow.className = 'synth-page-row';
@@ -1918,10 +1918,10 @@ export function mountSynthUi(container, host) {
   let envHover = -1;
   let lastEnvTelemetry = null;
 
-  // Knob position, readout and param value all come from the engine (knob law, BPM note values, dB or %)
+  // Knob position, readout and param value all come from the Rust engine (knob law, BPM note values, dB or %)
   function mountEnvKnob(parent, e, f) {
     let startedUndo = false;
-    // While the knob is dragged it keeps the position under the finger; the engine's answer follows on release
+    // While the knob is dragged it keeps the position under the finger; the Rust engine's answer follows on release
     let dragPos = null;
     const k = createKnob(parent, {
       label: ENV_KNOB_LABELS[f],
@@ -1953,7 +1953,7 @@ export function mountSynthUi(container, host) {
     host.envKnobParam(e, f);
     const id = envParam(e, f);
     if (f < 6) {
-      // Ring offsets are knob fractions of the param; the engine places them on this knob (BPM note values too)
+      // Ring offsets are knob fractions of the param; the Rust engine places them on this knob (BPM note values too)
       registerModKnob(id, {
         el: k.el,
         setModulation(ring, color) {
@@ -2104,7 +2104,7 @@ export function mountSynthUi(container, host) {
     drawEnvCanvas();
   };
 
-  // Curve handles are mouse/pen only; the engine turns the dragged level into the stage's curve value
+  // Curve handles are mouse/pen only; the Rust engine turns the dragged level into the stage's curve value
   const envPointer = (ev) => {
     const r = envCanvas.getBoundingClientRect();
     return [((ev.clientX - r.left) * envCanvas.width) / r.width, ((ev.clientY - r.top) * envCanvas.height) / r.height];
@@ -2933,11 +2933,11 @@ export function mountSynthUi(container, host) {
   lowerRow.appendChild(matrixPage.el);
   const syncMatrixRows = matrixPage.sync;
 
-  // Rings and depth handles come from the engine through mod-assign.js
+  // Rings and depth handles come from the Rust engine through mod-assign.js
   const invalidateHalo = mod.invalidate;
   const updateKnobModRings = mod.refresh;
 
-  // Folded-header summaries: on/off, the engine's names for the chosen modes and the engine's readouts
+  // Folded-header summaries: on/off, the Rust engine's names for the chosen modes and the Rust engine's readouts
   const onOff = (id) => (host.getParam(id) >= 0.5 ? 'ON' : 'OFF');
   const nameOf = (names, id) => names[Math.round(host.getParam(id))] || '';
   const ro = (id, style) => paramReadout(id, host.getParam(id), style == null ? READOUT.KNOB : style);
@@ -3012,7 +3012,7 @@ export function mountSynthUi(container, host) {
   });
   host.on('refresh', syncAll);
   host.on('preset', syncAll);
-  // An engine read (curve, matrix rows, envelope graph) has a new answer: redraw what shows them
+  // A Rust read (curve, matrix rows, envelope graph) has a new answer: redraw what shows them
   host.on('view', () => {
     for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     envSyncAll();
