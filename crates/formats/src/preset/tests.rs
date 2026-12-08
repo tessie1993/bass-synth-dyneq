@@ -837,3 +837,61 @@ fn legacy_fixture_report_has_no_guesses() {
         }
     }
 }
+
+#[test]
+fn noise_names_of_our_own_kinds_are_not_substitutions() {
+    use map::{noise_kind, NoiseMatch};
+    assert_eq!(noise_kind("White"), (0, NoiseMatch::Same));
+    assert_eq!(noise_kind("ARP white"), (0, NoiseMatch::Same));
+    assert_eq!(noise_kind("Pink Noise"), (1, NoiseMatch::Same));
+    assert_eq!(noise_kind("Vinyl Crackle"), (2, NoiseMatch::Same));
+    assert_eq!(noise_kind("AC hum1"), (2, NoiseMatch::Similar));
+    assert_eq!(noise_kind("Seashore"), (0, NoiseMatch::Other));
+}
+
+fn noise_preset(file: &str) -> Mapped {
+    let noise = value::Map::new().with("relativePathToNoiseSample", Value::str_v(file));
+    let osc = value::Map::new()
+        .with(
+            "plainParams",
+            Value::Map(value::Map::new().with("kParamEnable", Value::Num(1.0))),
+        )
+        .with("NoiseOsc3", Value::Map(noise));
+    map::map_preset(&value::Map::new().with("Oscillator3", Value::Map(osc)))
+}
+
+#[test]
+fn a_sample_noise_is_reported_once_in_plain_words() {
+    let m = noise_preset("Noise/AC hum1.wav");
+    let lines: Vec<&Entry> = m
+        .report
+        .approximated
+        .iter()
+        .chain(&m.report.unsupported)
+        .filter(|e| e.label.starts_with("NOISE"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        lines[0].note,
+        "noise sample \"AC hum1\" cannot be played here yet; our crackle noise, the closest kind, plays instead"
+    );
+    let m = noise_preset("Noise/ARP white.wav");
+    assert!(m.report.approximated.iter().all(|e| !e.label.starts_with("NOISE")));
+    assert_eq!(m.get(171), Some(0.0));
+}
+
+#[test]
+fn legacy_effect_rows_swing_the_same_real_span() {
+    let (a, note) = fxp::fx_amount(272, fxp::fx_law(97).unwrap(), 0.3, 1.0);
+    assert!(near(a, 1.0, 1e-12) && note.is_none());
+    let (a, note) = fxp::fx_amount(1476, fxp::fx_law(93).unwrap(), 0.5, 0.5);
+    assert!(near(a, 0.5 * 48.0 / 36.0, 1e-9) && note.is_none());
+    let (a, note) = fxp::fx_amount(2107, fxp::fx_law(113).unwrap(), 0.2, 1.0);
+    assert!(near(a, (900.0_f64).ln() / (100.0_f64).ln(), 1e-6) && note.is_none());
+    let (a, note) = fxp::fx_amount(1446, fxp::fx_law(105).unwrap(), 0.5, 0.5);
+    assert!(near(a, (16.0_f64).ln() / (250.0_f64).ln(), 1e-6) && note.is_some());
+    let (a, _) = fxp::fx_amount(2016, fxp::fx_law(289).unwrap(), 0.5, 0.25);
+    assert!(near(a, 40.0 * (1.5_f64).log10() / 36.0, 1e-6));
+    assert!(fxp::fx_amount(2111, fxp::fx_law(86).unwrap(), 0.5, 1.0).1.is_some());
+    assert!(fxp::fx_law(45).is_none());
+}

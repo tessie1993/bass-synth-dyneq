@@ -786,6 +786,105 @@ pub(super) fn dest(i: usize) -> Option<Dest> {
     d(id, label.to_string(), note)
 }
 
+/// How the reference knob of an effect destination maps to our units, for matrix amounts.
+#[derive(Clone, Copy)]
+pub(super) enum Law {
+    /// The same 0..1 range and law as ours.
+    Same,
+    /// Linear from `lo` to `hi` in our units (destinations we modulate linearly).
+    Lin(f64, f64),
+    /// Exponential from `lo` to `hi` in our units (destinations we modulate in ratios).
+    Exp(f64, f64),
+    /// Any other curve, in our units.
+    Curve(fn(f64) -> f64),
+    /// No public source gives the knob law.
+    Unknown,
+}
+
+fn reverb_decay_s(v: f64) -> f64 {
+    0.8 + 11.2 * v
+}
+
+fn chorus_sweep(v: f64) -> f64 {
+    chorus_depth_ms(v) / 6.0
+}
+
+fn comp_ratio_ours(v: f64) -> f64 {
+    comp_ratio(v).min(20.0)
+}
+
+/// Knob law of the effect parameters the matrix can reach (`None`: not an effect destination).
+pub(super) fn fx_law(i: usize) -> Option<Law> {
+    use Law::*;
+    Some(match i {
+        81 | 82 | 96 | 97 | 98 | 103 | 106 | 108 | 109 | 112 | 115 | 116 | 124 | 132 | 141 | 144 | 145 | 146 | 147
+        | 148 | 149 | 152 | 153 | P_COMP_WET => Same,
+        83 => Curve(reverb_decay_s),
+        84 | 86 | 90 | 91 | 101 | 126 => Unknown,
+        88 | 89 => Exp(21.535, 20000.0),
+        92 | 93 => Lin(-24.0, 24.0),
+        100 => Exp(8.1758, 13290.0),
+        105 | 111 | 118 => Curve(fx_rate_hz),
+        107 | 114 => Lin(0.0, 1.0),
+        113 => Exp(20.0, 18000.0),
+        119 | 120 => Curve(chorus_delay_ms),
+        121 => Curve(chorus_sweep),
+        122 => Lin(0.0, 0.95),
+        123 => Exp(50.0, 20000.0),
+        125 => Exp(40.0, 18000.0),
+        129 | 130 => Curve(delay_ms),
+        133 | 134 => Lin(0.5, 1.5),
+        135 => Curve(comp_threshold_db),
+        136 => Curve(comp_ratio_ours),
+        137 => Curve(comp_attack_ms),
+        138 => Curve(comp_release_ms),
+        139 => Curve(comp_gain_db),
+        143 => Exp(8.1758, 22050.0),
+        289..=298 => Curve(fx_level_db),
+        _ => return None,
+    })
+}
+
+/// Our amount for a reference row of `amount` (full knob = 1) on effect param `id` whose stored knob is
+/// `base`: the same swing in real units, and what still differs.
+pub(super) fn fx_amount(id: u32, law: Law, base: f64, amount: f64) -> (f64, Option<&'static str>) {
+    let Some(spec) = bass_synth_dsp::fx::fx_mod_spec(id) else {
+        return (amount, Some(FX_RANGE));
+    };
+    let (lo, hi, span) = (spec.min as f64, spec.max as f64, spec.span as f64);
+    let swing = |a: f64, b: f64| {
+        let (a, b) = (jclamp(a, lo, hi), jclamp(b, lo, hi));
+        if spec.log {
+            fm::ln(b.max(1e-9) / a.max(1e-9))
+        } else {
+            b - a
+        }
+    };
+    match law {
+        Law::Same => (amount, None),
+        Law::Lin(a, b) if !spec.log => (amount * (b - a) / span, None),
+        Law::Exp(a, b) if spec.log => (amount * fm::ln(b / a) / span, None),
+        Law::Lin(a, b) | Law::Exp(a, b) => {
+            let at = |v: f64| match law {
+                Law::Exp(..) => a * fm::pow(b / a, jclamp(v, 0.0, 1.0)),
+                _ => a + (b - a) * jclamp(v, 0.0, 1.0),
+            };
+            (
+                swing(at(base), at(base + amount)) / span,
+                Some("knob curve differs between the ends; the full swing is matched from the stored value"),
+            )
+        }
+        Law::Curve(f) => (
+            swing(f(jclamp(base, 0.0, 1.0)), f(jclamp(base + amount, 0.0, 1.0))) / span,
+            Some("knob curve differs between the ends; the full swing is matched from the stored value"),
+        ),
+        Law::Unknown => (
+            amount,
+            Some("the reference's knob law for this effect parameter is not published"),
+        ),
+    }
+}
+
 pub(super) struct Row {
     pub slot: usize,
     pub src: u16,
@@ -1181,8 +1280,9 @@ fn build_oscillators(data: &mut Map, blob: &[u8], extra: Option<&[u8]>, prm: &[f
             notes.approx(
                 "OSC A/B",
                 format!(
-                    "frames of the two embedded tables split at {} of {} by content",
-                    counts[0], frames
+                    "both embedded tables arrive as one run of {} frames and no known field says where A's ends; \
+                     split at frame {} where neighbouring frames differ most",
+                    frames, counts[0]
                 ),
             );
         }
@@ -1346,7 +1446,9 @@ fn build_sources(data: &mut Map, blob: &[u8], prm: &[f64; COUNT], notes: &mut No
     if !whole {
         notes.approx("SUB · Shape", "stored value between menu entries; nearest used");
     }
-    let pitch_note = ((prm[P_NOISE_PITCH] - 0.5).abs() > 1e-3).then(|| "our noise pitch knob law differs".to_string());
+    let pitch_note = ((prm[P_NOISE_PITCH] - 0.5).abs() > 1e-3).then(|| {
+        "the reference's pitch knob sets the noise sample's playback rate; ours is a tone control".to_string()
+    });
     notes.put(173, prm[P_NOISE_PITCH], "NOISE · Pitch", pitch_note);
     notes.put(177, (prm[P_NOISE_PAN] - 0.5) * 2.0, "NOISE · Pan", None);
     if (prm[P_NOISE_FINE] - DEFAULTS[P_NOISE_FINE]).abs() > 1e-3 {
@@ -1901,7 +2003,7 @@ fn build_fx(data: &mut Map, blob: &[u8], prm: &[f64; COUNT], notes: &mut Notes) 
     data.insert("FXRack0", Value::Map(Map::new().with("FX", Value::Arr(fx))));
 }
 
-fn map_matrix(rows: &[Row], mapped: &mut Mapped, notes: &mut Notes) {
+fn map_matrix(rows: &[Row], prm: &[f64; COUNT], mapped: &mut Mapped, notes: &mut Notes) {
     let mut ids = Vec::new();
     for r in rows {
         let label = format!("MATRIX {}", r.slot + 1);
@@ -1931,8 +2033,21 @@ fn map_matrix(rows: &[Row], mapped: &mut Mapped, notes: &mut Notes) {
             notes.drop(&label, why);
             continue;
         };
+        if matches!(r.dest, 129 | 130) && prm[127] >= 0.5 {
+            notes.drop(
+                &label,
+                format!(
+                    "{} → synced delay time: stepping the division has no equivalent",
+                    src_label
+                ),
+            );
+            continue;
+        }
         let aux = if r.aux != 0 { source(r.aux) } else { None };
-        let amount = r.amount * d.scale;
+        let (amount, note) = match fx_law(r.dest as usize) {
+            Some(law) => fx_amount(d.id, law, prm[r.dest as usize], r.amount),
+            None => (r.amount * d.scale, d.note),
+        };
         ids.push((
             src,
             aux.map_or(0.0, |a| a.0),
@@ -1945,7 +2060,7 @@ fn map_matrix(rows: &[Row], mapped: &mut Mapped, notes: &mut Notes) {
         if r.aux != 0 && aux.is_none() {
             why.push(format!("aux source #{} has no equivalent", r.aux));
         }
-        if let Some(n) = d.note {
+        if let Some(n) = note {
             why.push(n.into());
         }
         if amount.abs() > 1.0 {
@@ -1984,7 +2099,7 @@ pub fn map_legacy(blob: &[u8], extra: Option<&[u8]>) -> Option<Mapped> {
     for &(id, v) in &notes.ids {
         mapped.put(id, v);
     }
-    map_matrix(&read_matrix(blob, &prm), &mut mapped, &mut notes);
+    map_matrix(&read_matrix(blob, &prm), &prm, &mut mapped, &mut notes);
     mapped.put(2000 + X2_FX_REV as u32, FX_REV as f64);
     for (l, shape) in lfo_shapes(blob).iter().enumerate() {
         let Some(g) = shape.as_ref().and_then(curve_to_points) else {
