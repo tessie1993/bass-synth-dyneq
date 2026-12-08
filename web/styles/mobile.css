@@ -464,7 +464,7 @@
   #eq-pane .meq-root.meq-phone > .meq-titlebar, #eq-pane .meq-root.meq-phone > .meq-graph-bar, #eq-pane .meq-root.meq-phone > .meq-panel { display: none; }
   #eq-pane .meq-root.meq-phone .meq-hud { display: none; }
 
-  #eq-pane .meq-root.meq-phone .meq-stage { display: grid; grid-template-columns: minmax(0, 1fr) 44px; position: sticky; top: var(--meq-top, 0px); z-index: 20; background: var(--ng-surface-1); border-bottom: 1px solid var(--ng-leaf-lo); }
+  #eq-pane .meq-root.meq-phone .meq-stage { display: grid; grid-template-columns: minmax(0, 1fr) 44px; position: sticky; top: var(--meq-top, 0px); z-index: 20; background: var(--ng-surface-1); border-bottom: 1px solid var(--ng-surface-4); }
   #eq-pane .meq-root.meq-phone .meq-canvas-wrap { grid-column: 1 / -1; height: clamp(150px, calc(var(--meq-pane-h, 520px) * 0.34), 240px); min-height: 150px; }
   #eq-pane .meq-root.meq-phone .meq-mcard { scroll-margin-top: calc(var(--meq-top, 0px) + var(--meq-stage-h, 0px) + 6px); }
   #eq-pane .meq-root.meq-phone .meq-chips { grid-column: 1; }

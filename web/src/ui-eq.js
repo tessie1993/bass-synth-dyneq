@@ -44,17 +44,17 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       .meq-root {
         --meq-header: var(--ng-surface-1);
         --meq-red: var(--ng-alert);
-        --meq-knob-bar: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
-        --meq-well: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
-        --meq-panel-hdr: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        --meq-knob-bar: transparent;
+        --meq-well: rgba(4, 2, 10, 0.45);
+        --meq-panel-hdr: transparent;
         --meq-panel-bg: var(--ng-surface-2);
         --meq-btn: var(--ng-surface-3);
         --meq-btn-hover: var(--ng-surface-4);
-        --meq-border: var(--ng-leaf-lo);
+        --meq-border: var(--glass-border);
         --meq-green: var(--ng-leaf-lo);
         --meq-green-dark: var(--ng-leaf-lo);
-        --meq-sky: var(--ng-leaf);
-        --meq-sky-dark: var(--ng-leaf);
+        --meq-sky: var(--ng-gold);
+        --meq-sky-dark: var(--ng-gold);
         --meq-coral: var(--ng-ink-2);
         --meq-crimson: var(--ng-alert);
         --meq-text: var(--ng-ink-2);
@@ -100,7 +100,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       .meq-btn.active-sky {
         background: var(--meq-sky);
         border-color: var(--ng-leaf-hi);
-        color: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        color: var(--ng-surface-1);
       }
       .meq-btn.active-red {
         background: var(--meq-red);
@@ -212,7 +212,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         align-items: center;
       }
       .meq-bar-strip {
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-2);
         border-bottom: 1px solid var(--meq-border);
         padding: 5px 10px;
         display: grid;
@@ -297,7 +297,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         width: 220px;
         max-height: 300px;
         overflow-y: auto;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-2);
         border: 1px solid var(--meq-sky-dark);
         border-radius: 4px;
         box-shadow: 0 10px 28px rgba(3, 1, 8, 0.65);
@@ -319,7 +319,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         border-radius: 3px;
         cursor: pointer;
       }
-      .meq-area-item:hover { background: var(--ng-leaf-lo); }
+      .meq-area-item:hover { background: var(--ng-surface-4); }
       .meq-area-item.active {
         background: var(--meq-green);
         color: var(--ng-aub-1);
@@ -362,7 +362,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       }
       /* Right Side Meters + Mod 1-4 */
       .meq-side-panel {
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-2);
         border-left: 1px solid var(--meq-border);
         padding: 6px;
         display: flex;
@@ -397,7 +397,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         display: flex;
         justify-content: center;
         gap: 2px;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-0);
         border-radius: 2px;
         padding: 2px;
         position: relative;
@@ -406,7 +406,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       .meq-meter-bar {
         width: 7px;
         height: 100%;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-2);
         position: relative;
         border-radius: 1px;
         overflow: hidden;
@@ -460,7 +460,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       }
       .meq-mod-btn.selected {
         border-color: var(--meq-sky);
-        background: var(--ng-leaf-lo);
+        background: var(--ng-surface-4);
       }
       .meq-led {
         width: 9px;
@@ -499,7 +499,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       }
       /* Modulator Inspector */
       .meq-mod-inspector {
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-3);
         border-bottom: 1px solid var(--meq-border);
         padding: 8px 10px;
         display: none;
@@ -555,7 +555,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       /* Row 5: 8x7 BANDS Matrix */
       .meq-matrix-scroll {
         overflow-x: auto;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-2);
         padding: 6px 8px;
       }
       .meq-matrix {
@@ -565,7 +565,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         table-layout: fixed;
       }
       .meq-matrix th, .meq-matrix td {
-        border: 1px solid color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        border: 1px solid var(--ng-surface-4);
         padding: 2px 3px;
         text-align: center;
         vertical-align: middle;
@@ -574,7 +574,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         width: 78px;
         text-align: left;
         padding-left: 6px;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-3);
         color: var(--ng-ink-2);
         font-size: 10px;
         font-weight: 700;
@@ -620,7 +620,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       .meq-mcell-bar {
         position: relative;
         height: 20px;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-1);
         border-radius: 2px;
         overflow: hidden;
         cursor: ns-resize;
@@ -648,7 +648,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       }
       .meq-mcell-select {
         width: 100%;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-1);
         color: var(--ng-ink);
         border: none;
         font-size: 10px;
@@ -659,7 +659,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       }
       /* Deep Band Inspector */
       .meq-inspector {
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-2);
         border-top: 1px solid var(--meq-border);
         padding: 8px 10px;
         display: flex;
@@ -716,7 +716,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       }
       .meq-det-meter {
         height: 12px;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-0);
         border: 1px solid var(--meq-border);
         border-radius: 2px;
         overflow: hidden;
@@ -733,7 +733,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
         display: flex;
         flex-direction: column;
         gap: 6px;
-        background: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        background: var(--ng-surface-2);
       }
       .meq-autoeq-row {
         display: flex;
@@ -793,7 +793,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       }
       .meq-root .knob-track-bg {
         fill: none;
-        stroke: color-mix(in srgb, var(--ng-leaf) 20%, var(--ng-surface-1));
+        stroke: var(--ng-surface-4);
         stroke-width: 4;
         stroke-linecap: round;
       }
