@@ -1,5 +1,6 @@
 //! Factory clip library: original bass lines, sequences, chords, arpeggios and hooks written as short
-//! step texts or built from progressions, stored relative to a root so they transpose on load.
+//! step texts or built from progressions, and banks of excerpts from public-domain and CC0 MIDI files.
+//! Everything is stored relative to a root so it transposes on load.
 
 use crate::clip::{ClipNote, CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
 use crate::BassSynthEngine;
@@ -7,7 +8,7 @@ use crate::BassSynthEngine;
 #[path = "factory_clips_ext/mod.rs"]
 mod ext;
 
-pub const CLIP_CATEGORIES: [&str; 49] = [
+pub const CLIP_CATEGORIES: [&str; 59] = [
     "Rolling", "Techno", "Acid", "House", "Future", "Chords", "Arps", "Leads",
     "Deep House", "Tech House", "Trance", "Psytrance", "Drum & Bass", "Dubstep", "UK Garage", "Trap & 808",
     "Synthwave", "Disco & Funk", "Reggae & Dub", "Boom Bap", "Lo-Fi", "Pop", "Sub & Minimal", "Walking & Melodic",
@@ -17,12 +18,22 @@ pub const CLIP_CATEGORIES: [&str; 49] = [
     "Risers", "Note Repeats", "Fills", "Turnarounds", "Breakdown Chords", "Drops",
     "Drum Grooves", "Break Grooves", "Hip Hop Drums", "Drum Rolls",
     "Ambient", "Textures",
+    "Baroque Keys", "Preludes & Arpeggios", "Ragtime", "Baroque Bass Lines", "Folk Melodies",
+    "Koto & Shamisen", "Classical Themes", "Chorales & Hymns", "Romantic Keys", "Game Tunes",
 ];
 
-pub const CLIP_BANKS: [&str; 8] = ["Basslines", "Chords", "Melody", "Arps & Sequences", "Leads", "Build-Ups & Transitions", "Drums", "Ambient & Texture"];
+pub const CLIP_BANKS: [&str; 18] = [
+    "Basslines", "Chords", "Melody", "Arps & Sequences", "Leads", "Build-Ups & Transitions", "Drums", "Ambient & Texture",
+    "Baroque Keys", "Preludes & Arpeggios", "Ragtime", "Baroque Bass Lines", "Folk Melodies",
+    "Koto & Shamisen", "Classical Themes", "Chorales & Hymns", "Romantic Keys", "Game Tunes",
+];
+
+/// The banks taken from MIDI files: each is one category of `MIDI_BANK_CLIPS` clips, the last of both lists.
+pub const MIDI_BANKS: [&str; 10] = ext::MIDI_BANKS;
+pub const MIDI_BANK_CLIPS: usize = ext::MIDI_PER_BANK;
 
 /// Bank index of each category.
-pub const CATEGORY_BANK: [u8; 49] = [
+pub const CATEGORY_BANK: [u8; 59] = [
     0, 0, 0, 0, 0, 1, 3, 4,
     0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0,
@@ -32,6 +43,7 @@ pub const CATEGORY_BANK: [u8; 49] = [
     5, 5, 5, 5, 5, 5,
     6, 6, 6, 6,
     7, 7,
+    8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
 ];
 
 /// Categories whose lines may carry marked passing notes outside the scale.
@@ -335,6 +347,17 @@ fn ext_def(i: usize) -> Option<Def> {
             let b = drums(lanes);
             (if up { ramp(b) } else { b }, true, true)
         }
+        ext::B::N(notes, len16, poly) => {
+            let note = |&(start, len, off, vel): &(u8, u8, i8, u8)| FNote {
+                start,
+                len,
+                off,
+                vel: vel as f32 / 16.0,
+                chromatic: !s.steps.contains(&off.rem_euclid(12)),
+                slide: false,
+            };
+            ((notes.iter().map(note).collect(), len16), poly, false)
+        }
     };
     Some(Def { name: x.name, cat: x.cat as usize, key: x.key, scale: s, bpm: x.bpm, poly, tags: x.tags, drum, body })
 }
@@ -595,10 +618,11 @@ mod tests {
             let n = clips.iter().filter(|x| x.category == *c).count();
             match want.get(k) {
                 Some(&w) => assert_eq!(n, w, "{c}"),
+                None if MIDI_BANKS.contains(c) => assert_eq!(n, MIDI_BANK_CLIPS, "{c}"),
                 None => assert_eq!(n, 20, "{c}"),
             }
         }
-        assert_eq!(CLIP_COUNT, 100 + 41 * 20);
+        assert_eq!(CLIP_COUNT, 100 + 41 * 20 + MIDI_BANKS.len() * MIDI_BANK_CLIPS);
         let mut names = std::collections::HashSet::new();
         for (i, c) in clips.iter().enumerate() {
             assert!(names.insert(c.name), "duplicate name {}", c.name);
@@ -632,7 +656,8 @@ mod tests {
             for c in clips.iter().filter(|c| c.bank == *bank) {
                 assert!(cats.contains(&c.category), "{}: {} in {bank}", c.name, c.category);
             }
-            assert!(clips.iter().filter(|c| c.bank == *bank).count() >= 20, "{bank}");
+            let n = clips.iter().filter(|c| c.bank == *bank).count();
+            assert!(if MIDI_BANKS.contains(bank) { n == MIDI_BANK_CLIPS } else { n >= 20 }, "{bank}");
         }
         for c in ["Rolling", "Techno", "Acid", "House", "Future"] {
             assert!(clips.iter().filter(|x| x.category == c).all(|x| x.bank == "Basslines"));
@@ -728,7 +753,8 @@ mod tests {
         for c in all() {
             for n in &c.notes {
                 if n.chromatic {
-                    assert!(CHROMATIC_CATEGORIES.contains(&c.category), "{}: passing notes outside their categories", c.name);
+                    let allowed = CHROMATIC_CATEGORIES.contains(&c.category) || MIDI_BANKS.contains(&c.category);
+                    assert!(allowed, "{}: passing notes outside their categories", c.name);
                     assert!(!in_scale(c.scale, n.off), "{}: marked chromatic but in scale", c.name);
                 } else {
                     assert!(in_scale(c.scale, n.off), "{}: offset {} not in {}", c.name, n.off, c.scale.name);
@@ -798,6 +824,51 @@ mod tests {
                 let dist = lev(&toks[i], &toks[j]);
                 assert!(dist >= 4, "{} vs {}: edit distance {dist}", clips[i].name, clips[j].name);
             }
+        }
+    }
+
+    #[test]
+    fn midi_banks_fill_their_slots() {
+        let clips = all();
+        let (cats, banks) = (CLIP_CATEGORIES.len() - MIDI_BANKS.len(), CLIP_BANKS.len() - MIDI_BANKS.len());
+        assert_eq!(CLIP_CATEGORIES[cats..], MIDI_BANKS);
+        assert_eq!(CLIP_BANKS[banks..], MIDI_BANKS);
+        assert_eq!(MIDI_BANK_CLIPS, crate::seqbank::SLOTS);
+        let first = CLIP_COUNT - MIDI_BANKS.len() * MIDI_BANK_CLIPS;
+        assert!(clips[..first].iter().all(|c| !MIDI_BANKS.contains(&c.bank) && !MIDI_BANKS.contains(&c.category)));
+        let mut names = std::collections::HashSet::new();
+        for (k, bank) in MIDI_BANKS.iter().enumerate() {
+            assert_eq!(CATEGORY_BANK[cats + k] as usize, banks + k);
+            let slots = crate::seqbank::factory_clip_bank(banks + k);
+            assert_eq!(slots.len(), MIDI_BANK_CLIPS, "{bank}");
+            let (mut mono, mut chords) = (0, 0);
+            for (j, c) in clips[first + k * MIDI_BANK_CLIPS..][..MIDI_BANK_CLIPS].iter().enumerate() {
+                assert_eq!((c.bank, c.category, c.drum), (*bank, *bank, false), "{}", c.name);
+                assert_eq!(slots[j].name, c.name);
+                assert!(names.insert(c.name), "duplicate name {}", c.name);
+                let plain = c.name.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == ' ');
+                assert!(plain && c.name.len() >= 3 && c.name.len() <= 24 && !c.name.starts_with("Clip"), "{}: name", c.name);
+                assert!(c.name.chars().next().unwrap().is_ascii_uppercase() && c.name.trim() == c.name, "{}: name", c.name);
+                assert!(c.tags.split(' ').count() >= 2, "{}: tags", c.name);
+                assert!(c.notes.len() >= 8 && c.notes.len() <= CLIP_NOTES, "{}: {} notes", c.name, c.notes.len());
+                assert!(c.notes.windows(2).all(|w| (w[0].start, w[0].off) < (w[1].start, w[1].off)), "{}: order", c.name);
+                let end = c.notes.iter().map(|n| n.start as u16 + n.len as u16).max().unwrap();
+                assert!(end <= c.len16 as u16 * 2 && end > (c.len16 as u16 - 16) * 2, "{}: {end} ticks in {} steps", c.name, c.len16);
+                assert!(c.notes[0].start < 16, "{}: late start", c.name);
+                for n in &c.notes {
+                    let level = n.vel * 16.0;
+                    assert!(level == level.round() && (1.0..=16.0).contains(&level), "{}: velocity {}", c.name, n.vel);
+                    assert!((24..=96).contains(&(c.root as i32 + n.off as i32)), "{}: pitch", c.name);
+                    assert!(!n.slide && n.chromatic != in_scale(c.scale, n.off), "{}", c.name);
+                }
+                let pitches: std::collections::HashSet<i8> = c.notes.iter().map(|n| n.off).collect();
+                assert!(pitches.len() >= 4, "{}: {} pitches", c.name, pitches.len());
+                let together = c.notes.windows(2).any(|w| w[1].start < w[0].start + w[0].len);
+                assert!(c.poly || !together, "{}: mono line overlaps", c.name);
+                mono += !c.poly as usize;
+                chords += together as usize;
+            }
+            assert!(mono == MIDI_BANK_CLIPS || chords >= MIDI_BANK_CLIPS / 2, "{bank}: {mono} lines, {chords} with chords");
         }
     }
 
