@@ -99,9 +99,23 @@ pub enum SynthFilterType {
     Ladder12 = 88,
     Ladder18 = 89,
     Ladder24 = 90,
+    Low6 = 91,
+    Low12 = 92,
+    Low18 = 93,
+    Low24 = 94,
+    High6 = 95,
+    High12 = 96,
+    High18 = 97,
+    High24 = 98,
+    Band12 = 99,
+    Band24 = 100,
+    Peak12 = 101,
+    Peak24 = 102,
+    Notch12 = 103,
+    Notch24 = 104,
 }
 
-pub const NUM_FILTER_TYPES: usize = 91;
+pub const NUM_FILTER_TYPES: usize = 105;
 
 const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
     use SynthFilterType::*;
@@ -197,6 +211,20 @@ const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
         Ladder12,
         Ladder18,
         Ladder24,
+        Low6,
+        Low12,
+        Low18,
+        Low24,
+        High6,
+        High12,
+        High18,
+        High24,
+        Band12,
+        Band24,
+        Peak12,
+        Peak24,
+        Notch12,
+        Notch24,
     ]
 };
 
@@ -222,18 +250,18 @@ const L: &str = "Legacy";
 pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("MG Low 12 (legacy)", L, "FAT"),
     ti("MG Low 24 (legacy)", L, "FAT"),
-    ti("Low 12", N, "FAT"),
-    ti("Low 24", N, "FAT"),
-    ti("High 12", N, "FAT"),
-    ti("Band 12", N, "FAT"),
-    ti("Notch 12", N, "FAT"),
-    ti("Peak 12", N, "FAT"),
+    ti("Low 12 (legacy)", L, "FAT"),
+    ti("Low 24 (legacy)", L, "FAT"),
+    ti("High 12 (legacy)", L, "FAT"),
+    ti("Band 12 (legacy)", L, "FAT"),
+    ti("Notch 12 (legacy)", L, "FAT"),
+    ti("Peak 12 (legacy)", L, "FAT"),
     ti("Cmb +", L, "FAT"),
     ti("Cmb -", L, "FAT"),
     ti("Phaser", L, "FAT"),
     ti("Formant (legacy)", L, "FAT"),
-    ti("High 24", N, "FAT"),
-    ti("Band 24", N, "FAT"),
+    ti("High 24 (legacy)", L, "FAT"),
+    ti("Band 24 (legacy)", L, "FAT"),
     ti("Acid 18", L, "FAT"),
     ti("LBH", M, "MORPH"),
     ti("Ring Mod (legacy)", L, "FAT"),
@@ -242,12 +270,12 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Scream (legacy)", L, "FAT"),
     ti("MG Low 6 (legacy)", L, "FAT"),
     ti("MG Low 18 (legacy)", L, "FAT"),
-    ti("Low 6", N, "FAT"),
-    ti("Low 18", N, "FAT"),
-    ti("High 6", N, "FAT"),
-    ti("High 18", N, "FAT"),
-    ti("Notch 24", N, "FAT"),
-    ti("Peak 24", N, "FAT"),
+    ti("Low 6 (legacy)", L, "FAT"),
+    ti("Low 18 (legacy)", L, "FAT"),
+    ti("High 6 (legacy)", L, "FAT"),
+    ti("High 18 (legacy)", L, "FAT"),
+    ti("Notch 24 (legacy)", L, "FAT"),
+    ti("Peak 24 (legacy)", L, "FAT"),
     ti("LH", M, "FREQ"),
     ti("LB", M, "FREQ"),
     ti("LP", M, "FREQ"),
@@ -311,14 +339,28 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("MG Low 12", N, "FAT"),
     ti("MG Low 18", N, "FAT"),
     ti("MG Low 24", N, "FAT"),
+    ti("Low 6", N, "-"),
+    ti("Low 12", N, "FAT"),
+    ti("Low 18", N, "FAT"),
+    ti("Low 24", N, "FAT"),
+    ti("High 6", N, "-"),
+    ti("High 12", N, "FAT"),
+    ti("High 18", N, "FAT"),
+    ti("High 24", N, "FAT"),
+    ti("Band 12", N, "FAT"),
+    ti("Band 24", N, "FAT"),
+    ti("Peak 12", N, "FAT"),
+    ti("Peak 24", N, "FAT"),
+    ti("Notch 12", N, "FAT"),
+    ti("Notch 24", N, "FAT"),
 ];
 
 /// Type menu order: groups in menu order, types in menu order within each group.
 pub const FILTER_MENU_ORDER: [u8; NUM_FILTER_TYPES] = [
-    87, 88, 89, 90, 22, 2, 23, 3, 24, 4, 25, 12, 5, 13, 7, 27, 6, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
-    15, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 86, 57, 17, 58, 59, 60, 61, 62, 63, 64, 84,
-    65, 66, 67, 68, 69, 70, 71, 85, 72, 73, 74, 75, 76, 83, 77, 78, 79, 80, 81, 82, 20, 0, 21, 1, 8, 9, 10, 14, 18, 11,
-    16, 19,
+    87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+    37, 38, 39, 15, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 86, 57, 17, 58, 59, 60, 61, 62,
+    63, 64, 84, 65, 66, 67, 68, 69, 70, 71, 85, 72, 73, 74, 75, 76, 83, 77, 78, 79, 80, 81, 82, 20, 0, 21, 1, 22, 2,
+    23, 3, 24, 4, 25, 12, 5, 13, 7, 27, 6, 26, 8, 9, 10, 14, 18, 11, 16, 19,
 ];
 
 impl SynthFilterType {
@@ -431,6 +473,26 @@ impl SvfCore {
     }
 
     /// One-pole low-pass on the first integrator; the high-pass is `v0 - lp`.
+    /// `tick` with the damping `k` split into the plain `k0` and the resonance `k0 - k`, which runs through
+    /// `fat_path`: FAT then tames the resonance as it grows. Solved with one Newton step from the linear solution.
+    #[inline(always)]
+    fn tick_fat(&mut self, v0: f32, g: f32, k0: f32, k: f32, fat: f32) -> (f32, f32, f32) {
+        if fat <= 0.0 {
+            return self.tick(v0, g, k);
+        }
+        let r = k0 - k;
+        let d = 1.0 + g * (g + k0);
+        let rhs = g * (v0 - self.ic2eq) + self.ic1eq;
+        let b0 = rhs / (d - g * r);
+        let (f0, s0) = fat_path(b0, fat);
+        let bp = b0 - (d * b0 - g * r * f0 - rhs) / (d - g * r * s0);
+        let lp = g * bp + self.ic2eq;
+        let hp = v0 - lp - k0 * bp + r * fat_path(bp, fat).0;
+        self.ic1eq = flush_denormal(2.0 * bp - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * lp - self.ic2eq);
+        (lp, bp, hp)
+    }
+
     #[inline(always)]
     fn tick_one_pole(&mut self, v0: f32, g: f32) -> f32 {
         let v = (v0 - self.ic1eq) * (g / (1.0 + g));
@@ -1342,6 +1404,64 @@ impl Chan {
                     _ => 3,
                 };
                 Self::legacy_ladder_tick(&mut self.lad, x * fat_comp, g / (1.0 + g), k, tap)
+            }
+            T::Low6 | T::High6 => {
+                let lp = self.svf[0].tick_one_pole(x, c.t.clamp(1e-4, 8.0));
+                if kind == T::Low6 {
+                    lp
+                } else {
+                    x - lp
+                }
+            }
+            T::Low12 | T::High12 | T::Low18 | T::High18 | T::Band12 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (2.0 - 1.92 * res).max(0.06);
+                let (lp, bp, hp) = self.svf[0].tick_fat(x, g, 2.0, k, fat);
+                match kind {
+                    T::Low12 => lp,
+                    T::High12 => hp,
+                    T::Low18 => self.svf[1].tick_one_pole(lp, g),
+                    T::High18 => hp - self.svf[1].tick_one_pole(hp, g),
+                    _ => bp * (1.0 + res),
+                }
+            }
+            T::Low24 | T::High24 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (1.85 - 1.72 * res).max(0.1);
+                let (lp, _, hp) = self.svf[0].tick_fat(x, g, 1.85, k, fat);
+                if kind == T::Low24 {
+                    self.svf[1].tick_fat(lp, g, 1.85, k, fat).0
+                } else {
+                    self.svf[1].tick_fat(hp, g, 1.85, k, fat).2
+                }
+            }
+            T::Band24 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (1.9 - 1.7 * res).max(0.14);
+                let (_, b1, _) = self.svf[0].tick_fat(x, g, 1.9, k, fat);
+                let (_, b2, _) = self.svf[1].tick_fat(b1 * k, g, 1.9, k, fat);
+                b2 * (1.0 + res * 1.5)
+            }
+            T::Peak12 | T::Notch12 => {
+                let k = (2.0 - 1.85 * res).max(0.12);
+                let (lp, bp, hp) = self.svf[0].tick_fat(x, c.t.clamp(1e-4, 8.0), 2.0, k, fat);
+                if kind == T::Peak12 {
+                    lp + hp + bp * (1.5 + res * 3.0)
+                } else {
+                    lp + hp
+                }
+            }
+            T::Peak24 | T::Notch24 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (2.0 - 1.85 * res).max(0.12);
+                let boost = if kind == T::Peak24 {
+                    k * (1.413 * (1.5 + res * 3.0) / k).sqrt()
+                } else {
+                    0.0
+                };
+                let (lp, bp, hp) = self.svf[0].tick_fat(x, g, 2.0, k, fat);
+                let (lp2, bp2, hp2) = self.svf[1].tick_fat(lp + hp + bp * boost, g, 2.0, k, fat);
+                lp2 + hp2 + bp2 * boost
             }
             T::SvfLp6 | T::SvfHp6 => {
                 let g = c.t.clamp(1e-4, 8.0);

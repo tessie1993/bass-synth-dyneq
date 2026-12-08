@@ -191,3 +191,76 @@ fn a_type_change_crossfades_over_ten_milliseconds() {
     }
     assert!(d < 1e-4, "settles on High 24: {d}");
 }
+
+/// The state-variable Normal types and the legacy ids they replace in the menu.
+const SVF_PAIRS: [(T, T); 14] = [
+    (T::Low6, T::SvfLp6),
+    (T::Low12, T::SvfLp12),
+    (T::Low18, T::SvfLp18),
+    (T::Low24, T::SvfLp24),
+    (T::High6, T::SvfHp6),
+    (T::High12, T::SvfHp12),
+    (T::High18, T::SvfHp18),
+    (T::High24, T::SvfHp24),
+    (T::Band12, T::SvfBp12),
+    (T::Band24, T::SvfBp24),
+    (T::Peak12, T::SvfPeak),
+    (T::Peak24, T::SvfPeak24),
+    (T::Notch12, T::SvfNotch),
+    (T::Notch24, T::SvfNotch24),
+];
+
+#[test]
+fn svf_types_have_new_ids_and_the_old_ones_are_legacy() {
+    for (new, old) in SVF_PAIRS {
+        let (n, o) = (new.info(), old.info());
+        assert_eq!(n.group, "Normal", "{new:?}");
+        assert_eq!(o.group, "Legacy", "{old:?}");
+        assert_eq!(format!("{} (legacy)", n.name), o.name);
+        assert!((new as usize) >= LEGACY_TYPES && (old as usize) < LEGACY_TYPES);
+    }
+}
+
+fn rms_db(y: &[f32]) -> f32 {
+    let h = &y[y.len() / 2..];
+    10.0 * (h.iter().map(|v| (v * v) as f64).sum::<f64>() / h.len() as f64)
+        .max(1e-30)
+        .log10() as f32
+}
+
+#[test]
+fn svf_fat_tames_the_resonance_peak() {
+    for (k, _) in SVF_PAIRS {
+        if matches!(k, T::Low6 | T::High6 | T::Notch12 | T::Notch24) {
+            continue;
+        }
+        let at = |fat: f32| rms_db(&run_sine(&params(k, 1000.0, 0.9, fat), SR, 1000.0, 0.5, 24_000));
+        let (open, fat) = (at(0.0), at(1.0));
+        assert!(open - fat >= 5.0, "{k:?}: resonance {open:.1} dB, with FAT {fat:.1} dB");
+    }
+}
+
+#[test]
+fn svf_fat_does_not_change_small_signal_response() {
+    let grid = [60.0, 250.0, 700.0, 1000.0, 1400.0, 4000.0, 12_000.0];
+    for (k, _) in SVF_PAIRS {
+        let a = super::tests::mag_db(&params(k, 1000.0, 0.9, 0.0), SR, &grid);
+        let b = super::tests::mag_db(&params(k, 1000.0, 0.9, 1.0), SR, &grid);
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            if *x > -80.0 {
+                assert!((x - y).abs() < 0.1, "{k:?} at {} Hz: {x:.2} vs {y:.2} dB", grid[i]);
+            }
+        }
+    }
+}
+
+#[test]
+fn legacy_svf_fat_still_drives_the_input() {
+    // FAT 1 on a legacy id: 2.4 times the input, 1 / 1.25 after the filter.
+    let want = 20.0 * (2.4_f32 / 1.25).log10();
+    for (_, k) in SVF_PAIRS {
+        let a = super::tests::mag_db(&params(k, 1000.0, 0.3, 0.0), SR, &[300.0])[0];
+        let b = super::tests::mag_db(&params(k, 1000.0, 0.3, 1.0), SR, &[300.0])[0];
+        assert!((b - a - want).abs() < 0.05, "{k:?}: FAT 1 adds {:.2} dB", b - a);
+    }
+}

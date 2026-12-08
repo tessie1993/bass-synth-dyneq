@@ -356,20 +356,24 @@ enum Shape {
 fn shape(k: T) -> Shape {
     use Shape::*;
     match k {
-        T::MgLow6 | T::Ladder6 | T::SvfLp6 => Slopes(0.0, 6.0),
+        T::MgLow6 | T::Ladder6 | T::SvfLp6 | T::Low6 => Slopes(0.0, 6.0),
         T::Ladder12 => Slopes(0.0, 12.0),
         T::Ladder18 => Slopes(0.0, 18.0),
         T::Ladder24 => Slopes(0.0, 24.0),
-        T::MgLow12 | T::SvfLp12 | T::FrenchLp | T::AddBass | T::DistComb1Lp | T::DistComb2Lp => Slopes(0.0, 12.0),
-        T::MgLow18 | T::SvfLp18 | T::Acid18 | T::EmsLadder | T::AcidLadder => Slopes(0.0, 18.0),
-        T::MgLow24 | T::SvfLp24 | T::GermanLp | T::MgLadder | T::MgDirty | T::Scream | T::ScreamLp => Slopes(0.0, 24.0),
-        T::SvfHp6 => Slopes(6.0, 0.0),
-        T::SvfHp12 => Slopes(12.0, 0.0),
-        T::SvfHp18 => Slopes(18.0, 0.0),
-        T::SvfHp24 => Slopes(24.0, 0.0),
-        T::SvfBp12 | T::DistComb1Bp | T::DistComb2Bp | T::ScreamBp => Slopes(6.0, 6.0),
+        T::MgLow12 | T::SvfLp12 | T::Low12 | T::FrenchLp | T::AddBass | T::DistComb1Lp | T::DistComb2Lp => {
+            Slopes(0.0, 12.0)
+        }
+        T::MgLow18 | T::SvfLp18 | T::Low18 | T::Acid18 | T::EmsLadder | T::AcidLadder => Slopes(0.0, 18.0),
+        T::MgLow24 | T::SvfLp24 | T::Low24 | T::GermanLp | T::MgLadder | T::MgDirty | T::Scream | T::ScreamLp => {
+            Slopes(0.0, 24.0)
+        }
+        T::SvfHp6 | T::High6 => Slopes(6.0, 0.0),
+        T::SvfHp12 | T::High12 => Slopes(12.0, 0.0),
+        T::SvfHp18 | T::High18 => Slopes(18.0, 0.0),
+        T::SvfHp24 | T::High24 => Slopes(24.0, 0.0),
+        T::SvfBp12 | T::Band12 | T::DistComb1Bp | T::DistComb2Bp | T::ScreamBp => Slopes(6.0, 6.0),
         T::Resonator => Harmonics,
-        T::SvfBp24 | T::ExpBpf => Slopes(12.0, 12.0),
+        T::SvfBp24 | T::Band24 | T::ExpBpf => Slopes(12.0, 12.0),
         T::DualLh => Slopes(12.0, 12.0),
         T::DualLb => Slopes(6.0, 18.0),
         T::DualLp => Slopes(0.0, 12.0),
@@ -381,8 +385,8 @@ fn shape(k: T) -> Shape {
         T::DualBn => SlopesNotch(6.0, 6.0),
         T::DualPp => Slopes(0.0, 0.0),
         T::DualPn | T::DualNn => SlopesNotch(0.0, 0.0),
-        T::SvfNotch | T::SvfNotch24 => Notch,
-        T::SvfPeak | T::SvfPeak24 => Peak,
+        T::SvfNotch | T::SvfNotch24 | T::Notch12 | T::Notch24 => Notch,
+        T::SvfPeak | T::SvfPeak24 | T::Peak12 | T::Peak24 => Peak,
         T::CombPlus | T::CmbL | T::CmbH | T::CmbHl | T::Comb2 => Comb(true),
         T::CombMinus => Comb(false),
         T::Phaser => Notches(1.0),
