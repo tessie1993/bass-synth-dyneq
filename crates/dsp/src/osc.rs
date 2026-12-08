@@ -1694,9 +1694,16 @@ impl OscState {
         let modes = (params.warp1_mode, params.warp2_mode);
         let fade_step = 1.0 / (WARP_XFADE_S * sample_rate).max(1.0);
         if modes != self.paths[self.path].modes {
-            self.path ^= 1;
-            self.paths[self.path] = self.warp_path(modes);
-            self.xfade = 1.0;
+            if self.xfade <= 0.0 {
+                self.path ^= 1;
+                self.paths[self.path] = self.warp_path(modes);
+                self.xfade = 1.0;
+            } else if modes == self.paths[self.path ^ 1].modes {
+                // back to the modes still fading out: they fade in again from where they are
+                self.path ^= 1;
+                self.xfade = 1.0 - self.xfade;
+            }
+            // other modes wait for the running fade to finish: replacing the path fading out would cut it
         }
         let bank = wt_lib.view(params.bank);
         let r = WarpRun {
@@ -4075,6 +4082,46 @@ mod osc_panel_tests {
         });
         let step = max_step(&back[at - 1..at + 960]);
         assert!(step < own + 0.02 * amp, "switching back steps {step}");
+    }
+
+    #[test]
+    fn warp_mode_changed_again_mid_fade_crossfades_without_a_click() {
+        let base = shape(0.0);
+        let flipped = OscParams {
+            warp1_mode: WarpMode::Flip,
+            warp1_amt: 0.5,
+            ..base
+        };
+        let bent = OscParams {
+            warp1_mode: WarpMode::BendPlus,
+            warp1_amt: 0.5,
+            ..base
+        };
+        let at = 480 * 5 + 120;
+        let again = at + 24;
+        let own = max_step(&render_hz(&base, LOW_HZ, at, false));
+        let amp = peak(&render_hz(&base, LOW_HZ, at, false));
+        // Back to the modes still fading out, and on to a third set of modes
+        for (name, last) in [("back", base), ("on", bent)] {
+            let out = render_hz_with(&base, LOW_HZ, 4800, false, |i, p| {
+                if i == at {
+                    *p = flipped;
+                } else if i == again {
+                    *p = last;
+                }
+            });
+            let fresh = render_hz(&last, LOW_HZ, 4800, false);
+            let own = own.max(max_step(&fresh[at..]));
+            let step = max_step(&out[at - 1..at + 1440]);
+            assert!(
+                step < own + 0.02 * amp,
+                "{name}: the second switch steps {step}; either mode alone {own}, peak {amp}"
+            );
+            assert!(
+                rel_diff(&fresh[at + 1500..], &out[at + 1500..]) < 1e-4,
+                "{name}: lands on the last modes"
+            );
+        }
     }
 
     #[test]
