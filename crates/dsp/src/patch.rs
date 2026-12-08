@@ -71,6 +71,9 @@ impl BassSynthEngine {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
         }
+        if let Some(line) = self.conv_patch_line() {
+            let _ = writeln!(out, "{line}");
+        }
         for (i, pair) in self.mod_curves.iter().enumerate() {
             for (tag, c) in ['C', 'A'].into_iter().zip(pair) {
                 if *c != crate::matrix::ModCurve::default() {
@@ -93,6 +96,7 @@ impl BassSynthEngine {
         self.fx_params.reset_x2();
         self.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;
         self.fx.sc.reset_params();
+        self.conv_patch_reset();
         self.arp_params.lane = crate::arp::ArpLane::default();
         self.arp_params.pat = crate::arp::ArpPattern::default();
         (self.arp_params.key_lo, self.arp_params.key_hi) = (0, 127);
@@ -114,6 +118,10 @@ impl BassSynthEngine {
         let mut loop_pt_seen = 0u32;
         for line in text.lines().skip(1) {
             let Some((k, v)) = line.split_once('=') else { continue };
+            if k.trim() == "IR" {
+                self.conv_patch_read(v);
+                continue;
+            }
             if let Some(m) = k.trim().strip_prefix('M') {
                 self.import_mod_curve_line(m, v);
                 continue;
@@ -198,6 +206,9 @@ impl BassSynthEngine {
             }
         }
         self.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
+        if self.fx_params.x2[crate::fx::X2_CONV_REV] < 1.0 {
+            self.fx_params.reset_conv();
+        }
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();

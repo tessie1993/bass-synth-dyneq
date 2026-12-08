@@ -33,6 +33,7 @@ pub const FX_MODULE_NAMES: [&str; FX_MODULES] = [
     "Freq Shifter",
     "Filter",
     "Utility",
+    "Convolve",
 ];
 
 pub const MIX_CHANNEL_NAMES: [&str; 7] = ["SUB", "OSC A", "OSC B", "OSC C", "NOISE", "FILTER 1", "FILTER 2"];
@@ -158,10 +159,12 @@ const FX_EXT_INFO: [(&str, &str, bool); 45] = [
 const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (48, "FX Slot 12", "", false, Enum),
     (49, "FX Slot 13", "", false, Enum),
+    (50, "FX Slot 14", "", false, Enum),
     (53, "Filter On", "", false, Bool),
     (54, "Utility On", "", false, Bool),
     (55, "Filter Split", "", false, Enum),
     (56, "Utility Split", "", false, Enum),
+    (57, "Convolve Split", "", false, Enum),
     (58, "FX Bus 1 Send", "%", false, Float),
     (59, "FX Bus 1 Level", "dB", false, Float),
     (60, "FX Bus 2 Send", "%", false, Float),
@@ -244,6 +247,19 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (171, "Multiband Threshold", "dB", false, Float),
     (172, "Multiband Down Ratio", "", false, Float),
     (173, "Multiband Up Ratio", "", false, Float),
+    (176, "Convolve On", "", false, Bool),
+    (177, "Convolve Impulse", "", false, Int),
+    (178, "Convolve Size", "%", true, Float),
+    (179, "Convolve Tone", "", false, Float),
+    (180, "Convolve Min Phase", "", false, Bool),
+    (181, "Convolve Pre-Delay", "ms", false, Float),
+    (182, "Convolve Pre-Delay Sync", "", false, Bool),
+    (183, "Convolve Pre-Delay Division", "", false, Enum),
+    (184, "Convolve Attack", "%", false, Float),
+    (185, "Convolve Decay", "%", false, Float),
+    (186, "Convolve Damp", "%", false, Float),
+    (187, "Convolve IR Gain", "dB", false, Float),
+    (188, "Convolve Mix", "%", false, Float),
 ];
 
 /// Sidechain fields per module: (name, step, unit, log, kind); ranges come from `SC_DEFS`.
@@ -693,7 +709,7 @@ fn fx(t: &mut Table) {
     t.pct(286, "Delay Mix", 0.005);
     t.def(287, "Mono Below", 20.0, 300.0, 1.0, "Hz", true, Float);
     for i in 0..11u32 {
-        t.choice(1400 + i, format!("FX Slot {}", i + 1), 12.0);
+        t.choice(1400 + i, format!("FX Slot {}", i + 1), (FX_MODULES - 1) as f32);
         t.choice(1420 + i, format!("{} Split", FX_MODULE_NAMES[i as usize]), 4.0);
     }
     t.def(1431, "FX Split Freq", 40.0, 2000.0, 1.0, "Hz", true, Float);

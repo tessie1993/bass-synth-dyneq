@@ -215,6 +215,8 @@ pub const LISTS: &[LabelList] = &[
     list("FX_REVERB_TYPE", 2113, &FX_REVERB_TYPE),
     list("FX_COMP_MODE", 2167, &FX_COMP_MODE),
     list("FX_MULTIBAND_MODE", 2170, &FX_MULTIBAND_MODE),
+    list("FX_CONV_IR", 0, &crate::fx::convolve::builtin::BUILTIN_NAMES),
+    list("FX_CONV_PRE_DELAY_DIV", 2183, &FX_SYNC_DIV),
     list("MIX_CHANNEL", 0, &MIX_CHANNEL_NAMES),
     list("SEQ_SHAPE", 1900, &SHAPE_NAMES),
     list("SEQ_RANGE_SHAPE", 1908, &SEQ_RANGE_SHAPE),
@@ -307,7 +309,7 @@ mod tests {
     #[test]
     fn lists_follow_engine_counts() {
         assert_eq!(labels("MOD_SOURCE").len(), crate::modulation::NUM_MOD_SOURCES);
-        assert_eq!(labels("SC_TARGET").len(), 2 * crate::param_meta::FX_MODULE_NAMES.len());
+        assert_eq!(labels("SC_TARGET").len(), 2 * crate::sidechain::SC_MODULES);
         assert_eq!(labels("SEQ_SHAPE").len(), crate::arp::SHAPE_COUNT as usize);
         assert_eq!(labels("SEQ_RANGE_SHAPE").last(), Some(&"Rnd.Once"));
         assert_eq!(labels("SEQ_PAT_MODE").len(), crate::arp::PAT_MODES.len());
