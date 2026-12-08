@@ -3641,3 +3641,9 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
   .s2-fxr { flex: 0 0 auto; }
   .s2-fxr-body { flex: 0 0 auto; height: 420px; }
 }
+
+/* == PHONE-A begin == */
+@media (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
+  .sq-root[data-mode="clip"] .sq-head > .card-fold { display: none; }
+}
+/* == PHONE-A end == */

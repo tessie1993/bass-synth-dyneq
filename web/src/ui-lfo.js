@@ -3,7 +3,7 @@
 
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
 import { LFO_OP } from './audio-engine.js';
-import { hscrollStrip } from './ui-shell.js';
+import { hscrollStrip, setCardSummary } from './ui-shell.js';
 
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
 const LFOED_PAD = 10;
@@ -127,6 +127,10 @@ export function mountLfoPanel(kit) {
   // --- tabs: LFO 7-10 appear once one of them (or LFO 6) is assigned; badges count matrix rows ---
   const head = document.createElement('div');
   head.className = 's2-panel-head s2-lfo-tabs';
+  const foldTitle = document.createElement('span');
+  foldTitle.className = 's2-panel-title s2-fold-title';
+  foldTitle.textContent = 'LFO';
+  head.appendChild(foldTitle);
   const tabStrip = document.createElement('div');
   tabStrip.className = 'lfo2-tabstrip';
   tabStrip.setAttribute('role', 'tablist');
@@ -1305,6 +1309,21 @@ export function mountLfoPanel(kit) {
     }
     if (card.offsetParent !== null) drawAll();
   }
+
+  // Folded header: the shown LFO, its shape or type, trigger mode and the rate readout the knob shows
+  setCardSummary(card, () => {
+    const l = S.lfo;
+    const type = lfoType(l);
+    let shape = (LFOED_TYPES.find(([v]) => v === type) || [0, ''])[1];
+    if (type === 0) {
+      const list = allShapes();
+      const idx = currentShapeIndex(list);
+      shape = idx >= 0 ? list[idx].name : 'Custom';
+    }
+    const trig = ['FREE', 'RETRIG', 'ENVELOPE'][Math.round(engine.getParam(lfoParam(l, 2)))] || '';
+    const rate = panes[l] && panes[l].querySelector('.lfo2-rate .knob-widget:not([hidden]) .knob-value');
+    return [`LFO ${l + 1}`, shape, trig, rate ? rate.textContent.trim() : ''].filter(Boolean).join(' · ');
+  });
 
   syncShared();
   return { el: card, draw };

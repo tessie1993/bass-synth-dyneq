@@ -54,6 +54,7 @@ import { mountClipUi } from './ui-clip.js';
 import { mountLibrary } from './ui-library.js';
 import { buildFilterPanel, buildMixPage, buildMatrixPage } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
+import { setCardSummary, knobReadouts } from './ui-shell.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -899,6 +900,7 @@ export function mountSynthUi(container, engine) {
 
   // --- OSC A, OSC B, OSC C CARDS ---
   const oscDisplays = []; // for redrawing 2D/3D wavetables
+  const oscCards = [];
   const oscLabels = ['OSC A', 'OSC B', 'OSC C'];
 
   for (let o = 0; o < 3; o++) {
@@ -906,6 +908,7 @@ export function mountSynthUi(container, engine) {
     card.className = 's2-panel s2-osc-panel';
     card.dataset.section = 'osc';
     card.dataset.osc = String(o);
+    oscCards.push(card);
 
     const pEn = oscParam(o, 0);
     const pMode = oscParam(o, 1);
@@ -1589,6 +1592,10 @@ export function mountSynthUi(container, engine) {
 
   const envHead = document.createElement('div');
   envHead.className = 's2-panel-head';
+  const envFoldTitle = document.createElement('span');
+  envFoldTitle.className = 's2-panel-title s2-fold-title';
+  envFoldTitle.textContent = 'ENV';
+  envHead.appendChild(envFoldTitle);
   const envTabs = [];
   for (let e = 0; e < NUM_ENVS; e++) {
     const b = document.createElement('button');
@@ -2650,6 +2657,39 @@ export function mountSynthUi(container, engine) {
   // Rings and depth handles come from the engine through mod-assign.js
   const invalidateHalo = mod.invalidate;
   const updateKnobModRings = mod.refresh;
+
+  // Folded-header summaries: on/off, the engine's names for the chosen modes and the engine's readouts
+  const onOff = (id) => (engine.getParam(id) >= 0.5 ? 'ON' : 'OFF');
+  const nameOf = (names, id) => names[Math.round(engine.getParam(id))] || '';
+  const ro = (id, style) => paramReadout(id, engine.getParam(id), style == null ? READOUT.KNOB : style);
+  const join = (parts) => parts.filter(Boolean).join(' · ');
+  setCardSummary(subCard, () =>
+    join([onOff(PARAM_ID.SUB_ENABLED), nameOf(OSC_ROUTE_NAMES, PARAM_ID.SUB_ROUTE), `OCT ${Math.round(engine.getParam(PARAM_ID.SUB_OCTAVE))}`, nameOf(SUB_SHAPE_NAMES, PARAM_ID.SUB_SHAPE), `LVL ${ro(PARAM_ID.SUB_LEVEL)}`])
+  );
+  oscCards.forEach((card, o) =>
+    setCardSummary(card, () =>
+      join([onOff(oscParam(o, 0)), nameOf(OSC_MODE_NAMES, oscParam(o, 1)), content.label(o).text, nameOf(OSC_ROUTE_NAMES, oscParam(o, 19)), `LVL ${ro(oscParam(o, 18))}`])
+    )
+  );
+  setCardSummary(noiseCard, () =>
+    join([onOff(PARAM_ID.NOISE_ENABLED), nameOf(NOISE_TYPE_NAMES, PARAM_ID.NOISE_TYPE), nameOf(OSC_ROUTE_NAMES, PARAM_ID.NOISE_ROUTE), `LVL ${ro(PARAM_ID.NOISE_LEVEL)}`])
+  );
+  setCardSummary(macroCard, () => join(knobReadouts(macroGrid)));
+  setCardSummary(envCard, () =>
+    join([`ENV ${activeEnvIdx + 1}`].concat([0, 2, 3, 4].map((f) => `${ENV_KNOB_LABELS[f]} ${engine.envKnobReadout(activeEnvIdx, f, engine.envKnobGet(activeEnvIdx, f), envLevelDb)}`)))
+  );
+  setCardSummary(voiceCard, () =>
+    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : 'POLY', engine.getParam(PARAM_ID.LEGATO) >= 0.5 ? 'LEGATO' : '', `PORTA ${ro(PARAM_ID.GLIDE_MS)}`])
+  );
+  setCardSummary(glVoicing.parentNode, () =>
+    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : `POLY ${ro(PARAM_ID.POLY, READOUT.FADER)}`, `PORTA ${ro(PARAM_ID.GLIDE_MS, READOUT.FADER)}`, nameOf(STEAL_PRIORITY_NAMES, PARAM_ID.STEAL_PRIORITY)])
+  );
+  setCardSummary(glTuning.parentNode, () => {
+    const opt = (sel) => (sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : '');
+    return join([`TRANSPOSE ${glTrVal.textContent}`, opt(glKeySel), opt(glScaleSel)]);
+  });
+  setCardSummary(glUnison.parentNode, () => join([0, 1, 2].map((o) => `${'ABC'[o]} ×${Math.round(engine.getParam(oscParam(o, 7)))}`)));
+  setCardSummary(glMaster.parentNode, () => join([`MAIN ${ro(PARAM_ID.MASTER_GAIN, READOUT.FADER)}`, ro(PARAM_ID.BPM, READOUT.FADER)]));
 
   function syncAll() {
     bulkSync = true;

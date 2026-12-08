@@ -29,7 +29,7 @@ import {
   faderDbPos,
   moduleSourceId,
 } from './params.js';
-import { openSheet } from './ui-shell.js';
+import { openSheet, makeCollapsible, mountCardsWhenPhone, hscrollStrip } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 
 const PG_ROUTE_BOTH = 2;
@@ -567,6 +567,20 @@ export function buildMixPage(ctx) {
   card.dataset.section = 'mix';
   const grid = pgEl('div', 'pg-mix');
   card.appendChild(grid);
+  // Strips in groups; the groups only show (and fold) on phones, elsewhere they lay out as one row of strips
+  const groups = [];
+  let groupBody = grid;
+  const beginGroup = (key, title, open) => {
+    const g = pgEl('section', 'pg-mix-group');
+    g.dataset.group = key;
+    const head = pgEl('div', 'pg-mix-group-head');
+    head.appendChild(pgEl('span', 's2-panel-title', title));
+    const body = pgEl('div', 'pg-mix-group-body');
+    g.append(head, body);
+    grid.appendChild(g);
+    groupBody = body;
+    groups.push({ g, head, body, key, title, open });
+  };
   const panFmt = (v) => {
     const n = Math.round(v * 100);
     return n === 0 ? 'C' : (n > 0 ? '+' : '') + n;
@@ -598,7 +612,7 @@ export function buildMixPage(ctx) {
     }
     head.appendChild(pgEl('span', 'pg-strip-name', name));
     strip.appendChild(head);
-    grid.appendChild(strip);
+    groupBody.appendChild(strip);
     return strip;
   };
   const makeRouteSelect = (strip, name, labels, read, write, syncIds) => {
@@ -638,6 +652,7 @@ export function buildMixPage(ctx) {
   };
 
   // SUB, OSC A-C, NOISE
+  beginGroup('src', 'SOURCES', true);
   for (let c = 0; c < 5; c++) {
     const name = MIX_CHANNEL_NAMES[c];
     const strip = makeStrip(name, 'src', pgEnableParam(c));
@@ -687,6 +702,7 @@ export function buildMixPage(ctx) {
   }
 
   // FILTER 1 / FILTER 2
+  beginGroup('flt', 'FILTERS', false);
   for (let f = 0; f < 2; f++) {
     const base = 180 + f * 10;
     const name = MIX_CHANNEL_NAMES[5 + f];
@@ -718,6 +734,7 @@ export function buildMixPage(ctx) {
   }
 
   // BUS 1 / BUS 2
+  beginGroup('out', 'BUSES & OUTPUTS', false);
   for (let b = 0; b < 2; b++) {
     const name = `BUS ${b + 1}`;
     const strip = makeStrip(name, 'bus', null);
@@ -765,6 +782,27 @@ export function buildMixPage(ctx) {
   registerSync(PARAM_ID.FILTER_SERIES, drawFilters);
   engine.on('view', drawFilters);
   drawFilters();
+  // Folded group header: each strip's name and level readout, or OFF
+  const stripLine = (strip) => {
+    const v = strip.querySelector('.pg-vfader-val');
+    const name = strip.dataset.channel || '';
+    return strip.classList.contains('is-off') ? `${name} OFF` : `${name} ${v ? v.textContent.trim() : ''}`;
+  };
+  mountCardsWhenPhone(() => {
+    groups.forEach(({ g, head, body, key, title, open }) => {
+      if (g.classList.contains('is-collapsible')) return;
+      hscrollStrip(body, '.pg-strip.is-focus');
+      makeCollapsible(g, head, body, {
+        id: `mix-${key}`,
+        title,
+        defaultOpen: open,
+        summary: () => [...body.querySelectorAll('.pg-strip')].map(stripLine).join(' · '),
+      });
+      g.addEventListener('card-toggle', (e) => {
+        if (e.target === g && e.detail && e.detail.open) drawFilters();
+      });
+    });
+  });
   return { el: card, draw: drawFilters };
 }
 
