@@ -253,6 +253,14 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
             ("KNOB_FLAG", "typed", kb::FLAG_TYPED),
             ("KNOB", "HOLD_MS", kb::HOLD_MS),
         ]);
+    use bass_synth_dsp::ui_law::Readout;
+    let readout = [
+        ("KNOB", Readout::Knob),
+        ("FADER", Readout::Fader),
+        ("LEVEL", Readout::Level),
+    ]
+    .into_iter()
+    .map(|(n, r)| ("READOUT", n, r as u32));
     lfo.chain(rack)
         .chain(slot)
         .chain(eq)
@@ -268,6 +276,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(curve)
         .chain(sc)
         .chain(knob)
+        .chain(readout)
         .collect()
 }
 
@@ -412,6 +421,7 @@ mod tests {
         assert_eq!(code("KNOB_KEY", "STEP"), knob::Key::Step as u32);
         assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);
         assert_eq!(code("KNOB", "HOLD_MS"), 520);
+        assert_eq!(code("READOUT", "LEVEL"), bass_synth_dsp::ui_law::Readout::Level as u32);
     }
 
     #[test]
