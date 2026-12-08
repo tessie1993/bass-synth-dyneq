@@ -1,6 +1,6 @@
 // Web Audio + WASM Runtime Bridge for BassSynthEngine + MAutoDynamicEq
 // Supports zero-import WASM shadow instance (instant UI telemetry before AudioContext starts),
-// inline Blob AudioWorkletProcessor, automatic ScriptProcessorNode fallback, A-H slots,
+// inline Blob AudioWorkletProcessor, A-H slots,
 // Undo/Redo, Parameter Lock, JSON Patch Export/Import, and External Audio PCM Analysis.
 
 import { PARAM_META, PRESET_NAMES, TELE, installEngineTables } from './params.js';
@@ -42,7 +42,7 @@ export class BassSynthAudioEngine {
   constructor() {
     this._ready = false;
     this._running = false;
-    this._mode = 'idle'; // 'idle' | 'worklet' | 'script'
+    this._mode = 'idle'; // 'idle' | 'worklet'
     this._sampleRate = 44100;
     this._presetIndex = 0;
     this._userPresetName = null;
@@ -58,7 +58,6 @@ export class BassSynthAudioEngine {
     // Web Audio nodes
     this._ctx = null;
     this._workletNode = null;
-    this._scriptNode = null;
     this._blobUrl = null;
     this._startPromise = null;
 
@@ -178,14 +177,6 @@ export class BassSynthAudioEngine {
       throw err;
     }
 
-    const midiLearn = this._midiEx() ? this._shadowExports.midi_learn_target(this._shadowPtr) : -1;
-    if (this._shadowPtr && this._shadowExports && typeof this._shadowExports.engine_destroy === 'function') {
-      this._shadowExports.engine_destroy(this._shadowPtr);
-    }
-    const seqBlob = this._seqHost ? this.seqBlobSave() : null;
-    this._seqHost = 0;
-    const histBlob = this._hist ? this._histBlob() : null;
-    this._hist = 0;
     this._shadowExports = instance.exports;
     this._shadowMemory = instance.exports.memory;
     this._installTables(instance.exports);
@@ -193,9 +184,7 @@ export class BassSynthAudioEngine {
     this._shadowPtr = this._shadowExports.engine_create(sampleRate);
     this._bindShadowHeap();
     this._applyMatrixFlags();
-    if (seqBlob) this.seqBlobLoad(seqBlob);
-    this._midiRestore(midiLearn);
-    if (histBlob) this._histBlobLoad(histBlob);
+    this._midiRestore();
   }
 
   _installTables(ex) {
@@ -322,185 +311,101 @@ export class BassSynthAudioEngine {
   }
 
   async _buildGraph() {
-    const workletStarted = await this._tryStartWorklet();
-    if (!workletStarted) {
-      await this._startScriptProcessorFallback();
-    }
-  }
-
-  async _tryStartWorklet() {
     if (!this._ctx || !this._ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
-      return false;
+      throw new Error('AudioWorklet is not available in this browser');
     }
-    try {
-      if (!this._blobUrl) {
-        const blob = new Blob([WORKLET_PROCESSOR_SOURCE], { type: 'application/javascript' });
-        this._blobUrl = URL.createObjectURL(blob);
-      }
-      await this._ctx.audioWorklet.addModule(this._blobUrl);
-      const snapshotPairs = this._buildSnapshotPairs();
-      const node = new AudioWorkletNode(this._ctx, 'bass-synth-worklet', {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-        processorOptions: {
-          wasmBytes: this._wasmBytes.slice(0),
-          snapshot: snapshotPairs,
-        },
-      });
+    if (!this._blobUrl) {
+      const blob = new Blob([WORKLET_PROCESSOR_SOURCE], { type: 'application/javascript' });
+      const blobUrl = URL.createObjectURL(blob);
+      await this._ctx.audioWorklet.addModule(blobUrl);
+      this._blobUrl = blobUrl;
+    }
+    const snapshotPairs = this._buildSnapshotPairs();
+    const node = new AudioWorkletNode(this._ctx, 'bass-synth-worklet', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      processorOptions: {
+        wasmBytes: this._wasmBytes.slice(0),
+        snapshot: snapshotPairs,
+      },
+    });
 
-      const ok = await new Promise((resolve) => {
-        let settled = false;
-        const timer = setTimeout(() => {
+    const failure = await new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve('the audio engine never reported ready');
+        }
+      }, 10000);
+
+      node.port.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg || !msg.type) return;
+        if (msg.type === 'ready') {
           if (!settled) {
             settled = true;
-            console.warn('[BassSynth] AudioWorklet never reported ready, using ScriptProcessor fallback');
-            resolve(false);
+            clearTimeout(timer);
+            resolve(null);
           }
-        }, 3000);
-
-        node.port.onmessage = (ev) => {
-          const msg = ev.data;
-          if (!msg || !msg.type) return;
-          if (msg.type === 'ready') {
-            if (!settled) {
-              settled = true;
-              clearTimeout(timer);
-              resolve(true);
-            }
-          } else if (msg.type === 'error') {
-            if (!settled) {
-              settled = true;
-              clearTimeout(timer);
-              console.warn('[BassSynth] AudioWorklet init failed, using ScriptProcessor fallback:', msg.message);
-              resolve(false);
-            }
-          } else if (msg.type === 'telemetry') {
-            if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_LEN) {
-              this._telemetry.set(msg.telemetry.subarray(0, Math.min(msg.telemetry.length, _AE_TELEMETRY_LEN)));
-            }
-            this._modView = msg.modView || null;
-            this._modViewAt = performance.now();
-            if (Array.isArray(msg.bandCurves)) {
-              for (let b = 0; b < _AE_BAND_COUNT; b++) {
-                if (msg.bandCurves[b]) {
-                  this._bandCurves[b].set(msg.bandCurves[b].subarray(0, _AE_BAND_BINS));
-                }
+        } else if (msg.type === 'error') {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timer);
+            resolve(String(msg.message || 'the audio engine failed to load'));
+          }
+        } else if (msg.type === 'telemetry') {
+          if (msg.telemetry && msg.telemetry.length >= _AE_TELEMETRY_LEN) {
+            this._telemetry.set(msg.telemetry.subarray(0, Math.min(msg.telemetry.length, _AE_TELEMETRY_LEN)));
+          }
+          this._modView = msg.modView || null;
+          this._modViewAt = performance.now();
+          if (Array.isArray(msg.bandCurves)) {
+            for (let b = 0; b < _AE_BAND_COUNT; b++) {
+              if (msg.bandCurves[b]) {
+                this._bandCurves[b].set(msg.bandCurves[b].subarray(0, _AE_BAND_BINS));
               }
             }
-            if (msg.rsCurve && msg.rsCurve.length >= 2 * _AE_BAND_BINS) {
-              this._rsCurve.set(msg.rsCurve.subarray(0, 2 * _AE_BAND_BINS));
-            }
-          } else if (msg.type === 'paramSync' && Array.isArray(msg.pairs)) {
-            for (let i = 0; i < msg.pairs.length; i += 2) {
-              const id = msg.pairs[i];
-              const val = msg.pairs[i + 1];
-              if (!this.isLocked(id)) {
-                this._params[id] = val;
-              }
-            }
-            this._emit('refresh');
-          } else if (msg.type === 'capture') {
-            this._captureBlock(msg);
-          } else if (msg.type === 'paramNotice' && Array.isArray(msg.pairs)) {
-            this._applyParamNotices(msg.pairs);
           }
-        };
-      });
-
-      if (!ok) {
-        try {
-          node.disconnect();
-        } catch (_) {}
-        return false;
-      }
-
-      node.connect(this._ctx.destination);
-      this._outNode = node;
-      this._workletNode = node;
-      this._mode = 'worklet';
-      // Ensure snapshot is pushed cleanly once connected
-      node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
-      this._applyMatrixFlags();
-      this._postLfoGraphs();
-      this._resendUserAudio();
-      this._replayAuditions();
-      return true;
-    } catch (err) {
-      console.warn('[BassSynth] AudioWorklet unavailable, using ScriptProcessor fallback:', err);
-      return false;
-    }
-  }
-
-  async _startScriptProcessorFallback() {
-    if (!this._ctx || typeof this._ctx.createScriptProcessor !== 'function') {
-      throw new Error('Neither AudioWorklet nor ScriptProcessorNode is supported');
-    }
-    const snap = this.getAllParams();
-    this._lfoPending = {};
-    await this._instantiateShadow(this._sampleRate);
-    this._applySnapshotToShadow(snap);
-    this._restoreModCurves(snap.__mcurve);
-    const lfoPending = this._lfoPending;
-    this._lfoPending = null;
-    this._restoreLfoGraphs(snap.__lfo.map((b, l) => lfoPending[l] || b));
-
-    const bufSize = 512;
-    const node = this._ctx.createScriptProcessor(bufSize, 0, 2);
-    let blockCount = 0;
-    const every = Math.max(1, Math.round(this._sampleRate / (bufSize * 30)));
-
-    node.onaudioprocess = (ev) => {
-      const outL = ev.outputBuffer.getChannelData(0);
-      const outR = ev.outputBuffer.getChannelData(1);
-      const n = outL.length;
-      if (!this._shadowExports || !this._shadowPtr) {
-        outL.fill(0);
-        outR.fill(0);
-        return;
-      }
-      this._shadowExports.engine_process(this._shadowPtr, n);
-      const lPtr = this._shadowExports.engine_out_l_ptr(this._shadowPtr);
-      const rPtr = this._shadowExports.engine_out_r_ptr(this._shadowPtr);
-      const heap = this._bindShadowHeap();
-      if (heap && lPtr && rPtr) {
-        const lOff = lPtr >>> 2;
-        const rOff = rPtr >>> 2;
-        outL.set(heap.subarray(lOff, lOff + n));
-        outR.set(heap.subarray(rOff, rOff + n));
-      }
-      if (this._rec && this._rec.mode === 'script') this._captureDrainShadow();
-      this._drainParamNotices();
-      blockCount++;
-      if (blockCount >= every) {
-        blockCount = 0;
-        const tPtr = this._shadowExports.engine_telemetry_ptr(this._shadowPtr);
-        const h = this._bindShadowHeap();
-        if (h && tPtr) {
-          const tOff = tPtr >>> 2;
-          const tLen = typeof this._shadowExports.engine_telemetry_len === 'function'
-            ? this._shadowExports.engine_telemetry_len()
-            : _AE_TELEMETRY_LEN;
-          this._telemetry.set(h.subarray(tOff, tOff + Math.min(tLen, _AE_TELEMETRY_LEN)));
-        }
-        if (typeof this._shadowExports.engine_band_curve_ptr === 'function') {
-          for (let b = 0; b < _AE_BAND_COUNT; b++) {
-            const cPtr = this._shadowExports.engine_band_curve_ptr(this._shadowPtr, b);
-            const bh = this._bindShadowHeap();
-            if (cPtr && bh) {
-              const cOff = cPtr >>> 2;
-              this._bandCurves[b].set(bh.subarray(cOff, cOff + _AE_BAND_BINS));
+          if (msg.rsCurve && msg.rsCurve.length >= 2 * _AE_BAND_BINS) {
+            this._rsCurve.set(msg.rsCurve.subarray(0, 2 * _AE_BAND_BINS));
+          }
+        } else if (msg.type === 'paramSync' && Array.isArray(msg.pairs)) {
+          for (let i = 0; i < msg.pairs.length; i += 2) {
+            const id = msg.pairs[i];
+            const val = msg.pairs[i + 1];
+            if (!this.isLocked(id)) {
+              this._params[id] = val;
             }
           }
+          this._emit('refresh');
+        } else if (msg.type === 'capture') {
+          this._captureBlock(msg);
+        } else if (msg.type === 'paramNotice' && Array.isArray(msg.pairs)) {
+          this._applyParamNotices(msg.pairs);
         }
-        this._readShadowRsCurve();
-      }
-    };
+      };
+    });
+
+    if (failure) {
+      node.port.onmessage = null;
+      try {
+        node.disconnect();
+      } catch (_) {}
+      throw new Error(`AudioWorklet failed to start: ${failure}`);
+    }
 
     node.connect(this._ctx.destination);
     this._outNode = node;
-    this._scriptNode = node;
-    this._mode = 'script';
+    this._workletNode = node;
+    this._mode = 'worklet';
+    // Ensure snapshot is pushed cleanly once connected
+    node.port.postMessage({ type: 'applySnapshot', snapshot: this._buildSnapshotPairs() });
+    this._applyMatrixFlags();
+    this._postLfoGraphs();
+    this._resendUserAudio();
+    this._replayAuditions();
   }
 
   _buildSnapshotPairs() {
@@ -510,29 +415,6 @@ export class BassSynthAudioEngine {
       pairs.push(id, this._params[id]);
     }
     return pairs;
-  }
-
-  _applySnapshotToShadow(snap) {
-    if (!snap) return;
-    const hasShadow = !!(this._shadowExports && this._shadowPtr);
-    for (let i = 0; i < _AE_ALL_PARAM_IDS.length; i++) {
-      const id = _AE_ALL_PARAM_IDS[i];
-      if (Object.prototype.hasOwnProperty.call(snap, id)) {
-        const val = Number(snap[id]);
-        if (Number.isFinite(val)) {
-          if (hasShadow) {
-            this._shadowExports.engine_set_param(this._shadowPtr, id, val);
-            this._params[id] = this._shadowExports.engine_get_param(this._shadowPtr, id);
-          } else {
-            const meta = PARAM_META[id];
-            this._params[id] = meta ? Math.max(meta.min, Math.min(meta.max, val)) : val;
-          }
-        }
-      }
-    }
-    if (hasShadow) {
-      this._refreshShadowTelemetry();
-    }
   }
 
   getStatus() {
@@ -589,16 +471,6 @@ export class BassSynthAudioEngine {
       } else {
         this._params[id] = pairs[i + 1];
       }
-      this._emit('param', id, this._params[id]);
-    }
-  }
-
-  // The same when the main-thread engine is the one playing (ScriptProcessor fallback).
-  _drainParamNotices() {
-    const ex = this._shadowExports;
-    if (!ex || !this._shadowPtr || typeof ex.engine_param_notice !== 'function') return;
-    for (let id = ex.engine_param_notice(this._shadowPtr); id >= 0; id = ex.engine_param_notice(this._shadowPtr)) {
-      this._params[id] = ex.engine_get_param(this._shadowPtr, id);
       this._emit('param', id, this._params[id]);
     }
   }
@@ -695,13 +567,6 @@ export class BassSynthAudioEngine {
     return 0;
   }
 
-  getAllParams() {
-    const snap = { ...this._params };
-    Object.defineProperty(snap, '__lfo', { value: this._captureLfoGraphs(), enumerable: false });
-    Object.defineProperty(snap, '__mcurve', { value: this._captureModCurves(), enumerable: false });
-    return snap;
-  }
-
   // --- LFO graphs: point lists travel as blobs [on, gridX, gridY, n, x, y, curve, ...], not as params ---
   _hasLfoGraphs() {
     const ex = this._shadowExports;
@@ -716,20 +581,6 @@ export class BassSynthAudioEngine {
     return new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), len).slice();
   }
 
-  _writeLfoGraphBlob(l, blob) {
-    if (!blob) return;
-    if (this._lfoPending) this._lfoPending[l] = blob;
-    if (!this._hasLfoGraphs()) {
-      this._lfoGraphsJs = this._lfoGraphsJs || [];
-      this._lfoGraphsJs[l] = blob;
-      return;
-    }
-    const ex = this._shadowExports;
-    new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), blob.length).set(blob);
-    ex.engine_set_lfo_graph(this._shadowPtr, l, blob.length);
-    this._params[1780 + l] = ex.engine_get_param(this._shadowPtr, 1780 + l);
-  }
-
   _captureLfoGraphs() {
     const out = [];
     for (let l = 0; l < 10; l++) out.push(this._readLfoGraphBlob(l));
@@ -741,12 +592,6 @@ export class BassSynthAudioEngine {
       this._workletNode.port.postMessage({ type: 'lfoGraphs', graphs: graphs || this._captureLfoGraphs() });
     }
     this._postModCurves();
-  }
-
-  _restoreLfoGraphs(graphs) {
-    if (!Array.isArray(graphs)) return;
-    for (let l = 0; l < graphs.length; l++) this._writeLfoGraphBlob(l, graphs[l]);
-    this._postLfoGraphs(graphs);
   }
 
   // --- LFO editor: edits, views and shapes come from the engine (crates/dsp/src/lfo_edit.rs) ---
@@ -940,11 +785,6 @@ export class BassSynthAudioEngine {
     return out;
   }
 
-  _restoreModCurves(curves) {
-    if (!Array.isArray(curves) || !this.hasMatrix()) return;
-    for (let k = 0; k < curves.length; k++) this._writeModCurveBlob(k, curves[k] || _AE_PLAIN_CURVE);
-  }
-
   _postModCurves() {
     if (this._workletNode && this._mode === 'worklet' && this.hasMatrix()) {
       this._workletNode.port.postMessage({ type: 'modCurves', curves: this._captureModCurves() });
@@ -956,7 +796,6 @@ export class BassSynthAudioEngine {
     const ex = this._shadowExports;
     const p = this._shadowPtr;
     const blob = this._readLfoGraphBlob(l);
-    if (this._lfoPending && blob) this._lfoPending[l] = blob;
     const graphs = new Array(10).fill(null);
     graphs[l] = blob;
     this._postLfoGraphs(graphs);
@@ -1171,13 +1010,8 @@ export class BassSynthAudioEngine {
     if (this._rec) return;
     await this.ensureRunning();
     if (!this._ctx || !this._outNode) throw new Error('Audio is not running');
-    const rec = { mode: this._mode, l: [], r: [], frames: 0, dropped: 0, done: null };
-    if (rec.mode === 'worklet') {
-      this._workletNode.port.postMessage({ type: 'captureStart' });
-    } else {
-      if (!this._shadowExports || typeof this._shadowExports.capture_start !== 'function') throw new Error('Recording needs the Rust engine');
-      this._shadowExports.capture_start(this._shadowPtr);
-    }
+    const rec = { l: [], r: [], frames: 0, dropped: 0, done: null };
+    this._workletNode.port.postMessage({ type: 'captureStart' });
     this._rec = rec;
     this._emit('record', true);
   }
@@ -1194,16 +1028,6 @@ export class BassSynthAudioEngine {
       rec.dropped = msg.dropped || 0;
       if (rec.done) rec.done();
     }
-  }
-
-  _captureDrainShadow() {
-    const ex = this._shadowExports;
-    const n = ex.capture_take(this._shadowPtr);
-    if (!n) return;
-    const heap = this._bindShadowHeap();
-    const l = ex.capture_ptr(this._shadowPtr, 0) >>> 2;
-    const r = ex.capture_ptr(this._shadowPtr, 1) >>> 2;
-    this._captureBlock({ l: heap.slice(l, l + n), r: heap.slice(r, r + n) });
   }
 
   getRecordingSeconds() {
@@ -1228,14 +1052,6 @@ export class BassSynthAudioEngine {
       };
       return { l: join(rec.l), r: join(rec.r), sampleRate: this._ctx.sampleRate, dropped: rec.dropped };
     };
-    if (rec.mode !== 'worklet') {
-      this._rec = rec;
-      this._shadowExports.capture_stop(this._shadowPtr);
-      this._captureDrainShadow();
-      this._rec = null;
-      rec.dropped = this._shadowExports.capture_dropped(this._shadowPtr);
-      return Promise.resolve(finish());
-    }
     this._recEnding = rec;
     return new Promise((resolve) => {
       const timer = setTimeout(() => rec.done(), 2000);
@@ -1901,7 +1717,7 @@ export class BassSynthAudioEngine {
     return this._envEx('midi_message');
   }
 
-  _midiRestore(learnTarget) {
+  _midiRestore() {
     const x = this._midiEx();
     if (!x) return;
     let text = null;
@@ -1913,7 +1729,6 @@ export class BassSynthAudioEngine {
       new Uint8Array(x.memory.buffer, x.engine_text_ptr(this._shadowPtr), bytes.length).set(bytes);
       x.midi_map_import(this._shadowPtr, bytes.length);
     }
-    if (learnTarget >= 0) x.midi_learn_start(this._shadowPtr, learnTarget);
   }
 
   _midiStore() {
@@ -2033,20 +1848,6 @@ export class BassSynthAudioEngine {
     if (!ex || !this._shadowPtr || typeof ex.hist_create !== 'function') return null;
     if (!this._hist) this._hist = ex.hist_create();
     return ex;
-  }
-
-  _histBlob() {
-    const ex = this._shadowExports;
-    const n = ex.hist_blob_save(this._hist);
-    return new Float32Array(ex.memory.buffer, ex.hist_blob_ptr(this._hist), n).slice();
-  }
-
-  _histBlobLoad(blob) {
-    const ex = this._histEx();
-    if (!ex) return;
-    const ptr = ex.hist_blob_reserve(this._hist, blob.length);
-    new Float32Array(ex.memory.buffer, ptr, blob.length).set(blob);
-    ex.hist_blob_load(this._hist, blob.length);
   }
 
   // After the engine restored a snapshot.

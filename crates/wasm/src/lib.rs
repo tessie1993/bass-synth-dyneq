@@ -1,5 +1,5 @@
 //! Zero-dependency WebAssembly C-ABI bridge for `bass-synth-dsp`.
-//! Runs directly inside a Web Audio `AudioWorkletProcessor` or `ScriptProcessorNode`
+//! Runs directly inside a Web Audio `AudioWorkletProcessor`
 //! with zero JS glue dependencies and zero heap allocations per audio block!
 //!
 //! Safety: all `ptr` arguments must be valid non-null pointers returned by `engine_create`.
