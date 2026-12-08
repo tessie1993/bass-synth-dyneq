@@ -13,7 +13,7 @@ thread_local! {
     static HARMONICS: RefCell<[f32; HARMONIC_BINS]> = const { RefCell::new([0.0; HARMONIC_BINS]) };
 }
 
-fn put(s: &str) -> usize {
+pub(crate) fn put(s: &str) -> usize {
     UI_TEXT.with(|b| {
         let n = s.len().min(UI_TEXT_MAX);
         b.borrow_mut()[..n].copy_from_slice(&s.as_bytes()[..n]);

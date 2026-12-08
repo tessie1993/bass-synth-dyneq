@@ -18,6 +18,8 @@ mod lanes;
 mod lfo;
 mod library;
 mod multisample;
+mod osc_panel;
+mod osc_view;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
 use bass_synth_dsp::wavetable;
@@ -82,6 +84,8 @@ pub struct WasmHost {
     patch_file: Vec<u8>,
     midi: bass_synth_dsp::midi_map::MidiMap,
     seq_log: Vec<f32>,
+    osc_displays: [bass_synth_dsp::osc_view::OscDisplay; 3],
+    osc_gesture: u32,
 }
 
 #[no_mangle]
@@ -108,6 +112,8 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         patch_file: Vec::new(),
         midi: bass_synth_dsp::midi_map::MidiMap::new(),
         seq_log: vec![0.0; SEQ_LOG_FLOATS],
+        osc_displays: Default::default(),
+        osc_gesture: 0,
     });
     Box::into_raw(host)
 }

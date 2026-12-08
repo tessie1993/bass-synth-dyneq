@@ -60,7 +60,7 @@ const LFO_OPS: [(&str, Op); 23] = [
 /// `linePairs` (x, y) pairs, `outputLen` samples. LFO shape blob: one LFO_SHAPE, `points` CURVE_POINTs.
 /// Slot curve blob: one MOD_CURVE, `points` CURVE_POINTs. Rate menu: one LFO_RATE_MENU, `count` LFO_RATEs.
 /// KNOB_ROUTE `flags` holds the ROUTE_FLAG bits. Patch inspection: one PATCH_HEAD, `locks` lock ids.
-const LAYOUTS: [(&str, &[&str]); 14] = [
+const LAYOUTS: [(&str, &[&str]); 16] = [
     (
         "LFO_VIEW",
         &[
@@ -97,6 +97,8 @@ const LAYOUTS: [(&str, &[&str]); 14] = [
     ("PARAM_VALUE", &["id", "value"]),
     ("PATCH_HEAD", &["presetIndex", "hasLocks", "locks"]),
     ("CLIP_NOTE", &["s", "l", "p", "v", "sel"]),
+    ("OSC_PANEL_ITEM", &["kind", "id", "size", "accent", "pane"]),
+    ("DISPLAY_ITEM", &["shape", "x0", "y0", "x1", "y1", "style", "level"]),
     (
         "PARAM_ROW",
         &["id", "min", "max", "default", "step", "unit", "flags", "taper"],
@@ -150,6 +152,16 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         ("SIZE", "MIDITOOL_NOTES", crate::MT_MAX_NOTES),
     ];
     let sizes = sizes.into_iter().map(|(g, n, v)| (g, n, v as u32));
+    use bass_synth_dsp::{osc_panel as op, osc_view as ov};
+    let named = |group: &'static str, names: &'static [&'static str]| {
+        names.iter().zip(0u32..).map(move |(&n, i)| (group, n, i))
+    };
+    let display = named("PANEL_KIND", &op::PANEL_KINDS)
+        .chain(named("PANEL_STATE", &op::ITEM_STATES))
+        .chain(named("DISPLAY_SHAPE", &ov::SHAPES))
+        .chain(named("DISPLAY_STYLE", &ov::STYLES))
+        .chain(named("POINTER", &ov::POINTERS))
+        .chain(named("GESTURE", &ov::GESTURES));
     lfo.chain(rack)
         .chain(eq)
         .chain(midi)
@@ -158,6 +170,7 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(row_flags)
         .chain(menu)
         .chain(sizes)
+        .chain(display)
         .collect()
 }
 
@@ -261,6 +274,20 @@ mod tests {
         assert_eq!(code("MOD_SOURCE_MENU", "ENV 4"), 14);
         assert_eq!(code("MOD_SOURCE_MENU", "Pitch Bend"), 27);
         assert_eq!(code("PARAM_FLAG", "fxSwitch"), 16);
+        use bass_synth_dsp::osc_view::{Gesture, Pointer, Shape, Style};
+        assert_eq!(
+            code("PANEL_KIND", "ENV_GRAPH"),
+            bass_synth_dsp::osc_panel::PanelKind::EnvGraph as u32
+        );
+        assert_eq!(
+            code("PANEL_STATE", "ACTIVE"),
+            bass_synth_dsp::osc_panel::ItemState::Active as u32
+        );
+        assert_eq!(code("DISPLAY_SHAPE", "DOT"), Shape::Dot as u32);
+        assert_eq!(code("DISPLAY_STYLE", "ENV_DISABLED"), Style::EnvDisabled as u32);
+        assert_eq!(code("DISPLAY_STYLE", "HANDLE_X"), Style::HandleX as u32);
+        assert_eq!(code("POINTER", "RESET"), Pointer::Reset as u32);
+        assert_eq!(code("GESTURE", "EDIT"), Gesture::Edit as u32);
     }
 
     #[test]
@@ -275,6 +302,8 @@ mod tests {
         assert_eq!(len("KNOB_ROUTE"), KNOB_ROUTE_STRIDE);
         assert_eq!(len("CLIP_NOTE"), crate::MT_NOTE);
         assert_eq!(len("PARAM_ROW"), crate::tables::PARAM_ROW);
+        assert_eq!(len("OSC_PANEL_ITEM"), crate::osc_panel::PANEL_ITEM_FLOATS);
+        assert_eq!(len("DISPLAY_ITEM"), bass_synth_dsp::osc_view::ITEM_FLOATS);
         let (nums, text) = layouts_table();
         assert!(nums.is_empty());
         assert_eq!(text.split('\n').count(), LAYOUTS.len());

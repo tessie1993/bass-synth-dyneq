@@ -21,6 +21,8 @@ pub enum PanelKind {
     EnvGraph = 5,
 }
 
+pub const PANEL_KINDS: [&str; 6] = ["ROW", "KNOB", "SELECT", "TOGGLE", "PANE_BUTTON", "ENV_GRAPH"];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Show {
     Always,
@@ -64,6 +66,8 @@ pub enum ItemState {
     /// Shown and pressed (an open pane's button).
     Active = 3,
 }
+
+pub const ITEM_STATES: [&str; 4] = ["HIDDEN", "DISABLED", "SHOWN", "ACTIVE"];
 
 pub fn osc_id(osc: usize, k: u32) -> u32 {
     100 + 20 * osc as u32 + k

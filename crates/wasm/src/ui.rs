@@ -18,6 +18,8 @@ pub struct UiModel {
     changed: Vec<u32>,
     ack: u32,
     ready: bool,
+    /// Per oscillator: its pane (the multisample envelope) is open.
+    pub(crate) panes: [bool; 3],
 }
 
 impl UiModel {
@@ -37,6 +39,7 @@ impl UiModel {
             changed: Vec::with_capacity(n),
             ack: 0,
             ready: false,
+            panes: [false; 3],
         }
     }
 
