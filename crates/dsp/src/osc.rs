@@ -3477,6 +3477,14 @@ mod osc_panel_tests {
         // Once the fade is over it plays the new mode
         let fresh = render_hz(&flipped, LOW_HZ, 4800, false);
         assert!(rel_diff(&fresh[at + 960..], &out[at + 960..]) < 1e-4);
+        // Back to Off with the amount at 0: the fading Flip keeps the amount it had
+        let back = render_hz_with(&flipped, LOW_HZ, 4800, false, |i, p| {
+            if i == at {
+                *p = base;
+            }
+        });
+        let step = max_step(&back[at - 1..at + 960]);
+        assert!(step < own + 0.02 * amp, "switching back steps {step}");
     }
 
     #[test]
