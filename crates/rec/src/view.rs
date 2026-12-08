@@ -766,6 +766,10 @@ impl Screen {
         std::mem::take(&mut self.freed)
     }
 
+    pub fn freed_pending(&self) -> bool {
+        !self.freed.is_empty()
+    }
+
     fn collect_freed(&mut self) -> u32 {
         let ids = self.ed.take_freed();
         if ids.is_empty() {
@@ -1845,6 +1849,7 @@ impl Screen {
         self.view.max_frames = self.ed.project.max_frames();
         let n = self.n();
         self.view.clamp(n);
+        self.collect_freed();
     }
 
     // ---- recording ----
