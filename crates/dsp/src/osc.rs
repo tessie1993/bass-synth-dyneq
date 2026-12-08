@@ -870,6 +870,7 @@ impl WarpPath {
             let dt = t.inc / subs as f32;
             let blep = self.os && dt > 0.0 && dt < 0.25;
             let flip = if blep { ws.flip_edge() } else { None };
+            let corners = if blep { ws.corners() } else { Corners::default() };
             let p0 = if self.os {
                 (t.p + t.inc * (WARP_LEAD - back)).rem_euclid(1.0)
             } else {
@@ -886,6 +887,9 @@ impl WarpPath {
                     s += ws.blep(r.bank, &cur, ph, 0.0, dt);
                     if let Some(e) = flip {
                         s += ws.blep(r.bank, &cur, ph, e, dt);
+                    }
+                    for &e in &corners.at[..corners.n] {
+                        s += ws.blamp(r.bank, &cur, ph, e, dt);
                     }
                 }
                 s = apply_amp_warp(s, m1, t.w1, r.mod_val, &mut f[0], t.freq, run_rate);
@@ -956,6 +960,55 @@ impl WarpSet {
         }
     }
 
+    /// Where in the oscillator cycle the warped read changes slope, the cycle start included, when
+    /// that is known without inverting a phase warp.
+    #[inline(always)]
+    fn corners(&self) -> Corners {
+        let mut c = Corners::default();
+        c.push(0.0);
+        let (mode, amt) = if self.m1.moves_phase() || self.m2 == WarpMode::Off {
+            (self.m1, self.a1)
+        } else {
+            (self.m2, self.a2)
+        };
+        match mode {
+            WarpMode::AsymPlus if amt > 1e-5 => c.push(0.5 + amt * 0.42),
+            WarpMode::AsymMinus if amt > 1e-5 => c.push(0.5 - amt * 0.42),
+            WarpMode::AsymPlusMinus => c.push(0.5 + (amt * 2.0 - 1.0) * 0.42),
+            WarpMode::Mirror => {
+                let shift = mirror_shift(amt);
+                c.push(0.5 * shift);
+                c.push(0.5);
+                c.push(1.0 - 0.5 * shift);
+            }
+            WarpMode::Pwm if amt > 1e-5 => {
+                let w = pwm_width(amt);
+                c.push(w * (1.0 - (0.5 * (1.0 - w)).min(1.0 / 32.0)));
+            }
+            _ => {}
+        }
+        c
+    }
+
+    /// PolyBLAMP correction at phase `p` (step `dt` per sample) for the change of slope at `edge`.
+    #[inline(always)]
+    fn blamp(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
+        let d = (p - edge).rem_euclid(1.0);
+        let x = if d < dt {
+            d / dt
+        } else if d > 1.0 - dt {
+            (1.0 - d) / dt
+        } else {
+            return 0.0;
+        };
+        const H: f32 = 1e-3;
+        let at = |q: f32| self.read(bank, cur, q.rem_euclid(1.0));
+        let after = (at(edge + H) - at(edge)) / H;
+        let before = (at(edge - 1e-5) - at(edge - 1e-5 - H)) / H;
+        let r = 1.0 - x;
+        (after - before) * dt * r * r * r / 6.0
+    }
+
     /// PolyBLEP correction at phase `p` (step `dt` per sample) for the step the warped cycle makes at `edge`.
     #[inline(always)]
     fn blep(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
@@ -971,6 +1024,23 @@ impl WarpSet {
         };
         let jump = self.read(bank, cur, edge) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
         0.5 * jump * pb
+    }
+}
+
+/// Up to four slope corners of a warped cycle.
+#[derive(Clone, Copy, Default)]
+struct Corners {
+    at: [f32; 4],
+    n: usize,
+}
+
+impl Corners {
+    #[inline(always)]
+    fn push(&mut self, e: f32) {
+        if self.n < self.at.len() {
+            self.at[self.n] = e;
+            self.n += 1;
+        }
     }
 }
 
