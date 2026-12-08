@@ -580,6 +580,7 @@ impl FxRack {
                 swap(&mut self.rev_aps, &mut o.rev_aps);
                 swap(&mut self.rev_pre, &mut o.rev_pre);
                 swap(&mut self.rev_pre_idx, &mut o.rev_pre_idx);
+                swap(&mut self.rev_pre_head, &mut o.rev_pre_head);
                 swap(&mut self.rev_hp, &mut o.rev_hp);
                 swap(&mut self.rev_lp, &mut o.rev_lp);
                 swap(&mut self.rev_co, &mut o.rev_co);

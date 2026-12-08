@@ -148,7 +148,7 @@ const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
 pub const PRE_DELAY_BEATS: [f32; 20] = sync::SYNC_BEATS;
 pub const MOD_SYNC_BEATS: [f32; 20] = sync::SYNC_BEATS;
 const REV_PRE_MAX_S: f32 = 1.0;
-/// Crossfade between the delay's old and new read heads when its time changes.
+/// Crossfade between the old and new read heads of the delay and the room pre-delay when their time changes.
 const DELAY_XFADE_S: f32 = 0.05;
 /// Modules with latency one bus can hold, for the size of its compensating delay.
 pub const LATENT_MODULES_PER_BUS: usize = 2 + slots::MAX_COPIES;
@@ -1135,6 +1135,7 @@ pub struct FxRack {
     rev_aps: [Vec<RevAp>; 2],
     rev_pre: Vec<f32>,
     rev_pre_idx: usize,
+    rev_pre_head: delay_line::TwoHeads,
     rev_hp: [f32; 2],
     rev_lp: [f32; 2],
     rev_co: [Cached; 2],
@@ -1245,6 +1246,7 @@ impl FxRack {
             rev_aps: [mk_aps(0), mk_aps(REV_STEREO_SPREAD)],
             rev_pre: vec![0.0; (sr * REV_PRE_MAX_S) as usize + 8],
             rev_pre_idx: 0,
+            rev_pre_head: delay_line::TwoHeads::NEW,
             rev_hp: [0.0; 2],
             rev_lp: [0.0; 2],
             rev_co: [Cached::NEW; 2],
@@ -1330,6 +1332,7 @@ impl FxRack {
         self.pha_z = [[0.0; PHASER_MAX_POLES]; 2];
         self.pha_fb = [0.0; 2];
         self.rev_pre.fill(0.0);
+        self.rev_pre_head = delay_line::TwoHeads::NEW;
         self.rev_space.clear();
         self.rev_hp = [0.0; 2];
         self.rev_lp = [0.0; 2];
@@ -2085,16 +2088,24 @@ impl FxRack {
         let sr = self.sample_rate;
         let feedback = 0.7 + size * 0.28;
         let damp = damp * 0.6;
-        let mut input = (l + r) * 0.03;
+        let x = (l + r) * 0.03;
         let n = self.rev_pre.len();
-        self.rev_pre[self.rev_pre_idx] = input;
-        if pre_ms > 0.5 {
-            input = read_delay(
-                &self.rev_pre,
-                self.rev_pre_idx,
-                (pre_ms * 0.001 * sr).min((n - 4) as f32),
-            );
-        }
+        self.rev_pre[self.rev_pre_idx] = x;
+        let target = if pre_ms > 0.5 {
+            (pre_ms * 0.001 * sr).min((n - 4) as f32)
+        } else {
+            0.0
+        };
+        let (buf, w) = (&self.rev_pre, self.rev_pre_idx);
+        let input = self
+            .rev_pre_head
+            .read_with(target as f64, 1.0 / (DELAY_XFADE_S * sr), |d| {
+                if d > 0.0 {
+                    read_delay(buf, w, d as f32)
+                } else {
+                    x
+                }
+            });
         self.rev_pre_idx = (self.rev_pre_idx + 1) % n;
         let mut wet = [0.0_f32; 2];
         for ch in 0..2 {
@@ -2616,6 +2627,29 @@ mod tests {
                 "{sr} Hz: step {moving} while the time moves, {steady} steady"
             );
         }
+    }
+
+    #[test]
+    fn room_pre_delay_change_crossfades_its_taps() {
+        let mut rack = FxRack::new(SR);
+        let (mut steady, mut moving, mut prev) = (0.0_f32, 0.0_f32, 0.0_f32);
+        for i in 0..(2.0 * SR) as usize {
+            let t = i as f32 / SR;
+            let pre = if t < 1.0 { 100.0 } else { 237.0 };
+            let x = 0.5 * (TAU * 100.0 * t).sin();
+            let w = rack.reverb_room(x, x, 0.5, 0.5, pre)[0];
+            let step = (w - prev).abs();
+            prev = w;
+            if t > 0.5 && t < 1.0 {
+                steady = steady.max(step);
+            } else if t >= 1.0 {
+                moving = moving.max(step);
+            }
+        }
+        assert!(
+            moving < steady * 1.6,
+            "step {moving} after the pre-delay moved, {steady} steady"
+        );
     }
 
     #[test]

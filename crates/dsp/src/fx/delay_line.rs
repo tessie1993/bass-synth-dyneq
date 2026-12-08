@@ -76,6 +76,7 @@ pub struct TwoHeads {
     cur: f64,
     next: f64,
     x: f32,
+    live: bool,
 }
 
 impl TwoHeads {
@@ -83,24 +84,32 @@ impl TwoHeads {
         cur: 0.0,
         next: 0.0,
         x: 1.0,
+        live: false,
     };
 
     /// `dl` read for one sample with the delay heading for `target`; `inc` is 1 / fade length in samples.
     #[inline(always)]
     pub fn read(&mut self, dl: &DelayLine, target: f64, inc: f32) -> f32 {
-        if self.cur < 1.0 {
+        self.read_with(target, inc, |d| dl.read(d))
+    }
+
+    /// As `read`, through `at(delay)`.
+    #[inline(always)]
+    pub fn read_with(&mut self, target: f64, inc: f32, at: impl Fn(f64) -> f32) -> f32 {
+        if !self.live {
+            self.live = true;
             self.cur = target;
         }
         if self.x >= 1.0 {
             if (target - self.cur).abs() < 1e-3 {
-                return dl.read(self.cur);
+                return at(self.cur);
             }
             self.next = target;
             self.x = 0.0;
         }
         self.x = (self.x + inc).min(1.0);
         let (s, c) = (self.x * core::f32::consts::FRAC_PI_2).sin_cos();
-        let y = dl.read(self.cur) * c + dl.read(self.next) * s;
+        let y = at(self.cur) * c + at(self.next) * s;
         if self.x >= 1.0 {
             self.cur = self.next;
         }
