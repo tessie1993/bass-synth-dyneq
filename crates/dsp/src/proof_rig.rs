@@ -1,7 +1,7 @@
 //! Shared rig for the feature proof tests: a patch with every section switched on, rig variants
 //! for the modes a section can be in, a short performance and a few measurements.
 
-use crate::arp::{ArpStep, PatNote, STEP_ON};
+use crate::arp::{ArpStep, PatLaneStep, PatNote, STEP_ON};
 use crate::clip::ClipNote;
 use crate::factory_fx::FX_ON_IDS;
 use crate::modulation::{lfo_param_id, mod_slot_param_id, LfoGraph, LFO_GRAPH_BLOB_LEN};
@@ -350,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 32] = [
+pub const VARIANTS: [&str; 33] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -383,6 +383,7 @@ pub const VARIANTS: [&str; 32] = [
     "clip random slices",
     "arp step lane",
     "clip slots playing together from the rack",
+    "arp pattern under automation lanes",
 ];
 
 /// Rig a parameter belongs to, tried right after the base rig.
@@ -399,6 +400,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
         3500..=3535 => Some(30),
         1514 | 1515 => Some(31),
         5400..=5463 => Some(12),
+        5026..=5028 | 5300..=5363 => Some(32),
         _ => None,
     }
 }
@@ -407,7 +409,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
 pub fn hold_for(id: u32) -> usize {
     match id {
         3504..=3535 | 1925..=1927 | 1930 => 33_600,
-        5100..=5163 | 5200..=5263 => 42_000,
+        5100..=5163 | 5200..=5263 | 5300..=5363 => 42_000,
         _ => 0,
     }
 }
@@ -708,6 +710,17 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             }));
             assert!(e.clip_rack_write(11, &vals));
             assert!(e.clip_launch(11, true));
+        }
+        32 => {
+            // the pattern rig with every step under the three lanes: gate 30 %, odd steps at chance 0, +12 st
+            variant(e, 22);
+            for k in 0..64u32 {
+                let chance = if k % 2 == 1 { 0 } else { 100 };
+                let step = PatLaneStep {
+                    v: [Some(30), Some(chance), Some(112)],
+                };
+                e.set_param(5300 + k, step.pack());
+            }
         }
         _ => {}
     }

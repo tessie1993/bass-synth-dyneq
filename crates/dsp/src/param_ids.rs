@@ -369,6 +369,8 @@ pub mod seq {
         ARP_PAT_NOTE_BASE = 5100 => "Arp Pattern Note 1",
         ARP_PAT_LANE_BASE = 5200 => "Arp Pattern Lane 1",
         CLIP_LANE_BASE = 5400 => "Clip Macro Point 1",
+        ARP_AUTO_TARGET_BASE = 5026 => "Arp Automation Lane 1 Target",
+        ARP_AUTO_STEP_BASE = 5300 => "Arp Automation Step 1",
         CLIP_PLAY = 8 => "Pattern Play",
     }
 
@@ -378,6 +380,8 @@ pub mod seq {
         CLIP_LANE_POINTS = 64,
         CLIP_LANE_MACROS = 8,
         CLIP_LANE_VALUE_MAX = 127,
+        ARP_AUTO_LANES = 3,
+        ARP_AUTO_STEP_MAX = 200,
         SLOTS = 12,
         ARP_PAT_NOTES = 64,
         ARP_PAT_STEPS = 64,
@@ -451,6 +455,8 @@ mod tests {
         assert_eq!(seq::SLOTS as usize, crate::seqbank::SLOTS);
         assert_eq!(seq::ARP_PAT_NOTES as usize, crate::arp::PAT_NOTES);
         assert_eq!(seq::ARP_PAT_STEPS as usize, crate::arp::PAT_STEPS);
+        assert_eq!(seq::ARP_AUTO_LANES as usize, crate::arp::ARP_LANES);
+        assert_eq!(seq::ARP_AUTO_STEP_MAX, crate::arp::LANE_STEP_MAX as u32);
         assert_eq!(seq::ARP_PAT_ROW_MAX as i32, crate::arp::PAT_ROW_MAX as i32);
         assert_eq!(
             seq::ARP_PAT_ROW_SPAN as i32,

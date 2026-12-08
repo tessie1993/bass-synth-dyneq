@@ -1545,3 +1545,66 @@ fn slots_playing_together_each_drive_their_own_macro_lanes() {
     assert_eq!(e.get_param(10), 1.0, "the selected slot's lane holds MACRO 1 up");
     assert!((e.get_param(13) - 0.5).abs() < 1e-6, "slot 3 ramps MACRO 4");
 }
+
+// ---- arp automation lanes ----
+
+fn lane_step(g: Option<u8>, c: Option<u8>, p: Option<u8>) -> f32 {
+    arp::PatLaneStep { v: [g, c, p] }.pack()
+}
+
+#[test]
+fn pattern_automation_lanes_scale_gate_and_chance_and_move_pitch() {
+    let ev = [(0, 2, 1, false), (2, 2, 1, false), (4, 2, 1, false), (6, 2, 1, false)];
+    let mut e = arp_eng(arp::SHAPE_PATTERN);
+    pattern(&mut e, 4, &ev);
+    e.set_param(5300, lane_step(Some(50), None, None));
+    e.set_param(5301, lane_step(None, Some(0), None));
+    e.set_param(5302, lane_step(None, None, Some(107)));
+    e.set_param(5303, lane_step(Some(200), Some(100), Some(88)));
+    let t0 = hold(&mut e, &[A]);
+    run(&mut e, STEP * 4 - 10);
+    assert_eq!(
+        ons(&e, t0, SRC_ARP),
+        [(0, A), (STEP * 2, A + 7), (STEP * 3, A - 12)],
+        "chance 0 drops step 2; the pitch lane moves steps 3 and 4"
+    );
+    assert_eq!(
+        offs(&e, t0, SRC_ARP)[..2],
+        [(TICK, A), (STEP * 3, A + 7)],
+        "half the GATE on step 1"
+    );
+
+    e.set_param(5026, arp::LANE_TARGET_OFF as f32);
+    e.set_param(5027, arp::LANE_TARGET_OFF as f32);
+    e.set_param(5028, arp::LANE_TARGET_OFF as f32);
+    mark(&mut e);
+    run(&mut e, STEP * 4);
+    assert_eq!(
+        pitches(&e, SRC_ARP),
+        [A, A, A, A],
+        "lanes set to Off leave the pattern alone"
+    );
+}
+
+#[test]
+fn a_pattern_lane_on_a_macro_sets_it_on_each_step_with_a_value() {
+    let ev = [(0, 2, 1, false), (2, 2, 1, false), (4, 2, 1, false), (6, 2, 1, false)];
+    let mut e = arp_eng(arp::SHAPE_PATTERN);
+    pattern(&mut e, 4, &ev);
+    e.set_param(5028, (arp::LANE_TARGET_MACRO + 1) as f32);
+    e.set_param(5300, lane_step(None, None, Some(25)));
+    e.set_param(5302, lane_step(None, None, Some(80)));
+    e.set_param(11, 0.5);
+    let t0 = hold(&mut e, &[A]);
+    run(&mut e, 10);
+    assert_eq!(e.get_param(11), 0.25);
+    run(&mut e, STEP);
+    assert_eq!(e.get_param(11), 0.25, "a step without a value leaves the macro");
+    run(&mut e, STEP);
+    assert!((e.get_param(11) - 0.8).abs() < 1e-6);
+    assert_eq!(
+        ons(&e, t0, SRC_ARP),
+        every(STEP, &[A, A, A]),
+        "a lane on a macro leaves the notes alone"
+    );
+}

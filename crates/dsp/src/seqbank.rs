@@ -17,8 +17,8 @@ pub const CLIP_TRIGGER_PARAM: u32 = 1515;
 /// First of the clip's macro lane point parameters.
 pub const CLIP_LANE_BASE: u32 = 5400;
 const HISTORY_MAX: usize = 100;
-/// The third layout: clip slots carry their macro lane points; the clip TRIGGER MODE after the key, scale and
-/// preview slot.
+/// The third layout: arp slots carry the automation lanes, clip slots their macro lane points; the clip
+/// TRIGGER MODE after the key, scale and preview slot.
 const BLOB_MAGIC: &[u8; 4] = b"SQB3";
 /// The second layout: no TRIGGER MODE.
 const BLOB_MAGIC_V2: &[u8; 4] = b"SQB2";
@@ -27,9 +27,11 @@ const BLOB_MAGIC_V1: &[u8; 4] = b"SQB1";
 const ARP_V1_N: usize = 58;
 const CLIP_SET_V1_N: usize = 14;
 
+/// Arp values the second layout stored per slot.
+const ARP_V2_N: usize = 58 + 8 + crate::arp::PAT_NOTES + crate::arp::PAT_STEPS;
 /// Every arp parameter a slot holds: GATE, 1900..=1922, the step lane, then the pattern settings, its note
-/// events and its lanes.
-pub const ARP_N: usize = 58 + 8 + crate::arp::PAT_NOTES + crate::arp::PAT_STEPS;
+/// events, its velocity / strum lane, the automation lane targets and the automation steps.
+pub const ARP_N: usize = ARP_V2_N + crate::arp::ARP_LANES + crate::arp::PAT_STEPS;
 pub const ARP_IDS: [u32; ARP_N] = {
     let mut a = [0u32; ARP_N];
     a[0] = 1504;
@@ -58,6 +60,16 @@ pub const ARP_IDS: [u32; ARP_N] = {
     let mut k = 0;
     while k < crate::arp::PAT_STEPS {
         a[ARP_V1_N + 8 + crate::arp::PAT_NOTES + k] = 5200 + k as u32;
+        k += 1;
+    }
+    let mut k = 0;
+    while k < crate::arp::ARP_LANES {
+        a[ARP_V2_N + k] = 5026 + k as u32;
+        k += 1;
+    }
+    let mut k = 0;
+    while k < crate::arp::PAT_STEPS {
+        a[ARP_V2_N + crate::arp::ARP_LANES + k] = 5300 + k as u32;
         k += 1;
     }
     a
@@ -765,6 +777,22 @@ impl SeqBanks {
         self.commit();
     }
 
+    /// Automation step `step` of lane `lane` in the active arp slot (every slot under EDIT ALL) set to
+    /// `value`, or cleared. False for a lane or step out of range.
+    pub fn set_arp_lane_step(&mut self, lane: usize, step: usize, value: Option<u8>) -> bool {
+        use crate::arp::{PatLaneStep, ARP_LANES, LANE_STEP_MAX, PAT_STEPS};
+        if lane >= ARP_LANES || step >= PAT_STEPS {
+            return false;
+        }
+        let id = 5300 + step as u32;
+        let Some(at) = ARP_IDS.iter().position(|&x| x == id) else {
+            return false;
+        };
+        let mut s = PatLaneStep::unpack(self.arp.slots[self.arp.active].vals[at]);
+        s.v[lane] = value.map(|v| v.min(LANE_STEP_MAX));
+        self.edit(id, s.pack())
+    }
+
     // ---- macro lanes of the active clip ----
 
     /// Replaces macro lane `lane` of the active clip with (tick, value) points; false when they do not fit.
@@ -976,13 +1004,20 @@ impl Rd<'_> {
 
 fn get_arp(r: &mut Rd) -> Option<ArpSlot> {
     let name = r.str()?;
-    let vals = if r.ver == 1 {
-        let old: [f32; ARP_V1_N] = r.f32s()?;
-        let mut vals = ArpSlot::default().vals;
-        vals[..ARP_V1_N].copy_from_slice(&old);
-        vals
-    } else {
-        r.f32s()?
+    let vals = match r.ver {
+        1 => {
+            let old: [f32; ARP_V1_N] = r.f32s()?;
+            let mut vals = ArpSlot::default().vals;
+            vals[..ARP_V1_N].copy_from_slice(&old);
+            vals
+        }
+        2 => {
+            let old: [f32; ARP_V2_N] = r.f32s()?;
+            let mut vals = ArpSlot::default().vals;
+            vals[..ARP_V2_N].copy_from_slice(&old);
+            vals
+        }
+        _ => r.f32s()?,
     };
     Some(ArpSlot { name, vals })
 }
@@ -1130,6 +1165,22 @@ mod tests {
     }
 
     #[test]
+    fn arp_lane_steps_edit_one_lane_of_the_step() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_ARP, 1);
+        assert!(b.set_arp_lane_step(0, 5, Some(40)));
+        assert!(b.set_arp_lane_step(2, 5, Some(112)));
+        assert!(b.set_arp_lane_step(0, 5, None));
+        assert!(!b.set_arp_lane_step(3, 5, Some(1)));
+        assert!(!b.set_arp_lane_step(0, 64, Some(1)));
+        let at = ARP_IDS.iter().position(|&x| x == 5305).unwrap();
+        let s = crate::arp::PatLaneStep::unpack(b.arp.slots[1].vals[at]);
+        assert_eq!(s.v, [None, None, Some(112)]);
+        assert_eq!(b.arp.slots[0].vals[at], 0.0);
+        assert!(b.arp.modified);
+    }
+
+    #[test]
     fn edit_all_writes_every_slot() {
         let mut b = SeqBanks::default();
         assert!(b.edit(1932, 5.0));
@@ -1274,9 +1325,13 @@ mod tests {
         w
     }
 
-    /// The second layout, written the way it was before clip slots held macro lanes and the clip TRIGGER
-    /// MODE was stored.
+    /// The second layout, written the way it was before arp slots held the automation lanes, clip slots the
+    /// macro lanes, and the clip TRIGGER MODE was stored.
     fn v2_blob(b: &SeqBanks) -> Vec<u8> {
+        fn arp(w: &mut Vec<u8>, s: &ArpSlot) {
+            put_str(w, &s.name);
+            put_f32s(w, &s.vals[..ARP_V2_N]);
+        }
         fn clip(w: &mut Vec<u8>, s: &ClipSlot) {
             put_str(w, &s.name);
             put_str(w, &s.genre);
@@ -1288,9 +1343,9 @@ mod tests {
             }
         }
         let mut w = b"SQB2".to_vec();
-        put_bank(&mut w, &b.arp, put_arp);
+        put_bank(&mut w, &b.arp, arp);
         put_bank(&mut w, &b.clip, clip);
-        put_list(&mut w, &b.user_arp, put_arp);
+        put_list(&mut w, &b.user_arp, arp);
         put_list(&mut w, &b.user_clip, clip);
         put_u16(&mut w, b.user_clips.len() as u16);
         for c in &b.user_clips {
@@ -1303,6 +1358,10 @@ mod tests {
     #[test]
     fn second_layout_blobs_load_with_trigger_mode_mono() {
         let mut b = SeqBanks::default();
+        b.select(KIND_ARP, 6);
+        b.edit(1906, -7.0);
+        b.edit(5110, crate::arp::PatNote::new(4, 2, 3, true).pack());
+        b.save_user(KIND_ARP, "Old Arps");
         b.select(KIND_CLIP, 3);
         b.edit(1932, 5.0);
         b.live_notes(&[note(0, 30), note(6, 34)]);
@@ -1319,6 +1378,11 @@ mod tests {
         assert_eq!(c.user_clips, b.user_clips);
         assert_eq!((c.clip_key, c.clip_scale, c.preview), (2, b.clip_scale, 5));
         assert_eq!(c.clip_trigger, 0, "TRIGGER MODE at its default");
+        assert_eq!(c.user_arp, b.user_arp);
+        let at = |id: u32| ARP_IDS.iter().position(|&x| x == id).unwrap();
+        assert_eq!(c.arp.slots[6].vals[at(1906)], -7.0);
+        assert_eq!(c.arp.slots[6].vals[at(5026)], crate::arp::LANE_TARGET_GATE as f32);
+        assert_eq!(c.arp.slots[6].vals[at(5363)], 0.0, "automation steps empty");
         assert!(SeqBanks::from_blob(&old[..old.len() - 1]).is_none());
     }
 

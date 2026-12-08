@@ -154,6 +154,57 @@ impl PatAuto {
     }
 }
 
+/// Automation lanes under the pattern; each drives the target it is set to, one value per 16th.
+pub const ARP_LANES: usize = 3;
+pub const LANE_TARGET_OFF: u8 = 0;
+/// Step value: percent of GATE, 0..=200.
+pub const LANE_TARGET_GATE: u8 = 1;
+/// Step value: percent of CHANCE, 0..=100.
+pub const LANE_TARGET_CHANCE: u8 = 2;
+/// Step value: 100 + semitones, 76..=124.
+pub const LANE_TARGET_PITCH: u8 = 3;
+/// MACRO 1..8 follow; step value: percent of the macro's travel, 0..=100.
+pub const LANE_TARGET_MACRO: u8 = 4;
+pub const LANE_TARGETS: u8 = LANE_TARGET_MACRO + 8;
+pub const LANE_TARGET_DEFAULTS: [u8; ARP_LANES] = [LANE_TARGET_GATE, LANE_TARGET_CHANCE, LANE_TARGET_PITCH];
+pub const LANE_STEP_MAX: u8 = 200;
+/// Largest packed automation step: every lane at `LANE_STEP_MAX`.
+pub const PAT_LANES_MAX: f32 = 13_224_393.0;
+
+/// One 16th of the automation lanes: a value per lane, or none (the lane leaves the step to the knob).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PatLaneStep {
+    pub v: [Option<u8>; ARP_LANES],
+}
+
+impl PatLaneStep {
+    /// Lane k's value + 1 in byte k, 0 for none; below 2^24, exact in an f32.
+    pub fn pack(&self) -> f32 {
+        let mut x = 0u32;
+        for (k, v) in self.v.iter().enumerate() {
+            if let Some(v) = *v {
+                x |= (v.min(LANE_STEP_MAX) as u32 + 1) << (8 * k);
+            }
+        }
+        x as f32
+    }
+
+    pub fn unpack(v: f32) -> Self {
+        let mut s = Self::default();
+        if !(v >= 0.0) || v > PAT_LANES_MAX {
+            return s;
+        }
+        let x = v as u32;
+        for (k, o) in s.v.iter_mut().enumerate() {
+            let b = (x >> (8 * k)) & 255;
+            if b > 0 {
+                *o = Some((b - 1).min(LANE_STEP_MAX as u32) as u8);
+            }
+        }
+        s
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ArpPattern {
     /// Pattern length in 16ths (1..=64).
@@ -172,6 +223,8 @@ pub struct ArpPattern {
     pub accent: f32,
     pub notes: [PatNote; PAT_NOTES],
     pub auto: [PatAuto; PAT_STEPS],
+    pub lane_target: [u8; ARP_LANES],
+    pub lanes: [PatLaneStep; PAT_STEPS],
 }
 
 impl Default for ArpPattern {
@@ -191,11 +244,21 @@ impl Default for ArpPattern {
             accent: 0.5,
             notes,
             auto: [PatAuto::default(); PAT_STEPS],
+            lane_target: LANE_TARGET_DEFAULTS,
+            lanes: [PatLaneStep::default(); PAT_STEPS],
         }
     }
 }
 
 impl ArpPattern {
+    /// Value the automation lanes give `target` on 16th `step`: the first lane set to it with a value there.
+    pub fn lane_value(&self, step: usize, target: u8) -> Option<u8> {
+        let s = self.lanes[step.min(PAT_STEPS - 1)];
+        (0..ARP_LANES)
+            .filter(|&k| self.lane_target[k] == target)
+            .find_map(|k| s.v[k])
+    }
+
     /// Held note (index into the sorted held notes) and semitone offset step `k` (0 = lowest) plays with
     /// `n` notes held, or None when WRAP mutes it.
     pub fn resolve(&self, k: i32, n: usize) -> Option<(usize, i32)> {
@@ -457,6 +520,9 @@ pub struct ArpOut {
     pub n_off: usize,
     pub ons: [(u8, f32); ARP_POLY],
     pub n_on: usize,
+    /// Macros the pattern's automation lanes set on this tick (bit per MACRO) and their values.
+    pub macro_mask: u8,
+    pub macros: [f32; crate::clip::LANE_MACROS],
 }
 
 impl Default for ArpOut {
@@ -466,6 +532,8 @@ impl Default for ArpOut {
             n_off: 0,
             ons: [(0, 0.0); ARP_POLY],
             n_on: 0,
+            macro_mask: 0,
+            macros: [0.0; crate::clip::LANE_MACROS],
         }
     }
 }
@@ -783,6 +851,7 @@ impl Arp {
     pub fn tick(&mut self, p: &ArpParams, bpm: f32, sr: f32, song_beats: Option<f64>, rng: &mut Rng, out: &mut ArpOut) {
         out.n_off = 0;
         out.n_on = 0;
+        out.macro_mask = 0;
         if self.fresh != [0, 0] {
             self.fresh_age += 1;
             if self.fresh_age as f32 > NEW_NOTE_WINDOW_S * sr {
@@ -1067,6 +1136,7 @@ impl Arp {
             let finished = self.pat_done || (p.repeats > 0 && pass >= p.repeats as usize * lt);
             let hold = mode == crate::clip::MODE_STATIC;
             let t = if hold { 0 } else { self.pat_ph.tick };
+            let step = ((t / 2).max(0) as usize).min(PAT_STEPS - 1);
             let has_notes = !finished
                 && (!hold || self.pat_ph.played_ticks == 0)
                 && p.pat
@@ -1074,7 +1144,14 @@ impl Arp {
                     .iter()
                     .any(|e| e.len > 0 && e.start as i32 == t && (e.start as i32) < len_t);
             if !finished {
-                let chance = p.chance.clamp(0.0, 1.0);
+                if t % 2 == 0 && (!hold || self.pat_ph.played_ticks == 0) {
+                    pattern_macros(p, step, out);
+                }
+                let lane_k = p
+                    .pat
+                    .lane_value(step, LANE_TARGET_CHANCE)
+                    .map_or(1.0, |v| v.min(100) as f32 / 100.0);
+                let chance = (p.chance * lane_k).clamp(0.0, 1.0);
                 let play = !has_notes || chance >= 1.0 || rng.next_f32() < chance;
                 if play || !p.chance_pre {
                     if self.cur_pass != Some(pass) {
@@ -1111,7 +1188,16 @@ impl Arp {
         } else {
             (self.cur_trans, self.cur_trans + 1)
         };
-        let auto = p.pat.auto[((t / 2).max(0) as usize).min(PAT_STEPS - 1)];
+        let step = ((t / 2).max(0) as usize).min(PAT_STEPS - 1);
+        let auto = p.pat.auto[step];
+        let gate_k = p
+            .pat
+            .lane_value(step, LANE_TARGET_GATE)
+            .map_or(1.0, |v| v as f32 / 100.0);
+        let lane_semis = p
+            .pat
+            .lane_value(step, LANE_TARGET_PITCH)
+            .map_or(0, |v| v.clamp(76, 124) as i32 - 100);
         let any_fresh = self.fresh != [0, 0];
         let vel_k = (1.0 - p.vel_decay.clamp(0.0, 1.0)).powi(self.vel_step as i32);
         let mut batch = [(0u8, 0.0_f32, 0.0_f32); ARP_POLY];
@@ -1146,10 +1232,10 @@ impl Arp {
                 let gate = if hold {
                     f32::INFINITY
                 } else {
-                    (ev.len as f32 * tick_samples * p.gate.clamp(0.01, 2.0)).max(1.0)
+                    (ev.len as f32 * tick_samples * p.gate.clamp(0.01, 2.0) * gate_k).max(1.0)
                 };
                 for ti in t0..t1 {
-                    let note = (base_note as i32 + semis + ti as i32 * p.shift as i32).clamp(0, 127) as u8;
+                    let note = (base_note as i32 + semis + lane_semis + ti as i32 * p.shift as i32).clamp(0, 127) as u8;
                     if nb < ARP_POLY && !batch[..nb].iter().any(|b| b.0 == note) {
                         batch[nb] = (note, vel, gate);
                         nb += 1;
@@ -1176,11 +1262,38 @@ impl Arp {
     }
 }
 
+/// Macro values the automation lanes hold on 16th `step`.
+fn pattern_macros(p: &ArpParams, step: usize, out: &mut ArpOut) {
+    for m in 0..crate::clip::LANE_MACROS {
+        if let Some(v) = p.pat.lane_value(step, LANE_TARGET_MACRO + m as u8) {
+            out.macro_mask |= 1u8 << m;
+            out.macros[m] = v.min(100) as f32 / 100.0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SR: f32 = 48_000.0;
+
+    #[test]
+    fn lane_steps_pack_exactly() {
+        let full = PatLaneStep { v: [Some(200); 3] };
+        for s in [
+            PatLaneStep::default(),
+            PatLaneStep {
+                v: [Some(0), None, Some(124)],
+            },
+            full,
+        ] {
+            assert_eq!(PatLaneStep::unpack(s.pack()), s);
+        }
+        assert_eq!(full.pack(), PAT_LANES_MAX);
+        assert_eq!(PatLaneStep::unpack(-1.0), PatLaneStep::default());
+        assert_eq!(PatLaneStep::unpack(PAT_LANES_MAX + 1.0), PatLaneStep::default());
+    }
 
     fn run(arp: &mut Arp, p: &ArpParams, samples: usize) -> (Vec<(usize, u8, f32)>, Vec<(usize, u8)>) {
         let mut rng = Rng::new(7);

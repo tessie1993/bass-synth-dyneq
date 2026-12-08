@@ -2237,6 +2237,7 @@ impl BassSynthEngine {
                     self.trigger_note_on(n, vel);
                     self.arp_last_note = n as i32;
                 }
+                self.lane_macros(arp_out.macro_mask, &arp_out.macros);
             }
 
             if knobs_live {
@@ -3862,6 +3863,11 @@ impl BassSynthEngine {
             5021 => self.arp_params.vel_hi = v.round().clamp(1.0, 127.0) as u8,
             5100..=5163 => self.arp_params.pat.notes[(id - 5100) as usize] = arp::PatNote::unpack(v),
             5200..=5263 => self.arp_params.pat.auto[(id - 5200) as usize] = arp::PatAuto::unpack(v),
+            5026..=5028 => {
+                self.arp_params.pat.lane_target[(id - 5026) as usize] =
+                    (v.max(0.0).round() as u8).min(arp::LANE_TARGETS - 1)
+            }
+            5300..=5363 => self.arp_params.pat.lanes[(id - 5300) as usize] = arp::PatLaneStep::unpack(v),
             3500 => self.arp_params.lane.on = v >= 0.5,
             3700..=3702 => self.osc_coarse_st[(id - 3700) as usize] = v.clamp(-64.0, 64.0),
             3501 => self.arp_params.lane.len = v.round().clamp(1.0, arp::LANE_MAX as f32) as u8,
@@ -4420,6 +4426,8 @@ impl BassSynthEngine {
             5021 => self.arp_params.vel_hi as f32,
             5100..=5163 => self.arp_params.pat.notes[(id - 5100) as usize].pack(),
             5200..=5263 => self.arp_params.pat.auto[(id - 5200) as usize].pack(),
+            5026..=5028 => self.arp_params.pat.lane_target[(id - 5026) as usize] as f32,
+            5300..=5363 => self.arp_params.pat.lanes[(id - 5300) as usize].pack(),
             3500 => self.arp_params.lane.on as u8 as f32,
             3700..=3702 => self.osc_coarse_st[(id - 3700) as usize],
             3501 => self.arp_params.lane.len as f32,

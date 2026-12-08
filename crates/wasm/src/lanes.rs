@@ -2,8 +2,12 @@
 //! Edits go to the active slot in the banks; the page applies the slot to the engine afterwards.
 
 use crate::clips::SeqHost;
+use bass_synth_dsp::arp::{
+    PatLaneStep, LANE_TARGETS, LANE_TARGET_CHANCE, LANE_TARGET_GATE, LANE_TARGET_MACRO, LANE_TARGET_OFF,
+    LANE_TARGET_PITCH, PAT_STEPS,
+};
 use bass_synth_dsp::clip::{lane_value, LanePoint, LANE_VALUE_MAX};
-use bass_synth_dsp::seqbank::SLOTS;
+use bass_synth_dsp::seqbank::{ARP_IDS, SLOTS};
 
 fn slot_of(slot: u32) -> usize {
     (slot as usize).min(SLOTS - 1)
@@ -79,6 +83,62 @@ pub unsafe extern "C" fn seq_clip_lane_curve(h: *mut SeqHost, slot: u32, lane: u
     h.put_nums(vals)
 }
 
+/// Readout of an arp automation step value `v` on a lane set to `target`.
+pub(crate) fn arp_lane_text(target: u8, v: u8) -> String {
+    match target {
+        LANE_TARGET_OFF => "-".to_string(),
+        LANE_TARGET_GATE => format!("{v}%"),
+        LANE_TARGET_CHANCE => format!("{}%", v.min(100)),
+        LANE_TARGET_PITCH => {
+            let st = v.clamp(76, 124) as i32 - 100;
+            if st > 0 {
+                format!("+{st} st")
+            } else {
+                format!("{st} st")
+            }
+        }
+        t if (LANE_TARGET_MACRO..LANE_TARGETS).contains(&t) => format!("{}%", v.min(100)),
+        _ => "-".to_string(),
+    }
+}
+
+/// Automation lane `lane` of arp slot `slot`: one value per 16th of the 64 steps into nums, -1 where the lane
+/// has none. Returns 64.
+#[no_mangle]
+pub unsafe extern "C" fn seq_arp_lane_steps(h: *mut SeqHost, slot: u32, lane: u32) -> u32 {
+    let h = &mut *h;
+    let s = &h.banks.arp.slots[slot_of(slot)];
+    let lane = lane as usize;
+    let vals: Vec<f64> = (0..PAT_STEPS as u32)
+        .map(|k| {
+            let v = ARP_IDS.iter().position(|&x| x == 5300 + k).map_or(0.0, |at| s.vals[at]);
+            PatLaneStep::unpack(v)
+                .v
+                .get(lane)
+                .copied()
+                .flatten()
+                .map_or(-1.0, |x| x as f64)
+        })
+        .collect();
+    h.put_nums(vals)
+}
+
+/// Sets automation step `step` of lane `lane` in the active arp slot to `value` (0..200), or clears it for a
+/// negative value. Returns 0 for a lane or step out of range. Apply the arp slot afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn seq_arp_lane_step_set(h: *mut SeqHost, lane: u32, step: u32, value: f32) -> u32 {
+    let h = &mut *h;
+    let v = (value >= 0.0).then(|| value.round().min(255.0) as u8);
+    h.banks.set_arp_lane_step(lane as usize, step as usize, v) as u32
+}
+
+/// Readout of automation value `v` on a lane set to `target` ("60%", "+7 st").
+#[no_mangle]
+pub unsafe extern "C" fn seq_arp_lane_value_text(h: *mut SeqHost, target: u32, v: f32) -> u32 {
+    let h = &mut *h;
+    h.put_text(&arp_lane_text(target.min(255) as u8, v.round().clamp(0.0, 255.0) as u8))
+}
+
 /// Readout of lane point value `v` (0..127).
 #[no_mangle]
 pub unsafe extern "C" fn seq_clip_lane_value_text(h: *mut SeqHost, v: f32) -> u32 {
@@ -125,6 +185,19 @@ mod tests {
                 .map(|q| q[1] as f32);
             assert_eq!(lane0, Some(LanePoint::new(0, 2, 0).pack()));
             assert_eq!(lane_value_text(63.5), "50%");
+            assert_eq!(seq_arp_lane_step_set(h, 2, 3, 107.0), 1);
+            assert_eq!(seq_arp_lane_steps(h, 0, 2), PAT_STEPS as u32);
+            let hs = &*h;
+            assert_eq!(hs.nums[..5], [-1.0, -1.0, -1.0, 107.0, -1.0]);
+            assert_eq!(seq_arp_lane_step_set(h, 2, 3, -1.0), 1);
+            seq_arp_lane_steps(h, 0, 2);
+            let hs = &*h;
+            assert_eq!(hs.nums[3], -1.0);
+            assert_eq!(arp_lane_text(LANE_TARGET_PITCH, 107), "+7 st");
+            assert_eq!(arp_lane_text(LANE_TARGET_PITCH, 0), "-24 st");
+            assert_eq!(arp_lane_text(LANE_TARGET_GATE, 150), "150%");
+            assert_eq!(arp_lane_text(LANE_TARGET_MACRO + 2, 140), "100%");
+            assert_eq!(arp_lane_text(LANE_TARGET_OFF, 10), "-");
             seq_host_destroy(h);
         }
     }

@@ -5,7 +5,7 @@ use crate::BassSynthEngine;
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 47] = [
+const PARAM_RANGES: [(u32, u32); 49] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -52,6 +52,8 @@ const PARAM_RANGES: [(u32, u32); 47] = [
     (5010, 5021),
     (5100, 5163),
     (5200, 5263),
+    (5026, 5028),
+    (5300, 5363),
     (5400, 5463),
     (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
 ];
