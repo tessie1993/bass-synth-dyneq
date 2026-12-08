@@ -32,6 +32,8 @@ import {
 } from './params.js';
 import { openSheet, makeCollapsible, mountCardsWhenPhone, hscrollStrip } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
+import { mountCurveEditor } from './ui-curve-edit.js';
+import { CURVE_FIELD } from './web-audio.js';
 
 const PG_ROUTE_BOTH = 2;
 
@@ -956,7 +958,8 @@ function pgMountSlider(ctx, parent, id, opts) {
   return el;
 }
 
-// Curve thumbnail (samples from the Rust engine): drag up / down to bend, double-tap for linear. Grey = linear (bypassed).
+// Curve thumbnail (samples from the Rust engine): drag up / down to bend, double-tap opens the curve editor. Grey =
+// linear (bypassed).
 function pgMountCurve(ctx, parent, id, label, slot, aux) {
   const { host, registerSync } = ctx;
   const el = pgEl('div', 'pg-curve');
@@ -965,7 +968,7 @@ function pgMountCurve(ctx, parent, id, label, slot, aux) {
   el.setAttribute('aria-label', label);
   el.setAttribute('aria-valuemin', '-1');
   el.setAttribute('aria-valuemax', '1');
-  el.title = `${label}: drag up or down, double-tap for linear`;
+  el.title = `${label}: drag up or down, double-tap to edit the curve`;
   el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   const path = el.querySelector('path');
   parent.appendChild(el);
@@ -993,7 +996,7 @@ function pgMountCurve(ctx, parent, id, label, slot, aux) {
     if (now - lastTap < 300) {
       lastTap = 0;
       drag = null;
-      host.setParam(id, 0, true);
+      pgOpenCurveEditor(ctx, slot, aux, id);
       return;
     }
     lastTap = now;
@@ -1029,6 +1032,106 @@ function pgMountCurve(ctx, parent, id, label, slot, aux) {
   registerSync(id, render);
   render();
   return render;
+}
+
+// Custom curve editor of matrix row `slot` (aux: its aux curve): points, RISE / FALL slew, LINK and, for the
+// source curve, DELAY. The Rust engine edits the curve and draws it (crates/dsp/src/curve_edit.rs).
+let pgCurveOverlay = null;
+function pgOpenCurveEditor(ctx, slot, aux, crvId) {
+  const { host } = ctx;
+  if (pgCurveOverlay) pgCurveOverlay.close();
+  const target = host.curveTargetOfRow(slot, aux);
+  const ov = pgEl('div', 's2-overlay');
+  const box = pgEl('div', 's2-overlay-box pg-curve-box');
+  const head = pgEl('div', 's2-panel-head');
+  head.appendChild(pgEl('span', 's2-panel-title', `MATRIX ${slot + 1} · ${aux ? 'AUX' : 'SOURCE'} CURVE`));
+  box.appendChild(head);
+  const editor = mountCurveEditor(box, host, target, { label: 'Custom curve: double-click adds or removes a point, drag a point or the middle of a segment, Alt bends every segment' });
+  const fields = pgEl('div', 'pg-curve-fields');
+  box.appendChild(fields);
+  const syncers = [];
+  const toggle = (field, text, title) => {
+    const b = pgEl('button', 's2-toggle is-cyan', text);
+    b.type = 'button';
+    b.title = title;
+    b.addEventListener('click', () => {
+      const f = host.curveFields(target);
+      host.curveFieldSet(target, field, f.length && f[2 * field] >= 0.5 ? 0 : 1, true);
+    });
+    fields.appendChild(b);
+    syncers.push((f) => {
+      const on = !!f.length && f[2 * field] >= 0.5;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  };
+  const knob = (field, text) => {
+    const w = pgEl('label', 'pg-curve-field');
+    w.appendChild(pgEl('span', 's2-micro-lbl', text));
+    const r = pgEl('input');
+    r.type = 'range';
+    r.min = '0';
+    r.max = '1';
+    r.step = 'any';
+    r.setAttribute('aria-label', text);
+    const out = pgEl('span', 'pg-curve-val');
+    r.addEventListener('pointerdown', () => host.curveFieldMark());
+    r.addEventListener('keydown', () => host.curveFieldMark());
+    r.addEventListener('input', () => host.curveFieldSet(target, field, Number(r.value), 'mark'));
+    w.appendChild(r);
+    w.appendChild(out);
+    fields.appendChild(w);
+    syncers.push((f) => {
+      if (f.length && document.activeElement !== r) r.value = String(f[2 * field + 1]);
+      out.textContent = host.curveFieldText(target, field);
+    });
+  };
+  toggle(CURVE_FIELD.on, 'CURVE ON', 'Play the drawn curve instead of the CRV bend');
+  knob(CURVE_FIELD.rise, 'RISE');
+  knob(CURVE_FIELD.fall, 'FALL');
+  toggle(CURVE_FIELD.link, 'LINK', 'FALL follows RISE');
+  if (!aux) {
+    knob(CURVE_FIELD.delay, 'DELAY');
+    toggle(CURVE_FIELD.sync, 'BPM', 'DELAY in beats');
+  }
+  const btns = pgEl('div', 'pg-curve-btns');
+  const btn = (text, title, fn) => {
+    const b = pgEl('button', 's2-toggle', text);
+    b.type = 'button';
+    b.title = title;
+    b.addEventListener('click', fn);
+    btns.appendChild(b);
+    return b;
+  };
+  btn('INIT GRAPH', 'Back to the straight diagonal', () => editor.init());
+  btn('LINEAR CRV', 'Reset the CRV bend to linear', () => host.setParam(crvId, 0, true));
+  const sync = () => {
+    const f = host.curveFields(target);
+    syncers.forEach((fn) => fn(f));
+  };
+  let unsub = () => {};
+  const close = () => {
+    unsub();
+    editor.destroy();
+    ov.remove();
+    pgCurveOverlay = null;
+  };
+  const done = btn('DONE', 'Close the curve editor', close);
+  done.classList.add('s2-map-done');
+  box.appendChild(btns);
+  ov.appendChild(box);
+  ov.addEventListener('click', (e) => {
+    if (e.target === ov) close();
+  });
+  ov.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') close();
+  });
+  document.body.appendChild(ov);
+  unsub = host.on('view', sync);
+  pgCurveOverlay = { close };
+  sync();
+  editor.draw();
+  done.focus();
 }
 
 export function buildMatrixPage(ctx) {
@@ -1380,5 +1483,10 @@ export function buildMatrixPage(ctx) {
       if (r.row.style.display !== 'none') r.draw();
     });
   });
-  return { el: card, sync: syncRows, reveal };
+  // The control menu's Edit Curve: the row opens and its source curve editor with it
+  function editCurve(s) {
+    reveal(s);
+    pgOpenCurveEditor(ctx, s, false, slotIds(s)[6]);
+  }
+  return { el: card, sync: syncRows, reveal, editCurve };
 }

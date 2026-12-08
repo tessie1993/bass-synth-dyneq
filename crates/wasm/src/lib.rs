@@ -9,6 +9,7 @@
 mod assets;
 mod clips;
 mod conv;
+mod curves;
 mod device_store;
 mod env;
 mod formats;

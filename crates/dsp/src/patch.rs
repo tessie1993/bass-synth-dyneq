@@ -1,5 +1,5 @@
 //! Text patch format owned by the engine: the `BSP8` header, then one `id=value` line per parameter,
-//! LFO graph (`L`), matrix curve (`M`) and asset (`A`, see `asset_ref`) lines.
+//! LFO graph (`L`), matrix curve (`M`), key curve (`K`) and asset (`A`, see `asset_ref`) lines.
 
 use crate::BassSynthEngine;
 
@@ -96,6 +96,7 @@ impl BassSynthEngine {
                 }
             }
         }
+        self.key_curves.write_lines(&mut out);
         self.write_asset_lines(&mut out);
         out
     }
@@ -147,6 +148,10 @@ impl BassSynthEngine {
             }
             if let Some(slot) = k.trim().strip_prefix(crate::asset_ref::LINE_PREFIX) {
                 asset_lines.push((slot.to_string(), v.to_string()));
+                continue;
+            }
+            if let Some(kc) = k.trim().strip_prefix('K') {
+                self.key_curves.read_line(kc, v);
                 continue;
             }
             if let Some(m) = k.trim().strip_prefix('M') {

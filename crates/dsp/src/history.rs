@@ -8,7 +8,9 @@ use std::sync::{Arc, OnceLock};
 
 pub const MAX_UNDO: usize = 50;
 pub const SLOT_COUNT: usize = 8;
-const GRAPH_COUNT: usize = NUM_LFOS + 2 * NUM_MOD_SLOTS;
+/// LFO graphs, matrix row curves, then the key curves.
+const GRAPH_COUNT: usize = NUM_LFOS + 2 * NUM_MOD_SLOTS + crate::key_curves::KEY_BLOBS;
+const KEY_AT: usize = NUM_LFOS + 2 * NUM_MOD_SLOTS;
 const SCRATCH: usize = 512;
 const BLOB_MAGIC: f32 = 18516.0;
 const PRESET_MAX: usize = 65_535;
@@ -39,6 +41,7 @@ impl Snapshot {
                 .map(|k| {
                     let n = match k.checked_sub(NUM_LFOS) {
                         None => engine.lfo_graph_blob(k, &mut buf),
+                        Some(_) if k >= KEY_AT => engine.key_curves.write_blob(k - KEY_AT, &mut buf),
                         Some(c) => engine.mod_curve_blob(c >> 1, c & 1 == 1, &mut buf),
                     };
                     buf[..n].to_vec()
@@ -58,6 +61,10 @@ impl Snapshot {
         for (k, blob) in graphs.iter().enumerate() {
             match k.checked_sub(NUM_LFOS) {
                 None => engine.set_lfo_graph_blob(k, blob),
+                Some(_) if k >= KEY_AT => {
+                    engine.key_curves.read_blob(k - KEY_AT, blob);
+                    true
+                }
                 Some(c) => engine.set_mod_curve_blob(c >> 1, c & 1 == 1, blob),
             };
         }

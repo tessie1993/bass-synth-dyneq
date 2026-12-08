@@ -67,6 +67,8 @@ import {
 } from './params.js';
 import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
+import { mountCurveEditor } from './ui-curve-edit.js';
+import { CURVE_TARGET } from './web-audio.js';
 import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
 import { mountClipUi } from './ui-clip.js';
@@ -875,10 +877,10 @@ export function mountSynthUi(container, host) {
           menu.scrollTop = 0;
           rerender();
         }, { sub: true, disabled: sel < 0 });
-        popItem(menu, 'Edit Curve' + selName, () => {
+        popItem(menu, 'Edit Custom Curve' + selName, () => {
           closeKnobMenu();
           setSubTab('matrix');
-          matrixPage.reveal(sel);
+          matrixPage.editCurve(sel);
         }, { disabled: sel < 0 });
         popSep(menu);
         const selByp = sel >= 0 && host.getParam(matrixParam(sel, 4)) >= 0.5;
@@ -2335,8 +2337,64 @@ export function mountSynthUi(container, host) {
   noteGlideBtn.title = 'NOTE mod source follows the portamento instead of jumping to the new note';
   voiceBody.appendChild(noteGlideBtn);
   voiceCard.appendChild(voiceBody);
+  voiceCard.appendChild(mountKeyCurves());
   modRow.appendChild(voiceCard);
   drawLfoCanvas();
+
+  // VELO / NOTE response curves: the Rust engine edits and draws them (crates/dsp/src/key_curves.rs)
+  function mountKeyCurves() {
+    const box = document.createElement('div');
+    box.className = 's2-keycurve';
+    const bar = document.createElement('div');
+    bar.className = 's2-keycurve-bar';
+    box.appendChild(bar);
+    const tabs = [['VELO', CURVE_TARGET.velo, 'Velocity response'], ['NOTE', CURVE_TARGET.note, 'Note number response']].map(([text, t, title]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle is-cyan s2-keycurve-tab';
+      b.textContent = text;
+      b.title = title;
+      b.addEventListener('click', () => {
+        editor.setTarget(t);
+        sync();
+      });
+      bar.appendChild(b);
+      return [b, t];
+    });
+    const editor = mountCurveEditor(box, host, CURVE_TARGET.velo, { label: 'Response curve: double-click adds or removes a point, drag a point or the middle of a segment, Alt bends every segment' });
+    const tools = document.createElement('div');
+    tools.className = 's2-keycurve-bar';
+    box.appendChild(tools);
+    const initBtn = document.createElement('button');
+    initBtn.type = 'button';
+    initBtn.className = 's2-toggle';
+    initBtn.textContent = 'INIT GRAPH';
+    initBtn.title = 'Back to the straight diagonal';
+    initBtn.addEventListener('click', () => editor.init());
+    tools.appendChild(initBtn);
+    const legBtn = document.createElement('button');
+    legBtn.type = 'button';
+    legBtn.className = 's2-toggle is-cyan';
+    legBtn.textContent = 'VELO LEGATO';
+    legBtn.title = 'On overlapping mono notes the VELO source glides to the new velocity over the PORTA time';
+    legBtn.addEventListener('click', () => host.setVeloLegato(!host.veloLegato()));
+    tools.appendChild(legBtn);
+    function sync() {
+      tabs.forEach(([b, t]) => {
+        const on = editor.target() === t;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      const on = host.veloLegato();
+      legBtn.classList.toggle('is-active', on);
+      legBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      legBtn.hidden = editor.target() !== CURVE_TARGET.velo;
+    }
+    host.on('view', sync);
+    host.on('refresh', sync);
+    sync();
+    return box;
+  }
 
   // --- FFT / HARMONIC WAVETABLE EDITOR ---
   const FFT_BINS = 32;

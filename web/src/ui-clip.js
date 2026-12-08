@@ -1039,14 +1039,7 @@ export function mountClipUi(ctx) {
 
   function launchClip(i) {
     host.ensureRunning().catch(() => {});
-    const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
-    if (playing && i === active(SEQ_CLIP)) {
-      host.setParam(SEQ_ID.CLIP_PLAY, 0, true);
-      return;
-    }
-    if (i !== active(SEQ_CLIP)) pushClip(i, true);
-    if (gp(SEQ_ID.CLIP_ON) < 0.5) host.setParam(SEQ_ID.CLIP_ON, 1, false);
-    if (!playing) host.setParam(SEQ_ID.CLIP_PLAY, 1, false);
+    host.clipSlotPlay(i);
   }
   const clipOps = rail.ops;
   op(clipOps, 'RENAME', 'Rename this clip', () => {
@@ -1164,22 +1157,27 @@ export function mountClipUi(ctx) {
     clipEditAll.setAttribute('aria-pressed', all ? 'true' : 'false');
     const playing = gp(SEQ_ID.CLIP_PLAY) >= 0.5;
     const a = active(SEQ_CLIP);
+    const tele = host.getTelemetry();
+    slotMask = tele ? tele[TELE.clipSlots] : 0;
+    const runs = host.seqNumsOut(sq('seq_rail_playing', SEQ_CLIP, playing ? 1 : 0, slotMask));
     rail.slots.forEach((sl, i) => {
       const name = slotName(SEQ_CLIP, i);
       sl.name.textContent = name || `Clip ${i + 1}`;
       sl.el.classList.toggle('is-unnamed', !name);
       const empty = !drawSlotPreview(sl.prev, i);
       sl.el.classList.toggle('is-empty', empty);
-      sl.el.dataset.state = i === a && playing ? 'playing' : empty ? 'empty' : 'loaded';
+      sl.el.dataset.state = runs[i] > 0 ? 'playing' : empty ? 'empty' : 'loaded';
     });
-    rail.mark(a, playing);
+    rail.mark(a, runs);
     roll.draw();
   }
+  let slotMask = 0;
   reg(SEQ_ID.CLIP_PLAY, syncClipBank);
   reg(SEQ_ID.CLIP_LENGTH, () => roll.draw());
   function renderFrame(t) {
     if (!t || t.length <= TELE.clipPos) return;
     const pos = t[TELE.clipPos];
+    if (t[TELE.clipSlots] !== slotMask) syncClipBank();
     if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
       // launched and waiting for its quantise point

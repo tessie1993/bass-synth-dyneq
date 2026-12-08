@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arp;
+pub mod arp_graph;
 pub mod audition;
 pub mod clip;
 pub mod keyboard;
@@ -24,6 +25,8 @@ pub mod fx_rack;
 #[rustfmt::skip]
 pub mod factory_lfo;
 pub mod asset_ref;
+pub mod curve_edit;
+pub mod key_curves;
 pub mod lfo_edit;
 pub mod math;
 pub mod matrix;
@@ -664,6 +667,8 @@ struct Voice {
     current_midi: f32,
     target_midi: f32,
     velocity: f32,
+    /// VELO legato: the velocity the VELO source glides from (equal to `velocity` when not gliding).
+    velo_from: f32,
     age: u64,
     oscs: [OscState; 3],
     sub: SubState,
@@ -718,6 +723,7 @@ impl Voice {
             current_midi: 36.0,
             target_midi: 36.0,
             velocity: 1.0,
+            velo_from: 1.0,
             age: 0,
             oscs: [OscState::new(), OscState::new(), OscState::new()],
             sub: SubState::default(),
@@ -925,6 +931,10 @@ pub struct BassSynthEngine {
     /// Matrix offsets of SWING, RATE Hz, CHANCE, velocity DECAY / TARGET and ACCENT from the newest voice.
     arp_extra_mod: [f32; modulation::ARP_EXTRA],
     pub kb: keyboard::Keyboard,
+    /// VELO and NOTE response curves, and the gestures of the curve editors.
+    pub key_curves: key_curves::KeyCurves,
+    curve_edit: curve_edit::CurveEdit,
+    arp_graph: arp_graph::ArpGraph,
     auditions: audition::Auditions,
     pub clip_params: ClipParams,
     pub clip: Clip,
@@ -1103,6 +1113,9 @@ impl BassSynthEngine {
             arp_gate_mod: 0.0,
             arp_extra_mod: [0.0; modulation::ARP_EXTRA],
             kb: keyboard::Keyboard::default(),
+            key_curves: key_curves::KeyCurves::default(),
+            curve_edit: curve_edit::CurveEdit::default(),
+            arp_graph: arp_graph::ArpGraph::default(),
             auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
             clip: {
@@ -1343,6 +1356,7 @@ impl BassSynthEngine {
         for (o, p) in self.osc_params.iter_mut().enumerate() {
             p.opts = osc_opts::OscOpts::for_osc(o);
         }
+        self.key_curves = key_curves::KeyCurves::default();
         if !self.mod_locked {
             self.mod_curves = [[ModCurve::default(); 2]; NUM_MOD_SLOTS];
         }
@@ -1689,6 +1703,11 @@ impl BassSynthEngine {
                 Some(p) if glide => p,
                 _ => target_midi,
             };
+            v.velo_from = if self.key_curves.velo_legato && overlap && glide {
+                key_curves::velo_glide(v.velo_from, v.velocity, v.glide_pos)
+            } else {
+                vel
+            };
             v.begin_glide(from, target_midi, self.glide_ms, self.porta_scaled, self.sample_rate);
             v.active = true;
             v.held = true;
@@ -1804,6 +1823,7 @@ impl BassSynthEngine {
         v.held = true;
         v.note = note;
         v.velocity = vel;
+        v.velo_from = vel;
         v.age = self.note_counter;
         if !was_active {
             self.voices_active += 1;
@@ -2705,8 +2725,13 @@ impl BassSynthEngine {
                     lfos: &lfo_vals,
                     lfos_y: &lfo_vals_y,
                     macros: &self.ctl_macros,
-                    velocity: v.velocity,
-                    note_norm: (note_pos / 127.0).clamp(0.0, 1.0),
+                    velocity: self.key_curves.apply(
+                        key_curves::KEY_VELO,
+                        key_curves::velo_glide(v.velo_from, v.velocity, v.glide_pos),
+                    ),
+                    note_norm: self
+                        .key_curves
+                        .apply(key_curves::KEY_NOTE, (note_pos / 127.0).clamp(0.0, 1.0)),
                     mod_wheel: self.ctl_wheel,
                     aftertouch: self.ctl_aftertouch,
                     pitch_bend: pitch_bend_src,

@@ -39,6 +39,7 @@ MODULE_ORDER = [
     "ui-shell.js",
     "mod-assign.js",
     "ui-lfo.js",
+    "ui-curve-edit.js",
     "seq-data.js",
     "ui-seq.js",
     "ui-arp.js",

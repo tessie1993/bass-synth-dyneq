@@ -26,6 +26,7 @@ pub struct SeqHost {
     writer: SlotWriter,
     pub(crate) roll: RollHost,
     pub(crate) keys: KeysHost,
+    pub(crate) rack: bass_synth_dsp::seq_rack::RackSync,
 }
 
 fn kind(k: u32) -> usize {
@@ -87,6 +88,7 @@ pub extern "C" fn seq_host_create() -> *mut SeqHost {
         writer: SlotWriter::default(),
         roll: RollHost::default(),
         keys: KeysHost::default(),
+        rack: Default::default(),
     }))
 }
 

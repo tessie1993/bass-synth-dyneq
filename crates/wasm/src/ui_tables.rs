@@ -61,7 +61,17 @@ const LFO_OPS: [(&str, Op); 23] = [
 /// `linePairs` (x, y) pairs, `outputLen` samples. LFO shape blob: one LFO_SHAPE, `points` CURVE_POINTs.
 /// Slot curve blob: one MOD_CURVE, `points` CURVE_POINTs. Rate menu: one LFO_RATE_MENU, `count` LFO_RATEs.
 /// KNOB_ROUTE `flags` holds the ROUTE_FLAG bits. Patch inspection: one PATCH_HEAD, `locks` lock ids.
-const LAYOUTS: [(&str, &[&str]); 17] = [
+/// Curve editor view (`curve_edit::CurveEdit::view`): one CURVE_VIEW, `line` CURVE_XYs, `points` CURVE_XYs,
+/// `handles` CURVE_HANDLEs.
+/// Arp pattern graph (`arp_graph::ArpGraph::view`): one ARP_GRAPH, `lines` ARP_GRAPH_LINEs, `notes`
+/// ARP_GRAPH_NOTEs.
+const LAYOUTS: [(&str, &[&str]); 23] = [
+    ("CURVE_VIEW", &["line", "points", "handles", "dragged", "handle"]),
+    ("ARP_GRAPH", &["ticks", "lo", "hi", "lines", "notes", "dragged"]),
+    ("ARP_GRAPH_LINE", &["x0", "y0", "x1", "y1", "kind"]),
+    ("ARP_GRAPH_NOTE", &["x", "y", "w", "h", "accent", "row"]),
+    ("CURVE_XY", &["x", "y"]),
+    ("CURVE_HANDLE", &["x", "y", "on"]),
     (
         "LFO_VIEW",
         &[
@@ -170,6 +180,25 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(named("DISPLAY_STYLE", &ov::STYLES))
         .chain(named("POINTER", &ov::POINTERS))
         .chain(named("GESTURE", &ov::GESTURES));
+    use bass_synth_dsp::curve_edit as ce;
+    use bass_synth_dsp::matrix as mx;
+    let curve = [
+        ("CURVE_GESTURE", "down", ce::GESTURE_DOWN),
+        ("CURVE_GESTURE", "move", ce::GESTURE_MOVE),
+        ("CURVE_GESTURE", "up", ce::GESTURE_UP),
+        ("CURVE_GESTURE", "double", ce::GESTURE_DOUBLE),
+        ("CURVE_GESTURE", "init", ce::GESTURE_INIT),
+        ("CURVE_FLAG", "all", ce::FLAG_ALL),
+        ("CURVE_FLAG", "touch", ce::FLAG_TOUCH),
+        ("CURVE_FIELD", "on", mx::CURVE_FIELD_ON as u32),
+        ("CURVE_FIELD", "rise", mx::CURVE_FIELD_RISE as u32),
+        ("CURVE_FIELD", "fall", mx::CURVE_FIELD_FALL as u32),
+        ("CURVE_FIELD", "link", mx::CURVE_FIELD_LINK as u32),
+        ("CURVE_FIELD", "delay", mx::CURVE_FIELD_DELAY as u32),
+        ("CURVE_FIELD", "sync", mx::CURVE_FIELD_SYNC as u32),
+        ("CURVE_TARGET", "velo", bass_synth_dsp::key_curves::KEY_VELO as u32),
+        ("CURVE_TARGET", "note", bass_synth_dsp::key_curves::KEY_NOTE as u32),
+    ];
     lfo.chain(rack)
         .chain(eq)
         .chain(midi)
@@ -181,6 +210,7 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(panels)
         .chain(sizes)
         .chain(display)
+        .chain(curve)
         .collect()
 }
 
@@ -276,6 +306,9 @@ mod tests {
         assert_eq!(code("MIDI_EVENT", "NOTE_ON"), 1);
         assert_eq!(code("MIDI_EVENT", "LEARNED"), 6);
         assert_eq!(code("ROUTE_FLAG", "hasAux"), 8);
+        assert_eq!(code("CURVE_GESTURE", "init"), bass_synth_dsp::curve_edit::GESTURE_INIT);
+        assert_eq!(code("CURVE_FIELD", "sync"), 5);
+        assert_eq!(code("CURVE_TARGET", "note"), 1);
         assert_eq!(
             code("PARAM_KIND", "bool"),
             bass_synth_dsp::param_meta::Kind::Bool as u32
@@ -314,6 +347,12 @@ mod tests {
         assert_eq!(len("PARAM_ROW"), crate::tables::PARAM_ROW);
         assert_eq!(len("OSC_PANEL_ITEM"), crate::osc_panel::PANEL_ITEM_FLOATS);
         assert_eq!(len("DISPLAY_ITEM"), bass_synth_dsp::osc_view::ITEM_FLOATS);
+        assert_eq!(len("CURVE_VIEW"), bass_synth_dsp::curve_edit::VIEW_HEAD);
+        assert_eq!(len("CURVE_HANDLE"), 3);
+        use bass_synth_dsp::arp_graph as ag;
+        assert_eq!(len("ARP_GRAPH"), ag::VIEW_HEAD);
+        assert_eq!(len("ARP_GRAPH_LINE"), ag::LINE_STRIDE);
+        assert_eq!(len("ARP_GRAPH_NOTE"), ag::NOTE_STRIDE);
         let (nums, text) = layouts_table();
         assert!(nums.is_empty());
         assert_eq!(text.split('\n').count(), LAYOUTS.len());
