@@ -412,7 +412,6 @@ impl FxRack {
     /// Copies anchored at `after` on `bus`, in series.
     #[inline(never)]
     pub(super) fn run_copies(&mut self, bus: u8, after: u8, mut l: f32, mut r: f32, p: &FxParams) -> (f32, f32) {
-        let step = 1.0 / (FX_SWITCH_FADE_S * self.sample_rate);
         let bus_off = p.x2[X2_BUS_BYPASS + bus as usize] >= 0.5;
         let (beats, bpm) = (self.sc.beats, self.sc.bpm);
         for c in self.slots.copies.iter_mut() {
@@ -425,24 +424,9 @@ impl FxRack {
             c.dsp.sc.beats = beats;
             c.dsp.sc.bpm = bpm;
             let on = !bus_off && c.params.module_active(c.kind);
-            if c.fade < 0.0 {
-                c.fade = if on { 1.0 } else { 0.0 };
-            }
-            if !on && c.fade <= 0.0 {
-                continue;
-            }
-            c.fade = if on {
-                (c.fade + step).min(1.0)
-            } else {
-                (c.fade - step).max(0.0)
-            };
-            let (wl, wr) = c.dsp.run_slot(c.kind, l, r, &c.params, 0.0);
-            if c.fade >= 1.0 {
-                (l, r) = (wl, wr);
-            } else {
-                l += (wl - l) * c.fade;
-                r += (wr - r) * c.fade;
-            }
+            let (fade, out) = c.dsp.run_switched(c.fade, on, true, bus, c.kind, l, r, &c.params, 0.0);
+            c.fade = fade;
+            (l, r) = out;
         }
         (l, r)
     }

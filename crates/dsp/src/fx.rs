@@ -153,6 +153,16 @@ const DELAY_XFADE_S: f32 = 0.05;
 /// Modules with latency one bus can hold, for the size of its compensating delay.
 pub const LATENT_MODULES_PER_BUS: usize = 2 + slots::MAX_COPIES;
 
+/// Index of a module that can have latency among those that do, for per-module delay lines.
+#[inline(always)]
+fn latent_slot(m: u8) -> Option<usize> {
+    match m {
+        M_DIST => Some(0),
+        M_COMP => Some(1),
+        _ => None,
+    }
+}
+
 /// Most samples any one module delays its signal at `sr`.
 pub fn module_latency_cap(sr: f32) -> usize {
     oversample::LATENCY.max(dynamics::limiter_latency(sr))
@@ -1171,6 +1181,10 @@ pub struct FxRack {
     /// Per bus: delay that lines its output up with the slowest running bus.
     bus_lat: [LatComp; 3],
     bus_ran: [bool; 3],
+    /// Per bus and module with latency (`latent_slot`): the dry side of its on/off fade.
+    fade_lat: [[LatComp; 2]; 3],
+    /// Per bus and module with latency: samples left while a module switched on fills.
+    prime: [[u32; 2]; 3],
     /// Copies of modules beside the fourteen primaries.
     pub slots: slots::SlotRack,
     pub sc: crate::sidechain::RackSc,
@@ -1279,6 +1293,8 @@ impl FxRack {
             key_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr))),
             bus_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr) * LATENT_MODULES_PER_BUS)),
             bus_ran: [false; 3],
+            fade_lat: core::array::from_fn(|_| core::array::from_fn(|_| LatComp::new(module_latency_cap(sr)))),
+            prime: [[0; 2]; 3],
             slots: slots::SlotRack::new(),
             sc: crate::sidechain::RackSc::new(),
         }
@@ -1297,72 +1313,101 @@ impl FxRack {
     }
 
     pub fn reset(&mut self) {
-        self.split_lp_l = 0.0;
-        self.split_lp_r = 0.0;
-        self.del_head = [delay_line::TwoHeads::NEW; 2];
-        self.del_hp = [0.0; 2];
-        self.del_lp = [0.0; 2];
-        self.ott_lo_l = 0.0;
-        self.ott_lo_r = 0.0;
-        self.ott_hi_l = 0.0;
-        self.ott_hi_r = 0.0;
-        self.ott_env = [0.05; 3];
-        self.ott_gain = [1.0; 3];
+        for m in 0..FX_MODULES as u8 {
+            self.clear_module(m);
+        }
         self.mono_side_lp = 0.0;
-        self.band_lp = [[0.0; 2]; FX_MODULES];
-        self.dist_svf = [Svf::default(); 2];
-        self.ds_hold = [0.0; 2];
-        self.dist_os = [oversample::Oversampler4::NEW; 2];
-        self.dist_lag = [oversample::Lag::NEW; 6];
-        self.dist_dc = [[0.0; 2]; 2];
-        for ch in 0..2 {
-            self.hyp_dl[ch].clear();
-            self.del_dl[ch].clear();
-            self.cho_dl[ch].clear();
-            self.fla_dl[ch].clear();
-            for c in &mut self.combs[ch] {
-                c.buf.fill(0.0);
-                c.store = 0.0;
-            }
-            for a in &mut self.rev_aps[ch] {
-                a.buf.fill(0.0);
-            }
-        }
-        self.cho_lp = [0.0; 2];
-        self.pha_z = [[0.0; PHASER_MAX_POLES]; 2];
-        self.pha_fb = [0.0; 2];
-        self.rev_pre.fill(0.0);
-        self.rev_pre_head = delay_line::TwoHeads::NEW;
-        self.rev_space.clear();
-        self.rev_hp = [0.0; 2];
-        self.rev_lp = [0.0; 2];
-        self.comp_env_db = -90.0;
-        self.comp_gr_db = 0.0;
-        self.comp_dyn.clear();
-        self.comp_lim.clear();
-        self.clear_multiband();
-        for b in &mut self.eq {
-            b.z = [[0.0; 2]; 2];
-        }
-        self.hilbert = [Hilbert::default(); 2];
-        self.shift_fb = [0.0; 2];
-        self.flt.reset();
-        self.utl_lp = [0.0; 2];
-        self.utl_hp = [0.0; 2];
-        self.utl_side = 0.0;
-        self.conv.clear();
         self.fade = [[-1.0; FX_MODULES]; 3];
-        for c in self
-            .band_lat
-            .iter_mut()
-            .chain(&mut self.key_lat)
-            .chain(&mut self.bus_lat)
-        {
+        for c in self.bus_lat.iter_mut().chain(self.fade_lat.iter_mut().flatten()) {
             c.clear();
         }
+        self.prime = [[0; 2]; 3];
         self.bus_ran = [false; 3];
         self.slots.reset();
         self.sc.reset();
+    }
+
+    /// Zeroes the signal state of module `m`, as a module switched on again starts from silence.
+    fn clear_module(&mut self, m: u8) {
+        let mi = m as usize;
+        self.band_lp[mi] = [0.0; 2];
+        self.band_lat[mi].clear();
+        self.key_lat[mi].clear();
+        match m {
+            M_DIST => {
+                self.split_lp_l = 0.0;
+                self.split_lp_r = 0.0;
+                self.dist_svf = [Svf::default(); 2];
+                self.ds_hold = [0.0; 2];
+                self.dist_os = [oversample::Oversampler4::NEW; 2];
+                self.dist_lag = [oversample::Lag::NEW; 6];
+                self.dist_dc = [[0.0; 2]; 2];
+            }
+            M_HYPER => self.hyp_dl.iter_mut().for_each(DelayLine::clear),
+            M_OTT => {
+                self.ott_lo_l = 0.0;
+                self.ott_lo_r = 0.0;
+                self.ott_hi_l = 0.0;
+                self.ott_hi_r = 0.0;
+                self.ott_env = [0.05; 3];
+                self.ott_gain = [1.0; 3];
+                self.clear_multiband();
+            }
+            M_DELAY => {
+                self.del_dl.iter_mut().for_each(DelayLine::clear);
+                self.del_head = [delay_line::TwoHeads::NEW; 2];
+                self.del_hp = [0.0; 2];
+                self.del_lp = [0.0; 2];
+            }
+            M_CHORUS => {
+                self.cho_dl.iter_mut().for_each(DelayLine::clear);
+                self.cho_lp = [0.0; 2];
+            }
+            M_FLANGER => self.fla_dl.iter_mut().for_each(DelayLine::clear),
+            M_PHASER => {
+                self.pha_z = [[0.0; PHASER_MAX_POLES]; 2];
+                self.pha_fb = [0.0; 2];
+            }
+            M_REVERB => {
+                for ch in 0..2 {
+                    for c in &mut self.combs[ch] {
+                        c.buf.fill(0.0);
+                        c.store = 0.0;
+                    }
+                    for a in &mut self.rev_aps[ch] {
+                        a.buf.fill(0.0);
+                    }
+                }
+                self.rev_pre.fill(0.0);
+                self.rev_pre_head = delay_line::TwoHeads::NEW;
+                self.rev_space.clear();
+                self.rev_hp = [0.0; 2];
+                self.rev_lp = [0.0; 2];
+            }
+            M_COMP => {
+                self.comp_env_db = -90.0;
+                self.comp_gr_db = 0.0;
+                self.comp_dyn.clear();
+                self.comp_lim.clear();
+            }
+            M_EQ => {
+                for b in &mut self.eq {
+                    b.z = [[0.0; 2]; 2];
+                }
+            }
+            M_SHIFT => {
+                self.hilbert = [Hilbert::default(); 2];
+                self.shift_fb = [0.0; 2];
+            }
+            M_FILTER => self.flt.reset(),
+            M_UTIL => {
+                self.utl_lp = [0.0; 2];
+                self.utl_hp = [0.0; 2];
+                self.utl_side = 0.0;
+            }
+            M_CONV => self.conv.clear(),
+            _ => {}
+        }
     }
 
     /// Module `m` is fully faded out on every bus.
@@ -1561,28 +1606,80 @@ impl FxRack {
     /// The primary instance of module `m`, faded in or out on `bus`.
     #[inline(always)]
     fn run_primary(&mut self, bus: u8, m: u8, l: f32, r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
-        let sr = self.sample_rate;
         let mi = m as usize;
         let on = Self::module_on(p, m, bus);
-        let fade = &mut self.fade[bus as usize][mi];
-        if *fade < 0.0 {
-            *fade = if on { 1.0 } else { 0.0 };
+        let home = p.x2[X2_BUS + mi] as u8 == bus;
+        let fade = self.fade[bus as usize][mi];
+        let (fade, out) = self.run_switched(fade, on, home, bus, m, l, r, p, drive_mod);
+        self.fade[bus as usize][mi] = fade;
+        out
+    }
+
+    /// Module `m` faded from `fade` towards `on`; returns the new fade and the output. A module that
+    /// is switched on again starts from cleared state. A module with latency living on `bus` (`home`)
+    /// fades against a dry side delayed by that latency: switched on, the dry side first crossfades to
+    /// the delay while the cleared module fills, then the module fades in; switched off, it fades out,
+    /// then the dry side crossfades back to no delay.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_switched(
+        &mut self,
+        fade: f32,
+        on: bool,
+        home: bool,
+        bus: u8,
+        m: u8,
+        l: f32,
+        r: f32,
+        p: &FxParams,
+        drive_mod: f32,
+    ) -> (f32, (f32, f32)) {
+        let sr = self.sample_rate;
+        let mut fade = if fade < 0.0 { f32::from(u8::from(on)) } else { fade };
+        let latent = latent_slot(m).filter(|_| home);
+        let (dry, wait) = match latent {
+            Some(k) => {
+                let b = bus as usize % 3;
+                let d = if on || fade > 0.0 { self.module_latency(m, p) } else { 0 };
+                let mut wait = false;
+                if fade <= 0.0 && on {
+                    if self.prime[b][k] == 0 {
+                        self.clear_module(m);
+                        self.prime[b][k] = d as u32 + 1;
+                    }
+                    self.prime[b][k] -= 1;
+                    wait = self.prime[b][k] > 0;
+                } else if !on {
+                    self.prime[b][k] = 0;
+                }
+                let dry = self.fade_lat[b][k].tick(l, r, d, 1.0 / (latency::XFADE_S * sr));
+                (dry, wait)
+            }
+            None => {
+                if fade <= 0.0 && on {
+                    self.clear_module(m);
+                }
+                ((l, r), false)
+            }
+        };
+        if fade <= 0.0 && !on {
+            return (fade, dry);
         }
-        if !on && *fade <= 0.0 {
-            return (l, r);
+        if wait {
+            self.run_slot(m, l, r, p, drive_mod);
+            return (fade, dry);
         }
         let step = 1.0 / (FX_SWITCH_FADE_S * sr);
-        *fade = if on {
-            (*fade + step).min(1.0)
+        fade = if on {
+            (fade + step).min(1.0)
         } else {
-            (*fade - step).max(0.0)
+            (fade - step).max(0.0)
         };
-        let f = *fade;
         let (wl, wr) = self.run_slot(m, l, r, p, drive_mod);
-        if f >= 1.0 {
-            (wl, wr)
+        if fade >= 1.0 {
+            (fade, (wl, wr))
         } else {
-            (l + (wl - l) * f, r + (wr - r) * f)
+            (fade, (dry.0 + (wl - dry.0) * fade, dry.1 + (wr - dry.1) * fade))
         }
     }
 
@@ -3351,6 +3448,58 @@ mod tests {
         p.set_ext(X_CMP + 1, 0.0);
         p.set_ext(X_CMP + 5, 0.0);
         p
+    }
+
+    #[test]
+    fn a_module_switched_back_on_starts_from_silence() {
+        let mut delay = delay_params();
+        delay.delay_mix = 1.0;
+        let mut reverb = bare();
+        reverb.set_ext(X_REV, 1.0);
+        reverb.set_ext(X_REV + 4, 1.0);
+        for (m, p) in [(M_COMP, limiter_params()), (M_DELAY, delay), (M_REVERB, reverb)] {
+            let mut p = p;
+            let mut rack = FxRack::new(SR);
+            for i in 0..4800 {
+                let x = 0.9 * (TAU * 220.0 * i as f32 / SR).sin();
+                rack.process_sample(x, x, &p, 0.0);
+            }
+            p.set_x2(X2_BYPASS + m as usize, 1.0);
+            for _ in 0..480 {
+                rack.process_sample(0.0, 0.0, &p, 0.0);
+            }
+            p.set_x2(X2_BYPASS + m as usize, 0.0);
+            let worst = (0..9600)
+                .map(|_| rack.process_sample(0.0, 0.0, &p, 0.0))
+                .fold(0.0_f32, |a, (l, r)| a.max(l.abs()).max(r.abs()));
+            assert!(worst < 1e-6, "module {m} came back with {worst} of its old signal");
+        }
+    }
+
+    #[test]
+    fn latent_module_fades_against_a_dry_signal_on_its_own_time() {
+        let lat = dynamics::limiter_latency(SR);
+        let x = |i: usize| 0.25 * (TAU * 1000.0 * i as f32 / SR).sin();
+        let mut p = limiter_params();
+        p.set_x2(X2_BYPASS + M_COMP as usize, 1.0);
+        let mut rack = FxRack::new(SR);
+        let mut worst = 0.0_f32;
+        for i in 0..9600 {
+            if i == 2400 {
+                p.set_x2(X2_BYPASS + M_COMP as usize, 0.0);
+            }
+            if i == 7200 {
+                p.set_x2(X2_BYPASS + M_COMP as usize, 1.0);
+            }
+            let (l, _) = rack.process_sample(x(i), x(i), &p, 0.0);
+            if (2400 + lat..2400 + lat + 240).contains(&i) || (7200..7200 + 240).contains(&i) {
+                worst = worst.max((l - x(i - lat)).abs());
+            }
+            if i > 7200 + 240 + 260 {
+                assert_eq!(l, x(i), "switched off and settled: no delay");
+            }
+        }
+        assert!(worst < 1e-3, "fade sums a dry signal {lat} samples off: error {worst}");
     }
 
     #[test]
