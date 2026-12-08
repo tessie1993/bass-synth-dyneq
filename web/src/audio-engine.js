@@ -1119,6 +1119,132 @@ export class BassSynthAudioEngine {
     return true;
   }
 
+  // --- Multisample instruments and patch assets: every decision is the Rust side's
+  // (crates/formats/src/assets/{instrument_store,resolve}.rs, crates/dsp/src/{transfer,multisample,asset_ref}.rs)
+
+  // Bytes into the input buffer of a page-side job ({ ex, job }).
+  _jobInput(j, bytes) {
+    const ptr = j.ex.assets_job_input(j.job, bytes.length);
+    if (!ptr && bytes.length) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    if (bytes.length) new Uint8Array(j.ex.memory.buffer, ptr, bytes.length).set(bytes);
+  }
+
+  _jobText(j) {
+    const len = j.ex.assets_text_len(j.job);
+    return _aeText(new Uint8Array(j.ex.memory.buffer, j.ex.assets_text_ptr(j.job), len).slice());
+  }
+
+  // The order to read picked files in (indices into `paths`).
+  assetsReadOrder(paths) {
+    const j = this._assets();
+    this._jobInput(j, _aeBytes(paths.join('\n')));
+    j.ex.assets_read_order(j.job);
+    return JSON.parse(this._jobText(j));
+  }
+
+  assetsInputDone() {
+    const j = this._assets();
+    j.ex.assets_input_done(j.job);
+  }
+
+  // Id of the stored item of `list` (a library index) that answers hash / name, 0 for none.
+  assetsLookup(list, hash, name) {
+    const j = this._assets();
+    this._assetPath(`${hash || ''}\t${name || ''}`);
+    this._jobInput(j, _aeBytes(JSON.stringify(list || [])));
+    return j.ex.assets_lookup(j.job);
+  }
+
+  // What to do about a loaded patch's assets: { load: [...], missing: [...] }.
+  async assetsResolvePlan(libraries) {
+    const r = await this._call([_aeCall('engine_asset_report', [], { out: 'text' })], { ask: true, quiet: true });
+    const j = this._assets();
+    const report = r[0].data;
+    const libs = _aeBytes(JSON.stringify(libraries || {}));
+    const input = new Uint8Array(report.length + 1 + libs.length);
+    input.set(report);
+    input.set(libs, report.length + 1);
+    this._jobInput(j, input);
+    j.ex.assets_resolve_plan(j.job);
+    return JSON.parse(this._jobText(j));
+  }
+
+  // Transfers run in their own page-side job, apart from import runs.
+  _xfer() {
+    const ex = this._ex;
+    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio is not ready');
+    if (!this._xferJob || this._xferJob.ex !== ex) this._xferJob = { ex, job: ex.assets_job_new() };
+    return this._xferJob;
+  }
+
+  // Starts sending a stored instrument (its head file bytes) to oscillator `osc`; throws why it cannot.
+  xferOpen(osc, headBytes) {
+    const j = this._xfer();
+    this._jobInput(j, headBytes);
+    if (!j.ex.assets_xfer_open(j.job, osc >>> 0)) throw new Error(this._jobText(j));
+  }
+
+  // { kind: 'message', bytes } | { kind: 'need', index } | { kind: 'done' }
+  xferNext() {
+    const j = this._xfer();
+    const r = j.ex.assets_xfer_next(j.job);
+    if (r === 1) {
+      const len = j.ex.assets_out_len(j.job);
+      return { kind: 'message', bytes: new Uint8Array(j.ex.memory.buffer, j.ex.assets_out_ptr(j.job), len).slice() };
+    }
+    if (r === 2) return { kind: 'need', index: j.ex.assets_xfer_need(j.job) };
+    return { kind: 'done' };
+  }
+
+  // The sample file asked for (empty when the store has none).
+  xferFeed(bytes) {
+    const j = this._xfer();
+    this._jobInput(j, bytes || new Uint8Array(0));
+    j.ex.assets_xfer_feed(j.job);
+  }
+
+  // Posts one transfer message to the audio side: { code: 1 installed / 0 accepted / -1 refused, reason }.
+  xferApply(bytes) {
+    const calls = [_aeCall('engine_xfer_apply', [bytes.length], { put: [{ to: 'file', data: bytes }] }), _aeCall('engine_xfer_reason', [], { out: 'text' })];
+    return this._call(calls, { ask: true, quiet: true }).then((r) => ({ code: r[0], reason: r[0] < 0 ? _aeText(r[1].data) : '' }));
+  }
+
+  // The Multisample display of `osc`: rectangles [x, y, width, height, style] for a w x h canvas.
+  msView(osc, w, h, wave) {
+    const call = _aeCall('engine_ms_view', [osc | 0, w, h, wave ? 1 : 0], { out: 'ext', mul: 5 });
+    return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
+  }
+
+  // { text, missing } of the instrument of `osc`.
+  msLabel(osc) {
+    const calls = [_aeCall('engine_ms_label', [osc | 0], { out: 'text' }), _aeCall('engine_ms_label_missing', [osc | 0])];
+    return this._call(calls, { ask: true, quiet: true }).then((r) => ({ text: _aeText(r[0].data), missing: r[1] > 0 }));
+  }
+
+  // Switch to Single Sample: the last zone played becomes the oscillator's sample.
+  msToSingleSample(osc) {
+    return this._bulk([_aeCall('hist_push', ['E']), _aeCall('engine_ms_to_single_sample', [osc | 0])]).then((r) => r[1] > 0);
+  }
+
+  // [{ slot, kind, hash, state, name }] for every asset slot the audio side holds or a patch named.
+  assetReport() {
+    return this._call([_aeCall('engine_asset_report', [], { out: 'text' })], { ask: true, quiet: true }).then((r) =>
+      _aeText(r[0].data)
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [slot, kind, hash, state, name] = line.split('\t');
+          return { slot, kind, hash, state, name };
+        })
+    );
+  }
+
+  // Names an asset just loaded: what 0 tuning, 1 noise sample, 2 content table of OSC `index`, 3 user table.
+  nameAsset(what, index, name) {
+    const data = _aeBytes(String(name || '').slice(0, 96));
+    this._call([_aeCall('engine_asset_name', [what | 0, index | 0, data.length], { put: [{ to: 'text', data }] })], { quiet: true });
+  }
+
   // Tuning-file offsets (128 semitone values) or null to clear.
   setTuning(offsets) {
     if (!this._port) return false;
@@ -1602,6 +1728,8 @@ export class BassSynthAudioEngine {
     calls.push(_aeCall('hist_locks_reapply', ['E']), _aeCall('engine_all_notes_off'));
     const r = await this._bulk(calls);
     if (r[at] !== 1) throw new Error('Not a Bass Synth patch');
+    // Assets the patch names by hash are found in the device store (asset-import.js)
+    this._emit('patch-assets');
   }
 
   async loadPatchText(text) {
@@ -1813,7 +1941,12 @@ export class BassSynthAudioEngine {
     const put = [{ to: 'file', data: name }, { to: 'ext', data: locks }];
     const call = _aeCall('patch_file_write', [name.length, this._presetIndex >>> 0, locks.length], { put, out: 'file' });
     const r = await this._call([call], { ask: true, quiet: true });
-    return _aeText(r[0].data);
+    const text = _aeText(r[0].data);
+    try {
+      const head = JSON.parse(text);
+      if (typeof head.selfContained === 'boolean') this._emit('patch-exported', { selfContained: head.selfContained, needs: head.needs || [] });
+    } catch (_) { /* the file is written either way */ }
+    return text;
   }
 
   async importJson(str) {

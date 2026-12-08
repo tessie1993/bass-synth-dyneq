@@ -7,9 +7,13 @@ extern crate std;
 pub mod audio;
 pub mod batch;
 pub mod flac;
+pub mod instrument;
+pub mod instrument_store;
 pub mod note;
 pub mod pitch;
 pub mod png;
+pub mod resolve;
+pub mod sfz;
 pub mod shape;
 pub mod tuning;
 pub mod wavetable;
@@ -34,6 +38,8 @@ pub enum Kind {
     Tuning,
     /// Standard MIDI file (a clip).
     Midi,
+    /// SFZ multisample instrument (`.sfz`), or a part one includes (`.sfzh`).
+    Instrument,
     /// `<name>.txt` / `FolderInfo.txt` cycle-length override for audio imported as a wavetable.
     Override,
     /// A file of the reference instrument whose contents have no published layout; reported with
@@ -75,6 +81,8 @@ pub(crate) fn ext_of(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The reference instrument does not load SoundFont 2 files either; its manual points to converters.
+const SF2: &str = "SoundFont 2 files are not loaded directly: convert the .sf2 to .sfz with a SoundFont converter, then import the .sfz with its samples";
 const COMPRESSED: &str = "Compressed audio (MP3, OGG, AAC) is not decoded here: convert it to WAV, AIFF or FLAC";
 
 /// Chooses what a file holds from its first bytes, then its name. `None`: not a file any importer reads.
@@ -106,11 +114,8 @@ pub fn sniff(b: &[u8], path: &str) -> Option<Kind> {
         (None, None) => {}
     }
     match ext.as_str() {
-        "sfz" | "sf2" => {
-            return Some(Kind::Unreadable(
-                "Multisample instruments are not supported: the oscillators play one sample each",
-            ))
-        }
+        "sfz" | "sfzh" => return Some(Kind::Instrument),
+        "sf2" => return Some(Kind::Unreadable(SF2)),
         "mp3" | "ogg" | "oga" | "m4a" | "aac" | "opus" => return Some(Kind::Unreadable(COMPRESSED)),
         "shp" if !b.starts_with(b"SERUMSHP") => return Some(Kind::PlainShape),
         "tun" | "scl" => return Some(Kind::Tuning),
@@ -195,6 +200,8 @@ mod tests {
         assert_eq!(sniff(&other, "Rack.bin"), Some(Kind::Reference(RefKind::Other)));
         let preset = crate::preset::survey::tests::container("{\"fileType\":\"SerumPreset\"}", &cbor);
         assert_eq!(sniff(&preset, "Misnamed.XferArp"), Some(Kind::Preset));
+        assert_eq!(sniff(b"<region> sample=a.wav", "Piano.sfz"), Some(Kind::Instrument));
+        assert_eq!(sniff(b"RIFF\0\0\0\0sfbk", "GM.sf2"), Some(Kind::Unreadable(SF2)));
         assert!(matches!(sniff(b"x", "song.mp3"), Some(Kind::Unreadable(m)) if is_compressed_refusal(m)));
         assert_eq!(sniff(b"plain text", "notes.md"), None);
         assert_eq!(sniff(b"", ""), None);

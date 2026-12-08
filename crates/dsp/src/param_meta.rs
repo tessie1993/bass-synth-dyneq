@@ -460,6 +460,31 @@ fn osc_extras(t: &mut Table) {
             Float,
         );
     }
+    use crate::multisample::{MAX_STAGE_MS, PARAM_BASE, PARAM_STRIDE, TIMBRE_RANGE};
+    for (o, l) in ABC.iter().enumerate() {
+        let b = PARAM_BASE + o as u32 * PARAM_STRIDE;
+        let p = format!("OSC {l} Multisample");
+        t.toggle(b, format!("{p} Env Override"));
+        t.toggle(b + 2, format!("{p} Delay Sync"));
+        t.choice(b + 3, format!("{p} Delay Division"), crate::fx::sync::SYNC_LAST);
+        for (k, n) in [(1, "Delay"), (4, "Attack"), (5, "Hold"), (6, "Decay"), (8, "Release")] {
+            t.def(b + k, format!("{p} {n}"), 0.0, MAX_STAGE_MS, 0.1, "ms", false, Float);
+            t.taper(b + k, Taper::Time5);
+        }
+        t.pct(b + 7, format!("{p} Sustain"), 0.005);
+        t.pct(b + 9, format!("{p} Vel Track"), 0.005);
+        t.pct(b + 10, format!("{p} Rand"), 0.005);
+        t.def(
+            b + 11,
+            format!("{p} Timbre"),
+            -TIMBRE_RANGE,
+            TIMBRE_RANGE,
+            0.1,
+            "st",
+            false,
+            Float,
+        );
+    }
 }
 
 fn mixer(t: &mut Table) {

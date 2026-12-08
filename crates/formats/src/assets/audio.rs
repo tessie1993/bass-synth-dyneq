@@ -31,6 +31,8 @@ pub struct Audio {
     pub clm_interp: Option<u8>,
     /// MIDI root note from a sampler or instrument chunk.
     pub root: Option<u8>,
+    /// First loop of a WAV sampler chunk: start and end frame, the end frame played too.
+    pub loops: Option<(u32, u32)>,
     /// Longer than `MAX_FRAMES`: only the start was decoded.
     pub truncated: bool,
 }
@@ -181,7 +183,7 @@ fn wav(b: &[u8], max: usize) -> Result<Audio, &'static str> {
     let mut pos = 12;
     let mut fmt: Option<(Enc, usize, u32)> = None;
     let mut data: Option<&[u8]> = None;
-    let (mut clm, mut clm_mode, mut root) = (None, None, None);
+    let (mut clm, mut clm_mode, mut root, mut loops) = (None, None, None, None);
     while pos + 8 <= b.len() {
         let id = &b[pos..pos + 4];
         let size = le32(b, pos + 4) as usize;
@@ -198,6 +200,13 @@ fn wav(b: &[u8], max: usize) -> Result<Audio, &'static str> {
                 let n = le32(chunk, 12);
                 if n < 128 {
                     root = Some(n as u8);
+                }
+                // RIFF smpl: loop count at 28, 24-byte loops from 36 (id, type, start, end, fraction, count)
+                if le32(chunk, 28) > 0 && chunk.len() >= 60 {
+                    let (start, end) = (le32(chunk, 44), le32(chunk, 48));
+                    if end > start {
+                        loops = Some((start, end));
+                    }
                 }
             }
             b"inst" => {
@@ -224,6 +233,7 @@ fn wav(b: &[u8], max: usize) -> Result<Audio, &'static str> {
         clm,
         clm_interp: clm_mode,
         root,
+        loops,
         truncated,
     })
 }
@@ -315,6 +325,7 @@ fn aiff(b: &[u8], max: usize) -> Result<Audio, &'static str> {
         clm: None,
         clm_interp: None,
         root,
+        loops: None,
         truncated,
     })
 }
@@ -376,6 +387,7 @@ pub fn decode_max(b: &[u8], max: usize) -> Result<Audio, &'static str> {
             clm: None,
             clm_interp: None,
             root: None,
+            loops: None,
             truncated: f.truncated,
         });
     }
