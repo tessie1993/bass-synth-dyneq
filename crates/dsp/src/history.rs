@@ -235,6 +235,17 @@ impl ParamHistory {
         }
     }
 
+    /// Turns the marked state into an undo step only when the engine has moved away from it; the mark is used up.
+    pub fn push_mark_if_changed(&mut self, engine: &BassSynthEngine) -> bool {
+        match self.mark.take() {
+            Some(s) if !s.snap.matches(engine) => {
+                self.push_step(s);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn undo(&mut self, engine: &mut BassSynthEngine) -> bool {
         let Some(prev) = self.undo.pop_back() else { return false };
         let now = self.step(engine);
@@ -639,6 +650,20 @@ mod tests {
         assert_eq!(h.depth(), (1, 0));
         assert!(h.undo(&mut e));
         assert_eq!(e.get_param(GAIN), 0.25);
+    }
+
+    #[test]
+    fn a_mark_left_unchanged_is_no_step() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        h.mark(&e);
+        assert!(!h.push_mark_if_changed(&e));
+        assert_eq!(h.depth(), (0, 0));
+        h.mark(&e);
+        e.set_param(GLIDE, 12.0);
+        assert!(h.push_mark_if_changed(&e));
+        assert!(!h.push_mark_if_changed(&e), "the mark is used up");
+        assert_eq!(h.depth(), (1, 0));
     }
 
     #[test]

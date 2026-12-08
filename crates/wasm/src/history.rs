@@ -40,6 +40,12 @@ pub unsafe extern "C" fn hist_push_mark(h: *mut HistHost) -> u32 {
     (*h).hist.push_mark() as u32
 }
 
+/// As `hist_push_mark`, but only when the engine differs from the marked state (a press that changed nothing).
+#[no_mangle]
+pub unsafe extern "C" fn hist_push_mark_changed(h: *mut HistHost, e: *const WasmHost) -> u32 {
+    (*h).hist.push_mark_if_changed(&(*e).engine) as u32
+}
+
 /// Steps back; 1 when the engine changed (locked and live params keep their values).
 #[no_mangle]
 pub unsafe extern "C" fn hist_undo(h: *mut HistHost, e: *mut WasmHost) -> u32 {
@@ -261,6 +267,9 @@ mod tests {
             assert_eq!(hist_dirty(h, e), 1);
 
             let def = bass_synth_dsp::param_meta::meta(3).unwrap().default;
+            hist_mark(h, e);
+            assert_eq!(hist_push_mark_changed(h, e), 0);
+            assert_eq!(hist_depth(h, 0), 0);
             assert_eq!(hist_reset_param(h, e, 3), 1);
             assert_eq!(engine_get_param(e, 3), def);
             assert_eq!(hist_reset_param(h, e, 3), 0);
