@@ -365,7 +365,7 @@ fn dest_hold(id: u32) -> usize {
     match id {
         205 | 215 | 225 | 295 => 96_000,
         1903 => 48_000,
-        _ => 0,
+        _ => crate::proof_rig::ms_hold(id),
     }
 }
 

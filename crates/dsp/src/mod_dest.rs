@@ -52,6 +52,14 @@ pub fn scope(id: u32) -> Option<Scope> {
         187 | 197 => Scope::Filter,
         2200..=2235 if matches!((id - 2200) % 12, 0 | 1 | 3 | 4 | 9) => Scope::Osc,
         2500..=2559 if matches!((id - 2500) % 20, 0 | 2..=7 | 10..=15 | 17 | 19) => Scope::Osc,
+        crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END
+            if matches!(
+                (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE,
+                1 | 4..=11
+            ) =>
+        {
+            Scope::Osc
+        }
         2300..=2304 | 2310..=2323 => Scope::Mix,
         2340 | 2341 | 2344 | 2345 => Scope::Out,
         envelope::CURVE_PARAM_BASE..=2421 => Scope::Env,
@@ -80,6 +88,8 @@ pub fn warm(id: u32) {
 /// Table destinations whose knob rests in the middle of its travel.
 pub fn centred(id: u32) -> bool {
     matches!(id, 1803 | 2500 | 2520 | 2540)
+        || (crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END).contains(&id)
+            && (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE == 11
 }
 
 /// `base` moved by `off` knob travels along the parameter's law, kept inside its range; exactly `base` at zero.
@@ -126,6 +136,22 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 k @ 10..=15 => &mut p.gran_rand[(k - 10) as usize],
                 17 => &mut p.spec_cut,
                 19 => &mut p.spec_mix,
+                _ => return None,
+            }
+        }
+        crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END => {
+            let k = id - crate::multisample::PARAM_BASE;
+            let m = &mut o[(k / crate::multisample::PARAM_STRIDE) as usize].ms;
+            match k % crate::multisample::PARAM_STRIDE {
+                1 => &mut m.delay_ms,
+                4 => &mut m.attack_ms,
+                5 => &mut m.hold_ms,
+                6 => &mut m.decay_ms,
+                7 => &mut m.sustain,
+                8 => &mut m.release_ms,
+                9 => &mut m.vel_track,
+                10 => &mut m.rand,
+                11 => &mut m.timbre,
                 _ => return None,
             }
         }
