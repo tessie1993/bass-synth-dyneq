@@ -148,7 +148,12 @@ export function createContentLibrary(engine, baseHref) {
   function fail(slot, kind, err, o) {
     slot.state = err && err.kind === 'missing' ? 'missing' : 'offline';
     slot.error = err && err.message ? err.message : String(err);
-    if (kind === 'wt') engine.wavetableFallback().then((table) => engine.setContentWavetable(o, table));
+    const token = slot.token;
+    if (kind === 'wt') {
+      engine.wavetableFallback().then((table) => {
+        if (slot.token === token) engine.setContentWavetable(o, table);
+      });
+    }
     else engine.setUserSamplePcm(o, new Float32Array(64), 32000);
   }
 
