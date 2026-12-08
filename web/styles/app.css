@@ -6,89 +6,120 @@
   color-scheme: dark;
 
   /* Night Glass palette: every theme colour starts here (canvas reads these too) */
-  --ng-aub-0: #050309;
-  --ng-aub-1: #0a0612;
-  --ng-aub-2: #120c1f;
-  --ng-violet-1: #1a1330;
-  --ng-violet-2: #241a42;
-  --ng-violet-3: #2f2456;
+  --ng-night-0: #0a0616;
+  --ng-night-1: #130c25;
+  --ng-night-2: #1e1639;
+  --ng-night-3: #2d2553;
+  --ng-night-4: #423e7b;
+  --ng-peri: #474f9a;
+  --ng-aub-0: #06030f;
+  --ng-aub-1: var(--ng-night-0);
+  --ng-aub-2: var(--ng-night-1);
+  --ng-violet-1: var(--ng-night-2);
+  --ng-violet-2: #262047;
+  --ng-violet-3: var(--ng-night-3);
   --ng-lav-1: #6e62b4;
   --ng-lav-2: #8c84be;
-  --ng-lav-3: #b5abe6;
+  --ng-lav-3: #b9b2f2;
   --ng-sheen: #d9d2f5;
   --ng-shadow: #030108;
 
-  --ng-surface-0: #0c0815;
-  --ng-surface-1: #120d1f;
-  --ng-surface-2: #181229;
-  --ng-surface-3: #1f1735;
-  --ng-surface-4: #2a2146;
-  --ng-line: #3a3058;
-  --ng-line-hi: #5a4f86;
+  /* glass composites, for places that need an opaque equivalent */
+  --ng-surface-0: #0f0a1e;
+  --ng-surface-1: #1a1433;
+  --ng-surface-2: #1c1535;
+  --ng-surface-3: #241d43;
+  --ng-surface-4: #312b4e;
+  --ng-line: #3d3566;
+  --ng-line-hi: #7a73a6;
 
-  --ng-ink: #f5f2fb;
-  --ng-ink-2: #cec8e4;
-  --ng-ink-3: #ada6cb;
+  --ng-ink: #f6f3fc;
+  --ng-ink-2: #d5d1e6;
+  --ng-ink-3: #b2accc;
   --ng-ink-4: #a097c6;
+  --ng-ink-off: #7f7c9d;
 
-  --ng-leaf-lo: #5e8a34;
-  --ng-leaf-mid: #86ae5c;
-  --ng-leaf: #9cc46e;
-  --ng-leaf-hi: #c4dda6;
-  --ng-leaf-glint: #ddfbbe;
-  --ng-gold-lo: #a88e52;
-  --ng-gold-mid: #d9c48c;
-  --ng-gold: #e8d3a0;
-  --ng-gold-hi: #f2e4bc;
-  --ng-gold-glint: #f9edae;
-  --ng-alert: #ffe27a;
-  --ng-alert-hi: #ffeba6;
+  --ng-leaf-deep: #264019;
+  --ng-leaf-lo: #5c893b;
+  --ng-leaf-mid: #7faf52;
+  --ng-leaf: #97c966;
+  --ng-leaf-hi: #bcdf90;
+  --ng-leaf-glint: #d7eebc;
+  --ng-gold-deep: #563d1b;
+  --ng-gold-lo: #af8340;
+  --ng-gold-mid: #cba15a;
+  --ng-gold: #e6be72;
+  --ng-gold-hi: #f3dca9;
+  --ng-gold-glint: #f8eed5;
+  --ng-alert: #f3dca9;
+  --ng-alert-hi: #f8eed5;
+
+  --chrome-hi: #f8f8fe;
+  --chrome-mid: #bcbccd;
+  --chrome-lo: #67667f;
+  --chrome-deep: #3a3756;
 
   /* plot wells: dark glass lit from below by the trace colour */
   --plot-well: #08060f;
-  --plot-lit-sig: #1a2414;
-  --plot-lit-mod: #2a2414;
-  --plot-lit-mid: #0e0b16;
+  --plot-lit-sig: #22331a;
+  --plot-lit-mod: #3a2d16;
+  --plot-lit-mid: #120c22;
   --plot-ink: #efeaf8;
-  --plot-bloom: 5;
+  --plot-bloom: 7;
+  --plot-trace: 2.7;
 
   /* glass recipe */
-  --glass-fill: linear-gradient(118deg, rgba(255, 255, 255, 0.07) 0, rgba(255, 255, 255, 0) 30%), linear-gradient(180deg, rgba(123, 109, 188, 0.2) 0, rgba(118, 131, 209, 0.1) 60%, rgba(65, 62, 117, 0.2) 100%);
-  --glass-fill-2: linear-gradient(180deg, rgba(150, 139, 217, 0.1), rgba(118, 131, 209, 0.04));
-  --glass-solid: #1c1531;
-  --glass-blur: blur(21px) saturate(150%);
-  --glass-border: rgba(205, 190, 255, 0.08);
-  --glass-edge: inset 1px 1px 0 rgba(225, 220, 255, 0.2), inset -1px -1px 0 rgba(145, 163, 235, 0.06), inset 0 0 21px rgba(150, 139, 217, 0.06);
-  --glass-drop: 0 1px 1px rgba(0, 0, 0, 0.35), 0 21px 55px -13px rgba(3, 1, 8, 0.7);
-  --glass-rim-sig: inset 0 1px 0 rgba(168, 240, 90, 0.55);
-  --glass-rim-mod: inset 0 1px 0 rgba(242, 218, 92, 0.55);
-  --glow-sig: rgba(156, 196, 110, 0.5);
-  --glow-mod: rgba(242, 218, 92, 0.5);
-  --key-white: linear-gradient(180deg, #bfb7d0 0, #e4e0ec 8%, #ece8f3 78%, #d2cbdf 100%);
+  --glass-sheen: linear-gradient(135deg, rgba(255, 255, 255, 0.12) 0, rgba(255, 255, 255, 0.035) 16%, rgba(255, 255, 255, 0) 36%, rgba(255, 255, 255, 0) 82%, rgba(255, 255, 255, 0.035) 100%);
+  --glass-body: linear-gradient(180deg, rgba(84, 76, 156, 0.4) 0, rgba(45, 37, 83, 0.3) 42%, rgba(24, 17, 48, 0.52) 100%);
+  --glass-fill: var(--glass-sheen), var(--glass-body);
+  --glass-light-sig: radial-gradient(70% 42% at 18% 0, rgba(151, 201, 102, 0.1), transparent 72%);
+  --glass-light-mod: radial-gradient(70% 42% at 18% 0, rgba(230, 190, 114, 0.1), transparent 72%);
+  --glass-solid: #221b40;
+  --glass-blur: blur(28px) saturate(170%) brightness(1.05);
+  --glass-blur-bar: blur(20px) saturate(160%);
+  --glass-border: rgba(196, 186, 246, 0.13);
+  --glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.17), inset 1px 0 0 rgba(255, 255, 255, 0.05), inset -1px 0 0 rgba(255, 255, 255, 0.02), inset 0 -1px 0 rgba(8, 4, 20, 0.55);
+  --glass-drop: 0 1px 2px rgba(0, 0, 0, 0.45), 0 22px 44px -14px rgba(5, 2, 14, 0.8);
+  --glass-drop-phone: 0 10px 22px -12px rgba(4, 2, 10, 0.8);
+  --glass-rim-sig: inset 0 1px 0 rgba(188, 223, 144, 0.42);
+  --glass-rim-mod: inset 0 1px 0 rgba(243, 220, 169, 0.42);
+  --glass-card-phone: radial-gradient(90% 60% at 10% 0, rgba(116, 88, 200, 0.3), transparent 70%), linear-gradient(180deg, #2b2453 0, #211a42 50%, #1a1436 100%);
+  --pocket-fill: linear-gradient(180deg, rgba(8, 5, 20, 0.42), rgba(8, 5, 20, 0.26));
+  --pocket-line: rgba(196, 186, 246, 0.07);
+  --pocket-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(0, 0, 0, 0.12), 0 1px 0 rgba(255, 255, 255, 0.045);
+  --popover: #1f1736;
+  --glow-sig: rgba(151, 201, 102, 0.55);
+  --glow-mod: rgba(230, 190, 114, 0.5);
+
+  /* controls */
+  --ctl-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0, rgba(255, 255, 255, 0.035) 55%, rgba(255, 255, 255, 0.02) 100%);
+  --ctl-line: rgba(160, 150, 214, 0.34);
+  --ctl-line-bottom: rgba(60, 52, 104, 0.6);
+  --ctl-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), 0 1px 2px rgba(0, 0, 0, 0.38);
+  --on-sig-bg: linear-gradient(180deg, rgba(151, 201, 102, 0.34) 0, rgba(92, 137, 59, 0.2) 100%);
+  --on-sig-line: rgba(188, 223, 144, 0.78);
+  --on-sig-shine: rgba(215, 238, 188, 0.38);
+  --on-mod-bg: linear-gradient(180deg, rgba(230, 190, 114, 0.32) 0, rgba(175, 131, 64, 0.18) 100%);
+  --on-mod-line: rgba(243, 220, 169, 0.78);
+  --on-mod-shine: rgba(248, 238, 213, 0.36);
+  --field-fill: rgba(8, 5, 18, 0.58);
+  --field-line: rgba(150, 140, 204, 0.3);
+  --field-line-top: rgba(4, 2, 10, 0.7);
+  --field-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6), 0 1px 0 rgba(255, 255, 255, 0.055);
+  --header-glass: linear-gradient(180deg, rgba(30, 22, 57, 0.72), rgba(16, 11, 34, 0.6));
+  --dock-glass: linear-gradient(180deg, rgba(36, 28, 68, 0.72), rgba(12, 8, 24, 0.9));
+  --nav-glass: linear-gradient(180deg, rgba(30, 22, 57, 0.8), rgba(10, 6, 22, 0.94));
+  --key-white: linear-gradient(180deg, #c4bedb 0, #ebe8f4 9%, #f3f1f9 76%, #d4cfe6 100%);
   --key-white-edge: #9c93b3;
   --key-white-lip: #bdb4cf;
-  --key-black: linear-gradient(180deg, #2c2342 0, #151022 64%, #07050c 100%);
-  --on-sig-bg: linear-gradient(180deg, rgba(168, 240, 90, 0.26), rgba(168, 240, 90, 0.12));
-  --on-sig-line: rgba(168, 240, 90, 0.85);
-  --on-sig-shine: rgba(225, 255, 190, 0.22);
-  --on-mod-bg: linear-gradient(180deg, rgba(242, 218, 92, 0.24), rgba(242, 218, 92, 0.1));
-  --on-mod-line: rgba(242, 218, 92, 0.85);
-  --on-mod-shine: rgba(255, 245, 200, 0.22);
-  --ctl-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.02));
-  --ctl-line: rgba(149, 141, 196, 1) rgba(149, 141, 196, 0.9) rgba(120, 110, 160, 0.9);
-  --field-fill: rgba(4, 2, 10, 0.5);
-  --field-line: rgba(149, 141, 196, 0.95);
-  --header-glass: linear-gradient(180deg, rgba(20, 14, 34, 0.72), rgba(12, 8, 21, 0.55));
-  --dock-glass: linear-gradient(180deg, rgba(34, 25, 58, 0.7), rgba(12, 8, 21, 0.86));
-  --chrome-0: #ffffff;
-  --chrome-1: #dad4d4;
-  --chrome-2: #878288;
-  --chrome-3: #e6e1ea;
-  --knob-cap-0: #ffffff;
-  --knob-cap-1: #b5abe6;
-  --knob-cap-2: #6e62b4;
-  --knob-cap-3: #2e2660;
-  --backdrop: radial-gradient(1100px 700px at 8% -12%, rgba(123, 96, 186, 0.3), transparent 62%), radial-gradient(900px 640px at 100% 108%, rgba(96, 108, 196, 0.22), transparent 60%), radial-gradient(640px 380px at 62% 46%, rgba(66, 58, 140, 0.22), transparent 70%), linear-gradient(180deg, var(--ng-aub-2) 0, var(--ng-aub-1) 55%, var(--ng-aub-0) 100%);
+  --key-black: linear-gradient(180deg, #342b55 0, #1b1532 60%, #0b0818 100%);
+  --knob-trough: #07040f;
+  --knob-cap-0: #5a5386;
+  --knob-cap-1: #2b2549;
+  --knob-cap-2: #110d21;
+  --led-off: radial-gradient(circle at 38% 30%, #3b3460, #0d0a1c 75%);
+  --led-on: radial-gradient(circle at 38% 30%, #f4ffe6 0, var(--ng-leaf-hi) 30%, var(--ng-leaf) 55%, var(--ng-leaf-deep) 100%);
+  --backdrop: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(4, 2, 10, 0.55) 100%), radial-gradient(900px 620px at 10% -10%, rgba(126, 96, 214, 0.65), transparent 64%), radial-gradient(860px 640px at 98% 106%, rgba(71, 79, 154, 0.55), transparent 62%), radial-gradient(620px 380px at 52% 112%, rgba(230, 190, 114, 0.13), transparent 70%), radial-gradient(560px 420px at 72% 14%, rgba(151, 201, 102, 0.08), transparent 70%), radial-gradient(700px 500px at 32% 62%, rgba(66, 62, 123, 0.45), transparent 70%), radial-gradient(640px 420px at 62% 28%, rgba(98, 86, 196, 0.38), transparent 70%), linear-gradient(180deg, #160e2b 0, #0d0820 60%, var(--ng-night-0) 100%);
 
   /* app tokens, mapped onto the palette */
   --bg-deep: var(--ng-surface-0);
@@ -109,23 +140,23 @@
   --text-muted: var(--ng-ink-3);
 
   /* Modulation source families (engine: mod_source_group) */
-  --mod-env: #e8c77a;
+  --mod-env: var(--ng-gold);
   --mod-lfo: var(--ng-gold-hi);
-  --mod-macro: #c9b6f2;
+  --mod-macro: var(--ng-lav-3);
   --mod-key: #f0b39a;
-  --mod-eq: #a6d9bc;
+  --mod-eq: #a9b6f0;
   --mod-osc: var(--ng-leaf-hi);
   --mod-off: var(--text-muted);
   --mod-mixed: var(--text-primary);
 
   /* Dynamic EQ band colours, low to high */
-  --eq-band-1: #c9b6f2;
-  --eq-band-2: #a9b6f0;
-  --eq-band-3: #a6d9bc;
+  --eq-band-1: var(--ng-lav-3);
+  --eq-band-2: var(--ng-leaf-glint);
+  --eq-band-3: var(--ng-leaf-hi);
   --eq-band-4: var(--ng-leaf);
-  --eq-band-5: var(--ng-leaf-hi);
+  --eq-band-5: var(--ng-leaf-mid);
   --eq-band-6: var(--ng-gold);
-  --eq-band-7: var(--ng-alert);
+  --eq-band-7: var(--ng-gold-hi);
 
   /* EQ Tokens */
   --eqc-header: var(--ng-surface-0);
@@ -140,7 +171,7 @@
   --eqc-fft: var(--ng-violet-3);
   --eqc-hplp: var(--ng-alert);
 
-  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
@@ -413,6 +444,10 @@ input {
   fill: var(--ng-surface-3);
   stroke: var(--ng-line);
   stroke-width: 1.5;
+}
+
+.knob-pointer {
+  stroke: var(--plot-ink);
 }
 
 .knob-label {
@@ -3985,24 +4020,29 @@ body.mod-assigning .knob-widget.is-armed-linked { outline-style: double; outline
 
 /* ==========================================================
  * NIGHT GLASS SURFACES
- * Backdrop -> glass panels -> nested glass -> recessed wells.
- * Leaf light marks sound, gold light marks modulation and selection.
+ * Four depths: lit backdrop -> glass panels -> sunken pockets -> raised controls.
+ * Leaf light marks sound, gold light marks modulation and selection, chrome is hardware.
  * ========================================================== */
 html,
 body,
 .app-shell {
-  background: var(--backdrop), var(--ng-aub-1);
+  background: var(--backdrop), var(--ng-night-0);
   background-attachment: fixed;
+}
+
+body {
+  font-feature-settings: "tnum" 1, "cv11" 1;
 }
 
 .app-shell .app-header {
   background: var(--header-glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  border-bottom: 1px solid var(--glass-border);
-  box-shadow: 0 8px 21px -8px rgba(3, 1, 8, 0.6);
+  border-bottom: 1px solid rgba(196, 186, 246, 0.09);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.35), 0 10px 24px -10px rgba(4, 2, 10, 0.7);
 }
 
+/* panels: real backdrop blur on top-level glass only */
 .app-shell .s2-panel,
 .app-shell .meq-root,
 .app-shell .s2-fx-mod,
@@ -4011,45 +4051,65 @@ body,
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: var(--glass-edge), var(--glass-drop);
 }
 
-.app-shell .s2-panel .s2-panel,
-.app-shell .meq-root .meq-mcard,
-.app-shell .s2-fxr-li {
-  background: var(--glass-fill-2);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border: 1px solid var(--glass-border);
-  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.app-shell .s2-panel-head {
-  background: transparent;
-  border-bottom: 1px solid rgba(205, 190, 255, 0.06);
-}
-
+/* family edge light */
 .app-shell .s2-osc-panel,
 .app-shell .s2-sub-panel,
 .app-shell .s2-noise-panel,
 .app-shell .s2-filter-panel,
 .app-shell .s2-fx-mod {
+  background: var(--glass-light-sig), var(--glass-fill);
   box-shadow: var(--glass-rim-sig), var(--glass-edge), var(--glass-drop);
 }
 
 .app-shell .s2-env-panel,
 .app-shell .s2-lfo-panel,
-.app-shell .s2-macro-panel {
+.app-shell .s2-macro-panel,
+.app-shell .pg-mtx-panel {
   --knob-accent: var(--ng-gold);
+  background: var(--glass-light-mod), var(--glass-fill);
   box-shadow: var(--glass-rim-mod), var(--glass-edge), var(--glass-drop);
+}
+
+.app-shell .s2-panel.is-off,
+.app-shell .s2-osc-panel.is-bypassed {
+  filter: saturate(0.55) brightness(0.9);
+}
+
+/* pockets: nested sections are sunken smoked glass, no blur */
+.app-shell .s2-panel .s2-panel,
+.app-shell .meq-root .meq-mcard,
+.app-shell .s2-fxr-li,
+.app-shell .s2-fxr-rack,
+.app-shell .meq-meters-grid {
+  background: var(--pocket-fill);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border: 1px solid var(--pocket-line);
+  border-radius: 8px;
+  box-shadow: var(--pocket-shadow);
+}
+
+.app-shell .s2-panel-head {
+  background: transparent;
+  border-bottom: 1px solid var(--pocket-line);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25);
+}
+
+.app-shell .s2-fx-mod-head {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0));
+  border-bottom: 1px solid rgba(196, 186, 246, 0.08);
 }
 
 /* menus and pop-overs stay opaque so text never sits over moving content */
 .s2-knob-menu,
 .s2-menu,
+.s2-pop,
 .ps-sheet {
-  background: var(--glass-solid);
+  background: var(--popover);
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -4069,70 +4129,158 @@ body,
   .app-shell .s2-fx-mod,
   .app-shell .s2-fxr-foot,
   .app-shell .app-header,
-  .app-shell .keyboard-dock {
+  .app-shell .keyboard-dock,
+  .app-shell .nav-groups {
     background: var(--glass-solid);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
 }
 
-/* controls: slim glass, lit only when active */
+/* type */
+.app-shell .s2-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+  color: var(--ng-ink);
+}
+
+.app-shell .knob-label {
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  color: var(--ng-ink-3);
+}
+
+.app-shell .s2-micro-lbl {
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--ng-ink-3);
+}
+
+.app-shell .knob-value,
+.app-shell .s2-step-val,
+.app-shell .s2-num-input {
+  font-family: var(--font-ui);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--ng-ink);
+}
+
+/* raised controls, lit only when on */
 .app-shell .hdr-btn,
 .app-shell .s2-toggle,
 .app-shell .s2-mini-btn,
-.app-shell .synth-subtab-btn {
+.app-shell .s2-flt-tab,
+.app-shell .s2-fxr-tab,
+.app-shell .s2-fxsc-btn,
+.app-shell .ps-step,
+.app-shell .kb-tb-btn,
+.app-shell .kb-bend-btn,
+.app-shell .meq-btn,
+.app-shell .lfo2-tool,
+.app-shell .s2-shape-btn,
+.app-shell .meq-mod-btn,
+.app-shell .meq-chip,
+.app-shell .meq-slot-btn,
+.app-shell .s2-import-btn,
+.app-shell .s2-source-btn {
   background: var(--ctl-fill);
-  border-color: var(--ctl-line);
-  color: var(--text-secondary);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  border: 1px solid var(--ctl-line);
+  border-bottom-color: var(--ctl-line-bottom);
+  border-radius: 6px;
+  color: var(--ng-ink-2);
+  box-shadow: var(--ctl-shadow);
 }
 
 .app-shell .hdr-btn.is-active,
 .app-shell .s2-toggle.is-active,
 .app-shell .s2-mini-btn.is-active,
+.app-shell .s2-flt-tab.is-active,
+.app-shell .s2-fxr-tab.is-active,
+.app-shell .s2-shape-btn.is-active,
+.app-shell .lfo2-tool.is-active,
+.app-shell .kb-tb-btn.is-active,
+.app-shell .kb-bend-btn.is-active,
+.app-shell .s2-fxsc-btn.is-on,
+.app-shell .meq-btn.active,
+.app-shell .meq-btn.active-green,
+.app-shell .meq-slot-btn.active,
+.app-shell .meq-chip.active,
 .app-shell .hdr-btn.is-audio-btn {
   background: var(--on-sig-bg);
   border-color: var(--on-sig-line);
   color: var(--ng-leaf-glint);
-  box-shadow: inset 0 1px 0 var(--on-sig-shine), 0 0 13px -3px var(--glow-sig);
+  text-shadow: 0 0 10px rgba(151, 201, 102, 0.5);
+  box-shadow: inset 0 1px 0 var(--on-sig-shine), 0 0 0 1px rgba(151, 201, 102, 0.12), 0 4px 16px -4px var(--glow-sig);
 }
 
+.app-shell .s2-mod-source.is-active,
 .app-shell .s2-env-panel .s2-toggle.is-active,
+.app-shell .s2-env-panel .s2-flt-tab.is-active,
 .app-shell .s2-lfo-panel .s2-toggle.is-active,
-.app-shell .synth-subtab-btn.is-active {
+.app-shell .s2-lfo-panel .s2-flt-tab.is-active,
+.app-shell .s2-lfo-panel .lfo2-tool.is-active,
+.app-shell .meq-btn.active-sky,
+.app-shell .meq-chip.selected,
+.app-shell .meq-chip.is-selected,
+.app-shell .meq-band-hdr.selected {
   background: var(--on-mod-bg);
   border-color: var(--on-mod-line);
   color: var(--ng-gold-glint);
-  box-shadow: inset 0 1px 0 var(--on-mod-shine), 0 0 13px -3px var(--glow-mod);
+  text-shadow: 0 0 10px rgba(230, 190, 114, 0.45);
+  box-shadow: inset 0 1px 0 var(--on-mod-shine), 0 0 0 1px rgba(230, 190, 114, 0.12), 0 4px 16px -4px var(--glow-mod);
 }
 
-.app-shell .s2-select {
+/* fields: sunken */
+.app-shell .s2-select,
+.app-shell .meq-select,
+.app-shell .s2-num-input,
+.app-shell .s2-stepper,
+.app-shell .meq-param-box,
+.app-shell .meq-hbar,
+.app-shell select.meq-mcell-select,
+.app-shell .ps-name,
+.app-shell .preset-bar select,
+.app-shell .hdr-pset-name {
   background-color: var(--field-fill);
-  border-color: var(--field-line);
-  color: var(--text-primary);
-  box-shadow: inset 0 1px 3px rgba(3, 1, 8, 0.55), 0 1px 0 rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--field-line);
+  border-top-color: var(--field-line-top);
+  border-radius: 6px;
+  color: var(--ng-ink);
+  box-shadow: var(--field-shadow);
 }
 
 .app-shell button:focus-visible,
-.app-shell select:focus-visible {
-  outline: 1.5px solid var(--ng-gold);
+.app-shell select:focus-visible,
+.app-shell input:focus-visible,
+.app-shell .knob-dial:focus-visible {
+  outline: 2px solid var(--ng-gold-hi);
   outline-offset: 2px;
+  box-shadow: 0 0 0 5px rgba(230, 190, 114, 0.2);
 }
 
+.app-shell button:disabled,
+.app-shell select:disabled {
+  color: var(--ng-ink-off);
+  filter: saturate(0.55);
+}
+
+/* LEDs: glass bead lit from inside */
 .app-shell .s2-led-btn {
-  border-color: var(--ng-ink-4);
-  background: radial-gradient(circle at 35% 30%, #3a3052, #120d1e);
+  border: 1px solid rgba(160, 150, 214, 0.4);
+  background: var(--led-off);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.7), 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 .app-shell .s2-led-btn.is-on {
-  background: radial-gradient(circle at 38% 32%, #f2ffe0 0, var(--ng-leaf) 38%, var(--ng-leaf-lo) 100%);
-  border-color: var(--ng-leaf);
-  box-shadow: 0 0 8px 1px var(--glow-sig), 0 0 21px rgba(168, 240, 90, 0.25);
+  background: var(--led-on);
+  border-color: var(--ng-leaf-hi);
+  box-shadow: 0 0 6px 1px var(--glow-sig), 0 0 18px rgba(151, 201, 102, 0.3);
 }
 
 .brand-dot {
-  background: radial-gradient(circle at 35% 30%, #f2ffe0, var(--ng-leaf) 45%, var(--ng-leaf-lo));
-  box-shadow: 0 0 8px var(--glow-sig);
+  background: radial-gradient(circle at 38% 30%, #f4ffe6, var(--ng-leaf) 50%, var(--ng-leaf-deep));
+  box-shadow: 0 0 10px var(--glow-sig);
 }
 
 /* plot wells: recessed dark glass, the canvas paints the light */
@@ -4143,38 +4291,87 @@ body,
 .app-shell canvas.s2-fxr-disp,
 .app-shell .meq-canvas-wrap,
 .app-shell .master-meter {
-  border: 1px solid rgba(205, 190, 255, 0.07);
-  border-radius: 5px;
+  border: 1px solid rgba(4, 2, 10, 0.8);
+  border-radius: 7px;
   background-color: var(--plot-well);
-  box-shadow: inset 0 1px 13px rgba(3, 1, 8, 0.65), inset 0 -1px 0 rgba(255, 255, 255, 0.03), 0 1px 0 rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(196, 186, 246, 0.07), 0 1px 0 1px rgba(255, 255, 255, 0.05);
 }
 
-/* knobs: glass cap with a chrome collar, lit thin arc */
+.app-shell .s2-wt-badge {
+  background: rgba(8, 5, 18, 0.78);
+  border: 1px solid rgba(196, 186, 246, 0.16);
+  border-radius: 4px;
+  color: var(--ng-ink-2);
+}
+
+/* knobs: smoked-glass cap, chrome bezel, lit arc in a recessed trough (gradients in index.html) */
 .knob-def-cap0 { stop-color: var(--knob-cap-0); }
 .knob-def-cap1 { stop-color: var(--knob-cap-1); }
 .knob-def-cap2 { stop-color: var(--knob-cap-2); }
-.knob-def-cap3 { stop-color: var(--knob-cap-3); }
-.knob-def-rim0 { stop-color: var(--chrome-0); }
-.knob-def-rim1 { stop-color: var(--chrome-1); }
-.knob-def-rim2 { stop-color: var(--chrome-2); }
-.knob-def-rim3 { stop-color: var(--chrome-3); }
+.knob-def-rim0 { stop-color: var(--chrome-hi); }
+.knob-def-rim1 { stop-color: var(--chrome-mid); }
+.knob-def-rim2 { stop-color: var(--chrome-lo); }
+.knob-def-rim3 { stop-color: var(--chrome-deep); }
+.knob-def-sig0 { stop-color: var(--ng-leaf-lo); }
+.knob-def-sig1 { stop-color: var(--ng-leaf); }
+.knob-def-sig2 { stop-color: var(--ng-leaf-glint); }
+.knob-def-mod0 { stop-color: var(--ng-gold-lo); }
+.knob-def-mod1 { stop-color: var(--ng-gold); }
+.knob-def-mod2 { stop-color: var(--ng-gold-glint); }
+.knob-def-tip { fill: var(--ng-leaf-glint); }
 
 .knob-cap {
   fill: url(#knob-cap-fill);
   stroke: url(#knob-cap-rim);
-  filter: drop-shadow(0 3px 3px rgba(3, 1, 8, 0.6));
+  stroke-width: 1.8;
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.7)) drop-shadow(0 0 1px rgba(0, 0, 0, 0.6));
 }
 
 .knob-track-bg {
-  stroke: #0b0816;
+  stroke: var(--knob-trough);
+  stroke-width: 5;
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.07));
 }
 
 .knob-track-val {
-  filter: drop-shadow(0 0 3px var(--glow-sig));
+  stroke-width: 3;
+  filter: drop-shadow(0 0 2.5px var(--glow-sig)) drop-shadow(0 0 6px rgba(151, 201, 102, 0.3));
+}
+
+.app-shell .s2-osc-panel .knob-track-val,
+.app-shell .s2-sub-panel .knob-track-val,
+.app-shell .s2-noise-panel .knob-track-val,
+.app-shell .s2-filter-panel .knob-track-val {
+  stroke: url(#knob-arc-sig) !important;
+  marker-end: url(#knob-tip);
+}
+
+.app-shell .s2-env-panel .knob-track-val,
+.app-shell .s2-lfo-panel .knob-track-val,
+.app-shell .s2-macro-panel .knob-track-val,
+.app-shell .pg-mtx-panel .knob-track-val {
+  stroke: url(#knob-arc-mod) !important;
+  filter: drop-shadow(0 0 2.5px var(--glow-mod)) drop-shadow(0 0 6px rgba(230, 190, 114, 0.28));
+}
+
+.app-shell .knob-pointer {
+  stroke: var(--ng-gold-glint);
+  stroke-width: 2;
 }
 
 .knob-mod-ring {
   stroke: var(--ng-gold);
+}
+
+.knob-mod-dot {
+  fill: var(--ng-gold-hi);
+}
+
+.app-shell .s2-mod-count,
+.app-shell .mod-count-badge {
+  background: var(--ng-night-0);
+  color: var(--ng-gold-hi);
+  box-shadow: 0 0 0 1px rgba(230, 190, 114, 0.75), 0 0 8px rgba(230, 190, 114, 0.35);
 }
 
 /* keyboard: glass dock, satin keys, played keys glow leaf */
@@ -4182,22 +4379,148 @@ body,
   background: var(--dock-glass);
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
-  border-top: 1px solid rgba(220, 205, 255, 0.1);
-  box-shadow: 0 -13px 34px rgba(3, 1, 8, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border-top: 1px solid rgba(196, 186, 246, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 -16px 36px rgba(4, 2, 10, 0.55);
 }
 
 .app-shell .kb-keys-outer {
   background: var(--ng-aub-0);
-  box-shadow: inset 0 3px 5px rgba(3, 1, 8, 0.7), 0 0 0 1px rgba(205, 190, 255, 0.06);
+  box-shadow: inset 0 3px 5px rgba(3, 1, 8, 0.7), 0 0 0 1px rgba(196, 186, 246, 0.06);
 }
 
-/* matrix: depth is modulation (gold), output level is signal (leaf) */
-.app-shell .pg-slider-fill {
-  background: var(--ng-gold);
-  box-shadow: 0 0 5px var(--glow-mod);
+.app-shell .kb-key.kb-black:not(.is-active) {
+  box-shadow: inset 0 -5px 0 #06040e, inset 1px 0 0 rgba(255, 255, 255, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 3px 6px rgba(0, 0, 0, 0.65);
+}
+
+.app-shell .kb-wheel-mod .kb-wheel-thumb {
+  background: linear-gradient(180deg, var(--ng-gold-glint), var(--ng-gold));
+  box-shadow: 0 0 10px var(--glow-mod);
+}
+
+/* matrix and sliders: depth is modulation (gold), output level is signal (leaf) */
+.app-shell .pg-slider-fill,
+.app-shell .pg-vfader-fill {
+  background: linear-gradient(90deg, var(--ng-gold-lo), var(--ng-gold));
+  box-shadow: 0 0 6px var(--glow-mod);
+}
+
+.app-shell .pg-mtx-c-outp .pg-slider-fill {
+  background: linear-gradient(90deg, var(--ng-leaf-lo), var(--ng-leaf));
+  box-shadow: 0 0 6px var(--glow-sig);
+}
+
+.app-shell .pg-slider-thumb {
+  background: linear-gradient(180deg, var(--chrome-hi), var(--chrome-mid) 60%, #9d9bb3);
+  border-color: rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.75), inset 0 1px 0 #ffffff;
 }
 
 .app-shell .pg-mtx-row {
   background: transparent;
-  border-color: rgba(205, 190, 255, 0.05);
+  border-color: rgba(196, 186, 246, 0.05);
+}
+
+.app-shell .pg-mtx-row:nth-child(even) {
+  background: rgba(255, 255, 255, 0.018);
+}
+
+.app-shell .meq-meter-fill {
+  background: linear-gradient(0deg, var(--ng-leaf-lo), var(--ng-leaf) 65%, var(--ng-leaf-glint));
+  box-shadow: 0 0 8px rgba(151, 201, 102, 0.4);
+}
+
+.app-shell .meq-hbar-fill,
+.app-shell .meq-mcell-fill {
+  background: linear-gradient(90deg, rgba(151, 201, 102, 0.05), rgba(151, 201, 102, 0.32));
+  border-right: 1px solid var(--ng-leaf-hi);
+}
+
+/* oscillator: the knob chassis is a sunken pocket */
+.app-shell .s2-osc-chassis {
+  margin: 0 5px 5px;
+  background: var(--pocket-fill);
+  border: 1px solid var(--pocket-line);
+  border-radius: 8px;
+  box-shadow: var(--pocket-shadow);
+}
+
+.app-shell .s2-osc-chassis .knob-label {
+  color: var(--ng-ink-3);
+  text-shadow: none;
+}
+
+.app-shell .s2-osc-chassis .knob-value {
+  background: transparent;
+}
+
+/* oscillator: multisample envelope and knob rows sit under the source as full-width pockets */
+.app-shell .s2-osc-panel .s2-ms-bar {
+  gap: 5px;
+  padding: 5px 0 0;
+}
+
+.app-shell .s2-osc-panel .s2-ms-env,
+.app-shell .s2-osc-panel .s2-ms-knobs {
+  margin-top: 5px;
+  padding: 5px 3px 3px;
+  gap: 3px;
+  background: var(--pocket-fill);
+  border: 1px solid var(--pocket-line);
+  border-radius: 8px;
+  box-shadow: var(--pocket-shadow);
+}
+
+.app-shell .s2-osc-panel .s2-ms-env {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.app-shell .s2-osc-panel .s2-ms-knobs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.app-shell .s2-osc-panel .s2-morph-btn {
+  color: var(--ng-gold-glint);
+  border-color: rgba(243, 220, 169, 0.45);
+}
+
+@media (min-width: 1100px) {
+  .app-nav .synth-subtabs {
+    padding: 3px;
+    gap: 3px;
+    background: rgba(6, 3, 14, 0.55);
+    border-radius: 8px;
+    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.65), 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+
+  .app-shell .app-nav .synth-subtab-btn {
+    background: transparent;
+    border-color: transparent;
+    border-radius: 6px;
+    box-shadow: none;
+    color: var(--ng-ink-2);
+  }
+
+  .app-shell .app-nav .synth-subtab-btn.is-active {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.04));
+    color: var(--ng-gold-glint);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -2px 0 var(--ng-gold), 0 4px 12px -4px var(--glow-mod);
+  }
+
+  .synth-rack,
+  .synth-page-area,
+  .synth-upper-row,
+  .synth-mod-row {
+    gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .knob-track-val,
+  .app-shell .s2-osc-panel .knob-track-val,
+  .app-shell .s2-env-panel .knob-track-val,
+  .app-shell .s2-lfo-panel .knob-track-val,
+  .app-shell .s2-macro-panel .knob-track-val,
+  .app-shell .pg-mtx-panel .knob-track-val {
+    filter: none;
+  }
 }
