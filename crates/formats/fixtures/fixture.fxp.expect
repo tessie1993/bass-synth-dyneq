@@ -13,10 +13,7 @@ A SUB · Shape — stored value between menu entries; nearest used
 A NOISE · Pitch — our noise pitch knob law differs
 A FILTER 1 · Type — menu entry #57: stage count and feedback sign of the phaser differ
 A FILTER 1 · Stereo — stereo spread played as filter pan
-A LFO 1 · Rate — rate between knob steps; nearest step used
-A LFO 2 · Rate — rate between knob steps; nearest step used
-A LFO 3 · Rate — rate between knob steps; nearest step used
-A LFO 4 · Rate — rate between knob steps; nearest step used
+A LFO 1, 2, 3, 4 · Rate — rate between knob steps; nearest step used
 A FX · Flanger · Mix — mix copied straight: both ends match ours, the curve between them is not published
 A FX · Phaser · Mix — mix copied straight: both ends match ours, the curve between them is not published
 A FX · Delay · Mode — stored value between menu entries; nearest used
