@@ -1,6 +1,7 @@
 // reference-style bottom strip: pitch and mod wheels, CLIP / ARP launch buttons, TRANSPOSE / KEY / SCALE / SWING,
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
+import { UI_THEME } from './ui-theme.js';
 import { PARAM_ID, PARAM_META, createKnob, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText } from './params.js';
 import { SEQ_ID } from './seq-data.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
@@ -63,7 +64,7 @@ export function mountKeyboardBar(container, engine) {
     value: engine.getParam(PARAM_ID.GLIDE_MS),
     defaultVal: 35,
     size: 36,
-    color: '#2ba6e1',
+    color: UI_THEME.sig,
     onStart: () => engine.pushUndo(),
     onChange: (v) => engine.setParam(PARAM_ID.GLIDE_MS, v, false),
   });
