@@ -150,7 +150,8 @@ pub unsafe extern "C" fn mod_depth_text(ptr: *mut WasmHost, source: u32, dest: u
 /// row's slot or a negative `MatrixError` code (no such row: `Empty`).
 #[no_mangle]
 pub unsafe extern "C" fn mod_depth_reset(ptr: *mut WasmHost, source: u32, dest: u32) -> i32 {
-    let e = &mut (*ptr).engine;
+    let host = &mut *ptr;
+    let e = &mut host.engine;
     if e.mod_find(src(source), dest).is_none() {
         return MatrixError::Empty.code();
     }
@@ -179,14 +180,16 @@ mod tests {
 
     unsafe fn state(e: *mut WasmHost, selected: u32, dest: u32) -> Option<[f32; S]> {
         let n = mod_knob_state(e, selected);
-        (*e).ext_pcm[..n * S]
+        let host = &*e;
+        host.ext_pcm[..n * S]
             .chunks_exact(S)
             .find(|r| r[0] == dest as f32)
             .map(|r| r.try_into().unwrap())
     }
 
     unsafe fn text(e: *mut WasmHost, n: usize) -> String {
-        String::from_utf8_lossy(&(*e).text[..n]).into_owned()
+        let host = &*e;
+        String::from_utf8_lossy(&host.text[..n]).into_owned()
     }
 
     #[test]
