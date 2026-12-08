@@ -801,7 +801,7 @@ fn arp_clip(t: &mut Table) {
     t.int(1511, "Pitch Bend Down Range", 0.0, 24.0, "st");
     t.def(1512, "Pitch Wheel", -1.0, 1.0, 0.001, "", false, Float);
     t.toggle(1513, "Keyboard Hold");
-    t.choice(1900, "Arp Shape", 18.0);
+    t.choice(1900, "Arp Shape", (crate::arp::SHAPE_COUNT - 1) as f32);
     t.toggle(1901, "Arp Rate Hz Mode");
     t.choice(1902, "Arp Rate", 6.0);
     t.def(1903, "Arp Rate Hz", 0.1, 50.0, 0.01, "Hz", true, Float);
@@ -832,7 +832,7 @@ fn arp_clip(t: &mut Table) {
     t.choice(1928, "Clip Rate Feel", 2.0);
     t.toggle(1929, "Clip On");
     t.int(1930, "Clip Length", 1.0, 64.0, "");
-    t.choice(1931, "Clip KB Span", 1.0);
+    t.choice(1931, "Clip KB Span", 3.0);
     t.int(1932, "Clip Transpose", -24.0, 24.0, "st");
     t.choice(1933, "Clip Mode", 8.0);
     t.choice(1934, "Clip Time", 6.0);
@@ -843,6 +843,32 @@ fn arp_clip(t: &mut Table) {
     t.toggle(1939, "Clip Note Gate");
     for n in 0..60 {
         t.int(1940 + n, format!("Clip Note {}", n + 1), 0.0, 16777216.0, "");
+    }
+    t.choice(5000, "Clip Offset Quant", 5.0);
+    t.int(5010, "Arp Pattern Length", 1.0, 64.0, "");
+    t.choice(5011, "Arp Pattern Mode", 7.0);
+    t.choice(5012, "Arp Pattern Time", 6.0);
+    t.choice(5013, "Arp Step Mode", 3.0);
+    t.choice(5014, "Arp Wrap", 3.0);
+    t.int(5015, "Arp Wrap Pitch", 0.0, 24.0, "st");
+    t.int(5016, "Arp Wrap Range", 0.0, 4.0, "");
+    t.pct(5017, "Arp Accent", 0.005);
+    t.int(5018, "Arp Key Low", 0.0, 127.0, "");
+    t.int(5019, "Arp Key High", 0.0, 127.0, "");
+    t.int(5020, "Arp Velocity Low", 1.0, 127.0, "");
+    t.int(5021, "Arp Velocity High", 1.0, 127.0, "");
+    for n in 0..crate::arp::PAT_NOTES as u32 {
+        t.int(
+            5100 + n,
+            format!("Arp Pattern Note {}", n + 1),
+            0.0,
+            crate::arp::PAT_NOTE_MAX,
+            "",
+        );
+    }
+    for n in 0..crate::arp::PAT_STEPS as u32 {
+        let (lo, hi) = (-crate::arp::PAT_AUTO_MAX, crate::arp::PAT_AUTO_MAX);
+        t.int(5200 + n, format!("Arp Pattern Lane {}", n + 1), lo, hi, "");
     }
     t.toggle(3500, "Arp Lane On");
     t.int(3501, "Arp Lane Length", 1.0, 32.0, "");

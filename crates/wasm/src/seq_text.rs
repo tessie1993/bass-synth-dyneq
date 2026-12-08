@@ -1,8 +1,12 @@
 //! Readouts and small rules of the ARP / CLIP page, on the main-thread `SeqHost`. Text comes back in `bytes`.
 
 use crate::clips::SeqHost;
+use bass_synth_dsp::arp::PatAuto;
 use bass_synth_dsp::clip::{MODE_RANDOM, MODE_RAND_END};
 use bass_synth_dsp::factory_arps::{RATE_NAMES, SHAPE_NAMES};
+use bass_synth_dsp::labels::{
+    note_name, SEQ_CLIP_TIME, SEQ_KB_SPAN, SEQ_OFFSET_QUANT, SEQ_PAT_MODE, SEQ_STEP_MODE, SEQ_WRAP,
+};
 use bass_synth_dsp::param_ids::{param, seq};
 use bass_synth_dsp::seqbank::{self, ARP_IDS, KIND_ARP, SLOTS};
 
@@ -49,7 +53,26 @@ fn param_text(id: u32, v: f32) -> String {
     let n = v.round() as i32;
     match id {
         seq::CLIP_LOOP_END if n == 0 => "END".to_string(),
-        seq::CLIP_LENGTH | seq::CLIP_LOOP_START | seq::CLIP_LOOP_END | seq::CLIP_OFFSET => position(n),
+        seq::CLIP_LENGTH | seq::CLIP_LOOP_START | seq::CLIP_LOOP_END | seq::CLIP_OFFSET | seq::ARP_PAT_LENGTH => {
+            position(n)
+        }
+        seq::ARP_KEY_LO | seq::ARP_KEY_HI => note_name(n.clamp(0, 127) as u8),
+        seq::ARP_WRAP_RANGE if n == 0 => "inf".to_string(),
+        seq::ARP_WRAP_PITCH => format!("{n} st"),
+        seq::ARP_ACCENT => ((v * 100.0).round() as i32).to_string(),
+        seq::CLIP_KB_SPAN => pick(&SEQ_KB_SPAN, v).to_string(),
+        seq::CLIP_OFFSET_QUANT => pick(&SEQ_OFFSET_QUANT, v).to_string(),
+        seq::ARP_PAT_MODE => pick(&SEQ_PAT_MODE, v).to_string(),
+        seq::ARP_PAT_TIME => pick(&SEQ_CLIP_TIME, v).to_string(),
+        seq::ARP_STEP_MODE => pick(&SEQ_STEP_MODE, v).to_string(),
+        seq::ARP_WRAP => pick(&SEQ_WRAP, v).to_string(),
+        _ if (seq::ARP_PAT_LANE_BASE..seq::ARP_PAT_LANE_BASE + seq::ARP_PAT_STEPS).contains(&id) => {
+            let a = PatAuto::unpack(v);
+            match a.strum {
+                0 => format!("{}%", a.vel),
+                s => format!("{}% strum {s:+}", a.vel),
+            }
+        }
         seq::ARP_SHIFT | seq::CLIP_TRANS | seq::KB_TRANSPOSE if n > 0 => format!("+{n}"),
         seq::BEND_DOWN => format!("-{n}"),
         seq::SWING if v < 0.005 => "OFF".to_string(),
@@ -72,6 +95,7 @@ fn tenths(v: f32) -> f64 {
 fn param_step(id: u32, v: f32, dir: i32) -> f32 {
     match id {
         seq::SWING => ((v * 100.0).round() + 5.0 * dir as f32) / 100.0,
+        seq::ARP_ACCENT => ((v * 100.0).round() + 5.0 * dir as f32) / 100.0,
         _ => v.round() + dir as f32,
     }
 }
@@ -130,6 +154,12 @@ pub extern "C" fn seq_feel_toggle(_h: *mut SeqHost, trip: f32, dot: f32, which: 
 #[no_mangle]
 pub extern "C" fn seq_clip_time_used(_h: *mut SeqHost, mode: f32) -> u32 {
     (MODE_RANDOM..=MODE_RAND_END).contains(&(mode.round() as u8)) as u32
+}
+
+/// 1 when arp pattern MODE `mode` uses the pattern TIME (slice) setting.
+#[no_mangle]
+pub extern "C" fn seq_arp_pat_time_used(_h: *mut SeqHost, mode: f32) -> u32 {
+    (3..=5).contains(&(mode.round() as i32)) as u32
 }
 
 /// Message for a failed `seq_clip_import_midi` (its negative result `code`).
@@ -205,6 +235,23 @@ mod tests {
         assert_eq!(param_step(seq::SWING, 0.25, 1), 0.3);
         assert_eq!(param_step(seq::SWING, 0.0, -1), -0.05);
         assert_eq!(param_step(seq::ARP_RANGE, 3.0, -1), 2.0);
+        assert_eq!(param_text(seq::ARP_PAT_LENGTH, 16.0), "1. 0. 0");
+        assert_eq!(param_text(seq::ARP_KEY_LO, 60.0), "C4");
+        assert_eq!(param_text(seq::ARP_WRAP_RANGE, 0.0), "inf");
+        assert_eq!(param_text(seq::ARP_WRAP_PITCH, 12.0), "12 st");
+        assert_eq!(param_text(seq::CLIP_KB_SPAN, 2.0), "Poly");
+        assert_eq!(param_text(seq::CLIP_OFFSET_QUANT, 1.0), "1/16");
+        assert_eq!(param_text(seq::ARP_PAT_MODE, 6.0), "One Shot");
+        assert_eq!(param_text(seq::ARP_PAT_TIME, 4.0), "1 bar");
+        assert_eq!(param_text(seq::ARP_STEP_MODE, 3.0), "Chord (new)");
+        assert_eq!(param_text(seq::ARP_WRAP, 2.0), "Fold");
+        assert_eq!(param_text(seq::ARP_PAT_LANE_BASE + 5, 0.0), "100%");
+        assert_eq!(
+            param_text(seq::ARP_PAT_LANE_BASE, PatAuto::new(80, -3).pack()),
+            "80% strum -3"
+        );
+        assert_eq!(param_text(seq::ARP_ACCENT, 0.5), "50");
+        assert_eq!(param_step(seq::ARP_ACCENT, 0.5, 1), 0.55);
     }
 
     #[test]
@@ -221,5 +268,9 @@ mod tests {
         assert_eq!(seq_clip_time_used(h, 3.0), 1);
         assert_eq!(seq_clip_time_used(h, 6.0), 1);
         assert_eq!(seq_clip_time_used(h, 7.0), 0);
+        assert_eq!(seq_arp_pat_time_used(h, 2.0), 0);
+        assert_eq!(seq_arp_pat_time_used(h, 3.0), 1);
+        assert_eq!(seq_arp_pat_time_used(h, 5.0), 1);
+        assert_eq!(seq_arp_pat_time_used(h, 6.0), 0);
     }
 }

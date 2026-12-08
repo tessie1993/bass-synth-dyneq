@@ -351,6 +351,21 @@ pub mod seq {
         CLIP_VELO_TRIG = 1938 => "Clip Velo Trig",
         CLIP_NOTE_GATE = 1939 => "Clip Note Gate",
         CLIP_NOTE_BASE = 1940 => "Clip Note 1",
+        CLIP_OFFSET_QUANT = 5000 => "Clip Offset Quant",
+        ARP_PAT_LENGTH = 5010 => "Arp Pattern Length",
+        ARP_PAT_MODE = 5011 => "Arp Pattern Mode",
+        ARP_PAT_TIME = 5012 => "Arp Pattern Time",
+        ARP_STEP_MODE = 5013 => "Arp Step Mode",
+        ARP_WRAP = 5014 => "Arp Wrap",
+        ARP_WRAP_PITCH = 5015 => "Arp Wrap Pitch",
+        ARP_WRAP_RANGE = 5016 => "Arp Wrap Range",
+        ARP_ACCENT = 5017 => "Arp Accent",
+        ARP_KEY_LO = 5018 => "Arp Key Low",
+        ARP_KEY_HI = 5019 => "Arp Key High",
+        ARP_VEL_LO = 5020 => "Arp Velocity Low",
+        ARP_VEL_HI = 5021 => "Arp Velocity High",
+        ARP_PAT_NOTE_BASE = 5100 => "Arp Pattern Note 1",
+        ARP_PAT_LANE_BASE = 5200 => "Arp Pattern Lane 1",
         CLIP_PLAY = 8 => "Pattern Play",
     }
 
@@ -358,6 +373,10 @@ pub mod seq {
     offsets! { LIMITS:
         CLIP_NOTES = 60,
         SLOTS = 12,
+        ARP_PAT_NOTES = 64,
+        ARP_PAT_STEPS = 64,
+        ARP_PAT_ROW_MAX = 24,
+        ARP_PAT_ROW_SPAN = 37,
     }
 }
 
@@ -417,6 +436,13 @@ mod tests {
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
         assert_eq!(seq::CLIP_NOTES as usize, crate::clip::CLIP_NOTES);
         assert_eq!(seq::SLOTS as usize, crate::seqbank::SLOTS);
+        assert_eq!(seq::ARP_PAT_NOTES as usize, crate::arp::PAT_NOTES);
+        assert_eq!(seq::ARP_PAT_STEPS as usize, crate::arp::PAT_STEPS);
+        assert_eq!(seq::ARP_PAT_ROW_MAX as i32, crate::arp::PAT_ROW_MAX as i32);
+        assert_eq!(
+            seq::ARP_PAT_ROW_SPAN as i32,
+            (crate::arp::PAT_ROW_MAX - crate::arp::PAT_ROW_MIN) as i32 + 1
+        );
         assert_eq!(param::MOD_SLOT_OUTPUT_BASE, crate::modulation::MOD_SLOT_OUTPUT_BASE);
         let sc = crate::sidechain::SC_ID_BASE;
         assert_eq!(param::SC_EQ_SRC, sc + crate::sidechain::SC_EQ_SRC as u32);

@@ -63,7 +63,8 @@ pub fn scope(id: u32) -> Option<Scope> {
         {
             Scope::Env
         }
-        1505 | 1903 | 1912 | 1921 | 1922 | 3710 => Scope::Global,
+        // the continuous arp knobs are offset inside the arp tick instead (`modulation::arp_extra_slot`)
+        3710 => Scope::Global,
         _ => return None,
     })
 }
@@ -418,11 +419,6 @@ pub struct Glide {
 impl BassSynthEngine {
     fn td_field(&mut self, id: u32) -> Option<&mut f32> {
         Some(match id {
-            1505 => &mut self.arp_params.swing,
-            1903 => &mut self.arp_params.rate_hz,
-            1912 => &mut self.arp_params.chance,
-            1921 => &mut self.arp_params.vel_decay,
-            1922 => &mut self.arp_params.vel_target,
             3710 => &mut self.lfo_params[0].rate_scale,
             _ => return None,
         })
@@ -430,7 +426,6 @@ impl BassSynthEngine {
 
     fn td_write(&mut self, id: u32, v: f32) {
         match id {
-            1505 => self.clip_params.swing = v,
             3710 => self.lfo_params.iter_mut().for_each(|l| l.rate_scale = v),
             _ => {}
         }
@@ -511,12 +506,12 @@ mod tests {
             };
             assert!(reached, "{id} {} has no field", m.name);
         }
-        assert_eq!(n, 119);
+        assert_eq!(n, 114);
     }
 
     #[test]
     fn the_engine_wide_fields_are_the_ones_the_params_set() {
-        for id in [1505, 1903, 1912, 1921, 1922, 3710] {
+        for id in [3710] {
             let mut e = BassSynthEngine::new(48_000.0);
             let m = param_meta::meta(id).unwrap();
             let v = m.min + 0.3 * (m.max - m.min);
@@ -526,8 +521,12 @@ mod tests {
             assert_eq!(e.get_param(id), m.max, "{id}");
         }
         let mut e = BassSynthEngine::new(48_000.0);
-        e.td_write(1505, 0.4);
-        assert_eq!((e.arp_params.swing, e.clip_params.swing), (0.4, 0.4));
+        for id in [1505, 1903, 1912, 1921, 1922] {
+            assert!(
+                scope(id).is_none() && e.td_field(id).is_none(),
+                "{id} is offset in the arp tick"
+            );
+        }
         e.td_write(3710, 2.0);
         assert!(e.lfo_params.iter().all(|l| l.rate_scale == 2.0));
     }
