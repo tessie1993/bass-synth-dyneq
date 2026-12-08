@@ -1,7 +1,7 @@
 // reference-style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
 // widget helpers in `ctx` so every control shares the same undo / mod-ring / sync plumbing.
 
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import {
   PARAM_ID,
   PARAM_META,
@@ -96,7 +96,7 @@ function pgDrawFilter(canvas, engine, base, opts) {
   if (!g) return;
   uiPaintWell(g, w, h, o.mini ? '' : 'sig');
   if (!o.mini) {
-    g.strokeStyle = uiTint(UI_THEME.ink, 0.08);
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(0, h * 0.5);
@@ -129,7 +129,7 @@ function pgDrawFilter(canvas, engine, base, opts) {
       if (Math.abs(curve[k] - curve[PG_CURVE_BINS + k]) > 0.05) stereo = true;
     }
   }
-  g.lineWidth = (o.mini ? 1.4 : 2.2) * dpr;
+  g.lineWidth = (o.mini ? 1.4 : UI_THEME.trace) * dpr;
   if (stereo) {
     trace(PG_CURVE_BINS);
     g.strokeStyle = enabled ? uiTint(UI_THEME.modHi, 0.85) : uiTint(UI_THEME.ink3, 0.35);
@@ -143,17 +143,17 @@ function pgDrawFilter(canvas, engine, base, opts) {
   g.lineTo(w, h);
   g.lineTo(0, h);
   g.closePath();
-  g.fillStyle = enabled ? uiTint(UI_THEME.sig, 0.14) : uiTint(UI_THEME.ink3, 0.06);
+  g.fillStyle = enabled ? uiFade(g, UI_THEME.sig, 0.22, 0, h) : uiTint(UI_THEME.ink3, 0.06);
   g.fill();
   if (!o.mini) {
     const hx = freqToNorm(cutoff) * w;
     const hy = h - (res / 0.98) * (h - 16 * dpr) - 8 * dpr;
     g.beginPath();
     g.arc(hx, hy, 5.5 * dpr, 0, Math.PI * 2);
-    g.fillStyle = UI_THEME.sigGlint;
+    g.fillStyle = UI_THEME.chrome;
     g.fill();
-    g.strokeStyle = UI_THEME.sig;
-    g.lineWidth = 2 * dpr;
+    g.strokeStyle = UI_THEME.night;
+    g.lineWidth = 1.5 * dpr;
     g.stroke();
   }
 }

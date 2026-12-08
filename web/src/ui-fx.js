@@ -2,7 +2,7 @@
 // per-module displays, mix and level, rack and module presets.
 
 import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, engineLabels, freqToNorm } from './params.js';
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible, mountCardsWhenPhone, knobReadouts } from './ui-shell.js';
@@ -244,7 +244,7 @@ const FXUI_COMP_MIN_DB = -60;
 
 // Draws dB values sampled at log-spaced frequencies 20 Hz..20 kHz across the width.
 function fxuiDrawCurve(g, w, h, color, db, range) {
-  g.strokeStyle = uiTint(UI_THEME.ink, 0.08);
+  g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
   g.lineWidth = 1;
   g.beginPath();
   g.moveTo(0, h / 2);
@@ -264,17 +264,15 @@ function fxuiDrawCurve(g, w, h, color, db, range) {
     else g.lineTo(x, y);
   }
   g.strokeStyle = color;
-  g.lineWidth = 2;
+  g.lineWidth = UI_THEME.trace;
   uiBloom(g, color);
   g.stroke();
   uiBloomOff(g);
   g.lineTo(w, h);
   g.lineTo(0, h);
   g.closePath();
-  g.globalAlpha = 0.14;
-  g.fillStyle = color;
+  g.fillStyle = uiFade(g, color, 0.22, 0, h);
   g.fill();
-  g.globalAlpha = 1;
 }
 
 const fxuiPoints = (w) => Math.max(2, Math.min(1024, Math.ceil(w / 2) + 1));
@@ -282,7 +280,7 @@ const fxuiPoints = (w) => Math.max(2, Math.min(1024, Math.ceil(w / 2) + 1));
 const FXUI_DRAW = {
   dist(g, w, h, get, color, tel, engine) {
     const half = get(2070) >= 0.5 ? w / 2 : w;
-    g.strokeStyle = uiTint(UI_THEME.ink, 0.08);
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(0, h / 2);
@@ -299,8 +297,10 @@ const FXUI_DRAW = {
       else g.lineTo(x, y);
     }
     g.strokeStyle = color;
-    g.lineWidth = 2;
+    g.lineWidth = UI_THEME.trace;
+    uiBloom(g, color);
     g.stroke();
+    uiBloomOff(g);
     if (half < w) {
       const fw = w - half - 4;
       g.save();
@@ -324,7 +324,7 @@ const FXUI_DRAW = {
     const cw = w - mw - 4;
     const px = (db) => ((db + 60) / 60) * cw;
     const py = (db) => h - ((Math.max(-60, Math.min(6, db)) + 60) / 66) * h;
-    g.strokeStyle = uiTint(UI_THEME.ink, 0.08);
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(px(-60), py(-60));
@@ -340,12 +340,14 @@ const FXUI_DRAW = {
       else g.lineTo(x, py(curve[i]));
     }
     g.strokeStyle = color;
-    g.lineWidth = 2;
+    g.lineWidth = UI_THEME.trace;
+    uiBloom(g, color);
     g.stroke();
+    uiBloomOff(g);
     const gr = tel && tel.length > TELE.fxCompGr ? Math.max(0, Math.min(24, tel[TELE.fxCompGr])) : 0;
     g.fillStyle = UI_THEME.well;
     g.fillRect(w - mw, 0, mw, h);
-    g.fillStyle = UI_THEME.alert;
+    g.fillStyle = UI_THEME.mod;
     g.fillRect(w - mw, 0, mw, (gr / 24) * h);
   },
   ott(g, w, h, get, color, tel) {
@@ -367,7 +369,7 @@ const FXUI_DRAW = {
     g.moveTo(0, h / 2);
     g.lineTo(w, h / 2);
     g.stroke();
-    g.fillStyle = act >= 0 ? UI_THEME.sigHi : UI_THEME.alert;
+    g.fillStyle = act >= 0 ? UI_THEME.sig : UI_THEME.mod;
     const ay = h / 2 - (act / 12) * (h / 2 - 2);
     g.fillRect(w - 5, Math.min(ay, h / 2), 4, Math.abs(ay - h / 2) || 1);
   },
@@ -1309,7 +1311,7 @@ function fxuiMountSc(ctx, m, color, box, head, mbody, el, btn) {
     uiPaintWell(g, w, h, 'mod');
     const floor = -24;
     const yOf = (db) => 2 + (Math.max(floor, Math.min(0, db)) / floor) * (h - 4);
-    g.strokeStyle = uiTint(UI_THEME.ink, 0.08);
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     for (const db of [-6, -12, -18]) {

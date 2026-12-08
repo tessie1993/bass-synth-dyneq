@@ -1,7 +1,7 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
-import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff } from './ui-theme.js';
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import { MULTISAMPLE_MODE, createInstrumentView, instrumentLabel, openInstrumentMenu } from './ui-multisample.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
@@ -1414,7 +1414,7 @@ export function mountSynthUi(container, engine) {
       uiPaintWell(ctx, w, h, 'sig');
 
       // Subtle grid
-      ctx.strokeStyle = uiTint(UI_THEME.sig, 0.12);
+      ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, h * 0.5);
@@ -1539,7 +1539,7 @@ export function mountSynthUi(container, engine) {
             else ctx.lineTo(x, y);
           }
           ctx.strokeStyle = isCur ? UI_THEME.ink : uiTint(UI_THEME.sig, 0.38);
-          ctx.lineWidth = isCur ? 2.2 : 1;
+          ctx.lineWidth = isCur ? UI_THEME.trace : 1;
           if (isCur) uiBloom(ctx, UI_THEME.sig);
           ctx.stroke();
           if (isCur) uiBloomOff(ctx);
@@ -1555,7 +1555,7 @@ export function mountSynthUi(container, engine) {
           else ctx.lineTo(x, y);
         }
         ctx.strokeStyle = UI_THEME.sig;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = UI_THEME.trace;
         uiBloom(ctx, UI_THEME.sig);
         ctx.stroke();
         uiBloomOff(ctx);
@@ -2039,7 +2039,7 @@ export function mountSynthUi(container, engine) {
     const w = envCanvas.width;
     const h = envCanvas.height;
     uiPaintWell(ctx, w, h, 'mod');
-    ctx.strokeStyle = uiTint(UI_THEME.ink, 0.08);
+    ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     ctx.lineWidth = 1;
     for (let i = 0; i < d[1]; i++) {
       const x = Math.round(g.x0 + d[G_GRID + i] * g.span) + 0.5;
@@ -2067,14 +2067,14 @@ export function mountSynthUi(container, engine) {
     }
     poly(d, 1);
     ctx.strokeStyle = UI_THEME.mod;
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = UI_THEME.trace;
     uiBloom(ctx, UI_THEME.mod);
     ctx.stroke();
     uiBloomOff(ctx);
     ctx.lineTo(g.x0 + g.span, g.yBot);
     ctx.lineTo(g.x0, g.yBot);
     ctx.closePath();
-    ctx.fillStyle = uiTint(UI_THEME.mod, 0.14);
+    ctx.fillStyle = uiFade(ctx, UI_THEME.mod, 0.22, 0, g.yBot);
     ctx.fill();
     ctx.fillStyle = UI_THEME.modGlint;
     for (let i = 0; i < 6; i++) {
@@ -2085,8 +2085,13 @@ export function mountSynthUi(container, engine) {
     }
     for (let i = 0; i < 3; i++) {
       const [x, y] = envXY(g, d[G_HANDLES + 3 * i], d[G_HANDLES + 3 * i + 1]);
-      ctx.fillStyle = i === envHover || i === envDrag ? UI_THEME.alertHi : UI_THEME.alert;
+      const on = i === envHover || i === envDrag;
+      ctx.fillStyle = UI_THEME.night;
+      ctx.fillRect(x - 4, y - 4, 8, 8);
+      if (on) uiBloom(ctx, UI_THEME.mod);
+      ctx.fillStyle = on ? UI_THEME.mod : UI_THEME.chrome;
       ctx.fillRect(x - 3, y - 3, 6, 6);
+      if (on) uiBloomOff(ctx);
     }
     const tags = [];
     if (engine.getParam(envBpmId(activeEnvIdx)) >= 0.5) tags.push('BPM');
@@ -2911,7 +2916,7 @@ export function mountSynthUi(container, engine) {
     const w = scopeCanvas.width;
     const h = scopeCanvas.height;
     uiPaintWell(ctx, w, h, 'sig');
-    ctx.strokeStyle = uiTint(UI_THEME.sig, 0.15);
+    ctx.strokeStyle = uiTint(UI_THEME.ink, 0.1);
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, h * 0.5);
@@ -2928,7 +2933,7 @@ export function mountSynthUi(container, engine) {
       else ctx.lineTo(x, y);
     }
     ctx.strokeStyle = UI_THEME.sig;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = UI_THEME.trace * 0.8;
     uiBloom(ctx, UI_THEME.sig);
     ctx.stroke();
     uiBloomOff(ctx);

@@ -347,8 +347,8 @@ export function mountLfoPanel(kit) {
       const key = p.y * 65536 + p.h;
       if (!shapeGrad || shapeGradKey !== key) {
         shapeGrad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
-        shapeGrad.addColorStop(0, uiTint(UI_THEME.mod, 0.26));
-        shapeGrad.addColorStop(1, uiTint(UI_THEME.mod, 0.03));
+        shapeGrad.addColorStop(0, uiTint(UI_THEME.mod, 0.22));
+        shapeGrad.addColorStop(1, uiTint(UI_THEME.mod, 0));
         shapeGradKey = key;
       }
       return shapeGrad;
@@ -375,7 +375,7 @@ export function mountLfoPanel(kit) {
         ctx.moveTo(p.x, y);
         ctx.lineTo(p.x + p.w, y);
       }
-      stroke(ctx, uiTint(UI_THEME.ink, 0.08), 1);
+      stroke(ctx, uiTint(UI_THEME.ink, 0.06), 1);
     }
 
     function drawShape(ctx, p, view) {
@@ -389,7 +389,7 @@ export function mountLfoPanel(kit) {
       path(ctx, line);
       ctx.lineJoin = 'round';
       uiBloom(ctx, UI_THEME.mod);
-      stroke(ctx, UI_THEME.mod, 2);
+      stroke(ctx, UI_THEME.mod, UI_THEME.trace);
       uiBloomOff(ctx);
       // Output after the DEPTH / SKEW / STEPS / INV extras, when any is in use
       const out = view.output;
@@ -425,14 +425,15 @@ export function mountLfoPanel(kit) {
         ctx.arc(x, y, 3, 0, Math.PI * 2);
         ctx.fillStyle = UI_THEME.well;
         ctx.fill();
-        stroke(ctx, UI_THEME.mod, 1.2);
+        stroke(ctx, UI_THEME.chrome, 1.2);
       });
       view.points.forEach((pt, i) => {
         const [x, y] = toPx(pt.x, pt.y);
         ctx.beginPath();
         ctx.arc(x, y, 3.6, 0, Math.PI * 2);
-        ctx.fillStyle = pt.bus.some(Boolean) ? UI_THEME.sigHi : UI_THEME.modGlint;
+        ctx.fillStyle = pt.bus.some(Boolean) ? UI_THEME.sigHi : UI_THEME.chrome;
         ctx.fill();
+        stroke(ctx, UI_THEME.night, 1);
         if (pt.sel) {
           ctx.beginPath();
           ctx.arc(x, y, 7.5, 0, Math.PI * 2);
@@ -523,7 +524,7 @@ export function mountLfoPanel(kit) {
       } else if (type === 4) {
         path(ctx, pairs(view.line));
         uiBloom(ctx, UI_THEME.mod);
-        stroke(ctx, uiTint(UI_THEME.mod, 0.65), 2);
+        stroke(ctx, uiTint(UI_THEME.mod, 0.65), UI_THEME.trace);
         uiBloomOff(ctx);
       } else if (type === 3) {
         const steps = shViewSteps(l);

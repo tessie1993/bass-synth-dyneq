@@ -2897,7 +2897,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       ctx.beginPath();
       ctx.moveTo(plotRect.x, y);
       ctx.lineTo(plotRect.x + plotRect.w, y);
-      ctx.strokeStyle = db === 0 ? uiTint(UI_THEME.ink, 0.22) : uiTint(UI_THEME.ink, 0.06);
+      ctx.strokeStyle = db === 0 ? uiTint(UI_THEME.ink, 0.1) : uiTint(UI_THEME.ink, 0.06);
       ctx.lineWidth = db === 0 ? 1.4 : 1;
       ctx.stroke();
     });
@@ -3027,7 +3027,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       drawCurve128(ctx, dynSlice, uiTint(UI_THEME.ink3, 0.72), null, dbToY(0), 1.4);
       // Composite Static EQ Curve
       uiBloom(ctx, UI_THEME.ink);
-      drawCurve128(ctx, staticSlice, UI_THEME.ink, null, dbToY(0), 2.3);
+      drawCurve128(ctx, staticSlice, UI_THEME.ink, null, dbToY(0), UI_THEME.trace);
       uiBloomOff(ctx);
       // Right / side curves once a band works on one channel only
       let splitChannels = false;
@@ -3188,8 +3188,10 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       ctx.fillStyle = col;
       ctx.fill();
       ctx.lineWidth = isSel ? 2.4 : 1.5;
-      ctx.strokeStyle = isSel ? UI_THEME.ink : UI_THEME.well;
+      ctx.strokeStyle = isSel ? UI_THEME.mod : UI_THEME.night;
+      if (isSel) uiBloom(ctx, UI_THEME.mod);
       ctx.stroke();
+      if (isSel) uiBloomOff(ctx);
       ctx.fillStyle = UI_THEME.well;
       ctx.font = 'bold 10px sans-serif';
       ctx.textAlign = 'center';
