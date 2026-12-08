@@ -442,8 +442,37 @@ fn ladders_survive_extremes_at_any_sample_rate() {
     }
 }
 
-// The state-variable types are the trapezoidal (TPT) SVF. Swept five octaves at up to 11 kHz with the least damping
-// any type uses, it never rings above the static resonance bound 1 / k and falls silent once the input stops.
+// The state-variable types are the trapezoidal (TPT) SVF. With a fixed cutoff the low-pass and high-pass resonate
+// to 1 / (k * sqrt(1 - k^2 / 4)), just above the band-pass bound 1 / k.
+#[test]
+fn tpt_svf_static_resonance_peaks_match_the_analog_prototype() {
+    let sr: f32 = 48_000.0;
+    for k in [0.02_f32, 0.06, 0.5] {
+        let kd = k as f64;
+        let want = 1.0 / (kd * (1.0 - kd * kd / 4.0).sqrt());
+        let r = (1.0 - kd * kd / 2.0).sqrt();
+        for fc in [100.0_f32, 1000.0, 8000.0] {
+            let g = tan_g(fc, sr);
+            for (high, ratio) in [(false, r), (true, 1.0 / r)] {
+                let f = sr as f64 / std::f64::consts::PI * (g as f64 * ratio).atan();
+                let mut s = SvfCore::default();
+                let mut peak = 0.0_f64;
+                for i in 0..192_000 {
+                    let x = (TAU64 * f * i as f64 / sr as f64).sin() as f32;
+                    let (lp, _, hp) = s.tick(x, g, k);
+                    if i >= 144_000 {
+                        peak = peak.max(if high { hp } else { lp }.abs() as f64);
+                    }
+                }
+                let err = (peak / want - 1.0).abs();
+                assert!(err < 1e-3, "k {k} fc {fc} high {high}: peak {peak} want {want}");
+            }
+        }
+    }
+}
+
+// Swept five octaves at up to 11 kHz with the least damping any type uses, every output stays finite, the band-pass
+// never rings above its resonance bound 1 / k, and all three fall silent once the input stops.
 #[test]
 fn tpt_svf_stays_stable_under_audio_rate_cutoff_modulation() {
     let sr: f32 = 48_000.0;
@@ -458,14 +487,16 @@ fn tpt_svf_stays_stable_under_audio_rate_cutoff_modulation() {
                     let x = if i < 48_000 { (TAU * 997.0 * t).sin() } else { 0.0 };
                     let (lp, bp, hp) = s.tick(x, tan_g(fc, sr), k);
                     assert!(lp.is_finite() && bp.is_finite() && hp.is_finite());
-                    let m = lp.abs().max(bp.abs()).max(hp.abs());
                     if i < 48_000 {
-                        peak = peak.max(m);
+                        peak = peak.max(bp.abs());
                     } else if i >= 91_200 {
-                        tail = tail.max(m);
+                        tail = tail.max(lp.abs().max(bp.abs()).max(hp.abs()));
                     }
                 }
-                assert!(peak <= 1.0 / k, "k {k} rate {rate} depth {depth}: peak {peak}");
+                assert!(
+                    peak <= 1.0 / k,
+                    "k {k} rate {rate} depth {depth}: band-pass peak {peak}"
+                );
                 assert!(tail < 1e-6, "k {k} rate {rate} depth {depth}: still {tail} after 1 s");
             }
         }
