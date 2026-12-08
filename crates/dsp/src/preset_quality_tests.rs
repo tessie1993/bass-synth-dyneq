@@ -238,6 +238,7 @@ fn new_presets_render_clean_level_matched_and_end() {
 #[test]
 fn new_presets_differ_within_their_category() {
     let feats: Vec<(usize, Vec<f32>)> = new_presets().map(|i| (i, features(&render_take(i, &[])))).collect();
+    eprintln!("CK1 {:x}", feats.iter().flat_map(|(_, f)| f.iter()).fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3)));
     let mut errs = Vec::new();
     for (a, fa) in &feats {
         for (b, fb) in &feats {
@@ -258,12 +259,15 @@ fn new_presets_have_at_least_two_live_macros() {
         let p = load_preset(idx);
         let routed = macros_routed(p);
         let base = features(&render_for(idx, &[], 1, 0));
+        eprintln!("CK2B {idx} {:x}", base.iter().fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3)));
         let live = routed
             .iter()
             .filter(|(id, _)| {
                 let cur = p.params.iter().rev().find(|q| q.0 == *id).map_or(0.0, |q| q.1);
                 let to = if cur > 0.5 { 0.0 } else { 1.0 };
-                dist(&base, &features(&render_for(idx, &[(*id, to)], 1, 0))) > 0.05
+                let d = dist(&base, &features(&render_for(idx, &[(*id, to)], 1, 0)));
+                eprintln!("CK2 {idx} {id} {:x} {}", d.to_bits(), d > 0.05);
+                d > 0.05
             })
             .count();
         assert!(live >= 2, "{}: {live} macros audibly change the sound (routed {})", p.name, routed.len());

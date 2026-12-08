@@ -7204,6 +7204,7 @@ mod tests {
             let closed = harmonics_db(&render(idx, 36, Some(0.0)));
             let open = harmonics_db(&render(idx, 36, Some(1.0)));
             let diff = closed.iter().zip(&open).map(|(a, b)| (a - b).abs()).sum::<f32>() / closed.len() as f32;
+            eprintln!("CK3 {idx} {:x} {:x}", closed.iter().chain(&open).fold(0xcbf29ce484222325u64, |h, v| (h ^ v.to_bits() as u64).wrapping_mul(0x100000001b3)), diff.to_bits());
             if diff <= 1.5 {
                 errs.push(format!("{}: macro 3 moves the harmonics by only {diff:.2} dB", preset_name(idx)));
             }

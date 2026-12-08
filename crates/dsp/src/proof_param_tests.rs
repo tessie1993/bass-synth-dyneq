@@ -191,7 +191,8 @@ fn run_params(label: &str, pick: impl Fn(u32) -> bool) {
             continue;
         }
         n += 1;
-        let (diff, _) = probe_param(m, &mut cache, &mut lines);
+        let (diff, _ckv) = probe_param(m, &mut cache, &mut lines);
+        eprintln!("CK4 {} {:x} {}", m.id, diff.to_bits(), _ckv);
         if diff <= AUDIBLE {
             lines.push(format!(
                 "DEAD|{}|{}|{:?}|{}..{}|largest output change {diff:e} over {} rigs",
@@ -204,6 +205,7 @@ fn run_params(label: &str, pick: impl Fn(u32) -> bool) {
             ));
         }
     }
+    eprintln!("CK4L {:x}", lines.iter().flat_map(|l| l.bytes()).fold(0xcbf29ce484222325u64, |h, v| (h ^ v as u64).wrapping_mul(0x100000001b3)));
     assert!(n > 0, "{label}: no parameters picked");
     assert!(
         lines.is_empty(),
