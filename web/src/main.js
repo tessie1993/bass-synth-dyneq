@@ -7,6 +7,7 @@ import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
 import { mountRefPresetImport } from './ref-preset-import.js';
 import { ASSET_TARGET, importAndReport, mountAssetImport, pickFiles, setAssetHandler } from './asset-import.js';
+import { askPersistence, exportPatchFile, importPatchFile, onStoreNotice, openDeviceStore } from './device-store.js';
 import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
@@ -581,9 +582,20 @@ function bootstrapBassSynthApp() {
     tabButtons[k].addEventListener('click', () => setView(k));
   });
 
+  // A storage notice holds the badge for a while; its whole text is the badge's tooltip.
+  let noticeUntil = 0;
+  onStoreNotice((n) => {
+    noticeUntil = Date.now() + 12000;
+    statusPill.textContent = n.text.slice(0, 64);
+    statusPill.title = n.detail || n.text;
+    setTimeout(() => syncHeaderStatus(), 12100);
+  });
+
   function syncHeaderStatus(status) {
     const st = status || engine.getStatus();
-    if (!st.ready) {
+    if (st.ready && Date.now() < noticeUntil) {
+      statusPill.classList.toggle('is-active', !!st.running);
+    } else if (!st.ready) {
       statusPill.textContent = 'INIT WASM...';
       statusPill.classList.remove('is-active');
     } else if (st.running) {
@@ -671,16 +683,17 @@ function bootstrapBassSynthApp() {
     if (!clean) return;
     const exists = engine.listUserPresets().some((p) => p.name === clean);
     if (exists && clean !== current && !window.confirm(`Overwrite "${clean}"?`)) return;
+    askPersistence();
     if (!(await engine.saveUserPreset(clean))) {
       statusPill.textContent = 'COULD NOT SAVE PRESET';
     }
     syncHeaderControls();
   });
 
-  delPresetBtn.addEventListener('click', () => {
+  delPresetBtn.addEventListener('click', async () => {
     const name = engine.getUserPresetName();
     if (!name || !window.confirm(`Delete user preset "${name}"?`)) return;
-    engine.deleteUserPreset(name);
+    if (!(await engine.deleteUserPreset(name))) statusPill.textContent = 'COULD NOT DELETE PRESET';
     syncHeaderControls();
   });
 
@@ -717,7 +730,7 @@ function bootstrapBassSynthApp() {
   });
 
   exportBtn.addEventListener('click', async () => {
-    const jsonText = await engine.exportJson();
+    const jsonText = await exportPatchFile(engine);
     const blob = new Blob([jsonText], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -740,7 +753,7 @@ function bootstrapBassSynthApp() {
     if (!file) return;
     try {
       const text = await file.text();
-      await engine.importJson(text);
+      await importPatchFile(engine, text);
     } catch (err) {
       statusPill.textContent = 'INVALID PATCH JSON';
       if (typeof console !== 'undefined' && console.error) {
@@ -779,6 +792,7 @@ function bootstrapBassSynthApp() {
 
   engine
     .init(wasmSource)
+    .then(() => openDeviceStore(engine))
     .then(() => {
       synthUi = mountSynthUi(synthPane, engine);
       eqUi = mountDynamicEqUi(eqPane, engine, synthUi.modHooks);
