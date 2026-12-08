@@ -3132,15 +3132,23 @@ impl Default for NoiseParams {
     }
 }
 
+const PINK_SECTIONS: usize = 7;
+const PINK_LOW_HZ: f32 = 20.0;
+/// Ratio between successive poles (a zero sits halfway between, in log frequency).
+const PINK_SPACING: f32 = 3.0;
+const PINK_GAIN: f32 = 30.9;
+
 /// Corner of the one-pole that splits the noise into the COLOR tilt's low and high bands.
 const NOISE_COLOR_PIVOT_HZ: f32 = 1150.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoiseState {
     pan: PanGains,
-    b0: f32,
-    b1: f32,
-    b2: f32,
+    /// Pinking filter: the rate its sections were worked out for, each section's (gain, zero, pole)
+    /// and (last input, last output).
+    pink_sr: f32,
+    pink_c: [[f32; 3]; PINK_SECTIONS],
+    pink_s: [[f32; 2]; PINK_SECTIONS],
     lp: f32,
     /// One-pole low band of the COLOR tilt.
     tone: f32,
@@ -3161,6 +3169,32 @@ impl NoiseState {
         self.age_samples = 0.0;
         self.pos = 0.0;
         self.fresh = true;
+    }
+
+    /// White noise through a -3 dB/octave tilt: first-order sections whose poles and zeros alternate,
+    /// spaced evenly in log frequency from 20 Hz (J.O. Smith, 1/f noise from exponentially spaced
+    /// pole-zero pairs), placed in z by their analog frequencies so the slope holds at any rate.
+    #[inline(always)]
+    fn pink(&mut self, white: f32, sample_rate: f32) -> f32 {
+        if self.pink_sr != sample_rate {
+            self.pink_sr = sample_rate;
+            let w = TAU / sample_rate.max(1.0);
+            for (i, c) in self.pink_c.iter_mut().enumerate() {
+                let fp = PINK_LOW_HZ * PINK_SPACING.powi(i as i32);
+                let pole = (-w * fp).exp();
+                let zero = (-w * fp * PINK_SPACING.sqrt()).exp();
+                *c = [(1.0 - pole) / (1.0 - zero), zero, pole];
+            }
+        }
+        let mut x = white;
+        for (s, c) in self.pink_s.iter_mut().zip(&self.pink_c) {
+            let y = c[2] * s[1] + c[0] * (x - c[1] * s[0]);
+            s[0] = x;
+            s[1] = y;
+            x = y;
+        }
+        // the same loudness at 48 kHz as before; white noise spreads over more Hz at higher rates
+        x * PINK_GAIN * (sample_rate / 48_000.0).sqrt()
     }
 
     /// Sample type: looped from a random start (RAND), or once from the start when one-shot;
@@ -3220,12 +3254,7 @@ impl NoiseState {
         let white = rng.next_bipolar();
         let raw = match params.kind {
             NoiseType::White => white,
-            NoiseType::Pink => {
-                self.b0 = 0.997 * self.b0 + white * 0.029;
-                self.b1 = 0.985 * self.b1 + white * 0.032;
-                self.b2 = 0.950 * self.b2 + white * 0.048;
-                (self.b0 + self.b1 + self.b2 + white * 0.02) * 3.5
-            }
+            NoiseType::Pink => self.pink(white, sample_rate),
             NoiseType::Crackle => {
                 if rng.next_f32() < 0.015 {
                     rng.next_bipolar() * 2.5
@@ -4875,6 +4904,26 @@ mod noise_tests {
             let lo = tilt.iter().cloned().fold(f64::MAX, f64::min);
             let hi = tilt.iter().cloned().fold(f64::MIN, f64::max);
             assert!(hi - lo < 2.5, "color {color}: 300 Hz against 4.8 kHz {tilt:?} dB");
+        }
+    }
+
+    #[test]
+    fn pink_noise_falls_three_db_an_octave() {
+        for sr in [48_000.0, 96_000.0] {
+            let x = noise_at(NoiseType::Pink, 0.5, sr, 1 << 19);
+            let b: Vec<f64> = [100.0, 400.0, 1600.0, 6400.0]
+                .iter()
+                .map(|&f| band_db(&x, sr, f))
+                .collect();
+            let overall = (b[3] - b[0]) / 6.0;
+            assert!(
+                (-3.4..-2.6).contains(&overall),
+                "{sr}: {overall} dB/octave, bands {b:?}"
+            );
+            for w in b.windows(2) {
+                let slope = (w[1] - w[0]) / 2.0;
+                assert!((-3.8..-2.2).contains(&slope), "{sr}: {slope} dB/octave, bands {b:?}");
+            }
         }
     }
 
