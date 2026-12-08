@@ -170,4 +170,22 @@ mod tests {
         assert_eq!(sniff(b"plain text", "notes.md"), None);
         assert_eq!(sniff(b"", ""), None);
     }
+
+    #[test]
+    fn embedded_assets_for_the_preset_importer() {
+        let cycle: alloc::vec::Vec<f32> = (0..2048)
+            .map(|i| (core::f64::consts::TAU * i as f64 / 2048.0).sin() as f32 * 0.5)
+            .collect();
+        let four = cycle.repeat(4);
+        let wav = audio::tests::wav_bytes(&[&four, &four], 44_100, Some(2048), None);
+        let t = embedded_wavetable(&wav, true).unwrap();
+        assert_eq!(t.len(), 16 * 1024);
+        assert!((t[256] - 0.5).abs() < 1e-3, "{}", t[256]);
+        assert_eq!(embedded_frames(&four, 2048).unwrap().len(), 16 * 1024);
+        assert!(embedded_frames(&four, 0).is_err());
+        assert!(embedded_frames(&four[..100], 2048).is_err());
+        let (chans, rate) = embedded_noise(&wav).unwrap();
+        assert_eq!((chans.len(), chans[0].len(), rate), (2, 8192, 44_100));
+        assert!(embedded_noise(b"junk").is_err());
+    }
 }
