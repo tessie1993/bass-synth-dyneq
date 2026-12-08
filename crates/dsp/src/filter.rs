@@ -402,6 +402,9 @@ impl Default for FilterExtra {
 /// zero-delay ladders that replace them in the menu.
 const LEGACY_TYPES: usize = 28;
 
+/// DRIVE over which the input saturator of the non-ladder types fades in from linear.
+pub const DRIVE_SAT_SPAN: f32 = 0.1;
+
 /// Cutoff offset per channel at full PAN.
 pub const PAN_RANGE_OCT: f32 = 2.0;
 const CLEAN_GAIN: f32 = 0.063_095_73;
@@ -770,6 +773,8 @@ struct Chan {
     dry_down: Halfband,
     dry_up4: Halfband,
     dry_down4: Halfband,
+    drv_up: Halfband,
+    drv_down: Halfband,
 }
 
 const VOWELS_1: [[f32; 3]; 5] = [
@@ -896,6 +901,8 @@ impl Chan {
             dry_down: Halfband::default(),
             dry_up4: Halfband::default(),
             dry_down4: Halfband::default(),
+            drv_up: Halfband::default(),
+            drv_down: Halfband::default(),
         }
     }
 
@@ -924,6 +931,8 @@ impl Chan {
         self.dry_down = Halfband::default();
         self.dry_up4 = Halfband::default();
         self.dry_down4 = Halfband::default();
+        self.drv_up = Halfband::default();
+        self.drv_down = Halfband::default();
     }
 
     /// The dry signal through the same resampling as the ladder types (`pre`: with the 4x input stage), so a MIX
@@ -939,6 +948,20 @@ impl Chan {
     fn dry_4x(&mut self, x: f32) -> f32 {
         let (a, b) = self.dry_up4.up(x);
         self.dry_down4.down(a, b)
+    }
+
+    /// Input stage of the non-ladder types at twice the rate, so the shaper does not alias: `tanh(k * pre * x) / k`,
+    /// where `k` rises from 0 (linear) at DRIVE 0 to 1 (the plain tanh) at `DRIVE_SAT_SPAN`. The resampling is an
+    /// all-pass, matched by `dry`.
+    #[inline(always)]
+    fn drive_stage(&mut self, x: f32, pre: f32, drive: f32) -> f32 {
+        let (a, b) = self.drv_up.up(x);
+        if drive <= 0.0 {
+            return self.drv_down.down(a, b);
+        }
+        let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
+        let (pk, ik) = (pre * k, 1.0 / k);
+        self.drv_down.down((pk * a).tanh() * ik, (pk * b).tanh() * ik)
     }
 
     /// Delay length in samples, slewed so stepped cutoff changes do not jump the read point.
@@ -1739,12 +1762,19 @@ impl StereoSynthFilter {
             (1.0, 1.0)
         };
 
-        // The ladder types saturate inside their oversampled core.
+        // The ladder types saturate inside their oversampled core; the legacy ones keep their plain input tanh.
         let ladder = params.kind.is_ladder();
+        let legacy = (params.kind as usize) < LEGACY_TYPES;
         let (x_l, x_r) = if ladder {
             (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
-        } else {
+        } else if legacy {
             ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
+        } else {
+            let d = params.drive.clamp(0.0, 1.0);
+            (
+                self.l.drive_stage(in_l * g_in, pre_drive, d),
+                self.r.drive_stage(in_r * g_in, pre_drive, d),
+            )
         };
 
         let pan_oct = (extra.pan.clamp(0.0, 1.0) - 0.5) * 2.0 * PAN_RANGE_OCT;
@@ -1811,7 +1841,7 @@ impl StereoSynthFilter {
 
         let comp = 1.0 / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
         let m = params.mix;
-        let (dry_l, dry_r) = if ladder && m < 1.0 {
+        let (dry_l, dry_r) = if (ladder || !legacy) && m < 1.0 {
             let pre = params.kind.ladder_input_stage();
             (self.l.dry(in_l, pre), self.r.dry(in_r, pre))
         } else {
@@ -1947,3 +1977,7 @@ mod type_tests;
 #[cfg(test)]
 #[path = "filter_ladder_tests.rs"]
 mod ladder_tests;
+
+#[cfg(test)]
+#[path = "filter_quality_tests.rs"]
+mod quality_tests;
