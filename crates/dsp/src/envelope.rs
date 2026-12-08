@@ -65,18 +65,40 @@ fn curve_exp(c: f32) -> f32 {
     CURVE_EXP_RANGE.powf((c.clamp(0.0, 100.0) - 50.0) / 50.0)
 }
 
+/// Below this a power curve `u^a` with `a < 1` is replaced by its toe (`toe_slope`).
+const TOE: f32 = 0.025;
+
+/// `TOE^a / TOE`: the chord slope of `u^a` over the toe.
+fn toe_slope(a: f32) -> f32 {
+    TOE.powf(a) / TOE
+}
+
+/// `u^a` (0..1); for `a < 1` the stretch below `TOE` is the quadratic meeting the power curve there
+/// with the same value and slope, so the curve leaves 0 at a finite slope (at most twice the chord
+/// slope) instead of a vertical one. `v` is `toe_slope(a)`.
+#[inline(always)]
+fn soft_pow(u: f32, a: f32, v: f32) -> f32 {
+    if a < 1.0 && u < TOE {
+        u * v * ((2.0 - a) + (a - 1.0) * u / TOE)
+    } else {
+        u.powf(a)
+    }
+}
+
 /// Progress through a stage at linear time `t` (0..1) for curve `c` (0..100, 50 straight). Above 50 the
 /// stage moves fastest at its start: a rising stage is `t^(1/e)`, a falling one `1 - (1-t)^e`, with
-/// `e = 16^((c-50)/50)`.
+/// `e = 16^((c-50)/50)`; where the exponent is below 1 the steep end runs on the toe of `soft_pow`.
 #[inline(always)]
 pub fn curve_progress(t: f32, c: f32, rising: bool) -> f32 {
     let t = t.clamp(0.0, 1.0);
     if (c - 50.0).abs() < 1e-3 {
         t
     } else if rising {
-        t.powf(1.0 / curve_exp(c))
+        let a = 1.0 / curve_exp(c);
+        soft_pow(t, a, toe_slope(a))
     } else {
-        1.0 - (1.0 - t).powf(curve_exp(c))
+        let a = curve_exp(c);
+        1.0 - soft_pow(1.0 - t, a, toe_slope(a))
     }
 }
 
@@ -315,6 +337,8 @@ enum ShapeKind {
 struct Shape {
     c: f32,
     e: f32,
+    /// `toe_slope` of the exponent below 1, `e` falling or `1/e` rising.
+    toe: f32,
     kind: ShapeKind,
 }
 
@@ -322,6 +346,7 @@ impl Shape {
     const LINEAR: Shape = Shape {
         c: CURVE_LINEAR,
         e: 1.0,
+        toe: 1.0,
         kind: ShapeKind::Linear,
     };
 
@@ -338,10 +363,11 @@ impl Shape {
         } else {
             ShapeKind::Pow
         };
-        Self { c, e, kind }
+        let toe = toe_slope(e.min(1.0 / e));
+        Self { c, e, toe, kind }
     }
 
-    /// `n^e`: the share of a falling stage still to go when `n` (1..0) of its time remains.
+    /// `n^e` (`soft_pow`): the share of a falling stage still to go when `n` (1..0) of its time remains.
     #[inline(always)]
     fn fall(&self, n: f32) -> f32 {
         let n = n.clamp(0.0, 1.0);
@@ -356,16 +382,16 @@ impl Shape {
                 let lut = default_fall_lut();
                 lut[i] + (lut[i + 1] - lut[i]) * (x - i as f32)
             }
-            ShapeKind::Pow => n.powf(self.e),
+            ShapeKind::Pow => soft_pow(n, self.e, self.toe),
         }
     }
 
-    /// `t^(1/e)`: progress through a rising stage.
+    /// `t^(1/e)` (`soft_pow`): progress through a rising stage.
     #[inline(always)]
     fn rise(&self, t: f32) -> f32 {
         match self.kind {
             ShapeKind::Linear => t,
-            _ => t.clamp(0.0, 1.0).powf(1.0 / self.e),
+            _ => soft_pow(t.clamp(0.0, 1.0), 1.0 / self.e, self.toe),
         }
     }
 }
