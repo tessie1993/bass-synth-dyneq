@@ -596,10 +596,10 @@ export function createKnob(container, opts) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     const now = performance.now();
-    // A mouse or pen held still opens the menu; a finger never does (its menu is the name label)
+    // Held still, any pointer opens the menu; once it moves it drags instead
     pressMoved = false;
     clearPress();
-    if (hasMenu() && e.pointerType !== 'touch') {
+    if (hasMenu()) {
       const at = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY };
       pressTimer = setTimeout(() => {
         pressTimer = null;
@@ -636,7 +636,7 @@ export function createKnob(container, opts) {
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
     const dy = startY - e.clientY + (e.clientX - startX);
-    if (!pressMoved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
+    if (!pressMoved && Math.hypot(e.clientX - startX, e.clientY - startY) > (e.pointerType === 'touch' ? 8 : 4)) {
       pressMoved = true;
       clearPress();
     }

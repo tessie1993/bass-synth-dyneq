@@ -274,8 +274,9 @@
 .kb-dock-bar { display: none; }
 
 @media (max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
-  :root { --kb-keys-h: 84px; }
-  .app-shell { padding-bottom: calc(var(--dock-h) + var(--nav-h)); }
+  /* the MOD tab floats above the keyboard: the page ends above it, so it covers no control */
+  :root { --kb-keys-h: 84px; --mod-tab-h: 56px; }
+  .app-shell { padding-bottom: calc(var(--dock-h) + var(--nav-h) + var(--mod-tab-h)); }
   .keyboard-dock {
     position: fixed;
     left: 0;
@@ -675,7 +676,7 @@
   .sq-clip-side .sq-pane-cset .sq-field:not(.sq-wide) .sq-step-val { flex: 1 1 auto; min-width: 0; }
   .sq-clip-side .sq-pane-cset .sq-field:not(.sq-wide) > .sq-sel, .sq-clip-side .sq-pane-cset .sq-field:not(.sq-wide) > .sq-step { flex: 0 0 auto; width: 100%; box-sizing: border-box; }
   .sq-head .lib-open { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
-  .sq-roll, .sq-roll-wrap[data-view="create"] .sq-roll { height: clamp(200px, calc((100dvh - 232px - var(--nav-h) - var(--dock-h)) / var(--ui-zoom, 1)), 430px); }
+  .sq-roll, .sq-roll-wrap[data-view="create"] .sq-roll { height: clamp(200px, calc((100dvh - 232px - var(--nav-h) - var(--dock-h) - var(--mod-tab-h, 0px)) / var(--ui-zoom, 1)), 430px); }
 }
 @media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
   .main-workspace { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
