@@ -12,6 +12,13 @@ import {
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
 import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './params.js';
 
+// Display list layout and sizes of crates/dsp/src/roll.rs (VIEW_HEAD, READOUT_W / _H, TOUCH_TAB_W / _H)
+const VIEW_HEAD = 26;
+const READOUT_W = 132;
+const READOUT_H = 24;
+const TAB_W = 22;
+const TAB_H = 16;
+
 export function mountClipUi(ctx) {
   const {
     engine, root, reg, gp, sq, sqText, sqState, sqSet, active, slotName, slotOp,
@@ -73,8 +80,6 @@ export function mountClipUi(ctx) {
   gridSel.selectedIndex = sq('roll_snap', -1);
   gridGrp.appendChild(seqEl('span', 's2-micro-lbl sq-tb-lbl', 'GRID'));
   gridGrp.appendChild(gridSel);
-  const delBtn = seqBtn('s2-toggle sq-del', 'DEL', 'Delete the selected notes');
-  gridGrp.appendChild(delBtn);
   const histGrp = group('sq-tb-hist', 'History');
   const undoBtn = seqBtn('s2-toggle sq-undo', 'UNDO', 'Undo the last note edit');
   const redoBtn = seqBtn('s2-toggle sq-redo', 'REDO', 'Redo the note edit');
@@ -105,6 +110,32 @@ export function mountClipUi(ctx) {
   const toolsBtn = seqBtn('s2-toggle is-green sq-tb-panel sq-open-tools', 'TOOLS', 'MIDI tools: chords, patterns, randomisers, transforms');
   panelGrp.appendChild(setBtn);
   panelGrp.appendChild(toolsBtn);
+  // Selection bar: edits of the selected notes without a keyboard (roll_key ops); shown while notes are selected
+  const selGrp = group('sq-tb-sel', 'Selected notes');
+  selGrp.hidden = true;
+  const KEY = { all: 0, none: 1, earlier: 2, later: 3, up: 4, down: 5, octUp: 6, octDown: 7, shorter: 8, longer: 9, duplicate: 10, softer: 11, louder: 12 };
+  const selOps = [
+    ['none', '✕', 'Clear the selection'],
+    ['earlier', '◀', 'Selected notes one grid step earlier'],
+    ['later', '▶', 'Selected notes one grid step later'],
+    ['up', '▲', 'Selected notes a semitone up'],
+    ['down', '▼', 'Selected notes a semitone down'],
+    ['octUp', 'OCT+', 'Selected notes an octave up'],
+    ['octDown', 'OCT−', 'Selected notes an octave down'],
+    ['shorter', 'LEN−', 'Selected notes one grid step shorter'],
+    ['longer', 'LEN+', 'Selected notes one grid step longer'],
+    ['softer', 'VEL−', 'Selected notes softer'],
+    ['louder', 'VEL+', 'Selected notes louder'],
+    ['duplicate', 'DUP', 'Copy the selected notes right after them'],
+    ['all', 'ALL', 'Select every note'],
+  ];
+  selOps.forEach(([k, t, title]) => {
+    const b = seqBtn('s2-toggle sq-sel-op sq-sel-' + k, t, title);
+    b.addEventListener('click', () => keyEdit(KEY[k]));
+    selGrp.appendChild(b);
+  });
+  const delBtn = seqBtn('s2-toggle sq-del', 'DEL', 'Delete the selected notes');
+  selGrp.appendChild(delBtn);
 
   const canvasBox = seqEl('div', 'sq-roll-box');
   rollWrap.appendChild(canvasBox);
@@ -205,7 +236,9 @@ export function mountClipUi(ctx) {
   [
     'DRAW: tap to add a note, drag a note to move it, drag its end to resize it.',
     'SELECT: drag a box, then drag the notes. ERASE: tap or swipe over notes.',
-    'Hold a note for its menu: velocity, length, mute, delete.',
+    'Selected notes: the bar under the roll moves, transposes, lengthens, copies or deletes them.',
+    'Touch: a short note moves from anywhere on it; select it and drag the tab under its end to resize it.',
+    'Hold a note for its menu: velocity, length, mute, delete. Hold an edit near an edge to scroll.',
     'Two fingers: pinch to zoom, drag to scroll. Wheel: scroll, Shift across, Ctrl zoom.',
     'Drag the ruler to set the clip length; drag in the VEL lane for velocity.',
     'Keys: arrows move, Shift + arrows octave or length, Delete, Ctrl + A, Ctrl + D, Esc.',
@@ -258,6 +291,12 @@ export function mountClipUi(ctx) {
     writeClipNotes(false);
     syncMt();
   }
+  // A selection edit (roll_key): notes that changed are one undo step
+  function keyEdit(op) {
+    const r = rc('roll_key', op);
+    if (r > 1) commitEdit();
+    roll.draw();
+  }
   undoBtn.addEventListener('click', () => stepHistory(1));
   redoBtn.addEventListener('click', () => stepHistory(2));
 
@@ -273,9 +312,10 @@ export function mountClipUi(ctx) {
   // ----- piano roll canvas: the engine keeps notes, view and gestures; this paints and forwards pointers -----
   const roll = (() => {
     // What a pointer call asks for (FX_* in crates/dsp/src/roll.rs).
-    const FX = { COMMIT: 1, WRITE: 2, AUDITION: 4, KEY: 8, FULL: 16, LEN: 32, LEN_FIRST: 64, HOLD: 128, CLOSE_MENU: 256 };
+    const FX = { COMMIT: 1, WRITE: 2, AUDITION: 4, KEY: 8, FULL: 16, LEN: 32, LEN_FIRST: 64, HOLD: 128, CLOSE_MENU: 256, SCROLL: 512 };
     const HOLD_MS = 500;
     const held = new Set();
+    let edgeRaf = 0;
     let playTick = -1;
     let holdTimer = 0;
     let menuGuard = null;
@@ -322,10 +362,14 @@ export function mountClipUi(ctx) {
       if (!canvas.isConnected || canvas.clientWidth === 0) return;
       if (!pal) theme();
       const v = engine.seqNumsOut(rc('roll_view', playTick));
-      if (v.length < 20) return;
+      if (v.length < VIEW_HEAD) return;
       countLbl.textContent = engine.seqText(sq('seq_result', 0));
-      const [w, h, keysW, rulerH, velH, rh, xEnd, playX, nRows, nLines, nLabels, nNotes, nVel, hasBox, bx, by, bw, bh, , nSel] = v;
+      const [w, h, keysW, rulerH, velH, rh, xEnd, playX, nRows, nLines, nLabels, nNotes, nVel, hasBox, bx, by, bw, bh, , nSel, rdKind, rdPitch, rdStart, rdVal, rdX, rdY] = v;
       delBtn.disabled = !nSel;
+      if (selGrp.hidden === !!nSel) {
+        selGrp.hidden = !nSel;
+        rollWrap.dataset.sel = nSel ? '1' : '';
+      }
       undoBtn.disabled = !sqState(SEQ_CLIP, 6);
       redoBtn.disabled = !sqState(SEQ_CLIP, 7);
       const gw = w - keysW;
@@ -342,7 +386,7 @@ export function mountClipUi(ctx) {
       c.setTransform(bwPx / w, 0, 0, bhPx / h, 0, 0);
       c.fillStyle = pal.bg;
       c.fillRect(0, 0, w, h);
-      let o = 20;
+      let o = VIEW_HEAD;
       // rows: [y, pitch, 1 black | 2 out of scale | 4 named]
       c.save();
       c.beginPath();
@@ -435,6 +479,12 @@ export function mountClipUi(ctx) {
           c.fillStyle = pal.noteText;
           c.fillText(noteName(v[o + 3]), x + 3, y + rh / 2 + 0.5);
         }
+        // resize tab of a selected short note on a touch screen
+        if (f & 8) {
+          c.fillStyle = pal.selEdge;
+          c.fillRect(x + wN - 4, y + rh, TAB_W, 4);
+          c.fillRect(x + wN + TAB_W - 8, y + rh, 4, TAB_H);
+        }
       }
       if (hasBox) {
         c.globalAlpha = 0.15;
@@ -483,6 +533,21 @@ export function mountClipUi(ctx) {
         c.moveTo(playX, 0);
         c.lineTo(playX, h);
         c.stroke();
+      }
+      // readout of the note being edited, placed by the engine away from the finger
+      if (rdKind) {
+        const pos = `${Math.floor(rdStart / 32) + 1}.${Math.floor((rdStart % 32) / 8) + 1}.${Math.floor((rdStart % 8) / 2) + 1}`;
+        const text = rdKind === 2 ? `${noteName(rdPitch)}  VEL ${rdVal}` : `${noteName(rdPitch)}  ${pos}  ${rdVal}/32`;
+        c.globalAlpha = 0.92;
+        c.fillStyle = pal.bar;
+        c.fillRect(rdX, rdY, READOUT_W, READOUT_H);
+        c.globalAlpha = 1;
+        c.strokeStyle = pal.sel;
+        c.strokeRect(rdX + 0.5, rdY + 0.5, READOUT_W - 1, READOUT_H - 1);
+        c.fillStyle = pal.selEdge;
+        c.font = '12px sans-serif';
+        c.textBaseline = 'middle';
+        c.fillText(text, rdX + 8, rdY + READOUT_H / 2 + 0.5);
       }
     }
 
@@ -586,6 +651,14 @@ export function mountClipUi(ctx) {
       const r = canvas.getBoundingClientRect();
       return [e.clientX - r.left, e.clientY - r.top];
     };
+    // While a pointer is held, an edit held near a grid edge scrolls the view (roll_edge) once per frame
+    function edgeTick() {
+      edgeRaf = 0;
+      if (!held.size) return;
+      const fx = rc('roll_edge');
+      if (fx) act(fx & ~FX.HOLD, held.values().next().value);
+      edgeRaf = requestAnimationFrame(edgeTick);
+    }
     canvas.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
@@ -595,6 +668,7 @@ export function mountClipUi(ctx) {
       clearTimeout(holdTimer);
       held.add(e.pointerId);
       act(rc('roll_down', e.pointerId, ...posOf(e), noteMenu.hidden ? 0 : 1), e.pointerId);
+      if (!edgeRaf) edgeRaf = requestAnimationFrame(edgeTick);
     });
     canvas.addEventListener('pointermove', (e) => {
       if (!held.has(e.pointerId)) return;
@@ -604,6 +678,10 @@ export function mountClipUi(ctx) {
     const end = (e) => {
       if (!held.delete(e.pointerId)) return;
       clearTimeout(holdTimer);
+      if (!held.size && edgeRaf) {
+        cancelAnimationFrame(edgeRaf);
+        edgeRaf = 0;
+      }
       if (menuGuard && menuGuard.id === e.pointerId) menuGuard.until = performance.now() + 150;
       act(rc('roll_up', e.pointerId, ...posOf(e), e.type === 'pointerup' ? 1 : 0), e.pointerId);
     };
@@ -611,7 +689,6 @@ export function mountClipUi(ctx) {
     canvas.addEventListener('pointercancel', end);
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     // Keys on the focused roll map to engine edit operations (roll_key in crates/wasm/src/roll.rs).
-    const KEY = { all: 0, none: 1, earlier: 2, later: 3, up: 4, down: 5, octUp: 6, octDown: 7, shorter: 8, longer: 9, duplicate: 10 };
     canvas.addEventListener('keydown', (e) => {
       const mod = e.ctrlKey || e.metaKey;
       const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -1065,13 +1142,16 @@ export function mountClipUi(ctx) {
     syncClipBank();
   });
 
+  // Paints a slot's thumbnail; returns its note count
   function drawSlotPreview(cv, slot) {
+    const n = sq('roll_preview', slot, cv.width, cv.height);
     const c = cv.getContext('2d');
-    if (!c) return;
+    if (!c) return n;
     c.clearRect(0, 0, cv.width, cv.height);
-    const bars = engine.seqNumsOut(3 * sq('roll_preview', slot, cv.width, cv.height));
+    const bars = engine.seqNumsOut(3 * n);
     c.fillStyle = getComputedStyle(cv).color;
     for (let o = 0; o < bars.length; o += 3) c.fillRect(bars[o], bars[o + 1], bars[o + 2], 3);
+    return n;
   }
   function syncClipBank() {
     fillBankSel(clipBankSel, SEQ_CLIP, 'Save Clip Bank…');
@@ -1085,7 +1165,9 @@ export function mountClipUi(ctx) {
       const name = slotName(SEQ_CLIP, i);
       sl.name.textContent = name || `Clip ${i + 1}`;
       sl.el.classList.toggle('is-unnamed', !name);
-      drawSlotPreview(sl.prev, i);
+      const empty = !drawSlotPreview(sl.prev, i);
+      sl.el.classList.toggle('is-empty', empty);
+      sl.el.dataset.state = i === a && playing ? 'playing' : empty ? 'empty' : 'loaded';
     });
     rail.mark(a, playing);
     roll.draw();
@@ -1097,6 +1179,15 @@ export function mountClipUi(ctx) {
     const pos = t[TELE.clipPos];
     if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
+      // launched and waiting for its quantise point
+      const queued = gp(SEQ_ID.CLIP_PLAY) >= 0.5 && !(pos >= 0);
+      const sl = rail.slots[active(SEQ_CLIP)];
+      if (sl && sl.el.classList.contains('is-queued') !== queued) {
+        rail.slots.forEach((x) => x.el.classList.remove('is-queued'));
+        sl.el.classList.toggle('is-queued', queued);
+        if (queued) sl.el.dataset.state = 'queued';
+        else syncClipBank();
+      }
     }
   }
 
