@@ -27,6 +27,7 @@ pub mod factory_lfo;
 pub mod asset_ref;
 pub mod curve_edit;
 pub mod key_curves;
+pub mod knob;
 pub mod lfo_edit;
 pub mod math;
 pub mod matrix;

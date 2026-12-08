@@ -1,0 +1,587 @@
+//! The rotary knob widget: its value law (a param's taper, or a plain 0..1 position), what a press, drag, wheel
+//! turn or arrow key does to the value, and the SVG geometry of the dial in a 60 x 60 view box. The shell forwards
+//! the raw events and draws `Knob::view`.
+
+use crate::param_meta::{self, ParamMeta};
+use crate::ui_law::{self, Readout};
+
+pub const VIEW_BOX: f64 = 60.0;
+const CENTRE: f64 = 30.0;
+const TRACK_R: f64 = 24.0;
+const MOD_R: f64 = 27.5;
+const START_DEG: f64 = 135.0;
+const SWEEP_DEG: f64 = 270.0;
+const POINTER_IN: f64 = 6.0;
+const POINTER_OUT: f64 = 16.5;
+/// A press held this long without moving opens the control menu.
+pub const HOLD_MS: u32 = 520;
+/// A second press within this time resets the value.
+const DOUBLE_TAP_MS: f64 = 280.0;
+/// Pixels of drag for the whole travel, normal and fine (Shift).
+const DRAG_PX: f64 = 140.0;
+const FINE_DRAG_PX: f64 = 750.0;
+/// Movement that turns a press into a drag, for a mouse or pen and for touch.
+const MOVE_PX: f64 = 4.0;
+const MOVE_PX_TOUCH: f64 = 8.0;
+const WHEEL_STEP: f64 = 0.03;
+const FINE_WHEEL_STEP: f64 = 0.005;
+const KEY_STEP: f64 = 0.05;
+const FINE_KEY_STEP: f64 = 0.01;
+
+/// Event flags: Shift held, Ctrl / Meta / Alt held, a touch pointer, a mouse button other than the primary one, the
+/// knob offers typed entry.
+pub const FLAG_SHIFT: u32 = 1;
+pub const FLAG_RESET: u32 = 2;
+pub const FLAG_TOUCH: u32 = 4;
+pub const FLAG_SECONDARY: u32 = 8;
+pub const FLAG_TYPED: u32 = 16;
+
+/// What a press does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Ignore = 0,
+    Reset = 1,
+    Drag = 2,
+}
+
+/// What a pointer move does: nothing (no drag), a new value, or a new value from the move that ends the hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Move {
+    None = 0,
+    Value = 1,
+    ValueMoved = 2,
+}
+
+/// What a key does: nothing, open typed entry, or a step of the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    None = 0,
+    Type = 1,
+    Step = 2,
+}
+
+pub const PRESS_NAMES: [&str; 3] = ["IGNORE", "RESET", "DRAG"];
+pub const MOVE_NAMES: [&str; 3] = ["NONE", "VALUE", "MOVED"];
+pub const KEY_NAMES: [&str; 3] = ["NONE", "TYPE", "STEP"];
+
+/// Modulation the dial shows, in knob fractions from the value. NaN stands for a field the caller left out;
+/// `active` 0 dims it, `sel` 0 shows the range as other sources'.
+#[derive(Clone, Copy, Debug)]
+pub struct ModRange {
+    pub lo: f64,
+    pub hi: f64,
+    pub cur: f64,
+    pub active: f64,
+    pub neg: f64,
+    pub sel: f64,
+    pub olo: f64,
+    pub ohi: f64,
+}
+
+impl ModRange {
+    fn fields(&self) -> [f64; 8] {
+        [
+            self.lo,
+            self.hi,
+            self.cur,
+            self.active,
+            self.neg,
+            self.sel,
+            self.olo,
+            self.ohi,
+        ]
+    }
+
+    fn same(&self, o: &ModRange) -> bool {
+        self.fields()
+            .iter()
+            .zip(o.fields())
+            .all(|(&a, b)| a == b || (a.is_nan() && b.is_nan()))
+    }
+}
+
+/// The dial as SVG: path data of the background track, the value track, the other sources' ring and the selected
+/// source's ring (empty when not shown), the pointer line (x1, y1, x2, y2), the live modulation dot, and the classes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KnobView {
+    pub bg: String,
+    pub track: String,
+    pub other: String,
+    pub ring: String,
+    pub pointer: [String; 4],
+    pub dot: Option<[String; 2]>,
+    pub text: String,
+    pub off: bool,
+    pub neg: bool,
+}
+
+/// `x` with two decimals as the page always printed them: ties round away from zero, and -0 prints as 0.00.
+pub fn fixed2(x: f64) -> String {
+    let eighths = x.abs() * 8.0;
+    if x.is_finite() && eighths.fract() == 0.0 && eighths % 2.0 == 1.0 && eighths < 1e15 {
+        let cents = (eighths as u64 * 25).div_ceil(2);
+        let sign = if x < 0.0 { "-" } else { "" };
+        return format!("{sign}{}.{:02}", cents / 100, cents % 100);
+    }
+    if x == 0.0 {
+        return "0.00".into();
+    }
+    format!("{x:.2}")
+}
+
+/// f32 as the shortest decimal that reads back to it, so 0.707 stays 0.707 as a double.
+pub fn shortest(x: f32) -> f64 {
+    format!("{x}").parse().unwrap_or(x as f64)
+}
+
+/// Nearest integer, halves rounding up (towards +inf).
+pub fn round_half_up(x: f64) -> f64 {
+    let f = x.floor();
+    if x - f >= 0.5 {
+        f + 1.0
+    } else {
+        f
+    }
+}
+
+fn polar(radius: f64, deg: f64) -> (f64, f64) {
+    let rad = (deg * core::f64::consts::PI) / 180.0;
+    (CENTRE + radius * rad.cos(), CENTRE + radius * rad.sin())
+}
+
+fn arc_path(radius: f64, a0: f64, a1: f64) -> String {
+    if (a1 - a0).abs() < 0.1 {
+        return String::new();
+    }
+    let (s, e) = (a0.min(a1), a0.max(a1));
+    let (x0, y0) = polar(radius, s);
+    let (x1, y1) = polar(radius, e);
+    let large = if e - s > 180.0 { 1 } else { 0 };
+    format!(
+        "M {} {} A {radius} {radius} 0 {large} 1 {} {}",
+        fixed2(x0),
+        fixed2(y0),
+        fixed2(x1),
+        fixed2(y1)
+    )
+}
+
+fn or0(x: f64) -> f64 {
+    if x.is_nan() {
+        0.0
+    } else {
+        x
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Knob {
+    param: Option<&'static ParamMeta>,
+    min: f64,
+    max: f64,
+    default: f64,
+    value: f64,
+    modr: Option<ModRange>,
+    dragging: bool,
+    start: (f64, f64),
+    start_norm: f64,
+    last_tap: f64,
+    moved: bool,
+}
+
+impl Knob {
+    /// A knob on `param` (its range, taper and readout), or on a plain 0..1 position. `value` and `default` are NaN
+    /// when not given: the default is then the param's, else the value, else 0.5; the value is then the default.
+    pub fn new(param: Option<&'static ParamMeta>, value: f64, default: f64) -> Self {
+        let default = if default.is_finite() {
+            default
+        } else if let Some(m) = param {
+            shortest(m.default)
+        } else if value.is_finite() {
+            value
+        } else {
+            0.5
+        };
+        Knob {
+            param,
+            min: param.map_or(0.0, |m| shortest(m.min)),
+            max: param.map_or(1.0, |m| shortest(m.max)),
+            default,
+            value: if value.is_finite() { value } else { default },
+            modr: None,
+            dragging: false,
+            start: (0.0, 0.0),
+            start_norm: 0.0,
+            last_tap: 0.0,
+            moved: false,
+        }
+    }
+
+    pub fn min(&self) -> f64 {
+        self.min
+    }
+
+    pub fn max(&self) -> f64 {
+        self.max
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    fn clamp(&self, v: f64) -> f64 {
+        self.min.max(self.max.min(v))
+    }
+
+    fn norm_of(&self, v: f64) -> f64 {
+        match self.param {
+            Some(m) => param_meta::to_norm(m, v as f32) as f64,
+            None => self.clamp(v),
+        }
+    }
+
+    fn value_at(&self, t: f64) -> f64 {
+        match self.param {
+            Some(m) => param_meta::from_norm(m, t as f32) as f64,
+            None => 0f64.max(1f64.min(t)),
+        }
+    }
+
+    fn commit(&mut self, v: f64) {
+        self.value = self.clamp(v);
+    }
+
+    /// Shows `v` (from outside, e.g. an automation echo); ignored when not finite.
+    pub fn set(&mut self, v: f64) {
+        if v.is_finite() {
+            self.value = self.clamp(v);
+        }
+    }
+
+    /// Back to the default, clamped into range.
+    pub fn reset(&mut self) {
+        self.commit(self.default);
+    }
+
+    /// A press at (`x`, `y`) px at time `now` ms.
+    pub fn press(&mut self, flags: u32, x: f64, y: f64, now: f64) -> Press {
+        if flags & FLAG_SECONDARY != 0 {
+            return Press::Ignore;
+        }
+        self.moved = false;
+        if now - self.last_tap < DOUBLE_TAP_MS || flags & FLAG_RESET != 0 {
+            self.last_tap = 0.0;
+            return Press::Reset;
+        }
+        self.last_tap = now;
+        self.dragging = true;
+        self.start = (x, y);
+        self.start_norm = self.norm_of(self.value);
+        Press::Drag
+    }
+
+    /// The press was held still for `HOLD_MS`: true opens the menu and ends the drag.
+    pub fn hold(&mut self) -> bool {
+        if self.moved {
+            return false;
+        }
+        self.dragging = false;
+        true
+    }
+
+    /// A pointer move to (`x`, `y`) px: up or right raises the value.
+    pub fn drag(&mut self, flags: u32, x: f64, y: f64) -> Move {
+        if !self.dragging {
+            return Move::None;
+        }
+        let sens = if flags & FLAG_SHIFT != 0 { FINE_DRAG_PX } else { DRAG_PX };
+        let dy = self.start.1 - y + (x - self.start.0);
+        let limit = if flags & FLAG_TOUCH != 0 {
+            MOVE_PX_TOUCH
+        } else {
+            MOVE_PX
+        };
+        let mut r = Move::Value;
+        if !self.moved && (x - self.start.0).hypot(y - self.start.1) > limit {
+            self.moved = true;
+            r = Move::ValueMoved;
+        }
+        let t = 0f64.max(1f64.min(self.start_norm + dy / sens));
+        self.commit(self.value_at(t));
+        r
+    }
+
+    /// Pointer up or cancel: true when it ended a drag.
+    pub fn release(&mut self) -> bool {
+        std::mem::replace(&mut self.dragging, false)
+    }
+
+    /// A wheel turn: one step up for a negative `dy`, down otherwise.
+    pub fn wheel(&mut self, flags: u32, dy: f64) {
+        let step = if flags & FLAG_SHIFT != 0 {
+            FINE_WHEEL_STEP
+        } else {
+            WHEEL_STEP
+        };
+        let step = step * if dy < 0.0 { 1.0 } else { -1.0 };
+        let t = 0f64.max(1f64.min(self.norm_of(self.value) + step));
+        self.commit(self.value_at(t));
+    }
+
+    /// Key `key` (a DOM key name) on the focused dial.
+    pub fn key(&mut self, key: &str, flags: u32) -> Key {
+        let step = if flags & FLAG_SHIFT != 0 {
+            FINE_KEY_STEP
+        } else {
+            KEY_STEP
+        };
+        let dir = match key {
+            "Enter" if flags & FLAG_TYPED != 0 => return Key::Type,
+            "ArrowUp" | "ArrowRight" => 1.0,
+            "ArrowDown" | "ArrowLeft" => -1.0,
+            _ => return Key::None,
+        };
+        let t = self.norm_of(self.value) + dir * step;
+        self.commit(self.value_at(t));
+        Key::Step
+    }
+
+    /// Sets the modulation shown; returns false when it is what is shown already.
+    pub fn set_mod(&mut self, m: Option<ModRange>) -> bool {
+        let same = match (&self.modr, &m) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.same(b),
+            _ => false,
+        };
+        self.modr = m;
+        !same
+    }
+
+    pub fn view(&self) -> KnobView {
+        let t = self.norm_of(self.value);
+        let angle = START_DEG + t * SWEEP_DEG;
+        let bipolar = self.min < 0.0 && self.max > 0.0;
+        let anchor_t = if bipolar { self.norm_of(0.0) } else { 0.0 };
+        let anchor = START_DEG + anchor_t * SWEEP_DEG;
+        let (px0, py0) = polar(POINTER_IN, angle);
+        let (px1, py1) = polar(POINTER_OUT, angle);
+        let mut v = KnobView {
+            bg: arc_path(TRACK_R, START_DEG, START_DEG + SWEEP_DEG),
+            track: arc_path(TRACK_R, anchor, angle),
+            pointer: [fixed2(px0), fixed2(py0), fixed2(px1), fixed2(py1)],
+            ..KnobView::default()
+        };
+        if let Some(p) = self.param {
+            ui_law::readout(p, self.value as f32, Readout::Knob, &mut v.text);
+        }
+        if let Some(m) = self.modr {
+            let at = |o: f64| START_DEG + 0f64.max(1f64.min(t + o)) * SWEEP_DEG;
+            let arc = |lo: f64, hi: f64| arc_path(MOD_R, at(lo), at(hi));
+            if m.sel == 0.0 {
+                v.other = arc(m.lo, m.hi);
+            } else {
+                v.other = arc(or0(m.olo), or0(m.ohi));
+                v.ring = arc(m.lo, m.hi);
+            }
+            if m.cur.is_finite() {
+                let (x, y) = polar(MOD_R, at(m.cur));
+                v.dot = Some([fixed2(x), fixed2(y)]);
+            }
+            v.off = m.active == 0.0;
+            v.neg = !m.neg.is_nan() && m.neg != 0.0;
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NAN: f64 = f64::NAN;
+
+    fn plain(value: f64) -> Knob {
+        Knob::new(None, value, NAN)
+    }
+
+    fn modr(lo: f64, hi: f64) -> ModRange {
+        ModRange {
+            lo,
+            hi,
+            cur: NAN,
+            active: 1.0,
+            neg: NAN,
+            sel: 1.0,
+            olo: NAN,
+            ohi: NAN,
+        }
+    }
+
+    #[test]
+    fn two_decimals_round_ties_away_from_zero() {
+        assert_eq!(fixed2(30.125), "30.13");
+        assert_eq!(fixed2(30.375), "30.38");
+        assert_eq!(fixed2(-2.625), "-2.63");
+        assert_eq!(fixed2(6.0), "6.00");
+        assert_eq!(fixed2(13.504), "13.50");
+        assert_eq!(fixed2(-0.0), "0.00");
+        assert_eq!(fixed2(-0.001), "-0.00");
+        assert_eq!(fixed2(30.000000000000004), "30.00");
+        assert_eq!(fixed2(NAN), "NaN");
+    }
+
+    #[test]
+    fn rounding_and_shortest_match_the_page() {
+        assert_eq!(round_half_up(2.5), 3.0);
+        assert_eq!(round_half_up(-2.5), -2.0);
+        assert_eq!(round_half_up(-0.4), 0.0);
+        assert!(round_half_up(NAN).is_nan());
+        assert_eq!(shortest(0.707), 0.707);
+        assert_eq!(shortest(20_000.0), 20_000.0);
+    }
+
+    #[test]
+    fn defaults_come_from_the_param_then_the_value() {
+        let k = plain(NAN);
+        assert_eq!((k.value(), k.default, k.min(), k.max()), (0.5, 0.5, 0.0, 1.0));
+        let k = plain(0.25);
+        assert_eq!((k.value(), k.default), (0.25, 0.25));
+        let k = Knob::new(None, 0.25, 0.75);
+        assert_eq!((k.value(), k.default), (0.25, 0.75));
+        let m = param_meta::meta(403).unwrap();
+        let k = Knob::new(Some(m), NAN, NAN);
+        assert_eq!(k.value(), shortest(m.default));
+        assert_eq!((k.min(), k.max()), (shortest(m.min), shortest(m.max)));
+        let mut k = Knob::new(None, 5.0, NAN);
+        assert_eq!(k.value(), 5.0, "the first value is shown unclamped");
+        k.reset();
+        assert_eq!(k.value(), 1.0);
+    }
+
+    #[test]
+    fn a_drag_maps_pixels_to_travel() {
+        let mut k = plain(0.5);
+        assert_eq!(k.press(0, 100.0, 100.0, 1000.0), Press::Drag);
+        assert_eq!(k.drag(0, 100.0, 86.0), Move::ValueMoved);
+        assert!((k.value() - 0.6).abs() < 1e-12);
+        assert_eq!(k.drag(0, 107.0, 86.0), Move::Value, "right adds to up");
+        assert!((k.value() - 0.65).abs() < 1e-12);
+        assert_eq!(k.drag(FLAG_SHIFT, 100.0, 25.0), Move::Value);
+        assert!((k.value() - 0.6).abs() < 1e-12, "Shift: 750 px for the whole travel");
+        k.drag(0, 100.0, -1000.0);
+        assert_eq!(k.value(), 1.0);
+        assert!(k.release());
+        assert!(!k.release());
+        assert_eq!(k.drag(0, 0.0, 0.0), Move::None);
+    }
+
+    #[test]
+    fn small_moves_keep_the_hold_and_touch_allows_more() {
+        let mut k = plain(0.5);
+        k.press(0, 0.0, 0.0, 1000.0);
+        assert_eq!(k.drag(0, 3.0, 0.0), Move::Value);
+        assert!(k.hold(), "held still");
+        assert_eq!(k.drag(0, 30.0, 0.0), Move::None, "the menu ended the drag");
+        let mut k = plain(0.5);
+        k.press(FLAG_TOUCH, 0.0, 0.0, 1000.0);
+        assert_eq!(k.drag(FLAG_TOUCH, 6.0, 0.0), Move::Value);
+        assert_eq!(k.drag(FLAG_TOUCH, 9.0, 0.0), Move::ValueMoved);
+        assert!(!k.hold());
+    }
+
+    #[test]
+    fn double_presses_and_modifier_clicks_reset() {
+        let mut k = plain(0.5);
+        assert_eq!(k.press(FLAG_SECONDARY, 0.0, 0.0, 1000.0), Press::Ignore);
+        assert_eq!(k.press(0, 0.0, 0.0, 1000.0), Press::Drag);
+        k.release();
+        assert_eq!(k.press(0, 0.0, 0.0, 1200.0), Press::Reset);
+        assert_eq!(k.press(0, 0.0, 0.0, 1300.0), Press::Drag, "a reset forgets the tap");
+        assert_eq!(k.press(FLAG_RESET, 0.0, 0.0, 5000.0), Press::Reset);
+        assert_eq!(
+            plain(0.5).press(0, 0.0, 0.0, 100.0),
+            Press::Reset,
+            "early presses count from 0 ms"
+        );
+    }
+
+    #[test]
+    fn wheel_and_keys_step_the_position() {
+        let mut k = plain(0.5);
+        k.wheel(0, -1.0);
+        assert!((k.value() - 0.53).abs() < 1e-12);
+        k.wheel(FLAG_SHIFT, 3.0);
+        assert!((k.value() - 0.525).abs() < 1e-12);
+        assert_eq!(k.key("ArrowUp", 0), Key::Step);
+        assert!((k.value() - 0.575).abs() < 1e-12);
+        assert_eq!(k.key("ArrowLeft", FLAG_SHIFT), Key::Step);
+        assert!((k.value() - 0.565).abs() < 1e-12);
+        assert_eq!(k.key("Enter", 0), Key::None);
+        assert_eq!(k.key("Enter", FLAG_TYPED), Key::Type);
+        assert_eq!(k.key("a", 0), Key::None);
+        let mut k = plain(1.0);
+        k.key("ArrowUp", 0);
+        assert_eq!(k.value(), 1.0);
+    }
+
+    #[test]
+    fn param_knobs_follow_the_taper_and_read_out() {
+        let m = param_meta::meta(403).unwrap();
+        let mut k = Knob::new(Some(m), 0.0, NAN);
+        k.press(0, 0.0, 0.0, 1000.0);
+        k.drag(0, 0.0, -70.0);
+        assert_eq!(k.value(), param_meta::from_norm(m, 1.0) as f64);
+        k.set(3.25);
+        let mut text = String::new();
+        ui_law::readout(m, 3.25, Readout::Knob, &mut text);
+        assert_eq!(k.view().text, text);
+        k.set(f64::NAN);
+        assert_eq!(k.value(), 3.25);
+        k.set(1e9);
+        assert_eq!(k.value(), k.max());
+    }
+
+    #[test]
+    fn the_dial_draws_value_and_bipolar_tracks() {
+        let k = plain(0.0);
+        let v = k.view();
+        assert_eq!(v.bg, "M 13.03 46.97 A 24 24 0 1 1 46.97 46.97");
+        assert_eq!(v.track, "");
+        assert_eq!(v.pointer, ["25.76", "34.24", "18.33", "41.67"].map(String::from));
+        assert_eq!(v.text, "");
+        let v = plain(1.0).view();
+        assert_eq!(v.track, v.bg);
+        let m = param_meta::meta(403).unwrap();
+        assert!(m.min < 0.0 && m.max > 0.0);
+        let k = Knob::new(Some(m), 0.0, NAN);
+        assert_eq!(k.view().track, "", "a bipolar knob at 0 draws no track");
+    }
+
+    #[test]
+    fn modulation_rings_dot_and_classes() {
+        let mut k = plain(0.5);
+        assert!(!k.set_mod(None));
+        assert!(k.set_mod(Some(modr(0.0, 0.25))));
+        assert!(!k.set_mod(Some(modr(0.0, 0.25))), "NaN fields compare equal");
+        let v = k.view();
+        assert_eq!(v.other, "");
+        assert_eq!(v.ring, "M 30.00 2.50 A 27.5 27.5 0 0 1 55.41 19.48");
+        assert_eq!(v.dot, None);
+        assert!(!v.off && !v.neg);
+        let m = ModRange {
+            sel: 0.0,
+            cur: 0.0,
+            active: 0.0,
+            neg: 1.0,
+            ..modr(-0.25, 0.0)
+        };
+        assert!(k.set_mod(Some(m)));
+        let v = k.view();
+        assert_eq!(v.ring, "");
+        assert_eq!(v.other, "M 4.59 19.48 A 27.5 27.5 0 0 1 30.00 2.50");
+        assert_eq!(v.dot, Some(["30.00".to_string(), "2.50".to_string()]));
+        assert!(v.off && v.neg);
+        assert!(k.set_mod(None));
+        assert_eq!(k.view().ring, "");
+    }
+}
