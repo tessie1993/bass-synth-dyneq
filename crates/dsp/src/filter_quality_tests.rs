@@ -413,3 +413,39 @@ fn switching_the_filter_off_and_on_under_a_note_does_not_click() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+#[test]
+fn fat_svf_solves_its_loop_near_the_top_of_the_range() {
+    // Against the loop solved to convergence on its own states: one Newton step was 50 dB off at 16 kHz.
+    for (fc, fat, amp, hz) in [
+        (16_000.0, 1.0, 2.0, 5000.0),
+        (12_000.0, 1.0, 1.0, 3000.0),
+        (16_000.0, 0.5, 2.0, 5000.0),
+    ] {
+        let g = tan_pi(fc / SR);
+        let (k0, k) = (2.0, (2.0 - 1.92 * 0.98_f32).max(0.06));
+        let (r, d) = (k0 - k, 1.0 + g * (g + k0));
+        let mut a = SvfCore::default();
+        let mut b = SvfCore::default();
+        let (mut e2, mut s2) = (0.0_f64, 0.0_f64);
+        for i in 0..48_000 {
+            let x = amp * (TAU_F * hz * i as f32 / SR).sin();
+            let ya = a.tick_fat(x, g, k0, k, fat).0;
+            let rhs = g * (x - b.ic2eq) + b.ic1eq;
+            let mut bp = rhs / (d - g * r);
+            for _ in 0..50 {
+                let (f, s) = fat_path(bp, fat);
+                bp -= (d * bp - g * r * f - rhs) / (d - g * r * s);
+            }
+            let lp = g * bp + b.ic2eq;
+            b.ic1eq = 2.0 * bp - b.ic1eq;
+            b.ic2eq = 2.0 * lp - b.ic2eq;
+            if i > 4800 {
+                e2 += ((ya - lp) as f64).powi(2);
+                s2 += (lp as f64).powi(2);
+            }
+        }
+        let err = 10.0 * (e2 / s2).log10();
+        assert!(err < -80.0, "{fc} Hz FAT {fat}: {err:.1} dB from the converged loop");
+    }
+}

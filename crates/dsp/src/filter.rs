@@ -476,7 +476,8 @@ impl SvfCore {
 
     /// One-pole low-pass on the first integrator; the high-pass is `v0 - lp`.
     /// `tick` with the damping `k` split into the plain `k0` and the resonance `k0 - k`, which runs through
-    /// `fat_path`: FAT then tames the resonance as it grows. Solved with one Newton step from the linear solution.
+    /// `fat_path`: FAT then tames the resonance as it grows. Solved with two Newton steps from the linear solution:
+    /// one leaves the loop up to 1 % off near the top of the range with the resonance up.
     #[inline(always)]
     fn tick_fat(&mut self, v0: f32, g: f32, k0: f32, k: f32, fat: f32) -> (f32, f32, f32) {
         if fat <= 0.0 {
@@ -487,7 +488,13 @@ impl SvfCore {
         let rhs = g * (v0 - self.ic2eq) + self.ic1eq;
         let b0 = rhs / (d - g * r);
         let (f0, s0) = fat_path(b0, fat);
-        let bp = b0 - (d * b0 - g * r * f0 - rhs) / (d - g * r * s0);
+        let step = (d * b0 - g * r * f0 - rhs) / (d - g * r * s0);
+        let mut bp = b0 - step;
+        // Newton converges quadratically: after a step this small the second would change nothing audible.
+        if step.abs() > 1e-6 {
+            let (f1, s1) = fat_path(bp, fat);
+            bp -= (d * bp - g * r * f1 - rhs) / (d - g * r * s1);
+        }
         let lp = g * bp + self.ic2eq;
         let hp = v0 - lp - k0 * bp + r * fat_path(bp, fat).0;
         self.ic1eq = flush_denormal(2.0 * bp - self.ic1eq);
