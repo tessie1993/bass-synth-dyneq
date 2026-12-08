@@ -1,0 +1,559 @@
+//! Shared rig for the feature proof tests: a patch with every section switched on, rig variants
+//! for the modes a section can be in, a short performance and a few measurements.
+
+use crate::clip::ClipNote;
+use crate::factory_fx::FX_ON_IDS;
+use crate::modulation::{lfo_param_id, mod_slot_param_id, LfoGraph, LFO_GRAPH_BLOB_LEN};
+use crate::param_meta::{Kind, ParamMeta};
+use crate::sidechain::{F_AMOUNT, F_MODE, F_SRC, F_TARGET, SC_ID_BASE, SC_MODULES, SC_STRIDE};
+use crate::BassSynthEngine;
+
+pub const SR: f32 = 48_000.0;
+const BLOCK: usize = 240;
+
+pub const SRC_ENV2: u32 = 2;
+pub const SRC_ENV3: u32 = 3;
+pub const SRC_VELOCITY: u32 = 12;
+pub const SRC_NOTE: u32 = 13;
+pub const SRC_ENV4: u32 = 14;
+pub const SRC_MOD_WHEEL: u32 = 25;
+pub const SRC_AFTERTOUCH: u32 = 26;
+pub const SRC_FIXED: u32 = 34;
+
+pub fn lfo_src(l: usize) -> u32 {
+    if l < 4 {
+        4 + l as u32
+    } else {
+        15 + (l as u32 - 4)
+    }
+}
+
+pub fn macro_src(m: usize) -> u32 {
+    if m < 4 {
+        8 + m as u32
+    } else {
+        21 + (m as u32 - 4)
+    }
+}
+
+pub fn fresh() -> BassSynthEngine {
+    let mut e = BassSynthEngine::new(SR);
+    e.init_patch();
+    e
+}
+
+pub fn set_all(e: &mut BassSynthEngine, pairs: &[(u32, f32)]) {
+    for &(id, v) in pairs {
+        e.set_param(id, v);
+    }
+}
+
+pub fn row(e: &mut BassSynthEngine, slot: usize, src: u32, dest: u32, amount: f32, bipolar: bool) {
+    let b = mod_slot_param_id(slot, 0);
+    e.set_param(b, src as f32);
+    e.set_param(b + 1, dest as f32);
+    e.set_param(b + 2, amount);
+    e.set_param(b + 3, if bipolar { 1.0 } else { 0.0 });
+}
+
+/// Appends `samples` frames to `out`, interleaved left, right.
+pub fn render(e: &mut BassSynthEngine, samples: usize, out: &mut Vec<f32>) {
+    let (mut l, mut r) = ([0.0_f32; BLOCK], [0.0_f32; BLOCK]);
+    let mut left = samples;
+    while left > 0 {
+        let n = left.min(BLOCK);
+        e.process_block(&mut l[..n], &mut r[..n]);
+        for i in 0..n {
+            out.push(l[i]);
+            out.push(r[i]);
+        }
+        left -= n;
+    }
+}
+
+pub fn take(e: &mut BassSynthEngine, samples: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(samples * 2);
+    render(e, samples, &mut out);
+    out
+}
+
+pub fn left(buf: &[f32]) -> Vec<f32> {
+    buf.iter().step_by(2).copied().collect()
+}
+
+pub fn right(buf: &[f32]) -> Vec<f32> {
+    buf.iter().skip(1).step_by(2).copied().collect()
+}
+
+pub fn peak(buf: &[f32]) -> f32 {
+    buf.iter().fold(0.0_f32, |m, v| m.max(v.abs()))
+}
+
+pub fn rms(buf: &[f32]) -> f32 {
+    (buf.iter().map(|v| v * v).sum::<f32>() / buf.len().max(1) as f32).sqrt()
+}
+
+pub fn all_finite(buf: &[f32]) -> bool {
+    buf.iter().all(|v| v.is_finite())
+}
+
+pub fn max_diff(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0_f32, f32::max)
+}
+
+/// Peak per `win` samples.
+pub fn envelope(x: &[f32], win: usize) -> Vec<f32> {
+    x.chunks(win).map(peak).collect()
+}
+
+/// Fundamental by autocorrelation, searched within a factor 1.4 of `expect_hz`.
+pub fn f0_near(x: &[f32], expect_hz: f32) -> f32 {
+    let lo = ((SR / (expect_hz * 1.4)).floor() as usize).max(2);
+    let hi = (SR / (expect_hz / 1.4)).ceil() as usize;
+    let n = x.len().saturating_sub(hi + 2);
+    let ac = |lag: usize| -> f32 { (0..n).map(|i| x[i] * x[i + lag]).sum() };
+    let vals: Vec<f32> = (lo - 1..=hi + 1).map(ac).collect();
+    let mut best = 1;
+    for i in 1..vals.len() - 1 {
+        if vals[i] > vals[best] {
+            best = i;
+        }
+    }
+    let (a, b, c) = (vals[best - 1], vals[best], vals[best + 1]);
+    let den = a - 2.0 * b + c;
+    let off = if den.abs() > 1e-12 { 0.5 * (a - c) / den } else { 0.0 };
+    SR / ((lo - 1 + best) as f32 + off)
+}
+
+pub fn cents(measured: f32, expect: f32) -> f32 {
+    1200.0 * (measured / expect).log2()
+}
+
+/// Amplitude of the `hz` component.
+pub fn tone_amp(x: &[f32], hz: f32) -> f32 {
+    let w = std::f64::consts::TAU * hz as f64 / SR as f64;
+    let (mut re, mut im) = (0.0_f64, 0.0_f64);
+    for (i, &s) in x.iter().enumerate() {
+        let p = w * i as f64;
+        re += s as f64 * p.cos();
+        im += s as f64 * p.sin();
+    }
+    (2.0 * (re * re + im * im).sqrt() / x.len().max(1) as f64) as f32
+}
+
+/// Amplitudes of the first `n` harmonics of `hz`, scaled to unit sum.
+pub fn harmonics(x: &[f32], hz: f32, n: usize) -> Vec<f32> {
+    let h: Vec<f32> = (1..=n).map(|k| tone_amp(x, hz * k as f32)).collect();
+    let sum = h.iter().sum::<f32>().max(1e-12);
+    h.iter().map(|v| v / sum).collect()
+}
+
+pub fn spec_dist(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum()
+}
+
+pub struct Lcg(pub u64);
+
+impl Lcg {
+    /// 0..1
+    pub fn unit(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+/// A value of the parameter at 0..1 of its range, on the grid of its kind.
+pub fn value_at(m: &ParamMeta, t: f32) -> f32 {
+    let v = m.min + (m.max - m.min) * t;
+    match m.kind {
+        Kind::Float => v,
+        _ => v.round().clamp(m.min, m.max),
+    }
+}
+
+pub fn mid_value(m: &ParamMeta) -> f32 {
+    if m.kind == Kind::Float && m.log && m.min > 0.0 {
+        (m.min * m.max).sqrt()
+    } else {
+        value_at(m, 0.5)
+    }
+}
+
+pub const LFO_DESTS: [u32; 10] = [118, 138, 158, 106, 126, 146, 182, 192, 117, 163];
+pub const MACRO_DESTS: [u32; 8] = [108, 128, 148, 183, 193, 172, 164, 109];
+pub const RIG_ROWS: usize = 26;
+
+/// Stores a drawn shape on every LFO without switching it on.
+fn store_graphs(e: &mut BassSynthEngine) {
+    let pts = [
+        (0.0, 0.0, 0.0),
+        (0.2, 1.0, 0.0),
+        (0.5, 0.3, 0.5),
+        (0.8, 0.9, 0.0),
+        (1.0, 0.0, 0.0),
+    ];
+    let mut blob = [0.0_f32; LFO_GRAPH_BLOB_LEN];
+    let len = LfoGraph::from_points(&pts).write_blob(false, &mut blob);
+    for l in 0..10 {
+        assert!(e.set_lfo_graph_blob(l, &blob[..len]), "LFO {} graph", l + 1);
+    }
+}
+
+/// Every section on and audible, every source routed.
+pub fn full_rig(e: &mut BassSynthEngine) {
+    set_all(
+        e,
+        &[
+            (0, 0.5),
+            (1, 120.0),
+            (3, 120.0),
+            (1800, 0.6),
+            (1801, 0.4),
+            (1512, 0.3),
+            (2400, 0.5),
+            (1505, 0.4),
+        ],
+    );
+    for m in 0..8u32 {
+        e.set_param(10 + m, 0.3 + 0.07 * m as f32);
+    }
+    for o in 0..3u32 {
+        let b = 100 + 20 * o;
+        set_all(
+            e,
+            &[
+                (b, 1.0),
+                (b + 1, 0.0),
+                (b + 2, o as f32),
+                (b + 6, 0.3),
+                (b + 7, 3.0),
+                (b + 8, 0.3),
+                (b + 9, 0.6),
+                (b + 10, 0.7),
+                (b + 11, 0.1),
+                (b + 12, 0.2),
+                (b + 13, 18.0),
+                (b + 14, 0.5),
+                (b + 15, 1.0),
+                (b + 16, 0.4),
+                (b + 17, 0.2),
+                (b + 18, 0.6),
+                (b + 19, o as f32),
+            ],
+        );
+    }
+    set_all(
+        e,
+        &[
+            (160, 1.0),
+            (161, 2.0),
+            (163, 0.5),
+            (164, 0.2),
+            (170, 1.0),
+            (171, 0.0),
+            (172, 0.3),
+        ],
+    );
+    for f in 0..2u32 {
+        let b = 180 + 10 * f;
+        set_all(
+            e,
+            &[
+                (b, 1.0),
+                (b + 2, 800.0),
+                (b + 3, 0.4),
+                (b + 4, 0.3),
+                (b + 5, 0.3),
+                (b + 6, 0.8),
+                (b + 7, 0.3),
+            ],
+        );
+    }
+    for base in [200u32, 210, 220, 290] {
+        e.set_param(base + 3, 0.5);
+    }
+    row(e, 0, SRC_ENV2, 182, 0.4, false);
+    row(e, 1, SRC_ENV3, 126, 0.5, false);
+    row(e, 2, SRC_ENV4, 158, 0.5, false);
+    for l in 0..10 {
+        row(e, 3 + l, lfo_src(l), LFO_DESTS[l], 0.5, true);
+        for (k, v) in [
+            (0, 0.0),
+            (1, 1.0),
+            (2, 1.0),
+            (3, 6.0 + l as f32),
+            (4, 0.0),
+            (5, 7.0),
+            (6, 0.0),
+            (7, 0.13),
+            (8, 0.0),
+            (9, 0.0),
+        ] {
+            e.set_param(lfo_param_id(l, k), v);
+        }
+    }
+    for m in 0..8 {
+        row(e, 13 + m, macro_src(m), MACRO_DESTS[m], 0.5, false);
+    }
+    row(e, 21, SRC_MOD_WHEEL, 114, 0.5, false);
+    row(e, 22, SRC_AFTERTOUCH, 134, 0.5, false);
+    row(e, 23, SRC_NOTE, 146, 0.5, false);
+    row(e, 24, SRC_VELOCITY, 186, 0.3, false);
+    row(e, 25, lfo_src(0), 284, 0.3, true);
+    store_graphs(e);
+    for id in FX_ON_IDS {
+        e.set_param(id, 1.0);
+    }
+    set_all(
+        e,
+        &[
+            (2070, 1.0),
+            (286, 0.5),
+            (1443, 1.0),
+            (1459, 0.5),
+            (1461, -40.0),
+            (1471, 12.0),
+            (2128, 0.5),
+            (2140, 1.0),
+            (2058, 0.3),
+            (2060, 0.3),
+        ],
+    );
+    set_all(e, &[(400, 1.0), (412, 1.0), (413, 40.0), (415, 1.0), (416, 12_000.0)]);
+    for band in 0..7u32 {
+        let b = 500 + 30 * band;
+        let gain = if band % 2 == 0 { 6.0 } else { -6.0 };
+        set_all(
+            e,
+            &[
+                (b, 1.0),
+                (b + 2, 80.0 * 2.0_f32.powi(band as i32)),
+                (b + 3, gain),
+                (b + 4, 1.0),
+                (b + 7, 1.0),
+                (b + 8, -6.0),
+                (b + 9, -40.0),
+                (b + 25, 0.5),
+                (b + 28, 2.0),
+                (b + 29, 63.0),
+            ],
+        );
+    }
+    for m in 0..4u32 {
+        let b = 720 + 8 * m;
+        set_all(e, &[(b, 1.0), (b + 1, 1.0), (b + 2, m as f32), (b + 5, 0.5)]);
+    }
+}
+
+pub const VARIANTS: [&str; 19] = [
+    "base",
+    "lfo synced",
+    "lfo free on the host clock",
+    "lfo envelope with graph",
+    "lfo custom shape",
+    "osc sample",
+    "osc granular",
+    "osc spectral",
+    "mono legato glide",
+    "poly 2 with steals",
+    "arp in hz",
+    "arp synced",
+    "clip playing",
+    "fx synced on busses",
+    "sidechain follow",
+    "sidechain loop",
+    "eq alternate",
+    "envelopes in note values",
+    "filters in series, sources direct",
+];
+
+/// Arp lane steps and clip notes sit late in their pattern and need a longer hold.
+pub fn hold_for(id: u32) -> usize {
+    match id {
+        3504..=3535 | 1925..=1927 | 1930 => 33_600,
+        _ => 0,
+    }
+}
+
+fn each_lfo(e: &mut BassSynthEngine, fields: &[(u32, f32)]) {
+    for l in 0..10 {
+        for &(k, v) in fields {
+            e.set_param(lfo_param_id(l, k), v);
+        }
+    }
+}
+
+fn each_osc(e: &mut BassSynthEngine, mode: f32, extra: &[(u32, f32)], wide: &[(u32, f32)]) {
+    for o in 0..3u32 {
+        e.set_param(101 + 20 * o, mode);
+        for &(k, v) in extra {
+            e.set_param(2200 + 12 * o + k, v);
+        }
+        for &(k, v) in wide {
+            e.set_param(2500 + 20 * o + k, v);
+        }
+    }
+}
+
+fn sidechain(e: &mut BassSynthEngine, mode: f32) {
+    for m in 0..SC_MODULES {
+        let b = SC_ID_BASE + (m * SC_STRIDE) as u32;
+        e.set_param(b + F_MODE as u32, mode);
+        e.set_param(b + F_SRC as u32, 2.0);
+        e.set_param(b + F_TARGET as u32, 2.0);
+        let amount = b + F_AMOUNT as u32;
+        if let Some(meta) = crate::param_meta::meta(amount) {
+            e.set_param(amount, meta.max);
+        }
+    }
+}
+
+pub fn clip_note(pitch: u8) -> f32 {
+    ClipNote::new(0, 2, pitch, 1.0).pack()
+}
+
+pub fn variant(e: &mut BassSynthEngine, v: usize) {
+    match v {
+        1 => {
+            each_lfo(e, &[(4, 1.0), (5, 7.0), (8, 300.0)]);
+            for l in 0..10u32 {
+                e.set_param(3720 + 4 * l, 0.0);
+            }
+            e.set_param(8, 1.0);
+        }
+        2 => {
+            each_lfo(e, &[(2, 0.0), (4, 1.0), (5, 7.0)]);
+            e.set_param(8, 1.0);
+            e.set_song_position(1.3);
+        }
+        3 => {
+            each_lfo(e, &[(2, 2.0), (3, 25.0)]);
+            for l in 0..10u32 {
+                e.set_param(1780 + l, 1.0);
+            }
+        }
+        4 => each_lfo(e, &[(0, 5.0), (3, 25.0)]),
+        5 => each_osc(
+            e,
+            1.0,
+            &[(0, 0.1), (1, 0.8), (2, 1.0), (3, 0.2), (4, 0.6), (6, 1.0), (8, 1.0)],
+            &[(0, 1.0)],
+        ),
+        6 => each_osc(
+            e,
+            2.0,
+            &[(0, 0.1), (1, 0.8), (2, 1.0), (3, 0.2), (4, 0.6)],
+            &[
+                (0, 1.0),
+                (8, 60.0),
+                (9, 60.0),
+                (10, 0.3),
+                (11, 0.3),
+                (12, 0.3),
+                (13, 0.3),
+                (14, 0.3),
+                (15, 0.3),
+            ],
+        ),
+        7 => each_osc(
+            e,
+            3.0,
+            &[(0, 0.1), (1, 0.8), (2, 1.0), (3, 0.2), (4, 0.6)],
+            &[(0, 1.0), (3, 0.3), (6, 0.2), (7, 0.3), (17, 0.5), (18, 1.0), (19, 0.7)],
+        ),
+        8 => set_all(e, &[(2, 1.0), (18, 1.0), (19, 1.0), (3, 200.0), (1509, 5.0)]),
+        9 => set_all(e, &[(2401, 2.0)]),
+        10 => set_all(
+            e,
+            &[
+                (1500, 1.0),
+                (1901, 1.0),
+                (1903, 50.0),
+                (1907, 2.0),
+                (1911, 1.0),
+                (1912, 0.8),
+                (1915, 1.0),
+                (1919, 1.0),
+                (1921, 0.5),
+                (1922, 0.3),
+                (3500, 1.0),
+                (3501, 32.0),
+                (1509, 5.0),
+            ],
+        ),
+        11 => set_all(e, &[(1500, 1.0), (1901, 0.0), (1, 240.0), (1902, 6.0), (1502, 5.0)]),
+        12 => {
+            set_all(e, &[(1, 240.0), (1929, 1.0), (1935, 4.0), (1930, 16.0)]);
+            for n in 0..8u32 {
+                e.set_param(1940 + n, ClipNote::new((2 * n) as u8, 2, 40 + n as u8, 0.9).pack());
+            }
+            e.set_param(8, 1.0);
+        }
+        13 => {
+            set_all(
+                e,
+                &[
+                    (2091, 1.0),
+                    (2150, 1.0),
+                    (2152, 1.0),
+                    (2154, 1.0),
+                    (2156, 1.0),
+                    (2158, 0.5),
+                    (2159, 0.5),
+                    (2160, 0.5),
+                    (1, 200.0),
+                ],
+            );
+            for m in 0..13u32 {
+                e.set_param(2032 + m, (m % 3) as f32);
+            }
+            e.set_param(8, 1.0);
+        }
+        14 => sidechain(e, 1.0),
+        15 => {
+            sidechain(e, 2.0);
+            e.set_param(1, 240.0);
+            e.set_param(8, 1.0);
+        }
+        16 => {
+            e.set_param(409, 1.0);
+            for band in 0..7u32 {
+                let b = 500 + 30 * band;
+                set_all(e, &[(b + 22, 1.0), (b + 20, 1.0), (b + 6, 1.0), (b + 13, 0.5)]);
+            }
+        }
+        17 => {
+            for env in 0..4 {
+                e.set_param(crate::envelope::extra_id(env, 2), 1.0);
+            }
+            e.set_param(1, 240.0);
+        }
+        18 => set_all(e, &[(5, 1.0), (165, 1.0), (119, 4.0), (139, 3.0), (175, 4.0)]),
+        _ => {}
+    }
+}
+
+pub fn build(v: usize) -> BassSynthEngine {
+    let mut e = fresh();
+    full_rig(&mut e);
+    variant(&mut e, v);
+    e
+}
+
+/// Overlapping notes, a repeated note, then the releases; `hold` extra samples before the release.
+pub fn perform(e: &mut BassSynthEngine, hold: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(2 * (9120 + hold));
+    e.note_on(45, 0.9);
+    render(e, 2400, &mut out);
+    e.note_on(52, 0.6);
+    render(e, 1920, &mut out);
+    e.note_on(45, 0.8);
+    render(e, 1920 + hold, &mut out);
+    e.note_off(45);
+    e.note_off_velocity(52, 0.7);
+    render(e, 2880, &mut out);
+    out
+}
