@@ -3,7 +3,7 @@
 
 import { PARAM_META } from './params.js';
 import { SEQ_ID } from './seq-data.js';
-import { dawReadBytes, dawWriteBytes } from './daw-store.js';
+import { storeReadBytes, storeWriteBytes } from './file-store.js';
 
 const SEQ_STORE_FILE = 'seq-banks.bin';
 export const SEQ_ARP = 0;
@@ -66,7 +66,7 @@ export function createSeqContext(parent, engine, kit) {
   const save = () => {
     if (!storeReady) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => dawWriteBytes(SEQ_STORE_FILE, engine.seqBlobSave()).catch(() => {}), 300);
+    saveTimer = setTimeout(() => storeWriteBytes(SEQ_STORE_FILE, engine.seqBlobSave()).catch(() => {}), 300);
   };
 
   // ---------- small parameter-bound controls ----------
@@ -301,7 +301,7 @@ export function createSeqContext(parent, engine, kit) {
     engine.on('refresh', syncAll);
     engine.on('preset', syncAll);
     if (ctx.initClip) ctx.initClip();
-    dawReadBytes(SEQ_STORE_FILE)
+    storeReadBytes(SEQ_STORE_FILE)
       .then((buf) => {
         if (buf) {
           if (!engine.seqBlobLoad(new Uint8Array(buf))) throw new Error('unreadable bank store');

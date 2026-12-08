@@ -304,7 +304,7 @@ pub fn table_from_recording(mono: &[f32]) -> Vec<f32> {
         return out;
     }
     let frame_src = (len / WT_FRAMES).clamp(64, 2048);
-    let fc = crate::session::resample::cutoff_for(WT_SIZE as f64 / frame_src as f64);
+    let fc = crate::resample::cutoff_for(WT_SIZE as f64 / frame_src as f64);
     for f in 0..WT_FRAMES {
         let start = ((f as f64 / WT_FRAMES as f64) * len.saturating_sub(frame_src) as f64).floor();
         for i in 0..WT_SIZE {
@@ -314,7 +314,7 @@ pub fn table_from_recording(mono: &[f32]) -> Vec<f32> {
                 let i1 = (i0 + 1).min(len - 1);
                 mono[i0] as f64 + (mono[i1] as f64 - mono[i0] as f64) * (p - i0 as f64)
             } else {
-                crate::session::resample::read(mono, p, fc) as f64
+                crate::resample::read(mono, p, fc) as f64
             };
             let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / WT_SIZE as f64).cos();
             out[f * WT_SIZE + i] = (v * (0.15 + 0.85 * w)) as f32;

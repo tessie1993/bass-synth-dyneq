@@ -3,7 +3,7 @@
 // as user presets / LFO shapes and draws progress and the report.
 
 import { openSheet } from './ui-shell.js';
-import { dawWritePcm, dawReadPcm, dawWriteJson, dawReadJson, dawRemoveFile } from './daw-store.js';
+import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile } from './file-store.js';
 
 const RPI_FILES = 'x:import';
 const RPI_FOLDER = 'x:import-folder';
@@ -33,21 +33,21 @@ function _rpiApplyTables(engine, name) {
 // Embedded samples live in the app's file store: an index per preset plus one PCM file per oscillator.
 async function _rpiStoreSamples(name, samples) {
   const list = (samples || []).filter((s) => s.pcm && s.pcm.length);
-  const old = await dawReadJson(RPI_SAMPLE_DIR + name + '/index', null);
-  if (old && Array.isArray(old.osc)) for (const o of old.osc) await dawRemoveFile(`${RPI_SAMPLE_DIR}${name}/${o | 0}`).catch(() => {});
+  const old = await storeReadJson(RPI_SAMPLE_DIR + name + '/index', null);
+  if (old && Array.isArray(old.osc)) for (const o of old.osc) await storeRemoveFile(`${RPI_SAMPLE_DIR}${name}/${o | 0}`).catch(() => {});
   if (!list.length) {
-    if (old) await dawRemoveFile(RPI_SAMPLE_DIR + name + '/index').catch(() => {});
+    if (old) await storeRemoveFile(RPI_SAMPLE_DIR + name + '/index').catch(() => {});
     return;
   }
-  for (const s of list) await dawWritePcm(`${RPI_SAMPLE_DIR}${name}/${s.osc | 0}`, [s.pcm], s.sampleRate);
-  await dawWriteJson(RPI_SAMPLE_DIR + name + '/index', { osc: list.map((s) => s.osc | 0) });
+  for (const s of list) await storeWritePcm(`${RPI_SAMPLE_DIR}${name}/${s.osc | 0}`, [s.pcm], s.sampleRate);
+  await storeWriteJson(RPI_SAMPLE_DIR + name + '/index', { osc: list.map((s) => s.osc | 0) });
 }
 
 async function _rpiApplySamples(engine, name) {
-  const idx = await dawReadJson(RPI_SAMPLE_DIR + name + '/index', null);
+  const idx = await storeReadJson(RPI_SAMPLE_DIR + name + '/index', null);
   if (!idx || !Array.isArray(idx.osc) || typeof engine.setUserSamplePcm !== 'function') return;
   for (const o of idx.osc.slice(0, 3)) {
-    const r = await dawReadPcm(`${RPI_SAMPLE_DIR}${name}/${o | 0}`);
+    const r = await storeReadPcm(`${RPI_SAMPLE_DIR}${name}/${o | 0}`);
     if (r && r.chans.length) engine.setUserSamplePcm(o | 0, r.chans[0], r.rate);
   }
 }

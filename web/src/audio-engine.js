@@ -400,15 +400,11 @@ export class BassSynthAudioEngine {
               }
             }
             this._emit('refresh');
-          } else if (msg.type === 'sessionResult') {
-            this._sessionResolve(msg);
           } else if (msg.type === 'capture') {
             this._captureBlock(msg);
           } else if (msg.type === 'paramNotice' && Array.isArray(msg.pairs)) {
             this._applyParamNotices(msg.pairs);
           }
-          if (msg.type === 'telemetry' && msg.session) this._sessionStateBuf = msg.session;
-          if (msg.type === 'telemetry') this._instStateBuf = msg.inst || null;
         };
       });
 
@@ -428,7 +424,7 @@ export class BassSynthAudioEngine {
       this._applyMatrixFlags();
       this._postLfoGraphs();
       this._resendUserAudio();
-      this._sessionReplay();
+      this._replayAuditions();
       return true;
     } catch (err) {
       console.warn('[BassSynth] AudioWorklet unavailable, using ScriptProcessor fallback:', err);
@@ -877,7 +873,7 @@ export class BassSynthAudioEngine {
   }
 
   noteExpression(note, kind, value) {
-    const n = this._mapNote(Math.max(0, Math.min(127, Number(note) | 0)));
+    const n = Math.max(0, Math.min(127, Number(note) | 0));
     if (this._workletNode && this._mode === 'worklet') {
       this._workletNode.port.postMessage({ type: 'noteExpr', note: n, kind: kind | 0, value: Number(value) || 0 });
     } else if (this.hasMatrix()) {
@@ -1812,14 +1808,6 @@ export class BassSynthAudioEngine {
     return this._readExtPcm(this._shadowExports.engine_wavetable_audition(this._shadowPtr, sampleRate, hz, seconds));
   }
 
-  // Sampler instrument filter response from the engine: 128 dB values, log-spaced 20 Hz..20 kHz.
-  samplerFilterCurve(type, slope, freq, res) {
-    const ex = this._shadowExports;
-    if (!ex || !this._shadowPtr || typeof ex.engine_sampler_filter_curve_ptr !== 'function') return null;
-    const p = ex.engine_sampler_filter_curve_ptr(this._shadowPtr, type | 0, slope ? 1 : 0, freq, res, this._sampleRate) >>> 2;
-    return this._bindShadowHeap().slice(p, p + 128);
-  }
-
   supportsUserAudio() {
     return !!(this._shadowExports && typeof this._shadowExports.engine_load_user_sample === 'function');
   }
@@ -2420,27 +2408,6 @@ export class BassSynthAudioEngine {
     return !!(bytes && bytes.length && this.seqBytesIn(bytes) && this.seqCall('seq_blob_load', bytes.length));
   }
 
-  // Standard MIDI file -> { notes: [{ start, len, pitch, vel }], length, bpm } in ticks at 960 PPQN.
-  midiParseDaw(arrayBuffer) {
-    const n = this.seqBytesIn(new Uint8Array(arrayBuffer)) ? this.seqCall('midi_parse_daw', arrayBuffer.byteLength) : -1;
-    if (n < 0) throw new Error(n === -2 ? 'Time-code MIDI files are not supported' : 'Not a MIDI file');
-    const v = this.seqNumsOut(n * 4);
-    const notes = [];
-    for (let i = 0; i < n; i++) notes.push({ start: v[i * 4], len: v[i * 4 + 1], pitch: v[i * 4 + 2], vel: v[i * 4 + 3] });
-    return { notes, length: this.seqCall('seq_result', 0), bpm: this.seqCall('seq_result', 1) || null };
-  }
-
-  // The synth clip as { notes, length } in 960 PPQN ticks (unpacked by the engine).
-  clipSlotTicks() {
-    const vals = [this.getParam(1930)];
-    for (let i = 0; i < 60; i++) vals.push(this.getParam(1940 + i));
-    const n = this.seqNumsIn(vals) ? this.seqCall('clip_slot_ticks', vals.length) : 0;
-    const v = this.seqNumsOut(n * 4);
-    const notes = [];
-    for (let i = 0; i < n; i++) notes.push({ start: v[i * 4], len: v[i * 4 + 1], pitch: v[i * 4 + 2], vel: v[i * 4 + 3] });
-    return { notes, length: n ? this.seqCall('seq_result', 0) : Math.round(this.getParam(1930)) * 240 };
-  }
-
   // Hands the engine's arp / clip slot parameters to the banks; true when the active slots changed.
   seqPull() {
     if (!this._seqPullIds) this._seqPullIds = Array.from(this.seqNumsOut(this.seqCall('seq_pull_ids')));
@@ -2470,117 +2437,59 @@ export class BassSynthAudioEngine {
     return this.seqCall('kb_tap', performance.now());
   }
 
-  // A note released by the engine after `seconds` (track 0 = the synth).
-  audition(track, note, vel = 0.8, seconds = 0.15) {
-    if (this.ensureRunning) Promise.resolve(this.ensureRunning()).catch(() => {});
-    return this.sessionCall('session_audition', [track | 0, note | 0, vel, seconds]);
-  }
-
-  // Warp markers [{ frame, beat }] for beatToSrc / srcToBeat.
-  warpMarkers(markers) {
-    const flat = [];
-    markers.forEach((m) => flat.push(m.frame, m.beat));
-    this.seqNumsIn(flat);
-    return this.seqCall('warp_markers_set', markers.length);
-  }
-
-  beatToSrc(beat) {
-    return this.seqCall('warp_beat_to_src', beat);
-  }
-
-  srcToBeat(frame) {
-    return this.seqCall('warp_src_to_beat', frame);
-  }
   // END seq
 
-  // BEGIN session
-  // Pass-through to the engine's session_* exports. Resolves to { value, pcm, text, doc }; `opts.pcm` is copied into the
-  // ext PCM buffer before the call, `opts.readPcm` floats per returned item are read back after it. `opts.text` /
-  // `opts.doc` (Uint8Array) fill the text / session document buffer first; `opts.readText` / `opts.readDoc` return
-  // `value` bytes of them after the call.
-  sessionCall(fn, args = [], opts = {}) {
-    if (typeof fn !== 'string' || fn.indexOf('session_') !== 0) return Promise.resolve({ value: -1, pcm: null });
-    const pcm = opts.pcm instanceof Float32Array ? opts.pcm : null;
-    const readPcm = opts.readPcm | 0;
-    const io = {
-      text: opts.text instanceof Uint8Array ? opts.text : null,
-      doc: opts.doc instanceof Uint8Array ? opts.doc : null,
-      readText: !!opts.readText,
-      readDoc: !!opts.readDoc,
-    };
+  // Audition messages go to the audio engine; before audio runs they are applied to the main-thread
+  // engine and kept for the worklet.
+  _postAudition(msg) {
     if (this._mode === 'worklet' && this._workletNode) {
-      if (!this._sessionPending) {
-        this._sessionPending = new Map();
-        this._sessionRid = 0;
-      }
-      const rid = ++this._sessionRid;
-      return new Promise((resolve) => {
-        this._sessionPending.set(rid, resolve);
-        this._workletNode.port.postMessage({ type: 'session', fn, args, pcm, readPcm, rid, ...io });
-      });
+      this._workletNode.port.postMessage(msg);
+      return;
     }
-    if (this._mode !== 'script') {
-      (this._sessionLog || (this._sessionLog = [])).push({ fn, args, pcm: pcm ? pcm.slice() : null, text: io.text, doc: io.doc });
+    if (this._mode === 'idle') {
+      const log = (this._auditionLog || []).filter((m) => !(m.type === 'preview' && msg.type === 'preview'));
+      log.push(msg);
+      this._auditionLog = log.slice(-64);
     }
-    return Promise.resolve(this._sessionDirect(fn, args, pcm, readPcm, io));
-  }
-
-  _sessionDirect(fn, args, pcm, readPcm, io = {}) {
     const ex = this._shadowExports;
-    if (!ex || !this._shadowPtr || typeof ex[fn] !== 'function') return { value: -1, pcm: null };
-    if (pcm) {
-      const p = ex.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
-      this._bindShadowHeap().set(pcm.subarray(0, Math.min(pcm.length, ex.engine_user_pcm_max())), p);
+    const p = this._shadowPtr;
+    if (!ex || !p || typeof ex.engine_preview_load !== 'function') return;
+    if (msg.type === 'audition') {
+      ex.engine_audition(p, msg.note, msg.vel, msg.seconds);
+      return;
     }
-    const mem = () => this._bindShadowHeap().buffer;
-    if (io.text) new Uint8Array(mem(), ex.engine_text_ptr(this._shadowPtr), Math.min(io.text.length, ex.engine_text_max())).set(io.text.subarray(0, ex.engine_text_max()));
-    if (io.doc && ex.session_doc_reserve) {
-      const d = ex.session_doc_reserve(this._shadowPtr, io.doc.length);
-      new Uint8Array(mem(), d, io.doc.length).set(io.doc);
+    ex.engine_preview_stop(p);
+    const pcm = msg.pcm;
+    if (!pcm || !ex.engine_preview_load(p, pcm.length, msg.rate)) return;
+    const max = ex.engine_user_pcm_max();
+    for (let off = 0; off < pcm.length; off += max) {
+      const part = pcm.subarray(off, Math.min(pcm.length, off + max));
+      this._writeExtPcm(part);
+      ex.engine_preview_write(p, off, part.length);
     }
-    const value = ex[fn](this._shadowPtr, ...args);
-    let out = null;
-    if (readPcm > 0 && value > 0) {
-      const p = ex.engine_ext_pcm_ptr(this._shadowPtr) >>> 2;
-      out = this._bindShadowHeap().slice(p, p + value * readPcm);
-    }
-    const text = io.readText && value > 0 ? new Uint8Array(mem(), ex.engine_text_ptr(this._shadowPtr), value).slice() : null;
-    const doc = io.readDoc && value > 0 && ex.session_doc_ptr ? new Uint8Array(mem(), ex.session_doc_ptr(this._shadowPtr), value).slice() : null;
-    return { value, pcm: out, text, doc };
+    ex.engine_preview_start(p, msg.gain);
   }
 
-  _sessionResolve(msg) {
-    const resolve = this._sessionPending && this._sessionPending.get(msg.rid);
-    if (!resolve) return;
-    this._sessionPending.delete(msg.rid);
-    resolve({ value: msg.value, pcm: msg.pcm || null, text: msg.text || null, doc: msg.doc || null });
-  }
-
-  _sessionReplay() {
-    const log = this._sessionLog;
-    this._sessionLog = null;
+  _replayAuditions() {
+    const log = this._auditionLog;
+    this._auditionLog = null;
     if (!log || !this._workletNode) return;
-    for (const c of log) this._workletNode.port.postMessage({ type: 'session', fn: c.fn, args: c.args, pcm: c.pcm, text: c.text || null, doc: c.doc || null, readPcm: 0, rid: 0 });
+    for (const msg of log) this._workletNode.port.postMessage(msg);
   }
 
-  // Latest session state (see session_state_ptr in the wasm bridge), or null.
-  getSessionState() {
-    if (this._mode === 'worklet') return this._sessionStateBuf || null;
-    const ex = this._shadowExports;
-    if (!ex || !this._shadowPtr || typeof ex.session_state_ptr !== 'function') return null;
-    const p = ex.session_state_ptr(this._shadowPtr) >>> 2;
-    return this._bindShadowHeap().slice(p, p + ex.session_state_len());
+  // A note on the synth released by the engine after `seconds`; `vel` 0 releases it now.
+  audition(note, vel = 0.8, seconds = 0.15) {
+    Promise.resolve(this.ensureRunning()).catch(() => {});
+    this._postAudition({ type: 'audition', note: note & 127, vel: Number(vel) || 0, seconds: Number(seconds) || 0 });
   }
 
-  // Instrument state of the selected track: { track, state } (see session_inst_state), or null.
-  getInstState() {
-    if (this._mode === 'worklet') return this._instStateBuf || null;
-    const ex = this._shadowExports;
-    if (!ex || !this._shadowPtr || typeof ex.session_inst_state_ptr !== 'function') return null;
-    const track = ex.session_selected_track(this._shadowPtr);
-    if (track < 0) return null;
-    const p = ex.session_inst_state_ptr(this._shadowPtr, track) >>> 2;
-    return { track, state: this._bindShadowHeap().slice(p, p + ex.session_inst_state_len()) };
+  // Plays mono PCM once through the engine's preview voice.
+  previewPcm(pcm, rate, gain = 0.5) {
+    Promise.resolve(this.ensureRunning()).catch(() => {});
+    this._postAudition({ type: 'preview', pcm: Float32Array.from(pcm), rate, gain });
   }
-  // END session
+
+  stopPreview() {
+    this._postAudition({ type: 'preview', pcm: null, rate: 0, gain: 0 });
+  }
 }
