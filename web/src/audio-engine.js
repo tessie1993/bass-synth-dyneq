@@ -13,7 +13,6 @@ const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
 export const LFO_OP = engineIds('LFO_OP');
 const _AE_FX_RACK_OP = engineIds('FX_RACK_OP');
 const _AE_MIDI_EVENT = engineIds('MIDI_EVENT');
-const _AE_ROUTE_FLAG = engineIds('ROUTE_FLAG');
 const _AE_COUNT = engineIds('COUNT');
 const _AE_SIZE = engineIds('SIZE');
 const _AE_PARAM_ID = engineIds('PARAM_ID');
@@ -49,6 +48,32 @@ function _aeDecodeBase64ToBytes(b64Input) {
 const _aeCall = (call, args = [], extra) => ({ call, args, ...extra });
 const _aeText = (bytes) => new TextDecoder().decode(bytes);
 const _aeBytes = (text) => new TextEncoder().encode(String(text || ''));
+
+// mod_knob_state records (crates/wasm/src/mod_assign.rs): dest, slot, depth, lo, hi, other lo, other hi, flags, others
+const _AE_NO_STATES = Object.freeze([]);
+function _aeKnobStates(buf, stride) {
+  const out = [];
+  for (let i = 0; i + stride <= buf.length; i += stride) {
+    const flags = buf[i + 7] | 0;
+    out.push({
+      dest: buf[i],
+      slot: buf[i + 1],
+      depth: buf[i + 2],
+      lo: buf[i + 3],
+      hi: buf[i + 4],
+      otherLo: buf[i + 5],
+      otherHi: buf[i + 6],
+      bypassed: !!(flags & 1),
+      negative: !!(flags & 2),
+      own: !!(flags & 4),
+      hasAux: !!(flags & 8),
+      othersLive: !!(flags & 16),
+      bipolar: !!(flags & 32),
+      others: buf[i + 8],
+    });
+  }
+  return out;
+}
 
 function _aeSame(a, b) {
   if (a === b) return true;
@@ -739,17 +764,51 @@ export class BassSynthAudioEngine {
     return _aeRecords('MOD_RING', b, 1, b[0] | 0).map((ring) => ({ ...ring, active: ring.active >= 0.5 }));
   }
 
-  // Halo rows for the selected source tab: one per routed matrix row (engine: mod_knob_view).
-  getKnobRoutes(selected) {
-    const st = _aeStride('KNOB_ROUTE');
-    const b = this.matrixRead('mod_knob_view', [selected | 0], st);
-    return _aeRecords('KNOB_ROUTE', b, 0, b.length / st).map((route) => {
-      const out = { ...route, bipolar: route.bipolar >= 0.5 };
-      Object.entries(_AE_ROUTE_FLAG).forEach(([name, bit]) => {
-        out[name] = !!(route.flags & bit);
-      });
-      return out;
-    });
+  // The last tick's knob rings as the engine wrote them: [count, then MOD_RING records].
+  getModViewBuffer() {
+    return this._modView;
+  }
+
+  // What each modulated control shows while source `selected` is open (engine: mod_knob_state). The same
+  // array until the engine's answer changes.
+  getKnobStates(selected) {
+    const st = this._ex.mod_knob_state_stride();
+    const key = `knobStates:${selected | 0}`;
+    return this._read(key, [_aeCall('mod_knob_state', [selected | 0], { out: 'ext', mul: st })], (r) => _aeKnobStates(r[0].data, st), _AE_NO_STATES);
+  }
+
+  // Depth drag of `source` on `dest` (engine: mod_drag_depth, mod_depth_text). Resolves with the row's slot
+  // (negative when refused), what the knob shows now and the readout ("+50.0 %", then the reach after a tab).
+  modDepthDrag(source, dest, depth) {
+    const args = [source | 0, Number(dest) >>> 0];
+    const st = this._ex.mod_knob_state_stride();
+    return this._call(
+      [
+        _aeCall('mod_drag_depth', [...args, Number(depth) || 0]),
+        _aeCall('mod_knob_state', [source | 0], { out: 'ext', mul: st }),
+        _aeCall('mod_depth_text', args, { out: 'text' }),
+      ],
+      { ask: true },
+    ).then((r) => ({
+      slot: r[0],
+      state: _aeKnobStates(r[1].data, st).find((k) => k.dest === args[1]) || null,
+      text: _aeText(r[2].data),
+    }));
+  }
+
+  // Readout of the row from `source` into `dest`; '' until the engine has answered or when there is none.
+  modDepthText(source, dest) {
+    const args = [source | 0, Number(dest) >>> 0];
+    return this._read(`depthText:${args}`, [_aeCall('mod_depth_text', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
+  }
+
+  // One undo step around a drag: mark before the first edit, push once it ends.
+  gestureBegin() {
+    this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
+  }
+
+  gestureEnd() {
+    this._call([_aeCall('hist_push_mark')], { ask: true }).catch(() => {});
   }
 
   // Slot curve blob: [on, rise ms, fall ms, link, delay, delay sync, n, then x, y, tension per point].

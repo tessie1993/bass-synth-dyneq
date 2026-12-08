@@ -265,7 +265,8 @@ fn c1_every_source_moves_a_destination_as_its_name_says() {
         seen.push(src);
     }
 
-    let mut eq: Vec<(u32, f32)> = vec![(400, 1.0)];
+    // White noise beside OSC A, so the top bands (band 7 sits at 5 kHz) have something to act on
+    let mut eq: Vec<(u32, f32)> = vec![(400, 1.0), (170, 1.0), (171, 0.0), (172, 0.5), (174, 0.0)];
     for band in 0..7u32 {
         let b = 500 + 30 * band;
         eq.extend([

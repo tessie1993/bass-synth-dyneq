@@ -1,5 +1,6 @@
-//! Clip bank tables: basslines by genre, chords, melody, sequences, leads, build-ups, drums and ambient.
-//! Each entry is a step text, a chord or arpeggio progression, or a set of drum lanes.
+//! Clip bank tables: basslines by genre, chords, melody, sequences, leads, build-ups, drums and ambient,
+//! then the banks taken from MIDI files. Each entry is a step text, a chord or arpeggio progression,
+//! a set of drum lanes, or a list of notes.
 
 #[path = "bass_a.rs"]
 mod bass_a;
@@ -23,6 +24,11 @@ mod buildups;
 mod drums;
 #[path = "ambient.rs"]
 mod ambient;
+#[path = "midi.rs"]
+#[rustfmt::skip]
+mod midi;
+
+pub use midi::{BANKS as MIDI_BANKS, PER_BANK as MIDI_PER_BANK};
 
 #[derive(Clone, Copy)]
 pub enum B {
@@ -34,6 +40,8 @@ pub enum B {
     A(&'static [(i8, u8)], u8, i8, &'static [i8], bool),
     /// Drum lanes (pad note, one character per 16th), rising velocity.
     D(&'static [(u8, &'static str)], bool),
+    /// Notes (start and length in 1/32, semitones from the root, velocity 1-16), length in 16ths, chords.
+    N(&'static [(u8, u8, i8, u8)], u8, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -52,7 +60,8 @@ pub const fn x(name: &'static str, cat: u8, key: u8, scale: u8, lo: u16, hi: u16
     X { name, cat, key, scale, bpm: (lo, hi), tags, body }
 }
 
-const TABLES: [&[X]; 10] = [bass_a::T, bass_b::T, bass_c::T, bass_d::T, chords::T, melody::T, seqlead::T, buildups::T, drums::T, ambient::T];
+const TABLES: [&[X]; 11] =
+    [bass_a::T, bass_b::T, bass_c::T, bass_d::T, chords::T, melody::T, seqlead::T, buildups::T, drums::T, ambient::T, midi::T];
 
 pub const COUNT: usize = {
     let mut n = 0;

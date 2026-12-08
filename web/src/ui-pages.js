@@ -27,6 +27,7 @@ import {
   faderPos,
   faderValue,
   faderDbPos,
+  moduleSourceId,
 } from './params.js';
 import { openSheet } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
@@ -245,6 +246,7 @@ export function buildFilterPanel(ctx) {
   const tabs = [0, 1].map((f) => {
     const b = pgEl('button', 's2-flt-tab' + (f === 0 ? ' is-active' : ''), `FILTER ${f + 1}`);
     b.type = 'button';
+    if (ctx.registerModSource) ctx.registerModSource(b, moduleSourceId(3, f), true);
     head.appendChild(makeLedButton(180 + f * 10, `Enable Filter ${f + 1}`));
     head.appendChild(b);
     return b;
@@ -1232,6 +1234,20 @@ export function buildMatrixPage(ctx) {
     }
   });
 
+  // Opens row s with its curves and brings it into view (the control menu's Edit Curve)
+  function reveal(s) {
+    if (!rows[s]) return;
+    expanded.add(s);
+    syncRows();
+    const row = rows[s].row;
+    const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    row.scrollIntoView({ block: 'center', behavior: still ? 'auto' : 'smooth' });
+    row.classList.add('is-revealed');
+    setTimeout(() => row.classList.remove('is-revealed'), 1500);
+    const curve = row.querySelector('.pg-curve');
+    if (curve) curve.focus({ preventScroll: true });
+  }
+
   syncFlags();
   syncRows();
   // Which rows are used and what their graphs show are engine reads
@@ -1241,5 +1257,5 @@ export function buildMatrixPage(ctx) {
       if (r.row.style.display !== 'none') r.draw();
     });
   });
-  return { el: card, sync: syncRows };
+  return { el: card, sync: syncRows, reveal };
 }

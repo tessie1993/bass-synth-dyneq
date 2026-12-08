@@ -374,7 +374,10 @@ pub(crate) fn slot_output(
 pub fn dest_kind(id: u32) -> u32 {
     if !is_mod_dest(id) {
         0
-    } else if fx_switch_spec(id).is_some() || eq_mod_spec(id) == Some(EqModSpec::Toggle) {
+    } else if fx_switch_spec(id).is_some()
+        || eq_mod_spec(id) == Some(EqModSpec::Toggle)
+        || matches!(id, 1360..=1399 if (id - 1360) % 4 == 3)
+    {
         2
     } else {
         1
@@ -405,6 +408,7 @@ pub fn dest_centred(id: u32) -> bool {
         100..=159 => matches!((id - 100) % 20, 3..=5 | 8 | 17),
         200..=229 | 290..=297 => id % 10 == 6,
         500..=709 if matches!((id - 500) % 30, 3 | 8) => true,
+        _ if crate::mod_dest::scope(id).is_some() => crate::mod_dest::centred(id),
         _ => {
             if let Some(s) = fx_mod_spec(id) {
                 s.min < 0.0 && s.max > 0.0
@@ -638,6 +642,7 @@ impl BassSynthEngine {
     }
 
     fn mod_write(&mut self, s: usize, slot: ModSlot, curves: SlotCurves) {
+        crate::mod_dest::warm(slot.dest);
         self.mod_slots[s] = slot;
         self.mod_curves[s] = curves;
         self.mod_live[s] = 0.0;

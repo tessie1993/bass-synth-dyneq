@@ -162,10 +162,10 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (54, "Utility On", "", false, Bool),
     (55, "Filter Split", "", false, Enum),
     (56, "Utility Split", "", false, Enum),
-    (58, "Bus 1 Send", "%", false, Float),
-    (59, "Bus 1 Level", "dB", false, Float),
-    (60, "Bus 2 Send", "%", false, Float),
-    (61, "Bus 2 Level", "dB", false, Float),
+    (58, "FX Bus 1 Send", "%", false, Float),
+    (59, "FX Bus 1 Level", "dB", false, Float),
+    (60, "FX Bus 2 Send", "%", false, Float),
+    (61, "FX Bus 2 Level", "dB", false, Float),
     (62, "Comp Mix", "%", false, Float),
     (70, "Dist Filter", "", false, Enum),
     (71, "Dist Filter Type", "%", false, Float),
@@ -365,7 +365,7 @@ fn global(t: &mut Table) {
     t.int(2401, "Polyphony", 1.0, 16.0, "");
     t.toggle(2402, "Limit Same Note Poly");
     t.choice(2403, "Voice Steal Priority", 4.0);
-    t.choice(2404, "Sub Route", 5.0);
+    t.choice(2404, "Sub Output Route", 5.0);
     for e in 0..4u32 {
         for (k, n) in ["Attack", "Decay", "Release"].iter().enumerate() {
             t.def(
@@ -739,8 +739,17 @@ fn fx(t: &mut Table) {
     }
 }
 
+/// Highest parameter id a matrix row can drive: the top of a row's DEST range.
+pub fn last_mod_dest() -> u32 {
+    (0..10_000)
+        .rev()
+        .find(|&id| crate::modulation::is_mod_dest(id))
+        .unwrap_or(0)
+}
+
 fn matrix(t: &mut Table) {
     let last_src = (crate::modulation::NUM_MOD_SOURCES - 1) as f32;
+    let last_dest = last_mod_dest() as f32;
     for s in 0..MOD_SLOTS {
         let p = format!("Matrix {}", s + 1);
         t.choice(matrix_param(s, 0), format!("{p} Source"), last_src);
@@ -756,7 +765,7 @@ fn matrix(t: &mut Table) {
             false,
             Float,
         );
-        t.int(matrix_param(s, 1), format!("{p} Dest"), 0.0, 2199.0, "");
+        t.int(matrix_param(s, 1), format!("{p} Dest"), 0.0, last_dest, "");
         t.def(
             matrix_param(s, 2),
             format!("{p} Amount"),
@@ -775,7 +784,7 @@ fn matrix(t: &mut Table) {
 fn arp_clip(t: &mut Table) {
     t.toggle(1500, "Arp On");
     t.choice(1501, "Arp Mode", 4.0);
-    t.choice(1502, "Arp Rate", 5.0);
+    t.choice(1502, "Arp Rate Division (Legacy)", 5.0);
     t.int(1503, "Arp Octaves", 1.0, 4.0, "");
     t.def(1504, "Arp Gate", 0.01, 2.0, 0.005, "%", false, Float);
     t.def(1505, "Arp Swing", 0.0, 0.75, 0.005, "%", false, Float);
@@ -879,7 +888,7 @@ fn arp_clip(t: &mut Table) {
             Float,
         );
     }
-    t.int(1664, "Clip Length", 1.0, 32.0, "");
+    t.int(1664, "Clip Length (Legacy)", 1.0, 32.0, "");
 }
 
 fn eq(t: &mut Table) {
@@ -1086,6 +1095,41 @@ mod tests {
             }
             for hz in [0.01, 0.5, 6.0, 50.0, 100.0] {
                 assert!(near(to_norm(m, hz), lfo_rate_knob(hz), 1e-5));
+            }
+        }
+    }
+
+    #[test]
+    fn matrix_dest_range_reaches_and_round_trips_every_destination() {
+        let table = param_table();
+        let dest = meta(matrix_param(0, 1)).unwrap();
+        let mut e = BassSynthEngine::new(48_000.0);
+        let mut n = 0;
+        for m in table.iter().filter(|m| crate::modulation::is_mod_dest(m.id)) {
+            assert!(
+                (m.id as f32) <= dest.max,
+                "{} {} is past the DEST range {}",
+                m.id,
+                m.name,
+                dest.max
+            );
+            for s in [0, 40] {
+                e.set_param(matrix_param(s, 1), m.id as f32);
+                assert_eq!(e.get_param(matrix_param(s, 1)), m.id as f32, "{} {}", m.id, m.name);
+            }
+            n += 1;
+        }
+        assert!(n > 500, "{n}");
+        assert_eq!(dest.max as u32, last_mod_dest());
+        assert!(last_mod_dest() >= crate::envelope::extra_id(3, crate::envelope::X_END));
+    }
+
+    #[test]
+    fn parameter_names_are_unique() {
+        let mut seen = std::collections::HashMap::new();
+        for m in param_table() {
+            if let Some(other) = seen.insert(m.name.to_lowercase(), m.id) {
+                panic!("{} and {other} are both called {}", m.id, m.name);
             }
         }
     }
