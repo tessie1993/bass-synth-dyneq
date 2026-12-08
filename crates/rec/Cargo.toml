@@ -1,0 +1,8 @@
+[package]
+name = "bass-synth-rec"
+version = "0.1.0"
+edition = "2021"
+description = "Multitrack recorder core: audio pool, document, mixer, master"
+
+[dependencies]
+bass-synth-dsp = { path = "../dsp" }
