@@ -220,6 +220,7 @@ impl WavetableLibrary {
     /// Applies the message in `transfer_buf`. A refusal drops the transfer and frees the arriving
     /// table; the slot keeps playing what it played. Not for the audio callback.
     pub fn transfer_apply(&mut self) -> u32 {
+        self.epoch = self.epoch.wrapping_add(1);
         let msg = std::mem::take(&mut self.msg);
         let code = self.apply_msg(&msg);
         self.msg = msg;

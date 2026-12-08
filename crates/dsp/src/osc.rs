@@ -12,7 +12,7 @@ use crate::multisample::{self, Instrument, LoopMode, MsParams, MsVoice, MAX_LAYE
 use crate::sample_play::{self, SmpExtras};
 use crate::sample_read;
 use crate::spectral::{self, SPEC_H};
-use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WT_FRAMES, WT_SIZE, WT_SMOOTH_S};
+use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WtViewKey, WT_FRAMES, WT_SIZE, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
 pub const MAX_UNISON: usize = 16;
@@ -958,6 +958,9 @@ struct WarpPath {
     held: [[f32; 2]; MAX_UNISON],
     filt: [[[f32; 2]; 2]; MAX_UNISON],
     dec: [Decimator4; 2],
+    /// Each unison voice's table cursor and what it was taken from: retaken only when that changes.
+    cur: [WtViewCursor; MAX_UNISON],
+    cur_key: [(WtViewKey, [u32; 3]); MAX_UNISON],
 }
 
 impl WarpPath {
@@ -969,6 +972,8 @@ impl WarpPath {
             held: [[0.0; 2]; MAX_UNISON],
             filt: [[[0.0; 2]; 2]; MAX_UNISON],
             dec: [Decimator4::NEW; 2],
+            cur: [WtViewCursor::SILENT; MAX_UNISON],
+            cur_key: [((usize::MAX, 0, 0, 0), [0; 3]); MAX_UNISON],
         }
     }
 }
@@ -976,6 +981,7 @@ impl WarpPath {
 /// What every warp path of a wavetable oscillator shares for one sample.
 struct WarpRun<'a, 'b> {
     bank: &'a WtView<'b>,
+    view: WtViewKey,
     smooth: f32,
     xm: [f32; 2],
     var: f32,
@@ -1010,7 +1016,7 @@ impl WarpPath {
         let run_rate = r.sample_rate * subs as f32;
         let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
         let mut acc = [[0.0_f32; 2]; WARP_OS];
-        for ((t, f), &[w1, w2]) in taps.iter().zip(self.filt.iter_mut()).zip(&self.held) {
+        for (v, ((t, f), &[w1, w2])) in taps.iter().zip(self.filt.iter_mut()).zip(&self.held).enumerate() {
             let ws = WarpSet {
                 m1,
                 a1: w1,
@@ -1021,7 +1027,13 @@ impl WarpPath {
                 odd_even,
             };
             let rate = warp_read_rate(m1, w1) * warp_read_rate(m2, w2);
-            let cur = r.bank.cursor_smooth(t.wt, t.inc.abs() * rate / subs as f32, r.smooth);
+            let read_inc = t.inc.abs() * rate / subs as f32;
+            let key = (r.view, [t.wt.to_bits(), read_inc.to_bits(), r.smooth.to_bits()]);
+            if self.cur_key[v] != key {
+                self.cur_key[v] = key;
+                self.cur[v] = r.bank.cursor_smooth(t.wt, read_inc, r.smooth);
+            }
+            let cur = &self.cur[v];
             let dt = t.inc / subs as f32;
             let blep = self.os && dt > 0.0 && dt < 0.25;
             let flip = if blep { ws.flip_edge() } else { None };
@@ -1037,14 +1049,14 @@ impl WarpPath {
                 } else {
                     (p0 + dt * j as f32).rem_euclid(1.0)
                 };
-                let mut s = ws.read(r.bank, &cur, ph);
+                let mut s = ws.read(r.bank, cur, ph);
                 if blep {
-                    s += ws.blep(r.bank, &cur, ph, 0.0, dt);
+                    s += ws.blep(r.bank, cur, ph, 0.0, dt);
                     if let Some(e) = flip {
-                        s += ws.blep(r.bank, &cur, ph, e, dt);
+                        s += ws.blep(r.bank, cur, ph, e, dt);
                     }
                     for &e in &corners.at[..corners.n] {
-                        s += ws.blamp(r.bank, &cur, ph, e, dt);
+                        s += ws.blamp(r.bank, cur, ph, e, dt);
                     }
                 }
                 s = apply_amp_warp(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
@@ -1665,6 +1677,7 @@ impl OscState {
         let bank = wt_lib.view(params.bank);
         let r = WarpRun {
             bank: &bank,
+            view: bank.key(),
             smooth,
             xm,
             var: params.sync_var,
