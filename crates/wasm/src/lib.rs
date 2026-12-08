@@ -16,8 +16,10 @@ use bass_synth_dsp::wavetable;
 use bass_synth_dsp::BassSynthEngine;
 
 mod capture;
+mod eq_areas;
 mod matrix;
 mod notices;
+mod rules;
 mod tables;
 mod ui_law;
 mod ui_tables;

@@ -201,11 +201,167 @@ pub fn parse_value(m: &ParamMeta, text: &str) -> Option<f32> {
     Some((x as f32).clamp(m.min, m.max))
 }
 
+/// Frequency as the FX rack shows it: "1.23k", "440Hz", "82.4Hz".
+fn hz_short(x: f64, out: &mut String) {
+    use std::fmt::Write;
+    if x >= 1000.0 {
+        fixed(x / 1000.0, 2, out);
+        out.push('k');
+        return;
+    }
+    if x >= 100.0 {
+        let _ = write!(out, "{}", round_up(x));
+    } else {
+        fixed(x, 1, out);
+    }
+    out.push_str("Hz");
+}
+
+fn percent(x: f64, signed: bool, out: &mut String) {
+    use std::fmt::Write;
+    if signed && x > 0.0 {
+        out.push('+');
+    }
+    let _ = write!(out, "{}%", round_up(x * 100.0));
+}
+
+/// Knob readout of an FX rack or rack sidechain param; params without a form of their own read as `Readout::Knob`.
+pub fn fx_readout(m: &ParamMeta, v: f32, out: &mut String) {
+    use crate::sidechain as sc;
+    use std::fmt::Write;
+    if !v.is_finite() {
+        out.push_str("--");
+        return;
+    }
+    let x = v as f64;
+    let sc_end = sc::SC_ID_BASE + (sc::SC_MODULES * sc::SC_STRIDE) as u32;
+    let field = if (sc::SC_ID_BASE..sc_end).contains(&m.id) {
+        (m.id - sc::SC_ID_BASE) as usize % sc::SC_STRIDE
+    } else {
+        usize::MAX
+    };
+    match (m.id, field) {
+        (2071, _) => out.push_str(match v {
+            _ if v < 0.03 => "LP",
+            _ if v > 0.97 => "HP",
+            _ if (v - 0.5).abs() < 0.03 => "BP",
+            _ if v < 0.5 => "LP>BP",
+            _ => "BP>HP",
+        }),
+        (2088 | 2089, _) if (x - 4.0 / 3.0).abs() < 0.012 => out.push_str("Trip"),
+        (2088 | 2089, _) if (x - 1.5).abs() < 0.012 => out.push_str("Dot"),
+        (2088 | 2089, _) => {
+            out.push('x');
+            fixed(x, 2, out);
+        }
+        (2143, _) if x.abs() < 0.01 => out.push('C'),
+        (2143, _) => {
+            let _ = write!(out, "{}{}", round_up(x.abs() * 100.0), if x < 0.0 { 'L' } else { 'R' });
+        }
+        (1462, _) => {
+            fixed(x, 1, out);
+            out.push_str(":1");
+        }
+        (2101 | 2138, _) | (_, sc::F_LP) if x >= 19900.0 => out.push_str("OFF"),
+        (2139, _) | (_, sc::F_HP) if x <= 20.5 => out.push_str("OFF"),
+        (274 | 287, _) if x <= 25.0 => out.push_str("OFF"),
+        (274 | 287 | 2101 | 2138 | 2139, _) | (_, sc::F_LP | sc::F_HP) => hz_short(x, out),
+        (2073 | 2117 | 1475 | 2119, _) => fixed(x, 2, out),
+        (2098 | 2099, _) | (_, sc::F_SMOOTH) => {
+            fixed(x, 1, out);
+            out.push_str("ms");
+        }
+        (2158..=2162, _) | (_, sc::F_DEPTH | sc::F_RECOVERY) => percent(x, false, out),
+        (_, sc::F_AMOUNT) => percent(x, true, out),
+        (1463, _) | (_, sc::F_ATTACK | sc::F_RELEASE) => {
+            let whole = if m.id == 1463 { x >= 10.0 } else { x >= 100.0 };
+            if whole {
+                let _ = write!(out, "{}", round_up(x));
+            } else {
+                fixed(x, 1, out);
+            }
+            out.push_str("ms");
+        }
+        (1481, _) => {
+            if x > 0.0 {
+                out.push('+');
+            }
+            let _ = write!(out, "{}Hz", round_up(x));
+        }
+        (_, sc::F_GAIN | sc::F_THRESH) => {
+            signed_fixed(x, 1, out);
+            out.push_str("dB");
+        }
+        _ => readout(m, v, Readout::Knob, out),
+    }
+}
+
+/// Values the dynamic EQ editor shows in its own long form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EqReadout {
+    Freq = 0,
+    Gain = 1,
+    Threshold = 2,
+    Time = 3,
+}
+
+impl EqReadout {
+    pub fn from_u32(v: u32) -> Option<Self> {
+        use EqReadout::*;
+        [Freq, Gain, Threshold, Time].into_iter().find(|s| *s as u32 == v)
+    }
+}
+
+pub fn eq_readout(kind: EqReadout, v: f32, out: &mut String) {
+    use std::fmt::Write;
+    let x = v as f64;
+    match kind {
+        EqReadout::Freq if x >= 1000.0 => {
+            fixed(x / 1000.0, if x >= 10000.0 { 1 } else { 2 }, out);
+            out.push_str(" kHz");
+        }
+        EqReadout::Freq => {
+            fixed(x, if x < 100.0 { 1 } else { 0 }, out);
+            out.push_str(" Hz");
+        }
+        EqReadout::Gain => {
+            if x >= 0.0 {
+                out.push('+');
+            }
+            fixed(x, 1, out);
+            out.push_str(" dB");
+        }
+        EqReadout::Threshold if x <= -59.5 => out.push_str("Silence"),
+        EqReadout::Threshold => {
+            fixed(x, 1, out);
+            out.push_str(" dB");
+        }
+        EqReadout::Time if x <= 0.05 => out.push_str("Auto"),
+        EqReadout::Time if x < 10.0 => {
+            fixed(x, 1, out);
+            out.push_str(" ms");
+        }
+        EqReadout::Time => {
+            let _ = write!(out, "{} ms", round_up(x));
+        }
+    }
+}
+
+/// Level in dB as the EQ meters show it, floored at -96.
+pub fn meter_db(lin: f32) -> f32 {
+    crate::math::lin_to_db(lin).max(-96.0)
+}
+
 pub const EQ_Q_HANDLE_PX: f32 = 38.0;
 
 /// Band Q for a Q handle dragged `dist` px from the band's centre on the EQ graph.
 pub fn eq_q_from_drag(dist: f32) -> f32 {
     (EQ_Q_HANDLE_PX / dist.max(8.0)).powi(2).clamp(0.1, 16.0)
+}
+
+/// Distance in px of a band's Q handles from its centre, the inverse of `eq_q_from_drag` within its reach.
+pub fn eq_q_handle_dist(q: f32) -> f32 {
+    (EQ_Q_HANDLE_PX / q.max(0.1).sqrt()).clamp(14.0, 54.0)
 }
 
 pub const HARMONIC_BINS: usize = 32;
@@ -408,5 +564,63 @@ mod tests {
         assert!(a.iter().any(|&v| v > 0.2) && a.iter().any(|&v| v < 0.2));
         assert_eq!(HarmonicShape::from_u32(5), Some(HarmonicShape::Random));
         assert_eq!(HarmonicShape::from_u32(6), None);
+    }
+
+    #[test]
+    fn fx_readouts_keep_their_own_forms() {
+        use crate::sidechain::{F_AMOUNT, F_ATTACK, F_GAIN, F_HP, SC_ID_BASE, SC_STRIDE};
+        let fx = |id: u32, v: f32| {
+            let mut s = String::new();
+            fx_readout(meta(id).unwrap(), v, &mut s);
+            s
+        };
+        assert_eq!([fx(2071, 0.0), fx(2071, 0.5), fx(2071, 0.7)], ["LP", "BP", "BP>HP"]);
+        assert_eq!([fx(2088, 1.5), fx(2088, 1.25)], ["Dot", "x1.25"]);
+        assert_eq!([fx(2143, -0.3), fx(2143, 0.0), fx(2143, 1.0)], ["30L", "C", "100R"]);
+        assert_eq!(fx(1462, 4.0), "4.0:1");
+        assert_eq!([fx(2138, 20000.0), fx(2138, 1234.0)], ["OFF", "1.23k"]);
+        assert_eq!([fx(2139, 20.0), fx(2139, 82.41)], ["OFF", "82.4Hz"]);
+        assert_eq!([fx(274, 20.0), fx(274, 440.0)], ["OFF", "440Hz"]);
+        assert_eq!([fx(1463, 2.5), fx(1463, 30.0)], ["2.5ms", "30ms"]);
+        assert_eq!([fx(1481, 12.0), fx(1481, -12.0)], ["+12Hz", "-12Hz"]);
+        assert_eq!(fx(2161, 0.5), "50%");
+        let sc = |f: usize, v: f32| fx(SC_ID_BASE + (SC_STRIDE + f) as u32, v);
+        assert_eq!([sc(F_AMOUNT, 0.5), sc(F_AMOUNT, -0.5)], ["+50%", "-50%"]);
+        assert_eq!([sc(F_ATTACK, 12.0), sc(F_ATTACK, 250.0)], ["12.0ms", "250ms"]);
+        assert_eq!([sc(F_GAIN, -3.0), sc(F_HP, 20.0)], ["-3.0dB", "OFF"]);
+        assert_eq!(fx(272, 0.5), text(272, 0.5, Readout::Knob));
+        assert_eq!(fx(272, f32::NAN), "--");
+    }
+
+    #[test]
+    fn eq_readouts_and_the_q_handle() {
+        let eq = |kind, v: f32| {
+            let mut s = String::new();
+            eq_readout(kind, v, &mut s);
+            s
+        };
+        assert_eq!(eq(EqReadout::Freq, 82.41), "82.4 Hz");
+        assert_eq!(eq(EqReadout::Freq, 440.0), "440 Hz");
+        assert_eq!(eq(EqReadout::Freq, 1234.0), "1.23 kHz");
+        assert_eq!(eq(EqReadout::Freq, 12340.0), "12.3 kHz");
+        assert_eq!(
+            [eq(EqReadout::Gain, 0.0), eq(EqReadout::Gain, -3.25)],
+            ["+0.0 dB", "-3.3 dB"]
+        );
+        assert_eq!(eq(EqReadout::Threshold, -60.0), "Silence");
+        assert_eq!(eq(EqReadout::Threshold, -24.0), "-24.0 dB");
+        assert_eq!(eq(EqReadout::Time, 0.0), "Auto");
+        assert_eq!(
+            [eq(EqReadout::Time, 2.5), eq(EqReadout::Time, 120.0)],
+            ["2.5 ms", "120 ms"]
+        );
+        assert_eq!(EqReadout::from_u32(3), Some(EqReadout::Time));
+        assert_eq!(EqReadout::from_u32(4), None);
+        assert_eq!((meter_db(0.0), meter_db(1.0)), (-96.0, 0.0));
+        assert_eq!(
+            (eq_q_handle_dist(4.0), eq_q_handle_dist(0.1), eq_q_handle_dist(16.0)),
+            (19.0, 54.0, 14.0)
+        );
+        assert_eq!(eq_q_from_drag(eq_q_handle_dist(4.0)), 4.0);
     }
 }

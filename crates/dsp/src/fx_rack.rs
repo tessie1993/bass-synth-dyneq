@@ -138,6 +138,35 @@ impl BassSynthEngine {
         self.fx_write_order(&order);
     }
 
+    /// Moves module `m` one place up or down its bus; it stays put at either end.
+    pub fn fx_rack_step(&mut self, m: usize, down: bool) {
+        if !self.fx_in_rack(m) {
+            return;
+        }
+        let vis = self.fx_rack_visible(self.fx_bus_of(m));
+        match vis.iter().position(|&x| x as usize == m) {
+            Some(i) if down => self.fx_rack_move_to(m, i + 1),
+            Some(i) if i > 0 => self.fx_rack_move_to(m, i - 1),
+            _ => {}
+        }
+    }
+
+    /// Bypasses every module of `bus` while any of them runs, else lets them all run.
+    pub fn fx_bus_bypass_toggle(&mut self, bus: u8) {
+        let vis = self.fx_rack_visible(bus);
+        let any_on = vis.iter().any(|&m| self.get_param(fx_bypass_id(m as usize)) < 0.5);
+        for m in vis {
+            self.set_param(fx_bypass_id(m as usize), if any_on { 1.0 } else { 0.0 });
+        }
+    }
+
+    /// Switches every module of `bus` off.
+    pub fn fx_bus_clear(&mut self, bus: u8) {
+        for m in self.fx_rack_visible(bus) {
+            self.fx_rack_remove(m as usize);
+        }
+    }
+
     /// Module params, level and splitter back to their empty-rack values.
     pub fn fx_module_init(&mut self, m: usize) {
         if m >= FX_MODULES {
@@ -213,6 +242,33 @@ mod tests {
         assert_eq!(e.fx_rack_order()[FX_MODULES - 1], 8);
         e.fx_rack_remove(7);
         assert_eq!(e.fx_rack_visible(0), vec![0, 8]);
+    }
+
+    #[test]
+    fn bus_ops_step_bypass_and_clear_only_their_bus() {
+        let mut e = eng();
+        e.fx_rack_add(0, 0);
+        e.fx_rack_add(7, 0);
+        e.fx_rack_add(3, 1);
+        e.fx_rack_step(7, false);
+        assert_eq!(e.fx_rack_visible(0), vec![7, 0]);
+        e.fx_rack_step(7, false);
+        e.fx_rack_step(0, true);
+        e.fx_rack_step(5, true);
+        assert_eq!(e.fx_rack_visible(0), vec![7, 0]);
+        e.fx_rack_step(7, true);
+        assert_eq!(e.fx_rack_visible(0), vec![0, 7]);
+
+        e.set_param(fx_bypass_id(7), 1.0);
+        e.fx_bus_bypass_toggle(0);
+        assert_eq!((e.get_param(fx_bypass_id(0)), e.get_param(fx_bypass_id(7))), (1.0, 1.0));
+        assert_eq!(e.get_param(fx_bypass_id(3)), 0.0);
+        e.fx_bus_bypass_toggle(0);
+        assert_eq!((e.get_param(fx_bypass_id(0)), e.get_param(fx_bypass_id(7))), (0.0, 0.0));
+
+        e.fx_bus_clear(0);
+        assert!(e.fx_rack_visible(0).is_empty());
+        assert_eq!(e.fx_rack_visible(1), vec![3]);
     }
 
     #[test]
