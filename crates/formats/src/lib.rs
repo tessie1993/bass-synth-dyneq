@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+pub mod assets;
 pub mod midi;
 pub mod patch_file;
 pub mod preset;

@@ -6,6 +6,7 @@ import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
 import { mountRefPresetImport } from './ref-preset-import.js';
+import { ASSET_TARGET, importAndReport, mountAssetImport, pickFiles, setAssetHandler } from './asset-import.js';
 import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries, scheduleCardSummaries } from './ui-shell.js';
 
 function bootstrapBassSynthApp() {
@@ -219,6 +220,18 @@ function bootstrapBassSynthApp() {
   importBtn.className = 'hdr-btn';
   importBtn.textContent = 'IMPORT JSON';
 
+  // Any user content: the engine sorts out what each file is and where it goes
+  const assetFilesBtn = document.createElement('button');
+  assetFilesBtn.type = 'button';
+  assetFilesBtn.className = 'hdr-btn';
+  assetFilesBtn.textContent = 'IMPORT FILES…';
+  assetFilesBtn.title = 'Import wavetables, samples, noises, LFO shapes, tunings, MIDI, presets or zips (or drop them on the page)';
+  const assetFolderBtn = document.createElement('button');
+  assetFolderBtn.type = 'button';
+  assetFolderBtn.className = 'hdr-btn';
+  assetFolderBtn.textContent = 'IMPORT FOLDER…';
+  assetFolderBtn.title = 'Import a folder: tables, noises, samples, LFO shapes and presets are sorted by kind';
+
   const importInput = document.createElement('input');
   importInput.type = 'file';
   importInput.accept = '.json,application/json';
@@ -234,7 +247,9 @@ function bootstrapBassSynthApp() {
   const menuPanel = document.createElement('div');
   menuPanel.className = 'hdr-menu-panel';
   menuPanel.hidden = true;
-  [savePresetBtn, delPresetBtn, initPresetBtn, exportBtn, importBtn, panicBtn].forEach((b) => menuPanel.appendChild(b));
+  [savePresetBtn, delPresetBtn, initPresetBtn, assetFilesBtn, assetFolderBtn, exportBtn, importBtn, panicBtn].forEach((b) =>
+    menuPanel.appendChild(b)
+  );
   savePresetBtn.textContent = 'SAVE PRESET';
   delPresetBtn.textContent = 'DELETE PRESET';
   initPresetBtn.textContent = 'INIT PRESET';
@@ -768,6 +783,17 @@ function bootstrapBassSynthApp() {
       synthUi = mountSynthUi(synthPane, engine);
       eqUi = mountDynamicEqUi(eqPane, engine, synthUi.modHooks);
       keyboardUi = mountKeyboardBar(keyboardDock, engine);
+      mountAssetImport({ engine });
+      setAssetHandler('refresh', () => {
+        syncHeaderControls();
+        if (synthUi) synthUi.syncAll();
+      });
+      const importAssets = (folder) =>
+        pickFiles({ multiple: true, folder }).then((files) => {
+          if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.PAGE });
+        });
+      assetFilesBtn.addEventListener('click', () => importAssets(false));
+      assetFolderBtn.addEventListener('click', () => importAssets(true));
 
       setView(currentView);
       syncHeaderControls();

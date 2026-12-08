@@ -479,3 +479,34 @@ fn e8_noise_types_level_pitch_color_one_shot_pan_and_routes() {
     }
     report(lines);
 }
+
+#[test]
+fn e8_sample_noise_and_tuning_file_reach_the_output() {
+    let shape = [(171, 4.0), (173, 0.5), (174, 0.0)];
+    let silent = peak(&held(&mut noise_rig(&shape), 57, 4800));
+    assert!(silent < 1e-4, "sample noise without a sample: peak {silent}");
+    let tone: Vec<f32> = (0..4800).map(|i| (TAU * i as f32 / 240.0).sin() * 0.5).collect();
+    let mut e = noise_rig(&shape);
+    e.load_noise_sample(&tone, &[], 48_000.0);
+    let out = held(&mut e, 57, 4800);
+    assert!(clean(&out) && peak(&out) > 1e-3, "sample noise peak {}", peak(&out));
+
+    let mut e = fresh();
+    let mut offsets = [0.0f32; 128];
+    offsets[57] = 12.0;
+    e.set_tuning(&offsets);
+    e.note_on(57, 1.0);
+    let _ = take(&mut e, 256);
+    assert!(
+        (e.last_pitch_hz - 440.0).abs() < 1.0,
+        "tuned note 57 plays {} Hz",
+        e.last_pitch_hz
+    );
+    e.set_tuning(&[]);
+    let _ = take(&mut e, 256);
+    assert!(
+        (e.last_pitch_hz - 220.0).abs() < 1.0,
+        "untuned note 57 plays {} Hz",
+        e.last_pitch_hz
+    );
+}

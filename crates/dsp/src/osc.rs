@@ -1790,6 +1790,8 @@ pub enum NoiseType {
     Pink = 1,
     Crackle = 2,
     SubClick = 3,
+    /// The loaded noise sample (`NoiseSample`).
+    Sample = 4,
 }
 
 impl NoiseType {
@@ -1798,9 +1800,44 @@ impl NoiseType {
             1 => Self::Pink,
             2 => Self::Crackle,
             3 => Self::SubClick,
+            4 => Self::Sample,
             _ => Self::White,
         }
     }
+}
+
+/// The audio the NOISE oscillator plays as its Sample type: one or two channels at their own rate.
+#[derive(Clone, Debug, Default)]
+pub struct NoiseSample {
+    pub left: Vec<f32>,
+    /// Empty for a mono sample.
+    pub right: Vec<f32>,
+    pub rate: f32,
+}
+
+impl NoiseSample {
+    pub fn is_empty(&self) -> bool {
+        self.left.len() < 4 || !(self.rate > 0.0)
+    }
+}
+
+/// 4-point Hermite read at `pos`; `wrap` reads past the ends around the loop, else holds them.
+fn hermite(buf: &[f32], pos: f64, wrap: bool) -> f32 {
+    let n = buf.len() as i64;
+    let i = pos.floor() as i64;
+    let t = (pos - i as f64) as f32;
+    let at = |k: i64| -> f32 {
+        if wrap {
+            buf[k.rem_euclid(n) as usize]
+        } else {
+            buf[k.clamp(0, n - 1) as usize]
+        }
+    };
+    let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+    let c1 = 0.5 * (p2 - p0);
+    let c2 = p0 - 2.5 * p1 + 2.0 * p2 - 0.5 * p3;
+    let c3 = 0.5 * (p3 - p0) + 1.5 * (p1 - p2);
+    ((c3 * t + c2) * t + c1) * t + p1
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1841,17 +1878,67 @@ pub struct NoiseState {
     age_samples: f32,
     pub key_tap: bool,
     pub key: (f32, f32),
+    /// Sample type: read position in source frames, and whether the next sample starts a note.
+    pos: f64,
+    fresh: bool,
 }
 
 impl NoiseState {
     pub fn note_on(&mut self) {
         self.age_samples = 0.0;
+        self.pos = 0.0;
+        self.fresh = true;
     }
 
-    pub fn process_sample(&mut self, params: &NoiseParams, sample_rate: f32, rng: &mut Rng) -> (f32, f32) {
+    /// Sample type: looped from a random start (RAND), or once from the start when one-shot;
+    /// PITCH 50 % plays at the recorded speed, +-2 octaves at the ends.
+    fn sample_out(&mut self, params: &NoiseParams, smp: &NoiseSample, sample_rate: f32, rng: &mut Rng) -> (f32, f32) {
+        if smp.is_empty() {
+            self.key = (0.0, 0.0);
+            return (0.0, 0.0);
+        }
+        let len = smp.left.len() as f64;
+        let looped = !params.one_shot;
+        if self.fresh {
+            self.fresh = false;
+            self.pos = if looped { rng.next_f32() as f64 * len } else { 0.0 };
+        }
+        if !looped && self.pos >= len - 1.0 {
+            self.key = (0.0, 0.0);
+            return (0.0, 0.0);
+        }
+        let l = hermite(&smp.left, self.pos, looped);
+        let r = if smp.right.len() == smp.left.len() {
+            hermite(&smp.right, self.pos, looped)
+        } else {
+            l
+        };
+        let step = smp.rate as f64 / sample_rate.max(1.0) as f64 * ((params.pitch as f64 - 0.5) * 4.0).exp2();
+        self.pos += step;
+        if looped && self.pos >= len {
+            self.pos %= len;
+        }
+        if self.key_tap {
+            self.key = (l, r);
+        }
+        let a = (params.pan.clamp(-1.0, 1.0) + 1.0) * PI * 0.25;
+        let g = params.level * std::f32::consts::SQRT_2;
+        (l * g * a.cos(), r * g * a.sin())
+    }
+
+    pub fn process_sample(
+        &mut self,
+        params: &NoiseParams,
+        smp: &NoiseSample,
+        sample_rate: f32,
+        rng: &mut Rng,
+    ) -> (f32, f32) {
         if !params.enabled || (params.level <= 1e-5 && !self.key_tap) {
             self.key = (0.0, 0.0);
             return (0.0, 0.0);
+        }
+        if params.kind == NoiseType::Sample {
+            return self.sample_out(params, smp, sample_rate, rng);
         }
         let t = self.age_samples / sample_rate;
         self.age_samples += 1.0;
@@ -1878,6 +1965,7 @@ impl NoiseState {
                 let body = (TAU * (900.0 + params.pitch * 3500.0) * t).sin();
                 (body * 0.7 + white * 0.5) * env
             }
+            NoiseType::Sample => 0.0,
         };
 
         // Simple one-pole tone control via pitch
@@ -2993,7 +3081,75 @@ mod noise_tests {
         };
         let mut st = NoiseState::default();
         let mut rng = Rng::new(3);
-        (0..n).map(|_| st.process_sample(&p, 48_000.0, &mut rng)).collect()
+        let none = NoiseSample::default();
+        (0..n)
+            .map(|_| st.process_sample(&p, &none, 48_000.0, &mut rng))
+            .collect()
+    }
+
+    fn sample_params(one_shot: bool, pitch: f32) -> NoiseParams {
+        NoiseParams {
+            enabled: true,
+            kind: NoiseType::from_u8(4),
+            level: 1.0,
+            pitch,
+            color: 0.5,
+            pan: 0.0,
+            one_shot,
+            route: OscRoute::MainFx,
+        }
+    }
+
+    #[test]
+    fn sample_noise_plays_its_audio_at_the_recorded_speed() {
+        let ramp: Vec<f32> = (0..100).map(|i| i as f32 / 100.0).collect();
+        let smp = NoiseSample {
+            left: ramp.clone(),
+            right: ramp.iter().map(|v| -v).collect(),
+            rate: 48_000.0,
+        };
+        let mut st = NoiseState::default();
+        let mut rng = Rng::new(1);
+        st.note_on();
+        let p = sample_params(true, 0.5);
+        let out: Vec<(f32, f32)> = (0..120)
+            .map(|_| st.process_sample(&p, &smp, 48_000.0, &mut rng))
+            .collect();
+        for i in 1..98 {
+            assert!((out[i].0 - ramp[i]).abs() < 1e-5, "{} {}", i, out[i].0);
+            assert!((out[i].1 + ramp[i]).abs() < 1e-5);
+        }
+        assert!(out[110] == (0.0, 0.0), "one-shot stops at the end");
+        // double speed at 75 %
+        st.note_on();
+        let fast = sample_params(true, 0.75);
+        let out: Vec<(f32, f32)> = (0..10)
+            .map(|_| st.process_sample(&fast, &smp, 48_000.0, &mut rng))
+            .collect();
+        assert!((out[5].0 - ramp[10]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn looped_sample_noise_wraps_and_empty_is_silent() {
+        let smp = NoiseSample {
+            left: vec![0.5; 64],
+            right: Vec::new(),
+            rate: 44_100.0,
+        };
+        let mut st = NoiseState::default();
+        let mut rng = Rng::new(9);
+        st.note_on();
+        let p = sample_params(false, 0.5);
+        for _ in 0..1000 {
+            let (l, r) = st.process_sample(&p, &smp, 48_000.0, &mut rng);
+            assert!((l - 0.5).abs() < 1e-5 && (r - 0.5).abs() < 1e-5);
+        }
+        let mut st = NoiseState::default();
+        st.note_on();
+        assert_eq!(
+            st.process_sample(&p, &NoiseSample::default(), 48_000.0, &mut rng),
+            (0.0, 0.0)
+        );
     }
 
     fn crossings(v: &[(f32, f32)]) -> usize {

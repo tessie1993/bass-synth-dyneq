@@ -4,6 +4,7 @@
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
 import { LFO_OP } from './audio-engine.js';
 import { hscrollStrip, setCardSummary } from './ui-shell.js';
+import { ASSET_TARGET, importAndReport, pickFiles } from './asset-import.js';
 
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
 const LFOED_PAD = 10;
@@ -689,7 +690,18 @@ export function mountLfoPanel(kit) {
         syncShared();
       }
     });
-    tools.append(search, rate, save);
+    const imp = document.createElement('button');
+    imp.type = 'button';
+    imp.className = 's2-toggle lfo2-save-shape lfo2-import-shape';
+    imp.textContent = 'IMPORT';
+    imp.title = 'Import LFO shape files (.XferShape, .shp), a zip of them, or drop them on the page';
+    imp.addEventListener('click', () => {
+      closeOverlay();
+      pickFiles({ multiple: true }).then((files) => {
+        if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.PAGE }).then(syncShared);
+      });
+    });
+    tools.append(search, rate, save, imp);
     box.appendChild(tools);
 
     const folders = [];
