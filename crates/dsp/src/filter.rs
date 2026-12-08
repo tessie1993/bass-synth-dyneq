@@ -2,8 +2,8 @@
 //! New filter families plus the legacy types, with drive (and clean mode), the per-type VAR knob, stereo PAN
 //! cutoff offset, mix and keytrack.
 
-use crate::math::{flush_denormal, semitones_to_ratio};
-use std::f32::consts::{PI, TAU};
+use crate::math::flush_denormal;
+use std::f32::consts::{LN_2, LOG2_E, PI, SQRT_2, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -413,9 +413,54 @@ fn one_pole(s: &mut f32, x: f32, gg: f32) -> f32 {
     y
 }
 
+/// 2^x with a relative error below 1e-6 in f32 (0.002 cent).
+#[inline(always)]
+fn fast_exp2(x: f32) -> f32 {
+    let x = x.clamp(-126.0, 126.0);
+    let i = (x + 0.5).floor();
+    let f = x - i;
+    let p = 1.0
+        + f * (LN_2
+            + f * (0.240_226_5
+                + f * (0.055_504_11
+                    + f * (0.009_618_129 + f * (0.001_333_355_8 + f * (0.000_154_035_3 + f * 1.525_273_4e-5))))));
+    p * f32::from_bits(((i as i32 + 127) as u32) << 23)
+}
+
+/// log2(x) for positive normal x, absolute error below 1.1e-6.
+#[inline(always)]
+fn fast_log2(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let mut e = ((bits >> 23) & 0xff) as i32 - 127;
+    let mut m = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
+    if m > SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+    let z = (m - 1.0) / (m + 1.0);
+    let z2 = z * z;
+    e as f32 + 2.0 * LOG2_E * z * (1.0 + z2 * (1.0 / 3.0 + z2 * (0.2 + z2 * (1.0 / 7.0 + z2 * (1.0 / 9.0)))))
+}
+
+/// tan(pi * x) for 0 <= x < 0.5 with a relative error below 1e-6 in f32 (0.002 cent of cutoff).
+#[inline(always)]
+fn tan_pi(x: f32) -> f32 {
+    #[inline(always)]
+    fn low(x: f32) -> f32 {
+        let y = PI * x;
+        let y2 = y * y;
+        y * (945.0 + y2 * (y2 - 105.0)) / (945.0 + y2 * (15.0 * y2 - 420.0))
+    }
+    if x <= 0.25 {
+        low(x)
+    } else {
+        1.0 / low(0.5 - x)
+    }
+}
+
 #[inline(always)]
 fn tan_g(fc: f32, sr: f32) -> f32 {
-    (PI * fc.clamp(10.0, sr * 0.45) / sr).tan()
+    tan_pi(fc.clamp(10.0, sr * 0.45) / sr)
 }
 
 #[inline(always)]
@@ -423,6 +468,8 @@ fn pole_g(fc: f32, sr: f32) -> f32 {
     let g = tan_g(fc, sr);
     g / (1.0 + g)
 }
+
+const LOG2_1000: f32 = 9.965_784;
 
 const BUF_LEN: usize = 8192;
 const DELAY_SLEW: f32 = 0.25;
@@ -445,7 +492,7 @@ impl Coef {
     fn new(fc: f32, res: f32, var: f32, drive: f32, sr: f32) -> Self {
         Self {
             fc,
-            t: (PI * fc / sr).tan(),
+            t: tan_pi(fc / sr),
             res,
             var,
             drive,
@@ -458,10 +505,9 @@ impl Coef {
 /// ~5 cent pitch just-noticeable difference, so a cache hit cannot be heard as a cutoff error.
 const CUTOFF_EPS_ST: f32 = 1e-3;
 
-/// Coefficients last handed to the channels, with the inputs they were derived from. Recomputing them
-/// costs a `powf`, up to two `exp2`s and up to two `tan`s per voice per sample; a hit is a handful of
-/// compares. The cutoff input is kept in semitones (keytrack + modulation) so checking it needs no
-/// transcendental either.
+/// Coefficients last handed to the channels, with the inputs they were derived from. A hit is a handful of
+/// compares; a miss costs polynomial approximations only. The cutoff input is kept in semitones (keytrack +
+/// modulation).
 #[derive(Clone, Copy, Debug)]
 struct CoefCache {
     mod_st: f32,
@@ -570,7 +616,7 @@ fn morph3(m: f32, a: f32, b: f32, c: f32) -> f32 {
 /// +24 dB at 1.
 #[inline(always)]
 fn eq_gain(var: f32) -> f32 {
-    16f32.powf(2.0 * var - 1.0) * (var * 10.0).min(1.0)
+    fast_exp2(8.0 * var - 4.0) * (var * 10.0).min(1.0)
 }
 
 /// Output stage: linear up to +11 dB, then saturating towards +12 dB.
@@ -594,7 +640,7 @@ fn scream_amount(drive: f32) -> f32 {
 /// SCREAM sets the feedback band, two octaves either side of the cutoff.
 #[inline(always)]
 fn scream_g(c: &Coef) -> f32 {
-    tan_g(c.fc * ((c.var - 0.5) * 4.0).exp2(), c.sr)
+    tan_g(c.fc * fast_exp2((c.var - 0.5) * 4.0), c.sr)
 }
 
 #[inline(always)]
@@ -701,23 +747,29 @@ impl Chan {
     /// SMOOTH: slews the cutoff (in octaves) with a time constant of up to 0.5 s.
     #[inline(always)]
     fn smoothed(&mut self, fc: f32, var: f32, sr: f32) -> f32 {
-        let o = fc.log2();
         let tau = var * var * var * 0.5;
-        if self.smooth.is_nan() || tau < 1e-4 {
+        if tau < 1e-4 {
+            self.smooth = f32::NAN;
+            return fc;
+        }
+        let o = fast_log2(fc);
+        if self.smooth.is_nan() {
             self.smooth = o;
         } else {
-            self.smooth += (o - self.smooth) * (1.0 - (-1.0 / (tau * sr)).exp());
+            // 1 - exp(-a) for a <= 0.23, to 1e-6
+            let a = 1.0 / (tau * sr);
+            self.smooth += (o - self.smooth) * (a / (1.0 + a * (0.5 + a * (1.0 / 12.0))));
         }
-        self.smooth.exp2()
+        fast_exp2(self.smooth)
     }
 
     #[inline(always)]
     fn fb_filter(&mut self, kind: FbFilter, x: f32, c: &Coef) -> f32 {
         match kind {
-            FbFilter::Low => one_pole(&mut self.op[0], x, pole_g(20.0 * 1000f32.powf(c.var), c.sr)),
-            FbFilter::High => x - one_pole(&mut self.op[0], x, pole_g(20.0 * 1000f32.powf(c.var), c.sr)),
+            FbFilter::Low => one_pole(&mut self.op[0], x, pole_g(20.0 * fast_exp2(LOG2_1000 * c.var), c.sr)),
+            FbFilter::High => x - one_pole(&mut self.op[0], x, pole_g(20.0 * fast_exp2(LOG2_1000 * c.var), c.sr)),
             FbFilter::HighLow => {
-                let w = (0.25 + c.var * 4.0).exp2();
+                let w = fast_exp2(0.25 + c.var * 4.0);
                 let lp = one_pole(&mut self.op[0], x, pole_g(c.fc * w, c.sr));
                 lp - one_pole(&mut self.op[1], lp, pole_g(c.fc / w, c.sr))
             }
@@ -840,7 +892,7 @@ impl Chan {
 
     #[inline(always)]
     fn formant(&mut self, x: f32, c: &Coef, vowels: &[[f32; 3]; 5], shift: f32, q: f32) -> f32 {
-        let morph = ((c.fc.log2() - 5.5) / 8.0).clamp(0.0, 1.0) * 4.0;
+        let morph = ((fast_log2(c.fc) - 5.5) / 8.0).clamp(0.0, 1.0) * 4.0;
         let idx = (morph as usize).min(3);
         let frac = morph - idx as f32;
         let f1 = (vowels[idx][0] + (vowels[idx + 1][0] - vowels[idx][0]) * frac) * shift;
@@ -848,9 +900,9 @@ impl Chan {
         let f3 = (vowels[idx][2] + (vowels[idx + 1][2] - vowels[idx][2]) * frac) * shift;
         let k = (0.35 - 0.25 * c.res).max(0.08) * q;
         let sr = c.sr;
-        let g1 = (PI * f1.min(sr * 0.45) / sr).tan().clamp(1e-4, 4.0);
-        let g2 = (PI * f2.min(sr * 0.45) / sr).tan().clamp(1e-4, 4.0);
-        let g3 = (PI * f3.min(sr * 0.45) / sr).tan().clamp(1e-4, 4.0);
+        let g1 = tan_pi(f1.min(sr * 0.45) / sr).clamp(1e-4, 4.0);
+        let g2 = tan_pi(f2.min(sr * 0.45) / sr).clamp(1e-4, 4.0);
+        let g3 = tan_pi(f3.min(sr * 0.45) / sr).clamp(1e-4, 4.0);
         let (_, b1, _) = self.svf[0].tick(x, g1, k);
         let (_, b2, _) = self.svf[1].tick(x, g2, k * 1.1);
         let (_, b3, _) = self.svf[2].tick(x, g3, k * 1.4);
@@ -882,7 +934,7 @@ impl Chan {
 
     #[inline(always)]
     fn dist_comb(&mut self, x: f32, c: &Coef, sign: f32, band: bool) -> f32 {
-        let cf = 20.0 * (c.var * 9.0).exp2();
+        let cf = 20.0 * fast_exp2(c.var * 9.0);
         let d = (c.sr / cf).clamp(2.0, (BUF_LEN - 2) as f32);
         let d = self.glide(0, d);
         let delayed = self.dread(0, BUF_MASK, d);
@@ -1037,7 +1089,7 @@ impl Chan {
             T::RingMod => {
                 self.ring[0] = (self.ring[0] + cutoff / sr).fract();
                 let car = (TAU * self.ring[0]).sin();
-                let g = (PI * (cutoff * 4.0).min(sr * 0.44) / sr).tan().clamp(1e-4, 8.0);
+                let g = tan_pi((cutoff * 4.0).min(sr * 0.44) / sr).clamp(1e-4, 8.0);
                 let (lp, _, _) = self.svf[0].tick(x * car, g, 1.2);
                 lp * (0.4 + res) + x * (1.0 - res) * 0.6
             }
@@ -1050,8 +1102,8 @@ impl Chan {
                 let k = (0.3 - 0.27 * res).max(0.02);
                 let top = sr * 0.44;
                 let g1 = c.t.clamp(1e-4, 8.0);
-                let g2 = (PI * (cutoff * 2.0).min(top) / sr).tan().clamp(1e-4, 8.0);
-                let g3 = (PI * (cutoff * 3.0).min(top) / sr).tan().clamp(1e-4, 8.0);
+                let g2 = tan_pi((cutoff * 2.0).min(top) / sr).clamp(1e-4, 8.0);
+                let g3 = tan_pi((cutoff * 3.0).min(top) / sr).clamp(1e-4, 8.0);
                 let (_, b1, _) = self.svf[0].tick(x, g1, k);
                 let (_, b2, _) = self.svf[1].tick(x, g2, k);
                 let (_, b3, _) = self.svf[2].tick(x, g3, k);
@@ -1114,7 +1166,7 @@ impl Chan {
                 (0.5 * (x + y)).tanh()
             }
             T::Formant => self.formant(x, c, &VOWELS_1, 1.0, 1.0),
-            T::FormantI => self.formant(x, c, &VOWELS_1, ((c.var - 0.5) * 2.0).exp2(), 1.0),
+            T::FormantI => self.formant(x, c, &VOWELS_1, fast_exp2((c.var - 0.5) * 2.0), 1.0),
             T::DualLh
             | T::DualLb
             | T::DualLp
@@ -1145,7 +1197,7 @@ impl Chan {
                 let k = (1.6 - 1.5 * res).max(0.12);
                 let (lp, bp, hp) = self.svf[0].tick(x, c.t.clamp(1e-4, 8.0), k);
                 let y1 = svf_out(a, lp, bp, hp, k, res);
-                let g2 = tan_g(cutoff * ((c.var - 0.5) * 8.0).exp2(), sr);
+                let g2 = tan_g(cutoff * fast_exp2((c.var - 0.5) * 8.0), sr);
                 let (lp2, bp2, hp2) = self.svf[1].tick(y1, g2, k);
                 svf_out(b, lp2, bp2, hp2, k, res)
             }
@@ -1185,8 +1237,8 @@ impl Chan {
             }
             T::RingModX2 => {
                 let s = c.var;
-                self.ring[0] = (self.ring[0] + cutoff * (-s).exp2() / sr).fract();
-                self.ring[1] = (self.ring[1] + cutoff * s.exp2() / sr).fract();
+                self.ring[0] = (self.ring[0] + cutoff * fast_exp2(-s) / sr).fract();
+                self.ring[1] = (self.ring[1] + cutoff * fast_exp2(s) / sr).fract();
                 x * (TAU * self.ring[0]).sin() * (TAU * self.ring[1]).sin() * 1.414
             }
             T::SampHoldMinus => x - self.sample_hold(x, c),
@@ -1212,13 +1264,13 @@ impl Chan {
                 let (lp, bp, hp) = self.svf[0].tick((x * 1.5).tanh(), c.t.clamp(1e-4, 8.0), k);
                 lp + c.var * (lp - k * bp + hp)
             }
-            T::Formant2 => self.formant(x, c, &VOWELS_2, ((c.var - 0.5) * 2.0).exp2(), 0.8),
-            T::Formant3 => self.formant(x, c, &VOWELS_3, ((c.var - 0.5) * 2.0).exp2(), 0.6),
+            T::Formant2 => self.formant(x, c, &VOWELS_2, fast_exp2((c.var - 0.5) * 2.0), 0.8),
+            T::Formant3 => self.formant(x, c, &VOWELS_3, fast_exp2((c.var - 0.5) * 2.0), 0.6),
             T::Bandreject => {
                 let w = (0.2 + c.var * 4.0) * 0.5;
                 let k = (1.414 - 1.2 * res).max(0.2);
-                let gl = tan_g(cutoff * (-w).exp2(), sr);
-                let gh = tan_g(cutoff * w.exp2(), sr);
+                let gl = tan_g(cutoff * fast_exp2(-w), sr);
+                let gh = tan_g(cutoff * fast_exp2(w), sr);
                 let (l1, _, _) = self.svf[0].tick(x, gl, k);
                 let (l2, _, _) = self.svf[1].tick(l1, gl, k);
                 let (_, _, h1) = self.svf[2].tick(x, gh, k);
@@ -1241,13 +1293,13 @@ impl Chan {
             T::DjMixer => {
                 // Left of centre a low-pass closes, right of it a high-pass opens; the two cross-fade just below
                 // the centre, where both are open.
-                let p = ((cutoff / 20.0).log2() / 1000f32.log2()).clamp(0.0, 1.0);
+                let p = (fast_log2(cutoff / 20.0) / LOG2_1000).clamp(0.0, 1.0);
                 let k = (1.414 - 1.3 * res).max(0.1);
                 let lp = self.svf[0]
-                    .tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p).min(1.0)), sr), k)
+                    .tick(x, tan_g(20.0 * fast_exp2(LOG2_1000 * (2.0 * p).min(1.0)), sr), k)
                     .0;
                 let hp = self.svf[1]
-                    .tick(x, tan_g(20.0 * 1000f32.powf((2.0 * p - 1.0).max(0.0)), sr), k)
+                    .tick(x, tan_g(20.0 * fast_exp2(LOG2_1000 * (2.0 * p - 1.0).max(0.0)), sr), k)
                     .2;
                 let w = ((p - 0.47) / 0.03).clamp(0.0, 1.0);
                 lp + (hp - lp) * w
@@ -1297,7 +1349,7 @@ impl Chan {
             T::Comb2 => {
                 let fb = res * 0.98;
                 let d1 = (sr / cutoff).clamp(2.0, 4094.0);
-                let d2 = (sr / (cutoff * ((c.var - 0.5) * 4.0).exp2())).clamp(2.0, 4094.0);
+                let d2 = (sr / (cutoff * fast_exp2((c.var - 0.5) * 4.0))).clamp(2.0, 4094.0);
                 let d1 = self.glide(0, d1);
                 let a = self.dread(0, 4095, d1);
                 let s1 = (x + fb * a).tanh();
@@ -1418,10 +1470,10 @@ impl StereoSynthFilter {
         let (c_l, c_r) = match cached {
             Some(pair) => pair,
             None => {
-                let base = params.cutoff_hz * semitones_to_ratio(mod_st);
+                let base = params.cutoff_hz * fast_exp2(mod_st * (1.0 / 12.0));
                 let top = sample_rate * 0.44;
                 let c_l = Coef::new(
-                    (base * (-pan_oct).exp2()).clamp(22.0, top),
+                    (base * fast_exp2(-pan_oct)).clamp(22.0, top),
                     res,
                     var,
                     params.drive,
@@ -1431,7 +1483,7 @@ impl StereoSynthFilter {
                     c_l
                 } else {
                     Coef::new(
-                        (base * pan_oct.exp2()).clamp(22.0, top),
+                        (base * fast_exp2(pan_oct)).clamp(22.0, top),
                         res,
                         var,
                         params.drive,

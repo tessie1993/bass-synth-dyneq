@@ -728,3 +728,26 @@ fn audit_report() {
         println!("{line}");
     }
 }
+
+// The fast approximations behind the coefficients, against f64: relative error under 2e-6 for 2^x and tan(pi x)
+// (0.0035 cent of cutoff), absolute error under 2e-6 for log2 (0.0024 cent).
+#[test]
+fn coefficient_approximations_are_accurate() {
+    for i in 0..=40_000 {
+        let x = -20.0 + i as f32 * 1e-3;
+        let want = (x as f64).exp2();
+        let e = (fast_exp2(x) as f64 / want - 1.0).abs();
+        assert!(e < 2e-6, "exp2({x}): {e:e}");
+    }
+    for i in 0..=40_000 {
+        let x = 1e-3 * (i as f32 * 5e-4).exp2();
+        let e = (fast_log2(x) as f64 - (x as f64).log2()).abs();
+        assert!(e < 2e-6, "log2({x}): {e:e}");
+    }
+    for i in 1..=45_000 {
+        let x = i as f32 * 1e-5;
+        let want = (std::f64::consts::PI * x as f64).tan();
+        let e = (tan_pi(x) as f64 / want - 1.0).abs();
+        assert!(e < 2e-6, "tan(pi {x}): {e:e}");
+    }
+}
