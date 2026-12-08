@@ -7,6 +7,7 @@ use super::fm;
 use super::fxp;
 use super::report::Report;
 use super::value::{jclamp, jmax, jmin, js_num, js_num3, js_round, Map, Value};
+use crate::assets::{embedded_frames, wavetable::Frames};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -18,7 +19,6 @@ use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
     MOD_SLOT_AUX_CURVE_BASE_HI, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
-use bass_synth_dsp::wavetable::table_from_frames;
 
 pub struct Sample {
     pub osc: usize,
@@ -35,8 +35,8 @@ pub struct Mapped {
     pub graphs: Vec<(usize, Vec<Point>)>,
     /// (matrix slot, aux, x/y/tension points) of a row's custom source or aux curve.
     pub curves: Vec<(usize, bool, Vec<Point>)>,
-    /// (oscillator, 16 x 1024 table)
-    pub wavetables: Vec<(usize, Vec<f32>)>,
+    /// (oscillator, the table's frames at their own count, up to 256)
+    pub wavetables: Vec<(usize, Frames)>,
     pub samples: Vec<Sample>,
     pub report: Report,
 }
@@ -1948,16 +1948,28 @@ fn map_wavetable(ctx: &mut Mapped, spath: &str, sub: &Map, spp: &Map, o: usize, 
         let frame_len = if len % 2048 == 0 { 2048 } else { len };
         let n = len / frame_len;
         let src: Vec<f32> = pcm.iter().map(|&x| x as f32).collect();
-        ctx.wavetables.push((o, table_from_frames(&src, n, frame_len)));
-        ctx.set(osc_id(o, 2), 9.0 + o as f64);
-        ctx.set(smp_id(o, 10), 0.0);
-        if n > 16 {
-            ctx.approx(
-                &format!("{}.embeddedWTData", spath),
-                format!("embedded table resampled from {} to 16 frames", n),
-            );
-        } else {
-            ctx.applied();
+        match embedded_frames(&src, frame_len) {
+            Ok(f) => {
+                let kept = f.count;
+                ctx.wavetables.push((o, f));
+                ctx.set(osc_id(o, 2), 9.0 + o as f64);
+                ctx.set(smp_id(o, 10), 0.0);
+                if kept < n {
+                    ctx.approx(
+                        &format!("{}.embeddedWTData", spath),
+                        format!("embedded table of {} frames: {} kept, spread evenly", n, kept),
+                    );
+                } else {
+                    ctx.applied();
+                }
+            }
+            Err(e) => {
+                ctx.set(osc_id(o, 2), 0.0);
+                ctx.approx(
+                    &format!("{}.embeddedWTData", spath),
+                    format!("embedded table not kept ({}); the first built-in table plays", e),
+                );
+            }
         }
     } else if sub.truthy("relativePathToWT") || sub.truthy("tableDisplayName") {
         let base = basename(&name);

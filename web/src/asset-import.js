@@ -7,6 +7,7 @@ import { openSheet } from './ui-shell.js';
 import { PARAM_ID } from './params.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile } from './file-store.js';
 import { storeImportedItem } from './ref-preset-import.js';
+import { askPersistence } from './device-store.js';
 
 // Where audio goes (the engine's Target codes).
 export const ASSET_TARGET = Object.freeze({ PAGE: 0, WAVETABLE: 1, SAMPLE: 2, NOISE: 3 });
@@ -93,6 +94,36 @@ async function _aiAdd(kind, entry, chans, rate) {
   list.push({ ...entry, id });
   await _aiSaveList(kind, list);
   return id;
+}
+
+// A table embedded in a preset or carried by a patch file -> the imported-table library; a table already
+// there (same content key, crates/formats device_store.rs) is reused. t: { pcm, frames, cycle, sized, interp, name }.
+// Resolves with its item id.
+export async function storeEmbeddedTable(engine, t) {
+  const sized = t.sized !== false;
+  const key = engine.tableKey(t.pcm, t.frames, t.cycle, sized);
+  if (!key) throw new Error('The table has no shape a wavetable can have');
+  const same = (await userLibrary('wavetable')).find((e) => e.key === key);
+  if (same) return same.id;
+  const entry = { name: t.name || 'Preset table', category: 'Preset tables', frames: t.frames, key, origin: 'preset' };
+  if (sized) Object.assign(entry, { cycle: t.cycle, interp: t.interp !== false, mode: 'From a preset' });
+  return _aiAdd('wavetable', entry, [t.pcm], 44100);
+}
+
+// { entry, pcm, shape: { frames, cycle, sized, interp } } of a stored table, or null.
+export async function readUserTable(id) {
+  const entry = (await userLibrary('wavetable')).find((e) => e.id === id);
+  if (!entry) return null;
+  const r = await readUserPcm('wavetable', id);
+  if (!r || !r.chans.length) return null;
+  const s = _aiTableShape(entry);
+  return { entry, pcm: r.chans[0], shape: { frames: s.frames, cycle: s.frameLength, sized: !!s.sized, interp: !s.discrete } };
+}
+
+// Removes the tables `ids` that came with presets (never a table the user imported on its own).
+export async function removePresetTables(ids) {
+  const list = await userLibrary('wavetable');
+  for (const id of ids) if (list.some((e) => e.id === id && e.origin === 'preset')) await removeUserItem('wavetable', id);
 }
 
 export async function removeUserItem(kind, id) {
@@ -288,8 +319,7 @@ async function _aiStore(engine, item) {
         return { ...info };
       default: {
         // Presets, LFO shapes and errors: the preset importer's storage and report fields
-        const tables = info.kind === 'preset' ? new TextDecoder().decode(item.bytes) : '';
-        const r = await storeImportedItem(engine, { info, patch: item.patch, bufs, tables });
+        const r = await storeImportedItem(engine, { info, patch: item.patch, bufs });
         return { ...r, kind: r.error ? 'error' : info.kind, code: info.code };
       }
     }
@@ -305,6 +335,7 @@ export async function runAssetImport(engine, files, opts = {}, onProgress = () =
   list.sort((a, b) => Number(_aiIsText(b)) - Number(_aiIsText(a)));
   // Single-cycle files make one table together: queue them all before reading
   const together = Number(opts.mode) === 9;
+  askPersistence();
   engine.assetsBegin(opts);
   const results = [];
   const drain = async () => {

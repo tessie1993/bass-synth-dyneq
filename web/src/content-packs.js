@@ -2,6 +2,7 @@
 
 import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './params.js';
 import { userPacks, readUserPcm, onAssetChange, isUserItemId, userItemKind } from './asset-import.js';
+import { storeNotice } from './device-store.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 
@@ -211,8 +212,9 @@ export function createContentLibrary(engine, baseHref) {
         const r = await engine.setSizedWavetable(o, audio.pcm, item.frames, item.frameLength, !!item.discrete);
         if (token !== slot.token) return false;
         if (!r.ok) {
-          slot.state = 'missing';
+          slot.state = r.budget ? 'refused' : 'missing';
           slot.error = r.reason;
+          storeNotice(`OSC ${'ABC'[o]}: ${item.name} not loaded`, r.reason);
           notify();
           return false;
         }
@@ -237,6 +239,7 @@ export function createContentLibrary(engine, baseHref) {
     } catch (err) {
       if (token !== slot.token) return false;
       fail(slot, kind, err, o);
+      if (isUserItemId(id)) storeNotice(`OSC ${'ABC'[o]}: stored item missing`, slot.error);
       notify();
       return false;
     }
@@ -339,6 +342,7 @@ export function createContentLibrary(engine, baseHref) {
     const name = slot.name || `#${slot.id || key.slice(1)}`;
     if (slot.state === 'loading') return { text: `Loading ${name}…`, state: 'loading', kind };
     if (slot.state === 'missing') return { text: `Missing: ${name}`, state: 'missing', kind };
+    if (slot.state === 'refused') return { text: `No table memory: ${name}`, state: 'missing', kind };
     if (slot.state === 'offline') return { text: `Offline: ${name}`, state: 'offline', kind };
     return { text: name, state: 'ok', kind };
   }
@@ -358,7 +362,7 @@ export function createContentLibrary(engine, baseHref) {
     for (let o = 0; o < 3; o++) {
       ['wt', 'smp'].forEach((kind) => {
         const s = slots[o][kind];
-        if (s.id && (s.state === 'offline' || s.state === 'missing')) loadSlot(o, kind, s.id);
+        if (s.id && (s.state === 'offline' || s.state === 'missing' || s.state === 'refused')) loadSlot(o, kind, s.id);
       });
     }
   }
