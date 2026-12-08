@@ -746,8 +746,9 @@ mod tests {
                 .iter()
                 .map(|c| (mid - c[2]).max(c[4] - mid))
                 .fold(0.0_f32, f32::max);
+            // A negative peak's column keeps its 1 px minimum height below the scale line
             assert!(
-                (reach - 0.45 * H).abs() < 1e-3,
+                reach >= 0.45 * H - 1e-3 && reach <= 0.45 * H + 1.0 + 1e-3,
                 "the loudest column reaches the scale: {reach}"
             );
         }
