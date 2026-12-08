@@ -1679,7 +1679,7 @@ export function mountSynthUi(container, host) {
       drawOscDisplay();
     });
     [pMode, pBank].forEach((id) => registerSync(id, syncMorph));
-    [pW1Mode, pW1Amt, pW2Mode, pW2Amt, pPhase, PARAM_ID.OSC_SYNC_VAR_BASE + o].forEach((id) => registerSync(id, drawOscDisplay));
+    [pW1Mode, pW1Amt, pW2Mode, pW2Amt, oscParam(o, 11), PARAM_ID.OSC_SYNC_VAR_BASE + o].forEach((id) => registerSync(id, drawOscDisplay));
     syncSource();
     syncMorph();
     oscDisplays.push(drawOscDisplay);
