@@ -1,6 +1,7 @@
 //! Shared rig for the feature proof tests: a patch with every section switched on, rig variants
 //! for the modes a section can be in, a short performance and a few measurements.
 
+use crate::arp::PatNote;
 use crate::clip::ClipNote;
 use crate::factory_fx::FX_ON_IDS;
 use crate::modulation::{lfo_param_id, mod_slot_param_id, LfoGraph, LFO_GRAPH_BLOB_LEN};
@@ -348,7 +349,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 19] = [
+pub const VARIANTS: [&str; 21] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -368,12 +369,24 @@ pub const VARIANTS: [&str; 19] = [
     "eq alternate",
     "envelopes in note values",
     "filters in series, sources direct",
+    "arp pattern",
+    "clip launched from keys",
 ];
+
+/// Rig a parameter belongs to, tried right after the base rig.
+pub fn home_variant(id: u32) -> Option<usize> {
+    match id {
+        5010..=5017 | 5100..=5163 | 5200..=5263 => Some(19),
+        5000 => Some(20),
+        _ => None,
+    }
+}
 
 /// Arp lane steps and clip notes sit late in their pattern and need a longer hold.
 pub fn hold_for(id: u32) -> usize {
     match id {
         3504..=3535 | 1925..=1927 | 1930 => 33_600,
+        5100..=5163 | 5200..=5263 => 42_000,
         _ => 0,
     }
 }
@@ -532,6 +545,31 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             e.set_param(1, 240.0);
         }
         18 => set_all(e, &[(5, 1.0), (165, 1.0), (119, 4.0), (139, 3.0), (175, 4.0)]),
+        19 => {
+            // a 64-step pattern at 1/64: Random over one whole-pattern slice plays it straight
+            set_all(
+                e,
+                &[
+                    (1, 240.0),
+                    (1500, 1.0),
+                    (1900, 19.0),
+                    (1902, 6.0),
+                    (5010, 64.0),
+                    (5011, 3.0),
+                    (5012, 6.0),
+                ],
+            );
+            for k in 0..64u32 {
+                let row = if k % 8 == 3 { 12 } else { (k % 4) as i8 + 1 };
+                e.set_param(5100 + k, PatNote::new((2 * k) as u8, 2, row, k % 4 == 0).pack());
+            }
+        }
+        20 => {
+            set_all(e, &[(1, 240.0), (1929, 1.0), (1930, 16.0), (1931, 3.0)]);
+            for n in 0..8u32 {
+                e.set_param(1940 + n, ClipNote::new((4 * n) as u8, 2, 40 + n as u8, 0.9).pack());
+            }
+        }
         _ => {}
     }
 }

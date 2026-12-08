@@ -125,8 +125,20 @@ pub const SEQ_CLIP_RATE: [&str; 5] = [
 pub const SEQ_CLIP_FEEL: [&str; 3] = [
     "Straight", "Triplet", "Dotted",
 ];
-pub const SEQ_KB_SPAN: [&str; 2] = [
-    "Off", "Mono",
+pub const SEQ_KB_SPAN: [&str; 4] = [
+    "Off", "Mono", "Poly", "Offset",
+];
+pub const SEQ_OFFSET_QUANT: [&str; 6] = [
+    "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar",
+];
+pub const SEQ_PAT_MODE: [&str; 8] = [
+    "Normal", "Reverse", "Pendulum", "Random", "Rand.Start", "Rand.End", "One Shot", "Static",
+];
+pub const SEQ_STEP_MODE: [&str; 4] = [
+    "Normal", "New Only", "Chord", "Chord (new)",
+];
+pub const SEQ_WRAP: [&str; 4] = [
+    "Normal", "Clamp", "Fold", "Mute",
 ];
 pub const FX_DELAY_DIV: [&str; 6] = [
     "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar",
@@ -194,6 +206,11 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_CLIP_RATE", 1935, &SEQ_CLIP_RATE),
     list("SEQ_CLIP_FEEL", 1928, &SEQ_CLIP_FEEL),
     list("SEQ_KB_SPAN", 1931, &SEQ_KB_SPAN),
+    list("SEQ_OFFSET_QUANT", 5000, &SEQ_OFFSET_QUANT),
+    list("SEQ_PAT_MODE", 5011, &SEQ_PAT_MODE),
+    list("SEQ_PAT_TIME", 5012, &SEQ_CLIP_TIME),
+    list("SEQ_STEP_MODE", 5013, &SEQ_STEP_MODE),
+    list("SEQ_WRAP", 5014, &SEQ_WRAP),
     list("FX_DELAY_DIV", 2092, &FX_DELAY_DIV),
     list("FX_PRE_DELAY_DIV", 2151, &FX_PRE_DELAY_DIV),
     list("FX_RATE_DIV", 2153, &FX_RATE_DIV),
@@ -279,6 +296,9 @@ mod tests {
         assert_beats("SC_DURATION", &crate::sidechain::DURATION_BEATS);
         let ticks: Vec<f32> = crate::clip::CLIP_SLICE_TICKS.iter().map(|&t| t as f32 / 8.0).collect();
         assert_beats("SEQ_CLIP_TIME", &ticks);
+        assert_beats("SEQ_PAT_TIME", &ticks);
+        let offs: Vec<f32> = crate::clip::CLIP_OFFSET_TICKS.iter().map(|&t| t as f32 / 8.0).collect();
+        assert_beats("SEQ_OFFSET_QUANT", &offs);
     }
 
     #[test]
@@ -287,6 +307,10 @@ mod tests {
         assert_eq!(labels("SC_TARGET").len(), 2 * crate::param_meta::FX_MODULE_NAMES.len());
         assert_eq!(labels("SEQ_SHAPE").len(), crate::arp::SHAPE_COUNT as usize);
         assert_eq!(labels("SEQ_RANGE_SHAPE").last(), Some(&"Rnd.Once"));
+        assert_eq!(labels("SEQ_PAT_MODE").len(), crate::arp::PAT_MODES.len());
+        assert_eq!(labels("SEQ_STEP_MODE").len(), crate::arp::STEP_MODE_CHORD_NEW as usize + 1);
+        assert_eq!(labels("SEQ_WRAP").len(), crate::arp::WRAP_MUTE as usize + 1);
+        assert_eq!(labels("SEQ_KB_SPAN").len(), crate::clip::SPAN_OFFSET as usize + 1);
         assert_eq!(labels("WT_BANK").len(), crate::osc_source::WT_FACTORY_BANKS as usize);
         assert_eq!(labels("EQ_BAND_CHANNEL").len(), 3);
     }

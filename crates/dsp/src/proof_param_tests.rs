@@ -65,6 +65,7 @@ fn arm(e: &mut BassSynthEngine, id: u32) {
 fn ends(m: &ParamMeta) -> [f32; 2] {
     match m.id {
         1940..=1999 => [0.0, clip_note(52)],
+        5100..=5163 => [0.0, crate::arp::PatNote::new(0, 1, 2, false).pack()],
         _ => [m.min, m.max],
     }
 }
@@ -83,7 +84,11 @@ fn probe_param(m: &ParamMeta, cache: &mut HashMap<usize, Vec<f32>>, lines: &mut 
     let hold = hold_for(m.id);
     let plain = slot_of(m.id).is_none() && hold == 0;
     let mut best = 0.0_f32;
-    for v in 0..VARIANTS.len() {
+    let home = home_variant(m.id);
+    let order = core::iter::once(0)
+        .chain(home)
+        .chain((1..VARIANTS.len()).filter(|&v| Some(v) != home));
+    for v in order {
         let base = if plain {
             cache.entry(v).or_insert_with(|| perform(&mut build(v), 0)).clone()
         } else {

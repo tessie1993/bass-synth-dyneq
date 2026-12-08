@@ -1,5 +1,5 @@
-//! Clip player modelled on the the reference synth CLIP module: a piano-roll note sequence launched from the
-//! transport or from held keys (KB SPAN), with play modes, rate, launch quantise and transpose.
+//! Clip player: a piano-roll note sequence launched from the transport or from held keys (KB SPAN),
+//! with play modes, rate, launch quantise and transpose.
 
 use crate::arp::LAUNCH_QUANT_BEATS;
 use crate::math::Rng;
@@ -25,6 +25,13 @@ pub const MODE_RAND_START: u8 = 5;
 pub const MODE_RAND_END: u8 = 6;
 pub const MODE_ONE_SHOT: u8 = 7;
 pub const MODE_STATIC: u8 = 8;
+
+pub const SPAN_OFF: u8 = 0;
+pub const SPAN_MONO: u8 = 1;
+pub const SPAN_POLY: u8 = 2;
+pub const SPAN_OFFSET: u8 = 3;
+/// KB SPAN Offset step per key in 1/32 ticks: 1/32, 1/16, 1/8, 1/4, 1/2, 1 bar.
+pub const CLIP_OFFSET_TICKS: [i32; 6] = [1, 2, 4, 8, 16, 32];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClipNote {
@@ -81,8 +88,11 @@ pub struct ClipParams {
     pub enabled: bool,
     /// Clip length in 16th notes (1..=64).
     pub length: u8,
-    /// 0 = Off, 1 = Mono (keys launch the clip transposed relative to C3).
+    /// Off, Mono (keys launch the clip transposed relative to C3), Poly (every held key plays its own
+    /// transposed copy) or Offset (keys launch the clip from a later position, untransposed).
     pub kb_span: u8,
+    /// Index into `CLIP_OFFSET_TICKS`: how far each key above C3 moves the start with KB SPAN Offset.
+    pub offset_quant: u8,
     pub trans: i8,
     pub mode: u8,
     pub time: u8,
@@ -132,7 +142,8 @@ impl Default for ClipParams {
         Self {
             enabled: true,
             length: 16,
-            kb_span: 0,
+            kb_span: SPAN_OFF,
+            offset_quant: 3,
             trans: 0,
             mode: MODE_NORMAL,
             time: 2,
@@ -179,25 +190,190 @@ impl ClipOut {
     }
 }
 
+/// Loop geometry shared by the clip player and the arp pattern, in 1/32 ticks.
 #[derive(Clone, Copy, Debug)]
-pub struct Clip {
-    pub notes: [ClipNote; CLIP_NOTES],
-    active: bool,
-    transport: bool,
-    stop_pending: bool,
+pub struct PlayGrid {
+    pub len_t: i32,
+    pub lo: i32,
+    pub hi: i32,
+    pub slice: i32,
+    pub count: i32,
+}
+
+impl PlayGrid {
+    pub fn new(len_t: i32, lo: i32, hi: i32, time: u8) -> Self {
+        let len_t = len_t.max(1);
+        let slice = CLIP_SLICE_TICKS[(time as usize).min(CLIP_SLICE_TICKS.len() - 1)].min(len_t);
+        let (lo, hi) = if lo >= 0 && lo < hi && hi <= len_t {
+            (lo, hi)
+        } else {
+            (0, len_t)
+        };
+        Self {
+            len_t,
+            lo,
+            hi,
+            slice,
+            count: (len_t + slice - 1) / slice,
+        }
+    }
+}
+
+/// A position walking a `PlayGrid` in one of the play modes.
+#[derive(Clone, Copy, Debug)]
+pub struct Playhead {
+    pub tick: i32,
+    dir: i32,
+    slices_left: i32,
+    pub(crate) played_ticks: i32,
+}
+
+impl Default for Playhead {
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            dir: 1,
+            slices_left: 0,
+            played_ticks: 0,
+        }
+    }
+}
+
+impl Playhead {
+    fn pick_slices(g: &PlayGrid, rng: &mut Rng) -> i32 {
+        1 + ((rng.next_f32() * g.count as f32) as i32).min(g.count - 1)
+    }
+
+    pub fn restart(&mut self, mode: u8, g: &PlayGrid, start: i32, rng: &mut Rng) {
+        self.dir = if mode == MODE_REVERSE { -1 } else { 1 };
+        self.tick = match mode {
+            MODE_REVERSE => (g.hi - 1 - start).max(0),
+            MODE_NORMAL | MODE_PENDULUM | MODE_ONE_SHOT => start,
+            _ => 0,
+        };
+        self.played_ticks = 0;
+        self.slices_left = Self::pick_slices(g, rng);
+    }
+
+    /// Move one tick on. Returns false when a one-shot pass has ended.
+    pub fn advance(&mut self, mode: u8, g: &PlayGrid, rng: &mut Rng) -> bool {
+        let (slice, count, len_t) = (g.slice, g.count, g.len_t);
+        let jump = |rng: &mut Rng, avoid: i32| -> i32 {
+            if count <= 1 {
+                return 0;
+            }
+            if avoid >= 0 {
+                let k = ((rng.next_f32() * (count - 1) as f32) as i32).min(count - 2);
+                (if k >= avoid { k + 1 } else { k }) * slice
+            } else {
+                ((rng.next_f32() * count as f32) as i32).min(count - 1) * slice
+            }
+        };
+        self.played_ticks += 1;
+        let (lo, hi) = (g.lo, g.hi);
+        match mode {
+            MODE_REVERSE => {
+                self.tick -= 1;
+                if self.tick < lo {
+                    self.tick = hi - 1;
+                }
+            }
+            MODE_PENDULUM => {
+                if hi - lo > 1 {
+                    if self.tick + self.dir >= hi || self.tick + self.dir < lo {
+                        self.dir = -self.dir;
+                    }
+                    self.tick += self.dir;
+                }
+            }
+            MODE_RANDOM | MODE_RAND_NODUP => {
+                let cur = self.tick / slice;
+                self.tick += 1;
+                if self.tick >= len_t || self.tick % slice == 0 {
+                    self.tick = jump(rng, if mode == MODE_RAND_NODUP { cur } else { -1 });
+                }
+            }
+            MODE_RAND_START => {
+                self.tick += 1;
+                if self.tick >= len_t {
+                    self.tick = jump(rng, -1);
+                }
+            }
+            MODE_RAND_END => {
+                self.tick += 1;
+                if self.tick >= len_t || self.played_ticks >= self.slices_left * slice {
+                    self.tick = 0;
+                    self.played_ticks = 0;
+                    self.slices_left = Self::pick_slices(g, rng);
+                }
+            }
+            MODE_ONE_SHOT => {
+                self.tick += 1;
+                if self.tick >= len_t {
+                    return false;
+                }
+            }
+            _ => {
+                self.tick += 1;
+                if self.tick >= hi {
+                    self.tick = lo;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// One running copy of the clip: the transport's, or one per held key with KB SPAN Poly.
+#[derive(Clone, Copy, Debug)]
+struct Head {
+    on: bool,
+    stop: bool,
+    /// Trigger key, or -1 for the transport and the single Mono / Offset player.
+    key: i16,
+    trans: i32,
+    vel: f32,
+    /// Launch position added by KB SPAN Offset, in ticks.
+    start: i32,
     restart_pending: bool,
     waiting: bool,
     launch_grid: Option<i64>,
-    tick: i32,
-    dir: i32,
+    /// Already playing: a quantised relaunch keeps the old pass going until its grid line.
+    started: bool,
     frac: f32,
-    slices_left: i32,
-    played_ticks: i32,
+    ph: Playhead,
+}
+
+impl Default for Head {
+    fn default() -> Self {
+        Self {
+            on: false,
+            stop: false,
+            key: -1,
+            trans: 0,
+            vel: 1.0,
+            start: 0,
+            restart_pending: false,
+            waiting: false,
+            launch_grid: None,
+            started: false,
+            frac: 0.0,
+            ph: Playhead::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Clip {
+    pub notes: [ClipNote; CLIP_NOTES],
+    heads: [Head; CLIP_KEYS],
+    lead: usize,
+    transport: bool,
+    stop_pending: bool,
     keys: [(u8, f32); CLIP_KEYS],
     n_keys: usize,
-    key_trans: i32,
-    key_vel: f32,
     playing: [(u8, f32); CLIP_POLY],
+    play_head: [u8; CLIP_POLY],
     n_play: usize,
     /// Playhead in 1/32 ticks, or -1 when stopped.
     pub position: f32,
@@ -209,22 +385,14 @@ impl Default for Clip {
     fn default() -> Self {
         Self {
             notes: [ClipNote::default(); CLIP_NOTES],
-            active: false,
+            heads: [Head::default(); CLIP_KEYS],
+            lead: 0,
             transport: false,
             stop_pending: false,
-            restart_pending: false,
-            waiting: false,
-            launch_grid: None,
-            tick: 0,
-            dir: 1,
-            frac: 0.0,
-            slices_left: 0,
-            played_ticks: 0,
             keys: [(0, 0.0); CLIP_KEYS],
             n_keys: 0,
-            key_trans: 0,
-            key_vel: 1.0,
             playing: [(0, 0.0); CLIP_POLY],
+            play_head: [0; CLIP_POLY],
             n_play: 0,
             position: -1.0,
             last_note: -1,
@@ -234,7 +402,7 @@ impl Default for Clip {
 
 impl Clip {
     pub fn is_active(&self) -> bool {
-        self.active
+        self.heads.iter().any(|h| h.on)
     }
 
     pub fn transport_on(&self) -> bool {
@@ -242,11 +410,16 @@ impl Clip {
     }
 
     pub fn needs_tick(&self) -> bool {
-        self.active || self.stop_pending || self.n_play > 0
+        self.is_active() || self.stop_pending || self.n_play > 0
     }
 
     pub fn is_sounding(&self) -> bool {
         self.n_play > 0
+    }
+
+    /// Copies of the clip playing at once (more than one only with KB SPAN Poly).
+    pub fn players(&self) -> usize {
+        self.heads.iter().filter(|h| h.on).count()
     }
 
     /// Forget sounding notes and trigger keys without touching the note data.
@@ -278,41 +451,37 @@ impl Clip {
         }
     }
 
-    fn restart(&mut self, p: &ClipParams, rng: &mut Rng) {
-        let len_t = p.length.clamp(1, CLIP_MAX_SIXTEENTHS) as i32 * 2;
-        let (_, hi) = p.loop_ticks(len_t);
-        let start = (p.offset as i32 * 2).min(len_t - 1);
-        self.dir = if p.mode == MODE_REVERSE { -1 } else { 1 };
-        self.tick = match p.mode {
-            MODE_REVERSE => (hi - 1 - start).max(0),
-            MODE_NORMAL | MODE_PENDULUM | MODE_ONE_SHOT => start,
-            _ => 0,
-        };
-        self.frac = 0.0;
-        self.played_ticks = 0;
-        self.slices_left = self.pick_slice_count(p, rng);
-    }
-
-    fn slice_ticks(p: &ClipParams) -> (i32, i32) {
-        let len_t = p.length.clamp(1, CLIP_MAX_SIXTEENTHS) as i32 * 2;
-        let slice = CLIP_SLICE_TICKS[(p.time as usize).min(CLIP_SLICE_TICKS.len() - 1)].min(len_t);
-        (slice, (len_t + slice - 1) / slice)
-    }
-
-    fn pick_slice_count(&self, p: &ClipParams, rng: &mut Rng) -> i32 {
-        let (_, count) = Self::slice_ticks(p);
-        1 + ((rng.next_f32() * count as f32) as i32).min(count - 1)
-    }
-
-    fn launch(&mut self, p: &ClipParams, quantise: bool) {
-        if self.active && !p.retrig {
+    fn launch_head(&mut self, h: usize, p: &ClipParams, quantise: bool, force: bool) {
+        if self.stop_pending {
+            // a stop asked for in this same block: everything else still stops, this launch starts afresh
+            self.stop_pending = false;
+            for hd in &mut self.heads {
+                hd.on = false;
+                hd.stop = false;
+            }
+        }
+        let head = &mut self.heads[h];
+        if head.on && !head.stop && !p.retrig && !force {
             return;
         }
-        self.active = true;
-        self.stop_pending = false;
-        self.restart_pending = true;
-        self.waiting = quantise && p.launch_quant > 0;
-        self.launch_grid = None;
+        head.started = head.started && head.on && !head.stop;
+        head.on = true;
+        head.stop = false;
+        head.restart_pending = true;
+        head.waiting = quantise && p.launch_quant > 0;
+        head.launch_grid = None;
+        self.lead = h;
+    }
+
+    fn transport_head(&self, p: &ClipParams) -> usize {
+        if p.kb_span != SPAN_POLY {
+            return 0;
+        }
+        self.heads
+            .iter()
+            .position(|hd| hd.on && hd.key < 0)
+            .or_else(|| self.heads.iter().position(|hd| !hd.on))
+            .unwrap_or(0)
     }
 
     /// Transport play/stop. `quantise` is true when another clock-synced source is already running.
@@ -322,8 +491,26 @@ impl Clip {
         }
         self.transport = on;
         if on {
-            self.launch(p, quantise);
-        } else if self.n_keys == 0 || p.kb_span == 0 {
+            let h = self.transport_head(p);
+            if p.kb_span == SPAN_POLY {
+                let taken = self.heads[h].on && self.heads[h].key >= 0;
+                self.heads[h].started = self.heads[h].started && !taken;
+                self.heads[h].key = -1;
+                self.heads[h].trans = 0;
+                self.heads[h].vel = 1.0;
+                self.heads[h].start = 0;
+                self.launch_head(h, p, quantise, taken);
+            } else {
+                self.heads[h].start = 0;
+                self.launch_head(h, p, quantise, false);
+            }
+        } else if p.kb_span == SPAN_POLY && self.n_keys > 0 {
+            for hd in &mut self.heads {
+                if hd.on && hd.key < 0 {
+                    hd.stop = true;
+                }
+            }
+        } else if self.n_keys == 0 || p.kb_span == SPAN_OFF {
             self.stop();
         }
     }
@@ -335,18 +522,49 @@ impl Clip {
 
     /// Returns true when the key was taken as a clip trigger (KB SPAN) and must not sound itself.
     pub fn key_down(&mut self, note: u8, vel: f32, p: &ClipParams, quantise: bool) -> bool {
-        if !p.enabled || p.kb_span == 0 {
+        if !p.enabled || p.kb_span == SPAN_OFF {
             return false;
         }
+        let quantise = quantise || self.is_active();
+        let mut dropped = -1_i16;
         if self.n_keys == CLIP_KEYS {
+            dropped = self.keys[0].0 as i16;
             self.keys.copy_within(1..CLIP_KEYS, 0);
             self.n_keys -= 1;
         }
         self.keys[self.n_keys] = (note, vel);
         self.n_keys += 1;
-        self.key_trans = note as i32 - CLIP_ROOT_KEY;
-        self.key_vel = vel;
-        self.launch(p, quantise || self.active);
+        let key = note as i16;
+        match p.kb_span {
+            SPAN_POLY => {
+                let h = self
+                    .heads
+                    .iter()
+                    .position(|hd| hd.on && hd.key == key)
+                    .or_else(|| self.heads.iter().position(|hd| !hd.on))
+                    .or_else(|| self.heads.iter().position(|hd| hd.key == dropped))
+                    .unwrap_or(0);
+                let same = self.heads[h].on && self.heads[h].key == key;
+                self.heads[h].started = self.heads[h].started && same;
+                self.heads[h].key = key;
+                self.heads[h].trans = note as i32 - CLIP_ROOT_KEY;
+                self.heads[h].vel = vel;
+                self.heads[h].start = 0;
+                self.launch_head(h, p, quantise, !same);
+            }
+            SPAN_OFFSET => {
+                let q = CLIP_OFFSET_TICKS[(p.offset_quant as usize).min(CLIP_OFFSET_TICKS.len() - 1)];
+                self.heads[0].start = (note as i32 - CLIP_ROOT_KEY) * q;
+                self.heads[0].vel = vel;
+                self.launch_head(0, p, quantise, true);
+            }
+            _ => {
+                self.heads[0].trans = note as i32 - CLIP_ROOT_KEY;
+                self.heads[0].vel = vel;
+                self.heads[0].start = 0;
+                self.launch_head(0, p, quantise, false);
+            }
+        }
         true
     }
 
@@ -356,14 +574,31 @@ impl Clip {
         };
         self.keys.copy_within(pos + 1..self.n_keys, pos);
         self.n_keys -= 1;
-        if self.n_keys > 0 {
-            let (n, v) = self.keys[self.n_keys - 1];
-            self.key_trans = n as i32 - CLIP_ROOT_KEY;
-            self.key_vel = v;
+        if p.kb_span == SPAN_POLY {
+            let still_down = self.keys[..self.n_keys].iter().any(|k| k.0 == note);
+            if p.note_gate && !still_down {
+                for hd in &mut self.heads {
+                    if hd.on && hd.key == note as i16 {
+                        hd.stop = true;
+                    }
+                }
+            }
+        } else if self.n_keys > 0 {
+            if p.kb_span != SPAN_OFFSET {
+                let (n, v) = self.keys[self.n_keys - 1];
+                self.heads[0].trans = n as i32 - CLIP_ROOT_KEY;
+                self.heads[0].vel = v;
+            }
         } else if p.note_gate && !self.transport {
             self.stop_pending = true;
         }
         true
+    }
+
+    fn drop_playing(&mut self, i: usize) {
+        self.n_play -= 1;
+        self.playing[i] = self.playing[self.n_play];
+        self.play_head[i] = self.play_head[self.n_play];
     }
 
     fn release_all(&mut self, out: &mut ClipOut) {
@@ -373,16 +608,40 @@ impl Clip {
         self.n_play = 0;
     }
 
-    fn fire(&mut self, p: &ClipParams, tick: i32, len_t: i32, tick_samples: f32, hold: bool, out: &mut ClipOut) {
+    fn release_head(&mut self, h: usize, out: &mut ClipOut) {
+        let mut i = 0;
+        while i < self.n_play {
+            if self.play_head[i] as usize == h {
+                out.off(self.playing[i].0);
+                self.drop_playing(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fire(
+        &mut self,
+        p: &ClipParams,
+        h: usize,
+        tick: i32,
+        len_t: i32,
+        tick_samples: f32,
+        hold: bool,
+        out: &mut ClipOut,
+    ) {
+        let (key_trans, key_vel) = (self.heads[h].trans, self.heads[h].vel);
+        let keyed = p.kb_span == SPAN_MONO || p.kb_span == SPAN_POLY;
         for i in 0..CLIP_NOTES {
             let n = self.notes[i];
             if n.len == 0 || n.start as i32 != tick || n.start as i32 >= len_t {
                 continue;
             }
-            let trans = p.trans as i32 + if p.kb_span > 0 { self.key_trans } else { 0 };
+            let trans = p.trans as i32 + if keyed { key_trans } else { 0 };
             let pitch = (n.pitch as i32 + trans).clamp(0, 127) as u8;
-            let vel = if p.velo_trig && p.kb_span > 0 {
-                n.velocity() * self.key_vel
+            let vel = if p.velo_trig && p.kb_span != SPAN_OFF {
+                n.velocity() * key_vel
             } else {
                 n.velocity()
             };
@@ -394,8 +653,10 @@ impl Clip {
             if let Some(j) = self.playing[..self.n_play].iter().position(|pl| pl.0 == pitch) {
                 out.off(pitch);
                 self.playing[j].1 = gate;
+                self.play_head[j] = h as u8;
             } else if self.n_play < CLIP_POLY {
                 self.playing[self.n_play] = (pitch, gate);
+                self.play_head[self.n_play] = h as u8;
                 self.n_play += 1;
             } else {
                 continue;
@@ -408,74 +669,6 @@ impl Clip {
         }
     }
 
-    fn advance(&mut self, p: &ClipParams, len_t: i32, rng: &mut Rng) {
-        let (slice, count) = Self::slice_ticks(p);
-        let jump = |rng: &mut Rng, avoid: i32| -> i32 {
-            if count <= 1 {
-                return 0;
-            }
-            if avoid >= 0 {
-                let k = ((rng.next_f32() * (count - 1) as f32) as i32).min(count - 2);
-                (if k >= avoid { k + 1 } else { k }) * slice
-            } else {
-                ((rng.next_f32() * count as f32) as i32).min(count - 1) * slice
-            }
-        };
-        self.played_ticks += 1;
-        let (lo, hi) = p.loop_ticks(len_t);
-        match p.mode {
-            MODE_REVERSE => {
-                self.tick -= 1;
-                if self.tick < lo {
-                    self.tick = hi - 1;
-                }
-            }
-            MODE_PENDULUM => {
-                if hi - lo > 1 {
-                    if self.tick + self.dir >= hi || self.tick + self.dir < lo {
-                        self.dir = -self.dir;
-                    }
-                    self.tick += self.dir;
-                }
-            }
-            MODE_RANDOM | MODE_RAND_NODUP => {
-                let cur = self.tick / slice;
-                self.tick += 1;
-                if self.tick >= len_t || self.tick % slice == 0 {
-                    self.tick = jump(rng, if p.mode == MODE_RAND_NODUP { cur } else { -1 });
-                }
-            }
-            MODE_RAND_START => {
-                self.tick += 1;
-                if self.tick >= len_t {
-                    self.tick = jump(rng, -1);
-                }
-            }
-            MODE_RAND_END => {
-                self.tick += 1;
-                if self.tick >= len_t || self.played_ticks >= self.slices_left * slice {
-                    self.tick = 0;
-                    self.played_ticks = 0;
-                    self.slices_left = self.pick_slice_count(p, rng);
-                }
-            }
-            MODE_ONE_SHOT => {
-                self.tick += 1;
-                if self.tick >= len_t {
-                    self.active = false;
-                    self.transport = false;
-                    self.position = -1.0;
-                }
-            }
-            _ => {
-                self.tick += 1;
-                if self.tick >= hi {
-                    self.tick = lo;
-                }
-            }
-        }
-    }
-
     /// Advance one sample.
     pub fn tick(&mut self, p: &ClipParams, bpm: f32, sr: f32, song_beats: f64, rng: &mut Rng, out: &mut ClipOut) {
         out.n_off = 0;
@@ -483,70 +676,110 @@ impl Clip {
         let mut i = 0;
         while i < self.n_play {
             self.playing[i].1 -= 1.0;
-            if self.playing[i].1 <= 0.0 {
+            let held_by_nobody = self.playing[i].1.is_infinite()
+                && (p.mode != MODE_STATIC || !self.heads[self.play_head[i] as usize].on);
+            if self.playing[i].1 <= 0.0 || held_by_nobody {
                 out.off(self.playing[i].0);
-                self.n_play -= 1;
-                self.playing[i] = self.playing[self.n_play];
+                self.drop_playing(i);
             } else {
                 i += 1;
             }
         }
-        if self.stop_pending || (self.active && !p.enabled) {
+        let active = self.is_active();
+        if self.stop_pending || (active && !p.enabled) {
             self.stop_pending = false;
-            self.active = false;
+            for hd in &mut self.heads {
+                hd.on = false;
+                hd.stop = false;
+            }
             self.transport = self.transport && p.enabled;
             self.position = -1.0;
             self.release_all(out);
-        }
-        if !self.active {
-            if self.n_play > 0 && self.playing[..self.n_play].iter().any(|pl| pl.1.is_infinite()) {
-                self.release_all(out);
-            }
             return;
         }
-        if self.waiting {
-            let q = LAUNCH_QUANT_BEATS[(p.launch_quant as usize).min(LAUNCH_QUANT_BEATS.len() - 1)] as f64;
-            let grid = if q > 0.0 { (song_beats / q).floor() as i64 } else { 0 };
-            match self.launch_grid {
-                _ if q <= 0.0 => self.waiting = false,
-                Some(g) if g != grid => self.waiting = false,
-                Some(_) => return,
-                None => {
-                    self.launch_grid = Some(grid);
-                    return;
-                }
-            }
-        }
-        if self.restart_pending {
-            self.restart_pending = false;
-            self.release_all(out);
-            self.restart(p, rng);
+        if !active {
+            return;
         }
         let len_t = p.length.clamp(1, CLIP_MAX_SIXTEENTHS) as i32 * 2;
-        if self.tick >= len_t {
-            self.tick = 0;
-        }
-        if self.frac <= 0.0 {
-            let rate = CLIP_RATES[(p.rate as usize).min(CLIP_RATES.len() - 1)];
-            let base = sr * 60.0 * p.feel_mul() / (bpm.clamp(40.0, 240.0) * 8.0 * rate);
-            // a tick is a 32nd: swing pairs of the swing division, in ticks
-            let w = |t: i32| crate::modulation::swing_time(t as f64, p.swing, 8.0 * p.swing_div);
-            let tick_len = base * (w(self.tick + 1) - w(self.tick)) as f32;
-            if p.mode == MODE_STATIC {
-                if self.played_ticks == 0 {
-                    self.fire(p, 0, len_t, base, true, out);
-                    self.played_ticks = 1;
-                }
-                self.position = 0.0;
-                self.frac = 1.0;
-            } else {
-                self.position = self.tick as f32;
-                self.fire(p, self.tick, len_t, base, false, out);
-                self.frac += tick_len;
-                self.advance(p, len_t, rng);
+        let (lo, hi) = p.loop_ticks(len_t);
+        let grid = PlayGrid::new(len_t, lo, hi, p.time);
+        let rate = CLIP_RATES[(p.rate as usize).min(CLIP_RATES.len() - 1)];
+        let base = sr * 60.0 * p.feel_mul() / (bpm.clamp(40.0, 240.0) * 8.0 * rate);
+        let q = LAUNCH_QUANT_BEATS[(p.launch_quant as usize).min(LAUNCH_QUANT_BEATS.len() - 1)] as f64;
+        for h in 0..CLIP_KEYS {
+            if !self.heads[h].on {
+                continue;
             }
+            if self.heads[h].stop {
+                self.heads[h].stop = false;
+                self.heads[h].on = false;
+                self.release_head(h, out);
+                continue;
+            }
+            if self.heads[h].waiting {
+                if q <= 0.0 {
+                    self.heads[h].waiting = false;
+                } else {
+                    let now = (song_beats / q).floor() as i64;
+                    match self.heads[h].launch_grid {
+                        Some(g) if g != now => self.heads[h].waiting = false,
+                        Some(_) => {}
+                        None => self.heads[h].launch_grid = Some(now),
+                    }
+                    if self.heads[h].waiting && !self.heads[h].started {
+                        continue;
+                    }
+                }
+            }
+            if self.heads[h].restart_pending && !self.heads[h].waiting {
+                self.heads[h].restart_pending = false;
+                self.heads[h].started = true;
+                self.release_head(h, out);
+                let mut start = (p.offset as i32 * 2).min(len_t - 1);
+                if self.heads[h].start != 0 {
+                    start = (start + self.heads[h].start).rem_euclid(len_t);
+                }
+                self.heads[h].ph.restart(p.mode, &grid, start, rng);
+                self.heads[h].frac = 0.0;
+            }
+            if self.heads[h].ph.tick >= len_t {
+                self.heads[h].ph.tick = 0;
+            }
+            if self.heads[h].frac <= 0.0 {
+                let t = self.heads[h].ph.tick;
+                // a tick is a 32nd: swing pairs of the swing division, in ticks
+                let w = |t: i32| crate::modulation::swing_time(t as f64, p.swing, 8.0 * p.swing_div);
+                let tick_len = base * (w(t + 1) - w(t)) as f32;
+                if p.mode == MODE_STATIC {
+                    if self.heads[h].ph.played_ticks == 0 {
+                        self.fire(p, h, 0, len_t, base, true, out);
+                        self.heads[h].ph.played_ticks = 1;
+                    }
+                    if h == self.lead {
+                        self.position = 0.0;
+                    }
+                    self.heads[h].frac = 1.0;
+                } else {
+                    if h == self.lead {
+                        self.position = t as f32;
+                    }
+                    self.fire(p, h, t, len_t, base, false, out);
+                    self.heads[h].frac += tick_len;
+                    if !self.heads[h].ph.advance(p.mode, &grid, rng) {
+                        // a one-shot that ended with a quantised relaunch queued waits for its grid line
+                        self.heads[h].started = false;
+                        self.heads[h].on = self.heads[h].restart_pending;
+                    }
+                }
+            }
+            self.heads[h].frac -= 1.0;
         }
-        self.frac -= 1.0;
+        if !self.is_active() {
+            self.transport = false;
+            self.position = -1.0;
+        } else if !self.heads[self.lead].on {
+            self.lead = self.heads.iter().position(|hd| hd.on).unwrap_or(0);
+        }
     }
 }
 
