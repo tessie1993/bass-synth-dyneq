@@ -4,6 +4,7 @@
 //! as unsupported, so the report covers the whole file.
 
 use super::fm;
+use super::fxp;
 use super::report::Report;
 use super::value::{jclamp, jmax, jmin, js_num, js_num3, js_round, Map, Value};
 use alloc::format;
@@ -11,6 +12,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::envelope;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
+use bass_synth_dsp::fx::{FX_REV, X2_FX_REV};
 use bass_synth_dsp::matrix::{import_source, MOD_CURVE_POINTS};
 use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
@@ -820,22 +822,22 @@ static GLOBAL_KEYS: [K; 9] = [
     ),
     k("kParamLimitSameNotePolyphony", |_| 2402, boolv, Def::N(0.0)),
     k("kParamModWheel", |_| 1800, pct, Def::N(0.0)),
-    // 0.5 = -9 dB (gain = v^1.5); placed so the reference default lands on our default level.
+    // The same 0..1 knob as the older format, default 0.7 in both.
     k(
         "kParamMasterVolume",
         |_| 0,
-        |v, _| {
-            approx(
-                jmin(1.5, 0.78 * fm::pow(jmax(0.0, v.num()) / 0.5, 1.5)),
-                "main level scaled to our default",
-            )
-        },
-        Def::N(0.5),
+        |v, _| Res::V(fxp::master_gain(jclamp(v.num(), 0.0, 1.0))),
+        Def::N(0.7),
     ),
 ];
 
-/// Keys that are UI state, compatibility flags or caches and carry no sound.
-const IGNORED_KEYS: [&str; 19] = [
+/// Keys that are UI state, quality settings, compatibility flags or caches and carry no sound of the
+/// patch. LFO kParamDefaultMode is stored at 0 on all ten LFOs of every current file, used or not, and is
+/// none of the LFO controls the manual lists (each of which has its own key); kParamOversampling is the
+/// render quality (1x/2x/4x), which the reference lets the player lock against presets.
+const IGNORED_KEYS: [&str; 21] = [
+    "kParamDefaultMode",
+    "kParamOversampling",
     "kParamNoteCurveApplyTuning",
     "kParamS1Compatibility",
     "lfophasor",
@@ -856,27 +858,6 @@ const IGNORED_KEYS: [&str; 19] = [
     "loopback1",
     "sourceRate",
 ];
-
-// ---------- LFO sync: stored rate = 100 * n^4, knob steps n = j/14, j = 7 is 1/4 ----------
-
-/// (division index, exact)
-pub fn ref_sync_division(rate: f64) -> (usize, bool) {
-    let j = 14.0 * fm::pow(jmax(0.0, rate) / 100.0, 0.25);
-    // between steps the knob shows the slower value (floor): 0.125 (j = 1.75) is 16 bars
-    let beats = fm::pow(2.0, 7.0 - fm::floor(j + 1e-4));
-    let (mut best, mut best_err) = (4, f64::INFINITY);
-    for (i, &b) in bass_synth_dsp::modulation::SYNC_BEATS.iter().enumerate() {
-        if i == 6 || i == 8 {
-            continue;
-        }
-        let e = (fm::log2(b as f64) - fm::log2(beats)).abs();
-        if e < best_err {
-            best_err = e;
-            best = i;
-        }
-    }
-    (best, best_err < 0.02 && (j - js_round(j)).abs() < 0.02)
-}
 
 // ---------- matrix ----------
 
@@ -2274,7 +2255,8 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
         let m = data.obj(&path).unwrap_or(&EMPTY);
         let pp = plain(Some(m));
         let mut used = apply_keys(ctx, &path, pp, &LFO_KEYS, l);
-        // Rate: synced by default; synced values sit on a 15-step knob (see ref_sync_division).
+        // Rate: synced by default. Both modes store 100 * knob^4; synced, the knob steps through the divisions
+        // of the older format's BPM rate knob (`fxp::lfo_division`).
         let sync = pp.num_or("kParamBeatSync", 1.0) >= 0.5;
         let rate = pp.num_or("kParamRate", 6.25);
         let trip = pp.num_or("kParamTriplets", 0.0) >= 0.5;
@@ -2288,6 +2270,7 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
             "kParamRate10x",
         ]);
         ctx.set(lfo_param_id(l, 4), if sync { 1.0 } else { 0.0 });
+        let opts = (trip as u8) | ((dot as u8) << 1) | ((x10 as u8) << 2);
         ctx.set(
             lfox_id(l, 3),
             if trip {
@@ -2300,17 +2283,14 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
         );
         let rate_path = format!("{}.kParamRate", path);
         if sync {
-            let (div, exact) = ref_sync_division(rate);
+            let knob = jmin(1.0, fm::pow(jmax(0.0, rate) / 100.0, 0.25));
+            let (div, note) = fxp::lfo_division(js_round(knob * 228.0) / 228.0);
             ctx.set(lfo_param_id(l, 5), div as f64);
             if pp.has("kParamRate") {
-                ctx.approx(
-                    &rate_path,
-                    if exact {
-                        "synced division inferred from the knob position"
-                    } else {
-                        "synced rate between divisions; nearest division used"
-                    },
-                );
+                match note {
+                    Some(n) => ctx.approx(&rate_path, n),
+                    None => ctx.applied(),
+                }
             }
         } else {
             // the same knob law: 100 * knob^4 Hz, x10 as the switch
@@ -2324,7 +2304,7 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
                 }
             }
         }
-        ctx.set(1790 + l as u32, if x10 { 4.0 } else { 0.0 });
+        ctx.set(1790 + l as u32, opts as f64);
         // DELAY and RISE arrive in seconds
         ctx.set(3722 + 4 * l as u32, 0.0);
         for key in ["kParamBeatSync", "kParamTriplets", "kParamDotted", "kParamRate10x"] {
@@ -2380,7 +2360,8 @@ fn map_macros(ctx: &mut Mapped, data: &Map) {
 
 fn map_global(ctx: &mut Mapped, data: &Map) {
     let pp = plain(data.obj("Global0"));
-    let used = apply_keys(ctx, "Global0", pp, &GLOBAL_KEYS, 0);
+    let mut used = apply_keys(ctx, "Global0", pp, &GLOBAL_KEYS, 0);
+    used.extend(["kParamFXBus1Vol", "kParamFXBus2Vol"]);
     leftovers(ctx, "Global0", pp, &used);
 }
 
@@ -2891,5 +2872,6 @@ pub fn map_preset(data: &Map) -> Mapped {
     let placed = map_fx(&mut ctx, data);
     map_matrix(&mut ctx, data, &placed);
     map_performance(&mut ctx, data);
+    ctx.put(2000 + X2_FX_REV as u32, FX_REV as f64);
     ctx
 }

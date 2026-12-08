@@ -1,4 +1,4 @@
-M 68 26 15
+M 71 23 14
 A OSC A · WarpMenu2 — warp mode "kFM_OSC" mapped to the nearest one
 A OSC A · UnisonWTPos — negative value mirrored (our control is one-sided)
 A OSC B · Pitch — pitch beyond ±12 semitones clamped
@@ -10,11 +10,8 @@ A FILTER 1 · Reso — resonance clamped to 0..0.98
 A FILTER 1 · LevelOut — filter level law assumed
 A FILTER 2 · Type — unknown filter type "Weird24 High" mapped to the nearest slope
 A LFO 1 · Type — LFO type "Path" mapped to the nearest one
-A LFO 1 · Rate — synced division inferred from the knob position
 A LFO 1 · curveData — segment curvature approximated
-A LFO 3 · Rate — synced rate between divisions; nearest division used
 A GLOBAL · PolyCount — polyphony clamped to 1..16
-A GLOBAL · MasterVolume — main level scaled to our default
 A FX MAIN · Distortion · Mode — distortion mode "kDiode2" mapped to the nearest one
 A FX MAIN · Distortion · BW — filter bandwidth converted to Q
 A FX MAIN · Reverb · Type — reverb type "kHall" played by our single reverb
@@ -33,14 +30,13 @@ D OSC C · GranularOsc2 · Odd — no equivalent control ("x")
 D MIX FILTER 1 · FilterBalance — filter outputs have no balance here
 D MIX FILTER 2 · RoutingDest — filter 2 into filter 1
 D LFO 1 · pathData — path LFO trajectory
-D GLOBAL · Bus1Vol — no equivalent control (0.4)
 D FX MAIN · Unknown — effect not available
 D FX MAIN ·  — effect type "nothing"
 D FX BUS 1 · Distortion — second instance of this effect (one per rack here)
 D MATRIX 3 · source — mod source #99 → Macro.kParamValue
 D MATRIX 6 · dest — destination LFO.kParamSmooth
 D Arp0 · Enabled — arpeggiator pattern not imported (arp left off)
-P 0 1.025336627649671
+P 0 0.36
 P 2 1.0
 P 3 50.0
 P 5 1.0
@@ -1063,7 +1059,7 @@ P 4631 0
 P 4633 0
 P 1790 0.0
 P 1791 0.0
-P 1792 0.0
+P 1792 1.0
 P 1793 0.0
 P 1794 0.0
 P 1795 0.0
@@ -1083,6 +1079,7 @@ P 3746 0.0
 P 3750 0.0
 P 3754 0.0
 P 3758 0.0
+P 2174 2.0
 G 0 0.0,0.0,0.0;0.25,1.0,0.6;0.5,0.6,0.0;1.0,0.0,0.0
 G 1 0.0,1.0,0.0;1.0,0.0,0.0
 W 0

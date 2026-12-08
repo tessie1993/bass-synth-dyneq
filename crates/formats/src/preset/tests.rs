@@ -837,3 +837,92 @@ fn legacy_fixture_report_has_no_guesses() {
         }
     }
 }
+
+/// A tree of modules, each `(module, plainParams)`.
+fn modules(list: &[(&str, &[(&str, Value)])]) -> value::Map {
+    let mut data = value::Map::new();
+    for (name, keys) in list {
+        let mut pp = value::Map::new();
+        for (k, v) in keys.iter() {
+            pp = pp.with(k, v.clone());
+        }
+        data = data.with(name, Value::Map(value::Map::new().with("plainParams", Value::Map(pp))));
+    }
+    data
+}
+
+fn lfo_preset(keys: &[(&str, Value)]) -> Mapped {
+    map::map_preset(&modules(&[("LFO0", keys)]))
+}
+
+// Every current file stores kParamDefaultMode 0 on all ten LFOs and the render quality in Global0; neither
+// is a loss, so an LFO left at its defaults reports nothing.
+#[test]
+fn lfos_at_their_defaults_report_nothing() {
+    let names: Vec<String> = (0..10).map(|l| format!("LFO{l}")).collect();
+    let dm = [("kParamDefaultMode", Value::Num(0.0))];
+    let mut list: Vec<(&str, &[(&str, Value)])> = names.iter().map(|n| (n.as_str(), &dm[..])).collect();
+    let global = [("kParamOversampling", Value::Num(2.0))];
+    list.push(("Global0", &global[..]));
+    let m = map::map_preset(&modules(&list));
+    assert!(m.report.unsupported.is_empty(), "{:?}", m.report.unsupported);
+    assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+}
+
+// The synced rate stores 100 * knob^4 and the knob steps through the divisions of the older format's BPM
+// knob: 6.25 (knob 0.5) is 1/4, 12.96 (knob 0.6, between the 1/4 and 1/16 marks) is 1/8, 0.194 (knob
+// 0.21, step 48) is 4 bars, and none of them is a guess.
+#[test]
+fn synced_lfo_rate_takes_the_division_of_the_knob_step() {
+    use bass_synth_dsp::modulation::{lfo_param_id, SYNC_BEATS};
+    for (stored, beats) in [(6.25, 1.0), (12.96, 0.5), (100.0 * 0.21f64.powi(4), 16.0), (0.0, 128.0)] {
+        let m = lfo_preset(&[("kParamRate", Value::Num(stored))]);
+        let div = m.get(lfo_param_id(0, 5)).unwrap() as usize;
+        assert_eq!(SYNC_BEATS[div], beats, "stored {stored}");
+        assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+    }
+    let fast = lfo_preset(&[("kParamRate", Value::Num(100.0))]);
+    assert!(fast.report.approximated[0].note.contains("fast"));
+}
+
+// TRIP / DOT: the note value plays as triplet / dotted and our rate control offers those values too.
+#[test]
+fn lfo_triplet_and_dotted_switches_carry_over() {
+    use bass_synth_dsp::modulation::lfo_param_id;
+    let m = lfo_preset(&[("kParamTriplets", Value::Num(1.0))]);
+    assert_eq!(m.get(1703), Some(1.0));
+    assert_eq!(m.get(1790), Some(1.0));
+    let m = lfo_preset(&[("kParamDotted", Value::Num(1.0)), ("kParamRate10x", Value::Num(1.0))]);
+    assert_eq!(m.get(1703), Some(2.0));
+    assert_eq!(m.get(1790), Some(6.0));
+    assert_eq!(m.get(lfo_param_id(0, 4)), Some(1.0));
+}
+
+// The main level knob is the older format's (0..1, default 0.7): gain = knob^2.
+#[test]
+fn main_level_follows_the_knob_law() {
+    let g = |pp: &[(&str, Value)]| map::map_preset(&modules(&[("Global0", pp)]));
+    assert!(near(
+        g(&[("kParamMasterVolume", Value::Num(0.6))]).get(0).unwrap(),
+        0.36,
+        1e-12
+    ));
+    let absent = g(&[]);
+    assert!(near(absent.get(0).unwrap(), 0.49, 1e-12));
+    assert!(absent.report.approximated.is_empty());
+}
+
+// Bus levels are read once, not also listed as dropped.
+#[test]
+fn bus_levels_are_not_reported_twice() {
+    let m = map::map_preset(&modules(&[("Global0", &[("kParamFXBus1Vol", Value::Num(0.4))][..])]));
+    assert!(m.report.unsupported.is_empty(), "{:?}", m.report.unsupported);
+}
+
+// The mixes and divisions written here are in the current FX laws: the patch must not convert them again.
+#[test]
+fn new_format_import_marks_mixes_and_divisions_as_current() {
+    let m = map::map_preset(&value::Map::new());
+    let rev = 2000 + bass_synth_dsp::fx::X2_FX_REV as u32;
+    assert_eq!(m.get(rev), Some(bass_synth_dsp::fx::FX_REV as f64));
+}
