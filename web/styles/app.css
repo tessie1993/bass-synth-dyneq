@@ -3024,7 +3024,7 @@ button.pg-strip-head { cursor: pointer; }
     gap: 0 4px;
     padding: 1px 6px;
   }
-  .pg-mtx-head { min-height: 22px; align-items: center; background: var(--ng-ink-2); color: var(--ng-surface-0); font-size: 9px; font-weight: 800; letter-spacing: 0.06em; text-align: center; }
+  .pg-mtx-head { min-height: 22px; align-items: center; background: transparent; color: var(--ng-ink-3); border-bottom: 1px solid var(--glass-border); font-size: 9px; font-weight: 800; letter-spacing: 0.06em; text-align: center; }
   .pg-mtx-row > .pg-mtx-c { grid-area: auto; display: flex !important; }
   .pg-mtx-row > .pg-mtx-c-more { display: none !important; }
   .pg-mtx-c-outp::before { content: none; }
