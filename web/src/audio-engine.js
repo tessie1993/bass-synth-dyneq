@@ -802,6 +802,25 @@ export class BassSynthAudioEngine {
     return this._read(`depthText:${args}`, [_aeCall('mod_depth_text', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
   }
 
+  // A link made from either end (crates/wasm/src/mod_assign.rs mod_link, mod_macro_drop): the undo step is kept only
+  // when a row was made. Resolves { code (> 0 made, 0 already there, < 0 refused), slot, text (depth readout) }.
+  modLink(fn, args, source, dest) {
+    const pair = [source | 0, Number(dest) >>> 0];
+    return this._call(
+      [
+        _aeCall('mod_find', pair),
+        _aeCall('hist_mark', ['E']),
+        _aeCall(fn, args, { need: true }),
+        _aeCall('hist_push_mark'),
+        _aeCall('mod_depth_text', pair, { out: 'text' }),
+      ],
+      { ask: true },
+    ).then((r) => {
+      const code = r[2];
+      return { code, slot: code > 0 ? code - 1 : code === 0 ? r[0] : code, text: r[4] ? _aeText(r[4].data) : '' };
+    });
+  }
+
   // One undo step around a drag: mark before the first edit, push once it ends.
   gestureBegin() {
     this._call([_aeCall('hist_mark', ['E'])], { quiet: true });

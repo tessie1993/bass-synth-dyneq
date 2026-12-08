@@ -151,6 +151,19 @@ export function moduleSourceId(kind, index) {
   return _mx.mod_module_source(kind >>> 0, index >>> 0);
 }
 
+// Source of macro m (engine: mod_macro_source), 0 when there is none
+export function macroSource(m) {
+  return _mx.mod_macro_source(Number(m) >>> 0);
+}
+// Index of a source within its family (envelope, LFO or macro number from 0), -1 otherwise (engine: mod_source_index)
+export function modSourceIndex(src) {
+  return _mx.mod_source_index(Number(src) >>> 0);
+}
+// A tap while one end of a link is armed (engine: mod_arm_tap): kinds 1 source, 2 control; 0 ignore, 1 link, 2 re-arm
+export function modArmTap(armedKind, armedId, tapKind, tapId) {
+  return _mx.mod_arm_tap(armedKind >>> 0, Number(armedId) >>> 0, tapKind >>> 0, Number(tapId) >>> 0);
+}
+
 // Floats per row of mod_source_rows / mod_dest_rows
 export function modRowStride() {
   return _mx.mod_row_stride();

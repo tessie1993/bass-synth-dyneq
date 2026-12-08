@@ -179,6 +179,15 @@ pub extern "C" fn mod_macro_source(m: u32) -> u32 {
     mod_link::macro_source(m as usize).map_or(0, |s| s as u32)
 }
 
+/// Index of a source within its family: the envelope, LFO or macro number from 0; -1 for any other source.
+#[no_mangle]
+pub extern "C" fn mod_source_index(source: u32) -> i32 {
+    match src(source).kind() {
+        SourceKind::Env(i) | SourceKind::Lfo(i) | SourceKind::Macro(i) => i as i32,
+        _ => -1,
+    }
+}
+
 fn link_code(r: Result<mod_link::Link, MatrixError>) -> i32 {
     r.map_or_else(MatrixError::code, |l| l.code())
 }
@@ -394,6 +403,10 @@ mod tests {
     fn taps_while_armed_link_or_rearm() {
         let dest = (18..4096).find(|&id| matrix::dest_kind(id) == 1).unwrap();
         assert_eq!(mod_macro_source(0), MACRO1);
+        assert_eq!(mod_source_index(MACRO1), 0);
+        assert_eq!(mod_source_index(ModSource::Lfo5 as u32), 4);
+        assert_eq!(mod_source_index(ModSource::Env4 as u32), 3);
+        assert_eq!(mod_source_index(ModSource::Velocity as u32), -1);
         assert_eq!(mod_macro_source(8), 0);
         assert_eq!(mod_arm_tap(1, LFO1, 2, dest), 1);
         assert_eq!(mod_arm_tap(1, LFO1, 1, ENV2), 2);

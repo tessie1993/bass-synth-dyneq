@@ -79,6 +79,7 @@ export function mountSynthUi(container, engine) {
     openSourceMenu: (src, anchor) => openSourceMenu(src, anchor),
     closeMenus: () => closeKnobMenu(),
     toast: (text) => showMapToast(text),
+    showPopover: (anchor, build) => showPopover(anchor, build),
   });
   const markModDest = mod.markDest;
   const bindLongPress = mod.registerSource;
@@ -516,6 +517,9 @@ export function mountSynthUi(container, engine) {
       add.setAttribute('aria-label', `Assign ${MOD_SOURCE_NAMES[src]} to a control: highlights every control it can modulate`);
       add.addEventListener('click', () => mod.startAssign(src));
       foot.appendChild(add);
+      const dests = popEl('button', 's2-pop-btn s2-pop-wide', 'Destinations…');
+      dests.addEventListener('click', () => mod.openDestPicker(src, anchor));
+      foot.appendChild(dests);
       const allByp = slots.length > 0 && slots.every((s) => engine.getParam(matrixParam(s, 4)) >= 0.5);
       const byp = popEl('button', 's2-pop-btn s2-pop-wide', allByp ? 'Enable all' : 'Bypass all');
       byp.disabled = !slots.length;
@@ -582,10 +586,7 @@ export function mountSynthUi(container, engine) {
       };
       if (view === 'sources') {
         popHead(menu, 'Mod Source', null, back);
-        sourceList(menu, (src) => findSlot(src, id) >= 0, async (src) => {
-          const at = findSlot(src, id);
-          const slot = at >= 0 ? at : await mod.assign(src, id);
-          if (slot < 0) return;
+        mod.fillSourcePicker(menu, id, (slot) => {
           pick(slot);
           back();
         });
@@ -627,6 +628,10 @@ export function mountSynthUi(container, engine) {
           menu.scrollTop = 0;
           rerender();
         }, { sub: true });
+        popItem(menu, 'Modulate this…', () => {
+          closeKnobMenu();
+          mod.startAssignDest(id);
+        });
         popItem(menu, 'Aux Source' + selName, () => {
           view = 'aux';
           menu.scrollTop = 0;
