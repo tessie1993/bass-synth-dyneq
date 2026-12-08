@@ -563,6 +563,20 @@ fn tan_pi(x: f32) -> f32 {
     }
 }
 
+/// tanh with a relative error below 1e-6: the [7/6] Pade approximant (Lambert's continued fraction) up to 3,
+/// `1 - 2 / (e^2x + 1)` beyond. A fraction of the cost of `f32::tanh`.
+#[inline(always)]
+fn fast_tanh(x: f32) -> f32 {
+    let a = x.abs();
+    if a < 3.0 {
+        let x2 = x * x;
+        x * (135_135.0 + x2 * (17_325.0 + x2 * (378.0 + x2)))
+            / (135_135.0 + x2 * (62_370.0 + x2 * (3150.0 + 28.0 * x2)))
+    } else {
+        (1.0 - 2.0 / (fast_exp2(2.0 * LOG2_E * a) + 1.0)).copysign(x)
+    }
+}
+
 #[inline(always)]
 fn tan_g(fc: f32, sr: f32) -> f32 {
     tan_pi(fc.clamp(10.0, sr * 0.45) / sr)
@@ -839,6 +853,8 @@ struct Chan {
     dry_down4: Halfband,
     drv_up: Halfband,
     drv_down: Halfband,
+    drv_up4: Halfband,
+    drv_down4: Halfband,
     /// Weight of the resampled drive stage over the direct input: 1 while DRIVE is up, 0 at DRIVE 0; below 0 until
     /// the first sample, which takes the target at once.
     drv_w: f32,
@@ -970,6 +986,8 @@ impl Chan {
             dry_down4: Halfband::default(),
             drv_up: Halfband::default(),
             drv_down: Halfband::default(),
+            drv_up4: Halfband::default(),
+            drv_down4: Halfband::default(),
             drv_w: -1.0,
         }
     }
@@ -1001,6 +1019,8 @@ impl Chan {
         self.dry_down4 = Halfband::default();
         self.drv_up = Halfband::default();
         self.drv_down = Halfband::default();
+        self.drv_up4 = Halfband::default();
+        self.drv_down4 = Halfband::default();
         self.drv_w = -1.0;
     }
 
@@ -1019,7 +1039,7 @@ impl Chan {
         self.dry_down4.down(a, b)
     }
 
-    /// Input stage of the non-ladder types at twice the rate, so the shaper does not alias: `tanh(k * pre * x) / k`,
+    /// Input stage of the non-ladder types at four times the rate, so the shaper does not alias: `tanh(k * pre * x) / k`,
     /// where `k` rises from 0 (linear) at DRIVE 0 to 1 (the plain tanh) at `DRIVE_SAT_SPAN`. The resampling is an
     /// all-pass, matched by `drive_dry`. At DRIVE 0 there is nothing to alias, so the input passes straight through
     /// without the resampler's delay; leaving or reaching DRIVE 0 crossfades over `DRIVE_OS_FADE`.
@@ -1040,20 +1060,29 @@ impl Chan {
             if was > 0.0 {
                 self.drv_up = Halfband::default();
                 self.drv_down = Halfband::default();
+                self.drv_up4 = Halfband::default();
+                self.drv_down4 = Halfband::default();
                 self.dry_up = Halfband::default();
                 self.dry_down = Halfband::default();
+                self.dry_up4 = Halfband::default();
+                self.dry_down4 = Halfband::default();
             }
             return x;
         }
-        let (a, b) = self.drv_up.up(x);
         let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
         // Below 1e-6 the shaper is linear to f32 precision, and 1 / k would overflow for subnormal DRIVE.
-        let y = if !(k >= 1e-6) {
-            self.drv_down.down(a, b)
-        } else {
-            let (pk, ik) = (pre * k, 1.0 / k);
-            self.drv_down.down((pk * a).tanh() * ik, (pk * b).tanh() * ik)
+        let (pk, ik) = if k >= 1e-6 { (pre * k, 1.0 / k) } else { (0.0, 0.0) };
+        let (a, b) = self.drv_up.up(x);
+        let mut quad = |v: f32| {
+            let (p, q) = self.drv_up4.up(v);
+            if pk > 0.0 {
+                self.drv_down4.down(fast_tanh(pk * p) * ik, fast_tanh(pk * q) * ik)
+            } else {
+                self.drv_down4.down(p, q)
+            }
         };
+        let (a, b) = (quad(a), quad(b));
+        let y = self.drv_down.down(a, b);
         if self.drv_w >= 1.0 {
             y
         } else {
@@ -1067,7 +1096,7 @@ impl Chan {
         if self.drv_w <= 0.0 {
             return x;
         }
-        let y = self.dry(x, false);
+        let y = self.dry(x, true);
         if self.drv_w >= 1.0 {
             y
         } else {

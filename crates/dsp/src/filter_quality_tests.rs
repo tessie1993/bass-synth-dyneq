@@ -81,6 +81,33 @@ fn drive_saturates_like_before_from_a_tenth_of_the_knob() {
 }
 
 #[test]
+fn full_drive_on_a_high_tone_does_not_alias() {
+    let p = SynthFilterParams {
+        drive: 1.0,
+        ..params(T::HighEq12, 1000.0, 0.0, 0.5)
+    };
+    let y = run_sine(&p, SR, 11_100.0, 0.5, 24_000);
+    let h1 = tone_db(&y, 11_100.0, SR, 0.5);
+    // From twice the rate the seventh and ninth harmonics (77.7 and 99.9 kHz) would fold to 18.3 and 3.9 kHz.
+    for f in [18_300.0, 3900.0] {
+        let alias = tone_db(&y, f, SR, 0.5);
+        assert!(alias - h1 < -80.0, "alias at {f} Hz: {:.1} dB", alias - h1);
+    }
+}
+
+#[test]
+fn fast_tanh_is_accurate() {
+    for i in 0..=200_000 {
+        let x = -10.0 + i as f32 * 1e-4;
+        let want = (x as f64).tanh();
+        let e = (fast_tanh(x) as f64 - want).abs() / want.abs().max(1e-30);
+        assert!(e < 2e-6, "tanh({x}): {e:e}");
+    }
+    assert_eq!(fast_tanh(1e-30), 1e-30);
+    assert_eq!(fast_tanh(-200.0), -1.0);
+}
+
+#[test]
 fn a_tiny_drive_is_linear_not_silent() {
     for drive in [1e-30_f32, 1e-38, 2e-39, 1e-44] {
         let p = SynthFilterParams {
