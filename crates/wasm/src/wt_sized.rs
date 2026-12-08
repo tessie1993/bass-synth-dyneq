@@ -46,12 +46,13 @@ pub unsafe extern "C" fn wt_build_input(b: *mut WtBuild, len: usize) -> *mut f32
     w.input.as_mut_ptr()
 }
 
-/// Builds the table for the content slot of oscillator `osc` (user slot 1 + osc) and starts its
-/// transfer; returns its frames (0 when the source holds no whole cycle).
+/// Builds the table for the content slot of oscillator `osc` (user slot 1 + osc), filled to 256
+/// frames by `morph` (`WT_MORPH_*`) when that applies, and starts its transfer; returns its frames
+/// (0 when the source holds no whole cycle).
 #[no_mangle]
-pub unsafe extern "C" fn wt_build_run(b: *mut WtBuild, osc: u32, frames: u32, cycle: u32, flags: u32) -> u32 {
+pub unsafe extern "C" fn wt_build_run(b: *mut WtBuild, osc: u32, frames: u32, cycle: u32, morph: u32) -> u32 {
     let w = &mut *b;
-    let table = SizedTable::build(&w.input, frames as usize, cycle as usize, flags);
+    let table = SizedTable::build(&w.input, frames as usize, cycle as usize, morph);
     w.input = Vec::new();
     let slot = 1 + osc.min(2) as usize;
     w.plan = table.map(|t| TransferPlan::new(t, slot));
@@ -70,6 +71,20 @@ pub unsafe extern "C" fn wt_build_next(b: *mut WtBuild) -> usize {
     } else {
         0
     }
+}
+
+/// The morph the built table took (0 none: one frame, a full table or no morph asked).
+#[no_mangle]
+pub unsafe extern "C" fn wt_build_morph(b: *const WtBuild) -> u32 {
+    let w = &*b;
+    w.plan.as_ref().map_or(0, |p| p.morph())
+}
+
+/// Frames of the source the built table was made from.
+#[no_mangle]
+pub unsafe extern "C" fn wt_build_real(b: *const WtBuild) -> u32 {
+    let w = &*b;
+    w.plan.as_ref().map_or(0, |p| p.real() as u32)
 }
 
 #[no_mangle]
@@ -137,4 +152,18 @@ pub unsafe extern "C" fn engine_wt_view(ptr: *mut WasmHost, bank: u32, pos: f32)
         *o = f as f32;
     }
     2 + n
+}
+
+/// The `WT_MORPH_*` that filled wavetable bank `bank` as it plays now (0 none).
+#[no_mangle]
+pub unsafe extern "C" fn engine_wt_morph(ptr: *mut WasmHost, bank: u32) -> u32 {
+    let host = &*ptr;
+    host.engine.wt_lib.morph(bank as usize)
+}
+
+/// Frames wavetable bank `bank` was made from (fewer than it plays when a morph filled it).
+#[no_mangle]
+pub unsafe extern "C" fn engine_wt_real_frames(ptr: *mut WasmHost, bank: u32) -> u32 {
+    let host = &*ptr;
+    host.engine.wt_lib.real_frames(bank as usize) as u32
 }

@@ -4,13 +4,15 @@
 //! at least 12 samples per cycle of a level's top harmonic up to 4096). A larger one uses the lean
 //! layout: one level per octave, each at least 4 samples per cycle of its top harmonic and, where
 //! that costs at most 1024 samples, 12. Levels a source's harmonics cannot fill are not stored, so a
-//! table pays for the frames and the cycle length it has. Frames crossfade with their neighbours
-//! (`FrameInterp::Linear`), or play alone at the nearest position (`WT_FLAG_DISCRETE`).
+//! table pays for the frames and the cycle length it has. The nearest frame plays alone, or with the
+//! oscillator's WT POS smoothing on, frames crossfade with their neighbours (`FrameInterp::Linear`).
+//! A table with a morph (`WT_MORPH_*`) is filled to `WT_MAX_FRAMES` frames when it is built.
 //!
 //! The pyramid is built where there is time for it (`SizedTable::build`, off the audio thread) and
 //! handed to an engine's library in slices (`sized_begin`, `sized_data`, `sized_scales`,
 //! `sized_commit`); the lanes playing the slot then crossfade to it as to any new pyramid.
 
+use super::morph::{fill as morph_fill, WT_MORPHS, WT_MORPH_NONE};
 use super::{
     analyze_pair, comp_table, full_layout, pair_peaks, synth_pair, FrameInterp, Layout, Level, Pool, Spectra,
     WavetableBank, WavetableLibrary, COMP_MIN_LEN, FACTORY_SIZE, FFT_MAX, LEVEL_OVERSAMPLE, MAX_LEVEL_LEN, NUM_WT_ALL,
@@ -22,8 +24,6 @@ use std::sync::Arc;
 pub const WT_MAX_FRAMES: usize = 256;
 /// Longest source cycle kept as it is; longer ones keep their harmonics below 1024.
 pub const WT_MAX_CYCLE: usize = FACTORY_SIZE;
-/// Table flag: frames play alone at the nearest position instead of crossfading.
-pub const WT_FLAG_DISCRETE: u32 = 1;
 /// Bytes of level pyramids an engine's library keeps for these tables, all slots together: three
 /// oscillators each holding a 256-frame table of 2048-sample cycles (3 x 5_286_912 bytes).
 pub const SIZED_BUDGET: usize = 16 << 20;
@@ -41,7 +41,7 @@ const LEAN_MID_LEN: usize = 1024;
 
 /// One level per octave from the first octave whose harmonic cap still holds every harmonic of the
 /// source.
-fn lean_layout(frames: usize, harm: usize, interp: FrameInterp) -> Layout {
+fn lean_layout(frames: usize, harm: usize) -> Layout {
     let harm = harm.clamp(1, SPEC_BINS - 1);
     let octaves = TOP_LOG2 + 1;
     let cap_of = |k: usize| (1usize << (TOP_LOG2 - k)).min(SPEC_BINS - 1);
@@ -74,27 +74,24 @@ fn lean_layout(frames: usize, harm: usize, interp: FrameInterp) -> Layout {
         first,
         frames,
         total: off,
-        interp,
+        interp: FrameInterp::Linear,
+        morph: WT_MORPH_NONE,
+        real: frames,
     }
 }
 
 /// The layout of a table of `frames` frames whose source holds `harm` harmonics.
-fn sized_layout(frames: usize, harm: usize, flags: u32) -> Layout {
-    let interp = if flags & WT_FLAG_DISCRETE != 0 {
-        FrameInterp::Nearest
-    } else {
-        FrameInterp::Linear
-    };
+fn sized_layout(frames: usize, harm: usize) -> Layout {
     if frames <= WT_FRAMES {
-        full_layout(frames, interp)
+        full_layout(frames, FrameInterp::Linear)
     } else {
-        lean_layout(frames, harm, interp)
+        lean_layout(frames, harm)
     }
 }
 
 /// Bytes of the pyramid of a table of `frames` frames with `harm` harmonics.
 pub fn sized_bytes(frames: usize, harm: usize) -> usize {
-    let lay = sized_layout(frames.clamp(1, WT_MAX_FRAMES), harm, 0);
+    let lay = sized_layout(frames.clamp(1, WT_MAX_FRAMES), harm);
     lay.total * 2 + lay.count * lay.frames * 4
 }
 
@@ -108,9 +105,22 @@ pub fn cycle_harmonics(cycle: usize) -> usize {
 pub struct SizedTable {
     pub frames: usize,
     pub harm: usize,
-    pub flags: u32,
+    /// The `WT_MORPH_*` that filled it (`WT_MORPH_NONE` when it holds its own frames only).
+    pub morph: u32,
+    /// Frames of the source it was made from.
+    pub real: usize,
     pub data: Vec<i16>,
     pub scale: Vec<f32>,
+}
+
+/// The morph a table of `real` frames takes when `morph` is asked for: none for one frame, a full
+/// table or an unknown mode.
+pub fn effective_morph(morph: u32, real: usize) -> u32 {
+    if morph < WT_MORPHS && real > 1 && real < WT_MAX_FRAMES {
+        morph
+    } else {
+        WT_MORPH_NONE
+    }
 }
 
 /// Harmonics `1..=harm` of one cycle of any length into frame `f` of `spec` (as `analyze_pair`).
@@ -136,52 +146,61 @@ impl SizedTable {
     /// Pyramid of `frames` frames of `cycle` samples each from `pcm`: DC removed, one gain for the
     /// table (its loudest frame, band-limited to 256 harmonics, peaks at 0.95). Cycles of a power
     /// of two up to 2048 samples are transformed as they are; others keep their harmonics up to
-    /// 1023 through a direct transform. `None` when `pcm` holds no whole cycle.
-    pub fn build(pcm: &[f32], frames: usize, cycle: usize, flags: u32) -> Option<Self> {
+    /// 1023 through a direct transform. With a `WT_MORPH_*` other than none, a table of 2 to 255
+    /// frames is filled to `WT_MAX_FRAMES` first. `None` when `pcm` holds no whole cycle.
+    pub fn build(pcm: &[f32], frames: usize, cycle: usize, morph: u32) -> Option<Self> {
         if cycle < 2 {
             return None;
         }
-        let frames = frames.min(pcm.len() / cycle).min(WT_MAX_FRAMES);
-        if frames == 0 {
+        let real = frames.min(pcm.len() / cycle).min(WT_MAX_FRAMES);
+        if real == 0 {
             return None;
         }
+        let morph = effective_morph(morph, real);
+        let frames = if morph == WT_MORPH_NONE { real } else { WT_MAX_FRAMES };
         let pow2 = cycle.is_power_of_two() && (4..=WT_MAX_CYCLE).contains(&cycle);
         let harm = cycle_harmonics(cycle);
-        let lay = sized_layout(frames, harm, flags);
-        let mut data = vec![0_i16; lay.total];
-        let mut scale = vec![0.0_f32; lay.count * frames];
-        let mut spec = Spectra::with_frames(2);
-        spec.harm = harm;
+        let lay = sized_layout(frames, harm);
+        let even = real + real % 2;
+        let mut padded = vec![0.0_f32; even * cycle];
+        padded[..real * cycle].copy_from_slice(&pcm[..real * cycle]);
         let (mut re, mut im) = (vec![0.0_f32; FFT_MAX], vec![0.0_f32; FFT_MAX]);
-        let mut pair = vec![0.0_f32; 2 * cycle];
-        let (cos, sin): (Vec<f64>, Vec<f64>) = if pow2 {
-            (Vec::new(), Vec::new())
+        let mut src = Spectra::with_frames(even);
+        src.harm = harm;
+        if pow2 {
+            for fa in (0..real).step_by(2) {
+                analyze_pair(&padded, cycle, fa, &mut src, &mut re, &mut im);
+            }
         } else {
-            (0..cycle)
+            let (cos, sin): (Vec<f64>, Vec<f64>) = (0..cycle)
                 .map(|k| {
                     let (s, c) = (std::f64::consts::TAU * k as f64 / cycle as f64).sin_cos();
                     (c, s)
                 })
-                .unzip()
+                .unzip();
+            for f in 0..real {
+                dft_frame(&padded[f * cycle..(f + 1) * cycle], harm, &mut src, f, &cos, &sin);
+            }
+        }
+        drop(padded);
+        let spec = if morph == WT_MORPH_NONE {
+            src
+        } else {
+            let mut out = Spectra::with_frames(WT_MAX_FRAMES);
+            morph_fill(&src, real, morph, &mut out);
+            out
         };
+        let mut data = vec![0_i16; lay.total];
+        let mut scale = vec![0.0_f32; lay.count * frames];
         let mut top = 0.0_f32;
         for fa in (0..frames).step_by(2) {
             let nf = (frames - fa).min(2);
-            pair.fill(0.0);
-            pair[..nf * cycle].copy_from_slice(&pcm[fa * cycle..(fa + nf) * cycle]);
-            if pow2 {
-                analyze_pair(&pair, cycle, 0, &mut spec, &mut re, &mut im);
-            } else {
-                for j in 0..2 {
-                    dft_frame(&pair[j * cycle..(j + 1) * cycle], harm, &mut spec, j, &cos, &sin);
-                }
-            }
-            let (p0, p1) = pair_peaks(&spec, 0, &mut re, &mut im);
+            let (p0, p1) = pair_peaks(&spec, fa, &mut re, &mut im);
             top = top.max(p0).max(if nf == 2 { p1 } else { 0.0 });
             for (k, lv) in lay.levels[..lay.count].iter().enumerate() {
                 let n = lv.len;
                 let (r, i) = (&mut re[..n], &mut im[..n]);
-                synth_pair(&spec, Some(comp_table(n)), 0, lv.cap.min(harm), r, i);
+                synth_pair(&spec, Some(comp_table(n)), fa, lv.cap.min(harm), r, i);
                 for (j, x) in [&*r, &*i].into_iter().enumerate().take(nf) {
                     let f = fa + j;
                     let peak = x.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
@@ -204,7 +223,8 @@ impl SizedTable {
         Some(Self {
             frames,
             harm,
-            flags,
+            morph,
+            real,
             data,
             scale,
         })
@@ -214,8 +234,10 @@ impl SizedTable {
 impl WavetableBank {
     /// A silent bank with the layout of a table of `frames` frames and `harm` harmonics; its
     /// content arrives through `sized_data` and `sized_scales`.
-    fn sized_empty(name: &'static str, frames: usize, harm: usize, flags: u32) -> Self {
-        let lay = sized_layout(frames, harm, flags);
+    fn sized_empty(name: &'static str, frames: usize, harm: usize, morph: u32, real: usize) -> Self {
+        let mut lay = sized_layout(frames, harm);
+        lay.morph = morph;
+        lay.real = real;
         Self {
             name,
             data: std::iter::repeat(0_i16).take(lay.total).collect::<Arc<[i16]>>(),
@@ -226,7 +248,8 @@ impl WavetableBank {
 
     /// The bank of a built table.
     pub fn from_sized(name: &'static str, t: &SizedTable) -> Self {
-        let mut bank = Self::sized_empty(name, t.frames.clamp(1, WT_MAX_FRAMES), t.harm, t.flags);
+        let frames = t.frames.clamp(1, WT_MAX_FRAMES);
+        let mut bank = Self::sized_empty(name, frames, t.harm, t.morph, t.real.clamp(1, frames));
         if let Some(d) = Arc::get_mut(&mut bank.data) {
             let n = d.len().min(t.data.len());
             d[..n].copy_from_slice(&t.data[..n]);
@@ -338,12 +361,21 @@ impl Pool {
 
 impl WavetableLibrary {
     /// Starts a table of `frames` frames with `harm` harmonics (`cycle_harmonics`) for user slot
-    /// `slot`; allocates its pyramid. Not for the audio callback. `SIZED_OVER_BUDGET` when an
-    /// engine's sized tables would pass `SIZED_BUDGET` (the slot's current table not counted),
-    /// `SIZED_INVALID` for a frame count of 0 or above `WT_MAX_FRAMES`.
-    pub fn sized_begin(&mut self, slot: usize, frames: usize, harm: usize, flags: u32) -> u32 {
+    /// `slot`, made from `real` frames by `morph`; allocates its pyramid. Not for the audio
+    /// callback. `SIZED_OVER_BUDGET` when an engine's sized tables would pass `SIZED_BUDGET` (the
+    /// slot's current table not counted), `SIZED_INVALID` for a frame count of 0 or above
+    /// `WT_MAX_FRAMES`, or a morph and frame counts `SizedTable::build` does not make.
+    pub fn sized_begin(&mut self, slot: usize, frames: usize, harm: usize, morph: u32, real: usize) -> u32 {
         self.arriving = None;
         if frames == 0 || frames > WT_MAX_FRAMES {
+            return SIZED_INVALID;
+        }
+        let made = if morph == WT_MORPH_NONE {
+            real == frames
+        } else {
+            frames == WT_MAX_FRAMES && effective_morph(morph, real) == morph
+        };
+        if !made {
             return SIZED_INVALID;
         }
         let slot = slot.min(NUM_WT_USER_SLOTS - 1);
@@ -357,7 +389,7 @@ impl WavetableLibrary {
         let name = super::bank_name(NUM_WT_BANKS + slot);
         self.arriving = Some(Box::new(Arriving {
             slot,
-            bank: WavetableBank::sized_empty(name, frames, harm, flags),
+            bank: WavetableBank::sized_empty(name, frames, harm, morph, real),
             scaled: false,
         }));
         SIZED_OK
@@ -409,7 +441,7 @@ impl WavetableLibrary {
 
     /// `sized_begin`, the whole pyramid and `sized_commit` at once.
     pub fn set_user_sized(&mut self, slot: usize, t: &SizedTable) -> u32 {
-        let r = self.sized_begin(slot, t.frames, t.harm, t.flags);
+        let r = self.sized_begin(slot, t.frames, t.harm, t.morph, t.real);
         if r != SIZED_OK {
             return r;
         }
@@ -426,9 +458,24 @@ impl WavetableLibrary {
 
     /// Frames of bank `bank` as it plays now.
     pub fn frames(&self, bank: usize) -> usize {
+        self.with_bank(bank, WT_FRAMES, WavetableBank::frames)
+    }
+
+    /// The `WT_MORPH_*` that filled bank `bank` as it plays now.
+    pub fn morph(&self, bank: usize) -> u32 {
+        self.with_bank(bank, WT_MORPH_NONE, WavetableBank::morph)
+    }
+
+    /// Frames bank `bank` was made from (its own frames before a morph filled it).
+    pub fn real_frames(&self, bank: usize) -> usize {
+        self.with_bank(bank, WT_FRAMES, WavetableBank::real_frames)
+    }
+
+    /// `get` of bank `bank` as it plays now; `none` for a bank an engine's library keeps as spectra.
+    fn with_bank<T>(&self, bank: usize, none: T, get: fn(&WavetableBank) -> T) -> T {
         match self.pool.as_deref() {
-            None => self.bank(bank).frames(),
-            Some(p) => p.sized_for(bank.min(NUM_WT_ALL - 1)).map_or(WT_FRAMES, |b| b.frames()),
+            None => get(self.bank(bank)),
+            Some(p) => p.sized_for(bank.min(NUM_WT_ALL - 1)).map_or(none, get),
         }
     }
 }

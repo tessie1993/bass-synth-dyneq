@@ -5,7 +5,7 @@
 //! and what was left out.
 
 use super::audio::{self, Audio, KEEP_CHANNELS};
-use super::wavetable::{self, Frames, Mode, MAX_FRAMES};
+use super::wavetable::{self, Frames, Mode, MorphSource, MAX_FRAMES};
 use super::{ext_of, is_compressed_refusal, note, num, png, shape, sniff, tuning, Kind, RefKind};
 use crate::preset::batch::{self as preset_batch, base_name, category, MAX_ARCHIVE_BYTES};
 use crate::preset::{group, push_json_str, shape_points, shape_report, survey, zip, MAX_IMPORT_BYTES};
@@ -597,25 +597,24 @@ impl Batch {
                 if right { "right" } else { "left" }
             ));
         }
-        let mut discrete = false;
+        let mut morph = if a.clm.is_some() {
+            MorphSource::Chunk(a.clm_interp)
+        } else {
+            MorphSource::Unstated
+        };
         let mode = match (self.opts.mode, self.override_for(path)) {
             (Mode::Auto, Some(ov)) if a.clm.is_none() => {
                 notes.push(format!(
                     "cycle length from a text file: {}",
                     note::split_label(ov.split)
                 ));
-                if !ov.interp {
-                    notes.push(
-                        "[no interp]: no blending between frames, WT POS plays the nearest frame alone".to_string(),
-                    );
-                    discrete = true;
-                }
+                morph = MorphSource::Text { interp: ov.interp };
                 Mode::Split(ov.split)
             }
             (m, _) => m,
         };
         match wavetable::from_audio(a.channel(right), a.rate, mode, a.clm) {
-            Ok(f) => self.table_output(path, f, notes, dropped, discrete),
+            Ok(f) => self.table_output(path, f, notes, dropped, morph),
             Err(e) => self.failed(path, e.to_string()),
         }
     }
@@ -646,34 +645,36 @@ impl Batch {
             }
         }
         match wavetable::from_single_cycles(&sources) {
-            Ok(f) => self.table_output(path, f, Vec::new(), dropped, false),
+            Ok(f) => self.table_output(path, f, Vec::new(), dropped, MorphSource::Unstated),
             Err(e) => self.failed(path, e.to_string()),
         }
     }
 
-    /// The frames as they are (`count` x `FRAME` samples in buffer 0); `discrete` tables play one
-    /// frame at a time.
+    /// The frames as they are (`count` x `FRAME` samples in buffer 0) and the morph (`WT_MORPH_*`)
+    /// the engine fills the table with when it loads it.
     fn table_output(
         &mut self,
         path: &str,
         f: Frames,
         notes: Vec<String>,
         mut dropped: Vec<String>,
-        discrete: bool,
+        morph_src: MorphSource,
     ) -> Output {
+        let (morph, morph_note) = wavetable::import_morph(morph_src, f.count);
         let mut s = self.head(path, "wavetable");
         let _ = write!(
             s,
-            ",\"osc\":{},\"frames\":{},\"cycle\":{},\"interp\":{},\"mode\":",
+            ",\"osc\":{},\"frames\":{},\"cycle\":{},\"morph\":{},\"mode\":",
             self.opts.osc.min(2),
             f.count,
             wavetable::FRAME,
-            !discrete
+            morph
         );
         push_json_str(&mut s, &f.mode.label());
         let mut all = f.notes.clone();
         all.extend(notes);
-        all.push(wavetable::memory_note(f.count));
+        all.push(morph_note);
+        all.push(wavetable::memory_note(f.count, morph));
         dropped.extend(f.dropped.iter().cloned());
         Self::lists(&mut s, &all, &dropped);
         s.push_str(",\"buf\":0}");
@@ -765,7 +766,7 @@ impl Batch {
 
     fn image(&mut self, path: &str, bytes: &[u8]) -> Output {
         match png::decode(bytes).and_then(|img| wavetable::from_image(&img)) {
-            Ok(f) => self.table_output(path, f, Vec::new(), Vec::new(), false),
+            Ok(f) => self.table_output(path, f, Vec::new(), Vec::new(), MorphSource::Unstated),
             Err(e) => self.failed(path, e.to_string()),
         }
     }
@@ -819,7 +820,7 @@ impl Batch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::audio::tests::wav_bytes;
+    use crate::assets::audio::tests::{wav_bytes, wav_bytes_clm};
     use crate::assets::shape::tests::shp_bytes;
 
     fn cycle(n: usize) -> Vec<f32> {
@@ -865,11 +866,8 @@ mod tests {
         assert_eq!(out[0].bufs[0].len(), long.len());
         assert!(out[1].json.contains("\"root\":53"));
         assert!(out[2].json.contains("\"frames\":4"));
-        assert!(
-            out[2].json.contains("\"cycle\":2048,\"interp\":true"),
-            "{}",
-            out[2].json
-        );
+        assert!(out[2].json.contains("\"cycle\":2048,\"morph\":0"), "{}", out[2].json);
+        assert!(out[2].json.contains("asks for no morph frames"), "{}", out[2].json);
         assert_eq!(out[2].bufs[0].len(), 4 * 2048);
         assert!(!out[2].json.contains("blended"));
         assert!(b.summary_json().starts_with("{\"kept\":4,"));
@@ -891,8 +889,8 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(out[0].json.contains("right channel used"), "{}", out[0].json);
         assert!(out[0].json.contains("\"frames\":8"), "{}", out[0].json);
-        assert!(out[0].json.contains("\"interp\":false"), "{}", out[0].json);
-        assert!(out[0].json.contains("[no interp]: no blending"), "{}", out[0].json);
+        assert!(out[0].json.contains("\"morph\":0"), "{}", out[0].json);
+        assert!(out[0].json.contains("[no interp]: no morph frames"), "{}", out[0].json);
         assert_eq!(out[0].bufs[0].len(), 8 * 2048);
 
         let mut b = Batch::new(Options {
@@ -906,6 +904,61 @@ mod tests {
         let out = drain(&mut b);
         assert_eq!(out.len(), 1);
         assert!(out[0].json.contains("\"frames\":3"), "{}", out[0].json);
+    }
+
+    #[test]
+    fn a_table_takes_the_morph_its_file_or_text_file_names() {
+        let table = cycle(2048).repeat(4);
+        let mut b = Batch::new(Options::default());
+        for (i, text) in [
+            "<!>2048 10000000 wavetable",
+            "<!>2048 30000000 x",
+            "<!>2048 70000000",
+            "<!>2048",
+        ]
+        .iter()
+        .enumerate()
+        {
+            b.add(&format!("t{i}.wav"), wav_bytes_clm(&[&table], 44_100, Some(text), None));
+        }
+        let out = drain(&mut b);
+        assert_eq!(out.len(), 4);
+        assert!(out[0].json.contains("\"morph\":1"), "{}", out[0].json);
+        assert!(
+            out[0].json.contains("played as 256 with the morph frames"),
+            "{}",
+            out[0].json
+        );
+        assert!(out[1].json.contains("\"morph\":2"), "{}", out[1].json);
+        assert!(out[1].json.contains("not established"), "{}", out[1].json);
+        assert!(
+            out[2].json.contains("\"morph\":0") && out[2].json.contains("code 7"),
+            "{}",
+            out[2].json
+        );
+        assert!(
+            out[3].json.contains("\"morph\":0") && out[3].json.contains("names no interpolation"),
+            "{}",
+            out[3].json
+        );
+
+        let mut b = Batch::new(Options {
+            target: Target::Wavetable,
+            osc: 0,
+            mode: Mode::Auto,
+        });
+        b.add("Lead.txt", b"[1000]\n".to_vec());
+        b.add("Lead.wav", wav_bytes(&[&cycle(1000).repeat(8)], 44_100, None, None));
+        b.add("Pad.wav", wav_bytes(&[&cycle(1000).repeat(9)], 44_100, None, None));
+        let out = drain(&mut b);
+        assert_eq!(out.len(), 2);
+        assert!(out[0].json.contains("\"morph\":1"), "{}", out[0].json);
+        assert!(out[0].json.contains("asks for interpolated frames"), "{}", out[0].json);
+        assert!(
+            out[1].json.contains("\"morph\":0") && out[1].json.contains("no morph type"),
+            "{}",
+            out[1].json
+        );
     }
 
     #[test]

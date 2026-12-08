@@ -177,6 +177,15 @@ pub fn note_name(midi: u8) -> String {
     format!("{}{}", NOTE_CLASS[midi as usize % 12], midi as i32 / 12 - 1)
 }
 
+/// Morphs of a wavetable kept at its own frame count, in `wavetable::WT_MORPH_*` order.
+pub const WT_MORPH: [&str; crate::wavetable::WT_MORPHS as usize] = [
+    "No morph frames",
+    "Crossfade",
+    "Spectral",
+    "Spectral, fundamental phase zeroed",
+    "Spectral, all phases zeroed",
+];
+
 /// Fill shapes of the harmonic editor, in `ui_law::HarmonicShape` order.
 pub const HARMONIC_SHAPE: [&str; 6] = ["SAW", "SQUARE", "SINE", "ORGAN", "FORMANT", "RANDOM"];
 
@@ -233,6 +242,7 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_RATE", 1902, &RATE_NAMES),
     list("NOTE_CLASS", 0, &NOTE_CLASS),
     list("HARMONIC_SHAPE", 0, &HARMONIC_SHAPE),
+    list("WT_MORPH", 0, &WT_MORPH),
 ];
 
 #[cfg(test)]

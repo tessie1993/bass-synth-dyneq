@@ -86,7 +86,7 @@ async function _rpiSavePreset(engine, { info, patch, bufs }) {
     if (!pcm || !pcm.length) continue;
     const osc = 'ABC'[w.osc] || '?';
     try {
-      const id = await storeEmbeddedTable(engine, { pcm, frames: w.frames, cycle: w.cycle, sized: true, interp: true, name: `${info.name} · OSC ${osc}` });
+      const id = await storeEmbeddedTable(engine, { pcm, frames: w.frames, cycle: w.cycle, sized: true, name: `${info.name} · OSC ${osc}` });
       refs.push({ osc: w.osc, id });
     } catch (err) {
       unstored.push(w);

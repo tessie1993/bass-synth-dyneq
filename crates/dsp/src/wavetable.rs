@@ -16,14 +16,20 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::{Arc, OnceLock};
 
+mod morph;
+#[cfg(test)]
+mod morph_tests;
 mod sized;
 #[cfg(test)]
 mod sized_tests;
 mod transfer;
 
+pub use morph::{
+    morph_slot, WT_MORPHS, WT_MORPH_CROSSFADE, WT_MORPH_NONE, WT_MORPH_SPECTRAL, WT_MORPH_ZERO_ALL, WT_MORPH_ZERO_FUND,
+};
 pub use sized::{
-    cycle_harmonics, sized_bytes, SizedTable, SIZED_BUDGET, SIZED_INVALID, SIZED_OK, SIZED_OVER_BUDGET,
-    WT_FLAG_DISCRETE, WT_MAX_CYCLE, WT_MAX_FRAMES,
+    cycle_harmonics, effective_morph, sized_bytes, SizedTable, SIZED_BUDGET, SIZED_INVALID, SIZED_OK,
+    SIZED_OVER_BUDGET, WT_MAX_CYCLE, WT_MAX_FRAMES,
 };
 pub use transfer::{transfer_accepted, transfer_reason, view_frames, TransferPlan, TRANSFER_DONE, VIEW_MAX};
 
@@ -83,6 +89,9 @@ const LANE_BASE: usize = 1 << 20;
 const POOL_SLOTS: usize = NUM_WT_LANES + 1;
 /// Seconds an oscillator crossfades from its previous bank once the new pyramid is complete.
 const XFADE_S: f32 = 0.02;
+/// Seconds an oscillator takes to move between stepped and smooth frame reads when its WT POS
+/// smoothing is switched under a note.
+pub const WT_SMOOTH_S: f32 = 0.02;
 /// Build work, in `synth_cost` units, granted per second of audio: one 4096-point pair (an
 /// estimated 100 us in wasm) per 128 samples at 48 kHz.
 const BUILD_RATE: f64 = 24_576_000.0;
@@ -119,12 +128,11 @@ impl Level {
 /// How a read between two frames weighs them.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum FrameInterp {
-    /// Catmull-Rom over four frames: the 16-frame banks.
+    /// Catmull-Rom over four frames: the 16-frame banks, whose morph is part of the bank.
     Cubic,
-    /// Crossfade of the two neighbouring frames: tables kept at their own frame count.
+    /// Tables kept at their own frame count: the nearest frame alone, or with the oscillator's
+    /// smoothing on, a crossfade of the two neighbouring frames.
     Linear,
-    /// The nearest frame alone (a table imported with `[no interp]`).
-    Nearest,
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +146,9 @@ struct Layout {
     frames: usize,
     total: usize,
     interp: FrameInterp,
+    /// `WT_MORPH_*` that filled the table, and the frames it was filled from.
+    morph: u32,
+    real: usize,
 }
 
 /// Three levels per octave, each at least `LEVEL_OVERSAMPLE` samples per cycle of its top harmonic
@@ -171,6 +182,8 @@ fn full_layout(frames: usize, interp: FrameInterp) -> Layout {
         frames,
         total: off,
         interp,
+        morph: WT_MORPH_NONE,
+        real: frames,
     }
 }
 
@@ -571,6 +584,16 @@ impl WavetableBank {
         self.lay.interp
     }
 
+    /// The `WT_MORPH_*` that filled the table.
+    pub fn morph(&self) -> u32 {
+        self.lay.morph
+    }
+
+    /// Frames the table was made from: its own frames, or those a morph filled it from.
+    pub fn real_frames(&self) -> usize {
+        self.lay.real
+    }
+
     fn level_bytes(&self) -> usize {
         self.data.len() * std::mem::size_of::<i16>() + self.scale.len() * std::mem::size_of::<f32>()
     }
@@ -578,14 +601,23 @@ impl WavetableBank {
     /// Levels and frames for a read at frame position `wt_pos` in [0, 1] and phase increment `inc`
     /// (cycles per sample, after every pitch modulation). No level it names holds a harmonic that
     /// `inc` would put above Nyquist; from half a cycle per sample up the read is silent.
+    /// A table kept at its own frame count steps from frame to frame (the nearest one sounds).
     #[inline(always)]
     pub fn cursor(&self, wt_pos: f32, inc: f32) -> WtCursor {
-        self.cursor_scaled(wt_pos, inc, 1.0)
+        self.cursor_scaled(wt_pos, inc, 1.0, 0.0)
     }
 
-    /// `cursor`, with the read scaled by `gain`.
+    /// `cursor` with WT POS smoothing `smooth` in [0, 1]: at 1 a table kept at its own frame count
+    /// crossfades the two frames around `wt_pos`, at 0 it steps; between, the weights move from one
+    /// to the other. The 16-frame banks read the same at any `smooth`.
     #[inline(always)]
-    fn cursor_scaled(&self, wt_pos: f32, inc: f32, gain: f32) -> WtCursor {
+    pub fn cursor_smooth(&self, wt_pos: f32, inc: f32, smooth: f32) -> WtCursor {
+        self.cursor_scaled(wt_pos, inc, 1.0, smooth)
+    }
+
+    /// `cursor_smooth`, with the read scaled by `gain`.
+    #[inline(always)]
+    fn cursor_scaled(&self, wt_pos: f32, inc: f32, gain: f32, smooth: f32) -> WtCursor {
         let lay = &self.lay;
         let levels = &lay.levels;
         let mut cur = WtCursor::SILENT;
@@ -635,11 +667,16 @@ impl WavetableBank {
                 } else {
                     (f, t)
                 };
+                let near = if t >= 0.5 { 1.0 } else { 0.0 };
+                let tw = if smooth >= 1.0 {
+                    t
+                } else if smooth > 0.0 {
+                    near + smooth * (t - near)
+                } else {
+                    near
+                };
                 cur.frame = [f, f, (f + 1).min(frames - 1), f];
-                fw = [0.0, 1.0 - t, t, 0.0];
-            }
-            FrameInterp::Nearest => {
-                cur.frame = [(fp.round() as usize).min(frames - 1); 4];
+                fw = [0.0, 1.0 - tw, tw, 0.0];
             }
         }
         for (l, &kl) in [k, k1].iter().enumerate() {
@@ -744,13 +781,19 @@ impl<'a> WtView<'a> {
     /// `WavetableBank::cursor` for every bank in view.
     #[inline(always)]
     pub fn cursor(&self, wt_pos: f32, inc: f32) -> WtViewCursor {
+        self.cursor_smooth(wt_pos, inc, 0.0)
+    }
+
+    /// `WavetableBank::cursor_smooth` for every bank in view.
+    #[inline(always)]
+    pub fn cursor_smooth(&self, wt_pos: f32, inc: f32, smooth: f32) -> WtViewCursor {
         WtViewCursor {
             a: match self.a {
-                Some(bank) if self.wb < 1.0 => bank.cursor_scaled(wt_pos, inc, 1.0 - self.wb),
+                Some(bank) if self.wb < 1.0 => bank.cursor_scaled(wt_pos, inc, 1.0 - self.wb, smooth),
                 _ => WtCursor::SILENT,
             },
             b: match self.b {
-                Some(bank) if self.wb > 0.0 => bank.cursor_scaled(wt_pos, inc, self.wb),
+                Some(bank) if self.wb > 0.0 => bank.cursor_scaled(wt_pos, inc, self.wb, smooth),
                 _ => WtCursor::SILENT,
             },
         }

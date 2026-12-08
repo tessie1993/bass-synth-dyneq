@@ -5,7 +5,8 @@
 //! against the transfer it expects and refuses, freeing the arriving table, anything out of
 //! sequence, of the wrong length or incomplete. A message is a 16-byte header (kind, transfer id,
 //! sequence number, item count; little-endian u32) and its items:
-//! - begin: slot, frames, harmonics, flags, scale count (5 x u32); the count is the table's samples
+//! - begin: slot, frames, harmonics, morph, real frames, scale count (6 x u32); the count is the
+//!   table's samples
 //! - data: `count` samples (i16), at most `TRANSFER_SLICE`, in order
 //! - scales: `count` step values (f32)
 //! - commit: nothing
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// Samples per data message: one worklet-side copy of at most 256 KiB per message.
 pub const TRANSFER_SLICE: usize = 131_072;
 const HEADER: usize = 16;
-const BEGIN_ITEMS: usize = 5;
+const BEGIN_ITEMS: usize = 6;
 /// Longest message: a full data slice.
 pub const TRANSFER_MAX_MSG: usize = HEADER + 2 * TRANSFER_SLICE;
 
@@ -107,6 +108,16 @@ impl TransferPlan {
         self.table.frames
     }
 
+    /// The `WT_MORPH_*` that filled the table.
+    pub fn morph(&self) -> u32 {
+        self.table.morph
+    }
+
+    /// Frames of the source the table was made from.
+    pub fn real(&self) -> usize {
+        self.table.real
+    }
+
     /// The next message into `out`; false when there is none to send (finished, failed, or the
     /// answer to the last one has not come yet).
     pub fn next(&mut self, out: &mut Vec<u8>) -> bool {
@@ -117,7 +128,14 @@ impl TransferPlan {
         match self.stage {
             Stage::Begin => {
                 header(K_BEGIN, self.id, self.seq, t.data.len(), out);
-                for v in [self.slot, t.frames as u32, t.harm as u32, t.flags, t.scale.len() as u32] {
+                for v in [
+                    self.slot,
+                    t.frames as u32,
+                    t.harm as u32,
+                    t.morph,
+                    t.real as u32,
+                    t.scale.len() as u32,
+                ] {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
             }
@@ -228,12 +246,12 @@ impl WavetableLibrary {
             }
             let v: [usize; BEGIN_ITEMS] = core::array::from_fn(|i| u32_at(body, 4 * i) as usize);
             self.rx = None;
-            match self.sized_begin(v[0], v[1], v[2], v[3] as u32) {
+            match self.sized_begin(v[0], v[1], v[2], v[3] as u32, v[4]) {
                 SIZED_OK => {}
                 SIZED_OVER_BUDGET => return TRANSFER_OVER_BUDGET,
                 _ => return TRANSFER_INVALID,
             }
-            if self.sized_len() != count || self.arriving.as_ref().map_or(0, |a| a.scale_len()) != v[4] {
+            if self.sized_len() != count || self.arriving.as_ref().map_or(0, |a| a.scale_len()) != v[5] {
                 return TRANSFER_INVALID;
             }
             self.rx = Some(Rx {
@@ -241,7 +259,7 @@ impl WavetableLibrary {
                 seq: 1,
                 written: 0,
                 total: count,
-                scales: v[4],
+                scales: v[5],
                 scaled: false,
             });
             return TRANSFER_ACCEPTED;
@@ -496,6 +514,47 @@ mod tests {
         plan.ack(TRANSFER_OVER_BUDGET);
         assert!(!plan.next(&mut buf));
         assert_eq!(plan.result(), TRANSFER_OVER_BUDGET);
+    }
+
+    #[test]
+    fn a_morph_and_the_real_frame_count_travel_in_the_plan_and_a_begin_that_contradicts_them_is_refused() {
+        use super::super::{WT_MORPH_NONE, WT_MORPH_SPECTRAL};
+        let pcm: Vec<f32> = (0..5 * 2048)
+            .map(|i| ((i / 2048 + 1) as f32 * TAU * (i % 2048) as f32 / 2048.0).sin())
+            .collect();
+        let build = || SizedTable::build(&pcm, 5, 2048, WT_MORPH_SPECTRAL).unwrap();
+        let plan = TransferPlan::new(build(), 1);
+        assert_eq!((plan.frames(), plan.morph(), plan.real()), (256, WT_MORPH_SPECTRAL, 5));
+        let msgs = messages(build(), 1);
+        let mut lib = WavetableLibrary::for_engine();
+        for m in &msgs {
+            assert!(transfer_accepted(send(&mut lib, m)));
+        }
+        let bank = NUM_WT_BANKS + 1;
+        assert_eq!(
+            (lib.frames(bank), lib.morph(bank), lib.real_frames(bank)),
+            (256, WT_MORPH_SPECTRAL, 5)
+        );
+        let mut direct = WavetableLibrary::new();
+        assert_eq!(direct.set_user_sized(1, &build()), SIZED_OK);
+        let mut plain = WavetableLibrary::new();
+        for m in &msgs {
+            send(&mut plain, m);
+        }
+        let (a, b) = (direct.bank(bank), plain.bank(bank));
+        assert_eq!((b.morph(), b.real_frames()), (WT_MORPH_SPECTRAL, 5));
+        let (ca, cb) = (a.cursor(0.37, 0.003), b.cursor(0.37, 0.003));
+        for i in 0..64 {
+            let ph = i as f32 / 64.0;
+            assert_eq!(a.read(&ca, ph).to_bits(), b.read(&cb, ph).to_bits());
+        }
+        for (at, v) in [(HEADER + 12, WT_MORPH_NONE), (HEADER + 16, 1), (HEADER + 12, 99)] {
+            let mut begin = msgs[0].clone();
+            begin[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            let mut lib = WavetableLibrary::for_engine();
+            assert_eq!(send(&mut lib, &begin), TRANSFER_INVALID, "begin item at {at} = {v}");
+            assert_eq!(lib.sized_len(), 0);
+        }
     }
 
     #[test]
