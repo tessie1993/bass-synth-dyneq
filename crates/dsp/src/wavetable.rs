@@ -19,11 +19,13 @@ use std::sync::{Arc, OnceLock};
 mod sized;
 #[cfg(test)]
 mod sized_tests;
+mod transfer;
 
 pub use sized::{
     cycle_harmonics, sized_bytes, SizedTable, SIZED_BUDGET, SIZED_INVALID, SIZED_OK, SIZED_OVER_BUDGET,
     WT_FLAG_DISCRETE, WT_MAX_CYCLE, WT_MAX_FRAMES,
 };
+pub use transfer::{transfer_accepted, transfer_reason, view_frames, TransferPlan, TRANSFER_DONE, VIEW_MAX};
 
 /// Samples per frame of a table passed to `from_table` / `set_user_slot`.
 pub const WT_SIZE: usize = 1024;
@@ -1141,6 +1143,9 @@ pub struct WavetableLibrary {
     pool: Option<Box<Pool>>,
     /// A sized table being handed over (`sized_begin` .. `sized_commit`).
     arriving: Option<Box<sized::Arriving>>,
+    /// Reassembly of a table arriving in messages (`transfer_buf`, `transfer_apply`).
+    rx: Option<transfer::Rx>,
+    msg: Vec<u8>,
 }
 
 impl WavetableLibrary {
@@ -1157,6 +1162,8 @@ impl WavetableLibrary {
             scratch: WtScratch::new(),
             pool: None,
             arriving: None,
+            rx: None,
+            msg: Vec::new(),
         }
     }
 
@@ -1170,6 +1177,8 @@ impl WavetableLibrary {
             scratch: WtScratch::new(),
             pool: Some(Box::new(Pool::new())),
             arriving: None,
+            rx: None,
+            msg: Vec::new(),
         }
     }
 

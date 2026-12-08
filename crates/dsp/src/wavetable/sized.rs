@@ -250,6 +250,12 @@ pub(super) struct Arriving {
     scaled: bool,
 }
 
+impl Arriving {
+    pub(super) fn scale_len(&self) -> usize {
+        self.bank.scale.len()
+    }
+}
+
 impl Pool {
     /// The bank of pool index `s`: a pool slot, or past `POOL_SLOTS` a sized table.
     pub(super) fn slot_bank(&self, slot: Option<usize>) -> Option<&WavetableBank> {
