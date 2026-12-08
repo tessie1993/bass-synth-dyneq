@@ -6248,8 +6248,8 @@ mod tests {
         assert!(pluck(1.0) < 1e-3, "LEGATO on: overlapping notes do not retrigger");
         assert_eq!(
             BassSynthEngine::new(48_000.0).get_param(19),
-            1.0,
-            "PORTA ALWAYS defaults on"
+            reference_init().get_param(19),
+            "PORTA ALWAYS boots as Init has it"
         );
 
         let zero_crossings = |always: f32| {

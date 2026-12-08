@@ -213,7 +213,7 @@ mod tests {
     /// Velocity into filter 1 cutoff through a matrix row, so the source's value is audible.
     fn velo_patch(e: &mut BassSynthEngine, src: crate::modulation::ModSource) {
         e.set_param(crate::param_ids::param::VELO_AMP, 0.0);
-        e.mod_slots[0] = crate::modulation::ModSlot::to(src, crate::param_ids::param::OSC_A_FINE, 1.0, false);
+        e.mod_slots[0] = crate::modulation::ModSlot::to(src, crate::param_ids::param::OSC_A_FINE, 0.5, false);
     }
 
     #[test]
