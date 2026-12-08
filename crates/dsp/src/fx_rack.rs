@@ -316,18 +316,13 @@ impl BassSynthEngine {
         }
     }
 
-    /// Replaces the copies with the ones `lines` hold (`SlotRack::to_lines`), unless they are already those.
-    pub fn fx_load_copies(&mut self, lines: &[String]) {
-        if self.fx.slots.to_lines() == lines {
+    /// Replaces the copies with the ones `data` holds (`SlotRack::to_floats`), unless they are already those.
+    pub fn fx_load_copies(&mut self, data: &[f32]) {
+        if self.fx.slots.to_floats() == data {
             return;
         }
-        self.fx.slots.clear();
         let sr = self.sample_rate;
-        for l in lines {
-            if let Some((_, v)) = l.split_once('=') {
-                self.fx.slots.push_line(v, sr);
-            }
-        }
+        self.fx.slots.load_floats(data, sr);
     }
 
     /// Whether the matrix or a sidechain drives module `kind` (its rack params belong to that instance).

@@ -27,8 +27,8 @@ pub fn param_ids() -> &'static [u32] {
 pub struct Snapshot {
     params: Vec<f32>,
     graphs: Option<Vec<Vec<f32>>>,
-    /// FX copies as patch lines; kept in memory only (a stored blob restores without them).
-    fx_copies: Option<Vec<String>>,
+    /// FX copies (`SlotRack::to_floats`).
+    fx_copies: Vec<f32>,
 }
 
 impl Snapshot {
@@ -49,7 +49,7 @@ impl Snapshot {
         Self {
             params,
             graphs,
-            fx_copies: Some(engine.fx.slots.to_lines()),
+            fx_copies: engine.fx.slots.to_floats(),
         }
     }
 
@@ -59,9 +59,7 @@ impl Snapshot {
                 engine.set_param(id, v);
             }
         }
-        if let Some(lines) = &self.fx_copies {
-            engine.fx_load_copies(lines);
-        }
+        engine.fx_load_copies(&self.fx_copies);
         let Some(graphs) = &self.graphs else { return };
         for (k, blob) in graphs.iter().enumerate() {
             match k.checked_sub(NUM_LFOS) {
@@ -78,6 +76,7 @@ impl Snapshot {
             out.push(g.len() as f32);
             out.extend_from_slice(g);
         }
+        out.extend_from_slice(&self.fx_copies);
     }
 
     fn read(src: &mut &[f32]) -> Option<Self> {
@@ -93,10 +92,11 @@ impl Snapshot {
         } else {
             None
         };
+        let fx_copies = crate::fx::slots::SlotRack::read_floats(src)?;
         Some(Self {
             params,
             graphs,
-            fx_copies: None,
+            fx_copies,
         })
     }
 }

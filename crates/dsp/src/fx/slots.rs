@@ -336,6 +336,62 @@ impl SlotRack {
         true
     }
 
+    /// The copies as numbers: their count, then per copy kind, bus, anchor and the values of `kind_ids`.
+    pub fn to_floats(&self) -> Vec<f32> {
+        let mut out = vec![self.copies.len() as f32];
+        for c in &self.copies {
+            out.extend([c.kind as f32, c.bus as f32, c.after as f32]);
+            out.extend(kind_ids(c.kind).map(|id| c.params.get_id(id).unwrap_or(0.0)));
+        }
+        out
+    }
+
+    /// Takes one `to_floats` run off the front of `src`; None when it does not parse.
+    pub fn read_floats(src: &mut &[f32]) -> Option<Vec<f32>> {
+        let all = *src;
+        let n = *all.first()?;
+        if !(0.0..=MAX_COPIES as f32).contains(&n) || n.fract() != 0.0 {
+            return None;
+        }
+        let mut at = 1;
+        for _ in 0..n as usize {
+            let kind = *all.get(at)?;
+            if !(0.0..FX_MODULES as f32).contains(&kind) || !copyable(kind as u8) {
+                return None;
+            }
+            at += 3 + kind_ids(kind as u8).count();
+        }
+        let out = all.get(..at)?.to_vec();
+        *src = &all[at..];
+        Some(out)
+    }
+
+    /// Replaces the copies with the ones a `to_floats` run holds.
+    pub fn load_floats(&mut self, data: &[f32], sr: f32) {
+        self.copies.clear();
+        let mut src = data.get(1..).unwrap_or(&[]);
+        for _ in 0..data.first().copied().unwrap_or(0.0) as usize {
+            let [kind, bus, after] = match src {
+                [k, b, a, ..] => [
+                    *k as u8,
+                    *b as u8,
+                    if (*a as usize) < FX_MODULES { *a as u8 } else { HEAD },
+                ],
+                _ => return,
+            };
+            src = &src[3..];
+            let mut q = default_params(kind);
+            for id in kind_ids(kind) {
+                let Some((&v, rest)) = src.split_first() else { return };
+                q.set_id(id, v);
+                src = rest;
+            }
+            if copyable(kind) && self.copies.len() < MAX_COPIES {
+                self.copies.push(new_copy(kind, bus.min(2), after, q, sr));
+            }
+        }
+    }
+
     /// Rebuilds every copy's DSP state for `sr`. Allocates.
     pub fn set_sample_rate(&mut self, sr: f32) {
         for c in &mut self.copies {
@@ -886,6 +942,25 @@ mod tests {
 
     fn src_without_copies() -> String {
         BassSynthEngine::new(SR).export_patch()
+    }
+
+    #[test]
+    fn copies_round_trip_through_numbers() {
+        let mut e = eng();
+        e.fx_slot_add(M_DELAY as usize, 0);
+        e.fx_slot_duplicate(0, 0);
+        e.fx_slot_add(M_REVERB as usize, 1);
+        e.fx_slot_add(M_REVERB as usize, 1);
+        e.fx_slot_move(1, 1, 0);
+        let data = e.fx.slots.to_floats();
+        let mut src = &data[..];
+        assert_eq!(SlotRack::read_floats(&mut src).as_deref(), Some(&data[..]));
+        assert!(src.is_empty());
+        let mut f = eng();
+        f.fx_load_copies(&data);
+        assert_eq!(f.fx.slots.to_lines(), e.fx.slots.to_lines());
+        assert!(SlotRack::read_floats(&mut &data[..data.len() - 1]).is_none());
+        assert!(SlotRack::read_floats(&mut &[99.0][..]).is_none());
     }
 
     #[test]
