@@ -8,6 +8,7 @@ import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
+const _AE_USER_WT_KEY = 'bass-synth-user-wt-v1';
 const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
 // Engine op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
 export const LFO_OP = engineIds('LFO_OP');
@@ -983,8 +984,8 @@ export class BassSynthAudioEngine {
     return this._fmtJob.ex.formats_import_add(this._fmtJob.job);
   }
 
-  // Next imported item: { info, patch, bufs, tables } or null when the queue is empty.
-  // tables: storage text of the embedded wavetables ('' without any), read back by applyWavetableText.
+  // Next imported item: { info, patch, bufs } or null when the queue is empty. Embedded tables in info.wavetables
+  // ({ osc, buf, frames, cycle }) keep their own frame count.
   presetImportNext() {
     const { ex, job } = this._fmt();
     if (!ex.formats_import_next(job)) return null;
@@ -993,8 +994,7 @@ export class BassSynthAudioEngine {
     const used = [...(info.wavetables || []), ...(info.samples || [])].map((x) => x.buf);
     const bufs = [];
     for (const i of used) bufs[i] = this._fmtBuf(i);
-    const tables = new TextDecoder().decode(this._fmtBytes(ex.formats_job_out_ptr(job), ex.formats_job_out_len(job)));
-    return { info, patch, bufs, tables };
+    return { info, patch, bufs };
   }
 
   // Ends the run: { kept, lines } where lines say what was skipped.
@@ -1004,14 +1004,11 @@ export class BassSynthAudioEngine {
     return JSON.parse(this._fmtText());
   }
 
-  // Stored wavetable text of an imported preset -> the oscillators' content wavetables; returns how many loaded.
+  // Stored wavetable text of an older import (kept in browser storage) -> the oscillators' content wavetables;
+  // returns how many loaded.
   applyWavetableText(text) {
-    const { ex, job } = this._fmt();
-    this._fmtInput(new TextEncoder().encode(String(text || '')));
-    const n = ex.formats_tables_unpack(job);
-    const oscs = this._fmtBytes(ex.formats_job_text_ptr(job), ex.formats_job_text_len(job));
     let loaded = 0;
-    for (let i = 0; i < n; i++) if (this.setContentWavetable(oscs[i], this._fmtBuf(i))) loaded++;
+    for (const t of this.unpackWavetableText(text)) if (this.setContentWavetable(t.osc, t.pcm)) loaded++;
     return loaded;
   }
 
@@ -1360,7 +1357,7 @@ export class BassSynthAudioEngine {
   // Frames x cycle samples (a table kept at its own frame count, up to 256) into the content wavetable
   // slot of oscillator `osc`: the pyramid is built on this page's instance, then sent to the worklet a
   // slice at a time; the oscillator crossfades to it once it is whole. discrete: frames play one at a time.
-  // Resolves with { ok, frames } or { ok: false, reason }.
+  // Resolves with { ok, frames } or { ok: false, reason, budget } (budget: the engine's table memory refused it).
   // Loads run one after another: the engine takes one arriving table at a time.
   setSizedWavetable(osc, pcm, frames, cycle, discrete = false) {
     const run = () => this._sizedTable(1 + Math.min(2, osc >>> 0), pcm, frames, cycle, discrete).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
@@ -1385,7 +1382,7 @@ export class BassSynthAudioEngine {
     const q = { ask: true, quiet: true };
     const begin = await this._call([_aeCall('engine_wt_sized_begin', [slot, built, harm, discrete ? 1 : 0])], q);
     if (begin[0] === 0) {
-      return { ok: false, reason: "Not loaded: imported wavetables already fill the engine's 16 MB for them (a 256-frame table takes 5 MB); load a smaller table or replace one an oscillator holds" };
+      return { ok: false, budget: true, reason: "Not loaded: imported wavetables already fill the engine's 16 MB for them (a 256-frame table takes 5 MB); load a smaller table or replace one an oscillator holds" };
     }
     if (begin[0] !== 1) return { ok: false, reason: 'The engine refused the table' };
     // Bounded slices, each its own message, so blocks keep running while the table arrives
@@ -1430,19 +1427,23 @@ export class BassSynthAudioEngine {
       { to: 'ext', data: Float32Array.from(harmA).subarray(0, H) },
       { to: 'ext', data: Float32Array.from(harmB).subarray(0, H), at: H },
     ];
-    try {
-      localStorage.setItem('bass-synth-user-wt-v1', JSON.stringify({ a: Array.from(harmA), b: Array.from(harmB) }));
-    } catch (_) {}
+    const kept = { a: Array.from(harmA), b: Array.from(harmB) };
+    if (this._deviceStore) this._deviceStore.harmonics.write(kept);
+    else {
+      try {
+        localStorage.setItem(_AE_USER_WT_KEY, JSON.stringify(kept));
+      } catch (_) {}
+    }
     const r = await this._call([_aeCall('engine_wavetable_additive', [H], { put, out: 'ext' })], { ask: true, quiet: true });
     this.setUserWavetable(r[0].data);
   }
 
   getUserWavetableHarmonics() {
+    let d = null;
     try {
-      const d = JSON.parse(localStorage.getItem('bass-synth-user-wt-v1') || 'null');
-      if (d && Array.isArray(d.a) && Array.isArray(d.b)) return d;
+      d = this._deviceStore ? this._deviceStore.harmonics.value : JSON.parse(localStorage.getItem(_AE_USER_WT_KEY) || 'null');
     } catch (_) {}
-    return null;
+    return d && Array.isArray(d.a) && Array.isArray(d.b) ? d : null;
   }
 
   // MIDI (crates/dsp/src/midi_map.rs): the engine decodes messages and owns the CC map, MIDI learn and the
@@ -1594,15 +1595,27 @@ export class BassSynthAudioEngine {
     await this._loadPatchFile(text);
   }
 
-  // User presets: the list is read and edited by crates/formats (user_presets.rs); only its text is stored here.
+  // User presets: the list is read and edited by crates/formats (user_presets.rs); only its text is stored here,
+  // on device storage once a store is attached (device-store.js), else in browser storage.
+  // store: { presets: { text, write(text) -> Promise<bool> }, harmonics: { value, write(value) } }
+  attachDeviceStore(store) {
+    this._deviceStore = store;
+    this._emit('preset', this._presetIndex);
+  }
+
+  _userPresetText() {
+    if (this._deviceStore) return this._deviceStore.presets.text;
+    try {
+      return globalThis.localStorage.getItem(_AE_USER_PRESET_KEY);
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Opens the stored list in the formats job and returns its text.
   _openUserPresets() {
-    let raw = null;
-    try {
-      raw = globalThis.localStorage.getItem(_AE_USER_PRESET_KEY);
-    } catch (_) {}
     const { ex, job } = this._fmt();
-    this._fmtInput(_aeBytes(raw));
+    this._fmtInput(_aeBytes(this._userPresetText()));
     ex.formats_user_presets_open(job);
     return this._fmtOut();
   }
@@ -1612,9 +1625,12 @@ export class BassSynthAudioEngine {
     return _aeText(this._fmtBytes(ex.formats_job_out_ptr(job), ex.formats_job_out_len(job)));
   }
 
-  _storeUserPresets() {
+  // The open list as it now is -> storage; resolves false when it could not be kept.
+  async _storeUserPresets() {
+    const text = this._fmtOut();
+    if (this._deviceStore) return this._deviceStore.presets.write(text);
     try {
-      globalThis.localStorage.setItem(_AE_USER_PRESET_KEY, this._fmtOut());
+      globalThis.localStorage.setItem(_AE_USER_PRESET_KEY, text);
       return true;
     } catch (_) {
       return false;
@@ -1632,8 +1648,10 @@ export class BassSynthAudioEngine {
     this._fmtPath(`${name || ''}\n${category || ''}`);
     this._fmtInput(_aeBytes(patch));
     const { ex, job } = this._fmtJob;
-    if (!ex.formats_user_presets_put(job) || !this._storeUserPresets()) return false;
-    this._userPresetName = this._fmtText();
+    if (!ex.formats_user_presets_put(job)) return false;
+    const stored = this._fmtText();
+    if (!(await this._storeUserPresets())) return false;
+    this._userPresetName = stored;
     this._emit('preset', this._presetIndex);
     return true;
   }
@@ -1648,14 +1666,125 @@ export class BassSynthAudioEngine {
     return true;
   }
 
-  deleteUserPreset(name) {
+  // Resolves true once the list without the preset is kept.
+  async deleteUserPreset(name) {
     this._openUserPresets();
     this._fmtPath(name);
     const { ex, job } = this._fmtJob;
-    if (!ex.formats_user_presets_remove(job) || !this._storeUserPresets()) return false;
+    if (!ex.formats_user_presets_remove(job) || !(await this._storeUserPresets())) return false;
     if (this._userPresetName === name) this._userPresetName = null;
     this._emit('preset', this._presetIndex);
     return true;
+  }
+
+  // Ids of the stored tables only the deleted patch `gone` played: no listed preset and not the sound playing now.
+  async orphanTables(gone) {
+    const now = await this.getPatchText();
+    this._openUserPresets();
+    const { ex, job } = this._fmtJob;
+    this._fmtInput(_aeBytes(`${gone}\0${now}`));
+    ex.formats_user_presets_orphans(job);
+    return JSON.parse(this._fmtText());
+  }
+
+  // The browser-storage list put into the device list (crates/formats device_store.rs); returns the merged text.
+  mergeUserPresets(deviceText, localText) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(deviceText));
+    ex.formats_user_presets_open(job);
+    this._fmtInput(_aeBytes(localText));
+    ex.formats_user_presets_merge(job);
+    return this._fmtOut();
+  }
+
+  // Whether text read back from the device holds exactly the list `written`.
+  sameUserPresets(written, readBack) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(written));
+    ex.formats_user_presets_open(job);
+    this._fmtInput(_aeBytes(readBack));
+    return !!ex.formats_user_presets_same(job);
+  }
+
+  // List text with preset `name` replaced by `patch` (other fields kept).
+  replaceUserPresetPatch(listText, name, patch) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(listText));
+    ex.formats_user_presets_open(job);
+    const hit = JSON.parse(this._fmtOut()).find((p) => p.name === name);
+    if (!hit) return listText;
+    this._fmtPath(`${name}\n${hit.category || ''}`);
+    this._fmtInput(_aeBytes(patch));
+    ex.formats_user_presets_put(job);
+    return this._fmtOut();
+  }
+
+  // Steps of the move out of browser storage for a store at `found` with the entries `local` (device_store.rs STEP_*).
+  storeSteps(found, local) {
+    const ex = this._fmt().ex;
+    return { steps: ex.formats_store_steps(found >>> 0, local >>> 0), version: ex.formats_store_version() };
+  }
+
+  // Stored tables (crates/formats/src/device_store.rs). Content key of a table ('' for a shape no table has).
+  tableKey(pcm, frames, cycle, sized) {
+    const { ex, job } = this._fmt();
+    const ptr = ex.formats_job_buf_reserve(job, 0, pcm.length);
+    if (!ptr) return '';
+    new Float32Array(ex.memory.buffer, ptr, pcm.length).set(pcm);
+    return ex.formats_table_key(job, frames >>> 0, cycle >>> 0, sized ? 1 : 0) ? this._fmtText() : '';
+  }
+
+  // [{ osc, id }]: the stored tables patch text or a patch file plays.
+  tableRefs(text) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(text));
+    ex.formats_table_refs(job);
+    return JSON.parse(this._fmtText());
+  }
+
+  // Patch text or a patch file playing the stored tables refs [{ osc, id }]; null for other text.
+  relinkTables(text, refs) {
+    const { ex, job } = this._fmt();
+    this._fmtPath(refs.map((r) => `${r.osc | 0}=${r.id >>> 0}`).join('\n'));
+    this._fmtInput(_aeBytes(text));
+    return ex.formats_table_relink(job) ? this._fmtOut() : null;
+  }
+
+  // A patch file carrying tables [{ osc, frames, cycle, sized, interp, name, pcm }]; null when it is not one.
+  bundleTables(text, tables) {
+    const { ex, job } = this._fmt();
+    const meta = [];
+    tables.slice(0, 3).forEach((t, i) => {
+      const ptr = ex.formats_job_buf_reserve(job, i, t.pcm.length);
+      if (!ptr) return;
+      new Float32Array(ex.memory.buffer, ptr, t.pcm.length).set(t.pcm);
+      const name = String(t.name || '').replace(/[\r\n]+/g, ' ');
+      meta[i] = [t.osc | 0, t.frames | 0, t.cycle | 0, t.sized ? 1 : 0, t.interp === false ? 0 : 1, name].join(',');
+    });
+    this._fmtPath(meta.map((m) => m || '').join('\n'));
+    this._fmtInput(_aeBytes(text));
+    return ex.formats_bundle_write(job) ? this._fmtOut() : null;
+  }
+
+  // A patch file -> { text: the file without its tables, tables: [{ osc, frames, cycle, sized, interp, name, pcm }], skipped }.
+  splitBundle(text) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(text));
+    const n = ex.formats_bundle_split(job);
+    const meta = JSON.parse(this._fmtText());
+    const tables = meta.tables.slice(0, n).map((t, i) => ({ ...t, pcm: this._fmtBuf(i) }));
+    return { text: this._fmtOut(), tables, skipped: meta.skipped | 0 };
+  }
+
+  // Stored wavetable text of an older import -> [{ osc, pcm }] (16 x 1024 tables).
+  unpackWavetableText(text) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(new TextEncoder().encode(String(text || '')));
+    const n = ex.formats_tables_unpack(job);
+    const oscs = this._fmtBytes(ex.formats_job_text_ptr(job), ex.formats_job_text_len(job));
+    const out = [];
+    for (let i = 0; i < n; i++) out.push({ osc: oscs[i], pcm: this._fmtBuf(i) });
+    return out;
   }
 
   getUserPresetName() {
