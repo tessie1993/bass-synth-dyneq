@@ -351,8 +351,12 @@ impl BassSynthEngine {
         done
     }
 
+    /// The module's params back to their empty-rack values, then the preset's.
     pub fn apply_fx_module_preset(&mut self, index: usize) {
         let Some(p) = FX_MODULE_PRESETS.get(index) else { return };
+        for &id in FX_MODULE_PARAMS[p.module as usize] {
+            self.set_param(id, fx_rack_default(id));
+        }
         for &(id, v) in p.params {
             self.set_param(id, v);
         }
