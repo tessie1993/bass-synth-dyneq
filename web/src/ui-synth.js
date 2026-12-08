@@ -21,6 +21,7 @@ import {
 import {
   PARAM_ID,
   PARAM_META,
+  rustIds,
   rustLabels,
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
@@ -257,15 +258,8 @@ export function mountSynthUi(container, host) {
     return out;
   }
 
-  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste; clipboard and rows live in the Rust engine
-  function oscInitValues(o) {
-    const vals = [];
-    for (let k = 0; k < 20; k++) {
-      const m = PARAM_META[oscParam(0, k)];
-      vals.push(k === 0 ? host.getParam(oscParam(o, 0)) : m ? m.default : 0);
-    }
-    return vals;
-  }
+  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste / settings panels; clipboard, locks, init
+  // values and rows live in the Rust engine
   function openOscMenu(o, anchor) {
     closeKnobMenu();
     const menu = document.createElement('div');
@@ -274,7 +268,7 @@ export function mountSynthUi(container, host) {
     t.className = 's2-knob-menu-title';
     t.textContent = ['OSC A', 'OSC B', 'OSC C'][o];
     menu.appendChild(t);
-    const locked = host.isLocked(oscParam(o, 1));
+    const locked = host.oscModuleLocked(o);
     const item = (label, fn, disabled) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -283,23 +277,13 @@ export function mountSynthUi(container, host) {
       b.disabled = !!disabled;
       b.addEventListener('click', () => {
         fn();
-        closeKnobMenu();
+        if (knobMenu === menu) closeKnobMenu();
       });
       menu.appendChild(b);
     };
-    item(locked ? 'Unlock Module' : 'Lock Module', () => {
-      for (let k = 0; k < 20; k++) {
-        if (host.isLocked(oscParam(o, k)) === locked) host.toggleLock(oscParam(o, k));
-      }
-    });
+    item(locked ? 'Unlock Module' : 'Lock Module', () => host.oscModuleLockToggle(o));
     item('Init Module', () => {
-      host.pushUndo();
-      const vals = oscInitValues(o);
-      for (let k = 1; k < 20; k++) host.setParam(oscParam(o, k), vals[k], false);
-      host.setParam(PARAM_ID.OSC_STACK_BASE + o, 0, false);
-      host.setParam(PARAM_ID.OSC_WT_SMOOTH_BASE + o, 0, false);
-      matrixOp('mod_osc_clear', [o], { curves: true });
-      syncAll();
+      matrixOp('mod_osc_init', [o], { undo: true, curves: true }).then(syncAll);
     });
     // Asking again right after a copy keeps the Paste item's answer fresh for the next time the menu opens
     const copy = (mods) => matrixOp('mod_osc_copy', [o, mods]).then(() => host.matrixCall('mod_osc_clip_full'));
@@ -308,11 +292,49 @@ export function mountSynthUi(container, host) {
     item('Paste', () => {
       matrixOp('mod_osc_paste', [o], { undo: true, curves: true });
     }, host.matrixCall('mod_osc_clip_full') !== 1);
+    item('Unison Settings…', () => openOscPanel(o, OSC_PANEL.UNISON, anchor));
+    item('Options…', () => openOscPanel(o, OSC_PANEL.OPTIONS, anchor));
     document.body.appendChild(menu);
     const r = anchor.getBoundingClientRect();
     menu.style.left = Math.max(6, Math.min(window.innerWidth - menu.offsetWidth - 6, r.left)) + 'px';
     menu.style.top = r.bottom + 6 + 'px';
     knobMenu = menu;
+  }
+
+  // Oscillator settings panel (unison settings, options): the rows, their widgets and option lists come from the Rust
+  // engine and follow the oscillator's params while the panel is open.
+  const OSC_PANEL = rustIds('OSC_PANEL');
+  const OSC_WIDGET = rustIds('OSC_WIDGET');
+  let oscPanelRedraw = null;
+  function openOscPanel(o, panel, anchor) {
+    const labels = rustLabels('OSC_ROW');
+    const lists = rustLabels('OSC_ROW_LISTS');
+    const rowKey = () => host.oscPanelRows(o, panel).map((r) => r.id).join(',');
+    let shown = null;
+    let again = null;
+    const menu = showPopover(anchor, (m, rerender) => {
+      again = rerender;
+      const rows = host.oscPanelRows(o, panel);
+      shown = rows.map((r) => r.id).join(',');
+      m.appendChild(popEl('div', 's2-knob-menu-title', `${['OSC A', 'OSC B', 'OSC C'][o]} ${panel === OSC_PANEL.UNISON ? 'UNISON' : 'OPTIONS'}`));
+      rows.forEach((r) => {
+        const line = popEl('div', 's2-knob-menu-row');
+        if (r.widget === OSC_WIDGET.KNOB) {
+          mountParamKnob(line, r.id, { label: labels[r.label], size: 36 });
+        } else {
+          line.appendChild(popEl('span', 's2-micro-lbl', labels[r.label]));
+          line.appendChild(r.widget === OSC_WIDGET.SELECT ? makeSelect(r.id, rustLabels(lists[r.list]), 's2-warp-sel') : makeToggle(r.id, 'ON'));
+        }
+        m.appendChild(line);
+      });
+    });
+    oscPanelRedraw = () => {
+      if (knobMenu !== menu) {
+        oscPanelRedraw = null;
+      } else if (rowKey() !== shown) {
+        again();
+      }
+    };
   }
 
   let knobMenu = null;
@@ -690,11 +712,11 @@ export function mountSynthUi(container, host) {
       popItem(menu, 'Reset Control', () => {
         if (meta) host.setParam(id, meta.default, true);
         closeKnobMenu();
-      }, { disabled: !meta || host.isLocked(id) });
+      }, { disabled: !meta });
       popItem(menu, 'Enter Value…', () => {
         closeKnobMenu();
         typeParamValue(id);
-      }, { disabled: !meta || host.isLocked(id) });
+      }, { disabled: !meta });
       // WT POS: frames of an imported table step as the knob moves unless the oscillator smooths between them
       const wtOsc = [oscParam(0, 6), oscParam(1, 6), oscParam(2, 6)].indexOf(id);
       if (wtOsc >= 0) {
@@ -703,7 +725,7 @@ export function mountSynthUi(container, host) {
         const b = popItem(menu, 'Smooth position', () => {
           host.setParam(smoothId, smoothOn ? 0 : 1, true);
           rerender();
-        }, { checked: smoothOn, disabled: host.isLocked(smoothId) });
+        }, { checked: smoothOn });
         b.title = 'Blend neighbouring frames of an imported table as WT POS moves, without changing the table';
       }
       popSep(menu);
@@ -738,7 +760,7 @@ export function mountSynthUi(container, host) {
 
   function typeParamValue(id) {
     const meta = PARAM_META[id];
-    if (!meta || host.isLocked(id)) return;
+    if (!meta) return;
     const txt = window.prompt(`${meta.name}${meta.unit ? ' (' + meta.unit + ')' : ''}`, paramEditText(id, host.getParam(id)));
     const v = txt == null ? null : paramParseText(id, txt);
     if (v == null) return;
@@ -764,6 +786,7 @@ export function mountSynthUi(container, host) {
           startedUndo = true;
         }
       },
+      onStep: () => host.touchUndo(id),
       onChange: (val) => {
         host.setParam(id, val, false);
       },
@@ -1638,6 +1661,11 @@ export function mountSynthUi(container, host) {
     stackSel.title = 'Unison stack: transpose some unison voices';
     stackSel.setAttribute('aria-label', `OSC ${'ABC'[o]} unison stack`);
     uniRow.appendChild(stackSel);
+    const uniSet = popEl('button', 's2-toggle s2-uni-set', 'SET');
+    uniSet.title = 'Unison settings: mode, stack, width, range and spreads';
+    uniSet.setAttribute('aria-label', `OSC ${'ABC'[o]} unison settings`);
+    uniSet.addEventListener('click', () => openOscPanel(o, OSC_PANEL.UNISON, uniSet));
+    uniRow.appendChild(uniSet);
     chassis.appendChild(uniRow);
 
     const kGrid1 = document.createElement('div');
@@ -3014,6 +3042,7 @@ export function mountSynthUi(container, host) {
   host.on('preset', syncAll);
   // A Rust read (curve, matrix rows, envelope graph) has a new answer: redraw what shows them
   host.on('view', () => {
+    if (oscPanelRedraw) oscPanelRedraw();
     for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     envSyncAll();
     fxRack.sync();

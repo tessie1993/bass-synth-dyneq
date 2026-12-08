@@ -665,8 +665,14 @@ export function createKnob(container, opts) {
     if (typeof options.onEnd === 'function') options.onEnd();
   });
 
+  // A wheel or arrow-key step: the owner records it as an undo step (Rust history joins steps on one param)
+  const stepped = () => {
+    if (typeof options.onStep === 'function') options.onStep();
+  };
+
   dialWrap.addEventListener('wheel', (e) => {
     e.preventDefault();
+    stepped();
     const stepNorm = (e.shiftKey ? 0.005 : 0.03) * (e.deltaY < 0 ? 1 : -1);
     const nextT = Math.max(0, Math.min(1, valToNorm(currentVal) + stepNorm));
     commitValue(normToVal(nextT), true);
@@ -676,9 +682,11 @@ export function createKnob(container, opts) {
     const step = e.shiftKey ? 0.01 : 0.05;
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
+      stepped();
       commitValue(normToVal(valToNorm(currentVal) + step), true);
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
       e.preventDefault();
+      stepped();
       commitValue(normToVal(valToNorm(currentVal) - step), true);
     }
   });
