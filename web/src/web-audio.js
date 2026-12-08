@@ -1,27 +1,269 @@
-// Web Audio + wasm bridge to the engine.
-// The one engine runs in the AudioWorklet (worklet-code.js) from page load; audio starts on the first gesture.
-// This thread holds a wasm instance without an engine for the stateless tables, file formats, clip banks and the
+// Web Audio + wasm bridge to the Rust engine.
+// The one Rust engine runs in the AudioWorklet (worklet-code.js) from page load; audio starts on the first gesture.
+// This thread holds a wasm instance without a Rust engine for the stateless tables, file formats, clip banks and the
 // page model (crates/wasm/src/ui.rs), which the worklet's param snapshot feeds.
 
-import { FX_MODULE_NAMES, PRESET_NAMES, TELE, engineIds, engineLayout, installEngineTables } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
+
+// Names, ids, option lists, record layouts and param rows of the Rust tables (crates/wasm/src/shell.rs), filled by
+// installRustTables before any UI mounts.
+const _aeIdSets = {};
+const _aeLabelLists = {};
+const _aeLayouts = {};
+export function rustIds(group) {
+  return _aeIdSets[group] || (_aeIdSets[group] = {});
+}
+export function rustLabels(key) {
+  return _aeLabelLists[key] || (_aeLabelLists[key] = []);
+}
+// Field names of float record `name`, in buffer order
+export function rustLayout(name) {
+  return _aeLayouts[name] || (_aeLayouts[name] = []);
+}
+
+// Named parameter ids (crates/dsp/src/param_ids.rs), e.g. PARAM_ID.BPM
+export const PARAM_ID = rustIds('PARAM_ID');
+export const MIX_PARAM = rustIds('MIX_PARAM');
+export const EQ_ACTION = rustIds('EQ_ACTION');
+// Sidechain field offsets within a module (crates/dsp/src/sidechain.rs F_*)
+export const SC_F = rustIds('SC_F');
+// Readout styles of paramReadout (crates/dsp/src/ui_law.rs Readout)
+export const READOUT = rustIds('READOUT');
+export const KNOB_TIME = rustIds('KNOB_TIME');
+export const KNOB_FLAG = rustIds('KNOB_FLAG');
+export const KNOB_PRESS = rustIds('KNOB_PRESS');
+export const KNOB_MOVE = rustIds('KNOB_MOVE');
+export const KNOB_KEY = rustIds('KNOB_KEY');
+export let NUM_ENVS = 0;
+export let NUM_LFOS = 0;
+export let NUM_MACROS = 0;
+export let MOD_SLOT_COUNT = 0;
+export let SC_EQ_SRC = 0;
+export let SC_EQ_LISTEN = 0;
+
+export const WT_BANK_NAMES = rustLabels('WT_BANK');
+export const SAMPLE_BANK_NAMES = rustLabels('SAMPLE_BANK');
+export const SAMPLE_LOOP_NAMES = rustLabels('SAMPLE_LOOP');
+export const OSC_MODE_NAMES = rustLabels('OSC_MODE');
+export const WARP_MODE_NAMES = rustLabels('WARP_MODE');
+export const OSC_ROUTE_NAMES = rustLabels('OSC_ROUTE');
+export const MIX_CHANNEL_NAMES = rustLabels('MIX_CHANNEL');
+export const SUB_SHAPE_NAMES = rustLabels('SUB_SHAPE');
+export const NOISE_TYPE_NAMES = rustLabels('NOISE_TYPE');
+export const STEAL_PRIORITY_NAMES = rustLabels('STEAL_PRIORITY');
+export const LFO_SYNC_DIV_NAMES = rustLabels('LFO_SYNC_DIV');
+export const DIST_TYPE_NAMES = rustLabels('DIST_TYPE');
+export const MOD_SOURCE_NAMES = rustLabels('MOD_SOURCE');
+// Canvas colour of each mod source's family, by source id
+export const MOD_SOURCE_COLORS = rustLabels('MOD_SOURCE_COLOR');
+export const SC_MODE_NAMES = rustLabels('SC_MODE');
+export const SC_SHAPE_NAMES = rustLabels('SC_SHAPE');
+export const SC_DURATION_NAMES = rustLabels('SC_DURATION');
+export const UNISON_STACK_NAMES = rustLabels('UNISON_STACK');
+export const FX_SPLIT_NAMES = rustLabels('FX_SPLIT');
+export const EQ_FILTER_TYPE_NAMES = rustLabels('EQ_FILTER_TYPE');
+export const EQ_BAND_COLORS = rustLabels('EQ_BAND_COLOR');
+export const EQ_SOURCE_PROFILES = rustLabels('EQ_SOURCE_PROFILE');
+export const EQ_DETECTOR_MODES = rustLabels('EQ_DETECTOR_MODE');
+export const EQ_TRANSFER_SHAPES = rustLabels('EQ_TRANSFER_SHAPE');
+export const EQ_MOD_TYPES = rustLabels('EQ_MOD_TYPE');
+export const EQ_MOD_TARGETS = rustLabels('EQ_MOD_TARGET');
+// crates/dsp/src/dynamic_eq/mod.rs BandChannel (0=Both, 1=LeftOrMid, 2=RightOrSide)
+export const EQ_BAND_CHANNELS = rustLabels('EQ_BAND_CHANNEL');
+// Pitch class names (crates/dsp/src/labels.rs)
+export const NOTE_CLASS_NAMES = rustLabels('NOTE_CLASS');
+export const HARMONIC_SHAPES = rustLabels('HARMONIC_SHAPE');
+// Morphs of an imported wavetable, by Rust morph code (crates/dsp/src/labels.rs WT_MORPH)
+export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
+
+// { id: { id, min, max, default, step, taper, name, unit, type, log, mod, fxSwitch } }
+export const PARAM_META = {};
+// Named telemetry offsets (crates/dsp/src/telemetry.rs), e.g. TELE.meterOutL
+export const TELE = {};
+// Rack module names in module id order (Rust param_meta::FX_MODULE_NAMES)
+export const FX_MODULE_NAMES = [];
+// Filter type names in type id order (Rust filter::FILTER_TYPE_INFO)
+export const FILTER_TYPE_NAMES = [];
+// Filter type menu: [{ label, types: [{ id, name, v }] }], v = label of the type's VAR knob; and its types in order
+export const FILTER_TYPE_GROUPS = [];
+export const FILTER_TYPE_ORDER = [];
+// Factory FX module presets: [{ index, module, name }]
+export const FX_MODULE_PRESET_LIST = [];
+export const EQ_EDGE_SLOPES = [];
+export const EQ_BAND_SLOPES = [];
+// [label, [destination ids]] per menu group
+export const MOD_DEST_GROUPS = [];
+// TARGET per sidechain module: [main, param]; 2 is always the module output
+export const SC_TARGET_NAMES = [];
+// [source id, name] of the audio sidechain sources
+export const SC_AUDIO_SOURCES = [];
+// Source ids the source menu lists first (crates/wasm/src/ui_tables.rs SOURCE_MENU)
+export const MOD_SOURCE_ORDER = [];
+
+// The page's own wasm instance (no Rust engine in it): stateless tables, value laws and knobs, read synchronously
+let _aeEx = null;
+const _aeFreeze = (key, value) => Object.freeze(value);
+
+// Reads the Rust tables (any instance of the wasm module). Safe to call more than once.
+export function installRustTables(ex) {
+  if (_aeEx) return;
+  _aeEx = ex;
+  const doc = JSON.parse(_aeText(_aeMem(ex, Uint8Array, ex.shell_tables_ptr(), ex.shell_tables_len())), _aeFreeze);
+  const missing = [...Object.keys(_aeLabelLists), ...Object.keys(_aeLayouts)].filter((k) => !doc.labels[k] && !doc.layouts[k]);
+  if (missing.length) throw new Error(`Rust tables lack ${missing.join(', ')}`);
+  Object.entries(doc.ids).forEach(([group, ids]) => Object.assign(rustIds(group), ids));
+  Object.entries(doc.labels).forEach(([key, list]) => rustLabels(key).push(...list));
+  Object.entries(doc.layouts).forEach(([name, list]) => rustLayout(name).push(...list));
+  Object.assign(PARAM_META, doc.paramMeta);
+  Object.assign(TELE, doc.tele);
+  FX_MODULE_NAMES.push(...doc.fxModuleNames);
+  FILTER_TYPE_NAMES.push(...doc.filterTypeNames);
+  FILTER_TYPE_GROUPS.push(...doc.filterTypeGroups);
+  FILTER_TYPE_ORDER.push(...doc.filterTypeOrder);
+  FX_MODULE_PRESET_LIST.push(...doc.fxModulePresets);
+  EQ_EDGE_SLOPES.push(...doc.eqEdgeSlopes);
+  EQ_BAND_SLOPES.push(...doc.eqBandSlopes);
+  MOD_DEST_GROUPS.push(...doc.modDestGroups);
+  SC_TARGET_NAMES.push(...doc.scTargetNames);
+  SC_AUDIO_SOURCES.push(...doc.scAudioSources);
+  MOD_SOURCE_ORDER.push(...doc.modSourceOrder);
+  ({ ENVS: NUM_ENVS, LFOS: NUM_LFOS, MACROS: NUM_MACROS } = doc.ids.COUNT);
+  ({ SC_EQ_SRC, SC_EQ_LISTEN } = doc.ids.PARAM_ID);
+  MOD_SLOT_COUNT = doc.modSlotCount;
+  [_aeIdSets, _aeLabelLists, _aeLayouts].forEach((set) => Object.values(set).forEach(Object.freeze));
+  [PARAM_META, TELE, FX_MODULE_NAMES, FILTER_TYPE_NAMES, FILTER_TYPE_GROUPS,
+    FILTER_TYPE_ORDER, FX_MODULE_PRESET_LIST, EQ_EDGE_SLOPES, EQ_BAND_SLOPES, MOD_DEST_GROUPS, SC_TARGET_NAMES,
+    SC_AUDIO_SOURCES, MOD_SOURCE_ORDER].forEach(Object.freeze);
+}
+
+// Reads wasm memory only after its pointer and length calls ran: a call that grows memory detaches older buffers
+const _aeMem = (ex, Type, ptr, len) => new Type(ex.memory.buffer, ptr, len);
+const _aeView = (ptrFn, len) => _aeText(_aeMem(_aeEx, Uint8Array, _aeEx[ptrFn](), len).slice());
+const _aeUiText = (len) => _aeView('ui_text_ptr', len);
+const _aeShellJson = (len) => JSON.parse(_aeView('shell_text_ptr', len));
+// Puts `text` into the UI text buffer, cut to its size; returns the byte count
+function _aePutUiText(text) {
+  const bytes = new TextEncoder().encode(String(text)).subarray(0, _aeEx.ui_text_max());
+  _aeMem(_aeEx, Uint8Array, _aeEx.ui_text_ptr(), bytes.length).set(bytes);
+  return bytes.length;
+}
+
+// Parameter and source addresses (crates/wasm/src/ids.rs, matrix.rs, mod_assign.rs)
+export const oscParam = (osc, k) => _aeEx.param_id_osc(osc, k);
+export const envParam = (env, k) => _aeEx.param_id_env(env, k);
+export const lfoParam = (lfo, k) => _aeEx.param_id_lfo(lfo, k);
+export const lfoExtParam = (lfo, k) => _aeEx.param_id_lfo_ext(lfo, k);
+export const lfoAuxParam = (lfo, k) => _aeEx.param_id_lfo_aux(lfo, k);
+export const lfoBusParam = (lfo, k) => _aeEx.param_id_lfo_bus(lfo, k);
+export const macroParam = (m) => _aeEx.param_id_macro(m);
+export const eqBandParam = (band, k) => _aeEx.param_id_eq_band(band, k);
+export const eqHarmDynFundParam = (band) => _aeEx.param_id_eq_harm_fund(band);
+export const eqModParam = (mod, k) => _aeEx.param_id_eq_mod(mod, k);
+export const scParam = (m, f) => _aeEx.param_id_sc(m, f);
+export const envSourceId = (e) => _aeEx.source_id_env(e);
+export const lfoSourceId = (l) => _aeEx.source_id_lfo(l);
+export const macroSourceId = (m) => _aeEx.source_id_macro(m);
+export const matrixParam = (slot, k) => _aeEx.mod_slot_param_id(slot, k);
+export const matrixOutputParam = (slot) => _aeEx.mod_slot_output_id(slot);
+export const matrixSlotOf = (id) => _aeEx.mod_slot_of_param(id);
+export const matrixAuxCurveParam = (slot) => _aeEx.mod_slot_aux_curve_id(slot);
+// 0 not a destination, 1 continuous, 2 button or selector (Rust: matrix::dest_kind)
+export const isModDest = (id) => _aeEx.mod_dest_kind(id) !== 0;
+// Colour family of a source (Rust: mod_source_group) and its CSS colour (styles/app.css tokens)
+export const modSourceGroup = (src) => _aeEx.mod_source_group(src);
+export const modSourceColor = (src) => _aeUiText(_aeEx.mod_source_color(src));
+// Macro index of a source, -1 for any other source
+export const macroOfSource = (src) => _aeEx.mod_macro_of(src);
+// Source a module label carries: kind 0 OSC, 1 SUB, 2 NOISE, 3 FILTER
+export const moduleSourceId = (kind, index) => _aeEx.mod_module_source(kind, index);
+// Source of macro m, 0 when there is none
+export const macroSource = (m) => _aeEx.mod_macro_source(m);
+// Index of a source within its family (envelope, LFO or macro number from 0), -1 otherwise
+export const modSourceIndex = (src) => _aeEx.mod_source_index(src);
+// A tap while one end of a link is armed: kinds 1 source, 2 control; 0 ignore, 1 link, 2 re-arm
+export const modArmTap = (armedKind, armedId, tapKind, tapId) => _aeEx.mod_arm_tap(armedKind, armedId, tapKind, tapId);
+// Floats per row of mod_source_rows / mod_dest_rows
+export const modRowStride = () => _aeEx.mod_row_stride();
+export const modDestName = (id) => _aeUiText(_aeEx.param_dest_name(id));
+export const filterTypeInfo = (id) => FILTER_TYPE_ORDER[_aeEx.filter_type_menu_pos(id)];
+
+// Value laws (crates/wasm/src/ui_law.rs, env.rs, tables.rs): control positions, readouts, typed values, names
+export const normToFreq = (t) => _aeEx.engine_norm_to_freq(t);
+export const freqToNorm = (hz) => _aeEx.engine_freq_to_norm(hz);
+export const freqToNoteName = (hz) => _aeUiText(_aeEx.freq_note_name(hz));
+export const noteName = (midi) => _aeUiText(_aeEx.note_name_at(midi));
+export const paramToNorm = (id, v) => _aeEx.param_to_norm(id, v);
+export const paramFromNorm = (id, t) => _aeEx.param_from_norm(id, t);
+export const paramReadout = (id, v, style) => _aeUiText(_aeEx.param_readout(id, v, style));
+export const paramEditText = (id, v) => _aeUiText(_aeEx.param_edit_text(id, v));
+export const paramEditLabel = (id) => _aeUiText(_aeEx.param_edit_label(id));
+// Value of typed text, clamped to the param's range; null when it is not a number
+export function paramParseText(id, text) {
+  const v = _aeEx.param_parse_text(id, _aePutUiText(text));
+  return Number.isNaN(v) ? null : v;
+}
+export const faderPos = (id, v) => _aeEx.param_fader_pos(id, v);
+export const faderValue = (id, t) => _aeEx.param_fader_value(id, t);
+export const faderDbPos = (id, db) => _aeEx.param_fader_db_pos(id, db);
+export const eqQFromDrag = (dist) => _aeEx.eq_q_from_drag(dist);
+// Controls of oscillator `osc` in mode `mode` (crates/dsp/src/osc_panel.rs), in display order:
+// [{ kind, id, size, accent, pane, label, options }]
+export const oscPanelLayout = (osc, mode) => _aeShellJson(_aeEx.osc_panel_json(osc, mode));
+// Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
+export function harmonicFill(shape, seed) {
+  const p = _aeEx.harmonic_fill_ptr(shape, seed);
+  return _aeMem(_aeEx, Float32Array, p, _aeEx.harmonic_fill_bins()).slice();
+}
+
+// Rotary knobs the Rust side holds by handle (crates/wasm/src/knob.rs): rustKnob(op, handle, ...) calls knob_<op>
+export const rustKnob = (op, ...args) => _aeEx[`knob_${op}`](...args);
+export const rustKnobView = (h) => _aeShellJson(_aeEx.knob_view(h));
+export const rustKnobKey = (h, key, flags) => _aeEx.knob_key(h, _aePutUiText(key), flags);
+
+// The preset browser the Rust side holds (crates/wasm/src/preset_browser.rs): rustPb(op, ...) calls pb_<op>; text
+// goes through its own input buffer and comes back in the shell text buffer.
+export const PB_ACTION = rustIds('PB_ACTION');
+export const PB_EDIT = rustIds('PB_EDIT');
+export const PB_KIND = rustIds('PB_KIND');
+export const PB_FLAG = rustIds('PB_FLAG');
+function _aePbPut(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ''));
+  const ptr = _aeEx.pb_input(bytes.length);
+  if (!ptr) return 0;
+  new Uint8Array(_aeEx.memory.buffer, ptr, bytes.length).set(bytes);
+  return bytes.length;
+}
+export const rustPb = (op, ...args) => _aeEx[`pb_${op}`](...args);
+// pb_<op> with `text` in the input buffer: its byte length goes after the other arguments
+export const rustPbText = (op, text, ...args) => {
+  const len = _aePbPut(text);
+  return _aeEx[`pb_${op}`](...args, len);
+};
+export const rustPbJson = (op, ...args) => _aeShellJson(_aeEx[`pb_${op}`](...args));
+export const rustPbString = (op) => _aeView('shell_text_ptr', _aeEx[`pb_${op}`]());
 
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 const _AE_USER_WT_KEY = 'bass-synth-user-wt-v1';
 const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
-// Engine op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
-export const LFO_OP = engineIds('LFO_OP');
-const _AE_FX_RACK_OP = engineIds('FX_RACK_OP');
-const _AE_MIDI_EVENT = engineIds('MIDI_EVENT');
-const _AE_COUNT = engineIds('COUNT');
-const _AE_SIZE = engineIds('SIZE');
-const _AE_PARAM_ID = engineIds('PARAM_ID');
+// Rust op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
+export const LFO_OP = rustIds('LFO_OP');
+export const CURVE_GESTURE = rustIds('CURVE_GESTURE');
+export const CURVE_FLAG = rustIds('CURVE_FLAG');
+export const CURVE_FIELD = rustIds('CURVE_FIELD');
+export const CURVE_TARGET = rustIds('CURVE_TARGET');
+const _AE_FX_RACK_OP = rustIds('FX_RACK_OP');
+const _AE_FX_SLOT_OP = rustIds('FX_SLOT_OP');
+const _AE_MIDI_EVENT = rustIds('MIDI_EVENT');
+const _AE_COUNT = rustIds('COUNT');
+const _AE_SIZE = rustIds('SIZE');
+const _AE_PARAM_ID = rustIds('PARAM_ID');
+const _AE_GESTURE = rustIds('GESTURE');
 
-// Float records of the engine's buffers, read and written by the field names of their layout (ui_tables.rs).
-const _aeStride = (layout) => engineLayout(layout).length;
+// Float records of the Rust engine's buffers, read and written by the field names of their layout (ui_tables.rs).
+const _aeStride = (layout) => rustLayout(layout).length;
 function _aeRecords(layout, buf, at, count) {
-  const fields = engineLayout(layout);
+  const fields = rustLayout(layout);
   const out = [];
   for (let i = 0; i < count; i++) {
     const rec = {};
@@ -32,7 +274,7 @@ function _aeRecords(layout, buf, at, count) {
   }
   return out;
 }
-const _aeFloats = (layout, rec) => engineLayout(layout).map((f) => Number(rec[f]) || 0);
+const _aeFloats = (layout, rec) => rustLayout(layout).map((f) => Number(rec[f]) || 0);
 
 function _aeDecodeBase64ToBytes(b64Input) {
   const clean = b64Input.includes(',') ? b64Input.split(',').pop() : b64Input;
@@ -45,7 +287,7 @@ function _aeDecodeBase64ToBytes(b64Input) {
   return bytes;
 }
 
-// One extern call for the worklet: exports[call](host, ...args). 'E' in args is the engine, '$' the previous result.
+// One extern call for the worklet: exports[call](host, ...args). 'E' in args is the Rust engine, '$' the previous result.
 const _aeCall = (call, args = [], extra) => ({ call, args, ...extra });
 const _aeText = (bytes) => new TextDecoder().decode(bytes);
 const _aeBytes = (text) => new TextEncoder().encode(String(text || ''));
@@ -86,16 +328,18 @@ function _aeSame(a, b) {
   return true;
 }
 
-export class BassSynthAudioEngine {
+export class WebAudioHost {
   constructor() {
     this._ready = false;
     this._sampleRate = 44100;
     this._presetIndex = 0;
     this._userPresetName = null;
+    // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset; null until a load, the boot Init
+    this._presetKind = null;
     this._wasmByteLength = 0;
     this._wasmBytes = null;
 
-    // Main-thread wasm exports (no engine here) and the page model
+    // Main-thread wasm exports (no Rust engine here) and the page model
     this._ex = null;
     this._model = 0;
 
@@ -103,8 +347,8 @@ export class BassSynthAudioEngine {
     this._node = null;
     this._port = null;
 
-    // Calls to the worklet engine: seq counts the ones that change it, asks wait for a reply, and the cache
-    // keeps the last answer of each engine read until rev moves on
+    // Calls to the Rust engine in the worklet: seq counts the ones that change it, asks wait for a reply, and the cache
+    // keeps the last answer of each Rust read until rev moves on
     this._seq = 0;
     this._rev = 0;
     this._bulkSeq = 0;
@@ -122,8 +366,9 @@ export class BassSynthAudioEngine {
     this._bandCurves = [];
     this._rsCurve = new Float32Array(0);
     this._modView = new Float32Array(1);
+    this._lfoTraces = new Float32Array(0);
 
-    // 'view' fires when an engine read (curves, LFO view, matrix rows) has a new answer to draw
+    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw
     this._listeners = {
       param: new Set(),
       preset: new Set(),
@@ -152,7 +397,7 @@ export class BassSynthAudioEngine {
       } catch (err) {
         // Isolate UI listener exceptions from audio control path
         if (typeof console !== 'undefined' && console.error) {
-          console.error('[BassSynthAudioEngine listener]', eventName, err);
+          console.error('[WebAudioHost listener]', eventName, err);
         }
       }
     });
@@ -213,7 +458,7 @@ export class BassSynthAudioEngine {
       err.wasmError = this._wasmError;
       throw err;
     }
-    installEngineTables(this._ex);
+    installRustTables(this._ex);
     this._telemetry = new Float32Array(TELE.len);
     this._bandCurves = Array.from({ length: _AE_SIZE.EQ_BANDS }, () => new Float32Array(_AE_SIZE.CURVE_BINS));
     this._rsCurve = new Float32Array(2 * _AE_SIZE.CURVE_BINS);
@@ -235,7 +480,7 @@ export class BassSynthAudioEngine {
     if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') {
       throw new Error('AudioWorklet is not available in this browser');
     }
-    // Sound starts with startAudio() in a user gesture; until then the engine only answers calls.
+    // Sound starts with startAudio() in a user gesture; until then the Rust engine only answers calls.
     ctx.suspend().catch(() => {});
     ctx.addEventListener('statechange', () => this._emit('status', this.getStatus()));
     this._ctx = ctx;
@@ -251,7 +496,7 @@ export class BassSynthAudioEngine {
     });
     await new Promise((resolve, reject) => {
       const fail = (why) => reject(new Error(`AudioWorklet failed to start: ${why}`));
-      const timer = setTimeout(() => fail('the audio engine never reported ready'), 10000);
+      const timer = setTimeout(() => fail('the audio worklet never reported ready'), 10000);
       node.port.onmessage = (ev) => {
         const msg = ev.data;
         if (!msg) return;
@@ -263,7 +508,7 @@ export class BassSynthAudioEngine {
           resolve();
         } else if (msg.type === 'error') {
           clearTimeout(timer);
-          fail(String(msg.message || 'the audio engine failed to load'));
+          fail(String(msg.message || 'the audio worklet failed to load'));
         }
       };
     });
@@ -272,7 +517,7 @@ export class BassSynthAudioEngine {
     this._port = node.port;
   }
 
-  // Name lists the engine owns, read once: factory FX / filter presets, clips, arps, LFO shapes, LFO sync divisions.
+  // Name lists the Rust engine owns, read once: factory FX / filter presets, clips, arps, LFO shapes, LFO sync divisions.
   async _loadLists() {
     const ex = this._ex;
     const groups = [
@@ -302,7 +547,7 @@ export class BassSynthAudioEngine {
 
   async startAudio() {
     if (!this._ready) {
-      throw new Error('BassSynthAudioEngine.init() must complete before startAudio()');
+      throw new Error('WebAudioHost.init() must complete before startAudio()');
     }
     // resume() must run synchronously inside every caller's gesture: a call made without
     // user activation stays pending, so it is never shared with later callers.
@@ -325,12 +570,12 @@ export class BassSynthAudioEngine {
     };
   }
 
-  // --- Calls to the worklet engine ---
+  // --- Calls to the Rust engine in the worklet ---
   // Posts extern calls, run back to back. ask: resolves with their results, after the page model has the
-  // engine's state from after the calls. quiet: the calls change no engine state the page shows. bulk: the
+  // Rust engine's state from after the calls. quiet: the calls change no Rust state the page shows. bulk: the
   // change is announced as one 'refresh' instead of a 'param' per id (presets, history, patch loads).
   _call(calls, { ask = false, quiet = false, bulk = false } = {}) {
-    if (!this._port) return ask ? Promise.reject(new Error('Audio engine is not ready')) : undefined;
+    if (!this._port) return ask ? Promise.reject(new Error('Audio is not ready')) : undefined;
     const msg = { calls };
     if (!quiet) {
       msg.seq = ++this._seq;
@@ -362,22 +607,23 @@ export class BassSynthAudioEngine {
     else ask.resolve(msg.results);
   }
 
-  // Telemetry plus the engine's param snapshot: committed to the page model, which says what changed.
+  // Telemetry plus the Rust engine's param snapshot: committed to the page model, which says what changed.
   _onTick(msg) {
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
+    this._lfoTraces = msg.lfoTraces;
     const ex = this._ex;
     const m = this._model;
     const n = Math.min(msg.snap.length, ex.ui_snapshot_max(m));
-    new Float32Array(ex.memory.buffer, ex.ui_snapshot_ptr(m), n).set(msg.snap.subarray(0, n));
+    _aeMem(ex, Float32Array, ex.ui_snapshot_ptr(m), n).set(msg.snap.subarray(0, n));
     const head = () => [ex.ui_graphs_version(m), ex.ui_undo_depth(m), ex.ui_redo_depth(m), ex.ui_active_slot(m), ex.ui_preset_edited(m)];
     const was = head();
     if (!ex.ui_snapshot_commit(m, n, msg.ack)) return;
     const now = head();
     const count = ex.ui_changed_len(m);
-    const ids = count ? Array.from(new Uint32Array(ex.memory.buffer, ex.ui_changed_ptr(m), count)) : [];
+    const ids = count ? Array.from(_aeMem(ex, Uint32Array, ex.ui_changed_ptr(m), count)) : [];
     const bulk = this._bulkSeq > 0 && msg.ack >= this._bulkSeq;
     if (bulk) this._bulkSeq = 0;
     if (ids.length || now[0] !== was[0]) {
@@ -423,8 +669,8 @@ export class BassSynthAudioEngine {
     return new Promise((resolve, reject) => this._askQueue.push({ calls, resolve, reject }));
   }
 
-  // A value only the engine can compute, for code that draws synchronously: returns the last answer (`fallback`
-  // before the first), asks again once engine state has moved on, and fires 'view' when the answer changes.
+  // A value only the Rust engine can compute, for code that draws synchronously: returns the last answer (`fallback`
+  // before the first), asks again once Rust state has moved on, and fires 'view' when the answer changes.
   _read(key, calls, decode, fallback) {
     let e = this._cache.get(key);
     if (!e) {
@@ -455,12 +701,12 @@ export class BassSynthAudioEngine {
     return e.value;
   }
 
-  // An engine extern that returns one number.
+  // A Rust extern that returns one number.
   _num(call, args, fallback) {
     return this._read(`${call}:${args}`, [_aeCall(call, args)], (r) => r[0], fallback);
   }
 
-  // An engine extern that leaves floats in the ext buffer (count * mul) or returns a pointer to `len` floats.
+  // A Rust extern that leaves floats in the ext buffer (count * mul) or returns a pointer to `len` floats.
   _buf(call, args, extra, fallback) {
     return this._read(`${call}:${args}:${extra.len || extra.mul || 1}`, [_aeCall(call, args, extra)], (r) => r[0].data, fallback);
   }
@@ -481,12 +727,12 @@ export class BassSynthAudioEngine {
     return this._ex ? this._ex.ui_param(this._model, Number(id) | 0) : 0;
   }
 
-  // Sets param `id` to the number an engine call returns (a knob law only the engine can evaluate).
+  // Sets param `id` to the number a Rust call returns (a knob law only the Rust engine can evaluate).
   _setParamFrom(id, call, args) {
     if (id > 0) this._call([_aeCall(call, args), _aeCall('engine_set_param', [id, '$'])]);
   }
 
-  // An engine edit that changes params, with an undo step first; the changes arrive as 'param' events.
+  // A Rust edit that changes params, with an undo step first; the changes arrive as 'param' events.
   _edit(call, args, undo = true) {
     const calls = [_aeCall(call, args)];
     if (undo) calls.unshift(_aeCall('hist_push', ['E']));
@@ -509,13 +755,34 @@ export class BassSynthAudioEngine {
     }, []);
   }
 
-  // Preview curve of the FX rack (engine FxCurve: 0 dist shape, 1 dist filter, 2 EQ, 3 delay filter, 4 filter,
-  // 5 compressor), `n` points; null until the engine has answered.
+  // FX slot edit on `bus` (engine_fx_slot_op): 'add' (module), 'remove', 'move' (slot, to), 'duplicate', 'toBus'
+  // (slot, bus), 'bypass', 'edit', 'step' (slot, 1 down).
+  fxSlotOp(name, bus, a = 0, b = 0) {
+    return this._edit('engine_fx_slot_op', [_AE_FX_SLOT_OP[name] ?? -1, bus >>> 0, a >>> 0, b >>> 0]);
+  }
+
+  // Slots of `bus` in processing order as Rust codes (FX_SLOT: module kind, COPY and BYPASSED bits).
+  fxSlots(bus) {
+    const calls = [];
+    for (let i = 0; i < _AE_COUNT.FX_SLOTS_MAX; i++) calls.push(_aeCall('engine_fx_slot_at', [bus >>> 0, i]));
+    return this._read(`slots:${bus}`, calls, (r) => {
+      const end = r.findIndex((c) => c < 0);
+      return end < 0 ? r : r.slice(0, end);
+    }, []);
+  }
+
+  // Whether the add menu offers module `m`.
+  fxSlotCanAdd(m) {
+    return this._num('engine_fx_slot_can_add', [m >>> 0], 0) !== 0;
+  }
+
+  // Preview curve of the FX rack (Rust FxCurve: 0 dist shape, 1 dist filter, 2 EQ, 3 delay filter, 4 filter,
+  // 5 compressor), `n` points; null until the Rust engine has answered.
   fxCurve(kind, n) {
     return this._buf('engine_fx_curve_ptr', [kind >>> 0, n >>> 0], { out: 'ptr', len: n >>> 0 }, null);
   }
 
-  // Oscillator source (engine osc_source): whether `o` plays a sample, and the selected source key of a kind,
+  // Oscillator source (Rust osc_source): whether `o` plays a sample, and the selected source key of a kind,
   // a pack item id (> 0) or -(factory bank + 1).
   oscPlaysSample(o) {
     return !!this._num('engine_osc_plays_sample', [o >>> 0], 0);
@@ -539,8 +806,8 @@ export class BassSynthAudioEngine {
     return this._edit('engine_osc_select_factory', [o >>> 0, sample ? 1 : 0, bank >>> 0]);
   }
 
-  // --- LFO editor: edits, views and shapes come from the engine (crates/dsp/src/lfo_edit.rs) ---
-  // The shape blob the engine reads from its ext buffer (LFO_SHAPE, then CURVE_POINTs) from [[x, y, c]].
+  // --- LFO editor: edits, views and shapes come from the Rust engine (crates/dsp/src/lfo_edit.rs) ---
+  // The shape blob the Rust engine reads from its ext buffer (LFO_SHAPE, then CURVE_POINTs) from [[x, y, c]].
   _lfoBlob(pts, grid) {
     const head = { version: 1, gridX: grid ? grid[0] : 0, gridY: grid ? grid[1] : 0, points: pts.length };
     const point = ([x, y, c]) => _aeFloats('CURVE_POINT', { x, y, c });
@@ -556,7 +823,7 @@ export class BassSynthAudioEngine {
     return [_aeCall(call, args.map((a) => (a === 'len' ? blob.length : a)), { ...extra, put: [{ to: 'ext', data: blob }] })];
   }
 
-  // Marks the engine state an LFO drag starts from; lfoEdit(..., 'mark') pushes it as the undo step on the
+  // Marks the Rust engine state an LFO drag starts from; lfoEdit(..., 'mark') pushes it as the undo step on the
   // first edit of the drag that changes something.
   lfoMark() {
     this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
@@ -606,6 +873,117 @@ export class BassSynthAudioEngine {
         selected: head.selected,
       };
     }, null);
+  }
+
+  // LFO l's live dot and tail from the Rust engine's last tick (engine_lfo_traces), or null before the first.
+  lfoTrace(l) {
+    const b = this._lfoTraces;
+    if (b.length <= l) return null;
+    const t = b.subarray(b[l], b[l + 1]);
+    return { dot: t.subarray(0, 2), line: t.subarray(2) };
+  }
+
+  // --- Curve editors: VELO / NOTE response curves and matrix row curves (crates/dsp/src/curve_edit.rs) ---
+  // A pointer event CURVE_GESTURE.* on editor `target` at pixel (x, y) of a w x h canvas. A press marks the undo
+  // state and the first change of its drag pushes it; a double click or Init is one undo step.
+  curveGesture(target, kind, x, y, w, h, flags) {
+    const g = _aeCall('engine_curve_gesture', [target, kind, x, y, w, h, flags], { need: true });
+    const mark = _aeCall('hist_mark', ['E']);
+    const push = _aeCall('hist_push_mark');
+    if (kind === CURVE_GESTURE.down) this._call([mark, g]);
+    else if (kind === CURVE_GESTURE.move) this._call([g, push]);
+    else if (kind === CURVE_GESTURE.up) this._call([g]);
+    else this._call([mark, g, push]);
+  }
+
+  // What curve editor `target` draws on a w x h canvas: { line, points, handles, dragged, handle }, or null.
+  curveView(target, w, h) {
+    const key = `curveView:${target}:${w}:${h}`;
+    return this._read(key, [_aeCall('engine_curve_view', [target, w, h], { out: 'ext' })], (r) => {
+      const b = r[0].data;
+      if (!b.length) return null;
+      const [head] = _aeRecords('CURVE_VIEW', b, 0, 1);
+      const xy = _aeStride('CURVE_XY');
+      const at1 = _aeStride('CURVE_VIEW');
+      const at2 = at1 + head.line * xy;
+      const at3 = at2 + head.points * xy;
+      return {
+        line: _aeRecords('CURVE_XY', b, at1, head.line),
+        points: _aeRecords('CURVE_XY', b, at2, head.points),
+        handles: _aeRecords('CURVE_HANDLE', b, at3, head.handles),
+        dragged: head.dragged,
+        handle: head.handle > 0,
+      };
+    }, null);
+  }
+
+  // A pointer event CURVE_GESTURE.* on the arp pattern graph at pixel (x, y) of a w x h canvas; undo as
+  // curveGesture.
+  arpGraphGesture(kind, x, y, w, h, flags) {
+    const g = _aeCall('engine_arp_graph_gesture', [kind, x, y, w, h, flags], { need: true });
+    const mark = _aeCall('hist_mark', ['E']);
+    const push = _aeCall('hist_push_mark');
+    if (kind === CURVE_GESTURE.down) this._call([mark, g]);
+    else if (kind === CURVE_GESTURE.move) this._call([g, push]);
+    else if (kind === CURVE_GESTURE.up) this._call([g]);
+    else this._call([mark, g, push]);
+  }
+
+  arpGraphOn() {
+    return !!this._num('engine_arp_graph_on', [], 0);
+  }
+
+  // What the arp pattern graph draws on a w x h canvas: { lines, notes, dragged }, or null while the arp SHAPE
+  // is not Pattern.
+  arpGraphView(w, h) {
+    return this._read(`arpGraph:${w}:${h}`, [_aeCall('engine_arp_graph_view', [w, h], { out: 'ext' })], (r) => {
+      const b = r[0].data;
+      if (!b.length) return null;
+      const [head] = _aeRecords('ARP_GRAPH', b, 0, 1);
+      const at1 = _aeStride('ARP_GRAPH');
+      const at2 = at1 + head.lines * _aeStride('ARP_GRAPH_LINE');
+      return {
+        lines: _aeRecords('ARP_GRAPH_LINE', b, at1, head.lines),
+        notes: _aeRecords('ARP_GRAPH_NOTE', b, at2, head.notes),
+        dragged: head.dragged,
+      };
+    }, null);
+  }
+
+  // Matrix row `slot`'s source (aux false) or aux curve as a curve editor target.
+  curveTargetOfRow(slot, aux) {
+    return this._ex.engine_curve_target_of_row(slot >>> 0, aux ? 1 : 0);
+  }
+
+  // Marks the undo state a curve field drag starts from (see curveFieldSet).
+  curveFieldMark() {
+    this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
+  }
+
+  // Sets CURVE_FIELD `field` of a matrix row curve from knob position `pos` (0..1). undo: true for one undo
+  // step, 'mark' inside a drag (the first change pushes the state curveFieldMark kept).
+  curveFieldSet(target, field, pos, undo = true) {
+    const set = _aeCall('engine_curve_field_set', [target, field, Number(pos) || 0], { need: true });
+    const calls = [set, _aeCall('hist_push_mark')];
+    if (undo === true) calls.unshift(_aeCall('hist_mark', ['E']));
+    this._call(calls);
+  }
+
+  // [value, knob position] per CURVE_FIELD of a matrix row curve.
+  curveFields(target) {
+    return this._buf('engine_curve_fields', [target], { out: 'ext' }, new Float32Array(0));
+  }
+
+  curveFieldText(target, field) {
+    return this._read(`curveFieldText:${target}:${field}`, [_aeCall('engine_curve_field_text', [target, field], { out: 'text' })], (r) => _aeText(r[0].data), '');
+  }
+
+  veloLegato() {
+    return !!this._num('engine_velo_legato', [], 0);
+  }
+
+  setVeloLegato(on) {
+    this._call([_aeCall('hist_push', ['E']), _aeCall('engine_velo_legato_set', [on ? 1 : 0])]);
   }
 
   // Resolves with n evenly spaced values of a user shape [[x, y, c]] or factory shape `index`.
@@ -692,7 +1070,7 @@ export class BassSynthAudioEngine {
     return this._num('engine_lfo_extras_active', [l], 0) > 0;
   }
 
-  // --- Factory LFO shapes: generated and loaded by the engine; JS only lists them ---
+  // --- Factory LFO shapes: generated and loaded by the Rust engine; JS only lists them ---
   getLfoFactoryShapes() {
     if (!this._lfoFactory) {
       this._lfoFactory = Object.freeze(this._lists.lfo.map((t, i) => Object.freeze({ index: i, name: t[0], category: t[1], syncDiv: Number(t[2]), tripDot: Number(t[3]) })));
@@ -704,7 +1082,7 @@ export class BassSynthAudioEngine {
     return this._lfoRun(_aeCall('engine_lfo_factory_load', [lfoIdx | 0, index | 0, withRate ? 1 : 0]), false).then((r) => r > 0);
   }
 
-  // --- Modulation matrix: every edit is an engine op (crates/wasm/src/matrix.rs) ---
+  // --- Modulation matrix: every edit is a Rust op (crates/wasm/src/matrix.rs) ---
   // Resolves with the op's result; the params it changed arrive as 'param' events.
   matrixOp(fn, args = [], opts = {}) {
     return this._edit(fn, args, !!opts.undo);
@@ -749,7 +1127,7 @@ export class BassSynthAudioEngine {
     ]);
   }
 
-  // A read-only matrix query returning one number (-1 until the engine has answered).
+  // A read-only matrix query returning one number (-1 until the Rust engine has answered).
   matrixCall(fn, args = []) {
     return this._num(fn, args, -1);
   }
@@ -759,26 +1137,26 @@ export class BassSynthAudioEngine {
     return this._buf(fn, args, { out: 'ext', mul: stride }, new Float32Array(0));
   }
 
-  // Knob rings: [{ id, lo, hi, cur, src (-1 mixed), active }] from the engine's last tick.
+  // Knob rings: [{ id, lo, hi, cur, src (-1 mixed), active }] from the Rust engine's last tick.
   getModView() {
     const b = this._modView;
     return _aeRecords('MOD_RING', b, 1, b[0] | 0).map((ring) => ({ ...ring, active: ring.active >= 0.5 }));
   }
 
-  // The last tick's knob rings as the engine wrote them: [count, then MOD_RING records].
+  // The last tick's knob rings as the Rust engine wrote them: [count, then MOD_RING records].
   getModViewBuffer() {
     return this._modView;
   }
 
-  // What each modulated control shows while source `selected` is open (engine: mod_knob_state). The same
-  // array until the engine's answer changes.
+  // What each modulated control shows while source `selected` is open (Rust: mod_knob_state). The same
+  // array until the Rust engine's answer changes.
   getKnobStates(selected) {
     const st = this._ex.mod_knob_state_stride();
     const key = `knobStates:${selected | 0}`;
     return this._read(key, [_aeCall('mod_knob_state', [selected | 0], { out: 'ext', mul: st })], (r) => _aeKnobStates(r[0].data, st), _AE_NO_STATES);
   }
 
-  // Depth drag of `source` on `dest` (engine: mod_drag_depth, mod_depth_text). Resolves with the row's slot
+  // Depth drag of `source` on `dest` (Rust: mod_drag_depth, mod_depth_text). Resolves with the row's slot
   // (negative when refused), what the knob shows now and the readout ("+50.0 %", then the reach after a tab).
   modDepthDrag(source, dest, depth) {
     const args = [source | 0, Number(dest) >>> 0];
@@ -797,7 +1175,7 @@ export class BassSynthAudioEngine {
     }));
   }
 
-  // Readout of the row from `source` into `dest`; '' until the engine has answered or when there is none.
+  // Readout of the row from `source` into `dest`; '' until the Rust engine has answered or when there is none.
   modDepthText(source, dest) {
     const args = [source | 0, Number(dest) >>> 0];
     return this._read(`depthText:${args}`, [_aeCall('mod_depth_text', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
@@ -846,7 +1224,7 @@ export class BassSynthAudioEngine {
     return !!this._rec;
   }
 
-  // The engine collects its own output while recording (crates/dsp capture); the thread that runs
+  // The Rust engine collects its own output while recording (crates/dsp capture); the thread that runs
   // the audio callback hands the chunks over, so UI load on this thread cannot drop audio.
   async startRecording() {
     if (this._rec) return;
@@ -904,7 +1282,7 @@ export class BassSynthAudioEngine {
     });
   }
 
-  // Keyboard TRANSPOSE / KEY / SCALE: the engine conforms keyboard, MIDI, clip and arp notes
+  // Keyboard TRANSPOSE / KEY / SCALE: the Rust engine conforms keyboard, MIDI, clip and arp notes
   setKeyboardTuning(t) {
     if (t.transpose != null) this.setParam(_AE_PARAM_ID.KB_TRANSPOSE, t.transpose);
     if (t.key != null) this.setParam(_AE_PARAM_ID.KB_KEY, t.key);
@@ -916,27 +1294,33 @@ export class BassSynthAudioEngine {
     return { transpose: at(_AE_PARAM_ID.KB_TRANSPOSE), key: at(_AE_PARAM_ID.KB_KEY), scale: at(_AE_PARAM_ID.KB_SCALE) };
   }
 
-  // Loads the engine's init patch (the reference synth's "Init Preset"), keeping the locked params.
+  // Loads the Rust engine's init patch (the reference synth's "Init Preset"); it removes every lock (Rust history)
+  // and is the sound edits are measured from.
   loadInitPatch() {
-    return this._bulk([
-      _aeCall('hist_push', ['E']),
-      _aeCall('hist_locks_hold', ['E']),
-      _aeCall('engine_init_patch'),
-      _aeCall('hist_locks_reapply', ['E']),
-      _aeCall('engine_all_notes_off'),
-    ]);
+    const calls = [_aeCall('hist_init_patch', ['E']), _aeCall('hist_set_clean', ['E']), _aeCall('engine_all_notes_off')];
+    return this._bulk(calls).then((r) => this._syncLocks().then(() => {
+      this._userPresetName = null;
+      this._presetKind = PB_KIND.INIT;
+      this._emit('preset', this._presetIndex);
+      return r;
+    }));
+  }
+
+  // The loaded sound: { kind (PB_KIND), index (factory), name (user) }.
+  presetRef() {
+    return { kind: this._presetKind ?? PB_KIND.INIT, index: this._presetIndex, name: this._userPresetName || '' };
   }
 
   // File formats (crates/formats): one job per wasm instance, bytes in, results read back.
   _fmt() {
     const ex = this._ex;
-    if (!ex || typeof ex.formats_job_new !== 'function') throw new Error('Audio engine is not ready');
+    if (!ex || typeof ex.formats_job_new !== 'function') throw new Error('Audio is not ready');
     if (!this._fmtJob || this._fmtJob.ex !== ex) this._fmtJob = { ex, job: ex.formats_job_new() };
     return this._fmtJob;
   }
 
   _fmtBytes(ptr, len) {
-    return new Uint8Array(this._fmtJob.ex.memory.buffer, ptr, len).slice();
+    return _aeMem(this._fmtJob.ex, Uint8Array, ptr, len).slice();
   }
 
   _fmtText() {
@@ -946,14 +1330,14 @@ export class BassSynthAudioEngine {
 
   _fmtBuf(i) {
     const { ex, job } = this._fmtJob;
-    return new Float32Array(ex.memory.buffer, ex.formats_job_buf_ptr(job, i), ex.formats_job_buf_len(job, i)).slice();
+    return _aeMem(ex, Float32Array, ex.formats_job_buf_ptr(job, i), ex.formats_job_buf_len(job, i)).slice();
   }
 
   _fmtInput(bytes) {
     const { ex, job } = this._fmtJob;
     const ptr = ex.formats_job_input(job, bytes.length);
     if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
-    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ptr, bytes.length).set(bytes);
   }
 
   // l / r: Float32Array channels (r optional) -> Blob of a 16-bit WAV file.
@@ -962,7 +1346,7 @@ export class BassSynthAudioEngine {
     const chans = r ? [l, r] : [l];
     chans.forEach((c, i) => {
       const ptr = ex.formats_job_buf_reserve(job, i, c.length);
-      new Float32Array(ex.memory.buffer, ptr, c.length).set(c);
+      _aeMem(ex, Float32Array, ptr, c.length).set(c);
     });
     const len = ex.formats_wav_encode(job, chans.length, sampleRate, format);
     return new Blob([this._fmtBytes(ex.formats_job_out_ptr(job), len)], { type: 'audio/wav' });
@@ -987,7 +1371,7 @@ export class BassSynthAudioEngine {
     const { ex, job } = this._fmt();
     const p = _aeBytes(path).subarray(0, _AE_SIZE.PATH_MAX);
     const ptr = ex.formats_job_path(job, p.length);
-    new Uint8Array(ex.memory.buffer, ptr, p.length).set(p);
+    _aeMem(ex, Uint8Array, ptr, p.length).set(p);
   }
 
   // Whether a picked file (relative path, size in bytes) is worth reading for an import.
@@ -1031,16 +1415,16 @@ export class BassSynthAudioEngine {
     return loaded;
   }
 
-  // Asset import (crates/formats/src/assets): one run per import; the engine reads, routes and reports.
+  // Asset import (crates/formats/src/assets): one run per import; the Rust engine reads, routes and reports.
   _assets() {
     const ex = this._ex;
-    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio engine is not ready');
+    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio is not ready');
     if (!this._assetJob || this._assetJob.ex !== ex) this._assetJob = { ex, job: ex.assets_job_new() };
     return this._assetJob;
   }
 
   _assetBytes(ptr, len) {
-    return new Uint8Array(this._assetJob.ex.memory.buffer, ptr, len).slice();
+    return _aeMem(this._assetJob.ex, Uint8Array, ptr, len).slice();
   }
 
   _assetText() {
@@ -1051,7 +1435,7 @@ export class BassSynthAudioEngine {
   _assetPath(text) {
     const { ex, job } = this._assets();
     const p = _aeBytes(text).subarray(0, _AE_SIZE.PATH_MAX);
-    new Uint8Array(ex.memory.buffer, ex.assets_job_path(job, p.length), p.length).set(p);
+    _aeMem(ex, Uint8Array, ex.assets_job_path(job, p.length), p.length).set(p);
   }
 
   // opts: { target: 0 page / 1 wavetable / 2 sample / 3 noise, osc, mode (import mode code), split (samples) }
@@ -1070,7 +1454,7 @@ export class BassSynthAudioEngine {
     const { ex, job } = this._assetJob;
     const ptr = ex.assets_job_input(job, bytes.length);
     if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
-    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ptr, bytes.length).set(bytes);
     return ex.assets_add(job);
   }
 
@@ -1085,7 +1469,7 @@ export class BassSynthAudioEngine {
     for (let i = 0; ; i++) {
       const len = ex.assets_buf_len(job, i);
       if (!len) break;
-      bufs.push(new Float32Array(ex.memory.buffer, ex.assets_buf_ptr(job, i), len).slice());
+      bufs.push(_aeMem(ex, Float32Array, ex.assets_buf_ptr(job, i), len).slice());
     }
     return { info, patch, bytes, bufs };
   }
@@ -1126,12 +1510,12 @@ export class BassSynthAudioEngine {
   _jobInput(j, bytes) {
     const ptr = j.ex.assets_job_input(j.job, bytes.length);
     if (!ptr && bytes.length) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
-    if (bytes.length) new Uint8Array(j.ex.memory.buffer, ptr, bytes.length).set(bytes);
+    if (bytes.length) _aeMem(j.ex, Uint8Array, ptr, bytes.length).set(bytes);
   }
 
   _jobText(j) {
     const len = j.ex.assets_text_len(j.job);
-    return _aeText(new Uint8Array(j.ex.memory.buffer, j.ex.assets_text_ptr(j.job), len).slice());
+    return _aeText(_aeMem(j.ex, Uint8Array, j.ex.assets_text_ptr(j.job), len).slice());
   }
 
   // The order to read picked files in (indices into `paths`).
@@ -1190,7 +1574,7 @@ export class BassSynthAudioEngine {
     const r = j.ex.assets_xfer_next(j.job);
     if (r === 1) {
       const len = j.ex.assets_out_len(j.job);
-      return { kind: 'message', bytes: new Uint8Array(j.ex.memory.buffer, j.ex.assets_out_ptr(j.job), len).slice() };
+      return { kind: 'message', bytes: _aeMem(j.ex, Uint8Array, j.ex.assets_out_ptr(j.job), len).slice() };
     }
     if (r === 2) return { kind: 'need', index: j.ex.assets_xfer_need(j.job) };
     return { kind: 'done' };
@@ -1213,6 +1597,41 @@ export class BassSynthAudioEngine {
   msView(osc, w, h, wave) {
     const call = _aeCall('engine_ms_view', [osc | 0, w, h, wave ? 1 : 0], { out: 'ext', mul: 5 });
     return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
+  }
+
+  // PANEL_STATE of each control of oscPanelLayout(osc, mode) for the params the page model holds.
+  oscPanelStates(osc, mode) {
+    const n = this._ex.ui_osc_panel_states(this._model, osc >>> 0, mode >>> 0);
+    return _aeMem(this._ex, Float32Array, this._ex.osc_panel_ptr(), n).slice();
+  }
+
+  // Opens or closes the pane of oscillator `osc` (the multisample envelope); true when open.
+  toggleOscPane(osc) {
+    return this._ex.ui_osc_pane_toggle(this._model, osc >>> 0) > 0;
+  }
+
+  // DISPLAY_ITEM records of the Sample / Granular / Spectral display of `osc` (env: its multisample envelope graph).
+  oscView(osc, w, h, env) {
+    const call = _aeCall(env ? 'engine_ms_env_view' : 'engine_osc_view', [osc >>> 0, w, h], { out: 'ext', mul: _aeStride('DISPLAY_ITEM') });
+    return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
+  }
+
+  // A pointer event on the display of `osc` (env: its envelope graph), in px of a w x h display: the Rust engine
+  // decides the gesture; an edit takes one undo step and the params it returns are set.
+  async oscPointer(osc, env, phase, x, y, w, h) {
+    const calls = [
+      _aeCall('engine_osc_pointer', [osc >>> 0, env ? 1 : 0, phase >>> 0, x, y, w, h], { out: 'ext', mul: _aeStride('PARAM_VALUE') }),
+      _aeCall('engine_osc_gesture', []),
+    ];
+    const r = await this._call(calls, { ask: true, quiet: true });
+    if (r[1] === _AE_GESTURE.EDIT) this.pushUndo();
+    _aeRecords('PARAM_VALUE', r[0].data, 0, r[0].r).forEach((p) => this.setParam(p.id, p.value, false));
+    return r[1];
+  }
+
+  // A wheel turn over the display of `osc` zooms it around x (px of a w px wide display).
+  oscWheel(osc, x, w, dy) {
+    this._call([_aeCall('engine_osc_wheel', [osc >>> 0, x, w, dy])], { quiet: true });
   }
 
   // { text, missing } of the instrument of `osc`.
@@ -1253,8 +1672,8 @@ export class BassSynthAudioEngine {
     return true;
   }
 
-  // --- CONVOLVE impulses (crates/wasm/src/conv.rs): the worklet engine says what it needs, this thread's
-  // engine-less instance prepares it, the kernel goes back in chunks ---
+  // --- CONVOLVE impulses (crates/wasm/src/conv.rs): the Rust engine in the worklet says what it needs, this thread's
+  // instance without a Rust engine prepares it, the kernel goes back in chunks ---
   // Resolves with null or { token, ir, size, minPhase, attack, decay, damp, sampleRate, fallback }.
   convRequest() {
     if (!this._port) return Promise.resolve(null);
@@ -1279,7 +1698,7 @@ export class BassSynthAudioEngine {
       const two = pcm.chans.length > 1 && pcm.chans[1].length === frames;
       const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate) || 44100);
       if (!ptr) return null;
-      const dst = new Float32Array(ex.memory.buffer, ptr, frames * (two ? 2 : 1));
+      const dst = _aeMem(ex, Float32Array, ptr, frames * (two ? 2 : 1));
       dst.set(pcm.chans[0]);
       if (two) dst.set(pcm.chans[1], frames);
     } else if (ir >= 16) {
@@ -1287,8 +1706,8 @@ export class BassSynthAudioEngine {
     }
     const n = ex.conv_job_prepare(job, ir, req.sampleRate, req.size, req.minPhase ? 1 : 0, req.attack, req.decay, req.damp);
     if (!n) return null;
-    const blob = new Float32Array(ex.memory.buffer, ex.conv_job_blob_ptr(job), n).slice();
-    const report = JSON.parse(_aeText(new Uint8Array(ex.memory.buffer, ex.conv_job_text_ptr(job), ex.conv_job_text_len(job))));
+    const blob = _aeMem(ex, Float32Array, ex.conv_job_blob_ptr(job), n).slice();
+    const report = JSON.parse(_aeText(_aeMem(ex, Uint8Array, ex.conv_job_text_ptr(job), ex.conv_job_text_len(job))));
     ex.conv_job_clear(job);
     return { blob, report };
   }
@@ -1332,7 +1751,7 @@ export class BassSynthAudioEngine {
     );
   }
 
-  // The engine picks the velocity when none is given.
+  // The Rust engine picks the velocity when none is given.
   noteOn(midiNote, velocity = 0) {
     const note = midiNote & 127;
     this._call([_aeCall('engine_note_on', [note, Number(velocity) || 0])], { quiet: true });
@@ -1353,7 +1772,7 @@ export class BassSynthAudioEngine {
     this._emit('note', { note: -1, on: false, velocity: 0 });
   }
 
-  // An engine call that replaces many params at once, with an undo step; the locked params keep their values.
+  // A Rust call that replaces many params at once, with an undo step; the locked params keep their values.
   _replace(call, args) {
     return this._bulk([
       _aeCall('hist_push', ['E']),
@@ -1364,9 +1783,10 @@ export class BassSynthAudioEngine {
   }
 
   loadPreset(index) {
-    const idx = this._ex.engine_preset_wrap(index);
+    const idx = index >>> 0;
     this._userPresetName = null;
     this._presetIndex = idx;
+    this._presetKind = PB_KIND.FACTORY;
     return this._bulk([_aeCall('hist_preset_load', ['E', idx])]).then(() => {
       this._emit('preset', idx);
       this._emit('status', this.getStatus());
@@ -1377,7 +1797,7 @@ export class BassSynthAudioEngine {
     return this._replace('engine_eq_action', [Number(actionId) | 0]);
   }
 
-  // Factory FX rack (kind 0) and filter (kind 1) presets, listed and applied by the engine.
+  // Factory FX rack (kind 0) and filter (kind 1) presets, listed and applied by the Rust engine.
   listFactoryPresets(kind) {
     return this._lists[kind === 1 ? 'filter' : 'fx'].map(([name, category], index) => ({ index, name, category }));
   }
@@ -1462,17 +1882,39 @@ export class BassSynthAudioEngine {
     _aeRecords('PARAM_VALUE', r[0].data, 0, r[0].r).forEach((p) => this.setParam(p.id, p.value, false));
   }
 
+  // The cycle oscillator `osc` plays through its warps, computed by the Rust engine, for the 2D view.
+  getOscCycle(osc) {
+    return this._buf('engine_osc_cycle_ptr', [osc >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
+  }
+
+  // Point of that cycle where a note starts.
+  oscPhaseMark(osc) {
+    return this._num('engine_osc_phase_mark', [osc >>> 0], 0);
+  }
+
+  oscWarpVarShown(osc) {
+    return this._num('engine_osc_warp_var_shown', [osc >>> 0], 0) === 1;
+  }
+
+  // SWAP WARPS: Rust returns the params the swap changes; they go out as one undo step.
+  async oscWarpSwap(osc) {
+    const r = await this._call([_aeCall('engine_osc_warp_swap', [osc >>> 0], { out: 'ext', mul: _aeStride('PARAM_VALUE') })], { ask: true, quiet: true });
+    this.pushUndo();
+    _aeRecords('PARAM_VALUE', r[0].data, 0, r[0].r).forEach((p) => this.setParam(p.id, p.value, false));
+  }
+
   getWavetablePreview(bank, frame) {
     return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
   }
 
-  // Magnitude response (dB) of filter 0/1 computed by the engine: log-spaced bins 20 Hz..20 kHz for the left
-  // channel, then as many for the right. null until the engine has answered.
+  // Magnitude response (dB) of filter 0/1 drawn by the page's Rust model, off the audio thread: log-spaced bins
+  // 20 Hz..20 kHz for the left channel, then as many for the right.
   getFilterCurve(filterIdx) {
-    return this._buf('engine_filter_curve_ptr', [filterIdx ? 1 : 0], { out: 'ptr', len: _AE_SIZE.FILTER_CURVE }, null);
+    const ex = this._ex;
+    return ex ? _aeMem(ex, Float32Array, ex.ui_filter_curve_ptr(this._model, filterIdx ? 1 : 0, this._sampleRate), _AE_SIZE.FILTER_CURVE) : null;
   }
 
-  // Clip MIDI tool computed by the engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
+  // Clip MIDI tool computed by the Rust engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
   runMidiTool(tool, notes, opt) {
     const ex = this._ex;
     if (!ex || typeof ex.miditool_run !== 'function') return null;
@@ -1488,7 +1930,7 @@ export class BassSynthAudioEngine {
     return _aeRecords('CLIP_NOTE', heap, notesAt, count).map((q) => ({ ...q, sel: q.sel >= 0.5 }));
   }
 
-  // --- User audio: the engine shapes source PCM; the result goes back into its sample / wavetable slots ---
+  // --- User audio: the Rust engine shapes source PCM; the result goes back into its sample / wavetable slots ---
   // Runs a loader extern on PCM handed over in the ext buffer.
   _loadPcm(call, args, pcm) {
     this._call([_aeCall(call, args, { put: [{ to: 'ext', data: pcm }] })]);
@@ -1502,7 +1944,7 @@ export class BassSynthAudioEngine {
     return this._call([first, ...more, _aeCall('engine_pcm_in_free')], opts);
   }
 
-  // Content-pack wavetable (`frames` frames of `frameLength`) to the engine's 16 x 1024 table.
+  // Content-pack wavetable (`frames` frames of `frameLength`) to the Rust engine's 16 x 1024 table.
   async wavetableFromFrames(pcm, frames, frameLength) {
     const r = await this._withPcmIn(pcm, 'engine_wavetable_from_frames', [frames | 0, frameLength | 0]);
     return r[0].data;
@@ -1513,7 +1955,7 @@ export class BassSynthAudioEngine {
     return r[0].data;
   }
 
-  // Band-limited preview of a 16 x 1024 table, rendered by the engine.
+  // Band-limited preview of a 16 x 1024 table, rendered by the Rust engine.
   async wavetableAudition(table, sampleRate, hz, seconds) {
     const call = _aeCall('engine_wavetable_audition', [sampleRate, hz, seconds], { put: [{ to: 'ext', data: table }], out: 'ext' });
     const r = await this._call([call], { ask: true, quiet: true });
@@ -1540,7 +1982,7 @@ export class BassSynthAudioEngine {
       for (let ch = 0; ch < channels; ch++) {
         const ptr = ex.formats_job_buf_reserve(job, ch, decoded.length);
         if (!ptr) throw new Error('Audio file is too long');
-        decoded.copyFromChannel(new Float32Array(ex.memory.buffer, ptr, decoded.length), ch);
+        decoded.copyFromChannel(_aeMem(ex, Float32Array, ptr, decoded.length), ch);
       }
       ex.formats_downmix(job, channels);
       return { mono: this._fmtBuf(0), sampleRate: decoded.sampleRate };
@@ -1579,7 +2021,7 @@ export class BassSynthAudioEngine {
   }
 
   // Frames x cycle samples (a table kept at its own frame count) into the content wavetable slot of
-  // oscillator `osc`; morph: the table's morph code (crates/dsp wavetable::morph). The engine
+  // oscillator `osc`; morph: the table's morph code (crates/dsp wavetable::morph). The Rust engine
   // (crates/dsp wavetable::transfer) builds it here, fills it by the morph and plans its messages; this
   // only carries each message to the worklet and its answer back. Resolves with { ok, frames, morph }
   // or { ok: false, reason }. Loads run one after another.
@@ -1591,22 +2033,22 @@ export class BassSynthAudioEngine {
 
   async _sizedTable(osc, pcm, frames, cycle, morph) {
     const ex = this._ex;
-    if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio engine is not ready' };
+    if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio is not ready' };
     if (!this._wtBuild || this._wtBuild.ex !== ex) this._wtBuild = { ex, b: ex.wt_build_new() };
     const b = this._wtBuild.b;
     const at = ex.wt_build_input(b, pcm.length);
     if (!at) return { ok: false, reason: 'The table is too large' };
-    new Float32Array(ex.memory.buffer, at, pcm.length).set(pcm);
+    _aeMem(ex, Float32Array, at, pcm.length).set(pcm);
     const built = ex.wt_build_run(b, osc >>> 0, frames >>> 0, cycle >>> 0, morph >>> 0);
     if (!built) return { ok: false, reason: 'The table holds no whole cycle' };
     const took = ex.wt_build_morph(b);
     for (let len = ex.wt_build_next(b); len; len = ex.wt_build_next(b)) {
-      const bytes = new Uint8Array(ex.memory.buffer, ex.wt_build_msg_ptr(b), len).slice();
+      const bytes = _aeMem(ex, Uint8Array, ex.wt_build_msg_ptr(b), len).slice();
       const r = await this._call([_aeCall('engine_wt_transfer_apply', [], { put: [{ to: 'wt', data: bytes }] })], { ask: true });
       ex.wt_build_ack(b, r[0]);
     }
     const code = ex.wt_build_result(b);
-    const reason = _aeText(new Uint8Array(ex.memory.buffer, ex.wt_build_reason_ptr(code), ex.wt_build_reason_len(code)).slice());
+    const reason = _aeText(_aeMem(ex, Uint8Array, ex.wt_build_reason_ptr(code), ex.wt_build_reason_len(code)).slice());
     return reason ? { ok: false, reason } : { ok: true, frames: built, morph: took };
   }
 
@@ -1667,8 +2109,8 @@ export class BassSynthAudioEngine {
     return d && Array.isArray(d.a) && Array.isArray(d.b) ? d : null;
   }
 
-  // MIDI (crates/dsp/src/midi_map.rs): the engine decodes messages and owns the CC map, MIDI learn and the
-  // tapers; the map is kept in localStorage as text only the engine reads.
+  // MIDI (crates/dsp/src/midi_map.rs): the Rust engine decodes messages and owns the CC map, MIDI learn and the
+  // tapers; the map is kept in localStorage as text only the Rust engine reads.
   _midiRestore() {
     let text = null;
     try {
@@ -1699,7 +2141,7 @@ export class BassSynthAudioEngine {
     return !!this._num('midi_param_mapped', [Number(paramId) >>> 0], 0);
   }
 
-  // One raw MIDI message (Uint8Array): the engine decodes and plays it, and returns [kind, a, b, c] rows for
+  // One raw MIDI message (Uint8Array): the Rust engine decodes and plays it, and returns [kind, a, b, c] rows for
   // the page (1 note on, 2 note off, 4 param, 5 all notes off, 6 a control was learned).
   async handleMidiMessage(data) {
     if (!data || !this._port) return;
@@ -1724,16 +2166,16 @@ export class BassSynthAudioEngine {
 
   async analyzeAudioFile(arrayBuffer) {
     if (!this._ready) {
-      throw new Error('Engine not initialized');
+      throw new Error('Audio host not initialized');
     }
     const { mono, sampleRate } = await this._decodeMono(arrayBuffer);
-    // The engine resamples the file to its own rate, then analyses it.
+    // The Rust engine resamples the file to its own rate, then analyses it.
     const more = [_aeCall('engine_analyze_ext_pcm', ['$'])];
     const r = await this._withPcmIn(mono, 'engine_analysis_pcm', [sampleRate, this._sampleRate], more, { ask: true, bulk: true });
     return { samples: r[0].r, sampleRate };
   }
 
-  // --- Synth history: undo / redo, the A-H slots and A/B compare are kept and applied by the engine
+  // --- Synth history: undo / redo, the A-H slots and A/B compare are kept and applied by the Rust engine
   // (crates/dsp/src/history.rs); their state reaches the page with the param snapshot ---
   saveSlot(slotIdx) {
     return this._bulk([_aeCall('hist_slot_store', ['E', Number(slotIdx) | 0])]);
@@ -1764,40 +2206,51 @@ export class BassSynthAudioEngine {
     this._call([_aeCall('hist_push_mark_changed', ['E'])], { ask: true }).catch(() => {});
   }
 
-  // Param `id` back to its default as one undo step (engine: hist_reset_param).
+  // Param `id` back to its default as one undo step (Rust: hist_reset_param).
   resetParam(id) {
     return this._edit('hist_reset_param', ['E', Number(id) >>> 0], false);
   }
 
-  // True when the sound differs from the loaded preset (engine: hist_dirty).
+  // The knob menu's "Reset Control": a locked param is reset too (Rust: hist_reset_control).
+  resetControl(id) {
+    return this._edit('hist_reset_control', ['E', Number(id) >>> 0], false);
+  }
+
+  // True when the sound differs from the loaded preset (Rust: hist_dirty).
   presetEdited() {
     return this._ex ? this._ex.ui_preset_edited(this._model) > 0 : false;
   }
 
-  // History action of a key press: 0 none, 1 undo, 2 redo (engine: ui_history_key).
+  // History action of a key press: 0 none, 1 undo, 2 redo (Rust: ui_history_key).
   historyKey(key, mods) {
     const ex = this._ex;
     if (!ex) return 0;
     const bytes = _aeBytes(key).subarray(0, ex.ui_text_max());
-    new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ex.ui_text_ptr(), bytes.length).set(bytes);
     return ex.ui_history_key(bytes.length, mods);
   }
 
-  // The preset name as the header shows it, marked once the sound was edited (engine: ui_preset_label).
+  // The preset name as the header shows it, marked once the sound was edited (Rust: ui_preset_label).
   presetLabel(name) {
     const ex = this._ex;
     if (!ex) return String(name || '');
     const bytes = _aeBytes(name).subarray(0, ex.ui_text_max());
-    new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ex.ui_text_ptr(), bytes.length).set(bytes);
     const n = ex.ui_preset_label(bytes.length, this.presetEdited() ? 1 : 0);
-    return _aeText(new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), n).slice());
+    return _aeText(_aeMem(ex, Uint8Array, ex.ui_text_ptr(), n).slice());
   }
 
   // What the header START / PLAY button does when audio was `running` before the press: 0 audio on only,
-  // 1 play, 2 stop (engine: ui_start_action).
+  // 1 play, 2 stop (Rust: ui_start_action).
   startAction(running) {
     const playing = this.getParam(_AE_PARAM_ID.PATTERN_PLAY) >= 0.5;
     return this._ex ? this._ex.ui_start_action(running ? 1 : 0, playing ? 1 : 0) : 0;
+  }
+
+  // A mouse-wheel or arrow-key step on param `id`: the Rust history makes it an undo step, joining further steps
+  // on the same param.
+  touchUndo(id) {
+    this._call([_aeCall('hist_touch', ['E', Number(id) >>> 0])], { quiet: true });
   }
 
   // Resolve true when the history stepped; the page has the restored state by then.
@@ -1823,7 +2276,7 @@ export class BassSynthAudioEngine {
     return _aeText(r[0].data);
   }
 
-  // Patch files (crates/formats/src/patch_file.rs): the engine reads and writes them; text goes in and out
+  // Patch files (crates/formats/src/patch_file.rs): the Rust engine reads and writes them; text goes in and out
   // through its file buffer. Only the current patch text version loads.
   // kind: 0 not a patch file, 1 patch text, 2 patch text in the JSON wrapper.
   async _inspectPatchFile(text) {
@@ -1839,7 +2292,7 @@ export class BassSynthAudioEngine {
     return { kind, presetIndex: head.presetIndex, locks: head.hasLocks ? Array.from(ids) : null };
   }
 
-  // Loads a patch file the engine recognised, keeping the locked params (`locks` replaces them first).
+  // Loads a patch file the Rust engine recognised, keeping the locked params (`locks` replaces them first).
   async _loadPatchFile(text, locks) {
     const calls = [_aeCall('hist_push', ['E'])];
     if (locks) {
@@ -1868,6 +2321,26 @@ export class BassSynthAudioEngine {
   // store: { presets: { text, write(text) -> Promise<bool> }, harmonics: { value, write(value) } }
   attachDeviceStore(store) {
     this._deviceStore = store;
+    this._emit('preset', this._presetIndex);
+  }
+
+  userPresetText() {
+    return this._userPresetText() || '[]';
+  }
+
+  // Keeps list text the preset browser edited; resolves false when it could not be kept.
+  async storeUserPresetText(text) {
+    this._fmt();
+    this._fmtInput(_aeBytes(text));
+    this._fmtJob.ex.formats_user_presets_open(this._fmtJob.job);
+    const ok = await this._storeUserPresets();
+    this._emit('preset', this._presetIndex);
+    return ok;
+  }
+
+  // The browser renamed user preset `from` to `to`.
+  renamedUserPreset(from, to) {
+    if (this._userPresetName === from) this._userPresetName = to;
     this._emit('preset', this._presetIndex);
   }
 
@@ -1910,17 +2383,22 @@ export class BassSynthAudioEngine {
     return this._ex ? JSON.parse(this._openUserPresets()) : [];
   }
 
-  async saveUserPreset(name, category) {
+  // meta: { author, description, tags: [], imported } from the importer; a save over a preset keeps what it leaves out.
+  async saveUserPreset(name, category, meta) {
     const patch = await this.getPatchText();
     this._openUserPresets();
-    this._fmtPath(`${name || ''}\n${category || ''}`);
+    const m = meta || {};
+    const tags = (m.tags || []).map((t) => String(t).replace(/[\t\n]+/g, ' ')).join('\t');
+    const lines = [name, category, m.author, m.description, tags, m.imported ? 'imported' : ''];
+    this._fmtPath(lines.map((l) => String(l || '').replace(/\n+/g, ' ')).join('\n'));
     this._fmtInput(_aeBytes(patch));
     const { ex, job } = this._fmtJob;
-    if (!ex.formats_user_presets_put(job)) return false;
+    if (!ex.formats_user_presets_put(job, Date.now())) return false;
     const stored = this._fmtText();
     if (!(await this._storeUserPresets())) return false;
     this._call([_aeCall('hist_set_clean', ['E'])]);
     this._userPresetName = stored;
+    this._presetKind = PB_KIND.USER;
     this._emit('preset', this._presetIndex);
     return true;
   }
@@ -1930,6 +2408,7 @@ export class BassSynthAudioEngine {
     if (!hit) return false;
     await this.loadPatchText(hit.patch);
     this._userPresetName = hit.name;
+    this._presetKind = PB_KIND.USER;
     this._emit('preset', this._presetIndex);
     this._emit('status', this.getStatus());
     return true;
@@ -1941,7 +2420,10 @@ export class BassSynthAudioEngine {
     this._fmtPath(name);
     const { ex, job } = this._fmtJob;
     if (!ex.formats_user_presets_remove(job) || !(await this._storeUserPresets())) return false;
-    if (this._userPresetName === name) this._userPresetName = null;
+    if (this._userPresetName === name) {
+      this._userPresetName = null;
+      this._presetKind = PB_KIND.NONE;
+    }
     this._emit('preset', this._presetIndex);
     return true;
   }
@@ -1984,7 +2466,7 @@ export class BassSynthAudioEngine {
     if (!hit) return listText;
     this._fmtPath(`${name}\n${hit.category || ''}`);
     this._fmtInput(_aeBytes(patch));
-    ex.formats_user_presets_put(job);
+    ex.formats_user_presets_put(job, 0);
     return this._fmtOut();
   }
 
@@ -1999,7 +2481,7 @@ export class BassSynthAudioEngine {
     const { ex, job } = this._fmt();
     const ptr = ex.formats_job_buf_reserve(job, 0, pcm.length);
     if (!ptr) return '';
-    new Float32Array(ex.memory.buffer, ptr, pcm.length).set(pcm);
+    _aeMem(ex, Float32Array, ptr, pcm.length).set(pcm);
     return ex.formats_table_key(job, frames >>> 0, cycle >>> 0, sized ? 1 : 0) ? this._fmtText() : '';
   }
 
@@ -2026,7 +2508,7 @@ export class BassSynthAudioEngine {
     tables.slice(0, 3).forEach((t, i) => {
       const ptr = ex.formats_job_buf_reserve(job, i, t.pcm.length);
       if (!ptr) return;
-      new Float32Array(ex.memory.buffer, ptr, t.pcm.length).set(t.pcm);
+      _aeMem(ex, Float32Array, ptr, t.pcm.length).set(t.pcm);
       const name = String(t.name || '').replace(/[\r\n]+/g, ' ');
       meta[i] = [t.osc | 0, t.frames | 0, t.cycle | 0, t.sized ? 1 : 0, t.morph >>> 0, name].join(',');
     });
@@ -2061,7 +2543,7 @@ export class BassSynthAudioEngine {
   }
 
   async exportJson() {
-    const name = _aeBytes(this._userPresetName || PRESET_NAMES[this._presetIndex] || 'Patch');
+    const name = _aeBytes(this._userPresetName || 'Patch');
     const locks = Float32Array.from(this._locks);
     const put = [{ to: 'file', data: name }, { to: 'ext', data: locks }];
     const call = _aeCall('patch_file_write', [name.length, this._presetIndex >>> 0, locks.length], { put, out: 'file' });
@@ -2082,21 +2564,57 @@ export class BassSynthAudioEngine {
     }
     if (info.kind === 1) {
       await this._loadPatchFile(text);
+      this._userPresetName = null;
+      this._presetKind = PB_KIND.NONE;
       this._emit('preset', this._presetIndex);
       return;
     }
     await this._loadPatchFile(text, info.locks);
+    this._presetKind = PB_KIND.NONE;
     if (info.presetIndex >= 0) {
       this._presetIndex = info.presetIndex;
+      this._presetKind = PB_KIND.FACTORY;
     }
     this._userPresetName = null;
     this._emit('preset', this._presetIndex);
     this._emit('status', this.getStatus());
   }
 
-  // Param locks: the engine's history host keeps them; only this page changes them, so it mirrors the set.
+  // Param locks: the Rust engine's history host keeps them; only this page changes them, so it mirrors the set.
   isLocked(id) {
     return this._locks.has(Number(id) | 0);
+  }
+
+  // Reloads the lock mirror from the Rust history.
+  _syncLocks() {
+    return this._call([_aeCall('hist_locks_list', ['E'], { out: 'ext', mul: 1 })], { ask: true, quiet: true }).then((r) => {
+      this._locks = new Set(Array.from(r[0].data, Number));
+      this._emit('refresh');
+    });
+  }
+
+  // OSC module menu: whether every param of oscillator `o` is locked; Lock / Unlock Module and Init Module are
+  // Rust edits (ParamHistory::osc_lock_toggle, BassSynthEngine::osc_init).
+  oscModuleLocked(o) {
+    return !!this._num('hist_osc_locked', [o >>> 0], 0);
+  }
+
+  oscModuleLockToggle(o) {
+    return this._call([_aeCall('hist_osc_lock_toggle', [o >>> 0])], { ask: true }).then(() => this._syncLocks());
+  }
+
+  oscModuleInit(o) {
+    return this._edit('mod_osc_init', [o >>> 0]).then((r) => {
+      this._emit('curves');
+      return r;
+    });
+  }
+
+  // Rows of an oscillator settings panel (rustIds('OSC_PANEL')): [{ id, label, widget, list }] as the Rust engine
+  // lays them out for the oscillator's current params.
+  oscPanelRows(o, panel) {
+    const call = _aeCall('engine_osc_panel_rows', [o >>> 0, panel >>> 0], { out: 'ext', mul: _aeStride('OSC_ROW') });
+    return this._read(`oscPanel:${o}:${panel}`, [call], (r) => _aeRecords('OSC_ROW', r[0].data, 0, r[0].r), []);
   }
 
   toggleLock(id) {
@@ -2127,13 +2645,13 @@ export class BassSynthAudioEngine {
     const ex = this._seqEx();
     if (!ex) return 0;
     const p = ex.seq_bytes_reserve(this._seqHost, bytes.length);
-    new Uint8Array(ex.memory.buffer, p, bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, p, bytes.length).set(bytes);
     return bytes.length;
   }
 
   seqBytesOut(n) {
     const ex = this._seqEx();
-    return ex ? new Uint8Array(ex.memory.buffer, ex.seq_bytes_ptr(this._seqHost), n).slice() : new Uint8Array(0);
+    return ex ? _aeMem(ex, Uint8Array, ex.seq_bytes_ptr(this._seqHost), n).slice() : new Uint8Array(0);
   }
 
   seqText(n) {
@@ -2148,13 +2666,13 @@ export class BassSynthAudioEngine {
     const ex = this._seqEx();
     if (!ex) return 0;
     const p = ex.seq_nums_reserve(this._seqHost, values.length);
-    new Float64Array(ex.memory.buffer, p, values.length).set(values);
+    _aeMem(ex, Float64Array, p, values.length).set(values);
     return values.length;
   }
 
   seqNumsOut(n) {
     const ex = this._seqEx();
-    return ex ? new Float64Array(ex.memory.buffer, ex.seq_nums_ptr(this._seqHost), n).slice() : new Float64Array(0);
+    return ex ? _aeMem(ex, Float64Array, ex.seq_nums_ptr(this._seqHost), n).slice() : new Float64Array(0);
   }
 
   seqBlobSave() {
@@ -2165,7 +2683,7 @@ export class BassSynthAudioEngine {
     return !!(bytes && bytes.length && this.seqBytesIn(bytes) && this.seqCall('seq_blob_load', bytes.length));
   }
 
-  // Hands the engine's arp / clip slot parameters to the banks; true when the active slots changed.
+  // Hands the Rust engine's arp / clip slot parameters to the banks; true when the active slots changed.
   seqPull() {
     if (!this._seqPullIds) this._seqPullIds = Array.from(this.seqNumsOut(this.seqCall('seq_pull_ids')));
     const vals = this._seqPullIds.map((id) => this.getParam(id));
@@ -2173,7 +2691,7 @@ export class BassSynthAudioEngine {
   }
 
   // Writes the active slot (seq_apply_slot, kind) or the notes of an edit in progress (seq_apply_notes, count,
-  // notes in nums) to the engine's parameters; returns how many changed. seqWriting is set meanwhile so the
+  // notes in nums) to the Rust engine's parameters; returns how many changed. seqWriting is set meanwhile so the
   // 'param' events are not taken for edits of the slot.
   seqApply(fn, arg) {
     if (!this._seqEx()) return 0;
@@ -2199,10 +2717,33 @@ export class BassSynthAudioEngine {
     } finally {
       this.seqWriting = false;
     }
+    this.seqRackSync();
     return changed;
   }
 
-  // [{ name, mask }] of the engine's scales; mask bit k = pitch class k above the key.
+  // Hands the slots the Rust banks changed since the last call to the Rust engine's racks, so slots other
+  // than the selected one can play (TRIGGER MODE Poly, slot play buttons, trigger octaves).
+  seqRackSync() {
+    if (!this._port || !this._seqEx()) return;
+    const n = this.seqCall('seq_rack_sync');
+    if (!n) return;
+    const data = Float32Array.from(this.seqNumsOut(n));
+    this._call([_aeCall('engine_rack_load', [n], { put: [{ to: 'ext', data }] })], { quiet: true });
+  }
+
+  // An arp slot's play button; the Rust engine decides whether it launches or stops.
+  arpSlotPlay(slot) {
+    this.seqRackSync();
+    this._call([_aeCall('engine_arp_slot_play', [Number(slot) | 0])]);
+  }
+
+  // A clip slot's play button; the Rust engine decides whether it launches or stops.
+  clipSlotPlay(slot) {
+    this.seqRackSync();
+    this._call([_aeCall('engine_clip_slot_play', [Number(slot) | 0])]);
+  }
+
+  // [{ name, mask }] of the Rust engine's scales; mask bit k = pitch class k above the key.
   scaleList() {
     const ex = this._seqEx();
     if (!ex) return [];
@@ -2218,13 +2759,13 @@ export class BassSynthAudioEngine {
 
   // END seq
 
-  // A note on the synth released by the engine after `seconds`; `vel` 0 releases it now.
+  // A note on the synth released by the Rust engine after `seconds`; `vel` 0 releases it now.
   audition(note, vel = 0.8, seconds = 0.15) {
     Promise.resolve(this.ensureRunning()).catch(() => {});
     this._call([_aeCall('engine_audition', [note & 127, Number(vel) || 0, Number(seconds) || 0])], { quiet: true });
   }
 
-  // Plays mono PCM once through the engine's preview voice.
+  // Plays mono PCM once through the Rust engine's preview voice.
   previewPcm(pcm, rate, gain = 0.5) {
     Promise.resolve(this.ensureRunning()).catch(() => {});
     const data = Float32Array.from(pcm);
@@ -2242,19 +2783,19 @@ export class BassSynthAudioEngine {
     this._call([_aeCall('engine_preview_stop')], { quiet: true });
   }
 
-  // Rules the engine keeps for the page (crates/wasm/src/rules.rs, eq_areas.rs); `ui_` ones read the shown values.
+  // Rules the Rust engine keeps for the page (crates/wasm/src/rules.rs, eq_areas.rs); `ui_` ones read the shown values.
   rule(fn, ...args) {
     return fn.startsWith('ui_') ? this._ex[fn](this._model, ...args) : this._ex[fn](...args);
   }
 
   ruleText(fn, ...args) {
     const len = this._ex[fn](...args);
-    return _aeText(new Uint8Array(this._ex.memory.buffer, this._ex.rules_text_ptr(), len).slice());
+    return _aeText(_aeMem(this._ex, Uint8Array, this._ex.rules_text_ptr(), len).slice());
   }
 
   ruleIds(fn, ...args) {
     const n = this._ex[fn](...args);
-    return Array.from(new Uint32Array(this._ex.memory.buffer, this._ex.rules_ids_ptr(), n));
+    return Array.from(_aeMem(this._ex, Uint32Array, this._ex.rules_ids_ptr(), n));
   }
 
   // Whole-bus FX rack edit (engine_fx_bus_op): 0 bypass toggle of bus `a`, 1 clear bus `a`, 2 step module `a` (`b` 1 down).

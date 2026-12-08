@@ -104,6 +104,16 @@ impl Compressor {
 /// `Oversampler4`, rounded up so the two detector steps read per sample cover the sample.
 pub const TRUE_PEAK_LAG: usize = 14;
 
+/// Look-ahead of the limiter in samples at `sr`.
+pub fn lookahead_samples(sr: f32) -> usize {
+    ((LOOKAHEAD_S * sr).round() as usize).max(1)
+}
+
+/// Latency of the limiter at `sr` (`Limiter::latency`).
+pub fn limiter_latency(sr: f32) -> usize {
+    lookahead_samples(sr) + TRUE_PEAK_LAG
+}
+
 /// Stereo-linked true-peak limiter. The detector reads the input at four times the rate, so peaks
 /// between samples count; the gain a peak needs is held over the look-ahead window and averaged over
 /// the same time, so the gain is already down when the delayed peak arrives.
@@ -128,7 +138,7 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn new(sr: f32) -> Self {
-        let look = ((LOOKAHEAD_S * sr).round() as usize).max(1);
+        let look = lookahead_samples(sr);
         Self {
             look,
             dl: vec![[0.0; 2]; look + TRUE_PEAK_LAG],

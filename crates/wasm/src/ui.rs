@@ -18,6 +18,10 @@ pub struct UiModel {
     changed: Vec<u32>,
     ack: u32,
     ready: bool,
+    /// Per oscillator: its pane (the multisample envelope) is open.
+    pub(crate) panes: [bool; 3],
+    /// Per filter: the values its curve was drawn from, and the curve.
+    curves: [([u32; 11], Vec<f32>); 2],
 }
 
 impl UiModel {
@@ -37,6 +41,8 @@ impl UiModel {
             changed: Vec::with_capacity(n),
             ack: 0,
             ready: false,
+            panes: [false; 3],
+            curves: std::array::from_fn(|_| ([u32::MAX; 11], vec![0.0; crate::FILTER_CURVE_LEN])),
         }
     }
 
@@ -121,6 +127,29 @@ pub unsafe extern "C" fn ui_param(m: *const UiModel, id: u32) -> f32 {
     m.row(id).map_or(0.0, |row| m.shown(row))
 }
 
+/// Filter 1 or 2's display curve (as engine_filter_curve_ptr) from the values the page shows, drawn here so the audio
+/// thread never renders it; redrawn only when one of the filter's ten values or the sample rate changes.
+#[no_mangle]
+pub unsafe extern "C" fn ui_filter_curve_ptr(m: *mut UiModel, filter_idx: u32, sample_rate: f32) -> *const f32 {
+    use bass_synth_dsp::filter::{set_param, write_curve_db, FilterExtra, SynthFilterParams};
+    let m = &mut *m;
+    let base = 180 + 10 * filter_idx.min(1);
+    let mut key = [sample_rate.to_bits(); 11];
+    for slot in 0..10 {
+        key[slot as usize] = ui_param(m, base + slot).to_bits();
+    }
+    let (have, curve) = &mut m.curves[filter_idx.min(1) as usize];
+    if *have != key {
+        *have = key;
+        let (mut p, mut ex) = (SynthFilterParams::default(), FilterExtra::default());
+        for slot in 0..10 {
+            set_param(&mut p, &mut ex, slot, f32::from_bits(key[slot as usize]));
+        }
+        write_curve_db(&p, &ex, sample_rate, curve);
+    }
+    curve.as_ptr()
+}
+
 /// Shows `value` (clamped to the param's range) for param `id` until a snapshot is committed with `ack_seq >= seq`.
 #[no_mangle]
 pub unsafe extern "C" fn ui_echo(m: *mut UiModel, id: u32, value: f32, seq: u32) {
@@ -198,7 +227,7 @@ mod tests {
     use super::*;
     use crate::history::{hist_create, hist_destroy, hist_lock_toggle, hist_push, hist_undo, HistHost};
     use crate::snapshot::{engine_params_snapshot, engine_params_snapshot_ptr};
-    use crate::{engine_create, engine_destroy, engine_get_param, engine_load_preset, engine_set_param, WasmHost};
+    use crate::{engine_create, engine_destroy, engine_get_param, engine_init_patch, engine_set_param, WasmHost};
 
     unsafe fn sync(e: *const WasmHost, h: *const HistHost, m: *mut UiModel, ack: u32) -> Vec<u32> {
         let n = engine_params_snapshot(e, h);
@@ -215,6 +244,40 @@ mod tests {
                 engine_get_param(e, id).to_bits(),
                 "param {id}"
             );
+        }
+    }
+
+    #[test]
+    fn the_page_draws_each_filter_curve_the_engine_would() {
+        use bass_synth_dsp::filter::{write_curve_db, CURVE_BINS};
+        unsafe {
+            let e = engine_create(48_000.0);
+            let h = hist_create();
+            let m = ui_create();
+            for (id, v) in [(191, 3.0), (192, 900.0), (193, 0.6), (194, 0.3), (198, 0.3), (199, 1.0)] {
+                engine_set_param(e, id, v);
+            }
+            sync(e, h, m, 0);
+            for f in 0..2 {
+                let eng = &(*e).engine;
+                let p = if f == 0 {
+                    &eng.filter1_params
+                } else {
+                    &eng.filter2_params
+                };
+                let mut want = vec![0.0; 2 * CURVE_BINS];
+                write_curve_db(p, &eng.filter_extra[f], 48_000.0, &mut want);
+                let got = std::slice::from_raw_parts(ui_filter_curve_ptr(m, f as u32, 48_000.0), 2 * CURVE_BINS);
+                assert_eq!(got, &want[..], "filter {}", f + 1);
+            }
+            let before = std::slice::from_raw_parts(ui_filter_curve_ptr(m, 1, 48_000.0), 2 * CURVE_BINS).to_vec();
+            engine_set_param(e, 192, 3_000.0);
+            sync(e, h, m, 1);
+            let after = std::slice::from_raw_parts(ui_filter_curve_ptr(m, 1, 48_000.0), 2 * CURVE_BINS);
+            assert_ne!(after, &before[..]);
+            ui_destroy(m);
+            hist_destroy(h);
+            engine_destroy(e);
         }
     }
 
@@ -238,12 +301,12 @@ mod tests {
             assert_eq!((ui_param(m, 3), ui_ack_seq(m)), (123.0, 1));
 
             hist_push(h, e);
-            engine_load_preset(e, 4);
+            engine_init_patch(e);
             let changed = sync(e, h, m, 2);
             assert!(!changed.is_empty());
             assert!(changed.windows(2).all(|w| w[0] < w[1]));
             assert_mirrors(e, m);
-            assert_eq!((ui_undo_depth(m), ui_redo_depth(m), ui_preset_index(m)), (1, 0, 4));
+            assert_eq!((ui_undo_depth(m), ui_redo_depth(m), ui_preset_index(m)), (1, 0, 0));
 
             assert_eq!(hist_undo(h, e), 1);
             assert!(sync(e, h, m, 3).contains(&3));
@@ -254,6 +317,79 @@ mod tests {
             hist_lock_toggle(h, 140);
             assert!(sync(e, h, m, 4).is_empty());
             assert_ne!(ui_locks_version(m), locks);
+
+            ui_destroy(m);
+            hist_destroy(h);
+            engine_destroy(e);
+        }
+    }
+
+    /// The page's order: worklet boot, the mixer's route syncs, a patch load, audio on, then a note.
+    #[test]
+    fn a_loaded_patch_stays_clean_through_the_page_sync() {
+        use crate::history::{hist_set_clean, hist_slots_init};
+        use crate::matrix::mix_route_moved;
+        use crate::{
+            engine_export_patch, engine_import_patch, engine_init_patch, engine_note_off, engine_note_on,
+            engine_process, engine_refresh_telemetry,
+        };
+        unsafe fn route_syncs(e: *mut WasmHost) {
+            for c in 0..5 {
+                mix_route_moved(e, c, 0);
+            }
+        }
+        unsafe {
+            let e = engine_create(48_000.0);
+            engine_init_patch(e);
+            let h = hist_create();
+            hist_slots_init(h, e);
+            hist_set_clean(h, e);
+            engine_refresh_telemetry(e);
+            let m = ui_create();
+            let mut ack = 0;
+            sync(e, h, m, ack);
+            assert_mirrors(e, m);
+            assert_eq!(ui_preset_edited(m), 0, "boot");
+
+            route_syncs(e);
+            ack += 1;
+            assert!(sync(e, h, m, ack).is_empty(), "the boot sound needs no route repair");
+            assert_eq!(ui_preset_edited(m), 0, "boot after the mixer mounted");
+
+            for (route, bal) in [(119, 2301), (139, 2302), (2404, 2300), (175, 2304)] {
+                engine_set_param(e, route, 0.0);
+                engine_set_param(e, bal, 0.5);
+            }
+            let n = engine_export_patch(e);
+            engine_init_patch(e);
+            assert_eq!(engine_import_patch(e, n), 1);
+            hist_set_clean(h, e);
+            ack += 1;
+            sync(e, h, m, ack);
+            route_syncs(e);
+            ack += 1;
+            assert!(sync(e, h, m, ack).is_empty(), "a loaded patch needs no route repair");
+            assert_eq!(ui_preset_edited(m), 0, "loaded");
+            assert_mirrors(e, m);
+
+            engine_refresh_telemetry(e);
+            for _ in 0..8 {
+                engine_process(e, 128);
+            }
+            sync(e, h, m, ack);
+            assert_eq!(ui_preset_edited(m), 0, "audio on");
+
+            engine_note_on(e, 36, 0.9);
+            for _ in 0..40 {
+                engine_process(e, 128);
+            }
+            engine_note_off(e, 36);
+            for _ in 0..40 {
+                engine_process(e, 128);
+            }
+            sync(e, h, m, ack);
+            assert_mirrors(e, m);
+            assert_eq!(ui_preset_edited(m), 0, "after a note");
 
             ui_destroy(m);
             hist_destroy(h);

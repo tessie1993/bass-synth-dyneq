@@ -1,6 +1,7 @@
 // the reference synth-Inspired Bass Synthesizer UI (OSC A/B/C, Sub, Noise, Dual Filters, Mixer, Arp + Clip,
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
 import { MULTISAMPLE_MODE, createInstrumentView, instrumentLabel, openInstrumentMenu } from './ui-multisample.js';
 import { openSheet, closeActiveSheet } from './ui-shell.js';
@@ -21,11 +22,11 @@ import {
 import {
   PARAM_ID,
   PARAM_META,
-  engineLabels,
+  rustIds,
+  rustLabels,
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
-  SAMPLE_LOOP_NAMES,
   WARP_MODE_NAMES,
   UNISON_STACK_NAMES,
   OSC_ROUTE_NAMES,
@@ -46,34 +47,88 @@ import {
   modSourceColor,
   moduleSourceId,
   modRowStride,
-  registerModKnob,
   oscParam,
   envParam,
   matrixParam,
   matrixSlotOf,
-  createKnob,
   TELE,
   READOUT,
   paramToNorm,
   paramFromNorm,
   paramReadout,
-  openValueEditor,
   HARMONIC_SHAPES,
   WT_MORPH_NAMES,
   harmonicFill,
-  noteName,
-} from './params.js';
+  oscPanelLayout,
+  rustLayout,
+} from './web-audio.js';
+import { registerModKnob, createKnob, openValueEditor } from './ui-knob.js';
 import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
+import { mountCurveEditor } from './ui-curve-edit.js';
+import { CURVE_TARGET } from './web-audio.js';
 import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
 import { mountClipUi } from './ui-clip.js';
 import { mountLibrary } from './ui-library.js';
-import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage } from './ui-pages.js';
+import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage, pgOncePerFrame } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
 import { setCardSummary, knobReadouts, mountBook, mountCardsWhenPhone } from './ui-shell.js';
 
-export function mountSynthUi(container, engine) {
+// Display lists of the Rust engine (crates/dsp/src/osc_view.rs): DISPLAY_ITEM records painted as they come
+const POINTER = rustIds('POINTER');
+const DISPLAY_SHAPE = rustIds('DISPLAY_SHAPE');
+const DISPLAY_STYLE = rustIds('DISPLAY_STYLE');
+const DISPLAY_W = 240;
+const DISPLAY_H = 104;
+const DISPLAY_POLL_MS = 60;
+const DISPLAY_COLORS = {
+  WAVE: UI_THEME.sig,
+  OUTSIDE: uiTint(UI_THEME.well, 0.62),
+  MARKER: UI_THEME.ink,
+  LOOP_MARKER: UI_THEME.modHi,
+  LOOP_BAND: uiTint(UI_THEME.modHi, 0.14),
+  POSITION: UI_THEME.ink,
+  PLAYHEAD: UI_THEME.chrome,
+  GRAIN: UI_THEME.ink,
+  SPECTRUM: UI_THEME.sig,
+  ENV_LINE: UI_THEME.sigHi,
+  HANDLE: UI_THEME.ink,
+  HANDLE_X: UI_THEME.modHi,
+  ENV_DISABLED: uiTint(UI_THEME.ink3, 0.45),
+};
+function paintDisplay(ctx, items) {
+  const fields = rustLayout('DISPLAY_ITEM');
+  const at = Object.fromEntries(fields.map((f, k) => [f, k]));
+  const colors = {};
+  Object.entries(DISPLAY_STYLE).forEach(([name, code]) => {
+    colors[code] = DISPLAY_COLORS[name] || DISPLAY_COLORS.WAVE;
+  });
+  ctx.lineWidth = 1;
+  for (let i = 0; i + fields.length <= items.length; i += fields.length) {
+    const v = (f) => items[i + at[f]];
+    const color = colors[v('style')];
+    ctx.globalAlpha = v('level');
+    if (v('shape') === DISPLAY_SHAPE.RECT) {
+      ctx.fillStyle = color;
+      ctx.fillRect(v('x0'), v('y0'), v('x1') - v('x0'), v('y1') - v('y0'));
+    } else if (v('shape') === DISPLAY_SHAPE.LINE) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(v('x0'), v('y0'));
+      ctx.lineTo(v('x1'), v('y1'));
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(v('x0'), v('y0'), v('x1'), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
+
+export function mountSynthUi(container, host) {
   if (!container) throw new Error('mountSynthUi requires a container element');
 
   const root = document.createElement('div');
@@ -83,14 +138,14 @@ export function mountSynthUi(container, engine) {
   container.appendChild(root);
 
   const paramControls = new Map(); // paramId -> Array<() => void> sync callbacks
-  const content = createContentLibrary(engine);
+  const content = createContentLibrary(host);
   window.__BASS_SYNTH_CONTENT__ = content;
   // Imported tables and samples go into an oscillator through the content library
   setAssetHandler('wavetable', (o, entry) => content.select(o, 'wavetable', entry, { audition: false }));
   setAssetHandler('sample', (o, entry) => content.select(o, 'sample', entry, { audition: false }));
   // Sources, destinations, rings and depth handles of the whole page (mod-assign.js)
   const mod = createModAssign({
-    engine,
+    host,
     root,
     matrixOp: (fn, args, opts) => matrixOp(fn, args, opts),
     matrixError: (code) => {
@@ -134,10 +189,10 @@ export function mountSynthUi(container, engine) {
       sel.appendChild(opt);
     }
     sel.addEventListener('change', () => {
-      engine.setParam(id, Number(sel.value), true);
+      host.setParam(id, Number(sel.value), true);
     });
     const sync = () => {
-      sel.value = String(Math.round(engine.getParam(id)));
+      sel.value = String(Math.round(host.getParam(id)));
     };
     registerSync(id, sync);
     sync();
@@ -151,11 +206,11 @@ export function mountSynthUi(container, engine) {
     btn.className = 's2-toggle' + (accentClass ? ' ' + accentClass : '');
     btn.textContent = label;
     btn.addEventListener('click', () => {
-      const cur = engine.getParam(id) >= 0.5 ? 1 : 0;
-      engine.setParam(id, cur ? 0 : 1, true);
+      const cur = host.getParam(id) >= 0.5 ? 1 : 0;
+      host.setParam(id, cur ? 0 : 1, true);
     });
     const sync = () => {
-      const on = engine.getParam(id) >= 0.5;
+      const on = host.getParam(id) >= 0.5;
       btn.classList.toggle('is-active', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     };
@@ -172,11 +227,11 @@ export function mountSynthUi(container, engine) {
     btn.title = title || 'Toggle';
     btn.setAttribute('aria-label', title || 'Toggle');
     btn.addEventListener('click', () => {
-      const cur = engine.getParam(id) >= 0.5 ? 1 : 0;
-      engine.setParam(id, cur ? 0 : 1, true);
+      const cur = host.getParam(id) >= 0.5 ? 1 : 0;
+      host.setParam(id, cur ? 0 : 1, true);
     });
     const sync = () => {
-      const on = engine.getParam(id) >= 0.5;
+      const on = host.getParam(id) >= 0.5;
       btn.classList.toggle('is-on', on);
       btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     };
@@ -201,15 +256,15 @@ export function mountSynthUi(container, engine) {
     inc.textContent = '+';
 
     dec.addEventListener('click', () => {
-      const cur = Math.round(engine.getParam(id));
-      engine.setParam(id, Math.max(min, cur - 1), true);
+      const cur = Math.round(host.getParam(id));
+      host.setParam(id, Math.max(min, cur - 1), true);
     });
     inc.addEventListener('click', () => {
-      const cur = Math.round(engine.getParam(id));
-      engine.setParam(id, Math.min(max, cur + 1), true);
+      const cur = Math.round(host.getParam(id));
+      host.setParam(id, Math.min(max, cur + 1), true);
     });
     const sync = () => {
-      const v = Math.round(engine.getParam(id));
+      const v = Math.round(host.getParam(id));
       valEl.textContent = (prefix ? prefix + ' ' : '') + v;
     };
     registerSync(id, sync);
@@ -222,49 +277,187 @@ export function mountSynthUi(container, engine) {
     return wrap;
   }
 
-  // Every matrix edit is an engine op (crates/wasm/src/matrix.rs); JS shows the result
+  // Controls of an oscillator, built from the layout the Rust engine gives for its mode (crates/dsp/src/osc_panel.rs);
+  // the Rust engine also says which are shown, enabled, or (a pane button) pressed.
+  function mountOscPanel(o, pMode) {
+    const KIND = rustIds('PANEL_KIND');
+    const STATE = rustIds('PANEL_STATE');
+    const accents = [UI_THEME.sig, UI_THEME.sigHi, UI_THEME.mod];
+    const root = document.createElement('div');
+    root.className = 's2-osc-mode-panels';
+    const panels = new Map();
+    let current = null;
+    const syncStates = () => {
+      if (!current) return;
+      const states = host.oscPanelStates(o, current.mode);
+      current.controls.forEach(({ el, kind }, i) => {
+        el.hidden = states[i] === STATE.HIDDEN;
+        el.classList.toggle('is-disabled', states[i] === STATE.DISABLED);
+        if (kind === KIND.PANE_BUTTON) el.classList.toggle('is-active', states[i] === STATE.ACTIVE);
+      });
+      current.graphs.forEach((draw) => draw());
+    };
+    const cell = (label, control) => {
+      const c = document.createElement('label');
+      c.className = 's2-osc-panel-cell';
+      const cap = document.createElement('span');
+      cap.className = 's2-micro-lbl';
+      cap.textContent = label;
+      c.append(cap, control);
+      return c;
+    };
+    const envGraph = (graphs) => {
+      const canvas = document.createElement('canvas');
+      canvas.className = 's2-ms-env-graph';
+      canvas.style.touchAction = 'none';
+      const draw = () => {
+        if (!canvas.isConnected || !canvas.clientWidth) return;
+        canvas.width = canvas.clientWidth;
+        canvas.height = canvas.clientHeight;
+        host.oscView(o, canvas.width, canvas.height, true).then((items) => {
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          paintDisplay(ctx, items);
+        }, () => {});
+      };
+      const send = (e, phase) => {
+        const r = canvas.getBoundingClientRect();
+        host.oscPointer(o, true, phase, e.clientX - r.left, e.clientY - r.top, r.width, r.height).then(draw, () => {});
+      };
+      let dragging = false;
+      canvas.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        dragging = true;
+        send(e, POINTER.DOWN);
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      });
+      canvas.addEventListener('pointermove', (e) => {
+        if (dragging) send(e, POINTER.MOVE);
+      });
+      const end = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        send(e, POINTER.UP);
+      };
+      canvas.addEventListener('pointerup', end);
+      canvas.addEventListener('pointercancel', end);
+      graphs.push(draw);
+      return canvas;
+    };
+    const build = (mode) => {
+      const el = document.createElement('div');
+      el.className = 's2-osc-mode-panel';
+      const controls = [];
+      const graphs = [];
+      let row = el;
+      oscPanelLayout(o, mode).forEach((it) => {
+        let c;
+        if (it.kind === KIND.ROW) {
+          row = document.createElement('div');
+          row.className = 's2-osc-panel-row';
+          if (it.label) {
+            const cap = document.createElement('span');
+            cap.className = 's2-micro-lbl s2-osc-panel-caption';
+            cap.textContent = it.label;
+            row.appendChild(cap);
+          }
+          el.appendChild(row);
+          controls.push({ el: row, kind: it.kind });
+          return;
+        }
+        if (it.kind === KIND.KNOB) {
+          c = document.createElement('div');
+          c.className = 's2-osc-panel-knob';
+          mountParamKnob(c, it.id, { label: it.label, size: it.size, color: accents[it.accent] || accents[0] });
+        } else if (it.kind === KIND.SELECT) {
+          const sel = makeSelect(it.id, rustLabels(it.options), 's2-smp-loop');
+          sel.setAttribute('aria-label', `${oscLabels[o]} ${it.label}`);
+          c = cell(it.label, sel);
+        } else if (it.kind === KIND.TOGGLE) {
+          c = makeToggle(it.id, it.label, 's2-smp-toggle');
+          c.setAttribute('aria-label', `${oscLabels[o]} ${it.label}`);
+        } else if (it.kind === KIND.PANE_BUTTON) {
+          c = document.createElement('button');
+          c.type = 'button';
+          c.className = 's2-toggle s2-smp-toggle';
+          c.textContent = it.label;
+          c.addEventListener('click', () => {
+            host.toggleOscPane(o);
+            syncStates();
+          });
+        } else if (it.kind === KIND.ENV_GRAPH) {
+          c = envGraph(graphs);
+        } else {
+          return;
+        }
+        row.appendChild(c);
+        controls.push({ el: c, kind: it.kind });
+        if (it.id) registerSync(it.id, () => current && current.el === el && syncStates());
+      });
+      // A row of knobs only spreads them over equal columns, one line wide
+      el.querySelectorAll('.s2-osc-panel-row').forEach((r) => {
+        const kids = [...r.children].filter((k) => !k.classList.contains('s2-osc-panel-caption'));
+        r.classList.toggle('s2-osc-knob-row', kids.length > 0 && kids.every((k) => k.classList.contains('s2-osc-panel-knob')));
+      });
+      return { mode, el, controls, graphs };
+    };
+    const showMode = () => {
+      const mode = host.getParam(pMode);
+      if (!panels.has(mode)) {
+        const p = build(mode);
+        panels.set(mode, p);
+        root.appendChild(p.el);
+      }
+      current = panels.get(mode);
+      panels.forEach((p) => {
+        p.el.hidden = p !== current;
+      });
+      syncStates();
+    };
+    registerSync(pMode, showMode);
+    showMode();
+    return root;
+  }
+
+  // Every matrix edit is a Rust op (crates/wasm/src/matrix.rs); JS shows the result
   const MATRIX_ERRORS = {
     '-1': `All ${MOD_SLOT_COUNT} matrix slots are in use`,
     '-4': 'This control cannot be modulated',
     '-5': 'Every LFO is already in use',
     '-7': 'The matrix is locked (MENU → Lock Matrix)',
   };
-  // Resolves with the engine's result once the page has the changed params
+  // Resolves with the Rust engine's result once the page has the changed params
   function matrixOp(fn, args, opts) {
-    return engine.matrixOp(fn, args, opts).then((r) => {
+    return host.matrixOp(fn, args, opts).then((r) => {
       if (MATRIX_ERRORS[r]) showMapToast(MATRIX_ERRORS[r]);
       return r;
     });
   }
   function findSlot(src, destId) {
-    return engine.matrixCall('mod_find', [src, destId]);
+    return host.matrixCall('mod_find', [src, destId]);
   }
   function clearSlot(s) {
     matrixOp('mod_clear', [s], { curves: true });
   }
-  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar (engine: mod_assign).
-  // Resolves with the routing's slot, negative when the engine refused it.
+  // New routings start at 50 %; centred controls get a bipolar routing, others unipolar (Rust: mod_assign).
+  // Resolves with the routing's slot, negative when the Rust engine refused it.
   function routeSource(src, destId) {
     return matrixOp('mod_assign', [src, destId], { undo: true });
   }
   // Slots of the [slot, other end, bypassed, amount, ...] rows of a source or a destination
   function matrixRows(fn, key) {
     const stride = modRowStride();
-    const b = engine.matrixRead(fn, [key], stride);
+    const b = host.matrixRead(fn, [key], stride);
     const out = [];
     for (let i = 0; i + stride <= b.length; i += stride) out.push(b[i]);
     return out;
   }
 
-  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste; clipboard and rows live in the engine
-  function oscInitValues(o) {
-    const vals = [];
-    for (let k = 0; k < 20; k++) {
-      const m = PARAM_META[oscParam(0, k)];
-      vals.push(k === 0 ? engine.getParam(oscParam(o, 0)) : m ? m.default : 0);
-    }
-    return vals;
-  }
+  // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste / settings panels; clipboard, locks, init
+  // values and rows live in the Rust engine
   function openOscMenu(o, anchor) {
     closeKnobMenu();
     const menu = document.createElement('div');
@@ -273,7 +466,7 @@ export function mountSynthUi(container, engine) {
     t.className = 's2-knob-menu-title';
     t.textContent = ['OSC A', 'OSC B', 'OSC C'][o];
     menu.appendChild(t);
-    const locked = engine.isLocked(oscParam(o, 1));
+    const locked = host.oscModuleLocked(o);
     const item = (label, fn, disabled) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -282,36 +475,64 @@ export function mountSynthUi(container, engine) {
       b.disabled = !!disabled;
       b.addEventListener('click', () => {
         fn();
-        closeKnobMenu();
+        if (knobMenu === menu) closeKnobMenu();
       });
       menu.appendChild(b);
     };
-    item(locked ? 'Unlock Module' : 'Lock Module', () => {
-      for (let k = 0; k < 20; k++) {
-        if (engine.isLocked(oscParam(o, k)) === locked) engine.toggleLock(oscParam(o, k));
-      }
-    });
+    item(locked ? 'Unlock Module' : 'Lock Module', () => host.oscModuleLockToggle(o));
     item('Init Module', () => {
-      engine.pushUndo();
-      const vals = oscInitValues(o);
-      for (let k = 1; k < 20; k++) engine.setParam(oscParam(o, k), vals[k], false);
-      engine.setParam(PARAM_ID.OSC_STACK_BASE + o, 0, false);
-      engine.setParam(PARAM_ID.OSC_WT_SMOOTH_BASE + o, 0, false);
-      matrixOp('mod_osc_clear', [o], { curves: true });
-      syncAll();
+      matrixOp('mod_osc_init', [o], { undo: true, curves: true }).then(syncAll);
     });
     // Asking again right after a copy keeps the Paste item's answer fresh for the next time the menu opens
-    const copy = (mods) => matrixOp('mod_osc_copy', [o, mods]).then(() => engine.matrixCall('mod_osc_clip_full'));
+    const copy = (mods) => matrixOp('mod_osc_copy', [o, mods]).then(() => host.matrixCall('mod_osc_clip_full'));
     item('Copy', () => copy(0));
     item('Copy (w/mods)', () => copy(1));
     item('Paste', () => {
       matrixOp('mod_osc_paste', [o], { undo: true, curves: true });
-    }, engine.matrixCall('mod_osc_clip_full') !== 1);
+    }, host.matrixCall('mod_osc_clip_full') !== 1);
+    item('Unison Settings…', () => openOscPanel(o, OSC_PANEL.UNISON, anchor));
+    item('Options…', () => openOscPanel(o, OSC_PANEL.OPTIONS, anchor));
     document.body.appendChild(menu);
     const r = anchor.getBoundingClientRect();
     menu.style.left = Math.max(6, Math.min(window.innerWidth - menu.offsetWidth - 6, r.left)) + 'px';
     menu.style.top = r.bottom + 6 + 'px';
     knobMenu = menu;
+  }
+
+  // Oscillator settings panel (unison settings, options): the rows, their widgets and option lists come from the Rust
+  // engine and follow the oscillator's params while the panel is open.
+  const OSC_PANEL = rustIds('OSC_PANEL');
+  const OSC_WIDGET = rustIds('OSC_WIDGET');
+  let oscPanelRedraw = null;
+  function openOscPanel(o, panel, anchor) {
+    const labels = rustLabels('OSC_ROW');
+    const lists = rustLabels('OSC_ROW_LISTS');
+    const rowKey = () => host.oscPanelRows(o, panel).map((r) => r.id).join(',');
+    let shown = null;
+    let again = null;
+    const menu = showPopover(anchor, (m, rerender) => {
+      again = rerender;
+      const rows = host.oscPanelRows(o, panel);
+      shown = rows.map((r) => r.id).join(',');
+      m.appendChild(popEl('div', 's2-knob-menu-title', `${['OSC A', 'OSC B', 'OSC C'][o]} ${panel === OSC_PANEL.UNISON ? 'UNISON' : 'OPTIONS'}`));
+      rows.forEach((r) => {
+        const line = popEl('div', 's2-knob-menu-row');
+        if (r.widget === OSC_WIDGET.KNOB) {
+          mountParamKnob(line, r.id, { label: labels[r.label], size: 36 });
+        } else {
+          line.appendChild(popEl('span', 's2-micro-lbl', labels[r.label]));
+          line.appendChild(r.widget === OSC_WIDGET.SELECT ? makeSelect(r.id, rustLabels(lists[r.list]), 's2-warp-sel') : makeToggle(r.id, 'ON'));
+        }
+        m.appendChild(line);
+      });
+    });
+    oscPanelRedraw = () => {
+      if (knobMenu !== menu) {
+        oscPanelRedraw = null;
+      } else if (rowKey() !== shown) {
+        again();
+      }
+    };
   }
 
   let knobMenu = null;
@@ -389,7 +610,7 @@ export function mountSynthUi(container, engine) {
     knobMenu = menu;
     build(menu, rerender);
     place();
-    // Engine answers that arrive just after the menu was built (or after one of its actions) rebuild it
+    // Rust engine answers that arrive just after the menu was built (or after one of its actions) rebuild it
     popSettle = {
       menu,
       until: performance.now() + 500,
@@ -446,7 +667,7 @@ export function mountSynthUi(container, engine) {
     const bypId = matrixParam(s, 4);
     const row = popEl('div', 's2-pop-route');
     const sync = () => {
-      row.classList.toggle('is-bypassed', engine.getParam(bypId) >= 0.5);
+      row.classList.toggle('is-bypassed', host.getParam(bypId) >= 0.5);
       row.classList.toggle('is-selected', !!selected);
     };
     row.style.setProperty('--chip-color', color);
@@ -455,7 +676,7 @@ export function mountSynthUi(container, engine) {
     const name = popEl('span', 's2-pop-route-name', label);
     const val = popEl('span', 's2-pop-route-val');
     const showVal = () => {
-      val.textContent = Math.round(engine.getParam(amtId) * 100) + '%';
+      val.textContent = Math.round(host.getParam(amtId) * 100) + '%';
     };
     top.appendChild(dot);
     top.appendChild(name);
@@ -467,13 +688,13 @@ export function mountSynthUi(container, engine) {
     slider.min = '-100';
     slider.max = '100';
     slider.step = '1';
-    slider.value = String(Math.round(engine.getParam(amtId) * 100));
+    slider.value = String(Math.round(host.getParam(amtId) * 100));
     slider.setAttribute('aria-label', `${label} depth`);
     let undoPushed = false;
     slider.addEventListener('input', () => {
-      if (!undoPushed) engine.pushUndo();
+      if (!undoPushed) host.pushUndo();
       undoPushed = true;
-      engine.setParam(amtId, Number(slider.value) / 100, false);
+      host.setParam(amtId, Number(slider.value) / 100, false);
       showVal();
     });
     slider.addEventListener('change', () => {
@@ -482,7 +703,7 @@ export function mountSynthUi(container, engine) {
     const tog = (paramId, onText, offText, aria) => {
       const b = popEl('button', 's2-pop-btn');
       const paint = () => {
-        const on = engine.getParam(paramId) >= 0.5;
+        const on = host.getParam(paramId) >= 0.5;
         b.textContent = on ? onText : offText;
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -490,7 +711,7 @@ export function mountSynthUi(container, engine) {
       b.setAttribute('aria-label', aria);
       b.title = aria;
       b.addEventListener('click', () => {
-        engine.setParam(paramId, engine.getParam(paramId) >= 0.5 ? 0 : 1, true);
+        host.setParam(paramId, host.getParam(paramId) >= 0.5 ? 0 : 1, true);
         paint();
         sync();
       });
@@ -501,7 +722,7 @@ export function mountSynthUi(container, engine) {
     del.setAttribute('aria-label', `Remove ${label}`);
     del.title = `Remove ${label}`;
     del.addEventListener('click', () => {
-      engine.pushUndo();
+      host.pushUndo();
       clearSlot(s);
       rerender();
     });
@@ -517,10 +738,10 @@ export function mountSynthUi(container, engine) {
   }
 
   function slotSrc(s) {
-    return Math.round(engine.getParam(matrixParam(s, 0)));
+    return Math.round(host.getParam(matrixParam(s, 0)));
   }
   function slotDst(s) {
-    return Math.round(engine.getParam(matrixParam(s, 1)));
+    return Math.round(host.getParam(matrixParam(s, 1)));
   }
 
   // Source window: every destination of one source, plus bypass all / remove all
@@ -542,7 +763,7 @@ export function mountSynthUi(container, engine) {
       const dests = popEl('button', 's2-pop-btn s2-pop-wide', 'Destinations…');
       dests.addEventListener('click', () => mod.openDestPicker(src, anchor));
       foot.appendChild(dests);
-      const allByp = slots.length > 0 && slots.every((s) => engine.getParam(matrixParam(s, 4)) >= 0.5);
+      const allByp = slots.length > 0 && slots.every((s) => host.getParam(matrixParam(s, 4)) >= 0.5);
       const byp = popEl('button', 's2-pop-btn s2-pop-wide', allByp ? 'Enable all' : 'Bypass all');
       byp.disabled = !slots.length;
       byp.addEventListener('click', () => {
@@ -578,7 +799,7 @@ export function mountSynthUi(container, engine) {
   );
 
   function midiMapped(id) {
-    return typeof engine.isMidiMapped === 'function' && engine.isMidiMapped(id);
+    return typeof host.isMidiMapped === 'function' && host.isMidiMapped(id);
   }
 
   // Control menu: routings on this control, Mod Source / Aux Source lists, modulator actions, reset, MIDI learn, lock.
@@ -616,10 +837,10 @@ export function mountSynthUi(container, engine) {
       }
       if (view === 'aux' && sel >= 0) {
         const pAux = matrixParam(sel, 5);
-        const cur = Math.round(engine.getParam(pAux));
+        const cur = Math.round(host.getParam(pAux));
         popHead(menu, `Aux Source (${MOD_SOURCE_NAMES[slotSrc(sel)]})`, null, back);
         const set = (src) => {
-          engine.setParam(pAux, src, true);
+          host.setParam(pAux, src, true);
           back();
         };
         popItem(menu, 'None', () => set(0), { checked: cur === 0 });
@@ -659,22 +880,22 @@ export function mountSynthUi(container, engine) {
           menu.scrollTop = 0;
           rerender();
         }, { sub: true, disabled: sel < 0 });
-        popItem(menu, 'Edit Curve' + selName, () => {
+        popItem(menu, 'Edit Custom Curve' + selName, () => {
           closeKnobMenu();
           setSubTab('matrix');
-          matrixPage.reveal(sel);
+          matrixPage.editCurve(sel);
         }, { disabled: sel < 0 });
         popSep(menu);
-        const selByp = sel >= 0 && engine.getParam(matrixParam(sel, 4)) >= 0.5;
+        const selByp = sel >= 0 && host.getParam(matrixParam(sel, 4)) >= 0.5;
         popItem(menu, 'Bypass Modulator' + selName, () => {
-          engine.setParam(matrixParam(sel, 4), selByp ? 0 : 1, true);
+          host.setParam(matrixParam(sel, 4), selByp ? 0 : 1, true);
           rerender();
         }, { disabled: sel < 0, checked: selByp });
         popItem(menu, 'Reset Depth' + selName, () => {
           matrixOp('mod_depth_reset', [selSrc, id], { undo: true }).then(() => rerender());
         }, { disabled: sel < 0 });
         popItem(menu, 'Remove Modulator' + selName, () => {
-          engine.pushUndo();
+          host.pushUndo();
           clearSlot(sel);
           sel = -1;
           rerender();
@@ -687,40 +908,40 @@ export function mountSynthUi(container, engine) {
       }
       const meta = PARAM_META[id];
       popItem(menu, 'Reset Control', () => {
-        engine.resetParam(id);
+        host.resetControl(id);
         closeKnobMenu();
-      }, { disabled: !meta || engine.isLocked(id) });
+      }, { disabled: !meta });
       popItem(menu, 'Enter Value…', () => {
         closeKnobMenu();
         typeParamValue(id, readoutOf(anchor));
-      }, { disabled: !meta || engine.isLocked(id) });
+      }, { disabled: !meta });
       // WT POS: frames of an imported table step as the knob moves unless the oscillator smooths between them
       const wtOsc = [oscParam(0, 6), oscParam(1, 6), oscParam(2, 6)].indexOf(id);
       if (wtOsc >= 0) {
         const smoothId = PARAM_ID.OSC_WT_SMOOTH_BASE + wtOsc;
-        const smoothOn = engine.getParam(smoothId) >= 0.5;
+        const smoothOn = host.getParam(smoothId) >= 0.5;
         const b = popItem(menu, 'Smooth position', () => {
-          engine.setParam(smoothId, smoothOn ? 0 : 1, true);
+          host.setParam(smoothId, smoothOn ? 0 : 1, true);
           rerender();
-        }, { checked: smoothOn, disabled: engine.isLocked(smoothId) });
+        }, { checked: smoothOn });
         b.title = 'Blend neighbouring frames of an imported table as WT POS moves, without changing the table';
       }
       popSep(menu);
       popItem(menu, 'MIDI Learn', () => {
-        engine.startMidiLearn(id);
+        host.startMidiLearn(id);
         closeKnobMenu();
         showMapToast(`Move a MIDI knob to control ${modDestName(id)}`);
       });
       if (midiMapped(id)) {
         popItem(menu, 'Clear MIDI Learn', () => {
-          engine.clearMidiLearn(id);
+          host.clearMidiLearn(id);
           closeKnobMenu();
         });
       }
       popItem(menu, 'Lock Parameter', () => {
-        engine.toggleLock(id);
+        host.toggleLock(id);
         rerender();
-      }, { checked: engine.isLocked(id) });
+      }, { checked: host.isLocked(id) });
     });
   }
 
@@ -735,10 +956,10 @@ export function mountSynthUi(container, engine) {
     if (e.key === 'Escape' && knobMenu) closeKnobMenu();
   });
 
-  // Typed entry in place over `anchor` (a readout); the engine parses the text
+  // Typed entry in place over `anchor` (a readout); the Rust engine parses the text. A locked param still takes it.
   function typeParamValue(id, anchor) {
-    if (!PARAM_META[id] || engine.isLocked(id) || !anchor) return;
-    openValueEditor(anchor, id, engine.getParam(id), (v) => engine.setParam(id, v, true));
+    if (!PARAM_META[id] || !anchor) return;
+    openValueEditor(anchor, id, host.getParam(id), (v) => host.setParam(id, v, true));
   }
 
   // The value readout of the knob that `anchor` belongs to, else `anchor`
@@ -751,22 +972,23 @@ export function mountSynthUi(container, engine) {
     const k = createKnob(parent, {
       label: (overrides && overrides.label) || (PARAM_META[id] ? PARAM_META[id].name : `P${id}`),
       paramId: id,
-      value: engine.getParam(id),
+      value: host.getParam(id),
       size: (overrides && overrides.size) || 44,
-      color: (overrides && overrides.color) || '#75c240',
+      color: (overrides && overrides.color) || UI_THEME.sig,
       format: overrides && overrides.format,
       modAssign: {
         onTypeValue: (anchor) => typeParamValue(id, anchor),
       },
-      onReset: () => engine.resetParam(id),
-      onStart: () => engine.editBegin(),
+      onReset: () => host.resetParam(id),
+      onStart: () => host.editBegin(),
+      onStep: () => host.touchUndo(id),
       onChange: (val) => {
-        engine.setParam(id, val, false);
+        host.setParam(id, val, false);
       },
-      onEnd: () => engine.editEnd(),
+      onEnd: () => host.editEnd(),
     });
     registerSync(id, () => {
-      k.setValue(engine.getParam(id));
+      k.setValue(host.getParam(id));
     });
     return k;
   }
@@ -911,21 +1133,21 @@ export function mountSynthUi(container, engine) {
     sb.className = 's2-shape-btn';
     sb.title = SUB_SHAPE_NAMES[s];
     sb.innerHTML = `<svg viewBox="0 0 24 20" class="s2-shape-svg"><path d="${subSvgPaths[s]}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    sb.addEventListener('click', () => engine.setParam(PARAM_ID.SUB_SHAPE, s, true));
+    sb.addEventListener('click', () => host.setParam(PARAM_ID.SUB_SHAPE, s, true));
     subShapesGrid.appendChild(sb);
     subShapeBtns.push(sb);
   }
   registerSync(PARAM_ID.SUB_SHAPE, () => {
-    const cur = Math.round(engine.getParam(PARAM_ID.SUB_SHAPE));
+    const cur = Math.round(host.getParam(PARAM_ID.SUB_SHAPE));
     subShapeBtns.forEach((b, idx) => b.classList.toggle('is-active', idx === cur));
   });
-  subShapeBtns[Math.round(engine.getParam(PARAM_ID.SUB_SHAPE))]?.classList.add('is-active');
+  subShapeBtns[Math.round(host.getParam(PARAM_ID.SUB_SHAPE))]?.classList.add('is-active');
   subBody.appendChild(subShapesGrid);
 
   const subKnobs = document.createElement('div');
   subKnobs.className = 's2-knob-row';
-  mountParamKnob(subKnobs, PARAM_ID.SUB_PAN, { label: 'PAN', size: 42, color: '#75c240' });
-  mountParamKnob(subKnobs, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', size: 46, color: '#75c240' });
+  mountParamKnob(subKnobs, PARAM_ID.SUB_PAN, { label: 'PAN', size: 42, color: UI_THEME.sig });
+  mountParamKnob(subKnobs, PARAM_ID.SUB_LEVEL, { label: 'LEVEL', size: 46, color: UI_THEME.sig });
   subBody.appendChild(subKnobs);
   subCard.appendChild(subBody);
   upperRow.appendChild(subCard);
@@ -950,11 +1172,6 @@ export function mountSynthUi(container, engine) {
     const pFin = oscParam(o, 5);
     const pWtPos = oscParam(o, 6);
     const pUni = oscParam(o, 7);
-    const pDet = oscParam(o, 8);
-    const pBlend = oscParam(o, 9);
-    const pSpread = oscParam(o, 10);
-    const pPhase = oscParam(o, 11);
-    const pRand = oscParam(o, 12);
     const pW1Mode = oscParam(o, 13);
     const pW1Amt = oscParam(o, 14);
     const pW2Mode = oscParam(o, 15);
@@ -1006,7 +1223,7 @@ export function mountSynthUi(container, engine) {
     sourceBtn.title = 'Open the content browser';
     sourceBtn.setAttribute('aria-label', `${oscLabels[o]} source browser`);
     sourceBtn.addEventListener('click', () =>
-      Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE ? openInstrumentMenu(engine, o) : openContentBrowser(content, engine, o)
+      Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE ? openInstrumentMenu(host, o) : openContentBrowser(content, host, o)
     );
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
@@ -1032,11 +1249,11 @@ export function mountSynthUi(container, engine) {
     morphBtn.hidden = true;
     morphBtn.addEventListener('click', () => {
       showPopover(morphBtn, (menu) => {
-        const bank = Math.round(engine.getParam(pBank));
-        const cur = engine.getWavetableMorph(bank);
+        const bank = Math.round(host.getParam(pBank));
+        const cur = host.getWavetableMorph(bank);
         popHead(menu, 'Morph frames');
-        const real = engine.getWavetableRealFrames(bank);
-        menu.appendChild(popEl('div', 's2-pop-sub', `${real} frame${real === 1 ? '' : 's'} of its own${cur ? `, played as ${engine.getWavetableView(bank, 0).frames}` : ''}`));
+        const real = host.getWavetableRealFrames(bank);
+        menu.appendChild(popEl('div', 's2-pop-sub', `${real} frame${real === 1 ? '' : 's'} of its own${cur ? `, played as ${host.getWavetableView(bank, 0).frames}` : ''}`));
         WT_MORPH_NAMES.forEach((name, m) => {
           popItem(menu, name, () => {
             closeKnobMenu();
@@ -1059,7 +1276,7 @@ export function mountSynthUi(container, engine) {
 
     card.dataset.assetOsc = String(o);
     const syncBankNames = () => {
-      const m = Math.round(engine.getParam(pMode));
+      const m = Math.round(host.getParam(pMode));
       const names = m === 1 || m === 2 ? SAMPLE_BANK_NAMES : WT_BANK_NAMES;
       for (let i = 0; i < bankSel.options.length; i++) bankSel.options[i].textContent = names[i];
       // A file dropped on the oscillator becomes what it plays: a sample in sample modes, else a wavetable
@@ -1070,8 +1287,8 @@ export function mountSynthUi(container, engine) {
 
     const pSmp = (k) => PARAM_ID.OSC_SAMPLE_BASE + o * PARAM_ID.OSC_SAMPLE_STRIDE + k;
     const syncSource = () => {
-      if (Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE) {
-        instrumentLabel(engine, o).then((lab) => {
+      if (Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE) {
+        instrumentLabel(host, o).then((lab) => {
           sourceBtn.textContent = lab.text;
           sourceBtn.dataset.state = lab.state;
         });
@@ -1101,24 +1318,24 @@ export function mountSynthUi(container, engine) {
       b.textContent = label;
       b.title = title;
       b.addEventListener('click', () => {
-        if (!engine.supportsUserAudio()) {
-          setImportStatus('Audio import is unavailable: the Rust engine did not load', true);
+        if (!host.supportsUserAudio()) {
+          setImportStatus('Audio import is unavailable: the synth did not load', true);
           return;
         }
         fn();
       });
       importBar.appendChild(b);
     };
-    // Compressed audio the engine does not decode: the browser decodes it into the user sample slot
+    // Compressed audio the Rust engine does not decode: the browser decodes it into the user sample slot
     const legacySample = (file) =>
       file.arrayBuffer().then((buf) =>
-        engine.loadUserSampleFile(o, buf).then((info) => {
-          engine.pushUndo();
-          const m = Math.round(engine.getParam(pMode));
-          if (m !== 1 && m !== 2) engine.setParam(pMode, 1, false);
-          engine.setParam(pSmp(11), 0, false);
-          engine.setParam(pBank, 4 + o, false);
-          engine.setParam(pEn, 1, false);
+        host.loadUserSampleFile(o, buf).then((info) => {
+          host.pushUndo();
+          const m = Math.round(host.getParam(pMode));
+          if (m !== 1 && m !== 2) host.setParam(pMode, 1, false);
+          host.setParam(pSmp(11), 0, false);
+          host.setParam(pBank, 4 + o, false);
+          host.setParam(pEn, 1, false);
           setImportStatus(`${file.name} · ${info.seconds.toFixed(2)}s loaded as User ${o + 1}`);
           drawOscDisplay();
         })
@@ -1126,7 +1343,7 @@ export function mountSynthUi(container, engine) {
     const runImport = async (files, opts) => {
       if (!files.length) return;
       setImportStatus(`Importing ${files.length === 1 ? files[0].name : `${files.length} files`}…`);
-      const out = await importAndReport(engine, files, { osc: o, ...opts });
+      const out = await importAndReport(host, files, { osc: o, ...opts });
       const compressed = out.results.filter((r) => r.code === 'compressed');
       for (const r of compressed) {
         const file = files.find((f) => f.name === r.path || f.name === r.name);
@@ -1150,7 +1367,7 @@ export function mountSynthUi(container, engine) {
       hint.className = 'rpi-stat';
       hint.textContent = 'Audio (WAV, AIFF, FLAC), a PNG image, several single cycles, or a zip; a stereo file gives OSC A and C its left channel, OSC B its right.';
       menu.appendChild(hint);
-      // The cycle length typed for "Split at…": samples (32-9999) or a note name, read by the engine
+      // The cycle length typed for "Split at…": samples (32-9999) or a note name, read by the Rust engine
       const splitInput = document.createElement('input');
       splitInput.type = 'text';
       splitInput.className = 's2-num-input ai-split-input';
@@ -1172,7 +1389,7 @@ export function mountSynthUi(container, engine) {
         b.addEventListener('click', () => {
           let split = 0;
           if (mode === WT_MODE_SPLIT) {
-            const parsed = engine.assetsSplitParse(splitInput.value);
+            const parsed = host.assetsSplitParse(splitInput.value);
             if (!parsed.samples) {
               hint.textContent = `"${splitInput.value}" is neither a cycle length from 32 to 9999 samples nor a note name (C3 = MIDI 60)`;
               hint.classList.add('is-error');
@@ -1200,129 +1417,13 @@ export function mountSynthUi(container, engine) {
     };
     impBtn('IMPORT WT', 'Import audio or an image as a wavetable for this oscillator: choose how it is cut into cycles', openTableImport);
     impBtn('FFT', 'Draw the harmonics of the user wavetable', () => {
-      engine.pushUndo();
-      engine.setParam(pMode, 0, false);
-      engine.setParam(pBank, 8, false);
+      host.pushUndo();
+      host.setParam(pMode, 0, false);
+      host.setParam(pBank, 8, false);
       openFftEditor();
     });
     src.appendChild(importBar);
     src.appendChild(importStatus);
-
-    // Sample playback: loop mode, reverse, key track, tempo sync, root note, start/end and loop markers
-    const smpBar = document.createElement('div');
-    smpBar.className = 's2-smp-bar';
-    const loopSel = makeSelect(pSmp(2), SAMPLE_LOOP_NAMES, 's2-smp-loop');
-    loopSel.setAttribute('aria-label', `${oscLabels[o]} sample loop mode`);
-    smpBar.appendChild(loopSel);
-    [[5, 'REV', 'Reverse playback'], [6, 'KEY', 'Key tracking: off plays every key at the recorded speed'], [8, 'SYNC', 'Follow the synth tempo (loops with a known BPM)']].forEach(([k, text, tip]) => {
-      const t = makeToggle(pSmp(k), text, 's2-smp-toggle');
-      t.title = tip;
-      t.setAttribute('aria-label', `${oscLabels[o]} sample ${tip}`);
-      smpBar.appendChild(t);
-    });
-    const rootWrap = document.createElement('div');
-    rootWrap.className = 's2-stepper s2-smp-root';
-    rootWrap.title = 'Root note: the key that plays the sample at its recorded pitch';
-    const rootDec = document.createElement('button');
-    rootDec.type = 'button';
-    rootDec.className = 's2-step-btn';
-    rootDec.textContent = '-';
-    rootDec.setAttribute('aria-label', `${oscLabels[o]} sample root down`);
-    const rootVal = document.createElement('span');
-    rootVal.className = 's2-step-val';
-    const rootInc = document.createElement('button');
-    rootInc.type = 'button';
-    rootInc.className = 's2-step-btn';
-    rootInc.textContent = '+';
-    rootInc.setAttribute('aria-label', `${oscLabels[o]} sample root up`);
-    const bumpRoot = (d) => engine.setParam(pSmp(7), Math.max(0, Math.min(127, Math.round(engine.getParam(pSmp(7))) + d)), true);
-    rootDec.addEventListener('click', () => bumpRoot(-1));
-    rootInc.addEventListener('click', () => bumpRoot(1));
-    rootWrap.appendChild(rootDec);
-    rootWrap.appendChild(rootVal);
-    rootWrap.appendChild(rootInc);
-    smpBar.appendChild(rootWrap);
-    const syncRoot = () => {
-      rootVal.textContent = noteName(engine.getParam(pSmp(7)));
-    };
-    registerSync(pSmp(7), syncRoot);
-    syncRoot();
-    src.appendChild(smpBar);
-
-    const smpRange = document.createElement('div');
-    smpRange.className = 's2-smp-range';
-    const rangeInputs = [[0, 'START'], [1, 'END'], [3, 'L.START'], [4, 'L.END']].map(([k, text]) => {
-      const cell = document.createElement('label');
-      cell.className = 's2-smp-cell';
-      const cap = document.createElement('span');
-      cap.className = 's2-micro-lbl';
-      cap.textContent = text;
-      const inp = document.createElement('input');
-      inp.type = 'range';
-      inp.min = '0';
-      inp.max = '1000';
-      inp.step = '1';
-      inp.className = 's2-smp-slider';
-      inp.setAttribute('aria-label', `${oscLabels[o]} sample ${text.toLowerCase()}`);
-      let armed = false;
-      inp.addEventListener('pointerdown', () => {
-        armed = true;
-      });
-      inp.addEventListener('input', () => {
-        engine.setParam(pSmp(k), Number(inp.value) / 1000, armed);
-        armed = false;
-      });
-      const sync = () => {
-        inp.value = String(Math.round(engine.getParam(pSmp(k)) * 1000));
-      };
-      registerSync(pSmp(k), sync);
-      sync();
-      cell.appendChild(cap);
-      cell.appendChild(inp);
-      smpRange.appendChild(cell);
-      return { k, cell };
-    });
-    src.appendChild(smpRange);
-    const syncSmpBars = () => {
-      const m = Math.round(engine.getParam(pMode));
-      const loop = Math.round(engine.getParam(pSmp(2)));
-      smpBar.hidden = m !== 1;
-      smpRange.hidden = smpBar.hidden || loop === 0;
-      rangeInputs.forEach(({ k, cell }) => {
-        cell.hidden = (k === 3 || k === 4) && loop < 2;
-      });
-    };
-    registerSync(pMode, syncSmpBars);
-    registerSync(pSmp(2), syncSmpBars);
-    syncSmpBars();
-
-    // Multisample: envelope OVERRIDE, DELAY (tempo SYNC and division), A H D S R, VEL TRACK, RAND, TIMBRE
-    const pMs = (k) => PARAM_ID.OSC_MS_BASE + o * PARAM_ID.OSC_MS_STRIDE + k;
-    const msBar = document.createElement('div');
-    msBar.className = 's2-smp-bar s2-ms-bar';
-    const msOverride = makeToggle(pMs(0), 'OVERRIDE', 's2-smp-toggle');
-    msOverride.title = 'Use these envelope knobs instead of the envelopes in the SFZ file';
-    const msSync = makeToggle(pMs(2), 'SYNC', 's2-smp-toggle');
-    msSync.title = 'DELAY in tempo divisions';
-    const msDiv = makeSelect(pMs(3), engineLabels('FX_DELAY_DIV'), 's2-smp-loop');
-    msDiv.setAttribute('aria-label', `${oscLabels[o]} multisample delay division`);
-    msBar.append(msOverride, msSync, msDiv);
-    const msEnv = document.createElement('div');
-    msEnv.className = 's2-knob-grid s2-ms-env';
-    [[1, 'DELAY'], [4, 'A'], [5, 'H'], [6, 'D'], [7, 'S'], [8, 'R']].forEach(([k, label]) => mountParamKnob(msEnv, pMs(k), { label, size: 34, color: '#c8dd40' }));
-    const msKnobs = document.createElement('div');
-    msKnobs.className = 's2-knob-grid s2-ms-knobs';
-    [[9, 'VEL TRACK'], [10, 'RAND'], [11, 'TIMBRE']].forEach(([k, label]) => mountParamKnob(msKnobs, pMs(k), { label, size: 38, color: '#75c240' }));
-    src.append(msBar, msEnv, msKnobs);
-    const syncMs = () => {
-      const on = Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE;
-      msBar.hidden = !on;
-      msEnv.hidden = !on || engine.getParam(pMs(0)) < 0.5;
-      msKnobs.hidden = !on;
-      msDiv.hidden = engine.getParam(pMs(2)) < 0.5;
-    };
-    [pMode, pMs(0), pMs(2)].forEach((id) => registerSync(id, syncMs));
-    syncMs();
 
     // Pitch row (OCT / SEM / FIN / CRS)
     const pitchRow = document.createElement('div');
@@ -1346,8 +1447,8 @@ export function mountSynthUi(container, engine) {
       input.max = String(max);
       input.step = String(step);
       input.className = 's2-num-input';
-      input.addEventListener('change', () => engine.setParam(id, Number(input.value) || 0, true));
-      const sync = () => (input.value = engine.getParam(id).toFixed(digits));
+      input.addEventListener('change', () => host.setParam(id, Number(input.value) || 0, true));
+      const sync = () => (input.value = host.getParam(id).toFixed(digits));
       registerSync(id, sync);
       sync();
       cell.appendChild(input);
@@ -1363,7 +1464,7 @@ export function mountSynthUi(container, engine) {
     pitchRow.appendChild(crsWrap);
     src.appendChild(pitchRow);
 
-    // Wavetable Display Well (#24342f + #75c240/#c8dd40)
+    // Wavetable display well
     const wtWrap = document.createElement('div');
     wtWrap.className = 's2-wt-well';
     const wtCanvas = document.createElement('canvas');
@@ -1378,8 +1479,8 @@ export function mountSynthUi(container, engine) {
     wtWrap.appendChild(wtBadge);
     src.appendChild(wtWrap);
     // Multisample: the display the Rust side lays out; a tap switches between zone map and waveform
-    const isMs = () => Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE;
-    const msView = createInstrumentView(engine, o, wtCanvas.width, wtCanvas.height, () => drawOscDisplay(), () => isMs() && card.isConnected);
+    const isMs = () => Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE;
+    const msView = createInstrumentView(host, o, wtCanvas.width, wtCanvas.height, () => drawOscDisplay(), () => isMs() && card.isConnected);
     wtCanvas.addEventListener('click', () => {
       if (isMs()) msView.toggleWave();
     });
@@ -1387,7 +1488,8 @@ export function mountSynthUi(container, engine) {
       if (isMs()) msView.refresh();
     });
 
-    const drawOscDisplay = () => {
+    let oscItems = new Float32Array(0);
+    const paintOscDisplay = () => {
       const ctx = wtCanvas.getContext('2d');
       if (!ctx) return;
       // Drawn in a 240 x 104 space scaled to the shown size (crisp at any height); a hidden canvas keeps its backing
@@ -1404,11 +1506,10 @@ export function mountSynthUi(container, engine) {
         }
       }
       ctx.setTransform(wtCanvas.width / w, 0, 0, wtCanvas.height / h, 0, 0);
-      ctx.fillStyle = '#24342f';
-      ctx.fillRect(0, 0, w, h);
+      uiPaintWell(ctx, w, h, 'sig');
 
       // Subtle grid
-      ctx.strokeStyle = 'rgba(117, 194, 64, 0.12)';
+      ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(0, h * 0.5);
@@ -1417,11 +1518,11 @@ export function mountSynthUi(container, engine) {
       ctx.lineTo(w * 0.5, h);
       ctx.stroke();
 
-      const mode = Math.round(engine.getParam(pMode));
-      const bank = Math.round(engine.getParam(pBank));
-      const wtPos = engine.getParam(pWtPos);
-      const enabled = engine.getParam(pEn) >= 0.5;
-      const view = engine.getWavetableView(bank, wtPos);
+      const mode = Math.round(host.getParam(pMode));
+      const bank = Math.round(host.getParam(pBank));
+      const wtPos = host.getParam(pWtPos);
+      const enabled = host.getParam(pEn) >= 0.5;
+      const view = host.getWavetableView(bank, wtPos);
       const frameCount = view.frames;
       const activeFrame = view.current;
 
@@ -1431,7 +1532,7 @@ export function mountSynthUi(container, engine) {
           : `${OSC_MODE_NAMES[mode].toUpperCase()} · ${Math.round(wtPos * 100)}%`;
 
       if (!enabled) {
-        ctx.fillStyle = 'rgba(142, 158, 173, 0.45)';
+        ctx.fillStyle = uiTint(UI_THEME.ink3, 0.45);
         ctx.font = '600 11px ui-monospace, monospace';
         ctx.fillText('BYPASSED', 10, 20);
         return;
@@ -1441,83 +1542,20 @@ export function mountSynthUi(container, engine) {
         return;
       }
 
-      const userPcm = (mode === 1 || mode === 2) && bank >= 4 && bank <= 7 ? engine.getUserSample(bank - 4) : null;
-      if (userPcm) {
-        ctx.strokeStyle = '#75c240';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        const step = userPcm.length / (w - 16);
-        for (let x = 0; x < w - 16; x++) {
-          let lo = 1;
-          let hi = -1;
-          const i0 = Math.floor(x * step);
-          const i1 = Math.min(userPcm.length, Math.floor((x + 1) * step) + 1);
-          for (let i = i0; i < i1; i++) {
-            if (userPcm[i] < lo) lo = userPcm[i];
-            if (userPcm[i] > hi) hi = userPcm[i];
-          }
-          ctx.moveTo(8 + x, h * 0.5 - hi * (h * 0.42));
-          ctx.lineTo(8 + x, h * 0.5 - lo * (h * 0.42) + 1);
-        }
-        ctx.stroke();
-        const loopMode = Math.round(engine.getParam(pSmp(2)));
-        if (mode === 1 && loopMode !== 0) {
-          const mark = (k, color, text, top) => {
-            const mx = 8 + engine.getParam(pSmp(k)) * (w - 16);
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(mx, 4);
-            ctx.lineTo(mx, h - 4);
-            ctx.stroke();
-            ctx.fillStyle = color;
-            ctx.font = '9px sans-serif';
-            ctx.fillText(text, Math.max(2, Math.min(w - 14, mx + (k === 1 || k === 4 ? -12 : 3))), top);
-          };
-          mark(0, '#c8dd40', 'S', 12);
-          mark(1, '#c8dd40', 'E', 12);
-          if (loopMode >= 2) {
-            mark(3, '#8bcaf3', 'L', h - 6);
-            mark(4, '#8bcaf3', 'L', h - 6);
-          }
-          return;
-        }
-        const sx = 8 + (mode === 1 ? wtPos * 0.65 : wtPos) * (w - 16);
-        ctx.strokeStyle = '#c8dd40';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(sx, 4);
-        ctx.lineTo(sx, h - 4);
-        ctx.stroke();
-        ctx.fillStyle = '#c8dd40';
-        ctx.font = '9px sans-serif';
-        ctx.fillText(mode === 1 ? 'LOOP START' : 'SCAN', Math.min(w - 64, sx + 4), 12);
-        return;
-      }
-
-      if (mode === 3) {
-        // Spectral harmonic bar spectrogram
-        const bars = 24;
-        const barW = (w - 16) / bars;
-        const center = 1 + wtPos * 18;
-        for (let i = 0; i < bars; i++) {
-          const harm = i + 1;
-          const formant = Math.exp(-Math.pow((harm - center) * 0.35, 2));
-          const mag = Math.min(1, 0.35 / Math.pow(harm, 0.75) + 0.65 * formant);
-          const bh = mag * (h - 20);
-          ctx.fillStyle = i < 4 ? '#c8dd40' : '#75c240';
-          ctx.fillRect(8 + i * barW, h - 8 - bh, Math.max(2, barW - 2), bh);
-        }
+      if (mode !== 0) {
+        // Sample, Granular, Spectral: the display list the Rust engine draws (waveform or spectrogram, markers,
+        // playhead, grains)
+        paintDisplay(ctx, oscItems);
         return;
       }
 
       if (is3D && mode === 0) {
         // 3D waterfall: every frame up to 32, else 32 frames spread evenly with the current one drawn
-        // 3D waterfall of the frames the engine picks (view.draw), back to front
+        // 3D waterfall of the frames the Rust engine picks (view.draw), back to front
         const slices = view.draw.length;
         for (let i = slices - 1; i >= 0; i--) {
           const f = view.draw[i];
-          const samples = engine.getWavetablePreview(bank, f);
+          const samples = host.getWavetablePreview(bank, f);
           const depth = slices > 1 ? i / (slices - 1) : 0;
           const xOff = 12 + depth * 28;
           const yBase = h * 0.64 - depth * 32;
@@ -1532,35 +1570,41 @@ export function mountSynthUi(container, engine) {
             if (i === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
-          ctx.strokeStyle = isCur ? '#c8dd40' : 'rgba(117, 194, 64, 0.38)';
-          ctx.lineWidth = isCur ? 2.2 : 1;
+          ctx.strokeStyle = isCur ? UI_THEME.ink : uiTint(UI_THEME.sig, 0.38);
+          ctx.lineWidth = isCur ? UI_THEME.trace : 1;
+          if (isCur) uiBloom(ctx, UI_THEME.sig);
           ctx.stroke();
+          if (isCur) uiBloomOff(ctx);
         }
       } else {
-        // 2D crisp waveform
-        const samples = engine.getWavetablePreview(bank, activeFrame);
+        // 2D crisp waveform: a wavetable shows the cycle as it plays (warps included) and where a note starts
+        const samples = mode === 0 ? host.getOscCycle(o) : host.getWavetablePreview(bank, activeFrame);
+        const mark = mode === 0 ? host.oscPhaseMark(o) : -1;
+        let markX = -1;
         ctx.beginPath();
         for (let i = 0; i < samples.length; i++) {
           const x = 6 + (i / (samples.length - 1)) * (w - 12);
           const y = h * 0.5 - samples[i] * (h * 0.38);
+          if (i === mark) markX = x;
           if (i === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = '#75c240';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = UI_THEME.sig;
+        ctx.lineWidth = UI_THEME.trace;
+        uiBloom(ctx, UI_THEME.sig);
         ctx.stroke();
-        if (mode === 2) {
-          // Granular grain envelope markers
-          ctx.strokeStyle = 'rgba(200, 221, 64, 0.55)';
+        uiBloomOff(ctx);
+        if (markX >= 0) {
+          ctx.strokeStyle = uiTint(UI_THEME.mod, 0.6);
           ctx.lineWidth = 1;
-          const gx = 6 + wtPos * (w - 12);
           ctx.beginPath();
-          ctx.moveTo(gx, 8);
-          ctx.lineTo(gx, h - 8);
+          ctx.moveTo(markX, 0);
+          ctx.lineTo(markX, h);
           ctx.stroke();
         }
       }
     };
+    const drawOscDisplay = pgOncePerFrame(paintOscDisplay);
 
     viewToggle.addEventListener('click', () => {
       is3D = !is3D;
@@ -1569,46 +1613,76 @@ export function mountSynthUi(container, engine) {
       drawOscDisplay();
     });
 
-    // Pointer scrub WT POS directly on waveform well
+    // Display gestures: the Rust engine decides what a press, drag, double click or wheel does (WT POS scrub,
+    // marker drags, zoom and pan)
+    const refreshOscView = () => {
+      if (!card.isConnected || document.hidden || isMs()) return;
+      host.oscView(o, DISPLAY_W, DISPLAY_H, false).then(
+        (items) => {
+          oscItems = items;
+          drawOscDisplay();
+        },
+        () => {},
+      );
+    };
+    // Playhead and grains move without param changes: poll while the Rust engine draws this display
+    setInterval(() => {
+      if (oscItems.length) refreshOscView();
+    }, DISPLAY_POLL_MS);
+    const displayPointer = (e, phase) => {
+      const r = wtCanvas.getBoundingClientRect();
+      return host.oscPointer(o, false, phase, e.clientX - r.left, e.clientY - r.top, r.width, r.height).then(refreshOscView, () => {});
+    };
     let wtDrag = false;
-    let wtStartY = 0;
-    let wtStartPos = 0;
     wtCanvas.addEventListener('pointerdown', (e) => {
+      if (isMs()) return;
       e.preventDefault();
       wtDrag = true;
-      wtStartY = e.clientY;
-      wtStartPos = engine.getParam(pWtPos);
-      engine.pushUndo();
+      displayPointer(e, POINTER.DOWN);
       try {
         wtCanvas.setPointerCapture(e.pointerId);
       } catch (_) {}
     });
     wtCanvas.addEventListener('pointermove', (e) => {
-      if (!wtDrag) return;
-      const next = Math.max(0, Math.min(1, wtStartPos + (wtStartY - e.clientY) / 100));
-      engine.setParam(pWtPos, next, false);
+      if (wtDrag) displayPointer(e, POINTER.MOVE);
     });
     const endWtDrag = (e) => {
       if (!wtDrag) return;
       wtDrag = false;
+      displayPointer(e, POINTER.UP);
       try {
         wtCanvas.releasePointerCapture(e.pointerId);
       } catch (_) {}
     };
     wtCanvas.addEventListener('pointerup', endWtDrag);
     wtCanvas.addEventListener('pointercancel', endWtDrag);
+    wtCanvas.addEventListener('dblclick', (e) => {
+      if (!isMs()) displayPointer(e, POINTER.RESET);
+    });
+    wtCanvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!oscItems.length) return;
+        e.preventDefault();
+        const r = wtCanvas.getBoundingClientRect();
+        host.oscWheel(o, e.clientX - r.left, r.width, e.deltaY);
+        refreshOscView();
+      },
+      { passive: false },
+    );
 
     registerSync(pEn, drawOscDisplay);
     registerSync(pMode, drawOscDisplay);
     registerSync(pBank, drawOscDisplay);
     registerSync(pWtPos, drawOscDisplay);
-    [0, 1, 2, 3, 4].forEach((k) => registerSync(pSmp(k), drawOscDisplay));
+    [pMode, pBank, pWtPos, ...[0, 1, 2, 3, 4].map(pSmp)].forEach((id) => registerSync(id, refreshOscView));
     content.on(() => {
       syncSource();
       syncMorph();
       drawOscDisplay();
     });
     [pMode, pBank].forEach((id) => registerSync(id, syncMorph));
+    [pW1Mode, pW1Amt, pW2Mode, pW2Amt, oscParam(o, 11), PARAM_ID.OSC_SYNC_VAR_BASE + o].forEach((id) => registerSync(id, drawOscDisplay));
     syncSource();
     syncMorph();
     oscDisplays.push(drawOscDisplay);
@@ -1618,7 +1692,7 @@ export function mountSynthUi(container, engine) {
     const chassis = document.createElement('div');
     chassis.className = 's2-osc-chassis';
 
-    // Unison bar + WT POS / DETUNE / BLEND / SPREAD / PHASE / RAND
+    // Unison bar, then the controls of the oscillator mode
     const uniRow = document.createElement('div');
     uniRow.className = 's2-unison-row';
     const uniLbl = document.createElement('span');
@@ -1632,17 +1706,14 @@ export function mountSynthUi(container, engine) {
     stackSel.title = 'Unison stack: transpose some unison voices';
     stackSel.setAttribute('aria-label', `OSC ${'ABC'[o]} unison stack`);
     uniRow.appendChild(stackSel);
+    const uniSet = popEl('button', 's2-toggle s2-uni-set', 'SET');
+    uniSet.title = 'Unison settings: mode, stack, width, range and spreads';
+    uniSet.setAttribute('aria-label', `OSC ${'ABC'[o]} unison settings`);
+    uniSet.addEventListener('click', () => openOscPanel(o, OSC_PANEL.UNISON, uniSet));
+    uniRow.appendChild(uniSet);
     chassis.appendChild(uniRow);
 
-    const kGrid1 = document.createElement('div');
-    kGrid1.className = 's2-knob-grid';
-    mountParamKnob(kGrid1, pWtPos, { label: 'WT POS', size: 44, color: '#75c240' });
-    mountParamKnob(kGrid1, pDet, { label: 'DETUNE', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pBlend, { label: 'BLEND', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pSpread, { label: 'SPREAD', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pPhase, { label: 'PHASE', size: 38, color: '#75c240' });
-    mountParamKnob(kGrid1, pRand, { label: 'RAND', size: 38, color: '#75c240' });
-    chassis.appendChild(kGrid1);
+    chassis.appendChild(mountOscPanel(o, pMode));
 
     // Dual Serial Warp Row + Pan + Level
     const warpRow = document.createElement('div');
@@ -1651,19 +1722,40 @@ export function mountSynthUi(container, engine) {
     const w1Box = document.createElement('div');
     w1Box.className = 's2-warp-slot';
     w1Box.appendChild(makeSelect(pW1Mode, WARP_MODE_NAMES, 's2-warp-sel'));
-    mountParamKnob(w1Box, pW1Amt, { label: 'WARP 1', size: 38, color: '#c8dd40' });
+    mountParamKnob(w1Box, pW1Amt, { label: 'WARP 1', size: 38, color: UI_THEME.sigHi });
 
     const w2Box = document.createElement('div');
     w2Box.className = 's2-warp-slot';
     w2Box.appendChild(makeSelect(pW2Mode, WARP_MODE_NAMES, 's2-warp-sel'));
-    mountParamKnob(w2Box, pW2Amt, { label: 'WARP 2', size: 38, color: '#c8dd40' });
+    mountParamKnob(w2Box, pW2Amt, { label: 'WARP 2', size: 38, color: UI_THEME.sigHi });
+
+    // SWAP WARPS and the Sync softness fader (shown while a slot is on Sync, as Rust decides)
+    const midBox = document.createElement('div');
+    midBox.className = 's2-warp-slot s2-warp-mid';
+    const swapBtn = document.createElement('button');
+    swapBtn.className = 's2-mini-btn';
+    swapBtn.textContent = 'SWAP';
+    swapBtn.title = 'Swap WARP 1 and WARP 2';
+    swapBtn.setAttribute('aria-label', `OSC ${'ABC'[o]} swap warps`);
+    swapBtn.addEventListener('click', () => host.oscWarpSwap(o));
+    midBox.appendChild(swapBtn);
+    const varBox = document.createElement('div');
+    mountParamKnob(varBox, PARAM_ID.OSC_SYNC_VAR_BASE + o, { label: 'VAR', size: 30, color: UI_THEME.sigHi });
+    midBox.appendChild(varBox);
+    const syncWarpVar = () => {
+      varBox.hidden = !host.oscWarpVarShown(o);
+    };
+    [pW1Mode, pW2Mode].forEach((id) => registerSync(id, syncWarpVar));
+    oscDisplays.push(syncWarpVar);
+    syncWarpVar();
 
     const outBox = document.createElement('div');
     outBox.className = 's2-warp-slot s2-out-slot';
-    mountParamKnob(outBox, pPan, { label: 'PAN', size: 38, color: '#2ba6e1' });
-    mountParamKnob(outBox, pLvl, { label: 'LEVEL', size: 44, color: '#75c240' });
+    mountParamKnob(outBox, pPan, { label: 'PAN', size: 38, color: UI_THEME.sig });
+    mountParamKnob(outBox, pLvl, { label: 'LEVEL', size: 44, color: UI_THEME.sig });
 
     warpRow.appendChild(w1Box);
+    warpRow.appendChild(midBox);
     warpRow.appendChild(w2Box);
     warpRow.appendChild(outBox);
     chassis.appendChild(warpRow);
@@ -1716,7 +1808,7 @@ export function mountSynthUi(container, engine) {
     imp.addEventListener('click', () => {
       closeActiveSheet();
       pickFiles({ accept: ASSET_ACCEPT.audio, multiple: true }).then((files) => {
-        if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.NOISE });
+        if (files.length) importAndReport(host, files, { target: ASSET_TARGET.NOISE });
       });
     });
     box.appendChild(imp);
@@ -1736,7 +1828,7 @@ export function mountSynthUi(container, engine) {
       pick.textContent = `${e.name} · ${e.channels === 2 ? 'stereo' : 'mono'}`;
       pick.addEventListener('click', () => {
         closeActiveSheet();
-        useNoise(engine, e.id);
+        useNoise(host, e.id);
       });
       const del = document.createElement('button');
       del.type = 'button';
@@ -1756,7 +1848,7 @@ export function mountSynthUi(container, engine) {
     openSheet({ title: 'NOISE SAMPLES', content: box });
   };
   noiseSmpBtn.addEventListener('click', () => {
-    if (!engine.supportsUserAudio()) return;
+    if (!host.supportsUserAudio()) return;
     openNoiseSamples();
   });
   onAssetChange((kind) => {
@@ -1767,8 +1859,8 @@ export function mountSynthUi(container, engine) {
   noiseBody.appendChild(makeSelect(PARAM_ID.NOISE_ROUTE, OSC_ROUTE_NAMES, 's2-full-sel'));
   const noiseKnobs = document.createElement('div');
   noiseKnobs.className = 's2-knob-row';
-  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_PITCH, { label: 'PITCH', size: 42, color: '#75c240' });
-  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: '#75c240' });
+  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_PITCH, { label: 'PITCH', size: 42, color: UI_THEME.sig });
+  mountParamKnob(noiseKnobs, PARAM_ID.NOISE_LEVEL, { label: 'LEVEL', size: 44, color: UI_THEME.sig });
   noiseBody.appendChild(noiseKnobs);
   noiseCard.appendChild(noiseBody);
   upperRow.appendChild(noiseCard);
@@ -1776,7 +1868,7 @@ export function mountSynthUi(container, engine) {
   // --- FILTER PANEL, MIX PAGE, MATRIX PAGE (ui-pages.js) ---
   let bulkSync = false;
   const pageCtx = {
-    engine,
+    host,
     registerSync,
     makeSelect,
     makeToggle,
@@ -1800,7 +1892,7 @@ export function mountSynthUi(container, engine) {
   let soundBook = null;
   mountCardsWhenPhone(() => {
     if (soundBook) return;
-    const on = (id) => () => engine.getParam(id) >= 0.5;
+    const on = (id) => () => host.getParam(id) >= 0.5;
     const f1 = buildFilterPanel(pageCtx, { only: 0 });
     const f2 = buildFilterPanel(pageCtx, { only: 1 });
     const route = buildFilterRoutePage(pageCtx);
@@ -1825,7 +1917,7 @@ export function mountSynthUi(container, engine) {
   });
 
   // ==========================================================
-  // ROW 2: MODULATION ENGINE (MACROS 1-4 + ENV 1-3 + LFO 1-4)
+  // ROW 2: MODULATION SECTION (MACROS 1-4 + ENV 1-3 + LFO 1-4)
   // ==========================================================
   const pageRow = document.createElement('div');
   pageRow.className = 'synth-page-row';
@@ -1849,7 +1941,7 @@ export function mountSynthUi(container, engine) {
     const mk = mountParamKnob(macroGrid, macroParam(m), {
       label: `M${m + 1}`,
       size: 42,
-      color: '#c77dff',
+      color: UI_THEME.mod,
     });
     const mLabel = mk.el.querySelector('.knob-label');
     if (mLabel) bindLongPress(mLabel, macroSourceId(m));
@@ -1912,43 +2004,43 @@ export function mountSynthUi(container, engine) {
   let envHover = -1;
   let lastEnvTelemetry = null;
 
-  // Knob position, readout and param value all come from the engine (knob law, BPM note values, dB or %)
+  // Knob position, readout and param value all come from the Rust engine (knob law, BPM note values, dB or %)
   function mountEnvKnob(parent, e, f) {
-    // While the knob is dragged it keeps the position under the finger; the engine's answer follows on release
+    // While the knob is dragged it keeps the position under the finger; the Rust engine's answer follows on release
     let dragPos = null;
     const k = createKnob(parent, {
       label: ENV_KNOB_LABELS[f],
-      value: engine.envKnobGet(e, f),
+      value: host.envKnobGet(e, f),
       size: 42,
-      color: f >= 6 ? '#8bcaf3' : '#2ba6e1',
-      format: (pos) => engine.envKnobReadout(e, f, pos, envLevelDb),
+      color: f >= 6 ? UI_THEME.modHi : UI_THEME.mod,
+      format: (pos) => host.envKnobReadout(e, f, pos, envLevelDb),
       modAssign: {
-        onLongPress: (anchor) => openKnobMenu(engine.envKnobParam(e, f), anchor),
-        onTypeValue: (anchor) => typeParamValue(engine.envKnobParam(e, f), anchor),
+        onLongPress: (anchor) => openKnobMenu(host.envKnobParam(e, f), anchor),
+        onTypeValue: (anchor) => typeParamValue(host.envKnobParam(e, f), anchor),
       },
-      onReset: () => engine.resetParam(engine.envKnobParam(e, f)),
-      onStart: () => engine.editBegin(),
+      onReset: () => host.resetParam(host.envKnobParam(e, f)),
+      onStart: () => host.editBegin(),
       onChange: (pos) => {
         dragPos = pos;
-        engine.envKnobSet(e, f, pos);
+        host.envKnobSet(e, f, pos);
       },
       onEnd: () => {
-        engine.editEnd();
+        host.editEnd();
         dragPos = null;
       },
     });
-    envKnobs.push(() => k.setValue(dragPos == null ? engine.envKnobGet(e, f) : dragPos));
+    envKnobs.push(() => k.setValue(dragPos == null ? host.envKnobGet(e, f) : dragPos));
     // Asked now so the first drag already knows which param the knob writes
-    engine.envKnobParam(e, f);
+    host.envKnobParam(e, f);
     const id = envParam(e, f);
     if (f < 6) {
-      // Ring offsets are knob fractions of the param; the engine places them on this knob (BPM note values too)
+      // Ring offsets are knob fractions of the param; the Rust engine places them on this knob (BPM note values too)
       registerModKnob(id, {
         el: k.el,
         setModulation(ring, color) {
           if (!ring) return k.setModulation(null, color);
-          const base = engine.envKnobGet(e, f);
-          const at = (o) => (Number.isFinite(o) && o !== 0 ? engine.envKnobModPos(e, f, o) - base : o);
+          const base = host.envKnobGet(e, f);
+          const at = (o) => (Number.isFinite(o) && o !== 0 ? host.envKnobModPos(e, f, o) - base : o);
           k.setModulation({ ...ring, lo: at(ring.lo), hi: at(ring.hi), cur: at(ring.cur), olo: at(ring.olo), ohi: at(ring.ohi) }, color);
         },
         setModHandle: k.setModHandle,
@@ -1979,11 +2071,11 @@ export function mountSynthUi(container, engine) {
     bpm.className = 's2-toggle is-cyan';
     bpm.title = 'BPM: times follow the tempo as note values; switching snaps each time to the nearest one';
     bpm.addEventListener('click', () => {
-      engine.pushUndo();
-      engine.envSetBpm(e, engine.getParam(envBpmId(e)) < 0.5);
+      host.pushUndo();
+      host.envSetBpm(e, host.getParam(envBpmId(e)) < 0.5);
     });
     const bpmSync = () => {
-      const on = engine.getParam(envBpmId(e)) >= 0.5;
+      const on = host.getParam(envBpmId(e)) >= 0.5;
       bpm.textContent = on ? 'BPM' : 'MS';
       bpm.classList.toggle('is-active', on);
       bpm.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -2018,14 +2110,13 @@ export function mountSynthUi(container, engine) {
     }
     if (envCanvas.offsetParent === null) return;
     const ctx = envCanvas.getContext('2d');
-    const d = engine.envGraph(activeEnvIdx, envBeatGrid, envView());
+    const d = host.envGraph(activeEnvIdx, envBeatGrid, envView());
     if (!ctx || !d || d.length < G_POLY) return;
     const g = envGeom();
     const w = envCanvas.width;
     const h = envCanvas.height;
-    ctx.fillStyle = '#1b2229';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(139, 202, 243, 0.1)';
+    uiPaintWell(ctx, w, h, 'mod');
+    ctx.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     ctx.lineWidth = 1;
     for (let i = 0; i < d[1]; i++) {
       const x = Math.round(g.x0 + d[G_GRID + i] * g.span) + 0.5;
@@ -2043,24 +2134,26 @@ export function mountSynthUi(container, engine) {
       }
     };
     if (activeEnvIdx > 0) {
-      const amp = engine.envGraph(0, envBeatGrid, envView());
+      const amp = host.envGraph(0, envBeatGrid, envView());
       if (amp && amp.length >= G_POLY) {
         poly(amp, amp[2] / d[2]);
-        ctx.strokeStyle = 'rgba(200, 210, 220, 0.25)';
+        ctx.strokeStyle = uiTint(UI_THEME.ink3, 0.25);
         ctx.lineWidth = 1.2;
         ctx.stroke();
       }
     }
     poly(d, 1);
-    ctx.strokeStyle = '#2ba6e1';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = UI_THEME.mod;
+    ctx.lineWidth = UI_THEME.trace;
+    uiBloom(ctx, UI_THEME.mod);
     ctx.stroke();
+    uiBloomOff(ctx);
     ctx.lineTo(g.x0 + g.span, g.yBot);
     ctx.lineTo(g.x0, g.yBot);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(43, 166, 225, 0.18)';
+    ctx.fillStyle = uiFade(ctx, UI_THEME.mod, 0.22, 0, g.yBot);
     ctx.fill();
-    ctx.fillStyle = '#eefdff';
+    ctx.fillStyle = UI_THEME.modGlint;
     for (let i = 0; i < 6; i++) {
       const [x, y] = envXY(g, d[G_NODES + 2 * i], d[G_NODES + 2 * i + 1]);
       ctx.beginPath();
@@ -2069,21 +2162,24 @@ export function mountSynthUi(container, engine) {
     }
     for (let i = 0; i < 3; i++) {
       const [x, y] = envXY(g, d[G_HANDLES + 3 * i], d[G_HANDLES + 3 * i + 1]);
-      ctx.fillStyle = i === envHover || i === envDrag ? '#ff8a80' : '#e5484d';
+      const on = i === envHover || i === envDrag;
+      if (on) uiBloom(ctx, UI_THEME.mod);
+      ctx.fillStyle = on ? UI_THEME.mod : UI_THEME.chrome;
       ctx.fillRect(x - 3, y - 3, 6, 6);
+      if (on) uiBloomOff(ctx);
     }
     const tags = [];
-    if (engine.getParam(envBpmId(activeEnvIdx)) >= 0.5) tags.push('BPM');
-    if (engine.getParam(envParam(activeEnvIdx, 7)) >= 0.5) tags.push('LOOP');
+    if (host.getParam(envBpmId(activeEnvIdx)) >= 0.5) tags.push('BPM');
+    if (host.getParam(envParam(activeEnvIdx, 7)) >= 0.5) tags.push('LOOP');
     if (envBeatGrid) tags.push('BEATS');
-    ctx.fillStyle = 'rgba(238, 253, 255, 0.6)';
+    ctx.fillStyle = uiTint(UI_THEME.ink, 0.6);
     ctx.font = '9px sans-serif';
     ctx.fillText(tags.join(' '), 8, 10);
     if (lastEnvTelemetry) {
       const lv = Math.max(0, Math.min(1, telEnv(lastEnvTelemetry, activeEnvIdx)));
       if (lv > 0.005) {
         const barH = lv * (g.yBot - g.yTop);
-        ctx.fillStyle = 'rgba(139, 202, 243, 0.75)';
+        ctx.fillStyle = uiTint(UI_THEME.modHi, 0.75);
         ctx.fillRect(w - 6, g.yBot - barH, 4, barH);
       }
     }
@@ -2093,13 +2189,13 @@ export function mountSynthUi(container, engine) {
     drawEnvCanvas();
   };
 
-  // Curve handles are mouse/pen only; the engine turns the dragged level into the stage's curve value
+  // Curve handles are mouse/pen only; the Rust engine turns the dragged level into the stage's curve value
   const envPointer = (ev) => {
     const r = envCanvas.getBoundingClientRect();
     return [((ev.clientX - r.left) * envCanvas.width) / r.width, ((ev.clientY - r.top) * envCanvas.height) / r.height];
   };
   const envHandleAt = (ev) => {
-    const d = engine.envGraph(activeEnvIdx, envBeatGrid, envView());
+    const d = host.envGraph(activeEnvIdx, envBeatGrid, envView());
     if (!d || d.length < G_POLY) return -1;
     const g = envGeom();
     const [px, py] = envPointer(ev);
@@ -2121,13 +2217,13 @@ export function mountSynthUi(container, engine) {
     }
     ev.preventDefault();
     envDrag = i;
-    engine.pushUndo();
+    host.pushUndo();
     envCanvas.setPointerCapture(ev.pointerId);
   });
   envCanvas.addEventListener('pointermove', (ev) => {
     if (ev.pointerType === 'touch') return;
     if (envZoomDrag) {
-      engine.envZoom(activeEnvIdx, envZoomDrag.view, envZoomDrag.y - ev.clientY).then((ms) => {
+      host.envZoom(activeEnvIdx, envZoomDrag.view, envZoomDrag.y - ev.clientY).then((ms) => {
         envViewMs = ms;
         drawEnvCanvas();
       });
@@ -2144,7 +2240,7 @@ export function mountSynthUi(container, engine) {
     }
     const g = envGeom();
     const level = (g.yBot - envPointer(ev)[1]) / (g.yBot - g.yTop);
-    engine.envCurveSet(envCurveId(activeEnvIdx, envDrag), activeEnvIdx, envDrag, level);
+    host.envCurveSet(envCurveId(activeEnvIdx, envDrag), activeEnvIdx, envDrag, level);
     drawEnvCanvas();
   });
   const envDragEnd = () => {
@@ -2159,24 +2255,24 @@ export function mountSynthUi(container, engine) {
     const i = envHandleAt(ev);
     if (i < 0) return;
     const id = envCurveId(activeEnvIdx, i);
-    engine.pushUndo();
-    engine.setParam(id, PARAM_META[id].default, true);
+    host.pushUndo();
+    host.setParam(id, PARAM_META[id].default, true);
   });
   envCanvas.addEventListener('contextmenu', (ev) => {
     ev.preventDefault();
     const e = activeEnvIdx;
     const inv = PARAM_ID.ENV_LEGATO_INV_BASE + e;
     showPopover(envCanvas, (menu, rerender) => {
-      popHead(menu, `ENV ${e + 1}`, '#2ba6e1');
+      popHead(menu, `ENV ${e + 1}`, UI_THEME.mod);
       popItem(
         menu,
         'Legato Inverted',
         () => {
-          engine.pushUndo();
-          engine.setParam(inv, engine.getParam(inv) >= 0.5 ? 0 : 1, true);
+          host.pushUndo();
+          host.setParam(inv, host.getParam(inv) >= 0.5 ? 0 : 1, true);
           rerender();
         },
-        { checked: engine.getParam(inv) >= 0.5 }
+        { checked: host.getParam(inv) >= 0.5 }
       );
       popItem(
         menu,
@@ -2222,7 +2318,7 @@ export function mountSynthUi(container, engine) {
   drawEnvCanvas();
 
   // --- LFO 1-10 PANEL ---
-  const lfoPanel = mountLfoPanel({ engine, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource });
+  const lfoPanel = mountLfoPanel({ host, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource });
   const lfoCard = lfoPanel.el;
   const drawLfoCanvas = lfoPanel.draw;
   modRow.appendChild(lfoCard);
@@ -2235,21 +2331,106 @@ export function mountSynthUi(container, engine) {
   voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan s2-v-mode'));
   voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan s2-v-mode'));
   voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan s2-v-glide'));
-  mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
-  mountParamKnob(voiceBody, PARAM_ID.PORTA_CURVE, { label: 'CURVE', size: 40, color: '#2ba6e1' });
+  mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: UI_THEME.sig });
+  mountParamKnob(voiceBody, PARAM_ID.PORTA_CURVE, { label: 'CURVE', size: 40, color: UI_THEME.sig });
   const scaledBtn = makeToggle(PARAM_ID.PORTA_SCALED, 'SCALED', 'is-cyan s2-v-glide');
   scaledBtn.title = 'Glide time follows the interval: one octave takes the PORTA time';
   voiceBody.appendChild(scaledBtn);
   const noteGlideBtn = makeToggle(PARAM_ID.NOTE_FOLLOWS_PORTA, 'NOTE GLIDE', 'is-cyan s2-v-glide');
   noteGlideBtn.title = 'NOTE mod source follows the portamento instead of jumping to the new note';
   voiceBody.appendChild(noteGlideBtn);
+  const curvesBtn = popEl('button', 's2-toggle is-cyan s2-v-curves', 'CURVES');
+  curvesBtn.title = 'VELO and NOTE response curves';
+  curvesBtn.setAttribute('aria-haspopup', 'dialog');
+  curvesBtn.addEventListener('click', openKeyCurves);
+  voiceBody.appendChild(curvesBtn);
   voiceCard.appendChild(voiceBody);
   modRow.appendChild(voiceCard);
   drawLfoCanvas();
 
+  // VELO / NOTE response curves: the Rust engine edits and draws them (crates/dsp/src/key_curves.rs)
+  let keyCurvesOverlay = null;
+  function openKeyCurves() {
+    if (keyCurvesOverlay) keyCurvesOverlay.close();
+    const ov = popEl('div', 's2-overlay');
+    const box = popEl('div', 's2-overlay-box s2-keycurve');
+    const head = popEl('div', 's2-panel-head');
+    head.appendChild(popEl('span', 's2-panel-title', 'KEY CURVES'));
+    box.appendChild(head);
+    const bar = document.createElement('div');
+    bar.className = 's2-keycurve-bar';
+    box.appendChild(bar);
+    const tabs = [['VELO', CURVE_TARGET.velo, 'Velocity response'], ['NOTE', CURVE_TARGET.note, 'Note number response']].map(([text, t, title]) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 's2-toggle is-cyan s2-keycurve-tab';
+      b.textContent = text;
+      b.title = title;
+      b.addEventListener('click', () => {
+        editor.setTarget(t);
+        sync();
+      });
+      bar.appendChild(b);
+      return [b, t];
+    });
+    const editor = mountCurveEditor(box, host, CURVE_TARGET.velo, { label: 'Response curve: double-click adds or removes a point, drag a point or the middle of a segment, Alt bends every segment' });
+    const tools = document.createElement('div');
+    tools.className = 's2-keycurve-bar';
+    box.appendChild(tools);
+    const initBtn = document.createElement('button');
+    initBtn.type = 'button';
+    initBtn.className = 's2-toggle';
+    initBtn.textContent = 'INIT GRAPH';
+    initBtn.title = 'Back to the straight diagonal';
+    initBtn.addEventListener('click', () => editor.init());
+    tools.appendChild(initBtn);
+    const legBtn = document.createElement('button');
+    legBtn.type = 'button';
+    legBtn.className = 's2-toggle is-cyan';
+    legBtn.textContent = 'VELO LEGATO';
+    legBtn.title = 'On overlapping mono notes the VELO source glides to the new velocity over the PORTA time';
+    legBtn.addEventListener('click', () => host.setVeloLegato(!host.veloLegato()));
+    tools.appendChild(legBtn);
+    function sync() {
+      tabs.forEach(([b, t]) => {
+        const on = editor.target() === t;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      const on = host.veloLegato();
+      legBtn.classList.toggle('is-active', on);
+      legBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      legBtn.hidden = editor.target() !== CURVE_TARGET.velo;
+    }
+    const doneBtn = popEl('button', 's2-toggle s2-map-done', 'DONE');
+    doneBtn.title = 'Close the curve editor';
+    tools.appendChild(doneBtn);
+    const subs = [host.on('view', sync), host.on('refresh', sync)];
+    const close = () => {
+      subs.forEach((off) => off());
+      editor.destroy();
+      ov.remove();
+      keyCurvesOverlay = null;
+      curvesBtn.focus();
+    };
+    doneBtn.addEventListener('click', close);
+    ov.addEventListener('click', (e) => {
+      if (e.target === ov) close();
+    });
+    ov.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') close();
+    });
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    keyCurvesOverlay = { close };
+    sync();
+    editor.draw();
+    doneBtn.focus();
+  }
+
   // --- FFT / HARMONIC WAVETABLE EDITOR ---
   const FFT_BINS = 32;
-  const savedHarm = engine.getUserWavetableHarmonics();
+  const savedHarm = host.getUserWavetableHarmonics();
   const harmA = new Float32Array(FFT_BINS);
   const harmB = new Float32Array(FFT_BINS);
   if (savedHarm) {
@@ -2261,7 +2442,7 @@ export function mountSynthUi(container, engine) {
     harmA.set(harmonicFill(HARMONIC_SHAPES.indexOf('SAW'), 0));
     harmB.set(harmonicFill(HARMONIC_SHAPES.indexOf('SQUARE'), 0));
   }
-  if (savedHarm && engine.supportsUserAudio()) engine.setUserWavetableHarmonics(harmA, harmB);
+  if (savedHarm && host.supportsUserAudio()) host.setUserWavetableHarmonics(harmA, harmB);
   let fftOverlay = null;
   function openFftEditor() {
     if (fftOverlay) fftOverlay.remove();
@@ -2271,7 +2452,7 @@ export function mountSynthUi(container, engine) {
     box.className = 's2-overlay-box';
     box.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">WAVETABLE FFT EDITOR · USER BANK</span></div>';
     const apply = () => {
-      engine.setUserWavetableHarmonics(harmA, harmB);
+      host.setUserWavetableHarmonics(harmA, harmB);
       for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     };
     const canvases = [];
@@ -2287,12 +2468,12 @@ export function mountSynthUi(container, engine) {
       cv.style.touchAction = 'none';
       const draw = () => {
         const c = cv.getContext('2d');
-        c.fillStyle = '#1b2229';
+        c.fillStyle = UI_THEME.well;
         c.fillRect(0, 0, cv.width, cv.height);
         const bw = cv.width / FFT_BINS;
         for (let i = 0; i < FFT_BINS; i++) {
           const bh = arr[i] * (cv.height - 6);
-          c.fillStyle = i === 0 ? '#c8dd40' : '#75c240';
+          c.fillStyle = i === 0 ? UI_THEME.ink : UI_THEME.sig;
           c.fillRect(i * bw + 1, cv.height - bh, bw - 2, bh);
         }
       };
@@ -2422,7 +2603,7 @@ export function mountSynthUi(container, engine) {
     takeCount++;
     takesEmpty.style.display = 'none';
     const sec = audio.l.length / audio.sampleRate;
-    const blob = engine.encodeWav(audio.l, audio.r, audio.sampleRate);
+    const blob = host.encodeWav(audio.l, audio.r, audio.sampleRate);
     const url = URL.createObjectURL(blob);
     const row = document.createElement('div');
     row.className = 's2-take';
@@ -2439,9 +2620,9 @@ export function mountSynthUi(container, engine) {
     cv.height = 40;
     cv.className = 's2-take-wave';
     const c = cv.getContext('2d');
-    c.fillStyle = '#1b2229';
+    c.fillStyle = UI_THEME.well;
     c.fillRect(0, 0, cv.width, cv.height);
-    c.strokeStyle = '#75c240';
+    c.strokeStyle = UI_THEME.sig;
     c.beginPath();
     const step = audio.l.length / cv.width;
     const hop = Math.max(1, Math.floor(step / 64));
@@ -2486,11 +2667,11 @@ export function mountSynthUi(container, engine) {
   }
   let recTimer = null;
   recBtn.addEventListener('click', () => {
-    if (engine.isRecording()) {
+    if (host.isRecording()) {
       clearInterval(recTimer);
       recBtn.classList.remove('is-active');
       recBtn.textContent = '● REC';
-      engine
+      host
         .stopRecording()
         .then((take) => {
           addTake('Take', take);
@@ -2501,14 +2682,14 @@ export function mountSynthUi(container, engine) {
         });
       return;
     }
-    engine
+    host
       .startRecording()
       .then(() => {
         recBtn.classList.add('is-active');
         recBtn.textContent = '■ STOP';
         recStatus.textContent = 'Recording the synth output…';
         recTimer = setInterval(() => {
-          recTime.textContent = fmtTime(engine.getRecordingSeconds());
+          recTime.textContent = fmtTime(host.getRecordingSeconds());
         }, 100);
       })
       .catch((err) => {
@@ -2560,9 +2741,9 @@ export function mountSynthUi(container, engine) {
   glPref(glVoicing, PARAM_ID.MONO, 'MONO');
   glPref(glVoicing, PARAM_ID.LEGATO, 'LEGATO');
   glPref(glVoicing, PARAM_ID.PORTA_ALWAYS, 'PORTA ALWAYS');
-  mountParamFader(glVoicing, PARAM_ID.GLIDE_MS, { label: 'PORTA', color: '#2ba6e1' });
-  mountParamFader(glVoicing, PARAM_ID.POLY, { label: 'POLY', color: '#2ba6e1' });
-  mountParamFader(glVoicing, PARAM_ID.VELO_AMP, { label: 'VELO > AMP', color: '#2ba6e1' });
+  mountParamFader(glVoicing, PARAM_ID.GLIDE_MS, { label: 'PORTA', color: UI_THEME.sig });
+  mountParamFader(glVoicing, PARAM_ID.POLY, { label: 'POLY', color: UI_THEME.sig });
+  mountParamFader(glVoicing, PARAM_ID.VELO_AMP, { label: 'VELO > AMP', color: UI_THEME.sig });
   glPref(glVoicing, PARAM_ID.LIMIT_SAME_NOTE, 'LIMIT SAME NOTE POLY TO 1');
   const glStealSel = makeSelect(PARAM_ID.STEAL_PRIORITY, STEAL_PRIORITY_NAMES, 's2-full-sel');
   glStealSel.setAttribute('aria-label', 'Voice steal priority');
@@ -2588,8 +2769,8 @@ export function mountSynthUi(container, engine) {
       const dockBtn = glTuneDock(`[aria-label="Transpose ${dir > 0 ? 'up' : 'down'}"]`);
       if (dockBtn) dockBtn.click();
       else {
-        const cur = engine.getKeyboardTuning().transpose;
-        engine.setKeyboardTuning({ transpose: Math.max(-24, Math.min(24, cur + dir)) });
+        const cur = host.getKeyboardTuning().transpose;
+        host.setKeyboardTuning({ transpose: Math.max(-24, Math.min(24, cur + dir)) });
       }
       syncGlTune();
     });
@@ -2609,7 +2790,7 @@ export function mountSynthUi(container, engine) {
         dockSel.value = sel.value;
         dockSel.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
-        engine.setKeyboardTuning({ [prop]: Number(sel.value) });
+        host.setKeyboardTuning({ [prop]: Number(sel.value) });
       }
       syncGlTune();
     });
@@ -2620,7 +2801,7 @@ export function mountSynthUi(container, engine) {
   glField(glTuning, 'KEY', glKeySel);
   glField(glTuning, 'SCALE', glScaleSel);
   function syncGlTune() {
-    const t = engine.getKeyboardTuning();
+    const t = host.getKeyboardTuning();
     glTrVal.textContent = (t.transpose > 0 ? '+' : '') + t.transpose;
     const pairs = [[glKeySel, 'Key', t.key], [glScaleSel, 'Scale', t.scale]];
     for (let i = 0; i < pairs.length; i++) {
@@ -2658,17 +2839,17 @@ export function mountSynthUi(container, engine) {
     row.appendChild(step);
     const faders = document.createElement('div');
     faders.className = 's2-gl-uni-faders';
-    mountParamFader(faders, oscParam(o, 8), { label: 'DETUNE', color: '#75c240' });
-    mountParamFader(faders, oscParam(o, 9), { label: 'BLEND', color: '#75c240' });
-    mountParamFader(faders, oscParam(o, 10), { label: 'WIDTH', color: '#75c240' });
+    mountParamFader(faders, oscParam(o, 8), { label: 'DETUNE', color: UI_THEME.sig });
+    mountParamFader(faders, oscParam(o, 9), { label: 'BLEND', color: UI_THEME.sig });
+    mountParamFader(faders, oscParam(o, 10), { label: 'WIDTH', color: UI_THEME.sig });
     row.appendChild(faders);
     glUnison.appendChild(row);
   }
 
   const glMaster = glPane('MASTER', 'master');
-  mountParamFader(glMaster, PARAM_ID.MASTER_GAIN, { label: 'MAIN', color: '#2ba6e1' });
-  mountParamFader(glMaster, PARAM_ID.BPM, { label: 'BPM', color: '#2ba6e1' });
-  mountParamFader(glMaster, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', color: '#2ba6e1' });
+  mountParamFader(glMaster, PARAM_ID.MASTER_GAIN, { label: 'MAIN', color: UI_THEME.sig });
+  mountParamFader(glMaster, PARAM_ID.BPM, { label: 'BPM', color: UI_THEME.sig });
+  mountParamFader(glMaster, PARAM_ID.FX_MONO_BELOW_HZ, { label: 'MONO <', color: UI_THEME.sig });
   glPref(glMaster, PARAM_ID.FILTER_SERIES, 'FILTERS IN SERIES');
   glPref(glMaster, PARAM_ID.DISABLE_SMOOTHING, 'DISABLE SMOOTHING');
 
@@ -2693,7 +2874,7 @@ export function mountSynthUi(container, engine) {
     const el = document.createElement('div');
     el.className = 'knob-widget s2-hfader';
     el.dataset.paramId = String(id);
-    el.style.setProperty('--knob-accent', o.color || '#75c240');
+    el.style.setProperty('--knob-accent', o.color || UI_THEME.sig);
     const canMod = isModDest(id);
     if (canMod) el.classList.add('is-mod-dest');
     const label = o.label || meta.name;
@@ -2733,7 +2914,7 @@ export function mountSynthUi(container, engine) {
 
     let modRange = null;
     const render = () => {
-      const v = engine.getParam(id);
+      const v = host.getParam(id);
       const t = toNorm(v);
       const anchor = bipolar ? toNorm(0) : 0;
       fill.style.left = Math.min(anchor, t) * 100 + '%';
@@ -2780,14 +2961,14 @@ export function mountSynthUi(container, engine) {
         e.preventDefault();
         endDrag();
         lastTap = 0;
-        engine.resetParam(id);
+        host.resetParam(id);
         return;
       }
       drag = {
         pid: e.pointerId,
         x: e.clientX,
         w: track.clientWidth || 1,
-        norm: toNorm(engine.getParam(id)),
+        norm: toNorm(host.getParam(id)),
         moved: false,
       };
       try {
@@ -2809,12 +2990,12 @@ export function mountSynthUi(container, engine) {
         if (Math.abs(dx) < 4) return;
         drag.moved = true;
         clearPress();
-        engine.pushUndo();
+        host.pushUndo();
         track.classList.add('is-dragging');
       }
       e.preventDefault();
       const d = dx / (drag.w * (e.shiftKey ? 5 : 1));
-      engine.setParam(id, fromNorm(drag.norm + d), false);
+      host.setParam(id, fromNorm(drag.norm + d), false);
       render();
     });
     track.addEventListener('pointerup', endDrag);
@@ -2829,7 +3010,7 @@ export function mountSynthUi(container, engine) {
       const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
       if (!dir) return;
       e.preventDefault();
-      engine.setParam(id, fromNorm(toNorm(engine.getParam(id)) + dir * (e.shiftKey ? 0.002 : 0.02)), true);
+      host.setParam(id, fromNorm(toNorm(host.getParam(id)) + dir * (e.shiftKey ? 0.002 : 0.02)), true);
       render();
     });
 
@@ -2852,7 +3033,7 @@ export function mountSynthUi(container, engine) {
   pageRow.appendChild(mixPage.el);
 
   // --- ARP + CLIP (the reference synth modules) ---
-  seqUi = createSeqContext(pageRow, engine, { mountParamKnob });
+  seqUi = createSeqContext(pageRow, host, { mountParamKnob });
   mountArpUi(seqUi);
   mountClipUi(seqUi);
   // the page's own ARP / CLIP tabs keep the nav subtab on the same screen
@@ -2861,7 +3042,7 @@ export function mountSynthUi(container, engine) {
     setSubTab(mode);
   };
   seqUi.start();
-  mountLibrary(seqUi, engine);
+  mountLibrary(seqUi, host);
 
   // ==========================================================
   // ROW 3: FX RACK + LIVE OSCILLOSCOPE + 12-SLOT MOD MATRIX
@@ -2872,7 +3053,7 @@ export function mountSynthUi(container, engine) {
 
   // --- FX RACK + SCOPE (see ui-fx.js) ---
   const fxRack = mountFxRack(lowerRow, {
-    engine,
+    host,
     registerSync,
     mountParamKnob,
     makeSelect,
@@ -2892,9 +3073,8 @@ export function mountSynthUi(container, engine) {
     if (!ctx) return;
     const w = scopeCanvas.width;
     const h = scopeCanvas.height;
-    ctx.fillStyle = '#141a1e';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = 'rgba(117, 194, 64, 0.15)';
+    uiPaintWell(ctx, w, h, 'sig');
+    ctx.strokeStyle = uiTint(UI_THEME.ink, 0.1);
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, h * 0.5);
@@ -2910,9 +3090,11 @@ export function mountSynthUi(container, engine) {
       if (i === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#75c240';
+    ctx.strokeStyle = UI_THEME.sig;
     ctx.lineWidth = 1.6;
+    uiBloom(ctx, UI_THEME.sig);
     ctx.stroke();
+    uiBloomOff(ctx);
   };
   drawScope(null);
 
@@ -2920,17 +3102,17 @@ export function mountSynthUi(container, engine) {
   lowerRow.appendChild(matrixPage.el);
   const syncMatrixRows = matrixPage.sync;
 
-  // Rings and depth handles come from the engine through mod-assign.js
+  // Rings and depth handles come from the Rust engine through mod-assign.js
   const invalidateHalo = mod.invalidate;
   const updateKnobModRings = mod.refresh;
 
-  // Folded-header summaries: on/off, the engine's names for the chosen modes and the engine's readouts
-  const onOff = (id) => (engine.getParam(id) >= 0.5 ? 'ON' : 'OFF');
-  const nameOf = (names, id) => names[Math.round(engine.getParam(id))] || '';
-  const ro = (id, style) => paramReadout(id, engine.getParam(id), style == null ? READOUT.KNOB : style);
+  // Folded-header summaries: on/off, the Rust engine's names for the chosen modes and the Rust engine's readouts
+  const onOff = (id) => (host.getParam(id) >= 0.5 ? 'ON' : 'OFF');
+  const nameOf = (names, id) => names[Math.round(host.getParam(id))] || '';
+  const ro = (id, style) => paramReadout(id, host.getParam(id), style == null ? READOUT.KNOB : style);
   const join = (parts) => parts.filter(Boolean).join(' · ');
   setCardSummary(subCard, () =>
-    join([onOff(PARAM_ID.SUB_ENABLED), nameOf(OSC_ROUTE_NAMES, PARAM_ID.SUB_ROUTE), `OCT ${Math.round(engine.getParam(PARAM_ID.SUB_OCTAVE))}`, nameOf(SUB_SHAPE_NAMES, PARAM_ID.SUB_SHAPE), `LVL ${ro(PARAM_ID.SUB_LEVEL)}`])
+    join([onOff(PARAM_ID.SUB_ENABLED), nameOf(OSC_ROUTE_NAMES, PARAM_ID.SUB_ROUTE), `OCT ${Math.round(host.getParam(PARAM_ID.SUB_OCTAVE))}`, nameOf(SUB_SHAPE_NAMES, PARAM_ID.SUB_SHAPE), `LVL ${ro(PARAM_ID.SUB_LEVEL)}`])
   );
   oscCards.forEach((card, o) =>
     setCardSummary(card, () =>
@@ -2942,19 +3124,19 @@ export function mountSynthUi(container, engine) {
   );
   setCardSummary(macroCard, () => join(knobReadouts(macroGrid)));
   setCardSummary(envCard, () =>
-    join([`ENV ${activeEnvIdx + 1}`].concat([0, 2, 3, 4].map((f) => `${ENV_KNOB_LABELS[f]} ${engine.envKnobReadout(activeEnvIdx, f, engine.envKnobGet(activeEnvIdx, f), envLevelDb)}`)))
+    join([`ENV ${activeEnvIdx + 1}`].concat([0, 2, 3, 4].map((f) => `${ENV_KNOB_LABELS[f]} ${host.envKnobReadout(activeEnvIdx, f, host.envKnobGet(activeEnvIdx, f), envLevelDb)}`)))
   );
   setCardSummary(voiceCard, () =>
-    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : 'POLY', engine.getParam(PARAM_ID.LEGATO) >= 0.5 ? 'LEGATO' : '', `PORTA ${ro(PARAM_ID.GLIDE_MS)}`])
+    join([host.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : 'POLY', host.getParam(PARAM_ID.LEGATO) >= 0.5 ? 'LEGATO' : '', `PORTA ${ro(PARAM_ID.GLIDE_MS)}`])
   );
   setCardSummary(glVoicing.parentNode, () =>
-    join([engine.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : `POLY ${ro(PARAM_ID.POLY, READOUT.FADER)}`, `PORTA ${ro(PARAM_ID.GLIDE_MS, READOUT.FADER)}`, nameOf(STEAL_PRIORITY_NAMES, PARAM_ID.STEAL_PRIORITY)])
+    join([host.getParam(PARAM_ID.MONO) >= 0.5 ? 'MONO' : `POLY ${ro(PARAM_ID.POLY, READOUT.FADER)}`, `PORTA ${ro(PARAM_ID.GLIDE_MS, READOUT.FADER)}`, nameOf(STEAL_PRIORITY_NAMES, PARAM_ID.STEAL_PRIORITY)])
   );
   setCardSummary(glTuning.parentNode, () => {
     const opt = (sel) => (sel.selectedOptions && sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.trim() : '');
     return join([`TRANSPOSE ${glTrVal.textContent}`, opt(glKeySel), opt(glScaleSel)]);
   });
-  setCardSummary(glUnison.parentNode, () => join([0, 1, 2].map((o) => `${'ABC'[o]} ×${Math.round(engine.getParam(oscParam(o, 7)))}`)));
+  setCardSummary(glUnison.parentNode, () => join([0, 1, 2].map((o) => `${'ABC'[o]} ×${Math.round(host.getParam(oscParam(o, 7)))}`)));
   setCardSummary(glMaster.parentNode, () => join([`MAIN ${ro(PARAM_ID.MASTER_GAIN, READOUT.FADER)}`, ro(PARAM_ID.BPM, READOUT.FADER)]));
 
   function syncAll() {
@@ -2977,7 +3159,7 @@ export function mountSynthUi(container, engine) {
   }
 
   function renderFrame(telemetry) {
-    const t = telemetry || engine.getTelemetry();
+    const t = telemetry || host.getTelemetry();
     drawEnvCanvas(t);
     drawLfoCanvas(t);
     drawScope(t);
@@ -2986,7 +3168,7 @@ export function mountSynthUi(container, engine) {
     updateKnobModRings();
   }
 
-  engine.on('param', (id) => {
+  host.on('param', (id) => {
     const fns = paramControls.get(id);
     if (fns) {
       for (let i = 0; i < fns.length; i++) fns[i]();
@@ -2997,10 +3179,11 @@ export function mountSynthUi(container, engine) {
       updateKnobModRings();
     }
   });
-  engine.on('refresh', syncAll);
-  engine.on('preset', syncAll);
-  // An engine read (curve, matrix rows, envelope graph) has a new answer: redraw what shows them
-  engine.on('view', () => {
+  host.on('refresh', syncAll);
+  host.on('preset', syncAll);
+  // A Rust read (curve, matrix rows, envelope graph) has a new answer: redraw what shows them
+  host.on('view', () => {
+    if (oscPanelRedraw) oscPanelRedraw();
     for (let i = 0; i < oscDisplays.length; i++) oscDisplays[i]();
     envSyncAll();
     fxRack.sync();

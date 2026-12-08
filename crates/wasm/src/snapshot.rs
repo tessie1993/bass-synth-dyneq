@@ -107,7 +107,7 @@ mod tests {
     use super::*;
     use crate::history::{hist_create, hist_destroy, hist_lock_toggle, hist_push, hist_slot_store, hist_undo};
     use crate::midi::midi_learn_start;
-    use crate::{engine_create, engine_destroy, engine_get_param, engine_load_preset, engine_set_param};
+    use crate::{engine_create, engine_destroy, engine_get_param, engine_init_patch, engine_set_param};
 
     const STEPPED: [f32; 16] = [
         1.0, 4.0, 4.0, 4.0, 0.0, 0.0, 0.0, 0.25, 1.0, 0.0, 0.75, 0.25, 0.0, 1.0, 0.0, 0.0,
@@ -159,10 +159,10 @@ mod tests {
             engine_set_param(e, 0, 0.2);
             engine_set_param(e, 3, 123.0);
             hist_push(h, e);
-            engine_load_preset(e, 4);
+            engine_init_patch(e);
             let loaded = take(e, h);
             assert_matches_engine(e, &loaded);
-            assert_eq!((loaded[H_UNDO], loaded[H_REDO], loaded[H_PRESET]), (1.0, 0.0, 4.0));
+            assert_eq!((loaded[H_UNDO], loaded[H_REDO], loaded[H_PRESET]), (1.0, 0.0, 0.0));
 
             assert_eq!(hist_undo(h, e), 1);
             let undone = take(e, h);
@@ -227,7 +227,8 @@ mod tests {
             let e = engine_create(48_000.0);
             let h = hist_create();
             assert_eq!(take(e, h)[H_DIRTY], 0.0);
-            crate::history::hist_preset_load(h, e, 3);
+            crate::history::hist_init_patch(h, e);
+            crate::history::hist_set_clean(h, e);
             assert_eq!(take(e, h)[H_DIRTY], 0.0);
             engine_set_param(e, 3, 321.0);
             assert_eq!(take(e, h)[H_DIRTY], 1.0);

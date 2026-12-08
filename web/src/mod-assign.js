@@ -2,12 +2,11 @@
 // onto a control, or armed and the control tapped; a control is lifted by its name and dropped on a macro; either
 // end can be armed and stays armed across pages; the control and source sheets pick the other end from a list. A
 // modulated control shows the selected source's ring and a depth handle. What is a destination, what a tap or a
-// drop links, the depth a link starts at, the ranges and the rows are the engine's (crates/wasm/src/matrix.rs,
+// drop links, the depth a link starts at, the ranges and the rows are the Rust engine's (crates/wasm/src/matrix.rs,
 // mod_assign.rs, crates/dsp/src/mod_link.rs): this file moves pointers and paints the answers.
 
 import {
   MOD_DEST_GROUPS,
-  MOD_KNOBS,
   MOD_SOURCE_NAMES,
   MOD_SOURCE_ORDER,
   NUM_MACROS,
@@ -22,7 +21,8 @@ import {
   modSourceColor,
   modSourceGroup,
   modSourceIndex,
-} from './params.js';
+} from './web-audio.js';
+import { MOD_KNOBS } from './ui-knob.js';
 import { cardStore } from './ui-shell.js';
 
 const _MA_HOLD_MS = 350;
@@ -50,11 +50,11 @@ function _maSameBuf(a, b) {
 
 const _maPct = (depth) => `${depth > 0 ? '+' : ''}${Math.round(depth * 100)} %`;
 
-// opts: engine, root (the synth rack), matrixOp(fn, args, opts) resolving with the engine's result,
-// matrixError(code) telling the user why the engine refused an edit, openKnobMenu(id, anchor),
+// opts: host, root (the synth rack), matrixOp(fn, args, opts) resolving with the Rust engine's result,
+// matrixError(code) telling the user why the Rust engine refused an edit, openKnobMenu(id, anchor),
 // openSourceMenu(src, anchor), closeMenus(), toast(text), showPopover(anchor, build(menu, rerender)) for the pickers
 export function createModAssign(opts) {
-  const { engine, root, matrixOp, matrixError, openKnobMenu, openSourceMenu, closeMenus, toast, showPopover } = opts;
+  const { host, root, matrixOp, matrixError, openKnobMenu, openSourceMenu, closeMenus, toast, showPopover } = opts;
   const body = document.body;
   const nameOf = (src) => MOD_SOURCE_NAMES[src] || `Source ${src}`;
   const elAt = (x, y) => document.elementFromPoint(x, y);
@@ -222,11 +222,11 @@ export function createModAssign(opts) {
     return { own: true, off: st.bypassed, label: `${nameOf(selected)} depth on ${dest}`, value: Math.round(st.depth * 100), text: _maPct(st.depth), rev: layoutRev };
   }
 
-  // Called every frame: does nothing unless the engine's rings, the rows or the selection changed
+  // Called every frame: does nothing unless the Rust engine's rings, the rows or the selection changed
   function refresh() {
     tray.tick();
-    const buf = engine.getModViewBuffer();
-    const states = engine.getKnobStates(selected);
+    const buf = host.getModViewBuffer();
+    const states = host.getKnobStates(selected);
     const now = performance.now();
     const moved = !_maSameBuf(buf, lastBuf);
     const changed = dirty || states !== lastStates;
@@ -242,7 +242,7 @@ export function createModAssign(opts) {
     }
 
     const live = new Map();
-    engine.getModView().forEach((m) => live.set(m.id, m));
+    host.getModView().forEach((m) => live.set(m.id, m));
     const byDest = new Map();
     for (let i = 0; i < states.length; i++) byDest.set(states[i].dest, states[i]);
     if (depthDrag && depthDrag.state && depthDrag.src === selected) byDest.set(depthDrag.id, depthDrag.state);
@@ -321,14 +321,14 @@ export function createModAssign(opts) {
 
   function rowsOf(src) {
     const stride = modRowStride();
-    const b = engine.matrixRead('mod_source_rows', [src], stride);
+    const b = host.matrixRead('mod_source_rows', [src], stride);
     const out = [];
     for (let i = 0; i + stride <= b.length; i += stride) out.push({ slot: b[i], dest: b[i + 1], bypassed: b[i + 2] >= 0.5, amount: b[i + 3] });
     return out;
   }
 
   function syncBadges() {
-    const counts = engine.matrixRead('mod_source_counts');
+    const counts = host.matrixRead('mod_source_counts');
     for (let i = 0; i < sources.length; i++) {
       const s = sources[i];
       const n = counts[s.src] || 0;
@@ -429,10 +429,10 @@ export function createModAssign(opts) {
     }
   }
 
-  // A link from either end through the engine (`fn` mod_link, mod_macro_drop, or mod_assign where the engine has no
+  // A link from either end through the Rust engine (`fn` mod_link, mod_macro_drop, or mod_assign where the Rust engine has no
   // link call): one undo step only when a row was made. Resolves with the row's slot, negative when refused.
   function link(fn, args, src, dest) {
-    const done = typeof engine.modLink === 'function' ? engine.modLink(fn, args, src, dest) : matrixOp('mod_assign', [src, dest], { undo: true }).then((slot) => ({ code: slot < 0 ? slot : slot + 1, slot, text: '' }));
+    const done = typeof host.modLink === 'function' ? host.modLink(fn, args, src, dest) : matrixOp('mod_assign', [src, dest], { undo: true }).then((slot) => ({ code: slot < 0 ? slot : slot + 1, slot, text: '' }));
     return done.then(({ code, slot, text }) => {
       if (code < 0) {
         matrixError(code);
@@ -450,7 +450,7 @@ export function createModAssign(opts) {
     });
   }
 
-  // Resolves with the row's slot, negative when the engine refused it
+  // Resolves with the row's slot, negative when the Rust engine refused it
   function assign(src, dest) {
     return link('mod_link', [src, dest], src, dest);
   }
@@ -749,7 +749,7 @@ export function createModAssign(opts) {
     return id > 0 ? { kind: ARM_CONTROL, id } : null;
   }
 
-  // The engine says whether the tap links, re-arms or does nothing; the armed end stays armed after a link
+  // The Rust engine says whether the tap links, re-arms or does nothing; the armed end stays armed after a link
   function armTap(tap) {
     if (!arming || !tap) return;
     const r = modArmTap(arming.kind, arming.id, tap.kind, tap.id);
@@ -773,8 +773,8 @@ export function createModAssign(opts) {
   body.appendChild(depthTip);
   let depthTipTimer = 0;
 
-  const stateOf = (id) => (depthDrag && depthDrag.id === id && depthDrag.state) || engine.getKnobStates(selected).find((s) => s.dest === id) || null;
-  const amountOf = (st) => (st && st.own ? engine.getParam(matrixParam(st.slot, 2)) : 0);
+  const stateOf = (id) => (depthDrag && depthDrag.id === id && depthDrag.state) || host.getKnobStates(selected).find((s) => s.dest === id) || null;
+  const amountOf = (st) => (st && st.own ? host.getParam(matrixParam(st.slot, 2)) : 0);
 
   function showDepthTip(id, anchor, text) {
     clearTimeout(depthTipTimer);
@@ -806,10 +806,10 @@ export function createModAssign(opts) {
     }
     if (!d.began) {
       d.began = true;
-      engine.gestureBegin();
+      host.gestureBegin();
     }
     d.busy = true;
-    engine.modDepthDrag(d.src, d.id, d.depth).then(
+    host.modDepthDrag(d.src, d.id, d.depth).then(
       (r) => {
         d.busy = false;
         if (r.slot < 0) {
@@ -834,7 +834,7 @@ export function createModAssign(opts) {
   }
 
   function finishDepth(d) {
-    if (d.began) engine.gestureEnd();
+    if (d.began) host.gestureEnd();
     if (depthDrag === d) depthDrag = null;
     body.classList.remove('mod-depth-dragging');
     hideDepthTip(700);
@@ -852,7 +852,7 @@ export function createModAssign(opts) {
       anchor.setPointerCapture(e.pointerId);
     } catch (_) {}
     body.classList.add('mod-depth-dragging');
-    if (st && st.own) showDepthTip(id, anchor, engine.modDepthText(selected, id) || _maPct(st.depth));
+    if (st && st.own) showDepthTip(id, anchor, host.modDepthText(selected, id) || _maPct(st.depth));
   }
 
   function moveDepth(e) {
@@ -888,7 +888,7 @@ export function createModAssign(opts) {
     const st = stateOf(id);
     if (!st || !st.own) return;
     const p = matrixParam(st.slot, 3);
-    engine.setParam(p, engine.getParam(p) >= 0.5 ? 0 : 1, true);
+    host.setParam(p, host.getParam(p) >= 0.5 ? 0 : 1, true);
   }
 
   function handleDown(e, handle) {
@@ -910,8 +910,8 @@ export function createModAssign(opts) {
     const st = stateOf(id);
     if (!st || !st.own) return;
     const depth = Math.max(-1, Math.min(1, amountOf(st) + dir * (fine ? 0.001 : 0.01)));
-    engine.pushUndo();
-    engine.modDepthDrag(selected, id, depth).then((r) => {
+    host.pushUndo();
+    host.modDepthDrag(selected, id, depth).then((r) => {
       dirty = true;
       if (r.slot >= 0) {
         showDepthTip(id, handle, r.text);
@@ -987,7 +987,7 @@ export function createModAssign(opts) {
       for (let i = 0; i < cells.length; i++) {
         const c = cells[i];
         c.name.textContent = nameOf(macroSource(c.m));
-        c.val.textContent = Math.round(engine.getParam(macroParam(c.m)) * 100) + ' %';
+        c.val.textContent = Math.round(host.getParam(macroParam(c.m)) * 100) + ' %';
         const own = lift && macroParam(c.m) === lift.id;
         c.el.classList.toggle('is-invalid', !!own);
         c.el.setAttribute('aria-disabled', own ? 'true' : 'false');
@@ -1016,11 +1016,11 @@ export function createModAssign(opts) {
     // Activity: envelopes and LFOs from the telemetry, macros from their value
     function tick() {
       if (!el.classList.contains('is-open') || role() !== 'dock') return;
-      const t = engine.getTelemetry ? engine.getTelemetry() : null;
+      const t = host.getTelemetry ? host.getTelemetry() : null;
       for (let i = 0; i < chips.length; i++) {
         const c = chips[i];
         let v = 0;
-        if (c.fam === 3 && c.idx >= 0) v = engine.getParam(macroParam(c.idx));
+        if (c.fam === 3 && c.idx >= 0) v = host.getParam(macroParam(c.idx));
         else if (t && c.idx >= 0 && c.fam === 1) v = c.idx < 3 ? t[TELE.env + c.idx] : t[TELE.env4];
         else if (t && c.idx >= 0 && c.fam === 2) v = c.idx < 4 ? t[TELE.lfoX + c.idx] : t[TELE.lfoXExt + c.idx - 4];
         v = Math.min(1, Math.abs(Number(v) || 0));
@@ -1225,7 +1225,7 @@ export function createModAssign(opts) {
 
   function destRows(dest) {
     const stride = modRowStride();
-    const b = engine.matrixRead('mod_dest_rows', [dest], stride);
+    const b = host.matrixRead('mod_dest_rows', [dest], stride);
     const out = new Map();
     for (let i = 0; i + stride <= b.length; i += stride) out.set(b[i + 1], { slot: b[i], amount: b[i + 3] });
     return out;
@@ -1255,7 +1255,7 @@ export function createModAssign(opts) {
     }
   }
 
-  // Destinations of a source by module (the engine's destination groups); a pick links and stays in the list
+  // Destinations of a source by module (the Rust engine's destination groups); a pick links and stays in the list
   function openDestPicker(src, anchor) {
     if (typeof showPopover !== 'function') return;
     let group = -1;

@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PACKS = ROOT / "docs" / "packs"
 TOTAL_BUDGET = 12 * 1024 * 1024
 FILE_BUDGET = 320 * 1024
-ENGINE_MAX_SAMPLES = 262144
+RUST_MAX_SAMPLES = 262144
 ALLOWED_LICENCES = {"CC0-1.0"}
 
 
@@ -76,8 +76,8 @@ def main():
                 if n != it["frames"] * it["frameLength"]:
                     err(f"{label}: {n} samples, expected {it['frames']}x{it['frameLength']}")
             else:
-                if n > ENGINE_MAX_SAMPLES:
-                    err(f"{label}: {n} samples exceeds the engine buffer")
+                if n > RUST_MAX_SAMPLES:
+                    err(f"{label}: {n} samples exceeds the Rust sample buffer")
                 if n != it["length"] or sr != it["sampleRate"]:
                     err(f"{label}: length or sample rate differs from the manifest")
                 if it["root"] is not None and not 0 <= it["root"] <= 127:

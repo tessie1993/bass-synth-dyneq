@@ -1,6 +1,6 @@
 // User presets, the tables they refer to and the user wavetable bank on device storage (file-store.js),
 // moved once out of browser storage; persistence asked for at the first save or import; patch files that
-// carry their tables. What a reference is, the move's steps and the checks are the engine's
+// carry their tables. What a reference is, the move's steps and the checks are the Rust engine's
 // (crates/formats/src/device_store.rs); this module moves bytes.
 
 import { storeBackendKind, storeReadBytes, storeWriteBytes } from './file-store.js';
@@ -98,37 +98,37 @@ const _dvSize = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(
 
 // Tables older imports kept in browser storage for preset `name` -> the table library, verified, and the
 // preset's patch in `list` pointing at them. Returns the new list text.
-async function _dvMoveTables(engine, list, key) {
+async function _dvMoveTables(host, list, key) {
   const name = key.slice(RPI_TABLE_KEY.length);
   const refs = [];
   const text = _dvLocal(key);
-  const tables = engine.unpackWavetableText(text);
+  const tables = host.unpackWavetableText(text);
   if (!tables.length && text) throw new Error('the stored text holds no readable table');
   for (const t of tables) {
-    const id = await storeEmbeddedTable(engine, { pcm: t.pcm, frames: 16, cycle: 1024, sized: false, name: `${name} · OSC ${'ABC'[t.osc]}` });
+    const id = await storeEmbeddedTable(host, { pcm: t.pcm, frames: 16, cycle: 1024, sized: false, name: `${name} · OSC ${'ABC'[t.osc]}` });
     const back = await readUserPcm('wavetable', id);
     if (!_dvSamePcm(back && back.chans[0], t.pcm)) throw new Error('a table did not read back intact');
     refs.push({ osc: t.osc, id });
   }
   const hit = _dvJson(list, []).find((p) => p && p.name === name);
   if (!hit || !refs.length) return list;
-  const linked = engine.relinkTables(hit.patch, refs);
+  const linked = host.relinkTables(hit.patch, refs);
   if (!linked) throw new Error('the preset is not a patch');
-  return engine.replaceUserPresetPatch(list, name, linked);
+  return host.replaceUserPresetPatch(list, name, linked);
 }
 
 // Opens the device store and moves what is still in browser storage; resolves 'device' or 'browser' (where
 // user presets are then kept). Nothing leaves browser storage before its copy on the device reads back intact.
-export async function openDeviceStore(engine) {
+export async function openDeviceStore(host) {
   try {
-    return await _dvOpen(engine);
+    return await _dvOpen(host);
   } catch (err) {
     storeNotice('PRESETS IN BROWSER STORAGE', `Device storage could not be opened (${_dvMsg(err)}): user presets stay in browser storage (about 5 MB).`);
     return 'browser';
   }
 }
 
-async function _dvOpen(engine) {
+async function _dvOpen(host) {
   if ((await deviceStoreKind()) === 'memory') {
     storeNotice(
       'PRESETS IN BROWSER STORAGE',
@@ -141,7 +141,7 @@ async function _dvOpen(engine) {
   const tableKeys = _dvLocalKeys(RPI_TABLE_KEY);
   const localWt = _dvLocal(_DV_LS_USER_WT);
   const local = (localPresets != null ? _DV_STEP.PRESETS : 0) | (tableKeys.length ? _DV_STEP.TABLES : 0) | (localWt != null ? _DV_STEP.USER_WT : 0);
-  const { steps, version } = engine.storeSteps(found, local);
+  const { steps, version } = host.storeSteps(found, local);
   let presets = (await _dvRead(_DV_PRESETS)) || '[]';
   let harmonics = _dvJson(await _dvRead(_DV_USER_WT), null);
   const problems = [];
@@ -149,12 +149,12 @@ async function _dvOpen(engine) {
   let listOk = true;
 
   if (steps & _DV_STEP.PRESETS) {
-    let list = engine.mergeUserPresets(presets, localPresets || '[]');
+    let list = host.mergeUserPresets(presets, localPresets || '[]');
     const movedKeys = [];
     if (steps & _DV_STEP.TABLES) {
       for (const key of tableKeys) {
         try {
-          list = await _dvMoveTables(engine, list, key);
+          list = await _dvMoveTables(host, list, key);
           movedKeys.push(key);
         } catch (err) {
           problems.push(`tables of "${key.slice(RPI_TABLE_KEY.length)}" stay in browser storage (${_dvMsg(err)})`);
@@ -162,7 +162,7 @@ async function _dvOpen(engine) {
       }
     }
     await _dvWrite(_DV_PRESETS, list);
-    if (engine.sameUserPresets(list, await _dvRead(_DV_PRESETS))) {
+    if (host.sameUserPresets(list, await _dvRead(_DV_PRESETS))) {
       presets = list;
       drop.push(_DV_LS_PRESETS, ...movedKeys);
     } else {
@@ -189,13 +189,13 @@ async function _dvOpen(engine) {
   if (steps & _DV_STEP.MARK) await _dvWrite(_DV_VERSION, JSON.stringify({ version }));
   _dvDrop(drop);
   const wtOnDevice = !(steps & _DV_STEP.USER_WT) || drop.includes(_DV_LS_USER_WT);
-  engine.attachDeviceStore(_dvStore(presets, wtOnDevice ? harmonics : _dvJson(localWt, null), wtOnDevice));
+  host.attachDeviceStore(_dvStore(presets, wtOnDevice ? harmonics : _dvJson(localWt, null), wtOnDevice));
   if (problems.length) storeNotice('SOME DATA STILL IN BROWSER STORAGE', `${problems.join('; ')}. The move is tried again at the next start.`);
   else if (drop.length) storeNotice('PRESETS MOVED TO DEVICE STORAGE', 'User presets and their tables now live on device storage instead of browser storage, which holds about 5 MB.');
   return 'device';
 }
 
-// The store the engine keeps its lists in; writes run one after another. harmonicsOnDevice false: the user
+// The store the Rust engine keeps its lists in; writes run one after another. harmonicsOnDevice false: the user
 // wavetable keeps being written to browser storage, where its move failed.
 function _dvStore(presetText, harmonics, harmonicsOnDevice) {
   let queue = Promise.resolve();
@@ -262,11 +262,11 @@ export function askPersistence() {
 }
 
 // The sound as patch file text carrying the stored tables it plays, so the file stands alone.
-export async function exportPatchFile(engine) {
-  const text = await engine.exportJson();
+export async function exportPatchFile(host) {
+  const text = await host.exportJson();
   const tables = [];
   const missing = [];
-  for (const r of engine.tableRefs(text)) {
+  for (const r of host.tableRefs(text)) {
     const t = await readUserTable(r.id).catch(() => null);
     if (!t) {
       missing.push('ABC'[r.osc]);
@@ -275,23 +275,23 @@ export async function exportPatchFile(engine) {
     tables.push({ osc: r.osc, ...t.shape, name: t.entry.name, pcm: t.pcm });
   }
   if (missing.length) storeNotice('EXPORTED WITHOUT SOME TABLES', `OSC ${missing.join(', ')}: the stored table is no longer on this device, so the file plays without it.`);
-  return (tables.length && engine.bundleTables(text, tables)) || text;
+  return (tables.length && host.bundleTables(text, tables)) || text;
 }
 
 // Patch file text -> the tables it carries stored on this device, then the sound loaded pointing at them.
-export async function importPatchFile(engine, text) {
-  const split = engine.splitBundle(text);
+export async function importPatchFile(host, text) {
+  const split = host.splitBundle(text);
   const refs = [];
   const notes = [];
   if (split.tables.length) askPersistence();
   for (const t of split.tables) {
     try {
-      refs.push({ osc: t.osc, id: await storeEmbeddedTable(engine, t) });
+      refs.push({ osc: t.osc, id: await storeEmbeddedTable(host, t) });
     } catch (err) {
       notes.push(`OSC ${'ABC'[t.osc]}: its table could not be stored (${_dvMsg(err)})`);
     }
   }
-  await engine.importJson((refs.length && engine.relinkTables(split.text, refs)) || split.text);
+  await host.importJson((refs.length && host.relinkTables(split.text, refs)) || split.text);
   if (split.skipped) notes.push(`${split.skipped} carried table${split.skipped === 1 ? ' was' : 's were'} damaged and left out`);
   if (notes.length) storeNotice('IMPORTED WITHOUT SOME TABLES', notes.join('; '));
 }

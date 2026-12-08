@@ -49,6 +49,7 @@ pub fn scope(id: u32) -> Option<Scope> {
     Some(match id {
         3 | 1803 | 2400 => Scope::Voice,
         100..=159 if matches!((id - 100) % 20, 11 | 12) => Scope::Osc,
+        1816..=1818 => Scope::Osc,
         187 | 197 => Scope::Filter,
         2200..=2235 if matches!((id - 2200) % 12, 0 | 1 | 3 | 4 | 9) => Scope::Osc,
         2500..=2559 if matches!((id - 2500) % 20, 0 | 2..=7 | 10..=15 | 17 | 19) => Scope::Osc,
@@ -57,6 +58,16 @@ pub fn scope(id: u32) -> Option<Scope> {
                 (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE,
                 1 | 4..=11
             ) =>
+        {
+            Scope::Osc
+        }
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END
+            if (id - crate::osc_opts::OPT_BASE) % crate::osc_opts::OPT_STRIDE == crate::osc_opts::K_RATIO =>
+        {
+            Scope::Osc
+        }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END
+            if crate::sample_play::param_slot(id).is_some_and(|(_, k)| crate::sample_play::is_mod_key(k)) =>
         {
             Scope::Osc
         }
@@ -90,6 +101,7 @@ pub fn centred(id: u32) -> bool {
     matches!(id, 1803 | 2500 | 2520 | 2540)
         || (crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END).contains(&id)
             && (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE == 11
+        || crate::sample_play::param_slot(id).is_some_and(|(_, k)| k == crate::sample_play::K_WIN_SKEW)
 }
 
 /// `base` moved by `off` knob travels along the parameter's law, kept inside its range; exactly `base` at zero.
@@ -112,6 +124,7 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 _ => return None,
             }
         }
+        1816..=1818 => &mut o[(id - 1816) as usize].sync_var,
         2200..=2235 => {
             let p = &mut o[((id - 2200) / 12) as usize];
             match (id - 2200) % 12 {
@@ -122,6 +135,13 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 9 => &mut p.smp_bpm,
                 _ => return None,
             }
+        }
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END => {
+            let rel = id - crate::osc_opts::OPT_BASE;
+            if rel % crate::osc_opts::OPT_STRIDE != crate::osc_opts::K_RATIO {
+                return None;
+            }
+            &mut o[(rel / crate::osc_opts::OPT_STRIDE) as usize].opts.ratio
         }
         2500..=2559 => {
             let p = &mut o[((id - 2500) / 20) as usize];
@@ -154,6 +174,10 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 11 => &mut m.timbre,
                 _ => return None,
             }
+        }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END => {
+            let (oi, k) = crate::sample_play::param_slot(id)?;
+            return crate::sample_play::mod_field(&mut o[oi].sx, k);
         }
         _ => return None,
     })
@@ -505,7 +529,7 @@ mod tests {
     fn every_table_destination_is_a_continuous_knob_the_gate_accepts() {
         let table = param_table();
         let mut n = 0;
-        for id in 0..6000 {
+        for id in 0..10_000 {
             let Some(sc) = scope(id) else { continue };
             let m = table
                 .iter()
@@ -532,7 +556,7 @@ mod tests {
             };
             assert!(reached, "{id} {} has no field", m.name);
         }
-        assert_eq!(n, 141);
+        assert_eq!(n, 168);
     }
 
     #[test]

@@ -1399,12 +1399,12 @@ mod tests {
         b.add("Keys/Samples/c4.wav", wav16(&[&[0.25; 64]], 44_100, None, None));
         b.add(
             "Keys/keys.sfz",
-            b"<control> default_path=Samples/\n<region> sample=C4.WAV key=60 amp_veltrack=10\n#include \"part.sfz\"\n"
+            b"<control> default_path=Samples/\n<region> sample=C4.WAV key=60 cutoff=10\n#include \"part.sfz\"\n"
                 .to_vec(),
         );
         b.add(
             "Keys/part.sfz",
-            b"<region> sample=e4.wav key=64 amp_veltrack=20\n<region> sample=../../../up.wav\n".to_vec(),
+            b"<region> sample=e4.wav key=64 cutoff=20\n<region> sample=../../../up.wav\n".to_vec(),
         );
         b.add(
             "Keys/Samples/e4.wav",
@@ -1423,11 +1423,7 @@ mod tests {
         let head = &out[0].json;
         assert!(head.contains("\"name\":\"keys\""), "{head}");
         assert!(head.contains("\"zones\":2,\"samples\":2"), "{head}");
-        assert_eq!(
-            head.matches("amp_veltrack").count(),
-            1,
-            "reported once per file: {head}"
-        );
+        assert_eq!(head.matches("cutoff").count(), 1, "reported once per file: {head}");
         assert!(head.contains("outside the imported folder"), "{head}");
         let head = instrument_store::decode_head(&out[0].bytes).unwrap();
         assert_eq!(head.zones.len(), 2 * bass_synth_dsp::multisample::ZONE_FLOATS);

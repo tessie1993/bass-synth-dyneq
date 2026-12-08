@@ -82,6 +82,11 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
             let o = id - 1813;
             vec![(102 + 20 * o, (WT_CONTENT_BANK + o) as f32), (106 + 20 * o, 0.3)]
         }
+        // Warp Var softens Sync: the oscillator plays hard sync to start from
+        1816..=1818 => {
+            let o = id - 1816;
+            vec![(100 + 20 * o, 1.0), (113 + 20 * o, 1.0), (114 + 20 * o, 0.3214)]
+        }
         2168 => vec![(2167, 1.0)],
         2171..=2173 => vec![(2170, 1.0)],
         2177 => vec![(2177, 2.0)],
@@ -90,6 +95,24 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
             if (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE == 3 =>
         {
             vec![(id - 1, 1.0)]
+        }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END => {
+            use crate::sample_play::*;
+            let (o, k) = param_slot(id).unwrap_or((0, 0));
+            let b = PARAM_BASE + PARAM_STRIDE * o as u32;
+            match k {
+                // LINK keeps the loop's length while the loop start moves: a row moves it
+                K_LINK => {
+                    let s = mod_slot_param_id(31, 0);
+                    vec![(s, macro_src(0) as f32), (s + 1, (2203 + 12 * o) as f32), (s + 2, 0.5)]
+                }
+                K_LEN_BEATS => vec![(b + K_LEN_TO_BPM, 1.0)],
+                K_DENSITY_DIV => vec![(b + K_DENSITY_MODE, DENSITY_SYNC as f32)],
+                K_DENSITY_GRAINS => vec![(b + K_DENSITY_MODE, DENSITY_GRAINS as f32)],
+                K_LENGTH_DIV => vec![(b + K_LENGTH_MODE, LENGTH_SYNC as f32)],
+                K_LENGTH_PCT => vec![(b + K_LENGTH_MODE, LENGTH_PERCENT as f32)],
+                _ => Vec::new(),
+            }
         }
         SC_ID_BASE..=2807 => {
             let (unit, field) = (
@@ -114,6 +137,28 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
                 _ => Vec::new(),
             }
         }
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END => osc_opt_setup(id),
+        _ => Vec::new(),
+    }
+}
+
+/// The oscillator options act only in the setting they belong to: a warp slot on FM for its source
+/// and FM law, mono retriggers for phase legato, an untracked pitch with the bend up for bend
+/// tracking (heard in the sample rigs), and distinct semitones for the pitch modes and ratio.
+fn osc_opt_setup(id: u32) -> Vec<(u32, f32)> {
+    use crate::osc_opts::*;
+    let (o, k) = ((id - OPT_BASE) / OPT_STRIDE, (id - OPT_BASE) % OPT_STRIDE);
+    let b = 100 + 20 * o;
+    let opt = |k: u32| OPT_BASE + OPT_STRIDE * o + k;
+    let ratio_mode = (opt(K_PITCH_MODE), PITCH_RATIO as f32);
+    match k {
+        K_SRC1 | K_FM1 => vec![(b + 13, 11.0), (b + 14, 1.0)],
+        K_SRC2 | K_FM2 => vec![(b + 15, 11.0), (b + 16, 1.0)],
+        K_PHASE_LEGATO => vec![(2, 1.0), (18, 0.0)],
+        K_BEND_TRACK => vec![(opt(K_PITCH_TRACK), 0.0), (4, 2.0)],
+        K_PITCH_MODE => vec![(b + 4, 7.0)],
+        K_RATIO_SRC => vec![ratio_mode, (104, 3.0), (124, 5.0), (144, 9.0)],
+        K_RATIO => vec![ratio_mode],
         _ => Vec::new(),
     }
 }
@@ -376,7 +421,7 @@ fn dest_hold(id: u32) -> usize {
 
 /// Multisample stage times sit at mid travel of their taper (1 s), so a longer time still shows within the hold.
 fn dest_mid(m: &ParamMeta) -> f32 {
-    if crate::proof_rig::ms_hold(m.id) > 0 {
+    if crate::proof_rig::ms_time_at_taper_mid(m.id) {
         crate::param_meta::from_norm(m, 0.5)
     } else {
         mid_value(m)

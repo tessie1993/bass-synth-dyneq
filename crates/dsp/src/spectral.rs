@@ -107,7 +107,11 @@ pub fn grain_window(shape: usize, u: f32) -> f32 {
     let x = 2.0 * u - 1.0;
     match shape {
         1 => 1.0 - x * x,
-        2 => (-0.5 * (x / 0.4).powi(2)).exp(),
+        2 => {
+            // lowered and rescaled so the grain starts and ends at zero instead of a 4 % step
+            let edge = (-0.5_f32 / (0.4 * 0.4)).exp();
+            (((-0.5 * (x / 0.4).powi(2)).exp() - edge) / (1.0 - edge)).max(0.0)
+        }
         3 => {
             let a = TAU * u;
             0.35875 - 0.48829 * a.cos() + 0.14128 * (2.0 * a).cos() - 0.01168 * (3.0 * a).cos()
@@ -199,5 +203,18 @@ mod tests {
         }
         assert!(grain_window(8, 0.1) > grain_window(9, 0.1));
         assert!(grain_window(7, 0.5) == 1.0 && grain_window(6, 0.25) < 0.6);
+    }
+
+    #[test]
+    fn every_window_starts_and_ends_at_zero_except_exp_shapes() {
+        for s in 0..NUM_GRAIN_WINDOWS {
+            let (a, b) = (grain_window(s, 0.0), grain_window(s, 1.0));
+            match s {
+                8 => assert!(a.abs() < 1e-4, "shape {s} starts at {a}"),
+                9 => assert!(b.abs() < 1e-4, "shape {s} ends at {b}"),
+                _ => assert!(a.abs() < 1e-4 && b.abs() < 1e-4, "shape {s}: {a} .. {b}"),
+            }
+        }
+        assert!((grain_window(2, 0.5) - 1.0).abs() < 1e-6);
     }
 }

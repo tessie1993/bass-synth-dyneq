@@ -99,9 +99,23 @@ pub enum SynthFilterType {
     Ladder12 = 88,
     Ladder18 = 89,
     Ladder24 = 90,
+    Low6 = 91,
+    Low12 = 92,
+    Low18 = 93,
+    Low24 = 94,
+    High6 = 95,
+    High12 = 96,
+    High18 = 97,
+    High24 = 98,
+    Band12 = 99,
+    Band24 = 100,
+    Peak12 = 101,
+    Peak24 = 102,
+    Notch12 = 103,
+    Notch24 = 104,
 }
 
-pub const NUM_FILTER_TYPES: usize = 91;
+pub const NUM_FILTER_TYPES: usize = 105;
 
 const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
     use SynthFilterType::*;
@@ -197,6 +211,20 @@ const ALL_TYPES: [SynthFilterType; NUM_FILTER_TYPES] = {
         Ladder12,
         Ladder18,
         Ladder24,
+        Low6,
+        Low12,
+        Low18,
+        Low24,
+        High6,
+        High12,
+        High18,
+        High24,
+        Band12,
+        Band24,
+        Peak12,
+        Peak24,
+        Notch12,
+        Notch24,
     ]
 };
 
@@ -222,18 +250,18 @@ const L: &str = "Legacy";
 pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("MG Low 12 (legacy)", L, "FAT"),
     ti("MG Low 24 (legacy)", L, "FAT"),
-    ti("Low 12", N, "FAT"),
-    ti("Low 24", N, "FAT"),
-    ti("High 12", N, "FAT"),
-    ti("Band 12", N, "FAT"),
-    ti("Notch 12", N, "FAT"),
-    ti("Peak 12", N, "FAT"),
+    ti("Low 12 (legacy)", L, "FAT"),
+    ti("Low 24 (legacy)", L, "FAT"),
+    ti("High 12 (legacy)", L, "FAT"),
+    ti("Band 12 (legacy)", L, "FAT"),
+    ti("Notch 12 (legacy)", L, "FAT"),
+    ti("Peak 12 (legacy)", L, "FAT"),
     ti("Cmb +", L, "FAT"),
     ti("Cmb -", L, "FAT"),
     ti("Phaser", L, "FAT"),
     ti("Formant (legacy)", L, "FAT"),
-    ti("High 24", N, "FAT"),
-    ti("Band 24", N, "FAT"),
+    ti("High 24 (legacy)", L, "FAT"),
+    ti("Band 24 (legacy)", L, "FAT"),
     ti("Acid 18", L, "FAT"),
     ti("LBH", M, "MORPH"),
     ti("Ring Mod (legacy)", L, "FAT"),
@@ -242,12 +270,12 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("Scream (legacy)", L, "FAT"),
     ti("MG Low 6 (legacy)", L, "FAT"),
     ti("MG Low 18 (legacy)", L, "FAT"),
-    ti("Low 6", N, "FAT"),
-    ti("Low 18", N, "FAT"),
-    ti("High 6", N, "FAT"),
-    ti("High 18", N, "FAT"),
-    ti("Notch 24", N, "FAT"),
-    ti("Peak 24", N, "FAT"),
+    ti("Low 6 (legacy)", L, "FAT"),
+    ti("Low 18 (legacy)", L, "FAT"),
+    ti("High 6 (legacy)", L, "FAT"),
+    ti("High 18 (legacy)", L, "FAT"),
+    ti("Notch 24 (legacy)", L, "FAT"),
+    ti("Peak 24 (legacy)", L, "FAT"),
     ti("LH", M, "FREQ"),
     ti("LB", M, "FREQ"),
     ti("LP", M, "FREQ"),
@@ -311,14 +339,28 @@ pub const FILTER_TYPE_INFO: [FilterTypeInfo; NUM_FILTER_TYPES] = [
     ti("MG Low 12", N, "FAT"),
     ti("MG Low 18", N, "FAT"),
     ti("MG Low 24", N, "FAT"),
+    ti("Low 6", N, "-"),
+    ti("Low 12", N, "FAT"),
+    ti("Low 18", N, "FAT"),
+    ti("Low 24", N, "FAT"),
+    ti("High 6", N, "-"),
+    ti("High 12", N, "FAT"),
+    ti("High 18", N, "FAT"),
+    ti("High 24", N, "FAT"),
+    ti("Band 12", N, "FAT"),
+    ti("Band 24", N, "FAT"),
+    ti("Peak 12", N, "FAT"),
+    ti("Peak 24", N, "FAT"),
+    ti("Notch 12", N, "FAT"),
+    ti("Notch 24", N, "FAT"),
 ];
 
 /// Type menu order: groups in menu order, types in menu order within each group.
 pub const FILTER_MENU_ORDER: [u8; NUM_FILTER_TYPES] = [
-    87, 88, 89, 90, 22, 2, 23, 3, 24, 4, 25, 12, 5, 13, 7, 27, 6, 26, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
-    15, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 86, 57, 17, 58, 59, 60, 61, 62, 63, 64, 84,
-    65, 66, 67, 68, 69, 70, 71, 85, 72, 73, 74, 75, 76, 83, 77, 78, 79, 80, 81, 82, 20, 0, 21, 1, 8, 9, 10, 14, 18, 11,
-    16, 19,
+    87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 28, 29, 30, 31, 32, 33, 34, 35, 36,
+    37, 38, 39, 15, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 86, 57, 17, 58, 59, 60, 61, 62,
+    63, 64, 84, 65, 66, 67, 68, 69, 70, 71, 85, 72, 73, 74, 75, 76, 83, 77, 78, 79, 80, 81, 82, 20, 0, 21, 1, 22, 2,
+    23, 3, 24, 4, 25, 12, 5, 13, 7, 27, 6, 26, 8, 9, 10, 14, 18, 11, 16, 19,
 ];
 
 impl SynthFilterType {
@@ -402,6 +444,11 @@ impl Default for FilterExtra {
 /// zero-delay ladders that replace them in the menu.
 const LEGACY_TYPES: usize = 28;
 
+/// DRIVE over which the input saturator of the non-ladder types fades in from linear.
+pub const DRIVE_SAT_SPAN: f32 = 0.1;
+/// Per-sample step of the crossfade between the direct input at DRIVE 0 and the resampled drive stage.
+const DRIVE_OS_FADE: f32 = 1.0 / 256.0;
+
 /// Cutoff offset per channel at full PAN.
 pub const PAN_RANGE_OCT: f32 = 2.0;
 const CLEAN_GAIN: f32 = 0.063_095_73;
@@ -428,6 +475,26 @@ impl SvfCore {
     }
 
     /// One-pole low-pass on the first integrator; the high-pass is `v0 - lp`.
+    /// `tick` with the damping `k` split into the plain `k0` and the resonance `k0 - k`, which runs through
+    /// `fat_path`: FAT then tames the resonance as it grows. Solved with one Newton step from the linear solution.
+    #[inline(always)]
+    fn tick_fat(&mut self, v0: f32, g: f32, k0: f32, k: f32, fat: f32) -> (f32, f32, f32) {
+        if fat <= 0.0 {
+            return self.tick(v0, g, k);
+        }
+        let r = k0 - k;
+        let d = 1.0 + g * (g + k0);
+        let rhs = g * (v0 - self.ic2eq) + self.ic1eq;
+        let b0 = rhs / (d - g * r);
+        let (f0, s0) = fat_path(b0, fat);
+        let bp = b0 - (d * b0 - g * r * f0 - rhs) / (d - g * r * s0);
+        let lp = g * bp + self.ic2eq;
+        let hp = v0 - lp - k0 * bp + r * fat_path(bp, fat).0;
+        self.ic1eq = flush_denormal(2.0 * bp - self.ic1eq);
+        self.ic2eq = flush_denormal(2.0 * lp - self.ic2eq);
+        (lp, bp, hp)
+    }
+
     #[inline(always)]
     fn tick_one_pole(&mut self, v0: f32, g: f32) -> f32 {
         let v = (v0 - self.ic1eq) * (g / (1.0 + g));
@@ -770,6 +837,11 @@ struct Chan {
     dry_down: Halfband,
     dry_up4: Halfband,
     dry_down4: Halfband,
+    drv_up: Halfband,
+    drv_down: Halfband,
+    /// Weight of the resampled drive stage over the direct input: 1 while DRIVE is up, 0 at DRIVE 0; below 0 until
+    /// the first sample, which takes the target at once.
+    drv_w: f32,
 }
 
 const VOWELS_1: [[f32; 3]; 5] = [
@@ -896,6 +968,9 @@ impl Chan {
             dry_down: Halfband::default(),
             dry_up4: Halfband::default(),
             dry_down4: Halfband::default(),
+            drv_up: Halfband::default(),
+            drv_down: Halfband::default(),
+            drv_w: -1.0,
         }
     }
 
@@ -924,6 +999,9 @@ impl Chan {
         self.dry_down = Halfband::default();
         self.dry_up4 = Halfband::default();
         self.dry_down4 = Halfband::default();
+        self.drv_up = Halfband::default();
+        self.drv_down = Halfband::default();
+        self.drv_w = -1.0;
     }
 
     /// The dry signal through the same resampling as the ladder types (`pre`: with the 4x input stage), so a MIX
@@ -939,6 +1017,61 @@ impl Chan {
     fn dry_4x(&mut self, x: f32) -> f32 {
         let (a, b) = self.dry_up4.up(x);
         self.dry_down4.down(a, b)
+    }
+
+    /// Input stage of the non-ladder types at twice the rate, so the shaper does not alias: `tanh(k * pre * x) / k`,
+    /// where `k` rises from 0 (linear) at DRIVE 0 to 1 (the plain tanh) at `DRIVE_SAT_SPAN`. The resampling is an
+    /// all-pass, matched by `drive_dry`. At DRIVE 0 there is nothing to alias, so the input passes straight through
+    /// without the resampler's delay; leaving or reaching DRIVE 0 crossfades over `DRIVE_OS_FADE`.
+    #[inline(always)]
+    fn drive_stage(&mut self, x: f32, pre: f32, drive: f32) -> f32 {
+        let target = if drive > 0.0 { 1.0 } else { 0.0 };
+        let was = self.drv_w;
+        self.drv_w = if was < 0.0 {
+            target
+        } else if target > was {
+            (was + DRIVE_OS_FADE).min(1.0)
+        } else if target < was {
+            (was - DRIVE_OS_FADE).max(0.0)
+        } else {
+            was
+        };
+        if self.drv_w <= 0.0 {
+            if was > 0.0 {
+                self.drv_up = Halfband::default();
+                self.drv_down = Halfband::default();
+                self.dry_up = Halfband::default();
+                self.dry_down = Halfband::default();
+            }
+            return x;
+        }
+        let (a, b) = self.drv_up.up(x);
+        let y = if drive <= 0.0 {
+            self.drv_down.down(a, b)
+        } else {
+            let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
+            let (pk, ik) = (pre * k, 1.0 / k);
+            self.drv_down.down((pk * a).tanh() * ik, (pk * b).tanh() * ik)
+        };
+        if self.drv_w >= 1.0 {
+            y
+        } else {
+            x + (y - x) * self.drv_w
+        }
+    }
+
+    /// The dry signal of a `drive_stage` type, delayed and crossfaded as its input.
+    #[inline(always)]
+    fn drive_dry(&mut self, x: f32) -> f32 {
+        if self.drv_w <= 0.0 {
+            return x;
+        }
+        let y = self.dry(x, false);
+        if self.drv_w >= 1.0 {
+            y
+        } else {
+            x + (y - x) * self.drv_w
+        }
     }
 
     /// Delay length in samples, slewed so stepped cutoff changes do not jump the read point.
@@ -1320,6 +1453,64 @@ impl Chan {
                 };
                 Self::legacy_ladder_tick(&mut self.lad, x * fat_comp, g / (1.0 + g), k, tap)
             }
+            T::Low6 | T::High6 => {
+                let lp = self.svf[0].tick_one_pole(x, c.t.clamp(1e-4, 8.0));
+                if kind == T::Low6 {
+                    lp
+                } else {
+                    x - lp
+                }
+            }
+            T::Low12 | T::High12 | T::Low18 | T::High18 | T::Band12 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (2.0 - 1.92 * res).max(0.06);
+                let (lp, bp, hp) = self.svf[0].tick_fat(x, g, 2.0, k, fat);
+                match kind {
+                    T::Low12 => lp,
+                    T::High12 => hp,
+                    T::Low18 => self.svf[1].tick_one_pole(lp, g),
+                    T::High18 => hp - self.svf[1].tick_one_pole(hp, g),
+                    _ => bp * (1.0 + res),
+                }
+            }
+            T::Low24 | T::High24 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (1.85 - 1.72 * res).max(0.1);
+                let (lp, _, hp) = self.svf[0].tick_fat(x, g, 1.85, k, fat);
+                if kind == T::Low24 {
+                    self.svf[1].tick_fat(lp, g, 1.85, k, fat).0
+                } else {
+                    self.svf[1].tick_fat(hp, g, 1.85, k, fat).2
+                }
+            }
+            T::Band24 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (1.9 - 1.7 * res).max(0.14);
+                let (_, b1, _) = self.svf[0].tick_fat(x, g, 1.9, k, fat);
+                let (_, b2, _) = self.svf[1].tick_fat(b1 * k, g, 1.9, k, fat);
+                b2 * (1.0 + res * 1.5)
+            }
+            T::Peak12 | T::Notch12 => {
+                let k = (2.0 - 1.85 * res).max(0.12);
+                let (lp, bp, hp) = self.svf[0].tick_fat(x, c.t.clamp(1e-4, 8.0), 2.0, k, fat);
+                if kind == T::Peak12 {
+                    lp + hp + bp * (1.5 + res * 3.0)
+                } else {
+                    lp + hp
+                }
+            }
+            T::Peak24 | T::Notch24 => {
+                let g = c.t.clamp(1e-4, 8.0);
+                let k = (2.0 - 1.85 * res).max(0.12);
+                let boost = if kind == T::Peak24 {
+                    k * (1.413 * (1.5 + res * 3.0) / k).sqrt()
+                } else {
+                    0.0
+                };
+                let (lp, bp, hp) = self.svf[0].tick_fat(x, g, 2.0, k, fat);
+                let (lp2, bp2, hp2) = self.svf[1].tick_fat(lp + hp + bp * boost, g, 2.0, k, fat);
+                lp2 + hp2 + bp2 * boost
+            }
             T::SvfLp6 | T::SvfHp6 => {
                 let g = c.t.clamp(1e-4, 8.0);
                 let lp = self.svf[0].tick_one_pole(x, g);
@@ -1664,10 +1855,20 @@ impl Chan {
     }
 }
 
+/// Length of the crossfade from the old filter type to the new one.
+pub const TYPE_FADE_S: f32 = 0.01;
+
 #[derive(Clone)]
 pub struct StereoSynthFilter {
     l: Chan,
     r: Chan,
+    /// The type `l` and `r` run, once the filter has run.
+    kind: Option<SynthFilterType>,
+    /// The type before the last switch and its state, sounding while `fade` > 0.
+    old: [Chan; 2],
+    old_kind: SynthFilterType,
+    /// Crossfade progress from the old type to `kind`, 0..1; 1 when no switch is under way.
+    fade: f32,
     coef: Option<CoefCache>,
 }
 
@@ -1676,6 +1877,10 @@ impl StereoSynthFilter {
         Self {
             l: Chan::new(),
             r: Chan::new(),
+            kind: None,
+            old: [Chan::new(), Chan::new()],
+            old_kind: SynthFilterType::MgLow12,
+            fade: 1.0,
             coef: None,
         }
     }
@@ -1683,6 +1888,8 @@ impl StereoSynthFilter {
     pub fn reset(&mut self) {
         self.l.reset();
         self.r.reset();
+        self.kind = None;
+        self.fade = 1.0;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1708,6 +1915,8 @@ impl StereoSynthFilter {
         )
     }
 
+    /// A type change starts a `TYPE_FADE_S` crossfade from the old type, which keeps running, to the new one,
+    /// which starts from rest on a faded-in input. A change during a crossfade waits for it to end.
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
@@ -1721,32 +1930,28 @@ impl StereoSynthFilter {
         sample_rate: f32,
     ) -> (f32, f32) {
         if !params.enabled || params.mix <= 1e-5 {
+            self.kind = None;
+            self.fade = 1.0;
             return (in_l, in_r);
         }
+        let kind = match self.kind {
+            Some(k) if k != params.kind && self.fade >= 1.0 => {
+                core::mem::swap(&mut self.l, &mut self.old[0]);
+                core::mem::swap(&mut self.r, &mut self.old[1]);
+                self.l.reset();
+                self.r.reset();
+                self.old_kind = k;
+                self.fade = 0.0;
+                params.kind
+            }
+            Some(k) => k,
+            None => params.kind,
+        };
+        self.kind = Some(kind);
 
         let kt_st = (note_midi - 48.0) * params.keytrack;
         let mod_st = kt_st + cutoff_mod_oct * 12.0;
         let res = (params.resonance + res_mod).clamp(0.0, 0.98);
-        let fat_drive = if (params.kind as usize) < LEGACY_TYPES {
-            params.fat
-        } else {
-            0.0
-        };
-        let pre_drive = 1.0 + params.drive * 4.5 + fat_drive * 1.4;
-        let (g_in, g_out) = if extra.clean {
-            (CLEAN_GAIN, 1.0 / CLEAN_GAIN)
-        } else {
-            (1.0, 1.0)
-        };
-
-        // The ladder types saturate inside their oversampled core.
-        let ladder = params.kind.is_ladder();
-        let (x_l, x_r) = if ladder {
-            (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
-        } else {
-            ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
-        };
-
         let pan_oct = (extra.pan.clamp(0.0, 1.0) - 0.5) * 2.0 * PAN_RANGE_OCT;
         let var = params.fat;
         let cached = match &self.coef {
@@ -1806,14 +2011,76 @@ impl StereoSynthFilter {
                 (c_l, c_r)
             }
         };
-        let wet_l = soft_limit(self.l.tick(params.kind, x_l, &c_l, params.fat) * g_out);
-        let wet_r = soft_limit(self.r.tick(params.kind, x_r, &c_r, params.fat) * g_out);
+        if self.fade >= 1.0 {
+            return Self::run(&mut self.l, &mut self.r, kind, in_l, in_r, params, extra, &c_l, &c_r);
+        }
+        // The new type takes the input faded in, so its own delays and resonances start smoothly too.
+        self.fade = (self.fade + 1.0 / (TYPE_FADE_S * sample_rate)).min(1.0);
+        let w = 0.5 - 0.5 * (PI * self.fade).cos();
+        let new = Self::run(
+            &mut self.l,
+            &mut self.r,
+            kind,
+            in_l * w,
+            in_r * w,
+            params,
+            extra,
+            &c_l,
+            &c_r,
+        );
+        let [ol, or] = &mut self.old;
+        let old = Self::run(ol, or, self.old_kind, in_l, in_r, params, extra, &c_l, &c_r);
+        (old.0 * (1.0 - w) + new.0, old.1 * (1.0 - w) + new.1)
+    }
+
+    /// One type on one pair of channel states: input stage, filter, output gain and MIX.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    fn run(
+        l: &mut Chan,
+        r: &mut Chan,
+        kind: SynthFilterType,
+        in_l: f32,
+        in_r: f32,
+        params: &SynthFilterParams,
+        extra: &FilterExtra,
+        c_l: &Coef,
+        c_r: &Coef,
+    ) -> (f32, f32) {
+        let legacy = (kind as usize) < LEGACY_TYPES;
+        let fat_drive = if legacy { params.fat } else { 0.0 };
+        let pre_drive = 1.0 + params.drive * 4.5 + fat_drive * 1.4;
+        let (g_in, g_out) = if extra.clean {
+            (CLEAN_GAIN, 1.0 / CLEAN_GAIN)
+        } else {
+            (1.0, 1.0)
+        };
+
+        // The ladder types saturate inside their oversampled core; the legacy ones keep their plain input tanh, and
+        // so does SampHold-, which must stay the input less (legacy) SampHold.
+        let ladder = kind.is_ladder();
+        let plain = legacy || kind == SynthFilterType::SampHoldMinus;
+        let (x_l, x_r) = if ladder {
+            (in_l * g_in * pre_drive, in_r * g_in * pre_drive)
+        } else if plain {
+            ((in_l * g_in * pre_drive).tanh(), (in_r * g_in * pre_drive).tanh())
+        } else {
+            let d = params.drive.clamp(0.0, 1.0);
+            (
+                l.drive_stage(in_l * g_in, pre_drive, d),
+                r.drive_stage(in_r * g_in, pre_drive, d),
+            )
+        };
+        let wet_l = soft_limit(l.tick(kind, x_l, c_l, params.fat) * g_out);
+        let wet_r = soft_limit(r.tick(kind, x_r, c_r, params.fat) * g_out);
 
         let comp = 1.0 / (1.0 + params.drive * 0.75 + fat_drive * 0.25);
         let m = params.mix;
         let (dry_l, dry_r) = if ladder && m < 1.0 {
-            let pre = params.kind.ladder_input_stage();
-            (self.l.dry(in_l, pre), self.r.dry(in_r, pre))
+            let pre = kind.ladder_input_stage();
+            (l.dry(in_l, pre), r.dry(in_r, pre))
+        } else if !plain && m < 1.0 {
+            (l.drive_dry(in_l), r.drive_dry(in_r))
         } else {
             (in_l, in_r)
         };
@@ -1925,6 +2192,23 @@ pub fn response_db(
     }
 }
 
+/// Slot `slot` (param id % 10) of a filter's ten params, 180..189 or 190..199.
+pub fn set_param(f: &mut SynthFilterParams, ex: &mut FilterExtra, slot: u32, v: f32) {
+    match slot {
+        0 => f.enabled = v >= 0.5,
+        1 => f.kind = SynthFilterType::from_u8(v as u8),
+        2 => f.cutoff_hz = v.clamp(20.0, 20_000.0),
+        3 => f.resonance = v.clamp(0.0, 0.98),
+        4 => f.drive = v.clamp(0.0, 1.0),
+        5 => f.fat = v.clamp(0.0, 1.0),
+        6 => f.mix = v.clamp(0.0, 1.0),
+        7 => f.keytrack = v.clamp(0.0, 1.0),
+        8 => ex.pan = v.clamp(0.0, 1.0),
+        9 => ex.clean = v >= 0.5,
+        _ => {}
+    }
+}
+
 /// Display curve: CURVE_BINS dB values for the left channel, then CURVE_BINS for the right.
 pub fn write_curve_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, dst: &mut [f32]) {
     let freqs: [f32; CURVE_BINS] = std::array::from_fn(curve_freq);
@@ -1937,13 +2221,13 @@ pub fn write_curve_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, dst: &mu
 mod tests;
 
 #[cfg(test)]
-#[path = "filter_compat_tests.rs"]
-mod compat_tests;
-
-#[cfg(test)]
 #[path = "filter_type_tests.rs"]
 mod type_tests;
 
 #[cfg(test)]
 #[path = "filter_ladder_tests.rs"]
 mod ladder_tests;
+
+#[cfg(test)]
+#[path = "filter_quality_tests.rs"]
+mod quality_tests;

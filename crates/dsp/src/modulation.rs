@@ -875,6 +875,249 @@ pub fn nearest_time_div(secs: f32, bpm: f32) -> u8 {
     best.map_or(0, |k| k as u8 + 1)
 }
 
+/// A chaos LFO's attractor state. The LFO and its figure preview both step it with `advance` and show it with `vis`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChaosPoint {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl ChaosPoint {
+    /// Where the figure preview starts before it settles.
+    pub fn start(mode: LfoMode) -> Self {
+        if mode == LfoMode::ChaosLorenz {
+            Self {
+                x: 1.0,
+                y: 1.0,
+                z: 20.0,
+            }
+        } else {
+            Self {
+                x: 4.0,
+                y: -4.0,
+                z: 0.05,
+            }
+        }
+    }
+
+    /// Integrates `adv` LFO cycles of the Lorenz (sigma 10, rho 28, beta 8/3) or Rossler (0.2, 0.2, 5.7) flow.
+    pub fn advance(&mut self, mode: LfoMode, adv: f32) {
+        match mode {
+            LfoMode::ChaosLorenz => {
+                let (n, step) = sub_steps(adv * 0.35, 0.012);
+                let sigma = 10.0_f32;
+                let rho = 28.0_f32;
+                let beta = 8.0 / 3.0_f32;
+                for _ in 0..n {
+                    let dx = sigma * (self.y - self.x);
+                    let dy = self.x * (rho - self.z) - self.y;
+                    let dz = self.x * self.y - beta * self.z;
+                    self.x = (self.x + dx * step).clamp(-30.0, 30.0);
+                    self.y = (self.y + dy * step).clamp(-35.0, 35.0);
+                    self.z = (self.z + dz * step).clamp(0.0, 55.0);
+                    if !self.x.is_finite() || (self.x.abs() + self.y.abs() < 1e-4) {
+                        *self = Self { x: 0.2, y: 0.1, z: 1.0 };
+                    }
+                }
+            }
+            LfoMode::ChaosRossler => {
+                let (n, step) = sub_steps(adv * 2.4, 0.03);
+                let a = 0.2_f32;
+                let b = 0.2_f32;
+                let c = 5.7_f32;
+                for _ in 0..n {
+                    if self.x.abs() + self.y.abs() < 1.0 {
+                        self.x = 4.0;
+                        self.y = -4.0;
+                    }
+                    let dx = -self.y - self.z;
+                    let dy = self.x + a * self.y;
+                    let dz = b + self.z * (self.x - c);
+                    self.x = (self.x + dx * step).clamp(-20.0, 20.0);
+                    self.y = (self.y + dy * step).clamp(-20.0, 20.0);
+                    self.z = (self.z + dz * step).clamp(-5.0, 30.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Display position in 0..1: x is the main output, y the second output.
+    pub fn vis(&self, mode: LfoMode) -> (f32, f32) {
+        let (x, y) = if mode == LfoMode::ChaosLorenz {
+            ((self.x / 22.0) * 0.5 + 0.5, self.z / 48.0)
+        } else {
+            ((self.x / 14.0) * 0.5 + 0.5, (self.y / 14.0) * 0.5 + 0.5)
+        };
+        (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))
+    }
+}
+
+/// Points in a chaos figure preview.
+pub const CHAOS_FIGURE_POINTS: usize = 1024;
+/// LFO cycles between figure points; the live tail uses the same spacing.
+pub const CHAOS_FIGURE_STEP: f32 = 1.0 / 32.0;
+const CHAOS_FIGURE_SETTLE: usize = 256;
+
+/// The display positions of `start` advanced `step` cycles per point: what the LFO itself would show.
+pub fn chaos_trace(mode: LfoMode, start: ChaosPoint, step: f32, out: &mut [(f32, f32)]) {
+    let mut c = start;
+    for o in out {
+        c.advance(mode, step);
+        *o = c.vis(mode);
+    }
+}
+
+/// The attractor's shape for the display, computed once per type: a settled run of `CHAOS_FIGURE_POINTS`.
+/// Rate only sets how fast the LFO travels this figure, so the figure does not depend on it.
+pub fn chaos_figure(mode: LfoMode) -> &'static [(f32, f32)] {
+    use std::sync::OnceLock;
+    static FIGURES: [OnceLock<Vec<(f32, f32)>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let k = match mode {
+        LfoMode::ChaosLorenz => 0,
+        LfoMode::ChaosRossler => 1,
+        _ => return &[],
+    };
+    FIGURES[k].get_or_init(|| {
+        let mut c = ChaosPoint::start(mode);
+        for _ in 0..CHAOS_FIGURE_SETTLE {
+            c.advance(mode, CHAOS_FIGURE_STEP);
+        }
+        let mut out = vec![(0.0, 0.0); CHAOS_FIGURE_POINTS];
+        chaos_trace(mode, c, CHAOS_FIGURE_STEP, &mut out);
+        out
+    })
+}
+
+/// Points in an LFO's live tail.
+pub const LFO_TAIL_LEN: usize = 128;
+/// S&H levels a tail keeps (the most `sh_view` shows).
+const SH_LEVELS: usize = 8;
+
+/// LFO cycles a live tail spans; 0 for types without one.
+pub fn lfo_tail_cycles(mode: LfoMode) -> f32 {
+    match mode {
+        LfoMode::ChaosLorenz | LfoMode::ChaosRossler => CHAOS_FIGURE_STEP * LFO_TAIL_LEN as f32,
+        LfoMode::Path => 0.5,
+        _ => 0.0,
+    }
+}
+
+/// An LFO's recent display positions, recorded on the audio clock: one point per `lfo_tail_cycles / LFO_TAIL_LEN`
+/// cycles for chaos and path, the held levels for S&H.
+#[derive(Clone, Copy, Debug)]
+pub struct LfoTail {
+    mode: LfoMode,
+    x: [f32; LFO_TAIL_LEN],
+    y: [f32; LFO_TAIL_LEN],
+    head: usize,
+    len: usize,
+    acc: f32,
+    levels: [f32; SH_LEVELS],
+    n_levels: usize,
+    last_x: f32,
+}
+
+impl Default for LfoTail {
+    fn default() -> Self {
+        Self {
+            mode: LfoMode::Normal,
+            x: [0.0; LFO_TAIL_LEN],
+            y: [0.0; LFO_TAIL_LEN],
+            head: 0,
+            len: 0,
+            acc: 0.0,
+            levels: [0.0; SH_LEVELS],
+            n_levels: 0,
+            last_x: 0.0,
+        }
+    }
+}
+
+impl LfoTail {
+    /// One audio sample of an LFO of type `mode` at display position (x, y), moving `adv` cycles per sample.
+    pub fn record(&mut self, mode: LfoMode, x: f32, y: f32, adv: f32) {
+        if mode != self.mode {
+            *self = Self {
+                mode,
+                ..Self::default()
+            };
+        }
+        if mode == LfoMode::SampleAndHold {
+            let n = self.n_levels;
+            if n == 0 || y != self.levels[(n - 1) % SH_LEVELS] || x < self.last_x - 0.5 {
+                self.levels[n % SH_LEVELS] = y;
+                self.n_levels = n + 1;
+                if self.n_levels >= 2 * SH_LEVELS {
+                    self.n_levels -= SH_LEVELS;
+                }
+            }
+            self.last_x = x;
+            return;
+        }
+        let spacing = lfo_tail_cycles(mode) / LFO_TAIL_LEN as f32;
+        if spacing <= 0.0 {
+            return;
+        }
+        self.acc += adv;
+        if self.len > 0 && self.acc < spacing {
+            return;
+        }
+        self.acc = (self.acc - spacing).clamp(0.0, spacing);
+        self.x[self.head] = x;
+        self.y[self.head] = y;
+        self.head = (self.head + 1) % LFO_TAIL_LEN;
+        self.len = (self.len + 1).min(LFO_TAIL_LEN);
+    }
+
+    /// The tail's points, oldest first.
+    pub fn points(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
+        let start = (self.head + LFO_TAIL_LEN - self.len) % LFO_TAIL_LEN;
+        (0..self.len).map(move |i| {
+            let k = (start + i) % LFO_TAIL_LEN;
+            (self.x[k].clamp(0.0, 1.0), self.y[k].clamp(0.0, 1.0))
+        })
+    }
+
+    /// What the display draws for LFO `p` now at (x, y): the live dot, then the tail as (x, y) pairs, in 0..1.
+    /// S&H shows its last `2^sh_view` held levels as steps, the dot on the newest. Returns the floats written.
+    pub fn write(&self, p: &LfoParams, x: f32, y: f32, out: &mut [f32]) -> usize {
+        let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+        if out.len() < 2 {
+            return 0;
+        }
+        if p.mode != self.mode {
+            out[..2].copy_from_slice(&[x, y]);
+            return 2;
+        }
+        let mut n = 2;
+        let mut put = |a: f32, b: f32| {
+            if n + 2 <= out.len() {
+                out[n] = a;
+                out[n + 1] = b;
+                n += 2;
+            }
+        };
+        if p.mode == LfoMode::SampleAndHold {
+            let steps = 1usize << p.sh_view.min(3);
+            let k = self.n_levels.min(steps);
+            for s in 0..k {
+                let v = self.levels[(self.n_levels - k + s) % SH_LEVELS];
+                put(s as f32 / steps as f32, v);
+                put((s + 1) as f32 / steps as f32, v);
+            }
+            out[..2].copy_from_slice(&[(k.max(1) - 1) as f32 / steps as f32 + x / steps as f32, y]);
+        } else {
+            for (a, b) in self.points() {
+                put(a, b);
+            }
+            out[..2].copy_from_slice(&[x, y]);
+        }
+        n
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LfoState {
     /// Position in the cycle; f64 so slow cycles keep their length.
@@ -898,10 +1141,7 @@ pub struct LfoState {
     hold: f32,
     hold_set: bool,
     age_s: f64,
-    // Chaos ODE state
-    cx: f32,
-    cy: f32,
-    cz: f32,
+    chaos: ChaosPoint,
 }
 
 impl Default for LfoState {
@@ -926,9 +1166,7 @@ impl Default for LfoState {
             hold: 0.0,
             hold_set: false,
             age_s: 0.0,
-            cx: 0.1,
-            cy: 0.0,
-            cz: 0.0,
+            chaos: ChaosPoint { x: 0.1, y: 0.0, z: 0.0 },
         }
     }
 }
@@ -957,7 +1195,7 @@ impl LfoState {
             seed: seed.wrapping_add(1),
             ..Self::default()
         };
-        s.cx += 0.05 * seed_unit(s.seed, 0);
+        s.chaos.x += 0.05 * seed_unit(s.seed, 0);
         s
     }
 
@@ -969,10 +1207,18 @@ impl LfoState {
             seed_unit(self.seed, k + 1),
             seed_unit(self.seed, k + 2),
         );
-        (self.cx, self.cy, self.cz) = if mode == LfoMode::ChaosLorenz {
-            (1.0 + 4.0 * a, 1.0 + 4.0 * b, 20.0 + 4.0 * c)
+        self.chaos = if mode == LfoMode::ChaosLorenz {
+            ChaosPoint {
+                x: 1.0 + 4.0 * a,
+                y: 1.0 + 4.0 * b,
+                z: 20.0 + 4.0 * c,
+            }
         } else {
-            (4.0 + 2.0 * a, -4.0 + 2.0 * b, 0.05 + 0.05 * c.abs())
+            ChaosPoint {
+                x: 4.0 + 2.0 * a,
+                y: -4.0 + 2.0 * b,
+                z: 0.05 + 0.05 * c.abs(),
+            }
         };
     }
 
@@ -1118,49 +1364,10 @@ impl LfoState {
                 self.y_vis = v;
                 v
             }
-            LfoMode::ChaosLorenz => {
-                // True Lorenz attractor (sigma=10, rho=28, beta=8/3)
-                let (n, step) = sub_steps(adv as f32 * 0.35, 0.012);
-                let sigma = 10.0_f32;
-                let rho = 28.0_f32;
-                let beta = 8.0 / 3.0_f32;
-                for _ in 0..n {
-                    let dx = sigma * (self.cy - self.cx);
-                    let dy = self.cx * (rho - self.cz) - self.cy;
-                    let dz = self.cx * self.cy - beta * self.cz;
-                    self.cx = (self.cx + dx * step).clamp(-30.0, 30.0);
-                    self.cy = (self.cy + dy * step).clamp(-35.0, 35.0);
-                    self.cz = (self.cz + dz * step).clamp(0.0, 55.0);
-                    if !self.cx.is_finite() || (self.cx.abs() + self.cy.abs() < 1e-4) {
-                        self.cx = 0.2;
-                        self.cy = 0.1;
-                        self.cz = 1.0;
-                    }
-                }
-                self.x_vis = (self.cx / 22.0) * 0.5 + 0.5;
-                self.y_vis = (self.cz / 48.0).clamp(0.0, 1.0);
-                self.x_vis.clamp(0.0, 1.0)
-            }
-            LfoMode::ChaosRossler => {
-                let (n, step) = sub_steps(adv as f32 * 2.4, 0.03);
-                let a = 0.2_f32;
-                let b = 0.2_f32;
-                let c = 5.7_f32;
-                for _ in 0..n {
-                    if self.cx.abs() + self.cy.abs() < 1.0 {
-                        self.cx = 4.0;
-                        self.cy = -4.0;
-                    }
-                    let dx = -self.cy - self.cz;
-                    let dy = self.cx + a * self.cy;
-                    let dz = b + self.cz * (self.cx - c);
-                    self.cx = (self.cx + dx * step).clamp(-20.0, 20.0);
-                    self.cy = (self.cy + dy * step).clamp(-20.0, 20.0);
-                    self.cz = (self.cz + dz * step).clamp(-5.0, 30.0);
-                }
-                self.x_vis = (self.cx / 14.0) * 0.5 + 0.5;
-                self.y_vis = (self.cy / 14.0) * 0.5 + 0.5;
-                self.x_vis.clamp(0.0, 1.0)
+            LfoMode::ChaosLorenz | LfoMode::ChaosRossler => {
+                self.chaos.advance(p.mode, adv as f32);
+                (self.x_vis, self.y_vis) = self.chaos.vis(p.mode);
+                self.x_vis
             }
             LfoMode::SampleAndHold => {
                 if sh_ext {
@@ -2060,6 +2267,152 @@ mod lfo_tests {
                 "{mode:?}: 8x the rate must move much faster: {slow} vs {fast}"
             );
         }
+    }
+
+    #[test]
+    fn chaos_figure_is_a_settled_attractor_in_display_units() {
+        for mode in [LfoMode::ChaosLorenz, LfoMode::ChaosRossler] {
+            let fig = chaos_figure(mode);
+            assert_eq!(fig.len(), CHAOS_FIGURE_POINTS, "{mode:?}");
+            assert!(fig
+                .iter()
+                .all(|&(x, y)| (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)));
+            let span = |f: fn(&(f32, f32)) -> f32| {
+                let v: Vec<f32> = fig.iter().map(f).collect();
+                v.iter().cloned().fold(0.0, f32::max) - v.iter().cloned().fold(1.0, f32::min)
+            };
+            assert!(span(|p| p.0) > 0.3 && span(|p| p.1) > 0.3, "{mode:?} fills the display");
+            assert!(std::ptr::eq(fig, chaos_figure(mode)), "computed once");
+        }
+        assert!(chaos_figure(LfoMode::Normal).is_empty());
+    }
+
+    #[test]
+    fn chaos_figure_steps_like_the_lfo() {
+        for mode in [LfoMode::ChaosLorenz, LfoMode::ChaosRossler] {
+            let start = ChaosPoint {
+                x: 3.0,
+                y: -2.0,
+                z: 18.0,
+            };
+            let mut fig = [(0.0, 0.0); 200];
+            chaos_trace(mode, start, CHAOS_FIGURE_STEP, &mut fig);
+            let p = LfoParams { mode, ..hz(0, 1.0) };
+            let mut st = LfoState {
+                chaos: start,
+                ..LfoState::default()
+            };
+            let mut rng = Rng::new(1);
+            for &(x, y) in &fig {
+                st.tick(&p, 120.0, CHAOS_FIGURE_STEP, 1.0, &mut rng);
+                assert_eq!((st.x_vis, st.y_vis), (x, y), "{mode:?}");
+            }
+        }
+    }
+
+    /// The tail of a `mode` LFO at `rate` Hz ticked at 48 kHz for `secs`, read every `read_every` samples, and the
+    /// display positions a 60 Hz frame clock would have seen.
+    type Pts = Vec<(f32, f32)>;
+
+    fn tail_run(mode: LfoMode, rate: f32, secs: f32, read_every: usize) -> (Pts, Pts) {
+        let p = LfoParams { mode, ..hz(0, rate) };
+        let dt = 1.0 / 48_000.0;
+        let mut st = LfoState::default();
+        let mut tail = LfoTail::default();
+        let mut rng = Rng::new(2);
+        let mut frames = Vec::new();
+        let mut reads = 0usize;
+        for i in 0..(secs * 48_000.0) as usize {
+            st.tick(&p, 120.0, dt, 1.0, &mut rng);
+            tail.record(mode, st.x_vis, st.y_vis, LfoState::effective_rate_hz(&p, 120.0) * dt);
+            if i % read_every == 0 {
+                reads += tail.points().count();
+            }
+            if i % 800 == 0 {
+                frames.push((st.x_vis, st.y_vis));
+            }
+        }
+        assert!(reads > 0);
+        (tail.points().collect(), frames)
+    }
+
+    fn max_step(pts: &[(f32, f32)]) -> f32 {
+        pts.windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn lfo_tail_spacing_is_set_by_the_audio_clock() {
+        let a = tail_run(LfoMode::ChaosLorenz, 3.0, 2.0, 1).0;
+        let b = tail_run(LfoMode::ChaosLorenz, 3.0, 2.0, 4_800).0;
+        assert_eq!(a.len(), LFO_TAIL_LEN);
+        assert_eq!(a, b, "reading the tail does not change it");
+        // one point per CHAOS_FIGURE_STEP cycles: the tail spans lfo_tail_cycles at any rate
+        let mut tail = LfoTail::default();
+        let adv = 3.0 / 48_000.0;
+        let mut pushes = 0;
+        for i in 0..48_000 {
+            let before: Vec<_> = tail.points().collect();
+            tail.record(LfoMode::ChaosLorenz, (i % 97) as f32 / 97.0, 0.5, adv);
+            pushes += (tail.points().collect::<Vec<_>>() != before) as usize;
+        }
+        let want = 3.0 / CHAOS_FIGURE_STEP;
+        assert!(
+            (pushes as f32 - want).abs() <= 2.0,
+            "{pushes} points in 3 cycles, want {want}"
+        );
+        assert_eq!(
+            lfo_tail_cycles(LfoMode::ChaosRossler),
+            CHAOS_FIGURE_STEP * LFO_TAIL_LEN as f32
+        );
+    }
+
+    #[test]
+    fn lfo_tail_stays_continuous_at_high_rate() {
+        for mode in [LfoMode::ChaosLorenz, LfoMode::ChaosRossler] {
+            let (tail, frames) = tail_run(mode, 20.0, 2.0, 480);
+            assert_eq!(tail.len(), LFO_TAIL_LEN);
+            let (near, frame_jump) = (max_step(&tail), max_step(&frames));
+            assert!(near < 0.15, "{mode:?}: tail step {near}");
+            assert!(
+                frame_jump > 2.0 * near,
+                "{mode:?}: frame sampling jumps {frame_jump}, tail {near}"
+            );
+        }
+    }
+
+    #[test]
+    fn lfo_tail_keeps_the_held_sample_and_hold_levels() {
+        let p = LfoParams {
+            mode: LfoMode::SampleAndHold,
+            sh_view: 2,
+            ..hz(0, 1.0)
+        };
+        let mut tail = LfoTail::default();
+        let mut out = [0.0; 64];
+        assert_eq!(tail.write(&p, 0.3, 0.6, &mut out), 2, "nothing recorded: the dot alone");
+        for (k, v) in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6].into_iter().enumerate() {
+            for i in 0..10 {
+                tail.record(LfoMode::SampleAndHold, i as f32 / 10.0, v, 0.0);
+            }
+            assert_eq!(tail.n_levels.min(SH_LEVELS), (k + 1).min(SH_LEVELS));
+        }
+        let n = tail.write(&p, 0.5, 0.6, &mut out);
+        // four steps of the last four levels, the dot halfway through the newest
+        assert_eq!(n, 2 + 4 * 4);
+        assert_eq!(&out[..2], &[0.875, 0.6]);
+        assert_eq!(&out[2..6], &[0.0, 0.3, 0.25, 0.3]);
+        assert_eq!(&out[14..18], &[0.75, 0.6, 1.0, 0.6]);
+        let other = LfoParams {
+            mode: LfoMode::ChaosLorenz,
+            ..p
+        };
+        assert_eq!(
+            tail.write(&other, 0.5, 0.6, &mut out),
+            2,
+            "another type: no stale history"
+        );
     }
 
     #[test]

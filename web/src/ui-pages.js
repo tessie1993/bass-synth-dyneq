@@ -1,6 +1,7 @@
 // reference-style MIX page, MATRIX page and filter panel. Built by ui-synth.js, which passes its
 // widget helpers in `ctx` so every control shares the same undo / mod-ring / sync plumbing.
 
+import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import {
   PARAM_ID,
   PARAM_META,
@@ -28,9 +29,12 @@ import {
   faderValue,
   faderDbPos,
   moduleSourceId,
-} from './params.js';
+  MOD_DEST_GROUPS,
+} from './web-audio.js';
 import { openSheet, makeCollapsible, mountCardsWhenPhone, hscrollStrip } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
+import { mountCurveEditor } from './ui-curve-edit.js';
+import { CURVE_FIELD } from './web-audio.js';
 
 const PG_ROUTE_BOTH = 2;
 
@@ -53,20 +57,20 @@ function pgEnableParam(c) {
   if (c >= 5) return 180 + (c - 5) * 10;
   return oscParam(c - 1, 0);
 }
-function pgRouteEnum(engine, c) {
-  return Math.round(engine.getParam(pgRouteParam(c)));
+function pgRouteEnum(host, c) {
+  return Math.round(host.getParam(pgRouteParam(c)));
 }
-// Route / balance rules live in the engine (crates/dsp/src/mix_route.rs): [feeds filter 1, feeds filter 2]
-function pgFilterSplit(engine, c) {
-  const m = engine.matrixCall('mix_filter_split', [c]);
+// Route / balance rules live in the Rust engine (crates/dsp/src/mix_route.rs): [feeds filter 1, feeds filter 2]
+function pgFilterSplit(host, c) {
+  const m = host.matrixCall('mix_filter_split', [c]);
   return [m >= 0 && (m & 1) !== 0, m >= 0 && (m & 2) !== 0];
 }
 
-// ---- Filter response curve: 2 x 128 dB bins (left, right) computed by the engine from the real filter ----
+// ---- Filter response curve: 2 x 128 dB bins (left, right) computed by the Rust engine from the real filter ----
 const PG_CURVE_BINS = 128;
 
 // Runs fn once on the next animation frame however often it is requested (the curve costs a few ms).
-function pgOncePerFrame(fn) {
+export function pgOncePerFrame(fn) {
   let queued = false;
   return () => {
     if (queued) return;
@@ -80,7 +84,7 @@ function pgOncePerFrame(fn) {
   };
 }
 
-function pgDrawFilter(canvas, engine, base, opts) {
+function pgDrawFilter(canvas, host, base, opts) {
   const o = opts || {};
   const rect = canvas.getBoundingClientRect();
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -93,10 +97,9 @@ function pgDrawFilter(canvas, engine, base, opts) {
   }
   const g = canvas.getContext('2d');
   if (!g) return;
-  g.fillStyle = '#1b2229';
-  g.fillRect(0, 0, w, h);
+  uiPaintWell(g, w, h, o.mini ? '' : 'sig');
   if (!o.mini) {
-    g.strokeStyle = 'rgba(139, 202, 243, 0.12)';
+    g.strokeStyle = uiTint(UI_THEME.ink, 0.06);
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(0, h * 0.5);
@@ -108,10 +111,10 @@ function pgDrawFilter(canvas, engine, base, opts) {
     });
     g.stroke();
   }
-  const enabled = engine.getParam(base) >= 0.5 && !o.dim;
-  const cutoff = engine.getParam(base + 2);
-  const res = engine.getParam(base + 3);
-  const curve = typeof engine.getFilterCurve === 'function' ? engine.getFilterCurve(base >= 190 ? 1 : 0) : null;
+  const enabled = host.getParam(base) >= 0.5 && !o.dim;
+  const cutoff = host.getParam(base + 2);
+  const res = host.getParam(base + 3);
+  const curve = typeof host.getFilterCurve === 'function' ? host.getFilterCurve(base >= 190 ? 1 : 0) : null;
   const yOf = (db) => h * 0.5 - (Math.max(-30, Math.min(22, db)) / 30) * (h * 0.46);
   const trace = (off) => {
     g.beginPath();
@@ -129,48 +132,50 @@ function pgDrawFilter(canvas, engine, base, opts) {
       if (Math.abs(curve[k] - curve[PG_CURVE_BINS + k]) > 0.05) stereo = true;
     }
   }
-  g.lineWidth = (o.mini ? 1.4 : 2.2) * dpr;
+  g.lineWidth = (o.mini ? 1.4 : UI_THEME.trace) * dpr;
   if (stereo) {
     trace(PG_CURVE_BINS);
-    g.strokeStyle = enabled ? 'rgba(255, 176, 92, 0.85)' : 'rgba(138, 155, 168, 0.35)';
+    g.strokeStyle = enabled ? uiTint(UI_THEME.modHi, 0.85) : uiTint(UI_THEME.ink3, 0.35);
     g.stroke();
   }
   trace(0);
-  g.strokeStyle = enabled ? '#2ba6e1' : 'rgba(138, 155, 168, 0.45)';
+  g.strokeStyle = enabled ? UI_THEME.sig : uiTint(UI_THEME.ink3, 0.45);
+  if (enabled) uiBloom(g, UI_THEME.sig);
   g.stroke();
+  uiBloomOff(g);
   g.lineTo(w, h);
   g.lineTo(0, h);
   g.closePath();
-  g.fillStyle = enabled ? 'rgba(43, 166, 225, 0.16)' : 'rgba(138, 155, 168, 0.06)';
+  g.fillStyle = enabled ? uiFade(g, UI_THEME.sig, 0.22, 0, h) : uiTint(UI_THEME.ink3, 0.06);
   g.fill();
   if (!o.mini) {
     const hx = freqToNorm(cutoff) * w;
     const hy = h - (res / 0.98) * (h - 16 * dpr) - 8 * dpr;
     g.beginPath();
     g.arc(hx, hy, 5.5 * dpr, 0, Math.PI * 2);
-    g.fillStyle = '#eefdff';
+    g.fillStyle = UI_THEME.chrome;
     g.fill();
-    g.strokeStyle = '#2ba6e1';
+    g.strokeStyle = UI_THEME.night;
     g.lineWidth = 2 * dpr;
     g.stroke();
   }
 }
 
 // Drag in a filter display = cutoff (x) and resonance (y), as in the reference synth
-function pgBindFilterDrag(canvas, engine, getBase) {
+function pgBindFilterDrag(canvas, host, getBase) {
   let drag = false;
   const apply = (e) => {
     const rect = canvas.getBoundingClientRect();
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1)));
     const ny = Math.max(0, Math.min(1, 1 - (e.clientY - rect.top) / (rect.height || 1)));
-    engine.setParam(getBase() + 2, normToFreq(nx), false);
-    engine.setParam(getBase() + 3, ny * 0.98, false);
+    host.setParam(getBase() + 2, normToFreq(nx), false);
+    host.setParam(getBase() + 3, ny * 0.98, false);
   };
   canvas.style.touchAction = 'none';
   canvas.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     drag = true;
-    engine.pushUndo();
+    host.pushUndo();
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -187,8 +192,8 @@ function pgBindFilterDrag(canvas, engine, getBase) {
 }
 
 // Filter type picker: sections per family, a search field, one tap to choose.
-function pgOpenTypeSheet(engine, base, f) {
-  const cur = Math.round(engine.getParam(base + 1));
+function pgOpenTypeSheet(host, base, f) {
+  const cur = Math.round(host.getParam(base + 1));
   const wrap = pgEl('div', 'pg-ftype');
   const search = pgEl('input', 'pg-ftype-search');
   search.type = 'search';
@@ -207,7 +212,7 @@ function pgOpenTypeSheet(engine, base, f) {
       b.append(pgEl('span', 'pg-ftype-name', t.name), pgEl('span', 'pg-ftype-var', t.v === '-' ? '' : t.v));
       b.setAttribute('aria-pressed', t.id === cur ? 'true' : 'false');
       b.addEventListener('click', () => {
-        engine.setParam(base + 1, t.id, true);
+        host.setParam(base + 1, t.id, true);
         if (sheet) sheet.close();
       });
       list.appendChild(b);
@@ -238,7 +243,7 @@ function pgOpenTypeSheet(engine, base, f) {
 // ---- Filter panel (OSC page) ----
 // opts.only = 0 | 1 builds one filter on its own (a phone book page): its header, inputs, curve and controls.
 export function buildFilterPanel(ctx, opts) {
-  const { engine, registerSync, makeToggle, makeLedButton, mountParamKnob } = ctx;
+  const { host, registerSync, makeToggle, makeLedButton, mountParamKnob } = ctx;
   const only = opts && (opts.only === 0 || opts.only === 1) ? opts.only : -1;
   const filters = only < 0 ? [0, 1] : [only];
   const card = pgEl('section', 's2-panel s2-filter-panel' + (only < 0 ? '' : ' is-single'));
@@ -274,9 +279,9 @@ export function buildFilterPanel(ctx, opts) {
     const b = pgEl('button', 's2-toggle pg-flt-src', letter);
     b.type = 'button';
     b.addEventListener('click', () => {
-      const split = pgFilterSplit(engine, c);
+      const split = pgFilterSplit(host, c);
       split[active] = !split[active];
-      engine.matrixOp('mix_set_filter_split', [c, split[0] ? 1 : 0, split[1] ? 1 : 0], { undo: true });
+      host.matrixOp('mix_set_filter_split', [c, split[0] ? 1 : 0, split[1] ? 1 : 0], { undo: true });
     });
     routeRow.appendChild(b);
     return b;
@@ -287,7 +292,7 @@ export function buildFilterPanel(ctx, opts) {
   canvas.width = 260;
   canvas.height = 104;
   card.appendChild(canvas);
-  pgBindFilterDrag(canvas, engine, () => 180 + active * 10);
+  pgBindFilterDrag(canvas, host, () => 180 + active * 10);
 
   const panes = [];
   const varLabels = [];
@@ -308,12 +313,12 @@ export function buildFilterPanel(ctx, opts) {
     const typeName = pgEl('span', 'pg-flt-type-name');
     const typeGroup = pgEl('span', 'pg-flt-type-group');
     typeSel.append(typeName, typeGroup);
-    typeSel.addEventListener('click', () => pgOpenTypeSheet(engine, base, f));
+    typeSel.addEventListener('click', () => pgOpenTypeSheet(host, base, f));
     const step = (dir) => {
-      const cur = Math.round(engine.getParam(base + 1));
+      const cur = Math.round(host.getParam(base + 1));
       const i = Math.max(0, FILTER_TYPE_ORDER.findIndex((t) => t.id === cur));
       const n = FILTER_TYPE_ORDER.length;
-      engine.setParam(base + 1, FILTER_TYPE_ORDER[(i + dir + n) % n].id, true);
+      host.setParam(base + 1, FILTER_TYPE_ORDER[(i + dir + n) % n].id, true);
     };
     prev.addEventListener('click', () => step(-1));
     next.addEventListener('click', () => step(1));
@@ -325,9 +330,9 @@ export function buildFilterPanel(ctx, opts) {
     const fltBar = mountPresetBar(pane, {
       label: 'FILTER PRESETS',
       title: `FILTER ${f + 1} PRESETS`,
-      list: () => engine.listFactoryPresets(1),
+      list: () => host.listFactoryPresets(1),
       apply: (i, it) => {
-        engine.applyFactoryPreset(1, i, f);
+        host.applyFactoryPreset(1, i, f);
         if (ctx.showToast) {
           const mv = f === 0 ? 'ENV 2 / LFO 3' : 'ENV 3 / LFO 4';
           ctx.showToast(`Filter ${f + 1}: ${it.name}. Only this filter and its ${mv} cutoff routing changed.`);
@@ -337,14 +342,14 @@ export function buildFilterPanel(ctx, opts) {
     fltBar.el.classList.add('pg-flt-presets');
 
     const knobs = pgEl('div', 's2-knob-grid pg-flt-knobs');
-    mountParamKnob(knobs, base + 2, { label: 'CUTOFF', size: 46, color: '#2ba6e1' });
-    mountParamKnob(knobs, base + 3, { label: 'RES', size: 42, color: '#2ba6e1' });
-    const dk = mountParamKnob(knobs, base + 4, { label: 'DRIVE', size: 40, color: '#2ba6e1' });
-    const vk = mountParamKnob(knobs, base + 5, { label: 'FAT', size: 40, color: '#2ba6e1' });
-    mountParamKnob(knobs, base + 8, { label: 'PAN', size: 40, color: '#2ba6e1', format: pgFilterPanText });
-    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 40, color: '#2ba6e1' });
-    mountParamKnob(knobs, base + 7, { label: 'KEYTRK', size: 40, color: '#2ba6e1' });
-    mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: '#2ba6e1', format: (v) => paramReadout(MIX_PARAM.FILTER_LEVEL + f, v, READOUT.LEVEL) });
+    mountParamKnob(knobs, base + 2, { label: 'CUTOFF', size: 46, color: UI_THEME.sig });
+    mountParamKnob(knobs, base + 3, { label: 'RES', size: 42, color: UI_THEME.sig });
+    const dk = mountParamKnob(knobs, base + 4, { label: 'DRIVE', size: 40, color: UI_THEME.sig });
+    const vk = mountParamKnob(knobs, base + 5, { label: 'FAT', size: 40, color: UI_THEME.sig });
+    mountParamKnob(knobs, base + 8, { label: 'PAN', size: 40, color: UI_THEME.sig, format: pgFilterPanText });
+    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 40, color: UI_THEME.sig });
+    mountParamKnob(knobs, base + 7, { label: 'KEYTRK', size: 40, color: UI_THEME.sig });
+    mountParamKnob(knobs, MIX_PARAM.FILTER_LEVEL + f, { label: 'LEVEL', size: 40, color: UI_THEME.sig, format: (v) => paramReadout(MIX_PARAM.FILTER_LEVEL + f, v, READOUT.LEVEL) });
     varLabels[f] = vk.el.querySelector('.knob-label');
     pane.appendChild(knobs);
     const opts = pgEl('div', 'pg-flt-opts');
@@ -358,15 +363,15 @@ export function buildFilterPanel(ctx, opts) {
     if (dk && dk.el) {
       dk.el.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        engine.pushUndo();
-        engine.setParam(base + 9, engine.getParam(base + 9) >= 0.5 ? 0 : 1, true);
+        host.pushUndo();
+        host.setParam(base + 9, host.getParam(base + 9) >= 0.5 ? 0 : 1, true);
       });
     }
     card.appendChild(pane);
     panes.push(pane);
 
     const syncType = () => {
-      const info = filterTypeInfo(engine.getParam(base + 1));
+      const info = filterTypeInfo(host.getParam(base + 1));
       typeName.textContent = info.name;
       const grp = FILTER_TYPE_GROUPS.find((g) => g.types.some((t) => t.id === info.id));
       typeGroup.textContent = grp ? grp.label : '';
@@ -382,10 +387,10 @@ export function buildFilterPanel(ctx, opts) {
     syncType();
   }
 
-  const draw = pgOncePerFrame(() => pgDrawFilter(canvas, engine, 180 + active * 10));
+  const draw = pgOncePerFrame(() => pgDrawFilter(canvas, host, 180 + active * 10));
   const syncRoutes = () => {
     for (let c = 0; c < 5; c++) {
-      const on = pgFilterSplit(engine, c)[active];
+      const on = pgFilterSplit(host, c)[active];
       routeBtns[c].classList.toggle('is-active', on);
       routeBtns[c].classList.toggle('is-cyan', on);
       routeBtns[c].setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -411,7 +416,7 @@ export function buildFilterPanel(ctx, opts) {
   }
   registerSync(PARAM_ID.SUB_DIRECT_OUT, syncRoutes);
   syncRoutes();
-  engine.on('view', () => {
+  host.on('view', () => {
     syncRoutes();
     draw();
   });
@@ -422,7 +427,7 @@ export function buildFilterPanel(ctx, opts) {
 
 // ---- Filter routing (phone book page): which sources feed each filter, and Filter 1 into Filter 2 ----
 export function buildFilterRoutePage(ctx) {
-  const { engine, registerSync, makeToggle } = ctx;
+  const { host, registerSync, makeToggle } = ctx;
   const card = pgEl('section', 's2-panel pg-route-panel');
   card.dataset.section = 'osc';
   const head = pgEl('div', 's2-panel-head');
@@ -440,9 +445,9 @@ export function buildFilterRoutePage(ctx) {
       const b = pgEl('button', 's2-toggle pg-flt-src', `F${f + 1}`);
       b.type = 'button';
       b.addEventListener('click', () => {
-        const split = pgFilterSplit(engine, c);
+        const split = pgFilterSplit(host, c);
         split[f] = !split[f];
-        engine.matrixOp('mix_set_filter_split', [c, split[0] ? 1 : 0, split[1] ? 1 : 0], { undo: true });
+        host.matrixOp('mix_set_filter_split', [c, split[0] ? 1 : 0, split[1] ? 1 : 0], { undo: true });
       });
       grid.appendChild(b);
       return b;
@@ -455,8 +460,8 @@ export function buildFilterRoutePage(ctx) {
   card.appendChild(series);
   const sync = () => {
     rows.forEach(({ name, btns }, c) => {
-      const split = pgFilterSplit(engine, c);
-      name.classList.toggle('is-off', engine.getParam(pgEnableParam(c)) < 0.5);
+      const split = pgFilterSplit(host, c);
+      name.classList.toggle('is-off', host.getParam(pgEnableParam(c)) < 0.5);
       btns.forEach((b, f) => {
         b.classList.toggle('is-active', split[f]);
         b.setAttribute('aria-pressed', split[f] ? 'true' : 'false');
@@ -470,7 +475,7 @@ export function buildFilterRoutePage(ctx) {
     registerSync(pgEnableParam(c), sync);
   }
   registerSync(PARAM_ID.SUB_DIRECT_OUT, sync);
-  engine.on('view', sync);
+  host.on('view', sync);
   sync();
   return { el: card, sync };
 }
@@ -481,10 +486,10 @@ function pgFilterPanText(v) {
   return p === 0 ? 'C' : p < 0 ? `L${-p}` : `R${p}`;
 }
 
-// Vertical fader on the engine's level law (ui_law::fader_pos): linear-gain params (osc levels) and dB params share
+// Vertical fader on the Rust engine's level law (ui_law::fader_pos): linear-gain params (osc levels) and dB params share
 // one scale, so 0 / -6 / -12 / -24 / -48 dB are spread like the reference synth's meter ticks.
 function pgMountVFader(ctx, parent, id, opts) {
-  const { engine, registerSync } = ctx;
+  const { host, registerSync } = ctx;
   const meta = PARAM_META[id];
   const toT = (v) => faderPos(id, v);
   const fromT = (t) => faderValue(id, t);
@@ -493,7 +498,7 @@ function pgMountVFader(ctx, parent, id, opts) {
 
   const wrap = pgEl('div', 'knob-widget pg-vfader' + (canMod ? ' is-mod-dest' : ''));
   wrap.dataset.paramId = String(id);
-  wrap.style.setProperty('--knob-accent', opts.color || '#75c240');
+  wrap.style.setProperty('--knob-accent', opts.color || UI_THEME.sig);
   const track = pgEl('div', 'pg-vfader-track');
   track.tabIndex = 0;
   track.setAttribute('role', 'slider');
@@ -527,7 +532,7 @@ function pgMountVFader(ctx, parent, id, opts) {
 
   let modRange = null;
   const render = () => {
-    const v = engine.getParam(id);
+    const v = host.getParam(id);
     const t = toT(v);
     fill.style.height = t * 100 + '%';
     thumb.style.bottom = t * 100 + '%';
@@ -567,12 +572,12 @@ function pgMountVFader(ctx, parent, id, opts) {
     lastTap = dbl ? 0 : now;
     if (dbl) {
       end();
-      engine.pushUndo();
-      engine.setParam(id, meta.default, false);
+      host.pushUndo();
+      host.setParam(id, meta.default, false);
       render();
       return;
     }
-    drag = { pid: e.pointerId, y: e.clientY, h: track.clientHeight || 1, t: toT(engine.getParam(id)), moved: false };
+    drag = { pid: e.pointerId, y: e.clientY, h: track.clientHeight || 1, t: toT(host.getParam(id)), moved: false };
     try {
       track.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -592,11 +597,11 @@ function pgMountVFader(ctx, parent, id, opts) {
       if (Math.abs(dy) < 4) return;
       drag.moved = true;
       clearPress();
-      engine.pushUndo();
+      host.pushUndo();
       track.classList.add('is-dragging');
     }
     const d = dy / (drag.h * (e.shiftKey ? 5 : 1));
-    engine.setParam(id, fromT(drag.t + d), false);
+    host.setParam(id, fromT(drag.t + d), false);
     render();
   });
   track.addEventListener('pointerup', end);
@@ -611,7 +616,7 @@ function pgMountVFader(ctx, parent, id, opts) {
     const dir = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -1 : 0;
     if (!dir) return;
     e.preventDefault();
-    engine.setParam(id, fromT(toT(engine.getParam(id)) + dir * (e.shiftKey ? 0.004 : 0.02)), true);
+    host.setParam(id, fromT(toT(host.getParam(id)) + dir * (e.shiftKey ? 0.004 : 0.02)), true);
   });
 
   ctx.registerKnob(id, {
@@ -630,7 +635,7 @@ function pgMountVFader(ctx, parent, id, opts) {
 
 // ---- MIX page ----
 export function buildMixPage(ctx) {
-  const { engine, registerSync, makeLedButton, mountParamKnob } = ctx;
+  const { host, registerSync, makeLedButton, mountParamKnob } = ctx;
   const card = pgEl('section', 's2-panel s2-mix-panel pg-mix-panel');
   card.dataset.section = 'mix';
   const grid = pgEl('div', 'pg-mix');
@@ -669,9 +674,9 @@ export function buildMixPage(ctx) {
       head.setAttribute('aria-label', `Enable ${name}`);
       const led = pgEl('span', 'pg-strip-led');
       head.appendChild(led);
-      head.addEventListener('click', () => engine.setParam(enableId, engine.getParam(enableId) >= 0.5 ? 0 : 1, true));
+      head.addEventListener('click', () => host.setParam(enableId, host.getParam(enableId) >= 0.5 ? 0 : 1, true));
       const sync = () => {
-        const on = engine.getParam(enableId) >= 0.5;
+        const on = host.getParam(enableId) >= 0.5;
         strip.classList.toggle('is-off', !on);
         head.setAttribute('aria-pressed', on ? 'true' : 'false');
       };
@@ -692,7 +697,7 @@ export function buildMixPage(ctx) {
       sel.appendChild(o);
     });
     sel.addEventListener('change', () => {
-      engine.pushUndo();
+      host.pushUndo();
       write(Number(sel.value));
     });
     const sync = () => {
@@ -706,9 +711,9 @@ export function buildMixPage(ctx) {
   };
   const makeSends = (strip, c) => {
     const box = pgEl('div', 'pg-strip-sends');
-    mountParamKnob(box, MIX_PARAM.SEND + c * 2, { label: '1', size: 32, color: '#c9d4dc', format: pctFmt });
+    mountParamKnob(box, MIX_PARAM.SEND + c * 2, { label: '1', size: 32, color: UI_THEME.ink2, format: pctFmt });
     box.appendChild(pgEl('span', 'pg-strip-cap', 'BUS'));
-    mountParamKnob(box, MIX_PARAM.SEND + c * 2 + 1, { label: '2', size: 32, color: '#c9d4dc', format: pctFmt });
+    mountParamKnob(box, MIX_PARAM.SEND + c * 2 + 1, { label: '2', size: 32, color: UI_THEME.ink2, format: pctFmt });
     strip.appendChild(box);
   };
   const makeBottom = (strip) => {
@@ -726,13 +731,13 @@ export function buildMixPage(ctx) {
     const strip = makeStrip(name, 'src', pgEnableParam(c));
     const balId = MIX_PARAM.BALANCE + c;
     const readKind = () => {
-      const e = pgRouteEnum(engine, c);
+      const e = pgRouteEnum(host, c);
       return e <= PG_ROUTE_BOTH ? 0 : e - 2;
     };
     const syncIds = [pgRouteParam(c), balId];
     if (c === 0) syncIds.push(PARAM_ID.SUB_DIRECT_OUT);
     makeRouteSelect(strip, name, ['FILTER', 'MAIN', 'DIRECT', 'NONE'], readKind, (i) => {
-      engine.matrixOp('mix_set_output', [c, i]);
+      host.matrixOp('mix_set_output', [c, i]);
     }, syncIds);
 
     const top = pgEl('div', 'pg-strip-top');
@@ -741,32 +746,32 @@ export function buildMixPage(ctx) {
     mountParamKnob(bal, balId, {
       label: 'FILTER',
       size: 34,
-      color: '#2ba6e1',
+      color: UI_THEME.sig,
       format: (v) => (v < 0.001 ? 'F1' : v > 0.999 ? 'F2' : `${Math.round((1 - v) * 100)}:${Math.round(v * 100)}`),
     });
     bal.appendChild(pgEl('span', 'pg-strip-cap', '2'));
     top.appendChild(bal);
     strip.appendChild(top);
-    // Old patches store plain Filter 1 / Filter 2 routes: show them at the knob's ends.
+    const showBal = () => bal.classList.toggle('is-hidden', pgRouteEnum(host, c) > PG_ROUTE_BOTH);
+    // A route or knob edit moves the other; a loaded sound arrives settled by the Rust engine.
     const onRoute = () => {
-      bal.classList.toggle('is-hidden', pgRouteEnum(engine, c) > PG_ROUTE_BOTH);
-      engine.matrixOp('mix_route_moved', [c, ctx.isBulkSync() ? 1 : 0]);
+      showBal();
+      if (!ctx.isBulkSync()) host.matrixOp('mix_route_moved', [c, 0]);
     };
     registerSync(pgRouteParam(c), onRoute);
     if (c === 0) registerSync(PARAM_ID.SUB_DIRECT_OUT, onRoute);
-    // Turning the knob off an end switches the route; a patch being loaded is left as stored.
     registerSync(balId, () => {
-      if (!ctx.isBulkSync()) engine.matrixOp('mix_balance_moved', [c]);
+      if (!ctx.isBulkSync()) host.matrixOp('mix_balance_moved', [c]);
     });
-    onRoute();
+    showBal();
 
     makeSends(strip, c);
     const { bottom, knobs } = makeBottom(strip);
     const panId = c === 0 ? PARAM_ID.SUB_PAN : c === 4 ? 0 : oscParam(c - 1, 17);
-    if (panId) mountParamKnob(knobs, panId, { label: 'PAN', size: 34, color: '#c9d4dc', format: panFmt });
+    if (panId) mountParamKnob(knobs, panId, { label: 'PAN', size: 34, color: UI_THEME.ink2, format: panFmt });
     else knobs.appendChild(pgEl('span', 'pg-strip-na', 'NO PAN'));
     const levelId = c === 0 ? PARAM_ID.SUB_LEVEL : c === 4 ? PARAM_ID.NOISE_LEVEL : oscParam(c - 1, 18);
-    pgMountVFader(ctx, bottom, levelId, { ticks: SRC_TICKS, color: '#75c240' });
+    pgMountVFader(ctx, bottom, levelId, { ticks: SRC_TICKS, color: UI_THEME.sig });
   }
 
   // FILTER 1 / FILTER 2
@@ -778,13 +783,13 @@ export function buildMixPage(ctx) {
     const outId = MIX_PARAM.FILTER_OUT + f;
     if (f === 0) {
       makeRouteSelect(strip, name, ['FILTER 2', 'MAIN', 'DIRECT', 'NONE'],
-        () => (engine.getParam(PARAM_ID.FILTER_SERIES) >= 0.5 ? 0 : 1 + Math.round(engine.getParam(outId))),
+        () => (host.getParam(PARAM_ID.FILTER_SERIES) >= 0.5 ? 0 : 1 + Math.round(host.getParam(outId))),
         (i) => {
-          engine.setParam(PARAM_ID.FILTER_SERIES, i === 0 ? 1 : 0, false);
-          if (i > 0) engine.setParam(outId, i - 1, false);
+          host.setParam(PARAM_ID.FILTER_SERIES, i === 0 ? 1 : 0, false);
+          if (i > 0) host.setParam(outId, i - 1, false);
         }, [PARAM_ID.FILTER_SERIES, outId]);
     } else {
-      makeRouteSelect(strip, name, ['MAIN', 'DIRECT', 'NONE'], () => Math.round(engine.getParam(outId)), (i) => engine.setParam(outId, i, false), [outId]);
+      makeRouteSelect(strip, name, ['MAIN', 'DIRECT', 'NONE'], () => Math.round(host.getParam(outId)), (i) => host.setParam(outId, i, false), [outId]);
     }
     const top = pgEl('div', 'pg-strip-top');
     const cv = pgEl('canvas', 'pg-strip-flt');
@@ -793,12 +798,12 @@ export function buildMixPage(ctx) {
     cv.title = 'Drag: cutoff and resonance';
     top.appendChild(cv);
     strip.appendChild(top);
-    pgBindFilterDrag(cv, engine, () => base);
+    pgBindFilterDrag(cv, host, () => base);
     filterCanvases.push({ cv, base, strip, f });
     makeSends(strip, 5 + f);
     const { bottom, knobs } = makeBottom(strip);
-    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 34, color: '#2ba6e1', format: pctFmt });
-    pgMountVFader(ctx, bottom, MIX_PARAM.FILTER_LEVEL + f, { ticks: AUX_TICKS, color: '#2ba6e1' });
+    mountParamKnob(knobs, base + 6, { label: 'MIX', size: 34, color: UI_THEME.sig, format: pctFmt });
+    pgMountVFader(ctx, bottom, MIX_PARAM.FILTER_LEVEL + f, { ticks: AUX_TICKS, color: UI_THEME.sig });
   }
 
   // BUS 1 / BUS 2
@@ -807,22 +812,21 @@ export function buildMixPage(ctx) {
     const name = `BUS ${b + 1}`;
     const strip = makeStrip(name, 'bus', null);
     const outId = MIX_PARAM.BUS_OUT + b;
-    makeRouteSelect(strip, name, ['MAIN', 'DIRECT'], () => Math.round(engine.getParam(outId)), (i) => engine.setParam(outId, i, false), [outId]);
-    strip.appendChild(pgEl('div', 'pg-strip-note', 'No bus FX chain: a send joins MAIN before the FX rack, or DIRECT after it.'));
+    makeRouteSelect(strip, name, ['MAIN', 'DIRECT'], () => Math.round(host.getParam(outId)), (i) => host.setParam(outId, i, false), [outId]);
     const { bottom } = makeBottom(strip);
-    pgMountVFader(ctx, bottom, MIX_PARAM.BUS_LEVEL + b, { ticks: AUX_TICKS, color: '#c9d4dc' });
+    pgMountVFader(ctx, bottom, MIX_PARAM.BUS_LEVEL + b, { ticks: AUX_TICKS, color: UI_THEME.ink2 });
   }
   {
     const strip = makeStrip('MAIN', 'out', null);
     strip.appendChild(pgEl('div', 'pg-strip-note', 'Through the FX rack, then this fader.'));
     const { bottom } = makeBottom(strip);
-    pgMountVFader(ctx, bottom, MIX_PARAM.MAIN_LEVEL, { ticks: OUT_TICKS, color: '#ff6b8b' });
+    pgMountVFader(ctx, bottom, MIX_PARAM.MAIN_LEVEL, { ticks: OUT_TICKS, color: UI_THEME.alert });
   }
   {
     const strip = makeStrip('DIRECT', 'out', null);
     strip.appendChild(pgEl('div', 'pg-strip-note', 'Skips filters and FX.'));
     const { bottom } = makeBottom(strip);
-    pgMountVFader(ctx, bottom, MIX_PARAM.DIRECT_LEVEL, { ticks: OUT_TICKS, color: '#ff6b8b' });
+    pgMountVFader(ctx, bottom, MIX_PARAM.DIRECT_LEVEL, { ticks: OUT_TICKS, color: UI_THEME.alert });
   }
 
   // A filter nothing is routed to stays dimmed, as in the reference synth
@@ -830,11 +834,11 @@ export function buildMixPage(ctx) {
     filterCanvases.forEach(({ cv, base, strip, f }) => {
       let fed = false;
       for (let c = 0; c < 5; c++) {
-        if (engine.getParam(pgEnableParam(c)) >= 0.5 && pgFilterSplit(engine, c)[f]) fed = true;
+        if (host.getParam(pgEnableParam(c)) >= 0.5 && pgFilterSplit(host, c)[f]) fed = true;
       }
-      if (f === 1 && engine.getParam(PARAM_ID.FILTER_SERIES) >= 0.5 && engine.getParam(180) >= 0.5) fed = true;
+      if (f === 1 && host.getParam(PARAM_ID.FILTER_SERIES) >= 0.5 && host.getParam(180) >= 0.5) fed = true;
       strip.classList.toggle('is-idle', !fed);
-      pgDrawFilter(cv, engine, base, { mini: true, dim: !fed });
+      pgDrawFilter(cv, host, base, { mini: true, dim: !fed });
     });
   });
   for (let i = 0; i <= 9; i++) {
@@ -848,7 +852,7 @@ export function buildMixPage(ctx) {
   }
   registerSync(PARAM_ID.SUB_DIRECT_OUT, drawFilters);
   registerSync(PARAM_ID.FILTER_SERIES, drawFilters);
-  engine.on('view', drawFilters);
+  host.on('view', drawFilters);
   drawFilters();
   // Folded group header: each strip's name and level readout, or OFF
   const stripLine = (strip) => {
@@ -874,11 +878,11 @@ export function buildMixPage(ctx) {
   return { el: card, draw: drawFilters };
 }
 
-// ---- MATRIX page: rows are engine params; edits, curves and graphs are engine ops (crates/wasm/src/matrix.rs) ----
+// ---- MATRIX page: rows are Rust params; edits, curves and graphs are Rust ops (crates/wasm/src/matrix.rs) ----
 
 // Horizontal slider with relative drag; vertical swipes still scroll the page.
 function pgMountSlider(ctx, parent, id, opts) {
-  const { engine, registerSync } = ctx;
+  const { host, registerSync } = ctx;
   const meta = PARAM_META[id];
   const bipolar = meta.min < 0;
   const el = pgEl('div', 'pg-slider' + (bipolar ? ' is-bipolar' : ''));
@@ -897,7 +901,7 @@ function pgMountSlider(ctx, parent, id, opts) {
   parent.appendChild(el);
   const norm = (v) => paramToNorm(id, v);
   const render = () => {
-    const v = engine.getParam(id);
+    const v = host.getParam(id);
     const t = norm(v);
     const a = bipolar ? norm(0) : 0;
     fill.style.left = Math.min(a, t) * 100 + '%';
@@ -914,11 +918,11 @@ function pgMountSlider(ctx, parent, id, opts) {
     if (now - lastTap < 300 || e.ctrlKey || e.metaKey) {
       lastTap = 0;
       drag = null;
-      engine.setParam(id, opts.reset != null ? opts.reset : meta.default, true);
+      host.setParam(id, opts.reset != null ? opts.reset : meta.default, true);
       return;
     }
     lastTap = now;
-    drag = { pid: e.pointerId, x: e.clientX, w: el.clientWidth || 1, t: norm(engine.getParam(id)), moved: false };
+    drag = { pid: e.pointerId, x: e.clientX, w: el.clientWidth || 1, t: norm(host.getParam(id)), moved: false };
   });
   el.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.pid) return;
@@ -927,7 +931,7 @@ function pgMountSlider(ctx, parent, id, opts) {
       if (Math.abs(dx) < 4) return;
       drag.moved = true;
       lastTap = 0;
-      engine.pushUndo();
+      host.pushUndo();
       el.classList.add('is-dragging');
       try {
         el.setPointerCapture(e.pointerId);
@@ -935,7 +939,7 @@ function pgMountSlider(ctx, parent, id, opts) {
     }
     let v = paramFromNorm(id, drag.t + (dx / drag.w) * (e.shiftKey ? 0.2 : 1));
     if (bipolar && Math.abs(v) < 0.015) v = 0;
-    engine.setParam(id, Math.round(v * 200) / 200, false);
+    host.setParam(id, Math.round(v * 200) / 200, false);
   });
   const end = () => {
     drag = null;
@@ -947,36 +951,37 @@ function pgMountSlider(ctx, parent, id, opts) {
     const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
     if (!dir) return;
     e.preventDefault();
-    engine.setParam(id, Math.max(meta.min, Math.min(meta.max, engine.getParam(id) + dir * (e.shiftKey ? 0.01 : 0.05))), true);
+    host.setParam(id, Math.max(meta.min, Math.min(meta.max, host.getParam(id) + dir * (e.shiftKey ? 0.01 : 0.05))), true);
   });
   registerSync(id, render);
   render();
   return el;
 }
 
-// Curve thumbnail (samples from the engine): drag up / down to bend, double-tap for linear. Grey = linear (bypassed).
+// Curve thumbnail (samples from the Rust engine): drag up / down to bend, double-tap opens the curve editor. Grey =
+// linear (bypassed).
 function pgMountCurve(ctx, parent, id, label, slot, aux) {
-  const { engine, registerSync } = ctx;
+  const { host, registerSync } = ctx;
   const el = pgEl('div', 'pg-curve');
   el.tabIndex = 0;
   el.setAttribute('role', 'slider');
   el.setAttribute('aria-label', label);
   el.setAttribute('aria-valuemin', '-1');
   el.setAttribute('aria-valuemax', '1');
-  el.title = `${label}: drag up or down, double-tap for linear`;
+  el.title = `${label}: drag up or down, double-tap to edit the curve`;
   el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   const path = el.querySelector('path');
   parent.appendChild(el);
   const render = () => {
-    const c = engine.getParam(id);
-    const ys = engine.matrixRead('mod_curve_graph', [slot, aux ? 1 : 0, 13]);
+    const c = host.getParam(id);
+    const ys = host.matrixRead('mod_curve_graph', [slot, aux ? 1 : 0, 13]);
     let d = '';
     for (let i = 0; i < ys.length; i++) {
       const x = i / (ys.length - 1);
       d += `${i ? 'L' : 'M'}${(2 + x * 20).toFixed(1)} ${(22 - ys[i] * 20).toFixed(1)}`;
     }
     path.setAttribute('d', d);
-    const custom = engine.getModCurve(slot, aux);
+    const custom = host.getModCurve(slot, aux);
     el.classList.toggle('is-linear', Math.abs(c) < 0.005 && !(custom && custom.on));
     el.setAttribute('aria-valuenow', String(c));
     el.setAttribute('aria-valuetext', Math.round(50 + c * 50) + '%');
@@ -991,11 +996,11 @@ function pgMountCurve(ctx, parent, id, label, slot, aux) {
     if (now - lastTap < 300) {
       lastTap = 0;
       drag = null;
-      engine.setParam(id, 0, true);
+      pgOpenCurveEditor(ctx, slot, aux, id);
       return;
     }
     lastTap = now;
-    drag = { pid: e.pointerId, y: e.clientY, v: engine.getParam(id), moved: false };
+    drag = { pid: e.pointerId, y: e.clientY, v: host.getParam(id), moved: false };
     try {
       el.setPointerCapture(e.pointerId);
     } catch (_) {}
@@ -1007,11 +1012,11 @@ function pgMountCurve(ctx, parent, id, label, slot, aux) {
       if (Math.abs(dy) < 4) return;
       drag.moved = true;
       lastTap = 0;
-      engine.pushUndo();
+      host.pushUndo();
     }
     let v = Math.max(-1, Math.min(1, drag.v + dy / 90));
     if (Math.abs(v) < 0.03) v = 0;
-    engine.setParam(id, Math.round(v * 100) / 100, false);
+    host.setParam(id, Math.round(v * 100) / 100, false);
   });
   const end = () => {
     drag = null;
@@ -1022,20 +1027,120 @@ function pgMountCurve(ctx, parent, id, label, slot, aux) {
     const dir = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0;
     if (!dir) return;
     e.preventDefault();
-    engine.setParam(id, Math.max(-1, Math.min(1, engine.getParam(id) + dir * 0.05)), true);
+    host.setParam(id, Math.max(-1, Math.min(1, host.getParam(id) + dir * 0.05)), true);
   });
   registerSync(id, render);
   render();
   return render;
 }
 
+// Custom curve editor of matrix row `slot` (aux: its aux curve): points, RISE / FALL slew, LINK and, for the
+// source curve, DELAY. The Rust engine edits the curve and draws it (crates/dsp/src/curve_edit.rs).
+let pgCurveOverlay = null;
+function pgOpenCurveEditor(ctx, slot, aux, crvId) {
+  const { host } = ctx;
+  if (pgCurveOverlay) pgCurveOverlay.close();
+  const target = host.curveTargetOfRow(slot, aux);
+  const ov = pgEl('div', 's2-overlay');
+  const box = pgEl('div', 's2-overlay-box pg-curve-box');
+  const head = pgEl('div', 's2-panel-head');
+  head.appendChild(pgEl('span', 's2-panel-title', `MATRIX ${slot + 1} · ${aux ? 'AUX' : 'SOURCE'} CURVE`));
+  box.appendChild(head);
+  const editor = mountCurveEditor(box, host, target, { label: 'Custom curve: double-click adds or removes a point, drag a point or the middle of a segment, Alt bends every segment' });
+  const fields = pgEl('div', 'pg-curve-fields');
+  box.appendChild(fields);
+  const syncers = [];
+  const toggle = (field, text, title) => {
+    const b = pgEl('button', 's2-toggle is-cyan', text);
+    b.type = 'button';
+    b.title = title;
+    b.addEventListener('click', () => {
+      const f = host.curveFields(target);
+      host.curveFieldSet(target, field, f.length && f[2 * field] >= 0.5 ? 0 : 1, true);
+    });
+    fields.appendChild(b);
+    syncers.push((f) => {
+      const on = !!f.length && f[2 * field] >= 0.5;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  };
+  const knob = (field, text) => {
+    const w = pgEl('label', 'pg-curve-field');
+    w.appendChild(pgEl('span', 's2-micro-lbl', text));
+    const r = pgEl('input');
+    r.type = 'range';
+    r.min = '0';
+    r.max = '1';
+    r.step = 'any';
+    r.setAttribute('aria-label', text);
+    const out = pgEl('span', 'pg-curve-val');
+    r.addEventListener('pointerdown', () => host.curveFieldMark());
+    r.addEventListener('keydown', () => host.curveFieldMark());
+    r.addEventListener('input', () => host.curveFieldSet(target, field, Number(r.value), 'mark'));
+    w.appendChild(r);
+    w.appendChild(out);
+    fields.appendChild(w);
+    syncers.push((f) => {
+      if (f.length && document.activeElement !== r) r.value = String(f[2 * field + 1]);
+      out.textContent = host.curveFieldText(target, field);
+    });
+  };
+  toggle(CURVE_FIELD.on, 'CURVE ON', 'Play the drawn curve instead of the CRV bend');
+  knob(CURVE_FIELD.rise, 'RISE');
+  knob(CURVE_FIELD.fall, 'FALL');
+  toggle(CURVE_FIELD.link, 'LINK', 'FALL follows RISE');
+  if (!aux) {
+    knob(CURVE_FIELD.delay, 'DELAY');
+    toggle(CURVE_FIELD.sync, 'BPM', 'DELAY in beats');
+  }
+  const btns = pgEl('div', 'pg-curve-btns');
+  const btn = (text, title, fn) => {
+    const b = pgEl('button', 's2-toggle', text);
+    b.type = 'button';
+    b.title = title;
+    b.addEventListener('click', fn);
+    btns.appendChild(b);
+    return b;
+  };
+  btn('INIT GRAPH', 'Back to the straight diagonal', () => editor.init());
+  btn('LINEAR CRV', 'Reset the CRV bend to linear', () => host.setParam(crvId, 0, true));
+  const sync = () => {
+    const f = host.curveFields(target);
+    syncers.forEach((fn) => fn(f));
+  };
+  let unsub = () => {};
+  const close = () => {
+    unsub();
+    editor.destroy();
+    ov.remove();
+    pgCurveOverlay = null;
+  };
+  const done = btn('DONE', 'Close the curve editor', close);
+  done.classList.add('s2-map-done');
+  box.appendChild(btns);
+  ov.appendChild(box);
+  ov.addEventListener('click', (e) => {
+    if (e.target === ov) close();
+  });
+  ov.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') close();
+  });
+  document.body.appendChild(ov);
+  unsub = host.on('view', sync);
+  pgCurveOverlay = { close };
+  sync();
+  editor.draw();
+  done.focus();
+}
+
 export function buildMatrixPage(ctx) {
-  const { engine, registerSync } = ctx;
+  const { host, registerSync } = ctx;
   const card = pgEl('section', 's2-panel s2-matrix-panel pg-mtx-panel');
   card.dataset.section = 'matrix';
 
   const slotIds = (s) => [0, 1, 2, 3, 4, 5, 6, 7].map((k) => matrixParam(s, k)).concat([matrixOutputParam(s), matrixAuxCurveParam(s)]);
-  const slotUsed = (s) => engine.matrixCall('mod_slot_used', [s]) === 1;
+  const slotUsed = (s) => host.matrixCall('mod_slot_used', [s]) === 1;
   const added = new Set();
   const expanded = new Set();
 
@@ -1060,9 +1165,9 @@ export function buildMatrixPage(ctx) {
   const syncFlags = () => {
     Object.keys(flagOpts).forEach((k) => {
       const [o, t] = flagOpts[k];
-      o.textContent = `${engine.getMatrixFlag(k) ? '✓ ' : ''}${t}`;
+      o.textContent = `${host.getMatrixFlag(k) ? '✓ ' : ''}${t}`;
     });
-    card.classList.toggle('is-locked', engine.getMatrixFlag('lock'));
+    card.classList.toggle('is-locked', host.getMatrixFlag('lock'));
   };
   const title = pgEl('span', 'pg-mtx-title');
   const bar = pgEl('div', 's2-panel-head pg-mtx-bar');
@@ -1077,20 +1182,35 @@ export function buildMatrixPage(ctx) {
   const makeSel = (id, names, label, noneText) => {
     const sel = pgEl('select', 's2-select pg-mtx-sel');
     sel.setAttribute('aria-label', label);
-    let group = null;
-    names.forEach(([v, t, g]) => {
+    const option = ([v, t]) => {
       const o = pgEl('option', '', v === 0 ? noneText : t);
       o.value = String(v);
-      if (g && (!group || group.label !== g)) {
-        group = pgEl('optgroup');
-        group.label = g;
-        sel.appendChild(group);
-      }
-      (g ? group : sel).appendChild(o);
-    });
-    sel.addEventListener('change', () => engine.setParam(id, Number(sel.value), true));
+      return o;
+    };
+    let full = false;
+    const fill = () => {
+      if (full) return;
+      full = true;
+      const value = sel.value;
+      sel.textContent = '';
+      let group = null;
+      names.forEach((e) => {
+        if (e[2] && (!group || group.label !== e[2])) {
+          group = pgEl('optgroup');
+          group.label = e[2];
+          sel.appendChild(group);
+        }
+        (e[2] ? group : sel).appendChild(option(e));
+      });
+      sel.value = value;
+    };
+    sel.addEventListener('pointerdown', fill);
+    sel.addEventListener('focus', fill);
+    sel.addEventListener('change', () => host.setParam(id, Number(sel.value), true));
     const sync = () => {
-      sel.value = String(Math.round(engine.getParam(id)));
+      const value = String(Math.round(host.getParam(id)));
+      if (!full) sel.replaceChildren(option(names.find((e) => String(e[0]) === value) || names[0]));
+      sel.value = value;
     };
     registerSync(id, sync);
     sync();
@@ -1128,9 +1248,9 @@ export function buildMatrixPage(ctx) {
     pgMountSlider(ctx, cell(row, 'amt'), pAmt, { label: `Matrix ${n} amount`, reset: 0 });
 
     const pol = iconBtn('pg-mtx-pol', 'Polarity', '');
-    pol.addEventListener('click', () => engine.setParam(pBip, engine.getParam(pBip) >= 0.5 ? 0 : 1, true));
+    pol.addEventListener('click', () => host.setParam(pBip, host.getParam(pBip) >= 0.5 ? 0 : 1, true));
     const syncPol = () => {
-      const bi = engine.getParam(pBip) >= 0.5;
+      const bi = host.getParam(pBip) >= 0.5;
       pol.innerHTML = bi
         ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
         : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M15 7l5 5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -1163,9 +1283,9 @@ export function buildMatrixPage(ctx) {
 
     cell(row, 'aux', makeSel(pAux, srcNames, `Matrix ${n} aux source`, '— aux —'));
     const inv = iconBtn('pg-mtx-inv', `Matrix ${n} invert aux source`, '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 20V5M4 9l4-4 4 4M16 4v15M12 15l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>');
-    inv.addEventListener('click', () => engine.setParam(pInv, engine.getParam(pInv) >= 0.5 ? 0 : 1, true));
+    inv.addEventListener('click', () => host.setParam(pInv, host.getParam(pInv) >= 0.5 ? 0 : 1, true));
     const syncInv = () => {
-      const on = engine.getParam(pInv) >= 0.5;
+      const on = host.getParam(pInv) >= 0.5;
       inv.classList.toggle('is-active', on);
       inv.classList.toggle('is-cyan', on);
       inv.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1177,9 +1297,9 @@ export function buildMatrixPage(ctx) {
     pgMountSlider(ctx, cell(row, 'outp'), pOut, { label: `Matrix ${n} output`, reset: 1 });
 
     const byp = iconBtn('pg-mtx-byp', `Bypass matrix row ${n}`, '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16c4 0 4-8 8-8s4 8 8 8M5 5l14 14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>');
-    byp.addEventListener('click', () => engine.setParam(pByp, engine.getParam(pByp) >= 0.5 ? 0 : 1, true));
+    byp.addEventListener('click', () => host.setParam(pByp, host.getParam(pByp) >= 0.5 ? 0 : 1, true));
     const syncByp = () => {
-      const on = engine.getParam(pByp) >= 0.5;
+      const on = host.getParam(pByp) >= 0.5;
       byp.classList.toggle('is-active', on);
       byp.classList.toggle('is-bypass', on);
       byp.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -1191,7 +1311,7 @@ export function buildMatrixPage(ctx) {
 
     const del = iconBtn('pg-mtx-del', `Remove matrix row ${n}`, '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>');
     del.addEventListener('click', () => {
-      engine.pushUndo();
+      host.pushUndo();
       added.delete(s);
       expanded.delete(s);
       ctx.clearSlot(s);
@@ -1205,14 +1325,14 @@ export function buildMatrixPage(ctx) {
       const w = graph.width;
       const h = graph.height;
       g.clearRect(0, 0, w, h);
-      g.strokeStyle = 'rgba(139, 202, 243, 0.25)';
+      g.strokeStyle = uiTint(UI_THEME.ink, 0.18);
       g.lineWidth = 1;
       g.beginPath();
       g.moveTo(0, h / 2);
       g.lineTo(w, h / 2);
       g.stroke();
-      const src = Math.round(engine.getParam(pSrc));
-      const ys = engine.matrixRead('mod_out_graph', [s, 29]);
+      const src = Math.round(host.getParam(pSrc));
+      const ys = host.matrixRead('mod_out_graph', [s, 29]);
       g.beginPath();
       for (let i = 0; i < ys.length; i++) {
         const x = i / (ys.length - 1);
@@ -1220,7 +1340,7 @@ export function buildMatrixPage(ctx) {
         if (i === 0) g.moveTo(1 + x * (w - 2), py);
         else g.lineTo(1 + x * (w - 2), py);
       }
-      g.strokeStyle = engine.getParam(pByp) >= 0.5 || !src ? 'rgba(138, 155, 168, 0.5)' : MOD_SOURCE_COLORS[src] || '#2ba6e1';
+      g.strokeStyle = host.getParam(pByp) >= 0.5 || !src ? uiTint(UI_THEME.ink3, 0.5) : MOD_SOURCE_COLORS[src] || UI_THEME.mod;
       g.lineWidth = 2;
       g.stroke();
     };
@@ -1269,10 +1389,10 @@ export function buildMatrixPage(ctx) {
       const r = rows[s];
       r.row.style.display = show ? '' : 'none';
       const auxInUse =
-        Math.round(engine.getParam(r.pAux)) !== 0 ||
-        engine.getParam(r.pOut) < 0.999 ||
-        Math.abs(engine.getParam(r.pAuxCrv)) > 0.005 ||
-        engine.getParam(r.pInv) >= 0.5;
+        Math.round(host.getParam(r.pAux)) !== 0 ||
+        host.getParam(r.pOut) < 0.999 ||
+        Math.abs(host.getParam(r.pAuxCrv)) > 0.005 ||
+        host.getParam(r.pInv) >= 0.5;
       const open = expanded.has(s);
       r.row.classList.toggle('is-open', open);
       r.more.classList.toggle('is-active', open || auxInUse);
@@ -1289,13 +1409,13 @@ export function buildMatrixPage(ctx) {
   }
 
   const sortRows = (key) => {
-    engine.matrixOp('mod_sort', [key === 'dst' ? 1 : 0], { undo: true, curves: true });
+    host.matrixOp('mod_sort', [key === 'dst' ? 1 : 0], { undo: true, curves: true });
     added.clear();
     expanded.clear();
     syncRows();
   };
   const createVibrato = () => {
-    engine.matrixOp('mod_vibrato', [], { undo: true, curves: true }).then((r) => {
+    host.matrixOp('mod_vibrato', [], { undo: true, curves: true }).then((r) => {
       if (r < 0) {
         if (ctx.showToast) ctx.showToast(r === -5 ? 'No unused LFO' : r === -7 ? 'The matrix is locked' : 'No free matrix slot');
         return;
@@ -1305,7 +1425,7 @@ export function buildMatrixPage(ctx) {
       if (ctx.showToast) ctx.showToast(`LFO ${(r & 15) + 1} → Pitch (All), scaled by the Mod Wheel`);
     });
   };
-  // Drag a row by its number onto another row to move it there (engine: mod_move)
+  // Drag a row by its number onto another row to move it there (Rust: mod_move)
   let rowDrag = null;
   list.addEventListener('pointerdown', (e) => {
     const num = e.target.closest && e.target.closest('.pg-mtx-num');
@@ -1321,7 +1441,7 @@ export function buildMatrixPage(ctx) {
     const target = el && el.closest ? el.closest('.pg-mtx-row') : null;
     const to = target ? Number(target.dataset.slot) : d.from;
     if (to === d.from) return;
-    engine.matrixOp('mod_move', [d.from, to], { undo: true, curves: true });
+    host.matrixOp('mod_move', [d.from, to], { undo: true, curves: true });
     added.clear();
     expanded.clear();
     syncRows();
@@ -1332,7 +1452,7 @@ export function buildMatrixPage(ctx) {
     if (v === 'src' || v === 'dst') sortRows(v);
     else if (v === 'vib') createVibrato();
     else if (flagOpts[v]) {
-      engine.setMatrixFlag(v, !engine.getMatrixFlag(v));
+      host.setMatrixFlag(v, !host.getMatrixFlag(v));
       syncFlags();
     } else if (v === 'clear') {
       added.clear();
@@ -1356,12 +1476,17 @@ export function buildMatrixPage(ctx) {
 
   syncFlags();
   syncRows();
-  // Which rows are used and what their graphs show are engine reads
-  engine.on('view', () => {
+  // Which rows are used and what their graphs show are Rust reads
+  host.on('view', () => {
     syncRows();
     rows.forEach((r) => {
       if (r.row.style.display !== 'none') r.draw();
     });
   });
-  return { el: card, sync: syncRows, reveal };
+  // The control menu's Edit Curve: the row opens and its source curve editor with it
+  function editCurve(s) {
+    reveal(s);
+    pgOpenCurveEditor(ctx, s, false, slotIds(s)[6]);
+  }
+  return { el: card, sync: syncRows, reveal, editCurve };
 }

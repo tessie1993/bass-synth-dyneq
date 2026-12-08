@@ -9,15 +9,20 @@
 mod assets;
 mod clips;
 mod conv;
+mod curves;
 mod device_store;
 mod env;
 mod formats;
 mod ids;
 mod keys;
+mod knob;
 mod lanes;
 mod lfo;
 mod library;
 mod multisample;
+mod osc_panel;
+mod osc_view;
+mod preset_browser;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
 use bass_synth_dsp::wavetable;
@@ -29,6 +34,7 @@ mod matrix;
 mod mod_assign;
 mod notices;
 mod rules;
+mod shell;
 mod tables;
 mod ui_law;
 mod ui_tables;
@@ -75,13 +81,14 @@ pub struct WasmHost {
     sample_view: Vec<f32>,
     ext_pcm: Vec<f32>,
     text: Vec<u8>,
-    filter_curve: Vec<f32>,
     pcm_in: Vec<f32>,
     shape_cycles: f32,
     capture: bass_synth_dsp::capture::Capture,
     patch_file: Vec<u8>,
     midi: bass_synth_dsp::midi_map::MidiMap,
     seq_log: Vec<f32>,
+    osc_displays: [bass_synth_dsp::osc_view::OscDisplay; 3],
+    osc_gesture: u32,
 }
 
 #[no_mangle]
@@ -101,13 +108,14 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         sample_view: vec![0.0; SAMPLE_VIEW_LEN],
         ext_pcm: vec![0.0; USER_PCM_MAX],
         text: vec![0; TEXT_BUF_LEN],
-        filter_curve: vec![0.0; FILTER_CURVE_LEN],
         pcm_in: Vec::new(),
         shape_cycles: 0.0,
         capture: bass_synth_dsp::capture::Capture::new(MAX_BLOCK),
         patch_file: Vec::new(),
         midi: bass_synth_dsp::midi_map::MidiMap::new(),
         seq_log: vec![0.0; SEQ_LOG_FLOATS],
+        osc_displays: Default::default(),
+        osc_gesture: 0,
     });
     Box::into_raw(host)
 }
@@ -183,18 +191,6 @@ pub unsafe extern "C" fn engine_eq_curve_rs_ptr(ptr: *const WasmHost) -> *const 
     (*ptr).engine.eq.curve_rs_db.as_ptr()
 }
 
-/// Magnitude response (dB) of filter 1 or 2 for its current base settings: 128 log-spaced bins from 20 Hz to
-/// 20 kHz for the left channel, then 128 for the right.
-#[no_mangle]
-pub unsafe extern "C" fn engine_filter_curve_ptr(ptr: *mut WasmHost, filter_idx: u32) -> *const f32 {
-    let host = &mut *ptr;
-    let e = &host.engine;
-    let f = (filter_idx as usize).min(1);
-    let p = if f == 0 { &e.filter1_params } else { &e.filter2_params };
-    bass_synth_dsp::filter::write_curve_db(p, &e.filter_extra[f], e.sample_rate, &mut host.filter_curve);
-    host.filter_curve.as_ptr()
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn engine_sc_curve_ptr(ptr: *mut WasmHost, module: u32) -> *const f32 {
     let host = &mut *ptr;
@@ -208,6 +204,38 @@ pub unsafe extern "C" fn engine_wt_preview_ptr(ptr: *mut WasmHost, bank: u32, fr
     host.engine
         .get_wavetable_preview(bank as usize, frame as usize, &mut host.wt_preview);
     host.wt_preview.as_ptr()
+}
+
+/// The cycle oscillator `osc` plays through its warps at WT POS, `WT_PREVIEW` floats, for the 2D view.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_cycle_ptr(ptr: *mut WasmHost, osc: u32) -> *const f32 {
+    let host = &mut *ptr;
+    host.engine.osc_cycle_preview(osc as usize, &mut host.wt_preview);
+    host.wt_preview.as_ptr()
+}
+
+/// Point of that cycle where a note starts (PHASE).
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_phase_mark(ptr: *mut WasmHost, osc: u32) -> u32 {
+    (*ptr).engine.osc_phase_mark(osc as usize, WT_PREVIEW_LEN) as u32
+}
+
+/// 1 while oscillator `osc` shows its WARP Var fader.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_warp_var_shown(ptr: *mut WasmHost, osc: u32) -> u32 {
+    (*ptr).engine.warp_var_shown(osc as usize) as u32
+}
+
+/// SWAP WARPS on oscillator `osc`: (id, value) pairs into the ext buffer; returns the pair count.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_warp_swap(ptr: *mut WasmHost, osc: u32) -> usize {
+    let host = &mut *ptr;
+    let pairs = host.engine.warp_swap_changes(osc as usize);
+    for (k, &(id, v)) in pairs.iter().enumerate() {
+        host.ext_pcm[2 * k] = id as f32;
+        host.ext_pcm[2 * k + 1] = v;
+    }
+    pairs.len()
 }
 
 /// kind 0: 768 min/max pairs; kind 1: 64 x 24 spectrogram.
@@ -490,6 +518,7 @@ pub unsafe extern "C" fn engine_get_param(ptr: *const WasmHost, id: u32) -> f32 
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_preset(ptr: *mut WasmHost, index: u32) {
     let host = &mut *ptr;
+    // An index outside the bank keeps the sound the engine holds.
     host.engine.apply_preset(index as usize);
     host.engine.write_telemetry(&mut host.telemetry);
 }
@@ -569,27 +598,6 @@ pub unsafe extern "C" fn engine_text_ptr(ptr: *mut WasmHost) -> *mut u8 {
 #[no_mangle]
 pub extern "C" fn engine_text_max() -> usize {
     TEXT_BUF_LEN
-}
-
-#[no_mangle]
-pub extern "C" fn engine_preset_count() -> usize {
-    bass_synth_dsp::presets::NUM_PRESETS
-}
-
-/// Factory preset `index` wrapped into the list: one past the end is the first, -1 the last.
-#[no_mangle]
-pub extern "C" fn engine_preset_wrap(index: i32) -> u32 {
-    index.rem_euclid(bass_synth_dsp::presets::NUM_PRESETS as i32) as u32
-}
-
-/// Writes "name\ncategory" into the text buffer and returns its byte length.
-#[no_mangle]
-pub unsafe extern "C" fn engine_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
-    let p = bass_synth_dsp::presets::load_preset(index as usize);
-    let mut text = String::from(p.name);
-    text.push('\n');
-    text.push_str(p.category);
-    write_text(&mut *ptr, &text)
 }
 
 #[no_mangle]
@@ -805,13 +813,13 @@ pub unsafe extern "C" fn engine_lfo_factory_load(ptr: *mut WasmHost, lfo: u32, i
 
 #[no_mangle]
 pub extern "C" fn engine_fx_preset_count() -> usize {
-    bass_synth_dsp::factory_fx::FX_RACK_PRESETS.len()
+    bass_synth_dsp::factory_fx::fx_rack_preset_count()
 }
 
 /// Writes "name\ncategory" of a factory FX rack preset into the text buffer.
 #[no_mangle]
 pub unsafe extern "C" fn engine_fx_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
-    let Some(p) = bass_synth_dsp::factory_fx::FX_RACK_PRESETS.get(index as usize) else {
+    let Some(p) = bass_synth_dsp::factory_fx::fx_rack_preset(index as usize) else {
         return 0;
     };
     write_text(&mut *ptr, &format!("{}\n{}", p.name, p.category))
@@ -860,17 +868,26 @@ mod tests {
     }
 
     #[test]
-    fn preset_indices_wrap_both_ways() {
-        let n = engine_preset_count() as i32;
-        assert_eq!(engine_preset_wrap(0), 0);
-        assert_eq!(engine_preset_wrap(n + 2), 2);
-        assert_eq!(engine_preset_wrap(-1), n as u32 - 1);
-    }
-
-    #[test]
     fn a_sample_counts_its_c2_periods() {
         assert!((sample_cycles(48_000, 48_000.0) - 65.40639).abs() < 1e-4);
         assert!((sample_cycles(24_000, 48_000.0) - 32.703195).abs() < 1e-4);
         assert!(sample_cycles(64, 0.0).is_finite());
+    }
+
+    #[test]
+    fn osc_unison_rows_and_init_module_through_the_exports() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let n = crate::tables::engine_osc_panel_rows(e, 1, 0) as usize;
+            assert_eq!(n, 7);
+            assert_eq!(&(&(*e).ext_pcm)[..8], &[2521.0, 0.0, 1.0, 0.0, 1811.0, 1.0, 1.0, 1.0]);
+            assert_eq!(crate::tables::engine_osc_panel_rows(e, 1, 1), 4);
+            engine_set_param(e, 2522, 20.0);
+            engine_set_param(e, 120, 1.0);
+            crate::matrix::mod_osc_init(e, 1);
+            assert_eq!(engine_get_param(e, 2522), 2.0);
+            assert_eq!(engine_get_param(e, 120), 1.0);
+            engine_destroy(e);
+        }
     }
 }

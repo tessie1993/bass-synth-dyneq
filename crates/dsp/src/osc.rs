@@ -6,10 +6,13 @@
 //! - Phase-locked Sub Oscillator (Sine/Tri/Saw/Square/Pulse/RoundRect + Direct Out)
 //! - Noise / Attack Transient Oscillator
 
+use crate::fx::oversample::Decimator4;
 use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
 use crate::multisample::{self, Instrument, LoopMode, MsParams, MsVoice, MAX_LAYERS};
+use crate::sample_play::{self, SmpExtras};
+use crate::sample_read;
 use crate::spectral::{self, SPEC_H};
-use crate::wavetable::{WavetableLibrary, WT_SMOOTH_S};
+use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WtViewKey, WT_FRAMES, WT_SIZE, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
 pub const MAX_UNISON: usize = 16;
@@ -39,7 +42,7 @@ pub fn blend_gains(blend: f32) -> (f32, f32) {
         ((1.0 - b) * 4.0, 1.0)
     }
 }
-pub const MAX_GRAINS: usize = 32;
+pub const MAX_GRAINS: usize = sample_play::MAX_GRAIN_POOL;
 pub const SAMPLE_BANK_LEN: usize = 4096;
 const SPEC_REFRESH: u32 = 64;
 pub const SPEC_VIEW_COLS: usize = 64;
@@ -78,21 +81,29 @@ pub enum SampleLoop {
     Forward = 2,
     Reverse = 3,
     PingPong = 4,
+    /// Plays from the start marker and loops the second half of the region with a crossfade.
+    Tailed = 5,
 }
 
 impl SampleLoop {
+    /// Loop modes, the Loop Mode param's choices.
+    pub const COUNT: usize = 6;
+
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::OneShot,
             2 => Self::Forward,
             3 => Self::Reverse,
             4 => Self::PingPong,
+            5 => Self::Tailed,
             _ => Self::Scan,
         }
     }
 }
 
 pub const SAMPLE_ROOT_DEFAULT: f32 = 36.0;
+/// Scan Loop in Sample mode: POS moves the loop start over this part of the sample.
+pub const SCAN_LOOP_START_SPAN: f32 = 0.65;
 const SAMPLE_MIN_REGION: f64 = 1.0e-4;
 
 pub const NUM_WARP_MODES: u8 = 34;
@@ -199,7 +210,53 @@ impl WarpMode {
                 | Self::Remap3
         )
     }
+
+    /// Modes whose output has corners, steps or harmonics past the table's band limit: the
+    /// wavetable oscillator renders them oversampled.
+    pub fn needs_oversampling(self) -> bool {
+        !matches!(
+            self,
+            Self::Off
+                | Self::FmFromOther
+                | Self::PdFromOther
+                | Self::AmFromOther
+                | Self::RmFromOther
+                | Self::OddEven
+                | Self::Lpf
+                | Self::Hpf
+        )
+    }
+
+    /// Modes that move the read position.
+    fn moves_phase(self) -> bool {
+        matches!(
+            self,
+            Self::Sync
+                | Self::BendPlus
+                | Self::BendMinus
+                | Self::BendPlusMinus
+                | Self::Pwm
+                | Self::AsymPlus
+                | Self::AsymMinus
+                | Self::AsymPlusMinus
+                | Self::Mirror
+                | Self::Quantize
+                | Self::Remap3
+                | Self::PdFromOther
+        )
+    }
 }
+
+/// Oversampling of the wavetable warp stage for the modes that need it.
+const WARP_OS: usize = 4;
+/// Crossfade from the old warp modes to the new ones when a mode changes under a note.
+const WARP_XFADE_S: f32 = 0.010;
+/// Group delay of the warp decimators in samples: an oversampled path reads that far ahead.
+const WARP_LEAD: f32 = 14.25;
+/// Samples of the cycle an oversampled path runs through before its first output: the decimators' memory.
+const WARP_PRIME: usize = 32;
+/// Ramp of an oscillator switched on or off under a note.
+const OSC_SWITCH_S: f32 = 0.005;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -251,8 +308,10 @@ pub struct OscParams {
     pub warp1_amt: f32, // 0..1
     pub warp2_mode: WarpMode,
     pub warp2_amt: f32, // 0..1
-    pub pan: f32,       // -1..+1
-    pub level: f32,     // 0..1
+    /// Sync softness: 0 hard sync, 1 the slave cycle fades to silence at each reset.
+    pub sync_var: f32,
+    pub pan: f32,   // -1..+1
+    pub level: f32, // 0..1
     pub route: OscRoute,
     pub smp_start: f32, // 0..1
     pub smp_end: f32,   // 0..1
@@ -285,6 +344,10 @@ pub struct OscParams {
     pub spec_mix: f32,
     /// Multisample mode knobs.
     pub ms: MsParams,
+    /// Cross-mod sources and FM laws, phase memory, pitch tracking and pitch mode.
+    pub opts: crate::osc_opts::OscOpts,
+    /// Loop, scan and granular options (`sample_play`).
+    pub sx: SmpExtras,
 }
 
 impl Default for OscParams {
@@ -309,6 +372,7 @@ impl Default for OscParams {
             warp1_amt: 0.0,
             warp2_mode: WarpMode::Off,
             warp2_amt: 0.0,
+            sync_var: 0.0,
             pan: 0.0,
             level: 0.8,
             route: OscRoute::Filter1,
@@ -341,6 +405,8 @@ impl Default for OscParams {
             spec_filter: 0,
             spec_mix: 1.0,
             ms: MsParams::default(),
+            opts: crate::osc_opts::OscOpts::default(),
+            sx: SmpExtras::default(),
         }
     }
 }
@@ -356,6 +422,9 @@ struct Grain {
     gain_r: f32,
     /// Unison position of the voice that spawned the grain, for the warp spread.
     u: f32,
+    /// Window amount and skew drawn for this grain.
+    amount: f32,
+    skew: f32,
 }
 
 impl Default for Grain {
@@ -369,6 +438,8 @@ impl Default for Grain {
             gain_l: 0.0,
             gain_r: 0.0,
             u: 0.0,
+            amount: 1.0,
+            skew: 0.0,
         }
     }
 }
@@ -379,6 +450,8 @@ pub struct SampleLibrary {
     pub samples: Vec<Vec<f32>>,
     /// Fundamental cycles contained in each sample (sets the playback pitch)
     pub cycles: Vec<f32>,
+    /// Octave-decimated copies of each sample for band-limited fast reads (`sample_read`).
+    mips: Vec<Vec<Vec<f32>>>,
     spec: Vec<Vec<f32>>,
     spec_frames: Vec<usize>,
     windows: Vec<f32>,
@@ -447,6 +520,8 @@ impl SampleLibrary {
             samples.push(vec![0.0; 64]);
         }
         let cycles = vec![16.0; samples.len()];
+        sample_read::warm();
+        let mips = samples.iter().map(|s| sample_read::build_mips(s)).collect();
         let mut spec = Vec::with_capacity(samples.len());
         let mut spec_frames = Vec::with_capacity(samples.len());
         for (s, c) in samples.iter().zip(cycles.iter()) {
@@ -457,6 +532,7 @@ impl SampleLibrary {
         Self {
             samples,
             cycles,
+            mips,
             spec,
             spec_frames,
             windows: spectral::build_window_tables(),
@@ -474,6 +550,7 @@ impl SampleLibrary {
             .map(|v| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 })
             .collect();
         self.cycles[idx] = cycles.max(0.01);
+        self.mips[idx] = sample_read::build_mips(&self.samples[idx]);
         let (a, f) = spectral::analyze(&self.samples[idx], self.cycles[idx]);
         self.spec[idx] = a;
         self.spec_frames[idx] = f;
@@ -489,26 +566,35 @@ impl SampleLibrary {
         self.samples[bank % self.samples.len()].len()
     }
 
+    /// Wrapping read at the recorded speed.
     #[inline(always)]
     pub fn read_interp(&self, bank: usize, pos_norm: f32) -> f32 {
-        let buf = &self.samples[bank % self.samples.len()];
-        let p = pos_norm.rem_euclid(1.0) * (buf.len() as f32);
-        let i0 = (p as usize) % buf.len();
-        let i1 = (i0 + 1) % buf.len();
-        let frac = p - p.floor();
-        buf[i0] + (buf[i1] - buf[i0]) * frac
+        self.read_bl(bank, pos_norm as f64, 1.0, true)
     }
 
-    /// Non-wrapping read for region playback; `pos_norm` is clamped to the buffer.
+    /// Non-wrapping read at the recorded speed; `pos_norm` is clamped to the buffer.
     #[inline(always)]
     pub fn read_region(&self, bank: usize, pos_norm: f64) -> f32 {
-        let buf = &self.samples[bank % self.samples.len()];
-        let last = buf.len() - 1;
-        let p = (pos_norm.clamp(0.0, 1.0) * buf.len() as f64).min(last as f64);
-        let i0 = p as usize;
-        let i1 = (i0 + 1).min(last);
-        let frac = (p - i0 as f64) as f32;
-        buf[i0] + (buf[i1] - buf[i0]) * frac
+        self.read_bl(bank, pos_norm, 1.0, false)
+    }
+
+    /// Band-limited read at normalised `pos_norm` for playback moving `ratio` recorded frames per output
+    /// sample: wrapping around the buffer, or holding its first and last frames.
+    #[inline(always)]
+    pub fn read_bl(&self, bank: usize, pos_norm: f64, ratio: f32, wrap: bool) -> f32 {
+        let b = bank % self.samples.len();
+        let mips = &self.mips[b];
+        let (level, stretch) = sample_read::level_for(ratio, mips.len());
+        let buf: &[f32] = if level == 0 { &self.samples[b] } else { &mips[level - 1] };
+        let n = buf.len();
+        let last = n as i64 - 1;
+        if wrap {
+            let p = pos_norm.rem_euclid(1.0) * n as f64;
+            sample_read::read(p, stretch, |i| buf[i.rem_euclid(n as i64) as usize])
+        } else {
+            let p = (pos_norm.clamp(0.0, 1.0) * n as f64).min(last as f64);
+            sample_read::read(p, stretch, |i| buf[i.clamp(0, last) as usize])
+        }
     }
 
     #[inline(always)]
@@ -601,18 +687,139 @@ fn sample_region(params: &OscParams) -> (f64, f64) {
     (start, end)
 }
 
-/// The active loop bounds: the region itself for Scan/One-Shot, the loop markers otherwise.
+/// The active loop: ordered bounds (the region itself for Scan / One-Shot, the second half for Tailed,
+/// else the loop markers, moved with the start marker when Relative and kept at the knobs' length when
+/// Linked) and whether the markers are crossed, which plays the loop the other way.
 #[inline(always)]
-fn loop_bounds(params: &OscParams) -> (f64, f64) {
+fn loop_geom(params: &OscParams) -> (f64, f64, bool) {
     let (start, end) = sample_region(params);
     match params.smp_loop {
-        SampleLoop::Scan | SampleLoop::OneShot => (start, end),
+        SampleLoop::Scan | SampleLoop::OneShot => (start, end, false),
+        SampleLoop::Tailed => (start + 0.5 * (end - start), end, false),
         _ => {
-            let ls = (params.smp_loop_start as f64).clamp(start, end - SAMPLE_MIN_REGION);
-            let le = (params.smp_loop_end as f64).clamp(ls + SAMPLE_MIN_REGION, end);
-            (ls, le)
+            let x = &params.sx;
+            let shift = if x.relative { start } else { 0.0 };
+            let a = params.smp_loop_start as f64 + shift;
+            let b = if x.link {
+                a + x.link_len as f64
+            } else {
+                params.smp_loop_end as f64 + shift
+            };
+            let crossed = b < a;
+            let (lo, hi) = if crossed { (b, a) } else { (a, b) };
+            let ls = lo.clamp(start, end - SAMPLE_MIN_REGION);
+            let le = hi.clamp(ls + SAMPLE_MIN_REGION, end);
+            (ls, le, crossed)
         }
     }
+}
+
+#[inline(always)]
+fn loop_bounds(params: &OscParams) -> (f64, f64) {
+    let (ls, le, _) = loop_geom(params);
+    (ls, le)
+}
+
+/// Loop behaviour after crossed markers and Tailed are resolved.
+#[inline(always)]
+fn loop_kind(params: &OscParams, crossed: bool) -> SampleLoop {
+    match (params.smp_loop, crossed) {
+        (SampleLoop::Forward, true) => SampleLoop::Reverse,
+        (SampleLoop::Reverse, true) => SampleLoop::Forward,
+        (SampleLoop::Tailed, _) => SampleLoop::Forward,
+        (m, _) => m,
+    }
+}
+
+/// Crossfade of a wrapping loop `[ls, le)`: the zone `[le - len, le)` blends into the material before the
+/// loop start (`pre`), or, without room before it, `[ls, ls + len)` blends from the material after the
+/// loop end. Both make the loop's last read flow into its first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Xfade {
+    ls: f64,
+    le: f64,
+    len: f64,
+    pre: bool,
+}
+
+impl Xfade {
+    /// `amount` 0..1 of half the loop; `room_after` is how far the buffer runs past `le` (normalised).
+    fn new(ls: f64, le: f64, amount: f32, room_after: f64) -> Option<Xfade> {
+        let want = amount.clamp(0.0, 1.0) as f64 * 0.5 * (le - ls);
+        if want <= 0.0 {
+            return None;
+        }
+        let (pre, len) = if ls >= want || ls >= room_after {
+            (true, want.min(ls))
+        } else {
+            (false, want.min(room_after))
+        };
+        (len > 1e-9).then_some(Xfade { ls, le, len, pre })
+    }
+
+    /// Inside the fade zone: (gain of the read at `p`, the other position, its gain). `looped`: the
+    /// voice has wrapped (the after-end form only blends then).
+    #[inline(always)]
+    fn blend(&self, p: f64, looped: bool) -> Option<(f32, f64, f32)> {
+        let span = self.le - self.ls;
+        if self.pre {
+            if p >= self.le - self.len && p < self.le {
+                let (go, gi) = sample_play::xfade_gains(((p - (self.le - self.len)) / self.len) as f32);
+                return Some((go, p - span, gi));
+            }
+        } else if looped && p >= self.ls && p < self.ls + self.len {
+            let (go, gi) = sample_play::xfade_gains(((p - self.ls) / self.len) as f32);
+            return Some((gi, p + span, go));
+        }
+        None
+    }
+
+    /// The crossfaded read at `p`.
+    #[inline(always)]
+    fn read(&self, p: f64, looped: bool, read: impl Fn(f64) -> f32) -> f32 {
+        match self.blend(p, looped) {
+            Some((g, at, go)) => read(p) * g + read(at) * go,
+            None => read(p),
+        }
+    }
+}
+
+/// Raised-cosine fade gain for `dist` samples from an edge over `len` samples.
+#[inline(always)]
+fn edge_gain(dist: f64, len: f64) -> f32 {
+    if len <= 0.0 || dist >= len {
+        1.0
+    } else {
+        let x = (dist.max(0.0) / len) as f32;
+        0.5 - 0.5 * (PI * x).cos()
+    }
+}
+
+/// Tempo lock factor: host tempo over the sample's tempo when SYNC is on and the tempo is known.
+#[inline(always)]
+fn tempo_factor(params: &OscParams) -> f32 {
+    if params.smp_tempo_sync && params.smp_bpm > 1.0 {
+        params.host_bpm / params.smp_bpm
+    } else {
+        1.0
+    }
+}
+
+/// Playhead speed of Granular and Spectral (normalised positions per sample, unsigned): SCAN times its
+/// range, tempo lock and key tracking, or the region over its length in beats when Length to BPM is on.
+#[inline(always)]
+fn scan_step(params: &OscParams, freq: f32, buf_len: f64, sample_rate: f32) -> f64 {
+    let x = &params.sx;
+    if x.len_to_bpm {
+        let (start, end) = sample_region(params);
+        let secs = sample_play::div_seconds(x.len_beats, params.host_bpm).max(1e-3);
+        return (end - start) / (secs as f64 * sample_rate as f64);
+    }
+    let mut s = params.scan.abs() * x.scan_mult() * tempo_factor(params);
+    if x.scan_keytrack {
+        s *= freq / midi_to_hz(params.smp_root);
+    }
+    s as f64 / buf_len
 }
 
 const SUPER_SPACING: [f32; 7] = [
@@ -641,7 +848,7 @@ fn uni_offset(mode: u8, u: f32, rand: f32) -> f32 {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct UniVoice {
     u: f32,
     detune: f32,
@@ -651,7 +858,7 @@ struct UniVoice {
     power: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Unison {
     n: usize,
     center: (usize, usize),
@@ -711,25 +918,18 @@ fn spread_amt(base: f32, u: f32, spread: f32) -> f32 {
 }
 
 #[inline(always)]
-fn fm_mult(params: &OscParams, w1: f32, w2: f32, mod_val: f32, depth: f32) -> f32 {
-    let mut fm = 0.0_f32;
-    if params.warp1_mode == WarpMode::FmFromOther {
-        fm += mod_val * w1 * depth;
-    }
-    if params.warp2_mode == WarpMode::FmFromOther {
-        fm += mod_val * w2 * depth;
-    }
-    (1.0 + fm).clamp(0.05, 8.0)
+fn fm_mult(params: &OscParams, w1: f32, w2: f32, xm: [f32; 2], depth: f32) -> f32 {
+    crate::osc_opts::fm_ratio(params, [w1, w2], xm, depth)
 }
 
 #[inline(always)]
-fn pd_offset(params: &OscParams, w1: f32, w2: f32, mod_val: f32) -> f32 {
+fn pd_offset(params: &OscParams, w1: f32, w2: f32, xm: [f32; 2]) -> f32 {
     let mut pd = 0.0;
     if params.warp1_mode == WarpMode::PdFromOther {
-        pd += mod_val * w1;
+        pd += xm[0] * w1;
     }
     if params.warp2_mode == WarpMode::PdFromOther {
-        pd += mod_val * w2;
+        pd += xm[1] * w2;
     }
     pd
 }
@@ -744,24 +944,324 @@ fn sample_speed(params: &OscParams, freq: f32, base_freq: f32, lib: &SampleLibra
         root_hz * freq / base_freq.max(1.0)
     };
     let cycles = lib.cycles_of(params.bank) * root_hz / midi_to_hz(SAMPLE_ROOT_DEFAULT);
-    let mut rate = pitch_hz / (cycles * sample_rate);
-    if params.smp_tempo_sync && params.smp_bpm > 1.0 {
-        rate *= params.host_bpm / params.smp_bpm;
+    pitch_hz / (cycles * sample_rate)
+}
+
+/// One set of warp modes as the wavetable oscillator renders them: filter states and, for the modes
+/// that need it, the decimators back from the oversampled rate.
+#[derive(Clone, Copy)]
+struct WarpPath {
+    modes: (WarpMode, WarpMode),
+    os: bool,
+    primed: bool,
+    /// Each unison voice's warp amounts as this path last played them: a path fading out keeps them.
+    held: [[f32; 2]; MAX_UNISON],
+    filt: [[[f32; 2]; 2]; MAX_UNISON],
+    dec: [Decimator4; 2],
+    /// Each unison voice's table cursor and what it was taken from: retaken only when that changes.
+    cur: [WtViewCursor; MAX_UNISON],
+    cur_key: [(WtViewKey, [u32; 3]); MAX_UNISON],
+}
+
+impl WarpPath {
+    fn new(modes: (WarpMode, WarpMode)) -> Self {
+        Self {
+            modes,
+            os: modes.0.needs_oversampling() || modes.1.needs_oversampling(),
+            primed: false,
+            held: [[0.0; 2]; MAX_UNISON],
+            filt: [[[0.0; 2]; 2]; MAX_UNISON],
+            dec: [Decimator4::NEW; 2],
+            cur: [WtViewCursor::SILENT; MAX_UNISON],
+            cur_key: [((usize::MAX, 0, 0, 0), [0; 3]); MAX_UNISON],
+        }
     }
-    rate
+}
+
+/// What every warp path of a wavetable oscillator shares for one sample.
+struct WarpRun<'a, 'b> {
+    bank: &'a WtView<'b>,
+    view: WtViewKey,
+    smooth: f32,
+    xm: [f32; 2],
+    var: f32,
+    sample_rate: f32,
+}
+
+impl WarpPath {
+    /// Sum of `taps` through this path's warps, at four times the rate with the steps corrected and
+    /// decimated back when the modes need it, in time with the plain rate. A path `fading` out
+    /// plays on with the warp amounts it had.
+    #[inline(always)]
+    fn render(&mut self, taps: &[VoiceTap], r: &WarpRun, fading: bool) -> (f32, f32) {
+        if !fading {
+            for (h, t) in self.held.iter_mut().zip(taps) {
+                *h = [t.w1, t.w2];
+            }
+        }
+        if self.os && !self.primed {
+            self.primed = true;
+            for k in (1..=WARP_PRIME).rev() {
+                self.run(taps, r, k as f32);
+            }
+        }
+        self.run(taps, r, 0.0)
+    }
+
+    /// `run` with both warps Off: the table at each tap's phase, nothing in between.
+    #[inline(always)]
+    fn run_plain(&mut self, taps: &[VoiceTap], r: &WarpRun) -> (f32, f32) {
+        let (mut l, mut rr) = (0.0_f32, 0.0_f32);
+        for (v, t) in taps.iter().enumerate() {
+            let read_inc = t.inc.abs();
+            let key = (r.view, [t.wt.to_bits(), read_inc.to_bits(), r.smooth.to_bits()]);
+            if self.cur_key[v] != key {
+                self.cur_key[v] = key;
+                self.cur[v] = r.bank.cursor_smooth(t.wt, read_inc, r.smooth);
+            }
+            let s = r.bank.read(&self.cur[v], t.p);
+            l += s * t.gain_l;
+            rr += s * t.gain_r;
+        }
+        (l, rr)
+    }
+
+    /// One output sample with the phases `back` samples behind the taps.
+    #[inline(always)]
+    fn run(&mut self, taps: &[VoiceTap], r: &WarpRun, back: f32) -> (f32, f32) {
+        let (m1, m2) = self.modes;
+        if m1 == WarpMode::Off && m2 == WarpMode::Off {
+            return self.run_plain(taps, r);
+        }
+        let subs = if self.os { WARP_OS } else { 1 };
+        let run_rate = r.sample_rate * subs as f32;
+        let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
+        let mut acc = [[0.0_f32; 2]; WARP_OS];
+        for (v, ((t, f), &[w1, w2])) in taps.iter().zip(self.filt.iter_mut()).zip(&self.held).enumerate() {
+            let ws = WarpSet {
+                m1,
+                a1: w1,
+                m2,
+                a2: w2,
+                xm: r.xm,
+                var: r.var,
+                odd_even,
+            };
+            let rate = warp_read_rate(m1, w1) * warp_read_rate(m2, w2);
+            let read_inc = t.inc.abs() * rate / subs as f32;
+            let key = (r.view, [t.wt.to_bits(), read_inc.to_bits(), r.smooth.to_bits()]);
+            if self.cur_key[v] != key {
+                self.cur_key[v] = key;
+                self.cur[v] = r.bank.cursor_smooth(t.wt, read_inc, r.smooth);
+            }
+            let cur = &self.cur[v];
+            let dt = t.inc / subs as f32;
+            let blep = self.os && dt > 0.0 && dt < 0.25;
+            let flip = if blep { ws.flip_edge() } else { None };
+            let corners = if blep { ws.corners() } else { Corners::default() };
+            let p0 = if self.os {
+                (t.p + t.inc * (WARP_LEAD - back)).rem_euclid(1.0)
+            } else {
+                t.p
+            };
+            for (j, out) in acc.iter_mut().enumerate().take(subs) {
+                let ph = if j == 0 {
+                    p0
+                } else {
+                    (p0 + dt * j as f32).rem_euclid(1.0)
+                };
+                let mut s = ws.read(r.bank, cur, ph);
+                if blep {
+                    s += ws.blep(r.bank, cur, ph, 0.0, dt);
+                    if let Some(e) = flip {
+                        s += ws.blep(r.bank, cur, ph, e, dt);
+                    }
+                    for &e in &corners.at[..corners.n] {
+                        s += ws.blamp(r.bank, cur, ph, e, dt);
+                    }
+                }
+                s = apply_amp_warp(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
+                s = apply_amp_warp(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                out[0] += s * t.gain_l;
+                out[1] += s * t.gain_r;
+            }
+        }
+        if self.os {
+            (
+                self.dec[0].process(acc.map(|a| a[0])),
+                self.dec[1].process(acc.map(|a| a[1])),
+            )
+        } else {
+            (acc[0][0], acc[0][1])
+        }
+    }
+}
+
+/// What a wavetable unison voice reads this sample, whatever warp path renders it.
+#[derive(Clone, Copy, Default)]
+struct VoiceTap {
+    p: f32,
+    inc: f32,
+    freq: f32,
+    wt: f32,
+    w1: f32,
+    w2: f32,
+    gain_l: f32,
+    gain_r: f32,
+}
+
+/// Both warp slots of one unison voice, as one function of the oscillator phase.
+#[derive(Clone, Copy)]
+struct WarpSet {
+    m1: WarpMode,
+    a1: f32,
+    m2: WarpMode,
+    a2: f32,
+    xm: [f32; 2],
+    var: f32,
+    odd_even: bool,
+}
+
+impl WarpSet {
+    /// The table through both phase warps, Odd/Even, the flips and the sync window, at phase `p`.
+    #[inline(always)]
+    fn read(&self, bank: &WtView, cur: &WtViewCursor, p: f32) -> f32 {
+        self.read_with(p, |q| bank.read(cur, q))
+    }
+
+    /// `read` from any table: `table` gives the unwarped table at a phase.
+    #[inline(always)]
+    fn read_with(&self, p: f32, table: impl Fn(f32) -> f32) -> f32 {
+        let p1 = apply_phase_warp(p, self.m1, self.a1, self.xm[0]);
+        let p2 = apply_phase_warp(p1, self.m2, self.a2, self.xm[1]);
+        let mut s = table(p2);
+        if self.odd_even {
+            let opp = table((p2 + 0.5).fract());
+            s = apply_odd_even_slots(s, opp, self.m1, self.a1, self.m2, self.a2);
+        }
+        s * slot_gain(p, self.m1, self.a1, self.var) * slot_gain(p1, self.m2, self.a2, self.var)
+    }
+
+    /// Where in the oscillator cycle Flip steps, when that is known without inverting a phase warp.
+    #[inline(always)]
+    fn flip_edge(&self) -> Option<f32> {
+        if self.m1 == WarpMode::Flip && self.a1 > 1e-5 && self.a1 < 1.0 {
+            Some(self.a1)
+        } else if self.m2 == WarpMode::Flip && self.a2 > 1e-5 && self.a2 < 1.0 && !self.m1.moves_phase() {
+            Some(self.a2)
+        } else {
+            None
+        }
+    }
+
+    /// Where in the oscillator cycle the warped read changes slope, the cycle start included, when
+    /// that is known without inverting a phase warp.
+    #[inline(always)]
+    fn corners(&self) -> Corners {
+        let mut c = Corners::default();
+        c.push(0.0);
+        let (mode, amt) = if self.m1.moves_phase() || self.m2 == WarpMode::Off {
+            (self.m1, self.a1)
+        } else {
+            (self.m2, self.a2)
+        };
+        match mode {
+            WarpMode::AsymPlus if amt > 1e-5 => c.push(0.5 + amt * 0.42),
+            WarpMode::AsymMinus if amt > 1e-5 => c.push(0.5 - amt * 0.42),
+            WarpMode::AsymPlusMinus => c.push(0.5 + (amt * 2.0 - 1.0) * 0.42),
+            WarpMode::Mirror => {
+                let shift = mirror_shift(amt);
+                c.push(0.5 * shift);
+                c.push(0.5);
+                c.push(1.0 - 0.5 * shift);
+            }
+            WarpMode::Pwm if amt > 1e-5 => {
+                let w = pwm_width(amt);
+                c.push(w * (1.0 - (0.5 * (1.0 - w)).min(1.0 / 32.0)));
+            }
+            _ => {}
+        }
+        c
+    }
+
+    /// PolyBLAMP correction at phase `p` (step `dt` per sample) for the change of slope at `edge`.
+    #[inline(always)]
+    fn blamp(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
+        let d = (p - edge).rem_euclid(1.0);
+        let x = if d < dt {
+            d / dt
+        } else if d > 1.0 - dt {
+            (1.0 - d) / dt
+        } else {
+            return 0.0;
+        };
+        const H: f32 = 1e-3;
+        let at = |q: f32| self.read(bank, cur, q.rem_euclid(1.0));
+        let after = (at(edge + H) - at(edge)) / H;
+        let before = (at(edge - 1e-5) - at(edge - 1e-5 - H)) / H;
+        let r = 1.0 - x;
+        (after - before) * dt * r * r * r / 6.0
+    }
+
+    /// PolyBLEP correction at phase `p` (step `dt` per sample) for the step the warped cycle makes at `edge`.
+    #[inline(always)]
+    fn blep(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
+        let d = (p - edge).rem_euclid(1.0);
+        let pb = if d < dt {
+            let x = d / dt;
+            2.0 * x - x * x - 1.0
+        } else if d > 1.0 - dt {
+            let x = (d - 1.0) / dt;
+            x * x + 2.0 * x + 1.0
+        } else {
+            return 0.0;
+        };
+        let jump = self.read(bank, cur, edge) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
+        0.5 * jump * pb
+    }
+}
+
+/// Up to four slope corners of a warped cycle.
+#[derive(Clone, Copy, Default)]
+struct Corners {
+    at: [f32; 4],
+    n: usize,
+}
+
+impl Corners {
+    #[inline(always)]
+    fn push(&mut self, e: f32) {
+        if self.n < self.at.len() {
+            self.at[self.n] = e;
+            self.n += 1;
+        }
+    }
 }
 
 #[derive(Clone)]
 pub struct OscState {
+    pan: PanGains,
     phases: [f32; MAX_UNISON],
     uni_rand: [f32; MAX_UNISON],
+    uni_key: [u32; 8],
+    uni_gen: u32,
+    uni: Unison,
+    uni_v: [UniVoice; MAX_UNISON],
     sample_pos: [f32; MAX_UNISON],
     region_pos: [f64; MAX_UNISON],
     region_dir: [f64; MAX_UNISON],
     region_done: [bool; MAX_UNISON],
+    /// The voice has wrapped in its loop at least once.
+    looped: [bool; MAX_UNISON],
+    /// Play direction the knobs set (REVERSE xor a negative SCAN); a change turns every voice around.
+    dir_sign: f64,
+    /// Samples since note-on (for the edge fade).
+    age: u32,
     warp_filt: [[[f32; 2]; 2]; MAX_UNISON],
     grains: [Grain; MAX_GRAINS],
     grain_timer: f32,
+    /// Samples until each unison voice's spawn of the current period (spawn patterns); negative: none due.
+    grain_pending: [f32; MAX_UNISON],
     spec_tab: [[[f32; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
     spec_tick: u32,
     spec_fresh: bool,
@@ -787,24 +1287,25 @@ pub struct OscState {
     pub ms: MsVoice,
     /// Right-channel warp filter state for stereo zones.
     ms_filt_r: [[[f32; 2]; 2]; MAX_UNISON],
+    /// Wavetable warp paths: `path` renders the current modes, the other fades out over `xfade`.
+    paths: [WarpPath; 2],
+    path: usize,
+    xfade: f32,
+    /// Output gain ramping with the oscillator's on switch.
+    on_gain: f32,
+    /// Tests: render every warp at the plain rate, without band-limiting.
+    #[cfg(test)]
+    plain_warps: bool,
 }
 
 /// The knobs a note's start placement depends on.
 type PlaceKey = (f32, f32, f32, f32, bool);
 
-/// Which of OSC A / B / C a partner reads through an FM / PD / AM / RM warp: B reads A, A and C read B.
+/// Which of OSC A / B / C a cross-mod warp reads (by default B reads A, A and C read B; see `osc_opts`).
 /// A modulator still has to be switched on; its LEVEL, PAN and route do not matter.
 pub fn cross_mod_taps(p: &[OscParams; 3]) -> [bool; 3] {
-    let reads = |o: &OscParams| {
-        o.enabled
-            && [o.warp1_mode, o.warp2_mode].iter().any(|m| {
-                matches!(
-                    m,
-                    WarpMode::FmFromOther | WarpMode::PdFromOther | WarpMode::AmFromOther | WarpMode::RmFromOther
-                )
-            })
-    };
-    [reads(&p[1]), reads(&p[0]) || reads(&p[2]), false]
+    let bits = crate::osc_opts::xmod_taps(p);
+    core::array::from_fn(|o| bits & (1 << o) != 0)
 }
 
 fn place_key(params: &OscParams) -> PlaceKey {
@@ -820,15 +1321,24 @@ fn place_key(params: &OscParams) -> PlaceKey {
 impl OscState {
     pub fn new() -> Self {
         Self {
+            pan: PanGains::default(),
             phases: [0.0; MAX_UNISON],
             uni_rand: [0.0; MAX_UNISON],
+            uni_key: [u32::MAX; 8],
+            uni_gen: 0,
+            uni: Unison::default(),
+            uni_v: [UniVoice::default(); MAX_UNISON],
             sample_pos: [0.0; MAX_UNISON],
             region_pos: [0.0; MAX_UNISON],
             region_dir: [1.0; MAX_UNISON],
             region_done: [false; MAX_UNISON],
+            looped: [false; MAX_UNISON],
+            dir_sign: 1.0,
+            age: 0,
             warp_filt: [[[0.0; 2]; 2]; MAX_UNISON],
             grains: [Grain::default(); MAX_GRAINS],
             grain_timer: 0.0,
+            grain_pending: [-1.0; MAX_UNISON],
             spec_tab: [[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
             spec_tick: 0,
             spec_fresh: true,
@@ -845,7 +1355,18 @@ impl OscState {
             ms_slot: 0,
             ms: MsVoice::default(),
             ms_filt_r: [[[0.0; 2]; 2]; MAX_UNISON],
+            paths: [WarpPath::new((WarpMode::Off, WarpMode::Off)); 2],
+            path: 0,
+            xfade: 0.0,
+            on_gain: 1.0,
+            #[cfg(test)]
+            plain_warps: false,
         }
+    }
+
+    /// Still sounding while its oscillator is switched off: the switch ramp is under way.
+    pub fn fading_out(&self) -> bool {
+        self.on_gain > 0.0
     }
 
     /// `keep_phase`: the voice was still sounding, so the wavetable phase carries on.
@@ -857,12 +1378,17 @@ impl OscState {
             }
             self.phase_ref = (params.phase, params.phase_rand);
             self.wt_smooth = f32::NAN;
+            self.paths[0] = self.warp_path((params.warp1_mode, params.warp2_mode));
+            self.path = 0;
+            self.xfade = 0.0;
+            self.on_gain = if params.enabled { 1.0 } else { 0.0 };
         }
         let n = params.unison.clamp(1, MAX_UNISON);
         if params.uni_mode == 4 {
             for r in self.uni_rand.iter_mut().take(n) {
                 *r = rng.next_bipolar();
             }
+            self.uni_gen = self.uni_gen.wrapping_add(1);
         }
         self.place(params, rng);
         self.placed = place_key(params);
@@ -871,6 +1397,8 @@ impl OscState {
         self.warp_filt = [[[0.0; 2]; 2]; MAX_UNISON];
         self.ms_filt_r = [[[0.0; 2]; 2]; MAX_UNISON];
         self.grain_timer = 0.0;
+        self.grain_pending = [-1.0; MAX_UNISON];
+        self.age = 0;
         self.spec_tick = 0;
         self.spec_fresh = true;
         for g in &mut self.grains {
@@ -878,11 +1406,45 @@ impl OscState {
         }
     }
 
+    /// Running phase of each unison voice.
+    pub fn phases(&self) -> [f32; MAX_UNISON] {
+        self.phases
+    }
+
+    /// Phase memory: starts the note's unison voices at `phases` instead of PHASE and RAND.
+    pub fn set_phases(&mut self, phases: [f32; MAX_UNISON]) {
+        self.phases = phases;
+    }
+
     /// Where each unison voice starts in the sample region.
+    /// Unison layout (detune ratios, pans, gains) rebuilt only when a setting it depends on changes.
+    #[inline(always)]
+    fn unison(&mut self, params: &OscParams) -> Unison {
+        let key = [
+            params.unison as u32,
+            params.uni_mode as u32 | (params.stack as u32) << 8,
+            params.detune.to_bits(),
+            params.blend.to_bits(),
+            params.spread.to_bits(),
+            params.uni_range.to_bits(),
+            self.uni_gen,
+            0,
+        ];
+        if key != self.uni_key {
+            self.uni_key = key;
+            self.uni = Unison::new(params);
+            for v in 0..self.uni.n {
+                self.uni_v[v] = self.uni.voice(params, v, self.uni_rand[v]);
+            }
+        }
+        self.uni
+    }
+
     fn place(&mut self, params: &OscParams, rng: &mut Rng) {
         let n = params.unison.clamp(1, MAX_UNISON);
         let (start, end) = sample_region(params);
         let rev = params.smp_reverse ^ (params.scan < 0.0);
+        self.dir_sign = if rev { -1.0 } else { 1.0 };
         for v in 0..MAX_UNISON {
             let mut off = 0.0_f32;
             if n > 1 && v < n {
@@ -896,6 +1458,7 @@ impl OscState {
             self.region_dir[v] = if rev { -1.0 } else { 1.0 };
             self.region_pos[v] = if rev { end - span } else { start + span };
             self.region_done[v] = false;
+            self.looped[v] = false;
             self.sample_pos[v] = params.wt_pos * 0.5 + off;
         }
     }
@@ -922,10 +1485,22 @@ impl OscState {
                 self.placed = key;
             }
         }
+        // REVERSE and the sign of SCAN act live: the playhead turns around where it is
+        let sign = if params.smp_reverse ^ (params.scan < 0.0) {
+            -1.0
+        } else {
+            1.0
+        };
+        if sign != self.dir_sign {
+            self.dir_sign = sign;
+            for d in &mut self.region_dir {
+                *d = -*d;
+            }
+        }
     }
 
     /// Process one stereo sample for this oscillator.
-    /// `mod_osc_val` is the partner oscillator's `last_mono` (for FM / PD / AM / RM warps).
+    /// `mod_osc_val` is what both warp slots' FM / PD / AM / RM read (see `process_sample_x`).
     #[allow(clippy::too_many_arguments)]
     pub fn process_sample(
         &mut self,
@@ -942,12 +1517,51 @@ impl OscState {
         sample_rate: f32,
         rng: &mut Rng,
     ) -> (f32, f32) {
-        if !params.enabled {
-            self.last_mono = 0.0;
-            self.key = (0.0, 0.0);
-            return (0.0, 0.0);
+        self.process_sample_x(
+            params,
+            base_freq,
+            pitch_mod_st,
+            wt_pos_mod,
+            warp1_mod,
+            warp2_mod,
+            level_mod,
+            [mod_osc_val; 2],
+            wt_lib,
+            sample_lib,
+            sample_rate,
+            rng,
+        )
+    }
+
+    /// As `process_sample`, with what WARP 1 and WARP 2 each read from their cross-mod source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_sample_x(
+        &mut self,
+        params: &OscParams,
+        base_freq: f32,
+        pitch_mod_st: f32,
+        wt_pos_mod: f32,
+        warp1_mod: f32,
+        warp2_mod: f32,
+        level_mod: f32,
+        xm: [f32; 2],
+        wt_lib: &WavetableLibrary,
+        sample_lib: &SampleLibrary,
+        sample_rate: f32,
+        rng: &mut Rng,
+    ) -> (f32, f32) {
+        if params.enabled {
+            self.on_gain = (self.on_gain + 1.0 / (OSC_SWITCH_S * sample_rate).max(1.0)).min(1.0);
+        } else {
+            self.on_gain = (self.on_gain - 1.0 / (OSC_SWITCH_S * sample_rate).max(1.0)).max(0.0);
+            if self.on_gain <= 0.0 {
+                self.last_mono = 0.0;
+                self.key = (0.0, 0.0);
+                return (0.0, 0.0);
+            }
         }
         self.follow_knobs(params, rng);
+        self.age = self.age.saturating_add(1);
         let level = (params.level + level_mod).clamp(0.0, 1.25);
         // A level held at zero by modulation keeps the phase running, so audio-rate level modulation stays AM
         if level <= 1e-5 && level_mod == 0.0 && params.route != OscRoute::None && !self.key_tap && !self.mod_tap {
@@ -956,42 +1570,23 @@ impl OscState {
         }
 
         let total_st = (params.octave * 12 + params.semitone) as f32 + params.fine_cents * 0.01 + pitch_mod_st;
-        let freq = (base_freq * semitones_to_ratio(total_st)).clamp(12.0, sample_rate * 0.45);
+        let freq = (base_freq * semitones_to_ratio(total_st)).clamp(params.opts.min_hz(), sample_rate * 0.45);
         let wt_pos = (params.wt_pos + wt_pos_mod).clamp(0.0, 1.0);
         let w1 = (params.warp1_amt + warp1_mod).clamp(0.0, 1.0);
         let w2 = (params.warp2_amt + warp2_mod).clamp(0.0, 1.0);
 
         let (mut out_l, mut out_r) = match params.mode {
-            OscMode::Wavetable => {
-                self.process_wavetable(params, freq, wt_pos, w1, w2, mod_osc_val, wt_lib, sample_rate)
+            OscMode::Wavetable => self.process_wavetable(params, freq, wt_pos, w1, w2, xm, wt_lib, sample_rate),
+            OscMode::Sample => {
+                self.process_sample_mode(params, freq, base_freq, wt_pos, w1, w2, xm, sample_lib, sample_rate)
             }
-            OscMode::Sample => self.process_sample_mode(
-                params,
-                freq,
-                base_freq,
-                wt_pos,
-                w1,
-                w2,
-                mod_osc_val,
-                sample_lib,
-                sample_rate,
-            ),
             OscMode::Multisample if sample_lib.multi.get(self.ms_slot as usize).is_some() => {
                 let slot = self.ms_slot as usize;
                 let gen = sample_lib.multi.generation(slot);
                 match sample_lib.multi.get(slot) {
-                    Some(inst) => self.process_multisample(
-                        params,
-                        freq,
-                        base_freq,
-                        w1,
-                        w2,
-                        mod_osc_val,
-                        inst,
-                        gen,
-                        sample_rate,
-                        rng,
-                    ),
+                    Some(inst) => {
+                        self.process_multisample(params, freq, base_freq, w1, w2, xm, inst, gen, sample_rate, rng)
+                    }
                     None => (0.0, 0.0),
                 }
             }
@@ -1007,17 +1602,7 @@ impl OscState {
                 };
                 let mut zoned = *params;
                 zoned.bank = zone;
-                self.process_sample_mode(
-                    &zoned,
-                    freq,
-                    base_freq,
-                    wt_pos,
-                    w1,
-                    w2,
-                    mod_osc_val,
-                    sample_lib,
-                    sample_rate,
-                )
+                self.process_sample_mode(&zoned, freq, base_freq, wt_pos, w1, w2, xm, sample_lib, sample_rate)
             }
             OscMode::Granular => self.process_granular(
                 params,
@@ -1026,20 +1611,22 @@ impl OscState {
                 wt_pos,
                 w1,
                 w2,
-                mod_osc_val,
+                xm,
                 sample_lib,
                 sample_rate,
                 rng,
             ),
-            OscMode::Spectral => {
-                self.process_spectral(params, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
-            }
+            OscMode::Spectral => self.process_spectral(params, freq, wt_pos, w1, w2, xm, sample_lib, sample_rate),
         };
+
+        out_l *= self.on_gain;
+        out_r *= self.on_gain;
 
         // Constant-power pan
         let pan_angle = (params.pan.clamp(-1.0, 1.0) * 0.5 + 0.5) * (PI * 0.5);
-        let pan_l = pan_angle.cos() * std::f32::consts::SQRT_2;
-        let pan_r = pan_angle.sin() * std::f32::consts::SQRT_2;
+        let (c, s) = self.pan.at(pan_angle);
+        let pan_l = c * std::f32::consts::SQRT_2;
+        let pan_r = s * std::f32::consts::SQRT_2;
 
         self.last_mono = 0.5 * (out_l + out_r);
         if self.key_tap {
@@ -1060,11 +1647,10 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         wt_lib: &WavetableLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        let bank = wt_lib.view(params.bank);
         let goal = if params.wt_smooth { 1.0 } else { 0.0 };
         let step = 1.0 / (WT_SMOOTH_S * sample_rate).max(1.0);
         self.wt_smooth = if self.wt_smooth.is_nan() {
@@ -1075,64 +1661,73 @@ impl OscState {
             (self.wt_smooth - step).max(goal)
         };
         let smooth = self.wt_smooth;
-        let uni = Unison::new(params);
+        let uni = self.unison(params);
         // True FM modulates instantaneous frequency before phase integration
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
-        let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
+        let fm = fm_mult(params, w1, w2, xm, 3.5);
 
-        let mut sum_l = 0.0_f32;
-        let mut sum_r = 0.0_f32;
+        let mut taps = [VoiceTap::default(); MAX_UNISON];
         let mut norm = 0.0_f32;
-        for v in 0..uni.n {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+        for (v, tap) in taps.iter_mut().enumerate().take(uni.n) {
+            let uv = self.uni_v[v];
             let mut voice_freq = freq * uv.detune * fm;
             if params.stack != 0 {
                 voice_freq = (voice_freq * uv.stack).min(sample_rate * 0.45);
             }
             let inc = voice_freq / sample_rate;
             let raw_p = self.phases[v];
-            self.phases[v] = (raw_p + inc).rem_euclid(1.0);
-
-            let wv = spread_amt(wt_pos, uv.u, params.uni_wt);
-            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
-            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
-
-            let read_inc = inc * warp_read_rate(params.warp1_mode, w1v) * warp_read_rate(params.warp2_mode, w2v);
-            let cur = bank.cursor_smooth(wv, read_inc, smooth);
-            let mut s = bank.read(&cur, p2);
-            if odd_even {
-                let opp = bank.read(&cur, (p2 + 0.5).fract());
-                s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
-            }
-            let f = &mut self.warp_filt[v];
-            s = apply_amp_warp(
-                s,
-                params.warp1_mode,
-                w1v,
-                mod_osc_val,
-                &mut f[0],
-                voice_freq,
-                sample_rate,
-            );
-            s = apply_amp_warp(
-                s,
-                params.warp2_mode,
-                w2v,
-                mod_osc_val,
-                &mut f[1],
-                voice_freq,
-                sample_rate,
-            );
-
-            sum_l += s * uv.gain_l;
-            sum_r += s * uv.gain_r;
+            let next = raw_p + inc;
+            self.phases[v] = next - next.floor();
+            *tap = VoiceTap {
+                p: raw_p,
+                inc,
+                freq: voice_freq.abs(),
+                wt: spread_amt(wt_pos, uv.u, params.uni_wt),
+                w1: spread_amt(w1, uv.u, params.uni_warp1),
+                w2: spread_amt(w2, uv.u, params.uni_warp2),
+                gain_l: uv.gain_l,
+                gain_r: uv.gain_r,
+            };
             norm += uv.power;
+        }
+        let taps = &taps[..uni.n];
+
+        let modes = (params.warp1_mode, params.warp2_mode);
+        let fade_step = 1.0 / (WARP_XFADE_S * sample_rate).max(1.0);
+        if modes != self.paths[self.path].modes {
+            self.path ^= 1;
+            self.paths[self.path] = self.warp_path(modes);
+            self.xfade = 1.0;
+        }
+        let bank = wt_lib.view(params.bank);
+        let r = WarpRun {
+            bank: &bank,
+            view: bank.key(),
+            smooth,
+            xm,
+            var: params.sync_var,
+            sample_rate,
+        };
+        let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r, false);
+        if self.xfade > 0.0 {
+            let (old_l, old_r) = self.paths[self.path ^ 1].render(taps, &r, true);
+            let x = self.xfade.min(1.0);
+            sum_l += (old_l - sum_l) * x;
+            sum_r += (old_r - sum_r) * x;
+            self.xfade = (self.xfade - fade_step).max(0.0);
         }
 
         let inv = 1.0 / norm.sqrt().max(1.0);
         (sum_l * inv * 1.414, sum_r * inv * 1.414)
+    }
+
+    fn warp_path(&self, modes: (WarpMode, WarpMode)) -> WarpPath {
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut p = WarpPath::new(modes);
+        #[cfg(test)]
+        {
+            p.os &= !self.plain_warps;
+        }
+        p
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1144,27 +1739,36 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        let rate = sample_speed(params, freq, base_freq, sample_lib, sample_rate)
-            * params.scan.abs()
-            * fm_mult(params, w1, w2, mod_osc_val, 2.0);
-        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / sample_lib.len_of(params.bank) as f64;
+        let len = sample_lib.len_of(params.bank) as f32;
+        let speed = if params.sx.len_to_bpm {
+            // the region plays in the chosen division at the host tempo, whatever the key
+            scan_step(params, freq, len as f64, sample_rate) as f32
+        } else {
+            sample_speed(params, freq, base_freq, sample_lib, sample_rate)
+                * params.scan.abs()
+                * params.sx.scan_mult()
+                * tempo_factor(params)
+        };
+        let rate = speed * fm_mult(params, w1, w2, xm, 2.0).abs();
+        let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / len as f64;
         let legacy = params.smp_loop == SampleLoop::Scan && !params.smp_reverse && params.scan >= 0.0;
-        let uni = Unison::new(params);
+        let xfade = if legacy { None } else { self.xfade_of(params) };
+        let uni = self.unison(params);
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         let mut norm = 0.0_f32;
         for v in 0..uni.n {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let uv = self.uni_v[v];
             let vrate = rate * uv.detune * uv.stack;
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
             let (pos, lo, hi) = if legacy {
                 // Loop start controlled by wt_pos
-                let loop_start = wt_pos * 0.65;
+                let loop_start = wt_pos * SCAN_LOOP_START_SPAN;
                 let loop_len = (1.0 - loop_start).max(0.15);
                 let mut sp = self.sample_pos[v] + vrate;
                 if sp >= 1.0 || sp < loop_start {
@@ -1183,31 +1787,42 @@ impl OscState {
                 }
                 (pos, lo, hi)
             };
+            let ratio = vrate * len;
+            let looped = self.looped[v];
             let read = |pos: f64| {
                 if legacy {
-                    sample_lib.read_interp(params.bank, pos as f32)
+                    sample_lib.read_bl(params.bank, pos as f32 as f64, ratio, true)
                 } else {
-                    sample_lib.read_region(params.bank, pos)
+                    let raw = |p: f64| sample_lib.read_bl(params.bank, p, ratio, false);
+                    match &xfade {
+                        Some(x) => x.read(pos, looped, raw),
+                        None => raw(pos),
+                    }
                 }
             };
             let mut s = match pos {
                 Some(pos) => {
-                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, mod_osc_val);
-                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, mod_osc_val);
+                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
+                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
                     let dry = read(rp + pd);
-                    if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
+                    let s = if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
                         let opp = read(opposite_pos(rp, lo, hi) + pd);
                         apply_odd_even_slots(dry, opp, params.warp1_mode, w1v, params.warp2_mode, w2v)
                     } else {
                         dry
+                    };
+                    if legacy {
+                        s
+                    } else {
+                        s * self.edge_fade(params, v, pos, vrate as f64, sample_rate)
                     }
                 }
                 None => 0.0,
             };
             let vf = freq * uv.detune * uv.stack;
             let f = &mut self.warp_filt[v];
-            s = apply_amp_warp(s, params.warp1_mode, w1v, mod_osc_val, &mut f[0], vf, sample_rate);
-            s = apply_amp_warp(s, params.warp2_mode, w2v, mod_osc_val, &mut f[1], vf, sample_rate);
+            s = apply_amp_warp(s, params.warp1_mode, w1v, xm[0], &mut f[0], vf, sample_rate);
+            s = apply_amp_warp(s, params.warp2_mode, w2v, xm[1], &mut f[1], vf, sample_rate);
             sum_l += s * uv.gain_l;
             sum_r += s * uv.gain_r;
             norm += uv.power;
@@ -1225,9 +1840,10 @@ impl OscState {
         let ms = &params.ms;
         let key = if params.smp_keytrack { self.ms.key } else { 60 };
         let mut picked = [0u16; MAX_LAYERS];
-        let found = inst.pick(
+        let found = inst.pick_note(
             multisample::lookup_key(key, ms.timbre),
             multisample::midi_vel(self.ms.vel),
+            rng.next_f32(),
             &mut picked,
         );
         let n_uni = params.unison.clamp(1, MAX_UNISON);
@@ -1247,6 +1863,7 @@ impl OscState {
             let layer = &mut self.ms.layers[self.ms.n];
             layer.zone = zi;
             layer.env = ms.envelope(&z.eg, params.host_bpm);
+            layer.vel_gain = ms.zone_vel_gain(z, self.ms.vel);
             layer.eg.start();
             for v in 0..MAX_UNISON {
                 let r = if v < n_uni && ms.rand > 0.0 {
@@ -1262,7 +1879,7 @@ impl OscState {
     }
 
     /// Multisample mode with a loaded instrument: every zone the note picked, each unison voice reading
-    /// it at the zone's pitch (root key, transpose, tune) with linear interpolation like Sample mode,
+    /// it at the zone's pitch (root key, transpose, tune) with the band-limited read of Sample mode,
     /// looping per the zone's loop mode, shaped by the zone's envelope (or the override knobs).
     #[allow(clippy::too_many_arguments)]
     fn process_multisample(
@@ -1272,7 +1889,7 @@ impl OscState {
         base_freq: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         inst: &Instrument,
         gen: u32,
         sample_rate: f32,
@@ -1304,14 +1921,14 @@ impl OscState {
         } else {
             midi_to_hz(60.0) * freq / base_freq.max(1.0)
         };
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 2.0);
+        let fm = fm_mult(params, w1, w2, xm, 2.0).abs();
         // Per layer: envelope times gain, zone pan, read step and bounds
         let mut amp = [(0.0_f32, 0.0_f32); MAX_LAYERS];
         let mut step = [0.0_f64; MAX_LAYERS];
         for (li, l) in self.ms.layers[..n].iter_mut().enumerate() {
             let z = &inst.zones[l.zone as usize];
             let smp = &inst.samples[z.sample as usize];
-            let g = l.eg.next(&l.env, dt) * z.gain * self.ms.vel_gain;
+            let g = l.eg.next(&l.env, dt) * z.gain * l.vel_gain;
             if l.eg.done() {
                 l.done = [true; MAX_UNISON];
             }
@@ -1326,12 +1943,12 @@ impl OscState {
             };
             step[li] = (pitch_hz / midi_to_hz(z.root_pitch()) * smp.rate * dt * fm) as f64;
         }
-        let uni = Unison::new(params);
+        let uni = self.unison(params);
         let (mut sum_l, mut sum_r, mut norm) = (0.0_f32, 0.0_f32, 0.0_f32);
         let mut sounding = false;
         let released = self.ms.released;
         for v in 0..uni.n {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let uv = self.uni_v[v];
             norm += uv.power;
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
@@ -1353,17 +1970,20 @@ impl OscState {
                 });
                 let (lo, hi) = looping.map_or((start as f64, end as f64), |(a, b)| (a as f64, b as f64));
                 let pos = layer.pos[v];
-                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, mod_osc_val);
-                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, mod_osc_val);
+                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
+                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
                 let rp = rp.clamp(start as f64, (end - 1) as f64);
-                let i0 = rp as usize;
-                let frac = (rp - i0 as f64) as f32;
-                let i1 = match looping {
-                    Some((ls, le)) if i0 + 1 >= le => ls,
-                    _ => (i0 + 1).min(end - 1),
-                };
-                l += smp.lerp(i0, i1, frac, 0) * amp[li].0;
-                r += smp.lerp(i0, i1, frac, 1) * amp[li].1;
+                let last = (end - 1) as i64;
+                // Past the zone's end a loop reaching it continues from its start; otherwise the frames read on
+                let wrap = looping
+                    .filter(|&(_, le)| le >= end)
+                    .map(|(ls, le)| (ls as i64, (le - ls) as i64));
+                let (sl, sr) = smp.read(rp, (step[li] * vstep) as f32, |i| match wrap {
+                    Some((ls, n)) if i > last => (ls + (i - last - 1) % n) as usize,
+                    _ => i.clamp(0, last) as usize,
+                });
+                l += sl * amp[li].0;
+                r += sr * amp[li].1;
                 if v == 0 && li == 0 {
                     self.playhead = (pos / smp.frames.max(1) as f64) as f32;
                 }
@@ -1380,11 +2000,11 @@ impl OscState {
             }
             let vf = freq * uv.detune * uv.stack;
             let fl = &mut self.warp_filt[v];
-            l = apply_amp_warp(l, params.warp1_mode, w1v, mod_osc_val, &mut fl[0], vf, sample_rate);
-            l = apply_amp_warp(l, params.warp2_mode, w2v, mod_osc_val, &mut fl[1], vf, sample_rate);
+            l = apply_amp_warp(l, params.warp1_mode, w1v, xm[0], &mut fl[0], vf, sample_rate);
+            l = apply_amp_warp(l, params.warp2_mode, w2v, xm[1], &mut fl[1], vf, sample_rate);
             let fr = &mut self.ms_filt_r[v];
-            r = apply_amp_warp(r, params.warp1_mode, w1v, mod_osc_val, &mut fr[0], vf, sample_rate);
-            r = apply_amp_warp(r, params.warp2_mode, w2v, mod_osc_val, &mut fr[1], vf, sample_rate);
+            r = apply_amp_warp(r, params.warp1_mode, w1v, xm[0], &mut fr[0], vf, sample_rate);
+            r = apply_amp_warp(r, params.warp2_mode, w2v, xm[1], &mut fr[1], vf, sample_rate);
             sum_l += l * uv.gain_l;
             sum_r += r * uv.gain_r;
         }
@@ -1397,31 +2017,32 @@ impl OscState {
         out
     }
 
+    /// Whether voice `v` now plays on to the region's end instead of looping (One-Shot, or a loop left on
+    /// release).
+    #[inline(always)]
+    fn plays_out(&self, params: &OscParams) -> bool {
+        params.smp_loop == SampleLoop::OneShot || (params.sx.exit_on_release && !self.ms.held)
+    }
+
     /// Moves unison voice `v` through the playback region; returns the position read before the move.
     fn advance_region(&mut self, v: usize, params: &OscParams, step: f64) -> Option<f64> {
         if self.region_done[v] {
             return None;
         }
         let (start, end) = sample_region(params);
-        let (ls, le) = loop_bounds(params);
+        let (ls, le, crossed) = loop_geom(params);
         let len = le - ls;
         let out = self.region_pos[v];
         let mut pos = out + step * self.region_dir[v];
-        match params.smp_loop {
-            SampleLoop::OneShot => {
-                if pos >= end || pos < start {
-                    self.region_done[v] = true;
-                }
+        if self.plays_out(params) {
+            if pos >= end || pos < start {
+                self.region_done[v] = true;
             }
-            SampleLoop::Scan | SampleLoop::Forward => {
-                if self.region_dir[v] >= 0.0 {
-                    if pos >= le {
-                        pos = ls + (pos - le).rem_euclid(len);
-                    }
-                } else if pos < ls {
-                    pos = le - (ls - pos).rem_euclid(len);
-                }
-            }
+            self.region_pos[v] = pos;
+            return Some(out);
+        }
+        let mut wrapped = false;
+        match loop_kind(params, crossed) {
             SampleLoop::Reverse => {
                 // Runs up to the loop end once, then the loop plays backwards.
                 if self.region_dir[v] >= 0.0 {
@@ -1431,6 +2052,7 @@ impl OscState {
                     }
                 } else if pos < ls {
                     pos = le - (ls - pos).rem_euclid(len);
+                    wrapped = true;
                 }
             }
             SampleLoop::PingPong => {
@@ -1444,14 +2066,152 @@ impl OscState {
                     pos = ls + (ls - pos).rem_euclid(len);
                 }
             }
+            _ => {
+                if self.region_dir[v] >= 0.0 {
+                    if pos >= le {
+                        pos = ls + (pos - le).rem_euclid(len);
+                        wrapped = true;
+                    }
+                } else if pos < ls {
+                    pos = le - (ls - pos).rem_euclid(len);
+                    wrapped = true;
+                }
+            }
         }
+        self.looped[v] |= wrapped;
         self.region_pos[v] = pos;
         Some(out)
+    }
+
+    /// The loop crossfade in force for the voices of `params` (none for One-Shot, ping-pong or a loop left
+    /// on release).
+    fn xfade_of(&self, params: &OscParams) -> Option<Xfade> {
+        if self.plays_out(params) || matches!(params.smp_loop, SampleLoop::Scan | SampleLoop::PingPong) {
+            return None;
+        }
+        let (ls, le, _) = loop_geom(params);
+        let amount = if params.smp_loop == SampleLoop::Tailed {
+            params.sx.xfade.max(0.5)
+        } else {
+            params.sx.xfade
+        };
+        Xfade::new(ls, le, amount, 1.0 - le)
+    }
+
+    /// Edge fade of voice `v` reading at `pos` moving `step` per sample: in from the note start, out
+    /// before the point where a playing-out voice stops.
+    #[inline(always)]
+    fn edge_fade(&self, params: &OscParams, v: usize, pos: f64, step: f64, sample_rate: f32) -> f32 {
+        let fade = (params.sx.edge_fade_ms * 0.001 * sample_rate) as f64;
+        if fade <= 0.0 {
+            return 1.0;
+        }
+        let mut g = edge_gain(self.age as f64 - 1.0, fade);
+        if self.plays_out(params) && step > 0.0 {
+            let (start, end) = sample_region(params);
+            let left = if self.region_dir[v] >= 0.0 {
+                end - pos
+            } else {
+                pos - start
+            };
+            g *= edge_gain(left / step - 1.0, fade);
+        }
+        g
     }
 
     /// Normalised source positions of the sounding grains (for the display).
     pub fn grain_positions(&self) -> impl Iterator<Item = f32> + '_ {
         self.grains.iter().filter(|g| g.active).map(|g| g.pos as f32)
+    }
+
+    /// Spawn period and base grain length in samples, from the DENSITY and LENGTH modes.
+    fn grain_timing(params: &OscParams, sample_rate: f32) -> (f32, f32) {
+        let x = &params.sx;
+        let bpm = params.host_bpm;
+        let free_len = params.gran_len_ms * 0.001 * sample_rate;
+        let mut period = match x.density_mode {
+            sample_play::DENSITY_SYNC => sample_play::div_seconds(x.density_div, bpm) * sample_rate,
+            _ => sample_rate / params.gran_density.clamp(0.5, 500.0),
+        };
+        let len = match x.length_mode {
+            sample_play::LENGTH_SYNC => sample_play::div_seconds(x.length_div, bpm) * sample_rate,
+            // a percentage of the period has no meaning when the period follows the length
+            sample_play::LENGTH_PERCENT if x.density_mode != sample_play::DENSITY_GRAINS => x.length_pct * period,
+            _ => free_len,
+        }
+        .max(32.0);
+        if x.density_mode == sample_play::DENSITY_GRAINS {
+            period = len / x.density_grains.max(1.0);
+        }
+        (period.max(sample_rate / 1000.0), len)
+    }
+
+    /// Starts one grain of unison voice `v` at playhead `ph`, `age` samples old.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_grain(
+        &mut self,
+        params: &OscParams,
+        uv: &UniVoice,
+        ph: f64,
+        speed: f64,
+        len_base: f32,
+        age: f32,
+        rng: &mut Rng,
+    ) {
+        let x = &params.sx;
+        if self.grains.iter().filter(|g| g.active).count() >= x.max_grains as usize {
+            return;
+        }
+        let Some(slot) = self.grains.iter_mut().find(|g| !g.active) else {
+            return;
+        };
+        let (start, end) = sample_region(params);
+        let r = params.gran_rand;
+        let mut pos = (ph + rng.next_bipolar() as f64 * r[0] as f64 * 0.5 * (end - start)).clamp(start, end);
+        let mut dir = if rng.next_f32() < r[1] { -1.0 } else { 1.0 };
+        if x.reverse_grains {
+            dir = -dir;
+        }
+        let pitch = semitones_to_ratio(rng.next_bipolar() * r[2] * 12.0);
+        let len = (len_base * (1.0 + rng.next_bipolar() * r[3] * 0.9)).max(32.0);
+        let pan = (uv.u * params.spread + rng.next_bipolar() * r[4]).clamp(-1.0, 1.0);
+        let gain = (uv.power.sqrt()) * (1.0 - rng.next_f32() * r[5]);
+        // draws only for the knobs that are up, so the other grains keep their random sequence
+        let amount = if x.win_amount_rand > 0.0 {
+            x.win_amount * (1.0 - rng.next_f32() * x.win_amount_rand)
+        } else {
+            x.win_amount
+        };
+        let skew = if x.win_skew_rand > 0.0 {
+            (x.win_skew + rng.next_bipolar() * x.win_skew_rand).clamp(-1.0, 1.0)
+        } else {
+            x.win_skew
+        };
+        let rate = speed * (uv.detune * uv.stack * pitch) as f64 * dir;
+        if rate < 0.0 {
+            // a backward grain plays the span a forward one would from its far end, so one spawned
+            // at the region start does not leave the region on its first sample
+            pos = (pos - rate * len as f64).min(end);
+        }
+        if age > 0.0 {
+            pos += rate * age as f64;
+        }
+        if x.loop_grains {
+            let (ls, le) = loop_bounds(params);
+            pos = ls + (pos - ls).rem_euclid(le - ls);
+        }
+        *slot = Grain {
+            active: true,
+            pos,
+            age: age.min(len - 1.0),
+            len_samples: len,
+            rate,
+            gain_l: gain * (0.5 * (1.0 - pan)).sqrt(),
+            gain_r: gain * (0.5 * (1.0 + pan)).sqrt(),
+            u: uv.u,
+            amount,
+            skew,
+        };
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1463,61 +2223,77 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         sample_lib: &SampleLibrary,
         sample_rate: f32,
         rng: &mut Rng,
     ) -> (f32, f32) {
         let (start, end) = sample_region(params);
         let buf_len = sample_lib.len_of(params.bank) as f64;
+        let x = params.sx;
         // Loop mode 0 is Manual: the position knob sets the playhead.
         let playhead = if params.smp_loop == SampleLoop::Scan {
             Some(start + wt_pos as f64 * (end - start))
         } else {
-            self.advance_region(0, params, params.scan.abs() as f64 / buf_len)
+            self.advance_region(0, params, scan_step(params, freq, buf_len, sample_rate))
         };
         self.playhead = playhead.map_or(-1.0, |p| p as f32);
-        let density = params.gran_density.clamp(0.5, 500.0);
-        let len_base = (params.gran_len_ms * 0.001 * sample_rate).max(32.0);
-        let uni = Unison::new(params);
+        let (period, len_base) = Self::grain_timing(params, sample_rate);
+        let uni = self.unison(params);
+        // Grain pitch follows the note; the tempo lock moves the playhead only
+        let speed = sample_speed(params, freq, base_freq, sample_lib, sample_rate) as f64;
 
+        if let Some(ph) = playhead {
+            if x.jump_start && self.age == 1 {
+                // the grains one grain length of spawning would hold, already under way
+                let mut age = period;
+                while age < len_base {
+                    for v in 0..uni.n {
+                        let uv = self.uni_v[v];
+                        self.spawn_grain(params, &uv, ph, speed, len_base, age, rng);
+                    }
+                    age += period;
+                }
+            }
+        }
         self.grain_timer -= 1.0;
         if self.grain_timer <= 0.0 {
-            self.grain_timer += sample_rate / density;
+            self.grain_timer += period;
             if self.grain_timer <= 0.0 {
-                self.grain_timer = sample_rate / density;
+                self.grain_timer = period;
             }
-            if let Some(ph) = playhead {
-                let speed = sample_speed(params, freq, base_freq, sample_lib, sample_rate) as f64;
-                let r = params.gran_rand;
+            if playhead.is_some() {
                 for v in 0..uni.n {
-                    let Some(slot) = self.grains.iter_mut().find(|g| !g.active) else {
-                        break;
+                    let rand = if x.spawn == sample_play::SPAWN_RANDOM {
+                        rng.next_f32().min(0.999)
+                    } else {
+                        0.0
                     };
-                    let uv = uni.voice(params, v, self.uni_rand[v]);
-                    let pos = (ph + rng.next_bipolar() as f64 * r[0] as f64 * 0.5 * (end - start)).clamp(start, end);
-                    let dir = if rng.next_f32() < r[1] * 0.5 { -1.0 } else { 1.0 };
-                    let pitch = semitones_to_ratio(rng.next_bipolar() * r[2] * 12.0);
-                    let len = (len_base * (1.0 + rng.next_bipolar() * r[3] * 0.9)).max(32.0);
-                    let pan = (uv.u * params.spread + rng.next_bipolar() * r[4]).clamp(-1.0, 1.0);
-                    let gain = (uv.power.sqrt()) * (1.0 - rng.next_f32() * r[5]);
-                    *slot = Grain {
-                        active: true,
-                        pos,
-                        age: 0.0,
-                        len_samples: len,
-                        rate: speed * (uv.detune * uv.stack * pitch) as f64 * dir,
-                        gain_l: gain * (0.5 * (1.0 - pan)).sqrt(),
-                        gain_r: gain * (0.5 * (1.0 + pan)).sqrt(),
-                        u: uv.u,
-                    };
+                    let off = sample_play::spawn_offset(x.spawn, v, uni.n, rand);
+                    self.grain_pending[v] = off * period;
+                }
+            }
+        }
+        if let Some(ph) = playhead {
+            for v in 0..uni.n {
+                if self.grain_pending[v] < 0.0 {
+                    continue;
+                }
+                if self.grain_pending[v] < 1.0 {
+                    self.grain_pending[v] = -1.0;
+                    let uv = self.uni_v[v];
+                    self.spawn_grain(params, &uv, ph, speed, len_base, 0.0, rng);
+                } else {
+                    self.grain_pending[v] -= 1.0;
                 }
             }
         }
 
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 2.0) as f64;
-        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / buf_len;
+        let fm = fm_mult(params, w1, w2, xm, 2.0).abs() as f64;
+        let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / buf_len;
         let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
+        let looping = x.loop_grains.then(|| loop_bounds(params));
+        let xfade = looping.and_then(|(ls, le)| Xfade::new(ls, le, x.xfade, 1.0 - le));
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         for g in &mut self.grains {
@@ -1531,31 +2307,47 @@ impl OscState {
             }
             let w1v = spread_amt(w1, g.u, params.uni_warp1);
             let w2v = spread_amt(w2, g.u, params.uni_warp2);
-            let mut rp = warp_pos(g.pos, start, end, params.warp1_mode, w1v, mod_osc_val);
-            rp = warp_pos(rp, start, end, params.warp2_mode, w2v, mod_osc_val);
-            let mut s = sample_lib.read_region(params.bank, rp + pd);
+            let (lo, hi) = looping.unwrap_or((start, end));
+            let mut rp = warp_pos(g.pos, lo, hi, params.warp1_mode, w1v, xm[0]);
+            rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+            let ratio = (g.rate * fm * buf_len) as f32;
+            let raw = |p: f64| sample_lib.read_bl(params.bank, p, ratio, false);
+            let read = |p: f64| match &xfade {
+                Some(xf) => xf.read(p, true, raw),
+                None => raw(p),
+            };
+            let mut s = read(rp + pd);
             if odd_even {
-                let opp = sample_lib.read_region(params.bank, opposite_pos(rp, start, end) + pd);
+                let opp = read(opposite_pos(rp, lo, hi) + pd);
                 s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
             }
-            let s = s * sample_lib.window(params.gran_window, u);
+            let s = s * sample_play::shape_window(|w| sample_lib.window(params.gran_window, w), u, g.amount, g.skew);
             g.pos += g.rate * fm;
             g.age += 1.0;
-            if g.pos < start || g.pos > end {
-                g.active = false;
+            match looping {
+                Some((ls, le)) => {
+                    if g.pos >= le || g.pos < ls {
+                        g.pos = ls + (g.pos - ls).rem_euclid(le - ls);
+                    }
+                }
+                None => {
+                    if g.pos < start || g.pos > end {
+                        g.active = false;
+                    }
+                }
             }
             sum_l += s * g.gain_l;
             sum_r += s * g.gain_r;
         }
-        let overlap = (density * len_base / sample_rate * uni.n as f32).max(1.0);
+        let overlap = (len_base / period * uni.n as f32).max(1.0);
         let norm = 1.4 / overlap.sqrt();
         let (mut l, mut r) = (sum_l * norm, sum_r * norm);
         let [fl, fr] = &mut self.warp_filt[0];
-        l = apply_amp_warp(l, params.warp1_mode, w1, mod_osc_val, fl, freq, sample_rate);
-        r = apply_amp_warp(r, params.warp1_mode, w1, mod_osc_val, fr, freq, sample_rate);
+        l = apply_amp_warp(l, params.warp1_mode, w1, xm[0], fl, freq, sample_rate);
+        r = apply_amp_warp(r, params.warp1_mode, w1, xm[0], fr, freq, sample_rate);
         let [fl2, fr2] = &mut self.warp_filt[1];
-        l = apply_amp_warp(l, params.warp2_mode, w2, mod_osc_val, fl2, freq, sample_rate);
-        r = apply_amp_warp(r, params.warp2_mode, w2, mod_osc_val, fr2, freq, sample_rate);
+        l = apply_amp_warp(l, params.warp2_mode, w2, xm[1], fl2, freq, sample_rate);
+        r = apply_amp_warp(r, params.warp2_mode, w2, xm[1], fr2, freq, sample_rate);
         (l, r)
     }
 
@@ -1567,16 +2359,17 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
         let (start, end) = sample_region(params);
         let buf_len = sample_lib.len_of(params.bank) as f64;
         let manual = params.smp_loop == SampleLoop::Scan;
-        let step = params.scan.abs() as f64 / buf_len;
-        let uni = Unison::new(params);
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
+        let step = scan_step(params, freq, buf_len, sample_rate);
+        let xfade = if manual { None } else { self.xfade_of(params) };
+        let uni = self.unison(params);
+        let fm = fm_mult(params, w1, w2, xm, 3.5).abs();
         let fc = 20.0 * 1000.0_f32.powf(params.spec_cut.clamp(0.0, 1.0));
         let mix = params.spec_mix.clamp(0.0, 1.0);
         let (odd_w, even_w) = odd_even_weights(params.warp1_mode, w1, params.warp2_mode, w2);
@@ -1587,7 +2380,7 @@ impl OscState {
         let mut max_freq = 0.0_f32;
         let mut norm = 0.0_f32;
         for v in 0..uni.n {
-            let uv = uni.voice(params, v, self.uni_rand[v]);
+            let uv = self.uni_v[v];
             norm += uv.power;
             let pos = if manual {
                 let off = (self.region_pos[v] - if self.region_dir[v] < 0.0 { end } else { start }).abs();
@@ -1621,6 +2414,14 @@ impl OscState {
                 let table_freq = if shared { max_freq } else { freqs[v] };
                 let mut amps = [0.0_f32; SPEC_H];
                 sample_lib.spec_frame(params.bank, pos, &mut amps);
+                // the loop crossfade blends the analysis frames: harmonic magnitudes across the wrap
+                if let Some((g, at, go)) = xfade.and_then(|xf| xf.blend(pos, self.looped[v])) {
+                    let mut other = [0.0_f32; SPEC_H];
+                    sample_lib.spec_frame(params.bank, at, &mut other);
+                    for (a, o) in amps.iter_mut().zip(&other) {
+                        *a = *a * g + o * go;
+                    }
+                }
                 let partials = ((sample_rate * 0.45 / table_freq.max(1.0)) as usize).clamp(1, SPEC_H);
                 for (h, a) in amps.iter_mut().enumerate() {
                     if h >= partials {
@@ -1652,34 +2453,20 @@ impl OscState {
             self.phases[v] = (raw_p + freqs[v] / sample_rate).rem_euclid(1.0);
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
+            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, xm[0]);
+            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, xm[1]);
             let tab = &self.spec_tab[if shared { 0 } else { v }];
             let x = p2.clamp(0.0, 1.0) * spectral::SPEC_TAB as f32;
             let i = (x as usize).min(spectral::SPEC_TAB - 1);
             let f = x - i as f32;
             let a = tab[0][i] + (tab[0][i + 1] - tab[0][i]) * f;
             let b = tab[1][i] + (tab[1][i + 1] - tab[1][i]) * f;
-            let mut s = a + (b - a) * xf;
+            let mut s = (a + (b - a) * xf)
+                * slot_gain(raw_p, params.warp1_mode, w1v, params.sync_var)
+                * slot_gain(p1, params.warp2_mode, w2v, params.sync_var);
             let filt = &mut self.warp_filt[v];
-            s = apply_amp_warp(
-                s,
-                params.warp1_mode,
-                w1v,
-                mod_osc_val,
-                &mut filt[0],
-                freqs[v],
-                sample_rate,
-            );
-            s = apply_amp_warp(
-                s,
-                params.warp2_mode,
-                w2v,
-                mod_osc_val,
-                &mut filt[1],
-                freqs[v],
-                sample_rate,
-            );
+            s = apply_amp_warp(s, params.warp1_mode, w1v, xm[0], &mut filt[0], freqs[v], sample_rate);
+            s = apply_amp_warp(s, params.warp2_mode, w2v, xm[1], &mut filt[1], freqs[v], sample_rate);
             sum_l += s * uv.gain_l;
             sum_r += s * uv.gain_r;
         }
@@ -1694,6 +2481,84 @@ impl Default for OscState {
     }
 }
 
+/// One cycle of a wavetable oscillator at its WT POS through both warps, the partner oscillator at
+/// rest, at `out.len()` evenly spaced phases: what the 2D display draws.
+pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f32]) {
+    let n = out.len().max(1);
+    let (m1, m2) = (params.warp1_mode, params.warp2_mode);
+    let (a1, a2) = (params.warp1_amt, params.warp2_amt);
+    let ws = WarpSet {
+        m1,
+        a1,
+        m2,
+        a2,
+        xm: [0.0; 2],
+        var: params.sync_var,
+        odd_even: m1 == WarpMode::OddEven || m2 == WarpMode::OddEven,
+    };
+    let bank = wt_lib.view(params.bank);
+    let inc = 1.0 / n as f32;
+    let rate = warp_read_rate(m1, a1) * warp_read_rate(m2, a2);
+    let smooth = if params.wt_smooth { 1.0 } else { 0.0 };
+    let cur = bank.cursor_smooth(params.wt_pos, inc * rate, smooth);
+    // Until the audio thread has built the bank's levels (no block has run yet), its full-bandwidth frames
+    let table = if bank.is_empty() {
+        preview_table(wt_lib, params.bank, params.wt_pos, params.wt_smooth)
+    } else {
+        Vec::new()
+    };
+    let read = |p: f32| {
+        if table.is_empty() {
+            ws.read(&bank, &cur, p)
+        } else {
+            ws.read_with(p, |q| table_read(&table, q))
+        }
+    };
+    let mut filt = [[0.0_f32; 2]; 2];
+    // The warp filters run one cycle ahead so the shown one is settled
+    for pass in 0..2 {
+        for (i, slot) in out.iter_mut().enumerate() {
+            let mut s = read(i as f32 * inc);
+            s = apply_amp_warp(s, m1, a1, 0.0, &mut filt[0], 1.0, n as f32);
+            s = apply_amp_warp(s, m2, a2, 0.0, &mut filt[1], 1.0, n as f32);
+            if pass == 1 {
+                *slot = s;
+            }
+        }
+    }
+}
+
+/// Frame position `wt_pos` of bank `bank` at `WT_SIZE` phases, full bandwidth: neighbouring frames crossfade,
+/// except in a table kept at its own frame count without WT POS smoothing, which shows the nearest frame.
+fn preview_table(wt_lib: &WavetableLibrary, bank: usize, wt_pos: f32, smooth: bool) -> Vec<f32> {
+    let frames = wt_lib.frames(bank).max(1);
+    let fp = wt_pos.clamp(0.0, 1.0) * (frames - 1) as f32;
+    let f = (fp as usize).min(frames - 1);
+    let mut t = fp - f as f32;
+    if frames != WT_FRAMES && !smooth {
+        t = if t >= 0.5 { 1.0 } else { 0.0 };
+    }
+    let mut a = vec![0.0_f32; WT_SIZE];
+    wt_lib.preview_frame(bank, f, &mut a);
+    if t > 0.0 {
+        let mut b = vec![0.0_f32; WT_SIZE];
+        wt_lib.preview_frame(bank, (f + 1).min(frames - 1), &mut b);
+        for (x, y) in a.iter_mut().zip(&b) {
+            *x += (y - *x) * t;
+        }
+    }
+    a
+}
+
+/// `table` (one cycle) at phase `p`, linearly interpolated.
+fn table_read(table: &[f32], p: f32) -> f32 {
+    let n = table.len();
+    let x = (p - p.floor()) * n as f32;
+    let i = (x as usize).min(n - 1);
+    let t = x - i as f32;
+    table[i] + (table[(i + 1) % n] - table[i]) * t
+}
+
 #[inline(always)]
 fn warp_bend(p: f32, shift: f32) -> f32 {
     if p < shift {
@@ -1703,15 +2568,99 @@ fn warp_bend(p: f32, shift: f32) -> f32 {
     }
 }
 
-/// How many times faster than the oscillator phase a phase warp reads the table.
+/// Steepest slope of `warp_bend` at split `shift`.
+#[inline(always)]
+fn warp_bend_rate(shift: f32) -> f32 {
+    0.5 / shift.min(1.0 - shift)
+}
+
+/// One half-cycle `h` in [0, 1] bent by `k`: above 1 the start is held back and the end rushed,
+/// below 1 the reverse. The steepest slope is `max(k, 1 / k)`.
+#[inline(always)]
+fn bend_half(h: f32, k: f32) -> f32 {
+    if k >= 1.0 {
+        h / (k - (k - 1.0) * h)
+    } else {
+        let k = 1.0 / k;
+        k * h / (1.0 + (k - 1.0) * h)
+    }
+}
+
+/// Both halves of the cycle bent toward the middle (`k > 1`) or the edges (`k < 1`), mirror
+/// symmetric about half a cycle.
+#[inline(always)]
+fn warp_bend_halves(p: f32, k: f32) -> f32 {
+    if p < 0.5 {
+        0.5 * bend_half(2.0 * p, k)
+    } else {
+        1.0 - 0.5 * bend_half(2.0 - 2.0 * p, k)
+    }
+}
+
+/// Bend factor of the Bend modes (1 is dry).
+#[inline(always)]
+fn bend_k(mode: WarpMode, amt: f32) -> f32 {
+    match mode {
+        WarpMode::BendPlus => 1.0 + amt * 4.0,
+        WarpMode::BendMinus => 1.0 / (1.0 + amt * 4.0),
+        WarpMode::BendPlusMinus => 2.0_f32.powf((amt * 2.0 - 1.0) * 2.2),
+        _ => 1.0,
+    }
+}
+
+/// Share of the cycle PWM squeezes the whole wave into.
+#[inline(always)]
+fn pwm_width(amt: f32) -> f32 {
+    1.0 - 0.88 * amt
+}
+
+/// Split of the Asym law each half of Mirror runs through.
+#[inline(always)]
+fn mirror_shift(amt: f32) -> f32 {
+    0.5 + (amt * 2.0 - 1.0) * 0.42
+}
+
+/// Sync softness window at the sync slot's phase `p`: raised-cosine fades into and out of each reset,
+/// each `var / 2` of the cycle long.
+#[inline(always)]
+fn sync_window(p: f32, var: f32) -> f32 {
+    let t = 0.5 * var;
+    let d = p.min(1.0 - p);
+    if d >= t {
+        1.0
+    } else {
+        0.5 - 0.5 * (PI * d / t).cos()
+    }
+}
+
+/// Gain a slot puts on the read at its input phase `p`: Flip inverts the cycle before the knob's
+/// point, soft Sync fades each slave cycle in and out.
+#[inline(always)]
+fn slot_gain(p: f32, mode: WarpMode, amt: f32, var: f32) -> f32 {
+    match mode {
+        WarpMode::Flip if amt > 1e-5 && p < amt => -1.0,
+        WarpMode::Sync if amt > 1e-5 && var > 0.0 => sync_window(p, var),
+        _ => 1.0,
+    }
+}
+
+/// How many times faster than the oscillator phase a phase warp reads the table at its steepest.
 #[inline(always)]
 fn warp_read_rate(mode: WarpMode, amt: f32) -> f32 {
-    if amt <= 1e-5 {
-        return 1.0;
-    }
     match mode {
+        WarpMode::BendPlusMinus => {
+            let k = bend_k(mode, amt);
+            k.max(1.0 / k)
+        }
+        WarpMode::AsymPlusMinus => warp_bend_rate(0.5 + (amt * 2.0 - 1.0) * 0.42),
+        WarpMode::Mirror => 2.0 * warp_bend_rate(mirror_shift(amt)),
+        _ if amt <= 1e-5 => 1.0,
         WarpMode::Sync => 1.0 + amt * 7.0,
-        WarpMode::Mirror => 1.0 + amt * 3.0,
+        WarpMode::BendPlus | WarpMode::BendMinus => 1.0 + amt * 4.0,
+        WarpMode::Pwm => 1.0 / pwm_width(amt),
+        WarpMode::AsymPlus => warp_bend_rate(0.5 + amt * 0.42),
+        WarpMode::AsymMinus => warp_bend_rate(0.5 - amt * 0.42),
+        WarpMode::Remap3 => 1.0 + amt * (0.5 * PI - 1.0),
         _ => 1.0,
     }
 }
@@ -1722,46 +2671,29 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         // Bipolar warps are neutral at 0.5: the knob sweeps from the minus extreme at 0 to the
         // plus extreme at 1, so they must not take the dry early-out meant for unipolar modes.
         WarpMode::BendPlusMinus => {
-            let k = 2.0_f32.powf((amt * 2.0 - 1.0) * 2.2);
+            let k = bend_k(mode, amt);
             if k == 1.0 {
                 p
             } else {
-                p.powf(k)
+                warp_bend_halves(p, k)
             }
         }
         WarpMode::AsymPlusMinus => warp_bend(p, 0.5 + (amt * 2.0 - 1.0) * 0.42),
+        // The second half plays the first backwards, so Mirror is never dry; the knob bends each half like Asym +/-.
+        WarpMode::Mirror => {
+            let m = if p < 0.5 { 2.0 * p } else { 2.0 - 2.0 * p };
+            warp_bend(m.min(1.0), mirror_shift(amt))
+        }
         _ if amt <= 1e-5 => p,
         WarpMode::Sync => (p * (1.0 + amt * 7.0)).fract(),
-        WarpMode::BendPlus => {
-            let k = 1.0 + amt * 4.0;
-            p.powf(k)
-        }
-        WarpMode::BendMinus => {
-            let k = 1.0 + amt * 4.0;
-            p.powf(1.0 / k)
-        }
+        WarpMode::BendPlus | WarpMode::BendMinus => warp_bend_halves(p, bend_k(mode, amt)),
+        // The wave squeezed toward the start; the rest of the cycle holds a point just short of its end.
         WarpMode::Pwm => {
-            let split = (0.5 - amt * 0.44).clamp(0.05, 0.95);
-            warp_bend(p, split)
+            let c = pwm_width(amt);
+            (p / c).min(1.0 - (0.5 * (1.0 - c)).min(1.0 / 32.0))
         }
         WarpMode::AsymPlus => warp_bend(p, 0.5 + amt * 0.42),
         WarpMode::AsymMinus => warp_bend(p, 0.5 - amt * 0.42),
-        WarpMode::Flip => {
-            if p < amt {
-                1.0 - p
-            } else {
-                p
-            }
-        }
-        WarpMode::Mirror => {
-            let s = p * (1.0 + amt * 3.0);
-            let frac = s.fract();
-            if (s.floor() as i32) & 1 == 1 {
-                1.0 - frac
-            } else {
-                frac
-            }
-        }
         WarpMode::Quantize => {
             let steps = (32.0 - amt * 28.0).clamp(3.0, 32.0);
             (p * steps).floor() / steps
@@ -1769,6 +2701,32 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         WarpMode::Remap3 => p + (0.5 - 0.5 * (PI * p).cos() - p) * amt,
         WarpMode::PdFromOther => (p + mod_val * amt * 0.75).rem_euclid(1.0),
         _ => p,
+    }
+}
+
+/// Phase warp of a sample region read as one cycle. Flip and Mirror keep their region laws: Flip
+/// plays the start of the region backwards, Mirror folds it back and forth.
+#[inline(always)]
+fn region_warp(u: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
+    match mode {
+        WarpMode::Flip | WarpMode::Mirror if amt <= 1e-5 => u,
+        WarpMode::Flip => {
+            if u < amt {
+                1.0 - u
+            } else {
+                u
+            }
+        }
+        WarpMode::Mirror => {
+            let s = u * (1.0 + amt * 3.0);
+            let frac = s.fract();
+            if (s.floor() as i32) & 1 == 1 {
+                1.0 - frac
+            } else {
+                frac
+            }
+        }
+        _ => apply_phase_warp(u, mode, amt, mod_val),
     }
 }
 
@@ -1780,7 +2738,7 @@ fn warp_pos(pos: f64, lo: f64, hi: f64, mode: WarpMode, amt: f32, mod_val: f32) 
         return pos;
     }
     let u = ((pos - lo) / len).clamp(0.0, 1.0) as f32;
-    let w = apply_phase_warp(u, mode, amt, mod_val);
+    let w = region_warp(u, mode, amt, mod_val);
     // Keep the position bit-exact when the warp is a no-op (the f32 round trip loses precision).
     if w == u {
         pos
@@ -1981,8 +2939,36 @@ impl Default for SubParams {
     }
 }
 
+/// cos and sin of the last pan angle, recomputed only when the angle changes.
+#[derive(Clone, Copy, Debug)]
+struct PanGains {
+    angle: u32,
+    cs: (f32, f32),
+}
+
+impl Default for PanGains {
+    fn default() -> Self {
+        Self {
+            angle: u32::MAX,
+            cs: (0.0, 0.0),
+        }
+    }
+}
+
+impl PanGains {
+    #[inline(always)]
+    fn at(&mut self, a: f32) -> (f32, f32) {
+        if a.to_bits() != self.angle {
+            self.angle = a.to_bits();
+            self.cs = (a.cos(), a.sin());
+        }
+        self.cs
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SubState {
+    pan: PanGains,
     phase: f32,
     pub key_tap: bool,
     pub key: (f32, f32),
@@ -2025,10 +3011,11 @@ impl SubState {
 
         let s = raw * params.level;
         let pan_a = (params.pan.clamp(-1.0, 1.0) * 0.5 + 0.5) * (PI * 0.5);
+        let (c, sn) = self.pan.at(pan_a);
         if self.key_tap {
-            self.key = (raw * pan_a.cos() * 1.414, raw * pan_a.sin() * 1.414);
+            self.key = (raw * c * 1.414, raw * sn * 1.414);
         }
-        (s * pan_a.cos() * 1.414, s * pan_a.sin() * 1.414)
+        (s * c * 1.414, s * sn * 1.414)
     }
 }
 
@@ -2119,6 +3106,7 @@ impl Default for NoiseParams {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoiseState {
+    pan: PanGains,
     b0: f32,
     b1: f32,
     b2: f32,
@@ -2173,7 +3161,8 @@ impl NoiseState {
         }
         let a = (params.pan.clamp(-1.0, 1.0) + 1.0) * PI * 0.25;
         let g = params.level * std::f32::consts::SQRT_2;
-        (l * g * a.cos(), r * g * a.sin())
+        let (c, sn) = self.pan.at(a);
+        (l * g * c, r * g * sn)
     }
 
     pub fn process_sample(
@@ -2241,7 +3230,8 @@ impl NoiseState {
         }
         let out = tilted * params.level * env;
         let a = (params.pan.clamp(-1.0, 1.0) + 1.0) * PI * 0.25;
-        (out * a.cos() * 1.414, out * a.sin() * 1.414)
+        let (c, sn) = self.pan.at(a);
+        (out * c * 1.414, out * sn * 1.414)
     }
 }
 
@@ -2676,9 +3666,9 @@ mod osc_panel_tests {
 
     #[test]
     fn bipolar_phase_warps_sweep_from_minus_to_plus_around_half() {
-        // The exponent is the reciprocal at the two ends: dark (k < 1) at 0, bright (k > 1) at 1.
-        let k_dark = 2.0_f32.powf(-2.2);
-        let k_bright = 2.0_f32.powf(2.2);
+        // The bend factor is the reciprocal at the two ends: Bend - (k < 1) at 0, Bend + (k > 1) at 1.
+        let k_minus = 2.0_f32.powf(-2.2);
+        let k_plus = 2.0_f32.powf(2.2);
         for p in [0.0_f32, 0.05, 0.25, 0.5, 0.75, 0.95, 1.0] {
             // Neutral at the centre, where the bipolar knob is documented to be neutral.
             assert!((apply_phase_warp(p, WarpMode::BendPlusMinus, 0.5, 0.0) - p).abs() < 1e-6);
@@ -2686,12 +3676,15 @@ mod osc_panel_tests {
             // The end stops follow the code's own law instead of snapping to dry.
             let minus = apply_phase_warp(p, WarpMode::BendPlusMinus, 0.0, 0.0);
             let plus = apply_phase_warp(p, WarpMode::BendPlusMinus, 1.0, 0.0);
-            assert!((minus - p.powf(k_dark)).abs() < 1e-6, "{p}");
-            assert!((plus - p.powf(k_bright)).abs() < 1e-6, "{p}");
-            assert!(minus >= p - 1e-6 && plus <= p + 1e-6, "{p}: {minus} {plus}");
+            assert!((minus - warp_bend_halves(p, k_minus)).abs() < 1e-6, "{p}");
+            assert!((plus - warp_bend_halves(p, k_plus)).abs() < 1e-6, "{p}");
+            // In the first half Bend + holds the read back and Bend - pushes it ahead; the second half mirrors that.
+            let (lo, hi) = if p <= 0.5 { (plus, minus) } else { (minus, plus) };
+            assert!(lo <= p + 1e-6 && hi >= p - 1e-6, "{p}: {minus} {plus}");
             // The plus end bends the same way as Bend + and the minus end as Bend -.
-            assert!(apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0) <= p + 1e-6);
-            assert!(apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0) >= p - 1e-6);
+            let bp = apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0);
+            let bm = apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0);
+            assert!((bp - p) * (plus - p) >= 0.0 && (bm - p) * (minus - p) >= 0.0, "{p}");
             // No jump between the end stop and the first knob movement.
             let first = apply_phase_warp(p, WarpMode::BendPlusMinus, 1e-3, 0.0);
             assert!((first - minus).abs() < 5e-3, "{p}: {minus} -> {first}");
@@ -2704,7 +3697,6 @@ mod osc_panel_tests {
             (WarpMode::BendMinus, 0.8),
             (WarpMode::Pwm, 0.8),
             (WarpMode::Sync, 0.8),
-            (WarpMode::Mirror, 0.8),
         ] {
             assert_eq!(apply_phase_warp(0.3, m, 0.0, 0.0), 0.3, "{m:?}");
             assert_ne!(apply_phase_warp(0.3, m, a, 0.0), 0.3, "{m:?}");
@@ -2712,14 +3704,38 @@ mod osc_panel_tests {
     }
 
     #[test]
-    fn bend_plus_is_the_bright_direction() {
-        // The measured calibration says Bend + brightens, and a phase exponent above 1
-        // raises the spectral centroid, so Bend + is the p^(1 + 4a) side and Bend - the p^(1/(1 + 4a)) side.
-        for p in [0.1_f32, 0.3, 0.6, 0.9] {
+    fn bend_plus_pinches_each_half_toward_the_middle_and_bend_minus_pulls_to_the_edges() {
+        for p in [0.05_f32, 0.1, 0.2, 0.3, 0.45] {
             let plus = apply_phase_warp(p, WarpMode::BendPlus, 1.0, 0.0);
             let minus = apply_phase_warp(p, WarpMode::BendMinus, 1.0, 0.0);
-            assert!((plus - p.powf(5.0)).abs() < 1e-6, "{p}");
-            assert!((minus - p.powf(0.2)).abs() < 1e-6, "{p}");
+            // Bend +: the read lags in the first half, so the wave's features arrive nearer the middle
+            assert!(plus < p - 0.01, "{p}: {plus}");
+            assert!(minus > p + 0.01, "{p}: {minus}");
+            // Symmetric about half a cycle: the second half is the first turned round
+            for m in [WarpMode::BendPlus, WarpMode::BendMinus, WarpMode::BendPlusMinus] {
+                for a in [0.0, 0.3, 1.0] {
+                    let w = apply_phase_warp(p, m, a, 0.0);
+                    let back = apply_phase_warp(1.0 - p, m, a, 0.0);
+                    assert!((w + back - 1.0).abs() < 1e-5, "{m:?} {a} at {p}");
+                }
+            }
+            // The two are each other's inverse at the same amount
+            let round = apply_phase_warp(plus, WarpMode::BendMinus, 1.0, 0.0);
+            assert!((round - p).abs() < 1e-5, "{p}: {round}");
+        }
+        for m in [WarpMode::BendPlus, WarpMode::BendMinus] {
+            for p in [0.0_f32, 0.5, 1.0] {
+                assert!((apply_phase_warp(p, m, 0.7, 0.0) - p).abs() < 1e-6, "{m:?} keeps {p}");
+            }
+            // Both reach the same steepest slope, which the table read is told about
+            let k = warp_read_rate(m, 1.0);
+            let slope = (0..2000)
+                .map(|i| {
+                    let p = i as f32 / 2000.0;
+                    (apply_phase_warp(p + 5e-4, m, 1.0, 0.0) - apply_phase_warp(p, m, 1.0, 0.0)) / 5e-4
+                })
+                .fold(0.0_f32, f32::max);
+            assert!(slope <= k * 1.01 && slope > 0.9 * k, "{m:?}: slope {slope}, rate {k}");
         }
     }
 
@@ -2755,7 +3771,266 @@ mod osc_panel_tests {
         assert_eq!(warp_read_rate(WarpMode::Off, 1.0), 1.0);
         assert_eq!(warp_read_rate(WarpMode::Sync, 0.0), 1.0);
         assert_eq!(warp_read_rate(WarpMode::Sync, 1.0), 8.0);
-        assert_eq!(warp_read_rate(WarpMode::Mirror, 1.0), 4.0);
+        // Mirror plays the cycle twice; at the knob's ends each half bends like Asym +/-
+        assert_eq!(warp_read_rate(WarpMode::Mirror, 0.5), 2.0);
+        assert!((warp_read_rate(WarpMode::Mirror, 1.0) - 2.0 * 0.5 / 0.08).abs() < 1e-3);
+        assert!((warp_read_rate(WarpMode::Pwm, 1.0) - 1.0 / 0.12).abs() < 1e-3);
+        assert_eq!(warp_read_rate(WarpMode::BendPlus, 1.0), 5.0);
+    }
+
+    /// One oscillator at `hz`, rendered directly; `plain` renders every warp at the plain rate
+    /// without band-limiting. `change` may edit the params at a sample index.
+    fn render_hz_with(
+        p: &OscParams,
+        hz: f32,
+        n: usize,
+        plain: bool,
+        change: impl Fn(usize, &mut OscParams),
+    ) -> Vec<f32> {
+        let wt = WavetableLibrary::new();
+        let lib = SampleLibrary::new();
+        let mut rng = Rng::new(7);
+        let mut osc = OscState::new();
+        osc.plain_warps = plain;
+        osc.note_on(p, &mut rng, false);
+        let mut cur = *p;
+        (0..n)
+            .map(|i| {
+                change(i, &mut cur);
+                osc.process_sample(&cur, hz, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng)
+                    .0
+            })
+            .collect()
+    }
+
+    fn render_hz(p: &OscParams, hz: f32, n: usize, plain: bool) -> Vec<f32> {
+        render_hz_with(p, hz, n, plain, |_, _| {})
+    }
+
+    fn max_step(x: &[f32]) -> f32 {
+        x.windows(2).fold(0.0_f32, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    fn peak(x: &[f32]) -> f32 {
+        x.iter().fold(0.0_f32, |m, v| m.max(v.abs()))
+    }
+
+    /// A clean one-voice oscillator at frame position `pos` of the basic shapes.
+    fn shape(pos: f32) -> OscParams {
+        OscParams {
+            level: 1.0,
+            phase: 0.0,
+            phase_rand: 0.0,
+            wt_pos: pos,
+            ..Default::default()
+        }
+    }
+
+    const SQUARE: f32 = 11.0 / 15.0;
+    const SAW: f32 = 8.0 / 15.0;
+    /// 100 Hz: 480 samples a cycle.
+    const LOW_HZ: f32 = SR / 480.0;
+
+    /// Warps that put steps or corners in the cycle, or harmonics past the table's limit, at a 3.5 kHz
+    /// note: the power off the harmonics under 18 kHz, against the same render without the
+    /// oversampling and step correction.
+    #[test]
+    fn warp_steps_corners_and_shapers_are_band_limited_at_high_notes() {
+        use crate::wavetable::quality_tests::off_harmonic_db_below;
+        const N: usize = 32768;
+        let bin = 2389.0;
+        let hz = SR * bin as f32 / N as f32;
+        let top = (18_000.0 / SR * N as f32) as usize;
+        for (mode, amt, pos, limit) in [
+            (WarpMode::Sync, 0.3214, 0.0, -45.0),
+            (WarpMode::Flip, 0.3, 0.0, -45.0),
+            (WarpMode::Pwm, 0.5, SQUARE, -45.0),
+            (WarpMode::AsymPlus, 0.8, SAW, -45.0),
+            (WarpMode::SoftClip, 0.6, 0.0, -50.0),
+        ] {
+            let p = OscParams {
+                warp1_mode: mode,
+                warp1_amt: amt,
+                ..shape(pos)
+            };
+            let before = off_harmonic_db_below(&render_hz(&p, hz, N, true), bin, top);
+            let after = off_harmonic_db_below(&render_hz(&p, hz, N, false), bin, top);
+            assert!(
+                after < limit && after < before - 15.0,
+                "{mode:?}: {before:.1} dBc off the harmonics unfiltered, {after:.1} band-limited"
+            );
+        }
+    }
+
+    #[test]
+    fn sync_var_fades_the_reset_step_from_hard_to_none() {
+        let p = OscParams {
+            warp1_mode: WarpMode::Sync,
+            warp1_amt: 0.3214,
+            ..shape(0.0)
+        };
+        let dry = render_hz(&shape(0.0), LOW_HZ, 4800, true);
+        let amp = peak(&dry);
+        let step = |var: f32| max_step(&render_hz(&OscParams { sync_var: var, ..p }, LOW_HZ, 4800, true)[480..]);
+        // Hard: the slave sine is near its peak (3.25 cycles in) when the reset drops it to zero
+        let hard = step(0.0);
+        assert!(hard > 0.8 * amp, "hard sync steps {hard} of {amp}");
+        for p in [0.0_f32, 0.1, 0.5, 0.9, 0.999] {
+            assert_eq!(slot_gain(p, WarpMode::Sync, 0.3, 0.0), 1.0, "Var 0 is plain hard sync");
+        }
+        let half = step(0.5);
+        let soft = step(1.0);
+        assert!(half < 0.5 * hard, "half soft {half} against hard {hard}");
+        assert!(soft < 0.1 * amp, "full soft sync still steps {soft}");
+    }
+
+    #[test]
+    fn pwm_on_square_changes_duty_cycle_linearly() {
+        for a in [0.0_f32, 0.2, 0.4, 0.6, 0.8, 1.0] {
+            let out = render_hz(
+                &OscParams {
+                    warp1_mode: WarpMode::Pwm,
+                    warp1_amt: a,
+                    ..shape(SQUARE)
+                },
+                LOW_HZ,
+                480 * 12,
+                true,
+            );
+            let tail = &out[480 * 2..];
+            let duty = tail.iter().filter(|&&v| v > 0.0).count() as f32 / tail.len() as f32;
+            let want = 0.5 - 0.44 * a;
+            assert!((duty - want).abs() < 0.01, "PWM {a}: duty {duty}, want {want}");
+            // The rest of the cycle holds low rather than drifting back toward zero
+            let lows: Vec<f32> = tail.iter().copied().filter(|&v| v < 0.0).collect();
+            assert!(peak(&lows) > 0.8 * peak(tail), "PWM {a}");
+        }
+    }
+
+    #[test]
+    fn flip_inverts_polarity_before_the_knob_point() {
+        let dry = render_hz(&shape(SAW), LOW_HZ, 4800, true);
+        for a in [0.3_f32, 0.7] {
+            let wet = render_hz(
+                &OscParams {
+                    warp1_mode: WarpMode::Flip,
+                    warp1_amt: a,
+                    ..shape(SAW)
+                },
+                LOW_HZ,
+                4800,
+                true,
+            );
+            let mut p = 0.0_f32;
+            let inc = LOW_HZ / SR;
+            for (i, (&d, &w)) in dry.iter().zip(&wet).enumerate() {
+                let near_edge = (p - a).abs() < 0.01 || !(0.01..=0.99).contains(&p);
+                if !near_edge {
+                    let want = if p < a { -d } else { d };
+                    assert!(
+                        (w - want).abs() < 1e-5,
+                        "Flip {a} at sample {i}, phase {p}: {w} against {want}"
+                    );
+                }
+                p = (p + inc).rem_euclid(1.0);
+            }
+        }
+        // At the top of the knob the whole cycle is inverted, at zero none of it
+        assert_eq!(slot_gain(0.99, WarpMode::Flip, 1.0, 0.0), -1.0);
+        assert_eq!(slot_gain(0.0, WarpMode::Flip, 0.0, 0.0), 1.0);
+        // A flip is a polarity change, not a time reversal: the read position is untouched
+        assert_eq!(apply_phase_warp(0.2, WarpMode::Flip, 0.5, 0.0), 0.2);
+    }
+
+    #[test]
+    fn mirror_is_symmetric_at_any_amount_and_audible_at_zero() {
+        for a in [0.0_f32, 0.25, 0.5, 0.8, 1.0] {
+            for i in 1..100 {
+                let p = i as f32 / 200.0;
+                let w = apply_phase_warp(p, WarpMode::Mirror, a, 0.0);
+                let back = apply_phase_warp(1.0 - p, WarpMode::Mirror, a, 0.0);
+                assert!((w - back).abs() < 1e-5, "Mirror {a} at {p}: {w} / {back}");
+            }
+        }
+        // At 12 o'clock each half plays the whole cycle once, forwards then backwards
+        for p in [0.1_f32, 0.3, 0.45] {
+            assert!((apply_phase_warp(p, WarpMode::Mirror, 0.5, 0.0) - 2.0 * p).abs() < 1e-6);
+        }
+        // Either side of it the halves bend like Asym +/-
+        let q = 0.2;
+        assert!((apply_phase_warp(q / 2.0, WarpMode::Mirror, 1.0, 0.0) - warp_bend(q, 0.92)).abs() < 1e-6);
+        let dry = render_hz(&shape(SAW), LOW_HZ, 4800, true);
+        let zero = render_hz(
+            &OscParams {
+                warp1_mode: WarpMode::Mirror,
+                warp1_amt: 0.0,
+                ..shape(SAW)
+            },
+            LOW_HZ,
+            4800,
+            true,
+        );
+        assert!(rel_diff(&dry, &zero) > 0.3, "Mirror at zero is audible");
+    }
+
+    #[test]
+    fn warp_mode_switch_mid_note_crossfades_without_a_click() {
+        // A sine switched to Flip 0.5 at its peak: unfaded, the output jumps from +peak to -peak
+        let base = shape(0.0);
+        let flipped = OscParams {
+            warp1_mode: WarpMode::Flip,
+            warp1_amt: 0.5,
+            ..base
+        };
+        let at = 480 * 5 + 120;
+        let out = render_hz_with(&base, LOW_HZ, 4800, false, |i, p| {
+            if i == at {
+                *p = flipped;
+            }
+        });
+        let amp = peak(&out[..at]);
+        let step = max_step(&out[at - 1..at + 960]);
+        let own = max_step(&out[..at]);
+        assert!(
+            step < own + 0.02 * amp,
+            "the switch steps {step}; the sine alone {own}, peak {amp}"
+        );
+        // Once the fade is over it plays the new mode
+        let fresh = render_hz(&flipped, LOW_HZ, 4800, false);
+        assert!(rel_diff(&fresh[at + 960..], &out[at + 960..]) < 1e-4);
+        // Back to Off with the amount at 0: the fading Flip keeps the amount it had
+        let back = render_hz_with(&flipped, LOW_HZ, 4800, false, |i, p| {
+            if i == at {
+                *p = base;
+            }
+        });
+        let step = max_step(&back[at - 1..at + 960]);
+        assert!(step < own + 0.02 * amp, "switching back steps {step}");
+    }
+
+    #[test]
+    fn switching_an_oscillator_off_and_on_ramps_without_a_click() {
+        let base = shape(0.0);
+        let (off, on) = (480 * 4 + 120, 480 * 7 + 120);
+        let out = render_hz_with(&base, LOW_HZ, 4800, false, |i, p| {
+            if i == off {
+                p.enabled = false;
+            } else if i == on {
+                p.enabled = true;
+            }
+        });
+        let amp = peak(&out[..off]);
+        let own = max_step(&out[..off]);
+        for at in [off, on] {
+            let step = max_step(&out[at - 1..at + 480]);
+            assert!(
+                step < own + 0.01 * amp,
+                "switch at {at} steps {step}; the sine alone {own}"
+            );
+        }
+        let ramp = (OSC_SWITCH_S * SR) as usize + 2;
+        assert!(out[off + ramp..on].iter().all(|&v| v == 0.0), "off after the ramp");
+        assert!(peak(&out[on + ramp..]) > 0.95 * amp, "back on after the ramp");
     }
 
     #[test]
@@ -3311,6 +4586,68 @@ mod osc_panel_tests {
             (1.0, 0, 2.0, 1.0, 0)
         );
         assert_eq!(WarpMode::from_u8(15), WarpMode::Wavefold);
+    }
+
+    #[test]
+    fn cycle_preview_matches_the_rendered_cycle_through_sync_and_hard_clip() {
+        let lib = WavetableLibrary::new();
+        for (m1, a1, m2, a2, pos) in [
+            (WarpMode::Sync, 0.4, WarpMode::HardClip, 0.3, SAW),
+            (WarpMode::Mirror, 0.7, WarpMode::Off, 0.0, SQUARE),
+            (WarpMode::Flip, 0.4, WarpMode::Pwm, 0.5, 0.0),
+            (WarpMode::Off, 0.0, WarpMode::Off, 0.0, 0.3),
+        ] {
+            let p = OscParams {
+                warp1_mode: m1,
+                warp1_amt: a1,
+                warp2_mode: m2,
+                warp2_amt: a2,
+                ..shape(pos)
+            };
+            let mut view = vec![0.0_f32; 480];
+            cycle_preview(&p, &lib, &mut view);
+            let out = render_hz(&p, LOW_HZ, 480 * 4, true);
+            // One centred voice at full level comes out at the cycle's own level
+            let cycle = &out[480 * 3..];
+            assert!(
+                rel_diff(&view, cycle) < 1e-2,
+                "{m1:?} / {m2:?}: {}",
+                rel_diff(&view, cycle)
+            );
+        }
+        // Not the raw frame: the warps show
+        let mut raw = vec![0.0_f32; 480];
+        let mut warped = vec![0.0_f32; 480];
+        cycle_preview(&shape(SAW), &lib, &mut raw);
+        cycle_preview(
+            &OscParams {
+                warp1_mode: WarpMode::Sync,
+                warp1_amt: 0.5,
+                ..shape(SAW)
+            },
+            &lib,
+            &mut warped,
+        );
+        assert!(rel_diff(&raw, &warped) > 0.2);
+    }
+
+    #[test]
+    fn warp_var_reaches_each_oscillator_and_old_patches_play_hard_sync() {
+        let mut a = crate::BassSynthEngine::new(SR);
+        for o in 0..3u32 {
+            a.set_param(1816 + o, 0.2 + 0.3 * o as f32);
+        }
+        assert_eq!(a.osc_params[2].sync_var, 0.8);
+        a.set_param(1816, 3.0);
+        assert_eq!(a.get_param(1816), 1.0, "clamped to its range");
+        let text = a.export_patch();
+        let mut b = crate::BassSynthEngine::new(SR);
+        assert!(b.import_patch(&text));
+        for id in 1816..=1818u32 {
+            assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
+        }
+        assert!(b.import_patch("BSP8\n101=0\n"));
+        assert!(b.osc_params.iter().all(|o| o.sync_var == 0.0));
     }
 }
 

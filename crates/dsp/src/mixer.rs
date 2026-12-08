@@ -204,7 +204,7 @@ impl MixParams {
 
 #[cfg(test)]
 mod tests {
-    use crate::{patch, BassSynthEngine};
+    use crate::{fx, patch, BassSynthEngine};
 
     /// OSC A only, no FX / EQ / matrix, filters in parallel.
     fn init() -> BassSynthEngine {
@@ -343,6 +343,112 @@ mod tests {
         assert!(level(&[(2332, 2.0), (2320, 1.0)]) > 0.02, "filter 1 -> bus 1");
     }
 
+    const UTIL_ON: (u32, f32) = (2000 + fx::X2_IN_UTIL as u32, 1.0);
+    const UTIL_BUS: u32 = 2000 + (fx::X2_BUS + fx::M_UTIL as usize) as u32;
+    const UTIL_LEVEL: u32 = 2000 + (fx::X2_LEVEL + fx::M_UTIL as usize) as u32;
+
+    #[test]
+    fn bus1_send_reaches_only_bus1_effects() {
+        let base = [(119, 5.0), (2312, 1.0), UTIL_ON, (UTIL_LEVEL, -12.0)];
+        let dry = level(&[(119, 5.0), (2312, 1.0)]);
+        let on_bus1 = level(&[&base[..], &[(UTIL_BUS, 1.0)]].concat());
+        let on_bus2 = level(&[&base[..], &[(UTIL_BUS, 2.0)]].concat());
+        let r = on_bus1 / dry;
+        assert!((r - 0.2512).abs() < 0.01, "BUS 1 rack processes the BUS 1 send: {r}");
+        assert_eq!(on_bus2, dry, "BUS 2 rack never sees the BUS 1 send");
+        let main = level(&[(119, 5.0), (2312, 1.0), UTIL_ON, (UTIL_LEVEL, -12.0), (UTIL_BUS, 0.0)]);
+        let r = main / dry;
+        assert!(
+            (r - 0.2512).abs() < 0.01,
+            "a bus routed to Main runs through the MAIN rack too: {r}"
+        );
+        let direct = level(&[
+            (119, 5.0),
+            (2312, 1.0),
+            UTIL_ON,
+            (UTIL_LEVEL, -12.0),
+            (UTIL_BUS, 0.0),
+            (2342, 1.0),
+        ]);
+        assert_eq!(
+            direct,
+            level(&[(119, 5.0), (2312, 1.0), (2342, 1.0)]),
+            "a bus routed to Direct skips MAIN"
+        );
+    }
+
+    #[test]
+    fn bus_level_applies_after_its_rack() {
+        // A hard-driven distortion on BUS 1: a fader before it would hardly change the level.
+        let dist = [(119, 5.0), (2312, 1.0), (270, 1.0), (272, 1.0), (273, 1.0), (2032, 1.0)];
+        let at = |db: f32| level(&[&dist[..], &[(2340, db)]].concat());
+        let r = at(-12.0) / at(0.0);
+        assert!((r - 0.2512).abs() < 0.01, "-12 dB fader scales the rack output: {r}");
+        let rack_db = |db: f32| level(&[&dist[..], &[(2000 + fx::X2_BUS_LEVEL as u32, db)]].concat());
+        let r = rack_db(-12.0) / at(0.0);
+        assert!(
+            (r - 0.2512).abs() < 0.01,
+            "the rack's own level also follows the rack: {r}"
+        );
+    }
+
+    /// `text` as a patch from before the bus racks took the mixer sends.
+    fn as_rev2(text: &str) -> String {
+        text.lines()
+            .map(|l| if l.starts_with("2174=") { "2174=2" } else { l })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn render_patch(text: &str) -> Vec<f32> {
+        let mut e = init();
+        assert!(e.import_patch(text));
+        e.note_on(45, 1.0);
+        let (mut l, mut r) = ([0.0_f32; 96], [0.0_f32; 96]);
+        let mut out = Vec::new();
+        for _ in 0..60 {
+            e.process_block(&mut l, &mut r);
+            out.extend(l.iter().chain(r.iter()));
+        }
+        out
+    }
+
+    fn patch_of(setup: &[(u32, f32)]) -> String {
+        let mut e = init();
+        for &(id, v) in setup {
+            e.set_param(id, v);
+        }
+        e.export_patch()
+    }
+
+    #[test]
+    fn legacy_global_bus_send_patches_render_unchanged() {
+        // MAIN send into a BUS 1 rack, with a mixer fader and route that used to have no effect.
+        let rack = [UTIL_ON, (UTIL_BUS, 1.0), (UTIL_LEVEL, -6.0), (2058, 0.5), (2059, -3.0)];
+        let old = as_rev2(&patch_of(&[&rack[..], &[(2340, -20.0), (2342, 1.0)]].concat()));
+        let now = patch_of(&rack);
+        let want = render_patch(&now);
+        assert!(want.iter().any(|x| x.abs() > 0.01));
+        assert_eq!(render_patch(&old), want);
+        // Mixer sends into BUS 1 used to skip its rack and its rack level.
+        let sends = [(119, 5.0), (2312, 1.0), (2340, -4.0)];
+        let old = as_rev2(&patch_of(
+            &[
+                &sends[..],
+                &[UTIL_ON, (UTIL_BUS, 1.0), (UTIL_LEVEL, -12.0), (2059, -6.0)],
+            ]
+            .concat(),
+        ));
+        let want = render_patch(&patch_of(&sends));
+        assert!(want.iter().any(|x| x.abs() > 0.01));
+        assert_eq!(render_patch(&old), want);
+        let mut e = init();
+        assert!(e.import_patch(&old));
+        assert_eq!(e.get_param(2165), 1.0, "the BUS 1 rack is bypassed, not emptied");
+        assert_eq!(e.get_param(UTIL_BUS), 1.0);
+        assert_eq!(e.get_param(2174), fx::FX_REV);
+    }
+
     #[test]
     fn mixer_sub_route_applies_unless_direct_out_is_on() {
         let sub = |extra: &[(u32, f32)]| {
@@ -400,10 +506,17 @@ mod tests {
         for id in patch::patch_param_ids() {
             assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
         }
-        // A patch without mixer lines gets mixer defaults, not leftovers.
+        // A patch without mixer lines gets mixer defaults, not leftovers: each balance where its route puts it.
         assert!(b.import_patch("BSP8\n100=1\n"));
         for (id, _) in set {
-            let want = if (2300..=2304).contains(&id) { 0.5 } else { 0.0 };
+            let want = match id {
+                2300..=2304 => match b.get_param([2404, 119, 139, 159, 175][(id - 2300) as usize]).round() as i32 {
+                    0 => 0.0,
+                    1 => 1.0,
+                    _ => 0.5,
+                },
+                _ => 0.0,
+            };
             assert_eq!(b.get_param(id), want, "param {id} after a patch without it");
         }
         b.set_param(2344, -20.0);

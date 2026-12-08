@@ -356,20 +356,24 @@ enum Shape {
 fn shape(k: T) -> Shape {
     use Shape::*;
     match k {
-        T::MgLow6 | T::Ladder6 | T::SvfLp6 => Slopes(0.0, 6.0),
+        T::MgLow6 | T::Ladder6 | T::SvfLp6 | T::Low6 => Slopes(0.0, 6.0),
         T::Ladder12 => Slopes(0.0, 12.0),
         T::Ladder18 => Slopes(0.0, 18.0),
         T::Ladder24 => Slopes(0.0, 24.0),
-        T::MgLow12 | T::SvfLp12 | T::FrenchLp | T::AddBass | T::DistComb1Lp | T::DistComb2Lp => Slopes(0.0, 12.0),
-        T::MgLow18 | T::SvfLp18 | T::Acid18 | T::EmsLadder | T::AcidLadder => Slopes(0.0, 18.0),
-        T::MgLow24 | T::SvfLp24 | T::GermanLp | T::MgLadder | T::MgDirty | T::Scream | T::ScreamLp => Slopes(0.0, 24.0),
-        T::SvfHp6 => Slopes(6.0, 0.0),
-        T::SvfHp12 => Slopes(12.0, 0.0),
-        T::SvfHp18 => Slopes(18.0, 0.0),
-        T::SvfHp24 => Slopes(24.0, 0.0),
-        T::SvfBp12 | T::DistComb1Bp | T::DistComb2Bp | T::ScreamBp => Slopes(6.0, 6.0),
+        T::MgLow12 | T::SvfLp12 | T::Low12 | T::FrenchLp | T::AddBass | T::DistComb1Lp | T::DistComb2Lp => {
+            Slopes(0.0, 12.0)
+        }
+        T::MgLow18 | T::SvfLp18 | T::Low18 | T::Acid18 | T::EmsLadder | T::AcidLadder => Slopes(0.0, 18.0),
+        T::MgLow24 | T::SvfLp24 | T::Low24 | T::GermanLp | T::MgLadder | T::MgDirty | T::Scream | T::ScreamLp => {
+            Slopes(0.0, 24.0)
+        }
+        T::SvfHp6 | T::High6 => Slopes(6.0, 0.0),
+        T::SvfHp12 | T::High12 => Slopes(12.0, 0.0),
+        T::SvfHp18 | T::High18 => Slopes(18.0, 0.0),
+        T::SvfHp24 | T::High24 => Slopes(24.0, 0.0),
+        T::SvfBp12 | T::Band12 | T::DistComb1Bp | T::DistComb2Bp | T::ScreamBp => Slopes(6.0, 6.0),
         T::Resonator => Harmonics,
-        T::SvfBp24 | T::ExpBpf => Slopes(12.0, 12.0),
+        T::SvfBp24 | T::Band24 | T::ExpBpf => Slopes(12.0, 12.0),
         T::DualLh => Slopes(12.0, 12.0),
         T::DualLb => Slopes(6.0, 18.0),
         T::DualLp => Slopes(0.0, 12.0),
@@ -381,8 +385,8 @@ fn shape(k: T) -> Shape {
         T::DualBn => SlopesNotch(6.0, 6.0),
         T::DualPp => Slopes(0.0, 0.0),
         T::DualPn | T::DualNn => SlopesNotch(0.0, 0.0),
-        T::SvfNotch | T::SvfNotch24 => Notch,
-        T::SvfPeak | T::SvfPeak24 => Peak,
+        T::SvfNotch | T::SvfNotch24 | T::Notch12 | T::Notch24 => Notch,
+        T::SvfPeak | T::SvfPeak24 | T::Peak12 | T::Peak24 => Peak,
         T::CombPlus | T::CmbL | T::CmbH | T::CmbHl | T::Comb2 => Comb(true),
         T::CombMinus => Comb(false),
         T::Phaser => Notches(1.0),
@@ -643,6 +647,25 @@ fn hf_ratio(kind: T, m: impl Fn(usize) -> f32) -> f32 {
         }
     }
     (h / e.max(1e-20)) as f32
+}
+
+#[test]
+fn a_held_drive_keeps_the_resampled_stage_fully_in() {
+    let mut c = Chan::new();
+    for (i, drive) in [0.4_f32; 2000]
+        .into_iter()
+        .chain([0.0; 600])
+        .chain([0.4; 600])
+        .enumerate()
+    {
+        let was = c.drv_w;
+        c.drive_stage((TAU * 180.0 * i as f32 / SR).sin() * 0.3, 2.8, drive);
+        let w = c.drv_w;
+        assert!((0.0..=1.0).contains(&w), "sample {i}: weight {w}");
+        if was == 1.0 && drive > 0.0 || was == 0.0 && drive == 0.0 {
+            assert_eq!(w, was, "sample {i}: the weight leaves its target while DRIVE holds");
+        }
+    }
 }
 
 #[test]

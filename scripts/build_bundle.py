@@ -28,9 +28,10 @@ PAGES_HTML_PATH = ROOT_DIR / "docs" / "index.html"
 import os
 
 MODULE_ORDER = [
-    "params.js",
+    "ui-theme.js",
     "worklet-code.js",
-    "audio-engine.js",
+    "web-audio.js",
+    "ui-knob.js",
     "file-store.js",
     "asset-import.js",
     "device-store.js",
@@ -38,12 +39,14 @@ MODULE_ORDER = [
     "ui-shell.js",
     "mod-assign.js",
     "ui-lfo.js",
+    "ui-curve-edit.js",
     "seq-data.js",
     "ui-seq.js",
     "ui-arp.js",
     "ui-clip.js",
     "ui-library.js",
     "ui-preset-sheet.js",
+    "ui-preset-browser.js",
     "ui-pages.js",
     "conv-ir.js",
     "ui-fx.js",

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Checks PARAM_META, as web/src/params.js builds it from the engine's exported table (engine_table_ptr), against
-// the release wasm engine: each default must equal the value after engine_init_patch, min and max must read back
+// Checks PARAM_META, as the web shell reads it from the Rust engine's JSON tables (shell_tables_ptr), against
+// the release wasm build of the Rust engine: each default must equal the value after engine_init_patch, min and max must read back
 // unchanged, and out-of-range sets must clamp into [min, max]. Usage: node scripts/check_param_meta.mjs [--build] [path/to/bass_synth_wasm.wasm]
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -16,13 +16,13 @@ if (build || !existsSync(wasmPath)) {
   if (r.status !== 0) process.exit(r.status || 1);
 }
 
-const src = readFileSync(join(root, 'web/src/params.js'), 'utf8');
-const { PARAM_META, installEngineTables } = await import('data:text/javascript,' + encodeURIComponent(src));
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
-installEngineTables(ex);
+const tablesPtr = ex.shell_tables_ptr();
+const tables = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, tablesPtr, ex.shell_tables_len()));
+const PARAM_META = JSON.parse(tables).paramMeta;
 if (Object.keys(PARAM_META).length < 2000) {
-  console.log(`engine table has ${Object.keys(PARAM_META).length} params`);
+  console.log(`Rust table has ${Object.keys(PARAM_META).length} params`);
   process.exit(1);
 }
 
@@ -58,11 +58,11 @@ for (const id of ids) {
   const near = (a, b, t) => Math.abs(a - b) <= Math.max(t, Math.abs(b) * 1e-5);
   const w = Math.max(1, m.max - m.min);
   const checks = [
-    ['default', near(ex.engine_get_param(init, id), m.default, 1e-4), () => `default ${m.default}, engine ${ex.engine_get_param(init, id)}`],
+    ['default', near(ex.engine_get_param(init, id), m.default, 1e-4), () => `default ${m.default}, Rust ${ex.engine_get_param(init, id)}`],
     ['min', near(probe(id, m.min), m.min, tol), () => `set min ${m.min} reads ${probe(id, m.min)}`],
     ['max', near(probe(id, m.max), m.max, tol), () => `set max ${m.max} reads ${probe(id, m.max)}`],
     ['wider', probe(id, m.min - w) >= m.min - tol && probe(id, m.max + w) <= m.max + tol,
-      () => `range [${m.min}, ${m.max}], engine accepts ${probe(id, m.min - w)}..${probe(id, m.max + w)}`],
+      () => `range [${m.min}, ${m.max}], Rust accepts ${probe(id, m.min - w)}..${probe(id, m.max + w)}`],
   ];
   for (const [kind, ok, msg] of checks) {
     if (ok) continue;

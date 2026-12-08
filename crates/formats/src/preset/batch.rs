@@ -193,7 +193,7 @@ impl Batch {
                 return Some(self.failed(&p.path, kind, e));
             }
             return Some(match import(&bytes, kind) {
-                Ok(item) => self.output(&p.path, kind, item),
+                Ok(item) => self.output(&p.path, kind, item, &super::header_meta(&bytes)),
                 Err(e) => self.failed(&p.path, kind, e),
             });
         }
@@ -277,7 +277,7 @@ impl Batch {
         }
     }
 
-    fn output(&mut self, path: &str, kind: Kind, item: Imported) -> Output {
+    fn output(&mut self, path: &str, kind: Kind, item: Imported, meta: &super::HeaderMeta) -> Output {
         match item {
             Imported::Shape(g) => {
                 let mut s = self.head(path, kind, "shape");
@@ -300,6 +300,12 @@ impl Batch {
             }
             Imported::Preset(m) => {
                 let mut s = self.head(path, kind, "preset");
+                s.push_str(",\"author\":");
+                json::push_str(&mut s, &meta.author);
+                s.push_str(",\"description\":");
+                json::push_str(&mut s, &meta.description);
+                s.push_str(",\"tags\":");
+                push_list(&mut s, &meta.tags);
                 let r = &m.report;
                 let _ = write!(s, ",\"mapped\":{},\"approx\":", r.mapped());
                 push_list(&mut s, &group(&r.approximated));

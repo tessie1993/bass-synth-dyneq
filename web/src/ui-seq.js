@@ -1,7 +1,7 @@
 // Shared core for the ARP and CLIP modules: bank access, the saved bank store, parameter-bound controls and the page frame.
 // The ARP module lives in ui-arp.js and the CLIP module in ui-clip.js; both mount into this context.
 
-import { PARAM_META, paramEditText, paramParseText } from './params.js';
+import { PARAM_META, paramEditText, paramParseText } from './web-audio.js';
 import { SEQ_ID } from './seq-data.js';
 import { storeReadBytes, storeWriteBytes } from './file-store.js';
 
@@ -24,7 +24,7 @@ export const seqBtn = (cls, text, title) => {
   }
   return b;
 };
-export function createSeqContext(parent, engine, kit) {
+export function createSeqContext(parent, host, kit) {
   const syncers = new Map();
   const placed = new Set();
   const narrow = window.matchMedia('(max-width: 759.98px), (max-height: 520px)');
@@ -34,22 +34,23 @@ export function createSeqContext(parent, engine, kit) {
     syncers.get(id).push(fn);
     fn();
   };
-  const gp = (id) => engine.getParam(id);
+  const gp = (id) => host.getParam(id);
 
-  // ---------- banks: held by the engine (crates/dsp/src/seqbank.rs), stored as its blob ----------
-  const sq = (fn, ...a) => engine.seqCall(fn, ...a);
-  const sqText = (fn, ...a) => engine.seqText(sq(fn, ...a));
+  // ---------- banks: held by the Rust engine (crates/dsp/src/seqbank.rs), stored as its blob ----------
+  const sq = (fn, ...a) => host.seqCall(fn, ...a);
+  const sqText = (fn, ...a) => host.seqText(sq(fn, ...a));
   const sqState = (k, f) => sq('seq_state', k, f);
   const sqSet = (k, f, v) => sq('seq_set_state', k, f, v);
   const active = (k) => sqState(k, 1);
   const slotName = (k, i) => sqText('seq_slot_text', k, i, 0);
-  const slotOp = (k, op, name) => sq('seq_slot_op', k, op, name == null ? 0 : engine.seqTextIn(name));
+  const slotOp = (k, op, name) => sq('seq_slot_op', k, op, name == null ? 0 : host.seqTextIn(name));
   let saveTimer = 0;
   let storeReady = false;
   const save = () => {
+    host.seqRackSync();
     if (!storeReady) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => storeWriteBytes(SEQ_STORE_FILE, engine.seqBlobSave()).catch(() => {}), 300);
+    saveTimer = setTimeout(() => storeWriteBytes(SEQ_STORE_FILE, host.seqBlobSave()).catch(() => {}), 300);
   };
 
   // ---------- small parameter-bound controls ----------
@@ -61,7 +62,7 @@ export function createSeqContext(parent, engine, kit) {
       o.value = String(i);
       s.appendChild(o);
     });
-    s.addEventListener('change', () => engine.setParam(id, Number(s.value), true));
+    s.addEventListener('change', () => host.setParam(id, Number(s.value), true));
     reg(id, () => (s.value = String(Math.round(gp(id)))));
     return s;
   };
@@ -99,7 +100,7 @@ export function createSeqContext(parent, engine, kit) {
     const b = seqBtn('sq-check' + (cls ? ' ' + cls : ''), '', label);
     b.appendChild(seqEl('span', 'sq-check-box'));
     b.appendChild(seqEl('span', 'sq-check-lbl', label));
-    b.addEventListener('click', () => engine.setParam(id, gp(id) >= 0.5 ? 0 : 1, true));
+    b.addEventListener('click', () => host.setParam(id, gp(id) >= 0.5 ? 0 : 1, true));
     reg(id, () => {
       const on = gp(id) >= 0.5;
       b.classList.toggle('is-on', on);
@@ -114,13 +115,13 @@ export function createSeqContext(parent, engine, kit) {
     const dec = seqBtn('s2-step-btn', '-', `${aria} down`);
     const val = seqBtn('s2-step-val sq-step-val', '', aria);
     const inc = seqBtn('s2-step-btn', '+', `${aria} up`);
-    const bump = (d) => engine.setParam(id, sq('seq_param_step', id, gp(id), d), true);
+    const bump = (d) => host.setParam(id, sq('seq_param_step', id, gp(id), d), true);
     dec.addEventListener('click', () => bump(-1));
     inc.addEventListener('click', () => bump(1));
     val.addEventListener('click', () => {
       const txt = window.prompt(meta.name, paramEditText(id, gp(id)));
       const v = txt == null ? null : paramParseText(id, txt);
-      if (v != null) engine.setParam(id, v, true);
+      if (v != null) host.setParam(id, v, true);
     });
     w.appendChild(dec);
     w.appendChild(val);
@@ -156,7 +157,7 @@ export function createSeqContext(parent, engine, kit) {
     placed.add(id);
     return kit.mountParamKnob(el, id, { label, size, color, format: (v) => ptext(id, v) });
   };
-  // A control for parameter `id` picked from its engine metadata: switch, menu, stepper or knob.
+  // A control for parameter `id` picked from its Rust metadata: switch, menu, stepper or knob.
   const auto = (id, label, color) => {
     const meta = PARAM_META[id];
     if (!meta) return null;
@@ -166,11 +167,11 @@ export function createSeqContext(parent, engine, kit) {
       return field(label, pSel(id, names, meta.name));
     }
     if (meta.type === 'int') return field(label, pStep(id, meta.name));
-    const host = seqEl('div', 'sq-auto-knob');
-    knob(host, id, label, 40, color);
-    return host;
+    const cell = seqEl('div', 'sq-auto-knob');
+    knob(cell, id, label, 40, color);
+    return cell;
   };
-  // Gives every engine parameter named `prefix`... that the page has not placed yet a control in the pane
+  // Gives every Rust parameter named `prefix`... that the page has not placed yet a control in the pane
   // whose key prefix matches first (`routes`: [key prefix, pane]); panes left empty stay hidden.
   const dropIns = (prefix, routes, color) => {
     Object.keys(SEQ_ID).forEach((key) => {
@@ -224,10 +225,11 @@ export function createSeqContext(parent, engine, kit) {
       slots.push({ el: s, pick, name, play });
     }
     // Marks the selected and the sounding slot and keeps the selected one in view.
-    const mark = (activeSlot, playing) => {
+    // `runs`: per slot, 1 when it plays (seq_rail_playing).
+    const mark = (activeSlot, runs) => {
       slots.forEach((sl, i) => {
         const on = i === activeSlot;
-        const run = playing && on;
+        const run = runs[i] > 0;
         const was = sl.el.classList.contains('is-active');
         sl.el.classList.toggle('is-active', on);
         sl.el.classList.toggle('is-playing', run);
@@ -251,7 +253,7 @@ export function createSeqContext(parent, engine, kit) {
   const mkTab = (mode, label, onId) => {
     const w = seqEl('div', 'sq-tab sq-tab-' + mode);
     const led = seqBtn('s2-led-btn sq-led', '', `Enable ${label}`);
-    led.addEventListener('click', () => engine.setParam(onId, gp(onId) >= 0.5 ? 0 : 1, true));
+    led.addEventListener('click', () => host.setParam(onId, gp(onId) >= 0.5 ? 0 : 1, true));
     reg(onId, () => {
       const on = gp(onId) >= 0.5;
       led.classList.toggle('is-on', on);
@@ -333,7 +335,7 @@ export function createSeqContext(parent, engine, kit) {
     parentEl.appendChild(b);
     return b;
   };
-  const applySlot = (k) => engine.seqApply('seq_apply_slot', k);
+  const applySlot = (k) => host.seqApply('seq_apply_slot', k);
   const bankNames = (k, src) => {
     const n = src ? sq('seq_user_bank_count', k) : sq('seq_bank_count', k);
     return Array.from({ length: n }, (_, i) => sqText('seq_bank_name', k, src, i));
@@ -375,7 +377,7 @@ export function createSeqContext(parent, engine, kit) {
       if (src !== 2) say(`${what} bank "${title()}" loaded`);
     } else if (v === 'a:save') {
       const n = window.prompt(`${what} bank name`, sqText('seq_bank_save_name', k));
-      if (n && n.trim() && sq('seq_bank_save', k, engine.seqTextIn(n.trim()))) say(`${what} bank "${n.trim()}" saved`);
+      if (n && n.trim() && sq('seq_bank_save', k, host.seqTextIn(n.trim()))) say(`${what} bank "${n.trim()}" saved`);
     } else if (v === 'a:delete') {
       if (!sq('seq_bank_is_user', k)) say('Load one of your own banks first');
       else if (window.confirm(`Delete the ${what.toLowerCase()} bank \"${title()}\"?`)) say(sq('seq_bank_delete', k) ? 'User bank deleted' : 'Load one of your own banks first');
@@ -383,7 +385,7 @@ export function createSeqContext(parent, engine, kit) {
     save();
   }
 
-  // ---------- engine events ----------
+  // ---------- host events ----------
   let pullQueued = false;
   let bankDirty = 0;
   let bankSyncQueued = false;
@@ -393,14 +395,15 @@ export function createSeqContext(parent, engine, kit) {
   }
   function renderFrame(t) {
     if (ctx.clipRenderFrame) ctx.clipRenderFrame(t);
+    if (ctx.arpRenderFrame) ctx.arpRenderFrame(t);
   }
 
   function start() {
     parent.appendChild(root);
-    engine.on('param', (id, val) => {
+    host.on('param', (id, val) => {
       const fns = syncers.get(id);
       if (fns) for (let i = 0; i < fns.length; i++) fns[i]();
-      const k = engine.seqWriting ? 0 : sq('seq_edit', id, val);
+      const k = host.seqWriting ? 0 : sq('seq_edit', id, val);
       if (!k) return;
       if (k === 3) {
         if (pullQueued) return;
@@ -423,8 +426,8 @@ export function createSeqContext(parent, engine, kit) {
         if (d & 2 && ctx.syncClipBank) ctx.syncClipBank();
       });
     });
-    engine.on('refresh', syncAll);
-    engine.on('preset', syncAll);
+    host.on('refresh', syncAll);
+    host.on('preset', syncAll);
     if (ctx.initClip) ctx.initClip();
     window.addEventListener('resize', fitStage);
     window.addEventListener('load', fitStage);
@@ -436,7 +439,7 @@ export function createSeqContext(parent, engine, kit) {
     storeReadBytes(SEQ_STORE_FILE)
       .then((buf) => {
         if (buf) {
-          if (!engine.seqBlobLoad(new Uint8Array(buf))) throw new Error('unreadable bank store');
+          if (!host.seqBlobLoad(new Uint8Array(buf))) throw new Error('unreadable bank store');
           if (ctx.onStoreLoaded) ctx.onStoreLoaded();
         }
         storeReady = true;
@@ -446,7 +449,7 @@ export function createSeqContext(parent, engine, kit) {
   }
 
   const ctx = {
-    engine,
+    host,
     kit,
     parent,
     root,

@@ -2,10 +2,12 @@
 
 import { SEQ_ID, SEQ_SHAPE_NAMES, SEQ_RANGE_SHAPE_NAMES, SEQ_RATE_NAMES, SEQ_QUANT_NAMES } from './seq-data.js';
 import { SEQ_ARP, seqEl, seqBtn } from './ui-seq.js';
+import { TELE } from './web-audio.js';
+import { CURVE_GESTURE, CURVE_FLAG } from './web-audio.js';
 
 export function mountArpUi(ctx) {
   const {
-    engine, root, reg, gp, sq, sqText, sqState, sqSet, active, slotOp,
+    host, root, reg, gp, sq, sqText, sqState, sqSet, active, slotOp,
     save, say, pSel, withArrows, pCheck, pStep, field, pane, knob, dropIns, slotRail, op, applySlot, bankAction, fillBankSel,
   } = ctx;
 
@@ -28,14 +30,8 @@ export function mountArpUi(ctx) {
     sl.pick.appendChild(sl.rate);
     sl.pick.addEventListener('click', () => selectArp(i, true));
     sl.play.addEventListener('click', () => {
-      engine.ensureRunning().catch(() => {});
-      const on = gp(SEQ_ID.ARP_ON) >= 0.5;
-      if (on && active(SEQ_ARP) === i) {
-        engine.setParam(SEQ_ID.ARP_ON, 0, true);
-      } else {
-        selectArp(i, true);
-        if (!on) engine.setParam(SEQ_ID.ARP_ON, 1, false);
-      }
+      host.ensureRunning().catch(() => {});
+      host.arpSlotPlay(i);
     });
   });
   op(rail.ops, 'RENAME', 'Rename this arp', () => {
@@ -68,6 +64,7 @@ export function mountArpUi(ctx) {
   arpStage.appendChild(arpGrid);
   arpStage.appendChild(arpLanes);
   arpMain.appendChild(arpStage);
+  mountArpGraph();
   const arpPanes = seqEl('div', 'sq-arp-panes');
   arpMain.appendChild(arpPanes);
 
@@ -80,8 +77,8 @@ export function mountArpUi(ctx) {
   const rateMode = seqEl('div', 'sq-seg');
   const bpmBtn = seqBtn('sq-seg-btn', 'BPM', 'Rate synced to tempo');
   const hzBtn = seqBtn('sq-seg-btn', 'HZ', 'Rate in Hertz');
-  bpmBtn.addEventListener('click', () => engine.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 0, true));
-  hzBtn.addEventListener('click', () => engine.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 1, true));
+  bpmBtn.addEventListener('click', () => host.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 0, true));
+  hzBtn.addEventListener('click', () => host.setParam(SEQ_ID.ARP_RATE_HZ_MODE, 1, true));
   rateMode.appendChild(bpmBtn);
   rateMode.appendChild(hzBtn);
   rateRow.appendChild(rateMode);
@@ -96,9 +93,9 @@ export function mountArpUi(ctx) {
   const dotBtn = seqBtn('s2-toggle is-purple sq-dot', 'DOT', 'Dotted rate');
   const feel = (which) => {
     const next = sq('seq_feel_toggle', gp(SEQ_ID.ARP_TRIP), gp(SEQ_ID.ARP_DOT), which);
-    engine.pushUndo();
-    engine.setParam(SEQ_ID.ARP_TRIP, next & 1, false);
-    engine.setParam(SEQ_ID.ARP_DOT, next >> 1, false);
+    host.pushUndo();
+    host.setParam(SEQ_ID.ARP_TRIP, next & 1, false);
+    host.setParam(SEQ_ID.ARP_DOT, next >> 1, false);
   };
   tripBtn.addEventListener('click', () => feel(0));
   dotBtn.addEventListener('click', () => feel(1));
@@ -140,7 +137,7 @@ export function mountArpUi(ctx) {
   const playBtns = seqEl('div', 'sq-play-btns');
   const mkParamToggle = (id, label, title) => {
     const b = seqBtn('s2-toggle is-purple', label, title);
-    b.addEventListener('click', () => engine.setParam(id, gp(id) >= 0.5 ? 0 : 1, true));
+    b.addEventListener('click', () => host.setParam(id, gp(id) >= 0.5 ? 0 : 1, true));
     reg(id, () => {
       b.classList.toggle('is-active', gp(id) >= 0.5);
       b.setAttribute('aria-pressed', gp(id) >= 0.5 ? 'true' : 'false');
@@ -195,7 +192,7 @@ export function mountArpUi(ctx) {
   aGlobal.body.appendChild(arpEditAll);
   arpPanes.appendChild(aGlobal.el);
 
-  // Engine parameters without a fixed place land in the pane their name points at.
+  // Rust engine parameters without a fixed place land in the pane their name points at.
   const aMore = pane('MORE', 'sq-pane-more', true);
   arpPanes.appendChild(aMore.el);
   dropIns('ARP', [['ARP_PAT', aPattern], ['ARP_STEP', aPattern], ['ARP_WRAP', aPattern], ['ARP_RT_', aRetrig], ['ARP_VEL_', aVel], ['ARP_LAUNCH', aGlobal], ['ARP_', aMore]], accent);
@@ -203,7 +200,7 @@ export function mountArpUi(ctx) {
   arpMain.appendChild(seqEl('p', 'sq-hint', 'Hold keys to arpeggiate. LATCH keeps them going; a playing CLIP also feeds the arp.'));
 
   function pushArp(i, undo) {
-    if (undo) engine.pushUndo();
+    if (undo) host.pushUndo();
     sq('seq_select', SEQ_ARP, i);
     applySlot(SEQ_ARP);
     syncArpBank();
@@ -223,13 +220,92 @@ export function mountArpUi(ctx) {
       sl.name.textContent = lbl.name;
       sl.rate.textContent = lbl.rate;
     });
-    rail.mark(active(SEQ_ARP), gp(SEQ_ID.ARP_ON) >= 0.5);
+    const tele = host.getTelemetry();
+    arpPlaying = tele ? tele[TELE.arpSlotPlaying] : 0;
+    rail.mark(active(SEQ_ARP), host.seqNumsOut(sq('seq_rail_playing', SEQ_ARP, gp(SEQ_ID.ARP_ON) >= 0.5 ? 1 : 0, arpPlaying)));
   }
+  let arpPlaying = 0;
+  ctx.arpRenderFrame = (t) => {
+    if (t && t[TELE.arpSlotPlaying] !== arpPlaying) syncArpBank();
+  };
   arpBankSel.addEventListener('change', () => {
     bankAction(arpBankSel, SEQ_ARP, 'Arp');
     syncArpBank();
   });
   reg(SEQ_ID.ARP_ON, syncArpBank);
+
+  // Pattern graph: the Rust engine edits the pattern events and draws the grid (crates/dsp/src/arp_graph.rs)
+  function mountArpGraph() {
+    const cv = seqEl('canvas', 'sq-arp-canvas');
+    cv.style.touchAction = 'none';
+    cv.setAttribute('role', 'img');
+    cv.setAttribute('aria-label', 'Arp pattern: double-click adds or removes a step event, Alt double-click accents it, drag an event to move it or its end to resize it');
+    arpGrid.appendChild(cv);
+    let down = false;
+    const size = () => [cv.clientWidth, cv.clientHeight];
+    const flags = (ev) => (ev.altKey ? CURVE_FLAG.all : 0) | (ev.pointerType === 'touch' ? CURVE_FLAG.touch : 0);
+    const send = (kind, ev) => {
+      const [w, h] = size();
+      host.arpGraphGesture(kind, ev.offsetX, ev.offsetY, w, h, flags(ev));
+    };
+    cv.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      cv.setPointerCapture(ev.pointerId);
+      down = true;
+      send(CURVE_GESTURE.down, ev);
+    });
+    cv.addEventListener('pointermove', (ev) => {
+      if (down) send(CURVE_GESTURE.move, ev);
+    });
+    const end = (ev) => {
+      if (!down) return;
+      down = false;
+      send(CURVE_GESTURE.up, ev);
+    };
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+    cv.addEventListener('dblclick', (ev) => send(CURVE_GESTURE.double, ev));
+    const draw = () => {
+      const on = host.arpGraphOn();
+      if (arpStage.hidden === on) arpStage.hidden = !on;
+      if (!on || root.offsetParent === null) return;
+      const [w, h] = size();
+      if (!w || !h) return;
+      const dpr = window.devicePixelRatio || 1;
+      const bw = (w * dpr) | 0;
+      const bh = (h * dpr) | 0;
+      if (cv.width !== bw || cv.height !== bh) {
+        cv.width = bw;
+        cv.height = bh;
+      }
+      const g = cv.getContext('2d');
+      if (!g) return;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, w, h);
+      const v = host.arpGraphView(w, h);
+      if (!v) return;
+      const css = getComputedStyle(cv);
+      const lineColors = [css.borderTopColor, css.borderRightColor, css.borderBottomColor, css.borderLeftColor];
+      v.lines.forEach((l) => {
+        g.strokeStyle = lineColors[l.kind] || lineColors[0];
+        g.beginPath();
+        g.moveTo(l.x0, l.y0);
+        g.lineTo(l.x1, l.y1);
+        g.stroke();
+      });
+      v.notes.forEach((n) => {
+        g.fillStyle = n.accent > 0 ? css.outlineColor : css.color;
+        g.fillRect(n.x, n.y, n.w, n.h);
+        g.strokeStyle = css.backgroundColor;
+        g.strokeRect(n.x, n.y, n.w, n.h);
+      });
+    };
+    host.on('view', draw);
+    host.on('refresh', draw);
+    reg(SEQ_ID.ARP_SHAPE, draw);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(draw).observe(arpGrid);
+  }
 
   ctx.pushArp = pushArp;
   ctx.syncArpBank = syncArpBank;

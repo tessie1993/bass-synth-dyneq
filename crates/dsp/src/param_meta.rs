@@ -380,6 +380,7 @@ fn global(t: &mut Table) {
     for (o, l) in ABC.iter().enumerate() {
         t.choice(1810 + o as u32, format!("OSC {l} Unison Stack"), 8.0);
         t.toggle(1813 + o as u32, format!("OSC {l} WT Pos Smooth"));
+        t.pct(1816 + o as u32, format!("OSC {l} Warp Var"), 0.01);
     }
     for s in 0..MOD_SLOTS {
         t.pct(matrix_output_param(s), format!("Matrix {} Output", s + 1), 0.01);
@@ -434,7 +435,11 @@ fn osc_extras(t: &mut Table) {
         let p = format!("OSC {l} Sample");
         t.pct(b, format!("{p} Start"), 0.001);
         t.pct(b + 1, format!("{p} End"), 0.001);
-        t.choice(b + 2, format!("{p} Loop Mode"), 4.0);
+        t.choice(
+            b + 2,
+            format!("{p} Loop Mode"),
+            (crate::osc::SampleLoop::COUNT - 1) as f32,
+        );
         t.pct(b + 3, format!("{p} Loop Start"), 0.001);
         t.pct(b + 4, format!("{p} Loop End"), 0.001);
         t.toggle(b + 5, format!("{p} Reverse"));
@@ -463,6 +468,32 @@ fn osc_extras(t: &mut Table) {
         t.pct(b + 17, format!("{p} Spectral Cut"), 0.005);
         t.choice(b + 18, format!("{p} Spectral Filter"), 4.0);
         t.pct(b + 19, format!("{p} Spectral Mix"), 0.005);
+    }
+    for (o, l) in ABC.iter().enumerate() {
+        use crate::osc_opts as x;
+        let id = |k| x::opt_id(o, k);
+        let p = format!("OSC {l}");
+        let n = |c: u8| (c - 1) as f32;
+        t.choice(id(x::K_SRC1), format!("{p} Warp 1 Source"), n(x::NUM_XSRC as u8));
+        t.choice(id(x::K_SRC2), format!("{p} Warp 2 Source"), n(x::NUM_XSRC as u8));
+        t.choice(id(x::K_FM1), format!("{p} Warp 1 FM Type"), n(x::NUM_FM_LAWS));
+        t.choice(id(x::K_FM2), format!("{p} Warp 2 FM Type"), n(x::NUM_FM_LAWS));
+        t.choice(id(x::K_PHASE_MEM), format!("{p} Phase Memory"), n(x::NUM_PHASE_MEMORY));
+        t.toggle(id(x::K_PHASE_LEGATO), format!("{p} Phase Legato"));
+        t.toggle(id(x::K_PITCH_TRACK), format!("{p} Pitch Tracking"));
+        t.toggle(id(x::K_BEND_TRACK), format!("{p} Pitch Bend Tracking"));
+        t.choice(id(x::K_PITCH_MODE), format!("{p} Pitch Mode"), n(x::NUM_PITCH_MODES));
+        t.choice(id(x::K_RATIO_SRC), format!("{p} Ratio Source"), 2.0);
+        t.def(
+            id(x::K_RATIO),
+            format!("{p} Ratio"),
+            x::RATIO_MIN,
+            x::RATIO_MAX,
+            0.001,
+            "x",
+            true,
+            Float,
+        );
     }
     for (i, l) in ABC.iter().enumerate() {
         t.def(
@@ -500,6 +531,90 @@ fn osc_extras(t: &mut Table) {
             false,
             Float,
         );
+    }
+}
+
+fn sample_play(t: &mut Table) {
+    use crate::sample_play::*;
+    for (o, l) in ABC.iter().enumerate() {
+        let b = PARAM_BASE + o as u32 * PARAM_STRIDE;
+        let p = format!("OSC {l}");
+        let div = crate::fx::sync::SYNC_LAST;
+        t.pct(b + K_XFADE, format!("{p} Loop Crossfade"), 0.005);
+        t.def(
+            b + K_EDGE_FADE,
+            format!("{p} Edge Fade"),
+            0.0,
+            MAX_EDGE_FADE_MS,
+            0.1,
+            "ms",
+            false,
+            Float,
+        );
+        t.toggle(b + K_RELATIVE, format!("{p} Relative Loop"));
+        t.toggle(b + K_LINK, format!("{p} Link Loop Length"));
+        t.toggle(b + K_EXIT_ON_RELEASE, format!("{p} Exit Loop On Release"));
+        t.choice(
+            b + K_SCAN_RANGE,
+            format!("{p} Scan Range"),
+            (SCAN_RANGES.len() - 1) as f32,
+        );
+        t.toggle(b + K_SCAN_KEYTRACK, format!("{p} Scan Key Track"));
+        t.toggle(b + K_LEN_TO_BPM, format!("{p} Length To BPM"));
+        t.choice(b + K_LEN_BEATS, format!("{p} Length Division"), div);
+        t.toggle(b + K_LOOP_GRAINS, format!("{p} Loop Grains"));
+        t.toggle(b + K_REVERSE_GRAINS, format!("{p} Reverse Grains"));
+        t.choice(
+            b + K_DENSITY_MODE,
+            format!("{p} Grain Density Mode"),
+            DENSITY_GRAINS as f32,
+        );
+        t.choice(b + K_DENSITY_DIV, format!("{p} Grain Density Division"), div);
+        t.int(
+            b + K_DENSITY_GRAINS,
+            format!("{p} Grain Density Count"),
+            1.0,
+            MAX_DENSITY_GRAINS,
+            "",
+        );
+        t.choice(
+            b + K_LENGTH_MODE,
+            format!("{p} Grain Length Mode"),
+            LENGTH_PERCENT as f32,
+        );
+        t.choice(b + K_LENGTH_DIV, format!("{p} Grain Length Division"), div);
+        t.def(
+            b + K_LENGTH_PCT,
+            format!("{p} Grain Length Percent"),
+            MIN_LENGTH_PCT,
+            MAX_LENGTH_PCT,
+            0.005,
+            "%",
+            false,
+            Float,
+        );
+        t.toggle(b + K_JUMP_START, format!("{p} Grain Jump Start"));
+        t.int(
+            b + K_MAX_GRAINS,
+            format!("{p} Max Grains"),
+            1.0,
+            MAX_GRAIN_POOL as f32,
+            "",
+        );
+        t.choice(b + K_SPAWN, format!("{p} Grain Spawn Pattern"), SPAWN_RANDOM as f32);
+        t.pct(b + K_WIN_AMOUNT, format!("{p} Grain Window Amount"), 0.005);
+        t.pct(b + K_WIN_AMOUNT_RAND, format!("{p} Grain Window Amount Rand"), 0.005);
+        t.def(
+            b + K_WIN_SKEW,
+            format!("{p} Grain Window Skew"),
+            -1.0,
+            1.0,
+            0.005,
+            "",
+            false,
+            Float,
+        );
+        t.pct(b + K_WIN_SKEW_RAND, format!("{p} Grain Window Skew Rand"), 0.005);
     }
 }
 
@@ -1043,6 +1158,7 @@ pub fn param_table() -> Vec<ParamMeta> {
     let mut t = Table(BTreeMap::new());
     global(&mut t);
     osc_extras(&mut t);
+    sample_play(&mut t);
     mixer(&mut t);
     oscillators(&mut t);
     filters_envs_lfos(&mut t);

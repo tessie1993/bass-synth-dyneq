@@ -1,0 +1,12 @@
+pre-commit:
+  parallel: true
+  jobs:
+    - name: rust format
+      glob: "*.rs"
+      run: cargo fmt --all -- --check
+    - name: shell imports
+      glob: "web/src/*.js"
+      run: node scripts/check_js.mjs
+    - name: no logic in the web shell
+      glob: "web/src/*.js"
+      run: node scripts/check_shell_logic.mjs

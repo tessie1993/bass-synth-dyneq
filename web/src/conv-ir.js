@@ -1,9 +1,9 @@
-// CONVOLVE impulse responses on the page: the IMPULSE control (built-ins named by the engine, imports from the
-// device library), its IMPORT button and drop target, and the loop that prepares what the worklet engine asks
+// CONVOLVE impulse responses on the page: the IMPULSE control (built-ins named by the Rust engine, imports from the
+// device library), its IMPORT button and drop target, and the loop that prepares what the Rust engine in the worklet asks
 // for on this thread (crates/wasm/src/conv.rs) and hands it over. What to prepare, the fallback for a missing
-// import and every number come from the engine; this file reads files and moves buffers.
+// import and every number come from the Rust engine; this file reads files and moves buffers.
 
-import { engineLabels } from './params.js';
+import { rustLabels } from './web-audio.js';
 import { ASSET_ACCEPT, ASSET_TARGET, importAndReport, onAssetChange, pickFiles, readUserPcm, setAssetHandler, userLibrary } from './asset-import.js';
 
 const CI_ON = 2176;
@@ -12,7 +12,7 @@ const CI_USER_BASE = 16;
 const CI_POLL_MS = 200;
 const CI_STATUS_EVERY = 5;
 
-let ciEngine = null;
+let ciHost = null;
 let ciBusy = false;
 let ciTicks = 0;
 let ciStatus = null;
@@ -39,22 +39,22 @@ function ciFind(lib, id, ref) {
   );
 }
 
-async function ciService(engine) {
+async function ciService(host) {
   if (ciBusy) return;
   ciBusy = true;
   try {
-    const req = await engine.convRequest();
+    const req = await host.convRequest();
     if (req) {
       let pcm = null;
       let missing = 0;
       if (req.ir >= CI_USER_BASE) {
         const id = Math.round(req.ir);
-        const ref = ciParseRef(await engine.convRef());
+        const ref = ciParseRef(await host.convRef());
         const entry = ciFind(await userLibrary('ir'), id, ref);
         if (entry && entry.id !== id) {
           // Re-link the patch to this device's copy; the next request asks for it.
-          engine.convSetRef(ciRefText(entry));
-          engine.setParam(CI_IR, entry.id, false);
+          host.convSetRef(ciRefText(entry));
+          host.setParam(CI_IR, entry.id, false);
           return;
         }
         if (entry) pcm = await readUserPcm('ir', entry.id);
@@ -62,16 +62,16 @@ async function ciService(engine) {
           pcm = null;
           missing = id;
         } else if (!ref || ref.id !== id) {
-          engine.convSetRef(ciRefText(entry));
+          host.convSetRef(ciRefText(entry));
         }
       }
-      const made = engine.convPrepare(req, pcm);
-      if (made) await engine.convInstall(req.token, made.blob, made.report, missing);
+      const made = host.convPrepare(req, pcm);
+      if (made) await host.convInstall(req.token, made.blob, made.report, missing);
       ciTicks = CI_STATUS_EVERY;
     }
     if (++ciTicks >= CI_STATUS_EVERY) {
       ciTicks = 0;
-      ciStatus = await engine.convStatus();
+      ciStatus = await host.convStatus();
       ciListeners.forEach((fn) => fn(ciStatus));
     }
   } catch (_) {
@@ -81,17 +81,17 @@ async function ciService(engine) {
   }
 }
 
-function ciStart(engine) {
-  if (ciEngine) return;
-  ciEngine = engine;
+function ciStart(host) {
+  if (ciHost) return;
+  ciHost = host;
   setInterval(() => {
-    if (engine.getStatus().ready && engine.getParam(CI_ON) >= 0.5) ciService(engine);
+    if (host.getStatus().ready && host.getParam(CI_ON) >= 0.5) ciService(host);
   }, CI_POLL_MS);
   // An impulse imported anywhere on the page lands in the module, which joins MAIN if it was out of the rack.
   setAssetHandler('impulse', async (entry) => {
-    if (engine.getParam(CI_ON) < 0.5) await engine.fxRackOp('add', 13, 0);
-    engine.convSetRef(ciRefText(entry));
-    engine.setParam(CI_IR, entry.id, true);
+    if (host.getParam(CI_ON) < 0.5) await host.fxRackOp('add', 13, 0);
+    host.convSetRef(ciRefText(entry));
+    host.setParam(CI_IR, entry.id, true);
   });
 }
 
@@ -107,8 +107,8 @@ function ciStatusText(s) {
 // IMPULSE: < menu > with the built-ins and the imported impulses, IMPORT, a status line. Dropping audio on it
 // imports an impulse (data-asset-target 4).
 export function mountConvImpulse(ctx, label, color) {
-  const { engine, registerSync } = ctx;
-  ciStart(engine);
+  const { host, registerSync } = ctx;
+  ciStart(host);
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -140,15 +140,15 @@ export function mountConvImpulse(ctx, label, color) {
   node.appendChild(status);
 
   let user = [];
-  const ids = () => engineLabels('FX_CONV_IR').map((_, i) => i).concat(user.map((e) => e.id));
+  const ids = () => rustLabels('FX_CONV_IR').map((_, i) => i).concat(user.map((e) => e.id));
   const fill = () => {
     sel.innerHTML = '';
-    engineLabels('FX_CONV_IR').forEach((name, i) => {
+    rustLabels('FX_CONV_IR').forEach((name, i) => {
       const o = el('option', '', name);
       o.value = String(i);
       sel.appendChild(o);
     });
-    const cur = Math.round(engine.getParam(CI_IR));
+    const cur = Math.round(host.getParam(CI_IR));
     if (user.length || cur >= CI_USER_BASE) {
       const g = el('optgroup');
       g.label = 'Imported';
@@ -168,12 +168,12 @@ export function mountConvImpulse(ctx, label, color) {
   };
   const choose = (id) => {
     const entry = user.find((e) => e.id === id);
-    if (entry) engine.convSetRef(ciRefText(entry));
-    engine.setParam(CI_IR, id, true);
+    if (entry) host.convSetRef(ciRefText(entry));
+    host.setParam(CI_IR, id, true);
   };
   const step = (dir) => {
     const list = ids();
-    const at = list.indexOf(Math.round(engine.getParam(CI_IR)));
+    const at = list.indexOf(Math.round(host.getParam(CI_IR)));
     choose(list[(Math.max(0, at) + dir + list.length) % list.length]);
   };
   prev.addEventListener('click', () => step(-1));
@@ -181,7 +181,7 @@ export function mountConvImpulse(ctx, label, color) {
   sel.addEventListener('change', () => choose(Number(sel.value)));
   imp.addEventListener('click', () =>
     pickFiles({ accept: ASSET_ACCEPT.audio, multiple: false }).then((files) => {
-      if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.IMPULSE });
+      if (files.length) importAndReport(host, files, { target: ASSET_TARGET.IMPULSE });
     }),
   );
   const reload = () =>

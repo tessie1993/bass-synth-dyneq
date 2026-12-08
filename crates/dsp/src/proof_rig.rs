@@ -407,6 +407,19 @@ pub fn home_variant(id: u32) -> Option<usize> {
         5026..=5028 | 5300..=5363 => Some(33),
         1516 | 1517 => Some(34),
         crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END => Some(35),
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END
+            if (id - crate::osc_opts::OPT_BASE) % crate::osc_opts::OPT_STRIDE == crate::osc_opts::K_BEND_TRACK =>
+        {
+            Some(5)
+        }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END => {
+            use crate::sample_play::*;
+            // loop, edge and length options act in the sample rig, the grain options in the granular one
+            match (id - PARAM_BASE) % PARAM_STRIDE {
+                K_SCAN_KEYTRACK | K_LOOP_GRAINS..=K_WIN_SKEW_RAND => Some(6),
+                _ => Some(5),
+            }
+        }
         _ => None,
     }
 }
@@ -768,6 +781,13 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
         35 => multisample_rig(e),
         _ => {}
     }
+}
+
+/// Multisample DELAY, HOLD and RELEASE: probed from mid travel of their taper (1 s). From mid range (16 s) a
+/// longer release hardly moves within the note's release window.
+pub fn ms_time_at_taper_mid(id: u32) -> bool {
+    use crate::multisample::{PARAM_BASE, PARAM_END, PARAM_STRIDE};
+    (PARAM_BASE..=PARAM_END).contains(&id) && matches!((id - PARAM_BASE) % PARAM_STRIDE, 1 | 5 | 8)
 }
 
 /// A DELAY or HOLD from mid travel (1 s) only shows once the note is held past it.

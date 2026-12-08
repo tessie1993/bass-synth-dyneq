@@ -1467,6 +1467,123 @@ fn under_poly_a_slot_selected_away_plays_on_until_stop_ends_every_slot() {
     assert_eq!(ons(&e, t1, SRC_CLIP), [(0, 60)], "slot 1 comes back with its notes");
 }
 
+#[test]
+fn rack_sync_sends_changed_slots_and_never_the_selected_one() {
+    use crate::seq_rack::RackSync;
+    use crate::seqbank::{CLIP_RACK_N, KIND_ARP, SLOTS};
+    let mut b = SeqBanks::default();
+    let mut sync = RackSync::default();
+    let first = sync.delta(&b);
+    let mut slots = Vec::new();
+    let mut at = 0;
+    while at < first.len() {
+        slots.push((first[at] as usize, first[at + 1] as usize));
+        at += 3 + first[at + 2] as usize;
+    }
+    assert_eq!(slots.len(), 2 * (SLOTS - 1), "every slot but the two selected ones");
+    assert!(!slots.contains(&(KIND_ARP, 0)) && !slots.contains(&(KIND_CLIP, 0)));
+    assert!(sync.delta(&b).is_empty(), "nothing changed");
+    b.clip.slots[5].set[0] += 1.0;
+    let d = sync.delta(&b);
+    assert_eq!(d[..3], [KIND_CLIP as f32, 5.0, CLIP_RACK_N as f32]);
+    assert_eq!(d.len(), 3 + CLIP_RACK_N);
+    assert!(b.select(KIND_CLIP, 5));
+    let d = sync.delta(&b);
+    assert_eq!(
+        d[..2],
+        [KIND_CLIP as f32, 0.0],
+        "the slot selected away is sent, the new one is not"
+    );
+    assert_eq!(d.len(), 3 + CLIP_RACK_N);
+    sync.forget();
+    assert_eq!(sync.delta(&b).len(), first.len());
+}
+
+#[test]
+fn rack_records_load_into_the_engine_and_a_rail_play_launches_a_slot_beside_the_selected_one() {
+    use crate::seq_rack::RackSync;
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(1515, 1.0);
+    let mut b = SeqBanks::default();
+    b.clip.slots[3] = crate::seqbank::ClipSlot::default();
+    b.clip.slots[3].set_notes(&[SlotNote::new(0, 1, 70, 15, false), SlotNote::new(4, 1, 72, 15, false)]);
+    let at = crate::seqbank::CLIP_SET_IDS.iter().position(|&x| x == 1936).unwrap();
+    b.clip.slots[3].set[at] = 0.0;
+    let at = crate::seqbank::CLIP_SET_IDS.iter().position(|&x| x == 1930).unwrap();
+    b.clip.slots[3].set[at] = 4.0;
+    let recs = RackSync::default().delta(&b);
+    assert_eq!(e.rack_load(&recs) as usize, 2 * (crate::seqbank::SLOTS - 1));
+    e.set_param(1929, 0.0);
+    let t0 = mark(&mut e);
+    assert_eq!(e.clip_slot_play(0), 1, "the selected slot starts the transport");
+    assert_eq!(e.get_param(1929), 1.0, "a launch turns CLIP on");
+    assert_eq!(e.get_param(8), 1.0);
+    assert_eq!(e.clip_slot_play(3), 1);
+    run(&mut e, STEP * 4 - 10);
+    assert_eq!(
+        ons(&e, t0, SRC_CLIP),
+        [
+            (0, 60),
+            (0, 70),
+            (STEP, 61),
+            (STEP * 2, 62),
+            (STEP * 2, 72),
+            (STEP * 3, 63)
+        ]
+    );
+    assert_eq!(e.clip_slots_playing(), 1 | 1 << 3);
+    assert_eq!(e.clip_slot_play(0), 2, "the selected slot stops alone");
+    run(&mut e, 10);
+    assert_eq!(e.clip_slots_playing(), 1 << 3);
+    assert_eq!(e.get_param(8), 0.0);
+    assert_eq!(e.clip_slot_play(3), 2);
+    run(&mut e, 10);
+    assert_eq!(e.clip_slots_playing(), 0);
+}
+
+#[test]
+fn a_rail_play_of_a_slot_the_racks_never_got_does_nothing() {
+    let mut e = eng();
+    assert_eq!(e.clip_slot_play(7), 0);
+    assert_eq!(e.clip_slots_playing(), 0);
+    assert_eq!(e.clip_slot_play(99), 0);
+}
+
+#[test]
+fn an_arp_rail_play_picks_a_rack_slot_without_selecting_it_and_a_second_press_stops() {
+    use crate::seq_rack::RackSync;
+    let mut e = eng();
+    let recs = RackSync::default().delta(&SeqBanks::default());
+    e.rack_load(&recs);
+    assert_eq!(e.get_param(1500), 0.0);
+    assert_eq!(e.arp_slot_play(4), 1);
+    assert_eq!(e.get_param(1500), 1.0, "the arp turns on");
+    assert_eq!(e.arp_slot_playing(), 4);
+    assert_eq!(e.get_param(1924), 0.0, "the selected slot stays");
+    assert_eq!(e.arp_slot_play(0), 1, "back to the selected slot");
+    assert_eq!(e.arp_slot_playing(), 0);
+    assert_eq!(e.arp_slot_play(0), 2);
+    assert_eq!(e.get_param(1500), 0.0);
+    let mut f = eng();
+    assert_eq!(f.arp_slot_play(4), 0, "a slot the rack never got");
+    assert_eq!(f.get_param(1500), 0.0);
+}
+
+#[test]
+fn rail_marks_follow_the_transport_the_slot_mask_and_the_arp_slot() {
+    use crate::seq_rack::rail_playing;
+    use crate::seqbank::KIND_ARP;
+    let c = rail_playing(KIND_CLIP, 2, true, 1 << 5 | 1 << 2);
+    assert_eq!(c.iter().filter(|&&x| x).count(), 2);
+    assert!(c[2] && c[5]);
+    let c = rail_playing(KIND_CLIP, 2, false, 1 << 2);
+    assert!(!c[2], "the selected slot shows the transport");
+    let a = rail_playing(KIND_ARP, 0, true, 4);
+    assert!(a[4] && !a[0]);
+    assert!(!rail_playing(KIND_ARP, 0, false, 4).iter().any(|&x| x));
+}
+
 // ---- clip macro lanes ----
 
 fn lane_point(e: &mut BassSynthEngine, k: u32, tick: i32, lane: i32, value: i32) {

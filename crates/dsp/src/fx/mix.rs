@@ -274,7 +274,7 @@ mod tests {
         e.set_param(1449, 0.5);
         e.set_param(2021, 0.0);
         let text = e.export_patch();
-        assert!(text.contains("\n2174=2\n"));
+        assert!(text.contains(&format!("\n2174={}\n", crate::fx::FX_REV)));
         let mut other = crate::BassSynthEngine::new(SR);
         assert!(other.import_patch(&text));
         assert_eq!(other.get_param(1443), 0.6);
@@ -288,7 +288,7 @@ mod tests {
         assert!((other.get_param(1443) - 0.3).abs() < 1e-6);
         assert!((other.get_param(1449) - 1.0 / 3.0).abs() < 1e-6);
         assert!((other.get_param(2021) - 20.0 * 1.5_f32.log10()).abs() < 1e-5);
-        assert_eq!(other.get_param(2174), 2.0);
+        assert_eq!(other.get_param(2174), crate::fx::FX_REV);
         let again = other.export_patch();
         let mut third = crate::BassSynthEngine::new(SR);
         assert!(third.import_patch(&again));

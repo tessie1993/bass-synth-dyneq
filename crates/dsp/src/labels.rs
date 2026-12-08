@@ -2,6 +2,9 @@
 
 use crate::factory_arps::{RATE_NAMES, SHAPE_NAMES};
 use crate::param_meta::MIX_CHANNEL_NAMES;
+use crate::sample_play as sp;
+
+const SX: u32 = sp::PARAM_BASE;
 
 pub struct LabelList {
     pub key: &'static str,
@@ -21,9 +24,22 @@ pub const WT_BANK: [&str; 9] = [
 pub const SAMPLE_BANK: [&str; 9] = [
     "Reese Slab", "Sub Pluck 808", "Metallic Bow", "Acid Slap", "User 1", "User 2", "User 3", "User 4", "Reese Slab",
 ];
-pub const SAMPLE_LOOP: [&str; 5] = [
-    "Scan Loop", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd",
+pub const SAMPLE_LOOP: [&str; crate::osc::SampleLoop::COUNT] = [
+    "Scan Loop", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd", "Tailed",
 ];
+/// Loop menu of Granular and Spectral: mode 0 holds the playhead where the position knob puts it.
+pub const GRAIN_LOOP: [&str; crate::osc::SampleLoop::COUNT] =
+    ["Manual", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd", "Tailed"];
+/// Grain windows in `spectral::grain_window` order.
+pub const GRAIN_WINDOW: [&str; crate::spectral::NUM_GRAIN_WINDOWS] = [
+    "Hann", "Welch", "Gaussian", "Blackman-Harris", "Sinc", "Tukey", "Triangle", "Trapezoid", "Exp Dec", "Exp Dec Rev",
+];
+/// Spectral filter types in `spectral::filter_mask` order.
+pub const SPECTRAL_FILTER: [&str; crate::spectral::NUM_SPEC_FILTERS as usize] = ["Low Pass", "High Pass", "Band Pass", "Notch", "Comb"];
+pub const SCAN_RANGE: [&str; 3] = ["+/-200%", "+/-400%", "+/-800%"];
+pub const GRAIN_DENSITY_MODE: [&str; 3] = ["Free", "Sync", "Grains"];
+pub const GRAIN_LENGTH_MODE: [&str; 3] = ["Free", "Sync", "Percent"];
+pub const GRAIN_SPAWN: [&str; 4] = ["Together", "Even", "Exp", "Random"];
 pub const OSC_MODE: [&str; 5] = [
     "Wavetable", "Sample", "Granular", "Spectral", "Multisample",
 ];
@@ -85,6 +101,15 @@ pub const SC_AUDIO_SOURCE: [&str; 13] = [
 pub const UNISON_STACK: [&str; 9] = [
     "Stack Off", "12 (1x)", "12 (2x)", "12 (3x)", "12+7 (1x)", "12+7 (2x)", "12+7 (3x)", "Center-12", "Center-24",
 ];
+pub const UNISON_MODE: [&str; 5] = ["Linear", "Super", "Exp", "Inv", "Random"];
+/// Cross-mod sources per oscillator: its own entry is Self.
+pub const XMOD_SOURCE_A: [&str; 7] = ["Self", "OSC B", "OSC C", "Noise", "Sub", "Filter 1", "Filter 2"];
+pub const XMOD_SOURCE_B: [&str; 7] = ["OSC A", "Self", "OSC C", "Noise", "Sub", "Filter 1", "Filter 2"];
+pub const XMOD_SOURCE_C: [&str; 7] = ["OSC A", "OSC B", "Self", "Noise", "Sub", "Filter 1", "Filter 2"];
+pub const FM_TYPE: [&str; 3] = ["Linear", "Thru-Zero", "Exp"];
+pub const PHASE_MEMORY: [&str; 3] = ["All Voices", "Contiguous", "Per Voice"];
+pub const PITCH_MODE: [&str; 3] = ["Semitones", "Harmonics", "Ratio"];
+pub const RATIO_SOURCE: [&str; 3] = ["OSC A", "OSC B", "OSC C"];
 pub const FX_SPLIT: [&str; 5] = [
     "All", "Highs", "Lows", "Mid", "Side",
 ];
@@ -193,7 +218,17 @@ pub const LISTS: &[LabelList] = &[
     list("WT_BANK", 102, &WT_BANK),
     list("SAMPLE_BANK", 102, &SAMPLE_BANK),
     list("SAMPLE_LOOP", 2202, &SAMPLE_LOOP),
+    list("SCAN_RANGE", SX + sp::K_SCAN_RANGE, &SCAN_RANGE),
+    list("SAMPLE_LENGTH_DIV", SX + sp::K_LEN_BEATS, &FX_SYNC_DIV),
+    list("GRAIN_DENSITY_MODE", SX + sp::K_DENSITY_MODE, &GRAIN_DENSITY_MODE),
+    list("GRAIN_DENSITY_DIV", SX + sp::K_DENSITY_DIV, &FX_SYNC_DIV),
+    list("GRAIN_LENGTH_MODE", SX + sp::K_LENGTH_MODE, &GRAIN_LENGTH_MODE),
+    list("GRAIN_LENGTH_DIV", SX + sp::K_LENGTH_DIV, &FX_SYNC_DIV),
+    list("GRAIN_SPAWN", SX + sp::K_SPAWN, &GRAIN_SPAWN),
     list("OSC_MODE", 101, &OSC_MODE),
+    list("GRAIN_LOOP", 0, &GRAIN_LOOP),
+    list("GRAIN_WINDOW", 2516, &GRAIN_WINDOW),
+    list("SPECTRAL_FILTER", 2518, &SPECTRAL_FILTER),
     list("WARP_MODE", 113, &WARP_MODE),
     list("OSC_ROUTE", 119, &OSC_ROUTE),
     list("SUB_SHAPE", 161, &SUB_SHAPE),
@@ -208,6 +243,16 @@ pub const LISTS: &[LabelList] = &[
     list("SC_TARGET", 0, &SC_TARGET),
     list("SC_AUDIO_SOURCE", 0, &SC_AUDIO_SOURCE),
     list("UNISON_STACK", 1810, &UNISON_STACK),
+    list("UNISON_MODE", 2501, &UNISON_MODE),
+    list("OSC_ROW", 0, &crate::osc_opts::ROW_LABELS),
+    list("OSC_ROW_LISTS", 0, &crate::osc_opts::ROW_LISTS),
+    list("XMOD_SOURCE_A", 6200, &XMOD_SOURCE_A),
+    list("XMOD_SOURCE_B", 6211, &XMOD_SOURCE_B),
+    list("XMOD_SOURCE_C", 6222, &XMOD_SOURCE_C),
+    list("FM_TYPE", 6202, &FM_TYPE),
+    list("PHASE_MEMORY", 6204, &PHASE_MEMORY),
+    list("PITCH_MODE", 6208, &PITCH_MODE),
+    list("RATIO_SOURCE", 6209, &RATIO_SOURCE),
     list("FX_SPLIT", 1420, &FX_SPLIT),
     list("EQ_FILTER_TYPE", 501, &EQ_FILTER_TYPE),
     list("EQ_SOURCE_PROFILE", 0, &EQ_SOURCE_PROFILE),
@@ -345,6 +390,11 @@ mod tests {
         assert_eq!(labels("SEQ_ARP_LANE_TARGET").len(), crate::arp::LANE_TARGETS as usize);
         assert_eq!(labels("WT_BANK").len(), crate::osc_source::WT_FACTORY_BANKS as usize);
         assert_eq!(labels("EQ_BAND_CHANNEL").len(), 3);
+        assert_eq!(labels("UNISON_MODE").len(), crate::osc::NUM_UNISON_MODES as usize);
+        for (o, key) in ["XMOD_SOURCE_A", "XMOD_SOURCE_B", "XMOD_SOURCE_C"].into_iter().enumerate() {
+            assert_eq!(labels(key)[o], "Self");
+            assert_eq!(LISTS.iter().find(|l| l.key == key).unwrap().param, crate::osc_opts::opt_id(o, 0));
+        }
     }
 
     #[test]

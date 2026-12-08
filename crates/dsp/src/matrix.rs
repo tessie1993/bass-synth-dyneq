@@ -30,6 +30,15 @@ const VIBRATO_DEPTH: f32 = 0.04;
 
 pub type SlotCurves = [ModCurve; 2];
 
+/// Fields of a custom curve the editor sets beside its points.
+pub const CURVE_FIELD_ON: usize = 0;
+pub const CURVE_FIELD_RISE: usize = 1;
+pub const CURVE_FIELD_FALL: usize = 2;
+pub const CURVE_FIELD_LINK: usize = 3;
+pub const CURVE_FIELD_DELAY: usize = 4;
+pub const CURVE_FIELD_SYNC: usize = 5;
+pub const CURVE_FIELDS: usize = 6;
+
 /// Editable transfer curve of a slot's source or aux, with a slew limiter on the shaped value (FALL follows
 /// RISE while `link` is on). The source curve also holds the slot's DELAY: no output until `delay` (ms, or
 /// beats with `delay_sync`) after note-on.
@@ -154,6 +163,33 @@ impl ModCurve {
             MOD_DELAY_MAX_MS
         };
         self.delay = if delay.is_finite() { delay.clamp(0.0, max) } else { 0.0 };
+    }
+
+    /// Field `f` of the custom curve editor (`CURVE_FIELD_*`).
+    pub fn field(&self, f: usize) -> f32 {
+        let b = |v: bool| v as u8 as f32;
+        match f {
+            CURVE_FIELD_ON => b(self.on),
+            CURVE_FIELD_RISE => self.rise_ms,
+            CURVE_FIELD_FALL => self.fall_ms,
+            CURVE_FIELD_LINK => b(self.link),
+            CURVE_FIELD_DELAY => self.delay,
+            CURVE_FIELD_SYNC => b(self.delay_sync),
+            _ => 0.0,
+        }
+    }
+
+    /// Sets field `f`; a DELAY sync switch keeps the delay within its new range.
+    pub fn set_field(&mut self, f: usize, v: f32) {
+        match f {
+            CURVE_FIELD_ON => self.on = v >= 0.5,
+            CURVE_FIELD_RISE => self.set_slew(v, self.fall_ms),
+            CURVE_FIELD_FALL => self.set_slew(self.rise_ms, v),
+            CURVE_FIELD_LINK => self.set_timing(v, self.delay, self.delay_sync as u8 as f32),
+            CURVE_FIELD_DELAY => self.set_timing(self.link as u8 as f32, v, self.delay_sync as u8 as f32),
+            CURVE_FIELD_SYNC => self.set_timing(self.link as u8 as f32, self.delay, v),
+            _ => {}
+        }
     }
 
     pub fn write_blob(&self, dst: &mut [f32]) -> usize {

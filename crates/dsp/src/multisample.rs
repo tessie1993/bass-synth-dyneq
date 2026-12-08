@@ -8,6 +8,7 @@
 //! decay and release that fall multiplicatively (here to -60 dB of the step at the stage time).
 
 use crate::fx::sync;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Zones per instrument and samples per instrument.
 pub const MAX_ZONES: usize = 1024;
@@ -20,7 +21,9 @@ pub const MAX_INSTRUMENT_BYTES: usize = 32 << 20;
 /// Oscillators that hold an instrument.
 pub const SLOTS: usize = 3;
 /// Floats per zone record (see `Zone::from_record`).
-pub const ZONE_FLOATS: usize = 21;
+pub const ZONE_FLOATS: usize = 26;
+/// Floats per zone record before round robins and velocity tracking were read (stored heads `MSH1`).
+pub const ZONE_FLOATS_V1: usize = 21;
 /// Multisample parameters: 12 per oscillator from 5700 (5700..=5735).
 pub const PARAM_BASE: u32 = 5700;
 pub const PARAM_STRIDE: u32 = 12;
@@ -105,15 +108,32 @@ pub struct Zone {
     pub loop_start: u32,
     pub loop_end: u32,
     pub eg: AmpEg,
+    /// Round robin: the zone plays on note `seq_position` (1-based) of every `seq_length` it matches.
+    pub seq_length: u8,
+    pub seq_position: u8,
+    /// Random range: the zone plays when the note's draw (0..1) falls in `lorand..hirand`.
+    pub lorand: f32,
+    pub hirand: f32,
+    /// Velocity tracking -1..1 (`amp_veltrack` / 100).
+    pub veltrack: f32,
 }
 
 impl Zone {
     /// [lokey, hikey, lovel, hivel, keycenter, transpose, tune ct, volume dB, pan -100..100, sample,
     /// offset, end (exclusive, 0 = sample end), loop mode, loop start, loop end (exclusive), delay s,
-    /// attack s, hold s, decay s, sustain %, release s].
+    /// attack s, hold s, decay s, sustain %, release s, seq length, seq position, lorand, hirand,
+    /// velocity tracking %]. A record of `ZONE_FLOATS_V1` floats has no round robin and no velocity
+    /// tracking; a sequence length below 2 or an empty random range plays on every note.
     pub fn from_record(r: &[f32]) -> Option<Zone> {
-        if r.len() < ZONE_FLOATS || r.iter().any(|v| !v.is_finite()) {
+        if r.len() < ZONE_FLOATS_V1 || r.iter().any(|v| !v.is_finite()) {
             return None;
+        }
+        let extra = |k: usize, default: f32| r.get(k).copied().filter(|_| r.len() >= ZONE_FLOATS).unwrap_or(default);
+        let seq_length = extra(21, 1.0).round().clamp(1.0, 100.0) as u8;
+        let seq_position = (extra(22, 1.0).round().clamp(1.0, 100.0) as u8).min(seq_length);
+        let (mut lorand, mut hirand) = (extra(23, 0.0).clamp(0.0, 1.0), extra(24, 1.0).clamp(0.0, 1.0));
+        if hirand <= lorand {
+            (lorand, hirand) = (0.0, 1.0);
         }
         let key = |v: f32| v.round().clamp(0.0, 127.0) as u8;
         let frames = |v: f32| v.max(0.0).min(u32::MAX as f32) as u32;
@@ -147,7 +167,32 @@ impl Zone {
                 sustain: (r[19] / 100.0).clamp(0.0, 1.0),
                 release: secs(r[20]),
             },
+            seq_length,
+            seq_position,
+            lorand,
+            hirand,
+            veltrack: (extra(25, 0.0) / 100.0).clamp(-1.0, 1.0),
         })
+    }
+
+    /// Gain of the zone's own velocity tracking for a note at `vel` (0..1): velocity squared at 100 %,
+    /// inverted below 0 %.
+    #[inline]
+    pub fn vel_gain(&self, vel: f32) -> f32 {
+        let v2 = vel.clamp(0.0, 1.0).powi(2);
+        if self.veltrack >= 0.0 {
+            1.0 - self.veltrack * (1.0 - v2)
+        } else {
+            1.0 + self.veltrack * v2
+        }
+    }
+
+    /// Whether the zone sounds for the note that is its `count`-th match (from 0) and drew `rand`.
+    #[inline]
+    pub fn plays(&self, count: u32, rand: f32) -> bool {
+        let seq_ok = self.seq_length < 2 || count % self.seq_length as u32 == self.seq_position as u32 - 1;
+        let rand_ok = rand >= self.lorand && (rand < self.hirand || self.hirand >= 1.0);
+        seq_ok && rand_ok
     }
 
     /// Whether the zone plays `key` at `vel` (1..127).
@@ -219,6 +264,16 @@ impl MsSample {
         a + (self.at(i1, ch) - a) * frac
     }
 
+    /// Band-limited read of both channels (a mono sample gives the same value twice) at frame `pos`,
+    /// moving `stretch` frames per output sample; `map` turns a kernel tap into a frame in range.
+    #[inline(always)]
+    pub fn read(&self, pos: f64, stretch: f32, map: impl Fn(i64) -> usize) -> (f32, f32) {
+        match &self.pcm {
+            Pcm::I16(v) => read_frames(v, self.channels, pos, stretch, map, |s| s as f32 * (1.0 / 32768.0)),
+            Pcm::F32(v) => read_frames(v, self.channels, pos, stretch, map, |s| s),
+        }
+    }
+
     /// One channel as floats (for Switch to Single Sample and the display).
     pub fn channel_mix(&self, from: usize, to: usize) -> Vec<f32> {
         let to = to.min(self.frames);
@@ -231,10 +286,50 @@ impl MsSample {
     }
 }
 
+#[inline(always)]
+fn read_frames<T: Copy>(
+    v: &[T],
+    ch: usize,
+    pos: f64,
+    stretch: f32,
+    map: impl Fn(i64) -> usize,
+    conv: impl Fn(T) -> f32,
+) -> (f32, f32) {
+    let (mut l, mut r) = (0.0_f32, 0.0_f32);
+    let sum = crate::sample_read::taps(pos, stretch, |i, w| {
+        let f = map(i) * ch;
+        l += conv(v[f]) * w;
+        if ch > 1 {
+            r += conv(v[f + 1]) * w;
+        }
+    });
+    if ch > 1 {
+        (l / sum, r / sum)
+    } else {
+        (l / sum, l / sum)
+    }
+}
+
+/// Per-zone round robin counters, advanced from the audio thread through a shared instrument.
+#[derive(Debug, Default)]
+pub struct SeqCounters(Vec<AtomicU32>);
+
+impl Clone for SeqCounters {
+    fn clone(&self) -> Self {
+        SeqCounters(
+            self.0
+                .iter()
+                .map(|c| AtomicU32::new(c.load(Ordering::Relaxed)))
+                .collect(),
+        )
+    }
+}
+
 /// A loaded instrument: its zones, samples and the identity a patch refers to it by.
 #[derive(Clone, Debug)]
 pub struct Instrument {
     pub zones: Vec<Zone>,
+    seq: SeqCounters,
     pub samples: Vec<MsSample>,
     pub name: String,
     pub hash: u64,
@@ -242,6 +337,27 @@ pub struct Instrument {
 }
 
 impl Instrument {
+    /// The zones a new note at `key` and `vel` sounds, with `rand` its random draw (0..1): every zone
+    /// that matches advances its round robin count, and plays when its sequence position and random
+    /// range take this note. At most `MAX_LAYERS`, in table order; returns how many.
+    pub fn pick_note(&self, key: u8, vel: u8, rand: f32, out: &mut [u16; MAX_LAYERS]) -> usize {
+        let mut n = 0;
+        for (i, z) in self.zones.iter().enumerate() {
+            if !z.takes(key, vel) {
+                continue;
+            }
+            let count = match self.seq.0.get(i) {
+                Some(c) if z.seq_length > 1 => c.fetch_add(1, Ordering::Relaxed),
+                _ => 0,
+            };
+            if n < MAX_LAYERS && z.plays(count, rand) {
+                out[n] = i as u16;
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Zones playing `key` at `vel` in table order, at most `MAX_LAYERS`; returns how many.
     pub fn pick(&self, key: u8, vel: u8, out: &mut [u16; MAX_LAYERS]) -> usize {
         let mut n = 0;
@@ -288,6 +404,7 @@ impl Instrument {
             .filter(|z| (z.sample as usize) < samples)
             .collect();
         Instrument {
+            seq: SeqCounters((0..zones.len()).map(|_| AtomicU32::new(0)).collect()),
             zones,
             samples: (0..samples).map(|_| MsSample::empty()).collect(),
             name: name.chars().take(96).collect(),
@@ -594,6 +711,16 @@ impl MsParams {
         let v = vel.clamp(0.0, 1.0);
         1.0 - self.vel_track * (1.0 - v * v)
     }
+
+    /// Velocity gain of `zone`: the VEL TRACK knob when it is up, else the zone's own tracking.
+    #[inline]
+    pub fn zone_vel_gain(&self, zone: &Zone, vel: f32) -> f32 {
+        if self.vel_track > 0.0 {
+            self.vel_gain(vel)
+        } else {
+            zone.vel_gain(vel)
+        }
+    }
 }
 
 /// Parameter `id` of `PARAM_BASE..=PARAM_END` -> (oscillator, k).
@@ -692,6 +819,8 @@ pub struct MsLayer {
     pub done: [bool; crate::osc::MAX_UNISON],
     pub eg: EgState,
     pub env: AmpEg,
+    /// Velocity gain of the note on this zone.
+    pub vel_gain: f32,
 }
 
 impl Default for MsLayer {
@@ -702,6 +831,7 @@ impl Default for MsLayer {
             done: [true; crate::osc::MAX_UNISON],
             eg: EgState::default(),
             env: AmpEg::default(),
+            vel_gain: 1.0,
         }
     }
 }

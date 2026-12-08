@@ -1,12 +1,12 @@
 //! Text patch format owned by the engine: the `BSP8` header, then one `id=value` line per parameter,
-//! LFO graph (`L`), matrix curve (`M`) and asset (`A`, see `asset_ref`) lines.
+//! LFO graph (`L`), matrix curve (`M`), key curve (`K`) and asset (`A`, see `asset_ref`) lines.
 
 use crate::BassSynthEngine;
 
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 50] = [
+const PARAM_RANGES: [(u32, u32); 54] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -30,7 +30,7 @@ const PARAM_RANGES: [(u32, u32); 50] = [
     (1600, 1664),
     (1700, 1779),
     (1780, 1799),
-    (1803, 1815),
+    (1803, 1818),
     (1820, 1851),
     // the clip slot before the clip's values, so a slot change does not take them along
     (1514, 1517),
@@ -58,7 +58,15 @@ const PARAM_RANGES: [(u32, u32); 50] = [
     (5400, 5463),
     (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
     (crate::multisample::PARAM_BASE, crate::multisample::PARAM_END),
+    (crate::osc_opts::OPT_BASE, crate::osc_opts::OPT_END),
+    (SX, SX + SX_N),
+    (SX + SX_STRIDE, SX + SX_STRIDE + SX_N),
+    (SX + 2 * SX_STRIDE, SX + 2 * SX_STRIDE + SX_N),
 ];
+
+const SX: u32 = crate::sample_play::PARAM_BASE;
+const SX_STRIDE: u32 = crate::sample_play::PARAM_STRIDE;
+const SX_N: u32 = crate::sample_play::PARAMS - 1;
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
     PARAM_RANGES.iter().flat_map(|&(a, b)| a..=b)
@@ -78,6 +86,9 @@ impl BassSynthEngine {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
         }
+        for line in self.fx.slots.to_lines() {
+            let _ = writeln!(out, "{line}");
+        }
         if let Some(line) = self.conv_patch_line() {
             let _ = writeln!(out, "{line}");
         }
@@ -88,6 +99,7 @@ impl BassSynthEngine {
                 }
             }
         }
+        self.key_curves.write_lines(&mut out);
         self.write_asset_lines(&mut out);
         out
     }
@@ -103,6 +115,7 @@ impl BassSynthEngine {
         self.reset_lfo_graphs();
         self.fx_params.reset_x2();
         self.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;
+        self.fx.slots.clear();
         self.fx.sc.reset_params();
         self.conv_patch_reset();
         self.arp_params.lane = crate::arp::ArpLane::default();
@@ -114,6 +127,7 @@ impl BassSynthEngine {
         self.osc_coarse_st = [0.0; 3];
         for o in &mut self.osc_params {
             o.wt_smooth = false;
+            o.sync_var = 0.0;
             o.ms = crate::multisample::MsParams::default();
         }
         let mut asset_lines: Vec<(String, String)> = Vec::new();
@@ -136,8 +150,17 @@ impl BassSynthEngine {
                 self.conv_patch_read(v);
                 continue;
             }
+            if k.trim().starts_with(crate::fx::slots::LINE_PREFIX) {
+                let sr = self.sample_rate;
+                self.fx.slots.push_line(v, sr);
+                continue;
+            }
             if let Some(slot) = k.trim().strip_prefix(crate::asset_ref::LINE_PREFIX) {
                 asset_lines.push((slot.to_string(), v.to_string()));
+                continue;
+            }
+            if let Some(kc) = k.trim().strip_prefix('K') {
+                self.key_curves.read_line(kc, v);
                 continue;
             }
             if let Some(m) = k.trim().strip_prefix('M') {
@@ -223,15 +246,45 @@ impl BassSynthEngine {
                 }
             }
         }
+        if rev < 3.0 {
+            self.upgrade_bus_law();
+        }
         self.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
         if self.fx_params.x2[crate::fx::X2_CONV_REV] < 1.0 {
             self.fx_params.reset_conv();
         }
         self.apply_asset_lines(&asset_lines);
+        self.mix_routes_settle();
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();
         true
+    }
+}
+
+impl BassSynthEngine {
+    /// Before revision 3 the mixer busses skipped the bus racks and only the MAIN send fed them, after
+    /// the MAIN rack at the rack's own level. Keeps such patches sounding as they did where it can.
+    fn upgrade_bus_law(&mut self) {
+        use crate::fx::{FX_MODULES, X2_BUS, X2_BUS_BYPASS, X2_BUS_LEVEL, X2_BUS_SEND};
+        for b in 0..2 {
+            let x2 = &self.fx_params.x2;
+            let fed = self.mix.send.iter().any(|s| s[b] > 0.0);
+            let main = x2[X2_BUS_SEND + 2 * b] > 1e-4;
+            let racked = (0..FX_MODULES).any(|m| x2[X2_BUS + m] as usize == b + 1);
+            if fed && !main {
+                if racked {
+                    self.set_param(2000 + (X2_BUS_BYPASS + 1 + b) as u32, 1.0);
+                }
+                self.set_param(2000 + (X2_BUS_LEVEL + 2 * b) as u32, 0.0);
+            } else if main && !fed {
+                self.set_param(crate::mixer::MIX_PARAM_BASE + 40 + b as u32, 0.0);
+                self.set_param(
+                    crate::mixer::MIX_PARAM_BASE + 42 + b as u32,
+                    crate::mixer::OUT_MAIN as f32,
+                );
+            }
+        }
     }
 }
 

@@ -8,10 +8,12 @@
 use super::instrument::{Plan, SamplePlan};
 use alloc::string::String;
 use alloc::vec::Vec;
-use bass_synth_dsp::multisample::{MAX_SAMPLES, MAX_ZONES, SLOTS, ZONE_FLOATS};
+use bass_synth_dsp::multisample::{MAX_SAMPLES, MAX_ZONES, SLOTS, ZONE_FLOATS, ZONE_FLOATS_V1};
 use bass_synth_dsp::transfer::{self, f32_at, u32_at, u64_at, Header, CHUNK_BYTES};
 
-const HEAD_MAGIC: [u8; 4] = *b"MSH1";
+const HEAD_MAGIC: [u8; 4] = *b"MSH2";
+/// Heads stored before zones carried round robins and velocity tracking: `ZONE_FLOATS_V1` per zone.
+const HEAD_MAGIC_V1: [u8; 4] = *b"MSH1";
 const SAMPLE_MAGIC: [u8; 4] = *b"MSS1";
 const SAMPLE_HEAD: usize = 24;
 
@@ -81,9 +83,11 @@ pub fn encode_head(name: &str, plan: &Plan) -> Vec<u8> {
 
 pub fn decode_head(b: &[u8]) -> Result<Head, &'static str> {
     const BAD: &str = "The stored instrument is damaged";
-    if b.get(..4) != Some(&HEAD_MAGIC[..]) {
-        return Err(BAD);
-    }
+    let per_zone = match b.get(..4) {
+        Some(m) if m == HEAD_MAGIC => ZONE_FLOATS,
+        Some(m) if m == HEAD_MAGIC_V1 => ZONE_FLOATS_V1,
+        _ => return Err(BAD),
+    };
     let hash = u64_at(b, 4).ok_or(BAD)?;
     let name_len = u32_at(b, 12).ok_or(BAD)? as usize;
     let mut at = 16 + name_len;
@@ -93,10 +97,22 @@ pub fn decode_head(b: &[u8]) -> Result<Head, &'static str> {
         return Err(BAD);
     }
     at += 4;
-    let zb = b.get(at..at + zones * ZONE_FLOATS * 4).ok_or(BAD)?;
-    let zones: Vec<f32> = zb
+    let zb = b.get(at..at + zones * per_zone * 4).ok_or(BAD)?;
+    let floats: Vec<f32> = zb
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    // An older head's zones: every zone plays on every note, with the SFZ default velocity tracking
+    let zones: Vec<f32> = floats
+        .chunks_exact(per_zone)
+        .flat_map(|z| {
+            let pad: &[f32] = if per_zone == ZONE_FLOATS {
+                &[]
+            } else {
+                &[1.0, 1.0, 0.0, 1.0, 100.0]
+            };
+            z.iter().chain(pad).copied()
+        })
         .collect();
     at += zb.len();
     let n = u32_at(b, at).ok_or(BAD)? as usize;
@@ -392,6 +408,29 @@ mod tests {
         assert!(inst.samples.iter().all(|s| s.ready()));
         assert_eq!(inst.samples[0].lerp(99_999, 99_999, 0.0, 0), 0.25);
         assert_eq!(inst.samples[1].lerp(49, 49, 0.0, 1), -0.5);
+    }
+
+    #[test]
+    fn a_head_stored_before_round_robins_loads_with_every_zone_on_every_note() {
+        let (head, _) = stored();
+        let h = decode_head(&head).unwrap();
+        // the same head as an older build wrote it: 21 floats per zone
+        let name_len = u32_at(&head, 12).unwrap() as usize;
+        let at = 20 + name_len;
+        let mut old = b"MSH1".to_vec();
+        old.extend_from_slice(&head[4..at]);
+        for z in h.zones.chunks_exact(ZONE_FLOATS) {
+            for v in &z[..ZONE_FLOATS_V1] {
+                old.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        old.extend_from_slice(&head[at + h.zones.len() * 4..]);
+        let o = decode_head(&old).unwrap();
+        assert_eq!(o.zones.len(), h.zones.len());
+        assert_eq!(o.samples, h.samples);
+        for z in o.zones.chunks_exact(ZONE_FLOATS) {
+            assert_eq!(&z[ZONE_FLOATS_V1..], &[1.0, 1.0, 0.0, 1.0, 100.0]);
+        }
     }
 
     #[test]

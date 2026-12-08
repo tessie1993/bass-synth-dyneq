@@ -1143,3 +1143,44 @@ fn rate_rows_load_as_saved() {
     assert!(b.import_patch(&e.export_patch()));
     assert_eq!(b.get_param(802), 0.2);
 }
+
+#[test]
+fn chaos_display_draws_the_figure_and_an_audio_clocked_tail() {
+    use crate::lfo_edit::{VIEW_HEADER, VIEW_POINT_STRIDE};
+    use crate::modulation::{chaos_figure, CHAOS_FIGURE_POINTS, NUM_LFOS};
+    let mut e = eng();
+    lfo(&mut e, 0, 1.0, 1.0, 4.0, 0.0);
+    lfo(&mut e, 1, 0.0, 1.0, 1.0, 0.0);
+    let mut buf = vec![0.0_f32; 8192];
+    assert!(e.lfo_view(0, 200.0, &mut buf) > 0);
+    let n = buf[0] as usize;
+    assert_eq!(buf[1] as usize, CHAOS_FIGURE_POINTS, "the view's line is the figure");
+    let line_at = VIEW_HEADER + n * VIEW_POINT_STRIDE + 2 * (n - 1);
+    let fig: Vec<f32> = chaos_figure(LfoMode::ChaosLorenz)
+        .iter()
+        .flat_map(|&(x, y)| [x, y])
+        .collect();
+    assert_eq!(&buf[line_at..line_at + fig.len()], &fig[..]);
+
+    e.note_on(45, 1.0);
+    run(&mut e, 500);
+    let len = e.lfo_traces(&mut buf);
+    assert_eq!(buf[NUM_LFOS] as usize, len);
+    let t = &buf[buf[0] as usize..buf[1] as usize];
+    assert_eq!(
+        t[..2],
+        [e.lfo_vis_x[0].clamp(0.0, 1.0), e.lfo_vis_y[0].clamp(0.0, 1.0)],
+        "the live dot"
+    );
+    // two cycles at 4 Hz: one point per 1/32 cycle
+    assert!(t.len() >= 2 + 2 * 60, "{}", t.len());
+    assert!(t.iter().all(|v| (0.0..=1.0).contains(v)));
+    let step = t[2..]
+        .chunks_exact(2)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .fold(0.0, f32::max);
+    assert!(step < 0.15, "tail step {step}");
+    assert_eq!(buf[2] - buf[1], 2.0, "a graph LFO: the dot alone");
+}

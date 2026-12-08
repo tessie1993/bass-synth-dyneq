@@ -765,7 +765,11 @@ pub struct WtView<'a> {
     b: Option<&'a WavetableBank>,
     /// Weight of `b`; `a` gets the rest.
     wb: f32,
+    epoch: u32,
 }
+
+/// What a cursor of a view was taken from: equal keys read the same tables.
+pub type WtViewKey = (usize, usize, u32, u32);
 
 #[derive(Clone, Copy)]
 pub struct WtViewCursor {
@@ -773,9 +777,31 @@ pub struct WtViewCursor {
     b: WtCursor,
 }
 
+impl WtViewCursor {
+    pub const SILENT: Self = Self {
+        a: WtCursor::SILENT,
+        b: WtCursor::SILENT,
+    };
+}
+
 impl<'a> WtView<'a> {
     fn one(a: Option<&'a WavetableBank>) -> Self {
-        Self { a, b: None, wb: 0.0 }
+        Self {
+            a,
+            b: None,
+            wb: 0.0,
+            epoch: 0,
+        }
+    }
+
+    pub fn key(&self) -> WtViewKey {
+        let at = |b: Option<&WavetableBank>| b.map_or(0, |b| b as *const WavetableBank as usize);
+        (at(self.a), at(self.b), self.wb.to_bits(), self.epoch)
+    }
+
+    /// Nothing in view: the library holds no levels of the bank yet.
+    pub fn is_empty(&self) -> bool {
+        self.a.is_none() && self.b.is_none()
     }
 
     /// `WavetableBank::cursor` for every bank in view.
@@ -1189,6 +1215,8 @@ pub struct WavetableLibrary {
     /// Reassembly of a table arriving in messages (`transfer_buf`, `transfer_apply`).
     rx: Option<transfer::Rx>,
     msg: Vec<u8>,
+    /// Moves on every change to what a view can read: a cursor taken under one epoch is stale under the next.
+    epoch: u32,
 }
 
 impl WavetableLibrary {
@@ -1207,6 +1235,7 @@ impl WavetableLibrary {
             arriving: None,
             rx: None,
             msg: Vec::new(),
+            epoch: 0,
         }
     }
 
@@ -1222,6 +1251,7 @@ impl WavetableLibrary {
             arriving: None,
             rx: None,
             msg: Vec::new(),
+            epoch: 0,
         }
     }
 
@@ -1238,6 +1268,7 @@ impl WavetableLibrary {
         if data.len() < WT_FRAMES * WT_SIZE {
             return;
         }
+        self.epoch = self.epoch.wrapping_add(1);
         let slot = slot.min(NUM_WT_USER_SLOTS - 1);
         let data = &data[..WT_FRAMES * WT_SIZE];
         if let Some(pool) = self.pool.as_deref_mut() {
@@ -1263,6 +1294,12 @@ impl WavetableLibrary {
     /// that lane; a plain bank index reads its pyramid if the pool holds it, else nothing.
     #[inline(always)]
     pub fn view(&self, index: usize) -> WtView<'_> {
+        let mut v = self.view_at(index);
+        v.epoch = self.epoch;
+        v
+    }
+
+    fn view_at(&self, index: usize) -> WtView<'_> {
         let Some(p) = self.pool.as_deref() else {
             return WtView::one(Some(self.bank(index)));
         };
@@ -1271,6 +1308,7 @@ impl WavetableLibrary {
                 a: p.slot_bank(l.old),
                 b: p.slot_bank(l.cur),
                 wb: 1.0 - l.fade as f32 * l.inv,
+                epoch: 0,
             },
             Some(l) => WtView::one(p.slot_bank(l.cur)),
             None => WtView::one(p.slot_bank(p.ready(index.min(NUM_WT_ALL - 1)))),
@@ -1281,6 +1319,7 @@ impl WavetableLibrary {
     /// when it plays no wavetable), `idle` that nothing sounds. Advances the builds by the block's
     /// grant and starts a crossfade on each lane whose bank became ready.
     pub fn begin_block(&mut self, want: [Option<usize>; NUM_WT_LANES], frames: usize, sample_rate: f32, idle: bool) {
+        self.epoch = self.epoch.wrapping_add(1);
         if let Some(p) = self.pool.as_deref_mut() {
             p.begin_block(want, frames, sample_rate, idle, &mut self.scratch);
         }
@@ -1914,6 +1953,11 @@ pub(crate) mod quality_tests {
     /// The same for a tone whose fundamental sits near the fractional bin `bin`: the render is
     /// windowed and everything within 8 bins of a harmonic counts as that harmonic.
     pub(crate) fn off_harmonic_db(x: &[f32], bin: f64) -> f64 {
+        off_harmonic_db_below(x, bin, usize::MAX)
+    }
+
+    /// `off_harmonic_db` over the bins under `top` only.
+    pub(crate) fn off_harmonic_db_below(x: &[f32], bin: f64, top: usize) -> f64 {
         let n = x.len();
         let windowed: Vec<f64> = x
             .iter()
@@ -1925,7 +1969,7 @@ pub(crate) mod quality_tests {
             })
             .collect();
         let (mut harm, mut other) = (0.0_f64, 0.0_f64);
-        for (k, a) in spectrum(windowed).iter().enumerate().skip(8) {
+        for (k, a) in spectrum(windowed).iter().enumerate().take(top).skip(8) {
             let h = (k as f64 / bin).round();
             if h >= 1.0 && (k as f64 - h * bin).abs() <= 8.0 {
                 harm += a * a;

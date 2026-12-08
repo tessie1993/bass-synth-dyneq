@@ -146,7 +146,7 @@ fn init_patch_matches_the_reference_init_preset() {
     assert_eq!(eng.get_param(2), 0.0);
     let same = {
         let mut other = BassSynthEngine::new(SR);
-        other.apply_preset(17);
+        other.apply_preset(7);
         other.init_patch();
         other.export_patch()
     };

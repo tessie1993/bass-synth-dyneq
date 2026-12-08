@@ -64,11 +64,13 @@ pub unsafe extern "C" fn hist_redo(h: *mut HistHost, e: *mut WasmHost) -> u32 {
 }
 
 /// Factory preset `index` as one undo step, keeping locked params; it becomes the sound edits are measured from.
+/// Returns 0, with nothing changed, for an index outside the bank.
 #[no_mangle]
-pub unsafe extern "C" fn hist_preset_load(h: *mut HistHost, e: *mut WasmHost, index: u32) {
+pub unsafe extern "C" fn hist_preset_load(h: *mut HistHost, e: *mut WasmHost, index: u32) -> u32 {
     let host = &mut *e;
-    (*h).hist.load_preset(&mut host.engine, index as usize);
+    let done = (*h).hist.load_preset(&mut host.engine, index as usize);
     host.engine.write_telemetry(&mut host.telemetry);
+    done as u32
 }
 
 /// Takes the engine as the loaded preset's sound (after a patch load or a save).
@@ -88,6 +90,15 @@ pub unsafe extern "C" fn hist_dirty(h: *const HistHost, e: *const WasmHost) -> u
 pub unsafe extern "C" fn hist_reset_param(h: *mut HistHost, e: *mut WasmHost, id: u32) -> u32 {
     let host = &mut *e;
     let done = (*h).hist.reset_param(&mut host.engine, id);
+    host.engine.write_telemetry(&mut host.telemetry);
+    done as u32
+}
+
+/// The knob menu's "Reset Control": param `id` to its default as one undo step, locked or not; 1 when it changed.
+#[no_mangle]
+pub unsafe extern "C" fn hist_reset_control(h: *mut HistHost, e: *mut WasmHost, id: u32) -> u32 {
+    let host = &mut *e;
+    let done = (*h).hist.reset_control(&mut host.engine, id);
     host.engine.write_telemetry(&mut host.telemetry);
     done as u32
 }
@@ -188,10 +199,49 @@ pub unsafe extern "C" fn hist_locks_reapply(h: *mut HistHost, e: *mut WasmHost) 
     n as u32
 }
 
+/// A mouse-wheel or arrow-key step on param `id` is about to change the engine: an undo step unless the last
+/// stepped edit was on the same param (`ParamHistory::touch`). Returns 1 when a step was recorded.
+#[no_mangle]
+pub unsafe extern "C" fn hist_touch(h: *mut HistHost, e: *const WasmHost, id: u32) -> u32 {
+    (*h).hist.touch(&(*e).engine, id) as u32
+}
+
+/// OSC module "Lock Module" / "Unlock Module"; returns 1 when the module is locked now.
+#[no_mangle]
+pub unsafe extern "C" fn hist_osc_lock_toggle(h: *mut HistHost, osc: u32) -> u32 {
+    (*h).hist.osc_lock_toggle(osc as usize) as u32
+}
+
+/// 1 when every param of the oscillator is locked.
+#[no_mangle]
+pub unsafe extern "C" fn hist_osc_locked(h: *const HistHost, osc: u32) -> u32 {
+    (*h).hist.osc_locked(osc as usize) as u32
+}
+
+/// Init Preset: an undo step, then the init patch with every lock removed.
+#[no_mangle]
+pub unsafe extern "C" fn hist_init_patch(h: *mut HistHost, e: *mut WasmHost) {
+    let host = &mut *e;
+    (*h).hist.init_patch(&mut host.engine);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+/// The locked ids into the ext PCM buffer, oldest lock first; returns how many.
+#[no_mangle]
+pub unsafe extern "C" fn hist_locks_list(h: *const HistHost, e: *mut WasmHost) -> u32 {
+    let host = &mut *e;
+    let locks = (*h).hist.locks();
+    let n = locks.len().min(host.ext_pcm.len());
+    for (d, &id) in host.ext_pcm.iter_mut().zip(&locks[..n]) {
+        *d = id as f32;
+    }
+    n as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{engine_create, engine_destroy, engine_get_param, engine_load_preset, engine_set_param};
+    use crate::{engine_create, engine_destroy, engine_get_param, engine_init_patch, engine_set_param};
 
     #[test]
     fn undo_redo_slots_and_locks_through_the_exports() {
@@ -232,7 +282,7 @@ mod tests {
             assert_eq!((hist_lock_get(h, 3), hist_lock_get(h, 4)), (1, 0));
             engine_set_param(e, 3, 77.0);
             hist_locks_hold(h, e);
-            engine_load_preset(e, 4);
+            engine_init_patch(e);
             assert_eq!(hist_locks_reapply(h, e), 2);
             assert_eq!((engine_get_param(e, 0), engine_get_param(e, 3)), (0.6, 77.0));
             hist_locks_clear(h);
@@ -252,17 +302,19 @@ mod tests {
         unsafe {
             let e = engine_create(48_000.0);
             let h = hist_create();
-            engine_load_preset(e, 0);
+            engine_init_patch(e);
             hist_set_clean(h, e);
             assert_eq!(hist_dirty(h, e), 0);
             engine_set_param(e, 3, 250.0);
             assert_eq!(hist_dirty(h, e), 1);
 
-            hist_preset_load(h, e, 6);
+            let outside = bass_synth_dsp::presets::NUM_PRESETS as u32;
+            assert_eq!(hist_preset_load(h, e, outside), 0);
+            assert_eq!((hist_depth(h, 0), hist_dirty(h, e)), (0, 1));
+            hist_init_patch(h, e);
+            hist_set_clean(h, e);
             assert_eq!((hist_depth(h, 0), hist_dirty(h, e)), (1, 0));
-            assert_eq!((*e).engine.active_preset, 6);
             assert_eq!(hist_undo(h, e), 1);
-            assert_eq!((*e).engine.active_preset, 0);
             assert_eq!(engine_get_param(e, 3), 250.0);
             assert_eq!(hist_dirty(h, e), 1);
 
@@ -276,6 +328,47 @@ mod tests {
             assert_eq!(hist_depth(h, 0), 1);
             assert_eq!(hist_undo(h, e), 1);
             assert_eq!(engine_get_param(e, 3), 250.0);
+
+            hist_destroy(h);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn module_locks_init_preset_and_stepped_edits_through_the_exports() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let h = hist_create();
+            assert_eq!(hist_osc_locked(h, 2), 0);
+            assert_eq!(hist_osc_lock_toggle(h, 2), 1);
+            assert_eq!(hist_osc_locked(h, 2), 1);
+            let n = hist_locks_list(h, e) as usize;
+            assert_eq!(n, hist_lock_count(h) as usize);
+            let listed = &(&(*e).ext_pcm)[..n];
+            assert!(listed.contains(&140.0) && listed.contains(&2547.0));
+            assert_eq!(hist_osc_lock_toggle(h, 2), 0);
+            assert_eq!(hist_lock_count(h), 0);
+
+            hist_osc_lock_toggle(h, 0);
+            engine_set_param(e, 103, 2.0);
+            hist_init_patch(h, e);
+            assert_eq!(hist_lock_count(h), 0);
+            assert_eq!(engine_get_param(e, 103), 0.0);
+            assert_eq!(hist_depth(h, 0), 1);
+
+            assert_eq!(hist_touch(h, e, 3), 1);
+            engine_set_param(e, 3, 5.0);
+            assert_eq!(hist_touch(h, e, 3), 0);
+            engine_set_param(e, 3, 9.0);
+            assert_eq!(hist_depth(h, 0), 2);
+            assert_eq!(hist_undo(h, e), 1);
+            assert_eq!(engine_get_param(e, 3), 0.0);
+
+            hist_lock_toggle(h, 3);
+            engine_set_param(e, 3, 9.0);
+            assert_eq!(hist_reset_param(h, e, 3), 0);
+            assert_eq!(hist_reset_control(h, e, 3), 1);
+            assert_eq!(engine_get_param(e, 3), 0.0);
 
             hist_destroy(h);
             engine_destroy(e);

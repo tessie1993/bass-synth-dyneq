@@ -314,10 +314,6 @@ fn fx_rack_presets_cpu_within_existing() {
     let sig = &sigs[2][..(SR as usize)];
     let mut reference = 0.0f64;
     let mut eng = BassSynthEngine::new(SR);
-    for i in 0..crate::presets::NUM_PRESETS {
-        eng.apply_preset(i);
-        reference = reference.max(rack_cost(&mut eng, sig));
-    }
     for (i, p) in FX_RACK_PRESETS.iter().enumerate() {
         if LEGACY.contains(&p.name) {
             load(&mut eng, i);
@@ -391,4 +387,170 @@ fn fx_rack_report() {
             println!("NEAREST {} -> {} {:.2}", FX_RACK_PRESETS[i].name, FX_RACK_PRESETS[best.1].name, best.0);
         }
     }
+}
+
+const MODULE_DUP_DB: f32 = 0.2;
+const CHAIN_DUP_DB: f32 = 0.5;
+
+/// Finite, audible on every signal (and clearly on one), and no runaway level.
+fn check_render(name: &str, sigs: &[Vec<(f32, f32)>], wet: &[Vec<(f32, f32)>], fails: &mut Vec<String>) {
+    let mut best = -200.0f32;
+    for (s, (d, w)) in sigs.iter().zip(wet).enumerate() {
+        let m = measure(d, w);
+        if !m.finite {
+            fails.push(format!("{name} sig {s}: not finite"));
+            continue;
+        }
+        if m.rms_delta_db < -50.0 {
+            fails.push(format!("{name} sig {s}: {:.1} dB below the input", m.rms_delta_db));
+        }
+        if m.peak_db > 24.0 {
+            fails.push(format!("{name} sig {s}: peak {:.1} dBFS", m.peak_db));
+        }
+        best = best.max(m.rms_delta_db);
+    }
+    if best < -30.0 {
+        fails.push(format!("{name}: {best:.1} dB below the input at best"));
+    }
+}
+
+fn in_range(id: u32, v: f32) -> bool {
+    if id >= SC_ID_BASE {
+        return SC_DEFS.get((id - SC_ID_BASE) as usize).is_some_and(|&(lo, hi, _)| (lo..=hi).contains(&v));
+    }
+    let mut q = FxParams::default();
+    q.set_id(id, v) && q.get_id(id) == Some(v)
+}
+
+fn render_module_preset(eng: &mut BassSynthEngine, index: usize, sigs: &[Vec<(f32, f32)>]) -> Vec<Vec<(f32, f32)>> {
+    eng.init_patch();
+    eng.fx_rack_init();
+    eng.fx_rack_add(FX_MODULE_PRESETS[index].module as usize, 0);
+    eng.apply_fx_module_preset(index);
+    eng.conv_service_inline();
+    sigs.iter().map(|s| render_rack(eng, s)).collect()
+}
+
+#[test]
+fn fx_module_presets_render_and_differ_within_their_module() {
+    for m in 0..crate::fx::FX_MODULES as u8 {
+        let n = FX_MODULE_PRESETS.iter().filter(|p| p.module == m).count();
+        assert!((6..=10).contains(&n), "module {m}: {n} presets");
+    }
+    for p in FX_MODULE_PRESETS {
+        for &(id, v) in p.params {
+            assert!(in_range(id, v), "{} {id} = {v}", p.name);
+        }
+    }
+    let sigs = test_signals();
+    let mut eng = BassSynthEngine::new(SR);
+    let mut fails = Vec::new();
+    let mut feats: Vec<Vec<Vec<f32>>> = Vec::new();
+    for (i, p) in FX_MODULE_PRESETS.iter().enumerate() {
+        let wet = render_module_preset(&mut eng, i, &sigs);
+        check_render(p.name, &sigs, &wet, &mut fails);
+        feats.push(wet.iter().map(|w| features(w)).collect());
+    }
+    for i in 0..FX_MODULE_PRESETS.len() {
+        for j in i + 1..FX_MODULE_PRESETS.len() {
+            let (a, b) = (&FX_MODULE_PRESETS[i], &FX_MODULE_PRESETS[j]);
+            if a.module == b.module {
+                let d = distance(&feats[i], &feats[j]);
+                if d < MODULE_DUP_DB {
+                    fails.push(format!("module {}: {} ~ {}: distance {d:.2} dB", a.module, a.name, b.name));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} failures:\n{}", fails.len(), fails.join("\n"));
+}
+
+#[test]
+fn fx_module_preset_replaces_every_param_of_its_module() {
+    let mut eng = BassSynthEngine::new(SR);
+    eng.fx_rack_init();
+    let i = FX_MODULE_PRESETS.iter().position(|p| p.module == 11 && p.name == "Dark Low Pass").unwrap();
+    eng.set_param(2126, 83.0);
+    eng.set_param(2129, 0.9);
+    eng.apply_fx_module_preset(i);
+    assert_eq!(eng.get_param(2126), fx_rack_default(2126));
+    assert_eq!(eng.get_param(2129), 0.1);
+    assert_eq!(eng.get_param(2127), 400.0);
+}
+
+#[test]
+fn fx_chain_library_shape() {
+    assert_eq!(fx_rack_preset_count(), FX_RACK_PRESETS.len() + FX_CHAIN_PRESETS.len());
+    for c in FX_CHAIN_CATEGORIES {
+        let n = FX_CHAIN_PRESETS.iter().filter(|p| p.category == c).count();
+        assert!((3..=6).contains(&n), "{c}: {n}");
+    }
+    let mut names: Vec<&str> = FX_RACK_PRESETS.iter().chain(FX_CHAIN_PRESETS).map(|p| p.name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), fx_rack_preset_count());
+    for (i, p) in FX_CHAIN_PRESETS.iter().enumerate() {
+        assert!(FX_CHAIN_CATEGORIES.contains(&p.category), "{}", p.name);
+        assert!(!FX_RACK_CATEGORIES.contains(&p.category), "{}", p.name);
+        assert!(p.name.len() <= 20 && !p.name.is_empty(), "{}", p.name);
+        assert_eq!(fx_rack_preset(FX_RACK_PRESETS.len() + i).map(|q| q.name), Some(p.name));
+        for &(id, v) in p.params {
+            assert!(fx_rack_owned(id), "{} sets {id}", p.name);
+            assert!(in_range(id, v), "{} {id} = {v}", p.name);
+        }
+    }
+    assert!(fx_rack_preset(fx_rack_preset_count()).is_none());
+}
+
+#[test]
+fn fx_chain_apply_sets_its_values_and_switches_modules_on() {
+    let mut eng = BassSynthEngine::new(SR);
+    for (i, p) in FX_CHAIN_PRESETS.iter().enumerate() {
+        eng.apply_fx_rack_preset(FX_RACK_PRESETS.len() + i);
+        for &(id, v) in p.params {
+            let got = eng.get_param(id);
+            assert!((got - v).abs() < 1e-3 * v.abs().max(1.0), "{} id {id}: {got} != {v}", p.name);
+        }
+        let on = (0..3u8).map(|b| eng.fx_rack_visible(b).len()).sum::<usize>();
+        assert!(on >= 2, "{}: {on} modules", p.name);
+    }
+}
+
+#[test]
+fn fx_chain_presets_render_and_differ_within_their_category() {
+    let sigs = test_signals();
+    let mut eng = BassSynthEngine::new(SR);
+    let mut fails = Vec::new();
+    let mut feats: Vec<Vec<Vec<f32>>> = Vec::new();
+    for (i, p) in FX_CHAIN_PRESETS.iter().enumerate() {
+        eng.init_patch();
+        eng.apply_fx_rack_preset(FX_RACK_PRESETS.len() + i);
+        eng.conv_service_inline();
+        let wet: Vec<_> = sigs.iter().map(|s| render_rack(&mut eng, s)).collect();
+        check_render(p.name, &sigs, &wet, &mut fails);
+        let mut resid = -200.0f32;
+        for (s, (d, w)) in sigs.iter().zip(&wet).enumerate() {
+            let m = measure(d, w);
+            if m.tail_db > -50.0 {
+                fails.push(format!("{} sig {s}: tail {:.1} dBFS", p.name, m.tail_db));
+            }
+            resid = resid.max(m.resid_db);
+        }
+        if resid < DIFF_DB {
+            fails.push(format!("{}: differs from dry by only {resid:.1} dB", p.name));
+        }
+        feats.push(wet.iter().map(|w| features(w)).collect());
+    }
+    for i in 0..FX_CHAIN_PRESETS.len() {
+        for j in i + 1..FX_CHAIN_PRESETS.len() {
+            let (a, b) = (&FX_CHAIN_PRESETS[i], &FX_CHAIN_PRESETS[j]);
+            if a.category == b.category {
+                let d = distance(&feats[i], &feats[j]);
+                if d < CHAIN_DUP_DB {
+                    fails.push(format!("{} ~ {}: distance {d:.2} dB", a.name, b.name));
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} failures:\n{}", fails.len(), fails.join("\n"));
 }

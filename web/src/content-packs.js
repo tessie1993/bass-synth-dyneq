@@ -1,6 +1,6 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
-import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './params.js';
+import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './web-audio.js';
 import { userPacks, readUserPcm, onAssetChange, isUserItemId, userItemKind, setUserTableMorph } from './asset-import.js';
 import { storeNotice } from './device-store.js';
 
@@ -13,7 +13,7 @@ class _CpError extends Error {
   }
 }
 
-export function createContentLibrary(engine, baseHref) {
+export function createContentLibrary(host, baseHref) {
   const base = new URL('packs/', baseHref || document.baseURI).href;
   const listeners = new Set();
   const manifests = new Map();
@@ -140,7 +140,7 @@ export function createContentLibrary(engine, baseHref) {
     const res = await fetchRes(`${pack.slug}/${item.file}`, false);
     let audio;
     try {
-      audio = engine.parseWav(await res.arrayBuffer());
+      audio = host.parseWav(await res.arrayBuffer());
     } catch (err) {
       throw new _CpError('missing', err && err.message);
     }
@@ -150,17 +150,17 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   function stopAudition() {
-    if (lib.lastAudition && lib.lastAudition.played) engine.stopPreview();
+    if (lib.lastAudition && lib.lastAudition.played) host.stopPreview();
   }
 
-  // `table`: the engine table of a wavetable item, rendered as a short note by the engine.
+  // `table`: the Rust engine table of a wavetable item, rendered as a short note by the Rust engine.
   async function audition(kind, item, audio, table) {
     let peak = 0;
     let pcm = audio.pcm;
     let rate = audio.sampleRate;
     if (kind === 'wavetable') {
       rate = 44100;
-      pcm = await engine.wavetableAudition(table, rate, 82.41, 0.9);
+      pcm = await host.wavetableAudition(table, rate, 82.41, 0.9);
     } else if (pcm.length > rate * 4) {
       pcm = pcm.subarray(0, Math.round(rate * 4));
     }
@@ -169,7 +169,7 @@ export function createContentLibrary(engine, baseHref) {
     if (!lib.previewEnabled) return;
     const entry = lib.lastAudition;
     entry.played = true;
-    engine.previewPcm(pcm, rate, 0.5);
+    host.previewPcm(pcm, rate, 0.5);
   }
 
   function fail(slot, kind, err, o) {
@@ -177,11 +177,11 @@ export function createContentLibrary(engine, baseHref) {
     slot.error = err && err.message ? err.message : String(err);
     const token = slot.token;
     if (kind === 'wt') {
-      engine.wavetableFallback().then((table) => {
-        if (slot.token === token) engine.setContentWavetable(o, table);
+      host.wavetableFallback().then((table) => {
+        if (slot.token === token) host.setContentWavetable(o, table);
       });
     }
-    else engine.setUserSamplePcm(o, new Float32Array(64), 32000);
+    else host.setUserSamplePcm(o, new Float32Array(64), 32000);
   }
 
   // What a missing or unreachable item does: the wavetable slot falls back to a plain sine-to-saw
@@ -210,7 +210,7 @@ export function createContentLibrary(engine, baseHref) {
       if (token !== slot.token) return false;
       if (kind === 'wt' && item.sized) {
         // Imported tables keep their own frame count (older stored ones are 16 x 1024, below)
-        const r = await engine.setSizedWavetable(o, audio.pcm, item.frames, item.frameLength, item.morph >>> 0);
+        const r = await host.setSizedWavetable(o, audio.pcm, item.frames, item.frameLength, item.morph >>> 0);
         if (token !== slot.token) return false;
         if (!r.ok) {
           slot.state = r.budget ? 'refused' : 'missing';
@@ -222,7 +222,7 @@ export function createContentLibrary(engine, baseHref) {
         slot.state = 'ok';
         slot.sized = true;
         if (opts && opts.audition) {
-          engine
+          host
             .wavetableFromFrames(audio.pcm, item.frames, item.frameLength)
             .then((t) => audition(pack.kind, item, audio, t))
             .catch(() => {});
@@ -230,13 +230,13 @@ export function createContentLibrary(engine, baseHref) {
         notify();
         return true;
       }
-      const table = kind === 'wt' ? await engine.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
+      const table = kind === 'wt' ? await host.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
       if (token !== slot.token) return false;
       if (table) {
-        engine.setContentWavetable(o, table);
+        host.setContentWavetable(o, table);
         // the name a patch shows when this table is missing on another device
-        engine.nameAsset(2, o, item.name);
-      } else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
+        host.nameAsset(2, o, item.name);
+      } else host.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
       slot.state = 'ok';
       if (opts && opts.audition) audition(pack.kind, item, audio, table).catch(() => {});
       notify();
@@ -250,8 +250,8 @@ export function createContentLibrary(engine, baseHref) {
     }
   }
 
-  // Source params are set by the engine (osc_source.rs); this file loads the audio.
-  // No reconcile until the engine's params are on the page: it would reload the slot the patch still names.
+  // Source params are set by the Rust engine (osc_source.rs); this file loads the audio.
+  // No reconcile until the Rust engine's params are on the page: it would reload the slot the patch still names.
   function hold(edit) {
     selecting++;
     return edit.finally(() => {
@@ -261,18 +261,18 @@ export function createContentLibrary(engine, baseHref) {
 
   function selectWavetable(o, item, opts) {
     slots[o].wt.token++;
-    hold(engine.oscSelectPackWavetable(o, item.id));
+    hold(host.oscSelectPackWavetable(o, item.id));
     return loadSlot(o, 'wt', item.id, { ...opts, name: item.name });
   }
 
   function selectSample(o, item, opts) {
     slots[o].smp.token++;
-    hold(engine.oscSelectPackSample(o, item.id, item));
+    hold(host.oscSelectPackSample(o, item.id, item));
     return loadSlot(o, 'smp', item.id, { ...opts, name: item.name });
   }
 
   function selectFactory(o, kind, bank) {
-    return engine.oscSelectFactory(o, kind !== 'wavetable', bank).then(reconcile);
+    return host.oscSelectFactory(o, kind !== 'wavetable', bank).then(reconcile);
   }
 
   function factoryEntries(o, kind) {
@@ -280,7 +280,7 @@ export function createContentLibrary(engine, baseHref) {
       return WT_BANK_NAMES.slice(0, 9).map((name, bank) => ({ factory: true, bank, name, category: bank === 8 ? 'User' : 'Built-in' }));
     }
     const list = SAMPLE_BANK_NAMES.slice(0, 4).map((name, bank) => ({ factory: true, bank, name, category: 'Built-in' }));
-    if (engine.getUserSample(o) && !Math.round(engine.getParam(pId(o, 11)))) {
+    if (host.getUserSample(o) && !Math.round(host.getParam(pId(o, 11)))) {
       list.push({ factory: true, bank: 4 + o, name: `User ${o + 1}`, category: 'User' });
     }
     return list;
@@ -303,11 +303,11 @@ export function createContentLibrary(engine, baseHref) {
   }
 
   function kindOf(o) {
-    return engine.oscPlaysSample(o) ? 'sample' : 'wavetable';
+    return host.oscPlaysSample(o) ? 'sample' : 'wavetable';
   }
 
   function currentKey(o, kind) {
-    const k = engine.oscSourceKey(o, kind !== 'wavetable');
+    const k = host.oscSourceKey(o, kind !== 'wavetable');
     return k > 0 ? `i${k}` : `f${-k - 1}`;
   }
 
@@ -336,7 +336,7 @@ export function createContentLibrary(engine, baseHref) {
 
   function label(o) {
     const kind = kindOf(o);
-    const bank = Math.round(engine.getParam(oscParam(o, 2)));
+    const bank = Math.round(host.getParam(oscParam(o, 2)));
     const key = currentKey(o, kind);
     if (key[0] === 'f') {
       const names = kind === 'wavetable' ? WT_BANK_NAMES : SAMPLE_BANK_NAMES;
@@ -352,12 +352,12 @@ export function createContentLibrary(engine, baseHref) {
     return { text: name, state: 'ok', kind };
   }
 
-  // Bring the engine slots in line with the patch (after load, preset, undo, INIT)
+  // Bring the Rust engine slots in line with the patch (after load, preset, undo, INIT)
   function reconcile() {
-    if (selecting || !engine.supportsUserAudio || !engine.supportsUserAudio()) return;
+    if (selecting || !host.supportsUserAudio || !host.supportsUserAudio()) return;
     for (let o = 0; o < 3; o++) {
-      const wt = Math.round(engine.getParam(pId(o, 10)));
-      const smp = Math.round(engine.getParam(pId(o, 11)));
+      const wt = Math.round(host.getParam(pId(o, 10)));
+      const smp = Math.round(host.getParam(pId(o, 11)));
       if (wt !== slots[o].wt.id) loadSlot(o, 'wt', wt);
       if (smp !== slots[o].smp.id) loadSlot(o, 'smp', smp);
     }
@@ -390,11 +390,11 @@ export function createContentLibrary(engine, baseHref) {
   onAssetChange((kind) => {
     if (kind === 'wavetable' || kind === 'sample') refreshUser().then(notify);
   });
-  engine.on('refresh', reconcile);
-  engine.on('preset', reconcile);
-  // Which source an oscillator plays is an engine read: labels follow its answer
-  engine.on('view', notify);
-  engine.on('param', (id) => {
+  host.on('refresh', reconcile);
+  host.on('preset', reconcile);
+  // Which source an oscillator plays is a Rust read: labels follow its answer
+  host.on('view', notify);
+  host.on('param', (id) => {
     const first = PARAM_ID.OSC_SAMPLE_BASE;
     const stride = PARAM_ID.OSC_SAMPLE_STRIDE;
     if (id >= first && id < first + 3 * stride && (id - first) % stride >= 10) reconcile();
@@ -429,7 +429,7 @@ export function createContentLibrary(engine, baseHref) {
 }
 
 // reference-style browser: pack -> category -> item, search, tap to load and audition
-export function openContentBrowser(lib, engine, o, onClose) {
+export function openContentBrowser(lib, host, o, onClose) {
   const kind = lib.kindOf(o);
   const overlay = document.createElement('div');
   overlay.className = 'cpb-overlay';

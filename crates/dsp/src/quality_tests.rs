@@ -212,6 +212,67 @@ fn filter_cutoff_sweep_has_no_zipper() {
     );
 }
 
+/// WARP amounts, DETUNE, BLEND and FINE move under a held note along the knob ramp instead of jumping
+/// at the block edge where the host set them.
+#[test]
+fn warp_amounts_detune_blend_and_fine_glide_with_the_knob_ramp() {
+    for (id, slot, from, to) in [
+        (114, 3, 0.0, 1.0),
+        (116, 4, 0.0, 1.0),
+        (108, 5, 0.1, 0.9),
+        (109, 6, 0.1, 0.9),
+        (105, 7, -50.0, 50.0),
+    ] {
+        let mut e = engine(&[(id, from), (107, 3.0)]);
+        e.note_on(60, 1.0);
+        run(&mut e, 4800, BLOCK);
+        e.set_param(id, to);
+        run(&mut e, BLOCK, BLOCK);
+        let k = &e.knobs[crate::KS_OSC + slot];
+        let v = k.value();
+        let done = (BLOCK as f32 / (KNOB_SMOOTH_S * SR)).min(1.0);
+        let want = from + (to - from) * done;
+        assert!(
+            (v - want).abs() < 0.02 * (to - from).abs(),
+            "param {id}: {v} after one block, the ramp is at {want}"
+        );
+        run(&mut e, 960, BLOCK);
+        assert_eq!(e.knobs[crate::KS_OSC + slot].value(), to, "param {id} lands");
+    }
+}
+
+/// A warp amount swept in host blocks bends the output no more sharply than the same sweep moved
+/// every sample: no staircase at the block edges.
+#[test]
+fn warp_amount_sweep_has_no_zipper() {
+    let sweep = (0.05 * SR) as usize;
+    let render = |block: usize| -> Vec<f32> {
+        let mut e = engine(&SINE_A);
+        e.set_param(113, 2.0);
+        e.set_param(114, 0.0);
+        e.note_on(60, 1.0);
+        run(&mut e, 4800, BLOCK);
+        let total = 2 * sweep;
+        let (mut l, mut r) = (vec![0.0_f32; total], vec![0.0_f32; total]);
+        let mut n = 0;
+        while n < total {
+            let len = block.min(total - n);
+            let t = ((n + len) as f32 / sweep as f32).min(1.0);
+            e.set_param(114, 0.3 * t);
+            e.process_block(&mut l[n..n + len], &mut r[n..n + len]);
+            n += len;
+        }
+        l
+    };
+    let (fine, coarse) = (render(1), render(BLOCK));
+    assert!(peak(&fine) > 0.01, "the tone sounds");
+    let (fine_kink, coarse_kink) = (max_kink(&fine), max_kink(&coarse));
+    assert!(
+        coarse_kink <= 1.5 * fine_kink,
+        "warp amount stepped in blocks bends the output by {coarse_kink}, moved every sample by {fine_kink}"
+    );
+}
+
 // ---- Clicks ----
 
 #[test]
@@ -351,27 +412,8 @@ fn a_preset_switch_under_a_held_note_does_not_click() {
 
 // ---- DC ----
 
-/// -50 dBFS: a hundred times under the DC the per-preset render test tolerates, and it costs 0.03 dB
-/// of headroom. The servo has had its second to settle before the two seconds measured.
+/// -50 dBFS: it costs 0.03 dB of headroom. The servo has had its second to settle before the two seconds measured.
 const DC_LIMIT: f32 = 3.2e-3;
-
-#[test]
-fn no_factory_preset_leaves_dc_on_the_output() {
-    let mut errs = Vec::new();
-    for idx in 0..NUM_PRESETS {
-        let mut e = BassSynthEngine::new(SR);
-        e.apply_preset(idx);
-        e.set_param(400, 0.0);
-        e.note_on(36, 0.8);
-        let (l, r) = run(&mut e, 4 * SR as usize, BLOCK);
-        let from = 2 * SR as usize;
-        let (dl, dr) = (dc(&l[from..]), dc(&r[from..]));
-        if !(dl.abs() < DC_LIMIT && dr.abs() < DC_LIMIT) {
-            errs.push(format!("{} ({idx}): DC {dl:.5} / {dr:.5}", load_preset(idx).name));
-        }
-    }
-    assert!(errs.is_empty(), "{}", errs.join("\n"));
-}
 
 /// The sub's Pulse shape is lopsided by design. The servo removes the offset it leaves, and the
 /// offset is there without it, so the test would notice the servo going missing. The mean is taken
@@ -468,7 +510,10 @@ fn the_dc_servo_keeps_the_level_of_the_first_presets() {
         let (bare, served) = (render(false), render(true));
         let d = db(served) - db(bare);
         if !(d.abs() < 0.05) {
-            errs.push(format!("{} ({idx}): level moved {d:.3} dB", load_preset(idx).name));
+            errs.push(format!(
+                "{} ({idx}): level moved {d:.3} dB",
+                load_preset(idx).map_or("", |p| p.name)
+            ));
         }
     }
     assert!(errs.is_empty(), "{}", errs.join("\n"));

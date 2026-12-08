@@ -144,14 +144,25 @@ pub extern "C" fn engine_table_text_len(kind: u32) -> usize {
     table(kind).map_or(0, |t| t.text.len())
 }
 
+/// Frequency at 0..1 on the 20 Hz..20 kHz log scale; NaN reads as 0.
 #[no_mangle]
 pub extern "C" fn engine_norm_to_freq(t: f32) -> f32 {
-    bass_synth_dsp::math::norm_to_freq(t)
+    bass_synth_dsp::math::norm_to_freq(if t.is_nan() { 0.0 } else { t })
 }
 
+/// Position of `hz` on the 20 Hz..20 kHz log scale; NaN reads as 20 Hz.
 #[no_mangle]
 pub extern "C" fn engine_freq_to_norm(hz: f32) -> f32 {
-    bass_synth_dsp::math::freq_to_norm(hz)
+    bass_synth_dsp::math::freq_to_norm(if hz.is_nan() { 20.0 } else { hz })
+}
+
+/// Position in the filter type menu (`FILTER_MENU_ORDER`) of type `id` (rounded, halves up; NaN is type 0); 0, the
+/// first entry, for an unknown type.
+#[no_mangle]
+pub extern "C" fn filter_type_menu_pos(id: f64) -> u32 {
+    let n = bass_synth_dsp::knob::round_half_up(id);
+    let n = if n.is_nan() { 0.0 } else { n };
+    FILTER_MENU_ORDER.iter().position(|&t| t as f64 == n).unwrap_or(0) as u32
 }
 
 pub const FX_CURVE_MAX: usize = 1024;
@@ -195,6 +206,43 @@ pub unsafe extern "C" fn engine_fx_rack_op(ptr: *mut WasmHost, op: u32, a: u32, 
     1
 }
 
+/// Names of the `engine_fx_slot_op` ops, in op order.
+pub const FX_SLOT_OPS: [&str; 8] = ["add", "remove", "move", "duplicate", "toBus", "bypass", "edit", "step"];
+
+/// FX slot edit on `bus`: 0 add module `a` at its end (a copy when it is already in the rack), 1 remove slot
+/// `a`, 2 move slot `a` to position `b`, 3 duplicate slot `a`, 4 send slot `a` to bus `b`, 5 toggle the bypass of
+/// slot `a`, 6 let the rack params edit copy slot `a`, 7 step slot `a` one place (`b` 1 down). Returns 1 when
+/// the edit was made.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_slot_op(ptr: *mut WasmHost, op: u32, bus: u32, a: u32, b: u32) -> u32 {
+    let e = &mut (*ptr).engine;
+    let bus = bus.min(2) as u8;
+    let (a, b) = (a as usize, b as usize);
+    (match op {
+        0 => e.fx_slot_add(a, bus),
+        1 => e.fx_slot_remove(bus, a),
+        2 => e.fx_slot_move(bus, a, b),
+        3 => e.fx_slot_duplicate(bus, a),
+        4 => e.fx_slot_set_bus(bus, a, b.min(2) as u8),
+        5 => e.fx_slot_bypass(bus, a),
+        6 => e.fx_slot_focus(bus, a),
+        7 => e.fx_slot_step(bus, a, b != 0),
+        _ => false,
+    }) as u32
+}
+
+/// Slot `index` of `bus` (`fx_slot_code`: module + 256 for a copy + 512 when bypassed), or -1 past the end.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_slot_at(ptr: *const WasmHost, bus: u32, index: u32) -> i32 {
+    (*ptr).engine.fx_slot_code(bus.min(2) as u8, index as usize)
+}
+
+/// 1 when the add menu offers module `kind`.
+#[no_mangle]
+pub unsafe extern "C" fn engine_fx_slot_can_add(ptr: *const WasmHost, kind: u32) -> u32 {
+    (*ptr).engine.fx_slot_can_add(kind as usize) as u32
+}
+
 /// Module at position `index` of `bus` in processing order (only modules switched on), or -1.
 #[no_mangle]
 pub unsafe extern "C" fn engine_fx_rack_at(ptr: *const WasmHost, bus: u32, index: u32) -> i32 {
@@ -205,6 +253,14 @@ pub unsafe extern "C" fn engine_fx_rack_at(ptr: *const WasmHost, bus: u32, index
 #[no_mangle]
 pub unsafe extern "C" fn engine_osc_plays_sample(ptr: *const WasmHost, osc: u32) -> u32 {
     (*ptr).engine.osc_plays_sample((osc as usize).min(2)) as u32
+}
+
+/// Settings panel `panel` of `osc` (0 unison, 1 options) into the ext PCM buffer as OSC_ROW records; returns how
+/// many.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_panel_rows(ptr: *mut WasmHost, osc: u32, panel: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.osc_panel_view(osc as usize, panel, &mut host.ext_pcm) as u32
 }
 
 /// Pack item id (> 0) or -(factory bank + 1) of the wavetable (`sample` 0) or sample source of `osc`.
@@ -242,4 +298,68 @@ pub unsafe extern "C" fn engine_osc_select_factory(ptr: *mut WasmHost, osc: u32,
     (*ptr)
         .engine
         .osc_select_factory((osc as usize).min(2), sample != 0, bank);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine_create, engine_destroy};
+    use bass_synth_dsp::fx::{M_DELAY, M_EQ};
+    use bass_synth_dsp::fx_rack::{SLOT_BYPASSED, SLOT_COPY};
+
+    #[test]
+    fn frequency_scale_and_filter_menu_positions() {
+        assert_eq!(engine_norm_to_freq(f32::NAN), 20.0);
+        assert_eq!(engine_freq_to_norm(f32::NAN), 0.0);
+        assert!((engine_norm_to_freq(1.0) - 20_000.0).abs() < 0.1);
+        let first = FILTER_MENU_ORDER[0] as f64;
+        assert_eq!(filter_type_menu_pos(first), 0);
+        let id = FILTER_MENU_ORDER[5] as f64;
+        assert_eq!(filter_type_menu_pos(id), 5);
+        assert_eq!(filter_type_menu_pos(id - 0.5), 5);
+        assert_eq!(filter_type_menu_pos(999.0), 0);
+        let type0 = FILTER_MENU_ORDER.iter().position(|&t| t == 0).unwrap() as u32;
+        assert_eq!(filter_type_menu_pos(f64::NAN), type0);
+        assert_eq!(filter_type_menu_pos(-0.2), type0);
+    }
+
+    #[test]
+    fn slot_ops_edit_the_list_the_shell_draws() {
+        unsafe {
+            let h = engine_create(48_000.0);
+            engine_fx_rack_op(h, 0, 0, 0);
+            let list = |h: *mut WasmHost, bus: u32| -> Vec<i32> {
+                (0..)
+                    .map(|i| engine_fx_slot_at(h, bus, i))
+                    .take_while(|&c| c >= 0)
+                    .collect()
+            };
+            assert!(list(h, 0).is_empty());
+            assert_eq!(engine_fx_slot_op(h, 0, 0, M_DELAY as u32, 0), 1);
+            assert_eq!(engine_fx_slot_op(h, 0, 0, M_EQ as u32, 0), 1);
+            assert_eq!(engine_fx_slot_op(h, 3, 0, 0, 0), 1);
+            let delay = M_DELAY as i32;
+            assert_eq!(list(h, 0), vec![delay, delay + SLOT_COPY, M_EQ as i32]);
+            assert_eq!(engine_fx_slot_op(h, 2, 0, 1, 2), 1);
+            assert_eq!(engine_fx_slot_op(h, 5, 0, 2, 0), 1);
+            assert_eq!(list(h, 0), vec![delay, M_EQ as i32, delay + SLOT_COPY + SLOT_BYPASSED]);
+            assert_eq!(engine_fx_slot_op(h, 4, 0, 2, 1), 1);
+            assert_eq!(list(h, 1), vec![delay + SLOT_COPY + SLOT_BYPASSED]);
+            assert_eq!(engine_fx_slot_op(h, 6, 1, 0, 0), 1);
+            assert_eq!(list(h, 1), vec![delay + SLOT_BYPASSED]);
+            assert_eq!(list(h, 0), vec![delay + SLOT_COPY, M_EQ as i32]);
+            assert_eq!(engine_fx_slot_op(h, 1, 0, 0, 0), 1);
+            assert_eq!(list(h, 0), vec![M_EQ as i32]);
+            assert_eq!(engine_fx_slot_can_add(h, M_DELAY as u32), 1);
+            assert_eq!(engine_fx_slot_op(h, 9, 0, 0, 0), 0);
+            assert_eq!(engine_fx_slot_op(h, 3, 0, 0, 0), 1);
+            assert_eq!(list(h, 0), vec![M_EQ as i32, M_EQ as i32 + SLOT_COPY]);
+            assert_eq!(engine_fx_slot_op(h, 7, 0, 0, 1), 1);
+            assert_eq!(list(h, 0), vec![M_EQ as i32 + SLOT_COPY, M_EQ as i32]);
+            assert_eq!(engine_fx_slot_op(h, 7, 0, 1, 1), 0, "the last slot stays put");
+            assert_eq!(engine_fx_slot_op(h, 7, 0, 0, 0), 0, "the first slot stays put");
+            assert_eq!(FX_SLOT_OPS[6], "edit");
+            engine_destroy(h);
+        }
+    }
 }

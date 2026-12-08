@@ -1,0 +1,358 @@
+// Rotary knob and typed-value field. The knob is held by the Rust side (crates/dsp/src/knob.rs): this file builds
+// its DOM, forwards pointer, wheel and key events and draws the dial Rust returns. A knob bound to a param (paramId)
+// is a modulation destination when Rust says so: ring, depth handle and menu come from mod-assign.js.
+// onReset: the Rust engine puts the param back to its default (else the knob commits its own default);
+// modAssign.onTypeValue (anchor) opens typed entry from a click on the readout or Enter on the dial.
+
+import {
+  PARAM_META,
+  KNOB_TIME,
+  KNOB_FLAG,
+  KNOB_PRESS,
+  KNOB_MOVE,
+  KNOB_KEY,
+  isModDest,
+  paramEditLabel,
+  paramEditText,
+  paramParseText,
+  rustKnob,
+  rustKnobKey,
+  rustKnobView,
+} from './web-audio.js';
+
+// Controls that show modulation, by destination param id: { el, setModulation(ring, color), setModHandle? }
+export const MOD_KNOBS = new Map();
+export function registerModKnob(id, inst) {
+  const pid = Number(id);
+  if (!MOD_KNOBS.has(pid)) MOD_KNOBS.set(pid, []);
+  const list = MOD_KNOBS.get(pid);
+  if (list.indexOf(inst) >= 0) return inst;
+  list.push(inst);
+  if (inst.el) {
+    inst.el.dataset.paramId = String(pid);
+    inst.el.classList.toggle('is-mod-dest', isModDest(pid));
+  }
+  return inst;
+}
+
+const _knobFree = new FinalizationRegistry((h) => rustKnob('free', h));
+const _knobSvg = 'http://www.w3.org/2000/svg';
+
+export function createKnob(container, opts) {
+  const options = opts || {};
+  const h = rustKnob('create', options.paramId ?? -1, options.value ?? NaN, options.defaultVal ?? NaN);
+  const paramId = rustKnob('param', h);
+  let modColor = null;
+  let modHandle = null;
+  let handleEl = null;
+  const accentColor = options.color || 'var(--s2-cyan)';
+  const size = options.size || 46;
+
+  const root = document.createElement('div');
+  root.className = 'knob-widget' + (options.className ? ' ' + options.className : '');
+  root.style.setProperty('--knob-accent', accentColor);
+  _knobFree.register(root, h);
+
+  const dialWrap = document.createElement('div');
+  dialWrap.className = 'knob-dial';
+  dialWrap.style.width = size + 'px';
+  dialWrap.style.height = size + 'px';
+  dialWrap.style.touchAction = 'none';
+  dialWrap.setAttribute('role', 'slider');
+  dialWrap.setAttribute('aria-label', options.label || 'Knob');
+  dialWrap.setAttribute('aria-valuemin', String(rustKnob('min', h)));
+  dialWrap.setAttribute('aria-valuemax', String(rustKnob('max', h)));
+  dialWrap.tabIndex = 0;
+
+  const svg = document.createElementNS(_knobSvg, 'svg');
+  svg.setAttribute('viewBox', '0 0 60 60');
+  svg.setAttribute('class', 'knob-svg');
+  const part = (tag, cls, attrs) => {
+    const el = document.createElementNS(_knobSvg, tag);
+    el.setAttribute('class', cls);
+    Object.entries(attrs || {}).forEach(([k, v]) => el.setAttribute(k, v));
+    svg.appendChild(el);
+    return el;
+  };
+  const trackBg = part('path', 'knob-track-bg');
+  const trackVal = part('path', 'knob-track-val');
+  trackVal.style.stroke = accentColor;
+  const modOther = part('path', 'knob-mod-ring knob-mod-ring-other');
+  const modRing = part('path', 'knob-mod-ring');
+  part('circle', 'knob-cap', { cx: '30', cy: '30', r: '18' });
+  const pointer = part('line', 'knob-pointer', { stroke: '#eefdff', 'stroke-width': '2.4', 'stroke-linecap': 'round' });
+  const modDot = part('circle', 'knob-mod-dot', { r: '2.5' });
+  dialWrap.appendChild(svg);
+
+  // The name is the control's menu button (mod-assign.js opens the menu on a tap) and, held, its drag handle
+  const labelEl = document.createElement('div');
+  labelEl.className = 'knob-label';
+  labelEl.textContent = options.label || '';
+  labelEl.tabIndex = 0;
+  labelEl.setAttribute('role', 'button');
+  labelEl.setAttribute('aria-haspopup', 'menu');
+  labelEl.setAttribute('aria-label', `${options.label || 'Knob'}: menu`);
+
+  const valEl = document.createElement('div');
+  valEl.className = 'knob-value';
+
+  if (options.label) root.appendChild(labelEl);
+  root.appendChild(dialWrap);
+  root.appendChild(valEl);
+
+  if (container) container.appendChild(root);
+
+  const show = (el, d) => {
+    el.setAttribute('d', d);
+    el.style.display = d ? '' : 'none';
+  };
+  const render = () => {
+    const v = rustKnobView(h);
+    trackBg.setAttribute('d', v.bg);
+    trackVal.setAttribute('d', v.track);
+    ['x1', 'y1', 'x2', 'y2'].forEach((a, i) => pointer.setAttribute(a, v.pointer[i]));
+    show(modOther, v.other);
+    show(modRing, v.ring);
+    if (v.dot) {
+      modDot.setAttribute('cx', v.dot[0]);
+      modDot.setAttribute('cy', v.dot[1]);
+    }
+    modDot.style.display = v.dot ? '' : 'none';
+    const value = rustKnob('value', h);
+    valEl.textContent = typeof options.format === 'function' ? options.format(value) : v.text;
+    dialWrap.setAttribute('aria-valuenow', String(value));
+    return v;
+  };
+  // The value changed from a gesture: draw it and tell the owner
+  const changed = () => {
+    render();
+    if (typeof options.onChange === 'function') options.onChange(rustKnob('value', h));
+  };
+
+  let pressTimer = null;
+  const assign = options.modAssign || null;
+  const typed = () => !!assign && typeof assign.onTypeValue === 'function';
+  const ownMenu = !!assign && typeof assign.onLongPress === 'function';
+  // Its own menu, or the control menu mod-assign.js opens for any control that carries a param id
+  const hasMenu = () => ownMenu || !!root.dataset.paramId;
+  const clearPress = () => {
+    if (pressTimer) {
+      clearTimeout(pressTimer);
+      pressTimer = null;
+    }
+  };
+  const flags = (e) =>
+    (e.shiftKey ? KNOB_FLAG.shift : 0) |
+    (e.ctrlKey || e.metaKey || e.altKey ? KNOB_FLAG.reset : 0) |
+    (e.pointerType === 'touch' ? KNOB_FLAG.touch : 0) |
+    (e.pointerType === 'mouse' && e.button !== 0 ? KNOB_FLAG.secondary : 0) |
+    (typed() ? KNOB_FLAG.typed : 0);
+
+  // One undo step: the Rust engine's reset, or onStart / onEnd around the knob's own default
+  const resetToDefault = () => {
+    if (typeof options.onReset === 'function') {
+      options.onReset();
+      return;
+    }
+    if (typeof options.onStart === 'function') options.onStart();
+    rustKnob('reset', h);
+    changed();
+    if (typeof options.onEnd === 'function') options.onEnd();
+  };
+
+  dialWrap.addEventListener('pointerdown', (e) => {
+    const press = rustKnob('press', h, flags(e), e.clientX, e.clientY, performance.now());
+    if (press === KNOB_PRESS.IGNORE) return;
+    e.preventDefault();
+    clearPress();
+    if (press === KNOB_PRESS.RESET) {
+      resetToDefault();
+      return;
+    }
+    // Held still, any pointer opens the menu; once it moves it drags instead
+    if (hasMenu()) {
+      const at = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY };
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (!rustKnob('hold', h)) return;
+        dialWrap.classList.remove('is-dragging');
+        if (typeof options.onEnd === 'function') options.onEnd();
+        dialWrap.dispatchEvent(new MouseEvent('contextmenu', at));
+      }, KNOB_TIME.HOLD_MS);
+    }
+    try {
+      dialWrap.setPointerCapture(e.pointerId);
+    } catch (_) {
+      // Ignore if pointer capture unavailable in synthetic tests
+    }
+    dialWrap.classList.add('is-dragging');
+    if (typeof options.onStart === 'function') options.onStart();
+  });
+
+  dialWrap.addEventListener('pointermove', (e) => {
+    const move = rustKnob('drag', h, flags(e), e.clientX, e.clientY);
+    if (move === KNOB_MOVE.NONE) return;
+    e.preventDefault();
+    if (move === KNOB_MOVE.MOVED) clearPress();
+    changed();
+  });
+
+  const endDrag = (e) => {
+    clearPress();
+    if (!rustKnob('release', h)) return;
+    dialWrap.classList.remove('is-dragging');
+    try {
+      dialWrap.releasePointerCapture(e.pointerId);
+    } catch (_) {
+      // Ignore
+    }
+    if (typeof options.onEnd === 'function') options.onEnd();
+  };
+
+  dialWrap.addEventListener('pointerup', endDrag);
+  dialWrap.addEventListener('pointercancel', endDrag);
+  dialWrap.addEventListener('contextmenu', (e) => {
+    if (!ownMenu) return;
+    e.preventDefault();
+    e.stopPropagation();
+    assign.onLongPress(dialWrap);
+  });
+  // pointerdown already reset on the second press; the dblclick that follows only must not select text
+  dialWrap.addEventListener('dblclick', (e) => e.preventDefault());
+
+  if (typed()) {
+    valEl.classList.add('is-typable');
+    valEl.title = 'Type a value';
+    valEl.addEventListener('click', () => assign.onTypeValue(valEl));
+  }
+
+  // A wheel or arrow-key step: the owner records it as an undo step (Rust history joins steps on one param)
+  const stepped = () => {
+    if (typeof options.onStep === 'function') options.onStep();
+  };
+
+  dialWrap.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    stepped();
+    rustKnob('wheel', h, flags(e), e.deltaY);
+    changed();
+  }, { passive: false });
+
+  dialWrap.addEventListener('keydown', (e) => {
+    const key = rustKnobKey(h, e.key, flags(e));
+    if (key === KNOB_KEY.TYPE) {
+      e.preventDefault();
+      assign.onTypeValue(valEl);
+    } else if (key === KNOB_KEY.STEP) {
+      e.preventDefault();
+      stepped();
+      changed();
+    }
+  });
+
+  render();
+
+  const api = {
+    el: root,
+    setValue(v) {
+      rustKnob('set', h, v);
+      render();
+    },
+    // m: null, or { lo, hi, cur, active, neg, sel, olo, ohi } in knob fractions from the value
+    setModulation(m, color) {
+      const c = color || '';
+      const r = m || {};
+      const differs = rustKnob('set_mod', h, m ? 1 : 0, r.lo, r.hi, r.cur, r.active, r.neg, r.sel, r.olo, r.ohi);
+      if (!differs && c === modColor) return;
+      if (c !== modColor) {
+        modColor = c;
+        if (c) root.style.setProperty('--mod-color', c);
+        else root.style.removeProperty('--mod-color');
+      }
+      const v = render();
+      root.classList.toggle('is-mod-off', v.off);
+      root.classList.toggle('is-mod-neg', v.neg);
+    },
+    // Depth handle at the top left of the dial: null, or { own, off, label, value, text, rev }; rev re-places it
+    setModHandle(hd) {
+      const sig = hd ? `${hd.own}|${hd.off}|${hd.label}|${hd.value}|${hd.text}|${hd.rev}` : '';
+      if (sig === (modHandle || '')) return;
+      modHandle = sig;
+      if (!hd) {
+        if (handleEl) handleEl.hidden = true;
+        return;
+      }
+      if (!handleEl) {
+        handleEl = document.createElement('div');
+        handleEl.className = 'knob-mod-handle';
+        handleEl.setAttribute('role', 'slider');
+        handleEl.setAttribute('aria-orientation', 'vertical');
+        handleEl.setAttribute('aria-valuemin', '-100');
+        handleEl.setAttribute('aria-valuemax', '100');
+        handleEl.tabIndex = 0;
+        root.classList.add('has-mod-handle');
+        root.appendChild(handleEl);
+      }
+      handleEl.hidden = false;
+      handleEl.style.left = dialWrap.offsetLeft + 'px';
+      handleEl.style.top = dialWrap.offsetTop + 'px';
+      handleEl.classList.toggle('is-other', !hd.own);
+      handleEl.classList.toggle('is-off', !!hd.off);
+      handleEl.setAttribute('aria-label', hd.label);
+      handleEl.setAttribute('aria-valuenow', String(hd.value));
+      handleEl.setAttribute('aria-valuetext', hd.text);
+      handleEl.setAttribute('aria-disabled', hd.own ? 'false' : 'true');
+    },
+    dial: dialWrap,
+    getValue() {
+      return rustKnob('value', h);
+    },
+  };
+  if (paramId >= 0) registerModKnob(paramId, api);
+  return api;
+}
+
+// Typed entry over `anchor`, starting from Rust's edit text of param `id` at `value`; Rust parses the text.
+// Enter or leaving the field commits through onValue, Escape cancels.
+export function openValueEditor(anchor, id, value, onValue) {
+  if (!anchor || !PARAM_META[id]) return null;
+  const back = document.activeElement;
+  const r = anchor.getBoundingClientRect();
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 's2-num-input knob-value-edit';
+  input.inputMode = 'decimal';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.setAttribute('aria-label', paramEditLabel(id));
+  input.value = paramEditText(id, value);
+  input.style.setProperty('--edit-l', r.left + 'px');
+  input.style.setProperty('--edit-t', r.top + 'px');
+  input.style.setProperty('--edit-w', r.width + 'px');
+  input.style.setProperty('--edit-h', r.height + 'px');
+  document.body.appendChild(input);
+  let done = false;
+  const finish = (commit) => {
+    if (done) return;
+    done = true;
+    const v = commit ? paramParseText(id, input.value) : null;
+    const hadFocus = document.activeElement === input;
+    input.remove();
+    if (hadFocus && back && typeof back.focus === 'function') back.focus();
+    if (v != null) onValue(v);
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      finish(false);
+    }
+  });
+  input.addEventListener('blur', () => finish(true));
+  input.focus();
+  input.select();
+  return input;
+}

@@ -1,5 +1,4 @@
 use bass_synth_dsp::BassSynthEngine;
-use std::time::Instant;
 
 const SR: f32 = 48_000.0;
 
@@ -214,87 +213,10 @@ fn probe() {
         let (l, _) = render(&mut e, 0.3);
         println!("peak {:.3} rms {:.3}", peak(&l), rms(&l));
     }
-
-    println!("== PRESETS: peak / rms / dc / cpu (x realtime, native) / tail 3s after release");
-    let n = bass_synth_dsp::presets::NUM_PRESETS;
-    for p in 0..n {
-        let mut e = BassSynthEngine::new(SR);
-        e.apply_preset(p);
-        e.note_on(36, 0.9);
-        let t = Instant::now();
-        let (l, r) = render(&mut e, 2.0);
-        let cpu = t.elapsed().as_secs_f32() / 2.0;
-        e.note_off(36);
-        let (tl, _) = render(&mut e, 6.0);
-        let dc = l.iter().sum::<f32>() / l.len() as f32;
-        let side: Vec<f32> = l.iter().zip(&r).map(|(a, b)| a - b).collect();
-        let tail = rms(&tl[tl.len() - 24000..]);
-        let flag = if peak(&l) > 0.99 { " CLIP" } else { "" };
-        let flag2 = if rms(&l) < 0.05 { " QUIET" } else { "" };
-        let flag3 = if tail > 1e-3 { " STUCK" } else { "" };
-        let flag4 = if cpu > 0.12 { " SLOW" } else { "" };
-        println!(
-            "{p:2} {:28} pk {:.2} rms {:.3} dc {:+.3} side {:.3} cpu {:.3} tail {:.5}{flag}{flag2}{flag3}{flag4}",
-            bass_synth_dsp::presets::preset_name(p),
-            peak(&l),
-            rms(&l),
-            dc,
-            rms(&side),
-            cpu,
-            tail
-        );
-    }
 }
 
 #[test]
 fn probe2() {
-    for p in [4usize, 7] {
-        println!("== preset {p}: bisect stuck tail / dc");
-        let variants: [(&str, &[(u32, f32)]); 9] = [
-            ("as-is", &[]),
-            ("eq off", &[(400, 0.0)]),
-            ("dist off", &[(270, 0.0)]),
-            ("f1 off", &[(180, 0.0)]),
-            ("f2 off", &[(190, 0.0)]),
-            ("delay off", &[(283, 0.0)]),
-            ("hyper off", &[(274, 0.0)]),
-            ("ott off", &[(280, 0.0)]),
-            (
-                "ext fx off",
-                &[
-                    (1440, 0.0),
-                    (1445, 0.0),
-                    (1450, 0.0),
-                    (1455, 0.0),
-                    (1460, 0.0),
-                    (1470, 0.0),
-                    (1480, 0.0),
-                ],
-            ),
-        ];
-        for (name, sets) in variants {
-            let mut e = BassSynthEngine::new(SR);
-            e.apply_preset(p);
-            for &(id, v) in sets {
-                e.set_param(id, v);
-            }
-            e.note_on(36, 0.9);
-            let (l, _) = render(&mut e, 2.0);
-            e.note_off(36);
-            let (t, _) = render(&mut e, 6.0);
-            println!(
-                "{name:10} dc {:+.3} tail rms {:.4} tail dc {:+.4}",
-                l.iter().sum::<f32>() / l.len() as f32,
-                rms(&t[t.len() - 24000..]),
-                t[t.len() - 24000..].iter().sum::<f32>() / 24000.0
-            );
-        }
-        let mut e = BassSynthEngine::new(SR);
-        e.apply_preset(p);
-        println!("mono {} f1 type {} cut {} res {} drive {} fat {} | f2 en {} type {} | env1 a/h/d/s/r {} {} {} {} {} | arp {} pattern {}",
-            e.get_param(2), e.get_param(181), e.get_param(182), e.get_param(183), e.get_param(184), e.get_param(185), e.get_param(190), e.get_param(191),
-            e.get_param(200), e.get_param(201), e.get_param(202), e.get_param(203), e.get_param(204), e.get_param(1500), e.get_param(8));
-    }
     println!("== free LFO trace (50 ms rms)");
     let mut e = init();
     e.set_param(2, 1.0);
