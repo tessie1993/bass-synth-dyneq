@@ -241,8 +241,10 @@ impl WarpMode {
 const WARP_OS: usize = 4;
 /// Crossfade from the old warp modes to the new ones when a mode changes under a note.
 const WARP_XFADE_S: f32 = 0.010;
-/// Samples a new warp path renders before its fade starts: the decimators' memory.
-const WARP_SETTLE: usize = 48;
+/// Group delay of the warp decimators in samples: an oversampled path reads that far ahead.
+const WARP_LEAD: f32 = 14.25;
+/// Samples of the cycle an oversampled path runs through before its first output: the decimators' memory.
+const WARP_PRIME: usize = 32;
 /// Ramp of an oscillator switched on or off under a note.
 const OSC_SWITCH_S: f32 = 0.005;
 
@@ -805,6 +807,7 @@ fn sample_speed(params: &OscParams, freq: f32, base_freq: f32, lib: &SampleLibra
 struct WarpPath {
     modes: (WarpMode, WarpMode),
     os: bool,
+    primed: bool,
     filt: [[[f32; 2]; 2]; MAX_UNISON],
     dec: [Decimator4; 2],
 }
@@ -814,6 +817,7 @@ impl WarpPath {
         Self {
             modes,
             os: modes.0.needs_oversampling() || modes.1.needs_oversampling(),
+            primed: false,
             filt: [[[0.0; 2]; 2]; MAX_UNISON],
             dec: [Decimator4::NEW; 2],
         }
@@ -831,9 +835,21 @@ struct WarpRun<'a, 'b> {
 
 impl WarpPath {
     /// Sum of `taps` through this path's warps, at four times the rate with the steps corrected and
-    /// decimated back when the modes need it.
+    /// decimated back when the modes need it, in time with the plain rate.
     #[inline(always)]
     fn render(&mut self, taps: &[VoiceTap], r: &WarpRun) -> (f32, f32) {
+        if self.os && !self.primed {
+            self.primed = true;
+            for k in (1..=WARP_PRIME).rev() {
+                self.run(taps, r, k as f32);
+            }
+        }
+        self.run(taps, r, 0.0)
+    }
+
+    /// One output sample with the phases `back` samples behind the taps.
+    #[inline(always)]
+    fn run(&mut self, taps: &[VoiceTap], r: &WarpRun, back: f32) -> (f32, f32) {
         let (m1, m2) = self.modes;
         let subs = if self.os { WARP_OS } else { 1 };
         let run_rate = r.sample_rate * subs as f32;
@@ -854,11 +870,16 @@ impl WarpPath {
             let dt = t.inc / subs as f32;
             let blep = self.os && dt > 0.0 && dt < 0.25;
             let flip = if blep { ws.flip_edge() } else { None };
+            let p0 = if self.os {
+                (t.p + t.inc * (WARP_LEAD - back)).rem_euclid(1.0)
+            } else {
+                t.p
+            };
             for (j, out) in acc.iter_mut().enumerate().take(subs) {
                 let ph = if j == 0 {
-                    t.p
+                    p0
                 } else {
-                    (t.p + dt * j as f32).rem_euclid(1.0)
+                    (p0 + dt * j as f32).rem_euclid(1.0)
                 };
                 let mut s = ws.read(r.bank, &cur, ph);
                 if blep {
@@ -1342,8 +1363,7 @@ impl OscState {
         if modes != self.paths[self.path].modes {
             self.path ^= 1;
             self.paths[self.path] = self.warp_path(modes);
-            // An oversampled path fades in once its decimators have filled
-            self.xfade = 1.0 + WARP_SETTLE as f32 * fade_step;
+            self.xfade = 1.0;
         }
         let bank = wt_lib.view(params.bank);
         let r = WarpRun {
