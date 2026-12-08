@@ -752,18 +752,18 @@ export function buildMixPage(ctx) {
     bal.appendChild(pgEl('span', 'pg-strip-cap', '2'));
     top.appendChild(bal);
     strip.appendChild(top);
-    // Old patches store plain Filter 1 / Filter 2 routes: show them at the knob's ends.
+    const showBal = () => bal.classList.toggle('is-hidden', pgRouteEnum(host, c) > PG_ROUTE_BOTH);
+    // A route or knob edit moves the other; a loaded sound arrives settled by the Rust engine.
     const onRoute = () => {
-      bal.classList.toggle('is-hidden', pgRouteEnum(host, c) > PG_ROUTE_BOTH);
-      host.matrixOp('mix_route_moved', [c, ctx.isBulkSync() ? 1 : 0]);
+      showBal();
+      if (!ctx.isBulkSync()) host.matrixOp('mix_route_moved', [c, 0]);
     };
     registerSync(pgRouteParam(c), onRoute);
     if (c === 0) registerSync(PARAM_ID.SUB_DIRECT_OUT, onRoute);
-    // Turning the knob off an end switches the route; a patch being loaded is left as stored.
     registerSync(balId, () => {
       if (!ctx.isBulkSync()) host.matrixOp('mix_balance_moved', [c]);
     });
-    onRoute();
+    showBal();
 
     makeSends(strip, c);
     const { bottom, knobs } = makeBottom(strip);

@@ -114,6 +114,13 @@ impl BassSynthEngine {
             self.set_param(bal, 0.5);
         }
     }
+
+    /// Every balance knob where its route puts it, as a loading patch would: a loaded sound needs no repair later.
+    pub(crate) fn mix_routes_settle(&mut self) {
+        for c in 0..NUM_MIX_SOURCES {
+            self.mix_route_moved(c, true);
+        }
+    }
 }
 
 #[cfg(test)]
