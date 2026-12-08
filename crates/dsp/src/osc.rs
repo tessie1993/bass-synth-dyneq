@@ -241,6 +241,8 @@ impl WarpMode {
 const WARP_OS: usize = 4;
 /// Crossfade from the old warp modes to the new ones when a mode changes under a note.
 const WARP_XFADE_S: f32 = 0.010;
+/// Samples a new warp path renders before its fade starts: the decimators' memory.
+const WARP_SETTLE: usize = 48;
 /// Ramp of an oscillator switched on or off under a note.
 const OSC_SWITCH_S: f32 = 0.005;
 
@@ -1336,10 +1338,12 @@ impl OscState {
         let taps = &taps[..uni.n];
 
         let modes = (params.warp1_mode, params.warp2_mode);
+        let fade_step = 1.0 / (WARP_XFADE_S * sample_rate).max(1.0);
         if modes != self.paths[self.path].modes {
             self.path ^= 1;
             self.paths[self.path] = self.warp_path(modes);
-            self.xfade = 1.0;
+            // An oversampled path fades in once its decimators have filled
+            self.xfade = 1.0 + WARP_SETTLE as f32 * fade_step;
         }
         let bank = wt_lib.view(params.bank);
         let r = WarpRun {
@@ -1352,10 +1356,10 @@ impl OscState {
         let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r);
         if self.xfade > 0.0 {
             let (old_l, old_r) = self.paths[self.path ^ 1].render(taps, &r);
-            let x = self.xfade;
+            let x = self.xfade.min(1.0);
             sum_l += (old_l - sum_l) * x;
             sum_r += (old_r - sum_r) * x;
-            self.xfade = (x - 1.0 / (WARP_XFADE_S * sample_rate).max(1.0)).max(0.0);
+            self.xfade = (self.xfade - fade_step).max(0.0);
         }
 
         let inv = 1.0 / norm.sqrt().max(1.0);
