@@ -89,7 +89,7 @@ function bootstrapBassSynthApp() {
       users.forEach((u) => {
         const opt = document.createElement('option');
         opt.value = 'u:' + u.name;
-        opt.textContent = u.name;
+        opt.textContent = opt.dataset.name = u.name;
         g.appendChild(opt);
       });
       presetSel.appendChild(g);
@@ -105,7 +105,7 @@ function bootstrapBassSynthApp() {
         if (PRESET_CATEGORIES[i] !== cat) return;
         const opt = document.createElement('option');
         opt.value = 'f:' + i;
-        opt.textContent = name;
+        opt.textContent = opt.dataset.name = name;
         g.appendChild(opt);
       });
       presetSel.appendChild(g);
@@ -410,7 +410,10 @@ function bootstrapBassSynthApp() {
 
   // Instantiate Engine and wire UI
   const engine = new BassSynthAudioEngine();
-  engine.on('history', syncHist);
+  engine.on('history', () => {
+    syncHist();
+    syncPresetLabel();
+  });
   engine.on('refresh', syncHist);
   engine.on('preset', syncHist);
   syncHist();
@@ -652,15 +655,25 @@ function bootstrapBassSynthApp() {
     }
   }
 
+  // The loaded preset's name, marked by the engine once the sound was edited
+  function syncPresetLabel() {
+    const selOpt = presetSel.options[presetSel.selectedIndex];
+    if (!selOpt) {
+      hdrName.textContent = hdrName.title = '';
+      return;
+    }
+    const label = engine.presetLabel(selOpt.dataset.name);
+    selOpt.textContent = label;
+    hdrName.textContent = hdrName.title = label;
+  }
+
   function syncHeaderControls() {
     const st = engine.getStatus();
     rebuildPresetOptions();
     const userName = engine.getUserPresetName();
     presetSel.value = userName ? 'u:' + userName : 'f:' + (st.presetIndex || 0);
     delPresetBtn.disabled = !userName;
-    const selOpt = presetSel.options[presetSel.selectedIndex];
-    hdrName.textContent = selOpt ? selOpt.textContent : '';
-    hdrName.title = hdrName.textContent;
+    syncPresetLabel();
     mainSlider.value = String(engine.getParam(PARAM_ID.MASTER_GAIN));
     syncHeaderStatus(st);
   }
