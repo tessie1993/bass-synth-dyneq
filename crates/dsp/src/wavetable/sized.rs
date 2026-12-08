@@ -331,6 +331,7 @@ impl Pool {
             bank,
             holds: (b, self.gen[b]),
         });
+        self.sized_gc();
         true
     }
 }
