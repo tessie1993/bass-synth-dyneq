@@ -106,7 +106,6 @@ impl FxParams {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fx::*;
 
     const SR: f32 = 48_000.0;
 
