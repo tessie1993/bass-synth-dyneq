@@ -1240,6 +1240,7 @@ impl Corners {
 
 #[derive(Clone)]
 pub struct OscState {
+    pan: PanGains,
     phases: [f32; MAX_UNISON],
     uni_rand: [f32; MAX_UNISON],
     uni_key: [u32; 8],
@@ -1320,6 +1321,7 @@ fn place_key(params: &OscParams) -> PlaceKey {
 impl OscState {
     pub fn new() -> Self {
         Self {
+            pan: PanGains::default(),
             phases: [0.0; MAX_UNISON],
             uni_rand: [0.0; MAX_UNISON],
             uni_key: [u32::MAX; 8],
@@ -1622,8 +1624,9 @@ impl OscState {
 
         // Constant-power pan
         let pan_angle = (params.pan.clamp(-1.0, 1.0) * 0.5 + 0.5) * (PI * 0.5);
-        let pan_l = pan_angle.cos() * std::f32::consts::SQRT_2;
-        let pan_r = pan_angle.sin() * std::f32::consts::SQRT_2;
+        let (c, s) = self.pan.at(pan_angle);
+        let pan_l = c * std::f32::consts::SQRT_2;
+        let pan_r = s * std::f32::consts::SQRT_2;
 
         self.last_mono = 0.5 * (out_l + out_r);
         if self.key_tap {
@@ -2936,8 +2939,36 @@ impl Default for SubParams {
     }
 }
 
+/// cos and sin of the last pan angle, recomputed only when the angle changes.
+#[derive(Clone, Copy, Debug)]
+struct PanGains {
+    angle: u32,
+    cs: (f32, f32),
+}
+
+impl Default for PanGains {
+    fn default() -> Self {
+        Self {
+            angle: u32::MAX,
+            cs: (0.0, 0.0),
+        }
+    }
+}
+
+impl PanGains {
+    #[inline(always)]
+    fn at(&mut self, a: f32) -> (f32, f32) {
+        if a.to_bits() != self.angle {
+            self.angle = a.to_bits();
+            self.cs = (a.cos(), a.sin());
+        }
+        self.cs
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SubState {
+    pan: PanGains,
     phase: f32,
     pub key_tap: bool,
     pub key: (f32, f32),
@@ -2980,10 +3011,11 @@ impl SubState {
 
         let s = raw * params.level;
         let pan_a = (params.pan.clamp(-1.0, 1.0) * 0.5 + 0.5) * (PI * 0.5);
+        let (c, sn) = self.pan.at(pan_a);
         if self.key_tap {
-            self.key = (raw * pan_a.cos() * 1.414, raw * pan_a.sin() * 1.414);
+            self.key = (raw * c * 1.414, raw * sn * 1.414);
         }
-        (s * pan_a.cos() * 1.414, s * pan_a.sin() * 1.414)
+        (s * c * 1.414, s * sn * 1.414)
     }
 }
 
@@ -3074,6 +3106,7 @@ impl Default for NoiseParams {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoiseState {
+    pan: PanGains,
     b0: f32,
     b1: f32,
     b2: f32,
@@ -3128,7 +3161,8 @@ impl NoiseState {
         }
         let a = (params.pan.clamp(-1.0, 1.0) + 1.0) * PI * 0.25;
         let g = params.level * std::f32::consts::SQRT_2;
-        (l * g * a.cos(), r * g * a.sin())
+        let (c, sn) = self.pan.at(a);
+        (l * g * c, r * g * sn)
     }
 
     pub fn process_sample(
@@ -3196,7 +3230,8 @@ impl NoiseState {
         }
         let out = tilted * params.level * env;
         let a = (params.pan.clamp(-1.0, 1.0) + 1.0) * PI * 0.25;
-        (out * a.cos() * 1.414, out * a.sin() * 1.414)
+        let (c, sn) = self.pan.at(a);
+        (out * c * 1.414, out * sn * 1.414)
     }
 }
 
