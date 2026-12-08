@@ -41,6 +41,15 @@ pub extern "C" fn mod_source_group(source: u32) -> u32 {
     source_group(src(source))
 }
 
+/// Macro a source is (0-based), or -1 when it is not a macro.
+#[no_mangle]
+pub extern "C" fn mod_macro_of(source: u32) -> i32 {
+    match src(source).kind() {
+        SourceKind::Macro(m) => m as i32,
+        _ => -1,
+    }
+}
+
 /// Source a module label carries: `kind` 0 OSC A/B/C (`index` 0..3), 1 SUB, 2 NOISE, 3 FILTER 1/2 (`index` 0..2).
 /// 0 when there is none.
 #[no_mangle]
@@ -207,6 +216,15 @@ mod tests {
         for s in 1..NUM_MOD_SOURCES as u32 {
             assert!((1..=6).contains(&mod_source_group(s)), "{s}");
         }
+    }
+
+    #[test]
+    fn macros_know_their_index() {
+        assert_eq!(mod_macro_of(MACRO1), 0);
+        assert_eq!(mod_macro_of(ModSource::Macro8 as u32), 7);
+        assert_eq!(mod_macro_of(LFO1), -1);
+        assert_eq!(mod_macro_of(0), -1);
+        assert_eq!(mod_macro_of(9999), -1);
     }
 
     #[test]
