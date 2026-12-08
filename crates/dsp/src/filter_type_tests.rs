@@ -650,7 +650,25 @@ fn hf_ratio(kind: T, m: impl Fn(usize) -> f32) -> f32 {
 }
 
 #[test]
-#[ignore = "sound-quality check paused: flangers sweep 7-9 % above the 64-sample stepped reference"]
+fn a_held_drive_keeps_the_resampled_stage_fully_in() {
+    let mut c = Chan::new();
+    for (i, drive) in [0.4_f32; 2000]
+        .into_iter()
+        .chain([0.0; 600])
+        .chain([0.4; 600])
+        .enumerate()
+    {
+        let was = c.drv_w;
+        c.drive_stage((TAU * 180.0 * i as f32 / SR).sin() * 0.3, 2.8, drive);
+        let w = c.drv_w;
+        assert!((0.0..=1.0).contains(&w), "sample {i}: weight {w}");
+        if was == 1.0 && drive > 0.0 || was == 0.0 && drive == 0.0 {
+            assert_eq!(w, was, "sample {i}: the weight leaves its target while DRIVE holds");
+        }
+    }
+}
+
+#[test]
 fn per_sample_cutoff_modulation_adds_no_zipper_noise() {
     let lfo = |i: usize| 1.5 * (TAU * 3.0 * i as f32 / SR).sin();
     let mut fails = Vec::new();

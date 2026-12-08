@@ -1031,8 +1031,10 @@ impl Chan {
             target
         } else if target > was {
             (was + DRIVE_OS_FADE).min(1.0)
-        } else {
+        } else if target < was {
             (was - DRIVE_OS_FADE).max(0.0)
+        } else {
+            was
         };
         if self.drv_w <= 0.0 {
             if was > 0.0 {
