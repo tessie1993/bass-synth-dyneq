@@ -2,7 +2,6 @@ use super::*;
 use crate::BassSynthEngine;
 
 const SR: f32 = 48_000.0;
-const FIRST_NEW: usize = 29;
 const BLOCK: usize = 128;
 
 struct Take {
@@ -60,11 +59,11 @@ fn rms(x: &[f32]) -> f32 {
 }
 
 /// Same measure as the bank's gain-match test: loudest 100 ms window, averaged over C2 and C3.
-fn bank_loudness(idx: usize) -> f32 {
+fn bank_loudness(p: &FactoryPreset) -> f32 {
     let mut acc = 0.0;
     for note in [36u8, 48] {
         let mut e = BassSynthEngine::new(SR);
-        e.apply_preset(idx);
+        e.apply_factory(p);
         e.note_on(note, 0.8);
         let (mut l, mut r) = (vec![0.0_f32; 256], vec![0.0_f32; 256]);
         let mut out = Vec::new();
@@ -167,7 +166,14 @@ fn dist(a: &[f32], b: &[f32]) -> f32 {
 }
 
 fn new_presets() -> core::ops::Range<usize> {
-    FIRST_NEW..NUM_PRESETS
+    0..NUM_PRESETS
+}
+
+/// The level the bank is matched to: the median of the patches the engine goldens were recorded on.
+fn reference_loudness() -> f32 {
+    let mut bank: Vec<f32> = legacy::LEGACY.iter().map(bank_loudness).collect();
+    bank.sort_by(f32::total_cmp);
+    bank[bank.len() / 2]
 }
 
 fn macros_routed(p: &FactoryPreset) -> Vec<(u32, S)> {
@@ -183,9 +189,7 @@ fn macros_routed(p: &FactoryPreset) -> Vec<(u32, S)> {
 
 #[test]
 fn new_presets_render_clean_level_matched_and_end() {
-    let mut bank: Vec<f32> = (0..FIRST_NEW).map(bank_loudness).collect();
-    bank.sort_by(f32::total_cmp);
-    let median = bank[bank.len() / 2];
+    let median = reference_loudness();
     let mut errs = Vec::new();
     for idx in new_presets() {
         let p = load_preset(idx);
@@ -216,7 +220,7 @@ fn new_presets_render_clean_level_matched_and_end() {
             errs.push(format!("{}: {:.1} dB RMS 4 s after note-off", p.name, db(rms(end))));
         }
         }
-        let l = bank_loudness(idx);
+        let l = bank_loudness(p);
         let upper = if pk - l < 4.5 { 3.0 } else { 2.0 };
         if !(l - median <= upper && median - l <= 2.0) {
             errs.push(format!("{}: {l:.2} dB vs bank median {median:.2} dB", p.name));
@@ -259,11 +263,11 @@ fn new_presets_have_at_least_two_live_macros() {
 #[test]
 #[ignore]
 fn new_presets_cpu_within_budget() {
-    let cost = |idx: usize| {
+    let cost = |p: &FactoryPreset| {
         let mut best = f32::MAX;
         for _ in 0..3 {
             let mut e = BassSynthEngine::new(SR);
-            e.apply_preset(idx);
+            e.apply_factory(p);
             e.note_on(36, 0.9);
             let (mut l, mut r) = ([0.0_f32; BLOCK], [0.0_f32; BLOCK]);
             let t = std::time::Instant::now();
@@ -274,28 +278,26 @@ fn new_presets_cpu_within_budget() {
         }
         best
     };
-    let old_max = (0..FIRST_NEW).map(cost).fold(0.0, f32::max);
-    println!("most expensive existing preset: {:.4} x real time", old_max);
+    let old_max = legacy::LEGACY.iter().map(cost).fold(0.0, f32::max);
+    println!("most expensive reference patch: {:.4} x real time", old_max);
     for idx in new_presets() {
-        let c = cost(idx);
+        let c = cost(load_preset(idx));
         println!("{:3} {:22} {:.4} x RT ({:.2} of max)", idx, preset_name(idx), c, c / old_max);
-        assert!(c <= 1.5 * old_max, "{} costs {:.2}x the heaviest existing preset", preset_name(idx), c / old_max);
+        assert!(c <= 1.5 * old_max, "{} costs {:.2}x the heaviest reference patch", preset_name(idx), c / old_max);
     }
 }
 
 #[test]
 #[ignore]
 fn print_new_preset_table() {
-    let mut bank: Vec<f32> = (0..FIRST_NEW).map(bank_loudness).collect();
-    bank.sort_by(f32::total_cmp);
-    let median = bank[bank.len() / 2];
+    let median = reference_loudness();
     println!("bank median loudness {median:.2} dB");
     for idx in new_presets() {
         let p = load_preset(idx);
         let t = render_take(idx, &[]);
         let peak = t.held_l.iter().chain(&t.held_r).chain(&t.tail).fold(0.0_f32, |a, &b| a.max(b.abs()));
         let mid: Vec<f32> = t.held_l.iter().zip(&t.held_r).map(|(a, b)| 0.5 * (a + b)).collect();
-        let l = bank_loudness(idx);
+        let l = bank_loudness(p);
         let master = p.params.iter().find(|q| q.0 == MASTER).map_or(0.0, |q| q.1);
         let end = db(rms(&t.tail[t.tail.len() - 4800..]));
         println!(
