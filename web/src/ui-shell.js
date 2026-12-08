@@ -400,6 +400,150 @@ export function hscrollStrip(strip, activeSel = '.is-active') {
   sync();
 }
 
+// Book pager: one module per page, turned by a horizontal swipe (native scroll snapping) or by the page strip,
+// which also shows each module's on/off state. The shown page persists (bookStore) and survives the section being
+// hidden. Programmatic turns scroll the track itself, never scrollIntoView, so snapping and the page never fight.
+// Outside the phone layout the CSS makes the book transparent (display: contents) and hides the strip.
+export function mountBook({ id, label, pages }) {
+  const root = document.createElement('div');
+  root.className = 'bk';
+  root.dataset.book = id;
+  const strip = document.createElement('div');
+  strip.className = 'bk-strip';
+  strip.setAttribute('role', 'tablist');
+  strip.setAttribute('aria-label', label);
+  const track = document.createElement('div');
+  track.className = 'bk-track';
+  root.append(strip, track);
+
+  const keys = pages.map((p) => p.key);
+  let cur = Math.max(0, keys.indexOf(bookStore.get(id, keys[0])));
+  let target = -1;
+  let settle = 0;
+  const persist = () => bookStore.set(id, keys[cur]);
+
+  const items = pages.map((p, i) => {
+    const page = document.createElement('section');
+    page.className = 'bk-page' + (p.phoneOnly ? ' is-phone-only' : '');
+    page.id = `bk-${id}-${p.key}`;
+    page.dataset.page = p.key;
+    page.setAttribute('role', 'tabpanel');
+    page.setAttribute('aria-label', p.label);
+    page.appendChild(p.el);
+    track.appendChild(page);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'bk-tab' + (i > 0 && pages[i - 1].group !== p.group ? ' is-chapter' : '');
+    b.id = `bk-${id}-tab-${p.key}`;
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-controls', page.id);
+    page.setAttribute('aria-labelledby', b.id);
+    const led = document.createElement('span');
+    led.className = 'bk-led';
+    led.setAttribute('aria-hidden', 'true');
+    const txt = document.createElement('span');
+    txt.className = 'bk-tab-text';
+    txt.textContent = p.short;
+    b.append(led, txt);
+    b.addEventListener('click', () => go(i, true));
+    strip.appendChild(b);
+    return { p, b, led, page };
+  });
+
+  const mark = () => {
+    items.forEach(({ b }, j) => {
+      const on = j === cur;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      b.tabIndex = on ? 0 : -1;
+    });
+    root.dataset.page = keys[cur];
+  };
+  const sync = () => {
+    items.forEach(({ p, b, led }) => {
+      const on = typeof p.isOn === 'function' ? !!p.isOn() : null;
+      led.classList.toggle('is-none', on === null);
+      b.classList.toggle('is-on', on === true);
+      b.setAttribute('aria-label', p.label + (on === null ? '' : on ? ', on' : ', off'));
+    });
+  };
+  const fromScroll = () => {
+    const w = track.clientWidth;
+    return w ? Math.max(0, Math.min(items.length - 1, Math.round(track.scrollLeft / w))) : cur;
+  };
+  function go(i, smooth) {
+    cur = Math.max(0, Math.min(items.length - 1, i));
+    mark();
+    persist();
+    const w = track.clientWidth;
+    if (!w) return;
+    const left = cur * w;
+    if (Math.abs(track.scrollLeft - left) < 1) return;
+    target = cur;
+    track.scrollTo({ left, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
+  }
+
+  track.addEventListener(
+    'scroll',
+    () => {
+      const w = track.clientWidth;
+      if (!w) return;
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        target = -1;
+        const i = fromScroll();
+        if (i !== cur) {
+          cur = i;
+          mark();
+        }
+        persist();
+      }, 160);
+      if (target >= 0) {
+        if (Math.abs(track.scrollLeft - target * w) < 2) target = -1;
+        return;
+      }
+      const i = fromScroll();
+      if (i !== cur) {
+        cur = i;
+        mark();
+      }
+    },
+    { passive: true }
+  );
+  strip.addEventListener('keydown', (e) => {
+    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    const i = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : d ? cur + d : -1;
+    if (i < 0) return;
+    e.preventDefault();
+    go(i, true);
+    items[cur].b.focus();
+  });
+
+  // Shown again, rotated or resized: put the current page back under the viewport without animation
+  let lastW = 0;
+  const realign = () => {
+    const w = track.clientWidth;
+    if (w && w !== lastW && target < 0) track.scrollLeft = cur * w;
+    lastW = w;
+    const top = root.getBoundingClientRect().top + window.scrollY;
+    if (root.offsetParent) root.style.setProperty('--bk-top', Math.max(0, Math.round(top)) + 'px');
+  };
+  if (typeof ResizeObserver === 'function') new ResizeObserver(realign).observe(track);
+  window.addEventListener('resize', () => requestAnimationFrame(realign));
+
+  mark();
+  sync();
+  return {
+    el: root,
+    sync,
+    realign,
+    show: (key) => {
+      const i = keys.indexOf(key);
+      if (i >= 0) go(i, true);
+    },
+  };
+}
+
 export function mountCardsWhenPhone(applyAll) {
   if (!window.matchMedia) return;
   const mq = window.matchMedia(PHONE_MQ);

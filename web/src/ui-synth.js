@@ -52,9 +52,9 @@ import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
 import { mountClipUi } from './ui-clip.js';
 import { mountLibrary } from './ui-library.js';
-import { buildFilterPanel, buildMixPage, buildMatrixPage } from './ui-pages.js';
+import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
-import { setCardSummary, knobReadouts } from './ui-shell.js';
+import { setCardSummary, knobReadouts, mountBook, mountCardsWhenPhone } from './ui-shell.js';
 
 export function mountSynthUi(container, engine) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -951,6 +951,10 @@ export function mountSynthUi(container, engine) {
     head.appendChild(makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel'));
     head.appendChild(makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel'));
     card.appendChild(head);
+    // Source, pitch and display; the chassis follows. Transparent except where a phone page lays them in two columns.
+    const src = document.createElement('div');
+    src.className = 's2-osc-src';
+    card.appendChild(src);
 
     // Bank + Pitch strip
     const bankBar = document.createElement('div');
@@ -989,7 +993,7 @@ export function mountSynthUi(container, engine) {
     bankBar.appendChild(sourceBtn);
     bankBar.appendChild(nextBtn);
     bankBar.appendChild(viewToggle);
-    card.appendChild(bankBar);
+    src.appendChild(bankBar);
 
     const syncBankNames = () => {
       const m = Math.round(engine.getParam(pMode));
@@ -1042,7 +1046,7 @@ export function mountSynthUi(container, engine) {
           fileInput.value = '';
         });
     });
-    card.appendChild(fileInput);
+    src.appendChild(fileInput);
     const pickFile = (onBuf) => {
       onFileBuf = onBuf;
       fileInput.click();
@@ -1094,8 +1098,8 @@ export function mountSynthUi(container, engine) {
       engine.setParam(pBank, 8, false);
       openFftEditor();
     });
-    card.appendChild(importBar);
-    card.appendChild(importStatus);
+    src.appendChild(importBar);
+    src.appendChild(importStatus);
 
     // Sample playback: loop mode, reverse, key track, tempo sync, root note, start/end and loop markers
     const smpBar = document.createElement('div');
@@ -1136,7 +1140,7 @@ export function mountSynthUi(container, engine) {
     };
     registerSync(pSmp(7), syncRoot);
     syncRoot();
-    card.appendChild(smpBar);
+    src.appendChild(smpBar);
 
     const smpRange = document.createElement('div');
     smpRange.className = 's2-smp-range';
@@ -1171,7 +1175,7 @@ export function mountSynthUi(container, engine) {
       smpRange.appendChild(cell);
       return { k, cell };
     });
-    card.appendChild(smpRange);
+    src.appendChild(smpRange);
     const syncSmpBars = () => {
       const m = Math.round(engine.getParam(pMode));
       const loop = Math.round(engine.getParam(pSmp(2)));
@@ -1222,7 +1226,7 @@ export function mountSynthUi(container, engine) {
     pitchRow.appendChild(semWrap);
     pitchRow.appendChild(finWrap);
     pitchRow.appendChild(crsWrap);
-    card.appendChild(pitchRow);
+    src.appendChild(pitchRow);
 
     // Wavetable Display Well (#24342f + #75c240/#c8dd40)
     const wtWrap = document.createElement('div');
@@ -1237,13 +1241,25 @@ export function mountSynthUi(container, engine) {
     const wtBadge = document.createElement('span');
     wtBadge.className = 's2-wt-badge';
     wtWrap.appendChild(wtBadge);
-    card.appendChild(wtWrap);
+    src.appendChild(wtWrap);
 
     const drawOscDisplay = () => {
       const ctx = wtCanvas.getContext('2d');
       if (!ctx) return;
-      const w = wtCanvas.width;
-      const h = wtCanvas.height;
+      // Drawn in a 240 x 104 space scaled to the shown size (crisp at any height); a hidden canvas keeps its backing
+      const w = 240;
+      const h = 104;
+      const r = wtCanvas.getBoundingClientRect();
+      if (r.width >= 2 && r.height >= 2) {
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const bw = Math.round(r.width * dpr);
+        const bh = Math.round(r.height * dpr);
+        if (wtCanvas.width !== bw || wtCanvas.height !== bh) {
+          wtCanvas.width = bw;
+          wtCanvas.height = bh;
+        }
+      }
+      ctx.setTransform(wtCanvas.width / w, 0, 0, wtCanvas.height / h, 0, 0);
       ctx.fillStyle = '#24342f';
       ctx.fillRect(0, 0, w, h);
 
@@ -1441,6 +1457,7 @@ export function mountSynthUi(container, engine) {
     });
     syncSource();
     oscDisplays.push(drawOscDisplay);
+    if (typeof ResizeObserver === 'function') new ResizeObserver(() => drawOscDisplay()).observe(wtCanvas);
 
     // Metallic Lower Chassis Controls
     const chassis = document.createElement('div');
@@ -1550,6 +1567,35 @@ export function mountSynthUi(container, engine) {
   const filterPanel = buildFilterPanel(pageCtx);
   const drawFilterCanvas = filterPanel.draw;
   upperRow.appendChild(filterPanel.el);
+
+  // Phone: the sound modules become a book, one module per page (SUB, OSC A-C, NOISE, then the two filters and
+  // their routing); the desktop filter card stays in the row for wider layouts
+  let soundBook = null;
+  mountCardsWhenPhone(() => {
+    if (soundBook) return;
+    const on = (id) => () => engine.getParam(id) >= 0.5;
+    const f1 = buildFilterPanel(pageCtx, { only: 0 });
+    const f2 = buildFilterPanel(pageCtx, { only: 1 });
+    const route = buildFilterRoutePage(pageCtx);
+    soundBook = mountBook({
+      id: 'sound',
+      label: 'Sound modules',
+      pages: [
+        { key: 'sub', label: 'Sub oscillator', short: 'SUB', el: subCard, group: 'osc', isOn: on(PARAM_ID.SUB_ENABLED) },
+        ...oscCards.map((card, o) => ({ key: `osc-${'abc'[o]}`, label: oscLabels[o], short: 'ABC'[o], el: card, group: 'osc', isOn: on(oscParam(o, 0)) })),
+        { key: 'noise', label: 'Noise', short: 'NOISE', el: noiseCard, group: 'osc', isOn: on(PARAM_ID.NOISE_ENABLED) },
+        { key: 'filter-1', label: 'Filter 1', short: 'F1', el: f1.el, group: 'flt', phoneOnly: true, isOn: on(180) },
+        { key: 'filter-2', label: 'Filter 2', short: 'F2', el: f2.el, group: 'flt', phoneOnly: true, isOn: on(190) },
+        { key: 'route', label: 'Filter routing', short: 'ROUTE', el: route.el, group: 'flt', phoneOnly: true },
+      ],
+    });
+    upperRow.classList.add('has-book');
+    upperRow.insertBefore(soundBook.el, upperRow.firstChild);
+    [PARAM_ID.SUB_ENABLED, PARAM_ID.NOISE_ENABLED, oscParam(0, 0), oscParam(1, 0), oscParam(2, 0), 180, 190].forEach((id) => registerSync(id, soundBook.sync));
+    soundBook.sync();
+    f1.draw();
+    f2.draw();
+  });
 
   // ==========================================================
   // ROW 2: MODULATION ENGINE (MACROS 1-4 + ENV 1-3 + LFO 1-4)
