@@ -264,12 +264,15 @@ mod tests {
         }
     }
 
-    /// The page's order: worklet boot, the mixer's route syncs, preset loads, audio on, then a note.
+    /// The page's order: worklet boot, the mixer's route syncs, a patch load, audio on, then a note.
     #[test]
-    fn a_loaded_preset_stays_clean_through_the_page_sync() {
-        use crate::history::{hist_preset_load, hist_set_clean, hist_slots_init};
+    fn a_loaded_patch_stays_clean_through_the_page_sync() {
+        use crate::history::{hist_set_clean, hist_slots_init};
         use crate::matrix::mix_route_moved;
-        use crate::{engine_note_off, engine_note_on, engine_preset_count, engine_process, engine_refresh_telemetry};
+        use crate::{
+            engine_export_patch, engine_import_patch, engine_init_patch, engine_note_off, engine_note_on,
+            engine_process, engine_refresh_telemetry,
+        };
         unsafe fn route_syncs(e: *mut WasmHost) {
             for c in 0..5 {
                 mix_route_moved(e, c, 0);
@@ -277,7 +280,7 @@ mod tests {
         }
         unsafe {
             let e = engine_create(48_000.0);
-            engine_load_preset(e, 0);
+            engine_init_patch(e);
             let h = hist_create();
             hist_slots_init(h, e);
             hist_set_clean(h, e);
@@ -293,22 +296,23 @@ mod tests {
             assert!(sync(e, h, m, ack).is_empty(), "the boot sound needs no route repair");
             assert_eq!(ui_preset_edited(m), 0, "boot after the mixer mounted");
 
-            for i in 0..engine_preset_count() as u32 {
-                hist_preset_load(h, e, i);
-                ack += 1;
-                sync(e, h, m, ack);
-                route_syncs(e);
-                ack += 1;
-                assert!(sync(e, h, m, ack).is_empty(), "preset {i} needs no route repair");
-                assert_eq!(ui_preset_edited(m), 0, "preset {i}");
-                assert_mirrors(e, m);
+            for (route, bal) in [(119, 2301), (139, 2302), (2404, 2300), (175, 2304)] {
+                engine_set_param(e, route, 0.0);
+                engine_set_param(e, bal, 0.5);
             }
-
-            hist_preset_load(h, e, 2);
+            let n = engine_export_patch(e);
+            engine_init_patch(e);
+            assert_eq!(engine_import_patch(e, n), 1);
+            hist_set_clean(h, e);
             ack += 1;
             sync(e, h, m, ack);
+            route_syncs(e);
+            ack += 1;
+            assert!(sync(e, h, m, ack).is_empty(), "a loaded patch needs no route repair");
+            assert_eq!(ui_preset_edited(m), 0, "loaded");
+            assert_mirrors(e, m);
+
             engine_refresh_telemetry(e);
-            sync(e, h, m, ack);
             for _ in 0..8 {
                 engine_process(e, 128);
             }
@@ -325,7 +329,7 @@ mod tests {
             }
             sync(e, h, m, ack);
             assert_mirrors(e, m);
-            assert_eq!((ui_preset_edited(m), ui_preset_index(m)), (0, 2), "after a note");
+            assert_eq!(ui_preset_edited(m), 0, "after a note");
 
             ui_destroy(m);
             hist_destroy(h);

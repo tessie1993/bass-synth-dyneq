@@ -46,6 +46,7 @@ MODULE_ORDER = [
     "ui-clip.js",
     "ui-library.js",
     "ui-preset-sheet.js",
+    "ui-preset-browser.js",
     "ui-pages.js",
     "conv-ir.js",
     "ui-fx.js",
