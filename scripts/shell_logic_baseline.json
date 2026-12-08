@@ -68,17 +68,6 @@
     "num 8": 2,
     "toFixed": 1
   },
-  "params.js": {
-    "Math.abs": 1,
-    "Math.cos": 1,
-    "Math.hypot": 1,
-    "Math.max": 6,
-    "Math.min": 6,
-    "Math.round": 2,
-    "Math.sin": 1,
-    "num 180": 1,
-    "toFixed": 10
-  },
   "ref-preset-import.js": {
     "Math.round": 1,
     "num 1048576": 1

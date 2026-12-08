@@ -47,24 +47,22 @@ import {
   modSourceColor,
   moduleSourceId,
   modRowStride,
-  registerModKnob,
   oscParam,
   envParam,
   matrixParam,
   matrixSlotOf,
-  createKnob,
   TELE,
   READOUT,
   paramToNorm,
   paramFromNorm,
   paramReadout,
-  openValueEditor,
   HARMONIC_SHAPES,
   WT_MORPH_NAMES,
   harmonicFill,
   oscPanelLayout,
   rustLayout,
-} from './params.js';
+} from './web-audio.js';
+import { registerModKnob, createKnob, openValueEditor } from './ui-knob.js';
 import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountCurveEditor } from './ui-curve-edit.js';

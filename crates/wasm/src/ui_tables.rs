@@ -65,7 +65,7 @@ const LFO_OPS: [(&str, Op); 23] = [
 /// `handles` CURVE_HANDLEs.
 /// Arp pattern graph (`arp_graph::ArpGraph::view`): one ARP_GRAPH, `lines` ARP_GRAPH_LINEs, `notes`
 /// ARP_GRAPH_NOTEs.
-const LAYOUTS: [(&str, &[&str]); 23] = [
+pub(crate) const LAYOUTS: [(&str, &[&str]); 23] = [
     ("CURVE_VIEW", &["line", "points", "handles", "dragged", "handle"]),
     ("ARP_GRAPH", &["ticks", "lo", "hi", "lines", "notes", "dragged"]),
     ("ARP_GRAPH_LINE", &["x0", "y0", "x1", "y1", "kind"]),
@@ -118,12 +118,39 @@ const LAYOUTS: [(&str, &[&str]); 23] = [
 ];
 const ROUTE_FLAGS: [&str; 4] = ["bypassed", "negative", "selected", "hasAux"];
 /// Source ids the source menu lists first: envelopes, LFOs, macros, then the key sources.
-const SOURCE_MENU: [u32; 27] = [
+pub(crate) const SOURCE_MENU: [u32; 27] = [
     1, 2, 3, 14, 4, 5, 6, 7, 15, 16, 17, 18, 19, 20, 8, 9, 10, 11, 21, 22, 23, 24, 12, 13, 25, 26, 27,
 ];
 
+/// Colours of the dynamic EQ bands, in band order.
+pub(crate) const EQ_BAND_COLORS: [&str; NUM_EQ_BANDS] = [
+    "#8f6ce0", "#4f7be6", "#2fa3c4", "#3ca668", "#89b842", "#c99c3c", "#cf5955",
+];
+/// Sidechain field offsets within a module (`sidechain::F_*`).
+const SC_FIELDS: [(&str, usize); 16] = {
+    use bass_synth_dsp::sidechain::*;
+    [
+        ("MODE", F_MODE),
+        ("SRC", F_SRC),
+        ("AMOUNT", F_AMOUNT),
+        ("ATTACK", F_ATTACK),
+        ("RELEASE", F_RELEASE),
+        ("HP", F_HP),
+        ("LP", F_LP),
+        ("TARGET", F_TARGET),
+        ("LISTEN", F_LISTEN),
+        ("GAIN", F_GAIN),
+        ("DURATION", F_DURATION),
+        ("SHAPE", F_SHAPE),
+        ("DEPTH", F_DEPTH),
+        ("RECOVERY", F_RECOVERY),
+        ("SMOOTH", F_SMOOTH),
+        ("THRESH", F_THRESH),
+    ]
+};
+
 /// (group, name, number) of the op codes, flags, counts and buffer sizes the page uses by name.
-fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
+pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     let lfo = LFO_OPS.iter().map(|&(n, op)| ("LFO_OP", n, op as u32));
     let rack = crate::tables::FX_RACK_OPS
         .iter()
@@ -213,6 +240,27 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         ("CURVE_TARGET", "velo", bass_synth_dsp::key_curves::KEY_VELO as u32),
         ("CURVE_TARGET", "note", bass_synth_dsp::key_curves::KEY_NOTE as u32),
     ];
+    use bass_synth_dsp::knob as kb;
+    let sc = SC_FIELDS.iter().map(|&(n, f)| ("SC_F", n, f as u32));
+    let knob = named("KNOB_PRESS", &kb::PRESS_NAMES)
+        .chain(named("KNOB_MOVE", &kb::MOVE_NAMES))
+        .chain(named("KNOB_KEY", &kb::KEY_NAMES))
+        .chain([
+            ("KNOB_FLAG", "shift", kb::FLAG_SHIFT),
+            ("KNOB_FLAG", "reset", kb::FLAG_RESET),
+            ("KNOB_FLAG", "touch", kb::FLAG_TOUCH),
+            ("KNOB_FLAG", "secondary", kb::FLAG_SECONDARY),
+            ("KNOB_FLAG", "typed", kb::FLAG_TYPED),
+            ("KNOB_TIME", "HOLD_MS", kb::HOLD_MS),
+        ]);
+    use bass_synth_dsp::ui_law::Readout;
+    let readout = [
+        ("KNOB", Readout::Knob),
+        ("FADER", Readout::Fader),
+        ("LEVEL", Readout::Level),
+    ]
+    .into_iter()
+    .map(|(n, r)| ("READOUT", n, r as u32));
     lfo.chain(rack)
         .chain(slot)
         .chain(eq)
@@ -226,6 +274,9 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(sizes)
         .chain(display)
         .chain(curve)
+        .chain(sc)
+        .chain(knob)
+        .chain(readout)
         .collect()
 }
 
@@ -245,13 +296,25 @@ fn layouts_table() -> TableData {
     (Vec::new(), rows.join("\n"))
 }
 
+/// Option lists by key: `labels::LISTS`, the MIDI note names ("NOTE"), the colour of each mod source
+/// ("MOD_SOURCE_COLOR") and of each EQ band ("EQ_BAND_COLOR").
+pub(crate) fn label_lists() -> Vec<(&'static str, Vec<String>)> {
+    let mut lists: Vec<(&'static str, Vec<String>)> = LISTS
+        .iter()
+        .map(|l| (l.key, l.labels.iter().map(|s| s.to_string()).collect()))
+        .collect();
+    lists.push(("NOTE", (0..128u8).map(note_name).collect()));
+    let colors = (0..MOD_SOURCE.len() as u32).map(|s| crate::mod_assign::source_hex(s).to_string());
+    lists.push(("MOD_SOURCE_COLOR", colors.collect()));
+    lists.push(("EQ_BAND_COLOR", EQ_BAND_COLORS.iter().map(|s| s.to_string()).collect()));
+    lists
+}
+
 fn labels_table() -> TableData {
-    let mut rows: Vec<String> = Vec::with_capacity(LISTS.len() + 1);
-    for l in LISTS {
-        rows.push(format!("{}\t{}", l.key, l.labels.join("\t")));
-    }
-    let notes: Vec<String> = (0..128u8).map(note_name).collect();
-    rows.push(format!("NOTE\t{}", notes.join("\t")));
+    let rows: Vec<String> = label_lists()
+        .iter()
+        .map(|(key, labels)| format!("{key}\t{}", labels.join("\t")))
+        .collect();
     (Vec::new(), rows.join("\n"))
 }
 
@@ -350,6 +413,15 @@ mod tests {
         assert_eq!(code("DISPLAY_STYLE", "HANDLE_X"), Style::HandleX as u32);
         assert_eq!(code("POINTER", "RESET"), Pointer::Reset as u32);
         assert_eq!(code("GESTURE", "EDIT"), Gesture::Edit as u32);
+        assert_eq!(code("SC_F", "THRESH"), 15);
+        assert_eq!(code("SC_F", "LISTEN"), 8);
+        use bass_synth_dsp::knob;
+        assert_eq!(code("KNOB_PRESS", "DRAG"), knob::Press::Drag as u32);
+        assert_eq!(code("KNOB_MOVE", "MOVED"), knob::Move::ValueMoved as u32);
+        assert_eq!(code("KNOB_KEY", "STEP"), knob::Key::Step as u32);
+        assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);
+        assert_eq!(code("KNOB_TIME", "HOLD_MS"), 520);
+        assert_eq!(code("READOUT", "LEVEL"), bass_synth_dsp::ui_law::Readout::Level as u32);
     }
 
     #[test]
@@ -382,7 +454,7 @@ mod tests {
     fn labels_table_has_one_row_per_list_and_the_note_names() {
         let (_, text) = labels_table();
         let rows: Vec<Vec<&str>> = text.split('\n').map(|r| r.split('\t').collect()).collect();
-        assert_eq!(rows.len(), LISTS.len() + 1);
+        assert_eq!(rows.len(), LISTS.len() + 3);
         let row = |key: &str| rows.iter().find(|r| r[0] == key).unwrap();
         assert_eq!(
             row("SEQ_RATE")[1..],
@@ -395,6 +467,15 @@ mod tests {
         assert_eq!(notes[1], "C-1");
         assert_eq!(notes[1 + 60], "C4");
         assert_eq!(notes[1 + 127], "G9");
+        assert_eq!(row("EQ_BAND_COLOR")[1..], EQ_BAND_COLORS);
+        let colors = row("MOD_SOURCE_COLOR");
+        assert_eq!(colors.len(), 1 + MOD_SOURCE.len());
+        assert_eq!(colors[1 + 1], "#f2a33a");
+        assert_eq!(colors[1 + 62], "#2ba6e1");
+        let mut keys: Vec<&str> = rows.iter().map(|r| r[0]).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), rows.len(), "one list per key");
     }
 
     #[test]

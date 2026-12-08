@@ -4,7 +4,7 @@
 // what came back in the matching library (device file store) and shows the report.
 
 import { openSheet } from './ui-shell.js';
-import { PARAM_ID, oscParam } from './params.js';
+import { PARAM_ID, oscParam } from './web-audio.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile, storeWriteBytes, storeReadBytes } from './file-store.js';
 import { storeImportedItem } from './ref-preset-import.js';
 import { askPersistence } from './device-store.js';

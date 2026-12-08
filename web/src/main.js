@@ -1,7 +1,7 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './params.js';
+import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './web-audio.js';
 import { WebAudioHost } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';

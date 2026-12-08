@@ -30,7 +30,7 @@ import {
   faderDbPos,
   moduleSourceId,
   MOD_DEST_GROUPS,
-} from './params.js';
+} from './web-audio.js';
 import { openSheet, makeCollapsible, mountCardsWhenPhone, hscrollStrip } from './ui-shell.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { mountCurveEditor } from './ui-curve-edit.js';

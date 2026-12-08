@@ -2,7 +2,8 @@
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, PARAM_META, createKnob, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText } from './params.js';
+import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText } from './web-audio.js';
+import { createKnob } from './ui-knob.js';
 import { SEQ_ID } from './seq-data.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 import { ASSET_TARGET, currentTuning, importAndReport, onAssetChange, pickFiles, useTuning } from './asset-import.js';

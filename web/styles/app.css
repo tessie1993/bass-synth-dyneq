@@ -3493,7 +3493,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
 .hdr-hist-desk { display: inline-flex; align-items: center; gap: 4px; }
 
 .knob-value.is-typable { position: relative; z-index: 1; cursor: text; }
-.knob-value-edit { position: fixed; z-index: 1200; transform: translate(-50%, -50%); box-sizing: border-box; width: auto; min-width: max(64px, var(--edit-w, 0px)); height: 28px; padding: 0 6px; text-align: center; font-family: var(--font-mono); font-size: 13px; }
+.knob-value-edit { position: fixed; z-index: 1200; left: calc(var(--edit-l, 0px) + var(--edit-w, 0px) / 2); top: calc(var(--edit-t, 0px) + var(--edit-h, 0px) / 2); transform: translate(-50%, -50%); box-sizing: border-box; width: auto; min-width: max(64px, var(--edit-w, 0px)); height: 28px; padding: 0 6px; text-align: center; font-family: var(--font-mono); font-size: 13px; }
 /* END HEADER */
 /* BEGIN CLIP ROLL */
 /* stage: toolbar, roll, lanes */

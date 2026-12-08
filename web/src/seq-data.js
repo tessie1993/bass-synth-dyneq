@@ -1,6 +1,6 @@
 // ARP / CLIP parameter ids and option names. Banks, factory patterns, note packing and MIDI files live in the Rust engine.
 
-import { rustIds, rustLabels } from './params.js';
+import { rustIds, rustLabels } from './web-audio.js';
 
 // Named ids (crates/dsp/src/param_ids.rs), filled from the Rust engine tables before any UI mounts
 export const SEQ_ID = rustIds('SEQ_ID');

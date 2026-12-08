@@ -62,7 +62,7 @@ pub extern "C" fn param_parse_text(id: u32, len: usize) -> f32 {
     })
 }
 
-fn typed_text(len: usize) -> String {
+pub(crate) fn typed_text(len: usize) -> String {
     UI_TEXT.with(|b| String::from_utf8_lossy(&b.borrow()[..len.min(UI_TEXT_MAX)]).into_owned())
 }
 
@@ -106,6 +106,28 @@ pub extern "C" fn freq_note_name(hz: f32) -> usize {
         put(&note_name(midi as u8))
     } else {
         put("--")
+    }
+}
+
+/// Name of MIDI note `midi` (rounded, halves up) into the UI text buffer, "--" outside 0..127; returns the byte length.
+#[no_mangle]
+pub extern "C" fn note_name_at(midi: f64) -> usize {
+    let n = bass_synth_dsp::knob::round_half_up(midi);
+    if (0.0..=127.0).contains(&n) {
+        put(&note_name(n as u8))
+    } else {
+        put("--")
+    }
+}
+
+/// Accessible name of a typed-value field for param `id`, "Name (unit)", into the UI text buffer; returns the byte
+/// length, 0 for an unknown id.
+#[no_mangle]
+pub extern "C" fn param_edit_label(id: u32) -> usize {
+    match meta(id) {
+        Some(m) if m.unit.is_empty() => put(&m.name),
+        Some(m) => put(&format!("{} ({})", m.name, m.unit)),
+        None => put(""),
     }
 }
 
@@ -201,6 +223,26 @@ mod tests {
         assert_eq!(text(freq_note_name(0.0)), "--");
         assert_eq!(text(freq_note_name(f32::NAN)), "--");
         assert_eq!(text(freq_note_name(40_000.0)), "--");
+        assert_eq!(text(note_name_at(60.0)), "C4");
+        assert_eq!(text(note_name_at(59.5)), "C4");
+        assert_eq!(text(note_name_at(-0.4)), "C-1");
+        assert_eq!(text(note_name_at(127.4)), "G9");
+        assert_eq!(text(note_name_at(127.5)), "--");
+        assert_eq!(text(note_name_at(-1.0)), "--");
+        assert_eq!(text(note_name_at(f64::NAN)), "--");
+    }
+
+    #[test]
+    fn typed_fields_are_named_with_their_unit() {
+        assert_eq!(text(param_edit_label(403)), "EQ Input Gain (dB)");
+        let m = meta(401).unwrap();
+        let want = if m.unit.is_empty() {
+            m.name.clone()
+        } else {
+            format!("{} ({})", m.name, m.unit)
+        };
+        assert_eq!(text(param_edit_label(401)), want);
+        assert_eq!(param_edit_label(999_999), 0);
     }
 
     #[test]

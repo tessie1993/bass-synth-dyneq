@@ -144,14 +144,25 @@ pub extern "C" fn engine_table_text_len(kind: u32) -> usize {
     table(kind).map_or(0, |t| t.text.len())
 }
 
+/// Frequency at 0..1 on the 20 Hz..20 kHz log scale; NaN reads as 0.
 #[no_mangle]
 pub extern "C" fn engine_norm_to_freq(t: f32) -> f32 {
-    bass_synth_dsp::math::norm_to_freq(t)
+    bass_synth_dsp::math::norm_to_freq(if t.is_nan() { 0.0 } else { t })
 }
 
+/// Position of `hz` on the 20 Hz..20 kHz log scale; NaN reads as 20 Hz.
 #[no_mangle]
 pub extern "C" fn engine_freq_to_norm(hz: f32) -> f32 {
-    bass_synth_dsp::math::freq_to_norm(hz)
+    bass_synth_dsp::math::freq_to_norm(if hz.is_nan() { 20.0 } else { hz })
+}
+
+/// Position in the filter type menu (`FILTER_MENU_ORDER`) of type `id` (rounded, halves up; NaN is type 0); 0, the
+/// first entry, for an unknown type.
+#[no_mangle]
+pub extern "C" fn filter_type_menu_pos(id: f64) -> u32 {
+    let n = bass_synth_dsp::knob::round_half_up(id);
+    let n = if n.is_nan() { 0.0 } else { n };
+    FILTER_MENU_ORDER.iter().position(|&t| t as f64 == n).unwrap_or(0) as u32
 }
 
 pub const FX_CURVE_MAX: usize = 1024;
@@ -295,6 +306,22 @@ mod tests {
     use crate::{engine_create, engine_destroy};
     use bass_synth_dsp::fx::{M_DELAY, M_EQ};
     use bass_synth_dsp::fx_rack::{SLOT_BYPASSED, SLOT_COPY};
+
+    #[test]
+    fn frequency_scale_and_filter_menu_positions() {
+        assert_eq!(engine_norm_to_freq(f32::NAN), 20.0);
+        assert_eq!(engine_freq_to_norm(f32::NAN), 0.0);
+        assert!((engine_norm_to_freq(1.0) - 20_000.0).abs() < 0.1);
+        let first = FILTER_MENU_ORDER[0] as f64;
+        assert_eq!(filter_type_menu_pos(first), 0);
+        let id = FILTER_MENU_ORDER[5] as f64;
+        assert_eq!(filter_type_menu_pos(id), 5);
+        assert_eq!(filter_type_menu_pos(id - 0.5), 5);
+        assert_eq!(filter_type_menu_pos(999.0), 0);
+        let type0 = FILTER_MENU_ORDER.iter().position(|&t| t == 0).unwrap() as u32;
+        assert_eq!(filter_type_menu_pos(f64::NAN), type0);
+        assert_eq!(filter_type_menu_pos(-0.2), type0);
+    }
 
     #[test]
     fn slot_ops_edit_the_list_the_shell_draws() {
