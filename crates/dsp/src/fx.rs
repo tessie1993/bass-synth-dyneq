@@ -1140,6 +1140,8 @@ pub struct FxRack {
     dist_lag: [oversample::Lag; 6],
     /// DC blocker after the asymmetric shapers: last input and output per side.
     dist_dc: [[f32; 2]; 2],
+    /// Last input of each channel's anti-aliased shaper, at four times the rate.
+    dist_adaa: [f64; 2],
     ds_count: f32,
     band_lp: [[f32; 2]; FX_MODULES],
     cho_dl: [DelayLine; 2],
@@ -1255,6 +1257,7 @@ impl FxRack {
             dist_os: [oversample::Oversampler4::NEW; 2],
             dist_lag: [oversample::Lag::NEW; 6],
             dist_dc: [[0.0; 2]; 2],
+            dist_adaa: [0.0; 2],
             ds_count: 0.0,
             band_lp: [[0.0; 2]; FX_MODULES],
             cho_dl: [
@@ -1367,6 +1370,7 @@ impl FxRack {
                 self.dist_os = [oversample::Oversampler4::NEW; 2];
                 self.dist_lag = [oversample::Lag::NEW; 6];
                 self.dist_dc = [[0.0; 2]; 2];
+                self.dist_adaa = [0.0; 2];
             }
             M_HYPER => self.hyp_dl.iter_mut().for_each(DelayLine::clear),
             M_OTT => {
@@ -1865,6 +1869,13 @@ impl FxRack {
                 self.dist_lag[0].tick(apply_distortion(hi_l, kind, drive)),
                 self.dist_lag[1].tick(apply_distortion(hi_r, kind, drive)),
             ],
+            DistType::HardClip | DistType::LinFold | DistType::ZeroSquare => {
+                let [a, b] = &mut self.dist_adaa;
+                [
+                    self.dist_os[0].process(hi_l, |v| adaa_distortion(a, v, kind, drive)),
+                    self.dist_os[1].process(hi_r, |v| adaa_distortion(b, v, kind, drive)),
+                ]
+            }
             _ => [
                 self.dist_os[0].process(hi_l, |v| apply_distortion(v, kind, drive)),
                 self.dist_os[1].process(hi_r, |v| apply_distortion(v, kind, drive)),
@@ -2466,6 +2477,54 @@ impl FxRack {
         let wr = (mid - side) * (1.0 + x[7]).min(1.0);
         (dry_wet(l, wl, x[8]), dry_wet(r, wr, x[8]))
     }
+}
+
+/// Slope at zero and antiderivative of the hard-edged shapers of `apply_distortion`.
+fn shaper_slope_and_integral(x: f64, kind: DistType, drive: f64) -> (f64, f64) {
+    match kind {
+        DistType::HardClip => {
+            let g = 1.0 + drive * 14.0;
+            let a = x.abs();
+            (
+                0.85 * g,
+                0.85 * if a * g <= 1.0 { 0.5 * g * x * x } else { a - 0.5 / g },
+            )
+        }
+        DistType::LinFold => {
+            let s = (1.0 + drive * 8.0) * 0.25;
+            let u = (x * s + 0.25).rem_euclid(1.0);
+            let t = if u <= 0.5 {
+                2.0 * u * u - u
+            } else {
+                3.0 * u - 2.0 * u * u - 1.0
+            };
+            (0.85 * 4.0 * s, 0.85 * t / s)
+        }
+        _ => {
+            let t = 0.35 / (1.0 + drive * 14.0);
+            (0.0, 0.6 * (x.abs() - t).max(0.0))
+        }
+    }
+}
+
+/// `apply_distortion` of HardClip, LinFold or ZeroSquare with first-order antiderivative
+/// anti-aliasing: the mean of the curve between the last input `prev` and `x`. The part above the
+/// slope at zero goes through it, so a signal the curve leaves linear passes without the half-sample
+/// delay; inputs closer than the difference can resolve take the curve at their midpoint.
+#[inline(always)]
+fn adaa_distortion(prev: &mut f64, x: f32, kind: DistType, drive: f32) -> f32 {
+    let (x0, x1, d) = (*prev, x as f64, drive as f64);
+    *prev = x1;
+    let (c, f1) = shaper_slope_and_integral(x1, kind, d);
+    let dx = x1 - x0;
+    let rest = if dx.abs() > 1e-6 {
+        let (_, f0) = shaper_slope_and_integral(x0, kind, d);
+        (f1 - 0.5 * c * x1 * x1 - (f0 - 0.5 * c * x0 * x0)) / dx
+    } else {
+        let m = 0.5 * (x0 + x1);
+        apply_distortion(m as f32, kind, drive) as f64 - c * m
+    };
+    (rest + c * x1) as f32
 }
 
 #[inline(always)]
@@ -3310,6 +3369,18 @@ mod tests {
         assert!(soft < -80.0, "soft clip aliases at {soft:.1} dB");
         let (asym, _) = alias_and_dc_db(dist_rack(DistType::Asym, 0.8));
         assert!(asym < -65.0, "asym aliases at {asym:.1} dB");
+    }
+
+    #[test]
+    fn hard_edged_shapers_are_anti_aliased_inside_the_oversampler() {
+        for (kind, most) in [
+            (DistType::HardClip, -75.0),
+            (DistType::LinFold, -70.0),
+            (DistType::ZeroSquare, -55.0),
+        ] {
+            let (alias, _) = alias_and_dc_db(dist_rack(kind, 0.8));
+            assert!(alias < most, "{kind:?} aliases at {alias:.1} dB");
+        }
     }
 
     #[test]

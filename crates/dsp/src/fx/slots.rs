@@ -515,6 +515,7 @@ impl FxRack {
                 swap(&mut self.dist_os, &mut o.dist_os);
                 swap(&mut self.dist_lag, &mut o.dist_lag);
                 swap(&mut self.dist_dc, &mut o.dist_dc);
+                swap(&mut self.dist_adaa, &mut o.dist_adaa);
                 swap(&mut self.ds_count, &mut o.ds_count);
             }
             M_HYPER => {
