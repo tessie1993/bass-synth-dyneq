@@ -196,8 +196,9 @@ fn swapping_the_impulse_during_sound_crossfades_without_a_click() {
     let ys = render(&[&a, &b], swap_at);
     let steady = second_difference_peak(&ya[swap_at..]).max(second_difference_peak(&yb[swap_at..]));
     let around = second_difference_peak(&ys[swap_at - 100..]);
-    // A linear crossfade of two smooth signals adds at most 4 g' / w of the steady second difference
-    // (g' = 1/2400 per sample, w = 0.029 rad per sample here: 6 %); a step would add the signal itself.
+    // A raised-cosine crossfade of two smooth signals adds at most 4 g' / w of the steady second difference
+    // (g' <= pi/4800 per sample, w = 0.029 rad per sample here: 9 %), and no kink at either end where a
+    // linear fade would add |b - a| / 2400; a step would add the signal itself.
     assert!(
         around <= 1.15 * steady,
         "second difference {around} around the swap, {steady} without one"

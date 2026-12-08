@@ -561,7 +561,7 @@ impl ConvState {
         let out = match (self.next, self.fade) {
             (Some(n), Some(f)) => {
                 let b = self.slot_out(n);
-                let g = f as f32 / self.fade_len as f32;
+                let g = 0.5 - 0.5 * (std::f32::consts::PI * f as f32 / self.fade_len as f32).cos();
                 let o = (a.0 + (b.0 - a.0) * g, a.1 + (b.1 - a.1) * g);
                 if f + 1 >= self.fade_len {
                     self.draining = self

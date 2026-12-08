@@ -350,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 35] = [
+pub const VARIANTS: [&str; 36] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -386,6 +386,7 @@ pub const VARIANTS: [&str; 35] = [
     "clip slots playing together from the rack",
     "arp pattern under automation lanes",
     "trigger notes launch a clip slot and pick an arp slot",
+    "osc multisample",
 ];
 
 /// Rig a parameter belongs to, tried right after the base rig.
@@ -405,6 +406,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
         5400..=5463 => Some(12),
         5026..=5028 | 5300..=5363 => Some(33),
         1516 | 1517 => Some(34),
+        crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END => Some(35),
         _ => None,
     }
 }
@@ -414,7 +416,7 @@ pub fn hold_for(id: u32) -> usize {
     match id {
         3504..=3535 | 1925..=1927 | 1930 => 33_600,
         5100..=5163 | 5200..=5263 | 5300..=5363 => 42_000,
-        _ => 0,
+        _ => ms_hold(id),
     }
 }
 
@@ -763,7 +765,49 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
                 .collect();
             assert!(e.arp_rack_write(4, &vals));
         }
+        35 => multisample_rig(e),
         _ => {}
+    }
+}
+
+/// A DELAY or HOLD from mid travel (1 s) only shows once the note is held past it.
+pub fn ms_hold(id: u32) -> usize {
+    use crate::multisample::{PARAM_BASE, PARAM_END, PARAM_STRIDE};
+    match id {
+        PARAM_BASE..=PARAM_END if matches!((id - PARAM_BASE) % PARAM_STRIDE, 1 | 5) => 72_000,
+        _ => 0,
+    }
+}
+
+/// Every oscillator plays a looping instrument of three zones with different content (low keys a sine,
+/// the rig's keys its octave, high keys its twelfth) under the knob envelope: short attack, decay to 40 %.
+fn multisample_rig(e: &mut BassSynthEngine) {
+    use crate::multisample::{tests::rec, LoopMode, PARAM_BASE, PARAM_STRIDE};
+    const FRAMES: usize = 4800;
+    let zones = [(0, 35), (36, 59), (60, 127)];
+    let mut records = Vec::new();
+    for (i, &(lo, hi)) in zones.iter().enumerate() {
+        let mut r = rec(lo, hi, 1, 127, 57, i as u16);
+        r[12] = LoopMode::Continuous as u8 as f32;
+        r[13] = 0.0;
+        r[14] = FRAMES as f32;
+        records.extend(r);
+    }
+    for o in 0..3usize {
+        e.set_param(101 + 20 * o as u32, crate::osc::OscMode::Multisample as u8 as f32);
+        e.set_param(2206 + 12 * o as u32, 1.0);
+        assert_eq!(e.ms_begin(o, &records, zones.len(), "Rig", 1 + o as u64), zones.len());
+        for h in 0..zones.len() {
+            let pcm: Vec<f32> = (0..FRAMES)
+                .map(|i| (std::f32::consts::TAU * (44 * (h + 1)) as f32 * i as f32 / FRAMES as f32).sin() * 0.5)
+                .collect();
+            assert!(e.ms_sample_begin(o, h, FRAMES, 1, SR, false));
+            e.ms_sample_data(o, h, 0, &pcm);
+        }
+        let b = PARAM_BASE + PARAM_STRIDE * o as u32;
+        for (k, v) in [(0, 1.0), (1, 0.0), (4, 5.0), (5, 0.0), (6, 50.0), (7, 0.4), (8, 200.0)] {
+            e.set_param(b + k, v);
+        }
     }
 }
 
