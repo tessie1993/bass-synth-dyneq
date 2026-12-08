@@ -196,11 +196,12 @@ pub unsafe extern "C" fn engine_fx_rack_op(ptr: *mut WasmHost, op: u32, a: u32, 
 }
 
 /// Names of the `engine_fx_slot_op` ops, in op order.
-pub const FX_SLOT_OPS: [&str; 7] = ["add", "remove", "move", "duplicate", "toBus", "bypass", "edit"];
+pub const FX_SLOT_OPS: [&str; 8] = ["add", "remove", "move", "duplicate", "toBus", "bypass", "edit", "step"];
 
 /// FX slot edit on `bus`: 0 add module `a` at its end (a copy when it is already in the rack), 1 remove slot
 /// `a`, 2 move slot `a` to position `b`, 3 duplicate slot `a`, 4 send slot `a` to bus `b`, 5 toggle the bypass of
-/// slot `a`, 6 let the rack params edit copy slot `a`. Returns 1 when the edit was made.
+/// slot `a`, 6 let the rack params edit copy slot `a`, 7 step slot `a` one place (`b` 1 down). Returns 1 when
+/// the edit was made.
 #[no_mangle]
 pub unsafe extern "C" fn engine_fx_slot_op(ptr: *mut WasmHost, op: u32, bus: u32, a: u32, b: u32) -> u32 {
     let e = &mut (*ptr).engine;
@@ -214,6 +215,7 @@ pub unsafe extern "C" fn engine_fx_slot_op(ptr: *mut WasmHost, op: u32, bus: u32
         4 => e.fx_slot_set_bus(bus, a, b.min(2) as u8),
         5 => e.fx_slot_bypass(bus, a),
         6 => e.fx_slot_focus(bus, a),
+        7 => e.fx_slot_step(bus, a, b != 0),
         _ => false,
     }) as u32
 }
@@ -315,6 +317,12 @@ mod tests {
             assert_eq!(list(h, 0), vec![M_EQ as i32]);
             assert_eq!(engine_fx_slot_can_add(h, M_DELAY as u32), 1);
             assert_eq!(engine_fx_slot_op(h, 9, 0, 0, 0), 0);
+            assert_eq!(engine_fx_slot_op(h, 3, 0, 0, 0), 1);
+            assert_eq!(list(h, 0), vec![M_EQ as i32, M_EQ as i32 + SLOT_COPY]);
+            assert_eq!(engine_fx_slot_op(h, 7, 0, 0, 1), 1);
+            assert_eq!(list(h, 0), vec![M_EQ as i32 + SLOT_COPY, M_EQ as i32]);
+            assert_eq!(engine_fx_slot_op(h, 7, 0, 1, 1), 0, "the last slot stays put");
+            assert_eq!(engine_fx_slot_op(h, 7, 0, 0, 0), 0, "the first slot stays put");
             assert_eq!(FX_SLOT_OPS[6], "edit");
             engine_destroy(h);
         }

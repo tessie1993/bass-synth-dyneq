@@ -277,6 +277,16 @@ impl BassSynthEngine {
         done
     }
 
+    /// Moves slot `index` one place up or down its bus; it stays put at either end.
+    pub fn fx_slot_step(&mut self, bus: u8, index: usize, down: bool) -> bool {
+        let n = self.fx_slots(bus).len();
+        match (down, index) {
+            (true, i) if i < n.saturating_sub(1) => self.fx_slot_move(bus, i, i + 1),
+            (false, i) if i > 0 && i < n => self.fx_slot_move(bus, i, i - 1),
+            _ => false,
+        }
+    }
+
     /// A copy of slot `index` right after it, with its params but not its modulation.
     pub fn fx_slot_duplicate(&mut self, bus: u8, index: usize) -> bool {
         let (p, sr) = (self.fx_params, self.sample_rate);
