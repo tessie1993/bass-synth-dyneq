@@ -1,4 +1,4 @@
-M 71 23 14
+M 72 22 14
 A OSC A · WarpMenu2 — warp mode "kFM_OSC" mapped to the nearest one
 A OSC A · UnisonWTPos — negative value mirrored (our control is one-sided)
 A OSC B · Pitch — pitch beyond ±12 semitones clamped
@@ -14,7 +14,6 @@ A LFO 1 · curveData — segment curvature approximated
 A GLOBAL · PolyCount — polyphony clamped to 1..16
 A FX MAIN · Distortion · Mode — distortion mode "kDiode2" mapped to the nearest one
 A FX MAIN · Distortion · BW — filter bandwidth converted to Q
-A FX MAIN · Reverb · Type — reverb type "kHall" played by our single reverb
 A FX BUS 1 · Delay · Feedback — feedback clamped to 0..0.85
 A FX BUS 1 · Delay · BW — filter width converted
 A FX BUS 1 · Bode · Shift — shift Hz from shift x range
@@ -1080,6 +1079,9 @@ P 3750 0.0
 P 3754 0.0
 P 3758 0.0
 P 2174 2.0
+P 2113 2.0
+P 2114 3.2
+P 2150 0.0
 G 0 0.0,0.0,0.0;0.25,1.0,0.6;0.5,0.6,0.0;1.0,0.0,0.0
 G 1 0.0,1.0,0.0;1.0,0.0,0.0
 W 0

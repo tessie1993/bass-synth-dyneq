@@ -12,7 +12,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::envelope;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
-use bass_synth_dsp::fx::{FX_REV, X2_FX_REV};
+use bass_synth_dsp::fx::{reverb, FX_REV, X2_FX_REV};
 use bass_synth_dsp::matrix::{import_source, MOD_CURVE_POINTS};
 use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
@@ -1346,35 +1346,119 @@ static FX_PHASER: FxSpec = FxSpec {
     ],
     fixed: &[],
 };
+/// `x` on a piecewise linear table, held at its ends.
+fn interp(x: f64, t: &[(f64, f64)]) -> f64 {
+    let Some(i) = t.iter().position(|p| x < p.0) else {
+        return t[t.len() - 1].1;
+    };
+    if i == 0 {
+        return t[0].1;
+    }
+    let (a, b) = (t[i - 1], t[i]);
+    a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
+}
+
+/// Reference reverb decay (RT60 s) by type from SIZE % and the DECAY knob (`kParamDelay`), measured on
+/// renders of crafted presets: plate and vintage follow SIZE alone, hall (and space, not measurable)
+/// a floor by SIZE overtaken by the knob, the nitrous type both.
+fn ref_reverb_rt60(ty: &str, size: f64, delay: f64) -> f64 {
+    const PLATE: [(f64, f64); 7] = [
+        (0.0, 0.2),
+        (10.0, 0.4),
+        (20.0, 0.94),
+        (35.0, 3.05),
+        (50.0, 7.9),
+        (65.0, 11.9),
+        (100.0, 11.9),
+    ];
+    const VINTAGE: [(f64, f64); 5] = [(0.0, 0.5), (20.0, 0.9), (45.0, 1.8), (80.0, 6.3), (100.0, 9.0)];
+    const HALL_FLOOR: [(f64, f64); 4] = [(0.0, 3.0), (50.0, 3.2), (80.0, 5.5), (100.0, 7.0)];
+    const NITROUS: [(f64, [(f64, f64); 3]); 5] = [
+        (0.0, [(0.0, 0.1), (30.0, 1.2), (100.0, 2.5)]),
+        (15.0, [(0.0, 0.23), (30.0, 2.5), (100.0, 5.1)]),
+        (34.0, [(0.0, 1.66), (30.0, 5.7), (100.0, 7.4)]),
+        (65.0, [(0.0, 5.0), (30.0, 8.4), (100.0, 12.1)]),
+        (100.0, [(0.0, 7.0), (30.0, 11.0), (100.0, 15.0)]),
+    ];
+    match ty {
+        "kPlate" => interp(size, &PLATE),
+        "kVintage" => interp(size, &VINTAGE),
+        "kAbyss" => {
+            let rows = NITROUS.map(|(s, row)| (s, interp(delay, &row)));
+            interp(size, &rows)
+        }
+        _ => jmax(interp(size, &HALL_FLOOR), 3.0 * fm::exp((delay - 30.0) / 35.0)),
+    }
+}
+
+/// Default of the reverb DECAY knob (the value files store when it was touched and left).
+const REF_REVERB_DECAY_KNOB: f64 = 30.625;
+
+fn reverb_type(v: &Value, _: &Map) -> Res {
+    match v.as_str() {
+        Some("kPlate") => Res::V(1.0),
+        Some("kHall") => Res::V(2.0),
+        Some("kVintage") => approx(
+            2.0,
+            "vintage reverb played by our hall, with the vintage's measured decay",
+        ),
+        Some("kAbyss") => approx(
+            2.0,
+            "nitrous reverb played by our hall, with the nitrous' measured decay",
+        ),
+        Some("kSpace") => approx(2.0, "space reverb played by our hall, with the hall's decay law"),
+        _ => Res::A(2.0, format!("reverb type \"{}\" played by our hall", v.js_string())),
+    }
+}
+
+fn reverb_decay(_: &Value, pp: &Map) -> Res {
+    let ty = pp.get("kParamType").and_then(Value::as_str).unwrap_or("kPlate");
+    let rt60 = ref_reverb_rt60(
+        ty,
+        pp.num_or("kParamSize", 50.0),
+        pp.num_or("kParamDelay", REF_REVERB_DECAY_KNOB),
+    );
+    ct(rt60, reverb::DECAY_MIN_S as f64, reverb::DECAY_MAX_S as f64, "decay s")
+}
+
+/// LO CUT / HI CUT %: 0 leaves the tail alone, as our cuts at 0 do.
+fn reverb_cut(v: &Value, _: &Map) -> Res {
+    let x = jclamp(v.num() / 100.0, 0.0, 1.0);
+    if x == 0.0 {
+        Res::V(0.0)
+    } else {
+        approx(x, "cut knob to Hz law not published")
+    }
+}
+
 static FX_REVERB: FxSpec = FxSpec {
     m: 7,
     on: 1455,
     keys: &[
-        k_none(
-            "kParamType",
-            |v, _| match v.as_str() {
-                Some("kPlate") => Res::V(0.0),
-                _ => Res::A(
-                    0.0,
-                    format!("reverb type \"{}\" played by our single reverb", v.js_string()),
-                ),
-            },
-            Def::S("kPlate"),
-        ),
+        k("kParamType", |_| 2113, reverb_type, Def::S("kPlate")),
+        k("kParamDelay", |_| 2114, reverb_decay, Def::N(REF_REVERB_DECAY_KNOB)),
         k("kParamSize", |_| 1456, pct, Def::N(50.0)),
         k("kParamWidth", |_| 1458, pct, Def::N(100.0)),
         k("kParamWet", |_| 1459, pct, Def::N(25.0)),
+        k("kParamFreq", |_| 2110, reverb_cut, Def::N(0.0)),
+        k("kParamFreqB", |_| 2111, reverb_cut, Def::N(0.0)),
         k(
-            "kParamFreq",
-            |_| 2110,
-            |v, _| approx(jmin(1.0, v.num() / 100.0), "low cut scale assumed"),
-            Def::N(0.0),
+            "kParamFreqC",
+            |_| 1457,
+            |v, _| approx(jclamp(v.num() / 100.0, 0.0, 1.0), "damping law not published"),
+            Def::No,
         ),
         k(
-            "kParamFreqB",
-            |_| 2111,
-            |v, _| approx(jmin(1.0, 1.0 - v.num() / 100.0), "high cut scale assumed"),
-            Def::N(100.0),
+            "kParamPreDelayBeatSync",
+            |_| 2150,
+            |v, _| {
+                if v.num() >= 0.5 {
+                    approx(1.0, "synced pre-delay: its note value is not decoded, 1/8 plays")
+                } else {
+                    Res::V(0.0)
+                }
+            },
+            Def::N(0.0),
         ),
         k(
             "kParamPreDelay",

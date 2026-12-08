@@ -926,3 +926,62 @@ fn new_format_import_marks_mixes_and_divisions_as_current() {
     let rev = 2000 + bass_synth_dsp::fx::X2_FX_REV as u32;
     assert_eq!(m.get(rev), Some(bass_synth_dsp::fx::FX_REV as f64));
 }
+
+fn fx_preset(module: &str, pp: &[(&str, Value)]) -> Mapped {
+    let mut params = value::Map::new();
+    for (k, v) in pp {
+        params = params.with(k, v.clone());
+    }
+    let fx = value::Map::new().with(
+        module,
+        Value::Map(value::Map::new().with("plainParams", Value::Map(params))),
+    );
+    let data = value::Map::new().with(
+        "FXRack0",
+        Value::Map(value::Map::new().with("FX", Value::Arr(vec![Value::Map(fx)]))),
+    );
+    map::map_preset(&data)
+}
+
+// Reverb types land on our plate and hall; the DECAY knob (`kParamDelay`, default 30.625) and SIZE give
+// the measured decay: plate at size 50 rings 7.9 s, hall at size 50 with the knob at 60 rings
+// 3 e^(30/35) = 7.07 s, vintage at size 45 rings 1.8 s whatever the knob says.
+#[test]
+fn reverb_type_and_decay_follow_the_measured_laws() {
+    let rev = |pp: &[(&str, Value)]| fx_preset("FXReverb", pp);
+    let plate = rev(&[]);
+    assert_eq!(plate.get(2113), Some(1.0));
+    assert!(near(plate.get(2114).unwrap(), 7.9, 1e-9));
+    let hall = rev(&[("kParamType", Value::str_v("kHall")), ("kParamDelay", Value::Num(60.0))]);
+    assert_eq!(hall.get(2113), Some(2.0));
+    assert!(near(hall.get(2114).unwrap(), 3.0 * (30.0f64 / 35.0).exp(), 1e-9));
+    assert!(hall.report.approximated.is_empty() && hall.report.unsupported.is_empty());
+    let vintage = rev(&[
+        ("kParamType", Value::str_v("kVintage")),
+        ("kParamSize", Value::Num(45.0)),
+        ("kParamDelay", Value::Num(30.625)),
+    ]);
+    assert_eq!(vintage.get(2113), Some(2.0));
+    assert!(near(vintage.get(2114).unwrap(), 1.8, 1e-9));
+    assert!(
+        vintage.report.unsupported.is_empty(),
+        "{:?}",
+        vintage.report.unsupported
+    );
+    assert_eq!(vintage.report.approximated.len(), 1);
+    assert!(vintage.report.approximated[0].note.contains("vintage"));
+}
+
+// LO CUT / HI CUT: 0 % leaves the tail alone (our cut off), 37 % is 0.37 of our cut.
+#[test]
+fn reverb_cuts_read_zero_as_off() {
+    let m = fx_preset("FXReverb", &[("kParamFreqB", Value::Num(0.0))]);
+    assert_eq!(m.get(2111), Some(0.0));
+    assert!(m.report.approximated.is_empty());
+    let m = fx_preset(
+        "FXReverb",
+        &[("kParamFreqB", Value::Num(37.0)), ("kParamFreq", Value::Num(10.0))],
+    );
+    assert_eq!(m.get(2111), Some(0.37));
+    assert_eq!(m.get(2110), Some(0.1));
+}
