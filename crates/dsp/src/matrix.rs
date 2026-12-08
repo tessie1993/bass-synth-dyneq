@@ -1218,3 +1218,14 @@ impl BassSynthEngine {
         }
     }
 }
+
+impl BassSynthEngine {
+    /// Depth a source dropped on `dest` starts at; the depth handle resets to it.
+    pub fn mod_drop_depth(&self, dest: u32) -> f32 {
+        if self.limit_drop_depth {
+            self.drop_depth(dest, dest_centred(dest))
+        } else {
+            DEFAULT_DEPTH
+        }
+    }
+}
