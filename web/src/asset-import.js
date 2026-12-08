@@ -4,7 +4,7 @@
 // what came back in the matching library (device file store) and shows the report.
 
 import { openSheet } from './ui-shell.js';
-import { PARAM_ID } from './params.js';
+import { PARAM_ID, oscParam } from './params.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile, storeWriteBytes, storeReadBytes } from './file-store.js';
 import { storeImportedItem } from './ref-preset-import.js';
 
@@ -105,8 +105,7 @@ export async function removeUserItem(kind, id) {
   const list = all.filter((e) => e.id !== id);
   await storeRemoveFile(`${lib.dir}${id}`).catch(() => {});
   if (kind === 'instrument' && gone) {
-    await storeRemoveFile(`${lib.dir}${id}.zones`).catch(() => {});
-    for (let k = 0; k < (gone.samples || []).length; k++) await storeRemoveFile(`${lib.dir}${id}.${k}`).catch(() => {});
+    for (let k = 0; k < (gone.files || 0); k++) await storeRemoveFile(`${lib.dir}${id}.${k}`).catch(() => {});
   }
   await _aiSaveList(kind, list);
 }
@@ -149,7 +148,7 @@ export async function selectNoise(engine, id) {
   const r = await readUserPcm('noise', id);
   if (!r || !r.chans.length || !engine.loadNoiseSample(r.chans, r.rate)) return false;
   const entry = (await userLibrary('noise')).find((e) => e.id === id);
-  if (entry) engine.nameAsset('noise', entry.name);
+  if (entry) engine.nameAsset(1, 0, entry.name);
   try {
     globalThis.localStorage.setItem(_AI_NOISE_KEY, String(id));
   } catch (_) { /* the noise still plays */ }
@@ -179,7 +178,7 @@ export function currentTuning() {
 // rec: { name, offsets } or null for equal temperament.
 export function useTuning(engine, rec) {
   engine.setTuning(rec ? rec.offsets : null);
-  if (rec) engine.nameAsset('tun', rec.name || 'Tuning');
+  if (rec) engine.nameAsset(0, 0, rec.name || 'Tuning');
   try {
     if (rec) globalThis.localStorage.setItem(_AI_TUNING_KEY, JSON.stringify({ name: rec.name, offsets: Array.from(rec.offsets) }));
     else globalThis.localStorage.removeItem(_AI_TUNING_KEY);
@@ -187,163 +186,116 @@ export function useTuning(engine, rec) {
   _aiNotify('tuning');
 }
 
-// --- Multisample instruments: stored per device, loaded into an oscillator a chunk at a time ---
-const _AI_CHUNK = 32768;
+// --- Multisample instruments: the importer hands over their files (a head, one file per sample) as
+// bytes to keep; loading sends them through the transfer plan the Rust side makes, one message at a
+// time, and the UI layer only carries the bytes ---
 let _aiInst = null;
-const _aiLoading = new Map();
 
-// The imported instruments as a "User imports" pack: [{ id, name, category, zones, samples, ... }].
+// The imported instruments as a "User imports" pack: [{ id, name, category, zones, ... }].
 export async function userInstrumentPack() {
-  const items = (await userLibrary('instrument')).filter((e) => e.complete);
+  const items = await userLibrary('instrument');
   return { id: 980, slug: 'user-instruments', kind: 'instrument', name: 'User imports', user: true, licence: 'your own files', source: 'imported', items };
 }
 
-async function _aiInstrumentHead(info, zones) {
+async function _aiInstrumentHead(synth, info, bytes) {
   const lib = _AI_LIBS.instrument;
-  const list = (await userLibrary('instrument')).slice();
-  const same = list.find((e) => e.hash === info.hash && e.complete);
-  const result = { ...info, stored: { kind: 'instrument', id: same ? same.id : 0 } };
+  const list = await userLibrary('instrument');
+  const result = { ...info, stored: { kind: 'instrument', id: 0 } };
+  const same = synth.assetsLookup(list, info.hash, '');
   if (same) {
     _aiInst = null;
+    result.stored.id = same;
     result.notes = [...(info.notes || []), 'already imported on this device: the stored copy is used'];
     return result;
   }
   const id = list.reduce((m, e) => Math.max(m, e.id), lib.base) + 1;
-  await storeWritePcm(`${lib.dir}${id}.zones`, [zones], 0);
-  const entry = { id, name: info.name, category: info.category, hash: info.hash, zones: info.zones, bytes: info.bytes, seconds: info.seconds, samples: [], complete: false };
-  list.push(entry);
-  await _aiSaveList('instrument', list);
+  await storeWriteBytes(`${lib.dir}${id}`, bytes);
   result.stored.id = id;
-  _aiInst = { info, entry, metas: [], result };
-  if (!info.samples) await _aiInstrumentDone();
+  _aiInst = { info, id, result };
+  if (info.complete) await _aiInstrumentDone();
   return result;
 }
 
 async function _aiInstrumentDone() {
-  const run = _aiInst;
+  const { info, id } = _aiInst;
   _aiInst = null;
-  const list = (await userLibrary('instrument')).map((e) => (e.id === run.entry.id ? { ...run.entry, samples: run.metas, complete: true } : e));
+  const list = (await userLibrary('instrument')).slice();
+  list.push({ id, name: info.name, category: info.category, hash: info.hash, zones: info.zones, files: info.files, bytes: info.bytes, seconds: info.seconds });
   await _aiSaveList('instrument', list);
 }
 
-// One sample of the instrument being stored: 16-bit where the source was, else float.
-async function _aiInstrumentSample(info, pcm) {
+// One sample file of the instrument being kept, stored as the importer made it.
+async function _aiInstrumentSample(info, bytes) {
   const run = _aiInst;
   if (!run || info.instrument !== run.info.hash) return;
-  const meta = { rate: info.rate, channels: info.channels, frames: info.frames, int16: !!info.int16 };
-  if (info.error || !pcm) {
-    meta.frames = 0;
-    run.result.dropped = [...(run.result.dropped || []), `${info.path}: ${info.error || 'not read'}`];
-  } else {
-    const data = meta.int16 ? Int16Array.from(pcm, (v) => Math.max(-32768, Math.min(32767, Math.round(v * 32768)))) : pcm;
-    await storeWriteBytes(`${_AI_LIBS.instrument.dir}${run.entry.id}.${info.index}`, data);
-  }
-  run.metas[info.index] = meta;
-  if (info.index + 1 >= info.of) await _aiInstrumentDone();
+  if (info.error) run.result.dropped = [...(run.result.dropped || []), `${info.path}: ${info.error}`];
+  await storeWriteBytes(`${_AI_LIBS.instrument.dir}${run.id}.${info.index}`, bytes || new Uint8Array(0));
+  if (info.last) await _aiInstrumentDone();
 }
 
-// Loading progress of the instrument of oscillator `osc` (0..1), or null when none is loading.
-export function instrumentProgress(osc) {
-  return _aiLoading.has(osc) ? _aiLoading.get(osc) : null;
-}
-
-// Loads a stored instrument into oscillator `osc` and switches it to Multisample: the zone table at
-// once, then each sample in chunks, one message each, so the audio thread never copies much at a
-// time; zones play as their samples complete. Resolves with what was left out.
-export async function useInstrument(engine, osc, id) {
-  const lib = _AI_LIBS.instrument;
-  const entry = (await userLibrary('instrument')).find((e) => e.id === id && e.complete);
-  if (!entry) return false;
-  const z = await storeReadPcm(`${lib.dir}${id}.zones`);
-  if (!z || !z.chans.length) return false;
-  const left = [];
-  _aiLoading.set(osc, 0);
-  _aiNotify('instrument-progress');
+// Loads a stored instrument into oscillator `osc` and switches it to Multisample. The Rust side plans
+// the messages, asks for each sample file and checks each message on arrival; the instrument plays once
+// the last one is in, and a refusal leaves what played before. Resolves true when it arrived.
+export async function useInstrument(synth, osc, id) {
+  const dir = _AI_LIBS.instrument.dir;
+  const head = await storeReadBytes(`${dir}${id}`);
+  if (!head) return false;
+  let installed = false;
   try {
-    await engine.msBegin(osc, z.chans[0], entry.samples.length, entry.hash, entry.name);
-    engine.setParam(PARAM_ID.OSC_A_MODE + 20 * osc, 4, false);
-    const total = entry.samples.reduce((a, m) => a + (m.frames || 0) * (m.channels || 1), 0) || 1;
-    let done = 0;
-    for (let k = 0; k < entry.samples.length; k++) {
-      const m = entry.samples[k];
-      if (!m || !m.frames) continue;
-      const buf = await storeReadBytes(`${lib.dir}${id}.${k}`);
-      if (!buf || !(await engine.msSampleBegin(osc, k, m.frames, m.channels, m.rate, m.int16))) {
-        left.push(k);
-        done += m.frames * m.channels;
+    synth.xferOpen(osc, new Uint8Array(head));
+    synth.setParam(oscParam(osc, 1), 4, false);
+    _aiNotify('instrument-progress');
+    for (let step = synth.xferNext(); step.kind !== 'done'; step = synth.xferNext()) {
+      if (step.kind === 'need') {
+        const file = await storeReadBytes(`${dir}${id}.${step.index}`);
+        synth.xferFeed(file ? new Uint8Array(file) : null);
         continue;
       }
-      const src = m.int16 ? new Int16Array(buf) : new Float32Array(buf);
-      const step = _AI_CHUNK - (_AI_CHUNK % m.channels);
-      for (let at = 0; at < src.length; at += step) {
-        const part = src.subarray(at, at + step);
-        await engine.msSampleData(osc, k, at / m.channels, m.int16 ? Float32Array.from(part, (v) => v / 32768) : part);
-        done += part.length;
-        _aiLoading.set(osc, done / total);
-        _aiNotify('instrument-progress');
-      }
+      const ack = await synth.xferApply(step.bytes);
+      if (ack.code < 0) throw new Error(ack.reason);
+      installed = ack.code === 1;
+      _aiNotify('instrument-progress');
     }
   } finally {
-    _aiLoading.delete(osc);
-    _aiNotify('instrument-progress');
+    _aiNotify('instrument');
   }
-  return { left };
+  return installed;
 }
 
-// Resolvers other modules register for asset kinds they own (e.g. 'impulse'): fn(engine, entry) -> bool.
+// Resolvers other modules register for asset kinds they own (e.g. 'impulse'): fn(synth, entry) -> bool.
 const _aiResolvers = {};
 export function registerAssetResolver(kind, fn) {
   _aiResolvers[kind] = fn;
 }
 
-const _AI_FALLBACK = {
-  instrument: 'the built-in multisample banks play instead',
-  noise: 'the NOISE Sample type is silent',
-  wavetable: 'a saw table plays instead',
-  tuning: 'equal temperament',
-  impulse: 'the module passes the signal dry',
-};
-
-async function _aiFind(kind, ref) {
-  const list = await userLibrary(kind);
-  return list.find((e) => e.hash === ref.hash && e.complete !== false) || list.find((e) => !e.hash && e.name === ref.name) || null;
-}
-
-// After a patch loads: every asset it names by hash that the engine does not hold is looked up in the
-// device store and loaded; what is not there stays missing and is listed by name. Resolves with those.
-export async function resolvePatchAssets(engine) {
-  const missing = (await engine.assetReport()).filter((r) => r.state === 'missing');
-  const still = [];
-  for (const r of missing) {
+// After a patch loads: the Rust side says which stored item answers each asset the patch names but the
+// audio side does not hold; the UI layer loads those and lists the rest by name with what plays instead.
+export async function resolvePatchAssets(synth) {
+  const libraries = { noise: await userLibrary('noise'), wavetable: await userLibrary('wavetable'), instrument: await userLibrary('instrument') };
+  const plan = await synth.assetsResolvePlan(libraries);
+  const still = plan.missing.slice();
+  for (const a of plan.load) {
     let ok = false;
     try {
-      if (r.kind === 'instrument') {
-        const e = await _aiFind('instrument', r);
-        if (e) ok = !!(await useInstrument(engine, Number(r.slot.slice(2)), e.id));
-      } else if (r.kind === 'noise') {
-        const e = await _aiFind('noise', r);
-        if (e) ok = await selectNoise(engine, e.id);
-      } else if (r.kind === 'wavetable') {
-        const s = Number(r.slot.slice(2));
-        const e = await _aiFind('wavetable', r);
-        if (e && s === 0) {
-          const p = await readUserPcm('wavetable', e.id);
-          if (p && p.chans.length) {
-            engine.setUserWavetable(p.chans[0]);
-            ok = true;
-          }
-        } else if (e && _aiHandlers.wavetable) {
-          await _aiHandlers.wavetable(s - 1, { id: e.id, name: e.name, category: e.category, frames: 16, frameLength: 1024 });
+      if (a.action === 'instrument') ok = await useInstrument(synth, a.osc, a.id);
+      else if (a.action === 'noise') ok = await selectNoise(synth, a.id);
+      else if (a.action === 'user-table') {
+        const p = await readUserPcm('wavetable', a.id);
+        if (p && p.chans.length) {
+          synth.setUserWavetable(p.chans[0]);
+          synth.nameAsset(3, 0, a.name);
           ok = true;
         }
-      } else if (_aiResolvers[r.kind]) {
-        ok = !!(await _aiResolvers[r.kind](engine, r));
+      } else if (a.action === 'osc-table' && _aiHandlers.wavetable) {
+        await _aiHandlers.wavetable(a.osc, { id: a.id, name: a.name, frames: 16, frameLength: 1024 });
+        ok = true;
+      } else if (a.action === 'resolver' && _aiResolvers[a.kind]) {
+        ok = !!(await _aiResolvers[a.kind](synth, a));
       }
     } catch (_) {
       ok = false;
     }
-    if (ok) engine.nameAsset(r.slot, r.name);
-    else still.push(r);
+    if (!ok) still.push(a);
   }
   if (still.length) {
     const box = document.createElement('div');
@@ -355,7 +307,7 @@ export async function resolvePatchAssets(engine) {
     for (const r of still) {
       const line = document.createElement('div');
       line.className = 'rpi-stat is-error';
-      line.textContent = `${r.name} (${r.kind}): missing, ${_AI_FALLBACK[r.kind] || 'nothing plays in its place'}`;
+      line.textContent = `${r.name} (${r.kind}): missing, ${r.fallback}`;
       box.appendChild(line);
     }
     openSheet({ title: 'MISSING ASSETS', content: box });
@@ -455,16 +407,15 @@ export function droppedFiles(dt) {
 
 // --- Running an import ---
 const _aiItem = (f) => (f && f.file ? f : { file: f, path: (f && (f.webkitRelativePath || f.name)) || '' });
-const _aiIsText = (it) => /\.txt$/i.test(it.path);
 
 async function _aiStore(engine, item) {
   const { info, bufs } = item;
   try {
     switch (info.kind) {
       case 'instrument':
-        return await _aiInstrumentHead(info, bufs[0]);
+        return await _aiInstrumentHead(engine, info, item.bytes);
       case 'instrument-sample':
-        await _aiInstrumentSample(info, bufs[0]);
+        await _aiInstrumentSample(info, item.bytes);
         return null;
       case 'wavetable': {
         const id = await _aiAdd('wavetable', { name: info.name, category: info.category, frames: info.frames, mode: info.mode, hash: info.hash }, [bufs[0]], 44100);
@@ -500,19 +451,16 @@ async function _aiStore(engine, item) {
 
 // files: File objects or { file, path }. opts: { target, osc, mode, split } (ASSET_TARGET, WT_IMPORT_MODES).
 export async function runAssetImport(engine, files, opts = {}, onProgress = () => {}) {
-  const list = Array.from(files || []).map(_aiItem).filter((it) => it.file);
-  // Cycle-length text files first, so the audio after them finds them
-  list.sort((a, b) => Number(_aiIsText(b)) - Number(_aiIsText(a)));
-  // Single-cycle files make one table together, and an SFZ file needs the audio it names: queue them
-  // all before reading
-  const together = Number(opts.mode) === 9 || list.some((it) => /\.sfzh?$/i.test(it.path));
+  const picked = Array.from(files || []).map(_aiItem).filter((it) => it.file);
   engine.assetsBegin(opts);
+  // The Rust side orders the reads and holds results until every file is in when it needs them all
+  const list = engine.assetsReadOrder(picked.map((it) => it.path)).map((i) => picked[i]);
   const results = [];
   const drain = async () => {
     for (let item = engine.assetsNext(); item; item = engine.assetsNext()) {
       const r = await _aiStore(engine, item);
       if (r) results.push(r);
-      onProgress(_aiInst ? `Storing ${_aiInst.info.name}: sample ${_aiInst.metas.length} of ${_aiInst.info.samples}` : `Imported ${results.length}`, results);
+      onProgress(`Imported ${results.length}`, results);
       await new Promise((r) => setTimeout(r, 0));
     }
   };
@@ -526,8 +474,9 @@ export async function runAssetImport(engine, files, opts = {}, onProgress = () =
       results.push({ kind: 'error', name: file.name, path, error: _aiMsg(err) });
       continue;
     }
-    if (!together) await drain();
+    await drain();
   }
+  engine.assetsInputDone();
   await drain();
   const summary = engine.assetsFinish();
   return { results, lines: summary.lines || [] };
@@ -693,7 +642,7 @@ export function mountAssetImport({ engine }) {
   const tuning = currentTuning();
   if (tuning) {
     engine.setTuning(tuning.offsets);
-    engine.nameAsset('tun', tuning.name || 'Tuning');
+    engine.nameAsset(0, 0, tuning.name || 'Tuning');
   }
   engine.on('patch-assets', () => {
     resolvePatchAssets(engine).catch(() => {});

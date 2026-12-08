@@ -211,7 +211,7 @@ export function createContentLibrary(engine, baseHref) {
       if (table) {
         engine.setContentWavetable(o, table);
         // the name a patch shows when this table is missing on another device
-        engine.nameAsset(`wt${o + 1}`, item.name);
+        engine.nameAsset(2, o, item.name);
       } else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
       slot.state = 'ok';
       if (opts && opts.audition) audition(pack.kind, item, audio, table).catch(() => {});

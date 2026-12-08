@@ -1330,9 +1330,9 @@ export function mountSynthUi(container, engine) {
     wtBadge.className = 's2-wt-badge';
     wtWrap.appendChild(wtBadge);
     card.appendChild(wtWrap);
-    // Multisample: the zone map (last note's zone lit), a tap shows that zone's waveform
+    // Multisample: the display the Rust side lays out; a tap switches between zone map and waveform
     const isMs = () => Math.round(engine.getParam(pMode)) === MULTISAMPLE_MODE;
-    const msView = createInstrumentView(engine, o, () => drawOscDisplay(), () => isMs() && card.isConnected);
+    const msView = createInstrumentView(engine, o, wtCanvas.width, wtCanvas.height, () => drawOscDisplay(), () => isMs() && card.isConnected);
     wtCanvas.addEventListener('click', () => {
       if (isMs()) msView.toggleWave();
     });
@@ -1376,7 +1376,7 @@ export function mountSynthUi(container, engine) {
         return;
       }
       if (mode === MULTISAMPLE_MODE) {
-        msView.draw(ctx, w, h);
+        msView.draw(ctx);
         return;
       }
 
