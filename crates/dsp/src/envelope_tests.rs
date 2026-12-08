@@ -252,7 +252,7 @@ fn matrix_time_modulation_moves_the_knob() {
         attack_ms: 1000.0,
         ..EnvParams::default()
     };
-    let m = p.with_mod(&[0.25, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0]);
+    let m = p.with_mod(&[0.25, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     assert!(near(m.attack_ms, 7593.75, 0.5));
     assert_eq!(m.decay_ms, 0.0);
 }
