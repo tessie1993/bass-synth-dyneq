@@ -1,114 +1,63 @@
-//! Multisample instruments and patch assets. An instrument goes in a piece at a time between audio
-//! blocks: `engine_ms_begin` with its zone table, then for each sample `engine_ms_sample_begin` and
-//! chunks of interleaved frames through the ext PCM buffer (`engine_ms_sample_data`), so no call
-//! copies more than one chunk. Assets report what a loaded patch names and which of them are missing.
+//! Multisample instruments and patch assets on the audio side. An instrument arrives as transfer
+//! messages (`bass_synth_dsp::transfer`, made by the page's `assets_xfer_*`): the UI layer puts each
+//! message's bytes in the file buffer and calls `engine_xfer_apply`, which validates and applies it
+//! and answers. The oscillator display and its label come from here as rectangles and text.
 //!
 //! Safety: `ptr` must be a pointer returned by `engine_create` and not yet destroyed.
 
 use crate::WasmHost;
-use bass_synth_dsp::multisample::{ZONE_FLOATS, ZONE_VIEW_FLOATS};
+use bass_synth_dsp::multisample::VIEW_FLOATS;
 
 fn text_arg(host: &WasmHost, len: usize) -> String {
     String::from_utf8_lossy(&host.text[..len.min(host.text.len())]).into_owned()
 }
 
-/// Starts instrument `slot` (OSC A..C) from `zone_floats` floats of zone records in the ext PCM buffer,
-/// `samples` samples to come, its content hash (high and low 32 bits) and its name (the first
-/// `name_len` bytes of the text buffer). Returns the zones kept.
+/// Applies the transfer message in the first `len` bytes of the file buffer: 1 it completed an
+/// instrument (now playing), 0 accepted, -1 refused (`engine_xfer_reason` says why; what plays is
+/// untouched).
 #[no_mangle]
-pub unsafe extern "C" fn engine_ms_begin(
-    ptr: *mut WasmHost,
-    slot: u32,
-    zone_floats: usize,
-    samples: u32,
-    hash_hi: u32,
-    hash_lo: u32,
-    name_len: usize,
-) -> u32 {
-    let host = &mut *ptr;
-    let name = text_arg(host, name_len);
-    let n = zone_floats.min(host.ext_pcm.len()) / ZONE_FLOATS * ZONE_FLOATS;
-    let hash = (hash_hi as u64) << 32 | hash_lo as u64;
-    let records = host.ext_pcm[..n].to_vec();
-    host.engine
-        .ms_begin(slot as usize, &records, samples as usize, &name, hash) as u32
-}
-
-/// Makes room for sample `index`; 0 when the instrument's memory cap would be passed (it stays silent).
-#[no_mangle]
-pub unsafe extern "C" fn engine_ms_sample_begin(
-    ptr: *mut WasmHost,
-    slot: u32,
-    index: u32,
-    frames: usize,
-    channels: u32,
-    rate: f32,
-    int16: u32,
-) -> u32 {
-    let host = &mut *ptr;
-    host.engine.ms_sample_begin(
-        slot as usize,
-        index as usize,
-        frames,
-        channels as usize,
-        rate,
-        int16 != 0,
-    ) as u32
-}
-
-/// Copies `len` interleaved floats from the ext PCM buffer into sample `index` from frame `at`;
-/// returns the frames the sample now holds.
-#[no_mangle]
-pub unsafe extern "C" fn engine_ms_sample_data(
-    ptr: *mut WasmHost,
-    slot: u32,
-    index: u32,
-    at: usize,
-    len: usize,
-) -> usize {
+pub unsafe extern "C" fn engine_xfer_apply(ptr: *mut WasmHost, len: usize) -> i32 {
     let h = &mut *ptr;
-    let n = len.min(h.ext_pcm.len());
-    let data = &h.ext_pcm[..n];
-    h.engine
-        .sample_lib
-        .multi
-        .sample_data(slot as usize, index as usize, at, data)
-}
-
-/// Fraction of the instrument's audio that has arrived (1 when there is none to wait for).
-#[no_mangle]
-pub unsafe extern "C" fn engine_ms_progress(ptr: *const WasmHost, slot: u32) -> f32 {
-    let h = &*ptr;
-    let (have, want) = h.engine.ms_progress(slot as usize);
-    if want == 0 {
-        1.0
-    } else {
-        have as f32 / want as f32
+    let n = len.min(h.patch_file.len());
+    match h.engine.ms_apply(&h.patch_file[..n]) {
+        Ok(true) => 1,
+        Ok(false) => 0,
+        Err(_) => -1,
     }
 }
 
-/// The zone the newest note picked on oscillator `slot`, -1 for none.
+/// Writes why the last transfer message was refused into the text buffer; returns its length.
 #[no_mangle]
-pub unsafe extern "C" fn engine_ms_last_zone(ptr: *const WasmHost, slot: u32) -> i32 {
+pub unsafe extern "C" fn engine_xfer_reason(ptr: *mut WasmHost) -> usize {
+    let h = &mut *ptr;
+    let reason = h.engine.sample_lib.multi.refusal();
+    crate::write_text(h, reason)
+}
+
+/// The Multisample display of oscillator `slot` for a `w` x `h` pixel canvas: rectangles of 5 floats
+/// (x, y, width, height, style) in the ext PCM buffer; `wave` 1 shows the newest note's zone waveform.
+/// Returns the rectangle count.
+#[no_mangle]
+pub unsafe extern "C" fn engine_ms_view(ptr: *mut WasmHost, slot: u32, w: f32, h_px: f32, wave: u32) -> usize {
+    let h = &mut *ptr;
+    let n = h.ext_pcm.len() / VIEW_FLOATS * VIEW_FLOATS;
+    h.engine.ms_view(slot as usize, w, h_px, wave != 0, &mut h.ext_pcm[..n])
+}
+
+/// Writes the source label of oscillator `slot` in Multisample mode into the text buffer; returns its
+/// length.
+#[no_mangle]
+pub unsafe extern "C" fn engine_ms_label(ptr: *mut WasmHost, slot: u32) -> usize {
+    let h = &mut *ptr;
+    let (text, _) = h.engine.ms_label(slot as usize);
+    crate::write_text(h, &text)
+}
+
+/// 1 when the label of oscillator `slot` names a missing instrument.
+#[no_mangle]
+pub unsafe extern "C" fn engine_ms_label_missing(ptr: *mut WasmHost, slot: u32) -> u32 {
     let h = &*ptr;
-    h.engine.ms_last_zone(slot as usize)
-}
-
-/// Writes the zone map (5 floats per zone: lokey, hikey, lovel, hivel, loaded) into the ext PCM
-/// buffer; returns the zone count.
-#[no_mangle]
-pub unsafe extern "C" fn engine_ms_zone_view(ptr: *mut WasmHost, slot: u32) -> usize {
-    let h = &mut *ptr;
-    let n = h.ext_pcm.len() / ZONE_VIEW_FLOATS * ZONE_VIEW_FLOATS;
-    h.engine.ms_zone_view(slot as usize, &mut h.ext_pcm[..n])
-}
-
-/// Writes `cols` min / max pairs of zone `zone` into the ext PCM buffer; 1 when the zone has audio.
-#[no_mangle]
-pub unsafe extern "C" fn engine_ms_zone_wave(ptr: *mut WasmHost, slot: u32, zone: u32, cols: usize) -> u32 {
-    let h = &mut *ptr;
-    let n = cols.saturating_mul(2).min(h.ext_pcm.len());
-    h.engine.ms_zone_wave(slot as usize, zone as usize, &mut h.ext_pcm[..n]) as u32
+    h.engine.ms_label(slot as usize).1 as u32
 }
 
 /// Switch to Single Sample (see `BassSynthEngine::ms_to_single_sample`); 1 when it switched.
@@ -127,23 +76,31 @@ pub unsafe extern "C" fn engine_asset_report(ptr: *mut WasmHost) -> usize {
     crate::write_text(host, &text)
 }
 
-/// Names the asset in a slot: the text buffer holds `slot \t name` (`len` bytes).
+/// Names an asset the page just loaded (the first `len` bytes of the text buffer): `what` 0 the
+/// tuning, 1 the noise sample, 2 the content table of oscillator `index`, 3 the user table.
 #[no_mangle]
-pub unsafe extern "C" fn engine_asset_name(ptr: *mut WasmHost, len: usize) {
+pub unsafe extern "C" fn engine_asset_name(ptr: *mut WasmHost, what: u32, index: u32, len: usize) {
+    use bass_synth_dsp::asset_ref::{wavetable_slot, SLOT_NOISE, SLOT_TUNING};
     let host = &mut *ptr;
-    let arg = text_arg(host, len);
-    if let Some((slot, name)) = arg.split_once('\t') {
-        host.engine.name_asset(slot, name);
-    }
+    let name = text_arg(host, len);
+    let slot = match what {
+        0 => SLOT_TUNING.to_string(),
+        1 => SLOT_NOISE.to_string(),
+        2 => wavetable_slot(1 + index.min(2) as usize),
+        _ => wavetable_slot(0),
+    };
+    host.engine.name_asset(&slot, &name);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{engine_create, engine_destroy, engine_export_patch, engine_text_ptr};
+    use crate::patch_file::patch_file_buf;
+    use crate::{engine_create, engine_destroy, engine_text_ptr};
+    use bass_synth_dsp::transfer::{begin_payload, frame, Header, KIND_BEGIN, KIND_END, KIND_SKIP};
 
-    unsafe fn text(h: *mut WasmHost, s: &str) {
-        core::ptr::copy_nonoverlapping(s.as_ptr(), engine_text_ptr(h), s.len());
+    unsafe fn put(h: *mut WasmHost, b: &[u8]) {
+        core::ptr::copy_nonoverlapping(b.as_ptr(), patch_file_buf(h, b.len()), b.len());
     }
 
     fn hr<'a>(h: *mut WasmHost) -> &'a mut WasmHost {
@@ -151,45 +108,72 @@ mod tests {
     }
 
     #[test]
-    fn an_instrument_arrives_in_chunks_and_is_named_in_the_patch() {
+    fn transfer_messages_install_an_instrument_and_a_refusal_says_why() {
         unsafe {
             let h = engine_create(48_000.0);
-            let mut z = [0.0_f32; ZONE_FLOATS];
-            z[1] = 127.0;
-            z[2] = 1.0;
-            z[3] = 127.0;
-            z[4] = 60.0;
-            z[19] = 100.0;
-            hr(h).ext_pcm[..ZONE_FLOATS].copy_from_slice(&z);
-            text(h, "Strings");
-            assert_eq!(engine_ms_begin(h, 1, ZONE_FLOATS, 1, 0x1234, 0x5678_9abc, 7), 1);
-            assert_eq!(engine_ms_progress(h, 1), 1.0);
-            assert_eq!(engine_ms_sample_begin(h, 1, 0, 1000, 1, 44_100.0, 1), 1);
-            assert_eq!(engine_ms_progress(h, 1), 0.0);
-            hr(h).ext_pcm[..600].fill(0.5);
-            assert_eq!(engine_ms_sample_data(h, 1, 0, 0, 600), 600);
-            assert_eq!(engine_ms_sample_data(h, 1, 0, 600, 600), 1000);
-            assert_eq!(engine_ms_progress(h, 1), 1.0);
-            assert_eq!(engine_ms_zone_view(h, 1), 1);
-            assert_eq!(hr(h).ext_pcm[4], 1.0);
-            assert_eq!(engine_ms_zone_wave(h, 1, 0, 4), 1);
-            assert_eq!(engine_ms_last_zone(h, 1), -1);
-            assert_eq!(engine_ms_to_single_sample(h, 1), 0);
-            let n = engine_export_patch(h);
-            let patch = String::from_utf8_lossy(&hr(h).text[..n]).into_owned();
-            assert!(
-                patch.contains("\nAms1=instrument|0000123456789abc|Strings|0|0|-\n"),
-                "{}",
-                &patch[patch.len() - 300..]
+            let mut zone = vec![0.0_f32; bass_synth_dsp::multisample::ZONE_FLOATS];
+            zone[1] = 127.0;
+            zone[2] = 1.0;
+            zone[3] = 127.0;
+            zone[4] = 60.0;
+            zone[19] = 100.0;
+            let mut begin = Vec::new();
+            let b = begin_payload(1, 1, 0x1234, 0, "Strings", &zone);
+            frame(
+                Header {
+                    kind: KIND_BEGIN,
+                    id: 1,
+                    seq: 0,
+                },
+                &b,
+                &mut begin,
             );
+            let mut skip = Vec::new();
+            frame(
+                Header {
+                    kind: KIND_SKIP,
+                    id: 1,
+                    seq: 1,
+                },
+                &0u32.to_le_bytes(),
+                &mut skip,
+            );
+            let mut end = Vec::new();
+            let mut p = 1u32.to_le_bytes().to_vec();
+            p.extend_from_slice(&0u64.to_le_bytes());
+            frame(
+                Header {
+                    kind: KIND_END,
+                    id: 1,
+                    seq: 2,
+                },
+                &p,
+                &mut end,
+            );
+            put(h, &end);
+            assert_eq!(engine_xfer_apply(h, end.len()), -1);
+            let n = engine_xfer_reason(h);
+            assert_eq!(&hr(h).text[..n], b"no transfer is open");
+            put(h, &begin);
+            assert_eq!(engine_xfer_apply(h, begin.len()), 0);
+            let l = engine_ms_label(h, 1);
+            assert_eq!(&hr(h).text[..l], b"loading 100%");
+            assert_eq!(engine_ms_label_missing(h, 1), 0);
+            put(h, &skip);
+            assert_eq!(engine_xfer_apply(h, skip.len()), 0);
+            put(h, &end);
+            assert_eq!(engine_xfer_apply(h, end.len()), 1);
+            assert_eq!(hr(h).engine.sample_lib.multi.get(1).unwrap().name, "Strings");
             let r = engine_asset_report(h);
             assert_eq!(
                 String::from_utf8_lossy(&hr(h).text[..r]),
-                "ms1\tinstrument\t0000123456789abc\tloaded\tStrings\n"
+                "ms1\tinstrument\t0000000000001234\tloaded\tStrings\n"
             );
-            text(h, "ms1\tViolins");
-            engine_asset_name(h, 11);
-            assert_eq!(hr(h).engine.assets.get("ms1").unwrap().r.name, "Violins");
+            assert_eq!(engine_ms_view(h, 1, 128.0, 128.0, 0), 1);
+            assert_eq!(engine_ms_to_single_sample(h, 1), 0);
+            let name = b"Rain";
+            core::ptr::copy_nonoverlapping(name.as_ptr(), engine_text_ptr(h), name.len());
+            engine_asset_name(h, 1, 0, name.len());
             engine_destroy(h);
         }
     }
