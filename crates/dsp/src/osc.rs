@@ -93,6 +93,8 @@ impl SampleLoop {
 }
 
 pub const SAMPLE_ROOT_DEFAULT: f32 = 36.0;
+/// Scan Loop in Sample mode: POS moves the loop start over this part of the sample.
+pub const SCAN_LOOP_START_SPAN: f32 = 0.65;
 const SAMPLE_MIN_REGION: f64 = 1.0e-4;
 
 pub const NUM_WARP_MODES: u8 = 34;
@@ -1164,7 +1166,7 @@ impl OscState {
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
             let (pos, lo, hi) = if legacy {
                 // Loop start controlled by wt_pos
-                let loop_start = wt_pos * 0.65;
+                let loop_start = wt_pos * SCAN_LOOP_START_SPAN;
                 let loop_len = (1.0 - loop_start).max(0.15);
                 let mut sp = self.sample_pos[v] + vrate;
                 if sp >= 1.0 || sp < loop_start {

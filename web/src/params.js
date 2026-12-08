@@ -858,6 +858,25 @@ export function eqQFromDrag(dist) {
   return _pmEx.eq_q_from_drag(dist);
 }
 
+// Controls of oscillator `osc` in mode `mode` (crates/dsp/src/osc_panel.rs): OSC_PANEL_ITEM records plus label and
+// option list key, in display order
+export function oscPanelLayout(osc, mode) {
+  const fields = rustLayout('OSC_PANEL_ITEM');
+  const n = _pmEx.osc_panel_layout(osc >>> 0, mode >>> 0);
+  const buf = new Float32Array(_pmEx.memory.buffer, _pmEx.osc_panel_ptr(), n * fields.length).slice();
+  const items = [];
+  for (let i = 0; i < n; i++) {
+    const it = {};
+    fields.forEach((f, k) => {
+      it[f] = buf[i * fields.length + k];
+    });
+    it.label = _pmUiText(_pmEx.osc_panel_text(osc >>> 0, mode >>> 0, i, 0));
+    it.options = _pmUiText(_pmEx.osc_panel_text(osc >>> 0, mode >>> 0, i, 1));
+    items.push(it);
+  }
+  return items;
+}
+
 export const HARMONIC_SHAPES = rustLabels('HARMONIC_SHAPE');
 // Morphs of an imported wavetable, by Rust morph code (crates/dsp/src/labels.rs WT_MORPH)
 export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
