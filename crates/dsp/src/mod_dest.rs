@@ -68,6 +68,14 @@ pub fn scope(id: u32) -> Option<Scope> {
     })
 }
 
+/// Builds the parameter table, off the audio thread, once a row takes table destination `id`: the
+/// audio path then only looks laws up.
+pub fn warm(id: u32) {
+    if scope(id).is_some() {
+        let _ = param_meta::meta(id);
+    }
+}
+
 /// Table destinations whose knob rests in the middle of its travel.
 pub fn centred(id: u32) -> bool {
     matches!(id, 1803 | 2500 | 2520 | 2540)

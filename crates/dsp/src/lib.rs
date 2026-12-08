@@ -3762,6 +3762,7 @@ impl BassSynthEngine {
                     1 => {
                         let d = v.max(0.0).round() as u32;
                         s.dest = if is_mod_dest(d) { d } else { 0 };
+                        mod_dest::warm(s.dest);
                     }
                     2 => s.amount = v.clamp(-1.0, 1.0),
                     3 => s.bipolar = v >= 0.5,

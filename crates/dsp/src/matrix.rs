@@ -642,6 +642,7 @@ impl BassSynthEngine {
     }
 
     fn mod_write(&mut self, s: usize, slot: ModSlot, curves: SlotCurves) {
+        crate::mod_dest::warm(slot.dest);
         self.mod_slots[s] = slot;
         self.mod_curves[s] = curves;
         self.mod_live[s] = 0.0;
