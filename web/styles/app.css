@@ -3309,6 +3309,7 @@ body.s2-dragging-mod .s2-mod-switch.is-drop-target, body.s2-dragging-mod .s2-ste
   .synth-rack[data-subtab="seq"]:not([data-seq-mods]) .synth-mod-row { display: none; }
   .synth-rack[data-subtab="seq"] .synth-page-row, .synth-rack[data-subtab="seq"] .sq-root { flex: 1 1 auto; min-height: 0; }
   .synth-rack[data-subtab="seq"] .sq-root[data-mode="clip"] { min-height: 400px; }
+  .synth-rack[data-subtab="seq"][data-seq-mode="arp"] .synth-page-row, .synth-rack[data-subtab="seq"] .sq-root[data-mode="arp"] { flex: 0 0 auto; }
 }
 @media (min-width: 1100px) and (max-height: 820px) {
   .synth-rack[data-subtab="seq"]:not([data-seq-mods]) .synth-page-area { flex: 1 1 0; min-height: 0; overflow-y: auto; }

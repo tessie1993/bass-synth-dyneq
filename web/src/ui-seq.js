@@ -287,7 +287,9 @@ export function createSeqContext(parent, engine, kit) {
     modsBtn.classList.toggle('is-active', on);
     modsBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     const rack = root.closest('.synth-rack');
-    if (rack) rack.toggleAttribute('data-seq-mods', on);
+    if (!rack) return;
+    rack.toggleAttribute('data-seq-mods', on);
+    rack.setAttribute('data-seq-mode', root.dataset.mode);
   };
   modsBtn.addEventListener('click', () => {
     modsOn[root.dataset.mode] = !modsOn[root.dataset.mode];
