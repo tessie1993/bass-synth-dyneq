@@ -3,6 +3,7 @@
 use crate::preset::json::{self, Member};
 use alloc::string::String;
 use alloc::vec::Vec;
+use bass_synth_dsp::asset_ref::{self, AssetRef};
 use bass_synth_dsp::patch::is_patch_text;
 use bass_synth_dsp::BassSynthEngine;
 
@@ -94,7 +95,26 @@ pub fn load(engine: &mut BassSynthEngine, file: &PatchFile) -> bool {
     engine.import_patch(&file.patch)
 }
 
-/// The JSON wrapper around `patch`, laid out as the page has always written it.
+/// Asset lines of a patch (`A<slot>=...`): whether it has any, and the assets it names without
+/// carrying them (those the loading device must have in its store).
+pub fn referenced_assets(patch: &str) -> (bool, Vec<AssetRef>) {
+    let mut any = false;
+    let mut refs = Vec::new();
+    for line in patch.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        if !k.starts_with(asset_ref::LINE_PREFIX) {
+            continue;
+        }
+        any = true;
+        if let Some(a) = asset_ref::resolve_asset(v).filter(|a| a.embedded.is_none()) {
+            refs.push(a.r);
+        }
+    }
+    (any, refs)
+}
+
+/// The JSON wrapper around `patch`, laid out as the page has always written it. A patch with asset
+/// lines also says whether the file is self-contained and which assets it needs from the device.
 pub fn write(name: &str, preset_index: u32, locks: &[u32], patch: &str) -> String {
     use core::fmt::Write;
     let mut out = String::with_capacity(patch.len() + patch.len() / 8 + 256);
@@ -106,6 +126,22 @@ pub fn write(name: &str, preset_index: u32, locks: &[u32], patch: &str) -> Strin
         let _ = write!(out, "{id}");
     }
     out.push_str(if locks.is_empty() { "]" } else { "\n  ]" });
+    let (assets, needs) = referenced_assets(patch);
+    if assets {
+        let _ = write!(out, ",\n  \"selfContained\": {},\n  \"needs\": [", needs.is_empty());
+        for (i, r) in needs.iter().enumerate() {
+            out.push_str(if i == 0 {
+                "\n    {\"kind\": "
+            } else {
+                ",\n    {\"kind\": "
+            });
+            json::push_str(&mut out, r.kind.tag());
+            out.push_str(", \"name\": ");
+            json::push_str(&mut out, &r.name);
+            let _ = write!(out, ", \"hash\": \"{:016x}\"}}", r.hash);
+        }
+        out.push_str(if needs.is_empty() { "]" } else { "\n  ]" });
+    }
     out.push_str(",\n  \"patch\": ");
     json::push_str(&mut out, patch);
     out.push_str("\n}");
@@ -170,6 +206,25 @@ mod tests {
             two.contains("  \"locks\": [\n    5,\n    182\n  ],\n  \"patch\": \"BSP8\\n\"\n}"),
             "{two}"
         );
+    }
+
+    #[test]
+    fn a_file_says_whether_it_carries_every_asset_it_needs() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        e.set_tuning_named(&[0.5; 128], Some("Quarter up"));
+        let own = write("P", 0, &[], &e.export_patch());
+        assert!(own.contains("\"selfContained\": true,\n  \"needs\": [],"), "{own}");
+        e.ms_begin(2, &[0.0; 0], 0, "Choir", 0xfeed);
+        let needs = write("P", 0, &[], &e.export_patch());
+        assert!(
+            needs.contains("\"selfContained\": false,\n  \"needs\": [\n    {\"kind\": \"instrument\", \"name\": \"Choir\", \"hash\": \"000000000000feed\"}\n  ],"),
+            "{needs}"
+        );
+        let f = parse(&needs).unwrap();
+        let mut other = BassSynthEngine::new(48_000.0);
+        assert!(load(&mut other, &f));
+        assert!(other.tuning.is_on());
+        assert_eq!(referenced_assets(&f.patch).1.len(), 1);
     }
 
     #[test]

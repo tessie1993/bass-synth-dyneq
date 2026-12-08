@@ -5,6 +5,9 @@
 //! and what was left out.
 
 use super::audio::{self, Audio, KEEP_CHANNELS};
+use super::instrument::{self, SamplePlan};
+use super::instrument_store;
+use super::sfz;
 use super::wavetable::{self, Frames, Mode, MorphSource, MAX_FRAMES};
 use super::{ext_of, is_compressed_refusal, note, num, png, shape, sniff, tuning, Kind, RefKind};
 use crate::preset::batch::{self as preset_batch, base_name, category, MAX_ARCHIVE_BYTES};
@@ -14,6 +17,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use bass_synth_dsp::asset_ref::content_hash;
 use core::fmt::Write;
 
 /// Longest noise kept, in frames (about 23 s at 44.1 kHz).
@@ -147,6 +151,17 @@ pub struct Batch {
     duplicates: usize,
     over_limit: usize,
     too_large: usize,
+    /// Multisample instruments: whether the drop was searched for included SFZ files, those files
+    /// (`#include` reads them), the audio the instruments use (not imported again on its own) and the
+    /// samples still to hand over: (instrument name, hash, index, count, sample).
+    sfz_scanned: bool,
+    sfz_parts: Vec<(String, Vec<u8>)>,
+    ms_used: Vec<String>,
+    ms_pending: VecDeque<(String, String, usize, usize, SamplePlan)>,
+    /// Results wait until every picked file is in (`input_done`): set by `read_order` when an SFZ file
+    /// needs the audio after it or single cycles make one table together.
+    hold: bool,
+    input_done: bool,
 }
 
 fn fnv1a(b: &[u8]) -> u64 {
@@ -245,7 +260,30 @@ impl Batch {
             duplicates: 0,
             over_limit: 0,
             too_large: 0,
+            sfz_scanned: false,
+            sfz_parts: Vec::new(),
+            ms_used: Vec::new(),
+            ms_pending: VecDeque::new(),
+            hold: false,
+            input_done: false,
         }
+    }
+
+    /// The order to read the picked files in (indices into `paths`): cycle-length text files first, so
+    /// the audio after them finds them. Holds the results until `input_done` when an SFZ file is among
+    /// them (it needs the audio it names) or single cycles make one table.
+    pub fn read_order(&mut self, paths: &[&str]) -> Vec<usize> {
+        let text = |p: &str| ext_of(p) == "txt";
+        self.hold =
+            self.opts.mode == Mode::SingleCycle || paths.iter().any(|p| matches!(ext_of(p).as_str(), "sfz" | "sfzh"));
+        let mut order: Vec<usize> = (0..paths.len()).filter(|&i| text(paths[i])).collect();
+        order.extend((0..paths.len()).filter(|&i| !text(paths[i])));
+        order
+    }
+
+    /// Every picked file has been added: held results come out.
+    pub fn input_done(&mut self) {
+        self.input_done = true;
     }
 
     pub fn options(&self) -> Options {
@@ -333,6 +371,9 @@ impl Batch {
 
     /// The next result; `None` once everything queued is done.
     pub fn next_item(&mut self) -> Option<Output> {
+        if self.hold && !self.input_done {
+            return None;
+        }
         loop {
             if let Some(o) = self.presets.next_item() {
                 self.from_presets += 1;
@@ -343,7 +384,16 @@ impl Batch {
                     bufs: o.bufs,
                 });
             }
+            if let Some(o) = self.instrument_sample() {
+                return Some(o);
+            }
+            if let Some(o) = self.instrument() {
+                return Some(o);
+            }
             let p = self.queue.pop_front()?;
+            if self.ms_used.iter().any(|u| u.eq_ignore_ascii_case(&p.path)) {
+                continue;
+            }
             let bytes = match p.src {
                 Src::Bytes(b) => b,
                 Src::Zip(a, e) => match zip::read(&self.archives[a], &e, MAX_IMPORT_BYTES) {
@@ -370,6 +420,11 @@ impl Batch {
                     }
                     continue;
                 }
+                // an included part no instrument in this import uses
+                Kind::Instrument => {
+                    self.skipped += 1;
+                    continue;
+                }
                 _ => {}
             }
             let h = fnv1a(&bytes);
@@ -392,7 +447,7 @@ impl Batch {
                 Kind::Reference(k) => self.reference(&p.path, &bytes, k),
                 Kind::Unreadable(m) => self.refused(&p.path, m),
                 Kind::Archive => self.failed(&p.path, "Archives inside archives are not opened".to_string()),
-                Kind::Preset | Kind::Override => self.failed(&p.path, "Not imported".to_string()),
+                Kind::Preset | Kind::Override | Kind::Instrument => self.failed(&p.path, "Not imported".to_string()),
             });
         }
     }
@@ -572,6 +627,166 @@ impl Batch {
         push_list(s, dropped);
     }
 
+    fn src_bytes(&self, src: &Src) -> Result<Vec<u8>, String> {
+        match src {
+            Src::Bytes(b) => Ok(b.clone()),
+            Src::Zip(a, e) => zip::read(&self.archives[*a], e, MAX_IMPORT_BYTES).map_err(capitalise),
+            Src::Failed(m) => Err(m.clone()),
+        }
+    }
+
+    /// A file of the import by its path (exact, else ignoring case as the file systems SFZ files are
+    /// written on do), for an instrument.
+    fn open_path(&self, path: &str) -> Option<Vec<u8>> {
+        let part = |exact: bool| {
+            self.sfz_parts
+                .iter()
+                .find(|(p, _)| if exact { p == path } else { p.eq_ignore_ascii_case(path) })
+                .map(|(_, b)| b.clone())
+        };
+        let queued = |exact: bool| {
+            self.queue
+                .iter()
+                .find(|q| {
+                    if exact {
+                        q.path == path
+                    } else {
+                        q.path.eq_ignore_ascii_case(path)
+                    }
+                })
+                .and_then(|q| self.src_bytes(&q.src).ok())
+        };
+        part(true)
+            .or_else(|| queued(true))
+            .or_else(|| part(false))
+            .or_else(|| queued(false))
+    }
+
+    /// The next SFZ file of the import as an instrument: its zone table, then (from
+    /// `instrument_sample`) each sample it plays. Files other SFZ files include are parts, not
+    /// instruments.
+    fn instrument(&mut self) -> Option<Output> {
+        if !self.sfz_scanned {
+            self.sfz_scanned = true;
+            let mut included = Vec::new();
+            for q in &self.queue {
+                if matches!(ext_of(&q.path).as_str(), "sfz" | "sfzh") {
+                    if let Ok(b) = self.src_bytes(&q.src) {
+                        included.extend(sfz::includes(sfz::dir_of(&q.path), &String::from_utf8_lossy(&b)));
+                    }
+                }
+            }
+            let mut i = 0;
+            while i < self.queue.len() {
+                let q = &self.queue[i];
+                let part = ext_of(&q.path) == "sfzh" || included.iter().any(|x| x.eq_ignore_ascii_case(&q.path));
+                if part && matches!(ext_of(&q.path).as_str(), "sfz" | "sfzh") {
+                    if let Some(q) = self.queue.remove(i) {
+                        if let Ok(b) = self.src_bytes(&q.src) {
+                            self.sfz_parts.push((q.path, b));
+                        }
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        let i = self.queue.iter().position(|q| ext_of(&q.path) == "sfz")?;
+        let p = self.queue.remove(i)?;
+        let bytes = match self.src_bytes(&p.src) {
+            Ok(b) if b.len() <= sfz::MAX_TEXT => b,
+            Ok(_) => return Some(self.failed(&p.path, "The SFZ file is too large".to_string())),
+            Err(e) => return Some(self.failed(&p.path, e)),
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let planned = {
+            let mut open = |path: &str| self.open_path(path);
+            instrument::plan(&p.path, &text, &mut open)
+        };
+        let plan = match planned {
+            Ok(plan) => plan,
+            Err(e) => return Some(self.failed(&p.path, e)),
+        };
+        if self.kept + self.from_presets >= MAX_ITEMS {
+            self.over_limit += 1;
+            return self.next_item();
+        }
+        self.kept += 1;
+        let hash = format!("{:016x}", plan.hash);
+        let mut s = self.head(&p.path, "instrument");
+        let name = self.names.last().map(|(_, n)| n.clone()).unwrap_or_default();
+        let _ = write!(
+            s,
+            ",\"osc\":{},\"zones\":{},\"samples\":{},\"hash\":\"{}\",\"bytes\":{},\"seconds\":{}",
+            self.opts.osc.min(2),
+            plan.zone_count(),
+            plan.samples.len(),
+            hash,
+            plan.bytes(),
+            num(plan.seconds())
+        );
+        Self::lists(&mut s, &plan.notes, &plan.dropped);
+        // the head file to store; with no samples the instrument is complete already
+        let _ = write!(
+            s,
+            ",\"files\":{},\"complete\":{}}}",
+            plan.samples.len(),
+            plan.samples.is_empty()
+        );
+        let head = instrument_store::encode_head(&name, &plan);
+        let of = plan.samples.len();
+        for (k, sp) in plan.samples.into_iter().enumerate() {
+            self.ms_used.push(sp.path.clone());
+            self.ms_pending.push_back((name.clone(), hash.clone(), k, of, sp));
+        }
+        Some(Output {
+            json: s,
+            patch: None,
+            bytes: head,
+            bufs: Vec::new(),
+        })
+    }
+
+    /// The next sample file of the instrument last read, one at a time; `last` marks the one that
+    /// completes the instrument. A sample that cannot be read gives an empty file (its zones stay
+    /// silent when the instrument loads).
+    fn instrument_sample(&mut self) -> Option<Output> {
+        let (name, hash, index, of, sp) = self.ms_pending.pop_front()?;
+        let mut s = String::from("{\"kind\":\"instrument-sample\",\"name\":");
+        push_json_str(&mut s, &name);
+        s.push_str(",\"path\":");
+        push_json_str(&mut s, &sp.path);
+        let _ = write!(
+            s,
+            ",\"instrument\":\"{}\",\"index\":{},\"of\":{},\"last\":{}",
+            hash,
+            index,
+            of,
+            index + 1 == of
+        );
+        let pcm = self
+            .open_path(&sp.path)
+            .ok_or("The sample is no longer in the import")
+            .and_then(|b| instrument::sample_pcm(&b, &sp));
+        Some(match pcm {
+            Ok(pcm) => {
+                s.push('}');
+                Output {
+                    json: s,
+                    patch: None,
+                    bytes: instrument_store::encode_sample(index, &sp, &pcm),
+                    bufs: Vec::new(),
+                }
+            }
+            Err(e) => {
+                s.push_str(",\"error\":");
+                push_json_str(&mut s, e);
+                s.push('}');
+                Self::plain(s)
+            }
+        })
+    }
+
     fn audio(&mut self, path: &str, bytes: &[u8]) -> Output {
         let a = match audio::decode(bytes) {
             Ok(a) => a,
@@ -701,6 +916,7 @@ impl Batch {
         all.push(wavetable::memory_note(f.count, morph));
         dropped.extend(f.dropped.iter().cloned());
         Self::lists(&mut s, &all, &dropped);
+        let _ = write!(s, ",\"hash\":\"{:016x}\"", content_hash(&f.engine_table()));
         s.push_str(",\"buf\":0}");
         let mut data = f.data;
         data.truncate(f.count * wavetable::FRAME);
@@ -770,13 +986,26 @@ impl Batch {
             ));
         }
         notes.push(if data.len() > 1 { "stereo noise" } else { "mono noise" }.to_string());
+        // the engine's identity of a noise: its frames interleaved, as `asset_ref` hashes them
+        let hash = if data.len() > 1 {
+            content_hash(
+                &data[0]
+                    .iter()
+                    .zip(&data[1])
+                    .flat_map(|(l, r)| [*l, *r])
+                    .collect::<Vec<f32>>(),
+            )
+        } else {
+            content_hash(&data[0])
+        };
         let mut s = self.head(path, "noise");
         let _ = write!(
             s,
-            ",\"rate\":{},\"channels\":{},\"seconds\":{}",
+            ",\"rate\":{},\"channels\":{},\"seconds\":{},\"hash\":\"{:016x}\"",
             rate,
             data.len(),
-            num(data[0].len() as f64 / rate as f64)
+            num(data[0].len() as f64 / rate as f64),
+            hash
         );
         Self::lists(&mut s, &notes, &dropped);
         s.push_str(",\"buf\":0}");
@@ -1161,5 +1390,119 @@ mod tests {
             out[0].json
         );
         assert!(out[1].json.contains("Import Preset Pack"), "{}", out[1].json);
+    }
+
+    #[test]
+    fn an_sfz_folder_becomes_one_instrument_whose_samples_are_not_imported_again() {
+        use crate::assets::instrument::tests::wav16;
+        let mut b = Batch::new(Options::default());
+        b.add("Keys/Samples/c4.wav", wav16(&[&[0.25; 64]], 44_100, None, None));
+        b.add(
+            "Keys/keys.sfz",
+            b"<control> default_path=Samples/\n<region> sample=C4.WAV key=60 amp_veltrack=10\n#include \"part.sfz\"\n"
+                .to_vec(),
+        );
+        b.add(
+            "Keys/part.sfz",
+            b"<region> sample=e4.wav key=64 amp_veltrack=20\n<region> sample=../../../up.wav\n".to_vec(),
+        );
+        b.add(
+            "Keys/Samples/e4.wav",
+            wav16(&[&[0.5; 32], &[0.5; 32]], 48_000, Some(64), None),
+        );
+        b.add(
+            "Keys/Other/pad.wav",
+            wav16(&[&cycle(512).repeat(8)], 44_100, None, None),
+        );
+        let out = drain(&mut b);
+        let kinds: Vec<String> = out.iter().map(kind_of).collect();
+        assert_eq!(
+            kinds,
+            ["instrument", "instrument-sample", "instrument-sample", "wavetable"]
+        );
+        let head = &out[0].json;
+        assert!(head.contains("\"name\":\"keys\""), "{head}");
+        assert!(head.contains("\"zones\":2,\"samples\":2"), "{head}");
+        assert_eq!(
+            head.matches("amp_veltrack").count(),
+            1,
+            "reported once per file: {head}"
+        );
+        assert!(head.contains("outside the imported folder"), "{head}");
+        let head = instrument_store::decode_head(&out[0].bytes).unwrap();
+        assert_eq!(head.zones.len(), 2 * bass_synth_dsp::multisample::ZONE_FLOATS);
+        assert_eq!(
+            (head.samples[0].channels, head.samples[0].frames, head.samples[0].int16),
+            (1, 64, true)
+        );
+        assert_eq!(
+            (head.samples[1].channels, head.samples[1].frames, head.samples[1].int16),
+            (2, 32, true)
+        );
+        assert!(
+            out[1].json.contains("\"index\":0,\"of\":2,\"last\":false"),
+            "{}",
+            out[1].json
+        );
+        assert!(
+            out[2].json.contains("\"index\":1,\"of\":2,\"last\":true"),
+            "{}",
+            out[2].json
+        );
+        assert_eq!(out[2].bytes.len(), 24 + 32 * 2 * 2, "16-bit frames after the file head");
+        assert!(b.summary_json().starts_with("{\"kept\":2,"), "{}", b.summary_json());
+    }
+
+    #[test]
+    fn an_sfz_in_a_zip_reads_its_samples_from_the_zip() {
+        use crate::assets::instrument::tests::wav16;
+        let wav = wav16(&[&[0.25; 64]], 44_100, None, Some((8, 47)));
+        let zip = crate::preset::zip::tests::build(&[
+            ("Keys/keys.sfz", &b"<region> sample=Samples\\c4.wav"[..], true),
+            ("Keys/Samples/c4.wav", &wav[..], true),
+        ]);
+        let mut b = Batch::new(Options::default());
+        b.add("Pack.zip", zip);
+        let out = drain(&mut b);
+        let kinds: Vec<String> = out.iter().map(kind_of).collect();
+        assert_eq!(kinds, ["instrument", "instrument-sample"]);
+        assert!(
+            out[1].json.contains("\"path\":\"Pack/Keys/Samples/c4.wav\""),
+            "{}",
+            out[1].json
+        );
+        let z = instrument_store::decode_head(&out[0].bytes).unwrap().zones;
+        assert_eq!(&z[12..15], &[2.0, 8.0, 48.0], "the file's loop, continuous by default");
+    }
+
+    #[test]
+    fn an_sfz_whose_samples_leave_the_drop_is_refused() {
+        let mut b = Batch::new(Options::default());
+        b.add(
+            "Keys/keys.sfz",
+            b"<region> sample=../../secret.wav\n<region> sample=/etc/x.wav".to_vec(),
+        );
+        let out = drain(&mut b);
+        assert_eq!(out.len(), 1);
+        assert_eq!(kind_of(&out[0]), "error");
+    }
+
+    #[test]
+    fn text_files_are_read_first_and_results_wait_for_every_file_when_an_sfz_is_picked() {
+        let mut b = Batch::new(Options::default());
+        let order = b.read_order(&["Keys/a.wav", "Keys/a.txt", "Keys/keys.sfz", "x.TXT"]);
+        assert_eq!(order, [1, 3, 0, 2]);
+        b.add("Keys/keys.sfz", b"<region> sample=a.wav".to_vec());
+        assert!(b.next_item().is_none(), "held until the audio is in");
+        b.add(
+            "Keys/a.wav",
+            crate::assets::instrument::tests::wav16(&[&[0.25; 16]], 44_100, None, None),
+        );
+        b.input_done();
+        assert_eq!(kind_of(&b.next_item().unwrap()), "instrument");
+        let mut plain = Batch::new(Options::default());
+        plain.read_order(&["a.wav"]);
+        plain.add("a.wav", wav_bytes(&[&cycle(512).repeat(4)], 44_100, None, None));
+        assert!(plain.next_item().is_some(), "nothing to wait for");
     }
 }

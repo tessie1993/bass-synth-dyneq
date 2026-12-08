@@ -7,6 +7,7 @@
 //! - Noise / Attack Transient Oscillator
 
 use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
+use crate::multisample::{self, Instrument, LoopMode, MsParams, MsVoice, MAX_LAYERS};
 use crate::spectral::{self, SPEC_H};
 use crate::wavetable::{WavetableLibrary, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
@@ -51,7 +52,7 @@ pub enum OscMode {
     Sample = 1,
     Granular = 2,
     Spectral = 3,
-    /// Key-zoned playback across the built-in sample banks
+    /// A loaded instrument's zones (`multisample`); without one, key-zoned playback of the built-in banks
     Multisample = 4,
 }
 
@@ -282,6 +283,8 @@ pub struct OscParams {
     pub spec_cut: f32, // 0..1 log 20 Hz..20 kHz
     pub spec_filter: u8,
     pub spec_mix: f32,
+    /// Multisample mode knobs.
+    pub ms: MsParams,
 }
 
 impl Default for OscParams {
@@ -337,6 +340,7 @@ impl Default for OscParams {
             spec_cut: 1.0,
             spec_filter: 0,
             spec_mix: 1.0,
+            ms: MsParams::default(),
         }
     }
 }
@@ -378,6 +382,8 @@ pub struct SampleLibrary {
     spec: Vec<Vec<f32>>,
     spec_frames: Vec<usize>,
     windows: Vec<f32>,
+    /// The instruments OSC A / B / C play in Multisample mode.
+    pub multi: multisample::Instruments,
 }
 
 pub const NUM_BUILTIN_SAMPLES: usize = 4;
@@ -454,6 +460,7 @@ impl SampleLibrary {
             spec,
             spec_frames,
             windows: spectral::build_window_tables(),
+            multi: multisample::Instruments::default(),
         }
     }
 
@@ -566,6 +573,24 @@ impl Default for SampleLibrary {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A zone's playback region in frames: from its offset to its end (exclusive) inside the sample.
+#[inline(always)]
+fn ms_region(z: &multisample::Zone, frames: usize) -> (usize, usize) {
+    let end = if z.end == 0 {
+        frames
+    } else {
+        (z.end as usize).min(frames)
+    };
+    ((z.offset as usize).min(end), end)
+}
+
+/// The zone's loop inside its region, when it has one at least two frames long.
+#[inline(always)]
+fn ms_loop(z: &multisample::Zone, start: usize, end: usize) -> Option<(usize, usize)> {
+    let (ls, le) = (z.loop_start as usize, (z.loop_end as usize).min(end));
+    (matches!(z.loop_mode, LoopMode::Continuous | LoopMode::Sustain) && ls >= start && le >= ls + 2).then_some((ls, le))
 }
 
 /// Ordered playback region (start, end) in normalised sample position.
@@ -757,6 +782,11 @@ pub struct OscState {
     /// Start placement of the note, and whether its first sample is still to come.
     placed: PlaceKey,
     fresh: bool,
+    /// Multisample mode: which oscillator this is (the engine sets it), the note's zones and state.
+    pub ms_slot: u8,
+    pub ms: MsVoice,
+    /// Right-channel warp filter state for stereo zones.
+    ms_filt_r: [[[f32; 2]; 2]; MAX_UNISON],
 }
 
 /// The knobs a note's start placement depends on.
@@ -812,6 +842,9 @@ impl OscState {
             phase_draw: [0.0; MAX_UNISON],
             placed: (0.0, 1.0, 0.0, 0.0, false),
             fresh: false,
+            ms_slot: 0,
+            ms: MsVoice::default(),
+            ms_filt_r: [[[0.0; 2]; 2]; MAX_UNISON],
         }
     }
 
@@ -834,7 +867,9 @@ impl OscState {
         self.place(params, rng);
         self.placed = place_key(params);
         self.fresh = true;
+        self.ms.fresh = true;
         self.warp_filt = [[[0.0; 2]; 2]; MAX_UNISON];
+        self.ms_filt_r = [[[0.0; 2]; 2]; MAX_UNISON];
         self.grain_timer = 0.0;
         self.spec_tick = 0;
         self.spec_fresh = true;
@@ -941,6 +976,25 @@ impl OscState {
                 sample_lib,
                 sample_rate,
             ),
+            OscMode::Multisample if sample_lib.multi.get(self.ms_slot as usize).is_some() => {
+                let slot = self.ms_slot as usize;
+                let gen = sample_lib.multi.generation(slot);
+                match sample_lib.multi.get(slot) {
+                    Some(inst) => self.process_multisample(
+                        params,
+                        freq,
+                        base_freq,
+                        w1,
+                        w2,
+                        mod_osc_val,
+                        inst,
+                        gen,
+                        sample_rate,
+                        rng,
+                    ),
+                    None => (0.0, 0.0),
+                }
+            }
             OscMode::Multisample => {
                 let zone = if base_freq < 65.0 {
                     1
@@ -1163,6 +1217,184 @@ impl OscState {
             sum_l * inv * std::f32::consts::SQRT_2,
             sum_r * inv * std::f32::consts::SQRT_2,
         )
+    }
+
+    /// Picks the note's zones (key moved by TIMBRE, velocity) and places each unison voice in them.
+    /// Zones whose sample has not fully arrived are left out: the note is silent there, never garbage.
+    fn ms_start(&mut self, params: &OscParams, inst: &Instrument, gen: u32, rng: &mut Rng) {
+        let ms = &params.ms;
+        let key = if params.smp_keytrack { self.ms.key } else { 60 };
+        let mut picked = [0u16; MAX_LAYERS];
+        let found = inst.pick(
+            multisample::lookup_key(key, ms.timbre),
+            multisample::midi_vel(self.ms.vel),
+            &mut picked,
+        );
+        let n_uni = params.unison.clamp(1, MAX_UNISON);
+        self.ms.n = 0;
+        self.ms.gen = gen;
+        self.ms.released = false;
+        self.ms.fade = 1.0;
+        self.ms.vel_gain = ms.vel_gain(self.ms.vel);
+        self.ms.last_zone = if found > 0 { picked[0] as i32 } else { -1 };
+        for &zi in &picked[..found] {
+            let z = &inst.zones[zi as usize];
+            let smp = &inst.samples[z.sample as usize];
+            let (start, end) = ms_region(z, smp.frames);
+            if !smp.ready() || end <= start + 1 {
+                continue;
+            }
+            let layer = &mut self.ms.layers[self.ms.n];
+            layer.zone = zi;
+            layer.env = ms.envelope(&z.eg, params.host_bpm);
+            layer.eg.start();
+            for v in 0..MAX_UNISON {
+                let r = if v < n_uni && ms.rand > 0.0 {
+                    rng.next_f32() * ms.rand
+                } else {
+                    0.0
+                };
+                layer.pos[v] = start as f64 + r as f64 * (end - start - 1) as f64;
+                layer.done[v] = v >= n_uni;
+            }
+            self.ms.n += 1;
+        }
+    }
+
+    /// Multisample mode with a loaded instrument: every zone the note picked, each unison voice reading
+    /// it at the zone's pitch (root key, transpose, tune) with linear interpolation like Sample mode,
+    /// looping per the zone's loop mode, shaped by the zone's envelope (or the override knobs).
+    #[allow(clippy::too_many_arguments)]
+    fn process_multisample(
+        &mut self,
+        params: &OscParams,
+        freq: f32,
+        base_freq: f32,
+        w1: f32,
+        w2: f32,
+        mod_osc_val: f32,
+        inst: &Instrument,
+        gen: u32,
+        sample_rate: f32,
+        rng: &mut Rng,
+    ) -> (f32, f32) {
+        if self.ms.fresh {
+            self.ms.fresh = false;
+            self.ms_start(params, inst, gen, rng);
+        }
+        if self.ms.gen != gen {
+            // The instrument was replaced under the note: fade what it last played out over 2 ms
+            self.ms.n = 0;
+            self.ms.fade = (self.ms.fade - 1.0 / (0.002 * sample_rate).max(1.0)).max(0.0);
+            self.playhead = -1.0;
+            return (self.ms.last_out.0 * self.ms.fade, self.ms.last_out.1 * self.ms.fade);
+        }
+        if !self.ms.held && !self.ms.released {
+            self.ms.released = true;
+            for l in &mut self.ms.layers[..self.ms.n] {
+                if inst.zones[l.zone as usize].loop_mode != LoopMode::OneShot {
+                    l.eg.release();
+                }
+            }
+        }
+        let n = self.ms.n;
+        let dt = 1.0 / sample_rate.max(1.0);
+        let pitch_hz = if params.smp_keytrack {
+            freq
+        } else {
+            midi_to_hz(60.0) * freq / base_freq.max(1.0)
+        };
+        let fm = fm_mult(params, w1, w2, mod_osc_val, 2.0);
+        // Per layer: envelope times gain, zone pan, read step and bounds
+        let mut amp = [(0.0_f32, 0.0_f32); MAX_LAYERS];
+        let mut step = [0.0_f64; MAX_LAYERS];
+        for (li, l) in self.ms.layers[..n].iter_mut().enumerate() {
+            let z = &inst.zones[l.zone as usize];
+            let smp = &inst.samples[z.sample as usize];
+            let g = l.eg.next(&l.env, dt) * z.gain * self.ms.vel_gain;
+            if l.eg.done() {
+                l.done = [true; MAX_UNISON];
+            }
+            amp[li] = if smp.channels > 1 {
+                (g * (1.0 - z.pan).min(1.0), g * (1.0 + z.pan).min(1.0))
+            } else {
+                let a = (z.pan + 1.0) * PI * 0.25;
+                (
+                    g * a.cos() * std::f32::consts::SQRT_2,
+                    g * a.sin() * std::f32::consts::SQRT_2,
+                )
+            };
+            step[li] = (pitch_hz / midi_to_hz(z.root_pitch()) * smp.rate * dt * fm) as f64;
+        }
+        let uni = Unison::new(params);
+        let (mut sum_l, mut sum_r, mut norm) = (0.0_f32, 0.0_f32, 0.0_f32);
+        let mut sounding = false;
+        let released = self.ms.released;
+        for v in 0..uni.n {
+            let uv = uni.voice(params, v, self.uni_rand[v]);
+            norm += uv.power;
+            let w1v = spread_amt(w1, uv.u, params.uni_warp1);
+            let w2v = spread_amt(w2, uv.u, params.uni_warp2);
+            let vstep = (uv.detune * uv.stack) as f64;
+            let (mut l, mut r) = (0.0_f32, 0.0_f32);
+            for li in 0..n {
+                let layer = &mut self.ms.layers[li];
+                if layer.done[v] {
+                    continue;
+                }
+                sounding = true;
+                let z = &inst.zones[layer.zone as usize];
+                let smp = &inst.samples[z.sample as usize];
+                let (start, end) = ms_region(z, smp.frames);
+                let looping = ms_loop(z, start, end).filter(|_| match z.loop_mode {
+                    LoopMode::Continuous => true,
+                    LoopMode::Sustain => !released,
+                    _ => false,
+                });
+                let (lo, hi) = looping.map_or((start as f64, end as f64), |(a, b)| (a as f64, b as f64));
+                let pos = layer.pos[v];
+                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, mod_osc_val);
+                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, mod_osc_val);
+                let rp = rp.clamp(start as f64, (end - 1) as f64);
+                let i0 = rp as usize;
+                let frac = (rp - i0 as f64) as f32;
+                let i1 = match looping {
+                    Some((ls, le)) if i0 + 1 >= le => ls,
+                    _ => (i0 + 1).min(end - 1),
+                };
+                l += smp.lerp(i0, i1, frac, 0) * amp[li].0;
+                r += smp.lerp(i0, i1, frac, 1) * amp[li].1;
+                if v == 0 && li == 0 {
+                    self.playhead = (pos / smp.frames.max(1) as f64) as f32;
+                }
+                let mut next = pos + step[li] * vstep;
+                match looping {
+                    Some((ls, le)) if next >= le as f64 => {
+                        next = ls as f64 + (next - le as f64).rem_euclid((le - ls) as f64);
+                    }
+                    Some(_) => {}
+                    None if next >= end as f64 => layer.done[v] = true,
+                    None => {}
+                }
+                layer.pos[v] = next;
+            }
+            let vf = freq * uv.detune * uv.stack;
+            let fl = &mut self.warp_filt[v];
+            l = apply_amp_warp(l, params.warp1_mode, w1v, mod_osc_val, &mut fl[0], vf, sample_rate);
+            l = apply_amp_warp(l, params.warp2_mode, w2v, mod_osc_val, &mut fl[1], vf, sample_rate);
+            let fr = &mut self.ms_filt_r[v];
+            r = apply_amp_warp(r, params.warp1_mode, w1v, mod_osc_val, &mut fr[0], vf, sample_rate);
+            r = apply_amp_warp(r, params.warp2_mode, w2v, mod_osc_val, &mut fr[1], vf, sample_rate);
+            sum_l += l * uv.gain_l;
+            sum_r += r * uv.gain_r;
+        }
+        if !sounding {
+            self.playhead = -1.0;
+        }
+        let inv = 1.0 / norm.sqrt().max(1.0) * std::f32::consts::SQRT_2;
+        let out = (sum_l * inv, sum_r * inv);
+        self.ms.last_out = out;
+        out
     }
 
     /// Moves unison voice `v` through the playback region; returns the position read before the move.

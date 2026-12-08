@@ -232,8 +232,11 @@ export function createContentLibrary(engine, baseHref) {
       }
       const table = kind === 'wt' ? await engine.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
       if (token !== slot.token) return false;
-      if (table) engine.setContentWavetable(o, table);
-      else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
+      if (table) {
+        engine.setContentWavetable(o, table);
+        // the name a patch shows when this table is missing on another device
+        engine.nameAsset(2, o, item.name);
+      } else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
       slot.state = 'ok';
       if (opts && opts.audition) audition(pack.kind, item, audio, table).catch(() => {});
       notify();
