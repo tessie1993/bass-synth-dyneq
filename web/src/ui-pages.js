@@ -66,7 +66,7 @@ function pgFilterSplit(host, c) {
 const PG_CURVE_BINS = 128;
 
 // Runs fn once on the next animation frame however often it is requested (the curve costs a few ms).
-function pgOncePerFrame(fn) {
+export function pgOncePerFrame(fn) {
   let queued = false;
   return () => {
     if (queued) return;
