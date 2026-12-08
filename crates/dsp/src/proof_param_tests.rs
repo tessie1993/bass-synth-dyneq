@@ -86,6 +86,11 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
         2171..=2173 => vec![(2170, 1.0)],
         2177 => vec![(2177, 2.0)],
         2183 => vec![(2182, 1.0)],
+        crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END
+            if (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE == 3 =>
+        {
+            vec![(id - 1, 1.0)]
+        }
         SC_ID_BASE..=2807 => {
             let (unit, field) = (
                 ((id - SC_ID_BASE) as usize) / SC_STRIDE,
@@ -365,7 +370,16 @@ fn dest_hold(id: u32) -> usize {
     match id {
         205 | 215 | 225 | 295 => 96_000,
         1903 => 48_000,
-        _ => 0,
+        _ => crate::proof_rig::ms_hold(id),
+    }
+}
+
+/// Multisample stage times sit at mid travel of their taper (1 s), so a longer time still shows within the hold.
+fn dest_mid(m: &ParamMeta) -> f32 {
+    if crate::proof_rig::ms_hold(m.id) > 0 {
+        crate::param_meta::from_norm(m, 0.5)
+    } else {
+        mid_value(m)
     }
 }
 
@@ -378,7 +392,7 @@ fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
             let mut e = build(v);
             arm_dest(&mut e, m.id);
             if continuous {
-                e.set_param(m.id, mid_value(m));
+                e.set_param(m.id, dest_mid(m));
             }
             row(&mut e, RIG_ROWS + 2, SRC_FIXED, m.id, amount, false);
             let dest = e.get_param(mod_slot_param_id(RIG_ROWS + 2, 1));
@@ -426,7 +440,7 @@ fn run_dests(label: &str, pick: impl Fn(u32) -> bool) {
             "{tag}|{}|{}|knob at {}|output change +100%: {up:e}, -100%: {down:e}",
             m.id,
             m.name,
-            if continuous { mid_value(m) } else { m.default }
+            if continuous { dest_mid(m) } else { m.default }
         ));
     }
     assert!(n > 0, "{label}: no destinations picked");
