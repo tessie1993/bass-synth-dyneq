@@ -1,11 +1,11 @@
-//! Patch file exports: the page hands a file's text over and gets a file's text back; the formats and the
-//! version 1 migration live in `bass_synth_formats::patch_file` and `bass_synth_dsp`.
+//! Patch file exports: the page hands a file's text over and gets a file's text back; the formats live in
+//! `bass_synth_formats::patch_file`.
 //!
 //! Safety: `ptr` must be a pointer returned by `engine_create` and not yet destroyed.
 
 use crate::WasmHost;
 use bass_synth_dsp::live_state::is_live_state;
-use bass_synth_formats::patch_file::{self, Body, PatchFile};
+use bass_synth_formats::patch_file::{self, PatchFile};
 
 const MAX_FILE_BYTES: usize = 1 << 22;
 
@@ -31,9 +31,8 @@ fn parsed(host: &WasmHost) -> Option<PatchFile> {
     core::str::from_utf8(&host.patch_file).ok().and_then(patch_file::parse)
 }
 
-/// What the file buffer holds: 0 not a patch file, 1 bare patch text, 2 patch text in the JSON wrapper,
-/// 3 a version 1 file. For 2 and 3 the ext PCM buffer gets [preset index or -1, 1 when the file lists its
-/// locks, lock count, lock ids...].
+/// What the file buffer holds: 0 not a patch file, 1 bare patch text, 2 patch text in the JSON wrapper.
+/// For 2 the ext PCM buffer gets [preset index or -1, 1 when the file lists its locks, lock count, lock ids...].
 #[no_mangle]
 pub unsafe extern "C" fn patch_file_inspect(ptr: *mut WasmHost) -> u32 {
     let host = &mut *ptr;
@@ -47,10 +46,10 @@ pub unsafe extern "C" fn patch_file_inspect(ptr: *mut WasmHost) -> u32 {
     for (slot, &id) in host.ext_pcm[3..3 + n].iter_mut().zip(locks) {
         *slot = id as f32;
     }
-    match (file.wrapped, &file.body) {
-        (false, _) => 1,
-        (true, Body::Patch(_)) => 2,
-        (true, Body::V1Params(_)) => 3,
+    if file.wrapped {
+        2
+    } else {
+        1
     }
 }
 
@@ -123,17 +122,16 @@ mod tests {
             assert_eq!(patch_file_load(h), 1);
             assert_eq!(engine_get_param(h, 0), 0.25);
 
-            put(
-                h,
-                r#"{"presetIndex":-1,"locks":[182],"params":{"0":0.5,"300":4,"301":7,"302":0.4,"303":0}}"#,
-            );
-            assert_eq!(patch_file_inspect(h), 3);
-            let last = (bass_synth_dsp::presets::NUM_PRESETS - 1) as f32;
-            assert_eq!(&hr(h).ext_pcm[..4], &[last, 1.0, 1.0, 182.0]);
-            assert_eq!(patch_file_load(h), 1);
-            assert_eq!(engine_get_param(h, 0), 0.5);
-            assert_eq!(engine_get_param(h, 800), 4.0);
-            assert_eq!(engine_get_param(h, 801), 182.0);
+            for old in [
+                "BSP7\n0=0.5\n",
+                r#"{"patch":"BSP7\n0=0.5\n"}"#,
+                r#"{"presetIndex":-1,"locks":[182],"params":{"0":0.5,"300":4}}"#,
+            ] {
+                put(h, old);
+                assert_eq!(patch_file_inspect(h), 0, "{old}");
+                assert_eq!(patch_file_load(h), 0, "{old}");
+                assert_eq!(engine_get_param(h, 0), 0.25, "{old}");
+            }
 
             put(h, "My Patch");
             hr(h).ext_pcm[0] = 182.0;
@@ -145,7 +143,7 @@ mod tests {
             assert_eq!(patch_file_inspect(h), 2);
             assert_eq!(&hr(h).ext_pcm[..4], &[2.0, 1.0, 1.0, 182.0]);
             assert_eq!(patch_file_load(h), 1);
-            assert_eq!(engine_get_param(h, 801), 182.0);
+            assert_eq!(engine_get_param(h, 0), 0.25);
 
             assert!(patch_file_buf(h, MAX_FILE_BYTES + 1).is_null());
             engine_destroy(h);

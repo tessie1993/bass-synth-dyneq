@@ -2077,7 +2077,7 @@ mod sample_region_tests {
     #[test]
     fn patches_without_the_new_ids_keep_the_original_sample_behaviour() {
         let mut e = crate::BassSynthEngine::new(SR);
-        assert!(e.import_patch("BSP3\n101=1\n102=1\n"));
+        assert!(e.import_patch("BSP8\n101=1\n102=1\n"));
         let o = e.osc_params[0];
         assert_eq!(o.smp_loop, SampleLoop::Scan);
         assert!(o.smp_keytrack && !o.smp_reverse && o.smp_root == SAMPLE_ROOT_DEFAULT);
@@ -2840,7 +2840,7 @@ mod osc_panel_tests {
         }
         assert_eq!(b.osc_params[1].gran_rand[5], 0.6);
         let mut old = crate::BassSynthEngine::new(SR);
-        assert!(old.import_patch("BSP3\n101=2\n"));
+        assert!(old.import_patch("BSP8\n101=2\n"));
         let o = old.osc_params[0];
         assert_eq!(
             (o.scan, o.uni_mode, o.uni_range, o.spec_mix, o.gran_window),

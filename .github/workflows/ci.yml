@@ -54,9 +54,24 @@ jobs:
         with:
           path: docs
 
+  boot:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 scripts/build_bundle.py --rebuild-wasm
+      - run: npm install --no-save --no-package-lock playwright@1.65.2
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/boot_test.mjs docs
+
   deploy:
     if: github.ref == 'refs/heads/main'
-    needs: [test, build]
+    needs: [test, build, boot]
     runs-on: ubuntu-latest
     permissions:
       pages: write

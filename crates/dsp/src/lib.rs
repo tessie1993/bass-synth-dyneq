@@ -5,7 +5,6 @@
 
 pub mod arp;
 pub mod audition;
-pub mod bounce;
 pub mod clip;
 pub mod keyboard;
 pub mod miditools;
@@ -57,7 +56,6 @@ pub mod param_ids;
 
 pub mod live_state;
 pub mod midi_map;
-pub mod patch_v1;
 
 #[cfg(test)]
 mod audit_engine_tests;
@@ -114,8 +112,6 @@ pub const OSC_TELE_GRAINS: usize = 8;
 pub const CLIP_STEPS: usize = 32;
 /// Pattern index that plays the editable clip instead of a factory pattern.
 pub const CLIP_PATTERN_INDEX: usize = 4;
-/// Converts a one-pole glide time constant to the equivalent fixed glide time.
-pub const LEGACY_GLIDE_SCALE: f32 = 3.0;
 /// Time constant smoothing matrix values into FX params (voice handoffs, stepped sources).
 const FX_MOD_SMOOTH_S: f32 = 0.002;
 /// Time constant of the macro, mod wheel, aftertouch and pitch bend sources.
@@ -960,7 +956,7 @@ impl BassSynthEngine {
         self.ctl_bend = self.pitch_wheel;
     }
 
-    /// Defaults for controls that presets and pre-BSP3 patches do not carry.
+    /// Defaults for controls that presets do not carry.
     pub fn reset_reference2_additions(&mut self) {
         self.porta_curve = 0.5;
         self.porta_scaled = false;
@@ -5009,11 +5005,11 @@ mod tests {
     }
 
     #[test]
-    fn old_patches_get_their_arp_and_clip_back() {
+    fn patches_without_sequencer_lines_get_their_arp_and_clip_back() {
         let mut eng = BassSynthEngine::new(48_000.0);
         eng.set_param(1912, 0.2);
         eng.set_param(1940, 0.0);
-        let old = "BSP3\n9=4\n1500=0\n1501=1\n1502=5\n1503=3\n1504=0.4\n1600=33\n1601=0.8\n1602=33\n1603=0\n1604=-1\n1664=4\n";
+        let old = "BSP8\n9=4\n1500=0\n1501=1\n1502=5\n1503=3\n1504=0.4\n1600=33\n1601=0.8\n1602=33\n1603=0\n1604=-1\n1664=4\n";
         assert!(eng.import_patch(old));
         assert_eq!(eng.get_param(1900), crate::arp::SHAPE_DOWN as f32);
         assert_eq!(
@@ -5025,7 +5021,7 @@ mod tests {
         assert_eq!((n.start, n.len, n.pitch), (0, 4, 33));
         assert_eq!(eng.get_param(1942), 0.0);
         assert_eq!(eng.get_param(1930), 4.0);
-        let factory = "BSP3\n9=1\n";
+        let factory = "BSP8\n9=1\n";
         assert!(eng.import_patch(factory));
         assert_eq!(crate::clip::ClipNote::unpack(eng.get_param(1940)).pitch, 26);
         assert_eq!(eng.get_param(1930), 16.0);
@@ -5452,20 +5448,6 @@ mod tests {
             modded > wide * 0.9,
             "cutoff 20 Hz + 100% macro should open like 20 kHz: {modded} vs {wide}"
         );
-    }
-
-    #[test]
-    fn version_1_patches_keep_their_mod_depth() {
-        let mut e = reference_init();
-        assert!(e.export_patch().starts_with(crate::patch::PATCH_MAGIC));
-        assert!(e.import_patch("BSP1\n800=8\n801=182\n802=0.8\n"));
-        assert!(
-            (e.get_param(802) - 0.4).abs() < 0.01,
-            "5-octave scale converts to full range: {}",
-            e.get_param(802)
-        );
-        assert!(e.import_patch("BSP2\n800=8\n801=182\n802=0.8\n"));
-        assert!((e.get_param(802) - 0.8).abs() < 1e-6);
     }
 }
 
@@ -5999,15 +5981,10 @@ mod reference_fn_tests {
     }
 
     #[test]
-    fn reference_old_patches_and_presets_keep_their_glide_and_blend() {
+    fn reference_patches_and_presets_keep_their_glide_and_blend() {
         let mut e = init();
         assert!(e.export_patch().starts_with(crate::patch::PATCH_MAGIC));
-        e.set_param(1804, 1.0);
-        assert!(e.import_patch("BSP2\n3=100\n109=1\n"));
-        assert_eq!(e.get_param(3), 300.0, "a 100 ms time constant is a 300 ms glide");
-        assert!((e.get_param(109) - 0.75).abs() < 1e-6, "old 100% blend was an even mix");
-        assert_eq!(e.get_param(1804), 0.0, "controls an old patch does not carry are reset");
-        assert!(e.import_patch("BSP3\n3=100\n109=1\n"));
+        assert!(e.import_patch("BSP8\n3=100\n109=1\n"));
         assert_eq!((e.get_param(3), e.get_param(109)), (100.0, 1.0));
         for i in 0..NUM_PRESETS {
             e.apply_preset(i);

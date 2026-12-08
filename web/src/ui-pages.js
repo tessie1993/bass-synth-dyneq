@@ -9,7 +9,6 @@ import {
   MOD_SOURCE_NAMES,
   MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
-  MOD_DEST_GROUPS,
   modDestName,
   matrixParam,
   matrixOutputParam,

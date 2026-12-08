@@ -20,9 +20,6 @@ pub const LFO_BUS_PARAM_BASE: u32 = 3400;
 pub const NUM_MOD_SLOTS: usize = 64;
 /// 100% modulation spans the whole knob: 20 Hz..20 kHz and 0.05..1000 Hz.
 pub const CUTOFF_MOD_OCT: f32 = 9.965_784;
-/// RATE modulation before BSP8 moved the rate this many octaves per 100 %; it now moves the knob.
-pub const LFO_RATE_MOD_OCT: f32 = 14.287_712;
-const LFO_RATE_MOD_OCT_V3: f32 = 9.643_856;
 pub const LFO_MIN_HZ: f32 = 0.01;
 /// Top of the Hz rate knob (100 * knob^4); x10 reaches `LFO_MAX_HZ`.
 pub const LFO_KNOB_MAX_HZ: f32 = 100.0;
@@ -73,33 +70,6 @@ pub fn mod_span(dest: u32) -> f32 {
         },
         _ => 1.0,
     }
-}
-
-/// Rescales an amount written for the pre-full-range engine (5 oct cutoff, 0.7 resonance, 3 oct LFO rate) to BSP3 units.
-pub fn legacy_amount_scale(dest: u32) -> f32 {
-    match dest {
-        182 | 192 => 5.0 / CUTOFF_MOD_OCT,
-        183 | 193 => 0.7 / 0.98,
-        230..=269 | 1100..=1159 if dest % 10 == 3 => 3.0 / LFO_RATE_MOD_OCT_V3,
-        _ => 1.0,
-    }
-}
-
-/// Rescales a BSP3 amount, where some destinations moved a fixed distance per 100%, to a fraction of the knob.
-pub fn v3_amount_scale(dest: u32) -> f32 {
-    let old = match dest {
-        4 | 402 => 12.0,
-        100..=159 if matches!((dest - 100) % 20, 5 | 17 | 18) => 1.0,
-        163 | 164 => 1.0,
-        230..=269 | 1100..=1159 if dest % 10 == 3 => return LFO_RATE_MOD_OCT_V3 / LFO_RATE_MOD_OCT,
-        500..=709 => match (dest - 500) % 30 {
-            2 => 24.0,
-            3 | 8 => 18.0,
-            _ => return 1.0,
-        },
-        _ => return 1.0,
-    };
-    old / mod_span(dest)
 }
 
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;
@@ -818,19 +788,6 @@ pub fn lfo_rate_mod_mul(p: &LfoParams, k: f32) -> f32 {
         let hz = p.rate_hz.clamp(LFO_MIN_HZ, LFO_KNOB_MAX_HZ);
         lfo_rate_from_knob(lfo_rate_knob(hz) + k) / hz
     }
-}
-
-/// A pre-BSP8 RATE row (`amt` x `LFO_RATE_MOD_OCT` octaves) as a knob offset reaching the same rate at full source
-/// (`reach` is the source's top: 1, or 0.5 on a bipolar row).
-pub fn lfo_rate_amount_from_oct(p: &LfoParams, amt: f32, reach: f32) -> f32 {
-    let oct = amt * reach * LFO_RATE_MOD_OCT;
-    let k = if p.bpm_sync {
-        oct / 14.0
-    } else {
-        let hz = p.rate_hz.clamp(LFO_MIN_HZ, LFO_KNOB_MAX_HZ);
-        lfo_rate_knob(hz * oct.clamp(-30.0, 30.0).exp2()) - lfo_rate_knob(hz)
-    };
-    (k / reach).clamp(-1.0, 1.0)
 }
 
 pub fn sync_beats(p: &LfoParams) -> f32 {
@@ -2353,12 +2310,12 @@ mod lfo_tests {
         assert!(eng.import_patch(&old));
         assert!(
             !eng.lfo_params[2].graph_on,
-            "an older patch must not inherit the previous graph"
+            "a patch without graph lines must not inherit the previous graph"
         );
         assert_eq!(eng.lfo_params[2].graph, LfoGraph::default());
         assert_eq!(eng.lfo_params[2].shape, fresh.lfo_params[2].shape);
 
-        let mut v2 = eng.export_patch().replacen(crate::patch::PATCH_MAGIC, "BSP2", 1);
+        let mut v2 = eng.export_patch();
         v2.push_str("L1=8,8;0,0,0;1,1,0\nL77=8,8;0,0,0;1,1,0\nLx=junk\nL3=broken\n");
         assert!(eng.import_patch(&v2));
         assert!(eng.lfo_params[1].graph_on && !eng.lfo_params[3].graph_on);

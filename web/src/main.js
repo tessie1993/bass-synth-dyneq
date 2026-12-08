@@ -116,8 +116,18 @@ function bootstrapBassSynthApp() {
   }
 
   function loadPresetValue(val) {
-    if (val.startsWith('u:')) engine.loadUserPreset(val.slice(2));
-    else engine.loadPreset(Number(val.slice(2)) || 0);
+    if (!val.startsWith('u:')) {
+      engine.loadPreset(Number(val.slice(2)) || 0);
+      return;
+    }
+    try {
+      engine.loadUserPreset(val.slice(2));
+    } catch (err) {
+      syncHeaderControls();
+      const msg = err && err.message ? err.message : String(err);
+      statusPill.textContent = msg.toUpperCase().slice(0, 64);
+      statusPill.title = 'This preset was saved by an older version and can no longer be loaded';
+    }
   }
 
   function stepPreset(dir) {
@@ -569,7 +579,7 @@ function bootstrapBassSynthApp() {
       statusPill.textContent = 'INIT WASM...';
       statusPill.classList.remove('is-active');
     } else if (st.running) {
-      statusPill.textContent = st.mode === 'worklet' ? 'RUST WASM | AUDIO ON' : 'RUST WASM | SCRIPT ON';
+      statusPill.textContent = 'RUST WASM | AUDIO ON';
       statusPill.title = 'Pure Rust WebAssembly DSP running';
       statusPill.classList.add('is-active');
       brandDot.style.background = '#2ba6e1';
@@ -746,6 +756,9 @@ function bootstrapBassSynthApp() {
         }
       })
       .catch((err) => {
+        const msg = err && err.message ? err.message : String(err);
+        statusPill.textContent = `AUDIO ERROR: ${msg.slice(0, 64)}`;
+        statusPill.title = msg;
         console.warn('[BassSynth gesture unlock]', err);
       });
   }

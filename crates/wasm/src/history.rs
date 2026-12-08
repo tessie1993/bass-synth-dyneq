@@ -1,7 +1,7 @@
 //! Synth undo / redo, the A-H slots and parameter locks of the main-thread engine (`bass_synth_dsp::history`).
 //!
 //! The history is its own host object next to the engine: `hist_create`, then every call takes it first and the
-//! engine second. `hist_blob_*` carries it over to a new wasm instance.
+//! engine second.
 
 use super::WasmHost;
 use bass_synth_dsp::history::{is_live_param, ParamHistory};
@@ -9,7 +9,6 @@ use bass_synth_dsp::history::{is_live_param, ParamHistory};
 #[derive(Default)]
 pub struct HistHost {
     hist: ParamHistory,
-    blob: Vec<f32>,
 }
 
 #[no_mangle]
@@ -154,37 +153,6 @@ pub unsafe extern "C" fn hist_locks_reapply(h: *mut HistHost, e: *mut WasmHost) 
     n as u32
 }
 
-/// Serialises the history into the blob buffer (`hist_blob_ptr`); returns its length in floats.
-#[no_mangle]
-pub unsafe extern "C" fn hist_blob_save(h: *mut HistHost) -> usize {
-    let h = &mut *h;
-    h.blob = h.hist.save_blob();
-    h.blob.len()
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn hist_blob_ptr(h: *mut HistHost) -> *mut f32 {
-    (*h).blob.as_mut_ptr()
-}
-
-/// Sizes the blob buffer to `len` floats for `hist_blob_load` and returns it.
-#[no_mangle]
-pub unsafe extern "C" fn hist_blob_reserve(h: *mut HistHost, len: usize) -> *mut f32 {
-    let h = &mut *h;
-    h.blob.clear();
-    h.blob.resize(len, 0.0);
-    h.blob.as_mut_ptr()
-}
-
-/// Replaces the history with the first `len` floats of the blob buffer; 0 (nothing changed) when they do not fit
-/// this engine.
-#[no_mangle]
-pub unsafe extern "C" fn hist_blob_load(h: *mut HistHost, len: usize) -> u32 {
-    let h = &mut *h;
-    let n = len.min(h.blob.len());
-    h.hist.load_blob(&h.blob[..n]) as u32
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,38 +209,6 @@ mod tests {
 
             hist_destroy(h);
             engine_destroy(e);
-        }
-    }
-
-    #[test]
-    fn the_blob_moves_the_history_to_another_host() {
-        unsafe {
-            let e = engine_create(48_000.0);
-            let h = hist_create();
-            engine_set_param(e, 0, 0.2);
-            hist_push(h, e);
-            engine_set_param(e, 0, 0.4);
-            hist_lock_toggle(h, 140);
-            let len = hist_blob_save(h);
-            let saved = core::slice::from_raw_parts(hist_blob_ptr(h), len).to_vec();
-
-            let e2 = engine_create(44_100.0);
-            let h2 = hist_create();
-            let dst = hist_blob_reserve(h2, len);
-            core::ptr::copy_nonoverlapping(saved.as_ptr(), dst, len);
-            assert_eq!(hist_blob_load(h2, len), 1);
-            assert_eq!((hist_depth(h2, 0), hist_lock_get(h2, 140)), (1, 1));
-            assert_eq!(hist_undo(h2, e2), 1);
-            assert_eq!(engine_get_param(e2, 0), 0.2);
-            assert_eq!(hist_blob_load(h2, len - 1), 0);
-            assert_eq!(hist_depth(h2, 1), 1);
-
-            for p in [h, h2] {
-                hist_destroy(p);
-            }
-            for p in [e, e2] {
-                engine_destroy(p);
-            }
         }
     }
 }

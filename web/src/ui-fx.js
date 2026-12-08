@@ -3,7 +3,7 @@
 
 import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, engineLabels } from './params.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
-import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_TARGET_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
+import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible } from './ui-shell.js';
 
 const FXUI_COUNT = 13;

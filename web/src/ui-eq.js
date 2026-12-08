@@ -832,84 +832,64 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   // 2. Authoritative Locked Constants & Param Accessors
   // ---------------------------------------------------------------------------
   const PID = {
-    enabled: PARAM_ID?.EQ_ENABLED ?? 400,
-    dryWet: PARAM_ID?.EQ_DRY_WET ?? 401,
-    shiftSt: PARAM_ID?.EQ_SHIFT_ST ?? 402,
-    inputGain: PARAM_ID?.EQ_INPUT_GAIN_DB ?? 403,
-    outputGain: PARAM_ID?.EQ_OUTPUT_GAIN_DB ?? 404,
-    softSat: PARAM_ID?.EQ_SOFT_SAT ?? 405,
-    analog: PARAM_ID?.EQ_ANALOG ?? 406,
-    smoothness: PARAM_ID?.EQ_SMOOTHNESS_PCT ?? 407,
-    nonlinearGain: PARAM_ID?.EQ_NONLINEAR_GAIN ?? 408,
-    msMode: PARAM_ID?.EQ_MS_MODE ?? 409,
-    agc: PARAM_ID?.EQ_AGC ?? 410,
-    safetyLimiter: PARAM_ID?.EQ_SAFETY_LIMITER ?? 411,
-    hpEnabled: PARAM_ID?.EQ_HP_ENABLED ?? 412,
-    hpFreq: PARAM_ID?.EQ_HP_FREQ ?? 413,
-    hpSlope: PARAM_ID?.EQ_HP_SLOPE_DB ?? 414,
-    lpEnabled: PARAM_ID?.EQ_LP_ENABLED ?? 415,
-    lpFreq: PARAM_ID?.EQ_LP_FREQ ?? 416,
-    lpSlope: PARAM_ID?.EQ_LP_SLOPE_DB ?? 417,
-    autoListenActive: PARAM_ID?.EQ_AUTO_LISTEN_ACTIVE ?? 418,
-    autoListenFreq: PARAM_ID?.EQ_AUTO_LISTEN_FREQ ?? 419,
-    autoListenQ: PARAM_ID?.EQ_AUTO_LISTEN_Q ?? 420,
-    maxBands: PARAM_ID?.EQ_AUTO_EQ_MAX_BANDS ?? 421,
-    analyzerPaused: PARAM_ID?.EQ_ANALYZER_PAUSED ?? 422,
+    enabled: PARAM_ID.EQ_ENABLED,
+    dryWet: PARAM_ID.EQ_DRY_WET,
+    shiftSt: PARAM_ID.EQ_SHIFT_ST,
+    inputGain: PARAM_ID.EQ_INPUT_GAIN_DB,
+    outputGain: PARAM_ID.EQ_OUTPUT_GAIN_DB,
+    softSat: PARAM_ID.EQ_SOFT_SAT,
+    analog: PARAM_ID.EQ_ANALOG,
+    smoothness: PARAM_ID.EQ_SMOOTHNESS_PCT,
+    nonlinearGain: PARAM_ID.EQ_NONLINEAR_GAIN,
+    msMode: PARAM_ID.EQ_MS_MODE,
+    agc: PARAM_ID.EQ_AGC,
+    safetyLimiter: PARAM_ID.EQ_SAFETY_LIMITER,
+    hpEnabled: PARAM_ID.EQ_HP_ENABLED,
+    hpFreq: PARAM_ID.EQ_HP_FREQ,
+    hpSlope: PARAM_ID.EQ_HP_SLOPE_DB,
+    lpEnabled: PARAM_ID.EQ_LP_ENABLED,
+    lpFreq: PARAM_ID.EQ_LP_FREQ,
+    lpSlope: PARAM_ID.EQ_LP_SLOPE_DB,
+    autoListenActive: PARAM_ID.EQ_AUTO_LISTEN_ACTIVE,
+    autoListenFreq: PARAM_ID.EQ_AUTO_LISTEN_FREQ,
+    autoListenQ: PARAM_ID.EQ_AUTO_LISTEN_Q,
+    maxBands: PARAM_ID.EQ_AUTO_EQ_MAX_BANDS,
+    analyzerPaused: PARAM_ID.EQ_ANALYZER_PAUSED,
   };
 
   const ACT = {
-    equalize: EQ_ACTION?.EQUALIZE ?? 0,
-    separate: EQ_ACTION?.SEPARATE ?? 1,
-    removeResonances: EQ_ACTION?.REMOVE_RESONANCES ?? 2,
-    toggleAnalyzeSource: EQ_ACTION?.TOGGLE_ANALYZE_SOURCE ?? 3,
-    toggleAnalyzeTarget: EQ_ACTION?.TOGGLE_ANALYZE_TARGET ?? 4,
-    swapSourceTarget: EQ_ACTION?.SWAP_SOURCE_TARGET ?? 5,
-    resetAnalysis: EQ_ACTION?.RESET_ANALYSIS ?? 6,
-    swapGains: EQ_ACTION?.SWAP_GAINS ?? 7,
-    invertGains: EQ_ACTION?.INVERT_GAINS ?? 8,
-    resetBands: EQ_ACTION?.RESET_BANDS ?? 9,
-    profileBase: EQ_ACTION?.LOAD_PROFILE_0 ?? 10,
+    equalize: EQ_ACTION.EQUALIZE,
+    separate: EQ_ACTION.SEPARATE,
+    removeResonances: EQ_ACTION.REMOVE_RESONANCES,
+    toggleAnalyzeSource: EQ_ACTION.TOGGLE_ANALYZE_SOURCE,
+    toggleAnalyzeTarget: EQ_ACTION.TOGGLE_ANALYZE_TARGET,
+    swapSourceTarget: EQ_ACTION.SWAP_SOURCE_TARGET,
+    resetAnalysis: EQ_ACTION.RESET_ANALYSIS,
+    swapGains: EQ_ACTION.SWAP_GAINS,
+    invertGains: EQ_ACTION.INVERT_GAINS,
+    resetBands: EQ_ACTION.RESET_BANDS,
+    profileBase: EQ_ACTION.LOAD_PROFILE_0,
   };
 
-  const bPid = (b, k) => (typeof eqBandParam === 'function' ? eqBandParam(b, k) : 500 + b * 30 + k);
-  const hFundPid = (b) => (typeof eqHarmDynFundParam === 'function' ? eqHarmDynFundParam(b) : 710 + b);
-  const mPid = (m, k) => (typeof eqModParam === 'function' ? eqModParam(m, k) : 720 + m * 8 + k);
+  const bPid = eqBandParam;
+  const hFundPid = eqHarmDynFundParam;
+  const mPid = eqModParam;
 
-  const BAND_COLORS = Array.isArray(EQ_BAND_COLORS) && EQ_BAND_COLORS.length >= 7
-    ? EQ_BAND_COLORS
-    : ['#8f6ce0', '#4f7be6', '#2fa3c4', '#3ca668', '#89b842', '#c99c3c', '#cf5955'];
+  const BAND_COLORS = EQ_BAND_COLORS;
 
-  const FILTER_NAMES = Array.isArray(EQ_FILTER_TYPE_NAMES) && EQ_FILTER_TYPE_NAMES.length >= 14
-    ? EQ_FILTER_TYPE_NAMES
-    : [
-        'Peak', 'Low-Shelf', 'High-Shelf', 'Res Low-Shelf', 'Res High-Shelf',
-        'Band-Shelf', 'Band-Shelf Steep', 'High-Pass', 'Low-Pass',
-        'HP 1-Pole', 'LP 1-Pole', 'Band-Pass', 'Notch', 'Tilt',
-      ];
+  const FILTER_NAMES = EQ_FILTER_TYPE_NAMES;
 
-  const SOURCE_PROFILES = Array.isArray(EQ_SOURCE_PROFILES) && EQ_SOURCE_PROFILES.length >= 5
-    ? EQ_SOURCE_PROFILES
-    : ['Club Sub Bass', 'Neuro / DnB Bass', 'Modern Trap 808', 'Warm Analog Moog', 'Pink Reference (-3dB/oct)'];
+  const SOURCE_PROFILES = EQ_SOURCE_PROFILES;
 
-  const DETECTOR_MODES = Array.isArray(EQ_DETECTOR_MODES) && EQ_DETECTOR_MODES.length >= 3
-    ? EQ_DETECTOR_MODES
-    : ['Filtered Comp', 'Filtered', 'Entire Spectrum'];
+  const DETECTOR_MODES = EQ_DETECTOR_MODES;
 
-  const TRANSFER_SHAPES = Array.isArray(EQ_TRANSFER_SHAPES) && EQ_TRANSFER_SHAPES.length >= 3
-    ? EQ_TRANSFER_SHAPES
-    : ['Linear', 'Squared', 'Logarithmic'];
+  const TRANSFER_SHAPES = EQ_TRANSFER_SHAPES;
 
-  const MOD_TYPES = Array.isArray(EQ_MOD_TYPES) && EQ_MOD_TYPES.length >= 5
-    ? EQ_MOD_TYPES
-    : ['Off', 'LFO', 'Follower', 'PitchTrack', 'Random'];
+  const MOD_TYPES = EQ_MOD_TYPES;
 
-  const MOD_TARGETS = Array.isArray(EQ_MOD_TARGETS) && EQ_MOD_TARGETS.length >= 4
-    ? EQ_MOD_TARGETS
-    : ['Band Freq', 'Band Gain', 'Dyn Gain', 'Band Q'];
+  const MOD_TARGETS = EQ_MOD_TARGETS;
 
-  const BAND_CHANNELS_BASE = Array.isArray(EQ_BAND_CHANNELS) && EQ_BAND_CHANNELS.length > 0
-    ? EQ_BAND_CHANNELS
-    : ['L+R / M+S', 'Left / Mid', 'Right / Side'];
+  const BAND_CHANNELS_BASE = EQ_BAND_CHANNELS;
 
   // Slope choices of the engine (dynamic_eq EDGE_SLOPES_DB / BAND_SLOPES_DB)
   const EDGE_SLOPES = EQ_EDGE_SLOPES;
