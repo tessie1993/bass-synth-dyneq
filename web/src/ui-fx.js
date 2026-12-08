@@ -5,8 +5,9 @@ import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TE
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
 import { makeCollapsible, mountCardsWhenPhone, knobReadouts } from './ui-shell.js';
+import { mountConvImpulse } from './conv-ir.js';
 
-const FXUI_COUNT = 13;
+const FXUI_COUNT = 14;
 const FXUI_BUS_NAMES = ['MAIN', 'BUS 1', 'BUS 2'];
 const FXUI_USER_KEY = 'bass-synth-fx-rack-presets';
 const FXUI_USER_MOD_KEY = 'bass-synth-fx-module-presets';
@@ -17,6 +18,7 @@ const FXUI_RATE_DIVS = engineLabels('FX_RATE_DIV');
 const FXUI_REV_TYPES = engineLabels('FX_REVERB_TYPE');
 const FXUI_COMP_MODES = engineLabels('FX_COMP_MODE');
 const FXUI_MB_MODES = engineLabels('FX_MULTIBAND_MODE');
+const FXUI_CONV_DIVS = engineLabels('FX_CONV_PRE_DELAY_DIV');
 // Readout of an FX knob, from the engine (fx_readout)
 const fxuiFmt = (engine, id) => (v) => engine.ruleText('fx_readout', id, v);
 // fx_rack_param kinds
@@ -24,7 +26,8 @@ const FXUI_P = { ON: 0, BYPASS: 1, LEVEL: 2, BUS: 3, SPLIT: 4, ORDER: 5 };
 
 // Control rows: ['k', id, label] knob · ['t', id, label] toggle · ['g', id, names, label] segmented ·
 // ['m', id, names, label] menu with < > · ['s', id, names, label] select · ['n', id, min, max, label] stepper ·
-// ['h', text] group heading. A trailing function decides visibility from the current values.
+// ['h', text] group heading · ['ir', id, label] impulse menu with import (conv-ir.js). A trailing function decides
+// visibility from the current values.
 const FXUI_MODULES = [
   {
     name: 'DISTORTION', color: '#ff6b4a', mix: 273, disp: 'dist',
@@ -194,6 +197,22 @@ const FXUI_MODULES = [
       ['k', 2141, 'FREQ', (g) => g(2140) >= 0.5],
       ['k', 2142, 'WIDTH'],
       ['k', 2143, 'PAN'],
+    ],
+  },
+  {
+    name: 'CONVOLVE', color: '#c48bff', mix: 2188, noSc: true,
+    ctl: [
+      ['ir', 2177, 'IMPULSE'],
+      ['k', 2178, 'SIZE'],
+      ['k', 2179, 'TONE'],
+      ['t', 2180, 'ϕ MIN'],
+      ['t', 2182, 'BPM'],
+      ['k', 2181, 'PRE-DLY', (g) => g(2182) < 0.5],
+      ['s', 2183, FXUI_CONV_DIVS, 'PRE-DLY', (g) => g(2182) >= 0.5],
+      ['k', 2184, 'ATTACK'],
+      ['k', 2185, 'DECAY'],
+      ['k', 2186, 'DAMP'],
+      ['k', 2187, 'IR GAIN'],
     ],
   },
 ];
@@ -768,6 +787,8 @@ export function mountFxRack(parent, ctx) {
       registerSync(c[1], sync);
       sync();
       node.appendChild(markModDest(seg, c[1]));
+    } else if (kind === 'ir') {
+      node = mountConvImpulse(ctx, c[2], d.color);
     } else if (kind === 'm') {
       node = el('div', 's2-fxr-wide s2-fxr-mode');
       node.appendChild(el('div', 'knob-label', c[3]));
@@ -835,7 +856,8 @@ export function mountFxRack(parent, ctx) {
     mountParamKnob(out, levelIds[m], { label: 'LEVEL', size: 46, color: '#9aa9b5' });
     mbody.appendChild(out);
     box.appendChild(mbody);
-    scDraws[m] = fxuiMountSc(ctx, m, d.color, box, head, mbody, el, btn);
+    // CONVOLVE has no sidechain (the engine's sidechain units cover the first thirteen modules)
+    scDraws[m] = d.noSc ? null : fxuiMountSc(ctx, m, d.color, box, head, mbody, el, btn);
     rack.appendChild(box);
     boxes.push(box);
 

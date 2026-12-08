@@ -61,7 +61,7 @@ pub unsafe extern "C" fn assets_job_path(job: *mut AssetJob, len: usize) -> *mut
     j.path.as_mut_ptr()
 }
 
-/// Starts a run. `target`: 0 auto (page-wide), 1 wavetable, 2 sample, 3 noise. `osc`: 0..2. `mode`:
+/// Starts a run. `target`: 0 auto (page-wide), 1 wavetable, 2 sample, 3 noise, 4 impulse response. `osc`: 0..2. `mode`:
 /// wavetable import mode code (0 auto, 1 pitch average, 2 zero snap, 3 follow, 4 frequency estimate,
 /// 5..8 FFT 256..2048, 9 single cycle, 10 split at `split` samples).
 #[no_mangle]

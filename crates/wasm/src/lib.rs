@@ -8,6 +8,7 @@
 
 mod assets;
 mod clips;
+mod conv;
 mod device_store;
 mod env;
 mod formats;
@@ -84,7 +85,9 @@ pub struct WasmHost {
 
 #[no_mangle]
 pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
-    let engine = BassSynthEngine::new(sample_rate);
+    let mut engine = BassSynthEngine::new(sample_rate);
+    // The page prepares CONVOLVE impulses on its own thread (conv.rs), never the audio callback.
+    engine.conv.inline = false;
     let mut telemetry = vec![0.0; TELEMETRY_LEN];
     engine.write_telemetry(&mut telemetry);
     let host = Box::new(WasmHost {

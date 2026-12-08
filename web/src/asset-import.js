@@ -1,4 +1,4 @@
-// User content import: wavetables from audio or images, samples, noises, LFO shapes, tunings, MIDI
+// User content import: wavetables from audio or images, samples, noises, impulse responses, LFO shapes, tunings, MIDI
 // clips, presets, folders and zips, by picker or by drop on the page. The engine
 // (crates/formats/src/assets) reads, routes and reports each file; this module reads the bytes, keeps
 // what came back in the matching library (device file store) and shows the report.
@@ -10,7 +10,7 @@ import { storeImportedItem } from './ref-preset-import.js';
 import { askPersistence } from './device-store.js';
 
 // Where audio goes (the engine's Target codes).
-export const ASSET_TARGET = Object.freeze({ PAGE: 0, WAVETABLE: 1, SAMPLE: 2, NOISE: 3 });
+export const ASSET_TARGET = Object.freeze({ PAGE: 0, WAVETABLE: 1, SAMPLE: 2, NOISE: 3, IMPULSE: 4 });
 
 // [engine mode code, label, hint] (crates/formats/src/assets/wavetable.rs Mode::from_code)
 export const WT_IMPORT_MODES = Object.freeze([
@@ -37,6 +37,8 @@ const _AI_LIBS = {
   wavetable: { dir: 'user-tables/', base: 900000, max: 949999 },
   sample: { dir: 'user-samples/', base: 950000, max: 999999 },
   noise: { dir: 'user-noises/', base: 0, max: 1e9 },
+  // CONVOLVE impulses: ids from 17, the engine's first imported-impulse value (crates/dsp/src/fx/convolve.rs)
+  ir: { dir: 'user-irs/', base: 16, max: 4095 },
 };
 const _AI_NOISE_KEY = 'bass-synth-noise-sample-v1';
 const _AI_TUNING_KEY = 'bass-synth-tuning-v1';
@@ -61,12 +63,13 @@ export function onAssetChange(fn) {
   return () => _aiListeners.delete(fn);
 }
 
-// Places that take imported items: 'wavetable' (osc, entry), 'sample' (osc, entry), 'midi' (bytes, name), 'refresh' ().
+// Places that take imported items: 'wavetable' (osc, entry), 'sample' (osc, entry), 'midi' (bytes, name),
+// 'impulse' (library entry), 'refresh' ().
 export function setAssetHandler(kind, fn) {
   _aiHandlers[kind] = fn;
 }
 
-// The stored list of a library ('wavetable', 'sample' or 'noise'): [{ id, name, category, ... }].
+// The stored list of a library ('wavetable', 'sample', 'noise' or 'ir'): [{ id, name, category, ... }].
 export function userLibrary(kind) {
   const lib = _AI_LIBS[kind];
   if (!lib) return Promise.resolve([]);
@@ -321,6 +324,11 @@ async function _aiStore(engine, item) {
         const id = await _aiAdd('noise', entry, bufs.slice(0, 2), info.rate);
         return { ...info, stored: { kind: 'noise', id } };
       }
+      case 'impulse': {
+        const entry = { name: info.name, category: info.category, rate: info.rate, channels: info.channels, seconds: info.seconds, hash: info.hash };
+        const id = await _aiAdd('ir', entry, bufs.slice(0, 2), info.rate);
+        return { ...info, stored: { kind: 'impulse', id, entry: { ...entry, id } } };
+      }
       case 'tuning':
         return { ...info, stored: { kind: 'tuning', offsets: bufs[0] } };
       case 'midi':
@@ -392,6 +400,11 @@ export async function applyImported(engine, out, opts = {}) {
   }
   const noise = first('noise');
   if (noise && (await useNoise(engine, noise.stored.id))) noise.placed = 'playing in the NOISE oscillator (Sample type)';
+  const impulse = first('impulse');
+  if (impulse && _aiHandlers.impulse) {
+    await _aiHandlers.impulse(impulse.stored.entry);
+    impulse.placed = 'loaded into CONVOLVE';
+  }
   const tuning = out.results.filter((r) => r.stored && r.stored.kind === 'tuning').pop();
   if (tuning) {
     useTuning(engine, { name: tuning.name, offsets: tuning.stored.offsets });
@@ -414,6 +427,7 @@ const _AI_WHERE = {
   wavetable: 'User imports in the oscillator browser',
   sample: 'User imports in the oscillator sample browser',
   noise: 'NOISE sample list',
+  impulse: 'CONVOLVE impulse menu, Imported',
   shape: 'LFO shape browser, User folder',
   preset: 'user presets',
 };
@@ -429,6 +443,8 @@ function _aiStat(r) {
       return `sample · root MIDI ${r.root} · ${secs(r.seconds)}`;
     case 'noise':
       return `noise · ${r.channels === 2 ? 'stereo' : 'mono'} · ${secs(r.seconds)}`;
+    case 'impulse':
+      return `impulse response · ${r.channels === 2 ? 'stereo' : 'mono'} · ${secs(r.seconds)}`;
     case 'tuning':
       return 'tuning file';
     case 'midi':
@@ -523,7 +539,7 @@ export async function importAndReport(engine, files, opts = {}) {
 }
 
 // Page-wide drop (a drop on an element with data-asset-target goes to that place: 1 oscillator
-// wavetable with data-asset-osc, 2 oscillator sample, 3 noise), and the stored noise and tuning.
+// wavetable with data-asset-osc, 2 oscillator sample, 3 noise, 4 CONVOLVE impulse), and the stored noise and tuning.
 export function mountAssetImport({ engine }) {
   const tuning = currentTuning();
   if (tuning) engine.setTuning(tuning.offsets);
@@ -533,7 +549,7 @@ export function mountAssetImport({ engine }) {
   const veil = document.createElement('div');
   veil.className = 'ai-drop';
   veil.hidden = true;
-  veil.textContent = 'Drop to import: wavetables, samples, noises, LFO shapes, tunings, MIDI, presets, folders, zips';
+  veil.textContent = 'Drop to import: wavetables, samples, noises, impulse responses, LFO shapes, tunings, MIDI, presets, folders, zips';
   document.body.appendChild(veil);
   let depth = 0;
   const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));

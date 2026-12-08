@@ -55,19 +55,39 @@ pub enum Target {
     Wavetable,
     Sample,
     Noise,
+    /// An impulse response for the CONVOLVE module.
+    Impulse,
 }
 
 impl Target {
-    /// 0 auto, 1 wavetable, 2 sample, 3 noise.
+    /// 0 auto, 1 wavetable, 2 sample, 3 noise, 4 impulse response.
     pub fn from_code(code: u32) -> Target {
         match code {
             1 => Target::Wavetable,
             2 => Target::Sample,
             3 => Target::Noise,
+            4 => Target::Impulse,
             _ => Target::Auto,
         }
     }
 }
+
+/// Longest impulse kept, in seconds at the file's own rate: what the CONVOLVE module plays at
+/// SIZE 100 %.
+pub const IMPULSE_MAX_SECONDS: f32 = bass_synth_dsp::fx::convolve::prepare::MAX_SECONDS;
+
+/// Folder names impulse-response collections use. The reference manual names no impulse folder
+/// (its file-structure appendix lists none); these are the common names of IR libraries.
+const IMPULSE_DIRS: &[&str] = &[
+    "impulse responses",
+    "impulse response",
+    "impulses",
+    "impulse",
+    "irs",
+    "ir",
+    "convolution",
+    "reverb irs",
+];
 
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -192,6 +212,9 @@ fn folder_target(path: &str) -> Target {
     let lower = path.to_ascii_lowercase();
     let dirs: Vec<&str> = lower.split('/').collect();
     let dirs = &dirs[..dirs.len().saturating_sub(1)];
+    if dirs.iter().any(|d| IMPULSE_DIRS.contains(&d.trim())) {
+        return Target::Impulse;
+    }
     if dirs.iter().any(|d| matches!(d.trim(), "noise" | "noises")) {
         return Target::Noise;
     }
@@ -562,6 +585,7 @@ impl Batch {
         match target {
             Target::Sample => self.sample(path, a),
             Target::Noise => self.noise(path, a),
+            Target::Impulse => self.impulse(path, a, fnv1a(bytes)),
             _ if self.opts.mode == Mode::SingleCycle => self.single_cycles(path, a),
             _ => self.wavetable(path, a),
         }
@@ -764,6 +788,54 @@ impl Batch {
         }
     }
 
+    /// An impulse response: the first two channels at the file's rate, cut to what the module
+    /// plays, with a content hash that lets a patch find it again on another device.
+    fn impulse(&mut self, path: &str, a: Audio, hash: u64) -> Output {
+        let (mut notes, mut dropped) = (Vec::new(), Vec::new());
+        Self::source_lines(&a, &mut notes, &mut dropped);
+        let rate = a.rate;
+        let mut data = a.data;
+        let full = data[0].len();
+        let max = ((IMPULSE_MAX_SECONDS as f64 * rate as f64).ceil() as usize).max(1);
+        if full > max {
+            data.iter_mut().for_each(|c| c.truncate(max));
+            dropped.push(format!(
+                "cut from {:.2} s to {:.1} s (the longest impulse CONVOLVE plays)",
+                full as f64 / rate as f64,
+                IMPULSE_MAX_SECONDS
+            ));
+        }
+        if data.len() > 1 && data[0] == data[1] {
+            data.truncate(1);
+        }
+        notes.push(
+            if data.len() > 1 {
+                "stereo impulse: the left input plays through its left channel, the right input through its right"
+            } else {
+                "mono impulse: both sides play through it"
+            }
+            .to_string(),
+        );
+        notes.push("resampled to the engine rate and normalised to unit energy when it plays".to_string());
+        let mut s = self.head(path, "impulse");
+        let _ = write!(
+            s,
+            ",\"rate\":{},\"channels\":{},\"seconds\":{},\"hash\":\"{:016x}\"",
+            rate,
+            data.len(),
+            num(data[0].len() as f64 / rate as f64),
+            hash
+        );
+        Self::lists(&mut s, &notes, &dropped);
+        s.push_str(",\"buf\":0}");
+        Output {
+            json: s,
+            patch: None,
+            bytes: Vec::new(),
+            bufs: data,
+        }
+    }
+
     fn image(&mut self, path: &str, bytes: &[u8]) -> Output {
         match png::decode(bytes).and_then(|img| wavetable::from_image(&img)) {
             Ok(f) => self.table_output(path, f, Vec::new(), Vec::new(), MorphSource::Unstated),
@@ -841,6 +913,35 @@ mod tests {
         let j = &o.json;
         let at = j.find("\"kind\":\"").unwrap() + 8;
         j[at..at + j[at..].find('"').unwrap()].to_string()
+    }
+
+    #[test]
+    fn impulses_route_by_folder_or_place_keep_two_channels_and_are_cut_to_what_the_module_plays() {
+        let mut b = Batch::new(Options::default());
+        let tail: Vec<f32> = (0..20_000)
+            .map(|i| ((i * 37 % 101) as f32 / 101.0 - 0.5) * (-(i as f32) / 4000.0).exp())
+            .collect();
+        let other: Vec<f32> = tail.iter().map(|v| -v).collect();
+        b.add(
+            "Lib/Impulse Responses/Room.wav",
+            wav_bytes(&[&tail, &other], 48_000, None, None),
+        );
+        b.add("Lib/IRs/Mono.wav", wav_bytes(&[&tail, &tail], 48_000, None, None));
+        let long = vec![0.25_f32; 8000 * 6];
+        let mut placed = Batch::new(Options {
+            target: Target::Impulse,
+            ..Options::default()
+        });
+        placed.add("Long.wav", wav_bytes(&[&long], 8000, None, None));
+        let out = drain(&mut b);
+        assert_eq!(out.iter().map(kind_of).collect::<Vec<_>>(), ["impulse", "impulse"]);
+        assert_eq!(out[0].bufs.len(), 2);
+        assert!(out[0].json.contains("\"channels\":2") && out[0].json.contains("\"hash\":\""));
+        assert_eq!(out[1].bufs.len(), 1, "identical sides are one channel");
+        let cut = drain(&mut placed);
+        assert_eq!(kind_of(&cut[0]), "impulse");
+        assert_eq!(cut[0].bufs[0].len(), (IMPULSE_MAX_SECONDS * 8000.0) as usize);
+        assert!(cut[0].json.contains("cut from 6.00 s to 4.0 s"), "{}", cut[0].json);
     }
 
     #[test]
@@ -1036,6 +1137,10 @@ mod tests {
         );
         assert_eq!(parse_override(b"[12]"), None);
         assert_eq!(folder_target("A/Noise/x.wav"), Target::Noise);
+        assert_eq!(folder_target("Lib/Impulse Responses/Hall.wav"), Target::Impulse);
+        assert_eq!(folder_target("IRs/Plate.flac"), Target::Impulse);
+        assert_eq!(folder_target("Hall IR.wav"), Target::Wavetable);
+        assert_eq!(Target::from_code(4), Target::Impulse);
         assert_eq!(folder_target("noise.wav"), Target::Wavetable);
         assert_eq!(strip_ext("a.b/c"), "a.b/c");
     }

@@ -45,6 +45,9 @@ fn not_a_knob(id: u32) -> Option<&'static str> {
             "id 0 is the matrix row's empty destination; MAIN and DIRECT level (2344, 2345) are the output destinations"
         }
         1600..=1663 => "legacy step velocity",
+        2178 | 2184..=2186 => {
+            "reshapes the CONVOLVE impulse, which is prepared off the audio thread and swapped in with a crossfade"
+        }
         _ => return None,
     })
 }
@@ -64,7 +67,9 @@ fn slot_of(id: u32) -> Option<usize> {
 /// delay's repeats inside the rendered window and its right side unlinked (synced for its division),
 /// a module processing highs only for the splitter crossover, a mid band with gain for its frequency
 /// and Q, the reverb, compressor and multiband modes whose controls these are, a sidechain unit in TRIGGER mode on OSC A for its threshold and smoothing, and the
-/// utility's sidechain on its WIDTH target, the one setting that differs from its gain targets.
+/// utility's sidechain on its WIDTH target, the one setting that differs from its gain targets;
+/// the convolver on the plate for its impulse menu (both ends of which are other impulses) and
+/// synced for its pre-delay division.
 fn fx_setup(id: u32) -> Vec<(u32, f32)> {
     use crate::sidechain::*;
     match id {
@@ -79,6 +84,8 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
         }
         2168 => vec![(2167, 1.0)],
         2171..=2173 => vec![(2170, 1.0)],
+        2177 => vec![(2177, 2.0)],
+        2183 => vec![(2182, 1.0)],
         SC_ID_BASE..=2807 => {
             let (unit, field) = (
                 ((id - SC_ID_BASE) as usize) / SC_STRIDE,

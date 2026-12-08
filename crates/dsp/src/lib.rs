@@ -39,6 +39,7 @@ pub mod patch;
 #[rustfmt::skip]
 pub mod presets;
 pub mod capture;
+pub mod conv_host;
 pub mod history;
 pub mod preview;
 pub mod resample;
@@ -967,6 +968,8 @@ pub struct BassSynthEngine {
     pub seq_log: seqlog::SeqLog,
     /// Input notes sent past the arp because they fell outside its key or velocity range.
     arp_bypass: [u64; 2],
+    /// The CONVOLVE module's impulse: requests, preparation, the patch's reference to an import.
+    pub conv: conv_host::ConvHost,
 }
 
 impl BassSynthEngine {
@@ -1122,6 +1125,7 @@ impl BassSynthEngine {
             notices: notice::ParamNotices::default(),
             seq_log: seqlog::SeqLog::default(),
             arp_bypass: [0; 2],
+            conv: conv_host::ConvHost::new(),
         };
         engine.apply_sound(presets::BOOT_PARAMS, &presets::BOOT_MODS, &[]);
         // A fresh engine keeps the demo bassline on the clip transport.
@@ -1916,6 +1920,9 @@ impl BassSynthEngine {
     }
 
     fn render_block(&mut self, out_l: &mut [f32], out_r: &mut [f32]) {
+        if self.conv.inline {
+            self.conv_service_inline();
+        }
         let frames = out_l.len().min(out_r.len());
         self.release_auditions(frames);
         let sr = self.sample_rate;
@@ -5593,8 +5600,9 @@ mod tests {
                 let mut eng = BassSynthEngine::new(48_000.0);
                 eng.set_param(102, 3.0);
                 eng.set_param(107, 4.0);
-                const ON: [u32; FX_MODULES] =
-                    [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054];
+                const ON: [u32; FX_MODULES] = [
+                    270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054, 2176,
+                ];
                 for id in ON {
                     eng.set_param(id, 0.0);
                 }
