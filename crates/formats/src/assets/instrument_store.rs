@@ -329,6 +329,7 @@ impl Sender {
 mod tests {
     use super::*;
     use crate::assets::instrument::{plan, sample_pcm, tests::wav16};
+    use alloc::vec;
     use bass_synth_dsp::multisample::Instruments;
 
     fn stored() -> (Vec<u8>, Vec<Vec<u8>>) {

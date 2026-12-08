@@ -432,7 +432,8 @@ mod tests {
         }
         assert_eq!(refused(&lost), "a sample began before the previous one was complete");
         let mut cut = m.clone();
-        cut[3].truncate(cut[3].len() - 1);
+        let n = cut[3].len() - 1;
+        cut[3].truncate(n);
         assert_eq!(refused(&cut), "the message length does not match its header");
         let mut long = m.clone();
         long[3].push(0);
