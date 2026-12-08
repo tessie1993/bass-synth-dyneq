@@ -16,7 +16,6 @@ import {
   NOISE_TYPE_NAMES,
   STEAL_PRIORITY_NAMES,
   MOD_SOURCE_NAMES,
-  MOD_SOURCE_COLORS,
   MOD_SLOT_COUNT,
   MOD_SOURCE_ORDER,
   NUM_ENVS,
@@ -24,8 +23,13 @@ import {
   envSourceId,
   macroSourceId,
   macroParam,
+  macroOfSource,
   modDestName,
   isModDest,
+  modSourceColor,
+  moduleSourceId,
+  modRowStride,
+  registerModKnob,
   oscParam,
   envParam,
   matrixParam,
@@ -42,6 +46,7 @@ import {
   harmonicFill,
   noteName,
 } from './params.js';
+import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
@@ -62,41 +67,22 @@ export function mountSynthUi(container, engine) {
   const paramControls = new Map(); // paramId -> Array<() => void> sync callbacks
   const content = createContentLibrary(engine);
   window.__BASS_SYNTH_CONTENT__ = content;
-  const knobRegistry = new Map(); // paramId -> knob instances for mod rings
-  const switchRegistry = [];
-
-  function markModDest(el, idOrFn) {
-    const getId = typeof idOrFn === 'function' ? idOrFn : () => idOrFn;
-    const apply = () => {
-      const id = String(getId());
-      if (el.dataset.paramId === id) return;
-      el.dataset.paramId = id;
-      el.classList.toggle('is-mod-dest', isModDest(Number(id)));
-    };
-    apply();
-    if (!isModDest(getId()) && typeof idOrFn !== 'function') return el;
-    el.classList.add('s2-mod-switch');
-    switchRegistry.push({ el, getId, apply });
-    el.addEventListener('contextmenu', (e) => {
-      const id = getId();
-      if (!isModDest(id)) return;
-      e.preventDefault();
-      openKnobMenu(id, el);
-    });
-    return el;
-  }
-
-  function registerModKnob(id, k) {
-    if (!knobRegistry.has(id)) knobRegistry.set(id, []);
-    knobRegistry.get(id).push(k);
-    k.el.dataset.paramId = String(id);
-    if (isModDest(id)) k.el.classList.add('is-mod-dest');
-    k.el.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      openKnobMenu(id, k.el);
-    });
-    return k;
-  }
+  // Sources, destinations, rings and depth handles of the whole page (mod-assign.js)
+  const mod = createModAssign({
+    engine,
+    root,
+    matrixOp: (fn, args, opts) => matrixOp(fn, args, opts),
+    matrixError: (code) => {
+      if (MATRIX_ERRORS[code]) showMapToast(MATRIX_ERRORS[code]);
+    },
+    openKnobMenu: (id, anchor) => openKnobMenu(id, anchor),
+    openSourceMenu: (src, anchor) => openSourceMenu(src, anchor),
+    closeMenus: () => closeKnobMenu(),
+    toast: (text) => showMapToast(text),
+  });
+  const markModDest = mod.markDest;
+  const bindLongPress = mod.registerSource;
+  const viewBand = mod.viewBand;
 
   const telEnv = (t, e) => {
     if (!t || t.length < TELE.len) return 0;
@@ -214,18 +200,10 @@ export function mountSynthUi(container, engine) {
     return wrap;
   }
 
-  // --- Modulation routing: hold a source and drag it onto a control; routings are edited in popovers ---
-  // The selected source tab owns the knob halos (the others show grey)
-  let selectedSource = 0;
-  function selectSource(src) {
-    if (selectedSource === src) return;
-    selectedSource = src;
-    invalidateHalo();
-    updateKnobModRings();
-  }
   // Every matrix edit is an engine op (crates/wasm/src/matrix.rs); JS shows the result
   const MATRIX_ERRORS = {
     '-1': `All ${MOD_SLOT_COUNT} matrix slots are in use`,
+    '-4': 'This control cannot be modulated',
     '-5': 'Every LFO is already in use',
     '-7': 'The matrix is locked (MENU → Lock Matrix)',
   };
@@ -247,244 +225,13 @@ export function mountSynthUi(container, engine) {
   function routeSource(src, destId) {
     return matrixOp('mod_assign', [src, destId], { undo: true });
   }
-  // [slot, other end, bypassed, amount] rows of a source or a destination
+  // Slots of the [slot, other end, bypassed, amount, ...] rows of a source or a destination
   function matrixRows(fn, key) {
-    const b = engine.matrixRead(fn, [key], 4);
+    const stride = modRowStride();
+    const b = engine.matrixRead(fn, [key], stride);
     const out = [];
-    for (let i = 0; i < b.length; i += 4) out.push(b[i]);
+    for (let i = 0; i + stride <= b.length; i += stride) out.push(b[i]);
     return out;
-  }
-
-  const sourceBadges = [];
-  function syncSourceBadges() {
-    const counts = engine.matrixRead('mod_source_counts');
-    for (let i = 0; i < sourceBadges.length; i++) {
-      const n = counts[sourceBadges[i].src] || 0;
-      if (n) sourceBadges[i].el.dataset.count = String(n);
-      else delete sourceBadges[i].el.dataset.count;
-    }
-  }
-
-  function dropTargetAt(x, y) {
-    for (let i = 0; i < switchRegistry.length; i++) switchRegistry[i].apply();
-    const el = document.elementFromPoint(x, y);
-    return el && el.closest ? el.closest('.knob-widget.is-mod-dest, .s2-mod-switch.is-mod-dest, .s2-stepper.is-mod-dest, .s2-pitch-cell.is-mod-dest') : null;
-  }
-
-  function navTabAt(x, y) {
-    const el = document.elementFromPoint(x, y);
-    return el && el.closest ? el.closest('.app-nav .synth-subtab-btn, .app-nav .nav-group-btn') : null;
-  }
-
-  // Nav tabs and collapsed card heads spring open under a held source
-  function springAt(x, y) {
-    const tab = navTabAt(x, y);
-    if (tab) return tab.classList.contains('is-active') ? null : tab;
-    const el = document.elementFromPoint(x, y);
-    const head = el && el.closest ? el.closest('.card-head-toggle') : null;
-    const card = head && head.closest('.is-collapsible');
-    return card && card.classList.contains('is-collapsed') ? head : null;
-  }
-
-  // Visible band between the pinned nav bar and the docked keyboard
-  function viewBand() {
-    let top = 0;
-    let bottom = window.innerHeight;
-    const navs = document.querySelectorAll('.app-nav, .app-nav .synth-subtabs');
-    for (let i = 0; i < navs.length; i++) {
-      const r = navs[i].getBoundingClientRect();
-      if (r.height && r.bottom > top && r.top < bottom / 4 && r.bottom < bottom / 2) top = r.bottom;
-    }
-    const docks = document.querySelectorAll('.keyboard-dock, .nav-groups');
-    for (let i = 0; i < docks.length; i++) {
-      const cs = getComputedStyle(docks[i]);
-      if (cs.display === 'none' || (cs.position !== 'fixed' && cs.position !== 'sticky')) continue;
-      const r = docks[i].getBoundingClientRect();
-      if (r.height && r.top > bottom / 2 && r.top < bottom) bottom = r.top;
-    }
-    return { top, bottom };
-  }
-
-  function scrollerAt(x, y) {
-    let el = document.elementFromPoint(x, y);
-    while (el && el !== document.body && el !== document.documentElement) {
-      if (el.scrollHeight > el.clientHeight + 1) {
-        const oy = getComputedStyle(el).overflowY;
-        if (oy === 'auto' || oy === 'scroll') return el;
-      }
-      el = el.parentElement;
-    }
-    return document.scrollingElement || document.documentElement;
-  }
-
-  const HOLD_MS = 350;
-  let srcDrag = null;
-  let suppressClickEl = null;
-  let lastTouchDown = 0;
-
-  function startSourceDrag(d) {
-    d.picked = true;
-    d.px = d.x;
-    d.py = d.y;
-    suppressClickEl = d.el;
-    try {
-      if (navigator.vibrate) navigator.vibrate(10);
-    } catch (_) {}
-    closeKnobMenu();
-    const g = document.createElement('div');
-    g.className = 's2-drag-ghost';
-    g.textContent = MOD_SOURCE_NAMES[d.src];
-    g.style.setProperty('--chip-color', MOD_SOURCE_COLORS[d.src]);
-    document.body.appendChild(g);
-    d.ghost = g;
-    d.el.classList.add('is-drag-origin');
-    root.style.setProperty('--drag-color', MOD_SOURCE_COLORS[d.src]);
-    root.classList.add('is-dragging-source');
-    document.body.classList.add('s2-dragging-mod');
-    moveSourceDrag(d);
-    d.raf = requestAnimationFrame(autoScrollTick);
-  }
-
-  function moveSourceDrag(d) {
-    d.ghost.style.left = d.x + 'px';
-    d.ghost.style.top = d.y + 'px';
-    const t = dropTargetAt(d.x, d.y);
-    if (t !== d.hover) {
-      if (d.hover) d.hover.classList.remove('is-drop-target');
-      d.hover = t;
-      if (t) t.classList.add('is-drop-target');
-      d.ghost.classList.toggle('is-over', !!t);
-    }
-    const tab = springAt(d.x, d.y);
-    if (tab !== d.tab) {
-      if (d.tab) d.tab.classList.remove('is-drag-hover');
-      clearTimeout(d.tabTimer);
-      d.tab = tab;
-      if (tab) {
-        tab.classList.add('is-drag-hover');
-        d.tabTimer = setTimeout(() => {
-          if (srcDrag !== d || d.tab !== tab) return;
-          tab.classList.remove('is-drag-hover');
-          tab.click();
-        }, 400);
-      }
-    }
-  }
-
-  function autoScrollTick() {
-    const d = srcDrag;
-    if (!d || !d.picked) return;
-    const band = viewBand();
-    const zone = 56;
-    let v = 0;
-    if (navTabAt(d.x, d.y)) v = 0;
-    else if (d.y >= band.top && d.y < band.top + zone) v = -Math.ceil((band.top + zone - d.y) / 4);
-    else if (d.y > band.bottom - zone && d.y < band.bottom + 40) v = Math.ceil((d.y - band.bottom + zone) / 4);
-    if (v) {
-      const sc = scrollerAt(d.x, (band.top + band.bottom) / 2);
-      sc.scrollTop += Math.max(-16, Math.min(16, v));
-      moveSourceDrag(d);
-    }
-    d.raf = requestAnimationFrame(autoScrollTick);
-  }
-
-  function endSourceDrag(drop) {
-    const d = srcDrag;
-    srcDrag = null;
-    if (!d) return;
-    clearTimeout(d.timer);
-    clearTimeout(d.tabTimer);
-    cancelAnimationFrame(d.raf);
-    if (d.ghost) d.ghost.remove();
-    if (d.hover) d.hover.classList.remove('is-drop-target');
-    if (d.tab) d.tab.classList.remove('is-drag-hover');
-    d.el.classList.remove('is-drag-origin');
-    root.classList.remove('is-dragging-source');
-    document.body.classList.remove('s2-dragging-mod');
-    if (!drop || !d.picked) return;
-    if (!d.moved) {
-      openSourceMenu(d.src, d.el);
-      return;
-    }
-    const t = dropTargetAt(d.x, d.y);
-    const destId = t ? Number(t.dataset.paramId) : 0;
-    if (!destId) return;
-    routeSource(d.src, destId).then((slot) => {
-      if (slot >= 0) openKnobMenu(destId, t.querySelector('.knob-dial, .s2-hfader-track, .pg-vfader-track') || t, slot);
-    });
-  }
-
-  document.addEventListener('pointermove', (e) => {
-    const d = srcDrag;
-    if (!d || e.pointerId !== d.id) return;
-    d.x = e.clientX;
-    d.y = e.clientY;
-    if (!d.picked) {
-      const dist = Math.hypot(d.x - d.x0, d.y - d.y0);
-      if (d.type === 'touch') {
-        if (dist > 10) endSourceDrag(false);
-      } else if (dist > 6) {
-        clearTimeout(d.timer);
-        startSourceDrag(d);
-        d.moved = true;
-      }
-      return;
-    }
-    if (!d.moved && Math.hypot(d.x - d.px, d.y - d.py) > 10) d.moved = true;
-    e.preventDefault();
-    moveSourceDrag(d);
-  });
-  document.addEventListener('pointerup', (e) => {
-    if (srcDrag && e.pointerId === srcDrag.id) endSourceDrag(true);
-  });
-  document.addEventListener('pointercancel', (e) => {
-    if (srcDrag && e.pointerId === srcDrag.id) endSourceDrag(false);
-  });
-  // Once a source is picked up the finger drags it instead of scrolling the page
-  document.addEventListener(
-    'touchmove',
-    (e) => {
-      if (srcDrag && srcDrag.picked && e.cancelable) e.preventDefault();
-    },
-    { passive: false }
-  );
-
-  // Sources: a short tap keeps the element's own action; hold to pick up and drag onto a control,
-  // or hold and let go (right-click with a mouse) for the source window
-  function bindLongPress(el, src) {
-    el.addEventListener('pointerdown', (e) => {
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      selectSource(src);
-      if (srcDrag) endSourceDrag(false);
-      suppressClickEl = null;
-      if (e.pointerType === 'touch') lastTouchDown = performance.now();
-      const d = { el, src, id: e.pointerId, type: e.pointerType, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, picked: false, moved: false };
-      d.timer = setTimeout(() => {
-        if (srcDrag === d && !d.picked) startSourceDrag(d);
-      }, HOLD_MS);
-      srcDrag = d;
-    });
-    el.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      if (e.pointerType === 'touch' || performance.now() - lastTouchDown < 1500) return;
-      if (srcDrag) endSourceDrag(false);
-      openSourceMenu(src, el);
-    });
-    el.addEventListener(
-      'click',
-      (e) => {
-        if (suppressClickEl === el) {
-          suppressClickEl = null;
-          e.stopImmediatePropagation();
-          e.preventDefault();
-        }
-      },
-      true
-    );
-    el.addEventListener('dragstart', (e) => e.preventDefault());
-    el.classList.add('s2-mod-source');
-    el.title = `${MOD_SOURCE_NAMES[src]}: hold and drag onto a knob; hold and release for its routings`;
-    sourceBadges.push({ src, el });
   }
 
   // Oscillator module menu: Lock / Init / Copy / Copy (w/mods) / Paste; clipboard and rows live in the engine
@@ -757,14 +504,18 @@ export function mountSynthUi(container, engine) {
   function openSourceMenu(src, anchor) {
     showPopover(anchor, (menu, rerender) => {
       const slots = matrixRows('mod_source_rows', src);
-      popHead(menu, MOD_SOURCE_NAMES[src], MOD_SOURCE_COLORS[src]);
+      popHead(menu, MOD_SOURCE_NAMES[src], modSourceColor(src));
       const sub = popEl('div', 's2-pop-sub', slots.length ? `${slots.length} destination${slots.length > 1 ? 's' : ''}` : '');
       if (slots.length) menu.appendChild(sub);
-      if (!slots.length) menu.appendChild(popEl('div', 's2-knob-menu-empty s2-pop-empty', 'No destinations. Hold and drag onto a knob.'));
+      if (!slots.length) menu.appendChild(popEl('div', 's2-knob-menu-empty s2-pop-empty', 'No destinations. Drag onto a control, or assign one below.'));
       for (let i = 0; i < slots.length; i++) {
-        menu.appendChild(routingRow(slots[i], modDestName(slotDst(slots[i])), MOD_SOURCE_COLORS[src], rerender));
+        menu.appendChild(routingRow(slots[i], modDestName(slotDst(slots[i])), modSourceColor(src), rerender));
       }
       const foot = popEl('div', 's2-pop-foot');
+      const add = popEl('button', 's2-pop-btn s2-pop-wide s2-pop-assign', 'Assign to a control');
+      add.setAttribute('aria-label', `Assign ${MOD_SOURCE_NAMES[src]} to a control: highlights every control it can modulate`);
+      add.addEventListener('click', () => mod.startAssign(src));
+      foot.appendChild(add);
       const allByp = slots.length > 0 && slots.every((s) => engine.getParam(matrixParam(s, 4)) >= 0.5);
       const byp = popEl('button', 's2-pop-btn s2-pop-wide', allByp ? 'Enable all' : 'Bypass all');
       byp.disabled = !slots.length;
@@ -781,10 +532,10 @@ export function mountSynthUi(container, engine) {
       foot.appendChild(byp);
       foot.appendChild(rem);
       menu.appendChild(foot);
-      const macro = src >= 8 && src <= 11 ? src - 8 : src >= 21 && src <= 24 ? src - 17 : -1;
+      const macro = macroOfSource(src);
       if (macro >= 0) {
         popSep(menu);
-        for (let m = 0; m < 8; m++) {
+        for (let m = 0; m < NUM_MACROS; m++) {
           if (m === macro) continue;
           popItem(menu, `Swap with Macro ${m + 1}`, () => {
             matrixOp('mod_macro_swap', [macro, m], { undo: true });
@@ -804,54 +555,97 @@ export function mountSynthUi(container, engine) {
     return typeof engine.isMidiMapped === 'function' && engine.isMidiMapped(id);
   }
 
-  // Control menu: routings on this control, modulator actions, reset / value entry, Mod Source list, MIDI learn, lock
+  // Control menu: routings on this control, Mod Source / Aux Source lists, modulator actions, reset, MIDI learn, lock.
+  // The row of the selected source tab is the one the modulator actions work on.
   function openKnobMenu(id, anchor, focusSlot) {
     const canMod = isModDest(id);
     let view = 'main';
     let sel = typeof focusSlot === 'number' ? focusSlot : -1;
+    let picked = sel >= 0;
+    const pick = (s) => {
+      sel = s;
+      picked = true;
+      if (s >= 0) mod.select(slotSrc(s));
+    };
+    const sourceList = (menu, current, onPick) => {
+      for (let i = 0; i < MOD_SOURCE_MENU.length; i++) {
+        const src = MOD_SOURCE_MENU[i];
+        const b = popItem(menu, MOD_SOURCE_NAMES[src], () => onPick(src), { checked: current(src) });
+        b.classList.add('has-dot');
+        b.style.setProperty('--chip-color', modSourceColor(src));
+      }
+    };
     showPopover(anchor, (menu, rerender) => {
+      const back = () => {
+        view = 'main';
+        rerender();
+      };
       if (view === 'sources') {
-        popHead(menu, 'Mod Source', null, () => {
-          view = 'main';
-          rerender();
-        });
-        for (let i = 0; i < MOD_SOURCE_MENU.length; i++) {
-          const src = MOD_SOURCE_MENU[i];
+        popHead(menu, 'Mod Source', null, back);
+        sourceList(menu, (src) => findSlot(src, id) >= 0, async (src) => {
           const at = findSlot(src, id);
-          const has = at >= 0;
-          const b = popItem(menu, MOD_SOURCE_NAMES[src], async () => {
-            const slot = has ? at : await routeSource(src, id);
-            if (slot < 0) return;
-            sel = slot;
-            view = 'main';
-            rerender();
-          }, { checked: has });
-          b.classList.add('has-dot');
-          b.style.setProperty('--chip-color', MOD_SOURCE_COLORS[src]);
-        }
+          const slot = at >= 0 ? at : await mod.assign(src, id);
+          if (slot < 0) return;
+          pick(slot);
+          back();
+        });
         return;
       }
+      if (view === 'aux' && sel >= 0) {
+        const pAux = matrixParam(sel, 5);
+        const cur = Math.round(engine.getParam(pAux));
+        popHead(menu, `Aux Source (${MOD_SOURCE_NAMES[slotSrc(sel)]})`, null, back);
+        const set = (src) => {
+          engine.setParam(pAux, src, true);
+          back();
+        };
+        popItem(menu, 'None', () => set(0), { checked: cur === 0 });
+        sourceList(menu, (src) => src === cur, set);
+        return;
+      }
+      view = 'main';
       popHead(menu, modDestName(id));
       const slots = canMod ? matrixRows('mod_dest_rows', id) : [];
+      if (!picked && canMod) sel = findSlot(mod.selected(), id);
       if (slots.indexOf(sel) < 0) sel = slots.length ? slots[0] : -1;
       for (let i = 0; i < slots.length; i++) {
         const s = slots[i];
         const src = slotSrc(s);
         menu.appendChild(
-          routingRow(s, MOD_SOURCE_NAMES[src], MOD_SOURCE_COLORS[src], rerender, slots.length > 1 && s === sel, () => {
-            sel = s;
+          routingRow(s, MOD_SOURCE_NAMES[src], modSourceColor(src), rerender, slots.length > 1 && s === sel, () => {
+            pick(s);
             rerender();
           })
         );
       }
       if (canMod) {
         if (slots.length) popSep(menu);
-        const selName = sel >= 0 ? ` (${MOD_SOURCE_NAMES[slotSrc(sel)]})` : '';
+        const selSrc = sel >= 0 ? slotSrc(sel) : 0;
+        const selName = sel >= 0 ? ` (${MOD_SOURCE_NAMES[selSrc]})` : '';
+        popItem(menu, 'Mod Source', () => {
+          view = 'sources';
+          menu.scrollTop = 0;
+          rerender();
+        }, { sub: true });
+        popItem(menu, 'Aux Source' + selName, () => {
+          view = 'aux';
+          menu.scrollTop = 0;
+          rerender();
+        }, { sub: true, disabled: sel < 0 });
+        popItem(menu, 'Edit Curve' + selName, () => {
+          closeKnobMenu();
+          setSubTab('matrix');
+          matrixPage.reveal(sel);
+        }, { disabled: sel < 0 });
+        popSep(menu);
         const selByp = sel >= 0 && engine.getParam(matrixParam(sel, 4)) >= 0.5;
         popItem(menu, 'Bypass Modulator' + selName, () => {
           engine.setParam(matrixParam(sel, 4), selByp ? 0 : 1, true);
           rerender();
         }, { disabled: sel < 0, checked: selByp });
+        popItem(menu, 'Reset Depth' + selName, () => {
+          matrixOp('mod_depth_reset', [selSrc, id], { undo: true }).then(() => rerender());
+        }, { disabled: sel < 0 });
         popItem(menu, 'Remove Modulator' + selName, () => {
           engine.pushUndo();
           clearSlot(sel);
@@ -873,14 +667,6 @@ export function mountSynthUi(container, engine) {
         closeKnobMenu();
         typeParamValue(id);
       }, { disabled: !meta || engine.isLocked(id) });
-      if (canMod) {
-        popSep(menu);
-        popItem(menu, 'Mod Source', () => {
-          view = 'sources';
-          menu.scrollTop = 0;
-          rerender();
-        }, { sub: true });
-      }
       popSep(menu);
       popItem(menu, 'MIDI Learn', () => {
         engine.startMidiLearn(id);
@@ -931,7 +717,6 @@ export function mountSynthUi(container, engine) {
       color: (overrides && overrides.color) || '#75c240',
       format: overrides && overrides.format,
       modAssign: {
-        onLongPress: (anchor) => openKnobMenu(id, anchor),
         onTypeValue: () => typeParamValue(id),
       },
       onStart: () => {
@@ -947,10 +732,6 @@ export function mountSynthUi(container, engine) {
         startedUndo = false;
       },
     });
-    if (!knobRegistry.has(id)) knobRegistry.set(id, []);
-    knobRegistry.get(id).push(k);
-    k.el.dataset.paramId = String(id);
-    if (isModDest(id)) k.el.classList.add('is-mod-dest');
     registerSync(id, () => {
       k.setValue(engine.getParam(id));
     });
@@ -1031,10 +812,12 @@ export function mountSynthUi(container, engine) {
     }
     activeSubTab = valid;
     if (app && app.onNavPage) app.onNavPage(page, changed, !!fromHistory, valid);
+    mod.relayout();
   }
 
   function onViewChange(view) {
     markTab(view === 'eq' ? 'eq' : activeSubTab);
+    mod.relayout();
   }
 
   // ==========================================================
@@ -1058,6 +841,7 @@ export function mountSynthUi(container, engine) {
   const subTitle = document.createElement('span');
   subTitle.className = 's2-panel-title';
   subTitle.textContent = 'SUB';
+  bindLongPress(subTitle, moduleSourceId(1, 0), true);
   subHead.appendChild(subTitle);
   const subRouteSel = makeSelect(PARAM_ID.SUB_ROUTE, OSC_ROUTE_NAMES, 's2-route-sel');
   subRouteSel.setAttribute('aria-label', 'Sub routing');
@@ -1159,6 +943,7 @@ export function mountSynthUi(container, engine) {
       e.preventDefault();
       openModuleMenu();
     });
+    bindLongPress(title, moduleSourceId(0, o), true);
     head.appendChild(title);
     head.appendChild(makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel'));
     head.appendChild(makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel'));
@@ -1724,6 +1509,7 @@ export function mountSynthUi(container, engine) {
   const noiseTitle = document.createElement('span');
   noiseTitle.className = 's2-panel-title';
   noiseTitle.textContent = 'NOISE';
+  bindLongPress(noiseTitle, moduleSourceId(2, 0), true);
   noiseHead.appendChild(noiseTitle);
   noiseHead.appendChild(makeToggle(PARAM_ID.NOISE_ONE_SHOT, '1-SHOT', 'is-green'));
   noiseCard.appendChild(noiseHead);
@@ -1752,13 +1538,11 @@ export function mountSynthUi(container, engine) {
     openKnobMenu,
     typeParamValue,
     clearSlot,
-    syncSourceBadges,
+    syncSourceBadges: mod.syncBadges,
     showToast: showMapToast,
     isBulkSync: () => bulkSync,
-    registerKnob: (id, inst) => {
-      if (!knobRegistry.has(id)) knobRegistry.set(id, []);
-      knobRegistry.get(id).push(inst);
-    },
+    registerKnob: registerModKnob,
+    registerModSource: mod.registerSource,
   };
   const filterPanel = buildFilterPanel(pageCtx);
   const drawFilterCanvas = filterPanel.draw;
@@ -1883,17 +1667,16 @@ export function mountSynthUi(container, engine) {
     engine.envKnobParam(e, f);
     const id = envParam(e, f);
     if (f < 6) {
-      k.el.dataset.paramId = String(id);
-      if (isModDest(id)) k.el.classList.add('is-mod-dest');
-      if (!knobRegistry.has(id)) knobRegistry.set(id, []);
       // Ring offsets are knob fractions of the param; the engine places them on this knob (BPM note values too)
-      knobRegistry.get(id).push({
+      registerModKnob(id, {
+        el: k.el,
         setModulation(ring, color) {
           if (!ring) return k.setModulation(null, color);
           const base = engine.envKnobGet(e, f);
-          const at = (o) => (Number.isFinite(o) ? engine.envKnobModPos(e, f, o) - base : o);
-          k.setModulation({ lo: at(ring.lo), hi: at(ring.hi), cur: at(ring.cur), active: ring.active }, color);
+          const at = (o) => (Number.isFinite(o) && o !== 0 ? engine.envKnobModPos(e, f, o) - base : o);
+          k.setModulation({ ...ring, lo: at(ring.lo), hi: at(ring.hi), cur: at(ring.cur), olo: at(ring.olo), ohi: at(ring.ohi) }, color);
         },
+        setModHandle: k.setModHandle,
       });
     }
     if (ENV_LEVEL_FIELDS.includes(f)) {
@@ -2786,8 +2569,7 @@ export function mountSynthUi(container, engine) {
         render();
       },
     };
-    if (!knobRegistry.has(id)) knobRegistry.set(id, []);
-    knobRegistry.get(id).push(inst);
+    registerModKnob(id, inst);
     registerSync(id, render);
     render();
     return inst;
@@ -2865,52 +2647,9 @@ export function mountSynthUi(container, engine) {
   lowerRow.appendChild(matrixPage.el);
   const syncMatrixRows = matrixPage.sync;
 
-  // Rings, straight from the engine: the selected source's halo (engine: mod_knob_view, refreshed when the
-  // matrix or the selection changes), other routes as a grey ring, and the live value (engine: mod_view)
-  let haloCache = null;
-  const invalidateHalo = () => {
-    haloCache = null;
-  };
-  const lighter = (hex) => '#' + [1, 3, 5].map((i) => Math.round((parseInt(hex.substr(i, 2), 16) + 255) / 2).toString(16).padStart(2, '0')).join('');
-  function updateKnobModRings() {
-    const view = new Map();
-    engine.getModView().forEach((m) => view.set(m.id, m));
-    if (!haloCache) {
-      haloCache = new Map();
-      engine.getKnobRoutes(selectedSource).forEach((r) => {
-        if (r.selected) haloCache.set(r.dest, r);
-      });
-    }
-    const colorOf = (m) => (m.src < 0 ? '#eefdff' : MOD_SOURCE_COLORS[m.src] || '#2ba6e1');
-    knobRegistry.forEach((knobs, pid) => {
-      const m = view.get(pid) || null;
-      const h = haloCache.get(pid);
-      let ring = null;
-      let color = null;
-      if (h) {
-        ring = { lo: h.lo, hi: h.hi, cur: m ? m.cur : NaN, active: !h.bypassed };
-        const c = MOD_SOURCE_COLORS[h.src] || '#2ba6e1';
-        color = h.negative ? lighter(c) : c;
-      } else if (m) {
-        ring = { lo: m.lo, hi: m.hi, cur: m.cur, active: false };
-        color = '#8a9ba8';
-      }
-      for (let i = 0; i < knobs.length; i++) knobs[i].setModulation(ring, color);
-    });
-    for (let i = 0; i < switchRegistry.length; i++) {
-      const w = switchRegistry[i];
-      w.apply();
-      const pid = w.getId();
-      const m = view.get(pid);
-      const on = !!(m && m.active);
-      const col = on ? colorOf(m) : '';
-      if (w.col === col) continue;
-      w.col = col;
-      w.el.classList.toggle('has-mod', on);
-      if (on) w.el.style.setProperty('--mod-color', col);
-      else w.el.style.removeProperty('--mod-color');
-    }
-  }
+  // Rings and depth handles come from the engine through mod-assign.js
+  const invalidateHalo = mod.invalidate;
+  const updateKnobModRings = mod.refresh;
 
   function syncAll() {
     bulkSync = true;
