@@ -836,9 +836,13 @@ fn limit_mod_depth_on_drop_stops_at_the_end_of_the_knob() {
 }
 
 #[test]
-fn envelope_extras_are_not_destinations_and_stay_out_of_osc_copy() {
+fn envelope_extras_past_start_and_end_are_not_destinations_and_stay_out_of_osc_copy() {
+    use crate::envelope::{extra_id, X_END, X_START};
     let ext = crate::envelope::EXTRA_PARAM_BASE..=crate::envelope::EXTRA_PARAM_END;
-    assert!(ext.clone().all(|id| dest_kind(id) == 0));
+    let level = |id: u32| (0..4).any(|e| id == extra_id(e, X_START) || (e > 0 && id == extra_id(e, X_END)));
+    for id in ext.clone() {
+        assert_eq!(dest_kind(id), u32::from(level(id)), "{id}");
+    }
     assert!((0..3).all(|o| osc_param_ids(o).iter().all(|id| !ext.contains(id))));
 }
 
