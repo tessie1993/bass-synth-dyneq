@@ -18,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: node scripts/check_js.mjs
+      - run: node scripts/check_shell_logic.mjs
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
