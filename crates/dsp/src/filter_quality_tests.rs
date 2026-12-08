@@ -216,7 +216,7 @@ fn svf_types_have_new_ids_and_the_old_ones_are_legacy() {
         let (n, o) = (new.info(), old.info());
         assert_eq!(n.group, "Normal", "{new:?}");
         assert_eq!(o.group, "Legacy", "{old:?}");
-        assert_eq!(n.name, o.name, "the menu group tells them apart, not the name");
+        assert_eq!(format!("{} (legacy)", n.name), o.name);
         assert!((new as usize) >= LEGACY_TYPES && (old as usize) < LEGACY_TYPES);
     }
 }
