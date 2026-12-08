@@ -309,7 +309,8 @@ mod tests {
             shortest(m.default)
         );
         assert!(d.contains(&row), "{row}");
-        assert_eq!(d.matches("\"fxSwitch\":").count(), param_table().len());
+        let rows = d.matches("\"fxSwitch\":true").count() + d.matches("\"fxSwitch\":false").count();
+        assert_eq!(rows, param_table().len());
     }
 
     #[test]
