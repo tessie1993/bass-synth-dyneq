@@ -24,6 +24,16 @@ pub const SAMPLE_BANK: [&str; 9] = [
 pub const SAMPLE_LOOP: [&str; 5] = [
     "Scan Loop", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd",
 ];
+/// Loop menu of Granular and Spectral: mode 0 holds the playhead where the position knob puts it.
+pub const GRAIN_LOOP: [&str; 5] = ["Manual", "One-Shot", "Fwd Loop", "Rev Loop", "Fwd/Rwd"];
+/// Grain windows in `spectral::grain_window` order.
+pub const GRAIN_WINDOW: [&str; crate::spectral::NUM_GRAIN_WINDOWS] = [
+    "Hann", "Welch", "Gaussian", "Blackman-Harris", "Sinc", "Tukey", "Triangle", "Trapezoid", "Exp Dec", "Exp Dec Rev",
+];
+/// Spectral filter types in `spectral::filter_mask` order.
+pub const SPECTRAL_FILTER: [&str; crate::spectral::NUM_SPEC_FILTERS as usize] = ["Low Pass", "High Pass", "Band Pass", "Notch", "Comb"];
+/// Unison voice spacing in `osc::uni_offset` order.
+pub const UNISON_MODE: [&str; 5] = ["Linear", "Super", "Exp", "Inv", "Random"];
 pub const OSC_MODE: [&str; 5] = [
     "Wavetable", "Sample", "Granular", "Spectral", "Multisample",
 ];
@@ -194,6 +204,10 @@ pub const LISTS: &[LabelList] = &[
     list("SAMPLE_BANK", 102, &SAMPLE_BANK),
     list("SAMPLE_LOOP", 2202, &SAMPLE_LOOP),
     list("OSC_MODE", 101, &OSC_MODE),
+    list("GRAIN_LOOP", 0, &GRAIN_LOOP),
+    list("GRAIN_WINDOW", 2516, &GRAIN_WINDOW),
+    list("SPECTRAL_FILTER", 2518, &SPECTRAL_FILTER),
+    list("UNISON_MODE", 2501, &UNISON_MODE),
     list("WARP_MODE", 113, &WARP_MODE),
     list("OSC_ROUTE", 119, &OSC_ROUTE),
     list("SUB_SHAPE", 161, &SUB_SHAPE),

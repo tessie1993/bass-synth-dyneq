@@ -35,6 +35,7 @@ pub mod modulation;
 pub mod multisample;
 pub mod notice;
 pub mod osc;
+pub mod osc_panel;
 pub mod osc_source;
 pub mod param_meta;
 pub mod patch;
