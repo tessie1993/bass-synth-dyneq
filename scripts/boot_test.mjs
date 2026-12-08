@@ -135,25 +135,17 @@ async function runView(browser, view) {
     clean()
 
     // The Rust engine answers before any tap: the page was only loaded, no audio has started
-    step = 'preset switch before audio'
-    const pre = await page.evaluate(async () => {
+    step = 'init patch before audio'
+    const pre = await page.evaluate(async (id) => {
       const host = window.__BASS_SYNTH_APP__.host
       const st = host.getStatus()
       if (!st.ready || st.running) return { error: `expected a ready host with audio not started: ${JSON.stringify(st)}` }
-      const read = () => {
-        const v = []
-        for (let id = 0; id < 4000; id++) v.push(host.getParam(id))
-        return v
-      }
-      const before = read()
-      await host.loadPreset((st.presetIndex || 0) + 1)
-      const after = read()
-      const now = host.getStatus()
-      return { from: st.presetIndex || 0, to: now.presetIndex, running: now.running, changed: after.filter((v, id) => v !== before[id]).length }
-    })
+      const before = host.getParam(id)
+      await host.loadInitPatch()
+      return { before, after: host.getParam(id), label: host.presetLabel('?'), running: host.getStatus().running }
+    }, moved.id)
     check(!pre.error, pre.error)
-    check(pre.to !== pre.from, `preset index stayed ${pre.from} after loadPreset before audio`)
-    check(pre.changed > 0, `no param read differently after switching preset ${pre.from} -> ${pre.to} before audio`)
+    check(pre.after !== pre.before, `param ${moved.id} stayed ${pre.before} after the Init patch before audio`)
     check(!pre.running, 'audio started without a tap')
     clean()
 
@@ -188,24 +180,30 @@ async function runView(browser, view) {
     check(st.running && st.mode === 'worklet', `host left worklet mode after a note: ${JSON.stringify(st)}`)
     clean()
 
-    step = 'load factory preset'
-    const want = await page.evaluate(() => {
+    step = 'preset browser'
+    const shown = await page.evaluate(async (id) => {
       const host = window.__BASS_SYNTH_APP__.host
-      const sel = document.querySelector('select[aria-label="Preset Selector"]')
-      if (!sel) return { error: 'preset selector not found' }
-      const now = 'f:' + (host.getStatus().presetIndex || 0)
-      const opt = Array.from(sel.options).find((o) => o.value.startsWith('f:') && o.value !== now)
-      if (!opt) return { error: `no second factory preset among ${sel.options.length} options` }
-      sel.value = opt.value
-      sel.dispatchEvent(new Event('change', { bubbles: true }))
-      return { index: Number(opt.value.slice(2)), name: opt.textContent }
-    })
-    check(!want.error, want.error)
+      host.setParam(id, host.getParam(id) > 0.5 ? 0.2 : 0.8, true)
+      const changed = host.getParam(id)
+      const open = document.querySelector('.preset-bar .preset-name') || document.querySelector('.hdr-pset-name')
+      if (!open) return { error: 'preset name button not found' }
+      open.click()
+      const rows = Array.from(document.querySelectorAll('.pb-panel .pb-row'))
+      const init = rows.find((r) => r.querySelector('.pb-col-0').textContent === 'Init')
+      if (!init) return { error: `no Init row among ${rows.length} rows` }
+      init.click()
+      return { changed }
+    }, moved.id)
+    check(!shown.error, shown.error)
     await page
-      .waitForFunction((i) => window.__BASS_SYNTH_APP__.host.getStatus().presetIndex === i, want.index, { timeout: STEP_MS })
+      .waitForFunction(([id, v]) => window.__BASS_SYNTH_APP__.host.getParam(id) !== v, [moved.id, shown.changed], { timeout: STEP_MS })
       .catch(async () => {
-        throw new Error(`factory preset ${want.index} "${want.name}" did not load: status ${JSON.stringify(await status())}`)
+        throw new Error(`the Init row in the preset browser did not load: status ${JSON.stringify(await status())}`)
       })
+    await page.evaluate(() => {
+      const close = document.querySelector('.pb-panel .sheet-close')
+      if (close) close.click()
+    })
     await page.waitForTimeout(300)
     clean()
 
@@ -239,14 +237,14 @@ async function runView(browser, view) {
       }
       const saved = read()
       const text = await host.exportJson()
-      await host.loadPreset((host.getStatus().presetIndex || 0) + 1)
+      await host.loadInitPatch()
       const other = read()
-      // An oscillator or filter param the two presets disagree on, else any param
+      // An oscillator or filter param the two patches disagree on, else any param
       const differs = (id) => other[id] !== saved[id]
       let id = -1
       for (let i = 100; i < 200 && id < 0; i++) if (differs(i)) id = i
       for (let i = 0; i < 4000 && id < 0; i++) if (differs(i)) id = i
-      if (id < 0) return { error: 'the next preset changed no param, nothing to compare' }
+      if (id < 0) return { error: 'the Init patch changed no param, nothing to compare' }
       await host.importJson(text)
       return { id, bytes: text.length, saved: saved[id], other: other[id], back: host.getParam(id) }
     })

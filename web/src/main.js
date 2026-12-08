@@ -7,6 +7,7 @@ import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
 import { mountKeyboardBar } from './ui-keyboard.js';
 import { mountRefPresetImport } from './ref-preset-import.js';
+import { openPresetBrowser, presetBrowserName, stepPreset, syncPresetBrowser } from './ui-preset-browser.js';
 import { ASSET_TARGET, importAndReport, mountAssetImport, pickFiles, setAssetHandler } from './asset-import.js';
 import { askPersistence, exportPatchFile, importPatchFile, onStoreNotice, openDeviceStore } from './device-store.js';
 import { makeCollapsible, cardStore, openSheet, setGroupExclusive, decoratePhoneCards, mountCardsWhenPhone, refreshCardSummaries, scheduleCardSummaries } from './ui-shell.js';
@@ -67,7 +68,7 @@ function bootstrapBassSynthApp() {
   }
   headerEl.appendChild(modeTabs);
 
-  // Preset Selector (< [select] >)
+  // Preset switch (< name >): the name opens the preset browser (ui-preset-browser.js)
   const presetBar = document.createElement('div');
   presetBar.className = 'preset-bar';
   const prevPresetBtn = document.createElement('button');
@@ -77,47 +78,17 @@ function bootstrapBassSynthApp() {
   prevPresetBtn.title = 'Previous Preset';
   prevPresetBtn.setAttribute('aria-label', 'Previous Preset');
 
-  const presetSel = document.createElement('select');
-  presetSel.className = 's2-select';
-  presetSel.setAttribute('aria-label', 'Preset Selector');
-  // Option values: "f:<index>" factory, "u:<name>" user
-  function rebuildPresetOptions() {
-    presetSel.innerHTML = '';
-    const users = host.listUserPresets();
-    if (users.length) {
-      const g = document.createElement('optgroup');
-      g.label = 'User';
-      users.forEach((u) => {
-        const opt = document.createElement('option');
-        opt.value = 'u:' + u.name;
-        opt.textContent = opt.dataset.name = u.name;
-        g.appendChild(opt);
-      });
-      presetSel.appendChild(g);
-    }
-  }
+  const presetNameBtn = document.createElement('button');
+  presetNameBtn.type = 'button';
+  presetNameBtn.className = 'hdr-btn preset-name';
+  presetNameBtn.setAttribute('aria-label', 'Open the preset browser');
+  presetNameBtn.setAttribute('aria-haspopup', 'dialog');
 
-  function presetValues() {
-    return Array.from(presetSel.options).map((o) => o.value).filter((v) => !v.startsWith('x:'));
-  }
-
-  function loadPresetValue(val) {
-    if (!val.startsWith('u:')) {
-      host.loadPreset(Number(val.slice(2)) || 0);
-      return;
-    }
-    host.loadUserPreset(val.slice(2)).catch((err) => {
-      syncHeaderControls();
-      const msg = err && err.message ? err.message : String(err);
-      statusPill.textContent = msg.toUpperCase().slice(0, 64);
-      statusPill.title = 'This preset was saved by an older version and can no longer be loaded';
-    });
-  }
-
-  function stepPreset(dir) {
-    const vals = presetValues();
-    const cur = Math.max(0, vals.indexOf(presetSel.value));
-    loadPresetValue(vals[(cur + dir + vals.length) % vals.length]);
+  function presetError(err) {
+    syncHeaderControls();
+    const msg = err && err.message ? err.message : String(err);
+    statusPill.textContent = msg.toUpperCase().slice(0, 64);
+    statusPill.title = 'This preset could not be loaded (an older version may have saved it)';
   }
 
   const nextPresetBtn = document.createElement('button');
@@ -128,7 +99,7 @@ function bootstrapBassSynthApp() {
   nextPresetBtn.setAttribute('aria-label', 'Next Preset');
 
   presetBar.appendChild(prevPresetBtn);
-  presetBar.appendChild(presetSel);
+  presetBar.appendChild(presetNameBtn);
   presetBar.appendChild(nextPresetBtn);
 
   const savePresetBtn = document.createElement('button');
@@ -363,34 +334,15 @@ function bootstrapBassSynthApp() {
   headerEl.insertBefore(quickBar, modeTabs);
   actionsBar.insertBefore(deskBpm, audioBtn);
 
-  function openPresetList() {
-    const list = document.createElement('div');
-    list.className = 'hdr-plist';
-    let sheet = null;
-    const addItem = (opt) => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'hdr-plist-item' + (opt.value === presetSel.value ? ' is-current' : '');
-      b.textContent = opt.textContent;
-      b.addEventListener('click', () => {
-        presetSel.value = opt.value;
-        presetSel.dispatchEvent(new Event('change'));
-        sheet.close();
-      });
-      list.appendChild(b);
-    };
-    Array.from(presetSel.children).forEach((n) => {
-      if (n.tagName === 'OPTGROUP') {
-        const h = document.createElement('div');
-        h.className = 'hdr-plist-head';
-        h.textContent = n.label;
-        list.appendChild(h);
-        Array.from(n.children).forEach(addItem);
-      } else addItem(n);
+  let presetImport = null;
+  function openBrowser() {
+    openPresetBrowser({
+      host,
+      onError: presetError,
+      onSave: () => savePresetBtn.click(),
+      onImportFiles: () => presetImport && presetImport.pickFiles(),
+      onImportFolder: () => presetImport && presetImport.pickFolder(),
     });
-    sheet = openSheet({ title: 'PRESETS', content: list });
-    const cur = list.querySelector('.is-current');
-    if (cur) cur.scrollIntoView({ block: 'center' });
   }
 
   // Create the host and wire UI
@@ -640,24 +592,20 @@ function bootstrapBassSynthApp() {
     }
   }
 
-  // The loaded preset's name, marked by the Rust engine once the sound was edited
+  // The loaded preset's name (the Rust preset browser), marked by the Rust engine once the sound was edited
   function syncPresetLabel() {
-    const selOpt = presetSel.options[presetSel.selectedIndex];
-    if (!selOpt) {
-      hdrName.textContent = hdrName.title = '';
+    if (!host.getStatus().ready) {
+      presetNameBtn.textContent = hdrName.textContent = hdrName.title = '';
       return;
     }
-    const label = host.presetLabel(selOpt.dataset.name);
-    selOpt.textContent = label;
-    hdrName.textContent = hdrName.title = label;
+    syncPresetBrowser(host);
+    const label = host.presetLabel(presetBrowserName() || 'No preset');
+    presetNameBtn.textContent = presetNameBtn.title = hdrName.textContent = hdrName.title = label;
   }
 
   function syncHeaderControls() {
     const st = host.getStatus();
-    rebuildPresetOptions();
-    const userName = host.getUserPresetName();
-    presetSel.value = userName ? 'u:' + userName : 'f:' + (st.presetIndex || 0);
-    delPresetBtn.disabled = !userName;
+    delPresetBtn.disabled = !host.getUserPresetName();
     syncPresetLabel();
     mainSlider.value = String(host.getParam(PARAM_ID.MASTER_GAIN));
     syncHeaderStatus(st);
@@ -665,36 +613,32 @@ function bootstrapBassSynthApp() {
 
   // Header Event Wiring
   prevPresetBtn.addEventListener('click', () => {
-    if (host.getStatus().ready) stepPreset(-1);
+    if (host.getStatus().ready) stepPreset(host, -1, presetError);
   });
 
   nextPresetBtn.addEventListener('click', () => {
-    if (host.getStatus().ready) stepPreset(1);
+    if (host.getStatus().ready) stepPreset(host, 1, presetError);
+  });
+  presetNameBtn.addEventListener('click', () => {
+    if (host.getStatus().ready) openBrowser();
   });
 
   hdrPlay.addEventListener('click', () => audioBtn.click());
   hdrPrev.addEventListener('click', () => prevPresetBtn.click());
   hdrNext.addEventListener('click', () => nextPresetBtn.click());
-  hdrName.addEventListener('click', () => {
-    if (host.getStatus().ready) openPresetList();
-  });
+  hdrName.addEventListener('click', () => presetNameBtn.click());
   [hdrBpm, deskBpm].forEach((b) =>
     b.addEventListener('click', () => {
       if (keyboardUi) keyboardUi.openTempo();
     })
   );
 
-  mountRefPresetImport({
+  presetImport = mountRefPresetImport({
     host,
-    presetSel,
     refresh: () => {
       syncHeaderControls();
       if (synthUi) synthUi.syncAll();
     },
-  });
-
-  presetSel.addEventListener('change', () => {
-    if (host.getStatus().ready) loadPresetValue(presetSel.value);
   });
 
   savePresetBtn.addEventListener('click', async () => {

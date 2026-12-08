@@ -704,7 +704,7 @@ impl Browser {
 
     /// The loaded preset: `KIND_*`, its factory index or user name.
     pub fn set_current(&mut self, kind: u32, index: usize, name: &str) {
-        self.current = self
+        let now = self
             .entries
             .iter()
             .find(|e| {
@@ -716,13 +716,15 @@ impl Browser {
                     }
             })
             .map(Entry::key);
-        if let Some(k) = self.current.clone() {
-            if self.cursor.is_none() || self.selected.len() <= 1 {
+        // A newly loaded preset becomes the selection; the same one again leaves the selection alone.
+        if now != self.current {
+            if let Some(k) = now.clone() {
                 self.selected = alloc::vec![k.clone()];
                 self.anchor = Some(k.clone());
                 self.cursor = Some(k);
             }
         }
+        self.current = now;
     }
 
     pub fn current_name(&self) -> Option<&str> {
@@ -1057,7 +1059,7 @@ impl Browser {
         push_strs(&mut o, tags.iter().map(String::as_str));
         let _ = write!(
             o,
-            ",\"fields\":{},\"selected\":{},\"deletable\":{},\"auto\":{},\"clip\":{},\"clips\":",
+            ",\"fields\":{},\"stars\":5,\"selected\":{},\"deletable\":{},\"auto\":{},\"clip\":{},\"clips\":",
             fields_json(),
             self.selected.len(),
             self.deletable().len(),

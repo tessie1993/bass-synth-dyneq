@@ -397,3 +397,20 @@ fn dates_show_in_the_page_time_zone() {
     );
     assert_eq!(date_text(1_699_920_000_000.0, -60.0), "2023-11-14");
 }
+
+#[test]
+fn a_new_current_preset_takes_the_selection_and_the_same_one_leaves_it() {
+    let mut b = browser();
+    b.set_current(KIND_USER, 0, "Wobble");
+    assert_eq!(b.selected, ["uWobble"]);
+    b.click(0, 0);
+    b.set_current(KIND_USER, 0, "Wobble");
+    assert_eq!(
+        b.selected,
+        ["uair pad"],
+        "editing another preset keeps it in the info panel"
+    );
+    b.set_current(KIND_INIT, 0, "");
+    assert_eq!(b.selected, ["i"]);
+    assert!(b.view(0.0).contains("\"info\":{\"name\":\"Init\""));
+}

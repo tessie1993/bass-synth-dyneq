@@ -144,7 +144,7 @@ pub extern "C" fn pb_preview_ended() {
 
 /// The key whose DOM name is the `len` input bytes, with FLAG bits; returns an ACTION code.
 #[no_mangle]
-pub extern "C" fn pb_key(len: usize, flags: u32) -> u32 {
+pub extern "C" fn pb_key(flags: u32, len: usize) -> u32 {
     let key = input(len);
     with(|b| b.key(&key, flags))
 }
@@ -180,7 +180,7 @@ pub extern "C" fn pb_target() -> usize {
     put_shell(o)
 }
 
-/// The preview clip as JSON `{ notes, velocity, seconds }` into the shell text buffer.
+/// The preview clip as JSON `{ notes, velocity, seconds, ms }` into the shell text buffer.
 #[no_mangle]
 pub extern "C" fn pb_preview_clip() -> usize {
     let (notes, vel, secs) = with(|b| b.preview_clip());
@@ -195,6 +195,8 @@ pub extern "C" fn pb_preview_clip() -> usize {
     jnum(&mut o, vel);
     o.push_str(",\"seconds\":");
     jnum(&mut o, secs);
+    o.push_str(",\"ms\":");
+    jnum(&mut o, (secs * 1000.0).round());
     o.push('}');
     put_shell(o)
 }
@@ -314,18 +316,18 @@ mod tests {
         assert_eq!(text(pb_current_name()), "Init");
         assert_eq!(
             text(pb_preview_clip()),
-            "{\"notes\":[48,51,55,58],\"velocity\":0.85,\"seconds\":2.5}"
+            "{\"notes\":[48,51,55,58],\"velocity\":0.85,\"seconds\":2.5,\"ms\":2500}"
         );
         pb_search(put("zzz"));
         assert!(text(pb_view(0.0)).contains("\"rows\":[],\"status\":\"No preset matches\""));
         pb_search(put(""));
         assert_eq!(
-            pb_key(put("Delete"), 0),
+            pb_key(0, put("Delete")),
             ACTION_NONE,
             "Init is selected once it is the loaded preset"
         );
         assert_eq!(pb_click(0, 0), ACTION_LOAD);
-        assert_eq!(pb_key(put("Delete"), 0), ACTION_DELETE);
+        assert_eq!(pb_key(0, put("Delete")), ACTION_DELETE);
         assert_eq!(text(pb_deletable()), "[\"Acid\"]");
         assert_eq!(text(pb_renamed()), "[]");
         assert!(text(pb_state_text()).starts_with("{\"sort\":0,"));

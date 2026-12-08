@@ -218,6 +218,28 @@ export const rustKnob = (op, ...args) => _aeEx[`knob_${op}`](...args);
 export const rustKnobView = (h) => _aeShellJson(_aeEx.knob_view(h));
 export const rustKnobKey = (h, key, flags) => _aeEx.knob_key(h, _aePutUiText(key), flags);
 
+// The preset browser the Rust side holds (crates/wasm/src/preset_browser.rs): rustPb(op, ...) calls pb_<op>; text
+// goes through its own input buffer and comes back in the shell text buffer.
+export const PB_ACTION = rustIds('PB_ACTION');
+export const PB_EDIT = rustIds('PB_EDIT');
+export const PB_KIND = rustIds('PB_KIND');
+export const PB_FLAG = rustIds('PB_FLAG');
+function _aePbPut(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ''));
+  const ptr = _aeEx.pb_input(bytes.length);
+  if (!ptr) return 0;
+  new Uint8Array(_aeEx.memory.buffer, ptr, bytes.length).set(bytes);
+  return bytes.length;
+}
+export const rustPb = (op, ...args) => _aeEx[`pb_${op}`](...args);
+// pb_<op> with `text` in the input buffer: its byte length goes after the other arguments
+export const rustPbText = (op, text, ...args) => {
+  const len = _aePbPut(text);
+  return _aeEx[`pb_${op}`](...args, len);
+};
+export const rustPbJson = (op, ...args) => _aeShellJson(_aeEx[`pb_${op}`](...args));
+export const rustPbString = (op) => _aeView('shell_text_ptr', _aeEx[`pb_${op}`]());
+
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 const _AE_USER_WT_KEY = 'bass-synth-user-wt-v1';
@@ -310,6 +332,8 @@ export class WebAudioHost {
     this._sampleRate = 44100;
     this._presetIndex = 0;
     this._userPresetName = null;
+    // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset
+    this._presetKind = 0;
     this._wasmByteLength = 0;
     this._wasmBytes = null;
 
@@ -1268,9 +1292,21 @@ export class WebAudioHost {
     return { transpose: at(_AE_PARAM_ID.KB_TRANSPOSE), key: at(_AE_PARAM_ID.KB_KEY), scale: at(_AE_PARAM_ID.KB_SCALE) };
   }
 
-  // Loads the Rust engine's init patch (the reference synth's "Init Preset"); it removes every lock (Rust history).
+  // Loads the Rust engine's init patch (the reference synth's "Init Preset"); it removes every lock (Rust history)
+  // and is the sound edits are measured from.
   loadInitPatch() {
-    return this._bulk([_aeCall('hist_init_patch', ['E']), _aeCall('engine_all_notes_off')]).then((r) => this._syncLocks().then(() => r));
+    const calls = [_aeCall('hist_init_patch', ['E']), _aeCall('hist_set_clean', ['E']), _aeCall('engine_all_notes_off')];
+    return this._bulk(calls).then((r) => this._syncLocks().then(() => {
+      this._userPresetName = null;
+      this._presetKind = PB_KIND.INIT;
+      this._emit('preset', this._presetIndex);
+      return r;
+    }));
+  }
+
+  // The loaded sound: { kind (PB_KIND), index (factory), name (user) }.
+  presetRef() {
+    return { kind: this._presetKind, index: this._presetIndex, name: this._userPresetName || '' };
   }
 
   // File formats (crates/formats): one job per wasm instance, bytes in, results read back.
@@ -1748,6 +1784,7 @@ export class WebAudioHost {
     const idx = index >>> 0;
     this._userPresetName = null;
     this._presetIndex = idx;
+    this._presetKind = PB_KIND.FACTORY;
     return this._bulk([_aeCall('hist_preset_load', ['E', idx])]).then(() => {
       this._emit('preset', idx);
       this._emit('status', this.getStatus());
@@ -2284,6 +2321,26 @@ export class WebAudioHost {
     this._emit('preset', this._presetIndex);
   }
 
+  userPresetText() {
+    return this._userPresetText() || '[]';
+  }
+
+  // Keeps list text the preset browser edited; resolves false when it could not be kept.
+  async storeUserPresetText(text) {
+    this._fmt();
+    this._fmtInput(_aeBytes(text));
+    this._fmtJob.ex.formats_user_presets_open(this._fmtJob.job);
+    const ok = await this._storeUserPresets();
+    this._emit('preset', this._presetIndex);
+    return ok;
+  }
+
+  // The browser renamed user preset `from` to `to`.
+  renamedUserPreset(from, to) {
+    if (this._userPresetName === from) this._userPresetName = to;
+    this._emit('preset', this._presetIndex);
+  }
+
   _userPresetText() {
     if (this._deviceStore) return this._deviceStore.presets.text;
     try {
@@ -2323,17 +2380,22 @@ export class WebAudioHost {
     return this._ex ? JSON.parse(this._openUserPresets()) : [];
   }
 
-  async saveUserPreset(name, category) {
+  // meta: { author, description, tags: [], imported } from the importer; a save over a preset keeps what it leaves out.
+  async saveUserPreset(name, category, meta) {
     const patch = await this.getPatchText();
     this._openUserPresets();
-    this._fmtPath(`${name || ''}\n${category || ''}`);
+    const m = meta || {};
+    const tags = (m.tags || []).map((t) => String(t).replace(/[\t\n]+/g, ' ')).join('\t');
+    const lines = [name, category, m.author, m.description, tags, m.imported ? 'imported' : ''];
+    this._fmtPath(lines.map((l) => String(l || '').replace(/\n+/g, ' ')).join('\n'));
     this._fmtInput(_aeBytes(patch));
     const { ex, job } = this._fmtJob;
-    if (!ex.formats_user_presets_put(job)) return false;
+    if (!ex.formats_user_presets_put(job, Date.now())) return false;
     const stored = this._fmtText();
     if (!(await this._storeUserPresets())) return false;
     this._call([_aeCall('hist_set_clean', ['E'])]);
     this._userPresetName = stored;
+    this._presetKind = PB_KIND.USER;
     this._emit('preset', this._presetIndex);
     return true;
   }
@@ -2343,6 +2405,7 @@ export class WebAudioHost {
     if (!hit) return false;
     await this.loadPatchText(hit.patch);
     this._userPresetName = hit.name;
+    this._presetKind = PB_KIND.USER;
     this._emit('preset', this._presetIndex);
     this._emit('status', this.getStatus());
     return true;
@@ -2354,7 +2417,10 @@ export class WebAudioHost {
     this._fmtPath(name);
     const { ex, job } = this._fmtJob;
     if (!ex.formats_user_presets_remove(job) || !(await this._storeUserPresets())) return false;
-    if (this._userPresetName === name) this._userPresetName = null;
+    if (this._userPresetName === name) {
+      this._userPresetName = null;
+      this._presetKind = PB_KIND.NONE;
+    }
     this._emit('preset', this._presetIndex);
     return true;
   }
@@ -2397,7 +2463,7 @@ export class WebAudioHost {
     if (!hit) return listText;
     this._fmtPath(`${name}\n${hit.category || ''}`);
     this._fmtInput(_aeBytes(patch));
-    ex.formats_user_presets_put(job);
+    ex.formats_user_presets_put(job, 0);
     return this._fmtOut();
   }
 
@@ -2495,12 +2561,16 @@ export class WebAudioHost {
     }
     if (info.kind === 1) {
       await this._loadPatchFile(text);
+      this._userPresetName = null;
+      this._presetKind = PB_KIND.NONE;
       this._emit('preset', this._presetIndex);
       return;
     }
     await this._loadPatchFile(text, info.locks);
+    this._presetKind = PB_KIND.NONE;
     if (info.presetIndex >= 0) {
       this._presetIndex = info.presetIndex;
+      this._presetKind = PB_KIND.FACTORY;
     }
     this._userPresetName = null;
     this._emit('preset', this._presetIndex);
