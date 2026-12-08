@@ -80,9 +80,6 @@ export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
 export const PARAM_META = {};
 // Named telemetry offsets (crates/dsp/src/telemetry.rs), e.g. TELE.meterOutL
 export const TELE = {};
-// Factory preset names and categories (crates/dsp/src/presets.rs), in preset index order
-export const PRESET_NAMES = [];
-export const PRESET_CATEGORIES = [];
 // Rack module names in module id order (Rust param_meta::FX_MODULE_NAMES)
 export const FX_MODULE_NAMES = [];
 // Filter type names in type id order (Rust filter::FILTER_TYPE_INFO)
@@ -119,8 +116,6 @@ export function installRustTables(ex) {
   Object.entries(doc.layouts).forEach(([name, list]) => rustLayout(name).push(...list));
   Object.assign(PARAM_META, doc.paramMeta);
   Object.assign(TELE, doc.tele);
-  PRESET_NAMES.push(...doc.presetNames);
-  PRESET_CATEGORIES.push(...doc.presetCategories);
   FX_MODULE_NAMES.push(...doc.fxModuleNames);
   FILTER_TYPE_NAMES.push(...doc.filterTypeNames);
   FILTER_TYPE_GROUPS.push(...doc.filterTypeGroups);
@@ -136,7 +131,7 @@ export function installRustTables(ex) {
   ({ SC_EQ_SRC, SC_EQ_LISTEN } = doc.ids.PARAM_ID);
   MOD_SLOT_COUNT = doc.modSlotCount;
   [_aeIdSets, _aeLabelLists, _aeLayouts].forEach((set) => Object.values(set).forEach(Object.freeze));
-  [PARAM_META, TELE, PRESET_NAMES, PRESET_CATEGORIES, FX_MODULE_NAMES, FILTER_TYPE_NAMES, FILTER_TYPE_GROUPS,
+  [PARAM_META, TELE, FX_MODULE_NAMES, FILTER_TYPE_NAMES, FILTER_TYPE_GROUPS,
     FILTER_TYPE_ORDER, FX_MODULE_PRESET_LIST, EQ_EDGE_SLOPES, EQ_BAND_SLOPES, MOD_DEST_GROUPS, SC_TARGET_NAMES,
     SC_AUDIO_SOURCES, MOD_SOURCE_ORDER].forEach(Object.freeze);
 }
@@ -1750,7 +1745,7 @@ export class WebAudioHost {
   }
 
   loadPreset(index) {
-    const idx = this._ex.engine_preset_wrap(index);
+    const idx = index >>> 0;
     this._userPresetName = null;
     this._presetIndex = idx;
     return this._bulk([_aeCall('hist_preset_load', ['E', idx])]).then(() => {
@@ -2479,7 +2474,7 @@ export class WebAudioHost {
   }
 
   async exportJson() {
-    const name = _aeBytes(this._userPresetName || PRESET_NAMES[this._presetIndex] || 'Patch');
+    const name = _aeBytes(this._userPresetName || 'Patch');
     const locks = Float32Array.from(this._locks);
     const put = [{ to: 'file', data: name }, { to: 'ext', data: locks }];
     const call = _aeCall('patch_file_write', [name.length, this._presetIndex >>> 0, locks.length], { put, out: 'file' });

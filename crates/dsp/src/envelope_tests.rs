@@ -1,7 +1,8 @@
 // Envelope model. Tags: [MAN] reference manual, [RE] measured from presets / the hosted plugin,
 // [CL] changelog, [INF] inferred here.
 use super::*;
-use crate::presets::{load_preset, NUM_PRESETS};
+use crate::modulation::ModSource as S;
+use crate::presets::{m, FactoryPreset, Mod};
 use crate::BassSynthEngine;
 
 const SR: f32 = 48_000.0;
@@ -322,6 +323,78 @@ fn legacy_curves_map_to_the_same_shape() {
     assert!(legacy_curve(-0.4, false) > legacy_curve(0.0, false));
 }
 
+const fn bi(src: S, dest: u32, amt: f32) -> Mod {
+    Mod {
+        src,
+        dest,
+        amt,
+        bipolar: true,
+        aux: S::None,
+        curve: 0.0,
+    }
+}
+
+const fn patch(name: &'static str, params: &'static [(u32, f32)], mods: &'static [Mod]) -> FactoryPreset {
+    FactoryPreset {
+        name,
+        category: "Bass",
+        params,
+        mods,
+        graphs: &[],
+        macros: ["", "", "", ""],
+    }
+}
+
+// Patches as the factory bank stores them: times, curves and time rows on the earlier envelope.
+const PATCHES: [FactoryPreset; 3] = [
+    patch(
+        "Pluck",
+        &[
+            (200, 2.0),
+            (202, 300.0),
+            (203, 0.0),
+            (204, 150.0),
+            (206, -0.4),
+            (210, 10.0),
+            (212, 800.0),
+            (216, 0.5),
+        ],
+        &[
+            m(S::Macro2, 212, 0.3),
+            bi(S::Macro1, 202, 0.2),
+            m(S::Velocity, 204, -0.2),
+        ],
+    ),
+    patch(
+        "Mono Kick",
+        &[
+            (2, 1.0),
+            (220, 1.0),
+            (222, 120.0),
+            (223, 0.0),
+            (224, 60.0),
+            (226, 0.3),
+            (200, 3.0),
+            (202, 380.0),
+        ],
+        &[m(S::Macro2, 222, 0.3), bi(S::Lfo1, 222, 0.2)],
+    ),
+    patch(
+        "Slow Pad",
+        &[
+            (2, 0.0),
+            (200, 800.0),
+            (201, 40.0),
+            (202, 2000.0),
+            (203, 0.7),
+            (204, 3000.0),
+            (206, 0.2),
+            (290, 1500.0),
+        ],
+        &[m(S::ModWheel, 204, 0.2), m(S::Macro3, 202, -0.2)],
+    ),
+];
+
 fn env_time_ids() -> Vec<u32> {
     (0..NUM_ENVS)
         .flat_map(|e| (0..6).map(move |k| base_id(e) + k))
@@ -331,9 +404,8 @@ fn env_time_ids() -> Vec<u32> {
 #[test]
 fn factory_presets_keep_their_envelope_times_and_shapes() {
     let mut e = BassSynthEngine::new(SR);
-    for i in 0..NUM_PRESETS {
-        e.apply_preset(i);
-        let p = load_preset(i);
+    for p in &PATCHES {
+        e.apply_factory(p);
         let mut old = LegacyEnvs::factory_init();
         for &(id, v) in p.params {
             old.take(id, v);
@@ -776,9 +848,8 @@ fn time_of(p: &EnvParams, field: u32) -> f32 {
 fn factory_env_time_rows_keep_their_old_reach() {
     let mut e = BassSynthEngine::new(SR);
     let mut rows = 0;
-    for i in 0..NUM_PRESETS {
-        let p = load_preset(i);
-        e.apply_preset(i);
+    for p in &PATCHES {
+        e.apply_factory(p);
         for (n, md) in p.mods.iter().enumerate() {
             let Some((env, k)) = env_of(md.dest).filter(|&(_, k)| STAGE_FIELDS.contains(&k)) else {
                 continue;
@@ -799,29 +870,15 @@ fn factory_env_time_rows_keep_their_old_reach() {
         }
     }
     assert!(rows > 0);
-    let kick = (0..NUM_PRESETS).find(|&i| load_preset(i).name == "Thud Kick").unwrap();
-    e.apply_preset(kick);
-    e.set_param(11, 1.0);
-    run(&mut e, ms(50.0));
-    e.note_on(36, 1.0);
-    run(&mut e, 64);
-    let v = &e.voices[voice_of(&e, 36)];
-    let dec = e.env_params[2].with_mod(&v.env_mod[2]).decay_ms;
-    assert!(near(dec, 379.5, 4.0), "Thud Kick ENV 3 decay at full MACRO 2: {dec} ms");
 }
 
 // Old poly voices restarted from 0 on every reuse: the factory presets get Voice Steal Retrigger.
 #[test]
 fn factory_presets_restart_stolen_voices() {
     let mut e = BassSynthEngine::new(SR);
-    for i in 0..NUM_PRESETS {
-        e.apply_preset(i);
-        assert_eq!(
-            e.env_params.iter().all(|p| p.steal_restart),
-            !e.mono_mode,
-            "{}",
-            load_preset(i).name
-        );
+    for p in &PATCHES {
+        e.apply_factory(p);
+        assert_eq!(e.env_params.iter().all(|q| q.steal_restart), !e.mono_mode, "{}", p.name);
     }
 }
 

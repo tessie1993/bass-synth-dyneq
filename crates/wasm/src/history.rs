@@ -64,11 +64,13 @@ pub unsafe extern "C" fn hist_redo(h: *mut HistHost, e: *mut WasmHost) -> u32 {
 }
 
 /// Factory preset `index` as one undo step, keeping locked params; it becomes the sound edits are measured from.
+/// Returns 0, with nothing changed, for an index outside the bank.
 #[no_mangle]
-pub unsafe extern "C" fn hist_preset_load(h: *mut HistHost, e: *mut WasmHost, index: u32) {
+pub unsafe extern "C" fn hist_preset_load(h: *mut HistHost, e: *mut WasmHost, index: u32) -> u32 {
     let host = &mut *e;
-    (*h).hist.load_preset(&mut host.engine, index as usize);
+    let done = (*h).hist.load_preset(&mut host.engine, index as usize);
     host.engine.write_telemetry(&mut host.telemetry);
+    done as u32
 }
 
 /// Takes the engine as the loaded preset's sound (after a patch load or a save).
@@ -239,7 +241,7 @@ pub unsafe extern "C" fn hist_locks_list(h: *const HistHost, e: *mut WasmHost) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{engine_create, engine_destroy, engine_get_param, engine_load_preset, engine_set_param};
+    use crate::{engine_create, engine_destroy, engine_get_param, engine_init_patch, engine_set_param};
 
     #[test]
     fn undo_redo_slots_and_locks_through_the_exports() {
@@ -280,7 +282,7 @@ mod tests {
             assert_eq!((hist_lock_get(h, 3), hist_lock_get(h, 4)), (1, 0));
             engine_set_param(e, 3, 77.0);
             hist_locks_hold(h, e);
-            engine_load_preset(e, 4);
+            engine_init_patch(e);
             assert_eq!(hist_locks_reapply(h, e), 2);
             assert_eq!((engine_get_param(e, 0), engine_get_param(e, 3)), (0.6, 77.0));
             hist_locks_clear(h);
@@ -300,17 +302,19 @@ mod tests {
         unsafe {
             let e = engine_create(48_000.0);
             let h = hist_create();
-            engine_load_preset(e, 0);
+            engine_init_patch(e);
             hist_set_clean(h, e);
             assert_eq!(hist_dirty(h, e), 0);
             engine_set_param(e, 3, 250.0);
             assert_eq!(hist_dirty(h, e), 1);
 
-            hist_preset_load(h, e, 6);
+            let outside = bass_synth_dsp::presets::NUM_PRESETS as u32;
+            assert_eq!(hist_preset_load(h, e, outside), 0);
+            assert_eq!((hist_depth(h, 0), hist_dirty(h, e)), (0, 1));
+            hist_init_patch(h, e);
+            hist_set_clean(h, e);
             assert_eq!((hist_depth(h, 0), hist_dirty(h, e)), (1, 0));
-            assert_eq!((*e).engine.active_preset, 6);
             assert_eq!(hist_undo(h, e), 1);
-            assert_eq!((*e).engine.active_preset, 0);
             assert_eq!(engine_get_param(e, 3), 250.0);
             assert_eq!(hist_dirty(h, e), 1);
 

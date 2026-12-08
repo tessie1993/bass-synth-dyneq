@@ -314,10 +314,6 @@ fn fx_rack_presets_cpu_within_existing() {
     let sig = &sigs[2][..(SR as usize)];
     let mut reference = 0.0f64;
     let mut eng = BassSynthEngine::new(SR);
-    for i in 0..crate::presets::NUM_PRESETS {
-        eng.apply_preset(i);
-        reference = reference.max(rack_cost(&mut eng, sig));
-    }
     for (i, p) in FX_RACK_PRESETS.iter().enumerate() {
         if LEGACY.contains(&p.name) {
             load(&mut eng, i);

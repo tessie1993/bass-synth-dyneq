@@ -318,12 +318,17 @@ impl ParamHistory {
     }
 
     /// Factory preset `index` as one undo step: locked params keep their values and it becomes the clean sound.
-    pub fn load_preset(&mut self, engine: &mut BassSynthEngine, index: usize) {
+    /// False, with no step, for an index outside the bank.
+    pub fn load_preset(&mut self, engine: &mut BassSynthEngine, index: usize) -> bool {
+        if crate::presets::load_preset(index).is_none() {
+            return false;
+        }
         self.push(engine);
         self.hold_locks(engine);
         engine.apply_preset(index);
         self.reapply_locks(engine);
         self.set_clean(engine);
+        true
     }
 
     /// Param `id` back to its default as one undo step; false when it is unknown, locked or already there.

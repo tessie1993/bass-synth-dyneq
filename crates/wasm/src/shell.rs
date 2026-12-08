@@ -12,7 +12,7 @@ use bass_synth_dsp::knob::shortest;
 use bass_synth_dsp::labels::{SC_AUDIO_SOURCE, SC_TARGET};
 use bass_synth_dsp::modulation::is_mod_dest;
 use bass_synth_dsp::param_meta::{param_table, FX_MODULE_NAMES, UNITS};
-use bass_synth_dsp::{dest_groups, param_ids, presets};
+use bass_synth_dsp::{dest_groups, param_ids};
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::sync::OnceLock;
@@ -184,10 +184,6 @@ fn build() -> String {
     }
     o.push_str("},\"paramMeta\":");
     param_meta(&mut o);
-    o.push_str(",\"presetNames\":");
-    strs(&mut o, (0..presets::NUM_PRESETS).map(presets::preset_name));
-    o.push_str(",\"presetCategories\":");
-    strs(&mut o, (0..presets::NUM_PRESETS).map(presets::preset_category));
     o.push_str(",\"fxModuleNames\":");
     strs(&mut o, FX_MODULE_NAMES);
     o.push_str(",\"tele\":{");
@@ -326,8 +322,6 @@ mod tests {
             "\"NOTE\":[\"C-1\",",
             "\"EQ_BAND_COLOR\":[\"#8f6ce0\",",
             "\"layouts\":{\"CURVE_VIEW\":[\"line\",\"points\",\"handles\",\"dragged\",\"handle\"]",
-            "\"presetNames\":[\"Copper Line\",",
-            "\"presetCategories\":[\"Bass\",",
             "\"fxModuleNames\":[\"Distortion\",",
             "\"tele\":{\"spectrum\":",
             "\"modDestGroups\":[[\"Global & Macros\",[",

@@ -1,7 +1,7 @@
 // Application bootstrap: mounts the panels, unlocks audio on the first gesture and runs the frame loop.
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, PRESET_NAMES, PRESET_CATEGORIES, TELE } from './web-audio.js';
+import { PARAM_ID, TELE } from './web-audio.js';
 import { WebAudioHost } from './web-audio.js';
 import { mountSynthUi } from './ui-synth.js';
 import { mountDynamicEqUi } from './ui-eq.js';
@@ -95,22 +95,6 @@ function bootstrapBassSynthApp() {
       });
       presetSel.appendChild(g);
     }
-    const cats = [];
-    PRESET_CATEGORIES.forEach((c) => {
-      if (!cats.includes(c)) cats.push(c);
-    });
-    cats.forEach((cat) => {
-      const g = document.createElement('optgroup');
-      g.label = cat;
-      PRESET_NAMES.forEach((name, i) => {
-        if (PRESET_CATEGORIES[i] !== cat) return;
-        const opt = document.createElement('option');
-        opt.value = 'f:' + i;
-        opt.textContent = opt.dataset.name = name;
-        g.appendChild(opt);
-      });
-      presetSel.appendChild(g);
-    });
   }
 
   function presetValues() {
@@ -769,7 +753,7 @@ function bootstrapBassSynthApp() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const label = host.getUserPresetName() || PRESET_NAMES[host.getStatus().presetIndex || 0] || 'patch';
+    const label = host.getUserPresetName() || 'patch';
     a.download = `${label.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.bass-synth.json`;
     document.body.appendChild(a);
     a.click();

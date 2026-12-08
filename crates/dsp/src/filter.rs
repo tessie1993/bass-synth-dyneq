@@ -2152,10 +2152,6 @@ pub fn write_curve_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, dst: &mu
 mod tests;
 
 #[cfg(test)]
-#[path = "filter_compat_tests.rs"]
-mod compat_tests;
-
-#[cfg(test)]
 #[path = "filter_type_tests.rs"]
 mod type_tests;
 

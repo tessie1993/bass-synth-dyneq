@@ -23,10 +23,10 @@ pub const TABLE_END: usize = 21;
 pub type TableData = (Vec<f64>, String);
 
 fn presets_table() -> TableData {
-    let mut rows = Vec::with_capacity(presets::NUM_PRESETS);
-    for i in 0..presets::NUM_PRESETS {
-        rows.push(format!("{}\t{}", presets::preset_name(i), presets::preset_category(i)));
-    }
+    let rows: Vec<String> = presets::factory()
+        .iter()
+        .map(|p| format!("{}\t{}", p.name, p.category))
+        .collect();
     (Vec::new(), rows.join("\n"))
 }
 
@@ -349,9 +349,8 @@ mod tests {
     fn presets_table_lists_every_factory_preset() {
         let (nums, text) = presets_table();
         assert!(nums.is_empty());
-        let rows: Vec<&str> = text.split('\n').collect();
+        let rows: Vec<&str> = text.lines().collect();
         assert_eq!(rows.len(), presets::NUM_PRESETS);
-        assert_eq!(rows[0], "Copper Line\tBass");
         assert!(rows.iter().all(|r| r.split('\t').count() == 2));
     }
 
