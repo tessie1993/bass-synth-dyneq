@@ -96,6 +96,7 @@ impl BassSynthEngine {
         self.reset_mixer_additions();
         self.reset_lfo_graphs();
         self.fx_params.reset_x2();
+        self.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;
         self.fx.sc.reset_params();
         self.arp_params.lane = crate::arp::ArpLane::default();
         self.arp_params.pat = crate::arp::ArpPattern::default();
@@ -110,6 +111,9 @@ impl BassSynthEngine {
             }
         }
         let mut legacy_sidechain = 0u32;
+        let mut stored_mixes = 0u16;
+        let mut stored_divs: [(u32, f32); 6] = [(0, 0.0); 6];
+        let mut n_divs = 0;
         let mut reference_seq = false;
         let mut lfo_hz = [0.0_f32; crate::modulation::NUM_LFOS];
         let mut loop_x = [1.0_f32; crate::modulation::NUM_LFOS];
@@ -150,6 +154,13 @@ impl BassSynthEngine {
             if (3720..=3759).contains(&id) && id % 4 == 3 {
                 loop_pt_seen |= 1 << ((id - 3720) / 4);
             }
+            if let Some(m) = crate::fx::mix::legacy_mix_module(id) {
+                stored_mixes |= 1 << m;
+            }
+            if crate::fx::sync::legacy_division(id, val).is_some() && n_divs < stored_divs.len() {
+                stored_divs[n_divs] = (id, val);
+                n_divs += 1;
+            }
             if id != 8 && PARAM_RANGES.iter().any(|&(a, b)| (a..=b).contains(&id)) {
                 self.set_param(id, val);
                 reference_seq |= (1900..=1999).contains(&id);
@@ -180,6 +191,19 @@ impl BassSynthEngine {
                 band.dynamics.input_tap = true;
             }
         }
+        // Older patches hold their mixes in the old laws and their divisions as indices of the old lists
+        let rev = self.fx_params.x2[crate::fx::X2_FX_REV];
+        if rev < 1.0 {
+            self.fx_params.upgrade_mix_law(stored_mixes);
+        }
+        if rev < 2.0 {
+            for &(id, v) in &stored_divs[..n_divs] {
+                if let Some(nv) = crate::fx::sync::legacy_division(id, v) {
+                    self.set_param(id, nv);
+                }
+            }
+        }
+        self.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();

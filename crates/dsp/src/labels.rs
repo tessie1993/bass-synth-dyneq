@@ -39,8 +39,8 @@ pub const OSC_ROUTE: [&str; 6] = [
 pub const SUB_SHAPE: [&str; 6] = [
     "Sine", "Triangle", "Saw", "Square", "Pulse", "RoundRect",
 ];
-pub const NOISE_TYPE: [&str; 4] = [
-    "White", "Pink", "Crackle", "SubClick",
+pub const NOISE_TYPE: [&str; 5] = [
+    "White", "Pink", "Crackle", "SubClick", "Sample",
 ];
 pub const STEAL_PRIORITY: [&str; 5] = [
     "Newest", "Oldest", "Highest", "Lowest", "Velocity",
@@ -149,16 +149,14 @@ pub const SEQ_ARP_LANE_TARGET: [&str; 12] = [
     "Off", "Gate", "Chance", "Pitch", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Macro 5", "Macro 6", "Macro 7",
     "Macro 8",
 ];
-pub const FX_DELAY_DIV: [&str; 6] = [
-    "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar",
-];
-pub const FX_PRE_DELAY_DIV: [&str; 6] = [
-    "1/64", "1/32", "1/16", "1/8", "1/4", "1/2",
+/// The divisions of every synced FX time and rate (`fx::sync::SYNC_BEATS`).
+pub const FX_SYNC_DIV: [&str; 20] = [
+    "1/64", "1/32T", "1/32", "1/32D", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T",
+    "1/2", "1/2D", "1 bar", "2 bars", "4 bars", "8 bars",
 ];
 pub const FX_REVERB_TYPE: [&str; 3] = ["Room", "Plate", "Hall"];
-pub const FX_RATE_DIV: [&str; 7] = [
-    "1/16", "1/8", "1/4", "1/2", "1 bar", "2 bars", "4 bars",
-];
+pub const FX_COMP_MODE: [&str; 3] = ["Classic", "Modern", "Limiter"];
+pub const FX_MULTIBAND_MODE: [&str; 2] = ["Classic", "Modern"];
 pub const NOTE_CLASS: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 pub const ARP_RANGE_SHAPES: usize = 18;
 /// The arp shapes a transpose range can take: every shape but "As Played".
@@ -223,10 +221,12 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_TRIGGER_MODE", 1515, &SEQ_TRIGGER_MODE),
     list("SEQ_TRIG_OCTAVE", 1516, &SEQ_TRIG_OCTAVE),
     list("SEQ_ARP_LANE_TARGET", 5026, &SEQ_ARP_LANE_TARGET),
-    list("FX_DELAY_DIV", 2092, &FX_DELAY_DIV),
-    list("FX_PRE_DELAY_DIV", 2151, &FX_PRE_DELAY_DIV),
-    list("FX_RATE_DIV", 2153, &FX_RATE_DIV),
+    list("FX_DELAY_DIV", 2092, &FX_SYNC_DIV),
+    list("FX_PRE_DELAY_DIV", 2151, &FX_SYNC_DIV),
+    list("FX_RATE_DIV", 2153, &FX_SYNC_DIV),
     list("FX_REVERB_TYPE", 2113, &FX_REVERB_TYPE),
+    list("FX_COMP_MODE", 2167, &FX_COMP_MODE),
+    list("FX_MULTIBAND_MODE", 2170, &FX_MULTIBAND_MODE),
     list("MIX_CHANNEL", 0, &MIX_CHANNEL_NAMES),
     list("SEQ_SHAPE", 1900, &SHAPE_NAMES),
     list("SEQ_RANGE_SHAPE", 1908, &SEQ_RANGE_SHAPE),
@@ -259,6 +259,9 @@ mod tests {
         }
         if let Some((n, _)) = s.split_once(" bar") {
             return 4.0 * ratio(n);
+        }
+        if let Some(d) = s.strip_suffix('d') {
+            return 4.0 * ratio(d) * 1.5;
         }
         match s.strip_suffix('t') {
             Some(t) => 4.0 * ratio(t) * 2.0 / 3.0,

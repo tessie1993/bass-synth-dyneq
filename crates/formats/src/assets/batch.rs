@@ -1,0 +1,888 @@
+//! One asset import run: picked files, folders (relative paths) and zip archives in; one result per
+//! item out. Presets and LFO shape files go through the preset importer unchanged; audio, images,
+//! plain shape files, tuning files and MIDI files are read here and routed by the place the import
+//! started from, else by folder name and content. Each result says what was imported, where it goes
+//! and what was left out.
+
+use super::audio::{self, Audio, KEEP_CHANNELS};
+use super::wavetable::{self, Frames, Mode, MAX_FRAMES};
+use super::{ext_of, is_compressed_refusal, note, num, png, shape, sniff, tuning, Kind};
+use crate::preset::batch::{self as preset_batch, base_name, category, MAX_ARCHIVE_BYTES};
+use crate::preset::{group, push_json_str, shape_points, shape_report, zip, MAX_IMPORT_BYTES};
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+/// Longest noise kept, in frames (about 23 s at 44.1 kHz).
+pub const NOISE_MAX_FRAMES: usize = 1 << 20;
+/// Longest oscillator sample kept, in frames (the engine's user sample buffer).
+pub const SAMPLE_MAX_FRAMES: usize = 262_144;
+/// Items kept per run.
+pub const MAX_ITEMS: usize = 2048;
+const NAME_LEN: usize = 48;
+const ERROR_LEN: usize = 160;
+const OVERRIDE_MAX: usize = 4096;
+const SKIP_EXTS: &[&str] = &[
+    "md",
+    "pdf",
+    "html",
+    "htm",
+    "url",
+    "exe",
+    "dmg",
+    "dll",
+    "vst3",
+    "component",
+    "jpg",
+    "jpeg",
+    "gif",
+    "json",
+    "nfo",
+    "rtf",
+    "doc",
+    "docx",
+];
+
+/// Where audio goes when the import has no place of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Wavetable files (with a frame-size chunk) and audio in a wavetable folder become wavetables,
+    /// audio in a noise folder noises, audio in a sample folder samples, other audio wavetables.
+    Auto,
+    Wavetable,
+    Sample,
+    Noise,
+}
+
+impl Target {
+    /// 0 auto, 1 wavetable, 2 sample, 3 noise.
+    pub fn from_code(code: u32) -> Target {
+        match code {
+            1 => Target::Wavetable,
+            2 => Target::Sample,
+            3 => Target::Noise,
+            _ => Target::Auto,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    pub target: Target,
+    /// Oscillator a wavetable or sample is meant for (0..=2); OSC B takes the right channel.
+    pub osc: usize,
+    pub mode: Mode,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            target: Target::Auto,
+            osc: 0,
+            mode: Mode::Auto,
+        }
+    }
+}
+
+/// One result: the report JSON, the patch text of a preset, bytes (a preset's embedded wavetable
+/// storage text, a MIDI file) and the PCM buffers the JSON names.
+pub struct Output {
+    pub json: String,
+    pub patch: Option<String>,
+    pub bytes: Vec<u8>,
+    pub bufs: Vec<Vec<f32>>,
+}
+
+enum Src {
+    Bytes(Vec<u8>),
+    Zip(usize, zip::Entry),
+    Failed(String),
+}
+
+struct Pending {
+    path: String,
+    src: Src,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Override {
+    split: usize,
+    interp: bool,
+}
+
+pub struct Batch {
+    opts: Options,
+    queue: VecDeque<Pending>,
+    archives: Vec<Vec<u8>>,
+    overrides: Vec<(String, Override)>,
+    presets: preset_batch::Batch,
+    hashes: Vec<u64>,
+    names: Vec<(&'static str, String)>,
+    kept: usize,
+    from_presets: usize,
+    skipped: usize,
+    duplicates: usize,
+    over_limit: usize,
+    too_large: usize,
+}
+
+fn fnv1a(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, &c| {
+        (h ^ c as u64).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+/// Path without the file name's extension (dots in folder names stay).
+fn strip_ext(s: &str) -> &str {
+    match s.rfind('.') {
+        Some(i) if !s[i..].contains('/') => &s[..i],
+        _ => s,
+    }
+}
+
+fn is_metadata(path: &str) -> bool {
+    path.starts_with("__MACOSX/")
+        || path.contains("/__MACOSX/")
+        || path
+            .rsplit('/')
+            .next()
+            .is_some_and(|b| b.starts_with("._") || b == ".DS_Store")
+}
+
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+fn push_list(s: &mut String, items: &[String]) {
+    s.push('[');
+    for (i, t) in items.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        push_json_str(s, t);
+    }
+    s.push(']');
+}
+
+/// `[512]` then optionally `[no interp]`: cycle length 32..=9999.
+fn parse_override(b: &[u8]) -> Option<Override> {
+    if b.len() > OVERRIDE_MAX {
+        return None;
+    }
+    let text = String::from_utf8_lossy(b);
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next()?.strip_prefix('[')?.strip_suffix(']')?.trim();
+    let split = first
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (note::MIN_SPLIT..=note::MAX_SPLIT).contains(n))?;
+    let interp = !lines
+        .next()
+        .is_some_and(|l| l.to_ascii_lowercase().replace(' ', "") == "[nointerp]");
+    Some(Override { split, interp })
+}
+
+/// Audio without a place of its own: by the folders it sits in.
+fn folder_target(path: &str) -> Target {
+    let lower = path.to_ascii_lowercase();
+    let dirs: Vec<&str> = lower.split('/').collect();
+    let dirs = &dirs[..dirs.len().saturating_sub(1)];
+    if dirs.iter().any(|d| matches!(d.trim(), "noise" | "noises")) {
+        return Target::Noise;
+    }
+    if dirs.iter().any(|d| {
+        matches!(
+            d.trim(),
+            "samples" | "sample" | "one shots" | "oneshots" | "one-shots" | "loops"
+        )
+    }) {
+        return Target::Sample;
+    }
+    Target::Wavetable
+}
+
+impl Batch {
+    pub fn new(opts: Options) -> Self {
+        Batch {
+            opts,
+            queue: VecDeque::new(),
+            archives: Vec::new(),
+            overrides: Vec::new(),
+            presets: preset_batch::Batch::new(),
+            hashes: Vec::new(),
+            names: Vec::new(),
+            kept: 0,
+            from_presets: 0,
+            skipped: 0,
+            duplicates: 0,
+            over_limit: 0,
+            too_large: 0,
+        }
+    }
+
+    pub fn options(&self) -> Options {
+        self.opts
+    }
+
+    /// Whether a picked file of `size` bytes is worth reading; the others are counted unread.
+    pub fn wants(&mut self, path: &str, size: usize) -> bool {
+        let ext = ext_of(path);
+        if is_metadata(path) || SKIP_EXTS.contains(&ext.as_str()) {
+            self.skipped += 1;
+            return false;
+        }
+        let cap = if ext == "zip" {
+            MAX_ARCHIVE_BYTES
+        } else {
+            MAX_IMPORT_BYTES
+        };
+        if size > cap {
+            self.too_large += 1;
+            return false;
+        }
+        true
+    }
+
+    /// Queues one picked file (`path` relative to the picked folder, or its name). Zip archives queue
+    /// their entries under `<archive name>/<entry path>`; cycle-length text files are noted, not
+    /// queued. Returns the queue length.
+    pub fn add(&mut self, path: &str, bytes: Vec<u8>) -> usize {
+        let path = path.replace('\\', "/");
+        if !zip::is_zip(&bytes) {
+            if ext_of(&path) == "txt" {
+                if !self.note_override(&path, &bytes) {
+                    self.skipped += 1;
+                }
+            } else {
+                self.queue.push_back(Pending {
+                    path,
+                    src: Src::Bytes(bytes),
+                });
+            }
+            return self.queue.len();
+        }
+        if bytes.len() > MAX_ARCHIVE_BYTES {
+            let m = format!("Archive is too large ({} MB)", bytes.len() >> 20);
+            self.queue.push_back(Pending {
+                path,
+                src: Src::Failed(m),
+            });
+            return self.queue.len();
+        }
+        match zip::entries(&bytes) {
+            Ok(list) => {
+                let a = self.archives.len();
+                let root = strip_ext(&path).to_string();
+                for e in list.into_iter().filter(|e| !is_metadata(&e.path)) {
+                    let p = format!("{}/{}", root, e.path);
+                    if ext_of(&p) == "txt" {
+                        let noted = zip::read(&bytes, &e, OVERRIDE_MAX + 1)
+                            .map(|t| self.note_override(&p, &t))
+                            .unwrap_or(false);
+                        if !noted {
+                            self.skipped += 1;
+                        }
+                        continue;
+                    }
+                    self.queue.push_back(Pending {
+                        path: p,
+                        src: Src::Zip(a, e),
+                    });
+                }
+                self.archives.push(bytes);
+            }
+            Err(e) => self.queue.push_back(Pending {
+                path,
+                src: Src::Failed(capitalise(e)),
+            }),
+        }
+        self.queue.len()
+    }
+
+    pub fn pending(&self) -> usize {
+        self.queue.len() + self.presets.pending()
+    }
+
+    /// The next result; `None` once everything queued is done.
+    pub fn next_item(&mut self) -> Option<Output> {
+        loop {
+            if let Some(o) = self.presets.next_item() {
+                self.from_presets += 1;
+                return Some(Output {
+                    json: o.json,
+                    patch: o.patch,
+                    bytes: o.tables.into_bytes(),
+                    bufs: o.bufs,
+                });
+            }
+            let p = self.queue.pop_front()?;
+            let bytes = match p.src {
+                Src::Bytes(b) => b,
+                Src::Zip(a, e) => match zip::read(&self.archives[a], &e, MAX_IMPORT_BYTES) {
+                    Ok(b) => b,
+                    Err(e) => return Some(self.failed(&p.path, capitalise(e))),
+                },
+                Src::Failed(m) => return Some(self.failed(&p.path, m)),
+            };
+            if self.queue.iter().all(|q| !matches!(q.src, Src::Zip(..))) {
+                self.archives.clear();
+            }
+            let Some(kind) = sniff(&bytes, &p.path) else {
+                self.skipped += 1;
+                continue;
+            };
+            match kind {
+                Kind::Preset => {
+                    self.presets.add(&p.path, bytes);
+                    continue;
+                }
+                Kind::Override => {
+                    if !self.note_override(&p.path, &bytes) {
+                        self.skipped += 1;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let h = fnv1a(&bytes);
+            if self.hashes.contains(&h) {
+                self.duplicates += 1;
+                continue;
+            }
+            if self.kept + self.from_presets >= MAX_ITEMS {
+                self.over_limit += 1;
+                continue;
+            }
+            self.hashes.push(h);
+            self.kept += 1;
+            return Some(match kind {
+                Kind::PlainShape => self.shape(&p.path, &bytes),
+                Kind::Audio => self.audio(&p.path, &bytes),
+                Kind::Image => self.image(&p.path, &bytes),
+                Kind::Tuning => self.tuning(&p.path, &bytes),
+                Kind::Midi => self.midi(&p.path, bytes),
+                Kind::Unreadable(m) => self.refused(&p.path, m),
+                Kind::Archive => self.failed(&p.path, "Archives inside archives are not opened".to_string()),
+                Kind::Preset | Kind::Override => self.failed(&p.path, "Not imported".to_string()),
+            });
+        }
+    }
+
+    /// Lines for what the run left out.
+    pub fn summary(&self) -> Vec<String> {
+        let mut out = self.presets.summary();
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let mut line = |n: usize, what: &str| {
+            if n > 0 {
+                out.push(format!("{} {}{} {}", n, "file", plural(n), what));
+            }
+        };
+        line(self.skipped, "of other types skipped");
+        line(self.duplicates, "repeated in the import skipped");
+        line(self.too_large, "too large to read skipped");
+        if self.over_limit > 0 {
+            out.push(format!(
+                "{} file{} left out: only {} per import",
+                self.over_limit,
+                plural(self.over_limit),
+                MAX_ITEMS
+            ));
+        }
+        out
+    }
+
+    pub fn summary_json(&self) -> String {
+        let mut s = String::from("{\"kept\":");
+        let _ = write!(s, "{},\"lines\":", self.kept + self.from_presets);
+        push_list(&mut s, &self.summary());
+        s.push('}');
+        s
+    }
+
+    fn note_override(&mut self, path: &str, b: &[u8]) -> bool {
+        let Some(ov) = parse_override(b) else {
+            return false;
+        };
+        let lower = path.to_ascii_lowercase();
+        let key = match lower.rsplit_once('/') {
+            Some((dir, "folderinfo.txt")) => format!("{}/", dir),
+            None if lower == "folderinfo.txt" => "/".to_string(),
+            _ => strip_ext(&lower).to_string(),
+        };
+        self.overrides.retain(|(k, _)| *k != key);
+        self.overrides.push((key, ov));
+        true
+    }
+
+    /// `<name>.txt` next to the file, else `FolderInfo.txt` in its folder.
+    fn override_for(&self, path: &str) -> Option<Override> {
+        let lower = path.to_ascii_lowercase();
+        let stem = strip_ext(&lower);
+        let dir = match lower.rsplit_once('/') {
+            Some((d, _)) => format!("{}/", d),
+            None => "/".to_string(),
+        };
+        let find = |key: &str| self.overrides.iter().find(|(k, _)| k == key).map(|(_, o)| *o);
+        find(stem).or_else(|| find(&dir))
+    }
+
+    fn unique_name(&mut self, path: &str, kind: &'static str) -> String {
+        let base = base_name(path, NAME_LEN);
+        let mut name = base.clone();
+        let mut n = 2;
+        while self.names.iter().any(|(k, s)| *k == kind && *s == name) {
+            let suffix = format!(" {}", n);
+            let keep: String = base.chars().take(NAME_LEN.saturating_sub(suffix.len())).collect();
+            name = format!("{}{}", keep.trim_end(), suffix);
+            n += 1;
+        }
+        self.names.push((kind, name.clone()));
+        name
+    }
+
+    fn head(&mut self, path: &str, kind: &'static str) -> String {
+        let name = self.unique_name(path, kind);
+        let mut s = String::from("{\"kind\":");
+        push_json_str(&mut s, kind);
+        s.push_str(",\"name\":");
+        push_json_str(&mut s, &name);
+        s.push_str(",\"category\":");
+        push_json_str(&mut s, &category(path, &name));
+        s.push_str(",\"path\":");
+        push_json_str(&mut s, path);
+        s
+    }
+
+    fn plain(json: String) -> Output {
+        Output {
+            json,
+            patch: None,
+            bytes: Vec::new(),
+            bufs: Vec::new(),
+        }
+    }
+
+    fn failed(&mut self, path: &str, message: String) -> Output {
+        let mut s = self.head(path, "error");
+        s.push_str(",\"error\":");
+        push_json_str(&mut s, &message.chars().take(ERROR_LEN).collect::<String>());
+        s.push('}');
+        Self::plain(s)
+    }
+
+    fn refused(&mut self, path: &str, message: &'static str) -> Output {
+        let mut s = self.head(path, "error");
+        s.push_str(",\"error\":");
+        push_json_str(&mut s, message);
+        if is_compressed_refusal(message) {
+            s.push_str(",\"code\":\"compressed\"");
+        }
+        s.push('}');
+        Self::plain(s)
+    }
+
+    fn lists(s: &mut String, notes: &[String], dropped: &[String]) {
+        s.push_str(",\"notes\":");
+        push_list(s, notes);
+        s.push_str(",\"dropped\":");
+        push_list(s, dropped);
+    }
+
+    fn audio(&mut self, path: &str, bytes: &[u8]) -> Output {
+        let a = match audio::decode(bytes) {
+            Ok(a) => a,
+            Err(e) => return self.failed(path, e.to_string()),
+        };
+        let target = match self.opts.target {
+            Target::Auto if a.clm.is_some() => Target::Wavetable,
+            Target::Auto => folder_target(path),
+            t => t,
+        };
+        match target {
+            Target::Sample => self.sample(path, a),
+            Target::Noise => self.noise(path, a),
+            _ if self.opts.mode == Mode::SingleCycle => self.single_cycles(path, a),
+            _ => self.wavetable(path, a),
+        }
+    }
+
+    fn source_lines(a: &Audio, notes: &mut Vec<String>, dropped: &mut Vec<String>) {
+        if a.channels > KEEP_CHANNELS {
+            dropped.push(format!("{} channels beyond the first two", a.channels - KEEP_CHANNELS));
+        }
+        if a.truncated {
+            dropped.push(format!("audio after {:.1} s not read", a.seconds()));
+        }
+        if let Some(r) = a.root {
+            notes.push(format!(
+                "the file's sampler chunk gives root {} (MIDI {})",
+                note::note_name(r),
+                r
+            ));
+        }
+    }
+
+    fn right(&self) -> bool {
+        self.opts.osc == 1
+    }
+
+    fn wavetable(&mut self, path: &str, a: Audio) -> Output {
+        let (mut notes, mut dropped) = (Vec::new(), Vec::new());
+        Self::source_lines(&a, &mut notes, &mut dropped);
+        let right = self.right();
+        if a.data.len() > 1 {
+            notes.push(format!(
+                "stereo file: {} channel used (OSC A and C take the left channel, OSC B the right)",
+                if right { "right" } else { "left" }
+            ));
+        }
+        let mode = match (self.opts.mode, self.override_for(path)) {
+            (Mode::Auto, Some(ov)) if a.clm.is_none() => {
+                notes.push(format!(
+                    "cycle length from a text file: {}",
+                    note::split_label(ov.split)
+                ));
+                if !ov.interp {
+                    notes.push("[no interp] ignored: the engine always blends between frames".to_string());
+                }
+                Mode::Split(ov.split)
+            }
+            (m, _) => m,
+        };
+        match wavetable::from_audio(a.channel(right), a.rate, mode, a.clm) {
+            Ok(f) => self.table_output(path, f, notes, dropped),
+            Err(e) => self.failed(path, e.to_string()),
+        }
+    }
+
+    /// Single-cycle mode: this file and the audio files queued right after it make one table.
+    fn single_cycles(&mut self, path: &str, a: Audio) -> Output {
+        let right = self.right();
+        let mut sources = vec![a.channel(right).to_vec()];
+        let mut dropped = Vec::new();
+        while sources.len() < MAX_FRAMES {
+            let next_is_audio = matches!(
+                self.queue.front(),
+                Some(Pending { path: q, src: Src::Bytes(b) }) if sniff(b, q) == Some(Kind::Audio)
+            );
+            if !next_is_audio {
+                break;
+            }
+            let Some(Pending {
+                path: q,
+                src: Src::Bytes(b),
+            }) = self.queue.pop_front()
+            else {
+                break;
+            };
+            match audio::decode(&b) {
+                Ok(x) => sources.push(x.channel(right).to_vec()),
+                Err(e) => dropped.push(format!("{}: {}", base_name(&q, NAME_LEN), e)),
+            }
+        }
+        match wavetable::from_single_cycles(&sources) {
+            Ok(f) => self.table_output(path, f, Vec::new(), dropped),
+            Err(e) => self.failed(path, e.to_string()),
+        }
+    }
+
+    fn table_output(&mut self, path: &str, f: Frames, notes: Vec<String>, mut dropped: Vec<String>) -> Output {
+        let mut s = self.head(path, "wavetable");
+        let _ = write!(s, ",\"osc\":{},\"frames\":{},\"mode\":", self.opts.osc.min(2), f.count);
+        push_json_str(&mut s, &f.mode.label());
+        let mut all = f.notes.clone();
+        all.extend(notes);
+        dropped.extend(f.dropped.iter().cloned());
+        if f.count > bass_synth_dsp::wavetable::WT_FRAMES {
+            dropped.push(format!(
+                "{} frames blended into the engine's {} table frames",
+                f.count,
+                bass_synth_dsp::wavetable::WT_FRAMES
+            ));
+        }
+        Self::lists(&mut s, &all, &dropped);
+        s.push_str(",\"buf\":0}");
+        Output {
+            json: s,
+            patch: None,
+            bytes: Vec::new(),
+            bufs: vec![f.engine_table()],
+        }
+    }
+
+    fn sample(&mut self, path: &str, a: Audio) -> Output {
+        let (mut notes, mut dropped) = (Vec::new(), Vec::new());
+        Self::source_lines(&a, &mut notes, &mut dropped);
+        let mut pcm = a.mono();
+        if a.data.len() > 1 {
+            notes.push("stereo file mixed to mono (the sample player is mono)".to_string());
+        }
+        if pcm.len() > SAMPLE_MAX_FRAMES {
+            pcm.truncate(SAMPLE_MAX_FRAMES);
+            dropped.push(format!(
+                "cut to {:.1} s: the sample player holds {} samples",
+                SAMPLE_MAX_FRAMES as f64 / a.rate as f64,
+                SAMPLE_MAX_FRAMES
+            ));
+        }
+        let root = match (note::root_from_name(path), a.root) {
+            (Some(r), _) => {
+                notes.push(format!("root {} (MIDI {}) from the file name", note::note_name(r), r));
+                r
+            }
+            (None, Some(r)) => r,
+            (None, None) => {
+                notes.push("root C3 (MIDI 60): no note in the file name".to_string());
+                60
+            }
+        };
+        let mut s = self.head(path, "sample");
+        let _ = write!(
+            s,
+            ",\"osc\":{},\"rate\":{},\"root\":{},\"seconds\":{}",
+            self.opts.osc.min(2),
+            a.rate,
+            root,
+            num(pcm.len() as f64 / a.rate as f64)
+        );
+        Self::lists(&mut s, &notes, &dropped);
+        s.push_str(",\"buf\":0}");
+        Output {
+            json: s,
+            patch: None,
+            bytes: Vec::new(),
+            bufs: vec![pcm],
+        }
+    }
+
+    fn noise(&mut self, path: &str, a: Audio) -> Output {
+        let (mut notes, mut dropped) = (Vec::new(), Vec::new());
+        Self::source_lines(&a, &mut notes, &mut dropped);
+        let rate = a.rate;
+        let mut data = a.data;
+        if data[0].len() > NOISE_MAX_FRAMES {
+            data.iter_mut().for_each(|c| c.truncate(NOISE_MAX_FRAMES));
+            dropped.push(format!(
+                "cut to {:.1} s (longest noise kept)",
+                NOISE_MAX_FRAMES as f64 / rate as f64
+            ));
+        }
+        notes.push(if data.len() > 1 { "stereo noise" } else { "mono noise" }.to_string());
+        let mut s = self.head(path, "noise");
+        let _ = write!(
+            s,
+            ",\"rate\":{},\"channels\":{},\"seconds\":{}",
+            rate,
+            data.len(),
+            num(data[0].len() as f64 / rate as f64)
+        );
+        Self::lists(&mut s, &notes, &dropped);
+        s.push_str(",\"buf\":0}");
+        Output {
+            json: s,
+            patch: None,
+            bytes: Vec::new(),
+            bufs: data,
+        }
+    }
+
+    fn image(&mut self, path: &str, bytes: &[u8]) -> Output {
+        match png::decode(bytes).and_then(|img| wavetable::from_image(&img)) {
+            Ok(f) => self.table_output(path, f, Vec::new(), Vec::new()),
+            Err(e) => self.failed(path, e.to_string()),
+        }
+    }
+
+    fn shape(&mut self, path: &str, bytes: &[u8]) -> Output {
+        let g = match shape::read(bytes) {
+            Ok(g) => g,
+            Err(e) => return self.failed(path, e.to_string()),
+        };
+        let mut s = self.head(path, "shape");
+        let (mapped, approx) = shape_report(&g);
+        let _ = write!(s, ",\"mapped\":{},\"approx\":", mapped);
+        push_list(&mut s, &group(&approx));
+        s.push_str(",\"dropped\":[],\"notes\":[\"saved as a user LFO shape (LFO editor, User folder)\"],\"points\":[");
+        for (i, p) in shape_points(&g).iter().enumerate() {
+            let sep = if i == 0 { "" } else { "," };
+            let _ = write!(s, "{}[{},{},{}]", sep, num(p[0]), num(p[1]), num(p[2]));
+        }
+        s.push_str("]}");
+        Self::plain(s)
+    }
+
+    fn tuning(&mut self, path: &str, bytes: &[u8]) -> Output {
+        let t = match tuning::read(bytes, path) {
+            Ok(t) => t,
+            Err(e) => return self.failed(path, e.to_string()),
+        };
+        let mut s = self.head(path, "tuning");
+        Self::lists(&mut s, &t.notes, &[]);
+        s.push_str(",\"buf\":0}");
+        Output {
+            json: s,
+            patch: None,
+            bytes: Vec::new(),
+            bufs: vec![t.offsets],
+        }
+    }
+
+    fn midi(&mut self, path: &str, bytes: Vec<u8>) -> Output {
+        let mut s = self.head(path, "midi");
+        s.push_str(",\"notes\":[\"loaded into the selected clip\"],\"dropped\":[]}");
+        Output {
+            json: s,
+            patch: None,
+            bytes,
+            bufs: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::audio::tests::wav_bytes;
+    use crate::assets::shape::tests::shp_bytes;
+
+    fn cycle(n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| (core::f64::consts::TAU * i as f64 / n as f64).sin() as f32 * 0.5)
+            .collect()
+    }
+
+    fn drain(b: &mut Batch) -> Vec<Output> {
+        let mut out = Vec::new();
+        while let Some(o) = b.next_item() {
+            out.push(o);
+        }
+        out
+    }
+
+    fn kind_of(o: &Output) -> String {
+        let j = &o.json;
+        let at = j.find("\"kind\":\"").unwrap() + 8;
+        j[at..at + j[at..].find('"').unwrap()].to_string()
+    }
+
+    #[test]
+    fn routes_by_folder_and_wavetable_chunk() {
+        let mut b = Batch::new(Options::default());
+        let long: Vec<f32> = cycle(500).repeat(40);
+        b.add("Pack/Noises/Air.wav", wav_bytes(&[&long], 44_100, None, None));
+        b.add(
+            "Pack/Samples/Bass F2.wav",
+            wav_bytes(&[&long[..15_000]], 44_100, None, None),
+        );
+        b.add(
+            "Pack/Tables/Saw.wav",
+            wav_bytes(&[&cycle(2048).repeat(4)], 44_100, Some(2048), None),
+        );
+        b.add(
+            "Pack/Image.png",
+            crate::assets::png::tests::grey_png(4, 16, &|x: usize, y: usize| (x * 40 + y * 9) as u8, 1),
+        );
+        let out = drain(&mut b);
+        let kinds: Vec<String> = out.iter().map(kind_of).collect();
+        assert_eq!(kinds, ["noise", "sample", "wavetable", "wavetable"]);
+        assert_eq!(out[0].bufs[0].len(), long.len());
+        assert!(out[1].json.contains("\"root\":53"));
+        assert!(out[2].json.contains("\"frames\":4"));
+        assert_eq!(out[2].bufs[0].len(), 16 * 1024);
+        assert!(b.summary_json().starts_with("{\"kept\":4,"));
+    }
+
+    #[test]
+    fn stereo_rule_text_override_and_single_cycles() {
+        let l = cycle(1000).repeat(8);
+        let r: Vec<f32> = l.iter().map(|v| -v).collect();
+        let opts = Options {
+            target: Target::Wavetable,
+            osc: 1,
+            mode: Mode::Auto,
+        };
+        let mut b = Batch::new(opts);
+        b.add("Bass.txt", b"[1000]\n[no interp]\n".to_vec());
+        b.add("Bass.wav", wav_bytes(&[&l, &r], 44_100, None, None));
+        let out = drain(&mut b);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].json.contains("right channel used"), "{}", out[0].json);
+        assert!(out[0].json.contains("\"frames\":8"), "{}", out[0].json);
+        assert!(out[0].json.contains("[no interp] ignored"));
+
+        let mut b = Batch::new(Options {
+            target: Target::Wavetable,
+            osc: 0,
+            mode: Mode::SingleCycle,
+        });
+        for (i, n) in [600, 900, 1200].iter().enumerate() {
+            b.add(&format!("w{}.wav", i), wav_bytes(&[&cycle(*n)], 44_100, None, None));
+        }
+        let out = drain(&mut b);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].json.contains("\"frames\":3"), "{}", out[0].json);
+    }
+
+    #[test]
+    fn shapes_tunings_midi_and_refusals() {
+        let mut b = Batch::new(Options::default());
+        b.add("Shapes/Ramp.shp", shp_bytes(&[(0.0, 0.0, 0.5), (1.0, 1.0, 0.5)]));
+        b.add(
+            "et.scl",
+            b"twelve\n12\n100.0\n200.0\n300.0\n400.0\n500.0\n600.0\n700.0\n800.0\n900.0\n1000.0\n1100.0\n2/1\n"
+                .to_vec(),
+        );
+        b.add("clip.mid", b"MThd\0\0\0\x06\0\0\0\x01\0\x60".to_vec());
+        b.add("Up.XferArp", b"XferJson\0".to_vec());
+        b.add("song.mp3", b"ID3".to_vec());
+        b.add("Bad.wav", b"RIFF\0\0\0\0WAVE".to_vec());
+        b.add("readme.txt", b"hello".to_vec());
+        let out = drain(&mut b);
+        let kinds: Vec<String> = out.iter().map(kind_of).collect();
+        assert_eq!(kinds, ["shape", "tuning", "midi", "error", "error", "error"]);
+        assert!(out[0].json.contains("\"points\":[[0,0,0],[1,1,0]]"), "{}", out[0].json);
+        assert_eq!(out[1].bufs[0].len(), 128);
+        assert!(out[1].bufs[0].iter().all(|v| v.abs() < 1e-3));
+        assert_eq!(&out[2].bytes[..4], b"MThd");
+        assert!(out[4].json.contains("\"code\":\"compressed\""));
+        assert!(b.summary_json().contains("of other types skipped"));
+    }
+
+    #[test]
+    fn zips_route_entries_and_duplicates_are_skipped() {
+        let wav = wav_bytes(&[&cycle(2048).repeat(2)], 44_100, Some(2048), None);
+        let shp = shp_bytes(&[(0.0, 1.0, 0.5), (1.0, 0.0, 0.5)]);
+        let zip = crate::preset::zip::tests::build(&[
+            ("Tables/A.wav", &wav[..], true),
+            ("Tables/B.wav", &wav[..], false),
+            ("LFO Shapes/Down.shp", &shp[..], true),
+            ("__MACOSX/._A.wav", b"junk", false),
+            ("Tables/FolderInfo.txt", b"[1024]", false),
+        ]);
+        let mut b = Batch::new(Options::default());
+        assert!(b.wants("Pack.zip", zip.len()));
+        assert!(!b.wants("Pack/readme.pdf", 10));
+        b.add("Pack.zip", zip);
+        let out = drain(&mut b);
+        let kinds: Vec<String> = out.iter().map(kind_of).collect();
+        assert_eq!(kinds, ["wavetable", "shape"]);
+        assert!(out[0].json.contains("\"path\":\"Pack/Tables/A.wav\""));
+        assert!(b.summary_json().contains("repeated in the import skipped"));
+        assert_eq!(
+            parse_override(b"[1024]"),
+            Some(Override {
+                split: 1024,
+                interp: true
+            })
+        );
+        assert_eq!(parse_override(b"[12]"), None);
+        assert_eq!(folder_target("A/Noise/x.wav"), Target::Noise);
+        assert_eq!(folder_target("noise.wav"), Target::Wavetable);
+        assert_eq!(strip_ext("a.b/c"), "a.b/c");
+    }
+}

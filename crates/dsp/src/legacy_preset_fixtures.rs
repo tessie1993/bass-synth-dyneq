@@ -182,6 +182,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.6),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Rounded Floor",
@@ -203,6 +204,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro7, SUB_LVL, -0.32),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // 808
     FactoryPreset {
@@ -231,6 +233,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro6, A + W2A, 0.5),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Gravel Slide 808",
@@ -256,6 +259,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro6, B + LVL, 0.4),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Knock 808",
@@ -283,6 +287,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro7, NOISE_LVL, 0.5),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // Reese
     FactoryPreset {
@@ -309,6 +314,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Tidal Reese",
@@ -341,6 +347,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Drift Phase Reese",
@@ -369,6 +376,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // Growl / Neuro
     FactoryPreset {
@@ -396,6 +404,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.0675),
         ],
         graphs: &[(0, GUNSHOT)],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Yawn Growl",
@@ -424,6 +433,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro6, B + LVL, 0.32),
         ],
         graphs: &[(0, GROWL_BUMPS)],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Circuit Talker",
@@ -453,6 +463,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.0675),
         ],
         graphs: &[(0, VOWEL_SWEEP), (1, TALK_GATE)],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Twin Notch Tear",
@@ -482,6 +493,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // Wobble
     FactoryPreset {
@@ -509,6 +521,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[(0, WUB)],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Triplet Gobble",
@@ -534,6 +547,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.1417),
         ],
         graphs: &[(0, TWIN_WUB)],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Step Wob",
@@ -559,6 +573,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.4),
         ],
         graphs: &[(0, STEPS_8)],
+        macros: [""; 4],
     },
     // Acid
     FactoryPreset {
@@ -584,6 +599,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.6),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Square Squelch",
@@ -607,6 +623,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // Pluck
     FactoryPreset {
@@ -637,6 +654,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Wood Knock",
@@ -664,6 +682,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro6, F2 + MIX, 0.5),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // FM
     FactoryPreset {
@@ -688,6 +707,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Velvet FM House",
@@ -711,6 +731,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Rumble FM",
@@ -735,6 +756,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro7, NOISE_LVL, 0.3),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Bounce Donk",
@@ -760,6 +782,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.5),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // Stab
     FactoryPreset {
@@ -788,6 +811,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Swoop Hoover",
@@ -813,6 +837,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Two-Step Fifth",
@@ -841,6 +866,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, B + SPREAD, 0.4),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     // Arp
     FactoryPreset {
@@ -866,6 +892,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro8, A + SPREAD, 0.35),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Acid Run",
@@ -889,6 +916,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro5, F1 + DRV, 0.6),
         ],
         graphs: &[],
+        macros: [""; 4],
     },
     FactoryPreset {
         name: "Shuffle Pump Bass",
@@ -914,6 +942,7 @@ pub(crate) static LEGACY: [FactoryPreset; 29] = [
             m(S::Macro7, L1 + RATE, 0.0675),
         ],
         graphs: &[(0, PUMP)],
+        macros: [""; 4],
     },
 ];
 

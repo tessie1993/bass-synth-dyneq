@@ -4,6 +4,7 @@
 //! as unsupported, so the report covers the whole file.
 
 use super::fm;
+use super::fxp;
 use super::report::Report;
 use super::value::{jclamp, jmax, jmin, js_num, js_num3, js_round, Map, Value};
 use alloc::format;
@@ -11,6 +12,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use bass_synth_dsp::envelope;
 use bass_synth_dsp::filter::FILTER_TYPE_INFO;
+use bass_synth_dsp::fx::{reverb, FX_REV, X2_FX_REV};
 use bass_synth_dsp::matrix::{import_source, MOD_CURVE_POINTS};
 use bass_synth_dsp::modulation::{
     is_mod_dest, lfo_param_id, mod_slot_param_id, LFO_KNOB_MAX_HZ, LFO_MIN_HZ, MOD_SLOT_AUX_CURVE_BASE,
@@ -174,10 +176,10 @@ fn en(table: Enum, what: &str, v: &Value) -> Res {
 
 /// Filter types: (reference name, our filter type index, exact).
 pub const REF_FILTER_TYPES: &[(&str, u8, bool)] = &[
-    ("MgL6", 20, true),
-    ("MgL12", 0, true),
-    ("MgL18", 21, true),
-    ("MgL24", 1, true),
+    ("MgL6", 87, true),
+    ("MgL12", 88, true),
+    ("MgL18", 89, true),
+    ("MgL24", 90, true),
     ("L6", 22, true),
     ("L12", 2, true),
     ("L18", 23, true),
@@ -278,6 +280,16 @@ pub fn ref_filter_type(v: &Value) -> Res {
             Res::A(t as f64, format!("filter type \"{}\" mapped to the nearest type", s))
         };
     }
+    // Comb, flange and phase types come in pairs: P with positive feedback, N with negative.
+    if let Some(base) = s.strip_suffix('N') {
+        let pos = format!("{}P", base);
+        if let Some(&(_, t, _)) = REF_FILTER_TYPES.iter().find(|e| e.0 == pos) {
+            return Res::A(
+                t as f64,
+                format!("filter type \"{}\": negative feedback has no equivalent", s),
+            );
+        }
+    }
     let key = alnum_lower(&s);
     if !key.is_empty() {
         if let Some(i) = FILTER_TYPE_INFO.iter().position(|t| alnum_lower(t.name) == key) {
@@ -304,7 +316,7 @@ pub fn ref_filter_type(v: &Value) -> Res {
     } else if s.starts_with(['B', 'b']) || contains_ci(&s, &["band"]) {
         [5, 5, 13, 13]
     } else {
-        [20, 0, 21, 1]
+        [87, 88, 89, 90]
     };
     Res::A(
         kind[col] as f64,
@@ -681,7 +693,7 @@ static FILTER_KEYS: [K; 9] = [
     k(
         "kParamLevelOut",
         |f| 2330 + f as u32,
-        |v, _| approx(level_db(v.num(), -36.0, f64::INFINITY), "filter level law assumed"),
+        |v, _| approx(level_db(v.num(), -36.0, f64::INFINITY), LEVEL_LAW_NOTE),
         Def::N(0.5),
     ),
 ];
@@ -820,22 +832,22 @@ static GLOBAL_KEYS: [K; 9] = [
     ),
     k("kParamLimitSameNotePolyphony", |_| 2402, boolv, Def::N(0.0)),
     k("kParamModWheel", |_| 1800, pct, Def::N(0.0)),
-    // 0.5 = -9 dB (gain = v^1.5); placed so the reference default lands on our default level.
+    // The same 0..1 knob as the older format, default 0.7 in both.
     k(
         "kParamMasterVolume",
         |_| 0,
-        |v, _| {
-            approx(
-                jmin(1.5, 0.78 * fm::pow(jmax(0.0, v.num()) / 0.5, 1.5)),
-                "main level scaled to our default",
-            )
-        },
-        Def::N(0.5),
+        |v, _| Res::V(fxp::master_gain(jclamp(v.num(), 0.0, 1.0))),
+        Def::N(0.7),
     ),
 ];
 
-/// Keys that are UI state, compatibility flags or caches and carry no sound.
-const IGNORED_KEYS: [&str; 19] = [
+/// Keys that are UI state, quality settings, compatibility flags or caches and carry no sound of the
+/// patch. LFO kParamDefaultMode is stored at 0 on all ten LFOs of every current file, used or not, and is
+/// none of the LFO controls the manual lists (each of which has its own key); kParamOversampling is the
+/// render quality (1x/2x/4x), which the reference lets the player lock against presets.
+const IGNORED_KEYS: [&str; 21] = [
+    "kParamDefaultMode",
+    "kParamOversampling",
     "kParamNoteCurveApplyTuning",
     "kParamS1Compatibility",
     "lfophasor",
@@ -857,32 +869,10 @@ const IGNORED_KEYS: [&str; 19] = [
     "sourceRate",
 ];
 
-// ---------- LFO sync: stored rate = 100 * n^4, knob steps n = j/14, j = 7 is 1/4 ----------
-
-/// (division index, exact)
-pub fn ref_sync_division(rate: f64) -> (usize, bool) {
-    let j = 14.0 * fm::pow(jmax(0.0, rate) / 100.0, 0.25);
-    // between steps the knob shows the slower value (floor): 0.125 (j = 1.75) is 16 bars
-    let beats = fm::pow(2.0, 7.0 - fm::floor(j + 1e-4));
-    let (mut best, mut best_err) = (4, f64::INFINITY);
-    for (i, &b) in bass_synth_dsp::modulation::SYNC_BEATS.iter().enumerate() {
-        if i == 6 || i == 8 {
-            continue;
-        }
-        let e = (fm::log2(b as f64) - fm::log2(beats)).abs();
-        if e < best_err {
-            best_err = e;
-            best = i;
-        }
-    }
-    (best, best_err < 0.02 && (j - js_round(j)).abs() < 0.02)
-}
-
 // ---------- matrix ----------
 
 /// Reference source id -> (our source, confirmed) through the engine's table (`matrix::import_source`).
-/// 1 MW, 2-5 ENV, 6-15 LFO, 16 velocity, 17 note and 25-32 macros were confirmed from saved files; the rest
-/// follow by position or by how presets use them.
+/// 1-38 and 49-59 were read off the source menu with one known source per matrix row; 39-48 are not in it.
 fn mod_source(v: &Value) -> Option<(f64, bool)> {
     let key = match v {
         Value::Num(x) if x.fract() == 0.0 && *x >= 1.0 && *x <= 59.0 => *x as u32,
@@ -890,7 +880,7 @@ fn mod_source(v: &Value) -> Option<(f64, bool)> {
         _ => return None,
     };
     let src = import_source(key) as u8;
-    (src != 0).then_some((src as f64, matches!(key, 1..=17 | 25..=32)))
+    (src != 0).then_some((src as f64, matches!(key, 1..=38 | 49..=59)))
 }
 
 struct Dest {
@@ -937,7 +927,7 @@ fn synth_dest(ty: &str, p: &str, m: f64) -> Option<Option<Dest>> {
             return None;
         }
         match k {
-            0 | 1 | 2 | 4 => lin_note(env_id(m as usize, k) as f64, "envelope time law assumed"),
+            0 | 1 | 2 | 4 => lin_note(env_id(m as usize, k) as f64, "envelope time law differs"),
             _ => lin(env_id(m as usize, k) as f64),
         }
     };
@@ -1011,22 +1001,28 @@ fn fx_dest(ty: &str, p: &str) -> Option<Dest> {
         scale: 1.0,
         note: Some("effect parameter range differs"),
     };
+    // Knobs read as a plain percentage of the same range: the amount moves both alike.
+    let e = |id: u32| Dest {
+        id: id as f64,
+        scale: 1.0,
+        note: None,
+    };
     let sc = |id: u32, scale: f64| Dest {
         id: id as f64,
         scale,
-        note: Some("effect parameter range differs"),
+        note: None,
     };
     Some(match (ty, p) {
-        ("FXDistortion", "kParamDrive") => d(272),
-        ("FXDistortion", "kParamWet") => d(273),
+        ("FXDistortion", "kParamDrive") => e(272),
+        ("FXDistortion", "kParamWet") => e(273),
         ("FXDistortion", "kParamFreq") => sc(2072, cutoff_scale),
-        ("FXDistortion", "kParamLPHP") => d(2071),
-        ("FXHyperD", "kParamWet") => d(276),
-        ("FXHyperD", "kParamDetune") => d(277),
-        ("FXHyperD", "kParamDimESize") => d(278),
-        ("FXHyperD", "kParamDimEWet") => d(279),
-        ("FXHyperD", "kParamRate") => d(2076),
-        ("FXDelay", "kParamWet") => d(286),
+        ("FXDistortion", "kParamLPHP") => e(2071),
+        ("FXHyperD", "kParamWet") => e(276),
+        ("FXHyperD", "kParamDetune") => e(277),
+        ("FXHyperD", "kParamDimESize") => e(278),
+        ("FXHyperD", "kParamDimEWet") => e(279),
+        ("FXHyperD", "kParamRate") => e(2076),
+        ("FXDelay", "kParamWet") => e(286),
         ("FXDelay", "kParamFeedback") => d(285),
         ("FXDelay", "kParamFreq") => d(2094),
         // Time: the reference knob span is not established, so the amount stays a plain fraction.
@@ -1034,28 +1030,28 @@ fn fx_dest(ty: &str, p: &str) -> Option<Dest> {
         ("FXDelay", "kParamTimeR") => d(2090),
         ("FXChorus", "kParamRate") => d(1441),
         ("FXChorus", "kParamDepth") => d(1442),
-        ("FXChorus", "kParamWet") => d(1443),
+        ("FXChorus", "kParamWet") => e(1443),
         ("FXChorus", "kParamDelay") => d(2098),
         ("FXChorus", "kParamDelay2") => d(2099),
         ("FXChorus", "kParamFeedback") => d(2100),
         ("FXChorus", "kParamFilt") => d(2101),
         ("FXFlanger", "kParamRate") => d(1446),
-        ("FXFlanger", "kParamDepth") => d(1447),
+        ("FXFlanger", "kParamDepth") => e(1447),
         ("FXFlanger", "kParamFeedback") => d(1448),
-        ("FXFlanger", "kParamWet") => d(1449),
+        ("FXFlanger", "kParamWet") => e(1449),
         ("FXPhaser", "kParamRate") => d(1451),
-        ("FXPhaser", "kParamDepth") => d(1452),
+        ("FXPhaser", "kParamDepth") => e(1452),
         ("FXPhaser", "kParamFeedback") => d(1453),
-        ("FXPhaser", "kParamWet") => d(1454),
+        ("FXPhaser", "kParamWet") => e(1454),
         ("FXPhaser", "kParamFreq") => d(2107),
-        ("FXReverb", "kParamSize") => d(1456),
-        ("FXReverb", "kParamWidth") => d(1458),
-        ("FXReverb", "kParamWet") => d(1459),
+        ("FXReverb", "kParamSize") => e(1456),
+        ("FXReverb", "kParamWidth") => e(1458),
+        ("FXReverb", "kParamWet") => e(1459),
         ("FXReverb", "kParamPreDelay") => d(2112),
-        // FXReverb kParamDelay has no counterpart here (our reverb is size/damp/width/mix + cuts + pre-delay).
+        // FXReverb kParamDelay is the DECAY knob, whose seconds follow a measured curve per type: no linear target.
         ("FXComp", "kParamThresh") => d(1461),
         ("FXComp", "kParamMakeup") => d(1465),
-        ("FXComp", "kParamWet") => d(2062),
+        ("FXComp", "kParamWet") => e(2062),
         ("FXEQ", "kParamGain1") => d(1471),
         ("FXEQ", "kParamFreq1") => d(1472),
         ("FXEQ", "kParamReso1") => d(2117),
@@ -1064,16 +1060,16 @@ fn fx_dest(ty: &str, p: &str) -> Option<Dest> {
         ("FXEQ", "kParamReso2") => d(2119),
         ("FXBode", "kParamShift") => d(1481),
         ("FXBode", "kParamFeedback") => d(1482),
-        ("FXBode", "kParamWet") => d(1483),
+        ("FXBode", "kParamWet") => e(1483),
         ("FXFilter", "kParamFreq") => sc(2127, cutoff_scale),
-        ("FXFilter", "kParamReso") => d(2128),
-        ("FXFilter", "kParamDrive") => d(2129),
-        ("FXFilter", "kParamVar") => d(2130),
-        ("FXFilter", "kParamWet") => d(2132),
+        ("FXFilter", "kParamReso") => e(2128),
+        ("FXFilter", "kParamDrive") => e(2129),
+        ("FXFilter", "kParamVar") => e(2130),
+        ("FXFilter", "kParamWet") => e(2132),
         ("FXUtils", "kParamLPF") => d(2138),
         ("FXUtils", "kParamHPF") => d(2139),
         ("FXUtils", "kParamWidth") => d(2142),
-        ("FXUtils", "kParamWet") => d(2144),
+        ("FXUtils", "kParamWet") => e(2144),
         _ => return None,
     })
 }
@@ -1087,9 +1083,12 @@ struct FxSpec {
     fixed: &'static [(u32, f64)],
 }
 
+/// Effect LEVEL: 40 log10(2v) dB, the older format's read-out (`fxp::fx_level_db`).
 fn fx_level(v: &Value, _: &Map) -> Res {
-    approx(level_db(v.num(), -24.0, 12.0), "module level law assumed")
+    ct(jmax(-1e3, fxp::fx_level_db(v.num())), -24.0, 12.0, "level dB")
 }
+
+const LEVEL_LAW_NOTE: &str = "level read with the effects' 40·log10(2v) dB law";
 
 const fn lvl(m: u32) -> K {
     K {
@@ -1119,7 +1118,7 @@ const FX_LEVEL_IDS: [fn(usize) -> u32; 13] = [
 fn eq_q(v: &Value, _: &Map) -> Res {
     approx(
         jmin(8.0, jmax(0.3, 0.3 + (v.num() / 100.0) * 7.7)),
-        "Q from resonance assumed",
+        "Q knob law not published",
     )
 }
 
@@ -1147,9 +1146,10 @@ static FX_DIST: FxSpec = FxSpec {
             "kParamBW",
             |_| 2073,
             |v, _| {
+                let n = jmax(0.05, v.num());
                 approx(
-                    jmin(12.0, jmax(0.5, 1.0 / jmax(0.05, v.num()))),
-                    "filter bandwidth converted to Q",
+                    jclamp(fm::pow(2.0, n / 2.0) / (fm::pow(2.0, n) - 1.0), 0.5, 12.0),
+                    "bandwidth read as octaves (Q = 2^(N/2) / (2^N - 1))",
                 )
             },
             Def::No,
@@ -1245,7 +1245,7 @@ static FX_DELAY: FxSpec = FxSpec {
         k(
             "kParamBW",
             |_| 2095,
-            |v, _| approx(jmin(1.0, jmax(0.0, v.num() / 8.0)), "filter width converted"),
+            |v, _| approx(jclamp(v.num() / 8.2, 0.0, 1.0), "filter width to Q law not published"),
             Def::N(2.0),
         ),
         lvl(3),
@@ -1259,13 +1259,21 @@ static FX_CHORUS: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1441,
-            |v, _| ct(v.num(), 0.05, 8.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.05, 20.0, "rate Hz"),
             Def::No,
         ),
         k(
             "kParamDepth",
             |_| 1442,
-            |v, _| approx(jmin(1.0, v.num() / 25.0), "depth scale assumed"),
+            |v, _| {
+                approx(
+                    jclamp(v.num() / 6.0, 0.0, 1.0),
+                    &format!(
+                        "{} ms read as our sweep width (0..6 ms); the reference's sweep shape is not published",
+                        js_num3(v.num())
+                    ),
+                )
+            },
             Def::No,
         ),
         k("kParamWet", |_| 1443, pct, Def::N(50.0)),
@@ -1304,7 +1312,7 @@ static FX_FLANGER: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1446,
-            |v, _| ct(v.num(), 0.02, 5.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.02, 20.0, "rate Hz"),
             Def::No,
         ),
         k("kParamDepth", |_| 1447, pct, Def::No),
@@ -1332,7 +1340,7 @@ static FX_PHASER: FxSpec = FxSpec {
         k(
             "kParamRate",
             |_| 1451,
-            |v, _| ct(v.num(), 0.02, 8.0, "rate Hz"),
+            |v, _| ct(v.num(), 0.02, 20.0, "rate Hz"),
             Def::No,
         ),
         k("kParamDepth", |_| 1452, pct, Def::No),
@@ -1365,35 +1373,119 @@ static FX_PHASER: FxSpec = FxSpec {
     ],
     fixed: &[],
 };
+/// `x` on a piecewise linear table, held at its ends.
+fn interp(x: f64, t: &[(f64, f64)]) -> f64 {
+    let Some(i) = t.iter().position(|p| x < p.0) else {
+        return t[t.len() - 1].1;
+    };
+    if i == 0 {
+        return t[0].1;
+    }
+    let (a, b) = (t[i - 1], t[i]);
+    a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0)
+}
+
+/// Reference reverb decay (RT60 s) by type from SIZE % and the DECAY knob (`kParamDelay`), measured on
+/// renders of crafted presets: plate and vintage follow SIZE alone, hall (and space, not measurable)
+/// a floor by SIZE overtaken by the knob, the nitrous type both.
+fn ref_reverb_rt60(ty: &str, size: f64, delay: f64) -> f64 {
+    const PLATE: [(f64, f64); 7] = [
+        (0.0, 0.2),
+        (10.0, 0.4),
+        (20.0, 0.94),
+        (35.0, 3.05),
+        (50.0, 7.9),
+        (65.0, 11.9),
+        (100.0, 11.9),
+    ];
+    const VINTAGE: [(f64, f64); 5] = [(0.0, 0.5), (20.0, 0.9), (45.0, 1.8), (80.0, 6.3), (100.0, 9.0)];
+    const HALL_FLOOR: [(f64, f64); 4] = [(0.0, 3.0), (50.0, 3.2), (80.0, 5.5), (100.0, 7.0)];
+    const NITROUS: [(f64, [(f64, f64); 3]); 5] = [
+        (0.0, [(0.0, 0.1), (30.0, 1.2), (100.0, 2.5)]),
+        (15.0, [(0.0, 0.23), (30.0, 2.5), (100.0, 5.1)]),
+        (34.0, [(0.0, 1.66), (30.0, 5.7), (100.0, 7.4)]),
+        (65.0, [(0.0, 5.0), (30.0, 8.4), (100.0, 12.1)]),
+        (100.0, [(0.0, 7.0), (30.0, 11.0), (100.0, 15.0)]),
+    ];
+    match ty {
+        "kPlate" => interp(size, &PLATE),
+        "kVintage" => interp(size, &VINTAGE),
+        "kAbyss" => {
+            let rows = NITROUS.map(|(s, row)| (s, interp(delay, &row)));
+            interp(size, &rows)
+        }
+        _ => jmax(interp(size, &HALL_FLOOR), 3.0 * fm::exp((delay - 30.0) / 35.0)),
+    }
+}
+
+/// Default of the reverb DECAY knob (the value files store when it was touched and left).
+const REF_REVERB_DECAY_KNOB: f64 = 30.625;
+
+fn reverb_type(v: &Value, _: &Map) -> Res {
+    match v.as_str() {
+        Some("kPlate") => Res::V(1.0),
+        Some("kHall") => Res::V(2.0),
+        Some("kVintage") => approx(
+            2.0,
+            "vintage reverb played by our hall, with the vintage's measured decay",
+        ),
+        Some("kAbyss") => approx(
+            2.0,
+            "nitrous reverb played by our hall, with the nitrous' measured decay",
+        ),
+        Some("kSpace") => approx(2.0, "space reverb played by our hall, with the hall's decay law"),
+        _ => Res::A(2.0, format!("reverb type \"{}\" played by our hall", v.js_string())),
+    }
+}
+
+fn reverb_decay(_: &Value, pp: &Map) -> Res {
+    let ty = pp.get("kParamType").and_then(Value::as_str).unwrap_or("kPlate");
+    let rt60 = ref_reverb_rt60(
+        ty,
+        pp.num_or("kParamSize", 50.0),
+        pp.num_or("kParamDelay", REF_REVERB_DECAY_KNOB),
+    );
+    ct(rt60, reverb::DECAY_MIN_S as f64, reverb::DECAY_MAX_S as f64, "decay s")
+}
+
+/// LO CUT / HI CUT %: 0 leaves the tail alone, as our cuts at 0 do.
+fn reverb_cut(v: &Value, _: &Map) -> Res {
+    let x = jclamp(v.num() / 100.0, 0.0, 1.0);
+    if x == 0.0 {
+        Res::V(0.0)
+    } else {
+        approx(x, "cut knob to Hz law not published")
+    }
+}
+
 static FX_REVERB: FxSpec = FxSpec {
     m: 7,
     on: 1455,
     keys: &[
-        k_none(
-            "kParamType",
-            |v, _| match v.as_str() {
-                Some("kPlate") => Res::V(0.0),
-                _ => Res::A(
-                    0.0,
-                    format!("reverb type \"{}\" played by our single reverb", v.js_string()),
-                ),
-            },
-            Def::S("kPlate"),
-        ),
+        k("kParamType", |_| 2113, reverb_type, Def::S("kPlate")),
+        k("kParamDelay", |_| 2114, reverb_decay, Def::N(REF_REVERB_DECAY_KNOB)),
         k("kParamSize", |_| 1456, pct, Def::N(50.0)),
         k("kParamWidth", |_| 1458, pct, Def::N(100.0)),
         k("kParamWet", |_| 1459, pct, Def::N(25.0)),
+        k("kParamFreq", |_| 2110, reverb_cut, Def::N(0.0)),
+        k("kParamFreqB", |_| 2111, reverb_cut, Def::N(0.0)),
         k(
-            "kParamFreq",
-            |_| 2110,
-            |v, _| approx(jmin(1.0, v.num() / 100.0), "low cut scale assumed"),
-            Def::N(0.0),
+            "kParamFreqC",
+            |_| 1457,
+            |v, _| approx(jclamp(v.num() / 100.0, 0.0, 1.0), "damping law not published"),
+            Def::No,
         ),
         k(
-            "kParamFreqB",
-            |_| 2111,
-            |v, _| approx(jmin(1.0, 1.0 - v.num() / 100.0), "high cut scale assumed"),
-            Def::N(100.0),
+            "kParamPreDelayBeatSync",
+            |_| 2150,
+            |v, _| {
+                if v.num() >= 0.5 {
+                    approx(1.0, "synced pre-delay: its note value is not decoded, 1/8 plays")
+                } else {
+                    Res::V(0.0)
+                }
+            },
+            Def::N(0.0),
         ),
         k(
             "kParamPreDelay",
@@ -1459,8 +1551,12 @@ static FX_BODE: FxSpec = FxSpec {
             "kParamShift",
             |_| 1481,
             |v, m| {
-                let shift = (v.num() / 100.0) * m.num_or("kParamRange", 1000.0);
-                approx(jmax(-1000.0, jmin(1000.0, shift)), "shift Hz from shift x range")
+                ct(
+                    (v.num() / 100.0) * m.num_or("kParamRange", 1000.0),
+                    -1000.0,
+                    1000.0,
+                    "shift Hz",
+                )
             },
             Def::N(0.0),
         ),
@@ -1526,6 +1622,9 @@ static FX_UTILS: FxSpec = FxSpec {
     ],
     fixed: &[],
 };
+/// Stored ratio of the compressor's "Limit" setting (1e6 in files; anything this high is a limiter).
+const COMP_LIMIT_RATIO: f64 = 1000.0;
+
 /// Compressor: single band -> our compressor (8), multiband -> our OTT (2).
 static COMP_SINGLE: FxSpec = FxSpec {
     m: 8,
@@ -1535,16 +1634,25 @@ static COMP_SINGLE: FxSpec = FxSpec {
             "kParamThresh",
             |_| 1461,
             |v, _| {
-                let x = v.num();
-                let db = if x > 0.0 { 20.0 * fm::log10(x) } else { -60.0 };
-                approx(jmax(-60.0, jmin(0.0, db)), "threshold law assumed")
+                ct(
+                    fxp::comp_threshold_db(jclamp(v.num(), 0.0, 1.0)),
+                    -120.0,
+                    0.0,
+                    "threshold dB",
+                )
             },
             Def::No,
         ),
         k(
             "kParamRatio",
             |_| 1462,
-            |v, _| ct(v.num(), 1.0, 20.0, "ratio"),
+            |v, _| {
+                if v.num() >= COMP_LIMIT_RATIO {
+                    approx(20.0, "ratio \"Limit\" played by our limiter mode")
+                } else {
+                    ct(v.num(), 1.0, 20.0, "ratio")
+                }
+            },
             Def::N(4.0),
         ),
         k(
@@ -1699,16 +1807,24 @@ fn apply_keys(ctx: &mut Mapped, path: &str, pp: &Map, table: &'static [K], index
     used
 }
 
+/// What a player loses with a stored key that has no control here, where a plain "no equivalent" says too little.
+fn drop_note(key: &str) -> Option<&'static str> {
+    match key {
+        "kParamOutputMix" => {
+            Some("the shifter's up/down output blend has no control here; both channels shift the same way")
+        }
+        _ => None,
+    }
+}
+
 /// Every stored plainParams key not consumed becomes an unsupported entry.
 fn leftovers(ctx: &mut Mapped, path: &str, pp: &Map, used: &[&str]) {
     for (k, v) in pp.iter() {
         if used.contains(&k) || IGNORED_KEYS.contains(&k) || k.starts_with("kUIParam") {
             continue;
         }
-        ctx.unsupported(
-            &format!("{}.{}", path, k),
-            format!("no equivalent control ({})", fmt_val(v)),
-        );
+        let what = drop_note(k).unwrap_or("no equivalent control");
+        ctx.unsupported(&format!("{}.{}", path, k), format!("{} ({})", what, fmt_val(v)));
     }
 }
 
@@ -1728,6 +1844,9 @@ const REF_WAVETABLE_BANKS: [(&[&str], f64); 8] = [
         1.0,
     ),
 ];
+
+/// Name of our factory bank 0 (`wavetable::build_basic_shapes`).
+const OUR_BASIC_SHAPES: &str = "Basic Shapes";
 
 fn factory_bank(name: &str) -> f64 {
     REF_WAVETABLE_BANKS
@@ -1842,14 +1961,18 @@ fn map_wavetable(ctx: &mut Mapped, spath: &str, sub: &Map, spp: &Map, o: usize, 
         }
     } else if sub.truthy("relativePathToWT") || sub.truthy("tableDisplayName") {
         let base = basename(&name);
+        let shown = strip_suffix_ci(base, &[".wav"]);
         ctx.set(osc_id(o, 2), factory_bank(base));
-        ctx.approx(
-            &format!("{}.relativePathToWT", spath),
+        let note = if shown.eq_ignore_ascii_case(OUR_BASIC_SHAPES) {
             format!(
-                "table \"{}\" is not bundled; closest built-in table used",
-                strip_suffix_ci(base, &[".wav"])
-            ),
-        );
+                "table \"{}\" played by our table of the same name (sine, triangle, saw, square, pulse); \
+                 the original's frame order is not published, so positions may land on other shapes",
+                shown
+            )
+        } else {
+            format!("table \"{}\" is not bundled; closest built-in table used", shown)
+        };
+        ctx.approx(&format!("{}.relativePathToWT", spath), note);
     } else {
         ctx.set(osc_id(o, 2), 0.0);
     }
@@ -1960,6 +2083,36 @@ fn map_oscillator(ctx: &mut Mapped, data: &Map, o: usize) {
     leftovers(ctx, &spath, spp, &sub_used);
 }
 
+/// Our noise types (`osc::NoiseType` 0..2: white, pink, crackle), named as the user sees them.
+const NOISE_NAMES: [&str; 3] = ["white", "pink", "crackle"];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoiseMatch {
+    /// The name says it is a noise we generate ourselves.
+    Same,
+    /// A recording of a kind we only approximate.
+    Similar,
+    /// A recording we cannot play; white noise stands in.
+    Other,
+}
+
+/// A noise file or type name -> our noise type. A name containing white, pink or crackle names a noise we
+/// generate (the factory files are named after the colour, e.g. "White", "ARP white"); other crackle-like
+/// recordings get our crackle as the closest kind.
+pub fn noise_kind(name: &str) -> (usize, NoiseMatch) {
+    if contains_ci(name, &["white"]) {
+        (0, NoiseMatch::Same)
+    } else if contains_ci(name, &["pink"]) {
+        (1, NoiseMatch::Same)
+    } else if contains_ci(name, &["crackle"]) {
+        (2, NoiseMatch::Same)
+    } else if contains_ci(name, &["vinyl", "geiger", "rain", "hum", "crackl"]) {
+        (2, NoiseMatch::Similar)
+    } else {
+        (0, NoiseMatch::Other)
+    }
+}
+
 fn map_noise(ctx: &mut Mapped, data: &Map) {
     let m = data.obj("Oscillator3");
     let pp = plain(m);
@@ -1971,29 +2124,30 @@ fn map_noise(ctx: &mut Mapped, data: &Map) {
     let file_path = n.first_string(&["relativePathToNoiseSample", "pathToNoiseSample"]);
     let file = basename(&file_path);
     let probe = if type_name.is_empty() { file } else { type_name.as_str() };
-    let (ty, exact) = if contains_ci(probe, &["pink"]) {
-        (1, !type_name.is_empty())
-    } else if contains_ci(probe, &["white"]) {
-        (0, !type_name.is_empty())
-    } else if contains_ci(probe, &["crackle", "vinyl", "geiger", "rain", "hum"]) {
-        (2, false)
-    } else {
-        (0, false)
-    };
+    let (ty, kind) = noise_kind(probe);
     ctx.set(171, ty as f64);
     if !type_name.is_empty() {
         n_used.push("kParamNoiseType");
     }
     if !file.is_empty() || !type_name.is_empty() {
-        if exact {
-            ctx.applied();
-        } else {
-            let shown = strip_suffix_ci(if file.is_empty() { &type_name } else { file }, &[".wav", ".flac"]);
-            let ours = ["white", "pink", "crackle"][ty];
-            ctx.approx(
+        let shown = strip_suffix_ci(if file.is_empty() { &type_name } else { file }, &[".wav", ".flac"]);
+        let ours = NOISE_NAMES[ty];
+        match kind {
+            NoiseMatch::Same => ctx.applied(),
+            NoiseMatch::Similar => ctx.approx(
                 "Oscillator3.NoiseOsc3.noiseSample",
-                format!("noise \"{}\" replaced by our {} noise", shown, ours),
-            );
+                format!(
+                    "noise sample \"{}\" cannot be played here yet; our {} noise, the closest kind, plays instead",
+                    shown, ours
+                ),
+            ),
+            NoiseMatch::Other => ctx.approx(
+                "Oscillator3.NoiseOsc3.noiseSample",
+                format!(
+                    "noise sample \"{}\" cannot be played here yet; our {} noise plays instead",
+                    shown, ours
+                ),
+            ),
         }
     }
     if npp.has("kParamOneShot") {
@@ -2267,7 +2421,8 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
         let m = data.obj(&path).unwrap_or(&EMPTY);
         let pp = plain(Some(m));
         let mut used = apply_keys(ctx, &path, pp, &LFO_KEYS, l);
-        // Rate: synced by default; synced values sit on a 15-step knob (see ref_sync_division).
+        // Rate: synced by default. Both modes store 100 * knob^4; synced, the knob steps through the divisions
+        // of the older format's BPM rate knob (`fxp::lfo_division`).
         let sync = pp.num_or("kParamBeatSync", 1.0) >= 0.5;
         let rate = pp.num_or("kParamRate", 6.25);
         let trip = pp.num_or("kParamTriplets", 0.0) >= 0.5;
@@ -2281,6 +2436,7 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
             "kParamRate10x",
         ]);
         ctx.set(lfo_param_id(l, 4), if sync { 1.0 } else { 0.0 });
+        let opts = (trip as u8) | ((dot as u8) << 1) | ((x10 as u8) << 2);
         ctx.set(
             lfox_id(l, 3),
             if trip {
@@ -2293,17 +2449,14 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
         );
         let rate_path = format!("{}.kParamRate", path);
         if sync {
-            let (div, exact) = ref_sync_division(rate);
+            let knob = jmin(1.0, fm::pow(jmax(0.0, rate) / 100.0, 0.25));
+            let (div, note) = fxp::lfo_division(js_round(knob * 228.0) / 228.0);
             ctx.set(lfo_param_id(l, 5), div as f64);
             if pp.has("kParamRate") {
-                ctx.approx(
-                    &rate_path,
-                    if exact {
-                        "synced division inferred from the knob position"
-                    } else {
-                        "synced rate between divisions; nearest division used"
-                    },
-                );
+                match note {
+                    Some(n) => ctx.approx(&rate_path, n),
+                    None => ctx.applied(),
+                }
             }
         } else {
             // the same knob law: 100 * knob^4 Hz, x10 as the switch
@@ -2317,7 +2470,7 @@ fn map_lfos(ctx: &mut Mapped, data: &Map) {
                 }
             }
         }
-        ctx.set(1790 + l as u32, if x10 { 4.0 } else { 0.0 });
+        ctx.set(1790 + l as u32, opts as f64);
         // DELAY and RISE arrive in seconds
         ctx.set(3722 + 4 * l as u32, 0.0);
         for key in ["kParamBeatSync", "kParamTriplets", "kParamDotted", "kParamRate10x"] {
@@ -2373,7 +2526,8 @@ fn map_macros(ctx: &mut Mapped, data: &Map) {
 
 fn map_global(ctx: &mut Mapped, data: &Map) {
     let pp = plain(data.obj("Global0"));
-    let used = apply_keys(ctx, "Global0", pp, &GLOBAL_KEYS, 0);
+    let mut used = apply_keys(ctx, "Global0", pp, &GLOBAL_KEYS, 0);
+    used.extend(["kParamFXBus1Vol", "kParamFXBus2Vol"]);
     leftovers(ctx, "Global0", pp, &used);
 }
 
@@ -2405,6 +2559,9 @@ fn map_fx_entry(ctx: &mut Mapped, r: usize, entry: &Map, taken: &mut Vec<u32>) -
     }
     taken.push(spec.m);
     let mut used = apply_keys(ctx, &path, pp, spec.keys, 0);
+    if spec.m == 8 && pp.num_or("kParamRatio", 0.0) >= COMP_LIMIT_RATIO {
+        ctx.set(2167, 2.0);
+    }
     ctx.set(spec.on, 1.0);
     for &(id, v) in spec.fixed {
         ctx.set(id, v);
@@ -2467,7 +2624,7 @@ fn map_fx(ctx: &mut Mapped, data: &Map) -> Vec<Placed> {
     for (b, key) in ["kParamFXBus1Vol", "kParamFXBus2Vol"].iter().enumerate() {
         if gp.has(key) {
             ctx.set(2340 + b as u32, level_db(gp.num_or(key, f64::NAN), -36.0, 12.0));
-            ctx.approx(&format!("Global0.{}", key), "bus level law assumed");
+            ctx.approx(&format!("Global0.{}", key), LEVEL_LAW_NOTE);
         }
     }
     placed
@@ -2598,7 +2755,7 @@ fn map_matrix(ctx: &mut Mapped, data: &Map, placed: &[Placed]) {
             match flex_curve(row, 1).and_then(|c| curve_to_mod_points(&c)) {
                 Some((pts, cut)) => {
                     ctx.curves.push((slot, true, pts));
-                    notes.push("aux curve from flex[1] assumed".into());
+                    notes.push("aux curve taken from the row's second curve (layout not published)".into());
                     if cut {
                         notes.push("aux curve resampled to 16 points (tension lost)".into());
                     }
@@ -2610,7 +2767,7 @@ fn map_matrix(ctx: &mut Mapped, data: &Map, placed: &[Placed]) {
             notes.push("custom source curve ignored".into());
         }
         if pp.has("kParamAuxCurve") {
-            notes.push("aux curve scale assumed".into());
+            notes.push("aux curve amount law not published".into());
         }
         if notes.is_empty() {
             ctx.applied();
@@ -2884,5 +3041,6 @@ pub fn map_preset(data: &Map) -> Mapped {
     let placed = map_fx(&mut ctx, data);
     map_matrix(&mut ctx, data, &placed);
     map_performance(&mut ctx, data);
+    ctx.put(2000 + X2_FX_REV as u32, FX_REV as f64);
     ctx
 }

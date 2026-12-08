@@ -15,8 +15,8 @@ pub enum Kind {
     Bool = 3,
 }
 
-pub const UNITS: [&str; 13] = [
-    "", "%", "BPM", "ms", "Hz", "dB", "st", "oct", "ct", "x", "deg", "Q", "dB/oct",
+pub const UNITS: [&str; 14] = [
+    "", "%", "BPM", "ms", "Hz", "dB", "st", "oct", "ct", "x", "deg", "Q", "dB/oct", "s",
 ];
 
 pub const FX_MODULE_NAMES: [&str; FX_MODULES] = [
@@ -238,6 +238,12 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (164, "Bypass All MAIN", "", false, Bool),
     (165, "Bypass All BUS 1", "", false, Bool),
     (166, "Bypass All BUS 2", "", false, Bool),
+    (167, "Comp Mode", "", false, Enum),
+    (168, "Comp Knee", "dB", false, Float),
+    (170, "Multiband Mode", "", false, Enum),
+    (171, "Multiband Threshold", "dB", false, Float),
+    (172, "Multiband Down Ratio", "", false, Float),
+    (173, "Multiband Up Ratio", "", false, Float),
 ];
 
 /// Sidechain fields per module: (name, step, unit, log, kind); ranges come from `SC_DEFS`.
@@ -546,7 +552,7 @@ fn oscillators(t: &mut Table) {
     t.def(164, "Sub Pan", -1.0, 1.0, 0.01, "", false, Float);
     t.toggle(165, "Sub Direct Out");
     t.toggle(170, "Noise Enabled");
-    t.choice(171, "Noise Type", 3.0);
+    t.choice(171, "Noise Type", 4.0);
     t.pct(172, "Noise Level", 0.005);
     t.pct(173, "Noise Pitch", 0.005);
     t.toggle(174, "Noise One-Shot");

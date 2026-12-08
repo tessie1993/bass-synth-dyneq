@@ -1,6 +1,7 @@
 use bass_synth_dsp::math::Rng;
 use bass_synth_dsp::osc::{OscParams, OscState, SampleLibrary};
 use bass_synth_dsp::wavetable::{WavetableLibrary, NUM_WT_BANKS, NUM_WT_USER_SLOTS, WT_FRAMES, WT_SIZE};
+use bass_synth_dsp::BassSynthEngine;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -85,4 +86,43 @@ fn loading_a_table_and_playing_it_allocate_nothing() {
 
     assert_eq!(after - before, 0);
     assert!(acc.is_finite());
+}
+
+#[test]
+fn an_engine_builds_banks_under_a_held_note_without_allocating() {
+    let mut e = BassSynthEngine::new(48_000.0);
+    e.init_patch();
+    let table: Vec<f32> = (0..WT_FRAMES * WT_SIZE)
+        .map(|i| (std::f32::consts::TAU * 3.0 * (i % WT_SIZE) as f32 / WT_SIZE as f32).sin())
+        .collect();
+    let (mut l, mut r) = ([0.0_f32; 128], [0.0_f32; 128]);
+    let mut used = 0;
+    let mut peak = 0.0_f32;
+    let mut run = |e: &mut BassSynthEngine, blocks: usize, used: &mut usize| {
+        for _ in 0..blocks {
+            let before = allocs();
+            e.process_block(&mut l, &mut r);
+            *used += allocs() - before;
+            peak = l.iter().chain(&r).fold(peak, |m, v| m.max(v.abs()));
+        }
+    };
+    e.note_on(45, 0.9);
+    run(&mut e, 1, &mut used);
+    assert_eq!(e.wt_lib.lane_playing(0), Some(0));
+    e.set_param(102, 3.0);
+    run(&mut e, 40, &mut used);
+    assert_eq!(e.wt_lib.lane_playing(0), Some(0), "bank 0 plays while bank 3 builds");
+    let before = allocs();
+    e.load_user_wavetable_slot(2, &table);
+    used += allocs() - before;
+    e.set_param(120, 1.0);
+    e.set_param(121, 0.0);
+    e.set_param(122, (NUM_WT_BANKS + 2) as f32);
+    run(&mut e, 300, &mut used);
+
+    assert_eq!(used, 0);
+    assert!(peak.is_finite());
+    assert_eq!(e.wt_lib.lane_playing(0), Some(3));
+    assert_eq!(e.wt_lib.lane_playing(1), Some(NUM_WT_BANKS + 2));
+    assert_eq!(e.wt_lib.lane_playing(2), None);
 }

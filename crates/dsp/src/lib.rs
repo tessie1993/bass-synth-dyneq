@@ -51,6 +51,7 @@ pub mod smooth;
 pub mod spectral;
 pub mod telemetry;
 pub mod tool_table;
+pub mod tuning;
 pub mod ui_law;
 pub mod wavetable;
 #[rustfmt::skip]
@@ -112,8 +113,8 @@ use crate::modulation::{
     SourceKind, LFO_CUSTOM_POINTS, NUM_ENVS, NUM_FOLLOW_SOURCES, NUM_LFOS, NUM_MACROS, NUM_MOD_SLOTS,
 };
 use crate::osc::{
-    NoiseParams, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary, SubParams, SubShape,
-    SubState, WarpMode,
+    NoiseParams, NoiseSample, NoiseState, NoiseType, OscMode, OscParams, OscRoute, OscState, SampleLibrary, SubParams,
+    SubShape, SubState, WarpMode,
 };
 use crate::presets::{load_preset, NUM_PRESETS};
 use crate::smooth::{Ramp, Smoother};
@@ -170,10 +171,8 @@ const KS_FILT: usize = KS_NOISE + 2;
 const KS_SUSTAIN: usize = KS_FILT + 8;
 const KS_MIX: usize = KS_SUSTAIN + NUM_ENVS;
 const KS_FX: usize = KS_MIX + mixer::MIX_GAIN_COUNT;
-/// FX mixes, bus sends and levels by param id; the module levels follow them.
-const FX_KNOBS: [u32; 14] = [
-    273, 276, 279, 286, 1443, 1449, 1454, 1459, 1483, 2058, 2059, 2060, 2061, 2062,
-];
+/// FX knobs by param id (`fx::SMOOTHED_KNOBS`); the module levels follow them.
+const FX_KNOBS: &[u32] = &fx::SMOOTHED_KNOBS;
 const KS_FX_N: usize = FX_KNOBS.len() + fx::FX_MODULES;
 const KS_COUNT: usize = KS_FX + KS_FX_N;
 
@@ -855,6 +854,10 @@ pub struct BassSynthEngine {
     pub osc_params: [OscParams; 3],
     pub sub_params: SubParams,
     pub noise_params: NoiseParams,
+    /// Audio of the NOISE oscillator's Sample type.
+    pub noise_sample: NoiseSample,
+    /// Tuning-file offsets (per instance, not part of the patch).
+    pub tuning: tuning::Tuning,
     pub filter1_params: SynthFilterParams,
     pub filter2_params: SynthFilterParams,
     pub filter_extra: [FilterExtra; 2],
@@ -1031,6 +1034,8 @@ impl BassSynthEngine {
             osc_params: [OscParams::default(); 3],
             sub_params: SubParams::default(),
             noise_params: NoiseParams::default(),
+            noise_sample: NoiseSample::default(),
+            tuning: tuning::Tuning::default(),
             filter1_params: SynthFilterParams::default(),
             filter2_params: SynthFilterParams::default(),
             filter_extra: [FilterExtra::default(); 2],
@@ -1077,12 +1082,13 @@ impl BassSynthEngine {
             clip_len: 16,
             eq: DynamicEq::new(sr),
             fx: FxRack::new(sr),
-            wt_lib: WavetableLibrary::new(),
+            wt_lib: WavetableLibrary::for_engine(),
             sample_lib: SampleLibrary::new(),
             voices: (0..MAX_VOICES).map(Voice::new).collect(),
             steal_tails: (0..STEAL_TAILS).map(|i| Voice::new(MAX_VOICES + i)).collect(),
             knobs: core::array::from_fn(|i| {
-                let cutoff = (KS_FILT..KS_SUSTAIN).contains(&i) && (i - KS_FILT) % 4 == 0;
+                let cutoff = ((KS_FILT..KS_SUSTAIN).contains(&i) && (i - KS_FILT) % 4 == 0)
+                    || ((KS_FX..KS_FX + FX_KNOBS.len()).contains(&i) && fx::smoothed_knob_is_hz(FX_KNOBS[i - KS_FX]));
                 Smoother::new(if cutoff { Ramp::Exp } else { Ramp::Linear }, 0.0)
             }),
             knob_snap: true,
@@ -1139,16 +1145,19 @@ impl BassSynthEngine {
         self.init_sound();
         // Presets were voiced on the earlier envelope: same times, nearest curves
         let mut old_envs = envelope::LegacyEnvs::factory_init();
+        // FX divisions and mixes were stored in the lists and laws the rack had before
         for &(id, v) in params {
             if !old_envs.take(id, v) {
-                self.set_param(id, v);
+                self.set_param(id, fx::sync::legacy_division(id, v).unwrap_or(v));
             }
         }
         old_envs.apply(&mut self.env_params, self.mono_mode);
+        self.fx_params.upgrade_mix_law(self.fx_params.legacy_mix_modules_on());
         if !self.mod_locked {
             for (slot, md) in self.mod_slots.iter_mut().zip(mods) {
                 *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
                 slot.aux = md.aux;
+                slot.curve = md.curve;
             }
             // Factory rows store bipolar depths already doubled (`mb`): their old reach is half of that
             envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, false);
@@ -1345,11 +1354,12 @@ impl BassSynthEngine {
         };
         self.filter1_params = SynthFilterParams {
             enabled: false,
-            kind: SynthFilterType::MgLow6,
+            kind: SynthFilterType::Ladder6,
             ..SynthFilterParams::default()
         };
         self.filter2_params = SynthFilterParams {
             enabled: false,
+            kind: SynthFilterType::Ladder24,
             ..SynthFilterParams::default()
         };
         self.filter_series = false;
@@ -2132,11 +2142,23 @@ impl BassSynthEngine {
                 && global_source(slot.aux, &self.lfo_params, &macro_glob);
         }
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
+        if !self.tail_render {
+            let want = core::array::from_fn(|i| {
+                let o = &self.osc_params[i];
+                (o.enabled && o.mode == OscMode::Wavetable).then_some(o.bank)
+            });
+            let idle = self.voices_active == 0 && self.out_quiet;
+            self.wt_lib.begin_block(want, frames, sr, idle);
+        }
         // Oscillator params as the voices read them: HOST BPM is stamped once per block, and a
         // voice copies them only when a matrix row actually moves an oscillator knob.
         let mut osc_base = self.osc_params;
-        for o in &mut osc_base {
+        for (i, o) in osc_base.iter_mut().enumerate() {
             o.host_bpm = self.bpm;
+            // Wavetable reads go through the oscillator's lane: its bank, or two while it crossfades
+            if o.mode == OscMode::Wavetable {
+                o.bank = wavetable::lane_index(i);
+            }
         }
         let mut sub_base = self.sub_params;
         let mut noise_base = self.noise_params;
@@ -2172,6 +2194,9 @@ impl BassSynthEngine {
         let x_taps = osc::cross_mod_taps(&osc_base);
 
         for s in 0..frames {
+            if !self.tail_render {
+                self.wt_lib.tick();
+            }
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
             self.seq_log.advance();
@@ -2555,7 +2580,8 @@ impl BassSynthEngine {
                 if !captured_vis || v.age > vis_age {
                     captured_vis = true;
                     vis_age = v.age;
-                    self.last_pitch_hz = midi_to_hz(v.current_midi + self.pitch_bend_st);
+                    self.last_pitch_hz =
+                        midi_to_hz(v.current_midi + self.tuning.offset(v.current_midi) + self.pitch_bend_st);
                     self.env_vis = env_vals;
                     for li in 0..NUM_LFOS {
                         self.lfo_vis_x[li] = v.lfos[li].x_vis;
@@ -2928,7 +2954,8 @@ impl BassSynthEngine {
                 v.sub.key_tap = sc_taps & (1 << sidechain::SRC_SUB) != 0;
                 v.noise.key_tap = sc_taps & (1 << sidechain::SRC_NOISE) != 0;
 
-                let base_freq = midi_to_hz(v.current_midi + self.pitch_bend_st + mt.pitch_st);
+                let tuned = v.current_midi + self.tuning.offset(v.current_midi);
+                let base_freq = midi_to_hz(tuned + self.pitch_bend_st + mt.pitch_st);
                 // B reads A one sample late (A is rendered after it); A and C read this sample's B
                 let prev_a = v.oscs[0].last_mono;
 
@@ -2976,7 +3003,7 @@ impl BassSynthEngine {
                     &mut self.rng,
                 );
                 let (sub_l, sub_r) = v.sub.process_sample(sub_p, base_freq, 0.0, sr);
-                let (noi_l, noi_r) = v.noise.process_sample(noise_p, sr, &mut self.rng);
+                let (noi_l, noi_r) = v.noise.process_sample(noise_p, &self.noise_sample, sr, &mut self.rng);
 
                 // Route sources into Filter 1, Filter 2, Main FX, or Direct Out (the reference synth routing!)
                 let mut f1_l = 0.0_f32;
@@ -3514,13 +3541,33 @@ impl BassSynthEngine {
         self.wt_lib.set_user(data);
     }
 
+    /// Audio for the NOISE oscillator's Sample type; `right` empty (or another length) plays `left`
+    /// on both sides. Called between blocks, like the other loaders.
+    pub fn load_noise_sample(&mut self, left: &[f32], right: &[f32], rate: f32) {
+        let right = if right.len() == left.len() {
+            right.to_vec()
+        } else {
+            Vec::new()
+        };
+        self.noise_sample = NoiseSample {
+            left: left.to_vec(),
+            right,
+            rate: if rate.is_finite() { rate.max(0.0) } else { 0.0 },
+        };
+    }
+
+    /// Per-note tuning offsets in semitones (128 values); fewer clear the tuning.
+    pub fn set_tuning(&mut self, offsets: &[f32]) {
+        self.tuning.set(offsets);
+    }
+
     pub fn load_user_wavetable_slot(&mut self, slot: usize, data: &[f32]) {
         self.wt_lib.set_user_slot(slot, data);
     }
 
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
-        self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
+        self.wt_lib.preview_frame(bank, frame.min(WT_FRAMES - 1), out);
     }
 
     pub fn sample_view(&self, bank: usize, kind: u32, out: &mut [f32]) {
@@ -3637,7 +3684,7 @@ impl BassSynthEngine {
                 match k {
                     0 => o.enabled = v >= 0.5,
                     1 => o.mode = OscMode::from_u8(v as u8),
-                    2 => o.bank = (v.max(0.0) as usize) % self.wt_lib.banks.len(),
+                    2 => o.bank = (v.max(0.0) as usize) % wavetable::NUM_WT_ALL,
                     3 => o.octave = (v.round() as i32).clamp(-4, 4),
                     4 => o.semitone = (v.round() as i32).clamp(-12, 12),
                     5 => o.fine_cents = v.clamp(-100.0, 100.0),

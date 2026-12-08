@@ -10,3 +10,8 @@ crate-type = ["cdylib"]
 [dependencies]
 bass-synth-dsp = { path = "../dsp" }
 bass-synth-formats = { path = "../formats" }
+bass-synth-rec = { path = "../rec", optional = true }
+
+[features]
+default = ["rec"]
+rec = ["dep:bass-synth-rec"]

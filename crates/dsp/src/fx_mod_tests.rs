@@ -504,3 +504,38 @@ fn disable_smoothing_makes_fx_modulation_sample_exact() {
         t[4800 + 960]
     );
 }
+
+#[test]
+fn fx_knobs_ramp_instead_of_stepping() {
+    for (id, from, to, field) in [
+        (2127_u32, 200.0_f32, 8000.0_f32, 2127_u32),
+        (1461, -40.0, -10.0, 1461),
+        (2142, 0.0, 2.0, 2142),
+    ] {
+        let mut e = engine(&[(2053, 1.0), (1460, 1.0), (2054, 1.0), (id, from)]);
+        e.note_on(45, 1.0);
+        let (mut l, mut r) = ([0.0_f32; 1], [0.0_f32; 1]);
+        for _ in 0..2400 {
+            e.process_block(&mut l, &mut r);
+        }
+        e.set_param(id, to);
+        let mut track = Vec::new();
+        for _ in 0..2400 {
+            e.process_block(&mut l, &mut r);
+            track.push(*e.fx_eff.mod_target(field).unwrap());
+        }
+        let ramp = (crate::KNOB_SMOOTH_S * SR) as usize;
+        assert_eq!(*track.last().unwrap(), to, "{id} lands on the knob");
+        assert!(
+            (track[0] - from).abs() < (to - from).abs() * 0.05,
+            "{id} starts near the old value: {}",
+            track[0]
+        );
+        assert!(
+            track[ramp / 2] != from && track[ramp / 2] != to,
+            "{id} is between the two half way"
+        );
+        let worst = track.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(worst < (to - from).abs() * 0.05, "{id} steps by {worst}");
+    }
+}

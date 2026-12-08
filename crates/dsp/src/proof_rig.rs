@@ -350,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 34] = [
+pub const VARIANTS: [&str; 35] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -371,7 +371,7 @@ pub const VARIANTS: [&str; 34] = [
     "envelopes in note values",
     "filters in series, sources direct",
     "mixer: sources on both filters, bus sends, bus 2 direct",
-    "eq audition and pitch-tracking modulators",
+    "eq audition",
     "short looping envelopes",
     "arp pattern",
     "clip launched from keys",
@@ -382,6 +382,7 @@ pub const VARIANTS: [&str; 34] = [
     "clip looped from keys",
     "clip random slices",
     "arp step lane",
+    "eq pitch-tracking modulators",
     "clip slots playing together from the rack",
     "arp pattern under automation lanes",
     "trigger notes launch a clip slot and pick an arp slot",
@@ -399,10 +400,11 @@ pub fn home_variant(id: u32) -> Option<usize> {
         1925 | 1926 | 1936..=1939 => Some(28),
         1934 => Some(29),
         3500..=3535 => Some(30),
-        1514 | 1515 => Some(31),
+        720..=751 if (id - 720) % 8 == 6 => Some(31),
+        1514 | 1515 => Some(32),
         5400..=5463 => Some(12),
-        5026..=5028 | 5300..=5363 => Some(32),
-        1516 | 1517 => Some(33),
+        5026..=5028 | 5300..=5363 => Some(33),
+        1516 | 1517 => Some(34),
         _ => None,
     }
 }
@@ -588,12 +590,7 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
                 e.set_param(id, 0.4);
             }
         }
-        20 => {
-            set_all(e, &[(418, 1.0), (419, 800.0), (420, 2.0)]);
-            for m in 0..4u32 {
-                e.set_param(721 + 8 * m, 3.0);
-            }
-        }
+        20 => set_all(e, &[(418, 1.0), (419, 800.0), (420, 2.0)]),
         21 => {
             for base in [200u32, 210, 220, 290] {
                 set_all(e, &[(base, 5.0), (base + 2, 30.0), (base + 3, 0.2)]);
@@ -696,6 +693,12 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             }
         }
         31 => {
+            // the audition rig solos its band-pass and skips the bands these modulators move
+            for m in 0..4u32 {
+                e.set_param(721 + 8 * m, 3.0);
+            }
+        }
+        32 => {
             // the selected slot on the transport and slot 12 launched from the rack, TRIGGER MODE Poly
             set_all(e, &[(1, 240.0), (1929, 1.0), (1930, 16.0), (1936, 0.0), (1515, 1.0)]);
             for n in 0..8u32 {
@@ -713,7 +716,7 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             assert!(e.clip_rack_write(11, &vals));
             assert!(e.clip_launch(11, true));
         }
-        32 => {
+        33 => {
             // the pattern rig with every step under the three lanes: gate 30 %, odd steps at chance 0, +12 st
             variant(e, 22);
             for k in 0..64u32 {
@@ -724,7 +727,7 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
                 e.set_param(5300 + k, step.pack());
             }
         }
-        33 => {
+        34 => {
             // the clip octave from C2 (note 45 launches slot 10), the arp octave from C3 (note 52 picks slot 5);
             // the clip's notes run through the arp
             let set: [(u32, f32); 6] = [

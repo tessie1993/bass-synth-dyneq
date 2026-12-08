@@ -112,7 +112,14 @@ fn delay_db(p: &FxParams, hz: f32, sr: f32) -> f32 {
 
 fn comp_db(p: &FxParams, in_db: f32) -> f32 {
     let (thr, ratio, makeup) = (p.ext[X_CMP + 1], p.ext[X_CMP + 2].max(1.0), p.ext[X_CMP + 5]);
-    let gr = (in_db - thr).max(0.0) * (1.0 - 1.0 / ratio);
+    let mode = p.x2[X2_COMP_MODE];
+    if mode >= 1.5 {
+        let g = 10.0_f32.powf(((in_db + makeup).min(thr) - in_db) / 20.0);
+        let mix = p.x2[X2_COMP_MIX];
+        return in_db + 20.0 * (1.0 + (g - 1.0) * mix).abs().max(1e-6).log10();
+    }
+    let knee = if mode >= 0.5 { p.x2[X2_COMP_KNEE] } else { 0.0 };
+    let gr = dynamics::knee_gr_db(in_db - thr, knee, 1.0 - 1.0 / ratio);
     let auto = if p.x2[X2_COMP_COMP] >= 0.5 {
         -thr * (1.0 - 1.0 / ratio) * 0.5
     } else {
@@ -257,6 +264,28 @@ mod tests {
         p.x2[X2_COMP_COMP] = 1.0;
         let c = curve(&p, FxCurve::Comp, 61);
         assert!((c[0] - -52.5).abs() < 1e-3, "{}", c[0]);
+    }
+
+    #[test]
+    fn comp_curve_follows_the_mode() {
+        let mut p = FxParams::default();
+        p.ext[X_CMP + 1] = -20.0;
+        p.ext[X_CMP + 2] = 4.0;
+        p.ext[X_CMP + 5] = 0.0;
+        p.x2[X2_COMP_MIX] = 1.0;
+        p.x2[X2_COMP_COMP] = 0.0;
+        p.x2[X2_COMP_KNEE] = 12.0;
+        let classic = curve(&p, FxCurve::Comp, 61);
+        p.x2[X2_COMP_MODE] = 1.0;
+        let modern = curve(&p, FxCurve::Comp, 61);
+        assert!((classic[40] - -20.0).abs() < 1e-3, "{}", classic[40]);
+        assert!((modern[40] - -21.125).abs() < 1e-3, "{}", modern[40]);
+        assert!((modern[30] - classic[30]).abs() < 1e-3 && (modern[60] - classic[60]).abs() < 1e-3);
+        p.x2[X2_COMP_MODE] = 2.0;
+        p.ext[X_CMP + 5] = 6.0;
+        let limit = curve(&p, FxCurve::Comp, 61);
+        assert!((limit[30] - -24.0).abs() < 1e-3, "{}", limit[30]);
+        assert!((limit[50] - -20.0).abs() < 1e-3 && (limit[60] - -20.0).abs() < 1e-3);
     }
 
     #[test]
