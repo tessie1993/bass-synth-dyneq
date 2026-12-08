@@ -151,6 +151,19 @@ export function moduleSourceId(kind, index) {
   return _mx.mod_module_source(kind >>> 0, index >>> 0);
 }
 
+// Source of macro m (engine: mod_macro_source), 0 when there is none
+export function macroSource(m) {
+  return _mx.mod_macro_source(Number(m) >>> 0);
+}
+// Index of a source within its family (envelope, LFO or macro number from 0), -1 otherwise (engine: mod_source_index)
+export function modSourceIndex(src) {
+  return _mx.mod_source_index(Number(src) >>> 0);
+}
+// A tap while one end of a link is armed (engine: mod_arm_tap): kinds 1 source, 2 control; 0 ignore, 1 link, 2 re-arm
+export function modArmTap(armedKind, armedId, tapKind, tapId) {
+  return _mx.mod_arm_tap(armedKind >>> 0, Number(armedId) >>> 0, tapKind >>> 0, Number(tapId) >>> 0);
+}
+
 // Floats per row of mod_source_rows / mod_dest_rows
 export function modRowStride() {
   return _mx.mod_row_stride();
@@ -474,9 +487,14 @@ export function createKnob(container, opts) {
   svg.appendChild(modDot);
   dialWrap.appendChild(svg);
 
+  // The name is the control's menu button (mod-assign.js opens the menu on a tap) and, held, its drag handle
   const labelEl = document.createElement('div');
   labelEl.className = 'knob-label';
   labelEl.textContent = options.label || '';
+  labelEl.tabIndex = 0;
+  labelEl.setAttribute('role', 'button');
+  labelEl.setAttribute('aria-haspopup', 'menu');
+  labelEl.setAttribute('aria-label', `${options.label || 'Knob'}: menu`);
 
   const valEl = document.createElement('div');
   valEl.className = 'knob-value';
@@ -564,9 +582,10 @@ export function createKnob(container, opts) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     const now = performance.now();
-    if (hasMenu()) {
-      pressMoved = false;
-      clearPress();
+    // A mouse or pen held still opens the menu; a finger never does (its menu is the name label)
+    pressMoved = false;
+    clearPress();
+    if (hasMenu() && e.pointerType !== 'touch') {
       const at = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY };
       pressTimer = setTimeout(() => {
         pressTimer = null;
@@ -609,7 +628,7 @@ export function createKnob(container, opts) {
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
     const dy = startY - e.clientY + (e.clientX - startX);
-    if (Math.abs(dy) > 6) {
+    if (!pressMoved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
       pressMoved = true;
       clearPress();
     }
@@ -775,6 +794,8 @@ export function eqQFromDrag(dist) {
 }
 
 export const HARMONIC_SHAPES = engineLabels('HARMONIC_SHAPE');
+// Morphs of an imported wavetable, by engine morph code (crates/dsp/src/labels.rs WT_MORPH)
+export const WT_MORPH_NAMES = engineLabels('WT_MORPH');
 
 // Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
 export function harmonicFill(shape, seed) {

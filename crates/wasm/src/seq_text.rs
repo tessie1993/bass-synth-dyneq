@@ -1,11 +1,12 @@
 //! Readouts and small rules of the ARP / CLIP page, on the main-thread `SeqHost`. Text comes back in `bytes`.
 
 use crate::clips::SeqHost;
-use bass_synth_dsp::arp::PatAuto;
-use bass_synth_dsp::clip::{MODE_RANDOM, MODE_RAND_END};
+use bass_synth_dsp::arp::{PatAuto, PatLaneStep};
+use bass_synth_dsp::clip::{LanePoint, MODE_RANDOM, MODE_RAND_END};
 use bass_synth_dsp::factory_arps::{RATE_NAMES, SHAPE_NAMES};
 use bass_synth_dsp::labels::{
-    note_name, SEQ_CLIP_TIME, SEQ_KB_SPAN, SEQ_OFFSET_QUANT, SEQ_PAT_MODE, SEQ_STEP_MODE, SEQ_WRAP,
+    note_name, SEQ_ARP_LANE_TARGET, SEQ_CLIP_TIME, SEQ_KB_SPAN, SEQ_OFFSET_QUANT, SEQ_PAT_MODE, SEQ_STEP_MODE,
+    SEQ_TRIGGER_MODE, SEQ_WRAP,
 };
 use bass_synth_dsp::param_ids::{param, seq};
 use bass_synth_dsp::seqbank::{self, ARP_IDS, KIND_ARP, SLOTS};
@@ -72,6 +73,30 @@ fn param_text(id: u32, v: f32) -> String {
                 0 => format!("{}%", a.vel),
                 s => format!("{}% strum {s:+}", a.vel),
             }
+        }
+        seq::CLIP_TRIGGER_MODE => pick(&SEQ_TRIGGER_MODE, v).to_string(),
+        _ if (seq::ARP_AUTO_TARGET_BASE..seq::ARP_AUTO_TARGET_BASE + seq::ARP_AUTO_LANES).contains(&id) => {
+            pick(&SEQ_ARP_LANE_TARGET, v).to_string()
+        }
+        _ if (seq::ARP_AUTO_STEP_BASE..seq::ARP_AUTO_STEP_BASE + seq::ARP_PAT_STEPS).contains(&id) => {
+            let s = PatLaneStep::unpack(v);
+            let parts: Vec<String> =
+                s.v.iter()
+                    .map(|x| x.map_or("-".to_string(), |x| x.to_string()))
+                    .collect();
+            parts.join(" · ")
+        }
+        _ if (seq::CLIP_LANE_BASE..seq::CLIP_LANE_BASE + seq::CLIP_LANE_POINTS).contains(&id) => {
+            let p = LanePoint::unpack(v);
+            if !p.on {
+                return "-".to_string();
+            }
+            let at = position(p.tick as i32 / 2);
+            format!(
+                "Macro {} {at} {}",
+                p.lane + 1,
+                crate::lanes::lane_value_text(p.value as f32)
+            )
         }
         seq::ARP_SHIFT | seq::CLIP_TRANS | seq::KB_TRANSPOSE if n > 0 => format!("+{n}"),
         seq::BEND_DOWN => format!("-{n}"),
@@ -251,6 +276,18 @@ mod tests {
             "80% strum -3"
         );
         assert_eq!(param_text(seq::ARP_ACCENT, 0.5), "50");
+        assert_eq!(
+            param_text(seq::CLIP_LANE_BASE, LanePoint::new(18, 1, 127).pack()),
+            "Macro 2 0. 2. 1 100%"
+        );
+        assert_eq!(param_text(seq::CLIP_LANE_BASE + 3, 0.0), "-");
+        assert_eq!(param_text(seq::CLIP_TRIGGER_MODE, 1.0), "Poly");
+        assert_eq!(param_text(seq::ARP_AUTO_TARGET_BASE + 2, 3.0), "Pitch");
+        assert_eq!(param_text(seq::ARP_AUTO_TARGET_BASE, 5.0), "Macro 2");
+        let step = PatLaneStep {
+            v: [Some(50), None, Some(107)],
+        };
+        assert_eq!(param_text(seq::ARP_AUTO_STEP_BASE + 9, step.pack()), "50 · - · 107");
         assert_eq!(param_step(seq::ARP_ACCENT, 0.5, 1), 0.55);
     }
 

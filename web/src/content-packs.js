@@ -1,7 +1,8 @@
 // Content packs: lazily fetched wavetables, samples and loops under ./packs/, plus the browser overlay.
 
 import { WT_BANK_NAMES, SAMPLE_BANK_NAMES, PARAM_ID, noteName, oscParam } from './params.js';
-import { userPacks, readUserPcm, onAssetChange, isUserItemId, userItemKind } from './asset-import.js';
+import { userPacks, readUserPcm, onAssetChange, isUserItemId, userItemKind, setUserTableMorph } from './asset-import.js';
+import { storeNotice } from './device-store.js';
 
 const _CP_CACHE_NAME = 'bass-synth-packs-v1';
 
@@ -198,6 +199,7 @@ export function createContentLibrary(engine, baseHref) {
       return true;
     }
     slot.state = 'loading';
+    slot.sized = false;
     notify();
     try {
       const { pack, item } = await resolve(id);
@@ -206,10 +208,35 @@ export function createContentLibrary(engine, baseHref) {
       if ((pack.kind === 'wavetable') !== (kind === 'wt')) throw new _CpError('missing', `Item ${id} is not a ${kind === 'wt' ? 'wavetable' : 'sample'}`);
       const audio = await loadAudio(pack, item);
       if (token !== slot.token) return false;
+      if (kind === 'wt' && item.sized) {
+        // Imported tables keep their own frame count (older stored ones are 16 x 1024, below)
+        const r = await engine.setSizedWavetable(o, audio.pcm, item.frames, item.frameLength, item.morph >>> 0);
+        if (token !== slot.token) return false;
+        if (!r.ok) {
+          slot.state = r.budget ? 'refused' : 'missing';
+          slot.error = r.reason;
+          storeNotice(`OSC ${'ABC'[o]}: ${item.name} not loaded`, r.reason);
+          notify();
+          return false;
+        }
+        slot.state = 'ok';
+        slot.sized = true;
+        if (opts && opts.audition) {
+          engine
+            .wavetableFromFrames(audio.pcm, item.frames, item.frameLength)
+            .then((t) => audition(pack.kind, item, audio, t))
+            .catch(() => {});
+        }
+        notify();
+        return true;
+      }
       const table = kind === 'wt' ? await engine.wavetableFromFrames(audio.pcm, item.frames, item.frameLength) : null;
       if (token !== slot.token) return false;
-      if (table) engine.setContentWavetable(o, table);
-      else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
+      if (table) {
+        engine.setContentWavetable(o, table);
+        // the name a patch shows when this table is missing on another device
+        engine.nameAsset(2, o, item.name);
+      } else engine.setUserSamplePcm(o, audio.pcm, audio.sampleRate);
       slot.state = 'ok';
       if (opts && opts.audition) audition(pack.kind, item, audio, table).catch(() => {});
       notify();
@@ -217,6 +244,7 @@ export function createContentLibrary(engine, baseHref) {
     } catch (err) {
       if (token !== slot.token) return false;
       fail(slot, kind, err, o);
+      if (isUserItemId(id)) storeNotice(`OSC ${'ABC'[o]}: stored item missing`, slot.error);
       notify();
       return false;
     }
@@ -319,6 +347,7 @@ export function createContentLibrary(engine, baseHref) {
     const name = slot.name || `#${slot.id || key.slice(1)}`;
     if (slot.state === 'loading') return { text: `Loading ${name}…`, state: 'loading', kind };
     if (slot.state === 'missing') return { text: `Missing: ${name}`, state: 'missing', kind };
+    if (slot.state === 'refused') return { text: `No table memory: ${name}`, state: 'missing', kind };
     if (slot.state === 'offline') return { text: `Offline: ${name}`, state: 'offline', kind };
     return { text: name, state: 'ok', kind };
   }
@@ -334,11 +363,25 @@ export function createContentLibrary(engine, baseHref) {
     }
   }
 
+  // An imported table's morph is the table's own: stored with it, then the table is built again with it
+  async function setMorph(o, morph) {
+    const slot = slots[o].wt;
+    if (!slot.sized || !isUserItemId(slot.id)) return false;
+    if (!(await setUserTableMorph(slot.id, morph))) return false;
+    await refreshUser();
+    return loadSlot(o, 'wt', slot.id, { name: slot.name });
+  }
+
+  // Whether oscillator `o` plays an imported table kept at its own frame count (the ones a morph applies to)
+  function morphable(o) {
+    return kindOf(o) === 'wavetable' && currentKey(o, 'wavetable')[0] === 'i' && !!slots[o].wt.sized && slots[o].wt.state === 'ok';
+  }
+
   function retry() {
     for (let o = 0; o < 3; o++) {
       ['wt', 'smp'].forEach((kind) => {
         const s = slots[o][kind];
-        if (s.id && (s.state === 'offline' || s.state === 'missing')) loadSlot(o, kind, s.id);
+        if (s.id && (s.state === 'offline' || s.state === 'missing' || s.state === 'refused')) loadSlot(o, kind, s.id);
       });
     }
   }
@@ -377,6 +420,8 @@ export function createContentLibrary(engine, baseHref) {
     keyOf,
     reconcile,
     retry,
+    setMorph,
+    morphable,
     stopAudition,
     slotState: (o, kind) => ({ id: slots[o][kind].id, state: slots[o][kind].state, name: slots[o][kind].name, error: slots[o][kind].error || '' }),
   });

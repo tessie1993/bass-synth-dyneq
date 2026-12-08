@@ -1335,3 +1335,395 @@ fn new_sequencer_params_round_trip_through_a_patch_and_old_patches_get_defaults(
     assert_eq!(fresh.get_param(5100), PatNote::new(0, 2, 1, true).pack());
     assert_eq!((fresh.get_param(5015), fresh.get_param(5200)), (12.0, 0.0));
 }
+
+// ---- clip slots: TRIGGER MODE, the rack and launches ----
+
+/// Writes clip slot `slot` into the engine's rack: a `len16` clip of (start tick, length, pitch) notes, the
+/// slot settings at their defaults but for `set`.
+fn rack(e: &mut BassSynthEngine, slot: usize, len16: u32, set: &[(u32, f32)], notes: &[(u8, u8, u8)]) {
+    let at = |id: u32| crate::seqbank::CLIP_SET_IDS.iter().position(|&x| x == id).unwrap();
+    let mut v = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+    v[at(1930)] = len16 as f32;
+    for &(id, x) in set {
+        v[at(id)] = x;
+    }
+    let mut packed = [0.0_f32; 60];
+    for (i, &(s, l, p)) in notes.iter().enumerate() {
+        packed[i] = ClipNote::new(s, l, p, 1.0).pack();
+    }
+    v.extend_from_slice(&packed);
+    assert!(e.clip_rack_write(slot, &v));
+}
+
+#[test]
+fn trigger_mode_poly_plays_slots_together() {
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(1515, 1.0);
+    rack(&mut e, 3, 4, &[(1936, 0.0)], &[(0, 1, 70), (4, 1, 72)]);
+    let t0 = play(&mut e);
+    assert!(e.clip_launch(3, true));
+    run(&mut e, STEP * 4 - 10);
+    assert_eq!(
+        ons(&e, t0, SRC_CLIP),
+        [
+            (0, 60),
+            (0, 70),
+            (STEP, 61),
+            (STEP * 2, 62),
+            (STEP * 2, 72),
+            (STEP * 3, 63)
+        ]
+    );
+    assert_eq!(e.clip_slots_playing(), 1 | 1 << 3);
+    assert!(!e.clip_launch(7, true), "a slot the rack was never given");
+}
+
+#[test]
+fn trigger_mode_mono_stops_the_playing_slot_where_the_next_one_lands() {
+    let mut e = eng();
+    four(&mut e);
+    rack(&mut e, 3, 4, &[(1936, 3.0)], &[(0, 1, 70), (2, 1, 71)]);
+    let t0 = play(&mut e);
+    run(&mut e, STEP + 100);
+    assert!(e.clip_launch(3, true));
+    run(&mut e, STEP * 5);
+    let got = ons(&e, t0, SRC_CLIP);
+    assert_eq!(got[..4].to_vec(), every(STEP, &[60, 61, 62, 63]));
+    let (at, note) = got[4];
+    assert_eq!(note, 70);
+    assert!((at as i64 - 24_000).abs() <= 2, "slot 4 waits for the beat, got {at}");
+    assert_eq!(got[5].1, 71);
+    assert_eq!(got.len(), 6, "slot 1 plays nothing once slot 4 is in: {got:?}");
+    assert_eq!(e.clip_slots_playing(), 1 << 3);
+    assert_eq!(e.get_param(8), 0.0, "the selected slot stopped");
+    assert!(e.clip_held.iter().all(|&h| h <= 1));
+}
+
+#[test]
+fn a_rack_slot_relaunch_restarts_only_with_its_retrig() {
+    for retrig in [false, true] {
+        let mut e = eng();
+        e.set_param(1515, 1.0);
+        let set = [(1936, 0.0), (1937, retrig as u8 as f32)];
+        rack(&mut e, 4, 4, &set, &[(0, 1, 60), (2, 1, 61), (4, 1, 62), (6, 1, 63)]);
+        let t0 = mark(&mut e);
+        assert!(e.clip_launch(4, true));
+        run(&mut e, STEP + 100);
+        assert!(e.clip_launch(4, true));
+        run(&mut e, STEP * 2);
+        let want = if retrig {
+            vec![(0, 60), (STEP, 61), (STEP + 100, 60), (STEP * 2 + 100, 61)]
+        } else {
+            every(STEP, &[60, 61, 62, 63])
+        };
+        assert_eq!(ons(&e, t0, SRC_CLIP), want, "retrig {retrig}");
+    }
+}
+
+#[test]
+fn a_note_two_clip_slots_hold_ends_with_the_last_of_them() {
+    let mut e = eng();
+    set_clip(&mut e, 4, &[(0, 6, 60)]);
+    e.set_param(1515, 1.0);
+    rack(&mut e, 5, 4, &[(1936, 0.0)], &[(2, 2, 60)]);
+    let held = |e: &BassSynthEngine| e.voices.iter().any(|v| v.active && v.held && v.note == 60);
+    let t0 = play(&mut e);
+    assert!(e.clip_launch(5, true));
+    run(&mut e, TICK * 3);
+    assert_eq!(e.clip_held[60], 2);
+    run(&mut e, TICK * 2);
+    assert_eq!(e.clip_held[60], 1);
+    assert!(held(&e), "slot 6 letting go leaves slot 1's note sounding");
+    run(&mut e, TICK * 2);
+    assert_eq!(e.clip_held[60], 0);
+    assert!(!held(&e), "the last slot letting go ends it");
+    assert_eq!(ons(&e, t0, SRC_CLIP), [(0, 60), (TICK * 2, 60)]);
+    assert_eq!(offs(&e, t0, SRC_CLIP), [(TICK * 4, 60), (TICK * 6, 60)]);
+}
+
+#[test]
+fn under_poly_a_slot_selected_away_plays_on_until_stop_ends_every_slot() {
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(1515, 1.0);
+    let t0 = play(&mut e);
+    run(&mut e, STEP + 100);
+    e.set_param(1514, 2.0);
+    assert_eq!(e.get_param(1514), 2.0);
+    run(&mut e, STEP * 2);
+    assert_eq!(ons(&e, t0, SRC_CLIP), every(STEP, &[60, 61, 62, 63]));
+    assert_eq!(e.clip_slots_playing(), 1, "slot 1 plays on from the rack");
+    assert_eq!(e.get_param(8), 0.0, "the selected slot 3 is not playing");
+    e.set_param(8, 0.0);
+    run(&mut e, 10);
+    assert_eq!(e.clip_slots_playing(), 0);
+    assert_eq!(ons(&e, t0, SRC_CLIP).len(), offs(&e, t0, SRC_CLIP).len());
+    assert!(e.clip_held.iter().all(|&h| h == 0));
+    e.set_param(1514, 0.0);
+    assert!(e.clip_launch(0, true));
+    let t1 = mark(&mut e);
+    run(&mut e, TICK);
+    assert_eq!(ons(&e, t1, SRC_CLIP), [(0, 60)], "slot 1 comes back with its notes");
+}
+
+// ---- clip macro lanes ----
+
+fn lane_point(e: &mut BassSynthEngine, k: u32, tick: i32, lane: i32, value: i32) {
+    e.set_param(5400 + k, clip::LanePoint::new(tick, lane, value).pack());
+}
+
+#[test]
+fn a_macro_lane_ramps_between_points_jumps_back_on_the_loop_and_holds_after_stop() {
+    let mut e = eng();
+    set_clip(&mut e, 8, &[(0, 1, 60)]);
+    lane_point(&mut e, 0, 0, 1, 0);
+    lane_point(&mut e, 1, 16, 1, 127);
+    e.set_param(11, 0.9);
+    let t0 = play(&mut e);
+    run(&mut e, 1);
+    let mut got = vec![e.get_param(11)];
+    for _ in 1..20 {
+        run(&mut e, TICK);
+        got.push(e.get_param(11));
+    }
+    for (t, v) in got.iter().enumerate() {
+        let want = (t % 16) as f32 / 16.0;
+        assert!((v - want).abs() < 1e-5, "tick {t}: macro 2 at {v}, want {want}");
+    }
+    assert_eq!(
+        ons(&e, t0, SRC_CLIP),
+        [(0, 60), (TICK * 16, 60)],
+        "the notes play as before"
+    );
+    let last = e.get_param(11);
+    e.set_param(8, 0.0);
+    run(&mut e, TICK * 4);
+    assert_eq!(e.get_param(11), last, "stop leaves the macro where the lane put it");
+    e.set_param(11, 0.25);
+    run(&mut e, TICK);
+    assert_eq!(e.get_param(11), 0.25, "the knob takes over once the clip is stopped");
+}
+
+#[test]
+fn a_static_clip_sends_its_lane_values_once_and_other_lanes_stay_untouched() {
+    let mut e = eng();
+    set_clip(&mut e, 4, &[(0, 1, 60)]);
+    lane_point(&mut e, 0, 0, 2, 100);
+    lane_point(&mut e, 1, 6, 2, 20);
+    e.set_param(1933, clip::MODE_STATIC as f32);
+    e.set_param(10, 0.4);
+    play(&mut e);
+    run(&mut e, TICK * 7);
+    assert!((e.get_param(12) - 100.0 / 127.0).abs() < 1e-6);
+    assert_eq!(e.get_param(10), 0.4, "a lane without points leaves its macro alone");
+    e.set_param(12, 0.1);
+    run(&mut e, TICK * 4);
+    assert_eq!(e.get_param(12), 0.1, "static sends once per launch");
+}
+
+#[test]
+fn slots_playing_together_each_drive_their_own_macro_lanes() {
+    let mut e = eng();
+    four(&mut e);
+    e.set_param(1515, 1.0);
+    lane_point(&mut e, 0, 0, 0, 127);
+    let at = |id: u32| crate::seqbank::CLIP_RACK_IDS.iter().position(|&x| x == id).unwrap();
+    let mut v = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+    v.resize(crate::seqbank::CLIP_RACK_N, 0.0);
+    v[at(1930)] = 4.0;
+    v[at(1936)] = 0.0;
+    v[at(1940)] = ClipNote::new(0, 1, 70, 1.0).pack();
+    v[at(5400)] = clip::LanePoint::new(0, 3, 0).pack();
+    v[at(5401)] = clip::LanePoint::new(8, 3, 127).pack();
+    assert!(e.clip_rack_write(2, &v));
+    e.set_param(10, 0.2);
+    e.set_param(13, 0.2);
+    play(&mut e);
+    assert!(e.clip_launch(2, true));
+    run(&mut e, TICK * 4 + 1);
+    assert_eq!(e.get_param(10), 1.0, "the selected slot's lane holds MACRO 1 up");
+    assert!((e.get_param(13) - 0.5).abs() < 1e-6, "slot 3 ramps MACRO 4");
+}
+
+// ---- arp automation lanes ----
+
+fn lane_step(g: Option<u8>, c: Option<u8>, p: Option<u8>) -> f32 {
+    arp::PatLaneStep { v: [g, c, p] }.pack()
+}
+
+#[test]
+fn pattern_automation_lanes_scale_gate_and_chance_and_move_pitch() {
+    let ev = [(0, 2, 1, false), (2, 2, 1, false), (4, 2, 1, false), (6, 2, 1, false)];
+    let mut e = arp_eng(arp::SHAPE_PATTERN);
+    pattern(&mut e, 4, &ev);
+    e.set_param(5300, lane_step(Some(50), None, None));
+    e.set_param(5301, lane_step(None, Some(0), None));
+    e.set_param(5302, lane_step(None, None, Some(107)));
+    e.set_param(5303, lane_step(Some(200), Some(100), Some(88)));
+    let t0 = hold(&mut e, &[A]);
+    run(&mut e, STEP * 4 - 10);
+    assert_eq!(
+        ons(&e, t0, SRC_ARP),
+        [(0, A), (STEP * 2, A + 7), (STEP * 3, A - 12)],
+        "chance 0 drops step 2; the pitch lane moves steps 3 and 4"
+    );
+    assert_eq!(
+        offs(&e, t0, SRC_ARP)[..2],
+        [(TICK, A), (STEP * 3, A + 7)],
+        "half the GATE on step 1"
+    );
+
+    e.set_param(5026, arp::LANE_TARGET_OFF as f32);
+    e.set_param(5027, arp::LANE_TARGET_OFF as f32);
+    e.set_param(5028, arp::LANE_TARGET_OFF as f32);
+    mark(&mut e);
+    run(&mut e, STEP * 4);
+    assert_eq!(
+        pitches(&e, SRC_ARP),
+        [A, A, A, A],
+        "lanes set to Off leave the pattern alone"
+    );
+}
+
+#[test]
+fn a_pattern_lane_on_a_macro_sets_it_on_each_step_with_a_value() {
+    let ev = [(0, 2, 1, false), (2, 2, 1, false), (4, 2, 1, false), (6, 2, 1, false)];
+    let mut e = arp_eng(arp::SHAPE_PATTERN);
+    pattern(&mut e, 4, &ev);
+    e.set_param(5028, (arp::LANE_TARGET_MACRO + 1) as f32);
+    e.set_param(5300, lane_step(None, None, Some(25)));
+    e.set_param(5302, lane_step(None, None, Some(80)));
+    e.set_param(11, 0.5);
+    let t0 = hold(&mut e, &[A]);
+    run(&mut e, 10);
+    assert_eq!(e.get_param(11), 0.25);
+    run(&mut e, STEP);
+    assert_eq!(e.get_param(11), 0.25, "a step without a value leaves the macro");
+    run(&mut e, STEP);
+    assert!((e.get_param(11) - 0.8).abs() < 1e-6);
+    assert_eq!(
+        ons(&e, t0, SRC_ARP),
+        every(STEP, &[A, A, A]),
+        "a lane on a macro leaves the notes alone"
+    );
+}
+
+// ---- MIDI input trigger octaves ----
+
+#[test]
+fn trigger_octave_notes_launch_clip_slots_with_note_gate_or_as_toggles() {
+    let mut e = eng();
+    four(&mut e);
+    let notes = [(0, 1, 70), (2, 1, 71), (4, 1, 72), (6, 1, 73)];
+    rack(&mut e, 2, 4, &[(1936, 0.0)], &notes);
+    let t0 = mark(&mut e);
+    e.note_on(2, 1.0);
+    run(&mut e, STEP * 2 - 10);
+    e.note_off(2);
+    run(&mut e, STEP * 2);
+    assert_eq!(
+        ons(&e, t0, SRC_CLIP),
+        [(0, 70), (STEP, 71)],
+        "the third note of the octave plays slot 3"
+    );
+    assert_eq!(e.clip_slots_playing(), 0, "NOTE GATE: the release stops it");
+    assert!(
+        e.voices.iter().all(|v| !v.active || v.note != 2),
+        "a trigger note does not sound"
+    );
+
+    rack(&mut e, 2, 4, &[(1936, 0.0), (1939, 0.0)], &notes);
+    let t1 = mark(&mut e);
+    e.note_on(2, 1.0);
+    e.note_off(2);
+    run(&mut e, STEP * 2 - 10);
+    assert_eq!(ons(&e, t1, SRC_CLIP), [(0, 70), (STEP, 71)]);
+    assert_eq!(e.clip_slots_playing(), 1 << 2, "without NOTE GATE the slot plays on");
+    e.note_on(2, 1.0);
+    e.note_off(2);
+    run(&mut e, 10);
+    assert_eq!(e.clip_slots_playing(), 0, "the next press stops it");
+
+    let t2 = mark(&mut e);
+    e.note_on(0, 1.0);
+    run(&mut e, 10);
+    assert_eq!(
+        ons(&e, t2, SRC_CLIP),
+        [(0, 60)],
+        "the first note plays the selected slot"
+    );
+    assert_eq!(e.get_param(8), 1.0, "and shows on its transport");
+    e.note_off(0);
+    run(&mut e, 10);
+    assert_eq!(e.get_param(8), 0.0);
+}
+
+#[test]
+fn the_clip_trigger_octave_moves_and_turns_off() {
+    let mut e = eng();
+    rack(&mut e, 2, 4, &[(1936, 0.0)], &[(0, 1, 70)]);
+    e.set_param(1516, 4.0);
+    let t0 = mark(&mut e);
+    e.note_on(38, 1.0);
+    e.note_on(2, 1.0);
+    assert!(
+        e.voices.iter().any(|v| v.active && v.held && v.note == 2),
+        "note 2 plays as a note"
+    );
+    run(&mut e, 10);
+    assert_eq!(ons(&e, t0, SRC_CLIP), [(0, 70)], "C1 and up: the third note is 38");
+    e.note_off(38);
+    e.note_off(2);
+    e.set_param(1516, 0.0);
+    let t1 = mark(&mut e);
+    e.note_on(38, 1.0);
+    run(&mut e, 10);
+    assert!(ons(&e, t1, SRC_CLIP).is_empty(), "Off: no note triggers");
+    e.set_param(1929, 0.0);
+    e.set_param(1516, 1.0);
+    e.note_on(2, 1.0);
+    assert!(
+        e.voices.iter().any(|v| v.active && v.held && v.note == 2),
+        "with the clip module off its octave plays notes"
+    );
+}
+
+#[test]
+fn trigger_octave_notes_pick_the_arp_slot_the_arp_plays() {
+    let mut e = arp_eng(arp::SHAPE_UP);
+    let down = arp::ArpParams {
+        shape: arp::SHAPE_DOWN,
+        ..Default::default()
+    };
+    let pairs = crate::factory_arps::arp_pairs(&down);
+    let vals: Vec<f32> = crate::seqbank::ARP_IDS
+        .iter()
+        .map(|id| pairs.iter().find(|q| q.0 == *id).map_or(0.0, |q| q.1))
+        .collect();
+    assert!(e.arp_rack_write(5, &vals));
+    assert!(
+        !e.arp_rack_write(0, &vals),
+        "the selected slot plays from its parameters"
+    );
+    hold(&mut e, &[A, B, C]);
+    run(&mut e, STEP * 3 - 10);
+    e.note_on(5, 1.0);
+    assert_eq!(e.arp_slot_playing(), 5);
+    run(&mut e, STEP * 3);
+    assert_eq!(
+        pitches(&e, SRC_ARP),
+        [A, B, C, C, B, A],
+        "the arp restarts on slot 6's shape"
+    );
+    assert_eq!(
+        e.get_param(1900),
+        arp::SHAPE_UP as f32,
+        "the selected slot's settings stay"
+    );
+    e.note_on(0, 1.0);
+    assert_eq!(e.arp_slot_playing(), 0, "the selected slot's note brings it back");
+    e.set_param(1517, 0.0);
+    e.note_on(5, 1.0);
+    assert_eq!(e.arp_slot_playing(), 0, "Off: no note picks a slot");
+}

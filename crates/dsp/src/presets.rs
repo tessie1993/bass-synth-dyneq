@@ -1074,7 +1074,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Resin Runner",
         category: "Bass",
         params: &[
-            (MASTER, 1.5), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.3),
+            (MASTER, 0.947), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + BANK, 5.0), (A + POS, 0.4), (A + W1, 6.0), (A + W1A, 0.2),
             (F1 + ON, 1.0), (F1 + TYPE, 78.0), (F1 + CUT, 130.1), (F1 + RES, 0.72), (F1 + DRV, 0.4), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 260.0), (E1 + SUS, 0.3), (E1 + REL, 80.0),
@@ -4012,7 +4012,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Dust Loop",
         category: "Atmos",
         params: &[
-            (MASTER, 1.477), (VELO, 0.2), (POLY, 4.0),
+            (MASTER, 0.88), (VELO, 0.2), (POLY, 4.0),
             (A + OMODE, 1.0), (A + POS, 0.2), (A + LVL, 0.7),
             (NOISE_ON, 1.0), (NOISE_TYPE, 2.0), (NOISE_LVL, 0.5), (NOISE_SHOT, 0.0), (NOISE_ROUTE, 3.0),
             (F1 + ON, 1.0), (F1 + TYPE, 78.0), (F1 + CUT, 152.4), (F1 + RES, 0.2), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
@@ -6026,7 +6026,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Midnight Runner",
         category: "Arp",
         params: &[
-            (MASTER, 1.485), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.2),
+            (MASTER, 0.885), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + BANK, 1.0), (A + POS, 0.0),
             (B + ON, 1.0), (B + OCT, -1.0), (B + POS, 0.75), (B + LVL, 0.5), (B + ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 78.0), (F1 + CUT, 148.3), (F1 + RES, 0.25), (F1 + DRV, 0.3), (F1 + KEY, 0.3),

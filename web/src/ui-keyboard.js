@@ -335,16 +335,22 @@ export function mountKeyboardBar(container, engine) {
   // ==========================================================
   // PHONE DOCK: toolbar, three-state handle, settings sheet
   // ==========================================================
+  // The dock toggles between hidden (a slim bar) and its shown size (full or compact, chosen in the settings sheet);
+  // both persist. With nothing stored, landscape starts hidden and portrait full.
   const DOCK_KEY = 'bass-synth-kb-dock-v1';
+  const DOCK_SIZE_KEY = 'bass-synth-kb-size-v1';
   const DOCK_STATES = ['full', 'mini', 'hidden'];
-  const DOCK_LABEL = { full: 'full', mini: 'compact', hidden: 'hidden' };
   const landscapeMq = window.matchMedia ? window.matchMedia('(orientation: landscape)') : null;
   let dockStored = null;
+  let dockSize = 'full';
   try {
     const v = localStorage.getItem(DOCK_KEY);
     if (DOCK_STATES.includes(v)) dockStored = v;
+    const z = localStorage.getItem(DOCK_SIZE_KEY);
+    if (z === 'full' || z === 'mini') dockSize = z;
+    else if (dockStored && dockStored !== 'hidden') dockSize = dockStored;
   } catch (_) {}
-  let dockState = dockStored || (landscapeMq && landscapeMq.matches ? 'mini' : 'full');
+  let dockState = dockStored || (landscapeMq && landscapeMq.matches ? 'hidden' : dockSize);
 
   const dockBar = document.createElement('div');
   dockBar.className = 'kb-dock-bar';
@@ -386,29 +392,59 @@ export function mountKeyboardBar(container, engine) {
     pointerNoteMap.clear();
   }
 
+  const sizeSyncs = [];
   function applyDock(state, persist) {
     if (!DOCK_STATES.includes(state)) state = 'full';
     if (state !== dockState || persist) releaseHeldKeys();
     dockState = state;
+    if (state !== 'hidden') dockSize = state;
     root.dataset.kbState = state;
     requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
-    const label = `Keyboard ${DOCK_LABEL[state]}. Tap to change size`;
+    const shown = state !== 'hidden';
+    const label = shown ? 'Hide keyboard' : 'Show keyboard';
     dockHandle.setAttribute('aria-label', label);
+    dockHandle.setAttribute('aria-expanded', shown ? 'true' : 'false');
+    dockHandle.setAttribute('aria-controls', playArea.id);
     dockHandle.title = label;
+    sizeSyncs.forEach((fn) => fn());
     if (persist) {
       try {
         localStorage.setItem(DOCK_KEY, state);
+        localStorage.setItem(DOCK_SIZE_KEY, dockSize);
       } catch (_) {}
     }
   }
+  if (!playArea.id) playArea.id = 'kb-play-area';
   dockHandle.addEventListener('click', () => {
-    applyDock(DOCK_STATES[(DOCK_STATES.indexOf(dockState) + 1) % DOCK_STATES.length], true);
+    applyDock(dockState === 'hidden' ? dockSize : 'hidden', true);
   });
   if (landscapeMq && landscapeMq.addEventListener) {
     landscapeMq.addEventListener('change', () => {
-      if (!dockStored && !localStorageHasDock()) applyDock(landscapeMq.matches ? 'mini' : 'full', false);
+      if (!dockStored && !localStorageHasDock()) applyDock(landscapeMq.matches ? 'hidden' : dockSize, false);
     });
   }
+  // Shown size, in the settings sheet: the dock bar keeps a single show / hide toggle
+  const sizeGrp = document.createElement('div');
+  sizeGrp.className = 'kb-group kb-size-grp';
+  sizeGrp.setAttribute('role', 'radiogroup');
+  sizeGrp.setAttribute('aria-label', 'Keyboard size when shown');
+  const sizeLbl = document.createElement('span');
+  sizeLbl.className = 's2-micro-lbl';
+  sizeLbl.textContent = 'SIZE WHEN SHOWN';
+  sizeGrp.appendChild(sizeLbl);
+  [['full', 'FULL'], ['mini', 'COMPACT']].forEach(([v, text]) => {
+    const b = mkBtn('s2-toggle is-cyan kb-size-btn', text, '');
+    b.setAttribute('role', 'radio');
+    b.addEventListener('click', () => {
+      dockSize = v;
+      applyDock(dockState === 'hidden' ? 'hidden' : v, true);
+    });
+    sizeSyncs.push(() => {
+      b.classList.toggle('is-active', dockSize === v);
+      b.setAttribute('aria-checked', dockSize === v ? 'true' : 'false');
+    });
+    sizeGrp.appendChild(b);
+  });
   function localStorageHasDock() {
     try {
       return DOCK_STATES.includes(localStorage.getItem(DOCK_KEY));
@@ -523,7 +559,7 @@ export function mountKeyboardBar(container, engine) {
     return [
       mk('voicing', 'VOICING', true, [voiceGrp]),
       mk('tuning', 'TUNING', true, [tuneGrp]),
-      mk('keys', 'KEYS', false, [octGrp, pianoGrp, bendGrp]),
+      mk('keys', 'KEYS', false, [sizeGrp, octGrp, pianoGrp, bendGrp]),
       mk('seq', 'CLIP / ARP / TEMPO', false, [quickBar]),
     ];
   };

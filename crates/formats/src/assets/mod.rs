@@ -7,9 +7,13 @@ extern crate std;
 pub mod audio;
 pub mod batch;
 pub mod flac;
+pub mod instrument;
+pub mod instrument_store;
 pub mod note;
 pub mod pitch;
 pub mod png;
+pub mod resolve;
+pub mod sfz;
 pub mod shape;
 pub mod tuning;
 pub mod wavetable;
@@ -34,10 +38,40 @@ pub enum Kind {
     Tuning,
     /// Standard MIDI file (a clip).
     Midi,
+    /// SFZ multisample instrument (`.sfz`), or a part one includes (`.sfzh`).
+    Instrument,
     /// `<name>.txt` / `FolderInfo.txt` cycle-length override for audio imported as a wavetable.
     Override,
+    /// A file of the reference instrument whose contents have no published layout; reported with
+    /// what its container holds.
+    Reference(RefKind),
     /// Recognised, but not something this synth can read; the text says why.
     Unreadable(&'static str),
+}
+
+/// Reference files the importer recognises but cannot map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    /// `.XferArp` (found in the reference's Arp Patterns folder).
+    ArpPattern,
+    /// `.XferArpBank`.
+    ArpBank,
+    /// `.XferClip` / `.XferClipBank` (names given by third parties for saved clip banks).
+    ClipBank,
+    /// `.SerumPack` that is not a zip archive.
+    Pack,
+    /// Any other newer container whose header names a type the preset importer does not map.
+    Other,
+}
+
+fn ref_kind(ext: &str) -> Option<RefKind> {
+    match ext {
+        "xferarp" => Some(RefKind::ArpPattern),
+        "xferarpbank" => Some(RefKind::ArpBank),
+        "xferclip" | "xferclipbank" => Some(RefKind::ClipBank),
+        "serumpack" => Some(RefKind::Pack),
+        _ => None,
+    }
 }
 
 pub(crate) fn ext_of(path: &str) -> String {
@@ -47,6 +81,8 @@ pub(crate) fn ext_of(path: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The reference instrument does not load SoundFont 2 files either; its manual points to converters.
+const SF2: &str = "SoundFont 2 files are not loaded directly: convert the .sf2 to .sfz with a SoundFont converter, then import the .sfz with its samples";
 const COMPRESSED: &str = "Compressed audio (MP3, OGG, AAC) is not decoded here: convert it to WAV, AIFF or FLAC";
 
 /// Chooses what a file holds from its first bytes, then its name. `None`: not a file any importer reads.
@@ -70,27 +106,16 @@ pub fn sniff(b: &[u8], path: &str) -> Option<Kind> {
     if b.starts_with(b"MThd") {
         return Some(Kind::Midi);
     }
+    let header_type = preset::container_type(b);
+    match (ref_kind(&ext), header_type.as_deref()) {
+        (_, Some(t)) if preset::is_mapped_type(t) => {}
+        (Some(k), _) => return Some(Kind::Reference(k)),
+        (None, Some(_)) => return Some(Kind::Reference(RefKind::Other)),
+        (None, None) => {}
+    }
     match ext.as_str() {
-        "xferarp" => {
-            return Some(Kind::Unreadable(
-                "Arp bank files use an unpublished layout and cannot be read",
-            ))
-        }
-        "xferclip" => {
-            return Some(Kind::Unreadable(
-                "Clip bank files use an unpublished layout and cannot be read",
-            ))
-        }
-        "serumpack" => {
-            return Some(Kind::Unreadable(
-                "Preset packs use an unpublished layout: unpack it and import the folder or a zip of it",
-            ))
-        }
-        "sfz" | "sf2" => {
-            return Some(Kind::Unreadable(
-                "Multisample instruments are not supported: the oscillators play one sample each",
-            ))
-        }
+        "sfz" | "sfzh" => return Some(Kind::Instrument),
+        "sf2" => return Some(Kind::Unreadable(SF2)),
         "mp3" | "ogg" | "oga" | "m4a" | "aac" | "opus" => return Some(Kind::Unreadable(COMPRESSED)),
         "shp" if !b.starts_with(b"SERUMSHP") => return Some(Kind::PlainShape),
         "tun" | "scl" => return Some(Kind::Tuning),
@@ -106,17 +131,16 @@ pub fn sniff(b: &[u8], path: &str) -> Option<Kind> {
     None
 }
 
-/// Wavetable audio embedded in a preset (a wavetable WAV or any audio file) -> the 16 x 1024 engine
-/// table: the file's frame size when it declares one, else the automatic mode. `right` takes the
-/// right channel of a stereo file (OSC B).
-pub fn embedded_wavetable(bytes: &[u8], right: bool) -> Result<alloc::vec::Vec<f32>, &'static str> {
+/// Wavetable audio embedded in a preset (a wavetable WAV or any audio file) -> its frames, kept at
+/// their count (`wavetable::FRAME` samples each): the file's frame size when it declares one, else
+/// the automatic mode. `right` takes the right channel of a stereo file (OSC B).
+pub fn embedded_wavetable(bytes: &[u8], right: bool) -> Result<wavetable::Frames, &'static str> {
     let a = audio::decode(bytes)?;
-    let f = wavetable::from_audio(a.channel(right), a.rate, wavetable::Mode::Auto, a.clm)?;
-    Ok(f.engine_table())
+    wavetable::from_audio(a.channel(right), a.rate, wavetable::Mode::Auto, a.clm)
 }
 
-/// Raw float frames of `frame_len` samples each (no file header) -> the 16 x 1024 engine table.
-pub fn embedded_frames(pcm: &[f32], frame_len: usize) -> Result<alloc::vec::Vec<f32>, &'static str> {
+/// Raw float frames of `frame_len` samples each (no file header) -> its frames, kept at their count.
+pub fn embedded_frames(pcm: &[f32], frame_len: usize) -> Result<wavetable::Frames, &'static str> {
     if frame_len == 0 {
         return Err("Wavetable frame size is zero");
     }
@@ -124,13 +148,12 @@ pub fn embedded_frames(pcm: &[f32], frame_len: usize) -> Result<alloc::vec::Vec<
     if count == 0 {
         return Err("Wavetable is shorter than one frame");
     }
-    let f = wavetable::from_audio(
+    wavetable::from_audio(
         &pcm[..count * frame_len],
         44_100,
         wavetable::Mode::Split(frame_len),
         None,
-    )?;
-    Ok(f.engine_table())
+    )
 }
 
 /// Noise audio embedded in a preset -> (channels, sample rate), at most `batch::NOISE_MAX_FRAMES`
@@ -165,7 +188,20 @@ mod tests {
         assert_eq!(sniff(b"SERUMSHP", "My Shape.shp"), Some(Kind::Preset));
         assert_eq!(sniff(b"x", "scale.scl"), Some(Kind::Tuning));
         assert_eq!(sniff(b"[512]", "Bass.txt"), Some(Kind::Override));
-        assert!(matches!(sniff(b"x", "Up.XferArp"), Some(Kind::Unreadable(_))));
+        assert_eq!(sniff(b"x", "Up.XferArp"), Some(Kind::Reference(RefKind::ArpPattern)));
+        assert_eq!(sniff(b"x", "Bank.XferArpBank"), Some(Kind::Reference(RefKind::ArpBank)));
+        assert_eq!(
+            sniff(b"x", "Bank.XferClipBank"),
+            Some(Kind::Reference(RefKind::ClipBank))
+        );
+        assert_eq!(sniff(b"x", "Pack.SerumPack"), Some(Kind::Reference(RefKind::Pack)));
+        let cbor = crate::preset::survey::tests::sample_cbor();
+        let other = crate::preset::survey::tests::container("{\"fileType\":\"SerumFXRack\"}", &cbor);
+        assert_eq!(sniff(&other, "Rack.bin"), Some(Kind::Reference(RefKind::Other)));
+        let preset = crate::preset::survey::tests::container("{\"fileType\":\"SerumPreset\"}", &cbor);
+        assert_eq!(sniff(&preset, "Misnamed.XferArp"), Some(Kind::Preset));
+        assert_eq!(sniff(b"<region> sample=a.wav", "Piano.sfz"), Some(Kind::Instrument));
+        assert_eq!(sniff(b"RIFF\0\0\0\0sfbk", "GM.sf2"), Some(Kind::Unreadable(SF2)));
         assert!(matches!(sniff(b"x", "song.mp3"), Some(Kind::Unreadable(m)) if is_compressed_refusal(m)));
         assert_eq!(sniff(b"plain text", "notes.md"), None);
         assert_eq!(sniff(b"", ""), None);
@@ -179,9 +215,15 @@ mod tests {
         let four = cycle.repeat(4);
         let wav = audio::tests::wav_bytes(&[&four, &four], 44_100, Some(2048), None);
         let t = embedded_wavetable(&wav, true).unwrap();
-        assert_eq!(t.len(), 16 * 1024);
-        assert!((t[256] - 0.5).abs() < 1e-3, "{}", t[256]);
-        assert_eq!(embedded_frames(&four, 2048).unwrap().len(), 16 * 1024);
+        assert_eq!((t.count, t.data.len()), (4, 4 * 2048));
+        assert!((t.data[512] - 0.5).abs() < 1e-3, "{}", t.data[512]);
+        let f = embedded_frames(&four, 2048).unwrap();
+        assert_eq!((f.count, f.data.len()), (4, 4 * 2048));
+        assert!(
+            (f.data[3 * 2048 + 512] - 0.5).abs() < 1e-3,
+            "{}",
+            f.data[3 * 2048 + 512]
+        );
         assert!(embedded_frames(&four, 0).is_err());
         assert!(embedded_frames(&four[..100], 2048).is_err());
         let (chans, rate) = embedded_noise(&wav).unwrap();

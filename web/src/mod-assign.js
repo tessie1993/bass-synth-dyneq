@@ -1,14 +1,37 @@
 // Assigning modulation on the page. A source (LFO or envelope tab, macro, module label, source chip) is dragged
-// onto a control, or armed with its badge and the control tapped; a modulated control shows the selected source's
-// ring and a depth handle. What is a destination, the depth a drop starts at, the ranges and the rows are the
-// engine's (crates/wasm/src/matrix.rs, mod_assign.rs): this file moves pointers and paints the answers.
+// onto a control, or armed and the control tapped; a control is lifted by its name and dropped on a macro; either
+// end can be armed and stays armed across pages; the control and source sheets pick the other end from a list. A
+// modulated control shows the selected source's ring and a depth handle. What is a destination, what a tap or a
+// drop links, the depth a link starts at, the ranges and the rows are the engine's (crates/wasm/src/matrix.rs,
+// mod_assign.rs, crates/dsp/src/mod_link.rs): this file moves pointers and paints the answers.
 
-import { MOD_KNOBS, MOD_SOURCE_NAMES, isModDest, matrixParam, modDestName, modRowStride, modSourceColor } from './params.js';
+import {
+  MOD_DEST_GROUPS,
+  MOD_KNOBS,
+  MOD_SOURCE_NAMES,
+  MOD_SOURCE_ORDER,
+  NUM_MACROS,
+  TELE,
+  isModDest,
+  macroParam,
+  macroSource,
+  matrixParam,
+  modArmTap,
+  modDestName,
+  modRowStride,
+  modSourceColor,
+  modSourceGroup,
+  modSourceIndex,
+} from './params.js';
+import { cardStore } from './ui-shell.js';
 
 const _MA_HOLD_MS = 350;
 const _MA_DEST = '[data-param-id].is-mod-dest';
-const _MA_PASS = '.mod-assign-bar, .app-nav, .nav-groups, .synth-subtabs, .card-head-toggle, .s2-mod-source';
 const _MA_DEPTH_PX = 150;
+// A finger lifts a control after holding its name this long without moving further than the slop
+const _MA_LIFT_MS = 450;
+const _MA_LIFT_SLOP = 10;
+const _MA_FAMILY = ['', 'ENV', 'LFO', 'MACRO', 'PLAY', 'EQ', 'AUDIO'];
 const _MA_FINE = 10;
 
 function _maEl(tag, cls, text) {
@@ -29,12 +52,101 @@ const _maPct = (depth) => `${depth > 0 ? '+' : ''}${Math.round(depth * 100)} %`;
 
 // opts: engine, root (the synth rack), matrixOp(fn, args, opts) resolving with the engine's result,
 // matrixError(code) telling the user why the engine refused an edit, openKnobMenu(id, anchor),
-// openSourceMenu(src, anchor), closeMenus(), toast(text)
+// openSourceMenu(src, anchor), closeMenus(), toast(text), showPopover(anchor, build(menu, rerender)) for the pickers
 export function createModAssign(opts) {
-  const { engine, root, matrixOp, matrixError, openKnobMenu, openSourceMenu, closeMenus, toast } = opts;
+  const { engine, root, matrixOp, matrixError, openKnobMenu, openSourceMenu, closeMenus, toast, showPopover } = opts;
   const body = document.body;
   const nameOf = (src) => MOD_SOURCE_NAMES[src] || `Source ${src}`;
   const elAt = (x, y) => document.elementFromPoint(x, y);
+
+  // ---- A finger's long press opens no menu: the control's name (or a fader's value) is its menu button ----
+  const lastDown = { type: '', at: 0 };
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      lastDown.type = e.pointerType;
+      lastDown.at = performance.now();
+    },
+    true,
+  );
+  const touchRecent = () => lastDown.type === 'touch' && performance.now() - lastDown.at < 2500;
+  window.addEventListener(
+    'contextmenu',
+    (e) => {
+      if (!e.isTrusted) return;
+      if (e.pointerType ? e.pointerType !== 'touch' : !touchRecent()) return;
+      const t = e.target;
+      if (t instanceof Element && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    },
+    true,
+  );
+
+  // The control whose menu a tap on `t` opens: a knob's name, a horizontal fader's name, a vertical fader's value
+  // (touch only: a mouse click there types a value)
+  function menuControlOf(t) {
+    const label = t.closest('.knob-widget > .knob-label');
+    if (label) return label.parentElement.querySelector(':scope > .knob-dial');
+    const hname = t.closest('.s2-hfader-label');
+    if (hname && hname.parentElement) return hname.parentElement.querySelector('.s2-hfader-track');
+    const vval = t.closest('.pg-vfader-val');
+    if (vval && vval.parentElement && touchRecent()) return vval.parentElement.querySelector('.pg-vfader-track');
+    return null;
+  }
+
+  function openControlMenu(ctl) {
+    const r = ctl.getBoundingClientRect();
+    ctl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+  }
+
+  // ---- Phone menus are sheets: swipe the head down (bottom sheet) or right (side sheet) to close ----
+  const sheetMq = window.matchMedia ? window.matchMedia('(max-width: 599.98px), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape)') : null;
+  const sideMq = window.matchMedia ? window.matchMedia('(max-height: 520px) and (orientation: landscape)') : null;
+  let sheetDrag = null;
+  const sheetReset = (d) => {
+    d.sheet.style.removeProperty('transform');
+    d.sheet.style.removeProperty('transition');
+  };
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      sheetDrag = null;
+      if (e.pointerType === 'mouse' || !sheetMq || !sheetMq.matches || !(e.target instanceof Element)) return;
+      const head = e.target.closest('.s2-pop-head, .s2-knob-menu-title');
+      const sheet = head && head.closest('.s2-knob-menu');
+      if (!sheet) return;
+      sheetDrag = { sheet, id: e.pointerId, x: e.clientX, y: e.clientY, side: !!(sideMq && sideMq.matches), on: false, d: 0 };
+    },
+    true,
+  );
+  document.addEventListener('pointermove', (e) => {
+    const d = sheetDrag;
+    if (!d || e.pointerId !== d.id) return;
+    const along = d.side ? e.clientX - d.x : e.clientY - d.y;
+    const across = d.side ? e.clientY - d.y : e.clientX - d.x;
+    if (!d.on) {
+      if (Math.abs(across) > 12 && Math.abs(across) > Math.abs(along)) sheetDrag = null;
+      else if (along > 12) {
+        d.on = true;
+        d.sheet.style.transition = 'none';
+      }
+      if (!d.on) return;
+    }
+    d.d = Math.max(0, along);
+    d.sheet.style.transform = d.side ? `translateX(${d.d}px)` : `translateY(${d.d}px)`;
+  });
+  const sheetEnd = (e) => {
+    const d = sheetDrag;
+    if (!d || e.pointerId !== d.id) return;
+    sheetDrag = null;
+    if (!d.on) return;
+    const size = d.side ? d.sheet.offsetWidth : d.sheet.offsetHeight;
+    sheetReset(d);
+    if (e.type === 'pointerup' && d.d > Math.min(80, size / 3)) closeMenus();
+  };
+  document.addEventListener('pointerup', sheetEnd, true);
+  document.addEventListener('pointercancel', sheetEnd, true);
 
   // ---- Selected source, rings and depth handles ----
   let selected = 0;
@@ -67,6 +179,7 @@ export function createModAssign(opts) {
   function relayout() {
     layoutRev++;
     dirty = true;
+    tray.place();
   }
 
   // Buttons and selectors that take modulation: the id may change with the page's selection (idOrFn)
@@ -111,6 +224,7 @@ export function createModAssign(opts) {
 
   // Called every frame: does nothing unless the engine's rings, the rows or the selection changed
   function refresh() {
+    tray.tick();
     const buf = engine.getModViewBuffer();
     const states = engine.getKnobStates(selected);
     const now = performance.now();
@@ -158,6 +272,7 @@ export function createModAssign(opts) {
           continue;
         }
         inst.setModulation(ring, ring && ring.sel ? color : 'var(--mod-off)');
+        if (inst.el) inst.el.classList.toggle('is-armed-linked', !!(arming && arming.kind === ARM_SOURCE && ring && ring.sel));
         if (inst.setModHandle) inst.setModHandle(handle);
       }
     });
@@ -229,9 +344,11 @@ export function createModAssign(opts) {
   // The badge sits on the source's top right corner (styles/app.css .s2-mod-source::after); with a mouse it only
   // shows once the source has destinations
   const finePointer = window.matchMedia ? window.matchMedia('(pointer: fine)') : null;
+  const coarsePointer = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
   function onBadge(el, x, y) {
     if (finePointer && finePointer.matches && !el.classList.contains('has-dests')) return false;
     const r = el.getBoundingClientRect();
+    if (coarsePointer && coarsePointer.matches) return x >= r.right - 30 && x <= r.right + 14 && y >= r.top - 18 && y <= r.top + 26;
     return x >= r.right - 20 && x <= r.right + 22 && y >= r.top - 12 && y <= r.top + 14;
   }
 
@@ -303,16 +420,110 @@ export function createModAssign(opts) {
     }
   }
 
-  // Resolves with the row's slot, negative when the engine refused it
-  function assign(src, dest) {
-    return matrixOp('mod_assign', [src, dest], { undo: true }).then((slot) => {
-      if (slot < 0) return slot;
+  function flashSource(src) {
+    for (let i = 0; i < sources.length; i++) {
+      const el = sources[i].el;
+      if (sources[i].src !== src || !el.isConnected) continue;
+      el.classList.add('is-mod-new');
+      setTimeout(() => el.classList.remove('is-mod-new'), 900);
+    }
+  }
+
+  // A link from either end through the engine (`fn` mod_link, mod_macro_drop, or mod_assign where the engine has no
+  // link call): one undo step only when a row was made. Resolves with the row's slot, negative when refused.
+  function link(fn, args, src, dest) {
+    const done = typeof engine.modLink === 'function' ? engine.modLink(fn, args, src, dest) : matrixOp('mod_assign', [src, dest], { undo: true }).then((slot) => ({ code: slot < 0 ? slot : slot + 1, slot, text: '' }));
+    return done.then(({ code, slot, text }) => {
+      if (code < 0) {
+        matrixError(code);
+        return code;
+      }
       select(src);
       dirty = true;
       flash(dest);
-      toast(`${nameOf(src)} → ${modDestName(dest)}`);
+      flashSource(src);
+      const pair = `${nameOf(src)} → ${modDestName(dest)}`;
+      const depth = String(text || '').split('\t')[0];
+      notice(code > 0 ? (depth ? `${pair}  ${depth}` : pair) : `${pair}: already linked`, src, dest);
+      if (arming) renderBar();
       return slot;
     });
+  }
+
+  // Resolves with the row's slot, negative when the engine refused it
+  function assign(src, dest) {
+    return link('mod_link', [src, dest], src, dest);
+  }
+
+  // ---- Notice after a link: the pair, its depth, and Show (goes to the end that is not on screen and pulses both) ----
+  const note = _maEl('div', 's2-toast mod-notice');
+  note.setAttribute('role', 'status');
+  note.setAttribute('aria-live', 'polite');
+  const noteText = _maEl('span', 'mod-notice-text');
+  const noteShow = _maEl('button', 'mod-notice-show', 'Show');
+  noteShow.type = 'button';
+  note.appendChild(noteText);
+  note.appendChild(noteShow);
+  body.appendChild(note);
+  let noteTimer = 0;
+  let notePair = null;
+  function notice(text, src, dest) {
+    clearTimeout(noteTimer);
+    notePair = { src, dest };
+    noteText.textContent = text;
+    note.style.bottom = Math.max(0, window.innerHeight - Math.min(viewBand().bottom, tray.top())) + 12 + 'px';
+    note.classList.add('is-on');
+    noteTimer = setTimeout(() => note.classList.remove('is-on'), 5000);
+  }
+  noteShow.addEventListener('click', () => {
+    note.classList.remove('is-on');
+    if (notePair) showLink(notePair.src, notePair.dest);
+  });
+
+  const shown = (el) => !!el && el.isConnected && el.offsetParent !== null;
+  // The element itself when it is on screen; a folded card around it is unfolded first
+  function reach(el) {
+    if (shown(el)) return el;
+    const card = el && el.isConnected ? el.closest('.is-collapsible.is-collapsed') : null;
+    const head = card && shown(card) ? card.querySelector('.card-head-toggle') : null;
+    if (head) head.click();
+    return shown(el) ? el : null;
+  }
+  function endOf(which, src, dest) {
+    const els = which === 'dest' ? (MOD_KNOBS.get(dest) || []).map((k) => k.el) : sources.filter((x) => x.src === src && !x.el.closest('.mod-tray')).map((x) => x.el);
+    for (let i = 0; i < els.length; i++) if (shown(els[i])) return els[i];
+    for (let i = 0; i < els.length; i++) if (reach(els[i])) return els[i];
+    return null;
+  }
+  // Steps through the page tabs (and the bottom groups) until `find` sees its element; back where it was when not
+  function goTo(find) {
+    if (find()) return true;
+    const vis = (sel) => Array.from(document.querySelectorAll(sel)).filter(shown);
+    const subs = () => vis('.synth-subtab-btn');
+    const start = vis('.nav-group-btn.is-active, .synth-subtab-btn.is-active');
+    const trySubs = () => subs().some((b) => (b.click(), !!find()));
+    if (trySubs()) return true;
+    const groups = vis('.nav-group-btn');
+    for (let i = 0; i < groups.length; i++) {
+      groups[i].click();
+      if (find() || trySubs()) return true;
+    }
+    start.forEach((b) => b.click());
+    return false;
+  }
+  const reduceMotion = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function pulse(el) {
+    el.classList.remove('is-mod-pulse');
+    void el.offsetWidth;
+    el.classList.add('is-mod-pulse');
+    setTimeout(() => el.classList.remove('is-mod-pulse'), 1600);
+  }
+  function showLink(src, dest) {
+    const want = !endOf('src', src, dest) ? 'src' : !endOf('dest', src, dest) ? 'dest' : 'dest';
+    goTo(() => endOf(want, src, dest));
+    const a = endOf(want, src, dest);
+    if (a) a.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduceMotion && reduceMotion.matches ? 'auto' : 'smooth' });
+    [endOf('src', src, dest), endOf('dest', src, dest)].forEach((el) => el && pulse(el));
   }
 
   function dropTargetAt(x, y) {
@@ -345,7 +556,7 @@ export function createModAssign(opts) {
   }
 
   // Visible band between the pinned nav bar and the docked keyboard
-  function viewBand() {
+  function viewBand(withoutTray) {
     let top = 0;
     let bottom = window.innerHeight;
     const navs = document.querySelectorAll('.app-nav, .app-nav .synth-subtabs');
@@ -353,7 +564,7 @@ export function createModAssign(opts) {
       const r = navs[i].getBoundingClientRect();
       if (r.height && r.bottom > top && r.top < bottom / 4 && r.bottom < bottom / 2) top = r.bottom;
     }
-    const docks = document.querySelectorAll('.keyboard-dock, .nav-groups');
+    const docks = document.querySelectorAll(withoutTray ? '.keyboard-dock, .nav-groups' : '.keyboard-dock, .nav-groups, .mod-tray.is-open');
     for (let i = 0; i < docks.length; i++) {
       const cs = getComputedStyle(docks[i]);
       if (cs.display === 'none' || (cs.position !== 'fixed' && cs.position !== 'sticky')) continue;
@@ -378,6 +589,7 @@ export function createModAssign(opts) {
   let srcDrag = null;
   let suppressClickEl = null;
   let badgeTapEl = null;
+  let badgeTapTouch = false;
   let lastTouchDown = 0;
 
   function startSourceDrag(d) {
@@ -457,24 +669,20 @@ export function createModAssign(opts) {
     d.el.classList.remove('is-drag-origin');
     body.classList.remove('mod-drop-ok');
     if (d.picked) setHighlight(d.src, false);
-    if (!drop || !d.picked) return;
-    if (!d.moved) {
-      openSourceMenu(d.src, d.el);
-      return;
-    }
+    if (!drop || !d.picked || !d.moved) return;
     const t = dropTargetAt(d.x, d.y);
     const dest = t ? Number(t.dataset.paramId) : 0;
     if (dest) assign(d.src, dest);
   }
 
-  // ---- Assign mode: arm a source, then tap a control ----
+  // ---- Assign mode: arm one end (a source, or a control), then tap the other; it stays armed across pages ----
   const bar = _maEl('div', 'mod-assign-bar');
   bar.setAttribute('role', 'status');
   bar.setAttribute('aria-live', 'polite');
   bar.hidden = true;
   const barText = _maEl('div', 'mod-assign-text');
   const barList = _maEl('div', 'mod-assign-list');
-  const barCancel = _maEl('button', 'mod-assign-cancel', 'Cancel');
+  const barCancel = _maEl('button', 'mod-assign-cancel', 'Done');
   barCancel.type = 'button';
   bar.appendChild(barText);
   bar.appendChild(barCancel);
@@ -483,45 +691,79 @@ export function createModAssign(opts) {
   let arming = null;
   let armedUntil = 0;
 
+  const ARM_SOURCE = 1;
+  const ARM_CONTROL = 2;
+
   function renderBar() {
-    bar.style.setProperty('--src-color', modSourceColor(arming.src));
+    const src = arming.kind === ARM_SOURCE ? arming.id : 0;
+    bar.style.setProperty('--src-color', src ? modSourceColor(src) : 'var(--mod-key)');
     bar.style.top = viewBand().top + 6 + 'px';
-    barText.textContent = `${nameOf(arming.src)}: tap a highlighted control`;
+    barText.textContent = src ? `${nameOf(src)} → tap a control` : `${modDestName(arming.id)} ← tap a source`;
     barList.textContent = '';
-    barList.hidden = !destLines(arming.src, barList);
+    barList.hidden = !src || !destLines(src, barList);
   }
 
-  function startAssign(src) {
-    if (!(src > 0)) return;
-    cancelAssign();
+  // kind ARM_SOURCE with a source id, or ARM_CONTROL with a destination id
+  function arm(kind, id) {
+    if (!(id > 0)) return;
+    if (arming && arming.kind === ARM_SOURCE) setHighlight(arming.id, false);
     endSourceDrag(false);
+    endLift(false);
     closeMenus();
     hideTip();
-    select(src);
-    arming = { src, down: null };
+    if (kind === ARM_SOURCE) select(id);
+    arming = { kind, id, down: null };
     applySwitchIds();
-    setHighlight(src, true);
+    if (kind === ARM_SOURCE) setHighlight(id, true);
     body.classList.add('mod-assigning');
+    body.classList.toggle('mod-assigning-control', kind === ARM_CONTROL);
     bar.hidden = false;
     renderBar();
+    dirty = true;
+    tray.sync();
   }
+
+  const startAssign = (src) => arm(ARM_SOURCE, src);
+  const startAssignDest = (dest) => arm(ARM_CONTROL, dest);
 
   function cancelAssign() {
     if (!arming) return;
-    setHighlight(arming.src, false);
+    if (arming.kind === ARM_SOURCE) setHighlight(arming.id, false);
     arming = null;
     armedUntil = performance.now() + 400;
-    body.classList.remove('mod-assigning');
+    body.classList.remove('mod-assigning', 'mod-assigning-control');
     bar.hidden = true;
+    dirty = true;
+    tray.sync();
   }
 
   barCancel.addEventListener('click', cancelAssign);
 
-  function armTap(target) {
-    const src = arming.src;
-    const w = target instanceof Element ? target.closest(_MA_DEST) : null;
-    cancelAssign();
-    if (w) assign(src, Number(w.dataset.paramId));
+  // What a tap while armed lands on: a source, or a control carrying a param id
+  function tappedOf(t) {
+    if (!(t instanceof Element) || t.closest('.mod-assign-bar, .mod-tray-tab')) return null;
+    const s = sourceOf(t);
+    if (s) return { kind: ARM_SOURCE, id: srcId(s) };
+    const w = t.closest('[data-param-id]');
+    const id = w ? Number(w.dataset.paramId) : 0;
+    return id > 0 ? { kind: ARM_CONTROL, id } : null;
+  }
+
+  // The engine says whether the tap links, re-arms or does nothing; the armed end stays armed after a link
+  function armTap(tap) {
+    if (!arming || !tap) return;
+    const r = modArmTap(arming.kind, arming.id, tap.kind, tap.id);
+    if (r === 2) {
+      arm(tap.kind, tap.id);
+      return;
+    }
+    if (r !== 1) {
+      if (tap.kind === ARM_CONTROL) matrixError(-4);
+      return;
+    }
+    const src = tap.kind === ARM_SOURCE ? tap.id : arming.id;
+    const dest = tap.kind === ARM_CONTROL ? tap.id : arming.id;
+    link('mod_link', [src, dest], src, dest);
   }
 
   // ---- Depth: the handle at the top left of a modulated knob, or Alt-drag on the knob ----
@@ -678,19 +920,389 @@ export function createModAssign(opts) {
     });
   }
 
+  let lift = null;
+  let liftHush = null;
+
+  // ---- Tray docked above the keyboard (or the bottom tabs when it is hidden): the source dock, and the eight macros
+  // as drop targets while a control is lifted. One element, two roles. ----
+  const tray = (() => {
+    const el = _maEl('div', 'mod-tray');
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', 'Modulation sources');
+    const tab = _maEl('button', 'mod-tray-tab', 'MOD');
+    tab.type = 'button';
+    tab.title = 'Modulation sources: drag one onto a control, or tap one and then the controls';
+    const strip = _maEl('div', 'mod-tray-strip');
+    const drop = _maEl('div', 'mod-tray-drop');
+    drop.setAttribute('role', 'list');
+    drop.setAttribute('aria-label', 'Macros: drop the control on one');
+    el.appendChild(tab);
+    el.appendChild(strip);
+    el.appendChild(drop);
+    body.appendChild(el);
+    let open = cardStore.get('mod-tray', false);
+    let built = false;
+    const chips = [];
+    const cells = [];
+    function build() {
+      if (built) return;
+      built = true;
+      const order = MOD_SOURCE_ORDER.concat(MOD_SOURCE_NAMES.map((_, i) => i).filter((i) => i > 0 && MOD_SOURCE_NAMES[i] && MOD_SOURCE_ORDER.indexOf(i) < 0));
+      for (let f = 1; f < _MA_FAMILY.length; f++) {
+        const list = order.filter((src) => modSourceGroup(src) === f);
+        if (!list.length) continue;
+        strip.appendChild(_maEl('span', 'mod-tray-fam', _MA_FAMILY[f]));
+        for (let i = 0; i < list.length; i++) {
+          const src = list[i];
+          const c = _maEl('button', 'mod-chip', nameOf(src));
+          c.type = 'button';
+          c.dataset.modArm = '1';
+          const act = _maEl('span', 'mod-chip-act');
+          act.setAttribute('aria-hidden', 'true');
+          c.appendChild(act);
+          registerSource(c, src);
+          chips.push({ el: c, src, fam: f, idx: modSourceIndex(src), act, v: -1 });
+          strip.appendChild(c);
+        }
+      }
+      for (let m = 0; m < NUM_MACROS; m++) {
+        const c = _maEl('div', 'mod-tray-macro');
+        c.setAttribute('role', 'listitem');
+        c.dataset.macro = String(m);
+        c.style.setProperty('--src-color', modSourceColor(macroSource(m)));
+        const name = _maEl('span', 'mod-tray-macro-name');
+        const val = _maEl('span', 'mod-tray-macro-val');
+        c.appendChild(name);
+        c.appendChild(val);
+        cells.push({ el: c, m, name, val });
+        drop.appendChild(c);
+      }
+    }
+    const role = () => (lift && lift.picked ? 'drop' : 'dock');
+    function place() {
+      const band = viewBand(true);
+      el.style.bottom = Math.max(0, window.innerHeight - band.bottom) + 'px';
+    }
+    function paintMacros() {
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i];
+        c.name.textContent = nameOf(macroSource(c.m));
+        c.val.textContent = Math.round(engine.getParam(macroParam(c.m)) * 100) + ' %';
+        const own = lift && macroParam(c.m) === lift.id;
+        c.el.classList.toggle('is-invalid', !!own);
+        c.el.setAttribute('aria-disabled', own ? 'true' : 'false');
+      }
+    }
+    function sync() {
+      const r = role();
+      const show = r === 'drop' || open || !!(arming && arming.kind === ARM_CONTROL);
+      if (show) build();
+      el.dataset.role = r;
+      el.classList.toggle('is-open', show);
+      strip.hidden = !show || r === 'drop';
+      drop.hidden = r !== 'drop';
+      tab.hidden = r === 'drop';
+      tab.setAttribute('aria-expanded', show ? 'true' : 'false');
+      tab.classList.toggle('is-active', show);
+      body.classList.toggle('mod-tray-open', show);
+      if (r === 'drop') paintMacros();
+      place();
+    }
+    tab.addEventListener('click', () => {
+      open = !open;
+      cardStore.set('mod-tray', open);
+      sync();
+    });
+    // Activity: envelopes and LFOs from the telemetry, macros from their value
+    function tick() {
+      if (!el.classList.contains('is-open') || role() !== 'dock') return;
+      const t = engine.getTelemetry ? engine.getTelemetry() : null;
+      for (let i = 0; i < chips.length; i++) {
+        const c = chips[i];
+        let v = 0;
+        if (c.fam === 3 && c.idx >= 0) v = engine.getParam(macroParam(c.idx));
+        else if (t && c.idx >= 0 && c.fam === 1) v = c.idx < 3 ? t[TELE.env + c.idx] : t[TELE.env4];
+        else if (t && c.idx >= 0 && c.fam === 2) v = c.idx < 4 ? t[TELE.lfoX + c.idx] : t[TELE.lfoXExt + c.idx - 4];
+        v = Math.min(1, Math.abs(Number(v) || 0));
+        if (Math.abs(v - c.v) < 0.02) continue;
+        c.v = v;
+        c.act.style.transform = `scaleX(${v.toFixed(3)})`;
+      }
+    }
+    function cellAt(x, y) {
+      const hit = elAt(x, y);
+      const c = hit && hit.closest ? hit.closest('.mod-tray-macro') : null;
+      return c ? Number(c.dataset.macro) : -1;
+    }
+    function mark(m) {
+      for (let i = 0; i < cells.length; i++) cells[i].el.classList.toggle('is-over', cells[i].m === m);
+    }
+    const top = () => (el.classList.contains('is-open') ? el.getBoundingClientRect().top : window.innerHeight);
+    window.addEventListener('resize', () => place());
+    // The keyboard dock can be shown or hidden: the tray follows its top edge
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => place()) : null;
+    const watched = new Set();
+    function watch() {
+      if (!ro) return;
+      document.querySelectorAll('.keyboard-dock, .nav-groups').forEach((n) => {
+        if (watched.has(n)) return;
+        watched.add(n);
+        ro.observe(n);
+      });
+    }
+    sync();
+    return {
+      el,
+      sync,
+      tick,
+      cellAt,
+      mark,
+      top,
+      place: () => {
+        watch();
+        place();
+      },
+    };
+  })();
+
+  // ---- Lift a control by its name (finger: hold still; mouse: drag) and drop it on a macro ----
+  // The dial or fader track only ever turns: a finger resting on it before turning cannot lift it.
+
+  function liftHandleOf(t) {
+    if (!(t instanceof Element) || t.closest('.mod-tray, .s2-knob-menu')) return null;
+    const h = t.closest('.knob-widget > .knob-label, .s2-hfader-label, .pg-vfader-val');
+    if (!h || h.classList.contains('s2-mod-source')) return null;
+    const w = h.closest('[data-param-id]');
+    const id = w ? Number(w.dataset.paramId) : 0;
+    return id > 0 && isModDest(id) ? { h, w, id } : null;
+  }
+
+  // Macro under the pointer: a tray cell, or a macro knob on the page; -1 none
+  function macroAt(x, y) {
+    const m = tray.cellAt(x, y);
+    if (m >= 0) return m;
+    const hit = elAt(x, y);
+    const w = hit && hit.closest ? hit.closest('[data-param-id]') : null;
+    const id = w ? Number(w.dataset.paramId) : 0;
+    for (let k = 0; k < NUM_MACROS; k++) if (id && macroParam(k) === id) return k;
+    return -1;
+  }
+
+  function pickLift(d) {
+    d.picked = true;
+    clearTimeout(d.timer);
+    closeMenus();
+    hideTip();
+    liftHush = { h: d.h, until: Infinity };
+    try {
+      d.h.setPointerCapture(d.pid);
+    } catch (_) {}
+    const g = _maEl('div', 's2-drag-ghost mod-lift-ghost', modDestName(d.id));
+    body.appendChild(g);
+    d.ghost = g;
+    d.w.classList.add('is-lifted');
+    body.classList.add('mod-lifting');
+    tray.sync();
+    moveLift(d);
+    d.raf = requestAnimationFrame(liftTick);
+  }
+
+  function moveLift(d) {
+    d.ghost.style.left = d.x + 'px';
+    d.ghost.style.top = d.y + 'px';
+    const m = macroAt(d.x, d.y);
+    const ok = m >= 0 && macroParam(m) !== d.id;
+    d.over = ok ? m : -1;
+    tray.mark(d.over);
+    d.ghost.classList.toggle('is-over', ok);
+    d.ghost.classList.toggle('is-home', !ok && Math.hypot(d.x - d.x0, d.y - d.y0) < 24);
+  }
+
+  function liftTick() {
+    const d = lift;
+    if (!d || !d.picked) return;
+    const band = viewBand();
+    const bottom = Math.min(band.bottom, tray.top());
+    const zone = 56;
+    let v = 0;
+    if (d.y >= band.top && d.y < band.top + zone) v = -Math.ceil((band.top + zone - d.y) / 4);
+    else if (d.y > bottom - zone && d.y < bottom) v = Math.ceil((d.y - bottom + zone) / 4);
+    if (v) {
+      scrollerAt(d.x, (band.top + bottom) / 2).scrollTop += Math.max(-16, Math.min(16, v));
+      moveLift(d);
+    }
+    d.raf = requestAnimationFrame(liftTick);
+  }
+
+  // drop: released (true) or cancelled; only a release over a macro links, anywhere else puts the control back
+  function endLift(drop) {
+    const d = lift;
+    lift = null;
+    if (!d) return;
+    clearTimeout(d.timer);
+    cancelAnimationFrame(d.raf);
+    if (!d.picked) return;
+    try {
+      d.h.releasePointerCapture(d.pid);
+    } catch (_) {}
+    liftHush = { h: d.h, until: performance.now() + 400 };
+    if (d.ghost) d.ghost.remove();
+    d.w.classList.remove('is-lifted');
+    body.classList.remove('mod-lifting');
+    tray.mark(-1);
+    tray.sync();
+    if (!drop || d.over < 0) return;
+    const m = d.over;
+    link('mod_macro_drop', [d.id, m], macroSource(m), d.id);
+  }
+
+  document.addEventListener('pointerdown', (e) => {
+    if (lift) {
+      // a second finger puts the control back (as does a press after a lost release)
+      const second = e.pointerId !== lift.pid;
+      endLift(false);
+      if (second) return;
+    }
+    if (arming || depthDrag || srcDrag) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const hit = liftHandleOf(e.target);
+    if (!hit) return;
+    const d = { ...hit, pid: e.pointerId, type: e.pointerType, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, picked: false, over: -1 };
+    if (e.pointerType !== 'mouse') {
+      d.timer = setTimeout(() => {
+        if (lift === d && !d.picked) pickLift(d);
+      }, _MA_LIFT_MS);
+    }
+    lift = d;
+  });
+
+  document.addEventListener('pointermove', (e) => {
+    const d = lift;
+    if (!d || e.pointerId !== d.pid) return;
+    d.x = e.clientX;
+    d.y = e.clientY;
+    if (!d.picked) {
+      const dist = Math.hypot(d.x - d.x0, d.y - d.y0);
+      if (d.type === 'mouse') {
+        if (dist > 6) pickLift(d);
+      } else if (dist > _MA_LIFT_SLOP) endLift(false);
+      return;
+    }
+    e.preventDefault();
+    moveLift(d);
+  });
+
+  // ---- Pickers: a grouped source list in the control's sheet, a grouped destination list in the source's ----
+  function popHeadOf(menu, text, back) {
+    const head = _maEl('div', 's2-pop-head');
+    if (back) {
+      const b = _maEl('button', 's2-pop-back', '‹');
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Back');
+      b.addEventListener('click', back);
+      head.appendChild(b);
+    }
+    head.appendChild(_maEl('span', 's2-knob-menu-title s2-pop-title', text));
+    const x = _maEl('button', 's2-pop-close', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Close');
+    x.addEventListener('click', () => closeMenus());
+    head.appendChild(x);
+    menu.appendChild(head);
+  }
+
+  function pickRow(menu, label, color, on, depth, fn, sub) {
+    const b = _maEl('button', 's2-pop-item mod-pick' + (on ? ' is-checked' : '') + (sub ? ' has-sub' : color ? ' has-dot' : ''));
+    b.type = 'button';
+    b.appendChild(_maEl('span', 'mod-pick-name', label));
+    if (depth) b.appendChild(_maEl('span', 'mod-pick-depth', depth));
+    if (color) b.style.setProperty('--chip-color', color);
+    if (!sub) b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.addEventListener('click', fn);
+    menu.appendChild(b);
+    return b;
+  }
+
+  function destRows(dest) {
+    const stride = modRowStride();
+    const b = engine.matrixRead('mod_dest_rows', [dest], stride);
+    const out = new Map();
+    for (let i = 0; i + stride <= b.length; i += stride) out.set(b[i + 1], { slot: b[i], amount: b[i + 3] });
+    return out;
+  }
+
+  // Every source by family, the linked ones ticked with their depth; a pick links (one undo step) and hands the
+  // row's slot to `onPicked`, where the sheet shows its depth slider
+  function fillSourcePicker(menu, dest, onPicked) {
+    const linked = destRows(dest);
+    const order = MOD_SOURCE_ORDER.concat(MOD_SOURCE_NAMES.map((_, i) => i).filter((i) => i > 0 && MOD_SOURCE_NAMES[i] && MOD_SOURCE_ORDER.indexOf(i) < 0));
+    for (let f = 1; f < _MA_FAMILY.length; f++) {
+      const list = order.filter((src) => modSourceGroup(src) === f);
+      if (!list.length) continue;
+      menu.appendChild(_maEl('div', 's2-pop-sub mod-pick-group', _MA_FAMILY[f]));
+      list.forEach((src) => {
+        const r = linked.get(src);
+        pickRow(menu, nameOf(src), modSourceColor(src), !!r, r ? _maPct(r.amount) : '', () => {
+          if (r) {
+            onPicked(r.slot);
+            return;
+          }
+          link('mod_link', [src, dest], src, dest).then((slot) => {
+            if (slot >= 0) onPicked(slot);
+          });
+        });
+      });
+    }
+  }
+
+  // Destinations of a source by module (the engine's destination groups); a pick links and stays in the list
+  function openDestPicker(src, anchor) {
+    if (typeof showPopover !== 'function') return;
+    let group = -1;
+    showPopover(anchor, (menu, rerender) => {
+      const linked = new Map(rowsOf(src).map((r) => [r.dest, r]));
+      if (group < 0) {
+        popHeadOf(menu, `${nameOf(src)}: destinations`, null);
+        MOD_DEST_GROUPS.forEach(([label, ids], g) => {
+          const n = ids.filter((id) => linked.has(id)).length;
+          pickRow(menu, label, '', false, n ? String(n) : '', () => {
+            group = g;
+            menu.scrollTop = 0;
+            rerender();
+          }, true);
+        });
+        return;
+      }
+      const [label, ids] = MOD_DEST_GROUPS[group];
+      popHeadOf(menu, `${nameOf(src)} → ${label}`, () => {
+        group = -1;
+        menu.scrollTop = 0;
+        rerender();
+      });
+      ids.forEach((id) => {
+        const r = linked.get(id);
+        pickRow(menu, modDestName(id), modSourceColor(src), !!r, r ? _maPct(r.amount) : '', () => {
+          if (!r) link('mod_link', [src, id], src, id).then(() => rerender());
+        });
+      });
+    });
+  }
+
   // ---- One set of listeners for every source, control and handle ----
-  const passes = (t) => t instanceof Element && !!t.closest(_MA_PASS);
 
   document.addEventListener(
     'pointerdown',
     (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
+      // While armed, a tap on a control or a source is the other end (the control's value never changes); every
+      // other tap (page tabs, pagers, folding, scrolling, the bar) works as usual
       if (arming) {
-        if (passes(t)) return;
+        const tap = tappedOf(t);
+        if (!tap) return;
         e.preventDefault();
         e.stopPropagation();
-        arming.down = { id: e.pointerId, x: e.clientX, y: e.clientY, target: t };
+        arming.down = { id: e.pointerId, x: e.clientX, y: e.clientY, tap };
         return;
       }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -717,7 +1329,6 @@ export function createModAssign(opts) {
     if (!el) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const src = srcId(el);
-    if (arming && arming.src !== src) cancelAssign();
     hideTip();
     if (srcDrag) endSourceDrag(false);
     suppressClickEl = null;
@@ -725,6 +1336,7 @@ export function createModAssign(opts) {
     if (e.pointerType === 'touch') lastTouchDown = performance.now();
     if (onBadge(el, e.clientX, e.clientY)) {
       badgeTapEl = el;
+      badgeTapTouch = e.pointerType === 'touch';
       return;
     }
     pressSelect(el);
@@ -772,9 +1384,10 @@ export function createModAssign(opts) {
         const down = arming.down;
         arming.down = null;
         e.stopPropagation();
-        if (Math.hypot(e.clientX - down.x, e.clientY - down.y) < 12) armTap(down.target);
+        if (Math.hypot(e.clientX - down.x, e.clientY - down.y) < 12) armTap(down.tap);
         return;
       }
+      if (lift && e.pointerId === lift.pid) endLift(true);
       if (depthDrag && e.pointerId === depthDrag.pid) endDepth();
       if (srcDrag && e.pointerId === srcDrag.id) endSourceDrag(true);
     },
@@ -787,15 +1400,16 @@ export function createModAssign(opts) {
       if (arming && arming.down && arming.down.id === e.pointerId) arming.down = null;
       if (depthDrag && e.pointerId === depthDrag.pid) endDepth();
       if (srcDrag && e.pointerId === srcDrag.id) endSourceDrag(false);
+      if (lift && e.pointerId === lift.pid) endLift(false);
     },
     true,
   );
 
-  // Once a source is picked up, or a depth handle held, the finger drags it instead of scrolling the page
+  // Once a source or a control is picked up, or a depth handle held, the finger drags it instead of scrolling the page
   document.addEventListener(
     'touchmove',
     (e) => {
-      if (((srcDrag && srcDrag.picked) || depthDrag) && e.cancelable) e.preventDefault();
+      if (((srcDrag && srcDrag.picked) || (lift && lift.picked) || depthDrag) && e.cancelable) e.preventDefault();
     },
     { passive: false },
   );
@@ -805,13 +1419,26 @@ export function createModAssign(opts) {
     (e) => {
       const t = e.target;
       if (!(t instanceof Element)) return;
-      if ((arming || performance.now() < armedUntil) && !passes(t)) {
+      if ((arming || performance.now() < armedUntil) && tappedOf(t)) {
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
+      if (liftHush && liftHush.h.contains(t) && performance.now() < liftHush.until) {
+        liftHush = null;
         e.stopPropagation();
         e.preventDefault();
         return;
       }
       if (t.closest('.knob-mod-handle')) {
         e.stopPropagation();
+        return;
+      }
+      const ctl = menuControlOf(t);
+      if (ctl) {
+        e.stopPropagation();
+        e.preventDefault();
+        openControlMenu(ctl);
         return;
       }
       const el = sourceOf(t);
@@ -822,11 +1449,19 @@ export function createModAssign(opts) {
         e.preventDefault();
         return;
       }
+      if (el.dataset.modArm === '1' && badgeTapEl !== el) {
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        startAssign(srcId(el));
+        return;
+      }
       if (badgeTapEl === el) {
         badgeTapEl = null;
         e.stopImmediatePropagation();
         e.preventDefault();
-        startAssign(srcId(el));
+        // A finger gets the source's menu (its first action is "Assign to a control"); a mouse arms at once
+        if (badgeTapTouch) openSourceMenu(srcId(el), el);
+        else startAssign(srcId(el));
         return;
       }
       pressSelect(el);
@@ -869,6 +1504,7 @@ export function createModAssign(opts) {
     if (e.key === 'Escape') {
       if (arming) cancelAssign();
       if (srcDrag) endSourceDrag(false);
+      if (lift) endLift(false);
       hideTip();
       return;
     }
@@ -888,12 +1524,21 @@ export function createModAssign(opts) {
       else openKnobMenu(id, handle);
       return;
     }
-    if (arming && activate) {
-      const w = t.closest(_MA_DEST);
-      if (w) {
+    if (activate && !arming) {
+      const ctl = menuControlOf(t);
+      if (ctl && t.classList.contains('knob-label')) {
         e.preventDefault();
         e.stopPropagation();
-        armTap(w);
+        openControlMenu(ctl);
+        return;
+      }
+    }
+    if (arming && activate) {
+      const tap = tappedOf(t);
+      if (tap) {
+        e.preventDefault();
+        e.stopPropagation();
+        armTap(tap);
       }
       return;
     }
@@ -920,6 +1565,9 @@ export function createModAssign(opts) {
     selected: () => selected,
     assign,
     startAssign,
+    startAssignDest,
+    fillSourcePicker,
+    openDestPicker,
     cancelAssign,
     resetDepth,
     togglePolarity,

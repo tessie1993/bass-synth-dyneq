@@ -8,12 +8,16 @@
 
 mod assets;
 mod clips;
+mod conv;
+mod device_store;
 mod env;
 mod formats;
 mod ids;
 mod keys;
+mod lanes;
 mod lfo;
 mod library;
+mod multisample;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
 use bass_synth_dsp::wavetable;
@@ -28,10 +32,12 @@ mod rules;
 mod tables;
 mod ui_law;
 mod ui_tables;
+mod wt_sized;
 
 mod midi;
 mod patch_file;
 mod roll;
+mod seq_rack;
 mod seq_text;
 
 mod history;
@@ -80,7 +86,9 @@ pub struct WasmHost {
 
 #[no_mangle]
 pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
-    let engine = BassSynthEngine::new(sample_rate);
+    let mut engine = BassSynthEngine::new(sample_rate);
+    // The page prepares CONVOLVE impulses on its own thread (conv.rs), never the audio callback.
+    engine.conv.inline = false;
     let mut telemetry = vec![0.0; TELEMETRY_LEN];
     engine.write_telemetry(&mut telemetry);
     let host = Box::new(WasmHost {
@@ -254,7 +262,7 @@ pub unsafe extern "C" fn engine_load_noise_sample(ptr: *mut WasmHost, frames: us
         .min(host.pcm_in.len() / chans);
     let (left, rest) = host.pcm_in.split_at(n);
     let right = if chans == 2 { &rest[..n] } else { &[][..] };
-    host.engine.load_noise_sample(left, right, rate);
+    host.engine.load_noise_asset(left, right, rate);
 }
 
 /// Tuning-file offsets (semitones, MIDI notes 0..127) from the ext PCM buffer; `len` below 128 clears.
@@ -262,7 +270,8 @@ pub unsafe extern "C" fn engine_load_noise_sample(ptr: *mut WasmHost, frames: us
 pub unsafe extern "C" fn engine_set_tuning(ptr: *mut WasmHost, len: usize) {
     let host = &mut *ptr;
     let n = len.min(bass_synth_dsp::tuning::TUNING_NOTES);
-    host.engine.set_tuning(&host.ext_pcm[..n]);
+    let h = &mut *host;
+    h.engine.set_tuning_named(&h.ext_pcm[..n], None);
 }
 
 /// Periods of C2 (MIDI 36) in `len` samples at `rate` Hz.
@@ -280,8 +289,8 @@ pub extern "C" fn engine_user_pcm_max() -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_wavetable_slot(ptr: *mut WasmHost, slot: u32) {
     let host = &mut *ptr;
-    host.engine
-        .load_user_wavetable_slot(slot as usize, &host.ext_pcm[..16 * 1024]);
+    let h = &mut *host;
+    h.engine.load_wavetable_asset(slot as usize, &h.ext_pcm[..16 * 1024]);
 }
 
 /// Build the content wavetable of OSC A/B/C (`osc` 0..2) from 16 x 1024 samples in the ext PCM buffer.
@@ -293,8 +302,8 @@ pub unsafe extern "C" fn engine_load_content_wavetable(ptr: *mut WasmHost, osc: 
 /// Build the user wavetable bank from 16 x 1024 samples in the ext PCM buffer.
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_wavetable(ptr: *mut WasmHost) {
-    let host = &mut *ptr;
-    host.engine.load_user_wavetable(&host.ext_pcm[..16 * 1024]);
+    let h = &mut *ptr;
+    h.engine.load_wavetable_asset(0, &h.ext_pcm[..16 * 1024]);
 }
 
 // Imported audio goes in at its own length and rate through the source PCM buffer
@@ -587,14 +596,19 @@ pub unsafe extern "C" fn engine_preset_info(ptr: *mut WasmHost, index: u32) -> u
 pub unsafe extern "C" fn engine_export_patch(ptr: *mut WasmHost) -> usize {
     let host = &mut *ptr;
     let text = host.engine.export_patch();
-    write_text(host, &text)
+    // a patch with embedded assets can be longer than the shared buffer: it grows to fit
+    if text.len() > host.text.len() {
+        host.text.resize(text.len(), 0);
+    }
+    host.text[..text.len()].copy_from_slice(text.as_bytes());
+    text.len()
 }
 
 /// Reads `len` bytes of patch text from the text buffer. Returns 1 on success.
 #[no_mangle]
 pub unsafe extern "C" fn engine_import_patch(ptr: *mut WasmHost, len: usize) -> u32 {
     let host = &mut *ptr;
-    let n = len.min(TEXT_BUF_LEN);
+    let n = len.min(host.text.len());
     let ok = match core::str::from_utf8(&host.text[..n]) {
         Ok(text) => {
             let text = text.to_owned();

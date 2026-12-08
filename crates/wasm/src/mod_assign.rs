@@ -4,6 +4,7 @@
 
 use crate::{write_text, WasmHost};
 use bass_synth_dsp::matrix::{self, MatrixError, KNOB_ROUTE_STRIDE};
+use bass_synth_dsp::mod_link::{self, ArmTap, Armed, Tapped};
 use bass_synth_dsp::modulation::{ModSource, SourceKind, NUM_MOD_SLOTS, NUM_MOD_SOURCES};
 use bass_synth_dsp::param_meta;
 use bass_synth_dsp::ui_law::{self, Readout};
@@ -172,6 +173,64 @@ pub unsafe extern "C" fn mod_depth_reset(ptr: *mut WasmHost, source: u32, dest: 
     }
 }
 
+/// Source of macro `m` (0-based), 0 when there is no such macro.
+#[no_mangle]
+pub extern "C" fn mod_macro_source(m: u32) -> u32 {
+    mod_link::macro_source(m as usize).map_or(0, |s| s as u32)
+}
+
+/// Index of a source within its family: the envelope, LFO or macro number from 0; -1 for any other source.
+#[no_mangle]
+pub extern "C" fn mod_source_index(source: u32) -> i32 {
+    match src(source).kind() {
+        SourceKind::Env(i) | SourceKind::Lfo(i) | SourceKind::Macro(i) => i as i32,
+        _ => -1,
+    }
+}
+
+fn link_code(r: Result<mod_link::Link, MatrixError>) -> i32 {
+    r.map_or_else(MatrixError::code, |l| l.code())
+}
+
+/// Links `source` to `dest` as a drop does: the new row's slot + 1, 0 when the pair already had a row (kept as it
+/// is), or a negative `MatrixError` code. The page keeps an undo step only for a result above 0.
+#[no_mangle]
+pub unsafe extern "C" fn mod_link(ptr: *mut WasmHost, source: u32, dest: u32) -> i32 {
+    let host = &mut *ptr;
+    link_code(host.engine.mod_link(src(source), dest))
+}
+
+/// Control `dest` dropped on macro `m`: coded like `mod_link`; the source is `mod_macro_source(m)`.
+#[no_mangle]
+pub unsafe extern "C" fn mod_macro_drop(ptr: *mut WasmHost, dest: u32, m: u32) -> i32 {
+    let host = &mut *ptr;
+    link_code(host.engine.mod_macro_drop(m as usize, dest).map(|(_, l)| l))
+}
+
+fn armed_end(kind: u32, id: u32) -> Option<Armed> {
+    match kind {
+        1 => Some(Armed::Source(src(id))),
+        2 => Some(Armed::Control(id)),
+        _ => None,
+    }
+}
+
+/// A tap while one end of a link is armed (`armed_kind` 0 none, 1 source, 2 control; `tap_kind` 1 source,
+/// 2 control): 0 ignore it, 1 link the two ends, 2 the tapped end becomes the armed one.
+#[no_mangle]
+pub extern "C" fn mod_arm_tap(armed_kind: u32, armed_id: u32, tap_kind: u32, tap_id: u32) -> u32 {
+    let tap = match tap_kind {
+        1 => Tapped::Source(src(tap_id)),
+        2 => Tapped::Control(tap_id),
+        _ => return 0,
+    };
+    match mod_link::arm_tap(armed_end(armed_kind, armed_id), tap) {
+        ArmTap::Ignore => 0,
+        ArmTap::Link(..) => 1,
+        ArmTap::Rearm => 2,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +379,40 @@ mod tests {
             assert!((0.0..matrix::DEFAULT_DEPTH).contains(&depth), "{depth}");
             engine_destroy(e);
         }
+    }
+
+    #[test]
+    fn a_control_dropped_on_a_macro_reports_a_new_row_then_a_kept_one() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let dest = (18..4096).find(|&id| matrix::dest_kind(id) == 1).unwrap();
+            mod_dest_remove(e, dest);
+            let made = mod_macro_drop(e, dest, 1);
+            assert!(made > 0, "{made}");
+            assert_eq!(mod_macro_drop(e, dest, 1), 0);
+            let st = state(e, mod_macro_source(1), dest).unwrap();
+            assert_eq!(st[1], (made - 1) as f32);
+            assert_eq!(mod_macro_drop(e, dest, 99), MatrixError::BadSource.code());
+            assert!(mod_link(e, LFO1, dest) > 0);
+            assert_eq!(mod_link(e, LFO1, dest), 0);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn taps_while_armed_link_or_rearm() {
+        let dest = (18..4096).find(|&id| matrix::dest_kind(id) == 1).unwrap();
+        assert_eq!(mod_macro_source(0), MACRO1);
+        assert_eq!(mod_source_index(MACRO1), 0);
+        assert_eq!(mod_source_index(ModSource::Lfo5 as u32), 4);
+        assert_eq!(mod_source_index(ModSource::Env4 as u32), 3);
+        assert_eq!(mod_source_index(ModSource::Velocity as u32), -1);
+        assert_eq!(mod_macro_source(8), 0);
+        assert_eq!(mod_arm_tap(1, LFO1, 2, dest), 1);
+        assert_eq!(mod_arm_tap(1, LFO1, 1, ENV2), 2);
+        assert_eq!(mod_arm_tap(2, dest, 1, ENV2), 1);
+        assert_eq!(mod_arm_tap(0, 0, 2, dest), 0);
+        assert_eq!(mod_arm_tap(1, LFO1, 3, dest), 0);
     }
 
     #[test]

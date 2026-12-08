@@ -33,6 +33,7 @@ pub const FX_MODULE_NAMES: [&str; FX_MODULES] = [
     "Freq Shifter",
     "Filter",
     "Utility",
+    "Convolve",
 ];
 
 pub const MIX_CHANNEL_NAMES: [&str; 7] = ["SUB", "OSC A", "OSC B", "OSC C", "NOISE", "FILTER 1", "FILTER 2"];
@@ -158,10 +159,12 @@ const FX_EXT_INFO: [(&str, &str, bool); 45] = [
 const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (48, "FX Slot 12", "", false, Enum),
     (49, "FX Slot 13", "", false, Enum),
+    (50, "FX Slot 14", "", false, Enum),
     (53, "Filter On", "", false, Bool),
     (54, "Utility On", "", false, Bool),
     (55, "Filter Split", "", false, Enum),
     (56, "Utility Split", "", false, Enum),
+    (57, "Convolve Split", "", false, Enum),
     (58, "FX Bus 1 Send", "%", false, Float),
     (59, "FX Bus 1 Level", "dB", false, Float),
     (60, "FX Bus 2 Send", "%", false, Float),
@@ -244,6 +247,19 @@ const FX2_INFO: &[(usize, &str, &str, bool, Kind)] = &[
     (171, "Multiband Threshold", "dB", false, Float),
     (172, "Multiband Down Ratio", "", false, Float),
     (173, "Multiband Up Ratio", "", false, Float),
+    (176, "Convolve On", "", false, Bool),
+    (177, "Convolve Impulse", "", false, Int),
+    (178, "Convolve Size", "%", true, Float),
+    (179, "Convolve Tone", "", false, Float),
+    (180, "Convolve Min Phase", "", false, Bool),
+    (181, "Convolve Pre-Delay", "ms", false, Float),
+    (182, "Convolve Pre-Delay Sync", "", false, Bool),
+    (183, "Convolve Pre-Delay Division", "", false, Enum),
+    (184, "Convolve Attack", "%", false, Float),
+    (185, "Convolve Decay", "%", false, Float),
+    (186, "Convolve Damp", "%", false, Float),
+    (187, "Convolve IR Gain", "dB", false, Float),
+    (188, "Convolve Mix", "%", false, Float),
 ];
 
 /// Sidechain fields per module: (name, step, unit, log, kind); ranges come from `SC_DEFS`.
@@ -363,6 +379,7 @@ fn global(t: &mut Table) {
     t.toggle(1852, "Disable Smoothing");
     for (o, l) in ABC.iter().enumerate() {
         t.choice(1810 + o as u32, format!("OSC {l} Unison Stack"), 8.0);
+        t.toggle(1813 + o as u32, format!("OSC {l} WT Pos Smooth"));
     }
     for s in 0..MOD_SLOTS {
         t.pct(matrix_output_param(s), format!("Matrix {} Output", s + 1), 0.01);
@@ -454,6 +471,31 @@ fn osc_extras(t: &mut Table) {
             -64.0,
             64.0,
             0.01,
+            "st",
+            false,
+            Float,
+        );
+    }
+    use crate::multisample::{MAX_STAGE_MS, PARAM_BASE, PARAM_STRIDE, TIMBRE_RANGE};
+    for (o, l) in ABC.iter().enumerate() {
+        let b = PARAM_BASE + o as u32 * PARAM_STRIDE;
+        let p = format!("OSC {l} Multisample");
+        t.toggle(b, format!("{p} Env Override"));
+        t.toggle(b + 2, format!("{p} Delay Sync"));
+        t.choice(b + 3, format!("{p} Delay Division"), crate::fx::sync::SYNC_LAST);
+        for (k, n) in [(1, "Delay"), (4, "Attack"), (5, "Hold"), (6, "Decay"), (8, "Release")] {
+            t.def(b + k, format!("{p} {n}"), 0.0, MAX_STAGE_MS, 0.1, "ms", false, Float);
+            t.taper(b + k, Taper::Time5);
+        }
+        t.pct(b + 7, format!("{p} Sustain"), 0.005);
+        t.pct(b + 9, format!("{p} Vel Track"), 0.005);
+        t.pct(b + 10, format!("{p} Rand"), 0.005);
+        t.def(
+            b + 11,
+            format!("{p} Timbre"),
+            -TIMBRE_RANGE,
+            TIMBRE_RANGE,
+            0.1,
             "st",
             false,
             Float,
@@ -693,7 +735,7 @@ fn fx(t: &mut Table) {
     t.pct(286, "Delay Mix", 0.005);
     t.def(287, "Mono Below", 20.0, 300.0, 1.0, "Hz", true, Float);
     for i in 0..11u32 {
-        t.choice(1400 + i, format!("FX Slot {}", i + 1), 12.0);
+        t.choice(1400 + i, format!("FX Slot {}", i + 1), (FX_MODULES - 1) as f32);
         t.choice(1420 + i, format!("{} Split", FX_MODULE_NAMES[i as usize]), 4.0);
     }
     t.def(1431, "FX Split Freq", 40.0, 2000.0, 1.0, "Hz", true, Float);
@@ -807,6 +849,10 @@ fn arp_clip(t: &mut Table) {
     t.int(1511, "Pitch Bend Down Range", 0.0, 24.0, "st");
     t.def(1512, "Pitch Wheel", -1.0, 1.0, 0.001, "", false, Float);
     t.toggle(1513, "Keyboard Hold");
+    t.int(1514, "Clip Slot", 0.0, 11.0, "");
+    t.choice(1515, "Clip Trigger Mode", 1.0);
+    t.choice(1516, "Clip Trigger Octave", crate::seq_rack::TRIG_OCT_MAX as f32);
+    t.choice(1517, "Arp Trigger Octave", crate::seq_rack::TRIG_OCT_MAX as f32);
     t.choice(1900, "Arp Shape", (crate::arp::SHAPE_COUNT - 1) as f32);
     t.toggle(1901, "Arp Rate Hz Mode");
     t.choice(1902, "Arp Rate", 6.0);
@@ -875,6 +921,21 @@ fn arp_clip(t: &mut Table) {
     for n in 0..crate::arp::PAT_STEPS as u32 {
         let (lo, hi) = (-crate::arp::PAT_AUTO_MAX, crate::arp::PAT_AUTO_MAX);
         t.int(5200 + n, format!("Arp Pattern Lane {}", n + 1), lo, hi, "");
+    }
+    for n in 0..crate::clip::LANE_POINTS as u32 {
+        let max = crate::clip::LANE_POINT_MAX;
+        t.int(5400 + n, format!("Clip Macro Point {}", n + 1), 0.0, max, "");
+    }
+    for k in 0..crate::arp::ARP_LANES as u32 {
+        t.choice(
+            5026 + k,
+            format!("Arp Automation Lane {} Target", k + 1),
+            (crate::arp::LANE_TARGETS - 1) as f32,
+        );
+    }
+    for n in 0..crate::arp::PAT_STEPS as u32 {
+        let max = crate::arp::PAT_LANES_MAX;
+        t.int(5300 + n, format!("Arp Automation Step {}", n + 1), 0.0, max, "");
     }
     t.toggle(3500, "Arp Lane On");
     t.int(3501, "Arp Lane Length", 1.0, 32.0, "");

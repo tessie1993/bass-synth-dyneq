@@ -3,6 +3,7 @@
 
 import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
 import { LFO_OP } from './audio-engine.js';
+import { hscrollStrip, setCardSummary } from './ui-shell.js';
 import { ASSET_TARGET, importAndReport, pickFiles } from './asset-import.js';
 
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
@@ -127,12 +128,25 @@ export function mountLfoPanel(kit) {
   // --- tabs: LFO 7-10 appear once one of them (or LFO 6) is assigned; badges count matrix rows ---
   const head = document.createElement('div');
   head.className = 's2-panel-head s2-lfo-tabs';
+  const foldTitle = document.createElement('span');
+  foldTitle.className = 's2-panel-title s2-fold-title';
+  foldTitle.textContent = 'LFO';
+  head.appendChild(foldTitle);
+  const tabStrip = document.createElement('div');
+  tabStrip.className = 'lfo2-tabstrip';
+  tabStrip.setAttribute('role', 'tablist');
+  tabStrip.setAttribute('aria-label', 'LFOs');
+  head.appendChild(tabStrip);
+  hscrollStrip(tabStrip);
   const tabs = [];
   const panes = [];
   let copyFrom = -1;
   function selectLfo(l) {
     S.lfo = l;
-    tabs.forEach((tb, idx) => tb.classList.toggle('is-active', idx === l));
+    tabs.forEach((tb, idx) => {
+      tb.classList.toggle('is-active', idx === l);
+      tb.setAttribute('aria-selected', idx === l ? 'true' : 'false');
+    });
     panes.forEach((p, idx) => p.classList.toggle('is-active', idx === l));
     requestDraw();
   }
@@ -152,7 +166,9 @@ export function mountLfoPanel(kit) {
       copyFrom = -1;
     });
     bindLongPress(b, lfoSourceId(l));
-    head.appendChild(b);
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', l === 0 ? 'true' : 'false');
+    tabStrip.appendChild(b);
     tabs.push(b);
   }
   const scale = mountParamKnob(head, 3710, { label: 'LFO SCALE', ...KNOB, size: 26 });
@@ -696,6 +712,7 @@ export function mountLfoPanel(kit) {
     if (browse.cat !== 'All' && !folders.includes(browse.cat)) browse.cat = 'All';
     const chips = document.createElement('div');
     chips.className = 'lfo2-cats';
+    chips.setAttribute('aria-label', 'Shape categories');
     const chipBtns = ['All'].concat(folders).map((f) => {
       const c = document.createElement('button');
       c.type = 'button';
@@ -710,6 +727,7 @@ export function mountLfoPanel(kit) {
       return c;
     });
     box.appendChild(chips);
+    hscrollStrip(chips);
     const body = document.createElement('div');
     body.className = 'lfo2-browse-list';
     box.appendChild(body);
@@ -1073,7 +1091,7 @@ export function mountLfoPanel(kit) {
       return b;
     });
     modeRow.appendChild(trigBox);
-    modeRow.appendChild(makeToggle(lfoAuxParam(l, 1), 'MONO', 'is-cyan'));
+    modeRow.appendChild(makeToggle(lfoAuxParam(l, 1), 'MONO', 'is-cyan lfo2-mono'));
     const shView = document.createElement('select');
     shView.className = 's2-select lfo2-sh-view';
     shView.setAttribute('aria-label', 'S&H view');
@@ -1092,6 +1110,7 @@ export function mountLfoPanel(kit) {
     rateRow.className = 'lfo2-rate-row';
     const host = makeToggle(lfoAuxParam(l, 4), 'HOST', 'is-cyan');
     host.title = 'Anchor the LFO phase to the song position';
+    host.classList.add('lfo2-host');
     rateRow.appendChild(host);
 
     const unit = document.createElement('div');
@@ -1159,6 +1178,7 @@ export function mountLfoPanel(kit) {
     });
     const swing = makeToggle(lfoAuxParam(l, 5), 'SWING', 'is-cyan');
     swing.title = 'Synced rate follows the global swing';
+    swing.classList.add('lfo2-swing');
     rateRow.appendChild(swing);
 
     // With BPM on, RISE and DELAY are note values
@@ -1170,11 +1190,13 @@ export function mountLfoPanel(kit) {
     ]);
     const timeSync = makeToggle(3722 + 4 * l, 'SYNC', 'is-cyan');
     timeSync.title = 'DELAY and RISE as note values';
+    timeSync.classList.add('lfo2-tsync');
     rateRow.appendChild(timeSync);
     mountParamKnob(rateRow, lfoParam(l, 6), { label: 'SMOOTH', ...KNOB });
     const phaseKnob = mountParamKnob(rateRow, lfoParam(l, 7), { label: 'PHASE', ...KNOB });
     const phaseSnap = makeToggle(lfoAuxParam(l, 6), 'SNAP', 'is-cyan');
     phaseSnap.title = 'Snap PHASE to the vertical grid lines';
+    phaseSnap.classList.add('lfo2-psnap');
     rateRow.appendChild(phaseSnap);
 
     const moreBtn = document.createElement('button');
@@ -1299,6 +1321,21 @@ export function mountLfoPanel(kit) {
     }
     if (card.offsetParent !== null) drawAll();
   }
+
+  // Folded header: the shown LFO, its shape or type, trigger mode and the rate readout the knob shows
+  setCardSummary(card, () => {
+    const l = S.lfo;
+    const type = lfoType(l);
+    let shape = (LFOED_TYPES.find(([v]) => v === type) || [0, ''])[1];
+    if (type === 0) {
+      const list = allShapes();
+      const idx = currentShapeIndex(list);
+      shape = idx >= 0 ? list[idx].name : 'Custom';
+    }
+    const trig = ['FREE', 'RETRIG', 'ENVELOPE'][Math.round(engine.getParam(lfoParam(l, 2)))] || '';
+    const rate = panes[l] && panes[l].querySelector('.lfo2-rate .knob-widget:not([hidden]) .knob-value');
+    return [`LFO ${l + 1}`, shape, trig, rate ? rate.textContent.trim() : ''].filter(Boolean).join(' · ');
+  });
 
   syncShared();
   return { el: card, draw };

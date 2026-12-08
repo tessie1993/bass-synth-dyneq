@@ -9,6 +9,7 @@ mod inflate;
 pub(crate) mod json;
 mod map;
 mod report;
+pub mod survey;
 mod value;
 pub mod zip;
 
@@ -331,6 +332,20 @@ fn header_type(b: &[u8]) -> Option<String> {
     read_container(b, &PRESET_LIMITS)
         .ok()
         .and_then(|c| type_name(&c.file_type))
+}
+
+/// File type named in a newer container's header, when the file is one and names it.
+pub fn container_type(b: &[u8]) -> Option<String> {
+    if b.starts_with(MAGIC) {
+        header_type(b)
+    } else {
+        None
+    }
+}
+
+/// True for the file types the preset importer maps (presets and LFO shapes).
+pub fn is_mapped_type(t: &str) -> bool {
+    t == PRESET_TYPE || t == SHAPE_TYPE
 }
 
 /// Chooses what a file holds from its first bytes, then its header, then its extension.

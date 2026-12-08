@@ -140,6 +140,15 @@ pub const SEQ_STEP_MODE: [&str; 4] = [
 pub const SEQ_WRAP: [&str; 4] = [
     "Normal", "Clamp", "Fold", "Mute",
 ];
+pub const SEQ_TRIGGER_MODE: [&str; 2] = ["Mono", "Poly"];
+/// MIDI Input Trigger Octave: Off, then the octave by its lowest note.
+pub const SEQ_TRIG_OCTAVE: [&str; 12] = [
+    "Off", "C-1", "C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9",
+];
+pub const SEQ_ARP_LANE_TARGET: [&str; 12] = [
+    "Off", "Gate", "Chance", "Pitch", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Macro 5", "Macro 6", "Macro 7",
+    "Macro 8",
+];
 /// The divisions of every synced FX time and rate (`fx::sync::SYNC_BEATS`).
 pub const FX_SYNC_DIV: [&str; 20] = [
     "1/64", "1/32T", "1/32", "1/32D", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T",
@@ -167,6 +176,15 @@ const fn range_shapes() -> [&'static str; ARP_RANGE_SHAPES] {
 pub fn note_name(midi: u8) -> String {
     format!("{}{}", NOTE_CLASS[midi as usize % 12], midi as i32 / 12 - 1)
 }
+
+/// Morphs of a wavetable kept at its own frame count, in `wavetable::WT_MORPH_*` order.
+pub const WT_MORPH: [&str; crate::wavetable::WT_MORPHS as usize] = [
+    "No morph frames",
+    "Crossfade",
+    "Spectral",
+    "Spectral, fundamental phase zeroed",
+    "Spectral, all phases zeroed",
+];
 
 /// Fill shapes of the harmonic editor, in `ui_law::HarmonicShape` order.
 pub const HARMONIC_SHAPE: [&str; 6] = ["SAW", "SQUARE", "SINE", "ORGAN", "FORMANT", "RANDOM"];
@@ -209,18 +227,24 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_PAT_TIME", 5012, &SEQ_CLIP_TIME),
     list("SEQ_STEP_MODE", 5013, &SEQ_STEP_MODE),
     list("SEQ_WRAP", 5014, &SEQ_WRAP),
+    list("SEQ_TRIGGER_MODE", 1515, &SEQ_TRIGGER_MODE),
+    list("SEQ_TRIG_OCTAVE", 1516, &SEQ_TRIG_OCTAVE),
+    list("SEQ_ARP_LANE_TARGET", 5026, &SEQ_ARP_LANE_TARGET),
     list("FX_DELAY_DIV", 2092, &FX_SYNC_DIV),
     list("FX_PRE_DELAY_DIV", 2151, &FX_SYNC_DIV),
     list("FX_RATE_DIV", 2153, &FX_SYNC_DIV),
     list("FX_REVERB_TYPE", 2113, &FX_REVERB_TYPE),
     list("FX_COMP_MODE", 2167, &FX_COMP_MODE),
     list("FX_MULTIBAND_MODE", 2170, &FX_MULTIBAND_MODE),
+    list("FX_CONV_IR", 0, &crate::fx::convolve::builtin::BUILTIN_NAMES),
+    list("FX_CONV_PRE_DELAY_DIV", 2183, &FX_SYNC_DIV),
     list("MIX_CHANNEL", 0, &MIX_CHANNEL_NAMES),
     list("SEQ_SHAPE", 1900, &SHAPE_NAMES),
     list("SEQ_RANGE_SHAPE", 1908, &SEQ_RANGE_SHAPE),
     list("SEQ_RATE", 1902, &RATE_NAMES),
     list("NOTE_CLASS", 0, &NOTE_CLASS),
     list("HARMONIC_SHAPE", 0, &HARMONIC_SHAPE),
+    list("WT_MORPH", 0, &WT_MORPH),
 ];
 
 #[cfg(test)]
@@ -307,13 +331,18 @@ mod tests {
     #[test]
     fn lists_follow_engine_counts() {
         assert_eq!(labels("MOD_SOURCE").len(), crate::modulation::NUM_MOD_SOURCES);
-        assert_eq!(labels("SC_TARGET").len(), 2 * crate::param_meta::FX_MODULE_NAMES.len());
+        assert_eq!(labels("SC_TARGET").len(), 2 * crate::sidechain::SC_MODULES);
         assert_eq!(labels("SEQ_SHAPE").len(), crate::arp::SHAPE_COUNT as usize);
         assert_eq!(labels("SEQ_RANGE_SHAPE").last(), Some(&"Rnd.Once"));
         assert_eq!(labels("SEQ_PAT_MODE").len(), crate::arp::PAT_MODES.len());
         assert_eq!(labels("SEQ_STEP_MODE").len(), crate::arp::STEP_MODE_CHORD_NEW as usize + 1);
         assert_eq!(labels("SEQ_WRAP").len(), crate::arp::WRAP_MUTE as usize + 1);
         assert_eq!(labels("SEQ_KB_SPAN").len(), crate::clip::SPAN_OFFSET as usize + 1);
+        assert_eq!(labels("SEQ_TRIGGER_MODE").len(), crate::seq_rack::TRIGGER_POLY as usize + 1);
+        for (k, l) in labels("SEQ_TRIG_OCTAVE").iter().enumerate().skip(1) {
+            assert_eq!(*l, note_name((12 * (k - 1)) as u8));
+        }
+        assert_eq!(labels("SEQ_ARP_LANE_TARGET").len(), crate::arp::LANE_TARGETS as usize);
         assert_eq!(labels("WT_BANK").len(), crate::osc_source::WT_FACTORY_BANKS as usize);
         assert_eq!(labels("EQ_BAND_CHANNEL").len(), 3);
     }

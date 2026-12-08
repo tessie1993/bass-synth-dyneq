@@ -32,6 +32,8 @@ MODULE_ORDER = [
     "worklet-code.js",
     "audio-engine.js",
     "file-store.js",
+    "asset-import.js",
+    "device-store.js",
     "content-packs.js",
     "ui-shell.js",
     "mod-assign.js",
@@ -43,6 +45,7 @@ MODULE_ORDER = [
     "ui-library.js",
     "ui-preset-sheet.js",
     "ui-pages.js",
+    "conv-ir.js",
     "ui-fx.js",
     "ui-synth.js",
     "ui-eq.js",
@@ -101,6 +104,10 @@ def render_bundle(rebuild_wasm: bool = False) -> str:
     css_text = re.sub(r"</style", r"<\/style", css_text, flags=re.IGNORECASE)
     mobile_css_text = MOBILE_CSS_PATH.read_text(encoding="utf-8")
     mobile_css_text = re.sub(r"</style", r"<\/style", mobile_css_text, flags=re.IGNORECASE)
+
+    unlisted = sorted(p.name for p in (WEB_DIR / "src").glob("*.js") if p.name not in MODULE_ORDER)
+    if unlisted:
+        raise SystemExit(f"web/src modules missing from MODULE_ORDER: {', '.join(unlisted)}")
 
     module_chunks = []
     for mod_name in MODULE_ORDER:

@@ -1108,7 +1108,8 @@ impl BassSynthEngine {
     /// The current frame (WT POS) of oscillator `osc`'s wavetable as a graph.
     fn wavetable_frame_graph(&self, osc: usize, grid: &LfoGraph) -> LfoGraph {
         let o = &self.osc_params[osc];
-        let frame = (o.wt_pos.clamp(0.0, 1.0) * (WT_FRAMES - 1) as f32).round() as usize;
+        let frames = self.wt_lib.frames(o.bank);
+        let frame = (o.wt_pos.clamp(0.0, 1.0) * (frames - 1) as f32).round() as usize;
         let mut buf = [0.0_f32; WT_SIZE];
         self.wt_lib.preview_frame(o.bank, frame, &mut buf);
         from_wave(&buf, grid)

@@ -8,6 +8,7 @@ import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
+const _AE_USER_WT_KEY = 'bass-synth-user-wt-v1';
 const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
 // Engine op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
 export const LFO_OP = engineIds('LFO_OP');
@@ -802,6 +803,25 @@ export class BassSynthAudioEngine {
     return this._read(`depthText:${args}`, [_aeCall('mod_depth_text', args, { out: 'text' })], (r) => _aeText(r[0].data), '');
   }
 
+  // A link made from either end (crates/wasm/src/mod_assign.rs mod_link, mod_macro_drop): the undo step is kept only
+  // when a row was made. Resolves { code (> 0 made, 0 already there, < 0 refused), slot, text (depth readout) }.
+  modLink(fn, args, source, dest) {
+    const pair = [source | 0, Number(dest) >>> 0];
+    return this._call(
+      [
+        _aeCall('mod_find', pair),
+        _aeCall('hist_mark', ['E']),
+        _aeCall(fn, args, { need: true }),
+        _aeCall('hist_push_mark'),
+        _aeCall('mod_depth_text', pair, { out: 'text' }),
+      ],
+      { ask: true },
+    ).then((r) => {
+      const code = r[2];
+      return { code, slot: code > 0 ? code - 1 : code === 0 ? r[0] : code, text: r[4] ? _aeText(r[4].data) : '' };
+    });
+  }
+
   // One undo step around a drag: mark before the first edit, push once it ends.
   gestureBegin() {
     this._call([_aeCall('hist_mark', ['E'])], { quiet: true });
@@ -983,8 +1003,8 @@ export class BassSynthAudioEngine {
     return this._fmtJob.ex.formats_import_add(this._fmtJob.job);
   }
 
-  // Next imported item: { info, patch, bufs, tables } or null when the queue is empty.
-  // tables: storage text of the embedded wavetables ('' without any), read back by applyWavetableText.
+  // Next imported item: { info, patch, bufs } or null when the queue is empty. Embedded tables in info.wavetables
+  // ({ osc, buf, frames, cycle }) keep their own frame count.
   presetImportNext() {
     const { ex, job } = this._fmt();
     if (!ex.formats_import_next(job)) return null;
@@ -993,8 +1013,7 @@ export class BassSynthAudioEngine {
     const used = [...(info.wavetables || []), ...(info.samples || [])].map((x) => x.buf);
     const bufs = [];
     for (const i of used) bufs[i] = this._fmtBuf(i);
-    const tables = new TextDecoder().decode(this._fmtBytes(ex.formats_job_out_ptr(job), ex.formats_job_out_len(job)));
-    return { info, patch, bufs, tables };
+    return { info, patch, bufs };
   }
 
   // Ends the run: { kept, lines } where lines say what was skipped.
@@ -1004,14 +1023,11 @@ export class BassSynthAudioEngine {
     return JSON.parse(this._fmtText());
   }
 
-  // Stored wavetable text of an imported preset -> the oscillators' content wavetables; returns how many loaded.
+  // Stored wavetable text of an older import (kept in browser storage) -> the oscillators' content wavetables;
+  // returns how many loaded.
   applyWavetableText(text) {
-    const { ex, job } = this._fmt();
-    this._fmtInput(new TextEncoder().encode(String(text || '')));
-    const n = ex.formats_tables_unpack(job);
-    const oscs = this._fmtBytes(ex.formats_job_text_ptr(job), ex.formats_job_text_len(job));
     let loaded = 0;
-    for (let i = 0; i < n; i++) if (this.setContentWavetable(oscs[i], this._fmtBuf(i))) loaded++;
+    for (const t of this.unpackWavetableText(text)) if (this.setContentWavetable(t.osc, t.pcm)) loaded++;
     return loaded;
   }
 
@@ -1103,12 +1119,217 @@ export class BassSynthAudioEngine {
     return true;
   }
 
+  // --- Multisample instruments and patch assets: every decision is the Rust side's
+  // (crates/formats/src/assets/{instrument_store,resolve}.rs, crates/dsp/src/{transfer,multisample,asset_ref}.rs)
+
+  // Bytes into the input buffer of a page-side job ({ ex, job }).
+  _jobInput(j, bytes) {
+    const ptr = j.ex.assets_job_input(j.job, bytes.length);
+    if (!ptr && bytes.length) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    if (bytes.length) new Uint8Array(j.ex.memory.buffer, ptr, bytes.length).set(bytes);
+  }
+
+  _jobText(j) {
+    const len = j.ex.assets_text_len(j.job);
+    return _aeText(new Uint8Array(j.ex.memory.buffer, j.ex.assets_text_ptr(j.job), len).slice());
+  }
+
+  // The order to read picked files in (indices into `paths`).
+  assetsReadOrder(paths) {
+    const j = this._assets();
+    this._jobInput(j, _aeBytes(paths.join('\n')));
+    j.ex.assets_read_order(j.job);
+    return JSON.parse(this._jobText(j));
+  }
+
+  assetsInputDone() {
+    const j = this._assets();
+    j.ex.assets_input_done(j.job);
+  }
+
+  // Id of the stored item of `list` (a library index) that answers hash / name, 0 for none.
+  assetsLookup(list, hash, name) {
+    const j = this._assets();
+    this._assetPath(`${hash || ''}\t${name || ''}`);
+    this._jobInput(j, _aeBytes(JSON.stringify(list || [])));
+    return j.ex.assets_lookup(j.job);
+  }
+
+  // What to do about a loaded patch's assets: { load: [...], missing: [...] }.
+  async assetsResolvePlan(libraries) {
+    const r = await this._call([_aeCall('engine_asset_report', [], { out: 'text' })], { ask: true, quiet: true });
+    const j = this._assets();
+    const report = r[0].data;
+    const libs = _aeBytes(JSON.stringify(libraries || {}));
+    const input = new Uint8Array(report.length + 1 + libs.length);
+    input.set(report);
+    input.set(libs, report.length + 1);
+    this._jobInput(j, input);
+    j.ex.assets_resolve_plan(j.job);
+    return JSON.parse(this._jobText(j));
+  }
+
+  // Transfers run in their own page-side job, apart from import runs.
+  _xfer() {
+    const ex = this._ex;
+    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio is not ready');
+    if (!this._xferJob || this._xferJob.ex !== ex) this._xferJob = { ex, job: ex.assets_job_new() };
+    return this._xferJob;
+  }
+
+  // Starts sending a stored instrument (its head file bytes) to oscillator `osc`; throws why it cannot.
+  xferOpen(osc, headBytes) {
+    const j = this._xfer();
+    this._jobInput(j, headBytes);
+    if (!j.ex.assets_xfer_open(j.job, osc >>> 0)) throw new Error(this._jobText(j));
+  }
+
+  // { kind: 'message', bytes } | { kind: 'need', index } | { kind: 'done' }
+  xferNext() {
+    const j = this._xfer();
+    const r = j.ex.assets_xfer_next(j.job);
+    if (r === 1) {
+      const len = j.ex.assets_out_len(j.job);
+      return { kind: 'message', bytes: new Uint8Array(j.ex.memory.buffer, j.ex.assets_out_ptr(j.job), len).slice() };
+    }
+    if (r === 2) return { kind: 'need', index: j.ex.assets_xfer_need(j.job) };
+    return { kind: 'done' };
+  }
+
+  // The sample file asked for (empty when the store has none).
+  xferFeed(bytes) {
+    const j = this._xfer();
+    this._jobInput(j, bytes || new Uint8Array(0));
+    j.ex.assets_xfer_feed(j.job);
+  }
+
+  // Posts one transfer message to the audio side: { code: 1 installed / 0 accepted / -1 refused, reason }.
+  xferApply(bytes) {
+    const calls = [_aeCall('engine_xfer_apply', [bytes.length], { put: [{ to: 'file', data: bytes }] }), _aeCall('engine_xfer_reason', [], { out: 'text' })];
+    return this._call(calls, { ask: true, quiet: true }).then((r) => ({ code: r[0], reason: r[0] < 0 ? _aeText(r[1].data) : '' }));
+  }
+
+  // The Multisample display of `osc`: rectangles [x, y, width, height, style] for a w x h canvas.
+  msView(osc, w, h, wave) {
+    const call = _aeCall('engine_ms_view', [osc | 0, w, h, wave ? 1 : 0], { out: 'ext', mul: 5 });
+    return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
+  }
+
+  // { text, missing } of the instrument of `osc`.
+  msLabel(osc) {
+    const calls = [_aeCall('engine_ms_label', [osc | 0], { out: 'text' }), _aeCall('engine_ms_label_missing', [osc | 0])];
+    return this._call(calls, { ask: true, quiet: true }).then((r) => ({ text: _aeText(r[0].data), missing: r[1] > 0 }));
+  }
+
+  // Switch to Single Sample: the last zone played becomes the oscillator's sample.
+  msToSingleSample(osc) {
+    return this._bulk([_aeCall('hist_push', ['E']), _aeCall('engine_ms_to_single_sample', [osc | 0])]).then((r) => r[1] > 0);
+  }
+
+  // [{ slot, kind, hash, state, name }] for every asset slot the audio side holds or a patch named.
+  assetReport() {
+    return this._call([_aeCall('engine_asset_report', [], { out: 'text' })], { ask: true, quiet: true }).then((r) =>
+      _aeText(r[0].data)
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [slot, kind, hash, state, name] = line.split('\t');
+          return { slot, kind, hash, state, name };
+        })
+    );
+  }
+
+  // Names an asset just loaded: what 0 tuning, 1 noise sample, 2 content table of OSC `index`, 3 user table.
+  nameAsset(what, index, name) {
+    const data = _aeBytes(String(name || '').slice(0, 96));
+    this._call([_aeCall('engine_asset_name', [what | 0, index | 0, data.length], { put: [{ to: 'text', data }] })], { quiet: true });
+  }
+
   // Tuning-file offsets (128 semitone values) or null to clear.
   setTuning(offsets) {
     if (!this._port) return false;
     const data = offsets && offsets.length >= 128 ? Float32Array.from(offsets).subarray(0, 128) : new Float32Array(0);
     this._call([_aeCall('engine_set_tuning', [data.length], { put: [{ to: 'ext', data }] })]);
     return true;
+  }
+
+  // --- CONVOLVE impulses (crates/wasm/src/conv.rs): the worklet engine says what it needs, this thread's
+  // engine-less instance prepares it, the kernel goes back in chunks ---
+  // Resolves with null or { token, ir, size, minPhase, attack, decay, damp, sampleRate, fallback }.
+  convRequest() {
+    if (!this._port) return Promise.resolve(null);
+    return this._call([_aeCall('engine_conv_request', [], { out: 'ext', len: 9 })], { ask: true, quiet: true }).then((r) => {
+      const { r: token, data } = r[0];
+      if (!token) return null;
+      const [, ir, size, minPhase, attack, decay, damp, sampleRate, fallback] = data;
+      return { token, ir, size, minPhase: minPhase >= 0.5, attack, decay, damp, sampleRate, fallback };
+    });
+  }
+
+  // { blob, report } for a request, prepared here; pcm { chans, rate } for an imported impulse, null for a
+  // built-in or for the built-in that stands in for a missing import.
+  convPrepare(req, pcm) {
+    const ex = this._ex;
+    if (!ex || typeof ex.conv_job_new !== 'function') return null;
+    if (!this._convJob || this._convJob.ex !== ex) this._convJob = { ex, job: ex.conv_job_new() };
+    const { job } = this._convJob;
+    let ir = req.ir;
+    if (pcm && pcm.chans && pcm.chans.length) {
+      const frames = pcm.chans[0].length;
+      const two = pcm.chans.length > 1 && pcm.chans[1].length === frames;
+      const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate) || 44100);
+      if (!ptr) return null;
+      const dst = new Float32Array(ex.memory.buffer, ptr, frames * (two ? 2 : 1));
+      dst.set(pcm.chans[0]);
+      if (two) dst.set(pcm.chans[1], frames);
+    } else if (ir >= 16) {
+      ir = req.fallback;
+    }
+    const n = ex.conv_job_prepare(job, ir, req.sampleRate, req.size, req.minPhase ? 1 : 0, req.attack, req.decay, req.damp);
+    if (!n) return null;
+    const blob = new Float32Array(ex.memory.buffer, ex.conv_job_blob_ptr(job), n).slice();
+    const report = JSON.parse(_aeText(new Uint8Array(ex.memory.buffer, ex.conv_job_text_ptr(job), ex.conv_job_text_len(job))));
+    ex.conv_job_clear(job);
+    return { blob, report };
+  }
+
+  // Sends a prepared kernel to the worklet; `missing` is the imported impulse id it stands in for (0 none).
+  async convInstall(token, blob, report, missing = 0) {
+    if (!this._port) return false;
+    const chunk = 262144;
+    const staged = await this._call([_aeCall('engine_conv_stage', [token >>> 0, blob.length])], { ask: true, quiet: true });
+    if (!staged[0]) return false;
+    for (let at = 0; at < blob.length; at += chunk) {
+      const data = blob.slice(at, Math.min(blob.length, at + chunk));
+      this._call([_aeCall('engine_conv_stage_write', [at, data.length], { put: [{ to: 'pcm', data }] })], { quiet: true });
+    }
+    const r = await this._call(
+      [
+        _aeCall('engine_conv_stage_install', [report.seconds || 0, report.channels || 1, report.cut || 0, report.gainDb || 0, missing >>> 0]),
+        _aeCall('engine_pcm_in_free'),
+      ],
+      { ask: true, quiet: true },
+    );
+    return !!r[0];
+  }
+
+  // The patch's reference to the imported impulse in use ('id TAB hash TAB seconds TAB channels TAB name').
+  convRef() {
+    if (!this._port) return Promise.resolve('');
+    return this._call([_aeCall('engine_conv_ref', [], { out: 'text' })], { ask: true, quiet: true }).then((r) => _aeText(r[0].data));
+  }
+
+  convSetRef(text) {
+    const data = _aeBytes(text);
+    this._call([_aeCall('engine_conv_set_ref', [data.length], { put: [{ to: 'text', data }] })]);
+  }
+
+  // { state, seconds, channels, cut, maxSeconds, notice } of the impulse playing.
+  convStatus() {
+    if (!this._port) return Promise.resolve(null);
+    return this._call([_aeCall('engine_conv_status', [], { out: 'text' })], { ask: true, quiet: true }).then((r) =>
+      JSON.parse(_aeText(r[0].data)),
+    );
   }
 
   // The engine picks the velocity when none is given.
@@ -1357,6 +1578,53 @@ export class BassSynthAudioEngine {
     return true;
   }
 
+  // Frames x cycle samples (a table kept at its own frame count) into the content wavetable slot of
+  // oscillator `osc`; morph: the table's morph code (crates/dsp wavetable::morph). The engine
+  // (crates/dsp wavetable::transfer) builds it here, fills it by the morph and plans its messages; this
+  // only carries each message to the worklet and its answer back. Resolves with { ok, frames, morph }
+  // or { ok: false, reason }. Loads run one after another.
+  setSizedWavetable(osc, pcm, frames, cycle, morph = 0) {
+    const run = () => this._sizedTable(osc, pcm, frames, cycle, morph).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
+    this._wtQueue = (this._wtQueue || Promise.resolve()).then(run);
+    return this._wtQueue;
+  }
+
+  async _sizedTable(osc, pcm, frames, cycle, morph) {
+    const ex = this._ex;
+    if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio engine is not ready' };
+    if (!this._wtBuild || this._wtBuild.ex !== ex) this._wtBuild = { ex, b: ex.wt_build_new() };
+    const b = this._wtBuild.b;
+    const at = ex.wt_build_input(b, pcm.length);
+    if (!at) return { ok: false, reason: 'The table is too large' };
+    new Float32Array(ex.memory.buffer, at, pcm.length).set(pcm);
+    const built = ex.wt_build_run(b, osc >>> 0, frames >>> 0, cycle >>> 0, morph >>> 0);
+    if (!built) return { ok: false, reason: 'The table holds no whole cycle' };
+    const took = ex.wt_build_morph(b);
+    for (let len = ex.wt_build_next(b); len; len = ex.wt_build_next(b)) {
+      const bytes = new Uint8Array(ex.memory.buffer, ex.wt_build_msg_ptr(b), len).slice();
+      const r = await this._call([_aeCall('engine_wt_transfer_apply', [], { put: [{ to: 'wt', data: bytes }] })], { ask: true });
+      ex.wt_build_ack(b, r[0]);
+    }
+    const code = ex.wt_build_result(b);
+    const reason = _aeText(new Uint8Array(ex.memory.buffer, ex.wt_build_reason_ptr(code), ex.wt_build_reason_len(code)).slice());
+    return reason ? { ok: false, reason } : { ok: true, frames: built, morph: took };
+  }
+
+  // Wavetable view of bank `bank` at position `pos`: { frames, current, draw: frame indices, ascending }.
+  getWavetableView(bank, pos) {
+    const v = this._buf('engine_wt_view', [bank >>> 0, Number(pos) || 0], { out: 'ext', mul: 1 }, null);
+    return v && v.length >= 3 ? { frames: v[0], current: v[1], draw: Array.from(v.subarray(2)) } : { frames: 16, current: 0, draw: [] };
+  }
+
+  // Morph code that filled wavetable bank `bank` (0 none) and the frames it was made from.
+  getWavetableMorph(bank) {
+    return this._num('engine_wt_morph', [bank >>> 0], 0) >>> 0;
+  }
+
+  getWavetableRealFrames(bank) {
+    return this._num('engine_wt_real_frames', [bank >>> 0], 16) || 16;
+  }
+
   getUserSample(slot) {
     return this._userSamples[slot | 0] || null;
   }
@@ -1380,19 +1648,23 @@ export class BassSynthAudioEngine {
       { to: 'ext', data: Float32Array.from(harmA).subarray(0, H) },
       { to: 'ext', data: Float32Array.from(harmB).subarray(0, H), at: H },
     ];
-    try {
-      localStorage.setItem('bass-synth-user-wt-v1', JSON.stringify({ a: Array.from(harmA), b: Array.from(harmB) }));
-    } catch (_) {}
+    const kept = { a: Array.from(harmA), b: Array.from(harmB) };
+    if (this._deviceStore) this._deviceStore.harmonics.write(kept);
+    else {
+      try {
+        localStorage.setItem(_AE_USER_WT_KEY, JSON.stringify(kept));
+      } catch (_) {}
+    }
     const r = await this._call([_aeCall('engine_wavetable_additive', [H], { put, out: 'ext' })], { ask: true, quiet: true });
     this.setUserWavetable(r[0].data);
   }
 
   getUserWavetableHarmonics() {
+    let d = null;
     try {
-      const d = JSON.parse(localStorage.getItem('bass-synth-user-wt-v1') || 'null');
-      if (d && Array.isArray(d.a) && Array.isArray(d.b)) return d;
+      d = this._deviceStore ? this._deviceStore.harmonics.value : JSON.parse(localStorage.getItem(_AE_USER_WT_KEY) || 'null');
     } catch (_) {}
-    return null;
+    return d && Array.isArray(d.a) && Array.isArray(d.b) ? d : null;
   }
 
   // MIDI (crates/dsp/src/midi_map.rs): the engine decodes messages and owns the CC map, MIDI learn and the
@@ -1535,6 +1807,8 @@ export class BassSynthAudioEngine {
     calls.push(_aeCall('hist_locks_reapply', ['E']), _aeCall('engine_all_notes_off'));
     const r = await this._bulk(calls);
     if (r[at] !== 1) throw new Error('Not a Bass Synth patch');
+    // Assets the patch names by hash are found in the device store (asset-import.js)
+    this._emit('patch-assets');
   }
 
   async loadPatchText(text) {
@@ -1544,15 +1818,27 @@ export class BassSynthAudioEngine {
     await this._loadPatchFile(text);
   }
 
-  // User presets: the list is read and edited by crates/formats (user_presets.rs); only its text is stored here.
+  // User presets: the list is read and edited by crates/formats (user_presets.rs); only its text is stored here,
+  // on device storage once a store is attached (device-store.js), else in browser storage.
+  // store: { presets: { text, write(text) -> Promise<bool> }, harmonics: { value, write(value) } }
+  attachDeviceStore(store) {
+    this._deviceStore = store;
+    this._emit('preset', this._presetIndex);
+  }
+
+  _userPresetText() {
+    if (this._deviceStore) return this._deviceStore.presets.text;
+    try {
+      return globalThis.localStorage.getItem(_AE_USER_PRESET_KEY);
+    } catch (_) {
+      return null;
+    }
+  }
+
   // Opens the stored list in the formats job and returns its text.
   _openUserPresets() {
-    let raw = null;
-    try {
-      raw = globalThis.localStorage.getItem(_AE_USER_PRESET_KEY);
-    } catch (_) {}
     const { ex, job } = this._fmt();
-    this._fmtInput(_aeBytes(raw));
+    this._fmtInput(_aeBytes(this._userPresetText()));
     ex.formats_user_presets_open(job);
     return this._fmtOut();
   }
@@ -1562,9 +1848,12 @@ export class BassSynthAudioEngine {
     return _aeText(this._fmtBytes(ex.formats_job_out_ptr(job), ex.formats_job_out_len(job)));
   }
 
-  _storeUserPresets() {
+  // The open list as it now is -> storage; resolves false when it could not be kept.
+  async _storeUserPresets() {
+    const text = this._fmtOut();
+    if (this._deviceStore) return this._deviceStore.presets.write(text);
     try {
-      globalThis.localStorage.setItem(_AE_USER_PRESET_KEY, this._fmtOut());
+      globalThis.localStorage.setItem(_AE_USER_PRESET_KEY, text);
       return true;
     } catch (_) {
       return false;
@@ -1582,8 +1871,10 @@ export class BassSynthAudioEngine {
     this._fmtPath(`${name || ''}\n${category || ''}`);
     this._fmtInput(_aeBytes(patch));
     const { ex, job } = this._fmtJob;
-    if (!ex.formats_user_presets_put(job) || !this._storeUserPresets()) return false;
-    this._userPresetName = this._fmtText();
+    if (!ex.formats_user_presets_put(job)) return false;
+    const stored = this._fmtText();
+    if (!(await this._storeUserPresets())) return false;
+    this._userPresetName = stored;
     this._emit('preset', this._presetIndex);
     return true;
   }
@@ -1598,14 +1889,125 @@ export class BassSynthAudioEngine {
     return true;
   }
 
-  deleteUserPreset(name) {
+  // Resolves true once the list without the preset is kept.
+  async deleteUserPreset(name) {
     this._openUserPresets();
     this._fmtPath(name);
     const { ex, job } = this._fmtJob;
-    if (!ex.formats_user_presets_remove(job) || !this._storeUserPresets()) return false;
+    if (!ex.formats_user_presets_remove(job) || !(await this._storeUserPresets())) return false;
     if (this._userPresetName === name) this._userPresetName = null;
     this._emit('preset', this._presetIndex);
     return true;
+  }
+
+  // Ids of the stored tables only the deleted patch `gone` played: no listed preset and not the sound playing now.
+  async orphanTables(gone) {
+    const now = await this.getPatchText();
+    this._openUserPresets();
+    const { ex, job } = this._fmtJob;
+    this._fmtInput(_aeBytes(`${gone}\0${now}`));
+    ex.formats_user_presets_orphans(job);
+    return JSON.parse(this._fmtText());
+  }
+
+  // The browser-storage list put into the device list (crates/formats device_store.rs); returns the merged text.
+  mergeUserPresets(deviceText, localText) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(deviceText));
+    ex.formats_user_presets_open(job);
+    this._fmtInput(_aeBytes(localText));
+    ex.formats_user_presets_merge(job);
+    return this._fmtOut();
+  }
+
+  // Whether text read back from the device holds exactly the list `written`.
+  sameUserPresets(written, readBack) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(written));
+    ex.formats_user_presets_open(job);
+    this._fmtInput(_aeBytes(readBack));
+    return !!ex.formats_user_presets_same(job);
+  }
+
+  // List text with preset `name` replaced by `patch` (other fields kept).
+  replaceUserPresetPatch(listText, name, patch) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(listText));
+    ex.formats_user_presets_open(job);
+    const hit = JSON.parse(this._fmtOut()).find((p) => p.name === name);
+    if (!hit) return listText;
+    this._fmtPath(`${name}\n${hit.category || ''}`);
+    this._fmtInput(_aeBytes(patch));
+    ex.formats_user_presets_put(job);
+    return this._fmtOut();
+  }
+
+  // Steps of the move out of browser storage for a store at `found` with the entries `local` (device_store.rs STEP_*).
+  storeSteps(found, local) {
+    const ex = this._fmt().ex;
+    return { steps: ex.formats_store_steps(found >>> 0, local >>> 0), version: ex.formats_store_version() };
+  }
+
+  // Stored tables (crates/formats/src/device_store.rs). Content key of a table ('' for a shape no table has).
+  tableKey(pcm, frames, cycle, sized) {
+    const { ex, job } = this._fmt();
+    const ptr = ex.formats_job_buf_reserve(job, 0, pcm.length);
+    if (!ptr) return '';
+    new Float32Array(ex.memory.buffer, ptr, pcm.length).set(pcm);
+    return ex.formats_table_key(job, frames >>> 0, cycle >>> 0, sized ? 1 : 0) ? this._fmtText() : '';
+  }
+
+  // [{ osc, id }]: the stored tables patch text or a patch file plays.
+  tableRefs(text) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(text));
+    ex.formats_table_refs(job);
+    return JSON.parse(this._fmtText());
+  }
+
+  // Patch text or a patch file playing the stored tables refs [{ osc, id }]; null for other text.
+  relinkTables(text, refs) {
+    const { ex, job } = this._fmt();
+    this._fmtPath(refs.map((r) => `${r.osc | 0}=${r.id >>> 0}`).join('\n'));
+    this._fmtInput(_aeBytes(text));
+    return ex.formats_table_relink(job) ? this._fmtOut() : null;
+  }
+
+  // A patch file carrying tables [{ osc, frames, cycle, sized, morph, name, pcm }]; null when it is not one.
+  bundleTables(text, tables) {
+    const { ex, job } = this._fmt();
+    const meta = [];
+    tables.slice(0, 3).forEach((t, i) => {
+      const ptr = ex.formats_job_buf_reserve(job, i, t.pcm.length);
+      if (!ptr) return;
+      new Float32Array(ex.memory.buffer, ptr, t.pcm.length).set(t.pcm);
+      const name = String(t.name || '').replace(/[\r\n]+/g, ' ');
+      meta[i] = [t.osc | 0, t.frames | 0, t.cycle | 0, t.sized ? 1 : 0, t.morph >>> 0, name].join(',');
+    });
+    this._fmtPath(meta.map((m) => m || '').join('\n'));
+    this._fmtInput(_aeBytes(text));
+    return ex.formats_bundle_write(job) ? this._fmtOut() : null;
+  }
+
+  // A patch file -> { text: the file without its tables, tables: [{ osc, frames, cycle, sized, morph, name, pcm }], skipped }.
+  splitBundle(text) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(text));
+    const n = ex.formats_bundle_split(job);
+    const meta = JSON.parse(this._fmtText());
+    const tables = meta.tables.slice(0, n).map((t, i) => ({ ...t, pcm: this._fmtBuf(i) }));
+    return { text: this._fmtOut(), tables, skipped: meta.skipped | 0 };
+  }
+
+  // Stored wavetable text of an older import -> [{ osc, pcm }] (16 x 1024 tables).
+  unpackWavetableText(text) {
+    const { ex, job } = this._fmt();
+    this._fmtInput(new TextEncoder().encode(String(text || '')));
+    const n = ex.formats_tables_unpack(job);
+    const oscs = this._fmtBytes(ex.formats_job_text_ptr(job), ex.formats_job_text_len(job));
+    const out = [];
+    for (let i = 0; i < n; i++) out.push({ osc: oscs[i], pcm: this._fmtBuf(i) });
+    return out;
   }
 
   getUserPresetName() {
@@ -1618,7 +2020,12 @@ export class BassSynthAudioEngine {
     const put = [{ to: 'file', data: name }, { to: 'ext', data: locks }];
     const call = _aeCall('patch_file_write', [name.length, this._presetIndex >>> 0, locks.length], { put, out: 'file' });
     const r = await this._call([call], { ask: true, quiet: true });
-    return _aeText(r[0].data);
+    const text = _aeText(r[0].data);
+    try {
+      const head = JSON.parse(text);
+      if (typeof head.selfContained === 'boolean') this._emit('patch-exported', { selfContained: head.selfContained, needs: head.needs || [] });
+    } catch (_) { /* the file is written either way */ }
+    return text;
   }
 
   async importJson(str) {

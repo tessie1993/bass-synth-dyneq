@@ -7,8 +7,11 @@ use std::f32::consts::TAU;
 
 const SR: f32 = 48_000.0;
 const BLOCK: usize = 128;
-/// On switches of the 13 modules (dist, hyper, ott, delay, chorus, flanger, phaser, reverb, comp, eq, shift, filter, util).
-const ON: [u32; FX_MODULES] = [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054];
+/// On switches of the 14 modules (dist, hyper, ott, delay, chorus, flanger, phaser, reverb, comp, eq, shift, filter, util,
+/// convolve).
+const ON: [u32; FX_MODULES] = [
+    270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480, 2053, 2054, 2176,
+];
 
 fn fx_ids() -> Vec<u32> {
     (270..=287)
@@ -63,7 +66,7 @@ fn mean_diff(a: &[f32], b: &[f32]) -> f32 {
 #[test]
 fn every_rack_module_follows_an_lfo_on_one_of_its_params() {
     // (module setup, destination)
-    let cases: [(&[(u32, f32)], u32); 14] = [
+    let cases: [(&[(u32, f32)], u32); 15] = [
         (&[(270, 1.0), (2070, 1.0)], 2072),
         (&[(275, 1.0)], 2076),
         (&[(280, 1.0)], 2080),
@@ -78,6 +81,7 @@ fn every_rack_module_follows_an_lfo_on_one_of_its_params() {
         (&[(2053, 1.0), (2128, 0.5)], 2127),
         (&[(2054, 1.0)], 2143),
         (&[(1455, 1.0), (2039, 1.0), (1459, 1.0)], 2058),
+        (&[(2176, 1.0), (2188, 0.5)], 2179),
     ];
     for (setup, dest) in cases {
         let mut plain = engine(setup);
@@ -129,9 +133,12 @@ fn every_fx_destination_moves_its_effective_value() {
 fn fx_buttons_and_selectors_are_destinations_but_rack_order_is_not() {
     let mut switches: Vec<u32> = vec![270, 271, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480];
     switches.extend(1420..=1430);
-    switches.extend(2000..=2012);
-    switches.extend(2032..=2044);
-    switches.extend([2053, 2054, 2055, 2056, 2070, 2077, 2078, 2086, 2087, 2091, 2092, 2093]);
+    switches.extend(2000..=2013);
+    switches.extend(2032..=2045);
+    switches.extend([
+        2053, 2054, 2055, 2056, 2057, 2070, 2077, 2078, 2086, 2087, 2091, 2092, 2093,
+    ]);
+    switches.extend([2176, 2182, 2183]);
     switches.extend([2106, 2116, 2118, 2126, 2136, 2137, 2140]);
     let mut e = BassSynthEngine::new(SR);
     for id in switches {
@@ -143,7 +150,9 @@ fn fx_buttons_and_selectors_are_destinations_but_rack_order_is_not() {
         assert_eq!(e.get_param(801), id as f32, "{id} accepted by the matrix");
     }
     let mut excluded: Vec<u32> = (1400..=1410).collect();
-    excluded.extend([1444, 1466, 1478, 1484, 2048, 2049, 2131]);
+    excluded.extend([1444, 1466, 1478, 1484, 2048, 2049, 2050, 2131]);
+    // The impulse and the controls that reshape it are prepared off the audio thread.
+    excluded.extend([2177, 2178, 2180, 2184, 2185, 2186]);
     for id in excluded {
         assert!(!is_mod_dest(id), "{id} is not a destination");
         e.set_param(801, id as f32);

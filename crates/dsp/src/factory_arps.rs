@@ -297,6 +297,12 @@ pub fn arp_pairs(p: &ArpParams) -> Vec<(u32, f32)> {
     for (k, a) in p.pat.auto.iter().enumerate() {
         v.push((5200 + k as u32, a.pack()));
     }
+    for (k, &t) in p.pat.lane_target.iter().enumerate() {
+        v.push((5026 + k as u32, t as f32));
+    }
+    for (k, s) in p.pat.lanes.iter().enumerate() {
+        v.push((5300 + k as u32, s.pack()));
+    }
     v
 }
 

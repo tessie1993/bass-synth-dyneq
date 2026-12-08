@@ -40,9 +40,11 @@ pub mod param {
         ENV_LEGATO_INV_BASE = 1806 => "ENV 1 Legato Inverted",
         DISABLE_SMOOTHING = 1852 => "Disable Smoothing",
         OSC_STACK_BASE = 1810 => "OSC A Unison Stack",
+        OSC_WT_SMOOTH_BASE = 1813 => "OSC A WT Pos Smooth",
         MOD_SLOT_OUTPUT_BASE = 1820 => "Matrix 1 Output",
         OSC_SAMPLE_BASE = 2200 => "OSC A Sample Start",
         OSC_PANEL_BASE = 2500 => "OSC A Scan",
+        OSC_MS_BASE = 5700 => "OSC A Multisample Env Override",
         OSC_A_ENABLED = 100 => "OSC A Enabled",
         OSC_A_MODE = 101 => "OSC A Mode",
         OSC_A_BANK = 102 => "OSC A Bank",
@@ -239,6 +241,7 @@ pub mod param {
     offsets! { OFFSETS:
         OSC_SAMPLE_STRIDE = 12,
         OSC_PANEL_STRIDE = 20,
+        OSC_MS_STRIDE = 12,
         EQ_BAND_K_ENABLED = 0,
         EQ_BAND_K_FILTER_TYPE = 1,
         EQ_BAND_K_FREQ_HZ = 2,
@@ -309,6 +312,10 @@ pub mod seq {
         BEND_DOWN = 1511 => "Pitch Bend Down Range",
         PITCH_WHEEL = 1512 => "Pitch Wheel",
         KB_HOLD = 1513 => "Keyboard Hold",
+        CLIP_SLOT = 1514 => "Clip Slot",
+        CLIP_TRIGGER_MODE = 1515 => "Clip Trigger Mode",
+        CLIP_TRIG_OCTAVE = 1516 => "Clip Trigger Octave",
+        ARP_TRIG_OCTAVE = 1517 => "Arp Trigger Octave",
         SWING_DIV = 3711 => "Swing Division",
         ARP_SHAPE = 1900 => "Arp Shape",
         ARP_RATE_HZ_MODE = 1901 => "Arp Rate Hz Mode",
@@ -366,12 +373,20 @@ pub mod seq {
         ARP_VEL_HI = 5021 => "Arp Velocity High",
         ARP_PAT_NOTE_BASE = 5100 => "Arp Pattern Note 1",
         ARP_PAT_LANE_BASE = 5200 => "Arp Pattern Lane 1",
+        CLIP_LANE_BASE = 5400 => "Clip Macro Point 1",
+        ARP_AUTO_TARGET_BASE = 5026 => "Arp Automation Lane 1 Target",
+        ARP_AUTO_STEP_BASE = 5300 => "Arp Automation Step 1",
         CLIP_PLAY = 8 => "Pattern Play",
     }
 
     // Sizes the pages lay out by.
     offsets! { LIMITS:
         CLIP_NOTES = 60,
+        CLIP_LANE_POINTS = 64,
+        CLIP_LANE_MACROS = 8,
+        CLIP_LANE_VALUE_MAX = 127,
+        ARP_AUTO_LANES = 3,
+        ARP_AUTO_STEP_MAX = 200,
         SLOTS = 12,
         ARP_PAT_NOTES = 64,
         ARP_PAT_STEPS = 64,
@@ -432,12 +447,23 @@ mod tests {
     #[test]
     fn ids_agree_with_the_engine_constants() {
         assert_eq!(seq::ARP_SLOT, crate::seqbank::ARP_SLOT_PARAM);
+        assert_eq!(seq::CLIP_SLOT, crate::seqbank::CLIP_SLOT_PARAM);
+        assert_eq!(seq::CLIP_TRIGGER_MODE, crate::seqbank::CLIP_TRIGGER_PARAM);
+        assert_eq!(seq::CLIP_TRIG_OCTAVE, crate::seqbank::CLIP_TRIG_OCT_PARAM);
+        assert_eq!(seq::ARP_TRIG_OCTAVE, crate::seqbank::ARP_TRIG_OCT_PARAM);
         assert_eq!(seq::CLIP_NOTE_BASE, crate::seqbank::CLIP_NOTE_BASE);
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
         assert_eq!(seq::CLIP_NOTES as usize, crate::clip::CLIP_NOTES);
+        assert_eq!(seq::CLIP_LANE_BASE, crate::seqbank::CLIP_LANE_BASE);
+        assert_eq!(seq::CLIP_LANE_POINTS as usize, crate::clip::LANE_POINTS);
+        assert_eq!(seq::CLIP_LANE_MACROS as usize, crate::clip::LANE_MACROS);
+        assert_eq!(seq::CLIP_LANE_VALUE_MAX, crate::clip::LANE_VALUE_MAX as u32);
+        assert_eq!(crate::clip::LANE_MACROS, crate::modulation::NUM_MACROS);
         assert_eq!(seq::SLOTS as usize, crate::seqbank::SLOTS);
         assert_eq!(seq::ARP_PAT_NOTES as usize, crate::arp::PAT_NOTES);
         assert_eq!(seq::ARP_PAT_STEPS as usize, crate::arp::PAT_STEPS);
+        assert_eq!(seq::ARP_AUTO_LANES as usize, crate::arp::ARP_LANES);
+        assert_eq!(seq::ARP_AUTO_STEP_MAX, crate::arp::LANE_STEP_MAX as u32);
         assert_eq!(seq::ARP_PAT_ROW_MAX as i32, crate::arp::PAT_ROW_MAX as i32);
         assert_eq!(
             seq::ARP_PAT_ROW_SPAN as i32,

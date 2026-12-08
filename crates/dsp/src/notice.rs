@@ -1,7 +1,7 @@
 //! Parameters the engine changed by itself while processing (a clip that ends stops the transport).
 //! The host drains the list and reports each one to the UI.
 
-const CAP: usize = 8;
+const CAP: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ParamNotices {

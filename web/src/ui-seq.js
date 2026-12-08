@@ -303,7 +303,7 @@ export function createSeqContext(parent, engine, kit) {
     if (!root.isConnected || root.offsetParent === null) return;
     const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-zoom')) || 1;
     let floor = window.innerHeight;
-    document.querySelectorAll('.keyboard-dock, .kb-play-area, .nav-groups').forEach((el) => {
+    document.querySelectorAll('.keyboard-dock, .kb-play-area, .nav-groups, .mod-tray.is-open').forEach((el) => {
       const pos = getComputedStyle(el).position;
       const r = el.getBoundingClientRect();
       if ((pos === 'fixed' || pos === 'sticky') && r.height > 0) floor = Math.min(floor, r.top);
@@ -430,7 +430,7 @@ export function createSeqContext(parent, engine, kit) {
     window.addEventListener('load', fitStage);
     if (typeof ResizeObserver === 'function') {
       const ro = new ResizeObserver(fitStage);
-      document.querySelectorAll('.keyboard-dock, .kb-play-area, .app-header, .app-nav').forEach((el) => ro.observe(el));
+      document.querySelectorAll('.keyboard-dock, .kb-play-area, .app-header, .app-nav, .nav-groups, .mod-tray').forEach((el) => ro.observe(el));
     }
     requestAnimationFrame(fitStage);
     storeReadBytes(SEQ_STORE_FILE)

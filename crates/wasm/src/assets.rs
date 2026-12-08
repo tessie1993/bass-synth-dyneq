@@ -7,7 +7,9 @@
 
 use crate::formats::MAX_PATH;
 use bass_synth_formats::assets::batch::{Batch, Options, Target};
+use bass_synth_formats::assets::instrument_store::{Sender, Step};
 use bass_synth_formats::assets::note;
+use bass_synth_formats::assets::resolve;
 use bass_synth_formats::assets::wavetable::Mode;
 use bass_synth_formats::preset::batch::MAX_ARCHIVE_BYTES;
 use core::mem::take;
@@ -20,6 +22,9 @@ pub struct AssetJob {
     out: Vec<u8>,
     bufs: Vec<Vec<f32>>,
     batch: Batch,
+    /// An instrument being sent into the audio side, and the id the next transfer gets.
+    xfer: Option<Sender>,
+    xfer_id: u32,
 }
 
 #[no_mangle]
@@ -32,6 +37,8 @@ pub extern "C" fn assets_job_new() -> *mut AssetJob {
         out: Vec::new(),
         bufs: Vec::new(),
         batch: Batch::new(Options::default()),
+        xfer: None,
+        xfer_id: 0,
     }))
 }
 
@@ -61,7 +68,7 @@ pub unsafe extern "C" fn assets_job_path(job: *mut AssetJob, len: usize) -> *mut
     j.path.as_mut_ptr()
 }
 
-/// Starts a run. `target`: 0 auto (page-wide), 1 wavetable, 2 sample, 3 noise. `osc`: 0..2. `mode`:
+/// Starts a run. `target`: 0 auto (page-wide), 1 wavetable, 2 sample, 3 noise, 4 impulse response. `osc`: 0..2. `mode`:
 /// wavetable import mode code (0 auto, 1 pitch average, 2 zero snap, 3 follow, 4 frequency estimate,
 /// 5..8 FFT 256..2048, 9 single cycle, 10 split at `split` samples).
 #[no_mangle]
@@ -135,6 +142,122 @@ pub unsafe extern "C" fn assets_split_parse(job: *mut AssetJob) -> u32 {
             0
         }
     }
+}
+
+/// The order to read the picked files in: the input buffer holds their paths, one per line; text =
+/// a JSON array of indices into them. Also decides whether results wait for `assets_input_done`.
+#[no_mangle]
+pub unsafe extern "C" fn assets_read_order(job: *mut AssetJob) -> usize {
+    let j = &mut *job;
+    let list = String::from_utf8_lossy(&take(&mut j.input)).into_owned();
+    let paths: Vec<&str> = if list.is_empty() {
+        Vec::new()
+    } else {
+        list.split('\n').collect()
+    };
+    let order = j.batch.read_order(&paths);
+    let items: Vec<String> = order.iter().map(|i| i.to_string()).collect();
+    j.text = format!("[{}]", items.join(",")).into_bytes();
+    j.text.len()
+}
+
+/// Every picked file has been added.
+#[no_mangle]
+pub unsafe extern "C" fn assets_input_done(job: *mut AssetJob) {
+    (&mut *job).batch.input_done();
+}
+
+/// The id of the stored item that answers an asset: the path buffer holds `hash \t name`, the input
+/// buffer the library's JSON list. 0 when none does.
+#[no_mangle]
+pub unsafe extern "C" fn assets_lookup(job: *mut AssetJob) -> u32 {
+    let j = &mut *job;
+    let key = String::from_utf8_lossy(&take(&mut j.path)).into_owned();
+    let list = String::from_utf8_lossy(&take(&mut j.input)).into_owned();
+    let (hash, name) = key.split_once('\t').unwrap_or((key.as_str(), ""));
+    resolve::lookup(&list, hash, name).unwrap_or(0)
+}
+
+/// What to do about a loaded patch's assets: the path buffer is not used; the input buffer holds the
+/// asset report, a NUL byte, then the libraries' JSON. Text = the plan (`resolve::plan`).
+#[no_mangle]
+pub unsafe extern "C" fn assets_resolve_plan(job: *mut AssetJob) -> usize {
+    let j = &mut *job;
+    let input = take(&mut j.input);
+    let (report, libs) = match input.iter().position(|b| *b == 0) {
+        Some(i) => (&input[..i], &input[i + 1..]),
+        None => (&input[..], &[][..]),
+    };
+    let plan = resolve::plan(&String::from_utf8_lossy(report), &String::from_utf8_lossy(libs));
+    j.text = plan.into_bytes();
+    j.text.len()
+}
+
+/// Starts sending the stored instrument whose head file is in the input buffer to oscillator `slot`;
+/// 1 when it reads, else 0 with the reason in text.
+#[no_mangle]
+pub unsafe extern "C" fn assets_xfer_open(job: *mut AssetJob, slot: u32) -> u32 {
+    let j = &mut *job;
+    j.xfer_id = j.xfer_id.wrapping_add(1);
+    match Sender::open(&take(&mut j.input), slot as usize, j.xfer_id) {
+        Ok(s) => {
+            j.xfer = Some(s);
+            1
+        }
+        Err(e) => {
+            j.xfer = None;
+            j.text = e.as_bytes().to_vec();
+            0
+        }
+    }
+}
+
+/// The next step of the transfer: 1 a message is in out (post it, wait for its answer), 2 the sample
+/// file `assets_xfer_need` names is wanted (`assets_xfer_feed`), 0 done.
+#[no_mangle]
+pub unsafe extern "C" fn assets_xfer_next(job: *mut AssetJob) -> u32 {
+    let j = &mut *job;
+    let Some(x) = j.xfer.as_mut() else {
+        return 0;
+    };
+    match x.next() {
+        Step::Message => {
+            j.out = x.message().to_vec();
+            1
+        }
+        Step::Need(_) => 2,
+        Step::Done => {
+            j.xfer = None;
+            j.out.clear();
+            0
+        }
+    }
+}
+
+/// Index of the sample file the transfer wants.
+#[no_mangle]
+pub unsafe extern "C" fn assets_xfer_need(job: *mut AssetJob) -> u32 {
+    let j = &mut *job;
+    match j.xfer.as_mut().map(|x| x.next()) {
+        Some(Step::Need(k)) => k as u32,
+        _ => u32::MAX,
+    }
+}
+
+/// Hands the wanted sample file (input buffer; empty when the store has none) to the transfer.
+#[no_mangle]
+pub unsafe extern "C" fn assets_xfer_feed(job: *mut AssetJob) {
+    let j = &mut *job;
+    let bytes = take(&mut j.input);
+    if let Some(x) = j.xfer.as_mut() {
+        x.feed(&bytes);
+    }
+}
+
+/// Fraction of the instrument handed out (1 when no transfer runs).
+#[no_mangle]
+pub unsafe extern "C" fn assets_xfer_progress(job: *const AssetJob) -> f32 {
+    (&*job).xfer.as_ref().map_or(1.0, Sender::progress)
 }
 
 #[no_mangle]

@@ -5,11 +5,13 @@
 //! - Stereo Ping-Pong Delay
 //! - Mono-Below-X Bass Utility (keeps sub mono & phase-coherent!)
 //! - the reference synth rack structure: per-module bypass, level and bus (MAIN, BUS 1, BUS 2), see `FX2`
+//! - Convolve: partitioned zero-latency convolution with built-in and imported impulse responses
 
 use crate::filter::{StereoSynthFilter, SynthFilterParams, SynthFilterType};
 use crate::math::{flush_denormal, ms_to_coeff};
 use std::f32::consts::{PI, TAU};
 
+pub mod convolve;
 pub mod curve;
 pub mod delay_line;
 pub mod dynamics;
@@ -18,6 +20,7 @@ pub mod oversample;
 pub mod reverb;
 pub mod sync;
 
+pub use convolve::{X2_CONV, X2_CONV_REV, X2_IN_CONV};
 use delay_line::DelayLine;
 use mix::dry_wet;
 
@@ -57,7 +60,7 @@ impl DistType {
     }
 }
 
-pub const FX_MODULES: usize = 13;
+pub const FX_MODULES: usize = 14;
 pub const FX_EXT_LEN: usize = 45;
 
 pub const M_DIST: u8 = 0;
@@ -73,9 +76,13 @@ pub const M_EQ: u8 = 9;
 pub const M_SHIFT: u8 = 10;
 pub const M_FILTER: u8 = 11;
 pub const M_UTIL: u8 = 12;
+pub const M_CONV: u8 = 13;
 
+/// The convolver came last: patches from before it hold the first thirteen slots and leave the
+/// fourteenth at its default, so it never displaces a stored module.
 pub const DEFAULT_FX_ORDER: [u8; FX_MODULES] = [
     M_EQ, M_COMP, M_DIST, M_CHORUS, M_FLANGER, M_PHASER, M_HYPER, M_OTT, M_SHIFT, M_DELAY, M_REVERB, M_FILTER, M_UTIL,
+    M_CONV,
 ];
 
 /// the reference synth rack params (ids 2000 + index): (min, max, default).
@@ -163,10 +170,13 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
         t[X2_BUS + i] = (0.0, 2.0, 0.0);
         i += 1;
     }
-    t[X2_ORDER] = (0.0, 12.0, 11.0);
-    t[X2_ORDER + 1] = (0.0, 12.0, 12.0);
+    let last = (FX_MODULES - 1) as f32;
+    t[X2_ORDER] = (0.0, last, 11.0);
+    t[X2_ORDER + 1] = (0.0, last, 12.0);
+    t[X2_ORDER + 2] = (0.0, last, 13.0);
     t[X2_SPLIT] = (0.0, 4.0, 0.0);
     t[X2_SPLIT + 1] = (0.0, 4.0, 0.0);
+    t[X2_SPLIT + 2] = (0.0, 4.0, 0.0);
     t[X2_BUS_LEVEL] = (-24.0, 12.0, 0.0);
     t[X2_BUS_LEVEL + 2] = (-24.0, 12.0, 0.0);
     t[X2_COMP_MIX] = (0.0, 1.0, 1.0);
@@ -233,6 +243,12 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_OTT_DOWN] = (1.0, 20.0, 4.0);
     t[X2_OTT_UP] = (1.0, 10.0, 2.0);
     t[X2_FX_REV] = (0.0, FX_REV, FX_REV);
+    t[convolve::X2_CONV_REV] = (0.0, 1.0, 1.0);
+    let mut c = 0;
+    while c < convolve::CONV_PARAMS {
+        t[X2_CONV + c] = convolve::CONV_RANGES[c];
+        c += 1;
+    }
     let mut k = 0;
     while k < 3 {
         t[X2_MOD_SYNC + 2 * k + 1] = (0.0, sync::SYNC_LAST, sync::DIV_HALF);
@@ -245,11 +261,11 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
 /// step never zippers: every mix, send and level first, then drives, depths, feedbacks, gains,
 /// frequencies, Q, widths and pans. Delay and pre-delay times are left out: the delay glides on
 /// its own and a ramped pre-delay would pitch the reverb.
-pub const SMOOTHED_KNOBS: [u32; 63] = [
-    273, 276, 279, 286, 1443, 1449, 1454, 1459, 1483, 2058, 2059, 2060, 2061, 2062, 281, 2132, 2144, 272, 277, 278,
-    285, 1442, 1447, 1448, 1452, 1453, 1456, 1457, 1458, 1461, 1465, 1471, 1472, 1473, 1474, 1475, 1476, 1477, 1481,
-    1482, 2071, 2072, 2073, 2082, 2083, 2084, 2094, 2095, 2100, 2101, 2104, 2107, 2108, 2110, 2111, 2127, 2128, 2129,
-    2130, 2138, 2139, 2142, 2143,
+pub const SMOOTHED_KNOBS: [u32; 66] = [
+    273, 276, 279, 286, 1443, 1449, 1454, 1459, 1483, 2058, 2059, 2060, 2061, 2062, 281, 2132, 2144, 2188, 2187, 2179,
+    272, 277, 278, 285, 1442, 1447, 1448, 1452, 1453, 1456, 1457, 1458, 1461, 1465, 1471, 1472, 1473, 1474, 1475, 1476,
+    1477, 1481, 1482, 2071, 2072, 2073, 2082, 2083, 2084, 2094, 2095, 2100, 2101, 2104, 2107, 2108, 2110, 2111, 2127,
+    2128, 2129, 2130, 2138, 2139, 2142, 2143,
 ];
 
 /// The smoothed knobs in Hz, which ramp in equal ratios.
@@ -391,7 +407,7 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
             let (min, max, _) = FX2[i];
             match i {
                 72 | 73 | 80 | 81 | 94 | 101 | 107 | 114 | 117 | 119 | 127 | 138 | 139 | 141 => log(min, max),
-                16..=28
+                16..=29
                 | 58..=62
                 | 71
                 | 76
@@ -407,7 +423,11 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                 | 142..=144
                 | 158..=162
                 | 168
-                | 171..=173 => lin(min, max),
+                | 171..=173
+                | 179
+                | 181
+                | 187
+                | 188 => lin(min, max),
                 _ => None,
             }
         }
@@ -453,10 +473,12 @@ pub fn fx_switch_spec(id: u32) -> Option<FxSwitch> {
             let (min, max, _) = FX2[i];
             let m = |m: u8| Some(m);
             match i {
-                0..=12 | 53 | 54 => on(None),
-                32..=44 => step(min, max, None),
+                0..=13 | 53 | 54 | 176 | 182 => on(None),
+                32..=45 => step(min, max, None),
                 55 => step(min, max, m(M_FILTER)),
                 56 => step(min, max, m(M_UTIL)),
+                57 => step(min, max, m(M_CONV)),
+                183 => step(min, max, None),
                 70 => step(min, max, m(M_DIST)),
                 77 => step(min, max, m(M_HYPER)),
                 78 => on(m(M_HYPER)),
@@ -766,6 +788,7 @@ impl FxParams {
             M_SHIFT => self.ext[X_SHF] >= 0.5,
             M_FILTER => self.x2[X2_IN_FILTER] >= 0.5,
             M_UTIL => self.x2[X2_IN_UTIL] >= 0.5,
+            M_CONV => self.x2[X2_IN_CONV] >= 0.5,
             _ => false,
         }
     }
@@ -1078,6 +1101,7 @@ pub struct FxRack {
     utl_hp: [f32; 2],
     utl_side: f32,
     utl_co: [Cached; 3],
+    conv: convolve::ConvModule,
     /// Per bus and module: 0 bypassed .. 1 running, ramped so switching is click-free; < 0 not yet seen.
     fade: [[f32; FX_MODULES]; 3],
     pub sc: crate::sidechain::RackSc,
@@ -1179,6 +1203,7 @@ impl FxRack {
             utl_hp: [0.0; 2],
             utl_side: 0.0,
             utl_co: [Cached::NEW; 3],
+            conv: convolve::ConvModule::new(sr),
             fade: [[-1.0; FX_MODULES]; 3],
             sc: crate::sidechain::RackSc::new(),
         }
@@ -1246,6 +1271,7 @@ impl FxRack {
         self.utl_lp = [0.0; 2];
         self.utl_hp = [0.0; 2];
         self.utl_side = 0.0;
+        self.conv.clear();
         self.fade = [[-1.0; FX_MODULES]; 3];
         self.sc.reset();
     }
@@ -1414,6 +1440,7 @@ impl FxRack {
             M_EQ => self.fx_eq(l, r, p),
             M_SHIFT => self.fx_shift(l, r, p),
             M_FILTER => self.fx_filter(l, r, p),
+            M_CONV => self.fx_conv(l, r, p),
             _ => self.fx_util(l, r, p),
         }
     }
@@ -2262,11 +2289,13 @@ mod tests {
     }
 
     #[test]
-    fn order_covers_all_thirteen_modules() {
+    fn order_covers_every_module() {
         let mut p = bare();
         p.set_x2(X2_ORDER, 3.0);
         p.set_x2(X2_ORDER + 1, 5.0);
-        assert_eq!(&p.order[11..], &[3, 5]);
+        assert_eq!(&p.order[11..], &[3, 5, M_CONV]);
+        p.set_x2(X2_ORDER + 2, 12.0);
+        assert_eq!(p.order[13], 12);
         p.reset_x2();
         assert_eq!(p.order, DEFAULT_FX_ORDER);
     }

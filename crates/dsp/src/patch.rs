@@ -1,11 +1,12 @@
-//! Text patch format owned by the engine: the `BSP8` header, then one `id=value` line per parameter.
+//! Text patch format owned by the engine: the `BSP8` header, then one `id=value` line per parameter,
+//! LFO graph (`L`), matrix curve (`M`) and asset (`A`, see `asset_ref`) lines.
 
 use crate::BassSynthEngine;
 
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 45] = [
+const PARAM_RANGES: [(u32, u32); 50] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -29,8 +30,10 @@ const PARAM_RANGES: [(u32, u32); 45] = [
     (1600, 1664),
     (1700, 1779),
     (1780, 1799),
-    (1803, 1812),
+    (1803, 1815),
     (1820, 1851),
+    // the clip slot before the clip's values, so a slot change does not take them along
+    (1514, 1517),
     (1900, 1999),
     (2000, 2199),
     (2200, 2235),
@@ -50,7 +53,11 @@ const PARAM_RANGES: [(u32, u32); 45] = [
     (5010, 5021),
     (5100, 5163),
     (5200, 5263),
+    (5026, 5028),
+    (5300, 5363),
+    (5400, 5463),
     (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
+    (crate::multisample::PARAM_BASE, crate::multisample::PARAM_END),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -71,6 +78,9 @@ impl BassSynthEngine {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
         }
+        if let Some(line) = self.conv_patch_line() {
+            let _ = writeln!(out, "{line}");
+        }
         for (i, pair) in self.mod_curves.iter().enumerate() {
             for (tag, c) in ['C', 'A'].into_iter().zip(pair) {
                 if *c != crate::matrix::ModCurve::default() {
@@ -78,6 +88,7 @@ impl BassSynthEngine {
                 }
             }
         }
+        self.write_asset_lines(&mut out);
         out
     }
 
@@ -93,12 +104,19 @@ impl BassSynthEngine {
         self.fx_params.reset_x2();
         self.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;
         self.fx.sc.reset_params();
+        self.conv_patch_reset();
         self.arp_params.lane = crate::arp::ArpLane::default();
         self.arp_params.pat = crate::arp::ArpPattern::default();
         (self.arp_params.key_lo, self.arp_params.key_hi) = (0, 127);
         (self.arp_params.vel_lo, self.arp_params.vel_hi) = (1, 127);
         self.clip_params.offset_quant = crate::clip::ClipParams::default().offset_quant;
+        self.clip.clear_lanes();
         self.osc_coarse_st = [0.0; 3];
+        for o in &mut self.osc_params {
+            o.wt_smooth = false;
+            o.ms = crate::multisample::MsParams::default();
+        }
+        let mut asset_lines: Vec<(String, String)> = Vec::new();
         if !self.mod_locked {
             for slot in &mut self.mod_slots[32..] {
                 *slot = crate::modulation::ModSlot::default();
@@ -114,6 +132,14 @@ impl BassSynthEngine {
         let mut loop_pt_seen = 0u32;
         for line in text.lines().skip(1) {
             let Some((k, v)) = line.split_once('=') else { continue };
+            if k.trim() == "IR" {
+                self.conv_patch_read(v);
+                continue;
+            }
+            if let Some(slot) = k.trim().strip_prefix(crate::asset_ref::LINE_PREFIX) {
+                asset_lines.push((slot.to_string(), v.to_string()));
+                continue;
+            }
             if let Some(m) = k.trim().strip_prefix('M') {
                 self.import_mod_curve_line(m, v);
                 continue;
@@ -198,6 +224,10 @@ impl BassSynthEngine {
             }
         }
         self.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
+        if self.fx_params.x2[crate::fx::X2_CONV_REV] < 1.0 {
+            self.fx_params.reset_conv();
+        }
+        self.apply_asset_lines(&asset_lines);
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();

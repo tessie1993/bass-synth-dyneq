@@ -16,6 +16,23 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::{Arc, OnceLock};
 
+mod morph;
+#[cfg(test)]
+mod morph_tests;
+mod sized;
+#[cfg(test)]
+mod sized_tests;
+mod transfer;
+
+pub use morph::{
+    morph_slot, WT_MORPHS, WT_MORPH_CROSSFADE, WT_MORPH_NONE, WT_MORPH_SPECTRAL, WT_MORPH_ZERO_ALL, WT_MORPH_ZERO_FUND,
+};
+pub use sized::{
+    cycle_harmonics, effective_morph, sized_bytes, SizedTable, SIZED_BUDGET, SIZED_INVALID, SIZED_OK,
+    SIZED_OVER_BUDGET, WT_MAX_CYCLE, WT_MAX_FRAMES,
+};
+pub use transfer::{transfer_accepted, transfer_reason, view_frames, TransferPlan, TRANSFER_DONE, VIEW_MAX};
+
 /// Samples per frame of a table passed to `from_table` / `set_user_slot`.
 pub const WT_SIZE: usize = 1024;
 pub const WT_MASK: usize = WT_SIZE - 1;
@@ -47,12 +64,16 @@ const FACTORY_SIZE: usize = 2048;
 const SPEC_BINS: usize = FACTORY_SIZE / 2;
 const MAX_LEVEL_LEN: usize = 4096;
 const MIN_LEVEL_LEN: usize = 256;
-/// Level lengths `MIN_LEVEL_LEN` to `MAX_LEVEL_LEN`.
-const LEN_CLASSES: usize = 5;
+/// Shortest level of any layout (the lean levels of tables with many frames).
+const COMP_MIN_LEN: usize = 64;
+/// Level lengths `COMP_MIN_LEN` to `MAX_LEVEL_LEN`.
+const LEN_CLASSES: usize = 7;
 /// A level stores at least this many samples per cycle of its top harmonic, up to `MAX_LEVEL_LEN`.
 const LEVEL_OVERSAMPLE: usize = 12;
 /// Share of each level's pitch range, in levels, spent fading into the next one.
 const FADE_SPAN: f64 = 0.5;
+/// A crossfading read this close to a frame, in frames, reads that frame alone.
+const FRAME_SNAP: f32 = 1e-4;
 /// The loudest frame of a table, band-limited to `NORM_HARMONICS`, peaks at `PEAK_TARGET`.
 const NORM_HARMONICS: usize = 256;
 const NORM_LEN: usize = 1024;
@@ -68,6 +89,9 @@ const LANE_BASE: usize = 1 << 20;
 const POOL_SLOTS: usize = NUM_WT_LANES + 1;
 /// Seconds an oscillator crossfades from its previous bank once the new pyramid is complete.
 const XFADE_S: f32 = 0.02;
+/// Seconds an oscillator takes to move between stepped and smooth frame reads when its WT POS
+/// smoothing is switched under a note.
+pub const WT_SMOOTH_S: f32 = 0.02;
 /// Build work, in `synth_cost` units, granted per second of audio: one 4096-point pair (an
 /// estimated 100 us in wasm) per 128 samples at 48 kHz.
 const BUILD_RATE: f64 = 24_576_000.0;
@@ -90,43 +114,82 @@ struct Level {
     fade_gain: f32,
 }
 
+impl Level {
+    const ZERO: Self = Self {
+        off: 0,
+        len: 0,
+        cap: 0,
+        inc_max: 0.0,
+        fade_from: 0.0,
+        fade_gain: 0.0,
+    };
+}
+
+/// How a read between two frames weighs them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FrameInterp {
+    /// Catmull-Rom over four frames: the 16-frame banks, whose morph is part of the bank.
+    Cubic,
+    /// Tables kept at their own frame count: the nearest frame alone, or with the oscillator's
+    /// smoothing on, a crossfade of the two neighbouring frames.
+    Linear,
+}
+
+#[derive(Clone, Copy)]
 struct Layout {
     levels: [Level; WT_LEVELS],
+    /// Levels in use.
+    count: usize,
+    per_octave: usize,
+    /// Octave step of level 0 (levels above it would hold the same harmonics).
+    first: usize,
+    frames: usize,
     total: usize,
+    interp: FrameInterp,
+    /// `WT_MORPH_*` that filled the table, and the frames it was filled from.
+    morph: u32,
+    real: usize,
+}
+
+/// Three levels per octave, each at least `LEVEL_OVERSAMPLE` samples per cycle of its top harmonic
+/// up to `MAX_LEVEL_LEN`: the factory and 16-frame user banks.
+fn full_layout(frames: usize, interp: FrameInterp) -> Layout {
+    let mut levels = [Level::ZERO; WT_LEVELS];
+    let mut off = 0;
+    for (k, lv) in levels.iter_mut().enumerate() {
+        let c = (1usize << TOP_LOG2) as f64 * 2.0_f64.powf(-(k as f64) / LEVELS_PER_OCTAVE as f64);
+        let cap = ((c + 1e-6) as usize).clamp(1, SPEC_BINS - 1);
+        let len = (LEVEL_OVERSAMPLE * cap)
+            .next_power_of_two()
+            .clamp(MIN_LEVEL_LEN, MAX_LEVEL_LEN);
+        let inc_max = 0.5 / c;
+        let fade_from = inc_max * 2.0_f64.powf(-FADE_SPAN / LEVELS_PER_OCTAVE as f64);
+        *lv = Level {
+            off,
+            len,
+            cap,
+            inc_max: inc_max as f32,
+            fade_from: fade_from as f32,
+            fade_gain: (1.0 / (inc_max - fade_from)) as f32,
+        };
+        off += frames * len;
+    }
+    Layout {
+        levels,
+        count: WT_LEVELS,
+        per_octave: LEVELS_PER_OCTAVE,
+        first: 0,
+        frames,
+        total: off,
+        interp,
+        morph: WT_MORPH_NONE,
+        real: frames,
+    }
 }
 
 fn layout() -> &'static Layout {
     static LAYOUT: OnceLock<Layout> = OnceLock::new();
-    LAYOUT.get_or_init(|| {
-        let mut levels = [Level {
-            off: 0,
-            len: 0,
-            cap: 0,
-            inc_max: 0.0,
-            fade_from: 0.0,
-            fade_gain: 0.0,
-        }; WT_LEVELS];
-        let mut off = 0;
-        for (k, lv) in levels.iter_mut().enumerate() {
-            let c = (1usize << TOP_LOG2) as f64 * 2.0_f64.powf(-(k as f64) / LEVELS_PER_OCTAVE as f64);
-            let cap = ((c + 1e-6) as usize).clamp(1, SPEC_BINS - 1);
-            let len = (LEVEL_OVERSAMPLE * cap)
-                .next_power_of_two()
-                .clamp(MIN_LEVEL_LEN, MAX_LEVEL_LEN);
-            let inc_max = 0.5 / c;
-            let fade_from = inc_max * 2.0_f64.powf(-FADE_SPAN / LEVELS_PER_OCTAVE as f64);
-            *lv = Level {
-                off,
-                len,
-                cap,
-                inc_max: inc_max as f32,
-                fade_from: fade_from as f32,
-                fade_gain: (1.0 / (inc_max - fade_from)) as f32,
-            };
-            off += WT_FRAMES * len;
-        }
-        Layout { levels, total: off }
-    })
+    LAYOUT.get_or_init(|| full_layout(WT_FRAMES, FrameInterp::Cubic))
 }
 
 /// Whether level `k` of a source holding `harm` harmonics equals level `k - 1`.
@@ -159,7 +222,7 @@ fn comp_table(n: usize) -> &'static [f32] {
     let all = COMP.get_or_init(|| {
         let mut v = vec![0.0_f32; LEN_CLASSES * SPEC_BINS];
         for j in 0..LEN_CLASSES {
-            let n = MIN_LEVEL_LEN << j;
+            let n = COMP_MIN_LEN << j;
             for h in 1..SPEC_BINS.min(n / 2) {
                 let x = std::f64::consts::PI * h as f64 / n as f64;
                 let s = x.sin() / x;
@@ -168,7 +231,7 @@ fn comp_table(n: usize) -> &'static [f32] {
         }
         v
     });
-    let j = (n / MIN_LEVEL_LEN).trailing_zeros() as usize;
+    let j = (n / COMP_MIN_LEN).trailing_zeros() as usize;
     &all[j * SPEC_BINS..][..SPEC_BINS]
 }
 
@@ -267,9 +330,13 @@ struct Spectra {
 
 impl Spectra {
     fn new() -> Self {
+        Self::with_frames(WT_FRAMES)
+    }
+
+    fn with_frames(frames: usize) -> Self {
         Self {
-            re: vec![0.0; WT_FRAMES * SPEC_BINS],
-            im: vec![0.0; WT_FRAMES * SPEC_BINS],
+            re: vec![0.0; frames * SPEC_BINS],
+            im: vec![0.0; frames * SPEC_BINS],
             harm: 0,
         }
     }
@@ -429,12 +496,12 @@ pub struct WavetableBank {
     data: Arc<[i16]>,
     /// Per level, per frame: the value of one sample step.
     scale: Box<[f32]>,
-    lay: &'static Layout,
+    lay: Layout,
 }
 
 impl WavetableBank {
     fn empty(name: &'static str) -> Self {
-        let lay = layout();
+        let lay = *layout();
         Self {
             name,
             data: Arc::from(vec![0_i16; lay.total]),
@@ -452,7 +519,7 @@ impl WavetableBank {
     /// One unit of a build from `spec` (see `BUILD_STEPS`). Levels build in order, so a level that
     /// repeats the one before copies it.
     fn build_step(&mut self, spec: &Spectra, step: usize, re: &mut [f32], im: &mut [f32]) {
-        let lay = self.lay;
+        let lay = &self.lay;
         let (k, fa) = (step / PAIRS, 2 * (step % PAIRS));
         let lv = lay.levels[k];
         let n = lv.len;
@@ -507,6 +574,26 @@ impl WavetableBank {
         }
     }
 
+    /// Frames of the table.
+    pub fn frames(&self) -> usize {
+        self.lay.frames
+    }
+
+    /// How reads between frames weigh them.
+    pub fn interp(&self) -> FrameInterp {
+        self.lay.interp
+    }
+
+    /// The `WT_MORPH_*` that filled the table.
+    pub fn morph(&self) -> u32 {
+        self.lay.morph
+    }
+
+    /// Frames the table was made from: its own frames, or those a morph filled it from.
+    pub fn real_frames(&self) -> usize {
+        self.lay.real
+    }
+
     fn level_bytes(&self) -> usize {
         self.data.len() * std::mem::size_of::<i16>() + self.scale.len() * std::mem::size_of::<f32>()
     }
@@ -514,23 +601,34 @@ impl WavetableBank {
     /// Levels and frames for a read at frame position `wt_pos` in [0, 1] and phase increment `inc`
     /// (cycles per sample, after every pitch modulation). No level it names holds a harmonic that
     /// `inc` would put above Nyquist; from half a cycle per sample up the read is silent.
+    /// A table kept at its own frame count steps from frame to frame (the nearest one sounds).
     #[inline(always)]
     pub fn cursor(&self, wt_pos: f32, inc: f32) -> WtCursor {
-        self.cursor_scaled(wt_pos, inc, 1.0)
+        self.cursor_scaled(wt_pos, inc, 1.0, 0.0)
     }
 
-    /// `cursor`, with the read scaled by `gain`.
+    /// `cursor` with WT POS smoothing `smooth` in [0, 1]: at 1 a table kept at its own frame count
+    /// crossfades the two frames around `wt_pos`, at 0 it steps; between, the weights move from one
+    /// to the other. The 16-frame banks read the same at any `smooth`.
     #[inline(always)]
-    fn cursor_scaled(&self, wt_pos: f32, inc: f32, gain: f32) -> WtCursor {
-        let levels = &self.lay.levels;
+    pub fn cursor_smooth(&self, wt_pos: f32, inc: f32, smooth: f32) -> WtCursor {
+        self.cursor_scaled(wt_pos, inc, 1.0, smooth)
+    }
+
+    /// `cursor_smooth`, with the read scaled by `gain`.
+    #[inline(always)]
+    fn cursor_scaled(&self, wt_pos: f32, inc: f32, gain: f32, smooth: f32) -> WtCursor {
+        let lay = &self.lay;
+        let levels = &lay.levels;
         let mut cur = WtCursor::SILENT;
         let a = inc.abs();
         if !(a < 0.5) {
             return cur;
         }
+        let last = lay.count - 1;
         let octave = ((a.to_bits() >> 23) & 0xff) as i32 - 126 + TOP_LOG2 as i32;
-        let mut k = (octave * LEVELS_PER_OCTAVE as i32).clamp(0, WT_LEVELS as i32 - 1) as usize;
-        while k < WT_LEVELS - 1 && a > levels[k].inc_max {
+        let mut k = (octave * lay.per_octave as i32 - lay.first as i32).clamp(0, last as i32) as usize;
+        while k < last && a > levels[k].inc_max {
             k += 1;
         }
         let lv = &levels[k];
@@ -539,36 +637,54 @@ impl WavetableBank {
         } else {
             0.0
         };
-        let k1 = (k + 1).min(WT_LEVELS - 1);
+        let k1 = (k + 1).min(last);
         let mix = [1.0 - fade, if k1 > k { fade } else { 0.0 }];
 
+        let frames = lay.frames;
         let pos = if wt_pos >= 0.0 { wt_pos.min(1.0) } else { 0.0 };
-        let fp = pos * (WT_FRAMES - 1) as f32;
-        let f = (fp as usize).min(WT_FRAMES - 1);
+        let fp = pos * (frames - 1) as f32;
+        let f = (fp as usize).min(frames - 1);
         let t = fp - f as f32;
-        cur.frame = [
-            f.saturating_sub(1),
-            f,
-            (f + 1).min(WT_FRAMES - 1),
-            (f + 2).min(WT_FRAMES - 1),
-        ];
         let mut fw = [0.0, 1.0, 0.0, 0.0];
-        if t > 0.0 {
-            let t2 = t * t;
-            let t3 = t2 * t;
-            fw = [
-                -0.5 * t3 + t2 - 0.5 * t,
-                1.5 * t3 - 2.5 * t2 + 1.0,
-                -1.5 * t3 + 2.0 * t2 + 0.5 * t,
-                0.5 * t3 - 0.5 * t2,
-            ];
+        match lay.interp {
+            FrameInterp::Cubic => {
+                cur.frame = [f.saturating_sub(1), f, (f + 1).min(frames - 1), (f + 2).min(frames - 1)];
+                if t > 0.0 {
+                    let t2 = t * t;
+                    let t3 = t2 * t;
+                    fw = [
+                        -0.5 * t3 + t2 - 0.5 * t,
+                        1.5 * t3 - 2.5 * t2 + 1.0,
+                        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+                        0.5 * t3 - 0.5 * t2,
+                    ];
+                }
+            }
+            FrameInterp::Linear => {
+                let r = fp.round();
+                let (f, t) = if (fp - r).abs() < FRAME_SNAP {
+                    ((r as usize).min(frames - 1), 0.0)
+                } else {
+                    (f, t)
+                };
+                let near = if t >= 0.5 { 1.0 } else { 0.0 };
+                let tw = if smooth >= 1.0 {
+                    t
+                } else if smooth > 0.0 {
+                    near + smooth * (t - near)
+                } else {
+                    near
+                };
+                cur.frame = [f, f, (f + 1).min(frames - 1), f];
+                fw = [0.0, 1.0 - tw, tw, 0.0];
+            }
         }
         for (l, &kl) in [k, k1].iter().enumerate() {
             let lv = &levels[kl];
             cur.level[l] = (lv.off, lv.len);
             cur.mix[l] = mix[l];
             let g = gain * mix[l];
-            let sc = &self.scale[kl * WT_FRAMES..][..WT_FRAMES];
+            let sc = &self.scale[kl * frames..][..frames];
             for ((w, &fwj), &fr) in cur.w[l].iter_mut().zip(&fw).zip(&cur.frame) {
                 *w = g * fwj * sc[fr];
             }
@@ -628,7 +744,7 @@ impl WavetableBank {
 
     /// One full-bandwidth frame at `out.len()` evenly spaced phases, for the waveform displays.
     pub fn preview_frame(&self, frame_idx: usize, out: &mut [f32]) {
-        let f = frame_idx.min(WT_FRAMES - 1);
+        let f = frame_idx.min(self.lay.frames - 1);
         let top = &self.lay.levels[0];
         let mut cur = WtCursor::SILENT;
         cur.level = [(top.off, top.len); 2];
@@ -665,13 +781,19 @@ impl<'a> WtView<'a> {
     /// `WavetableBank::cursor` for every bank in view.
     #[inline(always)]
     pub fn cursor(&self, wt_pos: f32, inc: f32) -> WtViewCursor {
+        self.cursor_smooth(wt_pos, inc, 0.0)
+    }
+
+    /// `WavetableBank::cursor_smooth` for every bank in view.
+    #[inline(always)]
+    pub fn cursor_smooth(&self, wt_pos: f32, inc: f32, smooth: f32) -> WtViewCursor {
         WtViewCursor {
             a: match self.a {
-                Some(bank) if self.wb < 1.0 => bank.cursor_scaled(wt_pos, inc, 1.0 - self.wb),
+                Some(bank) if self.wb < 1.0 => bank.cursor_scaled(wt_pos, inc, 1.0 - self.wb, smooth),
                 _ => WtCursor::SILENT,
             },
             b: match self.b {
-                Some(bank) if self.wb > 0.0 => bank.cursor_scaled(wt_pos, inc, self.wb),
+                Some(bank) if self.wb > 0.0 => bank.cursor_scaled(wt_pos, inc, self.wb, smooth),
                 _ => WtCursor::SILENT,
             },
         }
@@ -811,6 +933,8 @@ struct Pool {
     /// Bumped each time a bank's content changes.
     gen: [u32; NUM_WT_ALL],
     peaks: [f32; WT_FRAMES],
+    /// Tables kept at their own frame count; lanes name them by `POOL_SLOTS + index`.
+    sized: Vec<Option<sized::SizedSlot>>,
     job: Job,
     credit: f64,
     clock: u64,
@@ -839,6 +963,7 @@ impl Pool {
             pending: [false; NUM_WT_USER_SLOTS],
             gen: [0; NUM_WT_ALL],
             peaks: [0.0; WT_FRAMES],
+            sized: (0..sized::MAX_SIZED).map(|_| None).collect(),
             job: Job::Idle,
             credit: 0.0,
             clock: 0,
@@ -846,12 +971,11 @@ impl Pool {
         }
     }
 
-    fn slot_bank(&self, slot: Option<usize>) -> Option<&WavetableBank> {
-        slot.map(|s| &self.slots[s].bank)
-    }
-
     /// The slot holding the current pyramid of `bank`.
     fn ready(&self, bank: usize) -> Option<usize> {
+        if let Some(i) = self.sized_ready(bank) {
+            return Some(i);
+        }
         let id = Some((bank, self.gen[bank]));
         self.slots.iter().position(|s| s.holds == id)
     }
@@ -1035,7 +1159,9 @@ impl Pool {
                 continue;
             };
             let Some(t) = self.ready(bank) else { continue };
-            self.slots[t].used = self.clock;
+            if let Some(s) = self.slots.get_mut(t) {
+                s.used = self.clock;
+            }
             let lane = &mut self.lanes[i];
             if lane.cur == Some(t) || lane.fade > 0 {
                 continue;
@@ -1058,6 +1184,11 @@ pub struct WavetableLibrary {
     pub banks: Vec<WavetableBank>,
     scratch: WtScratch,
     pool: Option<Box<Pool>>,
+    /// A sized table being handed over (`sized_begin` .. `sized_commit`).
+    arriving: Option<Box<sized::Arriving>>,
+    /// Reassembly of a table arriving in messages (`transfer_buf`, `transfer_apply`).
+    rx: Option<transfer::Rx>,
+    msg: Vec<u8>,
 }
 
 impl WavetableLibrary {
@@ -1073,6 +1204,9 @@ impl WavetableLibrary {
             banks,
             scratch: WtScratch::new(),
             pool: None,
+            arriving: None,
+            rx: None,
+            msg: Vec::new(),
         }
     }
 
@@ -1085,6 +1219,9 @@ impl WavetableLibrary {
             banks: Vec::new(),
             scratch: WtScratch::new(),
             pool: Some(Box::new(Pool::new())),
+            arriving: None,
+            rx: None,
+            msg: Vec::new(),
         }
     }
 
@@ -1109,7 +1246,11 @@ impl WavetableLibrary {
         }
         let sc = &mut self.scratch;
         analyze(data, WT_SIZE, false, &mut sc.spec, &mut sc.re, &mut sc.im);
-        self.banks[NUM_WT_BANKS + slot].rebuild(&sc.spec, &mut sc.re, &mut sc.im);
+        let bank = &mut self.banks[NUM_WT_BANKS + slot];
+        if bank.lay.interp != FrameInterp::Cubic {
+            *bank = WavetableBank::empty(bank_name(NUM_WT_BANKS + slot));
+        }
+        bank.rebuild(&sc.spec, &mut sc.re, &mut sc.im);
     }
 
     /// A bank of a library made with `new`.
@@ -1167,13 +1308,16 @@ impl WavetableLibrary {
         if l.fade > 0 {
             return None;
         }
-        p.slots[l.cur?].holds.map(|(b, _)| b)
+        p.slot_holds(l.cur?).map(|(b, _)| b)
     }
 
     /// Bytes of level pyramids this library holds.
     pub fn level_bytes(&self) -> usize {
         match self.pool.as_deref() {
-            Some(p) => p.slots.iter().map(|s| s.bank.level_bytes()).sum(),
+            Some(p) => {
+                p.slots.iter().map(|s| s.bank.level_bytes()).sum::<usize>()
+                    + p.sized.iter().flatten().map(|s| s.bank.level_bytes()).sum::<usize>()
+            }
             None => self.banks.iter().map(WavetableBank::level_bytes).sum(),
         }
     }
@@ -1185,6 +1329,10 @@ impl WavetableLibrary {
             return;
         };
         let b = bank.min(NUM_WT_ALL - 1);
+        if let Some(sb) = p.sized_for(b) {
+            sb.preview_frame(frame, out);
+            return;
+        }
         if b >= NUM_WT_BANKS && p.pending[b - NUM_WT_BANKS] {
             match p.slots.iter().find(|s| matches!(s.holds, Some((x, _)) if x == b)) {
                 Some(s) => s.bank.preview_frame(frame, out),

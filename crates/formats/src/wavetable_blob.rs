@@ -9,7 +9,7 @@ pub const MAX_TABLES: usize = 3;
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn quantize(x: f32) -> i16 {
+pub(crate) fn quantize(x: f32) -> i16 {
     let t = f64::from(x.clamp(-1.0, 1.0)) * 32767.0 + 0.5;
     let mut q = t as i32;
     if f64::from(q) > t {
@@ -18,7 +18,7 @@ fn quantize(x: f32) -> i16 {
     q as i16
 }
 
-fn push_base64(out: &mut String, bytes: impl Iterator<Item = u8>) {
+pub(crate) fn push_base64(out: &mut String, bytes: impl Iterator<Item = u8>) {
     let mut acc = 0u32;
     let mut n = 0;
     for b in bytes {
@@ -44,7 +44,7 @@ fn push_base64(out: &mut String, bytes: impl Iterator<Item = u8>) {
     }
 }
 
-fn base64_bytes(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_bytes(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut acc = 0u32;
     let mut bits = 0;

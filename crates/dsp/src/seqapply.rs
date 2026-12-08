@@ -1,15 +1,15 @@
 //! Loads bank slots into the engine. The writer remembers what it wrote, so the engine's change
 //! notifications for those values are not mistaken for edits made on the engine.
 
-use crate::clip::CLIP_NOTES;
-use crate::seqbank::{SeqBanks, SlotNote, ARP_IDS, CLIP_NOTE_BASE};
+use crate::clip::{CLIP_NOTES, LANE_POINTS};
+use crate::seqbank::{SeqBanks, SlotNote, ARP_IDS, ARP_TRIG_OCT_PARAM, CLIP_LANE_BASE, CLIP_NOTE_BASE};
 use crate::BassSynthEngine;
 
 /// `SlotWriter::param_changed`: an arp setting went to the bank.
 pub const CHANGED_ARP: u32 = 1;
 /// A clip setting went to the bank.
 pub const CHANGED_CLIP: u32 = 2;
-/// A clip note parameter changed on the engine: the bank has to pull the notes.
+/// A clip note or macro lane parameter changed on the engine: the bank has to pull them.
 pub const CHANGED_NOTES: u32 = 3;
 
 #[derive(Clone, Debug, Default)]
@@ -20,8 +20,9 @@ pub struct SlotWriter {
 impl SlotWriter {
     fn write(&mut self, e: &mut BassSynthEngine, pairs: &[(u32, f32)]) -> usize {
         let before: Vec<f32> = pairs.iter().map(|p| e.get_param(p.0)).collect();
-        for (&(id, v), &was) in pairs.iter().zip(&before) {
-            if was != v {
+        // read again before each write: selecting a slot can change what the engine holds
+        for &(id, v) in pairs {
+            if e.get_param(id) != v {
                 e.set_param(id, v);
             }
         }
@@ -59,13 +60,15 @@ impl SlotWriter {
                 return 0;
             }
         }
-        if (CLIP_NOTE_BASE..CLIP_NOTE_BASE + CLIP_NOTES as u32).contains(&id) {
+        if (CLIP_NOTE_BASE..CLIP_NOTE_BASE + CLIP_NOTES as u32).contains(&id)
+            || (CLIP_LANE_BASE..CLIP_LANE_BASE + LANE_POINTS as u32).contains(&id)
+        {
             return CHANGED_NOTES;
         }
         if !banks.edit(id, v) {
             return 0;
         }
-        if ARP_IDS.contains(&id) {
+        if ARP_IDS.contains(&id) || id == ARP_TRIG_OCT_PARAM {
             CHANGED_ARP
         } else {
             CHANGED_CLIP

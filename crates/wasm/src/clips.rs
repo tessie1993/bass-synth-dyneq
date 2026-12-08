@@ -716,7 +716,10 @@ mod tests {
             seq_bank_load(h, 1, 2, 0);
             let n = seq_pull_ids(h) as usize;
             let ids: Vec<u32> = hr(h).nums.iter().map(|&x| x as u32).collect();
-            assert_eq!(n, 1 + seqbank::ARP_N + seqbank::CLIP_SET_N + CLIP_NOTES);
+            assert_eq!(
+                n,
+                5 + seqbank::ARP_N + seqbank::CLIP_SET_N + bass_synth_dsp::clip::LANE_POINTS + CLIP_NOTES
+            );
             let note = ClipNote::new(4, 6, 45, 1.0).pack();
             let vals: Vec<f64> = ids
                 .iter()

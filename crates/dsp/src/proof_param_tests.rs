@@ -45,6 +45,9 @@ fn not_a_knob(id: u32) -> Option<&'static str> {
             "id 0 is the matrix row's empty destination; MAIN and DIRECT level (2344, 2345) are the output destinations"
         }
         1600..=1663 => "legacy step velocity",
+        2178 | 2184..=2186 => {
+            "reshapes the CONVOLVE impulse, which is prepared off the audio thread and swapped in with a crossfade"
+        }
         _ => return None,
     })
 }
@@ -64,7 +67,9 @@ fn slot_of(id: u32) -> Option<usize> {
 /// delay's repeats inside the rendered window and its right side unlinked (synced for its division),
 /// a module processing highs only for the splitter crossover, a mid band with gain for its frequency
 /// and Q, the reverb, compressor and multiband modes whose controls these are, a sidechain unit in TRIGGER mode on OSC A for its threshold and smoothing, and the
-/// utility's sidechain on its WIDTH target, the one setting that differs from its gain targets.
+/// utility's sidechain on its WIDTH target, the one setting that differs from its gain targets;
+/// the convolver on the plate for its impulse menu (both ends of which are other impulses) and
+/// synced for its pre-delay division.
 fn fx_setup(id: u32) -> Vec<(u32, f32)> {
     use crate::sidechain::*;
     match id {
@@ -73,8 +78,14 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
         1431 => vec![(1420, 1.0)],
         1474 | 1475 => vec![(1473, 9.0)],
         2114 => vec![(2113, 1.0)],
+        1813..=1815 => {
+            let o = id - 1813;
+            vec![(102 + 20 * o, (WT_CONTENT_BANK + o) as f32), (106 + 20 * o, 0.3)]
+        }
         2168 => vec![(2167, 1.0)],
         2171..=2173 => vec![(2170, 1.0)],
+        2177 => vec![(2177, 2.0)],
+        2183 => vec![(2182, 1.0)],
         SC_ID_BASE..=2807 => {
             let (unit, field) = (
                 ((id - SC_ID_BASE) as usize) / SC_STRIDE,
@@ -110,8 +121,33 @@ fn fx_hold(id: u32) -> usize {
     }
 }
 
+/// Bank of OSC A's content slot; B and C follow.
+const WT_CONTENT_BANK: u32 = crate::wavetable::NUM_WT_BANKS as u32 + 1;
+
+/// WT POS smoothing only acts on a table kept at its own frame count: the oscillator plays two
+/// frames (a sine, then its third harmonic) between which its WT POS sits.
+fn load_two_frame_table(e: &mut BassSynthEngine, osc: usize) {
+    use crate::wavetable::{SizedTable, SIZED_OK, WT_MORPH_NONE};
+    const CYCLE: usize = 2048;
+    let pcm: Vec<f32> = (0..2 * CYCLE)
+        .map(|i| {
+            let x = std::f32::consts::TAU * (i % CYCLE) as f32 / CYCLE as f32;
+            if i < CYCLE {
+                x.sin()
+            } else {
+                (3.0 * x).sin()
+            }
+        })
+        .collect();
+    let t = SizedTable::build(&pcm, 2, CYCLE, WT_MORPH_NONE).unwrap();
+    assert_eq!(e.wt_lib.set_user_sized(1 + osc, &t), SIZED_OK);
+}
+
 /// A row parameter is probed on a live row: Macro 1 onto OSC A level, scaled by Macro 2.
 fn arm(e: &mut BassSynthEngine, id: u32) {
+    if (1813..=1815).contains(&id) {
+        load_two_frame_table(e, (id - 1813) as usize);
+    }
     set_all(e, &fx_setup(id));
     if let Some(s) = slot_of(id) {
         row(e, s, macro_src(0), 118, 0.5, false);
@@ -123,6 +159,8 @@ fn ends(m: &ParamMeta) -> [f32; 2] {
     match m.id {
         1940..=1999 => [0.0, clip_note(52)],
         5100..=5163 => [0.0, crate::arp::PatNote::new(0, 1, 2, false).pack()],
+        // MACRO 1 to the top from the clip's start; the rig's macro 1 sits at 0.3
+        5400..=5463 => [0.0, crate::clip::LanePoint::new(0, 0, 127).pack()],
         // Both ends are "no loopback": point 2 of the rig's drawn shape is a real one
         3720..=3759 if (m.id - 3720) % 4 == 3 => [0.0, 2.0],
         _ => [m.min, m.max],
