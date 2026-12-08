@@ -3601,6 +3601,52 @@ impl BassSynthEngine {
     }
 
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
+    /// The cycle oscillator `o` plays, warped, for the 2D display (`osc::cycle_preview`). Returns
+    /// the note-start phase (PHASE) as a sample index into `out`.
+    pub fn osc_cycle_preview(&self, o: usize, out: &mut [f32]) -> usize {
+        let Some(p) = self.osc_params.get(o) else {
+            out.fill(0.0);
+            return 0;
+        };
+        osc::cycle_preview(p, &self.wt_lib, out);
+        ((p.phase * out.len() as f32) as usize).min(out.len().saturating_sub(1))
+    }
+
+    /// Whether oscillator `o` shows its WARP Var fader: a warp slot is on Sync.
+    pub fn warp_var_shown(&self, o: usize) -> bool {
+        self.osc_params
+            .get(o)
+            .is_some_and(|p| p.warp1_mode == WarpMode::Sync || p.warp2_mode == WarpMode::Sync)
+    }
+
+    /// Parameter writes that swap WARP 1 and WARP 2 of oscillator `o`: modes, amounts, unison warp
+    /// spreads, and the destination of every matrix row on one of those amounts.
+    pub fn warp_swap_changes(&self, o: usize) -> Vec<(u32, f32)> {
+        let Some(p) = self.osc_params.get(o) else {
+            return Vec::new();
+        };
+        let (b, u) = (100 + 20 * o as u32, 2500 + 20 * o as u32);
+        let mut out = vec![
+            (b + 13, p.warp2_mode as u8 as f32),
+            (b + 15, p.warp1_mode as u8 as f32),
+            (b + 14, p.warp2_amt),
+            (b + 16, p.warp1_amt),
+            (u + 4, p.uni_warp2),
+            (u + 5, p.uni_warp1),
+        ];
+        for (s, slot) in self.mod_slots.iter().enumerate() {
+            let to = match slot.dest {
+                d if d == b + 14 => b + 16,
+                d if d == b + 16 => b + 14,
+                d if d == u + 4 => u + 5,
+                d if d == u + 5 => u + 4,
+                _ => continue,
+            };
+            out.push((modulation::mod_slot_param_id(s, 1), to as f32));
+        }
+        out
+    }
+
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
         self.wt_lib
             .preview_frame(bank, frame.min(self.wt_lib.frames(bank) - 1), out);

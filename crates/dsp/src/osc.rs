@@ -1933,6 +1933,40 @@ impl Default for OscState {
     }
 }
 
+/// One cycle of a wavetable oscillator at its WT POS through both warps, the partner oscillator at
+/// rest, at `out.len()` evenly spaced phases: what the 2D display draws.
+pub fn cycle_preview(params: &OscParams, wt_lib: &WavetableLibrary, out: &mut [f32]) {
+    let n = out.len().max(1);
+    let (m1, m2) = (params.warp1_mode, params.warp2_mode);
+    let (a1, a2) = (params.warp1_amt, params.warp2_amt);
+    let ws = WarpSet {
+        m1,
+        a1,
+        m2,
+        a2,
+        mod_val: 0.0,
+        var: params.sync_var,
+        odd_even: m1 == WarpMode::OddEven || m2 == WarpMode::OddEven,
+    };
+    let bank = wt_lib.view(params.bank);
+    let inc = 1.0 / n as f32;
+    let rate = warp_read_rate(m1, a1) * warp_read_rate(m2, a2);
+    let smooth = if params.wt_smooth { 1.0 } else { 0.0 };
+    let cur = bank.cursor_smooth(params.wt_pos, inc * rate, smooth);
+    let mut filt = [[0.0_f32; 2]; 2];
+    // The warp filters run one cycle ahead so the shown one is settled
+    for pass in 0..2 {
+        for (i, slot) in out.iter_mut().enumerate() {
+            let mut s = ws.read(&bank, &cur, i as f32 * inc);
+            s = apply_amp_warp(s, m1, a1, 0.0, &mut filt[0], 1.0, n as f32);
+            s = apply_amp_warp(s, m2, a2, 0.0, &mut filt[1], 1.0, n as f32);
+            if pass == 1 {
+                *slot = s;
+            }
+        }
+    }
+}
+
 #[inline(always)]
 fn warp_bend(p: f32, shift: f32) -> f32 {
     if p < shift {
@@ -3920,6 +3954,49 @@ mod osc_panel_tests {
             (1.0, 0, 2.0, 1.0, 0)
         );
         assert_eq!(WarpMode::from_u8(15), WarpMode::Wavefold);
+    }
+
+    #[test]
+    fn cycle_preview_matches_the_rendered_cycle_through_sync_and_hard_clip() {
+        let lib = WavetableLibrary::new();
+        for (m1, a1, m2, a2, pos) in [
+            (WarpMode::Sync, 0.4, WarpMode::HardClip, 0.3, SAW),
+            (WarpMode::Mirror, 0.7, WarpMode::Off, 0.0, SQUARE),
+            (WarpMode::Flip, 0.4, WarpMode::Pwm, 0.5, 0.0),
+            (WarpMode::Off, 0.0, WarpMode::Off, 0.0, 0.3),
+        ] {
+            let p = OscParams {
+                warp1_mode: m1,
+                warp1_amt: a1,
+                warp2_mode: m2,
+                warp2_amt: a2,
+                ..shape(pos)
+            };
+            let mut view = vec![0.0_f32; 480];
+            cycle_preview(&p, &lib, &mut view);
+            let out = render_hz(&p, LOW_HZ, 480 * 4, true);
+            // One centred voice at full level comes out at the cycle's own level
+            let cycle = &out[480 * 3..];
+            assert!(
+                rel_diff(&view, cycle) < 1e-2,
+                "{m1:?} / {m2:?}: {}",
+                rel_diff(&view, cycle)
+            );
+        }
+        // Not the raw frame: the warps show
+        let mut raw = vec![0.0_f32; 480];
+        let mut warped = vec![0.0_f32; 480];
+        cycle_preview(&shape(SAW), &lib, &mut raw);
+        cycle_preview(
+            &OscParams {
+                warp1_mode: WarpMode::Sync,
+                warp1_amt: 0.5,
+                ..shape(SAW)
+            },
+            &lib,
+            &mut warped,
+        );
+        assert!(rel_diff(&raw, &warped) > 0.2);
     }
 
     #[test]
