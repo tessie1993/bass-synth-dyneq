@@ -1041,7 +1041,7 @@ impl BassSynthEngine {
             clip_len: 16,
             eq: DynamicEq::new(sr),
             fx: FxRack::new(sr),
-            wt_lib: WavetableLibrary::new(),
+            wt_lib: WavetableLibrary::for_engine(),
             sample_lib: SampleLibrary::new(),
             voices: (0..MAX_VOICES).map(Voice::new).collect(),
             steal_tails: (0..STEAL_TAILS).map(|i| Voice::new(MAX_VOICES + i)).collect(),
@@ -2071,11 +2071,23 @@ impl BassSynthEngine {
                 && global_source(slot.aux, &self.lfo_params, &macro_glob);
         }
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
+        if !self.tail_render {
+            let want = core::array::from_fn(|i| {
+                let o = &self.osc_params[i];
+                (o.enabled && o.mode == OscMode::Wavetable).then_some(o.bank)
+            });
+            let idle = self.voices_active == 0 && self.out_quiet;
+            self.wt_lib.begin_block(want, frames, sr, idle);
+        }
         // Oscillator params as the voices read them: HOST BPM is stamped once per block, and a
         // voice copies them only when a matrix row actually moves an oscillator knob.
         let mut osc_base = self.osc_params;
-        for o in &mut osc_base {
+        for (i, o) in osc_base.iter_mut().enumerate() {
             o.host_bpm = self.bpm;
+            // Wavetable reads go through the oscillator's lane: its bank, or two while it crossfades
+            if o.mode == OscMode::Wavetable {
+                o.bank = wavetable::lane_index(i);
+            }
         }
         let mut sub_base = self.sub_params;
         let mut noise_base = self.noise_params;
@@ -2111,6 +2123,9 @@ impl BassSynthEngine {
         let x_taps = osc::cross_mod_taps(&osc_base);
 
         for s in 0..frames {
+            if !self.tail_render {
+                self.wt_lib.tick();
+            }
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
             self.seq_log.advance();
@@ -3451,7 +3466,7 @@ impl BassSynthEngine {
 
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
-        self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
+        self.wt_lib.preview_frame(bank, frame.min(WT_FRAMES - 1), out);
     }
 
     pub fn sample_view(&self, bank: usize, kind: u32, out: &mut [f32]) {
@@ -3568,7 +3583,7 @@ impl BassSynthEngine {
                 match k {
                     0 => o.enabled = v >= 0.5,
                     1 => o.mode = OscMode::from_u8(v as u8),
-                    2 => o.bank = (v.max(0.0) as usize) % self.wt_lib.banks.len(),
+                    2 => o.bank = (v.max(0.0) as usize) % wavetable::NUM_WT_ALL,
                     3 => o.octave = (v.round() as i32).clamp(-4, 4),
                     4 => o.semitone = (v.round() as i32).clamp(-12, 12),
                     5 => o.fine_cents = v.clamp(-100.0, 100.0),
