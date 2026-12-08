@@ -24,11 +24,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bass-synth-rec"
+version = "0.1.0"
+dependencies = [
+ "bass-synth-dsp",
+]
+
+[[package]]
 name = "bass-synth-wasm"
 version = "0.1.0"
 dependencies = [
  "bass-synth-dsp",
  "bass-synth-formats",
+ "bass-synth-rec",
 ]
 
 [[package]]

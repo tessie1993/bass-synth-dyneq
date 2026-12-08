@@ -328,9 +328,12 @@ fn arm_dest(e: &mut BassSynthEngine, id: u32) {
 }
 
 /// An envelope DELAY from mid travel (1 s) to its top (2 s) only shows once the note is held past 2 s.
+/// The arp at mid RATE Hz (2.2 Hz) plays its second step after the default window, so a slower rate
+/// only shows once the keys are held past it.
 fn dest_hold(id: u32) -> usize {
     match id {
         205 | 215 | 225 | 295 => 96_000,
+        1903 => 48_000,
         _ => 0,
     }
 }

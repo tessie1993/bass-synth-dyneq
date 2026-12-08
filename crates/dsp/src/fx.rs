@@ -774,7 +774,8 @@ impl FxParams {
 
     fn module_enabled(&self, m: u8) -> bool {
         match m {
-            M_DIST => self.dist_enabled && (self.dist_mix > 1e-4 || self.kept(m)),
+            // the oversampler's latency must not come and go with the mix: at zero it still delays the dry
+            M_DIST => self.dist_enabled,
             M_HYPER => self.hyper_enabled && (self.hyper_mix > 1e-4 || self.dim_mix > 1e-4 || self.kept(m)),
             M_OTT => self.ott_enabled && (self.ott_depth > 1e-4 || self.kept(m)),
             M_DELAY => self.delay_enabled && (self.delay_mix > 1e-4 || self.kept(m)),

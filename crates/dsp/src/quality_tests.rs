@@ -278,8 +278,10 @@ fn a_sustain_jump_does_not_click() {
         );
     }
     for k in 0..8 {
-        // The SUSTAIN knob itself, turned down in one move under a held note
+        // The SUSTAIN knob itself, turned down in one move under a note held at its sustain: the Init
+        // decay (1 s) would still be running and only part of the move would show by the end
         let mut e = engine(&SINE_A);
+        e.set_param(202, 0.0);
         e.note_on(60, 1.0);
         let (held, _) = run(&mut e, 9600 + 23 * k, BLOCK);
         let amp = peak(&held[4800..]);
@@ -372,16 +374,20 @@ fn no_factory_preset_leaves_dc_on_the_output() {
 }
 
 /// The sub's Pulse shape is lopsided by design. The servo removes the offset it leaves, and the
-/// offset is there without it, so the test would notice the servo going missing.
+/// offset is there without it, so the test would notice the servo going missing. The mean is taken
+/// over whole cycles of the sub: a part cycle left over would read as up to 4 % of the pulse's DC.
 #[test]
 fn an_asymmetric_source_is_centred_by_the_dc_servo() {
+    let period = SR / (0.5 * hz(48.0));
+    let cycles = ((2.0 * SR / period).floor() * period).round() as usize;
     let render = |servo: bool| -> f32 {
         let mut e = engine(&SINE_SUB);
         e.set_param(161, 4.0);
         e.dc_block = servo;
         e.note_on(48, 1.0);
         let (l, _) = run(&mut e, 4 * SR as usize, BLOCK);
-        dc(&l[2 * SR as usize..])
+        let from = 2 * SR as usize;
+        dc(&l[from..from + cycles])
     };
     let (bare, centred) = (render(false), render(true));
     assert!(bare.abs() > DC_LIMIT, "the pulse carries DC: {bare}");
