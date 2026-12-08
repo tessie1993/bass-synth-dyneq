@@ -1116,6 +1116,7 @@ impl BassSynthEngine {
             for (slot, md) in self.mod_slots.iter_mut().zip(mods) {
                 *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);
                 slot.aux = md.aux;
+                slot.curve = md.curve;
             }
             // Factory rows store bipolar depths already doubled (`mb`): their old reach is half of that
             envelope::migrate_legacy_mods(&mut self.mod_slots, &self.env_params, false);
