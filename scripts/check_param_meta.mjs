@@ -18,7 +18,8 @@ if (build || !existsSync(wasmPath)) {
 
 const { instance } = await WebAssembly.instantiate(readFileSync(wasmPath), {});
 const ex = instance.exports;
-const tables = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, ex.shell_tables_ptr(), ex.shell_tables_len()));
+const tablesPtr = ex.shell_tables_ptr();
+const tables = new TextDecoder().decode(new Uint8Array(ex.memory.buffer, tablesPtr, ex.shell_tables_len()));
 const PARAM_META = JSON.parse(tables).paramMeta;
 if (Object.keys(PARAM_META).length < 2000) {
   console.log(`Rust table has ${Object.keys(PARAM_META).length} params`);

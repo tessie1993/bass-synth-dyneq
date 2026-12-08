@@ -72,8 +72,8 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
   _out(c, r) {
     const ex = this.ex;
     const n = Math.max(0, c.len != null ? c.len : r * (c.mul || 1));
-    if (c.out === 'text') return new Uint8Array(ex.memory.buffer, ex.engine_text_ptr(this.ptr), n).slice();
-    if (c.out === 'file') return new Uint8Array(ex.memory.buffer, ex.patch_file_ptr(this.ptr), n).slice();
+    if (c.out === 'text') return ((at) => new Uint8Array(ex.memory.buffer, at, n).slice())(ex.engine_text_ptr(this.ptr));
+    if (c.out === 'file') return ((at) => new Uint8Array(ex.memory.buffer, at, n).slice())(ex.patch_file_ptr(this.ptr));
     return this._f32(c.out === 'ptr' ? r : ex.engine_ext_pcm_ptr(this.ptr), n).slice();
   }
 

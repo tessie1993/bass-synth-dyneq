@@ -111,7 +111,7 @@ const _aeFreeze = (key, value) => Object.freeze(value);
 export function installRustTables(ex) {
   if (_aeEx) return;
   _aeEx = ex;
-  const doc = JSON.parse(_aeText(new Uint8Array(ex.memory.buffer, ex.shell_tables_ptr(), ex.shell_tables_len())), _aeFreeze);
+  const doc = JSON.parse(_aeText(_aeMem(ex, Uint8Array, ex.shell_tables_ptr(), ex.shell_tables_len())), _aeFreeze);
   const missing = [...Object.keys(_aeLabelLists), ...Object.keys(_aeLayouts)].filter((k) => !doc.labels[k] && !doc.layouts[k]);
   if (missing.length) throw new Error(`Rust tables lack ${missing.join(', ')}`);
   Object.entries(doc.ids).forEach(([group, ids]) => Object.assign(rustIds(group), ids));
@@ -141,13 +141,15 @@ export function installRustTables(ex) {
     SC_AUDIO_SOURCES, MOD_SOURCE_ORDER].forEach(Object.freeze);
 }
 
-const _aeView = (ptrFn, len) => _aeText(new Uint8Array(_aeEx.memory.buffer, _aeEx[ptrFn](), len).slice());
+// Reads wasm memory only after its pointer and length calls ran: a call that grows memory detaches older buffers
+const _aeMem = (ex, Type, ptr, len) => new Type(ex.memory.buffer, ptr, len);
+const _aeView = (ptrFn, len) => _aeText(_aeMem(_aeEx, Uint8Array, _aeEx[ptrFn](), len).slice());
 const _aeUiText = (len) => _aeView('ui_text_ptr', len);
 const _aeShellJson = (len) => JSON.parse(_aeView('shell_text_ptr', len));
 // Puts `text` into the UI text buffer, cut to its size; returns the byte count
 function _aePutUiText(text) {
   const bytes = new TextEncoder().encode(String(text)).subarray(0, _aeEx.ui_text_max());
-  new Uint8Array(_aeEx.memory.buffer, _aeEx.ui_text_ptr(), bytes.length).set(bytes);
+  _aeMem(_aeEx, Uint8Array, _aeEx.ui_text_ptr(), bytes.length).set(bytes);
   return bytes.length;
 }
 
@@ -215,7 +217,7 @@ export const oscPanelLayout = (osc, mode) => _aeShellJson(_aeEx.osc_panel_json(o
 // Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
 export function harmonicFill(shape, seed) {
   const p = _aeEx.harmonic_fill_ptr(shape, seed);
-  return new Float32Array(_aeEx.memory.buffer, p, _aeEx.harmonic_fill_bins()).slice();
+  return _aeMem(_aeEx, Float32Array, p, _aeEx.harmonic_fill_bins()).slice();
 }
 
 // Rotary knobs the Rust side holds by handle (crates/wasm/src/knob.rs): rustKnob(op, handle, ...) calls knob_<op>
@@ -596,13 +598,13 @@ export class WebAudioHost {
     const ex = this._ex;
     const m = this._model;
     const n = Math.min(msg.snap.length, ex.ui_snapshot_max(m));
-    new Float32Array(ex.memory.buffer, ex.ui_snapshot_ptr(m), n).set(msg.snap.subarray(0, n));
+    _aeMem(ex, Float32Array, ex.ui_snapshot_ptr(m), n).set(msg.snap.subarray(0, n));
     const head = () => [ex.ui_graphs_version(m), ex.ui_undo_depth(m), ex.ui_redo_depth(m), ex.ui_active_slot(m), ex.ui_preset_edited(m)];
     const was = head();
     if (!ex.ui_snapshot_commit(m, n, msg.ack)) return;
     const now = head();
     const count = ex.ui_changed_len(m);
-    const ids = count ? Array.from(new Uint32Array(ex.memory.buffer, ex.ui_changed_ptr(m), count)) : [];
+    const ids = count ? Array.from(_aeMem(ex, Uint32Array, ex.ui_changed_ptr(m), count)) : [];
     const bulk = this._bulkSeq > 0 && msg.ack >= this._bulkSeq;
     if (bulk) this._bulkSeq = 0;
     if (ids.length || now[0] !== was[0]) {
@@ -1287,7 +1289,7 @@ export class WebAudioHost {
   }
 
   _fmtBytes(ptr, len) {
-    return new Uint8Array(this._fmtJob.ex.memory.buffer, ptr, len).slice();
+    return _aeMem(this._fmtJob.ex, Uint8Array, ptr, len).slice();
   }
 
   _fmtText() {
@@ -1297,14 +1299,14 @@ export class WebAudioHost {
 
   _fmtBuf(i) {
     const { ex, job } = this._fmtJob;
-    return new Float32Array(ex.memory.buffer, ex.formats_job_buf_ptr(job, i), ex.formats_job_buf_len(job, i)).slice();
+    return _aeMem(ex, Float32Array, ex.formats_job_buf_ptr(job, i), ex.formats_job_buf_len(job, i)).slice();
   }
 
   _fmtInput(bytes) {
     const { ex, job } = this._fmtJob;
     const ptr = ex.formats_job_input(job, bytes.length);
     if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
-    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ptr, bytes.length).set(bytes);
   }
 
   // l / r: Float32Array channels (r optional) -> Blob of a 16-bit WAV file.
@@ -1313,7 +1315,7 @@ export class WebAudioHost {
     const chans = r ? [l, r] : [l];
     chans.forEach((c, i) => {
       const ptr = ex.formats_job_buf_reserve(job, i, c.length);
-      new Float32Array(ex.memory.buffer, ptr, c.length).set(c);
+      _aeMem(ex, Float32Array, ptr, c.length).set(c);
     });
     const len = ex.formats_wav_encode(job, chans.length, sampleRate, format);
     return new Blob([this._fmtBytes(ex.formats_job_out_ptr(job), len)], { type: 'audio/wav' });
@@ -1338,7 +1340,7 @@ export class WebAudioHost {
     const { ex, job } = this._fmt();
     const p = _aeBytes(path).subarray(0, _AE_SIZE.PATH_MAX);
     const ptr = ex.formats_job_path(job, p.length);
-    new Uint8Array(ex.memory.buffer, ptr, p.length).set(p);
+    _aeMem(ex, Uint8Array, ptr, p.length).set(p);
   }
 
   // Whether a picked file (relative path, size in bytes) is worth reading for an import.
@@ -1391,7 +1393,7 @@ export class WebAudioHost {
   }
 
   _assetBytes(ptr, len) {
-    return new Uint8Array(this._assetJob.ex.memory.buffer, ptr, len).slice();
+    return _aeMem(this._assetJob.ex, Uint8Array, ptr, len).slice();
   }
 
   _assetText() {
@@ -1402,7 +1404,7 @@ export class WebAudioHost {
   _assetPath(text) {
     const { ex, job } = this._assets();
     const p = _aeBytes(text).subarray(0, _AE_SIZE.PATH_MAX);
-    new Uint8Array(ex.memory.buffer, ex.assets_job_path(job, p.length), p.length).set(p);
+    _aeMem(ex, Uint8Array, ex.assets_job_path(job, p.length), p.length).set(p);
   }
 
   // opts: { target: 0 page / 1 wavetable / 2 sample / 3 noise, osc, mode (import mode code), split (samples) }
@@ -1421,7 +1423,7 @@ export class WebAudioHost {
     const { ex, job } = this._assetJob;
     const ptr = ex.assets_job_input(job, bytes.length);
     if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
-    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ptr, bytes.length).set(bytes);
     return ex.assets_add(job);
   }
 
@@ -1436,7 +1438,7 @@ export class WebAudioHost {
     for (let i = 0; ; i++) {
       const len = ex.assets_buf_len(job, i);
       if (!len) break;
-      bufs.push(new Float32Array(ex.memory.buffer, ex.assets_buf_ptr(job, i), len).slice());
+      bufs.push(_aeMem(ex, Float32Array, ex.assets_buf_ptr(job, i), len).slice());
     }
     return { info, patch, bytes, bufs };
   }
@@ -1477,12 +1479,12 @@ export class WebAudioHost {
   _jobInput(j, bytes) {
     const ptr = j.ex.assets_job_input(j.job, bytes.length);
     if (!ptr && bytes.length) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
-    if (bytes.length) new Uint8Array(j.ex.memory.buffer, ptr, bytes.length).set(bytes);
+    if (bytes.length) _aeMem(j.ex, Uint8Array, ptr, bytes.length).set(bytes);
   }
 
   _jobText(j) {
     const len = j.ex.assets_text_len(j.job);
-    return _aeText(new Uint8Array(j.ex.memory.buffer, j.ex.assets_text_ptr(j.job), len).slice());
+    return _aeText(_aeMem(j.ex, Uint8Array, j.ex.assets_text_ptr(j.job), len).slice());
   }
 
   // The order to read picked files in (indices into `paths`).
@@ -1541,7 +1543,7 @@ export class WebAudioHost {
     const r = j.ex.assets_xfer_next(j.job);
     if (r === 1) {
       const len = j.ex.assets_out_len(j.job);
-      return { kind: 'message', bytes: new Uint8Array(j.ex.memory.buffer, j.ex.assets_out_ptr(j.job), len).slice() };
+      return { kind: 'message', bytes: _aeMem(j.ex, Uint8Array, j.ex.assets_out_ptr(j.job), len).slice() };
     }
     if (r === 2) return { kind: 'need', index: j.ex.assets_xfer_need(j.job) };
     return { kind: 'done' };
@@ -1569,7 +1571,7 @@ export class WebAudioHost {
   // PANEL_STATE of each control of oscPanelLayout(osc, mode) for the params the page model holds.
   oscPanelStates(osc, mode) {
     const n = this._ex.ui_osc_panel_states(this._model, osc >>> 0, mode >>> 0);
-    return new Float32Array(this._ex.memory.buffer, this._ex.osc_panel_ptr(), n).slice();
+    return _aeMem(this._ex, Float32Array, this._ex.osc_panel_ptr(), n).slice();
   }
 
   // Opens or closes the pane of oscillator `osc` (the multisample envelope); true when open.
@@ -1665,7 +1667,7 @@ export class WebAudioHost {
       const two = pcm.chans.length > 1 && pcm.chans[1].length === frames;
       const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate) || 44100);
       if (!ptr) return null;
-      const dst = new Float32Array(ex.memory.buffer, ptr, frames * (two ? 2 : 1));
+      const dst = _aeMem(ex, Float32Array, ptr, frames * (two ? 2 : 1));
       dst.set(pcm.chans[0]);
       if (two) dst.set(pcm.chans[1], frames);
     } else if (ir >= 16) {
@@ -1673,8 +1675,8 @@ export class WebAudioHost {
     }
     const n = ex.conv_job_prepare(job, ir, req.sampleRate, req.size, req.minPhase ? 1 : 0, req.attack, req.decay, req.damp);
     if (!n) return null;
-    const blob = new Float32Array(ex.memory.buffer, ex.conv_job_blob_ptr(job), n).slice();
-    const report = JSON.parse(_aeText(new Uint8Array(ex.memory.buffer, ex.conv_job_text_ptr(job), ex.conv_job_text_len(job))));
+    const blob = _aeMem(ex, Float32Array, ex.conv_job_blob_ptr(job), n).slice();
+    const report = JSON.parse(_aeText(_aeMem(ex, Uint8Array, ex.conv_job_text_ptr(job), ex.conv_job_text_len(job))));
     ex.conv_job_clear(job);
     return { blob, report };
   }
@@ -1947,7 +1949,7 @@ export class WebAudioHost {
       for (let ch = 0; ch < channels; ch++) {
         const ptr = ex.formats_job_buf_reserve(job, ch, decoded.length);
         if (!ptr) throw new Error('Audio file is too long');
-        decoded.copyFromChannel(new Float32Array(ex.memory.buffer, ptr, decoded.length), ch);
+        decoded.copyFromChannel(_aeMem(ex, Float32Array, ptr, decoded.length), ch);
       }
       ex.formats_downmix(job, channels);
       return { mono: this._fmtBuf(0), sampleRate: decoded.sampleRate };
@@ -2003,17 +2005,17 @@ export class WebAudioHost {
     const b = this._wtBuild.b;
     const at = ex.wt_build_input(b, pcm.length);
     if (!at) return { ok: false, reason: 'The table is too large' };
-    new Float32Array(ex.memory.buffer, at, pcm.length).set(pcm);
+    _aeMem(ex, Float32Array, at, pcm.length).set(pcm);
     const built = ex.wt_build_run(b, osc >>> 0, frames >>> 0, cycle >>> 0, morph >>> 0);
     if (!built) return { ok: false, reason: 'The table holds no whole cycle' };
     const took = ex.wt_build_morph(b);
     for (let len = ex.wt_build_next(b); len; len = ex.wt_build_next(b)) {
-      const bytes = new Uint8Array(ex.memory.buffer, ex.wt_build_msg_ptr(b), len).slice();
+      const bytes = _aeMem(ex, Uint8Array, ex.wt_build_msg_ptr(b), len).slice();
       const r = await this._call([_aeCall('engine_wt_transfer_apply', [], { put: [{ to: 'wt', data: bytes }] })], { ask: true });
       ex.wt_build_ack(b, r[0]);
     }
     const code = ex.wt_build_result(b);
-    const reason = _aeText(new Uint8Array(ex.memory.buffer, ex.wt_build_reason_ptr(code), ex.wt_build_reason_len(code)).slice());
+    const reason = _aeText(_aeMem(ex, Uint8Array, ex.wt_build_reason_ptr(code), ex.wt_build_reason_len(code)).slice());
     return reason ? { ok: false, reason } : { ok: true, frames: built, morph: took };
   }
 
@@ -2191,7 +2193,7 @@ export class WebAudioHost {
     const ex = this._ex;
     if (!ex) return 0;
     const bytes = _aeBytes(key).subarray(0, ex.ui_text_max());
-    new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ex.ui_text_ptr(), bytes.length).set(bytes);
     return ex.ui_history_key(bytes.length, mods);
   }
 
@@ -2200,9 +2202,9 @@ export class WebAudioHost {
     const ex = this._ex;
     if (!ex) return String(name || '');
     const bytes = _aeBytes(name).subarray(0, ex.ui_text_max());
-    new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, ex.ui_text_ptr(), bytes.length).set(bytes);
     const n = ex.ui_preset_label(bytes.length, this.presetEdited() ? 1 : 0);
-    return _aeText(new Uint8Array(ex.memory.buffer, ex.ui_text_ptr(), n).slice());
+    return _aeText(_aeMem(ex, Uint8Array, ex.ui_text_ptr(), n).slice());
   }
 
   // What the header START / PLAY button does when audio was `running` before the press: 0 audio on only,
@@ -2417,7 +2419,7 @@ export class WebAudioHost {
     const { ex, job } = this._fmt();
     const ptr = ex.formats_job_buf_reserve(job, 0, pcm.length);
     if (!ptr) return '';
-    new Float32Array(ex.memory.buffer, ptr, pcm.length).set(pcm);
+    _aeMem(ex, Float32Array, ptr, pcm.length).set(pcm);
     return ex.formats_table_key(job, frames >>> 0, cycle >>> 0, sized ? 1 : 0) ? this._fmtText() : '';
   }
 
@@ -2444,7 +2446,7 @@ export class WebAudioHost {
     tables.slice(0, 3).forEach((t, i) => {
       const ptr = ex.formats_job_buf_reserve(job, i, t.pcm.length);
       if (!ptr) return;
-      new Float32Array(ex.memory.buffer, ptr, t.pcm.length).set(t.pcm);
+      _aeMem(ex, Float32Array, ptr, t.pcm.length).set(t.pcm);
       const name = String(t.name || '').replace(/[\r\n]+/g, ' ');
       meta[i] = [t.osc | 0, t.frames | 0, t.cycle | 0, t.sized ? 1 : 0, t.morph >>> 0, name].join(',');
     });
@@ -2577,13 +2579,13 @@ export class WebAudioHost {
     const ex = this._seqEx();
     if (!ex) return 0;
     const p = ex.seq_bytes_reserve(this._seqHost, bytes.length);
-    new Uint8Array(ex.memory.buffer, p, bytes.length).set(bytes);
+    _aeMem(ex, Uint8Array, p, bytes.length).set(bytes);
     return bytes.length;
   }
 
   seqBytesOut(n) {
     const ex = this._seqEx();
-    return ex ? new Uint8Array(ex.memory.buffer, ex.seq_bytes_ptr(this._seqHost), n).slice() : new Uint8Array(0);
+    return ex ? _aeMem(ex, Uint8Array, ex.seq_bytes_ptr(this._seqHost), n).slice() : new Uint8Array(0);
   }
 
   seqText(n) {
@@ -2598,13 +2600,13 @@ export class WebAudioHost {
     const ex = this._seqEx();
     if (!ex) return 0;
     const p = ex.seq_nums_reserve(this._seqHost, values.length);
-    new Float64Array(ex.memory.buffer, p, values.length).set(values);
+    _aeMem(ex, Float64Array, p, values.length).set(values);
     return values.length;
   }
 
   seqNumsOut(n) {
     const ex = this._seqEx();
-    return ex ? new Float64Array(ex.memory.buffer, ex.seq_nums_ptr(this._seqHost), n).slice() : new Float64Array(0);
+    return ex ? _aeMem(ex, Float64Array, ex.seq_nums_ptr(this._seqHost), n).slice() : new Float64Array(0);
   }
 
   seqBlobSave() {
@@ -2722,12 +2724,12 @@ export class WebAudioHost {
 
   ruleText(fn, ...args) {
     const len = this._ex[fn](...args);
-    return _aeText(new Uint8Array(this._ex.memory.buffer, this._ex.rules_text_ptr(), len).slice());
+    return _aeText(_aeMem(this._ex, Uint8Array, this._ex.rules_text_ptr(), len).slice());
   }
 
   ruleIds(fn, ...args) {
     const n = this._ex[fn](...args);
-    return Array.from(new Uint32Array(this._ex.memory.buffer, this._ex.rules_ids_ptr(), n));
+    return Array.from(_aeMem(this._ex, Uint32Array, this._ex.rules_ids_ptr(), n));
   }
 
   // Whole-bus FX rack edit (engine_fx_bus_op): 0 bypass toggle of bus `a`, 1 clear bus `a`, 2 step module `a` (`b` 1 down).
