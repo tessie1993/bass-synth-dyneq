@@ -15,13 +15,16 @@ pub mod convolve;
 pub mod curve;
 pub mod delay_line;
 pub mod dynamics;
+pub mod latency;
 pub mod mix;
 pub mod oversample;
 pub mod reverb;
+pub mod slots;
 pub mod sync;
 
 pub use convolve::{X2_CONV, X2_CONV_REV, X2_IN_CONV};
 use delay_line::DelayLine;
+use latency::LatComp;
 use mix::dry_wet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +147,13 @@ const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
 pub const PRE_DELAY_BEATS: [f32; 20] = sync::SYNC_BEATS;
 pub const MOD_SYNC_BEATS: [f32; 20] = sync::SYNC_BEATS;
 const REV_PRE_MAX_S: f32 = 1.0;
+/// Modules with latency one bus can hold, for the size of its compensating delay.
+pub const LATENT_MODULES_PER_BUS: usize = 2 + slots::MAX_COPIES;
+
+/// Most samples any one module delays its signal at `sr`.
+pub fn module_latency_cap(sr: f32) -> usize {
+    oversample::LATENCY.max(dynamics::limiter_latency(sr))
+}
 
 /// LFO phase of a tempo-synced rate locked to the song clock; `swing` 0..1 lengthens every
 /// first cycle of a pair (up to 3:1) and shortens the second.
@@ -1104,6 +1114,14 @@ pub struct FxRack {
     conv: convolve::ConvModule,
     /// Per bus and module: 0 bypassed .. 1 running, ramped so switching is click-free; < 0 not yet seen.
     fade: [[f32; FX_MODULES]; 3],
+    /// Per module: the band a splitter passes around it, and the dry a sidechain blends back in.
+    band_lat: [LatComp; FX_MODULES],
+    key_lat: [LatComp; FX_MODULES],
+    /// Per bus: delay that lines its output up with the slowest running bus.
+    bus_lat: [LatComp; 3],
+    bus_ran: [bool; 3],
+    /// Copies of modules beside the fourteen primaries.
+    pub slots: slots::SlotRack,
     pub sc: crate::sidechain::RackSc,
 }
 
@@ -1205,6 +1223,11 @@ impl FxRack {
             utl_co: [Cached::NEW; 3],
             conv: convolve::ConvModule::new(sr),
             fade: [[-1.0; FX_MODULES]; 3],
+            band_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr))),
+            key_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr))),
+            bus_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr) * LATENT_MODULES_PER_BUS)),
+            bus_ran: [false; 3],
+            slots: slots::SlotRack::new(),
             sc: crate::sidechain::RackSc::new(),
         }
     }
@@ -1213,8 +1236,11 @@ impl FxRack {
     pub fn set_sample_rate(&mut self, sr: f32) {
         if sr.max(8000.0) != self.sample_rate {
             let sc = core::mem::replace(&mut self.sc, crate::sidechain::RackSc::new());
+            let mut slots = core::mem::take(&mut self.slots);
+            slots.set_sample_rate(sr);
             *self = Self::new(sr);
             self.sc = sc;
+            self.slots = slots;
         }
     }
 
@@ -1273,6 +1299,16 @@ impl FxRack {
         self.utl_side = 0.0;
         self.conv.clear();
         self.fade = [[-1.0; FX_MODULES]; 3];
+        for c in self
+            .band_lat
+            .iter_mut()
+            .chain(&mut self.key_lat)
+            .chain(&mut self.bus_lat)
+        {
+            c.clear();
+        }
+        self.bus_ran = [false; 3];
+        self.slots.reset();
         self.sc.reset();
     }
 
@@ -1315,15 +1351,29 @@ impl FxRack {
                 t[crate::sidechain::SRC_FX_BUS1 as usize + b] = [in_l * send, in_r * send];
             }
         }
-        let (mut l, mut r) = self.run_bus(0, in_l, in_r, p, drive_mod);
+        let runs = [
+            true,
+            p.x2[X2_BUS_SEND] > 1e-4 || p.keep_alive & KEEP_BUS1 != 0,
+            p.x2[X2_BUS_SEND + 2] > 1e-4 || p.keep_alive & KEEP_BUS2 != 0,
+        ];
+        let lat = self.bus_latencies(p);
+        let top = (0..3).filter(|&b| runs[b]).map(|b| lat[b]).max().unwrap_or(0);
+        let step = 1.0 / (latency::XFADE_S * sr);
+        let (l, r) = self.run_bus(0, in_l, in_r, p, drive_mod);
+        let (mut l, mut r) = self.bus_lat[0].tick(l, r, top - lat[0], step);
         for b in 0..2 {
             let send = p.x2[X2_BUS_SEND + b * 2];
-            if send > 1e-4 || p.keep_alive & (KEEP_BUS1 << b) != 0 {
+            if runs[b + 1] {
+                if !self.bus_ran[b + 1] {
+                    self.bus_lat[b + 1].clear();
+                }
                 let (bl, br) = self.run_bus(b as u8 + 1, in_l * send, in_r * send, p, drive_mod);
+                let (bl, br) = self.bus_lat[b + 1].tick(bl, br, top - lat[b + 1], step);
                 let g = self.gain(FX_SLOTS + b, p.x2[X2_BUS_LEVEL + b * 2]);
                 l += bl * g;
                 r += br * g;
             }
+            self.bus_ran[b + 1] = runs[b + 1];
         }
 
         // Mono-Below-X Utility (high-passes the Side channel below mono_below_hz)
@@ -1340,9 +1390,51 @@ impl FxRack {
         (l, r)
     }
 
+    /// Samples module `m` delays what it processes.
+    #[inline(always)]
+    pub fn module_latency(&self, m: u8, p: &FxParams) -> usize {
+        match m {
+            M_DIST => oversample::LATENCY,
+            M_COMP if p.x2[X2_COMP_MODE].round().clamp(0.0, 2.0) as u8 == 2 => self.comp_lim.latency(),
+            _ => 0,
+        }
+    }
+
+    /// Module `m` runs on `bus` (the target of its on/off fade).
+    #[inline(always)]
+    fn module_on(p: &FxParams, m: u8, bus: u8) -> bool {
+        let mi = m as usize;
+        p.x2[X2_BUS + mi] as u8 == bus
+            && p.duck & (1 << mi) == 0
+            && p.module_active(m)
+            && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5
+    }
+
+    /// Latency of each bus: the sum over the modules switched on in it.
+    #[inline(always)]
+    pub fn bus_latencies(&self, p: &FxParams) -> [usize; 3] {
+        let mut lat = [0usize; 3];
+        for m in [M_DIST, M_COMP] {
+            if !p.order.contains(&m) {
+                continue;
+            }
+            let bus = p.x2[X2_BUS + m as usize] as u8;
+            if bus < 3 && Self::module_on(p, m, bus) {
+                lat[bus as usize] += self.module_latency(m, p);
+            }
+        }
+        if !self.slots.is_empty() {
+            self.copies_latency(p, &mut lat);
+        }
+        lat
+    }
+
     #[inline(always)]
     fn run_bus(&mut self, bus: u8, mut l: f32, mut r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
-        let sr = self.sample_rate;
+        let copies = !self.slots.is_empty();
+        if copies {
+            (l, r) = self.run_copies(bus, slots::HEAD, l, r, p);
+        }
         let mut seen = 0u32;
         for &m in &p.order {
             let mi = m as usize;
@@ -1350,33 +1442,47 @@ impl FxRack {
                 continue;
             }
             seen |= 1 << mi;
-            let on = p.x2[X2_BUS + mi] as u8 == bus
-                && p.duck & (1 << mi) == 0
-                && p.module_active(m)
-                && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5;
-            let fade = &mut self.fade[bus as usize][mi];
-            if *fade < 0.0 {
-                *fade = if on { 1.0 } else { 0.0 };
+            (l, r) = self.run_primary(bus, m, l, r, p, drive_mod);
+            if copies {
+                (l, r) = self.run_copies(bus, m, l, r, p);
             }
-            if !on && *fade <= 0.0 {
-                continue;
-            }
-            let step = 1.0 / (FX_SWITCH_FADE_S * sr);
-            *fade = if on {
-                (*fade + step).min(1.0)
-            } else {
-                (*fade - step).max(0.0)
-            };
-            let f = *fade;
-            let (wl, wr) = self.run_slot(m, l, r, p, drive_mod);
-            if f >= 1.0 {
-                (l, r) = (wl, wr);
-            } else {
-                l += (wl - l) * f;
-                r += (wr - r) * f;
+        }
+        if copies {
+            for m in 0..FX_MODULES as u8 {
+                if seen & (1 << m) == 0 {
+                    (l, r) = self.run_copies(bus, m, l, r, p);
+                }
             }
         }
         (l, r)
+    }
+
+    /// The primary instance of module `m`, faded in or out on `bus`.
+    #[inline(always)]
+    fn run_primary(&mut self, bus: u8, m: u8, l: f32, r: f32, p: &FxParams, drive_mod: f32) -> (f32, f32) {
+        let sr = self.sample_rate;
+        let mi = m as usize;
+        let on = Self::module_on(p, m, bus);
+        let fade = &mut self.fade[bus as usize][mi];
+        if *fade < 0.0 {
+            *fade = if on { 1.0 } else { 0.0 };
+        }
+        if !on && *fade <= 0.0 {
+            return (l, r);
+        }
+        let step = 1.0 / (FX_SWITCH_FADE_S * sr);
+        *fade = if on {
+            (*fade + step).min(1.0)
+        } else {
+            (*fade - step).max(0.0)
+        };
+        let f = *fade;
+        let (wl, wr) = self.run_slot(m, l, r, p, drive_mod);
+        if f >= 1.0 {
+            (wl, wr)
+        } else {
+            (l + (wl - l) * f, r + (wr - r) * f)
+        }
     }
 
     #[inline(always)]
@@ -1418,6 +1524,8 @@ impl FxRack {
                 }
             };
             let (wl, wr) = self.run_module_sc(m, al, ar, l, r, p, drive_mod);
+            let d = self.module_latency(m, p);
+            let (bl, br) = self.band_lat[mi].tick(bl, br, d, 1.0 / (latency::XFADE_S * sr));
             let g = self.gain(mi, level);
             l = wl * g + bl;
             r = wr * g + br;
@@ -3052,6 +3160,110 @@ mod tests {
         }
     }
 
+    /// Left-channel response to an impulse of 0.25 on the left only.
+    fn impulse_response(p: &FxParams, n: usize) -> Vec<(f32, f32)> {
+        let mut rack = FxRack::new(SR);
+        (0..n)
+            .map(|i| rack.process_sample(if i == 0 { 0.25 } else { 0.0 }, 0.0, p, 0.0))
+            .collect()
+    }
+
+    /// One tap of `gain` at `at` on the left and silence everywhere else: a flat sum, no comb.
+    fn assert_one_tap(h: &[(f32, f32)], at: usize, gain: f32, what: &str) {
+        for (i, &(l, r)) in h.iter().enumerate() {
+            let want = if i == at { gain } else { 0.0 };
+            assert!((l - want).abs() < 1e-6, "{what}: left {l} at {i}, want {want}");
+            assert!(r.abs() < 1e-6, "{what}: right {r} at {i}");
+        }
+    }
+
+    fn limiter_params() -> FxParams {
+        let mut p = bare();
+        p.set_ext(X_CMP, 1.0);
+        p.set_x2(X2_COMP_MODE, 2.0);
+        p.set_ext(X_CMP + 1, 0.0);
+        p.set_ext(X_CMP + 5, 0.0);
+        p
+    }
+
+    #[test]
+    fn parallel_bus_with_limiter_sums_without_comb() {
+        let lat = dynamics::limiter_latency(SR);
+        for (comp_bus, send_bus) in [(0, 1), (1, 1), (2, 2), (0, 2)] {
+            let mut p = limiter_params();
+            p.set_x2(X2_BUS + M_COMP as usize, comp_bus as f32);
+            p.set_x2(X2_BUS_SEND + 2 * (send_bus - 1), 1.0);
+            let lats = FxRack::new(SR).bus_latencies(&p);
+            assert_eq!(lats[comp_bus], lat);
+            let h = impulse_response(&p, lat + 200);
+            let gain = if comp_bus == 0 || comp_bus == send_bus {
+                0.5
+            } else {
+                0.25
+            };
+            assert_one_tap(&h, lat, gain, &format!("limiter on bus {comp_bus}, send {send_bus}"));
+        }
+    }
+
+    #[test]
+    fn main_plus_bus_with_distortion_sums_without_comb() {
+        let mut p = bare();
+        p.dist_enabled = true;
+        p.dist_mix = 0.0;
+        p.dist_split_hz = 20.0;
+        p.set_x2(X2_BUS + M_DIST as usize, 1.0);
+        p.set_x2(X2_BUS_SEND, 1.0);
+        assert_eq!(FxRack::new(SR).bus_latencies(&p), [0, oversample::LATENCY, 0]);
+        assert_one_tap(
+            &impulse_response(&p, 200),
+            oversample::LATENCY,
+            0.5,
+            "distortion on bus 1",
+        );
+    }
+
+    #[test]
+    fn split_band_with_distortion_is_time_aligned() {
+        let mut p = bare();
+        p.dist_enabled = true;
+        p.dist_mix = 0.0;
+        p.dist_split_hz = 20.0;
+        for mode in 1..=4u8 {
+            p.split[M_DIST as usize] = mode;
+            let h = impulse_response(&p, 300);
+            for (i, &(l, r)) in h.iter().enumerate() {
+                let want = if i == oversample::LATENCY { 0.25 } else { 0.0 };
+                assert!((l - want).abs() < 1e-6, "split mode {mode}: left {l} at {i}");
+                assert!(r.abs() < 1e-6, "split mode {mode}: right {r} at {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn split_band_with_limiter_is_time_aligned() {
+        let mut p = limiter_params();
+        p.split[M_COMP as usize] = 2;
+        let lat = dynamics::limiter_latency(SR);
+        let h = impulse_response(&p, lat + 200);
+        assert_one_tap(&h, lat, 0.25, "limiter on the lows");
+    }
+
+    #[test]
+    fn latency_follows_the_modules_switched_on() {
+        let rack = FxRack::new(SR);
+        let mut p = limiter_params();
+        p.dist_enabled = true;
+        let both = oversample::LATENCY + dynamics::limiter_latency(SR);
+        assert_eq!(rack.bus_latencies(&p), [both, 0, 0]);
+        p.set_x2(X2_BYPASS + M_DIST as usize, 1.0);
+        assert_eq!(rack.bus_latencies(&p)[0], dynamics::limiter_latency(SR));
+        p.set_x2(X2_COMP_MODE, 1.0);
+        assert_eq!(rack.bus_latencies(&p)[0], 0);
+        p.set_x2(X2_BYPASS + M_DIST as usize, 0.0);
+        p.set_x2(X2_BUS_BYPASS, 1.0);
+        assert_eq!(rack.bus_latencies(&p)[0], 0);
+    }
+
     #[test]
     fn dynamics_modes_default_to_the_classic_circuits() {
         let p = FxParams::default();
@@ -3138,6 +3350,8 @@ impl FxRack {
             }
             TARGET_MAIN if !keys_detector(mi) && m != M_UTIL => {
                 let (ol, or) = self.run_module(m, l, r, p, drive_mod);
+                let d = self.module_latency(m, p);
+                let (l, r) = self.key_lat[mi].tick(l, r, d, 1.0 / (latency::XFADE_S * sr));
                 (l + (ol - l) * g, r + (or - r) * g)
             }
             _ => {

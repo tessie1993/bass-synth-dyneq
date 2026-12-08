@@ -2,7 +2,8 @@
 //! module presets. Every op writes params through `set_param`, so patches and undo see plain values.
 
 use crate::factory_fx::{fx_rack_default, FX_MODULE_PRESETS, FX_ON_IDS};
-use crate::fx::{FX_MODULES, X2_BUS, X2_BYPASS, X2_LEVEL};
+use crate::fx::slots::{kind_ids, SlotRef};
+use crate::fx::{FxParams, FX_MODULES, X2_BUS, X2_BYPASS, X2_LEVEL};
 use crate::BassSynthEngine;
 
 /// Module params besides its on switch, bypass, bus, level and splitter.
@@ -26,6 +27,11 @@ pub const FX_MODULE_PARAMS: [&[u32]; FX_MODULES] = [
 ];
 
 pub const FX_BUSES: u8 = 3;
+/// Flags of `fx_slot_code`.
+pub const SLOT_COPY: i32 = 256;
+pub const SLOT_BYPASSED: i32 = 512;
+/// Every FX param id `FxParams::set_id` takes.
+pub const FX_PARAM_RANGES: [(u32, u32); 5] = [(270, 287), (1400, 1410), (1420, 1431), (1440, 1484), (2000, 2199)];
 
 pub fn fx_order_id(slot: usize) -> u32 {
     if slot < 11 {
@@ -156,16 +162,27 @@ impl BassSynthEngine {
     pub fn fx_bus_bypass_toggle(&mut self, bus: u8) {
         let vis = self.fx_rack_visible(bus);
         let any_on = vis.iter().any(|&m| self.get_param(fx_bypass_id(m as usize)) < 0.5);
+        let copy_on = self
+            .fx
+            .slots
+            .copies
+            .iter()
+            .any(|c| c.bus == bus && c.params.x2[X2_BYPASS + c.kind as usize] < 0.5);
+        let any_on = any_on || copy_on;
         for m in vis {
             self.set_param(fx_bypass_id(m as usize), if any_on { 1.0 } else { 0.0 });
         }
+        for c in self.fx.slots.copies.iter_mut().filter(|c| c.bus == bus) {
+            c.params.x2[X2_BYPASS + c.kind as usize] = if any_on { 1.0 } else { 0.0 };
+        }
     }
 
-    /// Switches every module of `bus` off.
+    /// Switches every module of `bus` off and removes its copies.
     pub fn fx_bus_clear(&mut self, bus: u8) {
         for m in self.fx_rack_visible(bus) {
             self.fx_rack_remove(m as usize);
         }
+        self.fx.slots.copies.retain(|c| c.bus != bus);
     }
 
     /// Module params, level and splitter back to their empty-rack values.
@@ -182,9 +199,151 @@ impl BassSynthEngine {
         }
     }
 
-    /// Empty rack: every rack-owned param at its default, every module off.
+    /// Empty rack: every rack-owned param at its default, every module off, no copies.
     pub fn fx_rack_init(&mut self) {
         self.fx_rack_reset_owned();
+    }
+
+    /// Slots of `bus` in processing order (primaries switched on in it, then copies where they run).
+    pub fn fx_slots(&self, bus: u8) -> Vec<SlotRef> {
+        self.fx.slots.bus_list(&self.fx_params, bus)
+    }
+
+    /// Slot `index` of `bus` for the shell: module kind, + `SLOT_COPY` for a copy, + `SLOT_BYPASSED`; -1 past the end.
+    pub fn fx_slot_code(&self, bus: u8, index: usize) -> i32 {
+        let Some(&s) = self.fx_slots(bus).get(index) else {
+            return -1;
+        };
+        let mut code = self.fx.slots.kind_of(s) as i32;
+        if matches!(s, SlotRef::Copy(_)) {
+            code += SLOT_COPY;
+        }
+        if self.fx.slots.bypassed(&self.fx_params, s) {
+            code += SLOT_BYPASSED;
+        }
+        code
+    }
+
+    /// Writes the rack params where `p` differs from the current ones.
+    fn fx_write_rack(&mut self, p: &FxParams) {
+        for id in FX_PARAM_RANGES.iter().flat_map(|&(a, b)| a..=b) {
+            if let (Some(v), Some(was)) = (p.get_id(id), self.fx_params.get_id(id)) {
+                if v.to_bits() != was.to_bits() {
+                    self.set_param(id, v);
+                }
+            }
+        }
+    }
+
+    /// Add module `kind` to the end of `bus`: switched on when it is not in the rack, else as a copy.
+    pub fn fx_slot_add(&mut self, kind: usize, bus: u8) -> bool {
+        if kind >= FX_MODULES {
+            return false;
+        }
+        if !self.fx_in_rack(kind) {
+            self.fx_rack_add(kind, bus);
+            return true;
+        }
+        let sr = self.sample_rate;
+        self.fx.slots.add_copy(&self.fx_params, kind as u8, bus, sr)
+    }
+
+    /// Whether the add menu offers `kind` (a second one is a copy, which every kind but the convolver allows).
+    pub fn fx_slot_can_add(&self, kind: usize) -> bool {
+        kind < FX_MODULES
+            && (!self.fx_in_rack(kind)
+                || (crate::fx::slots::copyable(kind as u8)
+                    && self.fx.slots.copies.len() < crate::fx::slots::MAX_COPIES))
+    }
+
+    pub fn fx_slot_remove(&mut self, bus: u8, index: usize) -> bool {
+        match self.fx_slots(bus).get(index) {
+            Some(&SlotRef::Primary(m)) => {
+                self.fx_rack_remove(m as usize);
+                true
+            }
+            Some(_) => {
+                let p = self.fx_params;
+                self.fx.slots.remove_copy(&p, bus, index)
+            }
+            None => false,
+        }
+    }
+
+    pub fn fx_slot_move(&mut self, bus: u8, from: usize, to: usize) -> bool {
+        let mut p = self.fx_params;
+        let done = self.fx.slots.move_slot(&mut p, bus, from, to);
+        self.fx_write_rack(&p);
+        done
+    }
+
+    /// A copy of slot `index` right after it, with its params but not its modulation.
+    pub fn fx_slot_duplicate(&mut self, bus: u8, index: usize) -> bool {
+        let (p, sr) = (self.fx_params, self.sample_rate);
+        self.fx.slots.duplicate(&p, bus, index, sr)
+    }
+
+    pub fn fx_slot_set_bus(&mut self, bus: u8, index: usize, to: u8) -> bool {
+        let mut p = self.fx_params;
+        let done = self.fx.slots.set_bus(&mut p, bus, index, to);
+        self.fx_write_rack(&p);
+        done
+    }
+
+    pub fn fx_slot_bypass(&mut self, bus: u8, index: usize) -> bool {
+        match self.fx_slots(bus).get(index) {
+            Some(&SlotRef::Primary(m)) => {
+                let id = fx_bypass_id(m as usize);
+                let off = self.get_param(id) >= 0.5;
+                self.set_param(id, if off { 0.0 } else { 1.0 });
+                true
+            }
+            Some(_) => {
+                let p = self.fx_params;
+                self.fx.slots.toggle_copy_bypass(&p, bus, index)
+            }
+            None => false,
+        }
+    }
+
+    /// Replaces the copies with the ones `lines` hold (`SlotRack::to_lines`), unless they are already those.
+    pub fn fx_load_copies(&mut self, lines: &[String]) {
+        if self.fx.slots.to_lines() == lines {
+            return;
+        }
+        self.fx.slots.clear();
+        let sr = self.sample_rate;
+        for l in lines {
+            if let Some((_, v)) = l.split_once('=') {
+                self.fx.slots.push_line(v, sr);
+            }
+        }
+    }
+
+    /// Whether the matrix or a sidechain drives module `kind` (its rack params belong to that instance).
+    pub fn fx_kind_modulated(&self, kind: u8) -> bool {
+        let on = crate::factory_fx::FX_ON_IDS[kind as usize];
+        self.fx.sc.active & (1 << kind) != 0
+            || self
+                .mod_slots
+                .iter()
+                .any(|s| s.dest != 0 && (s.dest == on || kind_ids(kind).any(|id| id == s.dest)))
+    }
+
+    /// Copy slot `index` becomes the instance the rack params edit (see `FxRack::slot_focus`); the sound
+    /// does not change. Refused while the matrix or a sidechain drives the module.
+    pub fn fx_slot_focus(&mut self, bus: u8, index: usize) -> bool {
+        let Some(&SlotRef::Copy(c)) = self.fx_slots(bus).get(index) else {
+            return false;
+        };
+        if self.fx_kind_modulated(self.fx.slots.copies[c as usize].kind) {
+            return false;
+        }
+        let mut p = self.fx_params;
+        let done = self.fx.slot_focus(&mut p, bus, index);
+        self.fx_write_rack(&p);
+        self.snap_knobs();
+        done
     }
 
     pub fn apply_fx_module_preset(&mut self, index: usize) {

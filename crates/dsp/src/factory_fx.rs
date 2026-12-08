@@ -63,6 +63,7 @@ const OWNED_RANGES: [(u32, u32); 7] = [
 
 impl BassSynthEngine {
     pub(crate) fn fx_rack_reset_owned(&mut self) {
+        self.fx.slots.clear();
         for &(a, b) in &OWNED_RANGES {
             for id in a..=b {
                 self.set_param(id, fx_rack_default(id));

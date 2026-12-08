@@ -27,6 +27,8 @@ pub fn param_ids() -> &'static [u32] {
 pub struct Snapshot {
     params: Vec<f32>,
     graphs: Option<Vec<Vec<f32>>>,
+    /// FX copies as patch lines; kept in memory only (a stored blob restores without them).
+    fx_copies: Option<Vec<String>>,
 }
 
 impl Snapshot {
@@ -44,7 +46,11 @@ impl Snapshot {
                 })
                 .collect()
         });
-        Self { params, graphs }
+        Self {
+            params,
+            graphs,
+            fx_copies: Some(engine.fx.slots.to_lines()),
+        }
     }
 
     pub fn apply(&self, engine: &mut BassSynthEngine, locks: &[u32]) {
@@ -52,6 +58,9 @@ impl Snapshot {
             if v.is_finite() && !is_live_param(id) && !locks.contains(&id) {
                 engine.set_param(id, v);
             }
+        }
+        if let Some(lines) = &self.fx_copies {
+            engine.fx_load_copies(lines);
         }
         let Some(graphs) = &self.graphs else { return };
         for (k, blob) in graphs.iter().enumerate() {
@@ -84,7 +93,11 @@ impl Snapshot {
         } else {
             None
         };
-        Some(Self { params, graphs })
+        Some(Self {
+            params,
+            graphs,
+            fx_copies: None,
+        })
     }
 }
 

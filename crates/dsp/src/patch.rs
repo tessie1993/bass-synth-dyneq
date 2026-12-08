@@ -78,6 +78,9 @@ impl BassSynthEngine {
                 let _ = writeln!(out, "L{}={}", i, l.graph.to_text());
             }
         }
+        for line in self.fx.slots.to_lines() {
+            let _ = writeln!(out, "{line}");
+        }
         if let Some(line) = self.conv_patch_line() {
             let _ = writeln!(out, "{line}");
         }
@@ -103,6 +106,7 @@ impl BassSynthEngine {
         self.reset_lfo_graphs();
         self.fx_params.reset_x2();
         self.fx_params.x2[crate::fx::X2_FX_REV] = 0.0;
+        self.fx.slots.clear();
         self.fx.sc.reset_params();
         self.conv_patch_reset();
         self.arp_params.lane = crate::arp::ArpLane::default();
@@ -134,6 +138,11 @@ impl BassSynthEngine {
             let Some((k, v)) = line.split_once('=') else { continue };
             if k.trim() == "IR" {
                 self.conv_patch_read(v);
+                continue;
+            }
+            if k.trim().starts_with(crate::fx::slots::LINE_PREFIX) {
+                let sr = self.sample_rate;
+                self.fx.slots.push_line(v, sr);
                 continue;
             }
             if let Some(slot) = k.trim().strip_prefix(crate::asset_ref::LINE_PREFIX) {
