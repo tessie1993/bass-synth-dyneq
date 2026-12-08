@@ -1,10 +1,12 @@
 //! LFO editor exports: graph edits, drawing views and LFO utilities.
 //! Buffers travel through the ext PCM buffer like the other blob exports.
 
+use crate::ids::param_id_osc;
 use crate::{WasmHost, EXT_PCM_MAX};
 use bass_synth_dsp::factory_lfo::factory_lfo_shapes;
 use bass_synth_dsp::lfo_edit::{self, LfoEditOp, EDIT_REJECTED};
 use bass_synth_dsp::modulation::{LfoGraph, LFO_MAX_POINTS, LFO_TIME_DIVS, NUM_LFOS, SYNC_BEATS};
+use bass_synth_dsp::wavetable::{WT_FRAMES, WT_SIZE};
 use bass_synth_dsp::BassSynthEngine;
 
 fn ext(host: &WasmHost, len: usize) -> &[f32] {
@@ -155,6 +157,23 @@ pub unsafe extern "C" fn engine_lfo_to_wavetable(ptr: *mut WasmHost, lfo: u32, o
         .map_or(-1, |b| b as i32)
 }
 
+/// Makes LFO `lfo`'s shape the content wavetable of oscillator `osc` and selects it there; 1 when it did, or -1.
+#[no_mangle]
+pub unsafe extern "C" fn engine_lfo_wavetable_apply(ptr: *mut WasmHost, lfo: u32, osc: u32) -> i32 {
+    let host = &mut *ptr;
+    let osc = osc.min(2);
+    let Some(bank) = host
+        .engine
+        .lfo_to_wavetable(lfo as usize, osc as usize, &mut host.ext_pcm)
+    else {
+        return -1;
+    };
+    let table = &host.ext_pcm[..WT_FRAMES * WT_SIZE];
+    host.engine.load_user_wavetable_slot(1 + osc as usize, table);
+    host.engine.set_param(param_id_osc(osc, 2), bank as f32);
+    1
+}
+
 /// Writes every parameter id of LFO `lfo` to the ext PCM buffer; returns the count.
 #[no_mangle]
 pub unsafe extern "C" fn engine_lfo_param_ids(ptr: *mut WasmHost, lfo: u32) -> usize {
@@ -230,4 +249,24 @@ pub extern "C" fn engine_lfo_max_points() -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn engine_set_song_position(ptr: *mut WasmHost, beats: f64) {
     (*ptr).engine.set_song_position(beats);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{engine_create, engine_destroy, engine_get_param};
+
+    #[test]
+    fn an_lfo_shape_becomes_the_oscillators_wavetable() {
+        unsafe {
+            let h = engine_create(48_000.0);
+            assert_eq!(engine_lfo_wavetable_apply(h, 0, 1), 1);
+            assert_eq!(
+                engine_get_param(h, param_id_osc(1, 2)),
+                engine_lfo_to_wavetable(h, 0, 1) as f32
+            );
+            assert_eq!(engine_lfo_wavetable_apply(h, 99, 1), -1);
+            engine_destroy(h);
+        }
+    }
 }

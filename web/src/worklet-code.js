@@ -1,5 +1,5 @@
 // Inline AudioWorkletProcessor source string for zero-server Blob URL loading.
-// Holds the one engine. The page sends { calls: [{ call, args, put, out, len, mul, need, midi }], id, seq, tick }:
+// Holds the one engine. The page sends { calls: [{ call, args, put, out, len, mul, need }], id, seq, tick }:
 // each call runs exports[call](host, ...args), where host is the history host for hist_* and the engine otherwise
 // ('E' in args is the engine, '$' the previous call's result). put copies bytes in before the call, out copies a
 // result buffer back. Every tick carries telemetry and the full param snapshot.
@@ -21,6 +21,8 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     this.telemetryEvery = Math.max(1, Math.round(sampleRate / (128 * 30)));
     this.port.onmessage = (ev) => this._message(ev.data);
     const opts = options && options.processorOptions;
+    this.eqBands = opts ? opts.eqBands : 0;
+    this.curveBins = opts ? opts.curveBins : 0;
     if (opts && opts.wasmBytes) this._initWasm(opts.wasmBytes);
   }
 
@@ -70,23 +72,6 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     return this._f32(c.out === 'ptr' ? r : ex.engine_ext_pcm_ptr(this.ptr), n).slice();
   }
 
-  // Applies the [kind, a, b, c] rows midi_message left for one MIDI message and returns them.
-  _midi(n) {
-    const ex = this.ex;
-    const rows = this._f32(ex.engine_ext_pcm_ptr(this.ptr), 4 * n).slice();
-    for (let i = 0; i < rows.length; i += 4) {
-      const a = rows[i + 1];
-      const b = rows[i + 2];
-      if (rows[i] === 1) ex.engine_note_on(this.ptr, a, b);
-      else if (rows[i] === 2 && b < 0) ex.engine_note_off(this.ptr, a);
-      else if (rows[i] === 2) ex.engine_note_off_vel(this.ptr, a, b);
-      else if (rows[i] === 3) ex.engine_note_expression(this.ptr, a, b, rows[i + 3]);
-      else if (rows[i] === 4) ex.engine_set_param(this.ptr, a, b);
-      else if (rows[i] === 5) ex.engine_all_notes_off(this.ptr);
-    }
-    return rows;
-  }
-
   _run(calls) {
     const ex = this.ex;
     const results = [];
@@ -100,8 +85,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
       const args = (c.args || []).map((a) => (a === 'E' ? this.ptr : a === '$' ? prev : a));
       const r = fn(c.call.startsWith('hist_') ? this.hist : this.ptr, ...args);
       prev = r;
-      if (c.midi) results.push({ r, data: this._midi(r) });
-      else if (c.out) results.push({ r, data: this._out(c, r) });
+      if (c.out) results.push({ r, data: this._out(c, r) });
       else results.push(r);
       if (c.call === 'capture_start') this.capturing = true;
       if (c.call === 'capture_stop') {
@@ -137,8 +121,9 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     if (refresh) ex.engine_refresh_telemetry(p);
     const telemetry = this._f32(ex.engine_telemetry_ptr(p), ex.engine_telemetry_len()).slice();
     const bandCurves = [];
-    for (let b = 0; b < 7; b++) bandCurves.push(this._f32(ex.engine_band_curve_ptr(p, b), 128).slice());
-    const rsCurve = this._f32(ex.engine_eq_curve_rs_ptr(p), 256).slice();
+    const bins = this.curveBins;
+    for (let b = 0; b < this.eqBands; b++) bandCurves.push(this._f32(ex.engine_band_curve_ptr(p, b), bins).slice());
+    const rsCurve = this._f32(ex.engine_eq_curve_rs_ptr(p), 2 * bins).slice();
     const views = ex.mod_view(p);
     const modView = this._f32(ex.engine_ext_pcm_ptr(p), views).slice();
     const len = ex.engine_params_snapshot(p, this.hist);

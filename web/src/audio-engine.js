@@ -3,24 +3,36 @@
 // This thread holds a wasm instance without an engine for the stateless tables, file formats, clip banks and the
 // page model (crates/wasm/src/ui.rs), which the worklet's param snapshot feeds.
 
-import { PARAM_META, PRESET_NAMES, TELE, installEngineTables } from './params.js';
+import { FX_MODULE_NAMES, PRESET_NAMES, TELE, engineIds, engineLayout, installEngineTables } from './params.js';
 import { WORKLET_PROCESSOR_SOURCE } from './worklet-code.js';
 
-const _AE_BAND_COUNT = 7;
-const _AE_BAND_BINS = 128;
-const _AE_WT_PREVIEW_LEN = 64;
 const _AE_MATRIX_PREFS_KEY = 'bass-synth-matrix-prefs-v1';
 const _AE_USER_PRESET_KEY = 'bass-synth-user-presets-v1';
 const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
-// LFO editor operations and view layout (crates/dsp/src/lfo_edit.rs: LfoEditOp, VIEW_*)
-export const LFO_OP = Object.freeze({
-  Paint: 0, AddPoint: 1, RemovePoints: 2, MovePoint: 3, CurveDrag: 4, CurveReset: 5, FlipH: 6, FlipV: 7, Shift: 8,
-  SnapAll: 9, Grid: 10, Select: 11, SelectRect: 12, Random: 13, Loopback: 14, LoopbackAtSelection: 15,
-  ClearLoopback: 16, StartAtSelection: 17, WavetableToLfo: 18, AssignBus: 19, Default: 20, SetSync: 21,
-  ToggleRateOpt: 22,
-});
-const LFO_VIEW_HEADER = 10;
-const LFO_VIEW_STRIDE = 11;
+// Engine op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
+export const LFO_OP = engineIds('LFO_OP');
+const _AE_FX_RACK_OP = engineIds('FX_RACK_OP');
+const _AE_MIDI_EVENT = engineIds('MIDI_EVENT');
+const _AE_ROUTE_FLAG = engineIds('ROUTE_FLAG');
+const _AE_COUNT = engineIds('COUNT');
+const _AE_SIZE = engineIds('SIZE');
+const _AE_PARAM_ID = engineIds('PARAM_ID');
+
+// Float records of the engine's buffers, read and written by the field names of their layout (ui_tables.rs).
+const _aeStride = (layout) => engineLayout(layout).length;
+function _aeRecords(layout, buf, at, count) {
+  const fields = engineLayout(layout);
+  const out = [];
+  for (let i = 0; i < count; i++) {
+    const rec = {};
+    fields.forEach((f, k) => {
+      rec[f] = buf[at + i * fields.length + k];
+    });
+    out.push(rec);
+  }
+  return out;
+}
+const _aeFloats = (layout, rec) => engineLayout(layout).map((f) => Number(rec[f]) || 0);
 
 function _aeDecodeBase64ToBytes(b64Input) {
   const clean = b64Input.includes(',') ? b64Input.split(',').pop() : b64Input;
@@ -80,9 +92,9 @@ export class BassSynthAudioEngine {
     this._userSamples = {};
 
     this._telemetry = new Float32Array(0);
-    this._bandCurves = Array.from({ length: _AE_BAND_COUNT }, () => new Float32Array(_AE_BAND_BINS));
-    // Right / side EQ curves: static bins, then live bins.
-    this._rsCurve = new Float32Array(2 * _AE_BAND_BINS);
+    // Per-band EQ curves, and the right / side curves (static bins, then live bins); sized by init()
+    this._bandCurves = [];
+    this._rsCurve = new Float32Array(0);
     this._modView = new Float32Array(1);
 
     // 'view' fires when an engine read (curves, LFO view, matrix rows) has a new answer to draw
@@ -177,6 +189,8 @@ export class BassSynthAudioEngine {
     }
     installEngineTables(this._ex);
     this._telemetry = new Float32Array(TELE.len);
+    this._bandCurves = Array.from({ length: _AE_SIZE.EQ_BANDS }, () => new Float32Array(_AE_SIZE.CURVE_BINS));
+    this._rsCurve = new Float32Array(2 * _AE_SIZE.CURVE_BINS);
     this._model = this._ex.ui_create();
     await this._startWorklet();
     this._applyMatrixFlags();
@@ -207,7 +221,7 @@ export class BassSynthAudioEngine {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [2],
-      processorOptions: { wasmBytes: this._wasmBytes },
+      processorOptions: { wasmBytes: this._wasmBytes, eqBands: _AE_SIZE.EQ_BANDS, curveBins: _AE_SIZE.CURVE_BINS },
     });
     await new Promise((resolve, reject) => {
       const fail = (why) => reject(new Error(`AudioWorklet failed to start: ${why}`));
@@ -350,7 +364,7 @@ export class BassSynthAudioEngine {
       return;
     }
     ids.forEach((id) => this._emit('param', id, ex.ui_param(m, id)));
-    if (now[3] !== was[3] || ids.some((id) => id >= 400 && id < 800)) this._emit('refresh');
+    if (now[3] !== was[3] || ids.some((id) => ex.param_is_eq(id))) this._emit('refresh');
   }
 
   _viewSoon() {
@@ -427,18 +441,14 @@ export class BassSynthAudioEngine {
 
   setParam(id, val, recordUndo = false) {
     const numId = Number(id) | 0;
-    let numVal = Number(val);
+    const numVal = Number(val);
     if (!Number.isFinite(numVal) || !this._port) return;
-    const meta = PARAM_META[numId];
-    if (meta) numVal = Math.max(meta.min, Math.min(meta.max, numVal));
     if (recordUndo) this.pushUndo();
     this._call([_aeCall('engine_set_param', [numId, numVal])]);
     // The control shows its own value until a snapshot from after this call arrives
     this._ex.ui_echo(this._model, numId, numVal, this._seq);
     this._emit('param', numId, this.getParam(numId));
-    if (numId >= 400 && numId < 800) {
-      this._emit('refresh');
-    }
+    if (this._ex.param_is_eq(numId)) this._emit('refresh');
   }
 
   getParam(id) {
@@ -460,14 +470,13 @@ export class BassSynthAudioEngine {
   // FX rack edit (engine_fx_rack_op): 'init', 'add' (module, bus), 'remove', 'move' (module, index), 'initModule',
   // 'modulePreset' (preset index).
   fxRackOp(name, a = 0, b = 0, undo = true) {
-    const op = ['init', 'add', 'remove', 'move', 'initModule', 'modulePreset'].indexOf(name);
-    return op < 0 ? Promise.resolve(0) : this._edit('engine_fx_rack_op', [op, a >>> 0, b >>> 0], undo);
+    return this._edit('engine_fx_rack_op', [_AE_FX_RACK_OP[name] ?? -1, a >>> 0, b >>> 0], undo);
   }
 
   // Modules switched on in `bus`, in processing order.
   fxRackModules(bus) {
     const calls = [];
-    for (let i = 0; i < 32; i++) calls.push(_aeCall('engine_fx_rack_at', [bus >>> 0, i]));
+    for (let i = 0; i < FX_MODULE_NAMES.length; i++) calls.push(_aeCall('engine_fx_rack_at', [bus >>> 0, i]));
     return this._read(`rack:${bus}`, calls, (r) => {
       const end = r.findIndex((m) => m < 0);
       return end < 0 ? r : r.slice(0, end);
@@ -505,15 +514,11 @@ export class BassSynthAudioEngine {
   }
 
   // --- LFO editor: edits, views and shapes come from the engine (crates/dsp/src/lfo_edit.rs) ---
-  // [_, gridX, gridY, n, x, y, c, ...] from [[x, y, c]], the blob the engine reads from its ext buffer.
+  // The shape blob the engine reads from its ext buffer (LFO_SHAPE, then CURVE_POINTs) from [[x, y, c]].
   _lfoBlob(pts, grid) {
-    const blob = new Float32Array(4 + 3 * pts.length);
-    blob[0] = 1;
-    blob[1] = grid ? grid[0] : 0;
-    blob[2] = grid ? grid[1] : 0;
-    blob[3] = pts.length;
-    pts.forEach((p, i) => blob.set([Number(p[0]) || 0, Number(p[1]) || 0, Number(p[2]) || 0], 4 + 3 * i));
-    return blob;
+    const head = { version: 1, gridX: grid ? grid[0] : 0, gridY: grid ? grid[1] : 0, points: pts.length };
+    const point = ([x, y, c]) => _aeFloats('CURVE_POINT', { x, y, c });
+    return Float32Array.from([..._aeFloats('LFO_SHAPE', head), ...pts.flatMap(point)]);
   }
 
   // Calls that leave the blob length of a user shape [[x, y, c]] or factory shape `index` as the '$' result.
@@ -521,7 +526,7 @@ export class BassSynthAudioEngine {
     if (typeof shape === 'number') {
       return [_aeCall('engine_lfo_factory_points', [shape]), _aeCall(call, args.map((a) => (a === 'len' ? '$' : a)), extra)];
     }
-    const blob = this._lfoBlob(shape.slice(0, 64));
+    const blob = this._lfoBlob(shape);
     return [_aeCall(call, args.map((a) => (a === 'len' ? blob.length : a)), { ...extra, put: [{ to: 'ext', data: blob }] })];
   }
 
@@ -551,28 +556,28 @@ export class BassSynthAudioEngine {
     return this._read(`lfoView:${l}:${width}`, [_aeCall('engine_lfo_view', [l, width], { out: 'ext' })], (r) => {
       const b = r[0].data;
       if (!b.length) return null;
-      const n = b[0];
-      const pts = [];
-      for (let i = 0; i < n; i++) {
-        const o = LFO_VIEW_HEADER + i * LFO_VIEW_STRIDE;
-        pts.push({ x: b[o], y: b[o + 1], c: b[o + 2], sel: b[o + 3] > 0, bus: [b[o + 4], b[o + 5], b[o + 6]], yRange: [b[o + 7], b[o + 8]], xRange: [b[o + 9], b[o + 10]] });
-      }
-      const h0 = LFO_VIEW_HEADER + n * LFO_VIEW_STRIDE;
+      const [head] = _aeRecords('LFO_VIEW', b, 0, 1);
+      const n = head.points;
+      const h0 = _aeStride('LFO_VIEW') + n * _aeStride('LFO_POINT');
+      const points = _aeRecords('LFO_POINT', b, _aeStride('LFO_VIEW'), n).map((p) => ({
+        x: p.x, y: p.y, c: p.c, sel: p.sel > 0, bus: [p.busX, p.busY, p.busC], yRange: [p.yLo, p.yHi], xRange: [p.xLo, p.xHi],
+      }));
       const handles = [];
       for (let i = 0; i < n - 1; i++) handles.push(Number.isNaN(b[h0 + 2 * i]) ? null : [b[h0 + 2 * i], b[h0 + 2 * i + 1]]);
       const l0 = h0 + 2 * (n - 1);
+      const o0 = l0 + 2 * head.linePairs;
       return {
-        points: pts,
+        points,
         handles,
-        line: b.subarray(l0, l0 + 2 * b[1]),
-        output: b.subarray(l0 + 2 * b[1], l0 + 2 * b[1] + b[2]),
-        on: b[3] > 0,
-        gridX: b[4],
-        gridY: b[5],
-        loopX: b[6],
-        phase: b[7],
-        type: b[8],
-        selected: b[9],
+        line: b.subarray(l0, o0),
+        output: b.subarray(o0, o0 + head.outputLen),
+        on: head.on > 0,
+        gridX: head.gridX,
+        gridY: head.gridY,
+        loopX: head.loopX,
+        phase: head.phase,
+        type: head.type,
+        selected: head.selected,
       };
     }, null);
   }
@@ -617,10 +622,9 @@ export class BassSynthAudioEngine {
   // Synced-rate menu of LFO l: { list: [[div, tripDot]], cur }.
   lfoRateMenu(l) {
     return this._read(`rateMenu:${l}`, [_aeCall('engine_lfo_rate_menu', [l], { out: 'ext' })], (r) => {
-      const b = r[0].data;
-      const list = [];
-      for (let i = 0; i < b[0]; i++) list.push([b[2 + 2 * i], b[3 + 2 * i]]);
-      return { list, cur: b[1] };
+      const [head] = _aeRecords('LFO_RATE_MENU', r[0].data, 0, 1);
+      const rates = _aeRecords('LFO_RATE', r[0].data, _aeStride('LFO_RATE_MENU'), head.count);
+      return { list: rates.map((e) => [e.div, e.tripDot]), cur: head.cur };
     }, { list: [], cur: -1 });
   }
 
@@ -630,21 +634,16 @@ export class BassSynthAudioEngine {
   }
 
   // Turns LFO l's shape into oscillator osc's wavetable and selects it there.
-  async lfoToWavetable(l, osc) {
-    const r = await this._call([_aeCall('engine_lfo_to_wavetable', [l, osc], { out: 'ext', len: 16 * 1024 })], { ask: true, quiet: true });
-    if (r[0].r < 0) return false;
-    this.pushUndo();
-    this.setContentWavetable(osc, r[0].data);
-    this.setParam(100 + osc * 20 + 2, r[0].r, false);
-    return true;
+  lfoToWavetable(l, osc) {
+    return this._lfoRun(_aeCall('engine_lfo_wavetable_apply', [l, osc]), true).then((r) => r > 0);
   }
 
   // { counts: matrix rows per LFO, visible: LFO tabs to show }.
   lfoAssignments() {
     return this._read('lfoAssignments', [_aeCall('engine_lfo_assignments', [], { out: 'ext' })], (r) => {
       const b = Array.from(r[0].data);
-      return { counts: b.slice(0, 10), visible: b[10] };
-    }, { counts: new Array(10).fill(0), visible: 10 });
+      return { counts: b.slice(0, _AE_COUNT.LFOS), visible: b[_AE_COUNT.LFOS] };
+    }, { counts: new Array(_AE_COUNT.LFOS).fill(0), visible: _AE_COUNT.LFOS });
   }
 
   // Matrix destination of the (skip + 1)th bus no point of LFO l uses (0 when none is free).
@@ -680,10 +679,6 @@ export class BassSynthAudioEngine {
   }
 
   // --- Modulation matrix: every edit is an engine op (crates/wasm/src/matrix.rs) ---
-  hasMatrix() {
-    return !!this._port;
-  }
-
   // Resolves with the op's result; the params it changed arrive as 'param' events.
   matrixOp(fn, args = [], opts = {}) {
     return this._edit(fn, args, !!opts.undo);
@@ -741,43 +736,30 @@ export class BassSynthAudioEngine {
   // Knob rings: [{ id, lo, hi, cur, src (-1 mixed), active }] from the engine's last tick.
   getModView() {
     const b = this._modView;
-    const out = [];
-    const st = 6;
-    for (let i = 0; i < (b[0] | 0); i++) {
-      const o = 1 + i * st;
-      out.push({ id: b[o], lo: b[o + 1], hi: b[o + 2], cur: b[o + 3], src: b[o + 4], active: b[o + 5] >= 0.5 });
-    }
-    return out;
+    return _aeRecords('MOD_RING', b, 1, b[0] | 0).map((ring) => ({ ...ring, active: ring.active >= 0.5 }));
   }
 
   // Halo rows for the selected source tab: one per routed matrix row (engine: mod_knob_view).
   getKnobRoutes(selected) {
-    const st = 9;
+    const st = _aeStride('KNOB_ROUTE');
     const b = this.matrixRead('mod_knob_view', [selected | 0], st);
-    const out = [];
-    for (let o = 0; o < b.length; o += st) {
-      const f = b[o + 7] | 0;
-      out.push({
-        dest: b[o], slot: b[o + 1], src: b[o + 2], depth: b[o + 3], bipolar: b[o + 4] >= 0.5, lo: b[o + 5], hi: b[o + 6],
-        bypassed: !!(f & 1), negative: !!(f & 2), selected: !!(f & 4), hasAux: !!(f & 8), others: b[o + 8],
+    return _aeRecords('KNOB_ROUTE', b, 0, b.length / st).map((route) => {
+      const out = { ...route, bipolar: route.bipolar >= 0.5 };
+      Object.entries(_AE_ROUTE_FLAG).forEach(([name, bit]) => {
+        out[name] = !!(route.flags & bit);
       });
-    }
-    return out;
-  }
-
-  noteExpression(note, kind, value) {
-    const n = Math.max(0, Math.min(127, Number(note) | 0));
-    this._call([_aeCall('engine_note_expression', [n, kind | 0, Number(value) || 0])], { quiet: true });
+      return out;
+    });
   }
 
   // Slot curve blob: [on, rise ms, fall ms, link, delay, delay sync, n, then x, y, tension per point].
   // The source curve (aux false) also carries the slot's DELAY (ms, or beats when synced).
   getModCurve(slot, aux) {
     const b = this.matrixRead('mod_curve_get', [slot | 0, aux ? 1 : 0]);
-    if (b.length < 13) return null;
-    const points = [];
-    for (let i = 0; i < b[6]; i++) points.push({ x: b[7 + 3 * i], y: b[8 + 3 * i], c: b[9 + 3 * i] });
-    return { on: b[0] >= 0.5, rise: b[1], fall: b[2], link: b[3] >= 0.5, delay: b[4], delaySync: b[5] >= 0.5, points };
+    if (!b.length) return null;
+    const [head] = _aeRecords('MOD_CURVE', b, 0, 1);
+    const points = _aeRecords('CURVE_POINT', b, _aeStride('MOD_CURVE'), head.points);
+    return { ...head, on: head.on >= 0.5, link: head.link >= 0.5, delaySync: head.delaySync >= 0.5, points };
   }
 
   // --- Recording and export ---
@@ -843,15 +825,16 @@ export class BassSynthAudioEngine {
     });
   }
 
-  // Keyboard TRANSPOSE / KEY / SCALE (engine params 1507-1509): the engine conforms keyboard, MIDI, clip and arp notes
+  // Keyboard TRANSPOSE / KEY / SCALE: the engine conforms keyboard, MIDI, clip and arp notes
   setKeyboardTuning(t) {
-    if (t.transpose != null) this.setParam(1507, t.transpose);
-    if (t.key != null) this.setParam(1508, t.key);
-    if (t.scale != null) this.setParam(1509, t.scale);
+    if (t.transpose != null) this.setParam(_AE_PARAM_ID.KB_TRANSPOSE, t.transpose);
+    if (t.key != null) this.setParam(_AE_PARAM_ID.KB_KEY, t.key);
+    if (t.scale != null) this.setParam(_AE_PARAM_ID.KB_SCALE, t.scale);
   }
 
   getKeyboardTuning() {
-    return { transpose: Math.round(this.getParam(1507)), key: Math.round(this.getParam(1508)), scale: Math.round(this.getParam(1509)) };
+    const at = (id) => Math.round(this.getParam(id));
+    return { transpose: at(_AE_PARAM_ID.KB_TRANSPOSE), key: at(_AE_PARAM_ID.KB_KEY), scale: at(_AE_PARAM_ID.KB_SCALE) };
   }
 
   // Loads the engine's init patch (the reference synth's "Init Preset"), keeping the locked params.
@@ -923,7 +906,7 @@ export class BassSynthAudioEngine {
 
   _fmtPath(path) {
     const { ex, job } = this._fmt();
-    const p = new TextEncoder().encode(String(path || '')).subarray(0, 4096);
+    const p = _aeBytes(path).subarray(0, _AE_SIZE.PATH_MAX);
     const ptr = ex.formats_job_path(job, p.length);
     new Uint8Array(ex.memory.buffer, ptr, p.length).set(p);
   }
@@ -973,17 +956,17 @@ export class BassSynthAudioEngine {
     return loaded;
   }
 
-  noteOn(midiNote, velocity = 0.85) {
-    const note = Math.max(0, Math.min(127, Number(midiNote) | 0));
-    const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.85));
-    this._call([_aeCall('engine_note_on', [note, vel])], { quiet: true });
-    this._emit('note', { note, on: true, velocity: vel });
+  // The engine picks the velocity when none is given.
+  noteOn(midiNote, velocity = 0) {
+    const note = midiNote & 127;
+    this._call([_aeCall('engine_note_on', [note, Number(velocity) || 0])], { quiet: true });
+    this._emit('note', { note, on: true, velocity });
   }
 
   noteOff(midiNote, releaseVelocity) {
-    const note = Math.max(0, Math.min(127, Number(midiNote) | 0));
+    const note = midiNote & 127;
     const call = Number.isFinite(releaseVelocity)
-      ? _aeCall('engine_note_off_vel', [note, Math.max(0, Math.min(1, releaseVelocity))])
+      ? _aeCall('engine_note_off_vel', [note, releaseVelocity])
       : _aeCall('engine_note_off', [note]);
     this._call([call], { quiet: true });
     this._emit('note', { note, on: false, velocity: 0 });
@@ -1005,8 +988,7 @@ export class BassSynthAudioEngine {
   }
 
   loadPreset(index) {
-    const count = this._ex.engine_preset_count() || 1;
-    const idx = ((Number(index) | 0) % count + count) % count;
+    const idx = this._ex.engine_preset_wrap(index);
     this._userPresetName = null;
     this._presetIndex = idx;
     return this._replace('engine_load_preset', [idx]).then(() => {
@@ -1048,16 +1030,16 @@ export class BassSynthAudioEngine {
   }
 
   getBandCurve(bandIdx) {
-    return this._bandCurves[Number(bandIdx) | 0] || new Float32Array(_AE_BAND_BINS);
+    return this._bandCurves[Number(bandIdx) | 0] || new Float32Array(_AE_SIZE.CURVE_BINS);
   }
 
-  /** Right / side summary EQ curves: 128 static dB bins, then 128 live dB bins. */
+  /** Right / side summary EQ curves: the static dB bins, then as many live dB bins. */
   getRsCurve() {
     return this._rsCurve;
   }
 
   getScCurve(module) {
-    return this._buf('engine_sc_curve_ptr', [Number(module) >>> 0], { out: 'ptr', len: 128 }, new Float32Array(128));
+    return this._buf('engine_sc_curve_ptr', [Number(module) >>> 0], { out: 'ptr', len: _AE_SIZE.CURVE_BINS }, new Float32Array(_AE_SIZE.CURVE_BINS));
   }
 
   // ENV 1-4 panel (crates/wasm/src/env.rs): knob law, readouts, graph and curve handles come from Rust.
@@ -1093,10 +1075,6 @@ export class BassSynthAudioEngine {
     return this._call([_aeCall('env_zoom', [env >>> 0, Number(viewMs) || 0, Number(dy) || 0])], { ask: true, quiet: true }).then((r) => r[0]);
   }
 
-  paramFromNorm(id, n) {
-    return this._ex ? this._ex.param_from_norm(id >>> 0, Number(n)) : null;
-  }
-
   // Sets curve param `id` of the stage whose handle was dragged to `level`.
   envCurveSet(id, env, stage, level) {
     this._setParamFrom(id, 'env_curve_from_handle', [env >>> 0, stage >>> 0, Number(level)]);
@@ -1104,21 +1082,18 @@ export class BassSynthAudioEngine {
 
   // BPM|MS switch: Rust returns the params the switch changes; each goes out as a normal param.
   async envSetBpm(env, on) {
-    const r = await this._call([_aeCall('env_bpm_switch', [env >>> 0, on ? 1 : 0], { out: 'ext', mul: 2 })], { ask: true, quiet: true });
-    const pairs = r[0].data;
-    for (let i = 0; i + 1 < pairs.length; i += 2) this.setParam(pairs[i], pairs[i + 1], false);
+    const r = await this._call([_aeCall('env_bpm_switch', [env >>> 0, on ? 1 : 0], { out: 'ext', mul: _aeStride('PARAM_VALUE') })], { ask: true, quiet: true });
+    _aeRecords('PARAM_VALUE', r[0].data, 0, r[0].r).forEach((p) => this.setParam(p.id, p.value, false));
   }
 
   getWavetablePreview(bank, frame) {
-    const b = Math.max(0, Math.min(11, Number(bank) | 0));
-    const f = Math.max(0, Math.min(15, Number(frame) | 0));
-    return this._buf('engine_wt_preview_ptr', [b, f], { out: 'ptr', len: _AE_WT_PREVIEW_LEN }, new Float32Array(_AE_WT_PREVIEW_LEN));
+    return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
   }
 
-  // Magnitude response (dB) of filter 0/1 computed by the engine: 128 log-spaced bins 20 Hz..20 kHz for the left
-  // channel, then 128 for the right. null until the engine has answered.
+  // Magnitude response (dB) of filter 0/1 computed by the engine: log-spaced bins 20 Hz..20 kHz for the left
+  // channel, then as many for the right. null until the engine has answered.
   getFilterCurve(filterIdx) {
-    return this._buf('engine_filter_curve_ptr', [filterIdx ? 1 : 0], { out: 'ptr', len: 256 }, null);
+    return this._buf('engine_filter_curve_ptr', [filterIdx ? 1 : 0], { out: 'ptr', len: _AE_SIZE.FILTER_CURVE }, null);
   }
 
   // Clip MIDI tool computed by the engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.
@@ -1126,30 +1101,21 @@ export class BassSynthAudioEngine {
     const ex = this._ex;
     if (!ex || typeof ex.miditool_run !== 'function') return null;
     const ptr = ex.miditool_buf_ptr() >>> 2;
+    const notesAt = ptr + _AE_SIZE.MIDITOOL_PARAMS;
     let heap = new Float32Array(ex.memory.buffer);
-    const n = Math.min(256, notes.length);
+    const n = Math.min(_AE_SIZE.MIDITOOL_NOTES, notes.length);
     const params = opt.params || [];
-    for (let i = 0; i < 16; i++) heap[ptr + i] = Number.isFinite(params[i]) ? params[i] : 0;
-    for (let i = 0; i < n; i++) {
-      const q = notes[i];
-      heap.set([q.s, q.l, q.p, q.v, q.sel ? 1 : 0], ptr + 16 + 5 * i);
-    }
+    for (let i = 0; i < _AE_SIZE.MIDITOOL_PARAMS; i++) heap[ptr + i] = Number.isFinite(params[i]) ? params[i] : 0;
+    heap.set(notes.slice(0, n).flatMap((q) => _aeFloats('CLIP_NOTE', q)), notesAt);
     const count = ex.miditool_run(tool, n, opt.clipLen, opt.root, opt.scale, opt.seed >>> 0, opt.maxNotes);
     heap = new Float32Array(ex.memory.buffer);
-    const out = [];
-    for (let i = 0; i < count; i++) {
-      const o = ptr + 16 + 5 * i;
-      out.push({ s: heap[o], l: heap[o + 1], p: heap[o + 2], v: heap[o + 3], sel: heap[o + 4] >= 0.5 });
-    }
-    return out;
+    return _aeRecords('CLIP_NOTE', heap, notesAt, count).map((q) => ({ ...q, sel: q.sel >= 0.5 }));
   }
 
   // --- User audio: the engine shapes source PCM; the result goes back into its sample / wavetable slots ---
-  _pushUserAudio(kind, slot, pcm, cycles) {
-    const put = { put: [{ to: 'ext', data: pcm }] };
-    if (kind === 'wavetable' && slot > 0) this._call([_aeCall('engine_load_user_wavetable_slot', [slot], put)]);
-    else if (kind === 'wavetable') this._call([_aeCall('engine_load_user_wavetable', [], put)]);
-    else this._call([_aeCall('engine_load_user_sample', [slot, pcm.length, cycles], put)]);
+  // Runs a loader extern on PCM handed over in the ext buffer.
+  _loadPcm(call, args, pcm) {
+    this._call([_aeCall(call, args, { put: [{ to: 'ext', data: pcm }] })]);
   }
 
   // Runs `call(len, ...args)`, then `more`, on source PCM (any length, its own rate); resolves with the results.
@@ -1193,12 +1159,15 @@ export class BassSynthAudioEngine {
     }
     try {
       const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
-      const mono = new Float32Array(decoded.length);
-      for (let ch = 0; ch < decoded.numberOfChannels; ch++) {
-        const d = decoded.getChannelData(ch);
-        for (let i = 0; i < mono.length; i++) mono[i] += d[i] / decoded.numberOfChannels;
+      const { ex, job } = this._fmt();
+      const channels = Math.min(decoded.numberOfChannels, 8);
+      for (let ch = 0; ch < channels; ch++) {
+        const ptr = ex.formats_job_buf_reserve(job, ch, decoded.length);
+        if (!ptr) throw new Error('Audio file is too long');
+        decoded.copyFromChannel(new Float32Array(ex.memory.buffer, ptr, decoded.length), ch);
       }
-      return { mono, sampleRate: decoded.sampleRate };
+      ex.formats_downmix(job, channels);
+      return { mono: this._fmtBuf(0), sampleRate: decoded.sampleRate };
     } finally {
       if (tempCtx && tempCtx.close) tempCtx.close().catch(() => {});
     }
@@ -1210,16 +1179,12 @@ export class BassSynthAudioEngine {
     const r = await this._withPcmIn(mono, 'engine_shape_user_sample', [sampleRate, rootHz], [_aeCall('engine_shape_cycles')]);
     const pcm = r[0].data;
     this._userSamples[slot | 0] = pcm;
-    this._pushUserAudio('sample', slot | 0, pcm, r[1]);
+    this._loadPcm('engine_load_user_sample', [slot | 0, pcm.length, r[1]], pcm);
     return { seconds: mono.length / sampleRate, samples: pcm.length };
   }
 
   userPcmMax() {
-    return this._ex ? this._ex.engine_user_pcm_max() : 65536;
-  }
-
-  supportsContentSlots() {
-    return !!this._port;
+    return this._ex.engine_user_pcm_max();
   }
 
   // Mono PCM at its own sample rate into user sample `slot`; the pitch reference is MIDI 36.
@@ -1227,13 +1192,13 @@ export class BassSynthAudioEngine {
     const n = Math.min(pcm.length, this.userPcmMax());
     const data = n === pcm.length ? pcm : pcm.subarray(0, n);
     this._userSamples[slot | 0] = data;
-    this._pushUserAudio('sample', slot | 0, data, Math.max(0.01, 65.40639 * (n / sampleRate)));
+    this._loadPcm('engine_load_user_sample_at', [slot | 0, n, sampleRate], data);
   }
 
   // 16 x 1024 samples into the content wavetable slot of oscillator `osc` (bank 9 + osc)
   setContentWavetable(osc, pcm) {
-    if (!pcm || pcm.length !== 16 * 1024 || !this._port) return false;
-    this._pushUserAudio('wavetable', 1 + Math.max(0, Math.min(2, osc | 0)), pcm, 1);
+    if (!pcm || pcm.length !== _AE_SIZE.WT_TABLE || !this._port) return false;
+    this._loadPcm('engine_load_content_wavetable', [osc >>> 0], pcm);
     return true;
   }
 
@@ -1243,7 +1208,7 @@ export class BassSynthAudioEngine {
 
   // 16 frames x 1024 samples
   setUserWavetable(pcm) {
-    if (pcm && pcm.length === 16 * 1024) this._pushUserAudio('wavetable', 0, pcm, 1);
+    if (pcm && pcm.length === _AE_SIZE.WT_TABLE) this._loadPcm('engine_load_user_wavetable', [], pcm);
   }
 
   // Slice an audio file into 16 single-cycle frames spread across its length.
@@ -1255,7 +1220,7 @@ export class BassSynthAudioEngine {
 
   // Additive wavetable from two harmonic magnitude sets (frame 1 morphs to frame 16).
   async setUserWavetableHarmonics(harmA, harmB) {
-    const H = Math.min(harmA.length, harmB.length, 511);
+    const H = Math.min(harmA.length, harmB.length, _AE_SIZE.WT_HARMONICS);
     const put = [
       { to: 'ext', data: Float32Array.from(harmA).subarray(0, H) },
       { to: 'ext', data: Float32Array.from(harmB).subarray(0, H), at: H },
@@ -1311,24 +1276,23 @@ export class BassSynthAudioEngine {
   // the page (1 note on, 2 note off, 4 param, 5 all notes off, 6 a control was learned).
   async handleMidiMessage(data) {
     if (!data || !this._port) return;
-    const call = _aeCall('midi_message', [data[0] >>> 0, data[1] >>> 0, data[2] >>> 0, data.length >>> 0], { midi: true });
+    const call = _aeCall('midi_message', [data[0] >>> 0, data[1] >>> 0, data[2] >>> 0, data.length >>> 0], { out: 'ext', mul: _aeStride('MIDI_ROW') });
     const r = await this._call([call], { ask: true, quiet: true });
     const rows = r[0].data;
-    for (let i = 0; i < rows.length; i += 4) {
-      const kind = rows[i];
-      if (kind === 1) {
+    _aeRecords('MIDI_ROW', rows, 0, r[0].r).forEach((row) => {
+      if (row.kind === _AE_MIDI_EVENT.NOTE_ON) {
         this.ensureRunning().catch(() => {});
-        this._emit('note', { note: rows[i + 1], on: true, velocity: rows[i + 2] });
-      } else if (kind === 2) {
-        this._emit('note', { note: rows[i + 1], on: false, velocity: 0 });
-      } else if (kind === 5) {
+        this._emit('note', { note: row.a, on: true, velocity: row.b });
+      } else if (row.kind === _AE_MIDI_EVENT.NOTE_OFF) {
+        this._emit('note', { note: row.a, on: false, velocity: 0 });
+      } else if (row.kind === _AE_MIDI_EVENT.ALL_NOTES_OFF) {
         this._emit('note', { note: -1, on: false, velocity: 0 });
-      } else if (kind === 6) {
+      } else if (row.kind === _AE_MIDI_EVENT.LEARNED) {
         this._rev++;
         this._viewSoon();
         this._midiStore();
       }
-    }
+    });
   }
 
   async analyzeAudioFile(arrayBuffer) {
@@ -1393,14 +1357,14 @@ export class BassSynthAudioEngine {
   async _inspectPatchFile(text) {
     const none = { kind: 0, presetIndex: -1, locks: null };
     if (typeof text !== 'string') return none;
-    const len = Math.min(4096, this._ex.engine_ext_pcm_max());
-    const call = _aeCall('patch_file_inspect', [], { put: [{ to: 'file', data: _aeBytes(text) }], out: 'ext', len });
+    const call = _aeCall('patch_file_inspect', [], { put: [{ to: 'file', data: _aeBytes(text) }], out: 'ext', len: _AE_SIZE.PATCH_HEAD });
     const r = await this._call([call], { ask: true, quiet: true }).catch(() => null);
     if (!r) return none;
     const kind = r[0].r;
     if (kind < 2) return { ...none, kind };
-    const head = r[0].data;
-    return { kind, presetIndex: head[0], locks: head[1] ? Array.from(head.subarray(3, 3 + head[2])) : null };
+    const [head] = _aeRecords('PATCH_HEAD', r[0].data, 0, 1);
+    const ids = r[0].data.subarray(_aeStride('PATCH_HEAD'), _aeStride('PATCH_HEAD') + head.locks);
+    return { kind, presetIndex: head.presetIndex, locks: head.hasLocks ? Array.from(ids) : null };
   }
 
   // Loads a patch file the engine recognised, keeping the locked params (`locks` replaces them first).
@@ -1425,34 +1389,46 @@ export class BassSynthAudioEngine {
     await this._loadPatchFile(text);
   }
 
-  listUserPresets() {
+  // User presets: the list is read and edited by crates/formats (user_presets.rs); only its text is stored here.
+  // Opens the stored list in the formats job and returns its text.
+  _openUserPresets() {
+    let raw = null;
     try {
-      const raw = globalThis.localStorage ? globalThis.localStorage.getItem(_AE_USER_PRESET_KEY) : null;
-      const list = raw ? JSON.parse(raw) : [];
-      return Array.isArray(list) ? list.filter((p) => p && typeof p.name === 'string' && typeof p.patch === 'string') : [];
-    } catch (_) {
-      return [];
-    }
+      raw = globalThis.localStorage.getItem(_AE_USER_PRESET_KEY);
+    } catch (_) {}
+    const { ex, job } = this._fmt();
+    this._fmtInput(_aeBytes(raw));
+    ex.formats_user_presets_open(job);
+    return this._fmtOut();
   }
 
-  _storeUserPresets(list) {
+  _fmtOut() {
+    const { ex, job } = this._fmtJob;
+    return _aeText(this._fmtBytes(ex.formats_job_out_ptr(job), ex.formats_job_out_len(job)));
+  }
+
+  _storeUserPresets() {
     try {
-      globalThis.localStorage.setItem(_AE_USER_PRESET_KEY, JSON.stringify(list));
+      globalThis.localStorage.setItem(_AE_USER_PRESET_KEY, this._fmtOut());
       return true;
     } catch (_) {
       return false;
     }
   }
 
+  // [{ name, patch, category? }] in name order.
+  listUserPresets() {
+    return this._ex ? JSON.parse(this._openUserPresets()) : [];
+  }
+
   async saveUserPreset(name, category) {
-    const clean = String(name || '').trim().slice(0, 48);
-    if (!clean) return false;
     const patch = await this.getPatchText();
-    const list = this.listUserPresets().filter((p) => p.name !== clean);
-    list.push(category ? { name: clean, patch, category: String(category) } : { name: clean, patch });
-    list.sort((a, b) => a.name.localeCompare(b.name));
-    if (!this._storeUserPresets(list)) return false;
-    this._userPresetName = clean;
+    this._openUserPresets();
+    this._fmtPath(`${name || ''}\n${category || ''}`);
+    this._fmtInput(_aeBytes(patch));
+    const { ex, job } = this._fmtJob;
+    if (!ex.formats_user_presets_put(job) || !this._storeUserPresets()) return false;
+    this._userPresetName = this._fmtText();
     this._emit('preset', this._presetIndex);
     return true;
   }
@@ -1468,9 +1444,10 @@ export class BassSynthAudioEngine {
   }
 
   deleteUserPreset(name) {
-    const list = this.listUserPresets();
-    const next = list.filter((p) => p.name !== name);
-    if (next.length === list.length || !this._storeUserPresets(next)) return false;
+    this._openUserPresets();
+    this._fmtPath(name);
+    const { ex, job } = this._fmtJob;
+    if (!ex.formats_user_presets_remove(job) || !this._storeUserPresets()) return false;
     if (this._userPresetName === name) this._userPresetName = null;
     this._emit('preset', this._presetIndex);
     return true;
@@ -1502,7 +1479,7 @@ export class BassSynthAudioEngine {
     }
     await this._loadPatchFile(text, info.locks);
     if (info.presetIndex >= 0) {
-      this._presetIndex = info.presetIndex % (this._ex.engine_preset_count() || 1);
+      this._presetIndex = info.presetIndex;
     }
     this._userPresetName = null;
     this._emit('preset', this._presetIndex);

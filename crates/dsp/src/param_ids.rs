@@ -230,6 +230,9 @@ pub mod param {
         EQ_AUTO_LISTEN_Q = 420 => "Auto-Listen Q",
         EQ_AUTO_EQ_MAX_BANDS = 421 => "Auto-EQ Max Bands",
         EQ_ANALYZER_PAUSED = 422 => "Analyzer Paused",
+        KB_TRANSPOSE = 1507 => "Keyboard Transpose",
+        KB_KEY = 1508 => "Keyboard Key",
+        KB_SCALE = 1509 => "Keyboard Scale",
     }
 
     // Field offsets inside an EQ band (500 + band * 30 + k) and an EQ modulator (720 + mod * 8 + k), and strides.
@@ -272,6 +275,23 @@ pub mod param {
         EQ_MOD_K_RATE_HZ = 4,
         EQ_MOD_K_DEPTH = 5,
         EQ_MOD_K_PITCH_OFFSET_ST = 6,
+        SC_EQ_SRC = 2810,
+        SC_EQ_LISTEN = 2817,
+    }
+}
+
+/// First id of each mixer control (`MIX_PARAM` in the UI); per-channel controls follow their base.
+pub mod mix {
+    offsets! { IDS:
+        BALANCE = 2300,
+        SUB_ROUTE = 2305,
+        SEND = 2310,
+        FILTER_LEVEL = 2330,
+        FILTER_OUT = 2332,
+        BUS_LEVEL = 2340,
+        BUS_OUT = 2342,
+        MAIN_LEVEL = 2344,
+        DIRECT_LEVEL = 2345,
     }
 }
 
@@ -332,7 +352,8 @@ pub fn exported() -> Vec<(&'static str, &'static str, u32)> {
     let p = param::IDS.iter().map(|&(n, id, _)| ("PARAM_ID", n, id));
     let o = param::OFFSETS.iter().map(|&(n, v)| ("PARAM_ID", n, v));
     let s = seq::IDS.iter().map(|&(n, id, _)| ("SEQ_ID", n, id));
-    p.chain(o).chain(s).collect()
+    let m = mix::IDS.iter().map(|&(n, id)| ("MIX_PARAM", n, id));
+    p.chain(o).chain(s).chain(m).collect()
 }
 
 #[cfg(test)]
@@ -380,6 +401,20 @@ mod tests {
         assert_eq!(seq::CLIP_NOTE_BASE, crate::seqbank::CLIP_NOTE_BASE);
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
         assert_eq!(param::MOD_SLOT_OUTPUT_BASE, crate::modulation::MOD_SLOT_OUTPUT_BASE);
+        let sc = crate::sidechain::SC_ID_BASE;
+        assert_eq!(param::SC_EQ_SRC, sc + crate::sidechain::SC_EQ_SRC as u32);
+        assert_eq!(param::SC_EQ_LISTEN, sc + crate::sidechain::SC_EQ_LISTEN as u32);
+    }
+
+    #[test]
+    fn mixer_bases_are_mixer_parameters() {
+        let names = names();
+        for &(name, id) in mix::IDS {
+            assert!(names.contains_key(&id), "{name}");
+            assert!((crate::mixer::MIX_PARAM_BASE..=crate::mixer::MIX_PARAM_END).contains(&id), "{name}");
+        }
+        assert_eq!(names.get(&mix::MAIN_LEVEL).map(String::as_str), Some("Main Level"));
+        assert_eq!(names.get(&mix::SUB_ROUTE).map(String::as_str), Some("SUB Route"));
     }
 
     #[test]
