@@ -2326,7 +2326,7 @@ impl Screen {
                 }
                 let sums = self.summary_of(&c.source);
                 let extra = (c.gain_db, c.fade_in, c.fade_out, t.colour, c.id);
-                emit(&mut *out, &mut waves, ti, &Win::of(c), &c.source, sums, flags, extra);
+                emit(&mut *out, &mut waves, ti, &Win::of(c), &*c.source, sums, flags, extra);
             }
         }
         if let Some(take) = &self.take {
@@ -2350,7 +2350,7 @@ impl Screen {
                     pass.track,
                     &win,
                     src,
-                    &src.summaries,
+                    &src.summaries[..],
                     CLIP_LIVE,
                     extra,
                 );
@@ -2470,5 +2470,778 @@ impl Screen {
         ];
         out[..VIEW_HEAD].copy_from_slice(&head);
         out.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{next_id, BlockState, Clip, FreedList, LoopRegion, Source, Track, BLOCK, SUM_VALUES};
+    use crate::pool::Pool;
+    use crate::BLOCK_FRAMES;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const RATE: f64 = 48_000.0;
+
+    // 1,000 x 400 desktop canvas at 100 frames per pixel: x = 168 + frame / 100, lane 0 spans
+    // y 36..108 (clips 38..106, the 0 dB gain line at 57.4), lane 1 spans 108..180.
+    fn screen() -> Screen {
+        let mut s = Screen::new(RATE);
+        s.set_size(1_000.0, 400.0, false);
+        s.view.fpp = 100.0;
+        s.view.scroll = 0.0;
+        s.ed.snap = Snap::Off;
+        s.set_tool(TOOL_MOVE);
+        s
+    }
+
+    fn clip_at(s: &mut Screen, track: usize, start: i64, frames: i64, off: i64, len: i64) -> u32 {
+        while s.ed.project.tracks.len() <= track {
+            s.ed.project.add_track();
+        }
+        let src = Rc::new(s.ed.new_source(2, frames));
+        let p = &mut s.ed.project;
+        let id = next_id(&mut p.next_clip);
+        let c = Clip::window(id, src, start, off, len);
+        assert!(Rc::make_mut(&mut p.tracks[track]).place(c, &mut p.next_clip));
+        s.ed.clear_history();
+        s.ed.select_none();
+        s.take_dirty();
+        id
+    }
+
+    fn clip_of(s: &Screen, id: u32) -> Clip {
+        s.ed.project.clip(id).unwrap().clone()
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Doc {
+        tracks: Vec<Track>,
+        selection: Selection,
+        loop_region: LoopRegion,
+        cursor: i64,
+        undo: usize,
+        redo: usize,
+    }
+
+    fn doc(s: &Screen) -> Doc {
+        Doc {
+            tracks: s.ed.project.tracks.iter().map(|t| (**t).clone()).collect(),
+            selection: s.ed.selection.clone(),
+            loop_region: s.ed.project.loop_region,
+            cursor: s.ed.project.cursor,
+            undo: s.ed.undo_depth(),
+            redo: s.ed.redo_depth(),
+        }
+    }
+
+    fn drag(s: &mut Screen, from: (f64, f64), to: (f64, f64), mods: u32) -> u32 {
+        s.down(1, from.0, from.1, mods);
+        s.moved(1, (from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+        s.moved(1, to.0, to.1);
+        s.up(1, to.0, to.1, true)
+    }
+
+    fn tap(s: &mut Screen, x: f64, y: f64, mods: u32) -> u32 {
+        s.down(1, x, y, mods);
+        s.up(1, x, y, true)
+    }
+
+    fn signal(n: usize, k: f64) -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let t = i as f64;
+                (0.9 * (t * k).sin() * (t * 0.000_31 + k).cos()) as f32
+            })
+            .collect()
+    }
+
+    // Start of each section of a display list, and its end.
+    fn sections(out: &[f64]) -> [usize; 8] {
+        let h = |i: usize| out[i] as usize;
+        let lines = VIEW_HEAD;
+        let labels = lines + h(9) * LINE_REC;
+        let lanes = labels + h(10) * LABEL_REC;
+        let clips = lanes + h(11) * LANE_REC;
+        let waves = clips + h(12) * CLIP_REC;
+        let marks = waves + h(14);
+        let meters = marks + h(15) * MARK_REC;
+        let end = meters + h(16) * METER_REC;
+        [lines, labels, lanes, clips, waves, marks, meters, end]
+    }
+
+    #[test]
+    fn frames_and_pixels_round_trip_at_extreme_zooms_without_overflow() {
+        let max = 1_800 * 192_000i64;
+        let mut v = View::new(192_000.0, 120.0, max);
+        v.set_size(1_920.0, 600.0, false);
+        let fpps = [
+            FPP_MIN,
+            1.0 / 3.0,
+            1.0,
+            7.3,
+            4_096.0,
+            v.fpp_max(),
+            1e300,
+            0.0,
+            f64::NAN,
+            -5.0,
+        ];
+        for fpp in fpps {
+            for scroll in [0.0, 12_345.6, max as f64, -5.0, f64::INFINITY] {
+                v.fpp = fpp;
+                v.scroll = scroll;
+                v.clamp(8);
+                assert!(v.fpp >= FPP_MIN && v.fpp <= v.fpp_max());
+                assert!(v.scroll >= 0.0 && v.scroll <= max as f64);
+                for f in [0, 1, 48_000, max / 2 + 7, max - 1, max] {
+                    let x = v.x_of(f);
+                    assert!(x.is_finite());
+                    assert_eq!(v.frame_at(x), f, "fpp {} scroll {}", v.fpp, v.scroll);
+                }
+                for px in [v.header_w, v.header_w + 1.0, v.w / 2.0, v.w] {
+                    let f = v.frame_at(px);
+                    if f > 0 && f < max {
+                        assert!((v.x_of(f) - px).abs() <= 0.5 / v.fpp + 1e-6);
+                    }
+                    let (fa, fb) = v.column_frames(px);
+                    assert!(fb > fa);
+                }
+            }
+        }
+        assert_eq!(v.frame_at(f64::INFINITY), max);
+        assert_eq!(v.frame_at(f64::NEG_INFINITY), 0);
+        assert_eq!(v.frame_at(f64::NAN), 0);
+
+        let mut v = View::new(RATE, 120.0, 1_800 * 48_000);
+        v.set_size(1_000.0, 400.0, false);
+        v.fpp = 100.0;
+        v.scroll = 1_000_000.0;
+        v.clamp(1);
+        let f = v.frame_f(500.0);
+        v.zoom(2.0, 500.0, 1);
+        assert_eq!(v.fpp, 50.0);
+        assert!((v.frame_f(500.0) - f).abs() < 1e-6);
+        v.zoom(1e300, 500.0, 1);
+        assert_eq!(v.fpp, FPP_MIN);
+        v.zoom(1e-300, 500.0, 1);
+        assert_eq!(v.fpp, v.fpp_max());
+        v.zoom(f64::NAN, 0.0, 1);
+        assert_eq!(v.fpp, v.fpp_max());
+        assert!(v.scroll.is_finite());
+    }
+
+    #[test]
+    fn hit_testing_prefers_handles_then_edges_then_bodies() {
+        let mut s = screen();
+        let a = clip_at(&mut s, 0, 10_000, 30_000, 0, 30_000);
+        let b = clip_at(&mut s, 0, 40_000, 20_000, 0, 20_000);
+        let c = clip_at(&mut s, 1, 10_000, 800, 0, 800);
+        s.ed.project.loop_region = LoopRegion {
+            start: 20_000,
+            len: 30_000,
+            beats: None,
+        };
+        let on0 = |id: u32, part: Part| Hit::Clip { id, track: 0, part };
+        let on1 = |id: u32, part: Part| Hit::Clip { id, track: 1, part };
+        assert_eq!(s.hit(270.0, 40.0, false), on0(a, Part::FadeIn));
+        assert_eq!(s.hit(566.0, 40.0, false), on0(a, Part::FadeOut));
+        assert_eq!(s.hit(272.0, 80.0, false), on0(a, Part::Left));
+        assert_eq!(s.hit(290.0, 80.0, false), on0(a, Part::Body));
+        assert_eq!(s.hit(418.0, 58.0, false), on0(a, Part::Gain));
+        assert_eq!(s.hit(566.0, 104.0, false), on0(a, Part::Repeat));
+        // where two clips touch, the edge of the clip under the pointer wins the tie
+        assert_eq!(s.hit(566.0, 80.0, false), on0(a, Part::Right));
+        assert_eq!(s.hit(570.0, 80.0, false), on0(b, Part::Left));
+        // a clip narrower than two slops has no handles and short inner edges
+        assert_eq!(s.hit(272.0, 140.0, false), on1(c, Part::Body));
+        assert_eq!(s.hit(270.0, 140.0, false), on1(c, Part::Left));
+        assert_eq!(s.hit(275.0, 140.0, false), on1(c, Part::Right));
+        assert_eq!(s.hit(370.0, 10.0, false), Hit::LoopStart);
+        assert_eq!(s.hit(667.0, 10.0, false), Hit::LoopEnd);
+        assert_eq!(s.hit(520.0, 10.0, false), Hit::Ruler { frame: 35_200 });
+        assert_eq!(s.hit(100.0, 10.0, false), Hit::None);
+        assert_eq!(s.hit(100.0, 80.0, false), Hit::Header { track: 0 });
+        assert_eq!(
+            s.hit(900.0, 80.0, false),
+            Hit::Lane {
+                track: 0,
+                frame: 73_200
+            }
+        );
+        assert_eq!(s.hit(900.0, 395.0, false), Hit::None);
+        assert_eq!(s.hit(f64::NAN, 80.0, false), Hit::None);
+
+        s.set_tool(TOOL_CUT);
+        assert_eq!(s.hit(272.0, 80.0, false), on0(a, Part::Body));
+        assert_eq!(s.hit(270.0, 40.0, false), on0(a, Part::Body));
+        s.set_tool(TOOL_SELECT);
+        assert_eq!(s.hit(272.0, 80.0, true), on0(a, Part::Body));
+        assert_eq!(s.hit(272.0, 80.0, false), on0(a, Part::Left));
+        s.moved(9, 272.0, 80.0);
+        assert_eq!(s.res[0], CUR_TRIM as f64);
+        s.moved(9, 900.0, 80.0);
+        assert_eq!(s.res[0], CUR_RANGE as f64);
+    }
+
+    #[test]
+    fn touch_targets_are_44_px_and_the_slop_is_a_view_parameter() {
+        let mut s = screen();
+        s.set_size(400.0, 600.0, true);
+        s.view.fpp = 100.0;
+        s.view.scroll = 0.0;
+        assert!(s.view.header_w >= TOUCH_TARGET && s.view.lane_h >= TOUCH_TARGET);
+        assert!(2.0 * s.view.slop(true) >= TOUCH_TARGET);
+        let a = clip_at(&mut s, 0, 10_000, 30_000, 0, 30_000);
+        let on0 = |part: Part| Hit::Clip { id: a, track: 0, part };
+        // the clip starts at x 144; its top is at y 34
+        assert_eq!(s.hit(124.0, 85.0, true), on0(Part::Left));
+        assert_eq!(s.hit(124.0, 85.0, false), Hit::Lane { track: 0, frame: 8_000 });
+        assert_eq!(s.hit(160.0, 50.0, true), on0(Part::FadeIn));
+        assert_eq!(s.hit(116.0, 85.0, true), Hit::Lane { track: 0, frame: 7_200 });
+        s.view.slop_touch = 30.0;
+        assert_eq!(s.hit(116.0, 85.0, true), on0(Part::Left));
+        assert_eq!(s.hit(20.0, 85.0, true), Hit::Header { track: 0 });
+    }
+
+    #[test]
+    fn each_drag_makes_its_edit_as_exactly_one_undo_step() {
+        let one = |off: i64, frames: i64| {
+            let mut s = screen();
+            let a = clip_at(&mut s, 0, 10_000, frames, off, 30_000);
+            (s, a)
+        };
+
+        let (mut s, a) = one(0, 30_000);
+        let far = clip_at(&mut s, 1, 200_000, 1_000, 0, 1_000);
+        assert_eq!(drag(&mut s, (400.0, 90.0), (450.0, 162.0), 0), FX_COMMIT | FX_REPAINT);
+        assert_eq!(s.ed.project.find_clip(a), Some((1, 0)));
+        assert_eq!(clip_of(&s, a).start, 15_000);
+        assert_eq!(clip_of(&s, far).start, 200_000);
+        assert_eq!(s.ed.undo_depth(), 1);
+        assert!(s.ed.undo());
+        assert_eq!(s.ed.project.find_clip(a), Some((0, 0)));
+
+        let (mut s, a) = one(0, 30_000);
+        assert_eq!(drag(&mut s, (272.0, 80.0), (320.0, 80.0), 0), FX_COMMIT | FX_REPAINT);
+        let c = clip_of(&s, a);
+        assert_eq!((c.start, c.len, c.src_off), (15_200, 24_800, 5_200));
+        assert_eq!(s.ed.undo_depth(), 1);
+
+        let (mut s, a) = one(0, 30_000);
+        drag(&mut s, (566.0, 80.0), (468.0, 80.0), 0);
+        let c = clip_of(&s, a);
+        assert_eq!((c.start, c.len), (10_000, 20_000));
+        assert_eq!(s.ed.undo_depth(), 1);
+
+        let (mut s, a) = one(0, 30_000);
+        drag(&mut s, (270.0, 40.0), (300.0, 40.0), 0);
+        assert_eq!((clip_of(&s, a).fade_in, clip_of(&s, a).fade_out), (3_200, 0));
+        assert_eq!(s.ed.undo_depth(), 1);
+
+        let (mut s, a) = one(0, 30_000);
+        drag(&mut s, (566.0, 40.0), (500.0, 40.0), 0);
+        assert_eq!((clip_of(&s, a).fade_in, clip_of(&s, a).fade_out), (0, 6_800));
+        assert_eq!(s.ed.undo_depth(), 1);
+
+        let (mut s, a) = one(0, 30_000);
+        drag(&mut s, (418.0, 58.0), (418.0, 18.0), 0);
+        assert_eq!(clip_of(&s, a).gain_db, 10.0);
+        assert_eq!(s.ed.undo_depth(), 1);
+        assert!(s.ed.undo());
+        assert_eq!(clip_of(&s, a).gain_db, 0.0);
+
+        let (mut s, a) = one(20_000, 100_000);
+        assert_eq!(
+            drag(&mut s, (400.0, 90.0), (450.0, 90.0), MOD_CTRL),
+            FX_COMMIT | FX_REPAINT
+        );
+        let c = clip_of(&s, a);
+        assert_eq!((c.start, c.len, c.src_off), (10_000, 30_000, 15_000));
+        assert_eq!(s.take_dirty() & 1, 1);
+        assert_eq!(s.ed.undo_depth(), 1);
+
+        let (mut s, a) = one(0, 30_000);
+        assert_eq!(
+            drag(&mut s, (566.0, 104.0), (1_168.0, 104.0), 0),
+            FX_COMMIT | FX_REPAINT
+        );
+        let starts: Vec<i64> = s.ed.project.tracks[0].clips().iter().map(|c| c.start).collect();
+        assert_eq!(starts, vec![10_000, 40_000, 70_000]);
+        assert_eq!(clip_of(&s, a).len, 30_000);
+        assert_eq!(s.ed.undo_depth(), 1);
+
+        let (mut s, _) = one(0, 30_000);
+        let fx = drag(&mut s, (300.0, 10.0), (500.0, 10.0), 0);
+        assert_eq!(fx, FX_LOOP | FX_COMMIT | FX_REPAINT);
+        assert_eq!((s.res[0], s.res[1]), (13_200.0, 20_000.0));
+        assert_eq!(s.ed.project.loop_region.start, 13_200);
+        assert_eq!(s.ed.undo_depth(), 0);
+        drag(&mut s, (500.0, 10.0), (600.0, 10.0), 0);
+        assert_eq!(
+            (s.ed.project.loop_region.start, s.ed.project.loop_region.len),
+            (13_200, 30_000)
+        );
+
+        let (mut s, a) = one(0, 30_000);
+        s.ed.project.add_track();
+        s.set_tool(TOOL_SELECT);
+        assert_eq!(drag(&mut s, (700.0, 80.0), (800.0, 150.0), 0), FX_REPAINT);
+        let want = Selection::Range {
+            from: 53_200,
+            to: 63_200,
+            tracks: 0b11,
+        };
+        assert_eq!(s.ed.selection, want);
+        assert_eq!(s.ed.undo_depth(), 0);
+        s.set_tool(TOOL_MOVE);
+        drag(&mut s, (600.0, 50.0), (250.0, 120.0), 0);
+        assert_eq!(s.ed.selection, Selection::Clips(vec![a]));
+        assert_eq!(s.ed.undo_depth(), 0);
+    }
+
+    #[test]
+    fn pointer_cancel_restores_the_document_bit_for_bit() {
+        let cases: [(u32, (f64, f64), (f64, f64), u32); 12] = [
+            (TOOL_MOVE, (400.0, 90.0), (450.0, 162.0), 0),
+            (TOOL_MOVE, (272.0, 80.0), (220.0, 80.0), 0),
+            (TOOL_MOVE, (566.0, 80.0), (700.0, 80.0), 0),
+            (TOOL_MOVE, (270.0, 40.0), (330.0, 40.0), 0),
+            (TOOL_MOVE, (566.0, 40.0), (500.0, 40.0), 0),
+            (TOOL_MOVE, (418.0, 58.0), (418.0, 10.0), 0),
+            (TOOL_MOVE, (400.0, 90.0), (300.0, 90.0), MOD_CTRL),
+            (TOOL_MOVE, (566.0, 104.0), (900.0, 104.0), 0),
+            (TOOL_MOVE, (700.0, 50.0), (250.0, 120.0), 0),
+            (TOOL_MOVE, (300.0, 10.0), (500.0, 10.0), 0),
+            (TOOL_MOVE, (370.0, 10.0), (420.0, 10.0), 0),
+            (TOOL_SELECT, (700.0, 80.0), (800.0, 150.0), 0),
+        ];
+        let mut s = screen();
+        clip_at(&mut s, 0, 10_000, 100_000, 20_000, 30_000);
+        clip_at(&mut s, 1, 200_000, 1_000, 0, 1_000);
+        s.ed.project.loop_region = LoopRegion {
+            start: 20_000,
+            len: 30_000,
+            beats: None,
+        };
+        s.ed.project.cursor = 5_000;
+        for (k, &(tool, from, to, mods)) in cases.iter().enumerate() {
+            s.set_tool(tool);
+            let before = doc(&s);
+            s.down(1, from.0, from.1, mods);
+            s.moved(1, (from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+            s.moved(1, to.0, to.1);
+            if k != 7 && k != 8 {
+                assert_ne!(doc(&s), before, "case {} changed nothing while dragging", k);
+            }
+            assert_eq!(s.up(1, to.0, to.1, false), FX_REPAINT, "case {}", k);
+            assert_eq!(doc(&s), before, "case {}", k);
+            assert!(!s.ed.history.is_marked());
+        }
+
+        // a second finger cancels a live trim the same way
+        s.set_tool(TOOL_MOVE);
+        let before = doc(&s);
+        s.down(1, 272.0, 80.0, 0);
+        s.moved(1, 320.0, 80.0);
+        assert_ne!(doc(&s), before);
+        s.down(2, 600.0, 300.0, 0);
+        assert_eq!(doc(&s), before);
+        s.up(2, 600.0, 300.0, true);
+        s.up(1, 320.0, 80.0, true);
+        assert_eq!(doc(&s), before);
+    }
+
+    #[test]
+    fn moves_snap_to_clip_edges_before_the_grid_and_alt_turns_snapping_off() {
+        let mut s = screen();
+        s.ed.snap = Snap::Quarter;
+        clip_at(&mut s, 0, 40_000, 20_000, 0, 20_000);
+        let a = clip_at(&mut s, 1, 0, 10_000, 0, 10_000);
+
+        // the moved end lands 0.3 px from the neighbour's start: the edge wins over the grid
+        s.down(1, 200.0, 150.0, 0);
+        s.moved(1, 300.0, 150.0);
+        s.moved(1, 500.3, 150.0);
+        assert_eq!(s.snap_line, Some(40_000));
+        let mut out = Vec::new();
+        s.display(-1.0, 120.0, &mut out);
+        let at = sections(&out);
+        let marks: Vec<f64> = out[at[5]..at[6]].chunks(MARK_REC).map(|m| m[0]).collect();
+        assert!(marks.contains(&MARK_SNAP) && marks.contains(&MARK_GHOST));
+        s.up(1, 500.3, 150.0, true);
+        assert_eq!(clip_of(&s, a).start, 30_000);
+
+        // nothing within 8 px: the start goes to the nearest quarter (24,000 frames at 120 BPM)
+        drag(&mut s, (500.0, 150.0), (900.0, 150.0), 0);
+        assert_eq!(clip_of(&s, a).start, 72_000);
+
+        drag(&mut s, (900.0, 150.0), (880.1, 150.0), MOD_ALT);
+        assert_eq!(clip_of(&s, a).start, 70_010);
+
+        // a trimmed edge snaps to the grid too
+        drag(&mut s, (870.0, 150.0), (910.0, 150.0), 0);
+        assert_eq!(clip_of(&s, a).start, 72_000);
+
+        // range edges: one on the grid, one on a clip edge
+        s.set_tool(TOOL_SELECT);
+        drag(&mut s, (800.0, 80.0), (575.0, 80.0), 0);
+        let want = Selection::Range {
+            from: 40_000,
+            to: 72_000,
+            tracks: 0b01,
+        };
+        assert_eq!(s.ed.selection, want);
+    }
+
+    fn summed_source(l: &[f32], r: &[f32], freed: &FreedList) -> Source {
+        let mut src = Source::new(1, 2, l.len() as i64, freed);
+        for b in 0..src.block_count() {
+            let a = b * BLOCK_FRAMES;
+            let e = (a + BLOCK_FRAMES).min(l.len());
+            let mut sums = vec![0i16; SUM_VALUES];
+            summarise(&l[a..e], Some(&r[a..e]), &mut sums);
+            assert!(src.set_block(b, BlockState::Present, &sums));
+        }
+        src
+    }
+
+    fn q(x: f32) -> f64 {
+        (quantise(x) as f32 / 32_767.0) as f64
+    }
+
+    fn min_max(l: &[f32], r: &[f32]) -> (f32, f32) {
+        l.iter()
+            .chain(r)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &x| {
+                (lo.min(x), hi.max(x))
+            })
+    }
+
+    #[test]
+    fn waveform_columns_match_a_direct_min_max_of_the_audio_at_several_zooms() {
+        let freed: FreedList = Rc::new(RefCell::new(Vec::new()));
+        let frames = 3 * BLOCK_FRAMES + 7_777;
+        let (l, r) = (signal(frames, 0.0123), signal(frames, 0.0071));
+        let src = summed_source(&l, &r, &freed);
+        let n = frames as i64;
+        let cases = [
+            (0.5, 40_000.0, false),
+            (37.0, 0.0, true),
+            (256.0, 0.0, false),
+            (1_000.0, 0.0, true),
+            (5_000.0, 0.0, false),
+            (20_000.0, 0.0, true),
+        ];
+        for (fpp, scroll, reverse) in cases {
+            let mut v = View::new(RATE, 120.0, 1_800 * 48_000);
+            v.set_size(2_000.0, 300.0, false);
+            v.fpp = fpp;
+            v.scroll = scroll;
+            let win = Win {
+                start: 1_000,
+                len: n - 600,
+                src_off: 300,
+                reverse,
+                gain: 1.0,
+            };
+            let mut out = Vec::new();
+            let cols = v.columns(&src.summaries, n, &win, v.header_w, v.w, &mut out);
+            assert!(cols > 0);
+            assert_eq!(out.len(), cols * COL_REC);
+            for col in out.chunks(COL_REC) {
+                let (fa, fb) = v.column_frames(col[0]);
+                let (a, b) = win.source_span(fa, fb).unwrap();
+                let (size, _) = summary_level(b - a);
+                let wa = (a / size * size) as usize;
+                let wb = ((b + size - 1) / size * size).min(n) as usize;
+                let (lo, hi) = min_max(&l[wa..wb], &r[wa..wb]);
+                assert_eq!((col[1], col[2]), (q(lo), q(hi)), "fpp {} x {}", fpp, col[0]);
+                assert!(col[3] >= 0.0 && col[3] <= col[1].abs().max(col[2].abs()) + 1e-4);
+            }
+        }
+
+        // columns that line up with the summary entries are exactly the audio's min and max
+        let mut v = View::new(RATE, 120.0, 1_800 * 48_000);
+        v.set_size(2_000.0, 300.0, false);
+        v.fpp = 256.0;
+        let win = Win {
+            start: 0,
+            len: n,
+            src_off: 0,
+            reverse: false,
+            gain: 1.0,
+        };
+        let mut out = Vec::new();
+        v.columns(&src.summaries, n, &win, v.header_w, v.w, &mut out);
+        for col in out.chunks(COL_REC) {
+            let (fa, fb) = v.column_frames(col[0]);
+            assert_eq!(fa % 256, 0);
+            let (a, b) = (fa as usize, fb.min(n) as usize);
+            let (lo, hi) = min_max(&l[a..b], &r[a..b]);
+            assert_eq!((col[1], col[2]), (q(lo), q(hi)));
+        }
+    }
+
+    #[test]
+    fn imported_summaries_equal_the_ones_the_worklet_records() {
+        let mut p = Pool::new(16);
+        p.reserve(16);
+        assert!(p.source_new(1, 2, 2));
+        assert!(p.source_new(2, 1, 1));
+        let (l, r) = (signal(BLOCK_FRAMES, 0.02), signal(BLOCK_FRAMES, 0.013));
+        for (index, frames) in [(0usize, BLOCK_FRAMES), (1, 10_000)] {
+            let mut planar = l[..frames].to_vec();
+            planar.extend_from_slice(&r[..frames]);
+            assert!(p.block_load(1, index, 3, frames, &planar));
+            let mut mine = vec![0i16; SUM_VALUES];
+            summarise(&l[..frames], Some(&r[..frames]), &mut mine);
+            assert_eq!(p.summary(1, index).unwrap(), &mine[..]);
+        }
+        assert!(p.block_load(2, 0, 1, 300, &l[..300]));
+        let mut mine = vec![0i16; SUM_VALUES];
+        summarise(&l[..300], None, &mut mine);
+        assert_eq!(p.summary(2, 0).unwrap(), &mine[..]);
+    }
+
+    #[test]
+    fn the_display_list_lays_out_lanes_clips_waves_marks_and_meters() {
+        let mut s = screen();
+        let a = clip_at(&mut s, 0, 10_000, 30_000, 0, 30_000);
+        s.ed.select_clip(a, false);
+        s.ed.project.loop_region = LoopRegion {
+            start: 20_000,
+            len: 30_000,
+            beats: None,
+        };
+        let mut tele = vec![-120.0f32; 64];
+        tele[TELE_TRACKS_AT] = -6.0;
+        tele[TELE_MASTER_L] = -1.0;
+        s.set_tele(&tele);
+        let mut out = Vec::new();
+        let len = s.display(20_000.0, 120.0, &mut out);
+        assert_eq!(len, out.len());
+        let at = sections(&out);
+        assert_eq!(at[7], out.len());
+        assert_eq!(out[5], 368.5);
+        assert_eq!((out[6], out[7], out[8]), (368.0, 668.0, 168.5));
+        assert_eq!((out[11], out[12], out[13], out[15], out[16]), (1.0, 1.0, 1.0, 0.0, 3.0));
+        assert_eq!(&out[at[0]..at[0] + LINE_REC], &[168.5, 2.0]);
+        assert_eq!(&out[at[1]..at[1] + LABEL_REC], &[168.0, 1.0, 0.0, 0.0]);
+        assert_eq!(&out[at[2]..at[3]], &[36.0, 0.0, LANE_FOCUS as f64, 0.0]);
+        let c = &out[at[3]..at[4]];
+        assert_eq!(&c[..5], &[268.0, 38.0, 300.0, 68.0, CLIP_SELECTED as f64]);
+        assert!((c[5] - (38.0 + 68.0 * 24.0 / 84.0)).abs() < 1e-4);
+        assert_eq!((c[6], c[7], c[10]), (0.0, 0.0, a as f64));
+        let w = &out[at[4]..at[5]];
+        assert_eq!((w[0], w[1], w[2]), (0.0, 300.0, 268.0));
+        assert_eq!(w.len(), 2 + 300 * COL_REC);
+        let m = &out[at[6]..at[7]];
+        assert_eq!(m[0], 0.0);
+        assert!((m[1] - 0.9).abs() < 1e-6);
+        assert_eq!(&m[METER_REC..METER_REC + 2], &[8.0, (59.0f32 / 60.0) as f64]);
+
+        // while a clip is dragged onto another track, what it would cover is dimmed
+        let b = clip_at(&mut s, 1, 15_000, 10_000, 0, 10_000);
+        s.down(1, 400.0, 90.0, 0);
+        s.moved(1, 420.0, 130.0);
+        s.moved(1, 450.0, 162.0);
+        s.display(-1.0, 120.0, &mut out);
+        let at = sections(&out);
+        assert_eq!(out[12], 2.0);
+        let flags = |i: usize| out[at[3] + i * CLIP_REC + 4] as u32;
+        assert_eq!(flags(0) & CLIP_MOVING, CLIP_MOVING);
+        assert_eq!(flags(1) & CLIP_DIMMED, CLIP_DIMMED);
+        assert_eq!(out[at[3] + CLIP_REC + 10], b as f64);
+        assert_eq!(&out[at[5]..at[5] + 4], &[MARK_GHOST, 318.0, 110.0, 300.0]);
+        s.up(1, 450.0, 162.0, false);
+    }
+
+    #[test]
+    fn pinch_zooms_about_its_centre_and_cancels_the_drag_it_interrupts() {
+        let mut s = screen();
+        clip_at(&mut s, 0, 10_000, 30_000, 0, 30_000);
+        let before = doc(&s);
+        s.down(1, 272.0, 80.0, MOD_TOUCH);
+        s.moved(1, 320.0, 80.0);
+        s.down(2, 520.0, 80.0, MOD_TOUCH);
+        assert_eq!(doc(&s), before);
+        let f = s.view.frame_f(420.0);
+        s.moved(2, 720.0, 80.0);
+        assert_eq!(s.view.fpp, 50.0);
+        assert!((s.view.frame_f(520.0) - f).abs() < 1e-6);
+        assert_eq!(s.up(2, 720.0, 80.0, true), FX_REPAINT);
+        assert_eq!(s.moved(1, 600.0, 80.0), 0);
+        assert_eq!(s.up(1, 600.0, 80.0, true), 0);
+        assert_eq!(doc(&s), before);
+        assert_eq!(s.down(1, 400.0, 90.0, 0), FX_HOLD);
+        s.up(1, 400.0, 90.0, false);
+    }
+
+    #[test]
+    fn taps_select_seek_and_split_and_a_long_press_opens_the_clip_menu() {
+        let mut s = screen();
+        let a = clip_at(&mut s, 0, 10_000, 30_000, 0, 30_000);
+        s.set_tool(TOOL_SELECT);
+        assert_eq!(tap(&mut s, 400.0, 90.0, 0), FX_REPAINT);
+        assert_eq!(s.ed.selected_clips(), vec![a]);
+        assert_eq!(tap(&mut s, 800.0, 80.0, 0), FX_SEEK | FX_REPAINT);
+        assert_eq!((s.res[0], s.ed.project.cursor), (63_200.0, 63_200));
+        assert_eq!(s.ed.selection, Selection::None);
+        s.ed.snap = Snap::Bar;
+        assert_eq!(tap(&mut s, 700.0, 10.0, 0), FX_SEEK | FX_REPAINT);
+        assert_eq!(s.ed.project.cursor, 96_000);
+        s.ed.snap = Snap::Off;
+
+        s.set_tool(TOOL_MOVE);
+        assert_eq!(s.down(1, 400.0, 90.0, MOD_TOUCH), FX_HOLD);
+        assert_eq!(s.hold(1), FX_MENU | FX_REPAINT);
+        assert_eq!(&s.res[..4], &[0.0, a as f64, 400.0, 90.0]);
+        assert_eq!(s.ed.selected_clips(), vec![a]);
+        s.moved(1, 600.0, 90.0);
+        assert_eq!(s.up(1, 600.0, 90.0, true), 0);
+        assert_eq!(clip_of(&s, a).start, 10_000);
+        assert_eq!(s.ed.undo_depth(), 0);
+
+        s.set_tool(TOOL_CUT);
+        assert_eq!(tap(&mut s, 400.0, 90.0, 0), FX_COMMIT | FX_REPAINT);
+        let starts: Vec<i64> = s.ed.project.tracks[0].clips().iter().map(|c| c.start).collect();
+        assert_eq!(starts, vec![10_000, 23_200]);
+        assert_eq!(s.ed.undo_depth(), 1);
+    }
+
+    #[test]
+    fn commands_report_what_the_page_has_to_do() {
+        let mut s = screen();
+        let a = clip_at(&mut s, 0, 0, 30_000, 0, 30_000);
+        let src = clip_of(&s, a).source.id;
+        s.ed.select_clip(a, false);
+        s.ed.project.cursor = 12_000;
+        assert_eq!(s.command(CMD_SPLIT, -1.0, 0.0), FX_COMMIT | FX_REPAINT);
+        assert_eq!(s.ed.project.tracks[0].clips().len(), 2);
+        assert_eq!(s.take_dirty(), 1);
+        assert_eq!(s.command(CMD_UNDO, 0.0, 0.0), FX_COMMIT | FX_REPAINT);
+        assert_eq!(s.ed.project.tracks[0].clips().len(), 1);
+        assert_eq!(s.command(CMD_SELECT_NONE, 0.0, 0.0), FX_REPAINT);
+        assert_eq!(s.command(CMD_DELETE, 0.0, 0.0), 0);
+        for _ in 1..crate::MAX_TRACKS {
+            let fx = s.command(CMD_TRACK_ADD, 0.0, 0.0);
+            assert_eq!(fx & (FX_COMMIT | FX_PARAM), FX_COMMIT | FX_PARAM);
+            assert_eq!(s.res[2], -1.0);
+        }
+        assert_eq!(s.command(CMD_TRACK_ADD, 0.0, 0.0), FX_FULL);
+        assert_eq!(s.res[0], FULL_TRACKS);
+        s.ed.select_range(0, 96_000, 0b1);
+        assert_eq!(s.command(CMD_LOOP_FROM_SELECTION, 0.0, 0.0) & FX_LOOP, FX_LOOP);
+        assert_eq!((s.res[0], s.res[1]), (0.0, 96_000.0));
+        s.ed.select_all();
+        assert_eq!(s.command(CMD_DELETE, 0.0, 0.0) & FX_COMMIT, FX_COMMIT);
+        assert_eq!(s.command(CMD_CLEAR_HISTORY, 0.0, 0.0) & FX_FREED, FX_FREED);
+        assert_eq!(s.take_freed(), vec![(src, 0, u32::MAX)]);
+    }
+
+    #[test]
+    fn a_track_gain_drag_is_one_undo_step_and_pushes_every_value() {
+        let mut s = screen();
+        assert_eq!(s.track_set(0, F_GAIN, -3.0, PHASE_BEGIN), FX_PARAM | FX_REPAINT);
+        assert_eq!(s.track_set(0, F_GAIN, -6.0, PHASE_MOVE), FX_PARAM | FX_REPAINT);
+        assert_eq!(
+            s.track_set(0, F_GAIN, -9.0, PHASE_END),
+            FX_PARAM | FX_REPAINT | FX_COMMIT
+        );
+        assert_eq!(&s.res[..3], &[0.0, F_GAIN as f64, -9.0]);
+        assert_eq!(s.ed.undo_depth(), 1);
+        assert_eq!(s.track_set(0, F_MUTE, 1.0, PHASE_END) & FX_PARAM, FX_PARAM);
+        assert_eq!(s.ed.undo_depth(), 1);
+        assert!(s.ed.undo());
+        assert_eq!((s.track_get(0, F_GAIN), s.track_get(0, F_MUTE)), (0.0, 1.0));
+        assert_eq!(s.track_set(5, F_GAIN, 0.0, PHASE_END), 0);
+    }
+
+    #[test]
+    fn a_take_draws_live_and_lands_as_one_undo_step() {
+        let mut s = screen();
+        s.ed.project.cursor = 48_000;
+        let id = s.take_new();
+        assert_eq!((s.res[0], s.res[1], s.res[2]), (48_000.0, 1.0, 1.0));
+        let sums = vec![1_000i16; SUM_VALUES];
+        assert_eq!(s.take_block(id, 0, BLOCK_FRAMES, 3, &sums), FX_REPAINT);
+        assert_eq!(s.take_live(id, BLOCK + 500, &sums), FX_REPAINT);
+        assert_eq!(s.take_block(id + 1, 0, BLOCK_FRAMES, 3, &sums), 0);
+        let mut out = Vec::new();
+        s.display(-1.0, 120.0, &mut out);
+        let at = sections(&out);
+        assert_eq!((out[5], out[12]), (-1.0, 1.0));
+        let c = &out[at[3]..at[4]];
+        assert_eq!(c[4] as u32 & CLIP_LIVE, CLIP_LIVE);
+        assert_eq!((c[0], c[10]), (648.0, 0.0));
+        assert!(out[13] == 1.0 && out[at[4] + 3] > 0.0);
+        let fx = s.take_end(id, BLOCK + 1_000, REASON_STOP);
+        assert_eq!(fx & FX_COMMIT, FX_COMMIT);
+        let clips = s.ed.project.tracks[0].clips();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(
+            (clips[0].start, clips[0].len, clips[0].src_off),
+            (48_000, BLOCK + 1_000, 0)
+        );
+        assert_eq!(s.ed.selected_clips(), vec![clips[0].id]);
+        assert_eq!(s.ed.undo_depth(), 1);
+
+        let mut s = screen();
+        while s.ed.project.tracks.len() < 3 {
+            s.ed.project.add_track();
+        }
+        s.ed.project.loop_region = LoopRegion {
+            start: 0,
+            len: 96_000,
+            beats: None,
+        };
+        s.ed.set_arm(0, true);
+        let id = s.take_new();
+        assert_eq!((s.res[1], s.res[2]), ((1 | 2 << 4 | 3 << 8) as f64, 3.0));
+        assert_eq!(s.take_pass(id, 0, 0, 0, 96_000), FX_REPAINT);
+        assert_eq!(s.take_pass(id, 1, 0, 96_000, 96_000), FX_REPAINT);
+        let fx = s.take_end(id, 2 * 96_000 + 5_000, REASON_POOL);
+        assert_eq!(fx & FX_COMMIT, FX_COMMIT);
+        assert_eq!(s.res[0], 3.0);
+        let got: Vec<(i64, i64, i64)> = (0..3)
+            .map(|t| {
+                let c = &s.ed.project.tracks[t].clips()[0];
+                (c.start, c.len, c.src_off)
+            })
+            .collect();
+        assert_eq!(got, vec![(0, 96_000, 0), (0, 96_000, 96_000), (0, 5_000, 192_000)]);
+        assert_eq!(s.ed.undo_depth(), 1);
+        assert!(s.status().contains("memory"));
+    }
+
+    #[test]
+    fn an_import_summarises_its_blocks_and_lands_as_one_undo_step() {
+        let mut s = screen();
+        let frames = BLOCK_FRAMES + 100;
+        let id = s.import_begin(2, frames as i64);
+        assert!(id > 0);
+        assert_eq!(s.res[0], 2.0);
+        let l = signal(frames, 0.01);
+        let mut planar = l[..BLOCK_FRAMES].to_vec();
+        planar.extend_from_slice(&l[..BLOCK_FRAMES]);
+        assert_eq!(s.import_block(id, 0, BLOCK_FRAMES, &planar), 1);
+        let r = signal(100, 0.5);
+        let mut planar = l[BLOCK_FRAMES..].to_vec();
+        planar.extend_from_slice(&r);
+        assert_eq!(s.import_block(id, 1, 100, &planar), 3);
+        assert_eq!(s.import_block(id, 2, 100, &planar), 0);
+        assert_eq!(s.import_end(id, 0, 1_000) & FX_COMMIT, FX_COMMIT);
+        let c = clip_of(&s, s.res[0] as u32);
+        assert_eq!((c.start, c.len), (1_000, frames as i64));
+        assert_eq!(c.source.block(0), BlockState::Mono);
+        let mut want = vec![0i16; SUM_VALUES];
+        summarise(&l[..BLOCK_FRAMES], Some(&l[..BLOCK_FRAMES]), &mut want);
+        assert_eq!(c.source.summary(0), &want[..]);
+        assert_eq!(s.summaries(c.source.id).unwrap()[..SUM_VALUES], want[..]);
+        assert_eq!(s.ed.undo_depth(), 1);
+        assert_eq!(s.import_begin(2, 0), 0);
+        assert_eq!(s.res[0], FULL_TIMELINE);
     }
 }
