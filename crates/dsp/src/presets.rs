@@ -337,7 +337,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Copper Line",
         category: "Bass",
         params: &[
-            (MASTER, 0.61), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.3),
+            (MASTER, 0.49), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + BANK, 5.0), (A + POS, 0.4), (A + W1, 12.0), (A + W1A, 0.2), (A + LVL, 0.75),
             (B + ON, 1.0), (B + BANK, 6.0), (B + POS, 0.45), (B + LVL, 0.45), (B + ROUTE, 0.0),
             (SUB_ON, 1.0), (SUB_LVL, 0.4), (SUB_ROUTE, 4.0),
