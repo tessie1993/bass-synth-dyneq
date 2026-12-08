@@ -1077,20 +1077,35 @@ export function buildMatrixPage(ctx) {
   const makeSel = (id, names, label, noneText) => {
     const sel = pgEl('select', 's2-select pg-mtx-sel');
     sel.setAttribute('aria-label', label);
-    let group = null;
-    names.forEach(([v, t, g]) => {
+    const option = ([v, t]) => {
       const o = pgEl('option', '', v === 0 ? noneText : t);
       o.value = String(v);
-      if (g && (!group || group.label !== g)) {
-        group = pgEl('optgroup');
-        group.label = g;
-        sel.appendChild(group);
-      }
-      (g ? group : sel).appendChild(o);
-    });
+      return o;
+    };
+    let full = false;
+    const fill = () => {
+      if (full) return;
+      full = true;
+      const value = sel.value;
+      sel.textContent = '';
+      let group = null;
+      names.forEach((e) => {
+        if (e[2] && (!group || group.label !== e[2])) {
+          group = pgEl('optgroup');
+          group.label = e[2];
+          sel.appendChild(group);
+        }
+        (e[2] ? group : sel).appendChild(option(e));
+      });
+      sel.value = value;
+    };
+    sel.addEventListener('pointerdown', fill);
+    sel.addEventListener('focus', fill);
     sel.addEventListener('change', () => host.setParam(id, Number(sel.value), true));
     const sync = () => {
-      sel.value = String(Math.round(host.getParam(id)));
+      const value = String(Math.round(host.getParam(id)));
+      if (!full) sel.replaceChildren(option(names.find((e) => String(e[0]) === value) || names[0]));
+      sel.value = value;
     };
     registerSync(id, sync);
     sync();
