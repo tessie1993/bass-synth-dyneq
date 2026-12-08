@@ -12,7 +12,7 @@ pub const SLOT_COUNT: usize = 8;
 const GRAPH_COUNT: usize = NUM_LFOS + 2 * NUM_MOD_SLOTS + crate::key_curves::KEY_BLOBS;
 const KEY_AT: usize = NUM_LFOS + 2 * NUM_MOD_SLOTS;
 const SCRATCH: usize = 512;
-const BLOB_MAGIC: f32 = 18516.0;
+const BLOB_MAGIC: f32 = 18517.0;
 const PRESET_MAX: usize = 65_535;
 
 pub fn is_live_param(id: u32) -> bool {
@@ -34,6 +34,15 @@ pub struct Snapshot {
     fx_copies: Vec<f32>,
 }
 
+/// Graph `k` of the snapshot order into `buf`; returns its length.
+fn graph_blob(engine: &BassSynthEngine, k: usize, buf: &mut [f32]) -> usize {
+    match k.checked_sub(NUM_LFOS) {
+        None => engine.lfo_graph_blob(k, buf),
+        Some(_) if k >= KEY_AT => engine.key_curves.write_blob(k - KEY_AT, buf),
+        Some(c) => engine.mod_curve_blob(c >> 1, c & 1 == 1, buf),
+    }
+}
+
 impl Snapshot {
     pub fn capture(engine: &BassSynthEngine, with_graphs: bool) -> Self {
         let params = param_ids().iter().map(|&id| engine.get_param(id)).collect();
@@ -41,11 +50,7 @@ impl Snapshot {
             let mut buf = [0.0_f32; SCRATCH];
             (0..GRAPH_COUNT)
                 .map(|k| {
-                    let n = match k.checked_sub(NUM_LFOS) {
-                        None => engine.lfo_graph_blob(k, &mut buf),
-                        Some(_) if k >= KEY_AT => engine.key_curves.write_blob(k - KEY_AT, &mut buf),
-                        Some(c) => engine.mod_curve_blob(c >> 1, c & 1 == 1, &mut buf),
-                    };
+                    let n = graph_blob(engine, k, &mut buf);
                     buf[..n].to_vec()
                 })
                 .collect()
@@ -77,22 +82,24 @@ impl Snapshot {
         }
     }
 
-    /// True when the engine holds these values (live params aside) and, if kept, these graphs.
+    /// True when the engine holds these values (live params aside), these FX copies and, if kept, these graphs.
     pub fn matches(&self, engine: &BassSynthEngine) -> bool {
         let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        let all_same = |a: &[f32], b: &[f32]| a.len() == b.len() && a.iter().zip(b).all(|(&a, &b)| same(a, b));
         let params_same = param_ids()
             .iter()
             .zip(&self.params)
             .all(|(&id, &v)| is_live_param(id) || same(engine.get_param(id), v));
-        let Some(graphs) = &self.graphs else { return params_same };
+        let fx_same = all_same(&engine.fx.slots.to_floats(), &self.fx_copies);
+        let Some(graphs) = &self.graphs else {
+            return params_same && fx_same;
+        };
         let mut buf = [0.0_f32; SCRATCH];
         params_same
+            && fx_same
             && graphs.iter().enumerate().all(|(k, blob)| {
-                let n = match k.checked_sub(NUM_LFOS) {
-                    None => engine.lfo_graph_blob(k, &mut buf),
-                    Some(c) => engine.mod_curve_blob(c >> 1, c & 1 == 1, &mut buf),
-                };
-                buf[..n].len() == blob.len() && buf[..n].iter().zip(blob).all(|(&a, &b)| same(a, b))
+                let n = graph_blob(engine, k, &mut buf);
+                all_same(&buf[..n], blob)
             })
     }
 
@@ -134,6 +141,8 @@ struct Step {
     snap: Snapshot,
     preset: usize,
     clean: Option<Arc<Snapshot>>,
+    /// A locked param this step still restores: the one a "Reset Control" changed.
+    forced: Option<u32>,
 }
 
 fn write_clean(clean: &Option<Arc<Snapshot>>, out: &mut Vec<f32>) {
@@ -156,6 +165,7 @@ impl Step {
         self.snap.write(out);
         out.push(self.preset as f32);
         write_clean(&self.clean, out);
+        out.push(self.forced.map_or(0.0, |id| id as f32 + 1.0));
     }
 
     fn read(src: &mut &[f32]) -> Option<Self> {
@@ -163,6 +173,7 @@ impl Step {
             snap: Snapshot::read(src)?,
             preset: count(src, PRESET_MAX)?,
             clean: read_clean(src)?,
+            forced: count(src, 1 << 24)?.checked_sub(1).map(|id| id as u32),
         })
     }
 }
@@ -219,11 +230,13 @@ impl ParamHistory {
             snap: Snapshot::capture(engine, true),
             preset: engine.active_preset,
             clean: self.clean.clone(),
+            forced: None,
         }
     }
 
     fn restore(&mut self, s: Step, engine: &mut BassSynthEngine) {
-        s.snap.apply(engine, &self.locks);
+        let locks: Vec<u32> = self.locks.iter().copied().filter(|&id| Some(id) != s.forced).collect();
+        s.snap.apply(engine, &locks);
         engine.active_preset = s.preset;
         self.clean = s.clean;
     }
@@ -273,7 +286,10 @@ impl ParamHistory {
     pub fn undo(&mut self, engine: &mut BassSynthEngine) -> bool {
         self.touched = None;
         let Some(prev) = self.undo.pop_back() else { return false };
-        let now = self.step(engine);
+        let now = Step {
+            forced: prev.forced,
+            ..self.step(engine)
+        };
         self.redo.push(now);
         self.restore(prev, engine);
         true
@@ -282,7 +298,10 @@ impl ParamHistory {
     pub fn redo(&mut self, engine: &mut BassSynthEngine) -> bool {
         self.touched = None;
         let Some(next) = self.redo.pop() else { return false };
-        let now = self.step(engine);
+        let now = Step {
+            forced: next.forced,
+            ..self.step(engine)
+        };
         self.undo.push_back(now);
         self.restore(next, engine);
         true
@@ -320,7 +339,11 @@ impl ParamHistory {
             return false;
         }
         if !is_live_param(id) {
-            self.push(engine);
+            let s = Step {
+                forced: self.is_locked(id).then_some(id),
+                ..self.step(engine)
+            };
+            self.push_step(s);
         }
         engine.set_param(id, m.default);
         true
