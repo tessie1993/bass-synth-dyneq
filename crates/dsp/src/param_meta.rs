@@ -739,8 +739,17 @@ fn fx(t: &mut Table) {
     }
 }
 
+/// Highest parameter id a matrix row can drive: the top of a row's DEST range.
+pub fn last_mod_dest() -> u32 {
+    (0..10_000)
+        .rev()
+        .find(|&id| crate::modulation::is_mod_dest(id))
+        .unwrap_or(0)
+}
+
 fn matrix(t: &mut Table) {
     let last_src = (crate::modulation::NUM_MOD_SOURCES - 1) as f32;
+    let last_dest = last_mod_dest() as f32;
     for s in 0..MOD_SLOTS {
         let p = format!("Matrix {}", s + 1);
         t.choice(matrix_param(s, 0), format!("{p} Source"), last_src);
@@ -756,7 +765,7 @@ fn matrix(t: &mut Table) {
             false,
             Float,
         );
-        t.int(matrix_param(s, 1), format!("{p} Dest"), 0.0, 2199.0, "");
+        t.int(matrix_param(s, 1), format!("{p} Dest"), 0.0, last_dest, "");
         t.def(
             matrix_param(s, 2),
             format!("{p} Amount"),
@@ -1062,6 +1071,31 @@ mod tests {
                 assert!(near(to_norm(m, hz), lfo_rate_knob(hz), 1e-5));
             }
         }
+    }
+
+    #[test]
+    fn matrix_dest_range_reaches_and_round_trips_every_destination() {
+        let table = param_table();
+        let dest = meta(matrix_param(0, 1)).unwrap();
+        let mut e = BassSynthEngine::new(48_000.0);
+        let mut n = 0;
+        for m in table.iter().filter(|m| crate::modulation::is_mod_dest(m.id)) {
+            assert!(
+                (m.id as f32) <= dest.max,
+                "{} {} is past the DEST range {}",
+                m.id,
+                m.name,
+                dest.max
+            );
+            for s in [0, 40] {
+                e.set_param(matrix_param(s, 1), m.id as f32);
+                assert_eq!(e.get_param(matrix_param(s, 1)), m.id as f32, "{} {}", m.id, m.name);
+            }
+            n += 1;
+        }
+        assert!(n > 500, "{n}");
+        assert_eq!(dest.max as u32, last_mod_dest());
+        assert!(last_mod_dest() >= crate::envelope::extra_id(3, crate::envelope::X_END));
     }
 
     #[test]
