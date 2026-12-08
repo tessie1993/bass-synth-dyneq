@@ -44,6 +44,7 @@ pub mod roll;
 pub mod seqapply;
 pub mod seqbank;
 pub mod sidechain;
+pub mod smooth;
 pub mod spectral;
 pub mod telemetry;
 pub mod tool_table;
@@ -72,6 +73,8 @@ mod lfo_mode_tests;
 #[cfg(test)]
 mod matrix_tests;
 #[cfg(test)]
+mod measure;
+#[cfg(test)]
 mod mod_audit_tests;
 #[cfg(test)]
 mod proof_osc_tests;
@@ -81,6 +84,8 @@ mod proof_param_tests;
 mod proof_rig;
 #[cfg(test)]
 mod proof_source_tests;
+#[cfg(test)]
+mod quality_tests;
 #[cfg(test)]
 mod sidechain_tests;
 
@@ -106,6 +111,7 @@ use crate::osc::{
     SubState, WarpMode,
 };
 use crate::presets::{load_preset, NUM_PRESETS};
+use crate::smooth::{Ramp, Smoother};
 use crate::wavetable::{WavetableLibrary, WT_FRAMES};
 #[cfg(test)]
 use std::f32::consts::TAU;
@@ -128,6 +134,99 @@ const FX_MOD_SMOOTH_S: f32 = 0.002;
 const CTL_SMOOTH_S: f32 = 0.005;
 pub const DEFAULT_MASTER_GAIN: f32 = 0.78;
 pub const MAX_GLIDE_MS: f32 = 1500.0;
+/// Ramp a moved knob takes to its new value: it spans a few audio blocks, so automation stepped once
+/// per block comes out as one slope, and is still short enough to feel immediate.
+pub const KNOB_SMOOTH_S: f32 = 0.010;
+/// Fastest full-scale move of a voice's amp gain. 0.5 ms is the longest ramp that leaves the 1 ms Init
+/// attack as it is (its squared law peaks at 2 / ms), so only near-instant segments are reshaped.
+pub const ANTI_CLICK_S: f32 = 0.0005;
+/// Amp gain under which a voice whose envelope has ended is dropped (-100 dB).
+const AMP_SLEW_END: f32 = 1e-5;
+/// Fade of a stolen voice under the note that takes its slot.
+pub const STEAL_FADE_S: f32 = 0.004;
+const STEAL_TAILS: usize = 8;
+/// Fade of the sounding state under the sound that replaces it.
+pub const SWITCH_FADE_S: f32 = 0.005;
+const SWITCH_TAIL_MAX: usize = 1024;
+/// DC servo round the output stage: crossover of its integrator, and the three poles smoothing what it
+/// reads. Together they null DC within about a second while 20 Hz passes within 0.2 % and 0.1 degree.
+const DC_SERVO_HZ: f64 = 1.5;
+const DC_SERVO_POLE_HZ: f64 = 6.0;
+
+/// Smoothed knobs, as indices into the engine's smoother bank.
+const KS_MASTER: usize = 0;
+/// Per oscillator: level, pan, wavetable position.
+const KS_OSC: usize = 1;
+/// Level, pan.
+const KS_SUB: usize = KS_OSC + 9;
+const KS_NOISE: usize = KS_SUB + 2;
+/// Per filter: cutoff, resonance, drive, mix.
+const KS_FILT: usize = KS_NOISE + 2;
+const KS_SUSTAIN: usize = KS_FILT + 8;
+const KS_MIX: usize = KS_SUSTAIN + NUM_ENVS;
+const KS_FX: usize = KS_MIX + mixer::MIX_GAIN_COUNT;
+/// FX mixes, bus sends and levels by param id; the module levels follow them.
+const FX_KNOBS: [u32; 14] = [
+    273, 276, 279, 286, 1443, 1449, 1454, 1459, 1483, 2058, 2059, 2060, 2061, 2062,
+];
+const KS_FX_N: usize = FX_KNOBS.len() + fx::FX_MODULES;
+const KS_COUNT: usize = KS_FX + KS_FX_N;
+
+fn fx_knob_id(i: usize) -> u32 {
+    if i < FX_KNOBS.len() {
+        FX_KNOBS[i]
+    } else {
+        2000 + (fx::X2_LEVEL + i - FX_KNOBS.len()) as u32
+    }
+}
+
+/// Writes the smoothed knob values over the per-block copies the voices read.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn spread_knobs(
+    k: &[f32; KS_COUNT],
+    osc: &mut [OscParams; 3],
+    sub: &mut SubParams,
+    noise: &mut NoiseParams,
+    f1: &mut SynthFilterParams,
+    f2: &mut SynthFilterParams,
+    env: &mut [EnvParams; NUM_ENVS],
+    mix: &mut mixer::MixGains,
+) {
+    for (i, o) in osc.iter_mut().enumerate() {
+        o.level = k[KS_OSC + 3 * i];
+        o.pan = k[KS_OSC + 3 * i + 1];
+        o.wt_pos = k[KS_OSC + 3 * i + 2];
+    }
+    sub.level = k[KS_SUB];
+    sub.pan = k[KS_SUB + 1];
+    noise.level = k[KS_NOISE];
+    noise.pan = k[KS_NOISE + 1];
+    for (i, f) in [f1, f2].into_iter().enumerate() {
+        f.cutoff_hz = k[KS_FILT + 4 * i];
+        f.resonance = k[KS_FILT + 4 * i + 1];
+        f.drive = k[KS_FILT + 4 * i + 2];
+        f.mix = k[KS_FILT + 4 * i + 3];
+    }
+    for (i, e) in env.iter_mut().enumerate() {
+        e.sustain = k[KS_SUSTAIN + i];
+    }
+    *mix = mixer::MixGains::from_slice(&k[KS_MIX..KS_MIX + mixer::MIX_GAIN_COUNT]);
+}
+
+/// One sample of the DC servo: `c` is taken off the input of the output stage and integrates the
+/// smoothed output `y`, so the output mean is driven to zero whatever made it, the stage included.
+#[inline(always)]
+fn dc_servo(lp: &mut [f64; 3], c: &mut f64, y: f32, a: f64, k: f64) {
+    let mut x = y as f64;
+    for s in lp.iter_mut() {
+        let n = *s + a * (x - *s);
+        *s = if n.abs() < 1e-30 { 0.0 } else { n };
+        x = *s;
+    }
+    let n = *c + k * x;
+    *c = if n.abs() < 1e-20 { 0.0 } else { n.clamp(-4.0, 4.0) };
+}
 
 /// Everything a matrix slot can read, all in 0..1 (pitch bend centred on 0.5).
 #[derive(Clone, Copy)]
@@ -571,6 +670,12 @@ struct Voice {
     since_on: f32,
     /// Slew-limited source and aux values per matrix slot (NaN until the first sample of a note).
     mod_slew: [[f32; 2]; NUM_MOD_SLOTS],
+    /// Amp gain actually applied: the envelope, slew-limited so an instant segment cannot click.
+    amp_slew: f32,
+    /// Steal crossfade, 1 outside one: falls to 0 on a stolen voice, rises from 0 on the note that
+    /// carries its envelopes on.
+    fade: f32,
+    fade_step: f32,
 }
 
 impl Voice {
@@ -609,6 +714,9 @@ impl Voice {
             voice_index: 0.0,
             since_on: 0.0,
             mod_slew: [[f32::NAN; 2]; NUM_MOD_SLOTS],
+            amp_slew: 0.0,
+            fade: 1.0,
+            fade_step: 0.0,
         }
     }
 
@@ -769,6 +877,24 @@ pub struct BassSynthEngine {
     pub sample_lib: SampleLibrary,
 
     voices: Vec<Voice>,
+    /// Stolen voices fading out under the notes that took their slots.
+    steal_tails: Vec<Voice>,
+    /// Smoothed knobs in `KS_*` order.
+    knobs: [Smoother; KS_COUNT],
+    /// The knobs jump to their set values at the next block: preset load, reset, a note from silence.
+    knob_snap: bool,
+    /// The last block came out silent.
+    out_quiet: bool,
+    /// Faded-out end of the state a preset load replaced, played under the new one.
+    switch_tail: Vec<[f32; 2]>,
+    switch_len: usize,
+    switch_pos: usize,
+    /// `process_block` is rendering that tail: the sequencers stand still.
+    tail_render: bool,
+    /// DC servo round the output stage (on unless a measurement needs the bare stage).
+    pub dc_block: bool,
+    dc_lp: [[f64; 3]; 2],
+    dc_c: [f64; 2],
     /// Voices with `active` set, kept in step with note on/off and envelope end so the hot path never scans.
     voices_active: usize,
     /// Slot of the newest active voice (highest age), `usize::MAX` when silent.
@@ -897,6 +1023,20 @@ impl BassSynthEngine {
             wt_lib: WavetableLibrary::new(),
             sample_lib: SampleLibrary::new(),
             voices: (0..MAX_VOICES).map(Voice::new).collect(),
+            steal_tails: (0..STEAL_TAILS).map(|i| Voice::new(MAX_VOICES + i)).collect(),
+            knobs: core::array::from_fn(|i| {
+                let cutoff = (KS_FILT..KS_SUSTAIN).contains(&i) && (i - KS_FILT) % 4 == 0;
+                Smoother::new(if cutoff { Ramp::Exp } else { Ramp::Linear }, 0.0)
+            }),
+            knob_snap: true,
+            out_quiet: true,
+            switch_tail: vec![[0.0; 2]; SWITCH_TAIL_MAX],
+            switch_len: 0,
+            switch_pos: 0,
+            tail_render: false,
+            dc_block: true,
+            dc_lp: [[0.0; 3]; 2],
+            dc_c: [0.0; 2],
             voices_active: 0,
             newest_voice: usize::MAX,
             newest_dirty: false,
@@ -968,6 +1108,87 @@ impl BassSynthEngine {
         self.ctl_wheel = self.mod_wheel;
         self.ctl_aftertouch = self.aftertouch;
         self.ctl_bend = self.pitch_wheel;
+        self.knob_snap = true;
+    }
+
+    /// Where every smoothed knob is set, in `KS_*` order.
+    fn knob_targets(&mut self, mix_g: &mixer::MixGains) -> [f32; KS_COUNT] {
+        let mut t = [0.0_f32; KS_COUNT];
+        t[KS_MASTER] = self.master_gain;
+        for (i, o) in self.osc_params.iter().enumerate() {
+            t[KS_OSC + 3 * i] = o.level;
+            t[KS_OSC + 3 * i + 1] = o.pan;
+            t[KS_OSC + 3 * i + 2] = o.wt_pos;
+        }
+        t[KS_SUB] = self.sub_params.level;
+        t[KS_SUB + 1] = self.sub_params.pan;
+        t[KS_NOISE] = self.noise_params.level;
+        t[KS_NOISE + 1] = self.noise_params.pan;
+        for (i, f) in [self.filter1_params, self.filter2_params].iter().enumerate() {
+            t[KS_FILT + 4 * i] = f.cutoff_hz;
+            t[KS_FILT + 4 * i + 1] = f.resonance;
+            t[KS_FILT + 4 * i + 2] = f.drive;
+            t[KS_FILT + 4 * i + 3] = f.mix;
+        }
+        for (i, e) in self.env_params.iter().enumerate() {
+            t[KS_SUSTAIN + i] = e.sustain;
+        }
+        t[KS_MIX..KS_MIX + mixer::MIX_GAIN_COUNT].copy_from_slice(&mix_g.to_array());
+        for i in 0..KS_FX_N {
+            t[KS_FX + i] = self.fx_params.mod_target(fx_knob_id(i)).map_or(0.0, |x| *x);
+        }
+        t
+    }
+
+    /// Renders the next few milliseconds of what is sounding, faded out, to play under the state that
+    /// is about to replace it: a preset load is then a short crossfade instead of a cut.
+    fn capture_switch_tail(&mut self) {
+        if self.tail_render || (self.voices_active == 0 && self.out_quiet) {
+            return;
+        }
+        let n = ((SWITCH_FADE_S * self.sample_rate) as usize).clamp(1, SWITCH_TAIL_MAX);
+        let (mut l, mut r) = ([0.0_f32; SWITCH_TAIL_MAX], [0.0_f32; SWITCH_TAIL_MAX]);
+        let (beats, secs) = (self.song_beats, self.song_secs);
+        self.tail_render = true;
+        self.process_block(&mut l[..n], &mut r[..n]);
+        self.tail_render = false;
+        self.song_beats = beats;
+        self.song_secs = secs;
+        for i in 0..n {
+            let x = 1.0 - (i + 1) as f32 / n as f32;
+            let w = x * x * (3.0 - 2.0 * x);
+            self.switch_tail[i] = [l[i] * w, r[i] * w];
+        }
+        self.switch_len = n;
+        self.switch_pos = 0;
+    }
+
+    /// Moves the sounding voice in `slot` to the steal pool, where it fades out; the slot is left a
+    /// free voice that carries the envelopes and LFOs on for the note taking it.
+    fn spill_voice(&mut self, slot: usize) {
+        let t = self.steal_tails.iter().position(|t| !t.active).unwrap_or_else(|| {
+            let mut best = 0;
+            for (i, t) in self.steal_tails.iter().enumerate() {
+                if t.fade < self.steal_tails[best].fade {
+                    best = i;
+                }
+            }
+            best
+        });
+        core::mem::swap(&mut self.voices[slot], &mut self.steal_tails[t]);
+        let rate = 1.0 / (STEAL_FADE_S * self.sample_rate).max(1.0);
+        let tail = &mut self.steal_tails[t];
+        tail.fade_step = -rate;
+        let v = &mut self.voices[slot];
+        v.active = false;
+        v.fade = 1.0;
+        v.fade_step = 0.0;
+        v.envs = tail.envs;
+        v.lfos = tail.lfos;
+        v.lfo_rate_knob = tail.lfo_rate_knob;
+        v.follow = tail.follow;
+        v.amp_slew = tail.amp_slew;
+        self.voices_active = self.voices_active.saturating_sub(1);
     }
 
     /// Defaults for controls that presets do not carry.
@@ -1015,10 +1236,16 @@ impl BassSynthEngine {
 
     /// Init minus the clip: what a factory preset starts from.
     fn init_sound(&mut self) {
+        self.capture_switch_tail();
         self.all_notes_off();
-        for v in &mut self.voices {
+        for v in self.voices.iter_mut().chain(self.steal_tails.iter_mut()) {
             v.active = false;
+            v.amp_slew = 0.0;
+            v.fade = 1.0;
+            v.fade_step = 0.0;
         }
+        self.dc_lp = [[0.0; 3]; 2];
+        self.dc_c = [0.0; 2];
         self.voices_active = 0;
         self.newest_voice = usize::MAX;
         self.newest_dirty = false;
@@ -1111,6 +1338,21 @@ impl BassSynthEngine {
 
     /// Voice to take when every allowed voice is busy; `steal_priority` names the notes that are kept.
     fn steal_slot(&self) -> usize {
+        // A voice already in its release is missed least, the quietest of them first
+        let released = self
+            .voices
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.active && !v.held)
+            .min_by(|a, b| {
+                a.1.envs[0]
+                    .value
+                    .total_cmp(&b.1.envs[0].value)
+                    .then(a.1.age.cmp(&b.1.age))
+            });
+        if let Some((i, _)) = released {
+            return i;
+        }
         let it = self.voices.iter().enumerate().filter(|(_, v)| v.active);
         let pick = match self.steal_priority {
             1 => it.max_by_key(|(_, v)| v.age),
@@ -1307,12 +1549,18 @@ impl BassSynthEngine {
             }
             if !was_active {
                 v.lfo_free_off = [0.0; NUM_LFOS];
+                v.amp_slew = 0.0;
+                v.fade = 1.0;
+                v.fade_step = 0.0;
             }
             if !legato {
                 for i in 0..3 {
                     v.oscs[i].note_on(&self.osc_params[i], &mut self.rng, was_active);
                 }
-                v.sub.note_on();
+                // A sounding voice keeps its sub phase, as the oscillators do: a reset would click
+                if !was_active {
+                    v.sub.note_on();
+                }
                 v.noise.note_on();
                 for (i, lfo) in v.lfos.iter_mut().enumerate() {
                     let lp = &self.lfo_params[i];
@@ -1366,6 +1614,11 @@ impl BassSynthEngine {
         let glide = self.porta_always || self.voices.iter().any(|v| v.active && v.held);
         // A FREE MONO LFO ignores note timing while any other voice sounds: DELAY and RISE do not restart
         let sounding = self.voices.iter().enumerate().any(|(j, o)| j != slot && o.active);
+        // A sounding voice is never cut or restarted in place: it fades out in the steal pool
+        let stolen = self.voices[slot].active;
+        if stolen {
+            self.spill_voice(slot);
+        }
         let v = &mut self.voices[slot];
         let was_active = v.active;
         let from = if glide {
@@ -1401,7 +1654,6 @@ impl BassSynthEngine {
         }
         v.sub.note_on();
         v.noise.note_on();
-        // A stolen voice keeps its filter state: a reset under a sounding voice clicks
         if !was_active {
             v.filter1.reset();
             v.filter2.reset();
@@ -1409,8 +1661,23 @@ impl BassSynthEngine {
         for ei in 0..NUM_ENVS {
             match donor_envs {
                 Some(d) if self.legato != self.env_legato_inv[ei] => v.envs[ei] = d[ei],
-                _ => v.envs[ei].note_on(!was_active || self.env_params[ei].steal_restart),
+                _ => v.envs[ei].note_on(!stolen || self.env_params[ei].steal_restart),
             }
+        }
+        // A note that carries a stolen voice's level on fades in as that voice fades out; any other
+        // starts from silence
+        let carried = stolen
+            && match donor_envs {
+                Some(_) if self.legato != self.env_legato_inv[0] => true,
+                _ => !self.env_params[0].steal_restart,
+            };
+        if carried {
+            v.fade = 0.0;
+            v.fade_step = 1.0 / (STEAL_FADE_S * self.sample_rate).max(1.0);
+        } else {
+            v.amp_slew = 0.0;
+            v.fade = 1.0;
+            v.fade_step = 0.0;
         }
         v.env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
         v.env_fresh = true;
@@ -1540,13 +1807,13 @@ impl BassSynthEngine {
         let mut clip_out = ClipOut::default();
         let mut arp_out = ArpOut::default();
         let porta_curve = self.porta_curve;
-        let mix_g = self.mix.gains();
+        let mut mix_g = self.mix.gains();
         let dt = 1.0 / sr;
         let mut lfo_used = [false; NUM_LFOS];
         let mut env_dest_used = false;
         let mut lfo_dest_used = false;
         let mut follow_used = false;
-        let env_run: [EnvParams; NUM_ENVS] = core::array::from_fn(|i| self.env_params[i].resolved(self.bpm));
+        let mut env_run: [EnvParams; NUM_ENVS] = core::array::from_fn(|i| self.env_params[i].resolved(self.bpm));
         let ctl_c = 1.0 - (-1.0 / (CTL_SMOOTH_S * sr)).exp();
         self.mod_rows_begin();
         let row_live: [bool; NUM_MOD_SLOTS] = core::array::from_fn(|s| self.row_live(s));
@@ -1764,11 +2031,42 @@ impl BassSynthEngine {
         for o in &mut osc_base {
             o.host_bpm = self.bpm;
         }
+        let mut sub_base = self.sub_params;
+        let mut noise_base = self.noise_params;
+        let mut f1_base = self.filter1_params;
+        let mut f2_base = self.filter2_params;
+        let mut master_g = self.master_gain;
+        // Knobs glide to where they were set; a preset load, a reset and a note from silence jump there
+        let knob_goal = self.knob_targets(&mix_g);
+        if self.knob_snap || (self.voices_active == 0 && self.out_quiet) {
+            for (k, &g) in self.knobs.iter_mut().zip(&knob_goal) {
+                k.reset(g);
+            }
+            self.knob_snap = false;
+        } else {
+            let n = (KNOB_SMOOTH_S * sr) as u32;
+            for (k, &g) in self.knobs.iter_mut().zip(&knob_goal) {
+                k.set_target(g, n);
+            }
+        }
+        let mut knobs_live = self.knobs.iter().any(Smoother::is_smoothing);
+        let mut knob_vals = knob_goal;
+        // Smoothed FX knobs a matrix row also drives: the row's base value moves with the knob
+        let mut fx_knob_dest = [NO_FX; KS_FX_N];
+        for (i, d) in fx_knob_dest.iter_mut().enumerate() {
+            if let Some(k) = fx_dests[..fx_n_dests].iter().position(|e| e.0 == fx_knob_id(i)) {
+                *d = k as u8;
+            }
+        }
+        let amp_lim = 1.0 / (ANTI_CLICK_S * sr).max(1.0);
+        let dc_a = 1.0 - (-core::f64::consts::TAU * DC_SERVO_POLE_HZ / sr as f64).exp();
+        let dc_k = core::f64::consts::TAU * DC_SERVO_HZ / sr as f64;
+        let mut blk_peak = 0.0_f32;
 
         for s in 0..frames {
             let tick16 = self.ctl_tick & 15 == 0;
             self.ctl_tick = self.ctl_tick.wrapping_add(1);
-            if self.clip.needs_tick() {
+            if self.clip.needs_tick() && !self.tail_render {
                 self.clip.tick(
                     &self.clip_params,
                     self.bpm,
@@ -1793,7 +2091,7 @@ impl BassSynthEngine {
                 }
             }
 
-            if self.arp_params.enabled {
+            if self.arp_params.enabled && !self.tail_render {
                 let clock = if self.clip.is_active() {
                     Some(self.song_beats)
                 } else {
@@ -1819,6 +2117,34 @@ impl BassSynthEngine {
                     let n = self.kb.conform(n);
                     self.trigger_note_on(n, vel);
                     self.arp_last_note = n as i32;
+                }
+            }
+
+            if knobs_live {
+                knobs_live = false;
+                for (x, k) in knob_vals.iter_mut().zip(self.knobs.iter_mut()) {
+                    *x = k.tick();
+                    knobs_live |= k.is_smoothing();
+                }
+                spread_knobs(
+                    &knob_vals,
+                    &mut osc_base,
+                    &mut sub_base,
+                    &mut noise_base,
+                    &mut f1_base,
+                    &mut f2_base,
+                    &mut env_run,
+                    &mut mix_g,
+                );
+                master_g = knob_vals[KS_MASTER];
+                for i in 0..KS_FX_N {
+                    let x = knob_vals[KS_FX + i];
+                    if let Some(t) = fx_p.mod_target(fx_knob_id(i)) {
+                        *t = x;
+                    }
+                    if fx_knob_dest[i] != NO_FX {
+                        fx_base_vals[fx_knob_dest[i] as usize] = x;
+                    }
                 }
             }
 
@@ -1940,9 +2266,22 @@ impl BassSynthEngine {
             if fx_handoff {
                 self.fx_mod_note = self.voices[fx_voice].age;
             }
-            for (vi, v) in self.voices.iter_mut().enumerate() {
+            for (vi, v) in self.voices.iter_mut().chain(self.steal_tails.iter_mut()).enumerate() {
                 if !v.active {
                     continue;
+                }
+                // Steal crossfade: a stolen voice ends with its fade
+                if v.fade_step != 0.0 {
+                    v.fade += v.fade_step;
+                    if v.fade >= 1.0 {
+                        v.fade = 1.0;
+                        v.fade_step = 0.0;
+                    } else if v.fade <= 0.0 {
+                        v.fade = 1.0;
+                        v.fade_step = 0.0;
+                        v.active = false;
+                        continue;
+                    }
                 }
                 // Portamento / Glide
                 if v.glide_pos < 1.0 {
@@ -1970,12 +2309,18 @@ impl BassSynthEngine {
                 // The squared curve is only the amp law; as a source ENV 1 is the drawn level
                 env_vals[0] = v.envs[0].value;
                 if !v.envs[0].is_active() {
-                    v.active = false;
-                    self.voices_active = self.voices_active.saturating_sub(1);
-                    if vi == self.newest_voice {
-                        self.newest_dirty = true;
+                    // An envelope that ends above silence (a 0 ms release) leaves the amp slew to finish
+                    if v.amp_slew <= AMP_SLEW_END {
+                        v.active = false;
+                        if vi < MAX_VOICES {
+                            self.voices_active = self.voices_active.saturating_sub(1);
+                            if vi == self.newest_voice {
+                                self.newest_dirty = true;
+                            }
+                        }
+                        continue;
                     }
-                    continue;
+                    amp_env = 0.0;
                 }
 
                 // Process LFOs: unrouted ones only tick every 16th sample to feed the display
@@ -2194,28 +2539,28 @@ impl BassSynthEngine {
                             }
                         }
                         163 => {
-                            lazy_copy(&mut sub_mod, &self.sub_params).level += val * 1.25;
+                            lazy_copy(&mut sub_mod, &sub_base).level += val * 1.25;
                             any_param_mod = true;
                         }
                         164 => {
-                            lazy_copy(&mut sub_mod, &self.sub_params).pan += val * 2.0;
+                            lazy_copy(&mut sub_mod, &sub_base).pan += val * 2.0;
                             any_param_mod = true;
                         }
                         172 => {
-                            lazy_copy(&mut noise_mod, &self.noise_params).level += val;
+                            lazy_copy(&mut noise_mod, &noise_base).level += val;
                             any_param_mod = true;
                         }
                         173 => {
-                            lazy_copy(&mut noise_mod, &self.noise_params).pitch += val;
+                            lazy_copy(&mut noise_mod, &noise_base).pitch += val;
                             any_param_mod = true;
                         }
                         176 => {
-                            let n = lazy_copy(&mut noise_mod, &self.noise_params);
+                            let n = lazy_copy(&mut noise_mod, &noise_base);
                             n.color = (n.color + val).clamp(0.0, 1.0);
                             any_param_mod = true;
                         }
                         177 => {
-                            let n = lazy_copy(&mut noise_mod, &self.noise_params);
+                            let n = lazy_copy(&mut noise_mod, &noise_base);
                             n.pan = (n.pan + val * 2.0).clamp(-1.0, 1.0);
                             any_param_mod = true;
                         }
@@ -2226,9 +2571,9 @@ impl BassSynthEngine {
                         188 | 198 => lazy_copy(&mut f_ex_mod, &self.filter_extra)[(id / 190) as usize].pan += val,
                         184..=186 | 194..=196 => {
                             let f = if id < 190 {
-                                lazy_copy(&mut f1_mod, &self.filter1_params)
+                                lazy_copy(&mut f1_mod, &f1_base)
                             } else {
-                                lazy_copy(&mut f2_mod, &self.filter2_params)
+                                lazy_copy(&mut f2_mod, &f2_base)
                             };
                             match id % 10 {
                                 4 => f.drive += val,
@@ -2349,10 +2694,10 @@ impl BassSynthEngine {
                     }
                 }
                 let osc_p: &[OscParams; 3] = osc_mod.as_ref().unwrap_or(&osc_base);
-                let sub_p: &SubParams = sub_mod.as_ref().unwrap_or(&self.sub_params);
-                let noise_p: &NoiseParams = noise_mod.as_ref().unwrap_or(&self.noise_params);
-                let f1_p: &SynthFilterParams = f1_mod.as_ref().unwrap_or(&self.filter1_params);
-                let f2_p: &SynthFilterParams = f2_mod.as_ref().unwrap_or(&self.filter2_params);
+                let sub_p: &SubParams = sub_mod.as_ref().unwrap_or(&sub_base);
+                let noise_p: &NoiseParams = noise_mod.as_ref().unwrap_or(&noise_base);
+                let f1_p: &SynthFilterParams = f1_mod.as_ref().unwrap_or(&f1_base);
+                let f2_p: &SynthFilterParams = f2_mod.as_ref().unwrap_or(&f2_base);
                 let f_ex: &[FilterExtra; 2] = f_ex_mod.as_ref().unwrap_or(&self.filter_extra);
 
                 // The EQ is global: it follows the newest voice, like the FX
@@ -2546,7 +2891,19 @@ impl BassSynthEngine {
                         *f = (0.5 + 0.25 * (l + r)).clamp(0.0, 1.0);
                     }
                 }
-                let v_gain = amp_env * (1.0 - self.velo_amp * (1.0 - v.velocity)) * 0.52;
+                // Anti-click: the amp gain follows the envelope no faster than full scale in ANTI_CLICK_S
+                let d = amp_env - v.amp_slew;
+                v.amp_slew = if d.abs() <= amp_lim {
+                    amp_env
+                } else {
+                    v.amp_slew + amp_lim.copysign(d)
+                };
+                let fade = if v.fade < 1.0 {
+                    v.fade * v.fade * (3.0 - 2.0 * v.fade)
+                } else {
+                    1.0
+                };
+                let v_gain = v.amp_slew * fade * (1.0 - self.velo_amp * (1.0 - v.velocity)) * 0.52;
                 if sc_taps & sidechain::VOICE_TAP_MASK != 0 {
                     let keys = [
                         v.oscs[0].key,
@@ -2820,8 +3177,24 @@ impl BassSynthEngine {
             if let Some(p) = eq_saved {
                 self.eq.params = p;
             }
-            let fin_l = sanitize((eq_l * self.master_gain).tanh());
-            let fin_r = sanitize((eq_r * self.master_gain).tanh());
+            let mut fin_l = sanitize((eq_l * master_g - self.dc_c[0] as f32).tanh());
+            let mut fin_r = sanitize((eq_r * master_g - self.dc_c[1] as f32).tanh());
+            if self.dc_block {
+                dc_servo(&mut self.dc_lp[0], &mut self.dc_c[0], fin_l, dc_a, dc_k);
+                dc_servo(&mut self.dc_lp[1], &mut self.dc_c[1], fin_r, dc_a, dc_k);
+            } else {
+                self.dc_c = [0.0; 2];
+            }
+            // A replaced preset's last milliseconds fade out as the new state fades in
+            if self.switch_pos < self.switch_len {
+                let t = self.switch_tail[self.switch_pos];
+                let x = (self.switch_pos + 1) as f32 / self.switch_len as f32;
+                let w = x * x * (3.0 - 2.0 * x);
+                fin_l = fin_l * w + t[0];
+                fin_r = fin_r * w + t[1];
+                self.switch_pos += 1;
+            }
+            blk_peak = blk_peak.max(fin_l.abs()).max(fin_r.abs());
 
             out_l[s] = flush_denormal(fin_l);
             out_r[s] = flush_denormal(fin_r);
@@ -2830,6 +3203,9 @@ impl BassSynthEngine {
             self.scope_idx = (self.scope_idx + 1) & (SCOPE_LEN - 1);
         }
 
+        if frames > 0 {
+            self.out_quiet = blk_peak < 1e-6;
+        }
         // Update analytical static & live dynamic EQ curves once per audio block (~3ms)
         self.eq.update_curve_telemetry();
     }
