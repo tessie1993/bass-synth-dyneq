@@ -1008,10 +1008,31 @@ impl WarpPath {
         self.run(taps, r, 0.0)
     }
 
+    /// `run` with both warps Off: the table at each tap's phase, nothing in between.
+    #[inline(always)]
+    fn run_plain(&mut self, taps: &[VoiceTap], r: &WarpRun) -> (f32, f32) {
+        let (mut l, mut rr) = (0.0_f32, 0.0_f32);
+        for (v, t) in taps.iter().enumerate() {
+            let read_inc = t.inc.abs();
+            let key = (r.view, [t.wt.to_bits(), read_inc.to_bits(), r.smooth.to_bits()]);
+            if self.cur_key[v] != key {
+                self.cur_key[v] = key;
+                self.cur[v] = r.bank.cursor_smooth(t.wt, read_inc, r.smooth);
+            }
+            let s = r.bank.read(&self.cur[v], t.p);
+            l += s * t.gain_l;
+            rr += s * t.gain_r;
+        }
+        (l, rr)
+    }
+
     /// One output sample with the phases `back` samples behind the taps.
     #[inline(always)]
     fn run(&mut self, taps: &[VoiceTap], r: &WarpRun, back: f32) -> (f32, f32) {
         let (m1, m2) = self.modes;
+        if m1 == WarpMode::Off && m2 == WarpMode::Off {
+            return self.run_plain(taps, r);
+        }
         let subs = if self.os { WARP_OS } else { 1 };
         let run_rate = r.sample_rate * subs as f32;
         let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
