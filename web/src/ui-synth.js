@@ -852,7 +852,7 @@ export function mountSynthUi(container, engine) {
   subBody.className = 's2-sub-body';
 
   const subOctRow = document.createElement('div');
-  subOctRow.className = 's2-inline-row';
+  subOctRow.className = 's2-inline-row s2-sub-oct';
   const subOctLbl = document.createElement('span');
   subOctLbl.className = 's2-micro-lbl';
   subOctLbl.textContent = 'OCT';
@@ -1957,15 +1957,15 @@ export function mountSynthUi(container, engine) {
   voiceCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">VOICING</span></div>';
   const voiceBody = document.createElement('div');
   voiceBody.className = 's2-voicing-body';
-  voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan'));
-  voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan'));
-  voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.MONO, 'MONO', 'is-cyan s2-v-mode'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.LEGATO, 'LEGATO', 'is-cyan s2-v-mode'));
+  voiceBody.appendChild(makeToggle(PARAM_ID.PORTA_ALWAYS, 'ALWAYS', 'is-cyan s2-v-glide'));
   mountParamKnob(voiceBody, PARAM_ID.GLIDE_MS, { label: 'PORTA', size: 40, color: '#2ba6e1' });
   mountParamKnob(voiceBody, PARAM_ID.PORTA_CURVE, { label: 'CURVE', size: 40, color: '#2ba6e1' });
-  const scaledBtn = makeToggle(PARAM_ID.PORTA_SCALED, 'SCALED', 'is-cyan');
+  const scaledBtn = makeToggle(PARAM_ID.PORTA_SCALED, 'SCALED', 'is-cyan s2-v-glide');
   scaledBtn.title = 'Glide time follows the interval: one octave takes the PORTA time';
   voiceBody.appendChild(scaledBtn);
-  const noteGlideBtn = makeToggle(PARAM_ID.NOTE_FOLLOWS_PORTA, 'NOTE GLIDE', 'is-cyan');
+  const noteGlideBtn = makeToggle(PARAM_ID.NOTE_FOLLOWS_PORTA, 'NOTE GLIDE', 'is-cyan s2-v-glide');
   noteGlideBtn.title = 'NOTE mod source follows the portamento instead of jumping to the new note';
   voiceBody.appendChild(noteGlideBtn);
   voiceCard.appendChild(voiceBody);

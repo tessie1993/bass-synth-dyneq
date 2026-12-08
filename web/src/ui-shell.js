@@ -299,6 +299,53 @@ export function decoratePhoneCards(root) {
   });
 }
 
+const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// Horizontal strip of tabs or chips that may not fit: edge fades show which side has more, and the active
+// child is kept in view by scrolling the strip itself (never the page). Safe to call once per strip.
+export function hscrollStrip(strip, activeSel = '.is-active') {
+  if (!strip || strip.dataset.hstrip) return;
+  strip.dataset.hstrip = '1';
+  strip.classList.add('hstrip');
+  const sync = () => {
+    const max = strip.scrollWidth - strip.clientWidth;
+    strip.classList.toggle('has-more-start', max > 1 && strip.scrollLeft > 1);
+    strip.classList.toggle('has-more-end', max > 1 && strip.scrollLeft < max - 1);
+  };
+  const reveal = (smooth) => {
+    const a = strip.querySelector(activeSel);
+    if (!a || !strip.clientWidth || a.hidden) return;
+    const sr = strip.getBoundingClientRect();
+    const ar = a.getBoundingClientRect();
+    const pad = Math.min(32, sr.width / 6);
+    let d = 0;
+    if (ar.left < sr.left + pad) d = ar.left - sr.left - pad;
+    else if (ar.right > sr.right - pad) d = ar.right - sr.right + pad;
+    if (Math.abs(d) > 0.5) strip.scrollBy({ left: d, behavior: smooth && !reducedMotion() ? 'smooth' : 'auto' });
+  };
+  let queued = false;
+  const later = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      reveal(true);
+      sync();
+    });
+  };
+  strip.addEventListener('scroll', sync, { passive: true });
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => {
+      reveal(false);
+      sync();
+    }).observe(strip);
+  }
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(later).observe(strip, { subtree: true, attributes: true, attributeFilter: ['class', 'hidden'], childList: true });
+  }
+  sync();
+}
+
 export function mountCardsWhenPhone(applyAll) {
   if (!window.matchMedia) return;
   const mq = window.matchMedia(PHONE_MQ);
