@@ -40,6 +40,12 @@ pub unsafe extern "C" fn hist_push_mark(h: *mut HistHost) -> u32 {
     (*h).hist.push_mark() as u32
 }
 
+/// As `hist_push_mark`, but only when the engine differs from the marked state (a press that changed nothing).
+#[no_mangle]
+pub unsafe extern "C" fn hist_push_mark_changed(h: *mut HistHost, e: *const WasmHost) -> u32 {
+    (*h).hist.push_mark_if_changed(&(*e).engine) as u32
+}
+
 /// Steps back; 1 when the engine changed (locked and live params keep their values).
 #[no_mangle]
 pub unsafe extern "C" fn hist_undo(h: *mut HistHost, e: *mut WasmHost) -> u32 {
@@ -53,6 +59,35 @@ pub unsafe extern "C" fn hist_undo(h: *mut HistHost, e: *mut WasmHost) -> u32 {
 pub unsafe extern "C" fn hist_redo(h: *mut HistHost, e: *mut WasmHost) -> u32 {
     let host = &mut *e;
     let done = (*h).hist.redo(&mut host.engine);
+    host.engine.write_telemetry(&mut host.telemetry);
+    done as u32
+}
+
+/// Factory preset `index` as one undo step, keeping locked params; it becomes the sound edits are measured from.
+#[no_mangle]
+pub unsafe extern "C" fn hist_preset_load(h: *mut HistHost, e: *mut WasmHost, index: u32) {
+    let host = &mut *e;
+    (*h).hist.load_preset(&mut host.engine, index as usize);
+    host.engine.write_telemetry(&mut host.telemetry);
+}
+
+/// Takes the engine as the loaded preset's sound (after a patch load or a save).
+#[no_mangle]
+pub unsafe extern "C" fn hist_set_clean(h: *mut HistHost, e: *const WasmHost) {
+    (*h).hist.set_clean(&(*e).engine);
+}
+
+/// 1 when the sound differs from the loaded preset.
+#[no_mangle]
+pub unsafe extern "C" fn hist_dirty(h: *const HistHost, e: *const WasmHost) -> u32 {
+    (*h).hist.is_dirty(&(*e).engine) as u32
+}
+
+/// Param `id` back to its default as one undo step; 1 when it changed.
+#[no_mangle]
+pub unsafe extern "C" fn hist_reset_param(h: *mut HistHost, e: *mut WasmHost, id: u32) -> u32 {
+    let host = &mut *e;
+    let done = (*h).hist.reset_param(&mut host.engine, id);
     host.engine.write_telemetry(&mut host.telemetry);
     done as u32
 }
@@ -206,6 +241,41 @@ mod tests {
                 (hist_live(8), hist_live(1512), hist_live(1513), hist_live(0)),
                 (1, 1, 1, 0)
             );
+
+            hist_destroy(h);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn preset_loads_reset_and_the_edited_flag_through_the_exports() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let h = hist_create();
+            engine_load_preset(e, 0);
+            hist_set_clean(h, e);
+            assert_eq!(hist_dirty(h, e), 0);
+            engine_set_param(e, 3, 250.0);
+            assert_eq!(hist_dirty(h, e), 1);
+
+            hist_preset_load(h, e, 6);
+            assert_eq!((hist_depth(h, 0), hist_dirty(h, e)), (1, 0));
+            assert_eq!((*e).engine.active_preset, 6);
+            assert_eq!(hist_undo(h, e), 1);
+            assert_eq!((*e).engine.active_preset, 0);
+            assert_eq!(engine_get_param(e, 3), 250.0);
+            assert_eq!(hist_dirty(h, e), 1);
+
+            let def = bass_synth_dsp::param_meta::meta(3).unwrap().default;
+            hist_mark(h, e);
+            assert_eq!(hist_push_mark_changed(h, e), 0);
+            assert_eq!(hist_depth(h, 0), 0);
+            assert_eq!(hist_reset_param(h, e, 3), 1);
+            assert_eq!(engine_get_param(e, 3), def);
+            assert_eq!(hist_reset_param(h, e, 3), 0);
+            assert_eq!(hist_depth(h, 0), 1);
+            assert_eq!(hist_undo(h, e), 1);
+            assert_eq!(engine_get_param(e, 3), 250.0);
 
             hist_destroy(h);
             engine_destroy(e);

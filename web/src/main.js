@@ -89,7 +89,7 @@ function bootstrapBassSynthApp() {
       users.forEach((u) => {
         const opt = document.createElement('option');
         opt.value = 'u:' + u.name;
-        opt.textContent = u.name;
+        opt.textContent = opt.dataset.name = u.name;
         g.appendChild(opt);
       });
       presetSel.appendChild(g);
@@ -105,7 +105,7 @@ function bootstrapBassSynthApp() {
         if (PRESET_CATEGORIES[i] !== cat) return;
         const opt = document.createElement('option');
         opt.value = 'f:' + i;
-        opt.textContent = name;
+        opt.textContent = opt.dataset.name = name;
         g.appendChild(opt);
       });
       presetSel.appendChild(g);
@@ -314,13 +314,26 @@ function bootstrapBassSynthApp() {
   presetSwitch.append(hdrPrev, hdrName, hdrNext);
   const hdrUndo = mkHdrBtn('hdr-btn hdr-hist hdr-undo', '\u21B6', 'Undo the last synth edit');
   const hdrRedo = mkHdrBtn('hdr-btn hdr-hist hdr-redo', '\u21B7', 'Redo the synth edit');
+  // The same history buttons in the desktop header, next to the preset switch
+  const deskHist = document.createElement('div');
+  deskHist.className = 'hdr-hist-desk';
+  const deskUndo = mkHdrBtn('hdr-btn hdr-hist hdr-undo', '\u21B6', 'Undo the last synth edit');
+  const deskRedo = mkHdrBtn('hdr-btn hdr-hist hdr-redo', '\u21B7', 'Redo the synth edit');
+  deskHist.append(deskUndo, deskRedo);
+  presetBar.appendChild(deskHist);
   const syncHist = () => {
     const u = engine.undoDepth ? engine.undoDepth() : 0;
     const r = engine.redoDepth ? engine.redoDepth() : 0;
-    hdrUndo.disabled = u === 0;
-    hdrRedo.disabled = r === 0;
-    hdrUndo.title = u ? 'Undo: ' + u + (u === 1 ? ' synth step' : ' synth steps') : 'Nothing to undo';
-    hdrRedo.title = r ? 'Redo: ' + r + (r === 1 ? ' synth step' : ' synth steps') : 'Nothing to redo';
+    const undoTitle = u ? 'Undo: ' + u + (u === 1 ? ' synth step' : ' synth steps') : 'Nothing to undo';
+    const redoTitle = r ? 'Redo: ' + r + (r === 1 ? ' synth step' : ' synth steps') : 'Nothing to redo';
+    [hdrUndo, deskUndo].forEach((b) => {
+      b.disabled = u === 0;
+      b.title = undoTitle;
+    });
+    [hdrRedo, deskRedo].forEach((b) => {
+      b.disabled = r === 0;
+      b.title = redoTitle;
+    });
   };
   const holdTip = (b) => {
     let t = 0;
@@ -344,8 +357,20 @@ function bootstrapBassSynthApp() {
     b.addEventListener('pointerleave', end);
     b.addEventListener('contextmenu', (e) => e.preventDefault());
   };
-  hdrUndo.addEventListener('click', () => engine.undo());
-  hdrRedo.addEventListener('click', () => engine.redo());
+  [hdrUndo, deskUndo].forEach((b) => b.addEventListener('click', () => engine.undo()));
+  [hdrRedo, deskRedo].forEach((b) => b.addEventListener('click', () => engine.redo()));
+  // Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl+Y: the engine says which key is which; text fields keep their own undo
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.repeat) return;
+    const t = e.target;
+    const inText = !!t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
+    const mods = (e.ctrlKey ? 1 : 0) | (e.metaKey ? 2 : 0) | (e.shiftKey ? 4 : 0) | (e.altKey ? 8 : 0) | (inText ? 16 : 0);
+    const act = engine.historyKey ? engine.historyKey(e.key, mods) : 0;
+    if (!act) return;
+    e.preventDefault();
+    if (act === 1) engine.undo();
+    else engine.redo();
+  });
   holdTip(hdrUndo);
   holdTip(hdrRedo);
   presetSwitch.append(hdrUndo, hdrRedo);
@@ -385,7 +410,10 @@ function bootstrapBassSynthApp() {
 
   // Instantiate Engine and wire UI
   const engine = new BassSynthAudioEngine();
-  engine.on('history', syncHist);
+  engine.on('history', () => {
+    syncHist();
+    syncPresetLabel();
+  });
   engine.on('refresh', syncHist);
   engine.on('preset', syncHist);
   syncHist();
@@ -627,15 +655,25 @@ function bootstrapBassSynthApp() {
     }
   }
 
+  // The loaded preset's name, marked by the engine once the sound was edited
+  function syncPresetLabel() {
+    const selOpt = presetSel.options[presetSel.selectedIndex];
+    if (!selOpt) {
+      hdrName.textContent = hdrName.title = '';
+      return;
+    }
+    const label = engine.presetLabel(selOpt.dataset.name);
+    selOpt.textContent = label;
+    hdrName.textContent = hdrName.title = label;
+  }
+
   function syncHeaderControls() {
     const st = engine.getStatus();
     rebuildPresetOptions();
     const userName = engine.getUserPresetName();
     presetSel.value = userName ? 'u:' + userName : 'f:' + (st.presetIndex || 0);
     delPresetBtn.disabled = !userName;
-    const selOpt = presetSel.options[presetSel.selectedIndex];
-    hdrName.textContent = selOpt ? selOpt.textContent : '';
-    hdrName.title = hdrName.textContent;
+    syncPresetLabel();
     mainSlider.value = String(engine.getParam(PARAM_ID.MASTER_GAIN));
     syncHeaderStatus(st);
   }
@@ -709,14 +747,9 @@ function bootstrapBassSynthApp() {
       console.error('[BassSynth Start Audio]', err);
       return;
     }
-    if (!wasRunning) {
-      if (engine.getParam(PARAM_ID.PATTERN_PLAY) < 0.5) {
-        engine.setParam(PARAM_ID.PATTERN_PLAY, 1, false);
-      }
-    } else {
-      const playing = engine.getParam(PARAM_ID.PATTERN_PLAY) >= 0.5;
-      engine.setParam(PARAM_ID.PATTERN_PLAY, playing ? 0 : 1, true);
-    }
+    const action = engine.startAction(wasRunning);
+    if (action === 1) engine.setParam(PARAM_ID.PATTERN_PLAY, 1, true);
+    else if (action === 2) engine.setParam(PARAM_ID.PATTERN_PLAY, 0, true);
     syncHeaderStatus();
   });
 

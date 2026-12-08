@@ -1,16 +1,17 @@
 //! Synth parameter history: undo / redo snapshots, the A-H compare slots and parameter locks.
 
 use crate::modulation::{NUM_LFOS, NUM_MOD_SLOTS};
-use crate::param_meta::param_table;
+use crate::param_meta::{meta, param_table};
 use crate::BassSynthEngine;
 use std::collections::VecDeque;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub const MAX_UNDO: usize = 50;
 pub const SLOT_COUNT: usize = 8;
 const GRAPH_COUNT: usize = NUM_LFOS + 2 * NUM_MOD_SLOTS;
 const SCRATCH: usize = 512;
-const BLOB_MAGIC: f32 = 18515.0;
+const BLOB_MAGIC: f32 = 18516.0;
+const PRESET_MAX: usize = 65_535;
 
 pub fn is_live_param(id: u32) -> bool {
     crate::live_state::is_live_state(id)
@@ -62,6 +63,25 @@ impl Snapshot {
         }
     }
 
+    /// True when the engine holds these values (live params aside) and, if kept, these graphs.
+    pub fn matches(&self, engine: &BassSynthEngine) -> bool {
+        let same = |a: f32, b: f32| a == b || (a.is_nan() && b.is_nan());
+        let params_same = param_ids()
+            .iter()
+            .zip(&self.params)
+            .all(|(&id, &v)| is_live_param(id) || same(engine.get_param(id), v));
+        let Some(graphs) = &self.graphs else { return params_same };
+        let mut buf = [0.0_f32; SCRATCH];
+        params_same
+            && graphs.iter().enumerate().all(|(k, blob)| {
+                let n = match k.checked_sub(NUM_LFOS) {
+                    None => engine.lfo_graph_blob(k, &mut buf),
+                    Some(c) => engine.mod_curve_blob(c >> 1, c & 1 == 1, &mut buf),
+                };
+                buf[..n].len() == blob.len() && buf[..n].iter().zip(blob).all(|(&a, &b)| same(a, b))
+            })
+    }
+
     fn write(&self, out: &mut Vec<f32>) {
         out.push(self.graphs.is_some() as u8 as f32);
         out.extend_from_slice(&self.params);
@@ -88,6 +108,45 @@ impl Snapshot {
     }
 }
 
+/// An undo or redo state: the sound, the preset it counts as loaded from and that preset's sound as loaded.
+#[derive(Clone, Debug, PartialEq)]
+struct Step {
+    snap: Snapshot,
+    preset: usize,
+    clean: Option<Arc<Snapshot>>,
+}
+
+fn write_clean(clean: &Option<Arc<Snapshot>>, out: &mut Vec<f32>) {
+    out.push(clean.is_some() as u8 as f32);
+    if let Some(c) = clean {
+        c.write(out);
+    }
+}
+
+fn read_clean(src: &mut &[f32]) -> Option<Option<Arc<Snapshot>>> {
+    Some(if count(src, 1)? == 1 {
+        Some(Arc::new(Snapshot::read(src)?))
+    } else {
+        None
+    })
+}
+
+impl Step {
+    fn write(&self, out: &mut Vec<f32>) {
+        self.snap.write(out);
+        out.push(self.preset as f32);
+        write_clean(&self.clean, out);
+    }
+
+    fn read(src: &mut &[f32]) -> Option<Self> {
+        Some(Self {
+            snap: Snapshot::read(src)?,
+            preset: count(src, PRESET_MAX)?,
+            clean: read_clean(src)?,
+        })
+    }
+}
+
 fn take<'a>(src: &mut &'a [f32], n: usize) -> Option<&'a [f32]> {
     if src.len() < n {
         return None;
@@ -104,9 +163,10 @@ fn count(src: &mut &[f32], max: usize) -> Option<usize> {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParamHistory {
-    undo: VecDeque<Snapshot>,
-    redo: Vec<Snapshot>,
-    mark: Option<Snapshot>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+    mark: Option<Step>,
+    clean: Option<Arc<Snapshot>>,
     slots: [Option<Snapshot>; SLOT_COUNT],
     active: usize,
     ab_last: usize,
@@ -120,6 +180,7 @@ impl Default for ParamHistory {
             undo: VecDeque::new(),
             redo: Vec::new(),
             mark: None,
+            clean: None,
             slots: Default::default(),
             active: 0,
             ab_last: 1,
@@ -130,7 +191,21 @@ impl Default for ParamHistory {
 }
 
 impl ParamHistory {
-    fn push_snapshot(&mut self, s: Snapshot) {
+    fn step(&self, engine: &BassSynthEngine) -> Step {
+        Step {
+            snap: Snapshot::capture(engine, true),
+            preset: engine.active_preset,
+            clean: self.clean.clone(),
+        }
+    }
+
+    fn restore(&mut self, s: Step, engine: &mut BassSynthEngine) {
+        s.snap.apply(engine, &self.locks);
+        engine.active_preset = s.preset;
+        self.clean = s.clean;
+    }
+
+    fn push_step(&mut self, s: Step) {
         self.undo.push_back(s);
         if self.undo.len() > MAX_UNDO {
             self.undo.pop_front();
@@ -140,36 +215,83 @@ impl ParamHistory {
 
     /// Records the engine as it is now as one undo step; a new step forgets the redo steps.
     pub fn push(&mut self, engine: &BassSynthEngine) {
-        self.push_snapshot(Snapshot::capture(engine, true));
+        let s = self.step(engine);
+        self.push_step(s);
     }
 
     /// Remembers the engine before an edit that may turn out to change nothing.
     pub fn mark(&mut self, engine: &BassSynthEngine) {
-        self.mark = Some(Snapshot::capture(engine, true));
+        self.mark = Some(self.step(engine));
     }
 
     /// Turns the marked state into an undo step.
     pub fn push_mark(&mut self) -> bool {
         match self.mark.take() {
             Some(s) => {
-                self.push_snapshot(s);
+                self.push_step(s);
                 true
             }
             None => false,
         }
     }
 
+    /// Turns the marked state into an undo step only when the engine has moved away from it; the mark is used up.
+    pub fn push_mark_if_changed(&mut self, engine: &BassSynthEngine) -> bool {
+        match self.mark.take() {
+            Some(s) if !s.snap.matches(engine) => {
+                self.push_step(s);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn undo(&mut self, engine: &mut BassSynthEngine) -> bool {
         let Some(prev) = self.undo.pop_back() else { return false };
-        self.redo.push(Snapshot::capture(engine, true));
-        prev.apply(engine, &self.locks);
+        let now = self.step(engine);
+        self.redo.push(now);
+        self.restore(prev, engine);
         true
     }
 
     pub fn redo(&mut self, engine: &mut BassSynthEngine) -> bool {
         let Some(next) = self.redo.pop() else { return false };
-        self.undo.push_back(Snapshot::capture(engine, true));
-        next.apply(engine, &self.locks);
+        let now = self.step(engine);
+        self.undo.push_back(now);
+        self.restore(next, engine);
+        true
+    }
+
+    /// Takes the engine as the sound of the loaded preset: from here on an edit marks it as edited.
+    pub fn set_clean(&mut self, engine: &BassSynthEngine) {
+        self.clean = Some(Arc::new(Snapshot::capture(engine, true)));
+    }
+
+    /// True when the sound differs from the loaded preset (false before any preset was loaded).
+    pub fn is_dirty(&self, engine: &BassSynthEngine) -> bool {
+        self.clean.as_ref().is_some_and(|c| !c.matches(engine))
+    }
+
+    /// Factory preset `index` as one undo step: locked params keep their values and it becomes the clean sound.
+    pub fn load_preset(&mut self, engine: &mut BassSynthEngine, index: usize) {
+        self.push(engine);
+        self.hold_locks(engine);
+        engine.apply_preset(index);
+        self.reapply_locks(engine);
+        self.set_clean(engine);
+    }
+
+    /// Param `id` back to its default as one undo step; false when it is unknown, locked or already there.
+    /// A live param (transport, wheels) is set without an undo step.
+    pub fn reset_param(&mut self, engine: &mut BassSynthEngine, id: u32) -> bool {
+        let Some(m) = meta(id) else { return false };
+        if self.is_locked(id) || engine.get_param(id) == m.default {
+            return false;
+        }
+        if !is_live_param(id) {
+            self.push(engine);
+        }
+        engine.set_param(id, m.default);
         true
     }
 
@@ -302,6 +424,7 @@ impl ParamHistory {
                 s.write(&mut out);
             }
         }
+        write_clean(&self.clean, &mut out);
         out
     }
 
@@ -330,16 +453,17 @@ impl ParamHistory {
         let locks = count(src, most)?;
         h.locks = take(src, locks)?.iter().map(|&v| v as u32).collect();
         for _ in 0..count(src, MAX_UNDO)? {
-            h.undo.push_back(Snapshot::read(src)?);
+            h.undo.push_back(Step::read(src)?);
         }
         for _ in 0..count(src, MAX_UNDO)? {
-            h.redo.push(Snapshot::read(src)?);
+            h.redo.push(Step::read(src)?);
         }
         for slot in &mut h.slots {
             if count(src, 1)? == 1 {
                 *slot = Some(Snapshot::read(src)?);
             }
         }
+        h.clean = read_clean(src)?;
         Some(h)
     }
 }
@@ -529,6 +653,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_left_unchanged_is_no_step() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        h.mark(&e);
+        assert!(!h.push_mark_if_changed(&e));
+        assert_eq!(h.depth(), (0, 0));
+        h.mark(&e);
+        e.set_param(GLIDE, 12.0);
+        assert!(h.push_mark_if_changed(&e));
+        assert!(!h.push_mark_if_changed(&e), "the mark is used up");
+        assert_eq!(h.depth(), (1, 0));
+    }
+
+    #[test]
     fn slots_store_and_recall_as_undo_steps() {
         let mut e = engine();
         let mut h = ParamHistory::default();
@@ -649,5 +787,122 @@ mod tests {
         other[1] += 1.0;
         assert!(!copy.load_blob(&other));
         assert_eq!(copy, before);
+    }
+
+    #[test]
+    fn a_preset_load_is_one_undo_step_and_its_sound_is_clean() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        assert!(!h.is_dirty(&e), "nothing loaded yet");
+        e.apply_preset(1);
+        h.set_clean(&e);
+        let gain1 = e.get_param(GAIN);
+        e.set_param(GAIN, 0.123);
+        assert!(h.is_dirty(&e));
+
+        h.load_preset(&mut e, 4);
+        assert_eq!(h.depth(), (1, 0));
+        assert_eq!(e.active_preset, 4);
+        assert!(!h.is_dirty(&e));
+        e.set_param(GLIDE, 77.5);
+        assert!(h.is_dirty(&e));
+
+        assert!(h.undo(&mut e));
+        assert_eq!(e.active_preset, 1, "undo goes back to the preset loaded before");
+        assert_eq!(e.get_param(GAIN), 0.123);
+        assert!(h.is_dirty(&e), "the earlier preset was edited");
+        e.set_param(GAIN, gain1);
+        assert!(!h.is_dirty(&e), "back to the earlier preset as loaded");
+
+        assert!(h.redo(&mut e));
+        assert_eq!(e.active_preset, 4);
+        assert_eq!(e.get_param(GLIDE), 77.5);
+        assert!(h.is_dirty(&e));
+    }
+
+    #[test]
+    fn a_preset_load_keeps_locked_params_and_counts_them_as_clean() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        e.set_param(GAIN, 0.37);
+        assert!(h.toggle_lock(GAIN));
+        h.load_preset(&mut e, 7);
+        assert_eq!(e.get_param(GAIN), 0.37);
+        assert!(!h.is_dirty(&e));
+    }
+
+    #[test]
+    fn edited_follows_lfo_graphs_but_not_live_state() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        h.load_preset(&mut e, 2);
+        e.set_param(8, 1.0);
+        e.set_param(1512, 0.5);
+        e.set_param(1800, 0.7);
+        assert!(!h.is_dirty(&e), "transport and wheels are not part of the sound");
+        assert!(e.set_lfo_graph_blob(2, &STEPPED));
+        assert!(h.is_dirty(&e));
+        assert!(h.undo(&mut e));
+        assert_eq!(e.active_preset, 0);
+    }
+
+    #[test]
+    fn playing_does_not_mark_the_preset_edited() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        h.load_preset(&mut e, 0);
+        e.set_param(8, 1.0);
+        e.note_on(40, 0.9);
+        let mut l = vec![0.0_f32; 256];
+        let mut r = vec![0.0_f32; 256];
+        for _ in 0..300 {
+            e.process_block(&mut l, &mut r);
+        }
+        e.note_off(40);
+        e.set_param(8, 0.0);
+        e.process_block(&mut l, &mut r);
+        assert!(!h.is_dirty(&e));
+    }
+
+    #[test]
+    fn reset_param_goes_to_the_default_as_one_undo_step() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        let def = meta(GLIDE).unwrap().default;
+        e.set_param(GLIDE, def + 40.0);
+        assert!(h.reset_param(&mut e, GLIDE));
+        assert_eq!(e.get_param(GLIDE), def);
+        assert_eq!(h.depth(), (1, 0));
+        assert!(!h.reset_param(&mut e, GLIDE), "already at its default");
+        assert_eq!(h.depth(), (1, 0));
+        assert!(h.undo(&mut e));
+        assert_eq!(e.get_param(GLIDE), def + 40.0);
+
+        assert!(h.toggle_lock(GLIDE));
+        assert!(!h.reset_param(&mut e, GLIDE), "a locked param keeps its value");
+        assert_eq!(e.get_param(GLIDE), def + 40.0);
+        assert!(!h.reset_param(&mut e, 999_999));
+
+        e.set_param(1800, 0.6);
+        let steps = h.depth();
+        assert!(h.reset_param(&mut e, 1800));
+        assert_eq!(e.get_param(1800), meta(1800).unwrap().default);
+        assert_eq!(h.depth(), steps, "a live param is no undo step");
+    }
+
+    #[test]
+    fn a_saved_history_keeps_the_loaded_presets() {
+        let mut e = engine();
+        let mut h = ParamHistory::default();
+        h.load_preset(&mut e, 3);
+        h.load_preset(&mut e, 5);
+        e.set_param(GAIN, 0.31);
+        let mut copy = ParamHistory::default();
+        assert!(copy.load_blob(&h.save_blob()));
+        assert_eq!(copy, h);
+        assert!(copy.is_dirty(&e));
+        assert!(copy.undo(&mut e));
+        assert_eq!(e.active_preset, 3);
+        assert!(!copy.is_dirty(&e));
     }
 }

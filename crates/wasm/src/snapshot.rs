@@ -3,7 +3,7 @@
 //!
 //! The buffer belongs to the calling thread and is sized on the first call; later calls do not allocate.
 
-use crate::history::{hist_depth, hist_lock_at, hist_lock_count, hist_slot_active, HistHost};
+use crate::history::{hist_depth, hist_dirty, hist_lock_at, hist_lock_count, hist_slot_active, HistHost};
 use crate::WasmHost;
 use bass_synth_dsp::history::param_ids;
 use bass_synth_dsp::modulation::{NUM_LFOS, NUM_MOD_SLOTS};
@@ -25,6 +25,8 @@ pub const H_LOCKS: usize = 6;
 /// The param waiting for a CC, or -1.
 pub const H_LEARN: usize = 7;
 pub const H_PRESET: usize = 8;
+/// 1 when the sound differs from the loaded preset.
+pub const H_DIRTY: usize = 9;
 
 const BLOB_MAX: usize = 512;
 const SEED: u32 = 0x811C_9DC5;
@@ -79,6 +81,7 @@ pub unsafe extern "C" fn engine_params_snapshot(ptr: *const WasmHost, hist: *con
             h = mix(h, hist_lock_at(hist, i));
         }
         head[H_LOCKS] = fold(h);
+        head[H_DIRTY] = hist_dirty(hist, ptr) as f32;
     }
     head[H_LEARN] = host.midi.learn_target().map_or(-1.0, |id| id as f32);
     head[H_PRESET] = host.engine.active_preset as f32;
@@ -212,6 +215,25 @@ mod tests {
             for v in [a[H_GRAPHS], c[H_GRAPHS], f[H_LOCKS]] {
                 assert!(v >= 0.0 && v < 16_777_216.0 && v.fract() == 0.0);
             }
+
+            hist_destroy(h);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn the_head_says_whether_the_loaded_preset_was_edited() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let h = hist_create();
+            assert_eq!(take(e, h)[H_DIRTY], 0.0);
+            crate::history::hist_preset_load(h, e, 3);
+            assert_eq!(take(e, h)[H_DIRTY], 0.0);
+            engine_set_param(e, 3, 321.0);
+            assert_eq!(take(e, h)[H_DIRTY], 1.0);
+            assert_eq!(take(e, core::ptr::null())[H_DIRTY], 0.0);
+            hist_undo(h, e);
+            assert_eq!(take(e, h)[H_DIRTY], 0.0);
 
             hist_destroy(h);
             engine_destroy(e);
