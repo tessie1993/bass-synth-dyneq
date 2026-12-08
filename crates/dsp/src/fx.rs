@@ -153,6 +153,16 @@ const DELAY_XFADE_S: f32 = 0.05;
 /// Modules with latency one bus can hold, for the size of its compensating delay.
 pub const LATENT_MODULES_PER_BUS: usize = 2 + slots::MAX_COPIES;
 
+/// Most samples the modules of one bus delay its signal at `sr`.
+fn bus_latency_cap(sr: f32) -> usize {
+    module_latency_cap(sr) * LATENT_MODULES_PER_BUS
+}
+
+const ROUTE_OFF: u8 = 0;
+const ROUTE_DIRECT: u8 = 1;
+const ROUTE_MAIN: u8 = 2;
+const ROUTE_POST: u8 = 3;
+
 /// Index of a module that can have latency among those that do, for per-module delay lines.
 #[inline(always)]
 fn latent_slot(m: u8) -> Option<usize> {
@@ -1178,9 +1188,15 @@ pub struct FxRack {
     /// Per module: the band a splitter passes around it, and the dry a sidechain blends back in.
     band_lat: [LatComp; FX_MODULES],
     key_lat: [LatComp; FX_MODULES],
-    /// Per bus: delay that lines its output up with the slowest running bus.
+    /// Per bus: delay that lines its output up with the slowest path.
     bus_lat: [LatComp; 3],
-    bus_ran: [bool; 3],
+    /// How BUS 1 and BUS 2 ran on the last sample (`ROUTE_*`).
+    bus_route: [u8; 2],
+    /// Delays of the synth into MAIN, of the clean Direct signal, and of each bus's own sends when it
+    /// runs after MAIN, lining them up with the other paths.
+    in_lat: LatComp,
+    direct_lat: LatComp,
+    feed_lat: [LatComp; 2],
     /// Per bus and module with latency (`latent_slot`): the dry side of its on/off fade.
     fade_lat: [[LatComp; 2]; 3],
     /// Per bus and module with latency: samples left while a module switched on fills.
@@ -1291,8 +1307,11 @@ impl FxRack {
             fade: [[-1.0; FX_MODULES]; 3],
             band_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr))),
             key_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr))),
-            bus_lat: core::array::from_fn(|_| LatComp::new(module_latency_cap(sr) * LATENT_MODULES_PER_BUS)),
-            bus_ran: [false; 3],
+            bus_lat: core::array::from_fn(|_| LatComp::new(2 * bus_latency_cap(sr))),
+            bus_route: [ROUTE_OFF; 2],
+            in_lat: LatComp::new(bus_latency_cap(sr)),
+            direct_lat: LatComp::new(2 * bus_latency_cap(sr)),
+            feed_lat: core::array::from_fn(|_| LatComp::new(bus_latency_cap(sr))),
             fade_lat: core::array::from_fn(|_| core::array::from_fn(|_| LatComp::new(module_latency_cap(sr)))),
             prime: [[0; 2]; 3],
             slots: slots::SlotRack::new(),
@@ -1318,11 +1337,17 @@ impl FxRack {
         }
         self.mono_side_lp = 0.0;
         self.fade = [[-1.0; FX_MODULES]; 3];
-        for c in self.bus_lat.iter_mut().chain(self.fade_lat.iter_mut().flatten()) {
+        for c in self
+            .bus_lat
+            .iter_mut()
+            .chain(self.fade_lat.iter_mut().flatten())
+            .chain(&mut self.feed_lat)
+            .chain([&mut self.in_lat, &mut self.direct_lat])
+        {
             c.clear();
         }
         self.prime = [[0; 2]; 3];
-        self.bus_ran = [false; 3];
+        self.bus_route = [ROUTE_OFF; 2];
         self.slots.reset();
         self.sc.reset();
     }
@@ -1451,12 +1476,15 @@ impl FxRack {
 
     /// Whole rack for one sample. Each bus rack runs on its mixer sends plus the MAIN send, then its
     /// rack level and mixer fader; a bus routed to Direct is added to `direct`, one routed to
-    /// Main joins MAIN before the MAIN rack, or after it when MAIN sends into that bus.
+    /// Main joins MAIN before the MAIN rack, or after it when MAIN sends into that bus. `direct`
+    /// comes in holding the clean Direct signal. Every path is delayed to the slowest one: buses
+    /// joining MAIN before its rack line up with the synth at its input, and the MAIN output, the
+    /// buses after it, the Direct buses and the clean Direct signal line up at the output.
     #[inline(always)]
     pub fn process_routed(
         &mut self,
-        mut in_l: f32,
-        mut in_r: f32,
+        in_l: f32,
+        in_r: f32,
         feed: &BusFeed,
         direct: &mut [f32; 2],
         p: &FxParams,
@@ -1465,8 +1493,36 @@ impl FxRack {
         let sr = self.sample_rate;
         let taps = self.sc.tap_mask & crate::sidechain::FX_TAP_MASK != 0;
         let post: [bool; 2] = core::array::from_fn(|b| Self::main_sends_to_bus(p, b));
-        for (b, &after) in post.iter().enumerate() {
-            if after {
+        let route: [u8; 2] = core::array::from_fn(|b| match (post[b], feed.live[b], feed.direct[b]) {
+            (true, ..) => ROUTE_POST,
+            (false, false, _) => ROUTE_OFF,
+            (false, true, true) => ROUTE_DIRECT,
+            (false, true, false) => ROUTE_MAIN,
+        });
+        let lat = self.bus_latencies(p);
+        let pre = (0..2)
+            .filter(|&b| route[b] == ROUTE_MAIN)
+            .map(|b| lat[b + 1])
+            .fold(0, usize::max);
+        let main_lat = pre + lat[0];
+        let top = (0..2).fold(main_lat, |t, b| match route[b] {
+            ROUTE_POST => t.max(pre + lat[b + 1]),
+            ROUTE_DIRECT => t.max(lat[b + 1]),
+            _ => t,
+        });
+        let step = 1.0 / (latency::XFADE_S * sr);
+        for b in 0..2 {
+            if route[b] != self.bus_route[b] {
+                self.bus_lat[b + 1].clear();
+                self.bus_route[b] = route[b];
+            }
+        }
+        let clean = *direct;
+        let (cl, cr) = self.direct_lat.tick(clean[0], clean[1], top, step);
+        *direct = [cl, cr];
+        let (mut in_l, mut in_r) = self.in_lat.tick(in_l, in_r, pre, step);
+        for b in 0..2 {
+            if post[b] {
                 continue;
             }
             if taps {
@@ -1474,6 +1530,8 @@ impl FxRack {
             }
             if feed.live[b] {
                 let (bl, br) = self.run_bus_out(b, feed.input[b], feed.gain[b], p, drive_mod);
+                let to = if feed.direct[b] { top } else { pre };
+                let (bl, br) = self.bus_lat[b + 1].tick(bl, br, to - lat[b + 1], step);
                 if feed.direct[b] {
                     direct[0] += bl;
                     direct[1] += br;
@@ -1486,32 +1544,27 @@ impl FxRack {
         if taps {
             self.sc.taps[crate::sidechain::SRC_FX_MAIN as usize] = [in_l, in_r];
         }
-        let lat = self.bus_latencies(p);
-        let top = (0..2).filter(|&b| post[b]).map(|b| lat[b + 1]).fold(lat[0], usize::max);
-        let step = 1.0 / (latency::XFADE_S * sr);
         let (l, r) = self.run_bus(0, in_l, in_r, p, drive_mod);
-        let (mut l, mut r) = self.bus_lat[0].tick(l, r, top - lat[0], step);
-        for (b, &after) in post.iter().enumerate() {
-            if after {
-                if !self.bus_ran[b + 1] {
-                    self.bus_lat[b + 1].clear();
-                }
-                let send = p.x2[X2_BUS_SEND + b * 2];
-                let x = [in_l * send + feed.input[b][0], in_r * send + feed.input[b][1]];
-                if taps {
-                    self.sc.taps[crate::sidechain::SRC_FX_BUS1 as usize + b] = x;
-                }
-                let (bl, br) = self.run_bus_out(b, x, feed.gain[b], p, drive_mod);
-                let (bl, br) = self.bus_lat[b + 1].tick(bl, br, top - lat[b + 1], step);
-                if feed.direct[b] {
-                    direct[0] += bl;
-                    direct[1] += br;
-                } else {
-                    l += bl;
-                    r += br;
-                }
+        let (mut l, mut r) = self.bus_lat[0].tick(l, r, top - main_lat, step);
+        for b in 0..2 {
+            if !post[b] {
+                continue;
             }
-            self.bus_ran[b + 1] = after;
+            let send = p.x2[X2_BUS_SEND + b * 2];
+            let own = self.feed_lat[b].tick(feed.input[b][0], feed.input[b][1], pre, step);
+            let x = [in_l * send + own.0, in_r * send + own.1];
+            if taps {
+                self.sc.taps[crate::sidechain::SRC_FX_BUS1 as usize + b] = x;
+            }
+            let (bl, br) = self.run_bus_out(b, x, feed.gain[b], p, drive_mod);
+            let (bl, br) = self.bus_lat[b + 1].tick(bl, br, top - pre - lat[b + 1], step);
+            if feed.direct[b] {
+                direct[0] += bl;
+                direct[1] += br;
+            } else {
+                l += bl;
+                r += br;
+            }
         }
 
         // Mono-Below-X Utility (high-passes the Side channel below mono_below_hz)
@@ -1556,7 +1609,7 @@ impl FxRack {
             && p.x2[X2_BUS_BYPASS + bus as usize] < 0.5
     }
 
-    /// Latency of each bus: the sum over the modules switched on in it.
+    /// Latency of each bus: the sum over the modules switched on in it or still fading out.
     #[inline(always)]
     pub fn bus_latencies(&self, p: &FxParams) -> [usize; 3] {
         let mut lat = [0usize; 3];
@@ -1565,7 +1618,7 @@ impl FxRack {
                 continue;
             }
             let bus = p.x2[X2_BUS + m as usize] as u8;
-            if bus < 3 && Self::module_on(p, m, bus) {
+            if bus < 3 && (Self::module_on(p, m, bus) || self.fade[bus as usize][m as usize] > 0.0) {
                 lat[bus as usize] += self.module_latency(m, p);
             }
         }
@@ -3519,6 +3572,64 @@ mod tests {
             };
             assert_one_tap(&h, lat, gain, &format!("limiter on bus {comp_bus}, send {send_bus}"));
         }
+    }
+
+    /// Left of the MAIN output plus Direct for an impulse of 0.25 into the synth, into each bus whose
+    /// route is given (`Some(true)` to Direct, `Some(false)` to Main) and, with `clean`, into Direct.
+    fn routed_impulse(p: &FxParams, routes: [Option<bool>; 2], clean: bool, n: usize) -> Vec<(f32, f32)> {
+        let mut rack = FxRack::new(SR);
+        (0..n)
+            .map(|i| {
+                let x = if i == 0 { 0.25 } else { 0.0 };
+                let feed = BusFeed {
+                    input: routes.map(|r| [if r.is_some() { x } else { 0.0 }, 0.0]),
+                    gain: [1.0; 2],
+                    direct: routes.map(|r| r == Some(true)),
+                    live: routes.map(|r| r.is_some()),
+                };
+                let mut direct = [if clean { x } else { 0.0 }, 0.0];
+                let (l, r) = rack.process_routed(x, 0.0, &feed, &mut direct, p, 0.0);
+                (l + direct[0], r + direct[1])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn direct_and_pre_main_buses_line_up_with_main() {
+        let lat = dynamics::limiter_latency(SR);
+        for (comp_bus, routes, clean, taps) in [
+            (1, [Some(true), None], false, 2.0),
+            (2, [None, Some(true)], true, 3.0),
+            (1, [Some(false), None], false, 2.0),
+            (2, [Some(true), Some(false)], true, 4.0),
+            (0, [None, None], true, 2.0),
+            (0, [Some(true), Some(false)], true, 4.0),
+        ] {
+            let mut p = limiter_params();
+            p.set_x2(X2_BUS + M_COMP as usize, comp_bus as f32);
+            let h = routed_impulse(&p, routes, clean, lat + 200);
+            let what = format!("limiter on bus {comp_bus}, buses {routes:?}, clean direct {clean}");
+            assert_one_tap(&h, lat, 0.25 * taps, &what);
+        }
+    }
+
+    #[test]
+    fn every_path_lines_up_with_a_latent_bus_on_each_side_of_main() {
+        let lat = dynamics::limiter_latency(SR) + oversample::LATENCY;
+        let mut p = limiter_params();
+        p.set_x2(X2_BUS + M_COMP as usize, 1.0);
+        p.dist_enabled = true;
+        p.dist_mix = 0.0;
+        p.dist_split_hz = 20.0;
+        p.set_x2(X2_BUS + M_DIST as usize, 2.0);
+        p.set_x2(X2_BUS_SEND + 2, 1.0);
+        let h = routed_impulse(&p, [Some(false), Some(true)], true, lat + 200);
+        assert_one_tap(
+            &h,
+            lat,
+            0.25 * 6.0,
+            "limiter on bus 1 into Main, distortion on bus 2 after it",
+        );
     }
 
     #[test]

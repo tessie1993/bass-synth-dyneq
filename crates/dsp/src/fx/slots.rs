@@ -436,7 +436,7 @@ impl FxRack {
     pub(super) fn copies_latency(&self, p: &FxParams, lat: &mut [usize; 3]) {
         for c in &self.slots.copies {
             let b = c.bus as usize;
-            if b < 3 && p.x2[X2_BUS_BYPASS + b] < 0.5 && c.params.module_active(c.kind) {
+            if b < 3 && (p.x2[X2_BUS_BYPASS + b] < 0.5 && c.params.module_active(c.kind) || c.fade > 0.0) {
                 lat[b] += c.dsp.module_latency(c.kind, &c.params);
             }
         }
