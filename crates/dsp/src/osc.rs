@@ -86,6 +86,9 @@ pub enum SampleLoop {
 }
 
 impl SampleLoop {
+    /// Loop modes, the Loop Mode param's choices.
+    pub const COUNT: usize = 6;
+
     pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Self::OneShot,

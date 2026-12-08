@@ -435,7 +435,11 @@ fn osc_extras(t: &mut Table) {
         let p = format!("OSC {l} Sample");
         t.pct(b, format!("{p} Start"), 0.001);
         t.pct(b + 1, format!("{p} End"), 0.001);
-        t.choice(b + 2, format!("{p} Loop Mode"), 5.0);
+        t.choice(
+            b + 2,
+            format!("{p} Loop Mode"),
+            (crate::osc::SampleLoop::COUNT - 1) as f32,
+        );
         t.pct(b + 3, format!("{p} Loop Start"), 0.001);
         t.pct(b + 4, format!("{p} Loop End"), 0.001);
         t.toggle(b + 5, format!("{p} Reverse"));
