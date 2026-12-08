@@ -95,6 +95,15 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: docs
+      - name: Wasm with function names, for profiling
+        run: |
+          CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --target wasm32-unknown-unknown -p bass-synth-wasm
+          cp target/wasm32-unknown-unknown/release/bass_synth_wasm.wasm named.wasm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wasm-named
+          path: named.wasm
+          retention-days: 3
 
   boot:
     needs: build
