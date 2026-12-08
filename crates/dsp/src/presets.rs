@@ -7168,9 +7168,13 @@ mod tests {
 
     #[test]
     fn factory_presets_are_gain_matched() {
-        let levels: Vec<f32> = (0..NUM_PRESETS)
-            .map(|i| 0.5 * (loudness_db(&render(i, 36, None)) + loudness_db(&render(i, 48, None))))
-            .collect();
+        let (mut levels, mut peaks) = (Vec::with_capacity(NUM_PRESETS), Vec::with_capacity(NUM_PRESETS));
+        for i in 0..NUM_PRESETS {
+            let (lo, hi) = (render(i, 36, None), render(i, 48, None));
+            levels.push(0.5 * (loudness_db(&lo) + loudness_db(&hi)));
+            let pk = lo.iter().chain(&hi).fold(0.0_f32, |a, &b| a.max(b.abs()));
+            peaks.push(20.0 * pk.max(1e-9).log10());
+        }
         let mut sorted = levels.clone();
         sorted.sort_by(f32::total_cmp);
         let median = sorted[sorted.len() / 2];
@@ -7180,7 +7184,17 @@ mod tests {
             .filter(|(_, l)| (*l - median).abs() >= 3.0)
             .map(|(i, l)| format!("{} is {l:.1} dB, median {median:.1} dB", preset_name(i)))
             .collect();
-        assert!(errs.is_empty(), "{}", errs.join("\n"));
+        let table: Vec<String> = if errs.is_empty() {
+            Vec::new()
+        } else {
+            (0..NUM_PRESETS)
+                .map(|i| {
+                    let (l, pk) = (levels[i], peaks[i]);
+                    format!("GAIN|{i}|{}|loud {l:.2}|peak {pk:.2}|delta {:+.2}|median {median:.2}", preset_name(i), l - median)
+                })
+                .collect()
+        };
+        assert!(errs.is_empty(), "{}\n{}", errs.join("\n"), table.join("\n"));
     }
 
     #[test]
