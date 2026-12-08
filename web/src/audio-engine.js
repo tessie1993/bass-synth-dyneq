@@ -574,7 +574,7 @@ export class BassSynthAudioEngine {
   }
 
   _readLfoGraphBlob(l) {
-    if (!this._hasLfoGraphs()) return (this._lfoGraphsJs && this._lfoGraphsJs[l]) || null;
+    if (!this._hasLfoGraphs()) return null;
     const ex = this._shadowExports;
     const len = ex.engine_get_lfo_graph(this._shadowPtr, l);
     if (!len) return null;
@@ -754,25 +754,6 @@ export class BassSynthAudioEngine {
     return { on: b[0] >= 0.5, rise: b[1], fall: b[2], link: b[3] >= 0.5, delay: b[4], delaySync: b[5] >= 0.5, points };
   }
 
-  setModCurve(slot, aux, curve, recordUndo = false) {
-    if (!this.hasMatrix() || !curve || !Array.isArray(curve.points)) return false;
-    if (recordUndo) this.pushUndo();
-    const pts = curve.points;
-    const blob = new Float32Array(7 + 3 * pts.length);
-    blob.set([curve.on ? 1 : 0, curve.rise || 0, curve.fall || 0, curve.link ? 1 : 0, curve.delay || 0, curve.delaySync ? 1 : 0, pts.length]);
-    pts.forEach((q, i) => blob.set([q.x, q.y, q.c || 0], 7 + 3 * i));
-    const ok = this._writeModCurveBlob(slot * 2 + (aux ? 1 : 0), blob);
-    if (ok) this._postModCurves();
-    this._emit('param', aux ? this._shadowExports.mod_slot_aux_curve_id(slot) : this._shadowExports.mod_slot_param_id(slot, 6), 0);
-    return ok;
-  }
-
-  _writeModCurveBlob(k, blob) {
-    const ex = this._shadowExports;
-    new Float32Array(ex.memory.buffer, ex.engine_ext_pcm_ptr(this._shadowPtr), blob.length).set(blob);
-    return ex.mod_curve_set(this._shadowPtr, k >> 1, k & 1, blob.length) === 1;
-  }
-
   // Slot curves as [slot * 2 + aux] blobs, null where a curve is the untouched default.
   _captureModCurves() {
     if (!this.hasMatrix()) return null;
@@ -900,12 +881,6 @@ export class BassSynthAudioEngine {
     return v ? v.points.map((p) => [p.x, p.y, p.c]) : [];
   }
 
-  // Beats per cycle of each LFO sync division.
-  lfoSyncBeats() {
-    const ex = this._lfoEx();
-    return ex ? Array.from(this._lfoExt(ex.engine_lfo_sync_beats(this._shadowPtr))) : [];
-  }
-
   // Sync divisions DELAY and RISE step through with BPM on (value v > 0 is entry v - 1).
   lfoTimeDivs() {
     const ex = this._lfoEx();
@@ -996,10 +971,6 @@ export class BassSynthAudioEngine {
   }
 
   // --- Recording and export ---
-  getAudioContext() {
-    return this._ctx || null;
-  }
-
   isRecording() {
     return !!this._rec;
   }
@@ -1500,17 +1471,6 @@ export class BassSynthAudioEngine {
       const o = ptr + 16 + 5 * i;
       out.push({ s: heap[o], l: heap[o + 1], p: heap[o + 2], v: heap[o + 3], sel: heap[o + 4] >= 0.5 });
     }
-    return out;
-  }
-
-  // kind 0: Float32Array of 768 min/max pairs; kind 1: 64 columns x 24 harmonic magnitudes
-  getSampleView(bank, kind) {
-    const out = new Float32Array(1536);
-    const ex = this._shadowExports;
-    if (!ex || !this._shadowPtr || typeof ex.engine_sample_view_ptr !== 'function') return null;
-    const ptr = ex.engine_sample_view_ptr(this._shadowPtr, Math.max(0, bank | 0), kind ? 1 : 0);
-    const heap = this._bindShadowHeap();
-    if (ptr && heap) out.set(heap.subarray(ptr >>> 2, (ptr >>> 2) + 1536));
     return out;
   }
 
