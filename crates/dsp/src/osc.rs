@@ -3132,6 +3132,9 @@ impl Default for NoiseParams {
     }
 }
 
+/// Corner of the one-pole that splits the noise into the COLOR tilt's low and high bands.
+const NOISE_COLOR_PIVOT_HZ: f32 = 1150.0;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoiseState {
     pan: PanGains,
@@ -3141,6 +3144,10 @@ pub struct NoiseState {
     lp: f32,
     /// One-pole low band of the COLOR tilt.
     tone: f32,
+    /// PITCH and sample rate the tone and COLOR coefficients were worked out for, and the coefficients.
+    coef_key: (u32, u32),
+    alpha: f32,
+    tone_a: f32,
     age_samples: f32,
     pub key_tap: bool,
     pub key: (f32, f32),
@@ -3235,15 +3242,20 @@ impl NoiseState {
             NoiseType::Sample => 0.0,
         };
 
+        let key = (params.pitch.to_bits(), sample_rate.to_bits());
+        if key != self.coef_key {
+            self.coef_key = key;
+            // PITCH sets a one-pole whose coefficient reads as given at 48 kHz; its cutoff holds at any rate
+            let a48 = (0.04 + params.pitch * 0.92).clamp(0.02, 0.99);
+            self.alpha = 1.0 - (1.0 - a48).powf(48_000.0 / sample_rate.max(1.0));
+            self.tone_a = 1.0 - (-TAU * NOISE_COLOR_PIVOT_HZ / sample_rate.max(1.0)).exp();
+        }
         // Simple one-pole tone control via pitch
-        let alpha = (0.04 + params.pitch * 0.92).clamp(0.02, 0.99);
-        self.lp += alpha * (raw - self.lp);
+        self.lp += self.alpha * (raw - self.lp);
 
-        // COLOR: tilt around a ~1.1 kHz pivot (the coefficient follows the sample rate); 0.5 is flat,
-        // below it darkens, above it brightens. Equal-power band gains keep the level closer to flat
-        // across the tilt than a raw 2x boost on the emphasised band.
-        let tone_a = (0.15 * sample_rate / 48_000.0).clamp(0.005, 0.9);
-        self.tone += tone_a * (self.lp - self.tone);
+        // COLOR: tilt around the pivot; 0.5 is flat, below it darkens, above it brightens. Equal-power
+        // band gains keep the level closer to flat across the tilt than a raw 2x boost on the emphasised band.
+        self.tone += self.tone_a * (self.lp - self.tone);
         let color = params.color.clamp(0.0, 1.0);
         let (lo, hi) = ((2.0 * (1.0 - color)).sqrt(), (2.0 * color).sqrt());
         let tilted = self.tone * lo + (self.lp - self.tone) * hi;
@@ -4811,6 +4823,59 @@ mod noise_tests {
             crossings(&flat),
             crossings(&bright)
         );
+    }
+
+    /// `n` samples of `kind` noise at `sample_rate`, left channel.
+    fn noise_at(kind: NoiseType, color: f32, sample_rate: f32, n: usize) -> Vec<f32> {
+        let p = NoiseParams {
+            enabled: true,
+            kind,
+            level: 1.0,
+            pitch: 1.0,
+            color,
+            pan: 0.0,
+            one_shot: false,
+            route: OscRoute::MainFx,
+        };
+        let mut st = NoiseState::default();
+        let mut rng = Rng::new(3);
+        let none = NoiseSample::default();
+        (0..n)
+            .map(|_| st.process_sample(&p, &none, sample_rate, &mut rng).0)
+            .collect()
+    }
+
+    /// Averaged Hann-windowed power at `hz` over 4096-sample segments, in dB.
+    fn band_db(x: &[f32], sample_rate: f32, hz: f32) -> f64 {
+        const SEG: usize = 4096;
+        let mut acc = 0.0_f64;
+        for c in x.chunks_exact(SEG) {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (i, v) in c.iter().enumerate() {
+                let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / SEG as f64).cos();
+                let a = std::f64::consts::TAU * hz as f64 * i as f64 / sample_rate as f64;
+                re += *v as f64 * w * a.cos();
+                im += *v as f64 * w * a.sin();
+            }
+            acc += re * re + im * im;
+        }
+        10.0 * (acc / (x.len() / SEG) as f64).log10()
+    }
+
+    #[test]
+    fn color_pivot_holds_at_any_sample_rate() {
+        for color in [0.0, 1.0] {
+            let tilt: Vec<f64> = [44_100.0, 48_000.0, 96_000.0]
+                .iter()
+                .map(|&sr| {
+                    let x = noise_at(NoiseType::White, color, sr, 1 << 19);
+                    band_db(&x, sr, 300.0) - band_db(&x, sr, 4800.0)
+                })
+                .collect();
+            let lo = tilt.iter().cloned().fold(f64::MAX, f64::min);
+            let hi = tilt.iter().cloned().fold(f64::MIN, f64::max);
+            assert!(hi - lo < 2.5, "color {color}: 300 Hz against 4.8 kHz {tilt:?} dB");
+        }
     }
 
     #[test]
