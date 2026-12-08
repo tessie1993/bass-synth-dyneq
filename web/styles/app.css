@@ -1649,6 +1649,10 @@ input {
 .s2-global-flags { padding: 4px 12px 10px; flex-wrap: wrap; }
 .s2-voicing-body { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px; align-items: center; justify-items: stretch; }
 .s2-voicing-body .knob-widget { justify-self: center; }
+.s2-keycurve { display: flex; flex-direction: column; gap: 4px; padding: 0 8px 8px; }
+.s2-keycurve-bar { display: flex; gap: 4px; flex-wrap: wrap; }
+.s2-curve-edit { display: block; width: 100%; height: 110px; color: #2ba6e1; background: #1b2229; border: 1px solid #33404c; border-radius: 4px; cursor: crosshair; }
+.s2-overlay .s2-curve-edit { height: 220px; }
 .app-header { padding: 4px 8px; gap: 6px; }
 .app-nav .synth-subtab-btn {
   background: transparent;

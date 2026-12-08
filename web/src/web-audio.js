@@ -12,6 +12,10 @@ const _AE_USER_WT_KEY = 'bass-synth-user-wt-v1';
 const _AE_MIDI_MAP_KEY = 'bass-synth-midi-map-v1';
 // Rust op codes, flags, counts and buffer sizes by name (crates/wasm/src/ui_tables.rs)
 export const LFO_OP = rustIds('LFO_OP');
+export const CURVE_GESTURE = rustIds('CURVE_GESTURE');
+export const CURVE_FLAG = rustIds('CURVE_FLAG');
+export const CURVE_FIELD = rustIds('CURVE_FIELD');
+export const CURVE_TARGET = rustIds('CURVE_TARGET');
 const _AE_FX_RACK_OP = rustIds('FX_RACK_OP');
 const _AE_MIDI_EVENT = rustIds('MIDI_EVENT');
 const _AE_COUNT = rustIds('COUNT');
@@ -606,6 +610,67 @@ export class WebAudioHost {
         selected: head.selected,
       };
     }, null);
+  }
+
+  // --- Curve editors: VELO / NOTE response curves and matrix row curves (crates/dsp/src/curve_edit.rs) ---
+  // A pointer event CURVE_GESTURE.* on editor `target` at pixel (x, y) of a w x h canvas. A press marks the undo
+  // state and the first change of its drag pushes it; a double click or Init is one undo step.
+  curveGesture(target, kind, x, y, w, h, flags) {
+    const g = _aeCall('engine_curve_gesture', [target, kind, x, y, w, h, flags], { need: true });
+    const mark = _aeCall('hist_mark', ['E']);
+    const push = _aeCall('hist_push_mark');
+    if (kind === CURVE_GESTURE.down) this._call([mark, g]);
+    else if (kind === CURVE_GESTURE.move) this._call([g, push]);
+    else if (kind === CURVE_GESTURE.up) this._call([g]);
+    else this._call([mark, g, push]);
+  }
+
+  // What curve editor `target` draws on a w x h canvas: { line, points, handles, dragged, handle }, or null.
+  curveView(target, w, h) {
+    const key = `curveView:${target}:${w}:${h}`;
+    return this._read(key, [_aeCall('engine_curve_view', [target, w, h], { out: 'ext' })], (r) => {
+      const b = r[0].data;
+      if (!b.length) return null;
+      const [head] = _aeRecords('CURVE_VIEW', b, 0, 1);
+      const xy = _aeStride('CURVE_XY');
+      const at1 = _aeStride('CURVE_VIEW');
+      const at2 = at1 + head.line * xy;
+      const at3 = at2 + head.points * xy;
+      return {
+        line: _aeRecords('CURVE_XY', b, at1, head.line),
+        points: _aeRecords('CURVE_XY', b, at2, head.points),
+        handles: _aeRecords('CURVE_HANDLE', b, at3, head.handles),
+        dragged: head.dragged,
+        handle: head.handle > 0,
+      };
+    }, null);
+  }
+
+  // Matrix row `slot`'s source (aux false) or aux curve as a curve editor target.
+  curveTargetOfRow(slot, aux) {
+    return this._ex.engine_curve_target_of_row(slot >>> 0, aux ? 1 : 0);
+  }
+
+  // Sets CURVE_FIELD `field` of a matrix row curve from knob position `pos` (0..1), as one undo step.
+  curveFieldSet(target, field, pos) {
+    this._call([_aeCall('hist_mark', ['E']), _aeCall('engine_curve_field_set', [target, field, Number(pos) || 0], { need: true }), _aeCall('hist_push_mark')]);
+  }
+
+  // [value, knob position] per CURVE_FIELD of a matrix row curve.
+  curveFields(target) {
+    return this._buf('engine_curve_fields', [target], { out: 'ext' }, new Float32Array(0));
+  }
+
+  curveFieldText(target, field) {
+    return this._read(`curveFieldText:${target}:${field}`, [_aeCall('engine_curve_field_text', [target, field], { out: 'text' })], (r) => _aeText(r[0].data), '');
+  }
+
+  veloLegato() {
+    return !!this._num('engine_velo_legato', [], 0);
+  }
+
+  setVeloLegato(on) {
+    this._call([_aeCall('hist_push', ['E']), _aeCall('engine_velo_legato_set', [on ? 1 : 0])]);
   }
 
   // Resolves with n evenly spaced values of a user shape [[x, y, c]] or factory shape `index`.
