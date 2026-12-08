@@ -215,6 +215,11 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     let named = |group: &'static str, names: &'static [&'static str]| {
         names.iter().zip(0u32..).map(move |(&n, i)| (group, n, i))
     };
+    use bass_synth_formats::preset_browser as pb;
+    let browser = named("PB_ACTION", &pb::ACTIONS)
+        .chain(named("PB_EDIT", &pb::EDITS))
+        .chain(named("PB_KIND", &pb::KINDS))
+        .chain(pb::FLAGS.iter().map(|&(n, f)| ("PB_FLAG", n, f)));
     let display = named("PANEL_KIND", &op::PANEL_KINDS)
         .chain(named("PANEL_STATE", &op::ITEM_STATES))
         .chain(named("DISPLAY_SHAPE", &ov::SHAPES))
@@ -273,6 +278,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(panels)
         .chain(sizes)
         .chain(display)
+        .chain(browser)
         .chain(curve)
         .chain(sc)
         .chain(knob)

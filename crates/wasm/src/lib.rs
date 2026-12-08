@@ -22,6 +22,7 @@ mod library;
 mod multisample;
 mod osc_panel;
 mod osc_view;
+mod preset_browser;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
 use bass_synth_dsp::wavetable;
