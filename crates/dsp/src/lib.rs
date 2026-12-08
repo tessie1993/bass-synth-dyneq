@@ -23,6 +23,7 @@ pub mod fx;
 pub mod fx_rack;
 #[rustfmt::skip]
 pub mod factory_lfo;
+pub mod asset_ref;
 pub mod lfo_edit;
 pub mod math;
 pub mod matrix;
@@ -30,6 +31,7 @@ pub mod mix_route;
 pub mod mixer;
 pub mod mod_dest;
 pub mod modulation;
+pub mod multisample;
 pub mod notice;
 pub mod osc;
 pub mod osc_source;
@@ -79,6 +81,8 @@ mod matrix_tests;
 mod measure;
 #[cfg(test)]
 mod mod_audit_tests;
+#[cfg(test)]
+mod multisample_tests;
 #[cfg(test)]
 mod proof_osc_tests;
 #[cfg(test)]
@@ -855,8 +859,10 @@ pub struct BassSynthEngine {
     pub noise_params: NoiseParams,
     /// Audio of the NOISE oscillator's Sample type.
     pub noise_sample: NoiseSample,
-    /// Tuning-file offsets (per instance, not part of the patch).
+    /// Tuning-file offsets (patches embed them, see `asset_ref`).
     pub tuning: tuning::Tuning,
+    /// Imported assets a patch names (`asset_ref`).
+    pub assets: asset_ref::AssetTable,
     pub filter1_params: SynthFilterParams,
     pub filter2_params: SynthFilterParams,
     pub filter_extra: [FilterExtra; 2],
@@ -1014,6 +1020,7 @@ impl BassSynthEngine {
             noise_params: NoiseParams::default(),
             noise_sample: NoiseSample::default(),
             tuning: tuning::Tuning::default(),
+            assets: asset_ref::AssetTable::default(),
             filter1_params: SynthFilterParams::default(),
             filter2_params: SynthFilterParams::default(),
             filter_extra: [FilterExtra::default(); 2],
@@ -1296,6 +1303,7 @@ impl BassSynthEngine {
         self.reset_reference2_additions();
         self.reset_audit_additions();
         self.reset_mixer_additions();
+        self.clear_instruments();
         self.velo_amp = 0.0;
         self.limit_same_note = false;
         self.osc_params = [OscParams::default(); 3];
@@ -2880,6 +2888,8 @@ impl BassSynthEngine {
                 for (k, o) in v.oscs.iter_mut().enumerate() {
                     o.key_tap = sc_taps & (1 << (sidechain::SRC_OSC_A as usize + k)) != 0;
                     o.mod_tap = x_taps[k];
+                    o.ms_slot = k as u8;
+                    (o.ms.key, o.ms.vel, o.ms.held) = (v.note, v.velocity, v.held);
                 }
                 v.sub.key_tap = sc_taps & (1 << sidechain::SRC_SUB) != 0;
                 v.noise.key_tap = sc_taps & (1 << sidechain::SRC_NOISE) != 0;
@@ -3565,6 +3575,10 @@ impl BassSynthEngine {
                     _ => o.smp_item = v.max(0.0).round() as u32,
                 }
             }
+            multisample::PARAM_BASE..=multisample::PARAM_END => {
+                let (o, k) = multisample::param_slot(id);
+                self.osc_params[o].ms.set(k, v);
+            }
             2500..=2559 => {
                 let o = &mut self.osc_params[((id - 2500) / 20) as usize];
                 match (id - 2500) % 20 {
@@ -4087,6 +4101,10 @@ impl BassSynthEngine {
                     10 => o.wt_item as f32,
                     _ => o.smp_item as f32,
                 }
+            }
+            multisample::PARAM_BASE..=multisample::PARAM_END => {
+                let (o, k) = multisample::param_slot(id);
+                self.osc_params[o].ms.get(k)
             }
             2500..=2559 => {
                 let o = &self.osc_params[((id - 2500) / 20) as usize];

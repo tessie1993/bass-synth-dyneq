@@ -1,11 +1,12 @@
-//! Text patch format owned by the engine: the `BSP8` header, then one `id=value` line per parameter.
+//! Text patch format owned by the engine: the `BSP8` header, then one `id=value` line per parameter,
+//! LFO graph (`L`), matrix curve (`M`) and asset (`A`, see `asset_ref`) lines.
 
 use crate::BassSynthEngine;
 
 /// The only version that loads; text with any other header is not a patch.
 pub const PATCH_MAGIC: &str = "BSP8";
 
-const PARAM_RANGES: [(u32, u32); 45] = [
+const PARAM_RANGES: [(u32, u32); 46] = [
     (0, 3),
     (5, 5),
     (9, 19),
@@ -51,6 +52,7 @@ const PARAM_RANGES: [(u32, u32); 45] = [
     (5100, 5163),
     (5200, 5263),
     (crate::envelope::EXTRA_PARAM_BASE, crate::envelope::EXTRA_PARAM_END),
+    (crate::multisample::PARAM_BASE, crate::multisample::PARAM_END),
 ];
 
 pub fn patch_param_ids() -> impl Iterator<Item = u32> {
@@ -78,6 +80,7 @@ impl BassSynthEngine {
                 }
             }
         }
+        self.write_asset_lines(&mut out);
         out
     }
 
@@ -99,6 +102,10 @@ impl BassSynthEngine {
         (self.arp_params.vel_lo, self.arp_params.vel_hi) = (1, 127);
         self.clip_params.offset_quant = crate::clip::ClipParams::default().offset_quant;
         self.osc_coarse_st = [0.0; 3];
+        for o in &mut self.osc_params {
+            o.ms = crate::multisample::MsParams::default();
+        }
+        let mut asset_lines: Vec<(String, String)> = Vec::new();
         if !self.mod_locked {
             for slot in &mut self.mod_slots[32..] {
                 *slot = crate::modulation::ModSlot::default();
@@ -114,6 +121,10 @@ impl BassSynthEngine {
         let mut loop_pt_seen = 0u32;
         for line in text.lines().skip(1) {
             let Some((k, v)) = line.split_once('=') else { continue };
+            if let Some(slot) = k.trim().strip_prefix(crate::asset_ref::LINE_PREFIX) {
+                asset_lines.push((slot.to_string(), v.to_string()));
+                continue;
+            }
             if let Some(m) = k.trim().strip_prefix('M') {
                 self.import_mod_curve_line(m, v);
                 continue;
@@ -198,6 +209,7 @@ impl BassSynthEngine {
             }
         }
         self.fx_params.x2[crate::fx::X2_FX_REV] = crate::fx::FX_REV;
+        self.apply_asset_lines(&asset_lines);
         self.eq.reset();
         self.fx.reset();
         self.eq.refresh_eq_curves();

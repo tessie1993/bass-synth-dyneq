@@ -1,5 +1,5 @@
 //! Per-instance tuning from a tuning file: each MIDI note's offset in semitones from equal
-//! temperament, read between notes so glides stay smooth. Not part of the patch.
+//! temperament, read between notes so glides stay smooth. Patches embed it (`asset_ref`).
 
 pub const TUNING_NOTES: usize = 128;
 /// Largest offset accepted, in semitones either way.
@@ -39,6 +39,11 @@ impl Tuning {
 
     pub fn is_on(&self) -> bool {
         self.on
+    }
+
+    /// The offsets as set (all zero when off).
+    pub fn offsets(&self) -> &[f32; TUNING_NOTES] {
+        &self.offsets
     }
 
     /// Offset in semitones at a (possibly fractional) MIDI pitch.
