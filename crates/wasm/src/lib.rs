@@ -846,13 +846,13 @@ pub unsafe extern "C" fn engine_lfo_factory_load(ptr: *mut WasmHost, lfo: u32, i
 
 #[no_mangle]
 pub extern "C" fn engine_fx_preset_count() -> usize {
-    bass_synth_dsp::factory_fx::FX_RACK_PRESETS.len()
+    bass_synth_dsp::factory_fx::fx_rack_preset_count()
 }
 
 /// Writes "name\ncategory" of a factory FX rack preset into the text buffer.
 #[no_mangle]
 pub unsafe extern "C" fn engine_fx_preset_info(ptr: *mut WasmHost, index: u32) -> usize {
-    let Some(p) = bass_synth_dsp::factory_fx::FX_RACK_PRESETS.get(index as usize) else {
+    let Some(p) = bass_synth_dsp::factory_fx::fx_rack_preset(index as usize) else {
         return 0;
     };
     write_text(&mut *ptr, &format!("{}\n{}", p.name, p.category))
