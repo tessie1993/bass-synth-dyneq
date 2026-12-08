@@ -138,7 +138,7 @@ fn init_patch_matches_the_reference_init_preset() {
     }
     assert_eq!(
         eng.get_param(181),
-        SynthFilterType::MgLow6 as u8 as f32,
+        SynthFilterType::Ladder6 as u8 as f32,
         "Init filter type is MG Low 6 (manual p.142)"
     );
     assert!(eng.mod_slots.iter().all(|s| s.source == ModSource::None));

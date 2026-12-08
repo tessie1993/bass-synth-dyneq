@@ -1285,11 +1285,12 @@ impl BassSynthEngine {
         };
         self.filter1_params = SynthFilterParams {
             enabled: false,
-            kind: SynthFilterType::MgLow6,
+            kind: SynthFilterType::Ladder6,
             ..SynthFilterParams::default()
         };
         self.filter2_params = SynthFilterParams {
             enabled: false,
+            kind: SynthFilterType::Ladder24,
             ..SynthFilterParams::default()
         };
         self.filter_series = false;
