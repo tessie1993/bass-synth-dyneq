@@ -775,6 +775,8 @@ export function eqQFromDrag(dist) {
 }
 
 export const HARMONIC_SHAPES = engineLabels('HARMONIC_SHAPE');
+// Morphs of an imported wavetable, by engine morph code (crates/dsp/src/labels.rs WT_MORPH)
+export const WT_MORPH_NAMES = engineLabels('WT_MORPH');
 
 // Harmonic levels of fill shape `shape` (index into HARMONIC_SHAPES); `seed` drives the random one
 export function harmonicFill(shape, seed) {

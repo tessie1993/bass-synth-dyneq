@@ -1359,16 +1359,17 @@ export class BassSynthAudioEngine {
 
   // Frames x cycle samples (a table kept at its own frame count, up to 256) into the content wavetable
   // slot of oscillator `osc`: the pyramid is built on this page's instance, then sent to the worklet a
-  // slice at a time; the oscillator crossfades to it once it is whole. discrete: frames play one at a time.
-  // Resolves with { ok, frames } or { ok: false, reason }.
+  // slice at a time; the oscillator crossfades to it once it is whole. morph: the table's morph code
+  // (0 none; the build fills the table to 256 frames for the others).
+  // Resolves with { ok, frames, morph } or { ok: false, reason }.
   // Loads run one after another: the engine takes one arriving table at a time.
-  setSizedWavetable(osc, pcm, frames, cycle, discrete = false) {
-    const run = () => this._sizedTable(1 + Math.min(2, osc >>> 0), pcm, frames, cycle, discrete).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
+  setSizedWavetable(osc, pcm, frames, cycle, morph = 0) {
+    const run = () => this._sizedTable(1 + Math.min(2, osc >>> 0), pcm, frames, cycle, morph >>> 0).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
     this._wtQueue = (this._wtQueue || Promise.resolve()).then(run);
     return this._wtQueue;
   }
 
-  async _sizedTable(slot, pcm, frames, cycle, discrete) {
+  async _sizedTable(slot, pcm, frames, cycle, morph) {
     const ex = this._ex;
     if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio engine is not ready' };
     if (!this._wtBuild || this._wtBuild.ex !== ex) this._wtBuild = { ex, b: ex.wt_build_new() };
@@ -1377,13 +1378,15 @@ export class BassSynthAudioEngine {
     const at = ex.wt_build_input(b, n);
     if (!at) return { ok: false, reason: 'The table is too large' };
     new Float32Array(ex.memory.buffer, at, n).set(pcm.subarray(0, n));
-    const built = ex.wt_build_run(b, frames >>> 0, cycle >>> 0, discrete ? 1 : 0);
+    const built = ex.wt_build_run(b, frames >>> 0, cycle >>> 0, morph);
     if (!built) return { ok: false, reason: 'The table holds no whole cycle' };
     const harm = ex.wt_build_harm(b);
+    const took = ex.wt_build_morph(b);
+    const real = ex.wt_build_real(b);
     const data = new Int16Array(ex.memory.buffer, ex.wt_build_data_ptr(b), ex.wt_build_data_len(b)).slice();
     const scales = new Float32Array(ex.memory.buffer, ex.wt_build_scale_ptr(b), ex.wt_build_scale_len(b)).slice();
     const q = { ask: true, quiet: true };
-    const begin = await this._call([_aeCall('engine_wt_sized_begin', [slot, built, harm, discrete ? 1 : 0])], q);
+    const begin = await this._call([_aeCall('engine_wt_sized_begin', [slot, built, harm, took, real])], q);
     if (begin[0] === 0) {
       return { ok: false, reason: "Not loaded: imported wavetables already fill the engine's 16 MB for them (a 256-frame table takes 5 MB); load a smaller table or replace one an oscillator holds" };
     }
@@ -1399,12 +1402,21 @@ export class BassSynthAudioEngine {
       [_aeCall('engine_wt_sized_scales', [scales.length], { put: [{ to: 'ext', data: scales }] }), _aeCall('engine_wt_sized_commit', [])],
       { ask: true }
     );
-    return done[0] === 1 && done[1] === 1 ? { ok: true, frames: built } : { ok: false, reason: 'The table was replaced while it loaded' };
+    return done[0] === 1 && done[1] === 1 ? { ok: true, frames: built, morph: took } : { ok: false, reason: 'The table was replaced while it loaded' };
   }
 
   // Frames of wavetable bank `bank` as it plays now (16 for the built-in and older tables).
   getWavetableFrames(bank) {
     return this._num('engine_wt_frames', [bank >>> 0], 16) || 16;
+  }
+
+  // Morph code that filled wavetable bank `bank` (0 none) and the frames it was made from.
+  getWavetableMorph(bank) {
+    return this._num('engine_wt_morph', [bank >>> 0], 0) >>> 0;
+  }
+
+  getWavetableRealFrames(bank) {
+    return this._num('engine_wt_real_frames', [bank >>> 0], 16) || 16;
   }
 
   getUserSample(slot) {

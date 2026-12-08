@@ -118,12 +118,22 @@ export function userItemKind(id) {
   return Number(id) >= _AI_LIBS.sample.base ? 'sample' : 'wavetable';
 }
 
-// How a stored table loads: entries with a cycle length hold their own frames; older ones hold the
-// 16 x 1024 engine table.
+// How a stored table loads: entries with a cycle length hold their own frames and the morph the engine
+// fills them with (crates/dsp/src/wavetable/morph.rs codes); older ones hold the 16 x 1024 engine table.
 function _aiTableShape(e) {
   return e && e.cycle > 0 && e.frames > 0
-    ? { frames: e.frames, frameLength: e.cycle, sized: true, discrete: e.interp === false }
+    ? { frames: e.frames, frameLength: e.cycle, sized: true, morph: Math.min(4, e.morph >>> 0) }
     : { frames: 16, frameLength: 1024 };
+}
+
+// Keeps `morph` as the stored table's own morph, so it loads with it everywhere.
+export async function setUserTableMorph(id, morph) {
+  const list = (await userLibrary('wavetable')).slice();
+  const at = list.findIndex((e) => e.id === id);
+  if (at < 0 || !(list[at].cycle > 0)) return false;
+  list[at] = { ...list[at], morph: morph >>> 0 };
+  await _aiSaveList('wavetable', list);
+  return true;
 }
 
 // The imported tables and samples as content packs for the oscillator browser.
@@ -266,7 +276,7 @@ async function _aiStore(engine, item) {
   try {
     switch (info.kind) {
       case 'wavetable': {
-        const entry = { name: info.name, category: info.category, frames: info.frames, cycle: info.cycle, interp: info.interp !== false, mode: info.mode };
+        const entry = { name: info.name, category: info.category, frames: info.frames, cycle: info.cycle, morph: info.morph >>> 0, mode: info.mode };
         const id = await _aiAdd('wavetable', entry, [bufs[0]], 44100);
         return { ...info, stored: { kind: 'wavetable', id } };
       }
@@ -383,7 +393,7 @@ function _aiStat(r) {
     case 'error':
       return `not imported: ${r.error}`;
     case 'wavetable':
-      return `wavetable · ${r.frames} frame${r.frames === 1 ? '' : 's'}${r.interp === false ? ' (no blending)' : ''} · ${r.mode}`;
+      return `wavetable · ${r.frames} frame${r.frames === 1 ? '' : 's'}${r.morph > 0 ? ' + morph frames' : ''} · ${r.mode}`;
     case 'sample':
       return `sample · root MIDI ${r.root} · ${secs(r.seconds)}`;
     case 'noise':
