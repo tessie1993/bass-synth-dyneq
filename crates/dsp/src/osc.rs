@@ -808,6 +808,8 @@ struct WarpPath {
     modes: (WarpMode, WarpMode),
     os: bool,
     primed: bool,
+    /// Each unison voice's warp amounts as this path last played them: a path fading out keeps them.
+    held: [[f32; 2]; MAX_UNISON],
     filt: [[[f32; 2]; 2]; MAX_UNISON],
     dec: [Decimator4; 2],
 }
@@ -818,6 +820,7 @@ impl WarpPath {
             modes,
             os: modes.0.needs_oversampling() || modes.1.needs_oversampling(),
             primed: false,
+            held: [[0.0; 2]; MAX_UNISON],
             filt: [[[0.0; 2]; 2]; MAX_UNISON],
             dec: [Decimator4::NEW; 2],
         }
@@ -835,9 +838,15 @@ struct WarpRun<'a, 'b> {
 
 impl WarpPath {
     /// Sum of `taps` through this path's warps, at four times the rate with the steps corrected and
-    /// decimated back when the modes need it, in time with the plain rate.
+    /// decimated back when the modes need it, in time with the plain rate. A path `fading` out
+    /// plays on with the warp amounts it had.
     #[inline(always)]
-    fn render(&mut self, taps: &[VoiceTap], r: &WarpRun) -> (f32, f32) {
+    fn render(&mut self, taps: &[VoiceTap], r: &WarpRun, fading: bool) -> (f32, f32) {
+        if !fading {
+            for (h, t) in self.held.iter_mut().zip(taps) {
+                *h = [t.w1, t.w2];
+            }
+        }
         if self.os && !self.primed {
             self.primed = true;
             for k in (1..=WARP_PRIME).rev() {
@@ -855,17 +864,17 @@ impl WarpPath {
         let run_rate = r.sample_rate * subs as f32;
         let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
         let mut acc = [[0.0_f32; 2]; WARP_OS];
-        for (t, f) in taps.iter().zip(self.filt.iter_mut()) {
+        for ((t, f), &[w1, w2]) in taps.iter().zip(self.filt.iter_mut()).zip(&self.held) {
             let ws = WarpSet {
                 m1,
-                a1: t.w1,
+                a1: w1,
                 m2,
-                a2: t.w2,
+                a2: w2,
                 mod_val: r.mod_val,
                 var: r.var,
                 odd_even,
             };
-            let rate = warp_read_rate(m1, t.w1) * warp_read_rate(m2, t.w2);
+            let rate = warp_read_rate(m1, w1) * warp_read_rate(m2, w2);
             let cur = r.bank.cursor_smooth(t.wt, t.inc * rate / subs as f32, r.smooth);
             let dt = t.inc / subs as f32;
             let blep = self.os && dt > 0.0 && dt < 0.25;
@@ -892,8 +901,8 @@ impl WarpPath {
                         s += ws.blamp(r.bank, &cur, ph, e, dt);
                     }
                 }
-                s = apply_amp_warp(s, m1, t.w1, r.mod_val, &mut f[0], t.freq, run_rate);
-                s = apply_amp_warp(s, m2, t.w2, r.mod_val, &mut f[1], t.freq, run_rate);
+                s = apply_amp_warp(s, m1, w1, r.mod_val, &mut f[0], t.freq, run_rate);
+                s = apply_amp_warp(s, m2, w2, r.mod_val, &mut f[1], t.freq, run_rate);
                 out[0] += s * t.gain_l;
                 out[1] += s * t.gain_r;
             }
@@ -1443,9 +1452,9 @@ impl OscState {
             var: params.sync_var,
             sample_rate,
         };
-        let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r);
+        let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r, false);
         if self.xfade > 0.0 {
-            let (old_l, old_r) = self.paths[self.path ^ 1].render(taps, &r);
+            let (old_l, old_r) = self.paths[self.path ^ 1].render(taps, &r, true);
             let x = self.xfade.min(1.0);
             sum_l += (old_l - sum_l) * x;
             sum_r += (old_r - sum_r) * x;
