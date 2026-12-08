@@ -1086,6 +1086,7 @@ impl BassSynthEngine {
             }
         }
         old_envs.apply(&mut self.env_params, self.mono_mode);
+        self.fx_params.upgrade_mix_law(self.fx_params.legacy_mix_modules_on());
         if !self.mod_locked {
             for (slot, md) in self.mod_slots.iter_mut().zip(mods) {
                 *slot = ModSlot::to(md.src, md.dest, md.amt, md.bipolar);

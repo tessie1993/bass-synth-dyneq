@@ -13,10 +13,12 @@ use std::f32::consts::{PI, TAU};
 pub mod curve;
 pub mod delay_line;
 pub mod dynamics;
+pub mod mix;
 pub mod oversample;
 pub mod reverb;
 
 use delay_line::DelayLine;
+use mix::dry_wet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -124,6 +126,8 @@ pub const X2_OTT_MODE: usize = 170;
 pub const X2_OTT_THR: usize = 171;
 pub const X2_OTT_DOWN: usize = 172;
 pub const X2_OTT_UP: usize = 173;
+/// 1 once the mixes follow the shared dry/wet law (`mix`); stored patches without it hold old-law mixes.
+pub const X2_MIX_LAW: usize = 174;
 /// Span the matrix moves the compressor threshold by at full depth: its range before it reached -120 dB.
 pub const COMP_THR_MOD_SPAN: f32 = 60.0;
 const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
@@ -225,6 +229,7 @@ const fn fx2_table() -> [(f32, f32, f32); FX2_LEN] {
     t[X2_OTT_THR] = (-60.0, 0.0, -24.0);
     t[X2_OTT_DOWN] = (1.0, 20.0, 4.0);
     t[X2_OTT_UP] = (1.0, 10.0, 2.0);
+    t[X2_MIX_LAW] = (0.0, 1.0, 1.0);
     let mut k = 0;
     while k < 3 {
         t[X2_MOD_SYNC + 2 * k + 1] = (0.0, 6.0, 3.0);
@@ -1465,10 +1470,7 @@ impl FxRack {
         if fmode == 2 {
             (wet_l, wet_r) = self.dist_filter(wet_l, wet_r, p);
         }
-        (
-            dry_l * (1.0 - p.dist_mix) + wet_l * p.dist_mix,
-            dry_r * (1.0 - p.dist_mix) + wet_r * p.dist_mix,
-        )
+        (dry_wet(dry_l, wet_l, p.dist_mix), dry_wet(dry_r, wet_r, p.dist_mix))
     }
 
     fn fx_hyper(&mut self, mut l: f32, mut r: f32, p: &FxParams) -> (f32, f32) {
@@ -1504,8 +1506,8 @@ impl FxRack {
                 h_l *= norm;
                 h_r *= norm;
             }
-            l = l * (1.0 - p.hyper_mix * 0.5) + h_l * (p.hyper_mix * 0.65);
-            r = r * (1.0 - p.hyper_mix * 0.5) + h_r * (p.hyper_mix * 0.65);
+            l = dry_wet(l, h_l, p.hyper_mix);
+            r = dry_wet(r, h_r, p.hyper_mix);
         }
 
         if p.dim_mix > 1e-4 {
@@ -1738,9 +1740,7 @@ impl FxRack {
         self.del_dl[1].set(in_r.clamp(-4.0, 4.0));
         self.del_dl[0].advance();
         self.del_dl[1].advance();
-        // Dry stays at unity up to 50% so the echoes sit on top of the bass, then fades out to 100% wet
-        let dry = (2.0 - 2.0 * p.delay_mix).min(1.0);
-        (l * dry + wet_l * p.delay_mix, r * dry + wet_r * p.delay_mix)
+        (dry_wet(l, wet_l, p.delay_mix), dry_wet(r, wet_r, p.delay_mix))
     }
 
     fn fx_chorus(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1772,7 +1772,7 @@ impl FxRack {
         self.cho_dl[1].set((r + wr * fb).clamp(-4.0, 4.0));
         self.cho_dl[0].advance();
         self.cho_dl[1].advance();
-        (l + (wl - l) * mix * 0.5, r + (wr - r) * mix * 0.5)
+        (dry_wet(l, wl, mix), dry_wet(r, wr, mix))
     }
 
     fn fx_flanger(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1792,7 +1792,7 @@ impl FxRack {
         self.fla_dl[1].set((r + wr * fb).clamp(-4.0, 4.0));
         self.fla_dl[0].advance();
         self.fla_dl[1].advance();
-        (l + wl * mix, r + wr * mix)
+        (dry_wet(l, wl, mix), dry_wet(r, wr, mix))
     }
 
     fn fx_phaser(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1818,7 +1818,7 @@ impl FxRack {
                 x = y;
             }
             self.pha_fb[ch] = x.clamp(-4.0, 4.0);
-            out[ch] += (x - out[ch]) * mix * 0.5;
+            out[ch] = dry_wet(out[ch], x, mix);
         }
         (out[0], out[1])
     }
@@ -1893,11 +1893,9 @@ impl FxRack {
         }
         let w1 = 0.5 + width * 0.5;
         let w2 = 0.5 - width * 0.5;
-        // Dry dips to 75% by the middle of the knob, then fades out so 100% is wet only (send use)
-        let dry = if mix <= 0.5 { 1.0 - mix * 0.5 } else { 1.5 * (1.0 - mix) };
         (
-            l * dry + (wet[0] * w1 + wet[1] * w2) * mix * 2.0,
-            r * dry + (wet[1] * w1 + wet[0] * w2) * mix * 2.0,
+            dry_wet(l, (wet[0] * w1 + wet[1] * w2) * 2.0, mix),
+            dry_wet(r, (wet[1] * w1 + wet[0] * w2) * 2.0, mix),
         )
     }
 
@@ -1929,7 +1927,7 @@ impl FxRack {
             let ceil = self.comp_lin[1].get(thr, dynamics::from_db);
             let (dry, wet) = self.comp_lim.process(l, r, drive, ceil, rel, sr);
             self.comp_gr_db = -20.0 * self.comp_lim.gain().max(1e-6).log10();
-            return (wet[0] * mix + dry[0] * (1.0 - mix), wet[1] * mix + dry[1] * (1.0 - mix));
+            return (dry_wet(dry[0], wet[0], mix), dry_wet(dry[1], wet[1], mix));
         }
         if mode == 1 {
             let c = dynamics::CompIn {
@@ -1958,7 +1956,7 @@ impl FxRack {
         };
         let g = 10.0_f32.powf((makeup + auto - self.comp_gr_db) / 20.0);
         let mix = p.x2[X2_COMP_MIX];
-        (l + (l * g - l) * mix, r + (r * g - r) * mix)
+        (dry_wet(l, l * g, mix), dry_wet(r, r * g, mix))
     }
 
     fn fx_eq(&mut self, l: f32, r: f32, p: &FxParams) -> (f32, f32) {
@@ -1995,7 +1993,7 @@ impl FxRack {
             let (i, q) = self.hilbert[ch].tick(out[ch] + self.shift_fb[ch] * fb);
             let shifted = i * cs + q * sn;
             self.shift_fb[ch] = shifted.clamp(-4.0, 4.0);
-            out[ch] += (shifted - out[ch]) * mix;
+            out[ch] = dry_wet(out[ch], shifted, mix);
         }
         (out[0], out[1])
     }
@@ -2048,7 +2046,7 @@ impl FxRack {
         side *= x[6];
         let wl = (mid + side) * (1.0 - x[7]).min(1.0);
         let wr = (mid - side) * (1.0 + x[7]).min(1.0);
-        (l + (wl - l) * x[8], r + (wr - r) * x[8])
+        (dry_wet(l, wl, x[8]), dry_wet(r, wr, x[8]))
     }
 }
 
@@ -2676,10 +2674,9 @@ mod tests {
             }
             let w1 = 0.5 + width * 0.5;
             let w2 = 0.5 - width * 0.5;
-            let dry = if mix <= 0.5 { 1.0 - mix * 0.5 } else { 1.5 * (1.0 - mix) };
             out.push((
-                l * dry + (wet[0] * w1 + wet[1] * w2) * mix * 2.0,
-                r * dry + (wet[1] * w1 + wet[0] * w2) * mix * 2.0,
+                l + ((wet[0] * w1 + wet[1] * w2) * 2.0 - l) * mix,
+                r + ((wet[1] * w1 + wet[0] * w2) * 2.0 - r) * mix,
             ));
         }
         out
