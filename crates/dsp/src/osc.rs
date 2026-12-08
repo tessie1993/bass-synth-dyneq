@@ -2010,6 +2010,11 @@ impl OscState {
             x.win_skew
         };
         let rate = speed * (uv.detune * uv.stack * pitch) as f64 * dir;
+        if rate < 0.0 {
+            // a backward grain plays the span a forward one would from its far end, so one spawned
+            // at the region start does not leave the region on its first sample
+            pos = (pos - rate * len as f64).min(end);
+        }
         if age > 0.0 {
             pos += rate * age as f64;
         }
