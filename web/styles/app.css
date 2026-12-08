@@ -2559,6 +2559,7 @@ ul.sq-hint { padding-left: 14px; }
 .sq-arp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow-y: auto; background: var(--sq-face); }
 .sq-arp-stage { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; border-bottom: 1px solid var(--sq-line); background: var(--sq-bar); }
 .sq-arp-grid { position: relative; flex: 1 1 auto; min-height: 0; }
+.sq-arp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; color: #8f6bd8; outline: 0 solid #d7b8ff; background-color: #14181d; border-style: none; border-color: #232b33 #3a4652 #232b33 #5b4a80; }
 .sq-arp-panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); }
 .sq-arp-panes > .sq-pane { border-right: 1px solid var(--sq-line); border-bottom: 1px solid var(--sq-line); }
 .sq-arp-main > .sq-hint { padding: 8px 10px; }

@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod arp;
+pub mod arp_graph;
 pub mod audition;
 pub mod clip;
 pub mod keyboard;
@@ -902,6 +903,7 @@ pub struct BassSynthEngine {
     /// VELO and NOTE response curves, and the gestures of the curve editors.
     pub key_curves: key_curves::KeyCurves,
     curve_edit: curve_edit::CurveEdit,
+    arp_graph: arp_graph::ArpGraph,
     auditions: audition::Auditions,
     pub clip_params: ClipParams,
     pub clip: Clip,
@@ -1080,6 +1082,7 @@ impl BassSynthEngine {
             kb: keyboard::Keyboard::default(),
             key_curves: key_curves::KeyCurves::default(),
             curve_edit: curve_edit::CurveEdit::default(),
+            arp_graph: arp_graph::ArpGraph::default(),
             auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
             clip: {

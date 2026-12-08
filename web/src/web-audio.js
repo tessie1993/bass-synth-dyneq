@@ -646,6 +646,39 @@ export class WebAudioHost {
     }, null);
   }
 
+  // A pointer event CURVE_GESTURE.* on the arp pattern graph at pixel (x, y) of a w x h canvas; undo as
+  // curveGesture.
+  arpGraphGesture(kind, x, y, w, h, flags) {
+    const g = _aeCall('engine_arp_graph_gesture', [kind, x, y, w, h, flags], { need: true });
+    const mark = _aeCall('hist_mark', ['E']);
+    const push = _aeCall('hist_push_mark');
+    if (kind === CURVE_GESTURE.down) this._call([mark, g]);
+    else if (kind === CURVE_GESTURE.move) this._call([g, push]);
+    else if (kind === CURVE_GESTURE.up) this._call([g]);
+    else this._call([mark, g, push]);
+  }
+
+  arpGraphOn() {
+    return !!this._num('engine_arp_graph_on', [], 0);
+  }
+
+  // What the arp pattern graph draws on a w x h canvas: { lines, notes, dragged }, or null while the arp SHAPE
+  // is not Pattern.
+  arpGraphView(w, h) {
+    return this._read(`arpGraph:${w}:${h}`, [_aeCall('engine_arp_graph_view', [w, h], { out: 'ext' })], (r) => {
+      const b = r[0].data;
+      if (!b.length) return null;
+      const [head] = _aeRecords('ARP_GRAPH', b, 0, 1);
+      const at1 = _aeStride('ARP_GRAPH');
+      const at2 = at1 + head.lines * _aeStride('ARP_GRAPH_LINE');
+      return {
+        lines: _aeRecords('ARP_GRAPH_LINE', b, at1, head.lines),
+        notes: _aeRecords('ARP_GRAPH_NOTE', b, at2, head.notes),
+        dragged: head.dragged,
+      };
+    }, null);
+  }
+
   // Matrix row `slot`'s source (aux false) or aux curve as a curve editor target.
   curveTargetOfRow(slot, aux) {
     return this._ex.engine_curve_target_of_row(slot >>> 0, aux ? 1 : 0);

@@ -62,8 +62,13 @@ const LFO_OPS: [(&str, Op); 23] = [
 /// KNOB_ROUTE `flags` holds the ROUTE_FLAG bits. Patch inspection: one PATCH_HEAD, `locks` lock ids.
 /// Curve editor view (`curve_edit::CurveEdit::view`): one CURVE_VIEW, `line` CURVE_XYs, `points` CURVE_XYs,
 /// `handles` CURVE_HANDLEs.
-const LAYOUTS: [(&str, &[&str]); 17] = [
+/// Arp pattern graph (`arp_graph::ArpGraph::view`): one ARP_GRAPH, `lines` ARP_GRAPH_LINEs, `notes`
+/// ARP_GRAPH_NOTEs.
+const LAYOUTS: [(&str, &[&str]); 20] = [
     ("CURVE_VIEW", &["line", "points", "handles", "dragged", "handle"]),
+    ("ARP_GRAPH", &["ticks", "lo", "hi", "lines", "notes", "dragged"]),
+    ("ARP_GRAPH_LINE", &["x0", "y0", "x1", "y1", "kind"]),
+    ("ARP_GRAPH_NOTE", &["x", "y", "w", "h", "accent", "row"]),
     ("CURVE_XY", &["x", "y"]),
     ("CURVE_HANDLE", &["x", "y", "on"]),
     (
@@ -305,6 +310,10 @@ mod tests {
         assert_eq!(len("PARAM_ROW"), crate::tables::PARAM_ROW);
         assert_eq!(len("CURVE_VIEW"), bass_synth_dsp::curve_edit::VIEW_HEAD);
         assert_eq!(len("CURVE_HANDLE"), 3);
+        use bass_synth_dsp::arp_graph as ag;
+        assert_eq!(len("ARP_GRAPH"), ag::VIEW_HEAD);
+        assert_eq!(len("ARP_GRAPH_LINE"), ag::LINE_STRIDE);
+        assert_eq!(len("ARP_GRAPH_NOTE"), ag::NOTE_STRIDE);
         let (nums, text) = layouts_table();
         assert!(nums.is_empty());
         assert_eq!(text.split('\n').count(), LAYOUTS.len());

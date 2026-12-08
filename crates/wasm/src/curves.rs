@@ -62,6 +62,35 @@ pub unsafe extern "C" fn engine_velo_legato(ptr: *const WasmHost) -> u32 {
     (*ptr).engine.velo_legato() as u32
 }
 
+/// A pointer event on the arp pattern graph (kinds and flags as `engine_curve_gesture`; Alt with a double click
+/// toggles the accent): -1 nothing taken (or the SHAPE is not Pattern), 0 unchanged, 1 the pattern changed.
+#[no_mangle]
+pub unsafe extern "C" fn engine_arp_graph_gesture(
+    ptr: *mut WasmHost,
+    kind: u32,
+    px: f32,
+    py: f32,
+    w: f32,
+    h: f32,
+    flags: u32,
+) -> i32 {
+    (*ptr).engine.arp_graph_gesture(kind, px, py, w, h, flags)
+}
+
+/// 1 while the arp pattern graph shows (the arp SHAPE is Pattern).
+#[no_mangle]
+pub unsafe extern "C" fn engine_arp_graph_on(ptr: *const WasmHost) -> u32 {
+    (*ptr).engine.arp_graph_on() as u32
+}
+
+/// What the arp pattern graph draws on a `w` x `h` canvas into the ext buffer (`ArpGraph::view`); 0 while the
+/// SHAPE is not Pattern.
+#[no_mangle]
+pub unsafe extern "C" fn engine_arp_graph_view(ptr: *mut WasmHost, w: f32, h: f32) -> usize {
+    let host = &mut *ptr;
+    host.engine.arp_graph_view(w, h, &mut host.ext_pcm)
+}
+
 /// Matrix row `slot`'s source (`aux` 0) or aux (1) curve as an editor target.
 #[no_mangle]
 pub extern "C" fn engine_curve_target_of_row(slot: u32, aux: u32) -> u32 {
@@ -94,6 +123,21 @@ mod tests {
             assert_eq!(engine_curve_fields(e, t), 12);
             assert!(engine_curve_field_text(e, t, 1) > 0);
             assert_eq!(engine_curve_field_set(e, 0, 1, 0.5), 0);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn the_arp_pattern_graph_shows_and_edits_only_under_the_pattern_shape() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            crate::engine_set_param(e, 1900, 0.0);
+            assert_eq!(engine_arp_graph_view(e, 320.0, 160.0), 0);
+            crate::engine_set_param(e, 1900, bass_synth_dsp::arp::SHAPE_PATTERN as f32);
+            assert!(engine_arp_graph_view(e, 320.0, 160.0) > 0);
+            assert_eq!(engine_arp_graph_on(e), 1);
+            assert_eq!(engine_arp_graph_gesture(e, 3, 1.0, 141.0, 320.0, 160.0, 0), 1);
+            assert_eq!(crate::engine_get_param(e, 5100), 0.0);
             engine_destroy(e);
         }
     }
