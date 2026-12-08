@@ -1,7 +1,7 @@
 // Shared core for the ARP and CLIP modules: bank access, the saved bank store, parameter-bound controls and the page frame.
 // The ARP module lives in ui-arp.js and the CLIP module in ui-clip.js; both mount into this context.
 
-import { PARAM_META } from './params.js';
+import { PARAM_META, paramEditText, paramParseText } from './params.js';
 import { SEQ_ID } from './seq-data.js';
 import { storeReadBytes, storeWriteBytes } from './file-store.js';
 
@@ -9,7 +9,6 @@ const SEQ_STORE_FILE = 'seq-banks.bin';
 export const SEQ_ARP = 0;
 export const SEQ_CLIP = 1;
 
-export const seqClone = (x) => JSON.parse(JSON.stringify(x));
 export const seqEl = (tag, cls, text) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -25,17 +24,6 @@ export const seqBtn = (cls, text, title) => {
   }
   return b;
 };
-export const seqSortNotes = (notes) => notes.slice().sort((a, b) => a.s - b.s || a.p - b.p);
-export const seqSameNotes = (a, b) => {
-  if (a.length !== b.length) return false;
-  const x = seqSortNotes(a);
-  const y = seqSortNotes(b);
-  for (let i = 0; i < x.length; i++) {
-    if (x[i].s !== y[i].s || x[i].l !== y[i].l || x[i].p !== y[i].p || x[i].v !== y[i].v) return false;
-  }
-  return true;
-};
-
 export function createSeqContext(parent, engine, kit) {
   const syncers = new Map();
   const reg = (id, fn) => {
@@ -52,15 +40,7 @@ export function createSeqContext(parent, engine, kit) {
   const sqSet = (k, f, v) => sq('seq_set_state', k, f, v);
   const active = (k) => sqState(k, 1);
   const slotName = (k, i) => sqText('seq_slot_text', k, i, 0);
-  const slotVal = (k, i, id) => sq('seq_slot_value', k, i, id);
   const slotOp = (k, op, name) => sq('seq_slot_op', k, op, name == null ? 0 : engine.seqTextIn(name));
-  const readNotes = (n) => {
-    const v = engine.seqNumsOut(n * 5);
-    const out = [];
-    for (let i = 0; i < n; i++) out.push({ s: v[i * 5], l: v[i * 5 + 1], p: v[i * 5 + 2], v: v[i * 5 + 3], m: v[i * 5 + 4] >= 0.5 });
-    return out;
-  };
-  const slotNotes = (i) => readNotes(sq('seq_slot_notes', i));
   let saveTimer = 0;
   let storeReady = false;
   const save = () => {
@@ -124,24 +104,25 @@ export function createSeqContext(parent, engine, kit) {
     });
     return b;
   };
-  const pStep = (id, fmt, aria) => {
+  const ptext = (id, v) => sqText('seq_param_text', id, v);
+  const pStep = (id, aria) => {
     const meta = PARAM_META[id];
     const w = seqEl('div', 's2-stepper sq-step');
     const dec = seqBtn('s2-step-btn', '-', `${aria} down`);
     const val = seqBtn('s2-step-val sq-step-val', '', aria);
     const inc = seqBtn('s2-step-btn', '+', `${aria} up`);
-    const bump = (d) => engine.setParam(id, Math.max(meta.min, Math.min(meta.max, Math.round(gp(id)) + d)), true);
+    const bump = (d) => engine.setParam(id, sq('seq_param_step', id, gp(id), d), true);
     dec.addEventListener('click', () => bump(-1));
     inc.addEventListener('click', () => bump(1));
     val.addEventListener('click', () => {
-      const txt = window.prompt(meta.name, String(Math.round(gp(id))));
-      const v = txt == null ? NaN : Number(txt);
-      if (Number.isFinite(v)) engine.setParam(id, Math.max(meta.min, Math.min(meta.max, Math.round(v))), true);
+      const txt = window.prompt(meta.name, paramEditText(id, gp(id)));
+      const v = txt == null ? null : paramParseText(id, txt);
+      if (v != null) engine.setParam(id, v, true);
     });
     w.appendChild(dec);
     w.appendChild(val);
     w.appendChild(inc);
-    reg(id, () => (val.textContent = fmt ? fmt(Math.round(gp(id))) : String(Math.round(gp(id)))));
+    reg(id, () => (val.textContent = ptext(id, gp(id))));
     return w;
   };
   const field = (label, control, cls) => {
@@ -249,10 +230,10 @@ export function createSeqContext(parent, engine, kit) {
       (k === SEQ_ARP ? ctx.pushArp : ctx.pushClip)(0, true);
       if (src !== 2) say(`${what} bank "${title()}" loaded`);
     } else if (v === 'a:save') {
-      const n = window.prompt(`${what} bank name`, sqState(k, 0) && !bankNames(k, 0).includes(title()) ? title() : 'My ' + what + ' Bank');
+      const n = window.prompt(`${what} bank name`, sqText('seq_bank_save_name', k));
       if (n && n.trim() && sq('seq_bank_save', k, engine.seqTextIn(n.trim()))) say(`${what} bank "${n.trim()}" saved`);
     } else if (v === 'a:delete') {
-      if (!bankNames(k, 1).includes(title())) say('Load one of your own banks first');
+      if (!sq('seq_bank_is_user', k)) say('Load one of your own banks first');
       else if (window.confirm(`Delete the ${what.toLowerCase()} bank \"${title()}\"?`)) say(sq('seq_bank_delete', k) ? 'User bank deleted' : 'Load one of your own banks first');
     }
     save();
@@ -323,14 +304,12 @@ export function createSeqContext(parent, engine, kit) {
     gp,
     sq,
     sqText,
+    ptext,
     sqState,
     sqSet,
     active,
     slotName,
-    slotVal,
     slotOp,
-    readNotes,
-    slotNotes,
     save,
     say,
     pSel,

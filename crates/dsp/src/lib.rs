@@ -40,11 +40,13 @@ pub mod capture;
 pub mod history;
 pub mod preview;
 pub mod resample;
+pub mod roll;
 pub mod seqapply;
 pub mod seqbank;
 pub mod sidechain;
 pub mod spectral;
 pub mod telemetry;
+pub mod tool_table;
 pub mod ui_law;
 pub mod wavetable;
 #[rustfmt::skip]

@@ -1,0 +1,225 @@
+//! Readouts and small rules of the ARP / CLIP page, on the main-thread `SeqHost`. Text comes back in `bytes`.
+
+use crate::clips::SeqHost;
+use bass_synth_dsp::clip::{MODE_RANDOM, MODE_RAND_END};
+use bass_synth_dsp::factory_arps::{RATE_NAMES, SHAPE_NAMES};
+use bass_synth_dsp::param_ids::{param, seq};
+use bass_synth_dsp::seqbank::{self, ARP_IDS, KIND_ARP, SLOTS};
+
+fn on(v: f32) -> bool {
+    v >= 0.5
+}
+
+fn pick<'a>(names: &[&'a str], v: f32) -> &'a str {
+    let i = v.round().max(0.0) as usize;
+    names[i.min(names.len() - 1)]
+}
+
+/// "bars. beats. 16ths" of a position in 16ths.
+fn position(v: i32) -> String {
+    format!("{}. {}. {}", v / 16, v % 16 / 4, v % 4)
+}
+
+fn hz_text(hz: f32) -> String {
+    let hz = hz as f64;
+    if hz < 10.0 {
+        format!("{hz:.2} Hz")
+    } else {
+        format!("{hz:.1} Hz")
+    }
+}
+
+/// Arp rate as shown on the page: the Hz value, or the division with "T" (triplet) and "." (dotted).
+fn rate_text(hz_mode: f32, idx: f32, hz: f32, trip: f32, dot: f32) -> String {
+    if on(hz_mode) {
+        return hz_text(hz);
+    }
+    let mut s = pick(&RATE_NAMES, idx).to_string();
+    if on(trip) {
+        s.push('T');
+    }
+    if on(dot) {
+        s.push('.');
+    }
+    s
+}
+
+/// Readout of arp / clip parameter `id` at `v`.
+fn param_text(id: u32, v: f32) -> String {
+    let n = v.round() as i32;
+    match id {
+        seq::CLIP_LOOP_END if n == 0 => "END".to_string(),
+        seq::CLIP_LENGTH | seq::CLIP_LOOP_START | seq::CLIP_LOOP_END | seq::CLIP_OFFSET => position(n),
+        seq::ARP_SHIFT | seq::CLIP_TRANS | seq::KB_TRANSPOSE if n > 0 => format!("+{n}"),
+        seq::BEND_DOWN => format!("-{n}"),
+        seq::SWING if v < 0.005 => "OFF".to_string(),
+        seq::SWING => format!("{}%", (v * 100.0).round() as i32),
+        param::BPM => tenths(v).to_string(),
+        seq::ARP_RATE | seq::ARP_RT_RATE => pick(&RATE_NAMES, v).to_string(),
+        seq::ARP_RATE_HZ => hz_text(v),
+        seq::ARP_REPEATS if n == 0 => "inf".to_string(),
+        seq::ARP_GATE | seq::ARP_CHANCE | seq::ARP_VEL_DECAY => ((v * 100.0).round() as i32).to_string(),
+        seq::ARP_VEL_TARGET => ((v * 127.0).round() as i32).to_string(),
+        _ => n.to_string(),
+    }
+}
+
+fn tenths(v: f32) -> f64 {
+    (v as f64 * 10.0).round() / 10.0
+}
+
+/// Value of parameter `id` one press of its - / + buttons (`dir` -1 / 1) away from `v`.
+fn param_step(id: u32, v: f32, dir: i32) -> f32 {
+    match id {
+        seq::SWING => ((v * 100.0).round() + 5.0 * dir as f32) / 100.0,
+        _ => v.round() + dir as f32,
+    }
+}
+
+/// TRIP (`which` 0) or DOT (1) pressed: the two exclude each other. Returns trip | dot << 1.
+fn feel_toggle(trip: bool, dot: bool, which: u32) -> u32 {
+    match which {
+        0 => !trip as u32,
+        _ => (!dot as u32) << 1,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn seq_param_text(h: *mut SeqHost, id: u32, v: f32) -> u32 {
+    let h = &mut *h;
+    h.put_text(&param_text(id, v))
+}
+
+#[no_mangle]
+pub extern "C" fn seq_param_step(_h: *mut SeqHost, id: u32, v: f32, dir: i32) -> f32 {
+    param_step(id, v, dir)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn seq_rate_text(h: *mut SeqHost, hz_mode: f32, idx: f32, hz: f32, trip: f32, dot: f32) -> u32 {
+    let h = &mut *h;
+    h.put_text(&rate_text(hz_mode, idx, hz, trip, dot))
+}
+
+/// Label of arp slot `slot`: `field` 0 its name (the shape when unnamed), 1 its rate.
+#[no_mangle]
+pub unsafe extern "C" fn seq_arp_slot_label(h: *mut SeqHost, slot: u32, field: u32) -> u32 {
+    let h = &mut *h;
+    let s = &h.banks.arp.slots[(slot as usize).min(SLOTS - 1)];
+    let p = |id: u32| ARP_IDS.iter().position(|&x| x == id).map_or(0.0, |a| s.vals[a]);
+    let text = match field {
+        0 if s.name.is_empty() => pick(&SHAPE_NAMES, p(seq::ARP_SHAPE)).to_string(),
+        0 => s.name.clone(),
+        _ => rate_text(
+            p(seq::ARP_RATE_HZ_MODE),
+            p(seq::ARP_RATE),
+            p(seq::ARP_RATE_HZ),
+            p(seq::ARP_TRIP),
+            p(seq::ARP_DOT),
+        ),
+    };
+    h.put_text(&text)
+}
+
+#[no_mangle]
+pub extern "C" fn seq_feel_toggle(_h: *mut SeqHost, trip: f32, dot: f32, which: u32) -> u32 {
+    feel_toggle(on(trip), on(dot), which)
+}
+
+/// 1 when clip play mode `mode` uses the TIME (slice) setting.
+#[no_mangle]
+pub extern "C" fn seq_clip_time_used(_h: *mut SeqHost, mode: f32) -> u32 {
+    (MODE_RANDOM..=MODE_RAND_END).contains(&(mode.round() as u8)) as u32
+}
+
+/// Message for a failed `seq_clip_import_midi` (its negative result `code`).
+#[no_mangle]
+pub unsafe extern "C" fn seq_import_error(h: *mut SeqHost, code: i32) -> u32 {
+    let h = &mut *h;
+    h.put_text(match code {
+        -2 => "Time-code MIDI files are not supported",
+        -3 => "The file has no notes",
+        _ => "Not a MIDI file",
+    })
+}
+
+fn bank_kind(k: u32) -> usize {
+    (k != KIND_ARP as u32) as usize
+}
+
+fn bank_title(h: &SeqHost, kind: usize) -> (&str, bool) {
+    let b = &h.banks;
+    if kind == KIND_ARP {
+        (b.arp.name.as_str(), b.arp.modified)
+    } else {
+        (b.clip.name.as_str(), b.clip.modified)
+    }
+}
+
+/// Name offered when saving bank `k`: its own once edited, unless that is a factory bank's.
+#[no_mangle]
+pub unsafe extern "C" fn seq_bank_save_name(h: *mut SeqHost, k: u32) -> u32 {
+    let h = &mut *h;
+    let kind = bank_kind(k);
+    let (title, modified) = bank_title(h, kind);
+    let name = if modified && !seqbank::factory_bank_names(kind).contains(&title) {
+        title.to_string()
+    } else {
+        format!("My {} Bank", if kind == KIND_ARP { "Arp" } else { "Clip" })
+    };
+    h.put_text(&name)
+}
+
+/// 1 when the loaded bank `k` is one of the user's own.
+#[no_mangle]
+pub unsafe extern "C" fn seq_bank_is_user(h: *mut SeqHost, k: u32) -> u32 {
+    let h = &*h;
+    let kind = bank_kind(k);
+    h.banks.user_bank_names(kind).contains(&bank_title(h, kind).0) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readouts() {
+        assert_eq!(param_text(seq::CLIP_LENGTH, 22.0), "1. 1. 2");
+        assert_eq!(param_text(seq::CLIP_LOOP_END, 0.0), "END");
+        assert_eq!(param_text(seq::CLIP_LOOP_END, 64.0), "4. 0. 0");
+        assert_eq!(param_text(seq::ARP_SHIFT, 7.0), "+7");
+        assert_eq!(param_text(seq::CLIP_TRANS, -12.0), "-12");
+        assert_eq!(param_text(seq::ARP_RANGE, 3.0), "3");
+        assert_eq!(param_text(seq::ARP_REPEATS, 0.0), "inf");
+        assert_eq!(param_text(seq::ARP_GATE, 0.6), "60");
+        assert_eq!(param_text(seq::ARP_VEL_TARGET, 1.0), "127");
+        assert_eq!(param_text(seq::ARP_RATE, 3.0), "1/8");
+        assert_eq!(param_text(seq::ARP_RATE_HZ, 2.5), "2.50 Hz");
+        assert_eq!(param_text(seq::ARP_RATE_HZ, 12.0), "12.0 Hz");
+        assert_eq!(param_text(seq::SWING, 0.0), "OFF");
+        assert_eq!(param_text(seq::SWING, 0.25), "25%");
+        assert_eq!(param_text(seq::KB_TRANSPOSE, 12.0), "+12");
+        assert_eq!(param_text(seq::BEND_DOWN, 2.0), "-2");
+        assert_eq!(param_text(param::BPM, 128.0), "128");
+        assert_eq!(param_text(param::BPM, 97.5), "97.5");
+        assert_eq!(param_step(seq::SWING, 0.25, 1), 0.3);
+        assert_eq!(param_step(seq::SWING, 0.0, -1), -0.05);
+        assert_eq!(param_step(seq::ARP_RANGE, 3.0, -1), 2.0);
+    }
+
+    #[test]
+    fn rates_and_feel() {
+        assert_eq!(rate_text(0.0, 4.0, 5.0, 1.0, 0.0), "1/16T");
+        assert_eq!(rate_text(0.0, 2.0, 5.0, 0.0, 1.0), "1/4.");
+        assert_eq!(rate_text(1.0, 2.0, 5.0, 1.0, 0.0), "5.00 Hz");
+        assert_eq!(feel_toggle(false, true, 0), 1);
+        assert_eq!(feel_toggle(true, false, 0), 0);
+        assert_eq!(feel_toggle(true, false, 1), 2);
+        assert_eq!(feel_toggle(false, true, 1), 0);
+        let h = core::ptr::null_mut();
+        assert_eq!(seq_clip_time_used(h, 2.0), 0);
+        assert_eq!(seq_clip_time_used(h, 3.0), 1);
+        assert_eq!(seq_clip_time_used(h, 6.0), 1);
+        assert_eq!(seq_clip_time_used(h, 7.0), 0);
+    }
+}

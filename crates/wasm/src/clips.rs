@@ -2,6 +2,8 @@
 //! `SeqHost` is a main-thread object: bank state, MIDI parsing and pure helpers. Its `nums` (f64) and
 //! `bytes` buffers carry lists and files; `res` holds extra results of the last call.
 
+use crate::keys::KeysHost;
+use crate::roll::RollHost;
 use crate::WasmHost;
 use bass_synth_dsp::clip::{CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
 use bass_synth_dsp::factory_clips::{self, CLIP_BANKS};
@@ -15,13 +17,15 @@ const SLOT_TICKS: u32 = 8;
 const EXPORT_PPQ: u16 = 96;
 
 pub struct SeqHost {
-    banks: SeqBanks,
+    pub(crate) banks: SeqBanks,
     tap: TapTempo,
     lib: Vec<usize>,
     bytes: Vec<u8>,
-    nums: Vec<f64>,
-    res: [f64; 4],
+    pub(crate) nums: Vec<f64>,
+    pub(crate) res: [f64; 4],
     writer: SlotWriter,
+    pub(crate) roll: RollHost,
+    pub(crate) keys: KeysHost,
 }
 
 fn kind(k: u32) -> usize {
@@ -33,15 +37,15 @@ fn kind(k: u32) -> usize {
 }
 
 impl SeqHost {
-    fn put_text(&mut self, s: &str) -> u32 {
+    pub(crate) fn put_text(&mut self, s: &str) -> u32 {
         self.bytes.clear();
         self.bytes.extend_from_slice(s.as_bytes());
         self.bytes.len() as u32
     }
-    fn text_in(&self, len: u32) -> String {
+    pub(crate) fn text_in(&self, len: u32) -> String {
         String::from_utf8_lossy(&self.bytes[..(len as usize).min(self.bytes.len())]).into_owned()
     }
-    fn put_nums(&mut self, v: impl IntoIterator<Item = f64>) -> u32 {
+    pub(crate) fn put_nums(&mut self, v: impl IntoIterator<Item = f64>) -> u32 {
         self.nums.clear();
         self.nums.extend(v);
         self.nums.len() as u32
@@ -81,6 +85,8 @@ pub extern "C" fn seq_host_create() -> *mut SeqHost {
         nums: Vec::new(),
         res: [0.0; 4],
         writer: SlotWriter::default(),
+        roll: RollHost::default(),
+        keys: KeysHost::default(),
     }))
 }
 
