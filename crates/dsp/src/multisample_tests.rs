@@ -399,3 +399,27 @@ fn the_display_is_rectangles_from_the_zone_map_with_the_newest_notes_zone_lit() 
     assert_eq!(e.ms_label(0).0, "loading 0%");
     assert_eq!(e.ms_view(1, 128.0, 128.0, false, &mut out), 0, "OSC B shows no bar");
 }
+
+#[test]
+fn round_robin_zones_alternate_note_by_note_and_zone_velocity_tracking_applies() {
+    let alt = |pos: f32, s: u16| {
+        let mut r = rec(0, 127, 1, 127, 60, s);
+        r[21] = 2.0;
+        r[22] = pos;
+        r
+    };
+    let lib = lib_with(
+        &[alt(1.0, 0), alt(2.0, 1)],
+        &[(vec![0.1; 4000], SR), (vec![0.2; 4000], SR)],
+    );
+    let p = params();
+    let heard: Vec<f32> = (0..4).map(|_| Run::new(&p, 60, 1.0).take(&p, &lib, 20)[10]).collect();
+    for (got, want) in heard.iter().zip([0.1, 0.2, 0.1, 0.2]) {
+        assert!(near(*got, want), "{heard:?}");
+    }
+    let mut z = rec(0, 127, 1, 127, 60, 0);
+    z[25] = 100.0;
+    let lib = lib_with(&[z], &[(vec![0.8; 4000], SR)]);
+    let soft = Run::new(&p, 60, 0.5).take(&p, &lib, 20)[10];
+    assert!(near(soft, 0.8 * 0.25), "velocity squared from the zone: {soft}");
+}

@@ -9,6 +9,8 @@
 use crate::fx::oversample::Decimator4;
 use crate::math::{midi_to_hz, semitones_to_ratio, Rng};
 use crate::multisample::{self, Instrument, LoopMode, MsParams, MsVoice, MAX_LAYERS};
+use crate::sample_play::{self, SmpExtras};
+use crate::sample_read;
 use crate::spectral::{self, SPEC_H};
 use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
@@ -40,7 +42,7 @@ pub fn blend_gains(blend: f32) -> (f32, f32) {
         ((1.0 - b) * 4.0, 1.0)
     }
 }
-pub const MAX_GRAINS: usize = 32;
+pub const MAX_GRAINS: usize = sample_play::MAX_GRAIN_POOL;
 pub const SAMPLE_BANK_LEN: usize = 4096;
 const SPEC_REFRESH: u32 = 64;
 pub const SPEC_VIEW_COLS: usize = 64;
@@ -79,6 +81,8 @@ pub enum SampleLoop {
     Forward = 2,
     Reverse = 3,
     PingPong = 4,
+    /// Plays from the start marker and loops the second half of the region with a crossfade.
+    Tailed = 5,
 }
 
 impl SampleLoop {
@@ -88,6 +92,7 @@ impl SampleLoop {
             2 => Self::Forward,
             3 => Self::Reverse,
             4 => Self::PingPong,
+            5 => Self::Tailed,
             _ => Self::Scan,
         }
     }
@@ -336,6 +341,8 @@ pub struct OscParams {
     pub ms: MsParams,
     /// Cross-mod sources and FM laws, phase memory, pitch tracking and pitch mode.
     pub opts: crate::osc_opts::OscOpts,
+    /// Loop, scan and granular options (`sample_play`).
+    pub sx: SmpExtras,
 }
 
 impl Default for OscParams {
@@ -394,6 +401,7 @@ impl Default for OscParams {
             spec_mix: 1.0,
             ms: MsParams::default(),
             opts: crate::osc_opts::OscOpts::default(),
+            sx: SmpExtras::default(),
         }
     }
 }
@@ -409,6 +417,9 @@ struct Grain {
     gain_r: f32,
     /// Unison position of the voice that spawned the grain, for the warp spread.
     u: f32,
+    /// Window amount and skew drawn for this grain.
+    amount: f32,
+    skew: f32,
 }
 
 impl Default for Grain {
@@ -422,6 +433,8 @@ impl Default for Grain {
             gain_l: 0.0,
             gain_r: 0.0,
             u: 0.0,
+            amount: 1.0,
+            skew: 0.0,
         }
     }
 }
@@ -432,6 +445,8 @@ pub struct SampleLibrary {
     pub samples: Vec<Vec<f32>>,
     /// Fundamental cycles contained in each sample (sets the playback pitch)
     pub cycles: Vec<f32>,
+    /// Octave-decimated copies of each sample for band-limited fast reads (`sample_read`).
+    mips: Vec<Vec<Vec<f32>>>,
     spec: Vec<Vec<f32>>,
     spec_frames: Vec<usize>,
     windows: Vec<f32>,
@@ -500,6 +515,8 @@ impl SampleLibrary {
             samples.push(vec![0.0; 64]);
         }
         let cycles = vec![16.0; samples.len()];
+        sample_read::warm();
+        let mips = samples.iter().map(|s| sample_read::build_mips(s)).collect();
         let mut spec = Vec::with_capacity(samples.len());
         let mut spec_frames = Vec::with_capacity(samples.len());
         for (s, c) in samples.iter().zip(cycles.iter()) {
@@ -510,6 +527,7 @@ impl SampleLibrary {
         Self {
             samples,
             cycles,
+            mips,
             spec,
             spec_frames,
             windows: spectral::build_window_tables(),
@@ -527,6 +545,7 @@ impl SampleLibrary {
             .map(|v| if v.is_finite() { v.clamp(-4.0, 4.0) } else { 0.0 })
             .collect();
         self.cycles[idx] = cycles.max(0.01);
+        self.mips[idx] = sample_read::build_mips(&self.samples[idx]);
         let (a, f) = spectral::analyze(&self.samples[idx], self.cycles[idx]);
         self.spec[idx] = a;
         self.spec_frames[idx] = f;
@@ -542,26 +561,35 @@ impl SampleLibrary {
         self.samples[bank % self.samples.len()].len()
     }
 
+    /// Wrapping read at the recorded speed.
     #[inline(always)]
     pub fn read_interp(&self, bank: usize, pos_norm: f32) -> f32 {
-        let buf = &self.samples[bank % self.samples.len()];
-        let p = pos_norm.rem_euclid(1.0) * (buf.len() as f32);
-        let i0 = (p as usize) % buf.len();
-        let i1 = (i0 + 1) % buf.len();
-        let frac = p - p.floor();
-        buf[i0] + (buf[i1] - buf[i0]) * frac
+        self.read_bl(bank, pos_norm as f64, 1.0, true)
     }
 
-    /// Non-wrapping read for region playback; `pos_norm` is clamped to the buffer.
+    /// Non-wrapping read at the recorded speed; `pos_norm` is clamped to the buffer.
     #[inline(always)]
     pub fn read_region(&self, bank: usize, pos_norm: f64) -> f32 {
-        let buf = &self.samples[bank % self.samples.len()];
-        let last = buf.len() - 1;
-        let p = (pos_norm.clamp(0.0, 1.0) * buf.len() as f64).min(last as f64);
-        let i0 = p as usize;
-        let i1 = (i0 + 1).min(last);
-        let frac = (p - i0 as f64) as f32;
-        buf[i0] + (buf[i1] - buf[i0]) * frac
+        self.read_bl(bank, pos_norm, 1.0, false)
+    }
+
+    /// Band-limited read at normalised `pos_norm` for playback moving `ratio` recorded frames per output
+    /// sample: wrapping around the buffer, or holding its first and last frames.
+    #[inline(always)]
+    pub fn read_bl(&self, bank: usize, pos_norm: f64, ratio: f32, wrap: bool) -> f32 {
+        let b = bank % self.samples.len();
+        let mips = &self.mips[b];
+        let (level, stretch) = sample_read::level_for(ratio, mips.len());
+        let buf: &[f32] = if level == 0 { &self.samples[b] } else { &mips[level - 1] };
+        let n = buf.len();
+        let last = n as i64 - 1;
+        if wrap {
+            let p = pos_norm.rem_euclid(1.0) * n as f64;
+            sample_read::read(p, stretch, |i| buf[i.rem_euclid(n as i64) as usize])
+        } else {
+            let p = (pos_norm.clamp(0.0, 1.0) * n as f64).min(last as f64);
+            sample_read::read(p, stretch, |i| buf[i.clamp(0, last) as usize])
+        }
     }
 
     #[inline(always)]
@@ -654,18 +682,139 @@ fn sample_region(params: &OscParams) -> (f64, f64) {
     (start, end)
 }
 
-/// The active loop bounds: the region itself for Scan/One-Shot, the loop markers otherwise.
+/// The active loop: ordered bounds (the region itself for Scan / One-Shot, the second half for Tailed,
+/// else the loop markers, moved with the start marker when Relative and kept at the knobs' length when
+/// Linked) and whether the markers are crossed, which plays the loop the other way.
 #[inline(always)]
-fn loop_bounds(params: &OscParams) -> (f64, f64) {
+fn loop_geom(params: &OscParams) -> (f64, f64, bool) {
     let (start, end) = sample_region(params);
     match params.smp_loop {
-        SampleLoop::Scan | SampleLoop::OneShot => (start, end),
+        SampleLoop::Scan | SampleLoop::OneShot => (start, end, false),
+        SampleLoop::Tailed => (start + 0.5 * (end - start), end, false),
         _ => {
-            let ls = (params.smp_loop_start as f64).clamp(start, end - SAMPLE_MIN_REGION);
-            let le = (params.smp_loop_end as f64).clamp(ls + SAMPLE_MIN_REGION, end);
-            (ls, le)
+            let x = &params.sx;
+            let shift = if x.relative { start } else { 0.0 };
+            let a = params.smp_loop_start as f64 + shift;
+            let b = if x.link {
+                a + x.link_len as f64
+            } else {
+                params.smp_loop_end as f64 + shift
+            };
+            let crossed = b < a;
+            let (lo, hi) = if crossed { (b, a) } else { (a, b) };
+            let ls = lo.clamp(start, end - SAMPLE_MIN_REGION);
+            let le = hi.clamp(ls + SAMPLE_MIN_REGION, end);
+            (ls, le, crossed)
         }
     }
+}
+
+#[inline(always)]
+fn loop_bounds(params: &OscParams) -> (f64, f64) {
+    let (ls, le, _) = loop_geom(params);
+    (ls, le)
+}
+
+/// Loop behaviour after crossed markers and Tailed are resolved.
+#[inline(always)]
+fn loop_kind(params: &OscParams, crossed: bool) -> SampleLoop {
+    match (params.smp_loop, crossed) {
+        (SampleLoop::Forward, true) => SampleLoop::Reverse,
+        (SampleLoop::Reverse, true) => SampleLoop::Forward,
+        (SampleLoop::Tailed, _) => SampleLoop::Forward,
+        (m, _) => m,
+    }
+}
+
+/// Crossfade of a wrapping loop `[ls, le)`: the zone `[le - len, le)` blends into the material before the
+/// loop start (`pre`), or, without room before it, `[ls, ls + len)` blends from the material after the
+/// loop end. Both make the loop's last read flow into its first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Xfade {
+    ls: f64,
+    le: f64,
+    len: f64,
+    pre: bool,
+}
+
+impl Xfade {
+    /// `amount` 0..1 of half the loop; `room_after` is how far the buffer runs past `le` (normalised).
+    fn new(ls: f64, le: f64, amount: f32, room_after: f64) -> Option<Xfade> {
+        let want = amount.clamp(0.0, 1.0) as f64 * 0.5 * (le - ls);
+        if want <= 0.0 {
+            return None;
+        }
+        let (pre, len) = if ls >= want || ls >= room_after {
+            (true, want.min(ls))
+        } else {
+            (false, want.min(room_after))
+        };
+        (len > 1e-9).then_some(Xfade { ls, le, len, pre })
+    }
+
+    /// Inside the fade zone: (gain of the read at `p`, the other position, its gain). `looped`: the
+    /// voice has wrapped (the after-end form only blends then).
+    #[inline(always)]
+    fn blend(&self, p: f64, looped: bool) -> Option<(f32, f64, f32)> {
+        let span = self.le - self.ls;
+        if self.pre {
+            if p >= self.le - self.len && p < self.le {
+                let (go, gi) = sample_play::xfade_gains(((p - (self.le - self.len)) / self.len) as f32);
+                return Some((go, p - span, gi));
+            }
+        } else if looped && p >= self.ls && p < self.ls + self.len {
+            let (go, gi) = sample_play::xfade_gains(((p - self.ls) / self.len) as f32);
+            return Some((gi, p + span, go));
+        }
+        None
+    }
+
+    /// The crossfaded read at `p`.
+    #[inline(always)]
+    fn read(&self, p: f64, looped: bool, read: impl Fn(f64) -> f32) -> f32 {
+        match self.blend(p, looped) {
+            Some((g, at, go)) => read(p) * g + read(at) * go,
+            None => read(p),
+        }
+    }
+}
+
+/// Raised-cosine fade gain for `dist` samples from an edge over `len` samples.
+#[inline(always)]
+fn edge_gain(dist: f64, len: f64) -> f32 {
+    if len <= 0.0 || dist >= len {
+        1.0
+    } else {
+        let x = (dist.max(0.0) / len) as f32;
+        0.5 - 0.5 * (PI * x).cos()
+    }
+}
+
+/// Tempo lock factor: host tempo over the sample's tempo when SYNC is on and the tempo is known.
+#[inline(always)]
+fn tempo_factor(params: &OscParams) -> f32 {
+    if params.smp_tempo_sync && params.smp_bpm > 1.0 {
+        params.host_bpm / params.smp_bpm
+    } else {
+        1.0
+    }
+}
+
+/// Playhead speed of Granular and Spectral (normalised positions per sample, unsigned): SCAN times its
+/// range, tempo lock and key tracking, or the region over its length in beats when Length to BPM is on.
+#[inline(always)]
+fn scan_step(params: &OscParams, freq: f32, buf_len: f64, sample_rate: f32) -> f64 {
+    let x = &params.sx;
+    if x.len_to_bpm {
+        let (start, end) = sample_region(params);
+        let secs = sample_play::div_seconds(x.len_beats, params.host_bpm).max(1e-3);
+        return (end - start) / (secs as f64 * sample_rate as f64);
+    }
+    let mut s = params.scan.abs() * x.scan_mult() * tempo_factor(params);
+    if x.scan_keytrack {
+        s *= freq / midi_to_hz(params.smp_root);
+    }
+    s as f64 / buf_len
 }
 
 const SUPER_SPACING: [f32; 7] = [
@@ -790,11 +939,7 @@ fn sample_speed(params: &OscParams, freq: f32, base_freq: f32, lib: &SampleLibra
         root_hz * freq / base_freq.max(1.0)
     };
     let cycles = lib.cycles_of(params.bank) * root_hz / midi_to_hz(SAMPLE_ROOT_DEFAULT);
-    let mut rate = pitch_hz / (cycles * sample_rate);
-    if params.smp_tempo_sync && params.smp_bpm > 1.0 {
-        rate *= params.host_bpm / params.smp_bpm;
-    }
-    rate
+    pitch_hz / (cycles * sample_rate)
 }
 
 /// One set of warp modes as the wavetable oscillator renders them: filter states and, for the modes
@@ -959,9 +1104,17 @@ pub struct OscState {
     region_pos: [f64; MAX_UNISON],
     region_dir: [f64; MAX_UNISON],
     region_done: [bool; MAX_UNISON],
+    /// The voice has wrapped in its loop at least once.
+    looped: [bool; MAX_UNISON],
+    /// Play direction the knobs set (REVERSE xor a negative SCAN); a change turns every voice around.
+    dir_sign: f64,
+    /// Samples since note-on (for the edge fade).
+    age: u32,
     warp_filt: [[[f32; 2]; 2]; MAX_UNISON],
     grains: [Grain; MAX_GRAINS],
     grain_timer: f32,
+    /// Samples until each unison voice's spawn of the current period (spawn patterns); negative: none due.
+    grain_pending: [f32; MAX_UNISON],
     spec_tab: [[[f32; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
     spec_tick: u32,
     spec_fresh: bool,
@@ -1027,9 +1180,13 @@ impl OscState {
             region_pos: [0.0; MAX_UNISON],
             region_dir: [1.0; MAX_UNISON],
             region_done: [false; MAX_UNISON],
+            looped: [false; MAX_UNISON],
+            dir_sign: 1.0,
+            age: 0,
             warp_filt: [[[0.0; 2]; 2]; MAX_UNISON],
             grains: [Grain::default(); MAX_GRAINS],
             grain_timer: 0.0,
+            grain_pending: [-1.0; MAX_UNISON],
             spec_tab: [[[0.0; spectral::SPEC_TAB + 1]; 2]; MAX_UNISON],
             spec_tick: 0,
             spec_fresh: true,
@@ -1087,6 +1244,8 @@ impl OscState {
         self.warp_filt = [[[0.0; 2]; 2]; MAX_UNISON];
         self.ms_filt_r = [[[0.0; 2]; 2]; MAX_UNISON];
         self.grain_timer = 0.0;
+        self.grain_pending = [-1.0; MAX_UNISON];
+        self.age = 0;
         self.spec_tick = 0;
         self.spec_fresh = true;
         for g in &mut self.grains {
@@ -1109,6 +1268,7 @@ impl OscState {
         let n = params.unison.clamp(1, MAX_UNISON);
         let (start, end) = sample_region(params);
         let rev = params.smp_reverse ^ (params.scan < 0.0);
+        self.dir_sign = if rev { -1.0 } else { 1.0 };
         for v in 0..MAX_UNISON {
             let mut off = 0.0_f32;
             if n > 1 && v < n {
@@ -1122,6 +1282,7 @@ impl OscState {
             self.region_dir[v] = if rev { -1.0 } else { 1.0 };
             self.region_pos[v] = if rev { end - span } else { start + span };
             self.region_done[v] = false;
+            self.looped[v] = false;
             self.sample_pos[v] = params.wt_pos * 0.5 + off;
         }
     }
@@ -1146,6 +1307,18 @@ impl OscState {
             if key != self.placed {
                 self.place(params, rng);
                 self.placed = key;
+            }
+        }
+        // REVERSE and the sign of SCAN act live: the playhead turns around where it is
+        let sign = if params.smp_reverse ^ (params.scan < 0.0) {
+            -1.0
+        } else {
+            1.0
+        };
+        if sign != self.dir_sign {
+            self.dir_sign = sign;
+            for d in &mut self.region_dir {
+                *d = -*d;
             }
         }
     }
@@ -1212,6 +1385,7 @@ impl OscState {
             }
         }
         self.follow_knobs(params, rng);
+        self.age = self.age.saturating_add(1);
         let level = (params.level + level_mod).clamp(0.0, 1.25);
         // A level held at zero by modulation keeps the phase running, so audio-rate level modulation stays AM
         if level <= 1e-5 && level_mod == 0.0 && params.route != OscRoute::None && !self.key_tap && !self.mod_tap {
@@ -1391,11 +1565,20 @@ impl OscState {
         sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        let rate = sample_speed(params, freq, base_freq, sample_lib, sample_rate)
-            * params.scan.abs()
-            * fm_mult(params, w1, w2, xm, 2.0).abs();
-        let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / sample_lib.len_of(params.bank) as f64;
+        let len = sample_lib.len_of(params.bank) as f32;
+        let speed = if params.sx.len_to_bpm {
+            // the region plays in the chosen division at the host tempo, whatever the key
+            scan_step(params, freq, len as f64, sample_rate) as f32
+        } else {
+            sample_speed(params, freq, base_freq, sample_lib, sample_rate)
+                * params.scan.abs()
+                * params.sx.scan_mult()
+                * tempo_factor(params)
+        };
+        let rate = speed * fm_mult(params, w1, w2, xm, 2.0).abs();
+        let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / len as f64;
         let legacy = params.smp_loop == SampleLoop::Scan && !params.smp_reverse && params.scan >= 0.0;
+        let xfade = if legacy { None } else { self.xfade_of(params) };
         let uni = Unison::new(params);
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
@@ -1426,11 +1609,17 @@ impl OscState {
                 }
                 (pos, lo, hi)
             };
+            let ratio = vrate * len;
+            let looped = self.looped[v];
             let read = |pos: f64| {
                 if legacy {
-                    sample_lib.read_interp(params.bank, pos as f32)
+                    sample_lib.read_bl(params.bank, pos as f32 as f64, ratio, true)
                 } else {
-                    sample_lib.read_region(params.bank, pos)
+                    let raw = |p: f64| sample_lib.read_bl(params.bank, p, ratio, false);
+                    match &xfade {
+                        Some(x) => x.read(pos, looped, raw),
+                        None => raw(pos),
+                    }
                 }
             };
             let mut s = match pos {
@@ -1438,11 +1627,16 @@ impl OscState {
                     let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
                     rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
                     let dry = read(rp + pd);
-                    if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
+                    let s = if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
                         let opp = read(opposite_pos(rp, lo, hi) + pd);
                         apply_odd_even_slots(dry, opp, params.warp1_mode, w1v, params.warp2_mode, w2v)
                     } else {
                         dry
+                    };
+                    if legacy {
+                        s
+                    } else {
+                        s * self.edge_fade(params, v, pos, vrate as f64, sample_rate)
                     }
                 }
                 None => 0.0,
@@ -1468,9 +1662,10 @@ impl OscState {
         let ms = &params.ms;
         let key = if params.smp_keytrack { self.ms.key } else { 60 };
         let mut picked = [0u16; MAX_LAYERS];
-        let found = inst.pick(
+        let found = inst.pick_note(
             multisample::lookup_key(key, ms.timbre),
             multisample::midi_vel(self.ms.vel),
+            rng.next_f32(),
             &mut picked,
         );
         let n_uni = params.unison.clamp(1, MAX_UNISON);
@@ -1490,6 +1685,7 @@ impl OscState {
             let layer = &mut self.ms.layers[self.ms.n];
             layer.zone = zi;
             layer.env = ms.envelope(&z.eg, params.host_bpm);
+            layer.vel_gain = ms.zone_vel_gain(z, self.ms.vel);
             layer.eg.start();
             for v in 0..MAX_UNISON {
                 let r = if v < n_uni && ms.rand > 0.0 {
@@ -1505,7 +1701,7 @@ impl OscState {
     }
 
     /// Multisample mode with a loaded instrument: every zone the note picked, each unison voice reading
-    /// it at the zone's pitch (root key, transpose, tune) with linear interpolation like Sample mode,
+    /// it at the zone's pitch (root key, transpose, tune) with the band-limited read of Sample mode,
     /// looping per the zone's loop mode, shaped by the zone's envelope (or the override knobs).
     #[allow(clippy::too_many_arguments)]
     fn process_multisample(
@@ -1554,7 +1750,7 @@ impl OscState {
         for (li, l) in self.ms.layers[..n].iter_mut().enumerate() {
             let z = &inst.zones[l.zone as usize];
             let smp = &inst.samples[z.sample as usize];
-            let g = l.eg.next(&l.env, dt) * z.gain * self.ms.vel_gain;
+            let g = l.eg.next(&l.env, dt) * z.gain * l.vel_gain;
             if l.eg.done() {
                 l.done = [true; MAX_UNISON];
             }
@@ -1599,14 +1795,17 @@ impl OscState {
                 let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
                 rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
                 let rp = rp.clamp(start as f64, (end - 1) as f64);
-                let i0 = rp as usize;
-                let frac = (rp - i0 as f64) as f32;
-                let i1 = match looping {
-                    Some((ls, le)) if i0 + 1 >= le => ls,
-                    _ => (i0 + 1).min(end - 1),
-                };
-                l += smp.lerp(i0, i1, frac, 0) * amp[li].0;
-                r += smp.lerp(i0, i1, frac, 1) * amp[li].1;
+                let last = (end - 1) as i64;
+                // Past the zone's end a loop reaching it continues from its start; otherwise the frames read on
+                let wrap = looping
+                    .filter(|&(_, le)| le >= end)
+                    .map(|(ls, le)| (ls as i64, (le - ls) as i64));
+                let (sl, sr) = smp.read(rp, (step[li] * vstep) as f32, |i| match wrap {
+                    Some((ls, n)) if i > last => (ls + (i - last - 1) % n) as usize,
+                    _ => i.clamp(0, last) as usize,
+                });
+                l += sl * amp[li].0;
+                r += sr * amp[li].1;
                 if v == 0 && li == 0 {
                     self.playhead = (pos / smp.frames.max(1) as f64) as f32;
                 }
@@ -1640,31 +1839,32 @@ impl OscState {
         out
     }
 
+    /// Whether voice `v` now plays on to the region's end instead of looping (One-Shot, or a loop left on
+    /// release).
+    #[inline(always)]
+    fn plays_out(&self, params: &OscParams) -> bool {
+        params.smp_loop == SampleLoop::OneShot || (params.sx.exit_on_release && !self.ms.held)
+    }
+
     /// Moves unison voice `v` through the playback region; returns the position read before the move.
     fn advance_region(&mut self, v: usize, params: &OscParams, step: f64) -> Option<f64> {
         if self.region_done[v] {
             return None;
         }
         let (start, end) = sample_region(params);
-        let (ls, le) = loop_bounds(params);
+        let (ls, le, crossed) = loop_geom(params);
         let len = le - ls;
         let out = self.region_pos[v];
         let mut pos = out + step * self.region_dir[v];
-        match params.smp_loop {
-            SampleLoop::OneShot => {
-                if pos >= end || pos < start {
-                    self.region_done[v] = true;
-                }
+        if self.plays_out(params) {
+            if pos >= end || pos < start {
+                self.region_done[v] = true;
             }
-            SampleLoop::Scan | SampleLoop::Forward => {
-                if self.region_dir[v] >= 0.0 {
-                    if pos >= le {
-                        pos = ls + (pos - le).rem_euclid(len);
-                    }
-                } else if pos < ls {
-                    pos = le - (ls - pos).rem_euclid(len);
-                }
-            }
+            self.region_pos[v] = pos;
+            return Some(out);
+        }
+        let mut wrapped = false;
+        match loop_kind(params, crossed) {
             SampleLoop::Reverse => {
                 // Runs up to the loop end once, then the loop plays backwards.
                 if self.region_dir[v] >= 0.0 {
@@ -1674,6 +1874,7 @@ impl OscState {
                     }
                 } else if pos < ls {
                     pos = le - (ls - pos).rem_euclid(len);
+                    wrapped = true;
                 }
             }
             SampleLoop::PingPong => {
@@ -1687,14 +1888,147 @@ impl OscState {
                     pos = ls + (ls - pos).rem_euclid(len);
                 }
             }
+            _ => {
+                if self.region_dir[v] >= 0.0 {
+                    if pos >= le {
+                        pos = ls + (pos - le).rem_euclid(len);
+                        wrapped = true;
+                    }
+                } else if pos < ls {
+                    pos = le - (ls - pos).rem_euclid(len);
+                    wrapped = true;
+                }
+            }
         }
+        self.looped[v] |= wrapped;
         self.region_pos[v] = pos;
         Some(out)
+    }
+
+    /// The loop crossfade in force for the voices of `params` (none for One-Shot, ping-pong or a loop left
+    /// on release).
+    fn xfade_of(&self, params: &OscParams) -> Option<Xfade> {
+        if self.plays_out(params) || matches!(params.smp_loop, SampleLoop::Scan | SampleLoop::PingPong) {
+            return None;
+        }
+        let (ls, le, _) = loop_geom(params);
+        let amount = if params.smp_loop == SampleLoop::Tailed {
+            params.sx.xfade.max(0.5)
+        } else {
+            params.sx.xfade
+        };
+        Xfade::new(ls, le, amount, 1.0 - le)
+    }
+
+    /// Edge fade of voice `v` reading at `pos` moving `step` per sample: in from the note start, out
+    /// before the point where a playing-out voice stops.
+    #[inline(always)]
+    fn edge_fade(&self, params: &OscParams, v: usize, pos: f64, step: f64, sample_rate: f32) -> f32 {
+        let fade = (params.sx.edge_fade_ms * 0.001 * sample_rate) as f64;
+        if fade <= 0.0 {
+            return 1.0;
+        }
+        let mut g = edge_gain(self.age as f64 - 1.0, fade);
+        if self.plays_out(params) && step > 0.0 {
+            let (start, end) = sample_region(params);
+            let left = if self.region_dir[v] >= 0.0 {
+                end - pos
+            } else {
+                pos - start
+            };
+            g *= edge_gain(left / step - 1.0, fade);
+        }
+        g
     }
 
     /// Normalised source positions of the sounding grains (for the display).
     pub fn grain_positions(&self) -> impl Iterator<Item = f32> + '_ {
         self.grains.iter().filter(|g| g.active).map(|g| g.pos as f32)
+    }
+
+    /// Spawn period and base grain length in samples, from the DENSITY and LENGTH modes.
+    fn grain_timing(params: &OscParams, sample_rate: f32) -> (f32, f32) {
+        let x = &params.sx;
+        let bpm = params.host_bpm;
+        let free_len = params.gran_len_ms * 0.001 * sample_rate;
+        let mut period = match x.density_mode {
+            sample_play::DENSITY_SYNC => sample_play::div_seconds(x.density_div, bpm) * sample_rate,
+            _ => sample_rate / params.gran_density.clamp(0.5, 500.0),
+        };
+        let len = match x.length_mode {
+            sample_play::LENGTH_SYNC => sample_play::div_seconds(x.length_div, bpm) * sample_rate,
+            // a percentage of the period has no meaning when the period follows the length
+            sample_play::LENGTH_PERCENT if x.density_mode != sample_play::DENSITY_GRAINS => x.length_pct * period,
+            _ => free_len,
+        }
+        .max(32.0);
+        if x.density_mode == sample_play::DENSITY_GRAINS {
+            period = len / x.density_grains.max(1.0);
+        }
+        (period.max(sample_rate / 1000.0), len)
+    }
+
+    /// Starts one grain of unison voice `v` at playhead `ph`, `age` samples old.
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_grain(
+        &mut self,
+        params: &OscParams,
+        uv: &UniVoice,
+        ph: f64,
+        speed: f64,
+        len_base: f32,
+        age: f32,
+        rng: &mut Rng,
+    ) {
+        let x = &params.sx;
+        if self.grains.iter().filter(|g| g.active).count() >= x.max_grains as usize {
+            return;
+        }
+        let Some(slot) = self.grains.iter_mut().find(|g| !g.active) else {
+            return;
+        };
+        let (start, end) = sample_region(params);
+        let r = params.gran_rand;
+        let mut pos = (ph + rng.next_bipolar() as f64 * r[0] as f64 * 0.5 * (end - start)).clamp(start, end);
+        let mut dir = if rng.next_f32() < r[1] { -1.0 } else { 1.0 };
+        if x.reverse_grains {
+            dir = -dir;
+        }
+        let pitch = semitones_to_ratio(rng.next_bipolar() * r[2] * 12.0);
+        let len = (len_base * (1.0 + rng.next_bipolar() * r[3] * 0.9)).max(32.0);
+        let pan = (uv.u * params.spread + rng.next_bipolar() * r[4]).clamp(-1.0, 1.0);
+        let gain = (uv.power.sqrt()) * (1.0 - rng.next_f32() * r[5]);
+        // draws only for the knobs that are up, so the other grains keep their random sequence
+        let amount = if x.win_amount_rand > 0.0 {
+            x.win_amount * (1.0 - rng.next_f32() * x.win_amount_rand)
+        } else {
+            x.win_amount
+        };
+        let skew = if x.win_skew_rand > 0.0 {
+            (x.win_skew + rng.next_bipolar() * x.win_skew_rand).clamp(-1.0, 1.0)
+        } else {
+            x.win_skew
+        };
+        let rate = speed * (uv.detune * uv.stack * pitch) as f64 * dir;
+        if age > 0.0 {
+            pos += rate * age as f64;
+        }
+        if x.loop_grains {
+            let (ls, le) = loop_bounds(params);
+            pos = ls + (pos - ls).rem_euclid(le - ls);
+        }
+        *slot = Grain {
+            active: true,
+            pos,
+            age: age.min(len - 1.0),
+            len_samples: len,
+            rate,
+            gain_l: gain * (0.5 * (1.0 - pan)).sqrt(),
+            gain_r: gain * (0.5 * (1.0 + pan)).sqrt(),
+            u: uv.u,
+            amount,
+            skew,
+        };
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1713,47 +2047,61 @@ impl OscState {
     ) -> (f32, f32) {
         let (start, end) = sample_region(params);
         let buf_len = sample_lib.len_of(params.bank) as f64;
+        let x = params.sx;
         // Loop mode 0 is Manual: the position knob sets the playhead.
         let playhead = if params.smp_loop == SampleLoop::Scan {
             Some(start + wt_pos as f64 * (end - start))
         } else {
-            self.advance_region(0, params, params.scan.abs() as f64 / buf_len)
+            self.advance_region(0, params, scan_step(params, freq, buf_len, sample_rate))
         };
         self.playhead = playhead.map_or(-1.0, |p| p as f32);
-        let density = params.gran_density.clamp(0.5, 500.0);
-        let len_base = (params.gran_len_ms * 0.001 * sample_rate).max(32.0);
+        let (period, len_base) = Self::grain_timing(params, sample_rate);
         let uni = Unison::new(params);
+        // Grain pitch follows the note; the tempo lock moves the playhead only
+        let speed = sample_speed(params, freq, base_freq, sample_lib, sample_rate) as f64;
 
+        if let Some(ph) = playhead {
+            if x.jump_start && self.age == 1 {
+                // the grains one grain length of spawning would hold, already under way
+                let mut age = period;
+                while age < len_base {
+                    for v in 0..uni.n {
+                        let uv = uni.voice(params, v, self.uni_rand[v]);
+                        self.spawn_grain(params, &uv, ph, speed, len_base, age, rng);
+                    }
+                    age += period;
+                }
+            }
+        }
         self.grain_timer -= 1.0;
         if self.grain_timer <= 0.0 {
-            self.grain_timer += sample_rate / density;
+            self.grain_timer += period;
             if self.grain_timer <= 0.0 {
-                self.grain_timer = sample_rate / density;
+                self.grain_timer = period;
             }
-            if let Some(ph) = playhead {
-                let speed = sample_speed(params, freq, base_freq, sample_lib, sample_rate) as f64;
-                let r = params.gran_rand;
+            if playhead.is_some() {
                 for v in 0..uni.n {
-                    let Some(slot) = self.grains.iter_mut().find(|g| !g.active) else {
-                        break;
+                    let rand = if x.spawn == sample_play::SPAWN_RANDOM {
+                        rng.next_f32().min(0.999)
+                    } else {
+                        0.0
                     };
+                    let off = sample_play::spawn_offset(x.spawn, v, uni.n, rand);
+                    self.grain_pending[v] = off * period;
+                }
+            }
+        }
+        if let Some(ph) = playhead {
+            for v in 0..uni.n {
+                if self.grain_pending[v] < 0.0 {
+                    continue;
+                }
+                if self.grain_pending[v] < 1.0 {
+                    self.grain_pending[v] = -1.0;
                     let uv = uni.voice(params, v, self.uni_rand[v]);
-                    let pos = (ph + rng.next_bipolar() as f64 * r[0] as f64 * 0.5 * (end - start)).clamp(start, end);
-                    let dir = if rng.next_f32() < r[1] * 0.5 { -1.0 } else { 1.0 };
-                    let pitch = semitones_to_ratio(rng.next_bipolar() * r[2] * 12.0);
-                    let len = (len_base * (1.0 + rng.next_bipolar() * r[3] * 0.9)).max(32.0);
-                    let pan = (uv.u * params.spread + rng.next_bipolar() * r[4]).clamp(-1.0, 1.0);
-                    let gain = (uv.power.sqrt()) * (1.0 - rng.next_f32() * r[5]);
-                    *slot = Grain {
-                        active: true,
-                        pos,
-                        age: 0.0,
-                        len_samples: len,
-                        rate: speed * (uv.detune * uv.stack * pitch) as f64 * dir,
-                        gain_l: gain * (0.5 * (1.0 - pan)).sqrt(),
-                        gain_r: gain * (0.5 * (1.0 + pan)).sqrt(),
-                        u: uv.u,
-                    };
+                    self.spawn_grain(params, &uv, ph, speed, len_base, 0.0, rng);
+                } else {
+                    self.grain_pending[v] -= 1.0;
                 }
             }
         }
@@ -1761,6 +2109,8 @@ impl OscState {
         let fm = fm_mult(params, w1, w2, xm, 2.0).abs() as f64;
         let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / buf_len;
         let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
+        let looping = x.loop_grains.then(|| loop_bounds(params));
+        let xfade = looping.and_then(|(ls, le)| Xfade::new(ls, le, x.xfade, 1.0 - le));
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
         for g in &mut self.grains {
@@ -1774,23 +2124,39 @@ impl OscState {
             }
             let w1v = spread_amt(w1, g.u, params.uni_warp1);
             let w2v = spread_amt(w2, g.u, params.uni_warp2);
-            let mut rp = warp_pos(g.pos, start, end, params.warp1_mode, w1v, xm[0]);
-            rp = warp_pos(rp, start, end, params.warp2_mode, w2v, xm[1]);
-            let mut s = sample_lib.read_region(params.bank, rp + pd);
+            let (lo, hi) = looping.unwrap_or((start, end));
+            let mut rp = warp_pos(g.pos, lo, hi, params.warp1_mode, w1v, xm[0]);
+            rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
+            let ratio = (g.rate * fm * buf_len) as f32;
+            let raw = |p: f64| sample_lib.read_bl(params.bank, p, ratio, false);
+            let read = |p: f64| match &xfade {
+                Some(xf) => xf.read(p, true, raw),
+                None => raw(p),
+            };
+            let mut s = read(rp + pd);
             if odd_even {
-                let opp = sample_lib.read_region(params.bank, opposite_pos(rp, start, end) + pd);
+                let opp = read(opposite_pos(rp, lo, hi) + pd);
                 s = apply_odd_even_slots(s, opp, params.warp1_mode, w1v, params.warp2_mode, w2v);
             }
-            let s = s * sample_lib.window(params.gran_window, u);
+            let s = s * sample_play::shape_window(|w| sample_lib.window(params.gran_window, w), u, g.amount, g.skew);
             g.pos += g.rate * fm;
             g.age += 1.0;
-            if g.pos < start || g.pos > end {
-                g.active = false;
+            match looping {
+                Some((ls, le)) => {
+                    if g.pos >= le || g.pos < ls {
+                        g.pos = ls + (g.pos - ls).rem_euclid(le - ls);
+                    }
+                }
+                None => {
+                    if g.pos < start || g.pos > end {
+                        g.active = false;
+                    }
+                }
             }
             sum_l += s * g.gain_l;
             sum_r += s * g.gain_r;
         }
-        let overlap = (density * len_base / sample_rate * uni.n as f32).max(1.0);
+        let overlap = (len_base / period * uni.n as f32).max(1.0);
         let norm = 1.4 / overlap.sqrt();
         let (mut l, mut r) = (sum_l * norm, sum_r * norm);
         let [fl, fr] = &mut self.warp_filt[0];
@@ -1817,7 +2183,8 @@ impl OscState {
         let (start, end) = sample_region(params);
         let buf_len = sample_lib.len_of(params.bank) as f64;
         let manual = params.smp_loop == SampleLoop::Scan;
-        let step = params.scan.abs() as f64 / buf_len;
+        let step = scan_step(params, freq, buf_len, sample_rate);
+        let xfade = if manual { None } else { self.xfade_of(params) };
         let uni = Unison::new(params);
         let fm = fm_mult(params, w1, w2, xm, 3.5).abs();
         let fc = 20.0 * 1000.0_f32.powf(params.spec_cut.clamp(0.0, 1.0));
@@ -1864,6 +2231,14 @@ impl OscState {
                 let table_freq = if shared { max_freq } else { freqs[v] };
                 let mut amps = [0.0_f32; SPEC_H];
                 sample_lib.spec_frame(params.bank, pos, &mut amps);
+                // the loop crossfade blends the analysis frames: harmonic magnitudes across the wrap
+                if let Some((g, at, go)) = xfade.and_then(|xf| xf.blend(pos, self.looped[v])) {
+                    let mut other = [0.0_f32; SPEC_H];
+                    sample_lib.spec_frame(params.bank, at, &mut other);
+                    for (a, o) in amps.iter_mut().zip(&other) {
+                        *a = *a * g + o * go;
+                    }
+                }
                 let partials = ((sample_rate * 0.45 / table_freq.max(1.0)) as usize).clamp(1, SPEC_H);
                 for (h, a) in amps.iter_mut().enumerate() {
                     if h >= partials {

@@ -96,6 +96,24 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
         {
             vec![(id - 1, 1.0)]
         }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END => {
+            use crate::sample_play::*;
+            let (o, k) = param_slot(id).unwrap_or((0, 0));
+            let b = PARAM_BASE + PARAM_STRIDE * o as u32;
+            match k {
+                // LINK keeps the loop's length while the loop start moves: a row moves it
+                K_LINK => {
+                    let s = mod_slot_param_id(31, 0);
+                    vec![(s, macro_src(0) as f32), (s + 1, (2203 + 12 * o) as f32), (s + 2, 0.5)]
+                }
+                K_LEN_BEATS => vec![(b + K_LEN_TO_BPM, 1.0)],
+                K_DENSITY_DIV => vec![(b + K_DENSITY_MODE, DENSITY_SYNC as f32)],
+                K_DENSITY_GRAINS => vec![(b + K_DENSITY_MODE, DENSITY_GRAINS as f32)],
+                K_LENGTH_DIV => vec![(b + K_LENGTH_MODE, LENGTH_SYNC as f32)],
+                K_LENGTH_PCT => vec![(b + K_LENGTH_MODE, LENGTH_PERCENT as f32)],
+                _ => Vec::new(),
+            }
+        }
         SC_ID_BASE..=2807 => {
             let (unit, field) = (
                 ((id - SC_ID_BASE) as usize) / SC_STRIDE,

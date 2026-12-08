@@ -412,6 +412,14 @@ pub fn home_variant(id: u32) -> Option<usize> {
         {
             Some(5)
         }
+        crate::sample_play::PARAM_BASE..=crate::sample_play::PARAM_END => {
+            use crate::sample_play::*;
+            // loop, edge and length options act in the sample rig, the grain options in the granular one
+            match (id - PARAM_BASE) % PARAM_STRIDE {
+                K_SCAN_KEYTRACK | K_LOOP_GRAINS..=K_WIN_SKEW_RAND => Some(6),
+                _ => Some(5),
+            }
+        }
         _ => None,
     }
 }
