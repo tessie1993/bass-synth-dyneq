@@ -243,17 +243,7 @@ pub fn encode(channels: &[&[f32]], sample_rate: u32, f: SampleFormat) -> Vec<u8>
     let data_len = n * ch * f.bytes();
     let mut out = header(ch as u16, sample_rate, f, n as u64);
     out.reserve(data_len + (data_len & 1));
-    let float = f == SampleFormat::Float32;
-    for i in 0..n {
-        for c in 0..ch {
-            let v = channels.get(c).and_then(|s| s.get(i)).copied().unwrap_or(0.0);
-            if float {
-                out.extend_from_slice(&(if v.is_nan() { 0.0 } else { v }).to_le_bytes());
-            } else {
-                put_int(&mut out, v, f);
-            }
-        }
-    }
+    append(&mut out, channels, f, &mut DitherState::off());
     if data_len & 1 == 1 {
         out.push(0);
     }

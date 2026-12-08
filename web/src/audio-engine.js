@@ -1034,6 +1034,102 @@ export class BassSynthAudioEngine {
     return loaded;
   }
 
+  // Asset import (crates/formats/src/assets): one run per import; the engine reads, routes and reports.
+  _assets() {
+    const ex = this._ex;
+    if (!ex || typeof ex.assets_job_new !== 'function') throw new Error('Audio engine is not ready');
+    if (!this._assetJob || this._assetJob.ex !== ex) this._assetJob = { ex, job: ex.assets_job_new() };
+    return this._assetJob;
+  }
+
+  _assetBytes(ptr, len) {
+    return new Uint8Array(this._assetJob.ex.memory.buffer, ptr, len).slice();
+  }
+
+  _assetText() {
+    const { ex, job } = this._assetJob;
+    return _aeText(this._assetBytes(ex.assets_text_ptr(job), ex.assets_text_len(job)));
+  }
+
+  _assetPath(text) {
+    const { ex, job } = this._assets();
+    const p = _aeBytes(text).subarray(0, _AE_SIZE.PATH_MAX);
+    new Uint8Array(ex.memory.buffer, ex.assets_job_path(job, p.length), p.length).set(p);
+  }
+
+  // opts: { target: 0 page / 1 wavetable / 2 sample / 3 noise, osc, mode (import mode code), split (samples) }
+  assetsBegin(opts = {}) {
+    const { ex, job } = this._assets();
+    ex.assets_begin(job, opts.target >>> 0, opts.osc >>> 0, opts.mode >>> 0, opts.split >>> 0);
+  }
+
+  assetsWants(path, size) {
+    this._assetPath(path);
+    return !!this._assetJob.ex.assets_wants(this._assetJob.job, size);
+  }
+
+  assetsAdd(bytes, path) {
+    this._assetPath(path);
+    const { ex, job } = this._assetJob;
+    const ptr = ex.assets_job_input(job, bytes.length);
+    if (!ptr) throw new Error(`File is too large (${Math.round(bytes.length / 1048576)} MB)`);
+    new Uint8Array(ex.memory.buffer, ptr, bytes.length).set(bytes);
+    return ex.assets_add(job);
+  }
+
+  // Next item: { info, patch, bytes, bufs } or null when the run is done.
+  assetsNext() {
+    const { ex, job } = this._assets();
+    if (!ex.assets_next(job)) return null;
+    const info = JSON.parse(this._assetText());
+    const patch = _aeText(this._assetBytes(ex.assets_patch_ptr(job), ex.assets_patch_len(job)));
+    const bytes = this._assetBytes(ex.assets_out_ptr(job), ex.assets_out_len(job));
+    const bufs = [];
+    for (let i = 0; ; i++) {
+      const len = ex.assets_buf_len(job, i);
+      if (!len) break;
+      bufs.push(new Float32Array(ex.memory.buffer, ex.assets_buf_ptr(job, i), len).slice());
+    }
+    return { info, patch, bytes, bufs };
+  }
+
+  // Ends the run: { kept, lines } where lines say what was left out.
+  assetsFinish() {
+    const { ex, job } = this._assets();
+    ex.assets_finish(job);
+    return JSON.parse(this._assetText());
+  }
+
+  // The cycle-length field: { samples (0 when invalid), label }.
+  assetsSplitParse(text) {
+    this._assetPath(text);
+    const samples = this._assetJob.ex.assets_split_parse(this._assetJob.job);
+    return { samples, label: samples ? this._assetText() : '' };
+  }
+
+  // Noise oscillator Sample type: chans = [left] or [left, right] Float32Arrays at `rate`.
+  loadNoiseSample(chans, rate) {
+    if (!this._port || !chans || !chans.length || !chans[0].length) return false;
+    const frames = chans[0].length;
+    const two = chans.length > 1 && chans[1].length === frames;
+    const data = new Float32Array(two ? 2 * frames : frames);
+    data.set(chans[0]);
+    if (two) data.set(chans[1], frames);
+    this._call([
+      _aeCall('engine_load_noise_sample', [frames, two ? 2 : 1, Number(rate) || 44100], { put: [{ to: 'pcm', data }] }),
+      _aeCall('engine_pcm_in_free'),
+    ]);
+    return true;
+  }
+
+  // Tuning-file offsets (128 semitone values) or null to clear.
+  setTuning(offsets) {
+    if (!this._port) return false;
+    const data = offsets && offsets.length >= 128 ? Float32Array.from(offsets).subarray(0, 128) : new Float32Array(0);
+    this._call([_aeCall('engine_set_tuning', [data.length], { put: [{ to: 'ext', data }] })]);
+    return true;
+  }
+
   // The engine picks the velocity when none is given.
   noteOn(midiNote, velocity = 0) {
     const note = midiNote & 127;

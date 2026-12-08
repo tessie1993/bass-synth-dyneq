@@ -2,6 +2,21 @@
 // Macros 1-8, ENV 1-4, LFO 1-10, 64-Slot Mod Matrix with drag-and-drop routing, reorderable FX Rack)
 
 import { createContentLibrary, openContentBrowser } from './content-packs.js';
+import { openSheet, closeActiveSheet } from './ui-shell.js';
+import {
+  ASSET_ACCEPT,
+  ASSET_TARGET,
+  WT_IMPORT_MODES,
+  WT_MODE_SPLIT,
+  currentNoiseId,
+  importAndReport,
+  onAssetChange,
+  pickFiles,
+  removeUserItem,
+  setAssetHandler,
+  useNoise,
+  userLibrary,
+} from './asset-import.js';
 import {
   PARAM_ID,
   PARAM_META,
@@ -67,6 +82,9 @@ export function mountSynthUi(container, engine) {
   const paramControls = new Map(); // paramId -> Array<() => void> sync callbacks
   const content = createContentLibrary(engine);
   window.__BASS_SYNTH_CONTENT__ = content;
+  // Imported tables and samples go into an oscillator through the content library
+  setAssetHandler('wavetable', (o, entry) => content.select(o, 'wavetable', entry, { audition: false }));
+  setAssetHandler('sample', (o, entry) => content.select(o, 'sample', entry, { audition: false }));
   // Sources, destinations, rings and depth handles of the whole page (mod-assign.js)
   const mod = createModAssign({
     engine,
@@ -993,10 +1011,13 @@ export function mountSynthUi(container, engine) {
     bankBar.appendChild(viewToggle);
     card.appendChild(bankBar);
 
+    card.dataset.assetOsc = String(o);
     const syncBankNames = () => {
       const m = Math.round(engine.getParam(pMode));
       const names = m === 1 || m === 2 ? SAMPLE_BANK_NAMES : WT_BANK_NAMES;
       for (let i = 0; i < bankSel.options.length; i++) bankSel.options[i].textContent = names[i];
+      // A file dropped on the oscillator becomes what it plays: a sample in sample modes, else a wavetable
+      card.dataset.assetTarget = String(m === 1 || m === 2 ? ASSET_TARGET.SAMPLE : ASSET_TARGET.WAVETABLE);
     };
     registerSync(pMode, syncBankNames);
     syncBankNames();
@@ -1017,38 +1038,6 @@ export function mountSynthUi(container, engine) {
       importStatus.textContent = text;
       importStatus.classList.toggle('is-error', !!isError);
     };
-    // The input stays in the page: mobile browsers can drop the result of a detached one
-    const fileInput = document.createElement('input');
-    fileInput.type = 'file';
-    fileInput.accept = 'audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac';
-    fileInput.className = 's2-file-input';
-    fileInput.setAttribute('aria-label', `${oscLabels[o]} audio file`);
-    let onFileBuf = null;
-    fileInput.addEventListener('change', () => {
-      const f = fileInput.files && fileInput.files[0];
-      const handler = onFileBuf;
-      if (!f || !handler) return;
-      setImportStatus(`Loading ${f.name}…`);
-      const read = typeof f.arrayBuffer === 'function'
-        ? f.arrayBuffer()
-        : new Promise((resolve, reject) => {
-            const fr = new FileReader();
-            fr.onload = () => resolve(fr.result);
-            fr.onerror = () => reject(fr.error || new Error('read failed'));
-            fr.readAsArrayBuffer(f);
-          });
-      read
-        .then((buf) => handler(buf, f.name))
-        .catch((err) => setImportStatus('Could not load audio: ' + (err && err.message ? err.message : err), true))
-        .then(() => {
-          fileInput.value = '';
-        });
-    });
-    card.appendChild(fileInput);
-    const pickFile = (onBuf) => {
-      onFileBuf = onBuf;
-      fileInput.click();
-    };
     const impBtn = (label, title, fn) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -1064,8 +1053,9 @@ export function mountSynthUi(container, engine) {
       });
       importBar.appendChild(b);
     };
-    impBtn('SAMPLE', 'Import an audio file into this oscillator (first 65k samples)', () =>
-      pickFile((buf, name) =>
+    // Compressed audio the engine does not decode: the browser decodes it into the user sample slot
+    const legacySample = (file) =>
+      file.arrayBuffer().then((buf) =>
         engine.loadUserSampleFile(o, buf).then((info) => {
           engine.pushUndo();
           const m = Math.round(engine.getParam(pMode));
@@ -1073,23 +1063,86 @@ export function mountSynthUi(container, engine) {
           engine.setParam(pSmp(11), 0, false);
           engine.setParam(pBank, 4 + o, false);
           engine.setParam(pEn, 1, false);
-          setImportStatus(`${name} · ${info.seconds.toFixed(2)}s loaded as User ${o + 1}`);
+          setImportStatus(`${file.name} · ${info.seconds.toFixed(2)}s loaded as User ${o + 1}`);
           drawOscDisplay();
         })
-      )
+      );
+    const runImport = async (files, opts) => {
+      if (!files.length) return;
+      setImportStatus(`Importing ${files.length === 1 ? files[0].name : `${files.length} files`}…`);
+      const out = await importAndReport(engine, files, { osc: o, ...opts });
+      const compressed = out.results.filter((r) => r.code === 'compressed');
+      for (const r of compressed) {
+        const file = files.find((f) => f.name === r.path || f.name === r.name);
+        if (file && opts.target === ASSET_TARGET.SAMPLE) {
+          closeActiveSheet();
+          await legacySample(file).catch((err) => setImportStatus('Could not load audio: ' + (err && err.message ? err.message : err), true));
+          return;
+        }
+      }
+      const ok = out.results.filter((r) => r.kind !== 'error').length;
+      setImportStatus(`${ok} of ${out.results.length} imported`, ok === 0);
+      drawOscDisplay();
+    };
+    impBtn('SAMPLE', 'Import an audio file into this oscillator as a sample (root note from the file name)', () =>
+      pickFiles({ accept: ASSET_ACCEPT.audio, multiple: false }).then((files) => runImport(files, { target: ASSET_TARGET.SAMPLE }))
     );
-    impBtn('AUDIO→WT', 'Slice an audio file into a 16-frame wavetable', () =>
-      pickFile((buf, name) =>
-        engine.loadUserWavetableFile(buf).then(() => {
-          engine.pushUndo();
-          engine.setParam(pMode, 0, false);
-          engine.setParam(pBank, 8, false);
-          engine.setParam(pEn, 1, false);
-          setImportStatus(`${name} sliced into the User wavetable (16 frames)`);
-          drawOscDisplay();
-        })
-      )
-    );
+    const openTableImport = () => {
+      const menu = document.createElement('div');
+      menu.className = 'ai-menu';
+      const hint = document.createElement('div');
+      hint.className = 'rpi-stat';
+      hint.textContent = 'Audio (WAV, AIFF, FLAC), a PNG image, several single cycles, or a zip; a stereo file gives OSC A and C its left channel, OSC B its right.';
+      menu.appendChild(hint);
+      // The cycle length typed for "Split at…": samples (32-9999) or a note name, read by the engine
+      const splitInput = document.createElement('input');
+      splitInput.type = 'text';
+      splitInput.className = 's2-num-input ai-split-input';
+      splitInput.value = '2048';
+      splitInput.placeholder = '2048 or C1';
+      splitInput.setAttribute('aria-label', 'Cycle length in samples or a note name');
+      splitInput.autocapitalize = 'characters';
+      splitInput.spellcheck = false;
+      for (const [mode, label, tip] of WT_IMPORT_MODES) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 's2-toggle s2-menu-item ai-menu-item';
+        const name = document.createElement('span');
+        name.textContent = label;
+        const sub = document.createElement('span');
+        sub.className = 'ai-menu-hint';
+        sub.textContent = tip;
+        b.append(name, sub);
+        b.addEventListener('click', () => {
+          let split = 0;
+          if (mode === WT_MODE_SPLIT) {
+            const parsed = engine.assetsSplitParse(splitInput.value);
+            if (!parsed.samples) {
+              hint.textContent = `"${splitInput.value}" is neither a cycle length from 32 to 9999 samples nor a note name (C3 = MIDI 60)`;
+              hint.classList.add('is-error');
+              splitInput.focus();
+              return;
+            }
+            split = parsed.samples;
+            setImportStatus(parsed.label);
+          }
+          closeActiveSheet();
+          pickFiles({ accept: ASSET_ACCEPT.table, multiple: true }).then((files) =>
+            runImport(files, { target: ASSET_TARGET.WAVETABLE, mode, split })
+          );
+        });
+        if (mode === WT_MODE_SPLIT) {
+          const row = document.createElement('div');
+          row.className = 'ai-row';
+          row.append(b, splitInput);
+          menu.appendChild(row);
+        } else {
+          menu.appendChild(b);
+        }
+      }
+      openSheet({ title: `${oscLabels[o]} · IMPORT WAVETABLE`, content: menu });
+    };
+    impBtn('IMPORT WT', 'Import audio or an image as a wavetable for this oscillator: choose how it is cut into cycles', openTableImport);
     impBtn('FFT', 'Draw the harmonics of the user wavetable', () => {
       engine.pushUndo();
       engine.setParam(pMode, 0, false);
@@ -1522,6 +1575,78 @@ export function mountSynthUi(container, engine) {
   const noiseBody = document.createElement('div');
   noiseBody.className = 's2-noise-body';
   noiseBody.appendChild(makeSelect(PARAM_ID.NOISE_TYPE, NOISE_TYPE_NAMES, 's2-full-sel'));
+  // Sample type: the noise sample list (imported noises), import and remove
+  noiseCard.dataset.assetTarget = String(ASSET_TARGET.NOISE);
+  const noiseSmpBtn = document.createElement('button');
+  noiseSmpBtn.type = 'button';
+  noiseSmpBtn.className = 's2-source-btn ai-noise-btn';
+  noiseSmpBtn.title = 'Choose or import the noise sample (Sample type)';
+  noiseSmpBtn.setAttribute('aria-label', 'Noise sample');
+  const syncNoiseSample = () =>
+    userLibrary('noise').then((list) => {
+      const cur = list.find((e) => e.id === currentNoiseId());
+      noiseSmpBtn.textContent = cur ? `SAMPLE: ${cur.name}` : 'LOAD NOISE SAMPLE…';
+    });
+  const openNoiseSamples = async () => {
+    const list = await userLibrary('noise');
+    const box = document.createElement('div');
+    box.className = 'ai-menu';
+    const imp = document.createElement('button');
+    imp.type = 'button';
+    imp.className = 's2-toggle s2-menu-item ai-menu-item';
+    imp.textContent = 'IMPORT NOISE…';
+    imp.title = 'WAV, AIFF or FLAC, mono or stereo; loops unless 1-SHOT is on';
+    imp.addEventListener('click', () => {
+      closeActiveSheet();
+      pickFiles({ accept: ASSET_ACCEPT.audio, multiple: true }).then((files) => {
+        if (files.length) importAndReport(engine, files, { target: ASSET_TARGET.NOISE });
+      });
+    });
+    box.appendChild(imp);
+    if (!list.length) {
+      const none = document.createElement('div');
+      none.className = 'rpi-stat';
+      none.textContent = 'No noise samples yet: import WAV, AIFF or FLAC files, or drop them on the NOISE panel.';
+      box.appendChild(none);
+    }
+    const cur = currentNoiseId();
+    for (const e of list) {
+      const row = document.createElement('div');
+      row.className = 'ai-row';
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.className = 's2-toggle s2-menu-item ai-menu-item' + (e.id === cur ? ' is-active' : '');
+      pick.textContent = `${e.name} · ${e.channels === 2 ? 'stereo' : 'mono'}`;
+      pick.addEventListener('click', () => {
+        closeActiveSheet();
+        useNoise(engine, e.id);
+      });
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 's2-toggle ai-del';
+      del.textContent = '×';
+      del.setAttribute('aria-label', `Remove ${e.name}`);
+      del.addEventListener('click', () => {
+        if (!window.confirm(`Remove the noise sample "${e.name}"?`)) return;
+        removeUserItem('noise', e.id).then(() => {
+          closeActiveSheet();
+          openNoiseSamples();
+        });
+      });
+      row.append(pick, del);
+      box.appendChild(row);
+    }
+    openSheet({ title: 'NOISE SAMPLES', content: box });
+  };
+  noiseSmpBtn.addEventListener('click', () => {
+    if (!engine.supportsUserAudio()) return;
+    openNoiseSamples();
+  });
+  onAssetChange((kind) => {
+    if (kind === 'noise') syncNoiseSample();
+  });
+  syncNoiseSample();
+  noiseBody.appendChild(noiseSmpBtn);
   noiseBody.appendChild(makeSelect(PARAM_ID.NOISE_ROUTE, OSC_ROUTE_NAMES, 's2-full-sel'));
   const noiseKnobs = document.createElement('div');
   noiseKnobs.className = 's2-knob-row';

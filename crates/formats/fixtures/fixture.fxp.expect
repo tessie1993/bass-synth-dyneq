@@ -1,22 +1,18 @@
-M 173 30 7
+M 174 29 7
 A OSC A · UnisonWarp — negative value mirrored (our control is one-sided)
 A OSC A · UnisonWTPos — negative value mirrored (our control is one-sided)
 A OSC A · relativePathToWT — table "Basic Shapes" played by our table of the same name (sine, triangle, saw, square, pulse); the original's frame order is not published, so positions may land on other shapes
 A OSC B · UnisonWTPos — negative value mirrored (our control is one-sided)
-A NOISE · noiseSample — noise "White" replaced by our white noise
 A OSC A · UnisonStack — stored value between menu entries; nearest used
 A OSC A · TablePos — position kept as a fraction of our 16-frame table
 A OSC A · Warp mode — stored value between menu entries; nearest used
 A OSC B · UnisonStack — stored value between menu entries; nearest used
 A OSC B · Warp mode — stored value between menu entries; nearest used
 A SUB · Shape — stored value between menu entries; nearest used
-A NOISE · Pitch — our noise pitch knob law differs
+A NOISE · Pitch — the reference's pitch knob sets the noise sample's playback rate; ours is a tone control
 A FILTER 1 · Type — menu entry #57: stage count and feedback sign of the phaser differ
 A FILTER 1 · Stereo — stereo spread played as filter pan
-A LFO 1 · Rate — rate between knob steps; nearest step used
-A LFO 2 · Rate — rate between knob steps; nearest step used
-A LFO 3 · Rate — rate between knob steps; nearest step used
-A LFO 4 · Rate — rate between knob steps; nearest step used
+A LFO 1, 2, 3, 4 · Rate — rate between knob steps; nearest step used
 A FX · Flanger · Mix — mix copied straight: both ends match ours, the curve between them is not published
 A FX · Phaser · Mix — mix copied straight: both ends match ours, the curve between them is not published
 A FX · Delay · Mode — stored value between menu entries; nearest used

@@ -39,8 +39,8 @@ pub const OSC_ROUTE: [&str; 6] = [
 pub const SUB_SHAPE: [&str; 6] = [
     "Sine", "Triangle", "Saw", "Square", "Pulse", "RoundRect",
 ];
-pub const NOISE_TYPE: [&str; 4] = [
-    "White", "Pink", "Crackle", "SubClick",
+pub const NOISE_TYPE: [&str; 5] = [
+    "White", "Pink", "Crackle", "SubClick", "Sample",
 ];
 pub const STEAL_PRIORITY: [&str; 5] = [
     "Newest", "Oldest", "Highest", "Lowest", "Velocity",

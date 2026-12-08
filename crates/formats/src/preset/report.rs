@@ -43,22 +43,61 @@ impl Report {
     }
 }
 
-/// "label — note" lines, repeats folded into one line with a count.
+/// A label whose module carries a number ("LFO 3 · Rate") as ("LFO ", "3", " · Rate").
+fn numbered(label: &str) -> Option<(&str, &str, &str)> {
+    let end = label.find(" · ").unwrap_or(label.len());
+    let (module, rest) = label.split_at(end);
+    let at = module.rfind(' ')? + 1;
+    let num = &module[at..];
+    (!num.is_empty() && num.bytes().all(|c| c.is_ascii_digit())).then_some((&module[..at], num, rest))
+}
+
+/// "label — note" lines: repeats folded into one line with a count, and the same note on the same
+/// control of numbered modules folded into one line naming them ("LFO 3, 4, 9 · Rate — ...").
 pub fn group(list: &[Entry]) -> Vec<String> {
-    let mut seen: Vec<(&Entry, usize)> = Vec::new();
+    struct Line<'a> {
+        head: &'a str,
+        nums: Vec<&'a str>,
+        rest: &'a str,
+        note: &'a str,
+        count: usize,
+    }
+    let mut lines: Vec<Line> = Vec::new();
     for e in list {
-        match seen.iter_mut().find(|(s, _)| s.label == e.label && s.note == e.note) {
-            Some(s) => s.1 += 1,
-            None => seen.push((e, 1)),
+        let (head, num, rest) = match numbered(&e.label) {
+            Some((h, n, r)) => (h, Some(n), r),
+            None => (e.label.as_str(), None, ""),
+        };
+        let note = e.note.as_str();
+        let hit = lines
+            .iter_mut()
+            .find(|l| l.head == head && l.rest == rest && l.note == note && l.nums.is_empty() == num.is_none());
+        match hit {
+            Some(l) => {
+                l.count += 1;
+                if let Some(n) = num {
+                    if !l.nums.contains(&n) {
+                        l.nums.push(n);
+                    }
+                }
+            }
+            None => lines.push(Line {
+                head,
+                nums: num.into_iter().collect(),
+                rest,
+                note,
+                count: 1,
+            }),
         }
     }
-    seen.into_iter()
-        .map(|(e, n)| {
-            if n > 1 {
-                format!("{} — {} (×{})", e.label, e.note, n)
-            } else {
-                format!("{} — {}", e.label, e.note)
+    lines
+        .into_iter()
+        .map(|l| {
+            let mut s = format!("{}{}{} — {}", l.head, l.nums.join(", "), l.rest, l.note);
+            if l.count > l.nums.len().max(1) {
+                s.push_str(&format!(" (×{})", l.count));
             }
+            s
         })
         .collect()
 }
@@ -158,5 +197,37 @@ mod tests {
         };
         let lines = group(&[e("A", "x"), e("B", "y"), e("A", "x"), e("A", "x")]);
         assert_eq!(lines, vec!["A — x (×3)".to_string(), "B — y".to_string()]);
+    }
+
+    #[test]
+    fn folds_one_note_on_numbered_modules_into_one_line() {
+        let e = |l: &str, n: &str| Entry {
+            label: l.to_string(),
+            note: n.to_string(),
+        };
+        let lines = group(&[
+            e("LFO 3 · Rate", "x"),
+            e("LFO 4 · Rate", "x"),
+            e("MATRIX 7 · dest", "y"),
+            e("LFO 9 · Rate", "x"),
+            e("LFO 10 · Rate", "z"),
+            e("MATRIX 15 · dest", "y"),
+            e("LFO 4 · Rate", "x"),
+            e("OSC A · Warp", "w"),
+            e("OSC B · Warp", "w"),
+            e("FX BUS 1 · Delay · BW", "v"),
+            e("FX BUS 2 · Delay · BW", "v"),
+        ]);
+        assert_eq!(
+            lines,
+            vec![
+                "LFO 3, 4, 9 · Rate — x (×4)".to_string(),
+                "MATRIX 7, 15 · dest — y".to_string(),
+                "LFO 10 · Rate — z".to_string(),
+                "OSC A · Warp — w".to_string(),
+                "OSC B · Warp — w".to_string(),
+                "FX BUS 1, 2 · Delay · BW — v".to_string(),
+            ]
+        );
     }
 }
