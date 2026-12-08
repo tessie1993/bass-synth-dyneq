@@ -742,6 +742,7 @@ mod tests {
     #[test]
     fn markers_follow_start_end_and_loop_params() {
         let mut e = engine(1.0);
+        e.set_param(smp_id(0, 2), 0.0);
         e.set_param(smp_id(0, 0), 0.25);
         e.set_param(smp_id(0, 1), 0.75);
         let mut d = OscDisplay::default();
