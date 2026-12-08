@@ -1,13 +1,17 @@
 // "Import preset file…" / "Import preset folder…" entries of the preset menu. The engine's importer
 // (crates/formats) reads, maps, names and categorises; this module picks files, stores the results
-// as user presets / LFO shapes and draws progress and the report.
+// as user presets / LFO shapes and draws progress and the report. Embedded tables go to the device's
+// imported-table library and the preset refers to them (crates/formats/src/device_store.rs).
 
 import { openSheet } from './ui-shell.js';
 import { storeWritePcm, storeReadPcm, storeWriteJson, storeReadJson, storeRemoveFile } from './file-store.js';
+import { storeEmbeddedTable, removePresetTables } from './asset-import.js';
+import { askPersistence, deviceStoreKind } from './device-store.js';
 
 const RPI_FILES = 'x:import';
 const RPI_FOLDER = 'x:import-folder';
-const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
+// Tables of older imports, by preset name, in browser storage until device-store.js moves them
+export const RPI_TABLE_KEY = 'bass-synth-ref-tables:';
 const RPI_SHAPE_KEY = 'bass-synth-lfo-shapes-v1';
 const RPI_SAMPLE_DIR = 'ref-samples/';
 
@@ -69,18 +73,35 @@ function _rpiSaveShape(info) {
   return [];
 }
 
-// Loads the imported sound, stores it as a user preset and returns what could not be stored.
-async function _rpiSavePreset(engine, { info, patch, bufs, tables: tableText }) {
-  await engine.loadPatchText(patch);
-  const tables = info.wavetables.map((w) => ({ osc: w.osc, pcm: bufs[w.buf] }));
-  const samples = info.samples.map((s) => ({ osc: s.osc, pcm: bufs[s.buf], sampleRate: s.rate }));
-  for (const w of tables) engine.setContentWavetable(w.osc, w.pcm);
-  for (const s of samples) if (typeof engine.setUserSamplePcm === 'function') engine.setUserSamplePcm(s.osc, s.pcm, s.sampleRate);
-  if (!(await engine.saveUserPreset(info.name, info.category))) throw new Error('Could not store the preset (storage full?)');
+const _rpiMsg = (err) => String((err && err.message) || err).slice(0, 160);
+
+// Stores the embedded tables, loads the imported sound pointing at them, stores it as a user preset and
+// returns what could not be stored.
+async function _rpiSavePreset(engine, { info, patch, bufs }) {
   const failed = [];
-  if (tableText) {
-    if (!_rpiStore(RPI_TABLE_KEY + info.name, tableText)) failed.push('embedded wavetables could not be stored; they only play until another sound is loaded');
-  } else _rpiStore(RPI_TABLE_KEY + info.name, null);
+  const refs = [];
+  const unstored = [];
+  for (const w of info.wavetables || []) {
+    const pcm = bufs[w.buf];
+    if (!pcm || !pcm.length) continue;
+    const osc = 'ABC'[w.osc] || '?';
+    try {
+      const id = await storeEmbeddedTable(engine, { pcm, frames: w.frames, cycle: w.cycle, sized: true, interp: true, name: `${info.name} · OSC ${osc}` });
+      refs.push({ osc: w.osc, id });
+    } catch (err) {
+      unstored.push(w);
+      failed.push(`the embedded table of OSC ${osc} plays now but could not be stored on this device (${_rpiMsg(err)})`);
+    }
+  }
+  if (refs.length && (await deviceStoreKind()) === 'memory') {
+    failed.push('device storage is unavailable in this browser: the embedded tables play now but are gone after a reload');
+  }
+  await engine.loadPatchText((refs.length && engine.relinkTables(patch, refs)) || patch);
+  for (const w of unstored) await engine.setSizedWavetable(w.osc, bufs[w.buf], w.frames, w.cycle);
+  const samples = info.samples.map((s) => ({ osc: s.osc, pcm: bufs[s.buf], sampleRate: s.rate }));
+  for (const s of samples) if (typeof engine.setUserSamplePcm === 'function') engine.setUserSamplePcm(s.osc, s.pcm, s.sampleRate);
+  if (!(await engine.saveUserPreset(info.name, info.category))) throw new Error('Could not store the preset (device storage full?)');
+  _rpiStore(RPI_TABLE_KEY + info.name, null);
   try {
     await _rpiStoreSamples(info.name, samples);
   } catch (_) {
@@ -137,7 +158,7 @@ async function _rpiStoreItem(engine, item) {
     const counts = { approxCount: info.approxCount ?? info.approx.length, droppedCount: info.droppedCount ?? info.dropped.length };
     return { ...info, ...counts, notes: info.notes || [], notStored };
   } catch (err) {
-    return { name: info.name, error: String((err && err.message) || err).slice(0, 160) };
+    return { name: info.name, error: _rpiMsg(err) };
   }
 }
 
@@ -151,6 +172,7 @@ export async function importRefPresetFiles(engine, files, onProgress = () => {})
   const results = [];
   const list = Array.from(files || []);
   const max = engine.presetImportMaxBytes();
+  if (list.length) askPersistence();
   for (let i = 0; i < list.length; i++) {
     const file = list[i];
     const path = (file && (file.webkitRelativePath || file.name)) || '';
@@ -221,11 +243,14 @@ export function mountRefPresetImport({ engine, presetSel, refresh }) {
     return ok;
   };
   const origDelete = engine.deleteUserPreset.bind(engine);
-  engine.deleteUserPreset = (name) => {
-    const ok = origDelete(name);
+  engine.deleteUserPreset = async (name) => {
+    const hit = engine.listUserPresets().find((p) => p.name === name);
+    const ok = await origDelete(name);
     if (ok) {
       _rpiStore(RPI_TABLE_KEY + name, null);
       _rpiStoreSamples(name, []).catch(() => {});
+      // Tables that came with presets go once no preset and not the sound playing now refers to them
+      if (hit) engine.orphanTables(hit.patch).then(removePresetTables).catch(() => {});
     }
     return ok;
   };

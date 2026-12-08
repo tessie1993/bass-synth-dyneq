@@ -33,6 +33,7 @@ MODULE_ORDER = [
     "audio-engine.js",
     "file-store.js",
     "asset-import.js",
+    "device-store.js",
     "content-packs.js",
     "ui-shell.js",
     "mod-assign.js",

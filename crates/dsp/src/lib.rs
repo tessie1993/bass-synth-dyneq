@@ -29,6 +29,7 @@ pub mod matrix;
 pub mod mix_route;
 pub mod mixer;
 pub mod mod_dest;
+pub mod mod_link;
 pub mod modulation;
 pub mod notice;
 pub mod osc;

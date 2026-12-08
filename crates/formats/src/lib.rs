@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod assets;
+pub mod device_store;
 pub mod midi;
 pub mod patch_file;
 pub mod preset;

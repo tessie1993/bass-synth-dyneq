@@ -1,8 +1,12 @@
-// Device storage for sequencer banks and imported samples: origin private file system, IndexedDB when it is missing.
+// Device storage for sequencer banks, imported tables and samples, user presets: origin private file system,
+// IndexedDB when it is missing or cannot write files (no createWritable), memory when neither opens.
 const _DS_DIR = 'daw';
 const _DS_IDB = 'bass-synth-daw';
 
 let _dsBackendPromise = null;
+
+// File names may not hold '/' on the origin private file system: names such as 'user-tables/4' are escaped.
+const _dsName = (name) => encodeURIComponent(name).replace(/\*/g, '%2A');
 
 async function _dsOpfs() {
   if (!navigator.storage || typeof navigator.storage.getDirectory !== 'function') return null;
@@ -16,14 +20,14 @@ async function _dsOpfs() {
   return {
     kind: 'opfs',
     async write(name, data) {
-      const h = await dir.getFileHandle(name, { create: true });
+      const h = await dir.getFileHandle(_dsName(name), { create: true });
       const out = await h.createWritable();
       await out.write(data);
       await out.close();
     },
     async read(name) {
       try {
-        const h = await dir.getFileHandle(name);
+        const h = await dir.getFileHandle(_dsName(name));
         return await (await h.getFile()).arrayBuffer();
       } catch (_) {
         return null;
@@ -31,7 +35,7 @@ async function _dsOpfs() {
     },
     async remove(name) {
       try {
-        await dir.removeEntry(name);
+        await dir.removeEntry(_dsName(name));
       } catch (_) {}
     },
   };
@@ -92,6 +96,11 @@ function _dsMemory() {
       m.delete(name);
     },
   };
+}
+
+// 'opfs', 'idb' or 'memory' (nothing survives a reload).
+export async function storeBackendKind() {
+  return (await _dsBackend()).kind;
 }
 
 export async function storeWriteJson(name, obj) {
