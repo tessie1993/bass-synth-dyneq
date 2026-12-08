@@ -60,6 +60,11 @@ pub fn scope(id: u32) -> Option<Scope> {
         {
             Scope::Osc
         }
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END
+            if (id - crate::osc_opts::OPT_BASE) % crate::osc_opts::OPT_STRIDE == crate::osc_opts::K_RATIO =>
+        {
+            Scope::Osc
+        }
         2300..=2304 | 2310..=2323 => Scope::Mix,
         2340 | 2341 | 2344 | 2345 => Scope::Out,
         envelope::CURVE_PARAM_BASE..=2421 => Scope::Env,
@@ -122,6 +127,13 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 9 => &mut p.smp_bpm,
                 _ => return None,
             }
+        }
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END => {
+            let rel = id - crate::osc_opts::OPT_BASE;
+            if rel % crate::osc_opts::OPT_STRIDE != crate::osc_opts::K_RATIO {
+                return None;
+            }
+            &mut o[(rel / crate::osc_opts::OPT_STRIDE) as usize].opts.ratio
         }
         2500..=2559 => {
             let p = &mut o[((id - 2500) / 20) as usize];

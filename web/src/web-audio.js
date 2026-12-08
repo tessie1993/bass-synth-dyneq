@@ -926,15 +926,9 @@ export class WebAudioHost {
     return { transpose: at(_AE_PARAM_ID.KB_TRANSPOSE), key: at(_AE_PARAM_ID.KB_KEY), scale: at(_AE_PARAM_ID.KB_SCALE) };
   }
 
-  // Loads the Rust engine's init patch (the reference synth's "Init Preset"), keeping the locked params.
+  // Loads the Rust engine's init patch (the reference synth's "Init Preset"); it removes every lock (Rust history).
   loadInitPatch() {
-    return this._bulk([
-      _aeCall('hist_push', ['E']),
-      _aeCall('hist_locks_hold', ['E']),
-      _aeCall('engine_init_patch'),
-      _aeCall('hist_locks_reapply', ['E']),
-      _aeCall('engine_all_notes_off'),
-    ]);
+    return this._bulk([_aeCall('hist_init_patch', ['E']), _aeCall('engine_all_notes_off')]).then((r) => this._syncLocks().then(() => r));
   }
 
   // File formats (crates/formats): one job per wasm instance, bytes in, results read back.
@@ -1779,6 +1773,11 @@ export class WebAudioHost {
     return this._edit('hist_reset_param', ['E', Number(id) >>> 0], false);
   }
 
+  // The knob menu's "Reset Control": a locked param is reset too (Rust: hist_reset_control).
+  resetControl(id) {
+    return this._edit('hist_reset_control', ['E', Number(id) >>> 0], false);
+  }
+
   // True when the sound differs from the loaded preset (Rust: hist_dirty).
   presetEdited() {
     return this._ex ? this._ex.ui_preset_edited(this._model) > 0 : false;
@@ -1808,6 +1807,12 @@ export class WebAudioHost {
   startAction(running) {
     const playing = this.getParam(_AE_PARAM_ID.PATTERN_PLAY) >= 0.5;
     return this._ex ? this._ex.ui_start_action(running ? 1 : 0, playing ? 1 : 0) : 0;
+  }
+
+  // A mouse-wheel or arrow-key step on param `id`: the Rust history makes it an undo step, joining further steps
+  // on the same param.
+  touchUndo(id) {
+    this._call([_aeCall('hist_touch', ['E', Number(id) >>> 0])], { quiet: true });
   }
 
   // Resolve true when the history stepped; the page has the restored state by then.
@@ -2107,6 +2112,38 @@ export class WebAudioHost {
   // Param locks: the Rust engine's history host keeps them; only this page changes them, so it mirrors the set.
   isLocked(id) {
     return this._locks.has(Number(id) | 0);
+  }
+
+  // Reloads the lock mirror from the Rust history.
+  _syncLocks() {
+    return this._call([_aeCall('hist_locks_list', ['E'], { out: 'ext', mul: 1 })], { ask: true, quiet: true }).then((r) => {
+      this._locks = new Set(Array.from(r[0].data, Number));
+      this._emit('refresh');
+    });
+  }
+
+  // OSC module menu: whether every param of oscillator `o` is locked; Lock / Unlock Module and Init Module are
+  // Rust edits (ParamHistory::osc_lock_toggle, BassSynthEngine::osc_init).
+  oscModuleLocked(o) {
+    return !!this._num('hist_osc_locked', [o >>> 0], 0);
+  }
+
+  oscModuleLockToggle(o) {
+    return this._call([_aeCall('hist_osc_lock_toggle', [o >>> 0])], { ask: true }).then(() => this._syncLocks());
+  }
+
+  oscModuleInit(o) {
+    return this._edit('mod_osc_init', [o >>> 0]).then((r) => {
+      this._emit('curves');
+      return r;
+    });
+  }
+
+  // Rows of an oscillator settings panel (rustIds('OSC_PANEL')): [{ id, label, widget, list }] as the Rust engine
+  // lays them out for the oscillator's current params.
+  oscPanelRows(o, panel) {
+    const call = _aeCall('engine_osc_panel_rows', [o >>> 0, panel >>> 0], { out: 'ext', mul: _aeStride('OSC_ROW') });
+    return this._read(`oscPanel:${o}:${panel}`, [call], (r) => _aeRecords('OSC_ROW', r[0].data, 0, r[0].r), []);
   }
 
   toggleLock(id) {

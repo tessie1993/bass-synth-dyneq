@@ -207,6 +207,14 @@ pub unsafe extern "C" fn engine_osc_plays_sample(ptr: *const WasmHost, osc: u32)
     (*ptr).engine.osc_plays_sample((osc as usize).min(2)) as u32
 }
 
+/// Settings panel `panel` of `osc` (0 unison, 1 options) into the ext PCM buffer as OSC_ROW records; returns how
+/// many.
+#[no_mangle]
+pub unsafe extern "C" fn engine_osc_panel_rows(ptr: *mut WasmHost, osc: u32, panel: u32) -> u32 {
+    let host = &mut *ptr;
+    host.engine.osc_panel_view(osc as usize, panel, &mut host.ext_pcm) as u32
+}
+
 /// Pack item id (> 0) or -(factory bank + 1) of the wavetable (`sample` 0) or sample source of `osc`.
 #[no_mangle]
 pub unsafe extern "C" fn engine_osc_source_key(ptr: *const WasmHost, osc: u32, sample: u32) -> i32 {

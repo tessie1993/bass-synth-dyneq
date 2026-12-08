@@ -5,6 +5,7 @@ use bass_synth_dsp::dynamic_eq::NUM_EQ_BANDS;
 use bass_synth_dsp::labels::{note_name, LISTS, MOD_SOURCE};
 use bass_synth_dsp::lfo_edit::LfoEditOp as Op;
 use bass_synth_dsp::modulation::{NUM_ENVS, NUM_LFOS, NUM_MACROS};
+use bass_synth_dsp::osc_opts::{PANEL_OPTIONS, PANEL_UNISON, W_KNOB, W_SELECT, W_TOGGLE};
 use bass_synth_dsp::{dest_groups, param_ids, presets};
 
 /// Text: "name\tcategory" per factory preset, in preset index order.
@@ -60,7 +61,7 @@ const LFO_OPS: [(&str, Op); 23] = [
 /// `linePairs` (x, y) pairs, `outputLen` samples. LFO shape blob: one LFO_SHAPE, `points` CURVE_POINTs.
 /// Slot curve blob: one MOD_CURVE, `points` CURVE_POINTs. Rate menu: one LFO_RATE_MENU, `count` LFO_RATEs.
 /// KNOB_ROUTE `flags` holds the ROUTE_FLAG bits. Patch inspection: one PATCH_HEAD, `locks` lock ids.
-const LAYOUTS: [(&str, &[&str]); 14] = [
+const LAYOUTS: [(&str, &[&str]); 15] = [
     (
         "LFO_VIEW",
         &[
@@ -97,6 +98,7 @@ const LAYOUTS: [(&str, &[&str]); 14] = [
     ("PARAM_VALUE", &["id", "value"]),
     ("PATCH_HEAD", &["presetIndex", "hasLocks", "locks"]),
     ("CLIP_NOTE", &["s", "l", "p", "v", "sel"]),
+    ("OSC_ROW", &["id", "label", "widget", "list"]),
     (
         "PARAM_ROW",
         &["id", "min", "max", "default", "step", "unit", "flags", "taper"],
@@ -134,6 +136,12 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
     let menu = SOURCE_MENU
         .iter()
         .map(|&id| ("MOD_SOURCE_MENU", MOD_SOURCE[id as usize], id));
+    let widgets = [("KNOB", W_KNOB), ("SELECT", W_SELECT), ("TOGGLE", W_TOGGLE)]
+        .into_iter()
+        .map(|(n, w)| ("OSC_WIDGET", n, w as u32));
+    let panels = [("UNISON", PANEL_UNISON), ("OPTIONS", PANEL_OPTIONS)]
+        .into_iter()
+        .map(|(n, p)| ("OSC_PANEL", n, p));
     let sizes = [
         ("COUNT", "ENVS", NUM_ENVS),
         ("COUNT", "LFOS", NUM_LFOS),
@@ -157,6 +165,8 @@ fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(kinds)
         .chain(row_flags)
         .chain(menu)
+        .chain(widgets)
+        .chain(panels)
         .chain(sizes)
         .collect()
 }
@@ -318,5 +328,14 @@ mod tests {
         let kinds: Vec<u32> = tables().iter().map(|t| t.0).collect();
         assert_eq!(kinds, [T_PRESETS, T_PARAM_IDS, T_LABELS, T_MOD_DEST_GROUPS, T_LAYOUTS]);
         assert!(kinds.iter().all(|&k| (k as usize) < TABLE_END));
+    }
+
+    #[test]
+    fn osc_row_layout_matches_the_rows_the_engine_writes() {
+        let fields = LAYOUTS.iter().find(|l| l.0 == "OSC_ROW").unwrap().1;
+        assert_eq!(fields.len(), bass_synth_dsp::osc_opts::ROW_FIELDS);
+        let ids = op_ids();
+        assert!(ids.contains(&("OSC_PANEL", "OPTIONS", PANEL_OPTIONS)));
+        assert!(ids.contains(&("OSC_WIDGET", "TOGGLE", W_TOGGLE as u32)));
     }
 }

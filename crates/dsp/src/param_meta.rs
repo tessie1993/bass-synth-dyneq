@@ -464,6 +464,32 @@ fn osc_extras(t: &mut Table) {
         t.choice(b + 18, format!("{p} Spectral Filter"), 4.0);
         t.pct(b + 19, format!("{p} Spectral Mix"), 0.005);
     }
+    for (o, l) in ABC.iter().enumerate() {
+        use crate::osc_opts as x;
+        let id = |k| x::opt_id(o, k);
+        let p = format!("OSC {l}");
+        let n = |c: u8| (c - 1) as f32;
+        t.choice(id(x::K_SRC1), format!("{p} Warp 1 Source"), n(x::NUM_XSRC as u8));
+        t.choice(id(x::K_SRC2), format!("{p} Warp 2 Source"), n(x::NUM_XSRC as u8));
+        t.choice(id(x::K_FM1), format!("{p} Warp 1 FM Type"), n(x::NUM_FM_LAWS));
+        t.choice(id(x::K_FM2), format!("{p} Warp 2 FM Type"), n(x::NUM_FM_LAWS));
+        t.choice(id(x::K_PHASE_MEM), format!("{p} Phase Memory"), n(x::NUM_PHASE_MEMORY));
+        t.toggle(id(x::K_PHASE_LEGATO), format!("{p} Phase Legato"));
+        t.toggle(id(x::K_PITCH_TRACK), format!("{p} Pitch Tracking"));
+        t.toggle(id(x::K_BEND_TRACK), format!("{p} Pitch Bend Tracking"));
+        t.choice(id(x::K_PITCH_MODE), format!("{p} Pitch Mode"), n(x::NUM_PITCH_MODES));
+        t.choice(id(x::K_RATIO_SRC), format!("{p} Ratio Source"), 2.0);
+        t.def(
+            id(x::K_RATIO),
+            format!("{p} Ratio"),
+            x::RATIO_MIN,
+            x::RATIO_MAX,
+            0.001,
+            "x",
+            true,
+            Float,
+        );
+    }
     for (i, l) in ABC.iter().enumerate() {
         t.def(
             3700 + i as u32,

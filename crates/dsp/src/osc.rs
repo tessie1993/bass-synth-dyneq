@@ -285,6 +285,8 @@ pub struct OscParams {
     pub spec_mix: f32,
     /// Multisample mode knobs.
     pub ms: MsParams,
+    /// Cross-mod sources and FM laws, phase memory, pitch tracking and pitch mode.
+    pub opts: crate::osc_opts::OscOpts,
 }
 
 impl Default for OscParams {
@@ -341,6 +343,7 @@ impl Default for OscParams {
             spec_filter: 0,
             spec_mix: 1.0,
             ms: MsParams::default(),
+            opts: crate::osc_opts::OscOpts::default(),
         }
     }
 }
@@ -711,25 +714,18 @@ fn spread_amt(base: f32, u: f32, spread: f32) -> f32 {
 }
 
 #[inline(always)]
-fn fm_mult(params: &OscParams, w1: f32, w2: f32, mod_val: f32, depth: f32) -> f32 {
-    let mut fm = 0.0_f32;
-    if params.warp1_mode == WarpMode::FmFromOther {
-        fm += mod_val * w1 * depth;
-    }
-    if params.warp2_mode == WarpMode::FmFromOther {
-        fm += mod_val * w2 * depth;
-    }
-    (1.0 + fm).clamp(0.05, 8.0)
+fn fm_mult(params: &OscParams, w1: f32, w2: f32, xm: [f32; 2], depth: f32) -> f32 {
+    crate::osc_opts::fm_ratio(params, [w1, w2], xm, depth)
 }
 
 #[inline(always)]
-fn pd_offset(params: &OscParams, w1: f32, w2: f32, mod_val: f32) -> f32 {
+fn pd_offset(params: &OscParams, w1: f32, w2: f32, xm: [f32; 2]) -> f32 {
     let mut pd = 0.0;
     if params.warp1_mode == WarpMode::PdFromOther {
-        pd += mod_val * w1;
+        pd += xm[0] * w1;
     }
     if params.warp2_mode == WarpMode::PdFromOther {
-        pd += mod_val * w2;
+        pd += xm[1] * w2;
     }
     pd
 }
@@ -792,19 +788,11 @@ pub struct OscState {
 /// The knobs a note's start placement depends on.
 type PlaceKey = (f32, f32, f32, f32, bool);
 
-/// Which of OSC A / B / C a partner reads through an FM / PD / AM / RM warp: B reads A, A and C read B.
+/// Which of OSC A / B / C a cross-mod warp reads (by default B reads A, A and C read B; see `osc_opts`).
 /// A modulator still has to be switched on; its LEVEL, PAN and route do not matter.
 pub fn cross_mod_taps(p: &[OscParams; 3]) -> [bool; 3] {
-    let reads = |o: &OscParams| {
-        o.enabled
-            && [o.warp1_mode, o.warp2_mode].iter().any(|m| {
-                matches!(
-                    m,
-                    WarpMode::FmFromOther | WarpMode::PdFromOther | WarpMode::AmFromOther | WarpMode::RmFromOther
-                )
-            })
-    };
-    [reads(&p[1]), reads(&p[0]) || reads(&p[2]), false]
+    let bits = crate::osc_opts::xmod_taps(p);
+    core::array::from_fn(|o| bits & (1 << o) != 0)
 }
 
 fn place_key(params: &OscParams) -> PlaceKey {
@@ -878,6 +866,16 @@ impl OscState {
         }
     }
 
+    /// Running phase of each unison voice.
+    pub fn phases(&self) -> [f32; MAX_UNISON] {
+        self.phases
+    }
+
+    /// Phase memory: starts the note's unison voices at `phases` instead of PHASE and RAND.
+    pub fn set_phases(&mut self, phases: [f32; MAX_UNISON]) {
+        self.phases = phases;
+    }
+
     /// Where each unison voice starts in the sample region.
     fn place(&mut self, params: &OscParams, rng: &mut Rng) {
         let n = params.unison.clamp(1, MAX_UNISON);
@@ -925,7 +923,7 @@ impl OscState {
     }
 
     /// Process one stereo sample for this oscillator.
-    /// `mod_osc_val` is the partner oscillator's `last_mono` (for FM / PD / AM / RM warps).
+    /// `mod_osc_val` is what both warp slots' FM / PD / AM / RM read (see `process_sample_x`).
     #[allow(clippy::too_many_arguments)]
     pub fn process_sample(
         &mut self,
@@ -937,6 +935,39 @@ impl OscState {
         warp2_mod: f32,
         level_mod: f32,
         mod_osc_val: f32,
+        wt_lib: &WavetableLibrary,
+        sample_lib: &SampleLibrary,
+        sample_rate: f32,
+        rng: &mut Rng,
+    ) -> (f32, f32) {
+        self.process_sample_x(
+            params,
+            base_freq,
+            pitch_mod_st,
+            wt_pos_mod,
+            warp1_mod,
+            warp2_mod,
+            level_mod,
+            [mod_osc_val; 2],
+            wt_lib,
+            sample_lib,
+            sample_rate,
+            rng,
+        )
+    }
+
+    /// As `process_sample`, with what WARP 1 and WARP 2 each read from their cross-mod source.
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_sample_x(
+        &mut self,
+        params: &OscParams,
+        base_freq: f32,
+        pitch_mod_st: f32,
+        wt_pos_mod: f32,
+        warp1_mod: f32,
+        warp2_mod: f32,
+        level_mod: f32,
+        xm: [f32; 2],
         wt_lib: &WavetableLibrary,
         sample_lib: &SampleLibrary,
         sample_rate: f32,
@@ -956,42 +987,23 @@ impl OscState {
         }
 
         let total_st = (params.octave * 12 + params.semitone) as f32 + params.fine_cents * 0.01 + pitch_mod_st;
-        let freq = (base_freq * semitones_to_ratio(total_st)).clamp(12.0, sample_rate * 0.45);
+        let freq = (base_freq * semitones_to_ratio(total_st)).clamp(params.opts.min_hz(), sample_rate * 0.45);
         let wt_pos = (params.wt_pos + wt_pos_mod).clamp(0.0, 1.0);
         let w1 = (params.warp1_amt + warp1_mod).clamp(0.0, 1.0);
         let w2 = (params.warp2_amt + warp2_mod).clamp(0.0, 1.0);
 
         let (mut out_l, mut out_r) = match params.mode {
-            OscMode::Wavetable => {
-                self.process_wavetable(params, freq, wt_pos, w1, w2, mod_osc_val, wt_lib, sample_rate)
+            OscMode::Wavetable => self.process_wavetable(params, freq, wt_pos, w1, w2, xm, wt_lib, sample_rate),
+            OscMode::Sample => {
+                self.process_sample_mode(params, freq, base_freq, wt_pos, w1, w2, xm, sample_lib, sample_rate)
             }
-            OscMode::Sample => self.process_sample_mode(
-                params,
-                freq,
-                base_freq,
-                wt_pos,
-                w1,
-                w2,
-                mod_osc_val,
-                sample_lib,
-                sample_rate,
-            ),
             OscMode::Multisample if sample_lib.multi.get(self.ms_slot as usize).is_some() => {
                 let slot = self.ms_slot as usize;
                 let gen = sample_lib.multi.generation(slot);
                 match sample_lib.multi.get(slot) {
-                    Some(inst) => self.process_multisample(
-                        params,
-                        freq,
-                        base_freq,
-                        w1,
-                        w2,
-                        mod_osc_val,
-                        inst,
-                        gen,
-                        sample_rate,
-                        rng,
-                    ),
+                    Some(inst) => {
+                        self.process_multisample(params, freq, base_freq, w1, w2, xm, inst, gen, sample_rate, rng)
+                    }
                     None => (0.0, 0.0),
                 }
             }
@@ -1007,17 +1019,7 @@ impl OscState {
                 };
                 let mut zoned = *params;
                 zoned.bank = zone;
-                self.process_sample_mode(
-                    &zoned,
-                    freq,
-                    base_freq,
-                    wt_pos,
-                    w1,
-                    w2,
-                    mod_osc_val,
-                    sample_lib,
-                    sample_rate,
-                )
+                self.process_sample_mode(&zoned, freq, base_freq, wt_pos, w1, w2, xm, sample_lib, sample_rate)
             }
             OscMode::Granular => self.process_granular(
                 params,
@@ -1026,14 +1028,12 @@ impl OscState {
                 wt_pos,
                 w1,
                 w2,
-                mod_osc_val,
+                xm,
                 sample_lib,
                 sample_rate,
                 rng,
             ),
-            OscMode::Spectral => {
-                self.process_spectral(params, freq, wt_pos, w1, w2, mod_osc_val, sample_lib, sample_rate)
-            }
+            OscMode::Spectral => self.process_spectral(params, freq, wt_pos, w1, w2, xm, sample_lib, sample_rate),
         };
 
         // Constant-power pan
@@ -1060,7 +1060,7 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         wt_lib: &WavetableLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
@@ -1077,7 +1077,7 @@ impl OscState {
         let smooth = self.wt_smooth;
         let uni = Unison::new(params);
         // True FM modulates instantaneous frequency before phase integration
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
+        let fm = fm_mult(params, w1, w2, xm, 3.5);
         let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
 
         let mut sum_l = 0.0_f32;
@@ -1096,10 +1096,10 @@ impl OscState {
             let wv = spread_amt(wt_pos, uv.u, params.uni_wt);
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
+            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, xm[0]);
+            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, xm[1]);
 
-            let read_inc = inc * warp_read_rate(params.warp1_mode, w1v) * warp_read_rate(params.warp2_mode, w2v);
+            let read_inc = inc.abs() * warp_read_rate(params.warp1_mode, w1v) * warp_read_rate(params.warp2_mode, w2v);
             let cur = bank.cursor_smooth(wv, read_inc, smooth);
             let mut s = bank.read(&cur, p2);
             if odd_even {
@@ -1111,18 +1111,18 @@ impl OscState {
                 s,
                 params.warp1_mode,
                 w1v,
-                mod_osc_val,
+                xm[0],
                 &mut f[0],
-                voice_freq,
+                voice_freq.abs(),
                 sample_rate,
             );
             s = apply_amp_warp(
                 s,
                 params.warp2_mode,
                 w2v,
-                mod_osc_val,
+                xm[1],
                 &mut f[1],
-                voice_freq,
+                voice_freq.abs(),
                 sample_rate,
             );
 
@@ -1144,14 +1144,14 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
         let rate = sample_speed(params, freq, base_freq, sample_lib, sample_rate)
             * params.scan.abs()
-            * fm_mult(params, w1, w2, mod_osc_val, 2.0);
-        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / sample_lib.len_of(params.bank) as f64;
+            * fm_mult(params, w1, w2, xm, 2.0).abs();
+        let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / sample_lib.len_of(params.bank) as f64;
         let legacy = params.smp_loop == SampleLoop::Scan && !params.smp_reverse && params.scan >= 0.0;
         let uni = Unison::new(params);
         let mut sum_l = 0.0_f32;
@@ -1192,8 +1192,8 @@ impl OscState {
             };
             let mut s = match pos {
                 Some(pos) => {
-                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, mod_osc_val);
-                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, mod_osc_val);
+                    let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
+                    rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
                     let dry = read(rp + pd);
                     if params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven {
                         let opp = read(opposite_pos(rp, lo, hi) + pd);
@@ -1206,8 +1206,8 @@ impl OscState {
             };
             let vf = freq * uv.detune * uv.stack;
             let f = &mut self.warp_filt[v];
-            s = apply_amp_warp(s, params.warp1_mode, w1v, mod_osc_val, &mut f[0], vf, sample_rate);
-            s = apply_amp_warp(s, params.warp2_mode, w2v, mod_osc_val, &mut f[1], vf, sample_rate);
+            s = apply_amp_warp(s, params.warp1_mode, w1v, xm[0], &mut f[0], vf, sample_rate);
+            s = apply_amp_warp(s, params.warp2_mode, w2v, xm[1], &mut f[1], vf, sample_rate);
             sum_l += s * uv.gain_l;
             sum_r += s * uv.gain_r;
             norm += uv.power;
@@ -1272,7 +1272,7 @@ impl OscState {
         base_freq: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         inst: &Instrument,
         gen: u32,
         sample_rate: f32,
@@ -1304,7 +1304,7 @@ impl OscState {
         } else {
             midi_to_hz(60.0) * freq / base_freq.max(1.0)
         };
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 2.0);
+        let fm = fm_mult(params, w1, w2, xm, 2.0).abs();
         // Per layer: envelope times gain, zone pan, read step and bounds
         let mut amp = [(0.0_f32, 0.0_f32); MAX_LAYERS];
         let mut step = [0.0_f64; MAX_LAYERS];
@@ -1353,8 +1353,8 @@ impl OscState {
                 });
                 let (lo, hi) = looping.map_or((start as f64, end as f64), |(a, b)| (a as f64, b as f64));
                 let pos = layer.pos[v];
-                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, mod_osc_val);
-                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, mod_osc_val);
+                let mut rp = warp_pos(pos, lo, hi, params.warp1_mode, w1v, xm[0]);
+                rp = warp_pos(rp, lo, hi, params.warp2_mode, w2v, xm[1]);
                 let rp = rp.clamp(start as f64, (end - 1) as f64);
                 let i0 = rp as usize;
                 let frac = (rp - i0 as f64) as f32;
@@ -1380,11 +1380,11 @@ impl OscState {
             }
             let vf = freq * uv.detune * uv.stack;
             let fl = &mut self.warp_filt[v];
-            l = apply_amp_warp(l, params.warp1_mode, w1v, mod_osc_val, &mut fl[0], vf, sample_rate);
-            l = apply_amp_warp(l, params.warp2_mode, w2v, mod_osc_val, &mut fl[1], vf, sample_rate);
+            l = apply_amp_warp(l, params.warp1_mode, w1v, xm[0], &mut fl[0], vf, sample_rate);
+            l = apply_amp_warp(l, params.warp2_mode, w2v, xm[1], &mut fl[1], vf, sample_rate);
             let fr = &mut self.ms_filt_r[v];
-            r = apply_amp_warp(r, params.warp1_mode, w1v, mod_osc_val, &mut fr[0], vf, sample_rate);
-            r = apply_amp_warp(r, params.warp2_mode, w2v, mod_osc_val, &mut fr[1], vf, sample_rate);
+            r = apply_amp_warp(r, params.warp1_mode, w1v, xm[0], &mut fr[0], vf, sample_rate);
+            r = apply_amp_warp(r, params.warp2_mode, w2v, xm[1], &mut fr[1], vf, sample_rate);
             sum_l += l * uv.gain_l;
             sum_r += r * uv.gain_r;
         }
@@ -1463,7 +1463,7 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         sample_lib: &SampleLibrary,
         sample_rate: f32,
         rng: &mut Rng,
@@ -1515,8 +1515,8 @@ impl OscState {
             }
         }
 
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 2.0) as f64;
-        let pd = pd_offset(params, w1, w2, mod_osc_val) as f64 * 64.0 / buf_len;
+        let fm = fm_mult(params, w1, w2, xm, 2.0).abs() as f64;
+        let pd = pd_offset(params, w1, w2, xm) as f64 * 64.0 / buf_len;
         let odd_even = params.warp1_mode == WarpMode::OddEven || params.warp2_mode == WarpMode::OddEven;
         let mut sum_l = 0.0_f32;
         let mut sum_r = 0.0_f32;
@@ -1531,8 +1531,8 @@ impl OscState {
             }
             let w1v = spread_amt(w1, g.u, params.uni_warp1);
             let w2v = spread_amt(w2, g.u, params.uni_warp2);
-            let mut rp = warp_pos(g.pos, start, end, params.warp1_mode, w1v, mod_osc_val);
-            rp = warp_pos(rp, start, end, params.warp2_mode, w2v, mod_osc_val);
+            let mut rp = warp_pos(g.pos, start, end, params.warp1_mode, w1v, xm[0]);
+            rp = warp_pos(rp, start, end, params.warp2_mode, w2v, xm[1]);
             let mut s = sample_lib.read_region(params.bank, rp + pd);
             if odd_even {
                 let opp = sample_lib.read_region(params.bank, opposite_pos(rp, start, end) + pd);
@@ -1551,11 +1551,11 @@ impl OscState {
         let norm = 1.4 / overlap.sqrt();
         let (mut l, mut r) = (sum_l * norm, sum_r * norm);
         let [fl, fr] = &mut self.warp_filt[0];
-        l = apply_amp_warp(l, params.warp1_mode, w1, mod_osc_val, fl, freq, sample_rate);
-        r = apply_amp_warp(r, params.warp1_mode, w1, mod_osc_val, fr, freq, sample_rate);
+        l = apply_amp_warp(l, params.warp1_mode, w1, xm[0], fl, freq, sample_rate);
+        r = apply_amp_warp(r, params.warp1_mode, w1, xm[0], fr, freq, sample_rate);
         let [fl2, fr2] = &mut self.warp_filt[1];
-        l = apply_amp_warp(l, params.warp2_mode, w2, mod_osc_val, fl2, freq, sample_rate);
-        r = apply_amp_warp(r, params.warp2_mode, w2, mod_osc_val, fr2, freq, sample_rate);
+        l = apply_amp_warp(l, params.warp2_mode, w2, xm[1], fl2, freq, sample_rate);
+        r = apply_amp_warp(r, params.warp2_mode, w2, xm[1], fr2, freq, sample_rate);
         (l, r)
     }
 
@@ -1567,7 +1567,7 @@ impl OscState {
         wt_pos: f32,
         w1: f32,
         w2: f32,
-        mod_osc_val: f32,
+        xm: [f32; 2],
         sample_lib: &SampleLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
@@ -1576,7 +1576,7 @@ impl OscState {
         let manual = params.smp_loop == SampleLoop::Scan;
         let step = params.scan.abs() as f64 / buf_len;
         let uni = Unison::new(params);
-        let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
+        let fm = fm_mult(params, w1, w2, xm, 3.5).abs();
         let fc = 20.0 * 1000.0_f32.powf(params.spec_cut.clamp(0.0, 1.0));
         let mix = params.spec_mix.clamp(0.0, 1.0);
         let (odd_w, even_w) = odd_even_weights(params.warp1_mode, w1, params.warp2_mode, w2);
@@ -1652,8 +1652,8 @@ impl OscState {
             self.phases[v] = (raw_p + freqs[v] / sample_rate).rem_euclid(1.0);
             let w1v = spread_amt(w1, uv.u, params.uni_warp1);
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
-            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, mod_osc_val);
-            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, mod_osc_val);
+            let p1 = apply_phase_warp(raw_p, params.warp1_mode, w1v, xm[0]);
+            let p2 = apply_phase_warp(p1, params.warp2_mode, w2v, xm[1]);
             let tab = &self.spec_tab[if shared { 0 } else { v }];
             let x = p2.clamp(0.0, 1.0) * spectral::SPEC_TAB as f32;
             let i = (x as usize).min(spectral::SPEC_TAB - 1);
@@ -1662,24 +1662,8 @@ impl OscState {
             let b = tab[1][i] + (tab[1][i + 1] - tab[1][i]) * f;
             let mut s = a + (b - a) * xf;
             let filt = &mut self.warp_filt[v];
-            s = apply_amp_warp(
-                s,
-                params.warp1_mode,
-                w1v,
-                mod_osc_val,
-                &mut filt[0],
-                freqs[v],
-                sample_rate,
-            );
-            s = apply_amp_warp(
-                s,
-                params.warp2_mode,
-                w2v,
-                mod_osc_val,
-                &mut filt[1],
-                freqs[v],
-                sample_rate,
-            );
+            s = apply_amp_warp(s, params.warp1_mode, w1v, xm[0], &mut filt[0], freqs[v], sample_rate);
+            s = apply_amp_warp(s, params.warp2_mode, w2v, xm[1], &mut filt[1], freqs[v], sample_rate);
             sum_l += s * uv.gain_l;
             sum_r += s * uv.gain_r;
         }

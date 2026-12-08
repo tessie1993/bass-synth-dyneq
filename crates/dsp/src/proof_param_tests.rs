@@ -114,6 +114,28 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
                 _ => Vec::new(),
             }
         }
+        crate::osc_opts::OPT_BASE..=crate::osc_opts::OPT_END => osc_opt_setup(id),
+        _ => Vec::new(),
+    }
+}
+
+/// The oscillator options act only in the setting they belong to: a warp slot on FM for its source
+/// and FM law, mono retriggers for phase legato, an untracked pitch with the bend up for bend
+/// tracking (heard in the sample rigs), and distinct semitones for the pitch modes and ratio.
+fn osc_opt_setup(id: u32) -> Vec<(u32, f32)> {
+    use crate::osc_opts::*;
+    let (o, k) = ((id - OPT_BASE) / OPT_STRIDE, (id - OPT_BASE) % OPT_STRIDE);
+    let b = 100 + 20 * o;
+    let opt = |k: u32| OPT_BASE + OPT_STRIDE * o + k;
+    let ratio_mode = (opt(K_PITCH_MODE), PITCH_RATIO as f32);
+    match k {
+        K_SRC1 | K_FM1 => vec![(b + 13, 11.0), (b + 14, 1.0)],
+        K_SRC2 | K_FM2 => vec![(b + 15, 11.0), (b + 16, 1.0)],
+        K_PHASE_LEGATO => vec![(2, 1.0), (18, 0.0)],
+        K_BEND_TRACK => vec![(opt(K_PITCH_TRACK), 0.0), (4, 2.0)],
+        K_PITCH_MODE => vec![(b + 4, 7.0)],
+        K_RATIO_SRC => vec![ratio_mode, (104, 3.0), (124, 5.0), (144, 9.0)],
+        K_RATIO => vec![ratio_mode],
         _ => Vec::new(),
     }
 }
