@@ -70,7 +70,7 @@ import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
 import { mountClipUi } from './ui-clip.js';
 import { mountLibrary } from './ui-library.js';
-import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage } from './ui-pages.js';
+import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage, pgOncePerFrame } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
 import { setCardSummary, knobReadouts, mountBook, mountCardsWhenPhone } from './ui-shell.js';
 
@@ -1388,7 +1388,7 @@ export function mountSynthUi(container, host) {
       if (isMs()) msView.refresh();
     });
 
-    const drawOscDisplay = () => {
+    const paintOscDisplay = () => {
       const ctx = wtCanvas.getContext('2d');
       if (!ctx) return;
       // Drawn in a 240 x 104 space scaled to the shown size (crisp at any height); a hidden canvas keeps its backing
@@ -1565,6 +1565,7 @@ export function mountSynthUi(container, host) {
         }
       }
     };
+    const drawOscDisplay = pgOncePerFrame(paintOscDisplay);
 
     viewToggle.addEventListener('click', () => {
       is3D = !is3D;
