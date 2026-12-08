@@ -2703,7 +2703,7 @@ ul.sq-hint { padding-left: 14px; }
 /* ==== ARP / CLIP modules + the reference synth keyboard strip (end) ==== */
 
 /* ===== Content packs: source button, sample playback bar, content browser ===== */
-.s2-bank-sel[hidden], .s2-morph-btn[hidden], .s2-smp-bar[hidden], .s2-smp-range[hidden], .s2-smp-cell[hidden] { display: none !important; }
+.s2-bank-sel[hidden], .s2-morph-btn[hidden], .s2-smp-bar[hidden], .s2-smp-range[hidden], .s2-smp-cell[hidden], .s2-knob-grid[hidden] { display: none !important; }
 .s2-source-btn {
   flex: 1 1 auto;
   min-width: 0;
