@@ -722,14 +722,33 @@ mod tests {
             let mut d = OscDisplay::default();
             let wave = of(&items(&mut d, &e), Style::Wave);
             assert_eq!(wave.len(), W as usize);
+            // Each column spans the min..max of its own slice of the played buffer, scaled to its peak
             let buf = &e.sample_lib.samples[bank as usize];
             let peak = buf.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
-            let i = buf.iter().position(|v| v.abs() == peak).unwrap();
-            let c = i * W as usize / buf.len();
-            let tall = wave[c][4] - wave[c][2];
+            let (mid, gain) = (0.5 * H, 0.45 * H / peak);
+            for (c, col) in wave.iter().enumerate() {
+                let (i0, i1) = (c * buf.len() / W as usize, (c + 1) * buf.len() / W as usize);
+                let (lo, hi) = buf[i0..i1]
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+                let top = mid - hi * gain;
+                assert!(
+                    (col[2] - top).abs() < 1e-3,
+                    "bank {bank} column {c} top {} vs {top}",
+                    col[2]
+                );
+                assert!(
+                    (col[4] - (mid - lo * gain).max(top + 1.0)).abs() < 1e-3,
+                    "bank {bank} column {c} bottom"
+                );
+            }
+            let reach = wave
+                .iter()
+                .map(|c| (mid - c[2]).max(c[4] - mid))
+                .fold(0.0_f32, f32::max);
             assert!(
-                tall > 0.8 * 0.45 * H,
-                "column {c} under the sample's peak is {tall} px tall"
+                (reach - 0.45 * H).abs() < 1e-3,
+                "the loudest column reaches the scale: {reach}"
             );
         }
         assert_eq!(
