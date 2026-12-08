@@ -1,6 +1,7 @@
 //! Factory presets as data: parameter values, matrix routings and LFO graphs, applied on top of the Init patch.
 //! Eleven categories: Bass, Lead, Keys, Pad, Atmos, Brass, Strings, Sequence, Arp, Drums, FX.
-//! Macro layout: M1 timbre, M2 movement, M3 cutoff, M4 resonance, M5-M7 drive, space and shape, M8 width or colour.
+//! Macro layout: M1 timbre, M2 movement, M3 cutoff, M4 resonance (named per preset), M5-M7 drive, space and shape, M8 width or colour.
+//! Every preset also answers the mod wheel, aftertouch and velocity; velocity rows come with a lower base so a 0.8 hit sounds as before.
 
 use crate::modulation::ModSource as S;
 
@@ -7194,6 +7195,35 @@ mod tests {
             }
         }
         assert!(errs.is_empty(), "{}", errs.join("\n"));
+    }
+
+    #[test]
+    fn every_preset_names_four_live_macros_and_answers_wheel_and_aftertouch() {
+        let macro_src = [S::Macro1, S::Macro2, S::Macro3, S::Macro4];
+        for (i, p) in FACTORY.iter().enumerate() {
+            assert_eq!(preset_macro_names(i), p.macros);
+            let mut names = p.macros.to_vec();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), 4, "{} repeats a macro name", p.name);
+            for (k, n) in p.macros.iter().enumerate() {
+                assert!(!n.trim().is_empty() && n.len() <= 12, "{} macro {}: {n:?}", p.name, k + 1);
+                assert!(
+                    p.mods.iter().any(|m| m.src == macro_src[k] && m.amt.abs() > 1e-3),
+                    "{}: macro {} ({n}) moves nothing",
+                    p.name,
+                    k + 1
+                );
+            }
+            for src in [S::ModWheel, S::Aftertouch] {
+                assert!(
+                    p.mods.iter().any(|m| (m.src == src || m.aux == src) && m.amt.abs() > 1e-3),
+                    "{} ignores {src:?}",
+                    p.name
+                );
+            }
+            assert!(p.mods.iter().all(|m| (-1.0..=1.0).contains(&m.curve)), "{} row curve out of range", p.name);
+        }
     }
 
     const CATEGORIES: [(&str, usize); 11] = [
