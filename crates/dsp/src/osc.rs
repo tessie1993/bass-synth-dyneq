@@ -248,8 +248,10 @@ impl WarpMode {
 const WARP_OS: usize = 4;
 /// Crossfade from the old warp modes to the new ones when a mode changes under a note.
 const WARP_XFADE_S: f32 = 0.010;
-/// Samples a new warp path renders before its fade starts: the decimators' memory.
-const WARP_SETTLE: usize = 48;
+/// Group delay of the warp decimators in samples: an oversampled path reads that far ahead.
+const WARP_LEAD: f32 = 14.25;
+/// Samples of the cycle an oversampled path runs through before its first output: the decimators' memory.
+const WARP_PRIME: usize = 32;
 /// Ramp of an oscillator switched on or off under a note.
 const OSC_SWITCH_S: f32 = 0.005;
 
@@ -948,6 +950,9 @@ fn sample_speed(params: &OscParams, freq: f32, base_freq: f32, lib: &SampleLibra
 struct WarpPath {
     modes: (WarpMode, WarpMode),
     os: bool,
+    primed: bool,
+    /// Each unison voice's warp amounts as this path last played them: a path fading out keeps them.
+    held: [[f32; 2]; MAX_UNISON],
     filt: [[[f32; 2]; 2]; MAX_UNISON],
     dec: [Decimator4; 2],
 }
@@ -957,6 +962,8 @@ impl WarpPath {
         Self {
             modes,
             os: modes.0.needs_oversampling() || modes.1.needs_oversampling(),
+            primed: false,
+            held: [[0.0; 2]; MAX_UNISON],
             filt: [[[0.0; 2]; 2]; MAX_UNISON],
             dec: [Decimator4::NEW; 2],
         }
@@ -974,34 +981,58 @@ struct WarpRun<'a, 'b> {
 
 impl WarpPath {
     /// Sum of `taps` through this path's warps, at four times the rate with the steps corrected and
-    /// decimated back when the modes need it.
+    /// decimated back when the modes need it, in time with the plain rate. A path `fading` out
+    /// plays on with the warp amounts it had.
     #[inline(always)]
-    fn render(&mut self, taps: &[VoiceTap], r: &WarpRun) -> (f32, f32) {
+    fn render(&mut self, taps: &[VoiceTap], r: &WarpRun, fading: bool) -> (f32, f32) {
+        if !fading {
+            for (h, t) in self.held.iter_mut().zip(taps) {
+                *h = [t.w1, t.w2];
+            }
+        }
+        if self.os && !self.primed {
+            self.primed = true;
+            for k in (1..=WARP_PRIME).rev() {
+                self.run(taps, r, k as f32);
+            }
+        }
+        self.run(taps, r, 0.0)
+    }
+
+    /// One output sample with the phases `back` samples behind the taps.
+    #[inline(always)]
+    fn run(&mut self, taps: &[VoiceTap], r: &WarpRun, back: f32) -> (f32, f32) {
         let (m1, m2) = self.modes;
         let subs = if self.os { WARP_OS } else { 1 };
         let run_rate = r.sample_rate * subs as f32;
         let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
         let mut acc = [[0.0_f32; 2]; WARP_OS];
-        for (t, f) in taps.iter().zip(self.filt.iter_mut()) {
+        for ((t, f), &[w1, w2]) in taps.iter().zip(self.filt.iter_mut()).zip(&self.held) {
             let ws = WarpSet {
                 m1,
-                a1: t.w1,
+                a1: w1,
                 m2,
-                a2: t.w2,
+                a2: w2,
                 xm: r.xm,
                 var: r.var,
                 odd_even,
             };
-            let rate = warp_read_rate(m1, t.w1) * warp_read_rate(m2, t.w2);
+            let rate = warp_read_rate(m1, w1) * warp_read_rate(m2, w2);
             let cur = r.bank.cursor_smooth(t.wt, t.inc.abs() * rate / subs as f32, r.smooth);
             let dt = t.inc / subs as f32;
             let blep = self.os && dt > 0.0 && dt < 0.25;
             let flip = if blep { ws.flip_edge() } else { None };
+            let corners = if blep { ws.corners() } else { Corners::default() };
+            let p0 = if self.os {
+                (t.p + t.inc * (WARP_LEAD - back)).rem_euclid(1.0)
+            } else {
+                t.p
+            };
             for (j, out) in acc.iter_mut().enumerate().take(subs) {
                 let ph = if j == 0 {
-                    t.p
+                    p0
                 } else {
-                    (t.p + dt * j as f32).rem_euclid(1.0)
+                    (p0 + dt * j as f32).rem_euclid(1.0)
                 };
                 let mut s = ws.read(r.bank, &cur, ph);
                 if blep {
@@ -1009,9 +1040,12 @@ impl WarpPath {
                     if let Some(e) = flip {
                         s += ws.blep(r.bank, &cur, ph, e, dt);
                     }
+                    for &e in &corners.at[..corners.n] {
+                        s += ws.blamp(r.bank, &cur, ph, e, dt);
+                    }
                 }
-                s = apply_amp_warp(s, m1, t.w1, r.xm[0], &mut f[0], t.freq, run_rate);
-                s = apply_amp_warp(s, m2, t.w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                s = apply_amp_warp(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
+                s = apply_amp_warp(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
                 out[0] += s * t.gain_l;
                 out[1] += s * t.gain_r;
             }
@@ -1078,6 +1112,55 @@ impl WarpSet {
         }
     }
 
+    /// Where in the oscillator cycle the warped read changes slope, the cycle start included, when
+    /// that is known without inverting a phase warp.
+    #[inline(always)]
+    fn corners(&self) -> Corners {
+        let mut c = Corners::default();
+        c.push(0.0);
+        let (mode, amt) = if self.m1.moves_phase() || self.m2 == WarpMode::Off {
+            (self.m1, self.a1)
+        } else {
+            (self.m2, self.a2)
+        };
+        match mode {
+            WarpMode::AsymPlus if amt > 1e-5 => c.push(0.5 + amt * 0.42),
+            WarpMode::AsymMinus if amt > 1e-5 => c.push(0.5 - amt * 0.42),
+            WarpMode::AsymPlusMinus => c.push(0.5 + (amt * 2.0 - 1.0) * 0.42),
+            WarpMode::Mirror => {
+                let shift = mirror_shift(amt);
+                c.push(0.5 * shift);
+                c.push(0.5);
+                c.push(1.0 - 0.5 * shift);
+            }
+            WarpMode::Pwm if amt > 1e-5 => {
+                let w = pwm_width(amt);
+                c.push(w * (1.0 - (0.5 * (1.0 - w)).min(1.0 / 32.0)));
+            }
+            _ => {}
+        }
+        c
+    }
+
+    /// PolyBLAMP correction at phase `p` (step `dt` per sample) for the change of slope at `edge`.
+    #[inline(always)]
+    fn blamp(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
+        let d = (p - edge).rem_euclid(1.0);
+        let x = if d < dt {
+            d / dt
+        } else if d > 1.0 - dt {
+            (1.0 - d) / dt
+        } else {
+            return 0.0;
+        };
+        const H: f32 = 1e-3;
+        let at = |q: f32| self.read(bank, cur, q.rem_euclid(1.0));
+        let after = (at(edge + H) - at(edge)) / H;
+        let before = (at(edge - 1e-5) - at(edge - 1e-5 - H)) / H;
+        let r = 1.0 - x;
+        (after - before) * dt * r * r * r / 6.0
+    }
+
     /// PolyBLEP correction at phase `p` (step `dt` per sample) for the step the warped cycle makes at `edge`.
     #[inline(always)]
     fn blep(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
@@ -1093,6 +1176,23 @@ impl WarpSet {
         };
         let jump = self.read(bank, cur, edge) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
         0.5 * jump * pb
+    }
+}
+
+/// Up to four slope corners of a warped cycle.
+#[derive(Clone, Copy, Default)]
+struct Corners {
+    at: [f32; 4],
+    n: usize,
+}
+
+impl Corners {
+    #[inline(always)]
+    fn push(&mut self, e: f32) {
+        if self.n < self.at.len() {
+            self.at[self.n] = e;
+            self.n += 1;
+        }
     }
 }
 
@@ -1518,8 +1618,7 @@ impl OscState {
         if modes != self.paths[self.path].modes {
             self.path ^= 1;
             self.paths[self.path] = self.warp_path(modes);
-            // An oversampled path fades in once its decimators have filled
-            self.xfade = 1.0 + WARP_SETTLE as f32 * fade_step;
+            self.xfade = 1.0;
         }
         let bank = wt_lib.view(params.bank);
         let r = WarpRun {
@@ -1529,9 +1628,9 @@ impl OscState {
             var: params.sync_var,
             sample_rate,
         };
-        let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r);
+        let (mut sum_l, mut sum_r) = self.paths[self.path].render(taps, &r, false);
         if self.xfade > 0.0 {
-            let (old_l, old_r) = self.paths[self.path ^ 1].render(taps, &r);
+            let (old_l, old_r) = self.paths[self.path ^ 1].render(taps, &r, true);
             let x = self.xfade.min(1.0);
             sum_l += (old_l - sum_l) * x;
             sum_r += (old_r - sum_r) * x;
@@ -3744,6 +3843,14 @@ mod osc_panel_tests {
         // Once the fade is over it plays the new mode
         let fresh = render_hz(&flipped, LOW_HZ, 4800, false);
         assert!(rel_diff(&fresh[at + 960..], &out[at + 960..]) < 1e-4);
+        // Back to Off with the amount at 0: the fading Flip keeps the amount it had
+        let back = render_hz_with(&flipped, LOW_HZ, 4800, false, |i, p| {
+            if i == at {
+                *p = base;
+            }
+        });
+        let step = max_step(&back[at - 1..at + 960]);
+        assert!(step < own + 0.02 * amp, "switching back steps {step}");
     }
 
     #[test]

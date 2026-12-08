@@ -30,7 +30,7 @@ const PARAM_RANGES: [(u32, u32); 54] = [
     (1600, 1664),
     (1700, 1779),
     (1780, 1799),
-    (1803, 1815),
+    (1803, 1818),
     (1820, 1851),
     // the clip slot before the clip's values, so a slot change does not take them along
     (1514, 1517),

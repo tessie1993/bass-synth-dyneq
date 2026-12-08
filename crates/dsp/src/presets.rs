@@ -451,7 +451,7 @@ static FACTORY: [FactoryPreset; 200] = [
         name: "Click Floor",
         category: "Bass",
         params: &[
-            (MASTER, 0.715), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.35),
+            (MASTER, 0.68), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.35),
             (A + POS, 0.1), (A + W1, 2.0), (A + W1A, 0.15), (A + LVL, 0.95),
             (NOISE_ON, 1.0), (NOISE_TYPE, 3.0), (NOISE_LVL, 0.5), (NOISE_PITCH, 0.35), (NOISE_SHOT, 1.0),
             (NOISE_ROUTE, 3.0),
