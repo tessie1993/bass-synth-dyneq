@@ -106,17 +106,16 @@ pub fn sniff(b: &[u8], path: &str) -> Option<Kind> {
     None
 }
 
-/// Wavetable audio embedded in a preset (a wavetable WAV or any audio file) -> the 16 x 1024 engine
-/// table: the file's frame size when it declares one, else the automatic mode. `right` takes the
-/// right channel of a stereo file (OSC B).
-pub fn embedded_wavetable(bytes: &[u8], right: bool) -> Result<alloc::vec::Vec<f32>, &'static str> {
+/// Wavetable audio embedded in a preset (a wavetable WAV or any audio file) -> its frames, kept at
+/// their count (`wavetable::FRAME` samples each): the file's frame size when it declares one, else
+/// the automatic mode. `right` takes the right channel of a stereo file (OSC B).
+pub fn embedded_wavetable(bytes: &[u8], right: bool) -> Result<wavetable::Frames, &'static str> {
     let a = audio::decode(bytes)?;
-    let f = wavetable::from_audio(a.channel(right), a.rate, wavetable::Mode::Auto, a.clm)?;
-    Ok(f.engine_table())
+    wavetable::from_audio(a.channel(right), a.rate, wavetable::Mode::Auto, a.clm)
 }
 
-/// Raw float frames of `frame_len` samples each (no file header) -> the 16 x 1024 engine table.
-pub fn embedded_frames(pcm: &[f32], frame_len: usize) -> Result<alloc::vec::Vec<f32>, &'static str> {
+/// Raw float frames of `frame_len` samples each (no file header) -> its frames, kept at their count.
+pub fn embedded_frames(pcm: &[f32], frame_len: usize) -> Result<wavetable::Frames, &'static str> {
     if frame_len == 0 {
         return Err("Wavetable frame size is zero");
     }
@@ -124,13 +123,12 @@ pub fn embedded_frames(pcm: &[f32], frame_len: usize) -> Result<alloc::vec::Vec<
     if count == 0 {
         return Err("Wavetable is shorter than one frame");
     }
-    let f = wavetable::from_audio(
+    wavetable::from_audio(
         &pcm[..count * frame_len],
         44_100,
         wavetable::Mode::Split(frame_len),
         None,
-    )?;
-    Ok(f.engine_table())
+    )
 }
 
 /// Noise audio embedded in a preset -> (channels, sample rate), at most `batch::NOISE_MAX_FRAMES`
@@ -179,9 +177,15 @@ mod tests {
         let four = cycle.repeat(4);
         let wav = audio::tests::wav_bytes(&[&four, &four], 44_100, Some(2048), None);
         let t = embedded_wavetable(&wav, true).unwrap();
-        assert_eq!(t.len(), 16 * 1024);
-        assert!((t[256] - 0.5).abs() < 1e-3, "{}", t[256]);
-        assert_eq!(embedded_frames(&four, 2048).unwrap().len(), 16 * 1024);
+        assert_eq!((t.count, t.data.len()), (4, 4 * 2048));
+        assert!((t.data[512] - 0.5).abs() < 1e-3, "{}", t.data[512]);
+        let f = embedded_frames(&four, 2048).unwrap();
+        assert_eq!((f.count, f.data.len()), (4, 4 * 2048));
+        assert!(
+            (f.data[3 * 2048 + 512] - 0.5).abs() < 1e-3,
+            "{}",
+            f.data[3 * 2048 + 512]
+        );
         assert!(embedded_frames(&four, 0).is_err());
         assert!(embedded_frames(&four[..100], 2048).is_err());
         let (chans, rate) = embedded_noise(&wav).unwrap();

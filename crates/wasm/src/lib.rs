@@ -28,6 +28,7 @@ mod rules;
 mod tables;
 mod ui_law;
 mod ui_tables;
+mod wt_sized;
 
 mod midi;
 mod patch_file;

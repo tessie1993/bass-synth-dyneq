@@ -1,6 +1,6 @@
 //! Audio and images as wavetables. Every import mode cuts single cycles out of the source, each read
-//! band-limited to `FRAME` samples, at most `MAX_FRAMES` of them (spread evenly over longer sources);
-//! the engine table is then built from those frames by the engine's own table builder.
+//! band-limited to `FRAME` samples, at most `MAX_FRAMES` of them (spread evenly over longer sources).
+//! The engine keeps the frames as they are (`bass_synth_dsp::wavetable::SizedTable`).
 
 use super::note::{hz, midi_of, note_name, split_label};
 use super::pitch::{average_period, period_map, MAX_PERIOD, MIN_PERIOD};
@@ -11,7 +11,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use bass_synth_dsp::math::fft_in_place;
 use bass_synth_dsp::resample::{cutoff_for, read};
-use bass_synth_dsp::wavetable::table_from_frames;
+use bass_synth_dsp::wavetable::{cycle_harmonics, sized_bytes, table_from_frames, SIZED_BUDGET};
 
 /// Samples per imported frame (no resampling for sources cut at this length).
 pub const FRAME: usize = 2048;
@@ -87,10 +87,23 @@ impl Frames {
         &self.data[i * FRAME..(i + 1) * FRAME]
     }
 
-    /// 16 x 1024 engine table built from the frames.
+    /// The frames folded to the 16 x 1024 form older stores and content packs use.
     pub fn engine_table(&self) -> Vec<f32> {
         table_from_frames(&self.data, self.count, FRAME)
     }
+}
+
+/// Report line on what a table of `count` frames of `FRAME` samples costs the engine.
+pub fn memory_note(count: usize) -> String {
+    let mb = |b: usize| b as f64 / 1_048_576.0;
+    format!(
+        "kept at {} frame{} of {} samples: {:.2} MB of engine memory (imported tables share {:.0} MB)",
+        count,
+        if count == 1 { "" } else { "s" },
+        FRAME,
+        mb(sized_bytes(count, cycle_harmonics(FRAME))),
+        mb(SIZED_BUDGET)
+    )
 }
 
 /// Indices of at most `max` of `n` items, spread evenly, first and last included.
