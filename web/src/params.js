@@ -474,9 +474,14 @@ export function createKnob(container, opts) {
   svg.appendChild(modDot);
   dialWrap.appendChild(svg);
 
+  // The name is the control's menu button (mod-assign.js opens the menu on a tap) and, held, its drag handle
   const labelEl = document.createElement('div');
   labelEl.className = 'knob-label';
   labelEl.textContent = options.label || '';
+  labelEl.tabIndex = 0;
+  labelEl.setAttribute('role', 'button');
+  labelEl.setAttribute('aria-haspopup', 'menu');
+  labelEl.setAttribute('aria-label', `${options.label || 'Knob'}: menu`);
 
   const valEl = document.createElement('div');
   valEl.className = 'knob-value';
@@ -564,9 +569,10 @@ export function createKnob(container, opts) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.preventDefault();
     const now = performance.now();
-    if (hasMenu()) {
-      pressMoved = false;
-      clearPress();
+    // A mouse or pen held still opens the menu; a finger never does (its menu is the name label)
+    pressMoved = false;
+    clearPress();
+    if (hasMenu() && e.pointerType !== 'touch') {
       const at = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY };
       pressTimer = setTimeout(() => {
         pressTimer = null;
@@ -609,7 +615,7 @@ export function createKnob(container, opts) {
     e.preventDefault();
     const sens = e.shiftKey ? 750 : 140;
     const dy = startY - e.clientY + (e.clientX - startX);
-    if (Math.abs(dy) > 6) {
+    if (!pressMoved && Math.hypot(e.clientX - startX, e.clientY - startY) > 4) {
       pressMoved = true;
       clearPress();
     }

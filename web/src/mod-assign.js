@@ -36,6 +36,95 @@ export function createModAssign(opts) {
   const nameOf = (src) => MOD_SOURCE_NAMES[src] || `Source ${src}`;
   const elAt = (x, y) => document.elementFromPoint(x, y);
 
+  // ---- A finger's long press opens no menu: the control's name (or a fader's value) is its menu button ----
+  const lastDown = { type: '', at: 0 };
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      lastDown.type = e.pointerType;
+      lastDown.at = performance.now();
+    },
+    true,
+  );
+  const touchRecent = () => lastDown.type === 'touch' && performance.now() - lastDown.at < 2500;
+  window.addEventListener(
+    'contextmenu',
+    (e) => {
+      if (!e.isTrusted) return;
+      if (e.pointerType ? e.pointerType !== 'touch' : !touchRecent()) return;
+      const t = e.target;
+      if (t instanceof Element && t.closest('input, textarea, select, [contenteditable="true"]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    },
+    true,
+  );
+
+  // The control whose menu a tap on `t` opens: a knob's name, a horizontal fader's name, a vertical fader's value
+  // (touch only: a mouse click there types a value)
+  function menuControlOf(t) {
+    const label = t.closest('.knob-widget > .knob-label');
+    if (label) return label.parentElement.querySelector(':scope > .knob-dial');
+    const hname = t.closest('.s2-hfader-label');
+    if (hname && hname.parentElement) return hname.parentElement.querySelector('.s2-hfader-track');
+    const vval = t.closest('.pg-vfader-val');
+    if (vval && vval.parentElement && touchRecent()) return vval.parentElement.querySelector('.pg-vfader-track');
+    return null;
+  }
+
+  function openControlMenu(ctl) {
+    const r = ctl.getBoundingClientRect();
+    ctl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+  }
+
+  // ---- Phone menus are sheets: swipe the head down (bottom sheet) or right (side sheet) to close ----
+  const sheetMq = window.matchMedia ? window.matchMedia('(max-width: 599.98px), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape)') : null;
+  const sideMq = window.matchMedia ? window.matchMedia('(max-height: 520px) and (orientation: landscape)') : null;
+  let sheetDrag = null;
+  const sheetReset = (d) => {
+    d.sheet.style.removeProperty('transform');
+    d.sheet.style.removeProperty('transition');
+  };
+  document.addEventListener(
+    'pointerdown',
+    (e) => {
+      sheetDrag = null;
+      if (e.pointerType === 'mouse' || !sheetMq || !sheetMq.matches || !(e.target instanceof Element)) return;
+      const head = e.target.closest('.s2-pop-head, .s2-knob-menu-title');
+      const sheet = head && head.closest('.s2-knob-menu');
+      if (!sheet) return;
+      sheetDrag = { sheet, id: e.pointerId, x: e.clientX, y: e.clientY, side: !!(sideMq && sideMq.matches), on: false, d: 0 };
+    },
+    true,
+  );
+  document.addEventListener('pointermove', (e) => {
+    const d = sheetDrag;
+    if (!d || e.pointerId !== d.id) return;
+    const along = d.side ? e.clientX - d.x : e.clientY - d.y;
+    const across = d.side ? e.clientY - d.y : e.clientX - d.x;
+    if (!d.on) {
+      if (Math.abs(across) > 12 && Math.abs(across) > Math.abs(along)) sheetDrag = null;
+      else if (along > 12) {
+        d.on = true;
+        d.sheet.style.transition = 'none';
+      }
+      if (!d.on) return;
+    }
+    d.d = Math.max(0, along);
+    d.sheet.style.transform = d.side ? `translateX(${d.d}px)` : `translateY(${d.d}px)`;
+  });
+  const sheetEnd = (e) => {
+    const d = sheetDrag;
+    if (!d || e.pointerId !== d.id) return;
+    sheetDrag = null;
+    if (!d.on) return;
+    const size = d.side ? d.sheet.offsetWidth : d.sheet.offsetHeight;
+    sheetReset(d);
+    if (e.type === 'pointerup' && d.d > Math.min(80, size / 3)) closeMenus();
+  };
+  document.addEventListener('pointerup', sheetEnd, true);
+  document.addEventListener('pointercancel', sheetEnd, true);
+
   // ---- Selected source, rings and depth handles ----
   let selected = 0;
   let dirty = true;
@@ -229,9 +318,11 @@ export function createModAssign(opts) {
   // The badge sits on the source's top right corner (styles/app.css .s2-mod-source::after); with a mouse it only
   // shows once the source has destinations
   const finePointer = window.matchMedia ? window.matchMedia('(pointer: fine)') : null;
+  const coarsePointer = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
   function onBadge(el, x, y) {
     if (finePointer && finePointer.matches && !el.classList.contains('has-dests')) return false;
     const r = el.getBoundingClientRect();
+    if (coarsePointer && coarsePointer.matches) return x >= r.right - 30 && x <= r.right + 14 && y >= r.top - 18 && y <= r.top + 26;
     return x >= r.right - 20 && x <= r.right + 22 && y >= r.top - 12 && y <= r.top + 14;
   }
 
@@ -378,6 +469,7 @@ export function createModAssign(opts) {
   let srcDrag = null;
   let suppressClickEl = null;
   let badgeTapEl = null;
+  let badgeTapTouch = false;
   let lastTouchDown = 0;
 
   function startSourceDrag(d) {
@@ -457,11 +549,7 @@ export function createModAssign(opts) {
     d.el.classList.remove('is-drag-origin');
     body.classList.remove('mod-drop-ok');
     if (d.picked) setHighlight(d.src, false);
-    if (!drop || !d.picked) return;
-    if (!d.moved) {
-      openSourceMenu(d.src, d.el);
-      return;
-    }
+    if (!drop || !d.picked || !d.moved) return;
     const t = dropTargetAt(d.x, d.y);
     const dest = t ? Number(t.dataset.paramId) : 0;
     if (dest) assign(d.src, dest);
@@ -725,6 +813,7 @@ export function createModAssign(opts) {
     if (e.pointerType === 'touch') lastTouchDown = performance.now();
     if (onBadge(el, e.clientX, e.clientY)) {
       badgeTapEl = el;
+      badgeTapTouch = e.pointerType === 'touch';
       return;
     }
     pressSelect(el);
@@ -814,6 +903,13 @@ export function createModAssign(opts) {
         e.stopPropagation();
         return;
       }
+      const ctl = menuControlOf(t);
+      if (ctl) {
+        e.stopPropagation();
+        e.preventDefault();
+        openControlMenu(ctl);
+        return;
+      }
       const el = sourceOf(t);
       if (!el) return;
       if (suppressClickEl === el) {
@@ -826,7 +922,9 @@ export function createModAssign(opts) {
         badgeTapEl = null;
         e.stopImmediatePropagation();
         e.preventDefault();
-        startAssign(srcId(el));
+        // A finger gets the source's menu (its first action is "Assign to a control"); a mouse arms at once
+        if (badgeTapTouch) openSourceMenu(srcId(el), el);
+        else startAssign(srcId(el));
         return;
       }
       pressSelect(el);
@@ -887,6 +985,15 @@ export function createModAssign(opts) {
       if (dir) stepDepth(id, handle, dir, e.shiftKey);
       else openKnobMenu(id, handle);
       return;
+    }
+    if (activate && !arming) {
+      const ctl = menuControlOf(t);
+      if (ctl && t.classList.contains('knob-label')) {
+        e.preventDefault();
+        e.stopPropagation();
+        openControlMenu(ctl);
+        return;
+      }
     }
     if (arming && activate) {
       const w = t.closest(_MA_DEST);

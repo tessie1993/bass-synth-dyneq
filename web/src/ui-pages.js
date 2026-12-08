@@ -431,7 +431,7 @@ function pgMountVFader(ctx, parent, id, opts) {
   track.setAttribute('role', 'slider');
   track.setAttribute('aria-orientation', 'vertical');
   track.setAttribute('aria-label', meta.name);
-  track.title = `${meta.name}: drag, double-tap to reset, hold for menu`;
+  track.title = `${meta.name}: drag, double-tap to reset; menu: right-click, or tap the value on a touch screen`;
   const slot = pgEl('div', 'pg-vfader-slot');
   const fill = pgEl('div', 'pg-vfader-fill');
   const mod = pgEl('div', 'pg-vfader-mod');
@@ -509,7 +509,7 @@ function pgMountVFader(ctx, parent, id, opts) {
       track.setPointerCapture(e.pointerId);
     } catch (_) {}
     clearPress();
-    press = setTimeout(() => {
+    if (e.pointerType !== 'touch') press = setTimeout(() => {
       press = null;
       if (!drag || drag.moved) return;
       end();

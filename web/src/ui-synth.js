@@ -2433,7 +2433,7 @@ export function mountSynthUi(container, engine) {
     track.setAttribute('aria-orientation', 'horizontal');
     track.setAttribute('aria-valuemin', String(meta.min));
     track.setAttribute('aria-valuemax', String(meta.max));
-    track.title = `${meta.name}: drag, double-tap to reset, hold for menu`;
+    track.title = `${meta.name}: drag, double-tap to reset; menu: right-click, or tap the name`;
     const slot = document.createElement('div');
     slot.className = 's2-hfader-slot';
     const fill = document.createElement('div');
@@ -2521,7 +2521,7 @@ export function mountSynthUi(container, engine) {
         track.setPointerCapture(e.pointerId);
       } catch (_) {}
       clearPress();
-      pressTimer = setTimeout(() => {
+      if (e.pointerType !== 'touch') pressTimer = setTimeout(() => {
         pressTimer = null;
         if (!drag || drag.moved) return;
         endDrag();
