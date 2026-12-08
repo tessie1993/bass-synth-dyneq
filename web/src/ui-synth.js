@@ -25,7 +25,6 @@ import {
   WT_BANK_NAMES,
   SAMPLE_BANK_NAMES,
   OSC_MODE_NAMES,
-  SAMPLE_LOOP_NAMES,
   WARP_MODE_NAMES,
   UNISON_STACK_NAMES,
   OSC_ROUTE_NAMES,
@@ -62,7 +61,9 @@ import {
   HARMONIC_SHAPES,
   WT_MORPH_NAMES,
   harmonicFill,
-  noteName,
+  oscPanelLayout,
+  rustIds,
+  rustLayout,
 } from './params.js';
 import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
@@ -73,6 +74,59 @@ import { mountLibrary } from './ui-library.js';
 import { buildFilterPanel, buildFilterRoutePage, buildMixPage, buildMatrixPage } from './ui-pages.js';
 import { mountFxRack } from './ui-fx.js';
 import { setCardSummary, knobReadouts, mountBook, mountCardsWhenPhone } from './ui-shell.js';
+
+// Display lists of the Rust engine (crates/dsp/src/osc_view.rs): DISPLAY_ITEM records painted as they come
+const POINTER = rustIds('POINTER');
+const DISPLAY_SHAPE = rustIds('DISPLAY_SHAPE');
+const DISPLAY_STYLE = rustIds('DISPLAY_STYLE');
+const DISPLAY_W = 240;
+const DISPLAY_H = 104;
+const DISPLAY_POLL_MS = 60;
+const DISPLAY_COLORS = {
+  WAVE: '#75c240',
+  OUTSIDE: 'rgba(20, 28, 26, 0.62)',
+  MARKER: '#c8dd40',
+  LOOP_MARKER: '#8bcaf3',
+  LOOP_BAND: 'rgba(139, 202, 243, 0.14)',
+  POSITION: '#c8dd40',
+  PLAYHEAD: '#f2f5ee',
+  GRAIN: '#c8dd40',
+  SPECTRUM: '#9be15a',
+  ENV_LINE: '#c8dd40',
+  HANDLE: '#f2f5ee',
+  HANDLE_X: '#8bcaf3',
+  ENV_DISABLED: 'rgba(142, 158, 173, 0.45)',
+};
+function paintDisplay(ctx, items) {
+  const fields = rustLayout('DISPLAY_ITEM');
+  const at = Object.fromEntries(fields.map((f, k) => [f, k]));
+  const colors = {};
+  Object.entries(DISPLAY_STYLE).forEach(([name, code]) => {
+    colors[code] = DISPLAY_COLORS[name] || DISPLAY_COLORS.WAVE;
+  });
+  ctx.lineWidth = 1;
+  for (let i = 0; i + fields.length <= items.length; i += fields.length) {
+    const v = (f) => items[i + at[f]];
+    const color = colors[v('style')];
+    ctx.globalAlpha = v('level');
+    if (v('shape') === DISPLAY_SHAPE.RECT) {
+      ctx.fillStyle = color;
+      ctx.fillRect(v('x0'), v('y0'), v('x1') - v('x0'), v('y1') - v('y0'));
+    } else if (v('shape') === DISPLAY_SHAPE.LINE) {
+      ctx.strokeStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(v('x0'), v('y0'));
+      ctx.lineTo(v('x1'), v('y1'));
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(v('x0'), v('y0'), v('x1'), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+}
 
 export function mountSynthUi(container, host) {
   if (!container) throw new Error('mountSynthUi requires a container element');
@@ -221,6 +275,146 @@ export function mountSynthUi(container, host) {
     wrap.appendChild(inc);
     markModDest(wrap, id);
     return wrap;
+  }
+
+  // Controls of an oscillator, built from the layout the Rust engine gives for its mode (crates/dsp/src/osc_panel.rs);
+  // the Rust engine also says which are shown, enabled, or (a pane button) pressed.
+  function mountOscPanel(o, pMode) {
+    const KIND = rustIds('PANEL_KIND');
+    const STATE = rustIds('PANEL_STATE');
+    const accents = ['#75c240', '#c8dd40', '#2ba6e1'];
+    const root = document.createElement('div');
+    root.className = 's2-osc-mode-panels';
+    const panels = new Map();
+    let current = null;
+    const syncStates = () => {
+      if (!current) return;
+      const states = host.oscPanelStates(o, current.mode);
+      current.controls.forEach(({ el, kind }, i) => {
+        el.hidden = states[i] === STATE.HIDDEN;
+        el.classList.toggle('is-disabled', states[i] === STATE.DISABLED);
+        if (kind === KIND.PANE_BUTTON) el.classList.toggle('is-active', states[i] === STATE.ACTIVE);
+      });
+      current.graphs.forEach((draw) => draw());
+    };
+    const cell = (label, control) => {
+      const c = document.createElement('label');
+      c.className = 's2-osc-panel-cell';
+      const cap = document.createElement('span');
+      cap.className = 's2-micro-lbl';
+      cap.textContent = label;
+      c.append(cap, control);
+      return c;
+    };
+    const envGraph = (graphs) => {
+      const canvas = document.createElement('canvas');
+      canvas.className = 's2-ms-env-graph';
+      canvas.style.touchAction = 'none';
+      const draw = () => {
+        if (!canvas.isConnected || !canvas.clientWidth) return;
+        canvas.width = canvas.clientWidth;
+        canvas.height = canvas.clientHeight;
+        host.oscView(o, canvas.width, canvas.height, true).then((items) => {
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          paintDisplay(ctx, items);
+        }, () => {});
+      };
+      const send = (e, phase) => {
+        const r = canvas.getBoundingClientRect();
+        host.oscPointer(o, true, phase, e.clientX - r.left, e.clientY - r.top, r.width, r.height).then(draw, () => {});
+      };
+      let dragging = false;
+      canvas.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        dragging = true;
+        send(e, POINTER.DOWN);
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch (_) {}
+      });
+      canvas.addEventListener('pointermove', (e) => {
+        if (dragging) send(e, POINTER.MOVE);
+      });
+      const end = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        send(e, POINTER.UP);
+      };
+      canvas.addEventListener('pointerup', end);
+      canvas.addEventListener('pointercancel', end);
+      graphs.push(draw);
+      return canvas;
+    };
+    const build = (mode) => {
+      const el = document.createElement('div');
+      el.className = 's2-osc-mode-panel';
+      const controls = [];
+      const graphs = [];
+      let row = el;
+      oscPanelLayout(o, mode).forEach((it) => {
+        let c;
+        if (it.kind === KIND.ROW) {
+          row = document.createElement('div');
+          row.className = 's2-osc-panel-row';
+          if (it.label) {
+            const cap = document.createElement('span');
+            cap.className = 's2-micro-lbl s2-osc-panel-caption';
+            cap.textContent = it.label;
+            row.appendChild(cap);
+          }
+          el.appendChild(row);
+          controls.push({ el: row, kind: it.kind });
+          return;
+        }
+        if (it.kind === KIND.KNOB) {
+          c = document.createElement('div');
+          c.className = 's2-osc-panel-knob';
+          mountParamKnob(c, it.id, { label: it.label, size: it.size, color: accents[it.accent] || accents[0] });
+        } else if (it.kind === KIND.SELECT) {
+          const sel = makeSelect(it.id, rustLabels(it.options), 's2-smp-loop');
+          sel.setAttribute('aria-label', `${oscLabels[o]} ${it.label}`);
+          c = cell(it.label, sel);
+        } else if (it.kind === KIND.TOGGLE) {
+          c = makeToggle(it.id, it.label, 's2-smp-toggle');
+          c.setAttribute('aria-label', `${oscLabels[o]} ${it.label}`);
+        } else if (it.kind === KIND.PANE_BUTTON) {
+          c = document.createElement('button');
+          c.type = 'button';
+          c.className = 's2-toggle s2-smp-toggle';
+          c.textContent = it.label;
+          c.addEventListener('click', () => {
+            host.toggleOscPane(o);
+            syncStates();
+          });
+        } else if (it.kind === KIND.ENV_GRAPH) {
+          c = envGraph(graphs);
+        } else {
+          return;
+        }
+        row.appendChild(c);
+        controls.push({ el: c, kind: it.kind });
+        if (it.id) registerSync(it.id, () => current && current.el === el && syncStates());
+      });
+      return { mode, el, controls, graphs };
+    };
+    const showMode = () => {
+      const mode = host.getParam(pMode);
+      if (!panels.has(mode)) {
+        const p = build(mode);
+        panels.set(mode, p);
+        root.appendChild(p.el);
+      }
+      current = panels.get(mode);
+      panels.forEach((p) => {
+        p.el.hidden = p !== current;
+      });
+      syncStates();
+    };
+    registerSync(pMode, showMode);
+    showMode();
+    return root;
   }
 
   // Every matrix edit is a Rust op (crates/wasm/src/matrix.rs); JS shows the result
@@ -956,11 +1150,6 @@ export function mountSynthUi(container, host) {
     const pFin = oscParam(o, 5);
     const pWtPos = oscParam(o, 6);
     const pUni = oscParam(o, 7);
-    const pDet = oscParam(o, 8);
-    const pBlend = oscParam(o, 9);
-    const pSpread = oscParam(o, 10);
-    const pPhase = oscParam(o, 11);
-    const pRand = oscParam(o, 12);
     const pW1Mode = oscParam(o, 13);
     const pW1Amt = oscParam(o, 14);
     const pW2Mode = oscParam(o, 15);
@@ -1214,122 +1403,6 @@ export function mountSynthUi(container, host) {
     src.appendChild(importBar);
     src.appendChild(importStatus);
 
-    // Sample playback: loop mode, reverse, key track, tempo sync, root note, start/end and loop markers
-    const smpBar = document.createElement('div');
-    smpBar.className = 's2-smp-bar';
-    const loopSel = makeSelect(pSmp(2), SAMPLE_LOOP_NAMES, 's2-smp-loop');
-    loopSel.setAttribute('aria-label', `${oscLabels[o]} sample loop mode`);
-    smpBar.appendChild(loopSel);
-    [[5, 'REV', 'Reverse playback'], [6, 'KEY', 'Key tracking: off plays every key at the recorded speed'], [8, 'SYNC', 'Follow the synth tempo (loops with a known BPM)']].forEach(([k, text, tip]) => {
-      const t = makeToggle(pSmp(k), text, 's2-smp-toggle');
-      t.title = tip;
-      t.setAttribute('aria-label', `${oscLabels[o]} sample ${tip}`);
-      smpBar.appendChild(t);
-    });
-    const rootWrap = document.createElement('div');
-    rootWrap.className = 's2-stepper s2-smp-root';
-    rootWrap.title = 'Root note: the key that plays the sample at its recorded pitch';
-    const rootDec = document.createElement('button');
-    rootDec.type = 'button';
-    rootDec.className = 's2-step-btn';
-    rootDec.textContent = '-';
-    rootDec.setAttribute('aria-label', `${oscLabels[o]} sample root down`);
-    const rootVal = document.createElement('span');
-    rootVal.className = 's2-step-val';
-    const rootInc = document.createElement('button');
-    rootInc.type = 'button';
-    rootInc.className = 's2-step-btn';
-    rootInc.textContent = '+';
-    rootInc.setAttribute('aria-label', `${oscLabels[o]} sample root up`);
-    const bumpRoot = (d) => host.setParam(pSmp(7), Math.max(0, Math.min(127, Math.round(host.getParam(pSmp(7))) + d)), true);
-    rootDec.addEventListener('click', () => bumpRoot(-1));
-    rootInc.addEventListener('click', () => bumpRoot(1));
-    rootWrap.appendChild(rootDec);
-    rootWrap.appendChild(rootVal);
-    rootWrap.appendChild(rootInc);
-    smpBar.appendChild(rootWrap);
-    const syncRoot = () => {
-      rootVal.textContent = noteName(host.getParam(pSmp(7)));
-    };
-    registerSync(pSmp(7), syncRoot);
-    syncRoot();
-    src.appendChild(smpBar);
-
-    const smpRange = document.createElement('div');
-    smpRange.className = 's2-smp-range';
-    const rangeInputs = [[0, 'START'], [1, 'END'], [3, 'L.START'], [4, 'L.END']].map(([k, text]) => {
-      const cell = document.createElement('label');
-      cell.className = 's2-smp-cell';
-      const cap = document.createElement('span');
-      cap.className = 's2-micro-lbl';
-      cap.textContent = text;
-      const inp = document.createElement('input');
-      inp.type = 'range';
-      inp.min = '0';
-      inp.max = '1000';
-      inp.step = '1';
-      inp.className = 's2-smp-slider';
-      inp.setAttribute('aria-label', `${oscLabels[o]} sample ${text.toLowerCase()}`);
-      let armed = false;
-      inp.addEventListener('pointerdown', () => {
-        armed = true;
-      });
-      inp.addEventListener('input', () => {
-        host.setParam(pSmp(k), Number(inp.value) / 1000, armed);
-        armed = false;
-      });
-      const sync = () => {
-        inp.value = String(Math.round(host.getParam(pSmp(k)) * 1000));
-      };
-      registerSync(pSmp(k), sync);
-      sync();
-      cell.appendChild(cap);
-      cell.appendChild(inp);
-      smpRange.appendChild(cell);
-      return { k, cell };
-    });
-    src.appendChild(smpRange);
-    const syncSmpBars = () => {
-      const m = Math.round(host.getParam(pMode));
-      const loop = Math.round(host.getParam(pSmp(2)));
-      smpBar.hidden = m !== 1;
-      smpRange.hidden = smpBar.hidden || loop === 0;
-      rangeInputs.forEach(({ k, cell }) => {
-        cell.hidden = (k === 3 || k === 4) && loop < 2;
-      });
-    };
-    registerSync(pMode, syncSmpBars);
-    registerSync(pSmp(2), syncSmpBars);
-    syncSmpBars();
-
-    // Multisample: envelope OVERRIDE, DELAY (tempo SYNC and division), A H D S R, VEL TRACK, RAND, TIMBRE
-    const pMs = (k) => PARAM_ID.OSC_MS_BASE + o * PARAM_ID.OSC_MS_STRIDE + k;
-    const msBar = document.createElement('div');
-    msBar.className = 's2-smp-bar s2-ms-bar';
-    const msOverride = makeToggle(pMs(0), 'OVERRIDE', 's2-smp-toggle');
-    msOverride.title = 'Use these envelope knobs instead of the envelopes in the SFZ file';
-    const msSync = makeToggle(pMs(2), 'SYNC', 's2-smp-toggle');
-    msSync.title = 'DELAY in tempo divisions';
-    const msDiv = makeSelect(pMs(3), rustLabels('FX_DELAY_DIV'), 's2-smp-loop');
-    msDiv.setAttribute('aria-label', `${oscLabels[o]} multisample delay division`);
-    msBar.append(msOverride, msSync, msDiv);
-    const msEnv = document.createElement('div');
-    msEnv.className = 's2-knob-grid s2-ms-env';
-    [[1, 'DELAY'], [4, 'A'], [5, 'H'], [6, 'D'], [7, 'S'], [8, 'R']].forEach(([k, label]) => mountParamKnob(msEnv, pMs(k), { label, size: 34, color: '#c8dd40' }));
-    const msKnobs = document.createElement('div');
-    msKnobs.className = 's2-knob-grid s2-ms-knobs';
-    [[9, 'VEL TRACK'], [10, 'RAND'], [11, 'TIMBRE']].forEach(([k, label]) => mountParamKnob(msKnobs, pMs(k), { label, size: 38, color: '#75c240' }));
-    src.append(msBar, msEnv, msKnobs);
-    const syncMs = () => {
-      const on = Math.round(host.getParam(pMode)) === MULTISAMPLE_MODE;
-      msBar.hidden = !on;
-      msEnv.hidden = !on || host.getParam(pMs(0)) < 0.5;
-      msKnobs.hidden = !on;
-      msDiv.hidden = host.getParam(pMs(2)) < 0.5;
-    };
-    [pMode, pMs(0), pMs(2)].forEach((id) => registerSync(id, syncMs));
-    syncMs();
-
     // Pitch row (OCT / SEM / FIN / CRS)
     const pitchRow = document.createElement('div');
     pitchRow.className = 's2-pitch-row';
@@ -1393,6 +1466,7 @@ export function mountSynthUi(container, host) {
       if (isMs()) msView.refresh();
     });
 
+    let oscItems = new Float32Array(0);
     const drawOscDisplay = () => {
       const ctx = wtCanvas.getContext('2d');
       if (!ctx) return;
@@ -1447,73 +1521,10 @@ export function mountSynthUi(container, host) {
         return;
       }
 
-      const userPcm = (mode === 1 || mode === 2) && bank >= 4 && bank <= 7 ? host.getUserSample(bank - 4) : null;
-      if (userPcm) {
-        ctx.strokeStyle = '#75c240';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        const step = userPcm.length / (w - 16);
-        for (let x = 0; x < w - 16; x++) {
-          let lo = 1;
-          let hi = -1;
-          const i0 = Math.floor(x * step);
-          const i1 = Math.min(userPcm.length, Math.floor((x + 1) * step) + 1);
-          for (let i = i0; i < i1; i++) {
-            if (userPcm[i] < lo) lo = userPcm[i];
-            if (userPcm[i] > hi) hi = userPcm[i];
-          }
-          ctx.moveTo(8 + x, h * 0.5 - hi * (h * 0.42));
-          ctx.lineTo(8 + x, h * 0.5 - lo * (h * 0.42) + 1);
-        }
-        ctx.stroke();
-        const loopMode = Math.round(host.getParam(pSmp(2)));
-        if (mode === 1 && loopMode !== 0) {
-          const mark = (k, color, text, top) => {
-            const mx = 8 + host.getParam(pSmp(k)) * (w - 16);
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(mx, 4);
-            ctx.lineTo(mx, h - 4);
-            ctx.stroke();
-            ctx.fillStyle = color;
-            ctx.font = '9px sans-serif';
-            ctx.fillText(text, Math.max(2, Math.min(w - 14, mx + (k === 1 || k === 4 ? -12 : 3))), top);
-          };
-          mark(0, '#c8dd40', 'S', 12);
-          mark(1, '#c8dd40', 'E', 12);
-          if (loopMode >= 2) {
-            mark(3, '#8bcaf3', 'L', h - 6);
-            mark(4, '#8bcaf3', 'L', h - 6);
-          }
-          return;
-        }
-        const sx = 8 + (mode === 1 ? wtPos * 0.65 : wtPos) * (w - 16);
-        ctx.strokeStyle = '#c8dd40';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(sx, 4);
-        ctx.lineTo(sx, h - 4);
-        ctx.stroke();
-        ctx.fillStyle = '#c8dd40';
-        ctx.font = '9px sans-serif';
-        ctx.fillText(mode === 1 ? 'LOOP START' : 'SCAN', Math.min(w - 64, sx + 4), 12);
-        return;
-      }
-
-      if (mode === 3) {
-        // Spectral harmonic bar spectrogram
-        const bars = 24;
-        const barW = (w - 16) / bars;
-        const center = 1 + wtPos * 18;
-        for (let i = 0; i < bars; i++) {
-          const harm = i + 1;
-          const formant = Math.exp(-Math.pow((harm - center) * 0.35, 2));
-          const mag = Math.min(1, 0.35 / Math.pow(harm, 0.75) + 0.65 * formant);
-          const bh = mag * (h - 20);
-          ctx.fillStyle = i < 4 ? '#c8dd40' : '#75c240';
-          ctx.fillRect(8 + i * barW, h - 8 - bh, Math.max(2, barW - 2), bh);
-        }
+      if (mode !== 0) {
+        // Sample, Granular, Spectral: the display list the Rust engine draws (waveform or spectrogram, markers,
+        // playhead, grains)
+        paintDisplay(ctx, oscItems);
         return;
       }
 
@@ -1555,16 +1566,6 @@ export function mountSynthUi(container, host) {
         ctx.strokeStyle = '#75c240';
         ctx.lineWidth = 2;
         ctx.stroke();
-        if (mode === 2) {
-          // Granular grain envelope markers
-          ctx.strokeStyle = 'rgba(200, 221, 64, 0.55)';
-          ctx.lineWidth = 1;
-          const gx = 6 + wtPos * (w - 12);
-          ctx.beginPath();
-          ctx.moveTo(gx, 8);
-          ctx.lineTo(gx, h - 8);
-          ctx.stroke();
-        }
       }
     };
 
@@ -1575,40 +1576,69 @@ export function mountSynthUi(container, host) {
       drawOscDisplay();
     });
 
-    // Pointer scrub WT POS directly on waveform well
+    // Display gestures: the Rust engine decides what a press, drag, double click or wheel does (WT POS scrub,
+    // marker drags, zoom and pan)
+    const refreshOscView = () => {
+      if (!card.isConnected || document.hidden || isMs()) return;
+      host.oscView(o, DISPLAY_W, DISPLAY_H, false).then(
+        (items) => {
+          oscItems = items;
+          drawOscDisplay();
+        },
+        () => {},
+      );
+    };
+    // Playhead and grains move without param changes: poll while the Rust engine draws this display
+    setInterval(() => {
+      if (oscItems.length) refreshOscView();
+    }, DISPLAY_POLL_MS);
+    const displayPointer = (e, phase) => {
+      const r = wtCanvas.getBoundingClientRect();
+      return host.oscPointer(o, false, phase, e.clientX - r.left, e.clientY - r.top, r.width, r.height).then(refreshOscView, () => {});
+    };
     let wtDrag = false;
-    let wtStartY = 0;
-    let wtStartPos = 0;
     wtCanvas.addEventListener('pointerdown', (e) => {
+      if (isMs()) return;
       e.preventDefault();
       wtDrag = true;
-      wtStartY = e.clientY;
-      wtStartPos = host.getParam(pWtPos);
-      host.pushUndo();
+      displayPointer(e, POINTER.DOWN);
       try {
         wtCanvas.setPointerCapture(e.pointerId);
       } catch (_) {}
     });
     wtCanvas.addEventListener('pointermove', (e) => {
-      if (!wtDrag) return;
-      const next = Math.max(0, Math.min(1, wtStartPos + (wtStartY - e.clientY) / 100));
-      host.setParam(pWtPos, next, false);
+      if (wtDrag) displayPointer(e, POINTER.MOVE);
     });
     const endWtDrag = (e) => {
       if (!wtDrag) return;
       wtDrag = false;
+      displayPointer(e, POINTER.UP);
       try {
         wtCanvas.releasePointerCapture(e.pointerId);
       } catch (_) {}
     };
     wtCanvas.addEventListener('pointerup', endWtDrag);
     wtCanvas.addEventListener('pointercancel', endWtDrag);
+    wtCanvas.addEventListener('dblclick', (e) => {
+      if (!isMs()) displayPointer(e, POINTER.RESET);
+    });
+    wtCanvas.addEventListener(
+      'wheel',
+      (e) => {
+        if (!oscItems.length) return;
+        e.preventDefault();
+        const r = wtCanvas.getBoundingClientRect();
+        host.oscWheel(o, e.clientX - r.left, r.width, e.deltaY);
+        refreshOscView();
+      },
+      { passive: false },
+    );
 
     registerSync(pEn, drawOscDisplay);
     registerSync(pMode, drawOscDisplay);
     registerSync(pBank, drawOscDisplay);
     registerSync(pWtPos, drawOscDisplay);
-    [0, 1, 2, 3, 4].forEach((k) => registerSync(pSmp(k), drawOscDisplay));
+    [pMode, pBank, pWtPos, ...[0, 1, 2, 3, 4].map(pSmp)].forEach((id) => registerSync(id, refreshOscView));
     content.on(() => {
       syncSource();
       syncMorph();
@@ -1624,7 +1654,7 @@ export function mountSynthUi(container, host) {
     const chassis = document.createElement('div');
     chassis.className = 's2-osc-chassis';
 
-    // Unison bar + WT POS / DETUNE / BLEND / SPREAD / PHASE / RAND
+    // Unison bar, then the controls of the oscillator mode
     const uniRow = document.createElement('div');
     uniRow.className = 's2-unison-row';
     const uniLbl = document.createElement('span');
@@ -1640,15 +1670,7 @@ export function mountSynthUi(container, host) {
     uniRow.appendChild(stackSel);
     chassis.appendChild(uniRow);
 
-    const kGrid1 = document.createElement('div');
-    kGrid1.className = 's2-knob-grid';
-    mountParamKnob(kGrid1, pWtPos, { label: 'WT POS', size: 44, color: '#75c240' });
-    mountParamKnob(kGrid1, pDet, { label: 'DETUNE', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pBlend, { label: 'BLEND', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pSpread, { label: 'SPREAD', size: 40, color: '#75c240' });
-    mountParamKnob(kGrid1, pPhase, { label: 'PHASE', size: 38, color: '#75c240' });
-    mountParamKnob(kGrid1, pRand, { label: 'RAND', size: 38, color: '#75c240' });
-    chassis.appendChild(kGrid1);
+    chassis.appendChild(mountOscPanel(o, pMode));
 
     // Dual Serial Warp Row + Pan + Level
     const warpRow = document.createElement('div');

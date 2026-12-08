@@ -2646,6 +2646,30 @@ ul.sq-hint { padding-left: 14px; }
 .s2-smp-cell .s2-micro-lbl { flex: 0 0 38px; }
 .s2-smp-slider { flex: 1 1 auto; min-width: 0; height: 24px; accent-color: var(--osc-green); touch-action: pan-y; }
 
+/* Oscillator mode panel: rows of controls laid out by the Rust engine */
+.s2-osc-mode-panel[hidden], .s2-osc-panel-row[hidden], .s2-osc-panel-row > [hidden] { display: none !important; }
+.s2-osc-panel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-around;
+  gap: 4px 6px;
+  padding: 2px 6px 4px;
+}
+.s2-osc-panel-caption { flex: 0 0 100%; opacity: 0.7; }
+.s2-osc-panel-cell { display: flex; align-items: center; gap: 4px; flex: 1 1 96px; min-width: 0; }
+.s2-osc-panel-cell .s2-smp-loop { flex: 1 1 auto; min-width: 0; min-height: 28px; }
+.s2-osc-panel-row .s2-smp-toggle { min-height: 28px; padding: 2px 7px; font-size: 9px; }
+.s2-osc-panel-row .is-disabled { opacity: 0.4; pointer-events: none; }
+.s2-ms-env-graph {
+  flex: 1 1 100%;
+  width: 100%;
+  height: 72px;
+  background: #24342f;
+  border-radius: 3px;
+  touch-action: none;
+}
+
 .cpb-overlay {
   position: fixed;
   inset: 0;

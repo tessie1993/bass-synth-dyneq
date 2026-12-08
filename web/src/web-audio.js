@@ -17,6 +17,7 @@ const _AE_MIDI_EVENT = rustIds('MIDI_EVENT');
 const _AE_COUNT = rustIds('COUNT');
 const _AE_SIZE = rustIds('SIZE');
 const _AE_PARAM_ID = rustIds('PARAM_ID');
+const _AE_GESTURE = rustIds('GESTURE');
 
 // Float records of the Rust engine's buffers, read and written by the field names of their layout (ui_tables.rs).
 const _aeStride = (layout) => rustLayout(layout).length;
@@ -1213,6 +1214,41 @@ export class WebAudioHost {
   msView(osc, w, h, wave) {
     const call = _aeCall('engine_ms_view', [osc | 0, w, h, wave ? 1 : 0], { out: 'ext', mul: 5 });
     return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
+  }
+
+  // PANEL_STATE of each control of oscPanelLayout(osc, mode) for the params the page model holds.
+  oscPanelStates(osc, mode) {
+    const n = this._ex.ui_osc_panel_states(this._model, osc >>> 0, mode >>> 0);
+    return new Float32Array(this._ex.memory.buffer, this._ex.osc_panel_ptr(), n).slice();
+  }
+
+  // Opens or closes the pane of oscillator `osc` (the multisample envelope); true when open.
+  toggleOscPane(osc) {
+    return this._ex.ui_osc_pane_toggle(this._model, osc >>> 0) > 0;
+  }
+
+  // DISPLAY_ITEM records of the Sample / Granular / Spectral display of `osc` (env: its multisample envelope graph).
+  oscView(osc, w, h, env) {
+    const call = _aeCall(env ? 'engine_ms_env_view' : 'engine_osc_view', [osc >>> 0, w, h], { out: 'ext', mul: _aeStride('DISPLAY_ITEM') });
+    return this._call([call], { ask: true, quiet: true }).then((r) => r[0].data);
+  }
+
+  // A pointer event on the display of `osc` (env: its envelope graph), in px of a w x h display: the Rust engine
+  // decides the gesture; an edit takes one undo step and the params it returns are set.
+  async oscPointer(osc, env, phase, x, y, w, h) {
+    const calls = [
+      _aeCall('engine_osc_pointer', [osc >>> 0, env ? 1 : 0, phase >>> 0, x, y, w, h], { out: 'ext', mul: _aeStride('PARAM_VALUE') }),
+      _aeCall('engine_osc_gesture', []),
+    ];
+    const r = await this._call(calls, { ask: true, quiet: true });
+    if (r[1] === _AE_GESTURE.EDIT) this.pushUndo();
+    _aeRecords('PARAM_VALUE', r[0].data, 0, r[0].r).forEach((p) => this.setParam(p.id, p.value, false));
+    return r[1];
+  }
+
+  // A wheel turn over the display of `osc` zooms it around x (px of a w px wide display).
+  oscWheel(osc, x, w, dy) {
+    this._call([_aeCall('engine_osc_wheel', [osc >>> 0, x, w, dy])], { quiet: true });
   }
 
   // { text, missing } of the instrument of `osc`.
