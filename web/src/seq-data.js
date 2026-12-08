@@ -4,8 +4,6 @@ import { engineIds, engineLabels } from './params.js';
 
 // Named ids (crates/dsp/src/param_ids.rs), filled from the engine tables before any UI mounts
 export const SEQ_ID = engineIds('SEQ_ID');
-export const SEQ_CLIP_NOTES = 60;
-export const SEQ_SLOTS = 12;
 
 // Option labels (crates/dsp/src/labels.rs), filled from the engine tables before any UI mounts
 export const SEQ_SHAPE_NAMES = engineLabels('SEQ_SHAPE');

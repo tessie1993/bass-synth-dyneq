@@ -1,7 +1,7 @@
 // reference-style LFO section: point/curve graph editor with grid and drawing tools, shape preset browser,
 // TYPE / MODE / RATE controls for LFO 1-10. Draw and input only: edits, curves, menus and shapes come from the engine.
 
-import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob } from './params.js';
+import { NUM_LFOS, lfoParam, lfoExtParam, lfoAuxParam, lfoBusParam, lfoSourceId, LFO_SYNC_DIV_NAMES, MOD_SOURCE_NAMES, createKnob, matrixSlotOf, matrixParam } from './params.js';
 import { LFO_OP } from './audio-engine.js';
 
 const LFOED_USER_KEY = 'bass-synth-lfo-shapes-v1';
@@ -24,9 +24,11 @@ const LFOED_AXES = ['X', 'Y', 'Curve'];
 const LFOED_OSCS = ['A', 'B', 'C'];
 
 const _lfoedClamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-const _lfoedMatrixDest = (id) => (id >= 800 && id < 1056 && (id - 800) % 8 === 1) || (id >= 3000 && id < 3256 && (id - 3000) % 8 === 1);
-const _lfoedOwnParam = (id) =>
-  (id >= 230 && id <= 269) || (id >= 1100 && id <= 1159) || (id >= 1200 && id <= 1399) || (id >= 1700 && id <= 1799) || (id >= 3400 && id < 3480);
+// A matrix slot's destination field
+const _lfoedMatrixDest = (id) => {
+  const slot = matrixSlotOf(id);
+  return slot >= 0 && matrixParam(slot, 1) === id;
+};
 
 function _lfoedLoadUserShapes() {
   try {
@@ -1257,7 +1259,7 @@ export function mountLfoPanel(kit) {
       // A source dropped on a point's X / Y target: put the selected points on that bus
       edit(LFO_OP.AssignBus, [val === busDrop.x ? 0 : 1, engine.lfoBusOfParam(S.lfo, val)], false);
     }
-    if (_lfoedMatrixDest(id) || _lfoedOwnParam(id)) requestDraw();
+    if (_lfoedMatrixDest(id) || engine.rule('lfo_owns_param', id)) requestDraw();
   });
 
   function draw(telemetry) {

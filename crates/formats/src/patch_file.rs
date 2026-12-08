@@ -17,7 +17,7 @@ pub struct PatchFile {
 }
 
 /// Top-level items of a JSON object's or array's source text.
-fn items(src: &str) -> Vec<&str> {
+pub(crate) fn items(src: &str) -> Vec<&str> {
     let mut out = Vec::new();
     if src.len() < 2 {
         return out;

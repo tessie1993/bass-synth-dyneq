@@ -30,6 +30,14 @@ pub const PARAM_ROW: usize = 8;
 pub const FLAG_LOG: f64 = 4.0;
 pub const FLAG_MOD_DEST: f64 = 8.0;
 pub const FLAG_FX_SWITCH: f64 = 16.0;
+/// Flag names of a param row; the `kind` bits hold the `param_meta::Kind`, named by `PARAM_KINDS`.
+pub const PARAM_FLAGS: [(&str, f64); 4] = [
+    ("kind", 3.0),
+    ("log", FLAG_LOG),
+    ("mod", FLAG_MOD_DEST),
+    ("fxSwitch", FLAG_FX_SWITCH),
+];
+pub const PARAM_KINDS: [&str; 4] = ["float", "int", "enum", "bool"];
 
 #[derive(Default)]
 struct Table {
@@ -165,6 +173,9 @@ pub unsafe extern "C" fn engine_fx_curve_ptr(ptr: *mut WasmHost, kind: u32, n: u
         b.as_ptr()
     })
 }
+
+/// Names of the `engine_fx_rack_op` ops, in op order.
+pub const FX_RACK_OPS: [&str; 6] = ["init", "add", "remove", "move", "initModule", "modulePreset"];
 
 /// FX rack edit: 0 init (empty rack), 1 add module `a` to bus `b`, 2 remove module `a`, 3 move module `a` to
 /// position `b` of its bus, 4 init module `a`, 5 apply module preset `a`. Returns 1 when `op` is known.

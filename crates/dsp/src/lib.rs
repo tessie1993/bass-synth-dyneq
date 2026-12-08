@@ -40,11 +40,13 @@ pub mod capture;
 pub mod history;
 pub mod preview;
 pub mod resample;
+pub mod roll;
 pub mod seqapply;
 pub mod seqbank;
 pub mod sidechain;
 pub mod spectral;
 pub mod telemetry;
+pub mod tool_table;
 pub mod ui_law;
 pub mod wavetable;
 #[rustfmt::skip]
@@ -71,6 +73,14 @@ mod lfo_mode_tests;
 mod matrix_tests;
 #[cfg(test)]
 mod mod_audit_tests;
+#[cfg(test)]
+mod proof_osc_tests;
+#[cfg(test)]
+mod proof_param_tests;
+#[cfg(test)]
+mod proof_rig;
+#[cfg(test)]
+mod proof_source_tests;
 #[cfg(test)]
 mod sidechain_tests;
 

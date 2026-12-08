@@ -1,5 +1,7 @@
 // Factory clip / arp library browser: lists what the engine reports and asks it to load an index.
 import { openSheet } from './ui-shell.js';
+import { SEQ_ID } from './seq-data.js';
+import { SEQ_ARP, SEQ_CLIP } from './ui-seq.js';
 
 const LIB_CSS = `
 .lib-open{min-height:44px;min-width:44px;padding:0 12px;margin-left:6px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:inherit;font:inherit;font-size:12px;letter-spacing:.06em;cursor:pointer}
@@ -35,15 +37,15 @@ function libBtn(cls, text, label) {
 }
 
 export function mountLibrary(seqUi, engine) {
-  if (!seqUi || !seqUi.el || !engine || typeof engine.factoryList !== 'function') return null;
+  if (!seqUi || !seqUi.el || !engine) return null;
   if (!document.getElementById('lib-style')) {
     const st = libEl('style');
     st.id = 'lib-style';
     st.textContent = LIB_CSS;
     document.head.appendChild(st);
   }
-  const cache = {};
-  const list = (kind) => (cache[kind] && cache[kind].length ? cache[kind] : (cache[kind] = engine.factoryList(kind)));
+  const sq = (fn, ...a) => engine.seqCall(fn, ...a);
+  const sqText = (fn, ...a) => engine.seqText(sq(fn, ...a));
   const state = { kind: 'clip', bank: '', cat: '', q: '', transpose: 0, loaded: { clip: -1, arp: -1 } };
   let held = [];
 
@@ -53,7 +55,7 @@ export function mountLibrary(seqUi, engine) {
   };
   const stopAll = () => {
     releaseChord();
-    if (engine.getParam(8) >= 0.5) engine.setParam(8, 0, false);
+    if (engine.getParam(SEQ_ID.CLIP_PLAY) >= 0.5) engine.setParam(SEQ_ID.CLIP_PLAY, 0, false);
   };
 
   const nameSlot = (kind, name) => {
@@ -66,16 +68,14 @@ export function mountLibrary(seqUi, engine) {
     state.loaded[kind] = item.index;
     nameSlot(kind, item.name);
     if (engine.ensureRunning) engine.ensureRunning().catch(() => {});
+    releaseChord();
+    const playing = engine.getParam(SEQ_ID.CLIP_PLAY) >= 0.5;
     if (kind === 'clip') {
-      releaseChord();
-      if (engine.getParam(1929) < 0.5) engine.setParam(1929, 1, false);
-      if (engine.getParam(8) < 0.5) engine.setParam(8, 1, false);
-    } else {
-      releaseChord();
-      if (engine.getParam(8) < 0.5) {
-        held = [48, 51, 55, 58].map((n) => n + state.transpose);
-        held.forEach((n) => engine.audition(n, 0.85, 4));
-      }
+      if (engine.getParam(SEQ_ID.CLIP_ON) < 0.5) engine.setParam(SEQ_ID.CLIP_ON, 1, false);
+      if (!playing) engine.setParam(SEQ_ID.CLIP_PLAY, 1, false);
+    } else if (!playing) {
+      held = Array.from(engine.seqNumsOut(sq('lib_chord', state.transpose)));
+      held.forEach((n) => engine.audition(n, sq('seq_result', 0), sq('seq_result', 1)));
     }
     return true;
   }
@@ -96,11 +96,12 @@ export function mountLibrary(seqUi, engine) {
     search.setAttribute('aria-label', 'Search the library');
     const trans = libEl('select');
     trans.setAttribute('aria-label', 'Transpose clips');
-    for (let t = -12; t <= 12; t++) {
-      const o = libEl('option', '', (t > 0 ? '+' : '') + t + ' st');
-      o.value = String(t);
+    sqText('lib_transposes').split('\n').forEach((line) => {
+      const [value, label] = line.split('\t');
+      const o = libEl('option', '', label);
+      o.value = value;
       trans.appendChild(o);
-    }
+    });
     trans.value = String(state.transpose);
     const stop = libBtn('lib-stop', 'STOP', 'Stop audition');
     tools.append(search, trans, stop);
@@ -117,59 +118,43 @@ export function mountLibrary(seqUi, engine) {
       tabClip.classList.toggle('is-active', state.kind === 'clip');
       tabArp.classList.toggle('is-active', state.kind === 'arp');
       trans.style.display = state.kind === 'clip' ? '' : 'none';
-      const items = list(state.kind);
-      const bankNames = [...new Set(items.map((x) => x.bank).filter(Boolean))];
-      banks.innerHTML = '';
-      banks.style.display = bankNames.length > 1 ? '' : 'none';
-      if (bankNames.length > 1) {
-        ['', ...bankNames].forEach((n) => {
-          const b = libBtn('lib-chip lib-bank' + (n === state.bank ? ' is-active' : ''), n || 'All banks');
+      const query = engine.seqTextIn([state.bank, state.cat, state.q].join('\n'));
+      const [bankLine, catLine, note, ...rows] = sqText('lib_query', state.kind === 'arp' ? SEQ_ARP : SEQ_CLIP, query).split('\n');
+      const chipRow = (el, names, all, cur, pick) => {
+        el.innerHTML = '';
+        el.style.display = names ? '' : 'none';
+        if (!names) return;
+        ['', ...names.split('\t')].forEach((n) => {
+          const b = libBtn('lib-chip' + (el === banks ? ' lib-bank' : '') + (n === cur ? ' is-active' : ''), n || all);
           b.addEventListener('click', () => {
-            state.bank = n;
-            state.cat = '';
+            pick(n);
             render();
           });
-          banks.appendChild(b);
+          el.appendChild(b);
         });
-      } else {
-        state.bank = '';
-      }
-      const inBank = (x) => !state.bank || x.bank === state.bank;
-      const cats = [...new Set(items.filter(inBank).map((x) => x.category))];
-      chips.innerHTML = '';
-      ['', ...cats].forEach((c) => {
-        const b = libBtn('lib-chip' + (c === state.cat ? ' is-active' : ''), c || 'All');
-        b.addEventListener('click', () => {
-          state.cat = c;
-          render();
-        });
-        chips.appendChild(b);
+      };
+      chipRow(banks, bankLine, 'All banks', state.bank, (n) => {
+        state.bank = n;
+        state.cat = '';
       });
-      const q = state.q.trim().toLowerCase();
+      chipRow(chips, catLine, 'All', state.cat, (n) => (state.cat = n));
       listEl.innerHTML = '';
-      const words = q.split(/\s+/).filter(Boolean);
-      const hay = (x) => [x.name, x.category, x.bank, x.tags, x.key, x.info, x.bpm ? x.bpm + ' bpm' : ''].filter(Boolean).join(' ').toLowerCase();
-      const shown = words.length
-        ? items.filter((x) => { const h = hay(x); return words.every((w) => h.includes(w)); })
-        : items.filter((x) => inBank(x) && (!state.cat || x.category === state.cat));
-      shown.forEach((x) => {
+      rows.forEach((row) => {
+        const [index, name, meta] = row.split('\t');
+        const x = { index: Number(index), name };
         const b = libBtn('lib-item' + (state.loaded[state.kind] === x.index ? ' is-loaded' : ''));
-        b.dataset.index = String(x.index);
-        b.append(libEl('span', 'lib-name', x.name));
-        const meta = state.kind === 'clip'
-          ? `${x.bank ? x.bank + ' › ' : ''}${x.category} · ${x.key} · ${x.len16 / 16} bar${x.len16 > 16 ? 's' : ''} · ${x.bpm} bpm${x.tags ? ' · ' + x.tags : ''}`
-          : `${x.category} · ${x.info}`;
+        b.dataset.index = index;
+        b.append(libEl('span', 'lib-name', name));
         b.append(libEl('span', 'lib-meta', meta));
         b.addEventListener('click', async () => {
           if (await audition(x)) {
             render();
-            status.textContent = `Loaded ${x.name}` + (state.kind === 'clip' ? ' into the current clip slot' : ' into the arp');
+            status.textContent = `Loaded ${name}` + (state.kind === 'clip' ? ' into the current clip slot' : ' into the arp');
           }
         });
         listEl.appendChild(b);
       });
-      if (!shown.length) status.textContent = items.length ? 'Nothing matches.' : 'The library is not available.';
-      else if (words.length) status.textContent = `${shown.length} match${shown.length > 1 ? 'es' : ''} across all banks`;
+      if (note) status.textContent = note;
     };
     tabClip.addEventListener('click', () => {
       state.kind = 'clip';

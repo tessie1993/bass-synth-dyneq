@@ -895,168 +895,20 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   const EDGE_SLOPES = EQ_EDGE_SLOPES;
   const BAND_SLOPES = EQ_BAND_SLOPES;
 
-  // ALL 28 Area Guide Presets
-  const AREA_PRESETS = [
-    'Empty',
-    'Drums',
-    'Frequencies',
-    'Octaves',
-    'Keyboard 1 (top)',
-    'Keyboard 2 (top)',
-    'Keyboard 3 (top)',
-    'Keyboard 1 (bottom)',
-    'Keyboard 2 (bottom)',
-    'Keyboard 3 (bottom)',
-    'Kick',
-    'Snare',
-    'Hihat',
-    'Cymbal',
-    'Toms',
-    'Acoustic Guitar',
-    'Electric Guitar',
-    'Bass Guitar',
-    'Organ',
-    'Piano',
-    'Brass',
-    'Strings',
-    'Vocal Male',
-    'Vocal Female',
-    'Sax',
-    'Synth Lead',
-    'Synth Bass',
-    'Instruments',
-  ];
+  // Area guides of the engine (eq_area_text): rows are [low Hz, high Hz, label, mark]
+  const AREAS = Array.from({ length: engine.rule('eq_area_count') }, (_, i) => {
+    const [head, ...rows] = engine.ruleText('eq_area_text', i).split('\n');
+    const [name, kind, size, top] = head.split('\t');
+    return { name, kind: Number(kind), size: Number(size), top: top === '1', rows: rows.map((r) => r.split('\t')) };
+  });
 
-  const AREA_BOXES = {
-    'Drums': [
-      [35, 95, 'Kick Sub/Body', 'rgba(184,59,57,0.16)'],
-      [110, 260, 'Snare Body / Toms', 'rgba(201,156,60,0.15)'],
-      [400, 900, 'Boxiness / Honk', 'rgba(137,184,66,0.14)'],
-      [1500, 4500, 'Kick Click / Snap', 'rgba(47,163,196,0.14)'],
-      [6000, 15000, 'Hats / Cymbals', 'rgba(143,108,224,0.14)'],
-    ],
-    'Frequencies': [
-      [20, 60, 'Sub Bass', 'rgba(143,108,224,0.14)'],
-      [60, 250, 'Bass', 'rgba(79,123,230,0.14)'],
-      [250, 500, 'Low Mid', 'rgba(47,163,196,0.14)'],
-      [500, 2000, 'Midrange', 'rgba(60,166,104,0.14)'],
-      [2000, 6000, 'Presence', 'rgba(201,156,60,0.14)'],
-      [6000, 20000, 'Brilliance / Air', 'rgba(207,89,85,0.14)'],
-    ],
-    'Kick': [
-      [28, 55, 'Sub Weight', 'rgba(184,59,57,0.18)'],
-      [55, 110, 'Punch', 'rgba(201,156,60,0.16)'],
-      [220, 450, 'Cardboard Mud', 'rgba(137,184,66,0.14)'],
-      [2200, 5500, 'Beater Click', 'rgba(47,163,196,0.15)'],
-    ],
-    'Snare': [
-      [120, 250, 'Fundamental Body', 'rgba(184,59,57,0.17)'],
-      [400, 800, 'Ring / Box', 'rgba(201,156,60,0.14)'],
-      [1800, 4000, 'Crack', 'rgba(60,166,104,0.15)'],
-      [6000, 12000, 'Snare Wires', 'rgba(79,123,230,0.15)'],
-    ],
-    'Hihat': [
-      [200, 500, 'Bleed Cut', 'rgba(207,89,85,0.12)'],
-      [1500, 4500, 'Stick Attack', 'rgba(201,156,60,0.15)'],
-      [6500, 16000, 'Sizzle / Sheen', 'rgba(47,163,196,0.16)'],
-    ],
-    'Cymbal': [
-      [300, 800, 'Gong / Wash', 'rgba(201,156,60,0.14)'],
-      [2500, 6000, 'Ping / Harsh', 'rgba(207,89,85,0.15)'],
-      [7500, 18000, 'Shimmer / Air', 'rgba(79,123,230,0.16)'],
-    ],
-    'Toms': [
-      [75, 180, 'Floor / Rack Body', 'rgba(184,59,57,0.17)'],
-      [300, 650, 'Boxy Mid', 'rgba(201,156,60,0.14)'],
-      [2500, 5500, 'Skin Attack', 'rgba(47,163,196,0.15)'],
-    ],
-    'Acoustic Guitar': [
-      [80, 180, 'Body Boom', 'rgba(201,156,60,0.15)'],
-      [200, 500, 'Warmth', 'rgba(60,166,104,0.15)'],
-      [2000, 5000, 'Pick / Clarity', 'rgba(47,163,196,0.15)'],
-      [8000, 15000, 'Sparkle', 'rgba(143,108,224,0.14)'],
-    ],
-    'Electric Guitar': [
-      [90, 220, 'Chug / Thump', 'rgba(207,89,85,0.16)'],
-      [350, 900, 'Mid Thickness', 'rgba(201,156,60,0.15)'],
-      [1500, 4500, 'Bite / Crunch', 'rgba(60,166,104,0.16)'],
-      [5000, 9000, 'Fizz Zone', 'rgba(143,108,224,0.14)'],
-    ],
-    'Bass Guitar': [
-      [35, 80, 'Fundamental Sub', 'rgba(143,108,224,0.16)'],
-      [80, 200, 'Warmth / Weight', 'rgba(79,123,230,0.16)'],
-      [250, 550, 'Mud', 'rgba(201,156,60,0.14)'],
-      [700, 1800, 'Growl / Finger', 'rgba(60,166,104,0.16)'],
-      [2200, 4800, 'String Clank', 'rgba(47,163,196,0.15)'],
-    ],
-    'Organ': [
-      [50, 180, 'Pedal Bass', 'rgba(143,108,224,0.15)'],
-      [300, 1200, 'Drawbar Body', 'rgba(60,166,104,0.15)'],
-      [2000, 5500, 'Key Click / Horn', 'rgba(201,156,60,0.15)'],
-    ],
-    'Piano': [
-      [40, 160, 'Low Resonance', 'rgba(79,123,230,0.14)'],
-      [250, 700, 'Warmth', 'rgba(60,166,104,0.14)'],
-      [1500, 4500, 'Hammer Attack', 'rgba(201,156,60,0.15)'],
-      [6000, 14000, 'Air', 'rgba(47,163,196,0.14)'],
-    ],
-    'Brass': [
-      [120, 350, 'Horn Body', 'rgba(201,156,60,0.15)'],
-      [700, 2000, 'Honk / Bite', 'rgba(207,89,85,0.15)'],
-      [2500, 6500, 'Blare / Presence', 'rgba(137,184,66,0.14)'],
-    ],
-    'Strings': [
-      [140, 350, 'Cello / Warmth', 'rgba(60,166,104,0.15)'],
-      [600, 1500, 'Nasal', 'rgba(201,156,60,0.14)'],
-      [2500, 6000, 'Bow Rosin', 'rgba(47,163,196,0.15)'],
-      [7000, 15000, 'Silk / Air', 'rgba(143,108,224,0.15)'],
-    ],
-    'Vocal Male': [
-      [90, 200, 'Chest', 'rgba(79,123,230,0.15)'],
-      [300, 650, 'Mud', 'rgba(201,156,60,0.14)'],
-      [2000, 5000, 'Presence', 'rgba(60,166,104,0.16)'],
-      [6000, 11000, 'Sibilance', 'rgba(207,89,85,0.15)'],
-    ],
-    'Vocal Female': [
-      [160, 320, 'Fundamental', 'rgba(79,123,230,0.15)'],
-      [400, 900, 'Warmth', 'rgba(60,166,104,0.14)'],
-      [2500, 5500, 'Presence', 'rgba(47,163,196,0.16)'],
-      [6500, 12000, 'De-Ess / Air', 'rgba(207,89,85,0.15)'],
-    ],
-    'Sax': [
-      [160, 420, 'Warmth', 'rgba(201,156,60,0.15)'],
-      [900, 2200, 'Reed Honk', 'rgba(207,89,85,0.15)'],
-      [3000, 7000, 'Edge / Breath', 'rgba(47,163,196,0.15)'],
-    ],
-    'Synth Lead': [
-      [180, 450, 'Body', 'rgba(79,123,230,0.14)'],
-      [800, 2400, 'Cut / Nasal', 'rgba(201,156,60,0.15)'],
-      [2500, 7500, 'Presence / Saw', 'rgba(60,166,104,0.16)'],
-      [8000, 18000, 'Air / Shimmer', 'rgba(143,108,224,0.14)'],
-    ],
-    'Synth Bass': [
-      [28, 65, 'Sub Fundamental', 'rgba(143,108,224,0.18)'],
-      [65, 140, 'Bass Punch', 'rgba(79,123,230,0.17)'],
-      [180, 400, 'Mud Pocket', 'rgba(201,156,60,0.15)'],
-      [700, 2500, 'Reese / FM Growl', 'rgba(60,166,104,0.16)'],
-      [3000, 8000, 'Crisp Harmonics', 'rgba(47,163,196,0.15)'],
-    ],
-    'Instruments': [
-      [30, 80, 'Kick / Sub', 'rgba(184,59,57,0.15)'],
-      [80, 220, 'Bass / Snare', 'rgba(201,156,60,0.14)'],
-      [250, 700, 'Guitars / Warm', 'rgba(137,184,66,0.14)'],
-      [800, 2800, 'Vocals / Keys', 'rgba(60,166,104,0.14)'],
-      [3000, 7500, 'Presence / Bite', 'rgba(47,163,196,0.14)'],
-      [8000, 18000, 'Hats / Air', 'rgba(143,108,224,0.14)'],
-    ],
-  };
-
-  // Helper formatters
-  const fmtFreq = (hz) => (hz >= 1000 ? `${(hz / 1000).toFixed(hz >= 10000 ? 1 : 2)} kHz` : `${hz.toFixed(hz < 100 ? 1 : 0)} Hz`);
-  const fmtDb = (db) => `${db >= 0 ? '+' : ''}${db.toFixed(1)} dB`;
-  const fmtThresh = (db) => (db <= -59.5 ? 'Silence' : `${db.toFixed(1)} dB`);
-  const fmtMs = (ms) => (ms <= 0.05 ? 'Auto' : `${ms < 10 ? ms.toFixed(1) : Math.round(ms)} ms`);
-  const linToDb = (v) => (v <= 1e-5 ? -96 : Math.max(-96, 20 * Math.log10(v)));
+  // Readouts of the engine (eq_readout kinds)
+  const eqText = (kind) => (v) => engine.ruleText('eq_readout', kind, v);
+  const fmtFreq = eqText(0);
+  const fmtDb = eqText(1);
+  const fmtThresh = eqText(2);
+  const fmtMs = eqText(3);
+  const linToDb = (v) => engine.rule('eq_meter_db', v);
   const noteName = (hz) => (typeof freqToNoteName === 'function' ? freqToNoteName(hz) : `${Math.round(hz)}Hz`);
 
   // ---------------------------------------------------------------------------
@@ -1381,7 +1233,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   const areasMenu = document.createElement('div');
   areasMenu.className = 'meq-areas-menu';
   const areaButtons = [];
-  AREA_PRESETS.forEach((name) => {
+  AREAS.forEach(({ name }) => {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = 'meq-area-item';
@@ -2446,13 +2298,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     syncAll();
   });
 
-  const EQ_LOCK_IDS = (() => {
-    const ids = [];
-    for (let i = 400; i <= 422; i++) ids.push(i);
-    for (let i = 500; i <= 716; i++) ids.push(i);
-    for (let i = 720; i <= 751; i++) ids.push(i);
-    return ids;
-  })();
+  const EQ_LOCK_IDS = engine.ruleIds('eq_param_ids');
 
   btnLockTop.addEventListener('click', () => {
     if (typeof engine.toggleLock !== 'function') return;
@@ -2607,8 +2453,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     const cy = enabled ? dbToY(gain) : dbToY(0);
     const tipDb = Math.max(-24, Math.min(24, gain + dynGain));
     const wy = dbToY(tipDb);
-    // Horizontal Q handlebar distance inversely proportional to Q
-    const qHalfSpan = Math.max(14, Math.min(54, 38 / Math.sqrt(Math.max(0.1, q))));
+    const qHalfSpan = engine.rule('eq_q_handle_dist', q);
     return { enabled, freq, gain, q, dynGain, cx, cy, wy, qHalfSpan };
   };
 
@@ -2734,15 +2579,8 @@ export function mountDynamicEqUi(container, engine, modHooks) {
       } else if (hit && hit.kind === 'lp') {
         setEqParam(PID.lpEnabled, engine.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
       } else if (!hit) {
-        // Double-tap empty canvas -> enable nearest disabled band (or selected) at pointer
-        let targetB = -1;
-        for (let b = 0; b < 7; b++) {
-          if (engine.getParam(bPid(b, 0)) < 0.5) {
-            targetB = b;
-            break;
-          }
-        }
-        if (targetB < 0) targetB = selectedBand;
+        // Double-tap empty canvas -> enable a free band (or the selected one) at the pointer
+        const targetB = engine.rule('ui_eq_free_band', selectedBand);
         setEqParam(bPid(targetB, 0), 1);
         setEqParam(bPid(targetB, 2), xToFreq(px));
         setEqParam(bPid(targetB, 3), yToDb(py));
@@ -2889,77 +2727,55 @@ export function mountDynamicEqUi(container, engine, modHooks) {
   // 7. Canvas Rendering (Steel-Blue Grid, Sonogram, 28 Areas, FFT, Curves, Nodes)
   // ---------------------------------------------------------------------------
   const drawAreasOverlay = (ctx) => {
-    if (activeAreaPreset === 'Empty') return;
-
-    if (activeAreaPreset.startsWith('Keyboard')) {
-      const isTop = activeAreaPreset.includes('(top)');
-      const variant = activeAreaPreset.includes('2') ? 2 : activeAreaPreset.includes('3') ? 3 : 1;
-      const stripH = variant === 1 ? 18 : variant === 2 ? 26 : 34;
-      const ky = isTop ? plotRect.y : plotRect.y + plotRect.h - stripH;
-      const blackNotes = new Set([1, 3, 6, 8, 10]);
-
-      ctx.save();
-      for (let midi = 21; midi <= 108; midi++) {
-        const f0 = 440 * Math.pow(2, (midi - 0.5 - 69) / 12);
-        const f1 = 440 * Math.pow(2, (midi + 0.5 - 69) / 12);
-        if (f1 < 20 || f0 > 20000) continue;
-        const x0 = freqToX(Math.max(20, f0));
-        const x1 = freqToX(Math.min(20000, f1));
-        const isBlack = blackNotes.has(midi % 12);
+    const area = AREAS.find((a) => a.name === activeAreaPreset);
+    if (!area || !area.rows.length) return;
+    ctx.save();
+    if (area.kind === 1) {
+      const stripH = 10 + 8 * area.size;
+      const ky = area.top ? plotRect.y : plotRect.y + plotRect.h - stripH;
+      area.rows.forEach(([lo, hi, label, mark]) => {
+        const x0 = freqToX(Number(lo));
+        const x1 = freqToX(Number(hi));
+        const isBlack = mark === '1';
         ctx.fillStyle = isBlack ? 'rgba(20, 28, 34, 0.72)' : 'rgba(235, 243, 248, 0.52)';
         ctx.fillRect(x0, ky, Math.max(1, x1 - x0), isBlack ? stripH * 0.65 : stripH);
         ctx.strokeStyle = 'rgba(20, 34, 42, 0.45)';
         ctx.lineWidth = 0.7;
         ctx.strokeRect(x0, ky, Math.max(1, x1 - x0), stripH);
-        if (midi % 12 === 0 && (x1 - x0) >= 6) {
+        if (label && (x1 - x0) >= 6) {
           ctx.fillStyle = '#0e1820';
           ctx.font = 'bold 9px sans-serif';
-          ctx.fillText(`C${Math.floor(midi / 12) - 1}`, x0 + 2, ky + stripH - 4);
+          ctx.fillText(label, x0 + 2, ky + stripH - 4);
         }
-      }
-      ctx.restore();
-      return;
-    }
-
-    if (activeAreaPreset === 'Octaves') {
-      ctx.save();
-      let f = 27.5; // A0
-      let idx = 0;
-      while (f < 20000) {
-        const next = f * 2;
-        const x0 = freqToX(Math.max(20, f));
-        const x1 = freqToX(Math.min(20000, next));
+      });
+    } else if (area.kind === 2) {
+      area.rows.forEach(([lo, hi, label], idx) => {
+        const x0 = freqToX(Number(lo));
+        const x1 = freqToX(Number(hi));
         ctx.fillStyle = idx % 2 === 0 ? 'rgba(49, 80, 111, 0.14)' : 'rgba(122, 176, 204, 0.12)';
         ctx.fillRect(x0, plotRect.y, x1 - x0, plotRect.h);
         ctx.fillStyle = 'rgba(16, 28, 36, 0.72)';
         ctx.font = 'bold 10px sans-serif';
-        ctx.fillText(`Oct ${idx} (${Math.round(f)}Hz)`, x0 + 4, plotRect.y + 16);
-        f = next;
-        idx++;
-      }
-      ctx.restore();
-      return;
+        ctx.fillText(label, x0 + 4, plotRect.y + 16);
+      });
+    } else {
+      area.rows.forEach(([lo, hi, label, mark], idx) => {
+        const x0 = freqToX(Number(lo));
+        const x1 = freqToX(Number(hi));
+        const w = Math.max(2, x1 - x0);
+        ctx.fillStyle = `rgba(${mark})`;
+        ctx.fillRect(x0, plotRect.y, w, plotRect.h);
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x0, plotRect.y, w, plotRect.h);
+        ctx.fillStyle = 'rgba(15, 24, 30, 0.86)';
+        ctx.font = 'bold 10px sans-serif';
+        const labelY = plotRect.y + 14 + (idx % 2) * 14;
+        if (w > 26) {
+          ctx.fillText(label, x0 + 4, labelY, w - 6);
+        }
+      });
     }
-
-    const boxes = AREA_BOXES[activeAreaPreset];
-    if (!boxes) return;
-    ctx.save();
-    boxes.forEach(([fMin, fMax, label, color], idx) => {
-      const x0 = freqToX(fMin);
-      const x1 = freqToX(fMax);
-      const w = Math.max(2, x1 - x0);
-      ctx.fillStyle = color;
-      ctx.fillRect(x0, plotRect.y, w, plotRect.h);
-      ctx.strokeStyle = 'rgba(255,255,255,0.22)';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x0, plotRect.y, w, plotRect.h);
-      ctx.fillStyle = 'rgba(15, 24, 30, 0.86)';
-      ctx.font = 'bold 10px sans-serif';
-      const labelY = plotRect.y + 14 + (idx % 2) * 14;
-      if (w > 26) {
-        ctx.fillText(label, x0 + 4, labelY, w - 6);
-      }
-    });
     ctx.restore();
   };
 
@@ -3455,7 +3271,7 @@ export function mountDynamicEqUi(container, engine, modHooks) {
     btnAreas.textContent = `Areas: ${activeAreaPreset}`;
     btnAreas.classList.toggle('active-sky', activeAreaPreset !== 'Empty');
     areaButtons.forEach((btn, idx) => {
-      btn.classList.toggle('active', AREA_PRESETS[idx] === activeAreaPreset);
+      btn.classList.toggle('active', AREAS[idx].name === activeAreaPreset);
     });
   };
 
