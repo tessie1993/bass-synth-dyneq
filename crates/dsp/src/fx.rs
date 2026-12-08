@@ -1057,6 +1057,29 @@ impl Cached {
     }
 }
 
+/// `Cached` keyed on two values, each compared exactly.
+#[derive(Clone, Copy)]
+struct Cached2 {
+    key: [f32; 2],
+    val: f32,
+}
+
+impl Cached2 {
+    const NEW: Self = Self {
+        key: [f32::NAN; 2],
+        val: 0.0,
+    };
+
+    #[inline(always)]
+    fn get(&mut self, a: f32, b: f32, f: impl FnOnce() -> f32) -> f32 {
+        if self.key[0] != a || self.key[1] != b {
+            self.key = [a, b];
+            self.val = f();
+        }
+        self.val
+    }
+}
+
 #[inline(always)]
 fn lp_coeff(hz: f32, sr: f32) -> f32 {
     (1.0 - (-TAU * hz / sr).exp()).clamp(0.0005, 0.99)
@@ -1083,7 +1106,7 @@ pub struct FxRack {
     del_cur: [f64; 2],
     del_hp: [f32; 2],
     del_lp: [f32; 2],
-    del_co: [Cached; 2],
+    del_co: [Cached2; 2],
     mono_side_lp: f32,
 
     gains: [Cached; FX_SLOTS + 8],
@@ -1190,7 +1213,7 @@ impl FxRack {
             del_cur: [0.0; 2],
             del_hp: [0.0; 2],
             del_lp: [0.0; 2],
-            del_co: [Cached::NEW; 2],
+            del_co: [Cached2::NEW; 2],
             mono_side_lp: 0.0,
             gains: [Cached::NEW; FX_SLOTS + 8],
             dist_svf: [Svf::default(); 2],
@@ -1955,12 +1978,8 @@ impl FxRack {
             };
         }
         let width = 0.25 + x[9] * 7.0;
-        let c_hp = self.del_co[0].get(x[8] * 4096.0 + x[9], |_| {
-            lp_coeff((x[8] * 2.0_f32.powf(-width)).max(10.0), sr)
-        });
-        let c_lp = self.del_co[1].get(x[8] * 4096.0 + x[9], |_| {
-            lp_coeff((x[8] * 2.0_f32.powf(width)).min(sr * 0.45), sr)
-        });
+        let c_hp = self.del_co[0].get(x[8], x[9], || lp_coeff((x[8] * 2.0_f32.powf(-width)).max(10.0), sr));
+        let c_lp = self.del_co[1].get(x[8], x[9], || lp_coeff((x[8] * 2.0_f32.powf(width)).min(sr * 0.45), sr));
         let mut tap = [
             self.del_dl[0].read(self.del_cur[0]),
             self.del_dl[1].read(self.del_cur[1]),
@@ -2556,6 +2575,21 @@ mod tests {
         let (l, r) = echo_times(&p, 30_000);
         assert_eq!(l, r, "tap > delay is mono");
         assert!(l.len() >= 3);
+    }
+
+    #[test]
+    fn delay_filter_width_moves_the_filter_at_any_frequency() {
+        let mut p = delay_params();
+        p.set_x2(X2_DLY + 8, 12_000.0);
+        let mut rack = FxRack::new(SR);
+        p.set_x2(X2_DLY + 9, 0.0);
+        rack.fx_delay(0.0, 0.0, &p);
+        p.set_x2(X2_DLY + 9, 1.0);
+        rack.fx_delay(0.0, 0.0, &p);
+        let mut fresh = FxRack::new(SR);
+        fresh.fx_delay(0.0, 0.0, &p);
+        assert_eq!(rack.del_co[0].val, fresh.del_co[0].val, "high pass follows WIDTH");
+        assert_eq!(rack.del_co[1].val, fresh.del_co[1].val, "low pass follows WIDTH");
     }
 
     #[test]
