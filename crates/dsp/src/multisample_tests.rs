@@ -339,3 +339,63 @@ fn switch_to_single_sample_moves_the_last_zone_into_sample_mode() {
     assert_eq!(e.get_param(2203), 0.25);
     assert_eq!(e.get_param(2204), 0.75);
 }
+
+#[test]
+fn the_display_is_rectangles_from_the_zone_map_with_the_newest_notes_zone_lit() {
+    use crate::multisample::{
+        STYLE_BAR, STYLE_BAR_TRACK, STYLE_LIT, STYLE_LOADED, STYLE_WAITING, STYLE_WAVE, VIEW_FLOATS,
+    };
+    let mut e = BassSynthEngine::new(SR);
+    let mut out = vec![0.0; 600 * VIEW_FLOATS];
+    assert_eq!(e.ms_view(0, 128.0, 128.0, false, &mut out), 0);
+    assert_eq!(e.ms_label(0), ("BUILT-IN BANKS".to_string(), false));
+    e.set_param(101, OscMode::Multisample as u8 as f32);
+    let mut zones = rec(0, 63, 1, 127, 48, 0);
+    zones.extend(rec(64, 127, 1, 127, 72, 1));
+    e.ms_begin(0, &zones, 2, "Split", 1);
+    assert!(e.ms_sample_begin(0, 0, 4800, 1, SR, false));
+    e.ms_sample_data(0, 0, 0, &vec![0.5; 4800]);
+    let n = e.ms_view(0, 128.0, 128.0, false, &mut out);
+    assert_eq!(n, 2);
+    // keys 0..63 over the left half, velocities 1..127 from the bottom up (one pixel gap)
+    assert_eq!(&out[..VIEW_FLOATS], &[0.0, 0.0, 63.0, 126.0, STYLE_LOADED]);
+    assert_eq!(out[VIEW_FLOATS], 64.0);
+    assert_eq!(
+        out[VIEW_FLOATS + 4],
+        STYLE_WAITING,
+        "the second zone's sample has not arrived"
+    );
+    e.note_on(30, 1.0);
+    let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+    e.process_block(&mut l, &mut r);
+    e.ms_view(0, 128.0, 128.0, false, &mut out);
+    assert_eq!(out[4], STYLE_LIT);
+    let cols = e.ms_view(0, 128.0, 128.0, true, &mut out);
+    assert_eq!(cols, 128);
+    assert!(out
+        .chunks(VIEW_FLOATS)
+        .take(cols)
+        .all(|c| c[4] == STYLE_WAVE && c[2] == 1.0));
+    assert_eq!(e.ms_label(0), ("Split".to_string(), false));
+
+    // an instrument arriving for OSC A: the bar's track and fill come last, the label says so
+    let mut msg = Vec::new();
+    let payload = crate::transfer::begin_payload(0, 1, 2, 1000, "Next", &rec(0, 127, 1, 127, 60, 0));
+    crate::transfer::frame(
+        crate::transfer::Header {
+            kind: crate::transfer::KIND_BEGIN,
+            id: 1,
+            seq: 0,
+        },
+        &payload,
+        &mut msg,
+    );
+    assert_eq!(e.ms_apply(&msg), Ok(false));
+    let n = e.ms_view(0, 128.0, 128.0, false, &mut out);
+    assert_eq!(
+        &out[(n - 2) * VIEW_FLOATS..n * VIEW_FLOATS],
+        &[6.0, 122.0, 116.0, 3.0, STYLE_BAR_TRACK, 6.0, 122.0, 0.0, 3.0, STYLE_BAR]
+    );
+    assert_eq!(e.ms_label(0).0, "loading 0%");
+    assert_eq!(e.ms_view(1, 128.0, 128.0, false, &mut out), 0, "OSC B shows no bar");
+}

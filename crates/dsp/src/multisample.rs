@@ -271,25 +271,15 @@ impl Instrument {
 pub struct Instruments {
     slots: [Option<Instrument>; SLOTS],
     gen: [u32; SLOTS],
+    /// The instrument arriving through transfer messages, and why the last message was refused.
+    rx: crate::transfer::InstrumentRx,
+    refusal: &'static str,
 }
 
-impl Instruments {
-    #[inline]
-    pub fn get(&self, slot: usize) -> Option<&Instrument> {
-        self.slots.get(slot).and_then(Option::as_ref)
-    }
-
-    #[inline]
-    pub fn generation(&self, slot: usize) -> u32 {
-        self.gen.get(slot).copied().unwrap_or(0)
-    }
-
-    /// Replaces the slot's instrument with an empty-sampled one of these zones (`records` holds
-    /// `ZONE_FLOATS` floats per zone). Returns the zones kept; invalid records are skipped.
-    pub fn begin(&mut self, slot: usize, records: &[f32], samples: usize, name: &str, hash: u64) -> usize {
-        if slot >= SLOTS {
-            return 0;
-        }
+impl Instrument {
+    /// An instrument of these zones (`records` holds `ZONE_FLOATS` floats per zone; invalid records
+    /// are skipped) whose `samples` samples have not arrived yet.
+    pub fn new(records: &[f32], samples: usize, name: &str, hash: u64) -> Instrument {
         let samples = samples.min(MAX_SAMPLES);
         let zones: Vec<Zone> = records
             .chunks_exact(ZONE_FLOATS)
@@ -297,53 +287,35 @@ impl Instruments {
             .filter_map(Zone::from_record)
             .filter(|z| (z.sample as usize) < samples)
             .collect();
-        let n = zones.len();
-        self.slots[slot] = Some(Instrument {
+        Instrument {
             zones,
             samples: (0..samples).map(|_| MsSample::empty()).collect(),
             name: name.chars().take(96).collect(),
             hash,
             bytes: 0,
-        });
-        self.gen[slot] = self.gen[slot].wrapping_add(1);
-        n
-    }
-
-    /// Clears the slot: the oscillator plays the built-in banks again.
-    pub fn clear(&mut self, slot: usize) {
-        if slot < SLOTS && self.slots[slot].take().is_some() {
-            self.gen[slot] = self.gen[slot].wrapping_add(1);
         }
     }
 
     /// Makes room for sample `index`: `frames` frames of `channels` (1 or 2) at `rate`, kept as 16-bit
-    /// when `int16`. False when the instrument would pass `MAX_INSTRUMENT_BYTES` (the sample stays
-    /// silent) or the arguments are out of range.
-    pub fn sample_begin(
-        &mut self,
-        slot: usize,
-        index: usize,
-        frames: usize,
-        channels: usize,
-        rate: f32,
-        int16: bool,
-    ) -> bool {
-        let Some(inst) = self.slots.get_mut(slot).and_then(Option::as_mut) else {
-            return false;
-        };
-        let channels = channels.clamp(1, 2);
-        if index >= inst.samples.len() || frames == 0 || !(rate.is_finite() && rate >= 1000.0) {
+    /// when `int16`. False when the instrument would pass `MAX_INSTRUMENT_BYTES` or the arguments are
+    /// out of range.
+    pub fn sample_begin(&mut self, index: usize, frames: usize, channels: usize, rate: f32, int16: bool) -> bool {
+        if !(1..=2).contains(&channels)
+            || index >= self.samples.len()
+            || frames == 0
+            || !(rate.is_finite() && rate >= 1000.0)
+        {
             return false;
         }
         let bytes = frames
             .saturating_mul(channels)
             .saturating_mul(if int16 { 2 } else { 4 });
-        let held = inst.bytes - inst.samples[index].bytes();
+        let held = self.bytes - self.samples[index].bytes();
         if held.saturating_add(bytes) > MAX_INSTRUMENT_BYTES {
             return false;
         }
         let n = frames * channels;
-        inst.samples[index] = MsSample {
+        self.samples[index] = MsSample {
             pcm: if int16 {
                 Pcm::I16(vec![0; n])
             } else {
@@ -354,18 +326,13 @@ impl Instruments {
             rate,
             filled: 0,
         };
-        inst.bytes = held + bytes;
+        self.bytes = held + bytes;
         true
     }
 
-    /// Copies interleaved frames into sample `index` from frame `at`; returns the frames now held.
-    pub fn sample_data(&mut self, slot: usize, index: usize, at: usize, data: &[f32]) -> usize {
-        let Some(s) = self
-            .slots
-            .get_mut(slot)
-            .and_then(Option::as_mut)
-            .and_then(|i| i.samples.get_mut(index))
-        else {
+    /// Copies interleaved float frames into sample `index` from frame `at`; returns the frames held.
+    pub fn sample_data(&mut self, index: usize, at: usize, data: &[f32]) -> usize {
+        let Some(s) = self.samples.get_mut(index) else {
             return 0;
         };
         if s.frames == 0 || at > s.frames {
@@ -392,6 +359,131 @@ impl Instruments {
             s.filled = s.filled.max(at + n / s.channels);
         }
         s.filled
+    }
+
+    /// Copies interleaved little-endian frames (16-bit or float, as the sample was begun) into sample
+    /// `index` from frame `at`, exactly; false when they do not fit or are in the other format.
+    pub fn sample_bytes(&mut self, index: usize, at: usize, bytes: &[u8]) -> bool {
+        let Some(s) = self.samples.get_mut(index) else {
+            return false;
+        };
+        let width = match s.pcm {
+            Pcm::I16(_) => 2,
+            Pcm::F32(_) => 4,
+        };
+        let values = bytes.len() / width;
+        if bytes.len() % (width * s.channels) != 0 || at * s.channels + values > s.frames * s.channels {
+            return false;
+        }
+        let from = at * s.channels;
+        match &mut s.pcm {
+            Pcm::I16(v) => {
+                for (o, c) in v[from..from + values].iter_mut().zip(bytes.chunks_exact(2)) {
+                    *o = i16::from_le_bytes([c[0], c[1]]);
+                }
+            }
+            Pcm::F32(v) => {
+                for (o, c) in v[from..from + values].iter_mut().zip(bytes.chunks_exact(4)) {
+                    let x = f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+                    *o = if x.is_finite() { x.clamp(-4.0, 4.0) } else { 0.0 };
+                }
+            }
+        }
+        if at <= s.filled {
+            s.filled = s.filled.max(at + values / s.channels);
+        }
+        true
+    }
+
+    /// Whether every sample with frames has all of them.
+    pub fn complete(&self) -> bool {
+        self.samples.iter().all(|s| s.frames == 0 || s.ready())
+    }
+}
+
+impl Instruments {
+    #[inline]
+    pub fn get(&self, slot: usize) -> Option<&Instrument> {
+        self.slots.get(slot).and_then(Option::as_ref)
+    }
+
+    #[inline]
+    pub fn generation(&self, slot: usize) -> u32 {
+        self.gen.get(slot).copied().unwrap_or(0)
+    }
+
+    /// Puts `inst` in the slot; a note still on the previous one fades out.
+    pub fn install(&mut self, slot: usize, inst: Instrument) {
+        if slot < SLOTS {
+            self.slots[slot] = Some(inst);
+            self.gen[slot] = self.gen[slot].wrapping_add(1);
+        }
+    }
+
+    /// Replaces the slot's instrument with an empty-sampled one of these zones (see
+    /// `Instrument::new`). Returns the zones kept.
+    pub fn begin(&mut self, slot: usize, records: &[f32], samples: usize, name: &str, hash: u64) -> usize {
+        if slot >= SLOTS {
+            return 0;
+        }
+        let inst = Instrument::new(records, samples, name, hash);
+        let n = inst.zones.len();
+        self.install(slot, inst);
+        n
+    }
+
+    /// Clears the slot: the oscillator plays the built-in banks again.
+    pub fn clear(&mut self, slot: usize) {
+        if slot < SLOTS && self.slots[slot].take().is_some() {
+            self.gen[slot] = self.gen[slot].wrapping_add(1);
+        }
+    }
+
+    /// See `Instrument::sample_begin`.
+    pub fn sample_begin(
+        &mut self,
+        slot: usize,
+        index: usize,
+        frames: usize,
+        channels: usize,
+        rate: f32,
+        int16: bool,
+    ) -> bool {
+        self.slots
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .is_some_and(|i| i.sample_begin(index, frames, channels.clamp(1, 2), rate, int16))
+    }
+
+    /// See `Instrument::sample_data`.
+    pub fn sample_data(&mut self, slot: usize, index: usize, at: usize, data: &[f32]) -> usize {
+        self.slots
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .map_or(0, |i| i.sample_data(index, at, data))
+    }
+
+    /// Applies one transfer message (`transfer::InstrumentRx`): `Ok(Some(slot))` when it completed an
+    /// instrument and installed it there, `Ok(None)` while one is arriving, `Err(reason)` when it was
+    /// refused (the transfer is dropped; the instruments playing are untouched).
+    pub fn apply(&mut self, msg: &[u8]) -> Result<Option<usize>, &'static str> {
+        let mut rx = core::mem::take(&mut self.rx);
+        let r = rx.apply(msg, self);
+        self.rx = rx;
+        if let Err(e) = r {
+            self.refusal = e;
+        }
+        r
+    }
+
+    /// Why the last message was refused.
+    pub fn refusal(&self) -> &'static str {
+        self.refusal
+    }
+
+    /// (slot, fraction arrived) of the instrument arriving, if any.
+    pub fn receiving(&self) -> Option<(usize, f32)> {
+        self.rx.progress()
     }
 }
 
@@ -652,6 +744,14 @@ pub fn midi_vel(v: f32) -> u8 {
 pub const SINGLE_SAMPLE_MAX: usize = 262_144;
 /// Floats per zone in `BassSynthEngine::ms_zone_view`.
 pub const ZONE_VIEW_FLOATS: usize = 5;
+/// Floats per rectangle of `BassSynthEngine::ms_view`, and its styles.
+pub const VIEW_FLOATS: usize = 5;
+pub const STYLE_WAITING: f32 = 0.0;
+pub const STYLE_LOADED: f32 = 1.0;
+pub const STYLE_LIT: f32 = 2.0;
+pub const STYLE_WAVE: f32 = 3.0;
+pub const STYLE_BAR_TRACK: f32 = 4.0;
+pub const STYLE_BAR: f32 = 5.0;
 
 impl crate::BassSynthEngine {
     /// Starts loading an instrument into oscillator `slot` (see `Instruments::begin`); notes on it are
@@ -763,6 +863,91 @@ impl crate::BassSynthEngine {
             out[c * 2 + 1] = hi;
         }
         true
+    }
+
+    /// Applies one transfer message from the page (see `transfer`): `Ok(true)` when it completed an
+    /// instrument, which now plays and is recorded for patches; `Err(reason)` when it was refused.
+    pub fn ms_apply(&mut self, msg: &[u8]) -> Result<bool, &'static str> {
+        let Some(slot) = self.sample_lib.multi.apply(msg)? else {
+            return Ok(false);
+        };
+        if let Some(inst) = self.sample_lib.multi.get(slot) {
+            let (name, hash) = (inst.name.clone(), inst.hash);
+            let s = crate::asset_ref::instrument_slot(slot);
+            self.assets
+                .loaded(&s, crate::asset_ref::AssetKind::Instrument, hash, Some(&name));
+        }
+        Ok(true)
+    }
+
+    /// The oscillator display in Multisample mode, as rectangles in pixels of a `w` x `h` display:
+    /// `VIEW_FLOATS` per rectangle (x, y, width, height, style). Without `wave`, the zone map (keys
+    /// left to right, velocity bottom to top; the zone of the newest note lit); with `wave`, the
+    /// waveform of that zone in columns (the map while no note has picked a loaded zone). While an
+    /// instrument arrives for this oscillator, the progress bar's track and fill come last.
+    pub fn ms_view(&self, slot: usize, w: f32, h: f32, wave: bool, out: &mut [f32]) -> usize {
+        let mut n = 0;
+        let mut put = |r: [f32; VIEW_FLOATS], out: &mut [f32]| {
+            if let Some(o) = out.get_mut(n * VIEW_FLOATS..(n + 1) * VIEW_FLOATS) {
+                o.copy_from_slice(&r);
+                n += 1;
+            }
+        };
+        let (w, h) = (w.max(1.0), h.max(1.0));
+        let last = self.ms_last_zone(slot);
+        let cols = (w as usize).clamp(1, 512);
+        let mut mm = vec![0.0_f32; cols * 2];
+        let waved = wave && last >= 0 && self.ms_zone_wave(slot, last as usize, &mut mm);
+        if waved {
+            let cw = w / cols as f32;
+            for c in 0..cols {
+                let (lo, hi) = (mm[c * 2], mm[c * 2 + 1]);
+                let top = h * 0.5 - hi.clamp(-1.0, 1.0) * h * 0.45;
+                let height = ((hi - lo).clamp(0.0, 2.0) * h * 0.45).max(1.0);
+                put([c as f32 * cw, top, cw.max(1.0), height, STYLE_WAVE], &mut *out);
+            }
+        } else if let Some(inst) = self.sample_lib.multi.get(slot) {
+            let x = |k: f32| k / 128.0 * w;
+            let y = |v: f32| h - v / 128.0 * h;
+            for (i, z) in inst.zones.iter().enumerate() {
+                let style = if i as i32 == last {
+                    STYLE_LIT
+                } else if inst.samples[z.sample as usize].ready() {
+                    STYLE_LOADED
+                } else {
+                    STYLE_WAITING
+                };
+                let (x0, x1) = (x(z.lokey as f32), x(z.hikey as f32 + 1.0));
+                let (y0, y1) = (y(z.hivel as f32 + 1.0), y(z.lovel as f32));
+                put(
+                    [x0, y0, (x1 - x0 - 1.0).max(1.0), (y1 - y0 - 1.0).max(1.0), style],
+                    &mut *out,
+                );
+            }
+        }
+        if let Some((s, f)) = self.sample_lib.multi.receiving() {
+            if s == slot {
+                put([6.0, h - 6.0, (w - 12.0).max(1.0), 3.0, STYLE_BAR_TRACK], &mut *out);
+                put([6.0, h - 6.0, (w - 12.0).max(0.0) * f, 3.0, STYLE_BAR], &mut *out);
+            }
+        }
+        n
+    }
+
+    /// The source label of oscillator `slot` in Multisample mode and whether it names a missing asset.
+    pub fn ms_label(&self, slot: usize) -> (String, bool) {
+        let s = crate::asset_ref::instrument_slot(slot);
+        let (mut text, missing) = match self.assets.get(&s) {
+            None => ("BUILT-IN BANKS".to_string(), false),
+            Some(e) if e.state == crate::asset_ref::AssetState::Missing => (format!("{} (missing)", e.r.name), true),
+            Some(e) => (e.r.name.clone(), false),
+        };
+        if let Some((r, f)) = self.sample_lib.multi.receiving() {
+            if r == slot {
+                text = format!("loading {}%", (f * 100.0).round());
+            }
+        }
+        (text, missing)
     }
 
     /// Switch to Single Sample: the zone oscillator `osc` last played becomes its user sample (mixed to

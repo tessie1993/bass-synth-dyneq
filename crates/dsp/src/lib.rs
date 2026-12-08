@@ -37,6 +37,7 @@ pub mod osc;
 pub mod osc_source;
 pub mod param_meta;
 pub mod patch;
+pub mod transfer;
 #[rustfmt::skip]
 pub mod presets;
 pub mod capture;
