@@ -1048,7 +1048,7 @@ fn fx_dest(ty: &str, p: &str) -> Option<Dest> {
         ("FXReverb", "kParamWidth") => e(1458),
         ("FXReverb", "kParamWet") => e(1459),
         ("FXReverb", "kParamPreDelay") => d(2112),
-        // FXReverb kParamDelay has no counterpart here (our reverb is size/damp/width/mix + cuts + pre-delay).
+        // FXReverb kParamDelay is the DECAY knob, whose seconds follow a measured curve per type: no linear target.
         ("FXComp", "kParamThresh") => d(1461),
         ("FXComp", "kParamMakeup") => d(1465),
         ("FXComp", "kParamWet") => e(2062),
