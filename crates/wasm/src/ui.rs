@@ -20,6 +20,8 @@ pub struct UiModel {
     ready: bool,
     /// Per oscillator: its pane (the multisample envelope) is open.
     pub(crate) panes: [bool; 3],
+    /// Per filter: the values its curve was drawn from, and the curve.
+    curves: [([u32; 11], Vec<f32>); 2],
 }
 
 impl UiModel {
@@ -40,6 +42,7 @@ impl UiModel {
             ack: 0,
             ready: false,
             panes: [false; 3],
+            curves: std::array::from_fn(|_| ([u32::MAX; 11], vec![0.0; crate::FILTER_CURVE_LEN])),
         }
     }
 
@@ -122,6 +125,29 @@ pub unsafe extern "C" fn ui_snapshot_commit(m: *mut UiModel, len: usize, ack_seq
 pub unsafe extern "C" fn ui_param(m: *const UiModel, id: u32) -> f32 {
     let m = &*m;
     m.row(id).map_or(0.0, |row| m.shown(row))
+}
+
+/// Filter 1 or 2's display curve (as engine_filter_curve_ptr) from the values the page shows, drawn here so the audio
+/// thread never renders it; redrawn only when one of the filter's ten values or the sample rate changes.
+#[no_mangle]
+pub unsafe extern "C" fn ui_filter_curve_ptr(m: *mut UiModel, filter_idx: u32, sample_rate: f32) -> *const f32 {
+    use bass_synth_dsp::filter::{set_param, write_curve_db, FilterExtra, SynthFilterParams};
+    let m = &mut *m;
+    let base = 180 + 10 * filter_idx.min(1);
+    let mut key = [sample_rate.to_bits(); 11];
+    for slot in 0..10 {
+        key[slot as usize] = ui_param(m, base + slot).to_bits();
+    }
+    let (have, curve) = &mut m.curves[filter_idx.min(1) as usize];
+    if *have != key {
+        *have = key;
+        let (mut p, mut ex) = (SynthFilterParams::default(), FilterExtra::default());
+        for slot in 0..10 {
+            set_param(&mut p, &mut ex, slot, f32::from_bits(key[slot as usize]));
+        }
+        write_curve_db(&p, &ex, sample_rate, curve);
+    }
+    curve.as_ptr()
 }
 
 /// Shows `value` (clamped to the param's range) for param `id` until a snapshot is committed with `ack_seq >= seq`.
@@ -218,6 +244,40 @@ mod tests {
                 engine_get_param(e, id).to_bits(),
                 "param {id}"
             );
+        }
+    }
+
+    #[test]
+    fn the_page_draws_each_filter_curve_the_engine_would() {
+        use bass_synth_dsp::filter::{write_curve_db, CURVE_BINS};
+        unsafe {
+            let e = engine_create(48_000.0);
+            let h = hist_create();
+            let m = ui_create();
+            for (id, v) in [(191, 3.0), (192, 900.0), (193, 0.6), (194, 0.3), (198, 0.3), (199, 1.0)] {
+                engine_set_param(e, id, v);
+            }
+            sync(e, h, m, 0);
+            for f in 0..2 {
+                let eng = &(*e).engine;
+                let p = if f == 0 {
+                    &eng.filter1_params
+                } else {
+                    &eng.filter2_params
+                };
+                let mut want = vec![0.0; 2 * CURVE_BINS];
+                write_curve_db(p, &eng.filter_extra[f], 48_000.0, &mut want);
+                let got = std::slice::from_raw_parts(ui_filter_curve_ptr(m, f as u32, 48_000.0), 2 * CURVE_BINS);
+                assert_eq!(got, &want[..], "filter {}", f + 1);
+            }
+            let before = std::slice::from_raw_parts(ui_filter_curve_ptr(m, 1, 48_000.0), 2 * CURVE_BINS).to_vec();
+            engine_set_param(e, 192, 3_000.0);
+            sync(e, h, m, 1);
+            let after = std::slice::from_raw_parts(ui_filter_curve_ptr(m, 1, 48_000.0), 2 * CURVE_BINS);
+            assert_ne!(after, &before[..]);
+            ui_destroy(m);
+            hist_destroy(h);
+            engine_destroy(e);
         }
     }
 

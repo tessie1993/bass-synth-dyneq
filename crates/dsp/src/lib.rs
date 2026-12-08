@@ -3951,19 +3951,7 @@ impl BassSynthEngine {
                 } else {
                     &mut self.filter2_params
                 };
-                match id % 10 {
-                    0 => f.enabled = v >= 0.5,
-                    1 => f.kind = SynthFilterType::from_u8(v as u8),
-                    2 => f.cutoff_hz = v.clamp(20.0, 20_000.0),
-                    3 => f.resonance = v.clamp(0.0, 0.98),
-                    4 => f.drive = v.clamp(0.0, 1.0),
-                    5 => f.fat = v.clamp(0.0, 1.0),
-                    6 => f.mix = v.clamp(0.0, 1.0),
-                    7 => f.keytrack = v.clamp(0.0, 1.0),
-                    8 => self.filter_extra[(id / 190) as usize].pan = v.clamp(0.0, 1.0),
-                    9 => self.filter_extra[(id / 190) as usize].clean = v >= 0.5,
-                    _ => {}
-                }
+                filter::set_param(f, &mut self.filter_extra[(id / 190) as usize], id % 10, v);
             }
 
             // Envelopes: 200..229 / 290..297, stage curves 2410..2421, extras 4600..4639

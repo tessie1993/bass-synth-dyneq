@@ -1907,10 +1907,11 @@ export class WebAudioHost {
     return this._buf('engine_wt_preview_ptr', [bank >>> 0, frame >>> 0], { out: 'ptr', len: _AE_SIZE.WT_PREVIEW }, new Float32Array(_AE_SIZE.WT_PREVIEW));
   }
 
-  // Magnitude response (dB) of filter 0/1 computed by the Rust engine: log-spaced bins 20 Hz..20 kHz for the left
-  // channel, then as many for the right. null until the Rust engine has answered.
+  // Magnitude response (dB) of filter 0/1 drawn by the page's Rust model, off the audio thread: log-spaced bins
+  // 20 Hz..20 kHz for the left channel, then as many for the right.
   getFilterCurve(filterIdx) {
-    return this._buf('engine_filter_curve_ptr', [filterIdx ? 1 : 0], { out: 'ptr', len: _AE_SIZE.FILTER_CURVE }, null);
+    const ex = this._ex;
+    return ex ? _aeMem(ex, Float32Array, ex.ui_filter_curve_ptr(this._model, filterIdx ? 1 : 0, this._sampleRate), _AE_SIZE.FILTER_CURVE) : null;
   }
 
   // Clip MIDI tool computed by the Rust engine. notes: [{ s, l, p, v, sel }]; returns the new list or null.

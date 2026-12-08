@@ -2190,6 +2190,23 @@ pub fn response_db(
     }
 }
 
+/// Slot `slot` (param id % 10) of a filter's ten params, 180..189 or 190..199.
+pub fn set_param(f: &mut SynthFilterParams, ex: &mut FilterExtra, slot: u32, v: f32) {
+    match slot {
+        0 => f.enabled = v >= 0.5,
+        1 => f.kind = SynthFilterType::from_u8(v as u8),
+        2 => f.cutoff_hz = v.clamp(20.0, 20_000.0),
+        3 => f.resonance = v.clamp(0.0, 0.98),
+        4 => f.drive = v.clamp(0.0, 1.0),
+        5 => f.fat = v.clamp(0.0, 1.0),
+        6 => f.mix = v.clamp(0.0, 1.0),
+        7 => f.keytrack = v.clamp(0.0, 1.0),
+        8 => ex.pan = v.clamp(0.0, 1.0),
+        9 => ex.clean = v >= 0.5,
+        _ => {}
+    }
+}
+
 /// Display curve: CURVE_BINS dB values for the left channel, then CURVE_BINS for the right.
 pub fn write_curve_db(p: &SynthFilterParams, ex: &FilterExtra, sr: f32, dst: &mut [f32]) {
     let freqs: [f32; CURVE_BINS] = std::array::from_fn(curve_freq);
