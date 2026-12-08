@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn two_octaves_lay_out_fifteen_whites() {
-        let rows = layout(24, 25, 0, 0);
+        let rows = layout(24, 25, 0, SCALE_COUNT - 1);
         assert_eq!(rows.len(), 25);
         assert_eq!(rows.iter().filter(|r| r[1] == 0.0).count(), 15);
         let w = 100.0 / 15.0;
