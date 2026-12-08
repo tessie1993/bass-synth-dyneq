@@ -374,6 +374,15 @@ fn dest_hold(id: u32) -> usize {
     }
 }
 
+/// Multisample stage times sit at mid travel of their taper (1 s), so a longer time still shows within the hold.
+fn dest_mid(m: &ParamMeta) -> f32 {
+    if crate::proof_rig::ms_hold(m.id) > 0 {
+        crate::param_meta::from_norm(m, 0.5)
+    } else {
+        mid_value(m)
+    }
+}
+
 /// Output change of a full-depth row from a constant source, up and down, in the first rig that responds.
 fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
     let continuous = dest_kind(m.id) == 1 && !is_lfo_bus(m.id);
@@ -383,7 +392,7 @@ fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
             let mut e = build(v);
             arm_dest(&mut e, m.id);
             if continuous {
-                e.set_param(m.id, mid_value(m));
+                e.set_param(m.id, dest_mid(m));
             }
             row(&mut e, RIG_ROWS + 2, SRC_FIXED, m.id, amount, false);
             let dest = e.get_param(mod_slot_param_id(RIG_ROWS + 2, 1));
@@ -431,7 +440,7 @@ fn run_dests(label: &str, pick: impl Fn(u32) -> bool) {
             "{tag}|{}|{}|knob at {}|output change +100%: {up:e}, -100%: {down:e}",
             m.id,
             m.name,
-            if continuous { mid_value(m) } else { m.default }
+            if continuous { dest_mid(m) } else { m.default }
         ));
     }
     assert!(n > 0, "{label}: no destinations picked");
