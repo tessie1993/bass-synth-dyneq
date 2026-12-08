@@ -14,6 +14,9 @@ const KAISER_BETA: f64 = 4.0;
 /// of an inter-sample peak leans on its neighbours, which a ramping gain would otherwise scale up.
 const GUARD: usize = 4;
 const UNITY_Q: u64 = 1 << 32;
+/// The release heads this fraction past its target and is clamped there, so it lands exactly in
+/// finite time with no step; a pure exponential never arrives and stalls a few ulps short in float.
+const RELEASE_OVERSHOOT: f64 = 1e-3;
 
 fn bessel_i0(x: f64) -> f64 {
     let (mut sum, mut term, q) = (1.0, 1.0, x * x / 4.0);
@@ -124,8 +127,8 @@ impl TruePeak {
 /// Look-ahead true-peak limiter, stereo-linked. The needed gain (ceiling / detected peak) goes
 /// through a sliding minimum over `hold_len` and then a moving average over `avg_len`, so the
 /// gain has fully arrived for every sample within GUARD of a peak when that peak leaves the
-/// delay line; the release is exponential. Below the ceiling the output is the input delayed by
-/// `latency()` frames, bit for bit.
+/// delay line; the release is exponential and lands exactly on its target. Below the ceiling the
+/// output is the input delayed by `latency()` frames, bit for bit.
 #[derive(Clone, Debug)]
 pub struct Limiter {
     rate: f32,
@@ -143,13 +146,13 @@ pub struct Limiter {
     avg_pos: usize,
     avg_sum: u64,
     n: u64,
-    env: f32,
-    low_env: f32,
+    env: f64,
+    low_env: f64,
     on: bool,
     ceiling_db: f32,
     ceiling: f32,
     release_ms: f32,
-    release_coef: f32,
+    release_coef: f64,
 }
 
 impl Limiter {
@@ -208,7 +211,7 @@ impl Limiter {
             return;
         }
         self.release_ms = ms.clamp(1.0, 5_000.0);
-        self.release_coef = (-1.0 / (self.release_ms as f64 * 0.001 * self.rate as f64)).exp() as f32;
+        self.release_coef = (-1.0 / (self.release_ms as f64 * 0.001 * self.rate as f64)).exp();
     }
 
     pub fn reset(&mut self) {
@@ -231,12 +234,12 @@ impl Limiter {
 
     /// Current gain reduction in dB (0 or positive).
     pub fn gain_reduction_db(&self) -> f32 {
-        gain_to_reduction_db(self.env)
+        gain_to_reduction_db(self.env as f32)
     }
 
     /// Largest gain reduction since the previous call, in dB.
     pub fn take_gr_db(&mut self) -> f32 {
-        let db = gain_to_reduction_db(self.low_env);
+        let db = gain_to_reduction_db(self.low_env as f32);
         self.low_env = self.env;
         db
     }
@@ -284,14 +287,12 @@ impl Limiter {
         self.avg_sum = self.avg_sum - self.avg_ring[self.avg_pos] + q;
         self.avg_ring[self.avg_pos] = q;
         self.avg_pos = (self.avg_pos + 1) % self.avg_len;
-        let avg = (self.avg_sum as f64 / (self.avg_len as f64 * UNITY_Q as f64)) as f32;
+        let avg = self.avg_sum as f64 / (self.avg_len as f64 * UNITY_Q as f64);
         if avg <= self.env {
             self.env = avg;
         } else {
-            self.env = avg + (self.env - avg) * self.release_coef;
-            if avg >= 1.0 && self.env > 0.999_999 {
-                self.env = 1.0;
-            }
+            let target = avg * (1.0 + RELEASE_OVERSHOOT);
+            self.env = (target + (self.env - target) * self.release_coef).min(avg);
         }
         self.low_env = self.low_env.min(self.env);
         let out_l = self.line[0][self.line_pos];
@@ -299,7 +300,8 @@ impl Limiter {
         self.line[0][self.line_pos] = l;
         self.line[1][self.line_pos] = r;
         self.line_pos = (self.line_pos + 1) % self.delay;
-        (out_l * self.env, out_r * self.env)
+        let g = self.env as f32;
+        (out_l * g, out_r * g)
     }
 
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {

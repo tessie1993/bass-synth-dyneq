@@ -284,8 +284,12 @@ mod tests {
 
     #[test]
     fn true_peak_sees_between_samples_and_sample_peak_does_not() {
-        let s: Vec<f32> = (0..96_000)
-            .map(|i| (std::f64::consts::FRAC_PI_2 * i as f64 + std::f64::consts::FRAC_PI_4).sin() as f32)
+        // Faded in: a hard start from silence really overshoots by 0.09 dB between samples.
+        let s: Vec<f32> = (0..96_000_usize)
+            .map(|i| {
+                let fade = 0.5 - 0.5 * (std::f64::consts::PI * i.min(480) as f64 / 480.0).cos();
+                (fade * (std::f64::consts::FRAC_PI_2 * i as f64 + std::f64::consts::FRAC_PI_4).sin()) as f32
+            })
             .collect();
         let mut m = Meter::new(48_000.0);
         m.process(&s, &s);
