@@ -16,6 +16,8 @@ const FULL_SCALE: f32 = 1.0001;
 fn state_only(id: u32) -> Option<&'static str> {
     Some(match id {
         422 => "freezes the analyzer display",
+        407 => "smoothing of the analyzer curve the auto-EQ actions read; no audio passes through it",
+        4601 => "END of ENV 1: the amp release always runs to zero (manual p.186); END acts on ENV 2-4",
         421 => "band budget of the auto-EQ action",
         1700..=1779 if (id - 1700) % 8 == 7 => "zoom of the S&H display",
         2200..=2235 if (id - 2200) % 12 >= 10 => "which pack item the host loaded into the oscillator",
@@ -69,6 +71,8 @@ fn arm(e: &mut BassSynthEngine, id: u32) {
 fn ends(m: &ParamMeta) -> [f32; 2] {
     match m.id {
         1940..=1999 => [0.0, clip_note(52)],
+        // Both ends are "no loopback": point 2 of the rig's drawn shape is a real one
+        3720..=3759 if (m.id - 3720) % 4 == 3 => [0.0, 2.0],
         _ => [m.min, m.max],
     }
 }
@@ -259,6 +263,14 @@ fn arm_dest(e: &mut BassSynthEngine, id: u32) {
     }
 }
 
+/// An envelope DELAY from mid travel (1 s) to its top (2 s) only shows once the note is held past 2 s.
+fn dest_hold(id: u32) -> usize {
+    match id {
+        205 | 215 | 225 | 295 => 96_000,
+        _ => 0,
+    }
+}
+
 /// Output change of a full-depth row from a constant source, up and down, in the first rig that responds.
 fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
     let continuous = dest_kind(m.id) == 1 && !is_lfo_bus(m.id);
@@ -275,7 +287,7 @@ fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
             if dest != m.id as f32 && amount == 0.0 && v == 0 {
                 lines.push(format!("REJECTED|{}|{}|row destination reads {dest}", m.id, m.name));
             }
-            let out = perform(&mut e, 0);
+            let out = perform(&mut e, dest_hold(m.id));
             if let Some(why) = unstable(&out) {
                 lines.push(format!(
                     "UNSTABLE|{}|{}|amount {amount} in rig '{}'|{why}",
