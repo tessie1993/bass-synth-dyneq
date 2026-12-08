@@ -506,10 +506,17 @@ mod tests {
         for id in patch::patch_param_ids() {
             assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
         }
-        // A patch without mixer lines gets mixer defaults, not leftovers.
+        // A patch without mixer lines gets mixer defaults, not leftovers: each balance where its route puts it.
         assert!(b.import_patch("BSP8\n100=1\n"));
         for (id, _) in set {
-            let want = if (2300..=2304).contains(&id) { 0.5 } else { 0.0 };
+            let want = match id {
+                2300..=2304 => match b.get_param([2404, 119, 139, 159, 175][(id - 2300) as usize]).round() as i32 {
+                    0 => 0.0,
+                    1 => 1.0,
+                    _ => 0.5,
+                },
+                _ => 0.0,
+            };
             assert_eq!(b.get_param(id), want, "param {id} after a patch without it");
         }
         b.set_param(2344, -20.0);

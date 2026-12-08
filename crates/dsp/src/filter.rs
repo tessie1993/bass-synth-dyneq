@@ -1095,6 +1095,21 @@ impl Chan {
         a + (self.buf[off + i1] - a) * fr
     }
 
+    /// `dread` through a 4-point Hermite curve. With `d >= 2` the newest tap is the sample about to be written only
+    /// when the read falls exactly on a sample, where its weight is 0.
+    #[inline(always)]
+    fn dread_cubic(&self, off: usize, mask: usize, d: f32) -> f32 {
+        let p = (self.idx as f32 - d).rem_euclid((mask + 1) as f32);
+        let i = p as usize;
+        let fr = p - p.floor();
+        let at = |k: usize| self.buf[off + (i.wrapping_add(k).wrapping_sub(1) & mask)];
+        let (xm, x0, x1, x2) = (at(0), at(1), at(2), at(3));
+        let c1 = 0.5 * (x1 - xm);
+        let c2 = xm - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;
+        let c3 = 0.5 * (x2 - xm) + 1.5 * (x0 - x1);
+        ((c3 * fr + c2) * fr + c1) * fr + x0
+    }
+
     /// Whole-sample delay read that crossfades to a new length instead of jumping: an all-pass loop stays
     /// all-pass at rest and does not click while its length moves.
     #[inline(always)]
@@ -1178,7 +1193,12 @@ impl Chan {
             _ => {
                 let d = (c.sr / c.fc).clamp(2.0, (BUF_LEN - 2) as f32);
                 let d = self.glide(0, d);
-                let delayed = self.dread(0, BUF_MASK, d);
+                // The flanger outputs the read itself: a cubic read keeps its top end steady while the length moves
+                let delayed = if fx == DelayFx::Flanger {
+                    self.dread_cubic(0, BUF_MASK, d)
+                } else {
+                    self.dread(0, BUF_MASK, d)
+                };
                 let f = self.fb_filter(fbk, delayed, c);
                 let s = x + fb * f;
                 self.dwrite(0, BUF_MASK, s);
