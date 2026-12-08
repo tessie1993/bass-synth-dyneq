@@ -57,7 +57,7 @@ fn slot_of(id: u32) -> Option<usize> {
 /// FX parameters the full rig leaves inaudible, with the state that brings each into play: the
 /// delay's repeats inside the rendered window and its right side unlinked (synced for its division),
 /// a module processing highs only for the splitter crossover, a mid band with gain for its frequency
-/// and Q, a sidechain unit in TRIGGER mode on OSC A for its threshold and smoothing, and the
+/// and Q, the reverb, compressor and multiband modes whose controls these are, a sidechain unit in TRIGGER mode on OSC A for its threshold and smoothing, and the
 /// utility's sidechain on its WIDTH target, the one setting that differs from its gain targets.
 fn fx_setup(id: u32) -> Vec<(u32, f32)> {
     use crate::sidechain::*;
@@ -66,6 +66,9 @@ fn fx_setup(id: u32) -> Vec<(u32, f32)> {
         2093 => vec![(284, 40.0), (2087, 0.0), (2091, 1.0)],
         1431 => vec![(1420, 1.0)],
         1474 | 1475 => vec![(1473, 9.0)],
+        2114 => vec![(2113, 1.0)],
+        2168 => vec![(2167, 1.0)],
+        2171..=2173 => vec![(2170, 1.0)],
         SC_ID_BASE..=2807 => {
             let (unit, field) = (
                 ((id - SC_ID_BASE) as usize) / SC_STRIDE,
