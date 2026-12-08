@@ -3921,6 +3921,25 @@ mod osc_panel_tests {
         );
         assert_eq!(WarpMode::from_u8(15), WarpMode::Wavefold);
     }
+
+    #[test]
+    fn warp_var_reaches_each_oscillator_and_old_patches_play_hard_sync() {
+        let mut a = crate::BassSynthEngine::new(SR);
+        for o in 0..3u32 {
+            a.set_param(1816 + o, 0.2 + 0.3 * o as f32);
+        }
+        assert_eq!(a.osc_params[2].sync_var, 0.8);
+        a.set_param(1816, 3.0);
+        assert_eq!(a.get_param(1816), 1.0, "clamped to its range");
+        let text = a.export_patch();
+        let mut b = crate::BassSynthEngine::new(SR);
+        assert!(b.import_patch(&text));
+        for id in 1816..=1818u32 {
+            assert_eq!(a.get_param(id), b.get_param(id), "param {id}");
+        }
+        assert!(b.import_patch("BSP8\n101=0\n"));
+        assert!(b.osc_params.iter().all(|o| o.sync_var == 0.0));
+    }
 }
 
 #[cfg(test)]
