@@ -1788,7 +1788,7 @@ impl OscState {
                 (pos, lo, hi)
             };
             let ratio = vrate * len;
-            let looped = self.looped[v];
+            let looped = self.fade_armed(v);
             let read = |pos: f64| {
                 if legacy {
                     sample_lib.read_bl(params.bank, pos as f32 as f64, ratio, true)
@@ -2081,6 +2081,13 @@ impl OscState {
         self.looped[v] |= wrapped;
         self.region_pos[v] = pos;
         Some(out)
+    }
+
+    /// Whether the after-end crossfade form blends for voice `v`: once it has wrapped, and always while it
+    /// moves backwards (it leaves the loop start for the loop end, even on its first pass).
+    #[inline(always)]
+    fn fade_armed(&self, v: usize) -> bool {
+        self.looped[v] || self.region_dir[v] < 0.0
     }
 
     /// The loop crossfade in force for the voices of `params` (none for One-Shot, ping-pong or a loop left
@@ -2415,7 +2422,7 @@ impl OscState {
                 let mut amps = [0.0_f32; SPEC_H];
                 sample_lib.spec_frame(params.bank, pos, &mut amps);
                 // the loop crossfade blends the analysis frames: harmonic magnitudes across the wrap
-                if let Some((g, at, go)) = xfade.and_then(|xf| xf.blend(pos, self.looped[v])) {
+                if let Some((g, at, go)) = xfade.and_then(|xf| xf.blend(pos, self.fade_armed(v))) {
                     let mut other = [0.0_f32; SPEC_H];
                     sample_lib.spec_frame(params.bank, at, &mut other);
                     for (a, o) in amps.iter_mut().zip(&other) {

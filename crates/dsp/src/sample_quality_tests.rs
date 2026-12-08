@@ -223,6 +223,34 @@ fn loop_crossfade_removes_the_wrap_discontinuity() {
 }
 
 #[test]
+fn loop_crossfade_holds_on_the_first_backward_wrap() {
+    // A loop from the sample start fades from past its end; a voice moving backwards reaches the loop
+    // start before it has ever wrapped
+    let f = 177.5 / 14_400.0;
+    let data: Vec<f32> = (0..48_000)
+        .map(|i| (0.5 * (std::f64::consts::TAU * f * i as f64 + 1.0).sin()) as f32)
+        .collect();
+    let lib = user_lib(&data);
+    let mut p = OscParams {
+        smp_loop_start: 0.0,
+        smp_loop_end: 0.3,
+        smp_reverse: true,
+        ..sample_params(OscMode::Sample, SampleLoop::Forward)
+    };
+    let hard = play(&p, &lib, SAMPLE_ROOT_DEFAULT, 60_000, |_| {});
+    assert!(max_step(&hard[47_000..49_000]) > 0.5, "the bare wrap clicks");
+    // REVERSE on a forward loop, and a reverse loop after its first forward pass
+    for (mode, rev) in [(SampleLoop::Forward, true), (SampleLoop::Reverse, false)] {
+        p.smp_loop = mode;
+        p.smp_reverse = rev;
+        p.sx.xfade = 1.0;
+        let out = play(&p, &lib, SAMPLE_ROOT_DEFAULT, 80_000, |_| {});
+        let step = max_step(&out[100..]);
+        assert!(step < 0.06, "{mode:?}: crossfaded loop steps by {step}");
+    }
+}
+
+#[test]
 fn edge_fade_removes_the_start_and_stop_clicks() {
     let lib = user_lib(&[0.8; 4800]);
     let p = sample_params(OscMode::Sample, SampleLoop::OneShot);
