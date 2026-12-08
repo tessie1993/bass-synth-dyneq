@@ -420,8 +420,9 @@ function _aiRow(r) {
     addList('Approximated', r.approx);
     addList('Dropped', r.dropped);
     if ((r.notStored && r.notStored.length) || (r.dropped && r.dropped.length)) row.open = true;
-  } else if (r.path && r.path !== r.name) {
-    addList('File', [r.path]);
+  } else {
+    if (r.path && r.path !== r.name) addList('File', [r.path]);
+    addList('What the file holds', r.notes);
   }
   return row;
 }

@@ -36,8 +36,36 @@ pub enum Kind {
     Midi,
     /// `<name>.txt` / `FolderInfo.txt` cycle-length override for audio imported as a wavetable.
     Override,
+    /// A file of the reference instrument whose contents have no published layout; reported with
+    /// what its container holds.
+    Reference(RefKind),
     /// Recognised, but not something this synth can read; the text says why.
     Unreadable(&'static str),
+}
+
+/// Reference files the importer recognises but cannot map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefKind {
+    /// `.XferArp` (found in the reference's Arp Patterns folder).
+    ArpPattern,
+    /// `.XferArpBank`.
+    ArpBank,
+    /// `.XferClip` / `.XferClipBank` (names given by third parties for saved clip banks).
+    ClipBank,
+    /// `.SerumPack` that is not a zip archive.
+    Pack,
+    /// Any other newer container whose header names a type the preset importer does not map.
+    Other,
+}
+
+fn ref_kind(ext: &str) -> Option<RefKind> {
+    match ext {
+        "xferarp" => Some(RefKind::ArpPattern),
+        "xferarpbank" => Some(RefKind::ArpBank),
+        "xferclip" | "xferclipbank" => Some(RefKind::ClipBank),
+        "serumpack" => Some(RefKind::Pack),
+        _ => None,
+    }
 }
 
 pub(crate) fn ext_of(path: &str) -> String {
@@ -70,22 +98,14 @@ pub fn sniff(b: &[u8], path: &str) -> Option<Kind> {
     if b.starts_with(b"MThd") {
         return Some(Kind::Midi);
     }
+    let header_type = preset::container_type(b);
+    match (ref_kind(&ext), header_type.as_deref()) {
+        (_, Some(t)) if preset::is_mapped_type(t) => {}
+        (Some(k), _) => return Some(Kind::Reference(k)),
+        (None, Some(_)) => return Some(Kind::Reference(RefKind::Other)),
+        (None, None) => {}
+    }
     match ext.as_str() {
-        "xferarp" => {
-            return Some(Kind::Unreadable(
-                "Arp bank files use an unpublished layout and cannot be read",
-            ))
-        }
-        "xferclip" => {
-            return Some(Kind::Unreadable(
-                "Clip bank files use an unpublished layout and cannot be read",
-            ))
-        }
-        "serumpack" => {
-            return Some(Kind::Unreadable(
-                "Preset packs use an unpublished layout: unpack it and import the folder or a zip of it",
-            ))
-        }
         "sfz" | "sf2" => {
             return Some(Kind::Unreadable(
                 "Multisample instruments are not supported: the oscillators play one sample each",
@@ -165,7 +185,18 @@ mod tests {
         assert_eq!(sniff(b"SERUMSHP", "My Shape.shp"), Some(Kind::Preset));
         assert_eq!(sniff(b"x", "scale.scl"), Some(Kind::Tuning));
         assert_eq!(sniff(b"[512]", "Bass.txt"), Some(Kind::Override));
-        assert!(matches!(sniff(b"x", "Up.XferArp"), Some(Kind::Unreadable(_))));
+        assert_eq!(sniff(b"x", "Up.XferArp"), Some(Kind::Reference(RefKind::ArpPattern)));
+        assert_eq!(sniff(b"x", "Bank.XferArpBank"), Some(Kind::Reference(RefKind::ArpBank)));
+        assert_eq!(
+            sniff(b"x", "Bank.XferClipBank"),
+            Some(Kind::Reference(RefKind::ClipBank))
+        );
+        assert_eq!(sniff(b"x", "Pack.SerumPack"), Some(Kind::Reference(RefKind::Pack)));
+        let cbor = crate::preset::survey::tests::sample_cbor();
+        let other = crate::preset::survey::tests::container("{\"fileType\":\"SerumFXRack\"}", &cbor);
+        assert_eq!(sniff(&other, "Rack.bin"), Some(Kind::Reference(RefKind::Other)));
+        let preset = crate::preset::survey::tests::container("{\"fileType\":\"SerumPreset\"}", &cbor);
+        assert_eq!(sniff(&preset, "Misnamed.XferArp"), Some(Kind::Preset));
         assert!(matches!(sniff(b"x", "song.mp3"), Some(Kind::Unreadable(m)) if is_compressed_refusal(m)));
         assert_eq!(sniff(b"plain text", "notes.md"), None);
         assert_eq!(sniff(b"", ""), None);

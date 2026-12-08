@@ -6,9 +6,9 @@
 
 use super::audio::{self, Audio, KEEP_CHANNELS};
 use super::wavetable::{self, Frames, Mode, MAX_FRAMES};
-use super::{ext_of, is_compressed_refusal, note, num, png, shape, sniff, tuning, Kind};
+use super::{ext_of, is_compressed_refusal, note, num, png, shape, sniff, tuning, Kind, RefKind};
 use crate::preset::batch::{self as preset_batch, base_name, category, MAX_ARCHIVE_BYTES};
-use crate::preset::{group, push_json_str, shape_points, shape_report, zip, MAX_IMPORT_BYTES};
+use crate::preset::{group, push_json_str, shape_points, shape_report, survey, zip, MAX_IMPORT_BYTES};
 use alloc::collections::VecDeque;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -236,7 +236,7 @@ impl Batch {
             self.skipped += 1;
             return false;
         }
-        let cap = if ext == "zip" {
+        let cap = if ext == "zip" || ext == "serumpack" {
             MAX_ARCHIVE_BYTES
         } else {
             MAX_IMPORT_BYTES
@@ -366,6 +366,7 @@ impl Batch {
                 Kind::Image => self.image(&p.path, &bytes),
                 Kind::Tuning => self.tuning(&p.path, &bytes),
                 Kind::Midi => self.midi(&p.path, bytes),
+                Kind::Reference(k) => self.reference(&p.path, &bytes, k),
                 Kind::Unreadable(m) => self.refused(&p.path, m),
                 Kind::Archive => self.failed(&p.path, "Archives inside archives are not opened".to_string()),
                 Kind::Preset | Kind::Override => self.failed(&p.path, "Not imported".to_string()),
@@ -484,6 +485,61 @@ impl Batch {
         }
         s.push('}');
         Self::plain(s)
+    }
+
+    /// A reference file with no published layout: refused, with what its container holds.
+    fn reference(&mut self, path: &str, bytes: &[u8], k: RefKind) -> Output {
+        let what = match k {
+            RefKind::ArpPattern => "Arp pattern file",
+            RefKind::ArpBank => "Arp bank file",
+            RefKind::ClipBank => "Clip file",
+            RefKind::Pack => "Preset pack",
+            RefKind::Other => "Reference file of a kind the importer cannot map",
+        };
+        let message = match k {
+            RefKind::Pack => format!(
+                "{}: its layout is not published. Install it with Import Preset Pack in the reference instrument, then import the installed folder",
+                what
+            ),
+            _ => format!(
+                "{}: the layout of its contents is not published and no example file has been checked, so nothing was imported",
+                what
+            ),
+        };
+        let notes = Self::survey_lines(bytes);
+        let mut s = self.head(path, "error");
+        s.push_str(",\"error\":");
+        push_json_str(&mut s, &message);
+        s.push_str(",\"code\":\"reference\"");
+        Self::lists(&mut s, &notes, &[]);
+        s.push('}');
+        Self::plain(s)
+    }
+
+    fn survey_lines(bytes: &[u8]) -> Vec<String> {
+        match survey::survey(bytes) {
+            Ok(v) => {
+                let mut out = vec![format!(
+                    "container opened: file type {}, saved by version {}",
+                    v.file_type.map_or("not named".to_string(), |t| format!("\"{}\"", t)),
+                    v.product_version.as_deref().unwrap_or("not named")
+                )];
+                let more = v.total.saturating_sub(v.entries.len());
+                let tail = if more > 0 {
+                    format!("; +{} more", more)
+                } else {
+                    String::new()
+                };
+                out.push(format!(
+                    "top-level entries ({}): {}{}",
+                    v.total,
+                    v.entries.join("; "),
+                    tail
+                ));
+                out
+            }
+            Err(e) => vec![format!("not opened as the reference's newer container: {}", e.message)],
+        }
     }
 
     fn lists(s: &mut String, notes: &[String], dropped: &[String]) {
@@ -839,17 +895,37 @@ mod tests {
         );
         b.add("clip.mid", b"MThd\0\0\0\x06\0\0\0\x01\0\x60".to_vec());
         b.add("Up.XferArp", b"XferJson\0".to_vec());
+        let cbor = crate::preset::survey::tests::sample_cbor();
+        b.add(
+            "Banks/Mine.XferArpBank",
+            crate::preset::survey::tests::container(
+                "{\"fileType\":\"XferArpBank\",\"productVersion\":\"2.1.5\"}",
+                &cbor,
+            ),
+        );
         b.add("song.mp3", b"ID3".to_vec());
         b.add("Bad.wav", b"RIFF\0\0\0\0WAVE".to_vec());
         b.add("readme.txt", b"hello".to_vec());
         let out = drain(&mut b);
         let kinds: Vec<String> = out.iter().map(kind_of).collect();
-        assert_eq!(kinds, ["shape", "tuning", "midi", "error", "error", "error"]);
+        assert_eq!(kinds, ["shape", "tuning", "midi", "error", "error", "error", "error"]);
+        assert!(out[3].json.contains("\"code\":\"reference\""), "{}", out[3].json);
+        assert!(out[3].json.contains("not opened as the reference"), "{}", out[3].json);
+        assert!(
+            out[4]
+                .json
+                .contains("file type \\\"XferArpBank\\\", saved by version 2.1.5"),
+            "{}",
+            out[4].json
+        );
+        assert!(out[4]
+            .json
+            .contains("top-level entries (2): Arp0 {plainParams}; ArpClip0 [2 items]"));
         assert!(out[0].json.contains("\"points\":[[0,0,0],[1,1,0]]"), "{}", out[0].json);
         assert_eq!(out[1].bufs[0].len(), 128);
         assert!(out[1].bufs[0].iter().all(|v| v.abs() < 1e-3));
         assert_eq!(&out[2].bytes[..4], b"MThd");
-        assert!(out[4].json.contains("\"code\":\"compressed\""));
+        assert!(out[5].json.contains("\"code\":\"compressed\""));
         assert!(b.summary_json().contains("of other types skipped"));
     }
 
@@ -867,6 +943,7 @@ mod tests {
         let mut b = Batch::new(Options::default());
         assert!(b.wants("Pack.zip", zip.len()));
         assert!(!b.wants("Pack/readme.pdf", 10));
+        assert!(b.wants("Big.SerumPack", MAX_IMPORT_BYTES + 1));
         b.add("Pack.zip", zip);
         let out = drain(&mut b);
         let kinds: Vec<String> = out.iter().map(kind_of).collect();
@@ -884,5 +961,23 @@ mod tests {
         assert_eq!(folder_target("A/Noise/x.wav"), Target::Noise);
         assert_eq!(folder_target("noise.wav"), Target::Wavetable);
         assert_eq!(strip_ext("a.b/c"), "a.b/c");
+    }
+
+    #[test]
+    fn a_pack_that_is_a_zip_is_unpacked_like_a_folder_and_any_other_pack_is_reported() {
+        let wav = wav_bytes(&[&cycle(2048).repeat(2)], 44_100, Some(2048), None);
+        let zip = crate::preset::zip::tests::build(&[("Tables/A.wav", &wav[..], true)]);
+        let mut b = Batch::new(Options::default());
+        b.add("Mine.SerumPack", zip);
+        b.add("Other.SerumPack", b"not a zip".to_vec());
+        let out = drain(&mut b);
+        let kinds: Vec<String> = out.iter().map(kind_of).collect();
+        assert_eq!(kinds, ["wavetable", "error"]);
+        assert!(
+            out[0].json.contains("\"path\":\"Mine/Tables/A.wav\""),
+            "{}",
+            out[0].json
+        );
+        assert!(out[1].json.contains("Import Preset Pack"), "{}", out[1].json);
     }
 }
