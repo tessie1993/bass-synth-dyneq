@@ -1435,6 +1435,7 @@ impl BassSynthEngine {
             o.mode = OscMode::from_u8(0);
             o.bank = 0;
             o.unison = 1;
+            o.detune = 0.25;
             o.route = if i == 0 { OscRoute::Filter1 } else { OscRoute::MainFx };
         }
         self.sub_params = SubParams {
@@ -1448,15 +1449,24 @@ impl BassSynthEngine {
             route: OscRoute::MainFx,
             ..NoiseParams::default()
         };
-        self.filter1_params = SynthFilterParams {
+        // The reference Init's filter: knob 0.5 (about 425 Hz), resonance 10 %, no drive, VAR or key track
+        let ref_filter = SynthFilterParams {
             enabled: false,
-            kind: SynthFilterType::Ladder6,
+            cutoff_hz: (8.1758_f64 * 22050.0).sqrt() as f32,
+            resonance: 0.1,
+            drive: 0.0,
+            fat: 0.0,
+            mix: 1.0,
+            keytrack: 0.0,
             ..SynthFilterParams::default()
         };
+        self.filter1_params = SynthFilterParams {
+            kind: SynthFilterType::Ladder6,
+            ..ref_filter
+        };
         self.filter2_params = SynthFilterParams {
-            enabled: false,
             kind: SynthFilterType::Ladder24,
-            ..SynthFilterParams::default()
+            ..ref_filter
         };
         self.filter_series = false;
         self.env_params = core::array::from_fn(EnvParams::init_patch);
