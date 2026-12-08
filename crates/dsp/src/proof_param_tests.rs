@@ -123,6 +123,8 @@ fn ends(m: &ParamMeta) -> [f32; 2] {
     match m.id {
         1940..=1999 => [0.0, clip_note(52)],
         5100..=5163 => [0.0, crate::arp::PatNote::new(0, 1, 2, false).pack()],
+        // MACRO 1 to the top from the clip's start; the rig's macro 1 sits at 0.3
+        5400..=5463 => [0.0, crate::clip::LanePoint::new(0, 0, 127).pack()],
         // Both ends are "no loopback": point 2 of the rig's drawn shape is a real one
         3720..=3759 if (m.id - 3720) % 4 == 3 => [0.0, 2.0],
         _ => [m.min, m.max],

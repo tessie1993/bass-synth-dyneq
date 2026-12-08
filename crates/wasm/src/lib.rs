@@ -12,6 +12,7 @@ mod env;
 mod formats;
 mod ids;
 mod keys;
+mod lanes;
 mod lfo;
 mod library;
 
@@ -32,6 +33,7 @@ mod ui_tables;
 mod midi;
 mod patch_file;
 mod roll;
+mod seq_rack;
 mod seq_text;
 
 mod history;

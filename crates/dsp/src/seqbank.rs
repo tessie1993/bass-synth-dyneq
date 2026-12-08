@@ -1,7 +1,7 @@
 //! ARP and CLIP slot banks: 12 slots per bank, factory banks built from the factory arp and clip
 //! libraries, user banks and clips, the slot clipboard, clip note undo and a binary blob for storage.
 
-use crate::clip::{ClipNote, CLIP_MAX_SIXTEENTHS, CLIP_NOTES};
+use crate::clip::{ClipNote, LanePoint, CLIP_MAX_SIXTEENTHS, CLIP_NOTES, LANE_MACROS, LANE_POINTS};
 use crate::factory_arps::{self, ARP_CATEGORIES};
 use crate::factory_clips::{self, CLIP_BANKS};
 use crate::miditools::SCALE_NAMES;
@@ -11,16 +11,30 @@ pub const KIND_ARP: usize = 0;
 pub const KIND_CLIP: usize = 1;
 pub const ARP_SLOT_PARAM: u32 = 1924;
 pub const CLIP_NOTE_BASE: u32 = 1940;
+/// Clip slot the clip parameters edit, and the clip module's TRIGGER MODE.
+pub const CLIP_SLOT_PARAM: u32 = 1514;
+pub const CLIP_TRIGGER_PARAM: u32 = 1515;
+/// MIDI Input Trigger Octave of the clip and the arp module.
+pub const CLIP_TRIG_OCT_PARAM: u32 = 1516;
+pub const ARP_TRIG_OCT_PARAM: u32 = 1517;
+/// First of the clip's macro lane point parameters.
+pub const CLIP_LANE_BASE: u32 = 5400;
 const HISTORY_MAX: usize = 100;
-const BLOB_MAGIC: &[u8; 4] = b"SQB2";
+/// The third layout: arp slots carry the automation lanes, clip slots their macro lane points; the clip
+/// TRIGGER MODE and the clip and arp trigger octaves after the key, scale and preview slot.
+const BLOB_MAGIC: &[u8; 4] = b"SQB3";
+/// The second layout: no lanes, TRIGGER MODE or trigger octaves.
+const BLOB_MAGIC_V2: &[u8; 4] = b"SQB2";
 /// The first layout: arp slots without the pattern, clip slots without the offset quantise.
 const BLOB_MAGIC_V1: &[u8; 4] = b"SQB1";
 const ARP_V1_N: usize = 58;
 const CLIP_SET_V1_N: usize = 14;
 
+/// Arp values the second layout stored per slot.
+const ARP_V2_N: usize = 58 + 8 + crate::arp::PAT_NOTES + crate::arp::PAT_STEPS;
 /// Every arp parameter a slot holds: GATE, 1900..=1922, the step lane, then the pattern settings, its note
-/// events and its lanes.
-pub const ARP_N: usize = 58 + 8 + crate::arp::PAT_NOTES + crate::arp::PAT_STEPS;
+/// events, its velocity / strum lane, the automation lane targets and the automation steps.
+pub const ARP_N: usize = ARP_V2_N + crate::arp::ARP_LANES + crate::arp::PAT_STEPS;
 pub const ARP_IDS: [u32; ARP_N] = {
     let mut a = [0u32; ARP_N];
     a[0] = 1504;
@@ -51,6 +65,16 @@ pub const ARP_IDS: [u32; ARP_N] = {
         a[ARP_V1_N + 8 + crate::arp::PAT_NOTES + k] = 5200 + k as u32;
         k += 1;
     }
+    let mut k = 0;
+    while k < crate::arp::ARP_LANES {
+        a[ARP_V2_N + k] = 5026 + k as u32;
+        k += 1;
+    }
+    let mut k = 0;
+    while k < crate::arp::PAT_STEPS {
+        a[ARP_V2_N + crate::arp::ARP_LANES + k] = 5300 + k as u32;
+        k += 1;
+    }
     a
 };
 
@@ -63,6 +87,28 @@ pub const CLIP_SET_DEFAULTS: [f32; CLIP_SET_N] = [
     0.0, 0.0, 0.0, 0.0, 16.0, 0.0, 0.0, 0.0, 2.0, 2.0, 1.0, 0.0, 0.0, 1.0, 3.0,
 ];
 const CLIP_LENGTH_AT: usize = 4;
+
+/// What the engine's rack holds of a clip slot that is not the selected one: settings, notes, lane points.
+pub const CLIP_RACK_N: usize = CLIP_SET_N + CLIP_NOTES + LANE_POINTS;
+pub const CLIP_RACK_IDS: [u32; CLIP_RACK_N] = {
+    let mut a = [0u32; CLIP_RACK_N];
+    let mut i = 0;
+    while i < CLIP_SET_N {
+        a[i] = CLIP_SET_IDS[i];
+        i += 1;
+    }
+    let mut k = 0;
+    while k < CLIP_NOTES {
+        a[CLIP_SET_N + k] = CLIP_NOTE_BASE + k as u32;
+        k += 1;
+    }
+    let mut k = 0;
+    while k < LANE_POINTS {
+        a[CLIP_SET_N + CLIP_NOTES + k] = CLIP_LANE_BASE + k as u32;
+        k += 1;
+    }
+    a
+};
 
 /// A clip slot note in 1/32 ticks; muted notes stay in the slot but do not play.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,6 +169,8 @@ pub struct ClipSlot {
     pub bpm: u16,
     pub set: [f32; CLIP_SET_N],
     pub notes: Vec<SlotNote>,
+    /// Macro lane points, by lane then tick.
+    pub lanes: Vec<LanePoint>,
 }
 
 impl Default for ClipSlot {
@@ -133,6 +181,7 @@ impl Default for ClipSlot {
             bpm: 0,
             set: CLIP_SET_DEFAULTS,
             notes: Vec::new(),
+            lanes: Vec::new(),
         }
     }
 }
@@ -154,6 +203,51 @@ impl ClipSlot {
     pub fn set_notes(&mut self, notes: &[SlotNote]) {
         self.notes = sorted(notes);
     }
+
+    /// The slot as the engine's rack takes it, in `CLIP_RACK_IDS` order.
+    pub fn rack_values(&self) -> Vec<f32> {
+        let mut v = self.set.to_vec();
+        v.extend_from_slice(&self.packed());
+        v.extend_from_slice(&self.lane_packed());
+        v
+    }
+
+    /// The 64 lane point parameters.
+    pub fn lane_packed(&self) -> [f32; LANE_POINTS] {
+        let mut out = [0.0; LANE_POINTS];
+        for (o, p) in out.iter_mut().zip(&self.lanes) {
+            *o = p.pack();
+        }
+        out
+    }
+
+    /// Points of macro lane `lane` in tick order.
+    pub fn lane_points(&self, lane: u8) -> Vec<LanePoint> {
+        self.lanes.iter().filter(|p| p.lane == lane).copied().collect()
+    }
+
+    /// Replaces the points of macro lane `lane` with (tick, value) pairs, one point per tick (the first given
+    /// for a tick). Returns false, changing nothing, when the slot's lanes would need more than `LANE_POINTS`.
+    pub fn set_lane(&mut self, lane: u8, pts: &[(i32, i32)]) -> bool {
+        let lane = lane.min(LANE_MACROS as u8 - 1);
+        let mut mine: Vec<LanePoint> = pts.iter().map(|&(t, v)| LanePoint::new(t, lane as i32, v)).collect();
+        mine.sort_by_key(|p| p.tick);
+        mine.dedup_by_key(|p| p.tick);
+        if self.lanes.iter().filter(|p| p.lane != lane).count() + mine.len() > LANE_POINTS {
+            return false;
+        }
+        self.lanes.retain(|p| p.lane != lane);
+        self.lanes.extend(mine);
+        self.lanes = sorted_lanes(&self.lanes);
+        true
+    }
+}
+
+fn sorted_lanes(pts: &[LanePoint]) -> Vec<LanePoint> {
+    let mut v: Vec<LanePoint> = pts.iter().filter(|p| p.on).copied().collect();
+    v.sort_by_key(|p| (p.lane, p.tick));
+    v.truncate(LANE_POINTS);
+    v
 }
 
 fn sorted(notes: &[SlotNote]) -> Vec<SlotNote> {
@@ -215,6 +309,11 @@ pub struct SeqBanks {
     pub clip_key: u8,
     pub clip_scale: u8,
     pub preview: usize,
+    /// TRIGGER MODE: 0 Mono, 1 Poly.
+    pub clip_trigger: u8,
+    /// MIDI Input Trigger Octave of the clip and the arp module (0 Off).
+    pub clip_trig_oct: u8,
+    pub arp_trig_oct: u8,
     arp_board: Option<ArpSlot>,
     clip_board: Option<ClipSlot>,
     pub hist: NoteHistory,
@@ -231,6 +330,9 @@ impl Default for SeqBanks {
             clip_key: 9,
             clip_scale: 1,
             preview: 0,
+            clip_trigger: 0,
+            clip_trig_oct: crate::seq_rack::TRIG_OCT_DEFAULT,
+            arp_trig_oct: crate::seq_rack::TRIG_OCT_DEFAULT,
             arp_board: None,
             clip_board: None,
             hist: NoteHistory::default(),
@@ -280,6 +382,7 @@ fn clip_slot_of(c: &factory_clips::FactoryClip) -> ClipSlot {
         bpm: c.bpm.0,
         set,
         notes: sorted(&notes),
+        lanes: Vec::new(),
     }
 }
 
@@ -494,6 +597,16 @@ impl SeqBanks {
             self.arp.modified = true;
             return true;
         }
+        let oct = (v.max(0.0).round() as u8).min(crate::seq_rack::TRIG_OCT_MAX);
+        match id {
+            CLIP_TRIGGER_PARAM => self.clip_trigger = (v.max(0.0).round() as u8).min(1),
+            CLIP_TRIG_OCT_PARAM => self.clip_trig_oct = oct,
+            ARP_TRIG_OCT_PARAM => self.arp_trig_oct = oct,
+            _ => {}
+        }
+        if matches!(id, CLIP_TRIGGER_PARAM | CLIP_TRIG_OCT_PARAM | ARP_TRIG_OCT_PARAM) {
+            return true;
+        }
         if let Some(k) = CLIP_SET_IDS.iter().position(|&x| x == id) {
             let all = self.clip.edit_all;
             for (i, s) in self.clip.slots.iter_mut().enumerate() {
@@ -511,28 +624,62 @@ impl SeqBanks {
     pub fn slot_pairs(&self, kind: usize) -> Vec<(u32, f32)> {
         if kind == KIND_ARP {
             let s = &self.arp.slots[self.arp.active];
-            let mut v: Vec<(u32, f32)> = ARP_IDS.iter().copied().zip(s.vals).collect();
-            v.push((ARP_SLOT_PARAM, self.arp.active as f32));
+            let mut v = vec![
+                (ARP_SLOT_PARAM, self.arp.active as f32),
+                (ARP_TRIG_OCT_PARAM, self.arp_trig_oct as f32),
+            ];
+            v.extend(ARP_IDS.iter().copied().zip(s.vals));
             v
         } else {
             let s = self.active_clip();
-            let mut v: Vec<(u32, f32)> = CLIP_SET_IDS.iter().copied().zip(s.set).collect();
+            // the slot first: the engine moves the playing slot aside before the new values arrive
+            let mut v = vec![
+                (CLIP_SLOT_PARAM, self.clip.active as f32),
+                (CLIP_TRIGGER_PARAM, self.clip_trigger as f32),
+                (CLIP_TRIG_OCT_PARAM, self.clip_trig_oct as f32),
+            ];
+            v.extend(CLIP_SET_IDS.iter().copied().zip(s.set));
             v.extend(
                 s.packed()
                     .iter()
                     .enumerate()
                     .map(|(k, &x)| (CLIP_NOTE_BASE + k as u32, x)),
             );
+            v.extend(
+                s.lane_packed()
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &x)| (CLIP_LANE_BASE + k as u32, x)),
+            );
             v
         }
     }
 
-    /// Every parameter `pull` reads.
+    /// Values of slot `slot` of `kind` for the engine's rack (`BassSynthEngine::clip_rack_write` /
+    /// `arp_rack_write`).
+    pub fn rack_values(&self, kind: usize, slot: usize) -> Vec<f32> {
+        let slot = slot.min(SLOTS - 1);
+        if kind == KIND_ARP {
+            self.arp.slots[slot].vals.to_vec()
+        } else {
+            self.clip.slots[slot].rack_values()
+        }
+    }
+
+    /// Every parameter `pull` reads; the clip notes come last.
     pub fn pull_ids() -> impl Iterator<Item = u32> {
-        core::iter::once(ARP_SLOT_PARAM)
-            .chain(ARP_IDS)
-            .chain(CLIP_SET_IDS)
-            .chain((0..CLIP_NOTES as u32).map(|k| CLIP_NOTE_BASE + k))
+        [
+            ARP_SLOT_PARAM,
+            CLIP_SLOT_PARAM,
+            CLIP_TRIGGER_PARAM,
+            CLIP_TRIG_OCT_PARAM,
+            ARP_TRIG_OCT_PARAM,
+        ]
+        .into_iter()
+        .chain(ARP_IDS)
+        .chain(CLIP_SET_IDS)
+        .chain((0..LANE_POINTS as u32).map(|k| CLIP_LANE_BASE + k))
+        .chain((0..CLIP_NOTES as u32).map(|k| CLIP_NOTE_BASE + k))
     }
 
     /// Takes over slot values the engine changed by other routes (undo, presets, automation);
@@ -549,6 +696,19 @@ impl SeqBanks {
                 changed = true;
             }
         }
+        let slot = (get(CLIP_SLOT_PARAM).round().max(0.0) as usize).min(SLOTS - 1);
+        if slot != self.clip.active {
+            self.clip.active = slot;
+            self.reset_history();
+            changed = true;
+        }
+        let trigger = (get(CLIP_TRIGGER_PARAM).round().max(0.0) as u8).min(1);
+        let oct = |id: u32| (get(id).round().max(0.0) as u8).min(crate::seq_rack::TRIG_OCT_MAX);
+        let (clip_oct, arp_oct) = (oct(CLIP_TRIG_OCT_PARAM), oct(ARP_TRIG_OCT_PARAM));
+        if (trigger, clip_oct, arp_oct) != (self.clip_trigger, self.clip_trig_oct, self.arp_trig_oct) {
+            (self.clip_trigger, self.clip_trig_oct, self.arp_trig_oct) = (trigger, clip_oct, arp_oct);
+            changed = true;
+        }
         let live: Vec<SlotNote> = (0..CLIP_NOTES as u32)
             .map(|k| ClipNote::unpack(get(CLIP_NOTE_BASE + k)))
             .filter(|n| n.len > 0)
@@ -561,6 +721,15 @@ impl SeqBanks {
             self.clip.slots[c].notes = live;
             self.clip.modified = true;
             self.reset_history();
+            changed = true;
+        }
+        let lanes: Vec<LanePoint> = (0..LANE_POINTS as u32)
+            .map(|k| LanePoint::unpack(get(CLIP_LANE_BASE + k)))
+            .collect();
+        let lanes = sorted_lanes(&lanes);
+        if lanes != self.clip.slots[c].lanes {
+            self.clip.slots[c].lanes = lanes;
+            self.clip.modified = true;
             changed = true;
         }
         for (k, &id) in CLIP_SET_IDS.iter().enumerate() {
@@ -634,6 +803,45 @@ impl SeqBanks {
         self.commit();
     }
 
+    /// Automation step `step` of lane `lane` in the active arp slot (every slot under EDIT ALL) set to
+    /// `value`, or cleared. False for a lane or step out of range.
+    pub fn set_arp_lane_step(&mut self, lane: usize, step: usize, value: Option<u8>) -> bool {
+        use crate::arp::{PatLaneStep, ARP_LANES, LANE_STEP_MAX, PAT_STEPS};
+        if lane >= ARP_LANES || step >= PAT_STEPS {
+            return false;
+        }
+        let id = 5300 + step as u32;
+        let Some(at) = ARP_IDS.iter().position(|&x| x == id) else {
+            return false;
+        };
+        let mut s = PatLaneStep::unpack(self.arp.slots[self.arp.active].vals[at]);
+        s.v[lane] = value.map(|v| v.min(LANE_STEP_MAX));
+        self.edit(id, s.pack())
+    }
+
+    // ---- macro lanes of the active clip ----
+
+    /// Replaces macro lane `lane` of the active clip with (tick, value) points; false when they do not fit.
+    pub fn set_lane(&mut self, lane: u8, pts: &[(i32, i32)]) -> bool {
+        let ok = self.active_clip_mut().set_lane(lane, pts);
+        self.clip.modified |= ok;
+        ok
+    }
+
+    /// A macro move recorded at `tick`: the lane's point on that tick is replaced, or one is added.
+    pub fn record_lane(&mut self, lane: u8, tick: i32, value: i32) -> bool {
+        let at = tick.clamp(0, 255);
+        let mut pts: Vec<(i32, i32)> = self
+            .active_clip()
+            .lane_points(lane)
+            .iter()
+            .filter(|p| p.tick as i32 != at)
+            .map(|p| (p.tick as i32, p.value as i32))
+            .collect();
+        pts.insert(0, (at, value));
+        self.set_lane(lane, &pts)
+    }
+
     // ---- single user clips ----
 
     pub fn save_user_clip(&mut self, name: &str) -> bool {
@@ -695,16 +903,18 @@ impl SeqBanks {
             put_clip(&mut w, c);
         }
         w.extend_from_slice(&[self.clip_key, self.clip_scale, self.preview as u8]);
+        w.extend_from_slice(&[self.clip_trigger, self.clip_trig_oct, self.arp_trig_oct]);
         w
     }
 
     pub fn from_blob(b: &[u8]) -> Option<Self> {
-        let v1 = match b.get(..4)? {
-            m if m == BLOB_MAGIC => false,
-            m if m == BLOB_MAGIC_V1 => true,
+        let ver = match b.get(..4)? {
+            m if m == BLOB_MAGIC => 3,
+            m if m == BLOB_MAGIC_V2 => 2,
+            m if m == BLOB_MAGIC_V1 => 1,
             _ => return None,
         };
-        let mut r = Rd { b, i: 4, v1 };
+        let mut r = Rd { b, i: 4, ver };
         let arp = get_bank(&mut r, get_arp)?;
         let clip = get_bank(&mut r, get_clip)?;
         let user_arp = get_list(&mut r, get_arp)?;
@@ -716,6 +926,13 @@ impl SeqBanks {
         }
         let (clip_key, clip_scale, preview) =
             (r.u8()? % 12, r.u8()?.min(SCALE_NAMES.len() as u8 - 1), r.u8()? as usize);
+        let (clip_trigger, clip_trig_oct, arp_trig_oct) = if ver >= 3 {
+            let max = crate::seq_rack::TRIG_OCT_MAX;
+            (r.u8()?.min(1), r.u8()?.min(max), r.u8()?.min(max))
+        } else {
+            let d = crate::seq_rack::TRIG_OCT_DEFAULT;
+            (0, d, d)
+        };
         let mut s = Self {
             arp,
             clip,
@@ -725,6 +942,9 @@ impl SeqBanks {
             clip_key,
             clip_scale,
             preview: preview.min(SLOTS - 1),
+            clip_trigger,
+            clip_trig_oct,
+            arp_trig_oct,
             ..Self::default()
         };
         s.reset_history();
@@ -760,6 +980,10 @@ fn put_clip(w: &mut Vec<u8>, s: &ClipSlot) {
     for n in &s.notes {
         w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
     }
+    w.push(s.lanes.len() as u8);
+    for p in &s.lanes {
+        w.extend_from_slice(&[p.tick, p.lane, p.value]);
+    }
 }
 fn put_bank<T>(w: &mut Vec<u8>, b: &Bank<T>, f: fn(&mut Vec<u8>, &T)) {
     put_str(w, &b.name);
@@ -781,8 +1005,8 @@ fn put_list<T>(w: &mut Vec<u8>, l: &[(String, Vec<T>)], f: fn(&mut Vec<u8>, &T))
 struct Rd<'a> {
     b: &'a [u8],
     i: usize,
-    /// Reading the first layout: values it did not store take their defaults.
-    v1: bool,
+    /// Layout version: values an older layout did not store take their defaults.
+    ver: u8,
 }
 
 impl Rd<'_> {
@@ -814,19 +1038,26 @@ impl Rd<'_> {
 
 fn get_arp(r: &mut Rd) -> Option<ArpSlot> {
     let name = r.str()?;
-    let vals = if r.v1 {
-        let old: [f32; ARP_V1_N] = r.f32s()?;
-        let mut vals = ArpSlot::default().vals;
-        vals[..ARP_V1_N].copy_from_slice(&old);
-        vals
-    } else {
-        r.f32s()?
+    let vals = match r.ver {
+        1 => {
+            let old: [f32; ARP_V1_N] = r.f32s()?;
+            let mut vals = ArpSlot::default().vals;
+            vals[..ARP_V1_N].copy_from_slice(&old);
+            vals
+        }
+        2 => {
+            let old: [f32; ARP_V2_N] = r.f32s()?;
+            let mut vals = ArpSlot::default().vals;
+            vals[..ARP_V2_N].copy_from_slice(&old);
+            vals
+        }
+        _ => r.f32s()?,
     };
     Some(ArpSlot { name, vals })
 }
 fn get_clip(r: &mut Rd) -> Option<ClipSlot> {
     let (name, genre, bpm) = (r.str()?, r.str()?, r.u16()?);
-    let set = if r.v1 {
+    let set = if r.ver == 1 {
         let old: [f32; CLIP_SET_V1_N] = r.f32s()?;
         let mut set = CLIP_SET_DEFAULTS;
         set[..CLIP_SET_V1_N].copy_from_slice(&old);
@@ -846,12 +1077,21 @@ fn get_clip(r: &mut Rd) -> Option<ClipSlot> {
             q[3] & 128 != 0,
         ));
     }
+    let mut lanes = Vec::new();
+    if r.ver >= 3 {
+        let n = r.u8()? as usize;
+        for _ in 0..n {
+            let q = r.take(3)?;
+            lanes.push(LanePoint::new(q[0] as i32, q[1] as i32, q[2] as i32));
+        }
+    }
     Some(ClipSlot {
         name,
         genre,
         bpm,
         set,
         notes: sorted(&notes),
+        lanes: sorted_lanes(&lanes),
     })
 }
 fn get_bank<T: Clone + Default>(r: &mut Rd, f: fn(&mut Rd) -> Option<T>) -> Option<Bank<T>> {
@@ -938,6 +1178,43 @@ mod tests {
     }
 
     #[test]
+    fn clip_pairs_lead_with_the_slot_and_pull_follows_the_engine_slot() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_CLIP, 4);
+        b.clip_trigger = 1;
+        let pairs = b.slot_pairs(KIND_CLIP);
+        assert_eq!(pairs[0], (CLIP_SLOT_PARAM, 4.0));
+        assert_eq!(b.slot_pairs(KIND_ARP)[0].0, ARP_SLOT_PARAM);
+        let mut e = BassSynthEngine::new(48_000.0);
+        for (id, v) in pairs.iter().copied().chain(b.slot_pairs(KIND_ARP)) {
+            e.set_param(id, v);
+        }
+        assert!(!b.pull(|id| e.get_param(id)));
+        e.set_param(CLIP_SLOT_PARAM, 2.0);
+        e.set_param(CLIP_TRIGGER_PARAM, 0.0);
+        assert!(b.pull(|id| e.get_param(id)));
+        assert_eq!((b.clip.active, b.clip_trigger), (2, 0));
+        assert_eq!(b.rack_values(KIND_CLIP, 2).len(), CLIP_RACK_N);
+        assert_eq!(b.rack_values(KIND_ARP, 2).len(), ARP_N);
+    }
+
+    #[test]
+    fn arp_lane_steps_edit_one_lane_of_the_step() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_ARP, 1);
+        assert!(b.set_arp_lane_step(0, 5, Some(40)));
+        assert!(b.set_arp_lane_step(2, 5, Some(112)));
+        assert!(b.set_arp_lane_step(0, 5, None));
+        assert!(!b.set_arp_lane_step(3, 5, Some(1)));
+        assert!(!b.set_arp_lane_step(0, 64, Some(1)));
+        let at = ARP_IDS.iter().position(|&x| x == 5305).unwrap();
+        let s = crate::arp::PatLaneStep::unpack(b.arp.slots[1].vals[at]);
+        assert_eq!(s.v, [None, None, Some(112)]);
+        assert_eq!(b.arp.slots[0].vals[at], 0.0);
+        assert!(b.arp.modified);
+    }
+
+    #[test]
     fn edit_all_writes_every_slot() {
         let mut b = SeqBanks::default();
         assert!(b.edit(1932, 5.0));
@@ -946,6 +1223,26 @@ mod tests {
         b.edit(1932, -3.0);
         assert!(b.clip.slots.iter().all(|s| s.set[6] == -3.0));
         assert!(!b.edit(1, 120.0));
+    }
+
+    #[test]
+    fn lanes_fit_sixty_four_points_and_pack_by_lane_then_tick() {
+        let mut c = ClipSlot::default();
+        assert!(c.set_lane(3, &[(16, 127), (0, 0), (16, 5)]));
+        assert!(c.set_lane(1, &[(4, 64)]));
+        let order: Vec<(u8, u8, u8)> = c.lanes.iter().map(|p| (p.lane, p.tick, p.value)).collect();
+        assert_eq!(order, [(1, 4, 64), (3, 0, 0), (3, 16, 127)]);
+        let packed = c.lane_packed();
+        assert_eq!(LanePoint::unpack(packed[1]), LanePoint::new(0, 3, 0));
+        assert_eq!(packed[3], 0.0);
+        let many: Vec<(i32, i32)> = (0..62).map(|t| (t, t)).collect();
+        assert!(!c.set_lane(5, &many), "65 points do not fit");
+        assert_eq!(c.lanes.len(), 3, "a refused lane changes nothing");
+        assert!(c.set_lane(5, &many[..61]));
+        assert_eq!(c.lanes.len(), LANE_POINTS);
+        assert!(c.set_lane(3, &[]));
+        assert!(c.lane_points(3).is_empty());
+        assert_eq!(c.rack_values().len(), CLIP_RACK_N);
     }
 
     #[test]
@@ -1014,8 +1311,17 @@ mod tests {
         b.save_user_clip("Solo");
         b.clip_key = 4;
         b.clip_scale = 7;
+        b.clip_trigger = 1;
+        assert!(b.record_lane(2, 8, 100));
+        assert!(b.record_lane(2, 24, 10));
+        assert!(b.record_lane(2, 8, 90), "a second move on a tick replaces the first");
+        b.clip_trig_oct = 0;
+        b.arp_trig_oct = 5;
+        assert_eq!(b.active_clip().lane_points(2).len(), 2);
         let blob = b.to_blob();
+        assert_eq!(&blob[..4], b"SQB3");
         let c = SeqBanks::from_blob(&blob).unwrap();
+        assert_eq!((c.clip_trigger, c.clip_trig_oct, c.arp_trig_oct), (1, 0, 5));
         assert_eq!(c.arp, b.arp);
         assert_eq!(c.clip, b.clip);
         assert_eq!(c.user_arp, b.user_arp);
@@ -1053,6 +1359,73 @@ mod tests {
         }
         w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
         w
+    }
+
+    /// The second layout, written the way it was before arp slots held the automation lanes, clip slots the
+    /// macro lanes, and the clip TRIGGER MODE was stored.
+    fn v2_blob(b: &SeqBanks) -> Vec<u8> {
+        fn arp(w: &mut Vec<u8>, s: &ArpSlot) {
+            put_str(w, &s.name);
+            put_f32s(w, &s.vals[..ARP_V2_N]);
+        }
+        fn clip(w: &mut Vec<u8>, s: &ClipSlot) {
+            put_str(w, &s.name);
+            put_str(w, &s.genre);
+            put_u16(w, s.bpm);
+            put_f32s(w, &s.set);
+            w.push(s.notes.len() as u8);
+            for n in &s.notes {
+                w.extend_from_slice(&[n.s, n.l, n.p, n.v | (n.m as u8) << 7]);
+            }
+        }
+        let mut w = b"SQB2".to_vec();
+        put_bank(&mut w, &b.arp, arp);
+        put_bank(&mut w, &b.clip, clip);
+        put_list(&mut w, &b.user_arp, arp);
+        put_list(&mut w, &b.user_clip, clip);
+        put_u16(&mut w, b.user_clips.len() as u16);
+        for c in &b.user_clips {
+            clip(&mut w, c);
+        }
+        w.extend_from_slice(&[b.clip_key, b.clip_scale, b.preview as u8]);
+        w
+    }
+
+    #[test]
+    fn second_layout_blobs_load_with_trigger_mode_mono() {
+        let mut b = SeqBanks::default();
+        b.select(KIND_ARP, 6);
+        b.edit(1906, -7.0);
+        b.edit(5110, crate::arp::PatNote::new(4, 2, 3, true).pack());
+        b.save_user(KIND_ARP, "Old Arps");
+        b.select(KIND_CLIP, 3);
+        b.edit(1932, 5.0);
+        b.live_notes(&[note(0, 30), note(6, 34)]);
+        b.save_user(KIND_CLIP, "Kept");
+        b.save_user_clip("Riff");
+        b.clip_key = 2;
+        b.preview = 5;
+        b.clip_trigger = 1;
+        b.clip_trig_oct = 3;
+        let old = v2_blob(&b);
+        let c = SeqBanks::from_blob(&old).unwrap();
+        assert_eq!(c.arp, b.arp);
+        assert_eq!(c.clip, b.clip);
+        assert_eq!(c.user_clip, b.user_clip);
+        assert_eq!(c.user_clips, b.user_clips);
+        assert_eq!((c.clip_key, c.clip_scale, c.preview), (2, b.clip_scale, 5));
+        assert_eq!(c.clip_trigger, 0, "TRIGGER MODE at its default");
+        assert_eq!(
+            (c.clip_trig_oct, c.arp_trig_oct),
+            (1, 1),
+            "trigger octaves at the lowest octave"
+        );
+        assert_eq!(c.user_arp, b.user_arp);
+        let at = |id: u32| ARP_IDS.iter().position(|&x| x == id).unwrap();
+        assert_eq!(c.arp.slots[6].vals[at(1906)], -7.0);
+        assert_eq!(c.arp.slots[6].vals[at(5026)], crate::arp::LANE_TARGET_GATE as f32);
+        assert_eq!(c.arp.slots[6].vals[at(5363)], 0.0, "automation steps empty");
+        assert!(SeqBanks::from_blob(&old[..old.len() - 1]).is_none());
     }
 
     #[test]

@@ -140,6 +140,15 @@ pub const SEQ_STEP_MODE: [&str; 4] = [
 pub const SEQ_WRAP: [&str; 4] = [
     "Normal", "Clamp", "Fold", "Mute",
 ];
+pub const SEQ_TRIGGER_MODE: [&str; 2] = ["Mono", "Poly"];
+/// MIDI Input Trigger Octave: Off, then the octave by its lowest note.
+pub const SEQ_TRIG_OCTAVE: [&str; 12] = [
+    "Off", "C-1", "C0", "C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8", "C9",
+];
+pub const SEQ_ARP_LANE_TARGET: [&str; 12] = [
+    "Off", "Gate", "Chance", "Pitch", "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Macro 5", "Macro 6", "Macro 7",
+    "Macro 8",
+];
 /// The divisions of every synced FX time and rate (`fx::sync::SYNC_BEATS`).
 pub const FX_SYNC_DIV: [&str; 20] = [
     "1/64", "1/32T", "1/32", "1/32D", "1/16T", "1/16", "1/16D", "1/8T", "1/8", "1/8D", "1/4T", "1/4", "1/4D", "1/2T",
@@ -209,6 +218,9 @@ pub const LISTS: &[LabelList] = &[
     list("SEQ_PAT_TIME", 5012, &SEQ_CLIP_TIME),
     list("SEQ_STEP_MODE", 5013, &SEQ_STEP_MODE),
     list("SEQ_WRAP", 5014, &SEQ_WRAP),
+    list("SEQ_TRIGGER_MODE", 1515, &SEQ_TRIGGER_MODE),
+    list("SEQ_TRIG_OCTAVE", 1516, &SEQ_TRIG_OCTAVE),
+    list("SEQ_ARP_LANE_TARGET", 5026, &SEQ_ARP_LANE_TARGET),
     list("FX_DELAY_DIV", 2092, &FX_SYNC_DIV),
     list("FX_PRE_DELAY_DIV", 2151, &FX_SYNC_DIV),
     list("FX_RATE_DIV", 2153, &FX_SYNC_DIV),
@@ -314,6 +326,11 @@ mod tests {
         assert_eq!(labels("SEQ_STEP_MODE").len(), crate::arp::STEP_MODE_CHORD_NEW as usize + 1);
         assert_eq!(labels("SEQ_WRAP").len(), crate::arp::WRAP_MUTE as usize + 1);
         assert_eq!(labels("SEQ_KB_SPAN").len(), crate::clip::SPAN_OFFSET as usize + 1);
+        assert_eq!(labels("SEQ_TRIGGER_MODE").len(), crate::seq_rack::TRIGGER_POLY as usize + 1);
+        for (k, l) in labels("SEQ_TRIG_OCTAVE").iter().enumerate().skip(1) {
+            assert_eq!(*l, note_name((12 * (k - 1)) as u8));
+        }
+        assert_eq!(labels("SEQ_ARP_LANE_TARGET").len(), crate::arp::LANE_TARGETS as usize);
         assert_eq!(labels("WT_BANK").len(), crate::osc_source::WT_FACTORY_BANKS as usize);
         assert_eq!(labels("EQ_BAND_CHANNEL").len(), 3);
     }

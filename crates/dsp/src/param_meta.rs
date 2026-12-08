@@ -807,6 +807,10 @@ fn arp_clip(t: &mut Table) {
     t.int(1511, "Pitch Bend Down Range", 0.0, 24.0, "st");
     t.def(1512, "Pitch Wheel", -1.0, 1.0, 0.001, "", false, Float);
     t.toggle(1513, "Keyboard Hold");
+    t.int(1514, "Clip Slot", 0.0, 11.0, "");
+    t.choice(1515, "Clip Trigger Mode", 1.0);
+    t.choice(1516, "Clip Trigger Octave", crate::seq_rack::TRIG_OCT_MAX as f32);
+    t.choice(1517, "Arp Trigger Octave", crate::seq_rack::TRIG_OCT_MAX as f32);
     t.choice(1900, "Arp Shape", (crate::arp::SHAPE_COUNT - 1) as f32);
     t.toggle(1901, "Arp Rate Hz Mode");
     t.choice(1902, "Arp Rate", 6.0);
@@ -875,6 +879,21 @@ fn arp_clip(t: &mut Table) {
     for n in 0..crate::arp::PAT_STEPS as u32 {
         let (lo, hi) = (-crate::arp::PAT_AUTO_MAX, crate::arp::PAT_AUTO_MAX);
         t.int(5200 + n, format!("Arp Pattern Lane {}", n + 1), lo, hi, "");
+    }
+    for n in 0..crate::clip::LANE_POINTS as u32 {
+        let max = crate::clip::LANE_POINT_MAX;
+        t.int(5400 + n, format!("Clip Macro Point {}", n + 1), 0.0, max, "");
+    }
+    for k in 0..crate::arp::ARP_LANES as u32 {
+        t.choice(
+            5026 + k,
+            format!("Arp Automation Lane {} Target", k + 1),
+            (crate::arp::LANE_TARGETS - 1) as f32,
+        );
+    }
+    for n in 0..crate::arp::PAT_STEPS as u32 {
+        let max = crate::arp::PAT_LANES_MAX;
+        t.int(5300 + n, format!("Arp Automation Step {}", n + 1), 0.0, max, "");
     }
     t.toggle(3500, "Arp Lane On");
     t.int(3501, "Arp Lane Length", 1.0, 32.0, "");

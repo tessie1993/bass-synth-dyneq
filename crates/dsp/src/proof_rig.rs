@@ -1,7 +1,7 @@
 //! Shared rig for the feature proof tests: a patch with every section switched on, rig variants
 //! for the modes a section can be in, a short performance and a few measurements.
 
-use crate::arp::{ArpStep, PatNote, STEP_ON};
+use crate::arp::{ArpStep, PatLaneStep, PatNote, STEP_ON};
 use crate::clip::ClipNote;
 use crate::factory_fx::FX_ON_IDS;
 use crate::modulation::{lfo_param_id, mod_slot_param_id, LfoGraph, LFO_GRAPH_BLOB_LEN};
@@ -350,7 +350,7 @@ pub fn full_rig(e: &mut BassSynthEngine) {
     }
 }
 
-pub const VARIANTS: [&str; 32] = [
+pub const VARIANTS: [&str; 35] = [
     "base",
     "lfo synced",
     "lfo free on the host clock",
@@ -383,6 +383,9 @@ pub const VARIANTS: [&str; 32] = [
     "clip random slices",
     "arp step lane",
     "eq pitch-tracking modulators",
+    "clip slots playing together from the rack",
+    "arp pattern under automation lanes",
+    "trigger notes launch a clip slot and pick an arp slot",
 ];
 
 /// Rig a parameter belongs to, tried right after the base rig.
@@ -398,6 +401,10 @@ pub fn home_variant(id: u32) -> Option<usize> {
         1934 => Some(29),
         3500..=3535 => Some(30),
         720..=751 if (id - 720) % 8 == 6 => Some(31),
+        1514 | 1515 => Some(32),
+        5400..=5463 => Some(12),
+        5026..=5028 | 5300..=5363 => Some(33),
+        1516 | 1517 => Some(34),
         _ => None,
     }
 }
@@ -406,7 +413,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
 pub fn hold_for(id: u32) -> usize {
     match id {
         3504..=3535 | 1925..=1927 | 1930 => 33_600,
-        5100..=5163 | 5200..=5263 => 42_000,
+        5100..=5163 | 5200..=5263 | 5300..=5363 => 42_000,
         _ => 0,
     }
 }
@@ -690,6 +697,71 @@ pub fn variant(e: &mut BassSynthEngine, v: usize) {
             for m in 0..4u32 {
                 e.set_param(721 + 8 * m, 3.0);
             }
+        }
+        32 => {
+            // the selected slot on the transport and slot 12 launched from the rack, TRIGGER MODE Poly
+            set_all(e, &[(1, 240.0), (1929, 1.0), (1930, 16.0), (1936, 0.0), (1515, 1.0)]);
+            for n in 0..8u32 {
+                e.set_param(1940 + n, ClipNote::new((4 * n) as u8, 2, 40 + n as u8, 0.9).pack());
+            }
+            e.set_param(8, 1.0);
+            let mut vals = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+            vals.extend((0..crate::clip::CLIP_NOTES as u32).map(|n| {
+                if n < 8 {
+                    ClipNote::new((4 * n + 2) as u8, 2, 55 + n as u8, 0.9).pack()
+                } else {
+                    0.0
+                }
+            }));
+            assert!(e.clip_rack_write(11, &vals));
+            assert!(e.clip_launch(11, true));
+        }
+        33 => {
+            // the pattern rig with every step under the three lanes: gate 30 %, odd steps at chance 0, +12 st
+            variant(e, 22);
+            for k in 0..64u32 {
+                let chance = if k % 2 == 1 { 0 } else { 100 };
+                let step = PatLaneStep {
+                    v: [Some(30), Some(chance), Some(112)],
+                };
+                e.set_param(5300 + k, step.pack());
+            }
+        }
+        34 => {
+            // the clip octave from C2 (note 45 launches slot 10), the arp octave from C3 (note 52 picks slot 5);
+            // the clip's notes run through the arp
+            let set: [(u32, f32); 6] = [
+                (1, 240.0),
+                (1929, 1.0),
+                (1516, 4.0),
+                (1500, 1.0),
+                (1517, 5.0),
+                (1902, 5.0),
+            ];
+            set_all(e, &set);
+            let mut vals = crate::seqbank::CLIP_SET_DEFAULTS.to_vec();
+            vals[10] = 0.0;
+            vals.extend((0..crate::clip::CLIP_NOTES as u32).map(|n| {
+                if n < 8 {
+                    ClipNote::new((4 * n) as u8, 2, 40 + 3 * (n % 4) as u8, 0.9).pack()
+                } else {
+                    0.0
+                }
+            }));
+            assert!(e.clip_rack_write(9, &vals));
+            let p = crate::arp::ArpParams {
+                shape: crate::arp::SHAPE_DOWN,
+                rate_idx: 6,
+                range: 1,
+                shift: 12,
+                ..Default::default()
+            };
+            let pairs = crate::factory_arps::arp_pairs(&p);
+            let vals: Vec<f32> = crate::seqbank::ARP_IDS
+                .iter()
+                .map(|id| pairs.iter().find(|q| q.0 == *id).map_or(0.0, |q| q.1))
+                .collect();
+            assert!(e.arp_rack_write(4, &vals));
         }
         _ => {}
     }
