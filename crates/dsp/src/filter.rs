@@ -1046,10 +1046,11 @@ impl Chan {
             return x;
         }
         let (a, b) = self.drv_up.up(x);
-        let y = if drive <= 0.0 {
+        let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
+        // Below 1e-6 the shaper is linear to f32 precision, and 1 / k would overflow for subnormal DRIVE.
+        let y = if !(k >= 1e-6) {
             self.drv_down.down(a, b)
         } else {
-            let k = (drive * (1.0 / DRIVE_SAT_SPAN)).min(1.0);
             let (pk, ik) = (pre * k, 1.0 / k);
             self.drv_down.down((pk * a).tanh() * ik, (pk * b).tanh() * ik)
         };

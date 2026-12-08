@@ -80,6 +80,18 @@ fn drive_saturates_like_before_from_a_tenth_of_the_knob() {
     assert!((level(0.0)).abs() < 0.01, "DRIVE 0 is unity");
 }
 
+#[test]
+fn a_tiny_drive_is_linear_not_silent() {
+    for drive in [1e-30_f32, 1e-38, 2e-39, 1e-44] {
+        let p = SynthFilterParams {
+            drive,
+            ..params(T::HighEq12, 1000.0, 0.0, 0.5)
+        };
+        let g = tone_db(&run_sine(&p, SR, 110.0, 0.5, 24_000), 110.0, SR, 0.5);
+        assert!(g.abs() < 0.01, "DRIVE {drive:e}: {g:.2} dB");
+    }
+}
+
 const TAU_F: f32 = core::f32::consts::TAU;
 
 fn sine(i: usize) -> f32 {
