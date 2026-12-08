@@ -10,17 +10,30 @@ pub struct Mod {
     pub amt: f32,
     pub bipolar: bool,
     pub aux: S,
+    /// Source curve of the row, -1..+1 (0 linear).
+    pub curve: f32,
 }
 
 const fn m(src: S, dest: u32, amt: f32) -> Mod {
-    Mod { src, dest, amt, bipolar: false, aux: S::None }
+    Mod { src, dest, amt, bipolar: false, aux: S::None, curve: 0.0 }
 }
 /// Bipolar rows were voiced when a bipolar row swept +/-amt; the sweep is now +/-amt/2, so they store twice that.
 const fn mb(src: S, dest: u32, amt: f32) -> Mod {
-    Mod { src, dest, amt: (2.0 * amt).clamp(-1.0, 1.0), bipolar: true, aux: S::None }
+    Mod { src, dest, amt: (2.0 * amt).clamp(-1.0, 1.0), bipolar: true, aux: S::None, curve: 0.0 }
 }
 const fn ma(src: S, aux: S, dest: u32, amt: f32) -> Mod {
-    Mod { src, dest, amt, bipolar: false, aux }
+    Mod { src, dest, amt, bipolar: false, aux, curve: 0.0 }
+}
+/// Bipolar row scaled by an aux source (vibrato on the mod wheel), stored like `mb`.
+const fn mba(src: S, aux: S, dest: u32, amt: f32) -> Mod {
+    Mod { src, dest, amt: (2.0 * amt).clamp(-1.0, 1.0), bipolar: true, aux, curve: 0.0 }
+}
+
+impl Mod {
+    const fn c(mut self, curve: f32) -> Mod {
+        self.curve = curve;
+        self
+    }
 }
 
 pub struct FactoryPreset {
@@ -29,6 +42,8 @@ pub struct FactoryPreset {
     pub params: &'static [(u32, f32)],
     pub mods: &'static [Mod],
     pub graphs: &'static [(usize, &'static [(f32, f32, f32)])],
+    /// Names of MACRO 1-4.
+    pub macros: [&'static str; 4],
 }
 
 /// The sound a freshly built engine holds before any preset is loaded. It is not part of the bank.
@@ -61,6 +76,11 @@ pub fn preset_name(index: usize) -> &'static str {
 
 pub fn preset_category(index: usize) -> &'static str {
     load_preset(index).category
+}
+
+/// Names of MACRO 1-4 of a factory preset.
+pub fn preset_macro_names(index: usize) -> [&'static str; 4] {
+    load_preset(index).macros
 }
 
 
@@ -147,6 +167,8 @@ const E3: u32 = 220;
 const L1: u32 = 230;
 const L2: u32 = 240;
 const L3: u32 = 250;
+const L4: u32 = 260;
+const L5: u32 = 1100;
 const DIST_ON: u32 = 270;
 const DIST_TYPE: u32 = 271;
 const DIST_DRIVE: u32 = 272;
@@ -348,6 +370,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (HYP_ON, 1.0), (HYP_MIX, 0.0), (DIM_SIZE, 0.4), (DIM_MIX, 0.25),
             (CMP_ON, 1.0), (CMP_THR, -16.0), (CMP_RATIO, 3.0), (CMP_ATK, 15.0), (CMP_REL, 120.0), (CMP_MAKEUP, 1.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0),
         ],
         mods: &[
             m(S::Env2, F1 + CUT, 0.22),
@@ -360,8 +383,12 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, DIM_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Dub Cushion",
@@ -370,10 +397,11 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.881), (MONO, 1.0), (GLIDE, 70.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + LVL, 0.9),
             (B + ON, 1.0), (B + POS, 0.75), (B + LVL, 0.3), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 47.7), (F1 + RES, 0.05), (F1 + DRV, 0.25), (F1 + FAT, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 36.2), (F1 + RES, 0.05), (F1 + DRV, 0.25), (F1 + FAT, 0.4),
             (F1 + KEY, 0.5),
             (E1 + ATK, 12.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 140.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Macro1, A + POS, 0.2),
@@ -382,8 +410,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + ATK, 0.3),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Velvet Sub",
@@ -391,10 +425,11 @@ static FACTORY: [FactoryPreset; 200] = [
         params: &[
             (MASTER, 0.519), (MONO, 1.0), (GLIDE, 70.0), (LEGATO, 1.0), (ALWAYS, 1.0), (VELO, 0.3),
             (A + BANK, 6.0), (A + POS, 0.3), (A + LVL, 0.9),
-            (F1 + ON, 1.0), (F1 + TYPE, 63.0), (F1 + CUT, 82.9), (F1 + RES, 0.1), (F1 + DRV, 0.1), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 63.0), (F1 + CUT, 62.9), (F1 + RES, 0.1), (F1 + DRV, 0.1), (F1 + KEY, 0.5),
             (E1 + ATK, 3.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 90.0),
             (L1 + SHAPE, 1.0), (L1 + TRIG, 0.0), (L1 + RATE, 0.3), (L1 + SYNC, 0.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0),
         ],
         mods: &[
             m(S::Lfo1, A + POS, 0.06),
@@ -403,8 +438,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro5, F1 + DRV, 0.6),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Drift", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Click Floor",
@@ -414,9 +454,10 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + POS, 0.1), (A + W1, 2.0), (A + W1A, 0.15), (A + LVL, 0.95),
             (NOISE_ON, 1.0), (NOISE_TYPE, 3.0), (NOISE_LVL, 0.5), (NOISE_PITCH, 0.35), (NOISE_SHOT, 1.0),
             (NOISE_ROUTE, 3.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 75.4), (F1 + RES, 0.0), (F1 + DRV, 0.2), (F1 + KEY, 0.6),
+            (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 57.2), (F1 + RES, 0.0), (F1 + DRV, 0.2), (F1 + KEY, 0.6),
             (E1 + ATK, 1.0), (E1 + DEC, 700.0), (E1 + SUS, 0.55), (E1 + REL, 60.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Macro1, A + POS, 0.3),
@@ -425,8 +466,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Pillow Tone",
@@ -435,11 +482,12 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 1.084), (MONO, 1.0), (GLIDE, 120.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + POS, 0.3),
             (B + ON, 1.0), (B + BANK, 4.0), (B + OCT, 1.0), (B + POS, 0.15), (B + LVL, 0.3), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 20.0), (F1 + CUT, 226.1), (F1 + RES, 0.0), (F1 + DRV, 0.05), (F1 + KEY, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 20.0), (F1 + CUT, 171.5), (F1 + RES, 0.0), (F1 + DRV, 0.05), (F1 + KEY, 0.4),
             (E1 + ATK, 250.0), (E1 + DEC, 1500.0), (E1 + SUS, 0.7), (E1 + REL, 600.0),
             (CHO_ON, 1.0), (CHO_RATE, 0.3), (CHO_DEPTH, 0.4), (CHO_MIX, 0.35),
             (REV_ON, 1.0), (REV_SIZE, 0.5), (REV_DAMP, 0.6), (REV_MIX, 0.2),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Macro1, A + POS, 0.3),
@@ -448,8 +496,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, CHO_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Long Boom",
@@ -457,7 +511,7 @@ static FACTORY: [FactoryPreset; 200] = [
         params: &[
             (MASTER, 1.456), (MONO, 1.0), (GLIDE, 90.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + BANK, 6.0), (A + POS, 0.1), (A + W1, 21.0), (A + W1A, 0.25), (A + LVL, 0.95),
-            (F1 + ON, 1.0), (F1 + TYPE, 1.0), (F1 + CUT, 80.4), (F1 + RES, 0.0), (F1 + DRV, 0.3), (F1 + KEY, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 1.0), (F1 + CUT, 46.3), (F1 + RES, 0.0), (F1 + DRV, 0.3), (F1 + KEY, 0.4),
             (E1 + ATK, 2.0), (E1 + DEC, 2200.0), (E1 + SUS, 0.15), (E1 + REL, 400.0),
             (E2 + ATK, 0.5), (E2 + DEC, 70.0), (E2 + SUS, 0.0), (E2 + REL, 50.0),
             (M3, 0.5),
@@ -470,8 +524,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.2),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Clipped Boom",
@@ -479,7 +539,7 @@ static FACTORY: [FactoryPreset; 200] = [
         params: &[
             (MASTER, 0.313), (MONO, 1.0), (GLIDE, 60.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + BANK, 6.0), (A + POS, 0.45), (A + LVL, 0.9),
-            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 226.1), (F1 + RES, 0.05), (F1 + DRV, 0.35), (F1 + KEY, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 130.1), (F1 + RES, 0.05), (F1 + DRV, 0.35), (F1 + KEY, 0.3),
             (E1 + ATK, 1.0), (E1 + DEC, 1500.0), (E1 + SUS, 0.0), (E1 + REL, 250.0),
             (E2 + ATK, 0.5), (E2 + DEC, 45.0), (E2 + SUS, 0.0), (E2 + REL, 40.0),
             (DIST_ON, 1.0), (DIST_TYPE, 2.0), (DIST_DRIVE, 0.4), (DIST_MIX, 0.6),
@@ -493,8 +553,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro6, DIST_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Slide Boom",
@@ -503,7 +569,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.833), (MONO, 1.0), (GLIDE, 140.0), (LEGATO, 1.0), (ALWAYS, 1.0), (PORTA_CURVE, 0.3),
             (VELO, 0.25),
             (A + POS, 0.2), (A + W1, 20.0), (A + W1A, 0.5), (A + LVL, 0.65),
-            (F1 + ON, 1.0), (F1 + TYPE, 21.0), (F1 + CUT, 163.3), (F1 + RES, 0.05), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 21.0), (F1 + CUT, 94.0), (F1 + RES, 0.05), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
             (E1 + ATK, 2.0), (E1 + DEC, 1400.0), (E1 + SUS, 0.2), (E1 + REL, 500.0),
             (E2 + ATK, 0.5), (E2 + DEC, 90.0), (E2 + SUS, 0.0), (E2 + REL, 60.0),
             (E3 + ATK, 0.5), (E3 + DEC, 40.0), (E3 + SUS, 0.0), (E3 + REL, 40.0),
@@ -518,8 +584,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro5, F1 + DRV, 0.5),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Trunk Knock",
@@ -529,7 +601,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + BANK, 6.0), (A + POS, 0.2), (A + LVL, 0.95),
             (NOISE_ON, 1.0), (NOISE_TYPE, 3.0), (NOISE_LVL, 0.6), (NOISE_PITCH, 0.6), (NOISE_SHOT, 1.0),
             (NOISE_ROUTE, 3.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 113.0), (F1 + RES, 0.1), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 65.0), (F1 + RES, 0.1), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
             (E1 + ATK, 0.5), (E1 + DEC, 380.0), (E1 + SUS, 0.0), (E1 + REL, 120.0),
             (E2 + ATK, 0.5), (E2 + DEC, 35.0), (E2 + SUS, 0.0), (E2 + REL, 30.0),
             (CMP_ON, 1.0), (CMP_THR, -20.0), (CMP_RATIO, 4.0), (CMP_ATK, 15.0), (CMP_REL, 90.0), (CMP_MAKEUP, 3.0),
@@ -543,8 +615,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Night Tide",
@@ -554,7 +632,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + BANK, 3.0), (A + POS, 0.3), (A + UNI, 3.0), (A + DET, 0.35), (A + SPREAD, 0.8),
             (B + ON, 1.0), (B + FINE, 12.0), (B + POS, 0.5), (B + LVL, 0.5), (B + ROUTE, 0.0),
             (SUB_ON, 1.0), (SUB_LVL, 0.6), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 130.6), (F1 + RES, 0.15), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 99.1), (F1 + RES, 0.15), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
             (E1 + ATK, 3.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 120.0),
             (L1 + SHAPE, 1.0), (L1 + TRIG, 0.0), (L1 + DIV, 1.0),
             (UTIL_ON, 1.0), (UTIL_MONO, 1.0), (UTIL_MONO_F, 120.0),
@@ -568,8 +646,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, A + SPREAD, 0.2),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Notch Crawl",
@@ -579,7 +662,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + FINE, -9.0), (A + POS, 0.5),
             (B + ON, 1.0), (B + FINE, 9.0), (B + POS, 0.5), (B + ROUTE, 0.0),
             (SUB_ON, 1.0), (SUB_LVL, 0.55), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 326.5), (F1 + RES, 0.1), (F1 + DRV, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 247.7), (F1 + RES, 0.1), (F1 + DRV, 0.3),
             (F2 + ON, 1.0), (F2 + TYPE, 26.0), (F2 + CUT, 700.0), (F2 + RES, 0.5), (F2 + DRV, 0.1), (F2 + KEY, 0.0),
             (E1 + ATK, 2.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 100.0),
             (L1 + TRIG, 0.0), (L1 + DIV, 0.0),
@@ -598,8 +681,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Beating", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Liquid Drift",
@@ -608,12 +696,13 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.624), (MONO, 1.0), (GLIDE, 60.0), (LEGATO, 1.0), (VELO, 0.25),
             (A + BANK, 1.0), (A + POS, 0.2), (A + UNI, 2.0), (A + DET, 0.25), (A + SPREAD, 0.6),
             (SUB_ON, 1.0), (SUB_LVL, 0.5), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 0.0), (F1 + CUT, 188.4), (F1 + RES, 0.1), (F1 + DRV, 0.1), (F1 + KEY, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 0.0), (F1 + CUT, 142.9), (F1 + RES, 0.1), (F1 + DRV, 0.1), (F1 + KEY, 0.4),
             (E1 + ATK, 5.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 160.0),
             (L1 + SHAPE, 1.0), (L1 + TRIG, 0.0), (L1 + RATE, 0.15), (L1 + SYNC, 0.0),
             (CHO_ON, 1.0), (CHO_RATE, 0.5), (CHO_DEPTH, 0.35), (CHO_MIX, 0.3),
             (FXF_ON, 1.0), (FXF_TYPE, 36.0), (FXF_CUT, 900.0), (FXF_RES, 0.3), (FXF_MIX, 0.4),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0),
         ],
         mods: &[
             m(S::Lfo1, A + POS, 0.1),
@@ -624,8 +713,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro6, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Phase Grind",
@@ -634,7 +728,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.503), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + BANK, 3.0), (A + POS, 0.8), (A + UNI, 5.0), (A + DET, 0.45), (A + SPREAD, 0.9),
             (SUB_ON, 1.0), (SUB_LVL, 0.6), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 10.0), (F1 + CUT, 150.7), (F1 + RES, 0.55), (F1 + DRV, 0.4), (F1 + KEY, 0.2),
+            (F1 + ON, 1.0), (F1 + TYPE, 10.0), (F1 + CUT, 114.3), (F1 + RES, 0.55), (F1 + DRV, 0.4), (F1 + KEY, 0.2),
             (E1 + ATK, 2.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 90.0),
             (L1 + TRIG, 0.0), (L1 + DIV, 2.0),
             (DIST_ON, 1.0), (DIST_TYPE, 3.0), (DIST_DRIVE, 0.4), (DIST_MIX, 0.5),
@@ -652,8 +746,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Wide Undertow",
@@ -662,7 +761,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.516), (MONO, 1.0), (GLIDE, 20.0), (LEGATO, 1.0), (STACK_A, 2.0), (VELO, 0.15),
             (A + BANK, 3.0), (A + POS, 0.5), (A + UNI, 4.0), (A + DET, 0.3),
             (SUB_ON, 1.0), (SUB_LVL, 0.5), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 77.0), (F1 + CUT, 103.8), (F1 + RES, 0.3), (F1 + DRV, 0.35), (F1 + KEY, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 77.0), (F1 + CUT, 78.7), (F1 + RES, 0.3), (F1 + DRV, 0.35), (F1 + KEY, 0.3),
             (E1 + ATK, 4.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 200.0),
             (L1 + SHAPE, 1.0), (L1 + TRIG, 0.0), (L1 + DIV, 10.0),
             (HYP_ON, 1.0), (HYP_MIX, 0.2), (HYP_DETUNE, 0.3), (DIM_MIX, 0.0), (HYP_UNI, 3.0),
@@ -677,8 +776,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, HYP_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.45),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Jaw Snap",
@@ -687,7 +791,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.357), (MONO, 1.0), (GLIDE, 20.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + BANK, 2.0), (A + POS, 0.2), (A + W2, 15.0), (A + W2A, 0.25), (A + LVL, 0.85),
             (SUB_ON, 1.0), (SUB_LVL, 0.55), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 65.0), (F1 + CUT, 175.8), (F1 + RES, 0.5), (F1 + DRV, 0.35), (F1 + KEY, 0.1),
+            (F1 + ON, 1.0), (F1 + TYPE, 65.0), (F1 + CUT, 133.4), (F1 + RES, 0.5), (F1 + DRV, 0.35), (F1 + KEY, 0.1),
             (E1 + ATK, 1.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 70.0),
             (E2 + ATK, 1.0), (E2 + DEC, 220.0), (E2 + SUS, 0.2), (E2 + REL, 80.0),
             (L1 + TRIG, 1.0), (L1 + DIV, 4.0),
@@ -695,6 +799,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (OTT_ON, 1.0), (OTT_DEPTH, 0.35),
             (UTIL_ON, 1.0), (UTIL_HPF, 22.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0),
         ],
         mods: &[
             m(S::Lfo1, A + POS, 0.6),
@@ -705,8 +810,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro6, OTT_DEPTH, 0.3),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[(0, G_JAW_SNAP_1)],
+        macros: ["Morph", "Speed", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Vowel Engine",
@@ -716,7 +826,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + BANK, 2.0), (A + POS, 0.5), (A + W1, 4.0), (A + W1A, 0.3),
             (B + ON, 1.0), (B + BANK, 7.0), (B + POS, 0.3), (B + LVL, 0.4), (B + ROUTE, 0.0),
             (SUB_ON, 1.0), (SUB_LVL, 0.6), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 84.0), (F1 + CUT, 319.3), (F1 + RES, 0.6), (F1 + DRV, 0.3), (F1 + KEY, 0.0),
+            (F1 + ON, 1.0), (F1 + TYPE, 84.0), (F1 + CUT, 242.2), (F1 + RES, 0.6), (F1 + DRV, 0.3), (F1 + KEY, 0.0),
             (F2 + ON, 1.0), (F2 + TYPE, 3.0), (F2 + CUT, 5000.0), (F2 + RES, 0.1), (F2 + DRV, 0.2),
             (E1 + ATK, 2.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 80.0),
             (L1 + SHAPE, 11.0), (L1 + TRIG, 1.0), (L1 + DIV, 3.0),
@@ -735,8 +845,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.3),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Squelch"],
     },
     FactoryPreset {
         name: "Metal Larynx",
@@ -746,7 +861,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + BANK, 4.0), (A + POS, 0.45), (A + W1, 11.0), (A + W1A, 0.175), (A + W2, 13.0), (A + W2A, 0.21),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.0), (B + LVL, 0.7), (B + ROUTE, 5.0),
             (SUB_ON, 1.0), (SUB_LVL, 0.6), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 13.0), (F1 + CUT, 268.7), (F1 + RES, 0.45), (F1 + DRV, 0.4), (F1 + KEY, 0.2),
+            (F1 + ON, 1.0), (F1 + TYPE, 13.0), (F1 + CUT, 203.8), (F1 + RES, 0.45), (F1 + DRV, 0.4), (F1 + KEY, 0.2),
             (F2 + ON, 1.0), (F2 + TYPE, 6.0), (F2 + CUT, 1800.0), (F2 + RES, 0.4), (F2 + DRV, 0.15), (F2 + KEY, 0.0),
             (E1 + ATK, 1.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 60.0),
             (L1 + SHAPE, 6.0), (L1 + TRIG, 1.0), (L1 + DIV, 5.0),
@@ -764,8 +879,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, L1 + RATE, 0.3),
             m(S::Macro3, F1 + CUT, 0.35),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Comb Biter",
@@ -774,7 +894,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.548), (MONO, 1.0), (GLIDE, 15.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + BANK, 7.0), (A + POS, 0.35), (A + W1, 1.0), (A + W1A, 0.2),
             (SUB_ON, 1.0), (SUB_SHAPE, 3.0), (SUB_LVL, 0.4), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 68.0), (F1 + CUT, 125.6), (F1 + RES, 0.6), (F1 + DRV, 0.4), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 68.0), (F1 + CUT, 95.3), (F1 + RES, 0.6), (F1 + DRV, 0.4), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 60.0),
             (L1 + SHAPE, 6.0), (L1 + TRIG, 1.0), (L1 + DIV, 5.0),
             (OTT_ON, 1.0), (OTT_DEPTH, 0.3),
@@ -792,8 +912,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Squelch"],
     },
     FactoryPreset {
         name: "Two Step Sway",
@@ -802,7 +927,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 1.203), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + POS, 0.5),
             (B + ON, 1.0), (B + OCT, -1.0), (B + POS, 0.75), (B + LVL, 0.5), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 1.0), (F1 + CUT, 159.7), (F1 + RES, 0.35), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 1.0), (F1 + CUT, 121.1), (F1 + RES, 0.35), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
             (E1 + ATK, 2.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 80.0),
             (L1 + SHAPE, 1.0), (L1 + TRIG, 1.0), (L1 + DIV, 4.0),
             (M3, 0.4),
@@ -815,8 +940,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, B + LVL, 0.4),
             m(S::Macro3, F1 + CUT, 0.35),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Stair Wobble",
@@ -825,7 +955,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.516), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + BANK, 5.0), (A + POS, 0.35),
             (SUB_ON, 1.0), (SUB_LVL, 0.45), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 144.5), (F1 + RES, 0.4), (F1 + DRV, 0.35), (F1 + KEY, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 23.0), (F1 + CUT, 109.6), (F1 + RES, 0.4), (F1 + DRV, 0.35), (F1 + KEY, 0.3),
             (E1 + ATK, 2.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 70.0),
             (L1 + SHAPE, 5.0), (L1 + TRIG, 1.0), (L1 + DIV, 2.0),
             (DIST_ON, 1.0), (DIST_TYPE, 0.0), (DIST_DRIVE, 0.3), (DIST_MIX, 0.35),
@@ -841,8 +971,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.35),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Rubber Yaw",
@@ -867,8 +1002,12 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.35),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.15).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
         ],
         graphs: &[(0, G_RUBBER_YAW_1)],
+        macros: ["Morph", "Speed", "Cutoff", "Squelch"],
     },
     FactoryPreset {
         name: "Squelch Line",
@@ -883,6 +1022,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (FXF_ON, 1.0), (FXF_TYPE, 34.0), (FXF_CUT, 1000.0), (FXF_RES, 0.3), (FXF_MIX, 0.4),
             (UTIL_LVL, 3.2), (UTIL_ON, 1.0), (UTIL_HPF, 22.0),
             (M3, 0.4),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Env2, F1 + CUT, 0.3),
@@ -893,8 +1033,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Squelch"],
     },
     FactoryPreset {
         name: "Square Bite",
@@ -916,8 +1061,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro5, F1 + DRV, 0.6),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Squelch"],
     },
     FactoryPreset {
         name: "Resin Runner",
@@ -925,7 +1075,7 @@ static FACTORY: [FactoryPreset; 200] = [
         params: &[
             (MASTER, 1.5), (MONO, 1.0), (GLIDE, 30.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + BANK, 5.0), (A + POS, 0.4), (A + W1, 6.0), (A + W1A, 0.2),
-            (F1 + ON, 1.0), (F1 + TYPE, 78.0), (F1 + CUT, 226.1), (F1 + RES, 0.72), (F1 + DRV, 0.4), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 78.0), (F1 + CUT, 130.1), (F1 + RES, 0.72), (F1 + DRV, 0.4), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 260.0), (E1 + SUS, 0.3), (E1 + REL, 80.0),
             (E2 + ATK, 0.5), (E2 + DEC, 240.0), (E2 + SUS, 0.1), (E2 + REL, 90.0),
             (DLY_ON, 1.0), (DLY_FB, 0.3), (DLY_MIX, 0.14), (DLY_SYNC, 1.0), (DLY_DIV_L, 1.0), (DLY_DIV_R, 2.0),
@@ -940,8 +1090,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro6, DLY_MIX, 0.3),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Squelch"],
     },
     FactoryPreset {
         name: "Tube Worm",
@@ -949,7 +1105,7 @@ static FACTORY: [FactoryPreset; 200] = [
         params: &[
             (MASTER, 0.508), (MONO, 1.0), (GLIDE, 50.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + BANK, 5.0), (A + POS, 0.15), (A + UNI, 2.0), (A + DET, 0.2),
-            (F1 + ON, 1.0), (F1 + TYPE, 85.0), (F1 + CUT, 175.8), (F1 + RES, 0.5), (F1 + DRV, 0.5), (F1 + KEY, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 85.0), (F1 + CUT, 133.4), (F1 + RES, 0.5), (F1 + DRV, 0.5), (F1 + KEY, 0.4),
             (E1 + ATK, 2.0), (E1 + DEC, 800.0), (E1 + SUS, 0.7), (E1 + REL, 90.0),
             (E2 + ATK, 1.0), (E2 + DEC, 300.0), (E2 + SUS, 0.2), (E2 + REL, 90.0),
             (DIST_ON, 1.0), (DIST_TYPE, 9.0), (DIST_DRIVE, 0.45), (DIST_MIX, 0.6),
@@ -957,6 +1113,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (FXF_ON, 1.0), (FXF_TYPE, 29.0), (FXF_CUT, 1000.0), (FXF_RES, 0.3), (FXF_MIX, 0.4),
             (UTIL_ON, 1.0), (UTIL_HPF, 22.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Env2, F1 + CUT, 0.15),
@@ -967,8 +1124,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, DIST_DRIVE, 0.25).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Glass Knuckle",
@@ -977,7 +1140,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.679), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.4),
             (A + POS, 0.0), (A + W1, 11.0), (A + W1A, 0.28), (A + LVL, 0.9),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.0), (B + ROUTE, 5.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 278.8), (F1 + RES, 0.1), (F1 + DRV, 0.15), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 160.4), (F1 + RES, 0.1), (F1 + DRV, 0.15), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 450.0), (E1 + SUS, 0.35), (E1 + REL, 90.0),
             (E2 + ATK, 0.5), (E2 + DEC, 150.0), (E2 + SUS, 0.0), (E2 + REL, 70.0),
             (M3, 0.6),
@@ -990,8 +1153,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E2 + DEC, 0.3),
             m(S::Macro3, F1 + CUT, 0.45),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Elastic Knock",
@@ -1000,7 +1169,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.715), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.4),
             (A + BANK, 4.0), (A + POS, 0.12),
             (SUB_ON, 1.0), (SUB_OCT, 0.0), (SUB_LVL, 0.4), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 247.7), (F1 + RES, 0.15), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 142.5), (F1 + RES, 0.15), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 300.0), (E1 + SUS, 0.0), (E1 + REL, 110.0),
             (E2 + ATK, 0.5), (E2 + DEC, 110.0), (E2 + SUS, 0.0), (E2 + REL, 60.0),
             (M3, 0.6),
@@ -1013,8 +1182,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Tine Bass",
@@ -1036,8 +1211,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, CHO_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Chrome Rumble",
@@ -1047,13 +1227,14 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + BANK, 4.0), (A + POS, 0.55), (A + W1, 12.0), (A + W1A, 0.18), (A + W2, 14.0), (A + W2A, 0.18),
             (B + ON, 1.0), (B + POS, 0.0), (B + LVL, 0.6), (B + ROUTE, 5.0),
             (SUB_ON, 1.0), (SUB_LVL, 0.5), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 163.3), (F1 + RES, 0.2), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
+            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 123.9), (F1 + RES, 0.2), (F1 + DRV, 0.3), (F1 + KEY, 0.3),
             (E1 + ATK, 2.0), (E1 + DEC, 900.0), (E1 + SUS, 0.75), (E1 + REL, 140.0),
             (E2 + ATK, 1.0), (E2 + DEC, 400.0), (E2 + SUS, 0.2), (E2 + REL, 120.0),
             (CHO_ON, 1.0), (CHO_RATE, 0.6), (CHO_DEPTH, 0.4), (CHO_MIX, 0.3),
             (FXF_ON, 1.0), (FXF_TYPE, 37.0), (FXF_CUT, 1300.0), (FXF_RES, 0.3), (FXF_MIX, 0.4),
             (UTIL_ON, 1.0), (UTIL_HPF, 22.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Env2, F1 + CUT, 0.18),
@@ -1064,8 +1245,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro6, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Thumb Pop",
@@ -1088,8 +1275,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Short Pick",
@@ -1114,8 +1306,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Marimba Root",
@@ -1124,7 +1321,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.738), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.5),
             (A + POS, 0.08), (A + W1, 17.0), (A + W1A, 0.3), (A + LVL, 0.9),
             (B + ON, 1.0), (B + OCT, 2.0), (B + POS, 0.0), (B + LVL, 0.25), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 7.0), (F1 + CUT, 147.9), (F1 + RES, 0.35), (F1 + DRV, 0.1), (F1 + KEY, 1.0),
+            (F1 + ON, 1.0), (F1 + TYPE, 7.0), (F1 + CUT, 85.1), (F1 + RES, 0.35), (F1 + DRV, 0.1), (F1 + KEY, 1.0),
             (E1 + ATK, 0.5), (E1 + DEC, 520.0), (E1 + SUS, 0.0), (E1 + REL, 200.0),
             (E2 + ATK, 0.5), (E2 + DEC, 60.0), (E2 + SUS, 0.0), (E2 + REL, 60.0),
             (REV_ON, 1.0), (REV_SIZE, 0.35), (REV_DAMP, 0.5), (REV_MIX, 0.12),
@@ -1138,8 +1335,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.45),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Felt Pluck Bass",
@@ -1147,7 +1350,7 @@ static FACTORY: [FactoryPreset; 200] = [
         params: &[
             (MASTER, 1.5), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.4),
             (B + ON, 1.0), (B + POS, 0.5), (B + LVL, 0.4), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 21.0), (F1 + CUT, 226.1), (F1 + RES, 0.1), (F1 + DRV, 0.15), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 21.0), (F1 + CUT, 130.1), (F1 + RES, 0.1), (F1 + DRV, 0.15), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 420.0), (E1 + SUS, 0.0), (E1 + REL, 160.0),
             (E2 + ATK, 0.5), (E2 + DEC, 200.0), (E2 + SUS, 0.0), (E2 + REL, 100.0),
             (REV_ON, 1.0), (REV_SIZE, 0.3), (REV_DAMP, 0.6), (REV_MIX, 0.1),
@@ -1162,8 +1365,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Desert Lute Bass",
@@ -1173,7 +1382,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (A + BANK, 1.0), (A + POS, 0.1),
             (NOISE_ON, 1.0), (NOISE_TYPE, 0.0), (NOISE_LVL, 0.3), (NOISE_SHOT, 1.0), (NOISE_ROUTE, 0.0),
             (F1 + ON, 1.0), (F1 + TYPE, 8.0), (F1 + CUT, 130.0), (F1 + RES, 0.75), (F1 + DRV, 0.1), (F1 + KEY, 1.0),
-            (F2 + ON, 1.0), (F2 + TYPE, 2.0), (F2 + CUT, 419.2), (F2 + RES, 0.1), (F2 + DRV, 0.15), (F2 + KEY, 0.5),
+            (F2 + ON, 1.0), (F2 + TYPE, 2.0), (F2 + CUT, 241.2), (F2 + RES, 0.1), (F2 + DRV, 0.15), (F2 + KEY, 0.5),
             (E1 + ATK, 0.5), (E1 + DEC, 900.0), (E1 + SUS, 0.0), (E1 + REL, 200.0),
             (E2 + ATK, 0.5), (E2 + DEC, 250.0), (E2 + SUS, 0.0), (E2 + REL, 100.0),
             (M3, 0.6),
@@ -1186,8 +1395,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F2 + CUT, 0.4),
             m(S::Macro4, F2 + RES, 0.5),
+            m(S::Macro4, F2 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F2 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F2 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F2 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Peak", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Offbeat Roller",
@@ -1196,7 +1411,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 1.5), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + POS, 0.5), (A + UNI, 2.0), (A + DET, 0.18),
             (SUB_ON, 1.0), (SUB_LVL, 0.5), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 175.8), (F1 + RES, 0.25), (F1 + DRV, 0.25), (F1 + KEY, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 101.2), (F1 + RES, 0.25), (F1 + DRV, 0.25), (F1 + KEY, 0.4),
             (E1 + ATK, 1.0), (E1 + DEC, 190.0), (E1 + SUS, 0.2), (E1 + REL, 60.0),
             (E2 + ATK, 0.5), (E2 + DEC, 150.0), (E2 + SUS, 0.0), (E2 + REL, 60.0),
             (FXF_ON, 1.0), (FXF_TYPE, 41.0), (FXF_CUT, 900.0), (FXF_RES, 0.3), (FXF_MIX, 0.4),
@@ -1213,8 +1428,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, FXF_CUT, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Roots Thump",
@@ -1223,7 +1444,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.975), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + POS, 0.05), (A + LVL, 0.95),
             (B + ON, 1.0), (B + POS, 0.75), (B + LVL, 0.2), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 62.0), (F1 + CUT, 65.3), (F1 + RES, 0.1), (F1 + DRV, 0.3), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 62.0), (F1 + CUT, 37.6), (F1 + RES, 0.1), (F1 + DRV, 0.3), (F1 + KEY, 0.5),
             (E1 + ATK, 3.0), (E1 + DEC, 420.0), (E1 + SUS, 0.3), (E1 + REL, 110.0),
             (DLY_ON, 1.0), (DLY_TIME, 375.0), (DLY_FB, 0.25), (DLY_MIX, 0.1),
             (M3, 0.5),
@@ -1236,8 +1457,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Saw Foundation",
@@ -1246,12 +1473,13 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.67), (MONO, 1.0), (GLIDE, 25.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + BANK, 1.0), (A + POS, 0.0), (A + W2, 7.0), (A + W2A, 0.15),
             (SUB_ON, 1.0), (SUB_SHAPE, 3.0), (SUB_LVL, 0.35), (SUB_ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 76.0), (F1 + CUT, 163.3), (F1 + RES, 0.2), (F1 + DRV, 0.25), (F1 + KEY, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 76.0), (F1 + CUT, 123.9), (F1 + RES, 0.2), (F1 + DRV, 0.25), (F1 + KEY, 0.4),
             (E1 + ATK, 2.0), (E1 + DEC, 800.0), (E1 + SUS, 0.8), (E1 + REL, 120.0),
             (E2 + ATK, 1.0), (E2 + DEC, 350.0), (E2 + SUS, 0.25), (E2 + REL, 120.0),
             (CHO_ON, 1.0), (CHO_RATE, 0.5), (CHO_DEPTH, 0.4), (CHO_MIX, 0.25),
             (UTIL_ON, 1.0), (UTIL_HPF, 22.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Env2, F1 + CUT, 0.2),
@@ -1261,8 +1489,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, CHO_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Sub", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Pulse Walker",
@@ -1271,12 +1505,13 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 1.327), (MONO, 1.0), (GLIDE, 35.0), (LEGATO, 1.0), (VELO, 0.3),
             (A + POS, 0.75), (A + W1, 5.0), (A + W1A, 0.3), (A + W2, 16.0), (A + W2A, 0.2),
             (SUB_ON, 1.0), (SUB_LVL, 0.4), (SUB_ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 1.0), (F1 + CUT, 200.9), (F1 + RES, 0.25), (F1 + DRV, 0.2), (F1 + KEY, 0.4),
+            (F1 + ON, 1.0), (F1 + TYPE, 1.0), (F1 + CUT, 152.4), (F1 + RES, 0.25), (F1 + DRV, 0.2), (F1 + KEY, 0.4),
             (E1 + ATK, 2.0), (E1 + DEC, 700.0), (E1 + SUS, 0.7), (E1 + REL, 110.0),
             (E2 + ATK, 1.0), (E2 + DEC, 300.0), (E2 + SUS, 0.2), (E2 + REL, 100.0),
             (L1 + TRIG, 0.0), (L1 + RATE, 0.7), (L1 + SYNC, 0.0),
             (UTIL_ON, 1.0), (UTIL_HPF, 22.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0),
         ],
         mods: &[
             m(S::Lfo1, A + W1A, 0.3),
@@ -1286,8 +1521,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro5, F1 + DRV, 0.5),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Round Upright",
@@ -1311,8 +1551,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.25),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Disco Octaves",
@@ -1321,7 +1566,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 1.5), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.35),
             (A + POS, 0.5),
             (B + ON, 1.0), (B + OCT, 1.0), (B + POS, 0.5), (B + LVL, 0.55), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 21.0), (F1 + CUT, 251.2), (F1 + RES, 0.2), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 21.0), (F1 + CUT, 144.6), (F1 + RES, 0.2), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
             (E1 + ATK, 1.0), (E1 + DEC, 300.0), (E1 + SUS, 0.35), (E1 + REL, 70.0),
             (E2 + ATK, 0.5), (E2 + DEC, 160.0), (E2 + SUS, 0.0), (E2 + REL, 70.0),
             (UTIL_LVL, 0.6), (UTIL_ON, 1.0),
@@ -1335,8 +1580,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + DEC, 0.3),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            m(S::ModWheel, E1 + DEC, 0.2).c(0.3),
+            m(S::ModWheel, F1 + CUT, 0.1).c(0.3),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.1),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Brass Root",
@@ -1351,6 +1602,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (REV_ON, 1.0), (REV_SIZE, 0.5), (REV_DAMP, 0.5), (REV_MIX, 0.14),
             (UTIL_ON, 1.0), (UTIL_HPF, 22.0),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Env2, F1 + CUT, 0.18),
@@ -1361,8 +1613,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro7, E1 + ATK, 0.3),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
         ],
         graphs: &[],
+        macros: ["Morph", "Beating", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Pedal Tone",
@@ -1371,10 +1628,11 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.482), (MONO, 1.0), (LEGATO, 1.0), (VELO, 0.2),
             (A + BANK, 6.0), (A + POS, 0.55), (A + LVL, 0.9),
             (B + ON, 1.0), (B + OCT, 2.0), (B + POS, 0.0), (B + LVL, 0.12), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 150.7), (F1 + RES, 0.05), (F1 + DRV, 0.15), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 2.0), (F1 + CUT, 114.3), (F1 + RES, 0.05), (F1 + DRV, 0.15), (F1 + KEY, 0.5),
             (E1 + ATK, 4.0), (E1 + DEC, 1000.0), (E1 + SUS, 1.0), (E1 + REL, 70.0),
             (CHO_ON, 1.0), (CHO_RATE, 1.2), (CHO_DEPTH, 0.2), (CHO_MIX, 0.2),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Macro1, A + POS, 0.4),
@@ -1384,8 +1642,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::PitchBend, F1 + CUT, 0.1),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Radio Saw Bass",
@@ -1394,7 +1658,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.598), (MONO, 1.0), (GLIDE, 20.0), (LEGATO, 1.0), (VELO, 0.25),
             (A + POS, 0.5), (A + UNI, 3.0), (A + DET, 0.22), (A + SPREAD, 0.7), (A + W2, 23.0), (A + W2A, 0.3),
             (SUB_ON, 1.0), (SUB_LVL, 0.5), (SUB_ROUTE, 4.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 216.8), (F1 + RES, 0.15), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 3.0), (F1 + CUT, 164.5), (F1 + RES, 0.15), (F1 + DRV, 0.2), (F1 + KEY, 0.5),
             (E1 + ATK, 2.0), (E1 + DEC, 500.0), (E1 + SUS, 0.7), (E1 + REL, 100.0),
             (E2 + ATK, 1.0), (E2 + DEC, 260.0), (E2 + SUS, 0.2), (E2 + REL, 100.0),
             (OTT_ON, 1.0), (OTT_DEPTH, 0.2),
@@ -1402,6 +1666,7 @@ static FACTORY: [FactoryPreset; 200] = [
             (sc(12, 2), -1.0), (sc(12, 7), 2.0), (sc(12, 10), 2.0), (sc(12, 11), 1.0), (sc(12, 12), 0.4),
             (sc(12, 13), 0.6),
             (M3, 0.6),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0), (L5 + TRIG, 0.0), (L5 + SYNC, 0.0), (L5 + RATE, 0.13),
         ],
         mods: &[
             m(S::Env2, F1 + CUT, 0.15),
@@ -1411,8 +1676,14 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, A + SPREAD, 0.3),
             m(S::Macro3, F1 + CUT, 0.45),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            mb(S::Lfo5, A + POS, 0.03),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Bite"],
     },
     FactoryPreset {
         name: "Slow Jam Glide",
@@ -1421,12 +1692,13 @@ static FACTORY: [FactoryPreset; 200] = [
             (MASTER, 0.989), (MONO, 1.0), (GLIDE, 160.0), (LEGATO, 1.0), (ALWAYS, 1.0), (VELO, 0.3),
             (A + POS, 0.1), (A + LVL, 0.7),
             (B + ON, 1.0), (B + BANK, 1.0), (B + OCT, 1.0), (B + POS, 0.05), (B + LVL, 0.6), (B + ROUTE, 0.0),
-            (F1 + ON, 1.0), (F1 + TYPE, 0.0), (F1 + CUT, 276.3), (F1 + RES, 0.25), (F1 + DRV, 0.1), (F1 + KEY, 0.5),
+            (F1 + ON, 1.0), (F1 + TYPE, 0.0), (F1 + CUT, 209.6), (F1 + RES, 0.25), (F1 + DRV, 0.1), (F1 + KEY, 0.5),
             (E1 + ATK, 6.0), (E1 + DEC, 1200.0), (E1 + SUS, 0.8), (E1 + REL, 220.0),
             (L1 + SHAPE, 1.0), (L1 + TRIG, 1.0), (L1 + RATE, 5.0), (L1 + SYNC, 0.0), (L1 + LDELAY, 400.0),
             (L1 + RISE, 600.0),
             (CHO_ON, 1.0), (CHO_RATE, 0.35), (CHO_DEPTH, 0.3), (CHO_MIX, 0.25),
             (M3, 0.5),
+            (L4 + SHAPE, 1.0), (L4 + TRIG, 1.0), (L4 + SYNC, 1.0), (L4 + DIV, 5.0),
         ],
         mods: &[
             m(S::Lfo1, A + FINE, 0.04),
@@ -1436,8 +1708,13 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro8, CHO_MIX, 0.4),
             m(S::Macro3, F1 + CUT, 0.4),
             m(S::Macro4, F1 + RES, 0.5),
+            m(S::Macro4, F1 + DRV, 0.2).c(0.3),
+            ma(S::Lfo4, S::ModWheel, F1 + CUT, 0.2).c(0.4),
+            m(S::Aftertouch, F1 + DRV, 0.3).c(0.4),
+            m(S::Velocity, F1 + CUT, 0.05),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Bite"],
     },
     // Lead
     FactoryPreset {
@@ -1465,6 +1742,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Warehouse Signal",
@@ -1489,6 +1767,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Summit Lead",
@@ -1516,6 +1795,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Pluck Beacon",
@@ -1542,6 +1822,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Razor Line",
@@ -1569,6 +1850,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Scream Siren",
@@ -1596,6 +1878,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Skippy Square",
@@ -1624,6 +1907,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Whine Glide",
@@ -1653,6 +1937,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Night Bell Lead",
@@ -1678,6 +1963,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Chorus Hook",
@@ -1705,6 +1991,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Vowel Hook",
@@ -1731,6 +2018,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Neon Solo",
@@ -1762,6 +2050,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Light Beam Lead",
@@ -1786,6 +2075,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Mouth Tube Lead",
@@ -1811,6 +2101,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Worm Solo",
@@ -1837,6 +2128,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Silk Tenor",
@@ -1864,6 +2156,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Stack Drive",
@@ -1890,6 +2183,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Feedback Wail",
@@ -1916,6 +2210,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Glass Flute",
@@ -1946,6 +2241,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Muted Horn Solo",
@@ -1976,6 +2272,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Melodica Skank",
@@ -2001,6 +2298,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Reed Pipe",
@@ -2030,6 +2328,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     // Keys
     FactoryPreset {
@@ -2061,6 +2360,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Beating", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Knock Organ",
@@ -2085,6 +2385,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Dub Chord Keys",
@@ -2113,6 +2414,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Crystal Grand",
@@ -2141,6 +2443,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Liquid Tines",
@@ -2168,6 +2471,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Hollow Organ",
@@ -2192,6 +2496,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Bell Stab",
@@ -2217,6 +2522,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Dusty Keys",
@@ -2243,6 +2549,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Pop Grand",
@@ -2271,6 +2578,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Glass Keys",
@@ -2296,6 +2604,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Body", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Ballad Tines",
@@ -2325,6 +2634,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Mallet Arcade",
@@ -2351,6 +2661,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Funk Pluck Keys",
@@ -2378,6 +2689,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Wah Tines",
@@ -2404,6 +2716,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Slow Jam Tines",
@@ -2430,6 +2743,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Bedroom Bells",
@@ -2454,6 +2768,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Overdrive Organ",
@@ -2481,6 +2796,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Frozen Celesta",
@@ -2506,6 +2822,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Smoky Tines",
@@ -2533,6 +2850,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Motor Vibes",
@@ -2560,6 +2878,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Bubble Organ",
@@ -2584,6 +2903,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Thumb Tines",
@@ -2613,6 +2933,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     // Pad
     FactoryPreset {
@@ -2640,6 +2961,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Concrete Hall",
@@ -2667,6 +2989,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Uplift Strata",
@@ -2694,6 +3017,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Morning Mist",
@@ -2721,6 +3045,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Liquid Canopy",
@@ -2746,6 +3071,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Sub", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Ghost Choir",
@@ -2771,6 +3097,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Two Step Velvet",
@@ -2798,6 +3125,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Tape Cloud",
@@ -2825,6 +3153,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Wide Shimmer",
@@ -2853,6 +3182,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Soft Focus",
@@ -2879,6 +3209,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Beating", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Neon Horizon",
@@ -2908,6 +3239,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Sunset Reel",
@@ -2936,6 +3268,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Silk Sheet",
@@ -2966,6 +3299,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Late Glow",
@@ -2991,6 +3325,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Sub", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Amp Swell",
@@ -3019,6 +3354,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Glacier",
@@ -3047,6 +3383,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Grain", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Slow Bloom",
@@ -3073,6 +3410,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Blue Room",
@@ -3099,6 +3437,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Stage Choir",
@@ -3129,6 +3468,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Bellows Haze",
@@ -3155,6 +3495,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     // Atmos
     FactoryPreset {
@@ -3184,6 +3525,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Aurora Veil",
@@ -3215,6 +3557,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Rain Tunnel",
@@ -3241,6 +3584,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Pressure Chamber",
@@ -3270,6 +3614,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Dust Loop",
@@ -3297,6 +3642,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Night Drive Fog",
@@ -3327,6 +3673,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Feedback Field",
@@ -3356,6 +3703,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Tide Glass",
@@ -3386,6 +3734,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Density", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Still Air",
@@ -3414,6 +3763,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Deep Field",
@@ -3444,6 +3794,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Smoke Room",
@@ -3472,6 +3823,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Echo Yard",
@@ -3501,6 +3853,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Tuning Pit",
@@ -3531,6 +3884,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Singing Bowl",
@@ -3561,6 +3915,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     // Brass
     FactoryPreset {
@@ -3588,6 +3943,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Fanfare Stack",
@@ -3614,6 +3970,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Low Horn Hit",
@@ -3641,6 +3998,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Bright Section",
@@ -3669,6 +4027,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Poly Brass Glow",
@@ -3695,6 +4054,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Beating", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Sync Brass",
@@ -3721,6 +4081,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Punch Horns",
@@ -3748,6 +4109,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Plunger Trumpet",
@@ -3777,6 +4139,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Mellow Flugel",
@@ -3805,6 +4168,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Growl Sax",
@@ -3836,6 +4200,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Slide Trombone",
@@ -3865,6 +4230,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Offbeat Horns",
@@ -3890,6 +4256,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Horn Ensemble",
@@ -3916,6 +4283,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Epic Low Brass",
@@ -3948,6 +4316,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     // Strings
     FactoryPreset {
@@ -3975,6 +4344,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Uplift Strings",
@@ -4002,6 +4372,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Liquid Strings",
@@ -4030,6 +4401,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Two Step Pizz",
@@ -4056,6 +4428,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Dark Staccato",
@@ -4082,6 +4455,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Ballad Strings",
@@ -4113,6 +4487,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Swirl Ensemble",
@@ -4140,6 +4515,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Satin Violins",
@@ -4167,6 +4543,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Tape Strings",
@@ -4195,6 +4572,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Frost Harmonics",
@@ -4224,6 +4602,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Chamber Section",
@@ -4255,6 +4634,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Solo Cello",
@@ -4286,6 +4666,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Tremolo Strings",
@@ -4312,6 +4693,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Steppe Fiddle",
@@ -4342,6 +4724,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     // Sequence
     FactoryPreset {
@@ -4375,6 +4758,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_CHORD_CHOPPER_1)],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Step Rumble",
@@ -4405,6 +4789,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_STEP_RUMBLE_1)],
+        macros: ["Morph", "Depth", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Bleep Lottery",
@@ -4438,6 +4823,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Gate Runner",
@@ -4465,6 +4851,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Offbeat Pulse",
@@ -4493,6 +4880,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_OFFBEAT_PULSE_1), (2, G_OFFBEAT_PULSE_3)],
+        macros: ["Morph", "Depth", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Roller Steps",
@@ -4521,6 +4909,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[(0, G_ROLLER_STEPS_1)],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Wub Program",
@@ -4552,6 +4941,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(1, G_WUB_PROGRAM_2)],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Shuffle Stabs",
@@ -4579,6 +4969,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_SHUFFLE_STABS_1)],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Bubble Line",
@@ -4607,6 +4998,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_BUBBLE_LINE_1)],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Night Sequence",
@@ -4636,6 +5028,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_NIGHT_SEQUENCE_1)],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Slow Constellation",
@@ -4666,6 +5059,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_SLOW_CONSTELLATION_1)],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Thumb Pattern",
@@ -4702,6 +5096,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[(0, G_THUMB_PATTERN_1)],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     // Arp
     FactoryPreset {
@@ -4729,6 +5124,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Pulse Grid",
@@ -4761,6 +5157,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Gated Triplets",
@@ -4787,6 +5184,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Detune", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Star Cascade",
@@ -4813,6 +5211,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Skip Arp",
@@ -4845,6 +5244,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Sugar Arp",
@@ -4872,6 +5272,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Chrome Arp",
@@ -4902,6 +5303,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Midnight Runner",
@@ -4928,6 +5330,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Pick Funk Arp",
@@ -4957,6 +5360,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Drift Glass Arp",
@@ -4983,6 +5387,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Vibe Walker",
@@ -5010,6 +5415,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Harp Run",
@@ -5040,6 +5446,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Motion", "Cutoff", "Resonance"],
     },
     // Drums
     FactoryPreset {
@@ -5066,6 +5473,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Rumble Kick",
@@ -5094,6 +5502,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Tick Hat",
@@ -5121,6 +5530,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Crack Snare",
@@ -5146,6 +5556,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Slab Snare",
@@ -5174,6 +5585,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Shuffle Rim",
@@ -5201,6 +5613,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Filter Mix", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Long Drop Kick",
@@ -5228,6 +5641,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Warp", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Snap Clap",
@@ -5255,6 +5669,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Gated Tom",
@@ -5280,6 +5695,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Clank Bell",
@@ -5305,6 +5721,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Beating", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Room Snare",
@@ -5334,6 +5751,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Steel Timbale",
@@ -5363,6 +5781,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     // FX
     FactoryPreset {
@@ -5391,6 +5810,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Alarm Loop",
@@ -5423,6 +5843,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Uplift Sweep",
@@ -5455,6 +5876,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Noise", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Tape Stop",
@@ -5481,6 +5903,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Sub Impact",
@@ -5509,6 +5932,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Robot Yell",
@@ -5540,6 +5964,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Rewind Spin",
@@ -5568,6 +5993,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Swell", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Sparkle Fall",
@@ -5599,6 +6025,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Zap Dive",
@@ -5626,6 +6053,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Snap", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Amp Dive",
@@ -5657,6 +6085,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Wind Bed",
@@ -5688,6 +6117,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Noise Tone", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Distant Storm",
@@ -5718,6 +6148,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Speed", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Titan Horn",
@@ -5749,6 +6180,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F1 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Layer", "Cutoff", "Resonance"],
     },
     FactoryPreset {
         name: "Rain Stick",
@@ -5782,6 +6214,7 @@ static FACTORY: [FactoryPreset; 200] = [
             m(S::Macro4, F2 + RES, 0.5),
         ],
         graphs: &[],
+        macros: ["Morph", "Density", "Cutoff", "Resonance"],
     },
 ];
 
