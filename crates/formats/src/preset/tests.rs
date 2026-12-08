@@ -838,6 +838,242 @@ fn legacy_fixture_report_has_no_guesses() {
     }
 }
 
+/// A tree of modules, each `(module, plainParams)`.
+fn modules(list: &[(&str, &[(&str, Value)])]) -> value::Map {
+    let mut data = value::Map::new();
+    for (name, keys) in list {
+        let mut pp = value::Map::new();
+        for (k, v) in keys.iter() {
+            pp = pp.with(k, v.clone());
+        }
+        data = data.with(name, Value::Map(value::Map::new().with("plainParams", Value::Map(pp))));
+    }
+    data
+}
+
+fn lfo_preset(keys: &[(&str, Value)]) -> Mapped {
+    map::map_preset(&modules(&[("LFO0", keys)]))
+}
+
+// Every current file stores kParamDefaultMode 0 on all ten LFOs and the render quality in Global0; neither
+// is a loss, so an LFO left at its defaults reports nothing.
+#[test]
+fn lfos_at_their_defaults_report_nothing() {
+    let names: Vec<String> = (0..10).map(|l| format!("LFO{l}")).collect();
+    let dm = [("kParamDefaultMode", Value::Num(0.0))];
+    let mut list: Vec<(&str, &[(&str, Value)])> = names.iter().map(|n| (n.as_str(), &dm[..])).collect();
+    let global = [("kParamOversampling", Value::Num(2.0))];
+    list.push(("Global0", &global[..]));
+    let m = map::map_preset(&modules(&list));
+    assert!(m.report.unsupported.is_empty(), "{:?}", m.report.unsupported);
+    assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+}
+
+// The synced rate stores 100 * knob^4 and the knob steps through the divisions of the older format's BPM
+// knob: 6.25 (knob 0.5) is 1/4, 12.96 (knob 0.6, between the 1/4 and 1/16 marks) is 1/8, 0.194 (knob
+// 0.21, step 48) is 4 bars, and none of them is a guess.
+#[test]
+fn synced_lfo_rate_takes_the_division_of_the_knob_step() {
+    use bass_synth_dsp::modulation::{lfo_param_id, SYNC_BEATS};
+    for (stored, beats) in [(6.25, 1.0), (12.96, 0.5), (100.0 * 0.21f64.powi(4), 16.0), (0.0, 128.0)] {
+        let m = lfo_preset(&[("kParamRate", Value::Num(stored))]);
+        let div = m.get(lfo_param_id(0, 5)).unwrap() as usize;
+        assert_eq!(SYNC_BEATS[div], beats, "stored {stored}");
+        assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+    }
+    let fast = lfo_preset(&[("kParamRate", Value::Num(100.0))]);
+    assert!(fast.report.approximated[0].note.contains("fast"));
+}
+
+// TRIP / DOT: the note value plays as triplet / dotted and our rate control offers those values too.
+#[test]
+fn lfo_triplet_and_dotted_switches_carry_over() {
+    use bass_synth_dsp::modulation::lfo_param_id;
+    let m = lfo_preset(&[("kParamTriplets", Value::Num(1.0))]);
+    assert_eq!(m.get(1703), Some(1.0));
+    assert_eq!(m.get(1790), Some(1.0));
+    let m = lfo_preset(&[("kParamDotted", Value::Num(1.0)), ("kParamRate10x", Value::Num(1.0))]);
+    assert_eq!(m.get(1703), Some(2.0));
+    assert_eq!(m.get(1790), Some(6.0));
+    assert_eq!(m.get(lfo_param_id(0, 4)), Some(1.0));
+}
+
+// The main level knob is the older format's (0..1, default 0.7): gain = knob^2.
+#[test]
+fn main_level_follows_the_knob_law() {
+    let g = |pp: &[(&str, Value)]| map::map_preset(&modules(&[("Global0", pp)]));
+    assert!(near(
+        g(&[("kParamMasterVolume", Value::Num(0.6))]).get(0).unwrap(),
+        0.36,
+        1e-12
+    ));
+    let absent = g(&[]);
+    assert!(near(absent.get(0).unwrap(), 0.49, 1e-12));
+    assert!(absent.report.approximated.is_empty());
+}
+
+// Bus levels are read once, not also listed as dropped.
+#[test]
+fn bus_levels_are_not_reported_twice() {
+    let m = map::map_preset(&modules(&[("Global0", &[("kParamFXBus1Vol", Value::Num(0.4))][..])]));
+    assert!(m.report.unsupported.is_empty(), "{:?}", m.report.unsupported);
+}
+
+// The mixes and divisions written here are in the current FX laws: the patch must not convert them again.
+#[test]
+fn new_format_import_marks_mixes_and_divisions_as_current() {
+    let m = map::map_preset(&value::Map::new());
+    let rev = 2000 + bass_synth_dsp::fx::X2_FX_REV as u32;
+    assert_eq!(m.get(rev), Some(bass_synth_dsp::fx::FX_REV as f64));
+}
+
+fn fx_preset(module: &str, pp: &[(&str, Value)]) -> Mapped {
+    let mut params = value::Map::new();
+    for (k, v) in pp {
+        params = params.with(k, v.clone());
+    }
+    let fx = value::Map::new().with(
+        module,
+        Value::Map(value::Map::new().with("plainParams", Value::Map(params))),
+    );
+    let data = value::Map::new().with(
+        "FXRack0",
+        Value::Map(value::Map::new().with("FX", Value::Arr(vec![Value::Map(fx)]))),
+    );
+    map::map_preset(&data)
+}
+
+// Reverb types land on our plate and hall; the DECAY knob (`kParamDelay`, default 30.625) and SIZE give
+// the measured decay: plate at size 50 rings 7.9 s, hall at size 50 with the knob at 60 rings
+// 3 e^(30/35) = 7.07 s, vintage at size 45 rings 1.8 s whatever the knob says.
+#[test]
+fn reverb_type_and_decay_follow_the_measured_laws() {
+    let rev = |pp: &[(&str, Value)]| fx_preset("FXReverb", pp);
+    let plate = rev(&[]);
+    assert_eq!(plate.get(2113), Some(1.0));
+    assert!(near(plate.get(2114).unwrap(), 7.9, 1e-9));
+    let hall = rev(&[("kParamType", Value::str_v("kHall")), ("kParamDelay", Value::Num(60.0))]);
+    assert_eq!(hall.get(2113), Some(2.0));
+    assert!(near(hall.get(2114).unwrap(), 3.0 * (30.0f64 / 35.0).exp(), 1e-9));
+    assert!(hall.report.approximated.is_empty() && hall.report.unsupported.is_empty());
+    let vintage = rev(&[
+        ("kParamType", Value::str_v("kVintage")),
+        ("kParamSize", Value::Num(45.0)),
+        ("kParamDelay", Value::Num(30.625)),
+    ]);
+    assert_eq!(vintage.get(2113), Some(2.0));
+    assert!(near(vintage.get(2114).unwrap(), 1.8, 1e-9));
+    assert!(
+        vintage.report.unsupported.is_empty(),
+        "{:?}",
+        vintage.report.unsupported
+    );
+    assert_eq!(vintage.report.approximated.len(), 1);
+    assert!(vintage.report.approximated[0].note.contains("vintage"));
+}
+
+// LO CUT / HI CUT: 0 % leaves the tail alone (our cut off), 37 % is 0.37 of our cut.
+#[test]
+fn reverb_cuts_read_zero_as_off() {
+    let m = fx_preset("FXReverb", &[("kParamFreqB", Value::Num(0.0))]);
+    assert_eq!(m.get(2111), Some(0.0));
+    assert!(m.report.approximated.is_empty());
+    let m = fx_preset(
+        "FXReverb",
+        &[("kParamFreqB", Value::Num(37.0)), ("kParamFreq", Value::Num(10.0))],
+    );
+    assert_eq!(m.get(2111), Some(0.37));
+    assert_eq!(m.get(2110), Some(0.1));
+}
+
+// The comb, flange and phase types pair P (positive feedback) with N (negative): N plays the P type.
+#[test]
+fn negative_feedback_comb_plays_the_positive_type() {
+    let map::Res::A(t, note) = map::ref_filter_type(&Value::str_v("CombL6N")) else {
+        panic!()
+    };
+    assert_eq!(t, 43.0);
+    assert!(note.contains("negative feedback"));
+}
+
+// SHIFT is a percentage of RANGE (manual): 50 % of 200 Hz is 100 Hz, exactly.
+#[test]
+fn shifter_shift_is_a_share_of_the_range() {
+    let m = fx_preset(
+        "FXBode",
+        &[
+            ("kParamShift", Value::Num(50.0)),
+            ("kParamRange", Value::Num(200.0)),
+            ("kParamOutputMix", Value::Num(100.0)),
+        ],
+    );
+    assert_eq!(m.get(1481), Some(100.0));
+    assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+    assert_eq!(m.report.unsupported.len(), 1);
+    assert!(m.report.unsupported[0].note.contains("up/down"));
+}
+
+// Compressor THRESH is the 0..1 knob of the older format (0.5 = -18.06 dB); "Limit" is our limiter mode.
+#[test]
+fn compressor_threshold_and_limit_follow_the_read_outs() {
+    let m = fx_preset(
+        "FXComp",
+        &[("kParamThresh", Value::Num(0.5)), ("kParamRatio", Value::Num(1e6))],
+    );
+    assert!(near(m.get(1461).unwrap(), 60.0 * 0.5f64.log10(), 1e-9));
+    assert_eq!(m.get(1462), Some(20.0));
+    assert_eq!(m.get(2167), Some(2.0));
+    let m = fx_preset("FXComp", &[("kParamRatio", Value::Num(6.0))]);
+    assert_eq!(m.get(1462), Some(6.0));
+    assert_eq!(m.get(2167), None);
+}
+
+// Chorus DEPTH is stored in ms (0..26): 4 ms is two thirds of our 6 ms sweep.
+#[test]
+fn chorus_depth_reads_milliseconds() {
+    let m = fx_preset("FXChorus", &[("kParamDepth", Value::Num(4.0))]);
+    assert!(near(m.get(1442).unwrap(), 4.0 / 6.0, 1e-12));
+}
+
+// Effect LEVEL: 40 log10(2v) dB with no note; 0.25 is -12.04 dB.
+#[test]
+fn effect_level_follows_the_read_out() {
+    let m = fx_preset("FXReverb", &[("kParamLevelOut", Value::Num(0.25))]);
+    assert!(near(m.get(2023).unwrap(), 40.0 * 0.5f64.log10(), 1e-9));
+    assert!(m.report.approximated.is_empty(), "{:?}", m.report.approximated);
+}
+
+// Distortion BW is in octaves: one octave is Q 1.414.
+#[test]
+fn distortion_bandwidth_is_octaves() {
+    let m = fx_preset("FXDistortion", &[("kParamBW", Value::Num(1.0))]);
+    assert!(near(m.get(2073).unwrap(), 2.0f64.sqrt(), 1e-9));
+}
+
+// A matrix amount on a knob read as a plain percentage of the same range moves ours alike: no note.
+#[test]
+fn matrix_amount_on_percentage_effect_knobs_is_exact() {
+    for (fx, p, id) in [
+        ("FXFilter", "kParamWet", 2132.0),
+        ("FXReverb", "kParamSize", 1456.0),
+        ("FXDistortion", "kParamDrive", 272.0),
+    ] {
+        let rack = value::Map::new().with(
+            "FX",
+            Value::Arr(vec![Value::Map(value::Map::new().with(
+                fx,
+                Value::Map(value::Map::new().with("plainParams", Value::Map(value::Map::new()))),
+            ))]),
+        );
+        let data = value::Map::new()
+            .with("FXRack0", Value::Map(rack))
+            .with("ModSlot0", mat_row(fx, p, 0.0, &[("kParamAmount", Value::Num(40.0))]));
+        let m = map::map_preset(&data);
+        assert_eq!((m.get(801), m.get(802)), (Some(id), Some(0.4)), "{fx}");
+        assert!(m.report.approximated.is_empty(), "{fx}: {:?}", m.report.approximated);
+    }
+}
+
 #[test]
 fn noise_names_of_our_own_kinds_are_not_substitutions() {
     use map::{noise_kind, NoiseMatch};

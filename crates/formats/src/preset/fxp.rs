@@ -372,6 +372,11 @@ pub(super) fn portamento_seconds(v: f64) -> f64 {
     8.0 * fm::pow(v, 5.0)
 }
 
+/// Main level knob -> our master gain.
+pub(super) fn master_gain(v: f64) -> f64 {
+    v * v
+}
+
 pub(super) fn lfo_hz(v: f64) -> f64 {
     100.0 * fm::pow(v, 4.0)
 }
@@ -1587,7 +1592,7 @@ fn build_modulators(data: &mut Map, blob: &[u8], prm: &[f64; COUNT], notes: &mut
     }
     data.insert("Global0", plain(&global));
     let master = prm[P_MASTER];
-    notes.put(0, master * master, "GLOBAL · MasterVolume", None);
+    notes.put(0, master_gain(master), "GLOBAL · MasterVolume", None);
     notes.put(
         1803,
         (prm[P_PORTA_CURVE] - 0.5) * 2.0,
