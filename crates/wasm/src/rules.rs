@@ -172,7 +172,7 @@ mod tests {
     #[test]
     fn id_sets_cover_their_sections() {
         let eq = eq_ids();
-        assert!(eq.contains(&400) && eq.contains(&422) && eq.contains(&500) && eq.contains(&751));
+        assert!(eq.contains(&400) && eq.contains(&422) && eq.contains(&500) && eq.contains(&750));
         assert!(eq.iter().all(|id| EQ_IDS.contains(id)));
         let rack = rack_ids();
         for m in 0..FX_ON_IDS.len() {
