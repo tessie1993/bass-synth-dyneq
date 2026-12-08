@@ -6,12 +6,15 @@ use super::note::{hz, midi_of, note_name, split_label};
 use super::pitch::{average_period, period_map, MAX_PERIOD, MIN_PERIOD};
 use super::png::Image;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use bass_synth_dsp::math::fft_in_place;
 use bass_synth_dsp::resample::{cutoff_for, read};
-use bass_synth_dsp::wavetable::{cycle_harmonics, sized_bytes, table_from_frames, SIZED_BUDGET};
+use bass_synth_dsp::wavetable::{
+    cycle_harmonics, effective_morph, sized_bytes, table_from_frames, SIZED_BUDGET, WT_MAX_FRAMES, WT_MORPH_CROSSFADE,
+    WT_MORPH_NONE, WT_MORPH_SPECTRAL,
+};
 
 /// Samples per imported frame (no resampling for sources cut at this length).
 pub const FRAME: usize = 2048;
@@ -93,17 +96,94 @@ impl Frames {
     }
 }
 
-/// Report line on what a table of `count` frames of `FRAME` samples costs the engine.
-pub fn memory_note(count: usize) -> String {
+/// Report line on what a table of `count` frames of `FRAME` samples costs the engine, `morph`
+/// (`WT_MORPH_*`) filling it to 256 frames where it applies.
+pub fn memory_note(count: usize, morph: u32) -> String {
     let mb = |b: usize| b as f64 / 1_048_576.0;
+    let held = if effective_morph(morph, count) == WT_MORPH_NONE {
+        count
+    } else {
+        WT_MAX_FRAMES
+    };
     format!(
-        "kept at {} frame{} of {} samples: {:.2} MB of engine memory (imported tables share {:.0} MB)",
+        "kept at {} frame{} of {} samples{}: {:.2} MB of engine memory (imported tables share {:.0} MB)",
         count,
         if count == 1 { "" } else { "s" },
         FRAME,
-        mb(sized_bytes(count, cycle_harmonics(FRAME))),
+        if held == count {
+            String::new()
+        } else {
+            format!(", played as {} with the morph frames", held)
+        },
+        mb(sized_bytes(held, cycle_harmonics(FRAME))),
         mb(SIZED_BUDGET)
     )
+}
+
+/// Where a table's morph comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MorphSource {
+    /// The interpolation code of the file's `clm ` chunk (`None` when the chunk has none).
+    Chunk(Option<u8>),
+    /// A text override: `[interp]` (the default) or `[no interp]`.
+    Text { interp: bool },
+    /// Nothing in or beside the file says.
+    Unstated,
+}
+
+/// The morph (`WT_MORPH_*`) a table of `count` frames is imported with, and the report line saying
+/// why. A `clm ` code of 0 is no interpolation and 1 a crossfade; 2, 3 and 4 are the spectral
+/// morphs, but which variant each names is not established, so they take the plain spectral morph.
+pub fn import_morph(src: MorphSource, count: usize) -> (u32, String) {
+    let (want, why) = match src {
+        MorphSource::Chunk(Some(0)) => (
+            WT_MORPH_NONE,
+            "the file's wavetable chunk asks for no morph frames".to_string(),
+        ),
+        MorphSource::Chunk(Some(1)) => (
+            WT_MORPH_CROSSFADE,
+            "the file's wavetable chunk asks for crossfade morph frames".to_string(),
+        ),
+        MorphSource::Chunk(Some(c @ 2..=4)) => (
+            WT_MORPH_SPECTRAL,
+            format!(
+                "the file's wavetable chunk asks for a spectral morph (code {c}); which spectral variant \
+                 each of codes 2, 3 and 4 names is not established, so the plain spectral morph is used: \
+                 the morph menu offers the zero-phase variants"
+            ),
+        ),
+        MorphSource::Chunk(c) => (
+            WT_MORPH_NONE,
+            match c {
+                Some(c) => format!("the file's wavetable chunk names interpolation code {c}, which is not known here"),
+                None => "the file's wavetable chunk names no interpolation".to_string(),
+            },
+        ),
+        MorphSource::Text { interp: true } => (
+            WT_MORPH_CROSSFADE,
+            "the text file asks for interpolated frames: crossfade morph frames".to_string(),
+        ),
+        MorphSource::Text { interp: false } => (WT_MORPH_NONE, "[no interp]: no morph frames".to_string()),
+        MorphSource::Unstated => (WT_MORPH_NONE, "no morph type in the file".to_string()),
+    };
+    let morph = effective_morph(want, count);
+    let how = if morph != WT_MORPH_NONE {
+        format!(
+            "; filled to {} frames, the table's own frames spread evenly",
+            WT_MAX_FRAMES
+        )
+    } else if want != WT_MORPH_NONE {
+        format!(
+            "; a table of {} frame{} takes none",
+            count,
+            if count == 1 { "" } else { "s" }
+        )
+    } else {
+        "; WT POS steps from frame to frame (Smooth position on the WT POS knob blends them, the oscillator's \
+         morph menu adds morph frames)"
+            .to_string()
+    };
+    (morph, why + &how)
 }
 
 /// Indices of at most `max` of `n` items, spread evenly, first and last included.
