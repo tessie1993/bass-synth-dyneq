@@ -141,6 +141,11 @@ async function _rpiStoreItem(engine, item) {
   }
 }
 
+// One imported preset, LFO shape or error -> stored; the report fields of the result.
+export function storeImportedItem(engine, item) {
+  return _rpiStoreItem(engine, item);
+}
+
 // files: File objects (relative paths from a folder pick are used for categories).
 export async function importRefPresetFiles(engine, files, onProgress = () => {}) {
   const results = [];
