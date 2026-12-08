@@ -1357,54 +1357,40 @@ export class BassSynthAudioEngine {
     return true;
   }
 
-  // Frames x cycle samples (a table kept at its own frame count, up to 256) into the content wavetable
-  // slot of oscillator `osc`: the pyramid is built on this page's instance, then sent to the worklet a
-  // slice at a time; the oscillator crossfades to it once it is whole. discrete: frames play one at a time.
-  // Resolves with { ok, frames } or { ok: false, reason }.
-  // Loads run one after another: the engine takes one arriving table at a time.
+  // Frames x cycle samples (a table kept at its own frame count) into the content wavetable slot of
+  // oscillator `osc`. The engine (crates/dsp wavetable::transfer) builds it here and plans its messages;
+  // this only carries each message to the worklet and its answer back. Resolves with { ok, frames } or
+  // { ok: false, reason }. Loads run one after another.
   setSizedWavetable(osc, pcm, frames, cycle, discrete = false) {
-    const run = () => this._sizedTable(1 + Math.min(2, osc >>> 0), pcm, frames, cycle, discrete).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
+    const run = () => this._sizedTable(osc, pcm, frames, cycle, discrete).catch((err) => ({ ok: false, reason: String((err && err.message) || err) }));
     this._wtQueue = (this._wtQueue || Promise.resolve()).then(run);
     return this._wtQueue;
   }
 
-  async _sizedTable(slot, pcm, frames, cycle, discrete) {
+  async _sizedTable(osc, pcm, frames, cycle, discrete) {
     const ex = this._ex;
     if (!ex || typeof ex.wt_build_new !== 'function' || !this._port) return { ok: false, reason: 'Audio engine is not ready' };
     if (!this._wtBuild || this._wtBuild.ex !== ex) this._wtBuild = { ex, b: ex.wt_build_new() };
     const b = this._wtBuild.b;
-    const n = Math.min(pcm.length, (frames >>> 0) * (cycle >>> 0));
-    const at = ex.wt_build_input(b, n);
+    const at = ex.wt_build_input(b, pcm.length);
     if (!at) return { ok: false, reason: 'The table is too large' };
-    new Float32Array(ex.memory.buffer, at, n).set(pcm.subarray(0, n));
-    const built = ex.wt_build_run(b, frames >>> 0, cycle >>> 0, discrete ? 1 : 0);
+    new Float32Array(ex.memory.buffer, at, pcm.length).set(pcm);
+    const built = ex.wt_build_run(b, osc >>> 0, frames >>> 0, cycle >>> 0, discrete ? 1 : 0);
     if (!built) return { ok: false, reason: 'The table holds no whole cycle' };
-    const harm = ex.wt_build_harm(b);
-    const data = new Int16Array(ex.memory.buffer, ex.wt_build_data_ptr(b), ex.wt_build_data_len(b)).slice();
-    const scales = new Float32Array(ex.memory.buffer, ex.wt_build_scale_ptr(b), ex.wt_build_scale_len(b)).slice();
-    const q = { ask: true, quiet: true };
-    const begin = await this._call([_aeCall('engine_wt_sized_begin', [slot, built, harm, discrete ? 1 : 0])], q);
-    if (begin[0] === 0) {
-      return { ok: false, reason: "Not loaded: imported wavetables already fill the engine's 16 MB for them (a 256-frame table takes 5 MB); load a smaller table or replace one an oscillator holds" };
+    for (let len = ex.wt_build_next(b); len; len = ex.wt_build_next(b)) {
+      const bytes = new Uint8Array(ex.memory.buffer, ex.wt_build_msg_ptr(b), len).slice();
+      const r = await this._call([_aeCall('engine_wt_transfer_apply', [], { put: [{ to: 'wt', data: bytes }] })], { ask: true });
+      ex.wt_build_ack(b, r[0]);
     }
-    if (begin[0] !== 1) return { ok: false, reason: 'The engine refused the table' };
-    // Bounded slices, each its own message, so blocks keep running while the table arrives
-    const SLICE = 131072;
-    for (let i = 0; i < data.length; i += SLICE) {
-      const part = data.subarray(i, Math.min(data.length, i + SLICE));
-      const r = await this._call([_aeCall('engine_wt_sized_written', [i, part.length], { put: [{ to: 'wt', at: i, data: part }] })], q);
-      if (r[0] !== 1) return { ok: false, reason: 'The table was replaced while it loaded' };
-    }
-    const done = await this._call(
-      [_aeCall('engine_wt_sized_scales', [scales.length], { put: [{ to: 'ext', data: scales }] }), _aeCall('engine_wt_sized_commit', [])],
-      { ask: true }
-    );
-    return done[0] === 1 && done[1] === 1 ? { ok: true, frames: built } : { ok: false, reason: 'The table was replaced while it loaded' };
+    const code = ex.wt_build_result(b);
+    const reason = _aeText(new Uint8Array(ex.memory.buffer, ex.wt_build_reason_ptr(code), ex.wt_build_reason_len(code)).slice());
+    return reason ? { ok: false, reason } : { ok: true, frames: built };
   }
 
-  // Frames of wavetable bank `bank` as it plays now (16 for the built-in and older tables).
-  getWavetableFrames(bank) {
-    return this._num('engine_wt_frames', [bank >>> 0], 16) || 16;
+  // Wavetable view of bank `bank` at position `pos`: { frames, current, draw: frame indices, ascending }.
+  getWavetableView(bank, pos) {
+    const v = this._buf('engine_wt_view', [bank >>> 0, Number(pos) || 0], { out: 'ext', mul: 1 }, null);
+    return v && v.length >= 3 ? { frames: v[0], current: v[1], draw: Array.from(v.subarray(2)) } : { frames: 16, current: 0, draw: [] };
   }
 
   getUserSample(slot) {

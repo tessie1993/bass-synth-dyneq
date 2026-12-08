@@ -1311,8 +1311,9 @@ export function mountSynthUi(container, engine) {
       const bank = Math.round(engine.getParam(pBank));
       const wtPos = engine.getParam(pWtPos);
       const enabled = engine.getParam(pEn) >= 0.5;
-      const frameCount = mode === 0 ? engine.getWavetableFrames(bank) : 16;
-      const activeFrame = Math.min(frameCount - 1, Math.round(wtPos * (frameCount - 1)));
+      const view = engine.getWavetableView(bank, wtPos);
+      const frameCount = view.frames;
+      const activeFrame = view.current;
 
       wtBadge.textContent =
         mode === 0
@@ -1398,11 +1399,10 @@ export function mountSynthUi(container, engine) {
 
       if (is3D && mode === 0) {
         // 3D waterfall: every frame up to 32, else 32 frames spread evenly with the current one drawn
-        const slices = Math.min(32, frameCount);
-        const frameAt = (i) => (slices === frameCount ? i : Math.round((i * (frameCount - 1)) / (slices - 1)));
+        // 3D waterfall of the frames the engine picks (view.draw), back to front
+        const slices = view.draw.length;
         for (let i = slices - 1; i >= 0; i--) {
-          const nearest = Math.round((activeFrame * (slices - 1)) / Math.max(1, frameCount - 1));
-          const f = i === nearest ? activeFrame : frameAt(i);
+          const f = view.draw[i];
           const samples = engine.getWavetablePreview(bank, f);
           const depth = slices > 1 ? i / (slices - 1) : 0;
           const xOff = 12 + depth * 28;
