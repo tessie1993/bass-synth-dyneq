@@ -525,7 +525,7 @@ export function mountKeyboardBar(container, engine) {
   }
 
   const KB_PREFS_KEY = 'bass-synth-kb-prefs-v1';
-  const kbPrefs = { keys: 25, tall: false, vel: true, names: false };
+  const kbPrefs = { keys: window.innerWidth < 600 ? 13 : 25, tall: false, vel: true, names: false };
   try {
     Object.assign(kbPrefs, JSON.parse(localStorage.getItem(KB_PREFS_KEY) || '{}'));
   } catch (_) {}
