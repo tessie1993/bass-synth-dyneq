@@ -696,3 +696,112 @@ fn matrix_curves_survive_the_patch_round_trip() {
         &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0][..]
     );
 }
+
+fn near(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+#[test]
+fn legacy_host_parameters_land_on_their_controls() {
+    use bass_synth_dsp::modulation::lfo_param_id;
+    assert_eq!(fxp::DEFAULTS.len(), fxp::COUNT);
+    let id = |i: usize| fxp::dest(i).map(|d| d.id);
+    assert_eq!(id(4), Some(104));
+    assert_eq!(id(5), Some(105));
+    assert_eq!(id(10), Some(3700));
+    assert_eq!(id(13), Some(111));
+    assert_eq!(id(23), Some(3701));
+    assert_eq!(id(30), Some(177));
+    assert_eq!(id(45), Some(182));
+    assert_eq!(id(61), Some(lfo_param_id(0, 3)));
+    assert_eq!(id(218), Some(10));
+    assert_eq!(id(221), Some(13));
+    assert_eq!(id(147), Some(276));
+    assert_eq!(id(148), Some(2076));
+    assert_eq!(id(273), Some(lfo_param_id(0, 9)));
+    assert_eq!(id(281), Some(lfo_param_id(0, 8)));
+    assert_eq!(id(217), None);
+    assert!(near(fxp::dest(45).unwrap().scale, 1.1436, 1e-3));
+    assert_eq!(fxp::trusted_params(20_000), 228);
+    assert_eq!(fxp::trusted_params(28_232), 273);
+    assert_eq!(fxp::trusted_params(172_736), 299);
+}
+
+#[test]
+fn legacy_menus_follow_the_plugin_order() {
+    let ft = |i: f64, d: f64| fxp::filter_type(i / d);
+    assert_eq!(ft(0.0, 95.0).0, 20);
+    assert_eq!(ft(1.0, 95.0).0, 0);
+    assert_eq!(ft(11.0, 95.0).0, 12);
+    assert_eq!(ft(31.0, 95.0), (15, 31, None));
+    assert_eq!(ft(79.0, 95.0), (58, 79, None));
+    assert_eq!(ft(79.0, 89.0), (58, 79, None));
+    assert_eq!(ft(95.0, 95.0).0, 72);
+    assert!(ft(57.0, 95.0).2.is_some());
+    assert!(fxp::filter_type(0.2456).2.unwrap().contains("between menu entries"));
+    assert_eq!(fxp::WARP_MENU[1].0, 1);
+    assert_eq!(fxp::WARP_MENU[10].0, 16);
+    assert_eq!(fxp::WARP_MENU[11].0, 8);
+    assert_eq!(fxp::WARP_MENU[17].0, 10);
+    assert_eq!(fxp::WARP_MENU[18].0, 11);
+    assert_eq!(fxp::WARP_MENU[20].0, 14);
+    assert!(fxp::WARP_MENU[13].1.starts_with('-'));
+    assert_eq!(fxp::menu_index(3.0 / 8.0, &[8.0], 9), (3, true));
+    assert_eq!(fxp::menu_index(0.3, &[8.0], 9), (2, false));
+    assert_eq!(fxp::source(5).map(|s| s.1), Some("LFO 1"));
+    assert_eq!(fxp::source(13).map(|s| s.1), Some("velocity"));
+    assert_eq!(fxp::source(24).map(|s| s.1), Some("macro 1"));
+    assert_eq!(fxp::source(33).map(|s| s.1), Some("fixed"));
+    assert!(fxp::source(17).is_none());
+}
+
+#[test]
+fn legacy_knob_laws_match_the_plugin_read_outs() {
+    assert!(near(fxp::env_seconds(0.5), 1.0, 1e-12));
+    assert!(near(fxp::portamento_seconds(0.5), 0.25, 1e-12));
+    assert!(near(fxp::lfo_hz(0.5), 6.25, 1e-12));
+    assert!(near(fxp::fx_rate_hz(0.5), 1.25, 1e-12));
+    assert!(near(fxp::chorus_delay_ms(0.5), 5.0, 1e-12));
+    assert!(near(fxp::chorus_depth_ms(1.0), 26.0, 1e-12));
+    assert!(near(fxp::log_hz(0.5, 50.0, 20_000.0), 1000.0, 1e-9));
+    assert!(near(fxp::log_hz(0.5, 40.0, 18_000.0), 848.53, 0.01));
+    assert!(near(fxp::delay_ms(1.0), 501.0, 1e-12));
+    assert!(near(fxp::comp_threshold_db(0.5), -18.06, 0.01));
+    assert!(near(fxp::comp_threshold_db(0.25), -7.5, 0.05));
+    assert!(near(fxp::comp_ratio(0.25), 1.5, 1e-12));
+    assert!(near(fxp::comp_ratio(0.75), 4.0, 1e-12));
+    assert!(near(fxp::comp_attack_ms(0.5), 250.1, 1e-9));
+    assert!(near(fxp::comp_release_ms(1.0), 999.1, 1e-9));
+    assert!(near(fxp::comp_gain_db(0.5), 18.8, 0.05));
+    assert!(near(fxp::comp_gain_db(1.0), 30.1, 0.05));
+    assert!(near(fxp::fx_level_db(0.5), 0.0, 1e-12));
+    assert_eq!(fxp::lfo_division(0.0), (13, None));
+    assert_eq!(fxp::lfo_division(112.0 / 228.0), (4, None));
+    assert_eq!(fxp::lfo_division(144.0 / 228.0), (7, None));
+    assert!(fxp::lfo_division(1.0).1.unwrap().contains("fast"));
+    assert_eq!(fxp::delay_division(135.0 / 228.0), (3, true));
+    assert_eq!(fxp::delay_division(1.0), (5, false));
+    assert_eq!(fxp::fx_sync_division(156.0 / 228.0), (2, 1.0, true));
+    assert!(!fxp::fx_sync_division(164.0 / 228.0).2);
+}
+
+/// Notes that still name something unresolved; each needs a reason here.
+const LEGACY_OPEN_NOTES: [(&str, &str); 1] = [(
+    "remap curve is not decoded",
+    "the drawn warp remap curves sit in blocks whose layout no public source establishes",
+)];
+
+#[test]
+fn legacy_fixture_report_has_no_guesses() {
+    let Ok(Imported::Preset(m)) = import(&fixture("fixture.fxp"), Kind::Preset) else {
+        panic!()
+    };
+    for e in m.report.approximated.iter().chain(&m.report.unsupported) {
+        let open = LEGACY_OPEN_NOTES
+            .iter()
+            .any(|(n, why)| !why.is_empty() && e.note.contains(n));
+        for word in ["assumed", "inferred", "not decoded", "verified only"] {
+            assert!(open || !e.note.contains(word), "{}: {}", e.label, e.note);
+        }
+    }
+}
