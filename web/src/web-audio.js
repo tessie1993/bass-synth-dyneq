@@ -17,6 +17,7 @@ export const CURVE_FLAG = rustIds('CURVE_FLAG');
 export const CURVE_FIELD = rustIds('CURVE_FIELD');
 export const CURVE_TARGET = rustIds('CURVE_TARGET');
 const _AE_FX_RACK_OP = rustIds('FX_RACK_OP');
+const _AE_FX_SLOT_OP = rustIds('FX_SLOT_OP');
 const _AE_MIDI_EVENT = rustIds('MIDI_EVENT');
 const _AE_COUNT = rustIds('COUNT');
 const _AE_SIZE = rustIds('SIZE');
@@ -514,6 +515,27 @@ export class WebAudioHost {
       const end = r.findIndex((m) => m < 0);
       return end < 0 ? r : r.slice(0, end);
     }, []);
+  }
+
+  // FX slot edit on `bus` (engine_fx_slot_op): 'add' (module), 'remove', 'move' (slot, to), 'duplicate', 'toBus'
+  // (slot, bus), 'bypass', 'edit', 'step' (slot, 1 down).
+  fxSlotOp(name, bus, a = 0, b = 0) {
+    return this._edit('engine_fx_slot_op', [_AE_FX_SLOT_OP[name] ?? -1, bus >>> 0, a >>> 0, b >>> 0]);
+  }
+
+  // Slots of `bus` in processing order as Rust codes (FX_SLOT: module kind, COPY and BYPASSED bits).
+  fxSlots(bus) {
+    const calls = [];
+    for (let i = 0; i < _AE_COUNT.FX_SLOTS_MAX; i++) calls.push(_aeCall('engine_fx_slot_at', [bus >>> 0, i]));
+    return this._read(`slots:${bus}`, calls, (r) => {
+      const end = r.findIndex((c) => c < 0);
+      return end < 0 ? r : r.slice(0, end);
+    }, []);
+  }
+
+  // Whether the add menu offers module `m`.
+  fxSlotCanAdd(m) {
+    return this._num('engine_fx_slot_can_add', [m >>> 0], 0) !== 0;
   }
 
   // Preview curve of the FX rack (Rust FxCurve: 0 dist shape, 1 dist filter, 2 EQ, 3 delay filter, 4 filter,

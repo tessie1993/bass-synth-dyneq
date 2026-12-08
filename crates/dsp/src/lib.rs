@@ -1230,6 +1230,11 @@ impl BassSynthEngine {
         self.snap_controls();
     }
 
+    /// Smoothed knobs jump to their set values on the next block.
+    pub(crate) fn snap_knobs(&mut self) {
+        self.knob_snap = true;
+    }
+
     /// Controller sources jump to their set values (a preset load does not glide).
     fn snap_controls(&mut self) {
         self.ctl_macros = self.macros;
@@ -1456,6 +1461,7 @@ impl BassSynthEngine {
             self.mod_slots = [ModSlot::default(); NUM_MOD_SLOTS];
         }
         self.fx_params = FxParams::default();
+        self.fx.slots.clear();
         self.fx.sc.reset_params();
         for id in [270, 275, 280, 283, 1440, 1445, 1450, 1455, 1460, 1470, 1480] {
             self.set_param(id, 0.0);

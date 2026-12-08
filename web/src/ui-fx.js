@@ -1,7 +1,7 @@
 // reference-style FX page: MAIN / BUS 1 / BUS 2 racks, list view, add/remove/reorder/bypass,
 // per-module displays, mix and level, rack and module presets.
 
-import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, rustLabels, freqToNorm } from './params.js';
+import { FX_MODULE_NAMES, FX_SPLIT_NAMES, DIST_TYPE_NAMES, FILTER_TYPE_NAMES, TELE, FX_MODULE_PRESET_LIST, rustLabels, rustIds, freqToNorm } from './params.js';
 import { UI_THEME, uiTint, uiPaintWell, uiBloom, uiBloomOff, uiFade } from './ui-theme.js';
 import { mountPresetBar } from './ui-preset-sheet.js';
 import { SC_F, scParam, SC_MODE_NAMES, SC_SHAPE_NAMES, SC_DURATION_NAMES, SC_AUDIO_SOURCES, MOD_SOURCE_NAMES } from './params.js';
@@ -23,6 +23,8 @@ const FXUI_CONV_DIVS = rustLabels('FX_CONV_PRE_DELAY_DIV');
 // Readout of an FX knob, from the Rust engine (fx_readout)
 const fxuiFmt = (host, id) => (v) => host.ruleText('fx_readout', id, v);
 // fx_rack_param kinds
+// Slot codes from the Rust slot rack (engine_fx_slot_at): module kind plus COPY and BYPASSED bits
+const FXUI_SLOT = rustIds('FX_SLOT');
 const FXUI_P = { ON: 0, BYPASS: 1, LEVEL: 2, BUS: 3, SPLIT: 4, ORDER: 5 };
 
 // Control rows: ['k', id, label] knob · ['t', id, label] toggle · ['g', id, names, label] segmented ·
@@ -509,6 +511,12 @@ export function mountFxRack(parent, ctx) {
   const busOf = (m) => Math.max(0, Math.min(2, Math.round(get(busIds[m]))));
   // Modules of `bus` in processing order, from the Rust engine (engine_fx_rack_at)
   const visibleModules = () => host.fxRackModules(curBus);
+  // Slots of the shown bus (primaries and copies) as Rust codes, in processing order
+  const slotCodes = () => host.fxSlots(curBus);
+  const slotKind = (c) => c & FXUI_SLOT.KIND;
+  const slotIsCopy = (c) => (c & FXUI_SLOT.COPY) !== 0;
+  const slotOf = (m) => slotCodes().findIndex((c) => !slotIsCopy(c) && slotKind(c) === m);
+  const slotOp = (name, a, b) => host.fxSlotOp(name, curBus, a, b).then(() => syncRack(false));
 
   let applying = false;
   function markCustom() {
@@ -554,8 +562,7 @@ export function mountFxRack(parent, ctx) {
 
   // --- rack operations (engine_fx_rack_op on the Rust engine) ---
   function addModule(m) {
-    host.fxRackOp('add', m, curBus);
-    syncRack(false);
+    slotOp('add', m);
     const box = boxes[m];
     if (box && box.scrollIntoView) box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
@@ -566,14 +573,14 @@ export function mountFxRack(parent, ctx) {
     host.fxRackOp('initModule', m);
   }
   function moveModule(m, dir) {
-    host.fxBusOp(2, m, dir > 0 ? 1 : 0);
-    syncRack(false);
+    slotOp('step', slotOf(m), dir > 0 ? 1 : 0);
   }
   function openAddMenu(anchor) {
     openMenu(anchor, `Add to ${FXUI_BUS_NAMES[curBus]}`, (item) => {
       for (let m = 0; m < FXUI_COUNT; m++) {
         const here = inRack(m);
-        item(FXUI_MODULES[m].name + (here ? `  (${FXUI_BUS_NAMES[busOf(m)]})` : ''), () => addModule(m), { color: FXUI_MODULES[m].color, disabled: here });
+        const label = FXUI_MODULES[m].name + (here ? `  (${FXUI_BUS_NAMES[busOf(m)]})` : '');
+        item(label, () => addModule(m), { color: FXUI_MODULES[m].color, disabled: !host.fxSlotCanAdd(m) });
       }
     });
   }
@@ -699,6 +706,7 @@ export function mountFxRack(parent, ctx) {
         fxuiSaveStore(FXUI_USER_MOD_KEY, all);
       });
       item('Init Module', () => initModule(m));
+      item('Duplicate FX Module', () => slotOp('duplicate', slotOf(m)), { disabled: !host.fxSlotCanAdd(m) });
       head('Move to rack');
       const row = el('div', 's2-fxr-seg');
       for (let b = 0; b < 3; b++) {
@@ -913,7 +921,7 @@ export function mountFxRack(parent, ctx) {
     const rm = btn('s2-fxr-rm', '×', `Remove ${FX_MODULE_NAMES[m]}`);
     rm.addEventListener('click', () => removeModule(m));
     row.appendChild(rm);
-    bindListDrag(grip, row, m);
+    bindListDrag(grip, row);
     list.appendChild(row);
     rows.push(row);
 
@@ -964,16 +972,16 @@ export function mountFxRack(parent, ctx) {
   });
   for (let b = 0; b < 3; b++) registerSync(2164 + b, () => syncRackNow());
 
-  function bindListDrag(grip, row, m) {
+  function bindListDrag(grip, row) {
     let drag = null;
     const slotAt = (e) => {
-      const vis = visibleModules();
+      const vis = slotRows;
       const horiz = getComputedStyle(list).flexDirection === 'row';
       const p = horiz ? e.clientX : e.clientY;
       let idx = 0;
       let edge = 0;
       for (let i = 0; i < vis.length; i++) {
-        const r = rows[vis[i]];
+        const r = vis[i];
         const b = r.getBoundingClientRect();
         const mid = horiz ? (b.left + b.right) / 2 : (b.top + b.bottom) / 2;
         const sameLine = horiz ? e.clientY >= b.top - 4 && e.clientY <= b.bottom + 4 : true;
@@ -984,7 +992,7 @@ export function mountFxRack(parent, ctx) {
           edge = horiz ? r.offsetLeft : r.offsetTop;
         }
       }
-      const ref = rows[vis[Math.min(idx, vis.length - 1)]];
+      const ref = vis[Math.min(idx, vis.length - 1)];
       return { idx, edge, horiz, top: ref ? ref.offsetTop : 0, height: ref ? ref.offsetHeight : 0 };
     };
     grip.addEventListener('pointerdown', (e) => {
@@ -1018,14 +1026,88 @@ export function mountFxRack(parent, ctx) {
       row.classList.remove('is-dragging');
       dropLine.hidden = true;
       if (!commit || idx < 0) return;
-      const from = visibleModules().indexOf(m);
+      const from = slotRows.indexOf(row);
       const to = idx > from ? idx - 1 : idx;
       if (from < 0 || to === from) return;
-      host.fxRackOp('move', m, to);
-      syncRack(false);
+      slotOp('move', from, to);
     };
     grip.addEventListener('pointerup', () => end(true));
     grip.addEventListener('pointercancel', () => end(false));
+  }
+
+  // --- copies: a list row and a rack strip per copy slot, rebuilt from the Rust slot list ---
+  let slotRows = [];
+  let copyEls = [];
+  function copyName(c) {
+    return `${FXUI_MODULES[slotKind(c)].name} COPY`;
+  }
+  function copyBypass(i, c, cls) {
+    const b = btn('s2-fxr-byp ' + cls, '', `Bypass ${copyName(c)}`);
+    b.setAttribute('aria-pressed', c & FXUI_SLOT.BYPASSED ? 'true' : 'false');
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      slotOp('bypass', i);
+    });
+    return b;
+  }
+  function openCopyMenu(i, c, anchor) {
+    openMenu(anchor, copyName(c), (item, head, root) => {
+      item('Edit FX Module', () => slotOp('edit', i));
+      item('Duplicate FX Module', () => slotOp('duplicate', i), { disabled: !host.fxSlotCanAdd(slotKind(c)) });
+      head('Move to rack');
+      const row = el('div', 's2-fxr-seg');
+      for (let b = 0; b < 3; b++) {
+        const t = btn('s2-toggle' + (curBus === b ? ' is-active' : ''), FXUI_BUS_NAMES[b]);
+        t.addEventListener('click', () => {
+          closeMenu();
+          slotOp('toBus', i, b);
+        });
+        row.appendChild(t);
+      }
+      root.appendChild(row);
+      item('Remove FX Module', () => slotOp('remove', i));
+    });
+  }
+  function copyRow(i, c) {
+    const d = FXUI_MODULES[slotKind(c)];
+    const row = el('div', 's2-fxr-li is-copy');
+    row.setAttribute('role', 'listitem');
+    row.style.setProperty('--fx-color', d.color);
+    row.classList.toggle('is-bypassed', (c & FXUI_SLOT.BYPASSED) !== 0);
+    const grip = el('span', 's2-fxr-grip', '≡');
+    grip.title = 'Drag to reorder';
+    row.appendChild(grip);
+    const nameBtn = btn('s2-fxr-li-name', copyName(c), `Edit ${copyName(c)}`);
+    nameBtn.addEventListener('click', () => slotOp('edit', i));
+    row.appendChild(nameBtn);
+    row.appendChild(copyBypass(i, c, 'is-list'));
+    const rm = btn('s2-fxr-rm', '×', `Remove ${copyName(c)}`);
+    rm.addEventListener('click', () => slotOp('remove', i));
+    row.appendChild(rm);
+    bindListDrag(grip, row);
+    return row;
+  }
+  function copyBox(i, c) {
+    const d = FXUI_MODULES[slotKind(c)];
+    const box = el('div', 's2-fx-mod is-copy');
+    box.style.setProperty('--fx-color', d.color);
+    box.classList.toggle('is-bypassed', (c & FXUI_SLOT.BYPASSED) !== 0);
+    const head = el('div', 's2-fx-mod-head');
+    head.appendChild(copyBypass(i, c, 'is-head'));
+    head.appendChild(el('span', 's2-fxr-name', copyName(c)));
+    const tools = el('div', 's2-fx-tools');
+    const edit = btn('s2-toggle', 'EDIT', `Edit ${copyName(c)}`);
+    edit.addEventListener('click', () => slotOp('edit', i));
+    const up = btn('s2-step-btn', '▲', `Move ${copyName(c)} earlier`);
+    up.addEventListener('click', () => slotOp('step', i, 0));
+    const down = btn('s2-step-btn', '▼', `Move ${copyName(c)} later`);
+    down.addEventListener('click', () => slotOp('step', i, 1));
+    const more = btn('s2-step-btn s2-fxr-modmenu', '⋯', `${copyName(c)} menu`);
+    more.addEventListener('click', () => openCopyMenu(i, c, more));
+    [edit, up, down, more].forEach((b) => tools.appendChild(b));
+    head.appendChild(tools);
+    box.appendChild(head);
+    return box;
   }
 
   // --- structure sync: only touches the DOM when the visible set or its order really changed ---
@@ -1033,13 +1115,12 @@ export function mountFxRack(parent, ctx) {
   let syncQueued = false;
   function syncRackNow() {
     syncQueued = false;
-    const vis = visibleModules();
-    const counts = [0, 0, 0];
-    for (let m = 0; m < FXUI_COUNT; m++) if (inRack(m)) counts[busOf(m)]++;
+    const slots = slotCodes();
     for (let b = 0; b < 3; b++) {
+      const n = host.fxSlots(b).length;
       tabBtns[b].classList.toggle('is-active', b === curBus);
       tabBtns[b].setAttribute('aria-selected', b === curBus ? 'true' : 'false');
-      tabBtns[b].lastChild.textContent = counts[b] ? String(counts[b]) : '';
+      tabBtns[b].lastChild.textContent = n ? String(n) : '';
     }
     busCtl.hidden = curBus === 0;
     const bypOn = get(2164 + curBus) >= 0.5;
@@ -1048,22 +1129,31 @@ export function mountFxRack(parent, ctx) {
     rack.classList.toggle('is-bus-bypassed', bypOn);
     busCtlKnobs[0].hidden = curBus !== 1;
     busCtlKnobs[1].hidden = curBus !== 2;
-    const sig = curBus + '|' + vis.join(',');
+    const sig = curBus + '|' + slots.join(',');
     if (sig === lastSig) return;
     lastSig = sig;
+    copyEls.forEach((n) => n.remove());
+    copyEls = [];
+    slotRows = [];
+    const prim = slots.filter((c) => !slotIsCopy(c)).map(slotKind);
     for (let m = 0; m < FXUI_COUNT; m++) {
-      const show = vis.includes(m);
+      const show = prim.includes(m);
       boxes[m].hidden = !show;
       rows[m].hidden = !show;
     }
-    for (let i = 0; i < vis.length; i++) {
-      rack.appendChild(boxes[vis[i]]);
-      list.appendChild(rows[vis[i]]);
-    }
-    rackEmpty.hidden = vis.length > 0;
-    listEmpty.hidden = vis.length > 0;
-    vis.forEach((m) => scheduleDraw(m));
+    slots.forEach((c, i) => {
+      const box = slotIsCopy(c) ? copyBox(i, c) : boxes[slotKind(c)];
+      const row = slotIsCopy(c) ? copyRow(i, c) : rows[slotKind(c)];
+      if (slotIsCopy(c)) copyEls.push(box, row);
+      rack.appendChild(box);
+      list.appendChild(row);
+      slotRows.push(row);
+    });
+    rackEmpty.hidden = slots.length > 0;
+    listEmpty.hidden = slots.length > 0;
+    prim.forEach((m) => scheduleDraw(m));
   }
+  host.on('view', () => syncRack(false));
   function syncRack(now) {
     if (now) {
       syncRackNow();
