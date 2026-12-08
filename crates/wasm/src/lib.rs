@@ -9,7 +9,9 @@
 mod clips;
 mod env;
 mod formats;
+mod keys;
 mod lfo;
+mod library;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
 use bass_synth_dsp::wavetable;
@@ -24,6 +26,8 @@ mod ui_tables;
 
 mod midi;
 mod patch_file;
+mod roll;
+mod seq_text;
 
 mod history;
 mod snapshot;

@@ -282,6 +282,14 @@ pub mod seq {
         ARP_GATE = 1504 => "Arp Gate",
         SWING = 1505 => "Arp Swing",
         ARP_LATCH = 1506 => "Arp Latch",
+        KB_TRANSPOSE = 1507 => "Keyboard Transpose",
+        KB_KEY = 1508 => "Keyboard Key",
+        KB_SCALE = 1509 => "Keyboard Scale",
+        BEND_UP = 1510 => "Pitch Bend Up Range",
+        BEND_DOWN = 1511 => "Pitch Bend Down Range",
+        PITCH_WHEEL = 1512 => "Pitch Wheel",
+        KB_HOLD = 1513 => "Keyboard Hold",
+        SWING_DIV = 3711 => "Swing Division",
         ARP_SHAPE = 1900 => "Arp Shape",
         ARP_RATE_HZ_MODE = 1901 => "Arp Rate Hz Mode",
         ARP_RATE = 1902 => "Arp Rate",
@@ -325,6 +333,12 @@ pub mod seq {
         CLIP_NOTE_BASE = 1940 => "Clip Note 1",
         CLIP_PLAY = 8 => "Pattern Play",
     }
+
+    // Sizes the pages lay out by.
+    offsets! { LIMITS:
+        CLIP_NOTES = 60,
+        SLOTS = 12,
+    }
 }
 
 /// (group, name, id) of every exported id, in declaration order.
@@ -332,7 +346,8 @@ pub fn exported() -> Vec<(&'static str, &'static str, u32)> {
     let p = param::IDS.iter().map(|&(n, id, _)| ("PARAM_ID", n, id));
     let o = param::OFFSETS.iter().map(|&(n, v)| ("PARAM_ID", n, v));
     let s = seq::IDS.iter().map(|&(n, id, _)| ("SEQ_ID", n, id));
-    p.chain(o).chain(s).collect()
+    let l = seq::LIMITS.iter().map(|&(n, v)| ("SEQ_ID", n, v));
+    p.chain(o).chain(s).chain(l).collect()
 }
 
 #[cfg(test)]
@@ -379,6 +394,8 @@ mod tests {
         assert_eq!(seq::ARP_SLOT, crate::seqbank::ARP_SLOT_PARAM);
         assert_eq!(seq::CLIP_NOTE_BASE, crate::seqbank::CLIP_NOTE_BASE);
         assert_eq!(seq::CLIP_PLAY, param::PATTERN_PLAY);
+        assert_eq!(seq::CLIP_NOTES as usize, crate::clip::CLIP_NOTES);
+        assert_eq!(seq::SLOTS as usize, crate::seqbank::SLOTS);
         assert_eq!(param::MOD_SLOT_OUTPUT_BASE, crate::modulation::MOD_SLOT_OUTPUT_BASE);
     }
 

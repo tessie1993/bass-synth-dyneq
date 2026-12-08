@@ -1,11 +1,11 @@
 // ARP module of the ARP / CLIP page: arp panes, 12 arp slots and pattern controls.
 
-import { SEQ_ID, SEQ_SLOTS, SEQ_SHAPE_NAMES, SEQ_RANGE_SHAPE_NAMES, SEQ_RATE_NAMES, SEQ_QUANT_NAMES } from './seq-data.js';
+import { SEQ_ID, SEQ_SHAPE_NAMES, SEQ_RANGE_SHAPE_NAMES, SEQ_RATE_NAMES, SEQ_QUANT_NAMES } from './seq-data.js';
 import { SEQ_ARP, seqEl, seqBtn } from './ui-seq.js';
 
 export function mountArpUi(ctx) {
   const {
-    engine, kit, root, reg, gp, sq, sqText, sqState, sqSet, active, slotName, slotVal, slotOp,
+    engine, kit, root, reg, gp, sq, sqText, ptext, sqState, sqSet, active, slotOp,
     save, say, pSel, withArrows, pCheck, pStep, field, pane, op, applySlot, bankAction, fillBankSel,
   } = ctx;
 
@@ -15,16 +15,9 @@ export function mountArpUi(ctx) {
   arpEl.appendChild(arpPanes);
 
   const ARP_RATE_IDS = [SEQ_ID.ARP_RATE_HZ_MODE, SEQ_ID.ARP_RATE, SEQ_ID.ARP_RATE_HZ, SEQ_ID.ARP_TRIP, SEQ_ID.ARP_DOT];
-  const rateText = (ids) => {
-    const [mode, idx, hz, trip, dot] = ids;
-    if (gp(mode) >= 0.5) return gp(hz).toFixed(gp(hz) < 10 ? 2 : 1) + ' Hz';
-    return SEQ_RATE_NAMES[Math.round(gp(idx))] + (gp(trip) >= 0.5 ? 'T' : '') + (gp(dot) >= 0.5 ? '.' : '');
-  };
-  const arpSlotLabel = (i) => {
-    const p = (id) => slotVal(SEQ_ARP, i, id);
-    const rate = p(SEQ_ID.ARP_RATE_HZ_MODE) >= 0.5 ? p(SEQ_ID.ARP_RATE_HZ).toFixed(1) + ' Hz' : SEQ_RATE_NAMES[p(SEQ_ID.ARP_RATE) | 0] + (p(SEQ_ID.ARP_TRIP) >= 0.5 ? 'T' : '') + (p(SEQ_ID.ARP_DOT) >= 0.5 ? '.' : '');
-    return { name: slotName(SEQ_ARP, i) || SEQ_SHAPE_NAMES[p(SEQ_ID.ARP_SHAPE) | 0] || 'Up', rate };
-  };
+  const rateText = () => sqText('seq_rate_text', ...ARP_RATE_IDS.map(gp));
+  const arpSlotLabel = (i) => ({ name: sqText('seq_arp_slot_label', i, 0), rate: sqText('seq_arp_slot_label', i, 1) });
+  const knob = (el, id, label, size) => kit.mountParamKnob(el, id, { label, size, color: '#b25efc', format: (v) => ptext(id, v) });
 
   // GLOBAL
   const aGlobal = pane('GLOBAL', 'sq-pane-global');
@@ -54,26 +47,21 @@ export function mountArpUi(ctx) {
   rateMode.appendChild(hzBtn);
   rateRow.appendChild(rateMode);
   const rateKnobs = seqEl('div', 'sq-rate-knobs');
-  const syncKnob = kit.mountParamKnob(rateKnobs, SEQ_ID.ARP_RATE, { label: 'RATE', size: 40, color: '#b25efc', format: (v) => SEQ_RATE_NAMES[Math.round(v)] });
-  const hzKnob = kit.mountParamKnob(rateKnobs, SEQ_ID.ARP_RATE_HZ, { label: 'RATE', size: 40, color: '#b25efc', format: (v) => v.toFixed(v < 10 ? 2 : 1) + ' Hz' });
+  const syncKnob = knob(rateKnobs, SEQ_ID.ARP_RATE, 'RATE', 40);
+  const hzKnob = knob(rateKnobs, SEQ_ID.ARP_RATE_HZ, 'RATE', 40);
   rateRow.appendChild(rateKnobs);
   const rateVal = seqEl('span', 'sq-value sq-rate-val');
   rateRow.appendChild(rateVal);
   const tripBtn = seqBtn('s2-toggle is-purple sq-trip', 'TRIP', 'Triplet rate');
   const dotBtn = seqBtn('s2-toggle is-purple sq-dot', 'DOT', 'Dotted rate');
-  // TRIP and DOT exclude each other, as on a note-value selector
-  tripBtn.addEventListener('click', () => {
-    const on = gp(SEQ_ID.ARP_TRIP) >= 0.5;
+  const feel = (which) => {
+    const next = sq('seq_feel_toggle', gp(SEQ_ID.ARP_TRIP), gp(SEQ_ID.ARP_DOT), which);
     engine.pushUndo();
-    if (!on) engine.setParam(SEQ_ID.ARP_DOT, 0, false);
-    engine.setParam(SEQ_ID.ARP_TRIP, on ? 0 : 1, false);
-  });
-  dotBtn.addEventListener('click', () => {
-    const on = gp(SEQ_ID.ARP_DOT) >= 0.5;
-    engine.pushUndo();
-    if (!on) engine.setParam(SEQ_ID.ARP_TRIP, 0, false);
-    engine.setParam(SEQ_ID.ARP_DOT, on ? 0 : 1, false);
-  });
+    engine.setParam(SEQ_ID.ARP_TRIP, next & 1, false);
+    engine.setParam(SEQ_ID.ARP_DOT, next >> 1, false);
+  };
+  tripBtn.addEventListener('click', () => feel(0));
+  dotBtn.addEventListener('click', () => feel(1));
   rateRow.appendChild(tripBtn);
   rateRow.appendChild(dotBtn);
   aPattern.body.appendChild(rateRow);
@@ -87,7 +75,7 @@ export function mountArpUi(ctx) {
     dotBtn.classList.toggle('is-active', gp(SEQ_ID.ARP_DOT) >= 0.5);
     tripBtn.disabled = hz;
     dotBtn.disabled = hz;
-    rateVal.textContent = rateText(ARP_RATE_IDS);
+    rateVal.textContent = rateText();
   };
   ARP_RATE_IDS.forEach((id) => reg(id, syncRate));
   arpPanes.appendChild(aPattern.el);
@@ -95,8 +83,8 @@ export function mountArpUi(ctx) {
   // TRANSPOSE
   const aTrans = pane('TRANSPOSE', 'sq-pane-trans');
   aTrans.body.appendChild(field('RANGE SHAPE', withArrows(pSel(SEQ_ID.ARP_RANGE_SHAPE, SEQ_RANGE_SHAPE_NAMES, 'Transpose range shape')), 'sq-wide'));
-  aTrans.body.appendChild(field('SHIFT', pStep(SEQ_ID.ARP_SHIFT, (v) => (v > 0 ? '+' : '') + v, 'Transpose shift')));
-  aTrans.body.appendChild(field('RANGE', pStep(SEQ_ID.ARP_RANGE, null, 'Transpose range')));
+  aTrans.body.appendChild(field('SHIFT', pStep(SEQ_ID.ARP_SHIFT, 'Transpose shift')));
+  aTrans.body.appendChild(field('RANGE', pStep(SEQ_ID.ARP_RANGE, 'Transpose range')));
   arpPanes.appendChild(aTrans.el);
 
   // PLAYBACK
@@ -116,10 +104,10 @@ export function mountArpUi(ctx) {
   playBtns.appendChild(mkParamToggle(SEQ_ID.ARP_CHANCE_PRE, 'PRE', 'Apply CHANCE before the shape advances'));
   aPlay.body.appendChild(playBtns);
   const playKnobs = seqEl('div', 'sq-knobs');
-  kit.mountParamKnob(playKnobs, SEQ_ID.ARP_OFFSET, { label: 'OFFSET', size: 38, color: '#b25efc', format: (v) => String(Math.round(v)) });
-  kit.mountParamKnob(playKnobs, SEQ_ID.ARP_REPEATS, { label: 'REPEATS', size: 38, color: '#b25efc', format: (v) => (Math.round(v) === 0 ? 'inf' : String(Math.round(v))) });
-  kit.mountParamKnob(playKnobs, SEQ_ID.ARP_GATE, { label: 'GATE', size: 38, color: '#b25efc', format: (v) => String(Math.round(v * 100)) });
-  kit.mountParamKnob(playKnobs, SEQ_ID.ARP_CHANCE, { label: 'CHANCE', size: 38, color: '#b25efc', format: (v) => String(Math.round(v * 100)) });
+  knob(playKnobs, SEQ_ID.ARP_OFFSET, 'OFFSET', 38);
+  knob(playKnobs, SEQ_ID.ARP_REPEATS, 'REPEATS', 38);
+  knob(playKnobs, SEQ_ID.ARP_GATE, 'GATE', 38);
+  knob(playKnobs, SEQ_ID.ARP_CHANCE, 'CHANCE', 38);
   aPlay.body.appendChild(playKnobs);
   arpPanes.appendChild(aPlay.el);
 
@@ -143,8 +131,8 @@ export function mountArpUi(ctx) {
   velChecks.appendChild(pCheck(SEQ_ID.ARP_VEL_RETRIG, 'RETRIG'));
   aVel.body.appendChild(velChecks);
   const velKnobs = seqEl('div', 'sq-knobs');
-  kit.mountParamKnob(velKnobs, SEQ_ID.ARP_VEL_DECAY, { label: 'DECAY', size: 38, color: '#b25efc', format: (v) => String(Math.round(v * 100)) });
-  kit.mountParamKnob(velKnobs, SEQ_ID.ARP_VEL_TARGET, { label: 'TARGET', size: 38, color: '#b25efc', format: (v) => String(Math.round(v * 127)) });
+  knob(velKnobs, SEQ_ID.ARP_VEL_DECAY, 'DECAY', 38);
+  knob(velKnobs, SEQ_ID.ARP_VEL_TARGET, 'TARGET', 38);
   aVel.body.appendChild(velKnobs);
   reg(SEQ_ID.ARP_VEL_ON, () => aVel.el.classList.toggle('is-off', gp(SEQ_ID.ARP_VEL_ON) < 0.5));
   arpPanes.appendChild(aVel.el);
@@ -153,7 +141,7 @@ export function mountArpUi(ctx) {
   const arpSlotsEl = seqEl('div', 'sq-slots sq-arp-slots');
   arpEl.appendChild(arpSlotsEl);
   const arpSlotEls = [];
-  for (let i = 0; i < SEQ_SLOTS; i++) {
+  for (let i = 0; i < SEQ_ID.SLOTS; i++) {
     const s = seqEl('div', 'sq-slot');
     const pick = seqBtn('sq-slot-main', '', `Arp slot ${i + 1}`);
     const num = seqEl('span', 'sq-slot-num', String(i + 1));
@@ -239,5 +227,4 @@ export function mountArpUi(ctx) {
   ctx.pushArp = pushArp;
   ctx.syncArpBank = syncArpBank;
   ctx.selectArp = (i) => selectArp(i, true);
-  return { el: arpEl, syncArpBank, selectArp, pushArp };
 }
