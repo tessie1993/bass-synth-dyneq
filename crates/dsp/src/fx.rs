@@ -11,6 +11,9 @@ use crate::math::{flush_denormal, ms_to_coeff};
 use std::f32::consts::{PI, TAU};
 
 pub mod curve;
+pub mod delay_line;
+
+use delay_line::DelayLine;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -697,9 +700,10 @@ impl FxParams {
     }
 }
 
-const CHORUS_LEN: usize = 4096;
-const DELAY_LEN: usize = 1 << 18;
-const MOD_DELAY_LEN: usize = 4096;
+const HYPER_MAX_S: f32 = 0.04;
+const DELAY_MAX_S: f32 = 5.9444;
+const CHORUS_MAX_S: f32 = 0.04;
+const FLANGER_MAX_S: f32 = 0.01;
 const COMB_TUNING: [usize; 6] = [1116, 1188, 1277, 1356, 1422, 1491];
 const AP_TUNING: [usize; 3] = [556, 441, 341];
 const REV_STEREO_SPREAD: usize = 23;
@@ -935,9 +939,7 @@ pub struct FxRack {
     sample_rate: f32,
     split_lp_l: f32,
     split_lp_r: f32,
-    chorus_l: Vec<f32>,
-    chorus_r: Vec<f32>,
-    chorus_idx: usize,
+    hyp_dl: [DelayLine; 2],
     chorus_phase: f32,
     hyp_rate: Cached,
     ott_lo_l: f32,
@@ -947,10 +949,8 @@ pub struct FxRack {
     ott_env: [f32; 3],
     ott_co: [Cached; 2],
     ott_gain: [f32; 3],
-    del_l: Vec<f32>,
-    del_r: Vec<f32>,
-    del_idx: usize,
-    del_cur: [f32; 2],
+    del_dl: [DelayLine; 2],
+    del_cur: [f64; 2],
     del_hp: [f32; 2],
     del_lp: [f32; 2],
     del_co: [Cached; 2],
@@ -962,13 +962,11 @@ pub struct FxRack {
     ds_hold: [f32; 2],
     ds_count: f32,
     band_lp: [[f32; 2]; FX_MODULES],
-    cho_buf: [Vec<f32>; 2],
-    cho_idx: usize,
+    cho_dl: [DelayLine; 2],
     cho_phase: f32,
     cho_lp: [f32; 2],
     cho_co: Cached,
-    fla_buf: [Vec<f32>; 2],
-    fla_idx: usize,
+    fla_dl: [DelayLine; 2],
     fla_phase: f32,
     pha_z: [[f32; PHASER_MAX_POLES]; 2],
     pha_fb: [f32; 2],
@@ -1017,9 +1015,10 @@ impl FxRack {
             sample_rate: sr,
             split_lp_l: 0.0,
             split_lp_r: 0.0,
-            chorus_l: vec![0.0; CHORUS_LEN],
-            chorus_r: vec![0.0; CHORUS_LEN],
-            chorus_idx: 0,
+            hyp_dl: [
+                DelayLine::for_seconds(HYPER_MAX_S, sr),
+                DelayLine::for_seconds(HYPER_MAX_S, sr),
+            ],
             chorus_phase: 0.0,
             hyp_rate: Cached::NEW,
             ott_lo_l: 0.0,
@@ -1029,9 +1028,10 @@ impl FxRack {
             ott_env: [0.05; 3],
             ott_co: [Cached::NEW; 2],
             ott_gain: [1.0; 3],
-            del_l: vec![0.0; DELAY_LEN],
-            del_r: vec![0.0; DELAY_LEN],
-            del_idx: 0,
+            del_dl: [
+                DelayLine::for_seconds(DELAY_MAX_S, sr),
+                DelayLine::for_seconds(DELAY_MAX_S, sr),
+            ],
             del_cur: [0.0; 2],
             del_hp: [0.0; 2],
             del_lp: [0.0; 2],
@@ -1043,13 +1043,17 @@ impl FxRack {
             ds_hold: [0.0; 2],
             ds_count: 0.0,
             band_lp: [[0.0; 2]; FX_MODULES],
-            cho_buf: [vec![0.0; MOD_DELAY_LEN], vec![0.0; MOD_DELAY_LEN]],
-            cho_idx: 0,
+            cho_dl: [
+                DelayLine::for_seconds(CHORUS_MAX_S, sr),
+                DelayLine::for_seconds(CHORUS_MAX_S, sr),
+            ],
             cho_phase: 0.0,
             cho_lp: [0.0; 2],
             cho_co: Cached::NEW,
-            fla_buf: [vec![0.0; MOD_DELAY_LEN], vec![0.0; MOD_DELAY_LEN]],
-            fla_idx: 0,
+            fla_dl: [
+                DelayLine::for_seconds(FLANGER_MAX_S, sr),
+                DelayLine::for_seconds(FLANGER_MAX_S, sr),
+            ],
             fla_phase: 0.0,
             pha_z: [[0.0; PHASER_MAX_POLES]; 2],
             pha_fb: [0.0; 2],
@@ -1078,17 +1082,18 @@ impl FxRack {
         }
     }
 
+    /// Rebuilds every rate-dependent buffer for `sr`. Allocates: call it off the audio thread.
     pub fn set_sample_rate(&mut self, sr: f32) {
-        self.sample_rate = sr.max(8000.0);
+        if sr.max(8000.0) != self.sample_rate {
+            let sc = core::mem::replace(&mut self.sc, crate::sidechain::RackSc::new());
+            *self = Self::new(sr);
+            self.sc = sc;
+        }
     }
 
     pub fn reset(&mut self) {
         self.split_lp_l = 0.0;
         self.split_lp_r = 0.0;
-        self.chorus_l.fill(0.0);
-        self.chorus_r.fill(0.0);
-        self.del_l.fill(0.0);
-        self.del_r.fill(0.0);
         self.del_cur = [0.0; 2];
         self.del_hp = [0.0; 2];
         self.del_lp = [0.0; 2];
@@ -1103,8 +1108,10 @@ impl FxRack {
         self.dist_svf = [Svf::default(); 2];
         self.ds_hold = [0.0; 2];
         for ch in 0..2 {
-            self.cho_buf[ch].fill(0.0);
-            self.fla_buf[ch].fill(0.0);
+            self.hyp_dl[ch].clear();
+            self.del_dl[ch].clear();
+            self.cho_dl[ch].clear();
+            self.fla_dl[ch].clear();
             for c in &mut self.combs[ch] {
                 c.buf.fill(0.0);
                 c.store = 0.0;
@@ -1370,8 +1377,8 @@ impl FxRack {
 
     fn fx_hyper(&mut self, mut l: f32, mut r: f32, p: &FxParams) -> (f32, f32) {
         let sr = self.sample_rate;
-        self.chorus_l[self.chorus_idx] = l;
-        self.chorus_r[self.chorus_idx] = r;
+        self.hyp_dl[0].set(l);
+        self.hyp_dl[1].set(r);
         let voices = p.x2[X2_HYP + 1].round() as usize;
         if voices > 0 && p.hyper_mix > 1e-4 {
             let rate =
@@ -1384,14 +1391,14 @@ impl FxRack {
                 let ph = self.chorus_phase + k as f32 / voices as f32;
                 let d = base + depth * (0.5 + 0.5 * (TAU * ph).sin());
                 if voices == 1 {
-                    h_l = read_delay(&self.chorus_l, self.chorus_idx, d);
-                    h_r = read_delay(&self.chorus_r, self.chorus_idx, d);
+                    h_l = self.hyp_dl[0].read(d as f64);
+                    h_r = self.hyp_dl[1].read(d as f64);
                 } else if k % 2 == 0 {
-                    let s = read_delay(&self.chorus_l, self.chorus_idx, d);
+                    let s = self.hyp_dl[0].read(d as f64);
                     h_l += s;
                     h_r += s * 0.35;
                 } else {
-                    let s = read_delay(&self.chorus_r, self.chorus_idx, d);
+                    let s = self.hyp_dl[1].read(d as f64);
                     h_r += s;
                     h_l += s * 0.35;
                 }
@@ -1407,13 +1414,14 @@ impl FxRack {
 
         if p.dim_mix > 1e-4 {
             let dm = (4.0 + p.dim_size * 22.0) * (sr * 0.001);
-            let t1 = read_delay(&self.chorus_l, self.chorus_idx, dm);
-            let t2 = read_delay(&self.chorus_r, self.chorus_idx, dm * 1.37);
+            let t1 = self.hyp_dl[0].read(dm as f64);
+            let t2 = self.hyp_dl[1].read((dm * 1.37) as f64);
             let side = (t1 - t2) * 0.5 * p.dim_mix;
             l += side;
             r -= side;
         }
-        self.chorus_idx = (self.chorus_idx + 1) % CHORUS_LEN;
+        self.hyp_dl[0].advance();
+        self.hyp_dl[1].advance();
         (l, r)
     }
 
@@ -1522,10 +1530,10 @@ impl FxRack {
         } else {
             x[4]
         };
-        let max = (DELAY_LEN - 4) as f32;
+        let max = self.del_dl[0].max_delay();
         let target = [
-            (base_l * x[2] * 0.001 * sr).clamp(64.0, max),
-            (base_r * x[3] * 0.001 * sr).clamp(64.0, max),
+            ((base_l * x[2]) as f64 * 0.001 * sr as f64).clamp(64.0, max),
+            ((base_r * x[3]) as f64 * 0.001 * sr as f64).clamp(64.0, max),
         ];
         for ch in 0..2 {
             // Glide to a new time like tape instead of jumping (no clicks while turning the knob)
@@ -1543,8 +1551,8 @@ impl FxRack {
             lp_coeff((x[8] * 2.0_f32.powf(width)).min(sr * 0.45), sr)
         });
         let mut tap = [
-            read_delay(&self.del_l, self.del_idx, self.del_cur[0]),
-            read_delay(&self.del_r, self.del_idx, self.del_cur[1]),
+            self.del_dl[0].read(self.del_cur[0]),
+            self.del_dl[1].read(self.del_cur[1]),
         ];
         for ch in 0..2 {
             self.del_hp[ch] = flush_denormal(self.del_hp[ch] + c_hp * (tap[ch] - self.del_hp[ch]));
@@ -1560,9 +1568,10 @@ impl FxRack {
                 (0.5 * (l + r), tap[0] + tap[1] * fb, w, w)
             }
         };
-        self.del_l[self.del_idx] = in_l.clamp(-4.0, 4.0);
-        self.del_r[self.del_idx] = in_r.clamp(-4.0, 4.0);
-        self.del_idx = (self.del_idx + 1) % DELAY_LEN;
+        self.del_dl[0].set(in_l.clamp(-4.0, 4.0));
+        self.del_dl[1].set(in_r.clamp(-4.0, 4.0));
+        self.del_dl[0].advance();
+        self.del_dl[1].advance();
         // Dry stays at unity up to 50% so the echoes sit on top of the bass, then fades out to 100% wet
         let dry = (2.0 - 2.0 * p.delay_mix).min(1.0);
         (l * dry + wet_l * p.delay_mix, r * dry + wet_r * p.delay_mix)
@@ -1581,12 +1590,9 @@ impl FxRack {
         let sweep = depth * 6.0 * ms;
         let ph = self.cho_phase;
         let lfo = |o: f32| 0.5 + 0.5 * (TAU * (ph + o)).sin();
-        let mut wl = 0.5
-            * (read_delay(&self.cho_buf[0], self.cho_idx, d1 * ms + sweep * lfo(0.0))
-                + read_delay(&self.cho_buf[0], self.cho_idx, d2 * ms + sweep * lfo(0.5)));
-        let mut wr = 0.5
-            * (read_delay(&self.cho_buf[1], self.cho_idx, d1 * ms + sweep * lfo(0.25))
-                + read_delay(&self.cho_buf[1], self.cho_idx, d2 * ms + sweep * lfo(0.75)));
+        let tap = |dl: &DelayLine, base: f32, o: f32| dl.read((base * ms + sweep * lfo(o)) as f64);
+        let mut wl = 0.5 * (tap(&self.cho_dl[0], d1, 0.0) + tap(&self.cho_dl[0], d2, 0.5));
+        let mut wr = 0.5 * (tap(&self.cho_dl[1], d1, 0.25) + tap(&self.cho_dl[1], d2, 0.75));
         if lpf < 19_900.0 {
             let c = self.cho_co.get(lpf, |f| lp_coeff(f, sr));
             self.cho_lp[0] = flush_denormal(self.cho_lp[0] + c * (wl - self.cho_lp[0]));
@@ -1596,9 +1602,10 @@ impl FxRack {
         } else {
             self.cho_lp = [wl, wr];
         }
-        self.cho_buf[0][self.cho_idx] = (l + wl * fb).clamp(-4.0, 4.0);
-        self.cho_buf[1][self.cho_idx] = (r + wr * fb).clamp(-4.0, 4.0);
-        self.cho_idx = (self.cho_idx + 1) % MOD_DELAY_LEN;
+        self.cho_dl[0].set((l + wl * fb).clamp(-4.0, 4.0));
+        self.cho_dl[1].set((r + wr * fb).clamp(-4.0, 4.0));
+        self.cho_dl[0].advance();
+        self.cho_dl[1].advance();
         (l + (wl - l) * mix * 0.5, r + (wr - r) * mix * 0.5)
     }
 
@@ -1613,11 +1620,12 @@ impl FxRack {
         let ms = sr * 0.001;
         let d_l = (0.4 + depth * 7.0 * (0.5 + 0.5 * (TAU * self.fla_phase).sin())) * ms;
         let d_r = (0.4 + depth * 7.0 * (0.5 + 0.5 * (TAU * (self.fla_phase + p.x2[X2_FLA_PHASE])).sin())) * ms;
-        let wl = read_delay(&self.fla_buf[0], self.fla_idx, d_l.max(1.0));
-        let wr = read_delay(&self.fla_buf[1], self.fla_idx, d_r.max(1.0));
-        self.fla_buf[0][self.fla_idx] = (l + wl * fb).clamp(-4.0, 4.0);
-        self.fla_buf[1][self.fla_idx] = (r + wr * fb).clamp(-4.0, 4.0);
-        self.fla_idx = (self.fla_idx + 1) % MOD_DELAY_LEN;
+        let wl = self.fla_dl[0].read(d_l as f64);
+        let wr = self.fla_dl[1].read(d_r as f64);
+        self.fla_dl[0].set((l + wl * fb).clamp(-4.0, 4.0));
+        self.fla_dl[1].set((r + wr * fb).clamp(-4.0, 4.0));
+        self.fla_dl[0].advance();
+        self.fla_dl[1].advance();
         (l + wl * mix, r + wr * mix)
     }
 
@@ -2345,6 +2353,26 @@ mod tests {
         assert!(eng.fx.chorus_phase != 0.75);
         eng.note_on(43, 1.0);
         assert_eq!(eng.fx.chorus_phase, 0.75);
+    }
+
+    #[test]
+    fn sample_rate_change_rebuilds_the_delay_buffers() {
+        let mut p = delay_params();
+        p.delay_time_ms = 900.0;
+        p.set_x2(X2_DLY + 2, 2.0);
+        let mut rack = FxRack::new(44_100.0);
+        rack.set_sample_rate(192_000.0);
+        let mut first = None;
+        for i in 0..400_000usize {
+            let x = if i < 48 { 0.8 } else { 0.0 };
+            let (l, _) = rack.process_sample(x, 0.0, &p, 0.0);
+            assert!(l.is_finite());
+            if i > 200 && l.abs() > 0.02 && first.is_none() {
+                first = Some(i);
+            }
+        }
+        let want = (1.8 * 192_000.0) as usize;
+        assert!(first.is_some_and(|i| i.abs_diff(want) < 200), "{first:?}");
     }
 
     #[test]
