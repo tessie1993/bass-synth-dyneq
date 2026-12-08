@@ -3297,7 +3297,7 @@ impl BassSynthEngine {
 
     /// Extract a 64-sample preview waveform for any wavetable bank + frame (for 3D the reference synth canvas!).
     pub fn get_wavetable_preview(&self, bank: usize, frame: usize, out: &mut [f32]) {
-        self.wt_lib.bank(bank).preview_frame(frame.min(WT_FRAMES - 1), out);
+        self.wt_lib.preview_frame(bank, frame.min(WT_FRAMES - 1), out);
     }
 
     pub fn sample_view(&self, bank: usize, kind: u32, out: &mut [f32]) {
@@ -3414,7 +3414,7 @@ impl BassSynthEngine {
                 match k {
                     0 => o.enabled = v >= 0.5,
                     1 => o.mode = OscMode::from_u8(v as u8),
-                    2 => o.bank = (v.max(0.0) as usize) % self.wt_lib.banks.len(),
+                    2 => o.bank = (v.max(0.0) as usize) % wavetable::NUM_WT_ALL,
                     3 => o.octave = (v.round() as i32).clamp(-4, 4),
                     4 => o.semitone = (v.round() as i32).clamp(-12, 12),
                     5 => o.fine_cents = v.clamp(-100.0, 100.0),

@@ -1110,7 +1110,7 @@ impl BassSynthEngine {
         let o = &self.osc_params[osc];
         let frame = (o.wt_pos.clamp(0.0, 1.0) * (WT_FRAMES - 1) as f32).round() as usize;
         let mut buf = [0.0_f32; WT_SIZE];
-        self.wt_lib.bank(o.bank).preview_frame(frame, &mut buf);
+        self.wt_lib.preview_frame(o.bank, frame, &mut buf);
         from_wave(&buf, grid)
     }
 

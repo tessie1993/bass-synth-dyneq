@@ -926,7 +926,7 @@ impl OscState {
         wt_lib: &WavetableLibrary,
         sample_rate: f32,
     ) -> (f32, f32) {
-        let bank = wt_lib.bank(params.bank);
+        let bank = wt_lib.view(params.bank);
         let uni = Unison::new(params);
         // True FM modulates instantaneous frequency before phase integration
         let fm = fm_mult(params, w1, w2, mod_osc_val, 3.5);
