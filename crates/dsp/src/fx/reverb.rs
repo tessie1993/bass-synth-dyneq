@@ -46,13 +46,18 @@ fn allpass(dl: &mut DelayLine, x: f32, len: f64, g: f32) -> f32 {
     d + g * v
 }
 
+/// One-pole coefficient at `sr` with the time constant `c48` has per sample at 48 kHz.
+fn rate_coeff(c48: f64, sr: f32) -> f64 {
+    1.0 - (1.0 - c48).powf(48_000.0 / sr.max(1.0) as f64)
+}
+
 /// Moves `cur` towards `target` slowly enough that a size change bends pitch instead of clicking.
 #[inline(always)]
-fn glide(cur: &mut f32, target: f32) -> f32 {
+fn glide(cur: &mut f32, target: f32, c: f32) -> f32 {
     if *cur <= 0.0 || (target - *cur).abs() < 1e-4 {
         *cur = target;
     } else {
-        *cur += 0.0005 * (target - *cur);
+        *cur += c * (target - *cur);
     }
     *cur
 }
@@ -75,6 +80,7 @@ struct Plate {
     lp: [f32; 2],
     phase: f32,
     scale: f32,
+    glide_c: f32,
     key: (f32, f32),
     g: f32,
     amp: f32,
@@ -99,6 +105,7 @@ impl Plate {
             lp: [0.0; 2],
             phase: 0.0,
             scale: 0.0,
+            glide_c: rate_coeff(0.0005, sr) as f32,
             key: (0.0, 0.0),
             g: 0.0,
             amp: 0.0,
@@ -122,7 +129,7 @@ impl Plate {
     #[inline(always)]
     fn process(&mut self, l: f32, r: f32, c: &SpaceIn, sr: f32) -> (f32, f32) {
         let k = sr / PLATE_SR;
-        let s = glide(&mut self.scale, 0.5 + c.size.clamp(0.0, 1.0));
+        let s = glide(&mut self.scale, 0.5 + c.size.clamp(0.0, 1.0), self.glide_c);
         if (s, c.decay_s) != self.key {
             self.key = (s, c.decay_s);
             self.g = (-LN_1000 * PLATE_LOOP / PLATE_SR * s / (4.0 * c.decay_s)).exp();
@@ -179,6 +186,7 @@ struct Hall {
     lp: [f32; 8],
     phase: [f32; 2],
     scale: f32,
+    glide_c: f32,
     key: (f32, f32, f32),
     g: [f32; 8],
     pole: [f32; 8],
@@ -195,6 +203,7 @@ impl Hall {
             lp: [0.0; 8],
             phase: [0.0, 0.3],
             scale: 0.0,
+            glide_c: rate_coeff(0.0005, sr) as f32,
             key: (0.0, 0.0, 0.0),
             g: [0.0; 8],
             pole: [0.0; 8],
@@ -215,7 +224,7 @@ impl Hall {
 
     #[inline(always)]
     fn process(&mut self, l: f32, r: f32, c: &SpaceIn, sr: f32) -> (f32, f32) {
-        let s = glide(&mut self.scale, 0.4 + 1.4 * c.size.clamp(0.0, 1.0));
+        let s = glide(&mut self.scale, 0.4 + 1.4 * c.size.clamp(0.0, 1.0), self.glide_c);
         let damp = c.damp.clamp(0.0, 1.0);
         if (s, c.decay_s, damp) != self.key {
             self.key = (s, c.decay_s, damp);
@@ -280,6 +289,7 @@ pub struct SpaceReverb {
     sr: f32,
     pre: [DelayLine; 2],
     pre_cur: f64,
+    pre_c: f64,
     plate: Plate,
     hall: Hall,
     was_hall: Option<bool>,
@@ -295,6 +305,7 @@ impl SpaceReverb {
                 DelayLine::for_seconds(PRE_MAX_S, sr),
             ],
             pre_cur: 0.0,
+            pre_c: rate_coeff(0.001, sr),
             plate: Plate::new(sr),
             hall: Hall::new(sr),
             was_hall: None,
@@ -328,7 +339,7 @@ impl SpaceReverb {
         self.pre_cur = if self.pre_cur < 1.0 {
             target
         } else {
-            self.pre_cur + 0.001 * (target - self.pre_cur)
+            self.pre_cur + self.pre_c * (target - self.pre_cur)
         };
         let (pl, pr) = (self.pre[0].read(self.pre_cur), self.pre[1].read(self.pre_cur));
         self.pre[0].advance();
@@ -525,6 +536,26 @@ mod tests {
             }
             assert!(last < 1e-4, "hall {hall}: {last} left 2.5 s after the input stopped");
         }
+    }
+
+    #[test]
+    fn size_and_pre_delay_glide_in_the_same_time_at_any_rate() {
+        let progress = |sr: f32| {
+            let mut v = SpaceReverb::new(sr);
+            let mut c = ctl(0.0, 1.0, 0.2);
+            c.pre_ms = 10.0;
+            v.process(false, 0.0, 0.0, &c);
+            c.pre_ms = 110.0;
+            c.size = 1.0;
+            for _ in 0..(sr * 0.05) as usize {
+                v.process(false, 0.0, 0.0, &c);
+            }
+            let pre = (v.pre_cur / (0.001 * sr as f64) - 10.0) / 100.0;
+            (pre as f32, v.plate.scale - 0.5)
+        };
+        let (a, b) = (progress(48_000.0), progress(96_000.0));
+        assert!(a.0 > 0.5 && a.1 > 0.5, "{a:?}");
+        assert!((a.0 - b.0).abs() < 2e-3 && (a.1 - b.1).abs() < 2e-3, "{a:?} {b:?}");
     }
 
     #[test]
