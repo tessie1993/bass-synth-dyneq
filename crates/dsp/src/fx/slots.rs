@@ -412,7 +412,6 @@ impl FxRack {
     /// Copies anchored at `after` on `bus`, in series.
     #[inline(never)]
     pub(super) fn run_copies(&mut self, bus: u8, after: u8, mut l: f32, mut r: f32, p: &FxParams) -> (f32, f32) {
-        let step = 1.0 / (FX_SWITCH_FADE_S * self.sample_rate);
         let bus_off = p.x2[X2_BUS_BYPASS + bus as usize] >= 0.5;
         let (beats, bpm) = (self.sc.beats, self.sc.bpm);
         for c in self.slots.copies.iter_mut() {
@@ -425,24 +424,9 @@ impl FxRack {
             c.dsp.sc.beats = beats;
             c.dsp.sc.bpm = bpm;
             let on = !bus_off && c.params.module_active(c.kind);
-            if c.fade < 0.0 {
-                c.fade = if on { 1.0 } else { 0.0 };
-            }
-            if !on && c.fade <= 0.0 {
-                continue;
-            }
-            c.fade = if on {
-                (c.fade + step).min(1.0)
-            } else {
-                (c.fade - step).max(0.0)
-            };
-            let (wl, wr) = c.dsp.run_slot(c.kind, l, r, &c.params, 0.0);
-            if c.fade >= 1.0 {
-                (l, r) = (wl, wr);
-            } else {
-                l += (wl - l) * c.fade;
-                r += (wr - r) * c.fade;
-            }
+            let (fade, out) = c.dsp.run_switched(c.fade, on, true, bus, c.kind, l, r, &c.params, 0.0);
+            c.fade = fade;
+            (l, r) = out;
         }
         (l, r)
     }
@@ -452,7 +436,7 @@ impl FxRack {
     pub(super) fn copies_latency(&self, p: &FxParams, lat: &mut [usize; 3]) {
         for c in &self.slots.copies {
             let b = c.bus as usize;
-            if b < 3 && p.x2[X2_BUS_BYPASS + b] < 0.5 && c.params.module_active(c.kind) {
+            if b < 3 && (p.x2[X2_BUS_BYPASS + b] < 0.5 && c.params.module_active(c.kind) || c.fade > 0.0) {
                 lat[b] += c.dsp.module_latency(c.kind, &c.params);
             }
         }
@@ -531,6 +515,7 @@ impl FxRack {
                 swap(&mut self.dist_os, &mut o.dist_os);
                 swap(&mut self.dist_lag, &mut o.dist_lag);
                 swap(&mut self.dist_dc, &mut o.dist_dc);
+                swap(&mut self.dist_adaa, &mut o.dist_adaa);
                 swap(&mut self.ds_count, &mut o.ds_count);
             }
             M_HYPER => {
@@ -555,7 +540,7 @@ impl FxRack {
             }
             M_DELAY => {
                 swap(&mut self.del_dl, &mut o.del_dl);
-                swap(&mut self.del_cur, &mut o.del_cur);
+                swap(&mut self.del_head, &mut o.del_head);
                 swap(&mut self.del_hp, &mut o.del_hp);
                 swap(&mut self.del_lp, &mut o.del_lp);
                 swap(&mut self.del_co, &mut o.del_co);
@@ -580,6 +565,7 @@ impl FxRack {
                 swap(&mut self.rev_aps, &mut o.rev_aps);
                 swap(&mut self.rev_pre, &mut o.rev_pre);
                 swap(&mut self.rev_pre_idx, &mut o.rev_pre_idx);
+                swap(&mut self.rev_pre_head, &mut o.rev_pre_head);
                 swap(&mut self.rev_hp, &mut o.rev_hp);
                 swap(&mut self.rev_lp, &mut o.rev_lp);
                 swap(&mut self.rev_co, &mut o.rev_co);
