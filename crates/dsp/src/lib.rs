@@ -185,9 +185,10 @@ const OSC_KS: usize = 8;
 /// Level, pan.
 const KS_SUB: usize = KS_OSC + 3 * OSC_KS;
 const KS_NOISE: usize = KS_SUB + 2;
-/// Per filter: cutoff, resonance, drive, mix.
+/// Per filter: cutoff, resonance, drive, mix, VAR, pan.
 const KS_FILT: usize = KS_NOISE + 2;
-const KS_SUSTAIN: usize = KS_FILT + 8;
+const FILT_KS: usize = 6;
+const KS_SUSTAIN: usize = KS_FILT + 2 * FILT_KS;
 const KS_MIX: usize = KS_SUSTAIN + NUM_ENVS;
 const KS_FX: usize = KS_MIX + mixer::MIX_GAIN_COUNT;
 /// FX knobs by param id (`fx::SMOOTHED_KNOBS`); the module levels follow them.
@@ -213,6 +214,7 @@ fn spread_knobs(
     noise: &mut NoiseParams,
     f1: &mut SynthFilterParams,
     f2: &mut SynthFilterParams,
+    f_ex: &mut [FilterExtra; 2],
     env: &mut [EnvParams; NUM_ENVS],
     mix: &mut mixer::MixGains,
 ) {
@@ -231,11 +233,14 @@ fn spread_knobs(
     sub.pan = k[KS_SUB + 1];
     noise.level = k[KS_NOISE];
     noise.pan = k[KS_NOISE + 1];
-    for (i, f) in [f1, f2].into_iter().enumerate() {
-        f.cutoff_hz = k[KS_FILT + 4 * i];
-        f.resonance = k[KS_FILT + 4 * i + 1];
-        f.drive = k[KS_FILT + 4 * i + 2];
-        f.mix = k[KS_FILT + 4 * i + 3];
+    for (i, (f, ex)) in [f1, f2].into_iter().zip(f_ex.iter_mut()).enumerate() {
+        let k = &k[KS_FILT + FILT_KS * i..][..FILT_KS];
+        f.cutoff_hz = k[0];
+        f.resonance = k[1];
+        f.drive = k[2];
+        f.mix = k[3];
+        f.fat = k[4];
+        ex.pan = k[5];
     }
     for (i, e) in env.iter_mut().enumerate() {
         e.sustain = k[KS_SUSTAIN + i];
@@ -1146,7 +1151,7 @@ impl BassSynthEngine {
             voices: (0..MAX_VOICES).map(Voice::new).collect(),
             steal_tails: (0..STEAL_TAILS).map(|i| Voice::new(MAX_VOICES + i)).collect(),
             knobs: core::array::from_fn(|i| {
-                let cutoff = ((KS_FILT..KS_SUSTAIN).contains(&i) && (i - KS_FILT) % 4 == 0)
+                let cutoff = ((KS_FILT..KS_SUSTAIN).contains(&i) && (i - KS_FILT) % FILT_KS == 0)
                     || ((KS_FX..KS_FX + FX_KNOBS.len()).contains(&i) && fx::smoothed_knob_is_hz(FX_KNOBS[i - KS_FX]));
                 Smoother::new(if cutoff { Ramp::Exp } else { Ramp::Linear }, 0.0)
             }),
@@ -1270,10 +1275,14 @@ impl BassSynthEngine {
         t[KS_NOISE] = self.noise_params.level;
         t[KS_NOISE + 1] = self.noise_params.pan;
         for (i, f) in [self.filter1_params, self.filter2_params].iter().enumerate() {
-            t[KS_FILT + 4 * i] = f.cutoff_hz;
-            t[KS_FILT + 4 * i + 1] = f.resonance;
-            t[KS_FILT + 4 * i + 2] = f.drive;
-            t[KS_FILT + 4 * i + 3] = f.mix;
+            t[KS_FILT + FILT_KS * i..][..FILT_KS].copy_from_slice(&[
+                f.cutoff_hz,
+                f.resonance,
+                f.drive,
+                f.mix,
+                f.fat,
+                self.filter_extra[i].pan,
+            ]);
         }
         for (i, e) in self.env_params.iter().enumerate() {
             t[KS_SUSTAIN + i] = e.sustain;
@@ -2298,6 +2307,7 @@ impl BassSynthEngine {
         let mut noise_base = self.noise_params;
         let mut f1_base = self.filter1_params;
         let mut f2_base = self.filter2_params;
+        let mut f_ex_base = self.filter_extra;
         let mut master_g = self.master_gain;
         // Knobs glide to where they were set; a preset load, a reset and a note from silence jump there
         let knob_goal = self.knob_targets(&mix_g);
@@ -2451,6 +2461,7 @@ impl BassSynthEngine {
                     &mut noise_base,
                     &mut f1_base,
                     &mut f2_base,
+                    &mut f_ex_base,
                     &mut env_run,
                     &mut mix_g,
                 );
@@ -2911,7 +2922,7 @@ impl BassSynthEngine {
                         192 => mt.f2_cutoff_oct += val * modulation::CUTOFF_MOD_OCT,
                         193 => mt.f2_res += val * 0.98,
                         188 | 198 => {
-                            lazy_copy(&mut f_ex_mod, &self.filter_extra)[(id / 190) as usize].pan += val;
+                            lazy_copy(&mut f_ex_mod, &f_ex_base)[(id / 190) as usize].pan += val;
                             any_param_mod = true;
                         }
                         184..=186 | 194..=196 => {
@@ -3075,7 +3086,7 @@ impl BassSynthEngine {
                 let noise_p: &NoiseParams = noise_mod.as_ref().unwrap_or(&noise_base);
                 let f1_p: &SynthFilterParams = f1_mod.as_ref().unwrap_or(&f1_base);
                 let f2_p: &SynthFilterParams = f2_mod.as_ref().unwrap_or(&f2_base);
-                let f_ex: &[FilterExtra; 2] = f_ex_mod.as_ref().unwrap_or(&self.filter_extra);
+                let f_ex: &[FilterExtra; 2] = f_ex_mod.as_ref().unwrap_or(&f_ex_base);
 
                 // The EQ is global: it follows the newest voice, like the FX
                 if newest {
