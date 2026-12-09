@@ -1247,7 +1247,7 @@ pub struct OscState {
     uni_gen: u32,
     uni: Unison,
     uni_v: [UniVoice; MAX_UNISON],
-    sample_pos: [f32; MAX_UNISON],
+    sample_pos: [f64; MAX_UNISON],
     region_pos: [f64; MAX_UNISON],
     region_dir: [f64; MAX_UNISON],
     region_done: [bool; MAX_UNISON],
@@ -1474,7 +1474,7 @@ impl OscState {
             self.region_pos[v] = if rev { end - span } else { start + span };
             self.region_done[v] = false;
             self.looped[v] = false;
-            self.sample_pos[v] = params.wt_pos * 0.5 + off;
+            self.sample_pos[v] = (params.wt_pos * 0.5 + off) as f64;
         }
     }
 
@@ -1792,17 +1792,17 @@ impl OscState {
             let w2v = spread_amt(w2, uv.u, params.uni_warp2);
             let (pos, lo, hi) = if legacy {
                 // Loop start controlled by wt_pos
-                let loop_start = wt_pos * SCAN_LOOP_START_SPAN;
+                let loop_start = (wt_pos * SCAN_LOOP_START_SPAN) as f64;
                 let loop_len = (1.0 - loop_start).max(0.15);
-                let mut sp = self.sample_pos[v] + vrate;
+                let mut sp = self.sample_pos[v] + vrate as f64;
                 if sp >= 1.0 || sp < loop_start {
                     sp = loop_start + (sp - loop_start).rem_euclid(loop_len);
                 }
                 self.sample_pos[v] = sp;
                 if v == 0 {
-                    self.playhead = sp;
+                    self.playhead = sp as f32;
                 }
-                (Some(sp as f64), loop_start as f64, (loop_start + loop_len) as f64)
+                (Some(sp), loop_start, loop_start + loop_len)
             } else {
                 let (lo, hi) = loop_bounds(params);
                 let pos = self.advance_region(v, params, vrate as f64);
@@ -1815,7 +1815,7 @@ impl OscState {
             let looped = self.fade_armed(v);
             let read = |pos: f64| {
                 if legacy {
-                    sample_lib.read_bl(params.bank, pos as f32 as f64, ratio, true)
+                    sample_lib.read_bl(params.bank, pos, ratio, true)
                 } else {
                     let raw = |p: f64| sample_lib.read_bl(params.bank, p, ratio, false);
                     match &xfade {
@@ -3537,8 +3537,8 @@ mod sample_region_tests {
         let mut rng = Rng::new(1);
         let mut osc = OscState::new();
         osc.note_on(&p, &mut rng, false);
-        let mut pos = p.wt_pos * 0.5;
-        let rate = midi_to_hz(36.0) / (16.0 * SR);
+        let mut pos = (p.wt_pos * 0.5) as f64;
+        let rate = (midi_to_hz(36.0) / (16.0 * SR)) as f64;
         for _ in 0..20_000 {
             let got = osc
                 .process_sample(
@@ -3557,11 +3557,11 @@ mod sample_region_tests {
                 )
                 .0;
             pos += rate;
-            let ls = p.wt_pos * 0.65;
+            let ls = (p.wt_pos * 0.65) as f64;
             if pos >= 1.0 || pos < ls {
                 pos = ls + (pos - ls).rem_euclid((1.0 - ls).max(0.15));
             }
-            let want = lib.read_interp(0, pos) * p.level;
+            let want = lib.read_interp(0, pos as f32) * p.level;
             assert!((got - want).abs() < 1.0e-4, "{got} vs {want}");
         }
     }
