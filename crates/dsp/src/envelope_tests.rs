@@ -752,6 +752,41 @@ fn default_note_values_never_give_zero_attack_or_release() {
     }
 }
 
+// Extreme curves leave and reach their ends at a finite slope: no one-sample jump at a stage edge.
+#[test]
+fn extreme_curves_have_no_step_at_the_stage_edges() {
+    let base = EnvParams {
+        attack_ms: 1000.0,
+        decay_ms: 10.0,
+        sustain: 1.0,
+        release_ms: 1000.0,
+        ..EnvParams::default()
+    };
+    for (what, p) in [
+        (
+            "attack curve 100",
+            EnvParams {
+                atk_curve: 100.0,
+                ..base
+            },
+        ),
+        ("release curve 0", EnvParams { rel_curve: 0.0, ..base }),
+        ("default release with CURVE +1", EnvParams { curve: 1.0, ..base }),
+        (
+            "attack with CURVE +1",
+            EnvParams {
+                atk_curve: 83.3,
+                ..base
+            },
+        ),
+    ] {
+        let mut v = vec![0.0];
+        v.extend(run_env(&p, ms(1500.0), ms(3000.0)));
+        let worst = v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0_f32, f32::max);
+        assert!(worst < 0.005, "{what}: one-sample step {worst}");
+    }
+}
+
 // The fast paths (linear, whole exponents, the default 66.6 table) match the power curve.
 #[test]
 fn precomputed_curves_match_the_power_law() {

@@ -80,6 +80,45 @@ fn drive_saturates_like_before_from_a_tenth_of_the_knob() {
     assert!((level(0.0)).abs() < 0.01, "DRIVE 0 is unity");
 }
 
+#[test]
+fn full_drive_on_a_high_tone_does_not_alias() {
+    let p = SynthFilterParams {
+        drive: 1.0,
+        ..params(T::HighEq12, 1000.0, 0.0, 0.5)
+    };
+    let y = run_sine(&p, SR, 11_100.0, 0.5, 24_000);
+    let h1 = tone_db(&y, 11_100.0, SR, 0.5);
+    // From twice the rate the seventh and ninth harmonics (77.7 and 99.9 kHz) would fold to 18.3 and 3.9 kHz.
+    for f in [18_300.0, 3900.0] {
+        let alias = tone_db(&y, f, SR, 0.5);
+        assert!(alias - h1 < -80.0, "alias at {f} Hz: {:.1} dB", alias - h1);
+    }
+}
+
+#[test]
+fn fast_tanh_is_accurate() {
+    for i in 0..=200_000 {
+        let x = -10.0 + i as f32 * 1e-4;
+        let want = (x as f64).tanh();
+        let e = (fast_tanh(x) as f64 - want).abs() / want.abs().max(1e-30);
+        assert!(e < 2e-6, "tanh({x}): {e:e}");
+    }
+    assert_eq!(fast_tanh(1e-30), 1e-30);
+    assert_eq!(fast_tanh(-200.0), -1.0);
+}
+
+#[test]
+fn a_tiny_drive_is_linear_not_silent() {
+    for drive in [1e-30_f32, 1e-38, 2e-39, 1e-44] {
+        let p = SynthFilterParams {
+            drive,
+            ..params(T::HighEq12, 1000.0, 0.0, 0.5)
+        };
+        let g = tone_db(&run_sine(&p, SR, 110.0, 0.5, 24_000), 110.0, SR, 0.5);
+        assert!(g.abs() < 0.01, "DRIVE {drive:e}: {g:.2} dB");
+    }
+}
+
 const TAU_F: f32 = core::f32::consts::TAU;
 
 fn sine(i: usize) -> f32 {
@@ -263,4 +302,169 @@ fn legacy_svf_fat_still_drives_the_input() {
         let b = super::tests::mag_db(&params(k, 1000.0, 0.3, 1.0), SR, &[300.0])[0];
         assert!((b - a - want).abs() < 0.05, "{k:?}: FAT 1 adds {:.2} dB", b - a);
     }
+}
+
+/// Largest second difference of `y` over `range`.
+fn bend(y: &[f32], range: core::ops::Range<usize>) -> f32 {
+    range
+        .map(|i| (y[i] - 2.0 * y[i - 1] + y[i - 2]).abs())
+        .fold(0.0, f32::max)
+}
+
+fn two_tones(i: usize) -> f32 {
+    0.5 * (TAU_F * 100.0 * i as f32 / SR).sin() + 0.2 * (TAU_F * 1234.0 * i as f32 / SR).sin()
+}
+
+#[test]
+fn mix_gliding_through_zero_does_not_click() {
+    // MIX glides 1 -> 0 over 50 ms, rests at 0, glides back: reaching and leaving 0 bends the output no more
+    // than the glide does.
+    const G: usize = 2400;
+    let mix = |i: usize| match i {
+        ..12_000 => 1.0,
+        12_000..14_400 => (14_400 - i) as f32 / G as f32,
+        14_400..16_800 => 0.0,
+        16_800..19_200 => (i - 16_800) as f32 / G as f32,
+        _ => 1.0,
+    };
+    let mut fails = Vec::new();
+    for (kind, drive) in [
+        (T::Ladder24, 0.0),
+        (T::MgLadder, 0.3),
+        (T::AcidLadder, 0.0),
+        (T::LowEq12, 0.4),
+        (T::Low24, 0.6),
+    ] {
+        let mut f = StereoSynthFilter::new();
+        let y: Vec<f32> = (0..21_600)
+            .map(|i| {
+                let p = SynthFilterParams {
+                    drive,
+                    mix: mix(i),
+                    ..params(kind, 2000.0, 0.3, 0.5)
+                };
+                f.process_sample(two_tones(i), two_tones(i), &p, 0.0, 0.0, 48.0, SR).0
+            })
+            .collect();
+        let glide = bend(&y, 12_100..14_300).max(bend(&y, 16_900..19_100));
+        let edge = bend(&y, 14_300..14_500).max(bend(&y, 16_700..16_900));
+        if !(edge <= 1.5 * glide) {
+            fails.push(format!("{kind:?}: bend {edge:.4} at MIX 0, {glide:.4} while it glides"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+#[test]
+fn re_enabling_the_filter_starts_it_from_rest() {
+    let mut fails = Vec::new();
+    for (kind, res) in [
+        (T::Ladder24, 0.98),
+        (T::AcidLadder, 0.98),
+        (T::Combs, 0.9),
+        (T::Reverb, 0.9),
+        (T::CmbL, 0.95),
+    ] {
+        let mut f = StereoSynthFilter::new();
+        let mut p = params(kind, 800.0, res, 0.5);
+        let mut rng = 12_345_u32;
+        for _ in 0..24_000 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            let x = rng as f32 / u32::MAX as f32 - 0.5;
+            f.process_sample(x, x, &p, 0.0, 0.0, 48.0, SR);
+        }
+        p.enabled = false;
+        for _ in 0..48_000 {
+            f.process_sample(0.0, 0.0, &p, 0.0, 0.0, 48.0, SR);
+        }
+        p.enabled = true;
+        let peak = (0..9600)
+            .map(|_| f.process_sample(0.0, 0.0, &p, 0.0, 0.0, 48.0, SR).0.abs())
+            .fold(0.0, f32::max);
+        if !(peak < 1e-6) {
+            fails.push(format!("{kind:?}: peak {peak:.4} on silence after re-enabling"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+#[test]
+fn switching_the_filter_off_and_on_under_a_note_does_not_click() {
+    let mut fails = Vec::new();
+    for kind in [T::Low24, T::Ladder24, T::High12, T::LowEq12] {
+        let mut f = StereoSynthFilter::new();
+        let y: Vec<f32> = (0..36_000)
+            .map(|i| {
+                let p = SynthFilterParams {
+                    enabled: !(12_000..24_000).contains(&i),
+                    drive: 0.3,
+                    ..params(kind, 300.0, 0.5, 0.5)
+                };
+                f.process_sample(two_tones(i), two_tones(i), &p, 0.0, 0.0, 48.0, SR).0
+            })
+            .collect();
+        let steady = bend(&y, 6000..11_900).max(bend(&y, 18_000..23_900));
+        let edge = bend(&y, 11_900..12_600).max(bend(&y, 23_900..24_600));
+        if !(edge <= 1.5 * steady) {
+            fails.push(format!("{kind:?}: bend {edge:.4} at the switch, {steady:.4} steady"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+#[test]
+fn fat_svf_solves_its_loop_near_the_top_of_the_range() {
+    // Against the loop solved to convergence on its own states: one Newton step was 50 dB off at 16 kHz.
+    for (fc, fat, amp, hz) in [
+        (16_000.0, 1.0, 2.0, 5000.0),
+        (12_000.0, 1.0, 1.0, 3000.0),
+        (16_000.0, 0.5, 2.0, 5000.0),
+    ] {
+        let g = tan_pi(fc / SR);
+        let (k0, k) = (2.0, (2.0 - 1.92 * 0.98_f32).max(0.06));
+        let (r, d) = (k0 - k, 1.0 + g * (g + k0));
+        let mut a = SvfCore::default();
+        let mut b = SvfCore::default();
+        let (mut e2, mut s2) = (0.0_f64, 0.0_f64);
+        for i in 0..48_000 {
+            let x = amp * (TAU_F * hz * i as f32 / SR).sin();
+            let ya = a.tick_fat(x, g, k0, k, fat).0;
+            let rhs = g * (x - b.ic2eq) + b.ic1eq;
+            let mut bp = rhs / (d - g * r);
+            for _ in 0..50 {
+                let (f, s) = fat_path(bp, fat);
+                bp -= (d * bp - g * r * f - rhs) / (d - g * r * s);
+            }
+            let lp = g * bp + b.ic2eq;
+            b.ic1eq = 2.0 * bp - b.ic1eq;
+            b.ic2eq = 2.0 * lp - b.ic2eq;
+            if i > 4800 {
+                e2 += ((ya - lp) as f64).powi(2);
+                s2 += (lp as f64).powi(2);
+            }
+        }
+        let err = 10.0 * (e2 / s2).log10();
+        assert!(err < -80.0, "{fc} Hz FAT {fat}: {err:.1} dB from the converged loop");
+    }
+}
+
+#[test]
+fn mg_dirty_pain_does_not_alias() {
+    // At twice the rate the 13th harmonic of 7.1 kHz folded to 3.7 kHz at -40 dB, at four times the 27th folds to
+    // 300 Hz.
+    let mut fails = Vec::new();
+    for (kind, var) in [(T::MgDirty, 0.5), (T::MgDirty, 0.25), (T::MgDirty, 1.0)] {
+        let amp = if var > 0.5 { 0.35 } else { 1.0 };
+        let y = run_sine(&params(kind, 8000.0, 0.3, var), SR, 7100.0, amp, 24_000);
+        let h1 = tone_db(&y, 7100.0, SR, amp);
+        for f in [3700.0, 300.0] {
+            let alias = tone_db(&y, f, SR, amp) - h1;
+            if !(alias < -80.0) {
+                fails.push(format!("{kind:?} VAR {var}: {alias:.1} dB at {f} Hz"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
 }

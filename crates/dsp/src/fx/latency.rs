@@ -5,7 +5,8 @@
 pub const XFADE_S: f32 = 0.005;
 
 /// Stereo delay of a whole number of samples, fixed capacity, set per sample. A changed delay
-/// crossfades from the old read point; a delay of zero returns the input unchanged.
+/// crossfades from the old read point; a change during a crossfade waits for it to end. A delay of
+/// zero returns the input unchanged.
 pub struct LatComp {
     buf: Vec<[f32; 2]>,
     pos: usize,
@@ -41,7 +42,7 @@ impl LatComp {
         self.fresh = true;
     }
 
-    /// Delay the last `tick` used.
+    /// Delay the last `tick` reads or crossfades to.
     pub fn delay(&self) -> usize {
         self.d
     }
@@ -55,13 +56,15 @@ impl LatComp {
         if d != self.d {
             if self.fresh {
                 self.x = 1.0;
-            } else {
+                self.d = d;
+            } else if self.x >= 1.0 {
                 self.from = self.d;
                 self.x = 0.0;
+                self.d = d;
             }
-            self.d = d;
         }
         self.fresh = false;
+        let d = self.d;
         let at = |k: usize| self.buf[(self.pos + n - k) % n];
         let out = if self.x >= 1.0 {
             if d == 0 {
@@ -110,5 +113,25 @@ mod tests {
         assert_eq!(c.delay(), 4);
         c.tick(0.0, 0.0, 99, 1.0);
         assert_eq!(c.delay(), c.cap());
+    }
+
+    #[test]
+    fn a_change_during_a_crossfade_waits_for_it_to_end() {
+        let mut c = LatComp::new(16);
+        let mut out = Vec::new();
+        for i in 0..40 {
+            let d = match i {
+                0..=9 => 0,
+                10..=14 => 4,
+                _ => 8,
+            };
+            out.push(c.tick(i as f32, 0.0, d, 0.1).0);
+        }
+        for i in 1..out.len() {
+            let slope = out[i] - out[i - 1];
+            assert!((slope - 1.0).abs() < 0.41, "slope {slope} at {i}: {out:?}");
+        }
+        assert_eq!(c.delay(), 8);
+        assert_eq!(out[39], 31.0);
     }
 }

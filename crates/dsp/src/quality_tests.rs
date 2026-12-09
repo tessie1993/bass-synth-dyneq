@@ -212,6 +212,55 @@ fn filter_cutoff_sweep_has_no_zipper() {
     );
 }
 
+/// FILTER 1's VAR (DB +/- of Low EQ 12: 4.8 dB from 0.5 to 0.6) and PAN (the left cutoff two octaves
+/// down at full right) swept in host blocks bend the sub sine no more sharply than when moved every
+/// sample, and a step glides along the knob ramp.
+#[test]
+fn filter_var_and_pan_sweeps_have_no_zipper() {
+    for (kind, cutoff, id, from, to, slot) in [(53.0, 300.0, 185, 0.3, 0.8, 4), (92.0, 400.0, 188, 0.5, 1.0, 5)] {
+        let setup = |e: &mut BassSynthEngine| {
+            for (i, v) in [(2305, 0.0), (180, 1.0), (181, kind), (182, cutoff), (id, from)] {
+                e.set_param(i, v);
+            }
+            e.note_on(60, 1.0);
+            run(e, 4800, BLOCK);
+        };
+        let sweep = (0.05 * SR) as usize;
+        let render = |block: usize| -> Vec<f32> {
+            let mut e = engine(&SINE_SUB);
+            setup(&mut e);
+            let total = 2 * sweep;
+            let (mut l, mut r) = (vec![0.0_f32; total], vec![0.0_f32; total]);
+            let mut n = 0;
+            while n < total {
+                let len = block.min(total - n);
+                let t = ((n + len) as f32 / sweep as f32).min(1.0);
+                e.set_param(id, from + (to - from) * t);
+                e.process_block(&mut l[n..n + len], &mut r[n..n + len]);
+                n += len;
+            }
+            l
+        };
+        let (fine, coarse) = (render(1), render(BLOCK));
+        assert!(peak(&fine) > 0.01, "param {id}: the filtered tone sounds");
+        let (fine_kink, coarse_kink) = (max_kink(&fine), max_kink(&coarse));
+        assert!(
+            coarse_kink <= 1.5 * fine_kink,
+            "param {id} stepped in blocks bends the output by {coarse_kink}, moved every sample by {fine_kink}"
+        );
+        let mut e = engine(&SINE_SUB);
+        setup(&mut e);
+        e.set_param(id, to);
+        run(&mut e, BLOCK, BLOCK);
+        let v = e.knobs[crate::KS_FILT + slot].value();
+        let want = from + (to - from) * (BLOCK as f32 / (KNOB_SMOOTH_S * SR)).min(1.0);
+        assert!(
+            (v - want).abs() < 0.02 * (to - from),
+            "param {id}: {v} after one block, the ramp is at {want}"
+        );
+    }
+}
+
 /// WARP amounts, DETUNE, BLEND and FINE move under a held note along the knob ramp instead of jumping
 /// at the block edge where the host set them.
 #[test]
