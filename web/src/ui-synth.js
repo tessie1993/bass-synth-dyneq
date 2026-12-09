@@ -2109,6 +2109,12 @@ export function mountSynthUi(container, host) {
       for (let i = 0; i < envKnobs.length; i++) envKnobs[i]();
     }
     if (envCanvas.offsetParent === null) return;
+    const cw = envCanvas.clientWidth;
+    const ch = envCanvas.clientHeight;
+    if (cw && ch && (envCanvas.width !== cw || envCanvas.height !== ch)) {
+      envCanvas.width = cw;
+      envCanvas.height = ch;
+    }
     const ctx = envCanvas.getContext('2d');
     const d = host.envGraph(activeEnvIdx, envBeatGrid, envView());
     if (!ctx || !d || d.length < G_POLY) return;
@@ -2316,6 +2322,7 @@ export function mountSynthUi(container, host) {
   }
   modRow.appendChild(envCard);
   drawEnvCanvas();
+  if (typeof ResizeObserver === 'function') new ResizeObserver(() => drawEnvCanvas()).observe(envCanvas);
 
   // --- LFO 1-10 PANEL ---
   const lfoPanel = mountLfoPanel({ host, makeToggle, mountParamKnob, registerSync, bindLongPress, telLfoX, telLfoY, routeSource });

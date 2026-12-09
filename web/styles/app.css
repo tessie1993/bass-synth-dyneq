@@ -1878,7 +1878,6 @@ input {
   .s2-lfo-panel > .s2-lfo-sel { position: absolute; right: 6px; top: 34px; width: 130px; opacity: 0.92; }
   .s2-lfo-panel { position: relative; }
   .s2-import-btn { min-height: 22px; font-size: 9px; }
-  .synth-upper-row .s2-wt-canvas { height: 62px; }
   .synth-upper-row .s2-panel-head { min-height: 28px; padding: 3px 6px; }
 }
 
@@ -1954,10 +1953,6 @@ input {
   .kb-seq { flex: 1 1 330px; min-width: 0; overflow: hidden; }
   .kb-seq .kb-step-leds { flex: 1 1 0; min-width: 0; overflow: hidden; }
 
-  /* canvases take the spare height on tall windows */
-  .synth-upper-row .s2-wt-canvas { height: clamp(62px, calc(62px + (100vh - 900px) * 0.68), 230px); }
-  .synth-mod-row .s2-env-canvas, .synth-mod-row .s2-lfo-canvas { height: clamp(70px, calc(88px + (100vh - 900px) * 0.4), 190px); }
-
   /* MIX: full-height channel strips */
   .synth-rack[data-subtab="mix"] .synth-lower-row { display: none; }
   .synth-rack[data-subtab="mix"] .synth-page-row { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
@@ -1975,8 +1970,6 @@ input {
   .s2-matrix-list { max-height: none; }
 }
 @media (min-width: 1100px) and (max-height: 820px) {
-  .synth-rack { overflow-y: auto; overflow-x: hidden; }
-  .synth-page-area { flex: 0 0 auto; overflow: visible; }
   .kb-keys-outer:not(.is-tall) { height: 56px; }
   .kb-voicing, .kb-piano-grp { height: 56px; }
   .kb-piano-grp .s2-toggle { height: 22px; }
@@ -3843,8 +3836,6 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
   .synth-mod-row .s2-env-panel .knob-label { letter-spacing: 0; }
   .s2-osc-panel .s2-pitch-row { grid-template-columns: auto auto minmax(30px, 1fr) minmax(30px, 1fr); }
   .s2-osc-panel .s2-pitch-row .s2-num-input { width: 100%; min-width: 0; box-sizing: border-box; }
-  .synth-upper-row .s2-wt-canvas { height: clamp(56px, calc(56px + (100vh - 900px) * 0.56), 230px); }
-  .synth-upper-row .s2-flt-canvas { height: clamp(76px, calc(76px + (100vh - 900px) * 0.3), 150px); }
   .synth-mod-row .s2-env-canvas, .synth-mod-row .s2-lfo-canvas { height: clamp(70px, calc(80px + (100vh - 900px) * 0.4), 190px); }
   .synth-upper-row .s2-osc-chassis { padding: 4px 6px; gap: 3px; }
   .s2-gl-grid { min-height: min-content; grid-template-rows: minmax(min-content, 1.25fr) minmax(min-content, 1fr); }
@@ -3860,6 +3851,21 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
   .synth-rack[data-subtab="fx"] .synth-lower-row { flex: 0 0 auto; }
   .s2-fxr { flex: 0 0 auto; }
   .s2-fxr-body { flex: 0 0 auto; height: 420px; }
+}
+/* OSC page: the rows fill the rack and the plots take the spare or missing height; the rack scrolls only when the plots are at their minimum */
+@media (min-width: 1100px) {
+  .synth-rack[data-subtab="osc"] { overflow-y: auto; overflow-x: hidden; }
+  .synth-rack[data-subtab="osc"] .synth-page-area { flex: 3 0 auto; overflow: visible; }
+  .synth-rack[data-subtab="osc"] .synth-upper-row { flex: 1 0 auto; }
+  .synth-rack[data-subtab="osc"] .synth-mod-row { flex: 2 0 auto; }
+  .synth-rack[data-subtab="osc"] .s2-osc-chassis { flex: 0 0 auto; }
+  .synth-rack[data-subtab="osc"] .s2-wt-well { display: flex; flex-direction: column; flex: 1 1 0; }
+  .synth-rack[data-subtab="osc"] .s2-wt-canvas { flex: 1 1 0; height: 0; min-height: 44px; }
+  .synth-rack[data-subtab="osc"] .s2-filter-panel > .s2-flt-canvas { flex: 1 1 0; height: 0; min-height: 60px; }
+  .synth-rack[data-subtab="osc"] .synth-mod-row .s2-env-canvas { flex: 1 1 0; height: 0; min-height: 56px; }
+  .synth-rack[data-subtab="osc"] .synth-mod-row .lfo2-graph-row { flex: 1 1 0; }
+  .synth-rack[data-subtab="osc"] .synth-mod-row .s2-lfo-canvas { height: 0; min-height: 100%; }
+  .synth-rack[data-subtab="osc"] .synth-mod-row .lfo2-tool { min-height: 16px; }
 }
 
 /* == PHONE-A begin == */
