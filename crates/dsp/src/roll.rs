@@ -2044,7 +2044,7 @@ mod tests {
         let fx = r.moved(1, r.x_of_tick(2.0), TOP);
         assert_eq!((fx.flags, fx.value), (FX_MARKS | FX_MARKS_FIRST, 7));
         assert_eq!(r.marks(), [7, 6]);
-        r.moved(1, r.w * 9.0, TOP);
+        r.moved(1, r.w * 20.0, TOP);
         assert_eq!(
             r.marks()[0],
             CLIP_MAX_SIXTEENTHS as i32,

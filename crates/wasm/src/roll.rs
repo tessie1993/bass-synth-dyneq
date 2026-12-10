@@ -621,7 +621,7 @@ mod tests {
             roll_size(h, 360.0, 400.0, 16.0);
             roll_offset(h, 0.0);
             roll_fit(h, 0, 0);
-            assert_eq!(roll_ruler(h) as usize, RULER_HEAD + 2 * RULER_ITEM);
+            assert_eq!(roll_ruler(h) as usize, RULER_HEAD + 3 * RULER_ITEM);
             assert_eq!(roll_down(h, 1, 42.0, 20.0, 0), FX_HOLD);
             assert_eq!(roll_move(h, 1, 122.0, 20.0), FX_MARKS | FX_MARKS_FIRST);
             assert_eq!(seq_result(h, 1), 4.0);

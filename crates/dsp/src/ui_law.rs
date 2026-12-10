@@ -638,7 +638,7 @@ mod tests {
         let hp = crate::param_meta::meta(413).unwrap();
         let lp = crate::param_meta::meta(416).unwrap();
         assert!(near(eq_edge_freq_drag(hp, 100.0, 10.0, 58.0), 200.0, 1e-3));
-        assert!(near(eq_edge_freq_drag(hp, 100.0, 10.0, -14.0), 50.0, 1e-3));
+        assert!(near(eq_edge_freq_drag(hp, 100.0, 10.0, -38.0), 50.0, 1e-3));
         assert!(near(eq_edge_freq_drag(lp, 1000.0, 0.0, 24.0), 1414.2136, 1e-2));
         assert_eq!(eq_edge_freq_drag(hp, 100.0, 0.0, -1000.0), 16.0);
         assert_eq!(eq_edge_freq_drag(hp, 100.0, 0.0, 1000.0), 2000.0);

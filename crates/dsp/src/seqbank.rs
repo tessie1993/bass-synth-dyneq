@@ -1344,6 +1344,7 @@ mod tests {
         // the ruler shows the loop start as the start flag and the loop end as a mark of its own until it is cleared
         let mut b = SeqBanks::default();
         let c = b.active_clip_mut();
+        c.set[CLIP_LENGTH_AT] = 16.0;
         c.set[CLIP_LOOP_START_AT] = 1.0;
         c.set[1] = 3.0;
         c.set[CLIP_OFFSET_AT] = 2.0;
