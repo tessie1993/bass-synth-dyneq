@@ -717,6 +717,7 @@ mod tests {
         assert_eq!(sc_tele(1, 2), telemetry::SIDECHAIN + 5);
         assert_eq!(sc_tele(1, 4) - sc_tele(1, 3), sc_history::LEN);
         assert_eq!(sc_tele_need(), sc_tele(12, 4).max(sc_tele(12, 2) + 1));
+        assert!(sc_tele_need() <= telemetry::LEN);
     }
 
     #[test]
