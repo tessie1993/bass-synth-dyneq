@@ -30,9 +30,16 @@ pub const H_DIRTY: usize = 9;
 
 const BLOB_MAX: usize = 512;
 const SEED: u32 = 0x811C_9DC5;
+/// A NaN payload no param value carries.
+const UNSENT: u32 = 0x7FC0_5EED;
 
 thread_local! {
     static BUF: RefCell<Vec<f32>> = RefCell::new(vec![0.0; SNAP_HEAD + param_ids().len()]);
+    /// The values last reported to the page (bit patterns no value has before the first) and the ids that changed.
+    static SENT: RefCell<(Vec<f32>, Vec<u32>)> = RefCell::new((
+        vec![f32::from_bits(UNSENT); param_ids().len()],
+        Vec::with_capacity(param_ids().len()),
+    ));
 }
 
 fn mix(h: u32, word: u32) -> u32 {
@@ -101,6 +108,53 @@ pub unsafe extern "C" fn engine_params_snapshot(ptr: *const WasmHost, hist: *con
 pub extern "C" fn engine_params_snapshot_ptr(_ptr: *const WasmHost) -> *const f32 {
     BUF.with(|b| b.borrow().as_ptr())
 }
+
+/// After `engine_params_snapshot`: the ids whose value differs from the snapshot this was last called after (every
+/// id the first time), ascending, at `engine_params_changed_ptr`; returns the count. The page draws these.
+#[no_mangle]
+pub extern "C" fn engine_params_changed(_ptr: *const WasmHost) -> usize {
+    let ids = param_ids();
+    BUF.with(|b| {
+        let b = b.borrow();
+        SENT.with(|s| {
+            let (sent, changed) = &mut *s.borrow_mut();
+            changed.clear();
+            for (row, &id) in ids.iter().enumerate() {
+                let v = b[SNAP_HEAD + row];
+                if sent[row].to_bits() != v.to_bits() {
+                    sent[row] = v;
+                    changed.push(id);
+                }
+            }
+            changed.len()
+        })
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn engine_params_changed_ptr(_ptr: *const WasmHost) -> *const u32 {
+    SENT.with(|s| s.borrow().1.as_ptr())
+}
+
+/// Index of param `id`'s value in a snapshot, -1 for an unknown id.
+#[no_mangle]
+pub extern "C" fn param_snap_index(id: u32) -> i32 {
+    param_ids()
+        .binary_search(&id)
+        .map_or(-1, |row| (SNAP_HEAD + row) as i32)
+}
+
+/// Names of the head fields, for the page's SNAP table.
+pub const HEAD_FIELDS: [(&str, usize); 8] = [
+    ("GRAPHS", H_GRAPHS),
+    ("UNDO", H_UNDO),
+    ("REDO", H_REDO),
+    ("SLOT", H_SLOT),
+    ("LOCKS", H_LOCKS),
+    ("LEARN", H_LEARN),
+    ("PRESET", H_PRESET),
+    ("DIRTY", H_DIRTY),
+];
 
 #[cfg(test)]
 mod tests {

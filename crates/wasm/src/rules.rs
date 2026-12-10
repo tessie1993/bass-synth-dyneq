@@ -1,7 +1,6 @@
 //! Rules the page asks about instead of keeping its own: FX and EQ readouts, which params belong to the FX
 //! rack, an EQ lock or an LFO, and the rack's whole-bus edits. Text and id lists go through buffers of its own.
 
-use crate::ui::{ui_param, UiModel};
 use crate::WasmHost;
 use bass_synth_dsp::factory_fx::{fx_rack_owned, FX_ON_IDS};
 use bass_synth_dsp::fx_rack::{fx_bus_id, fx_bypass_id, fx_level_id, fx_order_id, fx_split_id, FX_MODULE_PARAMS};
@@ -90,12 +89,22 @@ pub extern "C" fn eq_param_ids() -> usize {
     put_ids(eq_ids())
 }
 
-/// The band a new EQ point takes: the first one switched off, else `selected`.
+/// The band a new EQ point takes: the first one switched off, else `selected`. `on0`..`on6` are the bands' on
+/// values as the engine reported them.
 #[no_mangle]
-pub unsafe extern "C" fn ui_eq_free_band(m: *const UiModel, selected: u32) -> u32 {
-    (0..EQ_BANDS)
-        .find(|&b| unsafe { ui_param(m, 500 + 30 * b) } < 0.5)
-        .unwrap_or(selected)
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn eq_free_band(
+    selected: u32,
+    on0: f32,
+    on1: f32,
+    on2: f32,
+    on3: f32,
+    on4: f32,
+    on5: f32,
+    on6: f32,
+) -> u32 {
+    let on = [on0, on1, on2, on3, on4, on5, on6];
+    (0..EQ_BANDS).find(|&b| on[b as usize] < 0.5).unwrap_or(selected)
 }
 
 /// Rack param of module `m`: `kind` 0 on switch, 1 bypass, 2 level, 3 bus, 4 splitter band; `kind` 5 is the
@@ -175,6 +184,17 @@ pub unsafe extern "C" fn engine_fx_bus_op(ptr: *mut WasmHost, op: u32, a: u32, b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_eq_point_takes_the_first_band_switched_off() {
+        assert_eq!(eq_free_band(4, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0), 2);
+        assert_eq!(eq_free_band(4, 0.2, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0), 0);
+        assert_eq!(
+            eq_free_band(4, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0),
+            4,
+            "all on: the selected band"
+        );
+    }
 
     #[test]
     fn id_sets_cover_their_sections() {

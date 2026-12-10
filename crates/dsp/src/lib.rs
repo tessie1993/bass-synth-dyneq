@@ -46,6 +46,7 @@ pub mod osc_panel;
 pub mod osc_source;
 pub mod osc_view;
 pub mod param_meta;
+pub mod params;
 pub mod patch;
 pub mod phone_nav;
 pub mod transfer;
@@ -911,8 +912,8 @@ pub struct BassSynthEngine {
     pub limit_same_note: bool,
     pub steal_priority: u8,
     pub sub_route: OscRoute,
-    pub mod_wheel: f32,
-    pub aftertouch: f32,
+    /// Param values the audio path reads from the one store (`params::HELD`: mod wheel, aftertouch).
+    pub params: params::Params,
     /// Pitch wheel position -1..1 the Pitch Bend source reads, whatever the bend range (1512, or param 4 over 24 st).
     pub(crate) pitch_wheel: f32,
     /// Per matrix row: gliding gain, CRV exponents, signed flags and the key that moves with the row.
@@ -1115,8 +1116,7 @@ impl BassSynthEngine {
             limit_same_note: true,
             steal_priority: 0,
             sub_route: OscRoute::DirectOut,
-            mod_wheel: 0.0,
-            aftertouch: 0.0,
+            params: params::Params::new(),
             pitch_wheel: 0.0,
             mod_rt: core::array::from_fn(RowRt::new),
             mod_locked: false,
@@ -1297,8 +1297,8 @@ impl BassSynthEngine {
     /// Controller sources jump to their set values (a preset load does not glide).
     fn snap_controls(&mut self) {
         self.ctl_macros = self.macros;
-        self.ctl_wheel = self.mod_wheel;
-        self.ctl_aftertouch = self.aftertouch;
+        self.ctl_wheel = self.params.mod_wheel();
+        self.ctl_aftertouch = self.params.aftertouch();
         self.ctl_bend = self.pitch_wheel;
         self.knob_snap = true;
     }
@@ -2595,7 +2595,7 @@ impl BassSynthEngine {
             for (m, &t) in self.ctl_macros.iter_mut().zip(&self.macros) {
                 follow(m, t, ctl_c);
             }
-            follow(&mut self.ctl_wheel, self.mod_wheel, ctl_c);
+            follow(&mut self.ctl_wheel, self.params.mod_wheel(), ctl_c);
             let wheel_oct = self.ctl_wheel * wheel_default;
             for &si in &live_slots[..n_live] {
                 let m = &self.mod_slots[si as usize];
@@ -2606,7 +2606,7 @@ impl BassSynthEngine {
                     follow(&mut rt.gain, m.amount * m.output, fx_smooth_c);
                 }
             }
-            follow(&mut self.ctl_aftertouch, self.aftertouch, ctl_c);
+            follow(&mut self.ctl_aftertouch, self.params.aftertouch(), ctl_c);
             follow(&mut self.ctl_bend, self.pitch_wheel, ctl_c);
             let pitch_bend_src = 0.5 + 0.5 * self.ctl_bend.clamp(-1.0, 1.0);
 
@@ -3908,8 +3908,9 @@ impl BassSynthEngine {
                 }
             }
             3 => self.glide_ms = v.clamp(0.0, MAX_GLIDE_MS),
-            1800 => self.mod_wheel = v.clamp(0.0, 1.0),
-            1801 => self.aftertouch = v.clamp(0.0, 1.0),
+            params::MOD_WHEEL | params::AFTERTOUCH => {
+                self.params.set(id, v);
+            }
             1803 => self.porta_curve = v.clamp(-1.0, 1.0),
             1804 => self.porta_scaled = v >= 0.5,
             1805 => self.note_follows_porta = v >= 0.5,
@@ -4417,8 +4418,8 @@ impl BassSynthEngine {
                 }
             }
             3 => self.glide_ms,
-            1800 => self.mod_wheel,
-            1801 => self.aftertouch,
+            params::MOD_WHEEL => self.params.mod_wheel(),
+            params::AFTERTOUCH => self.params.aftertouch(),
             1803 => self.porta_curve,
             1804 => {
                 if self.porta_scaled {
@@ -5143,6 +5144,35 @@ impl BassSynthEngine {
     fn eq_separate_key(&self) -> u8 {
         let base = &self.fx.sc.base[sidechain::SC_EQ_SRC..sidechain::SC_EQ_SRC + NUM_EQ_BANDS];
         base.iter().map(|&k| k as u8).find(|&k| k != 0).unwrap_or(0)
+    }
+
+    /// Plays one input: a param change or a note.
+    pub fn apply_input(&mut self, input: params::Input) {
+        use crate::midi_map::MidiAction;
+        match input {
+            MidiAction::NoteOn { note, velocity } => self.note_on(note & 0x7F, velocity),
+            MidiAction::NoteOff {
+                note,
+                velocity: Some(v),
+            } => self.note_off_velocity(note & 0x7F, v),
+            MidiAction::NoteOff { note, velocity: None } => self.note_off(note & 0x7F),
+            MidiAction::NoteExpression { note, kind, value } => self.set_note_expression(note & 0x7F, kind, value),
+            MidiAction::Param { id, value } => self.set_param(id, value),
+            MidiAction::AllNotesOff => self.all_notes_off(),
+            MidiAction::Learned => {}
+        }
+    }
+
+    /// Writes only the telemetry setting param `id` can move: the EQ curves, for an EQ param (400..800). Returns
+    /// false, writing nothing, for any other param.
+    pub fn write_param_telemetry(&self, id: u32, dst: &mut [f32]) -> bool {
+        use telemetry as t;
+        if !(400..800).contains(&id) || dst.len() < TELEMETRY_LEN {
+            return false;
+        }
+        dst[t::EQ_STATIC..t::EQ_STATIC + 128].copy_from_slice(&self.eq.static_curve_db);
+        dst[t::EQ_DYNAMIC..t::EQ_DYNAMIC + 128].copy_from_slice(&self.eq.dynamic_curve_db);
+        true
     }
 
     pub fn write_telemetry(&self, dst: &mut [f32]) {

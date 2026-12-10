@@ -150,6 +150,42 @@ pub fn round_half_up(x: f64) -> f64 {
     }
 }
 
+/// What key `key` (a DOM key name) does on a dial, and its direction for a step (+1 up / right, -1 down / left).
+pub fn key_dir(key: &str, flags: u32) -> (Key, f64) {
+    match key {
+        "Enter" if flags & FLAG_TYPED != 0 => (Key::Type, 0.0),
+        "ArrowUp" | "ArrowRight" => (Key::Step, 1.0),
+        "ArrowDown" | "ArrowLeft" => (Key::Step, -1.0),
+        _ => (Key::None, 0.0),
+    }
+}
+
+/// The pitch and mod wheels beside the keyboard: the pitch wheel spans -1..1 and springs back to 0 on release, the
+/// mod wheel spans 0..1 and stays where it is left. The track is inset this many px at each end.
+const WHEEL_INSET_PX: f32 = 6.0;
+
+/// Wheel value at pointer `y` px on a track whose top is at `top` px and that is `height` px tall.
+pub fn wheel_value(spring: bool, y: f32, top: f32, height: f32) -> f32 {
+    let lo = if spring { -1.0 } else { 0.0 };
+    let span = (height - 2.0 * WHEEL_INSET_PX).max(1.0);
+    let t = 1.0 - ((y - top - WHEEL_INSET_PX) / span).clamp(0.0, 1.0);
+    if !t.is_finite() {
+        return if spring { 0.0 } else { lo };
+    }
+    lo + t * (1.0 - lo)
+}
+
+/// Where the thumb of a wheel at `v` sits: 0 at the top of its travel, 1 at the bottom.
+pub fn wheel_thumb(spring: bool, v: f32) -> f32 {
+    let lo = if spring { -1.0 } else { 0.0 };
+    let t = ((v - lo) / (1.0 - lo)).clamp(0.0, 1.0);
+    if t.is_finite() {
+        1.0 - t
+    } else {
+        1.0
+    }
+}
+
 fn polar(radius: f64, deg: f64) -> (f64, f64) {
     let rad = (deg * core::f64::consts::PI) / 180.0;
     (CENTRE + radius * rad.cos(), CENTRE + radius * rad.sin())
@@ -180,46 +216,96 @@ fn or0(x: f64) -> f64 {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct Knob {
-    param: Option<&'static ParamMeta>,
-    min: f64,
-    max: f64,
-    default: f64,
-    value: f64,
-    modr: Option<ModRange>,
+/// The pointer side of a dial: taps, holds and drags read from the pointer alone, with no value. The page keeps
+/// one per dial to decide what a press or move is; the value moves only in the engine.
+#[derive(Clone, Debug, Default)]
+pub struct Pointer {
     dragging: bool,
     start: (f64, f64),
-    start_norm: f64,
     last_tap: f64,
     moved: bool,
 }
 
-impl Knob {
-    /// A knob on `param` (its range, taper and readout), or on a plain 0..1 position. `value` and `default` are NaN
-    /// when not given: the default is then the param's, else the value, else 0.5; the value is then the default.
-    pub fn new(param: Option<&'static ParamMeta>, value: f64, default: f64) -> Self {
-        let default = if default.is_finite() {
-            default
-        } else if let Some(m) = param {
-            shortest(m.default)
-        } else if value.is_finite() {
-            value
+impl Pointer {
+    /// A press at (`x`, `y`) px at time `now` ms.
+    pub fn press(&mut self, flags: u32, x: f64, y: f64, now: f64) -> Press {
+        if flags & FLAG_SECONDARY != 0 {
+            return Press::Ignore;
+        }
+        self.moved = false;
+        if now - self.last_tap < DOUBLE_TAP_MS || flags & FLAG_RESET != 0 {
+            self.last_tap = 0.0;
+            return Press::Reset;
+        }
+        self.last_tap = now;
+        self.dragging = true;
+        self.start = (x, y);
+        Press::Drag
+    }
+
+    /// Starts a drag at (`x`, `y`) px with no tap or reset (the engine side of a press).
+    pub fn begin(&mut self, x: f64, y: f64) {
+        self.moved = false;
+        self.dragging = true;
+        self.start = (x, y);
+    }
+
+    /// The press was held still for `HOLD_MS`: true opens the menu and ends the drag.
+    pub fn hold(&mut self) -> bool {
+        if self.moved {
+            return false;
+        }
+        self.dragging = false;
+        true
+    }
+
+    /// A pointer move to (`x`, `y`) px: no drag, a move inside the hold, or the move that ends the hold.
+    pub fn drag(&mut self, flags: u32, x: f64, y: f64) -> Move {
+        if !self.dragging {
+            return Move::None;
+        }
+        let limit = if flags & FLAG_TOUCH != 0 {
+            MOVE_PX_TOUCH
         } else {
-            0.5
+            MOVE_PX
         };
-        Knob {
+        if !self.moved && (x - self.start.0).hypot(y - self.start.1) > limit {
+            self.moved = true;
+            return Move::ValueMoved;
+        }
+        Move::Value
+    }
+
+    /// Pointer up or cancel: true when it ended a drag.
+    pub fn release(&mut self) -> bool {
+        std::mem::replace(&mut self.dragging, false)
+    }
+
+    /// Travel (0..1 of the whole sweep) of a drag to (`x`, `y`) px: up or right is positive.
+    fn travel(&self, flags: u32, x: f64, y: f64) -> f64 {
+        let sens = if flags & FLAG_SHIFT != 0 { FINE_DRAG_PX } else { DRAG_PX };
+        (self.start.1 - y + (x - self.start.0)) / sens
+    }
+}
+
+/// What a dial draws: the law of its param (range, taper, readout) and the modulation shown, with no value. The
+/// page keeps one per dial and draws the value the engine reported.
+#[derive(Clone, Debug)]
+pub struct Dial {
+    param: Option<&'static ParamMeta>,
+    min: f64,
+    max: f64,
+    modr: Option<ModRange>,
+}
+
+impl Dial {
+    /// A dial on `param`, or on a plain 0..1 position.
+    pub fn new(param: Option<&'static ParamMeta>) -> Self {
+        Dial {
             param,
             min: param.map_or(0.0, |m| shortest(m.min)),
             max: param.map_or(1.0, |m| shortest(m.max)),
-            default,
-            value: if value.is_finite() { value } else { default },
             modr: None,
-            dragging: false,
-            start: (0.0, 0.0),
-            start_norm: 0.0,
-            last_tap: 0.0,
-            moved: false,
         }
     }
 
@@ -229,10 +315,6 @@ impl Knob {
 
     pub fn max(&self) -> f64 {
         self.max
-    }
-
-    pub fn value(&self) -> f64 {
-        self.value
     }
 
     fn clamp(&self, v: f64) -> f64 {
@@ -253,105 +335,6 @@ impl Knob {
         }
     }
 
-    fn commit(&mut self, v: f64) {
-        self.value = self.clamp(v);
-    }
-
-    /// Shows `v` (from outside, e.g. an automation echo); ignored when not finite.
-    pub fn set(&mut self, v: f64) {
-        if v.is_finite() {
-            self.value = self.clamp(v);
-        }
-    }
-
-    /// Back to the default, clamped into range.
-    pub fn reset(&mut self) {
-        self.commit(self.default);
-    }
-
-    /// A press at (`x`, `y`) px at time `now` ms.
-    pub fn press(&mut self, flags: u32, x: f64, y: f64, now: f64) -> Press {
-        if flags & FLAG_SECONDARY != 0 {
-            return Press::Ignore;
-        }
-        self.moved = false;
-        if now - self.last_tap < DOUBLE_TAP_MS || flags & FLAG_RESET != 0 {
-            self.last_tap = 0.0;
-            return Press::Reset;
-        }
-        self.last_tap = now;
-        self.dragging = true;
-        self.start = (x, y);
-        self.start_norm = self.norm_of(self.value);
-        Press::Drag
-    }
-
-    /// The press was held still for `HOLD_MS`: true opens the menu and ends the drag.
-    pub fn hold(&mut self) -> bool {
-        if self.moved {
-            return false;
-        }
-        self.dragging = false;
-        true
-    }
-
-    /// A pointer move to (`x`, `y`) px: up or right raises the value.
-    pub fn drag(&mut self, flags: u32, x: f64, y: f64) -> Move {
-        if !self.dragging {
-            return Move::None;
-        }
-        let sens = if flags & FLAG_SHIFT != 0 { FINE_DRAG_PX } else { DRAG_PX };
-        let dy = self.start.1 - y + (x - self.start.0);
-        let limit = if flags & FLAG_TOUCH != 0 {
-            MOVE_PX_TOUCH
-        } else {
-            MOVE_PX
-        };
-        let mut r = Move::Value;
-        if !self.moved && (x - self.start.0).hypot(y - self.start.1) > limit {
-            self.moved = true;
-            r = Move::ValueMoved;
-        }
-        let t = 0f64.max(1f64.min(self.start_norm + dy / sens));
-        self.commit(self.value_at(t));
-        r
-    }
-
-    /// Pointer up or cancel: true when it ended a drag.
-    pub fn release(&mut self) -> bool {
-        std::mem::replace(&mut self.dragging, false)
-    }
-
-    /// A wheel turn: one step up for a negative `dy`, down otherwise.
-    pub fn wheel(&mut self, flags: u32, dy: f64) {
-        let step = if flags & FLAG_SHIFT != 0 {
-            FINE_WHEEL_STEP
-        } else {
-            WHEEL_STEP
-        };
-        let step = step * if dy < 0.0 { 1.0 } else { -1.0 };
-        let t = 0f64.max(1f64.min(self.norm_of(self.value) + step));
-        self.commit(self.value_at(t));
-    }
-
-    /// Key `key` (a DOM key name) on the focused dial.
-    pub fn key(&mut self, key: &str, flags: u32) -> Key {
-        let step = if flags & FLAG_SHIFT != 0 {
-            FINE_KEY_STEP
-        } else {
-            KEY_STEP
-        };
-        let dir = match key {
-            "Enter" if flags & FLAG_TYPED != 0 => return Key::Type,
-            "ArrowUp" | "ArrowRight" => 1.0,
-            "ArrowDown" | "ArrowLeft" => -1.0,
-            _ => return Key::None,
-        };
-        let t = self.norm_of(self.value) + dir * step;
-        self.commit(self.value_at(t));
-        Key::Step
-    }
-
     /// Sets the modulation shown; returns false when it is what is shown already.
     pub fn set_mod(&mut self, m: Option<ModRange>) -> bool {
         let same = match (&self.modr, &m) {
@@ -363,8 +346,9 @@ impl Knob {
         !same
     }
 
-    pub fn view(&self) -> KnobView {
-        let t = self.norm_of(self.value);
+    /// The dial at `value`.
+    pub fn view(&self, value: f64) -> KnobView {
+        let t = self.norm_of(value);
         let angle = START_DEG + t * SWEEP_DEG;
         let bipolar = self.min < 0.0 && self.max > 0.0;
         let anchor_t = if bipolar { self.norm_of(0.0) } else { 0.0 };
@@ -378,7 +362,7 @@ impl Knob {
             ..KnobView::default()
         };
         if let Some(p) = self.param {
-            ui_law::readout(p, self.value as f32, Readout::Knob, &mut v.text);
+            ui_law::readout(p, value as f32, Readout::Knob, &mut v.text);
         }
         if let Some(m) = self.modr {
             let at = |o: f64| START_DEG + 0f64.max(1f64.min(t + o)) * SWEEP_DEG;
@@ -399,6 +383,143 @@ impl Knob {
             v.neg = !m.neg.is_nan() && m.neg != 0.0;
         }
         v
+    }
+}
+
+/// A knob with its value: the engine runs one for a drag, wheel turn or key step on the value it holds.
+#[derive(Clone, Debug)]
+pub struct Knob {
+    dial: Dial,
+    default: f64,
+    value: f64,
+    pointer: Pointer,
+    start_norm: f64,
+}
+
+impl Knob {
+    /// A knob on `param` (its range, taper and readout), or on a plain 0..1 position. `value` and `default` are NaN
+    /// when not given: the default is then the param's, else the value, else 0.5; the value is then the default.
+    pub fn new(param: Option<&'static ParamMeta>, value: f64, default: f64) -> Self {
+        let default = if default.is_finite() {
+            default
+        } else if let Some(m) = param {
+            shortest(m.default)
+        } else if value.is_finite() {
+            value
+        } else {
+            0.5
+        };
+        Knob {
+            dial: Dial::new(param),
+            default,
+            value: if value.is_finite() { value } else { default },
+            pointer: Pointer::default(),
+            start_norm: 0.0,
+        }
+    }
+
+    pub fn min(&self) -> f64 {
+        self.dial.min
+    }
+
+    pub fn max(&self) -> f64 {
+        self.dial.max
+    }
+
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    fn commit(&mut self, v: f64) {
+        self.value = self.dial.clamp(v);
+    }
+
+    /// Takes `v` (from outside); ignored when not finite.
+    pub fn set(&mut self, v: f64) {
+        if v.is_finite() {
+            self.value = self.dial.clamp(v);
+        }
+    }
+
+    /// Back to the default, clamped into range.
+    pub fn reset(&mut self) {
+        self.commit(self.default);
+    }
+
+    /// A press at (`x`, `y`) px at time `now` ms.
+    pub fn press(&mut self, flags: u32, x: f64, y: f64, now: f64) -> Press {
+        let r = self.pointer.press(flags, x, y, now);
+        if r == Press::Drag {
+            self.start_norm = self.dial.norm_of(self.value);
+        }
+        r
+    }
+
+    /// Starts a drag at (`x`, `y`) px from the value held, with no tap or reset (the engine side of a press).
+    pub fn begin(&mut self, x: f64, y: f64) {
+        self.pointer.begin(x, y);
+        self.start_norm = self.dial.norm_of(self.value);
+    }
+
+    /// The press was held still for `HOLD_MS`: true opens the menu and ends the drag.
+    pub fn hold(&mut self) -> bool {
+        self.pointer.hold()
+    }
+
+    /// A pointer move to (`x`, `y`) px: up or right raises the value.
+    pub fn drag(&mut self, flags: u32, x: f64, y: f64) -> Move {
+        let r = self.pointer.drag(flags, x, y);
+        if r != Move::None {
+            let t = 0f64.max(1f64.min(self.start_norm + self.pointer.travel(flags, x, y)));
+            self.commit(self.dial.value_at(t));
+        }
+        r
+    }
+
+    /// Pointer up or cancel: true when it ended a drag.
+    pub fn release(&mut self) -> bool {
+        self.pointer.release()
+    }
+
+    /// A wheel turn: one step up for a negative `dy`, down otherwise.
+    pub fn wheel(&mut self, flags: u32, dy: f64) {
+        let step = if flags & FLAG_SHIFT != 0 {
+            FINE_WHEEL_STEP
+        } else {
+            WHEEL_STEP
+        };
+        let step = step * if dy < 0.0 { 1.0 } else { -1.0 };
+        let t = 0f64.max(1f64.min(self.dial.norm_of(self.value) + step));
+        self.commit(self.dial.value_at(t));
+    }
+
+    /// Key `key` (a DOM key name) on the focused dial.
+    pub fn key(&mut self, key: &str, flags: u32) -> Key {
+        let (r, dir) = key_dir(key, flags);
+        if r == Key::Step {
+            self.step(flags, dir);
+        }
+        r
+    }
+
+    /// An arrow-key step: `dir` +1 up, -1 down.
+    pub fn step(&mut self, flags: u32, dir: f64) {
+        let step = if flags & FLAG_SHIFT != 0 {
+            FINE_KEY_STEP
+        } else {
+            KEY_STEP
+        };
+        let t = self.dial.norm_of(self.value) + dir.signum() * step;
+        self.commit(self.dial.value_at(t));
+    }
+
+    /// Sets the modulation shown; returns false when it is what is shown already.
+    pub fn set_mod(&mut self, m: Option<ModRange>) -> bool {
+        self.dial.set_mod(m)
+    }
+
+    pub fn view(&self) -> KnobView {
+        self.dial.view(self.value)
     }
 }
 
@@ -511,6 +632,66 @@ mod tests {
             Press::Reset,
             "early presses count from 0 ms"
         );
+    }
+
+    #[test]
+    fn the_page_side_reads_the_pointer_and_draws_a_given_value() {
+        let mut p = Pointer::default();
+        assert_eq!(p.press(FLAG_SECONDARY, 0.0, 0.0, 1000.0), Press::Ignore);
+        assert_eq!(p.press(0, 0.0, 0.0, 1000.0), Press::Drag);
+        assert_eq!(p.drag(0, 3.0, 0.0), Move::Value);
+        assert_eq!(p.drag(0, 0.0, -14.0), Move::ValueMoved);
+        assert!(!p.hold(), "moved");
+        assert!(p.release());
+        assert_eq!(p.press(0, 0.0, 0.0, 1100.0), Press::Reset);
+        assert_eq!(p.drag(0, 0.0, -50.0), Move::None);
+        assert_eq!(plain(0.25).view(), Dial::new(None).view(0.25));
+        let m = param_meta::meta(403).unwrap();
+        let d = Dial::new(Some(m));
+        assert_eq!((d.min(), d.max()), (shortest(m.min), shortest(m.max)));
+        assert_eq!(d.view(3.25), Knob::new(Some(m), 3.25, NAN).view());
+        assert_eq!(key_dir("ArrowRight", 0), (Key::Step, 1.0));
+        assert_eq!(key_dir("ArrowDown", FLAG_SHIFT), (Key::Step, -1.0));
+        assert_eq!(key_dir("Enter", FLAG_TYPED), (Key::Type, 0.0));
+        assert_eq!(key_dir("Enter", 0), (Key::None, 0.0));
+    }
+
+    #[test]
+    fn wheels_map_the_pointer_to_their_span_and_back_to_a_thumb() {
+        assert_eq!(wheel_value(false, 6.0, 0.0, 112.0), 1.0, "top of the mod wheel");
+        assert_eq!(wheel_value(false, 106.0, 0.0, 112.0), 0.0, "bottom");
+        assert_eq!(wheel_value(false, 56.0, 0.0, 112.0), 0.5);
+        assert_eq!(wheel_value(false, -50.0, 0.0, 112.0), 1.0, "above the track");
+        assert_eq!(wheel_value(true, 56.0, 0.0, 112.0), 0.0, "middle of the pitch wheel");
+        assert_eq!(wheel_value(true, 106.0, 0.0, 112.0), -1.0);
+        assert_eq!(wheel_value(true, 306.0, 200.0, 112.0), -1.0, "the track's own top");
+        assert_eq!(
+            wheel_value(false, 3.0, 0.0, 0.0),
+            1.0,
+            "a collapsed track still answers"
+        );
+        assert_eq!(wheel_value(true, f32::NAN, 0.0, 112.0), 0.0);
+        assert_eq!(wheel_thumb(false, 1.0), 0.0);
+        assert_eq!(wheel_thumb(false, 0.25), 0.75);
+        assert_eq!(wheel_thumb(true, 0.0), 0.5);
+        assert_eq!(wheel_thumb(true, -1.0), 1.0);
+        assert_eq!(wheel_thumb(true, 9.0), 0.0);
+        for y in [10.0, 40.0, 90.0] {
+            let v = wheel_value(false, y, 0.0, 112.0);
+            assert!((wheel_thumb(false, v) - (y - 6.0) / 100.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn begin_starts_a_drag_from_the_held_value_without_a_tap() {
+        let mut k = plain(0.5);
+        k.begin(10.0, 10.0);
+        assert_eq!(k.drag(0, 10.0, -4.0), Move::ValueMoved);
+        assert!((k.value() - 0.6).abs() < 1e-12);
+        let mut k = plain(0.5);
+        k.begin(0.0, 0.0);
+        assert!(k.release());
+        assert_eq!(k.press(0, 0.0, 0.0, 1000.0), Press::Drag, "begin leaves no tap behind");
     }
 
     #[test]

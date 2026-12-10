@@ -18,33 +18,30 @@ pub const ROW_KINDS: [&str; 6] = [
     "LEARNED",
 ];
 
-/// One raw MIDI message of `len` bytes: plays it, writes what it did as [kind, a, b, c] rows into the ext PCM
-/// buffer and returns the row count: 1 note on (note, velocity), 2 note off (note, release velocity or -1),
-/// 3 note expression (note, kind, value), 4 set param (id, value), 5 all notes off, 6 MIDI learn finished
-/// (store `midi_map_export`).
+/// One raw MIDI message of `len` bytes received at page time `event_ms` (its MIDI timestamp): queues what it
+/// plays for the event's sample, writes what it does as [kind, a, b, c] rows into the ext PCM buffer and returns the
+/// row count: 1 note on (note, velocity), 2 note off (note, release velocity or -1), 3 note expression (note, kind,
+/// value), 4 set param (id, value), 5 all notes off, 6 MIDI learn finished (store `midi_map_export`).
 #[no_mangle]
-pub unsafe extern "C" fn midi_message(ptr: *mut WasmHost, b0: u32, b1: u32, b2: u32, len: usize) -> usize {
+pub unsafe extern "C" fn midi_message(
+    ptr: *mut WasmHost,
+    b0: u32,
+    b1: u32,
+    b2: u32,
+    len: usize,
+    event_ms: f64,
+) -> usize {
     let host = &mut *ptr;
     let bytes = [b0 as u8, b1 as u8, b2 as u8];
     let arp_on = host.engine.get_param(PARAM_ARP_ON) >= 0.5;
     let mut actions = Vec::new();
     host.midi.handle(&bytes[..len.min(3)], arp_on, &mut actions);
-    for action in &actions {
-        let e = &mut host.engine;
-        match *action {
-            MidiAction::NoteOn { note, velocity } => e.note_on(note & 0x7F, velocity),
-            MidiAction::NoteOff {
-                note,
-                velocity: Some(v),
-            } => e.note_off_velocity(note & 0x7F, v),
-            MidiAction::NoteOff { note, velocity: None } => e.note_off(note & 0x7F),
-            MidiAction::NoteExpression { note, kind, value } => e.set_note_expression(note & 0x7F, kind, value),
-            MidiAction::Param { id, value } => e.set_param(id, value),
-            MidiAction::AllNotesOff => e.all_notes_off(),
-            MidiAction::Learned => {}
+    let at = crate::input_frame(host, event_ms);
+    for &action in &actions {
+        if action != MidiAction::Learned {
+            crate::schedule(host, at, action);
         }
     }
-    host.engine.write_telemetry(&mut host.telemetry);
     for (row, action) in host.ext_pcm.chunks_exact_mut(ROW).zip(&actions) {
         let values = match *action {
             MidiAction::NoteOn { note, velocity } => [1.0, note as f32, velocity, 0.0],
@@ -109,6 +106,13 @@ mod tests {
     use crate::env::param_from_norm;
     use crate::{engine_create, engine_destroy, engine_get_param, engine_set_param};
 
+    /// A message at no page time, applied as the next block would apply it.
+    unsafe fn midi_now(h: *mut WasmHost, b0: u32, b1: u32, b2: u32, len: usize) -> usize {
+        let n = midi_message(h, b0, b1, b2, len, f64::NAN);
+        crate::engine_inputs_flush(h);
+        n
+    }
+
     fn hr<'a>(h: *mut WasmHost) -> &'a mut WasmHost {
         unsafe { &mut *h }
     }
@@ -120,13 +124,13 @@ mod tests {
             assert_eq!(midi_learn_target(h), -1);
             midi_learn_start(h, 182);
             assert_eq!(midi_learn_target(h), 182);
-            assert_eq!(midi_message(h, 0xb0, 74, 127, 3), 2);
+            assert_eq!(midi_now(h, 0xb0, 74, 127, 3), 2);
             assert_eq!(
                 &hr(h).ext_pcm[..8],
                 &[6.0, 0.0, 0.0, 0.0, 4.0, 182.0, param_from_norm(182, 1.0), 0.0]
             );
             assert_eq!(midi_learn_target(h), -1);
-            assert_eq!(midi_message(h, 0xb0, 74, 64, 3), 1);
+            assert_eq!(midi_now(h, 0xb0, 74, 64, 3), 1);
             let half = (64.0_f64 / 127.0) as f32;
             assert_eq!(&hr(h).ext_pcm[..3], &[4.0, 182.0, param_from_norm(182, half)]);
             let played = engine_get_param(h, 182);
@@ -156,18 +160,18 @@ mod tests {
     fn notes_and_the_pedal_come_back_as_rows() {
         unsafe {
             let h = engine_create(48_000.0);
-            assert_eq!(midi_message(h, 0x90, 60, 127, 3), 1);
+            assert_eq!(midi_now(h, 0x90, 60, 127, 3), 1);
             assert_eq!(&hr(h).ext_pcm[..4], &[1.0, 60.0, 1.0, 0.0]);
-            assert_eq!(midi_message(h, 0x90, 60, 0, 3), 1);
+            assert_eq!(midi_now(h, 0x90, 60, 0, 3), 1);
             assert_eq!(&hr(h).ext_pcm[..4], &[2.0, 60.0, -1.0, 0.0]);
-            assert_eq!(midi_message(h, 0xd0, 127, 0, 2), 1);
+            assert_eq!(midi_now(h, 0xd0, 127, 0, 2), 1);
             assert_eq!(&hr(h).ext_pcm[..4], &[4.0, 1801.0, 1.0, 0.0]);
-            assert_eq!(midi_message(h, 0x90, 60, 127, 1), 0);
+            assert_eq!(midi_now(h, 0x90, 60, 127, 1), 0);
             engine_set_param(h, PARAM_ARP_ON, 0.0);
-            assert_eq!(midi_message(h, 0xb0, 64, 0, 3), 1);
+            assert_eq!(midi_now(h, 0xb0, 64, 0, 3), 1);
             assert_eq!(hr(h).ext_pcm[0], 5.0);
             engine_set_param(h, PARAM_ARP_ON, 1.0);
-            assert_eq!(midi_message(h, 0xb0, 64, 127, 3), 1);
+            assert_eq!(midi_now(h, 0xb0, 64, 127, 3), 1);
             assert_eq!(&hr(h).ext_pcm[..4], &[4.0, 1506.0, 1.0, 0.0]);
             engine_destroy(h);
         }

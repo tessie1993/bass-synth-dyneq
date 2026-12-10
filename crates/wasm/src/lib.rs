@@ -54,7 +54,7 @@ mod seq_text;
 
 mod history;
 mod snapshot;
-mod ui;
+mod views;
 
 #[cfg(feature = "rec")]
 mod rec;
@@ -64,6 +64,8 @@ mod rec_doc;
 mod rec_job;
 
 const MAX_BLOCK: usize = 2048;
+/// Inputs the queue holds without growing.
+const INPUT_QUEUE: usize = 1024;
 const TELEMETRY_LEN: usize = bass_synth_dsp::TELEMETRY_LEN;
 const BAND_CURVE_LEN: usize = 128;
 const WT_PREVIEW_LEN: usize = 64;
@@ -95,6 +97,13 @@ pub struct WasmHost {
     seq_log: Vec<f32>,
     osc_displays: [bass_synth_dsp::osc_view::OscDisplay; 3],
     osc_gesture: u32,
+    /// Knob drags in progress, by `engine_knob` target: gesture state next to the knob law, not a value.
+    knob_drags: Vec<(u32, bass_synth_dsp::knob::Knob)>,
+    /// Inputs waiting for their sample, the sample the next block starts at, and the page's last output
+    /// timestamp (audio-context s, performance ms).
+    inputs: bass_synth_dsp::params::InputQueue,
+    clock: u64,
+    time_ref: Option<(f64, f64)>,
 }
 
 #[no_mangle]
@@ -122,6 +131,10 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         seq_log: vec![0.0; SEQ_LOG_FLOATS],
         osc_displays: std::array::from_fn(bass_synth_dsp::osc_view::OscDisplay::for_osc),
         osc_gesture: 0,
+        knob_drags: Vec::with_capacity(4),
+        inputs: bass_synth_dsp::params::InputQueue::with_capacity(INPUT_QUEUE),
+        clock: 0,
+        time_ref: None,
     });
     Box::into_raw(host)
 }
@@ -133,13 +146,100 @@ pub unsafe extern "C" fn engine_destroy(ptr: *mut WasmHost) {
     }
 }
 
+/// Renders a block of `frames` samples. Each queued input is applied at its sample in the block: the block renders
+/// up to it, the input applies, the rest renders on.
 #[no_mangle]
 pub unsafe extern "C" fn engine_process(ptr: *mut WasmHost, frames: usize) {
     let host = &mut *ptr;
     let n = frames.min(MAX_BLOCK);
-    host.engine
-        .process_captured(&mut host.capture, &mut host.out_l[..n], &mut host.out_r[..n]);
+    let start = host.clock;
+    let mut pos = 0;
+    while let Some((off, input)) = host.inputs.pop_due(start, n) {
+        if off > pos {
+            host.engine
+                .process_captured(&mut host.capture, &mut host.out_l[pos..off], &mut host.out_r[pos..off]);
+            pos = off;
+        }
+        apply_input(host, input);
+    }
+    if pos < n {
+        host.engine
+            .process_captured(&mut host.capture, &mut host.out_l[pos..n], &mut host.out_r[pos..n]);
+    }
+    host.clock = start + n as u64;
     host.engine.write_telemetry(&mut host.telemetry);
+}
+
+fn apply_input(host: &mut WasmHost, input: bass_synth_dsp::params::Input) {
+    host.engine.apply_input(input);
+    if let bass_synth_dsp::midi_map::MidiAction::Param { id, .. } = input {
+        host.engine.write_param_telemetry(id, &mut host.telemetry);
+    }
+}
+
+/// Sets param `id` now, with the telemetry it moves.
+pub(crate) fn set_param(host: &mut WasmHost, id: u32, val: f32) {
+    host.engine.set_param(id, val);
+    host.engine.write_param_telemetry(id, &mut host.telemetry);
+}
+
+/// The sample an input made at page time `event_ms` applies at: from the last `engine_time_ref`, else the start of
+/// the next block.
+pub(crate) fn input_frame(host: &WasmHost, event_ms: f64) -> u64 {
+    host.time_ref
+        .and_then(|(ctx, perf)| bass_synth_dsp::params::event_frame(event_ms, ctx, perf, host.engine.sample_rate))
+        .unwrap_or(host.clock)
+}
+
+/// Queues `input` for the sample `at`.
+pub(crate) fn schedule(host: &mut WasmHost, at: u64, input: bass_synth_dsp::params::Input) {
+    host.inputs.push(at, input);
+}
+
+/// Sample the block about to render starts at (the worklet's `currentFrame`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_clock(ptr: *mut WasmHost, frame: f64) {
+    if frame.is_finite() && frame >= 0.0 {
+        (*ptr).clock = frame as u64;
+    }
+}
+
+/// The page's output timestamp: audio-context time `context_s` was output at performance time `perf_ms`. Inputs
+/// that follow carry their own performance time.
+#[no_mangle]
+pub unsafe extern "C" fn engine_time_ref(ptr: *mut WasmHost, context_s: f64, perf_ms: f64) {
+    (*ptr).time_ref = (context_s.is_finite() && perf_ms.is_finite()).then_some((context_s, perf_ms));
+}
+
+/// Applies every queued input now, in order (while the audio is off no block renders them).
+#[no_mangle]
+pub unsafe extern "C" fn engine_inputs_flush(ptr: *mut WasmHost) {
+    let host = &mut *ptr;
+    while let Some(input) = host.inputs.pop_any() {
+        apply_input(host, input);
+    }
+}
+
+/// A key of the page's keyboard at page time `event_ms`: `on` 1 plays `note` at `vel` (as `engine_note_on`), 0
+/// releases it (release velocity `vel`, or none when negative).
+#[no_mangle]
+pub unsafe extern "C" fn engine_key(ptr: *mut WasmHost, note: u32, on: u32, vel: f32, event_ms: f64) {
+    use bass_synth_dsp::midi_map::MidiAction;
+    let host = &mut *ptr;
+    let note = (note & 0x7F) as u8;
+    let input = if on != 0 {
+        MidiAction::NoteOn {
+            note,
+            velocity: key_velocity(vel),
+        }
+    } else {
+        MidiAction::NoteOff {
+            note,
+            velocity: (vel >= 0.0).then_some(vel),
+        }
+    };
+    let at = input_frame(host, event_ms);
+    schedule(host, at, input);
 }
 
 #[no_mangle]
@@ -509,11 +609,16 @@ pub unsafe extern "C" fn engine_all_notes_off(ptr: *mut WasmHost) {
 
 #[no_mangle]
 pub unsafe extern "C" fn engine_set_param(ptr: *mut WasmHost, id: u32, val: f32) {
+    set_param(&mut *ptr, id, val);
+}
+
+/// Param `id` to `val` (a value from a Rust law: parsed text, a table entry) at page time `event_ms`, applied at
+/// its sample.
+#[no_mangle]
+pub unsafe extern "C" fn engine_param_at(ptr: *mut WasmHost, id: u32, val: f32, event_ms: f64) {
     let host = &mut *ptr;
-    host.engine.set_param(id, val);
-    if id >= 400 {
-        host.engine.write_telemetry(&mut host.telemetry);
-    }
+    let at = input_frame(host, event_ms);
+    schedule(host, at, bass_synth_dsp::midi_map::MidiAction::Param { id, value: val });
 }
 
 #[no_mangle]
@@ -854,6 +959,157 @@ mod tests {
         assert!((sample_cycles(48_000, 48_000.0) - 65.40639).abs() < 1e-4);
         assert!((sample_cycles(24_000, 48_000.0) - 32.703195).abs() < 1e-4);
         assert!(sample_cycles(64, 0.0).is_finite());
+    }
+
+    use bass_synth_dsp::midi_map::MidiAction;
+
+    /// An engine playing a note, a few blocks in.
+    unsafe fn playing() -> *mut WasmHost {
+        let e = engine_create(48_000.0);
+        engine_init_patch(e);
+        engine_note_on(e, 36, 0.9);
+        for _ in 0..4 {
+            engine_process(e, 128);
+        }
+        e
+    }
+
+    unsafe fn out(e: *const WasmHost, n: usize) -> Vec<f32> {
+        let mut v = core::slice::from_raw_parts(engine_out_l_ptr(e), n).to_vec();
+        v.extend_from_slice(core::slice::from_raw_parts(engine_out_r_ptr(e), n));
+        v
+    }
+
+    /// The reference: the block rendered in two halves by hand around `apply`.
+    unsafe fn halves(k: usize, apply: impl FnOnce(*mut WasmHost)) -> Vec<f32> {
+        let e = playing();
+        engine_process(e, k);
+        let mut l = core::slice::from_raw_parts(engine_out_l_ptr(e), k).to_vec();
+        let mut r = core::slice::from_raw_parts(engine_out_r_ptr(e), k).to_vec();
+        apply(e);
+        engine_process(e, 128 - k);
+        l.extend_from_slice(core::slice::from_raw_parts(engine_out_l_ptr(e), 128 - k));
+        r.extend_from_slice(core::slice::from_raw_parts(engine_out_r_ptr(e), 128 - k));
+        engine_destroy(e);
+        l.extend(r);
+        l
+    }
+
+    #[test]
+    fn an_input_lands_exactly_at_its_sample() {
+        unsafe {
+            let e = playing();
+            let start = (*e).clock;
+            assert_eq!(start, 512);
+            schedule(&mut *e, start + 37, MidiAction::Param { id: 0, value: 0.0 });
+            engine_process(e, 128);
+            let got = out(e, 128);
+            assert_eq!(got, halves(37, |h| engine_set_param(h, 0, 0.0)));
+            let plain = playing();
+            engine_process(plain, 128);
+            let none = out(plain, 128);
+            assert_ne!(
+                got[37..128],
+                none[37..128],
+                "the input changed the sound from its sample on"
+            );
+            assert_eq!((*e).clock, 640);
+            assert!((*e).inputs.is_empty());
+            engine_destroy(e);
+            engine_destroy(plain);
+        }
+    }
+
+    #[test]
+    fn a_note_lands_at_its_sample_too() {
+        unsafe {
+            let e = playing();
+            let start = (*e).clock;
+            let note = MidiAction::NoteOn {
+                note: 48,
+                velocity: 1.0,
+            };
+            schedule(&mut *e, start + 64, note);
+            engine_process(e, 128);
+            assert_eq!(out(e, 128), halves(64, |h| (*h).engine.apply_input(note)));
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn late_and_out_of_order_inputs_clamp() {
+        unsafe {
+            let e = playing();
+            schedule(&mut *e, 3, MidiAction::Param { id: 0, value: 0.2 });
+            engine_process(e, 128);
+            assert_eq!(
+                out(e, 128),
+                halves(0, |h| engine_set_param(h, 0, 0.2)),
+                "late: sample 0"
+            );
+            engine_destroy(e);
+
+            let e = playing();
+            let start = (*e).clock;
+            schedule(&mut *e, start + 50, MidiAction::Param { id: 0, value: 0.3 });
+            schedule(&mut *e, start + 20, MidiAction::Param { id: 0, value: 0.1 });
+            engine_process(e, 128);
+            let want = halves(50, |h| {
+                engine_set_param(h, 0, 0.3);
+                engine_set_param(h, 0, 0.1);
+            });
+            assert_eq!(out(e, 128), want, "out of order: after the input made before it");
+            assert_eq!(engine_get_param(e, 0), 0.1);
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn page_times_map_to_samples_through_the_time_ref() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            assert_eq!(input_frame(&*e, 5.0), 0, "no time ref: the next block");
+            engine_clock(e, 4096.0);
+            assert_eq!(input_frame(&*e, f64::NAN), 4096);
+            engine_time_ref(e, 1.0, 2000.0);
+            assert_eq!(
+                input_frame(&*e, 2010.0),
+                48_480 + bass_synth_dsp::params::SCHEDULE_DELAY
+            );
+            engine_time_ref(e, f64::NAN, 2000.0);
+            assert_eq!(input_frame(&*e, 2010.0), 4096);
+            engine_param_at(e, 1800, 0.75, f64::NAN);
+            assert_eq!(engine_get_param(e, 1800), 0.0, "queued, not applied");
+            engine_inputs_flush(e);
+            assert_eq!(engine_get_param(e, 1800), 0.75);
+            engine_key(e, 40, 1, 0.0, f64::NAN);
+            engine_key(e, 40, 0, -1.0, f64::NAN);
+            assert_eq!((*e).inputs.len(), 2);
+            engine_process(e, 128);
+            assert!((*e).inputs.is_empty());
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn only_eq_params_rewrite_telemetry() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let t = bass_synth_dsp::telemetry::METER_OUT_L;
+            (&mut (*e).telemetry)[t] = 123.0;
+            (&mut (*e).telemetry)[bass_synth_dsp::telemetry::EQ_STATIC + 40] = 99.0;
+            engine_set_param(e, 1500, 1.0);
+            engine_set_param(e, 1800, 0.5);
+            assert_eq!((&(*e).telemetry)[t], 123.0);
+            assert_eq!((&(*e).telemetry)[bass_synth_dsp::telemetry::EQ_STATIC + 40], 99.0);
+            engine_set_param(e, 503, 6.0);
+            assert_eq!((&(*e).telemetry)[t], 123.0, "an EQ param writes only the EQ curves");
+            assert_eq!(
+                (&(*e).telemetry)[bass_synth_dsp::telemetry::EQ_STATIC + 40],
+                (*e).engine.eq.static_curve_db[40]
+            );
+            engine_destroy(e);
+        }
     }
 
     #[test]

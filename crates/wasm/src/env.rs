@@ -2,8 +2,6 @@
 //! curve-handle drag, the BPM|MS switch, and param tapers for automation and MIDI. All run on the main-thread
 //! engine; results reach the worklet as params.
 
-use crate::ui::{ui_param, UiModel};
-use crate::ui_law::put;
 use crate::{write_text, WasmHost};
 use bass_synth_dsp::envelope::{self, EnvParams, GRAPH_LEN};
 use bass_synth_dsp::modulation::NUM_ENVS;
@@ -55,48 +53,6 @@ pub unsafe extern "C" fn env_knob_readout(ptr: *mut WasmHost, env: u32, field: u
         envelope::knob_readout(i, p, field, pos, level_db != 0, &mut s);
     }
     write_text(host, &s)
-}
-
-/// The page model's envelope `env` (the values it shows), so its knobs draw without asking the engine.
-unsafe fn ui_env(m: *const UiModel, env: u32) -> Option<(usize, EnvParams)> {
-    let i = env as usize;
-    (i < NUM_ENVS).then(|| (i, envelope::params_from(i, |id| ui_param(m, id))))
-}
-
-/// `env_knob_param` from the page model.
-#[no_mangle]
-pub unsafe extern "C" fn ui_env_knob_param(m: *const UiModel, env: u32, field: u32) -> u32 {
-    match ui_env(m, env) {
-        Some((i, p)) if field < envelope::KNOB_FIELDS => envelope::knob_param(i, &p, field),
-        _ => 0,
-    }
-}
-
-/// `env_knob_get` from the page model.
-#[no_mangle]
-pub unsafe extern "C" fn ui_env_knob_get(m: *const UiModel, env: u32, field: u32) -> f32 {
-    match ui_env(m, env) {
-        Some((i, p)) if field < envelope::KNOB_FIELDS => {
-            envelope::knob_pos(i, &p, field, ui_param(m, envelope::knob_param(i, &p, field)))
-        }
-        _ => 0.0,
-    }
-}
-
-/// `env_knob_readout` from the page model, into the UI text buffer; returns the byte length.
-#[no_mangle]
-pub unsafe extern "C" fn ui_env_knob_readout(
-    m: *const UiModel,
-    env: u32,
-    field: u32,
-    pos: f32,
-    level_db: u32,
-) -> usize {
-    let mut s = String::new();
-    if let Some((i, p)) = ui_env(m, env) {
-        envelope::knob_readout(i, &p, field, pos, level_db != 0, &mut s);
-    }
-    put(&s)
 }
 
 /// Graph of one envelope into the ext PCM buffer (layout: `envelope::graph`); returns the float count.
