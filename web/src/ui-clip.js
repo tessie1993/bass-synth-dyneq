@@ -235,10 +235,10 @@ export function mountClipUi(ctx) {
   const cHelp = pane('GESTURES', 'sq-pane-help', true);
   const helpList = seqEl('ul', 'sq-hint');
   [
-    'DRAW: tap to add a note, drag a note to move it, drag its end to resize it.',
+    'DRAW: tap to add a note, drag a note to move it, drag its end to resize it. Touch: tap a note to remove it.',
     'SELECT: drag a box, then drag the notes. ERASE: tap or swipe over notes.',
     'Selected notes: the bar under the roll moves, transposes, lengthens, copies or deletes them.',
-    'Touch: a short note moves from anywhere on it; select it and drag the tab under its end to resize it.',
+    'Touch: a short note moves from anywhere on it; after moving or drawing it, drag the tab under its end to resize it.',
     'Hold a note for its menu: velocity, length, mute, delete. Hold an edit near an edge to scroll.',
     'Two fingers: pinch to zoom, drag to scroll. Wheel: scroll, Shift across, Ctrl zoom.',
     'Drag the ruler to set the clip length; drag in the VEL lane for velocity.',

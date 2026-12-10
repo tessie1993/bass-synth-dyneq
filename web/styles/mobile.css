@@ -681,7 +681,6 @@
   .sq-clip-side .sq-pane-cset .sq-field:not(.sq-wide) .sq-step-val { flex: 1 1 auto; min-width: 0; }
   .sq-clip-side .sq-pane-cset .sq-field:not(.sq-wide) > .sq-sel, .sq-clip-side .sq-pane-cset .sq-field:not(.sq-wide) > .sq-step { flex: 0 0 auto; width: 100%; box-sizing: border-box; }
   .sq-head .lib-open { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
-  .sq-roll, .sq-roll-wrap[data-view="create"] .sq-roll { height: clamp(200px, calc((100dvh - 232px - var(--nav-h) - var(--dock-h) - var(--mod-tab-h, 0px)) / var(--ui-zoom, 1)), 430px); }
 }
 @media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
   .main-workspace { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
