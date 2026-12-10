@@ -13,6 +13,7 @@ mod curves;
 mod device_store;
 mod env;
 mod formats;
+mod harm_edit;
 mod ids;
 mod keys;
 mod knob;
@@ -114,7 +115,7 @@ pub extern "C" fn engine_create(sample_rate: f32) -> *mut WasmHost {
         patch_file: Vec::new(),
         midi: bass_synth_dsp::midi_map::MidiMap::new(),
         seq_log: vec![0.0; SEQ_LOG_FLOATS],
-        osc_displays: Default::default(),
+        osc_displays: std::array::from_fn(bass_synth_dsp::osc_view::OscDisplay::for_osc),
         osc_gesture: 0,
     });
     Box::into_raw(host)
