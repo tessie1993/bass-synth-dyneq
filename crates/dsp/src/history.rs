@@ -32,6 +32,8 @@ pub struct Snapshot {
     graphs: Option<Vec<Vec<f32>>>,
     /// FX copies (`SlotRack::to_floats`).
     fx_copies: Vec<f32>,
+    /// The wavetable editor's table (shared, not copied); a saved blob does not carry it.
+    wt_doc: Option<Arc<str>>,
 }
 
 /// Graph `k` of the snapshot order into `buf`; returns its length.
@@ -59,6 +61,7 @@ impl Snapshot {
             params,
             graphs,
             fx_copies: engine.fx.slots.to_floats(),
+            wt_doc: engine.wt_doc().cloned(),
         }
     }
 
@@ -69,6 +72,9 @@ impl Snapshot {
             }
         }
         engine.fx_load_copies(&self.fx_copies);
+        if let Some(doc) = &self.wt_doc {
+            engine.restore_wt_doc(doc);
+        }
         let Some(graphs) = &self.graphs else { return };
         for (k, blob) in graphs.iter().enumerate() {
             match k.checked_sub(NUM_LFOS) {
@@ -90,7 +96,11 @@ impl Snapshot {
             .iter()
             .zip(&self.params)
             .all(|(&id, &v)| is_live_param(id) || same(engine.get_param(id), v));
-        let fx_same = all_same(&engine.fx.slots.to_floats(), &self.fx_copies);
+        let fx_same = all_same(&engine.fx.slots.to_floats(), &self.fx_copies)
+            && self
+                .wt_doc
+                .as_ref()
+                .is_none_or(|d| engine.wt_doc().is_some_and(|t| Arc::ptr_eq(t, d) || **t == **d));
         let Some(graphs) = &self.graphs else {
             return params_same && fx_same;
         };
@@ -131,6 +141,7 @@ impl Snapshot {
             params,
             graphs,
             fx_copies,
+            wt_doc: None,
         })
     }
 }

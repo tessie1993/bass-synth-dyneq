@@ -18,7 +18,9 @@ pub use harm::{
     table_harmonics, HarmEdit, HarmOp, Row as HarmRow, HARM_BINS, HARM_FRAMES, HARM_FRAME_KINDS, HARM_MENU, HARM_OPS,
     HARM_SAVE_LEN,
 };
-pub use wt::{frame_harmonics, frame_spectrum, spectrum_u, wt_draw_frames, WtView, SPEC_HARMONICS, WT_VIEWS};
+pub use wt::{
+    frame_harmonics, frame_spectrum, spectrum_u, wt_draw_frames, wt_draw_frames_keyed, WtView, SPEC_HARMONICS, WT_VIEWS,
+};
 pub use wte::{
     doc_floats, doc_keys, doc_text, Brush as WteBrush, Mask as WteMask, Row as WteRow, WtEdit, WteOp, GRID_STEPS,
     WTE_BINS, WTE_CYCLE, WTE_FRAME_KINDS, WTE_GROUPS, WTE_MAX_FRAMES, WTE_OPS, WTE_TEXTS, ZOOM_DEFAULT,

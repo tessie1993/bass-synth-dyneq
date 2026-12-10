@@ -68,6 +68,7 @@ pub mod tool_table;
 pub mod tuning;
 pub mod ui_law;
 pub mod wavetable;
+pub mod wt_doc;
 #[rustfmt::skip]
 pub mod dest_groups;
 #[rustfmt::skip]
@@ -910,6 +911,8 @@ pub struct BassSynthEngine {
     pub tuning: tuning::Tuning,
     /// Imported assets a patch names (`asset_ref`).
     pub assets: asset_ref::AssetTable,
+    /// The wavetable editor's table (`wt_doc`).
+    pub wt_doc: wt_doc::WtDoc,
     pub filter1_params: SynthFilterParams,
     pub filter2_params: SynthFilterParams,
     pub filter_extra: [FilterExtra; 2],
@@ -1097,6 +1100,7 @@ impl BassSynthEngine {
             noise_sample: NoiseSample::default(),
             tuning: tuning::Tuning::default(),
             assets: asset_ref::AssetTable::default(),
+            wt_doc: wt_doc::WtDoc::default(),
             filter1_params: SynthFilterParams::default(),
             filter2_params: SynthFilterParams::default(),
             filter_extra: [FilterExtra::default(); 2],

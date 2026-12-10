@@ -84,6 +84,20 @@ pub fn wt_draw_frames(frames: usize, real: usize, pos: f32) -> (usize, Vec<(usiz
     )
 }
 
+/// `wt_draw_frames` for a table whose key frames are `keys`: the keys are its own frames, the rest made.
+pub fn wt_draw_frames_keyed(frames: usize, keys: &[bool], pos: f32) -> (usize, Vec<(usize, bool)>) {
+    let frames = frames.max(1);
+    let (cur, list) = wt_draw_frames(frames, frames, pos);
+    let key = |f: usize| keys.get(f).copied().unwrap_or(false);
+    let mut all: Vec<usize> = list.into_iter().map(|x| x.0).collect();
+    if keys.iter().filter(|&&k| k).count() <= VIEW_MAX {
+        all.extend((0..frames).filter(|&f| key(f)));
+    }
+    all.sort_unstable();
+    all.dedup();
+    (cur, all.into_iter().map(|f| (f, key(f))).collect())
+}
+
 /// Line items through `pts`, one per pair of neighbours (the shell joins them into one path).
 fn poly(o: &mut Out, pts: &[(f32, f32)], style: Style, level: f32) {
     for s in pts.windows(2) {
@@ -180,7 +194,12 @@ enum Trace {
 /// (its harmonics as stems in the spectrum view) and its mark on the frame axis.
 pub(super) fn frames(e: &BassSynthEngine, bank: usize, pos: f32, size: (f32, f32), view: WtView, o: &mut Out) {
     let count = e.wavetable_frames(bank).max(1);
-    let (cur, list) = wt_draw_frames(count, e.wt_lib.real_frames(bank), pos);
+    let keys = e.wt_doc_keys();
+    let (cur, list) = if bank == crate::wavetable::NUM_WT_BANKS && keys.len() == count {
+        wt_draw_frames_keyed(count, keys, pos)
+    } else {
+        wt_draw_frames(count, e.wt_lib.real_frames(bank), pos)
+    };
     let st = Stack::new(size.0, size.1);
     let depth = |f: usize| if count > 1 { f as f32 / (count - 1) as f32 } else { 0.0 };
     for u in [0.0, 1.0] {
