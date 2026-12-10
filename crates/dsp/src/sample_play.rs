@@ -250,6 +250,8 @@ pub fn mod_field(x: &mut SmpExtras, k: u32) -> Option<&mut f32> {
         K_WIN_AMOUNT_RAND => &mut x.win_amount_rand,
         K_WIN_SKEW => &mut x.win_skew,
         K_WIN_SKEW_RAND => &mut x.win_skew_rand,
+        K_SPEC_LO => &mut x.spec_lo,
+        K_SPEC_HI => &mut x.spec_hi,
         _ => return None,
     })
 }
@@ -259,7 +261,15 @@ pub fn mod_field(x: &mut SmpExtras, k: u32) -> Option<&mut f32> {
 pub fn is_mod_key(k: u32) -> bool {
     matches!(
         k,
-        K_XFADE | K_EDGE_FADE | K_LENGTH_PCT | K_WIN_AMOUNT | K_WIN_AMOUNT_RAND | K_WIN_SKEW | K_WIN_SKEW_RAND
+        K_XFADE
+            | K_EDGE_FADE
+            | K_LENGTH_PCT
+            | K_WIN_AMOUNT
+            | K_WIN_AMOUNT_RAND
+            | K_WIN_SKEW
+            | K_WIN_SKEW_RAND
+            | K_SPEC_LO
+            | K_SPEC_HI
     )
 }
 
