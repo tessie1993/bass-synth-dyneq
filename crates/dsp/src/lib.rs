@@ -1206,7 +1206,14 @@ impl BassSynthEngine {
     }
 
     pub(crate) fn apply_factory(&mut self, p: &presets::FactoryPreset) {
-        self.apply_sound(p.params, p.mods, p.graphs);
+        match presets::wheel_route(p).filter(|_| !self.mod_locked) {
+            Some((row, extra)) => {
+                let params: Vec<(u32, f32)> = p.params.iter().copied().chain(extra).collect();
+                let mods: Vec<presets::Mod> = p.mods.iter().copied().chain([row]).collect();
+                self.apply_sound(&params, &mods, p.graphs);
+            }
+            None => self.apply_sound(p.params, p.mods, p.graphs),
+        }
     }
 
     fn apply_sound(&mut self, params: &[(u32, f32)], mods: &[presets::Mod], graphs: &[(usize, &[(f32, f32, f32)])]) {
