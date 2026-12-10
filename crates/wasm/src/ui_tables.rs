@@ -324,6 +324,7 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
         .chain(knob)
         .chain(readout)
         .chain(clip_rec)
+        .chain(crate::pages_view::page_ids())
         .collect()
 }
 
