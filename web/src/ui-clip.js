@@ -262,7 +262,7 @@ export function mountClipUi(ctx) {
     'Touch: a short note moves from anywhere on it; after moving or drawing it, drag the tab under its end to resize it.',
     'Hold a note for its menu: velocity, length, mute, delete. Hold an edit near an edge to scroll.',
     'Two fingers: pinch to zoom, drag to scroll. Wheel: scroll, Shift across, Ctrl zoom.',
-    'Drag the ruler to set the clip length; drag in the VEL lane for velocity.',
+    'Drag the end flag on the ruler for the clip length, the marker under it for where playback starts; drag in the VEL lane for velocity.',
     'Keys: arrows move, Shift + arrows octave or length, Delete, Ctrl + A, Ctrl + D, Esc.',
   ].forEach((t) => helpList.appendChild(seqEl('li', '', t)));
   cHelp.body.appendChild(helpList);
@@ -273,6 +273,7 @@ export function mountClipUi(ctx) {
   const rc = (fn, ...args) => {
     const r = canvas.getBoundingClientRect();
     sq('roll_size', r.width, r.height, gp(SEQ_ID.CLIP_LENGTH));
+    sq('roll_offset', gp(SEQ_ID.CLIP_OFFSET));
     return sq(fn, ...args);
   };
 
@@ -334,7 +335,7 @@ export function mountClipUi(ctx) {
   // ----- piano roll canvas: the Rust engine keeps notes, view and gestures; this paints and forwards pointers -----
   const roll = (() => {
     // What a pointer call asks for (FX_* in crates/dsp/src/roll.rs).
-    const FX = { COMMIT: 1, WRITE: 2, AUDITION: 4, KEY: 8, FULL: 16, LEN: 32, LEN_FIRST: 64, HOLD: 128, CLOSE_MENU: 256, SCROLL: 512 };
+    const FX = { COMMIT: 1, WRITE: 2, AUDITION: 4, KEY: 8, FULL: 16, MARKS: 32, MARKS_FIRST: 64, HOLD: 128, CLOSE_MENU: 256, SCROLL: 512 };
     const HOLD_MS = 500;
     const held = new Set();
     let edgeRaf = 0;
@@ -465,13 +466,28 @@ export function mountClipUi(ctx) {
       c.font = '10px sans-serif';
       c.textBaseline = 'alphabetic';
       for (let i = 0; i < nLabels; i++, o += 3) c.fillText(v[o + 2] ? `${v[o + 1]}.${v[o + 2]}` : String(v[o + 1]), v[o], 15);
-      c.fillStyle = pal.end;
+      // ruler marks after a head [head size, item size, count]: [kind 0 end flag / 1 start offset, held, line x, triangle x0 y0 x1 y1 x2 y2]
+      const marks = host.seqNumsOut(rc('roll_ruler'));
+      c.save();
       c.beginPath();
-      c.moveTo(xEnd, 3);
-      c.lineTo(xEnd - 10, 3);
-      c.lineTo(xEnd, 16);
-      c.closePath();
-      c.fill();
+      c.rect(keysW, 0, gw, h);
+      c.clip();
+      const [markHead, markSize] = marks;
+      for (let k = markHead; k < marks.length; k += markSize) {
+        const [kind, held, lx, x0, y0, x1, y1, x2, y2] = marks.slice(k, k + markSize);
+        c.strokeStyle = c.fillStyle = held ? pal.sel : kind ? pal.play : pal.end;
+        c.beginPath();
+        c.moveTo(lx, rulerH);
+        c.lineTo(lx, h - velH);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(x0, y0);
+        c.lineTo(x1, y1);
+        c.lineTo(x2, y2);
+        c.closePath();
+        c.fill();
+      }
+      c.restore();
       // notes: [x, y, w, pitch, alpha, 1 selected | 2 muted | 4 named]
       c.beginPath();
       c.rect(keysW, rulerH, gw, gridH);
@@ -658,9 +674,10 @@ export function mountClipUi(ctx) {
       if (fx & FX.COMMIT) commitEdit();
       if (fx & FX.KEY || (fx & FX.AUDITION && audible())) host.audition(pitch, vel, secs);
       if (fx & FX.FULL) say(`A clip holds up to ${value} notes`);
-      if (fx & FX.LEN) {
-        if (fx & FX.LEN_FIRST) host.pushUndo();
-        host.setParam(SEQ_ID.CLIP_LENGTH, value, false);
+      if (fx & FX.MARKS) {
+        if (fx & FX.MARKS_FIRST) host.pushUndo();
+        const m = host.seqNumsOut(sq('roll_marks_out'));
+        for (let k = 0; k < m.length; k += 2) host.setParam(m[k], m[k + 1], false);
       }
       if (fx & FX.HOLD) {
         holdTimer = setTimeout(() => {

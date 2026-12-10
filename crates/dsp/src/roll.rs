@@ -50,10 +50,10 @@ pub const FX_AUDITION: u32 = 4;
 pub const FX_KEY: u32 = 8;
 /// The clip is full; `value` is the note limit.
 pub const FX_FULL: u32 = 16;
-/// Set the clip length to `value` sixteenths.
-pub const FX_LEN: u32 = 32;
-/// First length change of this drag.
-pub const FX_LEN_FIRST: u32 = 64;
+/// A ruler mark moved: write `Roll::marks` to the clip parameters; `value` is the mark's new place in sixteenths.
+pub const FX_MARKS: u32 = 32;
+/// First change of this drag: the start of its single undo step.
+pub const FX_MARKS_FIRST: u32 = 64;
 /// A note is held: ask again with `hold` after the long-press time.
 pub const FX_HOLD: u32 = 128;
 /// Close the note menu.
@@ -66,6 +66,19 @@ pub const VIEW_HEAD: usize = 26;
 /// Size the page gives the readout of the note being edited.
 pub const READOUT_W: f64 = 132.0;
 pub const READOUT_H: f64 = 24.0;
+
+/// Marks on the ruler, as `Roll::ruler` lists them: the clip end flag (the clip length) and the start offset marker
+/// (where playback starts on launch).
+pub const MARK_END: u32 = 0;
+pub const MARK_OFFSET: u32 = 1;
+/// Values before the marks of `Roll::ruler`, and values per mark.
+pub const RULER_HEAD: usize = 3;
+pub const RULER_ITEM: usize = 9;
+const MARK_W: f64 = 10.0;
+const MARK_PAD: f64 = 4.0;
+const TOUCH_MARK_PAD: f64 = 14.0;
+/// Extra distance of a mark drawn in the other half of the ruler: where marks meet, the half touched decides.
+const MARK_BAND: f64 = 8.0;
 
 // Touch screens: a fingertip covers more than a row, so notes are found by their nearest edge within a pad; a long
 // note keeps a resize zone at its end, a short one moves from anywhere on it and, once selected, resizes from a tab
@@ -142,7 +155,12 @@ impl RollNote {
 
 #[derive(Clone, Debug)]
 enum Gest {
-    Len {
+    Mark {
+        mark: u32,
+        base: [i32; 2],
+        grab: f64,
+        x0: f64,
+        moved: bool,
         undo: bool,
     },
     Vel {
@@ -201,6 +219,7 @@ pub struct Roll {
     w: f64,
     h: f64,
     len: i32,
+    offset: i32,
     base_row_h: f64,
     rh: f64,
     ppt: f64,
@@ -227,6 +246,7 @@ impl Default for Roll {
             w: 300.0,
             h: 260.0,
             len: 32,
+            offset: 0,
             base_row_h: 16.0,
             rh: 16.0,
             ppt: 8.0,
@@ -293,6 +313,110 @@ impl Roll {
         self.h = if h > 0.0 { h } else { 260.0 };
         let max = CLIP_MAX_SIXTEENTHS as f64;
         self.len = (len16.round().clamp(1.0, max) as i32).max(1) * 2;
+    }
+
+    /// The clip's start offset parameter in sixteenths.
+    pub fn set_offset(&mut self, off16: f64) {
+        self.offset = off16.round().clamp(0.0, CLIP_MAX_SIXTEENTHS as f64 - 1.0) as i32;
+    }
+
+    /// The ruler marks in sixteenths as the clip parameters take them: [length, start offset].
+    pub fn marks(&self) -> [i32; 2] {
+        [self.len / 2, self.offset]
+    }
+
+    /// Where the marks sit in sixteenths, indexed by `MARK_*`: the end, and the offset as playback uses it.
+    fn mark_pos(&self) -> [i32; 2] {
+        let len16 = self.len / 2;
+        [len16, self.offset.min(len16 - 1).max(0)]
+    }
+
+    /// Ruler ticks `t` to sixteenths on the grid; a grid finer than a sixteenth or in triplets snaps to sixteenths.
+    fn mark_snap(&self, t: f64) -> i32 {
+        let g = self.gt() / 2.0;
+        let step = if g >= 1.0 && (g - g.round()).abs() < 1e-6 {
+            g.round()
+        } else {
+            1.0
+        };
+        ((t / 2.0 / step).round() * step) as i32
+    }
+
+    /// `base` with mark `mark` moved to `p` sixteenths, kept in order: 0 <= offset < end <= `CLIP_MAX_SIXTEENTHS`.
+    fn mark_moved(base: [i32; 2], mark: u32, p: i32) -> [i32; 2] {
+        let [end, off] = base;
+        let max = CLIP_MAX_SIXTEENTHS as i32;
+        if mark == MARK_END {
+            [p.clamp(off + 1, max), off]
+        } else {
+            [end, p.clamp(0, end - 1)]
+        }
+    }
+
+    // A mark's triangle spans [a, b] in x and sits in the top (end flag) or bottom (offset marker) half of the ruler.
+    fn mark_span(&self, mark: u32, t16: i32) -> (f64, f64) {
+        let x = self.x_of_tick(t16 as f64 * 2.0);
+        if mark == MARK_END {
+            (x - MARK_W, x)
+        } else {
+            (x - MARK_W / 2.0, x + MARK_W / 2.0)
+        }
+    }
+
+    /// The mark under a pointer on the ruler and its place in ticks: the nearest within a pad (a fingertip on touch
+    /// screens), the half of the ruler touched deciding between marks that meet. Marks scrolled out of the grid are
+    /// not found.
+    fn hit_mark(&self, x: f64, y: f64) -> Option<(u32, f64)> {
+        let pad = if self.coarse { TOUCH_MARK_PAD } else { MARK_PAD };
+        let top = y < RULER_H / 2.0;
+        let pos = self.mark_pos();
+        let mut best: Option<(u32, f64, f64)> = None;
+        for mark in [MARK_END, MARK_OFFSET] {
+            let (a, b) = self.mark_span(mark, pos[mark as usize]);
+            if b < KEYS_W || a > self.w {
+                continue;
+            }
+            let dx = if x < a {
+                a - x
+            } else if x > b {
+                x - b
+            } else {
+                0.0
+            };
+            if dx > pad {
+                continue;
+            }
+            let score = dx + if top == (mark == MARK_END) { 0.0 } else { MARK_BAND };
+            if best.map_or(true, |b| score < b.2) {
+                best = Some((mark, pos[mark as usize] as f64 * 2.0, score));
+            }
+        }
+        best.map(|b| (b.0, b.1))
+    }
+
+    /// Ruler draw data. Head: 0 `RULER_HEAD`, 1 `RULER_ITEM`, 2 mark count. Then per mark [kind (`MARK_*`), 1 while dragged, x of its line through
+    /// the grid, the three corners of its triangle x0 y0 x1 y1 x2 y2].
+    pub fn ruler(&self, out: &mut Vec<f64>) {
+        out.clear();
+        out.extend([RULER_HEAD as f64, RULER_ITEM as f64, 0.0]);
+        let held = match &self.gest {
+            Some((_, Gest::Mark { mark, .. })) => Some(*mark),
+            _ => None,
+        };
+        let pos = self.mark_pos();
+        let mid = RULER_H / 2.0;
+        for mark in [MARK_OFFSET, MARK_END] {
+            let (a, b) = self.mark_span(mark, pos[mark as usize]);
+            let line = self.x_of_tick(pos[mark as usize] as f64 * 2.0);
+            let tri = if mark == MARK_END {
+                [b, 2.0, a, 2.0, b, mid + 2.0]
+            } else {
+                [a, mid, b, mid, line, RULER_H - 1.0]
+            };
+            out.extend([mark as f64, (held == Some(mark)) as u8 as f64, line.round() + 0.5]);
+            out.extend(tri);
+            out[2] += 1.0;
+        }
     }
 
     /// Replaces the notes; selection, gesture and note menu are dropped.
@@ -537,7 +661,7 @@ impl Roll {
 
     /// Ticks the view may span: the clip, or every length the ruler can reach while it is dragged.
     fn extent(&self) -> f64 {
-        if matches!(self.gest, Some((_, Gest::Len { .. }))) {
+        if matches!(self.gest, Some((_, Gest::Mark { mark: MARK_END, .. }))) {
             CLIP_MAX_SIXTEENTHS as f64 * 2.0
         } else {
             self.len as f64
@@ -917,7 +1041,20 @@ impl Roll {
         let rows = self.rows();
         self.before = None;
         if y < RULER_H {
-            self.gest = Some((id, Gest::Len { undo: false }));
+            // away from a mark the end flag comes to the finger
+            let (mark, grab, moved) = match self.hit_mark(x, y) {
+                Some((m, t)) => (m, self.tick_at_x(x) - t, false),
+                None => (MARK_END, 0.0, true),
+            };
+            let gest = Gest::Mark {
+                mark,
+                base: self.mark_pos(),
+                grab,
+                x0: x,
+                moved,
+                undo: false,
+            };
+            self.gest = Some((id, gest));
             return Fx::default();
         }
         if y >= self.h - VEL_H {
@@ -1045,13 +1182,22 @@ impl Roll {
         let gt = self.gt();
         let tx = self.tick_at_x(x);
         match &mut g {
-            Gest::Len { undo } => {
-                let len16 = ((tx / 2.0).round() as i32).clamp(1, CLIP_MAX_SIXTEENTHS as i32);
-                if len16 * 2 != self.len {
-                    fx.flags = FX_LEN | if *undo { 0 } else { FX_LEN_FIRST };
-                    fx.value = len16;
+            Gest::Mark {
+                mark,
+                base,
+                grab,
+                x0,
+                moved,
+                undo,
+            } => {
+                *moved |= (x - *x0).abs() > self.slop(4.0);
+                let next = Self::mark_moved(*base, *mark, self.mark_snap(tx - *grab));
+                if *moved && next != self.mark_pos() {
+                    self.len = next[0] * 2;
+                    self.offset = next[1];
+                    fx.flags = FX_MARKS | if *undo { 0 } else { FX_MARKS_FIRST };
+                    fx.value = next[*mark as usize];
                     *undo = true;
-                    self.len = len16 * 2;
                 }
             }
             Gest::Vel {
@@ -1198,6 +1344,17 @@ impl Roll {
         };
         let mut fx = match g {
             Gest::Key { p, .. } if p >= 0 => Fx::key(p, false),
+            Gest::Mark {
+                mark, base, undo: true, ..
+            } => {
+                self.len = base[0] * 2;
+                self.offset = base[1];
+                Fx {
+                    flags: FX_MARKS,
+                    value: base[mark as usize],
+                    ..Fx::default()
+                }
+            }
             _ => Fx::default(),
         };
         let undo = match g {
@@ -1219,7 +1376,7 @@ impl Roll {
         let Some((id, g)) = &self.gest else {
             return Fx::default();
         };
-        let ruler = matches!(g, Gest::Len { .. });
+        let ruler = matches!(g, Gest::Mark { .. });
         let follows = ruler || matches!(g, Gest::Drag { moved: true, .. } | Gest::Draw { moved: true, .. });
         let id = *id;
         let Some(&(_, x, y)) = self
@@ -1650,9 +1807,9 @@ mod tests {
         let mut r = roll();
         r.down(1, r.x_of_tick(16.0), 5.0, false);
         let fx = r.moved(1, r.x_of_tick(16.0), 5.0);
-        assert_eq!(fx.flags, FX_LEN | FX_LEN_FIRST);
+        assert_eq!(fx.flags, FX_MARKS | FX_MARKS_FIRST);
         assert_eq!(fx.value, 8);
-        assert_eq!(r.moved(1, r.x_of_tick(24.0), 5.0).flags, FX_LEN);
+        assert_eq!(r.moved(1, r.x_of_tick(24.0), 5.0).flags, FX_MARKS);
         r.up(1, 0.0, 5.0, true);
         let (_, y) = at(&r, 0.0, 48);
         let fx = r.down(1, 10.0, y, false);
@@ -1686,6 +1843,180 @@ mod tests {
         r.up(1, x, 5.0, true);
         r.view(0, 0, -1.0, &mut out);
         assert_ne!(r.zoom_room() & ZOOM_OUT_X, 0, "a longer clip can be zoomed out to");
+    }
+
+    // The end flag hangs left of the clip end in the top half; the offset marker is centred on its line in the bottom.
+    const TOP: f64 = 4.0;
+    const LOW: f64 = RULER_H - 4.0;
+
+    #[test]
+    fn the_end_flag_is_grabbed_where_it_is_and_moves_on_the_grid() {
+        let mut r = roll();
+        let x0 = r.x_of_tick(32.0) - 3.0;
+        assert_eq!(r.down(1, x0, TOP, false), Fx::default());
+        assert_eq!(
+            r.moved(1, x0 - 2.0, TOP),
+            Fx::default(),
+            "inside the slop nothing moves"
+        );
+        let fx = r.moved(1, r.x_of_tick(24.0) - 3.0, TOP);
+        assert_eq!(
+            (fx.flags, fx.value),
+            (FX_MARKS | FX_MARKS_FIRST, 12),
+            "no jump by the grab offset"
+        );
+        r.set_snap(1);
+        assert_eq!(
+            r.moved(1, r.x_of_tick(21.0) - 3.0, TOP).flags,
+            0,
+            "a quarter grid keeps it on the beat"
+        );
+        let fx = r.moved(1, r.x_of_tick(18.0) - 3.0, TOP);
+        assert_eq!(
+            (fx.flags, fx.value),
+            (FX_MARKS, 8),
+            "one undo step: only the first change starts it"
+        );
+        assert_eq!(r.marks(), [8, 0]);
+        assert_eq!(r.up(1, 0.0, TOP, true), Fx::default(), "the marks are already written");
+    }
+
+    #[test]
+    fn a_triplet_or_off_grid_moves_marks_by_sixteenths() {
+        let mut r = roll();
+        r.set_snap(5);
+        assert_eq!(r.mark_snap(11.2), 6);
+        r.set_snap(0);
+        assert_eq!(r.mark_snap(11.2), 6);
+        r.set_snap(2);
+        assert_eq!(r.mark_snap(11.2), 6);
+        assert_eq!(r.mark_snap(9.9), 4);
+    }
+
+    #[test]
+    fn the_offset_marker_moves_inside_the_clip_and_stops_before_the_end() {
+        let mut r = roll();
+        let x0 = r.x_of_tick(0.0) + 2.0;
+        r.down(1, x0, LOW, false);
+        let fx = r.moved(1, r.x_of_tick(8.0) + 2.0, LOW);
+        assert_eq!((fx.flags, fx.value), (FX_MARKS | FX_MARKS_FIRST, 4));
+        assert_eq!(r.marks(), [16, 4]);
+        r.moved(1, r.x_of_tick(100.0), LOW);
+        assert_eq!(r.marks(), [16, 15], "the offset stays before the end");
+        r.moved(1, 0.0, LOW);
+        assert_eq!(r.marks(), [16, 0], "and not before the clip start");
+        r.up(1, 0.0, LOW, true);
+    }
+
+    #[test]
+    fn the_end_flag_stops_after_the_offset() {
+        let mut r = roll();
+        r.set_offset(6.0);
+        r.down(1, r.x_of_tick(16.0), TOP, false);
+        let fx = r.moved(1, r.x_of_tick(2.0), TOP);
+        assert_eq!((fx.flags, fx.value), (FX_MARKS | FX_MARKS_FIRST, 7));
+        assert_eq!(r.marks(), [7, 6]);
+        r.moved(1, r.w * 9.0, TOP);
+        assert_eq!(
+            r.marks()[0],
+            CLIP_MAX_SIXTEENTHS as i32,
+            "it grows up to the longest clip"
+        );
+    }
+
+    #[test]
+    fn where_marks_meet_the_half_of_the_ruler_touched_decides() {
+        let mut r = roll();
+        r.set_offset(15.0);
+        let x = r.x_of_tick(30.0) + 7.0;
+        assert_eq!(r.hit_mark(x, TOP).map(|m| m.0), Some(MARK_END));
+        assert_eq!(r.hit_mark(x, LOW).map(|m| m.0), Some(MARK_OFFSET));
+        assert_eq!(r.hit_mark(r.x_of_tick(16.0), LOW), None, "away from both, nothing");
+    }
+
+    #[test]
+    fn a_fingertip_finds_a_mark_a_mouse_would_miss() {
+        let mut r = touch_roll(16.0);
+        let x = r.x_of_tick(0.0) + MARK_W / 2.0 + 12.0;
+        assert_eq!(r.hit_mark(x, LOW).map(|m| m.0), Some(MARK_OFFSET));
+        r.down(1, x, LOW, false);
+        r.moved(1, x + r.ppt * 4.0, LOW);
+        assert_eq!(r.marks(), [16, 2]);
+        r.up(1, x, LOW, true);
+        r.set_coarse(false);
+        assert_eq!(r.hit_mark(x, LOW), None);
+    }
+
+    #[test]
+    fn a_mark_scrolled_out_of_the_grid_is_not_grabbed() {
+        let mut r = roll();
+        r.zoom(4.0, 1.0);
+        r.sx = 20.0;
+        assert_eq!(r.hit_mark(KEYS_W + 2.0, LOW), None);
+    }
+
+    #[test]
+    fn a_second_finger_puts_a_dragged_mark_back() {
+        let mut r = roll();
+        r.set_offset(2.0);
+        let x0 = r.x_of_tick(4.0);
+        r.down(1, x0, LOW, false);
+        r.moved(1, r.x_of_tick(20.0), LOW);
+        assert_eq!(r.marks(), [16, 10]);
+        let fx = r.down(2, 200.0, 200.0, false);
+        assert_eq!((fx.flags, fx.value), (FX_MARKS | FX_CLOSE_MENU, 2));
+        assert_eq!(r.marks(), [16, 2]);
+        let mut r = roll();
+        r.down(1, x0, LOW, false);
+        assert_eq!(
+            r.down(2, 200.0, 200.0, false).flags,
+            FX_CLOSE_MENU,
+            "nothing moved, nothing to write"
+        );
+    }
+
+    #[test]
+    fn the_ruler_lists_both_marks_and_the_one_held() {
+        let mut r = roll();
+        r.set_offset(4.0);
+        let mut out = Vec::new();
+        r.ruler(&mut out);
+        assert_eq!(out.len(), RULER_HEAD + 2 * RULER_ITEM);
+        assert_eq!(&out[..RULER_HEAD], &[RULER_HEAD as f64, RULER_ITEM as f64, 2.0]);
+        let item = |out: &[f64], m: u32| {
+            out[RULER_HEAD..]
+                .chunks(RULER_ITEM)
+                .find(|c| c[0] == m as f64)
+                .map(|c| c.to_vec())
+                .unwrap()
+        };
+        let end = item(&out, MARK_END);
+        assert_eq!((end[1], end[2]), (0.0, r.x_of_tick(32.0).round() + 0.5));
+        assert!(
+            end[4] < RULER_H / 2.0 && end[3] > end[5],
+            "the end flag hangs left in the top half"
+        );
+        let off = item(&out, MARK_OFFSET);
+        assert_eq!(off[2], r.x_of_tick(8.0).round() + 0.5);
+        assert!(
+            off[4] >= RULER_H / 2.0 && off[8] <= RULER_H,
+            "the offset marker sits in the bottom half"
+        );
+        r.down(1, r.x_of_tick(8.0), LOW, false);
+        r.ruler(&mut out);
+        assert_eq!((item(&out, MARK_OFFSET)[1], item(&out, MARK_END)[1]), (1.0, 0.0));
+    }
+
+    #[test]
+    fn an_offset_past_a_shorter_clip_is_drawn_and_dragged_where_it_plays() {
+        let mut r = roll();
+        r.set_offset(40.0);
+        assert_eq!(r.mark_pos(), [16, 15]);
+        assert_eq!(
+            r.marks(),
+            [16, 40],
+            "the parameter itself is left alone until a mark moves"
+        );
     }
 
     #[test]
