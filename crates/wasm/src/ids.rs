@@ -98,6 +98,12 @@ pub extern "C" fn source_id_macro(m: u32) -> u32 {
     macro_source((m as usize).min(NUM_MACROS - 1)) as u32
 }
 
+/// Source of the keyboard's mod wheel strip.
+#[no_mangle]
+pub extern "C" fn source_id_wheel() -> u32 {
+    ModSource::ModWheel as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -759,7 +759,7 @@ function bootstrapBassSynthApp() {
     .then(() => {
       synthUi = mountSynthUi(synthPane, host);
       eqUi = mountDynamicEqUi(eqPane, host, synthUi.modHooks);
-      keyboardUi = mountKeyboardBar(keyboardDock, host);
+      keyboardUi = mountKeyboardBar(keyboardDock, host, synthUi.modHooks);
       mountAssetImport({ host });
       setAssetHandler('refresh', () => {
         syncHeaderControls();

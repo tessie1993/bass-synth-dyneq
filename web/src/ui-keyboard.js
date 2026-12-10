@@ -2,13 +2,14 @@
 // multi-touch + mouse + QWERTY + Web MIDI piano keyboard, voicing controls
 
 import { UI_THEME } from './ui-theme.js';
-import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText } from './web-audio.js';
+import { PARAM_ID, PARAM_META, TELE, NOTE_CLASS_NAMES, paramEditText, paramParseText, wheelSourceId } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
 import { SEQ_ID } from './seq-data.js';
 import { openSheet, closeActiveSheet, makeCollapsible, setGroupExclusive } from './ui-shell.js';
 import { ASSET_TARGET, currentTuning, importAndReport, onAssetChange, pickFiles, useTuning } from './asset-import.js';
 
-export function mountKeyboardBar(container, host) {
+// modHooks.registerModSource makes the mod wheel's tab a modulation source (mod-assign.js)
+export function mountKeyboardBar(container, host, modHooks) {
   if (!container) throw new Error('mountKeyboardBar requires a container element');
 
   const root = document.createElement('div');
@@ -585,7 +586,7 @@ export function mountKeyboardBar(container, host) {
       onClose: () => {
         topStrip.append(voiceGrp, octGrp, tuneGrp, pianoGrp);
         root.insertBefore(topStrip, dockBar);
-        wheelsGrp.insertBefore(rangeBox, modWheel.el);
+        wheelsGrp.insertBefore(rangeBox, modStack);
         playArea.insertBefore(quickBar, keysOuter);
         syncAll();
         syncTune();
@@ -670,11 +671,20 @@ export function mountKeyboardBar(container, host) {
     show(spring ? 0 : 0);
     return { el: w, show, busy: () => active !== null };
   };
-  // With no Mod Wheel routing the Rust engine plays Macro 1 from the wheel
+  // With no Mod Wheel row the Rust engine opens Filter 1's cutoff from the wheel
   const pitchWheel = makeWheel('kb-wheel-pitch', 'Pitch bend', (v) => host.setParam(SEQ_ID.PITCH_WHEEL, v, false), true);
   const modWheel = makeWheel('kb-wheel-mod', 'Mod wheel', (v) => {
     host.setParam(PARAM_ID.MOD_WHEEL, v, false);
   }, false);
+  // The tab above the strip is the wheel as a source: drag it onto a control, or arm it and tap one
+  const modStack = document.createElement('div');
+  modStack.className = 'kb-wheel-stack';
+  const modTab = document.createElement('button');
+  modTab.type = 'button';
+  modTab.className = 'kb-wheel-src';
+  modTab.textContent = 'MOD';
+  modStack.append(modTab, modWheel.el);
+  if (modHooks && modHooks.registerModSource) modHooks.registerModSource(modTab, wheelSourceId());
   const rangeBox = document.createElement('div');
   rangeBox.className = 'kb-bend-range';
   const mkRange = (id, title) => {
@@ -698,7 +708,7 @@ export function mountKeyboardBar(container, host) {
   rangeBox.appendChild(mkRange(SEQ_ID.BEND_DOWN, 'Pitch bend down range'));
   wheelsGrp.appendChild(pitchWheel.el);
   wheelsGrp.appendChild(rangeBox);
-  wheelsGrp.appendChild(modWheel.el);
+  wheelsGrp.appendChild(modStack);
 
   const pianoGrp = document.createElement('div');
   pianoGrp.className = 'kb-group kb-piano-grp';

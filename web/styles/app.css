@@ -2709,6 +2709,9 @@ ul.sq-hint { padding-left: 14px; }
 .kb-wheel { position: relative; width: 28px; min-height: 56px; border-radius: 5px; border: 1px solid var(--border-bevel); background: linear-gradient(90deg, var(--ng-surface-0) 0%, var(--ng-surface-3) 45%, var(--ng-surface-3) 55%, var(--ng-surface-0) 100%); overflow: hidden; cursor: ns-resize; touch-action: none; user-select: none; }
 .kb-wheel-thumb { position: absolute; left: 2px; right: 2px; height: 14px; border-radius: 3px; background: linear-gradient(180deg, var(--ng-ink-4), var(--ng-ink-2) 50%, var(--ng-ink-4)); box-shadow: 0 1px 3px rgba(3, 1, 8, 0.7); pointer-events: none; }
 .kb-wheel-mod .kb-wheel-thumb { background: linear-gradient(180deg, var(--ng-leaf-lo), var(--ng-leaf-hi) 50%, var(--ng-leaf-lo)); }
+.kb-wheel-stack { display: flex; flex-direction: column; gap: 3px; }
+.kb-wheel-stack .kb-wheel { flex: 1 1 auto; }
+.kb-wheel-src { width: 28px; height: 16px; padding: 0; border-radius: 4px; border: 1px solid var(--border-bevel); background: var(--ng-surface-1); color: var(--src-color, var(--s2-cyan-bright)); font-family: var(--font-mono); font-size: 8px; font-weight: 800; cursor: grab; }
 .kb-bend-range { display: flex; flex-direction: column; justify-content: center; gap: 4px; }
 .kb-bend-btn { width: 30px; min-height: 22px; background: var(--ng-surface-1); border: 1px solid var(--border-bevel); border-radius: 4px; color: var(--s2-cyan-bright); font-family: var(--font-mono); font-size: 10px; font-weight: 700; padding: 0; cursor: pointer; }
 .kb-seq-open { background: none; border: 0; color: var(--text-muted); font-size: 12px; font-weight: 800; letter-spacing: 0.08em; min-height: 26px; padding: 0 4px; cursor: pointer; }

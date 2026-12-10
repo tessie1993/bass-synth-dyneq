@@ -259,7 +259,9 @@ pub extern "C" fn mod_arm_tap(armed_kind: u32, armed_id: u32, tap_kind: u32, tap
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::matrix::{mod_assign, mod_dest_remove, mod_drag_depth, mod_pref_set, mod_route_bypass};
+    use crate::matrix::{
+        mod_assign, mod_dest_remove, mod_drag_depth, mod_pref_set, mod_route_bypass, mod_source_counts,
+    };
     use crate::{engine_create, engine_destroy, engine_set_param};
 
     const S: usize = KNOB_STATE_STRIDE;
@@ -424,6 +426,27 @@ mod tests {
             assert_eq!(mod_depth_reset(e, LFO1, dest), slot);
             let depth = state(e, LFO1, dest).unwrap()[2];
             assert!((0.0..matrix::DEFAULT_DEPTH).contains(&depth), "{depth}");
+            engine_destroy(e);
+        }
+    }
+
+    #[test]
+    fn the_wheel_strip_links_a_mod_wheel_row_and_counts_it() {
+        unsafe {
+            let e = engine_create(48_000.0);
+            let wheel = crate::ids::source_id_wheel();
+            assert_eq!(wheel, ModSource::ModWheel as u32);
+            let dest = first_dest();
+            mod_dest_remove(e, dest);
+            assert_eq!(mod_arm_tap(1, wheel, 2, dest), 1, "armed wheel, tapped control: link");
+            mod_source_counts(e);
+            let had = (&(*e).ext_pcm)[wheel as usize];
+            let made = mod_link(e, wheel, dest);
+            assert!(made > 0, "{made}");
+            assert_eq!((&(*e).engine.mod_slots)[made as usize - 1].source, ModSource::ModWheel);
+            mod_source_counts(e);
+            assert_eq!((&(*e).ext_pcm)[wheel as usize], had + 1.0, "the strip's badge");
+            assert_eq!(mod_link(e, wheel, dest), 0, "dragged again: kept");
             engine_destroy(e);
         }
     }
