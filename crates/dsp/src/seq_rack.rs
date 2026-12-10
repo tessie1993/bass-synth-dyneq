@@ -217,6 +217,7 @@ impl BassSynthEngine {
         if k == a || k >= SLOTS {
             return;
         }
+        self.rec_stop();
         let p = self.clip_params;
         let mut parked = Clip::default();
         parked.notes = self.clip.notes;

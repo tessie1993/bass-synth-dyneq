@@ -40,11 +40,13 @@ pub const OSC: usize = crate::OSC_TELE_BASE;
 /// 1 when EQUALIZE / SEPARATE can run (`DynamicEq::auto_eq_ready`), else 0.
 pub const EQUALIZE_READY: usize = OSC + 3 + 3 * crate::OSC_TELE_GRAINS;
 pub const SEPARATE_READY: usize = EQUALIZE_READY + 1;
+/// Clip recording phase (`clip_rec::PHASE_*`), between the oscillator and the sidechain blocks.
+pub const CLIP_REC: usize = SEPARATE_READY + 1;
 pub const SIDECHAIN: usize = crate::sidechain::SC_TELE_BASE;
 pub const LEN: usize = crate::TELEMETRY_LEN;
 
 /// Named offsets for the UI, in buffer order.
-pub const LAYOUT: [(&str, usize); 41] = [
+pub const LAYOUT: [(&str, usize); 42] = [
     ("spectrum", SPECTRUM),
     ("eqStatic", EQ_STATIC),
     ("eqDynamic", EQ_DYNAMIC),
@@ -79,6 +81,7 @@ pub const LAYOUT: [(&str, usize); 41] = [
     ("arpNote", ARP_NOTE),
     ("clipPos", CLIP_POS),
     ("clipNote", CLIP_NOTE),
+    ("clipRec", CLIP_REC),
     ("osc", OSC),
     ("oscGrains", OSC + 3),
     ("oscGrainCount", crate::OSC_TELE_GRAINS),
@@ -95,7 +98,8 @@ mod tests {
     #[test]
     fn layout_fits_and_osc_ends_before_sidechain() {
         assert!(OSC + 3 + 3 * crate::OSC_TELE_GRAINS <= SIDECHAIN);
-        assert!(SEPARATE_READY < SIDECHAIN);
+        assert!(OSC + 3 + 3 * crate::OSC_TELE_GRAINS <= EQUALIZE_READY);
+        assert!(SEPARATE_READY < CLIP_REC && CLIP_REC < SIDECHAIN);
         assert!(SIDECHAIN + 3 * crate::sidechain::SC_MODULES <= LEN);
         assert!(CLIP_NOTE < OSC);
         let names: Vec<_> = LAYOUT.iter().map(|l| l.0).collect();

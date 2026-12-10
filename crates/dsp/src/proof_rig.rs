@@ -403,7 +403,7 @@ pub fn home_variant(id: u32) -> Option<usize> {
         3500..=3535 => Some(30),
         720..=751 if (id - 720) % 8 == 6 => Some(31),
         1514 | 1515 => Some(32),
-        5400..=5463 => Some(12),
+        5400..=5463 | 7000..=7963 => Some(12),
         5026..=5028 | 5300..=5363 => Some(33),
         1516 | 1517 => Some(34),
         crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END => Some(35),

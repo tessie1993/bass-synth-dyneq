@@ -207,7 +207,7 @@ fn arm(e: &mut BassSynthEngine, id: u32) {
 
 fn ends(m: &ParamMeta) -> [f32; 2] {
     match m.id {
-        1940..=1999 => [0.0, clip_note(52)],
+        1940..=1999 | 7000..=7963 => [0.0, clip_note(52)],
         5100..=5163 => [0.0, crate::arp::PatNote::new(0, 1, 2, false).pack()],
         // MACRO 1 to the top from the clip's start; the rig's macro 1 sits at 0.3
         5400..=5463 => [0.0, crate::clip::LanePoint::new(0, 0, 127).pack()],
