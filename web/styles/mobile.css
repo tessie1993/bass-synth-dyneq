@@ -359,6 +359,7 @@
   .kb-dock .kb-play-area > .kb-keys-outer.is-tall { position: relative; height: var(--kb-keys-h); }
   .kb-dock .kb-wheels { height: var(--kb-keys-h); }
   .kb-dock .kb-wheel { width: 44px; min-height: 0; }
+  .kb-dock .kb-wheel-src { width: 44px; }
   .kb-dock[data-kb-state="mini"] .kb-wheels { display: none; }
   .kb-dock[data-kb-state="mini"] .kb-play-area { grid-template-columns: minmax(0, 1fr); grid-template-areas: "keys"; padding: 0 3px 4px; }
   .kb-dock[data-kb-state="mini"] .kb-play-area > .kb-keys-outer,

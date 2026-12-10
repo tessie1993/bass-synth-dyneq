@@ -167,6 +167,7 @@ export const scParam = (m, f) => _aeEx.param_id_sc(m, f);
 export const envSourceId = (e) => _aeEx.source_id_env(e);
 export const lfoSourceId = (l) => _aeEx.source_id_lfo(l);
 export const macroSourceId = (m) => _aeEx.source_id_macro(m);
+export const wheelSourceId = () => _aeEx.source_id_wheel();
 export const matrixParam = (slot, k) => _aeEx.mod_slot_param_id(slot, k);
 export const matrixOutputParam = (slot) => _aeEx.mod_slot_output_id(slot);
 export const matrixSlotOf = (id) => _aeEx.mod_slot_of_param(id);

@@ -1,8 +1,9 @@
 //! Factory presets as data: parameter values, matrix routings and LFO graphs, applied on top of the Init patch.
 //! The bank is the bass bank of the earlier builds (`factory_bank`); the browser also lists the `CATEGORIES` folders.
 
-use crate::modulation::ModSource as S;
+use crate::modulation::{lfo_param_id, ModSource as S, NUM_LFOS};
 
+#[derive(Clone, Copy)]
 pub struct Mod {
     pub src: S,
     pub dest: u32,
@@ -43,6 +44,53 @@ use factory_bank::PRESETS as FACTORY;
 static FACTORY: [FactoryPreset; 8] = test_bank::BANK;
 
 pub const NUM_PRESETS: usize = FACTORY.len();
+
+/// Depth of the mod wheel on a filter cutoff: about 2.5 octaves up at full wheel.
+pub const WHEEL_CUTOFF: f32 = 0.25;
+/// Bipolar pitch depth of the wheel's vibrato: +/-0.48 semitone at full wheel.
+const WHEEL_VIBRATO: f32 = 0.02;
+const WHEEL_VIBRATO_HZ: f32 = 5.5;
+const WHEEL_WT_POS: f32 = 0.35;
+const WHEEL_DRIVE: f32 = 0.5;
+const SINE: f32 = 1.0;
+
+/// True when a row has the mod wheel as its source or its aux.
+pub fn routes_wheel(mods: &[Mod]) -> bool {
+    mods.iter().any(|m| m.src == S::ModWheel || m.aux == S::ModWheel)
+}
+
+/// The mod wheel row a factory preset without one gets, by category, with the parameters it needs: basses and
+/// lines open the cutoff the Cutoff macro drives; leads, keys and plucked or blown sounds get vibrato from an LFO
+/// the preset leaves alone; pads and chords move OSC A's wavetable; hits and effects drive the filter harder.
+/// Every row is unipolar in the wheel, so the wheel at zero leaves the preset as it was.
+pub fn wheel_route(p: &FactoryPreset) -> Option<(Mod, Vec<(u32, f32)>)> {
+    if routes_wheel(p.mods) {
+        return None;
+    }
+    let cutoff = p.mods.iter().find(|m| m.src == S::Macro3 && matches!(m.dest, 182 | 192)).map_or(182, |m| m.dest);
+    let row = |dest, amt| Some((Mod { src: S::ModWheel, dest, amt, bipolar: false, aux: S::None, curve: 0.0 }, Vec::new()));
+    match p.category {
+        "Lead" | "Keys" | "Bell" | "Brass" | "Strings" | "Synth" | "Vocal" | "Pluck" => {
+            vibrato(p).or_else(|| row(cutoff, WHEEL_CUTOFF))
+        }
+        "Pad" | "Atmosphere" | "Chord" => row(106, WHEEL_WT_POS),
+        "FX" | "Drum" => row(cutoff + 2, WHEEL_DRIVE),
+        _ => row(cutoff, WHEEL_CUTOFF),
+    }
+}
+
+/// Vibrato on the first LFO no row, graph or parameter of the preset touches.
+fn vibrato(p: &FactoryPreset) -> Option<(Mod, Vec<(u32, f32)>)> {
+    let l = (0..NUM_LFOS).find(|&l| {
+        let src = crate::matrix::lfo_source(l);
+        !p.mods.iter().any(|m| m.src == src || m.aux == src)
+            && !p.graphs.iter().any(|g| g.0 == l)
+            && !p.params.iter().any(|&(id, _)| (lfo_param_id(l, 0)..lfo_param_id(l, 10)).contains(&id))
+    })?;
+    let src = crate::matrix::lfo_source(l);
+    let row = Mod { src, dest: 4, amt: WHEEL_VIBRATO, bipolar: true, aux: S::ModWheel, curve: 0.0 };
+    Some((row, vec![(lfo_param_id(l, 1), SINE), (lfo_param_id(l, 4), 0.0), (lfo_param_id(l, 3), WHEEL_VIBRATO_HZ)]))
+}
 
 pub fn factory() -> &'static [FactoryPreset] {
     &FACTORY

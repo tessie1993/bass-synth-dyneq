@@ -849,6 +849,14 @@ impl BassSynthEngine {
         Ok((s, l))
     }
 
+    /// Whether a row uses the mod wheel as its source or aux, bypassed or not. Without one the wheel plays its
+    /// default route, Filter 1 cutoff up, which is no row: it never shows in the matrix or a saved patch.
+    pub fn wheel_routed(&self) -> bool {
+        self.mod_slots
+            .iter()
+            .any(|m| Self::routed(m) && (m.source == ModSource::ModWheel || m.aux == ModSource::ModWheel))
+    }
+
     fn routed(m: &ModSlot) -> bool {
         m.source != ModSource::None && m.dest != 0
     }

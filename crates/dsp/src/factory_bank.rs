@@ -3888,7 +3888,64 @@ mod tests {
             }
             let mut e = BassSynthEngine::new(SR);
             e.apply_factory(p);
-            assert_eq!(e.mod_slots.iter().filter(|s| s.source != S::None).count(), p.mods.len(), "{}", p.name);
+            let rows = p.mods.len() + usize::from(super::super::wheel_route(p).is_some());
+            assert_eq!(e.mod_slots.iter().filter(|s| s.source != S::None).count(), rows, "{}", p.name);
+        }
+    }
+
+    fn play(e: &mut BassSynthEngine, wheel: f32) -> Vec<f32> {
+        e.set_param(1800, wheel);
+        e.note_on(48, 0.8);
+        let (mut l, mut r) = (vec![0.0_f32; 256], vec![0.0_f32; 256]);
+        let mut out = Vec::new();
+        for _ in 0..90 {
+            e.process_block(&mut l, &mut r);
+            out.extend(l.iter().chain(&r));
+        }
+        out
+    }
+
+    fn wheel_rows(e: &BassSynthEngine) -> usize {
+        e.mod_slots
+            .iter()
+            .filter(|s| s.source != S::None && (s.source == S::ModWheel || s.aux == S::ModWheel))
+            .count()
+    }
+
+    #[test]
+    fn every_bank_preset_sounds_different_with_the_wheel_up() {
+        for (idx, p) in PRESETS.iter().enumerate() {
+            let down = play(&mut engine(idx), 0.0);
+            let up = play(&mut engine(idx), 1.0);
+            let d: f32 = down.iter().zip(&up).map(|(a, b)| (a - b) * (a - b)).sum();
+            let n: f32 = down.iter().map(|a| a * a).sum();
+            assert!((d / n).sqrt() > 0.01, "{}: the wheel changes {}", p.name, (d / n).sqrt());
+        }
+    }
+
+    #[test]
+    fn every_bank_preset_sounds_as_its_data_with_the_wheel_down() {
+        for (idx, p) in PRESETS.iter().enumerate() {
+            let mut e = engine(idx);
+            assert!(wheel_rows(&e) >= 1, "{} routes the wheel", p.name);
+            let mut plain = BassSynthEngine::new(SR);
+            plain.apply_sound(p.params, p.mods, p.graphs);
+            let (a, b) = (play(&mut e, 0.0), play(&mut plain, 0.0));
+            assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{} at wheel 0", p.name);
+        }
+    }
+
+    #[test]
+    fn a_bank_wheel_route_is_added_once_and_survives_save_and_reload() {
+        for (idx, p) in PRESETS.iter().enumerate() {
+            let e = engine(idx);
+            let had = p.mods.iter().filter(|m| m.src == S::ModWheel || m.aux == S::ModWheel).count();
+            assert_eq!(wheel_rows(&e), had.max(1), "{}", p.name);
+            let text = e.export_patch();
+            let mut back = BassSynthEngine::new(SR);
+            assert!(back.import_patch(&text));
+            assert_eq!(back.mod_slots, e.mod_slots, "{}", p.name);
+            assert_eq!(back.export_patch(), text, "{}", p.name);
         }
     }
 

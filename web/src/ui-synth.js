@@ -3434,6 +3434,6 @@ export function mountSynthUi(container, host) {
     seqUi,
     onViewChange,
     navEl: subTabBar,
-    modHooks: { markModDest, registerModKnob },
+    modHooks: { markModDest, registerModKnob, registerModSource: mod.registerSource },
   };
 }
