@@ -3445,6 +3445,7 @@ body.mod-depth-dragging, body.mod-depth-dragging * { cursor: ns-resize !importan
 @media (pointer: fine) { .s2-mod-source:not(.has-dests)[data-mod-badge]::after { display: none; } }
 .knob-label.s2-mod-source[data-mod-badge]::after { right: -17px; }
 @media (pointer: coarse) { .s2-mod-source[data-mod-badge]::after { min-width: 18px; height: 18px; line-height: 18px; border-radius: 9px; } }
+@media (pointer: coarse) { .s2-flt-tab.s2-mod-source[data-mod-badge]::after { top: -4px; right: -4px; } }
 .s2-mod-source.is-mod-selected { box-shadow: inset 0 -2px 0 var(--src-color, var(--mod-lfo)); }
 .s2-mod-source:focus-visible { outline: 2px solid var(--src-color, var(--mod-lfo)); outline-offset: 1px; }
 .s2-drag-ghost { background: var(--chip-color, var(--mod-lfo)); color: var(--bg-deep); }
