@@ -15,6 +15,9 @@ use crate::spectral::{self, SPEC_H};
 use crate::wavetable::{WavetableLibrary, WtView, WtViewCursor, WtViewKey, WT_FRAMES, WT_SIZE, WT_SMOOTH_S};
 use std::f32::consts::{PI, TAU};
 
+mod shape;
+use shape::Adaa;
+
 pub const MAX_UNISON: usize = 16;
 pub const NUM_STACK_MODES: u8 = 9;
 
@@ -224,6 +227,27 @@ impl WarpMode {
                 | Self::OddEven
                 | Self::Lpf
                 | Self::Hpf
+        )
+    }
+
+    /// Memoryless shapers of the read value.
+    fn shapes(self) -> bool {
+        matches!(
+            self,
+            Self::Wavefold
+                | Self::Tube
+                | Self::SoftClip
+                | Self::HardClip
+                | Self::Diode1
+                | Self::Diode2
+                | Self::LinearFold
+                | Self::ZeroSquare
+                | Self::AsymDist
+                | Self::Rectify
+                | Self::SineShaper
+                | Self::StompBox
+                | Self::TapeSat
+                | Self::SoftSat
         )
     }
 
@@ -957,6 +981,7 @@ struct WarpPath {
     /// Each unison voice's warp amounts as this path last played them: a path fading out keeps them.
     held: [[f32; 2]; MAX_UNISON],
     filt: [[[f32; 2]; 2]; MAX_UNISON],
+    shapers: [[Adaa; 2]; MAX_UNISON],
     dec: [Decimator4; 2],
     /// Each unison voice's table cursor and what it was taken from: retaken only when that changes.
     cur: [WtViewCursor; MAX_UNISON],
@@ -971,6 +996,7 @@ impl WarpPath {
             primed: false,
             held: [[0.0; 2]; MAX_UNISON],
             filt: [[[0.0; 2]; 2]; MAX_UNISON],
+            shapers: [[Adaa::NEW; 2]; MAX_UNISON],
             dec: [Decimator4::NEW; 2],
             cur: [WtViewCursor::SILENT; MAX_UNISON],
             cur_key: [((usize::MAX, 0, 0, 0), [0; 3]); MAX_UNISON],
@@ -1036,8 +1062,10 @@ impl WarpPath {
         let subs = if self.os { WARP_OS } else { 1 };
         let run_rate = r.sample_rate * subs as f32;
         let odd_even = m1 == WarpMode::OddEven || m2 == WarpMode::OddEven;
+        let shaped = self.os && (m1.shapes() || m2.shapes());
         let mut acc = [[0.0_f32; 2]; WARP_OS];
-        for (v, ((t, f), &[w1, w2])) in taps.iter().zip(self.filt.iter_mut()).zip(&self.held).enumerate() {
+        let filt = self.filt.iter_mut().zip(self.shapers.iter_mut());
+        for (v, ((t, (f, sh)), &[w1, w2])) in taps.iter().zip(filt).zip(&self.held).enumerate() {
             let ws = WarpSet {
                 m1,
                 a1: w1,
@@ -1048,7 +1076,9 @@ impl WarpPath {
                 odd_even,
             };
             let rate = warp_read_rate(m1, w1) * warp_read_rate(m2, w2);
-            let read_inc = t.inc.abs() * rate / subs as f32;
+            // a shaper hears the table band-limited to the output rate, so what it adds starts low
+            let band = if shaped { 1 } else { subs };
+            let read_inc = t.inc.abs() * rate / band as f32;
             let key = (r.view, [t.wt.to_bits(), read_inc.to_bits(), r.smooth.to_bits()]);
             if self.cur_key[v] != key {
                 self.cur_key[v] = key;
@@ -1076,12 +1106,20 @@ impl WarpPath {
                     if let Some(e) = flip {
                         s += ws.blep(r.bank, cur, ph, e, dt);
                     }
+                    if let Some(e) = ws.quant_step(ph) {
+                        s += ws.blep_across(r.bank, cur, ph, e, dt);
+                    }
                     for &e in &corners.at[..corners.n] {
                         s += ws.blamp(r.bank, cur, ph, e, dt);
                     }
                 }
-                s = apply_amp_warp(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
-                s = apply_amp_warp(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                if self.os {
+                    s = sh[0].shape(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
+                    s = sh[1].shape(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                } else {
+                    s = apply_amp_warp(s, m1, w1, r.xm[0], &mut f[0], t.freq, run_rate);
+                    s = apply_amp_warp(s, m2, w2, r.xm[1], &mut f[1], t.freq, run_rate);
+                }
                 out[0] += s * t.gain_l;
                 out[1] += s * t.gain_r;
             }
@@ -1154,6 +1192,25 @@ impl WarpSet {
         }
     }
 
+    /// The Quantize step nearest phase `p` after the cycle start, when that is known without
+    /// inverting a phase warp.
+    #[inline(always)]
+    fn quant_step(&self, p: f32) -> Option<f32> {
+        let amt = if self.m1 == WarpMode::Quantize {
+            self.a1
+        } else if self.m2 == WarpMode::Quantize && !self.m1.moves_phase() {
+            self.a2
+        } else {
+            return None;
+        };
+        if amt <= 1e-5 {
+            return None;
+        }
+        let steps = quant_steps(amt);
+        let k = (p * steps).round();
+        (k >= 1.0 && k < steps).then(|| k / steps)
+    }
+
     /// Where in the oscillator cycle the warped read changes slope, the cycle start included, when
     /// that is known without inverting a phase warp.
     #[inline(always)]
@@ -1203,6 +1260,18 @@ impl WarpSet {
         (after - before) * dt * r * r * r / 6.0
     }
 
+    /// `blep` for a step whose height is read either side of `edge`.
+    #[inline(always)]
+    fn blep_across(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
+        let d = (p - edge).rem_euclid(1.0);
+        if d >= dt && d <= 1.0 - dt {
+            return 0.0;
+        }
+        let jump =
+            self.read(bank, cur, (edge + 1e-5).rem_euclid(1.0)) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
+        0.5 * jump * poly_blep_at(d, dt)
+    }
+
     /// PolyBLEP correction at phase `p` (step `dt` per sample) for the step the warped cycle makes at `edge`.
     #[inline(always)]
     fn blep(&self, bank: &WtView, cur: &WtViewCursor, p: f32, edge: f32, dt: f32) -> f32 {
@@ -1218,6 +1287,20 @@ impl WarpSet {
         };
         let jump = self.read(bank, cur, edge) - self.read(bank, cur, (edge - 1e-5).rem_euclid(1.0));
         0.5 * jump * pb
+    }
+}
+
+/// The polyBLEP residual at distance `d` (cycles, wrapped) past a step, for phase step `dt`.
+#[inline(always)]
+fn poly_blep_at(d: f32, dt: f32) -> f32 {
+    if d < dt {
+        let x = d / dt;
+        2.0 * x - x * x - 1.0
+    } else if d > 1.0 - dt {
+        let x = (d - 1.0) / dt;
+        x * x + 2.0 * x + 1.0
+    } else {
+        0.0
     }
 }
 
@@ -2622,6 +2705,12 @@ fn bend_k(mode: WarpMode, amt: f32) -> f32 {
     }
 }
 
+/// Steps per cycle of Quantize.
+#[inline(always)]
+fn quant_steps(amt: f32) -> f32 {
+    (32.0 - amt * 28.0).clamp(3.0, 32.0)
+}
+
 /// Share of the cycle PWM squeezes the whole wave into.
 #[inline(always)]
 fn pwm_width(amt: f32) -> f32 {
@@ -2709,7 +2798,7 @@ fn apply_phase_warp(p: f32, mode: WarpMode, amt: f32, mod_val: f32) -> f32 {
         WarpMode::AsymPlus => warp_bend(p, 0.5 + amt * 0.42),
         WarpMode::AsymMinus => warp_bend(p, 0.5 - amt * 0.42),
         WarpMode::Quantize => {
-            let steps = (32.0 - amt * 28.0).clamp(3.0, 32.0);
+            let steps = quant_steps(amt);
             (p * steps).floor() / steps
         }
         WarpMode::Remap3 => p + (0.5 - 0.5 * (PI * p).cos() - p) * amt,
@@ -3987,6 +4076,109 @@ mod osc_panel_tests {
                 "{mode:?}: {before:.1} dBc off the harmonics unfiltered, {after:.1} band-limited"
             );
         }
+    }
+
+    /// Every shaper warp on a saw at a 1 kHz note, half and full drive: the power off the harmonics
+    /// under 20 kHz stays 55 dB under the power on them, or under the dry note's power for a shaper
+    /// that leaves little of the note.
+    #[test]
+    fn shaper_warps_on_a_saw_keep_aliasing_55_db_down_at_1_khz() {
+        use crate::wavetable::quality_tests::off_harmonic_db_below;
+        const N: usize = 32768;
+        let bin = 683.0;
+        let hz = SR * bin as f32 / N as f32;
+        let top = (20_000.0 / SR * N as f32) as usize;
+        let dry = rms(&render_hz(&shape(SAW), hz, N, false));
+        let mut worst = Vec::new();
+        for mode in WARP_ALL.into_iter().filter(|m| m.shapes()) {
+            for amt in [0.5, 1.0] {
+                let p = OscParams {
+                    warp1_mode: mode,
+                    warp1_amt: amt,
+                    ..shape(SAW)
+                };
+                let wet = render_hz(&p, hz, N, false);
+                let db = off_harmonic_db_below(&wet, bin, top) + 20.0 * (rms(&wet) / dry).min(1.0).log10() as f64;
+                if db > -55.0 {
+                    worst.push(format!("{mode:?} {amt}: {db:.1} dBc"));
+                }
+            }
+        }
+        assert!(worst.is_empty(), "{worst:?}");
+    }
+
+    /// Quantize's steps at a 1 kHz note: the power off the harmonics under 20 kHz stays 62 dB under
+    /// the power on them.
+    #[test]
+    fn quantize_steps_keep_aliasing_62_db_down_at_1_khz() {
+        use crate::wavetable::quality_tests::off_harmonic_db_below;
+        const N: usize = 32768;
+        let bin = 683.0;
+        let hz = SR * bin as f32 / N as f32;
+        let top = (20_000.0 / SR * N as f32) as usize;
+        let mut worst = Vec::new();
+        for pos in [0.0, SAW, SQUARE, 1.0] {
+            for amt in [0.3, 0.5, 1.0] {
+                let p = OscParams {
+                    warp1_mode: WarpMode::Quantize,
+                    warp1_amt: amt,
+                    ..shape(pos)
+                };
+                let db = off_harmonic_db_below(&render_hz(&p, hz, N, false), bin, top);
+                if db > -62.0 {
+                    worst.push(format!("pos {pos} amt {amt}: {db:.1} dBc"));
+                }
+            }
+        }
+        assert!(worst.is_empty(), "{worst:?}");
+    }
+
+    /// Spectral mode playing a 40-harmonic saw sample with `p`'s knobs, its fundamental on bin `bin`
+    /// of a 32768-sample render.
+    fn spectral_saw(p: &OscParams, bin: usize) -> Vec<f32> {
+        const N: usize = 32768;
+        let len = 4096;
+        let saw: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = std::f64::consts::TAU * 16.0 * i as f64 / len as f64;
+                (1..=40).map(|h| (h as f64 * t).sin() / h as f64).sum::<f64>() as f32 * 0.5
+            })
+            .collect();
+        let mut lib = SampleLibrary::new();
+        lib.set_user(0, &saw, 16.0);
+        let p = OscParams {
+            mode: OscMode::Spectral,
+            bank: NUM_BUILTIN_SAMPLES,
+            wt_pos: 0.5,
+            ..*p
+        };
+        let wt = WavetableLibrary::new();
+        let hz = SR * bin as f32 / N as f32;
+        let mut rng = Rng::new(7);
+        let mut osc = OscState::new();
+        osc.note_on(&p, &mut rng, false);
+        let all: Vec<f32> = (0..N + 4096)
+            .map(|_| {
+                osc.process_sample(&p, hz, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, &wt, &lib, SR, &mut rng)
+                    .0
+            })
+            .collect();
+        all[4096..].to_vec()
+    }
+
+    /// Spectral mode resynthesizing a 40-harmonic saw: at 130 Hz each harmonic keeps its level
+    /// within 0.3 dB, at 1 kHz the power off the harmonics under 20 kHz stays 65 dB down.
+    #[test]
+    fn spectral_mode_keeps_the_harmonic_levels_and_no_images() {
+        use crate::wavetable::quality_tests::{amplitudes, off_harmonic_db_below};
+        let low = amplitudes(&spectral_saw(&shape(0.0), 89));
+        for h in [2, 8, 16, 24, 32, 40] {
+            let db = 20.0 * (low[89 * h] * h as f64 / low[89]).log10();
+            assert!(db.abs() < 0.3, "harmonic {h}: {db:.2} dB");
+        }
+        let top = (20_000.0 / SR * 32768.0) as usize;
+        let db = off_harmonic_db_below(&spectral_saw(&shape(0.0), 683), 683.0, top);
+        assert!(db < -65.0, "{db:.1} dBc off the harmonics");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use crate::math::{fft_in_place, hann_window};
 use std::f32::consts::{PI, TAU};
+use std::sync::OnceLock;
 
 /// Harmonics kept per analysis frame.
 pub const SPEC_H: usize = 48;
@@ -60,17 +61,27 @@ pub fn analyze(buf: &[f32], cycles: f32) -> (Vec<f32>, usize) {
     (out, frames)
 }
 
-/// Single-cycle table length used for resynthesis (holds up to 63 harmonics).
-pub const SPEC_TAB: usize = 128;
+/// Single-cycle table length used for resynthesis: read with linear interpolation, its images of
+/// the top harmonic sit 40 dB under it.
+pub const SPEC_TAB: usize = 512;
 
-/// One cycle of `sum(amps[h] * sin((h + 1) * t))`, with a wrap-around guard sample.
+/// One cycle of `sum(amps[h] * sin((h + 1) * t))`, with a wrap-around guard sample. Each harmonic is
+/// raised by what a linear read of the table takes from it.
 pub fn build_table(amps: &[f32; SPEC_H], out: &mut [f32; SPEC_TAB + 1]) {
+    static LIFT: OnceLock<[f32; SPEC_H]> = OnceLock::new();
+    let lift = LIFT.get_or_init(|| {
+        core::array::from_fn(|h| {
+            let x = std::f64::consts::PI * (h + 1) as f64 / SPEC_TAB as f64;
+            let s = x.sin() / x;
+            (1.0 / (s * s)) as f32
+        })
+    });
     let mut re = [0.0_f32; SPEC_TAB];
     let mut im = [0.0_f32; SPEC_TAB];
     let half = SPEC_TAB as f32 * 0.5;
-    for (h, a) in amps.iter().enumerate().take(SPEC_TAB / 2 - 1) {
-        im[h + 1] = -a * half;
-        im[SPEC_TAB - h - 1] = a * half;
+    for (h, (a, l)) in amps.iter().zip(lift).enumerate() {
+        im[h + 1] = -a * l * half;
+        im[SPEC_TAB - h - 1] = a * l * half;
     }
     fft_in_place(&mut re, &mut im, true);
     out[..SPEC_TAB].copy_from_slice(&re);
