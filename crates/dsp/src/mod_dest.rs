@@ -98,6 +98,10 @@ pub fn warm(id: u32) {
 
 /// Arp knob `k` of `modulation::ARP_EXTRA_IDS` moved by `off` travels along its law (see `offset`).
 pub fn arp_extra(k: usize, base: f32, off: f32) -> f32 {
+    // No row: the table is not looked up, so it is never built on the audio thread
+    if off == 0.0 {
+        return base;
+    }
     match param_meta::meta(crate::modulation::ARP_EXTRA_IDS[k]) {
         Some(m) => offset(m, base, off),
         None => base,
