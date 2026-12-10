@@ -269,15 +269,32 @@ fn probe_param(m: &ParamMeta, cache: &mut HashMap<usize, Vec<f32>>, lines: &mut 
     (best, VARIANTS.len())
 }
 
-fn run_params(label: &str, pick: impl Fn(u32) -> bool) {
+/// One test per part, so a long sweep spreads over CI shards; together they cover the whole pick.
+macro_rules! split {
+    ($run:ident, $label:expr, $pick:expr; $($name:ident),+) => {
+        split!(@go $run, $label, $pick, 0usize, [$($name),+], [$($name),+]);
+    };
+    (@go $run:ident, $label:expr, $pick:expr, $i:expr, [$name:ident $(, $rest:ident)*], [$($all:ident),+]) => {
+        #[test]
+        fn $name() {
+            $run($label, $pick, $i, [$(stringify!($all)),+].len());
+        }
+        split!(@go $run, $label, $pick, $i + 1, [$($rest),*], [$($all),+]);
+    };
+    (@go $run:ident, $label:expr, $pick:expr, $i:expr, [], [$($all:ident),+]) => {};
+}
+
+/// Part `part` of `parts`: every `parts`-th picked parameter, so the parts together cover the pick
+/// and run as separate tests across CI shards.
+fn run_params(label: &str, pick: impl Fn(u32) -> bool, part: usize, parts: usize) {
     let table = param_table();
     let mut cache = HashMap::new();
     let mut lines = Vec::new();
     let mut n = 0;
-    for m in table.iter().filter(|m| pick(m.id)) {
-        if state_only(m.id).is_some() || is_lfo_bus(m.id) {
-            continue;
-        }
+    let picked = table
+        .iter()
+        .filter(|m| pick(m.id) && state_only(m.id).is_none() && !is_lfo_bus(m.id));
+    for m in picked.skip(part).step_by(parts) {
         n += 1;
         let (diff, _) = probe_param(m, &mut cache, &mut lines);
         if diff <= AUDIBLE {
@@ -301,47 +318,26 @@ fn run_params(label: &str, pick: impl Fn(u32) -> bool) {
     );
 }
 
-#[test]
-fn a1_voice_parameters_change_the_sound() {
-    run_params("ids 0..399", |id| id < 400);
-}
+split!(run_params, "ids 0..399", |id| id < 400; a1_voice_parameters_change_the_sound_1_of_2, a1_voice_parameters_change_the_sound_2_of_2);
 
-#[test]
-fn a2_eq_parameters_change_the_sound() {
-    run_params("ids 400..799", |id| (400..800).contains(&id));
-}
+split!(run_params, "ids 400..799", |id| (400..800).contains(&id); a2_eq_parameters_change_the_sound_1_of_2, a2_eq_parameters_change_the_sound_2_of_2);
 
-#[test]
-fn a3_matrix_row_parameters_change_the_sound() {
-    run_params("matrix rows", |id| slot_of(id).is_some());
-}
+split!(run_params, "matrix rows", |id| slot_of(id).is_some(); a3_matrix_row_parameters_change_the_sound_1_of_2, a3_matrix_row_parameters_change_the_sound_2_of_2);
 
-#[test]
-fn a4_lfo_fx_arp_and_clip_parameters_change_the_sound() {
-    run_params("ids 800..1999", |id| (800..2000).contains(&id) && slot_of(id).is_none());
-}
+split!(run_params, "ids 800..1999", |id| (800..2000).contains(&id) && slot_of(id).is_none(); a4_lfo_fx_arp_and_clip_parameters_change_the_sound_1_of_4, a4_lfo_fx_arp_and_clip_parameters_change_the_sound_2_of_4, a4_lfo_fx_arp_and_clip_parameters_change_the_sound_3_of_4, a4_lfo_fx_arp_and_clip_parameters_change_the_sound_4_of_4);
 
 #[test]
 fn a5_rack_parameters_change_the_sound() {
-    run_params("ids 2000..2199", |id| (2000..2200).contains(&id));
+    run_params("ids 2000..2199", |id| (2000..2200).contains(&id), 0, 1);
 }
 
-#[test]
-fn a6_oscillator_extras_and_mixer_parameters_change_the_sound() {
-    run_params("ids 2200..2599", |id| {
+split!(run_params, "ids 2200..2599", |id| {
         (2200..2600).contains(&id) && slot_of(id).is_none()
-    });
-}
+    }; a6_oscillator_extras_and_mixer_parameters_change_the_sound_1_of_2, a6_oscillator_extras_and_mixer_parameters_change_the_sound_2_of_2);
 
-#[test]
-fn a7_sidechain_parameters_change_the_sound() {
-    run_params("ids 2600..2999", |id| (2600..3000).contains(&id));
-}
+split!(run_params, "ids 2600..2999", |id| (2600..3000).contains(&id); a7_sidechain_parameters_change_the_sound_1_of_5, a7_sidechain_parameters_change_the_sound_2_of_5, a7_sidechain_parameters_change_the_sound_3_of_5, a7_sidechain_parameters_change_the_sound_4_of_5, a7_sidechain_parameters_change_the_sound_5_of_5);
 
-#[test]
-fn a8_late_parameters_change_the_sound() {
-    run_params("ids 3000 and up", |id| id >= 3000 && slot_of(id).is_none());
-}
+split!(run_params, "ids 3000 and up", |id| id >= 3000 && slot_of(id).is_none(); a8_late_parameters_change_the_sound_1_of_8, a8_late_parameters_change_the_sound_2_of_8, a8_late_parameters_change_the_sound_3_of_8, a8_late_parameters_change_the_sound_4_of_8, a8_late_parameters_change_the_sound_5_of_8, a8_late_parameters_change_the_sound_6_of_8, a8_late_parameters_change_the_sound_7_of_8, a8_late_parameters_change_the_sound_8_of_8);
 
 #[test]
 fn a9_display_and_legacy_parameters_hold_their_value() {
@@ -468,10 +464,12 @@ fn probe_dest(m: &ParamMeta, lines: &mut Vec<String>) -> (f32, f32) {
     (up, down)
 }
 
-fn run_dests(label: &str, pick: impl Fn(u32) -> bool) {
+fn run_dests(label: &str, pick: impl Fn(u32) -> bool, part: usize, parts: usize) {
     let mut lines = Vec::new();
     let mut n = 0;
-    for m in param_table().iter().filter(|m| pick(m.id) && is_mod_dest(m.id)) {
+    let table = param_table();
+    let picked = table.iter().filter(|m| pick(m.id) && is_mod_dest(m.id));
+    for m in picked.skip(part).step_by(parts) {
         n += 1;
         let (up, down) = probe_dest(m, &mut lines);
         let continuous = dest_kind(m.id) == 1 && !is_lfo_bus(m.id);
@@ -499,33 +497,18 @@ fn run_dests(label: &str, pick: impl Fn(u32) -> bool) {
 
 #[test]
 fn b1_voice_destinations_respond() {
-    run_dests("ids 0..399", |id| id < 400);
+    run_dests("ids 0..399", |id| id < 400, 0, 1);
 }
 
-#[test]
-fn b2_eq_destinations_respond() {
-    run_dests("ids 400..799", |id| (400..800).contains(&id));
-}
+split!(run_dests, "ids 400..799", |id| (400..800).contains(&id); b2_eq_destinations_respond_1_of_2, b2_eq_destinations_respond_2_of_2);
 
-#[test]
-fn b3_lfo_fx_and_arp_destinations_respond() {
-    run_dests("ids 800..1999", |id| (800..2000).contains(&id));
-}
+split!(run_dests, "ids 800..1999", |id| (800..2000).contains(&id); b3_lfo_fx_and_arp_destinations_respond_1_of_2, b3_lfo_fx_and_arp_destinations_respond_2_of_2);
 
-#[test]
-fn b4_rack_destinations_respond() {
-    run_dests("ids 2000..2599", |id| (2000..2600).contains(&id));
-}
+split!(run_dests, "ids 2000..2599", |id| (2000..2600).contains(&id); b4_rack_destinations_respond_1_of_3, b4_rack_destinations_respond_2_of_3, b4_rack_destinations_respond_3_of_3);
 
-#[test]
-fn b5_sidechain_destinations_respond() {
-    run_dests("ids 2600..2999", |id| (2600..3000).contains(&id));
-}
+split!(run_dests, "ids 2600..2999", |id| (2600..3000).contains(&id); b5_sidechain_destinations_respond_1_of_6, b5_sidechain_destinations_respond_2_of_6, b5_sidechain_destinations_respond_3_of_6, b5_sidechain_destinations_respond_4_of_6, b5_sidechain_destinations_respond_5_of_6, b5_sidechain_destinations_respond_6_of_6);
 
-#[test]
-fn b6_late_and_lfo_bus_destinations_respond() {
-    run_dests("ids 3000 and up", |id| id >= 3000);
-}
+split!(run_dests, "ids 3000 and up", |id| id >= 3000; b6_late_and_lfo_bus_destinations_respond_1_of_8, b6_late_and_lfo_bus_destinations_respond_2_of_8, b6_late_and_lfo_bus_destinations_respond_3_of_8, b6_late_and_lfo_bus_destinations_respond_4_of_8, b6_late_and_lfo_bus_destinations_respond_5_of_8, b6_late_and_lfo_bus_destinations_respond_6_of_8, b6_late_and_lfo_bus_destinations_respond_7_of_8, b6_late_and_lfo_bus_destinations_respond_8_of_8);
 
 #[test]
 fn b7_every_table_destination_is_accepted_and_nothing_else_is() {
