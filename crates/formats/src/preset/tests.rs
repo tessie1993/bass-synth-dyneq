@@ -1142,3 +1142,123 @@ fn header_metadata_is_read_for_the_browser() {
     let bare = header_meta(&crate::preset::survey::tests::container(r#"{"fileType":"X"}"#, b"x"));
     assert_eq!(bare, HeaderMeta::default());
 }
+
+fn warp_preset(menu: &str, name: &str) -> Mapped {
+    let pp = value::Map::new().with(menu, Value::str_v(name));
+    let wt = value::Map::new().with("plainParams", Value::Map(pp));
+    let osc = value::Map::new().with("WTOsc0", Value::Map(wt));
+    map::map_preset(&value::Map::new().with("Oscillator0", Value::Map(osc)))
+}
+
+#[test]
+fn every_reference_warp_mode_lands_on_our_named_mode() {
+    use bass_synth_dsp::labels::WARP_MODE;
+    let exact = |n: &'static str, l: &'static str| (n, l, true);
+    let nearest = |n: &'static str, l: &'static str| (n, l, false);
+    let table = [
+        exact("kNone", "Off"),
+        exact("kOff", "Off"),
+        exact("kSync", "Sync"),
+        exact("kBendPos", "Bend +"),
+        exact("kBendNeg", "Bend -"),
+        exact("kBendPosNeg", "Bend +/-"),
+        exact("kPWM", "PWM"),
+        exact("kASYMPos", "Asym +"),
+        exact("kASYMNeg", "Asym -"),
+        exact("kASYMPosNeg", "Asym +/-"),
+        exact("kFlip", "Flip"),
+        exact("kMirror", "Mirror"),
+        exact("kQuantize", "Quantize"),
+        nearest("kRemap1", "Remap 1"),
+        nearest("kRemap2", "Remap 2"),
+        nearest("kRemap3", "Remap 3"),
+        nearest("kRemap4", "Remap 4"),
+        nearest("kFM_OSC", "FM (Other)"),
+        nearest("kFM_OSC2", "FM (Other)"),
+        nearest("kFM_NOISE", "FM (Other)"),
+        nearest("kFM_SUB", "FM (Other)"),
+        nearest("kFM_FILT1", "FM (Other)"),
+        nearest("kFM_FILT2", "FM (Other)"),
+        nearest("kFMP_OSC", "FM (Other)"),
+        nearest("kFMX_OSC", "FM (Other)"),
+        nearest("kPD_OSC", "PD (Other)"),
+        nearest("kPD_NOISE", "PD (Other)"),
+        nearest("kPD_SUB", "PD (Other)"),
+        nearest("kPD_FILT1", "PD (Other)"),
+        nearest("kPD_FILT2", "PD (Other)"),
+        nearest("kSelfPD", "PD (Other)"),
+        nearest("kAM_OSC", "AM (Other)"),
+        nearest("kAM_OSC2", "AM (Other)"),
+        nearest("kAM_NOISE", "AM (Other)"),
+        nearest("kAM_SUB", "AM (Other)"),
+        nearest("kRM_OSC", "RM (Other)"),
+        nearest("kRM_OSC2", "RM (Other)"),
+        nearest("kRM_NOISE", "RM (Other)"),
+        nearest("kRM_SUB", "RM (Other)"),
+        exact("kFilterLPF", "LPF"),
+        exact("kFilterHPF", "HPF"),
+        exact("kDistTube", "Tube"),
+        exact("kDistSoftClip", "Soft Clip"),
+        exact("kDistHardClip", "Hard Clip"),
+        exact("kDistDiode1", "Diode 1"),
+        exact("kDistDiode2", "Diode 2"),
+        exact("kDistLinFold", "Linear Fold"),
+        exact("kDistSinFold", "Sine Fold"),
+        exact("kDistZeroSquare", "Zero-Square"),
+        exact("kDistAsym", "Asym"),
+        exact("kDistRectify", "Rectify"),
+        exact("kDistSineShaper", "Sine Shaper"),
+        exact("kDistStompBox", "Stomp Box"),
+        exact("kDistTapeSat", "Tape Sat."),
+        exact("kDistSoftSat", "Soft Sat."),
+        exact("kEvenOdd", "Odd/Even"),
+    ];
+    let mut reached = [false; WARP_MODE.len()];
+    for (menu, id) in [
+        ("kParamWarpMenu", map::osc_id(0, 13)),
+        ("kParamWarpMenu2", map::osc_id(0, 15)),
+    ] {
+        for &(name, label, is_exact) in &table {
+            let m = warp_preset(menu, name);
+            let got = m.get(id).unwrap_or_else(|| panic!("{menu} {name}: no value"));
+            assert_eq!(WARP_MODE.get(got as usize), Some(&label), "{menu} {name}");
+            reached[got as usize] = true;
+            let notes: Vec<&Entry> = m
+                .report
+                .approximated
+                .iter()
+                .chain(&m.report.unsupported)
+                .filter(|e| e.note.contains("warp mode"))
+                .collect();
+            assert_eq!(notes.len(), usize::from(!is_exact), "{menu} {name}: {notes:?}");
+            if let Some(e) = notes.first() {
+                assert!(e.note.contains(name), "{menu} {name}: {}", e.note);
+            }
+        }
+        let m = warp_preset(menu, "kNotAWarp");
+        assert!(
+            m.report.unsupported.iter().any(|e| e.note.contains("kNotAWarp")),
+            "{menu}: an unknown mode is reported: {:?}",
+            m.report
+        );
+    }
+    let missed: Vec<&str> = (0..WARP_MODE.len())
+        .filter(|&i| !reached[i])
+        .map(|i| WARP_MODE[i])
+        .collect();
+    assert!(
+        missed.is_empty(),
+        "our warp modes no reference mode imports to: {missed:?}"
+    );
+    for name in ["kRemap1", "kRemap2", "kRemap4"] {
+        let m = warp_preset("kParamWarpMenu", name);
+        assert!(
+            m.report
+                .approximated
+                .iter()
+                .any(|e| e.note.contains("drawn curve is not imported")),
+            "{name}: {:?}",
+            m.report.approximated
+        );
+    }
+}

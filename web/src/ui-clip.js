@@ -10,10 +10,13 @@ import {
   SEQ_QUANT_NAMES,
 } from './seq-data.js';
 import { SEQ_CLIP, seqEl, seqBtn } from './ui-seq.js';
-import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName } from './web-audio.js';
+import { TELE, PARAM_ID, NOTE_CLASS_NAMES, noteName, rustIds } from './web-audio.js';
 import { setAssetHandler } from './asset-import.js';
 import { attachResize } from './ui-resize.js';
 
+// Record ops and what the page does after one (crates/dsp/src/clip_rec.rs)
+const REC_OP = rustIds('CLIP_REC_OP');
+const REC_FX = rustIds('CLIP_REC_FX');
 // Display list layout and sizes of crates/dsp/src/roll.rs (VIEW_HEAD, READOUT_W / _H, TOUCH_TAB_W / _H)
 const VIEW_HEAD = 26;
 const READOUT_W = 132;
@@ -97,6 +100,15 @@ export function mountClipUi(ctx) {
   const redoBtn = seqBtn('s2-toggle sq-redo', 'REDO', 'Redo the note edit');
   histGrp.appendChild(undoBtn);
   histGrp.appendChild(redoBtn);
+  // Record into this clip: the Rust banks and engine decide, the buttons show seq_rec_view
+  const recGrp = group('sq-tb-rec', 'Record');
+  const recBtns = ['REC', 'MODE', 'METRO', 'COUNT_IN', 'KEEP', 'UNDO'].map((name) => {
+    const b = seqBtn('s2-toggle is-green sq-rec-ctl', '', '');
+    b.addEventListener('click', () => recOp(REC_OP[name]));
+    recGrp.appendChild(b);
+    return b;
+  });
+  recBtns[0].classList.add('sq-rec');
   const countLbl = seqEl('span', 'sq-count');
   countLbl.title = 'Notes in this clip';
   rollBar.appendChild(countLbl);
@@ -238,8 +250,9 @@ export function mountClipUi(ctx) {
   cTime.body.appendChild(field('LENGTH', pStep(SEQ_ID.CLIP_LENGTH, 'Clip length in 16ths')));
   cTime.body.appendChild(field('RATE', pSel(SEQ_ID.CLIP_RATE, SEQ_CLIP_RATE_NAMES, 'Clip rate')));
   cTime.body.appendChild(field('FEEL', pSel(SEQ_ID.CLIP_FEEL, SEQ_CLIP_FEEL_NAMES, 'Clip rate feel')));
-  cTime.body.appendChild(field('LOOP START', pStep(SEQ_ID.CLIP_LOOP_START, 'Loop start in 16ths')));
-  cTime.body.appendChild(field('LOOP END', pStep(SEQ_ID.CLIP_LOOP_END, 'Loop end in 16ths')));
+  // the clip start and an older clip's loop end are marks on the ruler; the roll redraws when they change
+  let redrawRoll = () => {};
+  [SEQ_ID.CLIP_LOOP_START, SEQ_ID.CLIP_LOOP_END, SEQ_ID.CLIP_OFFSET].forEach((id) => reg(id, () => redrawRoll()));
   cTime.body.appendChild(field('OFFSET', pStep(SEQ_ID.CLIP_OFFSET, 'Start offset in 16ths')));
   settingsEl.appendChild(cTime.el);
 
@@ -262,7 +275,7 @@ export function mountClipUi(ctx) {
   // Rust engine parameters without a fixed place land in the pane their name points at.
   const cMore = pane('MORE', 'sq-pane-more', true);
   settingsEl.appendChild(cMore.el);
-  dropIns('CLIP', [['CLIP_LOOP', cTime], ['CLIP_OFFSET', cTime], ['CLIP_TRIG', cPlay], ['CLIP_LAUNCH', cPlay], ['CLIP_KB', cKeys], ['CLIP_', cMore]], accent);
+  dropIns('CLIP', [['CLIP_OFFSET', cTime], ['CLIP_TRIG', cPlay], ['CLIP_LAUNCH', cPlay], ['CLIP_KB', cKeys], ['CLIP_', cMore]], accent);
 
   const cHelp = pane('GESTURES', 'sq-pane-help', true);
   const helpList = seqEl('ul', 'sq-hint');
@@ -273,7 +286,7 @@ export function mountClipUi(ctx) {
     'Touch: a short note moves from anywhere on it; after moving or drawing it, drag the tab under its end to resize it.',
     'Hold a note for its menu: velocity, length, mute, delete. Hold an edit near an edge to scroll.',
     'Two fingers: pinch to zoom, drag to scroll. Wheel: scroll, Shift across, Ctrl zoom.',
-    'Drag the end flag on the ruler for the clip length, the marker under it for where playback starts; drag in the VEL lane for velocity.',
+    'Drag the flags on the ruler for the clip start and end, the marker under them for where playback starts (hold it for Wrap Clip to Begin Here and Quantize); drag in the VEL lane for velocity.',
     'Keys: arrows move, Shift + arrows octave or length, Delete, Ctrl + A, Ctrl + D, Esc.',
   ].forEach((t) => helpList.appendChild(seqEl('li', '', t)));
   cHelp.body.appendChild(helpList);
@@ -285,6 +298,7 @@ export function mountClipUi(ctx) {
     const r = canvas.getBoundingClientRect();
     sq('roll_size', r.width, r.height, gp(SEQ_ID.CLIP_LENGTH));
     sq('roll_offset', gp(SEQ_ID.CLIP_OFFSET));
+    sq('roll_loop', gp(SEQ_ID.CLIP_LOOP_START), gp(SEQ_ID.CLIP_LOOP_END));
     return sq(fn, ...args);
   };
 
@@ -309,11 +323,44 @@ export function mountClipUi(ctx) {
   }
   function pullBanks() {
     if (host.seqPull()) {
-      if (sq('roll_pulled')) rc('roll_fit', 0, coarse());
+      if (sq('roll_pulled') === 1) rc('roll_fit', 0, coarse());
       save();
     }
     if (ctx.syncArpBank) ctx.syncArpBank();
     syncClipBank();
+  }
+  const recPhase = () => {
+    const t = host.getTelemetry();
+    return t ? t[TELE.clipRec] : 0;
+  };
+  function drawRec() {
+    const lines = sqText('seq_rec_view').split('\n');
+    const st = host.seqNumsOut(sq('seq_result', 0));
+    recBtns.forEach((b, i) => {
+      const [label, title] = (lines[i] || '').split('\t');
+      b.textContent = label || '';
+      b.title = title || '';
+      b.classList.toggle('is-active', !!st[2 * i]);
+      b.setAttribute('aria-pressed', st[2 * i] ? 'true' : 'false');
+      b.disabled = !st[2 * i + 1];
+    });
+  }
+  // Effects of seq_rec_op in the order Rust gives them: undo point, engine command, notes, controls.
+  function recEffects(fx) {
+    const cmd = host.seqNumsOut(sq('seq_result', 0));
+    if (fx & REC_FX.PUSH_UNDO) host.pushUndo();
+    if (fx & REC_FX.ENGINE) host.clipRec(cmd);
+    if (fx & REC_FX.NOTES) {
+      host.seqApply('seq_apply_slot', SEQ_CLIP);
+      sq('roll_load');
+      syncClipBank();
+    }
+    if (fx & REC_FX.VIEW) drawRec();
+  }
+  function recOp(code) {
+    host.ensureRunning().catch(() => {});
+    recEffects(sq('seq_rec_op', code, recPhase()));
+    save();
   }
   function commitEdit() {
     writeClipNotes(true);
@@ -348,6 +395,10 @@ export function mountClipUi(ctx) {
     // What a pointer call asks for (FX_* in crates/dsp/src/roll.rs).
     const FX = { COMMIT: 1, WRITE: 2, AUDITION: 4, KEY: 8, FULL: 16, MARKS: 32, MARKS_FIRST: 64, HOLD: 128, CLOSE_MENU: 256, SCROLL: 512 };
     const HOLD_MS = 500;
+    // roll_hold: 1 a note's menu, 2 the start offset marker's menu
+    const MENU_MARK = 2;
+    // ruler mark kinds (MARK_* in crates/dsp/src/roll.rs): 1 is the start offset marker
+    const MARK_OFFSET = 1;
     const held = new Set();
     let edgeRaf = 0;
     let playTick = -1;
@@ -477,7 +528,7 @@ export function mountClipUi(ctx) {
       c.font = '10px sans-serif';
       c.textBaseline = 'alphabetic';
       for (let i = 0; i < nLabels; i++, o += 3) c.fillText(v[o + 2] ? `${v[o + 1]}.${v[o + 2]}` : String(v[o + 1]), v[o], 15);
-      // ruler marks after a head [head size, item size, count]: [kind 0 end flag / 1 start offset, held, line x, triangle x0 y0 x1 y1 x2 y2]
+      // ruler marks after a head [head size, item size, count]: [kind 0 end / 1 start offset / 2 start / 3 old loop end, held, line x, triangle x0 y0 x1 y1 x2 y2]
       const marks = host.seqNumsOut(rc('roll_ruler'));
       c.save();
       c.beginPath();
@@ -486,7 +537,7 @@ export function mountClipUi(ctx) {
       const [markHead, markSize] = marks;
       for (let k = markHead; k < marks.length; k += markSize) {
         const [kind, held, lx, x0, y0, x1, y1, x2, y2] = marks.slice(k, k + markSize);
-        c.strokeStyle = c.fillStyle = held ? pal.sel : kind ? pal.play : pal.end;
+        c.strokeStyle = c.fillStyle = held ? pal.sel : kind === MARK_OFFSET ? pal.play : pal.end;
         c.beginPath();
         c.moveTo(lx, rulerH);
         c.lineTo(lx, h - velH);
@@ -666,6 +717,44 @@ export function mountClipUi(ctx) {
       noteMenu.style.top = top / z + 'px';
       draw();
     }
+    // The start offset marker's menu: lines from the Rust engine (roll_mark_menu) for its title, Wrap Clip to Begin
+    // Here (with 1 when it would change anything) and the Quantize steps.
+    function openMarkMenu() {
+      const [title, wrapLine, quantLine] = sqText('roll_mark_menu').split('\n');
+      const [wrapLabel, wrapOn] = wrapLine.split('\t');
+      const [quantLabel, ...steps] = quantLine.split('\t');
+      noteMenu.innerHTML = '';
+      const head = seqEl('div', 'sq-nm-title', title);
+      const close = seqBtn('s2-toggle sq-nm-close', '✕', 'Close');
+      head.appendChild(close);
+      noteMenu.appendChild(head);
+      const wrap = seqBtn('s2-toggle sq-nm-wrap', wrapLabel.toUpperCase(), wrapLabel);
+      wrap.disabled = wrapOn !== '1';
+      noteMenu.appendChild(wrap);
+      const quant = seqEl('select', 'sq-nm-quant');
+      steps.forEach((t) => quant.appendChild(seqEl('option', '', t)));
+      quant.selectedIndex = gp(SEQ_ID.CLIP_OFFSET_QUANT);
+      quant.setAttribute('aria-label', quantLabel);
+      noteMenu.appendChild(field(quantLabel.toUpperCase(), quant));
+      wrap.addEventListener('click', () => {
+        host.pushUndo();
+        if (sq('roll_wrap')) {
+          applySlot(SEQ_CLIP);
+          syncClipBank();
+          save();
+          syncMt();
+        }
+        closeMenu();
+      });
+      quant.addEventListener('change', () => {
+        host.pushUndo();
+        host.setParam(SEQ_ID.CLIP_OFFSET_QUANT, quant.selectedIndex, false);
+      });
+      close.addEventListener('click', () => closeMenu());
+      noteMenu.style.top = '0px';
+      noteMenu.hidden = false;
+      draw();
+    }
     function closeMenu() {
       if (noteMenu.hidden) return;
       noteMenu.hidden = true;
@@ -675,7 +764,7 @@ export function mountClipUi(ctx) {
 
     const audible = () => {
       const st = host.getStatus ? host.getStatus() : null;
-      return gp(SEQ_ID.CLIP_PLAY) < 0.5 && gp(SEQ_ID.CLIP_KB_SPAN) < 0.5 && !!(st && st.running);
+      return !!sq('seq_clip_audible', gp(SEQ_ID.CLIP_PLAY), gp(SEQ_ID.CLIP_KB_SPAN), st && st.running ? 1 : 0);
     };
     // Carries out what the roll asks for after a pointer call.
     function act(fx, id) {
@@ -692,9 +781,11 @@ export function mountClipUi(ctx) {
       }
       if (fx & FX.HOLD) {
         holdTimer = setTimeout(() => {
-          if (!sq('roll_hold', id)) return;
+          const menu = sq('roll_hold', id);
+          if (!menu) return;
           menuGuard = { id, until: Infinity };
-          openMenu();
+          if (menu === MENU_MARK) openMarkMenu();
+          else openMenu();
         }, HOLD_MS);
       }
       draw();
@@ -739,7 +830,10 @@ export function mountClipUi(ctx) {
     };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (rc('roll_mark_at', ...posOf(e))) openMarkMenu();
+    });
     // Keys on the focused roll map to Rust edit operations (roll_key in crates/wasm/src/roll.rs).
     canvas.addEventListener('keydown', (e) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -834,14 +928,9 @@ export function mountClipUi(ctx) {
       o.value = String(i);
       sel.appendChild(o);
     });
-  const keySel = seqEl('select', 's2-select sq-sel sq-mt-key');
-  keySel.setAttribute('aria-label', 'Key');
-  optionList(keySel, NOTE_CLASS_NAMES);
-  const scaleSel = seqEl('select', 's2-select sq-sel sq-mt-scale');
-  scaleSel.setAttribute('aria-label', 'Scale');
-  optionList(scaleSel, host.scaleList().map((s) => s.name));
-  mtRow1.appendChild(field('KEY', keySel));
-  mtRow1.appendChild(field('SCALE', scaleSel));
+  // The one KEY / SCALE: the keyboard's, shared by the keys, the clip and the arp
+  mtRow1.appendChild(field('KEY', pSel(SEQ_ID.KB_KEY, NOTE_CLASS_NAMES, 'Key', 'sq-mt-key')));
+  mtRow1.appendChild(field('SCALE', pSel(SEQ_ID.KB_SCALE, host.scaleList().map((s) => s.name), 'Scale', 'sq-mt-scale')));
   const toolSel = seqEl('select', 's2-select sq-sel sq-mt-tool');
   toolSel.setAttribute('aria-label', 'MIDI tool');
   let og = null;
@@ -923,8 +1012,6 @@ export function mountClipUi(ctx) {
     });
   }
   function syncMt() {
-    keySel.value = String(sqState(SEQ_CLIP, 4));
-    scaleSel.value = String(sqState(SEQ_CLIP, 5));
     toolSel.value = String(sq('mt_tool', -1));
     seedBtn.textContent = 'SEED ' + sq('mt_seed', 0, 0);
     mtTarget.textContent = sqText('mt_status');
@@ -932,14 +1019,6 @@ export function mountClipUi(ctx) {
     keepBtn.disabled = !preview;
     revertBtn.disabled = !preview;
   }
-  const setKey = (which, sel) => () => {
-    sqSet(SEQ_CLIP, which, Number(sel.value));
-    save();
-    mtRun(true);
-    roll.draw();
-  };
-  keySel.addEventListener('change', setKey(4, keySel));
-  scaleSel.addEventListener('change', setKey(5, scaleSel));
   toolSel.addEventListener('change', () => {
     sq('mt_tool', Number(toolSel.value));
     buildParams();
@@ -1040,6 +1119,15 @@ export function mountClipUi(ctx) {
   buildParams();
   setTool(sq('roll_tool', -1));
   syncMt();
+  // The roll's scale rows and the MIDI tools follow the one KEY / SCALE (the keyboard's).
+  const followKey = () => {
+    sqSet(SEQ_CLIP, 4, gp(SEQ_ID.KB_KEY));
+    sqSet(SEQ_CLIP, 5, gp(SEQ_ID.KB_SCALE));
+    mtRun(true);
+    roll.draw();
+  };
+  reg(SEQ_ID.KB_KEY, followKey);
+  reg(SEQ_ID.KB_SCALE, followKey);
 
   function exportMidi() {
     const n = sq('seq_clip_export_midi', gp(PARAM_ID.BPM));
@@ -1073,7 +1161,7 @@ export function mountClipUi(ctx) {
     showSlot();
     syncClipBank();
     save();
-    say(`Imported ${n} notes` + (dropped ? `, ${dropped} beyond 4 bars / ${SEQ_ID.CLIP_NOTES} notes left out` : ''));
+    say(`Imported ${n} notes` + (dropped ? `, ${dropped} beyond ${SEQ_ID.CLIP_MAX_BARS} bars / ${SEQ_ID.CLIP_NOTES} notes left out` : ''));
   }
   // A MIDI file dropped on the page or picked with the other imports lands in the selected clip
   setAssetHandler('midi', (bytes, name) => importMidi(bytes.buffer, name));
@@ -1220,15 +1308,18 @@ export function mountClipUi(ctx) {
       sl.el.dataset.state = runs[i] > 0 ? 'playing' : empty ? 'empty' : 'loaded';
     });
     rail.mark(a, runs);
+    drawRec();
     roll.draw();
   }
   let slotMask = 0;
   reg(SEQ_ID.CLIP_PLAY, syncClipBank);
   reg(SEQ_ID.CLIP_LENGTH, () => roll.draw());
+  redrawRoll = () => roll.draw();
   function renderFrame(t) {
     if (!t || t.length <= TELE.clipPos) return;
     const pos = t[TELE.clipPos];
     if (t[TELE.clipSlots] !== slotMask) syncClipBank();
+    recEffects(sq('seq_rec_op', REC_OP.SYNC, t[TELE.clipRec]));
     if (root.dataset.mode === 'clip' && root.offsetParent !== null) {
       roll.setPlayTick(pos >= 0 ? pos : -1);
       // launched and waiting for its quantise point

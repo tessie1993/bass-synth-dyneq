@@ -335,6 +335,7 @@ input {
 }
 
 .master-meter {
+  position: relative;
   width: 56px;
   height: 10px;
   background: var(--ng-surface-0);
@@ -343,13 +344,20 @@ input {
   overflow: hidden;
 }
 
+/* the gradient stays put; a canvas covers its unlit cells, so the level moves without a page repaint */
 .master-meter-fill {
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, var(--ng-leaf) 0%, var(--ng-gold) 75%, var(--ng-alert) 100%);
-  transform: scaleX(0);
-  transform-origin: 0 50%;
-  will-change: transform;
+}
+
+.master-meter-mask {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  color: var(--ng-surface-0);
 }
 
 .main-workspace {
@@ -2623,7 +2631,7 @@ input {
 .sq-root canvas:focus-visible, .sq-slot-main:focus-visible, .sq-slot-play:focus-visible, .sq-insp-tab:focus-visible, .sq-seg-btn:focus-visible, .sq-pane-title:focus-visible { outline-offset: -2px; }
 .sq-head { gap: 8px; flex-wrap: nowrap; }
 .sq-tab { display: flex; align-items: center; gap: 2px; padding: 0 12px 0 3px; border: 1px solid var(--sq-line); border-radius: 4px; background: var(--ng-surface-1); }
-.sq-tab-btn { background: none; border: 0; padding: 0; color: var(--text-muted); font-weight: 800; font-size: 12px; letter-spacing: 0.08em; min-height: 26px; min-width: 44px; text-align: left; cursor: pointer; }
+.sq-tab-btn { display: flex; align-items: center; background: none; border: 0; padding: 0; color: var(--text-muted); font-weight: 800; font-size: 12px; letter-spacing: 0.08em; min-height: 26px; min-width: 44px; text-align: left; }
 .sq-tab.is-active { background: var(--sq-acc-bg); border-color: var(--sq-acc); }
 .sq-tab.is-active .sq-tab-btn { color: var(--text-primary); }
 .sq-tab .sq-led { position: relative; width: var(--sq-hit); height: var(--sq-hit); min-width: var(--sq-hit); border: 0; border-radius: 4px; background: none; box-shadow: none; }
@@ -2707,6 +2715,10 @@ ul.sq-hint { padding-left: 14px; }
 .sq-arp-stage { flex: 1 1 auto; min-height: 180px; display: flex; flex-direction: column; border-bottom: 1px solid var(--sq-line); background: var(--sq-bar); }
 .sq-arp-grid { position: relative; flex: 1 1 auto; min-height: 0; }
 .sq-arp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; color: #8f6bd8; outline: 0 solid #d7b8ff; background-color: #14181d; border-style: none; border-color: #232b33 #3a4652 #232b33 #5b4a80; }
+.sq-arp-lane { position: relative; flex: 1 1 100%; height: 36px; }
+.sq-arp-lane-lbl { position: absolute; left: 6px; top: 50%; transform: translateY(-50%); pointer-events: none; opacity: 0.7; }
+.sq-arp-accent { display: block; width: 100%; height: 100%; color: #5b4a80; outline: 0 solid #d7b8ff; }
+.sq-arp-panes .sq-pane-editor .sq-field { flex-direction: column; }
 .sq-arp-panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(232px, 1fr)); grid-auto-flow: row dense; }
 .sq-arp-panes > .sq-pane-pattern { grid-row: span 2; }
 .sq-arp-panes > .sq-pane { border-right: 1px solid var(--sq-line); border-bottom: 1px solid var(--sq-line); }
@@ -3426,7 +3438,7 @@ body.s2-dragging-mod, body.s2-dragging-mod * { -webkit-user-select: none; user-s
 .knob-mod-ring-other { stroke: var(--mod-off); stroke-width: 1.5; filter: none; opacity: 0.75; }
 .knob-widget.is-mod-off .knob-mod-ring:not(.knob-mod-ring-other) { stroke: var(--mod-off); filter: none; }
 .knob-widget.is-mod-neg .knob-mod-ring:not(.knob-mod-ring-other) { stroke-dasharray: 3 2; }
-.knob-mod-dot { fill: var(--text-primary); }
+.knob-mod-dot { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--text-primary); }
 
 /* Depth handle at the top left of a modulated knob; 44 px to a finger */
 .knob-widget.has-mod-handle { position: relative; }
@@ -3790,7 +3802,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
 
 /* BEGIN LFOSHAPES */
 .lfo2-browser { display: flex; flex-direction: column; }
-.lfo2-browse-tools { display: flex; gap: 4px; align-items: stretch; margin-bottom: 6px; }
+.lfo2-browse-tools { display: flex; flex-shrink: 0; gap: 4px; align-items: stretch; margin-bottom: 6px; }
 .lfo2-search {
   flex: 1 1 auto;
   min-width: 0;
@@ -3803,7 +3815,7 @@ body.mod-assigning [data-param-id].is-mod-dest { outline: 2px solid var(--drag-c
   font-size: 14px;
 }
 .lfo2-browse-tools .s2-toggle { min-height: 44px; padding: 0 10px; }
-.lfo2-cats { display: flex; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
+.lfo2-cats { display: flex; flex-shrink: 0; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: none; }
 .lfo2-cat { flex: 0 0 auto; min-height: 44px; padding: 0 12px; white-space: nowrap; }
 .lfo2-browse-list { min-height: 0; }
 .lfo2-browser .lfo2-shape { min-height: 56px; }
@@ -4400,6 +4412,10 @@ body {
   box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(196, 186, 246, 0.07), 0 1px 0 1px rgba(255, 255, 255, 0.05);
 }
 
+.app-shell .master-meter-mask {
+  color: var(--plot-well);
+}
+
 .app-shell .s2-wt-badge {
   background: rgba(8, 5, 18, 0.78);
   border: 1px solid rgba(196, 186, 246, 0.16);
@@ -4467,7 +4483,7 @@ body {
 }
 
 .knob-mod-dot {
-  fill: var(--ng-gold-hi);
+  color: var(--ng-gold-hi);
 }
 
 .app-shell .s2-mod-count,

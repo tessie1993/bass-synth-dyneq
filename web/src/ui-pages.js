@@ -1157,6 +1157,7 @@ export function buildMatrixPage(ctx) {
   const flagOpts = {};
   [
     ['', 'MENU ▾'], ['src', 'Sort by Source'], ['dst', 'Sort by Destination'], ['vib', 'Create Vibrato (unused LFO → Pitch via Wheel)'],
+    ['bake', 'Apply and Delete Macros'],
     ['clear', 'Remove empty rows'], ['lock', 'Lock Matrix'], ['limitDepth', 'Limit Mod depth on drop'], ['exprYBi', 'MPE Expr Y acts bi-directional'],
   ].forEach(([v, t]) => {
     const o = pgEl('option', '', t);
@@ -1427,6 +1428,14 @@ export function buildMatrixPage(ctx) {
       if (ctx.showToast) ctx.showToast(`LFO ${(r & 15) + 1} → Pitch (All), scaled by the Mod Wheel`);
     });
   };
+  // Apply and Delete Macros: the knobs keep the macros' offsets, the macro rows go (Rust: mod_apply_macros)
+  const applyMacros = () => {
+    host.matrixOp('mod_apply_macros', [], { undo: true, curves: true }).then(() => {
+      added.clear();
+      expanded.clear();
+      syncRows();
+    });
+  };
   // Drag a row by its number onto another row to move it there (Rust: mod_move)
   let rowDrag = null;
   list.addEventListener('pointerdown', (e) => {
@@ -1453,6 +1462,7 @@ export function buildMatrixPage(ctx) {
     menuSel.value = '';
     if (v === 'src' || v === 'dst') sortRows(v);
     else if (v === 'vib') createVibrato();
+    else if (v === 'bake') applyMacros();
     else if (flagOpts[v]) {
       host.setMatrixFlag(v, !host.getMatrixFlag(v));
       syncFlags();

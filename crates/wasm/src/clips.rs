@@ -99,7 +99,7 @@ fn library_bank(b: usize) -> Vec<usize> {
     (0..factory_clips::CLIP_COUNT)
         .filter(|&i| {
             factory_clips::factory_clip(i).is_some_and(|c| {
-                c.bank == CLIP_BANKS[b] && c.len16 <= CLIP_MAX_SIXTEENTHS && c.notes.len() <= CLIP_NOTES
+                c.bank == CLIP_BANKS[b] && c.len16 as u16 <= CLIP_MAX_SIXTEENTHS && c.notes.len() <= CLIP_NOTES
             })
         })
         .take(SLOTS)
@@ -154,15 +154,15 @@ fn midi_error(e: midi::Error) -> i32 {
     }
 }
 
-/// Notes of a file fitted to a clip slot: 1/32 ticks from the bar of the first note, at most 4 bars
-/// and 60 notes. Returns (notes, length in 16ths, notes left out).
-pub fn fit_to_slot(song: &midi::Song) -> (Vec<SlotNote>, u8, u32) {
+/// Notes of a file fitted to a clip slot: 1/32 ticks from the bar of the first note, at most
+/// `CLIP_MAX_SIXTEENTHS` and `CLIP_NOTES` notes. Returns (notes, length in 16ths, notes left out).
+pub fn fit_to_slot(song: &midi::Song) -> (Vec<SlotNote>, u16, u32) {
     let first = song.notes.first().map_or(0, |n| n.start / 32 * 32);
     let mut out = Vec::new();
     let mut dropped = 0;
     for n in &song.notes {
         let s = n.start - first;
-        if s > 127 || out.len() >= CLIP_NOTES {
+        if s >= CLIP_MAX_SIXTEENTHS as u64 * 2 || out.len() >= CLIP_NOTES {
             dropped += 1;
             continue;
         }
@@ -176,7 +176,7 @@ pub fn fit_to_slot(song: &midi::Song) -> (Vec<SlotNote>, u8, u32) {
         ));
     }
     let end = out.iter().map(|n| n.s as u32 + n.l as u32).max().unwrap_or(0);
-    let len16 = (end.div_ceil(32) * 16).clamp(16, CLIP_MAX_SIXTEENTHS as u32) as u8;
+    let len16 = (end.div_ceil(32) * 16).clamp(16, CLIP_MAX_SIXTEENTHS as u32) as u16;
     (out, len16, dropped)
 }
 
@@ -344,7 +344,7 @@ pub unsafe extern "C" fn seq_bank_delete(h: *mut SeqHost, k: u32) -> u32 {
     (*h).banks.delete_user(kind(k)) as u32
 }
 
-/// 0 modified, 1 active slot, 2 EDIT ALL, 3 clipboard full, 4 clip KEY, 5 clip SCALE, 6 undo steps,
+/// 0 modified, 1 active slot, 2 EDIT ALL, 3 clipboard full, 4 KEY, 5 SCALE (the keyboard's, for the clip editor), 6 undo steps,
 /// 7 redo steps, 8 preview slot.
 #[no_mangle]
 pub unsafe extern "C" fn seq_state(h: *mut SeqHost, k: u32, field: u32) -> f64 {
@@ -485,18 +485,18 @@ pub unsafe extern "C" fn seq_pull(h: *mut SeqHost, n: u32) -> u32 {
     if (n as usize) < SeqBanks::pull_ids().count() || h.nums.len() < n as usize {
         return 0;
     }
-    let vals: Vec<(u32, f32)> = SeqBanks::pull_ids()
+    let vals: std::collections::HashMap<u32, f32> = SeqBanks::pull_ids()
         .zip(h.nums.iter().take(n as usize))
         .map(|(id, &v)| (id, v as f32))
         .collect();
     h.writer.forget();
-    h.banks.pull(|id| vals.iter().find(|p| p.0 == id).map_or(0.0, |p| p.1)) as u32
+    h.banks.pull(|id| vals.get(&id).copied().unwrap_or(0.0)) as u32
 }
 
 // ---- clip notes of the active slot ----
 
-/// Notes from nums [start, len, pitch, vel, muted]*n while an edit is in progress; writes the 60 clip note
-/// parameter values to nums.
+/// Notes from nums [start, len, pitch, vel, muted]*n while an edit is in progress; writes the
+/// `CLIP_NOTES` clip note parameter values to nums.
 #[no_mangle]
 pub unsafe extern "C" fn seq_notes_live(h: *mut SeqHost, n: u32) -> u32 {
     let h = &mut *h;
@@ -505,7 +505,7 @@ pub unsafe extern "C" fn seq_notes_live(h: *mut SeqHost, n: u32) -> u32 {
     seq_clip_packed(h)
 }
 
-/// The 60 clip note parameter values of the active slot, in nums.
+/// The `CLIP_NOTES` clip note parameter values of the active slot, in nums.
 #[no_mangle]
 pub unsafe extern "C" fn seq_clip_packed(h: *mut SeqHost) -> u32 {
     let h = &mut *h;
@@ -579,12 +579,6 @@ pub unsafe extern "C" fn seq_clip_lib_load(h: *mut SeqHost, i: u32) -> u32 {
         None => factory_clips::CLIP_COUNT + (i - h.lib.len()),
     };
     let ok = h.banks.load_library_clip(idx);
-    if ok && i < h.lib.len() {
-        if let Some((key, scale)) = seqbank::factory_clip_key(idx) {
-            h.banks.clip_key = key;
-            h.banks.clip_scale = scale;
-        }
-    }
     h.res[0] = h.banks.active_clip().bpm as f64;
     ok as u32
 }
@@ -668,11 +662,11 @@ mod tests {
     #[test]
     fn fit_to_slot_starts_at_the_first_bar_and_caps_length() {
         let song = midi::Song {
-            notes: (0..70u64)
+            notes: (0..1100u64)
                 .map(|k| midi::Note {
-                    start: 64 + k * 2,
+                    start: 64 + k / 2,
                     len: 90,
-                    pitch: 40,
+                    pitch: 40 + (k % 2) as u8,
                     vel: 64,
                 })
                 .collect(),
@@ -681,9 +675,10 @@ mod tests {
         let (notes, len16, dropped) = fit_to_slot(&song);
         assert_eq!(notes[0].s, 0);
         assert_eq!(notes[0].l, 64);
-        assert_eq!(notes.len(), 60);
-        assert_eq!(dropped, 10);
-        assert_eq!(len16, 64);
+        assert_eq!(notes.len(), CLIP_NOTES);
+        assert_eq!(dropped, 76);
+        assert_eq!(notes.last().map(|n| (n.s, n.l)), Some((511, 1)));
+        assert_eq!(len16, CLIP_MAX_SIXTEENTHS);
         assert_eq!(notes[0].v, 7);
     }
 
@@ -696,7 +691,7 @@ mod tests {
             for (k, v) in [2.0, 4.0, 40.0, 15.0, 0.0].iter().enumerate() {
                 *p.add(k) = *v;
             }
-            assert_eq!(seq_notes_live(h, 1), 60);
+            assert_eq!(seq_notes_live(h, 1), CLIP_NOTES as u32);
             assert_eq!(ClipNote::unpack(hr(h).nums[0] as f32).pitch, 40);
             assert_eq!(seq_notes_commit(h), 1);
             assert_eq!(seq_state(h, 1, 6), 1.0);
@@ -782,6 +777,14 @@ mod tests {
             let t = seq_clip_lib_entry(h, n);
             assert_eq!(&hr(h).bytes[..t as usize], b"User\nMine");
             assert_eq!(seq_clip_lib_load(h, n), 1);
+            seq_set_state(h, 1, 4, 2.0);
+            seq_set_state(h, 1, 5, 12.0);
+            assert_eq!(seq_clip_lib_load(h, 0), 1);
+            assert_eq!(
+                (seq_state(h, 1, 4), seq_state(h, 1, 5)),
+                (2.0, 12.0),
+                "one KEY / SCALE: a library clip keeps the keyboard's"
+            );
             seq_host_destroy(h);
         }
     }

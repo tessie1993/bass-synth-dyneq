@@ -79,6 +79,26 @@ export const NOTE_CLASS_NAMES = rustLabels('NOTE_CLASS');
 export const HARMONIC_SHAPES = rustLabels('HARMONIC_SHAPE');
 // Morphs of an imported wavetable, by Rust morph code (crates/dsp/src/labels.rs WT_MORPH)
 export const WT_MORPH_NAMES = rustLabels('WT_MORPH');
+// Phone navigation and the oscillator page (crates/dsp/src/phone_nav.rs): pages, screens, bottom-bar groups, the
+// SOUND strip, view modes, the oscillator menu, the pitch row and the keyboard bar's labels
+export const NAV = rustIds('NAV');
+export const NAV_PAGES = rustLabels('NAV_PAGE');
+export const NAV_PAGE_LABELS = rustLabels('NAV_PAGE_LABEL');
+export const NAV_PAGE_SCREENS = rustLabels('NAV_PAGE_SCREEN');
+export const NAV_SCREENS = rustLabels('NAV_SCREEN');
+export const NAV_GROUPS = rustLabels('NAV_GROUP');
+export const NAV_GROUP_LABELS = rustLabels('NAV_GROUP_LABEL');
+export const SOUND_STRIP = rustLabels('SOUND_STRIP');
+export const SOUND_STRIP_LABELS = rustLabels('SOUND_STRIP_LABEL');
+export const SOUND_STRIP_NAMES = rustLabels('SOUND_STRIP_NAME');
+export const SOUND_STRIP_SCREENS = rustLabels('SOUND_STRIP_SCREEN');
+export const VIEW_MODES = rustLabels('VIEW_MODE');
+export const VIEW_MODE_LABELS = rustLabels('VIEW_MODE_LABEL');
+export const VIEW_MODE_SHORT = rustLabels('VIEW_MODE_SHORT');
+export const OSC_MENU = rustIds('OSC_MENU');
+export const OSC_MENU_LABELS = rustLabels('OSC_MENU');
+export const PITCH_ROW_LABELS = rustLabels('PITCH_ROW');
+export const KB_BAR_LABELS = rustLabels('KB_BAR');
 
 // { id: { id, min, max, default, step, taper, name, unit, type, log, mod, fxSwitch } }
 export const PARAM_META = {};
@@ -154,6 +174,10 @@ function _aePutUiText(text) {
 
 // Parameter and source addresses (crates/wasm/src/ids.rs, matrix.rs, mod_assign.rs)
 export const oscParam = (osc, k) => _aeEx.param_id_osc(osc, k);
+// Group of a screen (NAV_SCREENS index), the screen a group press opens, and the pitch row's params (Rust phone_nav)
+export const navGroupOf = (screen) => _aeEx.ui_nav_group_of(screen >>> 0);
+export const navPress = (group, active, last) => _aeEx.ui_nav_press(group >>> 0, active ? 1 : 0, last >>> 0);
+export const pitchParam = (osc, k) => _aeEx.ui_pitch_param(osc >>> 0, k >>> 0);
 export const envParam = (env, k) => _aeEx.param_id_env(env, k);
 // Matrix destination an ENV panel knob shows its ring for, 0 if none (Rust: envelope::knob_mod_dest)
 export const envKnobModDest = (env, f) => _aeEx.env_knob_mod_dest(env, f);
@@ -213,6 +237,9 @@ export const faderPos = (id, v) => _aeEx.param_fader_pos(id, v);
 export const faderValue = (id, t) => _aeEx.param_fader_value(id, t);
 export const faderDbPos = (id, db) => _aeEx.param_fader_db_pos(id, db);
 export const eqQFromDrag = (dist) => _aeEx.eq_q_from_drag(dist);
+// Lit cells of the header output meter, and its bitmap width (one px per cell)
+export const meterCells = (l, r) => _aeEx.ui_meter_cells(l, r);
+export const meterCellCount = () => _aeEx.ui_meter_cell_count();
 // Controls of oscillator `osc` in mode `mode` (crates/dsp/src/osc_panel.rs), in display order:
 // [{ kind, id, size, accent, pane, label, options }]
 export const oscPanelLayout = (osc, mode) => _aeShellJson(_aeEx.osc_panel_json(osc, mode));
@@ -402,13 +429,14 @@ export class WebAudioHost {
     this._userSamples = {};
 
     this._telemetry = new Float32Array(0);
+    this._ticks = 0;
     // Per-band EQ curves, and the right / side curves (static bins, then live bins); sized by init()
     this._bandCurves = [];
     this._rsCurve = new Float32Array(0);
     this._modView = new Float32Array(1);
     this._lfoTraces = new Float32Array(0);
 
-    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw
+    // 'view' fires when a Rust read (curves, LFO view, matrix rows) has a new answer to draw; 'tick' on each telemetry message
     this._listeners = {
       param: new Set(),
       preset: new Set(),
@@ -417,6 +445,7 @@ export class WebAudioHost {
       note: new Set(),
       history: new Set(),
       view: new Set(),
+      tick: new Set(),
     };
   }
 
@@ -659,7 +688,9 @@ export class WebAudioHost {
 
   // Telemetry plus the Rust engine's param snapshot: committed to the page model, which says what changed.
   _onTick(msg) {
+    this._ticks++;
     this._telemetry.set(msg.telemetry.subarray(0, this._telemetry.length));
+    this._emit('tick');
     this._bandCurves = msg.bandCurves;
     this._rsCurve = msg.rsCurve;
     this._modView = msg.modView;
@@ -977,6 +1008,12 @@ export class WebAudioHost {
     else if (kind === CURVE_GESTURE.move) this._call([g, push]);
     else if (kind === CURVE_GESTURE.up) this._call([g]);
     else this._call([mark, g, push]);
+  }
+
+  // A double click or tap (CURVE_GESTURE.double) at x on the accent lane, w pixels wide, under the arp graph.
+  arpAccentGesture(kind, x, w) {
+    const g = _aeCall('engine_arp_accent_gesture', [kind, x, w], { need: true });
+    this._call([_aeCall('hist_mark', ['E']), g, _aeCall('hist_push_mark')]);
   }
 
   arpGraphOn() {
@@ -1908,6 +1945,11 @@ export class WebAudioHost {
 
   getTelemetry() {
     return this._telemetry;
+  }
+
+  // Telemetry messages so far: a frame whose count did not move has nothing new to draw
+  telemetryTicks() {
+    return this._ticks;
   }
 
   getBandCurve(bandIdx) {
@@ -2925,6 +2967,11 @@ export class WebAudioHost {
     if (!n) return;
     const data = Float32Array.from(this.seqNumsOut(n));
     this._call([_aeCall('engine_rack_load', [n], { put: [{ to: 'ext', data }] })], { quiet: true });
+  }
+
+  // The record command seq_rec_op gave for the Rust engine's clip recorder.
+  clipRec(cmd) {
+    this._call([_aeCall('engine_clip_rec', Array.from(cmd))]);
   }
 
   // An arp slot's play button; the Rust engine decides whether it launches or stops.

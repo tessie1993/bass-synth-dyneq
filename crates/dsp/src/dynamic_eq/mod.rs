@@ -8,10 +8,13 @@
 //! - 4 Dedicated EQ Modulators (LFO, Follower, Envelope, Random, Pitch Track w/ octave/semitone offset!)
 //! - Automatic Equalizer (EQUALIZE, SEPARATE, REMOVE RESONANCES)
 
+#[cfg(test)]
+mod analyser_tests;
 pub mod auto_eq;
 pub mod detector;
 pub mod filters;
 pub mod harmonics;
+pub mod oversample;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +25,7 @@ use crate::dynamic_eq::filters::{
     StereoCascadeState,
 };
 use crate::dynamic_eq::harmonics::{BandHarmonics, HarmonicsParams};
+use crate::dynamic_eq::oversample::{Oversampler, MAX_OVERSAMPLING};
 use crate::math::{
     db_to_lin, flush_denormal, ms_to_coeff, norm_to_freq, sanitize, semitones_to_ratio, tube_saturate, Rng,
 };
@@ -319,6 +323,10 @@ pub struct DynamicEq {
     ctl_fol_slow_c: f32,
     ctl_dyn_smooth_c: f32,
     ctl_agc_c: f32,
+    /// Edges, bands and saturation run at `os_a.factor()` times the sample rate: 4 with ANALOG on, 2 with
+    /// SATURATION alone, else 1.
+    os_a: Oversampler,
+    os_b: Oversampler,
     // Analyzer & Automatic Equalizer
     pub analyzer: AutoEqAnalyzer,
     // Live Telemetry arrays for UI
@@ -366,6 +374,9 @@ pub struct DynamicEq {
 }
 
 const EQ_ON_FADE_S: f32 = 0.005;
+pub const AUTO_EQUALIZE: u8 = 0;
+pub const AUTO_SEPARATE: u8 = 1;
+pub const AUTO_REMOVE_RESONANCES: u8 = 2;
 pub const EQ_MOD_SOURCES: usize = 2 * NUM_EQ_BANDS + 1;
 /// Detector level source: -60 dB maps to 0, 0 dB to 1.
 pub const EQ_SRC_FLOOR_DB: f32 = -60.0;
@@ -403,6 +414,8 @@ impl DynamicEq {
             ctl_fol_slow_c: 0.0,
             ctl_dyn_smooth_c: 0.0,
             ctl_agc_c: 0.0,
+            os_a: Oversampler::new(),
+            os_b: Oversampler::new(),
             analyzer: AutoEqAnalyzer::new(sample_rate),
             static_curve_db: [0.0; SPEC_BINS],
             dynamic_curve_db: [0.0; SPEC_BINS],
@@ -452,6 +465,8 @@ impl DynamicEq {
         self.lp_state.reset();
         self.listen_l.reset();
         self.listen_r.reset();
+        self.os_a.reset();
+        self.os_b.reset();
         self.agc_in_sq = 1e-4;
         self.agc_out_sq = 1e-4;
         self.agc_gain = 1.0;
@@ -468,15 +483,42 @@ impl DynamicEq {
         gain_db * (1.0 - nl_amt) + curved * nl_amt
     }
 
-    /// Execute Automatic Equalizer actions:
-    /// 0 = EQUALIZE (match Target -> Source), 1 = SEPARATE (unmask), 2 = REMOVE RESONANCES!
-    pub fn trigger_auto_eq(&mut self, action: u8) {
+    /// Key of the competing source for SEPARATE: the first band sidechain source that is set, 0 when none is.
+    pub fn separate_key(&self) -> u8 {
+        self.sc_src.iter().copied().find(|&k| k != 0).unwrap_or(0)
+    }
+
+    /// Whether automatic equalizer action `action` can run (see `trigger_auto_eq`): EQUALIZE needs a source
+    /// and a target, SEPARATE also a band sidechain key to hear the competing source, REMOVE RESONANCES
+    /// is always ready.
+    pub fn auto_eq_ready(&self, action: u8) -> bool {
+        self.auto_eq_ready_keyed(action, self.separate_key())
+    }
+
+    /// `auto_eq_ready` with `key` as the competing source SEPARATE would use (0 none).
+    pub fn auto_eq_ready_keyed(&self, action: u8, key: u8) -> bool {
+        let a = &self.analyzer;
+        match action {
+            AUTO_EQUALIZE => a.source_has_data && a.target_has_data,
+            AUTO_SEPARATE => a.source_has_data && a.target_has_data && key != 0,
+            AUTO_REMOVE_RESONANCES => true,
+            _ => false,
+        }
+    }
+
+    /// Execute Automatic Equalizer actions: `AUTO_EQUALIZE` (match Target -> Source), `AUTO_SEPARATE`
+    /// (unmask: dynamic cuts keyed by the competing source), `AUTO_REMOVE_RESONANCES`. An action that is
+    /// not ready changes nothing; returns whether it ran.
+    pub fn trigger_auto_eq(&mut self, action: u8) -> bool {
+        if !self.auto_eq_ready(action) {
+            return false;
+        }
         let solved = match action {
-            0 => self.analyzer.solve_equalize(),
-            1 => self.analyzer.solve_separate(),
-            2 => self.analyzer.solve_remove_resonances(),
-            _ => return,
+            AUTO_EQUALIZE => self.analyzer.solve_equalize(),
+            AUTO_SEPARATE => self.analyzer.solve_separate(),
+            _ => self.analyzer.solve_remove_resonances(),
         };
+        let key = self.separate_key();
         // Reset all bands cleanly, then populate solved bands
         for (i, b) in self.params.bands.iter_mut().enumerate() {
             if let Some(sb) = solved.get(i) {
@@ -489,11 +531,18 @@ impl DynamicEq {
                 b.dynamics.enabled = true;
                 b.dynamics.dynamic_gain_db = sb.dyn_gain_db;
                 b.dynamics.threshold_db = sb.threshold_db;
-                b.dynamics.mode = if action == 2 {
-                    detector::DetectorMode::Filtered
-                } else {
+                b.dynamics.mode = if action == AUTO_EQUALIZE {
                     detector::DetectorMode::FilteredCompensated
+                } else {
+                    detector::DetectorMode::Filtered
                 };
+                if action == AUTO_SEPARATE {
+                    b.dynamics.shape = detector::TransferShape::Logarithmic;
+                    b.dynamics.input_tap = false;
+                    self.sc_src[i] = key;
+                } else if action == AUTO_REMOVE_RESONANCES {
+                    self.sc_src[i] = 0;
+                }
             } else {
                 b.enabled = false;
                 b.gain_db = 0.0;
@@ -501,6 +550,7 @@ impl DynamicEq {
             }
         }
         self.refresh_eq_curves();
+        true
     }
 
     /// Redesigns every filter from the current params with the pitch, matrix offsets, modulator
@@ -574,9 +624,28 @@ impl DynamicEq {
         self.ctl_agc_c = agc_c;
     }
 
+    /// Rate the edge and band filters run at: the sample rate times the oversampling factor.
+    pub fn processing_rate(&self) -> f32 {
+        self.sample_rate * self.os_a.factor() as f32
+    }
+
+    /// Oversampling factor of the nonlinear stages: 4 with ANALOG on, 2 with SATURATION alone, else 1.
+    pub fn oversampling(&self) -> usize {
+        self.os_a.factor()
+    }
+
     /// `tick`: a control tick that advances the modulators and takes the latest dynamic gains.
     fn redesign_all(&mut self, tick: bool) {
         let sr = self.sample_rate;
+        let os = if self.params.analog > 1e-4 {
+            4
+        } else if self.params.soft_saturation > 1e-4 {
+            2
+        } else {
+            1
+        };
+        self.os_a.set_factor(os);
+        self.os_b.set_factor(os);
         self.update_control_rate();
         let dt = if tick { 16.0 / sr } else { 0.0 };
         let tracked_pitch_hz = self.ctl_pitch_hz;
@@ -681,13 +750,14 @@ impl DynamicEq {
 
     fn recompute_edges(&mut self) {
         let sr = self.sample_rate;
+        let psr = self.processing_rate();
         self.hp_cascade = if self.params.hp_enabled {
-            design_edge_filter(true, self.params.hp_freq_hz, self.params.hp_slope_db, sr)
+            design_edge_filter(true, self.params.hp_freq_hz, self.params.hp_slope_db, psr)
         } else {
             FilterCascade::default()
         };
         self.lp_cascade = if self.params.lp_enabled {
-            design_edge_filter(false, self.params.lp_freq_hz, self.params.lp_slope_db, sr)
+            design_edge_filter(false, self.params.lp_freq_hz, self.params.lp_slope_db, psr)
         } else {
             FilterCascade::default()
         };
@@ -715,6 +785,7 @@ impl DynamicEq {
         fresh_dyn: bool,
     ) -> f32 {
         let sr = self.sample_rate;
+        let psr = self.processing_rate();
         let global_shift_ratio = semitones_to_ratio(self.params.shift_st + synth_shift_mod_st);
         let (mod_freq_override, mod_freq_st, mod_gain_db, mod_dyn_db, mod_q_mul) = (
             &self.eqm_freq_override,
@@ -768,12 +839,12 @@ impl DynamicEq {
             rt.effective_gain = eff_static_g;
             rt.effective_q = eff_q;
 
-            rt.static_cascade = design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g, bp.slope, sr);
-            rt.live_cascade_l = design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g + dyn_l, bp.slope, sr);
+            rt.static_cascade = design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g, bp.slope, psr);
+            rt.live_cascade_l = design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g + dyn_l, bp.slope, psr);
             rt.live_cascade_r = if (dyn_l - dyn_r).abs() < 0.05 {
                 rt.live_cascade_l
             } else {
-                design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g + dyn_r, bp.slope, sr)
+                design_masf_band(bp.filter_type, eff_f, eff_q, eff_static_g + dyn_r, bp.slope, psr)
             };
 
             rt.harmonics.update(
@@ -785,6 +856,7 @@ impl DynamicEq {
                 &bp.harmonics,
                 &eff_dyn_p,
                 sr,
+                psr,
             );
 
             self.band_dyn_gain_db[i] = avg_dyn;
@@ -888,7 +960,7 @@ impl DynamicEq {
         }
 
         // Encode to Mid/Side if ms_mode enabled
-        let (mut ch_a, mut ch_b) = if self.params.ms_mode {
+        let (ch_a, ch_b) = if self.params.ms_mode {
             (0.5 * (x0_l + x0_r), 0.5 * (x0_l - x0_r))
         } else {
             (x0_l, x0_r)
@@ -896,8 +968,94 @@ impl DynamicEq {
         let orig_a = ch_a;
         let orig_b = ch_b;
 
-        let analog = self.params.analog;
+        let ua = self.os_a.up(ch_a);
+        let ub = self.os_b.up(ch_b);
+        let (mut ya, mut yb) = ([0.0_f32; MAX_OVERSAMPLING], [0.0_f32; MAX_OVERSAMPLING]);
+        let (mut listen, mut level_listen) = (None, false);
+        for s in 0..self.os_a.factor() {
+            let (a, b, l, lv) = self.run_chain(ua[s], ub[s], orig_a, orig_b, s == 0);
+            if s == 0 {
+                (listen, level_listen) = (l, lv);
+            }
+            (ya[s], yb[s]) = self.decode_and_saturate(a, b);
+        }
+        let (mut out_l, mut out_r) = (self.os_a.down(ya), self.os_b.down(yb));
+        if self.mod_src_used {
+            for i in 0..NUM_EQ_BANDS {
+                let rt = &self.bands[i];
+                let on = self.params.bands[i].enabled || self.on_fade[i] > 0.0;
+                let range = rt.effective_dyn.dynamic_gain_db.abs();
+                self.mod_src[i] = if on && range > 1e-3 {
+                    (0.5 * (rt.smoothed_dyn_l + rt.smoothed_dyn_r)).abs().min(range) / range
+                } else {
+                    0.0
+                };
+                self.mod_src[NUM_EQ_BANDS + i] = if on && rt.effective_dyn.enabled {
+                    ((rt.detector.current_level_db - EQ_SRC_FLOOR_DB) / -EQ_SRC_FLOOR_DB).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+            let lvl = crate::math::lin_to_db(self.mod_follower);
+            self.mod_src[2 * NUM_EQ_BANDS] = ((lvl - EQ_SRC_FLOOR_DB) / -EQ_SRC_FLOOR_DB).clamp(0.0, 1.0);
+        }
 
+        if let Some((a, b)) = listen {
+            let (yl, yr) = if self.params.ms_mode && !level_listen {
+                (a + b, a - b)
+            } else {
+                (a, b)
+            };
+            self.analyzer.push_sample(0.5 * (yl + yr));
+            self.update_meters(x0_l, x0_r, yl, yr);
+            return (yl, yr);
+        }
+
+        // Automatic Gain Compensation (AGC)
+        if self.params.agc_enabled {
+            let c = self.ctl_agc_c;
+            let in_e = 0.5 * (x0_l * x0_l + x0_r * x0_r);
+            let out_e = 0.5 * (out_l * out_l + out_r * out_r);
+            self.agc_in_sq = flush_denormal(in_e + c * (self.agc_in_sq - in_e));
+            self.agc_out_sq = flush_denormal(out_e + c * (self.agc_out_sq - out_e));
+            if self.agc_out_sq > 1e-6 && self.agc_in_sq > 1e-6 {
+                let target_g = (self.agc_in_sq / self.agc_out_sq).sqrt().clamp(0.25, 4.0);
+                self.agc_gain += 0.0005 * (target_g - self.agc_gain);
+            }
+            out_l *= self.agc_gain;
+            out_r *= self.agc_gain;
+        }
+
+        // Output Gain (scaled by dry/wet)
+        let out_g = db_to_lin(self.params.output_gain_db * self.params.dry_wet);
+        out_l = sanitize(out_l * out_g);
+        out_r = sanitize(out_r * out_g);
+
+        // Safety Limiter (prevents speaker/ear damage from extreme boosts or resonances!)
+        if self.params.safety_limiter {
+            out_l = soft_safety_limit(out_l);
+            out_r = soft_safety_limit(out_r);
+        }
+
+        self.analyzer.push_sample(0.5 * (out_l + out_r));
+        self.update_meters(x0_l, x0_r, out_l, out_r);
+        (out_l, out_r)
+    }
+
+    /// Edge filters and the band chain for one sample at the processing rate. `detect`: this sample also
+    /// runs the detectors (the first of the two samples when oversampled). Returns the chain output and the
+    /// sidechain LISTEN signal.
+    #[inline(always)]
+    fn run_chain(
+        &mut self,
+        mut ch_a: f32,
+        mut ch_b: f32,
+        orig_a: f32,
+        orig_b: f32,
+        detect: bool,
+    ) -> (f32, f32, Option<(f32, f32)>, bool) {
+        let sr = self.sample_rate;
+        let analog = self.params.analog;
         // Edge High-Pass (also serves as DC blocker) & Low-Pass
         if self.hp_cascade.stages > 0 {
             let (a, b) = self
@@ -942,22 +1100,24 @@ impl DynamicEq {
                 (ch_a, ch_b)
             };
 
-            let mut dp = rt.effective_dyn;
-            if level_key {
-                dp.mode = crate::dynamic_eq::detector::DetectorMode::EntireSpectrum;
-                dp.bp_enabled = false;
-                dp.rms_ms = 0.0;
-            }
-            let (raw_dl, raw_dr) = rt.detector.process_sample(det_a, det_b, &dp, sr);
-            if self.sc_listen & (1 << i) != 0 {
-                if !BandDetector::is_active(&dp) {
-                    rt.detector.detector_input(det_a, det_b, &dp, sr);
+            if detect {
+                let mut dp = rt.effective_dyn;
+                if level_key {
+                    dp.mode = crate::dynamic_eq::detector::DetectorMode::EntireSpectrum;
+                    dp.bp_enabled = false;
+                    dp.rms_ms = 0.0;
                 }
-                listen = Some(rt.detector.last_det);
-                level_listen = level_key;
+                let (raw_dl, raw_dr) = rt.detector.process_sample(det_a, det_b, &dp, sr);
+                if self.sc_listen & (1 << i) != 0 {
+                    if !BandDetector::is_active(&dp) {
+                        rt.detector.detector_input(det_a, det_b, &dp, sr);
+                    }
+                    listen = Some(rt.detector.last_det);
+                    level_listen = level_key;
+                }
+                rt.smoothed_dyn_l = flush_denormal(raw_dl + dyn_smooth_c * (rt.smoothed_dyn_l - raw_dl));
+                rt.smoothed_dyn_r = flush_denormal(raw_dr + dyn_smooth_c * (rt.smoothed_dyn_r - raw_dr));
             }
-            rt.smoothed_dyn_l = flush_denormal(raw_dl + dyn_smooth_c * (rt.smoothed_dyn_l - raw_dl));
-            rt.smoothed_dyn_r = flush_denormal(raw_dr + dyn_smooth_c * (rt.smoothed_dyn_r - raw_dr));
 
             let do_a = bp.channel != BandChannel::RightOrSide;
             let do_b = bp.channel != BandChannel::LeftOrMid;
@@ -987,6 +1147,7 @@ impl DynamicEq {
                     analog,
                     do_a,
                     do_b,
+                    detect,
                     sr,
                 );
                 ch_a = ha;
@@ -997,78 +1158,21 @@ impl DynamicEq {
                 ch_b = pre_b + (ch_b - pre_b) * fade;
             }
         }
-        if self.mod_src_used {
-            for i in 0..NUM_EQ_BANDS {
-                let rt = &self.bands[i];
-                let on = self.params.bands[i].enabled || self.on_fade[i] > 0.0;
-                let range = rt.effective_dyn.dynamic_gain_db.abs();
-                self.mod_src[i] = if on && range > 1e-3 {
-                    (0.5 * (rt.smoothed_dyn_l + rt.smoothed_dyn_r)).abs().min(range) / range
-                } else {
-                    0.0
-                };
-                self.mod_src[NUM_EQ_BANDS + i] = if on && rt.effective_dyn.enabled {
-                    ((rt.detector.current_level_db - EQ_SRC_FLOOR_DB) / -EQ_SRC_FLOOR_DB).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-            }
-            let lvl = crate::math::lin_to_db(self.mod_follower);
-            self.mod_src[2 * NUM_EQ_BANDS] = ((lvl - EQ_SRC_FLOOR_DB) / -EQ_SRC_FLOOR_DB).clamp(0.0, 1.0);
-        }
+        (ch_a, ch_b, listen, level_listen)
+    }
 
-        if let Some((a, b)) = listen {
-            let (yl, yr) = if self.params.ms_mode && !level_listen {
-                (a + b, a - b)
-            } else {
-                (a, b)
-            };
-            self.analyzer.push_sample(0.5 * (yl + yr));
-            self.update_meters(x0_l, x0_r, yl, yr);
-            return (yl, yr);
-        }
-
-        // Decode back from Mid/Side to L/R
+    /// Mid/Side decode and Soft Saturation, at the processing rate.
+    #[inline(always)]
+    fn decode_and_saturate(&self, ch_a: f32, ch_b: f32) -> (f32, f32) {
         let (mut out_l, mut out_r) = if self.params.ms_mode {
             (ch_a + ch_b, ch_a - ch_b)
         } else {
             (ch_a, ch_b)
         };
-
-        // Soft Saturation (console/tube warmth)
         if self.params.soft_saturation > 1e-4 {
             out_l = tube_saturate(out_l, self.params.soft_saturation);
             out_r = tube_saturate(out_r, self.params.soft_saturation);
         }
-
-        // Automatic Gain Compensation (AGC)
-        if self.params.agc_enabled {
-            let c = self.ctl_agc_c;
-            let in_e = 0.5 * (x0_l * x0_l + x0_r * x0_r);
-            let out_e = 0.5 * (out_l * out_l + out_r * out_r);
-            self.agc_in_sq = flush_denormal(in_e + c * (self.agc_in_sq - in_e));
-            self.agc_out_sq = flush_denormal(out_e + c * (self.agc_out_sq - out_e));
-            if self.agc_out_sq > 1e-6 && self.agc_in_sq > 1e-6 {
-                let target_g = (self.agc_in_sq / self.agc_out_sq).sqrt().clamp(0.25, 4.0);
-                self.agc_gain += 0.0005 * (target_g - self.agc_gain);
-            }
-            out_l *= self.agc_gain;
-            out_r *= self.agc_gain;
-        }
-
-        // Output Gain (scaled by dry/wet)
-        let out_g = db_to_lin(self.params.output_gain_db * self.params.dry_wet);
-        out_l = sanitize(out_l * out_g);
-        out_r = sanitize(out_r * out_g);
-
-        // Safety Limiter (prevents speaker/ear damage from extreme boosts or resonances!)
-        if self.params.safety_limiter {
-            out_l = soft_safety_limit(out_l);
-            out_r = soft_safety_limit(out_r);
-        }
-
-        self.analyzer.push_sample(0.5 * (out_l + out_r));
-        self.update_meters(x0_l, x0_r, out_l, out_r);
         (out_l, out_r)
     }
 
@@ -1084,7 +1188,7 @@ impl DynamicEq {
     /// Recompute exact 128-point static & live-dynamic frequency response curves for the EQ Graph!
     /// Left / mid curves go to `static_curve_db` and `dynamic_curve_db`, right / side to `curve_rs_db`.
     pub fn update_curve_telemetry(&mut self) {
-        let sr = self.sample_rate;
+        let sr = self.processing_rate();
         for bin in 0..SPEC_BINS {
             let f = self.spec_freqs[bin];
             let mut edge = 0.0_f32;
@@ -1132,7 +1236,7 @@ impl DynamicEq {
             dst[..SPEC_BINS].fill(0.0);
             return;
         }
-        let sr = self.sample_rate;
+        let sr = self.processing_rate();
         let rt = &self.bands[band_idx];
         let ch = self.params.bands[band_idx].channel;
         let harm_active = BandHarmonics::is_active(&self.params.bands[band_idx].harmonics);

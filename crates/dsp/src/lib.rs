@@ -7,6 +7,7 @@ pub mod arp;
 pub mod arp_graph;
 pub mod audition;
 pub mod clip;
+pub mod clip_rec;
 pub mod keyboard;
 pub mod miditools;
 #[rustfmt::skip]
@@ -46,6 +47,7 @@ pub mod osc_source;
 pub mod osc_view;
 pub mod param_meta;
 pub mod patch;
+pub mod phone_nav;
 pub mod transfer;
 #[rustfmt::skip]
 pub mod presets;
@@ -393,6 +395,38 @@ fn global_source(src: ModSource, lfos: &[LfoParams; NUM_LFOS], macro_glob: &[boo
         SourceKind::Macro(i) => macro_glob[i],
         SourceKind::Lfo(i) | SourceKind::LfoY(i) => lfos[i].mono,
         _ => false,
+    }
+}
+
+impl BassSynthEngine {
+    /// Per slot: it reads only engine-wide sources, so it has a value with no voice sounding.
+    pub(crate) fn global_slots(&self) -> [bool; NUM_MOD_SLOTS] {
+        let mut macro_glob = [true; NUM_MACROS];
+        for _ in 0..NUM_MACROS {
+            let mut changed = false;
+            let mac = self
+                .mod_slots
+                .iter()
+                .filter(|s| !s.bypass && (10..=17).contains(&s.dest) && s.source != ModSource::None);
+            for slot in mac {
+                let d = (slot.dest - 10) as usize;
+                if macro_glob[d]
+                    && !(global_source(slot.source, &self.lfo_params, &macro_glob)
+                        && global_source(slot.aux, &self.lfo_params, &macro_glob))
+                {
+                    macro_glob[d] = false;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        core::array::from_fn(|i| {
+            let slot = &self.mod_slots[i];
+            global_source(slot.source, &self.lfo_params, &macro_glob)
+                && global_source(slot.aux, &self.lfo_params, &macro_glob)
+        })
     }
 }
 
@@ -948,12 +982,14 @@ pub struct BassSynthEngine {
     auditions: audition::Auditions,
     pub clip_params: ClipParams,
     pub clip: Clip,
+    /// Recording into the selected clip slot.
+    pub clip_rec: clip_rec::ClipRec,
     /// Clip slot the clip parameters (1925.., 1940..) edit and `clip` plays.
     clip_slot: u8,
     /// TRIGGER MODE: 0 Mono (one clip plays at a time), 1 Poly.
     clip_trigger: u8,
     /// Players of the other clip slots, with the slot settings they play by; entry `clip_slot` is idle.
-    clip_rack: [Clip; seqbank::SLOTS],
+    clip_rack: Box<[Clip; seqbank::SLOTS]>,
     clip_rack_params: [ClipParams; seqbank::SLOTS],
     /// The rack entry holds the slot's notes (written by the host or kept from the selected slot).
     clip_rack_ok: [bool; seqbank::SLOTS],
@@ -1129,6 +1165,7 @@ impl BassSynthEngine {
             arp_graph: arp_graph::ArpGraph::default(),
             auditions: audition::Auditions::default(),
             clip_params: ClipParams::default(),
+            clip_rec: clip_rec::ClipRec::default(),
             clip: {
                 let mut c = Clip::default();
                 c.set_from_steps(&PATTERNS[0]);
@@ -1136,7 +1173,7 @@ impl BassSynthEngine {
             },
             clip_slot: 0,
             clip_trigger: 0,
-            clip_rack: [Clip::default(); seqbank::SLOTS],
+            clip_rack: Box::new([Clip::default(); seqbank::SLOTS]),
             clip_rack_params: [ClipParams::default(); seqbank::SLOTS],
             clip_rack_ok: [false; seqbank::SLOTS],
             clip_held: [0; 128],
@@ -1606,6 +1643,7 @@ impl BassSynthEngine {
             .clip
             .key_down(note, velocity.clamp(0.0, 1.0), &self.clip_params, quantise)
         {
+            self.rec_note_on(self.kb.conform(note), velocity.clamp(0.0, 1.0));
             self.seq_note_on(note, velocity);
         }
     }
@@ -1675,7 +1713,7 @@ impl BassSynthEngine {
             let len = self.clip_len.clamp(1, CLIP_STEPS);
             let steps: [(i8, f32); CLIP_STEPS] = core::array::from_fn(|i| (self.clip_notes[i], self.clip_vels[i]));
             self.clip.set_from_steps(&steps[..len]);
-            self.clip_params.length = len as u8;
+            self.clip_params.length = len as u16;
         }
     }
 
@@ -1694,6 +1732,7 @@ impl BassSynthEngine {
 
     fn input_note_off(&mut self, note: u8, release_velocity: f32) {
         if !self.clip.key_up(note, &self.clip_params) {
+            self.rec_note_off(self.kb.conform(note));
             self.seq_note_off(note, release_velocity.clamp(0.0, 1.0));
         }
     }
@@ -2044,7 +2083,7 @@ impl BassSynthEngine {
             }
         }
         self.clip.panic();
-        for c in &mut self.clip_rack {
+        for c in self.clip_rack.iter_mut() {
             c.panic();
         }
         self.clip_held = [0; 128];
@@ -2114,6 +2153,7 @@ impl BassSynthEngine {
             self.swap_arp_rack(k, true);
         }
         self.render_block(out_l, out_r);
+        self.eq.analyzer.note_pitch_hz = self.voices.iter().any(|v| v.active).then_some(self.last_pitch_hz);
         if let Some(k) = slot {
             self.swap_arp_rack(k, false);
         }
@@ -2332,29 +2372,7 @@ impl BassSynthEngine {
             }
         }
         // Slots reading only engine-wide sources keep driving FX and EQ while no voice sounds
-        let mut macro_glob = [true; NUM_MACROS];
-        for _ in 0..NUM_MACROS {
-            let mut changed = false;
-            for &si in &mac_slots[..n_mac] {
-                let slot = &self.mod_slots[si as usize];
-                let d = (slot.dest - 10) as usize;
-                if macro_glob[d]
-                    && !(global_source(slot.source, &self.lfo_params, &macro_glob)
-                        && global_source(slot.aux, &self.lfo_params, &macro_glob))
-                {
-                    macro_glob[d] = false;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        let mut glob_slot = [false; NUM_MOD_SLOTS];
-        for (g, slot) in glob_slot.iter_mut().zip(&self.mod_slots) {
-            *g = global_source(slot.source, &self.lfo_params, &macro_glob)
-                && global_source(slot.aux, &self.lfo_params, &macro_glob);
-        }
+        let glob_slot = self.global_slots();
         let (sc_taps, sc_mods) = self.sc_begin_block(&fx_dests[..fx_n_dests], &mut lfo_used);
         if !self.tail_render {
             let want = core::array::from_fn(|i| {
@@ -2424,7 +2442,7 @@ impl BassSynthEngine {
                 self.td_tick(&td);
             }
             if !self.tail_render {
-                let swing = (self.clip_params.swing + self.arp_extra_mod[0]).clamp(0.0, 0.75);
+                let swing = mod_dest::arp_extra(0, self.clip_params.swing, self.arp_extra_mod[0]);
                 if self.clip_trigger == seq_rack::TRIGGER_MONO {
                     self.mono_clip_launch();
                 }
@@ -2460,6 +2478,7 @@ impl BassSynthEngine {
                     self.clip_events(&clip_out);
                 }
             }
+            let rec_click = if self.tail_render { 0.0 } else { self.rec_step() };
 
             if self.arp_params.enabled && !self.tail_render {
                 let clock = if self.any_clip_active() {
@@ -2486,12 +2505,15 @@ impl BassSynthEngine {
                 ];
                 if self.arp_extra_mod != [0.0; modulation::ARP_EXTRA] {
                     let m = &self.arp_extra_mod;
-                    ap.swing = (extra0[0] + m[0]).clamp(0.0, 0.75);
-                    ap.rate_hz = (extra0[1] + m[1]).clamp(0.1, 50.0);
-                    ap.chance = (extra0[2] + m[2]).clamp(0.0, 1.0);
-                    ap.vel_decay = (extra0[3] + m[3]).clamp(0.0, 1.0);
-                    ap.vel_target = (extra0[4] + m[4]).clamp(0.0, 1.0);
-                    ap.pat.accent = (extra0[5] + m[5]).clamp(0.0, 1.0);
+                    let at = |k: usize| mod_dest::arp_extra(k, extra0[k], m[k]);
+                    [
+                        ap.swing,
+                        ap.rate_hz,
+                        ap.chance,
+                        ap.vel_decay,
+                        ap.vel_target,
+                        ap.pat.accent,
+                    ] = core::array::from_fn(at);
                 }
                 self.arp
                     .tick(&self.arp_params, self.bpm, sr, clock, &mut self.rng, &mut arp_out);
@@ -3029,25 +3051,13 @@ impl BassSynthEngine {
                             let k = ((id - 1360) % 4) as usize;
                             v.lfo_mod[li][modulation::LFO_MOD_DEPTH + k] += val;
                         }
-                        2508 | 2528 | 2548 => {
-                            let o = lazy_copy(&mut osc_mod, &osc_base);
-                            let d = &mut o[((id - 2508) / 20) as usize].gran_density;
-                            *d = (*d + val * 499.5).clamp(0.5, 500.0);
-                            any_param_mod = true;
-                        }
-                        2509 | 2529 | 2549 => {
-                            let o = lazy_copy(&mut osc_mod, &osc_base);
-                            let len = &mut o[((id - 2509) / 20) as usize].gran_len_ms;
-                            *len = (*len + val * 1998.0).clamp(2.0, 2000.0);
-                            any_param_mod = true;
-                        }
                         // 1502 is the legacy RATE DIVISION (only read by `apply_legacy`), 1902 the live
                         // rate index: rows on either drive the index the arp actually ticks with.
                         1502 | 1902 => mt.arp_rate += val * 6.0,
                         1504 => mt.arp_gate += val * 2.0,
                         1505 | 1903 | 1912 | 1921 | 1922 | 5017 => {
                             if let Some(k) = modulation::arp_extra_slot(id) {
-                                mt.arp_extra[k] += val * modulation::ARP_EXTRA_SPAN[k];
+                                mt.arp_extra[k] += val;
                             }
                         }
                         2330 | 2331 => {
@@ -3657,6 +3667,8 @@ impl BassSynthEngine {
                 fin_r = fin_r * w + t[1];
                 self.switch_pos += 1;
             }
+            fin_l += rec_click;
+            fin_r += rec_click;
             blk_peak = blk_peak.max(fin_l.abs()).max(fin_r.abs());
 
             out_l[s] = flush_denormal(fin_l);
@@ -4218,11 +4230,11 @@ impl BassSynthEngine {
             1516 => self.clip_trig_oct = (v.max(0.0).round() as u8).min(seq_rack::TRIG_OCT_MAX),
             1517 => self.arp_trig_oct = (v.max(0.0).round() as u8).min(seq_rack::TRIG_OCT_MAX),
             1925 => self.clip_params.loop_start = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
-            1926 => self.clip_params.loop_end = v.round().clamp(0.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
+            1926 => self.clip_params.loop_end = v.round().clamp(0.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u16,
             1927 => self.clip_params.offset = v.round().clamp(0.0, (clip::CLIP_MAX_SIXTEENTHS - 1) as f32) as u8,
             1928 => self.clip_params.feel = (v.max(0.0).round() as u8).min(2),
             1929 => self.clip_params.enabled = v >= 0.5,
-            1930 => self.clip_params.length = v.round().clamp(1.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u8,
+            1930 => self.clip_params.length = v.round().clamp(1.0, clip::CLIP_MAX_SIXTEENTHS as f32) as u16,
             1931 => self.clip_params.kb_span = (v.max(0.0).round() as u8).min(clip::SPAN_OFFSET),
             1932 => self.clip_params.trans = v.round().clamp(-24.0, 24.0) as i8,
             1933 => self.clip_params.mode = (v.max(0.0).round() as u8).min(clip::MODE_STATIC),
@@ -4232,7 +4244,11 @@ impl BassSynthEngine {
             1937 => self.clip_params.retrig = v >= 0.5,
             1938 => self.clip_params.velo_trig = v >= 0.5,
             1939 => self.clip_params.note_gate = v >= 0.5,
-            1940..=1999 => self.clip.notes[(id - 1940) as usize] = ClipNote::unpack(v),
+            1940..=1999 | 7000..=7963 => {
+                if let Some(k) = seqbank::clip_note_index(id) {
+                    self.clip.notes[k] = ClipNote::unpack(v);
+                }
+            }
             5400..=5463 => self.clip.lanes[(id - 5400) as usize] = clip::LanePoint::unpack(v),
             5000 => {
                 self.clip_params.offset_quant = (v.max(0.0).round() as u8).min(clip::CLIP_OFFSET_TICKS.len() as u8 - 1)
@@ -4818,7 +4834,7 @@ impl BassSynthEngine {
             1937 => self.clip_params.retrig as u8 as f32,
             1938 => self.clip_params.velo_trig as u8 as f32,
             1939 => self.clip_params.note_gate as u8 as f32,
-            1940..=1999 => self.clip.notes[(id - 1940) as usize].pack(),
+            1940..=1999 | 7000..=7963 => seqbank::clip_note_index(id).map_or(0.0, |k| self.clip.notes[k].pack()),
             5400..=5463 => self.clip.lanes[(id - 5400) as usize].pack(),
             5000 => self.clip_params.offset_quant as f32,
             5010 => self.arp_params.pat.length as f32,
@@ -5084,6 +5100,51 @@ impl BassSynthEngine {
     ///   slot), arp note, clip position, clip note
     /// - [832, 859): oscillator playheads, then 8 grain positions per oscillator; -1 when idle
     /// - [864, 903): sidechain gain dB, key level dB and cycle position per FX module; 903 unused
+    /// Dynamic EQ action `action`: 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES (each a no-op unless
+    /// `DynamicEq::auto_eq_ready`), 3 = toggle analyse source, 4 = toggle analyse target, 5 = swap source and
+    /// target, 6 = reset analysis, 7 = swap band gains, 8 = invert band gains, 9 = reset bands,
+    /// 10..=14 = load source profile 0..=4. The automatic equalizer keeps the band sidechain keys it sets.
+    pub fn eq_action(&mut self, action: u32) {
+        use sidechain::{SC_EQ_SRC, SC_ID_BASE};
+        for b in 0..NUM_EQ_BANDS {
+            self.eq.sc_src[b] = self.fx.sc.base[SC_EQ_SRC + b] as u8;
+        }
+        match action {
+            0..=2 => {
+                if self.eq.trigger_auto_eq(action as u8) {
+                    for b in 0..NUM_EQ_BANDS {
+                        let k = self.eq.sc_src[b] as f32;
+                        if self.fx.sc.base[SC_EQ_SRC + b] != k {
+                            self.fx.sc.set(SC_ID_BASE + (SC_EQ_SRC + b) as u32, k);
+                        }
+                    }
+                }
+            }
+            3 => {
+                let next = !self.eq.analyzer.analyzing_source;
+                self.eq.analyzer.start_analyze_source(next);
+            }
+            4 => {
+                let next = !self.eq.analyzer.analyzing_target;
+                self.eq.analyzer.start_analyze_target(next);
+            }
+            5 => self.eq.analyzer.swap_source_and_target(),
+            6 => self.eq.analyzer.reset_analysis(),
+            7 => self.eq.swap_all_gains(),
+            8 => self.eq.invert_all_gains(),
+            9 => self.eq.reset_bands(),
+            10..=14 => self.eq.analyzer.load_source_profile((action - 10) as u8),
+            _ => {}
+        }
+        self.eq.refresh_eq_curves();
+    }
+
+    /// The band sidechain key SEPARATE uses: the first set in the parameters, as `eq_action` reads them.
+    fn eq_separate_key(&self) -> u8 {
+        let base = &self.fx.sc.base[sidechain::SC_EQ_SRC..sidechain::SC_EQ_SRC + NUM_EQ_BANDS];
+        base.iter().map(|&k| k as u8).find(|&k| k != 0).unwrap_or(0)
+    }
+
     pub fn write_telemetry(&self, dst: &mut [f32]) {
         use telemetry as t;
         if dst.len() < TELEMETRY_LEN {
@@ -5132,6 +5193,12 @@ impl BassSynthEngine {
         dst[t::SOURCE_HAS_DATA] = flag(self.eq.analyzer.source_has_data);
         dst[t::TARGET_HAS_DATA] = flag(self.eq.analyzer.target_has_data);
         dst[OSC_TELE_BASE..TELEMETRY_LEN].fill(-1.0);
+        dst[t::EQUALIZE_READY] = flag(self.eq.auto_eq_ready(dynamic_eq::AUTO_EQUALIZE));
+        dst[t::SEPARATE_READY] = flag(
+            self.eq
+                .auto_eq_ready_keyed(dynamic_eq::AUTO_SEPARATE, self.eq_separate_key()),
+        );
+        dst[t::CLIP_REC] = self.clip_rec.phase as f32;
         if let Some(v) = self.voices.iter().filter(|v| v.active).max_by_key(|v| v.age) {
             for (o, st) in v.oscs.iter().enumerate() {
                 dst[OSC_TELE_BASE + o] = st.playhead;
@@ -5240,6 +5307,61 @@ mod tests {
                 "Resonance notches should cut dynamically"
             );
         }
+    }
+
+    fn eng_with_source_and_target() -> BassSynthEngine {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        eng.note_on(33, 1.0);
+        eng.eq.analyzer.start_analyze_target(true);
+        let mut l = vec![0.0_f32; 512];
+        let mut r = vec![0.0_f32; 512];
+        for _ in 0..24 {
+            eng.process_block(&mut l, &mut r);
+        }
+        eng.eq.analyzer.start_analyze_target(false);
+        eng.eq_action(10);
+        eng
+    }
+
+    #[test]
+    fn separate_without_a_sidechain_key_is_not_ready_and_changes_nothing() {
+        let mut eng = eng_with_source_and_target();
+        let mut tel = vec![0.0; TELEMETRY_LEN];
+        eng.write_telemetry(&mut tel);
+        assert_eq!(tel[telemetry::EQUALIZE_READY], 1.0);
+        assert_eq!(tel[telemetry::SEPARATE_READY], 0.0);
+        let before = format!("{:?}", eng.eq.params.bands);
+        eng.eq_action(dynamic_eq::AUTO_SEPARATE as u32);
+        assert_eq!(format!("{:?}", eng.eq.params.bands), before);
+    }
+
+    #[test]
+    fn separate_keys_every_band_it_writes_to_the_competing_source() {
+        use sidechain::{SC_EQ_SRC, SC_ID_BASE};
+        let mut eng = eng_with_source_and_target();
+        eng.fx.sc.set(SC_ID_BASE + (SC_EQ_SRC + NUM_EQ_BANDS - 1) as u32, 3.0);
+        let mut tel = vec![0.0; TELEMETRY_LEN];
+        eng.write_telemetry(&mut tel);
+        assert_eq!(tel[telemetry::SEPARATE_READY], 1.0);
+        eng.eq_action(dynamic_eq::AUTO_SEPARATE as u32);
+        let written: Vec<usize> = (0..NUM_EQ_BANDS).filter(|&b| eng.eq.params.bands[b].enabled).collect();
+        assert!(!written.is_empty());
+        for b in written {
+            assert_eq!(eng.fx.sc.base[SC_EQ_SRC + b], 3.0, "band {b}");
+            assert_eq!(eng.eq.params.bands[b].gain_db, 0.0, "band {b}");
+            assert!(eng.eq.params.bands[b].dynamics.dynamic_gain_db < 0.0, "band {b}");
+        }
+    }
+
+    #[test]
+    fn equalize_without_analysis_is_not_ready_and_changes_nothing() {
+        let mut eng = BassSynthEngine::new(48_000.0);
+        let mut tel = vec![0.0; TELEMETRY_LEN];
+        eng.write_telemetry(&mut tel);
+        assert_eq!(tel[telemetry::EQUALIZE_READY], 0.0);
+        let before = format!("{:?}", eng.eq.params.bands);
+        eng.eq_action(dynamic_eq::AUTO_EQUALIZE as u32);
+        assert_eq!(format!("{:?}", eng.eq.params.bands), before);
     }
 
     fn goertzel_power(buf: &[f32], freq_hz: f32, sample_rate: f32) -> f32 {

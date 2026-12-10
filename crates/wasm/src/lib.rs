@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod assets;
+mod clip_rec;
 mod clips;
 mod conv;
 mod curves;
@@ -24,6 +25,7 @@ mod library;
 mod multisample;
 mod osc_panel;
 mod osc_view;
+mod phone_nav;
 mod preset_browser;
 
 use bass_synth_dsp::resample::{self, MAX_SAMPLE_FRAMES};
@@ -554,36 +556,11 @@ pub const EQ_ACTIONS: [&str; 15] = [
     "LOAD_PROFILE_4",
 ];
 
-/// Dynamic EQ Auto-EQ & Utility actions:
-/// 0 = EQUALIZE, 1 = SEPARATE, 2 = REMOVE RESONANCES,
-/// 3 = Toggle Analyze Source, 4 = Toggle Analyze Target,
-/// 5 = Swap Source & Target, 6 = Reset Analysis,
-/// 7 = Swap Band Gains, 8 = Invert Band Gains, 9 = Reset EQ Bands,
-/// 10..14 = Load Source Reference Profile (0..4)
+/// Dynamic EQ Auto-EQ & Utility actions in `EQ_ACTIONS` order (`BassSynthEngine::eq_action`).
 #[no_mangle]
 pub unsafe extern "C" fn engine_eq_action(ptr: *mut WasmHost, action: u32) {
     let host = &mut *ptr;
-    match action {
-        0 => host.engine.eq.trigger_auto_eq(0),
-        1 => host.engine.eq.trigger_auto_eq(1),
-        2 => host.engine.eq.trigger_auto_eq(2),
-        3 => {
-            let next = !host.engine.eq.analyzer.analyzing_source;
-            host.engine.eq.analyzer.start_analyze_source(next);
-        }
-        4 => {
-            let next = !host.engine.eq.analyzer.analyzing_target;
-            host.engine.eq.analyzer.start_analyze_target(next);
-        }
-        5 => host.engine.eq.analyzer.swap_source_and_target(),
-        6 => host.engine.eq.analyzer.reset_analysis(),
-        7 => host.engine.eq.swap_all_gains(),
-        8 => host.engine.eq.invert_all_gains(),
-        9 => host.engine.eq.reset_bands(),
-        10..=14 => host.engine.eq.analyzer.load_source_profile((action - 10) as u8),
-        _ => {}
-    }
-    host.engine.eq.refresh_eq_curves();
+    host.engine.eq_action(action);
     host.engine.write_telemetry(&mut host.telemetry);
 }
 

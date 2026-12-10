@@ -73,6 +73,13 @@ pub extern "C" fn eq_q_handle_dist(q: f32) -> f32 {
     ui_law::eq_q_handle_dist(q)
 }
 
+/// Frequency of EQ edge filter param `id` (HP or LP freq) dragged from `start_x` to `x` px from `start_hz`;
+/// `start_hz` for an unknown id.
+#[no_mangle]
+pub extern "C" fn eq_edge_freq_drag(id: u32, start_hz: f32, start_x: f32, x: f32) -> f32 {
+    meta(id).map_or(start_hz, |m| ui_law::eq_edge_freq_drag(m, start_hz, start_x, x))
+}
+
 fn eq_ids() -> Vec<u32> {
     EQ_IDS.filter(|&id| meta(id).is_some()).collect()
 }

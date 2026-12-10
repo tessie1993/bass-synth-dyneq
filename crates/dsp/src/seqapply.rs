@@ -1,8 +1,10 @@
 //! Loads bank slots into the engine. The writer remembers what it wrote, so the engine's change
 //! notifications for those values are not mistaken for edits made on the engine.
 
-use crate::clip::{CLIP_NOTES, LANE_POINTS};
-use crate::seqbank::{SeqBanks, SlotNote, ARP_IDS, ARP_TRIG_OCT_PARAM, CLIP_LANE_BASE, CLIP_NOTE_BASE};
+use crate::clip::LANE_POINTS;
+use crate::seqbank::{
+    clip_note_index, clip_note_param, SeqBanks, SlotNote, ARP_IDS, ARP_TRIG_OCT_PARAM, CLIP_LANE_BASE,
+};
 use crate::BassSynthEngine;
 
 /// `SlotWriter::param_changed`: an arp setting went to the bank.
@@ -47,7 +49,7 @@ impl SlotWriter {
             .packed()
             .iter()
             .enumerate()
-            .map(|(k, &x)| (CLIP_NOTE_BASE + k as u32, x))
+            .map(|(k, &x)| (clip_note_param(k), x))
             .collect();
         self.write(e, &pairs)
     }
@@ -60,9 +62,7 @@ impl SlotWriter {
                 return 0;
             }
         }
-        if (CLIP_NOTE_BASE..CLIP_NOTE_BASE + CLIP_NOTES as u32).contains(&id)
-            || (CLIP_LANE_BASE..CLIP_LANE_BASE + LANE_POINTS as u32).contains(&id)
-        {
+        if clip_note_index(id).is_some() || (CLIP_LANE_BASE..CLIP_LANE_BASE + LANE_POINTS as u32).contains(&id) {
             return CHANGED_NOTES;
         }
         if !banks.edit(id, v) {
@@ -85,7 +85,9 @@ impl SlotWriter {
 mod tests {
     use super::*;
     use crate::clip::ClipNote;
-    use crate::seqbank::{factory_bank_names, ARP_SLOT_PARAM, CLIP_SET_IDS, KIND_ARP, KIND_CLIP, SLOTS};
+    use crate::seqbank::{
+        factory_bank_names, ARP_SLOT_PARAM, CLIP_NOTE_BASE, CLIP_SET_IDS, KIND_ARP, KIND_CLIP, SLOTS,
+    };
 
     fn snapshot(e: &BassSynthEngine) -> Vec<(u32, f32)> {
         SeqBanks::pull_ids().map(|id| (id, e.get_param(id))).collect()

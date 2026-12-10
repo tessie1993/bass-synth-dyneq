@@ -71,7 +71,8 @@ import { registerModKnob, createKnob, openValueEditor } from './ui-knob.js';
 import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountCurveEditor } from './ui-curve-edit.js';
-import { CURVE_TARGET } from './web-audio.js';
+import { CURVE_TARGET, NAV, NAV_PAGES, NAV_PAGE_LABELS, NAV_PAGE_SCREENS, OSC_MENU, OSC_MENU_LABELS, PITCH_ROW_LABELS, pitchParam } from './web-audio.js';
+import { SOUND_STRIP, SOUND_STRIP_LABELS, SOUND_STRIP_NAMES, SOUND_STRIP_SCREENS } from './web-audio.js';
 import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
 import { mountClipUi } from './ui-clip.js';
@@ -1047,19 +1048,8 @@ export function mountSynthUi(container, host) {
   const subTabBar = document.createElement('div');
   subTabBar.className = 'synth-subtabs';
   subTabBar.setAttribute('role', 'tablist');
-  // the reference synth's five page tabs first, then the pages the reference synth keeps on screen below them (or does not have)
-  const subTabs = [
-    { id: 'osc', label: 'OSC' },
-    { id: 'mix', label: 'MIX' },
-    { id: 'fx', label: 'FX' },
-    { id: 'matrix', label: 'MATRIX' },
-    { id: 'global', label: 'GLOBAL' },
-    { id: 'mod', label: 'ENV / LFO', extra: true },
-    { id: 'arp', label: 'ARP', extra: true, page: 'seq' },
-    { id: 'clip', label: 'CLIP', extra: true, page: 'seq' },
-    { id: 'eq', label: 'DYN EQ', extra: true },
-    { id: 'rec', label: 'REC', extra: true },
-  ];
+  // Pages, their labels and the screen each shows: the Rust page table (crates/dsp/src/phone_nav.rs)
+  const subTabs = NAV_PAGES.map((id, i) => ({ id, label: NAV_PAGE_LABELS[i], extra: i >= NAV.FIRST_EXTRA_PAGE, page: NAV_PAGE_SCREENS[i] }));
   const subTabBtns = {};
   for (let i = 0; i < subTabs.length; i++) {
     const t = subTabs[i];
@@ -1067,7 +1057,7 @@ export function mountSynthUi(container, host) {
     b.type = 'button';
     b.className = 'synth-subtab-btn' + (t.extra ? ' is-extra' : '') + (t.id === 'osc' ? ' is-active' : '');
     b.textContent = t.label;
-    b.dataset.tab = t.page || t.id;
+    b.dataset.tab = t.page;
     b.setAttribute('role', 'tab');
     b.addEventListener('click', () => setSubTab(t.id));
     subTabBar.appendChild(b);
@@ -1080,11 +1070,18 @@ export function mountSynthUi(container, host) {
       subTabBtns[k].classList.toggle('is-active', k === id);
       subTabBtns[k].setAttribute('aria-selected', k === id ? 'true' : 'false');
     });
+    if (soundStrip) soundStrip.mark(id);
   }
 
+  // Phone: the one tab row of the SOUND group, each module of the sound book and MIX (Rust SOUND_STRIP)
+  let soundStrip = null;
+  const soundStripEl = document.createElement('div');
+  soundStripEl.className = 'sound-strip';
+  soundStripEl.setAttribute('role', 'tablist');
+  soundStripEl.setAttribute('aria-label', 'Sound modules');
+
   // ARP and CLIP are two screens of the seq page: the nav button picks the page and its mode.
-  const SUBTAB_PAGE = { arp: 'seq', clip: 'seq' };
-  const pageOfTab = (id) => SUBTAB_PAGE[id] || id;
+  const pageOfTab = (id) => NAV_PAGE_SCREENS[NAV_PAGES.indexOf(id)] || id;
   let activeSubTab = 'osc';
   let seqUi;
   let navSwitching = false;
@@ -1204,6 +1201,7 @@ export function mountSynthUi(container, host) {
 
   // --- OSC A, OSC B, OSC C CARDS ---
   const oscDisplays = []; // for redrawing 2D/3D wavetables
+  const oscPhoneRows = [];
   const oscCards = [];
   const oscLabels = ['OSC A', 'OSC B', 'OSC C'];
 
@@ -1247,8 +1245,14 @@ export function mountSynthUi(container, host) {
     });
     bindLongPress(title, moduleSourceId(0, o), true);
     head.appendChild(title);
-    head.appendChild(makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel'));
-    head.appendChild(makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel'));
+    const modeSel = makeSelect(pMode, OSC_MODE_NAMES, 's2-mode-sel');
+    const routeSel = makeSelect(pRoute, OSC_ROUTE_NAMES, 's2-route-sel');
+    head.append(modeSel, routeSel);
+    // Phone: the header row also holds the source switch, and the ⋯ menu the type, route and table actions
+    const moreBtn = popEl('button', 's2-osc-more', '\u22EF');
+    moreBtn.setAttribute('aria-label', `${oscLabels[o]} menu`);
+    moreBtn.setAttribute('aria-haspopup', 'dialog');
+    head.appendChild(moreBtn);
     card.appendChild(head);
     // Source, pitch and display; the chassis follows. Transparent except where a phone page lays them in two columns.
     const src = document.createElement('div');
@@ -1376,6 +1380,7 @@ export function mountSynthUi(container, host) {
         fn();
       });
       importBar.appendChild(b);
+      importBtns.push(b);
     };
     // Compressed audio the Rust engine does not decode: the browser decodes it into the user sample slot
     const legacySample = (file) =>
@@ -1408,6 +1413,7 @@ export function mountSynthUi(container, host) {
       setImportStatus(`${ok} of ${out.results.length} imported`, ok === 0);
       drawOscDisplay();
     };
+    const importBtns = [];
     impBtn('SAMPLE', 'Import an audio file into this oscillator as a sample (root note from the file name)', () =>
       pickFiles({ accept: ASSET_ACCEPT.audio, multiple: false }).then((files) => runImport(files, { target: ASSET_TARGET.SAMPLE }))
     );
@@ -1481,6 +1487,46 @@ export function mountSynthUi(container, host) {
     src.appendChild(importBar);
     src.appendChild(importStatus);
 
+    const OSC_MENU_ACTION = { [OSC_MENU.SAMPLE]: 0, [OSC_MENU.IMPORT]: 1, [OSC_MENU.EDIT_TABLE]: 2 };
+    const choiceMenu = (menu, rerender, item, sel, names) => {
+      const id = sel === modeSel ? pMode : pRoute;
+      popHead(menu, OSC_MENU_LABELS[item], null, () => {
+        view = -1;
+        rerender();
+      });
+      const cur = sel.selectedIndex;
+      names.forEach((name, v) =>
+        popItem(menu, name, () => {
+          closeKnobMenu();
+          host.setParam(id, v, true);
+        }, { checked: v === cur })
+      );
+    };
+    let view = -1;
+    moreBtn.addEventListener('click', () => {
+      view = -1;
+      showPopover(moreBtn, (menu, rerender) => {
+        if (view === OSC_MENU.TYPE) return choiceMenu(menu, rerender, view, modeSel, OSC_MODE_NAMES);
+        if (view === OSC_MENU.ROUTE) return choiceMenu(menu, rerender, view, routeSel, OSC_ROUTE_NAMES);
+        popHead(menu, oscLabels[o]);
+        OSC_MENU_LABELS.forEach((label, item) => {
+          if (item === OSC_MENU.TYPE || item === OSC_MENU.ROUTE) {
+            const names = item === OSC_MENU.TYPE ? OSC_MODE_NAMES : OSC_ROUTE_NAMES;
+            const sel = item === OSC_MENU.TYPE ? modeSel : routeSel;
+            popItem(menu, `${label}: ${names[sel.selectedIndex] || ''}`, () => {
+              view = item;
+              rerender();
+            }, { sub: true });
+            return;
+          }
+          popItem(menu, label, () => {
+            closeKnobMenu();
+            importBtns[OSC_MENU_ACTION[item]].click();
+          });
+        });
+      });
+    });
+
     // Pitch row (OCT / SEM / FIN / CRS)
     const pitchRow = document.createElement('div');
     pitchRow.className = 's2-pitch-row';
@@ -1519,6 +1565,11 @@ export function mountSynthUi(container, host) {
     pitchRow.appendChild(finWrap);
     pitchRow.appendChild(crsWrap);
     src.appendChild(pitchRow);
+    const pitchKnobs = document.createElement('div');
+    pitchKnobs.className = 's2-pitch-knobs';
+    PITCH_ROW_LABELS.forEach((label, k) => mountParamKnob(pitchKnobs, pitchParam(o, k), { label, size: 34, color: UI_THEME.sig }));
+    src.appendChild(pitchKnobs);
+    oscPhoneRows.push(() => head.insertBefore(bankBar, moreBtn));
 
     // Wavetable display well
     const wtWrap = document.createElement('div');
@@ -1967,7 +2018,45 @@ export function mountSynthUi(container, host) {
     });
     upperRow.classList.add('has-book');
     upperRow.insertBefore(soundBook.el, upperRow.firstChild);
-    [PARAM_ID.SUB_ENABLED, PARAM_ID.NOISE_ENABLED, oscParam(0, 0), oscParam(1, 0), oscParam(2, 0), 180, 190].forEach((id) => registerSync(id, soundBook.sync));
+    oscPhoneRows.forEach((fn) => fn());
+    const stripOn = { sub: on(PARAM_ID.SUB_ENABLED), 'osc-a': on(oscParam(0, 0)), 'osc-b': on(oscParam(1, 0)), 'osc-c': on(oscParam(2, 0)), noise: on(PARAM_ID.NOISE_ENABLED), 'filter-1': on(180), 'filter-2': on(190) };
+    const stripBtns = SOUND_STRIP.map((key, i) => {
+      const b = popEl('button', 'sound-strip-tab' + (SOUND_STRIP_SCREENS[i] !== 'osc' ? ' is-page' : ''));
+      b.setAttribute('role', 'tab');
+      b.dataset.key = key;
+      const led = popEl('span', 'bk-led');
+      led.setAttribute('aria-hidden', 'true');
+      led.classList.toggle('is-none', !stripOn[key]);
+      b.append(led, popEl('span', 'bk-tab-text', SOUND_STRIP_LABELS[i]));
+      b.addEventListener('click', () => {
+        setSubTab(SOUND_STRIP_SCREENS[i]);
+        if (SOUND_STRIP_SCREENS[i] === 'osc') soundBook.show(key);
+      });
+      soundStripEl.appendChild(b);
+      return b;
+    });
+    soundStrip = {
+      mark(tab = activeSubTab) {
+        const cur = tab === 'osc' ? soundBook.current() : tab;
+        stripBtns.forEach((b, i) => {
+          const isOn = stripOn[SOUND_STRIP[i]];
+          b.classList.toggle('is-on', !!(isOn && isOn()));
+          b.setAttribute('aria-label', SOUND_STRIP_NAMES[i]);
+          const active = SOUND_STRIP[i] === cur;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+          if (active && b.scrollIntoView && soundStripEl.offsetParent) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        });
+      },
+    };
+    soundBook.onChange(() => soundStrip.mark());
+    soundStrip.mark();
+    [PARAM_ID.SUB_ENABLED, PARAM_ID.NOISE_ENABLED, oscParam(0, 0), oscParam(1, 0), oscParam(2, 0), 180, 190].forEach((id) =>
+      registerSync(id, () => {
+        soundBook.sync();
+        soundStrip.mark();
+      })
+    );
     soundBook.sync();
     f1.draw();
     f2.draw();
@@ -2966,6 +3055,9 @@ export function mountSynthUi(container, host) {
   globalCard.className = 's2-panel s2-global-panel';
   globalCard.dataset.section = 'global';
   globalCard.innerHTML = '<div class="s2-panel-head"><span class="s2-panel-title">GLOBAL</span></div>';
+  const viewSlot = document.createElement('div');
+  viewSlot.className = 's2-gl-view';
+  globalCard.appendChild(viewSlot);
   const globalGrid = document.createElement('div');
   globalGrid.className = 's2-gl-grid';
   const glPane = (title, area) => {
@@ -3327,8 +3419,12 @@ export function mountSynthUi(container, host) {
   });
   const scopeCanvas = fxRack.scopeCanvas;
 
+  let scopeTick = -1;
   const drawScope = (telemetry) => {
     if (scopeCanvas.offsetParent === null) return;
+    const tick = telemetry ? host.telemetryTicks() : -1;
+    if (tick >= 0 && tick === scopeTick) return;
+    scopeTick = tick;
     const ctx = scopeCanvas.getContext('2d');
     if (!ctx) return;
     const w = scopeCanvas.width;
@@ -3461,6 +3557,8 @@ export function mountSynthUi(container, host) {
     seqUi,
     onViewChange,
     navEl: subTabBar,
-    modHooks: { markModDest, registerModKnob, registerModSource: mod.registerSource },
+    soundStripEl,
+    viewSlot,
+    modHooks: { markModDest, registerModKnob, registerModSource: mod.registerSource, trayTab: mod.trayTab },
   };
 }

@@ -87,6 +87,18 @@ pub extern "C" fn ui_start_action(audio_running: u32, playing: u32) -> u32 {
     ui_law::start_action(audio_running != 0, playing != 0) as u32
 }
 
+/// Lit cells of the header output meter (`ui_law::meter_cells`).
+#[no_mangle]
+pub extern "C" fn ui_meter_cells(l: f32, r: f32) -> u32 {
+    ui_law::meter_cells(l, r)
+}
+
+/// Width in px of the output meter bitmap: one px per cell.
+#[no_mangle]
+pub extern "C" fn ui_meter_cell_count() -> u32 {
+    ui_law::METER_CELLS
+}
+
 /// Name of matrix destination `id` into the UI text buffer; returns the byte length.
 #[no_mangle]
 pub extern "C" fn param_dest_name(id: u32) -> usize {
@@ -210,6 +222,8 @@ mod tests {
         assert_eq!(ui_start_action(0, 0), 0);
         assert_eq!(ui_start_action(1, 0), 1);
         assert_eq!(ui_start_action(1, 1), 2);
+        assert_eq!(ui_meter_cell_count(), 100);
+        assert_eq!(ui_meter_cells(-0.42, 0.2), 42);
     }
 
     #[test]

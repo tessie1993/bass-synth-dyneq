@@ -45,13 +45,8 @@ pub fn mod_span(dest: u32) -> f32 {
         },
         1502 | 1902 => 6.0,
         1504 => 2.0,
-        1505 | 1903 | 1912 | 1921 | 1922 | 5017 => ARP_EXTRA_SPAN[arp_extra_slot(dest).unwrap_or(0)],
+        1505 => 0.75,
         2330 | 2331 => 48.0,
-        2500..=2559 => match (dest - 2500) % 20 {
-            8 => 499.5,
-            9 => 1998.0,
-            _ => 1.0,
-        },
         230..=269 | 1100..=1159 => match dest % 10 {
             8 => 2000.0,
             9 => 4000.0,
@@ -76,19 +71,10 @@ pub fn mod_span(dest: u32) -> f32 {
 /// Continuous arp knobs the matrix moves besides RATE and GATE: SWING, RATE Hz, CHANCE, velocity DECAY and
 /// TARGET, pattern ACCENT.
 pub const ARP_EXTRA: usize = 6;
-/// Full range of each, as `mod_span` reports it.
-pub const ARP_EXTRA_SPAN: [f32; ARP_EXTRA] = [0.75, 49.9, 1.0, 1.0, 1.0, 1.0];
+pub const ARP_EXTRA_IDS: [u32; ARP_EXTRA] = [1505, 1903, 1912, 1921, 1922, 5017];
 
 pub fn arp_extra_slot(dest: u32) -> Option<usize> {
-    Some(match dest {
-        1505 => 0,
-        1903 => 1,
-        1912 => 2,
-        1921 => 3,
-        1922 => 4,
-        5017 => 5,
-        _ => return None,
-    })
+    ARP_EXTRA_IDS.iter().position(|&d| d == dest)
 }
 
 pub const MOD_SLOT_PARAM_BASE: u32 = 800;

@@ -2343,10 +2343,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
     drawCanvas();
   });
 
-  const wireEdgeFreqDrag = (el, pid, minHz, maxHz) => {
+  const wireEdgeFreqDrag = (el, pid) => {
     let drag = false;
     let startX = 0;
-    let startFreq = minHz;
+    let startFreq = 0;
     el.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       el.setPointerCapture(e.pointerId);
@@ -2357,9 +2357,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     });
     el.addEventListener('pointermove', (e) => {
       if (!drag) return;
-      const ratio = Math.pow(2, (e.clientX - startX) / 48);
-      const next = Math.max(minHz, Math.min(maxHz, startFreq * ratio));
-      setEqParam(pid, next);
+      setEqParam(pid, host.rule('eq_edge_freq_drag', pid, startFreq, startX, e.clientX));
       syncGraphToolbar();
       drawCanvas();
     });
@@ -2367,8 +2365,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
     el.addEventListener('pointerup', end);
     el.addEventListener('pointercancel', end);
   };
-  wireEdgeFreqDrag(hpFreqLbl, PID.hpFreq, 16, 2000);
-  wireEdgeFreqDrag(lpFreqLbl, PID.lpFreq, 200, 20000);
+  wireEdgeFreqDrag(hpFreqLbl, PID.hpFreq);
+  wireEdgeFreqDrag(lpFreqLbl, PID.lpFreq);
   for (const [mel, mid] of [[btnAgc, PID.agc], [btnLimiter, PID.safetyLimiter], [btnHp, PID.hpEnabled], [btnLp, PID.lpEnabled], [hpFreqLbl, PID.hpFreq], [lpFreqLbl, PID.lpFreq]]) {
     markModDest(mel, mid);
   }
@@ -3450,29 +3448,30 @@ export function mountDynamicEqUi(container, host, modHooks) {
   const syncAutoEqUi = () => {
     const tel = lastTelemetry || host.getTelemetry?.();
     const maxB = Math.max(1, Math.min(7, Math.round(host.getParam(PID.maxBands))));
-    selMaxBands.value = String(maxB);
+    if (selMaxBands.value !== String(maxB)) selMaxBands.value = String(maxB);
 
     if (tel && tel.length >= TELE.len) {
       const anSrc = tel[TELE.analyzingSource] >= 0.5;
       const anTgt = tel[TELE.analyzingTarget] >= 0.5;
       const hasSrc = tel[TELE.sourceHasData] >= 0.5;
       const hasTgt = tel[TELE.targetHasData] >= 0.5;
-      const ready = hasSrc && hasTgt;
+      const eqReady = tel[TELE.equalizeReady] >= 0.5;
+      const sepReady = tel[TELE.separateReady] >= 0.5;
 
       refLed.classList.toggle('rec-red', anSrc);
       btnAnalyseRef.classList.toggle('active-red', anSrc);
       inputLed.classList.toggle('rec-green', anTgt);
       btnAnalyseInput.classList.toggle('active-green', anTgt);
 
-      btnEqualize.classList.toggle('dimmed', !ready);
-      btnSeparate.classList.toggle('dimmed', !ready);
-      btnEqualize.classList.toggle('active-sky', ready);
+      btnEqualize.classList.toggle('dimmed', !eqReady);
+      btnSeparate.classList.toggle('dimmed', !sepReady);
+      btnEqualize.classList.toggle('active-sky', eqReady);
 
       const statusParts = [];
       if (hasSrc) statusParts.push('Ref Ready');
       if (hasTgt) statusParts.push('Input Ready');
       if (uploadStatusText) statusParts.push(uploadStatusText);
-      autoEqStatus.textContent = statusParts.join(' · ');
+      setText(autoEqStatus, statusParts.join(' · '));
     }
   };
 
@@ -3510,6 +3509,11 @@ export function mountDynamicEqUi(container, host, modHooks) {
     resizeObserver.observe(canvasWrap);
   }
 
+  // Telemetry readouts: a text write re-inserts the text node and lays the panel out again, so only on a change
+  const setText = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
+  let eqTick = -1;
   const renderFrame = (telemetry) => {
     const tel = telemetry || host.getTelemetry?.();
     if (!tel || tel.length < TELE.len) return;
@@ -3519,6 +3523,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
     if (sonogramOn && host.getParam(PID.analyzerPaused) < 0.5) {
       pushSonogramColumn(tel);
     }
+    // Without a new telemetry message the meters, readouts and graph would draw the same again
+    const tick = host.telemetryTicks();
+    if (tick === eqTick && !sonogramOn) return;
+    eqTick = tick;
 
     // Update right-hand meters
     const dbToPct = (db) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
@@ -3528,29 +3536,29 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const outR = linToDb(tel[TELE.meterOutR]);
     meterIn.fills[0].style.height = `${dbToPct(inL)}%`;
     meterIn.fills[1].style.height = `${dbToPct(inR)}%`;
-    meterIn.val.textContent = inL <= -60 && inR <= -60 ? '-inf' : Math.max(inL, inR).toFixed(1);
+    setText(meterIn.val, inL <= -60 && inR <= -60 ? '-inf' : Math.max(inL, inR).toFixed(1));
 
     meterOut.fills[0].style.height = `${dbToPct(outL)}%`;
     meterOut.fills[1].style.height = `${dbToPct(outR)}%`;
-    meterOut.val.textContent = outL <= -60 && outR <= -60 ? '-inf' : Math.max(outL, outR).toFixed(1);
+    setText(meterOut.val, outL <= -60 && outR <= -60 ? '-inf' : Math.max(outL, outR).toFixed(1));
 
     const grDb = tel[TELE.totalGr];
     meterGr.fills[0].style.height = `${Math.max(0, Math.min(100, (Math.abs(grDb) / 24) * 100))}%`;
-    meterGr.val.textContent = `${grDb.toFixed(1)}`;
+    setText(meterGr.val, `${grDb.toFixed(1)}`);
 
     // Tracked Pitch readout
     const pitchHz = tel[TELE.pitchHz];
     const pitchText = pitchHz >= 20 ? `${pitchHz.toFixed(1)} Hz (${noteName(pitchHz)})` : '-- Hz';
-    pitchBadge.textContent = `Pitch: ${pitchText}`;
+    setText(pitchBadge, `Pitch: ${pitchText}`);
     if (selectedModIdx !== null) {
-      modTrackedPitchReadout.textContent = `Tracked Pitch: ${pitchText}`;
+      setText(modTrackedPitchReadout, `Tracked Pitch: ${pitchText}`);
     }
 
     // Selected band Detector Level meter
     if (phoneMode || selectedInspectorTab === 'Dynamics') {
       const detDb = tel[TELE.bandDetLevel + selectedBand];
       detMeterFill.style.width = `${dbToPct(detDb)}%`;
-      detMeterBox.valEl.textContent = detDb <= -80 ? '-inf' : `${detDb.toFixed(1)} dB`;
+      setText(detMeterBox.valEl, detDb <= -80 ? '-inf' : `${detDb.toFixed(1)} dB`);
     }
 
     // Auto-EQ recording LEDs & readiness

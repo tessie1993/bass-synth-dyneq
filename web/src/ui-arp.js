@@ -3,7 +3,9 @@
 import { SEQ_ID, SEQ_SHAPE_NAMES, SEQ_RANGE_SHAPE_NAMES, SEQ_RATE_NAMES, SEQ_QUANT_NAMES } from './seq-data.js';
 import { SEQ_ARP, seqEl, seqBtn } from './ui-seq.js';
 import { TELE } from './web-audio.js';
-import { CURVE_GESTURE, CURVE_FLAG } from './web-audio.js';
+import { CURVE_GESTURE, CURVE_FLAG, rustIds } from './web-audio.js';
+
+const ARP_PANE = rustIds('ARP_PANE');
 
 export function mountArpUi(ctx) {
   const {
@@ -67,9 +69,16 @@ export function mountArpUi(ctx) {
   mountArpGraph();
   const arpPanes = seqEl('div', 'sq-arp-panes');
   arpMain.appendChild(arpPanes);
+  // Which panes show, and which start folded on small screens, is decided by the Rust engine (seq_arp_pane_state).
+  const panes = {};
+  const arpPane = (key, title, cls) => {
+    const p = pane(title, cls, sq('seq_arp_pane_state', ARP_PANE[key], gp(SEQ_ID.ARP_SHAPE)) === 1);
+    panes[ARP_PANE[key]] = p;
+    return p;
+  };
 
   // PATTERN: what is played and how fast
-  const aPattern = pane('PATTERN', 'sq-pane-pattern');
+  const aPattern = arpPane('pattern', 'PATTERN', 'sq-pane-pattern');
   aPattern.body.appendChild(field('SHAPE', withArrows(pSel(SEQ_ID.ARP_SHAPE, SEQ_SHAPE_NAMES, 'Arp shape')), 'sq-wide'));
   const rateRow = seqEl('div', 'sq-rate-row');
   rateRow.setAttribute('role', 'group');
@@ -125,15 +134,19 @@ export function mountArpUi(ctx) {
   ARP_RATE_IDS.forEach((id) => reg(id, syncRate));
   arpPanes.appendChild(aPattern.el);
 
+  // PATTERN EDITOR: settings of the pattern graph, filled from the Rust parameter list below
+  const aEditor = arpPane('editor', 'PATTERN EDITOR', 'sq-pane-editor');
+  arpPanes.appendChild(aEditor.el);
+
   // TRANSPOSE: how the pattern climbs
-  const aTrans = pane('TRANSPOSE', 'sq-pane-trans', true);
+  const aTrans = arpPane('trans', 'TRANSPOSE', 'sq-pane-trans');
   aTrans.body.appendChild(field('SHIFT', pStep(SEQ_ID.ARP_SHIFT, 'Transpose shift')));
   aTrans.body.appendChild(field('RANGE', pStep(SEQ_ID.ARP_RANGE, 'Transpose range')));
   aTrans.body.appendChild(field('RANGE SHAPE', withArrows(pSel(SEQ_ID.ARP_RANGE_SHAPE, SEQ_RANGE_SHAPE_NAMES, 'Transpose range shape')), 'sq-wide'));
   arpPanes.appendChild(aTrans.el);
 
   // PLAYBACK: how each step sounds
-  const aPlay = pane('PLAYBACK', 'sq-pane-play');
+  const aPlay = arpPane('play', 'PLAYBACK', 'sq-pane-play');
   const playBtns = seqEl('div', 'sq-play-btns');
   const mkParamToggle = (id, label, title) => {
     const b = seqBtn('s2-toggle is-purple', label, title);
@@ -157,7 +170,7 @@ export function mountArpUi(ctx) {
   arpPanes.appendChild(aPlay.el);
 
   // RETRIGGER: when the pattern starts over
-  const aRetrig = pane('RETRIGGER', 'sq-pane-retrig', true);
+  const aRetrig = arpPane('retrig', 'RETRIGGER', 'sq-pane-retrig');
   aRetrig.body.appendChild(pCheck(SEQ_ID.ARP_RT_LAUNCH, 'LAUNCH'));
   aRetrig.body.appendChild(pCheck(SEQ_ID.ARP_RT_NOTE, 'NOTE'));
   aRetrig.body.appendChild(pCheck(SEQ_ID.ARP_RT_FIRST, 'FIRST'));
@@ -168,7 +181,7 @@ export function mountArpUi(ctx) {
   arpPanes.appendChild(aRetrig.el);
 
   // VELOCITY: fade of the note velocities
-  const aVel = pane('VELOCITY', 'sq-pane-vel', true);
+  const aVel = arpPane('vel', 'VELOCITY', 'sq-pane-vel');
   const velChecks = seqEl('div', 'sq-inline');
   velChecks.appendChild(pCheck(SEQ_ID.ARP_VEL_ON, 'ON'));
   velChecks.appendChild(pCheck(SEQ_ID.ARP_VEL_RETRIG, 'RETRIG'));
@@ -181,7 +194,7 @@ export function mountArpUi(ctx) {
   arpPanes.appendChild(aVel.el);
 
   // LAUNCH: settings of the whole arp module
-  const aGlobal = pane('LAUNCH', 'sq-pane-global', true);
+  const aGlobal = arpPane('launch', 'LAUNCH', 'sq-pane-global');
   aGlobal.body.appendChild(field('QUANTISE', pSel(SEQ_ID.ARP_LAUNCH_QUANT, SEQ_QUANT_NAMES, 'Arp launch quantise')));
   const arpEditAll = seqBtn('s2-toggle is-purple sq-edit-all', 'EDIT ALL', 'Apply arp edits to all 12 slots');
   arpEditAll.addEventListener('click', () => {
@@ -193,9 +206,17 @@ export function mountArpUi(ctx) {
   arpPanes.appendChild(aGlobal.el);
 
   // Rust engine parameters without a fixed place land in the pane their name points at.
-  const aMore = pane('MORE', 'sq-pane-more', true);
+  const aMore = arpPane('more', 'MORE', 'sq-pane-more');
   arpPanes.appendChild(aMore.el);
-  dropIns('ARP', [['ARP_PAT', aPattern], ['ARP_STEP', aPattern], ['ARP_WRAP', aPattern], ['ARP_RT_', aRetrig], ['ARP_VEL_', aVel], ['ARP_LAUNCH', aGlobal], ['ARP_', aMore]], accent);
+  dropIns('ARP', Object.values(panes).map((p) => ['', p]), accent, (id) => panes[sq('seq_arp_pane_of', id)]);
+  const filled = Object.keys(panes).filter((k) => panes[k].body.children.length);
+  const syncPanes = () => {
+    const shape = gp(SEQ_ID.ARP_SHAPE);
+    filled.forEach((k) => (panes[k].el.hidden = !sq('seq_arp_pane_state', Number(k), shape)));
+    arpPanes.querySelectorAll('[data-param]').forEach((el) => (el.hidden = !sq('seq_arp_field_shown', Number(el.dataset.param), gp(SEQ_ID.ARP_PAT_MODE))));
+  };
+  reg(SEQ_ID.ARP_SHAPE, syncPanes);
+  reg(SEQ_ID.ARP_PAT_MODE, syncPanes);
 
   arpMain.appendChild(seqEl('p', 'sq-hint', 'Hold keys to arpeggiate. LATCH keeps them going; a playing CLIP also feeds the arp.'));
 
@@ -241,6 +262,19 @@ export function mountArpUi(ctx) {
     cv.setAttribute('role', 'img');
     cv.setAttribute('aria-label', 'Arp pattern: double-click adds or removes a step event, Alt double-click accents it, drag an event to move it or its end to resize it');
     arpGrid.appendChild(cv);
+    // ACCENT lane under the graph: a double click or double tap accents the events at that time
+    const lane = seqEl('div', 'sq-arp-lane');
+    lane.appendChild(seqEl('span', 's2-micro-lbl sq-arp-lane-lbl', 'ACCENT'));
+    const acv = seqEl('canvas', 'sq-arp-accent');
+    acv.style.touchAction = 'none';
+    acv.setAttribute('role', 'img');
+    acv.setAttribute('aria-label', 'Accent lane: double-click or double-tap accents the step events at that time');
+    lane.appendChild(acv);
+    arpLanes.appendChild(lane);
+    acv.addEventListener('dblclick', (ev) => {
+      ev.preventDefault();
+      host.arpAccentGesture(CURVE_GESTURE.double, ev.offsetX, acv.clientWidth);
+    });
     let down = false;
     const size = () => [cv.clientWidth, cv.clientHeight];
     const flags = (ev) => (ev.altKey ? CURVE_FLAG.all : 0) | (ev.pointerType === 'touch' ? CURVE_FLAG.touch : 0);
@@ -266,25 +300,40 @@ export function mountArpUi(ctx) {
     cv.addEventListener('pointerup', end);
     cv.addEventListener('pointercancel', end);
     cv.addEventListener('dblclick', (ev) => send(CURVE_GESTURE.double, ev));
+    const prep = (c, w, h) => {
+      const dpr = window.devicePixelRatio || 1;
+      const bw = (w * dpr) | 0;
+      const bh = (h * dpr) | 0;
+      if (c.width !== bw || c.height !== bh) {
+        c.width = bw;
+        c.height = bh;
+      }
+      const g = c.getContext('2d');
+      if (!g) return null;
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, w, h);
+      return g;
+    };
+    const drawLane = (notes) => {
+      const [w, h] = [acv.clientWidth, acv.clientHeight];
+      const g = w && h ? prep(acv, w, h) : null;
+      if (!g) return;
+      const css = getComputedStyle(acv);
+      g.fillStyle = css.outlineColor;
+      g.strokeStyle = css.color;
+      notes.forEach((n) => (n.accent > 0 ? g.fillRect(n.x, 0, n.w, h) : g.strokeRect(n.x, 0, n.w, h)));
+    };
     const draw = () => {
       const on = host.arpGraphOn();
       if (arpStage.hidden === on) arpStage.hidden = !on;
       if (!on || root.offsetParent === null) return;
       const [w, h] = size();
       if (!w || !h) return;
-      const dpr = window.devicePixelRatio || 1;
-      const bw = (w * dpr) | 0;
-      const bh = (h * dpr) | 0;
-      if (cv.width !== bw || cv.height !== bh) {
-        cv.width = bw;
-        cv.height = bh;
-      }
-      const g = cv.getContext('2d');
+      const g = prep(cv, w, h);
       if (!g) return;
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      g.clearRect(0, 0, w, h);
       const v = host.arpGraphView(w, h);
       if (!v) return;
+      drawLane(v.notes);
       const css = getComputedStyle(cv);
       const lineColors = [css.borderTopColor, css.borderRightColor, css.borderBottomColor, css.borderLeftColor];
       v.lines.forEach((l) => {

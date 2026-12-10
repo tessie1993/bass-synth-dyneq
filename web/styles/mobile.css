@@ -278,9 +278,9 @@
 .kb-dock-bar { display: none; }
 
 @media (max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
-  /* the MOD tab floats above the keyboard: the page ends above it, so it covers no control */
-  :root { --kb-keys-h: 84px; --mod-tab-h: 56px; }
-  .app-shell { padding-bottom: calc(var(--dock-h) + var(--nav-h) + var(--mod-tab-h)); }
+  /* the MOD tab is docked in the keyboard bar: nothing floats over the page */
+  :root { --kb-keys-h: 84px; }
+  .app-shell { padding-bottom: calc(var(--dock-h) + var(--nav-h)); }
   .keyboard-dock {
     position: fixed;
     left: 0;
@@ -340,7 +340,7 @@
   .kb-tb-btn.kb-tb-bpm { min-width: 56px; font-family: var(--font-mono); font-size: 13px; color: var(--text-primary); }
   .kb-dock[data-kb-state="hidden"] .kb-dock-bar { justify-content: center; gap: 8px; }
   .kb-dock[data-kb-state="hidden"] .kb-dock-handle { width: 64px; }
-  .kb-dock[data-kb-state="hidden"] .kb-dock-bar > :not(.kb-dock-handle):not(.kb-tb-play):not(.kb-tb-bpmgrp),
+  .kb-dock[data-kb-state="hidden"] .kb-dock-bar > :not(.kb-dock-handle):not(.kb-tb-play):not(.kb-tb-bpmgrp):not(.kb-tb-mod),
   .kb-dock[data-kb-state="hidden"] .kb-tb-step,
   .kb-dock[data-kb-state="hidden"] .kb-play-area { display: none; }
 
@@ -793,6 +793,73 @@
 }
 /* == SOUND-BOOK end == */
 
+/* == PHONE-LAYOUT begin == */
+/* Two tab levels on a phone: the bottom bar and one strip per group; SOUND's strip is SUB A B C NOISE F1 F2 MIX ROUTE.
+   The view modes live on the GLOBAL page. One header row per oscillator, a pitch row of four knobs, and a keyboard bar
+   with one octave control, the MOD tab docked and the wheels behind a toggle. */
+.sound-strip, .s2-osc-more, .s2-pitch-knobs, .s2-gl-view { display: none; }
+.kb-controls-strip .kb-wheels-btn { display: none; }
+@media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
+  .app-nav[data-group="sound"] .synth-subtabs { display: none; }
+  .app-nav[data-group="sound"] .sound-strip { display: flex; flex-wrap: nowrap; height: 44px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; background: var(--ng-surface-1); border-bottom: 1px solid var(--ng-surface-4); }
+  .sound-strip::-webkit-scrollbar { display: none; }
+  .sound-strip-tab { position: relative; flex: 1 0 auto; min-width: 42px; min-height: 44px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; padding: 0 4px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--text-muted); font: inherit; font-size: 11px; font-weight: 800; letter-spacing: 0.02em; white-space: nowrap; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+  .sound-strip-tab.is-page { border-left: 1px solid var(--border-bevel); }
+  .sound-strip-tab.is-page + .sound-strip-tab { border-left: 1px solid var(--border-bevel); }
+  .sound-strip-tab.is-active { color: var(--text-primary); border-bottom-color: var(--s2-cyan-bright); }
+  .sound-strip-tab.is-on .bk-led { background: var(--osc-green); border-color: var(--osc-lime); }
+  .sound-strip-tab:focus-visible { outline: 2px solid var(--s2-cyan-bright); outline-offset: -2px; }
+  .bk-strip { display: none; }
+  .bk { height: max(160px, calc(100dvh - var(--bk-top, 92px) - var(--dock-h, 0px) - var(--nav-h, 0px))); }
+  /* the book pages are the one scroller of the SOUND modules: the document itself stays put */
+  html:has(.main-workspace:not(.is-split) .synth-rack[data-subtab="osc"] .synth-upper-row.has-book) { overflow: hidden; }
+}
+@media (max-width: 599.98px), (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
+  /* oscillator header row: on, name, the source switch, its view, and the ⋯ menu (type, route, table actions) */
+  .bk-page .s2-osc-panel > .s2-panel-head { display: flex; align-items: center; gap: 2px; padding: 0 2px 0 0; }
+  .bk-page .s2-osc-panel > .s2-panel-head > .s2-mode-sel,
+  .bk-page .s2-osc-panel > .s2-panel-head > .s2-route-sel,
+  .bk-page .s2-osc-src > .s2-import-bar { display: none; }
+  .bk-page .s2-osc-panel > .s2-panel-head > .s2-panel-title { flex: 0 0 auto; }
+  .bk-page .s2-osc-panel > .s2-panel-head > .s2-bank-bar { flex: 1 1 auto; min-width: 0; padding: 0; gap: 2px; background: transparent; border: 0; }
+  .bk-page .s2-osc-panel .s2-bank-bar > .s2-mini-btn { flex: 0 0 40px; min-width: 40px; min-height: 44px; padding: 0; }
+  .bk-page .s2-osc-panel .s2-bank-bar > .s2-mini-btn[hidden] { display: none; }
+  .bk-page .s2-osc-panel .s2-bank-bar > .s2-source-btn { flex: 1 1 auto; min-width: 0; min-height: 44px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .bk-page .s2-osc-panel .s2-osc-more { display: inline-flex; flex: 0 0 44px; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; font-size: 22px; line-height: 1; color: var(--text-primary); background: transparent; border: 0; cursor: pointer; }
+  /* pitch: one row of four small knobs */
+  .bk-page .s2-osc-src > .s2-pitch-row { display: none; }
+  .bk-page .s2-osc-src > .s2-pitch-knobs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); justify-items: center; gap: 0 4px; padding: 2px 4px; }
+  .bk-page .s2-pitch-knobs .knob-dial { width: 34px !important; height: 34px !important; }
+  .bk-page .s2-pitch-knobs > .knob-widget { min-width: 0; width: 100%; }
+  .bk-page .s2-pitch-knobs .knob-value { white-space: nowrap; }
+
+  /* keyboard bar: one octave control, MOD docked; the wheels only when their toggle is on */
+  .kb-dock .kb-tb-octave { min-width: 52px; font-family: var(--font-mono); font-size: 13px; color: var(--s2-cyan-bright); }
+  .kb-tb-mod { display: flex; flex: 0 0 auto; }
+  .kb-tb-mod > .mod-tray-tab { order: 0; margin: 0; min-width: 52px; height: 44px; min-height: 44px; padding: 0 6px; border-radius: 5px; }
+  .kb-tb-mod > .mod-tray-tab[hidden] { display: none; }
+  .kb-dock:not([data-wheels]) .kb-wheels { display: none; }
+  .kb-dock:not([data-wheels]) .kb-play-area { grid-template-columns: minmax(0, 1fr); grid-template-areas: "keys"; }
+  .kb-oct-sheet { display: grid; grid-template-columns: 64px minmax(0, 1fr) 64px; align-items: center; gap: 8px; padding: 8px 4px 12px; }
+  .kb-oct-sheet > .kb-oct-step { min-height: 56px; font-size: 22px; }
+  .kb-oct-val { text-align: center; font-family: var(--font-mono); font-size: 22px; font-weight: 700; color: var(--s2-cyan-bright); }
+
+  /* SPLIT / SYNTH / DYNAMIC EQ on the GLOBAL page, full-size targets */
+  .s2-gl-view:has(> .mode-tabs) { display: block; padding: 6px; }
+  .s2-gl-view > .mode-tabs { display: flex; gap: 4px; margin: 0; padding: 0; background: transparent; border: 0; }
+  .s2-gl-view .mode-tab { flex: 1 1 0; min-width: 0; min-height: 44px; height: 44px; padding: 0 4px; font-size: 12px; border: 1px solid var(--border-bevel); }
+}
+@media (max-width: 1099.98px) and (max-height: 520px) and (orientation: landscape) {
+  /* landscape has the same groups: the bar sits in the top row, the row's tabs are the group's */
+  .app-nav > .nav-groups { display: flex; position: static; flex: 0 0 auto; height: 44px; padding: 0; border-top: 0; border-left: 1px solid var(--ng-surface-4); background: transparent; }
+  .app-nav > .nav-groups > .nav-group-btn { flex: 0 0 auto; min-width: 64px; min-height: 44px; padding: 0 6px; font: inherit; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--ng-ink-3); background: transparent; border: 0; border-bottom: 3px solid transparent; }
+  .app-nav > .nav-groups > .nav-group-btn.is-active { color: #fff; border-bottom-color: var(--s2-cyan-bright, var(--ng-leaf)); }
+  .app-nav .synth-subtab-btn[data-tab="mod"] { display: flex; align-items: center; justify-content: center; }
+  .app-nav .synth-subtab-btn.is-off-group { position: absolute; visibility: hidden; width: 0; min-width: 0; height: 0; min-height: 0; padding: 0; border: 0; overflow: hidden; pointer-events: none; }
+  .synth-rack:not([data-subtab="mod"]) .s2-panel[data-section="mod"], .synth-rack:not([data-subtab="mod"]) .synth-mod-row { display: none; }
+}
+/* == PHONE-LAYOUT end == */
+
 /* == PHONE-CHROME begin == */
 .kb-sheet .kb-size-grp { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: center; }
 .kb-sheet .kb-size-grp > .s2-micro-lbl { grid-column: 1 / -1; }
@@ -885,7 +952,17 @@
   .rz-grip { width: 48px; }
 }
 .kb-dock[data-sized] .kb-keys-outer { height: var(--kb-keys-h); }
-.kb-dock[data-kb-state="hidden"] > .rz-handle { display: none; }
+/* desktop mouse: a slim keyboard handle in the gap between the control strip and the keys */
+@media (min-width: 1100px) and (not (any-pointer: coarse)) {
+  .kb-dock > .rz-handle { height: 8px; margin: -4px 0; }
+}
+/* tablet layout: the dock is split between the page and a strip at the bottom, so the keyboard has no handle there */
+@media (min-width: 600px) and (max-width: 1099.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
+  .kb-dock > .rz-handle { display: none; }
+}
+@media (max-width: 599.98px), (max-width: 1099px) and (max-height: 520px) and (orientation: landscape) {
+  .kb-dock[data-kb-state="hidden"] > .rz-handle { display: none; }
+}
 .sq-stage > .rz-handle { order: 1; }
 /* a phone roll with a size of its own: the clip editor grows with it and the page scrolls to its toolbar */
 @media (max-width: 599.98px) and (not ((max-height: 520px) and (orientation: landscape))) {
