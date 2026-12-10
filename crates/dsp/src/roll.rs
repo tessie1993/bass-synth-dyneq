@@ -15,6 +15,15 @@ const IS_BLACK: [bool; 12] = [
 ];
 
 /// Snap choices: name and grid in ticks. Entry 0 turns snapping off.
+/// `Roll::zoom_room` bits: the view can still zoom out / in, in time (X) and in row height (Y).
+pub const ZOOM_OUT_X: u32 = 1;
+pub const ZOOM_IN_X: u32 = 2;
+pub const ZOOM_OUT_Y: u32 = 4;
+pub const ZOOM_IN_Y: u32 = 8;
+const PPT_MAX: f64 = 48.0;
+const RH_MIN: f64 = 10.0;
+const RH_MAX: f64 = 64.0;
+
 pub const SNAPS: [(&str, f64); 8] = [
     ("Snap off", 1.0),
     ("1/4", 8.0),
@@ -417,6 +426,31 @@ impl Roll {
         self.snap = i.min(SNAPS.len() - 1);
     }
 
+    /// The next `SNAPS` entry (`dir` > 0: finer) or the one before, stopping at the ends; returns the entry.
+    pub fn snap_step(&mut self, dir: i32) -> usize {
+        self.snap = (self.snap as i32 + dir.signum()).clamp(0, SNAPS.len() as i32 - 1) as usize;
+        self.snap
+    }
+
+    /// Which ways `zoom` can still move the view (`ZOOM_*` bits).
+    pub fn zoom_room(&self) -> u32 {
+        let e = 1e-6;
+        let mut m = 0;
+        if self.ppt > self.gw() / self.len as f64 + e {
+            m |= ZOOM_OUT_X;
+        }
+        if self.ppt < PPT_MAX - e {
+            m |= ZOOM_IN_X;
+        }
+        if self.rh > RH_MIN + e {
+            m |= ZOOM_OUT_Y;
+        }
+        if self.rh < RH_MAX - e {
+            m |= ZOOM_IN_Y;
+        }
+        m
+    }
+
     pub fn tool(&self) -> u32 {
         self.tool
     }
@@ -504,9 +538,9 @@ impl Roll {
     fn clamp_view(&mut self, rows: &Rows) {
         let gw = self.gw();
         let len = self.len as f64;
-        self.ppt = self.ppt.min(48.0).max(gw / len);
+        self.ppt = self.ppt.min(PPT_MAX).max(gw / len);
         self.sx = self.sx.min((len - gw / self.ppt).max(0.0)).max(0.0);
-        self.rh = self.rh.min(64.0).max(10.0);
+        self.rh = self.rh.min(RH_MAX).max(RH_MIN);
         let max_sy = (row_count(rows) - self.grid_h() / self.rh).max(0.0);
         self.sy = self.sy.min(max_sy).max(0.0);
     }
@@ -532,7 +566,7 @@ impl Roll {
         } else if let Some((lo, hi)) = self.pitch_span() {
             let span = (hi - lo + 2) as f64;
             if full && span * self.rh > gh {
-                self.rh = (gh / span).max(10.0);
+                self.rh = (gh / span).max(RH_MIN);
             }
             self.sy = 127.0 - (lo + hi) as f64 / 2.0 - gh / self.rh / 2.0 + 0.5;
         } else {
@@ -1425,6 +1459,36 @@ mod tests {
     // Centre of the cell at tick `t`, pitch `p`.
     fn at(r: &Roll, t: f64, p: i32) -> (f64, f64) {
         (r.x_of_tick(t) + 1.0, r.y_of_row((127 - p) as f64) + r.rh / 2.0)
+    }
+
+    #[test]
+    fn zoom_room_says_which_way_the_view_can_still_zoom() {
+        let mut r = roll();
+        assert_eq!(r.zoom_room() & ZOOM_OUT_X, 0, "the whole clip is already in view");
+        assert_ne!(r.zoom_room() & ZOOM_IN_X, 0);
+        r.zoom(1.5, 1.0);
+        assert_ne!(r.zoom_room() & ZOOM_OUT_X, 0);
+        for _ in 0..40 {
+            r.zoom(1.0, 1.25);
+        }
+        assert_eq!(r.zoom_room() & (ZOOM_IN_Y | ZOOM_OUT_Y), ZOOM_OUT_Y, "tallest rows");
+        for _ in 0..40 {
+            r.zoom(1.0, 0.8);
+        }
+        assert_eq!(r.zoom_room() & (ZOOM_IN_Y | ZOOM_OUT_Y), ZOOM_IN_Y, "smallest rows");
+    }
+
+    #[test]
+    fn the_grid_steps_through_its_sizes_and_stops_at_the_ends() {
+        let mut r = roll();
+        r.set_snap(0);
+        assert_eq!(r.snap_step(-1), 0);
+        assert_eq!(r.snap_step(1), 1);
+        for _ in 0..20 {
+            r.snap_step(1);
+        }
+        assert_eq!(r.snap(), SNAPS.len() - 1);
+        assert_eq!(r.snap_step(-1), SNAPS.len() - 2);
     }
 
     #[test]
