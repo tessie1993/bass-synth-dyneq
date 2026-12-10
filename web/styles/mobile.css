@@ -758,7 +758,7 @@
   .bk-page > .s2-panel { display: flex; flex-direction: column; min-height: 100%; box-sizing: border-box; margin: 0; border-width: 0; border-radius: 0; }
   .bk-page > .s2-panel > .s2-panel-head { flex: 0 0 auto; min-height: 44px; }
   .bk-page .s2-osc-src { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; container-type: inline-size; }
-  .bk-page .s2-osc-src > .s2-wt-well { display: flex; flex: 1 1 96px; min-height: 72px; max-height: 260px; }
+  .bk-page .s2-osc-src > .s2-wt-well { display: flex; flex-direction: column; flex: 1 1 96px; min-height: 72px; max-height: 260px; }
   .bk-page .s2-osc-src .s2-wt-canvas { flex: 1 1 0; height: 0; min-height: 0; }
   .bk-page .s2-osc-chassis { flex: 0 0 auto; }
   .bk-page .s2-osc-panel .s2-knob-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
