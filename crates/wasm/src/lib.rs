@@ -827,9 +827,10 @@ pub unsafe extern "C" fn engine_fx_preset_info(ptr: *mut WasmHost, index: u32) -
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn engine_fx_preset_apply(ptr: *mut WasmHost, index: u32) {
+pub unsafe extern "C" fn engine_fx_preset_apply(ptr: *mut WasmHost, index: u32, bus: u32) {
     let host = &mut *ptr;
-    host.engine.apply_fx_rack_preset(index as usize);
+    host.engine
+        .apply_fx_rack_preset_on_bus(index as usize, bus.min(2) as u8);
     host.engine.write_telemetry(&mut host.telemetry);
 }
 
