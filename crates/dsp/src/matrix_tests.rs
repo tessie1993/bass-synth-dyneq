@@ -270,12 +270,16 @@ fn knob_ring_reports_reach_and_the_live_value_with_curve_and_velocity() {
 }
 
 #[test]
-fn knob_ring_does_not_move_without_a_note() {
+fn knob_ring_dot_follows_engine_wide_sources_without_a_note() {
     let mut e = eng();
     e.mod_set_depth(src(WHEEL), 182, 0.6).unwrap();
     e.set_param(1800, 0.5);
     let v = view(&e);
-    assert!(v[0][3].is_nan() && v[0][5] == 1.0, "reach shown, no live value");
+    assert!(
+        (v[0][3] - 0.3).abs() < 1e-6 && v[0][5] == 1.0,
+        "reach and the wheel's value: {:?}",
+        v[0]
+    );
     assert!(
         (e.mod_dest_value(182) - 0.3).abs() < 1e-6,
         "the global sources still give the value"
@@ -283,6 +287,28 @@ fn knob_ring_does_not_move_without_a_note() {
     e.note_on(57, 1.0);
     render(&mut e, 480);
     assert!((view(&e)[0][3] - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn knob_ring_with_no_note_shows_the_fx_value_of_a_macro_and_no_dot_for_voice_sources() {
+    let mut e = eng();
+    let fx = 272;
+    assert!(!e.lfo_params[0].mono);
+    e.mod_set_depth(src(MACRO1), fx, 1.0).unwrap();
+    e.set_param(10, 0.5);
+    e.mod_set_depth(src(VELOCITY), 182, 0.6).unwrap();
+    e.mod_set_depth(src(LFO1), 183, 0.6).unwrap();
+    let v = view(&e);
+    let at = |d: u32| v.iter().find(|r| r[0] == d as f32).unwrap();
+    assert!((at(fx)[3] - 0.5).abs() < 1e-6, "macro 0.5 at +100%: {:?}", at(fx));
+    assert!(at(182)[3].is_nan(), "velocity needs a note: {:?}", at(182));
+    assert!(at(183)[3].is_nan(), "a poly LFO needs a note: {:?}", at(183));
+    e.mod_set_depth(src(MACRO2), 182, 0.4).unwrap();
+    e.set_param(11, 1.0);
+    assert!(
+        (view(&e).iter().find(|r| r[0] == 182.0).unwrap()[3] - 0.4).abs() < 1e-6,
+        "only the macro row adds"
+    );
 }
 
 fn knob(e: &BassSynthEngine, sel: u8) -> Vec<[f32; KNOB_ROUTE_STRIDE]> {
@@ -1108,4 +1134,49 @@ fn osc_cycle_preview_draws_the_table_before_any_block() {
     let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     let corr = dot(&cold, &warm) / (dot(&cold, &cold) * dot(&warm, &warm)).sqrt();
     assert!(corr > 0.9, "the same shape once the levels are built: {corr}");
+}
+
+#[test]
+fn apply_and_delete_macros_bakes_their_offsets_into_the_knobs() {
+    use crate::param_meta::{from_norm, meta, to_norm};
+    let mut e = eng();
+    e.set_param(182, 1000.0);
+    e.set_param(10, 0.5);
+    e.set_param(11, 1.0);
+    let cut = e.mod_set_depth(src(MACRO1), 182, 0.4).unwrap().unwrap();
+    let pan = e.mod_assign(src(MACRO2), 117).unwrap();
+    e.mod_slots[pan].amount = 1.0;
+    let lfo = e.mod_set_depth(src(LFO1), 118, 0.3).unwrap().unwrap();
+    let off = e.mod_set_depth(src(MACRO1), 183, 0.5).unwrap().unwrap();
+    e.mod_slots[off].bypass = true;
+    let res = e.get_param(183);
+    let m = meta(182).unwrap();
+    let want_cut = from_norm(m, to_norm(m, 1000.0) + 0.2);
+    assert!((e.mod_dest_value(182) - 0.2).abs() < 1e-6);
+
+    e.set_mod_locked(true);
+    assert_eq!(e.mod_apply_macros(), Err(MatrixError::Locked));
+    assert_eq!(e.get_param(182), 1000.0, "a locked matrix keeps everything");
+    e.set_mod_locked(false);
+
+    assert_eq!(e.mod_apply_macros(), Ok(3), "every macro row goes, bypassed ones too");
+    assert!(
+        (e.get_param(182) - want_cut).abs() < 1e-3 * want_cut,
+        "{} vs {want_cut}",
+        e.get_param(182)
+    );
+    assert!(
+        (e.get_param(117) - 1.0).abs() < 1e-5,
+        "bipolar macro at the top: {}",
+        e.get_param(117)
+    );
+    assert_eq!(e.get_param(183), res, "a bypassed row adds nothing");
+    for s in [cut, pan, off] {
+        assert!(!e.mod_slot_used(s), "row {s} removed");
+    }
+    assert!(
+        e.mod_slots[lfo].source == src(LFO1) && e.mod_slots[lfo].dest == 118,
+        "other rows stay"
+    );
+    assert_eq!(e.mod_apply_macros(), Ok(0));
 }

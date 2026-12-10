@@ -52,7 +52,7 @@ pub fn scope(id: u32) -> Option<Scope> {
         1816..=1818 => Scope::Osc,
         187 | 197 => Scope::Filter,
         2200..=2235 if matches!((id - 2200) % 12, 0 | 1 | 3 | 4 | 9) => Scope::Osc,
-        2500..=2559 if matches!((id - 2500) % 20, 0 | 2..=7 | 10..=15 | 17 | 19) => Scope::Osc,
+        2500..=2559 if matches!((id - 2500) % 20, 0 | 2..=15 | 17 | 19) => Scope::Osc,
         crate::multisample::PARAM_BASE..=crate::multisample::PARAM_END
             if matches!(
                 (id - crate::multisample::PARAM_BASE) % crate::multisample::PARAM_STRIDE,
@@ -91,8 +91,16 @@ pub fn scope(id: u32) -> Option<Scope> {
 /// Builds the parameter table, off the audio thread, once a row takes table destination `id`: the
 /// audio path then only looks laws up.
 pub fn warm(id: u32) {
-    if scope(id).is_some() {
+    if scope(id).is_some() || crate::modulation::arp_extra_slot(id).is_some() {
         let _ = param_meta::meta(id);
+    }
+}
+
+/// Arp knob `k` of `modulation::ARP_EXTRA_IDS` moved by `off` travels along its law (see `offset`).
+pub fn arp_extra(k: usize, base: f32, off: f32) -> f32 {
+    match param_meta::meta(crate::modulation::ARP_EXTRA_IDS[k]) {
+        Some(m) => offset(m, base, off),
+        None => base,
     }
 }
 
@@ -153,6 +161,8 @@ fn osc_field(o: &mut [OscParams; 3], id: u32) -> Option<&mut f32> {
                 5 => &mut p.uni_warp2,
                 6 => &mut p.uni_start,
                 7 => &mut p.uni_span,
+                8 => &mut p.gran_density,
+                9 => &mut p.gran_len_ms,
                 k @ 10..=15 => &mut p.gran_rand[(k - 10) as usize],
                 17 => &mut p.spec_cut,
                 19 => &mut p.spec_mix,
@@ -556,7 +566,7 @@ mod tests {
             };
             assert!(reached, "{id} {} has no field", m.name);
         }
-        assert_eq!(n, 174);
+        assert_eq!(n, 180);
     }
 
     #[test]
@@ -601,6 +611,51 @@ mod tests {
             assert!(
                 (up - want).abs() <= 1e-4 * m.max.abs().max(1.0),
                 "{id}: a quarter travel is {up}, not {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn grain_density_and_length_rows_move_the_log_knob() {
+        for id in [2508, 2509, 2528, 2529, 2548, 2549] {
+            let m = param_meta::meta(id).unwrap();
+            let mut slots = [ModSlot::default(); NUM_MOD_SLOTS];
+            slots[0].dest = id;
+            let mut live = [false; NUM_MOD_SLOTS];
+            live[0] = true;
+            let plan = Plan::new(&slots, &live);
+            let k = plan.dest_of(0);
+            assert_ne!(k, NO_DEST, "{id} goes through the table");
+            let mut off = [0.0; NUM_MOD_SLOTS];
+            off[k as usize] = 0.5;
+            let mut base = BassSynthEngine::new(48_000.0).osc_params;
+            let oi = ((id - 2500) / 20) as usize;
+            base[oi].gran_density = 0.5;
+            base[oi].gran_len_ms = 2.0;
+            let mut osc = None;
+            let (f, mut f1, mut f2) = (SynthFilterParams::default(), None, None);
+            let mut env_mod = [[0.0; ENV_MOD_FIELDS]; NUM_ENVS];
+            let mut knobs = VoiceKnobs::new(0.0, 0.0, 0.0);
+            let g = BassSynthEngine::new(48_000.0).mix.gains();
+            plan.apply_voice(
+                &off,
+                &mut osc,
+                &base,
+                [(&mut f1, &f), (&mut f2, &f)],
+                &mut env_mod,
+                &g,
+                &mut knobs,
+            );
+            let o = osc.expect("the row lands on the oscillator")[oi];
+            let got = if (id - 2500) % 20 == 8 {
+                o.gran_density
+            } else {
+                o.gran_len_ms
+            };
+            let want = param_meta::from_norm(m, 0.5);
+            assert!(
+                (got - want).abs() <= 1e-3 * want,
+                "{id}: half the knob is {want}, got {got}"
             );
         }
     }
