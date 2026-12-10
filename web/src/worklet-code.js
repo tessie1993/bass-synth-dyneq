@@ -9,7 +9,7 @@
 
 export const WORKLET_PROCESSOR_SOURCE = `
 const CALLABLE = /^(?:engine_|hist_|mod_|mix_|midi_|env_|patch_file_|capture_)/;
-const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|hist_create|hist_destroy)$/;
+const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|engine_report_due|hist_create|hist_destroy)$/;
 const INPUT = /^(engine_param_at|engine_knob|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
 
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
@@ -21,8 +21,6 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     this.ack = 0;
     this.pending = [];
     this.capturing = false;
-    this.blockCounter = 0;
-    this.telemetryEvery = Math.max(1, Math.round(sampleRate / (128 * 30)));
     this.port.onmessage = (ev) => this._message(ev.data);
     const opts = options && options.processorOptions;
     this.eqBands = opts ? opts.eqBands : 0;
@@ -186,11 +184,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     if (this.capturing) this._postCapture(false);
     while (ex.engine_param_notice(this.ptr) >= 0) {}
 
-    this.blockCounter++;
-    if (this.blockCounter >= this.telemetryEvery) {
-      this.blockCounter = 0;
-      this._tick(false);
-    }
+    if (ex.engine_report_due(this.ptr, frames)) this._tick(false);
     return true;
   }
 }

@@ -956,6 +956,8 @@ pub struct Inputs {
     pub clock: u64,
     time_ref: Option<(f64, f64)>,
     drags: Vec<(u32, Knob)>,
+    /// Samples rendered since the last report to the page.
+    since_report: u64,
 }
 
 /// Inputs the queue holds without growing.
@@ -968,9 +970,13 @@ impl Default for Inputs {
             clock: 0,
             time_ref: None,
             drags: Vec::with_capacity(4),
+            since_report: 0,
         }
     }
 }
+
+/// Reports to the page per second (telemetry and the param report).
+pub const REPORT_HZ: f32 = 30.0;
 
 /// Size of an LFO's synced-rate menu.
 const RATE_MENU_MAX: usize = 64;
@@ -1061,6 +1067,18 @@ impl BassSynthEngine {
             render(self, pos..n);
         }
         self.inputs.clock = start + n as u64;
+    }
+
+    /// Counts `frames` rendered samples; true when the next report to the page is due (`REPORT_HZ`, on the audio
+    /// clock).
+    pub fn report_due(&mut self, frames: usize) -> bool {
+        self.inputs.since_report += frames as u64;
+        let every = (self.sample_rate / REPORT_HZ).round().max(1.0) as u64;
+        if self.inputs.since_report < every {
+            return false;
+        }
+        self.inputs.since_report %= every;
+        true
     }
 
     /// Applies every queued input now, in order (while the audio is off no block renders them).
@@ -1350,6 +1368,17 @@ mod tests {
             assert_eq!(e.get_param(id), after, "{group}: param {id}");
             assert_eq!(e.inputs.clock, 4096 + 128);
         }
+    }
+
+    #[test]
+    fn the_page_gets_a_report_thirty_times_a_second_of_audio() {
+        let mut e = BassSynthEngine::new(48_000.0);
+        let due = (0..375).filter(|_| e.report_due(128)).count();
+        assert_eq!(due, 30, "375 blocks of 128 are one second at 48 kHz");
+        let mut e = BassSynthEngine::new(48_000.0);
+        assert!(!e.report_due(1599));
+        assert!(e.report_due(1));
+        assert!(e.report_due(4000), "a long block reports at once");
     }
 
     #[test]

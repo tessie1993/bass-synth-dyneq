@@ -155,6 +155,12 @@ pub(crate) fn set_param(host: &mut WasmHost, id: u32, val: f32) {
     host.engine.set_param_reporting(id, val, &mut host.telemetry);
 }
 
+/// Counts `frames` rendered samples: 1 when the worklet's next report to the page is due (`report_due`).
+#[no_mangle]
+pub unsafe extern "C" fn engine_report_due(ptr: *mut WasmHost, frames: usize) -> u32 {
+    (*ptr).engine.report_due(frames) as u32
+}
+
 /// Sample the block about to render starts at (the worklet's `currentFrame`).
 #[no_mangle]
 pub unsafe extern "C" fn engine_clock(ptr: *mut WasmHost, frame: f64) {
