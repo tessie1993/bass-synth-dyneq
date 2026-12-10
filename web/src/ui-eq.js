@@ -1101,14 +1101,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
     knobStrip.appendChild(slot);
     return registerModKnob(pid, createKnob(slot, {
       ...opts,
+      host,
       paramId: pid,
-      value: host.getParam(pid),
       onReset: () => host.resetParam(pid),
       onStart: () => host.editBegin(),
-      onChange: (v) => {
-        setEqParam(pid, v);
-        drawCanvas();
-      },
       onEnd: () => host.editEnd(),
     }));
   };
@@ -2581,7 +2577,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         setEqParam(PID.lpEnabled, host.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
       } else if (!hit) {
         // Double-tap empty canvas -> enable a free band (or the selected one) at the pointer
-        const targetB = host.rule('ui_eq_free_band', selectedBand);
+        const targetB = host.eqFreeBand(selectedBand);
         setEqParam(bPid(targetB, 0), 1);
         setEqParam(bPid(targetB, 2), xToFreq(px));
         setEqParam(bPid(targetB, 3), yToDb(py));
@@ -3261,12 +3257,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   };
 
   const syncGlobalKnobsAndBars = () => {
-    knobDryWet.setValue?.(host.getParam(PID.dryWet));
-    knobShift.setValue?.(host.getParam(PID.shiftSt));
-    knobInput.setValue?.(host.getParam(PID.inputGain));
-    knobOutput.setValue?.(host.getParam(PID.outputGain));
-    knobSaturation.setValue?.(host.getParam(PID.softSat));
-    knobAnalog.setValue?.(host.getParam(PID.analog));
+    [knobDryWet, knobShift, knobInput, knobOutput, knobSaturation, knobAnalog].forEach((k) => k.refresh());
     barSmoothness.sync();
     barNonlinear.sync();
   };

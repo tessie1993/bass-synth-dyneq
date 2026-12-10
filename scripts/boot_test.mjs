@@ -117,8 +117,9 @@ async function runView(browser, view) {
     clean()
 
     step = 'move main volume'
-    const moved = await page.evaluate(() => {
+    const moved = await page.evaluate(async () => {
       const host = window.__BASS_SYNTH_APP__.host
+      const reported = (host, ok) => new Promise((done) => { let n = 0; const off = host.on('tick', () => queueMicrotask(() => { if (ok() || ++n > 90) { off(); done(); } })) })
       const slider = document.querySelector('input[aria-label="Main Volume"]')
       if (!slider) return { error: 'main volume slider not found' }
       const ids = []
@@ -126,6 +127,7 @@ async function runView(browser, view) {
       const target = Math.abs(Number(slider.value) - 0.37) < 0.05 ? 0.61 : 0.37
       slider.value = String(target)
       slider.dispatchEvent(new Event('input', { bubbles: true }))
+      await reported(host, () => ids.length > 0)
       off()
       if (ids.length !== 1) return { error: `expected one param change from the slider, saw ids [${ids.join(', ')}]` }
       return { id: ids[0], target, value: host.getParam(ids[0]) }
@@ -183,7 +185,10 @@ async function runView(browser, view) {
     step = 'preset browser'
     const shown = await page.evaluate(async (id) => {
       const host = window.__BASS_SYNTH_APP__.host
-      host.setParam(id, host.getParam(id) > 0.5 ? 0.2 : 0.8, true)
+      const reported = (host, ok) => new Promise((done) => { let n = 0; const off = host.on('tick', () => queueMicrotask(() => { if (ok() || ++n > 90) { off(); done(); } })) })
+      const want = host.getParam(id) > 0.5 ? 0.2 : 0.8
+      host.setParam(id, want, true)
+      await reported(host, () => Math.abs(host.getParam(id) - want) < 1e-4)
       const changed = host.getParam(id)
       const open = document.querySelector('.preset-bar .preset-name') || document.querySelector('.hdr-pset-name')
       if (!open) return { error: 'preset name button not found' }
@@ -212,7 +217,9 @@ async function runView(browser, view) {
       const host = window.__BASS_SYNTH_APP__.host
       const before = host.getParam(id)
       const target = before > 0.5 ? 0.25 : 0.75
+      const reported = (host, ok) => new Promise((done) => { let n = 0; const off = host.on('tick', () => queueMicrotask(() => { if (ok() || ++n > 90) { off(); done(); } })) })
       host.setParam(id, target, true)
+      await reported(host, () => Math.abs(host.getParam(id) - target) < 1e-4)
       const set = host.getParam(id)
       const undone = await host.undo()
       const afterUndo = host.getParam(id)

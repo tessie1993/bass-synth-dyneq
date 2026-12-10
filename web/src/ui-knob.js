@@ -1,7 +1,9 @@
-// Rotary knob and typed-value field. The knob is held by the Rust side (crates/dsp/src/knob.rs): this file builds
-// its DOM, forwards pointer, wheel and key events and draws the dial Rust returns. A knob bound to a param (paramId)
-// is a modulation destination when Rust says so: ring, depth handle and menu come from mod-assign.js.
-// onReset: the Rust engine puts the param back to its default (else the knob commits its own default);
+// Rotary knob and typed-value field. The knob's value lives in the Rust engine: this file builds the DOM, sends
+// pointer, wheel and key events to the engine (host.knobInput on `target`, a param id by default) and draws the dial
+// Rust returns for the value the engine reported (`read`, getParam by default). The page side of the knob
+// (crates/wasm/src/knob.rs) only says what a pointer event is. A knob bound to a param (paramId) is a modulation
+// destination when Rust says so: ring, depth handle and menu come from mod-assign.js.
+// onReset: one undo step back to the default (else the Rust engine resets the param);
 // modAssign.onTypeValue (anchor) opens typed entry from a click on the readout or Enter on the dial.
 
 import {
@@ -11,6 +13,7 @@ import {
   KNOB_PRESS,
   KNOB_MOVE,
   KNOB_KEY,
+  KNOB_GESTURE,
   isModDest,
   paramEditLabel,
   paramEditText,
@@ -40,8 +43,11 @@ const _knobSvg = 'http://www.w3.org/2000/svg';
 
 export function createKnob(container, opts) {
   const options = opts || {};
-  const h = rustKnob('create', options.paramId ?? -1, options.value ?? NaN, options.defaultVal ?? NaN);
+  const host = options.host;
+  const h = rustKnob('create', options.paramId ?? -1);
   const paramId = rustKnob('param', h);
+  const target = options.target ?? paramId;
+  const read = typeof options.read === 'function' ? options.read : () => host.getParam(paramId);
   let modColor = null;
   let modHandle = null;
   let handleEl = null;
@@ -129,27 +135,25 @@ export function createKnob(container, opts) {
   // Modulation moves only the rings and the dot: redrawing the readout too re-inserts its text node every frame,
   // which re-runs the rack's :has() rules over the whole page
   const drawMod = () => {
-    const v = rustKnobView(h);
+    const v = rustKnobView(h, read());
     show(modOther, v.other);
     show(modRing, v.ring);
     drawDot(v.dotPx);
     return v;
   };
+  // Draws the value the Rust engine reported
   const render = () => {
     const v = drawMod();
     trackBg.setAttribute('d', v.bg);
     trackVal.setAttribute('d', v.track);
     ['x1', 'y1', 'x2', 'y2'].forEach((a, i) => pointer.setAttribute(a, v.pointer[i]));
-    const value = rustKnob('value', h);
-    valEl.textContent = typeof options.format === 'function' ? options.format(value) : v.text;
+    const value = read();
+    const text = typeof options.format === 'function' ? options.format(value) : v.text;
+    if (valEl.textContent !== text) valEl.textContent = text;
     dialWrap.setAttribute('aria-valuenow', String(value));
     return v;
   };
-  // The value changed from a gesture: draw it and tell the owner
-  const changed = () => {
-    render();
-    if (typeof options.onChange === 'function') options.onChange(rustKnob('value', h));
-  };
+  const send = (gesture, e, x, y) => host.knobInput(target, gesture, flags(e), x, y, e.timeStamp);
 
   let pressTimer = null;
   const assign = options.modAssign || null;
@@ -170,20 +174,14 @@ export function createKnob(container, opts) {
     (e.pointerType === 'mouse' && e.button !== 0 ? KNOB_FLAG.secondary : 0) |
     (typed() ? KNOB_FLAG.typed : 0);
 
-  // One undo step: the Rust engine's reset, or onStart / onEnd around the knob's own default
+  // One undo step back to the default
   const resetToDefault = () => {
-    if (typeof options.onReset === 'function') {
-      options.onReset();
-      return;
-    }
-    if (typeof options.onStart === 'function') options.onStart();
-    rustKnob('reset', h);
-    changed();
-    if (typeof options.onEnd === 'function') options.onEnd();
+    if (typeof options.onReset === 'function') options.onReset();
+    else if (paramId >= 0) host.resetParam(paramId);
   };
 
   dialWrap.addEventListener('pointerdown', (e) => {
-    const press = rustKnob('press', h, flags(e), e.clientX, e.clientY, performance.now());
+    const press = rustKnob('press', h, flags(e), e.clientX, e.clientY, e.timeStamp);
     if (press === KNOB_PRESS.IGNORE) return;
     e.preventDefault();
     clearPress();
@@ -191,12 +189,15 @@ export function createKnob(container, opts) {
       resetToDefault();
       return;
     }
+    if (typeof options.onStart === 'function') options.onStart();
+    send(KNOB_GESTURE.PRESS, e, e.clientX, e.clientY);
     // Held still, any pointer opens the menu; once it moves it drags instead
     if (hasMenu()) {
       const at = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: e.clientY };
       pressTimer = setTimeout(() => {
         pressTimer = null;
         if (!rustKnob('hold', h)) return;
+        host.knobInput(target, KNOB_GESTURE.RELEASE, 0, 0, 0, performance.now());
         dialWrap.classList.remove('is-dragging');
         if (typeof options.onEnd === 'function') options.onEnd();
         dialWrap.dispatchEvent(new MouseEvent('contextmenu', at));
@@ -208,7 +209,6 @@ export function createKnob(container, opts) {
       // Ignore if pointer capture unavailable in synthetic tests
     }
     dialWrap.classList.add('is-dragging');
-    if (typeof options.onStart === 'function') options.onStart();
   });
 
   dialWrap.addEventListener('pointermove', (e) => {
@@ -216,12 +216,13 @@ export function createKnob(container, opts) {
     if (move === KNOB_MOVE.NONE) return;
     e.preventDefault();
     if (move === KNOB_MOVE.MOVED) clearPress();
-    changed();
+    send(KNOB_GESTURE.DRAG, e, e.clientX, e.clientY);
   });
 
   const endDrag = (e) => {
     clearPress();
     if (!rustKnob('release', h)) return;
+    send(KNOB_GESTURE.RELEASE, e, 0, 0);
     dialWrap.classList.remove('is-dragging');
     try {
       dialWrap.releasePointerCapture(e.pointerId);
@@ -256,19 +257,18 @@ export function createKnob(container, opts) {
   dialWrap.addEventListener('wheel', (e) => {
     e.preventDefault();
     stepped();
-    rustKnob('wheel', h, flags(e), e.deltaY);
-    changed();
+    send(KNOB_GESTURE.WHEEL, e, 0, e.deltaY);
   }, { passive: false });
 
   dialWrap.addEventListener('keydown', (e) => {
-    const key = rustKnobKey(h, e.key, flags(e));
-    if (key === KNOB_KEY.TYPE) {
+    const key = rustKnobKey(e.key, flags(e));
+    if (key.code === KNOB_KEY.TYPE) {
       e.preventDefault();
       assign.onTypeValue(valEl);
-    } else if (key === KNOB_KEY.STEP) {
+    } else if (key.code === KNOB_KEY.STEP) {
       e.preventDefault();
       stepped();
-      changed();
+      send(KNOB_GESTURE.KEY, e, key.dir, 0);
     }
   });
 
@@ -276,10 +276,8 @@ export function createKnob(container, opts) {
 
   const api = {
     el: root,
-    setValue(v) {
-      rustKnob('set', h, v);
-      render();
-    },
+    // Draws the value the Rust engine reported last
+    refresh: render,
     // m: null, or { lo, hi, cur, active, neg, sel, olo, ohi } in knob fractions from the value
     setModulation(m, color) {
       const c = color || '';
@@ -326,9 +324,6 @@ export function createKnob(container, opts) {
       handleEl.setAttribute('aria-disabled', hd.own ? 'false' : 'true');
     },
     dial: dialWrap,
-    getValue() {
-      return rustKnob('value', h);
-    },
   };
   if (paramId >= 0) registerModKnob(paramId, api);
   return api;

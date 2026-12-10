@@ -71,7 +71,7 @@ import { registerModKnob, createKnob, openValueEditor } from './ui-knob.js';
 import { createModAssign } from './mod-assign.js';
 import { mountLfoPanel } from './ui-lfo.js';
 import { mountCurveEditor } from './ui-curve-edit.js';
-import { CURVE_TARGET, NAV, NAV_PAGES, NAV_PAGE_LABELS, NAV_PAGE_SCREENS, OSC_MENU, OSC_MENU_LABELS, PITCH_ROW_LABELS, pitchParam } from './web-audio.js';
+import { CURVE_TARGET, knobTargetEnv, NAV, NAV_PAGES, NAV_PAGE_LABELS, NAV_PAGE_SCREENS, OSC_MENU, OSC_MENU_LABELS, PITCH_ROW_LABELS, pitchParam } from './web-audio.js';
 import { SOUND_STRIP, SOUND_STRIP_LABELS, SOUND_STRIP_NAMES, SOUND_STRIP_SCREENS } from './web-audio.js';
 import { createSeqContext } from './ui-seq.js';
 import { mountArpUi } from './ui-arp.js';
@@ -469,6 +469,7 @@ export function mountSynthUi(container, host) {
       syncStates();
     };
     registerSync(pMode, showMode);
+    host.on('view', syncStates);
     showMode();
     return root;
   }
@@ -1022,8 +1023,8 @@ export function mountSynthUi(container, host) {
   function mountParamKnob(parent, id, overrides) {
     const k = createKnob(parent, {
       label: (overrides && overrides.label) || (PARAM_META[id] ? PARAM_META[id].name : `P${id}`),
+      host,
       paramId: id,
-      value: host.getParam(id),
       size: (overrides && overrides.size) || 44,
       color: (overrides && overrides.color) || UI_THEME.sig,
       format: overrides && overrides.format,
@@ -1033,14 +1034,9 @@ export function mountSynthUi(container, host) {
       onReset: () => host.resetParam(id),
       onStart: () => host.editBegin(),
       onStep: () => host.touchUndo(id),
-      onChange: (val) => {
-        host.setParam(id, val, false);
-      },
       onEnd: () => host.editEnd(),
     });
-    registerSync(id, () => {
-      k.setValue(host.getParam(id));
-    });
+    registerSync(id, k.refresh);
     return k;
   }
 
@@ -2163,11 +2159,11 @@ export function mountSynthUi(container, host) {
 
   // Knob position, readout and param value all come from the Rust engine (knob law, BPM note values, dB or %)
   function mountEnvKnob(parent, e, f) {
-    // While the knob is dragged it keeps the position under the finger; the Rust engine's answer follows on release
-    let dragPos = null;
     const k = createKnob(parent, {
       label: ENV_KNOB_LABELS[f],
-      value: host.envKnobGet(e, f),
+      host,
+      target: knobTargetEnv(e, f),
+      read: () => host.envKnobGet(e, f),
       size: 42,
       color: f >= 6 ? UI_THEME.modHi : UI_THEME.mod,
       format: (pos) => host.envKnobReadout(e, f, pos, envLevelDb),
@@ -2177,16 +2173,9 @@ export function mountSynthUi(container, host) {
       },
       onReset: () => host.resetParam(host.envKnobParam(e, f)),
       onStart: () => host.editBegin(),
-      onChange: (pos) => {
-        dragPos = pos;
-        host.envKnobSet(e, f, pos);
-      },
-      onEnd: () => {
-        host.editEnd();
-        dragPos = null;
-      },
+      onEnd: () => host.editEnd(),
     });
-    envKnobs.push(() => k.setValue(dragPos == null ? host.envKnobGet(e, f) : dragPos));
+    envKnobs.push(k.refresh);
     // Asked now so the first drag already knows which param the knob writes
     host.envKnobParam(e, f);
     const id = envKnobModDest(e, f);

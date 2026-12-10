@@ -2,11 +2,15 @@
 // Holds the one Rust engine. The page sends { calls: [{ call, args, put, out, len, mul, need }], id, seq, tick }:
 // each call runs exports[call](host, ...args), where host is the history host for hist_* and the Rust engine otherwise
 // ('E' in args is the Rust engine, '$' the previous call's result). put copies bytes in before the call, out copies a
-// result buffer back. Every tick carries telemetry and the full param snapshot.
+// result buffer back. Inputs (engine_param_at, engine_knob, engine_wheel, engine_key, midi_message) queue in the
+// Rust engine, which applies each at its sample; any other change first lets the queued inputs apply, and
+// flush applies them at once (no blocks render while the audio is off). Every tick carries telemetry and the param
+// report: the snapshot and the ids the Rust engine says changed.
 
 export const WORKLET_PROCESSOR_SOURCE = `
 const CALLABLE = /^(?:engine_|hist_|mod_|mix_|midi_|env_|patch_file_|capture_)/;
-const BLOCKED = /^(engine_create|engine_destroy|engine_process|hist_create|hist_destroy)$/;
+const BLOCKED = /^(engine_create|engine_destroy|engine_process|engine_clock|hist_create|hist_destroy)$/;
+const INPUT = /^(engine_param_at|engine_knob|engine_wheel|engine_key|engine_time_ref|midi_message)$/;
 
 class BassSynthWorkletProcessor extends AudioWorkletProcessor {
   constructor(options) {
@@ -77,14 +81,19 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     return this._f32(c.out === 'ptr' ? r : ex.engine_ext_pcm_ptr(this.ptr), n).slice();
   }
 
-  _run(calls) {
+  _run(calls, edits) {
     const ex = this.ex;
     const results = [];
     let prev = 0;
+    let flushed = false;
     for (const c of calls) {
       const fn = ex[c.call];
       if (typeof fn !== 'function' || !CALLABLE.test(c.call) || BLOCKED.test(c.call)) {
         throw new Error('Unknown wasm call ' + c.call);
+      }
+      if (!flushed && !INPUT.test(c.call) && (edits || c.call.startsWith('hist_'))) {
+        ex.engine_inputs_flush(this.ptr);
+        flushed = true;
       }
       if (c.put) c.put.forEach((p) => this._put(p));
       const args = (c.args || []).map((a) => (a === 'E' ? this.ptr : a === '$' ? prev : a));
@@ -111,7 +120,8 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     let results = null;
     let error = null;
     try {
-      results = this._run(msg.calls);
+      results = this._run(msg.calls, !!msg.seq);
+      if (msg.flush) this.ex.engine_inputs_flush(this.ptr);
     } catch (err) {
       error = String(err && err.message ? err.message : err);
     }
@@ -135,7 +145,9 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     const lfoTraces = this._f32(ex.engine_ext_pcm_ptr(p), traces).slice();
     const len = ex.engine_params_snapshot(p, this.hist);
     const snap = this._f32(ex.engine_params_snapshot_ptr(p), len).slice();
-    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, snap, ack: this.ack });
+    const n = ex.engine_params_changed(p);
+    const changed = new Uint32Array(ex.memory.buffer, ex.engine_params_changed_ptr(p), n).slice();
+    this.port.postMessage({ type: 'tick', telemetry, bandCurves, rsCurve, modView, lfoTraces, snap, changed, ack: this.ack });
   }
 
   // Recording: hands the chunk the Rust engine has collected (if one is due) to the main thread; a bounce take
@@ -164,6 +176,7 @@ class BassSynthWorkletProcessor extends AudioWorkletProcessor {
     if (!this.ptr) return true;
 
     const ex = this.ex;
+    ex.engine_clock(this.ptr, currentFrame);
     ex.engine_process(this.ptr, frames);
     if (!this.heap || this.heap.buffer !== ex.memory.buffer) this.heap = new Float32Array(ex.memory.buffer);
     const l = ex.engine_out_l_ptr(this.ptr) >>> 2;
