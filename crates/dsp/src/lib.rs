@@ -4528,7 +4528,7 @@ impl BassSynthEngine {
         dst[t::ANALYZING_TARGET] = flag(self.eq.analyzer.analyzing_target);
         dst[t::SOURCE_HAS_DATA] = flag(self.eq.analyzer.source_has_data);
         dst[t::TARGET_HAS_DATA] = flag(self.eq.analyzer.target_has_data);
-        dst[OSC_TELE_BASE..TELEMETRY_LEN].fill(-1.0);
+        dst[OSC_TELE_BASE..t::BAND_LIVE_GAIN].fill(-1.0);
         dst[t::EQUALIZE_READY] = flag(self.eq.auto_eq_ready(dynamic_eq::AUTO_EQUALIZE));
         dst[t::SEPARATE_READY] = flag(
             self.eq

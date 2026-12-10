@@ -132,4 +132,20 @@ mod tests {
         assert_eq!(t[OSC], -1.0);
         assert_eq!(t[SIDECHAIN + 1], -120.0);
     }
+
+    #[test]
+    fn live_gain_survives_the_unused_slot_fill() {
+        let mut e = crate::BassSynthEngine::new(48_000.0);
+        e.set_param(500 + 30 * 2 + 3, 6.0);
+        let mut left = vec![0.0; 128];
+        let mut right = vec![0.0; 128];
+        e.process_block(&mut left, &mut right);
+        let mut t = vec![0.0; LEN];
+        e.write_telemetry(&mut t);
+        assert_eq!(
+            t[BAND_LIVE_GAIN + 2],
+            (6.0 + e.eq.band_dyn_gain_db[2]).clamp(-24.0, 24.0)
+        );
+        assert_ne!(t[BAND_LIVE_GAIN + 2], -1.0);
+    }
 }
