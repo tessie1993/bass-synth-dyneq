@@ -466,11 +466,20 @@ export class WebAudioHost {
     await this._startWorklet();
     this._applyMatrixFlags();
     this._midiRestore();
+    this._prefetchViews();
     await this._loadLists();
     this._ready = true;
     this._emit('status', this.getStatus());
     this._emit('refresh');
     return this.getStatus();
+  }
+
+  // Asks for the LFO views and shape matches in the same message as the lists, so the panels mount with them.
+  _prefetchViews() {
+    for (let l = 0; l < NUM_LFOS; l++) {
+      this.lfoView(l, 16);
+      this.lfoFactoryMatch(l);
+    }
   }
 
   async _startWorklet() {
