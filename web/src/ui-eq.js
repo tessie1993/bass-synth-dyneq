@@ -12,16 +12,13 @@ import {
   EQ_TRANSFER_SHAPES,
   EQ_MOD_TYPES,
   EQ_MOD_TARGETS,
-  EQ_BAND_CHANNELS,
-  freqToNorm,
-  normToFreq,
   freqToNoteName,
   TELE,
   EQ_EDGE_SLOPES,
   EQ_BAND_SLOPES,
-  paramToNorm,
-  paramFromNorm,
   eqQFromDrag,
+  eqChromeTop,
+  KNOB_GESTURE,
 } from './web-audio.js';
 import { createKnob } from './ui-knob.js';
 import { makeCollapsible } from './ui-shell.js';
@@ -629,7 +626,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         align-items: center;
         justify-content: center;
       }
-      .meq-mcell-bar.dimmed { opacity: 0.42; }
+      .meq-mcell-bar.dimmed, .meq-mcell-select.dimmed { opacity: 0.42; }
       .meq-mcell-fill {
         position: absolute;
         top: 0;
@@ -890,8 +887,6 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
   const MOD_TARGETS = EQ_MOD_TARGETS;
 
-  const BAND_CHANNELS_BASE = EQ_BAND_CHANNELS;
-
   // Slope choices of the Rust engine (dynamic_eq EDGE_SLOPES_DB / BAND_SLOPES_DB)
   const EDGE_SLOPES = EQ_EDGE_SLOPES;
   const BAND_SLOPES = EQ_BAND_SLOPES;
@@ -910,7 +905,12 @@ export function mountDynamicEqUi(container, host, modHooks) {
   const fmtThresh = eqText(2);
   const fmtMs = eqText(3);
   const linToDb = (v) => host.rule('eq_meter_db', v);
-  const noteName = (hz) => (typeof freqToNoteName === 'function' ? freqToNoteName(hz) : `${Math.round(hz)}Hz`);
+  const noteName = freqToNoteName;
+  // A switch value as the engine reported it (Rust eq_band_on)
+  const on = (v) => host.rule('eq_band_on', v) === 1;
+  const pOn = (id) => on(host.getParam(id));
+  const sliderText = (id, v) => host.ruleText('eq_slider_text', id, v);
+  const pickIndex = (id) => host.rule('eq_pick_index', id, host.getParam(id));
 
   // ---------------------------------------------------------------------------
   // 3. UI Local State
@@ -1138,7 +1138,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   barStrip.className = 'meq-bar-strip';
   root.appendChild(barStrip);
 
-  const createHorizBar = (label, pid, min, max, defVal, fillColor, fmtFn) => {
+  const createHorizBar = (label, pid, fillColor) => {
     const bar = document.createElement('div');
     bar.className = 'meq-hbar';
     const fill = document.createElement('div');
@@ -1152,16 +1152,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
     bar.append(fill, lbl, valEl);
     barStrip.appendChild(bar);
 
-    const updateFromNorm = (norm) => {
-      const clamped = Math.max(0, Math.min(1, norm));
-      const v = min + clamped * (max - min);
-      setEqParam(pid, v);
-      render(v);
-    };
     const render = (v) => {
-      const pct = Math.max(0, Math.min(1, (v - min) / (max - min))) * 100;
-      fill.style.width = `${pct}%`;
-      valEl.textContent = fmtFn(v);
+      fill.style.width = `${host.rule('eq_matrix_cell_fill', pid, v, 1)}%`;
+      valEl.textContent = sliderText(pid, v);
+    };
+    const setFrom = (e) => {
+      const r = uiBox(bar);
+      setEqParam(pid, host.rule('eq_bar_value', pid, e.clientX - r.left, r.width));
+      render(host.getParam(pid));
     };
 
     let dragging = false;
@@ -1170,27 +1168,20 @@ export function mountDynamicEqUi(container, host, modHooks) {
       bar.setPointerCapture(e.pointerId);
       dragging = true;
       host.pushUndo?.();
-      const r = bar.getBoundingClientRect();
-      updateFromNorm((e.clientX - r.left) / Math.max(1, r.width));
+      setFrom(e);
     });
     bar.addEventListener('pointermove', (e) => {
-      if (!dragging) return;
-      const r = bar.getBoundingClientRect();
-      updateFromNorm((e.clientX - r.left) / Math.max(1, r.width));
+      if (dragging) setFrom(e);
     });
     const endDrag = () => { dragging = false; };
     bar.addEventListener('pointerup', endDrag);
     bar.addEventListener('pointercancel', endDrag);
-    bar.addEventListener('dblclick', () => {
-      host.pushUndo?.();
-      setEqParam(pid, defVal);
-      render(defVal);
-    });
+    bar.addEventListener('dblclick', () => host.resetParam(pid));
     return { sync: () => render(host.getParam(pid)) };
   };
 
-  const barSmoothness = createHorizBar('Smoothness', PID.smoothness, 0, 20, 5.0, UI_THEME.sig, (v) => `${v.toFixed(1)}%`);
-  const barNonlinear = createHorizBar('Nonlinear gain', PID.nonlinearGain, 0, 1, 0.0, UI_THEME.mod, (v) => `${(v * 100).toFixed(1)}%`);
+  const barSmoothness = createHorizBar('Smoothness', PID.smoothness, UI_THEME.sig);
+  const barNonlinear = createHorizBar('Nonlinear gain', PID.nonlinearGain, UI_THEME.mod);
 
   // --- Row 3: Graph Header Toolbar ---
   const graphBar = document.createElement('div');
@@ -1399,8 +1390,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     led.addEventListener('click', (e) => {
       e.stopPropagation();
       host.pushUndo?.();
-      const cur = host.getParam(mPid(m, 0)) >= 0.5;
-      host.setParam(mPid(m, 0), cur ? 0 : 1);
+      host.toggleParam(mPid(m, 0));
       syncModsUi();
     });
     mb.addEventListener('click', () => {
@@ -1437,10 +1427,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
     b.type = 'button';
     b.className = 'meq-btn';
     b.textContent = name;
-    b.addEventListener('click', () => {
+    b.addEventListener('click', (e) => {
       if (selectedModIdx === null) return;
       host.pushUndo?.();
-      host.setParam(mPid(selectedModIdx, 1), idx);
+      host.pickParam(mPid(selectedModIdx, 1), idx, e.timeStamp);
       syncModsUi();
     });
     modModeWrap.appendChild(b);
@@ -1473,10 +1463,10 @@ export function mountDynamicEqUi(container, host, modHooks) {
       o.textContent = opt;
       sel.appendChild(o);
     });
-    sel.addEventListener('change', () => {
+    sel.addEventListener('change', (e) => {
       if (selectedModIdx === null) return;
       host.pushUndo?.();
-      host.setParam(mPid(selectedModIdx, k), parseInt(sel.value, 10));
+      host.pickParam(mPid(selectedModIdx, k), sel.selectedIndex, e.timeStamp);
       syncModsUi();
     });
     grp.append(sp, sel);
@@ -1487,16 +1477,21 @@ export function mountDynamicEqUi(container, host, modHooks) {
   const selModTargetBand = makeModSelect('Target Band', ['Band 1', 'Band 2', 'Band 3', 'Band 4', 'Band 5', 'Band 6', 'Band 7'], 2);
   const selModTargetParam = makeModSelect('Param', MOD_TARGETS, 3);
 
-  const makeModSlider = (label, min, max, step, k, fmt) => {
+  // A range input on param `id` as the Rust slider law lays it out (eq_slider_attr)
+  const rangeOf = (inp, id) => {
+    inp.min = String(host.rule('eq_slider_attr', id, 0));
+    inp.max = String(host.rule('eq_slider_attr', id, 1));
+    inp.step = String(host.rule('eq_slider_attr', id, 2));
+  };
+
+  const makeModSlider = (label, k) => {
     const grp = document.createElement('div');
     grp.className = 'meq-ctrl-grp';
     const sp = document.createElement('span');
     sp.textContent = label;
     const inp = document.createElement('input');
     inp.type = 'range';
-    inp.min = String(min);
-    inp.max = String(max);
-    inp.step = String(step);
+    rangeOf(inp, mPid(0, k));
     inp.style.width = '90px';
     const val = document.createElement('span');
     val.className = 'meq-param-val';
@@ -1504,18 +1499,24 @@ export function mountDynamicEqUi(container, host, modHooks) {
     inp.addEventListener('pointerdown', () => host.pushUndo?.());
     inp.addEventListener('input', () => {
       if (selectedModIdx === null) return;
-      const v = parseFloat(inp.value);
-      setEqParam(mPid(selectedModIdx, k), v);
-      val.textContent = fmt(v);
+      const id = mPid(selectedModIdx, k);
+      const v = host.rule('eq_slider_value', id, inp.valueAsNumber);
+      setEqParam(id, v);
+      val.textContent = sliderText(id, v);
     });
     grp.append(sp, inp, val);
     modInspControls.appendChild(grp);
-    return { inp, val, fmt };
+    return (m) => {
+      const id = mPid(m, k);
+      const v = host.getParam(id);
+      inp.value = String(host.rule('eq_slider_pos', id, v));
+      val.textContent = sliderText(id, v);
+    };
   };
 
-  const modDepthCtrl = makeModSlider('Depth', -1, 1, 0.01, 5, (v) => `${(v * 100).toFixed(0)}%`);
-  const modRateCtrl = makeModSlider('Rate', 0.05, 25, 0.05, 4, (v) => `${v.toFixed(2)} Hz`);
-  const modPitchCtrl = makeModSlider('Pitch Shift', -24, 36, 1, 6, (v) => `${v >= 0 ? '+' : ''}${Math.round(v)} st`);
+  const syncModDepth = makeModSlider('Depth', 5);
+  const syncModRate = makeModSlider('Rate', 4);
+  const syncModPitch = makeModSlider('Pitch Shift', 6);
 
   const modTrackedPitchReadout = document.createElement('span');
   modTrackedPitchReadout.className = 'meq-ctrl-grp';
@@ -1617,8 +1618,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     pwr.addEventListener('click', (e) => {
       e.stopPropagation();
       host.pushUndo?.();
-      const on = host.getParam(bPid(b, 0)) >= 0.5;
-      host.setParam(bPid(b, 0), on ? 0 : 1);
+      host.toggleParam(bPid(b, 0));
       selectedBand = b;
       syncAll();
     });
@@ -1639,29 +1639,19 @@ export function mountDynamicEqUi(container, host, modHooks) {
   const tbody = document.createElement('tbody');
   matrixTable.appendChild(tbody);
 
-  const matrixRowSpecs = [
-    { label: 'Filter', type: 'select', k: 1 },
-    { label: 'Frequency', type: 'bar', k: 2, min: 20, max: 20000, def: 1000, log: true, bipolar: false, fmt: fmtFreq },
-    { label: 'Q', type: 'bar', k: 4, min: 0.1, max: 16.0, def: 1.0, log: true, bipolar: false, fmt: (v) => v.toFixed(2) },
-    { label: 'Gain', type: 'bar', k: 3, min: -24, max: 24, def: 0, log: false, bipolar: true, fmt: fmtDb },
-    { label: 'Dynamics', type: 'bar', k: 8, min: -24, max: 24, def: 0, log: false, bipolar: true, fmt: fmtDb },
-    { label: 'Attack', type: 'bar', k: 11, min: 0, max: 500, def: 0, log: false, bipolar: false, fmt: fmtMs },
-    { label: 'Release', type: 'bar', k: 12, min: 0, max: 2000, def: 0, log: false, bipolar: false, fmt: fmtMs },
-    { label: 'Threshold', type: 'bar', k: 9, min: -60, max: 0, def: -24, log: false, bipolar: false, fmt: fmtThresh },
-  ];
-
   const matrixCellUpdaters = [];
-  matrixRowSpecs.forEach((spec) => {
+  for (let r = 0; r < host.rule('eq_matrix_rows'); r++) {
+    const field = host.rule('eq_matrix_row_field', r);
     const tr = document.createElement('tr');
     const th = document.createElement('th');
     th.className = 'meq-row-lbl';
-    th.textContent = spec.label;
+    th.textContent = host.ruleText('eq_matrix_row_label', r);
     tr.appendChild(th);
 
     for (let b = 0; b < 7; b++) {
       const td = document.createElement('td');
-      const pid = bPid(b, spec.k);
-      if (spec.type === 'select') {
+      const pid = bPid(b, field);
+      if (host.rule('eq_matrix_row_menu', r)) {
         const sel = document.createElement('select');
         sel.className = 'meq-mcell-select';
         FILTER_NAMES.forEach((fn, fi) => {
@@ -1670,17 +1660,16 @@ export function mountDynamicEqUi(container, host, modHooks) {
           o.textContent = fn;
           sel.appendChild(o);
         });
-        sel.addEventListener('change', () => {
+        sel.addEventListener('change', (e) => {
           host.pushUndo?.();
-          host.setParam(pid, parseInt(sel.value, 10));
+          host.pickParam(pid, sel.selectedIndex, e.timeStamp);
           selectedBand = b;
           syncAll();
         });
         td.appendChild(sel);
         matrixCellUpdaters.push(() => {
-          const en = host.getParam(bPid(b, 0)) >= 0.5;
-          sel.value = String(Math.round(host.getParam(pid)));
-          sel.style.opacity = en ? '1' : '0.42';
+          sel.selectedIndex = pickIndex(pid);
+          sel.classList.toggle('dimmed', !pOn(bPid(b, 0)));
         });
       } else {
         const box = document.createElement('div');
@@ -1693,64 +1682,44 @@ export function mountDynamicEqUi(container, host, modHooks) {
         box.append(fill, txt);
         td.appendChild(box);
 
-        const valToNorm = (v) => paramToNorm(pid, v);
-        const normToVal = (n) => paramFromNorm(pid, n);
-
+        const knob = (gesture, e) => host.knobInput(pid, gesture, 0, e.clientX, e.clientY, e.timeStamp);
         let dragging = false;
-        let startX = 0;
-        let startY = 0;
-        let startNorm = 0;
         box.addEventListener('pointerdown', (e) => {
           e.preventDefault();
           box.setPointerCapture(e.pointerId);
           dragging = true;
-          startX = e.clientX;
-          startY = e.clientY;
-          startNorm = valToNorm(host.getParam(pid));
           selectedBand = b;
           host.pushUndo?.();
+          knob(KNOB_GESTURE.PRESS, e);
           syncBandHeadersAndInspector();
         });
         box.addEventListener('pointermove', (e) => {
-          if (!dragging) return;
-          const delta = ((e.clientX - startX) - (e.clientY - startY)) / 140;
-          const nextVal = normToVal(startNorm + delta);
-          setEqParam(pid, nextVal);
-          syncBandsMatrix();
-          if (selectedBand === b) syncBandInspector();
-          drawCanvas();
+          if (dragging) knob(KNOB_GESTURE.DRAG, e);
         });
-        const stop = () => { dragging = false; };
+        const stop = (e) => {
+          if (!dragging) return;
+          dragging = false;
+          knob(KNOB_GESTURE.RELEASE, e);
+        };
         box.addEventListener('pointerup', stop);
         box.addEventListener('pointercancel', stop);
         box.addEventListener('dblclick', () => {
-          host.pushUndo?.();
-          setEqParam(pid, spec.def);
           selectedBand = b;
-          syncAll();
+          host.resetParam(pid);
         });
 
         matrixCellUpdaters.push(() => {
           const v = host.getParam(pid);
-          const en = host.getParam(bPid(b, 0)) >= 0.5;
-          box.classList.toggle('dimmed', !en);
-          const norm = Math.max(0, Math.min(1, valToNorm(v)));
-          if (spec.bipolar) {
-            const center = 50;
-            const pos = norm * 100;
-            fill.style.left = `${Math.min(center, pos)}%`;
-            fill.style.width = `${Math.abs(pos - center)}%`;
-          } else {
-            fill.style.left = '0%';
-            fill.style.width = `${norm * 100}%`;
-          }
-          txt.textContent = spec.fmt(v);
+          box.classList.toggle('dimmed', !pOn(bPid(b, 0)));
+          fill.style.left = `${host.rule('eq_matrix_cell_fill', pid, v, 0)}%`;
+          fill.style.width = `${host.rule('eq_matrix_cell_fill', pid, v, 1)}%`;
+          txt.textContent = host.ruleText('eq_matrix_cell_text', r, v);
         });
       }
       tr.appendChild(td);
     }
     tbody.appendChild(tr);
-  });
+  }
 
   // --- Deep Selected Band Inspector ---
   const inspector = document.createElement('div');
@@ -1782,8 +1751,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   btnInspBandEnable.className = 'meq-btn';
   btnInspBandEnable.addEventListener('click', () => {
     host.pushUndo?.();
-    const on = host.getParam(bPid(selectedBand, 0)) >= 0.5;
-    host.setParam(bPid(selectedBand, 0), on ? 0 : 1);
+    host.toggleParam(bPid(selectedBand, 0));
     syncAll();
   });
   markModDest(btnInspBandEnable, () => bPid(selectedBand, 0));
@@ -1838,43 +1806,40 @@ export function mountDynamicEqUi(container, host, modHooks) {
     o.textContent = n;
     selInspFilterType.appendChild(o);
   });
-  selInspFilterType.addEventListener('change', () => {
+  selInspFilterType.addEventListener('change', (e) => {
     host.pushUndo?.();
-    host.setParam(bPid(selectedBand, 1), parseInt(selInspFilterType.value, 10));
+    host.pickParam(bPid(selectedBand, 1), selInspFilterType.selectedIndex, e.timeStamp);
     syncAll();
   });
   fTypeBox.box.appendChild(selInspFilterType);
 
-  const makeInspSlider = (parent, label, k, min, max, step, log, fmt, customPidFn) => {
+  const makeInspSlider = (parent, label, k) => {
     const { box, valEl } = makeInspBox(parent, label);
     const inp = document.createElement('input');
     inp.type = 'range';
     inp.className = 'meq-range';
-    inp.min = log ? '0' : String(min);
-    inp.max = log ? '1' : String(max);
-    inp.step = log ? '0.001' : String(step);
-    const getPid = () => (customPidFn ? customPidFn(selectedBand) : bPid(selectedBand, k));
+    rangeOf(inp, bPid(0, k));
+    const getPid = () => bPid(selectedBand, k);
     markModDest(box, getPid);
     inp.addEventListener('pointerdown', () => host.pushUndo?.());
     inp.addEventListener('input', () => {
-      const raw = parseFloat(inp.value);
-      const val = log ? paramFromNorm(getPid(), raw) : raw;
+      const val = host.rule('eq_slider_value', getPid(), inp.valueAsNumber);
       setEqParam(getPid(), val);
-      valEl.textContent = fmt(val);
+      valEl.textContent = sliderText(getPid(), val);
       syncBandsMatrix();
       drawCanvas();
     });
     box.appendChild(inp);
     return () => {
       const v = host.getParam(getPid());
-      valEl.textContent = fmt(v);
-      inp.value = String(log ? paramToNorm(getPid(), v) : v);
+      valEl.textContent = sliderText(getPid(), v);
+      inp.value = String(host.rule('eq_slider_pos', getPid(), v));
     };
   };
 
-  const syncInspFreq = makeInspSlider(paneFilter, 'Frequency', 2, 20, 20000, 1, true, fmtFreq);
-  const syncInspGain = makeInspSlider(paneFilter, 'Gain', 3, -24, 24, 0.1, false, fmtDb);
-  const syncInspQ = makeInspSlider(paneFilter, 'Q', 4, 0.1, 16.0, 0.05, true, (v) => v.toFixed(2));
+  const syncInspFreq = makeInspSlider(paneFilter, 'Frequency', 2);
+  const syncInspGain = makeInspSlider(paneFilter, 'Gain', 3);
+  const syncInspQ = makeInspSlider(paneFilter, 'Q', 4);
 
   const fSlopeBox = makeInspBox(paneFilter, 'Slope');
   const selInspSlope = document.createElement('select');
@@ -1885,9 +1850,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
     o.textContent = `${dbOct} dB/oct`;
     selInspSlope.appendChild(o);
   });
-  selInspSlope.addEventListener('change', () => {
+  selInspSlope.addEventListener('change', (e) => {
     host.pushUndo?.();
-    host.setParam(bPid(selectedBand, 5), parseInt(selInspSlope.value, 10));
+    host.pickParam(bPid(selectedBand, 5), selInspSlope.selectedIndex, e.timeStamp);
     drawCanvas();
   });
   fSlopeBox.box.appendChild(selInspSlope);
@@ -1895,23 +1860,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
   const fChanBox = makeInspBox(paneFilter, 'Channel');
   const selInspChannel = document.createElement('select');
   selInspChannel.className = 'meq-select';
-  selInspChannel.addEventListener('change', () => {
+  selInspChannel.addEventListener('change', (e) => {
     host.pushUndo?.();
-    const idx = parseInt(selInspChannel.value, 10);
-    if (BAND_CHANNELS_BASE.length >= 5) {
-      // Map 5-option list ['L+R', 'L', 'R', 'M', 'S'] cleanly to DSP BandChannel (0,1,2) + ms_mode (409)
-      if (idx === 3) {
-        host.setParam(PID.msMode, 1);
-        host.setParam(bPid(selectedBand, 6), 1);
-      } else if (idx === 4) {
-        host.setParam(PID.msMode, 1);
-        host.setParam(bPid(selectedBand, 6), 2);
-      } else {
-        host.setParam(bPid(selectedBand, 6), Math.min(2, idx));
-      }
-    } else {
-      host.setParam(bPid(selectedBand, 6), idx);
-    }
+    host.pickParam(bPid(selectedBand, 6), selInspChannel.selectedIndex, e.timeStamp);
     syncAll();
   });
   fChanBox.box.appendChild(selInspChannel);
@@ -1934,13 +1885,12 @@ export function mountDynamicEqUi(container, host, modHooks) {
     markModDest(b, getPid);
     b.addEventListener('click', () => {
       host.pushUndo?.();
-      const on = host.getParam(getPid()) >= 0.5;
-      host.setParam(getPid(), on ? 0 : 1);
+      host.toggleParam(getPid());
       syncAll();
     });
     parent.appendChild(b);
     return () => {
-      const on = host.getParam(getPid()) >= 0.5;
+      const on = pOn(getPid());
       b.classList.toggle('active-green', on);
     };
   };
@@ -1970,14 +1920,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
   scGroup('MOD', MOD_SOURCE_NAMES.map((n, i) => [32 + i, n]).filter((x, i) => i > 0 && i < 64 && x[1]));
   selScSrc.addEventListener('change', () => {
     host.pushUndo?.();
-    host.setParam(SC_EQ_SRC + selectedBand, parseInt(selScSrc.value, 10));
+    host.setParam(SC_EQ_SRC + selectedBand, Number(selScSrc.value));
     syncAll();
   });
   scRow.appendChild(selScSrc);
   const syncScListen = makeInspToggle(scRow, 'Listen', 0, (b) => SC_EQ_LISTEN + b);
   scBox.box.appendChild(scRow);
   const syncScKey = () => {
-    const v = String(Math.round(host.getParam(SC_EQ_SRC + selectedBand)));
+    const v = String(pickIndex(SC_EQ_SRC + selectedBand));
     if (![...selScSrc.options].some((o) => o.value === v)) {
       const o = document.createElement('option');
       o.value = v;
@@ -1998,9 +1948,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
     o.textContent = n;
     selDetMode.appendChild(o);
   });
-  selDetMode.addEventListener('change', () => {
+  selDetMode.addEventListener('change', (e) => {
     host.pushUndo?.();
-    host.setParam(bPid(selectedBand, 18), parseInt(selDetMode.value, 10));
+    host.pickParam(bPid(selectedBand, 18), selDetMode.selectedIndex, e.timeStamp);
   });
   detModeBox.box.appendChild(selDetMode);
 
@@ -2013,22 +1963,22 @@ export function mountDynamicEqUi(container, host, modHooks) {
     o.textContent = n;
     selShape.appendChild(o);
   });
-  selShape.addEventListener('change', () => {
+  selShape.addEventListener('change', (e) => {
     host.pushUndo?.();
-    host.setParam(bPid(selectedBand, 21), parseInt(selShape.value, 10));
+    host.pickParam(bPid(selectedBand, 21), selShape.selectedIndex, e.timeStamp);
   });
   shapeBox.box.appendChild(selShape);
 
-  const syncDynGain = makeInspSlider(paneDyn, 'Dyn Gain', 8, -24, 24, 0.1, false, fmtDb);
-  const syncDynThresh = makeInspSlider(paneDyn, 'Threshold', 9, -60, 0, 0.5, false, fmtThresh);
-  const syncDynLvlGain = makeInspSlider(paneDyn, 'Level Gain', 10, -24, 24, 0.1, false, fmtDb);
-  const syncDynAtk = makeInspSlider(paneDyn, 'Attack (0=Auto)', 11, 0, 500, 1, false, fmtMs);
-  const syncDynRel = makeInspSlider(paneDyn, 'Release (0=Auto)', 12, 0, 2000, 5, false, fmtMs);
-  const syncDynRms = makeInspSlider(paneDyn, 'RMS Length', 14, 0, 100, 1, false, (v) => (v <= 0.1 ? 'Peak' : `${v.toFixed(0)} ms`));
-  const syncDynHold = makeInspSlider(paneDyn, 'Peak Hold', 15, 0, 200, 1, false, (v) => `${v.toFixed(0)} ms`);
-  const syncDynDelay = makeInspSlider(paneDyn, 'Detector Delay', 16, 0, 50, 0.5, false, (v) => `${v.toFixed(1)} ms`);
-  const syncDynTrans = makeInspSlider(paneDyn, 'Transient Mix', 13, 0, 1, 0.01, false, (v) => `${(v * 100).toFixed(0)}%`);
-  const syncDynLink = makeInspSlider(paneDyn, 'Channel Link', 17, 0, 1, 0.01, false, (v) => `${(v * 100).toFixed(0)}%`);
+  const syncDynGain = makeInspSlider(paneDyn, 'Dyn Gain', 8);
+  const syncDynThresh = makeInspSlider(paneDyn, 'Threshold', 9);
+  const syncDynLvlGain = makeInspSlider(paneDyn, 'Level Gain', 10);
+  const syncDynAtk = makeInspSlider(paneDyn, 'Attack (0=Auto)', 11);
+  const syncDynRel = makeInspSlider(paneDyn, 'Release (0=Auto)', 12);
+  const syncDynRms = makeInspSlider(paneDyn, 'RMS Length', 14);
+  const syncDynHold = makeInspSlider(paneDyn, 'Peak Hold', 15);
+  const syncDynDelay = makeInspSlider(paneDyn, 'Detector Delay', 16);
+  const syncDynTrans = makeInspSlider(paneDyn, 'Transient Mix', 13);
+  const syncDynLink = makeInspSlider(paneDyn, 'Channel Link', 17);
 
   const bpBox = makeInspBox(paneDyn, 'BP Pre-Filter');
   const bpRow = document.createElement('div');
@@ -2048,8 +1998,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
   });
   bpRow.appendChild(btnAutoOpto);
   bpBox.box.appendChild(bpRow);
-  const syncBpFreq = makeInspSlider(paneDyn, 'BP Freq', 23, 20, 20000, 1, true, fmtFreq);
-  const syncBpQ = makeInspSlider(paneDyn, 'BP Q', 24, 0.2, 16, 0.1, true, (v) => v.toFixed(2));
+  const syncBpFreq = makeInspSlider(paneDyn, 'BP Freq', 23);
+  const syncBpQ = makeInspSlider(paneDyn, 'BP Q', 24);
 
   const detMeterBox = makeInspBox(paneDyn, 'Detector Level');
   const detMeterWrap = document.createElement('div');
@@ -2062,9 +2012,9 @@ export function mountDynamicEqUi(container, host, modHooks) {
   // Tab 3: Harmonics
   const paneHarm = document.createElement('div');
   paneHarm.className = 'meq-insp-grid';
-  const syncHarmDepth = makeInspSlider(paneHarm, 'Harmonics Depth', 25, -1, 1, 0.01, false, (v) => `${(v * 100).toFixed(0)}%`);
-  const syncHarmSemi = makeInspSlider(paneHarm, 'Semitones', 27, 1, 24, 0.5, false, (v) => `${v.toFixed(1)} st`);
-  const syncHarmCount = makeInspSlider(paneHarm, 'Harmonic Count', 28, 0, 6, 1, false, (v) => `${Math.round(v)}`);
+  const syncHarmDepth = makeInspSlider(paneHarm, 'Harmonics Depth', 25);
+  const syncHarmSemi = makeInspSlider(paneHarm, 'Semitones', 27);
+  const syncHarmCount = makeInspSlider(paneHarm, 'Harmonic Count', 28);
 
   const harmModeBox = makeInspBox(paneHarm, 'Spacing & Coupling');
   const harmModeRow = document.createElement('div');
@@ -2076,8 +2026,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   btnHarmLin.className = 'meq-btn';
   btnHarmLin.addEventListener('click', () => {
     host.pushUndo?.();
-    const isLin = host.getParam(bPid(selectedBand, 26)) >= 0.5;
-    host.setParam(bPid(selectedBand, 26), isLin ? 0 : 1);
+    host.toggleParam(bPid(selectedBand, 26));
     syncBandInspector();
     drawCanvas();
   });
@@ -2097,9 +2046,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
     hb.textContent = `H${bit + 1}`;
     hb.addEventListener('click', () => {
       host.pushUndo?.();
-      const mask = Math.round(host.getParam(bPid(selectedBand, 29))) & 0x3F;
-      const next = mask ^ (1 << bit);
-      host.setParam(bPid(selectedBand, 29), next);
+      const id = bPid(selectedBand, 29);
+      host.setParam(id, host.rule('eq_harm_flip', host.getParam(id), bit));
       syncBandInspector();
       drawCanvas();
     });
@@ -2265,8 +2213,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
     o.textContent = String(n);
     selMaxBands.appendChild(o);
   }
-  selMaxBands.addEventListener('change', () => {
-    host.setParam(PID.maxBands, parseInt(selMaxBands.value, 10));
+  selMaxBands.addEventListener('change', (e) => {
+    host.pickParam(PID.maxBands, selMaxBands.selectedIndex, e.timeStamp);
   });
   maxBandsWrap.appendChild(selMaxBands);
 
@@ -2277,23 +2225,22 @@ export function mountDynamicEqUi(container, host, modHooks) {
   // ---------------------------------------------------------------------------
   btnBypass.addEventListener('click', () => {
     host.pushUndo?.();
-    const active = host.getParam(PID.enabled) >= 0.5;
-    host.setParam(PID.enabled, active ? 0 : 1);
+    host.toggleParam(PID.enabled);
     syncAll();
   });
   btnAgc.addEventListener('click', () => {
     host.pushUndo?.();
-    host.setParam(PID.agc, host.getParam(PID.agc) >= 0.5 ? 0 : 1);
+    host.toggleParam(PID.agc);
     syncTopButtons();
   });
   btnLimiter.addEventListener('click', () => {
     host.pushUndo?.();
-    host.setParam(PID.safetyLimiter, host.getParam(PID.safetyLimiter) >= 0.5 ? 0 : 1);
+    host.toggleParam(PID.safetyLimiter);
     syncTopButtons();
   });
   btnMs.addEventListener('click', () => {
     host.pushUndo?.();
-    host.setParam(PID.msMode, host.getParam(PID.msMode) >= 0.5 ? 0 : 1);
+    host.toggleParam(PID.msMode);
     syncAll();
   });
 
@@ -2318,24 +2265,24 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
   btnHp.addEventListener('click', () => {
     host.pushUndo?.();
-    host.setParam(PID.hpEnabled, host.getParam(PID.hpEnabled) >= 0.5 ? 0 : 1);
+    host.toggleParam(PID.hpEnabled);
     syncGraphToolbar();
     drawCanvas();
   });
   selHpSlope.addEventListener('change', () => {
     host.pushUndo?.();
-    host.setParam(PID.hpSlope, parseInt(selHpSlope.value, 10));
+    host.setParam(PID.hpSlope, EDGE_SLOPES[selHpSlope.selectedIndex]);
     drawCanvas();
   });
   btnLp.addEventListener('click', () => {
     host.pushUndo?.();
-    host.setParam(PID.lpEnabled, host.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
+    host.toggleParam(PID.lpEnabled);
     syncGraphToolbar();
     drawCanvas();
   });
   selLpSlope.addEventListener('change', () => {
     host.pushUndo?.();
-    host.setParam(PID.lpSlope, parseInt(selLpSlope.value, 10));
+    host.setParam(PID.lpSlope, EDGE_SLOPES[selLpSlope.selectedIndex]);
     drawCanvas();
   });
 
@@ -2395,8 +2342,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     drawCanvas();
   });
   btnPause.addEventListener('click', () => {
-    const paused = host.getParam(PID.analyzerPaused) >= 0.5;
-    host.setParam(PID.analyzerPaused, paused ? 0 : 1);
+    host.toggleParam(PID.analyzerPaused);
     syncGraphToolbar();
   });
   const toggleBandGraphs = () => {
@@ -2441,7 +2387,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
   };
 
   const getBandGeometry = (b) => {
-    const enabled = host.getParam(bPid(b, 0)) >= 0.5;
+    const enabled = pOn(bPid(b, 0));
     const freq = host.getParam(bPid(b, 2));
     const gain = host.getParam(bPid(b, 3));
     const q = host.getParam(bPid(b, 4));
@@ -2464,7 +2410,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
   const restoreAutoListen = () => {
     if (!listenSnapshot) return;
-    setEqParam(PID.autoListenActive, listenSnapshot.prevActive >= 0.5 && !autoListenArmed ? 1 : 0);
+    setEqParam(PID.autoListenActive, on(listenSnapshot.prevActive) && !autoListenArmed ? 1 : 0);
     listenSnapshot = null;
     syncGraphToolbar();
   };
@@ -2520,8 +2466,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
     order.sort((a, b) => {
       if (a === selectedBand) return -1;
       if (b === selectedBand) return 1;
-      const ae = host.getParam(bPid(a, 0)) >= 0.5 ? 0 : 1;
-      const be = host.getParam(bPid(b, 0)) >= 0.5 ? 0 : 1;
+      const ae = pOn(bPid(a, 0)) ? 0 : 1;
+      const be = pOn(bPid(b, 0)) ? 0 : 1;
       return ae - be;
     });
     let bestBand = null;
@@ -2540,8 +2486,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
     }
 
     // 4. Crimson [HP] and [LP] vertical cut lines
-    const hpOn = host.getParam(PID.hpEnabled) >= 0.5;
-    const lpOn = host.getParam(PID.lpEnabled) >= 0.5;
+    const hpOn = pOn(PID.hpEnabled);
+    const lpOn = pOn(PID.lpEnabled);
     const hpX = freqToX(host.getParam(PID.hpFreq));
     const lpX = freqToX(host.getParam(PID.lpFreq));
     if (hpOn && Math.abs(px - hpX) <= 16) return { kind: 'hp' };
@@ -2567,13 +2513,12 @@ export function mountDynamicEqUi(container, host, modHooks) {
       host.pushUndo?.();
       if (hit && hit.kind === 'band') {
         const b = hit.bandIdx;
-        const on = host.getParam(bPid(b, 0)) >= 0.5;
-        setEqParam(bPid(b, 0), on ? 0 : 1);
+        host.toggleParam(bPid(b, 0));
         selectedBand = b;
       } else if (hit && hit.kind === 'hp') {
-        setEqParam(PID.hpEnabled, host.getParam(PID.hpEnabled) >= 0.5 ? 0 : 1);
+        host.toggleParam(PID.hpEnabled);
       } else if (hit && hit.kind === 'lp') {
-        setEqParam(PID.lpEnabled, host.getParam(PID.lpEnabled) >= 0.5 ? 0 : 1);
+        host.toggleParam(PID.lpEnabled);
       } else if (!hit) {
         // Double-tap empty canvas -> enable a free band (or the selected one) at the pointer
         const targetB = host.eqFreeBand(selectedBand);
@@ -2611,7 +2556,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
     const b = hit.bandIdx;
     selectedBand = b;
-    if (host.getParam(bPid(b, 0)) < 0.5) {
+    if (!pOn(bPid(b, 0))) {
       setEqParam(bPid(b, 0), 1);
     }
     const g = getBandGeometry(b);
@@ -2707,7 +2652,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     const { px, py } = getCanvasLocalPos(e);
     const hit = hitTest(px, py, false);
     const b = hit && hit.bandIdx !== undefined ? hit.bandIdx : selectedBand;
-    if (host.getParam(bPid(b, 0)) < 0.5) return;
+    if (!pOn(bPid(b, 0))) return;
     e.preventDefault();
     selectedBand = b;
     const q = host.getParam(bPid(b, 4));
@@ -2950,7 +2895,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
     // 6. Auto-EQ Reference & Input
     if (tel && tel.length >= TELE.len) {
-      if (tel[TELE.sourceHasData] >= 0.5) {
+      if (on(tel[TELE.sourceHasData])) {
         ctx.beginPath();
         for (let i = 0; i < 128; i++) {
           const x = plotRect.x + (i / 127) * plotRect.w;
@@ -2962,7 +2907,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
         ctx.lineWidth = 1.6;
         ctx.stroke();
       }
-      if (tel[TELE.targetHasData] >= 0.5) {
+      if (on(tel[TELE.targetHasData])) {
         ctx.beginPath();
         for (let i = 0; i < 128; i++) {
           const x = plotRect.x + (i / 127) * plotRect.w;
@@ -2977,11 +2922,11 @@ export function mountDynamicEqUi(container, host, modHooks) {
     }
 
     // 7. Per-Band Translucent Colored Curves (Band graphs)
-    const eqEnabled = host.getParam(PID.enabled) >= 0.5;
+    const eqEnabled = pOn(PID.enabled);
     if (bandGraphsOn && eqEnabled && typeof host.getBandCurve === 'function') {
       const zeroY = dbToY(0);
       for (let b = 0; b < 7; b++) {
-        if (host.getParam(bPid(b, 0)) < 0.5) continue;
+        if (!pOn(bPid(b, 0))) continue;
         const bCurve = host.getBandCurve(b);
         if (!bCurve || bCurve.length < 128) continue;
         const col = BAND_COLORS[b];
@@ -3027,7 +2972,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
       // Right / side curves once a band works on one channel only
       let splitChannels = false;
       for (let b = 0; b < 7; b++) {
-        if (host.getParam(bPid(b, 0)) >= 0.5 && host.getParam(bPid(b, 6)) >= 0.5) splitChannels = true;
+        if (pOn(bPid(b, 0)) && pickIndex(bPid(b, 6)) > 0) splitChannels = true;
       }
       const rs = splitChannels && typeof host.getRsCurve === 'function' ? host.getRsCurve() : null;
       if (rs && rs.length >= 256) {
@@ -3063,8 +3008,8 @@ export function mountDynamicEqUi(container, host, modHooks) {
       ctx.fillText(tag, bx + bw / 2, plotRect.y + 3 + bh / 2);
       ctx.restore();
     };
-    drawEdgeLine(host.getParam(PID.hpEnabled) >= 0.5, host.getParam(PID.hpFreq), 'HP');
-    drawEdgeLine(host.getParam(PID.lpEnabled) >= 0.5, host.getParam(PID.lpFreq), 'LP');
+    drawEdgeLine(pOn(PID.hpEnabled), host.getParam(PID.hpFreq), 'HP');
+    drawEdgeLine(pOn(PID.lpEnabled), host.getParam(PID.lpFreq), 'LP');
 
     // 11. 7 Draggable Band Nodes + Whiskers + Q Handlebars + Live Dynamic Dots + Pitch Tracking
     for (let b = 0; b < 7; b++) {
@@ -3237,14 +3182,14 @@ export function mountDynamicEqUi(container, host, modHooks) {
   // 8. Sync Functions
   // ---------------------------------------------------------------------------
   const syncTopButtons = () => {
-    const eqOn = host.getParam(PID.enabled) >= 0.5;
+    const eqOn = pOn(PID.enabled);
     btnBypass.textContent = eqOn ? 'ACTIVE' : 'BYPASS';
     btnBypass.classList.toggle('active-green', eqOn);
     btnBypass.classList.toggle('active-red', !eqOn);
 
-    btnAgc.classList.toggle('active-green', host.getParam(PID.agc) >= 0.5);
-    btnLimiter.classList.toggle('active-green', host.getParam(PID.safetyLimiter) >= 0.5);
-    btnMs.classList.toggle('active-sky', host.getParam(PID.msMode) >= 0.5);
+    btnAgc.classList.toggle('active-green', pOn(PID.agc));
+    btnLimiter.classList.toggle('active-green', pOn(PID.safetyLimiter));
+    btnMs.classList.toggle('active-sky', pOn(PID.msMode));
 
     const activeSlot = host.getActiveSlot ? host.getActiveSlot() : 0;
     slotBtns.forEach((sb, idx) => sb.classList.toggle('active', idx === activeSlot));
@@ -3269,24 +3214,22 @@ export function mountDynamicEqUi(container, host, modHooks) {
   };
 
   const syncGraphToolbar = () => {
-    const hpOn = host.getParam(PID.hpEnabled) >= 0.5;
-    const lpOn = host.getParam(PID.lpEnabled) >= 0.5;
+    const hpOn = pOn(PID.hpEnabled);
+    const lpOn = pOn(PID.lpEnabled);
     btnHp.classList.toggle('active-green', hpOn);
     btnLp.classList.toggle('active-green', lpOn);
     hpFreqLbl.textContent = fmtFreq(host.getParam(PID.hpFreq));
     lpFreqLbl.textContent = fmtFreq(host.getParam(PID.lpFreq));
 
-    const hpSlopeVal = Math.round(host.getParam(PID.hpSlope));
-    const lpSlopeVal = Math.round(host.getParam(PID.lpSlope));
-    selHpSlope.value = String(EDGE_SLOPES.reduce((a, c) => (Math.abs(c - hpSlopeVal) < Math.abs(a - hpSlopeVal) ? c : a), 12));
-    selLpSlope.value = String(EDGE_SLOPES.reduce((a, c) => (Math.abs(c - lpSlopeVal) < Math.abs(a - lpSlopeVal) ? c : a), 12));
+    selHpSlope.selectedIndex = host.rule('eq_edge_slope_index', host.getParam(PID.hpSlope));
+    selLpSlope.selectedIndex = host.rule('eq_edge_slope_index', host.getParam(PID.lpSlope));
 
-    btnAutoListen.classList.toggle('active-amber', autoListenArmed || host.getParam(PID.autoListenActive) >= 0.5);
+    btnAutoListen.classList.toggle('active-amber', autoListenArmed || pOn(PID.autoListenActive));
     btnAnalyzer.classList.toggle('active-sky', analyzerOn);
     btnFill.classList.toggle('active-sky', fillOn);
     btnRainbow.classList.toggle('active-sky', rainbowOn);
     btnSonogram.classList.toggle('active-sky', sonogramOn);
-    btnPause.classList.toggle('active-amber', host.getParam(PID.analyzerPaused) >= 0.5);
+    btnPause.classList.toggle('active-amber', pOn(PID.analyzerPaused));
     btnBandGraphsTop.classList.toggle('active-green', bandGraphsOn);
     btnBandGraphsMatrix.classList.toggle('active-green', bandGraphsOn);
     syncAreasUi();
@@ -3294,7 +3237,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
   const syncBandHeadersAndInspector = () => {
     for (let b = 0; b < 7; b++) {
-      const en = host.getParam(bPid(b, 0)) >= 0.5;
+      const en = pOn(bPid(b, 0));
       bandHdrEls[b].classList.toggle('disabled', !en);
       bandHdrEls[b].classList.toggle('selected', b === selectedBand);
       bandPwrEls[b].classList.toggle('on', en);
@@ -3314,7 +3257,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
   const syncBandInspector = () => {
     syncBandHeadersAndInspector();
-    const en = host.getParam(bPid(selectedBand, 0)) >= 0.5;
+    const en = pOn(bPid(selectedBand, 0));
     btnInspBandEnable.textContent = en ? `Band ${selectedBand + 1}: ON` : `Band ${selectedBand + 1}: OFF`;
     btnInspBandEnable.classList.toggle('active-green', en);
 
@@ -3326,47 +3269,32 @@ export function mountDynamicEqUi(container, host, modHooks) {
     paneHarm.style.display = phoneMode || selectedInspectorTab === 'Harmonics' ? 'grid' : 'none';
 
     // Filter pane
-    selInspFilterType.value = String(Math.round(host.getParam(bPid(selectedBand, 1))));
+    selInspFilterType.selectedIndex = pickIndex(bPid(selectedBand, 1));
     syncInspFreq();
     syncInspGain();
     syncInspQ();
-    selInspSlope.value = String(Math.max(1, Math.min(5, Math.round(host.getParam(bPid(selectedBand, 5))))));
+    selInspSlope.selectedIndex = pickIndex(bPid(selectedBand, 5));
 
     // Channel selector labels adapt to M/S mode
-    const msActive = host.getParam(PID.msMode) >= 0.5;
-    const chVal = Math.round(host.getParam(bPid(selectedBand, 6)));
+    const msActive = pOn(PID.msMode);
     if (lastMsModeForChannel !== msActive) {
       lastMsModeForChannel = msActive;
       selInspChannel.innerHTML = '';
-      if (BAND_CHANNELS_BASE.length >= 5) {
-        BAND_CHANNELS_BASE.forEach((lbl, idx) => {
-          const o = document.createElement('option');
-          o.value = String(idx);
-          o.textContent = lbl;
-          selInspChannel.appendChild(o);
-        });
-      } else {
-        const labels = msActive ? ['M+S (Both)', 'Mid', 'Side'] : ['L+R (Both)', 'Left', 'Right'];
-        labels.forEach((lbl, idx) => {
-          const o = document.createElement('option');
-          o.value = String(idx);
-          o.textContent = lbl;
-          selInspChannel.appendChild(o);
-        });
-      }
+      host.ruleText('eq_channel_labels', host.getParam(PID.msMode)).split('\n').forEach((lbl, idx) => {
+        const o = document.createElement('option');
+        o.value = String(idx);
+        o.textContent = lbl;
+        selInspChannel.appendChild(o);
+      });
     }
-    if (BAND_CHANNELS_BASE.length >= 5) {
-      selInspChannel.value = msActive && chVal > 0 ? String(chVal + 2) : String(Math.min(2, chVal));
-    } else {
-      selInspChannel.value = String(Math.min(2, chVal));
-    }
+    selInspChannel.selectedIndex = host.rule('eq_channel_index', host.getParam(bPid(selectedBand, 6)));
 
     // Dynamics pane
     syncDynEn();
     syncDynTap();
     syncScKey();
-    selDetMode.value = String(Math.round(host.getParam(bPid(selectedBand, 18))));
-    selShape.value = String(Math.round(host.getParam(bPid(selectedBand, 21))));
+    selDetMode.selectedIndex = pickIndex(bPid(selectedBand, 18));
+    selShape.selectedIndex = pickIndex(bPid(selectedBand, 21));
     syncDynGain();
     syncDynThresh();
     syncDynLvlGain();
@@ -3385,20 +3313,20 @@ export function mountDynamicEqUi(container, host, modHooks) {
     syncHarmDepth();
     syncHarmSemi();
     syncHarmCount();
-    const isLin = host.getParam(bPid(selectedBand, 26)) >= 0.5;
+    const isLin = pOn(bPid(selectedBand, 26));
     btnHarmLin.textContent = isLin ? 'Linear (2f,3f..)' : 'Log (Semitones)';
     btnHarmLin.classList.toggle('active-sky', isLin);
     syncHarmDynFund();
-    const gridMask = Math.round(host.getParam(bPid(selectedBand, 29))) & 0x3F;
+    const gridMask = host.getParam(bPid(selectedBand, 29));
     harmBitBtns.forEach((hb, bit) => {
-      hb.classList.toggle('active-green', (gridMask & (1 << bit)) !== 0);
+      hb.classList.toggle('active-green', host.rule('eq_harm_bit', gridMask, bit) === 1);
     });
   };
 
   const syncModsUi = () => {
     for (let m = 0; m < 4; m++) {
-      const en = host.getParam(mPid(m, 0)) >= 0.5;
-      const mode = Math.round(host.getParam(mPid(m, 1)));
+      const en = pOn(mPid(m, 0));
+      const mode = pickIndex(mPid(m, 1));
       modLedEls[m].classList.toggle('on', en && mode > 0);
       modBtnEls[m].classList.toggle('selected', selectedModIdx === m);
     }
@@ -3408,44 +3336,36 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
     const m = selectedModIdx;
     modInspTitle.textContent = `MODULATOR ${m + 1}`;
-    const en = host.getParam(mPid(m, 0)) >= 0.5;
+    const en = pOn(mPid(m, 0));
     btnModEnable.textContent = en ? 'Enabled' : 'Disabled';
     btnModEnable.classList.toggle('active-green', en);
     btnModEnable.onclick = () => {
       host.pushUndo?.();
-      host.setParam(mPid(m, 0), host.getParam(mPid(m, 0)) >= 0.5 ? 0 : 1);
+      host.toggleParam(mPid(m, 0));
       syncModsUi();
     };
-    const mode = Math.round(host.getParam(mPid(m, 1)));
+    const mode = pickIndex(mPid(m, 1));
     modModeBtns.forEach((b, idx) => b.classList.toggle('active-green', idx === mode));
-    selModTargetBand.value = String(Math.round(host.getParam(mPid(m, 2))));
-    selModTargetParam.value = String(Math.round(host.getParam(mPid(m, 3))));
+    selModTargetBand.selectedIndex = pickIndex(mPid(m, 2));
+    selModTargetParam.selectedIndex = pickIndex(mPid(m, 3));
 
-    const dVal = host.getParam(mPid(m, 5));
-    modDepthCtrl.inp.value = String(dVal);
-    modDepthCtrl.val.textContent = modDepthCtrl.fmt(dVal);
-
-    const rVal = host.getParam(mPid(m, 4));
-    modRateCtrl.inp.value = String(rVal);
-    modRateCtrl.val.textContent = modRateCtrl.fmt(rVal);
-
-    const pVal = host.getParam(mPid(m, 6));
-    modPitchCtrl.inp.value = String(pVal);
-    modPitchCtrl.val.textContent = modPitchCtrl.fmt(pVal);
+    syncModDepth(m);
+    syncModRate(m);
+    syncModPitch(m);
   };
 
   const syncAutoEqUi = () => {
     const tel = lastTelemetry || host.getTelemetry?.();
-    const maxB = Math.max(1, Math.min(7, Math.round(host.getParam(PID.maxBands))));
-    if (selMaxBands.value !== String(maxB)) selMaxBands.value = String(maxB);
+    const maxB = pickIndex(PID.maxBands);
+    if (selMaxBands.selectedIndex !== maxB) selMaxBands.selectedIndex = maxB;
 
     if (tel && tel.length >= TELE.len) {
-      const anSrc = tel[TELE.analyzingSource] >= 0.5;
-      const anTgt = tel[TELE.analyzingTarget] >= 0.5;
-      const hasSrc = tel[TELE.sourceHasData] >= 0.5;
-      const hasTgt = tel[TELE.targetHasData] >= 0.5;
-      const eqReady = tel[TELE.equalizeReady] >= 0.5;
-      const sepReady = tel[TELE.separateReady] >= 0.5;
+      const anSrc = on(tel[TELE.analyzingSource]);
+      const anTgt = on(tel[TELE.analyzingTarget]);
+      const hasSrc = on(tel[TELE.sourceHasData]);
+      const hasTgt = on(tel[TELE.targetHasData]);
+      const eqReady = on(tel[TELE.equalizeReady]);
+      const sepReady = on(tel[TELE.separateReady]);
 
       refLed.classList.toggle('rec-red', anSrc);
       btnAnalyseRef.classList.toggle('active-red', anSrc);
@@ -3509,7 +3429,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
     lastTelemetry = tel;
 
     // Sonogram column update when enabled and not paused
-    if (sonogramOn && host.getParam(PID.analyzerPaused) < 0.5) {
+    if (sonogramOn && !pOn(PID.analyzerPaused)) {
       pushSonogramColumn(tel);
     }
     // Without a new telemetry message the meters, readouts and graph would draw the same again
@@ -3615,20 +3535,20 @@ export function mountDynamicEqUi(container, host, modHooks) {
       return `${bandName()} · ${type} · ${fmtFreq(pv(2))} · ${fmtDb(pv(3))} · Q ${pv(4).toFixed(2)}`;
     });
     const cDyn = mkCard('eq-dynamics', 'Dynamics', false, () => (
-      `${bandName()} · ${pv(7) >= 0.5 ? 'On' : 'Off'} · ${fmtDb(pv(8))} · thr ${fmtThresh(pv(9))} · atk ${fmtMs(pv(11))} · rel ${fmtMs(pv(12))}`
+      `${bandName()} · ${on(pv(7)) ? 'On' : 'Off'} · ${fmtDb(pv(8))} · thr ${fmtThresh(pv(9))} · atk ${fmtMs(pv(11))} · rel ${fmtMs(pv(12))}`
     ));
     const cHarm = mkCard('eq-harmonics', 'Harmonics', false, () => (
       `${bandName()} · depth ${(pv(25) * 100).toFixed(0)}% · ${Math.round(pv(28))} harm`
     ));
     const cGlobal = mkCard('eq-global', 'Global / Output', false, () => (
-      `${host.getParam(PID.enabled) >= 0.5 ? 'Active' : 'Bypassed'} · mix ${(host.getParam(PID.dryWet) * 100).toFixed(0)}% · in ${fmtDb(host.getParam(PID.inputGain))} · out ${fmtDb(host.getParam(PID.outputGain))}`
+      `${pOn(PID.enabled) ? 'Active' : 'Bypassed'} · mix ${(host.getParam(PID.dryWet) * 100).toFixed(0)}% · in ${fmtDb(host.getParam(PID.inputGain))} · out ${fmtDb(host.getParam(PID.outputGain))}`
     ));
     const cView = mkCard('eq-view', 'Graph & tools', false, () => (
       `${analyzerOn ? 'Analyzer on' : 'Analyzer off'} · ${activeAreaPreset}`
     ));
     const cMods = mkCard('eq-mods', 'Meters & modulators', false, () => {
       let n = 0;
-      for (let m = 0; m < 4; m++) if (host.getParam(mPid(m, 0)) >= 0.5) n++;
+      for (let m = 0; m < 4; m++) if (pOn(mPid(m, 0))) n++;
       return `${n} of 4 mods on`;
     });
     const cAuto = mkCard('eq-auto', 'Automatic EQ', false, () => (autoEqStatus.textContent || 'Idle'));
@@ -3664,7 +3584,7 @@ export function mountDynamicEqUi(container, host, modHooks) {
 
     const syncChips = () => {
       for (let b = 0; b < 7; b++) {
-        const en = host.getParam(bPid(b, 0)) >= 0.5;
+        const en = pOn(bPid(b, 0));
         const c = chipEls[b];
         c.classList.toggle('is-selected', b === selectedBand);
         c.classList.toggle('is-off', !en);
