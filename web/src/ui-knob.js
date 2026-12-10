@@ -106,11 +106,10 @@ export function createKnob(container, opts) {
     el.setAttribute('d', d);
     el.style.display = d ? '' : 'none';
   };
-  const render = () => {
+  // Modulation moves only the rings and the dot: redrawing the readout too re-inserts its text node every frame,
+  // which re-runs the rack's :has() rules over the whole page
+  const drawMod = () => {
     const v = rustKnobView(h);
-    trackBg.setAttribute('d', v.bg);
-    trackVal.setAttribute('d', v.track);
-    ['x1', 'y1', 'x2', 'y2'].forEach((a, i) => pointer.setAttribute(a, v.pointer[i]));
     show(modOther, v.other);
     show(modRing, v.ring);
     if (v.dot) {
@@ -118,6 +117,13 @@ export function createKnob(container, opts) {
       modDot.setAttribute('cy', v.dot[1]);
     }
     modDot.style.display = v.dot ? '' : 'none';
+    return v;
+  };
+  const render = () => {
+    const v = drawMod();
+    trackBg.setAttribute('d', v.bg);
+    trackVal.setAttribute('d', v.track);
+    ['x1', 'y1', 'x2', 'y2'].forEach((a, i) => pointer.setAttribute(a, v.pointer[i]));
     const value = rustKnob('value', h);
     valEl.textContent = typeof options.format === 'function' ? options.format(value) : v.text;
     dialWrap.setAttribute('aria-valuenow', String(value));
@@ -269,7 +275,7 @@ export function createKnob(container, opts) {
         if (c) root.style.setProperty('--mod-color', c);
         else root.style.removeProperty('--mod-color');
       }
-      const v = render();
+      const v = drawMod();
       root.classList.toggle('is-mod-off', v.off);
       root.classList.toggle('is-mod-neg', v.neg);
     },
