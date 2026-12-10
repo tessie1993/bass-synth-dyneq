@@ -13,8 +13,8 @@ pub const FILTER_BASE: u32 = 180;
 const FILTER_STRIDE: u32 = 10;
 pub const FILTER_SERIES: u32 = 5;
 const FILTER1_OUT: u32 = 2332;
-const SLOT_CUTOFF: u32 = 2;
-const SLOT_RES: u32 = 3;
+pub const SLOT_CUTOFF: u32 = 2;
+pub const SLOT_RES: u32 = 3;
 /// Resonance at the top of a filter display.
 pub const RES_MAX: f32 = 0.98;
 /// Source routes up to this one feed a filter (F1, F2, both); the rest are MAIN, DIRECT, NONE.

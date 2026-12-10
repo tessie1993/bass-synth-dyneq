@@ -298,6 +298,34 @@ export const knobTargetLfoRate = (lfo) => _aeEx.knob_target_lfo_rate(lfo >>> 0);
 export const WHEEL = rustIds('WHEEL');
 export const wheelThumb = (wheel, v) => _aeEx.wheel_thumb(wheel >>> 0, Number(v));
 
+// MIX, MATRIX and filter pages (crates/wasm/src/pages_view.rs): readouts, routing rules and control geometry.
+export const PAGE_CONTROL = rustIds('PAGE_CONTROL');
+export const PAGE_PAD = rustIds('PAGE_PAD');
+export const PAGE_GRAPH = rustIds('PAGE_GRAPH');
+export const PAGE_READOUT = rustIds('PAGE_READOUT');
+export const pageLaw = {
+  readout: (kind, v) => _aeUiText(_aeEx.pages_readout(kind >>> 0, Number(v))),
+  filterParam: (f, slot) => _aeEx.pages_filter_param(f >>> 0, slot >>> 0),
+  enableParam: (c) => _aeEx.pages_enable_param(c >>> 0),
+  filterChannel: (f) => _aeEx.pages_filter_channel(f >>> 0),
+  isOn: (v) => _aeEx.pages_is_on(Number(v)) === 1,
+  menuIndex: (v) => _aeEx.pages_menu_index(Number(v)),
+  filterTypeStep: (cur, dir) => _aeEx.pages_filter_type_step(Number(cur), dir | 0),
+  sourceRouteEntry: (v) => _aeEx.pages_source_route_entry(Number(v)),
+  balanceShown: (v) => _aeEx.pages_balance_shown(Number(v)) === 1,
+  filter1RouteEntry: (series, out) => _aeEx.pages_filter1_route_entry(Number(series), Number(out)),
+  splitFeeds: (m, f) => _aeEx.pages_split_feeds(Number(m), f >>> 0) === 1,
+  auxInUse: (aux, out, crv, inv) => _aeEx.pages_aux_in_use(Number(aux), Number(out), Number(crv), Number(inv)) === 1,
+  canvasDpr: (raw) => _aeEx.pages_canvas_dpr(Number(raw)),
+  canvasSide: (rect, dpr, current, axis) => _aeEx.pages_canvas_side(Number(rect), Number(dpr), Number(current), axis >>> 0),
+  faderTick: (id, db) => _aeUiText(_aeEx.pages_fader_tick(id >>> 0, Number(db))),
+  // { pos, text, mod: { bottom, height } | null }; modRange: { lo, hi } or null
+  faderView: (id, v, modRange) =>
+    _aeShellJson(_aeEx.pages_fader_view(id >>> 0, Number(v), modRange ? 1 : 0, modRange ? Number(modRange.lo) : 0, modRange ? Number(modRange.hi) : 0)),
+  // { left, width, thumb, text }
+  sliderView: (id, v) => _aeShellJson(_aeEx.pages_slider_view(id >>> 0, Number(v))),
+};
+
 // The preset browser the Rust side holds (crates/wasm/src/preset_browser.rs): rustPb(op, ...) calls pb_<op>; text
 // goes through its own input buffer and comes back in the shell text buffer.
 export const PB_ACTION = rustIds('PB_ACTION');
@@ -3104,6 +3132,38 @@ export class WebAudioHost {
   // Whole-bus FX rack edit (engine_fx_bus_op): 0 bypass toggle of bus `a`, 1 clear bus `a`, 2 step module `a` (`b` 1 down).
   fxBusOp(op, a = 0, b = 0) {
     return this._edit('engine_fx_bus_op', [op >>> 0, a >>> 0, b >>> 0]);
+  }
+
+  // A pointer at x, y px from the top left of filter `f`'s w x h px display: the Rust engine sets cutoff and
+  // resonance.
+  filterPadInput(f, x, y, w, h, at = performance.now()) {
+    this._input([_aeCall('engine_pages_filter_pad', [f >>> 0, Number(x) || 0, Number(y) || 0, Number(w) || 0, Number(h) || 0])], at);
+  }
+
+  // A gesture (KNOB_GESTURE) on page control `kind` (PAGE_CONTROL) of param `id`: pos px along it (up or right
+  // growing; KEY: the direction), size its length in px. The Rust engine keeps the drag and runs the law.
+  pageControlInput(kind, id, gesture, flags, pos, size, at = performance.now()) {
+    this._input([_aeCall('engine_pages_control', [kind >>> 0, id >>> 0, gesture >>> 0, flags >>> 0, Number(pos) || 0, Number(size) || 0])], at);
+  }
+
+  // Entry `i` of Filter 1's output menu: series into Filter 2, or an output.
+  filter1RouteInput(i, at = performance.now()) {
+    this._input([_aeCall('engine_pages_filter1_route', [i >>> 0])], at);
+  }
+
+  // What the pages read of the Rust engine: 'fed' (filter), 'filter' (PAGE_PAD floats of filter, w, h, dpr, mini,
+  // trace), 'graph' (PAGE_GRAPH floats of slot, w, h), 'curve' ({ d, linear, text } of slot, aux).
+  pageView(kind, ...args) {
+    const a = args.map(Number);
+    if (kind === 'fed') return this._num('engine_pages_filter_fed', a, 0) === 1;
+    if (kind === 'filter') return this._buf('engine_pages_filter_view', a, { out: 'ext' }, null);
+    if (kind === 'graph') return this._buf('engine_pages_out_graph', a, { out: 'ext' }, new Float32Array(0));
+    return this._read(`pagesCurve:${a}`, [_aeCall('engine_pages_curve_view', a, { out: 'text' })], (r) => JSON.parse(_aeText(r[0].data)), null);
+  }
+
+  // Flips whether channel `c` feeds filter `f`, as one undo step.
+  toggleFilterSplit(c, f) {
+    return this._edit('engine_pages_toggle_split', [c >>> 0, f >>> 0]);
   }
 
   // Patch API. The Rust engine projects what every control shows after each block (crates/dsp/src/view.rs) and
