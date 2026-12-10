@@ -282,6 +282,8 @@ pub(crate) fn op_ids() -> Vec<(&'static str, &'static str, u32)> {
             ("KNOB_FLAG", "secondary", kb::FLAG_SECONDARY),
             ("KNOB_FLAG", "typed", kb::FLAG_TYPED),
             ("KNOB_TIME", "HOLD_MS", kb::HOLD_MS),
+            ("VIEW_WATCH", "TELEMETRY", crate::view::WATCH_TELEMETRY),
+            ("VIEW_WATCH", "OSC", crate::view::WATCH_OSC),
         ]);
     use bass_synth_dsp::ui_law::Readout;
     let readout = [
@@ -476,6 +478,7 @@ mod tests {
         assert_eq!(code("SNAP", "HEAD"), crate::snapshot::SNAP_HEAD as u32);
         assert_eq!(code("KNOB_FLAG", "typed"), knob::FLAG_TYPED);
         assert_eq!(code("KNOB_TIME", "HOLD_MS"), 520);
+        assert_eq!(code("VIEW_WATCH", "OSC"), crate::view::WATCH_OSC);
         assert_eq!(code("READOUT", "LEVEL"), bass_synth_dsp::ui_law::Readout::Level as u32);
     }
 
