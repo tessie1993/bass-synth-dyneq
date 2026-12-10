@@ -54,11 +54,7 @@ pub unsafe extern "C" fn conv_job_source(job: *mut ConvJob, frames: usize, chans
     }
     j.chans = chans.clamp(1, 2) as usize;
     j.frames = frames;
-    j.rate = if rate.is_finite() {
-        rate.clamp(1000.0, 768_000.0)
-    } else {
-        44_100.0
-    };
+    j.rate = bass_synth_dsp::resample::recording_rate(rate);
     j.src = vec![0.0; frames * j.chans];
     j.src.as_mut_ptr()
 }

@@ -410,7 +410,7 @@ function _aeSame(a, b) {
 export class WebAudioHost {
   constructor() {
     this._ready = false;
-    this._sampleRate = 44100;
+    this._sampleRate = 0;
     this._presetIndex = 0;
     this._userPresetName = null;
     // What the loaded sound is (PB_KIND): none, Init, a factory preset or a user preset; null until a load, the boot preset (factory 0)
@@ -575,7 +575,7 @@ export class WebAudioHost {
     ctx.suspend().catch(() => {});
     ctx.addEventListener('statechange', () => this._emit('status', this.getStatus()));
     this._ctx = ctx;
-    this._sampleRate = ctx.sampleRate || 44100;
+    this._sampleRate = ctx.sampleRate;
 
     const blobUrl = URL.createObjectURL(new Blob([WORKLET_PROCESSOR_SOURCE], { type: 'application/javascript' }));
     await ctx.audioWorklet.addModule(blobUrl);
@@ -1656,7 +1656,7 @@ export class WebAudioHost {
     data.set(chans[0]);
     if (two) data.set(chans[1], frames);
     this._call([
-      _aeCall('engine_load_noise_sample', [frames, two ? 2 : 1, Number(rate) || 44100], { put: [{ to: 'pcm', data }] }),
+      _aeCall('engine_load_noise_sample', [frames, two ? 2 : 1, Number(rate)], { put: [{ to: 'pcm', data }] }),
       _aeCall('engine_pcm_in_free'),
     ]);
     return true;
@@ -1870,7 +1870,7 @@ export class WebAudioHost {
     if (pcm && pcm.chans && pcm.chans.length) {
       const frames = pcm.chans[0].length;
       const two = pcm.chans.length > 1 && pcm.chans[1].length === frames;
-      const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate) || 44100);
+      const ptr = ex.conv_job_source(job, frames, two ? 2 : 1, Number(pcm.rate));
       if (!ptr) return null;
       const dst = _aeMem(ex, Float32Array, ptr, frames * (two ? 2 : 1));
       dst.set(pcm.chans[0]);
@@ -2182,6 +2182,12 @@ export class WebAudioHost {
     const data = n === pcm.length ? pcm : pcm.subarray(0, n);
     this._userSamples[slot | 0] = data;
     this._loadPcm('engine_load_user_sample_at', [slot | 0, n, sampleRate], data);
+  }
+
+  // User sample `slot` silent, as the Rust engine plays a missing content sample.
+  silenceUserSample(slot) {
+    delete this._userSamples[slot | 0];
+    this._call([_aeCall('engine_silence_user_sample', [slot | 0])]);
   }
 
   // 16 x 1024 samples into the content wavetable slot of oscillator `osc` (bank 9 + osc)

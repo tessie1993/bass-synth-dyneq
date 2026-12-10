@@ -3721,6 +3721,12 @@ impl BassSynthEngine {
         self.sample_lib.set_user(slot, data, cycles);
     }
 
+    /// User sample `slot` silent (a short run of zeros), as a missing content sample plays.
+    pub fn silence_user_sample(&mut self, slot: usize) {
+        const LEN: usize = 64;
+        self.load_user_sample(slot, &[0.0; LEN], resample::sample_cycles(LEN, 32_000.0));
+    }
+
     pub fn load_user_wavetable(&mut self, data: &[f32]) {
         self.wt_lib.set_user(data);
     }

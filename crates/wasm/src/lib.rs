@@ -328,7 +328,18 @@ pub unsafe extern "C" fn engine_load_user_sample(ptr: *mut WasmHost, slot: u32, 
 /// at its own speed.
 #[no_mangle]
 pub unsafe extern "C" fn engine_load_user_sample_at(ptr: *mut WasmHost, slot: u32, len: usize, rate: f32) {
-    engine_load_user_sample(ptr, slot, len, sample_cycles(len.min(USER_PCM_MAX), rate));
+    engine_load_user_sample(
+        ptr,
+        slot,
+        len,
+        bass_synth_dsp::resample::sample_cycles(len.min(USER_PCM_MAX), rate),
+    );
+}
+
+/// User sample `slot` silent: what a missing content sample plays.
+#[no_mangle]
+pub unsafe extern "C" fn engine_silence_user_sample(ptr: *mut WasmHost, slot: u32) {
+    (*ptr).engine.silence_user_sample(slot as usize);
 }
 
 /// Noise sample for the NOISE oscillator's Sample type from the source PCM buffer
@@ -342,7 +353,8 @@ pub unsafe extern "C" fn engine_load_noise_sample(ptr: *mut WasmHost, frames: us
         .min(host.pcm_in.len() / chans);
     let (left, rest) = host.pcm_in.split_at(n);
     let right = if chans == 2 { &rest[..n] } else { &[][..] };
-    host.engine.load_noise_asset(left, right, rate);
+    host.engine
+        .load_noise_asset(left, right, bass_synth_dsp::resample::recording_rate(rate));
 }
 
 /// Tuning-file offsets (semitones, MIDI notes 0..127) from the ext PCM buffer; `len` below 128 clears.
@@ -355,10 +367,6 @@ pub unsafe extern "C" fn engine_set_tuning(ptr: *mut WasmHost, len: usize) {
 }
 
 /// Periods of C2 (MIDI 36) in `len` samples at `rate` Hz.
-fn sample_cycles(len: usize, rate: f32) -> f32 {
-    65.40639 * len as f32 / rate.max(1.0)
-}
-
 /// Longest user sample the PCM buffer can carry (the analyzer limit stays `engine_ext_pcm_max`).
 #[no_mangle]
 pub extern "C" fn engine_user_pcm_max() -> usize {
@@ -867,13 +875,6 @@ mod tests {
         assert_eq!(bass_synth_dsp::keyboard::key_velocity(0.01), 0.05);
         assert_eq!(bass_synth_dsp::keyboard::key_velocity(0.6), 0.6);
         assert_eq!(bass_synth_dsp::keyboard::key_velocity(3.0), 1.0);
-    }
-
-    #[test]
-    fn a_sample_counts_its_c2_periods() {
-        assert!((sample_cycles(48_000, 48_000.0) - 65.40639).abs() < 1e-4);
-        assert!((sample_cycles(24_000, 48_000.0) - 32.703195).abs() < 1e-4);
-        assert!(sample_cycles(64, 0.0).is_finite());
     }
 
     use bass_synth_dsp::midi_map::MidiAction;

@@ -169,7 +169,7 @@ export function createContentLibrary(host, baseHref) {
         if (slot.token === token) host.setContentWavetable(o, table);
       });
     }
-    else host.setUserSamplePcm(o, new Float32Array(64), 32000);
+    else host.silenceUserSample(o);
   }
 
   // What a missing or unreachable item does: the wavetable slot falls back to a plain sine-to-saw
