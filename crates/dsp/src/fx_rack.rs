@@ -401,6 +401,29 @@ mod tests {
     }
 
     #[test]
+    fn a_rack_preset_on_a_silent_bus_turns_the_main_send_up() {
+        let send = |b: u32| 2000 + (crate::fx::X2_BUS_SEND as u32) + 2 * b;
+        let mut e = eng();
+        e.apply_fx_rack_preset_on_bus(rack("Bass Clarity"), 1);
+        assert_eq!(e.get_param(send(0)), 1.0, "an unfed bus gets the full main send");
+        assert_eq!(e.get_param(send(1)), 0.0, "the other bus is left alone");
+        e.set_param(send(1), 0.4);
+        e.apply_fx_rack_preset_on_bus(rack("Small Room"), 2);
+        assert!((e.get_param(send(1)) - 0.4).abs() < 1e-6, "a send already up is kept");
+        let mut fed = eng();
+        fed.set_param(2310, 0.5);
+        fed.apply_fx_rack_preset_on_bus(rack("Bass Clarity"), 1);
+        assert_eq!(
+            fed.get_param(send(0)),
+            0.0,
+            "a bus the mixer already feeds keeps its send"
+        );
+        let mut main = eng();
+        main.apply_fx_rack_preset_on_bus(rack("Bass Clarity"), 0);
+        assert_eq!((main.get_param(send(0)), main.get_param(send(1))), (0.0, 0.0));
+    }
+
+    #[test]
     fn a_rack_preset_module_busy_on_another_bus_comes_in_as_a_copy_with_the_preset_values() {
         let mut e = eng();
         e.fx_rack_add(7, 0);

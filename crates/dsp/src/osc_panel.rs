@@ -5,6 +5,7 @@
 use crate::multisample::{PARAM_BASE as MS_BASE, PARAM_STRIDE as MS_STRIDE};
 use crate::osc::{OscMode, SampleLoop};
 use crate::param_ids::param::{OSC_PANEL_BASE, OSC_PANEL_STRIDE, OSC_SAMPLE_BASE, OSC_SAMPLE_STRIDE};
+use crate::sample_play::{K_SPEC_HI, K_SPEC_LO, K_SPEC_SMOOTH, PARAM_BASE as PLAY_BASE, PARAM_STRIDE as PLAY_STRIDE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -77,6 +78,9 @@ pub fn smp_id(osc: usize, k: u32) -> u32 {
 }
 pub fn panel_id(osc: usize, k: u32) -> u32 {
     OSC_PANEL_BASE + OSC_PANEL_STRIDE * osc as u32 + k
+}
+pub fn play_id(osc: usize, k: u32) -> u32 {
+    PLAY_BASE + PLAY_STRIDE * osc as u32 + k
 }
 pub fn ms_id(osc: usize, k: u32) -> u32 {
     MS_BASE + MS_STRIDE * osc as u32 + k
@@ -200,6 +204,10 @@ pub fn osc_panel(osc: usize, mode: OscMode) -> Vec<PanelItem> {
         b.select(panel_id(osc, 18), "FILTER", "SPECTRAL_FILTER", Show::Always);
         b.knob(panel_id(osc, 17), "CUT", 40, 0, Show::Always);
         b.knob(panel_id(osc, 19), "MIX", 40, 0, Show::Always);
+        b.row("BAND");
+        b.knob(play_id(osc, K_SPEC_LO), "LO", 40, 1, Show::Always);
+        b.knob(play_id(osc, K_SPEC_HI), "HI", 40, 1, Show::Always);
+        b.toggle(play_id(osc, K_SPEC_SMOOTH), "SMOOTH", Show::Always);
     }
     b.items
 }
@@ -354,6 +362,36 @@ mod tests {
         }
         assert_eq!(label_of(2, OscMode::Spectral, panel_id(2, 17)), "CUT");
         assert!(!ids(2, OscMode::Granular).contains(&panel_id(2, 17)));
+    }
+
+    #[test]
+    fn panel_spectral_lists_the_band_lo_hi_and_smooth() {
+        for osc in 0..3 {
+            let p = osc_panel(osc, OscMode::Spectral);
+            let at = |k| p.iter().position(|i| i.id == play_id(osc, k)).unwrap();
+            let (lo, hi, smooth) = (at(K_SPEC_LO), at(K_SPEC_HI), at(K_SPEC_SMOOTH));
+            assert_eq!((p[lo].kind, p[lo].label), (PanelKind::Knob, "LO"));
+            assert_eq!((p[hi].kind, p[hi].label), (PanelKind::Knob, "HI"));
+            assert_eq!((p[smooth].kind, p[smooth].label), (PanelKind::Toggle, "SMOOTH"));
+            assert!(lo < hi && hi < smooth);
+            assert!(!p[lo].pane && !p[hi].pane && !p[smooth].pane);
+            for k in [K_SPEC_LO, K_SPEC_HI] {
+                assert!(crate::modulation::is_mod_dest(play_id(osc, k)), "{k} is a destination");
+                assert_eq!(
+                    state_of(osc, OscMode::Spectral, false, &[], play_id(osc, k)),
+                    ItemState::Shown
+                );
+            }
+        }
+        assert_eq!(play_id(1, K_SPEC_LO), 5804);
+        for mode in [
+            OscMode::Wavetable,
+            OscMode::Sample,
+            OscMode::Granular,
+            OscMode::Multisample,
+        ] {
+            assert!(!ids(0, mode).contains(&play_id(0, K_SPEC_LO)), "{mode:?}");
+        }
     }
 
     #[test]
