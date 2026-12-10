@@ -102,6 +102,13 @@ impl BassSynthEngine {
             self.fx_rack_add(mi, bus);
             self.set_param(fx_bypass_id(mi), t.get_id(fx_bypass_id(mi)).unwrap_or(0.0));
         }
+        if bus > 0 {
+            let b = bus as usize - 1;
+            let send = 2000 + (crate::fx::X2_BUS_SEND + 2 * b) as u32;
+            if self.get_param(send) <= 1e-4 && !self.mix.send.iter().any(|s| s[b] > 0.0) {
+                self.set_param(send, 1.0);
+            }
+        }
     }
 
     pub(crate) fn fx_rack_reset_owned(&mut self) {
