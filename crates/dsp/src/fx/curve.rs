@@ -111,7 +111,7 @@ fn delay_db(p: &FxParams, hz: f32, sr: f32) -> f32 {
 }
 
 fn comp_db(p: &FxParams, in_db: f32) -> f32 {
-    let (thr, ratio, makeup) = (p.ext[X_CMP + 1], p.ext[X_CMP + 2].max(1.0), p.ext[X_CMP + 5]);
+    let (thr, ratio, makeup) = (p.ext[X_CMP + 1], p.ext[X_CMP + 2].max(1.0), comp_makeup_db(p));
     let mode = p.x2[X2_COMP_MODE];
     if mode >= 1.5 {
         let g = 10.0_f32.powf(((in_db + makeup).min(thr) - in_db) / 20.0);

@@ -144,6 +144,20 @@ pub const X2_FX_REV: usize = 174;
 pub const FX_REV: f32 = 3.0;
 /// Span the matrix moves the compressor threshold by at full depth: its range before it reached -120 dB.
 pub const COMP_THR_MOD_SPAN: f32 = 60.0;
+/// Makeup gain the compressor modes stop at; the limiter takes the whole range.
+pub const COMP_MAKEUP_MAX_DB: f32 = 30.0;
+/// Span the matrix moves the makeup gain by at full depth: its range before it reached 36 dB.
+pub const COMP_MAKEUP_MOD_SPAN: f32 = 24.0;
+
+/// Makeup gain in dB of the compressor module in its current mode.
+pub fn comp_makeup_db(p: &FxParams) -> f32 {
+    let db = p.ext[X_CMP + 5];
+    if p.x2[X2_COMP_MODE].round() >= 2.0 {
+        db
+    } else {
+        db.min(COMP_MAKEUP_MAX_DB)
+    }
+}
 const OTT_TARGETS: [f32; 3] = [0.22, 0.16, 0.12];
 pub const PRE_DELAY_BEATS: [f32; 20] = sync::SYNC_BEATS;
 pub const MOD_SYNC_BEATS: [f32; 20] = sync::SYNC_BEATS;
@@ -337,13 +351,14 @@ pub const FX_EXT: [(f32, f32, f32, bool); FX_EXT_LEN] = [
     (0.0, 1.0, 0.4, true),
     (0.0, 1.0, 1.0, true),
     (0.0, 1.0, 0.181818, true),
-    // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB, then 4 unused
+    // Compressor: on, threshold dB, ratio, attack ms, release ms, makeup dB (see `comp_makeup_db`),
+    // then 4 unused
     (0.0, 1.0, 0.0, false),
     (-120.0, 0.0, -18.0, true),
     (1.0, 20.0, 4.0, true),
     (0.1, 200.0, 10.0, true),
     (5.0, 1000.0, 120.0, true),
-    (0.0, 24.0, 0.0, true),
+    (0.0, 36.0, 0.0, true),
     (0.0, 1.0, 0.0, false),
     (0.0, 1.0, 0.0, false),
     (0.0, 1.0, 0.0, false),
@@ -415,6 +430,12 @@ pub fn fx_mod_spec(id: u32) -> Option<FxModSpec> {
                     min,
                     max,
                     span: COMP_THR_MOD_SPAN,
+                    log: false,
+                }),
+                (_, 1465) => Some(FxModSpec {
+                    min,
+                    max,
+                    span: COMP_MAKEUP_MOD_SPAN,
                     log: false,
                 }),
                 (_, 1441 | 1446 | 1451) => {
@@ -906,6 +927,35 @@ impl Hilbert {
     }
 }
 
+/// The shifter's feedback, kept as the shifted analytic signal (re, im). It is fed back through the
+/// in-phase chain of the Hilbert pair on both parts, which delays it as re-analysing the real
+/// output would, but is lossless, so the loop gain is the feedback amount at every frequency.
+#[derive(Clone, Copy, Default)]
+struct ShiftLoop {
+    re: [Ap2; 4],
+    im: [Ap2; 4],
+    delay: [f32; 2],
+    last: [f32; 2],
+}
+
+impl ShiftLoop {
+    /// Adds `fb` times the fed-back signal to the input pair `(i, q)`, rotates the sum by the shift
+    /// phase `(sn, cs)` and returns its real part.
+    #[inline(always)]
+    fn tick(&mut self, i: f32, q: f32, fb: f32, sn: f32, cs: f32) -> f32 {
+        let (mut re, mut im) = (self.last[0], self.last[1]);
+        for k in 0..4 {
+            re = self.re[k].tick(re, HILBERT_A[k]);
+            im = self.im[k].tick(im, HILBERT_A[k]);
+        }
+        let [fr, fi] = self.delay;
+        self.delay = [re, im];
+        let (i, q) = (i + fb * fr, q + fb * fi);
+        self.last = [i * cs + q * sn, q * cs - i * sn];
+        self.last[0]
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Biquad {
     b0: f32,
@@ -1178,7 +1228,7 @@ pub struct FxRack {
     eq_key: [f32; 11],
     hilbert: [Hilbert; 2],
     shift_phase: f32,
-    shift_fb: [f32; 2],
+    shift_fb: [ShiftLoop; 2],
     flt: StereoSynthFilter,
     utl_lp: [f32; 2],
     utl_hp: [f32; 2],
@@ -1300,7 +1350,7 @@ impl FxRack {
             eq_key: [f32::NAN; 11],
             hilbert: [Hilbert::default(); 2],
             shift_phase: 0.0,
-            shift_fb: [0.0; 2],
+            shift_fb: [ShiftLoop::default(); 2],
             flt: StereoSynthFilter::new(),
             utl_lp: [0.0; 2],
             utl_hp: [0.0; 2],
@@ -1426,7 +1476,7 @@ impl FxRack {
             }
             M_SHIFT => {
                 self.hilbert = [Hilbert::default(); 2];
-                self.shift_fb = [0.0; 2];
+                self.shift_fb = [ShiftLoop::default(); 2];
             }
             M_FILTER => self.flt.reset(),
             M_UTIL => {
@@ -2341,7 +2391,7 @@ impl FxRack {
             p.ext[X_CMP + 2],
             p.ext[X_CMP + 3],
             p.ext[X_CMP + 4],
-            p.ext[X_CMP + 5],
+            comp_makeup_db(p),
         );
         let mode = p.x2[X2_COMP_MODE].round().clamp(0.0, 2.0) as u8;
         if mode != self.comp_mode {
@@ -2419,9 +2469,8 @@ impl FxRack {
         let (sn, cs) = (TAU * self.shift_phase).sin_cos();
         let mut out = [l, r];
         for ch in 0..2 {
-            let (i, q) = self.hilbert[ch].tick(out[ch] + self.shift_fb[ch] * fb);
-            let shifted = i * cs + q * sn;
-            self.shift_fb[ch] = shifted.clamp(-4.0, 4.0);
+            let (i, q) = self.hilbert[ch].tick(out[ch]);
+            let shifted = self.shift_fb[ch].tick(i, q, fb, sn, cs);
             out[ch] = dry_wet(out[ch], shifted, mix);
         }
         (out[0], out[1])
@@ -3497,6 +3546,27 @@ mod tests {
         assert!((sine_gain_at(&p, 200.0, 0.02) - 10.0_f32.powf(12.0 / 20.0)).abs() < 0.01);
     }
 
+    // The manual: makeup gain reaches about 30 dB on the compressor and 36 dB on the limiter.
+    #[test]
+    fn makeup_reaches_30_db_on_the_compressor_and_36_on_the_limiter() {
+        assert_eq!(FX_EXT[X_CMP + 5].1, 36.0);
+        let at = |mode: f32, db: f32| {
+            let mut p = comp_params(mode);
+            p.set_ext(X_CMP + 1, 0.0);
+            p.set_ext(X_CMP + 5, db);
+            sine_gain_at(&p, 200.0, 0.001)
+        };
+        for (mode, top) in [(0.0, 30.0), (1.0, 30.0), (2.0, 36.0)] {
+            let unity = at(mode, 0.0);
+            let full = at(mode, 36.0) / unity;
+            assert!(
+                (full - 10.0_f32.powf(top / 20.0)).abs() / full < 0.01,
+                "mode {mode}: {full}"
+            );
+        }
+        assert_eq!(fx_mod_spec(1465).map(|s| s.span), Some(24.0));
+    }
+
     /// Output RMS over input RMS of the left channel, once settled.
     fn sine_rms_gain(p: &FxParams, hz: f32, amp: f32) -> f32 {
         let mut rack = FxRack::new(SR);
@@ -3772,6 +3842,58 @@ mod tests {
         let mut b = a;
         b.set_x2(X2_COMP_MODE, 1.0);
         assert!(diff(&render(&a, 6000), &render(&b, 6000)) > 1e-5);
+    }
+
+    fn shifter_out(hz: f32, amp: f32, sig: &[f32]) -> Vec<f32> {
+        let mut p = bare();
+        p.set_ext(X_SHF, 1.0);
+        p.set_ext(X_SHF + 1, hz);
+        p.set_ext(X_SHF + 2, FX_EXT[X_SHF + 2].1);
+        p.set_ext(X_SHF + 3, 1.0);
+        let mut rack = FxRack::new(SR);
+        sig.iter()
+            .map(|&x| rack.process_sample(x * amp, x * amp, &p, 0.0).0)
+            .collect()
+    }
+
+    // Each pass round the loop shifts the signal again. Where the shifted signal folds over 0 Hz or
+    // Nyquist, a real loop gains up to 3 dB per pass, which a slow shift turns into a runaway.
+    #[test]
+    fn shifter_feedback_stays_linear_and_dies_away_at_full_feed() {
+        let fb = FX_EXT[X_SHF + 2].1;
+        let (on, n) = (SR as usize * 3 / 2, SR as usize * 7 / 2);
+        let mut seed = 7u32;
+        let noise: Vec<f32> = (0..n)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if i < on {
+                    (seed >> 8) as f32 / 8_388_608.0 - 1.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let sine: Vec<f32> = (0..n)
+            .map(|i| if i < on { (TAU * 5.0 * i as f32 / SR).sin() } else { 0.0 })
+            .collect();
+        for hz in [0.2, -0.2, -5.0, 1000.0] {
+            for (name, sig) in [("5 Hz sine", &sine), ("noise", &noise)] {
+                let loud = shifter_out(hz, 1.0, sig);
+                let quiet = shifter_out(hz, 1.0 / 64.0, sig);
+                let peak = loud.iter().fold(0.0_f32, |m, y| m.max(y.abs()));
+                assert!(
+                    peak.is_finite() && peak <= std::f32::consts::SQRT_2 / (1.0 - fb),
+                    "{hz} Hz, {name}: peak {peak}"
+                );
+                let err = loud
+                    .iter()
+                    .zip(&quiet)
+                    .fold(0.0_f32, |m, (a, b)| m.max((a - b * 64.0).abs()));
+                assert!(err < 1e-3 * peak, "{hz} Hz, {name}: off linear by {err} at peak {peak}");
+                let tail = loud[n - SR as usize / 10..].iter().fold(0.0_f32, |m, y| m.max(y.abs()));
+                assert!(tail < 1e-4 * peak, "{hz} Hz, {name}: tail {tail} at peak {peak}");
+            }
+        }
     }
 }
 
