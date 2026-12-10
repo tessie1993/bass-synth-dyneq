@@ -467,6 +467,88 @@ fn the_mod_wheel_never_plays_macro_one() {
     assert_eq!(e.get_param(10), 0.2);
 }
 
+/// A saw through Filter 1 at 300 Hz, on a fresh engine `setup` prepares, with the wheel at `wheel`.
+fn filter_one_tone(setup: &dyn Fn(&mut BassSynthEngine), wheel: f32) -> Vec<f32> {
+    let mut e = eng();
+    setup(&mut e);
+    for (id, v) in [(102, 1.0), (180, 1.0), (181, 1.0), (182, 300.0), (1800, wheel)] {
+        e.set_param(id, v);
+    }
+    e.note_on(45, 1.0);
+    let (mut l, mut r) = ([0.0_f32; 240], [0.0_f32; 240]);
+    let mut out = Vec::new();
+    for _ in 0..60 {
+        e.process_block(&mut l, &mut r);
+        out.extend_from_slice(&l);
+    }
+    out
+}
+
+fn brightness(x: &[f32]) -> f32 {
+    let d: f32 = x.windows(2).map(|w| (w[1] - w[0]) * (w[1] - w[0])).sum();
+    d / x.iter().map(|v| v * v).sum::<f32>().max(1e-12)
+}
+
+fn wheel_rows(e: &BassSynthEngine) -> usize {
+    let w = src(WHEEL);
+    e.mod_slots
+        .iter()
+        .filter(|m| m.source != ModSource::None && (m.source == w || m.aux == w))
+        .count()
+}
+
+fn opens(setup: &dyn Fn(&mut BassSynthEngine)) -> bool {
+    let (down, up) = (filter_one_tone(setup, 0.0), filter_one_tone(setup, 1.0));
+    brightness(&up) > 1.5 * brightness(&down)
+}
+
+fn same(setup: &dyn Fn(&mut BassSynthEngine)) -> bool {
+    let (down, up) = (filter_one_tone(setup, 0.0), filter_one_tone(setup, 1.0));
+    down.iter().zip(&up).all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+#[test]
+fn an_unrouted_wheel_opens_filter_one_until_a_row_routes_it() {
+    assert!(opens(&|_| {}), "no row: the wheel opens Filter 1");
+    assert!(same(&|e| {
+        e.mod_set_depth(src(WHEEL), 117, 0.0).unwrap();
+    }));
+    for bypass in [false, true] {
+        assert!(same(&|e| {
+            let s = e.mod_set_depth(src(LFO1), 117, 0.0).unwrap().unwrap();
+            e.mod_slots[s].aux = src(WHEEL);
+            e.mod_slots[s].bypass = bypass;
+        }));
+    }
+    let mut e = eng();
+    e.set_param(1800, 1.0);
+    render(&mut e, 4800);
+    assert_eq!(wheel_rows(&e), 0, "the default route is not a matrix row");
+    assert_eq!(e.mod_dest_value(182), 0.0);
+}
+
+#[test]
+fn the_default_wheel_route_stays_virtual_through_save_and_reload() {
+    let mut e = eng();
+    e.set_param(180, 1.0);
+    let text = e.export_patch();
+    let load = |e: &mut BassSynthEngine| assert!(e.import_patch(&text));
+    let mut back = eng();
+    load(&mut back);
+    assert_eq!(wheel_rows(&back), 0);
+    assert_eq!(back.export_patch(), text);
+    assert!(opens(&load));
+
+    let s = e.mod_set_depth(src(WHEEL), 183, 0.3).unwrap().unwrap();
+    let text = e.export_patch();
+    assert!(back.import_patch(&text));
+    assert_eq!(wheel_rows(&back), 1);
+    assert_eq!(back.mod_slots[s], e.mod_slots[s]);
+    assert_eq!(back.export_patch(), text);
+    assert!(back.import_patch(&back.export_patch()));
+    assert_eq!(wheel_rows(&back), 1);
+}
+
 #[test]
 fn source_tab_bypasses_one_destination() {
     let mut e = eng();

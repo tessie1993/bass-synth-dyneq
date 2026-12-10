@@ -2214,6 +2214,11 @@ impl BassSynthEngine {
         self.eq.mod_on_mask = eq_on_mask;
         self.eq.mod_edges = eq_edges;
         self.eq.mod_src_used = eq_src_used;
+        let wheel_default = if self.wheel_routed() {
+            0.0
+        } else {
+            presets::WHEEL_CUTOFF * modulation::CUTOFF_MOD_OCT
+        };
         let mut live_slots = [0u8; NUM_MOD_SLOTS];
         let mut n_live = 0;
         for (si, &on) in row_live.iter().enumerate() {
@@ -2538,6 +2543,7 @@ impl BassSynthEngine {
                 follow(m, t, ctl_c);
             }
             follow(&mut self.ctl_wheel, self.mod_wheel, ctl_c);
+            let wheel_oct = self.ctl_wheel * wheel_default;
             for &si in &live_slots[..n_live] {
                 let m = &self.mod_slots[si as usize];
                 let rt = &mut self.mod_rt[si as usize];
@@ -3234,7 +3240,7 @@ impl BassSynthEngine {
                     f1_r,
                     f1_p,
                     &f_ex[0],
-                    mt.f1_cutoff_oct,
+                    mt.f1_cutoff_oct + wheel_oct,
                     mt.f1_res,
                     v.current_midi,
                     sr,
